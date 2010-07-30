@@ -1,0 +1,14 @@
+#!/bin/bash
+
+cur=`cat $1`
+
+print_all() {
+	echo "#ifndef CEPH_VERSION_H"
+	echo "#define CEPH_VERSION_H"
+	echo
+	echo "#define CEPH_GIT_VER $cur"
+	echo
+	echo "#endif"
+}
+
+print_all > $2
