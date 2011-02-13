@@ -93,7 +93,7 @@ void MDLog::init_journaler()
   if (journaler) delete journaler;
   journaler = new Journaler(ino, mds->mdsmap->get_metadata_pg_pool(), CEPH_FS_ONDISK_MAGIC, mds->objecter, 
 			    logger, l_mdl_jlat,
-			    &mds->mds_lock);
+			    &mds->timer);
 }
 
 void MDLog::write_head(Context *c) 
@@ -122,7 +122,7 @@ void MDLog::create(Context *c)
 {
   dout(5) << "create empty log" << dendl;
   init_journaler();
-  journaler->create(&mds->mdcache->default_dir_layout);
+  journaler->create(&mds->mdcache->default_log_layout);
   write_head(c);
 
   logger->set(l_mdl_expos, journaler->get_expire_pos());
@@ -153,6 +153,7 @@ void MDLog::append()
 
 void MDLog::submit_entry( LogEvent *le, Context *c, bool wait_safe ) 
 {
+  assert(!mds->is_replay());
   assert(le == cur_event);
   cur_event = NULL;
 
@@ -170,6 +171,8 @@ void MDLog::submit_entry( LogEvent *le, Context *c, bool wait_safe )
   le->_segment = segments.rbegin()->second;
   le->_segment->num_events++;
   le->update_segment();
+
+  le->set_stamp(g_clock.now());
   
   num_events++;
   assert(!capped);
@@ -290,6 +293,11 @@ void MDLog::start_new_segment(Context *onsync)
 
   logger->inc(l_mdl_segadd);
   logger->set(l_mdl_seg, segments.size());
+
+  // Adjust to next stray dir
+  dout(10) << "Advancing to next stray directory on mds " << mds->get_nodeid() 
+	   << dendl;
+  mds->mdcache->advance_stray();
 }
 
 void MDLog::_logged_subtree_map(loff_t off)
@@ -522,6 +530,16 @@ void MDLog::_replay_thread()
     
     // unpack event
     LogEvent *le = LogEvent::decode(bl);
+    if (!le) {
+      dout(0) << "_replay " << pos << "~" << bl.length() << " / " << journaler->get_write_pos() 
+	      << " -- unable to decode event" << dendl;
+      dout(0) << "dump of unknown or corrupt event:\n";
+      bl.hexdump(*_dout);
+      *_dout << dendl;
+
+      assert(!!"corrupt log event" == g_conf.mds_log_skip_corrupt_events);
+      continue;
+    }
 
     // new segment?
     if (le->get_type() == EVENT_SUBTREEMAP) {
@@ -532,10 +550,10 @@ void MDLog::_replay_thread()
     // have we seen an import map yet?
     if (segments.empty()) {
       dout(10) << "_replay " << pos << "~" << bl.length() << " / " << journaler->get_write_pos() 
-	       << " -- waiting for subtree_map.  (skipping " << *le << ")" << dendl;
+	       << " " << le->get_stamp() << " -- waiting for subtree_map.  (skipping " << *le << ")" << dendl;
     } else {
       dout(10) << "_replay " << pos << "~" << bl.length() << " / " << journaler->get_write_pos() 
-	       << " : " << *le << dendl;
+	       << " " << le->get_stamp() << ": " << *le << dendl;
       le->_segment = get_current_segment();    // replay may need this
       le->_segment->num_events++;
       le->_segment->end = journaler->get_read_pos();

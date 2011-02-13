@@ -165,6 +165,7 @@ public:
   }
 
 
+
   // -- misc --
   void handle_mds_failure_or_stop(int who);
 
@@ -212,6 +213,7 @@ public:
   void handle_export_ack(MExportDirAck *m);
   void export_logged_finish(CDir *dir);
   void handle_export_notify_ack(MExportDirNotifyAck *m);
+  void export_unlock(CDir *dir);
   void export_finish(CDir *dir);
 
   void handle_export_caps_ack(MExportCapsAck *m);

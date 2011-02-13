@@ -360,7 +360,7 @@ void EMetaBlob::update_segment(LogSegment *ls)
 
 void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
 {
-  dout(10) << "EMetaBlob.replay " << lump_map.size() << " dirlumps" << dendl;
+  dout(10) << "EMetaBlob.replay " << lump_map.size() << " dirlumps by " << client_name << dendl;
 
   assert(logseg);
 
@@ -369,18 +369,7 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
     bool isnew = in ? false:true;
     if (!in)
       in = new CInode(mds->mdcache, true);
-    in->inode = root->inode;
-    in->xattrs = root->xattrs;
-    if (in->inode.is_dir()) {
-      in->dirfragtree = root->dirfragtree;
-      /*
-       * we can do this before linking hte inode bc the split_at would
-       * be a no-op.. we have no children (namely open snaprealms) to
-       * divy up 
-       */
-      in->decode_snap_blob(root->snapbl);  
-    }
-    if (in->inode.is_symlink()) in->symlink = root->symlink;
+    root->update_inode(in);
     if (isnew)
       mds->mdcache->add_inode(in);
     if (root->dirty) in->_mark_dirty(logseg);
@@ -465,18 +454,7 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
       CInode *in = mds->mdcache->get_inode(p->inode.ino, p->dnlast);
       if (!in) {
 	in = new CInode(mds->mdcache, true, p->dnfirst, p->dnlast);
-	in->inode = p->inode;
-	in->xattrs = p->xattrs;
-	if (in->inode.is_dir()) {
-	  in->dirfragtree = p->dirfragtree;
-	  /*
-	   * we can do this before linking hte inode bc the split_at would
-	   * be a no-op.. we have no children (namely open snaprealms) to
-	   * divy up 
-	   */
-	  in->decode_snap_blob(p->snapbl);  
-	}
-	if (in->inode.is_symlink()) in->symlink = p->symlink;
+	p->update_inode(in);
 	mds->mdcache->add_inode(in);
 	if (!dn->get_linkage()->is_null()) {
 	  if (dn->get_linkage()->is_primary()) {
@@ -488,7 +466,7 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
 	    dout(-10) << ss << dendl;
 	    mds->logclient.log(LOG_WARN, ss);
 	    dir->unlink_inode(dn);
-	    mds->mdcache->remove_inode(old_in);
+	    mds->mdcache->remove_inode_recursive(old_in);
 
 	    //assert(0); // hrm!  fallout from sloppy unlink?  or?  hmmm FIXME investigate further
 	  }
@@ -503,13 +481,7 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
 	}
 	if (in->get_parent_dn() && in->inode.anchored != p->inode.anchored)
 	  in->get_parent_dn()->adjust_nested_anchors( (int)p->inode.anchored - (int)in->inode.anchored );
-	in->inode = p->inode;
-	in->xattrs = p->xattrs;
-	if (in->inode.is_dir()) {
-	  in->dirfragtree = p->dirfragtree;
-	  in->decode_snap_blob(p->snapbl);
-	}
-	if (in->inode.is_symlink()) in->symlink = p->symlink;
+	p->update_inode(in);
 	if (p->dirty) in->_mark_dirty(logseg);
 	if (dn->get_linkage()->get_inode() != in) {
 	  if (!dn->get_linkage()->is_null())  // note: might be remote.  as with stray reintegration.
@@ -630,15 +602,23 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
       assert(session);
       dout(20) << " (session prealloc " << session->prealloc_inos << ")" << dendl;
       if (used_preallocated_ino) {
-	inodeno_t next = session->next_ino();
-	inodeno_t i = session->take_ino(used_preallocated_ino);
-	if (next != i) {
+	if (session->prealloc_inos.empty()) {
+	  // HRM: badness in the journal
 	  stringstream ss;
-	  ss << " replayed op " << client_reqs << " used ino " << i << " but session next is " << next;
+	  ss << " replayed op " << client_reqs << " on session for " << client_name
+	     << " with empty prealloc_inos";
 	  mds->logclient.log(LOG_WARN, ss);
+	} else {
+	  inodeno_t next = session->next_ino();
+	  inodeno_t i = session->take_ino(used_preallocated_ino);
+	  if (next != i) {
+	    stringstream ss;
+	    ss << " replayed op " << client_reqs << " used ino " << i << " but session next is " << next;
+	    mds->logclient.log(LOG_WARN, ss);
+	  }
+	  assert(i == used_preallocated_ino);
+	  session->used_inos.clear();
 	}
-	assert(i == used_preallocated_ino);
-	session->used_inos.clear();
 	mds->sessionmap.projected = ++mds->sessionmap.version;
       }
       if (preallocated_inos.size()) {
@@ -713,19 +693,22 @@ void ESession::replay(MDS *mds)
 	     << " >= " << cmapv << ", noop" << dendl;
   } else {
     dout(10) << "ESession.replay sessionmap " << mds->sessionmap.version
-	     << " < " << cmapv << " " << (open ? "open":"close") << dendl;
+	     << " < " << cmapv << " " << (open ? "open":"close") << " " << client_inst << dendl;
     mds->sessionmap.projected = ++mds->sessionmap.version;
     assert(mds->sessionmap.version == cmapv);
+    Session *session;
     if (open) {
-      Session *session = mds->sessionmap.get_or_add_session(client_inst);
+      session = mds->sessionmap.get_or_add_session(client_inst);
       if (session->is_closed())
 	mds->sessionmap.set_state(session, Session::STATE_OPEN);
-      dout(10) << "session " << session << " state " << session->get_state() << dendl;
     } else {
-      Session *session = mds->sessionmap.get_session(client_inst.name);
+      session = mds->sessionmap.get_session(client_inst.name);
       if (session->is_closed())
 	mds->sessionmap.remove_session(session);
+      else
+	session->clear();    // the client has reconnected; keep the Session, but reset
     }
+    dout(10) << "session " << session << " state " << session->get_state() << dendl;
   }
 
   if (inos.size() && inotablev) {
@@ -1012,14 +995,12 @@ void ESubtreeMap::replay(MDS *mds)
 void EFragment::replay(MDS *mds)
 {
   dout(10) << "EFragment.replay " << ino << " " << basefrag << " by " << bits << dendl;
-  
   CInode *in = mds->mdcache->get_inode(ino);
-  assert(in);
-
-  list<CDir*> resultfrags;
-  list<Context*> waiters;
-  mds->mdcache->adjust_dir_fragments(in, basefrag, bits, resultfrags, waiters, true);
-
+  if (in) {
+    list<CDir*> resultfrags;
+    list<Context*> waiters;
+    mds->mdcache->adjust_dir_fragments(in, basefrag, bits, resultfrags, waiters, true);
+  }
   metablob.replay(mds, _segment);
 }
 
@@ -1052,6 +1033,7 @@ void EExport::replay(MDS *mds)
 
   // adjust auth away
   mds->mdcache->adjust_bounded_subtree_auth(dir, realbounds, pair<int,int>(CDIR_AUTH_UNKNOWN, CDIR_AUTH_UNKNOWN));
+  mds->mdcache->trim_non_auth_subtree(dir);
   mds->mdcache->try_subtree_merge(dir);
 }
 

@@ -36,6 +36,7 @@
 #include "auth/KeyRing.h"
 
 #include <map>
+#include <memory>
 using namespace std;
 
 #include <ext/hash_map>
@@ -96,20 +97,26 @@ class ObjectStore;
 class OSDMap;
 class MLog;
 class MClass;
+class MOSDPGMissing;
 
 extern const coll_t meta_coll;
 
 class OSD : public Dispatcher {
   /** OSD **/
 protected:
-  Mutex osd_lock;     // global lock
+  Mutex osd_lock;			// global lock
   SafeTimer timer;    // safe timer (osd_lock)
 
-  Messenger   *messenger; 
+  Messenger   *cluster_messenger;
+  Messenger   *client_messenger;
   MonClient   *monc;
   Logger      *logger;
   bool         logger_started;
   ObjectStore *store;
+
+  // cover OSDMap update data when using multiple msgrs
+  Cond *map_in_progress_cond;
+  bool map_in_progress;
 
   LogClient   logclient;
 
@@ -125,7 +132,7 @@ protected:
     }
   };
 
-  bool dispatch_running;
+  int dispatch_running;
 
   void open_logger();
   void start_logger();
@@ -138,18 +145,26 @@ public:
   
   static sobject_t get_osdmap_pobject_name(epoch_t epoch) { 
     char foo[20];
-    sprintf(foo, "osdmap.%d", epoch);
+    snprintf(foo, sizeof(foo), "osdmap.%d", epoch);
     return sobject_t(object_t(foo), 0); 
   }
   static sobject_t get_inc_osdmap_pobject_name(epoch_t epoch) { 
     char foo[20];
-    sprintf(foo, "inc_osdmap.%d", epoch);
+    snprintf(foo, sizeof(foo), "inc_osdmap.%d", epoch);
     return sobject_t(object_t(foo), 0); 
   }
 
   sobject_t make_pg_log_oid(pg_t pg) {
     stringstream ss;
     ss << "pglog_" << pg;
+    string s;
+    getline(ss, s);
+    return sobject_t(object_t(s.c_str()), 0);
+  }
+  
+  sobject_t make_pg_biginfo_oid(pg_t pg) {
+    stringstream ss;
+    ss << "pginfo_" << pg;
     string s;
     getline(ss, s);
     return sobject_t(object_t(s.c_str()), 0);
@@ -451,7 +466,7 @@ private:
 protected:
   // -- classes --
   Mutex class_lock;
-  map<string, map<pg_t, list<Message*> > > waiting_for_missing_class;
+  map<string, list<Message*> > waiting_for_missing_class;
 
   int get_class(const string& cname, ClassVersion& version, pg_t pgid, Message *m, ClassHandler::ClassData **cls);
   void handle_class(MClass *m);
@@ -541,10 +556,12 @@ protected:
   set<int> failure_queue;
   set<int> failure_pending;
 
+
   void queue_failure(int n) {
     failure_queue.insert(n);
   }
   void send_failures();
+  void send_still_alive(int osd);
 
   // -- pg stats --
   Mutex pg_stat_queue_lock;
@@ -611,6 +628,7 @@ protected:
   bool require_same_or_newer_map(Message *m, epoch_t e);
 
   void handle_pg_query(class MOSDPGQuery *m);
+  void handle_pg_missing(class MOSDPGMissing *m);
   void handle_pg_notify(class MOSDPGNotify *m);
   void handle_pg_log(class MOSDPGLog *m);
   void handle_pg_info(class MOSDPGInfo *m);
@@ -624,7 +642,7 @@ protected:
   void _process_pg_info(epoch_t epoch, int from,
 			PG::Info &info, 
 			PG::Log &log, 
-			PG::Missing &missing,
+			PG::Missing *missing,
 			map<int, MOSDPGInfo*>* info_map,
 			int& created);
 
@@ -679,7 +697,7 @@ protected:
   utime_t defer_recovery_until;
   int recovery_ops_active;
 #ifdef DEBUG_RECOVERY_OIDS
-  set<sobject_t> recovery_oids;
+  map<pg_t, set<sobject_t> > recovery_oids;
 #endif
 
   struct RecoveryWQ : public ThreadPool::WorkQueue<PG> {
@@ -787,9 +805,32 @@ protected:
     }
   } snap_trim_wq;
 
+  // -- scrub scheduling --
+  Mutex sched_scrub_lock;
+  int scrubs_pending;
+  int scrubs_active;
+  set< pair<utime_t,pg_t> > last_scrub_pg;
+
+  bool scrub_should_schedule();
+  void sched_scrub();
+
+  void reg_last_pg_scrub(pg_t pgid, utime_t t) {
+    Mutex::Locker l(sched_scrub_lock);
+    last_scrub_pg.insert(pair<utime_t,pg_t>(t, pgid));
+  }
+  void unreg_last_pg_scrub(pg_t pgid, utime_t t) {
+    Mutex::Locker l(sched_scrub_lock);
+    pair<utime_t,pg_t> p(t, pgid);
+    last_scrub_pg.erase(p);
+  }
+
+  bool inc_scrubs_pending();
+  void dec_scrubs_pending();
+  void dec_scrubs_active();
 
   // -- scrubbing --
   xlist<PG*> scrub_queue;
+
 
   struct ScrubWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
@@ -799,15 +840,17 @@ protected:
       return osd->scrub_queue.empty();
     }
     bool _enqueue(PG *pg) {
-      if (pg->scrub_item.is_on_list())
+      if (pg->scrub_item.is_on_list()) {
 	return false;
+      }
       pg->get();
       osd->scrub_queue.push_back(&pg->scrub_item);
       return true;
     }
     void _dequeue(PG *pg) {
-      if (pg->scrub_item.remove_myself())
+      if (pg->scrub_item.remove_myself()) {
 	pg->put();
+      }
     }
     PG *_dequeue() {
       if (osd->scrub_queue.empty())
@@ -818,7 +861,6 @@ protected:
     }
     void _process(PG *pg) {
       pg->scrub();
-      pg->get();
     }
     void _clear() {
       while (!osd->scrub_queue.empty()) {
@@ -880,7 +922,9 @@ protected:
   void ms_handle_remote_reset(Connection *con) {}
 
  public:
-  OSD(int id, Messenger *m, Messenger *hbm, MonClient *mc,
+  /* internal and external can point to the same messenger, they will still
+   * be cleaned up properly*/
+  OSD(int id, Messenger *internal, Messenger *external, Messenger *hbm, MonClient *mc,
       const char *dev = 0, const char *jdev = 0);
   ~OSD();
 

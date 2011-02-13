@@ -74,11 +74,19 @@ public:
   };
   
 
+  struct Sequencer_impl {
+    virtual void flush() = 0;
+    virtual ~Sequencer_impl() {}
+  };
   struct Sequencer {
-    void *p;
+    Sequencer_impl *p;
     Sequencer() : p(NULL) {}
     ~Sequencer() {
-      assert(p == NULL);
+      delete p;
+    }
+    void flush() {
+      if (p)
+	p->flush();
     }
   };
   
@@ -112,9 +120,11 @@ public:
     static const int OP_STARTSYNC =    27;  // start a sync 
 
     static const int OP_RMATTRS =      28;  // cid, oid
+    static const int OP_COLL_RENAME =       29;  // cid, newcid
 
   private:
-    uint64_t ops, bytes;
+    uint64_t ops;
+    uint64_t pad_unused_bytes;
     uint32_t largest_data_len, largest_data_off, largest_data_off_in_tbl;
     bufferlist tbl;
     bufferlist::iterator p;
@@ -148,7 +158,7 @@ public:
 	  s += bls.size() + 4096;
 	return s;
       }
-      return bytes;
+      return get_encoded_bytes();
     }
 
     uint32_t get_data_length() {
@@ -159,7 +169,7 @@ public:
 	return largest_data_off_in_tbl +
 	  sizeof(__u8) +  // struct_v
 	  sizeof(ops) +
-	  sizeof(bytes) +
+	  sizeof(pad_unused_bytes) +
 	  sizeof(largest_data_len) +
 	  sizeof(largest_data_off) +
 	  sizeof(largest_data_off_in_tbl) +
@@ -445,19 +455,26 @@ public:
       ::encode(aset, tbl);
       ops++;
     }
+    void collection_rename(coll_t cid, coll_t ncid) {
+      __u32 op = OP_COLL_RENAME;
+      ::encode(op, tbl);
+      ::encode(cid, tbl);
+      ::encode(ncid, tbl);
+      ops++;
+    }
 
 
     // etc.
     Transaction() :
-      ops(0), bytes(0), largest_data_len(0), largest_data_off(0), largest_data_off_in_tbl(0),
+      ops(0), pad_unused_bytes(0), largest_data_len(0), largest_data_off(0), largest_data_off_in_tbl(0),
       old(false), opp(0), blp(0), oidp(0), cidp(0), lengthp(0), attrnamep(0), attrsetp(0) { }
     Transaction(bufferlist::iterator &dp) :
-      ops(0), bytes(0), largest_data_len(0), largest_data_off(0), largest_data_off_in_tbl(0),
+      ops(0), pad_unused_bytes(0), largest_data_len(0), largest_data_off(0), largest_data_off_in_tbl(0),
       old(false), opp(0), blp(0), oidp(0), cidp(0), lengthp(0), attrnamep(0), attrsetp(0) {
       decode(dp);
     }
     Transaction(bufferlist &nbl) :
-      ops(0), bytes(0), largest_data_len(0), largest_data_off(0), largest_data_off_in_tbl(0),
+      ops(0), pad_unused_bytes(0), largest_data_len(0), largest_data_off(0), largest_data_off_in_tbl(0),
       old(false), opp(0), blp(0), oidp(0), cidp(0), lengthp(0), attrnamep(0), attrsetp(0) {
       bufferlist::iterator dp = nbl.begin();
       decode(dp); 
@@ -467,7 +484,7 @@ public:
       __u8 struct_v = 3;
       ::encode(struct_v, bl);
       ::encode(ops, bl);
-      ::encode(bytes, bl);
+      ::encode(pad_unused_bytes, bl);
       ::encode(largest_data_len, bl);
       ::encode(largest_data_off, bl);
       ::encode(largest_data_off_in_tbl, bl);
@@ -493,7 +510,7 @@ public:
       } else {
 	assert(struct_v <= 3);
 	::decode(ops, bl);
-	::decode(bytes, bl);
+	::decode(pad_unused_bytes, bl);
 	if (struct_v >= 3) {
 	  ::decode(largest_data_len, bl);
 	  ::decode(largest_data_off, bl);
@@ -545,6 +562,7 @@ public:
   virtual bool exists(coll_t cid, const sobject_t& oid) = 0;                   // useful?
   virtual int stat(coll_t cid, const sobject_t& oid, struct stat *st) = 0;     // struct stat?
   virtual int read(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len, bufferlist& bl) = 0;
+  virtual int fiemap(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len, bufferlist& bl) = 0;
 
   /*
   virtual int _remove(coll_t cid, sobject_t oid) = 0;

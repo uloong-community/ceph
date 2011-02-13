@@ -31,7 +31,9 @@ extern struct ceph_file_layout g_default_file_layout;
 
 #include "msg/msg_types.h"
 
-extern entity_addr_t g_my_addr;
+#ifdef HAVE_LIBTCMALLOC
+#include <google/heap-profiler.h>
+#endif //HAVE_LIBTCMALLOC
 
 extern bool g_daemon;
 extern const char *g_default_id;
@@ -57,6 +59,16 @@ struct md_config_t {
   const char *monmap;
   const char *mon_host;
   bool daemonize;
+
+  //profiling
+  bool tcmalloc_have;
+  bool tcmalloc_profiler_run;
+  void (*profiler_start)(const char*);
+  bool (*profiler_running)();
+  void (*profiler_stop)();
+  void (*profiler_dump)(const char*);
+  int profiler_allocation_interval;
+  int profiler_highwater_interval;
 
   // logger (profiling)
   bool logger;
@@ -131,6 +143,8 @@ struct md_config_t {
   bool tcp_multi_out;
   bool tcp_multi_dispatch;
   */
+  entity_addr_t public_addr;
+  entity_addr_t cluster_addr;
 
   bool ms_tcp_nodelay;
   double ms_initial_backoff;
@@ -141,6 +155,8 @@ struct md_config_t {
   uint64_t ms_dispatch_throttle_bytes;
   bool ms_bind_ipv6;
   uint64_t ms_rwthread_stack_bytes;
+  uint64_t ms_tcp_read_timeout;
+  uint64_t ms_inject_socket_failures;
 
   // mon
   const char *mon_data;
@@ -149,7 +165,8 @@ struct md_config_t {
   int mon_osd_down_out_interval;
   float mon_lease;
   float mon_lease_renew_interval;
-  float mon_lease_wiggle_room;
+  float mon_clock_drift_allowed;
+  float mon_clock_drift_warn_backoff;
   float mon_lease_ack_timeout;
   float mon_lease_timeout;
   float mon_accept_timeout;
@@ -161,6 +178,7 @@ struct md_config_t {
   int mon_globalid_prealloc;
 
   double paxos_propose_interval;
+  double paxos_min_wait;
   double paxos_observer_timeout;
 
   // auth
@@ -205,6 +223,7 @@ struct md_config_t {
   double objecter_map_request_interval;
   double objecter_tick_interval;
   double objecter_timeout;
+  uint64_t objecter_inflight_op_bytes;
 
   // journaler
   bool  journaler_allow_split_entries;
@@ -242,8 +261,11 @@ struct md_config_t {
 
   bool mds_use_tmap;
 
+  int mds_default_dir_hash;
+
   bool mds_log;
   bool mds_log_unsafe;
+  bool mds_log_skip_corrupt_events;
   int mds_log_max_events;
   int mds_log_max_segments;
   int mds_log_max_expiring;
@@ -257,6 +279,7 @@ struct md_config_t {
   int mds_bal_split_size;
   float mds_bal_split_rd;
   float mds_bal_split_wr;
+  int mds_bal_split_bits;
   int mds_bal_merge_size;
   float mds_bal_merge_rd;
   float mds_bal_merge_wr;
@@ -292,9 +315,17 @@ struct md_config_t {
   bool mds_hack_log_expire_for_better_stats;
 
   // set these to non-zero to specify kill points
+  bool mds_verify_scatter;
+  bool mds_debug_scatterstat;
   int mds_kill_mdstable_at;
   int mds_kill_export_at;
   int mds_kill_import_at;
+  int mds_kill_rename_at;
+
+  bool mds_wipe_sessions;
+  bool mds_wipe_ino_prealloc;
+  int mds_skip_ino;
+  int max_mds;
 
   // osd
   const char *osd_data;
@@ -343,6 +374,8 @@ struct md_config_t {
   int   osd_mon_heartbeat_interval;  
   int   osd_heartbeat_grace;
   int   osd_mon_report_interval;
+  int   osd_min_down_reporters;
+  int   osd_min_down_reports;
   int   osd_replay_window;
   int   osd_max_pull;
   bool  osd_preserve_trimmed_log;
@@ -351,12 +384,22 @@ struct md_config_t {
   int osd_recovery_max_active;
   uint64_t osd_recovery_max_chunk;
 
+  bool osd_recovery_forget_lost_objects;
+
   bool osd_auto_weight;
 
-  bool osd_class_timeout;
+  double osd_class_error_timeout;
+  double osd_class_timeout;
   const char *osd_class_tmp;
 
+  int osd_max_scrubs;
+  float osd_scrub_load_threshold;
+  float osd_scrub_min_interval;
+  float osd_scrub_max_interval;
+
   bool osd_check_for_log_corruption;  // bleh
+
+  bool osd_use_stale_snap;
 
   // filestore
   bool filestore;
@@ -368,11 +411,13 @@ struct md_config_t {
   bool filestore_btrfs_trans;
   bool filestore_btrfs_snap;
   bool filestore_btrfs_clone_range;
+  bool filestore_fsync_flushes_journal_data;
   bool filestore_flusher;
   int filestore_flusher_max_fds;
   bool filestore_sync_flush;
   bool filestore_journal_parallel;
   bool filestore_journal_writeahead;
+  bool filestore_journal_trailing;
   int filestore_queue_max_ops;
   int filestore_queue_max_bytes;
   int filestore_op_threads;
@@ -426,7 +471,8 @@ struct md_config_t {
 extern md_config_t g_conf;     
 
 typedef enum {
-	OPT_NONE, OPT_INT, OPT_LONGLONG, OPT_STR, OPT_DOUBLE, OPT_FLOAT, OPT_BOOL
+	OPT_NONE, OPT_INT, OPT_LONGLONG, OPT_STR, OPT_DOUBLE, OPT_FLOAT, OPT_BOOL,
+	OPT_ADDR
 } opt_type_t;
 
 /**
@@ -458,6 +504,7 @@ char *conf_post_process_val(const char *val);
 int conf_read_key(const char *alt_section, const char *key, opt_type_t type, void *out, void *def, bool free_old_val = false);
 bool conf_set_conf_val(void *field, opt_type_t type, const char *val);
 bool conf_cmd_equals(const char *cmd, const char *opt, char char_opt, unsigned int *val_pos);
+int ceph_def_conf_by_name(const char *name, char *buf, int len);
 
 class ExportControl;
 ExportControl *conf_get_export_control();

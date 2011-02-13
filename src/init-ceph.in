@@ -21,19 +21,7 @@ if [ `dirname $0` = "." ] && [ $PWD != "/etc/init.d" ]; then
 else
     BINDIR=@bindir@
     LIBDIR=@libdir@/ceph
-    # i hate autoconf:
-    if [ "@sysconfdir@" = "/usr/etc" ]; then
-	ETCDIR=/etc/ceph
-    else
-	ETCDIR=@sysconfdir@/ceph
-    fi
-fi
-
-# do lockfile, if RH
-if [ -d /var/lock/subsys ]; then
-    lockfile=/var/lock/subsys/ceph
-else
-    lockfile=""
+    ETCDIR=@sysconfdir@/ceph
 fi
 
 usage_exit() {
@@ -69,10 +57,11 @@ signal_daemon() {
 daemon_is_running() {
     name=$1
     daemon=$2
-    pidfile=$3
+    daemon_id=$3
+    pidfile=$4
     do_cmd "[ -e $pidfile ] || exit 1   # no pid, presumably not running
 	pid=\`cat $pidfile\`
-	[ -e /proc/\$pid ] && grep -q $daemon /proc/\$pid/cmdline && exit 0 # running
+	[ -e /proc/\$pid ] && grep -q $daemon /proc/\$pid/cmdline && grep -qwe -i.$daemon_id /proc/\$pid/cmdline && exit 0 # running
         exit 1  # pid is something else" "" "okfail"
 }
 
@@ -188,9 +177,14 @@ for name in $what; do
     get_conf pid_file "/var/run/ceph/$type.$id.pid" "pid file"
     [ -n "$pid_file" ] && mkdir -p `dirname $pid_file`
 
+    get_conf log_dir "/var/log/ceph" "log dir"
+    get_conf log_sym_dir "" "log sym dir"
+    [ -n "$log_dir" ] && do_cmd "mkdir -p $log_dir"
+    [ -n "$log_sym_dir" ] && do_cmd "mkdir -p $log_sym_dir"
+
     # start, and already running?  (do this check early to avoid unnecessary work!)
     if [ "$command" = "start" ]; then
-	if daemon_is_running $name c$type $pid_file; then
+	if daemon_is_running $name c$type $id $pid_file; then
 	    echo "Starting Ceph $name on $host...already running"
 	    continue
 	fi
@@ -225,6 +219,13 @@ for name in $what; do
 	get_conf btrfs_path "$osd_data" "btrfs path"  # mount point defaults so osd data
 	get_conf btrfs_devs "" "btrfs devs"
 	first_dev=`echo $btrfs_devs | cut '-d ' -f 1`
+    fi
+
+    # do lockfile, if RH
+    get_conf lockfile "/var/lock/subsys/ceph" "lock file"
+    lockdir=`dirname $lockfile`
+    if [ ! -d "$lockdir" ]; then
+	lockfile=""
     fi
 
     case "$command" in
@@ -307,16 +308,16 @@ for name in $what; do
 
 	cleanlogs)
 	    echo removing logs
-	    get_conf log_dir "/var/log/ceph" "log dir"
-	    get_conf log_sym_dir "/var/log/ceph" "log sym dir"
-	    do_cmd "for f in $log_sym_dir/$name*; do rm -f \`readlink \$f\` ; rm -f \$f ; done"
+	    if [ -n "$log_sym_dir" ]; then
+		do_cmd "for f in $log_sym_dir/$type.$id.*; do rm -f \`readlink \$f\` ; rm -f \$f ; done ; rm -f $log_dir/$type.$id.*"
+	    fi
+	    [ -n "$log_dir" ] && do_cmd "rm -f $log_dir/$type.$id.*"
 	    ;;
 
 	cleanalllogs)
 	    echo removing all logs
-	    get_conf log_dir "/var/log/ceph" "log dir"
-	    get_conf log_sym_dir "/var/log/ceph" "log sym dir"
-	    do_cmd "rm -f $log_dir/* $log_sym_dir/* || true"
+	    [ -n "$log_sym_dir" ] && do_cmd "rm -f $log_sym_dir/* || true"
+	    [ -n "$log_dir" ] && do_cmd "rm -f $log_dir/* || true"
 	    ;;
 
 	*)

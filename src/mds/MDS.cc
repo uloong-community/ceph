@@ -16,6 +16,7 @@
 
 #include "include/types.h"
 #include "common/Clock.h"
+#include "common/signal.h"
 
 #include "msg/Messenger.h"
 #include "mon/MonClient.h"
@@ -81,11 +82,13 @@ MDS::MDS(const char *n, Messenger *m, MonClient *mc) :
   name(n),
   whoami(-1), incarnation(0),
   standby_for_rank(-1),
-  standby_replay_for(-1),
   messenger(m),
   monc(mc),
   logclient(messenger, &mc->monmap, mc),
   sessionmap(this) {
+
+  orig_argc = 0;
+  orig_argv = NULL;
 
   last_tid = 0;
 
@@ -94,7 +97,9 @@ MDS::MDS(const char *n, Messenger *m, MonClient *mc) :
   mdsmap = new MDSMap;
   osdmap = new OSDMap;
 
-  objecter = new Objecter(messenger, monc, osdmap, mds_lock);
+  objecter = new Objecter(messenger, monc, osdmap, mds_lock, timer);
+  objecter->unset_honor_osdmap_full();
+
   filer = new Filer(objecter);
 
   mdcache = new MDCache(this);
@@ -381,7 +386,7 @@ void MDS::send_message_client_counted(Message *m, client_t client)
 
 void MDS::send_message_client_counted(Message *m, Connection *connection)
 {
-  Session *session = (Session *)m->get_connection()->get_priv();
+  Session *session = (Session *)connection->get_priv();
   if (session) {
     session->put();  // do not carry ref
     send_message_client_counted(m, session);
@@ -413,7 +418,7 @@ void MDS::send_message_client(Message *m, Session *session)
   }
 }
 
-int MDS::init()
+int MDS::init(int wanted_state)
 {
   dout(10) << sizeof(MDSCacheObject) << "\tMDSCacheObject" << dendl;
   dout(10) << sizeof(CInode) << "\tCInode" << dendl;
@@ -448,8 +453,12 @@ int MDS::init()
 
   mds_lock.Lock();
 
+  timer.init();
+
   // starting beacon.  this will induce an MDSMap from the monitor
-  want_state = MDSMap::STATE_BOOT;
+  want_state = wanted_state;
+  if (wanted_state == MDSMap::STATE_STANDBY && g_conf.id)
+    standby_for_rank = strtol(g_conf.id, NULL, 0);
   beacon_start();
   whoami = -1;
   messenger->set_myname(entity_name_t::MDS(whoami));
@@ -572,6 +581,9 @@ void MDS::beacon_send()
   beacon->set_standby_for_rank(standby_for_rank);
   beacon->set_standby_for_name(standby_for_name);
 
+  // include _my_ feature set
+  beacon->set_compat(mdsmap_compat);
+
   monc->send_mon_message(beacon);
 
   // schedule next sender
@@ -580,6 +592,7 @@ void MDS::beacon_send()
   timer.add_event_after(g_conf.mds_beacon_interval, beacon_sender);
 }
 
+/* This fuction puts the passed message before returning */
 void MDS::handle_mds_beacon(MMDSBeacon *m)
 {
   version_t seq = m->get_seq();
@@ -647,7 +660,7 @@ void MDS::beacon_kill(utime_t lab)
   }
 }
 
-
+/* This function DOES put the passed message before returning*/
 void MDS::handle_command(MMonCommand *m)
 {
   dout(10) << "handle_command args: " << m->cmd << dendl;
@@ -668,9 +681,9 @@ void MDS::handle_command(MMonCommand *m)
       dout(15) << "session " << session << " not in sessionmap!" << dendl;
   } else if (m->cmd[0] == "issue_caps") {
     long inum = strtol(m->cmd[1].c_str(), 0, 10);
-    CInode * ino = mdcache->get_inode(inodeno_t(inum));
-    if (ino) {
-      bool r = locker->issue_caps(ino);
+    CInode *in = mdcache->get_inode(inodeno_t(inum));
+    if (in) {
+      bool r = locker->issue_caps(in);
       dout(20) << "called issue_caps on inode "  << inum
 	       << " with result " << r << dendl;
     } else dout(15) << "inode " << inum << " not in mdcache!" << dendl;
@@ -682,6 +695,37 @@ void MDS::handle_command(MMonCommand *m)
       locker->try_eval(ino, mask);
       dout(20) << "try_eval(" << inum << ", " << mask << ")" << dendl;
     } else dout(15) << "inode " << inum << " not in mdcache!" << dendl;
+  } else if (m->cmd[0] == "fragment_dir") {
+    if (m->cmd.size() == 4) {
+      filepath fp(m->cmd[1].c_str());
+      CInode *in = mdcache->cache_traverse(fp);
+      if (in) {
+	frag_t fg;
+	if (fg.parse(m->cmd[2].c_str())) {
+	  CDir *dir = in->get_dirfrag(fg);
+	  if (dir) {
+	    if (dir->is_auth()) {
+	      int by = atoi(m->cmd[3].c_str());
+	      if (by)
+		mdcache->split_dir(dir, by);
+	      else
+		dout(0) << "need to split by >0 bits" << dendl;
+	    } else dout(0) << "dir " << dir->dirfrag() << " not auth" << dendl;
+	  } else dout(0) << "dir " << in->ino() << " " << fg << " dne" << dendl;
+	} else dout(0) << " frag " << m->cmd[2] << " does not parse" << dendl;
+      } else dout(0) << "path " << fp << " not found" << dendl;
+    } else dout(0) << "bad syntax" << dendl;
+  } else if (m->cmd[0] == "merge_dir") {
+    if (m->cmd.size() == 3) {
+      filepath fp(m->cmd[1].c_str());
+      CInode *in = mdcache->cache_traverse(fp);
+      if (in) {
+	frag_t fg;
+	if (fg.parse(m->cmd[2].c_str())) {
+	  mdcache->merge_dir(in, fg);
+	} else dout(0) << " frag " << m->cmd[2] << " does not parse" << dendl;
+      } else dout(0) << "path " << fp << " not found" << dendl;
+    } else dout(0) << "bad syntax" << dendl;
   } else if (m->cmd[0] == "export_dir") {
     if (m->cmd.size() == 3) {
       filepath fp(m->cmd[1].c_str());
@@ -696,10 +740,49 @@ void MDS::handle_command(MMonCommand *m)
 	} else dout(0) << "bad migrate_dir path" << dendl;
       } else dout(0) << "bad migrate_dir target syntax" << dendl;
     } else dout(0) << "bad migrate_dir syntax" << dendl;
-  } else dout(0) << "unrecognized command! " << m->cmd << dendl;
+  } else if (m->cmd.size() == 1 && m->cmd[0] == "heapdump"){
+    stringstream ss;
+    if (g_conf.tcmalloc_have) {
+      if (!g_conf.profiler_running()) {
+        ss << g_conf.name << " can't dump heap: profiler not running";
+      } else {
+        ss << g_conf.name << " dumping heap profile now";
+        g_conf.profiler_dump("admin request");
+      }
+    } else {
+      ss << "tcmalloc not enabled, can't use profiler";
+    }
+    logclient.log(LOG_INFO, ss);
+  } else if (m->cmd.size() == 1 && m->cmd[0] == "enable_profiler_options") {
+    char val[sizeof(int)*8+1];
+    snprintf(val, sizeof(val), "%i", g_conf.profiler_allocation_interval);
+    setenv("HEAP_PROFILE_ALLOCATION_INTERVAL",
+	   val, g_conf.profiler_allocation_interval);
+    snprintf(val, sizeof(val), "%i", g_conf.profiler_highwater_interval);
+    setenv("HEAP_PROFILE_INUSE_INTERVAL",
+	   val, g_conf.profiler_highwater_interval);
+    stringstream ss;
+    ss << g_conf.name << " set heap variables from current config";
+    logclient.log(LOG_INFO, ss);
+  } else if (m->cmd.size() == 1 && m->cmd[0] == "start_profiler") {
+    char location[PATH_MAX];
+    snprintf(location, sizeof(location),
+	     "%s/%s", g_conf.log_dir, g_conf.name);
+    g_conf.profiler_start(location);
+    stringstream ss;
+    ss << g_conf.name << " started profiler";
+    logclient.log(LOG_INFO, ss);
+  } else if (m->cmd.size() == 1 && m->cmd[0] == "stop_profiler") {
+    g_conf.profiler_stop();
+    stringstream ss;
+    ss << g_conf.name << " stopped profiler";
+    logclient.log(LOG_INFO, ss);
+  }
+  else dout(0) << "unrecognized command! " << m->cmd << dendl;
   m->put();
 }
 
+/* This function deletes the passed message before returning. */
 void MDS::handle_mds_map(MMDSMap *m)
 {
   version_t epoch = m->get_epoch();
@@ -758,25 +841,29 @@ void MDS::handle_mds_map(MMDSMap *m)
     want_state = state = MDSMap::STATE_STANDBY;
     dout(1) << "handle_mds_map standby" << dendl;
 
-    if (standby_replay_for >= 0)
+    if (standby_for_rank >= 0)
       request_state(MDSMap::STATE_STANDBY_REPLAY);
 
     goto out;
   }
 
   if (whoami < 0) {
+    if (want_state == MDSMap::STATE_STANDBY) {
+      dout(10) << "dropped out of mdsmap, try to re-add myself" << dendl;
+      want_state = state = MDSMap::STATE_BOOT;
+      goto out;
+    }
     if (want_state == MDSMap::STATE_BOOT) {
       dout(10) << "not in map yet" << dendl;
     } else {
       dout(1) << "handle_mds_map i (" << addr
-	      << ") dne in the mdsmap, killing myself" << dendl;
-      suicide();
+	      << ") dne in the mdsmap, respawning myself" << dendl;
+      respawn();
     }
     goto out;
   }
 
   // ??
-  assert(whoami >= 0);
   incarnation = mdsmap->get_inc(whoami);
 
   if (oldwhoami != whoami)
@@ -837,11 +924,9 @@ void MDS::handle_mds_map(MMDSMap *m)
     oldmap->get_mds_set(oldresolve, MDSMap::STATE_RESOLVE);
     mdsmap->get_mds_set(resolve, MDSMap::STATE_RESOLVE);
     if (oldresolve != resolve) {
-      dout(10) << "resolve set is " << resolve << ", was " << oldresolve << dendl;
-      for (set<int>::iterator p = resolve.begin(); p != resolve.end(); ++p) 
-	if (*p != whoami &&
-	    oldresolve.count(*p) == 0)
-	  mdcache->send_resolve(*p);  // now or later.
+      dout(10) << " resolve set is " << resolve << ", was " << oldresolve << dendl;
+      calc_recovery_set();
+      mdcache->send_resolves();
     }
   }
   
@@ -862,6 +947,19 @@ void MDS::handle_mds_map(MMDSMap *m)
   
   // did someone go active?
   if (is_clientreplay() || is_active() || is_stopping()) {
+    // ACTIVE|CLIENTREPLAY|REJOIN => we can discover from them.
+    set<int> olddis, dis;
+    oldmap->get_mds_set(olddis, MDSMap::STATE_ACTIVE);
+    oldmap->get_mds_set(olddis, MDSMap::STATE_CLIENTREPLAY);
+    oldmap->get_mds_set(olddis, MDSMap::STATE_REJOIN);
+    mdsmap->get_mds_set(dis, MDSMap::STATE_ACTIVE);
+    mdsmap->get_mds_set(dis, MDSMap::STATE_CLIENTREPLAY);
+    mdsmap->get_mds_set(dis, MDSMap::STATE_REJOIN);
+    for (set<int>::iterator p = dis.begin(); p != dis.end(); ++p) 
+      if (*p != whoami &&            // not me
+	  olddis.count(*p) == 0)  // newly so?
+	mdcache->kick_discovers(*p);
+
     set<int> oldactive, active;
     oldmap->get_mds_set(oldactive, MDSMap::STATE_ACTIVE);
     mdsmap->get_mds_set(active, MDSMap::STATE_ACTIVE);
@@ -900,7 +998,8 @@ void MDS::handle_mds_map(MMDSMap *m)
 	mdcache->migrator->handle_mds_failure_or_stop(*p);
   }
 
-  balancer->try_rebalance();
+  if (standby_for_rank < 0) //if we're not replaying
+    balancer->try_rebalance();
 
  out:
   m->put();
@@ -1033,7 +1132,8 @@ void MDS::boot_start(int step, int r)
     break;
 
   case 2:
-    if (is_starting()) {
+    if (is_starting() ||
+	whoami == mdsmap->get_root()) {  // load root inode off disk if we are auth
       dout(2) << "boot_start " << step << ": loading/discovering root inode" << dendl;
       mdcache->open_root_inode(new C_MDS_BootStart(this, 3));
       break;
@@ -1079,21 +1179,35 @@ void MDS::starting_done()
 }
 
 
-void MDS::replay_start()
+void MDS::calc_recovery_set()
 {
-  dout(1) << "replay_start" << dendl;
-
   // initialize gather sets
   set<int> rs;
   mdsmap->get_recovery_mds_set(rs);
   rs.erase(whoami);
-  dout(1) << "now replay.  my recovery peers are " << rs << dendl;
   mdcache->set_recovery_set(rs);
 
+  dout(1) << " recovery set is " << rs << dendl;
+}
+
+
+void MDS::replay_start()
+{
+  dout(1) << "replay_start" << dendl;
+  
+  calc_recovery_set();
+
+  dout(1) << " need osdmap epoch " << mdsmap->get_last_failure_osd_epoch()
+	  <<", have " << osdmap->get_epoch()
+	  << dendl;
+
   // start?
-  //if (osdmap->get_epoch() > 0 &&
-  //mdsmap->get_epoch() > 0)
-  boot_start();
+  if (osdmap->get_epoch() >= mdsmap->get_last_failure_osd_epoch()) {
+    boot_start();
+  } else {
+    objecter->wait_for_new_map(new C_MDS_BootStart(this, 0),
+			       mdsmap->get_last_failure_osd_epoch());
+  }
 }
 
 void MDS::replay_done()
@@ -1108,6 +1222,23 @@ void MDS::replay_done()
     return;
   }
 
+  if (g_conf.mds_wipe_sessions) {
+    dout(1) << "wiping out client sessions" << dendl;
+    sessionmap.wipe();
+    sessionmap.save(new C_NoopContext);
+  }
+  if (g_conf.mds_wipe_ino_prealloc) {
+    dout(1) << "wiping out ino prealloc from sessions" << dendl;
+    sessionmap.wipe_ino_prealloc();
+    sessionmap.save(new C_NoopContext);
+  }
+  if (g_conf.mds_skip_ino) {
+    inodeno_t i = g_conf.mds_skip_ino;
+    dout(1) << "skipping " << i << " inodes" << dendl;
+    inotable->skip_inos(i);
+    inotable->save(new C_NoopContext);
+  }
+
   if (mdsmap->get_num_mds() == 1 &&
       mdsmap->get_num_failed() == 0) { // just me!
     dout(2) << "i am alone, moving to state reconnect" << dendl;      
@@ -1116,15 +1247,16 @@ void MDS::replay_done()
     dout(2) << "i am not alone, moving to state resolve" << dendl;
     request_state(MDSMap::STATE_RESOLVE);
   }
-
-  // start new segment
-  mdlog->start_new_segment(0);
 }
 
 
 void MDS::resolve_start()
 {
   dout(1) << "resolve_start" << dendl;
+
+  // start new segment
+  mdlog->start_new_segment(0);
+
   mdcache->resolve_start();
 }
 void MDS::resolve_done()
@@ -1136,6 +1268,10 @@ void MDS::resolve_done()
 void MDS::reconnect_start()
 {
   dout(1) << "reconnect_start" << dendl;
+
+  if (last_state == MDSMap::STATE_REPLAY)
+    mdlog->start_new_segment(0);
+
   server->reconnect_clients();
   finish_contexts(waiting_for_reconnect);
 }
@@ -1264,6 +1400,7 @@ void MDS::stopping_done()
 
 void MDS::suicide()
 {
+  assert(mds_lock.is_locked());
   if (want_state == MDSMap::STATE_STOPPED)
     state = want_state;
   else
@@ -1285,7 +1422,7 @@ void MDS::suicide()
     timer.cancel_event(tick_event);
     tick_event = 0;
   }
-  timer.cancel_all();
+  timer.cancel_all_events();
   //timer.join();  // this will deadlock from beacon_kill -> suicide
   
   // shut down cache
@@ -1297,8 +1434,30 @@ void MDS::suicide()
   messenger->shutdown();
 
   monc->shutdown();
+
+  timer.shutdown();
 }
 
+void MDS::respawn()
+{
+  dout(1) << "respawn" << dendl;
+
+  char *new_argv[orig_argc+1];
+  dout(1) << " e: '" << orig_argv[0] << "'" << dendl;
+  for (int i=0; i<orig_argc; i++) {
+    new_argv[i] = (char *)orig_argv[i];
+    dout(1) << " " << i << ": '" << orig_argv[i] << "'" << dendl;
+  }
+  new_argv[orig_argc] = NULL;
+
+  dout(1) << " cwd " << get_current_dir_name() << dendl;
+
+  unblock_all_signals(NULL);
+  execv(orig_argv[0], new_argv);
+
+  dout(0) << "respawn execv " << orig_argv[0] << " failed with " << strerror(errno) << dendl;
+  suicide();
+}
 
 
 
@@ -1328,6 +1487,8 @@ bool MDS::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool for
   return *authorizer != NULL;
 }
 
+/* If this function returns true, it has put the message. If it returns false,
+ * it has not put the message. */
 bool MDS::_dispatch(Message *m)
 {
   bool check_from = false;
@@ -1489,7 +1650,14 @@ do { \
       dout(7) << "mds has " << finished_queue.size() << " queued contexts" << dendl;
       dout(10) << finished_queue << dendl;
       finishing = true;
-      finish_contexts(finished_queue);
+      list<Context*> ls;
+      ls.swap(finished_queue);
+      while (!ls.empty()) {
+	dout(10) << " finish " << ls.front() << dendl;
+	ls.front()->finish(0);
+	delete ls.front();
+	ls.pop_front();
+      }
       finishing = false;
     }
 
@@ -1520,9 +1688,9 @@ do { \
   utime_t now = g_clock.now();
   if (start == utime_t()) 
     start = now;
-  double el = now - start;
+  /*double el = now - start;
   if (el > 30.0 &&
-	   el < 60.0)
+    el < 60.0)*/
   for (int i=0; i<g_conf.mds_thrash_exports; i++) {
     set<int> s;
     if (!is_active()) break;
@@ -1565,7 +1733,10 @@ do { \
     CDir *dir = ls.front();
     if (!dir->get_parent_dir()) continue;    // must be linked.
     if (!dir->is_auth()) continue;           // must be auth.
-    mdcache->split_dir(dir, 1);// + (rand() % 3));
+    if (dir->get_frag() == frag_t() || (rand() % 3 == 0)) {
+      mdcache->split_dir(dir, 1);
+    } else
+      balancer->queue_merge(dir);
   }
 
   // hack: force hash root?

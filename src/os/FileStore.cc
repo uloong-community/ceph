@@ -25,6 +25,8 @@
 
 #include "common/Timer.h"
 
+#define __STDC_FORMAT_MACROS
+#include <inttypes.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <sys/types.h>
@@ -35,6 +37,10 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/ioctl.h>
+#include <linux/fs.h>
+
+#include "include/fiemap.h"
+
 #ifndef __CYGWIN__
 # include <sys/xattr.h>
 #endif
@@ -47,7 +53,8 @@
 #include <sstream>
 
 
-#define ATTR_MAX 80
+#define ATTR_MAX_NAME_LEN  128
+#define ATTR_MAX_BLOCK_LEN 2048
 
 #define COMMIT_SNAP_ITEM "snap_%lld"
 
@@ -70,42 +77,286 @@
 
 #include <map>
 
-
-/*
- * xattr portability stupidity.  hide errno, while we're at it.
- */ 
-
-int do_getxattr(const char *fn, const char *name, void *val, size_t size) {
 #ifdef DARWIN
+static int sys_getxattr(const char *fn, const char *name, void *val, size_t size)
+{
   int r = ::getxattr(fn, name, val, size, 0, 0);
-#else
-  int r = ::getxattr(fn, name, val, size);
-#endif
-  return r < 0 ? -errno:r;
+  return (r < 0 ? -errno : r);
 }
-int do_setxattr(const char *fn, const char *name, const void *val, size_t size) {
-#ifdef DARWIN
+
+static int sys_setxattr(const char *fn, const char *name, const void *val, size_t size)
+{
   int r = ::setxattr(fn, name, val, size, 0, 0);
-#else
-  int r = ::setxattr(fn, name, val, size, 0);
-#endif
-  return r < 0 ? -errno:r;
+  return (r < 0 ? -errno : r);
 }
-int do_removexattr(const char *fn, const char *name) {
-#ifdef DARWIN
+
+static int sys_removexattr(const char *fn, const char *name)
+{
   int r = ::removexattr(fn, name, 0);
-#else
-  int r = ::removexattr(fn, name);
-#endif
-  return r < 0 ? -errno:r;
+  return (r < 0 ? -errno : r);
 }
-int do_listxattr(const char *fn, char *names, size_t len) {
-#ifdef DARWIN
+
+
+int sys_removexattr(const char *fn, const char *name)
+{
+  int r = ::removexattr(fn, name, 0);
+  return (r < 0 ? -errno : r);
+}
+
+int sys_listxattr(const char *fn, char *names, size_t len)
+{
   int r = ::listxattr(fn, names, len, 0);
+  return (r < 0 ? -errno : r);
+}
 #else
+
+static int sys_getxattr(const char *fn, const char *name, void *val, size_t size)
+{
+  int r = ::getxattr(fn, name, val, size);
+  return (r < 0 ? -errno : r);
+}
+
+static int sys_setxattr(const char *fn, const char *name, const void *val, size_t size)
+{
+  int r = ::setxattr(fn, name, val, size, 0);
+  return (r < 0 ? -errno : r);
+}
+
+static int sys_removexattr(const char *fn, const char *name)
+{
+  int r = ::removexattr(fn, name);
+  return (r < 0 ? -errno : r);
+}
+
+int sys_listxattr(const char *fn, char *names, size_t len)
+{
   int r = ::listxattr(fn, names, len);
+  return (r < 0 ? -errno : r);
+}
 #endif
-  return r < 0 ? -errno:r;
+
+static void get_raw_xattr_name(const char *name, int i, char *raw_name, int raw_len)
+{
+  int r;
+  int pos = 0;
+
+  while (*name) {
+    switch (*name) {
+    case '@': /* escape it */
+      pos += 2;
+      assert (pos < raw_len - 1);
+      *raw_name = '@';
+      raw_name++;
+      *raw_name = '@';
+      break;
+    default:
+      pos++;
+      assert(pos < raw_len - 1);
+      *raw_name = *name;
+      break;
+    }
+    name++;
+    raw_name++;
+  }
+
+  if (!i) {
+    *raw_name = '\0';
+  } else {
+    r = snprintf(raw_name, raw_len, "@%d", i);
+    assert(r < raw_len - pos);
+  }
+}
+
+static int translate_raw_name(const char *raw_name, char *name, int name_len, bool *is_first)
+{
+  int pos = 0;
+
+  generic_dout(10) << "translate_raw_name raw_name=" << raw_name << dendl;
+  const char *n = name;
+
+  *is_first = true;
+  while (*raw_name) {
+    switch (*raw_name) {
+    case '@': /* escape it */
+      raw_name++;
+      if (!*raw_name)
+        break;
+      if (*raw_name != '@') {
+        *is_first = false;
+        goto done;
+      }
+
+    /* fall through */
+    default:
+      *name = *raw_name;
+      break;
+    }
+    pos++;
+    assert(pos < name_len);
+    name++;
+    raw_name++;
+  }
+done:
+  *name = '\0';
+  generic_dout(10) << "translate_raw_name name=" << n << dendl;
+  return pos;
+}
+
+int do_getxattr_len(const char *fn, const char *name)
+{
+  int i = 0, total = 0;
+  char raw_name[ATTR_MAX_NAME_LEN * 2 + 16];
+  int r;
+
+  do {
+    get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
+    r = sys_getxattr(fn, raw_name, 0, 0);
+    if (!i && r < 0) {
+      return r;
+    }
+    if (r < 0)
+      break;
+    total += r;
+    i++;
+  } while (r == ATTR_MAX_BLOCK_LEN);
+
+  return total;
+}
+
+int do_getxattr(const char *fn, const char *name, void *val, size_t size)
+{
+  int i = 0, pos = 0;
+  char raw_name[ATTR_MAX_NAME_LEN * 2 + 16];
+  int ret = 0;
+  int r;
+  size_t chunk_size;
+
+  if (!size)
+    return do_getxattr_len(fn, name);
+
+  do {
+    chunk_size = (size < ATTR_MAX_BLOCK_LEN ? size : ATTR_MAX_BLOCK_LEN);
+    get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
+    size -= chunk_size;
+
+    r = sys_getxattr(fn, raw_name, (char *)val + pos, chunk_size);
+    if (r < 0) {
+      ret = r;
+      break;
+    }
+
+    if (r > 0)
+      pos += r;
+
+    i++;
+  } while (size && r == ATTR_MAX_BLOCK_LEN);
+
+  if (r >= 0) {
+    ret = pos;
+    /* is there another chunk? that can happen if the last read size span over
+       exactly one block */
+    if (chunk_size == ATTR_MAX_BLOCK_LEN) {
+      get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
+      r = sys_getxattr(fn, raw_name, 0, 0);
+      if (r > 0) { // there's another chunk.. the original buffer was too small
+        ret = -ERANGE;
+      }
+    }
+  }
+  return ret;
+}
+
+int do_setxattr(const char *fn, const char *name, const void *val, size_t size) {
+  int i = 0, pos = 0;
+  char raw_name[ATTR_MAX_NAME_LEN * 2 + 16];
+  int ret = 0;
+  size_t chunk_size;
+
+  do {
+    chunk_size = (size < ATTR_MAX_BLOCK_LEN ? size : ATTR_MAX_BLOCK_LEN);
+    get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
+    size -= chunk_size;
+
+    int r = sys_setxattr(fn, raw_name, (char *)val + pos, chunk_size);
+    if (r < 0) {
+      ret = r;
+      break;
+    }
+    pos  += chunk_size;
+    ret = pos;
+    i++;
+  } while (size);
+
+  /* if we're exactly at a chunk size, remove the next one (if wasn't removed
+     before) */
+  if (ret >= 0 && chunk_size == ATTR_MAX_BLOCK_LEN) {
+    get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
+    sys_removexattr(fn, raw_name);
+  }
+  
+  return ret;
+}
+
+int do_removexattr(const char *fn, const char *name) {
+  int i = 0;
+  char raw_name[ATTR_MAX_NAME_LEN * 2 + 16];
+  int r;
+
+  do {
+    get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
+    r = sys_removexattr(fn, raw_name);
+    if (!i && r < 0) {
+      return r;
+    }
+    i++;
+  } while (r >= 0);
+  return 0;
+}
+
+int do_listxattr(const char *fn, char *names, size_t len) {
+  int r;
+
+  if (!len)
+   return sys_listxattr(fn, names, len);
+
+  r = sys_listxattr(fn, 0, 0);
+  if (r < 0)
+    return r;
+
+  size_t total_len = r  * 2; // should be enough
+  char *full_buf = (char *)malloc(total_len * 2);
+  if (!full_buf)
+    return -ENOMEM;
+
+  r = sys_listxattr(fn, full_buf, total_len);
+  if (r < 0)
+    return r;
+
+  char *p = full_buf;
+  char *end = full_buf + r;
+  char *dest = names;
+  char *dest_end = names + len;
+
+  while (p < end) {
+    char name[ATTR_MAX_NAME_LEN * 2 + 16];
+    int attr_len = strlen(p);
+    bool is_first;
+    int name_len = translate_raw_name(p, name, sizeof(name), &is_first);
+    if (is_first)  {
+      if (dest + name_len > dest_end) {
+        r = -ERANGE;
+        goto done;
+      }
+      strcpy(dest, name);
+      dest += name_len + 1;
+    }
+    p += attr_len + 1;
+  }
+  r = dest - names;
+
+done:
+  free(full_buf);
+  return r;
 }
 
 
@@ -116,6 +367,7 @@ static void get_attrname(const char *name, char *buf, int len)
 {
   snprintf(buf, len, "user.ceph.%s", name);
 }
+
 bool parse_attrname(char **name)
 {
   if (strncmp(*name, "user.ceph.", 10) == 0) {
@@ -125,6 +377,51 @@ bool parse_attrname(char **name)
   return false;
 }
 
+static int do_fiemap(int fd, off_t start, size_t len, struct fiemap **pfiemap)
+{
+  struct fiemap *fiemap = NULL;
+  int size;
+  int ret;
+
+  fiemap = (struct fiemap*)calloc(sizeof(struct fiemap), 1);
+  if (!fiemap)
+    return -ENOMEM;
+
+  fiemap->fm_start = start;
+  fiemap->fm_length = len;
+
+  if (ioctl(fd, FS_IOC_FIEMAP, fiemap) < 0) {
+    ret = -errno;
+    goto done_err;
+  }
+
+  size = sizeof(struct fiemap_extent) * (fiemap->fm_mapped_extents);
+
+  fiemap = (struct fiemap *)realloc(fiemap, sizeof(struct fiemap) +
+                                    size);
+  if (!fiemap) {
+    ret = -ENOMEM;
+    goto done_err;
+  }
+
+  memset(fiemap->fm_extents, 0, size);
+
+  fiemap->fm_extent_count = fiemap->fm_mapped_extents;
+  fiemap->fm_mapped_extents = 0;
+
+  if (ioctl(fd, FS_IOC_FIEMAP, fiemap) < 0) {
+    ret = -errno;
+    goto done_err;
+  }
+  *pfiemap = fiemap;
+
+  return 0;
+
+done_err:
+  *pfiemap = NULL;
+  free(fiemap);
+  return ret;
+}
 
 int FileStore::statfs(struct statfs *buf)
 {
@@ -214,19 +511,10 @@ bool FileStore::parse_object(char *s, sobject_t& o)
   // 012345678901234567890123456789012
   // pppppppppppppppp.ssssssssssssssss
 
-bool FileStore::parse_coll(char *s, coll_t& c)
-{
-  bool r = c.parse(s);
-  dout(0) << "parse " << s << " -> " << c << " = " << r << dendl;
-  return r;
-}
-
 void FileStore::get_cdir(coll_t cid, char *s, int len) 
 {
-  int ret = snprintf(s, len, "%s/current/", basedir.c_str());
-  s += ret;
-  len -= ret;
-  s += cid.print(s, len);
+  const string &cid_str(cid.to_str());
+  snprintf(s, len, "%s/current/%s", basedir.c_str(), cid_str.c_str());
 }
 
 void FileStore::get_coname(coll_t cid, const sobject_t& oid, char *s, int len) 
@@ -280,6 +568,8 @@ int FileStore::mkfs()
   char fn[PATH_MAX];
   snprintf(fn, sizeof(fn), "%s/fsid", basedir.c_str());
   fsid_fd = ::open(fn, O_CREAT|O_RDWR, 0644);
+  if (fsid_fd < 0)
+    return -errno;
   if (lock_fsid() < 0)
     return -EBUSY;
 
@@ -320,6 +610,8 @@ int FileStore::mkfs()
 
   ::close(fsid_fd);
   fsid_fd = ::open(fn, O_CREAT|O_RDWR, 0644);
+  if (fsid_fd < 0)
+    return -errno;
   if (lock_fsid() < 0)
     return -EBUSY;
   ::write(fsid_fd, &fsid, sizeof(fsid));
@@ -375,21 +667,24 @@ int FileStore::mkjournal()
   char fn[PATH_MAX];
   snprintf(fn, sizeof(fn), "%s/fsid", basedir.c_str());
   int fd = ::open(fn, O_RDONLY, 0644);
+  if (fd < 0)
+    return -errno;
   ::read(fd, &fsid, sizeof(fsid));
   ::close(fd);
 
+  int ret = 0;
+
   open_journal();
   if (journal) {
-    int err = journal->create();
-    if (err < 0) {
+    ret = journal->create();
+    if (ret)
       dout(0) << "mkjournal error creating journal on " << journalpath << dendl;
-    } else {
+    else
       dout(0) << "mkjournal created journal on " << journalpath << dendl;
-    }
     delete journal;
     journal = 0;
   }
-  return 0;
+  return ret;
 }
 
 
@@ -459,14 +754,27 @@ int FileStore::_detect_fs()
     }
   }
 
-  // btrfs?
   int fd = ::open(basedir.c_str(), O_RDONLY);
   if (fd < 0)
     return -errno;
 
+  // fiemap?
+  struct fiemap *fiemap;
+  int r = do_fiemap(fd, 0, 1, &fiemap);
+  if (r == -EOPNOTSUPP) {
+    dout(0) << "mount FIEMAP ioctl is NOT supported" << dendl;
+    ioctl_fiemap = false;
+  } else {
+    dout(0) << "mount FIEMAP ioctl is supported" << dendl;
+    ioctl_fiemap = true;
+  }
+
   struct statfs st;
-  int r = ::fstatfs(fd, &st);
-  if (r == 0 && st.f_type == 0x9123683E) {
+  r = ::fstatfs(fd, &st);
+  if (r < 0)
+    return -errno;
+
+  if (st.f_type == 0x9123683E) {
     dout(0) << "mount detected btrfs" << dendl;      
     btrfs = true;
 
@@ -506,13 +814,80 @@ int FileStore::_detect_fs()
 
     if (g_conf.filestore_btrfs_snap && !btrfs_snap_destroy) {
       dout(0) << "mount btrfs snaps enabled, but no SNAP_DESTROY ioctl (from kernel 2.6.32+)" << dendl;
-      cerr << TEXT_RED
-	   << " ** ERROR: 'filestore btrfs snap' is enabled (for safe transactions, rollback),\n"
-	   << "           but btrfs does not support the SNAP_DESTROY ioctl (added in\n"
-	   << "           Linux 2.6.32).\n"
+      cerr << TEXT_YELLOW
+	   << " ** WARNING: 'filestore btrfs snap' was enabled (for safe transactions, rollback),\n"
+	   << "             but btrfs does not support the SNAP_DESTROY ioctl (added in\n"
+	   << "             Linux 2.6.32).  Disabling.\n"
 	   << TEXT_NORMAL;
-      return -ENOTTY;
+      g_conf.filestore_btrfs_snap = false;
     }
+
+    // start_sync?
+    __u64 transid = 0;
+    r = ::ioctl(fd, BTRFS_IOC_START_SYNC, &transid);
+    dout(0) << "mount btrfs START_SYNC got " << r << " " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+    if (r == 0 && transid > 0) {
+      dout(0) << "mount btrfs START_SYNC is supported (transid " << transid << ")" << dendl;
+
+      // do we have wait_sync too?
+      r = ::ioctl(fd, BTRFS_IOC_WAIT_SYNC, &transid);
+      if (r == 0 || r == -ERANGE) {
+	dout(0) << "mount btrfs WAIT_SYNC is supported" << dendl;
+	btrfs_wait_sync = true;
+      } else {
+	dout(0) << "mount btrfs WAIT_SYNC is NOT supported: " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+      }
+    } else {
+      dout(0) << "mount btrfs START_SYNC is NOT supported: " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+    }
+
+    if (btrfs_wait_sync) {
+      // async snap creation?
+      struct btrfs_ioctl_vol_args vol_args;
+      vol_args.fd = 0;
+      strcpy(vol_args.name, "async_snap_test");
+
+      struct btrfs_ioctl_vol_args_v2 async_args;
+      async_args.fd = fd;
+      async_args.flags = BTRFS_SUBVOL_CREATE_ASYNC;
+      strcpy(async_args.name, "async_snap_test");
+
+      // remove old one, first
+      struct stat st;
+      if (::fstatat(fd, vol_args.name, &st, 0) == 0) {
+	dout(0) << "mount btrfs removing old async_snap_test" << dendl;
+	r = ::ioctl(fd, BTRFS_IOC_SNAP_DESTROY, &vol_args);
+	if (r != 0)
+	  dout(0) << "mount  failed to remove old async_snap_test: " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+      }
+
+      r = ::ioctl(fd, BTRFS_IOC_SNAP_CREATE_V2, &async_args);
+      dout(0) << "mount btrfs SNAP_CREATE_V2 got " << r << " " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+      if (r == 0 || errno == EEXIST) {
+	dout(0) << "mount btrfs SNAP_CREATE_V2 is supported" << dendl;
+	btrfs_snap_create_v2 = true;
+      
+	// clean up
+	r = ::ioctl(fd, BTRFS_IOC_SNAP_DESTROY, &vol_args);
+	if (r != 0) {
+	  dout(0) << "mount btrfs SNAP_DESTROY failed: " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+	}
+      } else {
+	dout(0) << "mount btrfs SNAP_CREATE_V2 is NOT supported: "
+		<< strerror_r(-r, buf, sizeof(buf)) << dendl;
+      }
+    }
+
+    if (g_conf.filestore_btrfs_snap && !btrfs_snap_create_v2) {
+      dout(0) << "mount WARNING: btrfs snaps enabled, but no SNAP_CREATE_V2 ioctl (from kernel 2.6.37+)" << dendl;
+      cerr << TEXT_YELLOW
+	   << " ** WARNING: 'filestore btrfs snap' is enabled (for safe transactions,\n"	 
+	   << "             rollback), but btrfs does not support the SNAP_CREATE_V2 ioctl\n"
+	   << "             (added in Linux 2.6.37).  Expect slow btrfs sync/commit\n"
+	   << "             performance.\n"
+	   << TEXT_NORMAL;
+    }
+
   } else {
     dout(0) << "mount did NOT detect btrfs" << dendl;
     btrfs = false;
@@ -524,6 +899,18 @@ int FileStore::_detect_fs()
 int FileStore::_sanity_check_fs()
 {
   // sanity check(s)
+
+  if ((int)g_conf.filestore_journal_writeahead +
+      (int)g_conf.filestore_journal_parallel +
+      (int)g_conf.filestore_journal_trailing > 1) {
+    dout(0) << "mount ERROR: more than one of filestore journal {writeahead,parallel,trailing} enabled" << dendl;
+    cerr << TEXT_RED 
+	 << " ** WARNING: more than one of 'filestore journal {writeahead,parallel,trailing}'\n"
+	 << "             is enabled in ceph.conf.  You must choose a single journal mode."
+	 << std::endl;
+    return -EINVAL;
+  }
+
   if (!btrfs) {
     if (!journal || !g_conf.filestore_journal_writeahead) {
       dout(0) << "mount WARNING: no btrfs, and no journal in writeahead mode; data may be lost" << dendl;
@@ -562,6 +949,36 @@ int FileStore::_sanity_check_fs()
   }
 
   return 0;
+}
+
+
+int FileStore::read_op_seq(const char *fn, uint64_t *seq)
+{
+  int op_fd = ::open(current_op_seq_fn, O_CREAT|O_RDWR, 0644);
+  if (op_fd < 0)
+    return op_fd;
+
+  char s[40];
+  int l = ::read(op_fd, s, sizeof(s));
+  if (l >= 0) {
+    s[l] = 0;
+    *seq = atoll(s);
+  } else {
+    char buf[80];
+    dout(0) << "error reading " << current_op_seq_fn << ": "
+     << strerror_r(errno, buf, sizeof(buf)) << dendl;
+  }
+
+  return op_fd;
+}
+
+int FileStore::write_op_seq(int fd, uint64_t seq)
+{
+  char s[30];
+  int ret;
+  snprintf(s, sizeof(s), "%" PRId64 "\n", seq);
+  ret = ::pwrite(fd, s, strlen(s), 0);
+  return ret;
 }
 
 int FileStore::mount() 
@@ -631,12 +1048,44 @@ int FileStore::mount()
       dout(0) << "mount WARNING: not btrfs, store may be in inconsistent state" << dendl;
     } else {
       uint64_t cp = snaps.back();
-      btrfs_ioctl_vol_args snapargs;
+      uint64_t curr_seq;
+
+      int curr_fd = read_op_seq(current_op_seq_fn, &curr_seq);
+      assert(curr_fd >= 0);
+      close(curr_fd);
+      dout(10) << "*** curr_seq=" << curr_seq << " cp=" << cp << dendl;
+     
+      if (cp != curr_seq && !g_conf.osd_use_stale_snap) { 
+        dout(0) << "\n"
+             << " ** ERROR: current volume data version is not equal to snapshotted version\n"
+	     << "           which can lead to data inconsistency. \n"
+	     << "           Current version=" << curr_seq << " snapshot version=" << cp << "\n"
+	     << "           Startup with snapshotted version can be forced using the\n"
+             <<"            'osd use stale snap = true' config option.\n"
+	     << dendl;
+        cerr << TEXT_RED
+	     << " ** ERROR: current volume data version is not equal to snapshotted version\n"
+	     << "           which can lead to data inconsistency. \n"
+	     << "           Current version=" << curr_seq << " snapshot version=" << cp << "\n"
+	     << "           Startup with snapshotted version can be forced using the\n"
+             <<"            'osd use stale snap = true' config option.\n"
+	     << TEXT_NORMAL;
+        exit(1);
+      }
+
+      if (cp != curr_seq) {
+        dout(0) << "WARNING: user forced start with data sequence mismatch: curr=" << curr_seq << " snap_seq=" << cp << dendl;
+        cerr << TEXT_YELLOW
+	     << " ** WARNING: forcing the use of stale snapshot data\n" << TEXT_NORMAL;
+      }
 
       // drop current
-      snapargs.fd = 0;
-      strcpy(snapargs.name, "current");
-      int r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_DESTROY, &snapargs);
+      btrfs_ioctl_vol_args vol_args;
+      vol_args.fd = 0;
+      strcpy(vol_args.name, "current");
+      int r = ::ioctl(basedir_fd,
+		      BTRFS_IOC_SNAP_DESTROY,
+		      &vol_args);
       if (r) {
 	char buf[80];
 	dout(0) << "error removing old current subvol: " << strerror_r(errno, buf, sizeof(buf)) << dendl;
@@ -649,37 +1098,74 @@ int FileStore::mount()
 	}
       }
       assert(r == 0);
-      
+
       // roll back
       char s[PATH_MAX];
       snprintf(s, sizeof(s), "%s/" COMMIT_SNAP_ITEM, basedir.c_str(), (long long unsigned)cp);
-      snapargs.fd = ::open(s, O_RDONLY);
-      r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE, &snapargs);
+      vol_args.fd = ::open(s, O_RDONLY);
+      r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE, &vol_args);
       assert(r == 0);
-      ::close(snapargs.fd);
+      ::close(vol_args.fd);
       dout(10) << "mount rolled back to consistent snap " << cp << dendl;
       snaps.pop_back();
+
+      assert(curr_fd >= 0);
+      if (cp != curr_seq) {
+        curr_fd = read_op_seq(current_op_seq_fn, &curr_seq);
+        /* we'll use the higher version from now on */
+        curr_seq = cp;
+        write_op_seq(curr_fd, curr_seq);
+      }
+      close(curr_fd);
     }
   }
+
+  uint64_t initial_op_seq = 0;
 
   current_fd = ::open(current_fn, O_RDONLY);
   assert(current_fd >= 0);
 
-  // init op_seq
-  op_fd = ::open(current_op_seq_fn, O_CREAT|O_RDWR, 0644);
-  assert(op_fd >= 0);
-
-  uint64_t initial_op_seq = 0;
-  {
-    char s[40];
-    int l = ::read(op_fd, s, sizeof(s));
-    s[l] = 0;
-    initial_op_seq = atoll(s);
-  }
+  op_fd = read_op_seq(current_op_seq_fn, &initial_op_seq);
+  assert (op_fd >= 0);
   dout(5) << "mount op_seq is " << initial_op_seq << dendl;
 
   // journal
   open_journal();
+
+  // select journal mode?
+  if (journal) {
+    if (!g_conf.filestore_journal_writeahead &&
+	!g_conf.filestore_journal_parallel &&
+	!g_conf.filestore_journal_trailing) {
+      if (!btrfs) {
+	g_conf.filestore_journal_writeahead = true;
+	dout(0) << "mount: enabling WRITEAHEAD journal mode: btrfs not detected" << dendl;
+      } else if (!g_conf.filestore_btrfs_snap) {
+	g_conf.filestore_journal_writeahead = true;
+	dout(0) << "mount: enabling WRITEAHEAD journal mode: 'filestore btrfs snap' mode is not enabled" << dendl;
+      } else if (!btrfs_snap_create_v2) {
+	g_conf.filestore_journal_writeahead = true;
+	dout(0) << "mount: enabling WRITEAHEAD journal mode: btrfs SNAP_CREATE_V2 ioctl not detected (v2.6.37+)" << dendl;
+      } else {
+	g_conf.filestore_journal_parallel = true;
+	dout(0) << "mount: enabling PARALLEL journal mode: btrfs, SNAP_CREATE_V2 detected and 'filestore btrfs snap' mode is enabled" << dendl;
+      }
+    } else {
+      if (g_conf.filestore_journal_writeahead)
+	dout(0) << "mount: WRITEAHEAD journal mode explicitly enabled in conf" << dendl;
+      if (g_conf.filestore_journal_parallel)
+	dout(0) << "mount: PARALLEL journal mode explicitly enabled in conf" << dendl;
+      if (g_conf.filestore_journal_trailing)
+	dout(0) << "mount: TRAILING journal mode explicitly enabled in conf" << dendl;
+    }
+    if (g_conf.filestore_journal_writeahead)
+      journal->set_wait_on_full(true);
+  }
+
+  r = _sanity_check_fs();
+  if (r < 0)
+    return r;
+
   r = journal_replay(initial_op_seq);
   if (r < 0) {
     char buf[40];
@@ -692,17 +1178,14 @@ int FileStore::mount()
 
     return r;
   }
+
   journal_start();
+
   sync_thread.create();
   op_tp.start();
   flusher_thread.create();
   op_finisher.start();
   ondisk_finisher.start();
-
-  if (journal && g_conf.filestore_journal_writeahead)
-    journal->set_wait_on_full(true);
-
-  _sanity_check_fs();
 
   // all okay.
   return 0;
@@ -747,7 +1230,7 @@ int FileStore::umount()
 
 /// -----------------------------
 
-void FileStore::queue_op(Sequencer *posr, uint64_t op_seq, list<Transaction*>& tls,
+void FileStore::queue_op(OpSequencer *osr, uint64_t op_seq, list<Transaction*>& tls,
 			 Context *onreadable, Context *onreadable_sync)
 {
   uint64_t bytes = 0, ops = 0;
@@ -765,7 +1248,7 @@ void FileStore::queue_op(Sequencer *posr, uint64_t op_seq, list<Transaction*>& t
   // mark apply start _now_, because we need to drain the entire apply
   // queue during commit in order to put the store in a consistent
   // state.
-  op_apply_start(op_seq);
+  _op_apply_start(op_seq);
 
   Op *o = new Op;
   o->op = op_seq;
@@ -777,37 +1260,36 @@ void FileStore::queue_op(Sequencer *posr, uint64_t op_seq, list<Transaction*>& t
 
   op_tp.lock();
 
-  OpSequencer *osr;
-  if (!posr)
-    posr = &default_osr;
-  if (posr->p) {
-    osr = (OpSequencer *)posr->p;
-    dout(10) << "queue_op existing osr " << osr << "/" << osr->parent << dendl; //<< " w/ q " << osr->q << dendl;
-  } else {
-    osr = new OpSequencer;
-    osr->parent = posr;
-    posr->p = (void *)osr;
-    dout(10) << "queue_op new osr " << osr << "/" << osr->parent << dendl;
-  }
-  osr->q.push_back(o);
+  osr->queue(o);
 
+  op_queue_len++;
+  op_queue_bytes += bytes;
+
+  op_tp.unlock();
+
+  dout(10) << "queue_op " << o << " seq " << op_seq << " " << bytes << " bytes"
+	   << "   (queue has " << op_queue_len << " ops and " << op_queue_bytes << " bytes)"
+	   << dendl;
+  op_wq.queue(osr);
+}
+
+void FileStore::op_queue_throttle()
+{
+  op_tp.lock();
   while ((g_conf.filestore_queue_max_ops && op_queue_len >= (unsigned)g_conf.filestore_queue_max_ops) ||
 	 (g_conf.filestore_queue_max_bytes && op_queue_bytes >= (unsigned)g_conf.filestore_queue_max_bytes)) {
-    dout(2) << "queue_op " << o << " throttle: "
+    dout(2) << "throttle: "
 	     << op_queue_len << " > " << g_conf.filestore_queue_max_ops << " ops || "
 	     << op_queue_bytes << " > " << g_conf.filestore_queue_max_bytes << dendl;
     op_tp.wait(op_throttle_cond);
   }
   op_tp.unlock();
-
-  dout(10) << "queue_op " << o << " seq " << op_seq << " " << bytes << " bytes" << dendl;
-  op_wq.queue(osr);
 }
 
 void FileStore::_do_op(OpSequencer *osr)
 {
-  osr->lock.Lock();
-  Op *o = osr->q.front();
+  osr->apply_lock.Lock();
+  Op *o = osr->peek_queue();
 
   dout(10) << "_do_op " << o << " " << o->op << " osr " << osr << "/" << osr->parent << " start" << dendl;
   int r = do_transactions(o->tls, o->op);
@@ -822,18 +1304,10 @@ void FileStore::_do_op(OpSequencer *osr)
 
 void FileStore::_finish_op(OpSequencer *osr)
 {
-  Op *o = osr->q.front();
-  osr->q.pop_front();
+  Op *o = osr->dequeue();
   
-  if (osr->q.empty()) {
-    dout(10) << "_finish_op last op " << o << " on osr " << osr << "/" << osr->parent << dendl;
-    osr->parent->p = NULL;
-    osr->lock.Unlock();  // locked in _do_op
-    delete osr;
-  } else {
-    dout(10) << "_finish_op on osr " << osr << "/" << osr->parent << dendl; // << " q now " << osr->q << dendl;
-    osr->lock.Unlock();  // locked in _do_op
-  }
+  dout(10) << "_finish_op on osr " << osr << "/" << osr->parent << dendl;
+  osr->apply_lock.Unlock();  // locked in _do_op
 
   // called with tp lock held
   op_queue_len--;
@@ -875,13 +1349,13 @@ void FileStore::_finish_op(OpSequencer *osr)
 
 struct C_JournaledAhead : public Context {
   FileStore *fs;
-  ObjectStore::Sequencer *osr;
+  FileStore::OpSequencer *osr;
   uint64_t op;
   list<ObjectStore::Transaction*> tls;
   Context *onreadable, *onreadable_sync;
   Context *ondisk;
 
-  C_JournaledAhead(FileStore *f, ObjectStore::Sequencer *os, uint64_t o, list<ObjectStore::Transaction*>& t,
+  C_JournaledAhead(FileStore *f, FileStore::OpSequencer *os, uint64_t o, list<ObjectStore::Transaction*>& t,
 		   Context *onr, Context *ond, Context *onrsync) :
     fs(f), osr(os), op(o), tls(t), onreadable(onr), onreadable_sync(onrsync), ondisk(ond) { }
   void finish(int r) {
@@ -896,45 +1370,68 @@ int FileStore::queue_transaction(Sequencer *osr, Transaction *t)
   return queue_transactions(osr, tls, new C_DeleteTransaction(t));
 }
 
-int FileStore::queue_transactions(Sequencer *osr, list<Transaction*> &tls,
+int FileStore::queue_transactions(Sequencer *posr, list<Transaction*> &tls,
 				  Context *onreadable, Context *ondisk,
 				  Context *onreadable_sync)
 {
+  // set up the sequencer
+  OpSequencer *osr;
+  if (!posr)
+    posr = &default_osr;
+  if (posr->p) {
+    osr = (OpSequencer *)posr->p;
+    dout(10) << "queue_transactions existing osr " << osr << "/" << osr->parent << dendl; //<< " w/ q " << osr->q << dendl;
+  } else {
+    osr = new OpSequencer;
+    osr->parent = posr;
+    posr->p = osr;
+    dout(10) << "queue_transactions new osr " << osr << "/" << osr->parent << dendl;
+  }
+
   if (journal && journal->is_writeable()) {
     if (g_conf.filestore_journal_parallel) {
 
-      journal->throttle();
+      // FIXME: these throttle blocks can build up many threads, and
+      // then let them all (too many!)  through when some space is
+      // available.
 
-      uint64_t op = op_journal_start(0);
+      journal->throttle();   // make sure we're not ahead of the jouranl
+      op_queue_throttle();   // make sure the journal isn't getting ahead of our op queue.
+
+      uint64_t op = op_submit_start();
       dout(10) << "queue_transactions (parallel) " << op << " " << tls << dendl;
       
-      journal_transactions(tls, op, ondisk);
+      _op_journal_transactions(tls, op, ondisk);
       
       // queue inside journal lock, to preserve ordering
       queue_op(osr, op, tls, onreadable, onreadable_sync);
       
-      op_journal_finish();
+      op_submit_finish(op);
       return 0;
     }
     else if (g_conf.filestore_journal_writeahead) {
-      uint64_t op = op_journal_start(0);
+      
+      journal->throttle();   // make sure we're not ahead of the journal
+      op_queue_throttle();   // make sure the journal isn't getting ahead of our op queue.
+
+      uint64_t op = op_submit_start();
       dout(10) << "queue_transactions (writeahead) " << op << " " << tls << dendl;
-      journal_transactions(tls, op,
-			   new C_JournaledAhead(this, osr, op, tls, onreadable, ondisk, onreadable_sync));
-      op_journal_finish();
+      osr->queue_journal(op);
+      _op_journal_transactions(tls, op,
+			       new C_JournaledAhead(this, osr, op, tls, onreadable, ondisk, onreadable_sync));
+      op_submit_finish(op);
       return 0;
     }
   }
 
-  uint64_t op_seq = op_apply_start(0);
-  dout(10) << "queue_transactions (trailing journal) " << op_seq << " " << tls << dendl;
-  int r = do_transactions(tls, op_seq);
-  op_apply_finish(op_seq);
+  uint64_t op = op_submit_start();
+  dout(10) << "queue_transactions (trailing journal) " << op << " " << tls << dendl;
+
+  _op_apply_start(op);
+  int r = do_transactions(tls, op);
     
   if (r >= 0) {
-    op_journal_start(op_seq);
-    journal_transactions(tls, op_seq, ondisk);
-    op_journal_finish();
+    _op_journal_transactions(tls, op, ondisk);
   } else {
     delete ondisk;
   }
@@ -947,17 +1444,27 @@ int FileStore::queue_transactions(Sequencer *osr, list<Transaction*> &tls,
   }
   op_finisher.queue(onreadable, r);
 
+  op_submit_finish(op);
+  op_apply_finish(op);
+
   return r;
 }
 
-void FileStore::_journaled_ahead(Sequencer *osr, uint64_t op,
+void FileStore::_journaled_ahead(OpSequencer *osr, uint64_t op,
 				 list<Transaction*> &tls,
 				 Context *onreadable, Context *ondisk,
 				 Context *onreadable_sync)
 {
   dout(10) << "_journaled_ahead " << op << " " << tls << dendl;
+
+  op_queue_throttle();
+
+  osr->dequeue_journal();
+
   // this should queue in order because the journal does it's completions in order.
+  journal_lock.Lock();
   queue_op(osr, op, tls, onreadable, onreadable_sync);
+  journal_lock.Unlock();
 
   // do ondisk completions async, to prevent any onreadable_sync completions
   // getting blocked behind an ondisk completion.
@@ -1007,37 +1514,21 @@ unsigned FileStore::apply_transaction(Transaction &t,
 unsigned FileStore::apply_transactions(list<Transaction*> &tls,
 				       Context *ondisk)
 {
+  // use op pool
+  Cond my_cond;
+  Mutex my_lock("FileStore::apply_transaction::my_lock");
   int r = 0;
-
-  if (journal && journal->is_writeable() &&
-      (g_conf.filestore_journal_parallel || g_conf.filestore_journal_writeahead)) {
-    // use op pool
-    Cond my_cond;
-    Mutex my_lock("FileStore::apply_transaction::my_lock");
-    bool done;
-    C_SafeCond *onreadable = new C_SafeCond(&my_lock, &my_cond, &done, &r);
-
-    dout(10) << "apply queued" << dendl;
-    queue_transactions(NULL, tls, onreadable, ondisk);
-    
-    my_lock.Lock();
-    while (!done)
-      my_cond.Wait(my_lock);
-    my_lock.Unlock();
-    dout(10) << "apply done r = " << r << dendl;
-  } else {
-    uint64_t op_seq = op_apply_start(0);
-    r = do_transactions(tls, op_seq);
-    op_apply_finish(op_seq);
-
-    if (r >= 0) {
-      op_journal_start(op_seq);
-      journal_transactions(tls, op_seq, ondisk);
-      op_journal_finish();
-    } else {
-      delete ondisk;
-    }
-  }
+  bool done;
+  C_SafeCond *onreadable = new C_SafeCond(&my_lock, &my_cond, &done, &r);
+  
+  dout(10) << "apply queued" << dendl;
+  queue_transactions(NULL, tls, onreadable, ondisk);
+  
+  my_lock.Lock();
+  while (!done)
+    my_cond.Wait(my_lock);
+  my_lock.Unlock();
+  dout(10) << "apply done r = " << r << dendl;
   return r;
 }
 
@@ -1103,12 +1594,13 @@ unsigned FileStore::_do_transaction(Transaction& t)
 
   while (t.have_op()) {
     int op = t.get_op();
+    int r = 0;
     switch (op) {
     case Transaction::OP_TOUCH:
       {
 	coll_t cid = t.get_cid();
 	sobject_t oid = t.get_oid();
-	_touch(cid, oid);
+	r = _touch(cid, oid);
       }
       break;
       
@@ -1120,7 +1612,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	uint64_t len = t.get_length();
 	bufferlist bl;
 	t.get_bl(bl);
-	_write(cid, oid, off, len, bl);
+	r = _write(cid, oid, off, len, bl);
       }
       break;
       
@@ -1130,7 +1622,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	sobject_t oid = t.get_oid();
 	uint64_t off = t.get_length();
 	uint64_t len = t.get_length();
-	_zero(cid, oid, off, len);
+	r = _zero(cid, oid, off, len);
       }
       break;
       
@@ -1149,7 +1641,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	coll_t cid = t.get_cid();
 	sobject_t oid = t.get_oid();
 	uint64_t off = t.get_length();
-	_truncate(cid, oid, off);
+	r = _truncate(cid, oid, off);
       }
       break;
       
@@ -1157,7 +1649,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
       {
 	coll_t cid = t.get_cid();
 	sobject_t oid = t.get_oid();
-	_remove(cid, oid);
+	r = _remove(cid, oid);
       }
       break;
       
@@ -1168,7 +1660,10 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	string name = t.get_attrname();
 	bufferlist bl;
 	t.get_bl(bl);
-	_setattr(cid, oid, name.c_str(), bl.c_str(), bl.length());
+	r = _setattr(cid, oid, name.c_str(), bl.c_str(), bl.length());
+	if (r == -ENOSPC)
+	  dout(0) << " ENOSPC on setxattr on " << cid << "/" << oid
+		  << " name " << name << " size " << bl.length() << dendl;
       }
       break;
       
@@ -1178,8 +1673,10 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	sobject_t oid = t.get_oid();
 	map<string, bufferptr> aset;
 	t.get_attrset(aset);
-	_setattrs(cid, oid, aset);
-      }
+	r = _setattrs(cid, oid, aset);
+  	if (r == -ENOSPC)
+	  dout(0) << " ENOSPC on setxattrs on " << cid << "/" << oid << dendl;
+    }
       break;
 
     case Transaction::OP_RMATTR:
@@ -1187,7 +1684,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	coll_t cid = t.get_cid();
 	sobject_t oid = t.get_oid();
 	string name = t.get_attrname();
-	_rmattr(cid, oid, name.c_str());
+	r = _rmattr(cid, oid, name.c_str());
       }
       break;
 
@@ -1195,7 +1692,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
       {
 	coll_t cid = t.get_cid();
 	sobject_t oid = t.get_oid();
-	_rmattrs(cid, oid);
+	r = _rmattrs(cid, oid);
       }
       break;
       
@@ -1204,7 +1701,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	coll_t cid = t.get_cid();
 	sobject_t oid = t.get_oid();
 	sobject_t noid = t.get_oid();
-	_clone(cid, oid, noid);
+	r = _clone(cid, oid, noid);
       }
       break;
 
@@ -1215,21 +1712,21 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	sobject_t noid = t.get_oid();
  	uint64_t off = t.get_length();
 	uint64_t len = t.get_length();
-	_clone_range(cid, oid, noid, off, len);
+	r = _clone_range(cid, oid, noid, off, len);
       }
       break;
 
     case Transaction::OP_MKCOLL:
       {
 	coll_t cid = t.get_cid();
-	_create_collection(cid);
+	r = _create_collection(cid);
       }
       break;
 
     case Transaction::OP_RMCOLL:
       {
 	coll_t cid = t.get_cid();
-	_destroy_collection(cid);
+	r = _destroy_collection(cid);
       }
       break;
 
@@ -1238,7 +1735,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	coll_t ocid = t.get_cid();
 	coll_t ncid = t.get_cid();
 	sobject_t oid = t.get_oid();
-	_collection_add(ocid, ncid, oid);
+	r = _collection_add(ocid, ncid, oid);
       }
       break;
 
@@ -1246,7 +1743,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
        {
 	coll_t cid = t.get_cid();
 	sobject_t oid = t.get_oid();
-	_collection_remove(cid, oid);
+	r = _collection_remove(cid, oid);
        }
       break;
 
@@ -1256,7 +1753,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	string name = t.get_attrname();
 	bufferlist bl;
 	t.get_bl(bl);
-	_collection_setattr(cid, name.c_str(), bl.c_str(), bl.length());
+	r = _collection_setattr(cid, name.c_str(), bl.c_str(), bl.length());
       }
       break;
 
@@ -1264,7 +1761,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
       {
 	coll_t cid = t.get_cid();
 	string name = t.get_attrname();
-	_collection_rmattr(cid, name.c_str());
+	r = _collection_rmattr(cid, name.c_str());
       }
       break;
 
@@ -1272,9 +1769,32 @@ unsigned FileStore::_do_transaction(Transaction& t)
       _start_sync();
       break;
 
+    case Transaction::OP_COLL_RENAME:
+      {
+	coll_t cid(t.get_cid());
+	coll_t ncid(t.get_cid());
+	r = _collection_rename(cid, ncid);
+      }
+      break;
+
     default:
       cerr << "bad op " << op << std::endl;
       assert(0);
+    }
+
+    if (r == -ENOSPC) {
+      // For now, if we hit _any_ ENOSPC, crash, before we do any damage
+      // by partially applying transactions.
+
+      // XXX HACK: if it was an setxattr op, silently fail, until we have a better workaround XXX
+      if (op == Transaction::OP_SETATTR || op == Transaction::OP_SETATTRS)
+	dout(0) << "WARNING: ignoring setattr ENOSPC failure, until we implement a workaround for extN"
+		<< " xattr limitations" << dendl;
+      else
+	assert(0 == "ENOSPC handling not implemented");
+    }
+    if (r == -EIO) {
+      assert(0 == "EIO handling not implemented");
     }
   }
   
@@ -1345,6 +1865,81 @@ int FileStore::read(coll_t cid, const sobject_t& oid,
   return r;
 }
 
+int FileStore::fiemap(coll_t cid, const sobject_t& oid,
+                    uint64_t offset, size_t len,
+                    bufferlist& bl)
+{
+
+  if (!ioctl_fiemap) {
+    map<off_t, size_t> m;
+    m[offset] = len;
+    ::encode(m, bl);
+    return 0;
+  }
+
+
+  char fn[PATH_MAX];
+  struct fiemap *fiemap = NULL;
+  map<off_t, size_t> extmap;
+
+  get_coname(cid, oid, fn, sizeof(fn));
+
+  dout(15) << "fiemap " << fn << " " << offset << "~" << len << dendl;
+
+  int r;
+  int fd = ::open(fn, O_RDONLY);
+  if (fd < 0) {
+    char buf[80];
+    dout(10) << "read couldn't open " << fn << " errno " << errno << " " << strerror_r(errno, buf, sizeof(buf)) << dendl;
+    r = -errno;
+  } else {
+    uint64_t i;
+
+    r = do_fiemap(fd, offset, len, &fiemap);
+    if (r < 0)
+      goto done;
+
+    if (fiemap->fm_mapped_extents == 0)
+      goto done;
+
+    struct fiemap_extent *extent = &fiemap->fm_extents[0];
+
+    /* start where we were asked to start */
+    if (extent->fe_logical < offset) {
+      extent->fe_length -= offset - extent->fe_logical;
+      extent->fe_logical = offset;
+    }
+
+    i = 0;
+
+    while (i < fiemap->fm_mapped_extents) {
+      struct fiemap_extent *next = extent + 1;
+
+      /* try to merge extents */
+      while ((i < fiemap->fm_mapped_extents - 1) &&
+             (extent->fe_logical + extent->fe_length == next->fe_logical)) {
+          next->fe_length += extent->fe_length;
+          next->fe_logical = extent->fe_logical;
+          extent = next;
+          next = extent + 1;
+          i++;
+      }
+
+      if (extent->fe_logical + extent->fe_length > len)
+        extent->fe_length = len - extent->fe_logical;
+      extmap[extent->fe_logical] = extent->fe_length;
+      i++;
+    }
+  }
+
+done:
+  if (r >= 0)
+    ::encode(extmap, bl);
+
+  dout(10) << "fiemap " << fn << " " << offset << "~" << len << " = " << r << " num extents=" << extmap.size() << dendl;
+  free(fiemap);
+  return r;
+}
 
 
 int FileStore::_remove(coll_t cid, const sobject_t& oid) 
@@ -1485,13 +2080,13 @@ int FileStore::_clone(coll_t cid, const sobject_t& oldoid, const sobject_t& newo
     dout(10) << "clone " << ofn << " -> " << nfn << " READ+WRITE" << dendl;
     r = _do_clone_range(o, n, 0, st.st_size);
   }
-  if (r < 0) r = -errno;
+  if (r < 0)
+    r = -errno;
 
- out:
   ::close(n);
- out2:
+ out:
   ::close(o);
-  
+ out2:
   dout(10) << "clone " << ofn << " -> " << nfn << " = " << r << dendl;
   return 0;
 }
@@ -1652,8 +2247,6 @@ void FileStore::flusher_entry()
 
 void FileStore::sync_entry()
 {
-  Cond othercond;
-
   lock.Lock();
   while (!stop) {
     utime_t max_interval;
@@ -1661,21 +2254,29 @@ void FileStore::sync_entry()
     utime_t min_interval;
     min_interval.set_from_double(g_conf.filestore_min_sync_interval);
 
-    dout(20) << "sync_entry waiting for max_interval " << max_interval << dendl;
     utime_t startwait = g_clock.now();
+    if (!force_sync) {
+      dout(20) << "sync_entry waiting for max_interval " << max_interval << dendl;
+      sync_cond.WaitInterval(lock, max_interval);
+    } else {
+      dout(20) << "sync_entry not waiting, force_sync set" << dendl;
+    }
 
-    sync_cond.WaitInterval(lock, max_interval);
-
-    // wait for at least the min interval
-    utime_t woke = g_clock.now();
-    woke -= startwait;
-    dout(20) << "sync_entry woke after " << woke << dendl;
-    if (woke < min_interval) {
-      utime_t t = min_interval;
-      t -= woke;
-      dout(20) << "sync_entry waiting for another " << t 
-	       << " to reach min interval " << min_interval << dendl;
-      othercond.WaitInterval(lock, t);
+    if (force_sync) {
+      dout(20) << "sync_entry force_sync set" << dendl;
+      force_sync = false;
+    } else {
+      // wait for at least the min interval
+      utime_t woke = g_clock.now();
+      woke -= startwait;
+      dout(20) << "sync_entry woke after " << woke << dendl;
+      if (woke < min_interval) {
+	utime_t t = min_interval;
+	t -= woke;
+	dout(20) << "sync_entry waiting for another " << t 
+		 << " to reach min interval " << min_interval << dendl;
+	sync_cond.WaitInterval(lock, t);
+      }
     }
 
     list<Context*> fin;
@@ -1691,39 +2292,68 @@ void FileStore::sync_entry()
       sync_epoch++;
 
       dout(15) << "sync_entry committing " << cp << " sync_epoch " << sync_epoch << dendl;
-      char s[30];
-      sprintf(s, "%lld\n", (long long unsigned)cp);
-      ::pwrite(op_fd, s, strlen(s), 0);
+      write_op_seq(op_fd, cp);
 
       bool do_snap = btrfs && g_conf.filestore_btrfs_snap;
 
       if (do_snap) {
-	btrfs_ioctl_vol_args snapargs;
-	snapargs.fd = current_fd;
-	snprintf(snapargs.name, sizeof(snapargs.name), COMMIT_SNAP_ITEM, (long long unsigned)cp);
-	dout(10) << "taking snap '" << snapargs.name << "'" << dendl;
-	int r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE, &snapargs);
-	if (r) {
+
+	if (btrfs_snap_create_v2) {
+	  // be smart!
+	  struct btrfs_ioctl_vol_args_v2 async_args;
+	  async_args.fd = current_fd;
+	  async_args.flags = BTRFS_SUBVOL_CREATE_ASYNC;
+	  snprintf(async_args.name, sizeof(async_args.name), COMMIT_SNAP_ITEM,
+		   (long long unsigned)cp);
+
+	  dout(10) << "taking async snap '" << async_args.name << "'" << dendl;
+	  int r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE_V2, &async_args);
 	  char buf[100];
-	  dout(0) << "snap create '" << snapargs.name << "' got " << r
-		  << " " << strerror_r(r < 0 ? errno : 0, buf, sizeof(buf)) << dendl;
+	  dout(20) << "async snap create '" << async_args.name
+		   << "' transid " << async_args.transid
+		   << " got " << r << " " << strerror_r(r < 0 ? errno : 0, buf, sizeof(buf)) << dendl;
 	  assert(r == 0);
+	  snaps.push_back(cp);
+
+	  commit_started();
+
+	  // wait for commit
+	  dout(20) << " waiting for transid " << async_args.transid << " to complete" << dendl;
+	  ::ioctl(op_fd, BTRFS_IOC_WAIT_SYNC, &async_args.transid);
+	  dout(20) << " done waiting for transid " << async_args.transid << " to complete" << dendl;
+
+	} else {
+	  // the synchronous snap create does a sync.
+	  struct btrfs_ioctl_vol_args vol_args;
+	  vol_args.fd = current_fd;
+	  snprintf(vol_args.name, sizeof(vol_args.name), COMMIT_SNAP_ITEM,
+		   (long long unsigned)cp);
+
+	  dout(10) << "taking snap '" << vol_args.name << "'" << dendl;
+	  int r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE, &vol_args);
+	  char buf[100];
+	  dout(20) << "snap create '" << vol_args.name << "' got " << r
+		   << " " << strerror_r(r < 0 ? errno : 0, buf, sizeof(buf)) << dendl;
+	  assert(r == 0);
+	  snaps.push_back(cp);
+	  
+	  commit_started();
 	}
-	snaps.push_back(cp);
-      }
+      } else {
+	commit_started();
 
-      commit_started();
-
-      if (!do_snap) {
 	if (btrfs) {
-	  dout(15) << "sync_entry doing btrfs sync" << dendl;
+	  dout(15) << "sync_entry doing btrfs SYNC" << dendl;
 	  // do a full btrfs commit
 	  ::ioctl(op_fd, BTRFS_IOC_SYNC);
-	} else {
+	} else if (g_conf.filestore_fsync_flushes_journal_data) {
 	  dout(15) << "sync_entry doing fsync on " << current_op_seq_fn << dendl;
 	  // make the file system's journal commit.
 	  //  this works with ext3, but NOT ext4
 	  ::fsync(op_fd);  
+	} else {
+	  dout(15) << "sync_entry doing a full sync (!)" << dendl;
+	  ::sync();
 	}
       }
       
@@ -1735,15 +2365,17 @@ void FileStore::sync_entry()
       // remove old snaps?
       if (do_snap) {
 	while (snaps.size() > 2) {
-	  btrfs_ioctl_vol_args snapargs;
-	  snapargs.fd = 0;
-	  snprintf(snapargs.name, sizeof(snapargs.name), COMMIT_SNAP_ITEM, (long long unsigned)snaps.front());
+	  btrfs_ioctl_vol_args vol_args;
+	  vol_args.fd = 0;
+	  snprintf(vol_args.name, sizeof(vol_args.name), COMMIT_SNAP_ITEM,
+		   (long long unsigned)snaps.front());
+
 	  snaps.pop_front();
-	  dout(10) << "removing snap '" << snapargs.name << "'" << dendl;
-	  int r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_DESTROY, &snapargs);
+	  dout(10) << "removing snap '" << vol_args.name << "'" << dendl;
+	  int r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_DESTROY, &vol_args);
 	  if (r) {
 	    char buf[100];
-	    dout(20) << "unable to destroy snap '" << snapargs.name << "' got " << r
+	    dout(20) << "unable to destroy snap '" << vol_args.name << "' got " << r
 		     << " " << strerror_r(r < 0 ? errno : 0, buf, sizeof(buf)) << dendl;
 	  }
 	}
@@ -1757,6 +2389,10 @@ void FileStore::sync_entry()
     fin.clear();
     if (!sync_waiters.empty()) {
       dout(10) << "sync_entry more waiters, committing again" << dendl;
+      goto again;
+    }
+    if (journal && journal->should_commit_now()) {
+      dout(10) << "sync_entry journal says we should commit again (probably is/was full)" << dendl;
       goto again;
     }
   }
@@ -1776,6 +2412,7 @@ void FileStore::_start_sync()
 void FileStore::start_sync()
 {
   Mutex::Locker l(lock);
+  force_sync = true;
   sync_cond.Signal();
 }
 
@@ -1935,8 +2572,8 @@ int FileStore::getattr(coll_t cid, const sobject_t& oid, const char *name,
   char fn[PATH_MAX];
   get_coname(cid, oid, fn, sizeof(fn));
   dout(15) << "getattr " << fn << " '" << name << "' len " << size << dendl;
-  char n[ATTR_MAX];
-  get_attrname(name, n, ATTR_MAX);
+  char n[ATTR_MAX_NAME_LEN];
+  get_attrname(name, n, ATTR_MAX_NAME_LEN);
   int r = do_getxattr(fn, n, value, size);
   dout(10) << "getattr " << fn << " '" << name << "' len " << size << " = " << r << dendl;
   return r;
@@ -1949,8 +2586,8 @@ int FileStore::getattr(coll_t cid, const sobject_t& oid, const char *name, buffe
   char fn[PATH_MAX];
   get_coname(cid, oid, fn, sizeof(fn));
   dout(15) << "getattr " << fn << " '" << name << "'" << dendl;
-  char n[ATTR_MAX];
-  get_attrname(name, n, ATTR_MAX);
+  char n[ATTR_MAX_NAME_LEN];
+  get_attrname(name, n, ATTR_MAX_NAME_LEN);
   int r = _getattr(fn, n, bp);
   dout(10) << "getattr " << fn << " '" << name << "' = " << r << dendl;
   return r;
@@ -1980,8 +2617,8 @@ int FileStore::_setattr(coll_t cid, const sobject_t& oid, const char *name,
   char fn[PATH_MAX];
   get_coname(cid, oid, fn, sizeof(fn));
   dout(15) << "setattr " << fn << " '" << name << "' len " << size << dendl;
-  char n[ATTR_MAX];
-  get_attrname(name, n, ATTR_MAX);
+  char n[ATTR_MAX_NAME_LEN];
+  get_attrname(name, n, ATTR_MAX_NAME_LEN);
   int r = do_setxattr(fn, n, value, size);
   dout(10) << "setattr " << fn << " '" << name << "' len " << size << " = " << r << dendl;
   return r;
@@ -1998,8 +2635,8 @@ int FileStore::_setattrs(coll_t cid, const sobject_t& oid, map<string,bufferptr>
   for (map<string,bufferptr>::iterator p = aset.begin();
        p != aset.end();
        ++p) {
-    char n[ATTR_MAX];
-    get_attrname(p->first.c_str(), n, ATTR_MAX);
+    char n[ATTR_MAX_NAME_LEN];
+    get_attrname(p->first.c_str(), n, ATTR_MAX_NAME_LEN);
     const char *val;
     if (p->second.length())
       val = p->second.c_str();
@@ -2024,8 +2661,8 @@ int FileStore::_rmattr(coll_t cid, const sobject_t& oid, const char *name)
   char fn[PATH_MAX];
   get_coname(cid, oid, fn, sizeof(fn));
   dout(15) << "rmattr " << fn << " '" << name << "'" << dendl;
-  char n[ATTR_MAX];
-  get_attrname(name, n, ATTR_MAX);
+  char n[ATTR_MAX_NAME_LEN];
+  get_attrname(name, n, ATTR_MAX_NAME_LEN);
   int r = do_removexattr(fn, n);
   dout(10) << "rmattr " << fn << " '" << name << "' = " << r << dendl;
   return r;
@@ -2044,8 +2681,8 @@ int FileStore::_rmattrs(coll_t cid, const sobject_t& oid)
   int r = _getattrs(fn, aset);
   if (r >= 0) {
     for (map<string,bufferptr>::iterator p = aset.begin(); p != aset.end(); p++) {
-      char n[ATTR_MAX];
-      get_attrname(p->first.c_str(), n, ATTR_MAX);
+      char n[ATTR_MAX_NAME_LEN];
+      get_attrname(p->first.c_str(), n, ATTR_MAX_NAME_LEN);
       r = do_removexattr(fn, n);
       if (r < 0)
 	break;
@@ -2154,7 +2791,16 @@ int FileStore::_collection_setattrs(coll_t cid, map<string,bufferptr>& aset)
   return r;
 }
 
-
+int FileStore::_collection_rename(const coll_t &cid, const coll_t &ncid)
+{
+  int ret = 0;
+  if (::rename(cid.c_str(), ncid.c_str())) {
+    ret = errno;
+  }
+  dout(10) << "collection_rename '" << cid << "' to '" << ncid << "'"
+	   << ": ret = " << ret << dendl;
+  return ret;
+}
 
 // --------------------------
 // collections
@@ -2176,9 +2822,14 @@ int FileStore::list_collections(vector<coll_t>& ls)
   while (::readdir_r(dir, &sde, &de) == 0) {
     if (!de)
       break;
-    coll_t c;
-    if (parse_coll(de->d_name, c))
-      ls.push_back(c);
+    if (!S_ISDIR(de->d_type << 12))
+      continue;
+    if (de->d_name[0] == '.' &&
+	(de->d_name[1] == '\0' ||
+	 (de->d_name[1] == '.' &&
+	  de->d_name[2] == '\0')))
+      continue;
+    ls.push_back(coll_t(de->d_name));
   }
   
   ::closedir(dir);

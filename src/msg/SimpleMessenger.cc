@@ -34,6 +34,7 @@
 #include <fstream>
 
 #include "common/Timer.h"
+#include "common/signal.h"
 
 #define DOUT_SUBSYS ms
 #undef dout_prefix
@@ -45,28 +46,20 @@ static ostream& _prefix(SimpleMessenger *messenger) {
 
 #include "tcp.cc"
 
-
-// help find socket resource leaks
-//static int sockopen = 0;
-#define closed_socket() //dout(20) << "closed_socket " << --sockopen << dendl;
-#define opened_socket() //dout(20) << "opened_socket " << ++sockopen << dendl;
-
-
-
 /********************************************
  * Accepter
  */
 
-int SimpleMessenger::Accepter::bind(int64_t force_nonce)
+int SimpleMessenger::Accepter::bind(int64_t force_nonce, entity_addr_t &bind_addr, int avoid_port1, int avoid_port2)
 {
   // bind to a socket
   dout(10) << "accepter.bind" << dendl;
   
   int family = g_conf.ms_bind_ipv6 ? AF_INET6 : AF_INET;
-  switch (g_my_addr.get_family()) {
+  switch (bind_addr.get_family()) {
   case AF_INET:
   case AF_INET6:
-    family = g_my_addr.get_family();
+    family = bind_addr.get_family();
     break;
   }
 
@@ -80,32 +73,33 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce)
 	 << strerror_r(errno, buf, sizeof(buf)) << std::endl;
     return -errno;
   }
-  opened_socket();
 
   // reuse addr+port when possible
   int on = 1;
   ::setsockopt(listen_sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 
   // use whatever user specified (if anything)
-  entity_addr_t listen_addr = g_my_addr;
+  entity_addr_t listen_addr = bind_addr;
   listen_addr.set_family(family);
 
   /* bind to port */
-  int rc;
+  int rc = -1;
   if (listen_addr.get_port()) {
     // specific port
     rc = ::bind(listen_sd, (struct sockaddr *) &listen_addr.ss_addr(), sizeof(listen_addr.ss_addr()));
     if (rc < 0) {
       char buf[80];
-      derr(0) << "accepter.bind unable to bind to " << g_my_addr.ss_addr()
+      derr(0) << "accepter.bind unable to bind to " << bind_addr.ss_addr()
 	      << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-      cerr << "accepter.bind unable to bind to " << g_my_addr.ss_addr()
+      cerr << "accepter.bind unable to bind to " << bind_addr.ss_addr()
 	   << ": " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
       return -errno;
     }
   } else {
     // try a range of ports
     for (int port = CEPH_PORT_START; port <= CEPH_PORT_LAST; port++) {
+      if (port == avoid_port1 || port == avoid_port2)
+	continue;
       listen_addr.set_port(port);
       rc = ::bind(listen_sd, (struct sockaddr *) &listen_addr.ss_addr(), sizeof(listen_addr.ss_addr()));
       if (rc == 0)
@@ -113,14 +107,15 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce)
     }
     if (rc < 0) {
       char buf[80];
-      derr(0) << "accepter.bind unable to bind to " << g_my_addr.ss_addr()
+      derr(0) << "accepter.bind unable to bind to " << bind_addr.ss_addr()
 	      << " on any port in range " << CEPH_PORT_START << "-" << CEPH_PORT_LAST
 	      << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-      cerr << "accepter.bind unable to bind to " << g_my_addr.ss_addr()
+      cerr << "accepter.bind unable to bind to " << bind_addr.ss_addr()
 	   << " on any port in range " << CEPH_PORT_START << "-" << CEPH_PORT_LAST
 	   << ": " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
       return -errno;
     }
+    dout(10) << "accepter.bind bound on random port " << listen_addr << dendl;
   }
 
   // what port did we get?
@@ -133,14 +128,14 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce)
   rc = ::listen(listen_sd, 128);
   if (rc < 0) {
     char buf[80];
-    derr(0) << "accepter.bind unable to listen on " << g_my_addr.ss_addr()
+    derr(0) << "accepter.bind unable to listen on " << bind_addr.ss_addr()
 	    << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-    cerr << "accepter.bind unable to listen on " << g_my_addr.ss_addr()
+    cerr << "accepter.bind unable to listen on " << bind_addr.ss_addr()
 	 << ": " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
     return -errno;
   }
   
-  messenger->ms_addr = g_my_addr;
+  messenger->ms_addr = bind_addr;
   if (messenger->ms_addr != entity_addr_t())
     messenger->need_addr = false;
   else 
@@ -159,6 +154,23 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce)
   dout(1) << "accepter.bind ms_addr is " << messenger->ms_addr << " need_addr=" << messenger->need_addr << dendl;
   messenger->did_bind = true;
   return 0;
+}
+
+int SimpleMessenger::Accepter::rebind(int avoid_port)
+{
+  dout(1) << "accepter.rebind avoid " << avoid_port << dendl;
+  
+  stop();
+
+  entity_addr_t addr = messenger->ms_addr;
+  int old_port = addr.get_port();
+  addr.set_port(0);
+
+  dout(10) << " will try " << addr << dendl;
+  int r = bind(addr.get_nonce(), addr, old_port, avoid_port);
+  if (r == 0)
+    start();
+  return r;
 }
 
 int SimpleMessenger::Accepter::start()
@@ -201,7 +213,6 @@ void *SimpleMessenger::Accepter::entry()
     int sd = ::accept(listen_sd, (sockaddr*)&addr.ss_addr(), &slen);
     if (sd >= 0) {
       errors = 0;
-      opened_socket();
       dout(10) << "accepted incoming on sd " << sd << dendl;
       
       // disable Nagle algorithm?
@@ -236,7 +247,6 @@ void *SimpleMessenger::Accepter::entry()
   if (listen_sd >= 0) {
     ::close(listen_sd);
     listen_sd = -1;
-    closed_socket();
   }
   dout(10) << "accepter stopping" << dendl;
   return 0;
@@ -246,7 +256,7 @@ void SimpleMessenger::Accepter::stop()
 {
   done = true;
   dout(10) << "stop accepter" << dendl;
-  if (listen_sd) {
+  if (listen_sd >= 0) {
     ::shutdown(listen_sd, SHUT_RDWR);
     ::close(listen_sd);
     listen_sd = -1;
@@ -296,6 +306,7 @@ void SimpleMessenger::dispatch_entry()
       } else {
 	pipe_list.push_back(pipe->queue_items[priority]);  // move to end of list
       }
+      dout(20) << "dispatch_entry pipe " << pipe << " dequeued " << m << dendl;
       dispatch_queue.lock.Unlock(); //done with the pipe queue for a while
 
       pipe->in_qlen--;
@@ -337,7 +348,7 @@ void SimpleMessenger::dispatch_entry()
 		  << "+" << m->get_data().length()
 		  << " (" << m->get_footer().front_crc << " " << m->get_footer().middle_crc
 		  << " " << m->get_footer().data_crc << ")"
-		  << " " << m 
+		  << " " << m << " con " << m->get_connection()
 		  << dendl;
 	  ms_deliver_dispatch(m);
 
@@ -427,16 +438,21 @@ int SimpleMessenger::send_message(Message *m, Connection *con)
 
   if (!m->get_priority()) m->set_priority(get_default_send_priority());
 
-  dout(1) << "--> " << con->get_peer_addr() << " -- " << *m
-	  << " -- ?+" << m->get_data().length()
-	  << " " << m
-	  << dendl;
-
   SimpleMessenger::Pipe *pipe = (SimpleMessenger::Pipe *)con->get_pipe();
   if (pipe) {
+    dout(1) << "--> " << con->get_peer_addr() << " -- " << *m
+            << " -- ?+" << m->get_data().length()
+            << " " << m << " con " << con
+            << dendl;
+
     submit_message(m, pipe);
     pipe->put();
-  } // else we raced with reaper()
+  } else {
+    dout(0) << "send_message dropped message " << *m << " because of no pipe on con " << con
+	    << dendl;
+    // else we raced with reaper()
+    m->put();
+  }
   return 0;
 }
 
@@ -512,6 +528,57 @@ static int get_proto_version(int my_type, int peer_type, bool connect)
   return 0;
 }
 
+void SimpleMessenger::Pipe::queue_received(Message *m, int priority)
+{
+  assert(pipe_lock.is_locked());
+  
+  list<Message *>& queue = in_q[priority];
+  bool was_empty;
+  
+  if (halt_delivery)
+    goto halt;
+  
+  was_empty = queue.empty();
+  queue.push_back(m);
+  
+  //increment queue length counters
+  in_qlen++;
+  messenger->dispatch_queue.qlen_lock.lock();
+  ++messenger->dispatch_queue.qlen;
+  messenger->dispatch_queue.qlen_lock.unlock();
+  
+  if (was_empty) { //this pipe isn't on the endpoint queue
+    pipe_lock.Unlock();
+    messenger->dispatch_queue.lock.Lock();
+    pipe_lock.Lock();
+    
+    if (halt_delivery) {
+      messenger->dispatch_queue.lock.Unlock();
+      goto halt;
+    }
+    
+    dout(20) << "queue_received queuing pipe" << dendl;
+    if (!queue_items.count(priority)) 
+      queue_items[priority] = new xlist<Pipe *>::item(this);
+    if (messenger->dispatch_queue.queued_pipes.empty())
+      messenger->dispatch_queue.cond.Signal();
+    messenger->dispatch_queue.queued_pipes[priority].push_back(queue_items[priority]);
+    messenger->dispatch_queue.lock.Unlock();
+  }
+  return;
+  
+ halt:
+  // don't want to put local-delivery signals
+  // this magic number should be larger than
+  // the size of the D_CONNECT et al enum
+  if (m>(void *)5) {
+    messenger->dispatch_throttle_release(m->get_dispatch_throttle_size());
+    m->put();
+  }
+}
+
+
+
 int SimpleMessenger::Pipe::accept()
 {
   dout(10) << "accept" << dendl;
@@ -554,7 +621,7 @@ int SimpleMessenger::Pipe::accept()
   
   // identify peer
   char banner[strlen(CEPH_BANNER)+1];
-  rc = tcp_read(sd, banner, strlen(CEPH_BANNER));
+  rc = tcp_read(sd, banner, strlen(CEPH_BANNER), messenger->timeout);
   if (rc < 0) {
     dout(10) << "accept couldn't read banner" << dendl;
     state = STATE_CLOSED;
@@ -571,7 +638,7 @@ int SimpleMessenger::Pipe::accept()
     bufferptr tp(sizeof(peer_addr));
     addrbl.push_back(tp);
   }
-  rc = tcp_read(sd, addrbl.c_str(), addrbl.length());
+  rc = tcp_read(sd, addrbl.c_str(), addrbl.length(), messenger->timeout);
   if (rc < 0) {
     dout(10) << "accept couldn't read peer_addr" << dendl;
     state = STATE_CLOSED;
@@ -603,9 +670,11 @@ int SimpleMessenger::Pipe::accept()
 
   // this should roughly mirror pseudocode at
   //  http://ceph.newdream.net/wiki/Messaging_protocol
-
+  int reply_tag = 0;
+  bool replace = false;
+  uint64_t existing_seq = -1;
   while (1) {
-    rc = tcp_read(sd, (char*)&connect, sizeof(connect));
+    rc = tcp_read(sd, (char*)&connect, sizeof(connect), messenger->timeout);
     if (rc < 0) {
       dout(10) << "accept couldn't read connect" << dendl;
       goto fail_unlocked;
@@ -615,7 +684,7 @@ int SimpleMessenger::Pipe::accept()
     authorizer.clear();
     if (connect.authorizer_len) {
       bp = buffer::create(connect.authorizer_len);
-      if (tcp_read(sd, bp.c_str(), connect.authorizer_len) < 0) {
+      if (tcp_read(sd, bp.c_str(), connect.authorizer_len, messenger->timeout) < 0) {
         dout(10) << "accept couldn't read connect authorizer" << dendl;
         goto fail_unlocked;
       }
@@ -776,6 +845,7 @@ int SimpleMessenger::Pipe::accept()
     } else {
       // new session
       dout(10) << "accept new session" << dendl;
+      existing = NULL;
       goto open;
     }
     assert(0);    
@@ -794,20 +864,33 @@ int SimpleMessenger::Pipe::accept()
   }
   
  replace:
+  replace = true;
+  if (connect.features & CEPH_FEATURE_RECONNECT_SEQ) {
+    reply_tag = CEPH_MSGR_TAG_SEQ;
+    existing_seq = existing->in_seq;
+  }
   dout(10) << "accept replacing " << existing << dendl;
   existing->stop();
   existing->unregister_pipe();
     
-  // steal queue and out_seq
-  existing->requeue_sent();
-  out_seq = existing->out_seq;
-  in_seq = existing->in_seq;
-  dout(10) << "accept   out_seq " << out_seq << "  in_seq " << in_seq << dendl;
-  for (map<int, list<Message*> >::iterator p = existing->out_q.begin();
-       p != existing->out_q.end();
-       p++)
-    out_q[p->first].splice(out_q[p->first].begin(), p->second);
-  
+  if (!existing->policy.lossy) { /* if we're lossy, we can lose messages and
+                                    should let the daemon handle it itself.
+    Otherwise, take over other Connection so we don't lose older messages */
+    existing->connection_state->reset_pipe(this);
+    existing->connection_state->put();
+    existing->connection_state = NULL;
+
+    // steal queue and out_seq
+    existing->requeue_sent();
+    out_seq = existing->out_seq;
+    in_seq = existing->in_seq;
+    in_seq_acked = in_seq;
+    dout(10) << "accept re-queuing on out_seq " << out_seq << " in_seq " << in_seq << dendl;
+    for (map<int, list<Message*> >::iterator p = existing->out_q.begin();
+         p != existing->out_q.end();
+         p++)
+      out_q[p->first].splice(out_q[p->first].begin(), p->second);
+  }
   existing->pipe_lock.Unlock();
 
  open:
@@ -818,7 +901,7 @@ int SimpleMessenger::Pipe::accept()
   dout(10) << "accept success, connect_seq = " << connect_seq << ", sending READY" << dendl;
 
   // send READY reply
-  reply.tag = CEPH_MSGR_TAG_READY;
+  reply.tag = (reply_tag ? reply_tag : CEPH_MSGR_TAG_READY);
   reply.features = policy.features_supported;
   reply.global_seq = messenger->get_global_seq();
   reply.connect_seq = connect_seq;
@@ -835,13 +918,28 @@ int SimpleMessenger::Pipe::accept()
   messenger->lock.Unlock();
 
   rc = tcp_write(sd, (char*)&reply, sizeof(reply));
-  if (rc < 0)
+  if (rc < 0) {
     goto fail_unlocked;
+  }
 
   if (reply.authorizer_len) {
     rc = tcp_write(sd, authorizer_reply.c_str(), authorizer_reply.length());
-    if (rc < 0)
+    if (rc < 0) {
       goto fail_unlocked;
+    }
+  }
+
+  if (reply_tag == CEPH_MSGR_TAG_SEQ) {
+    uint64_t newly_acked_seq = 0;
+    if(tcp_write(sd, (char*)&existing_seq, sizeof(existing_seq)) < 0) {
+      dout(2) << "accept write error on in_seq" << dendl;
+      goto fail_unlocked;
+    }
+    if(tcp_read(sd, (char*)&newly_acked_seq, sizeof(newly_acked_seq)) < 0) {
+      dout(2) << "accept read error on newly_acked_seq" << dendl;
+      goto fail_unlocked;
+    }
+    requeue_sent(newly_acked_seq);
   }
 
   pipe_lock.Lock();
@@ -853,11 +951,16 @@ int SimpleMessenger::Pipe::accept()
   pipe_lock.Unlock();
   return 0;   // success.
 
-
  fail_unlocked:
   pipe_lock.Lock();
-  state = STATE_CLOSED;
+  bool queued = is_queued();
+  if (queued)
+    state = STATE_CONNECTING;
+  else
+    state = STATE_CLOSED;
   fault();
+  if (queued)
+    start_writer();
   pipe_lock.Unlock();
   return -1;
 }
@@ -869,11 +972,6 @@ int SimpleMessenger::Pipe::connect()
   dout(10) << "connect " << connect_seq << dendl;
   assert(pipe_lock.is_locked());
 
-  if (sd >= 0) {
-    ::close(sd);
-    sd = -1;
-    closed_socket();
-  }
   __u32 cseq = connect_seq;
   __u32 gseq = messenger->get_global_seq();
 
@@ -893,6 +991,10 @@ int SimpleMessenger::Pipe::connect()
   AuthAuthorizer *authorizer = NULL;
   bufferlist addrbl, myaddrbl;
 
+  // close old socket.  this is safe because we stopped the reader thread above.
+  if (sd >= 0)
+    ::close(sd);
+
   // create socket?
   sd = ::socket(peer_addr.get_family(), SOCK_STREAM, 0);
   if (sd < 0) {
@@ -901,7 +1003,6 @@ int SimpleMessenger::Pipe::connect()
     assert(0);
     goto fail;
   }
-  opened_socket();
 
   char buf[80];
 
@@ -924,7 +1025,7 @@ int SimpleMessenger::Pipe::connect()
 
   // verify banner
   // FIXME: this should be non-blocking, or in some other way verify the banner as we get it.
-  rc = tcp_read(sd, (char*)&banner, strlen(CEPH_BANNER));
+  rc = tcp_read(sd, (char*)&banner, strlen(CEPH_BANNER), messenger->timeout);
   if (rc < 0) {
     dout(2) << "connect couldn't read banner, " << strerror_r(errno, buf, sizeof(buf)) << dendl;
     goto fail;
@@ -950,7 +1051,7 @@ int SimpleMessenger::Pipe::connect()
     bufferptr p(sizeof(paddr) * 2);
     addrbl.push_back(p);
   }
-  rc = tcp_read(sd, addrbl.c_str(), addrbl.length());
+  rc = tcp_read(sd, addrbl.c_str(), addrbl.length(), messenger->timeout);
   if (rc < 0) {
     dout(2) << "connect couldn't read peer addrs, " << strerror_r(errno, buf, sizeof(buf)) << dendl;
     goto fail;
@@ -1036,7 +1137,7 @@ int SimpleMessenger::Pipe::connect()
 
     dout(20) << "connect wrote (self +) cseq, waiting for reply" << dendl;
     ceph_msg_connect_reply reply;
-    if (tcp_read(sd, (char*)&reply, sizeof(reply)) < 0) {
+    if (tcp_read(sd, (char*)&reply, sizeof(reply), messenger->timeout) < 0) {
       dout(2) << "connect read reply " << strerror_r(errno, buf, sizeof(buf)) << dendl;
       goto fail;
     }
@@ -1052,7 +1153,7 @@ int SimpleMessenger::Pipe::connect()
     if (reply.authorizer_len) {
       dout(10) << "reply.authorizer_len=" << reply.authorizer_len << dendl;
       bufferptr bp = buffer::create(reply.authorizer_len);
-      if (tcp_read(sd, bp.c_str(), reply.authorizer_len) < 0) {
+      if (tcp_read(sd, bp.c_str(), reply.authorizer_len, messenger->timeout) < 0) {
         dout(10) << "connect couldn't read connect authorizer_reply" << dendl;
 	goto fail;
       }
@@ -1099,6 +1200,7 @@ int SimpleMessenger::Pipe::connect()
     if (reply.tag == CEPH_MSGR_TAG_RESETSESSION) {
       dout(0) << "connect got RESETSESSION" << dendl;
       was_session_reset();
+      halt_delivery = false;
       cseq = 0;
       pipe_lock.Unlock();
       continue;
@@ -1125,11 +1227,26 @@ int SimpleMessenger::Pipe::connect()
       goto stop_locked;
     }
 
-    if (reply.tag == CEPH_MSGR_TAG_READY) {
+    if (reply.tag == CEPH_MSGR_TAG_READY ||
+        reply.tag == CEPH_MSGR_TAG_SEQ) {
       uint64_t feat_missing = policy.features_required & ~(uint64_t)reply.features;
       if (feat_missing) {
 	dout(1) << "missing required features " << std::hex << feat_missing << std::dec << dendl;
 	goto fail_locked;
+      }
+
+      if (reply.tag == CEPH_MSGR_TAG_SEQ) {
+        dout(10) << "got CEPH_MSGR_TAG_SEQ, reading acked_seq and writing in_seq" << dendl;
+        uint64_t newly_acked_seq = 0;
+        if (tcp_read(sd, (char*)&newly_acked_seq, sizeof(newly_acked_seq)) < 0) {
+          dout(2) << "connect read error on newly_acked_seq" << dendl;
+          goto fail_locked;
+        }
+        handle_ack(newly_acked_seq);
+        if (tcp_write(sd, (char*)&in_seq, sizeof(in_seq)) < 0) {
+          dout(2) << "connect write error on in_seq" << dendl;
+          goto fail_locked;
+        }
       }
 
       // hooray!
@@ -1154,6 +1271,7 @@ int SimpleMessenger::Pipe::connect()
 	dout(20) << "connect starting reader" << dendl;
 	start_reader();
       }
+      delete authorizer;
       return 0;
     }
     
@@ -1196,7 +1314,7 @@ void SimpleMessenger::Pipe::unregister_pipe()
 }
 
 
-void SimpleMessenger::Pipe::requeue_sent()
+void SimpleMessenger::Pipe::requeue_sent(uint64_t max_acked)
 {
   if (sent.empty())
     return;
@@ -1204,11 +1322,14 @@ void SimpleMessenger::Pipe::requeue_sent()
   list<Message*>& rq = out_q[CEPH_MSG_PRIO_HIGHEST];
   while (!sent.empty()) {
     Message *m = sent.back();
-    sent.pop_back();
-    dout(10) << "requeue_sent " << *m << " for resend seq " << out_seq
-	     << " (" << m->get_seq() << ")" << dendl;
-    rq.push_front(m);
-    out_seq--;
+    if (m->get_seq() > max_acked) {
+      sent.pop_back();
+      dout(10) << "requeue_sent " << *m << " for resend seq " << out_seq
+          << " (" << m->get_seq() << ")" << dendl;
+      rq.push_front(m);
+      out_seq--;
+    } else
+      sent.clear();
   }
 }
 
@@ -1219,22 +1340,24 @@ void SimpleMessenger::Pipe::requeue_sent()
 void SimpleMessenger::Pipe::discard_queue()
 {
   dout(10) << "discard_queue" << dendl;
-  DispatchQueue& q = messenger->dispatch_queue;
 
+  halt_delivery = true;
+
+  // dequeue pipe
+  DispatchQueue& q = messenger->dispatch_queue;
   pipe_lock.Unlock();
-  xlist<Pipe *>* list_on;
-  q.lock.Lock();//to remove from round-robin
+  q.lock.Lock();
+  pipe_lock.Lock();
   for (map<int, xlist<Pipe *>::item* >::iterator i = queue_items.begin();
        i != queue_items.end();
        ++i) {
+    xlist<Pipe *>* list_on;
     if ((list_on = i->second->get_list())) { //if in round-robin
       i->second->remove_myself(); //take off
       if (list_on->empty()) //if round-robin queue is empty
 	q.queued_pipes.erase(i->first); //remove from map
     }
   }
-  q.lock.Unlock();
-  pipe_lock.Lock();
 
   // clear queue_items
   while (!queue_items.empty()) {
@@ -1242,21 +1365,32 @@ void SimpleMessenger::Pipe::discard_queue()
     queue_items.erase(queue_items.begin());
   }
 
+  q.lock.Unlock();
+
+  dout(20) << " dequeued pipe " << dendl;
+
   // adjust qlen
   q.qlen_lock.lock();
   q.qlen -= in_qlen;
   q.qlen_lock.unlock();
 
-  for (list<Message*>::iterator p = sent.begin(); p != sent.end(); p++)
+  for (list<Message*>::iterator p = sent.begin(); p != sent.end(); p++) {
+    dout(20) << "  discard " << *p << dendl;
     (*p)->put();
+  }
   sent.clear();
   for (map<int,list<Message*> >::iterator p = out_q.begin(); p != out_q.end(); p++)
-    for (list<Message*>::iterator r = p->second.begin(); r != p->second.end(); r++)
+    for (list<Message*>::iterator r = p->second.begin(); r != p->second.end(); r++) {
+      dout(20) << "  discard " << *r << dendl;
       (*r)->put();
+    }
   out_q.clear();
   for (map<int,list<Message*> >::iterator p = in_q.begin(); p != in_q.end(); p++)
-    for (list<Message*>::iterator r = p->second.begin(); r != p->second.end(); r++)
+    for (list<Message*>::iterator r = p->second.begin(); r != p->second.end(); r++) {
+      messenger->dispatch_throttle_release((*r)->get_dispatch_throttle_size());
+      dout(20) << "  discard " << *r << dendl;
       (*r)->put();
+    }
   in_q.clear();
   in_qlen = 0;
 }
@@ -1281,11 +1415,7 @@ void SimpleMessenger::Pipe::fault(bool onconnect, bool onread)
     return;
   }
 
-  if (sd >= 0) {
-    ::close(sd);
-    sd = -1;
-    closed_socket();
-  }
+  shutdown_socket();
 
   // lossy channel?
   if (policy.lossy) {
@@ -1371,11 +1501,7 @@ void SimpleMessenger::Pipe::stop()
   assert(pipe_lock.is_locked());
   state = STATE_CLOSED;
   cond.Signal();
-  if (sd >= 0) {
-    ::shutdown(sd, SHUT_RDWR);
-    ::close(sd);
-    sd = -1;
-  }
+  shutdown_socket();
 }
 
 
@@ -1406,7 +1532,7 @@ void SimpleMessenger::Pipe::reader()
     char buf[80];
     char tag = -1;
     dout(20) << "reader reading tag..." << dendl;
-    int rc = tcp_read(sd, (char*)&tag, 1);
+    int rc = tcp_read(sd, (char*)&tag, 1, messenger->timeout);
     if (rc < 0) {
       pipe_lock.Lock();
       dout(2) << "reader couldn't read tag, " << strerror_r(errno, buf, sizeof(buf)) << dendl;
@@ -1424,22 +1550,13 @@ void SimpleMessenger::Pipe::reader()
     if (tag == CEPH_MSGR_TAG_ACK) {
       dout(20) << "reader got ACK" << dendl;
       ceph_le64 seq;
-      int rc = tcp_read( sd, (char*)&seq, sizeof(seq));
+      int rc = tcp_read( sd, (char*)&seq, sizeof(seq), messenger->timeout);
       pipe_lock.Lock();
       if (rc < 0) {
 	dout(2) << "reader couldn't read ack seq, " << strerror_r(errno, buf, sizeof(buf)) << dendl;
 	fault(false, true);
       } else if (state != STATE_CLOSED) {
-	dout(15) << "reader got ack seq " << seq << dendl;
-	// trim sent list
-	while (!sent.empty() &&
-	       sent.front()->get_seq() <= seq) {
-	  Message *m = sent.front();
-	  sent.pop_front();
-	  dout(10) << "reader got ack seq " 
-		    << seq << " >= " << m->get_seq() << " on " << m << " " << *m << dendl;
-	  m->put();
-	}
+        handle_ack(seq);
       }
       continue;
     }
@@ -1484,14 +1601,11 @@ void SimpleMessenger::Pipe::reader()
       in_seq = m->get_seq();
 
       cond.Signal();  // wake up writer, to ack this
-      pipe_lock.Unlock();
       
       dout(10) << "reader got message "
 	       << m->get_seq() << " " << m << " " << *m
 	       << dendl;
       queue_received(m);
-
-      pipe_lock.Lock();
     } 
     
     else if (tag == CEPH_MSGR_TAG_CLOSE) {
@@ -1526,7 +1640,6 @@ void SimpleMessenger::Pipe::writer()
   char buf[80];
 
   pipe_lock.Lock();
-
   while (state != STATE_CLOSED) {// && state != STATE_WAIT) {
     dout(10) << "writer: state = " << state << " policy.server=" << policy.server << dendl;
 
@@ -1636,21 +1749,37 @@ void SimpleMessenger::Pipe::writer()
 void SimpleMessenger::Pipe::unlock_maybe_reap()
 {
   if (!reader_running && !writer_running) {
-    // close
-    if (sd >= 0) {
-      ::close(sd);
-      sd = -1;
-      closed_socket();
-    }
-
+    shutdown_socket();
     pipe_lock.Unlock();
-
     messenger->queue_reap(this);
   } else {
     pipe_lock.Unlock();
   }
 }
 
+static void alloc_aligned_buffer(bufferlist& data, int len, int off)
+{
+  // create a buffer to read into that matches the data alignment
+  int left = len;
+  int head = 0;
+  if (off & ~PAGE_MASK) {
+    // head
+    head = MIN(PAGE_SIZE - (off & ~PAGE_MASK), (unsigned)left);
+    bufferptr bp = buffer::create(head);
+    data.push_back(bp);
+    left -= head;
+  }
+  int middle = left & PAGE_MASK;
+  if (middle > 0) {
+    bufferptr bp = buffer::create_page_aligned(middle);
+    data.push_back(bp);
+    left -= middle;
+  }
+  if (left) {
+    bufferptr bp = buffer::create(left);
+    data.push_back(bp);
+  }
+}
 
 int SimpleMessenger::Pipe::read_message(Message **pm)
 {
@@ -1663,12 +1792,12 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
   __u32 header_crc;
   
   if (connection_state->has_feature(CEPH_FEATURE_NOSRCADDR)) {
-    if (tcp_read( sd, (char*)&header, sizeof(header) ) < 0)
+    if (tcp_read( sd, (char*)&header, sizeof(header), messenger->timeout ) < 0)
       return -1;
     header_crc = ceph_crc32c_le(0, (unsigned char *)&header, sizeof(header) - sizeof(header.crc));
   } else {
     ceph_msg_header_old oldheader;
-    if (tcp_read( sd, (char*)&oldheader, sizeof(oldheader) ) < 0)
+    if (tcp_read( sd, (char*)&oldheader, sizeof(oldheader), messenger->timeout ) < 0)
       return -1;
     // this is fugly
     memcpy(&header, &oldheader, sizeof(header));
@@ -1720,7 +1849,7 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
   front_len = header.front_len;
   if (front_len) {
     bufferptr bp = buffer::create(front_len);
-    if (tcp_read( sd, bp.c_str(), front_len ) < 0) 
+    if (tcp_read( sd, bp.c_str(), front_len, messenger->timeout ) < 0)
       goto out_dethrottle;
     front.push_back(bp);
     dout(20) << "reader got front " << front.length() << dendl;
@@ -1730,7 +1859,7 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
   middle_len = header.middle_len;
   if (middle_len) {
     bufferptr bp = buffer::create(middle_len);
-    if (tcp_read( sd, bp.c_str(), middle_len ) < 0) 
+    if (tcp_read( sd, bp.c_str(), middle_len, messenger->timeout ) < 0)
       goto out_dethrottle;
     middle.push_back(bp);
     dout(20) << "reader got middle " << middle.length() << dendl;
@@ -1741,41 +1870,61 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
   data_len = le32_to_cpu(header.data_len);
   data_off = le32_to_cpu(header.data_off);
   if (data_len) {
-    int left = data_len;
-    if (data_off & ~PAGE_MASK) {
-      // head
-      int head = MIN(PAGE_SIZE - (data_off & ~PAGE_MASK),
-		     (unsigned)left);
-      bufferptr bp = buffer::create(head);
-      if (tcp_read( sd, bp.c_str(), head ) < 0) 
-	goto out_dethrottle;
-      data.push_back(bp);
-      left -= head;
-      dout(20) << "reader got data head " << head << dendl;
-    }
+    unsigned offset = 0;
+    unsigned left = data_len;
 
-    // middle
-    int middle = left & PAGE_MASK;
-    if (middle > 0) {
-      bufferptr bp = buffer::create_page_aligned(middle);
-      if (tcp_read( sd, bp.c_str(), middle ) < 0) 
+    bufferlist newbuf, rxbuf;
+    bufferlist::iterator blp;
+    int rxbuf_version = 0;
+	
+    while (left > 0) {
+      // wait for data
+      if (tcp_read_wait(sd, messenger->timeout) < 0)
 	goto out_dethrottle;
-      data.push_back(bp);
-      left -= middle;
-      dout(20) << "reader got data page-aligned middle " << middle << dendl;
-    }
 
-    if (left) {
-      bufferptr bp = buffer::create(left);
-      if (tcp_read( sd, bp.c_str(), left ) < 0) 
+      // get a buffer
+      connection_state->lock.Lock();
+      map<tid_t,pair<bufferlist,int> >::iterator p = connection_state->rx_buffers.find(header.tid);
+      if (p != connection_state->rx_buffers.end()) {
+	if (rxbuf.length() == 0 || p->second.second != rxbuf_version) {
+	  dout(10) << "reader seleting rx buffer v " << p->second.second
+		   << " at offset " << offset
+		   << " len " << p->second.first.length() << dendl;
+	  rxbuf = p->second.first;
+	  rxbuf_version = p->second.second;
+	  // make sure it's big enough
+	  if (rxbuf.length() < data_len)
+	    rxbuf.push_back(buffer::create(data_len - rxbuf.length()));
+	  blp = p->second.first.begin();
+	  blp.advance(offset);
+	}
+      } else {
+	if (!newbuf.length()) {
+	  dout(20) << "reader allocating new rx buffer at offset " << offset << dendl;
+	  alloc_aligned_buffer(newbuf, data_len, data_off);
+	  blp = newbuf.begin();
+	  blp.advance(offset);
+	}
+      }
+      bufferptr bp = blp.get_current_ptr();
+      int read = MIN(bp.length(), left);
+      dout(20) << "reader reading nonblocking into " << (void*)bp.c_str() << " len " << bp.length() << dendl;
+      int got = tcp_read_nonblocking(sd, bp.c_str(), read);
+      dout(30) << "reader read " << got << " of " << read << dendl;
+      connection_state->lock.Unlock();
+      if (got < 0)
 	goto out_dethrottle;
-      data.push_back(bp);
-      dout(20) << "reader got data tail " << left << dendl;
+      if (got > 0) {
+	blp.advance(got);
+	data.append(bp, 0, got);
+	offset += got;
+	left -= got;
+      } // else we got a signal or something; just loop.
     }
   }
 
   // footer
-  if (tcp_read(sd, (char*)&footer, sizeof(footer)) < 0) 
+  if (tcp_read(sd, (char*)&footer, sizeof(footer), messenger->timeout) < 0)
     goto out_dethrottle;
   
   aborted = (footer.flags & CEPH_MSG_FOOTER_COMPLETE) == 0;
@@ -2116,8 +2265,9 @@ void SimpleMessenger::reaper()
     assert(pipes.count(p));
     pipes.erase(p);
     p->join();
+    if (p->sd >= 0)
+      ::close(p->sd);
     dout(10) << "reaper reaped pipe " << p << " " << p->get_peer_addr() << dendl;
-    assert(p->sd < 0);
     if (p->connection_state)
       p->connection_state->clear_pipe();
     p->put();
@@ -2137,7 +2287,7 @@ void SimpleMessenger::queue_reap(Pipe *pipe)
 
 
 
-int SimpleMessenger::bind(int64_t force_nonce)
+int SimpleMessenger::bind(entity_addr_t &bind_addr, int64_t force_nonce)
 {
   lock.Lock();
   if (started) {
@@ -2149,7 +2299,14 @@ int SimpleMessenger::bind(int64_t force_nonce)
   lock.Unlock();
 
   // bind to a socket
-  return accepter.bind(force_nonce);
+  return accepter.bind(force_nonce, bind_addr);
+}
+
+int SimpleMessenger::rebind(int avoid_port)
+{
+  dout(1) << "rebind avoid " << avoid_port << dendl;
+  mark_down_all();
+  return accepter.rebind(avoid_port);
 }
 
 static void remove_pid_file(int signal = 0)
@@ -2228,6 +2385,7 @@ int SimpleMessenger::start(bool nodaemon)
 
     if (1) {
       daemon(1, 0);
+      install_standard_sighandlers();
       write_pid_file(getpid());
     } else {
       pid_t pid = fork();
@@ -2239,6 +2397,7 @@ int SimpleMessenger::start(bool nodaemon)
 	::close(2);
 	_exit(0);
       }
+      install_standard_sighandlers();
     }
  
     if (g_conf.chdir && g_conf.chdir[0]) {
@@ -2250,12 +2409,11 @@ int SimpleMessenger::start(bool nodaemon)
   }
 
   // go!
-  if (did_bind) {
+  if (did_bind)
     accepter.start();
 
-    reaper_started = true;
-    reaper_thread.create();
-  }
+  reaper_started = true;
+  reaper_thread.create();
   return 0;
 }
 
@@ -2335,11 +2493,6 @@ bool SimpleMessenger::register_entity(entity_name_t name)
 
 void SimpleMessenger::submit_message(Message *m, Pipe *pipe)
 { 
-  if (!pipe) {
-    m->put();
-    return;
-  }
-
   lock.Lock();
   if (pipe == dispatch_queue.local_pipe) {
     dout(20) << "submit_message " << *m << " local" << dendl;
@@ -2359,6 +2512,41 @@ void SimpleMessenger::submit_message(Message *m, Pipe *pipe)
   }
   lock.Unlock();
 }
+
+Connection *SimpleMessenger::get_connection(const entity_inst_t& dest)
+{
+  Mutex::Locker l(lock);
+  Pipe *pipe = NULL;
+  if (ms_addr == dest.addr) {
+    // local
+    pipe = dispatch_queue.local_pipe;
+  } else {
+    // remote
+    hash_map<entity_addr_t, Pipe*>::iterator p = rank_pipe.find(dest.addr);
+    if (p != rank_pipe.end()) {
+      pipe = p->second;
+      pipe->pipe_lock.Lock();
+      if (pipe->state == Pipe::STATE_CLOSED) {
+	pipe->unregister_pipe();
+	pipe->pipe_lock.Unlock();
+	pipe = 0;
+      } else {
+	pipe->pipe_lock.Unlock();
+      }
+    }
+    if (!pipe) {
+      Policy& policy = get_policy(dest.name.type());
+      if (policy.lossy && policy.server)
+	pipe = NULL;
+      else
+	pipe = connect_rank(dest.addr, dest.name.type());
+    }
+  }
+  if (pipe)
+    return (Connection *)pipe->connection_state->get();
+  return NULL;
+}
+
 
 void SimpleMessenger::submit_message(Message *m, const entity_addr_t& dest_addr, int dest_type, bool lazy)
 {
@@ -2405,7 +2593,12 @@ void SimpleMessenger::submit_message(Message *m, const entity_addr_t& dest_addr,
 	}
       }
       if (!pipe) {
-	if (lazy) {
+	Policy& policy = get_policy(dest_type);
+	if (policy.lossy && policy.server) {
+	  dout(20) << "submit_message " << *m << " remote, " << dest_addr << ", lossy server for target type "
+		   << ceph_entity_type_name(dest_type) << ", no session, dropping." << dendl;
+	  m->put();
+	} else if (lazy) {
 	  dout(20) << "submit_message " << *m << " remote, " << dest_addr << ", lazy, dropping." << dendl;
 	  m->put();
 	} else {
@@ -2516,7 +2709,22 @@ void SimpleMessenger::wait()
 }
 
 
-
+void SimpleMessenger::mark_down_all()
+{
+  dout(1) << "mark_down_all" << dendl;
+  lock.Lock();
+  while (!rank_pipe.empty()) {
+    hash_map<entity_addr_t,Pipe*>::iterator it = rank_pipe.begin();
+    Pipe *p = it->second;
+    dout(5) << "mark_down_all " << it->first << " " << p << dendl;
+    rank_pipe.erase(it);
+    p->unregister_pipe();
+    p->pipe_lock.Lock();
+    p->stop();
+    p->pipe_lock.Unlock();
+  }
+  lock.Unlock();
+}
 
 void SimpleMessenger::mark_down(const entity_addr_t& addr)
 {

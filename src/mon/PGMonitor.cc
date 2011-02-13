@@ -43,7 +43,7 @@
 #define dout_prefix _prefix(mon, pg_map)
 static ostream& _prefix(Monitor *mon, PGMap& pg_map) {
   return *_dout << dbeginl
-		<< "mon" << mon->whoami
+		<< "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".pg v" << pg_map.version << " ";
 }
@@ -78,8 +78,17 @@ bool PGMonitor::update_from_paxos()
     version_t v = paxos->get_latest(latest);
     if (v) {
       dout(7) << "update_from_paxos startup: got latest latest full pgmap v" << v << dendl;
-      bufferlist::iterator p = latest.begin();
-      pg_map.decode(p);
+      try {
+	PGMap tmp_pg_map;
+	bufferlist::iterator p = latest.begin();
+	tmp_pg_map.decode(p);
+	pg_map = tmp_pg_map;
+      }
+      catch (const std::exception &e) {
+	dout(0) << "PGMonitor::update_from_paxos: error parsing update: "
+		<< e.what() << dendl;
+	return false;
+      }
     }
   } 
 
@@ -91,11 +100,18 @@ bool PGMonitor::update_from_paxos()
 
     dout(7) << "update_from_paxos  applying incremental " << pg_map.version+1 << dendl;
     PGMap::Incremental inc;
-    bufferlist::iterator p = bl.begin();
-    inc.decode(p);
+    try {
+      bufferlist::iterator p = bl.begin();
+      inc.decode(p);
+    }
+    catch (const std::exception &e) {
+      dout(0) << "PGMonitor::update_from_paxos: error parsing "
+	      << "incremental update: " << e.what() << dendl;
+      return false;
+    }
     pg_map.apply_incremental(inc);
     
-    dout(0) << pg_map << dendl;
+    dout(10) << pg_map << dendl;
 
     if (inc.pg_scan)
       last_sent_pg_create.clear();  // reset pg_create throttle timer
@@ -118,9 +134,10 @@ bool PGMonitor::update_from_paxos()
     mon->store->put_bl_sn(d, "pgmap_dump", paxosv);
   }
 
+  unsigned max = 500;
   if (mon->is_leader() &&
-      paxosv > 10)
-    paxos->trim_to(paxosv - 10);
+      paxosv > max)
+    paxos->trim_to(paxosv - max);
 
   send_pg_creates();
 
@@ -575,7 +592,18 @@ bool PGMonitor::register_new_pgs()
       pending_inc.pg_remove.insert(*p);
       removed++;
     }
-    if (NULL == mon->osdmon()->osdmap.get_pg_pool(p->pool())) {
+    if (!osdmap->have_pg_pool(p->pool())) {
+      dout(20) << " removing creating_pg " << *p << " because containing pool deleted" << dendl;
+      pending_inc.pg_remove.insert(*p);
+      ++removed;
+    }
+  }
+
+  // deleted pools?
+  for (set<pg_t>::iterator p = pg_map.pg_set.begin();
+       p != pg_map.pg_set.end();
+       p++) {
+    if (!osdmap->have_pg_pool(p->pool())) {
       dout(20) << " removing creating_pg " << *p << " because containing pool deleted" << dendl;
       pending_inc.pg_remove.insert(*p);
       ++removed;
@@ -676,9 +704,10 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
       pg_t pgid;
       r = -EINVAL;
       if (pgid.parse(m->cmd[2].c_str())) {
-	vector<int> acting;
-	mon->osdmon()->osdmap.pg_to_acting_osds(pgid, acting);
-	ss << "osdmap e" << mon->osdmon()->osdmap.get_epoch() << " pg " << pgid << " -> " << acting;
+	vector<int> up, acting;
+	mon->osdmon()->osdmap.pg_to_up_acting_osds(pgid, up, acting);
+	ss << "osdmap e" << mon->osdmon()->osdmap.get_epoch() << " pg " << pgid
+	   << " -> up " << up << " acting " << acting;
 	r = 0;
       } else
 	ss << "invalid pgid '" << m->cmd[2] << "'";
@@ -706,6 +735,44 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
 	  ss << "pg " << pgid << " dne";
       } else
 	ss << "invalid pgid '" << m->cmd[2] << "'";
+    }
+    else if ((m->cmd[1] == "debug") && (m->cmd.size() > 2)) {
+      if (m->cmd[2] == "unfound_objects_exist") {
+	bool unfound_objects_exist = false;
+	hash_map<pg_t,pg_stat_t>::const_iterator end = pg_map.pg_stat.end();
+	for (hash_map<pg_t,pg_stat_t>::const_iterator s = pg_map.pg_stat.begin();
+	     s != end; ++s)
+	{
+	  if (s->second.num_objects_unfound > 0) {
+	    unfound_objects_exist = true;
+	    break;
+	  }
+	}
+	if (unfound_objects_exist)
+	  ss << "TRUE";
+	else
+	  ss << "FALSE";
+
+	r = 0;
+      }
+      else if (m->cmd[2] == "degraded_pgs_exist") {
+	bool degraded_pgs_exist = false;
+	hash_map<pg_t,pg_stat_t>::const_iterator end = pg_map.pg_stat.end();
+	for (hash_map<pg_t,pg_stat_t>::const_iterator s = pg_map.pg_stat.begin();
+	     s != end; ++s)
+	{
+	  if (s->second.num_objects_degraded > 0) {
+	    degraded_pgs_exist = true;
+	    break;
+	  }
+	}
+	if (degraded_pgs_exist)
+	  ss << "TRUE";
+	else
+	  ss << "FALSE";
+
+	r = 0;
+      }
     }
   }
 

@@ -56,6 +56,7 @@ using namespace std;
 #include "messages/MOSDPGInfo.h"
 #include "messages/MOSDPGCreate.h"
 #include "messages/MOSDPGTrim.h"
+#include "messages/MOSDPGMissing.h"
 #include "messages/MOSDScrub.h"
 
 #include "messages/MRemoveSnaps.h"
@@ -310,11 +311,12 @@ Message *decode_message(ceph_msg_header& header, ceph_msg_footer& footer,
   case MSG_OSD_SCRUB:
     m = new MOSDScrub;
     break;
-
   case MSG_REMOVE_SNAPS:
     m = new MRemoveSnaps;
     break;
-
+  case MSG_OSD_PG_MISSING:
+    m = new MOSDPGMissing;
+    break;
    // auth
   case CEPH_MSG_AUTH:
     m = new MAuth;
@@ -513,11 +515,10 @@ Message *decode_message(ceph_msg_header& header, ceph_msg_footer& footer,
   try {
     m->decode_payload();
   }
-  catch (buffer::error *e) {
+  catch (const buffer::error &e) {
     dout(0) << "failed to decode message of type " << type
 	    << " v" << header.version
-	    << ": " << *e << dendl;
-    delete e;
+	    << ": " << e.what() << dendl;
     if (g_conf.ms_die_on_bad_msg)
       assert(0);
     return 0;

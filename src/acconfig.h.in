@@ -3,6 +3,9 @@
 /* Define if darwin/osx */
 #undef DARWIN
 
+/* Define if you want C_Gather debugging */
+#undef DEBUG_GATHER
+
 /* Define to 1 if you have the <arpa/inet.h> header file. */
 #undef HAVE_ARPA_INET_H
 
@@ -16,11 +19,20 @@
 /* Define to 1 if you have the <dlfcn.h> header file. */
 #undef HAVE_DLFCN_H
 
+/* linux/fiemap.h was found, fiemap ioctl will be used */
+#undef HAVE_FIEMAP_H
+
+/* we have gtk2 */
+#undef HAVE_GTK2
+
 /* Define to 1 if you have the <inttypes.h> header file. */
 #undef HAVE_INTTYPES_H
 
 /* Define if you have fuse */
 #undef HAVE_LIBFUSE
+
+/* Define if you have tcmalloc */
+#undef HAVE_LIBTCMALLOC
 
 /* Define to 1 if you have the <memory.h> header file. */
 #undef HAVE_MEMORY_H
