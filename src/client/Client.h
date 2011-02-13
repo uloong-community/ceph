@@ -37,6 +37,7 @@ enum {
 #include "msg/Messenger.h"
 
 #include "messages/MClientReply.h"
+#include "messages/MClientRequest.h"
 
 #include "include/types.h"
 #include "include/lru.h"
@@ -94,6 +95,15 @@ struct InodeCap;
 class Inode;
 class Dentry;
 
+/* getdir result */
+struct DirEntry {
+  string d_name;
+  struct stat st;
+  int stmask;
+  DirEntry(const string &s) : d_name(s), stmask(0) {}
+  DirEntry(const string &n, struct stat& s, int stm) : d_name(n), st(s), stmask(stm) {}
+};
+
 struct MetaRequest {
   uint64_t tid;
   ceph_mds_request_head head;
@@ -104,6 +114,7 @@ struct MetaRequest {
   int old_inode_drop, old_inode_unless;
   int dentry_drop, dentry_unless;
   int old_dentry_drop, old_dentry_unless;
+  vector<MClientRequest::Release> cap_releases;
   Inode *inode;
   Inode *old_inode;
   Dentry *dentry; //associated with path
@@ -122,6 +133,16 @@ struct MetaRequest {
   MClientReply *reply;         // the reply
   bool kick;
   
+  // readdir result
+  frag_t readdir_frag;
+  string readdir_start;  // starting _after_ this name
+  uint64_t readdir_offset;
+
+  vector<pair<string,Inode*> > readdir_result;
+  bool readdir_end;
+  int readdir_num;
+  string readdir_last_name;
+
   //possible responses
   bool got_safe;
   bool got_unsafe;
@@ -233,6 +254,7 @@ class Dentry : public LRUObject {
   Dir     *dir;
   Inode   *inode;
   int     ref;                       // 1 if there's a dir beneath me.
+  uint64_t offset;
   int lease_mds;
   utime_t lease_ttl;
   uint64_t lease_gen;
@@ -248,16 +270,18 @@ class Dentry : public LRUObject {
     //cout << "dentry.put on " << this << " " << name << " now " << ref << std::endl;
   }
   
-  Dentry() : dir(0), inode(0), ref(0), lease_mds(-1), lease_gen(0), lease_seq(0), cap_shared_gen(0) { }
+  Dentry() : dir(0), inode(0), ref(0), offset(0), lease_mds(-1), lease_gen(0), lease_seq(0), cap_shared_gen(0) { }
 };
 
 class Dir {
  public:
   Inode    *parent_inode;  // my inode
   hash_map<string, Dentry*> dentries;
+  map<string, Dentry*> dentry_map;
   uint64_t release_count;
+  uint64_t max_offset;
 
-  Dir(Inode* in) : release_count(0) { parent_inode = in; }
+  Dir(Inode* in) : release_count(0), max_offset(2) { parent_inode = in; }
 
   bool is_empty() {  return dentries.empty(); }
 };
@@ -325,12 +349,21 @@ struct CapSnap {
   //snapid_t follows;  // map key
   SnapContext context;
   int issued, dirty;
+
   uint64_t size;
   utime_t ctime, mtime, atime;
   version_t time_warp_seq;
+  uint32_t   mode;
+  uid_t      uid;
+  gid_t      gid;
+  map<string,bufferptr> xattrs;
+  version_t xattr_version;
+
   bool writing, dirty_data;
   uint64_t flush_tid;
-  CapSnap() : issued(0), dirty(0), size(0), time_warp_seq(0), writing(false), dirty_data(false), flush_tid(0) {}
+  CapSnap() : issued(0), dirty(0), 
+	      size(0), time_warp_seq(0), mode(0), uid(0), gid(0), xattr_version(0),
+	      writing(false), dirty_data(false), flush_tid(0) {}
 };
 
 
@@ -356,6 +389,7 @@ class Inode {
   int32_t    nlink;  
 
   // file (data access)
+  ceph_dir_layout dir_layout;
   ceph_file_layout layout;
   uint64_t   size;        // on directory, # dentries
   uint32_t   truncate_seq;
@@ -482,7 +516,7 @@ class Inode {
 
   Inode(vinodeno_t vino, ceph_file_layout *layout) : 
     ino(vino.ino), snapid(vino.snapid),
-    rdev(0), mode(0), uid(0), gid(0), nlink(0), size(0), truncate_seq(0), truncate_size(0),
+    rdev(0), mode(0), uid(0), gid(0), nlink(0), size(0), truncate_seq(1), truncate_size(-1),
     time_warp_seq(0), max_size(0), version(0), xattr_version(0),
     flags(0),
     dir_hashed(false), dir_replicated(false), auth_cap(NULL),
@@ -491,7 +525,7 @@ class Inode {
     exporting_issued(0), exporting_mds(-1), exporting_mseq(0),
     cap_item(this), flushing_cap_item(this), last_flush_tid(0),
     snaprealm(0), snaprealm_item(this), snapdir_parent(0),
-    oset((void *)this, ino),
+    oset((void *)this, layout->fl_pg_pool, ino),
     reported_size(0), wanted_max_size(0), requested_max_size(0),
     ref(0), ll_ref(0), 
     dir(0), dn(0),
@@ -663,26 +697,40 @@ struct Fh {
 class Client : public Dispatcher {
  public:
   
-  /* getdir result */
-  struct DirEntry {
-    string d_name;
-    struct stat st;
-    int stmask;
-    DirEntry(const string &s) : d_name(s), stmask(0) {}
-    DirEntry(const string &n, struct stat& s, int stm) : d_name(n), st(s), stmask(stm) {}
-  };
-
   struct DirResult {
     static const int SHIFT = 28;
     static const int64_t MASK = (1 << SHIFT) - 1;
     static const loff_t END = 1ULL << (SHIFT + 32);
 
-    Inode *inode;
-    int64_t offset;   // high bits: frag_t, low bits: an offset
-    uint64_t release_count;
-    map<frag_t, vector<DirEntry> > buffer;
+    static uint64_t make_fpos(unsigned frag, unsigned off) {
+      return ((uint64_t)frag << SHIFT) | (uint64_t)off;
+    }
+    static unsigned fpos_frag(uint64_t p) {
+      return p >> SHIFT;
+    }
+    static unsigned fpos_off(uint64_t p) {
+      return p & MASK;
+    }
 
-    DirResult(Inode *in) : inode(in), offset(0), release_count(0) { 
+
+    Inode *inode;
+
+    int64_t offset;        // high bits: frag_t, low bits: an offset
+
+    uint64_t this_offset;  // offset of last chunk, adjusted for . and ..
+    uint64_t next_offset;  // offset of next chunk (last_name's + 1)
+    string last_name;      // last entry in previous chunk
+
+    uint64_t release_count;
+
+    frag_t buffer_frag;
+    vector<pair<string,Inode*> > *buffer;
+
+    string at_cache_name;  // last entry we successfully returned
+
+    DirResult(Inode *in) : inode(in), offset(0), next_offset(2),
+			   release_count(0),
+			   buffer(0) { 
       inode->get();
     }
 
@@ -702,6 +750,15 @@ class Client : public Dispatcher {
     }
     void set_end() { offset = END; }
     bool at_end() { return (offset == END); }
+
+    void reset() {
+      last_name.clear();
+      next_offset = 2;
+      this_offset = 0;
+      offset = 0;
+      delete buffer;
+      buffer = 0;
+    }
   };
 
   // **** WARNING: be sure to update the struct in libceph.h too! ****
@@ -774,11 +831,11 @@ public:
 		   //MClientRequest *req, int uid, int gid,
 		   Inode **ptarget = 0,
 		   int use_mds=-1, bufferlist *pdirbl=0);
-  void encode_cap_releases(MetaRequest *request, MClientRequest *m, int mds);
-  int encode_inode_release(Inode *in, MClientRequest *req,
+  void encode_cap_releases(MetaRequest *request, int mds);
+  int encode_inode_release(Inode *in, MetaRequest *req,
 			   int mds, int drop,
 			   int unless,int force=0);
-  void encode_dentry_release(Dentry *dn, MClientRequest *req,
+  void encode_dentry_release(Dentry *dn, MetaRequest *req,
 			     int mds, int drop, int unless);
   int choose_target_mds(MetaRequest *req);
   void connect_mds_targets(int mds);
@@ -853,7 +910,7 @@ protected:
   hash_map<int, Fh*> fd_map;
   
   int get_fd() {
-    int fd = free_fd_set.start();
+    int fd = free_fd_set.range_start();
     free_fd_set.erase(fd, 1);
     return fd;
   }
@@ -903,6 +960,7 @@ protected:
       dn->dir = dir;
       //cout << "link dir " << dir->parent_inode->ino << " '" << name << "' -> inode " << in->ino << endl;
       dir->dentries[dn->name] = dn;
+      dir->dentry_map[dn->name] = dn;
       lru.lru_insert_mid(dn);    // mid or top?
     }
 
@@ -932,6 +990,7 @@ protected:
         
     // unlink from dir
     dn->dir->dentries.erase(dn->name);
+    dn->dir->dentry_map.erase(dn->name);
     if (dn->dir->is_empty() && !keepdir) 
       close_dir(dn->dir);
     dn->dir = 0;
@@ -965,6 +1024,10 @@ protected:
 
     // unlink old dn from dir
     olddir->dentries.erase(olddn->name);
+    olddir->dentry_map.erase(olddn->name);
+    // HACK: in the case of hard links. Resolving #588 should include
+    // rendering this unnecessary.
+    olddir->parent_inode->flags &= ~I_COMPLETE;
     olddn->inode = 0;
     olddn->dir = 0;
     lru.lru_remove(olddn);
@@ -972,6 +1035,7 @@ protected:
     
     // link new dn to dir
     dir->dentries[name] = newdn;
+    dir->dentry_map[name] = newdn;
     if (made_new)
       lru.lru_insert_mid(newdn);
     else
@@ -1088,23 +1152,29 @@ protected:
 			      uint64_t time_warp_seq, utime_t ctime, utime_t mtime, utime_t atime,
 			      int issued);
   Inode *add_update_inode(InodeStat *st, utime_t ttl, int mds);
-  void insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dlease, 
-			   Inode *in, utime_t from, int mds);
+  Dentry *insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dlease, 
+			      Inode *in, utime_t from, int mds, bool set_offset);
 
 
   // ----------------------
   // fs ops.
 private:
 
-  // some helpers
+  void fill_dirent(struct dirent *de, const char *name, int type, uint64_t ino, loff_t next_off);
+
+  // some readdir helpers
+  typedef int (*add_dirent_cb_t)(void *p, struct dirent *de, struct stat *st, int stmask, off_t off);
+
   int _opendir(Inode *in, DirResult **dirpp, int uid=-1, int gid=-1);
-  void _readdir_add_dirent(DirResult *dirp, const string& name, Inode *in);
-  void _readdir_fill_dirent(struct dirent *de, DirEntry *entry, loff_t);
+  void _readdir_drop_dirp_buffer(DirResult *dirp);
   bool _readdir_have_frag(DirResult *dirp);
   void _readdir_next_frag(DirResult *dirp);
   void _readdir_rechoose_frag(DirResult *dirp);
   int _readdir_get_frag(DirResult *dirp);
+  int _readdir_cache_cb(DirResult *dirp, add_dirent_cb_t cb, void *p);
   void _closedir(DirResult *dirp);
+
+  // other helpers
   void _ll_get(Inode *in);
   int _ll_put(Inode *in, int num);
   void _ll_drop_pins();
@@ -1157,12 +1227,15 @@ public:
   void getcwd(std::string& cwd);
 
   // namespace ops
-  int getdir(const char *relpath, list<string>& names);  // get the whole dir at once.
-
   int opendir(const char *name, DIR **dirpp);
   int closedir(DIR *dirp);
+
+  int readdir_r_cb(DIR *dirp, add_dirent_cb_t cb, void *p);
+
   int readdir_r(DIR *dirp, struct dirent *de);
   int readdirplus_r(DIR *dirp, struct dirent *de, struct stat *st, int *stmask);
+
+  int getdir(const char *relpath, list<string>& names);  // get the whole dir at once.
 
   int _getdents(DIR *dirp, char *buf, int buflen, bool ful);  // get a bunch of dentries at once
   int getdents(DIR *dirp, char *buf, int buflen) {

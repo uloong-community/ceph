@@ -19,6 +19,7 @@
 
 #include "common/Clock.h"
 #include "common/Logger.h"
+#include "common/BackTrace.h"
 
 #include <fstream>
 #include <stdlib.h>
@@ -91,10 +92,10 @@ struct ceph_file_layout g_default_file_layout = {
 // fake osd failures: osd -> time
 std::map<entity_name_t,float> g_fake_kill_after;
 
-entity_addr_t g_my_addr;
 
 md_config_t g_conf;
 bool g_daemon = false;
+
 
 #include <stdlib.h>
 #include <string.h>
@@ -104,8 +105,8 @@ void env_to_vec(std::vector<const char*>& args)
   char *p = getenv("CEPH_ARGS");
   if (!p) return;
   
-  int len = MIN(strlen(p), 1000);  // bleh.
   static char buf[1000];  
+  int len = MIN(strlen(p), sizeof(buf)-1);  // bleh.
   memcpy(buf, p, len);
   buf[len] = 0;
   //cout << "CEPH_ARGS='" << p << ";" << endl;
@@ -127,8 +128,8 @@ void env_to_deq(std::deque<const char*>& args)
   char *p = getenv("CEPH_ARGS");
   if (!p) return;
   
-  int len = MIN(strlen(p), 1000);  // bleh.
   static char buf[1000];  
+  int len = MIN(strlen(p), sizeof(buf)-1);  // bleh.
   memcpy(buf, p, len);
   buf[len] = 0;
 
@@ -178,9 +179,15 @@ bool parse_ip_port_vec(const char *s, vector<entity_addr_t>& vec)
   const char *end = p + strlen(p);
   while (p < end) {
     entity_addr_t a;
-    if (!a.parse(p, &p))
+    //cout << " parse at '" << p << "'" << std::endl;
+    if (!a.parse(p, &p)) {
+      //dout(0) << " failed to parse address '" << p << "'" << dendl;
       return false;
+    }
+    //cout << " got " << a << ", rest is '" << p << "'" << std::endl;
     vec.push_back(a);
+    while (*p == ',' || *p == ' ')
+      p++;
   }
   return true;
 }
@@ -205,12 +212,6 @@ void parse_config_option_string(string& s)
   parse_config_options(nargs);
 }
 
-void sighup_handler(int signum)
-{
-  _dout_need_open = true;
-  logger_reopen_all();
-}
-
 #define _STR(x) #x
 #define STRINGIFY(x) _STR(x)
 
@@ -229,6 +230,10 @@ struct config_option {
 };
 
 #define OPTION_OPT_STR(section, name, schar, type, def_val) \
+       { STRINGIFY(section), NULL, STRINGIFY(name), \
+	   &g_conf.name, def_val, 0, 0, type, schar }
+
+#define OPTION_OPT_ADDR(section, name, schar, type, def_val) \
        { STRINGIFY(section), NULL, STRINGIFY(name), \
 	   &g_conf.name, def_val, 0, 0, type, schar }
 
@@ -251,6 +256,8 @@ struct config_option {
 
 static struct config_option config_optionsp[] = {
 	OPTION(host, 0, OPT_STR, "localhost"),
+	OPTION(public_addr, 0, OPT_ADDR, ""),
+	OPTION(cluster_addr, 0, OPT_ADDR, ""),
 	OPTION(num_mon, 0, OPT_INT, 1),
 	OPTION(num_mds, 0, OPT_INT, 1),
 	OPTION(num_osd, 0, OPT_INT, 4),
@@ -258,6 +265,9 @@ static struct config_option config_optionsp[] = {
 	OPTION(monmap, 'M', OPT_STR, 0),
 	OPTION(mon_host, 'm', OPT_STR, 0),
 	OPTION(daemonize, 'd', OPT_BOOL, false),
+        OPTION(tcmalloc_profiler_run, 0, OPT_BOOL, false),
+        OPTION(profiler_allocation_interval, 0, OPT_INT, 1073741824),
+        OPTION(profiler_highwater_interval, 0, OPT_INT, 104857600),
 	OPTION(logger, 0, OPT_BOOL, false),
 	OPTION(logger_interval, 0, OPT_INT, 1),
 	OPTION(logger_calc_variance, 0, OPT_BOOL, true),
@@ -317,6 +327,8 @@ static struct config_option config_optionsp[] = {
 	OPTION(ms_dispatch_throttle_bytes, 0, OPT_INT, 100 << 20),
 	OPTION(ms_bind_ipv6, 0, OPT_BOOL, false),
         OPTION(ms_rwthread_stack_bytes, 0, OPT_INT, 1024 << 10),
+        OPTION(ms_tcp_read_timeout, 0, OPT_LONGLONG, 900),
+	OPTION(ms_inject_socket_failures, 0, OPT_LONGLONG, 0),
 	OPTION(mon_data, 0, OPT_STR, ""),
 	OPTION(mon_tick_interval, 0, OPT_INT, 5),
 	OPTION(mon_subscribe_interval, 0, OPT_DOUBLE, 300),
@@ -324,7 +336,8 @@ static struct config_option config_optionsp[] = {
 	OPTION(mon_lease, 0, OPT_FLOAT, 5),  		    // lease interval
 	OPTION(mon_lease_renew_interval, 0, OPT_FLOAT, 3), // on leader, to renew the lease
 	OPTION(mon_lease_ack_timeout, 0, OPT_FLOAT, 10.0), // on leader, if lease isn't acked by all peons
-	OPTION(mon_lease_wiggle_room, 0, OPT_FLOAT, .010), // allowed clock drift between monitors
+	OPTION(mon_clock_drift_allowed, 0, OPT_FLOAT, .010), // allowed clock drift between monitors
+	OPTION(mon_clock_drift_warn_backoff, 0, OPT_FLOAT, 5), // exponential backoff for clock drift warnings
 	OPTION(mon_lease_timeout, 0, OPT_FLOAT, 10.0),     // on peon, if lease isn't extended
 	OPTION(mon_accept_timeout, 0, OPT_FLOAT, 10.0),    // on leader, if paxos update isn't accepted
 	OPTION(mon_stop_on_last_unmount, 0, OPT_BOOL, false),
@@ -334,6 +347,7 @@ static struct config_option config_optionsp[] = {
 	OPTION(mon_clientid_prealloc, 0, OPT_INT, 100),   // how many clientids to prealloc
 	OPTION(mon_globalid_prealloc, 0, OPT_INT, 100),   // how many globalids to prealloc
 	OPTION(paxos_propose_interval, 0, OPT_DOUBLE, 1.0),  // gather updates for this long before proposing a map update
+	OPTION(paxos_min_wait, 0, OPT_DOUBLE, 0.05),  // min time to gather updates for after period of inactivity
 	OPTION(paxos_observer_timeout, 0, OPT_DOUBLE, 5*60), // gather updates for this long before proposing a map update
 	OPTION(auth_supported, 0, OPT_STR, "none"),
 	OPTION(auth_mon_ticket_ttl, 0, OPT_DOUBLE, 60*60*12),
@@ -341,8 +355,8 @@ static struct config_option config_optionsp[] = {
 	OPTION(auth_nonce_len, 0, OPT_INT, 16),
 	OPTION(mon_client_hunt_interval, 0, OPT_DOUBLE, 3.0),   // try new mon every N seconds until we connect
 	OPTION(mon_client_ping_interval, 0, OPT_DOUBLE, 10.0),  // ping every N seconds
-	OPTION(client_cache_size, 0, OPT_INT, 1000),
-	OPTION(client_cache_mid, 0, OPT_FLOAT, .5),
+	OPTION(client_cache_size, 0, OPT_INT, 16384),
+	OPTION(client_cache_mid, 0, OPT_FLOAT, .75),
 	OPTION(client_cache_stat_ttl, 0, OPT_INT, 0), // seconds until cached stat results become invalid
 	OPTION(client_cache_readdir_ttl, 0, OPT_INT, 1),  // 1 second only
 	OPTION(client_use_random_mds, 0, OPT_BOOL, false),
@@ -369,6 +383,7 @@ static struct config_option config_optionsp[] = {
 	OPTION(objecter_tick_interval, 0, OPT_DOUBLE, 5.0),
 	OPTION(objecter_mon_retry_interval, 0, OPT_DOUBLE, 5.0),
 	OPTION(objecter_timeout, 0, OPT_DOUBLE, 10.0),    // before we ask for a map
+	OPTION(objecter_inflight_op_bytes, 0, OPT_LONGLONG, 1024*1024*100), //max in-flight data (both directions)
 	OPTION(journaler_allow_split_entries, 0, OPT_BOOL, true),
 	OPTION(journaler_safe, 0, OPT_BOOL, true),  // wait for COMMIT on journal writes
 	OPTION(journaler_write_head_interval, 0, OPT_INT, 15),
@@ -396,8 +411,10 @@ static struct config_option config_optionsp[] = {
 	OPTION(mds_early_reply, 0, OPT_BOOL, true),
 	OPTION(mds_short_reply_trace, 0, OPT_BOOL, true),
 	OPTION(mds_use_tmap, 0, OPT_BOOL, true),        // use trivialmap for dir updates
+	OPTION(mds_default_dir_hash, 0, OPT_INT, CEPH_STR_HASH_RJENKINS),
 	OPTION(mds_log, 0, OPT_BOOL, true),
 	OPTION(mds_log_unsafe, 0, OPT_BOOL, false),      // only wait for log sync, when it's mostly safe to do so
+	OPTION(mds_log_skip_corrupt_events, 0, OPT_BOOL, false),
 	OPTION(mds_log_max_events, 0, OPT_INT, -1),
 	OPTION(mds_log_max_segments, 0, OPT_INT, 30),  // segment size defined by FileLayout, above
 	OPTION(mds_log_max_expiring, 0, OPT_INT, 20),
@@ -406,15 +423,16 @@ static struct config_option config_optionsp[] = {
 	OPTION(mds_bal_sample_interval, 0, OPT_FLOAT, 3.0),  // every 5 seconds
 	OPTION(mds_bal_replicate_threshold, 0, OPT_FLOAT, 8000),
 	OPTION(mds_bal_unreplicate_threshold, 0, OPT_FLOAT, 0),
-	OPTION(mds_bal_frag, 0, OPT_BOOL, true),
+	OPTION(mds_bal_frag, 0, OPT_BOOL, false),
 	OPTION(mds_bal_split_size, 0, OPT_INT, 10000),
 	OPTION(mds_bal_split_rd, 0, OPT_FLOAT, 25000),
 	OPTION(mds_bal_split_wr, 0, OPT_FLOAT, 10000),
+	OPTION(mds_bal_split_bits, 0, OPT_INT, 3),
 	OPTION(mds_bal_merge_size, 0, OPT_INT, 50),
 	OPTION(mds_bal_merge_rd, 0, OPT_FLOAT, 1000),
 	OPTION(mds_bal_merge_wr, 0, OPT_FLOAT, 1000),
 	OPTION(mds_bal_interval, 0, OPT_INT, 10),           // seconds
-	OPTION(mds_bal_fragment_interval, 0, OPT_INT, -1),      // seconds
+	OPTION(mds_bal_fragment_interval, 0, OPT_INT, 5),      // seconds
 	OPTION(mds_bal_idle_threshold, 0, OPT_FLOAT, 0),
 	OPTION(mds_bal_max, 0, OPT_INT, -1),
 	OPTION(mds_bal_max_until, 0, OPT_INT, -1),
@@ -436,9 +454,16 @@ static struct config_option config_optionsp[] = {
 	OPTION(mds_dump_cache_on_map, 0, OPT_BOOL, false),
 	OPTION(mds_dump_cache_after_rejoin, 0, OPT_BOOL, false),
 	OPTION(mds_hack_log_expire_for_better_stats, 0, OPT_BOOL, false),
+	OPTION(mds_verify_scatter, 0, OPT_BOOL, false),
+	OPTION(mds_debug_scatterstat, 0, OPT_BOOL, false),
 	OPTION(mds_kill_mdstable_at, 0, OPT_INT, 0),
 	OPTION(mds_kill_export_at, 0, OPT_INT, 0),
 	OPTION(mds_kill_import_at, 0, OPT_INT, 0),
+	OPTION(mds_kill_rename_at, 0, OPT_INT, 0),
+	OPTION(mds_wipe_sessions, 0, OPT_BOOL, 0),
+	OPTION(mds_wipe_ino_prealloc, 0, OPT_BOOL, 0),
+	OPTION(mds_skip_ino, 0, OPT_INT, 0),
+	OPTION(max_mds, 0, OPT_INT, 1),
 	OPTION(osd_data, 0, OPT_STR, ""),
 	OPTION(osd_journal, 0, OPT_STR, ""),
 	OPTION(osd_journal_size, 0, OPT_INT, 0),         // in mb
@@ -477,30 +502,41 @@ static struct config_option config_optionsp[] = {
 	OPTION(osd_mon_heartbeat_interval, 0, OPT_INT, 30),  // if no peers, ping monitor
 	OPTION(osd_heartbeat_grace, 0, OPT_INT, 20),
 	OPTION(osd_mon_report_interval, 0, OPT_INT, 5),  // pg stats, failures, up_thru, boot.
+	OPTION(osd_min_down_reporters, 0, OPT_INT, 1),   // number of OSDs who need to report a down OSD for it to count
+	OPTION(osd_min_down_reports, 0, OPT_INT, 3),     // number of times a down OSD must be reported for it to count
 	OPTION(osd_replay_window, 0, OPT_INT, 45),
 	OPTION(osd_max_pull, 0, OPT_INT, 2),
 	OPTION(osd_preserve_trimmed_log, 0, OPT_BOOL, true),
 	OPTION(osd_recovery_delay_start, 0, OPT_FLOAT, 15),
 	OPTION(osd_recovery_max_active, 0, OPT_INT, 5),
 	OPTION(osd_recovery_max_chunk, 0, OPT_LONGLONG, 1<<20),  // max size of push chunk
+	OPTION(osd_recovery_forget_lost_objects, 0, OPT_BOOL, false),   // off for now
+	OPTION(osd_max_scrubs, 0, OPT_INT, 1),
+	OPTION(osd_scrub_load_threshold, 0, OPT_FLOAT, 0.5),
+	OPTION(osd_scrub_min_interval, 0, OPT_FLOAT, 300),
+	OPTION(osd_scrub_max_interval, 0, OPT_FLOAT, 60*60*24),   // once a day
 	OPTION(osd_auto_weight, 0, OPT_BOOL, false),
-	OPTION(osd_class_timeout, 0, OPT_FLOAT, 10.0),
+	OPTION(osd_class_error_timeout, 0, OPT_DOUBLE, 60.0),  // seconds
+	OPTION(osd_class_timeout, 0, OPT_DOUBLE, 60*60.0), // seconds
 	OPTION(osd_class_tmp, 0, OPT_STR, "/var/lib/ceph/tmp"),
 	OPTION(osd_check_for_log_corruption, 0, OPT_BOOL, false),
+	OPTION(osd_use_stale_snap, 0, OPT_BOOL, false),
 	OPTION(filestore, 0, OPT_BOOL, false),
 	OPTION(filestore_max_sync_interval, 0, OPT_DOUBLE, 5),    // seconds
 	OPTION(filestore_min_sync_interval, 0, OPT_DOUBLE, .01),  // seconds
 	OPTION(filestore_fake_attrs, 0, OPT_BOOL, false),
 	OPTION(filestore_fake_collections, 0, OPT_BOOL, false),
 	OPTION(filestore_dev, 0, OPT_STR, 0),
-	OPTION(filestore_btrfs_trans, 0, OPT_BOOL, true),
-	OPTION(filestore_btrfs_snap, 0, OPT_BOOL, false),
+	OPTION(filestore_btrfs_trans, 0, OPT_BOOL, false),
+	OPTION(filestore_btrfs_snap, 0, OPT_BOOL, true),
 	OPTION(filestore_btrfs_clone_range, 0, OPT_BOOL, true),
+	OPTION(filestore_fsync_flushes_journal_data, 0, OPT_BOOL, false),
 	OPTION(filestore_flusher, 0, OPT_BOOL, true),
 	OPTION(filestore_flusher_max_fds, 0, OPT_INT, 512),
 	OPTION(filestore_sync_flush, 0, OPT_BOOL, false),
 	OPTION(filestore_journal_parallel, 0, OPT_BOOL, false),
-	OPTION(filestore_journal_writeahead, 0, OPT_BOOL, true),
+	OPTION(filestore_journal_writeahead, 0, OPT_BOOL, false),
+	OPTION(filestore_journal_trailing, 0, OPT_BOOL, false),
 	OPTION(filestore_queue_max_ops, 0, OPT_INT, 500),
 	OPTION(filestore_queue_max_bytes, 0, OPT_INT, 100 << 20),
 	OPTION(filestore_op_threads, 0, OPT_INT, 2),
@@ -563,6 +599,9 @@ bool conf_set_conf_val(void *field, opt_type_t type, const char *val)
   case OPT_DOUBLE:
     *(double *)field = strtod(val, NULL);
     break;
+  case OPT_ADDR:
+    ((entity_addr_t *)field)->parse(val);
+    break;
   default:
     return false;
   }
@@ -595,6 +634,9 @@ bool conf_set_conf_val(void *field, opt_type_t type, const char *val, long long 
   case OPT_DOUBLE:
     *(double *)field = doubleval;
     break;
+  case OPT_ADDR:
+    ((entity_addr_t *)field)->parse(val);
+    break;
   default:
     return false;
   }
@@ -622,6 +664,9 @@ static bool conf_reset_val(void *field, opt_type_t type)
     break;
   case OPT_DOUBLE:
     *(double *)field = 0;
+    break;
+  case OPT_ADDR:
+    *(entity_addr_t *)field = entity_addr_t();
     break;
   default:
     return false;
@@ -692,6 +737,58 @@ static bool init_g_conf()
   }
 
   return true;
+}
+
+static int def_conf_to_str(config_option *opt, char *buf, int len)
+{
+  int ret = 0;
+
+  switch (opt->type) {
+  case OPT_INT:
+  case OPT_BOOL:
+    ret = snprintf(buf, len, "%d", (int)opt->def_longlong);
+    break;
+  case OPT_LONGLONG:
+    ret = snprintf(buf, len, "%lld", opt->def_longlong);
+    break;
+  case OPT_STR:
+  case OPT_ADDR:
+    ret = snprintf(buf, len, "%s", opt->def_str);
+    break;
+  case OPT_FLOAT:
+  case OPT_DOUBLE:
+    ret = snprintf(buf, len, "%f", opt->def_double);
+    break;
+  default:
+    break;
+  }
+  return ret;
+}
+
+int ceph_def_conf_by_name(const char *name, char *buf, int buflen)
+{
+  char *newname = strdup(name);
+  int len = strlen(name);
+  config_option *opt;
+  int ret = 0;
+  int i;
+
+  for (i = 0; i < len; i++) {
+    if (newname[i] == ' ')
+      newname[i] = '_';
+  }
+
+  len = sizeof(config_optionsp)/sizeof(config_option);
+
+  for (i = 0; i < len; i++) {
+    opt = &config_optionsp[i];
+    if (strcmp(opt->name, newname) == 0) {
+      ret = def_conf_to_str(opt, buf, buflen);
+      break;
+    }
+  }
+  free(newname);
+  return ret;
 }
 
 static void fini_g_conf()
@@ -903,6 +1000,9 @@ int conf_read_key_ext(const char *conf_name, const char *conf_alt_name, const ch
     case OPT_BOOL:
       OPT_READ_TYPE(ret, section, key, bool, out, def);
       break;
+    case OPT_LONGLONG:
+      OPT_READ_TYPE(ret, section, key, long long, out, def);
+      break;
     case OPT_INT:
       OPT_READ_TYPE(ret, section, key, int, out, def);
       break;
@@ -911,6 +1011,19 @@ int conf_read_key_ext(const char *conf_name, const char *conf_alt_name, const ch
       break;
     case OPT_DOUBLE:
       OPT_READ_TYPE(ret, section, key, double, out, def);
+      break;
+    case OPT_ADDR:
+      ret = cf->read(section, key, &tmp, (char *)def);
+      if (*tmp == *((char *)def)) {
+          ret = 0;
+      }
+      else {
+        ret = 1;
+      }
+      if ((1 == ret) &&!(((entity_addr_t*)out)->parse(tmp))) {
+        cerr << "Addr " << tmp << " failed to parse! Shutting down" << std::endl;
+        exit(1);
+      }
       break;
     default:
 	ret = 0;
@@ -968,7 +1081,7 @@ void parse_startup_config_options(std::vector<const char*>& args, const char *mo
 
   FOR_EACH_ARG(args) {
     if (CONF_ARG_EQ("version", 'v')) {
-      cout << "ceph version " << VERSION << " (" << STRINGIFY(CEPH_GIT_VER) << ")" << std::endl;
+      cout << "ceph version " << VERSION << " (commit:" << STRINGIFY(CEPH_GIT_VER) << ")" << std::endl;
       _exit(0);
     } else if (CONF_ARG_EQ("conf", 'c')) {
 	CONF_SAFE_SET_ARG_VAL(&g_conf.conf, OPT_STR);
@@ -978,7 +1091,7 @@ void parse_startup_config_options(std::vector<const char*>& args, const char *mo
     } else if (CONF_ARG_EQ("show_conf", 'S')) {
       show_config = true;
     } else if (isdaemon && CONF_ARG_EQ("bind", 0)) {
-      g_my_addr.parse(args[++i]);
+      g_conf.public_addr.parse(args[++i]);
     } else if (isdaemon && CONF_ARG_EQ("nodaemon", 'D')) {
       g_conf.daemonize = false;
       g_conf.log_to_stdout = true;
@@ -1043,7 +1156,6 @@ void parse_startup_config_options(std::vector<const char*>& args, const char *mo
       }
     }
   }
-
   // open new conf
   string fn = g_conf.conf;
   list<string> ls;
@@ -1138,8 +1250,6 @@ void parse_config_options(std::vector<const char*>& args)
     if (optn == opt_len)
         nargs.push_back(args[i]);
   }
-
-  signal(SIGHUP, sighup_handler);
 
   args = nargs;
 }

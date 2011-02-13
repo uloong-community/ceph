@@ -3,7 +3,11 @@
 #ifndef CEPH_MDSTYPES_H
 #define CEPH_MDSTYPES_H
 
+#ifndef __STDC_FORMAT_MACROS
+#define __STDC_FORMAT_MACROS
+#endif
 
+#include <inttypes.h>
 #include <math.h>
 #include <ostream>
 #include <set>
@@ -32,6 +36,7 @@ using namespace std;
 
 
 #define MAX_MDS                   0x100
+#define NUM_STRAY                 10
 
 #define MDS_INO_ROOT              1
 #define MDS_INO_CEPH              2
@@ -43,14 +48,16 @@ using namespace std;
 #define MDS_INO_LOG_OFFSET        (2*MAX_MDS)
 #define MDS_INO_STRAY_OFFSET      (6*MAX_MDS)
 
-#define MDS_INO_SYSTEM_BASE       (10*MAX_MDS)
+#define MDS_INO_SYSTEM_BASE       ((6*MAX_MDS) + (MAX_MDS * NUM_STRAY))
 
-#define MDS_INO_STRAY(x)  (MDS_INO_STRAY_OFFSET+((unsigned)x))
+#define MDS_INO_STRAY(x,i)  (MDS_INO_STRAY_OFFSET+((((unsigned)(x))*NUM_STRAY)+((unsigned)(i))))
 #define MDS_INO_MDSDIR(x) (MDS_INO_MDSDIR_OFFSET+((unsigned)x))
 
-#define MDS_INO_IS_STRAY(i)  ((i) >= MDS_INO_STRAY_OFFSET  && (i) < (MDS_INO_STRAY_OFFSET+MAX_MDS))
+#define MDS_INO_IS_STRAY(i)  ((i) >= MDS_INO_STRAY_OFFSET  && (i) < (MDS_INO_STRAY_OFFSET+(MAX_MDS*NUM_STRAY)))
 #define MDS_INO_IS_MDSDIR(i) ((i) >= MDS_INO_MDSDIR_OFFSET && (i) < (MDS_INO_MDSDIR_OFFSET+MAX_MDS))
 #define MDS_INO_IS_BASE(i)   (MDS_INO_ROOT == (i) || MDS_INO_IS_MDSDIR(i))
+#define MDS_INO_STRAY_OWNER(i) (signed (((unsigned (i)) - MDS_INO_STRAY_OFFSET) / NUM_STRAY))
+#define MDS_INO_STRAY_INDEX(i) (((unsigned (i)) - MDS_INO_STRAY_OFFSET) % NUM_STRAY)
 
 #define MDS_TRAVERSE_FORWARD       1
 #define MDS_TRAVERSE_DISCOVER      2    // skips permissions checks etc.
@@ -101,16 +108,19 @@ inline string ccap_string(int cap)
 }
 
 
-
-struct frag_info_t {
+struct scatter_info_t {
   version_t version;
 
+  scatter_info_t() : version(0) {}
+};
+
+struct frag_info_t : public scatter_info_t {
   // this frag
   utime_t mtime;
   int64_t nfiles;        // files
   int64_t nsubdirs;      // subdirs
 
-  frag_info_t() : version(0), nfiles(0), nsubdirs(0) {}
+  frag_info_t() : nfiles(0), nsubdirs(0) {}
 
   int64_t size() const { return nfiles + nsubdirs; }
 
@@ -118,16 +128,14 @@ struct frag_info_t {
     *this = frag_info_t();
   }
 
-  // *this += cur - acc; acc = cur
-  void take_diff(const frag_info_t &cur, frag_info_t &acc, bool& touched_mtime) {
+  // *this += cur - acc;
+  void add_delta(const frag_info_t &cur, frag_info_t &acc, bool& touched_mtime) {
     if (!(cur.mtime == acc.mtime)) {
       mtime = cur.mtime;
       touched_mtime = true;
     }
     nfiles += cur.nfiles - acc.nfiles;
     nsubdirs += cur.nsubdirs - acc.nsubdirs;
-    acc = cur;
-    acc.version = version;
   }
 
   void encode(bufferlist &bl) const {
@@ -167,9 +175,7 @@ inline ostream& operator<<(ostream &out, const frag_info_t &f) {
   return out;
 }
 
-struct nest_info_t {
-  version_t version;
-
+struct nest_info_t : public scatter_info_t {
   // this frag + children
   utime_t rctime;
   int64_t rbytes;
@@ -180,8 +186,7 @@ struct nest_info_t {
   int64_t ranchors;  // for dirstat, includes inode's anchored flag.
   int64_t rsnaprealms;
 
-  nest_info_t() : version(0),
-		  rbytes(0), rfiles(0), rsubdirs(0),
+  nest_info_t() : rbytes(0), rfiles(0), rsubdirs(0),
 		  ranchors(0), rsnaprealms(0) {}
 
   void zero() {
@@ -201,8 +206,8 @@ struct nest_info_t {
     rsnaprealms += fac*other.rsnaprealms;
   }
 
-  // *this += cur - acc; acc = cur
-  void take_diff(const nest_info_t &cur, nest_info_t &acc) {
+  // *this += cur - acc;
+  void add_delta(const nest_info_t &cur, nest_info_t &acc) {
     if (cur.rctime > rctime)
       rctime = cur.rctime;
     rbytes += cur.rbytes - acc.rbytes;
@@ -210,8 +215,6 @@ struct nest_info_t {
     rsubdirs += cur.rsubdirs - acc.rsubdirs;
     ranchors += cur.ranchors - acc.ranchors;
     rsnaprealms += cur.rsnaprealms - acc.rsnaprealms;
-    acc = cur;
-    acc.version = version;
   }
 
   void encode(bufferlist &bl) const {
@@ -334,6 +337,571 @@ inline bool operator==(const byte_range_t& l, const byte_range_t& r) {
   return l.first == r.first && l.last == r.last;
 }
 
+
+struct client_writeable_range_t {
+  byte_range_t range;
+  snapid_t follows;     // aka "data+metadata flushed thru"
+
+  void encode(bufferlist &bl) const {
+    __u8 v = 1;
+    ::encode(v, bl);
+    ::encode(range, bl);
+    ::encode(follows, bl);
+  }
+  void decode(bufferlist::iterator& bl) {
+    __u8 v;
+    ::decode(v, bl);
+    ::decode(range, bl);
+    ::decode(follows, bl);
+  }
+};
+WRITE_CLASS_ENCODER(client_writeable_range_t)
+
+inline ostream& operator<<(ostream& out, const client_writeable_range_t& r)
+{
+  return out << r.range << "@" << r.follows;
+}
+inline bool operator==(const client_writeable_range_t& l, const client_writeable_range_t& r) {
+  return l.range == r.range && l.follows == r.follows;
+}
+
+
+
+inline ostream& operator<<(ostream& out, ceph_filelock& l) {
+  out << "start: " << l.start << ", length: " << l.length
+      << ", client: " << l.client << ", pid: " << l.pid
+      << ", type: " << (int)l.type
+      << std::endl;
+  return out;
+}
+
+struct ceph_lock_state_t {
+  multimap<uint64_t, ceph_filelock> held_locks;    // current locks
+  multimap<uint64_t, ceph_filelock> waiting_locks; // locks waiting for other locks
+  // both of the above are keyed by starting offset
+  map<client_t, int> client_held_lock_counts;
+  map<client_t, int> client_waiting_lock_counts;
+
+  /*
+   * Try to set a new lock. If it's blocked and wait_on_fail is true,
+   * add the lock to waiting_locks.
+   * The lock needs to be of type CEPH_LOCK_EXCL or CEPH_LOCK_SHARED.
+   *
+   * Returns true if set, false if not set.
+   */
+  bool add_lock(ceph_filelock& new_lock, bool wait_on_fail) {
+    dout(15) << "add_lock " << new_lock << dendl;
+    bool ret = false;
+    list<multimap<uint64_t, ceph_filelock>::iterator>
+      overlapping_locks, self_overlapping_locks, neighbor_locks;
+    // first, get any overlapping locks and split them into owned-by-us and not
+    if(get_overlapping_locks(new_lock, overlapping_locks, &neighbor_locks)) {
+      dout(15) << "got overlapping lock, splitting by owner" << dendl;
+      split_by_owner(new_lock, overlapping_locks, self_overlapping_locks);
+    }
+    if (!overlapping_locks.empty()) { //overlapping locks owned by others :(
+      if (CEPH_LOCK_EXCL == new_lock.type) {
+	//can't set, we want an exclusive
+	dout(15) << "overlapping lock, and this lock is exclusive, can't set"
+		<< dendl;
+	if (wait_on_fail) {
+	  waiting_locks.
+	    insert(pair<uint64_t, ceph_filelock>(new_lock.start, new_lock));
+	}
+	ret = false;
+      } else { //shared lock, check for any exclusive locks blocking us
+	if (contains_exclusive_lock(overlapping_locks)) { //blocked :(
+	  dout(15) << " blocked by exclusive lock in overlapping_locks" << dendl;
+	  if (wait_on_fail) {
+	    waiting_locks.
+	      insert(pair<uint64_t, ceph_filelock>(new_lock.start, new_lock));
+	  }
+	  ret = false;
+	} else {
+	  //yay, we can insert a shared lock
+	  dout(15) << "inserting shared lock" << dendl;
+	  adjust_locks(self_overlapping_locks, new_lock, neighbor_locks);
+	  held_locks.
+	    insert(pair<uint64_t, ceph_filelock>(new_lock.start, new_lock));
+	  ret = true;
+	}
+      }
+    } else { //no overlapping locks except our own
+      adjust_locks(self_overlapping_locks, new_lock, neighbor_locks);
+      dout(15) << "no conflicts, inserting " << new_lock << dendl;
+      held_locks.insert(pair<uint64_t, ceph_filelock>
+			(new_lock.start, new_lock));
+      ret = true;
+    }
+    if (ret) ++client_held_lock_counts[(client_t)new_lock.client];
+    else if (wait_on_fail) ++client_waiting_lock_counts[(client_t)new_lock.client];
+    return ret;
+  }
+
+  void look_for_lock(ceph_filelock& testing_lock) {
+    list<multimap<uint64_t, ceph_filelock>::iterator> overlapping_locks,
+      self_overlapping_locks;
+    if (get_overlapping_locks(testing_lock, overlapping_locks)) {
+      split_by_owner(testing_lock, overlapping_locks, self_overlapping_locks);
+    }
+    if (!overlapping_locks.empty()) { //somebody else owns overlapping lock
+      if (CEPH_LOCK_EXCL == testing_lock.type) { //any lock blocks it
+	testing_lock = (*overlapping_locks.begin())->second;
+      } else {
+	ceph_filelock *blocking_lock;
+	if ((blocking_lock = contains_exclusive_lock(overlapping_locks))) {
+	  testing_lock = *blocking_lock;
+	} else { //nothing blocking!
+	  testing_lock.type = CEPH_LOCK_UNLOCK;
+	}
+      }
+      return;
+    }
+    //if we get here, only our own locks block
+    testing_lock.type = CEPH_LOCK_UNLOCK;
+  }
+
+  /*
+   * Remove lock(s) described in old_lock. This may involve splitting a
+   * previous lock or making a previous lock smaller.
+   */
+  void remove_lock(ceph_filelock removal_lock,
+		   list<ceph_filelock>& activated_locks) {
+    list<multimap<uint64_t, ceph_filelock>::iterator> overlapping_locks,
+      self_overlapping_locks, crossed_waiting_locks;
+    if (get_overlapping_locks(removal_lock, overlapping_locks)) {
+      dout(15) << "splitting by owner" << dendl;
+      split_by_owner(removal_lock, overlapping_locks, self_overlapping_locks);
+    } else dout(15) << "attempt to remove lock at " << removal_lock.start
+		   << " but no locks there!" << dendl;
+    bool remove_to_end = (0 == removal_lock.length);
+    bool old_lock_to_end;
+    uint64_t removal_start = removal_lock.start;
+    uint64_t removal_end = removal_start + removal_lock.length - 1;
+    uint64_t old_lock_end;
+    __s64 old_lock_client = 0;
+    ceph_filelock *old_lock;
+
+    dout(15) << "examining " << self_overlapping_locks.size()
+	    << " self-overlapping locks for removal" << dendl;
+    for (list<multimap<uint64_t, ceph_filelock>::iterator>::iterator
+	   iter = self_overlapping_locks.begin();
+	 iter != self_overlapping_locks.end();
+	 ++iter) {
+      dout(15) << "self overlapping lock " << (*iter)->second << dendl;
+      old_lock = &(*iter)->second;
+      old_lock_to_end = (0 == old_lock->length);
+      old_lock_end = old_lock->start + old_lock->length - 1;
+      old_lock_client = old_lock->client;
+      if (remove_to_end) {
+	if (old_lock->start < removal_start) {
+	  old_lock->length = removal_start - old_lock->start;
+	} else {
+	  dout(15) << "erasing " << (*iter)->second << dendl;
+	  held_locks.erase(*iter);
+	  --client_held_lock_counts[old_lock_client];
+	}
+      } else if (old_lock_to_end) {
+	ceph_filelock append_lock = *old_lock;
+	append_lock.start = removal_end+1;
+	held_locks.insert(pair<uint64_t, ceph_filelock>
+			  (append_lock.start, append_lock));
+	++client_held_lock_counts[(client_t)old_lock->client];
+	if (old_lock->start >= removal_start) {
+	  dout(15) << "erasing " << (*iter)->second << dendl;
+	  held_locks.erase(*iter);
+	  --client_held_lock_counts[old_lock_client];
+	} else old_lock->length = removal_start - old_lock->start;
+      } else {
+	if (old_lock_end  > removal_end) {
+	  ceph_filelock append_lock = *old_lock;
+	  append_lock.start = removal_end + 1;
+	  append_lock.length = old_lock_end - append_lock.start + 1;
+	  held_locks.insert(pair<uint64_t, ceph_filelock>
+			    (append_lock.start, append_lock));
+	  ++client_held_lock_counts[(client_t)old_lock->client];
+	}
+	if (old_lock->start < removal_start) {
+	  old_lock->length = removal_start - old_lock->start;
+	} else {
+	  dout(15) << "erasing " << (*iter)->second << dendl;
+	  held_locks.erase(*iter);
+	  --client_held_lock_counts[old_lock_client];
+	}
+      }
+      if (!client_held_lock_counts[old_lock_client]) {
+	client_held_lock_counts.erase(old_lock_client);
+      }
+    }
+
+    /* okay, we've removed the locks, but removing them might allow some
+     * other waiting locks to come through */
+    if (get_waiting_overlaps(removal_lock, crossed_waiting_locks)) {
+      /*let's do this the SUPER lazy way for now. Should work out something
+	that's slightly less slow and wasteful, though.
+	1) Remove lock from waiting_locks.
+	2) attempt to insert lock via add_lock
+	3) Add to success list if we get back "true"
+
+	In the future, should probably set this up to detect some
+	guaranteed blocks and do fewer map lookups.
+       */
+      for (list<multimap<uint64_t, ceph_filelock>::iterator>::iterator
+	     iter = crossed_waiting_locks.begin();
+	   iter != crossed_waiting_locks.end();
+	   ++iter) {
+	ceph_filelock cur_lock = (*iter)->second;
+	waiting_locks.erase(*iter);
+	--client_waiting_lock_counts[(client_t)cur_lock.client];
+	if (!client_waiting_lock_counts[(client_t)cur_lock.client]) {
+	  client_waiting_lock_counts.erase((client_t)cur_lock.client);
+	}
+	if(add_lock(cur_lock, true)) activated_locks.push_back(cur_lock);
+      }
+    }
+  }
+
+  bool remove_all_from (client_t client) {
+    bool cleared_any = false;
+    if (client_held_lock_counts.count(client)) {
+      remove_all_from(client, held_locks);
+      client_held_lock_counts.erase(client);
+      cleared_any = true;
+    }
+    if (client_waiting_lock_counts.count(client)) {
+      remove_all_from(client, waiting_locks);
+      client_waiting_lock_counts.erase(client);
+    }
+    return cleared_any;
+  }
+
+private:
+  /**
+   * Adjust old locks owned by a single process so that process can set
+   * a new lock of different type. Handle any changes needed to the old locks
+   * (and the new lock) so that once the new lock is inserted into the 
+   * held_locks list the process has a coherent, non-fragmented set of lock
+   * ranges. Make sure any overlapping locks are combined, trimmed, and removed
+   * as needed.
+   * This function should only be called once you know the lock will be
+   * inserted, as it DOES adjust new_lock. You can call this function
+   * on an empty list, in which case it does nothing.
+   * This function does not remove elements from the list, so regard the list
+   * as bad information following function invocation.
+   *
+   * new_lock: The new lock the process has requested.
+   * old_locks: list of all locks currently held by same
+   *    client/process that overlap new_lock.
+   * neighbor_locks: locks owned by same process that neighbor new_lock on
+   *    left or right side.
+   */
+  void adjust_locks(list<multimap<uint64_t, ceph_filelock>::iterator> old_locks,
+		    ceph_filelock& new_lock,
+		    list<multimap<uint64_t, ceph_filelock>::iterator>
+		    neighbor_locks) {
+    dout(15) << "adjust_locks" << dendl;
+    bool new_lock_to_end = (0 == new_lock.length);
+    bool old_lock_to_end;
+    uint64_t new_lock_start = new_lock.start;
+    uint64_t new_lock_end = new_lock.start + new_lock.length - 1;
+    uint64_t old_lock_start, old_lock_end;
+    __s64 old_lock_client = 0;
+    ceph_filelock *old_lock;
+    for (list<multimap<uint64_t, ceph_filelock>::iterator>::iterator
+	   iter = old_locks.begin();
+	 iter != old_locks.end();
+	 ++iter) {
+      old_lock = &(*iter)->second;
+      dout(15) << "adjusting lock: " << *old_lock << dendl;
+      old_lock_to_end = (0 == old_lock->length);
+      old_lock_start = old_lock->start;
+      old_lock_end = old_lock->start + old_lock->length - 1;
+      new_lock_start = new_lock.start;
+      new_lock_end = new_lock.start + new_lock.length - 1;
+      old_lock_client = old_lock->client;
+      if (new_lock_to_end || old_lock_to_end) {
+	//special code path to deal with a length set at 0
+	dout(15) << "one lock extends forever" << dendl;
+	if (old_lock->type == new_lock.type) {
+	  //just unify them in new lock, remove old lock
+	  dout(15) << "same lock type, unifying" << dendl;
+	  new_lock.start = (new_lock_start < old_lock_start) ? new_lock_start :
+	    old_lock_start;
+	  new_lock.length = 0;
+	  held_locks.erase(*iter);
+	  --client_held_lock_counts[old_lock_client];
+	} else { //not same type, have to keep any remains of old lock around
+	  dout(15) << "shrinking old lock" << dendl;
+	  if (new_lock_to_end) {
+	    if (old_lock_start < new_lock_start) {
+	      old_lock->length = new_lock_start - old_lock_start;
+	    } else {
+	      held_locks.erase(*iter);
+	      --client_held_lock_counts[old_lock_client];
+	    }
+	  } else { //old lock extends past end of new lock
+	    ceph_filelock appended_lock = *old_lock;
+	    appended_lock.start = new_lock_end + 1;
+	    held_locks.insert(pair<uint64_t, ceph_filelock>
+			      (appended_lock.start, appended_lock));
+	    ++client_held_lock_counts[(client_t)old_lock->client];
+	    if (old_lock_start < new_lock_start) {
+	      old_lock->length = new_lock_start - old_lock_start;
+	    } else {
+	      held_locks.erase(*iter);
+	      --client_held_lock_counts[old_lock_client];
+	    }
+	  }
+	}
+      } else {
+	if (old_lock->type == new_lock.type) { //just merge them!
+	  dout(15) << "merging locks, they're the same type" << dendl;
+	  new_lock.start = (old_lock_start < new_lock_start ) ? old_lock_start :
+	    new_lock_start;
+	  int new_end = (new_lock_end > old_lock_end) ? new_lock_end :
+	    old_lock_end;
+	  new_lock.length = new_end - new_lock.start + 1;
+	  dout(15) << "erasing lock " << (*iter)->second << dendl;
+	  held_locks.erase(*iter);
+	  --client_held_lock_counts[old_lock_client];
+	} else { //we'll have to update sizes and maybe make new locks
+	  dout(15) << "locks aren't same type, changing sizes" << dendl;
+	  if (old_lock_end > new_lock_end) { //add extra lock after new_lock
+	    ceph_filelock appended_lock = *old_lock;
+	    appended_lock.start = new_lock_end + 1;
+	    appended_lock.length = old_lock_end - appended_lock.start + 1;
+	    held_locks.insert(pair<uint64_t, ceph_filelock>
+			      (appended_lock.start, appended_lock));
+	    ++client_held_lock_counts[(client_t)old_lock->client];
+	  }
+	  if (old_lock_start < new_lock_start) {
+	    old_lock->length = new_lock_start - old_lock_start;
+	  } else { //old_lock starts inside new_lock, so remove it
+	    //if it extended past new_lock_end it's been replaced
+	    held_locks.erase(*iter);
+	    --client_held_lock_counts[old_lock_client];
+	  }
+	}
+      }
+      if (!client_held_lock_counts[old_lock_client]) {
+	client_held_lock_counts.erase(old_lock_client);
+      }
+    }
+
+    //make sure to coalesce neighboring locks
+    for (list<multimap<uint64_t, ceph_filelock>::iterator>::iterator
+	   iter = neighbor_locks.begin();
+	 iter != neighbor_locks.end();
+	 ++iter) {
+      old_lock = &(*iter)->second;
+      old_lock_client = old_lock->client;
+      dout(15) << "lock to coalesce: " << *old_lock << dendl;
+      /* because if it's a neibhoring lock there can't be any self-overlapping
+	 locks that covered it */
+      if (old_lock->type == new_lock.type) { //merge them
+	if (0 == new_lock.length) {
+	  if (old_lock->start + old_lock->length == new_lock.start) {
+	    new_lock.start = old_lock->start;
+	  } else assert(0); /* if there's no end to new_lock, the neighbor
+			       HAS TO be to left side */
+	} else if (0 == old_lock->length) {
+	  if (new_lock.start + new_lock.length == old_lock->start) {
+	    new_lock.length = 0;
+	  } else assert(0); //same as before, but reversed
+	} else {
+	  if (old_lock->start + old_lock->length == new_lock.start) {
+	    new_lock.start = old_lock->start;
+	    new_lock.length = old_lock->length + new_lock.length;
+	  } else if (new_lock.start + new_lock.length == old_lock->start) {
+	    new_lock.length = old_lock->length + new_lock.length;
+	  }
+	}
+	held_locks.erase(*iter);
+	--client_held_lock_counts[old_lock_client];
+      }
+      if (!client_held_lock_counts[old_lock_client]) {
+	client_held_lock_counts.erase(old_lock_client);
+      }
+    }
+  }
+
+  //this won't reset the counter map value, do that yourself
+  void remove_all_from(client_t client, multimap<uint64_t, ceph_filelock>& locks) {
+    multimap<uint64_t, ceph_filelock>::iterator iter = locks.begin();
+    while (iter != locks.end()) {
+      if ((client_t)iter->second.client == client) {
+	locks.erase(iter++);
+      } else ++iter;
+    }
+  }
+
+  //get last lock prior to start position
+  multimap<uint64_t, ceph_filelock>::iterator
+  get_lower_bound(uint64_t start, multimap<uint64_t, ceph_filelock>& lock_map) {
+    multimap<uint64_t, ceph_filelock>::iterator lower_bound =
+      lock_map.lower_bound(start);
+    if ((lower_bound->first != start)
+	&& (start != 0)
+	&& (lower_bound != lock_map.begin())) --lower_bound;
+    if (lock_map.end() == lower_bound)
+      dout(15) << "get_lower_dout(15)eturning end()" << dendl;
+    else dout(15) << "get_lower_bound returning iterator pointing to "
+		 << lower_bound->second << dendl;
+    return lower_bound;
+  }
+
+  //get latest-starting lock that goes over the byte "end"
+  multimap<uint64_t, ceph_filelock>::iterator
+  get_last_before(uint64_t end, multimap<uint64_t, ceph_filelock>& lock_map) {
+    multimap<uint64_t, ceph_filelock>::iterator last =
+      lock_map.upper_bound(end);
+    if (last != lock_map.begin()) --last;
+    if (lock_map.end() == last)
+      dout(15) << "get_last_before returning end()" << dendl;
+    else dout(15) << "get_last_before returning iterator pointing to "
+		 << last->second << dendl;
+    return last;
+  }
+
+  /*
+   * See if an iterator's lock covers any of the same bounds as a given range
+   * Rules: locks cover "length" bytes from "start", so the last covered
+   * byte is at start + length - 1.
+   * If the length is 0, the lock covers from "start" to the end of the file.
+   */
+  bool share_space(multimap<uint64_t, ceph_filelock>::iterator& iter,
+		   uint64_t start, uint64_t end) {
+    bool ret = ((iter->first >= start && iter->first <= end) ||
+		((iter->first < start) &&
+		 (((iter->first + iter->second.length - 1) >= start) ||
+		  (0 == iter->second.length))));
+    dout(15) << "share_space got start: " << start << ", end: " << end
+	    << ", lock: " << iter->second << ", returning " << ret << dendl;
+    return ret;
+  }
+  bool share_space(multimap<uint64_t, ceph_filelock>::iterator& iter,
+		   ceph_filelock& lock) {
+    return share_space(iter, lock.start, lock.start+lock.length-1);
+  }
+  
+  /*
+   *get a list of all locks overlapping with the given lock's range
+   * lock: the lock to compare with.
+   * overlaps: an empty list, to be filled.
+   * Returns: true if at least one lock overlaps.
+   */
+  bool get_overlapping_locks(ceph_filelock& lock,
+			     list<multimap<uint64_t, ceph_filelock>::iterator> & overlaps,
+			     list<multimap<uint64_t, ceph_filelock>::iterator> *self_neighbors) {
+    dout(15) << "get_overlapping_locks" << dendl;
+    // create a lock starting one earlier and ending one later
+    // to check for neighbors
+    ceph_filelock neighbor_check_lock = lock;
+    neighbor_check_lock.start = neighbor_check_lock.start - 1;
+    if (neighbor_check_lock.length)
+      neighbor_check_lock.length = neighbor_check_lock.length+ 2;
+    //find the last held lock starting at the point after lock
+    multimap<uint64_t, ceph_filelock>::iterator iter =
+      get_last_before(lock.start + lock.length, held_locks);
+    bool cont = iter != held_locks.end();
+    while(cont) {
+      if (share_space(iter, lock)) {
+	overlaps.push_front(iter);
+      } else if (self_neighbors &&
+		 (neighbor_check_lock.client == iter->second.client) &&
+		 (neighbor_check_lock.pid == iter->second.pid) &&
+		 share_space(iter, neighbor_check_lock)) {
+	self_neighbors->push_front(iter);
+      }
+      if ((iter->first < lock.start) && (CEPH_LOCK_EXCL == iter->second.type)) {
+	//can't be any more overlapping locks or they'd interfere with this one
+	cont = false;
+      } else if (held_locks.begin() == iter) cont = false;
+      else --iter;
+    }
+    return !overlaps.empty();
+  }
+  
+  bool get_overlapping_locks(ceph_filelock& lock,
+			     list<multimap<uint64_t, ceph_filelock>::iterator>& overlaps) {
+    return get_overlapping_locks(lock, overlaps, NULL);
+  }
+
+  /**
+   * Get a list of all waiting locks that overlap with the given lock's range.
+   * lock: specifies the range to compare with
+   * overlaps: an empty list, to be filled
+   * Returns: true if at least one waiting_lock overlaps
+   */
+  bool get_waiting_overlaps(ceph_filelock& lock,
+			    list<multimap<uint64_t, ceph_filelock>::iterator>&
+			    overlaps) {
+    dout(15) << "get_waiting_overlaps" << dendl;
+    multimap<uint64_t, ceph_filelock>::iterator iter =
+      get_last_before(lock.start + lock.length - 1, waiting_locks);
+    bool cont = iter != waiting_locks.end();
+    while(cont) {
+      if (share_space(iter, lock)) overlaps.push_front(iter);
+      if (waiting_locks.begin() == iter) cont = false;
+      --iter;
+    }
+    return !overlaps.empty();
+  }
+
+  /*
+   * split a list of locks up by whether they're owned by same
+   * process as given lock
+   * owner: the owning lock
+   * locks: the list of locks (obtained from get_overlapping_locks, probably)
+   *        Will have all locks owned by owner removed
+   * owned_locks: an empty list, to be filled with the locks owned by owner
+   */
+  void split_by_owner(ceph_filelock& owner,
+		      list<multimap<uint64_t, ceph_filelock>::iterator> & locks,
+		      list<multimap<uint64_t, ceph_filelock>::iterator> & owned_locks) {
+    list<multimap<uint64_t, ceph_filelock>::iterator>::iterator
+      iter = locks.begin();
+    dout(15) << "owner lock: " << owner << dendl;
+    while (iter != locks.end()) {
+      dout(15) << "comparing to " << (*iter)->second << dendl;
+      if ((*iter)->second.client == owner.client &&
+	  (*iter)->second.pid_namespace == owner.pid_namespace &&
+	  (*iter)->second.pid == owner.pid) {
+	dout(15) << "success, pushing to owned_locks" << dendl;
+	owned_locks.push_back(*iter);
+	iter = locks.erase(iter);
+      } else {
+	dout(15) << "failure, something not equal in this group "
+		<< (*iter)->second.client << ":" << owner.client << ","
+		<< (*iter)->second.pid_namespace << ":" << owner.pid_namespace
+		<< "," << (*iter)->second.pid << ":" << owner.pid << dendl;
+	++iter;
+      }
+    }
+  }
+
+  ceph_filelock *contains_exclusive_lock(list<multimap<uint64_t, ceph_filelock>::iterator>& locks) {
+    for (list<multimap<uint64_t, ceph_filelock>::iterator>::iterator
+	   iter = locks.begin();
+	 iter != locks.end();
+	 ++iter) {
+      if (CEPH_LOCK_EXCL == (*iter)->second.type) return &(*iter)->second;
+    }
+    return NULL;
+  }
+
+public:
+  void encode(bufferlist& bl) const {
+    ::encode(held_locks, bl);
+    ::encode(waiting_locks, bl);
+  }
+  void decode(bufferlist::iterator& bl) {
+    ::decode(held_locks, bl);
+    ::decode(waiting_locks, bl);
+  }
+};
+WRITE_CLASS_ENCODER(ceph_lock_state_t)
+
 struct inode_t {
   // base (immutable)
   inodeno_t ino;
@@ -352,6 +920,7 @@ struct inode_t {
   bool       anchored;          // auth only?
 
   // file (data access)
+  ceph_dir_layout  dir_layout;    // [dir only]
   ceph_file_layout layout;
   uint64_t   size;        // on directory, # dentries
   uint32_t   truncate_seq;
@@ -361,11 +930,12 @@ struct inode_t {
   utime_t    atime;   // file data access time.
   uint32_t   time_warp_seq;  // count of (potential) mtime/atime timewarps (i.e., utimes())
 
-  map<client_t,byte_range_t> client_ranges;  // client(s) can write to these ranges
+  map<client_t,client_writeable_range_t> client_ranges;  // client(s) can write to these ranges
 
   // dirfrag, recursive accountin
-  frag_info_t dirstat;
-  nest_info_t rstat, accounted_rstat;
+  frag_info_t dirstat;         // protected by my filelock
+  nest_info_t rstat;           // protected by my nestlock
+  nest_info_t accounted_rstat; // protected by parent's nestlock
  
   // special stuff
   version_t version;           // auth only
@@ -395,28 +965,40 @@ struct inode_t {
     return layout.fl_object_size * layout.fl_stripe_count;
   }
 
+  bool is_dirty_rstat() const { return !(rstat == accounted_rstat); }
+
   uint64_t get_max_size() const {
     uint64_t max = 0;
-      for (map<client_t,byte_range_t>::const_iterator p = client_ranges.begin();
+      for (map<client_t,client_writeable_range_t>::const_iterator p = client_ranges.begin();
 	   p != client_ranges.end();
 	   ++p)
-	if (p->second.last > max)
-	  max = p->second.last;
+	if (p->second.range.last > max)
+	  max = p->second.range.last;
       return max;
   }
   void set_max_size(uint64_t new_max) {
     if (new_max == 0) {
       client_ranges.clear();
     } else {
-      for (map<client_t,byte_range_t>::iterator p = client_ranges.begin();
+      for (map<client_t,client_writeable_range_t>::iterator p = client_ranges.begin();
 	   p != client_ranges.end();
 	   ++p)
-	p->second.last = new_max;
+	p->second.range.last = new_max;
+    }
+  }
+
+  void trim_client_ranges(snapid_t last) {
+    map<client_t, client_writeable_range_t>::iterator p = client_ranges.begin();
+    while (p != client_ranges.end()) {
+      if (p->second.follows >= last)
+	client_ranges.erase(p++);
+      else
+	p++;
     }
   }
 
   void encode(bufferlist &bl) const {
-    __u8 v = 2;
+    __u8 v = 4;
     ::encode(v, bl);
 
     ::encode(ino, bl);
@@ -430,6 +1012,7 @@ struct inode_t {
     ::encode(nlink, bl);
     ::encode(anchored, bl);
 
+    ::encode(dir_layout, bl);
     ::encode(layout, bl);
     ::encode(size, bl);
     ::encode(truncate_seq, bl);
@@ -464,6 +1047,10 @@ struct inode_t {
     ::decode(nlink, p);
     ::decode(anchored, p);
 
+    if (v >= 4)
+      ::decode(dir_layout, p);
+    else
+      memset(&dir_layout, 0, sizeof(dir_layout));
     ::decode(layout, p);
     ::decode(size, p);
     ::decode(truncate_seq, p);
@@ -472,7 +1059,14 @@ struct inode_t {
     ::decode(mtime, p);
     ::decode(atime, p);
     ::decode(time_warp_seq, p);
-    ::decode(client_ranges, p);
+    if (v >= 3) {
+      ::decode(client_ranges, p);
+    } else {
+      map<client_t, byte_range_t> m;
+      ::decode(m, p);
+      for (map<client_t, byte_range_t>::iterator q = m.begin(); q != m.end(); q++)
+	client_ranges[q->first].range = q->second;
+    }
     
     ::decode(dirstat, p);
     ::decode(rstat, p);
@@ -586,10 +1180,11 @@ struct dentry_key_t {
     __u32 l = strlen(name) + 1;
     char b[20];
     if (snapid != CEPH_NOSNAP) {
-      sprintf(b, "%llx", (long long unsigned)snapid);
+      uint64_t val(snapid);
+      snprintf(b, sizeof(b), "%" PRIx64, val);
       l += strlen(b);
     } else {
-      strcpy(b, "head");
+      snprintf(b, sizeof(b), "%s", "head");
       l += 4;
     }
     ::encode(l, bl);
@@ -729,19 +1324,81 @@ namespace __gnu_cxx {
 // cap info for client reconnect
 struct cap_reconnect_t {
   string path;
-  ceph_mds_cap_reconnect capinfo;
+  mutable ceph_mds_cap_reconnect capinfo;
+  bufferlist flockbl;
 
   cap_reconnect_t() {}
-  cap_reconnect_t(uint64_t cap_id, inodeno_t pino, const string& p, int w, int i, uint64_t sz, utime_t mt, utime_t at, inodeno_t sr) : 
+  cap_reconnect_t(uint64_t cap_id, inodeno_t pino, const string& p, int w, int i, inodeno_t sr) : 
     path(p) {
     capinfo.cap_id = cap_id;
     capinfo.wanted = w;
     capinfo.issued = i;
-    capinfo.size = sz;
-    capinfo.mtime = mt;
-    capinfo.atime = at;
     capinfo.snaprealm = sr;
     capinfo.pathbase = pino;
+  }
+
+  void encode(bufferlist& bl) const {
+    ::encode(path, bl);
+    capinfo.flock_len = flockbl.length();
+    ::encode(capinfo, bl);
+    ::encode_nohead(flockbl, bl);
+  }
+  void decode(bufferlist::iterator& bl) {
+    decode_path(path, bl);
+    ::decode(capinfo, bl);
+    ::decode_nohead(capinfo.flock_len, flockbl, bl);
+  }
+private:
+  void decode_path(std::string &path, bufferlist::iterator& p) {
+    // Bypass the check for embedded NULLs by decoding into a raw byte buffer.
+    // We sometimes get paths with embedded NULLs from old kernel clients.
+    __u32 len;
+    ::decode(len, p);
+    if (len > PATH_MAX)
+      throw buffer::malformed_input("cap_reconnect_t::decode_path: PATH too long!");
+    char str[len + 1];
+    memset(str, 0, sizeof(str));
+    p.copy(len, str);
+    path = str;
+  }
+};
+WRITE_CLASS_ENCODER(cap_reconnect_t)
+
+
+// compat for pre-FLOCK feature
+struct old_ceph_mds_cap_reconnect {
+	__le64 cap_id;
+	__le32 wanted;
+	__le32 issued;
+  __le64 old_size;
+  struct ceph_timespec old_mtime, old_atime;
+	__le64 snaprealm;
+	__le64 pathbase;        /* base ino for our path to this ino */
+} __attribute__ ((packed));
+WRITE_RAW_ENCODER(old_ceph_mds_cap_reconnect)
+
+struct old_cap_reconnect_t {
+  string path;
+  old_ceph_mds_cap_reconnect capinfo;
+
+  const old_cap_reconnect_t& operator=(const cap_reconnect_t& n) {
+    path = n.path;
+    capinfo.cap_id = n.capinfo.cap_id;
+    capinfo.wanted = n.capinfo.wanted;
+    capinfo.issued = n.capinfo.issued;
+    capinfo.snaprealm = n.capinfo.snaprealm;
+    capinfo.pathbase = n.capinfo.pathbase;
+    return *this;
+  }
+  operator cap_reconnect_t() {
+    cap_reconnect_t n;
+    n.path = path;
+    n.capinfo.cap_id = capinfo.cap_id;
+    n.capinfo.wanted = capinfo.wanted;
+    n.capinfo.issued = capinfo.issued;
+    n.capinfo.snaprealm = capinfo.snaprealm;
+    n.capinfo.pathbase = capinfo.pathbase;
+    return n;
   }
 
   void encode(bufferlist& bl) const {
@@ -753,8 +1410,7 @@ struct cap_reconnect_t {
     ::decode(capinfo, bl);
   }
 };
-WRITE_CLASS_ENCODER(cap_reconnect_t)
-
+WRITE_CLASS_ENCODER(old_cap_reconnect_t)
 
 
 // ================================================================
@@ -1138,6 +1794,8 @@ class MDSCacheObject {
   const static int STATE_AUTH      = (1<<30);
   const static int STATE_DIRTY     = (1<<29);
   const static int STATE_REJOINING = (1<<28);  // replica has not joined w/ primary copy
+  const static int STATE_REJOINUNDEF = (1<<27);  // contents undefined.
+
 
   // -- wait --
   const static uint64_t WAIT_SINGLEAUTH  = (1ull<<60);
@@ -1395,7 +2053,6 @@ protected:
   virtual bool is_lock_waiting(int type, uint64_t mask) { assert(0); return false; }
 
   virtual void clear_dirty_scattered(int type) { assert(0); }
-  virtual void finish_scatter_gather_update(int type) { }
 
   // ---------------------------------------------
   // ordering

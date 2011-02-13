@@ -157,6 +157,10 @@ protected:
 
   virtual void mark_down(const entity_addr_t& a) = 0;
 
+  virtual Connection *get_connection(const entity_inst_t& dest) = 0;
+
+  virtual int rebind(int avoid_port) { return -EOPNOTSUPP; }
+
 protected:
   //destruction should be handled via destroy()
   virtual ~Messenger() {

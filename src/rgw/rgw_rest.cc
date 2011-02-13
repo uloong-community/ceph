@@ -21,6 +21,7 @@ struct errno_http {
 
 static struct errno_http hterrs[] = {
     { 0, "200", "" },
+    { 204, "204", "NoContent" },
     { 206, "206", "" },
     { EINVAL, "400", "InvalidArgument" },
     { EACCES, "403", "AccessDenied" },
@@ -81,9 +82,11 @@ void close_section(struct req_state *s, const char *name)
   CGI_PRINTF(s->fcgx->out, "</%s>", name);
 }
 
-static void dump_content_length(struct req_state *s, int len)
+static void dump_content_length(struct req_state *s, size_t len)
 {
-  CGI_PRINTF(s->fcgx->out, "Content-Length: %d\n", len);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%lu", len);
+  CGI_PRINTF(s->fcgx->out, "Content-Length: %s\n", buf);
   CGI_PRINTF(s->fcgx->out, "Accept-Ranges: %s\n", "bytes");
 }
 
@@ -159,7 +162,7 @@ void dump_start_xml(struct req_state *s)
 void end_header(struct req_state *s, const char *content_type)
 {
   if (!content_type)
-    content_type = "text/plain";
+    content_type = "binary/octet-stream";
   CGI_PRINTF(s->fcgx->out,"Content-type: %s\r\n\r\n", content_type);
   if (s->err_exist) {
     dump_start_xml(s);
@@ -195,6 +198,12 @@ void abort_early(struct req_state *s, int err)
 {
   dump_errno(s, err);
   end_header(s);
+}
+
+void dump_continue(struct req_state *s)
+{
+  dump_status(s, "100");
+  FCGX_FFlush(s->fcgx->out);
 }
 
 void dump_range(struct req_state *s, off_t ofs, off_t end)
@@ -338,7 +347,11 @@ void RGWCreateBucket_REST::send_response()
 
 void RGWDeleteBucket_REST::send_response()
 {
-  dump_errno(s, ret);
+  int r = ret;
+  if (!r)
+    r = 204;
+
+  dump_errno(s, r);
   end_header(s);
 }
 
@@ -377,7 +390,11 @@ void RGWPutObj_REST::send_response()
 
 void RGWDeleteObj_REST::send_response()
 {
-  dump_errno(s, ret);
+  int r = ret;
+  if (!r)
+    r = 204;
+
+  dump_errno(s, r);
   end_header(s);
 }
 
@@ -446,6 +463,14 @@ void RGWPutACLs_REST::send_response()
 
 void init_entities_from_header(struct req_state *s)
 {
+  const char *gateway_dns_name;
+
+  gateway_dns_name = FCGX_GetParam("RGW_DNS_NAME", s->fcgx->envp);
+  if (!gateway_dns_name)
+    gateway_dns_name = "s3.";
+
+  RGW_LOG(20) << "gateway_dns_name = " << gateway_dns_name << endl;
+
   s->bucket = NULL;
   s->bucket_str = "";
   s->object = NULL;
@@ -456,9 +481,9 @@ void init_entities_from_header(struct req_state *s)
     string h(s->host);
 
     RGW_LOG(10) << "host=" << s->host << endl;
-    pos = h.find("s3.");
-    
-    if (pos > 0) {
+    pos = h.find(gateway_dns_name);
+
+    if (pos > 0 && h[pos - 1] == '.') {
       string encoded_bucket = h.substr(0, pos-1);
       url_decode(encoded_bucket, s->bucket_str);
       s->bucket = s->bucket_str.c_str();
@@ -595,6 +620,16 @@ static void init_auth_info(struct req_state *s)
   }
 }
 
+static int str_to_bool(const char *s, int def_val)
+{
+  if (!s)
+    return def_val;
+
+  return (strcasecmp(s, "on") == 0 ||
+          strcasecmp(s, "yes") == 0 ||
+          strcasecmp(s, "1"));
+}
+
 void RGWHandler_REST::provider_init_state()
 {
   s->path_name = FCGX_GetParam("SCRIPT_NAME", s->fcgx->envp);
@@ -632,6 +667,12 @@ void RGWHandler_REST::provider_init_state()
 
   s->copy_source = FCGX_GetParam("HTTP_X_AMZ_COPY_SOURCE", s->fcgx->envp);
   s->http_auth = FCGX_GetParam("HTTP_AUTHORIZATION", s->fcgx->envp);
+
+  const char *cgi_env_continue = FCGX_GetParam("RGW_PRINT_CONTINUE", s->fcgx->envp);
+  if (str_to_bool(cgi_env_continue, 0)) {
+    const char *expect = FCGX_GetParam("HTTP_EXPECT", s->fcgx->envp);
+    s->expect_cont = (expect && !strcasecmp(expect, "100-continue"));
+  }
 }
 
 static bool is_acl_op(struct req_state *s)
