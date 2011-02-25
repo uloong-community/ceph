@@ -6,11 +6,11 @@ Vcs-Git: git://ceph.newdream.net/git/ceph.git
 Vcs-Browser: http://ceph.newdream.net/git/?p=ceph.git;a=summary
 Maintainer: Laszlo Boszormenyi (GCS) <gcs@debian.hu>
 Uploaders: Sage Weil <sage@newdream.net>
-Build-Depends: debhelper (>= 6.0.7~), autotools-dev, autoconf, automake, cdbs, libfuse-dev, libboost-dev, libedit-dev, libcrypto++-dev, libtool, libexpat1-dev, libfcgi-dev, libatomic-ops-dev, libgoogle-perftools-dev, pkg-config, libgtkmm-2.4-dev
+Build-Depends: debhelper (>= 6.0.7~), autotools-dev, autoconf, automake, libfuse-dev, libboost-dev, libedit-dev, libcrypto++-dev, libtool, libexpat1-dev, libfcgi-dev, libatomic-ops-dev, libgoogle-perftools-dev [i386 amd64], pkg-config, libgtkmm-2.4-dev
 Standards-Version: 3.9.1
 
 Package: ceph
-Architecture: any
+Architecture: linux-any
 Depends: ${shlibs:Depends}, ${misc:Depends}, libedit2, hdparm, binutils
 Recommends: ceph-client-tools, ceph-fuse, libceph1, librados1, libcrush1, btrfs-tools
 Description: distributed storage and file system
@@ -21,7 +21,7 @@ Description: distributed storage and file system
  running, and administering a Ceph storage cluster.
 
 Package: ceph-dbg
-Architecture: any
+Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: ceph (= ${binary:Version}), ${misc:Depends}
@@ -32,14 +32,14 @@ Description: debugging symbols for ceph
  This package contains the debugging symbols for ceph.
 
 Package: ceph-fuse
-Architecture: any
+Architecture: linux-any
 Depends: ${shlibs:Depends}, ${misc:Depends}, libfuse2
 Recommends: fuse-utils
 Suggests: ceph
 Description: FUSE-based client for the Ceph distributed file system
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
- FUSE-based client that allows you to mount a Ceph file system without
+ FUSE-based client that allows one to mount a Ceph file system without
  root privileges.
  .
  Because the FUSE-based client has certain inherent performance
@@ -49,43 +49,43 @@ Description: FUSE-based client for the Ceph distributed file system
  do.
 
 Package: ceph-fuse-dbg
-Architecture: any
+Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: ceph-fuse (= ${binary:Version}), ${misc:Depends}
 Description: debugging symbols for ceph-fuse
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
- FUSE-based client that allows you to mount a Ceph file system without
+ FUSE-based client that allows one to mount a Ceph file system without
  root privileges.
  .
  This package contains the debugging symbols for ceph-fuse.
 
 Package: ceph-client-tools
-Architecture: any
+Architecture: linux-any
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Suggests: ceph
 Description: utilities to mount a ceph filesystem with the kernel client
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is the mount
- utility, that allows to mount the ceph fs with the kernel client.
+ utility, that allows one to mount the ceph fs with the kernel client.
 
 Package: ceph-client-tools-dbg
-Architecture: any
+Architecture: linux-any
 Depends: ceph-client-tools (= ${binary:Version}), ${misc:Depends}
 Section: debug
 Priority: extra
 Description: debugging symbols for ceph-client-tools
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is the mount
- utility, that allows to mount the ceph fs with the kernel client.
+ utility, that allows one to mount the ceph fs with the kernel client.
  .
  This package contains the debugging symbols for ceph-client-tools.
 
 Package: libcrush1
 Conflicts: libcrush
 Replaces: libcrush
-Architecture: any
+Architecture: linux-any
 Section: libs
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Description: CRUSH placement algorithm
@@ -100,7 +100,7 @@ Description: CRUSH placement algorithm
  across failure domains.
 
 Package: libcrush1-dbg
-Architecture: any
+Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: libcrush1 (= ${binary:Version}), ${misc:Depends}
@@ -118,7 +118,7 @@ Description: debugging symbols for libcrush1
  This package contains debugging symbols for libcrush.
 
 Package: libcrush1-dev
-Architecture: any
+Architecture: linux-any
 Section: libdevel
 Depends: ${shlibs:Depends}, ${misc:Depends}, libcrush1 (= ${binary:Version})
 Description: CRUSH mapping algorithm (development files)
@@ -138,7 +138,7 @@ Description: CRUSH mapping algorithm (development files)
 Package: librados1
 Conflicts: librados
 Replaces: librados
-Architecture: any
+Architecture: linux-any
 Section: libs
 Depends: ${shlibs:Depends}, ${misc:Depends}, libcrush1
 Description: RADOS distributed object store client library
@@ -148,7 +148,7 @@ Description: RADOS distributed object store client library
  store using a simple file-like interface.
 
 Package: librados1-dbg
-Architecture: any
+Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: librados1 (= ${binary:Version}), ${misc:Depends}
@@ -161,7 +161,7 @@ Description: debugging symbols for librados1
  This package contains debugging symbols for librados1.
 
 Package: librados1-dev
-Architecture: any
+Architecture: linux-any
 Section: libdevel
 Depends: ${shlibs:Depends}, ${misc:Depends}, librados1 (= ${binary:Version})
 Description: RADOS distributed object store client library (development files)
@@ -176,7 +176,7 @@ Description: RADOS distributed object store client library (development files)
 Package: libceph1
 Conflicts: libceph
 Replaces: libceph
-Architecture: any
+Architecture: linux-any
 Section: libs
 Depends: ${shlibs:Depends}, ${misc:Depends}, libcrush1
 Description: Ceph distributed file system client library
@@ -186,7 +186,7 @@ Description: Ceph distributed file system client library
  file system via a POSIX-like interface.
 
 Package: libceph1-dbg
-Architecture: any
+Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: libceph1 (= ${binary:Version}), ${misc:Depends}
@@ -199,7 +199,7 @@ Description: debugging symbols for libceph1
  This package contains debugging symbols for libceph1.
 
 Package: libceph1-dev
-Architecture: any
+Architecture: linux-any
 Section: libdevel
 Depends: ${shlibs:Depends}, ${misc:Depends}, libceph1 (= ${binary:Version})
 Description: Ceph distributed file system client library (development files)
@@ -212,7 +212,7 @@ Description: Ceph distributed file system client library (development files)
  link against libceph.
 
 Package: radosgw
-Architecture: any
+Architecture: linux-any
 Depends: ${shlibs:Depends}, ${misc:Depends}, libexpat1, librados1
 Description: REST gateway for RADOS distributed object store
  RADOS is a distributed object store used by the Ceph distributed
@@ -223,7 +223,7 @@ Description: REST gateway for RADOS distributed object store
  This package contains the proxy daemon and related tools only.
 
 Package: radosgw-dbg
-Architecture: any
+Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: radosgw (= ${binary:Version}), ${misc:Depends}

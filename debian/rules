@@ -3,6 +3,12 @@
 export DH_VERBOSE=1
 export DESTDIR=$(CURDIR)/debian/tmp
 
+ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+  NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+  MAKEFLAGS += -j$(NUMJOBS)
+endif
+
+
 configure: configure-stamp
 configure-stamp:
 	dh_testdir
@@ -26,8 +32,8 @@ clean:
 	rm -f build-stamp configure-stamp
 
 	[ ! -f Makefile ] || $(MAKE) distclean
-	rm -f aclocal.m4 compile config.sub config.guess depcomp install-sh \
-	  ltmain.sh missing
+	rm -f aclocal.m4 compile config.sub config.guess config.log depcomp \
+	  install-sh ltmain.sh missing
 	rm -f configure Makefile.in man/Makefile.in src/Makefile.in
 	rm -f src/acconfig.h.in
 	rm -f debian/ceph.init debian/ceph.logrotate
