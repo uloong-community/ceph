@@ -81,6 +81,8 @@ protected:
   // export fun
   map<CDir*,int>               export_state;
   map<CDir*,int>               export_peer;
+  map<CDir*,set<SimpleLock*> > export_locks;
+
   //map<CDir*,list<bufferlist> > export_data;   // only during EXPORTING state
   map<CDir*,set<int> >         export_warning_ack_waiting;
   map<CDir*,set<int> >         export_notify_ack_waiting;
@@ -183,6 +185,8 @@ public:
     export_queue.clear();
   }
   
+  void get_export_lock_set(CDir *dir, set<SimpleLock*>& locks);
+
   void encode_export_inode(CInode *in, bufferlist& bl, 
 			   map<client_t,entity_inst_t>& exported_client_map);
   void encode_export_inode_caps(CInode *in, bufferlist& bl,

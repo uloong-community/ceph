@@ -47,8 +47,8 @@
 
 #include "include/filepath.h"
 #include "common/Timer.h"
-#include "common/Logger.h"
-#include "common/LogType.h"
+#include "common/ProfLogger.h"
+#include "common/ProfLogType.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -58,16 +58,16 @@
 #include <iostream>
 using namespace std;
 
-#include "config.h"
+#include "common/config.h"
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "mds" << mds->get_nodeid() << ".server "
+#define dout_prefix *_dout << "mds" << mds->get_nodeid() << ".server "
 
 
 void Server::open_logger()
 {
-  static LogType mdserver_logtype(l_mdss_first, l_mdss_last);
+  static ProfLogType mdserver_logtype(l_mdss_first, l_mdss_last);
   static bool didit = false;
   if (!didit) {
     didit = true;
@@ -81,7 +81,7 @@ void Server::open_logger()
 
   char name[80];
   snprintf(name, sizeof(name), "mds.%s.server.log", g_conf.id);
-  logger = new Logger(name, &mdserver_logtype);
+  logger = new ProfLogger(name, &mdserver_logtype);
   logger_add(logger);
 }
 
@@ -172,7 +172,7 @@ Session *Server::get_session(Message *m)
 /* This function DOES put the passed message before returning*/
 void Server::handle_client_session(MClientSession *m)
 {
-  version_t pv, piv = 0;
+  version_t pv;
   Session *session = get_session(m);
 
   dout(3) << "handle_client_session " << *m << " from " << m->get_source() << dendl;
@@ -248,20 +248,7 @@ void Server::handle_client_session(MClientSession *m)
 		<< ", BUGGY!" << dendl;
 	assert(0);
       }
-      sseq = mds->sessionmap.set_state(session, Session::STATE_CLOSING);
-      pv = ++mds->sessionmap.projected;
-      
-      interval_set<inodeno_t> both = session->prealloc_inos;
-      both.insert(session->pending_prealloc_inos);
-      if (both.size()) {
-	mds->inotable->project_release_ids(both);
-	piv = mds->inotable->get_projected_version();
-      } else
-	piv = 0;
-      
-      mdlog->start_submit_entry(new ESession(m->get_source_inst(), false, pv, both, piv),
-				new C_MDS_session_finish(mds, session, sseq, false, pv, both, piv));
-      mdlog->flush();
+      journal_close_session(session, Session::STATE_CLOSING);
     }
     break;
 
@@ -300,11 +287,6 @@ void Server::_session_logged(Session *session, uint64_t state_seq, bool open, ve
       CDentry *dn = (CDentry*)r->parent;
       dout(20) << " killing client lease of " << *dn << dendl;
       dn->remove_client_lease(r, mds->locker);
-    }
-    while (!session->requests.empty()) {
-      MDRequest *mdr = session->requests.front(member_offset(MDRequest,
-							     item_session_request));
-      mdcache->request_kill(mdr);
     }
     
     if (piv) {
@@ -408,11 +390,7 @@ void Server::terminate_sessions()
 	session->is_killing() ||
 	session->is_closed())
       continue;
-    uint64_t sseq = mds->sessionmap.set_state(session, Session::STATE_CLOSING);
-    version_t pv = ++mds->sessionmap.projected;
-    mdlog->start_submit_entry(new ESession(session->inst, false, pv),
-			      new C_MDS_session_finish(mds, session, sseq, false, pv));
-    mdlog->flush();
+    journal_close_session(session, Session::STATE_CLOSING);
   }
 
   mdlog->wait_for_safe(new C_MDS_TerminatedSessions(this));
@@ -471,12 +449,10 @@ void Server::find_idle_sessions()
       break;
     }
     
-    stringstream ss;
     utime_t age = now;
     age -= session->last_cap_renew;
-    ss << "closing stale session " << session->inst << " after " << age;
-    mds->logclient.log(LOG_INFO, ss);
-
+    mds->clog.info() << "closing stale session " << session->inst
+	<< " after " << age << "\n";
     dout(10) << "autoclosing stale session " << session->inst << " last " << session->last_cap_renew << dendl;
     kill_session(session);
   }
@@ -489,11 +465,7 @@ void Server::kill_session(Session *session)
        session->is_stale()) &&
       !session->is_importing()) {
     dout(10) << "kill_session " << session << dendl;
-    uint64_t sseq = mds->sessionmap.set_state(session, Session::STATE_KILLING);
-    version_t pv = ++mds->sessionmap.projected;
-    mdlog->start_submit_entry(new ESession(session->inst, false, pv),
-			      new C_MDS_session_finish(mds, session, sseq, false, pv));
-    mdlog->flush();
+    journal_close_session(session, Session::STATE_KILLING);
   } else {
     dout(10) << "kill_session importing or already closing/killing " << session << dendl;
     assert(session->is_closing() || 
@@ -501,6 +473,33 @@ void Server::kill_session(Session *session)
 	   session->is_killing() ||
 	   session->is_importing());
   }
+}
+
+void Server::journal_close_session(Session *session, int state)
+{
+  uint64_t sseq = mds->sessionmap.set_state(session, state);
+  version_t pv = ++mds->sessionmap.projected;
+  version_t piv = 0;
+
+  interval_set<inodeno_t> both = session->prealloc_inos;
+  both.insert(session->pending_prealloc_inos);
+  if (both.size()) {
+    mds->inotable->project_release_ids(both);
+    piv = mds->inotable->get_projected_version();
+  } else
+    piv = 0;
+
+  mdlog->start_submit_entry(new ESession(session->inst, false, pv, both, piv),
+			    new C_MDS_session_finish(mds, session, sseq, false, pv, both, piv));
+  mdlog->flush();
+
+  // clean up requests, too
+  while (!session->requests.empty()) {
+    MDRequest *mdr = session->requests.front(member_offset(MDRequest,
+							   item_session_request));
+    mdcache->request_kill(mdr);
+  }
+
 }
 
 void Server::reconnect_clients()
@@ -534,7 +533,6 @@ void Server::handle_client_reconnect(MClientReconnect *m)
     return;
   }
 
-  stringstream ss;
   utime_t delay = g_clock.now();
   delay -= reconnect_start;
   dout(10) << " reconnect_start " << reconnect_start << " delay " << delay << dendl;
@@ -542,10 +540,10 @@ void Server::handle_client_reconnect(MClientReconnect *m)
   if (!mds->is_reconnect()) {
     // XXX maybe in the future we can do better than this?
     dout(1) << " no longer in reconnect state, ignoring reconnect, sending close" << dendl;
-    ss << "denied reconnect attempt (mds is " << ceph_mds_state_name(mds->get_state())
+    mds->clog.info() << "denied reconnect attempt (mds is "
+       << ceph_mds_state_name(mds->get_state())
        << ") from " << m->get_source_inst()
-       << " after " << delay << " (allowed interval " << g_conf.mds_reconnect_timeout << ")";
-    mds->logclient.log(LOG_INFO, ss);
+       << " after " << delay << " (allowed interval " << g_conf.mds_reconnect_timeout << ")\n";
     mds->messenger->send_message(new MClientSession(CEPH_SESSION_CLOSE), m->get_connection());
     m->put();
     return;
@@ -563,11 +561,12 @@ void Server::handle_client_reconnect(MClientReconnect *m)
     mdlog->start_submit_entry(new ESession(session->inst, true, pv),
 			      new C_MDS_session_finish(mds, session, sseq, true, pv));
     mdlog->flush();
-    ss << "reconnect by new " << session->inst << " after " << delay;
+    mds->clog.debug() << "reconnect by new " << session->inst
+	<< " after " << delay << "\n";
   } else {
-    ss << "reconnect by " << session->inst << " after " << delay;
+    mds->clog.debug() << "reconnect by " << session->inst
+	<< " after " << delay << "\n";
   }
-  mds->logclient.log(LOG_DEBUG, ss);
   
   // snaprealms
   for (vector<ceph_mds_snaprealm_reconnect>::iterator p = m->realms.begin();
@@ -1636,10 +1635,9 @@ CInode* Server::prepare_new_inode(MDRequest *mdr, CDir *dir, inodeno_t useino, u
 
   if (useino && useino != in->inode.ino) {
     dout(0) << "WARNING: client specified " << useino << " and i allocated " << in->inode.ino << dendl;
-    stringstream ss;
-    ss << mdr->client_request->get_source() << " specified ino " << useino
-       << " but mds" << mds->whoami << " allocated " << in->inode.ino;
-    mds->logclient.log(LOG_ERROR, ss);
+    mds->clog.error() << mdr->client_request->get_source()
+       << " specified ino " << useino
+       << " but mds" << mds->whoami << " allocated " << in->inode.ino << "\n";
     //assert(0); // just for now.
   }
     
@@ -1768,8 +1766,9 @@ CDir *Server::traverse_to_auth_dir(MDRequest *mdr, vector<CDentry*> &trace, file
 CInode* Server::rdlock_path_pin_ref(MDRequest *mdr, int n,
 				    set<SimpleLock*> &rdlocks,
 				    bool want_auth,
-				    bool no_want_auth)  /* for readdir, who doesn't want auth _even_if_ it's
-							   a snapped dir */
+				    bool no_want_auth, /* for readdir, who doesn't want auth _even_if_ it's
+							  a snapped dir */
+				    ceph_file_layout **layout) 
 {
   MClientRequest *req = mdr->client_request;
   const filepath& refpath = n ? req->get_filepath2() : req->get_filepath();
@@ -1824,7 +1823,10 @@ CInode* Server::rdlock_path_pin_ref(MDRequest *mdr, int n,
 
   for (int i=0; i<(int)mdr->dn[n].size(); i++) 
     rdlocks.insert(&mdr->dn[n][i]->lock);
-  mds->locker->include_snap_rdlocks(rdlocks, ref);
+  if (layout)
+    mds->locker->include_snap_rdlocks_wlayout(rdlocks, ref, layout);
+  else
+    mds->locker->include_snap_rdlocks(rdlocks, ref);
 
   // set and pin ref
   mdr->pin(ref);
@@ -2290,6 +2292,7 @@ void Server::handle_client_openc(MDRequest *mdr)
     layout = *dir_layout;
   else
     layout = mds->mdcache->default_file_layout;
+
   // fill in any special params from client
   if (req->head.args.open.stripe_unit)
     layout.fl_stripe_unit = req->head.args.open.stripe_unit;
@@ -2298,7 +2301,7 @@ void Server::handle_client_openc(MDRequest *mdr)
   if (req->head.args.open.object_size)
     layout.fl_object_size = req->head.args.open.object_size;
   layout.fl_pg_preferred = req->head.args.open.preferred;
-  // validate layout
+
   if (!ceph_file_layout_is_valid(&layout)) {
     dout(10) << " invalid initial file layout" << dendl;
     reply_request(mdr, -EINVAL);
@@ -2990,7 +2993,8 @@ void Server::handle_client_setdirlayout(MDRequest *mdr)
 {
   MClientRequest *req = mdr->client_request;
   set<SimpleLock*> rdlocks, wrlocks, xlocks;
-  CInode *cur = rdlock_path_pin_ref(mdr, 0, rdlocks, true);
+  ceph_file_layout *dir_layout = NULL;
+  CInode *cur = rdlock_path_pin_ref(mdr, 0, rdlocks, true, false, &dir_layout);
   if (!cur) return;
 
   if (mdr->snapid != CEPH_NOSNAP) {
@@ -3011,8 +3015,10 @@ void Server::handle_client_setdirlayout(MDRequest *mdr)
   default_file_layout *layout = new default_file_layout;
   if (cur->get_projected_dir_layout())
     layout->layout = *cur->get_projected_dir_layout();
+  else if (dir_layout)
+    layout->layout = *dir_layout;
   else
-    layout->layout = g_default_file_layout;
+    layout->layout = mds->mdcache->default_file_layout;
 
   if (req->head.args.setlayout.layout.fl_object_size > 0)
     layout->layout.fl_object_size = req->head.args.setlayout.layout.fl_object_size;
@@ -3242,8 +3248,11 @@ public:
 void Server::handle_client_mknod(MDRequest *mdr)
 {
   MClientRequest *req = mdr->client_request;
+  client_t client = mdr->get_client();
   set<SimpleLock*> rdlocks, wrlocks, xlocks;
-  CDentry *dn = rdlock_path_xlock_dentry(mdr, 0, rdlocks, wrlocks, xlocks, false, false, false);
+  ceph_file_layout *dir_layout = NULL;
+  CDentry *dn = rdlock_path_xlock_dentry(mdr, 0, rdlocks, wrlocks, xlocks, false, false, false,
+					 &dir_layout);
   if (!dn) return;
   if (mdr->snapid != CEPH_NOSNAP) {
     reply_request(mdr, -EROFS);
@@ -3254,11 +3263,25 @@ void Server::handle_client_mknod(MDRequest *mdr)
   if (!mds->locker->acquire_locks(mdr, rdlocks, wrlocks, xlocks))
     return;
 
-  snapid_t follows = dn->get_dir()->inode->find_snaprealm()->get_newest_seq();
+  // set layout
+  ceph_file_layout layout;
+  if (dir_layout)
+    layout = *dir_layout;
+  else
+    layout = mds->mdcache->default_file_layout;
+
+  if (!ceph_file_layout_is_valid(&layout)) {
+    dout(10) << " invalid initial file layout" << dendl;
+    reply_request(mdr, -EINVAL);
+    return;
+  }
+
+  SnapRealm *realm = dn->get_dir()->inode->find_snaprealm();
+  snapid_t follows = realm->get_newest_seq();
   mdr->now = g_clock.real_now();
 
   CInode *newi = prepare_new_inode(mdr, dn->get_dir(), inodeno_t(req->head.ino),
-				   req->head.args.mknod.mode);
+				   req->head.args.mknod.mode, &layout);
   assert(newi);
 
   dn->push_projected_linkage(newi);
@@ -3268,6 +3291,30 @@ void Server::handle_client_mknod(MDRequest *mdr)
     newi->inode.mode |= S_IFREG;
   newi->inode.version = dn->pre_dirty();
   newi->inode.rstat.rfiles = 1;
+
+  // if the client created a _regular_ file via MKNOD, it's highly likely they'll
+  // want to write to it (e.g., if they are reexporting NFS)
+  if (S_ISREG(newi->inode.mode)) {
+    dout(15) << " setting a client_range too, since this is a regular file" << dendl;
+    newi->inode.client_ranges[client].range.first = 0;
+    newi->inode.client_ranges[client].range.last = newi->inode.get_layout_size_increment();
+    newi->inode.client_ranges[client].follows = follows;
+
+    // issue a cap on the file
+    int cmode = CEPH_FILE_MODE_RDWR;
+    Capability *cap = mds->locker->issue_new_caps(newi, cmode, mdr->session, realm, req->is_replay());
+    if (cap) {
+      cap->set_wanted(0);
+
+      // put locks in excl mode
+      newi->filelock.set_state(LOCK_EXCL);
+      newi->authlock.set_state(LOCK_EXCL);
+      newi->xattrlock.set_state(LOCK_EXCL);
+      cap->issue_norevoke(CEPH_CAP_AUTH_EXCL|CEPH_CAP_AUTH_SHARED|
+			  CEPH_CAP_XATTR_EXCL|CEPH_CAP_XATTR_SHARED|
+			  CEPH_CAP_ANY_FILE_WR);
+    }
+  }
 
   if (follows >= dn->first)
     dn->first = follows + 1;
@@ -4497,14 +4544,14 @@ void Server::handle_client_rename(MDRequest *mdr)
     return;
   }
 
-  bool linkmerge = (srcdnl->get_inode() == destdnl->get_inode() &&
-		    (srcdnl->is_primary() || destdnl->is_primary()));
-  if (linkmerge)
-    dout(10) << " this is a link merge" << dendl;
+  if (srcdnl->get_inode() == destdnl->get_inode()) {
+    reply_request(mdr, 0);  // no-op.  POSIX makes no sense.
+    return;
+  }
 
   // -- create stray dentry? --
   CDentry *straydn = mdr->straydn;
-  if (destdnl->is_primary() && !linkmerge && !straydn) {
+  if (destdnl->is_primary() && !straydn) {
     straydn = mdcache->get_or_create_stray_dentry(destdnl->get_inode());
     mdr->pin(straydn);
     mdr->straydn = straydn;
@@ -4665,43 +4712,41 @@ void Server::handle_client_rename(MDRequest *mdr)
     assert(g_conf.mds_kill_rename_at != 3);    
   
   // -- prepare anchor updates -- 
-  if (!linkmerge || srcdnl->is_primary()) {
-    C_Gather *anchorgather = 0;
+  C_Gather *anchorgather = 0;
 
-    if (srcdnl->is_primary() &&
-	(srcdnl->get_inode()->is_anchored() || 
-	 (srcdnl->get_inode()->is_dir() && (srcdnl->get_inode()->inode.rstat.ranchors ||
-					    srcdnl->get_inode()->nested_anchors ||
-					    !mdcache->is_leaf_subtree(mdcache->get_subtree_root(srcdn->get_dir()))))) &&
-	!mdr->more()->src_reanchor_atid) {
-      dout(10) << "reanchoring src->dst " << *srcdnl->get_inode() << dendl;
-      vector<Anchor> trace;
-      destdn->make_anchor_trace(trace, srcdnl->get_inode());
-      
-      anchorgather = new C_Gather(new C_MDS_RetryRequest(mdcache, mdr));
-      mds->anchorclient->prepare_update(srcdnl->get_inode()->ino(), trace, &mdr->more()->src_reanchor_atid, 
-					anchorgather->new_sub());
-    }
-    if (destdnl->is_primary() &&
-	destdnl->get_inode()->is_anchored() &&
-	!mdr->more()->dst_reanchor_atid) {
-      dout(10) << "reanchoring dst->stray " << *destdnl->get_inode() << dendl;
-
-      assert(straydn);
-      vector<Anchor> trace;
-      straydn->make_anchor_trace(trace, destdnl->get_inode());
-      
-      if (!anchorgather)
-	anchorgather = new C_Gather(new C_MDS_RetryRequest(mdcache, mdr));
-      mds->anchorclient->prepare_update(destdnl->get_inode()->ino(), trace, &mdr->more()->dst_reanchor_atid, 
-					anchorgather->new_sub());
-    }
-
-    if (anchorgather) 
-      return;  // waiting for anchor prepares
-
-    assert(g_conf.mds_kill_rename_at != 4);
+  if (srcdnl->is_primary() &&
+      (srcdnl->get_inode()->is_anchored() || 
+       (srcdnl->get_inode()->is_dir() && (srcdnl->get_inode()->inode.rstat.ranchors ||
+					  srcdnl->get_inode()->nested_anchors ||
+					  !mdcache->is_leaf_subtree(mdcache->get_projected_subtree_root(srcdn->get_dir()))))) &&
+      !mdr->more()->src_reanchor_atid) {
+    dout(10) << "reanchoring src->dst " << *srcdnl->get_inode() << dendl;
+    vector<Anchor> trace;
+    destdn->make_anchor_trace(trace, srcdnl->get_inode());
+    
+    anchorgather = new C_Gather(new C_MDS_RetryRequest(mdcache, mdr));
+    mds->anchorclient->prepare_update(srcdnl->get_inode()->ino(), trace, &mdr->more()->src_reanchor_atid, 
+				      anchorgather->new_sub());
   }
+  if (destdnl->is_primary() &&
+      destdnl->get_inode()->is_anchored() &&
+      !mdr->more()->dst_reanchor_atid) {
+    dout(10) << "reanchoring dst->stray " << *destdnl->get_inode() << dendl;
+    
+    assert(straydn);
+    vector<Anchor> trace;
+    straydn->make_anchor_trace(trace, destdnl->get_inode());
+    
+    if (!anchorgather)
+      anchorgather = new C_Gather(new C_MDS_RetryRequest(mdcache, mdr));
+    mds->anchorclient->prepare_update(destdnl->get_inode()->ino(), trace, &mdr->more()->dst_reanchor_atid, 
+				      anchorgather->new_sub());
+  }
+  
+  if (anchorgather) 
+    return;  // waiting for anchor prepares
+  
+  assert(g_conf.mds_kill_rename_at != 4);
 
   // -- prepare journal entry --
   mdr->ls = mdlog->get_current_segment();
@@ -4834,12 +4879,7 @@ void Server::_rename_prepare(MDRequest *mdr,
   CDentry::linkage_t *srcdnl = srcdn->get_projected_linkage();
   CDentry::linkage_t *destdnl = destdn->get_projected_linkage();
 
-  // primary+remote link merge?
-  bool linkmerge = (srcdnl->get_inode() == destdnl->get_inode() &&
-		    (srcdnl->is_primary() || destdnl->is_primary()));
   bool silent = srcdn->get_dir()->inode->is_stray();
-  if (linkmerge)
-    dout(10) << " merging remote and primary links to the same inode" << dendl;
   if (silent)
     dout(10) << " reintegrating stray; will avoid changing nlink or dir mtime" << dendl;
 
@@ -4848,39 +4888,31 @@ void Server::_rename_prepare(MDRequest *mdr,
   inode_t *tpi = 0, *tji = 0;  // target/overwritten inode
   
   // target inode
-  if (!linkmerge) {
-    if (destdnl->is_primary()) {
-      assert(straydn);  // moving to straydn.
-      // link--, and move.
-      if (destdn->is_auth()) {
-	tpi = destdnl->get_inode()->project_inode(); //project_snaprealm
-	tpi->version = straydn->pre_dirty(tpi->version);
-      }
-      straydn->push_projected_linkage(destdnl->get_inode());
-    } else if (destdnl->is_remote()) {
-      // nlink-- targeti
-      if (destdnl->get_inode()->is_auth()) {
-	tpi = destdnl->get_inode()->project_inode();
-	tpi->version = destdnl->get_inode()->pre_dirty();
-      }
+  if (destdnl->is_primary()) {
+    assert(straydn);  // moving to straydn.
+    // link--, and move.
+    if (destdn->is_auth()) {
+      tpi = destdnl->get_inode()->project_inode(); //project_snaprealm
+      tpi->version = straydn->pre_dirty(tpi->version);
+    }
+    straydn->push_projected_linkage(destdnl->get_inode());
+  } else if (destdnl->is_remote()) {
+    // nlink-- targeti
+    if (destdnl->get_inode()->is_auth()) {
+      tpi = destdnl->get_inode()->project_inode();
+      tpi->version = destdnl->get_inode()->pre_dirty();
     }
   }
 
   // dest
   if (srcdnl->is_remote()) {
-    if (!linkmerge) {
-      if (destdn->is_auth())
-	mdr->more()->pvmap[destdn] = destdn->pre_dirty();
-      if (srcdnl->get_inode()->is_auth()) {
-	pi = srcdnl->get_inode()->project_inode();
-	pi->version = srcdnl->get_inode()->pre_dirty();
-      }
-    } else {
-      dout(10) << " will merge remote onto primary link" << dendl;
-      if (destdn->is_auth()) {
-	pi = destdnl->get_inode()->project_inode();
-	pi->version = mdr->more()->pvmap[destdn] = destdn->pre_dirty(destdnl->get_inode()->inode.version);
-      }
+    if (destdn->is_auth()) {
+      mdr->more()->pvmap[destdn] = destdn->pre_dirty();
+      destdn->push_projected_linkage(srcdnl->get_remote_ino(), srcdnl->get_remote_d_type());
+    }
+    if (srcdnl->get_inode()->is_auth()) {
+      pi = srcdnl->get_inode()->project_inode();
+      pi->version = srcdnl->get_inode()->pre_dirty();
     }
   } else {
     if (destdn->is_auth()) {
@@ -4906,8 +4938,6 @@ void Server::_rename_prepare(MDRequest *mdr,
     if (pi) {
       pi->last_renamed_version = pi->version;
       pi->ctime = mdr->now;
-      if (linkmerge)
-	pi->nlink--;
     }
     if (tpi) {
       tpi->nlink--;
@@ -4941,38 +4971,28 @@ void Server::_rename_prepare(MDRequest *mdr,
 
   // add it all to the metablob
   // target inode
-  if (!linkmerge) {
-    if (destdnl->is_primary()) {
-      // project snaprealm, too
-      bufferlist snapbl;
-      if (destdn->is_auth())
-        destdnl->get_inode()->project_past_snaprealm_parent(straydn->get_dir()->inode->find_snaprealm(), snapbl);
-      straydn->first = MAX(destdnl->get_inode()->first, next_dest_snap);
-      tji = metablob->add_primary_dentry(straydn, true, destdnl->get_inode(), 0, &snapbl);
-    } else if (destdnl->is_remote()) {
-      metablob->add_dir_context(destdnl->get_inode()->get_parent_dir());
-      mdcache->journal_cow_dentry(mdr, metablob, destdnl->get_inode()->parent, CEPH_NOSNAP, 0, destdnl);
-      tji = metablob->add_primary_dentry(destdnl->get_inode()->parent, true, destdnl->get_inode());
-    }
+  if (destdnl->is_primary()) {
+    // project snaprealm, too
+    bufferlist snapbl;
+    if (destdn->is_auth())
+      destdnl->get_inode()->project_past_snaprealm_parent(straydn->get_dir()->inode->find_snaprealm(), snapbl);
+    straydn->first = MAX(destdnl->get_inode()->first, next_dest_snap);
+    tji = metablob->add_primary_dentry(straydn, true, destdnl->get_inode(), 0, &snapbl);
+  } else if (destdnl->is_remote()) {
+    metablob->add_dir_context(destdnl->get_inode()->get_parent_dir());
+    mdcache->journal_cow_dentry(mdr, metablob, destdnl->get_inode()->parent, CEPH_NOSNAP, 0, destdnl);
+    tji = metablob->add_primary_dentry(destdnl->get_inode()->parent, true, destdnl->get_inode());
   }
 
   // dest
   if (srcdnl->is_remote()) {
-    if (!linkmerge) {
-      if (!destdnl->is_null())
-	mdcache->journal_cow_dentry(mdr, metablob, destdn, CEPH_NOSNAP, 0, destdnl);
-      else
-	destdn->first = MAX(destdn->first, next_dest_snap);
-      metablob->add_remote_dentry(destdn, true, srcdnl->get_remote_ino(), srcdnl->get_remote_d_type());
-      mdcache->journal_cow_dentry(mdr, metablob, srcdnl->get_inode()->get_parent_dn(), CEPH_NOSNAP, 0, srcdnl);
-      ji = metablob->add_primary_dentry(srcdnl->get_inode()->get_parent_dn(), true, srcdnl->get_inode());
-    } else {
-      if (!destdnl->is_null())
-	mdcache->journal_cow_dentry(mdr, metablob, destdn, CEPH_NOSNAP, 0, destdnl);
-      else
-	destdn->first = MAX(destdn->first, next_dest_snap);
-      metablob->add_primary_dentry(destdn, true, destdnl->get_inode()); 
-    }
+    if (!destdnl->is_null())
+      mdcache->journal_cow_dentry(mdr, metablob, destdn, CEPH_NOSNAP, 0, destdnl);
+    else
+      destdn->first = MAX(destdn->first, next_dest_snap);
+    metablob->add_remote_dentry(destdn, true, srcdnl->get_remote_ino(), srcdnl->get_remote_d_type());
+    mdcache->journal_cow_dentry(mdr, metablob, srcdnl->get_inode()->get_parent_dn(), CEPH_NOSNAP, 0, srcdnl);
+    ji = metablob->add_primary_dentry(srcdnl->get_inode()->get_parent_dn(), true, srcdnl->get_inode());
   } else if (srcdnl->is_primary()) {
     // project snap parent update?
     bufferlist snapbl;
@@ -4998,8 +5018,6 @@ void Server::_rename_prepare(MDRequest *mdr,
   if (!silent) {
     if (ji && !pi) {
       ji->ctime = mdr->now;
-      if (linkmerge)
-	ji->nlink--;
     }
     if (tji && !tpi) {
       tji->nlink--;
@@ -5026,12 +5044,8 @@ void Server::_rename_apply(MDRequest *mdr, CDentry *srcdn, CDentry *destdn, CDen
 
   CInode *oldin = destdnl->get_inode();
   
-  // primary+remote link merge?
-  bool linkmerge = (srcdnl->get_inode() == destdnl->get_inode() &&
-		    (srcdnl->is_primary() || destdnl->is_primary()));
-
   // target inode
-  if (!linkmerge && oldin) {
+  if (oldin) {
     bool dest_primary = false;
     if (destdnl->is_primary()) {
       dest_primary = true;
@@ -5062,28 +5076,19 @@ void Server::_rename_apply(MDRequest *mdr, CDentry *srcdn, CDentry *destdn, CDen
   CInode *in = srcdnl->get_inode();
   assert(in);
   if (srcdnl->is_remote()) {
-    if (!linkmerge) {
-      srcdn->get_dir()->unlink_inode(srcdn);
-      if (destdn->is_auth())
-	destdnl = destdn->pop_projected_linkage();
-      else
-	destdn->get_dir()->link_remote_inode(destdn, in);
-      destdn->link_remote(destdnl, in);
-      if (destdn->is_auth())
-	destdn->mark_dirty(mdr->more()->pvmap[destdn], mdr->ls);
-    } else {
-      dout(10) << "merging remote onto primary link" << dendl;
-      srcdn->get_dir()->unlink_inode(srcdn);
-    }
+    srcdn->get_dir()->unlink_inode(srcdn);
+    if (destdn->is_auth())
+      destdnl = destdn->pop_projected_linkage();
+    else
+      destdn->get_dir()->link_remote_inode(destdn, in);
+    destdn->link_remote(destdnl, in);
+    if (destdn->is_auth())
+      destdn->mark_dirty(mdr->more()->pvmap[destdn], mdr->ls);
     if (destdnl->get_inode()->is_auth())
       destdnl->get_inode()->pop_and_dirty_projected_inode(mdr->ls);
     else
       destdnl->get_inode()->open_snaprealm();
   } else {
-    if (linkmerge) {
-      dout(10) << "merging primary onto remote link" << dendl;
-      destdn->get_dir()->unlink_inode(destdn);
-    }
     srcdn->get_dir()->unlink_inode(srcdn);
     if (destdn->is_auth())
       destdnl = destdn->pop_projected_linkage();
@@ -5201,10 +5206,8 @@ void Server::handle_slave_rename_prep(MDRequest *mdr)
   mdr->pin(srci);
 
   // stray?
-  bool linkmerge = (srcdnl->get_inode() == destdnl->get_inode() &&
-		    (srcdnl->is_primary() || destdnl->is_primary()));
   CDentry *straydn = 0;
-  if (destdnl->is_primary() && !linkmerge) {
+  if (destdnl->is_primary()) {
     assert(mdr->slave_request->stray.length() > 0);
     straydn = mdcache->add_replica_stray(mdr->slave_request->stray, mdr->slave_to_mds);
     assert(straydn);
@@ -5549,11 +5552,6 @@ void Server::do_rename_rollback(bufferlist &rbl, int master, MDRequest *mdr)
   if (straydn)
     straydir->unlink_inode(straydn);
 
-  bool linkmerge = ((rollback.orig_src.ino && 
-		     rollback.orig_src.ino == rollback.orig_dest.remote_ino) ||
-		    (rollback.orig_dest.ino && 
-		     rollback.orig_dest.ino == rollback.orig_src.remote_ino));
-  
   // repair src
   if (rollback.orig_src.ino)
     srcdir->link_primary_inode(srcdn, in);
@@ -5578,7 +5576,7 @@ void Server::do_rename_rollback(bufferlist &rbl, int master, MDRequest *mdr)
   if (rollback.orig_dest.ino) {
     target = mds->mdcache->get_inode(rollback.orig_dest.ino);
     destdir->link_primary_inode(destdn, target);
-    assert(linkmerge || straydn);
+    assert(straydn);
   } else if (rollback.orig_dest.remote_ino) {
     target = mds->mdcache->get_inode(rollback.orig_dest.remote_ino);
     destdir->link_remote_inode(destdn, rollback.orig_dest.remote_ino, 
@@ -5610,10 +5608,10 @@ void Server::do_rename_rollback(bufferlist &rbl, int master, MDRequest *mdr)
     _rollback_repair_dir(mut, straydir, rollback.stray, rollback.ctime,
 			 target->is_dir(), -1, true, ti->dirstat, ti->rstat);
 
-  dout(-10) << "  srcdn back to " << *srcdn << dendl;
-  dout(-10) << "   srci back to " << *srcdnl->get_inode() << dendl;
-  dout(-10) << " destdn back to " << *destdn << dendl;
-  if (destdnl->get_inode()) dout(-10) << "  desti back to " << *destdnl->get_inode() << dendl;
+  dout(0) << "  srcdn back to " << *srcdn << dendl;
+  dout(0) << "   srci back to " << *srcdnl->get_inode() << dendl;
+  dout(0) << " destdn back to " << *destdn << dendl;
+  if (destdnl->get_inode()) dout(0) << "  desti back to " << *destdnl->get_inode() << dendl;
   
   // new subtree?
   if (srcdnl->is_primary() && srcdnl->get_inode()->is_dir()) {

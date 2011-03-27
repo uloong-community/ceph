@@ -25,7 +25,7 @@
 #include <string>
 using namespace std;
 
-#include "config.h"
+#include "common/config.h"
 
 #include "include/CompatSet.h"
 
@@ -59,7 +59,7 @@ extern CompatSet mdsmap_compat_base; // pre v0.20
 #define MDS_FEATURE_INCOMPAT_BASE CompatSet::Feature(1, "base v0.20")
 #define MDS_FEATURE_INCOMPAT_CLIENTRANGES CompatSet::Feature(2, "client writeable ranges")
 #define MDS_FEATURE_INCOMPAT_FILELAYOUT CompatSet::Feature(3, "default file layouts on dirs")
-#define MDS_FEATURE_INCOMPAT_DIRINODE CompatSet::Feature(4, "dir inode in separate objec")
+#define MDS_FEATURE_INCOMPAT_DIRINODE CompatSet::Feature(4, "dir inode in separate object")
 
 class MDSMap {
 public:
@@ -74,6 +74,7 @@ public:
 
   static const int STATE_STANDBY  =   CEPH_MDS_STATE_STANDBY;  // up, idle.  waiting for assignment by monitor.
   static const int STATE_STANDBY_REPLAY = CEPH_MDS_STATE_STANDBY_REPLAY;  // up, replaying active node; ready to take over.
+  static const int STATE_ONESHOT_REPLAY = CEPH_MDS_STATE_REPLAYONCE; //up, replaying active node journal to verify it, then shutting down
 
   static const int STATE_CREATING  =  CEPH_MDS_STATE_CREATING;  // up, creating MDS instance (new journal, idalloc..).
   static const int STATE_STARTING  =  CEPH_MDS_STATE_STARTING;  // up, starting prior stopped MDS instance.
@@ -85,7 +86,17 @@ public:
   static const int STATE_CLIENTREPLAY = CEPH_MDS_STATE_CLIENTREPLAY; // up, active
   static const int STATE_ACTIVE =     CEPH_MDS_STATE_ACTIVE; // up, active
   static const int STATE_STOPPING  =  CEPH_MDS_STATE_STOPPING; // up, exporting metadata (-> standby or out)
-  
+
+  // indicate startup standby preferences for MDS
+  // of course, if they have a specific rank to follow, they just set that!
+  static const int MDS_NO_STANDBY_PREF = -1; // doesn't have instructions to do anything
+  static const int MDS_STANDBY_ANY = -2; // is instructed to be standby-replay, may
+                                     // or may not have specific name to follow
+  static const int MDS_STANDBY_NAME = -3; // standby for a named MDS
+  static const int MDS_MATCHED_ACTIVE = -4; // has a matched standby, which if up
+                                            // it should follow, but otherwise should
+                                            // be assigned a rank
+
   struct mds_info_t {
     uint64_t global_id;
     string name;
@@ -143,7 +154,7 @@ public:
 protected:
   // base map
   epoch_t epoch;
-  epoch_t client_epoch;  // incremented only when change is significant to client.
+  uint32_t flags;        // flags
   epoch_t last_failure;  // mds epoch of last failure
   epoch_t last_failure_osd_epoch; // osd epoch of last failure; any mds entering replay needs
                                   // at least this osdmap to ensure the blacklist propagates.
@@ -170,7 +181,8 @@ protected:
    *    @up + @failed = @in.  @in * @stopped = {}.
    */
 
-  uint32_t max_mds;
+  uint32_t max_mds; /* The maximum number of active MDSes. Also, the maximum rank. */
+
   set<int32_t> in;              // currently defined cluster
   map<int32_t,int32_t> inc;     // most recent incarnation.
   set<int32_t> failed, stopped; // which roles are failed or stopped
@@ -183,7 +195,7 @@ public:
   friend class MDSMonitor;
 
 public:
-  MDSMap() : epoch(0), client_epoch(0), last_failure(0), last_failure_osd_epoch(0), tableserver(0), root(0),
+  MDSMap() : epoch(0), flags(0), last_failure(0), last_failure_osd_epoch(0), tableserver(0), root(0),
 	     cas_pg_pool(0), metadata_pg_pool(0) {
     // hack.. this doesn't really belong here
     session_timeout = (int)g_conf.mds_session_timeout;
@@ -196,6 +208,11 @@ public:
   }
   uint64_t get_max_filesize() { return max_file_size; }
   
+  int get_flags() const { return flags; }
+  int test_flag(int f) const { return flags & f; }
+  void set_flag(int f) { flags |= f; }
+  void clear_flag(int f) { flags &= ~f; }
+
   epoch_t get_epoch() const { return epoch; }
   void inc_epoch() { epoch++; }
 
@@ -291,24 +308,46 @@ public:
     return p->first;
   }
 
-  uint64_t find_standby_for(int mds, string& name) {
+  const mds_info_t* find_by_name(const string& name) const {
     for (map<uint64_t,mds_info_t>::const_iterator p = mds_info.begin();
 	 p != mds_info.end();
 	 ++p) {
-      if (p->second.rank == -1 &&
-	  (p->second.standby_for_rank == mds ||
-	   p->second.standby_for_name == name) &&
-	  p->second.state == MDSMap::STATE_STANDBY &&
-	  !p->second.laggy()) {
-	return p->first;
+      if (p->second.name == name)
+	return &p->second;
+    }
+    return NULL;
+  }
+
+  uint64_t find_standby_for(int mds, string& name) {
+    map<uint64_t, mds_info_t>::const_iterator generic_standby
+      = mds_info.end();
+    for (map<uint64_t,mds_info_t>::const_iterator p = mds_info.begin();
+	 p != mds_info.end();
+	 ++p) {
+      if (((p->second.rank == -1 &&
+           (p->second.standby_for_rank == mds ||
+            p->second.standby_for_name == name)) ||
+	  (p->second.standby_for_rank == MDS_STANDBY_ANY)) &&
+	  (p->second.state == MDSMap::STATE_STANDBY ||
+	      p->second.state == MDSMap::STATE_STANDBY_REPLAY) &&
+	   !p->second.laggy()) {
+	if (p->second.standby_for_rank == MDS_STANDBY_ANY)
+	  generic_standby = p;
+	else
+	  return p->first;
       }
     }
+    if (generic_standby != mds_info.end())
+      return generic_standby->first;
+    return 0;
+  }
+  uint64_t find_unused_for(int mds, string& name) {
     for (map<uint64_t,mds_info_t>::const_iterator p = mds_info.begin();
 	 p != mds_info.end();
 	 ++p) {
       if (p->second.rank == -1 &&
-	  p->second.standby_for_rank < 0 &&
-	  p->second.standby_for_name.length() == 0 &&
+	  (p->second.standby_for_rank == MDS_NO_STANDBY_PREF ||
+	   p->second.standby_for_rank == MDS_MATCHED_ACTIVE) &&
 	  p->second.state == MDSMap::STATE_STANDBY &&
 	  !p->second.laggy()) {
 	return p->first;
@@ -316,6 +355,15 @@ public:
     }
     return 0;
   }
+  uint64_t find_replacement_for(int mds, string& name) {
+    uint64_t standby = find_standby_for(mds, name);
+    if (standby)
+      return standby;
+    else
+      return find_unused_for(mds, name);
+  }
+
+  enum health_status_t get_health(std::ostream &ss) const;
 
   // mds states
   bool is_down(int m) { return up.count(m) == 0; }
@@ -416,7 +464,7 @@ public:
     __u16 v = 2;
     ::encode(v, bl);
     ::encode(epoch, bl);
-    ::encode(client_epoch, bl);
+    ::encode(flags, bl);
     ::encode(last_failure, bl);
     ::encode(root, bl);
     ::encode(session_timeout, bl);
@@ -446,7 +494,7 @@ public:
     __u16 v;
     ::decode(v, p);
     ::decode(epoch, p);
-    ::decode(client_epoch, p);
+    ::decode(flags, p);
     ::decode(last_failure, p);
     ::decode(root, p);
     ::decode(session_timeout, p);

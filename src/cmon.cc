@@ -21,7 +21,7 @@
 #include <string>
 using namespace std;
 
-#include "config.h"
+#include "common/config.h"
 
 #include "mon/MonMap.h"
 #include "mon/Monitor.h"
@@ -31,6 +31,7 @@ using namespace std;
 
 #include "include/CompatSet.h"
 
+#include "common/ceph_argparse.h"
 #include "common/Timer.h"
 #include "common/common_init.h"
 
@@ -60,8 +61,7 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_set_defaults(true);
-  common_init(args, "mon", true);
+  common_init(args, "mon", STARTUP_FLAG_INIT_KEYS | STARTUP_FLAG_DAEMON);
 
   FOR_EACH_ARG(args) {
     if (CONF_ARG_EQ("mkfs", '\0')) {
@@ -119,8 +119,6 @@ int main(int argc, const char **argv)
 	 << std::endl;
     return 0;
   }
-
-  if (g_conf.clock_tare) g_clock.tare();
 
   CompatSet mon_features(ceph_mon_feature_compat,
 			 ceph_mon_feature_ro_compat,
@@ -245,8 +243,9 @@ int main(int argc, const char **argv)
   // cd on exit, so that gmon.out (if any) goes into a separate directory for each node.
   char s[20];
   snprintf(s, sizeof(s), "gmon/%d", getpid());
-  if (mkdir(s, 0755) == 0)
-    chdir(s);
+  if ((mkdir(s, 0755) == 0) && (chdir(s) == 0)) {
+    dout(0) << "cmon: gmon.out should be in " << s << dendl;
+  }
 
   return 0;
 }

@@ -3,16 +3,17 @@
 
 # Autoconf
 AC_PREREQ(2.59)
-AC_INIT([Ceph distributed file system], [0.24.3], 
+AC_INIT([Ceph distributed file system], [0.25.2], 
 	      [Sage Weil <sage@newdream.net>],
 	      [ceph])
+AC_CONFIG_SUBDIRS([src/gtest])
 
 # Environment
 AC_CANONICAL_HOST
 AC_CANONICAL_TARGET
 
 # Automake
-AM_INIT_AUTOMAKE(ceph, 0.24.3)
+AM_INIT_AUTOMAKE(ceph, 0.25.2)
 AM_PROG_CC_C_O
 AM_PROG_LIBTOOL
 
@@ -118,6 +119,9 @@ AS_IF([test "x$with_hadoop" != xno],
              ])])
 AM_CONDITIONAL(WITH_HADOOPCLIENT, [test "$HAVE_JNI" = "1"])
 
+PKG_CHECK_MODULES([LIBEDIT], [libedit >= 2.11],
+                [], AC_MSG_FAILURE([No usable version of libedit found.]))
+
 #libatomic-ops? You want it!
 AC_ARG_WITH([libatomic-ops],
             [AS_HELP_STRING([--with-libatomic-ops],
@@ -150,20 +154,13 @@ AC_HEADER_SYS_WAIT
 
 # spirit?
 AC_LANG([C++])
-AC_DEFINE([HAVE_BOOST_SPIRIT_CORE_HPP], [], [Description])
-AC_CHECK_HEADER([boost/spirit.hpp],
-                [AC_DEFINE([HAVE_BOOST_SPIRIT_CORE_HPP])],
-                [AC_MSG_ERROR([Sorry you need to install the Boost spirit parser library (libboost-dev on debian)])])
 
-AC_CHECK_HEADER([cryptopp/cryptlib.h],
-	[],
-	[AC_MSG_ERROR([Sorry you need libcrypto++ dev files])])
+AC_CHECK_HEADER([boost/spirit/include/classic_core.hpp], [],
+  [AC_CHECK_HEADER([boost/spirit.hpp], [use_bspirit_old_hdr=yes],
+    AC_MSG_FAILURE(["Can't find boost spirit headers"]))])
+AM_CONDITIONAL(USE_BOOST_SPIRIT_OLD_HDR, [test "$use_bspirit_old_hdr" = "yes"])
 
 AC_LANG([C])
-
-AC_CHECK_HEADER([histedit.h],
-	[],
-	[AC_MSG_ERROR([Sorry you need histedit.h (libedit-dev on debian)])])
 
 AC_CHECK_MEMBER([struct fiemap_extent.fe_logical],
 	[AC_DEFINE([HAVE_FIEMAP_H], [], [linux/fiemap.h was found, fiemap ioctl will be used])],
@@ -176,6 +173,7 @@ AC_CHECK_HEADERS([sys/xattr.h arpa/inet.h netdb.h netinet/in.h sys/file.h sys/io
 AC_CHECK_FUNC([sync_file_range],
 	[AC_DEFINE([HAVE_SYNC_FILE_RANGE], [], [sync_file_range(2) is supported])],
 	[])
+
 
 # Checks for typedefs, structures, and compiler characteristics.
 #AC_HEADER_STDBOOL
@@ -230,9 +228,14 @@ AS_IF([test "x$try_with_gtk2" != "xno"],
                  AC_MSG_RESULT([Sorry, a usable version of gtkmm was not found. We will build without it.])])])
 AM_CONDITIONAL(WITH_GTK2, [test "x$try_with_gtk2" != "xno"])
 
+AM_PATH_PYTHON([2.4],
+	[], [AC_MSG_FAILURE([Failed to find Python 2.4 or newer])])
+
 AC_CONFIG_HEADERS([src/acconfig.h])
 AC_CONFIG_FILES([Makefile
 	src/Makefile
 	man/Makefile
+	qa/Makefile
+	qa/workunits/Makefile
 	ceph.spec])
 AC_OUTPUT

@@ -72,7 +72,7 @@ private:
   void send_incremental(epoch_t first, entity_inst_t& dest);
 
   void remove_redundant_pg_temp();
-
+  int reweight_by_utilization(int oload, std::string& out_str);
  
   bool preprocess_failure(class MOSDFailure *m);
   bool prepare_failure(class MOSDFailure *m);
@@ -158,10 +158,12 @@ private:
 
   void tick();  // check state, take actions
 
-  enum health_status_t get_health(std::ostream &ss);
+  enum health_status_t get_health(std::ostream &ss) const;
   bool preprocess_command(MMonCommand *m);
   bool prepare_command(MMonCommand *m);
 
+  void handle_osd_timeouts(const utime_t &now,
+			   const std::map<int,utime_t> &last_osd_report);
   void mark_all_down();
 
   void send_latest(PaxosServiceMessage *m, epoch_t start=0);

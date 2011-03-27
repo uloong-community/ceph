@@ -17,7 +17,7 @@
 
 #include "MDS.h"
 
-class Logger;
+class ProfLogger;
 class LogEvent;
 class MDRequest;
 class Mutation;
@@ -41,7 +41,7 @@ class Server {
   MDCache *mdcache;
   MDLog *mdlog;
   Messenger *messenger;
-  Logger *logger;
+  ProfLogger *logger;
 
 public:
   int failed_reconnects;
@@ -82,6 +82,7 @@ public:
   void terminate_sessions();
   void find_idle_sessions();
   void kill_session(Session *session);
+  void journal_close_session(Session *session, int state);
   void reconnect_clients();
   void handle_client_reconnect(class MClientReconnect *m);
   //void process_reconnect_cap(CInode *in, int from, ceph_mds_cap_reconnect& capinfo);
@@ -123,7 +124,8 @@ public:
   void apply_allocated_inos(MDRequest *mdr);
 
   CInode* rdlock_path_pin_ref(MDRequest *mdr, int n, set<SimpleLock*>& rdlocks, bool want_auth,
-			      bool no_want_auth=false);
+			      bool no_want_auth=false,
+			      ceph_file_layout **layout=NULL);
   CDentry* rdlock_path_xlock_dentry(MDRequest *mdr, int n, set<SimpleLock*>& rdlocks, set<SimpleLock*>& wrlocks, 
 				    set<SimpleLock*>& xlocks, bool okexist, bool mustexist, bool alwaysxlock,
 				    ceph_file_layout **layout=NULL);

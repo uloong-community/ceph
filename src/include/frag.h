@@ -149,7 +149,14 @@ class frag_t {
 
 inline std::ostream& operator<<(std::ostream& out, frag_t hb)
 {
-  return out << std::hex << hb.value() << std::dec << "/" << hb.bits();
+  //out << std::hex << hb.value() << std::dec << "/" << hb.bits() << '=';
+  unsigned num = hb.bits();
+  if (num) {
+    unsigned val = hb.value();
+    for (unsigned bit = 23; num; num--, bit--) 
+      out << ((val & (1<<bit)) ? '1':'0');
+  }
+  return out << '*';
 }
 
 inline void encode(frag_t f, bufferlist& bl) { encode_raw(f._enc, bl); }
@@ -495,6 +502,13 @@ public:
 };
 WRITE_CLASS_ENCODER(fragtree_t)
 
+inline bool operator==(const fragtree_t& l, const fragtree_t& r) {
+  return l._splits == r._splits;
+}
+inline bool operator!=(const fragtree_t& l, const fragtree_t& r) {
+  return l._splits != r._splits;
+}
+
 inline std::ostream& operator<<(std::ostream& out, fragtree_t& ft)
 {
   out << "fragtree_t(";
@@ -538,7 +552,7 @@ class fragset_t {
   std::set<frag_t> _set;
 
 public:
-  std::set<frag_t> &get() { return _set; }
+  const std::set<frag_t> &get() const { return _set; }
   std::set<frag_t>::iterator begin() { return _set.begin(); }
   std::set<frag_t>::iterator end() { return _set.end(); }
 
@@ -578,7 +592,7 @@ public:
   }
 };
 
-inline std::ostream& operator<<(std::ostream& out, fragset_t& fs) 
+inline std::ostream& operator<<(std::ostream& out, const fragset_t& fs) 
 {
   return out << "fragset_t(" << fs.get() << ")";
 }

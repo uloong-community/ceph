@@ -18,7 +18,9 @@
 
 #include "OSD.h"
 #include "OSDMap.h"
+#include "Watch.h"
 
+#include "common/ceph_argparse.h"
 #include "os/FileStore.h"
 
 #ifdef USE_OSBDB
@@ -72,14 +74,19 @@
 
 #include "messages/MClass.h"
 
-#include "common/Logger.h"
-#include "common/LogType.h"
+#include "messages/MWatchNotify.h"
+
+#include "common/ProfLogger.h"
+#include "common/ProfLogType.h"
 #include "common/Timer.h"
 #include "common/LogClient.h"
+#include "common/safe_io.h"
 
 #include "common/ClassHandler.h"
 
 #include "auth/AuthAuthorizeHandler.h"
+
+#include "common/errno.h"
 
 #include <iostream>
 #include <errno.h>
@@ -92,14 +99,14 @@
 
 #include "objclass/objclass.h"
 
-#include "config.h"
+#include "common/config.h"
 
 #define DOUT_SUBSYS osd
 #undef dout_prefix
 #define dout_prefix _prefix(*_dout, whoami, osdmap)
 
 static ostream& _prefix(ostream& out, int whoami, OSDMap *osdmap) {
-  return out << dbeginl << "osd" << whoami << " " << (osdmap ? osdmap->get_epoch():0) << " ";
+  return out << "osd" << whoami << " " << (osdmap ? osdmap->get_epoch():0) << " ";
 }
 
 const coll_t coll_t::META_COLL("meta");
@@ -139,76 +146,114 @@ ObjectStore *OSD::create_object_store(const char *dev, const char *jdev)
   //return new Ebofs(dev, jdev);
 }
 
+#undef dout_prefix
+#define dout_prefix *_dout
 
 int OSD::mkfs(const char *dev, const char *jdev, ceph_fsid_t fsid, int whoami)
 {
-  ObjectStore *store = create_object_store(dev, jdev);
-  if (!store)
-    return -ENOENT;
-  int err = store->mkfs();    
-  if (err < 0)
-    return err;
-  err = store->mount();
-  if (err < 0)
-    return err;
-    
+  int ret;
+  ObjectStore *store = NULL;
   OSDSuperblock sb;
   sb.fsid = fsid;
   sb.whoami = whoami;
 
-  write_meta(dev, fsid, whoami);
-
-  // age?
-  if (g_conf.osd_age_time != 0) {
-    cout << "aging..." << std::endl;
-    Ager ager(store);
-    if (g_conf.osd_age_time < 0) 
-      ager.load_freelist();
-    else 
-      ager.age(g_conf.osd_age_time, 
-	       g_conf.osd_age, 
-	       g_conf.osd_age - .05, 
-	       50000, 
-	       g_conf.osd_age - .05);
-  }
-
-  // benchmark?
-  if (g_conf.osd_auto_weight) {
-    bufferlist bl;
-    bufferptr bp(1048576);
-    bp.zero();
-    bl.push_back(bp);
-    cout << "testing disk bandwidth..." << std::endl;
-    utime_t start = g_clock.now();
-    object_t oid("disk_bw_test");
-    for (int i=0; i<1000; i++) {
-      ObjectStore::Transaction *t = new ObjectStore::Transaction;
-      t->write(coll_t::META_COLL, sobject_t(oid, 0), i*bl.length(), bl.length(), bl);
-      store->queue_transaction(NULL, t);
+  try {
+    store = create_object_store(dev, jdev);
+    if (!store) {
+      ret = -ENOENT;
+      goto out;
     }
-    store->sync();
-    utime_t end = g_clock.now();
-    end -= start;
-    cout << "measured " << (1000.0 / (double)end) << " mb/sec" << std::endl;
-    ObjectStore::Transaction tr;
-    tr.remove(coll_t::META_COLL, sobject_t(oid, 0));
-    store->apply_transaction(tr);
-    
-    // set osd weight
-    sb.weight = (1000.0 / (double)end);
+    ret = store->mkfs();
+    if (ret) {
+      derr << "OSD::mkfs: FileStore::mkfs failed with error " << ret << dendl;
+      goto free_store;
+    }
+    ret = store->mount();
+    if (ret) {
+      derr << "OSD::mkfs: couldn't mount FileStore: error " << ret << dendl;
+      goto free_store;
+    }
+    ret = write_meta(dev, fsid, whoami);
+    if (ret) {
+      derr << "OSD::mkfs: failed to write fsid file: error " << ret << dendl;
+      goto umount_store;
+    }
+
+    // age?
+    if (g_conf.osd_age_time != 0) {
+      if (g_conf.osd_age_time >= 0) {
+	dout(0) << "aging..." << dendl;
+	Ager ager(store);
+	ager.age(g_conf.osd_age_time,
+		 g_conf.osd_age,
+		 g_conf.osd_age - .05,
+		 50000,
+		 g_conf.osd_age - .05);
+      }
+    }
+
+    // benchmark?
+    if (g_conf.osd_auto_weight) {
+      bufferlist bl;
+      bufferptr bp(1048576);
+      bp.zero();
+      bl.push_back(bp);
+      dout(0) << "testing disk bandwidth..." << dendl;
+      utime_t start = g_clock.now();
+      object_t oid("disk_bw_test");
+      for (int i=0; i<1000; i++) {
+	ObjectStore::Transaction *t = new ObjectStore::Transaction;
+	t->write(coll_t::META_COLL, sobject_t(oid, 0), i*bl.length(), bl.length(), bl);
+	store->queue_transaction(NULL, t);
+      }
+      store->sync();
+      utime_t end = g_clock.now();
+      end -= start;
+      dout(0) << "measured " << (1000.0 / (double)end) << " mb/sec" << dendl;
+      ObjectStore::Transaction tr;
+      tr.remove(coll_t::META_COLL, sobject_t(oid, 0));
+      ret = store->apply_transaction(tr);
+      if (ret) {
+	derr << "OSD::mkfs: error while benchmarking: apply_transaction returned "
+	     << ret << dendl;
+	goto umount_store;
+      }
+
+      // set osd weight
+      sb.weight = (1000.0 / (double)end);
+    }
+
+    {
+      bufferlist bl;
+      ::encode(sb, bl);
+
+      ObjectStore::Transaction t;
+      t.create_collection(coll_t::META_COLL);
+      t.write(coll_t::META_COLL, OSD_SUPERBLOCK_POBJECT, 0, bl.length(), bl);
+      t.create_collection(coll_t::TEMP_COLL);
+      ret = store->apply_transaction(t);
+      if (ret) {
+	derr << "OSD::mkfs: error while writing OSD_SUPERBLOCK_POBJECT: "
+	     << "apply_transaction returned " << ret << dendl;
+	goto umount_store;
+      }
+    }
+  }
+  catch (const std::exception &se) {
+    derr << "OSD::mkfs: caught exception " << se.what() << dendl;
+    ret = 1000;
+  }
+  catch (...) {
+    derr << "OSD::mkfs: caught unknown exception." << dendl;
+    ret = 1000;
   }
 
-  bufferlist bl;
-  ::encode(sb, bl);
-
-  ObjectStore::Transaction t;
-  t.create_collection(coll_t::META_COLL);
-  t.write(coll_t::META_COLL, OSD_SUPERBLOCK_POBJECT, 0, bl.length(), bl);
-  t.create_collection(coll_t::TEMP_COLL);
-  int r = store->apply_transaction(t);
+umount_store:
   store->umount();
+free_store:
   delete store;
-  return r;
+out:
+  return ret;
 }
 
 int OSD::mkjournal(const char *dev, const char *jdev)
@@ -233,20 +278,33 @@ int OSD::flushjournal(const char *dev, const char *jdev)
   return err;
 }
 
-
 int OSD::write_meta(const char *base, const char *file, const char *val, size_t vallen)
 {
+  int ret;
   char fn[PATH_MAX];
   int fd;
 
   snprintf(fn, sizeof(fn), "%s/%s", base, file);
   fd = ::open(fn, O_WRONLY|O_CREAT|O_TRUNC, 0644);
-  if (fd < 0)
-    return -errno;
-  int r = ::write(fd, val, vallen);
-  if (r < 0)
-    return -errno;
-  ::close(fd);
+  if (fd < 0) {
+    ret = errno;
+    derr << "OSD::write_meta: error opening '" << fn << "': "
+	 << cpp_strerror(ret) << dendl;
+    return -ret;
+  }
+  ret = safe_write(fd, val, vallen);
+  if (ret) {
+    derr << "OSD::write_meta: failed to write to '" << fn << "': "
+	 << cpp_strerror(ret) << dendl;
+    TEMP_FAILURE_RETRY(::close(fd));
+    return ret;
+  }
+  if (TEMP_FAILURE_RETRY(::close(fd)) < 0) {
+    ret = errno;
+    derr << "OSD::write_meta: close error writing to '" << fn << "': "
+	 << cpp_strerror(ret) << dendl;
+    return ret;
+  }
   return 0;
 }
 
@@ -257,12 +315,19 @@ int OSD::read_meta(const char *base, const char *file, char *val, size_t vallen)
 
   snprintf(fn, sizeof(fn), "%s/%s", base, file);
   fd = ::open(fn, O_RDONLY);
-  if (fd < 0)
-    return -1;
-  len = ::read(fd, val, vallen);
-  ::close(fd);
-  if (len > 0 && len < (int)vallen)
-    val[len] = 0;
+  if (fd < 0) {
+    int err = errno;
+    return -err;
+  }
+  len = safe_read(fd, val, vallen);
+  if (len < 0) {
+    TEMP_FAILURE_RETRY(::close(fd));
+    return len;
+  }
+  // close sometimes returns errors, but only after write()
+  TEMP_FAILURE_RETRY(::close(fd));
+
+  val[len] = 0;
   return len;
 }
 
@@ -329,8 +394,8 @@ int OSD::peek_meta(const char *dev, string& magic, ceph_fsid_t& fsid, int& whoam
   return 0;
 }
 
-
-
+#undef dout_prefix
+#define dout_prefix _prefix(*_dout, whoami, osdmap)
 
 // cons/des
 
@@ -343,7 +408,7 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger, M
   logger(NULL), logger_started(false),
   store(NULL),
   map_in_progress(false),
-  logclient(client_messenger, &mc->monmap, mc),
+  clog(client_messenger, &mc->monmap, mc, LogClient::NO_FLAGS),
   whoami(id),
   dev_path(dev), journal_path(jdev),
   dispatch_running(false),
@@ -373,6 +438,7 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger, M
   class_lock("OSD::class_lock"),
   up_thru_wanted(0), up_thru_pending(0),
   pg_stat_queue_lock("OSD::pg_stat_queue_lock"),
+  osd_stat_updated(false),
   last_tid(0),
   tid_lock("OSD::tid_lock"),
   backlog_wq(this, &disk_tp),
@@ -386,7 +452,9 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger, M
   scrubs_active(0),
   scrub_wq(this, &disk_tp),
   rep_scrub_wq(this, &disk_tp),
-  remove_wq(this, &disk_tp)
+  remove_wq(this, &disk_tp),
+  watch_lock("OSD::watch_lock"),
+  watch_timer(watch_lock)
 {
   monc->set_messenger(client_messenger);
 
@@ -395,8 +463,6 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger, M
   osdmap = 0;
 
   memset(&my_stat, 0, sizeof(my_stat));
-
-  osd_stat_updated = osd_stat_pending = false;
 
   stat_ops = 0;
   stat_qlen = 0;
@@ -439,13 +505,13 @@ int OSD::pre_init()
   assert(!store);
   store = create_object_store(dev_path, journal_path);
   if (!store) {
-    dout(0) << " unable to create object store" << dendl;
+    derr << "OSD::pre_init: unable to create object store" << dendl;
     return -ENODEV;
   }
 
   if (store->test_mount_in_use()) {
-    dout(0) << "object store " << dev_path << " is currently in use" << dendl;
-    cout << "object store " << dev_path << " is currently in use (cosd already running?)" << std::endl;
+    derr << "OSD::pre_init: object store '" << dev_path << "' is "
+         << "currently in use. (Is cosd already running?)" << dendl;
     return -EBUSY;
   }
   return 0;
@@ -456,6 +522,8 @@ int OSD::init()
   Mutex::Locker lock(osd_lock);
 
   timer.init();
+  watch_timer.init();
+  watch = new Watch();
 
   // mount.
   dout(2) << "mounting " << dev_path << " " << (journal_path ? journal_path : "(no journal)") << dendl;
@@ -463,7 +531,7 @@ int OSD::init()
 
   int r = store->mount();
   if (r < 0) {
-    dout(0) << " unable to mount object store" << dendl;
+    derr << "OSD:init: unable to mount object store" << dendl;
     return r;
   }
 
@@ -472,7 +540,7 @@ int OSD::init()
   // read superblock
   r = read_superblock();
   if (r < 0) {
-    dout(0) << " unable to read osd superblock" << dendl;
+    derr << "OSD::init() : unable to read osd superblock" << dendl;
     store->umount();
     delete store;
     return -1;
@@ -486,7 +554,7 @@ int OSD::init()
   // load up "current" osdmap
   assert_warn(!osdmap);
   if (osdmap) {
-    dout(0) << " unable to read current osdmap" << dendl;
+    derr << "OSD::init: unable to read current osdmap" << dendl;
     return -1;
   }
   osdmap = new OSDMap;
@@ -512,7 +580,8 @@ int OSD::init()
   dout(2) << "superblock: i am osd" << superblock.whoami << dendl;
   assert_warn(whoami == superblock.whoami);
   if (whoami != superblock.whoami) {
-    dout(0) << "wtf, superblock says osd" << superblock.whoami << " but i am osd" << whoami << dendl;
+    derr << "OSD::init: logic error: superblock says osd"
+	 << superblock.whoami << " but i am osd" << whoami << dendl;
     return -EINVAL;
   }
 
@@ -520,7 +589,7 @@ int OSD::init()
     
   // i'm ready!
   client_messenger->add_dispatcher_head(this);
-  client_messenger->add_dispatcher_head(&logclient);
+  client_messenger->add_dispatcher_head(&clog);
   cluster_messenger->add_dispatcher_head(this);
 
   heartbeat_messenger->add_dispatcher_head(&heartbeat_dispatcher);
@@ -565,7 +634,7 @@ void OSD::open_logger()
 {
   dout(10) << "open_logger" << dendl;
 
-  static LogType osd_logtype(l_osd_first, l_osd_last);
+  static ProfLogType osd_logtype(l_osd_first, l_osd_last);
   static bool didit = false;
   if (!didit) {
     didit = true;
@@ -622,7 +691,7 @@ void OSD::open_logger()
 
   char name[80];
   snprintf(name, sizeof(name), "osd.%d.log", whoami);
-  logger = new Logger(name, (LogType*)&osd_logtype);
+  logger = new ProfLogger(name, (ProfLogType*)&osd_logtype);
   logger_add(logger);  
 
   if (osdmap->get_epoch() > 0)
@@ -644,11 +713,15 @@ int OSD::shutdown()
   g_conf.debug_ebofs = 100;
   g_conf.debug_ms = 100;
   
-  dout(1) << "shutdown." << dendl;
+  derr << "OSD::shutdown" << dendl;
 
   state = STATE_STOPPING;
 
   timer.shutdown();
+
+  watch_lock.Lock();
+  watch_timer.shutdown();
+  watch_lock.Unlock();
 
   heartbeat_lock.Lock();
   heartbeat_stop = true;
@@ -711,8 +784,8 @@ int OSD::shutdown()
   write_superblock(t);
   int r = store->apply_transaction(t);
   if (r) {
-    char buf[80];
-    dout(0) << "error writing superblock " << r << " " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+    derr << "OSD::shutdown: error writing superblock: "
+	 << cpp_strerror(r) << dendl;
   }
 
   // flush data to disk
@@ -743,6 +816,8 @@ int OSD::shutdown()
 
   monc->shutdown();
 
+  delete watch;
+
   return r;
 }
 
@@ -772,25 +847,25 @@ int OSD::read_superblock()
 
   dout(10) << "read_superblock " << superblock << dendl;
   if (osd_compat.compare(superblock.compat_features) < 0) {
-    dout(0) << "The disk uses features unsupported by the executable." << dendl;
-    dout(0) << " ondisk features " << superblock.compat_features << dendl;
-    dout(0) << " daemon features " << osd_compat << dendl;
+    derr << "The disk uses features unsupported by the executable." << dendl;
+    derr << " ondisk features " << superblock.compat_features << dendl;
+    derr << " daemon features " << osd_compat << dendl;
 
     if (osd_compat.writeable(superblock.compat_features)) {
-      dout(0) << "it is still writeable, though. Missing features:" << dendl;
+      derr << "it is still writeable, though. Missing features:" << dendl;
       CompatSet diff = osd_compat.unsupported(superblock.compat_features);
       return -EOPNOTSUPP;
     }
     else {
-      dout(0) << "Cannot write to disk! Missing features:" << dendl;
+      derr << "Cannot write to disk! Missing features:" << dendl;
       CompatSet diff = osd_compat.unsupported(superblock.compat_features);
       return -EOPNOTSUPP;
     }
   }
 
   if (whoami != superblock.whoami) {
-    derr(0) << "read_superblock superblock says osd" << superblock.whoami
-	    << ", but i (think i) am osd" << whoami << dendl;
+    derr << "read_superblock superblock says osd" << superblock.whoami
+         << ", but i (think i) am osd" << whoami << dendl;
     return -1;
   }
   
@@ -826,16 +901,11 @@ void OSD::clear_temp()
 // ======================================================
 // PG's
 
-PGPool *OSD::_lookup_pool(int id)
-{
-  if (pool_map.count(id))
-    return pool_map[id];
-  return 0;
-}
-
 PGPool* OSD::_get_pool(int id)
 {
-  PGPool *p = _lookup_pool(id);
+  map<int, PGPool*>::iterator pm = pool_map.find(id);
+  PGPool *p = (pm == pool_map.end()) ? NULL : pm->second;
+
   if (!p) {
     if (!osdmap->have_pg_pool(id)) {
       dout(5) << __func__ << ": the OSDmap does not contain a PG pool with id = "
@@ -859,17 +929,17 @@ PGPool* OSD::_get_pool(int id)
   return p;
 }
 
-void OSD::_put_pool(int id)
+void OSD::_put_pool(PGPool *p)
 {
-  PGPool *p = _lookup_pool(id);
-  dout(10) << "_put_pool " << id << " " << p->num_pg << " -> " << (p->num_pg-1) << dendl;
+  dout(10) << "_put_pool " << p->id << " " << p->num_pg
+	   << " -> " << (p->num_pg-1) << dendl;
+  assert(p->num_pg > 0);
   p->num_pg--;
   if (!p->num_pg) {
-    pool_map.erase(id);
+    pool_map.erase(p->id);
     p->put();
   }
 }
-
 
 PG *OSD::_open_lock_pg(pg_t pgid, bool no_lockdep_check)
 {
@@ -961,6 +1031,23 @@ PG *OSD::_lookup_lock_pg(pg_t pgid)
   assert(pg_map.count(pgid));
   PG *pg = pg_map[pgid];
   pg->lock();
+  return pg;
+}
+
+PG *OSD::lookup_lock_pg(pg_t pgid)
+{
+  osd_lock.Lock();
+  PG *pg = _lookup_lock_pg(pgid);
+  osd_lock.Unlock();
+  return pg;
+}
+
+PG *OSD::lookup_lock_raw_pg(pg_t pgid)
+{
+  osd_lock.Lock();
+  pgid = osdmap->raw_pg_to_pg(pgid);
+  PG *pg = _lookup_lock_pg(pgid);
+  osd_lock.Unlock();
   return pg;
 }
 
@@ -1057,7 +1144,8 @@ void OSD::project_pg_history(pg_t pgid, PG::Info::History& h, epoch_t from,
            << ", start " << h
            << dendl;
 
-  for (epoch_t e = osdmap->get_epoch();
+  epoch_t e;
+  for (e = osdmap->get_epoch();
        e > from;
        e--) {
     // verify during intermediate epoch (e-1)
@@ -1088,6 +1176,17 @@ void OSD::project_pg_history(pg_t pgid, PG::Info::History& h, epoch_t from,
 
     if (h.same_acting_since >= e && h.same_up_since >= e && h.same_primary_since >= e)
       break;
+  }
+
+  // base case: these floors should be the creation epoch if we didn't
+  // find any changes.
+  if (e == h.epoch_created) {
+    if (!h.same_acting_since)
+      h.same_acting_since = e;
+    if (!h.same_up_since)
+      h.same_up_since = e;
+    if (!h.same_primary_since)
+      h.same_primary_since = e;
   }
 
   dout(15) << "project_pg_history end " << h << dendl;
@@ -1341,12 +1440,6 @@ void OSD::handle_osd_ping(MOSDPing *m)
 {
   dout(20) << "handle_osd_ping from " << m->get_source() << " got stat " << m->peer_stat << dendl;
 
-  if (!is_active()) {
-    dout(10) << "handle_osd_ping - not active" << dendl;
-    m->put();
-    return;
-  }
-
   if (ceph_fsid_compare(&superblock.fsid, &m->fsid)) {
     dout(20) << "handle_osd_ping from " << m->get_source()
 	     << " bad fsid " << m->fsid << " != " << superblock.fsid << dendl;
@@ -1425,9 +1518,9 @@ void OSD::heartbeat_check()
        p++) {
     if (heartbeat_from_stamp.count(p->first) &&
 	heartbeat_from_stamp[p->first] < grace) {
-      dout(0) << "heartbeat_check: no heartbeat from osd" << p->first
-	      << " since " << heartbeat_from_stamp[p->first]
-	      << " (cutoff " << grace << ")" << dendl;
+      derr << "heartbeat_check: no heartbeat from osd" << p->first
+	   << " since " << heartbeat_from_stamp[p->first]
+	   << " (cutoff " << grace << ")" << dendl;
       queue_failure(p->first);
 
     }
@@ -1439,7 +1532,7 @@ void OSD::heartbeat()
   utime_t now = g_clock.now();
 
   if (got_sigterm) {
-    dout(0) << "got SIGTERM, shutting down" << dendl;
+    derr << "got SIGTERM, shutting down" << dendl;
     Message *m = new MGenericMessage(CEPH_MSG_SHUTDOWN);
     m->set_priority(CEPH_MSG_PRIO_HIGHEST);
     cluster_messenger->send_message(m, cluster_messenger->get_myinst());
@@ -1455,9 +1548,12 @@ void OSD::heartbeat()
       logger->fset(l_osd_loadavg, oneminavg);
       in.close();
     }
+    else {
+      derr << "heartbeat: failed to open /proc/loadavg" << dendl;
+    }
   }
   catch (const ios::failure &f) {
-    dout(0) << "heartbeat: failed to read /proc/loadavg" << dendl;
+    derr << "heartbeat: failed to read /proc/loadavg" << dendl;
   }
 
   // calc my stats
@@ -1519,10 +1615,8 @@ void OSD::tick()
 
   logger->set(l_osd_buf, buffer_total_alloc.read());
 
-  _dout_check_log();
-
   if (got_sigterm) {
-    dout(0) << "got SIGTERM, shutting down" << dendl;
+    derr << "got SIGTERM, shutting down" << dendl;
     cluster_messenger->send_message(new MGenericMessage(CEPH_MSG_SHUTDOWN),
 			    cluster_messenger->get_myinst());
     return;
@@ -1545,8 +1639,13 @@ void OSD::tick()
 
   // mon report?
   utime_t now = g_clock.now();
-  if (now - last_mon_report > g_conf.osd_mon_report_interval)
+  if (now - last_pg_stats_sent > g_conf.osd_mon_report_interval_max) {
+    osd_stat_updated = true;
     do_mon_report();
+  }
+  else if (now - last_mon_report > g_conf.osd_mon_report_interval_min) {
+    do_mon_report();
+  }
 
   // remove stray pgs?
   remove_list_lock.Lock();
@@ -1566,7 +1665,7 @@ void OSD::tick()
 
   map_lock.put_read();
 
-  logclient.send_log();
+  clog.send_log();
 
   timer.add_event_after(1.0, new C_Tick(this));
 
@@ -1587,13 +1686,14 @@ void OSD::do_mon_report()
 {
   dout(7) << "do_mon_report" << dendl;
 
-  last_mon_report = g_clock.now();
+  utime_t now(g_clock.now());
+  last_mon_report = now;
 
   // do any pending reports
   send_alive();
   send_pg_temp();
   send_failures();
-  send_pg_stats();
+  send_pg_stats(now);
 }
 
 void OSD::ms_handle_connect(Connection *con)
@@ -1606,12 +1706,153 @@ void OSD::ms_handle_connect(Connection *con)
     send_alive();
     send_pg_temp();
     send_failures();
-    send_pg_stats();
+    send_pg_stats(g_clock.now());
     class_handler->resend_class_requests();
   }
 }
 
+void OSD::put_object_context(void *_obc, pg_t pgid)
+{
+  ReplicatedPG::ObjectContext *obc = (ReplicatedPG::ObjectContext *)_obc;
+  ReplicatedPG *pg = (ReplicatedPG *)lookup_lock_raw_pg(pgid);
+  pg->put_object_context(obc);
+  pg->unlock();
+}
 
+void OSD::complete_notify(void *_notif, void *_obc)
+{
+  ReplicatedPG::ObjectContext *obc = (ReplicatedPG::ObjectContext *)_obc;
+  Watch::Notification *notif = (Watch::Notification *)_notif;
+  dout(0) << "got the last reply from pending watchers, can send response now" << dendl;
+  MWatchNotify *reply = notif->reply;
+  client_messenger->send_message(reply, notif->session->con);
+  notif->session->put();
+  watch->remove_notification(notif);
+  if (notif->timeout)
+    watch_timer.cancel_event(notif->timeout);
+  map<Watch::Notification *, bool>::iterator iter = obc->notifs.find(notif);
+  if (iter != obc->notifs.end())
+    obc->notifs.erase(iter);
+  delete notif;
+}
+
+void OSD::ack_notification(entity_name_t& name, void *_notif, void *_obc)
+{
+  assert(watch_lock.is_locked());
+  Watch::Notification *notif = (Watch::Notification *)_notif;
+  if (watch->ack_notification(name, notif))
+    complete_notify(notif, _obc);
+}
+
+bool OSD::ms_handle_reset(Connection *con)
+{
+  dout(0) << "OSD::ms_handle_reset()" << dendl;
+  OSD::Session *session = (OSD::Session *)con->get_priv();
+  if (!session)
+    return false;
+
+  dout(0) << "OSD::ms_handle_reset() s=" << (void *)session << dendl;
+
+  // get any watched obc's
+  map<ReplicatedPG::ObjectContext *, pg_t> obcs;
+  watch_lock.Lock();
+  for (map<void *, pg_t>::iterator iter = session->watches.begin(); iter != session->watches.end(); ++iter) {
+    ReplicatedPG::ObjectContext *obc = (ReplicatedPG::ObjectContext *)iter->first;
+    obcs[obc] = iter->second;
+  }
+  watch_lock.Unlock();
+
+  for (map<ReplicatedPG::ObjectContext *, pg_t>::iterator oiter = obcs.begin(); oiter != obcs.end(); ++oiter) {
+    ReplicatedPG::ObjectContext *obc = (ReplicatedPG::ObjectContext *)oiter->first;
+    dout(0) << "obc=" << (void *)obc << dendl;
+
+    obc->lock.Lock();
+    watch_lock.Lock();
+    /* NOTE! fix this one, should be able to just lookup entity name,
+       however, we currently only keep EntityName on the session and not
+       entity_name_t. */
+    map<entity_name_t, Session *>::iterator witer = obc->watchers.begin();
+    while (1) {
+      while (witer != obc->watchers.end() && witer->second == session) {
+        dout(0) << "removing watching session entity_name=" << session->entity_name
+		<< " from " << obc->obs.oi << dendl;
+	entity_name_t entity = witer->first;
+	watch_info_t& w = obc->obs.oi.watchers[entity];
+	utime_t expire = g_clock.now();
+	expire += w.timeout_seconds;
+	obc->unconnected_watchers[entity] = expire;
+	dout(10) << " disconnected watch " << w << " by " << entity << " session " << session
+		 << ", expires " << expire << dendl;
+        obc->watchers.erase(witer++);
+      }
+      if (witer == obc->watchers.end())
+        break;
+      ++witer;
+    }
+    watch_lock.Unlock();
+    obc->lock.Unlock();
+    /* now drop a reference to that obc */
+    put_object_context(obc, oiter->second);
+  }
+
+#if 0
+  // FIXME: do we really want to _cancel_ notifications here?
+  // shouldn't they time out in the usual way?  because this person
+  // might/should immediately reconnect...
+  watch_lock.Lock();
+  for (map<void *, entity_name_t>::iterator notif_iter = session->notifs.begin();
+       notif_iter != session->notifs.end();
+       ++notif_iter) {
+    Watch::Notification *notif = (Watch::Notification *)notif_iter->first;
+    entity_name_t& dest = notif_iter->second;
+    dout(0) << "ms_handle_reset: ack notification for notif=" << (void *)notif << " entity=" << dest << dendl;
+    ack_notification(dest, notif);
+  }
+  session->notifs.clear();
+  watch_lock.Unlock();
+#endif
+
+  return true;
+}
+
+void OSD::handle_notify_timeout(void *_notif)
+{
+  assert(watch_lock.is_locked());
+  Watch::Notification *notif = (Watch::Notification *)_notif;
+  dout(0) << "OSD::handle_notify_timeout notif " << notif->id << dendl;
+
+  ReplicatedPG::ObjectContext *obc = (ReplicatedPG::ObjectContext *)notif->obc;
+
+  notif->timeout = NULL; /* need to do it under the watch_lock, so we're not getting cancelled somewhere else */
+
+  watch_lock.Unlock(); /* drop lock to change locking order */
+  obc->lock.Lock();
+  watch_lock.Lock();
+
+  for (std::map<entity_name_t, Watch::WatcherState>::iterator notif_iter = notif->watchers.begin();
+       notif_iter != notif->watchers.end();
+       ++notif_iter) {
+    map<entity_name_t, Session *>::iterator witer = obc->watchers.find(notif_iter->first);
+    if (witer != obc->watchers.end()) {
+      watch_info_t& w = obc->obs.oi.watchers[notif_iter->first];
+      obc->watchers.erase(witer);   // FIXME: hmm? notify timeout may be different than watch timeout?
+      utime_t expire = g_clock.now();
+      expire += w.timeout_seconds;
+      obc->unconnected_watchers[notif_iter->first] = expire;
+    }
+  }
+  obc->lock.Unlock();
+  watch_lock.Unlock(); /* put_object_context takes osd->lock */
+  
+  ReplicatedPG *pg = (ReplicatedPG *)lookup_lock_raw_pg(notif->pgid);
+  pg_t pgid = notif->pgid;
+  pg->do_complete_notify(notif, obc);
+  pg->put_object_context(obc);
+  pg->unlock();
+  
+  watch_lock.Lock();
+  /* exiting with watch_lock held */
+}
 
 void OSD::send_boot()
 {
@@ -1666,7 +1907,7 @@ void OSD::send_alive()
   if (up_thru_wanted > up_thru) {
     up_thru_pending = up_thru_wanted;
     dout(10) << "send_alive want " << up_thru_wanted << dendl;
-    monc->send_mon_message(new MOSDAlive(osdmap->get_epoch()));
+    monc->send_mon_message(new MOSDAlive(osdmap->get_epoch(), up_thru_wanted));
   }
 }
 
@@ -1709,7 +1950,7 @@ void OSD::send_still_alive(int osd)
   monc->send_mon_message(m);
 }
 
-void OSD::send_pg_stats()
+void OSD::send_pg_stats(const utime_t &now)
 {
   assert(osd_lock.is_locked());
 
@@ -1722,11 +1963,12 @@ void OSD::send_pg_stats()
   pg_stat_queue_lock.Lock();
 
   if (osd_stat_updated || !pg_stat_queue.empty()) {
+    last_pg_stats_sent = now;
     osd_stat_updated = false;
-    
+
     dout(10) << "send_pg_stats - " << pg_stat_queue.size() << " pgs updated" << dendl;
-    
-    utime_t had_for = g_clock.now();
+
+    utime_t had_for(now);
     had_for -= had_map_since;
 
     MPGStats *m = new MPGStats(osdmap->get_fsid(), osdmap->get_epoch(), had_for);
@@ -1761,8 +2003,10 @@ void OSD::handle_pg_stats_ack(MPGStatsAck *ack)
 {
   dout(10) << "handle_pg_stats_ack " << dendl;
 
-  if (!require_mon_peer(ack))
+  if (!require_mon_peer(ack)) {
+    ack->put();
     return;
+  }
 
   pg_stat_queue_lock.Lock();
 
@@ -1787,11 +2031,6 @@ void OSD::handle_pg_stats_ack(MPGStatsAck *ack)
       dout(30) << " still pending " << pg->info.pgid << " " << pg->pg_stats_stable.reported << dendl;
   }
   
-  if (pg_stat_queue.empty()) {
-    dout(10) << "clearing osd_stat_pending" << dendl;
-    osd_stat_pending = false;
-  }
-
   pg_stat_queue_lock.Unlock();
 
   ack->put();
@@ -1843,59 +2082,50 @@ void OSD::handle_command(MMonCommand *m)
 
     stringstream ss;
     uint64_t rate = (double)count / (end - start);
-    ss << "bench: wrote " << prettybyte_t(count) << " in blocks of " << prettybyte_t(bsize)
-       << " in " << (end-start)
-       << " sec at " << prettybyte_t(rate) << "/sec";
-    logclient.log(LOG_INFO, ss);    
+    clog.info() << "bench: wrote " << prettybyte_t(count)
+	<< " in blocks of " << prettybyte_t(bsize) << " in "
+	<< (end-start) << " sec at " << prettybyte_t(rate) << "/sec\n";
     
   } else if (m->cmd.size() == 2 && m->cmd[0] == "logger" && m->cmd[1] == "reset") {
     logger_reset_all();
   } else if (m->cmd.size() == 2 && m->cmd[0] == "logger" && m->cmd[1] == "reopen") {
     logger_reopen_all();
   } else if (m->cmd.size() == 1 && m->cmd[0] == "heapdump") {
-    stringstream ss;
     if (g_conf.tcmalloc_have) {
       if (!g_conf.profiler_running()) {
-        ss << "can't dump heap: profiler not running";
+	clog.info() << "can't dump heap: profiler not running\n";
       } else {
-        ss << g_conf.name << "dumping heap profile now";
+        clog.info() << g_conf.name << "dumping heap profile now\n";
         g_conf.profiler_dump("admin request");
       }
     } else {
-      ss << g_conf.name << " does not have tcmalloc, can't use profiler";
+      clog.info() << g_conf.name << " does not have tcmalloc, "
+	"can't use profiler\n";
     }
-    logclient.log(LOG_INFO, ss);
   } else if (m->cmd.size() == 1 && m->cmd[0] == "enable_profiler_options") {
     char val[sizeof(int)*8+1];
     snprintf(val, sizeof(val), "%i", g_conf.profiler_allocation_interval);
     setenv("HEAP_PROFILE_ALLOCATION_INTERVAL", val, g_conf.profiler_allocation_interval);
     snprintf(val, sizeof(val), "%i", g_conf.profiler_highwater_interval);
     setenv("HEAP_PROFILE_INUSE_INTERVAL", val, g_conf.profiler_highwater_interval);
-    stringstream ss;
-    ss << g_conf.name << " set heap variables from current config";
-    logclient.log(LOG_INFO, ss);
+    clog.info() << g_conf.name << " set heap variables from current config";
   } else if (m->cmd.size() == 1 && m->cmd[0] == "start_profiler") {
     char location[PATH_MAX];
     snprintf(location, sizeof(location),
 	     "%s/%s", g_conf.log_dir, g_conf.name);
     g_conf.profiler_start(location);
-    stringstream ss;
-    ss << g_conf.name << " started profiler with output " << location;
-    logclient.log(LOG_INFO, ss);
+    clog.info() << g_conf.name << " started profiler with output "
+      << location << "\n";
   } else if (m->cmd.size() == 1 && m->cmd[0] == "stop_profiler") {
     g_conf.profiler_stop();
-    stringstream ss;
-    ss << g_conf.name << " stopped profiler";
-    logclient.log(LOG_INFO, ss);
+    clog.info() << g_conf.name << " stopped profiler\n";
   }
   else if (m->cmd.size() > 1 && m->cmd[0] == "debug") {
     if (m->cmd.size() == 3 && m->cmd[1] == "dump_missing") {
       const string &file_name(m->cmd[2]);
       std::ofstream fout(file_name.c_str());
       if (!fout.is_open()) {
-	stringstream ss;
-	ss << "failed to open file '" << file_name << "'";
-	logclient.log(LOG_INFO, ss);
+	clog.info() << "failed to open file '" << file_name << "'\n";
 	goto done;
       }
 
@@ -1935,14 +2165,12 @@ void OSD::handle_command(MMonCommand *m)
     }
     else if (m->cmd.size() == 3 && m->cmd[1] == "kick_recovery_wq") {
       g_conf.osd_recovery_delay_start = atoi(m->cmd[2].c_str());
-      stringstream ss;
-      ss << "kicking recovery queue. set osd_recovery_delay_start to "
-	 << g_conf.osd_recovery_delay_start;
-      logclient.log(LOG_INFO, ss);
+      clog.info() << "kicking recovery queue. set osd_recovery_delay_start "
+		    << "to " << g_conf.osd_recovery_delay_start << "\n";
 
       defer_recovery_until = g_clock.now();
       defer_recovery_until += g_conf.osd_recovery_delay_start;
-      recovery_wq._kick();
+      recovery_wq.kick();
     }
   }
   else dout(0) << "unrecognized command! " << m->cmd << dendl;
@@ -2118,7 +2346,8 @@ bool OSD::ms_verify_authorizer(Connection *con, int peer_type,
     if (!s) {
       s = new Session;
       con->set_priv(s->get());
-      dout(10) << " new session " << s << dendl;
+      s->con = con->get();
+      dout(10) << " new session " << s << " con=" << s->con << " addr=" << s->con->get_peer_addr() << dendl;
     }
 
     s->caps.set_allow_all(caps_info.allow_all);
@@ -2306,14 +2535,15 @@ void OSD::handle_scrub(MOSDScrub *m)
 	 p != pg_map.end();
 	 p++) {
       PG *pg = p->second;
+      pg->lock();
       if (pg->is_primary()) {
 	if (m->repair)
 	  pg->state_set(PG_STATE_REPAIR);
-	if (!pg->is_scrubbing()) {
+	if (pg->queue_scrub()) {
 	  dout(10) << "queueing " << *pg << " for scrub" << dendl;
-	  scrub_wq.queue(pg);
 	}
       }
+      pg->unlock();
     }
   } else {
     for (vector<pg_t>::iterator p = m->scrub_pgs.begin();
@@ -2321,14 +2551,15 @@ void OSD::handle_scrub(MOSDScrub *m)
 	 p++)
       if (pg_map.count(*p)) {
 	PG *pg = pg_map[*p];
+	pg->lock();
 	if (pg->is_primary()) {
 	  if (m->repair)
 	    pg->state_set(PG_STATE_REPAIR);
-	  if (!pg->is_scrubbing()) {
+	  if (pg->queue_scrub()) {
 	    dout(10) << "queueing " << *pg << " for scrub" << dendl;
-	    scrub_wq.queue(pg);
 	  }
 	}
+	pg->unlock();
       }
   }
   
@@ -2780,20 +3011,21 @@ void OSD::handle_osd_map(MOSDMap *m)
 	       !osdmap->get_addr(whoami).probably_equals(client_messenger->get_myaddr()) ||
 	       !osdmap->get_cluster_addr(whoami).probably_equals(cluster_messenger->get_myaddr()) ||
 	       !osdmap->get_hb_addr(whoami).probably_equals(heartbeat_messenger->get_myaddr())) {
-      stringstream ss;
-      ss << "map e" << osdmap->get_epoch();
       if (!osdmap->is_up(whoami))
-	ss << " wrongly marked me down or wrong addr";
+	clog.warn() << "map e" << osdmap->get_epoch()
+		    << " wrongly marked me down or wrong addr";
       else if (!osdmap->get_addr(whoami).probably_equals(client_messenger->get_myaddr()))
-	ss << " had wrong client addr (" << osdmap->get_addr(whoami)
-	   << " != my " << client_messenger->get_myaddr();
+	clog.warn() << "map e" << osdmap->get_epoch()
+		    << " had wrong client addr (" << osdmap->get_addr(whoami)
+		    << " != my " << client_messenger->get_myaddr();
       else if (osdmap->get_cluster_addr(whoami).probably_equals(cluster_messenger->get_myaddr()))
-	  ss << " had wrong client addr (" << osdmap->get_cluster_addr(whoami)
-	     << " != my " << cluster_messenger->get_myaddr();
+	clog.warn() << "map e" << osdmap->get_epoch()
+		    << " had wrong client addr (" << osdmap->get_cluster_addr(whoami)
+		    << " != my " << cluster_messenger->get_myaddr();
       else if (osdmap->get_hb_addr(whoami).probably_equals(heartbeat_messenger->get_myaddr()))
-	  ss << " had wrong client addr (" << osdmap->get_hb_addr(whoami)
-	     << " != my " << heartbeat_messenger->get_myaddr();
-      logclient.log(LOG_WARN, ss);
+	clog.warn() << "map e" << osdmap->get_epoch()
+		    << " had wrong client addr (" << osdmap->get_hb_addr(whoami)
+		    << " != my " << heartbeat_messenger->get_myaddr();
       
       state = STATE_BOOTING;
       up_epoch = 0;
@@ -2825,8 +3057,7 @@ void OSD::handle_osd_map(MOSDMap *m)
   int r = store->apply_transaction(t, fin);
   if (r) {
     map_lock.put_write();
-    char buf[80];
-    dout(0) << "error writing map: " << r << " " << strerror_r(-r, buf, sizeof(buf)) << dendl;
+    derr << "error writing map: " << cpp_strerror(-r) << dendl;
     m->put();
     shutdown();
     return;
@@ -2962,11 +3193,13 @@ void OSD::advance_map(ObjectStore::Transaction& t)
     }
     
     // no change?
-    if (tacting == pg->acting && tup == pg->up &&
-	(pg->is_active() || !pg->prior_set_affected(osdmap))) {
-      dout(15) << *pg << " unchanged|active with " << tup << "/" << tacting << " up/acting" << dendl;
-      pg->unlock();
-      continue;
+    if (tacting == pg->acting && tup == pg->up) {
+      if ((pg->prior_set.get() == NULL) || (!pg->prior_set_affected(osdmap))) {
+	dout(15) << *pg << " unaffected with "
+	  << tup << "/" << tacting << " up/acting" << dendl;
+	pg->unlock();
+	continue;
+      }
     }
 
     // -- there was a change! --
@@ -2979,7 +3212,7 @@ void OSD::advance_map(ObjectStore::Transaction& t)
     pg_temp_wanted.erase(pgid);
     
     pg->kick();
-    pg->clear_prior();
+    pg->prior_set.reset(NULL);
 
     // update PG
     pg->acting.swap(tacting);
@@ -3270,7 +3503,6 @@ OSDMap *OSD::get_map(epoch_t epoch)
       incs.push_front(inc);
     }
   }
-  assert(e >= 0);
 
   // apply incrementals
   for (e++; e <= epoch; e++) {
@@ -3374,7 +3606,7 @@ bool OSD::require_same_or_newer_map(Message *m, epoch_t epoch)
     int from = m->get_source().num();
     if (!osdmap->have_inst(from) ||
 	osdmap->get_cluster_addr(from) != m->get_source_inst().addr) {
-      dout(-7) << "from dead osd" << from << ", dropping, sharing map" << dendl;
+      dout(0) << "from dead osd" << from << ", dropping, sharing map" << dendl;
       send_incremental_map(epoch, m->get_source_inst(), true);
       m->put();
       return false;
@@ -3651,9 +3883,8 @@ void OSD::handle_pg_create(MOSDPGCreate *m)
     }
     if (up != acting) {
       dout(10) << "mkpg " << pgid << "  up " << up << " != acting " << acting << dendl;
-      stringstream ss;
-      ss << "mkpg " << pgid << " up " << up << " != acting " << acting;
-      logclient.log(LOG_ERROR, ss);
+      clog.error() << "mkpg " << pgid << " up " << up << " != acting "
+	    << acting << "\n";
       continue;
     }
 
@@ -3671,6 +3902,8 @@ void OSD::handle_pg_create(MOSDPGCreate *m)
 
     // figure history
     PG::Info::History history;
+    history.epoch_created = created;
+    history.last_epoch_clean = created;
     project_pg_history(pgid, history, created, up, acting);
     
     // register.
@@ -3883,6 +4116,7 @@ void OSD::handle_pg_notify(MOSDPGNotify *m)
     } else {
       dout(10) << *pg << " got osd" << from << " info " << *it << dendl;
       pg->peer_info[from] = *it;
+      pg->might_have_unfound.insert(from);
 
       unreg_last_pg_scrub(pg->info.pgid, pg->info.history.last_scrub_stamp);
       pg->info.history.merge(it->history);
@@ -3902,9 +4136,7 @@ void OSD::handle_pg_notify(MOSDPGNotify *m)
     if (pg->is_active() && pg->have_unfound()) {
       // Make sure we've requested MISSING information from every OSD
       // we know about.
-      map< int, map<pg_t,PG::Query> > query_map;
       pg->discover_all_missing(query_map);
-      do_queries(query_map);
     }
 
     int tr = store->queue_transaction(&pg->osr, t, new ObjectStore::C_DeleteTransaction(t), fin);
@@ -3937,12 +4169,13 @@ void OSD::_process_pg_info(epoch_t epoch, int from,
 			   PG::Info &info, 
 			   PG::Log &log, 
 			   PG::Missing *missing,
+			   map< int, map<pg_t,PG::Query> >& query_map,
 			   map<int, MOSDPGInfo*>* info_map,
 			   int& created)
 {
   ObjectStore::Transaction *t = new ObjectStore::Transaction;
   C_Contexts *fin = new C_Contexts;
-
+  
   PG *pg = 0;
   if (!_have_pg(info.pgid)) {
     vector<int> up, acting;
@@ -4010,18 +4243,15 @@ void OSD::_process_pg_info(epoch_t epoch, int from,
     // i am PRIMARY
     if (pg->is_active())  {
       // PG is ACTIVE
-      dout(10) << *pg << " searching osd" << from << " log for unfound items." << dendl;
-      pg->search_for_missing(info, missing, from);
-
-      if (pg->have_unfound()) {
-	// Make sure we've requested MISSING information from every OSD
-	// we know about.
-	map< int, map<pg_t,PG::Query> > query_map;
-	pg->discover_all_missing(query_map);
-	do_queries(query_map);
-      }
-      else {
-	dout(10) << *pg << " ignoring osd" << from << " log, pg is already active" << dendl;
+      if (!pg->is_clean()) {
+	dout(10) << *pg << " searching osd" << from << " log for unfound items." << dendl;
+	pg->search_for_missing(info, missing, from);
+	if (pg->have_unfound()) {
+	  // Make sure we've requested MISSING information from every OSD
+	  // we know about.
+	  pg->discover_all_missing(query_map);
+	}
+	queue_for_recovery(pg);  // in case we found something.
       }
     }
     else if ((!log.empty()) && missing) {
@@ -4029,10 +4259,8 @@ void OSD::_process_pg_info(epoch_t epoch, int from,
       pg->proc_replica_log(*t, info, log, *missing, from);
       
       // peer
-      map< int, map<pg_t,PG::Query> > query_map;
       pg->do_peer(*t, fin->contexts, query_map, info_map);
       pg->update_stats();
-      do_queries(query_map);
     }
   } else if (!pg->info.dne()) {
     if (!pg->is_active()) {
@@ -4044,7 +4272,7 @@ void OSD::_process_pg_info(epoch_t epoch, int from,
       assert(pg->log.tail <= pg->info.last_complete || pg->log.backlog);
       assert(pg->log.head == pg->info.last_update);
 
-      pg->activate(*t, fin->contexts, info_map);
+      pg->activate(*t, fin->contexts, query_map, info_map);
     } else {
       // ACTIVE REPLICA
       assert(pg->is_replica());
@@ -4092,9 +4320,11 @@ void OSD::handle_pg_log(MOSDPGLog *m)
   int created = 0;
   if (!require_same_or_newer_map(m, m->get_epoch())) return;
 
+  map< int, map<pg_t,PG::Query> > query_map;
   _process_pg_info(m->get_epoch(), from, 
-		   m->info, m->log, &m->missing, 0,
+		   m->info, m->log, &m->missing, query_map, 0,
 		   created);
+  do_queries(query_map);
   if (created)
     update_heartbeat_peers();
 
@@ -4114,12 +4344,14 @@ void OSD::handle_pg_info(MOSDPGInfo *m)
   PG::Log empty_log;
   map<int,MOSDPGInfo*> info_map;
   int created = 0;
+  map< int, map<pg_t,PG::Query> > query_map;
 
   for (vector<PG::Info>::iterator p = m->pg_info.begin();
        p != m->pg_info.end();
        ++p) 
-    _process_pg_info(m->get_epoch(), from, *p, empty_log, NULL, &info_map, created);
+    _process_pg_info(m->get_epoch(), from, *p, empty_log, NULL, query_map, &info_map, created);
 
+  do_queries(query_map);
   do_infos(info_map);
   if (created)
     update_heartbeat_peers();
@@ -4182,10 +4414,12 @@ void OSD::handle_pg_missing(MOSDPGMissing *m)
   if (!require_same_or_newer_map(m, m->get_epoch()))
     return;
 
+  map< int, map<pg_t,PG::Query> > query_map;
   PG::Log empty_log;
   int created = 0;
   _process_pg_info(m->get_epoch(), from, m->info,
-		   empty_log, &m->missing, NULL, created);
+		   empty_log, &m->missing, query_map, NULL, created);
+  do_queries(query_map);
   if (created)
     update_heartbeat_peers();
 
@@ -4509,7 +4743,7 @@ void OSD::_remove_pg(PG *pg)
   pg_map.erase(pgid);
   unreg_last_pg_scrub(pg->info.pgid, pg->info.history.last_scrub_stamp);
 
-  _put_pool(pgid.pool());
+  _put_pool(pg->pool);
 
   // unlock, and probably delete
   pg->unlock();
@@ -4642,6 +4876,8 @@ void OSD::activate_pg(pg_t pgid, utime_t activate_at)
 {
   assert(osd_lock.is_locked());
 
+  map< int, map<pg_t,PG::Query> > query_map;    // peer -> PG -> get_summary_since
+
   if (pg_map.count(pgid)) {
     PG *pg = _lookup_lock_pg(pgid);
     if (pg->is_crashed() &&
@@ -4650,12 +4886,14 @@ void OSD::activate_pg(pg_t pgid, utime_t activate_at)
 	pg->replay_until == activate_at) {
       ObjectStore::Transaction *t = new ObjectStore::Transaction;
       C_Contexts *fin = new C_Contexts;
-      pg->activate(*t, fin->contexts);
+      pg->activate(*t, fin->contexts, query_map);
       int tr = store->queue_transaction(&pg->osr, t, new ObjectStore::C_DeleteTransaction(t), fin);
       assert(tr == 0);
     }
     pg->unlock();
   }
+
+  do_queries(query_map);
 
   // wake up _all_ pg waiters; raw pg -> actual pg mapping may have shifted
   wake_all_pg_waiters();
@@ -4712,8 +4950,24 @@ void OSD::do_recovery(PG *pg)
     dout(10) << "do_recovery started " << started
 	     << " (" << recovery_ops_active << "/" << g_conf.osd_recovery_max_active << " rops) on "
 	     << *pg << dendl;
-    
-    if (started < max)
+
+    /*
+     * if we couldn't start any recovery ops and things are still
+     * unfound, see if we can discover more missing object locations.
+     * It may be that our initial locations were bad and we errored
+     * out while trying to pull.
+     */
+    if (!started && pg->have_unfound()) {
+      map< int, map<pg_t,PG::Query> > query_map;
+      pg->discover_all_missing(query_map);
+      if (query_map.size())
+	do_queries(query_map);
+      else {
+	dout(10) << "do_recovery  no luck, giving up on this pg for now" << dendl;
+	pg->recovery_item.remove_myself();	// sigh...
+      }
+    }
+    else if (started < max)
       pg->recovery_item.remove_myself();
     
     pg->unlock();
@@ -4764,7 +5018,7 @@ void OSD::finish_recovery_op(PG *pg, const sobject_t& soid, bool dequeue)
     recovery_queue.push_front(&pg->recovery_item);  // requeue
   }
 
-  recovery_wq._kick();
+  recovery_wq.kick();
   recovery_wq.unlock();
 }
 
@@ -4776,7 +5030,7 @@ void OSD::defer_recovery(PG *pg)
   recovery_wq.lock();
   pg->get();
   recovery_queue.push_back(&pg->recovery_item);
-  recovery_wq._kick();
+  recovery_wq.kick();
   recovery_wq.unlock();
 }
 
@@ -4809,11 +5063,11 @@ void OSD::handle_misdirected_op(PG *pg, MOSDOp *op)
     op->put();
   } else {
     dout(7) << *pg << " misdirected op in " << op->get_map_epoch() << dendl;
-    stringstream ss;
-    ss << op->get_source_inst() << " misdirected " << op->get_reqid()
-       << " " << pg->info.pgid << " to osd" << whoami
-       << " not " << pg->acting;
-    logclient.log(LOG_WARN, ss);
+    clog.warn() << op->get_source_inst() << " misdirected "
+		<< op->get_reqid() << " " << pg->info.pgid << " to osd" << whoami
+		<< " not " << pg->acting
+		<< " in e" << op->get_map_epoch() << "/" << osdmap->get_epoch()
+		<< "\n";
     reply_op_error(op, -ENXIO);
   }
 }
@@ -4903,7 +5157,7 @@ void OSD::handle_op(MOSDOp *op)
   if (!op->may_write()) {
     stat_rd_ops++;
     if (op->get_source().is_osd()) {
-      //derr(-10) << "shed in " << stat_rd_ops_shed_in << " / " << stat_rd_ops << dendl;
+      //dout(0) << "shed in " << stat_rd_ops_shed_in << " / " << stat_rd_ops << dendl;
       stat_rd_ops_shed_in++;
     }
   }
@@ -4937,6 +5191,14 @@ void OSD::handle_op(MOSDOp *op)
 
   // pg must be same-ish...
   if (op->may_write()) {
+    // full?
+    if (osdmap->test_flag(CEPH_OSDMAP_FULL) &&
+	!op->get_source().is_mds()) {  // FIXME: we'll exclude mds writes for now.
+      reply_op_error(op, -ENOSPC);
+      pg->unlock();
+      return;
+    }
+
     if (op->get_snapid() != CEPH_NOSNAP) {
       reply_op_error(op, -EINVAL);
       pg->unlock();
@@ -4951,6 +5213,14 @@ void OSD::handle_op(MOSDOp *op)
       return;
     }
     
+    if (g_conf.osd_max_write_size &&
+        op->get_data_len() > g_conf.osd_max_write_size << 20) {
+      // journal can't hold commit!
+      reply_op_error(op, -OSD_WRITETOOBIG);
+      pg->unlock();
+      return;
+    }
+
   } else {
     // read
     if (!pg->same_for_read_since(op->get_map_epoch())) {

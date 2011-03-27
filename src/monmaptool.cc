@@ -22,8 +22,9 @@
 #include <string>
 using namespace std;
 
-#include "config.h"
-
+#include "common/config.h"
+#include "common/ceph_argparse.h"
+#include "common/common_init.h"
 #include "mon/MonMap.h"
 
 void usage()
@@ -100,7 +101,7 @@ int main(int argc, const char **argv)
 
   char buf[80];
   if (!create && r < 0) {
-    cerr << me << ": couldn't open " << fn << ": " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
+    cerr << me << ": couldn't open " << fn << ": " << strerror_r(-r, buf, sizeof(buf)) << std::endl;
     return -1;
   }    
   else if (create && !clobber && r == 0) {

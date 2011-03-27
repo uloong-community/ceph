@@ -14,7 +14,7 @@
 
 #include "OSDMap.h"
 
-#include "config.h"
+#include "common/config.h"
 
 
 
@@ -95,8 +95,7 @@ void OSDMap::print_summary(ostream& out) const
 
 
 void OSDMap::build_simple(epoch_t e, ceph_fsid_t &fsid,
-			  int num_osd, int num_dom, int pg_bits, int lpg_bits,
-			  int mds_local_osd)
+			  int num_osd, int num_dom, int pg_bits, int pgp_bits, int lpg_bits)
 {
   dout(10) << "build_simple on " << num_osd
 	   << " osds with " << pg_bits << " pg bits per osd, "
@@ -106,6 +105,10 @@ void OSDMap::build_simple(epoch_t e, ceph_fsid_t &fsid,
   created = modified = g_clock.now();
 
   set_max_osd(num_osd);
+
+  // pgp_num <= pg_num
+  if (pgp_bits > pg_bits)
+    pgp_bits = pg_bits; 
   
   // crush map
   map<int, const char*> rulesets;
@@ -121,7 +124,7 @@ void OSDMap::build_simple(epoch_t e, ceph_fsid_t &fsid,
     pools[pool].v.crush_ruleset = p->first;
     pools[pool].v.object_hash = CEPH_STR_HASH_RJENKINS;
     pools[pool].v.pg_num = num_osd << pg_bits;
-    pools[pool].v.pgp_num = num_osd << pg_bits;
+    pools[pool].v.pgp_num = num_osd << pgp_bits;
     pools[pool].v.lpg_num = lpg_bits ? (1 << (lpg_bits-1)) : 0;
     pools[pool].v.lpgp_num = lpg_bits ? (1 << (lpg_bits-1)) : 0;
     pools[pool].v.last_change = epoch;
@@ -133,16 +136,6 @@ void OSDMap::build_simple(epoch_t e, ceph_fsid_t &fsid,
   for (int i=0; i<num_osd; i++) {
     set_state(i, 0);
     set_weight(i, CEPH_OSD_OUT);
-  }
-  
-  if (mds_local_osd) {
-    set_max_osd(mds_local_osd+num_osd);
-
-    // add mds local osds, but don't put them in the crush mapping func
-    for (int i=0; i<mds_local_osd; i++) {
-      set_state(i+num_osd, 0);
-      set_weight(i+num_osd, CEPH_OSD_OUT);
-    }
   }
 }
 
@@ -168,7 +161,7 @@ void OSDMap::build_simple_crush_map(CrushWrapper& crush, map<int, const char*>& 
     int rweights[ndom];
 
     int nper = ((num_osd - 1) / ndom) + 1;
-    derr(0) << ndom << " failure domains, " << nper << " osds each" << dendl;
+    dout(0) << ndom << " failure domains, " << nper << " osds each" << dendl;
     
     int o = 0;
     for (int i=0; i<ndom; i++) {

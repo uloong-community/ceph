@@ -3,11 +3,19 @@
 #
 
 AUTOMAKE_OPTIONS = gnu
+SUBDIRS =
+DIST_SUBDIRS = gtest
 CLEANFILES =
 bin_PROGRAMS =
 sbin_PROGRAMS =
 sbin_SCRIPTS =
-bin_SCRIPTS = crun cclass $(srcdir)/cclsinfo cdebugpack
+bin_SCRIPTS = crun cclass $(srcdir)/cclsinfo cdebugpack crbdnamer
+# C/C++ tests to build will be appended to this
+check_PROGRAMS =
+# tests to actually run on "make check"; if you need extra, non-test,
+# executables built, you need to replace this with manual assignments
+# target by target
+TESTS = $(check_PROGRAMS)
 
 # monitor
 cmon_SOURCES = cmon.cc msg/SimpleMessenger.cc
@@ -19,18 +27,21 @@ cosd_SOURCES = cosd.cc msg/SimpleMessenger.cc objclass/class_debug.cc \
 	       objclass/class_api.cc
 cosd_LDADD = libosd.a libos.a libcrush.a libcommon.a -ldl -lpthread -lm $(CRYPTOPP_LIBS)
 bin_PROGRAMS += cosd
-cosd_CXXFLAGS = ${AM_CFLAGS}
+cosd_CXXFLAGS = ${AM_CXXFLAGS}
 
 # mds
 cmds_SOURCES = cmds.cc msg/SimpleMessenger.cc
 cmds_LDADD = libmds.a libosdc.a libcrush.a libcommon.a -lpthread -lm $(CRYPTOPP_LIBS)
 bin_PROGRAMS += cmds
-cmds_CXXFLAGS = ${AM_CFLAGS}
+cmds_CXXFLAGS = ${AM_CXXFLAGS}
 
 # admin tools
-ceph_SOURCES = tools/ceph.cc msg/SimpleMessenger.cc
+ceph_SOURCES = \
+	msg/SimpleMessenger.cc \
+	tools/ceph.cc \
+	tools/common.cc
 ceph_LDADD = libcrush.a libcommon.a -ledit -lpthread -lm $(CRYPTOPP_LIBS)
-ceph_CXXFLAGS = ${AM_CFLAGS}
+ceph_CXXFLAGS = ${AM_CXXFLAGS}
 
 if WITH_GTK2
 ceph_tool_guidir = ${datadir}/ceph_tool/gui_resources/
@@ -52,10 +63,16 @@ ceph_tool_gui_DATA = \
 	tools/gui_resources/pg.svg \
 	tools/gui_resources/stats_window.glade \
 	tools/gui_resources/stopped_mds.svg
-ceph_SOURCES += tools/gui.cc
-ceph_LDADD += $(GTKMM_LIBS)
-ceph_CXXFLAGS += $(GTKMM_CFLAGS)
-ceph_CXXFLAGS += -DCEPH_TOOL_GUIDIR="\"${ceph_tool_guidir}\""
+gceph_SOURCES = \
+	msg/SimpleMessenger.cc \
+	tools/common.cc \
+	tools/gceph.cc \
+	tools/gui.cc
+gceph_LDADD = libcrush.a libcommon.a -ledit -lpthread -lm $(CRYPTOPP_LIBS) \
+	$(GTKMM_LIBS)
+gceph_CXXFLAGS = ${AM_CXXFLAGS} $(GTKMM_CFLAGS) \
+	-DCEPH_TOOL_GUIDIR="\"${ceph_tool_guidir}\""
+bin_PROGRAMS += gceph
 endif
 
 cconf_SOURCES = cconf.cc
@@ -79,27 +96,24 @@ sbin_PROGRAMS += mount.ceph
 cephfs_SOURCES = cephfs.cc
 bin_PROGRAMS += cephfs
 
+librados_config_SOURCES = librados-config.cc
+librados_config_LDADD = librados.la
+bin_PROGRAMS += librados-config
+
 # synthetic client
 csyn_SOURCES = csyn.cc msg/SimpleMessenger.cc
 csyn_LDADD = libclient.a libosdc.a libcrush.a libcommon.a -lpthread -lm $(CRYPTOPP_LIBS)
 bin_PROGRAMS += csyn
 
-core: cmon cosd cmds ceph cephfs cconf monmaptool osdmaptool crushtool csyn
+core: cmon cosd cmds ceph cephfs librados-config cconf monmaptool osdmaptool crushtool csyn
 
 
 # fuse targets?
 if WITH_FUSE
-cfuse_SOURCES = cfuse.cc msg/SimpleMessenger.cc client/fuse.cc client/fuse_ll.cc
+cfuse_SOURCES = cfuse.cc msg/SimpleMessenger.cc client/fuse_ll.cc
 cfuse_LDADD = -lfuse libclient.a libosdc.a libcrush.a libcommon.a -lpthread -lm $(CRYPTOPP_LIBS)
-cfuse_CXXFLAGS = ${AM_CFLAGS}
+cfuse_CXXFLAGS = ${AM_CXXFLAGS}
 bin_PROGRAMS += cfuse
-
-#if WITH_DEBUG
-#fakefuse_SOURCES = fakefuse.cc msg/FakeMessenger.cc client/fuse.cc client/fuse_ll.cc
-#fakefuse_LDADD = -lfuse libmon.a libmds.a libosd.a libos.a \
-#	libclient.a libosdc.a libcrush.a 
-#bin_PROGRAMS += fakefuse
-#endif
 
 endif
 
@@ -142,11 +156,9 @@ test_trans_SOURCES = test_trans.cc
 test_trans_LDADD = libos.a libcommon.a -lpthread -lm $(CRYPTOPP_LIBS)
 bin_PROGRAMS += test_trans
 
-
-#fakesyn_SOURCES = fakesyn.cc msg/FakeMessenger.cc
-#fakesyn_LDADD = libmon.a libmds.a libosd.a libos.a \
-#	libclient.a libosdc.a libcrush.a libcommon.a
-#bin_PROGRAMS += fakesyn
+testsnaps_SOURCES = test/osd/TestSnaps.cc
+testsnaps_LDADD = librados.la -lpthread -lm $(CRYPTOPP_LIBS)
+bin_PROGRAMS += testsnaps
 
 endif
 
@@ -189,9 +201,13 @@ testtimers_SOURCES = test/TestTimers.cc
 testtimers_LDADD = libceph.la libcrush.la -lpthread -lm $(CRYPTOPP_LIBS)
 bin_PROGRAMS += testtimers
 
-testencoding_SOURCES = test/TestEncoding.cc
-testencoding_LDADD = libceph.la libcrush.la -lpthread -lm -lcrypto
-bin_PROGRAMS += testencoding
+testdout_streambuf_SOURCES = test/TestDoutStreambuf.cc
+testdout_streambuf_LDADD = libceph.la libcrush.la -lpthread
+bin_PROGRAMS += testdout_streambuf
+
+testsignal_handlers_SOURCES = test/TestSignalHandlers.cc
+testsignal_handlers_LDADD = libceph.la -lpthread
+bin_PROGRAMS += testsignal_handlers
 
 endif
 
@@ -205,12 +221,27 @@ librados_la_SOURCES = ${librados_SOURCES}
 librados_la_CFLAGS = ${AM_CFLAGS}
 librados_la_CXXFLAGS = ${AM_CXXFLAGS}
 librados_la_LIBADD = libcrush.la -lpthread $(CRYPTOPP_LIBS)
-librados_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '^rados_.*'
+librados_la_LDFLAGS = ${AM_LDFLAGS} -version-info 2:0:0 -export-symbols-regex '^rados_.*'
 lib_LTLIBRARIES += librados.la
 
 librados_a_SOURCES = ${librados_SOURCES}
 librados_a_CFLAGS = ${AM_CFLAGS}
 librados_a_CXXFLAGS = ${AM_CXXFLAGS}
+
+# librbd
+librbd_SOURCES = \
+	librbd.cc
+
+librbd_la_SOURCES = ${librbd_SOURCES}
+librbd_la_CFLAGS = ${AM_CFLAGS}
+librbd_la_CXXFLAGS = ${AM_CXXFLAGS}
+librbd_la_LIBADD = librados.la libcrush.la -lpthread $(CRYPTOPP_LIBS)
+librbd_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '^rbd_.*'
+lib_LTLIBRARIES += librbd.la
+
+librbd_a_SOURCES = ${librbd_SOURCES}
+librbd_a_CFLAGS = ${AM_CFLAGS}
+librbd_a_CXXFLAGS = ${AM_CXXFLAGS}
 
 rados_SOURCES = rados.cc
 rados_LDADD = librados.la -lpthread -lm $(CRYPTOPP_LIBS)
@@ -227,8 +258,17 @@ bin_PROGRAMS += testrados testradospp radosacl
 endif
 
 rbd_SOURCES = rbd.cc common/fiemap.cc
-rbd_LDADD = librados.la -lpthread -lm $(CRYPTOPP_LIBS)
+rbd_CXXFLAGS = ${AM_CXXFLAGS}
+rbd_LDADD = librbd.la librados.la libcrush.la -lpthread -lm $(CRYPTOPP_LIBS)
 bin_PROGRAMS += rbd
+
+if WITH_DEBUG
+testlibrbd_SOURCES = testlibrbd.c
+testlibrbd_LDADD = librbd.la librados.la libcrush.la -lpthread -lm $(CRYPTOPP_LIBS)
+testlibrbdpp_SOURCES = testlibrbdpp.cc
+testlibrbdpp_LDADD = librbd.la librados.la libcrush.la -lpthread -lm $(CRYPTOPP_LIBS)
+bin_PROGRAMS += testlibrbd testlibrbdpp
+endif
 
 if WITH_RADOSGW
 libradosgw_a_SOURCES = \
@@ -241,10 +281,12 @@ libradosgw_a_SOURCES = \
 	rgw/rgw_rest.cc \
 	rgw/rgw_common.cc
 libradosgw_a_CFLAGS = ${AM_CFLAGS}
+libradosgw_a_CXXFLAGS = ${AM_CXXFLAGS}
 # lib_LTLIBRARIES += libradosgw.a
 
 radosgw_SOURCES = rgw/rgw_main.cc
 radosgw_LDADD = libradosgw.a librados.a libcrush.a -lfcgi -lexpat -lpthread -lm $(CRYPTOPP_LIBS)
+radosgw_CXXFLAGS = ${AM_CXXFLAGS}
 radosgw_admin_SOURCES = rgw/rgw_admin.cc
 radosgw_admin_LDADD = libradosgw.a librados.a libcrush.a -lfcgi -lexpat -lpthread -lm $(CRYPTOPP_LIBS)
 bin_PROGRAMS += radosgw radosgw_admin
@@ -253,10 +295,12 @@ endif
 if WITH_DEBUG
 testcrypto_SOURCES = testcrypto.cc
 testcrypto_LDADD = libcommon.a -lpthread -lm $(CRYPTOPP_LIBS)
+testcrypto_CXXFLAGS = ${AM_CXXFLAGS}
 bin_PROGRAMS += testcrypto
 
 testkeys_SOURCES = testkeys.cc
 testkeys_LDADD = libmon.a libcommon.a -lpthread -lm $(CRYPTOPP_LIBS)
+testkeys_CXXFLAGS = ${AM_CXXFLAGS}
 bin_PROGRAMS += testkeys
 endif
 
@@ -285,6 +329,53 @@ libhadoopcephfs_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-r
 lib_LTLIBRARIES += libhadoopcephfs.la
 endif
 
+## unit tests
+
+# target to build but not run the unit tests
+unittests:: $(check_PROGRAMS)
+
+UNITTEST_CXXFLAGS = \
+	-I$(top_srcdir)/src/gtest/include \
+	-I$(top_builddir)/src/gtest/include
+UNITTEST_LDADD = \
+	$(top_builddir)/src/gtest/lib/libgtest.la \
+	$(top_builddir)/src/gtest/lib/libgtest_main.la
+
+unittest_encoding_SOURCES = test/encoding.cc
+unittest_encoding_LDADD = libceph.la libcrush.la -lpthread -lm \
+			  ${UNITTEST_LDADD}
+unittest_encoding_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} \
+		     -fno-strict-aliasing
+check_PROGRAMS += unittest_encoding
+
+unittest_base64_SOURCES = test/base64.cc
+unittest_base64_LDFLAGS = -pthread ${AM_LDFLAGS}
+unittest_base64_LDADD = libceph.la libcrush.la -lpthread -lm \
+			${UNITTEST_LDADD}
+unittest_base64_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+check_PROGRAMS += unittest_base64
+
+unittest_gather_SOURCES = test/gather.cc
+unittest_gather_LDADD = libceph.la ${UNITTEST_LDADD}
+unittest_gather_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+check_PROGRAMS += unittest_gather
+
+unittest_run_cmd_SOURCES = test/run_cmd.cc
+unittest_run_cmd_LDADD = libceph.la ${UNITTEST_LDADD}
+unittest_run_cmd_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+check_PROGRAMS += unittest_run_cmd
+
+unittest_signals_SOURCES = test/signals.cc
+unittest_signals_LDADD = libceph.la ${UNITTEST_LDADD}
+unittest_signals_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+check_PROGRAMS += unittest_signals
+
+unittest_librados_SOURCES = test/librados.cc
+unittest_librados_LDFLAGS = -pthread ${AM_LDFLAGS}
+unittest_librados_LDADD = librados.la \
+			${UNITTEST_LDADD}
+unittest_librados_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+check_PROGRAMS += unittest_librados
 
 # shell scripts
 editpaths = sed \
@@ -317,17 +408,21 @@ LDADD =
 
 
 AM_CXXFLAGS = -Wall -D__CEPH__ -D_FILE_OFFSET_BITS=64 -D_REENTRANT -D_THREAD_SAFE -rdynamic
+if USE_BOOST_SPIRIT_OLD_HDR
+AM_CXXFLAGS += -DUSE_BOOST_SPIRIT_OLD_HDR
+endif
+
 AM_CFLAGS = -Wall -D__CEPH__ -D_FILE_OFFSET_BITS=64 -D_REENTRANT -D_THREAD_SAFE -rdynamic
 AM_LDFLAGS = -Wl,--as-needed
 
 if WITH_LIBATOMIC
-LDADD += -latomic_ops
+AM_LDFLAGS += -latomic_ops
 endif
 
 noinst_LIBRARIES = \
 	libcommon.a libcrush.a \
 	libmon.a libmds.a libosdc.a libosd.a libclient.a \
-	libos.a librados.a libradosgw.a
+	libos.a librados.a librbd.a libradosgw.a
 
 noinst_LIBRARIES +=  #libcephclient_so.a
 
@@ -337,6 +432,7 @@ EXTRA_DIST = $(srcdir)/verify-mds-journal.sh $(srcdir)/vstart.sh $(srcdir)/stop.
 	$(srcdir)/cclass.in $(srcdir)/cdebugpack.in \
 	$(srcdir)/cclsinfo $(srcdir)/make_version $(srcdir)/check_version \
 	$(srcdir)/.git_version \
+	$(srcdir)/crbdnamer \
 	$(ceph_tool_gui_DATA)
 
 # work around old versions of automake that don't define $docdir
@@ -353,10 +449,15 @@ shell_common_SCRIPTS = ceph_common.sh
 libceph_includedir = $(includedir)/ceph
 libceph_include_DATA = $(srcdir)/client/libceph.h
 
+librbd_includedir = $(includedir)/rbd
+librbd_include_DATA = \
+	$(srcdir)/include/rbd/librbd.h \
+	$(srcdir)/include/rbd/librbd.hpp
+
 rados_includedir = $(includedir)/rados
 rados_include_DATA = \
-	$(srcdir)/include/librados.h \
-	$(srcdir)/include/librados.hpp \
+	$(srcdir)/include/rados/librados.h \
+	$(srcdir)/include/rados/librados.hpp \
 	$(srcdir)/include/buffer.h \
 	$(srcdir)/include/atomic.h \
 	$(srcdir)/include/page.h \
@@ -378,9 +479,8 @@ ceph_ver.h: .git_version
 	$(srcdir)/make_version $(srcdir)/.git_version ./ceph_ver.h
 
 ceph_ver.c: ./ceph_ver.h
-common/debug.cc: ./ceph_ver.h
+common/version.cc: ./ceph_ver.h
 common/BackTrace.cc: ./ceph_ver.h
-config.cc: ./ceph_ver.h
 
 # cleaning
 clean-local:
@@ -403,14 +503,13 @@ libcommon_files = \
 	auth/cephx/CephxProtocol.cc \
 	auth/none/AuthNoneAuthorizeHandler.cc \
 	auth/Crypto.cc \
-	auth/ExportControl.cc \
 	auth/KeyRing.cc \
 	auth/RotatingKeyRing.cc \
 	common/LogClient.cc \
 	msg/Message.cc \
 	msg/msg_types.cc \
 	common/BackTrace.cc \
-	common/Logger.cc \
+	common/ProfLogger.cc \
 	common/ClassLibrary.cc \
 	common/Clock.cc \
 	common/Timer.cc \
@@ -418,28 +517,35 @@ libcommon_files = \
 	common/sctp_crc32.c\
 	common/assert.cc \
 	common/dyn_snprintf.c \
+        common/run_cmd.cc \
 	common/WorkQueue.cc \
 	common/ConfUtils.cc \
 	common/MemoryModel.cc \
 	common/armor.c \
+	common/safe_io.c \
 	common/str_list.cc \
 	common/errno.cc \
 	mon/MonMap.cc \
 	mon/MonClient.cc \
 	osd/OSDMap.cc \
 	mds/MDSMap.cc \
-	common/tls.cc \
 	common/common_init.cc \
+	common/ceph_argparse.cc \
 	common/buffer.cc \
-	common/debug.cc \
+	common/code_environment.cc \
 	common/signal.cc \
+	common/Thread.cc \
 	include/ceph_fs.cc \
 	include/ceph_hash.cc \
 	include/ceph_strings.cc \
 	include/ceph_frag.cc \
-	config.cc \
+	common/config.cc \
 	common/page.cc \
-	common/lockdep.cc
+	common/lockdep.cc \
+	common/DoutStreambuf.cc \
+	common/debug.cc \
+	common/version.cc \
+	common/hex.cc
 
 libcrush_a_SOURCES = \
 	crush/builder.c \
@@ -467,6 +573,7 @@ libmon_a_SOURCES = \
 
 libmds_a_SOURCES = \
 	mds/Dumper.cc \
+	mds/Resetter.cc \
 	mds/MDS.cc \
 	mds/locks.c \
 	mds/journal.cc \
@@ -501,6 +608,7 @@ libosd_a_SOURCES = \
 	osd/Ager.cc \
 	osd/OSD.cc \
 	osd/OSDCaps.cc \
+	osd/Watch.cc \
         common/ClassHandler.cc
 #	osd/RAID4PG.cc
 
@@ -517,6 +625,8 @@ libclient_a_SOURCES = \
 
 dist-hook:
 	$(srcdir)/check_version $(srcdir)/.git_version
+
+python_PYTHON = pybind/rados.py
 
 # headers... and everything else we want to include in a 'make dist' 
 # that autotools doesn't magically identify.
@@ -538,11 +648,9 @@ noinst_HEADERS = \
 	auth/KeyRing.h\
 	auth/RotatingKeyRing.h\
 	auth/Crypto.h\
-	auth/ExportControl.h\
         client/Client.h\
         client/SyntheticClient.h\
         client/Trace.h\
-        client/fuse.h\
         client/fuse_ll.h\
 	client/ioctl.h\
 	client/libceph.h\
@@ -550,23 +658,27 @@ noinst_HEADERS = \
 	cls_acl.cc\
 	cls_crypto.cc\
 	cm.txt\
-        common/arch.h\
-        common/armor.h\
-	common/debug.h\
-	common/errno.h\
-	common/lockdep.h\
 	common/BackTrace.h\
+	common/DoutStreambuf.h\
+	common/LogClient.h\
+	common/LogEntry.h\
+	common/WorkQueue.h\
+	common/ceph_argparse.h\
+	common/debug.h\
+	common/version.h\
+	common/hex.h\
+	common/errno.h\
+	common/likely.h\
+	common/lockdep.h\
+        common/ClassHandler.h\
         common/ClassVersion.h\
         common/Clock.h\
-        common/common_init.h\
         common/Cond.h\
-        common/dyn_snprintf.h\
-        common/ClassHandler.h\
         common/ConfUtils.h\
         common/DecayCounter.h\
         common/Finisher.h\
-        common/LogType.h\
-        common/Logger.h\
+        common/ProfLogType.h\
+        common/ProfLogger.h\
         common/MemoryModel.h\
         common/Mutex.h\
         common/RWLock.h\
@@ -574,11 +686,15 @@ noinst_HEADERS = \
         common/Thread.h\
         common/Throttle.h\
         common/Timer.h\
+        common/arch.h\
+        common/armor.h\
+        common/common_init.h\
+	common/code_environment.h \
         common/signal.h\
-        common/tls.h\
-	common/WorkQueue.h\
-	common/LogClient.h\
-        config.h\
+        common/dyn_snprintf.h\
+        common/run_cmd.h\
+	common/safe_io.h\
+        common/config.h\
         crush/CrushWrapper.h\
         crush/CrushWrapper.i\
         crush/builder.h\
@@ -594,7 +710,6 @@ noinst_HEADERS = \
         include/Context.h\
 	include/CompatSet.h\
         include/Distribution.h\
-	include/LogEntry.h\
 	include/Spinlock.h\
 	include/addr_parsing.h\
 	include/assert.h\
@@ -619,8 +734,6 @@ noinst_HEADERS = \
         include/intarith.h\
         include/interval_set.h\
         include/inttypes.h\
-	include/librados.h\
-	include/librados.hpp\
 	include/linux_fiemap.h\
         include/lru.h\
 	include/msgr.h\
@@ -635,12 +748,21 @@ noinst_HEADERS = \
         include/triple.h\
         include/tstring.h\
         include/types.h\
-        include/uofs.h\
         include/utime.h\
         include/dlist.h\
         include/elist.h\
         include/xlist.h\
+	include/rados/librados.h\
+	include/rados/librados.hpp\
+	include/rados/atomic.h\
+	include/rados/page.h\
+	include/rados/crc32c.h\
+	include/rados/buffer.h\
+	include/rbd/librbd.h\
+	include/rbd/librbd.hpp\
 	logrotate.conf\
+	mds/flock.h\
+	mds/inode_backtrace.h\
 	mds/locks.c\
 	mds/locks.h\
         mds/Anchor.h\
@@ -665,6 +787,7 @@ noinst_HEADERS = \
 	mds/MDSTableServer.h\
 	mds/MDSTableClient.h\
         mds/Migrator.h\
+	mds/Resetter.h\
         mds/ScatterLock.h\
         mds/Server.h\
         mds/SessionMap.h\
@@ -678,6 +801,7 @@ noinst_HEADERS = \
         mds/events/EImportStart.h\
         mds/events/EMetaBlob.h\
         mds/events/EOpen.h\
+	mds/events/EResetJournal.h\
         mds/events/ESession.h\
         mds/events/ESessions.h\
         mds/events/ESlaveUpdate.h\
@@ -778,6 +902,7 @@ noinst_HEADERS = \
 	messages/MForward.h\
         messages/MStatfs.h\
         messages/MStatfsReply.h\
+        messages/MWatchNotify.h\
 	messages/PaxosServiceMessage.h\
 	mon/AuthMonitor.h\
         mon/ClassMonitor.h\
@@ -800,7 +925,6 @@ noinst_HEADERS = \
 	mount/canonicalize.c\
 	mount/mtab.c\
         msg/Dispatcher.h\
-        msg/FakeMessenger.h\
         msg/Message.h\
         msg/Messenger.h\
         msg/SimpleMessenger.h\
@@ -827,6 +951,7 @@ noinst_HEADERS = \
         osd/PGLS.h\
         osd/RAID4PG.h\
         osd/ReplicatedPG.h\
+        osd/Watch.h\
         osd/osd_types.h\
 	osdc/rados_bencher.h\
         osdc/Blinker.h\
@@ -843,11 +968,11 @@ noinst_HEADERS = \
 	rgw/rgw_common.h\
 	rgw/rgw_user.h\
 	sample.ceph.conf\
-	tools/ceph.h\
+	tools/common.h\
 	tools/gui.h\
 	tools/gui_resources.h
 
-all_sources = $(cmon_SOURCES) $(ceph_SOURCES) $(cephfs_SOURCES) $(cauthtool_SOURCES) $(monmaptool_SOURCES) \
+all_sources = $(cmon_SOURCES) $(ceph_SOURCES) $(cephfs_SOURCES) $(librados_config_SOURCES) $(cauthtool_SOURCES) $(monmaptool_SOURCES) \
 	$(crushtool_SOURCES) $(osdmaptool_SOURCES) $(cconf_SOURCES) $(mount_ceph_SOURCES) $(cmds_SOURCES) \
 	$(dumpjournal_SOURCES) $(cosd_SOURCES) $(dupstore_SOURCES) $(streamtest_SOURCES) $(csyn_SOURCES)  \
 	$(testmsgr_SOURCES) $(cfuse_SOURCES) $(fakefuse_SOURCES) $(psim_SOURCES) \
@@ -856,11 +981,12 @@ all_sources = $(cmon_SOURCES) $(ceph_SOURCES) $(cephfs_SOURCES) $(cauthtool_SOUR
 	$(libosdc_a_SOURCES) $(libclient_a_SOURCES) $(ceph_tool_gui_DATA)
 
 install-data-local:
-	mkdir -p $(DESTDIR)$(sysconfdir)/ceph
-	mkdir -p $(DESTDIR)$(localstatedir)/log/ceph/stat
-	mkdir -p $(DESTDIR)$(localstatedir)/lib/ceph/tmp
+	-mkdir -p $(DESTDIR)$(sysconfdir)/ceph
+	-mkdir -p $(DESTDIR)$(localstatedir)/log/ceph/stat
+	-mkdir -p $(DESTDIR)$(localstatedir)/lib/ceph/tmp
 
 uninstall-local:
-	rmdir --ignore-fail-on-non-empty -p $(DESTDIR)$(sysconfdir)/ceph/
-	rmdir --ignore-fail-on-non-empty -p $(DESTDIR)$(localstatedir)/log/ceph/stat
-	rmdir --ignore-fail-on-non-empty -p $(DESTDIR)$(localstatedir)/lib/ceph/tmp
+	-rmdir -p $(DESTDIR)$(sysconfdir)/ceph/
+	-rmdir -p $(DESTDIR)$(localstatedir)/log/ceph/stat
+	-rmdir -p $(DESTDIR)$(localstatedir)/lib/ceph/tmp
+

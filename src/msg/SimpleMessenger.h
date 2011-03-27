@@ -471,6 +471,7 @@ private:
   const entity_addr_t &get_ms_addr() { return ms_addr; }
 
   void mark_down(const entity_addr_t& addr);
+  void mark_down(Connection *con);
   void mark_down_all();
 
   // reaper
@@ -563,6 +564,8 @@ public:
   int start(bool nodaemon = false);
   void wait();
 
+  int write_pid_file(int pid);
+
   int rebind(int avoid_port);
 
   __u32 get_global_seq(__u32 old=0) {
@@ -583,7 +586,7 @@ public:
 		      
   int send_keepalive(const entity_inst_t& addr);
 
-  void learned_addr(entity_addr_t peer_addr_for_me);
+  void learned_addr(const entity_addr_t& peer_addr_for_me);
   void init_local_pipe();
 
 } ;

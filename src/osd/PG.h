@@ -28,6 +28,7 @@
 #include "common/DecayCounter.h"
 
 #include <list>
+#include <memory>
 #include <string>
 using namespace std;
 
@@ -584,7 +585,7 @@ public:
     void add_event(Log::Entry& e);
     void revise_need(sobject_t oid, eversion_t need);
     void add(const sobject_t& oid, eversion_t need, eversion_t have);
-    void rm(const sobject_t& oid, eversion_t when);
+    void rm(const sobject_t& oid, eversion_t v);
     void got(const sobject_t& oid, eversion_t v);
     void got(const std::map<sobject_t, Missing::item>::iterator &m);
 
@@ -735,14 +736,20 @@ public:
   bool        have_master_log;
  protected:
   bool prior_set_built;
-  set<int>    prior_set;   // current+prior OSDs, as defined by info.history.last_epoch_started.
-  set<int>    prior_set_down;     // down osds normally exluded from prior_set
-  map<int,epoch_t> prior_set_up_thru;  // osds whose up_thru we care about
-  set<int>    prior_set_lost;  // osds in the prior set which are lost
+  struct PgPriorSet {
+    set<int>    cur;   // current+prior OSDs, as defined by info.history.last_epoch_started.
+    set<int>    down;  // down osds normally exluded from cur
+    set<int>    lost;  // osds in the prior set which are lost
+    map<int,epoch_t> up_thru;  // osds whose up_thru we care about
+  };
+
+  friend std::ostream& operator<<(std::ostream& oss,
+				  const struct PgPriorSet &prior);
+
+  std::auto_ptr < PgPriorSet > prior_set;
 
   bool        need_up_thru;
   set<int>    stray_set;   // non-acting osds that have PG data.
-  set<int>    uptodate_set;  // current OSDs that are uptodate
   eversion_t  oldest_update; // acting: lowest (valid) last_update in active set
   map<int,Info>        peer_info;   // info from peers (stray or prior)
   set<int>             peer_info_requested;
@@ -760,21 +767,17 @@ public:
 
   // pg waiters
   list<class Message*>            waiting_for_active;
-  hash_map<sobject_t, 
-           list<class Message*> > waiting_for_missing_object, waiting_for_degraded_object;   
+  map<sobject_t, list<class Message*> > waiting_for_missing_object,
+                                        waiting_for_degraded_object;
   map<eversion_t,list<Message*> > waiting_for_ondisk;
   map<eversion_t,class MOSDOp*>   replay_queue;
 
-  void take_object_waiters(hash_map<sobject_t, list<Message*> >& m);
+  void take_object_waiters(map<sobject_t, list<Message*> >& m);
   
-  hash_map<sobject_t, list<Message*> > waiting_for_wr_unlock; 
-
   bool block_if_wrlocked(MOSDOp* op, object_info_t& oi);
 
 
   // stats
-  hash_map<sobject_t, DecayCounter> stat_object_temp_rd;
-
   Mutex pg_stats_lock;
   bool pg_stats_valid;
   pg_stat_t pg_stats_stable;
@@ -799,8 +802,6 @@ public:
       if (up[i] == osd) return true;
     return false;
   }
-  bool is_prior(int osd) const { return prior_set.count(osd); }
-  bool is_stray(int osd) const { return stray_set.count(osd); }
   
   bool is_all_uptodate() const;
 
@@ -809,7 +810,6 @@ public:
   void build_prior();
   void clear_prior();
   bool prior_set_affected(const OSDMap *map) const;
-
 
   bool all_unfound_are_lost(const OSDMap* osdmap) const;
   void mark_obj_as_lost(ObjectStore::Transaction& t,
@@ -852,12 +852,15 @@ public:
   void trim_write_ahead();
 
   bool choose_acting(int newest_update_osd);
-  bool recover_master_log(map< int, map<pg_t,Query> >& query_map);
+  bool recover_master_log(map< int, map<pg_t,Query> >& query_map,
+			    eversion_t &oldest_update);
+  eversion_t calc_oldest_known_update() const;
   void do_peer(ObjectStore::Transaction& t, list<Context*>& tfin,
 	      map< int, map<pg_t,Query> >& query_map,
 	      map<int, MOSDPGInfo*> *activator_map=0);
   void build_might_have_unfound();
   void activate(ObjectStore::Transaction& t, list<Context*>& tfin,
+		map< int, map<pg_t,Query> >& query_map,
 		map<int, MOSDPGInfo*> *activator_map=0);
 
   bool have_unfound() const { 
@@ -929,7 +932,6 @@ public:
     role(0),
     state(0),
     have_master_log(true),
-    prior_set_built(false),
     need_up_thru(false),
     pg_stats_lock("PG::pg_stats_lock"),
     pg_stats_valid(false),
@@ -943,6 +945,12 @@ public:
     pool->put();
   }
   
+ private:
+  // Prevent copying
+  PG(const PG& rhs);
+  PG& operator=(const PG& rhs);
+
+ public:
   pg_t       get_pgid() const { return info.pgid; }
   int        get_nrep() const { return acting.size(); }
 
@@ -994,6 +1002,7 @@ public:
   void adjust_local_snaps(ObjectStore::Transaction &t, interval_set<snapid_t> &to_check);
 
   void queue_snap_trim();
+  bool queue_scrub();
 
   void share_pg_info();
   void share_pg_log(const eversion_t &oldver);

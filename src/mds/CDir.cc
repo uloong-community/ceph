@@ -32,11 +32,11 @@
 
 #include "osdc/Objecter.h"
 
-#include "config.h"
+#include "common/config.h"
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "mds" << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") "
+#define dout_prefix *_dout << "mds" << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") "
 
 
 
@@ -49,7 +49,7 @@ boost::pool<> CDir::pool(sizeof(CDir));
 ostream& operator<<(ostream& out, CDir& dir)
 {
   string path;
-  dir.get_inode()->make_path_string(path);
+  dir.get_inode()->make_path_string_projected(path);
   out << "[dir " << dir.dirfrag() << " " << path << "/"
       << " [" << dir.first << ",head]";
   if (dir.is_auth()) {
@@ -784,7 +784,7 @@ void CDir::merge(list<CDir*>& subs, list<Context*>& waiters, bool replay)
   for (list<CDir*>::iterator p = subs.begin(); p != subs.end(); p++) {
     CDir *dir = *p;
     dout(10) << " subfrag " << dir->get_frag() << " " << *dir << dendl;
-    assert(!dir->is_auth() || dir->is_complete());
+    assert(!dir->is_auth() || dir->is_complete() || replay);
     
     // steal dentries
     while (!dir->items.empty()) 
@@ -1001,14 +1001,13 @@ void CDir::add_waiter(uint64_t tag, Context *c)
 void CDir::take_waiting(uint64_t mask, list<Context*>& ls)
 {
   if ((mask & WAIT_DENTRY) && waiting_on_dentry.size()) {
-    // take each each dentry waiter
-    map<string_snap_t, list<Context*> >::iterator it = 
-      waiting_on_dentry.begin(); 
-    while (it != waiting_on_dentry.end()) {
-      string name = it->first.name;
-      snapid_t snap = it->first.snapid;
-      it++;
-      take_dentry_waiting(name, snap, snap, ls);
+    // take all dentry waiters
+    while (!waiting_on_dentry.empty()) {
+      map<string_snap_t, list<Context*> >::iterator p = waiting_on_dentry.begin(); 
+      dout(10) << "take_waiting dentry " << p->first.name
+	       << " snap " << p->first.snapid << " on " << *this << dendl;
+      ls.splice(ls.end(), p->second);
+      waiting_on_dentry.erase(p);
     }
     put(PIN_DNWAITER);
   }
@@ -1206,6 +1205,7 @@ void CDir::fetch(Context *c, const string& want_dn, bool ignore_authpinnability)
 
 void CDir::_fetched(bufferlist &bl, const string& want_dn)
 {
+  LogClient &clog = cache->mds->clog;
   dout(10) << "_fetched " << bl.length() 
 	   << " bytes for " << *this
 	   << " want_dn=" << want_dn
@@ -1217,9 +1217,8 @@ void CDir::_fetched(bufferlist &bl, const string& want_dn)
   // empty?!?
   if (bl.length() == 0) {
     dout(0) << "_fetched missing object for " << *this << dendl;
-    stringstream ss;
-    ss << "dir " << ino() << "." << dirfrag() << " object missing on disk; some files may be lost";
-    cache->mds->logclient.log(LOG_ERROR, ss);
+    clog.error() << "dir " << ino() << "." << dirfrag()
+	  << " object missing on disk; some files may be lost\n";
 
     log_mark_dirty();
 
@@ -1387,17 +1386,17 @@ void CDir::_fetched(bufferlist &bl, const string& want_dn)
 	CInode *in = 0;
 	if (cache->have_inode(inode.ino, last)) {
 	  in = cache->get_inode(inode.ino, last);
-	  dout(-12) << "_fetched  badness: got (but i already had) " << *in 
-		   << " mode " << in->inode.mode 
-		   << " mtime " << in->inode.mtime << dendl;
-	  stringstream ss;
+	  dout(0) << "_fetched  badness: got (but i already had) " << *in
+		  << " mode " << in->inode.mode
+		  << " mtime " << in->inode.mtime << dendl;
 	  string dirpath, inopath;
 	  this->inode->make_path_string(dirpath);
 	  in->make_path_string(inopath);
-	  ss << "loaded dup inode " << inode.ino << " [" << first << "," << last << "] v" << inode.version
-	     << " at " << dirpath << "/" << dname
-	     << ", but inode " << in->vino() << " v" << in->inode.version << " already exists at " << inopath;
-	  cache->mds->logclient.log(LOG_ERROR, ss);
+	  clog.error() << "loaded dup inode " << inode.ino
+	    << " [" << first << "," << last << "] v" << inode.version
+	    << " at " << dirpath << "/" << dname
+	    << ", but inode " << in->vino() << " v" << in->inode.version
+	    << " already exists at " << inopath << "\n";
 	  continue;
 	} else {
 	  // inode
@@ -1468,9 +1467,8 @@ void CDir::_fetched(bufferlist &bl, const string& want_dn)
     }
   }
   if (!p.end()) {
-    stringstream ss;
-    ss << "dir " << dirfrag() << " has " << bl.length() - p.get_off() << " extra bytes";
-    cache->mds->logclient.log(LOG_WARN, ss);
+    clog.warn() << "dir " << dirfrag() << " has "
+	<< bl.length() - p.get_off() << " extra bytes\n";
   }
 
   //cache->mds->logger->inc("newin", num_new_inodes_loaded);
@@ -1499,7 +1497,7 @@ void CDir::_fetched(bufferlist &bl, const string& want_dn)
  * @param want - min version i want committed
  * @param c - callback for completion
  */
-void CDir::commit(version_t want, Context *c)
+void CDir::commit(version_t want, Context *c, bool ignore_authpinnability)
 {
   dout(10) << "commit want " << want << " on " << *this << dendl;
   if (want == 0) want = get_version();
@@ -1508,7 +1506,7 @@ void CDir::commit(version_t want, Context *c)
   assert(want <= get_version() || get_version() == 0);    // can't commit the future
   assert(want > committed_version); // the caller is stupid
   assert(is_auth());
-  assert(can_auth_pin());
+  assert(ignore_authpinnability || can_auth_pin());
 
   // note: queue up a noop if necessary, so that we always
   // get an auth_pin.
@@ -1546,16 +1544,28 @@ public:
   }
 };
 
-
-void CDir::_commit_full(ObjectOperation& m, const set<snapid_t> *snaps)
+/**
+ * Try and write out the full directory to disk.
+ *
+ * If the bufferlist we're using exceeds max_write_size, bail out
+ * and switch to _commit_partial -- it can safely break itself into
+ * multiple non-atomic writes.
+ */
+CDir::map_t::iterator CDir::_commit_full(ObjectOperation& m, const set<snapid_t> *snaps,
+                               unsigned max_write_size)
 {
   dout(10) << "_commit_full" << dendl;
 
   // encode
   bufferlist bl;
   __u32 n = 0;
+
+  bufferlist header;
+  ::encode(fnode, header);
+  max_write_size -= header.length();
+
   map_t::iterator p = items.begin();
-  while (p != items.end()) {
+  while (p != items.end() && bl.length() < max_write_size) {
     CDentry *dn = p->second;
     p++;
     
@@ -1571,9 +1581,12 @@ void CDir::_commit_full(ObjectOperation& m, const set<snapid_t> *snaps)
     _encode_dentry(dn, bl, snaps);
   }
 
+  if (p != items.end()) {
+    assert(bl.length() > max_write_size);
+    return _commit_partial(m, snaps, max_write_size);
+  }
+
   // encode final trivialmap
-  bufferlist header;
-  ::encode(fnode, header);
   bufferlist finalbl;
   ::encode(header, finalbl);
   assert(num_head_items + num_head_null + num_snap_items + num_snap_null == items.size());
@@ -1583,9 +1596,22 @@ void CDir::_commit_full(ObjectOperation& m, const set<snapid_t> *snaps)
 
   // write out the full blob
   m.tmap_put(finalbl);
+  return p;
 }
 
-void CDir::_commit_partial(ObjectOperation& m, const set<snapid_t> *snaps)
+/**
+ * Flush out the modified dentries in this dir. Keep the bufferlist
+ * below max_write_size; if we exceed that size then return the last
+ * dentry that got committed into the bufferlist. (Note that the
+ * bufferlist might be larger than requested by the size of that
+ * last dentry as encoded.)
+ *
+ * If we're passed a last_committed_dn, skip to the next dentry after that.
+ */
+CDir::map_t::iterator CDir::_commit_partial(ObjectOperation& m,
+                                  const set<snapid_t> *snaps,
+                                  unsigned max_write_size,
+                                  map_t::iterator last_committed_dn)
 {
   dout(10) << "_commit_partial" << dendl;
   bufferlist finalbl;
@@ -1598,9 +1624,12 @@ void CDir::_commit_partial(ObjectOperation& m, const set<snapid_t> *snaps)
 
   // updated dentries
   map_t::iterator p = items.begin();
-  while (p != items.end()) {
+  if(last_committed_dn != map_t::iterator())
+    p = last_committed_dn;
+
+  while (p != items.end() && finalbl.length() < max_write_size) {
     CDentry *dn = p->second;
-    p++;
+    ++p;
     
     if (snaps && dn->last != CEPH_NOSNAP &&
 	try_trim_snap_dentry(dn, *snaps))
@@ -1622,6 +1651,7 @@ void CDir::_commit_partial(ObjectOperation& m, const set<snapid_t> *snaps)
 
   // update the trivialmap at the osd
   m.tmap_update(finalbl);
+  return p;
 }
 
 void CDir::_encode_dentry(CDentry *dn, bufferlist& bl,
@@ -1745,18 +1775,22 @@ void CDir::_commit(version_t want)
   }
 
   ObjectOperation m;
-  if (is_complete()) {
-    fnode.snap_purged_thru = realm->get_last_destroyed();
-    _commit_full(m, snaps);
-  } else {
-    _commit_partial(m, snaps);
-  }
+  map_t::iterator committed_dn;
+  unsigned max_write_size = -1;
 
   // update parent pointer while we're here.
   //  NOTE: the pointer is ONLY required to be valid for the first frag.  we put the xattr
   //        on other frags too because it can't hurt, but it won't necessarily be up to date
   //        in that case!!
-  inode->encode_parent_mutation(m);
+  max_write_size -= inode->encode_parent_mutation(m);
+
+  if (is_complete() &&
+      (num_dirty > (num_head_items*g_conf.mds_dir_commit_ratio))) {
+    fnode.snap_purged_thru = realm->get_last_destroyed();
+    committed_dn = _commit_full(m, snaps, max_write_size);
+  } else {
+    committed_dn = _commit_partial(m, snaps, max_write_size);
+  }
 
   SnapContext snapc;
   object_t oid = get_ondisk_object();
@@ -1764,8 +1798,22 @@ void CDir::_commit(version_t want)
 
   m.priority = CEPH_MSG_PRIO_LOW;  // set priority lower than journal!
 
-  cache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0,
-			       NULL, new C_Dir_Committed(this, get_version(), inode->inode.last_renamed_version) );
+  if (committed_dn == items.end())
+    cache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0, NULL,
+                                 new C_Dir_Committed(this, get_version(),
+                                       inode->inode.last_renamed_version));
+  else { // send in a different Context
+    C_Gather *gather = new C_Gather(new C_Dir_Committed(this, get_version(),
+                                         inode->inode.last_renamed_version));
+    cache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0, NULL,
+                                gather->new_sub());
+    while (committed_dn != items.end()) {
+      m = ObjectOperation();
+      committed_dn = _commit_partial(m, snaps, max_write_size, committed_dn);
+      cache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0, NULL,
+                                  gather->new_sub());
+    }
+  }
 }
 
 
