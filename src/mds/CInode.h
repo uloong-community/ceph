@@ -17,13 +17,14 @@
 #ifndef CEPH_CINODE_H
 #define CEPH_CINODE_H
 
-#include "config.h"
+#include "common/config.h"
 #include "include/dlist.h"
 #include "include/elist.h"
 #include "include/types.h"
 #include "include/lru.h"
 
 #include "mdstypes.h"
+#include "flock.h"
 
 #include "CDentry.h"
 #include "SimpleLock.h"
@@ -363,7 +364,7 @@ public:
   bool has_dirfrags() { return !dirfrags.empty(); }
   CDir* get_dirfrag(frag_t fg) {
     if (dirfrags.count(fg)) {
-      assert(g_conf.debug_mds < 2 || dirfragtree.is_leaf(fg)); // performance hack FIXME
+      //assert(g_conf.debug_mds < 2 || dirfragtree.is_leaf(fg)); // performance hack FIXME
       return dirfrags[fg];
     } else
       return 0;
@@ -378,6 +379,9 @@ public:
   void close_dirfrag(frag_t fg);
   void close_dirfrags();
   bool has_subtree_root_dirfrag();
+
+  void force_dirfrags();
+  void verify_dirfrags();
 
   void get_stickydirs();
   void put_stickydirs();  
@@ -521,6 +525,7 @@ private:
   CDentry* get_parent_dn() { return parent; }
   CDentry* get_projected_parent_dn() { return projected_parent.size() ? projected_parent.back():parent; }
   CDir *get_parent_dir();
+  CDir *get_projected_parent_dir();
   CInode *get_parent_inode();
   
   bool is_lt(const MDSCacheObject *r) const {
@@ -555,7 +560,8 @@ private:
   void store_parent(Context *fin);
   void _stored_parent(version_t v, Context *fin);
 
-  void encode_parent_mutation(ObjectOperation& m);
+  void build_backtrace(inode_backtrace_t& bt);
+  unsigned encode_parent_mutation(ObjectOperation& m);
 
   void encode_store(bufferlist& bl) {
     __u8 struct_v = 2;

@@ -14,17 +14,35 @@
 
 using namespace std;
 
-#include "config.h"
+#include "common/config.h"
 
 #include "common/ConfUtils.h"
+#include "common/ceph_argparse.h"
 #include "common/common_init.h"
 #include "auth/Crypto.h"
 #include "auth/Auth.h"
 #include "auth/KeyRing.h"
 
+#include <sstream>
+
 void usage()
 {
-  cout << " usage: [--create-keyring] [--gen-key] [--name=<name>] [--set-uid=uid] [--caps=<filename>] [--list] [--print-key] <filename>" << std::endl;
+  cout << "usage: cauthtool keyringfile [OPTIONS]...\n"
+       << "where the options are:\n"
+       << "  -l, --list                    will list all keys and capabilities present in\n"
+       << "                                the keyring\n"
+       << "  -p, --print                   will print an encoded key for the specified\n"
+       << "                                entityname. This is suitable for the\n"
+       << "                                'mount -o secret=..' argument\n"
+       << "  -c, --create-keyring          will create a new keyring, overwriting any\n"
+       << "                                existing keyringfile\n"
+       << "  --gen-key                     will generate a new secret key for the\n"
+       << "                                specified entityname\n"
+       << "  --add-key                     will add an encoded key to the keyring\n"
+       << "  --cap subsystem capability    will set the capability for given subsystem\n"
+       << "  --caps capsfile               will set all of capabilities associated with a\n"
+       << "                                given key, for all subsystems\n"
+       << "  -b, --bin                     will create a binary formatted keyring" << std::endl;
   exit(1);
 }
 
@@ -35,8 +53,7 @@ int main(int argc, const char **argv)
   env_to_vec(args);
   DEFINE_CONF_VARS(usage);
 
-  common_set_defaults(false);
-  common_init(args, "cauthtool", false);
+  common_init(args, "cauthtool", STARTUP_FLAG_FORCE_FG_LOGGING);
 
   const char *me = argv[0];
 
@@ -53,6 +70,7 @@ int main(int argc, const char **argv)
   uint64_t auid = CEPH_AUTH_UID_DEFAULT;
   const char *name = g_conf.name;
   map<string,bufferlist> caps;
+  bool bin_keyring = false;
 
   FOR_EACH_ARG(args) {
     if (CONF_ARG_EQ("gen-key", 'g')) {
@@ -79,6 +97,8 @@ int main(int argc, const char **argv)
     } else if (CONF_ARG_EQ("set-uid", 'u')) {
       CONF_SAFE_SET_ARG_VAL(&auid, OPT_LONGLONG);
       set_auid = true;
+    } else if (CONF_ARG_EQ("bin", 'b')) {
+      CONF_SAFE_SET_ARG_VAL(&bin_keyring, OPT_BOOL);
     } else if (!fn) {
       fn = args[i];
     } else 
@@ -247,7 +267,14 @@ int main(int argc, const char **argv)
   // write result?
   if (modified) {
     bufferlist bl;
-    ::encode(keyring, bl);
+    if (bin_keyring) {
+      ::encode(keyring, bl);
+    } else {
+      std::ostringstream os;
+      keyring.print(os);
+      string str = os.str();
+      bl.append(str);
+    }
     r = bl.write_file(fn, 0600);
     if (r < 0) {
       cerr << "could not write " << fn << std::endl;

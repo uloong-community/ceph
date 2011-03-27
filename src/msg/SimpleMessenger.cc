@@ -24,7 +24,7 @@
 #include <limits.h>
 #include <sys/user.h>
 
-#include "config.h"
+#include "common/config.h"
 
 #include "messages/MGenericMessage.h"
 
@@ -34,13 +34,15 @@
 #include <fstream>
 
 #include "common/Timer.h"
+#include "common/errno.h"
+#include "common/safe_io.h"
 #include "common/signal.h"
 
 #define DOUT_SUBSYS ms
 #undef dout_prefix
 #define dout_prefix _prefix(messenger)
 static ostream& _prefix(SimpleMessenger *messenger) {
-  return *_dout << dbeginl << "-- " << messenger->ms_addr << " ";
+  return *_dout << "-- " << messenger->ms_addr << " ";
 }
 
 
@@ -67,7 +69,7 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce, entity_addr_t &bind_add
   listen_sd = ::socket(family, SOCK_STREAM, 0);
   if (listen_sd < 0) {
     char buf[80];
-    derr(0) << "accepter.bind unable to create socket: "
+    dout(0) << "accepter.bind unable to create socket: "
 	    << strerror_r(errno, buf, sizeof(buf)) << dendl;
     cerr << "accepter.bind unable to create socket: "
 	 << strerror_r(errno, buf, sizeof(buf)) << std::endl;
@@ -89,7 +91,7 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce, entity_addr_t &bind_add
     rc = ::bind(listen_sd, (struct sockaddr *) &listen_addr.ss_addr(), sizeof(listen_addr.ss_addr()));
     if (rc < 0) {
       char buf[80];
-      derr(0) << "accepter.bind unable to bind to " << bind_addr.ss_addr()
+      dout(0) << "accepter.bind unable to bind to " << bind_addr.ss_addr()
 	      << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
       cerr << "accepter.bind unable to bind to " << bind_addr.ss_addr()
 	   << ": " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
@@ -107,7 +109,7 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce, entity_addr_t &bind_add
     }
     if (rc < 0) {
       char buf[80];
-      derr(0) << "accepter.bind unable to bind to " << bind_addr.ss_addr()
+      dout(0) << "accepter.bind unable to bind to " << bind_addr.ss_addr()
 	      << " on any port in range " << CEPH_PORT_START << "-" << CEPH_PORT_LAST
 	      << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
       cerr << "accepter.bind unable to bind to " << bind_addr.ss_addr()
@@ -128,7 +130,7 @@ int SimpleMessenger::Accepter::bind(int64_t force_nonce, entity_addr_t &bind_add
   rc = ::listen(listen_sd, 128);
   if (rc < 0) {
     char buf[80];
-    derr(0) << "accepter.bind unable to listen on " << bind_addr.ss_addr()
+    dout(0) << "accepter.bind unable to listen on " << bind_addr.ss_addr()
 	    << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
     cerr << "accepter.bind unable to listen on " << bind_addr.ss_addr()
 	 << ": " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
@@ -467,7 +469,7 @@ int SimpleMessenger::lazy_send_message(Message *m, const entity_inst_t& dest)
 	  << " --> " << dest.name << " " << dest.addr
           << " -- " << *m
     	  << " -- ?+" << m->get_data().length()
-	  << " " << m 
+          << " " << m
           << dendl;
 
   submit_message(m, dest.addr, dest.name.type(), true);
@@ -490,8 +492,7 @@ entity_addr_t SimpleMessenger::get_myaddr()
 #undef dout_prefix
 #define dout_prefix _pipe_prefix()
 ostream& SimpleMessenger::Pipe::_pipe_prefix() {
-  return *_dout << dbeginl
-		<< "-- " << messenger->ms_addr << " >> " << peer_addr << " pipe(" << this
+  return *_dout << "-- " << messenger->ms_addr << " >> " << peer_addr << " pipe(" << this
 		<< " sd=" << sd
 		<< " pgs=" << peer_global_seq
 		<< " cs=" << connect_seq
@@ -533,38 +534,44 @@ void SimpleMessenger::Pipe::queue_received(Message *m, int priority)
   assert(pipe_lock.is_locked());
   
   list<Message *>& queue = in_q[priority];
-  bool was_empty;
   
   if (halt_delivery)
     goto halt;
   
-  was_empty = queue.empty();
-  queue.push_back(m);
+  if (queue.empty()) {
+    // queue pipe AND message under pipe AND dispatch_queue locks.
+    pipe_lock.Unlock();
+    messenger->dispatch_queue.lock.Lock();
+    pipe_lock.Lock();
+
+    if (halt_delivery) {
+      messenger->dispatch_queue.lock.Unlock();
+      goto halt;
+    }
+
+    if (queue.empty()) {
+      dout(20) << "queue_received queuing pipe" << dendl;
+      if (!queue_items.count(priority)) 
+	queue_items[priority] = new xlist<Pipe *>::item(this);
+      if (messenger->dispatch_queue.queued_pipes.empty())
+	messenger->dispatch_queue.cond.Signal();
+      messenger->dispatch_queue.queued_pipes[priority].push_back(queue_items[priority]);
+    }
+
+    queue.push_back(m);
+
+    messenger->dispatch_queue.lock.Unlock();
+  } else {
+    // just queue message under pipe lock.
+    queue.push_back(m);
+  }
   
-  //increment queue length counters
+  // increment queue length counters
   in_qlen++;
   messenger->dispatch_queue.qlen_lock.lock();
   ++messenger->dispatch_queue.qlen;
   messenger->dispatch_queue.qlen_lock.unlock();
   
-  if (was_empty) { //this pipe isn't on the endpoint queue
-    pipe_lock.Unlock();
-    messenger->dispatch_queue.lock.Lock();
-    pipe_lock.Lock();
-    
-    if (halt_delivery) {
-      messenger->dispatch_queue.lock.Unlock();
-      goto halt;
-    }
-    
-    dout(20) << "queue_received queuing pipe" << dendl;
-    if (!queue_items.count(priority)) 
-      queue_items[priority] = new xlist<Pipe *>::item(this);
-    if (messenger->dispatch_queue.queued_pipes.empty())
-      messenger->dispatch_queue.cond.Signal();
-    messenger->dispatch_queue.queued_pipes[priority].push_back(queue_items[priority]);
-    messenger->dispatch_queue.lock.Unlock();
-  }
   return;
   
  halt:
@@ -754,32 +761,32 @@ int SimpleMessenger::Pipe::accept()
       }
       
       if (existing->policy.lossy) {
-	dout(-10) << "accept replacing existing (lossy) channel (new one lossy="
-		  << policy.lossy << ")" << dendl;
+	dout(0) << "accept replacing existing (lossy) channel (new one lossy="
+	        << policy.lossy << ")" << dendl;
 	existing->was_session_reset();
 	goto replace;
       }
       /*if (lossy_rx) {
 	if (existing->state == STATE_STANDBY) {
-	  dout(-10) << "accept incoming lossy connection, kicking outgoing lossless "
+	  dout(0) << "accept incoming lossy connection, kicking outgoing lossless "
 		    << existing << dendl;
 	  existing->state = STATE_CONNECTING;
 	  existing->cond.Signal();
 	} else {
-	  dout(-10) << "accept incoming lossy connection, our lossless " << existing
+	  dout(0) << "accept incoming lossy connection, our lossless " << existing
 		    << " has state " << existing->state << ", doing nothing" << dendl;
 	}
 	existing->lock.Unlock();
 	goto fail;
 	}*/
 
-      dout(-10) << "accept connect_seq " << connect.connect_seq
+      dout(0) << "accept connect_seq " << connect.connect_seq
 		<< " vs existing " << existing->connect_seq
 		<< " state " << existing->state << dendl;
 
       if (connect.connect_seq < existing->connect_seq) {
 	if (connect.connect_seq == 0) {
-	  dout(-10) << "accept peer reset, then tried to connect to us, replacing" << dendl;
+	  dout(0) << "accept peer reset, then tried to connect to us, replacing" << dendl;
 	  existing->was_session_reset(); // this resets out_queue, msg_ and connect_seq #'s
 	  goto replace;
 	} else {
@@ -999,7 +1006,7 @@ int SimpleMessenger::Pipe::connect()
   sd = ::socket(peer_addr.get_family(), SOCK_STREAM, 0);
   if (sd < 0) {
     char buf[80];
-    dout(-1) << "connect couldn't created socket " << strerror_r(errno, buf, sizeof(buf)) << dendl;
+    derr << "connect couldn't created socket " << strerror_r(errno, buf, sizeof(buf)) << dendl;
     assert(0);
     goto fail;
   }
@@ -1461,7 +1468,7 @@ void SimpleMessenger::Pipe::fault(bool onconnect, bool onread)
 
 void SimpleMessenger::Pipe::fail()
 {
-  derr(10) << "fail" << dendl;
+  dout(10) << "fail" << dendl;
   assert(pipe_lock.is_locked());
 
   stop();
@@ -1587,9 +1594,9 @@ void SimpleMessenger::Pipe::reader()
       // occasionally pull a message out of the sent queue to send elsewhere.  in that case
       // it doesn't matter if we "got" it or not.
       if (m->get_seq() <= in_seq) {
-	dout(-10) << "reader got old message "
-		  << m->get_seq() << " <= " << in_seq << " " << m << " " << *m
-		  << ", discarding" << dendl;
+	dout(0) << "reader got old message "
+		<< m->get_seq() << " <= " << in_seq << " " << m << " " << *m
+		<< ", discarding" << dendl;
 	messenger->dispatch_throttle_release(m->get_dispatch_throttle_size());
 	m->put();
 	continue;
@@ -1665,7 +1672,11 @@ void SimpleMessenger::Pipe::writer()
       char tag = CEPH_MSGR_TAG_CLOSE;
       state = STATE_CLOSED;
       pipe_lock.Unlock();
-      if (sd) ::write(sd, &tag, 1);
+      if (sd) {
+	int r = ::write(sd, &tag, 1);
+	// we can ignore r, actually; we don't care if this succeeds.
+	r++; r = 0; // placate gcc
+      }
       pipe_lock.Lock();
       continue;
     }
@@ -1724,7 +1735,7 @@ void SimpleMessenger::Pipe::writer()
 
 	pipe_lock.Lock();
 	if (rc < 0) {
-          derr(1) << "writer error sending " << m << ", "
+          dout(1) << "writer error sending " << m << ", "
 		  << errno << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
 	  fault();
         }
@@ -1764,7 +1775,7 @@ static void alloc_aligned_buffer(bufferlist& data, int len, int off)
   int head = 0;
   if (off & ~PAGE_MASK) {
     // head
-    head = MIN(PAGE_SIZE - (off & ~PAGE_MASK), (unsigned)left);
+    head = MIN(PAGE_SIZE - (off & ~PAGE_MASK), left);
     bufferptr bp = buffer::create(head);
     data.push_back(bp);
     left -= head;
@@ -1980,7 +1991,7 @@ int SimpleMessenger::Pipe::do_sendmsg(int sd, struct msghdr *msg, int len, bool 
       assert(l == len);
     }
 
-    int r = ::sendmsg(sd, msg, more ? MSG_MORE : 0);
+    int r = ::sendmsg(sd, msg, MSG_NOSIGNAL | (more ? MSG_MORE : 0));
     if (r == 0) 
       dout(10) << "do_sendmsg hmm do_sendmsg got r==0!" << dendl;
     if (r < 0) { 
@@ -2309,25 +2320,44 @@ int SimpleMessenger::rebind(int avoid_port)
   return accepter.rebind(avoid_port);
 }
 
-static void remove_pid_file(int signal = 0)
+static void remove_pid_file(int in_signal_handler = 0)
 {
   if (!g_conf.pid_file)
     return;
 
   // only remove it if it has OUR pid in it!
   int fd = ::open(g_conf.pid_file, O_RDONLY);
-  if (fd >= 0) {
-    char buf[20];
-    ::read(fd, buf, 20);
-    ::close(fd);
-    int a = atoi(buf);
+  if (fd < 0)
+    return;  // fail silently if there is no pid to remove
 
-    if (a == getpid())
-      ::unlink(g_conf.pid_file);
-    else if (!signal)
-      generic_dout(0) << "strange, pid file " << g_conf.pid_file 
-	      << " has " << a << ", not expected " << getpid()
-	      << dendl;
+  char buf[32];
+  memset(buf, 0, sizeof(buf));
+  if (TEMP_FAILURE_RETRY(::read(fd, buf, sizeof(buf)-1)) < 0) {
+    int err = errno;
+    if (!in_signal_handler) {
+      generic_dout(0) << "remove_pid_file: error reading " << g_conf.pid_file
+	    << ": " << cpp_strerror(err) << dendl;
+    }
+    return;
+  }
+  TEMP_FAILURE_RETRY(::close(fd));
+
+  int a = atoi(buf);
+  if (a != getpid()) {
+    if (!in_signal_handler) {
+      generic_dout(0) << "remove_pid_file: strange, pid file " << g_conf.pid_file
+	      << " has " << a << ", not expected " << getpid() << dendl;
+    }
+    return;
+  }
+
+  if (::unlink(g_conf.pid_file)) {
+    int err = errno;
+    if (!in_signal_handler) {
+      generic_dout(0) << "remove_pid_file: error unlinking " << g_conf.pid_file
+	    << ": " << cpp_strerror(err) << dendl;
+    }
+    return;
   }
 }
 
@@ -2338,21 +2368,42 @@ static void handle_signal(int sig)
   kill(getpid(), sig);
 }
 
-static void write_pid_file(int pid)
+int SimpleMessenger::write_pid_file(int pid)
 {
+  int ret, fd;
+
   if (!g_conf.pid_file)
-    return;
+    return 0;
 
-  int fd = ::open(g_conf.pid_file, O_CREAT|O_TRUNC|O_WRONLY, 0644);
-  if (fd >= 0) {
-    char buf[20];
-    int len = snprintf(buf, sizeof(buf), "%d\n", pid);
-    ::write(fd, buf, len);
-    ::close(fd);
-
-    signal(SIGTERM, handle_signal);
-    signal(SIGINT, handle_signal);
+  fd = TEMP_FAILURE_RETRY(::open(g_conf.pid_file,
+				 O_CREAT|O_TRUNC|O_WRONLY, 0644));
+  if (fd < 0) {
+    int err = errno;
+    derr << "SimpleMessenger::write_pid_file: failed to open pid file '"
+	 << g_conf.pid_file << "': " << cpp_strerror(err) << dendl;
+    return err;
   }
+
+  char buf[20];
+  int len = snprintf(buf, sizeof(buf), "%d\n", pid);
+  ret = safe_write(fd, buf, len);
+  if (ret < 0) {
+    derr << "SimpleMessenger::write_pid_file: failed to write to pid file '"
+	 << g_conf.pid_file << "': " << cpp_strerror(ret) << dendl;
+    TEMP_FAILURE_RETRY(::close(fd));
+    return ret;
+  }
+  if (TEMP_FAILURE_RETRY(::close(fd))) {
+    ret = errno;
+    derr << "SimpleMessenger::write_pid_file: failed to close to pid file '"
+	 << g_conf.pid_file << "': " << cpp_strerror(ret) << dendl;
+    return ret;
+  }
+
+  signal(SIGTERM, handle_signal);
+  signal(SIGINT, handle_signal);
+
+  return 0;
 }
 
 int SimpleMessenger::start(bool nodaemon)
@@ -2367,8 +2418,12 @@ int SimpleMessenger::start(bool nodaemon)
     return 0;
   }
 
-  if (!did_bind)
-    ms_addr.nonce = getpid();
+  if (!did_bind) {
+    // NOTE: this is a racy temp fix.  it's fixed for real in v0.26
+    static uint64_t instance = 0;
+    ms_addr.nonce = (uint64_t)getpid() + (instance * 1000000ull);
+    instance++;
+  }
 
   dout(1) << "messenger.start" << dendl;
   started = true;
@@ -2376,36 +2431,32 @@ int SimpleMessenger::start(bool nodaemon)
 
   // daemonize?
   if (g_conf.daemonize && !nodaemon) {
-    if (Thread::get_num_threads() > 0) {
-      derr(0) << "messenger.start BUG: there are " << Thread::get_num_threads()
-	      << " already started that will now die!  call messenger.start() sooner." 
-	      << dendl;
+    int num_threads = Thread::get_num_threads();
+    if (num_threads > 1) {
+      derr << "messenger.start BUG: there are " << num_threads - 1
+           << " child threads already started that will now die!  call messenger.start() sooner."
+	   << dendl;
     }
-    dout(1) << "messenger.start daemonizing" << dendl;
 
-    if (1) {
-      daemon(1, 0);
-      install_standard_sighandlers();
-      write_pid_file(getpid());
-    } else {
-      pid_t pid = fork();
-      if (pid) {
-	// i am parent
-	write_pid_file(pid);
-	::close(0);
-	::close(1);
-	::close(2);
-	_exit(0);
-      }
-      install_standard_sighandlers();
-    }
+    int r = daemon(1, 0);
+    assert(r >= 0);
+    install_standard_sighandlers();
+    write_pid_file(getpid());
  
     if (g_conf.chdir && g_conf.chdir[0]) {
-      ::mkdir(g_conf.chdir, 0700);
-      ::chdir(g_conf.chdir);
+      if (::mkdir(g_conf.chdir, 0700)) {
+	int err = errno;
+	derr << "messenger.start: error creating directory: '"
+	     << g_conf.chdir << "': " << cpp_strerror(err) << dendl;
+      }
+      else if (::chdir(g_conf.chdir)) {
+	int err = errno;
+	derr << "messenger.start: failed to chdir to directory: '"
+	     << g_conf.chdir << "': " << cpp_strerror(err) << dendl;
+      }
     }
-
-    dout_rename_output_file();
+    dout_handle_daemonize();
+    dout(1) << "messenger.start daemonized" << dendl;
   }
 
   // go!
@@ -2570,7 +2621,7 @@ void SimpleMessenger::submit_message(Message *m, const entity_addr_t& dest_addr,
         dout(20) << "submit_message " << *m << " local" << dendl;
 	dispatch_queue.local_delivery(m, m->get_priority());
       } else {
-        derr(0) << "submit_message " << *m << " " << dest_addr << " local but no local endpoint, dropping." << dendl;
+        dout(0) << "submit_message " << *m << " " << dest_addr << " local but no local endpoint, dropping." << dendl;
         assert(0);  // hmpf, this is probably mds->mon beacon from newsyn.
         m->put();
       }
@@ -2742,7 +2793,24 @@ void SimpleMessenger::mark_down(const entity_addr_t& addr)
   lock.Unlock();
 }
 
-void SimpleMessenger::learned_addr(entity_addr_t peer_addr_for_me)
+void SimpleMessenger::mark_down(Connection *con)
+{
+  lock.Lock();
+  Pipe *p = (Pipe *)con->get_pipe();
+  if (p) {
+    dout(1) << "mark_down " << con << " -- " << p << dendl;
+    p->unregister_pipe();
+    p->pipe_lock.Lock();
+    p->stop();
+    p->pipe_lock.Unlock();
+    p->put();
+  } else {
+    dout(1) << "mark_down " << con << " -- pipe dne" << dendl;
+  }
+  lock.Unlock();
+}
+
+void SimpleMessenger::learned_addr(const entity_addr_t &peer_addr_for_me)
 {
   lock.Lock();
   int port = ms_addr.get_port();

@@ -1,3 +1,4 @@
+#include "common/ceph_argparse.h"
 #include "common/Mutex.h"
 #include "common/Timer.h"
 #include "common/common_init.h"
@@ -254,9 +255,7 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  ceph_set_default_id("admin");
-  common_set_defaults(false);
-  common_init(args, "ceph", true);
+  common_init(args, "ceph", STARTUP_FLAG_FORCE_FG_LOGGING);
 
   int ret;
   Mutex safe_timer_lock("safe_timer_lock");

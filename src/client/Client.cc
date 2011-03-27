@@ -28,7 +28,7 @@
 #include <iostream>
 using namespace std;
 
-#include "config.h"
+#include "common/config.h"
 
 // ceph stuff
 #include "Client.h"
@@ -55,23 +55,23 @@ using namespace std;
 
 #include "common/Cond.h"
 #include "common/Mutex.h"
-#include "common/Logger.h"
+#include "common/ProfLogger.h"
 
 
 
-#include "config.h"
+#include "common/config.h"
 
 #define DOUT_SUBSYS client
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "client" << whoami << " "
+#define dout_prefix *_dout << "client" << whoami << " "
 
 #define  tout       if (g_conf.client_trace) traceout
 
 
 // static logger
 Mutex client_logger_lock("client_logger_lock");
-LogType client_logtype(l_c_first, l_c_last);
-Logger  *client_logger = 0;
+ProfLogType client_logtype(l_c_first, l_c_last);
+ProfLogger  *client_logger = 0;
 
 
 
@@ -89,8 +89,12 @@ ostream& operator<<(ostream &out, Inode &in)
     out << " dirty_caps=" << ccap_string(in.dirty_caps);
   if (in.flushing_caps)
     out << " flushing_caps=" << ccap_string(in.flushing_caps);
-  out << " parent=" << in.dn
-      << ")";
+  set<Dentry*>::iterator i = in.dn_set.begin();
+  while(i != in.dn_set.end()) {
+      out << " parent=" << *i;
+      ++i;
+  }
+  out << ")";
   return out;
 }
 
@@ -104,7 +108,9 @@ void client_flush_set_callback(void *p, ObjectCacher::ObjectSet *oset)
 
 // cons/des
 
-Client::Client(Messenger *m, MonClient *mc) : timer(client_lock), client_lock("Client::client_lock")
+Client::Client(Messenger *m, MonClient *mc)
+  : timer(client_lock), client_lock("Client::client_lock"),
+  filer_flags(0)
 {
   // which client am i?
   whoami = m->get_myname().num();
@@ -139,6 +145,7 @@ Client::Client(Messenger *m, MonClient *mc) : timer(client_lock), client_lock("C
   num_flushing_caps = 0;
 
   lru.lru_set_max(g_conf.client_cache_size);
+  lru.lru_set_midpoint(g_conf.client_cache_mid);
 
   // file handles
   free_fd_set.insert(10, 1<<30);
@@ -287,7 +294,7 @@ void Client::init()
     char hostname[80];
     gethostname(hostname, 79);
     snprintf(s, sizeof(s), "clients.%s.%d", hostname, getpid());
-    client_logger = new Logger(s, &client_logtype);
+    client_logger = new ProfLogger(s, &client_logtype);
   }
   client_logger_lock.Unlock();
 }
@@ -380,7 +387,7 @@ void Client::update_inode_file_bits(Inode *in,
 	       << truncate_size << dendl;
       in->truncate_size = truncate_size;
       in->oset.truncate_size = truncate_size;
-      if (g_conf.client_oc && prior_size > truncate_size) { //do actual truncation
+      if (g_conf.client_oc && prior_size > truncate_size) { //do actual in-memory truncation
 	vector<ObjectExtent> ls;
 	filer->file_to_extents(in->ino, &in->layout,
 			       truncate_size, prior_size - truncate_size,
@@ -542,7 +549,8 @@ Inode * Client::add_update_inode(InodeStat *st, utime_t from, int mds)
  * insert_dentry_inode - insert + link a single dentry + inode into the metadata cache.
  */
 Dentry *Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dlease, 
-				    Inode *in, utime_t from, int mds, bool set_offset)
+				    Inode *in, utime_t from, int mds, bool set_offset,
+				    Dentry *old_dentry)
 {
   utime_t dttl = from;
   dttl += (float)dlease->duration_ms / 1000.0;
@@ -572,11 +580,11 @@ Dentry *Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dl
   
   if (!dn || dn->inode == 0) {
     // have inode linked elsewhere?  -> unlink and relink!
-    if (in->dn) {
+    if (!in->dn_set.empty() && old_dentry) {
       dout(12) << " had vino " << in->vino()
-	       << " not linked or linked at the right position, relinking"
+	       << " linked at the wrong position, relinking"
 	       << dendl;
-      dn = relink_inode(dir, dname, in, dn);
+      dn = relink_inode(dir, dname, in, old_dentry, dn);
     } else {
       // link
       dout(12) << " had vino " << in->vino()
@@ -696,7 +704,9 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
 
     if (in) {
       Dir *dir = diri->open_dir();
-      insert_dentry_inode(dir, dname, &dlease, in, from, mds, true);
+      insert_dentry_inode(dir, dname, &dlease, in, from, mds, true,
+                          ((request->head.op == CEPH_MDS_OP_RENAME) ?
+                                        request->old_dentry : NULL));
     } else {
       Dentry *dn = NULL;
       if (diri->dir && diri->dir->dentries.count(dname)) {
@@ -868,8 +878,11 @@ int Client::choose_target_mds(MetaRequest *req)
     while (in->snapid != CEPH_NOSNAP) {
       if (in->snapid == CEPH_SNAPDIR)
 	in = in->snapdir_parent;
-      else if (in->dn)
-	in = in->dn->dir->parent_inode;
+      else if (!in->dn_set.empty())
+        /* In most cases there will only be one dentry, so getting it
+         * will be the correct action. If there are multiple hard links,
+         * I think the MDS should be able to redirect as needed*/
+	in = dentry_of(in)->dir->parent_inode;
       else {
         dout(10) << "got unlinked inode, can't look at parent" << dendl;
         break;
@@ -884,8 +897,9 @@ int Client::choose_target_mds(MetaRequest *req)
   if (!in) goto random_mds;
 
   if (is_hash && S_ISDIR(in->mode) && !in->dirfragtree.empty()) {
-    if (in->dirfragtree.contains(hash)) {
-      mds = in->fragmap[in->dirfragtree[hash].value()];
+    frag_t fg = in->dirfragtree[hash];
+    if (in->fragmap.count(fg)) {
+      mds = in->fragmap[fg];
       dout(10) << "choose_target_mds from dirfragtree hash" << dendl;
       goto out;
     }
@@ -2158,9 +2172,18 @@ void Client::_flush(Inode *in, Context *onfinish)
   if (!onfinish)
     onfinish = new C_NoopContext;
   bool safe = objectcacher->commit_set(&in->oset, onfinish);
-  if (safe && onfinish) {
-    onfinish->finish(0);
-    delete onfinish;
+  if (safe) {
+    if (onfinish) {
+      onfinish->finish(0);
+      delete onfinish;
+    }
+    /* if we're safe, there shouldn't be any refs to CEPH_CAP_FILE_BUFFER
+     * unless we're buffering the entire thing. In that case, clear the bit.
+     */
+    if (in->cap_refs[CEPH_CAP_FILE_BUFFER]) {
+      assert(in->cap_refs[CEPH_CAP_FILE_BUFFER] == 1);
+      put_cap_ref(in, CEPH_CAP_FILE_BUFFER);
+    }
   }
 }
 
@@ -3221,10 +3244,10 @@ int Client::_lookup(Inode *dir, const string& dname, Inode **target)
   }
 
   if (dname == "..") {
-    if (!dir->dn)
+    if (dir->dn_set.empty())
       r = -ENOENT;
     else
-      *target = dir->dn->dir->parent_inode;
+      *target = dentry_of(dir)->dir->parent_inode; //dirs can't be hard-linked
     goto done;
   }
 
@@ -4187,7 +4210,8 @@ int Client::readdir_r_cb(DIR *d, add_dirent_cb_t cb, void *p)
 
   if (dirp->offset == 0) {
     dout(15) << " including ." << dendl;
-    uint64_t next_off = diri->dn ? 1 : 2;
+    assert(diri->dn_set.size() < 2); // can't have multiple hard-links to a dir
+    uint64_t next_off = (!diri->dn_set.empty()) ? 1 : 2;
 
     fill_dirent(&de, ".", S_IFDIR, diri->ino, next_off);
 
@@ -4202,8 +4226,8 @@ int Client::readdir_r_cb(DIR *d, add_dirent_cb_t cb, void *p)
   }
   if (dirp->offset == 1) {
     dout(15) << " including .." << dendl;
-    assert(diri->dn);
-    Inode *in = diri->dn->inode;
+    assert(!diri->dn_set.empty());
+    Inode *in = dentry_of(diri)->inode;
     fill_dirent(&de, "..", S_IFDIR, in->ino, 2);
 
     fill_stat(in, &st);
@@ -4248,7 +4272,7 @@ int Client::readdir_r_cb(DIR *d, add_dirent_cb_t cb, void *p)
 
     dout(10) << "off " << off << " this_offset " << hex << dirp->this_offset << dec << " size " << dirp->buffer->size()
 	     << " frag " << fg << dendl;
-    while (off - dirp->this_offset >= 0 &&
+    while (off >= dirp->this_offset &&
 	   off - dirp->this_offset < dirp->buffer->size()) {
       uint64_t pos = DirResult::make_fpos(fg, off);
       pair<string,Inode*>& ent = (*dirp->buffer)[off - dirp->this_offset];
@@ -4841,10 +4865,6 @@ int Client::_read_sync(Fh *f, uint64_t off, uint64_t len, bufferlist *bl)
 
   dout(10) << "_read_sync " << *in << " " << off << "~" << len << dendl;
 
-  int flags = 0;
-  if (in->hack_balance_reads || g_conf.client_hack_balance_reads)
-    flags |= CEPH_OSD_FLAG_BALANCE_READS;
-
   Mutex flock("Client::_read_sync flock");
   Cond cond;
   while (left > 0) {
@@ -4855,7 +4875,7 @@ int Client::_read_sync(Fh *f, uint64_t off, uint64_t len, bufferlist *bl)
     
     int wanted = left;
     filer->read_trunc(in->ino, &in->layout, in->snapid,
-		      pos, left, &tbl, flags,
+		      pos, left, &tbl, filer_flags,
 		      in->truncate_size, in->truncate_seq,
 		      onfinish);
     while (!done)
@@ -5023,7 +5043,7 @@ int Client::_write(Fh *f, int64_t offset, uint64_t size, const char *buf)
     get_cap_ref(in, CEPH_CAP_FILE_BUFFER);  // released by onsafe callback
     
     filer->write_trunc(in->ino, &in->layout, in->snaprealm->get_snap_context(),
-		       offset, size, bl, g_clock.now(), 0,
+		       offset, size, bl, g_clock.now(), filer_flags,
 		       in->truncate_size, in->truncate_seq,
 		       onfinish, onsafe);
     
@@ -5190,7 +5210,8 @@ void Client::getcwd(string& dir)
 
   Inode *in = cwd;
   while (in->ino != CEPH_INO_ROOT) {
-    Dentry *dn = in->dn;
+    assert(in->dn_set.size() < 2); // dirs can't be hard-linked
+    Dentry *dn = dentry_of(in);
     if (!dn) {
       // look it up
       dout(10) << "getcwd looking up parent for " << *in << dendl;
@@ -5706,7 +5727,11 @@ int Client::ll_readlink(vinodeno_t vino, const char **value, int uid, int gid)
   tout << vino.ino.val << std::endl;
 
   Inode *in = _ll_get_inode(vino);
-  if (in->dn) touch_dn(in->dn);
+  set<Dentry*>::iterator dn = in->dn_set.begin();
+  while (dn != in->dn_set.end()) {
+    touch_dn(*dn);
+    ++dn;
+  }
 
   int r = 0;
   if (in->is_symlink()) {
@@ -6031,7 +6056,8 @@ int Client::_rmdir(Inode *dir, const char *name, int uid, int gid)
   if (res == 0) {
     if (dir->dir && dir->dir->dentries.count(name) ) {
       Dentry *dn = dir->dir->dentries[name];
-      if (dn->inode->dir && dn->inode->dir->is_empty()) 
+      if (dn->inode->dir && dn->inode->dir->is_empty() &&
+          (dn->inode->dn_set.size() == 1))
 	close_dir(dn->inode->dir);  // FIXME: maybe i shoudl proactively hose the whole subtree from cache?
       unlink(dn);
     }
@@ -6506,4 +6532,16 @@ bool Client::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool 
     return true;
   *authorizer = monclient->auth->build_authorizer(dest_type);
   return true;
+}
+
+void Client::set_filer_flags(int flags)
+{
+  Mutex::Locker l(client_lock);
+  filer_flags |= flags;
+}
+
+void Client::clear_filer_flags(int flags)
+{
+  Mutex::Locker l(client_lock);
+  filer_flags &= ~flags;
 }

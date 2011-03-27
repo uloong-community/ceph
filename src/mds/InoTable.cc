@@ -17,11 +17,11 @@
 
 #include "include/types.h"
 
-#include "config.h"
+#include "common/config.h"
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "mds" << mds->get_nodeid() << "." << table_name << ": "
+#define dout_prefix *_dout << "mds" << mds->get_nodeid() << "." << table_name << ": "
 
 void InoTable::reset_state()
 {
@@ -104,9 +104,8 @@ void InoTable::replay_alloc_id(inodeno_t id)
     free.erase(id);
     projected_free.erase(id);
   } else {
-    stringstream ss;
-    ss << "journal replay alloc " << id << " not in free " << free;
-    mds->logclient.log(LOG_ERROR, ss);
+    mds->clog.error() << "journal replay alloc " << id
+      << " not in free " << free << "\n";
   }
   projected_version = ++version;
 }
@@ -119,9 +118,8 @@ void InoTable::replay_alloc_ids(interval_set<inodeno_t>& ids)
     free.subtract(ids);
     projected_free.subtract(ids);
   } else {
-    stringstream ss;
-    ss << "journal replay alloc " << ids << ", only " << is << " is in free " << free;
-    mds->logclient.log(LOG_ERROR, ss);
+    mds->clog.error() << "journal replay alloc " << ids << ", only "
+	<< is << " is in free " << free << "\n";
     free.subtract(is);
     projected_free.subtract(is);
   }
@@ -132,6 +130,15 @@ void InoTable::replay_release_ids(interval_set<inodeno_t>& ids)
   dout(10) << "replay_release_ids " << ids << dendl;
   free.insert(ids);
   projected_free.insert(ids);
+  projected_version = ++version;
+}
+
+
+void InoTable::replay_reset()
+{
+  dout(10) << "replay_reset " << free << dendl;
+  skip_inos(inodeno_t(10000000));  // a lot!
+  projected_free = free;
   projected_version = ++version;
 }
 

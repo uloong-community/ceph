@@ -25,7 +25,7 @@
 #include "common/Thread.h"
 #include "mon/MonClient.h"
 #include "mon/MonMap.h"
-#include "tools/ceph.h"
+#include "tools/common.h"
 #include "tools/gui.h"
 #include "tools/gui_resources.h"
 
@@ -91,13 +91,13 @@ static void gen_ranges(unsigned int m, unsigned int n,
 {
   unsigned int multiple = FLOOR(m, n);
   unsigned int remainder = m % n;
-  long int i, j;
 
   if (m <= n) {
-    for (i = 0; i < n; i++)
-      ranges[i] = (i < m) ? 1 : 0;
+    for (unsigned int k = 0; k < n; k++)
+      ranges[k] = (k < m) ? 1 : 0;
   }
   else {
+    signed int i, j;
     for (i = n - 1, j = (remainder) ? n - remainder: 0; i >= 0; i--) {
       if (j) {
 	ranges[i] = multiple - 1;
@@ -265,12 +265,12 @@ bool GuiMonitor::open_icon(Glib::RefPtr<Gdk::Pixbuf> &icon, const std::string &p
       icon = Gdk::Pixbuf::create_from_file(path);
   }
   catch (const Gdk::PixbufError& e) {
-      cerr << "Problem making graphic from " << path << "; error code: "
-	   << e.code() << ": " << e.what() << std::endl;
+      derr << "Problem making graphic from " << path << "; error code: "
+	   << e.code() << ": " << e.what() << dendl;
       return false;
   }
   catch (const Glib::FileError& e) {
-      cerr << "Problem open " << path << std::endl;
+      derr << "Problem open " << path << dendl;
       return false;
   }
 
@@ -633,8 +633,6 @@ void GuiMonitor::view_osd_nodes(unsigned int begin, unsigned int end, bool
             }
             else if (g.osdmap.is_down(j))
                icon_status = ~CEPH_OSD_UP;
-            else
-               ;
          }
 
          row[icon_columns.status] = icon_status;
@@ -774,8 +772,10 @@ view_pg_nodes(unsigned int begin, unsigned int end, bool view_all)
     pg_cluster_zoom = 0;
 
     current_pgs.clear();
-    std::copy(g.pgmap.pg_set.begin(), g.pgmap.pg_set.end(),
-	std::inserter(current_pgs, current_pgs.begin() ) );
+    for (hash_map<pg_t,pg_stat_t>::const_iterator p = g.pgmap.pg_stat.begin();
+	 p != g.pgmap.pg_stat.end(); ++p) {
+      current_pgs.push_back(p->first);
+    }
   }
   else
     size = end - begin;
@@ -1751,7 +1751,7 @@ int run_gui(int argc, char **argv)
 
   ret = calculate_resource_path_prefix(argv[0]);
   if (ret) {
-    cerr << "Couldn't find GUI resource files!" << std::endl;
+    derr << "Couldn't find GUI resource files!" << dendl;
     goto done;
   }
 
@@ -1771,7 +1771,7 @@ int run_gui(int argc, char **argv)
     gui = new GuiMonitor(builder);
 
     if (!gui->init()) {
-      cerr << "There was a problem with initializing the GUI." << std::endl;
+      derr << "There was a problem with initializing the GUI." << dendl;
       ret = EXIT_FAILURE;
       goto done;
     }
@@ -1781,22 +1781,22 @@ int run_gui(int argc, char **argv)
     gui->run_main_loop(kit);
   }
   catch(const Gtk::BuilderError& ex) {
-    std::cerr << "Gtk BuilderError: " << ex.what() << std::endl;
+    derr << "Gtk BuilderError: " << ex.what() << dendl;
     ret = EXIT_FAILURE;
     goto done;
   }
   catch(const Glib::FileError& ex) {
-    std::cerr << "FileError: " << ex.what() << std::endl;
+    derr << "FileError: " << ex.what() << dendl;
     ret = EXIT_FAILURE;
     goto done;
   }
   catch (const Glib::Exception &e) {
-    cerr << "got Glib exception: " << e.what() << std::endl;
+    derr << "got Glib exception: " << e.what() << dendl;
     ret = EXIT_FAILURE;
     goto done;
   }
   catch (const std::exception &e) {
-    cerr << "got exception: " << e.what() << std::endl;
+    derr << "got exception: " << e.what() << dendl;
     ret = EXIT_FAILURE;
     goto done;
   }

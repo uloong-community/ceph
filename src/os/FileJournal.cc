@@ -12,21 +12,23 @@
  * 
  */
 
-#include "config.h"
+#include "common/config.h"
 #include "common/errno.h"
+#include "common/safe_io.h"
 #include "FileJournal.h"
 #include "include/color.h"
 
+#include <fcntl.h>
+#include <sstream>
 #include <stdio.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
-#include <fcntl.h>
 
 
 #define DOUT_SUBSYS journal
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "journal "
+#define dout_prefix *_dout << "journal "
 
 const static int64_t ONE_MEG(1 << 20);
 
@@ -36,20 +38,26 @@ int FileJournal::_open(bool forwrite, bool create)
 
   if (forwrite) {
     flags = O_RDWR;
-    if (directio) flags |= O_DIRECT | O_SYNC;
+    if (directio)
+      flags |= O_DIRECT | O_SYNC;
   } else {
     flags = O_RDONLY;
   }
   if (create)
     flags |= O_CREAT;
   
-  if (fd >= 0) 
-    ::close(fd);
-  fd = ::open(fn.c_str(), flags, 0644);
+  if (fd >= 0) {
+    if (TEMP_FAILURE_RETRY(::close(fd))) {
+      int err = errno;
+      derr << "FileJournal::_open: error closing old fd: "
+	   << cpp_strerror(err) << dendl;
+    }
+  }
+  fd = TEMP_FAILURE_RETRY(::open(fn.c_str(), flags, 0644));
   if (fd < 0) {
     int err = errno;
-    dout(2) << "_open failed " << cpp_strerror(err) << dendl;
-    cerr << "unable to open journal " << fn << ": " << cpp_strerror(err) << std::endl;
+    derr << "FileJournal::_open : unable to open journal: open() "
+	 << "failed: " << cpp_strerror(err) << dendl;
     return -err;
   }
 
@@ -57,7 +65,8 @@ int FileJournal::_open(bool forwrite, bool create)
   ret = ::fstat(fd, &st);
   if (ret) {
     int err = errno;
-    dout(2) << "_open failed to fstat! " << cpp_strerror(err) << dendl;
+    derr << "FileJournal::_open: unable to fstat journal: "
+         << cpp_strerror(err) << dendl;
     return -err;
   }
 
@@ -77,7 +86,7 @@ int FileJournal::_open(bool forwrite, bool create)
   zero_buf = new char[header.alignment];
   memset(zero_buf, 0, header.alignment);
 
-  dout(2) << "_open " << fn << " fd " << fd 
+  dout(1) << "_open " << fn << " fd " << fd
 	  << ": " << max_size 
 	  << " bytes, block size " << block_size
 	  << " bytes, directio = " << directio << dendl;
@@ -138,74 +147,116 @@ int FileJournal::_open_block_device()
   return 0;
 }
 
+static int get_kernel_version(int *a, int *b, int *c)
+{
+  int ret;
+  char buf[128];
+  memset(buf, 0, sizeof(buf));
+  int fd = TEMP_FAILURE_RETRY(::open("/proc/version", O_RDONLY));
+  if (fd < 0) {
+    ret = errno;
+    derr << "get_kernel_version: failed to open /proc/version: "
+	 << cpp_strerror(ret) << dendl;
+    goto out;
+  }
+  ret = safe_read(fd, buf, sizeof(buf) - 1);
+  if (ret < 0) {
+    derr << "get_kernel_version: failed to read from /proc/version: "
+	 << cpp_strerror(ret) << dendl;
+    goto close_fd;
+  }
+
+  if (sscanf(buf, "Linux version %d.%d.%d", a, b, c) != 3) {
+    derr << "get_kernel_version: failed to parse string: '"
+	 << buf << "'" << dendl;
+    ret = EIO;
+    goto close_fd;
+  }
+
+  dout(0) << " kernel version is " << *a <<"." << *b << "." << *c << dendl;
+  ret = 0;
+
+close_fd:
+  TEMP_FAILURE_RETRY(::close(fd));
+out:
+  return ret;
+}
+
 void FileJournal::_check_disk_write_cache() const
 {
+  ostringstream hdparm_cmd;
+  FILE *fp = NULL;
+  int a, b, c;
+
   if (geteuid() != 0) {
-    dout(10) << __func__ << ": not root, NOT checking disk write "
+    dout(10) << "_check_disk_write_cache: not root, NOT checking disk write "
       << "cache on raw block device " << fn << dendl;
-    return;
+    goto done;
   }
 
-  char cmd[4096];
-  snprintf(cmd, sizeof(cmd), "/sbin/hdparm -W %s > /tmp/out.%d",
-	   fn.c_str(), getpid());
-  int r = ::system(cmd);
-  if (r != 0) {
-    dout(10) << __func__ << ": failed to run '" << cmd
-      << "', NOT checking disk write cache on " << fn << dendl;
-    return;
+  hdparm_cmd << "/sbin/hdparm -W " << fn;
+  fp = popen(hdparm_cmd.str().c_str(), "r");
+  if (!fp) {
+    dout(10) << "_check_disk_write_cache: failed to run /sbin/hdparm: NOT "
+      << "checking disk write cache on raw block device " << fn << dendl;
+    goto done;
   }
 
-  snprintf(cmd, sizeof(cmd), "/tmp/out.%d", getpid());
-  FILE *f = ::fopen(cmd, "r");
-  if (!f) {
-    dout(10) << "_open failed to read '" << cmd
-      << "', NOT checking disk write cache on " << fn << dendl;
-    ::unlink(cmd);
-    return;
-  }
-
-  while (!feof(f)) {
-    char s[100];
-    fgets(s, sizeof(s), f);
-    int on;
-    if (sscanf(s, " write-caching =  %d", &on) == 1) {
-      if (on) {
-
-	// check kenrel version
-	char buf[40];
-	int fd = ::open("/proc/version", O_RDONLY);
-	::read(fd, buf, 39);
-	buf[39] = 0;
-	::close(fd);
-
-	int b, c;
-	int r = sscanf(buf, "Linux version 2.%d.%d", &b, &c);
-	dout(0) << " kernel version is 2." << b << "." << c << dendl;
-	if (r == 2 &&
-	    b >= 6 &&
-	    c >= 33) {
-	  // a-ok
-	} else {
-	  dout(0) << "WARNING: disk write cache is ON; journaling will not be reliable" << dendl;
-	  dout(0) << "         on kernels prior to 2.6.33 (recent kernels are safe)" << dendl;
-	  dout(0) << "         disable with 'hdparm -W 0 " << fn << "'" << dendl;
-	  cout << TEXT_RED
-	       << " ** WARNING: disk write cache is ON on " << fn << ".\n"
-	       << "    Journaling will not be reliable on kernels prior to 2.6.33\n"
-	       << "    (recent kernels are safe).  You can disable the write cache with\n"
-	       << "    'hdparm -W 0 " << fn << "'"
-	       << TEXT_NORMAL
-	       << std::endl;
-	}
-      } else {
-	dout(10) << "_open disk write cache is off (good) on " << fn << dendl;
+  while (true) {
+    char buf[256];
+    memset(buf, 0, sizeof(buf));
+    char *line = fgets(buf, sizeof(buf) - 1, fp);
+    if (!line) {
+      if (ferror(fp)) {
+	int ret = -errno;
+	derr << "_check_disk_write_cache: fgets error: " << cpp_strerror(ret)
+	     << dendl;
+	goto close_f;
       }
+      else {
+	// EOF.
+	break;
+      }
+    }
+
+    int on;
+    if (sscanf(line, " write-caching =  %d", &on) != 1)
+      continue;
+    if (!on) {
+      dout(10) << "_check_disk_write_cache: disk write cache is off (good) on "
+	       << fn << dendl;
       break;
     }
+
+    // is our kernel new enough?
+    if (get_kernel_version(&a, &b, &c)) {
+      dout(10) << "_check_disk_write_cache: failed to get kernel version."
+	       << dendl;
+    }
+    else if (a >= 2 && b >= 6 && c >= 33) {
+      dout(20) << "_check_disk_write_cache: disk write cache is on, but your "
+	       << "kernel is new enough to handle it correctly. (fn:"
+	       << fn << ")" << dendl;
+      break;
+    }
+    derr << TEXT_RED
+	 << " ** WARNING: disk write cache is ON on " << fn << ".\n"
+	 << "    Journaling will not be reliable on kernels prior to 2.6.33\n"
+	 << "    (recent kernels are safe).  You can disable the write cache with\n"
+	 << "    'hdparm -W 0 " << fn << "'"
+	 << TEXT_NORMAL
+	 << dendl;
+    break;
   }
-  fclose(f);
-  ::unlink(cmd);
+
+close_f:
+  if (::fclose(fp)) {
+    int ret = -errno;
+    derr << "_check_disk_write_cache: fclose error: " << cpp_strerror(ret)
+	 << dendl;
+  }
+done:
+  ;
 }
 
 int FileJournal::_open_file(int64_t oldsize, blksize_t blksize,
@@ -216,9 +267,9 @@ int FileJournal::_open_file(int64_t oldsize, blksize_t blksize,
   conf_journal_sz <<= 20;
 
   if ((g_conf.osd_journal_size == 0) && (oldsize < ONE_MEG)) {
-    dout(0) << "I'm sorry, I don't know how large of a journal to create."
-	    << "Please specify a block device to use as the journal OR "
-	    << "set osd_journal_size in your ceph.conf" << dendl;
+    derr << "I'm sorry, I don't know how large of a journal to create."
+	 << "Please specify a block device to use as the journal OR "
+	 << "set osd_journal_size in your ceph.conf" << dendl;
     return -EINVAL;
   }
 
@@ -228,16 +279,17 @@ int FileJournal::_open_file(int64_t oldsize, blksize_t blksize,
     dout(10) << "_open extending to " << newsize << " bytes" << dendl;
     ret = ::ftruncate(fd, newsize);
     if (ret < 0) {
-      dout(0) << __func__ << ": unable to extend journal to " << newsize
-	      << " bytes" << dendl;
-      return -errno;
+      int err = errno;
+      derr << "FileJournal::_open_file : unable to extend journal to "
+	   << newsize << " bytes: " << cpp_strerror(err) << dendl;
+      return -err;
     }
     max_size = newsize;
   }
   else {
     max_size = oldsize;
   }
-  block_size = MAX(blksize, PAGE_SIZE);
+  block_size = MAX(blksize, (blksize_t)PAGE_SIZE);
 
   dout(10) << "_open journal is not a block device, NOT checking disk "
            << "write cache on '" << fn << "'" << dendl;
@@ -247,12 +299,15 @@ int FileJournal::_open_file(int64_t oldsize, blksize_t blksize,
 
 int FileJournal::create()
 {
-  char buf[80];
+  void *buf = 0;
+  int64_t needed_space;
+  int ret;
+  buffer::ptr bp;
   dout(2) << "create " << fn << dendl;
 
-  int err = _open(true, true);
-  if (err < 0)
-    return err;
+  ret = _open(true, true);
+  if (ret < 0)
+    goto done;
 
   // write empty header
   memset(&header, 0, sizeof(header));
@@ -267,22 +322,54 @@ int FileJournal::create()
   header.start = get_top();
   print_header();
 
-  buffer::ptr bp = prepare_header();
-  int r = ::pwrite(fd, bp.c_str(), bp.length(), 0);
-  if (r < 0) {
-    dout(0) << "create write header error " << errno << " " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-    return -errno;
+  bp = prepare_header();
+  if (TEMP_FAILURE_RETRY(::pwrite(fd, bp.c_str(), bp.length(), 0)) < 0) {
+    ret = errno;
+    derr << "FileJournal::create : create write header error "
+         << cpp_strerror(ret) << dendl;
+    goto close_fd;
   }
 
   // zero first little bit, too.
-  char z[block_size];
-  memset(z, 0, block_size);
-  ::pwrite(fd, z, block_size, get_top());
+  ret = posix_memalign(&buf, block_size, block_size);
+  if (ret) {
+    derr << "FileJournal::create: failed to allocate " << block_size
+	 << " bytes of memory: " << cpp_strerror(ret) << dendl;
+    goto close_fd;
+  }
+  memset(buf, 0, block_size);
+  if (TEMP_FAILURE_RETRY(::pwrite(fd, buf, block_size, get_top())) < 0) {
+    ret = errno;
+    derr << "FileJournal::create: error zeroing first " << block_size
+	 << " bytes " << cpp_strerror(ret) << dendl;
+    goto free_buf;
+  }
 
-  ::close(fd);
-  fd = -1;
+  needed_space = g_conf.osd_max_write_size << 20;
+  needed_space += (2 * sizeof(entry_header_t)) + get_top();
+  if (header.max_size - header.start < needed_space) {
+    derr << "FileJournal::create: OSD journal is not large enough to hold "
+	 << "osd_max_write_size bytes!" << dendl;
+    ret = -ENOSPC;
+    goto free_buf;
+  }
+
   dout(2) << "create done" << dendl;
-  return 0;
+  ret = 0;
+
+free_buf:
+  free(buf);
+  buf = 0;
+close_fd:
+  if (TEMP_FAILURE_RETRY(::close(fd)) < 0) {
+    ret = errno;
+    derr << "FileJournal::create: error closing fd: " << cpp_strerror(ret)
+	 << dendl;
+    goto done;
+  }
+done:
+  fd = -1;
+  return ret;
 }
 
 int FileJournal::open(uint64_t next_seq)
@@ -305,34 +392,33 @@ int FileJournal::open(uint64_t next_seq)
     //<< " vs expected fsid = " << fsid 
 	   << dendl;
   if (header.fsid != fsid) {
-    dout(2) << "open fsid doesn't match, invalid (someone else's?) journal" << dendl;
-    err = -EINVAL;
-  } 
+    derr << "FileJournal::open: open fsid doesn't match, invalid "
+         << "(someone else's?) journal" << dendl;
+    return -EINVAL;
+  }
   if (header.max_size > max_size) {
     dout(2) << "open journal size " << header.max_size << " > current " << max_size << dendl;
-    err = -EINVAL;
+    return -EINVAL;
   }
   if (header.block_size != block_size) {
     dout(2) << "open journal block size " << header.block_size << " != current " << block_size << dendl;
-    err = -EINVAL;
+    return -EINVAL;
   }
   if (header.max_size % header.block_size) {
     dout(2) << "open journal max size " << header.max_size
 	    << " not a multiple of block size " << header.block_size << dendl;
-    err = -EINVAL;
+    return -EINVAL;
   }
   if (header.alignment != block_size && directio) {
-    derr(0) << "open journal alignment " << header.alignment << " does not match block size " 
+    dout(0) << "open journal alignment " << header.alignment << " does not match block size " 
 	    << block_size << " (required for direct_io journal mode)" << dendl;
-    err = -EINVAL;
+    return -EINVAL;
   }
   if ((header.alignment % PAGE_SIZE) && directio) {
-    derr(0) << "open journal alignment " << header.alignment << " is not multiple of page size " << PAGE_SIZE
+    dout(0) << "open journal alignment " << header.alignment << " is not multiple of page size " << PAGE_SIZE
 	    << " (required for direct_io journal mode)" << dendl;
-    err = -EINVAL;
+    return -EINVAL;
   }
-  if (err)
-    return err;
 
   // looks like a valid header.
   write_pos = 0;  // not writeable yet
@@ -376,8 +462,8 @@ void FileJournal::close()
 
   // close
   assert(writeq.empty());
-  assert(fd > 0);
-  ::close(fd);
+  assert(fd >= 0);
+  TEMP_FAILURE_RETRY(::close(fd));
   fd = -1;
 }
 
@@ -633,7 +719,7 @@ int FileJournal::prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64
   return 0;
 }
 
-void FileJournal::write_bl(off64_t& pos, bufferlist& bl)
+int FileJournal::write_bl(off64_t& pos, bufferlist& bl)
 {
   // make sure list segments are page aligned
   if (directio && (!bl.is_page_aligned() ||
@@ -647,13 +733,14 @@ void FileJournal::write_bl(off64_t& pos, bufferlist& bl)
   }
 
   ::lseek64(fd, pos, SEEK_SET);
-  int err = bl.write_fd(fd);
-  if (err) {
-    char buf[80];
-    derr(0) << "write_bl failed with " << err << " " << strerror_r(-err, buf, sizeof(buf)) 
-	    << dendl;
+  int ret = bl.write_fd(fd);
+  if (ret) {
+    derr << "FileJournal::write_bl : write_fd failed: "
+	 << cpp_strerror(ret) << dendl;
+    return ret;
   }
   pos += bl.length();
+  return 0;
 }
 
 void FileJournal::do_write(bufferlist& bl)
@@ -694,7 +781,11 @@ void FileJournal::do_write(bufferlist& bl)
     dout(10) << "do_write wrapping, first bit at " << pos << " len " << first.length()
 	     << " second bit len " << second.length() << " (orig len " << bl.length() << ")" << dendl;
 
-    write_bl(pos, first);
+    if (write_bl(pos, first)) {
+      derr << "FileJournal::do_write: write_bl(pos=" << pos
+	   << ") failed" << dendl;
+      ceph_abort();
+    }
     assert(pos == header.max_size);
     if (hbp.length()) {
       // be sneaky: include the header in the second fragment
@@ -702,13 +793,28 @@ void FileJournal::do_write(bufferlist& bl)
       pos = 0;          // we included the header
     } else
       pos = get_top();  // no header, start after that
-    write_bl(pos, second);
+    if (write_bl(pos, second)) {
+      derr << "FileJournal::do_write: write_bl(pos=" << pos
+	   << ") failed" << dendl;
+      ceph_abort();
+    }
   } else {
     // header too?
-    if (hbp.length())
-      ::pwrite(fd, hbp.c_str(), hbp.length(), 0);
+    if (hbp.length()) {
+      if (TEMP_FAILURE_RETRY(::pwrite(fd, hbp.c_str(), hbp.length(), 0)) < 0) {
+	int err = errno;
+	derr << "FileJournal::do_write: pwrite(fd=" << fd
+	     << ", hbp.length=" << hbp.length() << ") failed :"
+	     << cpp_strerror(err) << dendl;
+	ceph_abort();
+      }
+    }
 
-    write_bl(pos, bl);
+    if (write_bl(pos, bl)) {
+      derr << "FileJournal::do_write: write_bl(pos=" << pos
+	   << ") failed" << dendl;
+      ceph_abort();
+    }
   }
 
   if (!directio) {
@@ -957,8 +1063,12 @@ void FileJournal::wrap_read_bl(off64_t& pos, int64_t olen, bufferlist& bl)
 #endif
     
     bufferptr bp = buffer::create(len);
-    int r = ::read(fd, bp.c_str(), len);
-    assert(r == len);
+    int r = safe_read_exact(fd, bp.c_str(), len);
+    if (r) {
+      derr << "FileJournal::wrap_read_bl: safe_read_exact returned "
+	   << r << dendl;
+      ceph_abort();
+    }
     bl.push_back(bp);
     pos += len;
     olen -= len;

@@ -56,14 +56,14 @@
 
 
 
-#include "config.h"
+#include "common/config.h"
 
 
 #define DOUT_SUBSYS mds
 #undef DOUT_COND
 #define DOUT_COND(l) l <= g_conf.debug_mds || l <= g_conf.debug_mds_migrator
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "mds" << mds->get_nodeid() << ".migrator "
+#define dout_prefix *_dout << "mds" << mds->get_nodeid() << ".migrator "
 
 /* This function DOES put the passed message before returning*/
 void Migrator::dispatch(Message *m)
@@ -178,6 +178,24 @@ void Migrator::handle_mds_failure_or_stop(int who)
   dout(5) << "handle_mds_failure_or_stop mds" << who << dendl;
 
   // check my exports
+
+  // first add an extra auth_pin on any freezes, so that canceling a
+  // nested freeze doesn't complete one further up the hierarchy and
+  // confuse the shit out of us.  we'll remove it after canceling the
+  // freeze.  this way no freeze completions run before we want them
+  // to.
+  list<CDir*> pinned_dirs;
+  for (map<CDir*,int>::iterator p = export_state.begin();
+       p != export_state.end();
+       ++p) {
+    if (p->second == EXPORT_FREEZING) {
+      CDir *dir = p->first;
+      dout(10) << "adding temp auth_pin on freezing " << *dir << dendl;
+      dir->auth_pin(this);
+      pinned_dirs.push_back(dir);
+    }
+  }
+
   map<CDir*,int>::iterator p = export_state.begin();
   while (p != export_state.end()) {
     map<CDir*,int>::iterator next = p;
@@ -238,6 +256,7 @@ void Migrator::handle_mds_failure_or_stop(int who)
 	cache->try_subtree_merge(dir);
 	export_unlock(dir);
 	export_state.erase(dir); // clean up
+	export_locks.erase(dir);
 	dir->state_clear(CDir::STATE_EXPORTING);
 	break;
 	
@@ -245,6 +264,7 @@ void Migrator::handle_mds_failure_or_stop(int who)
 	dout(10) << "export state=exporting : reversing, and unfreezing" << dendl;
 	export_reverse(dir);
 	export_state.erase(dir); // clean up
+	export_locks.erase(dir);
 	dir->state_clear(CDir::STATE_EXPORTING);
 	export_unlock(dir);
 	break;
@@ -409,6 +429,13 @@ void Migrator::handle_mds_failure_or_stop(int who)
     // next!
     q = next;
   }
+
+  while (!pinned_dirs.empty()) {
+    CDir *dir = pinned_dirs.front();
+    dout(10) << "removing temp auth_pin on " << *dir << dendl;
+    dir->auth_unpin(this);
+    pinned_dirs.pop_front();
+  }  
 }
 
 
@@ -521,7 +548,7 @@ void Migrator::maybe_do_queued_export()
     if (!dir) continue;
     if (!dir->is_auth()) continue;
 
-    dout(-7) << "nicely exporting to mds" << dest << " " << *dir << dendl;
+    dout(0) << "nicely exporting to mds" << dest << " " << *dir << dendl;
 
     export_dir(dir, dest);
   }
@@ -542,6 +569,32 @@ public:
       mig->export_frozen(ex);
   }
 };
+
+
+void Migrator::get_export_lock_set(CDir *dir, set<SimpleLock*>& locks)
+{
+  // path
+  vector<CDentry*> trace;
+  cache->make_trace(trace, dir->inode);
+  for (vector<CDentry*>::iterator it = trace.begin();
+       it != trace.end();
+       it++)
+    locks.insert(&(*it)->lock);
+
+  // bound dftlocks:
+  // NOTE: We need to take an rdlock on bounding dirfrags during
+  //  migration for a rather irritating reason: when we export the
+  //  bound inode, we need to send scatterlock state for the dirfrags
+  //  as well, so that the new auth also gets the correct info.  If we
+  //  race with a refragment, this info is useless, as we can't
+  //  redivvy it up.  And it's needed for the scatterlocks to work
+  //  properly: when the auth is in a sync/lock state it keeps each
+  //  dirfrag's portion in the local (auth OR replica) dirfrag.
+  set<CDir*> wouldbe_bounds;
+  cache->get_wouldbe_subtree_bounds(dir, wouldbe_bounds);
+  for (set<CDir*>::iterator p = wouldbe_bounds.begin(); p != wouldbe_bounds.end(); ++p)
+    locks.insert(&(*p)->get_inode()->dirfragtreelock);
+}
 
 
 /** export_dir(dir, dest)
@@ -580,11 +633,11 @@ void Migrator::export_dir(CDir *dir, int dest)
     return;
   }
   
-  // pin path?
-  vector<CDentry*> trace;
-  cache->make_trace(trace, dir->inode);
-  if (!mds->locker->dentry_can_rdlock_trace(trace)) {
-    dout(7) << "export_dir couldn't pin path, failing." << dendl;
+  // locks?
+  set<SimpleLock*> locks;
+  get_export_lock_set(dir, locks);
+  if (!mds->locker->rdlock_try_set(locks)) {
+    dout(7) << "export_dir can't rdlock needed locks, failing." << dendl;
     return;
   }
 
@@ -645,16 +698,13 @@ void Migrator::export_frozen(CDir *dir)
   assert(dir->get_cum_auth_pins() == 0);
 
   int dest = export_peer[dir];
-
-    // ok, try to grab all my locks.
-  
-  // pin path?
-  vector<CDentry*> trace;
-  cache->make_trace(trace, dir->inode);
-
   CInode *diri = dir->inode;
-  if (!mds->locker->dentry_can_rdlock_trace(trace)) {
-    dout(7) << "export_dir couldn't rdlock path or rd|wrlock parent inode file+nest+dftlock, failing. " 
+
+  // ok, try to grab all my locks.
+  set<SimpleLock*> locks;
+  get_export_lock_set(dir, locks);
+  if (!mds->locker->can_rdlock_set(locks)) {
+    dout(7) << "export_dir couldn't rdlock all needed locks, failing. " 
 	    << *diri << dendl;
 
     // .. unwind ..
@@ -669,10 +719,8 @@ void Migrator::export_frozen(CDir *dir)
     mds->send_message_mds(new MExportDirCancel(dir->dirfrag()), dest);
     return;
   }
-
-  dout(10) << " taking locks on path, parent inode scatterlocks" << dendl;
-  // rdlock path
-  mds->locker->dentry_anon_rdlock_trace_start(trace);
+  mds->locker->rdlock_take_set(locks);
+  export_locks[dir].swap(locks);
   
   cache->show_subtrees();
 
@@ -1364,10 +1412,7 @@ void Migrator::export_unlock(CDir *dir)
 {
   dout(10) << "export_unlock " << *dir << dendl;
 
-  // unpin the path
-  vector<CDentry*> trace;
-  cache->make_trace(trace, dir->inode);
-  mds->locker->dentry_anon_rdlock_trace_finish(trace);
+  mds->locker->rdlock_finish_set(export_locks[dir]);
 
   list<Context*> ls;
   mds->queue_waiters(ls);
@@ -1425,6 +1470,7 @@ void Migrator::export_finish(CDir *dir)
   // remove from exporting list, clean up state
   dir->state_clear(CDir::STATE_EXPORTING);
   export_state.erase(dir);
+  export_locks.erase(dir);
   export_peer.erase(dir);
   export_notify_ack_waiting.erase(dir);
 

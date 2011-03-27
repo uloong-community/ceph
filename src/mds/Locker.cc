@@ -52,14 +52,14 @@
 
 #include <errno.h>
 
-#include "config.h"
+#include "common/config.h"
 
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
 #define dout_prefix _prefix(mds)
 static ostream& _prefix(MDS *mds) {
-  return *_dout << dbeginl << "mds" << mds->get_nodeid() << ".locker ";
+  return *_dout << "mds" << mds->get_nodeid() << ".locker ";
 }
 
 /* This function DOES put the passed message before returning */
@@ -813,9 +813,10 @@ bool Locker::rdlock_try(SimpleLock *lock, client_t client, Context *con)
     return true;
 
   // wait!
-  dout(7) << "rdlock_try waiting on " << *lock << " on " << *lock->get_parent() << dendl;
-  if (con)
+  if (con) {
+    dout(7) << "rdlock_try waiting on " << *lock << " on " << *lock->get_parent() << dendl;
     lock->add_waiter(SimpleLock::WAIT_STABLE|SimpleLock::WAIT_RD, con);
+  }
   return false;
 }
 
@@ -908,6 +909,42 @@ void Locker::rdlock_finish(SimpleLock *lock, Mutation *mut)
   }
 }
 
+
+bool Locker::can_rdlock_set(set<SimpleLock*>& locks)
+{
+  dout(10) << "can_rdlock_set " << locks << dendl;
+  for (set<SimpleLock*>::iterator p = locks.begin(); p != locks.end(); ++p)
+    if (!(*p)->can_rdlock(-1)) {
+      dout(10) << "can_rdlock_set can't rdlock " << *p << " on " << *(*p)->get_parent() << dendl;
+      return false;
+    }
+  return true;
+}
+
+bool Locker::rdlock_try_set(set<SimpleLock*>& locks)
+{
+  dout(10) << "rdlock_try_set " << locks << dendl;
+  for (set<SimpleLock*>::iterator p = locks.begin(); p != locks.end(); ++p)
+    if (!rdlock_try(*p, -1, NULL)) {
+      dout(10) << "rdlock_try_set can't rdlock " << *p << " on " << *(*p)->get_parent() << dendl;
+      return false;
+    }
+  return true;
+}
+
+void Locker::rdlock_take_set(set<SimpleLock*>& locks)
+{
+  dout(10) << "rdlock_take_set " << locks << dendl;
+  for (set<SimpleLock*>::iterator p = locks.begin(); p != locks.end(); ++p)
+    (*p)->get_rdlock();
+}
+
+void Locker::rdlock_finish_set(set<SimpleLock*>& locks)
+{
+  dout(10) << "rdlock_finish_set " << locks << dendl;
+  for (set<SimpleLock*>::iterator p = locks.begin(); p != locks.end(); ++p)
+    rdlock_finish(*p, 0);
+}
 
 
 // ------------------
@@ -1205,14 +1242,9 @@ void Locker::file_update_finish(CInode *in, Mutation *mut, bool share, client_t 
     if (gather)
       eval_cap_gather(in);
   } else {
-    bool sup = false;  // avoid sending two caps msgs, one for cap expansion, one for file_max change.
     if (cap && (cap->wanted() & ~cap->pending())) {
       issue_caps(in, cap);
-      cap->inc_suppress();
-      sup = true;
     }
-    if (sup)
-      cap->dec_suppress();
   
     if (share && in->is_auth() && in->filelock.is_stable())
       share_inode_max_size(in);
@@ -2084,9 +2116,8 @@ void Locker::process_request_cap_release(MDRequest *mdr, client_t client, const 
 	  dn->remove_client_lease(l, this);
 	}
       } else {
-	stringstream ss;
-	ss << "client" << client << " released lease on dn " << dir->dirfrag() << "/" << dname << " which dne";
-	mds->logclient.log(LOG_WARN, ss);
+	mds->clog.warn() << "client" << client << " released lease on dn "
+	    << dir->dirfrag() << "/" << dname << " which dne\n";
      }
     }
   }
@@ -3185,51 +3216,6 @@ void Locker::simple_xlock(SimpleLock *lock)
 }
 
 
-
-
-// dentry specific helpers
-
-/** dentry_can_rdlock_trace
- * see if we can _anonymously_ rdlock an entire trace.  
- * if not, and req is specified, wait and retry that message.
- */
-bool Locker::dentry_can_rdlock_trace(vector<CDentry*>& trace) 
-{
-  // verify dentries are rdlockable.
-  // we do this because
-  // - we're being less aggressive about locks acquisition, and
-  // - we're not acquiring the locks in order!
-  for (vector<CDentry*>::iterator it = trace.begin();
-       it != trace.end();
-       it++) {
-    CDentry *dn = *it;
-    if (!dn->lock.can_rdlock(-1)) {
-      dout(10) << "can_rdlock_trace can't rdlock " << *dn << dendl;
-      return false;
-    }
-  }
-  return true;
-}
-
-void Locker::dentry_anon_rdlock_trace_start(vector<CDentry*>& trace)
-{
-  // grab dentry rdlocks
-  for (vector<CDentry*>::iterator it = trace.begin();
-       it != trace.end();
-       it++) {
-    dout(10) << "dentry_anon_rdlock_trace_start rdlocking " << (*it)->lock << " " << **it << dendl;
-    (*it)->lock.get_rdlock();
-  }
-}
-
-
-void Locker::dentry_anon_rdlock_trace_finish(vector<CDentry*>& trace)
-{
-  for (vector<CDentry*>::iterator it = trace.begin();
-       it != trace.end();
-       it++) 
-    rdlock_finish(&(*it)->lock, 0);
-}
 
 
 

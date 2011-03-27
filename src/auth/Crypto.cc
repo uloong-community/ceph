@@ -17,8 +17,12 @@
 #include <cryptopp/filters.h>
 
 #include "include/ceph_fs.h"
-#include "config.h"
+#include "common/config.h"
+#include "common/debug.h"
 #include "common/armor.h"
+#include "common/Clock.h"
+#include "common/hex.h"
+#include "common/safe_io.h"
 
 #include <errno.h>
 
@@ -26,21 +30,13 @@ using namespace CryptoPP;
 
 int get_random_bytes(char *buf, int len)
 {
-  char *t = buf;
-  int fd = ::open("/dev/urandom", O_RDONLY);
-  int l = len;
+  int fd = TEMP_FAILURE_RETRY(::open("/dev/urandom", O_RDONLY));
   if (fd < 0)
     return -errno;
-  while (l) {
-    int r = ::read(fd, t, l);
-    if (r < 0) {
-      ::close(fd);
-      return -errno;
-    }
-    t += r;
-    l -= r;
-  }
-  ::close(fd);
+  int ret = safe_read_exact(fd, buf, len);
+  if (ret)
+    return ret;
+  TEMP_FAILURE_RETRY(::close(fd));
   return 0;
 }
 
@@ -137,7 +133,7 @@ int CryptoAES::encrypt(bufferptr& secret, const bufferlist& in, bufferlist& out)
   const unsigned char *in_buf;
 
   if (secret.length() < AES_KEY_LEN) {
-    derr(0) << "key is too short" << dendl;
+    dout(0) << "key is too short" << dendl;
     return false;
   }
   string ciphertext;
