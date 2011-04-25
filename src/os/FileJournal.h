@@ -13,8 +13,8 @@
  */
 
 
-#ifndef CEPH_EBOFS_FILEJOURNAL_H
-#define CEPH_EBOFS_FILEJOURNAL_H
+#ifndef CEPH_FILEJOURNAL_H
+#define CEPH_FILEJOURNAL_H
 
 #include <deque>
 using std::deque;
@@ -117,6 +117,8 @@ private:
   
   // throttle
   Throttle throttle_ops, throttle_bytes;
+
+  void put_throttle(uint64_t ops, uint64_t bytes);
 
   // write thread
   Mutex write_lock;

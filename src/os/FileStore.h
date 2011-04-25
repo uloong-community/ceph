@@ -25,7 +25,6 @@
 #include "common/Mutex.h"
 
 #include "Fake.h"
-//#include "FakeStoreBDBCollections.h"
 
 #include <map>
 #include <deque>
@@ -33,6 +32,7 @@ using namespace std;
 
 #include <ext/hash_map>
 using namespace __gnu_cxx;
+
 
 // fake attributes in memory, if we need to.
 
@@ -205,10 +205,13 @@ class FileStore : public JournalingObjectStore {
 
   void _do_op(OpSequencer *o);
   void _finish_op(OpSequencer *o);
-  void queue_op(OpSequencer *osr, uint64_t op, list<Transaction*>& tls, Context *onreadable, Context *onreadable_sync);
-  void op_queue_throttle();
-  void _journaled_ahead(OpSequencer *osr, uint64_t op, list<Transaction*> &tls,
-			Context *onreadable, Context *ondisk, Context *onreadable_sync);
+  Op *build_op(list<Transaction*>& tls,
+	       Context *onreadable, Context *onreadable_sync);
+  void queue_op(OpSequencer *osr, Op *o);
+  void op_queue_reserve_throttle(Op *o);
+  void _op_queue_reserve_throttle(Op *o, const char *caller = 0);
+  void _op_queue_release_throttle(Op *o);
+  void _journaled_ahead(OpSequencer *osr, Op *o, Context *ondisk);
   friend class C_JournaledAhead;
 
   // flusher thread
@@ -228,8 +231,15 @@ class FileStore : public JournalingObjectStore {
 
   int open_journal();
 
+
+  ProfLogger *logger;
+
+public:
+  void start_logger(int whoami, utime_t tare);
+  void stop_logger();
+
  public:
-  FileStore(const char *base, const char *jdev);
+  FileStore(const std::string &base, const std::string &jdev);
 
   int _detect_fs();
   int _sanity_check_fs();
@@ -239,6 +249,7 @@ class FileStore : public JournalingObjectStore {
   int write_op_seq(int, uint64_t seq);
   int mount();
   int umount();
+  int get_max_object_name_length();
   int wipe_subvol(const char *s);
   int mkfs();
   int mkjournal();

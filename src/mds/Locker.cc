@@ -2265,7 +2265,7 @@ void Locker::_do_snap_update(CInode *in, snapid_t snap, int dirty, snapid_t foll
   mdcache->journal_dirty_inode(mut, &le->metablob, in, follows);
 
   mds->mdlog->submit_entry(le);
-  mds->mdlog->wait_for_sync(new C_Locker_FileUpdate_finish(this, in, mut, false,
+  mds->mdlog->wait_for_safe(new C_Locker_FileUpdate_finish(this, in, mut, false,
 							   client, NULL, ack));
 }
 
@@ -2484,7 +2484,7 @@ bool Locker::_do_cap_update(CInode *in, Capability *cap,
   mdcache->journal_dirty_inode(mut, &le->metablob, in, follows);
 
   mds->mdlog->submit_entry(le);
-  mds->mdlog->wait_for_sync(new C_Locker_FileUpdate_finish(this, in, mut, change_max, 
+  mds->mdlog->wait_for_safe(new C_Locker_FileUpdate_finish(this, in, mut, change_max, 
 							   client, cap, ack));
   // only flush immediately if the lock is unstable, or unissued caps are wanted, or max_size is 
   // changing
@@ -2812,21 +2812,28 @@ void Locker::handle_lock(MLock *m)
 // ==========================================================================
 // simple lock
 
-void Locker::handle_reqrdlock(SimpleLock *lock)
+/** This function may take a reference to m if it needs one, but does
+ * not put references. */
+void Locker::handle_reqrdlock(SimpleLock *lock, MLock *m)
 {
   MDSCacheObject *parent = lock->get_parent();
   if (parent->is_auth() &&
-      lock->is_stable() &&
       lock->get_state() != LOCK_SYNC &&
       !parent->is_frozen()) {
     dout(7) << "handle_reqrdlock got rdlock request on " << *lock
 	    << " on " << *parent << dendl;
     assert(parent->is_auth()); // replica auth pinned if they're doing this!
-    simple_sync(lock);
+    if (lock->is_stable()) {
+      simple_sync(lock);
+    } else {
+      dout(7) << "handle_reqrdlock delaying request until lock is stable" << dendl;
+      lock->add_waiter(SimpleLock::WAIT_STABLE | MDSCacheObject::WAIT_UNFREEZE,
+                       new C_MDS_RetryMessage(mds, m->get()));
+    }
   } else {
-    dout(7) << "handle_reqrdlock ignoring rdlock request on " << *lock
+    dout(7) << "handle_reqrdlock dropping rdlock request on " << *lock
 	    << " on " << *parent << dendl;
-    // replica will retry.
+    // replica should retry
   }
 }
 
@@ -2894,7 +2901,7 @@ void Locker::handle_simple_lock(SimpleLock *lock, MLock *m)
     break;
 
   case LOCK_AC_REQRDLOCK:
-    handle_reqrdlock(lock);
+    handle_reqrdlock(lock, m);
     break;
 
   }
@@ -3291,7 +3298,7 @@ void Locker::scatter_writebehind(ScatterLock *lock)
   in->finish_scatter_gather_update_accounted(lock->get_type(), mut, &le->metablob);
 
   mds->mdlog->submit_entry(le);
-  mds->mdlog->wait_for_sync(new C_Locker_ScatterWB(this, lock, mut));
+  mds->mdlog->wait_for_safe(new C_Locker_ScatterWB(this, lock, mut));
 }
 
 void Locker::scatter_writebehind_finish(ScatterLock *lock, Mutation *mut)
@@ -3710,9 +3717,9 @@ void Locker::file_eval(ScatterLock *lock, bool *need_issue)
   // * -> sync?
   else if (lock->get_state() != LOCK_SYNC &&
 	   !lock->is_wrlocked() &&   // drain wrlocks first!
-	   !in->filelock.is_waiter_for(SimpleLock::WAIT_WR) &&
+	   !lock->is_waiter_for(SimpleLock::WAIT_WR) &&
 	   !(wanted & (CEPH_CAP_GWR|CEPH_CAP_GBUFFER)) &&
-	   !((in->get_state() == LOCK_MIX) &&
+	   !((lock->get_state() == LOCK_MIX) &&
 	     in->is_dir() && in->has_subtree_root_dirfrag())  // if we are a delegation point, stay where we are
 	   //((wanted & CEPH_CAP_RD) || 
 	   //in->is_replicated() || 
@@ -4079,7 +4086,7 @@ void Locker::handle_file_lock(ScatterLock *lock, MLock *m)
     break;
 
   case LOCK_AC_REQRDLOCK:
-    handle_reqrdlock(lock);
+    handle_reqrdlock(lock, m);
     break;
 
   case LOCK_AC_NUDGE:

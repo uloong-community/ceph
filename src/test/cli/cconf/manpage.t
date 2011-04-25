@@ -9,13 +9,13 @@
   > 
   > [osd]
   > 	osd data = /mnt/osd$id
-  > [osd3]
+  > [osd.3]
   > 	host = cosd3
   > EOF
 
 To extract the value of the "osd data" option for the osd0 daemon,
 
-  $ cconf -c foo.conf "osd data" -i 0 -t osd
+  $ cconf -c foo.conf "osd data" --name osd.0
   /mnt/osd0
 
 This is equivalent to doing specifying sections [osd0], [osd.0],
@@ -30,4 +30,4 @@ To list all sections that begin with osd:
 
   $ cconf -c foo.conf -l osd
   osd
-  osd3
+  osd.3
