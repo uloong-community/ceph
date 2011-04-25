@@ -14,6 +14,7 @@
 
 #include "common/config.h"
 #include "common/DoutStreambuf.h"
+#include "common/entity_name.h"
 #include "common/errno.h"
 #include "common/Mutex.h"
 #include "common/safe_io.h"
@@ -47,24 +48,6 @@ static bool fd_is_open(int fd)
   char buf;
   ssize_t res = TEMP_FAILURE_RETRY(write(fd, &buf, 0));
   return (res == 0);
-}
-
-static bool empty(const char *str)
-{
-  if (!str)
-    return true;
-  if (!str[0])
-    return true;
-  return false;
-}
-
-static string cpp_str(const char *str)
-{
-  if (!str)
-    return "(NULL)";
-  if (str[0] == '\0')
-    return "(empty)";
-  return str;
 }
 
 static std::string normalize_relative(const char *from)
@@ -278,7 +261,7 @@ void DoutStreambuf<charT, traits>::read_global_config()
     }
   }
 
-  if ((!empty(g_conf.log_file)) || (!empty(g_conf.log_dir))) {
+  if ((!g_conf.log_file.empty()) || (!g_conf.log_dir.empty())) {
     if (_read_ofile_config() == 0) {
       flags |= DOUTSB_FLAG_OFILE;
     }
@@ -354,7 +337,8 @@ int DoutStreambuf<charT, traits>::create_rank_symlink(int n)
 
   ostringstream rss;
   std::string symlink_dir(_get_symlink_dir());
-  rss << symlink_dir << "/" << g_conf.type << "." << n;
+  rss << symlink_dir << "/" << g_conf.name.get_type_name() << "." << n;
+
   string rsym_path_(rss.str());
   int ret = create_symlink(opath, rsym_path_);
   if (ret) {
@@ -376,8 +360,8 @@ std::string DoutStreambuf<charT, traits>::config_to_str() const
   ostringstream oss;
   oss << "g_conf.log_to_stderr = " << g_conf.log_to_stderr << "\n";
   oss << "g_conf.log_to_syslog = " << g_conf.log_to_syslog << "\n";
-  oss << "g_conf.log_file = '" << cpp_str(g_conf.log_file) << "'\n";
-  oss << "g_conf.log_dir = '" << cpp_str(g_conf.log_dir) << "'\n";
+  oss << "g_conf.log_file = '" << g_conf.log_file << "'\n";
+  oss << "g_conf.log_dir = '" << g_conf.log_dir << "'\n";
   oss << "g_conf.g_conf.log_per_instance = '"
       << g_conf.log_per_instance << "'\n";
   oss << "flags = 0x" << std::hex << flags << std::dec << "\n";
@@ -441,15 +425,22 @@ std::string DoutStreambuf<charT, traits>::_calculate_opath() const
   // should hold the dout_lock here
 
   // If g_conf.log_file was specified, that takes the highest priority
-  if (!empty(g_conf.log_file)) {
-    return normalize_relative(g_conf.log_file);
+  if (!g_conf.log_file.empty()) {
+    string log_file(normalize_relative(g_conf.log_file.c_str()));
+    if (g_conf.log_per_instance) {
+      ostringstream oss;
+      oss << log_file << "." << getpid();
+      return oss.str();
+    }
+    else
+      return log_file;
   }
 
   string log_dir;
-  if (empty(g_conf.log_dir))
+  if (g_conf.log_dir.empty())
     log_dir = normalize_relative(".");
   else
-    log_dir = normalize_relative(g_conf.log_dir);
+    log_dir = normalize_relative(g_conf.log_dir.c_str());
 
   if (g_conf.log_per_instance) {
     char hostname[255];
@@ -468,7 +459,7 @@ std::string DoutStreambuf<charT, traits>::_calculate_opath() const
   }
   else {
     ostringstream oss;
-    oss << log_dir << "/" << g_conf.type << "." << g_conf.id << ".log";
+    oss << log_dir << "/" << g_conf.name.to_str() << ".log";
     return oss.str();
   }
 }
@@ -476,8 +467,8 @@ std::string DoutStreambuf<charT, traits>::_calculate_opath() const
 template <typename charT, typename traits>
 std::string DoutStreambuf<charT, traits>::_get_symlink_dir() const
 {
-  if (!empty(g_conf.log_sym_dir))
-    return normalize_relative(g_conf.log_sym_dir);
+  if (!g_conf.log_sym_dir.empty())
+    return normalize_relative(g_conf.log_sym_dir.c_str());
   else
     return get_dirname(opath);
 }
@@ -497,11 +488,11 @@ int DoutStreambuf<charT, traits>::_read_ofile_config()
     return 1;
   }
 
-  if (empty(g_conf.log_file) && g_conf.log_per_instance) {
+  if (g_conf.log_per_instance) {
     // Calculate instance symlink path (isym_path)
     ostringstream iss;
     std::string symlink_dir(_get_symlink_dir());
-    iss << symlink_dir << "/" << g_conf.type << "." << g_conf.id;
+    iss << symlink_dir << "/" << g_conf.name.to_str();
     isym_path = iss.str();
 
     // Rotate isym_path

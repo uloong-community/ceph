@@ -13,30 +13,12 @@
  */
 
 #define __STDC_FORMAT_MACROS
-#include "common/config.h"
-
-#include "common/common_init.h"
-#include "common/ceph_argparse.h"
 #include "common/Cond.h"
+#include "common/errno.h"
 #include "include/rbd/librbd.hpp"
-#include "include/byteorder.h"
-
-#include "include/intarith.h"
 
 #include <errno.h>
 #include <inttypes.h>
-#include <iostream>
-#include <stdlib.h>
-#include <sys/types.h>
-#include <time.h>
-
-#include <sys/ioctl.h>
-
-#include "include/rbd_types.h"
-
-#include <linux/fs.h>
-
-#include "include/fiemap.h"
 
 #define DOUT_SUBSYS rbd
 #undef dout_prefix
@@ -52,24 +34,25 @@ namespace librbd {
   class WatchCtx;
 
   struct SnapInfo {
-    librados::snap_t id;
+    snap_t id;
     uint64_t size;
-    SnapInfo(librados::snap_t _id, uint64_t _size) : id(_id), size(_size) {};
+    SnapInfo(snap_t _id, uint64_t _size) : id(_id), size(_size) {};
   };
 
   struct ImageCtx {
     struct rbd_obj_header_ondisk header;
     ::SnapContext snapc;
-    vector<librados::snap_t> snaps;
+    vector<snap_t> snaps;
     std::map<std::string, struct SnapInfo> snaps_by_name;
     uint64_t snapid;
     std::string name;
+    std::string snapname;
     IoCtx data_ctx, md_ctx;
     WatchCtx *wctx;
     bool needs_refresh;
     Mutex lock;
 
-    ImageCtx(std::string imgname, IoCtx& p) : snapid(0),
+    ImageCtx(std::string imgname, IoCtx& p) : snapid(CEPH_NOSNAP),
 					      name(imgname),
 					      needs_refresh(true),
 					      lock("librbd::ImageCtx::lock") {
@@ -84,14 +67,29 @@ namespace librbd {
     {
       std::map<std::string, struct SnapInfo>::iterator it = snaps_by_name.find(snap_name);
       if (it != snaps_by_name.end()) {
+	snapname = snap_name;
 	snapid = it->second.id;
 	return 0;
       }
-      snapid = 0;
+      snap_unset();
       return -ENOENT;
     }
 
-    void add_snap(std::string snap_name, librados::snap_t id, uint64_t size)
+    void snap_unset()
+    {
+      snapid = CEPH_NOSNAP;
+      snapname = "";
+    }
+
+    snap_t get_snapid(std::string snap_name)
+    {
+      std::map<std::string, struct SnapInfo>::iterator it = snaps_by_name.find(snap_name);
+      if (it != snaps_by_name.end())
+	return it->second.id;
+      return CEPH_NOSNAP;
+    }
+
+    void add_snap(std::string snap_name, snap_t id, uint64_t size)
     {
       snapc.snaps.push_back(id);
       snaps.push_back(id);
@@ -237,13 +235,14 @@ namespace librbd {
   int write_header(IoCtx& io_ctx, string& md_oid, bufferlist& header);
   int tmap_set(IoCtx& io_ctx, string& imgname);
   int tmap_rm(IoCtx& io_ctx, string& imgname);
-  int rollback_image(ImageCtx *ictx, const char *snap_name);
+  int rollback_image(ImageCtx *ictx, uint64_t snapid);
   void image_info(rbd_obj_header_ondisk& header, image_info_t& info, size_t info_size);
   string get_block_oid(rbd_obj_header_ondisk *header, uint64_t num);
   uint64_t get_max_block(rbd_obj_header_ondisk *header);
   uint64_t get_block_size(rbd_obj_header_ondisk *header);
   uint64_t get_block_num(rbd_obj_header_ondisk *header, uint64_t ofs);
   uint64_t get_block_ofs(rbd_obj_header_ondisk *header, uint64_t ofs);
+  int check_io(ImageCtx *ictx, uint64_t off, uint64_t len);
   int init_rbd_info(struct rbd_info *info);
   void init_rbd_header(struct rbd_obj_header_ondisk& ondisk,
 			      uint64_t size, int *order, uint64_t bid);
@@ -277,7 +276,7 @@ void WatchCtx::invalidate()
 void WatchCtx::notify(uint8_t opcode, uint64_t ver)
 {
   Mutex::Locker l(lock);
-  cout <<  " got notification opcode=" << (int)opcode << " ver=" << ver << " cookie=" << cookie << std::endl;
+  dout(1) <<  " got notification opcode=" << (int)opcode << " ver=" << ver << " cookie=" << cookie << dendl;
   if (valid) {
     Mutex::Locker lictx(ictx->lock);
     ictx->needs_refresh = true;
@@ -324,8 +323,8 @@ void image_info(rbd_obj_header_ondisk& header, image_info_t& info, size_t infosi
 
 string get_block_oid(rbd_obj_header_ondisk *header, uint64_t num)
 {
-  char o[RBD_MAX_SEG_NAME_SIZE];
-  snprintf(o, RBD_MAX_SEG_NAME_SIZE,
+  char o[RBD_MAX_BLOCK_NAME_SIZE];
+  snprintf(o, RBD_MAX_BLOCK_NAME_SIZE,
        "%s.%012" PRIx64, header->block_name, num);
   return o;
 }
@@ -375,7 +374,7 @@ void trim_image(IoCtx& io_ctx, rbd_obj_header_ondisk *header, uint64_t newsize)
     string oid = get_block_oid(header, i);
     io_ctx.remove(oid);
     if ((i & 127) == 0) {
-      dout(2) << "\r\t" << i << "/" << numseg << dendl;
+      dout(2) << "\t" << i << "/" << numseg << dendl;
     }
   }
 }
@@ -505,14 +504,15 @@ int tmap_rm(IoCtx& io_ctx, string& imgname)
   return io_ctx.tmap_update(RBD_DIRECTORY, cmdbl);
 }
 
-int rollback_image(ImageCtx *ictx, const char *snap_name)
+int rollback_image(ImageCtx *ictx, uint64_t snapid)
 {
   uint64_t numseg = get_max_block(&(ictx->header));
 
   for (uint64_t i = 0; i < numseg; i++) {
     int r;
     string oid = get_block_oid(&(ictx->header), i);
-    r = ictx->data_ctx.rollback(oid, snap_name);
+    r = ictx->data_ctx.selfmanaged_snap_rollback(oid, snapid);
+    dout(10) << "selfmanaged_snap_rollback on " << oid << " to " << snapid << " returned " << r << dendl;
     if (r < 0 && r != -ENOENT)
       return r;
   }
@@ -521,6 +521,8 @@ int rollback_image(ImageCtx *ictx, const char *snap_name)
 
 int list(IoCtx& io_ctx, std::vector<std::string>& names)
 {
+  dout(20) << "list " << &io_ctx << dendl;
+
   bufferlist bl;
   int r = io_ctx.read(RBD_DIRECTORY, bl, 0, 0);
   if (r < 0)
@@ -538,55 +540,57 @@ int list(IoCtx& io_ctx, std::vector<std::string>& names)
 
 int snap_create(ImageCtx *ictx, const char *snap_name)
 {
+  dout(20) << "snap_create " << ictx << " " << snap_name << dendl;
+
   int r = ictx_check(ictx);
+  if (r < 0)
+    return r;
+
+  r = add_snap(ictx, snap_name);
   if (r < 0)
     return r;
 
   string md_oid = ictx->name;
   md_oid += RBD_SUFFIX;
 
-  r = ictx->data_ctx.selfmanaged_snap_set_write_ctx(ictx->snapc.seq, ictx->snaps);
-  if (r < 0)
-    return r;
-
-  ictx->data_ctx.snap_set_read(CEPH_NOSNAP);
-  r = add_snap(ictx, snap_name);
   notify_change(ictx->md_ctx, md_oid, NULL, ictx);
-  return r;
+
+  return 0;
 }
 
 int snap_remove(ImageCtx *ictx, const char *snap_name)
 {
+  dout(20) << "snap_remove " << ictx << " " << snap_name << dendl;
+
   int r = ictx_check(ictx);
   if (r < 0)
     return r;
 
+  snap_t snapid = ictx->get_snapid(snap_name);
+  if (snapid == CEPH_NOSNAP)
+    return -ENOENT;
+
   string md_oid = ictx->name;
   md_oid += RBD_SUFFIX;
-
-  r = ictx->snap_set(snap_name);
-  if (r < 0)
-    return r;
-
-  r = ictx->data_ctx.selfmanaged_snap_set_write_ctx(ictx->snapc.seq, ictx->snaps);
-  if (r < 0)
-    return r;
-
-  ictx->data_ctx.snap_set_read(ictx->snapid);
 
   r = rm_snap(ictx->md_ctx, md_oid, snap_name);
   if (r < 0)
     return r;
 
-  r = ictx->data_ctx.selfmanaged_snap_remove(ictx->snapid);
+  r = ictx->data_ctx.selfmanaged_snap_remove(snapid);
+  if (r < 0)
+    return r;
+
   notify_change(ictx->md_ctx, md_oid, NULL, ictx);
 
-  return r;
+  return 0;
 }
 
 int create(IoCtx& io_ctx, string& md_oid, const char *imgname,
 			      uint64_t size, int *order)
 {
+  dout(20) << "create " << &io_ctx << " name = " << imgname << " size = " << size << dendl;
+
   // make sure it doesn't already exist
   int r = io_ctx.stat(md_oid, NULL, NULL);
   if (r == 0) {
@@ -633,6 +637,8 @@ int create(IoCtx& io_ctx, string& md_oid, const char *imgname,
 
 int rename(IoCtx& io_ctx, const char *srcname, const char *dstname)
 {
+  dout(20) << "rename " << &io_ctx << " " << srcname << " -> " << dstname << dendl;
+
   string md_oid = srcname;
   md_oid += RBD_SUFFIX;
   string dst_md_oid = dstname;
@@ -677,6 +683,8 @@ int rename(IoCtx& io_ctx, const char *srcname, const char *dstname)
 
 int info(ImageCtx *ictx, image_info_t& info, size_t infosize)
 {
+  dout(20) << "info " << ictx << dendl;
+
   int r = ictx_check(ictx);
   if (r < 0)
     return r;
@@ -686,6 +694,8 @@ int info(ImageCtx *ictx, image_info_t& info, size_t infosize)
 
 int remove(IoCtx& io_ctx, const char *imgname)
 {
+  dout(20) << "remove " << &io_ctx << " " << imgname << dendl;
+
   string md_oid = imgname;
   md_oid += RBD_SUFFIX;
 
@@ -693,7 +703,7 @@ int remove(IoCtx& io_ctx, const char *imgname)
   int r = read_header(io_ctx, md_oid, &header, NULL);
   if (r >= 0) {
     trim_image(io_ctx, &header, 0);
-    dout(2) << "\rremoving header..." << dendl;
+    dout(2) << "removing header..." << dendl;
     io_ctx.remove(md_oid);
   }
 
@@ -714,6 +724,8 @@ int remove(IoCtx& io_ctx, const char *imgname)
 
 int resize(ImageCtx *ictx, uint64_t size)
 {
+  dout(20) << "resize " << ictx << " " << ictx->header.image_size << " -> " << size << dendl;
+
   int r = ictx_check(ictx);
   if (r < 0)
     return r;
@@ -755,6 +767,8 @@ int resize(ImageCtx *ictx, uint64_t size)
 
 int snap_list(ImageCtx *ictx, std::vector<snap_info_t>& snaps)
 {
+  dout(20) << "snap_list " << ictx << dendl;
+
   int r = ictx_check(ictx);
   if (r < 0)
     return r;
@@ -816,14 +830,29 @@ int rm_snap(IoCtx& io_ctx, string& md_oid, const char *snap_name)
 
 int ictx_check(ImageCtx *ictx)
 {
+  dout(20) << "ictx_check " << ictx << dendl;
   ictx->lock.Lock();
   bool needs_refresh = ictx->needs_refresh;
   ictx->lock.Unlock();
 
-  int r = 0;
-  if (needs_refresh)
-    r = ictx_refresh(ictx, NULL);
-  return r;
+  if (needs_refresh) {
+    const char *snap = NULL;
+    if (ictx->snapid != CEPH_NOSNAP)
+      snap = ictx->snapname.c_str();
+
+    int r = ictx_refresh(ictx, snap);
+    if (r < 0) {
+      derr << "Error re-reading rbd header: " << cpp_strerror(-r) << dendl;
+      return r;
+    }
+
+    // check if the snapshot at which we were reading was removed
+    if (snap && ictx->snapname != snap) {
+      derr << "tried to read from a snapshot that no longer exists: " << snap << dendl;
+      return -ENOENT;
+    }
+  }
+  return 0;
 }
 
 int ictx_refresh(ImageCtx *ictx, const char *snap_name)
@@ -832,12 +861,22 @@ int ictx_refresh(ImageCtx *ictx, const char *snap_name)
   string md_oid = ictx->name;
   md_oid += RBD_SUFFIX;
 
+  if (snap_name) {
+    dout(20) << "ictx_refresh " << ictx << " snap = " << snap_name << dendl;
+  } else {
+    dout(20) << "ictx_refresh " << ictx << " no snap" << dendl;
+  }
+
   int r = read_header(ictx->md_ctx, md_oid, &(ictx->header), NULL);
-  if (r < 0)
+  if (r < 0) {
+    derr << "Error reading header: " << cpp_strerror(-r) << dendl;
     return r;
+  }
   r = ictx->md_ctx.exec(md_oid, "rbd", "snap_list", bl, bl2);
-  if (r < 0)
+  if (r < 0) {
+    derr << "Error listing snapshots: " << cpp_strerror(-r) << dendl;
     return r;
+  }
 
   ictx->snaps.clear();
   ictx->snapc.snaps.clear();
@@ -847,7 +886,6 @@ int ictx_refresh(ImageCtx *ictx, const char *snap_name)
   bufferlist::iterator iter = bl2.begin();
   ::decode(ictx->snapc.seq, iter);
   ::decode(num_snaps, iter);
-  ictx->snapid = 0;
   for (uint32_t i=0; i < num_snaps; i++) {
     uint64_t id, image_size;
     string s;
@@ -863,11 +901,15 @@ int ictx_refresh(ImageCtx *ictx, const char *snap_name)
   }
 
   if (snap_name) {
-    ictx->snap_set(snap_name);
-    if (!ictx->snapid) {
-      return -ENOENT;
+    r = ictx->snap_set(snap_name);
+    if (r < 0) {
+      derr << "could not set snap to " << snap_name << ": " << cpp_strerror(-r) << dendl;
+      return r;
     }
+    ictx->data_ctx.snap_set_read(ictx->snapid);
   }
+
+  ictx->data_ctx.selfmanaged_snap_set_write_ctx(ictx->snapc.seq, ictx->snaps);
 
   ictx->lock.Lock();
   ictx->needs_refresh = false;
@@ -878,24 +920,32 @@ int ictx_refresh(ImageCtx *ictx, const char *snap_name)
 
 int snap_rollback(ImageCtx *ictx, const char *snap_name)
 {
+  dout(20) << "snap_rollback " << ictx << " snap = " << snap_name << dendl;
+
   int r = ictx_check(ictx);
   if (r < 0)
     return r;
+
+  snap_t snapid = ictx->get_snapid(snap_name);
+  if (snapid == CEPH_NOSNAP) {
+    derr << "No such snapshot found." << dendl;
+    return -ENOENT;
+  }
+
+  r = rollback_image(ictx, snapid);
+  if (r < 0) {
+    derr << "Error rolling back image: " << cpp_strerror(-r) << dendl;
+    return r;
+  }
+
+  // refresh without setting the snapid we read from
+  ictx_refresh(ictx, NULL);
+  snap_t new_snapid = ictx->get_snapid(snap_name);
+  dout(20) << "snapid is " << ictx->snapid << " new snapid is " << new_snapid << dendl;
+
   string md_oid = ictx->name;
   md_oid += RBD_SUFFIX;
-
-  r = ictx->snap_set(snap_name);
-  if (r < 0)
-    return r;
-
-  r = ictx->data_ctx.selfmanaged_snap_set_write_ctx(ictx->snapc.seq, ictx->snaps);
-  if (r < 0)
-    return r;
-
-  ictx->data_ctx.snap_set_read(ictx->snapid);
-  r = rollback_image(ictx, snap_name);
-  if (r < 0)
-    return r;
+  notify_change(ictx->md_ctx, md_oid, NULL, ictx);
 
   return 0;
 }
@@ -969,19 +1019,16 @@ done:
 
 int snap_set(ImageCtx *ictx, const char *snap_name)
 {
+  dout(20) << "snap_set " << ictx << " snap = " << (snap_name ? snap_name : "NULL") << dendl;
+
   int r = ictx_check(ictx);
   if (r < 0)
     return r;
-  string md_oid = ictx->name;
-  md_oid += RBD_SUFFIX;
 
-  r = ictx->snap_set(snap_name);
-  if (r < 0)
-    return r;
-
-  r = ictx->data_ctx.selfmanaged_snap_set_write_ctx(ictx->snapc.seq, ictx->snaps);
-  if (r < 0)
-    return r;
+  if (snap_name)
+    ictx->snap_set(snap_name);
+  else
+    ictx->snap_unset();
 
   ictx->data_ctx.snap_set_read(ictx->snapid);
 
@@ -990,6 +1037,10 @@ int snap_set(ImageCtx *ictx, const char *snap_name)
 
 int open_image(IoCtx& io_ctx, ImageCtx *ictx, const char *name, const char *snap_name)
 {
+  string sn = snap_name ? snap_name : "NULL";
+  dout(20) << "open_image " << &io_ctx << " ictx =  " << ictx
+	   << " name =  " << name << " snap_name = " << (snap_name ? snap_name : "NULL") << dendl;
+
   int r = ictx_refresh(ictx, snap_name);
   if (r < 0)
     return r;
@@ -1004,9 +1055,11 @@ int open_image(IoCtx& io_ctx, ImageCtx *ictx, const char *name, const char *snap
   r = ictx->md_ctx.watch(md_oid, 0, &(wctx->cookie), wctx);
   return r;
 }
-// looks like too many puts are being done
+
 void close_image(ImageCtx *ictx)
 {
+  dout(20) << "close_image " << ictx << dendl;
+
   string md_oid = ictx->name;
   md_oid += RBD_SUFFIX;
 
@@ -1021,7 +1074,13 @@ int64_t read_iterate(ImageCtx *ictx, uint64_t off, size_t len,
 		     int (*cb)(uint64_t, size_t, const char *, void *),
 		     void *arg)
 {
+  dout(20) << "read_iterate " << ictx << " off = " << off << " len = " << len << dendl;
+
   int r = ictx_check(ictx);
+  if (r < 0)
+    return r;
+
+  r = check_io(ictx, off, len);
   if (r < 0)
     return r;
 
@@ -1104,10 +1163,16 @@ ssize_t read(ImageCtx *ictx, uint64_t ofs, size_t len, char *buf)
 
 ssize_t write(ImageCtx *ictx, uint64_t off, size_t len, const char *buf)
 {
+  dout(20) << "write " << ictx << " off = " << off << " len = " << len << dendl;
+
   if (!len)
     return 0;
 
   int r = ictx_check(ictx);
+  if (r < 0)
+    return r;
+
+  r = check_io(ictx, off, len);
   if (r < 0)
     return r;
 
@@ -1206,11 +1271,21 @@ void rados_cb(rados_completion_t c, void *arg)
   dout(10) << "rados_cb" << dendl;
   AioBlockCompletion *block_completion = (AioBlockCompletion *)arg;
   block_completion->complete(rados_aio_get_return_value(c));
+  delete block_completion;
+}
+
+int check_io(ImageCtx *ictx, uint64_t off, uint64_t len)
+{
+  if ((uint64_t)(off + len) > (uint64_t)ictx->header.image_size)
+    return -EINVAL;
+  return 0;
 }
 
 int aio_write(ImageCtx *ictx, uint64_t off, size_t len, const char *buf,
 			         AioCompletion *c)
 {
+  dout(20) << "aio_write " << ictx << " off = " << off << " len = " << len << dendl;
+
   if (!len)
     return 0;
 
@@ -1224,8 +1299,9 @@ int aio_write(ImageCtx *ictx, uint64_t off, size_t len, const char *buf,
   uint64_t block_size = get_block_size(&ictx->header);
   uint64_t left = len;
 
-  if (off + len > ictx->header.image_size)
-    return -EINVAL;
+  r = check_io(ictx, off, len);
+  if (r < 0)
+    return r;
 
   for (uint64_t i = start_block; i <= end_block; i++) {
     bufferlist bl;
@@ -1238,6 +1314,7 @@ int aio_write(ImageCtx *ictx, uint64_t off, size_t len, const char *buf,
     librados::AioCompletion *rados_completion =
       Rados::aio_create_completion(block_completion, NULL, rados_cb);
     r = ictx->data_ctx.aio_write(oid, rados_completion, bl, write_len, block_ofs);
+    rados_completion->release();
     if (r < 0)
       goto done;
     total_write += write_len;
@@ -1254,13 +1331,20 @@ void rados_aio_sparse_read_cb(rados_completion_t c, void *arg)
   dout(10) << "rados_aio_sparse_read_cb" << dendl;
   AioBlockCompletion *block_completion = (AioBlockCompletion *)arg;
   block_completion->complete(rados_aio_get_return_value(c));
+  delete block_completion;
 }
 
 int aio_read(ImageCtx *ictx, uint64_t off, size_t len,
 				char *buf,
                                 AioCompletion *c)
 {
+  dout(20) << "aio_read " << ictx << " off = " << off << " len = " << len << dendl;
+
   int r = ictx_check(ictx);
+  if (r < 0)
+    return r;
+
+  r = check_io(ictx, off, len);
   if (r < 0)
     return r;
 
@@ -1288,6 +1372,7 @@ int aio_read(ImageCtx *ictx, uint64_t off, size_t len,
     r = ictx->data_ctx.aio_sparse_read(oid, rados_completion,
 				       &block_completion->m, &block_completion->data_bl,
 				       read_len, block_ofs);
+    rados_completion->release();
     if (r < 0 && r == -ENOENT)
       r = 0;
     if (r < 0) {
@@ -1392,6 +1477,7 @@ void RBD::AioCompletion::release()
 {
   librbd::AioCompletion *c = (librbd::AioCompletion *)pc;
   c->release();
+  delete this;
 }
 
 /*

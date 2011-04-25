@@ -11,6 +11,8 @@
 
 #include "librados.h"
 
+struct md_config_t;
+
 namespace librados
 {
   using ceph::bufferlist;
@@ -18,6 +20,7 @@ namespace librados
   class AioCompletionImpl;
   class IoCtx;
   class IoCtxImpl;
+  class ObjectOperationImpl;
   class ObjListCtx;
   class RadosClient;
 
@@ -69,6 +72,7 @@ namespace librados
 
   class WatchCtx {
   public:
+    virtual ~WatchCtx();
     virtual void notify(uint8_t opcode, uint64_t ver) = 0;
   };
 
@@ -84,6 +88,38 @@ namespace librados
     int get_version();
     void release();
     AioCompletionImpl *pc;
+  };
+
+  /*
+   * ObjectOperation : compount object operation
+   * Batch multiple object operations into a single request, to be applied
+   * atomically.
+   */
+  class ObjectOperation
+  {
+  public:
+    ObjectOperation();
+    ~ObjectOperation();
+
+    void create(bool exclusive);
+    void write(uint64_t off, const bufferlist& bl);
+    void write_full(const bufferlist& bl);
+    void append(const bufferlist& bl);
+    void remove();
+    void truncate(uint64_t off);
+    void zero(uint64_t off, uint64_t len);
+    void rmxattr(const char *name);
+    void setxattr(const char *name, const bufferlist& bl);
+    void tmap_update(const bufferlist& cmdbl);
+
+    void exec(const char *cls, const char *method, bufferlist& bl);
+
+  private:
+    ObjectOperationImpl *impl;
+    ObjectOperation(const ObjectOperation& rhs);
+    ObjectOperation& operator=(const ObjectOperation& rhs);
+    friend class IoCtx;
+    friend class Rados;
   };
 
   /* IoCtx : This is a context in which we can perform I/O.
@@ -118,6 +154,7 @@ namespace librados
     int create(const std::string& oid, bool exclusive);
 
     int write(const std::string& oid, bufferlist& bl, size_t len, uint64_t off);
+    int append(const std::string& oid, bufferlist& bl, size_t len);
     int write_full(const std::string& oid, bufferlist& bl);
     int read(const std::string& oid, bufferlist& bl, size_t len, uint64_t off);
     int remove(const std::string& oid);
@@ -160,6 +197,8 @@ namespace librados
 
     int selfmanaged_snap_remove(uint64_t snapid);
 
+    int selfmanaged_snap_rollback(const std::string& oid, uint64_t snapid);
+
     ObjectIterator objects_begin();
     const ObjectIterator& objects_end() const;
 
@@ -172,7 +211,13 @@ namespace librados
 			size_t len, uint64_t off);
     int aio_write(const std::string& oid, AioCompletion *c, const bufferlist& bl,
 		  size_t len, uint64_t off);
+    int aio_append(const std::string& oid, AioCompletion *c, const bufferlist& bl,
+		  size_t len);
     int aio_write_full(const std::string& oid, AioCompletion *c, const bufferlist& bl);
+
+    // compound object operations
+    int operate(const std::string& oid, ObjectOperation *op, bufferlist *pbl);
+    int aio_operate(const std::string& oid, AioCompletion *c, ObjectOperation *op, bufferlist *pbl);
 
     // watch/notify
     int watch(const std::string& o, uint64_t ver, uint64_t *handle,
@@ -205,6 +250,7 @@ namespace librados
     ~Rados();
 
     int init(const char * const id);
+    int init_with_config(md_config_t * conf);
     int connect();
     void shutdown();
     int conf_read_file(const char * const path) const;

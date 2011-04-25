@@ -10,6 +10,8 @@ using namespace std;
 
 #define USER_INFO_BUCKET_NAME ".users"
 #define USER_INFO_EMAIL_BUCKET_NAME ".users.email"
+#define USER_INFO_OPENSTACK_BUCKET_NAME ".users.openstack"
+#define USER_INFO_UID_BUCKET_NAME ".users.uid"
 #define RGW_USER_ANON_ID "anonymous"
 
 /**
@@ -29,11 +31,6 @@ struct RGWUID
 WRITE_CLASS_ENCODER(RGWUID)
 
 /**
- * Get the info for a user out of storage.
- * Returns: 0 on success, -ERR# on failure
- */
-extern int rgw_get_user_info(string user_id, RGWUserInfo& info);
-/**
  * Get the anonymous (ie, unauthenticated) user info.
  */
 extern void rgw_get_anon_user(RGWUserInfo& info);
@@ -43,10 +40,25 @@ extern void rgw_get_anon_user(RGWUserInfo& info);
  */
 extern int rgw_store_user_info(RGWUserInfo& info);
 /**
- * Given an email, finds the user_id associated with it.
+ * Given an email, finds the user info associated with it.
  * returns: 0 on success, -ERR# on failure (including nonexistence)
  */
-extern int rgw_get_uid_by_email(string& email, string& user_id);
+extern int rgw_get_user_info_by_uid(string& user_id, RGWUserInfo& info);
+/**
+ * Given an openstack username, finds the user info associated with it.
+ * returns: 0 on success, -ERR# on failure (including nonexistence)
+ */
+extern int rgw_get_user_info_by_email(string& email, RGWUserInfo& info);
+/**
+ * Given an openstack username, finds the user info associated with it.
+ * returns: 0 on success, -ERR# on failure (including nonexistence)
+ */
+extern int rgw_get_user_info_by_openstack(string& openstack_name, RGWUserInfo& info);
+/**
+ * Given an access key, finds the user info associated with it.
+ * returns: 0 on success, -ERR# on failure (including nonexistence)
+ */
+extern int rgw_get_user_info_by_access_key(string& access_key, RGWUserInfo& info);
 /**
  * Given an RGWUserInfo, deletes the user and its bucket ACLs.
  */
@@ -56,7 +68,7 @@ extern int rgw_delete_user(RGWUserInfo& user);
  */
 class RGWUserBuckets
 {
-  map<string, RGWObjEnt> buckets;
+  map<string, RGWBucketEnt> buckets;
 
 public:
   RGWUserBuckets() {}
@@ -70,7 +82,7 @@ public:
    * Check if the user owns a bucket by the given name.
    */
   bool owns(string& name) {
-    map<string, RGWObjEnt>::iterator iter;
+    map<string, RGWBucketEnt>::iterator iter;
     iter = buckets.find(name);
     return (iter != buckets.end());
   }
@@ -78,7 +90,7 @@ public:
   /**
    * Add a (created) bucket to the user's bucket list.
    */
-  void add(RGWObjEnt& bucket) {
+  void add(RGWBucketEnt& bucket) {
     buckets[bucket.name] = bucket;
   }
 
@@ -86,7 +98,7 @@ public:
    * Remove a bucket from the user's list by name.
    */
   void remove(string& name) {
-    map<string, RGWObjEnt>::iterator iter;
+    map<string, RGWBucketEnt>::iterator iter;
     iter = buckets.find(name);
     if (iter != buckets.end()) {
       buckets.erase(iter);
@@ -96,7 +108,7 @@ public:
   /**
    * Get the user's buckets as a map.
    */
-  map<string, RGWObjEnt>& get_buckets() { return buckets; }
+  map<string, RGWBucketEnt>& get_buckets() { return buckets; }
 
   /**
    * Cleanup data structure
@@ -109,12 +121,16 @@ WRITE_CLASS_ENCODER(RGWUserBuckets)
  * Get all the buckets owned by a user and fill up an RGWUserBuckets with them.
  * Returns: 0 on success, -ERR# on failure.
  */
-extern int rgw_get_user_buckets(string user_id, RGWUserBuckets& buckets);
+extern int rgw_read_user_buckets(string user_id, RGWUserBuckets& buckets, bool need_stats);
+
 /**
  * Store the set of buckets associated with a user.
  * This completely overwrites any previously-stored list, so be careful!
  * Returns 0 on success, -ERR# otherwise.
  */
-extern int rgw_put_user_buckets(string user_id, RGWUserBuckets& buckets);
+extern int rgw_write_buckets_attr(string user_id, RGWUserBuckets& buckets);
+
+extern int rgw_add_bucket(string user_id, string bucket_name);
+extern int rgw_remove_bucket(string user_id, string bucket_name);
 
 #endif

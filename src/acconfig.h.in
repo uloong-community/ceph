@@ -28,6 +28,9 @@
 /* Define if you have fuse */
 #undef HAVE_LIBFUSE
 
+/* Define to 1 if you have the `profiler' library (-lprofiler). */
+#undef HAVE_LIBPROFILER
+
 /* Define if you have tcmalloc */
 #undef HAVE_LIBTCMALLOC
 
@@ -43,6 +46,9 @@
 /* Define to 1 if you have the <netinet/in.h> header file. */
 #undef HAVE_NETINET_IN_H
 
+/* Define if you have perftools profiler enabled */
+#undef HAVE_PROFILER
+
 /* Define to 1 if you have the <stdint.h> header file. */
 #undef HAVE_STDINT_H
 
@@ -54,6 +60,9 @@
 
 /* Define to 1 if you have the <string.h> header file. */
 #undef HAVE_STRING_H
+
+/* Define to 1 if you have the `syncfs' function. */
+#undef HAVE_SYNCFS
 
 /* sync_file_range(2) is supported */
 #undef HAVE_SYNC_FILE_RANGE
@@ -89,6 +98,9 @@
 
 /* Define to 1 if you have the <sys/stat.h> header file. */
 #undef HAVE_SYS_STAT_H
+
+/* we have syncfs */
+#undef HAVE_SYS_SYNCFS
 
 /* Define to 1 if you have the <sys/time.h> header file. */
 #undef HAVE_SYS_TIME_H
@@ -137,6 +149,12 @@
 
 /* Define to 1 if you have the ANSI C header files. */
 #undef STDC_HEADERS
+
+/* Define if using CryptoPP. */
+#undef USE_CRYPTOPP
+
+/* Define if using NSS. */
+#undef USE_NSS
 
 /* Version number of package */
 #undef VERSION

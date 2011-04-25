@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <iostream>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <vector>
@@ -55,17 +56,17 @@ static void parse_cmd_args(const vector<const char*> &args,
 {
   DEFINE_CONF_VARS(usage);
   FOR_EACH_ARG(args) {
-    if (CONF_ARG_EQ("in_file", 'i')) {
-      CONF_SAFE_SET_ARG_VAL(in_file, OPT_STR);
-    } else if (CONF_ARG_EQ("concise", '\0')) {
+    if (CEPH_ARGPARSE_EQ("in_file", 'i')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(in_file, OPT_STR);
+    } else if (CEPH_ARGPARSE_EQ("concise", '\0')) {
       g.concise = true;
-    } else if (CONF_ARG_EQ("out_file", 'o')) {
-      CONF_SAFE_SET_ARG_VAL(out_file, OPT_STR);
-    } else if (CONF_ARG_EQ("status", 's')) {
+    } else if (CEPH_ARGPARSE_EQ("out_file", 'o')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(out_file, OPT_STR);
+    } else if (CEPH_ARGPARSE_EQ("status", 's')) {
       *mode = CEPH_TOOL_MODE_ONE_SHOT_OBSERVER;
-    } else if (CONF_ARG_EQ("watch", 'w')) {
+    } else if (CEPH_ARGPARSE_EQ("watch", 'w')) {
       *mode = CEPH_TOOL_MODE_OBSERVER;
-    } else if (CONF_ARG_EQ("help", 'h')) {
+    } else if (CEPH_ARGPARSE_EQ("help", 'h')) {
       usage();
     } else if (args[i][0] == '-' && nargs->empty()) {
       derr << "unrecognized option " << args[i] << dendl;
@@ -114,8 +115,8 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, "ceph",
-	      STARTUP_FLAG_INIT_KEYS | STARTUP_FLAG_FORCE_FG_LOGGING);
+  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  keyring_init(&g_conf);
 
   vec_to_argv(args, argc, argv);
 
@@ -140,6 +141,8 @@ int main(int argc, const char **argv)
     derr << "ceph_tool_common_init failed." << dendl;
     return 1;
   }
+  signal(SIGINT, SIG_DFL);
+  signal(SIGTERM, SIG_DFL);
 
   int ret = 0;
   switch (mode) {

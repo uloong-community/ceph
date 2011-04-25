@@ -94,17 +94,17 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, "TestSignalHandlers", STARTUP_FLAG_FORCE_FG_LOGGING);
+  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
 
   DEFINE_CONF_VARS(usage);
   FOR_EACH_ARG(args) {
-    if (CONF_ARG_EQ("simple_segv", 's')) {
+    if (CEPH_ARGPARSE_EQ("simple_segv", 's')) {
       simple_segv_test();
     }
-    else if (CONF_ARG_EQ("infinite_recursion", 'r')) {
+    else if (CEPH_ARGPARSE_EQ("infinite_recursion", 'r')) {
       infinite_recursion_test();
     }
-    else if (CONF_ARG_EQ("help", 'h')) {
+    else if (CEPH_ARGPARSE_EQ("help", 'h')) {
       usage();
     }
   }

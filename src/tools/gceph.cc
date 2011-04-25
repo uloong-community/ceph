@@ -41,7 +41,7 @@ static void parse_gceph_args(const vector<const char*> &args)
 {
   DEFINE_CONF_VARS(usage);
   FOR_EACH_ARG(args) {
-    if (CONF_ARG_EQ("help", 'h')) {
+    if (CEPH_ARGPARSE_EQ("help", 'h')) {
       usage();
     }
   }
@@ -75,8 +75,8 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, "cephtool",
-	      STARTUP_FLAG_FORCE_FG_LOGGING | STARTUP_FLAG_INIT_KEYS);
+  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  keyring_init(&g_conf);
 
   vec_to_argv(args, argc, argv);
 
