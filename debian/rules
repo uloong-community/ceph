@@ -53,6 +53,7 @@ build-stamp: configure-stamp
 	./configure --prefix=/usr --sbindir=/sbin --localstatedir=/var \
 	  --sysconfdir=/etc $(extraopts) $(confflags)
 	$(MAKE)
+	sed -i "/dependency_libs/ s/'.*'/''/" `find . -name '*.la'`
 	cp src/init-ceph debian/ceph.init
 	cp src/logrotate.conf debian/ceph.logrotate
 
