@@ -21,7 +21,7 @@
 
 #include "messages/MOSDOp.h"
 #include "messages/MOSDOpReply.h"
-class MOSDSubOp;
+#include "messages/MOSDSubOp.h"
 class MOSDSubOpReply;
 
 class PGLSFilter {
@@ -106,10 +106,9 @@ public:
   struct ObjectState {
     object_info_t oi;
     bool exists;
-    SnapSetContext *ssc;  // may be null
 
-    ObjectState(const object_info_t &oi_, bool exists_, SnapSetContext *ssc_)
-      : oi(oi_), exists(exists_), ssc(ssc_) {}
+    ObjectState(const object_info_t &oi_, bool exists_)
+      : oi(oi_), exists(exists_) {}
   };
 
 
@@ -265,6 +264,8 @@ public:
     bool registered; 
     ObjectState obs;
 
+    SnapSetContext *ssc;  // may be null
+
     Mutex lock;
     Cond cond;
     int unstable_writes, readers, writers_waiting, readers_waiting;
@@ -279,7 +280,7 @@ public:
       lock("ReplicatedPG::ObjectContext::lock"),
       unstable_writes(0), readers(0), writers_waiting(0), readers_waiting(0) {}*/
     ObjectContext(const object_info_t &oi_, bool exists_, SnapSetContext *ssc_)
-      : ref(0), registered(false), obs(oi_, exists_, ssc_),
+      : ref(0), registered(false), obs(oi_, exists_), ssc(ssc_),
       lock("ReplicatedPG::ObjectContext::lock"),
       unstable_writes(0), readers(0), writers_waiting(0), readers_waiting(0) {}
 
@@ -332,9 +333,24 @@ public:
     vector<OSDOp>& ops;
     bufferlist outdata;
 
-    ObjectState *obs;
+    const ObjectState *obs; // Old objectstate
+    const SnapSet *snapset; // Old snapset
 
-    uint64_t bytes_written;
+    ObjectState new_obs;  // resulting ObjectState
+    SnapSet new_snapset;  // resulting SnapSet (in case of a write)
+    //pg_stat_t new_stats;  // resulting Stats
+    object_stat_sum_t delta_stats;
+
+    bool modify;          // (force) modification (even if op_t is empty)
+    bool user_modify;     // user-visible modification
+
+    // side effects
+    bool watch_connect, watch_disconnect;
+    watch_info_t watch_info;
+    list<notify_info_t> notifies;
+    list<uint64_t> notify_acks;
+    
+    uint64_t bytes_written, bytes_read;
 
     utime_t mtime;
     SnapContext snapc;           // writer snap context
@@ -344,7 +360,9 @@ public:
     ObjectStore::Transaction op_t, local_t;
     vector<PG::Log::Entry> log;
 
-    ObjectContext *obc;
+    interval_set<uint64_t> modified_ranges;
+    ObjectContext *obc;          // For ref counting purposes
+    map<sobject_t,ObjectContext*> src_obc;
     ObjectContext *clone_obc;    // if we created a clone
     ObjectContext *snapset_obc;  // if we created/deleted a snapdir
 
@@ -352,13 +370,26 @@ public:
 
     MOSDOpReply *reply;
 
+    utime_t readable_stamp;  // when applied on all replicas
     ReplicatedPG *pg;
 
+    OpContext(const OpContext& other);
+    const OpContext& operator=(const OpContext& other);
+
     OpContext(Message *_op, osd_reqid_t _reqid, vector<OSDOp>& _ops,
-	      ObjectState *_obs, ReplicatedPG *_pg) :
+	      ObjectState *_obs, SnapSetContext *_ssc,
+	      ReplicatedPG *_pg) :
       op(_op), reqid(_reqid), ops(_ops), obs(_obs),
-      bytes_written(0),
-      obc(0), clone_obc(0), snapset_obc(0), data_off(0), reply(NULL), pg(_pg) {}
+      new_obs(_obs->oi, _obs->exists),
+      modify(false), user_modify(false),
+      watch_connect(false), watch_disconnect(false),
+      bytes_written(0), bytes_read(0),
+      obc(0), clone_obc(0), snapset_obc(0), data_off(0), reply(NULL), pg(_pg) { 
+      if (_ssc) {
+	new_snapset = _ssc->snapset;
+	snapset = &_ssc->snapset;
+      }
+    }
     ~OpContext() {
       assert(!clone_obc);
       if (reply)
@@ -378,9 +409,9 @@ public:
 
     OpContext *ctx;
     ObjectContext *obc;
+    map<sobject_t,ObjectContext*> src_obc;
 
     tid_t rep_tid;
-    bool noop;
 
     bool applying, applied, aborted;
 
@@ -396,19 +427,20 @@ public:
     eversion_t          pg_local_last_complete;
 
     list<ObjectStore::Transaction*> tls;
+    bool queue_snap_trimmer;
     
-    RepGather(OpContext *c, ObjectContext *pi, bool noop_, tid_t rt, 
+    RepGather(OpContext *c, ObjectContext *pi, tid_t rt, 
 	      eversion_t lc) :
       queue_item(this),
       nref(1),
       ctx(c), obc(pi),
       rep_tid(rt), 
-      noop(noop_),
       applying(false), applied(false), aborted(false),
       sent_ack(false),
       //sent_nvram(false),
       sent_disk(false),
-      pg_local_last_complete(lc) { }
+      pg_local_last_complete(lc),
+      queue_snap_trimmer(false) { }
 
     void get() {
       nref++;
@@ -417,6 +449,7 @@ public:
       assert(nref > 0);
       if (--nref == 0) {
 	assert(!obc);
+	assert(src_obc.empty());
 	if (ctx->op)
 	  ctx->op->put();
 	delete ctx;
@@ -443,7 +476,7 @@ protected:
   void eval_repop(RepGather*);
   void issue_repop(RepGather *repop, utime_t now,
 		   eversion_t old_last_update, bool old_exists, uint64_t old_size, eversion_t old_version);
-  RepGather *new_repop(OpContext *ctx, ObjectContext *obc, bool noop, tid_t rep_tid);
+  RepGather *new_repop(OpContext *ctx, ObjectContext *obc, tid_t rep_tid);
   void remove_repop(RepGather *repop);
   void repop_ack(RepGather *repop,
                  int result, int ack_type,
@@ -471,10 +504,11 @@ protected:
       obc->registered = true;
       object_contexts[obc->obs.oi.soid] = obc;
     }
-    if (obc->obs.ssc)
-      register_snapset_context(obc->obs.ssc);
+    if (obc->ssc)
+      register_snapset_context(obc->ssc);
   }
   void put_object_context(ObjectContext *obc);
+  void put_object_contexts(map<sobject_t,ObjectContext*>& obcv);
   int find_object_context(const object_t& oid, const object_locator_t& oloc,
 			  snapid_t snapid, ObjectContext **pobc,
 			  bool can_create, snapid_t *psnapid=NULL);
@@ -548,7 +582,11 @@ protected:
 		   object_info_t *poi);
   void make_writeable(OpContext *ctx);
   void log_op_stats(OpContext *ctx);
-  void add_interval_usage(interval_set<uint64_t>& s, pg_stat_t& st);  
+
+  void write_update_size_and_usage(object_stat_sum_t& stats, object_info_t& oi,
+				   SnapSet& ss, interval_set<uint64_t>& modified,
+				   uint64_t offset, uint64_t length, bool count_bytes);
+  void add_interval_usage(interval_set<uint64_t>& s, object_stat_sum_t& st);  
 
   int prepare_transaction(OpContext *ctx);
   void log_op(vector<Log::Entry>& log, eversion_t trim_to, ObjectStore::Transaction& t);
@@ -565,7 +603,8 @@ protected:
   int recover_replicas(int max);
 
   void dump_watchers(ObjectContext *obc);
-  void do_complete_notify(Watch::Notification *notif, ObjectContext *obc);
+  void remove_watcher(ObjectContext *obc, entity_name_t entity);
+  void remove_watchers();
 
   struct RepModify {
     ReplicatedPG *pg;
@@ -607,14 +646,28 @@ protected:
 	obc2->ondisk_write_unlock();
     }
   };
-  struct C_OSD_WrotePushedObject : public Context {
+  struct C_OSD_AppliedPushedObject : public Context {
     ReplicatedPG *pg;
     ObjectStore::Transaction *t;
     ObjectContext *obc;
-    C_OSD_WrotePushedObject(ReplicatedPG *p, ObjectStore::Transaction *tt, ObjectContext *o) :
+    C_OSD_AppliedPushedObject(ReplicatedPG *p, ObjectStore::Transaction *tt, ObjectContext *o) :
       pg(p), t(tt), obc(o) {}
     void finish(int r) {
-      pg->_wrote_pushed_object(t, obc);
+      pg->_applied_pushed_object(t, obc);
+    }
+  };
+  struct C_OSD_CommittedPushedObject : public Context {
+    ReplicatedPG *pg;
+    MOSDSubOp *op;
+    epoch_t same_since;
+    eversion_t last_complete;
+    C_OSD_CommittedPushedObject(ReplicatedPG *p, MOSDSubOp *o, epoch_t ss, eversion_t lc) : pg(p), op(o), same_since(ss), last_complete(lc) {
+      op->get();
+      pg->get();
+    }
+    void finish(int r) {
+      pg->_committed_pushed_object(op, same_since, last_complete);
+      op->put();
     }
   };
 
@@ -623,19 +676,18 @@ protected:
   void sub_op_modify_commit(RepModify *rm);
 
   void sub_op_modify_reply(MOSDSubOpReply *reply);
-  void _wrote_pushed_object(ObjectStore::Transaction *t, ObjectContext *obc);
+  void _applied_pushed_object(ObjectStore::Transaction *t, ObjectContext *obc);
+  void _committed_pushed_object(MOSDSubOp *op, epoch_t same_since, eversion_t lc);
   void sub_op_push(MOSDSubOp *op);
   void _failed_push(MOSDSubOp *op);
   void sub_op_push_reply(MOSDSubOpReply *reply);
   void sub_op_pull(MOSDSubOp *op);
 
-  void _committed(epoch_t same_since, eversion_t lc);
-  friend class C_OSD_Commit;
-  
+  void log_subop_stats(MOSDSubOp *ctx, int tag_inb, int tag_lat);
 
 
   // -- scrub --
-  int _scrub(ScrubMap& map, int& errors, int& fixed);
+  virtual int _scrub(ScrubMap& map, int& errors, int& fixed);
 
   void apply_and_flush_repops(bool requeue);
 
@@ -643,30 +695,92 @@ protected:
   int do_xattr_cmp_u64(int op, __u64 v1, bufferlist& xattr);
   int do_xattr_cmp_str(int op, string& v1s, bufferlist& xattr);
 
-  int prepare_call(MOSDOp *osd_op, ceph_osd_op& op,
-		   string& cname, string& mname,
-		   bufferlist::iterator& bp,
-		   ClassHandler::ClassMethod **pmethod);
-
   bool pgls_filter(PGLSFilter *filter, sobject_t& sobj, bufferlist& outdata);
   int get_pgls_filter(bufferlist::iterator& iter, PGLSFilter **pfilter);
 
 public:
-  ReplicatedPG(OSD *o, PGPool *_pool, pg_t p, const sobject_t& oid, const sobject_t& ioid) : 
-    PG(o, _pool, p, oid, ioid)
-  { }
+  ReplicatedPG(OSD *o, PGPool *_pool, pg_t p, const sobject_t& oid, const sobject_t& ioid);
   ~ReplicatedPG() {}
+
 
   void do_op(MOSDOp *op);
   void do_pg_op(MOSDOp *op);
   void do_sub_op(MOSDSubOp *op);
   void do_sub_op_reply(MOSDSubOpReply *op);
+  bool get_obs_to_trim(snapid_t &snap_to_trim,
+		       coll_t &col_to_trim,
+		       vector<sobject_t> &obs_to_trim);
+  RepGather *trim_object(const sobject_t &coid, const snapid_t &sn);
   bool snap_trimmer();
   int do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 		 bufferlist& odata);
+  void do_osd_op_effects(OpContext *ctx);
 private:
+  struct NotTrimming;
+  struct SnapTrim : boost::statechart::event< SnapTrim > {
+    SnapTrim() : boost::statechart::event < SnapTrim >() {}
+  };
+  struct Reset : boost::statechart::event< Reset > {
+    Reset() : boost::statechart::event< Reset >() {}
+  };
+  struct SnapTrimmer : public boost::statechart::state_machine< SnapTrimmer, NotTrimming > {
+    ReplicatedPG *pg;
+    set<RepGather *> repops;
+    vector<sobject_t> obs_to_trim;
+    snapid_t snap_to_trim;
+    coll_t col_to_trim;
+    bool need_share_pg_info;
+    bool requeue;
+    SnapTrimmer(ReplicatedPG *pg) : pg(pg), need_share_pg_info(false), requeue(false) {}
+    void log_enter(const char *state_name);
+    void log_exit(const char *state_name, utime_t duration);
+  } snap_trimmer_machine;
+
+  /* SnapTrimmerStates */
+  struct RepColTrim : boost::statechart::state< RepColTrim, SnapTrimmer >, NamedState {
+    typedef boost::mpl::list <
+      boost::statechart::custom_reaction< SnapTrim >,
+      boost::statechart::transition< Reset, NotTrimming >
+      > reactions;
+    interval_set<snapid_t> to_trim;
+    RepColTrim(my_context ctx);
+    void exit();
+    boost::statechart::result react(const SnapTrim&);
+  };
+
+  struct TrimmingObjects : boost::statechart::state< TrimmingObjects, SnapTrimmer >, NamedState {
+    typedef boost::mpl::list <
+      boost::statechart::custom_reaction< SnapTrim >,
+      boost::statechart::transition< Reset, NotTrimming >
+      > reactions;
+    vector<sobject_t>::iterator position;
+    TrimmingObjects(my_context ctx);
+    void exit();
+    boost::statechart::result react(const SnapTrim&);
+  };
+
+  struct WaitingOnReplicas : boost::statechart::state< WaitingOnReplicas, SnapTrimmer >, NamedState {
+    typedef boost::mpl::list <
+      boost::statechart::custom_reaction< SnapTrim >,
+      boost::statechart::transition< Reset, NotTrimming >
+      > reactions;
+    WaitingOnReplicas(my_context ctx);
+    void exit();
+    boost::statechart::result react(const SnapTrim&);
+  };
+  
+  struct NotTrimming : boost::statechart::state< NotTrimming, SnapTrimmer >, NamedState {
+    typedef boost::mpl::list <
+      boost::statechart::custom_reaction< SnapTrim >,
+      boost::statechart::transition< Reset, NotTrimming >
+      > reactions;
+    NotTrimming(my_context ctx);
+    void exit();
+    boost::statechart::result react(const SnapTrim&);
+  };
+
   void _delete_head(OpContext *ctx);
-  void _rollback_to(OpContext *ctx, ceph_osd_op& op);
+  int _rollback_to(OpContext *ctx, ceph_osd_op& op);
 public:
   bool same_for_read_since(epoch_t e);
   bool same_for_modify_since(epoch_t e);

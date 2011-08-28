@@ -24,7 +24,7 @@
 #include "include/types.h"
 #include "include/Context.h"
 #include "common/DecayCounter.h"
-#include "common/ProfLogger.h"
+#include "common/perf_counters.h"
 #include "common/Mutex.h"
 #include "common/Cond.h"
 #include "common/Timer.h"
@@ -149,9 +149,7 @@ class MDS : public Dispatcher {
   int standby_for_rank;
   int standby_type;
   string standby_for_name;
-  bool continue_replay; /* set to true by replay_start if we're a hot standby,
-                           remains true until leader MDS fails and we need to
-                           take over*/
+  bool standby_replaying;  // true if current replay pass is in standby-replay mode
 
   Messenger    *messenger;
   MonClient    *monc;
@@ -179,7 +177,7 @@ class MDS : public Dispatcher {
   MDSTableClient *get_table_client(int t);
   MDSTableServer *get_table_server(int t);
 
-  ProfLogger       *logger, *mlogger;
+  PerfCounters       *logger, *mlogger;
 
   int orig_argc;
   const char **orig_argv;
@@ -348,7 +346,7 @@ class MDS : public Dispatcher {
   // start up, shutdown
   int init(int wanted_state=MDSMap::STATE_BOOT);
 
-  void open_logger();
+  void create_logger();
 
   void bcast_mds_map();  // to mounted clients
 
@@ -362,7 +360,6 @@ class MDS : public Dispatcher {
   void starting_done();
   void replay_done();
   void standby_replay_restart();
-  void standby_trim_segments();
   class C_MDS_StandbyReplayRestart;
   class C_MDS_StandbyReplayRestartFinish;
 
@@ -395,6 +392,8 @@ class MDS : public Dispatcher {
 
   // messages
   bool _dispatch(Message *m);
+
+  bool is_stale_message(Message *m);
 
   bool handle_core_message(Message *m);
   bool handle_deferrable_message(Message *m);

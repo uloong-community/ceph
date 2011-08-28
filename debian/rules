@@ -45,6 +45,9 @@ configure-stamp:
 	dh_testdir
 	touch $@
 
+build-arch: build
+build-indep: build
+
 build: build-stamp
 build-stamp: configure-stamp  
 	dh_testdir
@@ -53,7 +56,7 @@ build-stamp: configure-stamp
 	./configure --prefix=/usr --sbindir=/sbin --localstatedir=/var \
 	  --sysconfdir=/etc $(extraopts) $(confflags)
 	$(MAKE)
-	sed -i "/dependency_libs/ s/'.*'/''/" `find . -name '*.la'`
+
 	cp src/init-ceph debian/ceph.init
 	cp src/logrotate.conf debian/ceph.logrotate
 
@@ -67,8 +70,12 @@ clean:
 	[ ! -f Makefile ] || $(MAKE) distclean
 	rm -f aclocal.m4 compile config.sub config.guess config.log depcomp \
 	  install-sh ltmain.sh missing
-	rm -f configure Makefile.in man/Makefile.in src/Makefile.in
-	rm -f src/acconfig.h.in
+	rm -f configure Makefile.in man/Makefile.in
+	cd src/ && rm -f Makefile.in acconfig.h.in gtest/aclocal.m4 \
+		gtest/configure gtest/Makefile.in
+	cd src/gtest/build-aux/ &&  rm -f config.guess config.h.in \
+		config.sub depcomp install-sh  ltmain.sh  missing
+
 	rm -f debian/ceph.init debian/ceph.logrotate
 
 	dh_clean
@@ -80,6 +87,7 @@ install: build
 	dh_installdirs
 
 	$(MAKE) DESTDIR=$(DESTDIR) install
+	sed -i "/dependency_libs/ s/'.*'/''/" `find . -name '*.la'`
 	install -D -m 644 udev/50-rbd.rules $(DESTDIR)/lib/udev/rules.d/50-rbd.rules
 
 # Add here commands to install the package into debian/testpack.
@@ -104,15 +112,17 @@ binary-arch: build install
 	dh_strip -pceph --dbg-package=ceph-dbg -k --exclude=libcls_
 	dh_strip -pceph-fuse --dbg-package=ceph-fuse-dbg
 	dh_strip -pceph-client-tools --dbg-package=ceph-client-tools-dbg
-	dh_strip -plibcrush1 --dbg-package=libcrush1-dbg
 	dh_strip -plibrados2 --dbg-package=librados2-dbg
 	dh_strip -plibrbd1 --dbg-package=librbd1-dbg
 	dh_strip -plibceph1 --dbg-package=libceph1-dbg
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
+	dh_strip -pgceph --dbg-package=gceph-dbg
+	dh_strip -plibrgw1 --dbg-package=librgw1-dbg
 
 	dh_compress
 	dh_fixperms
 	dh_makeshlibs -n  # we do the postinst/postrm scripts manually
+	dh_pysupport
 	dh_installdeb
 	dh_shlibdeps
 	dh_gencontrol

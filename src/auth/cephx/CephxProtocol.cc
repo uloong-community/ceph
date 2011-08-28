@@ -24,23 +24,24 @@
 
 
 
-int cephx_calc_client_server_challenge(CryptoKey& secret, uint64_t server_challenge, uint64_t client_challenge, uint64_t *key)
+void cephx_calc_client_server_challenge(CryptoKey& secret, uint64_t server_challenge, 
+		  uint64_t client_challenge, uint64_t *key, std::string &ret)
 {
   CephXChallengeBlob b;
   b.server_challenge = server_challenge;
   b.client_challenge = client_challenge;
 
   bufferlist enc;
-  int ret = encode_encrypt(b, secret, enc);
-  if (ret < 0)
-    return ret;
+  std::string error;
+  encode_encrypt(b, secret, enc, error);
+  if (!error.empty())
+    return;
 
   uint64_t k = 0;
   const uint64_t *p = (const uint64_t *)enc.c_str();
   for (int pos = 0; pos + sizeof(k) <= enc.length(); pos+=sizeof(k), p++)
     k ^= *p;
   *key = k;
-  return 0;
 }
 
 
@@ -48,19 +49,25 @@ int cephx_calc_client_server_challenge(CryptoKey& secret, uint64_t server_challe
  * Authentication
  */
 
-bool cephx_build_service_ticket_blob(CephXSessionAuthInfo& info, CephXTicketBlob& blob)
+bool cephx_build_service_ticket_blob(CephContext *cct, CephXSessionAuthInfo& info,
+				     CephXTicketBlob& blob)
 {
   CephXServiceTicketInfo ticket_info;
   ticket_info.session_key = info.session_key;
   ticket_info.ticket = info.ticket;
   ticket_info.ticket.caps = info.ticket.caps;
 
-  dout(10) << "build_service_ticket service " << ceph_entity_type_name(info.service_id)
+  ldout(cct, 10) << "build_service_ticket service " << ceph_entity_type_name(info.service_id)
 	   << " secret_id " << info.secret_id
 	   << " ticket_info.ticket.name=" << ticket_info.ticket.name.to_str() << dendl;
   blob.secret_id = info.secret_id;
-  if (encode_encrypt_enc_bl(ticket_info, info.service_secret, blob.blob) < 0)
+  std::string error;
+  encode_encrypt_enc_bl(ticket_info, info.service_secret, blob.blob, error);
+  if (!error.empty()) {
+    ldout(cct, -1) << "cephx_build_service_ticket_blob failed with error "
+	  << error << dendl;
     return false;
+  }
   return true;
 }
 
@@ -72,7 +79,7 @@ bool cephx_build_service_ticket_blob(CephXSessionAuthInfo& info, CephXTicketBlob
  * {session key, validity}^principal_secret
  * {principal_ticket, session key}^service_secret  ... "enc_ticket"
  */
-bool cephx_build_service_ticket_reply(
+bool cephx_build_service_ticket_reply(CephContext *cct,
                      CryptoKey& principal_secret,
                      vector<CephXSessionAuthInfo> ticket_info_vec,
                      bool should_encrypt_ticket,
@@ -84,7 +91,7 @@ bool cephx_build_service_ticket_reply(
 
   uint32_t num = ticket_info_vec.size();
   ::encode(num, reply);
-  dout(10) << "build_service_ticket_reply encoding " << num
+  ldout(cct, 10) << "build_service_ticket_reply encoding " << num
 	   << " tickets with secret " << principal_secret << dendl;
 
   for (vector<CephXSessionAuthInfo>::iterator ticket_iter = ticket_info_vec.begin(); 
@@ -99,23 +106,31 @@ bool cephx_build_service_ticket_reply(
     CephXServiceTicket msg_a;
     msg_a.session_key = info.session_key;
     msg_a.validity = info.validity;
-    if (encode_encrypt(msg_a, principal_secret, reply) < 0)
+    std::string error;
+    encode_encrypt(msg_a, principal_secret, reply, error);
+    if (!error.empty()) {
+      ldout(cct, -1) << "error encoding encrypted: " << error << dendl;
       return false;
+    }
 
     bufferlist service_ticket_bl;
     CephXTicketBlob blob;
-    if (!cephx_build_service_ticket_blob(info, blob))
+    if (!cephx_build_service_ticket_blob(cct, info, blob)) {
       return false;
+    }
     ::encode(blob, service_ticket_bl);
 
-    dout(20) << "service_ticket_blob is ";
+    ldout(cct, 20) << "service_ticket_blob is ";
     service_ticket_bl.hexdump(*_dout);
     *_dout << dendl;
 
     ::encode((__u8)should_encrypt_ticket, reply);
     if (should_encrypt_ticket) {
-      if (encode_encrypt(service_ticket_bl, ticket_enc_key, reply) < 0)
+      encode_encrypt(service_ticket_bl, ticket_enc_key, reply, error);
+      if (!error.empty()) {
+	ldout(cct, -1) << "error encoding encrypted ticket: " << error << dendl;
         return false;
+      }
     } else {
       ::encode(service_ticket_bl, reply);
     }
@@ -134,8 +149,11 @@ bool CephXTicketHandler::verify_service_ticket_reply(CryptoKey& secret,
   ::decode(service_ticket_v, indata);
 
   CephXServiceTicket msg_a;
-  if (decode_decrypt(msg_a, secret, indata) < 0) {
-    dout(0) << "verify_service_ticket_reply failed decode_decrypt with secret " << secret << dendl;
+  std::string error;
+  decode_decrypt(msg_a, secret, indata, error);
+  if (!error.empty()) {
+    ldout(cct, 0) << "verify_service_ticket_reply: failed decode_decrypt with secret "
+	    << secret << ": " << error << dendl;
     return false;
   }
   
@@ -144,27 +162,32 @@ bool CephXTicketHandler::verify_service_ticket_reply(CryptoKey& secret,
 
   bufferlist service_ticket_bl;
   if (ticket_enc) {
-    dout(10) << " got encrypted ticket" << dendl;
-    if (decode_decrypt(service_ticket_bl, session_key, indata) < 0)
+    ldout(cct, 10) << " got encrypted ticket" << dendl;
+    std::string error;
+    decode_decrypt(service_ticket_bl, session_key, indata, error);
+    if (!error.empty()) {
+      ldout(cct, 10) << "verify_service_ticket_reply: decode_decrypt failed "
+	    << "with " << error << dendl;
       return false;
+    }
   } else {
     ::decode(service_ticket_bl, indata);
   }
   bufferlist::iterator iter = service_ticket_bl.begin();
   ::decode(ticket, iter);
-  dout(10) << " ticket.secret_id=" <<  ticket.secret_id << dendl;
+  ldout(cct, 10) << " ticket.secret_id=" <<  ticket.secret_id << dendl;
 
-  dout(10) << "verify_service_ticket_reply service " << ceph_entity_type_name(service_id)
+  ldout(cct, 10) << "verify_service_ticket_reply service " << ceph_entity_type_name(service_id)
 	   << " secret_id " << ticket.secret_id
 	   << " session_key " << msg_a.session_key
            << " validity=" << msg_a.validity << dendl;
   session_key = msg_a.session_key;
   if (!msg_a.validity.is_zero()) {
-    expires = g_clock.now();
+    expires = ceph_clock_now(cct);
     expires += msg_a.validity;
     renew_after = expires;
     renew_after -= ((double)msg_a.validity.sec() / 4);
-    dout(10) << "ticket expires=" << expires << " renew_after=" << renew_after << dendl;
+    ldout(cct, 10) << "ticket expires=" << expires << " renew_after=" << renew_after << dendl;
   }
   
   have_key_flag = true;
@@ -174,8 +197,7 @@ bool CephXTicketHandler::verify_service_ticket_reply(CryptoKey& secret,
 bool CephXTicketHandler::have_key()
 {
   if (have_key_flag) {
-    //dout(20) << "have_key: g_clock.now()=" << g_clock.now() << " renew_after=" << renew_after << " expires=" << expires << dendl;
-    have_key_flag = g_clock.now() < expires;
+    have_key_flag = ceph_clock_now(cct) < expires;
   }
 
   return have_key_flag;
@@ -184,8 +206,7 @@ bool CephXTicketHandler::have_key()
 bool CephXTicketHandler::need_key()
 {
   if (have_key_flag) {
-    //dout(20) << "need_key: g_clock.now()=" << g_clock.now() << " renew_after=" << renew_after << " expires=" << expires << dendl;
-    return (!expires.is_zero()) && (g_clock.now() >= renew_after);
+    return (!expires.is_zero()) && (ceph_clock_now(cct) >= renew_after);
   }
 
   return true;
@@ -213,11 +234,13 @@ void CephXTicketManager::set_have_need_key(uint32_t service_id, uint32_t& have, 
   if (iter == tickets_map.end()) {
     have &= ~service_id;
     need |= service_id;
-    dout(10) << "set_have_need_key no handler for service " << ceph_entity_type_name(service_id) << dendl;
+    ldout(cct, 10) << "set_have_need_key no handler for service "
+		   << ceph_entity_type_name(service_id) << dendl;
     return;
   }
 
-  //dout(10) << "set_have_need_key service " << ceph_entity_type_name(service_id) << " (" << service_id << ")"
+  //ldout(cct, 10) << "set_have_need_key service " << ceph_entity_type_name(service_id)
+  //<< " (" << service_id << ")"
   //<< " need=" << iter->second.need_key() << " have=" << iter->second.have_key() << dendl;
   if (iter->second.need_key())
     need |= service_id;
@@ -249,14 +272,13 @@ bool CephXTicketManager::verify_service_ticket_reply(CryptoKey& secret,
 
   uint32_t num;
   ::decode(num, indata);
-  dout(10) << "verify_service_ticket_reply got " << num << " keys" << dendl;
+  ldout(cct, 10) << "verify_service_ticket_reply got " << num << " keys" << dendl;
 
   for (int i=0; i<(int)num; i++) {
     uint32_t type;
     ::decode(type, indata);
-    dout(10) << "got key for service_id " << ceph_entity_type_name(type) << dendl;
-    CephXTicketHandler& handler = tickets_map[type];
-    handler.service_id = type;
+    ldout(cct, 10) << "got key for service_id " << ceph_entity_type_name(type) << dendl;
+    CephXTicketHandler& handler = get_handler(type);
     if (!handler.verify_service_ticket_reply(secret, indata)) {
       return false;
     }
@@ -276,7 +298,7 @@ bool CephXTicketManager::verify_service_ticket_reply(CryptoKey& secret,
  */
 CephXAuthorizer *CephXTicketHandler::build_authorizer(uint64_t global_id)
 {
-  CephXAuthorizer *a = new CephXAuthorizer;
+  CephXAuthorizer *a = new CephXAuthorizer(cct);
   a->session_key = session_key;
   a->nonce = ((uint64_t)rand() << 32) + rand();
 
@@ -291,8 +313,10 @@ CephXAuthorizer *CephXTicketHandler::build_authorizer(uint64_t global_id)
   CephXAuthorize msg;
   msg.nonce = a->nonce;
 
-  if (encode_encrypt(msg, session_key, a->bl) < 0) {
-    dout(0) << "failed to encrypt authorizer" << dendl;
+  std::string error;
+  encode_encrypt(msg, session_key, a->bl, error);
+  if (!error.empty()) {
+    ldout(cct, 0) << "failed to encrypt authorizer: " << error << dendl;
     delete a;
     return 0;
   }
@@ -308,7 +332,8 @@ CephXAuthorizer *CephXTicketManager::build_authorizer(uint32_t service_id)
 {
   map<uint32_t, CephXTicketHandler>::iterator iter = tickets_map.find(service_id);
   if (iter == tickets_map.end()) {
-    dout(0) << "no TicketHandler for service " << ceph_entity_type_name(service_id) << dendl;
+    ldout(cct, 0) << "no TicketHandler for service "
+		  << ceph_entity_type_name(service_id) << dendl;
     return NULL;
   }
 
@@ -325,10 +350,12 @@ void CephXTicketManager::validate_tickets(uint32_t mask, uint32_t& have, uint32_
       set_have_need_key(i, have, need);
     }
   }
-  dout(10) << "validate_tickets want " << mask << " have " << have << " need " << need << dendl;
+  ldout(cct, 10) << "validate_tickets want " << mask << " have " << have
+		 << " need " << need << dendl;
 }
 
-bool cephx_decode_ticket(KeyStore *keys, uint32_t service_id, CephXTicketBlob& ticket_blob, CephXServiceTicketInfo& ticket_info)
+bool cephx_decode_ticket(CephContext *cct, KeyStore *keys, uint32_t service_id,
+	      CephXTicketBlob& ticket_blob, CephXServiceTicketInfo& ticket_info)
 {
   uint64_t secret_id = ticket_blob.secret_id;
   CryptoKey service_secret;
@@ -338,21 +365,24 @@ bool cephx_decode_ticket(KeyStore *keys, uint32_t service_id, CephXTicketBlob& t
   }
 
   if (secret_id == (uint64_t)-1) {
-    if (!keys->get_secret(g_conf.name, service_secret)) {
-      dout(0) << "ceph_decode_ticket could not get general service secret for service_id="
+    if (!keys->get_secret(cct->_conf->name, service_secret)) {
+      ldout(cct, 0) << "ceph_decode_ticket could not get general service secret for service_id="
 	      << ceph_entity_type_name(service_id) << " secret_id=" << secret_id << dendl;
       return false;
     }
   } else {
     if (!keys->get_service_secret(service_id, secret_id, service_secret)) {
-      dout(0) << "ceph_decode_ticket could not get service secret for service_id=" 
+      ldout(cct, 0) << "ceph_decode_ticket could not get service secret for service_id=" 
 	      << ceph_entity_type_name(service_id) << " secret_id=" << secret_id << dendl;
       return false;
     }
   }
 
-  if (decode_decrypt_enc_bl(ticket_info, service_secret, ticket_blob.blob) < 0) {
-    dout(0) << "ceph_decode_ticket could not decrypt ticket info" << dendl;
+  std::string error;
+  decode_decrypt_enc_bl(ticket_info, service_secret, ticket_blob.blob, error);
+  if (!error.empty()) {
+    ldout(cct, 0) << "ceph_decode_ticket could not decrypt ticket info. error:" 
+	<< error << dendl;
     return false;
   }
 
@@ -364,7 +394,7 @@ bool cephx_decode_ticket(KeyStore *keys, uint32_t service_id, CephXTicketBlob& t
  *
  * {timestamp + 1}^session_key
  */
-bool cephx_verify_authorizer(KeyStore *keys,
+bool cephx_verify_authorizer(CephContext *cct, KeyStore *keys,
 			     bufferlist::iterator& indata,
 			     CephXServiceTicketInfo& ticket_info, bufferlist& reply_bl)
 {
@@ -385,41 +415,47 @@ bool cephx_verify_authorizer(KeyStore *keys,
     // Unable to decode!
     return false;
   }
-  dout(10) << "verify_authorizer decrypted service " << ceph_entity_type_name(service_id)
+  ldout(cct, 10) << "verify_authorizer decrypted service "
+	   << ceph_entity_type_name(service_id)
 	   << " secret_id=" << ticket.secret_id << dendl;
 
   if (ticket.secret_id == (uint64_t)-1) {
     EntityName name;
     name.set_type(service_id);
     if (!keys->get_secret(name, service_secret)) {
-      dout(0) << "verify_authorizer could not get general service secret for service "
+      ldout(cct, 0) << "verify_authorizer could not get general service secret for service "
 	      << ceph_entity_type_name(service_id) << " secret_id=" << ticket.secret_id << dendl;
       return false;
     }
   } else {
     if (!keys->get_service_secret(service_id, ticket.secret_id, service_secret)) {
-      dout(0) << "verify_authorizer could not get service secret for service "
+      ldout(cct, 0) << "verify_authorizer could not get service secret for service "
 	      << ceph_entity_type_name(service_id) << " secret_id=" << ticket.secret_id << dendl;
       return false;
     }
   }
-  if (decode_decrypt_enc_bl(ticket_info, service_secret, ticket.blob) < 0) {
-    dout(0) << "verify_authorizer could not decrypt ticket info" << dendl;
+  std::string error;
+  decode_decrypt_enc_bl(ticket_info, service_secret, ticket.blob, error);
+  if (!error.empty()) {
+    ldout(cct, 0) << "verify_authorizer could not decrypt ticket info: error: "
+      << error << dendl;
     return false;
   }
 
   if (ticket_info.ticket.global_id != global_id) {
-    dout(0) << "verify_authorizer global_id mismatch: declared id=" << global_id
+    ldout(cct, 0) << "verify_authorizer global_id mismatch: declared id=" << global_id
 	    << " ticket_id=" << ticket_info.ticket.global_id << dendl;
     return false;
   }
 
-  dout(10) << "verify_authorizer global_id=" << global_id << dendl;
+  ldout(cct, 10) << "verify_authorizer global_id=" << global_id << dendl;
 
   // CephXAuthorize
   CephXAuthorize auth_msg;
-  if (decode_decrypt(auth_msg, ticket_info.session_key, indata) < 0) {
-    dout(0) << "verify_authorizercould not decrypt authorize request" << dendl;
+  decode_decrypt(auth_msg, ticket_info.session_key, indata, error);
+  if (!error.empty()) {
+    ldout(cct, 0) << "verify_authorizercould not decrypt authorize request: error: "
+      << error << dendl;
     return false;
   }
 
@@ -430,10 +466,13 @@ bool cephx_verify_authorizer(KeyStore *keys,
   CephXAuthorizeReply reply;
   // reply.trans_id = auth_msg.trans_id;
   reply.nonce_plus_one = auth_msg.nonce + 1;
-  if (encode_encrypt(reply, ticket_info.session_key, reply_bl) < 0)
+  encode_encrypt(reply, ticket_info.session_key, reply_bl, error);
+  if (!error.empty()) {
+    ldout(cct, 10) << "verify_authorizer: encode_encrypt error: " << error << dendl;
     return false;
+  }
 
-  dout(10) << "verify_authorizer ok nonce " << hex << auth_msg.nonce << dec
+  ldout(cct, 10) << "verify_authorizer ok nonce " << hex << auth_msg.nonce << dec
 	   << " reply_bl.length()=" << reply_bl.length() <<  dendl;
   return true;
 }
@@ -443,18 +482,21 @@ bool CephXAuthorizer::verify_reply(bufferlist::iterator& indata)
   CephXAuthorizeReply reply;
 
   try {
-    if (decode_decrypt(reply, session_key, indata) < 0) {
-      dout(0) << "verify_authorizer_reply coudln't decrypt with " << session_key << dendl;
+    std::string error;
+    decode_decrypt(reply, session_key, indata, error);
+    if (!error.empty()) {
+      ldout(cct, 0) << "verify_authorizer_reply coudln't decrypt with " << session_key 
+	   << ": error: " << error << dendl;
       return false;
     }
   } catch (const buffer::error &e) {
-    dout(0) << "verify_authorizer_reply exception in decode_decrypt with " << session_key << dendl;
+    ldout(cct, 0) << "verify_authorizer_reply exception in decode_decrypt with " << session_key << dendl;
     return false;
   }
 
   uint64_t expect = nonce + 1;
   if (expect != reply.nonce_plus_one) {
-    dout(0) << "verify_authorizer_reply bad nonce got " << reply.nonce_plus_one << " expected " << expect
+    ldout(cct, 0) << "verify_authorizer_reply bad nonce got " << reply.nonce_plus_one << " expected " << expect
 	    << " sent " << nonce << dendl;
     return false;
   }

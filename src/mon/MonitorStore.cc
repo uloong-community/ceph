@@ -24,8 +24,8 @@
 
 #define DOUT_SUBSYS mon
 #undef dout_prefix
-#define dout_prefix _prefix(dir)
-static ostream& _prefix(const string& dir) {
+#define dout_prefix _prefix(_dout, dir)
+static ostream& _prefix(std::ostream *_dout, const string& dir) {
   return *_dout << "store(" << dir << ") ";
 }
 
@@ -38,28 +38,6 @@ static ostream& _prefix(const string& dir) {
 #include <unistd.h>
 #include <sstream>
 #include <sys/file.h>
-
-MonitorStore::Error MonitorStore::Error::
-FromErrno(const char *prefix, const char *prefix2, int errno_)
-{
-  char buf[128];
-  const char *b2 = strerror_r(errno_, buf, sizeof(buf));
-  ostringstream oss;
-  oss << prefix << prefix2 << ": " << b2 << " (" << errno_ << ")";
-  return MonitorStore::Error(oss.str());
-}
-
-MonitorStore::Error::
-Error(const std::string &str_) : str(str_) { }
-
-MonitorStore::Error::
-~Error() throw () { }
-
-const char *MonitorStore::Error::
-what() const throw ()
-{
-  return str.c_str();
-}
 
 int MonitorStore::mount()
 {
@@ -91,7 +69,7 @@ int MonitorStore::mount()
     return -errno;
   }
 
-  if ((!g_conf.chdir.empty()) && (dir[0] != '/')) {
+  if ((!g_conf->chdir.empty()) && (dir[0] != '/')) {
     // combine it with the cwd, in case fuse screws things up (i.e. fakefuse)
     string old = dir;
     char cwd[PATH_MAX];
@@ -111,22 +89,22 @@ int MonitorStore::umount()
 
 int MonitorStore::mkfs()
 {
-  int ret = run_cmd("rm", "-rf", dir.c_str(), (char*)NULL);
-  if (ret) {
+  std::string ret = run_cmd("rm", "-rf", dir.c_str(), (char*)NULL);
+  if (!ret.empty()) {
     derr << "MonitorStore::mkfs: failed to remove " << dir
 	 << ": rm returned " << ret << dendl;
-    return ret;
+    return -EIO;
   }
 
   ret = run_cmd("mkdir", "-p", dir.c_str(), (char*)NULL);
-  if (ret) {
+  if (!ret.empty()) {
     derr << "MonitorStore::mkfs: failed to mkdir -p " << dir
 	 << ": mkdir returned " << ret << dendl;
-    return ret;
+    return -EIO;
   }
 
   dout(0) << "created monfs at " << dir.c_str() << " for "
-	  << g_conf.name.get_id() << dendl;
+	  << g_conf->name.get_id() << dendl;
   return 0;
 }
 
@@ -178,7 +156,7 @@ version_t MonitorStore::get_int(const char *a, const char *b)
 }
 
 
-void MonitorStore::put_int(version_t val, const char *a, const char *b, bool sync)
+void MonitorStore::put_int(version_t val, const char *a, const char *b)
 {
   char fn[1024];
   snprintf(fn, sizeof(fn), "%s/%s", dir.c_str(), a);
@@ -209,8 +187,7 @@ void MonitorStore::put_int(version_t val, const char *a, const char *b, bool syn
 	 << cpp_strerror(r) << dendl;
     ceph_abort();
   }
-  if (sync)
-    ::fsync(fd);
+  ::fsync(fd);
   if (TEMP_FAILURE_RETRY(::close(fd))) {
     derr << "MonitorStore::put_int: failed to close fd for '" << tfn << "': "
 	 << cpp_strerror(r) << dendl;
@@ -311,7 +288,7 @@ int MonitorStore::get_bl_ss(bufferlist& bl, const char *a, const char *b)
   return len;
 }
 
-int MonitorStore::write_bl_ss(bufferlist& bl, const char *a, const char *b, bool append, bool sync)
+int MonitorStore::write_bl_ss_impl(bufferlist& bl, const char *a, const char *b, bool append)
 {
   char fn[1024];
   snprintf(fn, sizeof(fn), "%s/%s", dir.c_str(), a);
@@ -328,26 +305,108 @@ int MonitorStore::write_bl_ss(bufferlist& bl, const char *a, const char *b, bool
   int fd;
   if (append) {
     fd = ::open(fn, O_WRONLY|O_CREAT|O_APPEND, 0644);
-    if (fd < 0)
-      throw Error::FromErrno("failed to open for append: ", fn, errno);
+    if (fd < 0) {
+      err = -errno;
+      derr << "failed to open " << fn << "for append: "
+	   << cpp_strerror(err) << dendl;
+      return err;
+    }
   } else {
     snprintf(tfn, sizeof(tfn), "%s.new", fn);
     fd = ::open(tfn, O_WRONLY|O_CREAT, 0644);
-    if (fd < 0)
-      throw Error::FromErrno("failed to open: ", tfn, errno);
+    if (fd < 0) {
+      err = -errno;
+      derr << "failed to open " << tfn << ": " << cpp_strerror(err) << dendl;
+      return err;
+    }
   }
   
   err = bl.write_fd(fd);
 
-  if (sync && !err)
+  if (!err)
     ::fsync(fd);
   ::close(fd);
   if (!append && !err) {
     ::rename(tfn, fn);
   }
 
-  assert(!err);  // for now
-
   return err;
+}
+
+int MonitorStore::write_bl_ss(bufferlist& bl, const char *a, const char *b, bool append)
+{
+  int err = write_bl_ss_impl(bl, a, b, append);
+  assert(!err);  // for now
+  return 0;
+}
+
+int MonitorStore::put_bl_sn_map(const char *a,
+				map<version_t,bufferlist>::iterator start,
+				map<version_t,bufferlist>::iterator end)
+{
+  version_t first = start->first;
+  map<version_t,bufferlist>::iterator lastp = end;
+  --lastp;
+  version_t last = lastp->first;
+  dout(15) <<  "put_bl_sn_map " << a << "/[" << first << ".." << last << "]" << dendl;
+
+  // only do a big sync if there are several values.
+  if (last - first < 5) {
+    // just do them individually
+    for (map<version_t,bufferlist>::iterator p = start; p != end; ++p) {
+      int err = put_bl_sn(p->second, a, p->first);
+      if (err < 0)
+	return err;
+    }
+    return 0;
+  }
+
+  // make sure dir exists
+  char dfn[1024];
+  snprintf(dfn, sizeof(dfn), "%s/%s", dir.c_str(), a);
+  ::mkdir(dfn, 0755);
+
+  for (map<version_t,bufferlist>::iterator p = start; p != end; ++p) {
+    char tfn[1024], fn[1024];
+
+    snprintf(fn, sizeof(fn), "%s/%llu", dfn, (long long unsigned)p->first);
+    snprintf(tfn, sizeof(tfn), "%s.new", fn);
+
+    int fd = ::open(tfn, O_WRONLY|O_CREAT, 0644);
+    if (fd < 0) {
+      int err = -errno;
+      derr << "failed to open " << tfn << ": " << cpp_strerror(err) << dendl;
+      return err;
+    }
+
+    int err = p->second.write_fd(fd);
+    ::close(fd);
+    if (err < 0)
+      return -errno;
+  }
+
+  // sync them all
+  int dirfd = ::open(dir.c_str(), O_RDONLY);
+  sync_filesystem(dirfd);
+  ::close(dirfd);
+    
+  // rename them all into place
+  for (map<version_t,bufferlist>::iterator p = start; p != end; ++p) {
+    char tfn[1024], fn[1024];
+    
+    snprintf(fn, sizeof(fn), "%s/%llu", dfn, (long long unsigned)p->first);
+    snprintf(tfn, sizeof(tfn), "%s.new", fn);
+    
+    int err = ::rename(tfn, fn);
+    if (err < 0)
+      return -errno;
+  }
+    
+  // fsync the dir (to commit the renames)
+  dirfd = ::open(dir.c_str(), O_RDONLY);
+  ::fsync(dirfd);
+  ::close(dirfd);
+
+  return 0;
 }
 

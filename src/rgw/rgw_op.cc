@@ -4,8 +4,10 @@
 
 #include <sstream>
 
-#include "common/armor.h"
 #include "common/Clock.h"
+#include "common/armor.h"
+#include "common/mime.h"
+#include "common/utf8.h"
 
 #include "rgw_access.h"
 #include "rgw_op.h"
@@ -13,9 +15,37 @@
 #include "rgw_acl.h"
 #include "rgw_user.h"
 #include "rgw_log.h"
+#include "rgw_multi.h"
 
 using namespace std;
 using ceph::crypto::MD5;
+
+static string mp_ns = "multipart";
+static string tmp_ns = "tmp";
+
+class MultipartMetaFilter : public RGWAccessListFilter {
+public:
+  MultipartMetaFilter() {}
+  bool filter(string& name, string& key) {
+    int len = name.size();
+    if (len < 6)
+      return false;
+
+    int pos = name.find(MP_META_SUFFIX, len - 5);
+    if (pos <= 0)
+      return false;
+
+    pos = name.rfind('.', pos - 1);
+    if (pos < 0)
+      return false;
+
+    key = name.substr(0, pos);
+
+    return true;
+  }
+};
+
+static MultipartMetaFilter mp_filter;
 
 static int parse_range(const char *range, off_t& ofs, off_t& end)
 {
@@ -39,16 +69,38 @@ static int parse_range(const char *range, off_t& ofs, off_t& end)
     ofs = atoll(ofs_str.c_str());
 
   if (end_str.length())
-  end = atoll(end_str.c_str());
+    end = atoll(end_str.c_str());
 
-  RGW_LOG(10) << "parse_range ofs=" << ofs << " end=" << end << endl;
+  RGW_LOG(10) << "parse_range ofs=" << ofs << " end=" << end << dendl;
 
-  if (end < ofs)
+  if (end >= 0 && end < ofs)
     goto done;
 
   r = 0;
 done:
   return r;
+}
+
+static void format_xattr(std::string &xattr)
+{
+  /* If the extended attribute is not valid UTF-8, we encode it using quoted-printable
+   * encoding.
+   */
+  if ((check_utf8(xattr.c_str(), xattr.length()) != 0) ||
+      (check_for_control_characters(xattr.c_str(), xattr.length()) != 0)) {
+    static const char MIME_PREFIX_STR[] = "=?UTF-8?Q?";
+    static const int MIME_PREFIX_LEN = sizeof(MIME_PREFIX_STR) - 1;
+    static const char MIME_SUFFIX_STR[] = "?=";
+    static const int MIME_SUFFIX_LEN = sizeof(MIME_SUFFIX_STR) - 1;
+    int mlen = mime_encode_as_qp(xattr.c_str(), NULL, 0);
+    char *mime = new char[MIME_PREFIX_LEN + mlen + MIME_SUFFIX_LEN + 1];
+    strcpy(mime, MIME_PREFIX_STR);
+    mime_encode_as_qp(xattr.c_str(), mime + MIME_PREFIX_LEN, mlen);
+    strcpy(mime + MIME_PREFIX_LEN + (mlen - 1), MIME_SUFFIX_STR);
+    xattr.assign(mime);
+    delete [] mime;
+    RGW_LOG(10) << "format_xattr: formatted as '" << xattr << "'" << dendl;
+  }
 }
 
 /**
@@ -62,16 +114,18 @@ void get_request_metadata(struct req_state *s, map<string, bufferlist>& attrs)
 {
   map<string, string>::iterator iter;
   for (iter = s->x_amz_map.begin(); iter != s->x_amz_map.end(); ++iter) {
-    string name = iter->first;
+    const string &name(iter->first);
+    string &xattr(iter->second);
 #define X_AMZ_META "x-amz-meta"
     if (name.find(X_AMZ_META) == 0) {
-      RGW_LOG(10) << "x>> " << iter->first << ":" << iter->second << endl;
-      string& val = iter->second;
-      bufferlist bl;
-      bl.append(val.c_str(), val.size() + 1);
-      string attr_name = RGW_ATTR_PREFIX;
+      RGW_LOG(10) << "x>> " << name << ":" << xattr << dendl;
+      format_xattr(xattr);
+      string attr_name(RGW_ATTR_PREFIX);
       attr_name.append(name);
-      attrs[attr_name.c_str()] = bl;
+      map<string, bufferlist>::value_type v(attr_name, bufferlist());
+      std::pair < map<string, bufferlist>::iterator, bool > rval(attrs.insert(v));
+      bufferlist& bl(rval.first->second);
+      bl.append(xattr.c_str(), xattr.size() + 1);
     }
   }
 }
@@ -83,22 +137,21 @@ void get_request_metadata(struct req_state *s, map<string, bufferlist>& attrs)
  * object: name of the object to get the ACL for.
  * Returns: 0 on success, -ERR# otherwise.
  */
-static int get_policy_from_attr(RGWAccessControlPolicy *policy, string& bucket, string& object)
+static int get_policy_from_attr(void *ctx, RGWAccessControlPolicy *policy, rgw_obj& obj)
 {
   bufferlist bl;
   int ret = 0;
 
-  if (bucket.size()) {
-    ret = rgwstore->get_attr(bucket, object,
-                       RGW_ATTR_ACL, bl);
+  if (obj.bucket.size()) {
+    ret = rgwstore->get_attr(ctx, obj, RGW_ATTR_ACL, bl);
 
     if (ret >= 0) {
       bufferlist::iterator iter = bl.begin();
       policy->decode(iter);
-      if (rgw_log_level >= 15) {
-        RGW_LOG(15) << "Read AccessControlPolicy" << endl;
+      if (g_conf->rgw_log >= 15) {
+        RGW_LOG(15) << "Read AccessControlPolicy" << dendl;
         policy->to_xml(cerr);
-        RGW_LOG(15) << endl;
+        RGW_LOG(15) << dendl;
       }
     }
   }
@@ -108,17 +161,40 @@ static int get_policy_from_attr(RGWAccessControlPolicy *policy, string& bucket, 
 
 int read_acls(struct req_state *s, RGWAccessControlPolicy *policy, string& bucket, string& object)
 {
-  int ret = get_policy_from_attr(policy, bucket, object);
+  string upload_id;
+  url_decode(s->args.get("uploadId"), upload_id);
+  string oid = object;
+  rgw_obj obj;
+
+  if (!oid.empty()) {
+    bool suspended;
+    int ret = rgwstore->bucket_suspended(bucket, &suspended);
+    if (ret < 0)
+      return ret;
+
+    if (suspended)
+      return -ERR_USER_SUSPENDED;
+  }
+
+  if (!oid.empty() && !upload_id.empty()) {
+    RGWMPObj mp(oid, upload_id);
+    oid = mp.get_meta();
+    obj.set_ns(mp_ns);
+  }
+  obj.init(bucket, oid, object);
+
+  int ret = get_policy_from_attr(s->obj_ctx, policy, obj);
   if (ret == -ENOENT && object.size()) {
     /* object does not exist checking the bucket's ACL to make sure
        that we send a proper error code */
     RGWAccessControlPolicy bucket_policy;
     string no_object;
-    ret = get_policy_from_attr(&bucket_policy, bucket, no_object);
+    rgw_obj no_obj(bucket, no_object);
+    ret = get_policy_from_attr(s->obj_ctx, &bucket_policy, no_obj);
     if (ret < 0)
       return ret;
 
-    if (!verify_permission(&bucket_policy, s->user.user_id, RGW_PERM_READ))
+    if (!verify_permission(&bucket_policy, s->user.user_id, s->perm_mask, RGW_PERM_READ))
       ret = -EACCES;
     else
       ret = -ENOENT;
@@ -148,22 +224,29 @@ int read_acls(struct req_state *s, bool only_bucket)
 
   /* we're passed only_bucket = true when we specifically need the bucket's
      acls, that happens on write operations */
-  if (!only_bucket)
+  if (!only_bucket) {
     obj_str = s->object_str;
+    rgw_obj obj(s->bucket_str, obj_str);
+    rgwstore->set_atomic(s->obj_ctx, obj);
+  }
 
   ret = read_acls(s, s->acl, s->bucket_str, obj_str);
 
   return ret;
 }
 
+int RGWGetObj::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_READ))
+    return -EACCES;
+
+  return 0;
+}
+
 void RGWGetObj::execute()
 {
   void *handle = NULL;
-
-  if (!verify_permission(s, RGW_PERM_READ)) {
-    ret = -EACCES;
-    goto done;
-  }
+  rgw_obj obj;
 
   ret = get_params();
   if (ret < 0)
@@ -171,8 +254,10 @@ void RGWGetObj::execute()
 
   init_common();
 
-  ret = rgwstore->prepare_get_obj(s->bucket_str, s->object_str, ofs, &end, &attrs, mod_ptr,
-                                  unmod_ptr, &lastmod, if_match, if_nomatch, &total_len, &handle, &s->err);
+  obj.init(s->bucket_str, s->object_str);
+  rgwstore->set_atomic(s->obj_ctx, obj);
+  ret = rgwstore->prepare_get_obj(s->obj_ctx, obj, ofs, &end, &attrs, mod_ptr,
+                                  unmod_ptr, &lastmod, if_match, if_nomatch, &total_len, &s->obj_size, &handle, &s->err);
   if (ret < 0)
     goto done;
 
@@ -180,7 +265,8 @@ void RGWGetObj::execute()
     goto done;
 
   while (ofs <= end) {
-    ret = rgwstore->get_obj(&handle, s->bucket_str, s->object_str, &data, ofs, end);
+    data = NULL;
+    ret = rgwstore->get_obj(s->obj_ctx, &handle, obj, &data, ofs, end);
     if (ret < 0) {
       goto done;
     }
@@ -206,6 +292,7 @@ int RGWGetObj::init_common()
     int r = parse_range(range_str, ofs, end);
     if (r < 0)
       return r;
+    start = ofs;
   }
   if (if_mod) {
     if (parse_time(if_mod, &mod_time) < 0)
@@ -222,13 +309,18 @@ int RGWGetObj::init_common()
   return 0;
 }
 
+int RGWListBuckets::verify_permission()
+{
+  return 0;
+}
+
 void RGWListBuckets::execute()
 {
   ret = rgw_read_user_buckets(s->user.user_id, buckets, !!(s->prot_flags & RGW_REST_OPENSTACK));
   if (ret < 0) {
     /* hmm.. something wrong here.. the user was authenticated, so it
        should exist, just try to recreate */
-    RGW_LOG(10) << "WARNING: failed on rgw_get_user_buckets uid=" << s->user.user_id << endl;
+    RGW_LOG(10) << "WARNING: failed on rgw_get_user_buckets uid=" << s->user.user_id << dendl;
 
     /*
 
@@ -241,6 +333,14 @@ void RGWListBuckets::execute()
   }
 
   send_response();
+}
+
+int RGWStatBucket::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_READ))
+    return -EACCES;
+
+  return 0;
 }
 
 void RGWStatBucket::execute()
@@ -265,25 +365,40 @@ void RGWStatBucket::execute()
   send_response();
 }
 
+int RGWListBucket::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_READ))
+    return -EACCES;
+
+  return 0;
+}
+
 void RGWListBucket::execute()
 {
-  if (!verify_permission(s, RGW_PERM_READ)) {
-    ret = -EACCES;
-    goto done;
-  }
+  string no_ns;
 
   url_decode(s->args.get("prefix"), prefix);
-  marker = s->args.get("marker");
-  max_keys = s->args.get(limit_opt_name);
+  url_decode(s->args.get("marker"), marker);
+  url_decode(s->args.get(limit_opt_name), max_keys);
   if (!max_keys.empty()) {
-    max = atoi(max_keys.c_str());
+    char *endptr;
+    max = strtol(max_keys.c_str(), &endptr, 10);
+    if (endptr) {
+      while (*endptr && isspace(*endptr)) // ignore white space
+        endptr++;
+      if (*endptr) {
+        ret = -EINVAL;
+        goto done;
+      }
+    }
   } else {
     max = default_max;
   }
   url_decode(s->args.get("delimiter"), delimiter);
 
   if (s->prot_flags & RGW_REST_OPENSTACK) {
-    string path_args = s->args.get("path");
+    string path_args;
+    url_decode(s->args.get("path"), path_args);
     if (!path_args.empty()) {
       if (!delimiter.empty() || !prefix.empty()) {
         ret = -EINVAL;
@@ -295,9 +410,18 @@ void RGWListBucket::execute()
   }
 
   ret = rgwstore->list_objects(s->user.user_id, s->bucket_str, max, prefix, delimiter, marker, objs, common_prefixes,
-                               !!(s->prot_flags & RGW_REST_OPENSTACK));
+                               !!(s->prot_flags & RGW_REST_OPENSTACK), no_ns, &is_truncated, NULL);
+
 done:
   send_response();
+}
+
+int RGWCreateBucket::verify_permission()
+{
+  if (!rgw_user_is_authenticated(s->user))
+    return -EACCES;
+
+  return 0;
 }
 
 void RGWCreateBucket::execute()
@@ -307,15 +431,17 @@ void RGWCreateBucket::execute()
   bufferlist aclbl;
   bool existed;
   bool pol_ret;
+  int pool_id;
 
-  int r = get_policy_from_attr(&old_policy, rgw_root_bucket, s->bucket_str);
+  rgw_obj obj(rgw_root_bucket, s->bucket_str);
+
+  int r = get_policy_from_attr(s->obj_ctx, &old_policy, obj);
   if (r >= 0)  {
     if (old_policy.get_owner().get_id().compare(s->user.user_id) != 0) {
       ret = -EEXIST;
       goto done;
     }
   }
-
   pol_ret = policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
   if (!pol_ret) {
     ret = -EINVAL;
@@ -325,7 +451,8 @@ void RGWCreateBucket::execute()
 
   attrs[RGW_ATTR_ACL] = aclbl;
 
-  ret = rgw_add_bucket(s->user.user_id, s->bucket_str);
+  ret = rgwstore->create_bucket(s->user.user_id, s->bucket_str, attrs, true,
+				s->user.auid);
   /* continue if EEXIST and create_bucket will fail below.  this way we can recover
    * from a partial create by retrying it. */
   if (ret && ret != -EEXIST)   
@@ -333,40 +460,108 @@ void RGWCreateBucket::execute()
 
   existed = (ret == -EEXIST);
 
-  ret = rgwstore->create_bucket(s->user.user_id, s->bucket_str, attrs,
-				s->user.auid);
+  ret = rgw_add_bucket(s->user.user_id, s->bucket_str);
   if (ret && !existed && ret != -EEXIST)   /* if it exists (or previously existed), don't remove it! */
-    rgw_remove_bucket(s->user.user_id, s->bucket_str);
+    rgw_remove_bucket(s->user.user_id, s->bucket_str, false);
 
   if (ret == -EEXIST)
     ret = 0;
 
+  pool_id = rgwstore->get_bucket_id(s->bucket_str);
+  if (pool_id >= 0) {
+    s->pool_id = pool_id;
+    RGWPoolInfo info;
+    info.owner = s->user.user_id;
+    info.bucket = s->bucket_str;
+    rgw_store_pool_info(pool_id, info);
+  }
+
 done:
   send_response();
+}
+
+int RGWDeleteBucket::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_WRITE))
+    return -EACCES;
+
+  return 0;
 }
 
 void RGWDeleteBucket::execute()
 {
   ret = -EINVAL;
 
-  if (!verify_permission(s, RGW_PERM_WRITE)) {
-    abort_early(s, -EACCES);
-    return;
-  }
-
   if (s->bucket) {
     ret = rgwstore->delete_bucket(s->user.user_id, s->bucket_str);
 
     if (ret == 0) {
-      rgw_remove_bucket(s->user.user_id, s->bucket_str);
+      ret = rgw_remove_bucket(s->user.user_id, s->bucket_str, false);
     }
   }
 
   send_response();
 }
 
+struct put_obj_aio_info {
+  void *data;
+  void *handle;
+};
+
+static struct put_obj_aio_info pop_pending(std::list<struct put_obj_aio_info>& pending)
+{
+  struct put_obj_aio_info info;
+  info = pending.front();
+  pending.pop_front();
+  return info;
+}
+
+static int wait_pending_front(std::list<struct put_obj_aio_info>& pending)
+{
+  struct put_obj_aio_info info = pop_pending(pending);
+  int ret = rgwstore->aio_wait(info.handle);
+  free(info.data);
+  return ret;
+}
+
+static bool pending_has_completed(std::list<struct put_obj_aio_info>& pending)
+{
+  if (pending.size() == 0)
+    return false;
+
+  struct put_obj_aio_info& info = pending.front();
+  return rgwstore->aio_completed(info.handle);
+}
+
+static int drain_pending(std::list<struct put_obj_aio_info>& pending)
+{
+  int ret = 0;
+  while (!pending.empty()) {
+    int r = wait_pending_front(pending);
+    if (r < 0)
+      ret = r;
+  }
+  return ret;
+}
+
+int RGWPutObj::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_WRITE))
+    return -EACCES;
+
+  return 0;
+}
+
 void RGWPutObj::execute()
 {
+  bool multipart;
+  string multipart_meta_obj;
+  string part_num;
+  list<struct put_obj_aio_info> pending;
+  size_t max_chunks = RGW_MAX_PENDING_CHUNKS;
+  bool created_obj = false;
+  rgw_obj obj;
+
   ret = -EINVAL;
   if (!s->object) {
     goto done;
@@ -377,52 +572,110 @@ void RGWPutObj::execute()
 
     RGWAccessControlPolicy policy;
 
-    if (!verify_permission(s, RGW_PERM_WRITE)) {
-      ret = -EACCES;
-      goto done;
-    }
-
     ret = policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
     if (!ret) {
        ret = -EINVAL;
        goto done;
     }
-
     char supplied_md5_bin[CEPH_CRYPTO_MD5_DIGESTSIZE + 1];
     char supplied_md5[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 1];
     char calc_md5[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 1];
     unsigned char m[CEPH_CRYPTO_MD5_DIGESTSIZE];
 
     if (supplied_md5_b64) {
-      RGW_LOG(15) << "supplied_md5_b64=" << supplied_md5_b64 << endl;
+      RGW_LOG(15) << "supplied_md5_b64=" << supplied_md5_b64 << dendl;
       ret = ceph_unarmor(supplied_md5_bin, &supplied_md5_bin[CEPH_CRYPTO_MD5_DIGESTSIZE + 1],
 			     supplied_md5_b64, supplied_md5_b64 + strlen(supplied_md5_b64));
-      RGW_LOG(15) << "ceph_armor ret=" << ret << endl;
+      RGW_LOG(15) << "ceph_armor ret=" << ret << dendl;
       if (ret != CEPH_CRYPTO_MD5_DIGESTSIZE) {
         ret = -ERR_INVALID_DIGEST;
         goto done;
       }
 
       buf_to_hex((const unsigned char *)supplied_md5_bin, CEPH_CRYPTO_MD5_DIGESTSIZE, supplied_md5);
-      RGW_LOG(15) << "supplied_md5=" << supplied_md5 << endl;
+      RGW_LOG(15) << "supplied_md5=" << supplied_md5 << dendl;
     }
 
     MD5 hash;
+    string oid;
+    multipart = s->args.exists("uploadId");
+    if (!multipart) {
+      oid = s->object_str;
+      obj.set_ns(tmp_ns);
+
+      char buf[33];
+      gen_rand_alphanumeric(buf, sizeof(buf) - 1);
+      oid.append("_");
+      oid.append(buf);
+    } else {
+      oid = s->object_str;
+      string upload_id;
+      url_decode(s->args.get("uploadId"), upload_id);
+      RGWMPObj mp(oid, upload_id);
+      multipart_meta_obj = mp.get_meta();
+
+      url_decode(s->args.get("partNumber"), part_num);
+      if (part_num.empty()) {
+        ret = -EINVAL;
+        goto done;
+      }
+      oid = mp.get_part(part_num);
+
+      obj.set_ns(mp_ns);
+    }
+    obj.init(s->bucket_str, oid, s->object_str);
+    int len;
     do {
-      get_data();
+      len = get_data();
+      if (len < 0) {
+        ret = len;
+        goto done;
+      }
       if (len > 0) {
-        hash.Update((unsigned char *)data, len);
+        struct put_obj_aio_info info;
+        size_t orig_size;
 	// For the first call to put_obj_data, pass -1 as the offset to
 	// do a write_full.
-        ret = rgwstore->put_obj_data(s->user.user_id, s->bucket_str,
-				     s->object_str, data,
-				     ((ofs == 0) ? -1 : ofs), len, NULL);
-        free(data);
+        void *handle;
+        ret = rgwstore->aio_put_obj_data(s->obj_ctx, s->user.user_id, obj,
+				     data,
+				     ((ofs == 0) ? -1 : ofs), len, &handle);
         if (ret < 0)
-          goto done;
+          goto done_err;
+
+        created_obj = true;
+
+        hash.Update((unsigned char *)data, len);
+        info.handle = handle;
+        info.data = data;
+        pending.push_back(info);
+        orig_size = pending.size();
+        while (pending_has_completed(pending)) {
+          ret = wait_pending_front(pending);
+          if (ret < 0)
+            goto done_err;
+
+        }
+
+        /* resize window in case messages are draining too fast */
+        if (orig_size - pending.size() >= max_chunks)
+          max_chunks++;
+
+        if (pending.size() > max_chunks) {
+          ret = wait_pending_front(pending);
+          if (ret < 0)
+            goto done_err;
+        }
         ofs += len;
       }
     } while ( len > 0);
+    drain_pending(pending);
+
+    if ((uint64_t)ofs != s->content_length) {
+      ret = -ERR_REQUEST_TIMEOUT;
+      goto done_err;
+    }
+    s->obj_size = ofs;
 
     hash.Final(m);
 
@@ -430,7 +683,7 @@ void RGWPutObj::execute()
 
     if (supplied_md5_b64 && strcmp(calc_md5, supplied_md5)) {
        ret = -ERR_BAD_DIGEST;
-       goto done;
+       goto done_err;
     }
     bufferlist aclbl;
     policy.encode(aclbl);
@@ -450,17 +703,66 @@ void RGWPutObj::execute()
 
     get_request_metadata(s, attrs);
 
-    ret = rgwstore->put_obj_meta(s->user.user_id, s->bucket_str, s->object_str, NULL, attrs);
+    if (!multipart) {
+      rgw_obj dst_obj(s->bucket_str, s->object_str);
+      rgwstore->set_atomic(s->obj_ctx, dst_obj);
+      ret = rgwstore->clone_obj(s->obj_ctx, dst_obj, 0, obj, 0, s->obj_size, NULL, attrs, rgw_obj_category_main);
+      if (ret < 0)
+        goto done_err;
+      if (created_obj) {
+        ret = rgwstore->delete_obj(s->obj_ctx, s->user.user_id, obj);
+        if (ret < 0)
+          goto done;
+      }
+    } else {
+      ret = rgwstore->put_obj_meta(s->obj_ctx, s->user.user_id, obj, NULL, attrs, rgw_obj_category_main, false);
+      if (ret < 0)
+        goto done_err;
+
+      bl.clear();
+      map<string, bufferlist> meta_attrs;
+      RGWUploadPartInfo info;
+      string p = "part.";
+      p.append(part_num);
+      info.num = atoi(part_num.c_str());
+      info.etag = etag;
+      info.size = s->obj_size;
+      info.modified = ceph_clock_now(g_ceph_context);
+      ::encode(info, bl);
+      meta_attrs[p] = bl;
+
+      rgw_obj meta_obj(s->bucket_str, multipart_meta_obj, s->object_str, mp_ns);
+      
+      ret = rgwstore->put_obj_meta(s->obj_ctx, s->user.user_id, meta_obj, NULL, meta_attrs, rgw_obj_category_multimeta, false);
+    }
   }
 done:
+  drain_pending(pending);
   send_response();
+  return;
+
+done_err:
+  if (created_obj)
+    rgwstore->delete_obj(s->obj_ctx, s->user.user_id, obj);
+  drain_pending(pending);
+  send_response();
+}
+
+int RGWDeleteObj::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_WRITE))
+    return -EACCES;
+
+  return 0;
 }
 
 void RGWDeleteObj::execute()
 {
   ret = -EINVAL;
+  rgw_obj obj(s->bucket_str, s->object_str);
   if (s->object) {
-    ret = rgwstore->delete_obj(s->user.user_id, s->bucket_str, s->object_str);
+    rgwstore->set_atomic(s->obj_ctx, obj);
+    ret = rgwstore->delete_obj(s->obj_ctx, s->user.user_id, obj);
   }
 
   send_response();
@@ -474,7 +776,7 @@ static bool parse_copy_source(const char *src, string& bucket, string& object)
   url_decode(url_src, dec_src);
   src = dec_src.c_str();
 
-  RGW_LOG(15) << "decoded src=" << src << endl;
+  RGW_LOG(15) << "decoded src=" << src << dendl;
 
   if (*src == '/') ++src;
 
@@ -493,45 +795,43 @@ static bool parse_copy_source(const char *src, string& bucket, string& object)
   return true;
 }
 
-int RGWCopyObj::init_common()
+int RGWCopyObj::verify_permission()
 {
-  RGWAccessControlPolicy dest_policy;
-  bufferlist aclbl;
-  bufferlist bl;
-  RGWAccessControlPolicy src_policy;
   string empty_str;
-  time_t mod_time;
-  time_t unmod_time;
-  time_t *mod_ptr = NULL;
-  time_t *unmod_ptr = NULL;
+  RGWAccessControlPolicy src_policy;
+  RGWAccessControlPolicy dest_policy;
 
-  if (!verify_permission(s, RGW_PERM_WRITE)) {
-    ret = -EACCES;
-    return ret;
-  }
+  if (!::verify_permission(s, RGW_PERM_WRITE))
+    return -EACCES;
 
   ret = dest_policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
-  if (!ret) {
-     ret = -EINVAL;
-     return ret;
-  }
+  if (!ret)
+     return -EINVAL;
 
   ret = parse_copy_source(s->copy_source, src_bucket, src_object);
-  if (!ret) {
-     ret = -EINVAL;
-     return ret;
-  }
+  if (!ret)
+     return -EINVAL;
+
   /* just checking the bucket's permission */
   ret = read_acls(s, &src_policy, src_bucket, empty_str);
   if (ret < 0)
     return ret;
 
-  if (!verify_permission(&src_policy, s->user.user_id, RGW_PERM_READ)) {
-    ret = -EACCES;
-    return ret;
-  }
+  if (!::verify_permission(&src_policy, s->user.user_id, s->perm_mask, RGW_PERM_READ))
+    return -EACCES;
 
   dest_policy.encode(aclbl);
+
+  return 0;
+}
+
+
+int RGWCopyObj::init_common()
+{
+  time_t mod_time;
+  time_t unmod_time;
+  time_t *mod_ptr = NULL;
+  time_t *unmod_ptr = NULL;
 
   if (if_mod) {
     if (parse_time(if_mod, &mod_time) < 0) {
@@ -557,6 +857,8 @@ int RGWCopyObj::init_common()
 
 void RGWCopyObj::execute()
 {
+  rgw_obj src_obj, dst_obj;
+
   ret = get_params();
   if (ret < 0)
     goto done;
@@ -564,27 +866,35 @@ void RGWCopyObj::execute()
   if (init_common() < 0)
     goto done;
 
-  ret = rgwstore->copy_obj(s->user.user_id,
-                        s->bucket_str, s->object_str,
-                        src_bucket, src_object,
+  src_obj.init(src_bucket, src_object);
+  dst_obj.init(s->bucket_str, s->object_str);
+  rgwstore->set_atomic(s->obj_ctx, src_obj);
+  rgwstore->set_atomic(s->obj_ctx, dst_obj);
+
+  ret = rgwstore->copy_obj(s->obj_ctx, s->user.user_id,
+                        dst_obj,
+                        src_obj,
                         &mtime,
                         mod_ptr,
                         unmod_ptr,
                         if_match,
                         if_nomatch,
-                        attrs, &s->err);
+                        attrs, rgw_obj_category_main, &s->err);
 
 done:
   send_response();
 }
 
+int RGWGetACLs::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_READ_ACP))
+    return -EACCES;
+
+  return 0;
+}
+
 void RGWGetACLs::execute()
 {
-  if (!verify_permission(s, RGW_PERM_READ_ACP)) {
-    abort_early(s, -EACCES);
-    return;
-  }
-
   ret = read_acls(s);
 
   if (ret < 0) {
@@ -595,24 +905,30 @@ void RGWGetACLs::execute()
   stringstream ss;
   s->acl->to_xml(ss);
   acls = ss.str(); 
-
   send_response();
 }
 
-static int rebuild_policy(RGWAccessControlPolicy& src, RGWAccessControlPolicy& dest)
+static int rebuild_policy(ACLOwner *owner, RGWAccessControlPolicy& src, RGWAccessControlPolicy& dest)
 {
-  ACLOwner *owner = (ACLOwner *)src.find_first("Owner");
   if (!owner)
     return -EINVAL;
 
+  ACLOwner *requested_owner = (ACLOwner *)src.find_first("Owner");
+  if (requested_owner && requested_owner->get_id().compare(owner->get_id()) != 0) {
+    return -EPERM;
+  }
+
   RGWUserInfo owner_info;
   if (rgw_get_user_info_by_uid(owner->get_id(), owner_info) < 0) {
-    RGW_LOG(10) << "owner info does not exist" << endl;
+    RGW_LOG(10) << "owner info does not exist" << dendl;
     return -EINVAL;
   }
-  ACLOwner& new_owner = dest.get_owner();
-  new_owner.set_id(owner->get_id());
-  new_owner.set_name(owner_info.display_name);
+  ACLOwner& dest_owner = dest.get_owner();
+  dest_owner.set_id(owner->get_id());
+  dest_owner.set_name(owner_info.display_name);
+
+  RGW_LOG(20) << "owner id=" << owner->get_id() << dendl;
+  RGW_LOG(20) << "dest owner id=" << dest.get_owner().get_id() << dendl;
 
   RGWAccessControlList& src_acl = src.get_acl();
   RGWAccessControlList& acl = dest.get_acl();
@@ -629,10 +945,10 @@ static int rebuild_policy(RGWAccessControlPolicy& src, RGWAccessControlPolicy& d
     case ACL_TYPE_EMAIL_USER:
       {
         string email = src_grant->get_id();
-        RGW_LOG(10) << "grant user email=" << email << endl;
+        RGW_LOG(10) << "grant user email=" << email << dendl;
         if (rgw_get_user_info_by_email(email, grant_user) < 0) {
-          RGW_LOG(10) << "grant user email not found or other error" << endl;
-          break;
+          RGW_LOG(10) << "grant user email not found or other error" << dendl;
+          return -ERR_UNRESOLVABLE_EMAIL;
         }
         id = grant_user.user_id;
       }
@@ -642,12 +958,13 @@ static int rebuild_policy(RGWAccessControlPolicy& src, RGWAccessControlPolicy& d
           id = src_grant->get_id();
     
         if (grant_user.user_id.empty() && rgw_get_user_info_by_uid(id, grant_user) < 0) {
-          RGW_LOG(10) << "grant user does not exist:" << id << endl;
+          RGW_LOG(10) << "grant user does not exist:" << id << dendl;
+          return -EINVAL;
         } else {
           ACLPermission& perm = src_grant->get_permission();
           new_grant.set_canon(id, grant_user.display_name, perm.get_permissions());
           grant_ok = true;
-          RGW_LOG(10) << "new grant: " << new_grant.get_id() << ":" << grant_user.display_name << endl;
+          RGW_LOG(10) << "new grant: " << new_grant.get_id() << ":" << grant_user.display_name << dendl;
         }
       }
       break;
@@ -658,7 +975,10 @@ static int rebuild_policy(RGWAccessControlPolicy& src, RGWAccessControlPolicy& d
             group.compare(RGW_URI_AUTH_USERS) == 0) {
           new_grant = *src_grant;
           grant_ok = true;
-          RGW_LOG(10) << "new grant: " << new_grant.get_id() << endl;
+          RGW_LOG(10) << "new grant: " << new_grant.get_id() << dendl;
+        } else {
+          RGW_LOG(10) << "grant group does not exist:" << group << dendl;
+          return -EINVAL;
         }
       }
     default:
@@ -673,22 +993,26 @@ static int rebuild_policy(RGWAccessControlPolicy& src, RGWAccessControlPolicy& d
   return 0; 
 }
 
+int RGWPutACLs::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_WRITE_ACP))
+    return -EACCES;
+
+  return 0;
+}
+
 void RGWPutACLs::execute()
 {
   bufferlist bl;
 
   RGWAccessControlPolicy *policy = NULL;
-  RGWXMLParser parser;
+  RGWACLXMLParser parser;
   RGWAccessControlPolicy new_policy;
   stringstream ss;
   char *orig_data = data;
   char *new_data = NULL;
   ACLOwner owner;
-
-  if (!verify_permission(s, RGW_PERM_WRITE_ACP)) {
-    ret = -EACCES;
-    goto done;
-  }
+  rgw_obj obj;
 
   ret = 0;
 
@@ -712,7 +1036,7 @@ void RGWPutACLs::execute()
   if (get_params() < 0)
     goto done;
 
-  RGW_LOG(15) << "read len=" << len << " data=" << (data ? data : "") << endl;
+  RGW_LOG(15) << "read len=" << len << " data=" << (data ? data : "") << dendl;
 
   if (!s->canned_acl.empty() && len) {
     ret = -EINVAL;
@@ -742,81 +1066,414 @@ void RGWPutACLs::execute()
     goto done;
   }
 
-  if (rgw_log_level >= 15) {
-    RGW_LOG(15) << "Old AccessControlPolicy" << endl;
+  if (g_conf->rgw_log >= 15) {
+    RGW_LOG(15) << "Old AccessControlPolicy" << dendl;
     policy->to_xml(cout);
-    RGW_LOG(15) << endl;
+    RGW_LOG(15) << dendl;
   }
 
-  ret = rebuild_policy(*policy, new_policy);
+  ret = rebuild_policy(&owner, *policy, new_policy);
   if (ret < 0)
     goto done;
 
-  if (rgw_log_level >= 15) {
-    RGW_LOG(15) << "New AccessControlPolicy" << endl;
+  if (g_conf->rgw_log >= 15) {
+    RGW_LOG(15) << "New AccessControlPolicy" << dendl;
     new_policy.to_xml(cout);
-    RGW_LOG(15) << endl;
+    RGW_LOG(15) << dendl;
   }
 
   new_policy.encode(bl);
-  ret = rgwstore->set_attr(s->bucket_str, s->object_str,
-                       RGW_ATTR_ACL, bl);
+  obj.init(s->bucket_str, s->object_str);
+  rgwstore->set_atomic(s->obj_ctx, obj);
+  ret = rgwstore->set_attr(s->obj_ctx, obj, RGW_ATTR_ACL, bl);
 
 done:
   free(orig_data);
   free(new_data);
 
   send_response();
-  return;
 }
 
-
-void RGWHandler::init_state(struct req_state *s, struct fcgx_state *fcgx)
+int RGWInitMultipart::verify_permission()
 {
-  /* Retrieve the loglevel from the CGI envirioment (if set) */
-  const char *cgi_env_level = FCGX_GetParam("RGW_LOG_LEVEL", fcgx->envp);
-  if (cgi_env_level != NULL) {
-    int level = atoi(cgi_env_level);
-    if (level >= 0) {
-      rgw_log_level = level;
-    }
+  if (!::verify_permission(s, RGW_PERM_WRITE))
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWInitMultipart::execute()
+{
+  bufferlist bl;
+  bufferlist aclbl;
+  RGWAccessControlPolicy policy;
+  map<string, bufferlist> attrs;
+  rgw_obj obj;
+
+  if (get_params() < 0)
+    goto done;
+  ret = -EINVAL;
+  if (!s->object)
+    goto done;
+
+  ret = policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
+  if (!ret) {
+     ret = -EINVAL;
+     goto done;
   }
 
-  const char *cgi_should_log = FCGX_GetParam("RGW_SHOULD_LOG", fcgx->envp);
-  s->should_log = rgw_str_to_bool(cgi_should_log, RGW_SHOULD_LOG_DEFAULT);
+  policy.encode(aclbl);
 
-  if (rgw_log_level >= 20) {
+  attrs[RGW_ATTR_ACL] = aclbl;
+
+  if (s->content_type) {
+    bl.append(s->content_type, strlen(s->content_type) + 1);
+    attrs[RGW_ATTR_CONTENT_TYPE] = bl;
+  }
+
+  get_request_metadata(s, attrs);
+
+  do {
+    char buf[33];
+    gen_rand_alphanumeric(buf, sizeof(buf) - 1);
+    upload_id = buf;
+
+    string tmp_obj_name;
+    RGWMPObj mp(s->object_str, upload_id);
+    tmp_obj_name = mp.get_meta();
+
+    obj.init(s->bucket_str, tmp_obj_name, s->object_str, mp_ns);
+    ret = rgwstore->put_obj_meta(s->obj_ctx, s->user.user_id, obj, NULL, attrs, rgw_obj_category_multimeta, true);
+  } while (ret == -EEXIST);
+done:
+  send_response();
+}
+
+static int get_multiparts_info(struct req_state *s, string& meta_oid, map<uint32_t, RGWUploadPartInfo>& parts,
+                               RGWAccessControlPolicy& policy, map<string, bufferlist>& new_attrs)
+{
+  void *handle;
+  map<string, bufferlist> attrs;
+  map<string, bufferlist>::iterator iter;
+
+  rgw_obj obj(s->bucket_str, meta_oid, s->object_str, mp_ns);
+
+  int ret = rgwstore->prepare_get_obj(s->obj_ctx, obj, 0, NULL, &attrs, NULL,
+                                      NULL, NULL, NULL, NULL, NULL, NULL, &handle, &s->err);
+  rgwstore->finish_get_obj(&handle);
+
+  if (ret < 0)
+    return ret;
+
+  for (iter = attrs.begin(); iter != attrs.end(); ++iter) {
+    string name = iter->first;
+    if (name.compare(RGW_ATTR_ACL) == 0) {
+      bufferlist& bl = iter->second;
+      bufferlist::iterator bli = bl.begin();
+      ::decode(policy, bli);
+      new_attrs[RGW_ATTR_ACL] = bl;
+      continue;
+    }
+    if (name.compare(0, 5, "part.") != 0) {
+      new_attrs[iter->first] = iter->second;
+      continue;
+    }
+
+    bufferlist& bl = iter->second;
+    bufferlist::iterator bli = bl.begin();
+    RGWUploadPartInfo info;
+    ::decode(info, bli);
+    parts[info.num] = info;
+  }
+  return 0;
+}
+
+int RGWCompleteMultipart::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_WRITE))
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWCompleteMultipart::execute()
+{
+  RGWMultiCompleteUpload *parts;
+  map<int, string>::iterator iter;
+  RGWMultiXMLParser parser;
+  string meta_oid;
+  map<uint32_t, RGWUploadPartInfo> obj_parts;
+  map<uint32_t, RGWUploadPartInfo>::iterator obj_iter;
+  RGWAccessControlPolicy policy;
+  map<string, bufferlist> attrs;
+  off_t ofs = 0;
+  MD5 hash;
+  char final_etag[CEPH_CRYPTO_MD5_DIGESTSIZE];
+  char final_etag_str[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 16];
+  bufferlist etag_bl;
+  rgw_obj meta_obj;
+  rgw_obj target_obj;
+  RGWMPObj mp;
+  vector<RGWCloneRangeInfo> ranges;
+
+
+  ret = get_params();
+  if (ret < 0)
+    goto done;
+
+  if (!data) {
+    ret = -EINVAL;
+    goto done;
+  }
+
+  if (!parser.init()) {
+    ret = -EINVAL;
+    goto done;
+  }
+
+  if (!parser.parse(data, len, 1)) {
+    ret = -EINVAL;
+    goto done;
+  }
+
+  parts = (RGWMultiCompleteUpload *)parser.find_first("CompleteMultipartUpload");
+  if (!parts) {
+    ret = -EINVAL;
+    goto done;
+  }
+
+  mp.init(s->object_str, upload_id);
+  meta_oid = mp.get_meta();
+
+  ret = get_multiparts_info(s, meta_oid, obj_parts, policy, attrs);
+  if (ret == -ENOENT)
+    ret = -ERR_NO_SUCH_UPLOAD;
+  if (parts->parts.size() != obj_parts.size())
+    ret = -ERR_INVALID_PART;
+  if (ret < 0)
+    goto done;
+
+  for (iter = parts->parts.begin(), obj_iter = obj_parts.begin();
+       iter != parts->parts.end() && obj_iter != obj_parts.end();
+       ++iter, ++obj_iter) {
+    char etag[CEPH_CRYPTO_MD5_DIGESTSIZE];
+    if (iter->first != (int)obj_iter->first) {
+      RGW_LOG(0) << "parts num mismatch: next requested: " << iter->first << " next uploaded: " << obj_iter->first << dendl;
+      ret = -ERR_INVALID_PART;
+      goto done;
+    }
+    if (iter->second.compare(obj_iter->second.etag) != 0) {
+      RGW_LOG(0) << "etag mismatch: part: " << iter->first << " etag: " << iter->second << dendl;
+      ret = -ERR_INVALID_PART;
+      goto done;
+    }
+
+    hex_to_buf(obj_iter->second.etag.c_str(), etag, CEPH_CRYPTO_MD5_DIGESTSIZE);
+    hash.Update((const byte *)etag, sizeof(etag));
+  }
+  hash.Final((byte *)final_etag);
+
+  buf_to_hex((unsigned char *)final_etag, sizeof(final_etag), final_etag_str);
+  snprintf(&final_etag_str[CEPH_CRYPTO_MD5_DIGESTSIZE * 2],  sizeof(final_etag_str) - CEPH_CRYPTO_MD5_DIGESTSIZE * 2,
+           "-%lld", (long long)parts->parts.size());
+  RGW_LOG(10) << "calculated etag: " << final_etag_str << dendl;
+
+  etag_bl.append(final_etag_str, strlen(final_etag_str) + 1);
+
+  attrs[RGW_ATTR_ETAG] = etag_bl;
+
+  target_obj.init(s->bucket_str, s->object_str);
+  rgwstore->set_atomic(s->obj_ctx, target_obj);
+  ret = rgwstore->put_obj_meta(s->obj_ctx, s->user.user_id, target_obj, NULL, attrs, rgw_obj_category_main, false);
+  if (ret < 0)
+    goto done;
+  
+  for (obj_iter = obj_parts.begin(); obj_iter != obj_parts.end(); ++obj_iter) {
+    string oid = mp.get_part(obj_iter->second.num);
+    rgw_obj src_obj(s->bucket_str, oid, s->object_str, mp_ns);
+
+    RGWCloneRangeInfo range;
+    range.src = src_obj;
+    range.src_ofs = 0;
+    range.dst_ofs = ofs;
+    range.len = obj_iter->second.size;
+    ranges.push_back(range);
+
+    ofs += obj_iter->second.size;
+  }
+  ret = rgwstore->clone_objs(s->obj_ctx, target_obj, ranges, attrs, rgw_obj_category_main, NULL, true, false);
+  if (ret < 0)
+    goto done;
+
+  // now erase all parts
+  for (obj_iter = obj_parts.begin(); obj_iter != obj_parts.end(); ++obj_iter) {
+    string oid = mp.get_part(obj_iter->second.num);
+    rgw_obj obj(s->bucket_str, oid, s->object_str, mp_ns);
+    rgwstore->delete_obj(s->obj_ctx, s->user.user_id, obj);
+  }
+  // and also remove the metadata obj
+  meta_obj.init(s->bucket_str, meta_oid, s->object_str, mp_ns);
+  rgwstore->delete_obj(s->obj_ctx, s->user.user_id, meta_obj);
+
+done:
+  send_response();
+}
+
+int RGWAbortMultipart::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_WRITE))
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWAbortMultipart::execute()
+{
+  ret = -EINVAL;
+  string upload_id;
+  string meta_oid;
+  string prefix;
+  url_decode(s->args.get("uploadId"), upload_id);
+  map<uint32_t, RGWUploadPartInfo> obj_parts;
+  map<uint32_t, RGWUploadPartInfo>::iterator obj_iter;
+  RGWAccessControlPolicy policy;
+  map<string, bufferlist> attrs;
+  rgw_obj meta_obj;
+  RGWMPObj mp;
+
+  if (upload_id.empty() || s->object_str.empty())
+    goto done;
+
+  mp.init(s->object_str, upload_id); 
+  meta_oid = mp.get_meta();
+
+  ret = get_multiparts_info(s, meta_oid, obj_parts, policy, attrs);
+  if (ret < 0)
+    goto done;
+
+  for (obj_iter = obj_parts.begin(); obj_iter != obj_parts.end(); ++obj_iter) {
+    string oid = mp.get_part(obj_iter->second.num);
+    rgw_obj obj(s->bucket_str, oid, s->object_str, mp_ns);
+    ret = rgwstore->delete_obj(s->obj_ctx, s->user.user_id, obj);
+    if (ret < 0 && ret != -ENOENT)
+      goto done;
+  }
+  // and also remove the metadata obj
+  meta_obj.init(s->bucket_str, meta_oid, s->object_str, mp_ns);
+  ret = rgwstore->delete_obj(s->obj_ctx, s->user.user_id, meta_obj);
+  if (ret == -ENOENT) {
+    ret = -ERR_NO_SUCH_BUCKET;
+  }
+done:
+
+  send_response();
+}
+
+int RGWListMultipart::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_READ))
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWListMultipart::execute()
+{
+  map<string, bufferlist> xattrs;
+  string meta_oid;
+  RGWMPObj mp;
+
+  ret = get_params();
+  if (ret < 0)
+    goto done;
+
+  mp.init(s->object_str, upload_id);
+  meta_oid = mp.get_meta();
+
+  ret = get_multiparts_info(s, meta_oid, parts, policy, xattrs);
+
+done:
+  send_response();
+}
+
+int RGWListBucketMultiparts::verify_permission()
+{
+  if (!::verify_permission(s, RGW_PERM_READ))
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWListBucketMultiparts::execute()
+{
+  vector<RGWObjEnt> objs;
+  string marker_meta;
+
+  ret = get_params();
+  if (ret < 0)
+    goto done;
+
+  if (s->prot_flags & RGW_REST_OPENSTACK) {
+    string path_args;
+    url_decode(s->args.get("path"), path_args);
+    if (!path_args.empty()) {
+      if (!delimiter.empty() || !prefix.empty()) {
+        ret = -EINVAL;
+        goto done;
+      }
+      url_decode(path_args, prefix);
+      delimiter="/";
+    }
+  }
+  marker_meta = marker.get_meta();
+  ret = rgwstore->list_objects(s->user.user_id, s->bucket_str, max_uploads, prefix, delimiter, marker_meta, objs, common_prefixes,
+                               !!(s->prot_flags & RGW_REST_OPENSTACK), mp_ns, &is_truncated, &mp_filter);
+  if (objs.size()) {
+    vector<RGWObjEnt>::iterator iter;
+    RGWMultipartUploadEntry entry;
+    for (iter = objs.begin(); iter != objs.end(); ++iter) {
+      string name = iter->name;
+      if (!entry.mp.from_meta(name))
+        continue;
+      entry.obj = *iter;
+      uploads.push_back(entry);
+    }
+    next_marker = entry;
+  }
+done:
+  send_response();
+}
+
+int RGWHandler::init(struct req_state *_s, FCGX_Request *fcgx)
+{
+  s = _s;
+
+  RGWConf *conf = s->env->conf;
+
+  if (conf->log_level >= 0)
+    g_conf->rgw_log = conf->log_level;
+
+  if (g_conf->rgw_log >= 20) {
     char *p;
     for (int i=0; (p = fcgx->envp[i]); ++i) {
-      RGW_LOG(20) << p << endl;
+      RGW_LOG(20) << p << dendl;
     }
   }
-  s->fcgx = fcgx;
-  s->content_started = false;
-  s->err.clear();
-  s->format = 0;
-  if (s->acl) {
-     delete s->acl;
-     s->acl = new RGWAccessControlPolicy;
-  }
-  s->canned_acl.clear();
-  s->expect_cont = false;
-
-  free(s->os_user);
-  free(s->os_groups);
-  s->os_auth_token = NULL;
-  s->os_user = NULL;
-  s->os_groups = NULL;
-  s->time = g_clock.now();
-  s->user.clear();
+  return 0;
 }
 
 int RGWHandler::do_read_permissions(bool only_bucket)
 {
   int ret = read_acls(s, only_bucket);
 
-  if (ret < 0)
-    RGW_LOG(10) << "read_permissions on " << s->bucket_str << ":" <<s->object_str << " only_bucket=" << only_bucket << " ret=" << ret << endl;
+  if (ret < 0) {
+    RGW_LOG(10) << "read_permissions on " << s->bucket_str << ":" <<s->object_str << " only_bucket=" << only_bucket << " ret=" << ret << dendl;
+    if (ret == -ENODATA)
+      ret = -EACCES;
+  }
+
+  if (!s->bucket_str.empty())
+    s->pool_id = rgwstore->get_bucket_id(s->bucket_str);
 
   return ret;
 }

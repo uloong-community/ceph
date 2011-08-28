@@ -96,7 +96,7 @@ public:
     case LOCK_PREXLOCK: return "prexlock";
     case LOCK_XLOCK: return "xlock";
     case LOCK_XLOCKDONE: return "xlockdone";
-    case LOCK_LOCK_XLOCK: return "lock->prexlock";
+    case LOCK_LOCK_XLOCK: return "lock->xlock";
 
     case LOCK_SYNC_LOCK: return "sync->lock";
     case LOCK_LOCK_SYNC: return "lock->sync";
@@ -107,11 +107,16 @@ public:
     case LOCK_SYNC_EXCL: return "sync->excl";
     case LOCK_LOCK_EXCL: return "lock->excl";      
 
+    case LOCK_XSYN: return "xsyn";
+    case LOCK_XSYN_EXCL: return "xsyn->excl";
+    case LOCK_EXCL_XSYN: return "excl->xsyn";
+
     case LOCK_SYNC_MIX: return "sync->mix";
     case LOCK_SYNC_MIX2: return "sync->mix(2)";
     case LOCK_LOCK_TSYN: return "lock->tsyn";
       
     case LOCK_MIX_LOCK: return "mix->lock";
+    case LOCK_MIX_LOCK2: return "mix->lock(2)";
     case LOCK_MIX: return "mix";
     case LOCK_MIX_TSYN: return "mix->tsyn";
       
@@ -205,10 +210,13 @@ private:
 
 public:
 
-  void set_excl_client(client_t c) { more()->excl_client = c; }
-
   client_t get_excl_client() const {
     return have_more() ? more()->excl_client : -1;
+  }
+  void set_excl_client(client_t c) {
+    if (c < 0 && !have_more())
+      return;  // default is -1
+    more()->excl_client = c;
   }
 
   SimpleLock(MDSCacheObject *o, LockType *lt) :
@@ -382,6 +390,8 @@ public:
   virtual bool is_dirty() const { return false; }
   virtual bool is_stale() const { return false; }
   virtual bool is_flushing() const { return false; }
+  virtual bool is_flushed() const { return false; }
+  virtual void clear_flushed() { }
 
   // can_*
   bool can_lease(client_t client) const {
@@ -520,8 +530,10 @@ public:
       try_clear_more();
     }
   }
-  bool is_leased() const { return num_client_lease > 0; }
-  int get_num_client_lease() {
+  bool is_leased() const {
+    return num_client_lease > 0;
+  }
+  int get_num_client_lease() const {
     return num_client_lease;
   }
 
@@ -576,7 +588,7 @@ public:
     if (s < 0) s = state;
     if (parent->is_auth()) {
       if (get_xlock_by_client() >= 0 && who == CAP_XLOCKER)
-	return get_sm()->states[s].xlocker_caps;
+	return get_sm()->states[s].xlocker_caps | get_sm()->states[s].caps; // xlocker always gets more
       else if (is_loner_mode() && who == CAP_ANY)
 	return get_sm()->states[s].caps;
       else 

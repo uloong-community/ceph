@@ -12,7 +12,6 @@
  *
  */
 
-#define __STDC_FORMAT_MACROS
 #include "include/rados/librados.h"
 #include "include/rbd/librbd.h"
 
@@ -63,9 +62,7 @@ void test_ls(rados_ioctx_t io_ctx, size_t num_expected, ...)
   va_list ap;
   size_t max_size = 1024;
   names = (char *) malloc(sizeof(char *) * 1024);
-  printf("names is %p\n", names);
   num_images = rbd_list(io_ctx, names, &max_size);
-  printf("names is %p\n", names);
   printf("num images is: %d\nexpected: %d\n", num_images, (int)num_expected);
   assert(num_images >= 0);
   assert(num_images == (int)num_expected);
@@ -94,6 +91,7 @@ void test_ls(rados_ioctx_t io_ctx, size_t num_expected, ...)
     }
     assert(found);
   }
+  va_end(ap);
 
   for (i = 0, cur_name = names; i < num_images; i++) {
     assert(cur_name[0] == '_');
@@ -146,6 +144,7 @@ void test_ls_snaps(rbd_image_t image, int num_expected, ...)
     }
     assert(found);
   }
+  va_end(ap);
 
   for (i = 0; i < num_snaps; i++) {
     assert(snaps[i].name == NULL);
@@ -188,7 +187,7 @@ void write_test_data(rbd_image_t image, const char *test_data, uint64_t off, siz
   ssize_t written;
   written = rbd_write(image, off, len, test_data);
   printf("wrote: %d\n", (int) written);
-  assert(written == len);
+  assert(written == (ssize_t)len);
 }
 
 void aio_read_test_data(rbd_image_t image, const char *expected, uint64_t off, size_t len)
@@ -204,7 +203,7 @@ void aio_read_test_data(rbd_image_t image, const char *expected, uint64_t off, s
   rbd_aio_wait_for_complete(comp);
   int r = rbd_aio_get_return_value(comp);
   printf("return value is: %d\n", r);
-  assert(r == len);
+  assert(r == (ssize_t)len);
   rbd_aio_release(comp);
   printf("read: %s\nexpected: %s\n", result, expected);
   assert(memcmp(result, expected, len) == 0);
@@ -219,7 +218,7 @@ void read_test_data(rbd_image_t image, const char *expected, uint64_t off, size_
 
   read = rbd_read(image, off, len, result);
   printf("read: %d\n", (int) read);
-  assert(read == len);
+  assert(read == (ssize_t)len);
   result[len] = '\0';
   printf("read: %s\nexpected: %s\n", result, expected);
   assert(memcmp(result, expected, len) == 0);
@@ -268,6 +267,7 @@ void test_io_to_snapshot(rados_ioctx_t io_ctx, rbd_image_t image, size_t isize)
   for (i = 0; i < TEST_IO_TO_SNAP_SIZE - 1; ++i)
     test_data[i] = (char) (i + 48);
   test_data[TEST_IO_TO_SNAP_SIZE] = '\0';
+  orig_data[TEST_IO_TO_SNAP_SIZE] = '\0';
 
   r = rbd_read(image, 0, TEST_IO_TO_SNAP_SIZE, orig_data);
   assert(r == TEST_IO_TO_SNAP_SIZE);
@@ -334,8 +334,8 @@ int main(int argc, const char **argv)
   srand(time(0));
 
   assert(rados_create(&cluster, NULL) == 0);
+  assert(rados_conf_parse_argv(cluster, argc, argv) == 0);
   assert(rados_conf_read_file(cluster, NULL) == 0);
-  rados_reopen_log(cluster);
   assert(rados_connect(cluster) == 0);
 
   if (rados_pool_lookup(cluster, TEST_POOL) != -ENOENT) {

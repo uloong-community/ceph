@@ -12,36 +12,44 @@
  * 
  */
 
-#include "Journaler.h"
-
+#include "common/perf_counters.h"
+#include "common/dout.h"
 #include "include/Context.h"
-#include "common/ProfLogger.h"
 #include "msg/Messenger.h"
-
-#include "common/config.h"
+#include "osdc/Journaler.h"
 
 #define DOUT_SUBSYS journaler
 #undef dout_prefix
-#define dout_prefix *_dout << objecter->messenger->get_myname() << ".journaler "
+#define dout_prefix *_dout << objecter->messenger->get_myname() << ".journaler" << (readonly ? "(ro) ":"(rw) ")
 
 
+void Journaler::set_readonly()
+{
+  ldout(cct, 1) << "set_readonly" << dendl;
+  readonly = true;
+}
+
+void Journaler::set_writeable()
+{
+  ldout(cct, 1) << "set_writeable" << dendl;
+  readonly = false;
+}
 
 void Journaler::create(ceph_file_layout *l)
 {
   assert(!readonly);
-  dout(1) << "create blank journal" << dendl;
+  ldout(cct, 1) << "create blank journal" << dendl;
   state = STATE_ACTIVE;
 
   set_layout(l);
 
-  write_pos = flush_pos = safe_pos =
+  prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos =
     read_pos = requested_pos = received_pos =
     expire_pos = trimming_pos = trimmed_pos = layout.fl_stripe_count * layout.fl_object_size;
 }
 
 void Journaler::set_layout(ceph_file_layout *l)
 {
-  assert(!readonly);
   layout = *l;
 
   assert(layout.fl_pg_pool == pg_pool);
@@ -50,7 +58,7 @@ void Journaler::set_layout(ceph_file_layout *l)
 
   // prefetch intelligently.
   // (watch out, this is big if you use big objects or weird striping)
-  uint64_t periods = g_conf.journaler_prefetch_periods;
+  uint64_t periods = cct->_conf->journaler_prefetch_periods;
   if (periods < 2)
     periods = 2;  // we need at least 2 periods to make progress.
   fetch_len = layout.fl_stripe_count * layout.fl_object_size * periods;
@@ -113,18 +121,19 @@ public:
 
 void Journaler::recover(Context *onread) 
 {
-  dout(1) << "recover start" << dendl;
+  ldout(cct, 1) << "recover start" << dendl;
   assert(state != STATE_ACTIVE);
+  assert(readonly);
 
   if (onread)
     waitfor_recover.push_back(onread);
   
   if (state != STATE_UNDEF) {
-    dout(1) << "recover - already recoverying" << dendl;
+    ldout(cct, 1) << "recover - already recoverying" << dendl;
     return;
   }
 
-  dout(1) << "read_head" << dendl;
+  ldout(cct, 1) << "read_head" << dendl;
   state = STATE_READHEAD;
   C_ReadHead *fin = new C_ReadHead(this);
   read_head(fin, &fin->bl);
@@ -149,7 +158,7 @@ void Journaler::read_head(Context *on_finish, bufferlist *bl)
  */
 void Journaler::reread_head(Context *onfinish)
 {
-  dout(10) << "reread_head" << dendl;
+  ldout(cct, 10) << "reread_head" << dendl;
   assert(state == STATE_ACTIVE);
 
   state = STATE_REREADHEAD;
@@ -160,15 +169,15 @@ void Journaler::reread_head(Context *onfinish)
 void Journaler::_finish_reread_head(int r, bufferlist& bl, Context *finish)
 {
   //read on-disk header into
-  assert (bl.length());
+  assert(bl.length() || r < 0 );
 
   // unpack header
   Header h;
   bufferlist::iterator p = bl.begin();
   ::decode(h, p);
-  write_pos = flush_pos = h.write_pos;
+  prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos = h.write_pos;
   expire_pos = h.expire_pos;
-  trimmed_pos = h.trimmed_pos;
+  trimmed_pos = trimming_pos = h.trimmed_pos;
   init_headers(h);
   state = STATE_ACTIVE;
   finish->finish(r);
@@ -179,12 +188,21 @@ void Journaler::_finish_read_head(int r, bufferlist& bl)
 {
   assert(state == STATE_READHEAD);
 
+  if (r!=0) {
+    ldout(cct, 0) << "error getting journal off disk"
+                  << dendl;
+    list<Context*> ls;
+    ls.swap(waitfor_recover);
+    finish_contexts(cct, ls, r);
+    return;
+  }
+
   if (bl.length() == 0) {
-    dout(1) << "_finish_read_head r=" << r << " read 0 bytes, assuming empty log" << dendl;    
+    ldout(cct, 1) << "_finish_read_head r=" << r << " read 0 bytes, assuming empty log" << dendl;    
     state = STATE_ACTIVE;
     list<Context*> ls;
     ls.swap(waitfor_recover);
-    finish_contexts(ls, 0);
+    finish_contexts(cct, ls, 0);
     return;
   } 
 
@@ -194,22 +212,22 @@ void Journaler::_finish_read_head(int r, bufferlist& bl)
   ::decode(h, p);
 
   if (h.magic != magic) {
-    dout(0) << "on disk magic '" << h.magic << "' != my magic '"
+    ldout(cct, 0) << "on disk magic '" << h.magic << "' != my magic '"
 	    << magic << "'" << dendl;
     list<Context*> ls;
     ls.swap(waitfor_recover);
-    finish_contexts(ls, -EINVAL);
+    finish_contexts(cct, ls, -EINVAL);
     return;
   }
 
-  write_pos = flush_pos = safe_pos = h.write_pos;
+  prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos = h.write_pos;
   read_pos = requested_pos = received_pos = expire_pos = h.expire_pos;
   trimmed_pos = trimming_pos = h.trimmed_pos;
 
   init_headers(h);
   set_layout(&h.layout);
 
-  dout(1) << "_finish_read_head " << h << ".  probing for end of log (from " << write_pos << ")..." << dendl;
+  ldout(cct, 1) << "_finish_read_head " << h << ".  probing for end of log (from " << write_pos << ")..." << dendl;
   C_ProbeEnd *fin = new C_ProbeEnd(this);
   state = STATE_PROBING;
   probe(fin, &fin->end);
@@ -217,7 +235,7 @@ void Journaler::_finish_read_head(int r, bufferlist& bl)
 
 void Journaler::probe(Context *finish, uint64_t *end)
 {
-  dout(1) << "probing for end of the log" << dendl;
+  ldout(cct, 1) << "probing for end of the log" << dendl;
   assert(state == STATE_PROBING || state == STATE_REPROBING);
   // probe the log
   filer.probe(ino, &layout, CEPH_NOSNAP,
@@ -226,7 +244,7 @@ void Journaler::probe(Context *finish, uint64_t *end)
 
 void Journaler::reprobe(Context *finish)
 {
-  dout(10) << "reprobe" << dendl;
+  ldout(cct, 10) << "reprobe" << dendl;
   assert(state == STATE_ACTIVE);
 
   state = STATE_REPROBING;
@@ -236,12 +254,11 @@ void Journaler::reprobe(Context *finish)
 
 
 void Journaler::_finish_reprobe(int r, uint64_t new_end, Context *onfinish) {
-  assert(new_end >= write_pos);
-  assert(r >= 0);
-  dout(1) << "_finish_reprobe new_end = " << new_end 
+  assert(new_end >= write_pos || r < 0);
+  ldout(cct, 1) << "_finish_reprobe new_end = " << new_end 
 	  << " (header had " << write_pos << ")."
 	  << dendl;
-  write_pos = flush_pos = safe_pos = new_end;
+  prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos = new_end;
   state = STATE_ACTIVE;
   onfinish->finish(r);
   delete onfinish;
@@ -250,29 +267,31 @@ void Journaler::_finish_reprobe(int r, uint64_t new_end, Context *onfinish) {
 void Journaler::_finish_probe_end(int r, uint64_t end)
 {
   assert(state == STATE_PROBING);
-  
+  if (r < 0) { // error in probing
+    goto out;
+  }
   if (((int64_t)end) == -1) {
     end = write_pos;
-    dout(1) << "_finish_probe_end write_pos = " << end 
+    ldout(cct, 1) << "_finish_probe_end write_pos = " << end 
 	    << " (header had " << write_pos << "). log was empty. recovered."
 	    << dendl;
     assert(0); // hrm.
   } else {
     assert(end >= write_pos);
-    assert(r >= 0);
-    dout(1) << "_finish_probe_end write_pos = " << end 
+    ldout(cct, 1) << "_finish_probe_end write_pos = " << end 
 	    << " (header had " << write_pos << "). recovered."
 	    << dendl;
   }
 
   state = STATE_ACTIVE;
 
-  write_pos = flush_pos = safe_pos = end;
+  prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos = end;
   
+out:
   // done.
   list<Context*> ls;
   ls.swap(waitfor_recover);
-  finish_contexts(ls, 0);
+  finish_contexts(cct, ls, r);
 }
 
 class Journaler::C_RereadHeadProbe : public Context
@@ -309,21 +328,21 @@ public:
   Context *oncommit;
   C_WriteHead(Journaler *l, Header& h_, Context *c) : ls(l), h(h_), oncommit(c) {}
   void finish(int r) {
-    ls->_finish_write_head(h, oncommit);
+    ls->_finish_write_head(r, h, oncommit);
   }
 };
 
 void Journaler::write_head(Context *oncommit)
 {
-  assert (!readonly);
+  assert(!readonly);
   assert(state == STATE_ACTIVE);
   last_written.trimmed_pos = trimmed_pos;
   last_written.expire_pos = expire_pos;
   last_written.unused_field = expire_pos;
   last_written.write_pos = safe_pos;
-  dout(10) << "write_head " << last_written << dendl;
+  ldout(cct, 10) << "write_head " << last_written << dendl;
   
-  last_wrote_head = g_clock.now();
+  last_wrote_head = ceph_clock_now(cct);
 
   bufferlist bl;
   ::encode(last_written, bl);
@@ -331,15 +350,16 @@ void Journaler::write_head(Context *oncommit)
   
   object_t oid = file_object_t(ino, 0);
   object_locator_t oloc(pg_pool);
-  objecter->write_full(oid, oloc, snapc, bl, g_clock.now(), 0, 
+  objecter->write_full(oid, oloc, snapc, bl, ceph_clock_now(cct), 0, 
 		       NULL, 
 		       new C_WriteHead(this, last_written, oncommit));
 }
 
-void Journaler::_finish_write_head(Header &wrote, Context *oncommit)
+void Journaler::_finish_write_head(int r, Header &wrote, Context *oncommit)
 {
+  assert(r >= 0); // we can't really recover from write errors here
   assert(!readonly);
-  dout(10) << "_finish_write_head " << wrote << dendl;
+  ldout(cct, 10) << "_finish_write_head " << wrote << dendl;
   last_committed = wrote;
   if (oncommit) {
     oncommit->finish(0);
@@ -373,9 +393,9 @@ void Journaler::_finish_flush(int r, uint64_t start, utime_t stamp)
 
   // calc latency?
   if (logger) {
-    utime_t lat = g_clock.now();
+    utime_t lat = ceph_clock_now(cct);
     lat -= stamp;
-    logger->favg(logger_key_lat, lat);
+    logger->fset(logger_key_lat, lat);
   }
 
   // adjust safe_pos
@@ -386,17 +406,17 @@ void Journaler::_finish_flush(int r, uint64_t start, utime_t stamp)
   else
     safe_pos = *pending_safe.begin();
 
-  dout(10) << "_finish_flush safe from " << start
+  ldout(cct, 10) << "_finish_flush safe from " << start
 	   << ", pending_safe " << pending_safe
-	   << ", write positions now " << write_pos << "/" << flush_pos
-	   << "/" << safe_pos
+	   << ", (prezeroing/prezero)/write/flush/safe positions now "
+	   << "(" << prezeroing_pos << "/" << prezero_pos << ")/" << write_pos << "/" << flush_pos << "/" << safe_pos
 	   << dendl;
 
   // kick waiters <= safe_pos
   while (!waitfor_safe.empty()) {
     if (waitfor_safe.begin()->first > safe_pos)
       break;
-    finish_contexts(waitfor_safe.begin()->second);
+    finish_contexts(cct, waitfor_safe.begin()->second);
     waitfor_safe.erase(waitfor_safe.begin());
   }
 }
@@ -407,7 +427,7 @@ uint64_t Journaler::append_entry(bufferlist& bl)
   assert(!readonly);
   uint32_t s = bl.length();
 
-  if (!g_conf.journaler_allow_split_entries) {
+  if (!cct->_conf->journaler_allow_split_entries) {
     // will we span a stripe boundary?
     int p = layout.fl_stripe_unit;
     if (write_pos / p != (write_pos + (int64_t)(bl.length() + sizeof(s))) / p) {
@@ -426,11 +446,11 @@ uint64_t Journaler::append_entry(bufferlist& bl)
       // now flush.
       flush();
       
-      dout(12) << "append_entry skipped " << (write_pos-owp) << " bytes to " << write_pos << " to avoid spanning stripe boundary" << dendl;
+      ldout(cct, 12) << "append_entry skipped " << (write_pos-owp) << " bytes to " << write_pos << " to avoid spanning stripe boundary" << dendl;
     }
   }
 	
-  dout(10) << "append_entry len " << bl.length() << " to " << write_pos << "~" << (bl.length() + sizeof(uint32_t)) << dendl;
+  ldout(cct, 10) << "append_entry len " << bl.length() << " to " << write_pos << "~" << (bl.length() + sizeof(uint32_t)) << dendl;
   
   // append
   ::encode(s, write_buf);
@@ -438,12 +458,13 @@ uint64_t Journaler::append_entry(bufferlist& bl)
   write_pos += sizeof(s) + s;
 
   // flush previous object?
-  int su = layout.fl_stripe_unit;
-  int write_off = write_pos % su;
-  int write_obj = write_pos / su;
-  int flush_obj = flush_pos / su;
+  uint64_t su = get_layout_period();
+  assert(su > 0);
+  uint64_t write_off = write_pos % su;
+  uint64_t write_obj = write_pos / su;
+  uint64_t flush_obj = flush_pos / su;
   if (write_obj != flush_obj) {
-    dout(10) << " flushing completed object(s) (su " << su << " wro " << write_obj << " flo " << flush_obj << ")" << dendl;
+    ldout(cct, 10) << " flushing completed object(s) (su " << su << " wro " << write_obj << " flo " << flush_obj << ")" << dendl;
     _do_flush(write_buf.length() - write_off);
   }
 
@@ -453,7 +474,8 @@ uint64_t Journaler::append_entry(bufferlist& bl)
 
 void Journaler::_do_flush(unsigned amount)
 {
-  if (write_pos == flush_pos) return;
+  if (write_pos == flush_pos)
+    return;
   assert(write_pos > flush_pos);
   assert(!readonly);
 
@@ -462,11 +484,35 @@ void Journaler::_do_flush(unsigned amount)
   assert(len == write_buf.length());
   if (amount && amount < len)
     len = amount;
-  dout(10) << "_do_flush flushing " << flush_pos << "~" << len << dendl;
+
+  // zero at least two full periods ahead.  this ensures
+  // that the next object will not exist.
+  uint64_t period = get_layout_period();
+  if (flush_pos + len + 2*period > prezero_pos) {
+    _issue_prezero();
+
+    int64_t newlen = prezero_pos - flush_pos - period;
+    if (newlen <= 0) {
+      ldout(cct, 10) << "_do_flush wanted to do " << flush_pos << "~" << len
+	       << " already too close to prezero_pos " << prezero_pos << ", zeroing first" << dendl;
+      waiting_for_zero = true;
+      return;
+    }
+    if (newlen < len) {
+      ldout(cct, 10) << "_do_flush wanted to do " << flush_pos << "~" << len << " but hit prezero_pos " << prezero_pos
+	       << ", will do " << flush_pos << "~" << newlen << dendl;
+      len = newlen;
+    } else {
+      waiting_for_zero = false;
+    }
+  } else {
+    waiting_for_zero = false;
+  }
+  ldout(cct, 10) << "_do_flush flushing " << flush_pos << "~" << len << dendl;
   
   // submit write for anything pending
   // flush _start_ pos to _finish_flush
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(cct);
   SnapContext snapc;
 
   Context *onsafe = new C_Flush(this, flush_pos, now);  // on COMMIT
@@ -482,14 +528,17 @@ void Journaler::_do_flush(unsigned amount)
   }
 
   filer.write(ino, &layout, snapc,
-	      flush_pos, len, write_bl, g_clock.now(),
+	      flush_pos, len, write_bl, ceph_clock_now(cct),
 	      0,
 	      NULL, onsafe);
 
   flush_pos += len;
   assert(write_buf.length() == write_pos - flush_pos);
     
-  dout(10) << "_do_flush write pointers now at " << write_pos << "/" << flush_pos << "/" << safe_pos << dendl;
+  ldout(cct, 10) << "_do_flush (prezeroing/prezero)/write/flush/safe pointers now at "
+	   << "(" << prezeroing_pos << "/" << prezero_pos << ")/" << write_pos << "/" << flush_pos << "/" << safe_pos << dendl;
+
+  _issue_prezero();
 }
 
 
@@ -501,8 +550,8 @@ void Journaler::wait_for_flush(Context *onsafe)
   // all flushed and safe?
   if (write_pos == safe_pos) {
     assert(write_buf.length() == 0);
-    dout(10) << "flush nothing to flush, write pointers at " 
-	     << write_pos << "/" << flush_pos << "/" << safe_pos << dendl;
+    ldout(cct, 10) << "flush nothing to flush, (prezeroing/prezero)/write/flush/safe pointers at " 
+	     << "(" << prezeroing_pos << "/" << prezero_pos << ")/" << write_pos << "/" << flush_pos << "/" << safe_pos << dendl;
     if (onsafe) {
       onsafe->finish(0);
       delete onsafe;
@@ -519,38 +568,117 @@ void Journaler::wait_for_flush(Context *onsafe)
 void Journaler::flush(Context *onsafe)
 {
   assert(!readonly);
-  wait_for_flush(onsafe);
-  if (write_pos == safe_pos)
-    return;
 
   if (write_pos == flush_pos) {
     assert(write_buf.length() == 0);
-    dout(10) << "flush nothing to flush, write pointers at "
-	     << write_pos << "/" << flush_pos << "/" << safe_pos << dendl;
+    ldout(cct, 10) << "flush nothing to flush, (prezeroing/prezero)/write/flush/safe pointers at "
+	     << "(" << prezeroing_pos << "/" << prezero_pos << ")/" << write_pos << "/" << flush_pos << "/" << safe_pos << dendl;
+    if (onsafe) {
+      onsafe->finish(0);
+      delete onsafe;
+    }
   } else {
     if (1) {
       // maybe buffer
-      if (write_buf.length() < g_conf.journaler_batch_max) {
+      if (write_buf.length() < cct->_conf->journaler_batch_max) {
 	// delay!  schedule an event.
-	dout(20) << "flush delaying flush" << dendl;
+	ldout(cct, 20) << "flush delaying flush" << dendl;
 	if (delay_flush_event)
 	  timer->cancel_event(delay_flush_event);
 	delay_flush_event = new C_DelayFlush(this);
-	timer->add_event_after(g_conf.journaler_batch_interval, delay_flush_event);	
+	timer->add_event_after(cct->_conf->journaler_batch_interval, delay_flush_event);	
       } else {
-	dout(20) << "flush not delaying flush" << dendl;
+	ldout(cct, 20) << "flush not delaying flush" << dendl;
 	_do_flush();
       }
     } else {
       // always flush
       _do_flush();
     }
+    wait_for_flush(onsafe);
   }
 
   // write head?
-  if (last_wrote_head.sec() + g_conf.journaler_write_head_interval < g_clock.now().sec()) {
+  if (last_wrote_head.sec() + cct->_conf->journaler_write_head_interval < ceph_clock_now(cct).sec()) {
     write_head();
   }
+}
+
+
+/*************** prezeroing ******************/
+
+struct C_Journaler_Prezero : public Context {
+  Journaler *journaler;
+  uint64_t from, len;
+  C_Journaler_Prezero(Journaler *j, uint64_t f, uint64_t l) : journaler(j), from(f), len(l) {}
+  void finish(int r) {
+    journaler->_prezeroed(r, from, len);
+  }
+};
+
+void Journaler::_issue_prezero()
+{
+  assert(prezeroing_pos >= flush_pos);
+
+  // we need to zero at least two periods, minimum, to ensure that we have a full
+  // empty object/period in front of us.
+  uint64_t num_periods = MAX(2, cct->_conf->journaler_prezero_periods);
+
+  /*
+   * issue zero requests based on write_pos, even though the invariant
+   * is that we zero ahead of flush_pos.
+   */
+  uint64_t period = get_layout_period();
+  uint64_t to = write_pos + period * num_periods  + period - 1;
+  to -= to % period;
+
+  if (prezeroing_pos >= to) {
+    ldout(cct, 20) << "_issue_prezero target " << to << " <= prezeroing_pos " << prezeroing_pos << dendl;
+    return;
+  }
+
+  while (prezeroing_pos < to) {
+    uint64_t len;
+    if (prezeroing_pos % period == 0) {
+      len = period;
+      ldout(cct, 10) << "_issue_prezero removing " << prezeroing_pos << "~" << period << " (full period)" << dendl;
+    } else {
+      len = period - (prezeroing_pos % period);
+      ldout(cct, 10) << "_issue_prezero zeroing " << prezeroing_pos << "~" << len << " (partial period)" << dendl;
+    }
+    SnapContext snapc;
+    Context *c = new C_Journaler_Prezero(this, prezeroing_pos, len);
+    filer.zero(ino, &layout, snapc, prezeroing_pos, len, ceph_clock_now(cct), 0, NULL, c);
+    prezeroing_pos += len;
+  }
+}
+
+void Journaler::_prezeroed(int r, uint64_t start, uint64_t len)
+{
+  ldout(cct, 10) << "_prezeroed to " << start << "~" << len
+	   << ", prezeroing/prezero was " << prezeroing_pos << "/" << prezero_pos
+	   << ", pending " << pending_zero
+	   << dendl;
+  assert(r == 0 || r == -ENOENT);
+
+  if (start == prezero_pos) {
+    prezero_pos += len;
+    while (!pending_zero.empty() &&
+	   pending_zero.begin().get_start() == prezero_pos) {
+      interval_set<uint64_t>::iterator b(pending_zero.begin());
+      prezero_pos += b.get_len();
+      pending_zero.erase(b);
+    }
+
+    if (waiting_for_zero) {
+      _do_flush();
+    }
+  } else {
+    pending_zero.insert(start, len);
+  }
+  ldout(cct, 10) << "_prezeroed prezeroing/prezero now " << prezeroing_pos << "/" << prezero_pos
+	   << ", pending " << pending_zero
+	   << dendl;
 }
 
 
@@ -582,7 +710,7 @@ public:
 void Journaler::_finish_read(int r, uint64_t offset, bufferlist& bl)
 {
   if (r < 0) {
-    dout(0) << "_finish_read got error " << r << dendl;
+    ldout(cct, 0) << "_finish_read got error " << r << dendl;
     error = r;
     if (on_readable) {
       Context *f = on_readable;
@@ -594,7 +722,7 @@ void Journaler::_finish_read(int r, uint64_t offset, bufferlist& bl)
   }
   assert(r>=0);
 
-  dout(10) << "_finish_read got " << offset << "~" << bl.length() << dendl;
+  ldout(cct, 10) << "_finish_read got " << offset << "~" << bl.length() << dendl;
   prefetch_buf[offset].swap(bl);
 
   _assimilate_prefetch();
@@ -610,12 +738,12 @@ void Journaler::_assimilate_prefetch()
     map<uint64_t,bufferlist>::iterator p = prefetch_buf.begin();
     if (p->first != received_pos) {
       uint64_t gap = p->first - received_pos;
-      dout(10) << "_assimilate_prefetch gap of " << gap << " from received_pos " << received_pos
+      ldout(cct, 10) << "_assimilate_prefetch gap of " << gap << " from received_pos " << received_pos
 	       << " to first prefetched buffer " << p->first << dendl;
       break;
     }
 
-    dout(10) << "_assimilate_prefetch " << p->first << "~" << p->second.length() << dendl;
+    ldout(cct, 10) << "_assimilate_prefetch " << p->first << "~" << p->second.length() << dendl;
     received_pos += p->second.length();
     read_buf.claim_append(p->second);
     assert(received_pos <= requested_pos);
@@ -624,14 +752,14 @@ void Journaler::_assimilate_prefetch()
   }
 
   if (got_any)
-    dout(10) << "_assimilate_prefetch read_buf now " << read_pos << "~" << read_buf.length() 
+    ldout(cct, 10) << "_assimilate_prefetch read_buf now " << read_pos << "~" << read_buf.length() 
 	     << ", read pointers " << read_pos << "/" << received_pos << "/" << requested_pos
 	     << dendl;
 
   if ((got_any && !was_readable && _is_readable()) ||
       read_pos == write_pos) {
     // readable!
-    dout(10) << "_finish_read now readable (or at journal end)" << dendl;
+    ldout(cct, 10) << "_finish_read now readable (or at journal end)" << dendl;
     if (on_readable) {
       Context *f = on_readable;
       on_readable = 0;
@@ -650,7 +778,7 @@ void Journaler::_issue_read(uint64_t len)
   //  (this is needed if we are reading the tail of a journal we are also writing to)
   assert(requested_pos <= safe_pos);
   if (requested_pos == safe_pos) {
-    dout(10) << "_issue_read requested_pos = safe_pos = " << safe_pos << ", waiting" << dendl;
+    ldout(cct, 10) << "_issue_read requested_pos = safe_pos = " << safe_pos << ", waiting" << dendl;
     assert(write_pos > requested_pos);
     if (flush_pos == safe_pos)
       flush();
@@ -662,11 +790,11 @@ void Journaler::_issue_read(uint64_t len)
   // don't read too much
   if (requested_pos + len > safe_pos) {
     len = safe_pos - requested_pos;
-    dout(10) << "_issue_read reading only up to safe_pos " << safe_pos << dendl;
+    ldout(cct, 10) << "_issue_read reading only up to safe_pos " << safe_pos << dendl;
   }
 
   // go.
-  dout(10) << "_issue_read reading " << requested_pos << "~" << len 
+  ldout(cct, 10) << "_issue_read reading " << requested_pos << "~" << len 
 	   << ", read pointers " << read_pos << "/" << received_pos << "/" << (requested_pos+len)
 	   << dendl;
   
@@ -693,7 +821,7 @@ void Journaler::_prefetch()
   // prefetch
   uint64_t pf;
   if (temp_fetch_len) {
-    dout(10) << "_prefetch temp_fetch_len " << temp_fetch_len << dendl;
+    ldout(cct, 10) << "_prefetch temp_fetch_len " << temp_fetch_len << dendl;
     pf = temp_fetch_len;
     temp_fetch_len = 0;
   } else {
@@ -712,7 +840,7 @@ void Journaler::_prefetch()
 
   if (requested_pos < target) {
     uint64_t len = target - requested_pos;
-    dout(10) << "_prefetch " << pf << " requested_pos " << requested_pos << " < target " << target
+    ldout(cct, 10) << "_prefetch " << pf << " requested_pos " << requested_pos << " < target " << target
 	     << " (" << raw_target << "), prefetching " << len << dendl;
     _issue_read(len);
   }
@@ -742,12 +870,10 @@ bool Journaler::_is_readable()
 
   // partial fragment at the end?
   if (received_pos == write_pos) {
-    dout(10) << "is_readable() detected partial entry at tail, adjusting write_pos to " << read_pos << dendl;
-    if (write_pos > read_pos)
-      junk_tail_pos = write_pos; // note old tail
+    ldout(cct, 10) << "is_readable() detected partial entry at tail, adjusting write_pos to " << read_pos << dendl;
 
     // adjust write_pos
-    write_pos = flush_pos = safe_pos = read_pos;
+    prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos = read_pos;
     assert(write_buf.length() == 0);
 
     // reset read state
@@ -761,7 +887,7 @@ bool Journaler::_is_readable()
 
   uint64_t need = (sizeof(s)+s-read_buf.length());
   if (need > fetch_len) {
-    dout(10) << "_is_readable noting temp_fetch_len " << temp_fetch_len
+    ldout(cct, 10) << "_is_readable noting temp_fetch_len " << temp_fetch_len
 	     << " for len " << s << " entry" << dendl;
     temp_fetch_len = need;
   }
@@ -773,25 +899,9 @@ bool Journaler::_is_readable()
  */
 bool Journaler::is_readable() 
 {
-  bool r =_is_readable();
+  bool r = _is_readable();
   _prefetch();
   return r;
-}
-
-bool Journaler::truncate_tail_junk(Context *c)
-{
-  if(readonly)
-    return true; //can't touch journal in readonly mode!
-  if (!junk_tail_pos) {
-    dout(10) << "truncate_tail_junk -- no trailing junk" << dendl;
-    return true;
-  }
-
-  int64_t len = junk_tail_pos - write_pos;
-  dout(10) << "truncate_tail_junk " << write_pos << "~" << len << dendl;
-  SnapContext snapc;
-  filer.zero(ino, &layout, snapc, write_pos, len, g_clock.now(), 0, NULL, c);
-  return false;
 }
 
 
@@ -802,7 +912,7 @@ bool Journaler::truncate_tail_junk(Context *c)
 bool Journaler::try_read_entry(bufferlist& bl)
 {
   if (!is_readable()) {  // this may start a read. 
-    dout(10) << "try_read_entry at " << read_pos << " not readable" << dendl;
+    ldout(cct, 10) << "try_read_entry at " << read_pos << " not readable" << dendl;
     return false;
   }
   
@@ -813,11 +923,11 @@ bool Journaler::try_read_entry(bufferlist& bl)
   }
   assert(read_buf.length() >= sizeof(s) + s);
   
-  dout(10) << "try_read_entry at " << read_pos << " reading " 
+  ldout(cct, 10) << "try_read_entry at " << read_pos << " reading " 
 	   << read_pos << "~" << (sizeof(s)+s) << " (have " << read_buf.length() << ")" << dendl;
 
   if (s == 0) {
-    dout(0) << "try_read_entry got 0 len entry at offset " << read_pos << dendl;
+    ldout(cct, 0) << "try_read_entry got 0 len entry at offset " << read_pos << dendl;
     error = -EINVAL;
     return false;
   }
@@ -835,7 +945,7 @@ bool Journaler::try_read_entry(bufferlist& bl)
 
 void Journaler::wait_for_readable(Context *onreadable)
 {
-  dout(10) << "wait_for_readable at " << read_pos << " onreadable " << onreadable << dendl;
+  ldout(cct, 10) << "wait_for_readable at " << read_pos << " onreadable " << onreadable << dendl;
   assert(!_is_readable());
   assert(on_readable == 0);
   on_readable = onreadable;
@@ -861,20 +971,19 @@ void Journaler::trim()
 {
   assert(!readonly);
   uint64_t period = get_layout_period();
-
   uint64_t trim_to = last_committed.expire_pos;
   trim_to -= trim_to % period;
-  dout(10) << "trim last_commited head was " << last_committed
+  ldout(cct, 10) << "trim last_commited head was " << last_committed
 	   << ", can trim to " << trim_to
 	   << dendl;
   if (trim_to == 0 || trim_to == trimming_pos) {
-    dout(10) << "trim already trimmed/trimming to " 
+    ldout(cct, 10) << "trim already trimmed/trimming to " 
 	     << trimmed_pos << "/" << trimming_pos << dendl;
     return;
   }
 
   if (trimming_pos > trimmed_pos) {
-    dout(10) << "trim already trimming atm, try again later.  trimmed/trimming is " 
+    ldout(cct, 10) << "trim already trimming atm, try again later.  trimmed/trimming is " 
 	     << trimmed_pos << "/" << trimming_pos << dendl;
     return;
   }
@@ -883,7 +992,7 @@ void Journaler::trim()
   assert(trim_to <= write_pos);
   assert(trim_to <= expire_pos);
   assert(trim_to > trimming_pos);
-  dout(10) << "trim trimming to " << trim_to 
+  ldout(cct, 10) << "trim trimming to " << trim_to 
 	   << ", trimmed/trimming/expire are " 
 	   << trimmed_pos << "/" << trimming_pos << "/" << expire_pos
 	   << dendl;
@@ -892,7 +1001,7 @@ void Journaler::trim()
   uint64_t first = trimming_pos / period;
   uint64_t num = (trim_to - trimming_pos) / period;
   SnapContext snapc;
-  filer.purge_range(ino, &layout, snapc, first, num, g_clock.now(), 0, 
+  filer.purge_range(ino, &layout, snapc, first, num, ceph_clock_now(cct), 0, 
 		    new C_Trim(this, trim_to));
   trimming_pos = trim_to;  
 }
@@ -900,11 +1009,11 @@ void Journaler::trim()
 void Journaler::_trim_finish(int r, uint64_t to)
 {
   assert(!readonly);
-  dout(10) << "_trim_finish trimmed_pos was " << trimmed_pos
+  ldout(cct, 10) << "_trim_finish trimmed_pos was " << trimmed_pos
 	   << ", trimmed/trimming/expire now "
 	   << to << "/" << trimming_pos << "/" << expire_pos
 	   << dendl;
-  assert(r >= 0);
+  assert(r >= 0 || r == -ENOENT);
   
   assert(to <= trimming_pos);
   assert(to > trimmed_pos);
@@ -913,7 +1022,7 @@ void Journaler::_trim_finish(int r, uint64_t to)
   // finishers?
   while (!waitfor_trim.empty() &&
 	 waitfor_trim.begin()->first <= trimmed_pos) {
-    finish_contexts(waitfor_trim.begin()->second, 0);
+    finish_contexts(cct, waitfor_trim.begin()->second, 0);
     waitfor_trim.erase(waitfor_trim.begin());
   }
 }

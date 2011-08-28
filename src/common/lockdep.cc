@@ -1,45 +1,57 @@
-
-#include "lockdep.h"
-
-#include "include/types.h"
-#include "Clock.h"
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// vim: ts=8 sw=2 smarttab
+/*
+ * Ceph - scalable distributed file system
+ *
+ * Copyright (C) 2008-2011 New Dream Network
+ *
+ * This is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License version 2.1, as published by the Free Software
+ * Foundation.  See file COPYING.
+ *
+ */
 #include "BackTrace.h"
+#include "Clock.h"
+#include "common/dout.h"
+#include "common/environment.h"
+#include "include/types.h"
+#include "lockdep.h"
 
 #include <ext/hash_map>
 
-#include "common/config.h"
-
+/******* Constants **********/
 #define DOUT_SUBSYS lockdep
+#undef DOUT_COND
+#define DOUT_COND(cct, l) cct && l <= XDOUT_CONDVAR(cct, DOUT_SUBSYS)
+#define lockdep_dout(v) ldout(g_lockdep_ceph_ctx, v)
+#define MAX_LOCKS  100   // increase me as needed
+#define BACKTRACE_SKIP 3
 
-// global
-int g_lockdep = 0;
-
-// disable lockdep when this module destructs.
+/******* Globals **********/
+int g_lockdep = get_env_int("CEPH_LOCKDEP");
 struct lockdep_stopper_t {
+  // disable lockdep when this module destructs.
   ~lockdep_stopper_t() {
     g_lockdep = 0;
   }
 };
-
+static pthread_mutex_t lockdep_mutex = PTHREAD_MUTEX_INITIALIZER;
+static CephContext *g_lockdep_ceph_ctx = NULL;
 static lockdep_stopper_t lockdep_stopper;
+static hash_map<const char *, int> lock_ids;
+static map<int, const char *> lock_names;
+static int last_id = 0;
+static hash_map<pthread_t, map<int,BackTrace*> > held;
+static BackTrace *follows[MAX_LOCKS][MAX_LOCKS];       // follows[a][b] means b taken after a
 
-
-pthread_mutex_t lockdep_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-
-#define MAX_LOCKS  100   // increase me as needed
-
-hash_map<const char *, int> lock_ids;
-map<int, const char *> lock_names;
-
-int last_id = 0;
-
-hash_map<pthread_t, map<int,BackTrace*> > held;
-BackTrace *follows[MAX_LOCKS][MAX_LOCKS];       // follows[a][b] means b taken after a
-
-
-#define BACKTRACE_SKIP 3
-
+/******* Functions **********/
+void lockdep_register_ceph_context(CephContext *cct)
+{
+  pthread_mutex_lock(&lockdep_mutex);
+  g_lockdep_ceph_ctx = cct;
+  pthread_mutex_unlock(&lockdep_mutex);
+}
 
 int lockdep_dump_locks()
 {
@@ -48,11 +60,11 @@ int lockdep_dump_locks()
   for (hash_map<pthread_t, map<int,BackTrace*> >::iterator p = held.begin();
        p != held.end();
        p++) {
-    dout(0) << "--- thread " << p->first << " ---" << dendl;
+    lockdep_dout(0) << "--- thread " << p->first << " ---" << dendl;
     for (map<int,BackTrace*>::iterator q = p->second.begin();
 	 q != p->second.end();
 	 q++) {
-      dout(0) << "  * " << lock_names[q->first] << "\n";
+      lockdep_dout(0) << "  * " << lock_names[q->first] << "\n";
       if (q->second)
 	q->second->print(*_dout);
       *_dout << dendl;
@@ -81,10 +93,10 @@ int lockdep_register(const char *name)
     id = last_id++;
     lock_ids[name] = id;
     lock_names[id] = name;
-    dout(10) << "registered '" << name << "' as " << id << dendl;
+    lockdep_dout(10) << "registered '" << name << "' as " << id << dendl;
   } else {
     id = p->second;
-    dout(20) << "had '" << name << "' as " << id << dendl;
+    lockdep_dout(20) << "had '" << name << "' as " << id << dendl;
   }
 
   pthread_mutex_unlock(&lockdep_mutex);
@@ -97,7 +109,7 @@ int lockdep_register(const char *name)
 static bool does_follow(int a, int b)
 {
   if (follows[a][b]) {
-    dout(0) << "\n";
+    lockdep_dout(0) << "\n";
     *_dout << "------------------------------------" << "\n";
     *_dout << "existing dependency " << lock_names[a] << " (" << a << ") -> "
            << lock_names[b] << " (" << b << ") at:\n";
@@ -109,7 +121,7 @@ static bool does_follow(int a, int b)
   for (int i=0; i<MAX_LOCKS; i++) {
     if (follows[a][i] &&
 	does_follow(i, b)) {
-      dout(0) << "existing intermediate dependency " << lock_names[a]
+      lockdep_dout(0) << "existing intermediate dependency " << lock_names[a]
           << " (" << a << ") -> " << lock_names[i] << " (" << i << ") at:\n";
       follows[a][i]->print(*_dout);
       *_dout << dendl;
@@ -126,7 +138,7 @@ int lockdep_will_lock(const char *name, int id)
   if (id < 0) id = lockdep_register(name);
 
   pthread_mutex_lock(&lockdep_mutex);
-  dout(20) << "_will_lock " << name << " (" << id << ")" << dendl;
+  lockdep_dout(20) << "_will_lock " << name << " (" << id << ")" << dendl;
 
   // check dependency graph
   map<int, BackTrace *> &m = held[p];
@@ -134,7 +146,7 @@ int lockdep_will_lock(const char *name, int id)
        p != m.end();
        p++) {
     if (p->first == id) {
-      dout(0) << "\n";
+      lockdep_dout(0) << "\n";
       *_dout << "recursive lock of " << name << " (" << id << ")\n";
       BackTrace *bt = new BackTrace(BACKTRACE_SKIP);
       bt->print(*_dout);
@@ -151,25 +163,25 @@ int lockdep_will_lock(const char *name, int id)
       // did we just create a cycle?
       BackTrace *bt = new BackTrace(BACKTRACE_SKIP);
       if (does_follow(id, p->first)) {
-	dout(0) << "new dependency " << lock_names[p->first]
+	lockdep_dout(0) << "new dependency " << lock_names[p->first]
 		<< " (" << p->first << ") -> " << name << " (" << id << ")"
 		<< " creates a cycle at\n";
 	bt->print(*_dout);
 	*_dout << dendl;
 
-	dout(0) << "btw, i am holding these locks:" << dendl;
+	lockdep_dout(0) << "btw, i am holding these locks:" << dendl;
 	for (map<int, BackTrace *>::iterator q = m.begin();
 	     q != m.end();
 	     q++) {
-	  dout(0) << "  " << lock_names[q->first] << " (" << q->first << ")" << dendl;
+	  lockdep_dout(0) << "  " << lock_names[q->first] << " (" << q->first << ")" << dendl;
 	  if (q->second) {
-	    dout(0) << " ";
+	    lockdep_dout(0) << " ";
 	    q->second->print(*_dout);
 	    *_dout << dendl;
 	  }
 	}
 
-	dout(0) << "\n" << dendl;
+	lockdep_dout(0) << "\n" << dendl;
 
 	// don't add this dependency, or we'll get aMutex. cycle in the graph, and
 	// does_follow() won't terminate.
@@ -177,7 +189,7 @@ int lockdep_will_lock(const char *name, int id)
 	assert(0);  // actually, we should just die here.
       } else {
 	follows[p->first][id] = bt;
-	dout(10) << lock_names[p->first] << " -> " << name << " at" << dendl;
+	lockdep_dout(10) << lock_names[p->first] << " -> " << name << " at" << dendl;
 	//bt->print(*_dout);
       }
     }
@@ -194,7 +206,7 @@ int lockdep_locked(const char *name, int id, bool force_backtrace)
   if (id < 0) id = lockdep_register(name);
 
   pthread_mutex_lock(&lockdep_mutex);
-  dout(20) << "_locked " << name << dendl;
+  lockdep_dout(20) << "_locked " << name << dendl;
   if (g_lockdep >= 2 || force_backtrace)
     held[p][id] = new BackTrace(BACKTRACE_SKIP);
   else
@@ -214,7 +226,7 @@ int lockdep_will_unlock(const char *name, int id)
   }
 
   pthread_mutex_lock(&lockdep_mutex);
-  dout(20) << "_will_unlock " << name << dendl;
+  lockdep_dout(20) << "_will_unlock " << name << dendl;
 
   // don't assert.. lockdep may be enabled at any point in time
   //assert(held.count(p));

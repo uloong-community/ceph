@@ -40,6 +40,7 @@ class OSDMap;
 /**** Filer interface ***/
 
 class Filer {
+  CephContext *cct;
   Objecter   *objecter;
   
   // probes
@@ -63,7 +64,7 @@ class Filer {
     map<object_t, uint64_t> known_size;
     utime_t max_mtime;
 
-    map<object_t, tid_t> ops;
+    set<object_t> ops;
 
     int err;
     bool found_size;
@@ -82,7 +83,10 @@ class Filer {
   void _probed(Probe *p, const object_t& oid, uint64_t size, utime_t mtime);
 
  public:
-  Filer(Objecter *o) : objecter(o) {}
+  Filer(const Filer& other);
+  const Filer operator=(const Filer& other);
+
+  Filer(Objecter *o) : cct(o->cct), objecter(o) {}
   ~Filer() {}
 
   bool is_active() {
@@ -192,20 +196,19 @@ class Filer {
       ops[0].op.extent.truncate_size = extents[0].offset;
       objecter->_modify(extents[0].oid, extents[0].oloc, ops, mtime, snapc, flags, onack, oncommit);
     } else {
-      C_Gather *gack = 0, *gcom = 0;
-      if (onack)
-	gack = new C_Gather(onack);
-      if (oncommit)
-	gcom = new C_Gather(oncommit);
+      C_GatherBuilder gack(cct, onack);
+      C_GatherBuilder gcom(cct, oncommit);
       for (vector<ObjectExtent>::iterator p = extents.begin(); p != extents.end(); p++) {
 	vector<OSDOp> ops(1);
 	ops[0].op.op = CEPH_OSD_OP_TRIMTRUNC;
 	ops[0].op.extent.truncate_size = p->offset;
 	ops[0].op.extent.truncate_seq = truncate_seq;
 	objecter->_modify(p->oid, p->oloc, ops, mtime, snapc, flags,
-			  gack ? gack->new_sub():0,
-			  gcom ? gcom->new_sub():0);
+			  onack ? gack.new_sub():0,
+			  oncommit ? gcom.new_sub():0);
       }
+      gack.activate();
+      gcom.activate();
     }
     return 0;
   }
@@ -222,20 +225,29 @@ class Filer {
     vector<ObjectExtent> extents;
     file_to_extents(ino, layout, offset, len, extents);
     if (extents.size() == 1) {
-      objecter->zero(extents[0].oid, extents[0].oloc, extents[0].offset, extents[0].length, 
-		     snapc, mtime, flags, onack, oncommit);
+      if (extents[0].offset == 0 && extents[0].length == layout->fl_object_size)
+	objecter->remove(extents[0].oid, extents[0].oloc, 
+			 snapc, mtime, flags, onack, oncommit);
+      else
+	objecter->zero(extents[0].oid, extents[0].oloc, extents[0].offset, extents[0].length, 
+		       snapc, mtime, flags, onack, oncommit);
     } else {
-      C_Gather *gack = 0, *gcom = 0;
-      if (onack)
-	gack = new C_Gather(onack);
-      if (oncommit)
-	gcom = new C_Gather(oncommit);
+      C_GatherBuilder gack(cct, onack);
+      C_GatherBuilder gcom(cct, oncommit);
       for (vector<ObjectExtent>::iterator p = extents.begin(); p != extents.end(); p++) {
-	objecter->zero(p->oid, p->oloc, p->offset, p->length, 
-		       snapc, mtime, flags,
-		       gack ? gack->new_sub():0,
-		       gcom ? gcom->new_sub():0);
+	if (p->offset == 0 && p->length == layout->fl_object_size)
+	  objecter->remove(p->oid, p->oloc,
+			   snapc, mtime, flags,
+			   onack ? gack.new_sub():0,
+			   oncommit ? gcom.new_sub():0);
+	else
+	  objecter->zero(p->oid, p->oloc, p->offset, p->length, 
+			 snapc, mtime, flags,
+			 onack ? gack.new_sub():0,
+			 oncommit ? gcom.new_sub():0);
       }
+      gack.activate();
+      gcom.activate();
     }
     return 0;
   }

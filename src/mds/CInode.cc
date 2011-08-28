@@ -12,9 +12,6 @@
  * 
  */
 
-
-#define __STDC_FORMAT_MACROS
-
 #include "CInode.h"
 #include "CDir.h"
 #include "CDentry.h"
@@ -42,6 +39,7 @@
 #include <stdio.h>
 
 #include "common/config.h"
+#include "global/global_context.h"
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
@@ -65,7 +63,7 @@ LockType CInode::policylock_type(CEPH_LOCK_IPOLICY);
 //int cinode_pins[CINODE_NUM_PINS];  // counts
 ostream& CInode::print_db_line_prefix(ostream& out)
 {
-  return out << g_clock.now() << " mds" << mdcache->mds->get_nodeid() << ".cache.ino(" << inode.ino << ") ";
+  return out << ceph_clock_now(g_ceph_context) << " mds" << mdcache->mds->get_nodeid() << ".cache.ino(" << inode.ino << ") ";
 }
 
 /*
@@ -115,7 +113,7 @@ ostream& operator<<(ostream& out, CInode& in)
     out << " pv" << in.get_projected_version();
 
   if (in.is_auth_pinned()) {
-    out << " ap=" << in.get_num_auth_pins();
+    out << " ap=" << in.get_num_auth_pins() << "+" << in.get_num_nested_auth_pins();
 #ifdef MDS_AUTHPIN_SET
     out << "(" << in.auth_pin_set << ")";
 #endif
@@ -139,7 +137,7 @@ ostream& operator<<(ostream& out, CInode& in)
 
   if (in.inode.is_dir()) {
     out << " " << in.inode.dirstat;
-    if (g_conf.mds_debug_scatterstat && in.is_projected()) {
+    if (g_conf->mds_debug_scatterstat && in.is_projected()) {
       inode_t *pi = in.get_projected_inode();
       out << "->" << pi->dirstat;
     }
@@ -153,7 +151,7 @@ ostream& operator<<(ostream& out, CInode& in)
   out << " " << in.inode.rstat;
   if (!(in.inode.rstat == in.inode.accounted_rstat))
     out << "/" << in.inode.accounted_rstat;
-  if (g_conf.mds_debug_scatterstat && in.is_projected()) {
+  if (g_conf->mds_debug_scatterstat && in.is_projected()) {
     inode_t *pi = in.get_projected_inode();
     out << "->" << pi->rstat;
     if (!(pi->rstat == pi->accounted_rstat))
@@ -212,7 +210,16 @@ ostream& operator<<(ostream& out, CInode& in)
       if (in.get_loner() != in.get_wanted_loner())
 	out << "(" << in.get_wanted_loner() << ")";
     }
-    
+  }
+  if (!in.get_mds_caps_wanted().empty()) {
+    out << " mcw={";
+    for (map<int,int>::iterator p = in.get_mds_caps_wanted().begin();
+	 p != in.get_mds_caps_wanted().end(); ++p) {
+      if (p != in.get_mds_caps_wanted().begin())
+	out << ',';
+      out << p->first << '=' << ccap_string(p->second);
+    }
+    out << '}';
   }
 
   if (in.get_num_ref()) {
@@ -360,7 +367,7 @@ sr_t *CInode::project_snaprealm(snapid_t snapid)
 
 /* if newparent != parent, add parent to past_parents
  if parent DNE, we need to find what the parent actually is and fill that in */
-void CInode::project_past_snaprealm_parent(SnapRealm *newparent, bufferlist& snapbl)
+void CInode::project_past_snaprealm_parent(SnapRealm *newparent)
 {
   sr_t *new_snap = project_snaprealm();
   SnapRealm *oldparent;
@@ -377,7 +384,6 @@ void CInode::project_past_snaprealm_parent(SnapRealm *newparent, bufferlist& sna
     new_snap->past_parents[oldparentseq].first = new_snap->current_parent_since;
     new_snap->current_parent_since = MAX(oldparentseq, newparent->get_last_created()) + 1;
   }
-  new_snap->encode(snapbl);
 }
 
 void CInode::pop_projected_snaprealm(sr_t *next_snaprealm)
@@ -785,81 +791,6 @@ void CInode::name_stray_dentry(string& dname)
 }
 
 
-Capability *CInode::add_client_cap(client_t client, Session *session, SnapRealm *conrealm)
-{
-  if (client_caps.empty()) {
-    get(PIN_CAPS);
-    if (conrealm)
-      containing_realm = conrealm;
-    else
-      containing_realm = find_snaprealm();
-    containing_realm->inodes_with_caps.push_back(&item_caps);
-    dout(10) << "add_client_cap first cap, joining realm " << *containing_realm << dendl;
-  }
-
-  mdcache->num_caps++;
-  if (client_caps.empty())
-    mdcache->num_inodes_with_caps++;
-  
-  assert(client_caps.count(client) == 0);
-  Capability *cap = client_caps[client] = new Capability(this, ++mdcache->last_cap_id, client);
-  if (session)
-    session->add_cap(cap);
-  
-  cap->client_follows = first-1;
-  
-  containing_realm->add_cap(client, cap);
-  
-  return cap;
-}
-
-void CInode::remove_client_cap(client_t client)
-{
-  assert(client_caps.count(client) == 1);
-  Capability *cap = client_caps[client];
-  
-  cap->item_session_caps.remove_myself();
-  containing_realm->remove_cap(client, cap);
-  
-  if (client == loner_cap)
-    loner_cap = -1;
-
-  delete cap;
-  client_caps.erase(client);
-  if (client_caps.empty()) {
-    dout(10) << "remove_client_cap last cap, leaving realm " << *containing_realm << dendl;
-    put(PIN_CAPS);
-    item_caps.remove_myself();
-    containing_realm = NULL;
-    item_open_file.remove_myself();  // unpin logsegment
-    mdcache->num_inodes_with_caps--;
-  }
-  mdcache->num_caps--;
-
-  //clean up advisory locks
-  bool fcntl_removed = fcntl_locks.remove_all_from(client);
-  bool flock_removed = flock_locks.remove_all_from(client);
-  if (fcntl_removed || flock_removed) {
-    list<Context*> waiters;
-    take_waiting(CInode::WAIT_FLOCK, waiters);
-    mdcache->mds->queue_waiters(waiters);
-  }
-}
-
-void CInode::move_to_realm(SnapRealm *realm)
-{
-  dout(10) << "move_to_realm joining realm " << *realm
-	   << ", leaving realm " << *containing_realm << dendl;
-  for (map<client_t,Capability*>::iterator q = client_caps.begin();
-       q != client_caps.end();
-       q++) {
-    containing_realm->remove_cap(q->first, q->second);
-    realm->add_cap(q->first, q->second);
-  }
-  item_caps.remove_myself();
-  realm->inodes_with_caps.push_back(&item_caps);
-  containing_realm = realm;
-}
 
 
 version_t CInode::pre_dirty()
@@ -966,7 +897,7 @@ void CInode::store(Context *fin)
   object_t oid = CInode::get_object_name(ino(), frag_t(), ".inode");
   object_locator_t oloc(mdcache->mds->mdsmap->get_metadata_pg_pool());
 
-  mdcache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0,
+  mdcache->mds->objecter->mutate(oid, oloc, m, snapc, ceph_clock_now(g_ceph_context), 0,
 				 NULL, new C_Inode_Stored(this, get_version(), fin) );
 }
 
@@ -995,7 +926,7 @@ void CInode::fetch(Context *fin)
   dout(10) << "fetch" << dendl;
 
   C_Inode_Fetched *c = new C_Inode_Fetched(this, fin);
-  C_Gather *gather = new C_Gather(c);
+  C_GatherBuilder gather(g_ceph_context, c);
 
   object_t oid = CInode::get_object_name(ino(), frag_t(), "");
   object_locator_t oloc(mdcache->mds->mdsmap->get_metadata_pg_pool());
@@ -1003,11 +934,13 @@ void CInode::fetch(Context *fin)
   ObjectOperation rd;
   rd.getxattr("inode");
 
-  mdcache->mds->objecter->read(oid, oloc, rd, CEPH_NOSNAP, &c->bl, 0, gather->new_sub());
+  mdcache->mds->objecter->read(oid, oloc, rd, CEPH_NOSNAP, &c->bl, 0, gather.new_sub());
 
   // read from separate object too
   object_t oid2 = CInode::get_object_name(ino(), frag_t(), ".inode");
-  mdcache->mds->objecter->read(oid2, oloc, 0, 0, CEPH_NOSNAP, &c->bl2, 0, gather->new_sub());
+  mdcache->mds->objecter->read(oid2, oloc, 0, 0, CEPH_NOSNAP, &c->bl2, 0, gather.new_sub());
+
+  gather.activate();
 }
 
 void CInode::_fetched(bufferlist& bl, bufferlist& bl2, Context *fin)
@@ -1091,20 +1024,25 @@ void CInode::store_parent(Context *fin)
   object_t oid = get_object_name(ino(), frag_t(), "");
   object_locator_t oloc(mdcache->mds->mdsmap->get_metadata_pg_pool());
 
-  mdcache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0,
+  mdcache->mds->objecter->mutate(oid, oloc, m, snapc, ceph_clock_now(g_ceph_context), 0,
 				 NULL, new C_Inode_StoredParent(this, inode.last_renamed_version, fin) );
 
 }
 
 void CInode::_stored_parent(version_t v, Context *fin)
 {
-  if (v == inode.last_renamed_version) {
-    dout(10) << "stored_parent committed v" << v << ", removing from list" << dendl;
-    item_renamed_file.remove_myself();
-    state_clear(STATE_DIRTYPARENT);
+  if (state_test(STATE_DIRTYPARENT)) {
+    if (v == inode.last_renamed_version) {
+      dout(10) << "stored_parent committed v" << v << ", removing from list" << dendl;
+      item_renamed_file.remove_myself();
+      state_clear(STATE_DIRTYPARENT);
+      put(PIN_DIRTYPARENT);
+    } else {
+      dout(10) << "stored_parent committed v" << v << " < " << inode.last_renamed_version
+	       << ", renamed again, not removing from list" << dendl;
+    }
   } else {
-    dout(10) << "stored_parent committed v" << v << " < " << inode.last_renamed_version
-	     << ", renamed again, not removing from list" << dendl;
+    dout(10) << "stored_parent committed v" << v << ", tho i wasn't on the renamed_files list" << dendl;
   }
   if (fin) {
     fin->finish(0);
@@ -1323,7 +1261,7 @@ void CInode::decode_lock_state(int type, bufferlist& bl)
 	for (set<frag_t>::iterator p = authfrags.begin(); p != authfrags.end(); ++p)
 	  if (!dirfragtree.is_leaf(*p)) {
 	    dout(10) << " forcing frag " << *p << " to leaf (split|merge)" << dendl;
-	    dirfragtree.force_to_leaf(*p);
+	    dirfragtree.force_to_leaf(g_ceph_context, *p);
 	    dirfragtreelock.mark_dirty();  // ok bc we're auth and caller will handle
 	  }
       } else {
@@ -1337,10 +1275,10 @@ void CInode::decode_lock_state(int type, bufferlist& bl)
 	     p++)
 	  if (!dirfragtree.is_leaf(p->first)) {
 	    dout(10) << " forcing open dirfrag " << p->first << " to leaf (racing with split|merge)" << dendl;
-	    dirfragtree.force_to_leaf(p->first);
+	    dirfragtree.force_to_leaf(g_ceph_context, p->first);
 	  }
       }
-      if (g_conf.mds_debug_frag)
+      if (g_conf->mds_debug_frag)
 	verify_dirfrags();
     }
     break;
@@ -1519,9 +1457,9 @@ bool CInode::is_dirty_scattered()
 
 void CInode::clear_scatter_dirty()
 {
-  filelock.clear_dirty();
-  nestlock.clear_dirty();
-  dirfragtreelock.clear_dirty();
+  filelock.remove_dirty();
+  nestlock.remove_dirty();
+  dirfragtreelock.remove_dirty();
 }
 
 void CInode::clear_dirty_scattered(int type)
@@ -1720,7 +1658,7 @@ void CInode::finish_scatter_gather_update(int type)
 	  if (pf->fragstat.nsubdirs < 0)
 	    pf->fragstat.nsubdirs = 0;
 
-	  assert(!"bad/negative frag size" == g_conf.mds_verify_scatter);
+	  assert(!"bad/negative frag size" == g_conf->mds_verify_scatter);
 	}
 
 	if (update) {
@@ -1740,7 +1678,7 @@ void CInode::finish_scatter_gather_update(int type)
 	    pi->dirstat = pf->fragstat;
 	    pi->dirstat.version = v;
 
-	    assert(!"unmatched fragstat size" == g_conf.mds_verify_scatter);
+	    assert(!"unmatched fragstat size" == g_conf->mds_verify_scatter);
 	  }
 	}
       }
@@ -1758,7 +1696,7 @@ void CInode::finish_scatter_gather_update(int type)
 	if (pi->dirstat.nsubdirs < 0)
 	  pi->dirstat.nsubdirs = 0;
 
-	assert(!"bad/negative dir size" == g_conf.mds_verify_scatter);
+	assert(!"bad/negative dir size" == g_conf->mds_verify_scatter);
       }
     }
     break;
@@ -1823,7 +1761,7 @@ void CInode::finish_scatter_gather_update(int type)
 	    pi->rstat = pf->rstat;
 	    pi->rstat.version = v;
 	    
-	    assert(!"unmatched rstat rbytes" == g_conf.mds_verify_scatter);
+	    assert(!"unmatched rstat rbytes" == g_conf->mds_verify_scatter);
 	  }
 	}
 	if (update)
@@ -1916,9 +1854,11 @@ void CInode::add_waiter(uint64_t tag, Context *c)
   //  make sure its not the inode that is explicitly ambiguous|freezing|frozen
   if (((tag & WAIT_SINGLEAUTH) && !state_test(STATE_AMBIGUOUSAUTH)) ||
       ((tag & WAIT_UNFREEZE) && !is_frozen_inode() && !is_freezing_inode())) {
+    dout(15) << "passing waiter up tree" << dendl;
     parent->dir->add_waiter(tag, c);
     return;
   }
+  dout(15) << "taking waiter here" << dendl;
   MDSCacheObject::add_waiter(tag, c);
 }
 
@@ -1979,7 +1919,7 @@ void CInode::auth_pin(void *by)
 	   << dendl;
   
   if (parent)
-    parent->adjust_nested_auth_pins(1, 1);
+    parent->adjust_nested_auth_pins(1, 1, this);
 }
 
 void CInode::auth_unpin(void *by) 
@@ -2001,7 +1941,7 @@ void CInode::auth_unpin(void *by)
   assert(auth_pins >= 0);
 
   if (parent)
-    parent->adjust_nested_auth_pins(-1, -1);
+    parent->adjust_nested_auth_pins(-1, -1, by);
 
   if (is_freezing_inode() &&
       auth_pins == auth_pin_freeze_allowance) {
@@ -2014,17 +1954,30 @@ void CInode::auth_unpin(void *by)
   }  
 }
 
-void CInode::adjust_nested_auth_pins(int a)
+void CInode::adjust_nested_auth_pins(int a, void *by)
 {
   assert(a);
   nested_auth_pins += a;
-  dout(35) << "adjust_nested_auth_pins by " << a
-	   << " now " << auth_pins << "+" << nested_auth_pins
-	   << dendl;
+  dout(35) << "adjust_nested_auth_pins by " << by
+	   << " change " << a << " yields "
+	   << auth_pins << "+" << nested_auth_pins << dendl;
   assert(nested_auth_pins >= 0);
 
+  if (g_conf->mds_debug_auth_pins) {
+    // audit
+    int s = 0;
+    for (map<frag_t,CDir*>::iterator p = dirfrags.begin();
+	 p != dirfrags.end();
+	 ++p) {
+      CDir *dir = p->second;
+      if (!dir->is_subtree_root() && dir->get_cum_auth_pins())
+	s++;
+    } 
+    assert(s == nested_auth_pins);
+  } 
+
   if (parent)
-    parent->adjust_nested_auth_pins(a, 0);
+    parent->adjust_nested_auth_pins(a, 0, by);
 }
 
 void CInode::adjust_nested_anchors(int by)
@@ -2046,6 +1999,11 @@ pair<int,int> CInode::authority()
 
   if (parent)
     return parent->dir->authority();
+
+  // new items that are not yet linked in (in the committed plane) belong
+  // to their first parent.
+  if (!projected_parent.empty())
+    return projected_parent.front()->dir->authority();
 
   return CDIR_AUTH_UNDEF;
 }
@@ -2177,7 +2135,7 @@ SnapRealm *CInode::find_snaprealm()
 void CInode::encode_snap_blob(bufferlist &snapbl)
 {
   if (snaprealm) {
-    ::encode(*snaprealm, snapbl);
+    ::encode(snaprealm->srnode, snapbl);
     dout(20) << "encode_snap_blob " << *snaprealm << dendl;
   }
 }
@@ -2186,11 +2144,405 @@ void CInode::decode_snap_blob(bufferlist& snapbl)
   if (snapbl.length()) {
     open_snaprealm();
     bufferlist::iterator p = snapbl.begin();
-    ::decode(*snaprealm, p);
+    ::decode(snaprealm->srnode, p);
     dout(20) << "decode_snap_blob " << *snaprealm << dendl;
   }
 }
 
+void CInode::encode_snap(bufferlist& bl)
+{
+  bufferlist snapbl;
+  encode_snap_blob(snapbl);
+  ::encode(snapbl, bl);
+}    
+
+void CInode::decode_snap(bufferlist::iterator& p)
+{
+  bufferlist snapbl;
+  ::decode(snapbl, p);
+  decode_snap_blob(snapbl);
+}
+
+// =============================================
+
+client_t CInode::calc_ideal_loner()
+{
+  if (!mds_caps_wanted.empty())
+    return -1;
+  
+  int n = 0;
+  client_t loner = -1;
+  for (map<client_t,Capability*>::iterator it = client_caps.begin();
+       it != client_caps.end();
+       it++) 
+    if (!it->second->is_stale() &&
+	((it->second->wanted() & (CEPH_CAP_ANY_WR|CEPH_CAP_FILE_WR|CEPH_CAP_FILE_RD)) ||
+	 (inode.is_dir() && !has_subtree_root_dirfrag()))) {
+      if (n)
+	return -1;
+      n++;
+      loner = it->first;
+    }
+  return loner;
+}
+
+client_t CInode::choose_ideal_loner()
+{
+  want_loner_cap = calc_ideal_loner();
+  return want_loner_cap;
+}
+
+bool CInode::try_set_loner()
+{
+  assert(want_loner_cap >= 0);
+  if (loner_cap >= 0 && loner_cap != want_loner_cap)
+    return false;
+  set_loner_cap(want_loner_cap);
+  return true;
+}
+
+void CInode::set_loner_cap(client_t l)
+{
+  loner_cap = l;
+  authlock.set_excl_client(loner_cap);
+  filelock.set_excl_client(loner_cap);
+  linklock.set_excl_client(loner_cap);
+  xattrlock.set_excl_client(loner_cap);
+}
+
+bool CInode::try_drop_loner()
+{
+  if (loner_cap < 0)
+    return true;
+
+  int other_allowed = get_caps_allowed_by_type(CAP_ANY);
+  Capability *cap = get_client_cap(loner_cap);
+  if (!cap ||
+      (cap->issued() & ~other_allowed) == 0) {
+    set_loner_cap(-1);
+    return true;
+  }
+  return false;
+}
+
+
+// choose new lock state during recovery, based on issued caps
+void CInode::choose_lock_state(SimpleLock *lock, int allissued)
+{
+  int shift = lock->get_cap_shift();
+  int issued = (allissued >> shift) & lock->get_cap_mask();
+  if (is_auth()) {
+    if (lock->is_xlocked()) {
+      // do nothing here
+    } else {
+      if (issued & CEPH_CAP_GEXCL)
+	lock->set_state(LOCK_EXCL);
+      else if (issued & CEPH_CAP_GWR)
+	lock->set_state(LOCK_MIX);
+      else if (lock->is_dirty()) {
+	if (is_replicated())
+	  lock->set_state(LOCK_MIX);
+	else
+	  lock->set_state(LOCK_LOCK);
+      } else
+	lock->set_state(LOCK_SYNC);
+    }
+  } else {
+    // our states have already been chosen during rejoin.
+    if (lock->is_xlocked())
+      assert(lock->get_state() == LOCK_LOCK);
+  }
+}
+ 
+void CInode::choose_lock_states()
+{
+  int issued = get_caps_issued();
+  if (is_auth() && (issued & (CEPH_CAP_ANY_EXCL|CEPH_CAP_ANY_WR)) &&
+      choose_ideal_loner() >= 0)
+    try_set_loner();
+  choose_lock_state(&filelock, issued);
+  choose_lock_state(&nestlock, issued);
+  choose_lock_state(&dirfragtreelock, issued);
+  choose_lock_state(&authlock, issued);
+  choose_lock_state(&xattrlock, issued);
+  choose_lock_state(&linklock, issued);
+}
+
+Capability *CInode::add_client_cap(client_t client, Session *session, SnapRealm *conrealm)
+{
+  if (client_caps.empty()) {
+    get(PIN_CAPS);
+    if (conrealm)
+      containing_realm = conrealm;
+    else
+      containing_realm = find_snaprealm();
+    containing_realm->inodes_with_caps.push_back(&item_caps);
+    dout(10) << "add_client_cap first cap, joining realm " << *containing_realm << dendl;
+  }
+
+  mdcache->num_caps++;
+  if (client_caps.empty())
+    mdcache->num_inodes_with_caps++;
+  
+  Capability *cap = new Capability(this, ++mdcache->last_cap_id, client);
+  assert(client_caps.count(client) == 0);
+  client_caps[client] = cap;
+  if (session)
+    session->add_cap(cap);
+  
+  cap->client_follows = first-1;
+  
+  containing_realm->add_cap(client, cap);
+  
+  return cap;
+}
+
+void CInode::remove_client_cap(client_t client)
+{
+  assert(client_caps.count(client) == 1);
+  Capability *cap = client_caps[client];
+  
+  cap->item_session_caps.remove_myself();
+  containing_realm->remove_cap(client, cap);
+  
+  if (client == loner_cap)
+    loner_cap = -1;
+
+  delete cap;
+  client_caps.erase(client);
+  if (client_caps.empty()) {
+    dout(10) << "remove_client_cap last cap, leaving realm " << *containing_realm << dendl;
+    put(PIN_CAPS);
+    item_caps.remove_myself();
+    containing_realm = NULL;
+    item_open_file.remove_myself();  // unpin logsegment
+    mdcache->num_inodes_with_caps--;
+  }
+  mdcache->num_caps--;
+
+  //clean up advisory locks
+  bool fcntl_removed = fcntl_locks.remove_all_from(client);
+  bool flock_removed = flock_locks.remove_all_from(client);
+  if (fcntl_removed || flock_removed) {
+    list<Context*> waiters;
+    take_waiting(CInode::WAIT_FLOCK, waiters);
+    mdcache->mds->queue_waiters(waiters);
+  }
+}
+
+void CInode::move_to_realm(SnapRealm *realm)
+{
+  dout(10) << "move_to_realm joining realm " << *realm
+	   << ", leaving realm " << *containing_realm << dendl;
+  for (map<client_t,Capability*>::iterator q = client_caps.begin();
+       q != client_caps.end();
+       q++) {
+    containing_realm->remove_cap(q->first, q->second);
+    realm->add_cap(q->first, q->second);
+  }
+  item_caps.remove_myself();
+  realm->inodes_with_caps.push_back(&item_caps);
+  containing_realm = realm;
+}
+
+Capability *CInode::reconnect_cap(client_t client, ceph_mds_cap_reconnect& icr, Session *session)
+{
+  Capability *cap = get_client_cap(client);
+  if (cap) {
+    // FIXME?
+    cap->merge(icr.wanted, icr.issued);
+  } else {
+    cap = add_client_cap(client, session);
+    cap->set_wanted(icr.wanted);
+    cap->issue_norevoke(icr.issued);
+    cap->reset_seq();
+  }
+  cap->set_cap_id(icr.cap_id);
+  cap->set_last_issue_stamp(ceph_clock_now(g_ceph_context));
+  return cap;
+}
+
+void CInode::clear_client_caps_after_export()
+{
+  while (!client_caps.empty())
+    remove_client_cap(client_caps.begin()->first);
+  loner_cap = -1;
+  want_loner_cap = -1;
+  mds_caps_wanted.clear();
+}
+
+void CInode::export_client_caps(map<client_t,Capability::Export>& cl)
+{
+  for (map<client_t,Capability*>::iterator it = client_caps.begin();
+       it != client_caps.end();
+       it++) {
+    cl[it->first] = it->second->make_export();
+  }
+}
+
+  // caps allowed
+int CInode::get_caps_liked()
+{
+  if (is_dir())
+    return CEPH_CAP_PIN | CEPH_CAP_ANY_EXCL | CEPH_CAP_ANY_SHARED;  // but not, say, FILE_RD|WR|WRBUFFER
+  else
+    return CEPH_CAP_ANY & ~CEPH_CAP_FILE_LAZYIO;
+}
+
+int CInode::get_caps_allowed_ever()
+{
+  int allowed;
+  if (is_dir())
+    allowed = CEPH_CAP_PIN | CEPH_CAP_ANY_EXCL | CEPH_CAP_ANY_SHARED;
+  else
+    allowed = CEPH_CAP_ANY;
+  return allowed & 
+    (CEPH_CAP_PIN |
+     (filelock.gcaps_allowed_ever() << filelock.get_cap_shift()) |
+     (authlock.gcaps_allowed_ever() << authlock.get_cap_shift()) |
+     (xattrlock.gcaps_allowed_ever() << xattrlock.get_cap_shift()) |
+     (linklock.gcaps_allowed_ever() << linklock.get_cap_shift()));
+}
+
+int CInode::get_caps_allowed_by_type(int type)
+{
+  return 
+    CEPH_CAP_PIN |
+    (filelock.gcaps_allowed(type) << filelock.get_cap_shift()) |
+    (authlock.gcaps_allowed(type) << authlock.get_cap_shift()) |
+    (xattrlock.gcaps_allowed(type) << xattrlock.get_cap_shift()) |
+    (linklock.gcaps_allowed(type) << linklock.get_cap_shift());
+}
+
+int CInode::get_caps_careful()
+{
+  return 
+    (filelock.gcaps_careful() << filelock.get_cap_shift()) |
+    (authlock.gcaps_careful() << authlock.get_cap_shift()) |
+    (xattrlock.gcaps_careful() << xattrlock.get_cap_shift()) |
+    (linklock.gcaps_careful() << linklock.get_cap_shift());
+}
+
+int CInode::get_xlocker_mask(client_t client)
+{
+  return 
+    (filelock.gcaps_xlocker_mask(client) << filelock.get_cap_shift()) |
+    (authlock.gcaps_xlocker_mask(client) << authlock.get_cap_shift()) |
+    (xattrlock.gcaps_xlocker_mask(client) << xattrlock.get_cap_shift()) |
+    (linklock.gcaps_xlocker_mask(client) << linklock.get_cap_shift());
+}
+
+int CInode::get_caps_allowed_for_client(client_t client)
+{
+  int allowed;
+  if (client == get_loner()) {
+    // as the loner, we get the loner_caps AND any xlocker_caps for things we have xlocked
+    allowed =
+      get_caps_allowed_by_type(CAP_LONER) |
+      (get_caps_allowed_by_type(CAP_XLOCKER) & get_xlocker_mask(client));
+  } else {
+    allowed = get_caps_allowed_by_type(CAP_ANY);
+  }
+  return allowed;
+}
+
+// caps issued, wanted
+int CInode::get_caps_issued(int *ploner, int *pother, int *pxlocker,
+			    int shift, int mask)
+{
+  int c = 0;
+  int loner = 0, other = 0, xlocker = 0;
+  if (!is_auth())
+    loner_cap = -1;
+  for (map<client_t,Capability*>::iterator it = client_caps.begin();
+       it != client_caps.end();
+       it++) {
+    int i = it->second->issued();
+    c |= i;
+    if (it->first == loner_cap)
+      loner |= i;
+    else
+      other |= i;
+    xlocker |= get_xlocker_mask(it->first) & i;
+  }
+  if (ploner) *ploner = (loner >> shift) & mask;
+  if (pother) *pother = (other >> shift) & mask;
+  if (pxlocker) *pxlocker = (xlocker >> shift) & mask;
+  return (c >> shift) & mask;
+}
+
+bool CInode::is_any_caps_wanted()
+{
+  for (map<client_t,Capability*>::iterator it = client_caps.begin();
+       it != client_caps.end();
+       it++)
+    if (it->second->wanted())
+      return true;
+  return false;
+}
+
+int CInode::get_caps_wanted(int *ploner, int *pother, int shift, int mask)
+{
+  int w = 0;
+  int loner = 0, other = 0;
+  for (map<client_t,Capability*>::iterator it = client_caps.begin();
+       it != client_caps.end();
+       it++) {
+    if (!it->second->is_stale()) {
+      int t = it->second->wanted();
+      w |= t;
+      if (it->first == loner_cap)
+	loner |= t;
+      else
+	other |= t;	
+    }
+    //cout << " get_caps_wanted client " << it->first << " " << cap_string(it->second.wanted()) << endl;
+  }
+  if (is_auth())
+    for (map<int,int>::iterator it = mds_caps_wanted.begin();
+	 it != mds_caps_wanted.end();
+	 it++) {
+      w |= it->second;
+      other |= it->second;
+      //cout << " get_caps_wanted mds " << it->first << " " << cap_string(it->second) << endl;
+    }
+  if (ploner) *ploner = (loner >> shift) & mask;
+  if (pother) *pother = (other >> shift) & mask;
+  return (w >> shift) & mask;
+}
+
+bool CInode::issued_caps_need_gather(SimpleLock *lock)
+{
+  int loner_issued, other_issued, xlocker_issued;
+  get_caps_issued(&loner_issued, &other_issued, &xlocker_issued,
+		  lock->get_cap_shift(), lock->get_cap_mask());
+  if ((loner_issued & ~lock->gcaps_allowed(CAP_LONER)) ||
+      (other_issued & ~lock->gcaps_allowed(CAP_ANY)) ||
+      (xlocker_issued & ~lock->gcaps_allowed(CAP_XLOCKER)))
+    return true;
+  return false;
+}
+
+void CInode::replicate_relax_locks()
+{
+  //dout(10) << " relaxing locks on " << *this << dendl;
+  assert(is_auth());
+  assert(!is_replicated());
+  
+  authlock.replicate_relax();
+  linklock.replicate_relax();
+  dirfragtreelock.replicate_relax();
+  filelock.replicate_relax();
+  xattrlock.replicate_relax();
+  snaplock.replicate_relax();
+  nestlock.replicate_relax();
+  flocklock.replicate_relax();
+  policylock.replicate_relax();
+}
+
+
+
+// =============================================
 
 int CInode::encode_inodestat(bufferlist& bl, Session *session,
 			      SnapRealm *realm,
@@ -2379,7 +2731,7 @@ int CInode::encode_inodestat(bufferlist& bl, Session *session,
       cap->issue_norevoke(issue);
       issue = cap->pending();
       cap->set_last_issue();
-      cap->set_last_issue_stamp(g_clock.recent_now());
+      cap->set_last_issue_stamp(ceph_clock_now(g_ceph_context));
       e.cap.caps = issue;
       e.cap.wanted = cap->wanted();
       e.cap.cap_id = cap->get_cap_id();
@@ -2522,6 +2874,8 @@ void CInode::_encode_locks_full(bufferlist& bl)
   ::encode(nestlock, bl);
   ::encode(flocklock, bl);
   ::encode(policylock, bl);
+
+  ::encode(loner_cap, bl);
 }
 void CInode::_decode_locks_full(bufferlist::iterator& p)
 {
@@ -2534,6 +2888,10 @@ void CInode::_decode_locks_full(bufferlist::iterator& p)
   ::decode(nestlock, p);
   ::decode(flocklock, p);
   ::decode(policylock, p);
+
+  ::decode(loner_cap, p);
+  set_loner_cap(loner_cap);
+  want_loner_cap = loner_cap;  // for now, we'll eval() shortly.
 }
 
 void CInode::_encode_locks_state_for_replica(bufferlist& bl)
@@ -2636,7 +2994,7 @@ void CInode::decode_import(bufferlist::iterator& p,
   if (dirty) 
     _mark_dirty(ls);
 
-  ::decode(pop, p);
+  ::decode(pop, ceph_clock_now(g_ceph_context), p);
 
   ::decode(replica_map, p);
   if (!replica_map.empty())

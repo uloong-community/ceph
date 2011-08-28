@@ -38,6 +38,7 @@ public:
     ~item() { 
       assert(!is_on_list());
     }
+
     // no copying!
     item(const item& other);
     const item& operator= (const item& right);
@@ -83,6 +84,9 @@ private:
   size_t item_offset;
 
 public:
+  elist(const elist& other);
+  const elist& operator=(const elist& other);
+
   elist(size_t o) : _head(NULL), item_offset(o) {}
   ~elist() { 
     assert(_head.empty());
@@ -97,15 +101,15 @@ public:
       remove(front());
   }
 
-  void push_front(item *item) {
-    if (!item->empty()) 
-      item->remove_myself();
-    _head.insert_after(item);
+  void push_front(item *i) {
+    if (!i->empty()) 
+      i->remove_myself();
+    _head.insert_after(i);
   }
-  void push_back(item *item) {
-    if (!item->empty()) 
-      item->remove_myself();
-    _head.insert_before(item);
+  void push_back(item *i) {
+    if (!i->empty()) 
+      i->remove_myself();
+    _head.insert_before(i);
   }
 
   T front(size_t o=0) {

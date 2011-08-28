@@ -32,10 +32,14 @@ class MHeartbeat : public Message {
     return import_map;
   }
 
-  MHeartbeat() {}
+  MHeartbeat()
+    : load(utime_t())
+  {
+  }
   MHeartbeat(mds_load_t& load, int beat) :
-    Message(MSG_MDS_HEARTBEAT) {
-    this->load = load;
+    Message(MSG_MDS_HEARTBEAT),
+    load(load)
+  {
     this->beat = beat;
   }
 private:
@@ -44,14 +48,15 @@ private:
 public:
   const char *get_type_name() { return "HB"; }
 
-  void encode_payload() {
+  void encode_payload(CephContext *cct) {
     ::encode(load, payload);
     ::encode(beat, payload);
     ::encode(import_map, payload);
   }
-  void decode_payload() {
+  void decode_payload(CephContext *cct) {
     bufferlist::iterator p = payload.begin();
-    ::decode(load, p);
+    utime_t now(ceph_clock_now(cct));
+    ::decode(load, now, p);
     ::decode(beat, p);
     ::decode(import_map, p);
   }

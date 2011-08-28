@@ -88,6 +88,9 @@ struct osd_info_t {
   
   osd_info_t() : last_clean_first(0), last_clean_last(0),
 		 up_from(0), up_thru(0), down_at(0), lost_at(0) {}
+
+  void dump(Formatter *f) const;
+
   void encode(bufferlist& bl) const {
     __u8 struct_v = 1;
     ::encode(struct_v, bl);
@@ -155,7 +158,7 @@ public:
     set<int32_t> old_pools;
     map<int32_t,entity_addr_t> new_up_client;
     map<int32_t,entity_addr_t> new_up_internal;
-    map<int32_t,uint8_t> new_down;
+    map<int32_t,uint8_t> new_state;             // XORed onto previous state.
     map<int32_t,uint32_t> new_weight;
     map<pg_t,vector<int32_t> > new_pg_temp;     // [] to remove
     map<int32_t,epoch_t> new_up_thru;
@@ -165,6 +168,8 @@ public:
     map<entity_addr_t,utime_t> new_blacklist;
     vector<entity_addr_t> old_blacklist;
     map<int32_t, entity_addr_t> new_hb_up;
+
+    string cluster_snapshot;
 
     void encode(bufferlist& bl) {
       // base
@@ -183,7 +188,7 @@ public:
       ::encode(new_pool_names, bl);
       ::encode(old_pools, bl);
       ::encode(new_up_client, bl);
-      ::encode(new_down, bl);
+      ::encode(new_state, bl);
       ::encode(new_weight, bl);
       ::encode(new_pg_temp, bl);
 
@@ -197,6 +202,7 @@ public:
       ::encode(new_blacklist, bl);
       ::encode(old_blacklist, bl);
       ::encode(new_up_internal, bl);
+      ::encode(cluster_snapshot, bl);
     }
     void decode(bufferlist::iterator &p) {
       // base
@@ -217,7 +223,7 @@ public:
 	::decode(new_pool_names, p);
       ::decode(old_pools, p);
       ::decode(new_up_client, p);
-      ::decode(new_down, p);
+      ::decode(new_state, p);
       ::decode(new_weight, p);
       ::decode(new_pg_temp, p);
 
@@ -235,6 +241,8 @@ public:
       ::decode(old_blacklist, p);
       if (ev >= 6)
         ::decode(new_up_internal, p);
+      if (ev >= 7)
+	::decode(cluster_snapshot, p);
     }
 
     Incremental(epoch_t e=0) :
@@ -273,6 +281,9 @@ private:
   map<string,int> name_pool;
 
   hash_map<entity_addr_t,utime_t> blacklist;
+
+  epoch_t cluster_snapshot_epoch;
+  string cluster_snapshot;
 
  public:
   CrushWrapper     crush;       // hierarchical map
@@ -321,6 +332,12 @@ private:
     b.set_port(0);
     b.set_nonce(0);
     return blacklist.count(b);
+  }
+
+  string get_cluster_snapshot() const {
+    if (cluster_snapshot_epoch == epoch)
+      return cluster_snapshot;
+    return string();
   }
 
   /***** cluster state *****/
@@ -475,8 +492,7 @@ private:
   entity_inst_t get_inst(int osd) {
     assert(exists(osd));
     assert(is_up(osd));
-    return entity_inst_t(entity_name_t::OSD(osd),
-			 osd_addr[osd]);
+    return entity_inst_t(entity_name_t::OSD(osd), osd_addr[osd]);
   }
   entity_inst_t get_cluster_inst(int osd) {
     assert(exists(osd));
@@ -487,9 +503,8 @@ private:
   }
   entity_inst_t get_hb_inst(int osd) {
     assert(exists(osd));
-    entity_inst_t i(entity_name_t::OSD(osd),
-		    osd_hb_addr[osd]);
-    return i;
+    assert(is_up(osd));
+    return entity_inst_t(entity_name_t::OSD(osd), osd_hb_addr[osd]);
   }
 
   const epoch_t& get_up_from(int osd) const {
@@ -570,13 +585,15 @@ private:
       set_weight(i->first, i->second);
 
     // up/down
-    for (map<int32_t,uint8_t>::iterator i = inc.new_down.begin();
-         i != inc.new_down.end();
+    for (map<int32_t,uint8_t>::iterator i = inc.new_state.begin();
+         i != inc.new_state.end();
          i++) {
-      assert(osd_state[i->first] & CEPH_OSD_UP);
-      osd_state[i->first] &= ~CEPH_OSD_UP;
-      osd_info[i->first].down_at = epoch;
-      //cout << "epoch " << epoch << " down osd" << i->first << endl;
+      int s = i->second ? i->second : CEPH_OSD_UP;
+      if ((osd_state[i->first] & CEPH_OSD_UP) &&
+	  (s & CEPH_OSD_UP)) {
+	osd_info[i->first].down_at = epoch;
+      }
+      osd_state[i->first] ^= s;
     }
     for (map<int32_t,entity_addr_t>::iterator i = inc.new_up_client.begin();
          i != inc.new_up_client.end();
@@ -625,6 +642,15 @@ private:
 	 p++)
       blacklist.erase(*p);
 
+    // cluster snapshot?
+    if (inc.cluster_snapshot.length()) {
+      cluster_snapshot = inc.cluster_snapshot;
+      cluster_snapshot_epoch = inc.epoch;
+    } else {
+      cluster_snapshot.clear();
+      cluster_snapshot_epoch = 0;
+    }
+
     // do new crush map last (after up/down stuff)
     if (inc.crush.length()) {
       bufferlist::iterator blp = inc.crush.begin();
@@ -671,6 +697,8 @@ private:
     ::encode(osd_info, bl);
     ::encode(blacklist, bl);
     ::encode(osd_cluster_addr, bl);
+    ::encode(cluster_snapshot_epoch, bl);
+    ::encode(cluster_snapshot, bl);
   }
   
   void decode(bufferlist& bl) {
@@ -725,6 +753,11 @@ private:
     else
       osd_cluster_addr.resize(osd_addr.size());
 
+    if (ev >= 7) {
+      ::decode(cluster_snapshot_epoch, p);
+      ::decode(cluster_snapshot, p);
+    }      
+
     // index pool names
     name_pool.clear();
     for (map<int,string>::iterator i = pool_name.begin(); i != pool_name.end(); i++)
@@ -737,25 +770,29 @@ private:
 
 
   /****   mapping facilities   ****/
-
-  pg_t object_locator_to_pg(const object_t& oid, const object_locator_t& loc) {
+  int object_locator_to_pg(const object_t& oid, const object_locator_t& loc, pg_t &pg) {
     // calculate ps (placement seed)
     const pg_pool_t *pool = get_pg_pool(loc.get_pool());
+    if (!pool)
+      return -ENOENT;
     ps_t ps;
     if (loc.key.length())
       ps = ceph_str_hash(pool->v.object_hash, loc.key.c_str(), loc.key.length());
     else
       ps = ceph_str_hash(pool->v.object_hash, oid.name.c_str(), oid.name.length());
-
     // mix in preferred osd, so we don't get the same peers for
     // all of the placement pgs (e.g. 0.0p*)
     if (loc.get_preferred() >= 0)
       ps += loc.get_preferred();
+    pg = pg_t(ps, loc.get_pool(), loc.get_preferred());
+    return 0;
+  }
 
-    //cout << "preferred " << preferred << " num "
-    // << num << " mask " << num_mask << " ps " << ps << endl;
-
-    return pg_t(ps, loc.get_pool(), loc.get_preferred());
+  pg_t object_locator_to_pg(const object_t& oid, const object_locator_t& loc) {
+    pg_t pg;
+    int ret = object_locator_to_pg(oid, loc, pg);
+    assert(ret == 0);
+    return pg;
   }
 
   object_locator_t file_to_object_locator(const ceph_file_layout& layout) {
@@ -786,17 +823,11 @@ private:
   }
 
   // pg -> (osd list)
-  int pg_to_osds(pg_t pg, vector<int>& osds) {
+private:
+  int _pg_to_osds(const pg_pool_t& pool, pg_t pg, vector<int>& osds) {
     // map to osds[]
-    int p = pg.pool();
-    if (!pools.count(p)) {
-      return osds.size();
-    }
-    pg_pool_t &pool = pools[p];
     ps_t pps = pool.raw_pg_to_pps(pg);  // placement ps
     unsigned size = pool.get_size();
-
-    assert(g_conf.osd_pg_layout == CEPH_PG_LAYOUT_CRUSH);
     {
       int preferred = pg.preferred();
       if (preferred >= max_osd || preferred >= crush.get_max_devices())
@@ -808,32 +839,11 @@ private:
 	crush.do_rule(ruleno, pps, osds, size, preferred, osd_weight);
     }
   
-    // no crush, but forcefeeding?
-    if (pg.preferred() >= 0 &&
-	g_conf.osd_pg_layout != CEPH_PG_LAYOUT_CRUSH) {
-      int osd = pg.preferred();
-      
-      // already in there?
-      if (osds.empty()) {
-        osds.push_back(osd);
-      } else {
-        assert(size > 0);
-        for (unsigned i=1; i<size; i++)
-          if (osds[i] == osd) {
-            // swap with position 0
-            osds[i] = osds[0];
-          }
-        osds[0] = osd;
-      }
-      
-      if (is_out(osd))
-        osds.erase(osds.begin());  // oops, but it's out
-    }
     return osds.size();
   }
 
   // pg -> (up osd list)
-  void raw_to_up_osds(pg_t pg, vector<int>& raw, vector<int>& up) {
+  void _raw_to_up_osds(pg_t pg, vector<int>& raw, vector<int>& up) {
     up.clear();
     for (unsigned i=0; i<raw.size(); i++) {
       if (!exists(raw[i]) || is_down(raw[i])) 
@@ -842,7 +852,8 @@ private:
     }
   }
   
-  bool raw_to_temp_osds(pg_t pg, vector<int>& raw, vector<int>& temp) {
+  bool _raw_to_temp_osds(const pg_pool_t& pool, pg_t pg, vector<int>& raw, vector<int>& temp) {
+    pg = pool.raw_pg_to_pg(pg);
     map<pg_t,vector<int> >::iterator p = pg_temp.find(pg);
     if (p != pg_temp.end()) {
       temp.clear();
@@ -856,25 +867,42 @@ private:
     return false;
   }
 
+public:
+  int pg_to_osds(pg_t pg, vector<int>& raw) {
+    const pg_pool_t *pool = get_pg_pool(pg.pool());
+    if (!pool)
+      return 0;
+    return _pg_to_osds(*pool, pg, raw);
+  }
+
   int pg_to_acting_osds(pg_t pg, vector<int>& acting) {         // list of osd addr's
+    const pg_pool_t *pool = get_pg_pool(pg.pool());
+    if (!pool)
+      return 0;
     vector<int> raw;
-    pg_to_osds(pg, raw);
-    if (!raw_to_temp_osds(pg, raw, acting))
-      raw_to_up_osds(pg, raw, acting);
+    _pg_to_osds(*pool, pg, raw);
+    if (!_raw_to_temp_osds(*pool, pg, raw, acting))
+      _raw_to_up_osds(pg, raw, acting);
     return acting.size();
   }
 
   void pg_to_raw_up(pg_t pg, vector<int>& up) {
+    const pg_pool_t *pool = get_pg_pool(pg.pool());
+    if (!pool)
+      return;
     vector<int> raw;
-    pg_to_osds(pg, raw);
-    raw_to_up_osds(pg, raw, up);
+    _pg_to_osds(*pool, pg, raw);
+    _raw_to_up_osds(pg, raw, up);
   }
   
   void pg_to_up_acting_osds(pg_t pg, vector<int>& up, vector<int>& acting) {
+    const pg_pool_t *pool = get_pg_pool(pg.pool());
+    if (!pool)
+      return;
     vector<int> raw;
-    pg_to_osds(pg, raw);
-    raw_to_up_osds(pg, raw, up);
-    if (!raw_to_temp_osds(pg, raw, acting))
+    _pg_to_osds(*pool, pg, raw);
+    _raw_to_up_osds(pg, raw, up);
+    if (!_raw_to_temp_osds(*pool, pg, raw, acting))
       acting = up;
   }
 
@@ -898,10 +926,10 @@ private:
       return &pools[p];
     return NULL;
   }
-  unsigned get_pg_size(pg_t pg) {
-    assert(pools.count(pg.pool()));
-    pg_pool_t &pool = pools[pg.pool()];
-    return pool.get_size();
+  unsigned get_pg_size(pg_t pg) const {
+    map<int,pg_pool_t>::const_iterator p = pools.find(pg.pool());
+    assert(p != pools.end());
+    return p->second.get_size();
   }
   int get_pg_type(pg_t pg) {
     assert(pools.count(pg.pool()));
@@ -943,20 +971,27 @@ private:
 
 
   /* what replica # is a given osd? 0 primary, -1 for none. */
-  int calc_pg_rank(int osd, vector<int>& acting, int nrep=0) {
-    if (!nrep) nrep = acting.size();
+  static int calc_pg_rank(int osd, vector<int>& acting, int nrep=0) {
+    if (!nrep)
+      nrep = acting.size();
     for (int i=0; i<nrep; i++) 
-      if (acting[i] == osd) return i;
+      if (acting[i] == osd)
+	return i;
     return -1;
   }
-  int calc_pg_role(int osd, vector<int>& acting, int nrep=0) {
-    if (!nrep) nrep = acting.size();
+  static int calc_pg_role(int osd, vector<int>& acting, int nrep=0) {
+    if (!nrep)
+      nrep = acting.size();
     int rank = calc_pg_rank(osd, acting, nrep);
     
-    if (rank < 0) return PG_ROLE_STRAY;
-    else if (rank == 0) return PG_ROLE_HEAD;
-    else if (rank == 1) return PG_ROLE_ACKER;
-    else return PG_ROLE_MIDDLE;
+    if (rank < 0)
+      return PG_ROLE_STRAY;
+    else if (rank == 0) 
+      return PG_ROLE_HEAD;
+    else if (rank == 1) 
+      return PG_ROLE_ACKER;
+    else
+      return PG_ROLE_MIDDLE;
   }
   
   int get_pg_role(pg_t pg, int osd) {
@@ -982,14 +1017,22 @@ private:
   /*
    * handy helpers to build simple maps...
    */
-  void build_simple(epoch_t e, ceph_fsid_t &fsid,
+  void build_simple(CephContext *cct, epoch_t e, ceph_fsid_t &fsid,
 		    int num_osd, int num_dom,
 		    int pg_bits, int pgp_bits, int lpg_bits);
-  static void build_simple_crush_map(CrushWrapper& crush, map<int, const char*>& poolsets, int num_osd, int num_dom=0);
+  static void build_simple_crush_map(CephContext *cct, CrushWrapper& crush,
+		map<int, const char*>& poolsets, int num_osd, int num_dom=0);
 
-
+private:
+  void print_osd_line(int cur, ostream& out) const;
+public:
   void print(ostream& out) const;
   void print_summary(ostream& out) const;
+  void print_tree(ostream& out) const;
+
+  string get_flag_string() const;
+  void dump_json(ostream& out) const;
+  void dump(Formatter *f) const;
 
 };
 

@@ -21,6 +21,10 @@
 #include "include/types.h"
 //#include "common/config.h"
 
+namespace ceph {
+  class Formatter;
+}
+
 class MonMap {
  public:
   epoch_t epoch;       // what epoch/version of the monmap
@@ -44,9 +48,9 @@ class MonMap {
     }
   }
 
-  MonMap() : epoch(0) {
+  MonMap(utime_t last_changed_) 
+    : epoch(0), last_changed(last_changed_), created(last_changed_) {
     memset(&fsid, 0, sizeof(fsid));
-    last_changed = created = g_clock.now();
   }
 
   ceph_fsid_t& get_fsid() { return fsid; }
@@ -198,6 +202,7 @@ class MonMap {
 
   void print(ostream& out) const;
   void print_summary(ostream& out) const;
+  void dump(ceph::Formatter *f) const;
 };
 
 inline void encode(MonMap &m, bufferlist &bl) {

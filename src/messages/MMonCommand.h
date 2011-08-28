@@ -26,8 +26,8 @@ class MMonCommand : public PaxosServiceMessage {
   vector<string> cmd;
 
   MMonCommand() : PaxosServiceMessage(MSG_MON_COMMAND, 0) {}
-  MMonCommand(ceph_fsid_t &f, version_t version) : 
-    PaxosServiceMessage(MSG_MON_COMMAND, version),
+  MMonCommand(ceph_fsid_t &f, version_t v) : 
+    PaxosServiceMessage(MSG_MON_COMMAND, v),
     fsid(f) { }
 
 private:
@@ -44,12 +44,12 @@ public:
     o << " v " << version << ")";
   }
   
-  void encode_payload() {
+  void encode_payload(CephContext *cct) {
     paxos_encode();
     ::encode(fsid, payload);
     ::encode(cmd, payload);
   }
-  void decode_payload() {
+  void decode_payload(CephContext *cct) {
     bufferlist::iterator p = payload.begin();
     paxos_decode(p);
     ::decode(fsid, p);

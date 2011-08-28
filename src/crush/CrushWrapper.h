@@ -50,8 +50,8 @@ public:
   std::map<int, string> rule_name_map;
 
   /* reverse maps */
-  bool have_rmaps;
-  std::map<string, int> type_rmap, name_rmap, rule_name_rmap;
+  mutable bool have_rmaps;
+  mutable std::map<string, int> type_rmap, name_rmap, rule_name_rmap;
 
 private:
   void build_rmaps() {
@@ -68,6 +68,9 @@ private:
   }
 
 public:
+  CrushWrapper(const CrushWrapper& other);
+  const CrushWrapper& operator=(const CrushWrapper& other);
+
   CrushWrapper() : crush(0), have_rmaps(false) {}
   ~CrushWrapper() {
     if (crush) crush_destroy(crush);
@@ -90,9 +93,10 @@ public:
       return type_rmap[name];
     return 0;
   }
-  const char *get_type_name(int t) {
-    if (type_map.count(t))
-      return type_map[t].c_str();
+  const char *get_type_name(int t) const {
+    std::map<int,string>::const_iterator p = type_map.find(t);
+    if (p != type_map.end())
+      return p->second.c_str();
     return 0;
   }
   void set_type_name(int i, const char *n) {
@@ -103,6 +107,14 @@ public:
   }
 
   // item/bucket names
+  bool name_exists(const char *s) {
+    string name(s);
+    build_rmaps();
+    return name_rmap.count(name);
+  }
+  bool item_exists(int i) {
+    return name_map.count(i);
+  }
   int get_item_id(const char *s) {
     string name(s);
     build_rmaps();
@@ -110,9 +122,10 @@ public:
       return name_rmap[name];
     return 0;  /* hrm */
   }
-  const char *get_item_name(int t) {
-    if (name_map.count(t))
-      return name_map[t].c_str();
+  const char *get_item_name(int t) const {
+    std::map<int,string>::const_iterator p = name_map.find(t);
+    if (p != name_map.end())
+      return p->second.c_str();
     return 0;
   }
   void set_item_name(int i, const char *n) {
@@ -141,6 +154,17 @@ public:
     if (have_rmaps)
       rule_name_rmap[name] = i;
   }
+
+
+  void find_roots(set<int>& roots) const;
+  int insert_item(int id, int weight, string name, map<string,string>& loc);
+  int remove_item(int id);
+  int adjust_item_weight(int id, int weight);
+  int adjust_item_weightf(int id, float weight) {
+    return adjust_item_weight(id, (int)(weight * (float)0x10000));
+  }
+  void reweight();
+
 
   /*** devices ***/
   int get_max_devices() {
@@ -255,6 +279,18 @@ public:
 
   /** buckets **/
 private:
+  const crush_bucket *get_bucket(int id) const {
+    if (!crush)
+      return (crush_bucket *)(-EINVAL);
+    unsigned int pos = (unsigned int)(-1 - id);
+    unsigned int max_buckets = crush->max_buckets;
+    if (pos >= max_buckets)
+      return (crush_bucket *)(-ENOENT);
+    crush_bucket *ret = crush->buckets[pos];
+    if (ret == NULL)
+      return (crush_bucket *)(-ENOENT);
+    return ret;
+  }
   crush_bucket *get_bucket(int id) {
     if (!crush)
       return (crush_bucket *)(-EINVAL);
@@ -269,54 +305,59 @@ private:
   }
 
 public:
-  int get_max_buckets() {
+  int get_max_buckets() const {
     if (!crush) return -EINVAL;
     return crush->max_buckets;
   }
-  int get_next_bucket_id() {
+  int get_next_bucket_id() const {
     if (!crush) return -EINVAL;
     return crush_get_next_bucket_id(crush);
   }
-  bool bucket_exists(int id) {
-    crush_bucket *b = get_bucket(id);
+  bool bucket_exists(int id) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b))
       return false;
     return true;
   }
-  int get_bucket_weight(int id) {
-    crush_bucket *b = get_bucket(id);
+  int get_bucket_weight(int id) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b)) return PTR_ERR(b);
     return b->weight;
   }
-  int get_bucket_type(int id) {
-    crush_bucket *b = get_bucket(id);
+  float get_bucket_weightf(int id) const {
+    const crush_bucket *b = get_bucket(id);
+    if (IS_ERR(b)) return 0;
+    return b->weight / (float)0x10000;
+  }
+  int get_bucket_type(int id) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b)) return PTR_ERR(b);
     return b->type;
   }
-  int get_bucket_alg(int id) {
-    crush_bucket *b = get_bucket(id);
+  int get_bucket_alg(int id) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b)) return PTR_ERR(b);
     return b->alg;
   }
-  int get_bucket_hash(int id) {
-    crush_bucket *b = get_bucket(id);
+  int get_bucket_hash(int id) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b)) return PTR_ERR(b);
     return b->hash;
   }
-  int get_bucket_size(int id) {
-    crush_bucket *b = get_bucket(id);
+  int get_bucket_size(int id) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b)) return PTR_ERR(b);
     return b->size;
   }
-  int get_bucket_item(int id, int pos) {
-    crush_bucket *b = get_bucket(id);
+  int get_bucket_item(int id, int pos) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b)) return PTR_ERR(b);
     if ((__u32)pos >= b->size)
       return PTR_ERR(b);
     return b->items[pos];
   }
-  int get_bucket_item_weight(int id, int pos) {
-    crush_bucket *b = get_bucket(id);
+  int get_bucket_item_weight(int id, int pos) const {
+    const crush_bucket *b = get_bucket(id);
     if (IS_ERR(b)) return PTR_ERR(b);
     return crush_get_bucket_item_weight(b, pos);
   }
@@ -327,7 +368,7 @@ public:
     crush_bucket *b = crush_make_bucket(alg, hash, type, size, items, weights);
     return crush_add_bucket(crush, bucketno, b);
   }
-
+  
   void finalize() {
     assert(crush);
     crush_finalize(crush);
@@ -355,7 +396,8 @@ public:
 
   int read_from_file(const char *fn) {
     bufferlist bl;
-    int r = bl.read_file(fn);
+    std::string error;
+    int r = bl.read_file(fn, &error);
     if (r < 0) return r;
     bufferlist::iterator blp = bl.begin();
     decode(blp);
@@ -416,6 +458,9 @@ public:
 	  ::encode(((crush_bucket_straw*)crush->buckets[i])->item_weights[j], bl);
 	  ::encode(((crush_bucket_straw*)crush->buckets[i])->straws[j], bl);
 	}
+	break;
+      default:
+	assert(0);
 	break;
       }
     }
@@ -557,12 +602,10 @@ public:
       }
 
       case CRUSH_BUCKET_TREE: {
-	unsigned num_nodes;
 	crush_bucket_tree* cbt = (crush_bucket_tree*)bucket;
-	::decode(num_nodes, blp);
-	cbt->num_nodes = num_nodes;
-	cbt->node_weights = (__u32*)calloc(1, num_nodes * sizeof(__u32));
-	for (unsigned j=0; j<num_nodes; j++) {
+	::decode(cbt->num_nodes, blp);
+	cbt->node_weights = (__u32*)calloc(1, cbt->num_nodes * sizeof(__u32));
+	for (unsigned j=0; j<cbt->num_nodes; j++) {
 	  ::decode(cbt->node_weights[j], blp);
 	}
 	break;

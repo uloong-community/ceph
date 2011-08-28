@@ -45,8 +45,7 @@
 
 #include "InoTable.h"
 
-#include "common/ProfLogger.h"
-#include "common/ProfLogType.h"
+#include "common/perf_counters.h"
 
 #include "common/Timer.h"
 
@@ -70,6 +69,7 @@
 #include "auth/KeyRing.h"
 
 #include "common/config.h"
+#include "common/DoutStreambuf.h"
 
 #include "perfglue/cpu_profiler.h"
 #include "perfglue/heap_profiler.h"
@@ -81,19 +81,26 @@
 
 
 
+#ifdef ENABLE_COVERAGE
+void handle_signal(int signal)
+{
+  exit(0);
+}
+#endif
 
 // cons/des
 MDS::MDS(const std::string &n, Messenger *m, MonClient *mc) : 
+  Dispatcher(m->cct),
   mds_lock("MDS::mds_lock"),
-  timer(mds_lock),
+  timer(m->cct, mds_lock),
   name(n),
   whoami(-1), incarnation(0),
   standby_for_rank(MDSMap::MDS_NO_STANDBY_PREF),
   standby_type(0),
-  continue_replay(false),
+  standby_replaying(false),
   messenger(m),
   monc(mc),
-  clog(messenger, &mc->monmap, mc, LogClient::NO_FLAGS),
+  clog(m->cct, messenger, &mc->monmap, mc, LogClient::NO_FLAGS),
   sessionmap(this) {
 
   orig_argc = 0;
@@ -103,10 +110,10 @@ MDS::MDS(const std::string &n, Messenger *m, MonClient *mc) :
 
   monc->set_messenger(messenger);
 
-  mdsmap = new MDSMap;
+  mdsmap = new MDSMap(g_ceph_context);
   osdmap = new OSDMap;
 
-  objecter = new Objecter(messenger, monc, osdmap, mds_lock, timer);
+  objecter = new Objecter(m->cct, messenger, monc, osdmap, mds_lock, timer);
   objecter->unset_honor_osdmap_full();
 
   filer = new Filer(objecter);
@@ -165,132 +172,119 @@ MDS::~MDS() {
   if (objecter) { delete objecter; objecter = 0; }
 
   if (logger) {
-    logger_remove(logger);
+    g_ceph_context->GetPerfCountersCollection()->logger_remove(logger);
     delete logger;
     logger = 0;
   }
   if (mlogger) {
-    logger_remove(mlogger);
+    g_ceph_context->GetPerfCountersCollection()->logger_remove(logger);
     delete mlogger;
+    mlogger = 0;
   }
   
   if (messenger)
     messenger->destroy();
 }
 
-
-void MDS::open_logger()
+void MDS::create_logger()
 {
-  static ProfLogType mds_logtype(l_mds_first, l_mds_last);
-  static ProfLogType mdm_logtype(l_mdm_first, l_mdm_last);
+  dout(10) << "create_logger" << dendl;
+  {
+    char name[80];
+    snprintf(name, sizeof(name), "mds.%s.%llu.log",
+	     g_conf->name.get_id().c_str(),
+	     (unsigned long long) monc->get_global_id());
+    PerfCountersBuilder mds_plb(g_ceph_context, name,
+			      l_mds_first, l_mds_last);
 
-  static bool didit = false;
-  if (!didit) {
-    didit = true;
+    mds_plb.add_u64_counter(l_mds_req, "req"); // FIXME: nobody is actually setting this
+    mds_plb.add_u64_counter(l_mds_reply, "reply");
+    mds_plb.add_fl_avg(l_mds_replyl, "replyl");
+    mds_plb.add_u64_counter(l_mds_fw, "fw");
     
-    mds_logtype.add_inc(l_mds_req, "req");
-    mds_logtype.add_inc(l_mds_reply, "reply");
-    mds_logtype.add_avg(l_mds_replyl, "replyl");
-    mds_logtype.add_inc(l_mds_fw, "fw");
-    
-    mds_logtype.add_inc(l_mds_dir_f, "dir_f");
-    mds_logtype.add_inc(l_mds_dir_c, "dir_c");
-    mds_logtype.add_inc(l_mds_dir_sp, "dir_sp");
-    mds_logtype.add_inc(l_mds_dir_ffc, "dir_ffc");
-    //mds_logtype.add_inc("mkdir");
+    mds_plb.add_u64_counter(l_mds_dir_f, "dir_f");
+    mds_plb.add_u64_counter(l_mds_dir_c, "dir_c");
+    mds_plb.add_u64_counter(l_mds_dir_sp, "dir_sp");
+    mds_plb.add_u64_counter(l_mds_dir_ffc, "dir_ffc");
+    //mds_plb.add_u64_counter("mkdir");
 
     /*
-    mds_logtype.add_inc("newin"); // new inodes (pre)loaded
-    mds_logtype.add_inc("newt");  // inodes first touched/used
-    mds_logtype.add_inc("outt");  // trimmed touched
-    mds_logtype.add_inc("outut"); // trimmed untouched (wasted effort)
-    mds_logtype.add_avg("oututl"); // avg trim latency for untouched
+    mds_plb.add_u64_counter("newin"); // new inodes (pre)loaded
+    mds_plb.add_u64_counter("newt");  // inodes first touched/used
+    mds_plb.add_u64_counter("outt");  // trimmed touched
+    mds_plb.add_u64_counter("outut"); // trimmed untouched (wasted effort)
+    mds_plb.add_fl_avg("oututl"); // avg trim latency for untouched
 
-    mds_logtype.add_inc("dirt1");
-    mds_logtype.add_inc("dirt2");
-    mds_logtype.add_inc("dirt3");
-    mds_logtype.add_inc("dirt4");
-    mds_logtype.add_inc("dirt5");
+    mds_plb.add_u64_counter("dirt1");
+    mds_plb.add_u64_counter("dirt2");
+    mds_plb.add_u64_counter("dirt3");
+    mds_plb.add_u64_counter("dirt4");
+    mds_plb.add_u64_counter("dirt5");
     */
 
-    mds_logtype.add_set(l_mds_imax, "imax");
-    mds_logtype.add_set(l_mds_i, "i");
-    mds_logtype.add_set(l_mds_itop, "itop");
-    mds_logtype.add_set(l_mds_ibot, "ibot");
-    mds_logtype.add_set(l_mds_iptail, "iptail");  
-    mds_logtype.add_set(l_mds_ipin, "ipin");
-    mds_logtype.add_inc(l_mds_iex, "iex");
-    mds_logtype.add_inc(l_mds_icap, "icap");
-    mds_logtype.add_inc(l_mds_cap, "cap");
+    mds_plb.add_u64(l_mds_imax, "imax");
+    mds_plb.add_u64(l_mds_i, "i");
+    mds_plb.add_u64(l_mds_itop, "itop");
+    mds_plb.add_u64(l_mds_ibot, "ibot");
+    mds_plb.add_u64(l_mds_iptail, "iptail");  
+    mds_plb.add_u64(l_mds_ipin, "ipin");
+    mds_plb.add_u64_counter(l_mds_iex, "iex");
+    mds_plb.add_u64_counter(l_mds_icap, "icap");
+    mds_plb.add_u64_counter(l_mds_cap, "cap");
     
-    mds_logtype.add_inc(l_mds_dis, "dis");
+    mds_plb.add_u64_counter(l_mds_dis, "dis"); // FIXME: unused
 
-    mds_logtype.add_inc(l_mds_t, "t"); 
-    mds_logtype.add_inc(l_mds_thit, "thit");
-    mds_logtype.add_inc(l_mds_tfw, "tfw");
-    mds_logtype.add_inc(l_mds_tdis, "tdis");
-    mds_logtype.add_inc(l_mds_tdirf, "tdirf");
-    mds_logtype.add_inc(l_mds_trino, "trino");
-    mds_logtype.add_inc(l_mds_tlock, "tlock");
+    mds_plb.add_u64_counter(l_mds_t, "t"); 
+    mds_plb.add_u64_counter(l_mds_thit, "thit");
+    mds_plb.add_u64_counter(l_mds_tfw, "tfw");
+    mds_plb.add_u64_counter(l_mds_tdis, "tdis");
+    mds_plb.add_u64_counter(l_mds_tdirf, "tdirf");
+    mds_plb.add_u64_counter(l_mds_trino, "trino");
+    mds_plb.add_u64_counter(l_mds_tlock, "tlock");
     
-    mds_logtype.add_set(l_mds_l, "l");
-    mds_logtype.add_set(l_mds_q, "q");
-    mds_logtype.add_set(l_mds_popanyd, "popanyd");
-    mds_logtype.add_set(l_mds_popnest, "popnest");
+    mds_plb.add_fl(l_mds_l, "l");
+    mds_plb.add_u64(l_mds_q, "q");
+    mds_plb.add_u64(l_mds_popanyd, "popanyd"); // FIXME: unused
+    mds_plb.add_u64(l_mds_popnest, "popnest");
     
-    mds_logtype.add_set(l_mds_sm, "sm");
-    mds_logtype.add_inc(l_mds_ex, "ex");
-    mds_logtype.add_inc(l_mds_iexp, "iexp");
-    mds_logtype.add_inc(l_mds_im, "im");
-    mds_logtype.add_inc(l_mds_iim, "iim");
-    /*
-    mds_logtype.add_inc("imex");  
-    mds_logtype.add_set("nex");
-    mds_logtype.add_set("nim");
-    */
-
-    mds_logtype.validate();
-
-    mdm_logtype.add_set(l_mdm_ino, "ino");
-    mdm_logtype.add_inc(l_mdm_inoa, "ino+");
-    mdm_logtype.add_inc(l_mdm_inos, "ino-");
-    mdm_logtype.add_set(l_mdm_dir, "dir");
-    mdm_logtype.add_inc(l_mdm_dira, "dir+");
-    mdm_logtype.add_inc(l_mdm_dirs, "dir-");
-    mdm_logtype.add_set(l_mdm_dn, "dn");
-    mdm_logtype.add_inc(l_mdm_dna, "dn+");
-    mdm_logtype.add_inc(l_mdm_dns, "dn-");
-    mdm_logtype.add_set(l_mdm_cap, "cap");
-    mdm_logtype.add_inc(l_mdm_capa, "cap+");
-    mdm_logtype.add_inc(l_mdm_caps, "cap-");
-    mdm_logtype.add_set(l_mdm_rss, "rss");
-    mdm_logtype.add_set(l_mdm_heap, "heap");
-    mdm_logtype.add_set(l_mdm_malloc, "malloc");
-    mdm_logtype.add_set(l_mdm_buf, "buf");
-    mdm_logtype.validate();
+    mds_plb.add_u64(l_mds_sm, "sm");
+    mds_plb.add_u64_counter(l_mds_ex, "ex");
+    mds_plb.add_u64_counter(l_mds_iexp, "iexp");
+    mds_plb.add_u64_counter(l_mds_im, "im");
+    mds_plb.add_u64_counter(l_mds_iim, "iim");
+    logger = mds_plb.create_perf_counters();
+    g_ceph_context->GetPerfCountersCollection()->logger_add(logger);
   }
 
-  dout(10) << "open_logger" << dendl;
+  {
+    char name[80];
+    snprintf(name, sizeof(name), "mds.%s.%llu.mem.log",
+	     g_conf->name.get_id().c_str(),
+	     (unsigned long long) monc->get_global_id());
+    PerfCountersBuilder mdm_plb(g_ceph_context, name,
+			      l_mdm_first, l_mdm_last);
+    mdm_plb.add_u64(l_mdm_ino, "ino");
+    mdm_plb.add_u64_counter(l_mdm_inoa, "ino+");
+    mdm_plb.add_u64_counter(l_mdm_inos, "ino-");
+    mdm_plb.add_u64(l_mdm_dir, "dir");
+    mdm_plb.add_u64_counter(l_mdm_dira, "dir+");
+    mdm_plb.add_u64_counter(l_mdm_dirs, "dir-");
+    mdm_plb.add_u64(l_mdm_dn, "dn");
+    mdm_plb.add_u64_counter(l_mdm_dna, "dn+");
+    mdm_plb.add_u64_counter(l_mdm_dns, "dn-");
+    mdm_plb.add_u64(l_mdm_cap, "cap");
+    mdm_plb.add_u64_counter(l_mdm_capa, "cap+");
+    mdm_plb.add_u64_counter(l_mdm_caps, "cap-");
+    mdm_plb.add_u64(l_mdm_rss, "rss");
+    mdm_plb.add_u64(l_mdm_heap, "heap");
+    mdm_plb.add_u64(l_mdm_malloc, "malloc");
+    mdm_plb.add_u64(l_mdm_buf, "buf");
+    mlogger = mdm_plb.create_perf_counters();
+    g_ceph_context->GetPerfCountersCollection()->logger_add(mlogger);
+  }
 
-  // open loggers
-  char name[80];
-  snprintf(name, sizeof(name), "mds.%s.%llu.log",
-	   g_conf.name.get_id().c_str(),
-           (unsigned long long) monc->get_global_id());
-  logger = new ProfLogger(name, (ProfLogType*)&mds_logtype);
-  logger_add(logger);
-
-  snprintf(name, sizeof(name), "mds.%s.%llu.mem.log",
-	   g_conf.name.get_id().c_str(),
-           (unsigned long long) monc->get_global_id());
-  mlogger = new ProfLogger(name, (ProfLogType*)&mdm_logtype);
-  logger_add(mlogger);
-
-  mdlog->open_logger();
-  server->open_logger();
-
-  logger_tare(mdsmap->get_created());
-  logger_start();
+  mdlog->create_logger();
+  server->create_logger();
 }
 
 
@@ -329,6 +323,12 @@ void MDS::send_message(Message *m, Connection *c)
 
 void MDS::send_message_mds(Message *m, int mds)
 {
+  if (!mdsmap->is_up(mds)) {
+    dout(10) << "send_message_mds mds" << mds << " not up, dropping " << *m << dendl;
+    m->put();
+    return;
+  }
+
   // send mdsmap first?
   if (mds != whoami && peer_mdsmap_epoch[mds] < mdsmap->get_epoch()) {
     messenger->send_message(new MMDSMap(monc->get_fsid(), mdsmap), 
@@ -461,6 +461,9 @@ int MDS::init(int wanted_state)
   monc->set_want_keys(CEPH_ENTITY_TYPE_MON | CEPH_ENTITY_TYPE_OSD | CEPH_ENTITY_TYPE_MDS);
   monc->init();
 
+  // tell monc about log_client so it will know about mon session resets
+  monc->set_log_client(&clog);
+  
   monc->authenticate();
   monc->wait_auth_rotating(30.0);
 
@@ -468,26 +471,26 @@ int MDS::init(int wanted_state)
 
   timer.init();
 
-  if (wanted_state==MDSMap::STATE_BOOT && g_conf.mds_standby_replay)
+  if (wanted_state==MDSMap::STATE_BOOT && g_conf->mds_standby_replay)
     wanted_state = MDSMap::STATE_STANDBY_REPLAY;
   // starting beacon.  this will induce an MDSMap from the monitor
   want_state = wanted_state;
   if (wanted_state==MDSMap::STATE_STANDBY_REPLAY ||
       wanted_state==MDSMap::STATE_ONESHOT_REPLAY) {
-    g_conf.mds_standby_replay = true;
+    g_conf->mds_standby_replay = true;
     if ( wanted_state == MDSMap::STATE_ONESHOT_REPLAY &&
-        (g_conf.mds_standby_for_rank == -1) &&
-        g_conf.mds_standby_for_name.empty()) {
+        (g_conf->mds_standby_for_rank == -1) &&
+        g_conf->mds_standby_for_name.empty()) {
       // uh-oh, must specify one or the other!
       dout(0) << "Specified oneshot replay mode but not an MDS!" << dendl;
       suicide();
     }
-    want_state = MDSMap::STATE_STANDBY;
+    want_state = MDSMap::STATE_BOOT;
     standby_type = wanted_state;
   }
 
-  standby_for_rank = g_conf.mds_standby_for_rank;
-  standby_for_name.assign(g_conf.mds_standby_for_name);
+  standby_for_rank = g_conf->mds_standby_for_rank;
+  standby_for_name.assign(g_conf->mds_standby_for_name);
 
   if (wanted_state == MDSMap::STATE_STANDBY_REPLAY &&
       standby_for_rank == -1) {
@@ -510,9 +513,14 @@ int MDS::init(int wanted_state)
   // schedule tick
   reset_tick();
 
-  open_logger();
+  create_logger();
 
   mds_lock.Unlock();
+
+#ifdef ENABLE_COVERAGE
+  signal(SIGTERM, handle_signal);
+#endif
+
   return 0;
 }
 
@@ -523,7 +531,7 @@ void MDS::reset_tick()
 
   // schedule
   tick_event = new C_MDS_Tick(this);
-  timer.add_event_after(g_conf.mds_tick_interval, tick_event);
+  timer.add_event_after(g_conf->mds_tick_interval, tick_event);
 }
 
 void MDS::tick()
@@ -532,8 +540,6 @@ void MDS::tick()
 
   // reschedule
   reset_tick();
-
-  clog.send_log();
 
   if (is_laggy()) {
     dout(5) << "tick bailing out since we seem laggy" << dendl;
@@ -551,7 +557,7 @@ void MDS::tick()
   }
 
   // log
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(g_ceph_context);
   mds_load_t load = balancer->get_load(now);
   
   if (logger) {
@@ -603,7 +609,7 @@ void MDS::beacon_send()
 	   << " (currently " << ceph_mds_state_name(state) << ")"
 	   << dendl;
 
-  beacon_seq_stamp[beacon_last_seq] = g_clock.now();
+  beacon_seq_stamp[beacon_last_seq] = ceph_clock_now(g_ceph_context);
   
   MMDSBeacon *beacon = new MMDSBeacon(monc->get_fsid(), monc->get_global_id(), name, mdsmap->get_epoch(), 
 				      want_state, beacon_last_seq);
@@ -618,7 +624,7 @@ void MDS::beacon_send()
   // schedule next sender
   if (beacon_sender) timer.cancel_event(beacon_sender);
   beacon_sender = new C_MDS_BeaconSender(this);
-  timer.add_event_after(g_conf.mds_beacon_interval, beacon_sender);
+  timer.add_event_after(g_conf->mds_beacon_interval, beacon_sender);
 }
 
 
@@ -627,10 +633,10 @@ bool MDS::is_laggy()
   if (beacon_last_acked_stamp == utime_t())
     return false;
 
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(g_ceph_context);
   utime_t since = now - beacon_last_acked_stamp;
-  if (since > g_conf.mds_beacon_grace) {
-    dout(5) << "is_laggy " << since << " > " << g_conf.mds_beacon_grace
+  if (since > g_conf->mds_beacon_grace) {
+    dout(5) << "is_laggy " << since << " > " << g_conf->mds_beacon_grace
 	    << " since last acked beacon" << dendl;
     was_laggy = true;
     return true;
@@ -648,14 +654,14 @@ void MDS::handle_mds_beacon(MMDSBeacon *m)
   if (beacon_seq_stamp.count(seq)) {
     assert(beacon_seq_stamp[seq] > beacon_last_acked_stamp);
     beacon_last_acked_stamp = beacon_seq_stamp[seq];
-    utime_t now = g_clock.now();
+    utime_t now = ceph_clock_now(g_ceph_context);
     utime_t rtt = now - beacon_last_acked_stamp;
 
     dout(10) << "handle_mds_beacon " << ceph_mds_state_name(m->get_state())
 	     << " seq " << m->get_seq() 
 	     << " rtt " << rtt << dendl;
 
-    if (was_laggy && rtt < g_conf.mds_beacon_grace) {
+    if (was_laggy && rtt < g_conf->mds_beacon_grace) {
       dout(0) << "handle_mds_beacon no longer laggy" << dendl;
       was_laggy = false;
       laggy_until = now;
@@ -678,7 +684,7 @@ void MDS::handle_mds_beacon(MMDSBeacon *m)
 void MDS::reset_beacon_killer()
 {
   utime_t when = beacon_last_acked_stamp;
-  when += g_conf.mds_beacon_grace;
+  when += g_conf->mds_beacon_grace;
   
   dout(25) << "reset_beacon_killer last_acked_stamp at " << beacon_last_acked_stamp
 	   << ", will die at " << when << dendl;
@@ -708,8 +714,14 @@ void MDS::beacon_kill(utime_t lab)
 void MDS::handle_command(MMonCommand *m)
 {
   dout(10) << "handle_command args: " << m->cmd << dendl;
-  if (m->cmd[0] == "injectargs")
-    parse_config_option_string(m->cmd[1]);
+  if (m->cmd[0] == "injectargs") {
+    std::ostringstream oss;
+    mds_lock.Unlock();
+    g_conf->injectargs(m->cmd[1], &oss);
+    mds_lock.Lock();
+    derr << "injectargs:" << dendl;
+    derr << oss.str() << dendl;
+  }
   else if (m->cmd[0] == "dumpcache") {
     if (m->cmd.size() > 1)
       mdcache->dump_cache(m->cmd[1].c_str());
@@ -792,7 +804,7 @@ void MDS::handle_command(MMonCommand *m)
     cpu_profiler_handle_command(m->cmd, clog);
   }
  else if (m->cmd[0] == "heap") {
-   if (!ceph_heap_profiler_running())
+   if (!ceph_using_tcmalloc())
      clog.info() << "tcmalloc not enabled, can't use heap profiler commands\n";
    else
      ceph_heap_profiler_handle_command(m->cmd, clog);
@@ -830,7 +842,7 @@ void MDS::handle_mds_map(MMDSMap *m)
   entity_addr_t addr;
 
   // decode and process
-  mdsmap = new MDSMap;
+  mdsmap = new MDSMap(g_ceph_context);
   mdsmap->decode(m->get_encoded());
 
   monc->sub_got("mdsmap", mdsmap->get_epoch());
@@ -875,6 +887,13 @@ void MDS::handle_mds_map(MMDSMap *m)
       request_state(standby_type);
 
     goto out;
+  } else if (state == MDSMap::STATE_STANDBY_REPLAY) {
+    if (standby_type && standby_type != MDSMap::STATE_STANDBY_REPLAY) {
+      want_state = standby_type;
+      beacon_send();
+      state = oldstate;
+      goto out;
+    }
   }
 
   if (whoami < 0) {
@@ -902,9 +921,6 @@ void MDS::handle_mds_map(MMDSMap *m)
 
   // ??
 
-  if (oldwhoami != whoami)
-    dout_create_rank_symlink(whoami);
-  
   if (oldwhoami != whoami || oldstate != state) {
     // update messenger.
     if (state == MDSMap::STATE_STANDBY_REPLAY || state == MDSMap::STATE_ONESHOT_REPLAY) {
@@ -922,7 +938,7 @@ void MDS::handle_mds_map(MMDSMap *m)
     objecter->set_client_incarnation(incarnation);
 
   // for debug
-  if (g_conf.mds_dump_cache_on_map)
+  if (g_conf->mds_dump_cache_on_map)
     mdcache->dump_cache();
 
   // did it change?
@@ -985,7 +1001,7 @@ void MDS::handle_mds_map(MMDSMap *m)
       rejoin_joint_start();
 
     // did we finish?
-    if (g_conf.mds_dump_cache_after_rejoin &&
+    if (g_conf->mds_dump_cache_after_rejoin &&
 	oldmap->is_rejoining() && !mdsmap->is_rejoining()) 
       mdcache->dump_cache();      // for DEBUG only
   }
@@ -1088,41 +1104,42 @@ void MDS::boot_create()
 {
   dout(3) << "boot_create" << dendl;
 
-  C_Gather *fin = new C_Gather(new C_MDS_CreateFinish(this));
+  C_GatherBuilder fin(g_ceph_context, new C_MDS_CreateFinish(this));
 
   mdcache->init_layouts();
 
   // start with a fresh journal
   dout(10) << "boot_create creating fresh journal" << dendl;
-  mdlog->create(fin->new_sub());
-  mdlog->start_new_segment(fin->new_sub());
+  mdlog->create(fin.new_sub());
+  mdlog->start_new_segment(fin.new_sub());
 
   if (whoami == mdsmap->get_root()) {
     dout(3) << "boot_create creating fresh hierarchy" << dendl;
-    mdcache->create_empty_hierarchy(fin);
+    mdcache->create_empty_hierarchy(fin.get());
   }
 
   dout(3) << "boot_create creating mydir hierarchy" << dendl;
-  mdcache->create_mydir_hierarchy(fin);
+  mdcache->create_mydir_hierarchy(fin.get());
 
   // fixme: fake out inotable (reset, pretend loaded)
   dout(10) << "boot_create creating fresh inotable table" << dendl;
   inotable->reset();
-  inotable->save(fin->new_sub());
+  inotable->save(fin.new_sub());
 
   // write empty sessionmap
-  sessionmap.save(fin->new_sub());
+  sessionmap.save(fin.new_sub());
   
   // initialize tables
   if (mdsmap->get_tableserver() == whoami) {
     dout(10) << "boot_create creating fresh anchortable" << dendl;
     anchorserver->reset();
-    anchorserver->save(fin->new_sub());
+    anchorserver->save(fin.new_sub());
 
     dout(10) << "boot_create creating fresh snaptable" << dendl;
     snapserver->reset();
-    snapserver->save(fin->new_sub());
+    snapserver->save(fin.new_sub());
   }
+  fin.activate();
 }
 
 void MDS::creating_done()
@@ -1164,23 +1181,24 @@ void MDS::boot_start(int step, int r)
 
   case 1:
     {
-      C_Gather *gather = new C_Gather(new C_MDS_BootStart(this, 2));
+      C_GatherBuilder gather(g_ceph_context, new C_MDS_BootStart(this, 2));
       dout(2) << "boot_start " << step << ": opening inotable" << dendl;
-      inotable->load(gather->new_sub());
+      inotable->load(gather.new_sub());
 
       dout(2) << "boot_start " << step << ": opening sessionmap" << dendl;
-      sessionmap.load(gather->new_sub());
+      sessionmap.load(gather.new_sub());
 
       if (mdsmap->get_tableserver() == whoami) {
 	dout(2) << "boot_start " << step << ": opening anchor table" << dendl;
-	anchorserver->load(gather->new_sub());
+	anchorserver->load(gather.new_sub());
 
 	dout(2) << "boot_start " << step << ": opening snap table" << dendl;	
-	snapserver->load(gather->new_sub());
+	snapserver->load(gather.new_sub());
       }
       
       dout(2) << "boot_start " << step << ": opening mds log" << dendl;
-      mdlog->open(gather->new_sub());
+      mdlog->open(gather.new_sub());
+      gather.activate();
     }
     break;
 
@@ -1188,26 +1206,24 @@ void MDS::boot_start(int step, int r)
     {
       dout(2) << "boot_start " << step << ": loading/discovering base inodes" << dendl;
 
-      C_Gather *gather = new C_Gather(new C_MDS_BootStart(this, 3));
+      C_GatherBuilder gather(g_ceph_context, new C_MDS_BootStart(this, 3));
 
-      mdcache->open_mydir_inode(gather->new_sub());
+      mdcache->open_mydir_inode(gather.new_sub());
 
       if (is_starting() ||
 	  whoami == mdsmap->get_root()) {  // load root inode off disk if we are auth
-	mdcache->open_root_inode(gather->new_sub());
-	break;
+	mdcache->open_root_inode(gather.new_sub());
       } else {
 	// replay.  make up fake root inode to start with
 	mdcache->create_root_inode();
       }
+      gather.activate();
     }
     break;
 
   case 3:
     if (is_any_replay()) {
       dout(2) << "boot_start " << step << ": replaying mds log" << dendl;
-      if(is_oneshot_replay() || is_standby_replay())
-        mdlog->get_journaler()->set_readonly();
       mdlog->replay(new C_MDS_BootStart(this, 4));
       break;
     } else {
@@ -1256,8 +1272,9 @@ void MDS::calc_recovery_set()
 void MDS::replay_start()
 {
   dout(1) << "replay_start" << dendl;
+
   if (is_standby_replay())
-    continue_replay = true;
+    standby_replaying = true;
   
   standby_type = 0;
 
@@ -1271,6 +1288,8 @@ void MDS::replay_start()
   if (osdmap->get_epoch() >= mdsmap->get_last_failure_osd_epoch()) {
     boot_start();
   } else {
+    dout(1) << " waiting for osdmap " << mdsmap->get_last_failure_osd_epoch() 
+	    << " (which blacklists prior instance)" << dendl;
     objecter->wait_for_new_map(new C_MDS_BootStart(this, 0),
 			       mdsmap->get_last_failure_osd_epoch());
   }
@@ -1289,6 +1308,7 @@ public:
       mds->respawn(); /* we're too far back, and this is easier than
                          trying to reset everything in the cache, etc */
     } else {
+      mds->mdlog->standby_trim_segments();
       mds->boot_start(3, r);
     }
   }
@@ -1296,8 +1316,17 @@ public:
 
 inline void MDS::standby_replay_restart()
 {
-  mdlog->get_journaler()->reread_head_and_probe(
+  dout(1) << "standby_replay_restart" << (standby_replaying ? " (as standby)":" (final takeover pass)") << dendl;
+
+  if (!standby_replaying && osdmap->get_epoch() < mdsmap->get_last_failure_osd_epoch()) {
+    dout(1) << " waiting for osdmap " << mdsmap->get_last_failure_osd_epoch() 
+	    << " (which blacklists prior instance)" << dendl;
+    objecter->wait_for_new_map(new C_MDS_BootStart(this, 3),
+			       mdsmap->get_last_failure_osd_epoch());
+  } else {
+    mdlog->get_journaler()->reread_head_and_probe(
       new C_MDS_StandbyReplayRestartFinish(this, mdlog->get_journaler()->get_read_pos()));
+  }
 }
 
 class MDS::C_MDS_StandbyReplayRestart : public Context {
@@ -1312,9 +1341,7 @@ public:
 
 void MDS::replay_done()
 {
-  dout(1) << "replay_done in=" << mdsmap->get_num_mds()
-	  << " failed=" << mdsmap->get_num_failed()
-	  << dendl;
+  dout(1) << "replay_done" << (standby_replaying ? " (as standby)" : "") << dendl;
 
   if (is_oneshot_replay()) {
     dout(2) << "hack.  journal looks ok.  shutting down." << dendl;
@@ -1323,33 +1350,35 @@ void MDS::replay_done()
   }
 
   if (is_standby_replay()) {
-    standby_trim_segments();
     dout(10) << "setting replay timer" << dendl;
-    timer.add_event_after(g_conf.mds_replay_interval,
+    timer.add_event_after(g_conf->mds_replay_interval,
                           new C_MDS_StandbyReplayRestart(this));
     return;
   }
 
-  if (continue_replay) {
-    continue_replay = false;
+  if (standby_replaying) {
+    dout(10) << " last replay pass was as a standby; making final pass" << dendl;
+    standby_replaying = false;
     standby_replay_restart();
     return;
   }
 
+  dout(1) << "making mds journal writeable" << dendl;
   mdlog->get_journaler()->set_writeable();
+  mdlog->get_journaler()->trim_tail();
 
-  if (g_conf.mds_wipe_sessions) {
+  if (g_conf->mds_wipe_sessions) {
     dout(1) << "wiping out client sessions" << dendl;
     sessionmap.wipe();
     sessionmap.save(new C_NoopContext);
   }
-  if (g_conf.mds_wipe_ino_prealloc) {
+  if (g_conf->mds_wipe_ino_prealloc) {
     dout(1) << "wiping out ino prealloc from sessions" << dendl;
     sessionmap.wipe_ino_prealloc();
     sessionmap.save(new C_NoopContext);
   }
-  if (g_conf.mds_skip_ino) {
-    inodeno_t i = g_conf.mds_skip_ino;
+  if (g_conf->mds_skip_ino) {
+    inodeno_t i = g_conf->mds_skip_ino;
     dout(1) << "skipping " << i << " inodes" << dendl;
     inotable->skip_inos(i);
     inotable->save(new C_NoopContext);
@@ -1363,35 +1392,6 @@ void MDS::replay_done()
     dout(2) << "i am not alone, moving to state resolve" << dendl;
     request_state(MDSMap::STATE_RESOLVE);
   }
-}
-
-void MDS::standby_trim_segments()
-{
-  dout(10) << "standby_trim_segments" << dendl;
-  LogSegment *seg = NULL;
-  uint64_t expire_pos = mdlog->get_journaler()->get_expire_pos();
-  dout(10) << "expire_pos=" << expire_pos << dendl;
-  bool removed_segment = false;
-  while ((seg=mdlog->get_oldest_segment())->end <= expire_pos) {
-    dout(0) << "removing segment" << dendl;
-    seg->dirty_dirfrags.clear_list();
-    seg->new_dirfrags.clear_list();
-    seg->dirty_inodes.clear_list();
-    seg->dirty_dentries.clear_list();
-    seg->open_files.clear_list();
-    seg->renamed_files.clear_list();
-    seg->dirty_dirfrag_dir.clear_list();
-    seg->dirty_dirfrag_nest.clear_list();
-    seg->dirty_dirfrag_dirfragtree.clear_list();
-    mdlog->remove_oldest_segment();
-    removed_segment = true;
-  }
-
-  if (removed_segment) {
-    dout(20) << "calling mdcache->trim!" << dendl;
-    mdcache->trim(-1);
-  } else dout(20) << "removed no segments!" << dendl;
-  return;
 }
 
 void MDS::reopen_log()
@@ -1423,7 +1423,7 @@ void MDS::reconnect_start()
     reopen_log();
 
   server->reconnect_clients();
-  finish_contexts(waiting_for_reconnect);
+  finish_contexts(g_ceph_context, waiting_for_reconnect);
 }
 void MDS::reconnect_done()
 {
@@ -1458,7 +1458,7 @@ void MDS::rejoin_done()
 void MDS::clientreplay_start()
 {
   dout(1) << "clientreplay_start" << dendl;
-  finish_contexts(waiting_for_replay);  // kick waiters
+  finish_contexts(g_ceph_context, waiting_for_replay);  // kick waiters
   queue_one_replay();
 }
 
@@ -1477,8 +1477,8 @@ void MDS::active_start()
 
   mdcache->clean_open_file_lists();
   mdcache->scan_stray_dir();
-  finish_contexts(waiting_for_replay);  // kick waiters
-  finish_contexts(waiting_for_active);  // kick waiters
+  finish_contexts(g_ceph_context, waiting_for_replay);  // kick waiters
+  finish_contexts(g_ceph_context, waiting_for_active);  // kick waiters
 }
 
 
@@ -1766,9 +1766,7 @@ bool MDS::handle_deferrable_message(Message *m)
   return true;
 }
 
-/* If this function returns true, it has put the message. If it returns false,
- * it has not put the message. */
-bool MDS::_dispatch(Message *m)
+bool MDS::is_stale_message(Message *m)
 {
   // from bad mds?
   if (m->get_source().is_mds()) {
@@ -1787,10 +1785,20 @@ bool MDS::_dispatch(Message *m)
       } else {
 	dout(5) << "got " << *m << " from down/old/bad/imposter mds " << m->get_source()
 		<< ", dropping" << dendl;
-	m->put();
 	return true;
       }
     }
+  }
+  return false;
+}
+
+/* If this function returns true, it has put the message. If it returns false,
+ * it has not put the message. */
+bool MDS::_dispatch(Message *m)
+{
+  if (is_stale_message(m)) {
+    m->put();
+    return true;
   }
 
   // core
@@ -1833,8 +1841,13 @@ bool MDS::_dispatch(Message *m)
 
     Message *m = waiting_for_nolaggy.front();
     waiting_for_nolaggy.pop_front();
-    dout(7) << " processing laggy deferred " << *m << dendl;
-    handle_deferrable_message(m);
+
+    if (is_stale_message(m)) {
+      m->put();
+    } else {
+      dout(7) << " processing laggy deferred " << *m << dendl;
+      handle_deferrable_message(m);
+    }
 
     // give other threads (beacon!) a chance
     mds_lock.Unlock();
@@ -1854,20 +1867,20 @@ bool MDS::_dispatch(Message *m)
 
   // hack: thrash exports
   static utime_t start;
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(g_ceph_context);
   if (start == utime_t()) 
     start = now;
   /*double el = now - start;
   if (el > 30.0 &&
     el < 60.0)*/
-  for (int i=0; i<g_conf.mds_thrash_exports; i++) {
+  for (int i=0; i<g_conf->mds_thrash_exports; i++) {
     set<int> s;
     if (!is_active()) break;
     mdsmap->get_mds_set(s, MDSMap::STATE_ACTIVE);
     if (s.size() < 2 || mdcache->get_num_inodes() < 10) 
       break;  // need peers for this to work.
 
-    dout(7) << "mds thrashing exports pass " << (i+1) << "/" << g_conf.mds_thrash_exports << dendl;
+    dout(7) << "mds thrashing exports pass " << (i+1) << "/" << g_conf->mds_thrash_exports << dendl;
     
     // pick a random dir inode
     CInode *in = mdcache->hack_pick_random_inode();
@@ -1894,9 +1907,9 @@ bool MDS::_dispatch(Message *m)
     mdcache->migrator->export_dir_nicely(dir,dest);
   }
   // hack: thrash fragments
-  for (int i=0; i<g_conf.mds_thrash_fragments; i++) {
+  for (int i=0; i<g_conf->mds_thrash_fragments; i++) {
     if (!is_active()) break;
-    dout(7) << "mds thrashing fragments pass " << (i+1) << "/" << g_conf.mds_thrash_fragments << dendl;
+    dout(7) << "mds thrashing fragments pass " << (i+1) << "/" << g_conf->mds_thrash_fragments << dendl;
     
     // pick a random dir inode
     CInode *in = mdcache->hack_pick_random_inode();
@@ -2003,8 +2016,10 @@ bool MDS::ms_verify_authorizer(Connection *con, int peer_type,
 {
   Mutex::Locker l(mds_lock);
 
-  AuthAuthorizeHandler *authorize_handler = get_authorize_handler(protocol);
+  AuthAuthorizeHandler *authorize_handler =
+      get_authorize_handler(protocol, g_ceph_context);
   if (!authorize_handler) {
+    dout(0) << "No AuthAuthorizeHandler found for protocol " << protocol << dendl;
     is_valid = false;
     return true;
   }
@@ -2013,7 +2028,7 @@ bool MDS::ms_verify_authorizer(Connection *con, int peer_type,
   EntityName name;
   uint64_t global_id;
 
-  is_valid = authorize_handler->verify_authorizer(monc->rotating_secrets,
+  is_valid = authorize_handler->verify_authorizer(cct, monc->rotating_secrets,
 						  authorizer_data, authorizer_reply, name, global_id, caps_info);
 
   if (is_valid) {

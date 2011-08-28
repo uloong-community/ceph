@@ -19,7 +19,10 @@
 #include "Cond.h"
 #include "Thread.h"
 
+class CephContext;
+
 class ThreadPool {
+  CephContext *cct;
   string name;
   Mutex _lock;
   Cond _cond;
@@ -29,7 +32,10 @@ class ThreadPool {
 
   struct WorkQueue_ {
     string name;
-    WorkQueue_(string n) : name(n) {}
+    time_t timeout_interval;
+    WorkQueue_(string n, time_t ti)
+      : name(n), timeout_interval(ti)
+    { }
     virtual ~WorkQueue_() {}
     virtual void _clear() = 0;
     virtual bool _empty() = 0;
@@ -60,7 +66,7 @@ public:
     }
 
   public:
-    WorkQueue(string n, ThreadPool* p) : WorkQueue_(n), pool(p) {
+    WorkQueue(string n, time_t ti, ThreadPool* p) : WorkQueue_(n, ti), pool(p) {
       pool->add_work_queue(this);
     }
     ~WorkQueue() {
@@ -121,8 +127,8 @@ private:
   void worker();
 
 public:
-  ThreadPool(string nm, int n=1) :
-    name(nm),
+  ThreadPool(CephContext *cct_, string nm, int n=1) :
+    cct(cct_), name(nm),
     _lock((new string(name + "::lock"))->c_str()),  // deliberately leak this
     _stop(false),
     _pause(false),

@@ -54,14 +54,24 @@ private:
 public:  
   const char *get_type_name() { return "pg_create"; }
 
-  void encode_payload() {
+  void encode_payload(CephContext *cct) {
     ::encode(epoch, payload);
     ::encode(mkpg, payload);
   }
-  void decode_payload() {
+  void decode_payload(CephContext *cct) {
     bufferlist::iterator p = payload.begin();
     ::decode(epoch, p);
     ::decode(mkpg, p);
+  }
+
+  void print(ostream& out) {
+    out << "osd pg create(";
+    for (map<pg_t,create_rec>::iterator i = mkpg.begin();
+         i != mkpg.end();
+         ++i) {
+      out << "pg" << i->first << "," << i->second.created << "; ";
+    }
+    out << ")";
   }
 };
 

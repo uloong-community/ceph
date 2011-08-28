@@ -100,7 +100,7 @@ ostream& operator<<(ostream& out, CDir& dir)
   out << " " << dir.fnode.fragstat;
   if (!(dir.fnode.fragstat == dir.fnode.accounted_fragstat))
     out << "/" << dir.fnode.accounted_fragstat;
-  if (g_conf.mds_debug_scatterstat && dir.is_projected()) {
+  if (g_conf->mds_debug_scatterstat && dir.is_projected()) {
     fnode_t *pf = dir.get_projected_fnode();
     out << "->" << pf->fragstat;
     if (!(pf->fragstat == pf->accounted_fragstat))
@@ -111,7 +111,7 @@ ostream& operator<<(ostream& out, CDir& dir)
   out << " " << dir.fnode.rstat;
   if (!(dir.fnode.rstat == dir.fnode.accounted_rstat))
     out << "/" << dir.fnode.accounted_rstat;
-  if (g_conf.mds_debug_scatterstat && dir.is_projected()) {
+  if (g_conf->mds_debug_scatterstat && dir.is_projected()) {
     fnode_t *pf = dir.get_projected_fnode();
     out << "->" << pf->rstat;
     if (!(pf->rstat == pf->accounted_rstat))
@@ -143,7 +143,7 @@ void CDir::print(ostream& out)
 
 ostream& CDir::print_db_line_prefix(ostream& out) 
 {
-  return out << g_clock.now() << " mds" << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") ";
+  return out << ceph_clock_now(g_ceph_context) << " mds" << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") ";
 }
 
 
@@ -153,7 +153,12 @@ ostream& CDir::print_db_line_prefix(ostream& out)
 
 CDir::CDir(CInode *in, frag_t fg, MDCache *mdcache, bool auth) :
   dirty_rstat_inodes(member_offset(CInode, dirty_rstat_item)),
-  item_dirty(this), item_new(this), bloom(NULL)
+  item_dirty(this), item_new(this),
+  pop_me(ceph_clock_now(g_ceph_context)),
+  pop_nested(ceph_clock_now(g_ceph_context)),
+  pop_auth_subtree(ceph_clock_now(g_ceph_context)),
+  pop_auth_subtree_nested(ceph_clock_now(g_ceph_context)),
+  bloom(NULL)
 {
   g_num_dir++;
   g_num_dira++;
@@ -209,7 +214,8 @@ bool CDir::check_rstats()
     dout(10) << "check_rstats bailing out -- incomplete or non-auth or frozen dir!" << dendl;
     return true;
   }
-  // first, check basic counts
+
+  // fragstat
   if(!(get_num_head_items()==
       (fnode.fragstat.nfiles + fnode.fragstat.nsubdirs))) {
     dout(1) << "mismatch between head items and fnode.fragstat! printing dentries" << dendl;
@@ -220,7 +226,7 @@ bool CDir::check_rstats()
       //if (i->second->get_linkage()->is_primary())
         dout(1) << *(i->second) << dendl;
     }
-    assert(!g_conf.mds_debug_scatterstat ||
+    assert(!g_conf->mds_debug_scatterstat ||
            (get_num_head_items() ==
             (fnode.fragstat.nfiles + fnode.fragstat.nsubdirs)));
   } else {
@@ -229,9 +235,11 @@ bool CDir::check_rstats()
              << " fnode.fragstat.nsubdirs=" << fnode.fragstat.nsubdirs << dendl;
   }
 
+  // rstat
   nest_info_t sub_info;
   for (map_t::iterator i = items.begin(); i != items.end(); ++i) {
-    if (i->second->get_linkage()->is_primary()) {
+    if (i->second->get_linkage()->is_primary() &&
+	i->second->last == CEPH_NOSNAP) {
       sub_info.add(i->second->get_linkage()->inode->inode.accounted_rstat);
     }
   }
@@ -254,9 +262,9 @@ bool CDir::check_rstats()
     dout(25) << "my rstats:              " << fnode.rstat << dendl;
   }
 
-  assert(!g_conf.mds_debug_scatterstat || sub_info.rbytes == fnode.rstat.rbytes);
-  assert(!g_conf.mds_debug_scatterstat || sub_info.rfiles == fnode.rstat.rfiles);
-  assert(!g_conf.mds_debug_scatterstat || sub_info.rsubdirs == fnode.rstat.rsubdirs);
+  assert(!g_conf->mds_debug_scatterstat || sub_info.rbytes == fnode.rstat.rbytes);
+  assert(!g_conf->mds_debug_scatterstat || sub_info.rfiles == fnode.rstat.rfiles);
+  assert(!g_conf->mds_debug_scatterstat || sub_info.rsubdirs == fnode.rstat.rsubdirs);
   dout(10) << "check_rstats complete on " << this << dendl;
   return true;
 }
@@ -310,6 +318,11 @@ CDentry* CDir::add_null_dentry(const string& dname,
   else
     num_snap_null++;
 
+  if (state_test(CDir::STATE_DNPINNEDFRAG)) {
+    dn->get(CDentry::PIN_FRAGMENTING);
+    dn->state_set(CDentry::STATE_FRAGMENTING);
+  }    
+
   dout(12) << "add_null_dentry " << *dn << dendl;
 
   // pin?
@@ -352,6 +365,11 @@ CDentry* CDir::add_primary_dentry(const string& dname, CInode *in,
   else
     num_snap_items++;
   
+  if (state_test(CDir::STATE_DNPINNEDFRAG)) {
+    dn->get(CDentry::PIN_FRAGMENTING);
+    dn->state_set(CDentry::STATE_FRAGMENTING);
+  }    
+
   dout(12) << "add_primary_dentry " << *dn << dendl;
 
   // pin?
@@ -386,6 +404,11 @@ CDentry* CDir::add_remote_dentry(const string& dname, inodeno_t ino, unsigned ch
   else
     num_snap_items++;
 
+  if (state_test(CDir::STATE_DNPINNEDFRAG)) {
+    dn->get(CDentry::PIN_FRAGMENTING);
+    dn->state_set(CDentry::STATE_FRAGMENTING);
+  }    
+
   dout(12) << "add_remote_dentry " << *dn << dendl;
 
   // pin?
@@ -404,6 +427,11 @@ void CDir::remove_dentry(CDentry *dn)
 
   // there should be no client leases at this point!
   assert(dn->client_lease_map.empty());
+
+  if (state_test(CDir::STATE_DNPINNEDFRAG)) {
+    dn->put(CDentry::PIN_FRAGMENTING);
+    dn->state_clear(CDentry::STATE_FRAGMENTING);
+  }    
 
   if (dn->get_linkage()->is_null()) {
     if (dn->last == CEPH_NOSNAP)
@@ -440,7 +468,7 @@ void CDir::remove_dentry(CDentry *dn)
 
 void CDir::link_remote_inode(CDentry *dn, CInode *in)
 {
-  link_remote_inode(dn, in->ino(), MODE_TO_DT(in->get_projected_inode()->mode));
+  link_remote_inode(dn, in->ino(), IFTODT(in->get_projected_inode()->mode));
 }
 
 void CDir::link_remote_inode(CDentry *dn, inodeno_t ino, unsigned char d_type)
@@ -495,7 +523,7 @@ void CDir::link_inode_work( CDentry *dn, CInode *in)
   
   // adjust auth pin count
   if (in->auth_pins + in->nested_auth_pins)
-    dn->adjust_nested_auth_pins(in->auth_pins + in->nested_auth_pins, in->auth_pins);
+    dn->adjust_nested_auth_pins(in->auth_pins + in->nested_auth_pins, in->auth_pins, NULL);
 
   if (in->inode.anchored + in->nested_anchors)
     dn->adjust_nested_anchors(in->nested_anchors + in->inode.anchored);
@@ -568,7 +596,7 @@ void CDir::unlink_inode_work( CDentry *dn )
     
     // unlink auth_pin count
     if (in->auth_pins + in->nested_auth_pins)
-      dn->adjust_nested_auth_pins(0 - (in->auth_pins + in->nested_auth_pins), 0 - in->auth_pins);
+      dn->adjust_nested_auth_pins(0 - (in->auth_pins + in->nested_auth_pins), 0 - in->auth_pins, NULL);
     
     if (in->inode.anchored + in->nested_anchors)
       dn->adjust_nested_anchors(0 - (in->nested_anchors + in->inode.anchored));
@@ -656,7 +684,7 @@ void CDir::purge_stale_snap_data(const set<snapid_t>& snaps)
 /**
  * steal_dentry -- semi-violently move a dentry from one CDir to another
  * (*) violently, in that nitems, most pins, etc. are not correctly maintained 
- * on the old CDir corpse; must call purge_stolen() when finished.
+ * on the old CDir corpse; must call finish_old_fragment() when finished.
  */
 void CDir::steal_dentry(CDentry *dn)
 {
@@ -700,15 +728,22 @@ void CDir::steal_dentry(CDentry *dn)
       if (in->is_dirty_rstat())
 	dirty_rstat_inodes.push_back(&in->dirty_rstat_item);
     } else if (dn->get_linkage()->is_remote()) {
-      if (dn->get_linkage()->get_remote_d_type() == (S_IFDIR >> 12))
+      if (dn->get_linkage()->get_remote_d_type() == DT_DIR)
 	fnode.fragstat.nsubdirs++;
       else
 	fnode.fragstat.nfiles++;
     }
   }
 
-  nested_auth_pins += dn->auth_pins + dn->nested_auth_pins;
-  dir_auth_pins += dn->auth_pins;
+  if (dn->auth_pins || dn->nested_auth_pins) {
+    // use the helpers here to maintain the auth_pin invariants on the dir inode
+    int ap = dn->get_num_auth_pins() + dn->get_num_nested_auth_pins();
+    int dap = dn->get_num_dir_auth_pins();
+    assert(dap <= ap);
+    adjust_nested_auth_pins(ap, dap, NULL);
+    dn->dir->adjust_nested_auth_pins(-ap, -dap, NULL);
+  }
+
   nested_anchors += dn->nested_anchors;
   if (dn->is_dirty()) 
     num_dirty++;
@@ -716,16 +751,35 @@ void CDir::steal_dentry(CDentry *dn)
   dn->dir = this;
 }
 
-void CDir::purge_stolen(list<Context*>& waiters, bool replay)
+void CDir::prepare_old_fragment(bool replay)
+{
+  // auth_pin old fragment for duration so that any auth_pinning
+  // during the dentry migration doesn't trigger side effects
+  if (!replay && is_auth())
+    auth_pin(this);
+}
+
+void CDir::prepare_new_fragment(bool replay)
+{
+  if (!replay && is_auth())
+    _freeze_dir();
+}
+
+void CDir::finish_old_fragment(list<Context*>& waiters, bool replay)
 {
   // take waiters _before_ unfreeze...
   if (!replay) {
     take_waiting(WAIT_ANY_MASK, waiters);
     if (is_auth()) {
+      auth_unpin(this);  // pinned in prepare_old_fragment
       assert(is_frozen_dir());
       unfreeze_dir();
     }
   }
+
+  assert(nested_auth_pins == 0);
+  assert(dir_auth_pins == 0);
+  assert(auth_pins == 0);
 
   num_head_items = num_head_null = 0;
   num_snap_items = num_snap_null = 0;
@@ -783,6 +837,8 @@ void CDir::split(int bits, list<CDir*>& subs, list<Context*>& waiters, bool repl
   olddiff.add_delta(fnode.rstat, fnode.accounted_rstat);
   dout(10) << "         olddiff " << olddiff << dendl;
 
+  prepare_old_fragment(replay);
+
   // create subfrag dirs
   int n = 0;
   for (list<frag_t>::iterator p = frags.begin(); p != frags.end(); ++p) {
@@ -808,6 +864,8 @@ void CDir::split(int bits, list<CDir*>& subs, list<Context*>& waiters, bool repl
     subfrags[n++] = f;
     subs.push_back(f);
     inode->add_dirfrag(f);
+
+    f->prepare_new_fragment(replay);
   }
   
   // repartition dentries
@@ -823,9 +881,17 @@ void CDir::split(int bits, list<CDir*>& subs, list<Context*>& waiters, bool repl
   }
 
   // fix up new frag fragstats
+  bool stale_fragstat = fnode.fragstat.version != fnode.accounted_fragstat.version;
+  bool stale_rstat = fnode.rstat.version != fnode.accounted_rstat.version;
   for (int i=0; i<n; i++) {
     subfrags[i]->fnode.fragstat.version = fnode.fragstat.version;
     subfrags[i]->fnode.accounted_fragstat = subfrags[i]->fnode.fragstat;
+    if (i == 0) {
+      if (stale_fragstat)
+	subfrags[0]->fnode.accounted_fragstat.version--;
+      if (stale_rstat)
+	subfrags[0]->fnode.accounted_rstat.version--;
+    }
     dout(10) << "      fragstat " << subfrags[i]->fnode.fragstat << " on " << *subfrags[i] << dendl;
   }
 
@@ -836,18 +902,26 @@ void CDir::split(int bits, list<CDir*>& subs, list<Context*>& waiters, bool repl
   subfrags[0]->fnode.accounted_rstat.add_delta(zero, olddiff);
   dout(10) << "               " << subfrags[0]->fnode.accounted_fragstat << dendl;
 
-  purge_stolen(waiters, replay);
+  finish_old_fragment(waiters, replay);
 }
 
 void CDir::merge(list<CDir*>& subs, list<Context*>& waiters, bool replay)
 {
   dout(10) << "merge " << subs << dendl;
 
+  prepare_new_fragment(replay);
+
+  // see if _any_ of the source frags have stale fragstat or rstat
+  int stale_rstat = 0;
+  int stale_fragstat = 0;
+
   for (list<CDir*>::iterator p = subs.begin(); p != subs.end(); p++) {
     CDir *dir = *p;
     dout(10) << " subfrag " << dir->get_frag() << " " << *dir << dendl;
     assert(!dir->is_auth() || dir->is_complete() || replay);
     
+    dir->prepare_old_fragment(replay);
+
     // steal dentries
     while (!dir->items.empty()) 
       steal_dentry(dir->items.begin()->second);
@@ -865,18 +939,32 @@ void CDir::merge(list<CDir*>& subs, list<Context*>& waiters, bool replay)
     if (dir->get_version() > get_version())
       set_version(dir->get_version());
 
-    if (fnode.fragstat.version == 0)
+    // *stat versions
+    if (fnode.fragstat.version < dir->fnode.fragstat.version)
       fnode.fragstat.version = dir->fnode.fragstat.version;
-    if (fnode.rstat.version == 0)
+    if (fnode.rstat.version < dir->fnode.rstat.version)
       fnode.rstat.version = dir->fnode.rstat.version;
+
+    if (dir->fnode.accounted_fragstat.version != dir->fnode.fragstat.version)
+      stale_fragstat = 1;
+    if (dir->fnode.accounted_rstat.version != dir->fnode.rstat.version)
+      stale_rstat = 1;
+
+    // sum accounted_*
+    fnode.accounted_fragstat.add(dir->fnode.accounted_fragstat);
+    fnode.accounted_rstat.add(dir->fnode.accounted_rstat, 1);
 
     // merge state
     state_set(dir->get_state() & MASK_STATE_FRAGMENT_KEPT);
     dir_auth = dir->dir_auth;
 
-    dir->purge_stolen(waiters, replay);
+    dir->finish_old_fragment(waiters, replay);
     inode->close_dirfrag(dir->get_frag());
   }
+
+  // offset accounted_* version by -1 if any source frag was stale
+  fnode.accounted_fragstat.version = fnode.fragstat.version - stale_fragstat;
+  fnode.accounted_rstat.version = fnode.rstat.version - stale_rstat;
 
   init_fragment_pins();
 }
@@ -1086,7 +1174,7 @@ void CDir::finish_waiting(uint64_t mask, int result)
   list<Context*> finished;
   take_waiting(mask, finished);
   if (result < 0)
-    finish_contexts(finished, result);
+    finish_contexts(g_ceph_context, finished, result);
   else
     cache->mds->queue_waiters(finished);
 }
@@ -1183,6 +1271,7 @@ void CDir::log_mark_dirty()
 {
   MDLog *mdlog = inode->mdcache->mds->mdlog;
   version_t pv = pre_dirty();
+  mdlog->flush();
   mdlog->wait_for_safe(new C_Dir_Dirty(this, pv, mdlog->get_current_segment()));
 }
 
@@ -1487,7 +1576,7 @@ void CDir::_fetched(bufferlist &bl, const string& want_dn)
 	    in->mark_dirty_rstat();
 
 	  //in->hack_accessed = false;
-	  //in->hack_load_stamp = g_clock.now();
+	  //in->hack_load_stamp = ceph_clock_now(g_ceph_context);
 	  //num_new_inodes_loaded++;
 	}
       }
@@ -1813,7 +1902,7 @@ void CDir::_commit(version_t want)
   }
   
   // complete first?  (only if we're not using TMAPUP osd op)
-  if (!g_conf.mds_use_tmap && !is_complete()) {
+  if (!g_conf->mds_use_tmap && !is_complete()) {
     dout(7) << "commit not complete, fetching first" << dendl;
     if (cache->mds->logger) cache->mds->logger->inc(l_mds_dir_ffc);
     fetch(new C_Dir_RetryCommit(this, want));
@@ -1854,7 +1943,7 @@ void CDir::_commit(version_t want)
   max_write_size -= inode->encode_parent_mutation(m);
 
   if (is_complete() &&
-      (num_dirty > (num_head_items*g_conf.mds_dir_commit_ratio))) {
+      (num_dirty > (num_head_items*g_conf->mds_dir_commit_ratio))) {
     fnode.snap_purged_thru = realm->get_last_destroyed();
     committed_dn = _commit_full(m, snaps, max_write_size);
   } else {
@@ -1868,17 +1957,18 @@ void CDir::_commit(version_t want)
   m.priority = CEPH_MSG_PRIO_LOW;  // set priority lower than journal!
 
   if (committed_dn == items.end())
-    cache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0, NULL,
+    cache->mds->objecter->mutate(oid, oloc, m, snapc, ceph_clock_now(g_ceph_context), 0, NULL,
                                  new C_Dir_Committed(this, get_version(),
                                        inode->inode.last_renamed_version));
   else { // send in a different Context
-    C_Gather *gather = new C_Gather(new C_Dir_Committed(this, get_version(),
-                                         inode->inode.last_renamed_version));
+    C_GatherBuilder gather(g_ceph_context, 
+	    new C_Dir_Committed(this, get_version(),
+		      inode->inode.last_renamed_version));
     while (committed_dn != items.end()) {
       ObjectOperation n = ObjectOperation();
       committed_dn = _commit_partial(n, snaps, max_write_size, committed_dn);
-      cache->mds->objecter->mutate(oid, oloc, n, snapc, g_clock.now(), 0, NULL,
-                                  gather->new_sub());
+      cache->mds->objecter->mutate(oid, oloc, n, snapc, ceph_clock_now(g_ceph_context), 0, NULL,
+                                  gather.new_sub());
     }
     /*
      * save the original object for last -- it contains the new header,
@@ -1890,8 +1980,9 @@ void CDir::_commit(version_t want)
      * we simply send the message containing the header off last, we cannot
      * get our header into an incorrect state.
      */
-    cache->mds->objecter->mutate(oid, oloc, m, snapc, g_clock.now(), 0, NULL,
-                                gather->new_sub());
+    cache->mds->objecter->mutate(oid, oloc, m, snapc, ceph_clock_now(g_ceph_context), 0, NULL,
+                                gather.new_sub());
+    gather.activate();
   }
 }
 
@@ -1914,6 +2005,7 @@ void CDir::_committed(version_t v, version_t lrv)
       lrv == inode->inode.last_renamed_version) {
     inode->item_renamed_file.remove_myself();
     inode->state_clear(CInode::STATE_DIRTYPARENT);
+    inode->put(CInode::PIN_DIRTYPARENT);
     dout(10) << "_committed  stored parent pointer, removed from renamed_files list " << *inode << dendl;
   }
   
@@ -2049,8 +2141,8 @@ void CDir::decode_import(bufferlist::iterator& blp, utime_t now)
 
   ::decode(dir_rep, blp);
 
-  ::decode(pop_me, blp);
-  ::decode(pop_auth_subtree, blp);
+  ::decode(pop_me, now, blp);
+  ::decode(pop_auth_subtree, now, blp);
   pop_auth_subtree_nested.add(now, cache->decayrate, pop_auth_subtree);
 
   ::decode(dir_rep_by, blp);
@@ -2117,9 +2209,11 @@ bool CDir::is_subtree_root()
 bool CDir::contains(CDir *x)
 {
   while (1) {
-    if (x == this) return true;
-    x = x->get_parent_dir();
-    if (x == 0) return false;    
+    if (x == this)
+      return true;
+    x = x->get_inode()->get_projected_parent_dir();
+    if (x == 0)
+      return false;    
   }
 }
 
@@ -2145,7 +2239,7 @@ void CDir::set_dir_auth(pair<int,int> a)
     
     // adjust nested auth pins
     if (get_cum_auth_pins())
-      inode->adjust_nested_auth_pins(-1);
+      inode->adjust_nested_auth_pins(-1, NULL);
     
     // unpin parent of frozen dir/tree?
     if (inode->is_auth() && (is_frozen_tree_root() || is_frozen_dir()))
@@ -2156,7 +2250,7 @@ void CDir::set_dir_auth(pair<int,int> a)
     
     // adjust nested auth pins
     if (get_cum_auth_pins())
-      inode->adjust_nested_auth_pins(1);
+      inode->adjust_nested_auth_pins(1, NULL);
 
     // pin parent of frozen dir/tree?
     if (inode->is_auth() && (is_frozen_tree_root() || is_frozen_dir()))
@@ -2205,7 +2299,7 @@ void CDir::auth_pin(void *by)
   // nest pins?
   if (!is_subtree_root() &&
       get_cum_auth_pins() == 1)
-    inode->adjust_nested_auth_pins(1);
+    inode->adjust_nested_auth_pins(1, by);
 }
 
 void CDir::auth_unpin(void *by) 
@@ -2231,17 +2325,18 @@ void CDir::auth_unpin(void *by)
   // nest?
   if (!is_subtree_root() &&
       newcum == 0)
-    inode->adjust_nested_auth_pins(-1);
+    inode->adjust_nested_auth_pins(-1, by);
 }
 
-void CDir::adjust_nested_auth_pins(int inc, int dirinc) 
+void CDir::adjust_nested_auth_pins(int inc, int dirinc, void *by)
 {
   assert(inc);
   nested_auth_pins += inc;
   dir_auth_pins += dirinc;
   
   dout(15) << "adjust_nested_auth_pins " << inc << "/" << dirinc << " on " << *this
-	   << " count now " << auth_pins << " + " << nested_auth_pins << dendl;
+	   << " by " << by << " count now "
+	   << auth_pins << " + " << nested_auth_pins << dendl;
   assert(nested_auth_pins >= 0);
   assert(dir_auth_pins >= 0);
 
@@ -2252,9 +2347,9 @@ void CDir::adjust_nested_auth_pins(int inc, int dirinc)
   // nest?
   if (!is_subtree_root()) {
     if (newcum == 0)
-      inode->adjust_nested_auth_pins(-1);
+      inode->adjust_nested_auth_pins(-1, by);
     else if (newcum == inc)      
-      inode->adjust_nested_auth_pins(1);
+      inode->adjust_nested_auth_pins(1, by);
   }
 }
 
@@ -2295,7 +2390,7 @@ void CDir::verify_fragstat()
 	c.nfiles++;
     }
     if (dn->is_remote()) {
-      if (dn->get_remote_d_type() == (S_IFDIR >> 12))
+      if (dn->get_remote_d_type() == DT_DIR)
 	c.nsubdirs++;
       else
 	c.nfiles++;
@@ -2415,6 +2510,45 @@ CDir *CDir::get_frozen_tree_root()
       dir = dir->inode->parent->dir;
     else
       assert(0);
+  }
+}
+
+struct C_Dir_AuthUnpin : public Context {
+  CDir *dir;
+  C_Dir_AuthUnpin(CDir *d) : dir(d) {}
+  void finish(int r) {
+    dir->auth_unpin(dir->get_inode());
+  }
+};
+
+void CDir::maybe_finish_freeze()
+{
+  if (auth_pins != 1 || dir_auth_pins != 0)
+    return;
+
+  // we can freeze the _dir_ even with nested pins...
+  if (state_test(STATE_FREEZINGDIR)) {
+    _freeze_dir();
+    auth_unpin(this);
+    finish_waiting(WAIT_FROZEN);
+  }
+
+  if (nested_auth_pins != 0)
+    return;
+
+  if (state_test(STATE_FREEZINGTREE)) {
+    if (!is_subtree_root() && inode->is_frozen()) {
+      dout(10) << "maybe_finish_freeze !subtree root and frozen inode, waiting for unfreeze on " << inode << dendl;
+      // retake an auth_pin...
+      auth_pin(inode);
+      // and release it when the parent inode unfreezes
+      inode->add_waiter(WAIT_UNFREEZE, new C_Dir_AuthUnpin(this));
+      return;
+    }
+
+    _freeze_tree();
+    auth_unpin(this);
+    finish_waiting(WAIT_FROZEN);
   }
 }
 

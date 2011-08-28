@@ -24,7 +24,7 @@ using namespace std;
 
 #include "common/config.h"
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
+#include "global/global_init.h"
 #include "mon/MonMap.h"
 
 void usage()
@@ -49,10 +49,13 @@ int main(int argc, const char **argv)
   map<string,entity_addr_t> add;
   list<string> rm;
 
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
 	      CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
+  common_init_finish(g_ceph_context);
   FOR_EACH_ARG(args) {
-    if (CEPH_ARGPARSE_EQ("print", '\0')) {
+    if (CEPH_ARGPARSE_EQ("help", '\0')) {
+      usage();
+    } else if (CEPH_ARGPARSE_EQ("print", '\0')) {
       CEPH_ARGPARSE_SET_ARG_VAL(&print, OPT_BOOL);
     } else if (CEPH_ARGPARSE_EQ("create", '\0')) {
       CEPH_ARGPARSE_SET_ARG_VAL(&create, OPT_BOOL);
@@ -69,6 +72,8 @@ int main(int argc, const char **argv)
 	cerr << me << ": invalid ip:port '" << args[i] << "'" << std::endl;
 	return -1;
       }
+      if (addr.get_port() == 0)
+	addr.set_port(CEPH_MON_PORT);
       add[name] = addr;
       modified = true;
     } else if (CEPH_ARGPARSE_EQ("rm", '\0')) {
@@ -87,7 +92,7 @@ int main(int argc, const char **argv)
   if (!fn)
     usage();
   
-  MonMap monmap;
+  MonMap monmap(ceph_clock_now(g_ceph_context));
 
   cout << me << ": monmap file " << fn << std::endl;
 
@@ -115,7 +120,7 @@ int main(int argc, const char **argv)
     srand(getpid() + time(0));
     monmap.generate_fsid();
     cout << me << ": generated fsid " << monmap.fsid << std::endl;
-    modified++;
+    modified = true;
   }
 
   for (map<string,entity_addr_t>::iterator p = add.begin(); p != add.end(); p++) {

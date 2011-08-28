@@ -29,7 +29,7 @@
 #include "messages/MClientRequest.h"
 #include "messages/MMDSSlaveRequest.h"
 
-class ProfLogger;
+class PerfCounters;
 
 class MDS;
 class Session;
@@ -68,6 +68,7 @@ class ESubtreeMap;
 
 struct Mutation {
   metareqid_t reqid;
+  __u32 attempt;      // which attempt for this request
   LogSegment *ls;  // the log segment i'm committing to
   utime_t now;
 
@@ -86,6 +87,7 @@ struct Mutation {
   // held locks
   set< SimpleLock* > rdlocks;  // always local.
   set< SimpleLock* > wrlocks;  // always local.
+  map< SimpleLock*, int > remote_wrlocks;
   set< SimpleLock* > xlocks;   // local or remote.
   set< SimpleLock*, SimpleLock::ptr_lt > locks;  // full ordering
 
@@ -104,11 +106,12 @@ struct Mutation {
   list<pair<CDentry*,version_t> > dirty_cow_dentries;
 
   Mutation() : 
+    attempt(0),
     ls(0),
     slave_to_mds(-1),
     done_locking(false), committing(false), aborted(false) { }
-  Mutation(metareqid_t ri, int slave_to=-1) : 
-    reqid(ri),
+  Mutation(metareqid_t ri, __u32 att=0, int slave_to=-1) : 
+    reqid(ri), attempt(att),
     ls(0),
     slave_to_mds(slave_to), 
     done_locking(false), committing(false), aborted(false) { }
@@ -118,6 +121,7 @@ struct Mutation {
     assert(xlocks.empty());
     assert(rdlocks.empty());
     assert(wrlocks.empty());
+    assert(remote_wrlocks.empty());
   }
 
   bool is_master() { return slave_to_mds < 0; }
@@ -306,6 +310,9 @@ struct MDRequest : public Mutation {
     map<client_t,uint64_t> sseq_map;
     map<CInode*, map<client_t,Capability::Export> > cap_imports;
     
+    // for lock/flock
+    bool flock_was_waiting;
+
     // for snaps
     version_t stid;
     bufferlist snapidbl;
@@ -317,6 +324,7 @@ struct MDRequest : public Mutation {
     More() : 
       src_reanchor_atid(0), dst_reanchor_atid(0), inode_import_v(0),
       destdn_was_remote_inode(0), was_link_merge(false),
+      flock_was_waiting(false),
       stid(0),
       slave_commit(0) { }
   } *_more;
@@ -333,8 +341,8 @@ struct MDRequest : public Mutation {
     _more(0) {
     in[0] = in[1] = 0; 
   }
-  MDRequest(metareqid_t ri, MClientRequest *req) : 
-    Mutation(ri),
+  MDRequest(metareqid_t ri, __u32 attempt, MClientRequest *req) : 
+    Mutation(ri, attempt),
     ref(1),
     session(0), item_session_request(this),
     client_request(req), straydn(NULL), snapid(CEPH_NOSNAP), tracei(0), tracedn(0),
@@ -344,8 +352,8 @@ struct MDRequest : public Mutation {
     _more(0) {
     in[0] = in[1] = 0; 
   }
-  MDRequest(metareqid_t ri, int by) : 
-    Mutation(ri, by),
+  MDRequest(metareqid_t ri, __u32 attempt, int by) : 
+    Mutation(ri, attempt, by),
     ref(1),
     session(0), item_session_request(this),
     client_request(0), straydn(NULL), snapid(CEPH_NOSNAP), tracei(0), tracedn(0),
@@ -499,7 +507,9 @@ public:
 
   void _send_discover(discover_info_t& dis);
   discover_info_t& _create_discover(int mds) {
-    discover_info_t& d = discovers[++discover_last_tid];
+    tid_t t = ++discover_last_tid;
+    discover_info_t& d = discovers[t];
+    d.tid = t;
     d.mds = mds;
     return d;
   }
@@ -528,6 +538,7 @@ public:
   // -- subtrees --
 protected:
   map<CDir*,set<CDir*> > subtrees;   // nested bounds on subtrees.
+  map<CInode*,list<pair<CDir*,CDir*> > > projected_subtree_renames;  // renamed ino -> target dir
   
   // adjust subtree auth specification
   //  dir->dir_auth
@@ -560,13 +571,17 @@ public:
     return subtrees[dir].empty();
   }
   void remove_subtree(CDir *dir);
+  bool is_subtree(CDir *root) {
+    return subtrees.count(root);
+  }
   void get_subtree_bounds(CDir *root, set<CDir*>& bounds);
   void get_wouldbe_subtree_bounds(CDir *root, set<CDir*>& bounds);
   void verify_subtree_bounds(CDir *root, const set<CDir*>& bounds);
   void verify_subtree_bounds(CDir *root, const list<dirfrag_t>& bounds);
 
+  void project_subtree_rename(CInode *diri, CDir *olddir, CDir *newdir);
   void adjust_subtree_after_rename(CInode *diri, CDir *olddir,
-                                   bool imported = false);
+                                   bool pop, bool imported = false);
 
   void get_auth_subtrees(set<CDir*>& s);
   void get_fullauth_subtrees(set<CDir*>& s);
@@ -589,7 +604,7 @@ public:
   int get_num_active_requests() { return active_requests.size(); }
 
   MDRequest* request_start(MClientRequest *req);
-  MDRequest* request_start_slave(metareqid_t rid, int by);
+  MDRequest* request_start_slave(metareqid_t rid, __u32 attempt, int by);
   MDRequest* request_start_internal(int op);
   bool have_request(metareqid_t rid) {
     return active_requests.count(rid);
@@ -704,7 +719,7 @@ public:
     assert(my_ambiguous_imports.count(base));
     bounds = my_ambiguous_imports[base];
   }
-  void cancel_ambiguous_import(dirfrag_t dirino);
+  void cancel_ambiguous_import(CDir *);
   void finish_ambiguous_import(dirfrag_t dirino);
   void resolve_start();
   void send_resolves();
@@ -712,6 +727,8 @@ public:
   void send_resolve_later(int who);
   void maybe_send_pending_resolves();
   
+  void _move_subtree_map_bound(dirfrag_t df, dirfrag_t oldparent, dirfrag_t newparent,
+			       map<dirfrag_t,vector<dirfrag_t> >& subtrees);
   ESubtreeMap *create_subtree_map();
 
 
@@ -955,7 +972,7 @@ protected:
   void truncate_inode_logged(CInode *in, Mutation *mut);
 
   void add_recovered_truncate(CInode *in, LogSegment *ls);
-  void remove_recovered_truncate(CInode *in);
+  void remove_recovered_truncate(CInode *in, LogSegment *ls);
   void start_recovered_truncates();
 
 
@@ -1015,10 +1032,10 @@ public:
   void open_remote_dentry(CDentry *dn, bool projected, Context *fin);
   void _open_remote_dentry_finish(int r, CDentry *dn, bool projected, Context *fin);
 
-  C_Gather *parallel_fetch(map<inodeno_t,filepath>& pathmap, set<inodeno_t>& missing);
+  bool parallel_fetch(map<inodeno_t,filepath>& pathmap, set<inodeno_t>& missing);
   bool parallel_fetch_traverse_dir(inodeno_t ino, filepath& path, 
-				   set<CDir*>& fetch_queue, set<inodeno_t>& missing, C_Gather *gather);
-
+				   set<CDir*>& fetch_queue, set<inodeno_t>& missing,
+				   C_GatherBuilder &gather_bld);
 
   void make_trace(vector<CDentry*>& trace, CInode *in);
   
@@ -1086,7 +1103,7 @@ public:
   }
 protected:
   void purge_stray(CDentry *dn);
-  void _purge_stray_purged(CDentry *dn);
+  void _purge_stray_purged(CDentry *dn, int r=0);
   void _purge_stray_logged(CDentry *dn, version_t pdv, LogSegment *ls);
   void _purge_stray_logged_truncate(CDentry *dn, LogSegment *ls);
   friend class C_MDC_PurgeStrayLogged;
@@ -1134,7 +1151,7 @@ public:
   // -- namespace --
 public:
   void send_dentry_link(CDentry *dn);
-  void send_dentry_unlink(CDentry *dn, CDentry *straydn);
+  void send_dentry_unlink(CDentry *dn, CDentry *straydn, MDRequest *mdr);
 protected:
   void handle_dentry_link(MDentryLink *m);
   void handle_dentry_unlink(MDentryUnlink *m);
@@ -1167,7 +1184,7 @@ public:
   void merge_dir(CInode *diri, frag_t fg);
 
 private:
-  void fragment_freeze_dirs(list<CDir*>& dirs, C_Gather *gather);
+  void fragment_freeze_dirs(list<CDir*>& dirs, C_GatherBuilder &gather);
   void fragment_mark_and_complete(list<CDir*>& dirs);
   void fragment_frozen(list<CDir*>& dirs, frag_t basefrag, int bits);
   void fragment_unmark_unfreeze_dirs(list<CDir*>& dirs);

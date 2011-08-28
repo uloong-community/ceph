@@ -23,6 +23,8 @@
 #include "messages/PaxosServiceMessage.h"
 #include "messages/MMonMap.h"
 #include "messages/MMonGetMap.h"
+#include "messages/MMonGetVersion.h"
+#include "messages/MMonGetVersionReply.h"
 #include "messages/MGenericMessage.h"
 #include "messages/MMonCommand.h"
 #include "messages/MMonCommandAck.h"
@@ -30,7 +32,6 @@
 #include "messages/MMonObserveNotify.h"
 
 #include "messages/MMonPaxos.h"
-#include "messages/MClass.h"
 #include "messages/MRoute.h"
 #include "messages/MForward.h"
 
@@ -43,14 +44,16 @@
 #include "common/ceph_argparse.h"
 #include "common/Timer.h"
 #include "common/Clock.h"
+#include "common/DoutStreambuf.h"
+#include "common/errno.h"
 #include "include/color.h"
+#include "include/ceph_fs.h"
 
 #include "OSDMonitor.h"
 #include "MDSMonitor.h"
 #include "MonmapMonitor.h"
 #include "PGMonitor.h"
 #include "LogMonitor.h"
-#include "ClassMonitor.h"
 #include "AuthMonitor.h"
 
 #include "osd/OSDMap.h"
@@ -61,11 +64,12 @@
 
 #include <sstream>
 #include <stdlib.h>
+#include <signal.h>
 
 #define DOUT_SUBSYS mon
 #undef dout_prefix
-#define dout_prefix _prefix(this)
-static ostream& _prefix(Monitor *mon) {
+#define dout_prefix _prefix(_dout, this)
+static ostream& _prefix(std::ostream *_dout, Monitor *mon) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ?
 		    (const char*)"(starting)" : 
@@ -85,14 +89,23 @@ const CompatSet::Feature ceph_mon_feature_ro_compat[] =
 const CompatSet::Feature ceph_mon_feature_incompat[] =
   { CEPH_MON_FEATURE_INCOMPAT_BASE , CompatSet::Feature(0, "")};
 
-Monitor::Monitor(string nm, MonitorStore *s, Messenger *m, MonMap *map) :
+#ifdef ENABLE_COVERAGE
+void handle_signal(int signal)
+{
+  exit(0);
+}
+#endif
+
+Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, MonMap *map) :
+  Dispatcher(cct_),
   name(nm),
   rank(-1), 
   messenger(m),
   lock("Monitor::lock"),
-  timer(lock),
+  timer(cct_, lock),
   monmap(map),
-  clog(messenger, monmap, NULL, LogClient::FLAG_SYNC),
+  clog(cct_, messenger, monmap, NULL, LogClient::FLAG_MON),
+  key_server(cct),
   store(s),
   
   state(STATE_STARTING), stopping(false),
@@ -109,7 +122,6 @@ Monitor::Monitor(string nm, MonitorStore *s, Messenger *m, MonMap *map) :
   paxos_service[PAXOS_OSDMAP] = new OSDMonitor(this, add_paxos(PAXOS_OSDMAP));
   paxos_service[PAXOS_PGMAP] = new PGMonitor(this, add_paxos(PAXOS_PGMAP));
   paxos_service[PAXOS_LOG] = new LogMonitor(this, add_paxos(PAXOS_LOG));
-  paxos_service[PAXOS_CLASS] = new ClassMonitor(this, add_paxos(PAXOS_CLASS));
   paxos_service[PAXOS_AUTH] = new AuthMonitor(this, add_paxos(PAXOS_AUTH));
 
   mon_caps = new MonCaps();
@@ -132,13 +144,13 @@ Monitor::~Monitor()
   for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
     delete *p;
   //clean out MonSessionMap's subscriptions
-  for (map<string, xlist<Subscription*> >::iterator i
+  for (map<string, xlist<Subscription*>* >::iterator i
 	 = session_map.subs.begin();
        i != session_map.subs.end();
        ++i) {
-    while (!i->second.empty()) {
-      session_map.remove_sub(i->second.front());
-    }
+    while (!i->second->empty())
+      session_map.remove_sub(i->second->front());
+    delete i->second;
   }
   //clean out MonSessionMap's sessions
   while (!session_map.sessions.empty()) {
@@ -176,6 +188,11 @@ void Monitor::init()
   }
   
   lock.Unlock();
+
+#ifdef ENABLE_COVERAGE
+  signal(SIGTERM, handle_signal);
+#endif
+
 }
 
 void Monitor::shutdown()
@@ -249,7 +266,7 @@ epoch_t Monitor::get_epoch()
 void Monitor::win_election(epoch_t epoch, set<int>& active) 
 {
   state = STATE_LEADER;
-  leader_since = g_clock.now();
+  leader_since = ceph_clock_now(g_ceph_context);
   leader = rank;
   quorum = active;
   dout(10) << "win_election, epoch " << epoch << " quorum is " << quorum << dendl;
@@ -320,6 +337,18 @@ void Monitor::handle_command(MMonCommand *m)
       monmon()->dispatch(m);
       return;
     }
+    if (m->cmd[0] == "log") {
+      stringstream ss;
+      for (unsigned i=1; i<m->cmd.size(); i++) {
+	if (i > 1)
+	  ss << ' ';
+	ss << m->cmd[i];
+      }
+      clog.info(ss);
+      rs = "ok";
+      reply_command(m, 0, rs, rdata, 0);
+      return;
+    }
     if (m->cmd[0] == "stop") {
       shutdown();
       reply_command(m, 0, "stopping", 0);
@@ -331,13 +360,22 @@ void Monitor::handle_command(MMonCommand *m)
       return;
     }
 
-    if (m->cmd[0] == "_injectargs") {
-      dout(0) << "parsing injected options '" << m->cmd[1] << "'" << dendl;
-      parse_config_option_string(m->cmd[1]);
-      return;
+    if (m->cmd[0] == "injectargs") {
+      if (m->cmd.size() == 2) {
+	dout(0) << "parsing injected options '" << m->cmd[1] << "'" << dendl;
+	ostringstream oss;
+	g_conf->injectargs(m->cmd[1], &oss);
+	derr << "injectargs:" << dendl;
+	derr << oss.str() << dendl;
+	rs = "parsed options";
+	r = 0;
+      } else {
+	rs = "must supply options to be parsed in a single string";
+	r = -EINVAL;
+      }
     } 
     if (m->cmd[0] == "class") {
-      classmon()->dispatch(m);
+      reply_command(m, -EINVAL, "class distribution is no longer handled by the monitor", 0);
       return;
     }
     if (m->cmd[0] == "auth") {
@@ -345,13 +383,44 @@ void Monitor::handle_command(MMonCommand *m)
       return;
     }
     if (m->cmd[0] == "health") {
-      monmon()->dispatch(m);
-      return;
+      health_status_t overall = HEALTH_OK;
+      string combined;
+      for (vector<PaxosService*>::iterator p = paxos_service.begin();
+	   p != paxos_service.end();
+	   p++) {
+	PaxosService *s = *p;
+	ostringstream oss;
+	health_status_t ret = s->get_health(oss);
+	if (ret < overall)
+	  overall = ret;
+	string cur = oss.str();
+	if (cur.length()) {
+	  if (combined.length())
+	    combined += "; ";
+	  combined += cur;
+	}
+      }
+      
+      stringstream ss;
+      ss << overall;
+      if (combined.length())
+	ss << " " << combined;
+      rs = ss.str();
+      r = 0;
+    }
+    if (m->cmd[0] == "heap") {
+      if (!ceph_using_tcmalloc())
+	rs = "tcmalloc not enabled, can't use heap profiler commands\n";
+      else
+	ceph_heap_profiler_handle_command(m->cmd, clog);
     }
   } else 
     rs = "no command";
 
-  reply_command(m, r, rs, rdata, 0);
+  if (!m->get_source().is_mon())  // don't reply to mon->mon commands
+    reply_command(m, r, rs, rdata, 0);
+  else
+    m->put();
 }
 
 void Monitor::reply_command(MMonCommand *m, int rc, const string &rs, version_t version)
@@ -389,7 +458,7 @@ void Monitor::forward_request_leader(PaxosServiceMessage *req)
   } else if (session && !session->closed) {
     RoutedRequest *rr = new RoutedRequest;
     rr->tid = ++routed_request_tid;
-    encode_message(req, rr->request_bl);
+    encode_message(g_ceph_context, req, rr->request_bl);
     rr->session = (MonSession *)session->get();
     routed_requests[rr->tid] = rr;
     session->routed_request_tids.insert(rr->tid);
@@ -446,13 +515,13 @@ void Monitor::try_send_message(Message *m, entity_inst_t to)
   dout(10) << "try_send_message " << *m << " to " << to << dendl;
 
   bufferlist bl;
-  encode_message(m, bl);
+  encode_message(g_ceph_context, m, bl);
 
   messenger->send_message(m, to);
 
   for (int i=0; i<(int)monmap->size(); i++) {
     if (i != rank)
-      messenger->send_message(new MRoute(bl, to), monmap->get_inst(i));
+      messenger->send_message(new MRoute(cct, bl, to), monmap->get_inst(i));
   }
 }
 
@@ -522,7 +591,7 @@ void Monitor::resend_routed_requests()
     RoutedRequest *rr = p->second;
 
     bufferlist::iterator q = rr->request_bl.begin();
-    PaxosServiceMessage *req = (PaxosServiceMessage *)decode_message(q);
+    PaxosServiceMessage *req = (PaxosServiceMessage *)decode_message(cct, q);
 
     dout(10) << " resend to mon" << mon << " tid " << rr->tid << " " << *req << dendl;
     MForward *forward = new MForward(rr->tid, req, rr->session->caps);
@@ -566,24 +635,6 @@ void Monitor::handle_observe(MMonObserve *m)
     paxos[m->machine_id]->register_observer(m->get_orig_source_inst(), m->ver);
   }
   messenger->send_message(m, m->get_orig_source_inst());
-}
-
-
-void Monitor::inject_args(const entity_inst_t& inst, string& args)
-{
-  dout(10) << "inject_args " << inst << " " << args << dendl;
-
-  if (inst.name.is_mon()) {
-    MMonCommand *c = new MMonCommand(monmap->fsid, 0);
-    c->cmd.push_back("_injectargs");
-    c->cmd.push_back(args);
-    messenger->send_message(c, inst);
-  } else {
-    vector<string> v;
-    v.push_back("injectargs");
-    v.push_back(args);
-    send_command(inst, v, 0);
-  }
 }
 
 void Monitor::send_command(const entity_inst_t& inst,
@@ -634,8 +685,8 @@ bool Monitor::_ms_dispatch(Message *m)
 	dout(10) << "setting timeout on session" << dendl;
 	// set an initial timeout here, so we will trim this session even if they don't
 	// do anything.
-	s->until = g_clock.now();
-	s->until += g_conf.mon_subscribe_interval;
+	s->until = ceph_clock_now(g_ceph_context);
+	s->until += g_conf->mon_subscribe_interval;
       } else {
 	//give it monitor caps; the peer type has been authenticated
 	reuse_caps = false;
@@ -667,6 +718,10 @@ bool Monitor::_ms_dispatch(Message *m)
       // misc
     case CEPH_MSG_MON_GET_MAP:
       handle_mon_get_map((MMonGetMap*)m);
+      break;
+
+    case CEPH_MSG_MON_GET_VERSION:
+      handle_get_version((MMonGetVersion*)m);
       break;
 
     case MSG_MON_COMMAND:
@@ -765,10 +820,6 @@ bool Monitor::_ms_dispatch(Message *m)
       elector.dispatch(m);
       break;
 
-    case MSG_CLASS:
-      handle_class((MClass *)m);
-      break;
-
     case MSG_FORWARD:
       handle_forward((MForward *)m);
       break;
@@ -797,8 +848,8 @@ void Monitor::handle_subscribe(MMonSubscribe *m)
     return;
   }
 
-  s->until = g_clock.now();
-  s->until += g_conf.mon_subscribe_interval;
+  s->until = ceph_clock_now(g_ceph_context);
+  s->until += g_conf->mon_subscribe_interval;
   for (map<string,ceph_mon_subscribe_item>::iterator p = m->what.begin();
        p != m->what.end();
        p++) {
@@ -825,8 +876,38 @@ void Monitor::handle_subscribe(MMonSubscribe *m)
   // ???
 
   if (reply)
-    messenger->send_message(new MMonSubscribeAck(monmap->get_fsid(), (int)g_conf.mon_subscribe_interval),
+    messenger->send_message(new MMonSubscribeAck(monmap->get_fsid(), (int)g_conf->mon_subscribe_interval),
 			    m->get_source_inst());
+
+  s->put();
+  m->put();
+}
+
+void Monitor::handle_get_version(MMonGetVersion *m)
+{
+  dout(10) << "handle_get_version " << *m << dendl;
+
+  MonSession *s = (MonSession *)m->get_connection()->get_priv();
+  if (!s) {
+    dout(10) << " no session, dropping" << dendl;
+    m->put();
+    return;
+  }
+
+  MMonGetVersionReply *reply = new MMonGetVersionReply();
+  reply->handle = m->handle;
+
+  if (m->what == "mdsmap") {
+    reply->version = mdsmon()->mdsmap.get_epoch();
+  } else if (m->what == "osdmap") {
+    reply->version = osdmon()->osdmap.get_epoch();
+  } else if (m->what == "monmap") {
+    reply->version = monmap->get_epoch();
+  } else {
+    derr << "invalid map type " << m->what << dendl;
+  }
+
+  messenger->send_message(reply, m->get_source_inst());
 
   s->put();
   m->put();
@@ -859,7 +940,9 @@ bool Monitor::ms_handle_reset(Connection *con)
 void Monitor::check_subs()
 {
   string type = "monmap";
-  xlist<Subscription*>::iterator p = session_map.subs[type].begin();
+  if (session_map.subs.count(type) == 0)
+    return;
+  xlist<Subscription*>::iterator p = session_map.subs[type]->begin();
   while (!p.end()) {
     Subscription *sub = *p;
     ++p;
@@ -919,7 +1002,7 @@ public:
 void Monitor::new_tick()
 {
   C_Mon_Tick *ctx = new C_Mon_Tick(this);
-  timer.add_event_after(g_conf.mon_tick_interval, ctx);
+  timer.add_event_after(g_conf->mon_tick_interval, ctx);
 }
 
 void Monitor::tick()
@@ -931,7 +1014,7 @@ void Monitor::tick()
     (*p)->tick();
   
   // trim sessions
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(g_ceph_context);
   xlist<MonSession*>::iterator p = session_map.sessions.begin();
   while (!p.end()) {
     MonSession *s = *p;
@@ -969,13 +1052,11 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   bufferlist magicbl;
   magicbl.append(CEPH_MON_ONDISK_MAGIC);
   magicbl.append("\n");
-  try {
-    store->put_bl_ss(magicbl, "magic", 0);
-  }
-  catch (const MonitorStore::Error &e) {
+  int r = store->put_bl_ss(magicbl, "magic", 0);
+  if (r < 0) {
     dout(0) << TEXT_RED << "** ERROR: initializing cmon failed: couldn't "
-              << "initialize the monitor state machine: "
-	      << e.what() << TEXT_NORMAL << dendl;
+	    << "initialize the monitor state machine: " << cpp_strerror(r)
+	    << TEXT_NORMAL << dendl;
     exit(1);
   }
 
@@ -991,6 +1072,8 @@ int Monitor::mkfs(bufferlist& osdmapbl)
 
   for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++) {
     PaxosService *svc = *p;
+    if (!svc)
+      continue;
     bufferlist bl;
     dout(10) << "initializing " << svc->get_machine_name() << dendl;
     svc->paxos->init();
@@ -1017,36 +1100,6 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   return 0;
 }
 
-void Monitor::handle_class(MClass *m)
-{
-  MonSession *session = m->get_session();
-  if (!session)
-    goto done;
-  if (!session->caps.check_privileges(PAXOS_OSDMAP, MON_CAP_X)) {
-    dout(1) << "MClass received from entity without sufficient privileges "
-	    << session->caps << dendl;
-    goto done;
-  }
-
-  switch (m->action) {
-    case CLASS_SET:
-    case CLASS_GET:
-      classmon()->handle_request(m);
-      return;
-
-    case CLASS_RESPONSE:
-      dout(10) << "got a class response (" << *m << ") ???" << dendl;
-      break;
-
-    default:
-      dout(10) << "got an unknown class message (" << *m << ") ???" << dendl;
-      break;
-  }
-
- done:
-  m->put();
-}
-
 bool Monitor::ms_get_authorizer(int service_id, AuthAuthorizer **authorizer, bool force_new)
 {
   dout(10) << "ms_get_authorizer for " << ceph_entity_type_name(service_id) << dendl;
@@ -1055,7 +1108,7 @@ bool Monitor::ms_get_authorizer(int service_id, AuthAuthorizer **authorizer, boo
   if (service_id != CEPH_ENTITY_TYPE_MON)
     return false;
 
-  if (!is_supported_auth(CEPH_AUTH_CEPHX))
+  if (!is_supported_auth(CEPH_AUTH_CEPHX, g_ceph_context))
     return false;
 
   CephXServiceTicketInfo auth_ticket_info;
@@ -1085,7 +1138,7 @@ bool Monitor::ms_get_authorizer(int service_id, AuthAuthorizer **authorizer, boo
   }
 
   CephXTicketBlob blob;
-  if (!cephx_build_service_ticket_blob(info, blob)) {
+  if (!cephx_build_service_ticket_blob(cct, info, blob)) {
     dout(0) << "ms_get_authorizer failed to build service ticket use with mon" << dendl;
     return false;
   }
@@ -1093,10 +1146,9 @@ bool Monitor::ms_get_authorizer(int service_id, AuthAuthorizer **authorizer, boo
   ::encode(blob, ticket_data);
 
   bufferlist::iterator iter = ticket_data.begin();
-  CephXTicketHandler handler;
+  CephXTicketHandler handler(g_ceph_context, service_id);
   ::decode(handler.ticket, iter);
 
-  handler.service_id = service_id;
   handler.session_key = info.session_key;
 
   *authorizer = handler.build_authorizer(0);
@@ -1113,7 +1165,7 @@ bool Monitor::ms_verify_authorizer(Connection *con, int peer_type,
 	   << " protocol " << protocol << dendl;
 
   if (peer_type == CEPH_ENTITY_TYPE_MON &&
-      is_supported_auth(CEPH_AUTH_CEPHX)) {
+      is_supported_auth(CEPH_AUTH_CEPHX, g_ceph_context)) {
     // monitor, and cephx is enabled
     isvalid = false;
     if (protocol == CEPH_AUTH_CEPHX) {
@@ -1121,7 +1173,8 @@ bool Monitor::ms_verify_authorizer(Connection *con, int peer_type,
       CephXServiceTicketInfo auth_ticket_info;
       
       if (authorizer_data.length()) {
-	int ret = cephx_verify_authorizer(&key_server, iter, auth_ticket_info, authorizer_reply);
+	int ret = cephx_verify_authorizer(g_ceph_context, &key_server, iter,
+					  auth_ticket_info, authorizer_reply);
 	if (ret >= 0)
 	  isvalid = true;
 	else

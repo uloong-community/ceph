@@ -31,8 +31,8 @@
 
 #define DOUT_SUBSYS mon
 #undef dout_prefix
-#define dout_prefix _prefix(mon, paxos->get_version())
-static ostream& _prefix(Monitor *mon, version_t v) {
+#define dout_prefix _prefix(_dout, mon, paxos->get_version())
+static ostream& _prefix(std::ostream *_dout, Monitor *mon, version_t v) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".log v" << v << " ";
@@ -81,9 +81,11 @@ void LogMonitor::create_initial(bufferlist& bl)
   dout(10) << "create_initial -- creating initial map" << dendl;
   LogEntry e;
   memset(&e.who, 0, sizeof(e.who));
-  e.stamp = g_clock.now();
-  e.type = CLOG_ERROR;
-  e.msg = "mkfs";
+  e.stamp = ceph_clock_now(g_ceph_context);
+  e.type = CLOG_INFO;
+  std::stringstream ss;
+  ss << "mkfs " << mon->monmap->get_fsid();
+  e.msg = ss.str();
   e.seq = 0;
   pending_log.insert(pair<utime_t,LogEntry>(e.stamp, e));
 }
@@ -153,7 +155,7 @@ bool LogMonitor::update_from_paxos()
   bufferlist bl;
   ::encode(summary, bl);
   paxos->stash_latest(paxosv, bl);
- 
+
   if (blog.length())
     mon->store->append_bl_ss(blog, "log", NULL);
   if (blogdebug.length())

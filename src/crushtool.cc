@@ -19,10 +19,13 @@
 
 #include <sys/stat.h>
 
+#include "common/debug.h"
+#include "common/errno.h"
 #include "common/config.h"
 
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
+#include "global/global_context.h"
+#include "global/global_init.h"
 #include "crush/CrushWrapper.h"
 #include "crush/grammar.h"
 
@@ -54,9 +57,15 @@ map<string, int> type_id;
 
 map<string, int> rule_id;
 
+void usage();
+
 string string_node(node_t &node)
 {
-  return string(node.value.begin(), node.value.end());
+  string s = string(node.value.begin(), node.value.end());
+  while (s.length() > 0 &&
+	 s[0] == ' ')
+    s = string(s.begin() + 1, s.end());
+  return s;
 }
 
 int int_node(node_t &node) 
@@ -84,7 +93,7 @@ void parse_device(iter_t const& i, CrushWrapper &crush)
   item_id[name] = id;
   id_item[id] = name;
 
-  if (verbose) cout << "device " << id << " " << name << std::endl;
+  if (verbose) cout << "device " << id << " '" << name << "'" << std::endl;
 
   if (id >= crush.get_max_devices())
     crush.set_max_devices(id+1);
@@ -94,7 +103,7 @@ void parse_bucket_type(iter_t const& i, CrushWrapper &crush)
 {
   int id = int_node(i->children[1]);
   string name = string_node(i->children[2]);
-  if (verbose) cout << "type " << id << " " << name << std::endl;
+  if (verbose) cout << "type " << id << " '" << name << "'" << std::endl;
   type_id[name] = id;
   crush.set_type_name(id, name.c_str());
 }
@@ -116,7 +125,7 @@ void parse_bucket(iter_t const& i, CrushWrapper &crush)
 
   int id = 0;  // none, yet!
   int alg = -1;
-  int hash = -1;
+  int hash = 0;
   set<int> used_items;
   int size = 0;
   
@@ -137,8 +146,8 @@ void parse_bucket(iter_t const& i, CrushWrapper &crush)
       else if (a == "straw")
 	alg = CRUSH_BUCKET_STRAW;
       else {
-	cerr << "unknown bucket alg '" << a << "'" << std::endl;
-	exit(1);
+	cerr << "unknown bucket alg '" << a << "'" << std::endl << std::endl;
+	usage();
       }
     }
     else if (tag == "hash") {
@@ -174,6 +183,8 @@ void parse_bucket(iter_t const& i, CrushWrapper &crush)
 
   int curpos = 0;
   float bucketweight = 0;
+  bool have_uniform_weight = false;
+  float uniform_weight = 0;
   for (unsigned p=3; p<i->children.size()-1; p++) {
     iter_t sub = i->children.begin() + p;
     string tag = string_node(sub->children[0]);
@@ -200,6 +211,21 @@ void parse_bucket(iter_t const& i, CrushWrapper &crush)
 	else
 	  assert(0);
       }
+      if (alg == CRUSH_BUCKET_UNIFORM) {
+	if (!have_uniform_weight) {
+	  have_uniform_weight = true;
+	  uniform_weight = weight;
+	} else {
+	  if (uniform_weight != weight) {
+	    cerr << "item '" << iname << "' in uniform bucket '" << name << "' has weight " << weight
+		 << " but previous item(s) have weight " << uniform_weight
+		 << "; uniform bucket items must all have identical weights." << std::endl;
+	    exit(1);
+	  }
+	}
+      }
+	  
+
       if (pos >= size) {
 	cerr << "item '" << iname << "' in bucket '" << name << "' has pos " << pos << " >= size " << size << std::endl;
 	exit(1);
@@ -529,6 +555,10 @@ static int decompile_crush_bucket_impl(int i,
   out << " {\n";
   out << "\tid " << i << "\t\t# do not change unnecessarily\n";
 
+  out << "\t# weight ";
+  print_fixedpoint(out, crush.get_bucket_weight(i));
+  out << "\n";
+
   int n = crush.get_bucket_size(i);
 
   int alg = crush.get_bucket_alg(i);
@@ -563,7 +593,7 @@ static int decompile_crush_bucket_impl(int i,
     print_fixedpoint(out, w);
     if (dopos) {
       if (alg == CRUSH_BUCKET_TREE)
-	out << " pos " << (j-1)/2;
+	out << " pos " << j;
       else
 	out << " pos " << j;
     }
@@ -744,15 +774,24 @@ void usage()
   cout << "   --compile|-c map.txt  compile a map from source\n";
   cout << "   [-o outfile [--clobber]]\n";
   cout << "                         specify output for for (de)compilation\n";
-  cout << "   --build --num_osd N layer1 ...\n";
+  cout << "   --build --num_osds N layer1 ...\n";
   cout << "                         build a new map, where each 'layer' is\n";
   cout << "                           'name (uniform|straw|list|tree) size'\n";
-  cout << "   --test mapfn          test a range of inputs on the map\n";
+  cout << "   -i mapfn --test       test a range of inputs on the map\n";
   cout << "      [--min-x x] [--max-x x] [--x x]\n";
   cout << "      [--min-rule r] [--max-rule r] [--rule r]\n";
   cout << "      [--num-rep n]\n";
   cout << "      [--weight|-w devno weight]\n";
   cout << "                         where weight is 0 to 1.0\n";
+  cout << "   -i mapfn --add-item id weight name [--loc type name ...]\n";
+  cout << "                         insert an item into the hierarchy at the\n";
+  cout << "                         given location\n";
+  cout << "   -i mapfn --remove-item name\n"
+       << "                         remove the given item\n";
+  cout << "   -i mapfn --reweight-item name weight\n";
+  cout << "                         reweight a given item (and adjust ancestor\n"
+       << "                         weights as needed)\n";
+  cout << "   -i mapfn --reweight   recalculate all bucket weights\n";
   exit(1);
 }
 
@@ -784,8 +823,17 @@ int main(int argc, const char **argv)
   bool compile = false;
   bool decompile = false;
   bool test = false;
+  bool verbose = false;
   const char *outfn = 0;
-  bool clobber = false;
+
+  bool reweight = false;
+  int add_item = -1;
+  float add_weight = 0;
+  const char *add_name = 0;
+  map<string,string> add_loc;
+  const char *remove_name = 0;		      
+  const char *reweight_name = 0;
+  float reweight_weight = 0;
 
   int build = 0;
   int num_osds =0;
@@ -796,22 +844,44 @@ int main(int argc, const char **argv)
   map<int, int> device_weight;
   DEFINE_CONF_VARS(usage);
 
+  vector<const char *> empty_args;  // we use -c, don't confuse the generic arg parsing
+  global_init(empty_args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
+	      CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
+  common_init_finish(g_ceph_context);
+
   FOR_EACH_ARG(args) {
-    if (CEPH_ARGPARSE_EQ("clobber", '\0')) {
-      clobber = true;
-    } else if (CEPH_ARGPARSE_EQ("decompile", 'd')) {
+    if (CEPH_ARGPARSE_EQ("decompile", 'd')) {
       CEPH_ARGPARSE_SET_ARG_VAL(&infn, OPT_STR);
       decompile = true;
+    } else if (CEPH_ARGPARSE_EQ("infn", 'i')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&infn, OPT_STR);
     } else if (CEPH_ARGPARSE_EQ("outfn", 'o')) {
       CEPH_ARGPARSE_SET_ARG_VAL(&outfn, OPT_STR);
+    } else if (CEPH_ARGPARSE_EQ("verbose", 'v')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&verbose, OPT_BOOL);
     } else if (CEPH_ARGPARSE_EQ("compile", 'c')) {
       CEPH_ARGPARSE_SET_ARG_VAL(&srcfn, OPT_STR);
       compile = true;
     } else if (CEPH_ARGPARSE_EQ("test", 't')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&infn, OPT_STR);
       test = true;
+    } else if (CEPH_ARGPARSE_EQ("reweight", '\0')) {
+      reweight = true;
+    } else if (CEPH_ARGPARSE_EQ("add_item", '\0')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&add_item, OPT_INT);
+      CEPH_ARGPARSE_SET_ARG_VAL(&add_weight, OPT_FLOAT);
+      CEPH_ARGPARSE_SET_ARG_VAL(&add_name, OPT_STR);
+    } else if (CEPH_ARGPARSE_EQ("loc", '\0')) {
+      const char *type, *name;
+      CEPH_ARGPARSE_SET_ARG_VAL(&type, OPT_STR);
+      CEPH_ARGPARSE_SET_ARG_VAL(&name, OPT_STR);
+      add_loc[type] = name;
+    } else if (CEPH_ARGPARSE_EQ("remove_item", '\0')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&remove_name, OPT_STR);
+    } else if (CEPH_ARGPARSE_EQ("reweight_item", '\0')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&reweight_name, OPT_STR);
+      CEPH_ARGPARSE_SET_ARG_VAL(&reweight_weight, OPT_FLOAT);      
     } else if (CEPH_ARGPARSE_EQ("verbose", 'v')) {
-      verbose++;
+      verbose = true;
     } else if (CEPH_ARGPARSE_EQ("build", '\0')) {
       CEPH_ARGPARSE_SET_ARG_VAL(&build, OPT_BOOL);
     } else if (CEPH_ARGPARSE_EQ("num_osds", '\0')) {
@@ -855,7 +925,8 @@ int main(int argc, const char **argv)
   }
   if (decompile + compile + build > 1)
     usage();
-  if (!compile && !decompile && !build && !test)
+  if (!compile && !decompile && !build && !test && !reweight && add_item < 0 &&
+      !remove_name && !reweight_name)
     usage();
 
   /*
@@ -865,13 +936,15 @@ int main(int argc, const char **argv)
   */
 
   CrushWrapper crush;
+  bool modified = false;
 
   if (infn) {
     bufferlist bl;
-    int r = bl.read_file(infn);
+    std::string error;
+    int r = bl.read_file(infn, &error);
     if (r < 0) {
-      char buf[80];
-      cerr << me << ": error reading '" << infn << "': " << strerror_r(-r, buf, sizeof(buf)) << std::endl;
+      cerr << me << ": error reading '" << infn << "': " 
+	   << error << std::endl;
       exit(1);
     }
     bufferlist::iterator p = bl.begin();
@@ -898,8 +971,7 @@ int main(int argc, const char **argv)
     crush.finalize();
     if (r < 0) 
       exit(1);
-    if (!outfn)
-      cout << me << " successfully compiled '" << srcfn << "'.  Use -o file to write it out." << std::endl;
+    modified = true;
   }
 
   if (build) {
@@ -932,14 +1004,14 @@ int main(int argc, const char **argv)
       crush.set_type_name(type, l.name);
 
       int buckettype = -1;
-      for (int i = 0; i < (int)(sizeof(bucket_types)/sizeof(bucket_types[0])); i++)
-	if (strcmp(l.buckettype, bucket_types[i].name) == 0) {
+      for (int i = 0; bucket_types[i].name; i++)
+	if (l.buckettype && strcmp(l.buckettype, bucket_types[i].name) == 0) {
 	  buckettype = bucket_types[i].type;
 	  break;
 	}
       if (buckettype < 0) {
-	cerr << "unknown bucket type '" << l.buckettype << "'" << std::endl;
-	exit(1);
+	cerr << "unknown bucket type '" << l.buckettype << "'" << std::endl << std::endl;
+	usage();
       }
 
       // build items
@@ -1006,11 +1078,64 @@ int main(int argc, const char **argv)
     crush.finalize();
     dout(0) << "crush max_devices " << crush.crush->max_devices << dendl;
 
-    if (!outfn)
-      cout << me << " successfully built map.  Use -o file to write it out." << std::endl;
+    modified = true;
   }
-  if (compile || build) {
-    if (outfn) {
+
+  if (reweight_name) {
+    cout << me << " reweighting item " << reweight_name << " to " << reweight_weight << std::endl;
+    int r;
+    if (!crush.name_exists(reweight_name)) {
+      cerr << " name " << reweight_name << " dne" << std::endl;
+      r = -ENOENT;
+    } else {
+      int item = crush.get_item_id(reweight_name);
+      r = crush.adjust_item_weightf(item, reweight_weight);
+    }
+    if (r == 0)
+      modified = true;
+    else {
+      cerr << me << " " << cpp_strerror(r) << std::endl;
+      return r;
+    }
+        
+  }
+  if (remove_name) {
+    cout << me << " removing item " << remove_name << std::endl;
+    int r;
+    if (!crush.name_exists(remove_name)) {
+      cerr << " name " << remove_name << " dne" << std::endl;
+      r = -ENOENT;
+    } else {
+      int remove_item = crush.get_item_id(remove_name);
+      r = crush.remove_item(remove_item);
+    }
+    if (r == 0)
+      modified = true;
+    else {
+      cerr << me << " " << cpp_strerror(r) << std::endl;
+      return r;
+    }
+  }
+  if (add_item >= 0) {
+    cout << me << " adding item " << add_item << " weight " << add_weight
+	 << " at " << add_loc << std::endl;
+    int r = crush.insert_item(add_item, (int)(add_weight * (float)0x10000), add_name, add_loc);
+    if (r == 0)
+      modified = true;
+    else {
+      cerr << me << " " << cpp_strerror(r) << std::endl;
+      return r;
+    }
+  }
+  if (reweight) {
+    crush.reweight();
+    modified = true;
+  }
+
+  if (modified) {
+    if (!outfn) {
+      cout << me << " successfully built or modified map.  Use '-o <file>' to write it out." << std::endl;
+    } else {
       bufferlist bl;
       crush.encode(bl);
       int r = bl.write_file(outfn);
@@ -1046,7 +1171,8 @@ int main(int argc, const char **argv)
       for (int x = min_x; x <= max_x; x++) {
 	vector<int> out;
 	crush.do_rule(r, x, out, num_rep, -1, weight);
-	//cout << "rule " << r << " x " << x << " " << out << std::endl;
+	if (verbose)
+	  cout << "rule " << r << " x " << x << " " << out << std::endl;
 	for (unsigned i = 0; i < out.size(); i++)
 	  per[out[i]]++;
 	sizes[out.size()]++;
@@ -1054,7 +1180,7 @@ int main(int argc, const char **argv)
       for (unsigned i = 0; i < per.size(); i++)
 	cout << " device " << i << ":\t" << per[i] << std::endl;
       for (map<int,int>::iterator p = sizes.begin(); p != sizes.end(); p++)
-	cout << " num results " << p->first << ":\t" << p->second << std::endl;
+	cout << " result size " << p->first << "x:\t" << p->second << std::endl;
     }
   }
 

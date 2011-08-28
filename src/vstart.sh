@@ -177,11 +177,6 @@ else
         mds log max segments = 2'
 fi
 
-if [ "$standby" -eq 1 ]; then
-    echo "standby got set"
-    CEPH_NUM_MDS=$(($CEPH_NUM_MDS * 2))
-fi
-
 if [ -n "$MON_ADDR" ]; then
 	CMON_ARGS=" -m "$MON_ADDR
 	COSD_ARGS=" -m "$MON_ADDR
@@ -254,17 +249,17 @@ DAEMONOPTS="
 	log file = out/\$host
 	log per instance = true
 	log sym history = 100
-        profiling logger = true
-	profiling logger dir = log
+        admin socket = out/asok.\$name
 	chdir = \"\"
 	pid file = out/\$name.pid
+        heartbeat file = out/\$name.heartbeat
 "
 
 
 if [ "$start_mon" -eq 1 ]; then
 	if [ "$new" -eq 1 ]; then
 	# build and inject an initial osd map
-		$CEPH_BIN/osdmaptool --clobber --createsimple $CEPH_NUM_OSD $osdmap_fn --pg_bits 2 --pgp_bits 4
+		$CEPH_BIN/osdmaptool --clobber --createsimple $CEPH_NUM_OSD $osdmap_fn --pg_bits 2 --pgp_bits 4 -c $conf
 	fi
 
 	if [ "$new" -eq 1 ]; then
@@ -283,20 +278,18 @@ EOF
 $DAEMONOPTS
 $CMDSDEBUG
         mds debug frag = true
+        mds debug auth pins = true
+        mds debug subtrees = true
 [osd]
 $DAEMONOPTS
         osd class tmp = out
+        osd class dir = .libs
         osd scrub load threshold = 5.0
 $COSDDEBUG
 [mon]
 $DAEMONOPTS
 $CMONDEBUG
 
-[group everyone]
-	addr = 0.0.0.0/0
-
-[mount /]
-	allow = %everyone
 EOF
 		fi
 
@@ -354,9 +347,6 @@ EOF
 		done
 		sleep 1
 	fi
-
-	# load classes
-	$CEPH_BIN/cclass -c $conf -a -L .libs
 fi
 
 rm $osdmap_fn
@@ -370,7 +360,7 @@ if [ "$start_osd" -eq 1 ]; then
 		    cat <<EOF >> $conf
 [osd.$osd]
         osd data = dev/osd$osd
-        osd journal = dev/osd$osd/journal
+        osd journal = dev/osd$osd.journal
         osd journal size = 100
 EOF
 		    [ "$cephx" -eq 1 ] && cat <<EOF >> $conf
@@ -378,18 +368,14 @@ EOF
 EOF
 	    fi
 	    echo mkfs osd$osd
-	    cmd="$SUDO $CEPH_BIN/cosd -i $osd $ARGS --mkfs"
+	    cmd="$SUDO $CEPH_BIN/cosd -i $osd $ARGS --mkfs --mkkey"
 	    echo $cmd
 	    $cmd
 
 	    if [ "$cephx" -eq 1 ]; then
 		key_fn=dev/osd$osd/keyring
-		$SUDO $CEPH_BIN/cauthtool --create-keyring --gen-key --name=osd.$osd \
-		    --cap mon 'allow *' \
-		    --cap osd 'allow *' \
-		    $key_fn
 		echo adding osd$osd key to auth repository
-		$SUDO $CEPH_ADM -i $key_fn auth add osd.$osd
+		$SUDO $CEPH_ADM -i $key_fn auth add osd.$osd osd "allow *" mon "allow rwx"
 	    fi
 	fi
 	echo start osd$osd
@@ -398,10 +384,16 @@ EOF
 fi
 
 # mds
+if [ "$smallmds" -eq 1 ]; then
+    cat <<EOF >> $conf
+[mds]
+	mds log max segments = 2
+	mds cache size = 10000
+EOF
+fi
+
 if [ "$start_mds" -eq 1 ]; then
     mds=0
-    last_mds_name=a
-    set_standby=0
     for name in a b c d e f g h i j k l m n o p
     do
 	if [ "$new" -eq 1 ]; then
@@ -410,42 +402,37 @@ if [ "$start_mds" -eq 1 ]; then
 	    	cat <<EOF >> $conf
 [mds.$name]
 EOF
-		if [ "$smallmds" -eq 1 ]; then
-		    cat <<EOF >> $conf
-	mds log max segments = 2
-	mds cache size = 10000
-EOF
-		fi
 		if [ "$cephx" -eq 1 ]; then
 	    	    cat <<EOF >> $conf
         keyring = $key_fn
 EOF
 		fi
 		if [ "$standby" -eq 1 ]; then
-		    echo "noticing standby set"
-		    if [ "$set_standby" -eq 1 ]; then
-			cat <<EOF >> $conf
+		    cat <<EOF >> $conf
+       mds standby for rank = $mds
+[mds.${name}s]
+        keyring = dev/mds.${name}s.keyring
         mds standby replay = true
-        mds standby for name = $last_mds_nama
+        mds standby for name = ${name}
 EOF
-			set_standby=0
-		    else
-			set_standby=1
-		    fi
 		fi
 	    fi
-	    $SUDO $CEPH_BIN/cauthtool --create-keyring --gen-key --name=mds.$name \
-		--cap mon 'allow *' \
-		--cap osd 'allow *' \
-		--cap mds 'allow' \
-		$key_fn
-	    $SUDO $CEPH_ADM -i $key_fn auth add mds.$name
+	    $SUDO $CEPH_BIN/cauthtool --create-keyring --gen-key --name=mds.$name $key_fn
+	    $SUDO $CEPH_ADM -i $key_fn auth add mds.$name mon 'allow *' osd 'allow *' mds 'allow'
+	    if [ "$standby" -eq 1 ]; then
+		    $SUDO $CEPH_BIN/cauthtool --create-keyring --gen-key --name=mds.${name}s \
+			dev/mds.${name}s.keyring
+                    $SUDO $CEPH_ADM -i dev/mds.${name}s.keyring auth add mds.${name}s \
+			mon 'allow *' osd 'allow *' mds 'allow'
+	    fi
 	fi
 	
 	run 'mds' $CEPH_BIN/cmds -i $name $ARGS $CMDS_ARGS
+	if [ "$standby" -eq 1 ]; then
+	    run 'mds' $CEPH_BIN/cmds -i ${name}s $ARGS $CMDS_ARGS
+	fi
 	
 	mds=$(($mds + 1))
-	last_mds_name=$name
 	[ $mds -eq $CEPH_NUM_MDS ] && break
 
 #valgrind --tool=massif $CEPH_BIN/cmds $ARGS --mds_log_max_segments 2 --mds_thrash_fragments 0 --mds_thrash_exports 0 > m  #--debug_ms 20

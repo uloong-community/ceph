@@ -363,15 +363,17 @@ public:
   void merge(list<CDir*>& subs, list<Context*>& waiters, bool replay);
 
   bool should_split() {
-    return (int)get_num_head_items() > g_conf.mds_bal_split_size;
+    return (int)get_num_head_items() > g_conf->mds_bal_split_size;
   }
   bool should_merge() {
-    return (int)get_num_head_items() < g_conf.mds_bal_merge_size;
+    return (int)get_num_head_items() < g_conf->mds_bal_merge_size;
   }
 
 private:
+  void prepare_new_fragment(bool replay);
+  void prepare_old_fragment(bool replay);
   void steal_dentry(CDentry *dn);  // from another dir.  used by merge/split.
-  void purge_stolen(list<Context*>& waiters, bool replay);
+  void finish_old_fragment(list<Context*>& waiters, bool replay);
   void init_fragment_pins();
 
 
@@ -546,7 +548,6 @@ public:
 
   // -- auth pins --
   bool can_auth_pin() { return is_auth() && !(is_frozen() || is_freezing()); }
-  int is_auth_pinned() { return auth_pins; }
   int get_cum_auth_pins() { return auth_pins + nested_auth_pins; }
   int get_auth_pins() { return auth_pins; }
   int get_nested_auth_pins() { return nested_auth_pins; }
@@ -554,7 +555,7 @@ public:
   void auth_pin(void *who);
   void auth_unpin(void *who);
 
-  void adjust_nested_auth_pins(int inc, int dirinc);
+  void adjust_nested_auth_pins(int inc, int dirinc, void *by);
   void verify_fragstat();
 
   int get_nested_anchors() { return nested_anchors; }
@@ -569,26 +570,7 @@ public:
   void _freeze_dir();
   void unfreeze_dir();
 
-  void maybe_finish_freeze() {
-    if (auth_pins != 1 ||
-	dir_auth_pins != 0)
-      return;
-    // we can freeze the _dir_ even with nested pins...
-    if (state_test(STATE_FREEZINGDIR)) {
-      _freeze_dir();
-      auth_unpin(this);
-      finish_waiting(WAIT_FROZEN);
-    }
-    if (nested_auth_pins != 0) 
-      return;
-    if (!is_subtree_root() && inode->is_frozen())
-      return;
-    if (state_test(STATE_FREEZINGTREE)) {
-      _freeze_tree();
-      auth_unpin(this);
-      finish_waiting(WAIT_FROZEN);
-    }
-  }
+  void maybe_finish_freeze();
 
   bool is_freezing() { return is_freezing_tree() || is_freezing_dir(); }
   bool is_freezing_tree();

@@ -33,7 +33,7 @@ using namespace std;
 
 #include "common/ceph_argparse.h"
 #include "common/Timer.h"
-#include "common/common_init.h"
+#include "global/global_init.h"
 
 extern const CompatSet::Feature ceph_mon_feature_compat[];
 extern const CompatSet::Feature ceph_mon_feature_ro_compat[];
@@ -62,8 +62,7 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, CEPH_ENTITY_TYPE_MON, CODE_ENVIRONMENT_DAEMON, 0);
-  keyring_init(&g_conf);
+  global_init(args, CEPH_ENTITY_TYPE_MON, CODE_ENVIRONMENT_DAEMON, 0);
 
   FOR_EACH_ARG(args) {
     if (CEPH_ARGPARSE_EQ("mkfs", '\0')) {
@@ -76,43 +75,51 @@ int main(int argc, const char **argv)
       usage();
   }
 
-  if (g_conf.mon_data.empty()) {
+  if (g_conf->mon_data.empty()) {
     cerr << "must specify '--mon-data=foo' data path" << std::endl;
     usage();
   }
 
   // -- mkfs --
   if (mkfs) {
-    if (g_conf.monmap.empty() || !osdmapfn)
+    common_init_finish(g_ceph_context);
+    if (g_conf->monmap.empty() || !osdmapfn)
       usage();
 
     // make sure it doesn't already exist
         /*
     struct stat st;
-    if (::lstat(g_conf.mon_data.c_str(), &st) == 0) {
-      cerr << "monfs dir " << g_conf.mon_data << " already exists; remove it first" << std::endl;
+    if (::lstat(g_conf->mon_data.c_str(), &st) == 0) {
+      cerr << "monfs dir " << g_conf->mon_data << " already exists; remove it first" << std::endl;
       usage();
     }
 	*/
 
     // load monmap
     bufferlist monmapbl, osdmapbl;
-    int err = monmapbl.read_file(g_conf.monmap.c_str());
-    if (err < 0)
+    std::string error;
+    int err = monmapbl.read_file(g_conf->monmap.c_str(), &error);
+    if (err < 0) {
+      cout << argv[0] << ": error reading " << g_conf->monmap.c_str() << ": "
+	   << error << std::endl;
       exit(1);
-    MonMap monmap;
+    }
+    MonMap monmap(ceph_clock_now(g_ceph_context));
     monmap.decode(monmapbl);
     
-    err = osdmapbl.read_file(osdmapfn);
-    if (err < 0)
+    err = osdmapbl.read_file(osdmapfn, &error);
+    if (err < 0) {
+      cout << argv[0] << ": error reading " << osdmapfn << ": "
+	   << error << std::endl;
       exit(1);
+    }
 
     // go
-    MonitorStore store(g_conf.mon_data);
-    Monitor mon(g_conf.name.get_id(), &store, 0, &monmap);
+    MonitorStore store(g_conf->mon_data);
+    Monitor mon(g_ceph_context, g_conf->name.get_id(), &store, 0, &monmap);
     mon.mkfs(osdmapbl);
-    cout << argv[0] << ": created monfs at " << g_conf.mon_data 
-	 << " for " << g_conf.name << std::endl;
+    cout << argv[0] << ": created monfs at " << g_conf->mon_data 
+	 << " for " << g_conf->name << std::endl;
     return 0;
   }
 
@@ -121,11 +128,11 @@ int main(int argc, const char **argv)
 			 ceph_mon_feature_incompat);
   CompatSet ondisk_features;
 
-  MonitorStore store(g_conf.mon_data);
+  MonitorStore store(g_conf->mon_data);
   err = store.mount();
   if (err < 0) {
     char buf[80];
-    cerr << "problem opening monitor store in " << g_conf.mon_data << ": " << strerror_r(-err, buf, sizeof(buf)) << std::endl;
+    cerr << "problem opening monitor store in " << g_conf->mon_data << ": " << strerror_r(-err, buf, sizeof(buf)) << std::endl;
     exit(1);
   }
 
@@ -169,9 +176,11 @@ int main(int argc, const char **argv)
   // inject new monmap?
   if (inject_monmap) {
     bufferlist bl;
-    int r = bl.read_file(inject_monmap);
+    std::string error;
+    int r = bl.read_file(inject_monmap, &error);
     if (r) {
-      cerr << "unable to read monmap from " << inject_monmap << std::endl;
+      cerr << "unable to read monmap from " << inject_monmap << ": "
+	   << error << std::endl;
       exit(1);
     }
 
@@ -181,7 +190,7 @@ int main(int argc, const char **argv)
     v++;
 
     // set the version
-    MonMap tmp;
+    MonMap tmp(ceph_clock_now(g_ceph_context));
     tmp.decode(bl);
     if (tmp.get_epoch() != v) {
       cout << "changing monmap epoch from " << tmp.get_epoch() << " to " << v << std::endl;
@@ -204,7 +213,7 @@ int main(int argc, const char **argv)
 
 
   // monmap?
-  MonMap monmap;
+  MonMap monmap(ceph_clock_now(g_ceph_context));
   {
     bufferlist latest;
     store.get_bl_ss(latest, "monmap/latest", 0);
@@ -221,17 +230,17 @@ int main(int argc, const char **argv)
     assert(v == monmap.get_epoch());
   }
 
-  if (!monmap.contains(g_conf.name.get_id())) {
-    cerr << g_conf.name << " does not exist in monmap" << std::endl;
+  if (!monmap.contains(g_conf->name.get_id())) {
+    cerr << g_conf->name << " does not exist in monmap" << std::endl;
     exit(1);
   }
 
-  entity_addr_t ipaddr = monmap.get_addr(g_conf.name.get_id());
+  entity_addr_t ipaddr = monmap.get_addr(g_conf->name.get_id());
   entity_addr_t conf_addr;
   std::vector <std::string> my_sections;
-  g_conf.get_my_sections(my_sections);
+  g_conf->get_my_sections(my_sections);
   std::string mon_addr_str;
-  if (g_conf.get_val_from_conf_file(my_sections, "mon addr",
+  if (g_conf->get_val_from_conf_file(my_sections, "mon addr",
 				    mon_addr_str, true) == 0)
   {
     if (conf_addr.parse(mon_addr_str.c_str()) && (ipaddr != conf_addr)) {
@@ -242,25 +251,27 @@ int main(int argc, const char **argv)
   }
 
   // bind
-  SimpleMessenger *messenger = new SimpleMessenger();
+  SimpleMessenger *messenger = new SimpleMessenger(g_ceph_context);
+  int rank = monmap.get_rank(g_conf->name.get_id());
 
-  int rank = monmap.get_rank(g_conf.name.get_id());
-
-  cout << "starting " << g_conf.name << " rank " << rank
-       << " at " << monmap.get_addr(g_conf.name.get_id())
-       << " mon_data " << g_conf.mon_data
+  cout << "starting " << g_conf->name << " rank " << rank
+       << " at " << monmap.get_addr(g_conf->name.get_id())
+       << " mon_data " << g_conf->mon_data
        << " fsid " << monmap.get_fsid()
        << std::endl;
-  err = messenger->bind(monmap.get_addr(g_conf.name.get_id()), 0);
+  err = messenger->bind(monmap.get_addr(g_conf->name.get_id()), 0);
   if (err < 0)
     return 1;
 
   // start monitor
   messenger->register_entity(entity_name_t::MON(rank));
   messenger->set_default_send_priority(CEPH_MSG_PRIO_HIGH);
-  Monitor *mon = new Monitor(g_conf.name.get_id(), &store, messenger, &monmap);
+  Monitor *mon = new Monitor(g_ceph_context, g_conf->name.get_id(), &store, messenger, &monmap);
 
-  messenger->start(g_conf.daemonize);
+  global_init_daemonize(g_ceph_context, 0);
+  common_init_finish(g_ceph_context);
+  global_init_chdir(g_ceph_context);
+  messenger->start();
 
   uint64_t supported =
     CEPH_FEATURE_UID |

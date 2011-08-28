@@ -17,13 +17,16 @@
 
 extern struct ceph_file_layout g_default_file_layout;
 
+#include <iosfwd>
 #include <vector>
 #include <map>
+#include <set>
 
 #include "common/ConfUtils.h"
 #include "common/entity_name.h"
 #include "common/Mutex.h"
-#include "include/assert.h"
+#include "include/assert.h" // TODO: remove
+#include "common/config_obs.h"
 #include "msg/msg_types.h"
 
 #define OSD_REP_PRIMARY 0
@@ -31,31 +34,88 @@ extern struct ceph_file_layout g_default_file_layout;
 #define OSD_REP_CHAIN   2
 
 class config_option;
+class CephContext;
 
 extern const char *CEPH_CONF_FILE_DEFAULT;
 
-enum log_to_stderr_t {
-  LOG_TO_STDERR_NONE = 0,
-  LOG_TO_STDERR_SOME = 1,
-  LOG_TO_STDERR_ALL = 2,
-};
+#define LOG_TO_STDERR_NONE 0
+#define LOG_TO_STDERR_SOME 1
+#define LOG_TO_STDERR_ALL 2
 
-struct md_config_t
-{
+/** This class represents the current Ceph configuration.
+ *
+ * For Ceph daemons, this is the daemon configuration.  Log levels, caching
+ * settings, btrfs settings, and so forth can all be found here.  For libceph
+ * and librados users, this is the configuration associated with their context.
+ *
+ * For information about how this class is loaded from a configuration file,
+ * see common/ConfUtils.
+ *
+ * ACCESS
+ *
+ * There are two ways to read the ceph context-- the old way and the new way.
+ * In the old way, code would simply read the public variables of the
+ * configuration, without taking a lock. In the new way, code registers a
+ * configuration obserever which receives callbacks when a value changes. These
+ * callbacks take place under the md_config_t lock.
+ *
+ * To prevent serious problems resulting from thread-safety issues, we disallow
+ * changing std::string configuration values after
+ * md_config_t::internal_safe_to_start_threads becomes true. You can still
+ * change integer or floating point values, however.
+ *
+ * FIXME: really we shouldn't allow changing integer or floating point values
+ * while another thread is reading them, either.
+ */
+class md_config_t {
 public:
+  /* Maps configuration options to the observer listening for them. */
+  typedef std::multimap <std::string, md_config_obs_t*> obs_map_t;
+
+  /* Set of configuration options that have changed since the last
+   * apply_changes */
+  typedef std::set < std::string > changed_set_t;
+
+  // Create a new md_config_t structure.
   md_config_t();
   ~md_config_t();
 
+  // Adds a new observer to this configuration. You can do this at any time,
+  // but it will only receive notifications for the changes that happen after
+  // you attach it, obviously.
+  //
+  // Most developers will probably attach their observers after global_init,
+  // but before anyone can call injectargs.
+  //
+  // The caller is responsible for allocating observers.
+  void add_observer(md_config_obs_t* observer_);
+
+  // Remove an observer from this configuration.
+  // This doesn't delete the observer! If you allocated it with new(),
+  // you need to delete it yourself.
+  // This function will assert if you try to delete an observer that isn't
+  // there.
+  void remove_observer(md_config_obs_t* observer_);
+
   // Parse a config file
-  int parse_config_files(const std::list<std::string> &conf_files,
-			 std::deque<std::string> *parse_errors);
+  int parse_config_files(const char *conf_files,
+			 std::deque<std::string> *parse_errors, int flags);
 
   // Absorb config settings from the environment
   void parse_env();
 
   // Absorb config settings from argv
-  void parse_argv_part2(std::vector<const char*>& args);
-  void parse_argv(std::vector<const char*>& args);
+  int parse_argv(std::vector<const char*>& args);
+
+  // Expand all metavariables. Make any pending observer callbacks.
+  void apply_changes(std::ostringstream *oss);
+
+  // Called by the Ceph daemons to make configuration changes at runtime
+  int injectargs(const std::string &s, std::ostringstream *oss);
+
+  // Set a configuration value, or crash
+  // Metavariables will be expanded.
+  void set_val_or_die(const char *key, const char *val);
 
   // Set a configuration value.
   // Metavariables will be expanded.
@@ -66,57 +126,56 @@ public:
   int get_val(const char *key, char **buf, int len) const;
 
   // Return a list of all the sections that the current entity is a member of.
-  void get_my_sections(std::vector <std::string> &sections);
+  void get_my_sections(std::vector <std::string> &sections) const;
 
   // Return a list of all sections
-  int get_all_sections(std::vector <std::string> &sections);
+  int get_all_sections(std::vector <std::string> &sections) const;
 
   // Get a value from the configuration file that we read earlier.
   // Metavariables will be expanded if emeta is true.
   int get_val_from_conf_file(const std::vector <std::string> &sections,
 		   const char *key, std::string &out, bool emeta) const;
 
-  // Perform metavariable expansion on all the data members of md_config_t.
-  void expand_all_meta();
+private:
+  int parse_injectargs(std::vector<const char*>& args,
+		      std::ostringstream *oss);
+  int parse_config_files_impl(const std::list<std::string> &conf_files,
+		   std::deque<std::string> *parse_errors);
+
+  // Private function for setting a default for a config option
+  void set_val_from_default(const config_option *opt);
+
+  int set_val_impl(const char *val, const config_option *opt);
+  int set_val_raw(const char *val, const config_option *opt);
 
   // Expand metavariables in the provided string.
   // Returns true if any metavariables were found and expanded.
   bool expand_meta(std::string &val) const;
 
-private:
-  // Private function for setting a default for a config option
-  void set_val_from_default(const config_option *opt);
-
-  int set_val_impl(const char *val, const config_option *opt);
-
   // The configuration file we read, or NULL if we haven't read one.
   ConfFile cf;
+
+  /** A lock that protects the md_config_t internals. It is
+   * recursive, for simplicity.
+   * It is best if this lock comes first in the lock hierarchy. We will
+   * hold this lock when calling configuration observers.  */
+  mutable Mutex lock;
+
+  obs_map_t observers;
+  changed_set_t changed;
 
 public:
   std::string host;
 
   int num_client;
 
-  //bool mkfs;
-
   std::string monmap;
   std::string mon_host;
   bool daemonize;
 
-  //profiling
-  bool tcmalloc_profiler_run;
-  int profiler_allocation_interval;
-  int profiler_highwater_interval;
-
-  // profiling logger
-  bool profiling_logger;
-  int profiling_logger_interval;
-  bool profiling_logger_calc_variance;
-  std::string profiling_logger_subdir;
-  std::string profiling_logger_dir;
+  std::string admin_socket;
 
   std::string log_file;
-  std::string log_dir;
   std::string log_sym_dir;
   int log_sym_history;
 
@@ -139,6 +198,7 @@ public:
   int debug_context;
   int debug_mds;
   int debug_mds_balancer;
+  int debug_mds_locker;
   int debug_mds_log;
   int debug_mds_log_expire;
   int debug_mds_migrator;
@@ -162,14 +222,16 @@ public:
   int debug_tp;
   int debug_auth;
   int debug_finisher;
+  int debug_heartbeatmap;
 
   // auth
   std::string key;
   std::string keyfile;
   std::string keyring;
 
-  // buffer
-  bool buffer_track_alloc;
+  // heartbeat
+  int heartbeat_interval;  // seconds
+  std::string heartbeat_file;
 
   // messenger
 
@@ -218,6 +280,8 @@ public:
   double paxos_min_wait;
   double paxos_observer_timeout;
 
+  double clock_offset;
+
   // auth
   std::string auth_supported;
   double auth_mon_ticket_ttl;
@@ -252,6 +316,9 @@ public:
 
   int      client_notify_timeout;
 
+  // fuse
+  bool fuse_use_invalidate_cb;
+
   // objecter
   double objecter_mon_retry_interval;
   double objecter_tick_interval;
@@ -262,6 +329,7 @@ public:
   bool  journaler_allow_split_entries;
   int   journaler_write_head_interval;
   int   journaler_prefetch_periods;
+  int   journaler_prezero_periods;
   double journaler_batch_interval;
   uint64_t journaler_batch_max;
 
@@ -342,9 +410,12 @@ public:
   bool mds_verify_scatter;
   bool mds_debug_scatterstat;
   bool mds_debug_frag;
+  bool mds_debug_auth_pins;
+  bool mds_debug_subtrees;
   int mds_kill_mdstable_at;
   int mds_kill_export_at;
   int mds_kill_import_at;
+  int mds_kill_link_at;
   int mds_kill_rename_at;
 
   bool mds_wipe_sessions;
@@ -362,8 +433,6 @@ public:
   int osd_journal_size;  // in mb
   int osd_max_write_size; // in MB
   bool osd_balance_reads;
-  int osd_flash_crowd_iat_threshold;  // flash crowd interarrival time threshold in ms
-  double osd_flash_crowd_iat_alpha;
 
   int  osd_shed_reads;
   double osd_shed_reads_min_latency;
@@ -393,6 +462,14 @@ public:
   int   osd_disk_threads;
   int   osd_recovery_threads;
 
+  int   osd_op_thread_timeout;
+  int   osd_backlog_thread_timeout;
+  int   osd_recovery_thread_timeout;
+  int   osd_snap_trim_thread_timeout;
+  int   osd_scrub_thread_timeout;
+  int   osd_scrub_finalize_thread_timeout;
+  int   osd_remove_thread_timeout;
+
   float   osd_age;
   int   osd_age_time;
   int   osd_heartbeat_interval;
@@ -404,6 +481,7 @@ public:
   int   osd_min_down_reports;
   int   osd_replay_window;
   bool  osd_preserve_trimmed_log;
+  bool  osd_auto_mark_unfound_lost;
 
   float osd_recovery_delay_start;
   int osd_recovery_max_active;
@@ -415,7 +493,7 @@ public:
 
   double osd_class_error_timeout;
   double osd_class_timeout;
-  std::string osd_class_tmp;
+  std::string osd_class_dir;
 
   int osd_max_scrubs;
   float osd_scrub_load_threshold;
@@ -425,6 +503,7 @@ public:
   bool osd_check_for_log_corruption;  // bleh
 
   bool osd_use_stale_snap;
+  std::string osd_rollback_to_cluster_snap;
 
   uint32_t osd_max_notify_timeout;
 
@@ -439,6 +518,7 @@ public:
   bool filestore_btrfs_snap;
   bool filestore_btrfs_clone_range;
   bool filestore_fsync_flushes_journal_data;
+  bool filestore_fiemap;
   bool filestore_flusher;
   int filestore_flusher_max_fds;
   bool filestore_sync_flush;
@@ -450,7 +530,9 @@ public:
   int filestore_queue_committing_max_ops;
   int filestore_queue_committing_max_bytes;
   int filestore_op_threads;
+  int filestore_op_thread_timeout;
   float filestore_commit_timeout;
+  int filestore_fiemap_threshold;
 
   // journal
   bool journal_dio;
@@ -473,12 +555,20 @@ public:
   int   bdev_fake_mb;
   int   bdev_fake_max_mb;
 
+  // rgw
+  int   rgw_log;
+  bool  rgw_cache_enabled;
+  int   rgw_cache_lru_size;
+  string rgw_socket_path;
+  int rgw_op_thread_timeout;
+
+  // This will be set to true when it is safe to start threads.
+  // Once it is true, it will never change.
+  bool internal_safe_to_start_threads;
 };
 
-extern md_config_t g_conf;
-
 typedef enum {
-	OPT_NONE, OPT_INT, OPT_LONGLONG, OPT_STR, OPT_DOUBLE, OPT_FLOAT, OPT_BOOL,
+	OPT_INT, OPT_LONGLONG, OPT_STR, OPT_DOUBLE, OPT_FLOAT, OPT_BOOL,
 	OPT_ADDR, OPT_U32, OPT_U64
 } opt_type_t;
 
@@ -487,13 +577,12 @@ bool ceph_resolve_file_search(const std::string& filename_list,
 
 struct config_option {
   const char *name;
+  opt_type_t type;
   size_t md_conf_off;
 
   const char *def_str;
   long long def_longlong;
   double def_double;
-
-  opt_type_t type;
 
   // Given a configuration, return a pointer to this option inside
   // that configuration.
@@ -501,7 +590,5 @@ struct config_option {
 
   const void *conf_ptr(const md_config_t *conf) const;
 };
-
-#include "common/debug.h"
 
 #endif

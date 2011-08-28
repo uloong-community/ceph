@@ -3,10 +3,6 @@
 #ifndef CEPH_MDSTYPES_H
 #define CEPH_MDSTYPES_H
 
-#ifndef __STDC_FORMAT_MACROS
-#define __STDC_FORMAT_MACROS
-#endif
-
 #include <inttypes.h>
 #include <math.h>
 #include <ostream>
@@ -15,6 +11,7 @@
 using namespace std;
 
 #include "common/config.h"
+#include "common/Clock.h"
 #include "common/DecayCounter.h"
 #include "include/Context.h"
 
@@ -138,6 +135,13 @@ struct frag_info_t : public scatter_info_t {
     }
     nfiles += cur.nfiles - acc.nfiles;
     nsubdirs += cur.nsubdirs - acc.nsubdirs;
+  }
+
+  void add(const frag_info_t& other) {
+    if (other.mtime > mtime)
+      mtime = other.mtime;
+    nfiles += other.nfiles;
+    nsubdirs += other.nsubdirs;
   }
 
   void encode(bufferlist &bl) const {
@@ -426,6 +430,14 @@ struct inode_t {
   bool is_file()    const { return (mode & S_IFMT) == S_IFREG; }
 
   bool is_truncating() const { return (truncate_pending > 0); }
+  void truncate(uint64_t old_size, uint64_t new_size) {
+    truncate_from = old_size;
+    size = new_size;
+    rstat.rbytes = new_size;
+    truncate_size = size;
+    truncate_seq++;
+    truncate_pending++;
+  }
 
   uint64_t get_layout_size_increment() {
     return layout.fl_object_size * layout.fl_stripe_count;
@@ -810,22 +822,9 @@ struct cap_reconnect_t {
     ::encode_nohead(flockbl, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    decode_path(path, bl);
+    ::decode(path, bl);
     ::decode(capinfo, bl);
     ::decode_nohead(capinfo.flock_len, flockbl, bl);
-  }
-private:
-  void decode_path(std::string &path, bufferlist::iterator& p) {
-    // Bypass the check for embedded NULLs by decoding into a raw byte buffer.
-    // We sometimes get paths with embedded NULLs from old kernel clients.
-    __u32 len;
-    ::decode(len, p);
-    if (len > PATH_MAX)
-      throw buffer::malformed_input("cap_reconnect_t::decode_path: PATH too long!");
-    char str[len + 1];
-    memset(str, 0, sizeof(str));
-    p.copy(len, str);
-    path = str;
   }
 };
 WRITE_CLASS_ENCODER(cap_reconnect_t)
@@ -937,8 +936,12 @@ namespace __gnu_cxx {
 
 class inode_load_vec_t {
   static const int NUM = 2;
-  DecayCounter vec[NUM];
+  std::vector < DecayCounter > vec;
 public:
+  inode_load_vec_t(const utime_t &now)
+     : vec(NUM, DecayCounter(now))
+  {
+  }
   DecayCounter &get(int t) { 
     assert(t < NUM);
     return vec[t]; 
@@ -953,31 +956,37 @@ public:
     for (int i=0; i<NUM; i++)
       ::encode(vec[i], bl);
   }
-  void decode(bufferlist::iterator &p) {
+  void decode(const utime_t &t, bufferlist::iterator &p) {
     __u8 struct_v;
     ::decode(struct_v, p);
     for (int i=0; i<NUM; i++)
-      ::decode(vec[i], p);
+      ::decode(vec[i], t, p);
   }
 };
-WRITE_CLASS_ENCODER(inode_load_vec_t)
+inline void encode(const inode_load_vec_t &c, bufferlist &bl) { c.encode(bl); }
+inline void decode(inode_load_vec_t & c, const utime_t &t, bufferlist::iterator &p) {
+  c.decode(t, p);
+}
 
 class dirfrag_load_vec_t {
 public:
   static const int NUM = 5;
-  DecayCounter vec[NUM];
-
+  std::vector < DecayCounter > vec;
+  dirfrag_load_vec_t(const utime_t &now)
+     : vec(NUM, DecayCounter(now))
+  {
+  }
   void encode(bufferlist &bl) const {
     __u8 struct_v = 1;
     ::encode(struct_v, bl);
     for (int i=0; i<NUM; i++)
       ::encode(vec[i], bl);
   }
-  void decode(bufferlist::iterator &p) {
+  void decode(const utime_t &t, bufferlist::iterator &p) {
     __u8 struct_v;
     ::decode(struct_v, p);
     for (int i=0; i<NUM; i++)
-      ::decode(vec[i], p);
+      ::decode(vec[i], t, p);
   }
 
   DecayCounter &get(int t) { 
@@ -1023,13 +1032,16 @@ public:
   }
 };
 
-WRITE_CLASS_ENCODER(dirfrag_load_vec_t)
+inline void encode(const dirfrag_load_vec_t &c, bufferlist &bl) { c.encode(bl); }
+inline void decode(dirfrag_load_vec_t& c, const utime_t &t, bufferlist::iterator &p) {
+  c.decode(t, p);
+}
 
 inline ostream& operator<<(ostream& out, dirfrag_load_vec_t& dl)
 {
   // ugliness!
-  utime_t now = g_clock.now();
-  DecayRate rate(g_conf.mds_decay_halflife);
+  utime_t now = ceph_clock_now(g_ceph_context);
+  DecayRate rate(g_conf->mds_decay_halflife);
   return out << "[" << dl.vec[0].get(now, rate) << "," << dl.vec[1].get(now, rate) 
 	     << " " << dl.meta_load(now, rate)
 	     << "]";
@@ -1054,8 +1066,10 @@ struct mds_load_t {
 
   double cpu_load_avg;
 
-  mds_load_t() : 
-    req_rate(0), cache_hit_rate(0), queue_len(0), cpu_load_avg(0) { 
+  mds_load_t(const utime_t &t) : 
+    auth(t), all(t), req_rate(0), cache_hit_rate(0),
+    queue_len(0), cpu_load_avg(0)
+  {
   }
   
   double mds_load();  // defiend in MDBalancer.cc
@@ -1070,18 +1084,21 @@ struct mds_load_t {
     ::encode(queue_len, bl);
     ::encode(cpu_load_avg, bl);
   }
-  void decode(bufferlist::iterator &bl) {
+  void decode(const utime_t &t, bufferlist::iterator &bl) {
     __u8 struct_v;
     ::decode(struct_v, bl);
-    ::decode(auth, bl);
-    ::decode(all, bl);
+    ::decode(auth, t, bl);
+    ::decode(all, t, bl);
     ::decode(req_rate, bl);
     ::decode(cache_hit_rate, bl);
     ::decode(queue_len, bl);
     ::decode(cpu_load_avg, bl);
   }
 };
-WRITE_CLASS_ENCODER(mds_load_t)
+inline void encode(const mds_load_t &c, bufferlist &bl) { c.encode(bl); }
+inline void decode(mds_load_t &c, const utime_t &t, bufferlist::iterator &p) {
+  c.decode(t, p);
+}
 
 inline ostream& operator<<( ostream& out, mds_load_t& load )
 {
@@ -1121,7 +1138,8 @@ public:
   DecayCounter count;
 
 public:
-  load_spread_t() : p(0), n(0) { 
+  load_spread_t() : p(0), n(0), count(ceph_clock_now(g_ceph_context))
+  {
     for (int i=0; i<MAX; i++)
       last[i] = -1;
   } 
@@ -1394,6 +1412,10 @@ protected:
   virtual void auth_pin(void *who) = 0;
   virtual void auth_unpin(void *who) = 0;
   virtual bool is_frozen() = 0;
+  virtual bool is_freezing() = 0;
+  virtual bool is_freezing_or_frozen() {
+    return is_frozen() || is_freezing();
+  }
 
 
   // --------------------------------------------
@@ -1471,10 +1493,10 @@ protected:
     if (waiting.empty())
       get(PIN_WAITER);
     waiting.insert(pair<uint64_t,Context*>(mask, c));
-    pdout(10,g_conf.debug_mds) << (mdsco_db_line_prefix(this)) 
-			       << "add_waiter " << hex << mask << dec << " " << c
-			       << " on " << *this
-			       << dendl;
+//    pdout(10,g_conf->debug_mds) << (mdsco_db_line_prefix(this)) 
+//			       << "add_waiter " << hex << mask << dec << " " << c
+//			       << " on " << *this
+//			       << dendl;
     
   }
   virtual void take_waiting(uint64_t mask, list<Context*>& ls) {
@@ -1483,17 +1505,17 @@ protected:
     while (it != waiting.end()) {
       if (it->first & mask) {
 	ls.push_back(it->second);
-	pdout(10,g_conf.debug_mds) << (mdsco_db_line_prefix(this))
-				   << "take_waiting mask " << hex << mask << dec << " took " << it->second
-				   << " tag " << hex << it->first << dec
-				   << " on " << *this
-				   << dendl;
+//	pdout(10,g_conf->debug_mds) << (mdsco_db_line_prefix(this))
+//				   << "take_waiting mask " << hex << mask << dec << " took " << it->second
+//				   << " tag " << hex << it->first << dec
+//				   << " on " << *this
+//				   << dendl;
 	waiting.erase(it++);
       } else {
-	pdout(10,g_conf.debug_mds) << "take_waiting mask " << hex << mask << dec << " SKIPPING " << it->second
-				   << " tag " << hex << it->first << dec
-				   << " on " << *this 
-				   << dendl;
+//	pdout(10,g_conf->debug_mds) << "take_waiting mask " << hex << mask << dec << " SKIPPING " << it->second
+//				   << " tag " << hex << it->first << dec
+//				   << " on " << *this 
+//				   << dendl;
 	it++;
       }
     }
@@ -1503,7 +1525,7 @@ protected:
   void finish_waiting(uint64_t mask, int result = 0) {
     list<Context*> finished;
     take_waiting(mask, finished);
-    finish_contexts(finished, result);
+    finish_contexts(g_ceph_context, finished, result);
   }
 
 

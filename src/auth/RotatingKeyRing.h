@@ -28,23 +28,27 @@
 class KeyRing;
 
 class RotatingKeyRing : public KeyStore {
+  CephContext *cct;
   uint32_t service_id;
   RotatingSecrets secrets;
   KeyRing *keyring;
-  Mutex lock;
+  mutable Mutex lock;
 
 public:
-  RotatingKeyRing(uint32_t s, KeyRing *kr) :
+  RotatingKeyRing(CephContext *cct_, uint32_t s, KeyRing *kr) :
+    cct(cct_),
     service_id(s),
     keyring(kr),
     lock("RotatingKeyRing::lock") {}
 
-  bool need_new_secrets();
-  bool need_new_secrets(utime_t now);
+  bool need_new_secrets() const;
+  bool need_new_secrets(utime_t now) const;
   void set_secrets(RotatingSecrets& s);
-  void dump_rotating();
-  bool get_secret(EntityName& name, CryptoKey& secret);
-  bool get_service_secret(uint32_t service_id, uint64_t secret_id, CryptoKey& secret);
+  void dump_rotating() const;
+  bool get_secret(const EntityName& name, CryptoKey& secret) const;
+  bool get_service_secret(uint32_t service_id, uint64_t secret_id,
+			  CryptoKey& secret) const;
+  KeyRing *get_keyring();
 };
 
 #endif

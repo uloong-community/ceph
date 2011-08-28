@@ -1,14 +1,20 @@
 #include "auth/cephx/CephxKeyServer.h"
-
+#include "common/ceph_argparse.h"
+#include "global/global_init.h"
 #include "common/config.h"
-
 
 #define AES_KEY_LEN	16
 
-int main(int argc, char *argv[])
+int main(int argc, const char **argv)
 {
+  vector<const char*> args;
+  argv_to_vec(argc, argv, args);
+  env_to_vec(args);
 
-  KeyServer server;
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  common_init_finish(g_ceph_context);
+
+  KeyServer server(g_ceph_context);
 
   dout(0) << "server created" << dendl;
 
@@ -18,7 +24,7 @@ int main(int argc, char *argv[])
   char aes_key[AES_KEY_LEN];
   memset(aes_key, 0x77, sizeof(aes_key));
   bufferptr keybuf(aes_key, sizeof(aes_key));
-  CryptoKey key(CEPH_CRYPTO_AES, g_clock.now(), keybuf);
+  CryptoKey key(CEPH_CRYPTO_AES, ceph_clock_now(g_ceph_context), keybuf);
 
   const char *msg="hello! this is a message\n";
   char pad[16];

@@ -13,14 +13,25 @@
  */
 
 
+#include "common/Clock.h"
+#include "common/ceph_context.h"
 #include "common/config.h"
-#include "Clock.h"
+#include "include/utime.h"
 
-// public
-Clock g_clock;
+#include <time.h>
 
-Clock::Clock() {
+utime_t ceph_clock_now(CephContext *cct)
+{
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  utime_t n(&tv);
+  n += cct->_conf->clock_offset;
+  return n;
 }
 
-Clock::~Clock() {
+time_t ceph_clock_gettime(CephContext *cct)
+{
+  time_t ret = time(NULL);
+  ret += ((time_t)cct->_conf->clock_offset);
+  return ret;
 }

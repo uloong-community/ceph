@@ -15,8 +15,106 @@
 #include "OSDMap.h"
 
 #include "common/config.h"
+#include "common/Formatter.h"
 
 
+void osd_info_t::dump(Formatter *f) const
+{
+  f->dump_int("last_clean_first", last_clean_first);
+  f->dump_int("last_clean_last", last_clean_last);
+  f->dump_int("up_from", up_from);
+  f->dump_int("up_thru", up_thru);
+  f->dump_int("down_at", down_at);
+  f->dump_int("lost_at", lost_at);
+}
+
+void OSDMap::dump_json(ostream& out) const
+{
+  JSONFormatter jsf(true);
+  jsf.open_object_section("osdmap");
+  dump(&jsf);
+  jsf.close_section();
+  jsf.flush(out);
+}
+
+void OSDMap::dump(Formatter *f) const
+{
+  f->dump_int("epoch", get_epoch());
+  f->dump_stream("fsid") << get_fsid();
+  f->dump_stream("created") << get_created();
+  f->dump_stream("modified") << get_modified();
+  f->dump_string("flags", get_flag_string());
+  f->dump_string("cluster_snapshot", get_cluster_snapshot());
+  f->dump_int("max_osd", get_max_osd());
+
+  f->open_array_section("pools");
+  for (map<int,pg_pool_t>::const_iterator p = pools.begin(); p != pools.end(); ++p) {
+    f->open_object_section("pool");
+    f->dump_int("pool", p->first);
+    p->second.dump(f);
+    f->close_section();
+  }
+  f->close_section();
+
+  f->open_array_section("osds");
+  for (int i=0; i<get_max_osd(); i++)
+    if (exists(i)) {
+      f->open_object_section("osd_info");
+      f->dump_int("osd", i);
+      f->dump_int("up", is_up(i));
+      f->dump_int("in", is_in(i));
+      get_info(i).dump(f);
+      f->close_section();
+    }
+  f->close_section();
+
+  f->open_array_section("pg_temp");
+  for (map<pg_t,vector<int> >::const_iterator p = pg_temp.begin();
+       p != pg_temp.end();
+       p++) {
+    f->open_array_section("osds");
+    for (vector<int>::const_iterator q = p->second.begin(); q != p->second.end(); ++q)
+      f->dump_int("osd", *q);
+    f->close_section();
+  }
+  f->close_section();
+  
+  f->open_array_section("blacklist");
+  for (hash_map<entity_addr_t,utime_t>::const_iterator p = blacklist.begin();
+       p != blacklist.end();
+       p++) {
+    stringstream ss;
+    ss << p->first;
+    f->dump_stream(ss.str().c_str()) << p->second;
+  }
+  f->close_section();
+}
+
+string OSDMap::get_flag_string() const
+{
+  string s;
+  if (test_flag(CEPH_OSDMAP_NEARFULL))
+    s += ",nearfull";
+  if (test_flag(CEPH_OSDMAP_FULL))
+    s += ",full";
+  if (test_flag(CEPH_OSDMAP_PAUSERD))
+    s += ",pauserd";
+  if (test_flag(CEPH_OSDMAP_PAUSEWR))
+    s += ",pausewr";
+  if (test_flag(CEPH_OSDMAP_PAUSEREC))
+    s += ",pauserec";
+  if (s.length())
+    s = s.erase(0, 1);
+  return s;
+}
+
+struct qi {
+  int item;
+  int depth;
+  float weight;
+  qi() {}
+  qi(int i, int d, float w) : item(i), depth(d), weight(w) {}
+};
 
 void OSDMap::print(ostream& out) const
 {
@@ -25,18 +123,10 @@ void OSDMap::print(ostream& out) const
       << "created " << get_created() << "\n"
       << "modifed " << get_modified() << "\n";
 
-  out << "flags";
-  if (test_flag(CEPH_OSDMAP_NEARFULL))
-    out << " nearfull";
-  if (test_flag(CEPH_OSDMAP_FULL))
-    out << " full";
-  if (test_flag(CEPH_OSDMAP_PAUSERD))
-    out << " pauserd";
-  if (test_flag(CEPH_OSDMAP_PAUSEWR))
-    out << " pausewr";
-  if (test_flag(CEPH_OSDMAP_PAUSEREC))
-    out << " pauserec";
-  out << "\n" << std::endl;
+  out << "flags " << get_flag_string() << "\n";
+  if (get_cluster_snapshot().length())
+    out << "cluster_snapshot " << get_cluster_snapshot() << "\n";
+  out << "\n";
  
   for (map<int,pg_pool_t>::const_iterator p = pools.begin(); p != pools.end(); ++p) {
     std::string name("<unknown>");
@@ -85,6 +175,73 @@ void OSDMap::print(ostream& out) const
   // ignore pg_swap_primary
 }
 
+void OSDMap::print_osd_line(int cur, ostream& out) const
+{
+  out << "osd." << cur << "\t";
+  if (!exists(cur))
+    out << "DNE\t\t";
+  else {
+    if (is_up(cur))
+      out << "up\t";
+    else
+      out << "down\t";
+    out << (exists(cur) ? get_weightf(cur):0) << "\t";
+  }
+}
+
+void OSDMap::print_tree(ostream& out) const
+{
+  out << "# id\tweight\ttype name\tup/down\treweight\n";
+  set<int> touched;
+  set<int> roots;
+  crush.find_roots(roots);
+  for (set<int>::iterator p = roots.begin(); p != roots.end(); p++) {
+    list<qi> q;
+    q.push_back(qi(*p, 0, crush.get_bucket_weight(*p) / (float)0x10000));
+    while (!q.empty()) {
+      int cur = q.front().item;
+      int depth = q.front().depth;
+      float weight = q.front().weight;
+      q.pop_front();
+
+      out << cur << "\t" << weight << "\t";
+      for (int k=0; k<depth; k++)
+	out << "\t";
+
+      if (cur >= 0) {
+	print_osd_line(cur, out);
+	out << "\n";
+	touched.insert(cur);
+	continue;
+      }
+
+      int type = crush.get_bucket_type(cur);
+      out << crush.get_type_name(type) << " " << crush.get_item_name(cur) << "\n";
+
+      // queue bucket contents...
+      int s = crush.get_bucket_size(cur);
+      for (int k=s-1; k>=0; k--)
+	q.push_front(qi(crush.get_bucket_item(cur, k), depth+1,
+			(float)crush.get_bucket_item_weight(cur, k) / (float)0x10000));
+    }
+  }
+
+  set<int> stray;
+  for (int i=0; i<max_osd; i++)
+    if (exists(i) && touched.count(i) == 0)
+      stray.insert(i);
+  
+  if (!stray.empty()) {
+    out << "\n";
+    for (set<int>::iterator p = stray.begin(); p != stray.end(); ++p) {
+      out << *p << "\t0\t";
+      print_osd_line(*p, out);
+      out << "\n";
+    }
+  }
+    
+}
+
 void OSDMap::print_summary(ostream& out) const
 {
   out << "e" << get_epoch() << ": "
@@ -98,17 +255,17 @@ void OSDMap::print_summary(ostream& out) const
 }
 
 
-void OSDMap::build_simple(epoch_t e, ceph_fsid_t &fsid,
-			  int num_osd, int num_dom, int pg_bits, int pgp_bits, int lpg_bits)
+void OSDMap::build_simple(CephContext *cct, epoch_t e, ceph_fsid_t &fsid,
+			  int nosd, int ndom, int pg_bits, int pgp_bits, int lpg_bits)
 {
-  dout(10) << "build_simple on " << num_osd
+  ldout(cct, 10) << "build_simple on " << num_osd
 	   << " osds with " << pg_bits << " pg bits per osd, "
 	   << lpg_bits << " lpg bits" << dendl;
   epoch = e;
   set_fsid(fsid);
-  created = modified = g_clock.now();
+  created = modified = ceph_clock_now(cct);
 
-  set_max_osd(num_osd);
+  set_max_osd(nosd);
 
   // pgp_num <= pg_num
   if (pgp_bits > pg_bits)
@@ -118,54 +275,54 @@ void OSDMap::build_simple(epoch_t e, ceph_fsid_t &fsid,
   map<int, const char*> rulesets;
   rulesets[CEPH_DATA_RULE] = "data";
   rulesets[CEPH_METADATA_RULE] = "metadata";
-  rulesets[CEPH_CASDATA_RULE] = "casdata";
   rulesets[CEPH_RBD_RULE] = "rbd";
   
   for (map<int,const char*>::iterator p = rulesets.begin(); p != rulesets.end(); p++) {
     int pool = ++pool_max;
     pools[pool].v.type = CEPH_PG_TYPE_REP;
-    pools[pool].v.size = 2;
+    pools[pool].v.size = cct->_conf->osd_pool_default_size;
     pools[pool].v.crush_ruleset = p->first;
     pools[pool].v.object_hash = CEPH_STR_HASH_RJENKINS;
-    pools[pool].v.pg_num = num_osd << pg_bits;
-    pools[pool].v.pgp_num = num_osd << pgp_bits;
+    pools[pool].v.pg_num = nosd << pg_bits;
+    pools[pool].v.pgp_num = nosd << pgp_bits;
     pools[pool].v.lpg_num = lpg_bits ? (1 << (lpg_bits-1)) : 0;
     pools[pool].v.lpgp_num = lpg_bits ? (1 << (lpg_bits-1)) : 0;
     pools[pool].v.last_change = epoch;
     pool_name[pool] = p->second;
   }
 
-  build_simple_crush_map(crush, rulesets, num_osd, num_dom);
+  build_simple_crush_map(cct, crush, rulesets, nosd, ndom);
 
-  for (int i=0; i<num_osd; i++) {
+  for (int i=0; i<nosd; i++) {
     set_state(i, 0);
     set_weight(i, CEPH_OSD_OUT);
   }
 }
 
-void OSDMap::build_simple_crush_map(CrushWrapper& crush, map<int, const char*>& rulesets, int num_osd,
-				    int num_dom)
+void OSDMap::build_simple_crush_map(CephContext *cct, CrushWrapper& crush,
+	map<int, const char*>& rulesets, int nosd, int ndom)
 {
   // new
   crush.create();
 
+  crush.set_type_name(0, "osd");
   crush.set_type_name(1, "domain");
   crush.set_type_name(2, "pool");
 
-  int minrep = g_conf.osd_min_rep;
-  int maxrep = g_conf.osd_max_rep;
+  const md_config_t *conf = cct->_conf;
+  int minrep = conf->osd_min_rep;
+  int maxrep = conf->osd_max_rep;
   assert(maxrep >= minrep);
-  int ndom = num_dom;
   if (!ndom)
-    ndom = MAX(maxrep, g_conf.osd_max_raid_width);
+    ndom = MAX(maxrep, conf->osd_max_raid_width);
   if (ndom > 1 &&
-      num_osd >= ndom*3 &&
-      num_osd > 8) {
+      nosd >= ndom*3 &&
+      nosd > 8) {
     int ritems[ndom];
     int rweights[ndom];
 
-    int nper = ((num_osd - 1) / ndom) + 1;
-    dout(0) << ndom << " failure domains, " << nper << " osds each" << dendl;
+    int nper = ((nosd - 1) / ndom) + 1;
+    ldout(cct, 0) << ndom << " failure domains, " << nper << " osds each" << dendl;
     
     int o = 0;
     for (int i=0; i<ndom; i++) {
@@ -173,8 +330,8 @@ void OSDMap::build_simple_crush_map(CrushWrapper& crush, map<int, const char*>& 
       int j;
       rweights[i] = 0;
       for (j=0; j<nper; j++, o++) {
-	if (o == num_osd) break;
-	dout(20) << "added osd" << o << dendl;
+	if (o == nosd) break;
+	ldout(cct, 20) << "added osd" << o << dendl;
 	items[j] = o;
 	weights[j] = 0x10000;
 	//w[j] = weights[o] ? (0x10000 - (int)(weights[o] * 0x10000)):0x10000;
@@ -182,9 +339,9 @@ void OSDMap::build_simple_crush_map(CrushWrapper& crush, map<int, const char*>& 
 	rweights[i] += 0x10000;
       }
 
-      crush_bucket *domain = crush_make_bucket(CRUSH_BUCKET_UNIFORM, CRUSH_HASH_DEFAULT, 1, j, items, weights);
+      crush_bucket *domain = crush_make_bucket(CRUSH_BUCKET_STRAW, CRUSH_HASH_DEFAULT, 1, j, items, weights);
       ritems[i] = crush_add_bucket(crush.crush, 0, domain);
-      dout(20) << "added domain bucket i " << ritems[i] << " of size " << j << dendl;
+      ldout(cct, 20) << "added domain bucket i " << ritems[i] << " of size " << j << dendl;
 
       char bname[10];
       snprintf(bname, sizeof(bname), "dom%d", i);
@@ -210,21 +367,21 @@ void OSDMap::build_simple_crush_map(CrushWrapper& crush, map<int, const char*>& 
   } else {
     // one bucket
 
-    int items[num_osd];
-    int weights[num_osd];
-    for (int i=0; i<num_osd; i++) {
+    int items[nosd];
+    int weights[nosd];
+    for (int i=0; i<nosd; i++) {
       items[i] = i;
       weights[i] = 0x10000;
     }
 
-    crush_bucket *b = crush_make_bucket(CRUSH_BUCKET_STRAW, CRUSH_HASH_DEFAULT, 1, num_osd, items, weights);
+    crush_bucket *b = crush_make_bucket(CRUSH_BUCKET_STRAW, CRUSH_HASH_DEFAULT, 1, nosd, items, weights);
     int rootid = crush_add_bucket(crush.crush, 0, b);
     crush.set_item_name(rootid, "root");
 
     // replication
     for (map<int,const char*>::iterator p = rulesets.begin(); p != rulesets.end(); p++) {
       int ruleset = p->first;
-      crush_rule *rule = crush_make_rule(3, ruleset, CEPH_PG_TYPE_REP, g_conf.osd_min_rep, maxrep);
+      crush_rule *rule = crush_make_rule(3, ruleset, CEPH_PG_TYPE_REP, conf->osd_min_rep, maxrep);
       crush_rule_set_step(rule, 0, CRUSH_RULE_TAKE, rootid, 0);
       crush_rule_set_step(rule, 1, CRUSH_RULE_CHOOSE_FIRSTN, CRUSH_CHOOSE_N, 0);
       crush_rule_set_step(rule, 2, CRUSH_RULE_EMIT, 0, 0);
@@ -236,6 +393,6 @@ void OSDMap::build_simple_crush_map(CrushWrapper& crush, map<int, const char*>& 
 
   crush.finalize();
 
-  dout(20) << "crush max_devices " << crush.crush->max_devices << dendl;
+  ldout(cct, 20) << "crush max_devices " << crush.crush->max_devices << dendl;
 }
 

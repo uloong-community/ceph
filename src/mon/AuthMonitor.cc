@@ -36,8 +36,8 @@
 
 #define DOUT_SUBSYS mon
 #undef dout_prefix
-#define dout_prefix _prefix(mon, paxos->get_version())
-static ostream& _prefix(Monitor *mon, version_t v) {
+#define dout_prefix _prefix(_dout, mon, paxos->get_version())
+static ostream& _prefix(std::ostream *_dout, Monitor *mon, version_t v) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".auth v" << v << " ";
@@ -94,7 +94,7 @@ void AuthMonitor::create_initial(bufferlist& bl)
   dout(10) << "create_initial -- creating initial map" << dendl;
 
   KeyRing keyring;
-  if (keyring.load(g_conf.keyring) == 0) {
+  if (keyring.load(g_ceph_context, g_conf->keyring) == 0) {
     import_keyring(keyring);
   }
 
@@ -181,7 +181,7 @@ void AuthMonitor::increase_max_global_id()
 {
   assert(mon->is_leader());
 
-  max_global_id += g_conf.mon_globalid_prealloc;
+  max_global_id += g_conf->mon_globalid_prealloc;
   dout(10) << "increasing max_global_id to " << max_global_id << dendl;
   Incremental inc;
   inc.inc_type = GLOBAL_ID;
@@ -365,7 +365,8 @@ bool AuthMonitor::prep_auth(MAuth *m, bool paxos_writable)
       goto reply;
     }
 
-    s->auth_handler = get_auth_service_handler(&mon->key_server, supported);
+    s->auth_handler = get_auth_service_handler(g_ceph_context,
+					       &mon->key_server, supported);
     if (!s->auth_handler) {
       ret = -ENOTSUP;
       goto reply;
@@ -445,6 +446,7 @@ bool AuthMonitor::preprocess_command(MMonCommand *m)
   if (m->cmd.size() > 1) {
     if (m->cmd[1] == "add" ||
         m->cmd[1] == "del" ||
+	m->cmd[1] == "caps" ||
         m->cmd[1] == "list") {
       return false;
     }
@@ -580,6 +582,11 @@ bool AuthMonitor::prepare_command(MMonCommand *m)
         goto done;
       }
       auth_inc.op = KeyServerData::AUTH_INC_ADD;
+
+      // suck in any caps too
+      for (unsigned i=3; i+1<m->cmd.size(); i += 2)
+	::encode(m->cmd[i+1], auth_inc.auth.caps[m->cmd[i]]);
+
       dout(10) << " importing " << auth_inc.name << " " << auth_inc.auth << dendl;
       push_cephx_inc(auth_inc);
 
@@ -587,6 +594,33 @@ bool AuthMonitor::prepare_command(MMonCommand *m)
       getline(ss, rs);
       paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
       return true;
+    }
+    else if (m->cmd[1] == "caps" && m->cmd.size() >= 3) {
+      KeyServerData::Incremental auth_inc;
+      if (!auth_inc.name.from_str(m->cmd[2])) {
+	ss << "bad entity name";
+	rs = -EINVAL;
+	goto done;
+      }
+      if (!mon->key_server.contains(auth_inc.name)) {
+        ss << "couldn't find entry " << auth_inc.name;
+        rs = -ENOENT;
+        goto done;
+      }
+      mon->key_server.get_auth(auth_inc.name, auth_inc.auth);
+
+      map<string,bufferlist> newcaps;
+      for (unsigned i=3; i+1<m->cmd.size(); i += 2)
+	::encode(m->cmd[i+1], newcaps[m->cmd[i]]);
+
+      auth_inc.op = KeyServerData::AUTH_INC_ADD;
+      auth_inc.auth.caps = newcaps;
+      push_cephx_inc(auth_inc);
+
+      ss << "updated caps for " << auth_inc.name;
+      getline(ss, rs);
+      paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+      return true;     
     }
     else if (m->cmd[1] == "del" && m->cmd.size() >= 3) {
       string name = m->cmd[2];

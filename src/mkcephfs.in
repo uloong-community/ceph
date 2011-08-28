@@ -61,6 +61,7 @@ fi
 
 usage_exit() {
     echo "usage: $0 -a -c ceph.conf [-k adminkeyring] [--mkbtrfs]"
+    echo "   to generate a new ceph cluster on all nodes; for advanced usage see man page"
     echo "   ** be careful, this WILL clobber old data; check your ceph.conf carefully **"
     exit
 }
@@ -85,6 +86,8 @@ adminkeyring=""
 conf=""
 dir=""
 moreargs=""
+auto_action=0
+manual_action=0
 
 while [ $# -ge 1 ]; do
 case $1 in
@@ -98,27 +101,33 @@ case $1 in
 	    ;;
     --allhosts | -a)
 	    allhosts=1
+            auto_action=1
 	    ;;
     --prepare-monmap)
 	    preparemonmap=1
+            manual_action=1
 	    ;;
     --prepare-osdfs)
 	    [ -z "$2" ] && usage_exit
 	    shift
 	    prepareosdfs=$1
+            manual_action=1
 	    ;;
     --init-daemon)
 	    [ -z "$2" ] && usage_exit
 	    shift
 	    initdaemon=$1
+            manual_action=1
 	    ;;
     --init-local-daemons)
 	    [ -z "$2" ] && usage_exit
 	    shift
 	    initlocaldaemons=$1
+            manual_action=1
 	    ;;
     --prepare-mon)
 	    preparemon=1
+            manual_action=1
 	    ;;
     --mkbtrfs)
 	    mkbtrfs=1
@@ -168,6 +177,15 @@ done
 
 [ -z "$conf" ] && [ -n "$dir" ] && conf="$dir/conf"
 
+if [ $manual_action -eq 0 ]; then
+    if [ $auto_action -eq 0 ]; then
+        echo "You must specify an action. See man page."
+        usage_exit
+    fi
+elif [ $auto_action -eq 1 ]; then
+    echo "The -a option cannot be combined with other subcommands; see man page."
+    usage_exit
+fi
 
 ### prepare-monmap ###
 
@@ -182,8 +200,17 @@ if [ $preparemonmap -eq 1 ]; then
     for name in $mons; do
 	id=`echo $name | cut -c 4- | sed 's/^\\.//'`
 	get_conf addr "" "mon addr"
+	if [ -z "$addr" ]; then
+	    echo "$0: monitor $name has no address defined." 1>&2
+	    exit 1
+	fi
 	args=$args" --add $id $addr"
     done
+
+    if [ -z "$args" ]; then
+	echo "$0: no monitors found in config, aborting." 1>&2
+	exit 1
+    fi
 
     # build monmap
     monmap="$dir/monmap"
@@ -272,7 +299,9 @@ if [ -n "$prepareosdfs" ]; then
     
     test -d $osd_data || mkdir -p $osd_data
 
-    [ -n "$osd_journal" ] && test -d $osd_journal || mkdir -p `dirname $osd_journal`
+    if [ -n "$osd_journal" ]; then
+	test -d $osd_journal || mkdir -p `dirname $osd_journal`
+    fi
 
     umount $btrfs_path || true
     for f in $btrfs_devs ; do
@@ -312,7 +341,7 @@ if [ $preparemon -eq 1 ]; then
 	fi
 	echo " num osd = $numosd"
 
-	$BINDIR/osdmaptool --createsimple $numosd $dir/osdmap
+	$BINDIR/osdmaptool --createsimple $numosd $dir/osdmap -c $conf
     fi
 
     # import crush map?
@@ -379,15 +408,7 @@ if [ $allhosts -eq 1 ]; then
     if [ -z "$dir" ]; then
 	dir=`mktemp -d -t mkcephfs.XXXXXXXXXX` || exit 1
 	echo "temp dir is $dir"
-	trap "rm $dir/* ; exit" INT TERM EXIT
-    fi
-
-    # temp dir on remote nodes
-    if [ -n "$ssh" ]; then
-	rdir="/tmp/mkfs.ceph.$$"
-	echo "remote temp dir is $rdir"
-    else
-	rdir=$dir
+	trap "rm -rf $dir ; exit" INT TERM EXIT
     fi
 
     $0 --prepare-monmap -d $dir -c $conf
@@ -403,10 +424,13 @@ if [ $allhosts -eq 1 ]; then
 	check_host || continue
 
 	if [ -n "$ssh" ]; then
-	    echo pushing conf and monmap to $host
+	    rdir="/tmp/mkfs.ceph.$$"
+	    echo pushing conf and monmap to $host:$rdir
 	    do_cmd "mkdir -p $rdir"
 	    scp -q $dir/conf $host:$rdir
 	    scp -q $dir/monmap $host:$rdir
+	else
+	    rdir=$dir
 	fi
 	
 	if [ $mkbtrfs -eq 1 ] && [ "$type" = "osd" ]; then
@@ -440,6 +464,8 @@ if [ $allhosts -eq 1 ]; then
 	    echo pushing everything to $host
 	    ssh $host mkdir -p $rdir
 	    scp -q $dir/* $host:$rdir
+	else
+	    rdir=$dir
 	fi
 	
 	do_cmd "$0 -d $rdir --init-daemon $name"

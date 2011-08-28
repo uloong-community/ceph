@@ -87,6 +87,9 @@
 #include "common/debug.h"
 
 #include <errno.h>
+#include <sstream>
+
+class CephContext;
 
 /*
  * Authentication
@@ -198,8 +201,8 @@ struct CephXChallengeBlob {
 };
 WRITE_CLASS_ENCODER(CephXChallengeBlob)
 
-int cephx_calc_client_server_challenge(CryptoKey& secret, uint64_t server_challenge, uint64_t client_challenge,
-				       uint64_t *key);
+void cephx_calc_client_server_challenge(CryptoKey& secret, uint64_t server_challenge, uint64_t client_challenge,
+				       uint64_t *key, std::string &error);
 
 
 /*
@@ -215,12 +218,14 @@ struct CephXSessionAuthInfo {
 };
 
 
-extern bool cephx_build_service_ticket_blob(CephXSessionAuthInfo& ticket_info, CephXTicketBlob& blob);
+extern bool cephx_build_service_ticket_blob(CephContext *cct,
+		  CephXSessionAuthInfo& ticket_info, CephXTicketBlob& blob);
 
 extern void cephx_build_service_ticket_request(uint32_t keys,
 					 bufferlist& request);
 
-extern bool cephx_build_service_ticket_reply(CryptoKey& principal_secret,
+extern bool cephx_build_service_ticket_reply(CephContext *cct,
+					     CryptoKey& principal_secret,
 					     vector<CephXSessionAuthInfo> ticket_info,
                                              bool should_encrypt_ticket,
                                              CryptoKey& ticket_enc_key,
@@ -264,10 +269,14 @@ WRITE_CLASS_ENCODER(CephXAuthorizeReply);
 
 
 struct CephXAuthorizer : public AuthAuthorizer {
+private:
+  CephContext *cct;
+public:
   uint64_t nonce;
   CryptoKey session_key;
 
-  CephXAuthorizer() : AuthAuthorizer(CEPH_AUTH_CEPHX) {}
+  CephXAuthorizer(CephContext *cct_)
+    : AuthAuthorizer(CEPH_AUTH_CEPHX), cct(cct_) {}
 
   bool build_authorizer();
   bool verify_reply(bufferlist::iterator& reply);
@@ -285,7 +294,8 @@ struct CephXTicketHandler {
   utime_t renew_after, expires;
   bool have_key_flag;
 
-  CephXTicketHandler() : service_id(0), have_key_flag(false) {}
+  CephXTicketHandler(CephContext *cct_, uint32_t service_id_)
+    : service_id(service_id_), have_key_flag(false), cct(cct_) { }
 
   // to build our ServiceTicket
   bool verify_service_ticket_reply(CryptoKey& principal_secret,
@@ -299,21 +309,29 @@ struct CephXTicketHandler {
   void invalidate_ticket() {
     have_key_flag = 0;
   }
+private:
+  CephContext *cct;
 };
 
 struct CephXTicketManager {
-  map<uint32_t, CephXTicketHandler> tickets_map;
+  typedef map<uint32_t, CephXTicketHandler> tickets_map_t;
+  tickets_map_t tickets_map;
   uint64_t global_id;
 
-  CephXTicketManager() : global_id(0) {}
+  CephXTicketManager(CephContext *cct_) : global_id(0), cct(cct_) {}
 
   bool verify_service_ticket_reply(CryptoKey& principal_secret,
 				 bufferlist::iterator& indata);
 
   CephXTicketHandler& get_handler(uint32_t type) {
-    CephXTicketHandler& handler = tickets_map[type];
-    handler.service_id = type;
-    return handler;
+    tickets_map_t::iterator i = tickets_map.find(type);
+    if (i != tickets_map.end())
+      return i->second;
+    CephXTicketHandler newTicketHandler(cct, type);
+    std::pair < tickets_map_t::iterator, bool > res =
+	tickets_map.insert(std::make_pair(type, newTicketHandler));
+    assert(res.second);
+    return res.first->second;
   }
   CephXAuthorizer *build_authorizer(uint32_t service_id);
   bool have_key(uint32_t service_id);
@@ -321,6 +339,9 @@ struct CephXTicketManager {
   void set_have_need_key(uint32_t service_id, uint32_t& have, uint32_t& need);
   void validate_tickets(uint32_t mask, uint32_t& have, uint32_t& need);
   void invalidate_ticket(uint32_t service_id);
+
+private:
+  CephContext *cct;
 };
 
 
@@ -382,13 +403,14 @@ WRITE_CLASS_ENCODER(CephXAuthorize);
 /*
  * Decode an extract ticket
  */
-bool cephx_decode_ticket(KeyStore *keys,
-			 uint32_t service_id, CephXTicketBlob& ticket_blob, CephXServiceTicketInfo& ticket_info);
+bool cephx_decode_ticket(CephContext *cct, KeyStore *keys,
+			 uint32_t service_id, CephXTicketBlob& ticket_blob,
+			 CephXServiceTicketInfo& ticket_info);
 
 /*
  * Verify authorizer and generate reply authorizer
  */
-extern bool cephx_verify_authorizer(KeyStore *keys,
+extern bool cephx_verify_authorizer(CephContext *cct, KeyStore *keys,
 				    bufferlist::iterator& indata,
 				    CephXServiceTicketInfo& ticket_info, bufferlist& reply_bl);
 
@@ -403,32 +425,34 @@ extern bool cephx_verify_authorizer(KeyStore *keys,
 #define AUTH_ENC_MAGIC 0xff009cad8826aa55ull
 
 template <typename T>
-int decode_decrypt_enc_bl(T& t, CryptoKey key, bufferlist& bl_enc) {
+void decode_decrypt_enc_bl(T& t, CryptoKey key, bufferlist& bl_enc, 
+			   std::string &error)
+{
   uint64_t magic;
   bufferlist bl;
 
-  int ret = key.decrypt(bl_enc, bl);
-  if (ret < 0) {
-    generic_dout(0) << "error from decrypt " << ret << dendl;
-    return ret;
-  }
+  key.decrypt(bl_enc, bl, error);
+  if (!error.empty())
+    return;
 
   bufferlist::iterator iter2 = bl.begin();
   __u8 struct_v;
   ::decode(struct_v, iter2);
   ::decode(magic, iter2);
   if (magic != AUTH_ENC_MAGIC) {
-    generic_dout(0) << "bad magic in decode_decrypt, " << magic << " != " << AUTH_ENC_MAGIC << dendl;
-    return -EPERM;
+    ostringstream oss;
+    oss << "bad magic in decode_decrypt, " << magic << " != " << AUTH_ENC_MAGIC;
+    error = oss.str();
+    return;
   }
 
   ::decode(t, iter2);
-
-  return 0;
 }
 
 template <typename T>
-int encode_encrypt_enc_bl(const T& t, CryptoKey& key, bufferlist& out) {
+void encode_encrypt_enc_bl(const T& t, const CryptoKey& key,
+			   bufferlist& out, std::string &error)
+{
   bufferlist bl;
   __u8 struct_v = 1;
   ::encode(struct_v, bl);
@@ -436,27 +460,27 @@ int encode_encrypt_enc_bl(const T& t, CryptoKey& key, bufferlist& out) {
   ::encode(magic, bl);
   ::encode(t, bl);
 
-  int ret = key.encrypt(bl, out);
-  if (ret < 0)
-    return ret;
-  return 0;
+  key.encrypt(bl, out, error);
 }
 
 template <typename T>
-int decode_decrypt(T& t, CryptoKey key, bufferlist::iterator& iter) {
+void decode_decrypt(T& t, const CryptoKey key,
+		    bufferlist::iterator& iter, std::string &error)
+{
   bufferlist bl_enc;
   ::decode(bl_enc, iter);
-  return decode_decrypt_enc_bl(t, key, bl_enc);
+  decode_decrypt_enc_bl(t, key, bl_enc, error);
 }
 
 template <typename T>
-int encode_encrypt(const T& t, CryptoKey& key, bufferlist& out) {
+void encode_encrypt(const T& t, const CryptoKey& key,
+		    bufferlist& out, std::string &error)
+{
   bufferlist bl_enc;
-  int ret = encode_encrypt_enc_bl(t, key, bl_enc);
-  if (ret < 0)
-    return ret;
+  encode_encrypt_enc_bl(t, key, bl_enc, error);
+  if (!error.empty())
+    return;
   ::encode(bl_enc, out);
-  return 0;
 }
 
 

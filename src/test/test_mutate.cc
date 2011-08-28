@@ -16,11 +16,12 @@
  * Test Ioctx::operate
  */
 
-#include "include/types.h"
-#include "include/rados/librados.hpp"
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
+#include "common/debug.h"
 #include "common/config.h"
+#include "global/global_init.h"
+#include "include/rados/librados.hpp"
+#include "include/types.h"
 
 #include <errno.h>
 #include <iostream>
@@ -43,8 +44,8 @@ int main(int argc, const char **argv)
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
-  keyring_init(&g_conf);
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  common_init_finish(g_ceph_context);
 
   string val;
   string oid("test_object");
@@ -67,7 +68,7 @@ int main(int argc, const char **argv)
   }
 
   Rados rados;
-  if (rados.init_with_config(&g_conf) < 0) {
+  if (rados.init_with_context(g_ceph_context) < 0) {
      cerr << "couldn't initialize rados!" << std::endl;
      return 1;
   }
@@ -80,7 +81,7 @@ int main(int argc, const char **argv)
      return 1;
   }
 
-  librados::ObjectOperation o;
+  librados::ObjectWriteOperation o;
   IoCtx ioctx;
   if (rados.pool_lookup(pool_name.c_str()) <= 0) {
     ret = rados.pool_create(pool_name.c_str());
@@ -96,10 +97,9 @@ int main(int argc, const char **argv)
 	  << "': error " << ret << std::endl;
      return 1;
   }
-  librados::ObjectOperation op;
+  librados::ObjectWriteOperation op;
   op.create(true);
-  bufferlist outbl;
-  ret = ioctx.operate(oid, &op, &outbl);
+  ret = ioctx.operate(oid, &op);
   if (ret) {
      cerr << "ioctx.operate failed: ret = " << ret << std::endl;
      return 1;

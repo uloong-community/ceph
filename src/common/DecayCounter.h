@@ -15,10 +15,9 @@
 #ifndef CEPH_DECAYCOUNTER_H
 #define CEPH_DECAYCOUNTER_H
 
-#include <math.h>
-#include "Clock.h"
+#include "include/utime.h"
 
-#include "common/config.h"
+#include <math.h>
 
 /**
  *
@@ -59,7 +58,7 @@ public:
     ::encode(delta, bl);
     ::encode(vel, bl);
   }
-  void decode(bufferlist::iterator &p) {
+  void decode(const utime_t &t, bufferlist::iterator &p) {
     __u8 struct_v;
     ::decode(struct_v, p);
     if (struct_v < 2) {
@@ -75,8 +74,9 @@ public:
     ::decode(vel, p);
   }
 
-  DecayCounter() : val(0), delta(0), vel(0) {
-    reset();
+  DecayCounter(const utime_t &now)
+    : val(0), delta(0), vel(0), last_decay(now)
+  {
   }
 
   /**
@@ -127,11 +127,8 @@ public:
    * decay etc.
    */
 
-  void reset() {
-    reset(g_clock.now());
-  }
   void reset(utime_t now) {
-    last_decay = g_clock.now();
+    last_decay = now;
     val = delta = 0;
   }
   
@@ -155,7 +152,10 @@ public:
   }
 };
 
-WRITE_CLASS_ENCODER(DecayCounter)
+inline void encode(const DecayCounter &c, bufferlist &bl) { c.encode(bl); }
+inline void decode(DecayCounter &c, const utime_t &t, bufferlist::iterator &p) {
+  c.decode(t, p);
+}
 
 
 #endif
