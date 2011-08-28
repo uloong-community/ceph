@@ -6,6 +6,9 @@
 /* Define if you want C_Gather debugging */
 #undef DEBUG_GATHER
 
+/* Define if enabling coverage. */
+#undef ENABLE_COVERAGE
+
 /* Define to 1 if you have the <arpa/inet.h> header file. */
 #undef HAVE_ARPA_INET_H
 

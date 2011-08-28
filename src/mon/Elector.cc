@@ -24,8 +24,8 @@
 
 #define DOUT_SUBSYS mon
 #undef dout_prefix
-#define dout_prefix _prefix(mon, epoch)
-static ostream& _prefix(Monitor *mon, epoch_t epoch) {
+#define dout_prefix _prefix(_dout, mon, epoch)
+static ostream& _prefix(std::ostream *_dout, Monitor *mon, epoch_t epoch) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".elector(" << epoch << ") ";
@@ -67,7 +67,7 @@ void Elector::start()
   // start by trying to elect me
   if (epoch % 2 == 0) 
     bump_epoch(epoch+1);  // odd == election cycle
-  start_stamp = g_clock.now();
+  start_stamp = ceph_clock_now(g_ceph_context);
   electing_me = true;
   acked_me.insert(mon->rank);
 
@@ -95,7 +95,7 @@ void Elector::defer(int who)
 
   // ack them
   leader_acked = who;
-  ack_stamp = g_clock.now();
+  ack_stamp = ceph_clock_now(g_ceph_context);
   mon->messenger->send_message(new MMonElection(MMonElection::OP_ACK, epoch, mon->monmap),
 			       mon->monmap->get_inst(who));
   
@@ -109,7 +109,7 @@ void Elector::reset_timer(double plus)
   // set the timer
   cancel_timer();
   expire_event = new C_ElectionExpire(this);
-  mon->timer.add_event_after(g_conf.mon_lease + plus,
+  mon->timer.add_event_after(g_conf->mon_lease + plus,
 			     expire_event);
 }
 
@@ -285,7 +285,7 @@ void Elector::dispatch(Message *m)
     {
       MMonElection *em = (MMonElection*)m;
 
-      MonMap *peermap = new MonMap;
+      MonMap *peermap = new MonMap(ceph_clock_now(g_ceph_context));
       peermap->decode(em->monmap_bl);
       if (peermap->epoch > mon->monmap->epoch) {
 	dout(0) << m->get_source_inst() << " has newer monmap epoch " << peermap->epoch

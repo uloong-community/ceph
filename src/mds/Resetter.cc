@@ -42,7 +42,7 @@ void Resetter::init(int rank)
   inodeno_t ino = MDS_INO_LOG_OFFSET + rank;
   unsigned pg_pool = CEPH_METADATA_RULE;
   osdmap = new OSDMap();
-  objecter = new Objecter(messenger, monc, osdmap, lock, timer);
+  objecter = new Objecter(g_ceph_context, messenger, monc, osdmap, lock, timer);
   journaler = new Journaler(ino, pg_pool, CEPH_FS_ONDISK_MAGIC,
                                        objecter, 0, 0, &timer);
 
@@ -50,7 +50,7 @@ void Resetter::init(int rank)
 
   messenger->register_entity(entity_name_t::CLIENT());
   messenger->add_dispatcher_head(this);
-  messenger->start(true, getpid());
+  messenger->start_with_nonce(getpid());
 
   monc->set_want_keys(CEPH_ENTITY_TYPE_MON|CEPH_ENTITY_TYPE_OSD|CEPH_ENTITY_TYPE_MDS);
   monc->set_messenger(messenger);
@@ -69,6 +69,8 @@ void Resetter::init(int rank)
 
 void Resetter::shutdown()
 {
+  messenger->shutdown();
+  messenger->wait();
   lock.Lock();
   timer.shutdown();
   lock.Unlock();
@@ -86,7 +88,18 @@ void Resetter::reset()
   while (!done)
     cond.Wait(lock);
   lock.Unlock();
-  assert(r == 0);
+  if (r != 0) {
+    if (r == -ENOENT) {
+      cerr << "journal does not exist on-disk. Did you set a bad rank?"
+          << std::endl;
+      shutdown();
+      return;
+    } else {
+      cerr << "got error " << r << "from Journaler, failling" << std::endl;
+      shutdown();
+      return;
+    }
+  }
 
   uint64_t old_start = journaler->get_read_pos();
   uint64_t old_end = journaler->get_write_pos();
@@ -99,7 +112,8 @@ void Resetter::reset()
 
   journaler->set_read_pos(new_start);
   journaler->set_write_pos(new_start);
-  journaler->set_expire_trimmed_pos(new_start);
+  journaler->set_expire_pos(new_start);
+  journaler->set_trimmed_pos(new_start);
   journaler->set_writeable();
 
   {
@@ -128,7 +142,5 @@ void Resetter::reset()
 
   cout << "done" << std::endl;
 
-  messenger->shutdown();
-  messenger->wait();
   shutdown();
 }

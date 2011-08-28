@@ -22,8 +22,8 @@
 
 #define DOUT_SUBSYS paxos
 #undef dout_prefix
-#define dout_prefix _prefix(mon, paxos, paxos->machine_id)
-static ostream& _prefix(Monitor *mon, Paxos *paxos, int machine_id) {
+#define dout_prefix _prefix(_dout, mon, paxos, paxos->machine_id)
+static ostream& _prefix(std::ostream *_dout, Monitor *mon, Paxos *paxos, int machine_id) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".paxosservice(" << get_paxos_name(machine_id) << ") ";
@@ -94,11 +94,11 @@ bool PaxosService::should_propose(double& delay)
   if (paxos->last_committed <= 1)
     delay = 0.0;
   else {
-    utime_t now = g_clock.now();
-    if ((now - paxos->last_commit_time) > g_conf.paxos_propose_interval)
-      delay = (double)g_conf.paxos_min_wait;
+    utime_t now = ceph_clock_now(g_ceph_context);
+    if ((now - paxos->last_commit_time) > g_conf->paxos_propose_interval)
+      delay = (double)g_conf->paxos_min_wait;
     else
-      delay = (double)(g_conf.paxos_propose_interval + paxos->last_commit_time
+      delay = (double)(g_conf->paxos_propose_interval + paxos->last_commit_time
 		       - now);
   }
   return true;

@@ -49,9 +49,10 @@ public:
    * build_initial_monmap().
    */
   Dumper(SimpleMessenger *messenger_, MonClient *monc_) :
+    Dispatcher(messenger_->cct),
     messenger(messenger_),
     monc(monc_),
-    lock("Dumper::lock"), timer(lock)
+    lock("Dumper::lock"), timer(g_ceph_context, lock)
   {}
 
   virtual ~Dumper();
@@ -76,6 +77,7 @@ public:
   void init(int rank);
   void shutdown();
   void dump(const char *dumpfile);
+  void undump(const char *dumpfile);
 };
 
 #endif /* JOURNAL_DUMPER_H_ */

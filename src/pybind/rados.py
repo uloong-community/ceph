@@ -1,7 +1,7 @@
 """librados Python ctypes wrapper
 Copyright 2011, Hannu Valtonen <hannu.valtonen@ormod.com>
 """
-from ctypes import CDLL, c_char_p, c_size_t, c_void_p,\
+from ctypes import CDLL, c_char_p, c_size_t, c_void_p, c_int, \
     create_string_buffer, byref, Structure, c_uint64, c_ubyte, c_byte, pointer
 import ctypes
 import datetime
@@ -21,6 +21,9 @@ class PermissionError(Exception):
     pass
 
 class ObjectNotFound(Exception):
+    pass
+
+class NoData(Exception):
     pass
 
 class ObjectExists(Exception):
@@ -56,6 +59,8 @@ def make_ex(ret, msg):
         return NoSpace(msg)
     elif (ret == errno.EEXIST):
         return ObjectExists(msg)
+    elif (ret == errno.ENODATA):
+        return NoData(msg)
     else:
         return Error(msg + (": error code %d" % ret))
 
@@ -92,7 +97,7 @@ class Rados(object):
 Rados object in state %s." % (self.state))
 
     def __init__(self, rados_id = None):
-        self.librados = CDLL('librados.so')
+        self.librados = CDLL('librados.so.2')
         self.cluster = c_void_p()
         ret = self.librados.rados_create(byref(self.cluster), c_char_p(rados_id))
         if ret != 0:
@@ -108,9 +113,9 @@ Rados object in state %s." % (self.state))
         self.shutdown()
 
     def version(self):
-        major = ctypes.c_int()
-        minor = ctypes.c_int()
-        extra = ctypes.c_int()
+        major = c_int(0)
+        minor = c_int(0)
+        extra = c_int(0)
         self.librados.rados_version(byref(major), byref(minor), byref(extra))
         return Version(major.value, minor.value, extra.value)
 
@@ -142,10 +147,6 @@ Rados object in state %s." % (self.state))
                                             c_char_p(val))
         if (ret != 0):
             raise make_ex(ret, "error calling conf_set")
-
-    def reopen_log(self):
-        self.require_state("configuring", "connected")
-        self.librados.rados_reopen_log(self.cluster);
 
     def connect(self):
         self.require_state("configuring")
@@ -218,10 +219,35 @@ class ObjectIterator(object):
         ret = self.ioctx.librados.rados_objects_list_next(self.ctx, byref(key))
         if ret < 0:
             raise StopIteration()
-        return Object(self.ioctx, key)
+        return Object(self.ioctx, key.value)
 
     def __del__(self):
         self.ioctx.librados.rados_objects_list_close(self.ctx)
+
+class XattrIterator(object):
+    """Extended attribute iterator"""
+    def __init__(self, ioctx, it, oid):
+        self.ioctx = ioctx
+        self.it = it
+        self.oid = oid
+    def __iter__(self):
+        return self
+    def next(self):
+        name_ = c_char_p(0)
+        val_ = c_char_p(0)
+        len_ = c_int(0)
+        ret = self.ioctx.librados.\
+            rados_getxattrs_next(self.it, byref(name_), byref(val_), byref(len_))
+        if (ret != 0):
+          raise make_ex(ret, "error iterating over the extended attributes \
+in '%s'" % self.oid)
+        if name_.value == None:
+            raise StopIteration()
+        name = ctypes.string_at(name_)
+        val = ctypes.string_at(val_, len_)
+        return (name, val)
+    def __del__(self):
+        self.ioctx.librados.rados_getxattrs_end(self.it)
 
 class SnapIterator(object):
     """Snapshot iterator"""
@@ -318,16 +344,14 @@ class Ioctx(object):
 
     def close(self):
         self.require_ioctx_open()
-        ret = self.librados.rados_ioctx_destroy(self.io)
-        if ret < 0:
-            raise make_ex(ret, "error destroying ioctx '%s'" % self.name)
+        self.librados.rados_ioctx_destroy(self.io)
         self.state = "closed"
 
     def write(self, key, data, offset = 0):
         self.require_ioctx_open()
         length = len(data)
         ret = self.librados.rados_write(self.io, c_char_p(key),
-                 c_char_p(data), c_size_t(length), c_size_t(offset))
+                 c_char_p(data), c_size_t(length), c_uint64(offset))
         if ret == length:
             return ret
         elif ret < 0:
@@ -341,25 +365,25 @@ class Ioctx(object):
 returned %d, but %d was the maximum number of bytes it could have \
 written." % (self.name, ret, length))
 
-    def write_full(self, key, data, offset = 0):
+    def write_full(self, key, data):
         self.require_ioctx_open()
         length = len(data)
         ret = self.librados.rados_write_full(self.io, c_char_p(key),
-                 c_char_p(data), c_size_t(length), c_size_t(offset))
+                 c_char_p(data), c_size_t(length))
         if ret == 0:
             return ret
         else:
             raise make_ex(ret, "Ioctx.write(%s): failed to write_full %s" % \
                 (self.name, key))
 
-    def read(self, key, offset = 0, length = 8192):
+    def read(self, key, length = 8192, offset = 0):
         self.require_ioctx_open()
         ret_buf = create_string_buffer(length)
         ret = self.librados.rados_read(self.io, c_char_p(key), ret_buf,
-                c_size_t(length), c_size_t(offset))
+                c_size_t(length), c_uint64(offset))
         if ret < 0:
             raise make_ex("Ioctx.read(%s): failed to read %s" % (self.name, key))
-        return ret_buf.value
+        return ctypes.string_at(ret_buf, ret)
 
     def get_stats(self):
         self.require_ioctx_open()
@@ -407,7 +431,15 @@ written." % (self.name, ret, length))
                     c_char_p(xattr_name), ret_buf, c_size_t(ret_length))
         if ret < 0:
             raise make_ex(ret, "Failed to get xattr %r" % xattr_name)
-        return ret_buf.value
+        return ctypes.string_at(ret_buf, ret)
+
+    def get_xattrs(self, oid):
+        self.require_ioctx_open()
+        it = c_void_p(0)
+        ret = self.librados.rados_getxattrs(self.io, oid, byref(it))
+        if ret != 0:
+            raise make_ex(ret, "Failed to get rados xattrs for object %r" % oids)
+        return XattrIterator(self, it, oid)
 
     def set_xattr(self, key, xattr_name, xattr_value):
         self.require_ioctx_open()
@@ -470,7 +502,7 @@ class Object(object):
         self.state = "exists"
 
     def __str__(self):
-        return "rados.Object(ioctx=%s,key=%s)" % (str(self.ioctx), self.key.value)
+        return "rados.Object(ioctx=%s,key=%s)" % (str(self.ioctx), self.key)
 
     def require_object_exists(self):
         if self.state != "exists":
@@ -504,6 +536,10 @@ class Object(object):
     def get_xattr(self, xattr_name):
         self.require_object_exists()
         return self.ioctx.get_xattr(self.key, xattr_name)
+
+    def get_xattrs(self, xattr_name):
+        self.require_object_exists()
+        return self.ioctx.get_xattrs(self.key, xattr_name)
 
     def set_xattr(self, xattr_name, xattr_value):
         self.require_object_exists()

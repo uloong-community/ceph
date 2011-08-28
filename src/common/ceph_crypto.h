@@ -5,6 +5,8 @@
 
 #define CEPH_CRYPTO_MD5_DIGESTSIZE 16
 #define CEPH_CRYPTO_HMACSHA1_DIGESTSIZE 20
+#define CEPH_CRYPTO_SHA1_DIGESTSIZE 20
+#define CEPH_CRYPTO_SHA256_DIGESTSIZE 32
 
 #ifdef USE_CRYPTOPP
 # define CRYPTOPP_ENABLE_NAMESPACE_WEAK 1
@@ -14,10 +16,13 @@
 # include <cryptopp/hmac.h>
 namespace ceph {
   namespace crypto {
-    static inline void init() {
-      // nothing
-    }
+    void assert_init();
+    void init();
+    void shutdown();
+
     using CryptoPP::Weak::MD5;
+    using CryptoPP::SHA1;
+    using CryptoPP::SHA256;
 
     class HMACSHA1: public CryptoPP::HMAC<CryptoPP::SHA1> {
     public:
@@ -46,18 +51,21 @@ typedef unsigned char byte;
 
 namespace ceph {
   namespace crypto {
+    void assert_init();
     void init();
-
-    class MD5 {
+    void shutdown();
+    class Digest {
     private:
       PK11Context *ctx;
+      SECOidTag sec_type;
+      size_t digest_size;
     public:
-      MD5 () {
-	ctx = PK11_CreateDigestContext(SEC_OID_MD5);
+      Digest (SECOidTag _type, size_t _digest_size) : sec_type(_type), digest_size(_digest_size) {
+	ctx = PK11_CreateDigestContext(_type);
 	assert(ctx);
 	Restart();
       }
-      ~MD5 () {
+      ~Digest () {
 	PK11_DestroyContext(ctx, PR_TRUE);
       }
       void Restart() {
@@ -73,11 +81,25 @@ namespace ceph {
       void Final (byte *digest) {
 	SECStatus s;
 	unsigned int dummy;
-	s = PK11_DigestFinal(ctx, digest, &dummy, CEPH_CRYPTO_MD5_DIGESTSIZE);
+	s = PK11_DigestFinal(ctx, digest, &dummy, digest_size);
 	assert(s == SECSuccess);
-	assert(dummy == CEPH_CRYPTO_MD5_DIGESTSIZE);
+	assert(dummy == digest_size);
 	Restart();
       }
+    };
+    class MD5 : public Digest {
+    public:
+      MD5 () : Digest(SEC_OID_MD5, CEPH_CRYPTO_MD5_DIGESTSIZE) { }
+    };
+
+    class SHA1 : public Digest {
+    public:
+      SHA1 () : Digest(SEC_OID_SHA1, CEPH_CRYPTO_SHA1_DIGESTSIZE) { }
+    };
+
+    class SHA256 : public Digest {
+    public:
+      SHA256 () : Digest(SEC_OID_SHA256, CEPH_CRYPTO_SHA256_DIGESTSIZE) { }
     };
 
     class HMACSHA1 {

@@ -20,34 +20,39 @@
 #include "auth/Crypto.h"
 #include "auth/Auth.h"
 
+class md_config_t;
+
 class KeyRing {
   map<EntityName, EntityAuth> keys;
 
   int set_modifier(const char *type, const char *val, EntityName& name, map<string, bufferlist>& caps);
   void decode_plaintext(bufferlist::iterator& bl);
 public:
+  /* Create a KeyRing from a Ceph context.
+   * We will use the configuration stored inside the context. */
+  static KeyRing *from_ceph_context(CephContext *cct);
+  /* Create an empty KeyRing */
+  static KeyRing *create_empty();
+
   map<EntityName, EntityAuth>& get_keys() { return keys; }  // yuck
 
-  int load(const std::string &filename);
+  int load(CephContext *cct, const std::string &filename);
   void print(ostream& out);
 
   // accessors
-  bool get_auth(EntityName& name, EntityAuth &a) {
-    if (keys.count(name)) {
-      a = keys[name];
-      return true;
-    }
-    return false;
+  bool get_auth(const EntityName& name, EntityAuth &a) const {
+    map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
+    if (k == keys.end())
+      return false;
+    a = k->second;
+    return true;
   }
-  bool get_secret(EntityName& name, CryptoKey& secret) {
-    if (keys.count(name)) {
-      secret = keys[name].key;
-      return true;
-    }
-    return false;
-  }
-  void get_master(CryptoKey& dest) {
-    get_secret(g_conf.name, dest);
+  bool get_secret(const EntityName& name, CryptoKey& secret) const {
+    map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
+    if (k == keys.end())
+      return false;
+    secret = k->second.key;
+    return true;
   }
 
   // modifiers
@@ -63,7 +68,7 @@ public:
   void set_key(EntityName& ename, CryptoKey& key) {
     keys[ename].key = key;
   }
-  void import(KeyRing& other);
+  void import(CephContext *cct, KeyRing& other);
 
   // encoders
   void encode(bufferlist& bl) const {
@@ -72,9 +77,9 @@ public:
     ::encode(keys, bl);
   }
   void decode(bufferlist::iterator& bl);
+
+  void encode_plaintext(bufferlist& bl);
 };
 WRITE_CLASS_ENCODER(KeyRing)
-
-extern KeyRing g_keyring;
 
 #endif

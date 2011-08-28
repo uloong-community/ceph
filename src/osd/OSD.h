@@ -15,6 +15,8 @@
 #ifndef CEPH_OSD_H
 #define CEPH_OSD_H
 
+#include "PG.h"
+
 #include "msg/Dispatcher.h"
 
 #include "common/Mutex.h"
@@ -24,11 +26,10 @@
 #include "common/LogClient.h"
 
 #include "os/ObjectStore.h"
-#include "PG.h"
 #include "OSDCaps.h"
 
 #include "common/DecayCounter.h"
-#include "common/ClassHandler.h"
+#include "osd/ClassHandler.h"
 
 #include "include/CompatSet.h"
 
@@ -47,50 +48,62 @@ using namespace __gnu_cxx;
 enum {
   l_osd_first = 10000,
   l_osd_opq,
+  l_osd_op_wip,
   l_osd_op,
-  l_osd_opwip,
-  l_osd_c_rd,
-  l_osd_c_rdb,
-  l_osd_c_wr,
-  l_osd_c_wrb,
-  l_osd_r_wr,
-  l_osd_r_wrb,
-  l_osd_subop,
+  l_osd_op_inb,
+  l_osd_op_outb,
+  l_osd_op_lat,
+  l_osd_op_r,
+  l_osd_op_r_outb,
+  l_osd_op_r_lat,
+  l_osd_op_w,
+  l_osd_op_w_inb,
+  l_osd_op_w_rlat,
+  l_osd_op_w_lat,
+  l_osd_op_rw,
+  l_osd_op_rw_inb,
+  l_osd_op_rw_outb,
+  l_osd_op_rw_rlat,
+  l_osd_op_rw_lat,
+
+  l_osd_sop,
+  l_osd_sop_inb,
+  l_osd_sop_lat,
+  l_osd_sop_w,
+  l_osd_sop_w_inb,
+  l_osd_sop_w_lat,
+  l_osd_sop_pull,
+  l_osd_sop_pull_lat,
+  l_osd_sop_push,
+  l_osd_sop_push_inb,
+  l_osd_sop_push_lat,
+
+  l_osd_pull,
+  l_osd_push,
+  l_osd_push_outb,
+
   l_osd_rop,
-  l_osd_r_push,
-  l_osd_r_pushb,
-  l_osd_r_pull,
-  l_osd_r_pullb,
-  l_osd_qlen,
-  l_osd_rqlen,
-  l_osd_rdlat,
-  l_osd_rdlatm,
-  l_osd_fshdin,
-  l_osd_fshdout,
-  l_osd_shdout,
-  l_osd_shdin,
+
   l_osd_loadavg,
-  l_osd_rlsum,
-  l_osd_rlnum,
-  l_osd_numpg,
-  l_osd_numpg_primary,
-  l_osd_numpg_replica,
-  l_osd_numpg_stray,
-  l_osd_hbto,
-  l_osd_hbfrom,
   l_osd_buf,
+
+  l_osd_pg,
+  l_osd_pg_primary,
+  l_osd_pg_replica,
+  l_osd_pg_stray,
+  l_osd_hb_to,
+  l_osd_hb_from,
   l_osd_map,
-  l_osd_mapi,
-  l_osd_mapidup,
-  l_osd_mapf,
-  l_osd_mapfdup,
+  l_osd_mape,
+  l_osd_mape_dup,
+
   l_osd_last,
 };
 
 class Messenger;
 class Message;
 class MonClient;
-class ProfLogger;
+class PerfCounters;
 class ObjectStore;
 class OSDMap;
 class MLog;
@@ -113,8 +126,7 @@ protected:
   Messenger   *cluster_messenger;
   Messenger   *client_messenger;
   MonClient   *monc;
-  ProfLogger      *logger;
-  bool         logger_started;
+  PerfCounters      *logger;
   ObjectStore *store;
 
   // cover OSDMap update data when using multiple msgrs
@@ -138,8 +150,7 @@ protected:
   Cond dispatch_cond;
   int dispatch_running;
 
-  void open_logger();
-  void start_logger();
+  void create_logger();
   void tick();
   void _dispatch(Message *m);
 
@@ -237,10 +248,12 @@ private:
   epoch_t heartbeat_epoch;
   map<int, epoch_t> heartbeat_to, heartbeat_from;
   map<int, utime_t> heartbeat_from_stamp;
-  map<int, entity_inst_t> heartbeat_inst;
+  map<int, Connection*> heartbeat_to_con, heartbeat_from_con;
   utime_t last_mon_heartbeat;
-  Messenger *heartbeat_messenger;
+  Messenger *hbin_messenger, *hbout_messenger;
   
+  void _add_heartbeat_source(int p, map<int, epoch_t>& old_from, map<int, utime_t>& old_from_stamp,
+			     map<int,Connection*>& old_con);
   void update_heartbeat_peers();
   void reset_heartbeat_peers();
   void heartbeat();
@@ -268,113 +281,20 @@ public:
     void ms_handle_remote_reset(Connection *con) {}
   public:
     OSD *osd;
-    HeartbeatDispatcher(OSD *o) : osd(o) {}
+    HeartbeatDispatcher(OSD *o) 
+      : Dispatcher(g_ceph_context), osd(o)
+    {
+    }
   } heartbeat_dispatcher;
 
 
 private:
   // -- stats --
-  DecayRate decayrate;
-  DecayCounter stat_oprate;
-  int stat_ops;  // ops since last heartbeat
-  int stat_rd_ops;
-  int stat_rd_ops_shed_in;
-  int stat_rd_ops_shed_out;
-  int stat_qlen; // cumulative queue length since last refresh
-  int stat_rd_ops_in_queue;  // in queue
-
-  Mutex peer_stat_lock;
+  Mutex stat_lock;
   osd_stat_t osd_stat;
-  osd_peer_stat_t my_stat;
-  hash_map<int, osd_peer_stat_t, rjhash<uint32_t> > peer_stat;
-  hash_map<int, osd_peer_stat_t, rjhash<uint32_t> > my_stat_on_peer;  // what the peer thinks of me
 
   void update_osd_stat();
-  void _refresh_my_stat(utime_t now);
-  osd_peer_stat_t get_my_stat_for(utime_t now, int peer);
-  void take_peer_stat(int peer, const osd_peer_stat_t& stat);
   
-  // load calculation
-  //current implementation is moving averges.
-  class MovingAverager {
-  private:
-    Mutex lock;
-    deque<double> m_Data;
-    unsigned m_Size;
-    double m_Total;
-    
-  public:
-    MovingAverager(unsigned size) : lock("OSD::MovingAverager::lock"), m_Size(size), m_Total(0) { }
-
-    void set_size(unsigned size) {
-      m_Size = size;
-    }
-
-    void add(double value) {
-      Mutex::Locker locker(lock);
-
-      // add item
-      m_Data.push_back(value);
-      m_Total += value;
-
-      // trim
-      while (m_Data.size() > m_Size) {
-	m_Total -= m_Data.front();
-	m_Data.pop_front();
-      }
-    }
-    
-    double get_average() {
-      Mutex::Locker locker(lock);
-      if (m_Data.empty()) return -1;
-      return m_Total / (double)m_Data.size();
-    }
-  } read_latency_calc, qlen_calc;
-
-  class IATAverager {
-  public:
-    struct iat_data {
-      double last_req_stamp;
-      double average_iat;
-      iat_data() : last_req_stamp(0), average_iat(0) {}
-    };
-  private:
-    mutable Mutex lock;
-    double alpha;
-    hash_map<object_t, iat_data> iat_map;
-
-  public:
-    IATAverager(double a) : lock("IATAverager::lock"),alpha(a) {}
-    
-    void add_sample(const object_t& oid, double now) {
-      Mutex::Locker locker(lock);
-      iat_data &r = iat_map[oid];
-      double iat = now - r.last_req_stamp;
-      r.last_req_stamp = now;
-      r.average_iat = r.average_iat*(1.0-alpha) + iat*alpha;
-    }
-    
-    bool have(const object_t& oid) const {
-      Mutex::Locker locker(lock);
-      return iat_map.count(oid);
-    }
-
-    double get_average_iat(const object_t& oid) const {
-      Mutex::Locker locker(lock);
-      hash_map<object_t, iat_data>::const_iterator p = iat_map.find(oid);
-      assert(p != iat_map.end());
-      return p->second.average_iat;
-    }
-
-    bool is_flash_crowd_candidate(const object_t& oid) const {
-      Mutex::Locker locker(lock);
-      return get_average_iat(oid) <= g_conf.osd_flash_crowd_iat_threshold;
-    }
-  };
-
-  IATAverager    iat_averager;
- 
-
   // -- waiters --
   list<class Message*> finished;
   Mutex finished_lock;
@@ -397,7 +317,8 @@ private:
   
   struct OpWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
-    OpWQ(OSD *o, ThreadPool *tp) : ThreadPool::WorkQueue<PG>("OSD::OpWQ", tp), osd(o) {}
+    OpWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::OpWQ", ti, tp), osd(o) {}
 
     bool _enqueue(PG *pg) {
       pg->get();
@@ -451,7 +372,12 @@ private:
   RWLock          map_lock;
   list<Message*>  waiting_for_osdmap;
 
-  hash_map<entity_name_t, epoch_t>  peer_map_epoch;  // FIXME types
+  Mutex peer_map_epoch_lock;
+  map<int, epoch_t> peer_map_epoch;
+  
+  epoch_t get_peer_epoch(int p);
+  epoch_t note_peer_epoch(int p, epoch_t e);
+  void forget_peer_epoch(int p, epoch_t e);
 
   bool _share_map_incoming(const entity_inst_t& inst, epoch_t epoch,
 			   Session *session = 0);
@@ -485,6 +411,7 @@ private:
   bool get_inc_map_bl(epoch_t e, bufferlist& bl);
   bool get_inc_map(epoch_t e, OSDMap::Incremental &inc);
   
+  MOSDMap *build_incremental_map_msg(epoch_t since);
   void send_incremental_map(epoch_t since, const entity_inst_t& inst, bool lazy=false);
 
 protected:
@@ -492,21 +419,11 @@ protected:
 
 
 protected:
-  // -- classes --
-  Mutex class_lock;
-  map<string, list<Message*> > waiting_for_missing_class;
-
-  int get_class(const string& cname, ClassVersion& version, pg_t pgid, Message *m, ClassHandler::ClassData **cls);
-  void handle_class(MClass *m);
-public:
-  void got_class(const string& cname);
-  void send_class_request(const char *n, ClassVersion& version);
-
-protected:
   // -- placement groups --
   map<int, PGPool*> pool_map;
   hash_map<pg_t, PG*> pg_map;
   map<pg_t, list<Message*> > waiting_for_pg;
+  PGRecoveryStats pg_recovery_stats;
 
   PGPool *_get_pool(int id);
   void _put_pool(PGPool *p);
@@ -515,7 +432,8 @@ protected:
   PG   *_lookup_lock_pg(pg_t pgid);
   PG   *_open_lock_pg(pg_t pg, bool no_lockdep_check=false);  // create new PG (in memory)
   PG   *_create_lock_pg(pg_t pg, ObjectStore::Transaction& t); // create new PG
-  PG   *_create_lock_new_pg(pg_t pgid, vector<int>& acting, ObjectStore::Transaction& t);
+  PG   *_create_lock_new_pg(pg_t pgid, vector<int>& acting, ObjectStore::Transaction& t,
+                            PG::Info::History history);
   //void  _remove_unlock_pg(PG *pg);         // remove from store and memory
 
   PG *lookup_lock_pg(pg_t pgid);
@@ -547,7 +465,7 @@ protected:
 
   // -- pg creation --
   struct create_pg_info {
-    epoch_t created;
+    PG::Info::History history;
     vector<int> acting;
     set<int> prior;
     pg_t parent;
@@ -672,21 +590,13 @@ protected:
   void queue_pg_for_deletion(PG *pg);
   void _remove_pg(PG *pg);
 
-  // helper for handle_pg_log and handle_pg_info
-  void _process_pg_info(epoch_t epoch, int from,
-			PG::Info &info, 
-			PG::Log &log, 
-			PG::Missing *missing,
-			map< int, map<pg_t,PG::Query> >& query_map,
-			map<int, MOSDPGInfo*>* info_map,
-			int& created);
-
   // backlogs
   xlist<PG*> backlog_queue;
 
   struct BacklogWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
-    BacklogWQ(OSD *o, ThreadPool *tp) : ThreadPool::WorkQueue<PG>("OSD::BacklogWQ", tp), osd(o) {}
+    BacklogWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::BacklogWQ", ti, tp), osd(o) {}
 
     bool _empty() {
       return osd->backlog_queue.empty();
@@ -737,7 +647,8 @@ protected:
 
   struct RecoveryWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
-    RecoveryWQ(OSD *o, ThreadPool *tp) : ThreadPool::WorkQueue<PG>("OSD::RecoveryWQ", tp), osd(o) {}
+    RecoveryWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::RecoveryWQ", ti, tp), osd(o) {}
 
     bool _empty() {
       return osd->recovery_queue.empty();
@@ -747,9 +658,9 @@ protected:
 	pg->get();
 	osd->recovery_queue.push_back(&pg->recovery_item);
 
-	if (g_conf.osd_recovery_delay_start > 0) {
-	  osd->defer_recovery_until = g_clock.now();
-	  osd->defer_recovery_until += g_conf.osd_recovery_delay_start;
+	if (g_conf->osd_recovery_delay_start > 0) {
+	  osd->defer_recovery_until = ceph_clock_now(g_ceph_context);
+	  osd->defer_recovery_until += g_conf->osd_recovery_delay_start;
 	}
 	return true;
       }
@@ -811,7 +722,8 @@ protected:
   
   struct SnapTrimWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
-    SnapTrimWQ(OSD *o, ThreadPool *tp) : ThreadPool::WorkQueue<PG>("OSD::SnapTrimWQ", tp), osd(o) {}
+    SnapTrimWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::SnapTrimWQ", ti, tp), osd(o) {}
 
     bool _empty() {
       return osd->snap_trim_queue.empty();
@@ -856,6 +768,7 @@ protected:
   void unreg_last_pg_scrub(pg_t pgid, utime_t t) {
     Mutex::Locker l(sched_scrub_lock);
     pair<utime_t,pg_t> p(t, pgid);
+    assert(last_scrub_pg.count(p));
     last_scrub_pg.erase(p);
   }
 
@@ -869,7 +782,8 @@ protected:
 
   struct ScrubWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
-    ScrubWQ(OSD *o, ThreadPool *tp) : ThreadPool::WorkQueue<PG>("OSD::ScrubWQ", tp), osd(o) {}
+    ScrubWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::ScrubWQ", ti, tp), osd(o) {}
 
     bool _empty() {
       return osd->scrub_queue.empty();
@@ -912,8 +826,8 @@ protected:
     xlist<PG*> scrub_finalize_queue;
 
   public:
-    ScrubFinalizeWQ(OSD *o, ThreadPool *tp) : 
-      ThreadPool::WorkQueue<PG>("OSD::ScrubFinalizeWQ", tp), osd(o) {}
+    ScrubFinalizeWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::ScrubFinalizeWQ", ti, tp), osd(o) {}
 
     bool _empty() {
       return scrub_finalize_queue.empty();
@@ -943,7 +857,7 @@ protected:
       pg->put();
     }
     void _clear() {
-      while (scrub_finalize_queue.empty()) {
+      while (!scrub_finalize_queue.empty()) {
 	PG *pg = scrub_finalize_queue.front();
 	scrub_finalize_queue.pop_front();
 	pg->put();
@@ -957,8 +871,8 @@ protected:
     list<MOSDRepScrub*> rep_scrub_queue;
 
   public:
-    RepScrubWQ(OSD *o, ThreadPool *tp) : 
-      ThreadPool::WorkQueue<MOSDRepScrub>("OSD::RepScrubWQ", tp), osd(o) {}
+    RepScrubWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<MOSDRepScrub>("OSD::RepScrubWQ", ti, tp), osd(o) {}
 
     bool _empty() {
       return rep_scrub_queue.empty();
@@ -1004,7 +918,8 @@ protected:
 
   struct RemoveWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
-    RemoveWQ(OSD *o, ThreadPool *tp) : ThreadPool::WorkQueue<PG>("OSD::RemoveWQ", tp), osd(o) {}
+    RemoveWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::RemoveWQ", ti, tp), osd(o) {}
 
     bool _empty() {
       return osd->remove_queue.empty();
@@ -1052,14 +967,13 @@ protected:
  public:
   /* internal and external can point to the same messenger, they will still
    * be cleaned up properly*/
-  OSD(int id, Messenger *internal, Messenger *external, Messenger *hbm, MonClient *mc,
-      const std::string &dev, const std::string &jdev);
+  OSD(int id, Messenger *internal, Messenger *external, Messenger *hbmin, Messenger *hbmout,
+      MonClient *mc, const std::string &dev, const std::string &jdev);
   ~OSD();
 
   // static bits
   static int find_osd_dev(char *result, int whoami);
   static ObjectStore *create_object_store(const std::string &dev, const std::string &jdev);
-  static void validate_max_object_name_length(ObjectStore *store);
   static int mkfs(const std::string &dev, const std::string &jdev,
 		  ceph_fsid_t fsid, int whoami);
   static int mkjournal(const std::string &dev, const std::string &jdev);
@@ -1102,7 +1016,7 @@ public:
 
   void force_remount();
 
-  void init_op_flags(MOSDOp *op);
+  int init_op_flags(MOSDOp *op);
 
 
   void put_object_context(void *_obc, pg_t pgid);

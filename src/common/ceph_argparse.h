@@ -74,10 +74,10 @@ extern bool ceph_argparse_cmd_equals(const char *cmd, const char *opt,
 class CephInitParameters
 {
 public:
-  CephInitParameters(uint32_t module_type, const char *conf_file_);
+  CephInitParameters(uint32_t module_type_);
   std::list<std::string> get_conf_files() const;
 
-  std::string conf_file;
+  uint32_t module_type;
   EntityName name;
 };
 
@@ -92,13 +92,13 @@ extern void vec_to_argv(std::vector<const char*>& args,
                  int& argc, const char **&argv);
 
 extern bool parse_ip_port_vec(const char *s, std::vector<entity_addr_t>& vec);
-extern void parse_config_option_string(std::string& s);
 bool ceph_argparse_flag(std::vector<const char*> &args,
 	std::vector<const char*>::iterator &i, ...);
 bool ceph_argparse_witharg(std::vector<const char*> &args,
 	std::vector<const char*>::iterator &i, std::string *ret, ...);
 extern CephInitParameters ceph_argparse_early_args
-	    (std::vector<const char*>& args, uint32_t module_type, int flags);
+	    (std::vector<const char*>& args, uint32_t module_type, int flags,
+	     std::string *conf_file_list);
 extern void generic_server_usage();
 extern void generic_client_usage();
 

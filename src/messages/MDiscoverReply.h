@@ -110,6 +110,8 @@ class MDiscoverReply : public Message {
   bool is_unsolicited() { return unsolicited; }
   void mark_unsolicited() { unsolicited = true; }
 
+  void set_base_dir_frag(frag_t df) { base_dir_frag = df; }
+
   // cons
   MDiscoverReply() {}
   MDiscoverReply(MDiscover *dis) :
@@ -178,7 +180,7 @@ public:
 
 
   // ...
-  virtual void decode_payload() {
+  virtual void decode_payload(CephContext *cct) {
     bufferlist::iterator p = payload.begin();
     ::decode(base_ino, p);
     ::decode(base_dir_frag, p);
@@ -194,8 +196,11 @@ public:
 
     ::decode(starts_with, p);
     ::decode(trace, p);
+    if (header.version >= 2)
+      ::decode(wanted_ino, p);
   }
-  void encode_payload() {
+  void encode_payload(CephContext *cct) {
+    header.version = 2;
     ::encode(base_ino, payload);
     ::encode(base_dir_frag, payload);
     ::encode(wanted_base_dir, payload);
@@ -210,6 +215,7 @@ public:
 
     ::encode(starts_with, payload);
     ::encode(trace, payload);
+    ::encode(wanted_ino, payload);
   }
 
 };

@@ -32,7 +32,6 @@
 #include "LocalLock.h"
 #include "Capability.h"
 #include "snap.h"
-#include "SessionMap.h"
 
 #include <list>
 #include <vector>
@@ -137,6 +136,7 @@ public:
   static const int PIN_NEEDSNAPFLUSH =    20;
   static const int PIN_DIRTYRSTAT =       21;
   static const int PIN_EXPORTINGCAPS =    22;
+  static const int PIN_DIRTYPARENT =      23;
 
   const char *pin_name(int p) {
     switch (p) {
@@ -161,6 +161,7 @@ public:
     case PIN_STRAY: return "stray";
     case PIN_NEEDSNAPFLUSH: return "needsnapflush";
     case PIN_DIRTYRSTAT: return "dirtyrstat";
+    case PIN_DIRTYPARENT: return "dirtyparent";
     default: return generic_pin_name(p);
     }
   }
@@ -349,7 +350,7 @@ public:
     }
     return &snaprealm->srnode;
   }
-  void project_past_snaprealm_parent(SnapRealm *newparent, bufferlist& snapbl);
+  void project_past_snaprealm_parent(SnapRealm *newparent);
 
 private:
   void pop_projected_snaprealm(sr_t *next_snaprealm);
@@ -371,7 +372,7 @@ public:
   bool has_dirfrags() { return !dirfrags.empty(); }
   CDir* get_dirfrag(frag_t fg) {
     if (dirfrags.count(fg)) {
-      //assert(g_conf.debug_mds < 2 || dirfragtree.is_leaf(fg)); // performance hack FIXME
+      //assert(g_conf->debug_mds < 2 || dirfragtree.is_leaf(fg)); // performance hack FIXME
       return dirfrags[fg];
     } else
       return 0;
@@ -408,7 +409,6 @@ protected:
   map<client_t, Capability*> client_caps;         // client -> caps
   map<int, int>         mds_caps_wanted;     // [auth] mds -> caps wanted
   int                   replica_caps_wanted; // [replica] what i've requested from auth
-  utime_t               replica_caps_wanted_keep_until;
 
   map<int, set<client_t> > client_snap_caps;     // [auth] [snap] dirty metadata we still need from the head
 public:
@@ -475,6 +475,7 @@ private:
     item_dirty_dirfrag_dirfragtree(this), 
     auth_pins(0), nested_auth_pins(0),
     nested_anchors(0),
+    pop(ceph_clock_now(g_ceph_context)),
     versionlock(this, &versionlock_type),
     authlock(this, &authlock_type),
     linklock(this, &linklock_type),
@@ -526,11 +527,11 @@ private:
 
   inodeno_t ino() const { return inode.ino; }
   vinodeno_t vino() const { return vinodeno_t(inode.ino, last); }
-  int d_type() const { return MODE_TO_DT(inode.mode); }
+  int d_type() const { return IFTODT(inode.mode); }
 
   inode_t& get_inode() { return inode; }
   CDentry* get_parent_dn() { return parent; }
-  CDentry* get_projected_parent_dn() { return projected_parent.size() ? projected_parent.back():parent; }
+  CDentry* get_projected_parent_dn() { return !projected_parent.empty() ? projected_parent.back() : parent; }
   CDir *get_parent_dir();
   CDir *get_projected_parent_dir();
   CInode *get_parent_inode();
@@ -741,16 +742,8 @@ public:
   SnapRealm *find_snaprealm();
   void encode_snap_blob(bufferlist &bl);
   void decode_snap_blob(bufferlist &bl);
-  void encode_snap(bufferlist& bl) {
-    bufferlist snapbl;
-    encode_snap_blob(snapbl);
-    ::encode(snapbl, bl);
-  }    
-  void decode_snap(bufferlist::iterator& p) {
-    bufferlist snapbl;
-    ::decode(snapbl, p);
-    decode_snap_blob(snapbl);
-  }
+  void encode_snap(bufferlist& bl);
+  void decode_snap(bufferlist::iterator& p);
 
   // -- caps -- (new)
   // client caps
@@ -767,96 +760,15 @@ public:
       return -1;
   }
 
-  client_t calc_ideal_loner() {
-    if (!mds_caps_wanted.empty())
-      return -1;
-
-    int n = 0;
-    client_t loner = -1;
-    for (map<client_t,Capability*>::iterator it = client_caps.begin();
-         it != client_caps.end();
-         it++) 
-      if (!it->second->is_stale() &&
-	  ((it->second->wanted() & (CEPH_CAP_ANY_WR|CEPH_CAP_FILE_WR|CEPH_CAP_FILE_RD)) ||
-	   (inode.is_dir() && !has_subtree_root_dirfrag()))) {
-	if (n)
-	  return -1;
-	n++;
-	loner = it->first;
-      }
-    return loner;
-  }
-  client_t choose_ideal_loner() {
-    want_loner_cap = calc_ideal_loner();
-    return want_loner_cap;
-  }
-  bool try_set_loner() {
-    assert(want_loner_cap >= 0);
-    if (loner_cap >= 0 && loner_cap != want_loner_cap)
-      return false;
-    loner_cap = want_loner_cap;
-    authlock.set_excl_client(loner_cap);
-    filelock.set_excl_client(loner_cap);
-    linklock.set_excl_client(loner_cap);
-    xattrlock.set_excl_client(loner_cap);
-    return true;
-  }
-  bool try_drop_loner() {
-    if (loner_cap < 0)
-      return true;
-
-    int other_allowed = get_caps_allowed_by_type(CAP_ANY);
-    Capability *cap = get_client_cap(loner_cap);
-    if (!cap ||
-	(cap->issued() & ~other_allowed) == 0) {
-      loner_cap = -1;
-      authlock.set_excl_client(-1);
-      filelock.set_excl_client(-1);
-      linklock.set_excl_client(-1);
-      xattrlock.set_excl_client(-1);
-      return true;
-    }
-    return false;
-  }
+  client_t calc_ideal_loner();
+  client_t choose_ideal_loner();
+  bool try_set_loner();
+  void set_loner_cap(client_t l);
+  bool try_drop_loner();
 
   // choose new lock state during recovery, based on issued caps
-  void choose_lock_state(SimpleLock *lock, int allissued) {
-    int shift = lock->get_cap_shift();
-    int issued = (allissued >> shift) & lock->get_cap_mask();
-    if (is_auth()) {
-      if (lock->is_xlocked()) {
-	// do nothing here
-      } else {
-	if (issued & CEPH_CAP_GEXCL)
-	  lock->set_state(LOCK_EXCL);
-	else if (issued & CEPH_CAP_GWR)
-	  lock->set_state(LOCK_MIX);
-	else if (lock->is_dirty()) {
-	  if (is_replicated())
-	    lock->set_state(LOCK_MIX);
-	  else
-	    lock->set_state(LOCK_LOCK);
-	} else
-	  lock->set_state(LOCK_SYNC);
-      }
-    } else {
-      // our states have already been chosen during rejoin.
-      if (lock->is_xlocked())
-	assert(lock->get_state() == LOCK_LOCK);
-    }
-  }
-  void choose_lock_states() {
-    int issued = get_caps_issued();
-    if (is_auth() && (issued & (CEPH_CAP_ANY_EXCL|CEPH_CAP_ANY_WR)) &&
-	choose_ideal_loner() >= 0)
-      try_set_loner();
-    choose_lock_state(&filelock, issued);
-    choose_lock_state(&nestlock, issued);
-    choose_lock_state(&dirfragtreelock, issued);
-    choose_lock_state(&authlock, issued);
-    choose_lock_state(&xattrlock, issued);
-    choose_lock_state(&linklock, issued);
-  }
+  void choose_lock_state(SimpleLock *lock, int allissued);
+  void choose_lock_states();
 
   int count_nonstale_caps() {
     int n = 0;
@@ -883,6 +795,8 @@ public:
   bool is_any_caps() { return !client_caps.empty(); }
   bool is_any_nonstale_caps() { return count_nonstale_caps(); }
 
+  map<int,int>& get_mds_caps_wanted() { return mds_caps_wanted; }
+
   map<client_t,Capability*>& get_client_caps() { return client_caps; }
   Capability *get_client_cap(client_t client) {
     if (client_caps.count(client))
@@ -899,167 +813,25 @@ public:
   void remove_client_cap(client_t client);
   void move_to_realm(SnapRealm *realm);
 
-  Capability *reconnect_cap(client_t client, ceph_mds_cap_reconnect& icr, Session *session) {
-    Capability *cap = get_client_cap(client);
-    if (cap) {
-      // FIXME?
-      cap->merge(icr.wanted, icr.issued);
-    } else {
-      cap = add_client_cap(client, session);
-      cap->set_wanted(icr.wanted);
-      cap->issue_norevoke(icr.issued);
-      cap->reset_seq();
-    }
-    cap->set_cap_id(icr.cap_id);
-    cap->set_last_issue_stamp(g_clock.recent_now());
-    return cap;
-  }
-  void clear_client_caps_after_export() {
-    while (!client_caps.empty())
-      remove_client_cap(client_caps.begin()->first);
-  }
-  void export_client_caps(map<client_t,Capability::Export>& cl) {
-    for (map<client_t,Capability*>::iterator it = client_caps.begin();
-         it != client_caps.end();
-         it++) {
-      cl[it->first] = it->second->make_export();
-    }
-  }
+  Capability *reconnect_cap(client_t client, ceph_mds_cap_reconnect& icr, Session *session);
+  void clear_client_caps_after_export();
+  void export_client_caps(map<client_t,Capability::Export>& cl);
 
   // caps allowed
-  int get_caps_liked() {
-    if (is_dir())
-      return CEPH_CAP_PIN | CEPH_CAP_ANY_EXCL | CEPH_CAP_ANY_SHARED;  // but not, say, FILE_RD|WR|WRBUFFER
-    else
-      return CEPH_CAP_ANY & ~CEPH_CAP_FILE_LAZYIO;
-  }
-  int get_caps_allowed_ever() {
-    int allowed;
-    if (is_dir())
-      allowed = CEPH_CAP_PIN | CEPH_CAP_ANY_EXCL | CEPH_CAP_ANY_SHARED;
-    else
-      allowed = CEPH_CAP_ANY;
-    return allowed & 
-      (CEPH_CAP_PIN |
-       (filelock.gcaps_allowed_ever() << filelock.get_cap_shift()) |
-       (authlock.gcaps_allowed_ever() << authlock.get_cap_shift()) |
-       (xattrlock.gcaps_allowed_ever() << xattrlock.get_cap_shift()) |
-       (linklock.gcaps_allowed_ever() << linklock.get_cap_shift()));
-  }
-  int get_caps_allowed_by_type(int type) {
-    return 
-      CEPH_CAP_PIN |
-      (filelock.gcaps_allowed(type) << filelock.get_cap_shift()) |
-      (authlock.gcaps_allowed(type) << authlock.get_cap_shift()) |
-      (xattrlock.gcaps_allowed(type) << xattrlock.get_cap_shift()) |
-      (linklock.gcaps_allowed(type) << linklock.get_cap_shift());
-  }
-  int get_caps_careful() {
-    return 
-      (filelock.gcaps_careful() << filelock.get_cap_shift()) |
-      (authlock.gcaps_careful() << authlock.get_cap_shift()) |
-      (xattrlock.gcaps_careful() << xattrlock.get_cap_shift()) |
-      (linklock.gcaps_careful() << linklock.get_cap_shift());
-  }
-  int get_xlocker_mask(client_t client) {
-    return 
-      (filelock.gcaps_xlocker_mask(client) << filelock.get_cap_shift()) |
-      (authlock.gcaps_xlocker_mask(client) << authlock.get_cap_shift()) |
-      (xattrlock.gcaps_xlocker_mask(client) << xattrlock.get_cap_shift()) |
-      (linklock.gcaps_xlocker_mask(client) << linklock.get_cap_shift());
-  }
-  int get_caps_allowed_for_client(client_t client) {
-    int allowed = get_caps_allowed_by_type(client == get_loner() ? CAP_LONER : CAP_ANY);
-    allowed |= get_caps_allowed_by_type(CAP_XLOCKER) & get_xlocker_mask(client);
-    return allowed;
-  }
+  int get_caps_liked();
+  int get_caps_allowed_ever();
+  int get_caps_allowed_by_type(int type);
+  int get_caps_careful();
+  int get_xlocker_mask(client_t client);
+  int get_caps_allowed_for_client(client_t client);
 
   // caps issued, wanted
   int get_caps_issued(int *ploner = 0, int *pother = 0, int *pxlocker = 0,
-		      int shift = 0, int mask = 0xffff) {
-    int c = 0;
-    int loner = 0, other = 0, xlocker = 0;
-    if (!is_auth())
-      loner_cap = -1;
-    for (map<client_t,Capability*>::iterator it = client_caps.begin();
-         it != client_caps.end();
-         it++) {
-      int i = it->second->issued();
-      c |= i;
-      if (it->first == loner_cap)
-	loner |= i;
-      else
-	other |= i;
-      xlocker |= get_xlocker_mask(it->first) & i;
-    }
-    if (ploner) *ploner = (loner >> shift) & mask;
-    if (pother) *pother = (other >> shift) & mask;
-    if (pxlocker) *pxlocker = (xlocker >> shift) & mask;
-    return (c >> shift) & mask;
-  }
-  bool is_any_caps_wanted() {
-    for (map<client_t,Capability*>::iterator it = client_caps.begin();
-         it != client_caps.end();
-         it++)
-      if (it->second->wanted())
-	return true;
-    return false;
-  }
-  int get_caps_wanted(int *ploner = 0, int *pother = 0, int shift = 0, int mask = 0xffff) {
-    int w = 0;
-    int loner = 0, other = 0;
-    for (map<client_t,Capability*>::iterator it = client_caps.begin();
-         it != client_caps.end();
-         it++) {
-      if (!it->second->is_stale()) {
-	int t = it->second->wanted();
-	w |= t;
-	if (it->first == loner_cap)
-	  loner |= t;
-	else
-	  other |= t;	
-      }
-      //cout << " get_caps_wanted client " << it->first << " " << cap_string(it->second.wanted()) << endl;
-    }
-    if (is_auth())
-      for (map<int,int>::iterator it = mds_caps_wanted.begin();
-           it != mds_caps_wanted.end();
-           it++) {
-        w |= it->second;
-	other |= it->second;
-        //cout << " get_caps_wanted mds " << it->first << " " << cap_string(it->second) << endl;
-      }
-    if (ploner) *ploner = (loner >> shift) & mask;
-    if (pother) *pother = (other >> shift) & mask;
-    return (w >> shift) & mask;
-  }
-
-  bool issued_caps_need_gather(SimpleLock *lock) {
-    int loner_issued, other_issued, xlocker_issued;
-    get_caps_issued(&loner_issued, &other_issued, &xlocker_issued,
-		    lock->get_cap_shift(), lock->get_cap_mask());
-    if ((loner_issued & ~lock->gcaps_allowed(CAP_LONER)) ||
-	(other_issued & ~lock->gcaps_allowed(CAP_ANY)) ||
-	(xlocker_issued & ~lock->gcaps_allowed(CAP_XLOCKER)))
-      return true;
-    return false;
-  }
-
-  void replicate_relax_locks() {
-    //dout(10) << " relaxing locks on " << *this << dendl;
-    assert(is_auth());
-    assert(!is_replicated());
-
-    authlock.replicate_relax();
-    linklock.replicate_relax();
-    dirfragtreelock.replicate_relax();
-    filelock.replicate_relax();
-    xattrlock.replicate_relax();
-    snaplock.replicate_relax();
-    nestlock.replicate_relax();
-    flocklock.replicate_relax();
-    policylock.replicate_relax();
-  }
+		      int shift = 0, int mask = 0xffff);
+  bool is_any_caps_wanted();
+  int get_caps_wanted(int *ploner = 0, int *pother = 0, int shift = 0, int mask = 0xffff);
+  bool issued_caps_need_gather(SimpleLock *lock);
+  void replicate_relax_locks();
 
 
   // -- authority --
@@ -1067,9 +839,10 @@ public:
 
 
   // -- auth pins --
-  int is_auth_pinned() { return auth_pins; }
+  bool is_auth_pinned() { return auth_pins || nested_auth_pins; }
   int get_num_auth_pins() { return auth_pins; }
-  void adjust_nested_auth_pins(int a);
+  int get_num_nested_auth_pins() { return nested_auth_pins; }
+  void adjust_nested_auth_pins(int a, void *by);
   bool can_auth_pin();
   void auth_pin(void *by);
   void auth_unpin(void *by);

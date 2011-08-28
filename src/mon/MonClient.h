@@ -31,10 +31,12 @@
 
 class MonMap;
 class MMonMap;
+class MMonGetVersion;
+class MMonGetVersionReply;
 class MMonSubscribeAck;
 class MAuthReply;
 class MAuthRotating;
-
+class LogClient;
 
 enum MonClientState {
   MC_STATE_NONE,
@@ -52,6 +54,7 @@ private:
   Messenger *messenger;
 
   string cur_mon;
+  Connection *cur_con;
 
   EntityName entity_name;
 
@@ -59,6 +62,8 @@ private:
 
   Mutex monc_lock;
   SafeTimer timer;
+
+  LogClient *log_client;
 
   set<__u32> auth_supported;
 
@@ -158,25 +163,21 @@ public:
     _sub_got(what, have);
   }
   
+  KeyRing *keyring;
   RotatingKeyRing *rotating_secrets;
 
  public:
-  MonClient(RotatingKeyRing *rkeys=0) :
-    state(MC_STATE_NONE),
-    messenger(NULL),
-    monc_lock("MonClient::monc_lock"),
-    timer(monc_lock),
-    hunting(true),
-    want_monmap(true),
-    want_keys(0), global_id(0),
-    authenticate_err(0),
-    auth(NULL),
-    rotating_secrets(rkeys) { }
-
+  MonClient(CephContext *cct_);
   ~MonClient();
 
-  void init();
+  int init();
   void shutdown();
+
+  void set_log_client(LogClient *clog) {
+    log_client = clog;
+  }
+
+  static int build_initial_monmap(CephContext *cct, MonMap &monmap);
 
   int build_initial_monmap();
   int get_monmap();
@@ -237,6 +238,25 @@ public:
     if (auth)
       auth->add_want_keys(want);
   }
+
+  // version requests
+public:
+  void is_latest_map(string map, version_t cur_ver, Context *onfinish);
+
+private:
+  struct version_req_d {
+    Context *context;
+    version_t version;
+    version_req_d(Context *con, version_t ver) : context(con), version(ver) {}
+  };
+
+  map<tid_t, version_req_d*> version_requests;
+  tid_t version_req_id;
+  void handle_get_version_reply(MMonGetVersionReply* m);
+
+
+  MonClient(const MonClient &rhs);
+  MonClient& operator=(const MonClient &rhs);
 };
 
 #endif

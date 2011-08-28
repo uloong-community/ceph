@@ -20,6 +20,7 @@
 #include <iostream>
 #include <string>
 #include <pthread.h>
+#include <errno.h>
 using namespace std;
 
 #include "common/config.h"
@@ -83,15 +84,18 @@ struct librados::IoCtxImpl {
   snapid_t snap_seq;
   ::SnapContext snapc;
   uint64_t assert_ver;
+  map<object_t, uint64_t> assert_src_version;
   eversion_t last_objver;
   uint32_t notify_timeout;
   object_locator_t oloc;
 
-  IoCtxImpl() {}
-  IoCtxImpl(RadosClient *c, int pid, const char *pool_name_, snapid_t s = CEPH_NOSNAP) :
-    ref_cnt(0), client(c), poolid(pid),
-    pool_name(pool_name_), snap_seq(s), assert_ver(0),
-    notify_timeout(g_conf.client_notify_timeout), oloc(pid) {}
+  Mutex aio_write_list_lock;
+  tid_t aio_write_seq;
+  Cond aio_write_cond;
+  xlist<AioCompletionImpl*> aio_write_list;
+
+  IoCtxImpl();
+  IoCtxImpl(RadosClient *c, int pid, const char *pool_name_, snapid_t s);
 
   void dup(const IoCtxImpl& rhs) {
     // Copy everything except the ref count
@@ -101,28 +105,14 @@ struct librados::IoCtxImpl {
     snap_seq = rhs.snap_seq;
     snapc = rhs.snapc;
     assert_ver = rhs.assert_ver;
+    assert_src_version = rhs.assert_src_version;
     last_objver = rhs.last_objver;
     notify_timeout = rhs.notify_timeout;
     oloc = rhs.oloc;
   }
 
-  void set_snap_read(snapid_t s) {
-    if (!s)
-      s = CEPH_NOSNAP;
-    dout(10) << "set snap read " << snap_seq << " -> " << s << dendl;
-    snap_seq = s;
-  }
-
-  int set_snap_write_context(snapid_t seq, vector<snapid_t>& snaps) {
-    ::SnapContext n;
-    dout(10) << "set snap write context: seq = " << seq << " and snaps = " << snaps << dendl;
-    n.seq = seq;
-    n.snaps = snaps;
-    if (!n.is_valid())
-      return -EINVAL;
-    snapc = n;
-    return 0;
-  }
+  void set_snap_read(snapid_t s);
+  int set_snap_write_context(snapid_t seq, vector<snapid_t>& snaps);
 
   void get() {
     ref_cnt.inc();
@@ -132,76 +122,167 @@ struct librados::IoCtxImpl {
     if (ref_cnt.dec() == 0)
       delete this;
   }
+
+  void queue_aio_write(struct AioCompletionImpl *c);
+  void complete_aio_write(struct AioCompletionImpl *c);
+  void flush_aio_writes();
+
+  int get_id() {
+    return poolid;
+  }
 };
 
+size_t librados::ObjectOperation::size()
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  return o->size();
+}
 
-void librados::ObjectOperation::create(bool exclusive)
+void librados::ObjectOperation::set_op_flags(ObjectOperationFlags flags)
+{
+  int rados_flags = 0;
+  if (flags & OP_EXCL)
+    rados_flags |= CEPH_OSD_OP_FLAG_EXCL;
+  if (flags & OP_FAILOK)
+    rados_flags |= CEPH_OSD_OP_FLAG_FAILOK;
+
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->set_last_op_flags(rados_flags);
+}
+
+void librados::ObjectOperation::cmpxattr(const char *name, uint8_t op, const bufferlist& v)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->cmpxattr(name, op, CEPH_OSD_CMPXATTR_MODE_STRING, v);
+}
+
+void librados::ObjectOperation::cmpxattr(const char *name, uint8_t op, uint64_t v)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  bufferlist bl;
+  ::encode(v, bl);
+  o->cmpxattr(name, op, CEPH_OSD_CMPXATTR_MODE_U64, bl);
+}
+
+void librados::ObjectOperation::src_cmpxattr(const std::string& src_oid,
+					 const char *name, int op, const bufferlist& v)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  object_t oid(src_oid);
+  o->src_cmpxattr(oid, CEPH_NOSNAP, name, v, op, CEPH_OSD_CMPXATTR_MODE_STRING);
+}
+
+void librados::ObjectOperation::src_cmpxattr(const std::string& src_oid,
+					 const char *name, int op, uint64_t val)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  object_t oid(src_oid);
+  bufferlist bl;
+  ::encode(val, bl);
+  o->src_cmpxattr(oid, CEPH_NOSNAP, name, bl, op, CEPH_OSD_CMPXATTR_MODE_U64);
+}
+
+void librados::ObjectReadOperation::stat()
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->add_op(CEPH_OSD_OP_STAT);
+}
+
+void librados::ObjectReadOperation::read(size_t off, uint64_t len)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->read(off, len);
+}
+
+void librados::ObjectReadOperation::getxattr(const char *name)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->getxattr(name);
+}
+
+void librados::ObjectReadOperation::getxattrs()
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->getxattrs();
+}
+
+void librados::ObjectWriteOperation::create(bool exclusive)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   o->create(exclusive);
 }
 
-void librados::ObjectOperation::write(uint64_t off, const bufferlist& bl)
+void librados::ObjectWriteOperation::create(bool exclusive, const std::string& category)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->create(exclusive, category);
+}
+
+void librados::ObjectWriteOperation::write(uint64_t off, const bufferlist& bl)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   bufferlist c = bl;
   o->write(off, c);
 }
 
-void librados::ObjectOperation::write_full(const bufferlist& bl)
+void librados::ObjectWriteOperation::write_full(const bufferlist& bl)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   bufferlist c = bl;
   o->write_full(c);
 }
 
-void librados::ObjectOperation::append(const bufferlist& bl)
+void librados::ObjectWriteOperation::append(const bufferlist& bl)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   bufferlist c = bl;
   o->append(c);
 }
 
-void librados::ObjectOperation::remove()
+void librados::ObjectWriteOperation::remove()
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   o->remove();
 }
 
-void librados::ObjectOperation::truncate(uint64_t off)
+void librados::ObjectWriteOperation::truncate(uint64_t off)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   o->truncate(off);
 }
 
-void librados::ObjectOperation::zero(uint64_t off, uint64_t len)
+void librados::ObjectWriteOperation::zero(uint64_t off, uint64_t len)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   o->zero(off, len);
 }
 
-void librados::ObjectOperation::rmxattr(const char *name)
+void librados::ObjectWriteOperation::rmxattr(const char *name)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   o->rmxattr(name);
 }
 
-void librados::ObjectOperation::setxattr(const char *name, const bufferlist& v)
+void librados::ObjectWriteOperation::setxattr(const char *name, const bufferlist& v)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   o->setxattr(name, v);
 }
 
-void librados::ObjectOperation::tmap_update(const bufferlist& cmdbl)
+void librados::ObjectWriteOperation::tmap_update(const bufferlist& cmdbl)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   bufferlist c = cmdbl;
   o->tmap_update(c);
 }
 
-
-
-
+void librados::ObjectWriteOperation::clone_range(uint64_t dst_off,
+                     const std::string& src_oid, uint64_t src_off,
+                     size_t len)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->clone_range(src_oid, src_off, len, dst_off);
+}
 
 librados::WatchCtx::
 ~WatchCtx()
@@ -224,10 +305,15 @@ struct librados::AioCompletionImpl {
   char *buf;
   unsigned maxlen;
 
+  IoCtxImpl *io;
+  tid_t aio_write_seq;
+  xlist<AioCompletionImpl*>::item aio_write_list_item;
+
   AioCompletionImpl() : lock("AioCompletionImpl lock"),
-		    ref(1), rval(0), released(false), ack(false), safe(false),
-		    callback_complete(0), callback_safe(0), callback_arg(0),
-		    pbl(0), buf(0), maxlen(0) { }
+			ref(1), rval(0), released(false), ack(false), safe(false),
+			callback_complete(0), callback_safe(0), callback_arg(0),
+			pbl(0), buf(0), maxlen(0),
+			io(NULL), aio_write_seq(0), aio_write_list_item(this) { }
 
   int set_complete_callback(void *cb_arg, rados_callback_t cb) {
     lock.Lock();
@@ -307,6 +393,38 @@ struct librados::AioCompletionImpl {
   }
 };
 
+void librados::IoCtxImpl::queue_aio_write(AioCompletionImpl *c)
+{
+  get();
+  aio_write_list_lock.Lock();
+  assert(!c->io);
+  c->io = this;
+  c->aio_write_seq = ++aio_write_seq;
+  aio_write_list.push_back(&c->aio_write_list_item);
+  aio_write_list_lock.Unlock();
+}
+
+void librados::IoCtxImpl::complete_aio_write(AioCompletionImpl *c)
+{
+  aio_write_list_lock.Lock();
+  assert(c->io == this);
+  c->io = NULL;
+  c->aio_write_list_item.remove_myself();
+  aio_write_cond.Signal();
+  aio_write_list_lock.Unlock();
+  put();
+}
+
+void librados::IoCtxImpl::flush_aio_writes()
+{
+  aio_write_list_lock.Lock();
+  tid_t seq = aio_write_seq;
+  while (!aio_write_list.empty() &&
+	 aio_write_list.front()->aio_write_seq <= seq)
+    aio_write_cond.Wait(aio_write_list_lock);
+  aio_write_list_lock.Unlock();
+}
+
 struct librados::ObjListCtx {
   librados::IoCtxImpl *ctx;
   Objecter::ListContext *lc;
@@ -317,8 +435,83 @@ struct librados::ObjListCtx {
   }
 };
 
+struct librados::PoolAsyncCompletionImpl {
+  Mutex lock;
+  Cond cond;
+  int ref, rval;
+  bool released;
+  bool done;
+
+  rados_callback_t callback;
+  void *callback_arg;
+
+  PoolAsyncCompletionImpl() : lock("PoolAsyncCompletionImpl lock"),
+			ref(1), rval(0), released(false), done(false),
+			callback(0), callback_arg(0) {}
+
+  int set_callback(void *cb_arg, rados_callback_t cb) {
+    lock.Lock();
+    callback = cb;
+    callback_arg = cb_arg;
+    lock.Unlock();
+    return 0;
+  }
+  int wait() {
+    lock.Lock();
+    while (!done)
+      cond.Wait(lock);
+    lock.Unlock();
+    return 0;
+  }
+  int is_complete() {
+    lock.Lock();
+    int r = done;
+    lock.Unlock();
+    return r;
+  }
+  int get_return_value() {
+    lock.Lock();
+    int r = rval;
+    lock.Unlock();
+    return r;
+  }
+  void get() {
+    lock.Lock();
+    assert(ref > 0);
+    ref++;
+    lock.Unlock();
+  }
+  void release() {
+    lock.Lock();
+    assert(!released);
+    released = true;
+    put_unlock();
+  }
+  void put() {
+    lock.Lock();
+    put_unlock();
+  }
+  void put_unlock() {
+    assert(ref > 0);
+    int n = --ref;
+    lock.Unlock();
+    if (!n)
+      delete this;
+  }
+};
+
 class librados::RadosClient : public Dispatcher
 {
+public:
+  CephContext *cct;
+  md_config_t *conf;
+private:
+  enum {
+    DISCONNECTED, 
+    CONNECTING,
+    CONNECTED,
+  } state;
+
   OSDMap osdmap;
   MonClient monclient;
   SimpleMessenger *messenger;
@@ -327,7 +520,7 @@ class librados::RadosClient : public Dispatcher
   bool ms_dispatch(Message *m);
 
   bool ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool force_new) {
-    //dout(0) << "RadosClient::ms_get_authorizer type=" << dest_type << dendl;
+    //ldout(cct, 0) << "RadosClient::ms_get_authorizer type=" << dest_type << dendl;
     /* monitor authorization is being handled on different layer */
     if (dest_type == CEPH_ENTITY_TYPE_MON)
       return true;
@@ -346,8 +539,11 @@ class librados::RadosClient : public Dispatcher
   SafeTimer timer;
 
 public:
-  RadosClient() : messenger(NULL), objecter(NULL),
-	    lock("radosclient"), timer(lock), max_watch_cookie(0)
+  RadosClient(CephContext *cct_) : Dispatcher(cct_),
+		  cct(cct_), conf(cct_->_conf),
+		  state(DISCONNECTED), monclient(cct_),
+		  messenger(NULL), objecter(NULL),
+		  lock("radosclient"), timer(cct, lock), max_watch_cookie(0)
   {
   }
 
@@ -367,6 +563,8 @@ public:
     return osdmap.get_pool_name(poolid_);
   }
 
+  ::ObjectOperation *prepare_assert_ops(IoCtxImpl *io, ::ObjectOperation *op);
+
   // snaps
   int snap_list(IoCtxImpl *io, vector<uint64_t> *snaps);
   int snap_lookup(IoCtxImpl *io, const char *name, uint64_t *snapid);
@@ -382,9 +580,12 @@ public:
 
   // io
   int create(IoCtxImpl& io, const object_t& oid, bool exclusive);
+  int create(IoCtxImpl& io, const object_t& oid, bool exclusive, const std::string& category);
   int write(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len, uint64_t off);
   int append(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len);
   int write_full(IoCtxImpl& io, const object_t& oid, bufferlist& bl);
+  int clone_range(IoCtxImpl& io, const object_t& dst_oid, uint64_t dst_offset,
+                  const object_t& src_oid, uint64_t src_offset, uint64_t len);
   int read(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len, uint64_t off);
   int mapext(IoCtxImpl& io, const object_t& oid, uint64_t off, size_t len, std::map<uint64_t,uint64_t>& m);
   int sparse_read(IoCtxImpl& io, const object_t& oid, std::map<uint64_t,uint64_t>& m, bufferlist& bl,
@@ -394,6 +595,9 @@ public:
   int trunc(IoCtxImpl& io, const object_t& oid, uint64_t size);
 
   int tmap_update(IoCtxImpl& io, const object_t& oid, bufferlist& cmdbl);
+  int tmap_put(IoCtxImpl& io, const object_t& oid, bufferlist& bl);
+  int tmap_get(IoCtxImpl& io, const object_t& oid, bufferlist& bl);
+
   int exec(IoCtxImpl& io, const object_t& oid, const char *cls, const char *method, bufferlist& inbl, bufferlist& outbl);
 
   int getxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl);
@@ -406,13 +610,19 @@ public:
   int get_fs_stats(ceph_statfs& result);
 
   int pool_create(string& name, unsigned long long auid=0, __u8 crush_rule=0);
+  int pool_create_async(string& name, PoolAsyncCompletionImpl *c, unsigned long long auid=0, __u8 crush_rule=0);
   int pool_delete(const char *name);
   int pool_change_auid(rados_ioctx_t io, unsigned long long auid);
+  int pool_get_auid(rados_ioctx_t io, unsigned long long *auid);
+
+  int pool_delete_async(const char *name, PoolAsyncCompletionImpl *c);
+  int pool_change_auid_async(rados_ioctx_t io, unsigned long long auid, PoolAsyncCompletionImpl *c);
 
   int list(Objecter::ListContext *context, int max_entries);
 
-  int operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, bufferlist *pbl);
-  int aio_operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, AioCompletionImpl *c, bufferlist *pbl);
+  int operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, time_t *pmtime);
+  int operate_read(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, bufferlist *pbl);
+  int aio_operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, AioCompletionImpl *c);
 
   struct C_aio_Ack : public Context {
     AioCompletionImpl *c;
@@ -497,6 +707,8 @@ public:
 	c->lock.Lock();
       }
 
+      c->io->complete_aio_write(c);
+
       c->put_unlock();
     }
     C_aio_Safe(AioCompletionImpl *_c) : c(_c) {
@@ -517,6 +729,39 @@ public:
 		 const bufferlist& bl, size_t len);
   int aio_write_full(IoCtxImpl& io, const object_t &oid, AioCompletionImpl *c,
 		     const bufferlist& bl);
+
+  struct C_PoolAsync_Safe : public Context {
+    PoolAsyncCompletionImpl *c;
+    void finish(int r) {
+      c->lock.Lock();
+      c->rval = r;
+      c->done = true;
+      c->cond.Signal();
+
+      if (c->callback) {
+	rados_callback_t cb = c->callback;
+	void *cb_arg = c->callback_arg;
+	c->lock.Unlock();
+	cb(c, cb_arg);
+	c->lock.Lock();
+      }
+
+      c->put_unlock();
+    }
+    C_PoolAsync_Safe(PoolAsyncCompletionImpl *_c) : c(_c) {
+      c->get();
+    }
+  };
+
+  static PoolAsyncCompletionImpl *pool_async_create_completion() {
+    return new PoolAsyncCompletionImpl;
+  }
+  static PoolAsyncCompletionImpl *pool_async_create_completion(void *cb_arg, rados_callback_t cb) {
+    PoolAsyncCompletionImpl *c = new PoolAsyncCompletionImpl;
+    if (cb)
+      c->set_callback(cb_arg, cb);
+    return c;
+  }
 
   static AioCompletionImpl *aio_create_completion() {
     return new AioCompletionImpl;
@@ -546,7 +791,7 @@ public:
       io_ctx_impl->put();
     }
     void notify(RadosClient *client, MWatchNotify *m) {
-      ctx->notify(m->opcode, m->ver);
+      ctx->notify(m->opcode, m->ver, m->bl);
       if (m->opcode != WATCH_NOTIFY_COMPLETE) {
         client->_notify_ack(*io_ctx_impl, oid, m->notify_id, m->ver);
       }
@@ -562,10 +807,7 @@ public:
       *done = false;
     }
 
-    void notify(uint8_t opcode, uint64_t ver) {
-      if (opcode != WATCH_NOTIFY_COMPLETE)
-        derr << "WARNING: C_NotifyComplete got response: opcode="
-	     << (int)opcode << " ver=" << ver << dendl;
+    void notify(uint8_t opcode, uint64_t ver, bufferlist& bl) {
       *done = true;
       cond->Signal();
     }
@@ -604,7 +846,7 @@ public:
 
   int watch(IoCtxImpl& io, const object_t& oid, uint64_t ver, uint64_t *cookie, librados::WatchCtx *ctx);
   int unwatch(IoCtxImpl& io, const object_t& oid, uint64_t cookie);
-  int notify(IoCtxImpl& io, const object_t& oid, uint64_t ver);
+  int notify(IoCtxImpl& io, const object_t& oid, uint64_t ver, bufferlist& bl);
   int _notify_ack(IoCtxImpl& io, const object_t& oid, uint64_t notify_id, uint64_t ver);
 
   eversion_t last_version(IoCtxImpl& io) {
@@ -613,55 +855,107 @@ public:
   void set_assert_version(IoCtxImpl& io, uint64_t ver) {
     io.assert_ver = ver;
   }
+  void set_assert_src_version(IoCtxImpl& io, const object_t& oid, uint64_t ver) {
+    io.assert_src_version[oid] = ver;
+  }
 
   void set_notify_timeout(IoCtxImpl& io, uint32_t timeout) {
     io.notify_timeout = timeout;
   }
 };
 
+librados::IoCtxImpl::
+IoCtxImpl()
+  : aio_write_list_lock("librados::IoCtxImpl::aio_write_list_lock")
+{
+}
+
+librados::IoCtxImpl::
+IoCtxImpl(RadosClient *c, int pid, const char *pool_name_, snapid_t s)
+  : ref_cnt(0), client(c), poolid(pid),
+  pool_name(pool_name_), snap_seq(s), assert_ver(0),
+  notify_timeout(c->cct->_conf->client_notify_timeout), oloc(pid),
+  aio_write_list_lock("librados::IoCtxImpl::aio_write_list_lock"), aio_write_seq(0)
+{
+}
+
+void librados::IoCtxImpl::
+set_snap_read(snapid_t s)
+{
+  if (!s)
+    s = CEPH_NOSNAP;
+  ldout(client->cct, 10) << "set snap read " << snap_seq << " -> " << s << dendl;
+  snap_seq = s;
+}
+
+int librados::IoCtxImpl::
+set_snap_write_context(snapid_t seq, vector<snapid_t>& snaps)
+{
+  ::SnapContext n;
+  ldout(client->cct, 10) << "set snap write context: seq = " << seq << " and snaps = " << snaps << dendl;
+  n.seq = seq;
+  n.snaps = snaps;
+  if (!n.is_valid())
+    return -EINVAL;
+  snapc = n;
+  return 0;
+}
+
 int librados::RadosClient::
 connect()
 {
+  common_init_finish(cct);
+
+  int err;
+  uint64_t nonce;
+
+  // already connected?
+  if (state == CONNECTING)
+    return -EINPROGRESS;
+  if (state == CONNECTED)
+    return -EISCONN;
+  state = CONNECTING;
+
   // get monmap
-  int ret = monclient.build_initial_monmap();
-  if (ret < 0)
-    return ret;
+  err = monclient.build_initial_monmap();
+  if (err < 0)
+    goto out;
 
-  messenger = new SimpleMessenger();
+  err = -ENOMEM;
+  messenger = new SimpleMessenger(cct);
   if (!messenger)
-    return -ENOMEM;
+    goto out;
 
-  dout(1) << "starting msgr at " << messenger->get_ms_addr() << dendl;
+  ldout(cct, 1) << "starting msgr at " << messenger->get_ms_addr() << dendl;
 
   messenger->register_entity(entity_name_t::CLIENT(-1));
-  dout(1) << "starting objecter" << dendl;
+  ldout(cct, 1) << "starting objecter" << dendl;
 
-  objecter = new Objecter(messenger, &monclient, &osdmap, lock, timer);
+  err = -ENOMEM;
+  objecter = new Objecter(cct, messenger, &monclient, &osdmap, lock, timer);
   if (!objecter)
-    return -ENOMEM;
+    goto out;
   objecter->set_balanced_budget();
 
   monclient.set_messenger(messenger);
 
   messenger->add_dispatcher_head(this);
 
-  uint64_t nonce;
-  rados_instance.inc();
-  nonce = getpid() + (1000000 * (uint64_t)rados_instance.read());
+  nonce = getpid() + (1000000 * (uint64_t)rados_instance.inc());
 
-  messenger->start(false, nonce); // do not daemonize
+  messenger->start_with_nonce(nonce);
   messenger->add_dispatcher_head(this);
 
-  dout(1) << "setting wanted keys" << dendl;
+  ldout(cct, 1) << "setting wanted keys" << dendl;
   monclient.set_want_keys(CEPH_ENTITY_TYPE_MON | CEPH_ENTITY_TYPE_OSD);
-  dout(1) << "calling monclient init" << dendl;
+  ldout(cct, 1) << "calling monclient init" << dendl;
   monclient.init();
 
-  int err = monclient.authenticate(g_conf.client_mount_timeout);
+  err = monclient.authenticate(conf->client_mount_timeout);
   if (err) {
-    dout(0) << g_conf.name << " authentication error " << strerror(-err) << dendl;
+    ldout(cct, 0) << conf->name << " authentication error " << strerror(-err) << dendl;
     shutdown();
-    return err;
+    goto out;
   }
   messenger->set_myname(entity_name_t::CLIENT(monclient.get_global_id()));
 
@@ -674,14 +968,19 @@ connect()
   monclient.renew_subs();
 
   while (osdmap.get_epoch() == 0) {
-    dout(1) << "waiting for osdmap" << dendl;
+    ldout(cct, 1) << "waiting for osdmap" << dendl;
     cond.Wait(lock);
   }
+  state = CONNECTED;
   lock.Unlock();
 
-  dout(1) << "init done" << dendl;
+  ldout(cct, 1) << "init done" << dendl;
+  err = 0;
 
-  return 0;
+ out:
+  if (err)
+    state = DISCONNECTED;
+  return err;
 }
 
 void librados::RadosClient::
@@ -692,12 +991,13 @@ shutdown()
   if (objecter)
     objecter->shutdown();
   timer.shutdown();
+  state = DISCONNECTED;
   lock.Unlock();
   if (messenger) {
     messenger->shutdown();
     messenger->wait();
   }
-  dout(1) << "shutdown" << dendl;
+  ldout(cct, 1) << "shutdown" << dendl;
 }
 
 librados::RadosClient::
@@ -707,6 +1007,8 @@ librados::RadosClient::
     messenger->destroy();
   if (objecter)
     delete objecter;
+  common_destroy_context(cct);
+  cct = NULL;
 }
 
 
@@ -910,7 +1212,7 @@ selfmanaged_snap_rollback_object(rados_ioctx_t io,
 
   lock.Lock();
   objecter->rollback_object(oid, ctx->oloc, snapc, snapid,
-		     g_clock.now(), onack, NULL);
+		     ceph_clock_now(cct), onack, NULL);
   lock.Unlock();
 
   mylock.Lock();
@@ -986,6 +1288,17 @@ pool_create(string& name, unsigned long long auid,
 }
 
 int librados::RadosClient::
+pool_create_async(string& name, PoolAsyncCompletionImpl *c, unsigned long long auid,
+                  __u8 crush_rule)
+{
+  Mutex::Locker l(lock);
+  objecter->create_pool(name,
+			new C_PoolAsync_Safe(c),
+			auid, crush_rule);
+  return 0;
+}
+
+int librados::RadosClient::
 pool_delete(const char *name)
 {
   int tmp_pool_id = osdmap.lookup_pg_pool_name(name);
@@ -1004,6 +1317,19 @@ pool_delete(const char *name)
   while (!done) cond.Wait(mylock);
   mylock.Unlock();
   return reply;
+}
+
+int librados::RadosClient::
+pool_delete_async(const char *name, PoolAsyncCompletionImpl *c)
+{
+  int tmp_pool_id = osdmap.lookup_pg_pool_name(name);
+  if (tmp_pool_id < 0)
+    return -ENOENT;
+
+  Mutex::Locker l(lock);
+  objecter->delete_pool(tmp_pool_id, new C_PoolAsync_Safe(c));
+
+  return 0;
 }
 
 /**
@@ -1033,6 +1359,30 @@ pool_change_auid(rados_ioctx_t io, unsigned long long auid)
   while (!done) cond.Wait(mylock);
   mylock.Unlock();
   return reply;
+}
+
+int librados::RadosClient::
+pool_change_auid_async(rados_ioctx_t io, unsigned long long auid, PoolAsyncCompletionImpl *c)
+{
+  int poolID = ((IoCtxImpl *)io)->poolid;
+
+  Mutex::Locker l(lock);
+  objecter->change_pool_auid(poolID,
+			     new C_PoolAsync_Safe(c),
+			     auid);
+  return 0;
+}
+
+int librados::RadosClient::
+pool_get_auid(rados_ioctx_t io, unsigned long long *auid)
+{
+  Mutex::Locker l(lock);
+  int pool_id = ((IoCtxImpl *)io)->poolid;
+  const pg_pool_t *pg = osdmap.get_pg_pool(pool_id);
+  if (!pg)
+    return -ENOENT;
+  *auid = pg->v.auid;
+  return 0;
 }
 
 int librados::RadosClient::
@@ -1119,7 +1469,7 @@ list(Objecter::ListContext *context, int max_entries)
 int librados::RadosClient::
 create(IoCtxImpl& io, const object_t& oid, bool exclusive)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1149,10 +1499,70 @@ create(IoCtxImpl& io, const object_t& oid, bool exclusive)
   return r;
 }
 
+int librados::RadosClient::create(IoCtxImpl& io, const object_t& oid, bool exclusive, const std::string& category)
+{
+  utime_t ut = ceph_clock_now(cct);
+
+  /* can't write to a snapshot */
+  if (io.snap_seq != CEPH_NOSNAP)
+    return -EROFS;
+
+  Mutex mylock("RadosClient::create::mylock");
+  Cond cond;
+  bool done;
+  int r;
+  eversion_t ver;
+
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+
+  ::ObjectOperation o;
+  o.create(exclusive ? CEPH_OSD_OP_FLAG_EXCL : 0, category);
+
+  lock.Lock();
+  objecter->mutate(oid, io.oloc, o, io.snapc, ut, 0, onack, NULL, &ver);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+
+  set_sync_op_version(io, ver);
+
+  return r;
+}
+
+/*
+ * add any version assert operations that are appropriate given the
+ * stat in the IoCtx, either the target version assert or any src
+ * object asserts.  these affect a single ioctx operation, so clear
+ * the ioctx state when we're doing.
+ *
+ * return a pointer to the ObjectOperation if we added any events;
+ * this is convenient for passing the extra_ops argument into Objecter
+ * methods.
+ */
+::ObjectOperation *librados::RadosClient::prepare_assert_ops(IoCtxImpl *io, ::ObjectOperation *op)
+{
+  ::ObjectOperation *pop = NULL;
+  if (io->assert_ver) {
+    op->assert_version(io->assert_ver);
+    io->assert_ver = 0;
+    pop = op;
+  }
+  while (!io->assert_src_version.empty()) {
+    map<object_t,uint64_t>::iterator p = io->assert_src_version.begin();
+    op->assert_src_version(p->first, CEPH_NOSNAP, p->second);
+    io->assert_src_version.erase(p);
+    pop = op;
+  }
+  return pop;
+}
+
 int librados::RadosClient::
 write(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len, uint64_t off)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1166,13 +1576,10 @@ write(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len, uint64_t o
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
-
+  // extra ops?
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
+  
   lock.Lock();
   objecter->write(oid, io.oloc,
 		  off, len, io.snapc, bl, ut, 0,
@@ -1195,7 +1602,7 @@ write(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len, uint64_t o
 int librados::RadosClient::
 append(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1209,12 +1616,8 @@ append(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
 
   lock.Lock();
   objecter->append(oid, io.oloc,
@@ -1238,7 +1641,7 @@ append(IoCtxImpl& io, const object_t& oid, bufferlist& bl, size_t len)
 int librados::RadosClient::
 write_full(IoCtxImpl& io, const object_t& oid, bufferlist& bl)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1252,12 +1655,9 @@ write_full(IoCtxImpl& io, const object_t& oid, bufferlist& bl)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   eversion_t ver;
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
 
   lock.Lock();
   objecter->write_full(oid, io.oloc,
@@ -1276,13 +1676,57 @@ write_full(IoCtxImpl& io, const object_t& oid, bufferlist& bl)
 }
 
 int librados::RadosClient::
-operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, bufferlist *pbl)
+clone_range(IoCtxImpl& io, const object_t& dst_oid, uint64_t dst_offset, const object_t& src_oid, uint64_t src_offset, uint64_t len)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
+
+  /* can't write to a snapshot */
+  if (io.snap_seq != CEPH_NOSNAP)
+    return -EROFS;
+
+  Mutex mylock("RadosClient::clone_range::mylock");
+  Cond cond;
+  bool done;
+  int r;
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+  eversion_t ver;
+
+  bufferlist outbl;
+
+  lock.Lock();
+  ::SnapContext snapc;
+  ::ObjectOperation wr;
+  prepare_assert_ops(&io, &wr);
+  wr.clone_range(src_oid, src_offset, len, dst_offset);
+  objecter->mutate(dst_oid, io.oloc, wr, snapc, ut, 0, onack, NULL, &ver);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+
+  set_sync_op_version(io, ver);
+
+  return r;
+}
+
+int librados::RadosClient::
+operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, time_t *pmtime)
+{
+  utime_t ut;
+  if (pmtime) {
+    ut = utime_t(*pmtime, 0);
+  } else {
+    ut = ceph_clock_now(cct);
+  }
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
     return -EINVAL;
+
+  if (!o->size())
+    return 0;
 
   Mutex mylock("RadosClient::mutate::mylock");
   Cond cond;
@@ -1309,10 +1753,45 @@ operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, bufferlist *pb
 }
 
 int librados::RadosClient::
-aio_operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, AioCompletionImpl *c,
-	    bufferlist *pbl)
+operate_read(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, bufferlist *pbl)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
+
+  /* can't write to a snapshot */
+  if (io.snap_seq != CEPH_NOSNAP)
+    return -EINVAL;
+
+  if (!o->size())
+    return 0;
+
+  Mutex mylock("RadosClient::mutate::mylock");
+  Cond cond;
+  bool done;
+  int r;
+  eversion_t ver;
+
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+
+  lock.Lock();
+  objecter->read(oid, io.oloc,
+	           *o, io.snap_seq, pbl, 0,
+	           onack, &ver);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+
+  set_sync_op_version(io, ver);
+
+  return r;
+}
+
+int librados::RadosClient::
+aio_operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, AioCompletionImpl *c)
+{
+  utime_t ut = ceph_clock_now(cct);
   Context *onack = new C_aio_Ack(c);
   Context *oncommit = new C_aio_Safe(c);
 
@@ -1320,6 +1799,7 @@ aio_operate(IoCtxImpl& io, const object_t& oid, ::ObjectOperation *o, AioComplet
   if (io.snap_seq != CEPH_NOSNAP)
     return -EINVAL;
 
+  io.queue_aio_write(c);
   objecter->mutate(oid, io.oloc, *o, io.snapc, ut, 0, onack, oncommit, &c->objver);
 
   return 0;
@@ -1383,11 +1863,13 @@ int librados::RadosClient::
 aio_write(IoCtxImpl& io, const object_t &oid, AioCompletionImpl *c,
           const bufferlist& bl, size_t len, uint64_t off)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
     return -EROFS;
+
+  io.queue_aio_write(c);
 
   Context *onack = new C_aio_Ack(c);
   Context *onsafe = new C_aio_Safe(c);
@@ -1404,11 +1886,13 @@ int librados::RadosClient::
 aio_append(IoCtxImpl& io, const object_t &oid, AioCompletionImpl *c,
           const bufferlist& bl, size_t len)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
     return -EROFS;
+
+  io.queue_aio_write(c);
 
   Context *onack = new C_aio_Ack(c);
   Context *onsafe = new C_aio_Safe(c);
@@ -1425,11 +1909,13 @@ int librados::RadosClient::
 aio_write_full(IoCtxImpl& io, const object_t &oid,
 		AioCompletionImpl *c, const bufferlist& bl)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
     return -EROFS;
+
+  io.queue_aio_write(c);
 
   Context *onack = new C_aio_Ack(c);
   Context *onsafe = new C_aio_Safe(c);
@@ -1446,7 +1932,7 @@ int librados::RadosClient::
 remove(IoCtxImpl& io, const object_t& oid)
 {
   ::SnapContext snapc;
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1459,12 +1945,8 @@ remove(IoCtxImpl& io, const object_t& oid)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
 
   lock.Lock();
   objecter->remove(oid, io.oloc,
@@ -1485,7 +1967,7 @@ remove(IoCtxImpl& io, const object_t& oid)
 int librados::RadosClient::
 trunc(IoCtxImpl& io, const object_t& oid, uint64_t size)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1499,12 +1981,8 @@ trunc(IoCtxImpl& io, const object_t& oid, uint64_t size)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
 
   lock.Lock();
   objecter->trunc(oid, io.oloc,
@@ -1523,10 +2001,9 @@ trunc(IoCtxImpl& io, const object_t& oid, uint64_t size)
   return r;
 }
 
-int librados::RadosClient::
-tmap_update(IoCtxImpl& io, const object_t& oid, bufferlist& cmdbl)
+int librados::RadosClient::tmap_update(IoCtxImpl& io, const object_t& oid, bufferlist& cmdbl)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1544,12 +2021,78 @@ tmap_update(IoCtxImpl& io, const object_t& oid, bufferlist& cmdbl)
   lock.Lock();
   ::SnapContext snapc;
   ::ObjectOperation wr;
-  if (io.assert_ver) {
-    wr.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-  }
+  prepare_assert_ops(&io, &wr);
   wr.tmap_update(cmdbl);
   objecter->mutate(oid, io.oloc, wr, snapc, ut, 0, onack, NULL, &ver);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+
+  set_sync_op_version(io, ver);
+
+  return r;
+}
+
+int librados::RadosClient::tmap_put(IoCtxImpl& io, const object_t& oid, bufferlist& bl)
+{
+  utime_t ut = ceph_clock_now(cct);
+
+  /* can't write to a snapshot */
+  if (io.snap_seq != CEPH_NOSNAP)
+    return -EROFS;
+
+  Mutex mylock("RadosClient::tmap_put::mylock");
+  Cond cond;
+  bool done;
+  int r;
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+  eversion_t ver;
+
+  bufferlist outbl;
+
+  lock.Lock();
+  ::SnapContext snapc;
+  ::ObjectOperation wr;
+  prepare_assert_ops(&io, &wr);
+  wr.tmap_put(bl);
+  objecter->mutate(oid, io.oloc, wr, snapc, ut, 0, onack, NULL, &ver);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+
+  set_sync_op_version(io, ver);
+
+  return r;
+}
+
+int librados::RadosClient::tmap_get(IoCtxImpl& io, const object_t& oid, bufferlist& bl)
+{
+  utime_t ut = ceph_clock_now(cct);
+
+  /* can't write to a snapshot */
+  if (io.snap_seq != CEPH_NOSNAP)
+    return -EROFS;
+
+  Mutex mylock("RadosClient::tmap_put::mylock");
+  Cond cond;
+  bool done;
+  int r;
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+  eversion_t ver;
+
+  bufferlist outbl;
+
+  lock.Lock();
+  ::ObjectOperation rd;
+  prepare_assert_ops(&io, &rd);
+  rd.tmap_get();
+  objecter->read(oid, io.oloc, rd, io.snap_seq, &bl, 0, onack, &ver);
   lock.Unlock();
 
   mylock.Lock();
@@ -1567,7 +2110,7 @@ int librados::RadosClient::
 exec(IoCtxImpl& io, const object_t& oid, const char *cls, const char *method,
      bufferlist& inbl, bufferlist& outbl)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   Mutex mylock("RadosClient::exec::mylock");
   Cond cond;
@@ -1579,10 +2122,7 @@ exec(IoCtxImpl& io, const object_t& oid, const char *cls, const char *method,
 
   lock.Lock();
   ::ObjectOperation rd;
-  if (io.assert_ver) {
-    rd.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-  }
+  prepare_assert_ops(&io, &rd);
   rd.call(cls, method, inbl);
   objecter->read(oid, io.oloc, rd, io.snap_seq, &outbl, 0, onack, &ver);
   lock.Unlock();
@@ -1601,6 +2141,7 @@ int librados::
 RadosClient::read(IoCtxImpl& io, const object_t& oid,
                   bufferlist& bl, size_t len, uint64_t off)
 {
+  CephContext *cct = io.client->cct;
   Mutex mylock("RadosClient::read::mylock");
   Cond cond;
   bool done;
@@ -1608,12 +2149,9 @@ RadosClient::read(IoCtxImpl& io, const object_t& oid,
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
+
   lock.Lock();
   objecter->read(oid, io.oloc,
 	      off, len, io.snap_seq, &bl, 0,
@@ -1624,7 +2162,7 @@ RadosClient::read(IoCtxImpl& io, const object_t& oid,
   while (!done)
     cond.Wait(mylock);
   mylock.Unlock();
-  dout(10) << "Objecter returned from read r=" << r << dendl;
+  ldout(cct, 10) << "Objecter returned from read r=" << r << dendl;
 
   set_sync_op_version(io, ver);
 
@@ -1632,7 +2170,7 @@ RadosClient::read(IoCtxImpl& io, const object_t& oid,
     return r;
 
   if (bl.length() < len) {
-    dout(10) << "Returned length " << bl.length()
+    ldout(cct, 10) << "Returned length " << bl.length()
 	     << " less than original length "<< len << dendl;
   }
 
@@ -1642,6 +2180,7 @@ RadosClient::read(IoCtxImpl& io, const object_t& oid,
 int librados::RadosClient::
 mapext(IoCtxImpl& io, const object_t& oid, uint64_t off, size_t len, std::map<uint64_t,uint64_t>& m)
 {
+  CephContext *cct = io.client->cct;
   bufferlist bl;
 
   Mutex mylock("RadosClient::read::mylock");
@@ -1660,7 +2199,7 @@ mapext(IoCtxImpl& io, const object_t& oid, uint64_t off, size_t len, std::map<ui
   while (!done)
     cond.Wait(mylock);
   mylock.Unlock();
-  dout(10) << "Objecter returned from read r=" << r << dendl;
+  ldout(cct, 10) << "Objecter returned from read r=" << r << dendl;
 
   if (r < 0)
     return r;
@@ -1675,6 +2214,7 @@ int librados::RadosClient::
 sparse_read(IoCtxImpl& io, const object_t& oid,
 	  std::map<uint64_t,uint64_t>& m, bufferlist& data_bl, size_t len, uint64_t off)
 {
+  CephContext *cct = io.client->cct;
   bufferlist bl;
 
   Mutex mylock("RadosClient::read::mylock");
@@ -1693,7 +2233,7 @@ sparse_read(IoCtxImpl& io, const object_t& oid,
   while (!done)
     cond.Wait(mylock);
   mylock.Unlock();
-  dout(10) << "Objecter returned from read r=" << r << dendl;
+  ldout(cct, 10) << "Objecter returned from read r=" << r << dendl;
 
   if (r < 0)
     return r;
@@ -1708,6 +2248,7 @@ sparse_read(IoCtxImpl& io, const object_t& oid,
 int librados::RadosClient::
 stat(IoCtxImpl& io, const object_t& oid, uint64_t *psize, time_t *pmtime)
 {
+  CephContext *cct = io.client->cct;
   Mutex mylock("RadosClient::stat::mylock");
   Cond cond;
   bool done;
@@ -1720,12 +2261,9 @@ stat(IoCtxImpl& io, const object_t& oid, uint64_t *psize, time_t *pmtime)
   if (!psize)
     psize = &size;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
+
   lock.Lock();
   objecter->stat(oid, io.oloc,
 	      io.snap_seq, psize, &mtime, 0,
@@ -1736,7 +2274,7 @@ stat(IoCtxImpl& io, const object_t& oid, uint64_t *psize, time_t *pmtime)
   while (!done)
     cond.Wait(mylock);
   mylock.Unlock();
-  dout(10) << "Objecter returned from stat" << dendl;
+  ldout(cct, 10) << "Objecter returned from stat" << dendl;
 
   if (r >= 0 && pmtime) {
     *pmtime = mtime.sec();
@@ -1750,6 +2288,7 @@ stat(IoCtxImpl& io, const object_t& oid, uint64_t *psize, time_t *pmtime)
 int librados::RadosClient::
 getxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl)
 {
+  CephContext *cct = io.client->cct;
   Mutex mylock("RadosClient::getxattr::mylock");
   Cond cond;
   bool done;
@@ -1757,12 +2296,9 @@ getxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
+
   lock.Lock();
   objecter->getxattr(oid, io.oloc,
 	      name, io.snap_seq, &bl, 0,
@@ -1773,7 +2309,7 @@ getxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl)
   while (!done)
     cond.Wait(mylock);
   mylock.Unlock();
-  dout(10) << "Objecter returned from getxattr" << dendl;
+  ldout(cct, 10) << "Objecter returned from getxattr" << dendl;
 
   set_sync_op_version(io, ver);
 
@@ -1786,7 +2322,7 @@ getxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl)
 int librados::RadosClient::
 rmxattr(IoCtxImpl& io, const object_t& oid, const char *name)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1800,12 +2336,9 @@ rmxattr(IoCtxImpl& io, const object_t& oid, const char *name)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
+
   lock.Lock();
   objecter->removexattr(oid, io.oloc, name,
 		  io.snapc, ut, 0,
@@ -1828,7 +2361,7 @@ rmxattr(IoCtxImpl& io, const object_t& oid, const char *name)
 int librados::RadosClient::
 setxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
@@ -1842,12 +2375,9 @@ setxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
+
   lock.Lock();
   objecter->setxattr(oid, io.oloc, name,
 		  io.snapc, bl, ut, 0,
@@ -1864,26 +2394,22 @@ setxattr(IoCtxImpl& io, const object_t& oid, const char *name, bufferlist& bl)
   if (r < 0)
     return r;
 
-  return bl.length();
+  return 0;
 }
 
 int librados::RadosClient::
 getxattrs(IoCtxImpl& io, const object_t& oid, map<std::string, bufferlist>& attrset)
 {
-  utime_t ut = g_clock.now();
-
+  CephContext *cct = io.client->cct;
   Mutex mylock("RadosClient::getexattrs::mylock");
   Cond cond;
   bool done;
   int r;
   eversion_t ver;
 
-  ::ObjectOperation op, *pop = NULL;
-  if (io.assert_ver) {
-    op.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-    pop = &op;
-  }
+  ::ObjectOperation op;
+  ::ObjectOperation *pop = prepare_assert_ops(&io, &op);
+
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
@@ -1902,7 +2428,7 @@ getxattrs(IoCtxImpl& io, const object_t& oid, map<std::string, bufferlist>& attr
   mylock.Unlock();
 
   for (map<string,bufferlist>::iterator p = aset.begin(); p != aset.end(); p++) {
-    dout(10) << "RadosClient::getxattrs: xattr=" << p->first << dendl;
+    ldout(cct, 10) << "RadosClient::getxattrs: xattr=" << p->first << dendl;
     attrset[p->first.c_str()] = p->second;
   }
 
@@ -1930,7 +2456,7 @@ int librados::RadosClient::
 watch(IoCtxImpl& io, const object_t& oid, uint64_t ver,
       uint64_t *cookie, librados::WatchCtx *ctx)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   ::ObjectOperation rd;
   Mutex mylock("RadosClient::watch::mylock");
@@ -1944,11 +2470,7 @@ watch(IoCtxImpl& io, const object_t& oid, uint64_t ver,
 
   WatchContext *wc;
   register_watcher(io, oid, ctx, cookie, &wc);
-
-  if (io.assert_ver) {
-    rd.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-  }
+  prepare_assert_ops(&io, &rd);
   rd.watch(*cookie, ver, 1);
   bufferlist bl;
   wc->linger_id = objecter->linger(oid, io.oloc, rd, io.snap_seq, bl, NULL, 0, onack, NULL, &objver);
@@ -1975,17 +2497,14 @@ watch(IoCtxImpl& io, const object_t& oid, uint64_t ver,
 int librados::RadosClient::
 _notify_ack(IoCtxImpl& io, const object_t& oid, uint64_t notify_id, uint64_t ver)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
 
   Mutex mylock("RadosClient::watch::mylock");
   Cond cond;
   eversion_t objver;
 
   ::ObjectOperation rd;
-  if (io.assert_ver) {
-    rd.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-  }
+  prepare_assert_ops(&io, &rd);
   rd.notify_ack(notify_id, ver);
   objecter->read(oid, io.oloc, rd, io.snap_seq, NULL, 0, 0, 0);
 
@@ -1995,7 +2514,7 @@ _notify_ack(IoCtxImpl& io, const object_t& oid, uint64_t notify_id, uint64_t ver
 int librados::RadosClient::
 unwatch(IoCtxImpl& io, const object_t& oid, uint64_t cookie)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
   bufferlist inbl, outbl;
 
   Mutex mylock("RadosClient::watch::mylock");
@@ -2009,10 +2528,7 @@ unwatch(IoCtxImpl& io, const object_t& oid, uint64_t cookie)
   unregister_watcher(cookie);
 
   ::ObjectOperation rd;
-  if (io.assert_ver) {
-    rd.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-  }
+  prepare_assert_ops(&io, &rd);
   rd.watch(cookie, 0, 0);
   objecter->read(oid, io.oloc, rd, io.snap_seq, &outbl, 0, onack, &ver);
   lock.Unlock();
@@ -2028,9 +2544,9 @@ unwatch(IoCtxImpl& io, const object_t& oid, uint64_t cookie)
 }// ---------------------------------------------
 
 int librados::RadosClient::
-notify(IoCtxImpl& io, const object_t& oid, uint64_t ver)
+notify(IoCtxImpl& io, const object_t& oid, uint64_t ver, bufferlist& bl)
 {
-  utime_t ut = g_clock.now();
+  utime_t ut = ceph_clock_now(cct);
   bufferlist inbl, outbl;
 
   Mutex mylock("RadosClient::notify::mylock");
@@ -2042,18 +2558,17 @@ notify(IoCtxImpl& io, const object_t& oid, uint64_t ver)
   eversion_t objver;
   uint64_t cookie;
   C_NotifyComplete *ctx = new C_NotifyComplete(&mylock_all, &cond_all, &done_all);
-  ::ObjectOperation rd;
 
-  if (io.assert_ver) {
-    rd.assert_version(io.assert_ver);
-    io.assert_ver = 0;
-  }
+  ::ObjectOperation rd;
+  prepare_assert_ops(&io, &rd);
+
   lock.Lock();
   register_watcher(io, oid, ctx, &cookie);
   uint32_t prot_ver = 1;
   uint32_t timeout = io.notify_timeout;
   ::encode(prot_ver, inbl);
   ::encode(timeout, inbl);
+  ::encode(bl, inbl);
   rd.notify(cookie, ver, inbl);
   objecter->read(oid, io.oloc, rd, io.snap_seq, &outbl, 0, onack, &objver);
   lock.Unlock();
@@ -2064,8 +2579,11 @@ notify(IoCtxImpl& io, const object_t& oid, uint64_t ver)
     cond.Wait(mylock);
   mylock.Unlock();
 
-  while (!done_all)
-    cond_all.Wait(mylock_all);
+  if (r == 0) {
+    while (!done_all)
+      cond_all.Wait(mylock_all);
+  }
+
   mylock_all.Unlock();
 
   lock.Lock();
@@ -2142,6 +2660,43 @@ get_next()
 
 const librados::ObjectIterator librados::ObjectIterator::
 __EndObjectIterator(NULL);
+
+///////////////////////////// PoolAsyncCompletion //////////////////////////////
+int librados::PoolAsyncCompletion::PoolAsyncCompletion::
+set_callback(void *cb_arg, rados_callback_t cb)
+{
+  PoolAsyncCompletionImpl *c = (PoolAsyncCompletionImpl *)pc;
+  return c->set_callback(cb_arg, cb);
+}
+
+int librados::PoolAsyncCompletion::PoolAsyncCompletion::
+wait()
+{
+  PoolAsyncCompletionImpl *c = (PoolAsyncCompletionImpl *)pc;
+  return c->wait();
+}
+
+bool librados::PoolAsyncCompletion::PoolAsyncCompletion::
+is_complete()
+{
+  PoolAsyncCompletionImpl *c = (PoolAsyncCompletionImpl *)pc;
+  return c->is_complete();
+}
+
+int librados::PoolAsyncCompletion::PoolAsyncCompletion::
+get_return_value()
+{
+  PoolAsyncCompletionImpl *c = (PoolAsyncCompletionImpl *)pc;
+  return c->get_return_value();
+}
+
+void librados::PoolAsyncCompletion::PoolAsyncCompletion::
+release()
+{
+  PoolAsyncCompletionImpl *c = (PoolAsyncCompletionImpl *)pc;
+  c->release();
+  delete this;
+}
 
 ///////////////////////////// AioCompletion //////////////////////////////
 int librados::AioCompletion::AioCompletion::
@@ -2243,6 +2798,12 @@ operator=(const IoCtx& rhs)
 librados::IoCtx::
 ~IoCtx()
 {
+  close();
+}
+
+void librados::IoCtx::
+close()
+{
   if (io_ctx_impl)
     io_ctx_impl->put();
   io_ctx_impl = 0;
@@ -2265,10 +2826,27 @@ set_auid(uint64_t auid_)
 }
 
 int librados::IoCtx::
-create(const std::string& oid, bool exclusive)
+set_auid_async(uint64_t auid_, PoolAsyncCompletion *c)
+{
+  return io_ctx_impl->client->pool_change_auid_async(io_ctx_impl, auid_, c->pc);
+}
+
+int librados::IoCtx::
+get_auid(uint64_t *auid_)
+{
+  return io_ctx_impl->client->pool_get_auid(io_ctx_impl, (unsigned long long *)auid_);
+}
+
+int librados::IoCtx::create(const std::string& oid, bool exclusive)
 {
   object_t obj(oid);
   return io_ctx_impl->client->create(*io_ctx_impl, obj, exclusive);
+}
+
+int librados::IoCtx::create(const std::string& oid, bool exclusive, const std::string& category)
+{
+  object_t obj(oid);
+  return io_ctx_impl->client->create(*io_ctx_impl, obj, exclusive, category);
 }
 
 int librados::IoCtx::
@@ -2290,6 +2868,15 @@ write_full(const std::string& oid, bufferlist& bl)
 {
   object_t obj(oid);
   return io_ctx_impl->client->write_full(*io_ctx_impl, obj, bl);
+}
+
+int librados::IoCtx::
+clone_range(const std::string& dst_oid, uint64_t dst_off,
+            const std::string& src_oid, uint64_t src_off,
+            size_t len)
+{
+  object_t src(src_oid), dst(dst_oid);
+  return io_ctx_impl->client->clone_range(*io_ctx_impl, dst, dst_off, src, src_off, len);
 }
 
 int librados::IoCtx::
@@ -2371,23 +2958,40 @@ exec(const std::string& oid, const char *cls, const char *method,
   return io_ctx_impl->client->exec(*io_ctx_impl, obj, cls, method, inbl, outbl);
 }
 
-int librados::IoCtx::
-tmap_update(const std::string& oid, bufferlist& cmdbl)
+int librados::IoCtx::tmap_update(const std::string& oid, bufferlist& cmdbl)
 {
   object_t obj(oid);
   return io_ctx_impl->client->tmap_update(*io_ctx_impl, obj, cmdbl);
 }
 
-int librados::IoCtx::operate(const std::string& oid, librados::ObjectOperation *o, bufferlist *pbl)
+int librados::IoCtx::tmap_put(const std::string& oid, bufferlist& bl)
 {
   object_t obj(oid);
-  return io_ctx_impl->client->operate(*io_ctx_impl, obj, (::ObjectOperation*)o->impl, pbl);
+  return io_ctx_impl->client->tmap_put(*io_ctx_impl, obj, bl);
 }
 
-int librados::IoCtx::aio_operate(const std::string& oid, AioCompletion *c, librados::ObjectOperation *o, bufferlist *pbl)
+int librados::IoCtx::tmap_get(const std::string& oid, bufferlist& bl)
 {
   object_t obj(oid);
-  return io_ctx_impl->client->aio_operate(*io_ctx_impl, obj, (::ObjectOperation*)o->impl, c->pc, pbl);
+  return io_ctx_impl->client->tmap_get(*io_ctx_impl, obj, bl);
+}
+
+int librados::IoCtx::operate(const std::string& oid, librados::ObjectWriteOperation *o)
+{
+  object_t obj(oid);
+  return io_ctx_impl->client->operate(*io_ctx_impl, obj, (::ObjectOperation*)o->impl, o->pmtime);
+}
+
+int librados::IoCtx::operate(const std::string& oid, librados::ObjectReadOperation *o, bufferlist *pbl)
+{
+  object_t obj(oid);
+  return io_ctx_impl->client->operate_read(*io_ctx_impl, obj, (::ObjectOperation*)o->impl, pbl);
+}
+
+int librados::IoCtx::aio_operate(const std::string& oid, AioCompletion *c, librados::ObjectOperation *o)
+{
+  object_t obj(oid);
+  return io_ctx_impl->client->aio_operate(*io_ctx_impl, obj, (::ObjectOperation*)o->impl, c->pc);
 }
 
 
@@ -2531,6 +3135,13 @@ aio_write_full(const std::string& oid, librados::AioCompletion *c, const bufferl
 }
 
 int librados::IoCtx::
+aio_flush()
+{
+  io_ctx_impl->flush_aio_writes();
+  return 0;
+}
+
+int librados::IoCtx::
 watch(const string& oid, uint64_t ver, uint64_t *cookie, librados::WatchCtx *ctx)
 {
   object_t obj(oid);
@@ -2546,10 +3157,10 @@ unwatch(const string& oid, uint64_t handle)
 }
 
 int librados::IoCtx::
-notify(const string& oid, uint64_t ver)
+notify(const string& oid, uint64_t ver, bufferlist& bl)
 {
   object_t obj(oid);
-  return io_ctx_impl->client->notify(*io_ctx_impl, obj, ver);
+  return io_ctx_impl->client->notify(*io_ctx_impl, obj, ver, bl);
 }
 
 void librados::IoCtx::
@@ -2564,6 +3175,13 @@ set_assert_version(uint64_t ver)
   io_ctx_impl->client->set_assert_version(*io_ctx_impl, ver);
 }
 
+void librados::IoCtx::
+set_assert_src_version(const std::string& oid, uint64_t ver)
+{
+  object_t obj(oid);
+  io_ctx_impl->client->set_assert_src_version(*io_ctx_impl, obj, ver);
+}
+
 const std::string& librados::IoCtx::
 get_pool_name() const
 {
@@ -2574,6 +3192,18 @@ void librados::IoCtx::
 locator_set_key(const string& key)
 {
   io_ctx_impl->oloc.key = key;
+}
+
+int librados::IoCtx::
+get_id()
+{
+  return io_ctx_impl->get_id();
+}
+
+CephContext *librados::IoCtx::
+cct()
+{
+  return io_ctx_impl->client->cct;
 }
 
 librados::IoCtx::
@@ -2607,17 +3237,14 @@ init(const char * const id)
 }
 
 int librados::Rados::
-init_with_config(md_config_t *conf)
+init_with_context(CephContext *cct_)
 {
-  return rados_create_with_config((rados_t *)&client, conf);
+  return rados_create_with_context((rados_t *)&client, cct_);
 }
 
 int librados::Rados::
 connect()
 {
-  int ret = keyring_init(&g_conf);
-  if (ret)
-    return ret;
   return client->connect();
 }
 
@@ -2638,22 +3265,23 @@ conf_read_file(const char * const path) const
 }
 
 int librados::Rados::
+conf_parse_argv(int argc, const char ** argv) const
+{
+  return rados_conf_parse_argv((rados_t)client, argc, argv);
+}
+
+int librados::Rados::
 conf_set(const char *option, const char *value)
 {
   return rados_conf_set((rados_t)client, option, value);
-}
-
-void librados::Rados::
-reopen_log()
-{
-  rados_reopen_log((rados_t)client);
 }
 
 int librados::Rados::
 conf_get(const char *option, std::string &val)
 {
   char *str;
-  int ret = g_conf.get_val(option, &str, -1);
+  md_config_t *conf = client->cct->_conf;
+  int ret = conf->get_val(option, &str, -1);
   if (ret)
     return ret;
   val = str;
@@ -2683,9 +3311,36 @@ pool_create(const char *name, uint64_t auid, __u8 crush_rule)
 }
 
 int librados::Rados::
+pool_create_async(const char *name, PoolAsyncCompletion *c)
+{
+  string str(name);
+  return client->pool_create_async(str, c->pc);
+}
+
+int librados::Rados::
+pool_create_async(const char *name, uint64_t auid, PoolAsyncCompletion *c)
+{
+  string str(name);
+  return client->pool_create_async(str, c->pc, auid);
+}
+
+int librados::Rados::
+pool_create_async(const char *name, uint64_t auid, __u8 crush_rule, PoolAsyncCompletion *c)
+{
+  string str(name);
+  return client->pool_create_async(str, c->pc, auid, crush_rule);
+}
+
+int librados::Rados::
 pool_delete(const char *name)
 {
   return client->pool_delete(name);
+}
+
+int librados::Rados::
+pool_delete_async(const char *name, PoolAsyncCompletion *c)
+{
+  return client->pool_delete_async(name, c->pc);
 }
 
 int librados::Rados::
@@ -2712,26 +3367,63 @@ ioctx_create(const char *name, IoCtx &io)
 }
 
 int librados::Rados::
-get_pool_stats(std::list<string>& v, std::map<string,pool_stat_t>& result)
+get_pool_stats(std::list<string>& v, std::map<string, stats_map>& result)
+{
+  string category;
+  return get_pool_stats(v, category, result);
+}
+
+int librados::Rados::
+get_pool_stats(std::list<string>& v, string& category, std::map<string, stats_map>& result)
 {
   map<string,::pool_stat_t> rawresult;
   int r = client->get_pool_stats(v, rawresult);
   for (map<string,::pool_stat_t>::iterator p = rawresult.begin();
        p != rawresult.end();
        p++) {
-    pool_stat_t& v = result[p->first];
-    v.num_kb = p->second.num_kb;
-    v.num_bytes = p->second.num_bytes;
-    v.num_objects = p->second.num_objects;
-    v.num_object_clones = p->second.num_object_clones;
-    v.num_object_copies = p->second.num_object_copies;
-    v.num_objects_missing_on_primary = p->second.num_objects_missing_on_primary;
-    v.num_objects_unfound = p->second.num_objects_unfound;
-    v.num_objects_degraded = p->second.num_objects_degraded;
-    v.num_rd = p->second.num_rd;
-    v.num_rd_kb = p->second.num_rd_kb;
-    v.num_wr = p->second.num_wr;
-    v.num_wr_kb = p->second.num_wr_kb;
+    stats_map& c = result[p->first];
+
+    string cat;
+    vector<string> cats;
+
+    if (!category.size()) {
+      cats.push_back(cat);
+      map<string,object_stat_sum_t>::iterator iter;
+      for (iter = p->second.stats.cat_sum.begin(); iter != p->second.stats.cat_sum.end(); ++iter) {
+        cats.push_back(iter->first);
+      }
+    } else {
+      cats.push_back(category);
+    }
+
+    vector<string>::iterator cat_iter;
+    for (cat_iter = cats.begin(); cat_iter != cats.end(); ++cat_iter) {
+      string& cur_category = *cat_iter;
+      object_stat_sum_t *sum;
+
+      if (!cur_category.size()) {
+         sum = &p->second.stats.sum;
+      } else {
+        map<string,object_stat_sum_t>::iterator iter = p->second.stats.cat_sum.find(cur_category);
+        if (iter == p->second.stats.cat_sum.end())
+          continue;
+        sum = &iter->second;
+      }
+      
+      pool_stat_t& v = c[cur_category];
+      v.num_kb = sum->num_kb;
+      v.num_bytes = sum->num_bytes;
+      v.num_objects = sum->num_objects;
+      v.num_object_clones = sum->num_object_clones;
+      v.num_object_copies = sum->num_object_copies;
+      v.num_objects_missing_on_primary = sum->num_objects_missing_on_primary;
+      v.num_objects_unfound = sum->num_objects_unfound;
+      v.num_objects_degraded = sum->num_objects_degraded;
+      v.num_rd = sum->num_rd;
+      v.num_rd_kb = sum->num_rd_kb;
+      v.num_wr = sum->num_wr;
+      v.num_wr_kb = sum->num_wr_kb;
+    }
   }
   return r;
 }
@@ -2746,6 +3438,13 @@ cluster_stat(cluster_stat_t& result)
   result.kb_avail = stats.kb_avail;
   result.num_objects = stats.num_objects;
   return r;
+}
+
+librados::PoolAsyncCompletion *librados::Rados::
+pool_async_create_completion()
+{
+  PoolAsyncCompletionImpl *c = RadosClient::pool_async_create_completion();
+  return new PoolAsyncCompletion(c);
 }
 
 librados::AioCompletion *librados::Rados::
@@ -2774,62 +3473,38 @@ librados::ObjectOperation::~ObjectOperation()
   delete o;
 }
 
-
 ///////////////////////////// C API //////////////////////////////
-static Mutex rados_init_mutex("rados_init");
-static int rados_initialized = 0;
-
 extern "C" int rados_create(rados_t *pcluster, const char * const id)
 {
-  rados_init_mutex.Lock();
-  if (!rados_initialized) {
-    CephInitParameters iparams(CEPH_ENTITY_TYPE_CLIENT, CEPH_CONF_FILE_DEFAULT);
-    iparams.conf_file = "";
-    if (id) {
-      iparams.name.set(CEPH_ENTITY_TYPE_CLIENT, id);
-    }
-
-    // TODO: store this conf pointer in the RadosClient and use it as our
-    // configuration
-    md_config_t *conf = common_preinit(iparams, CODE_ENVIRONMENT_LIBRARY, 0);
-    conf->parse_env(); // environment variables override
-    conf->expand_all_meta(); // future proofing
-
-    ++rados_initialized;
+  CephInitParameters iparams(CEPH_ENTITY_TYPE_CLIENT);
+  if (id) {
+    iparams.name.set(CEPH_ENTITY_TYPE_CLIENT, id);
   }
-  rados_init_mutex.Unlock();
-  librados::RadosClient *radosp = new librados::RadosClient;
+
+  CephContext *cct = common_preinit(iparams, CODE_ENVIRONMENT_LIBRARY, 0);
+  cct->_conf->parse_env(); // environment variables override
+  cct->_conf->apply_changes(NULL);
+
+  librados::RadosClient *radosp = new librados::RadosClient(cct);
   *pcluster = (void *)radosp;
   return 0;
 }
 
 /* This function is intended for use by Ceph daemons. These daemons have
- * already called common_init and want to use that particular configuration for
+ * already called global_init and want to use that particular configuration for
  * their cluster.
  */
-extern "C" int rados_create_with_config(rados_t *pcluster, md_config_t *conf)
+extern "C" int rados_create_with_context(rados_t *pcluster, CephContext *cct)
 {
-  rados_init_mutex.Lock();
-  if (!rados_initialized) {
-    ++rados_initialized;
-    /* This is a no-op now. g_conf is still global and we can't actually do
-     * anything useful with the provided conf pointer.
-     */
-  }
-  rados_init_mutex.Unlock();
-  librados::RadosClient *radosp = new librados::RadosClient;
+  librados::RadosClient *radosp = new librados::RadosClient(cct);
   *pcluster = (void *)radosp;
   return 0;
 }
 
 extern "C" int rados_connect(rados_t cluster)
 {
-  int ret = keyring_init(&g_conf);
-  if (ret)
-    return ret;
-  librados::RadosClient *radosp = (librados::RadosClient *)cluster;
-
-  return radosp->connect();
+  librados::RadosClient *client = (librados::RadosClient *)cluster;
+  return client->connect();
 }
 
 extern "C" void rados_shutdown(rados_t cluster)
@@ -2851,33 +3526,43 @@ extern "C" void rados_version(int *major, int *minor, int *extra)
 
 
 // -- config --
-extern "C" int rados_conf_read_file(rados_t cluster, const char *path)
+extern "C" int rados_conf_read_file(rados_t cluster, const char *path_list)
 {
-  if (!path)
-    path = CEPH_CONF_FILE_DEFAULT;
-
-  std::list<std::string> conf_files;
-  get_str_list(path, conf_files);
+  librados::RadosClient *client = (librados::RadosClient *)cluster;
+  md_config_t *conf = client->cct->_conf;
   std::deque<std::string> parse_errors;
-  int ret = g_conf.parse_config_files(conf_files, &parse_errors);
+  int ret = conf->parse_config_files(path_list, &parse_errors, 0);
   if (ret)
     return ret;
-  g_conf.parse_env(); // environment variables override
-  g_conf.expand_all_meta(); // handle metavariables in the config
+  conf->parse_env(); // environment variables override
 
-  complain_about_parse_errors(&parse_errors);
+  conf->apply_changes(NULL);
+  complain_about_parse_errors(client->cct, &parse_errors);
+  return 0;
+}
 
+extern "C" int rados_conf_parse_argv(rados_t cluster, int argc, const char **argv)
+{
+  librados::RadosClient *client = (librados::RadosClient *)cluster;
+  md_config_t *conf = client->cct->_conf;
+  vector<const char*> args;
+  argv_to_vec(argc, argv, args);
+  int ret = conf->parse_argv(args);
+  if (ret)
+    return ret;
+  conf->apply_changes(NULL);
   return 0;
 }
 
 extern "C" int rados_conf_set(rados_t cluster, const char *option, const char *value)
 {
-  return g_conf.set_val(option, value);
-}
-
-extern "C" void rados_reopen_log(rados_t cluster)
-{
-  sighup_handler(SIGHUP);
+  librados::RadosClient *client = (librados::RadosClient *)cluster;
+  md_config_t *conf = client->cct->_conf;
+  int ret = conf->set_val(option, value);
+  if (ret)
+    return ret;
+  conf->apply_changes(NULL);
+  return 0;
 }
 
 /* cluster info */
@@ -2897,7 +3582,9 @@ extern "C" int rados_cluster_stat(rados_t cluster, rados_cluster_stat_t *result)
 extern "C" int rados_conf_get(rados_t cluster, const char *option, char *buf, size_t len)
 {
   char *tmp = buf;
-  return g_conf.get_val(option, &tmp, len);
+  librados::RadosClient *client = (librados::RadosClient *)cluster;
+  md_config_t *conf = client->cct->_conf;
+  return conf->get_val(option, &tmp, len);
 }
 
 extern "C" int rados_pool_lookup(rados_t cluster, const char *name)
@@ -2967,30 +3654,30 @@ extern "C" int rados_ioctx_pool_stat(rados_ioctx_t io, struct rados_pool_stat_t 
     return err;
 
   ::pool_stat_t& r = rawresult[io_ctx_impl->pool_name];
-  stats->num_kb = r.num_kb;
-  stats->num_bytes = r.num_bytes;
-  stats->num_objects = r.num_objects;
-  stats->num_object_clones = r.num_object_clones;
-  stats->num_object_copies = r.num_object_copies;
-  stats->num_objects_missing_on_primary = r.num_objects_missing_on_primary;
-  stats->num_objects_unfound = r.num_objects_unfound;
-  stats->num_objects_degraded = r.num_objects_degraded;
-  stats->num_rd = r.num_rd;
-  stats->num_rd_kb = r.num_rd_kb;
-  stats->num_wr = r.num_wr;
-  stats->num_wr_kb = r.num_wr_kb;
+  stats->num_kb = r.stats.sum.num_kb;
+  stats->num_bytes = r.stats.sum.num_bytes;
+  stats->num_objects = r.stats.sum.num_objects;
+  stats->num_object_clones = r.stats.sum.num_object_clones;
+  stats->num_object_copies = r.stats.sum.num_object_copies;
+  stats->num_objects_missing_on_primary = r.stats.sum.num_objects_missing_on_primary;
+  stats->num_objects_unfound = r.stats.sum.num_objects_unfound;
+  stats->num_objects_degraded = r.stats.sum.num_objects_degraded;
+  stats->num_rd = r.stats.sum.num_rd;
+  stats->num_rd_kb = r.stats.sum.num_rd_kb;
+  stats->num_wr = r.stats.sum.num_wr;
+  stats->num_wr_kb = r.stats.sum.num_wr_kb;
   return 0;
 }
 
 
-extern "C" void rados_snap_set_read(rados_ioctx_t io, rados_snap_t seq)
+extern "C" void rados_ioctx_snap_set_read(rados_ioctx_t io, rados_snap_t seq)
 {
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
   ctx->set_snap_read((snapid_t)seq);
 }
 
-extern "C" int rados_snap_set_write_context(rados_ioctx_t io, rados_snap_t seq,
-				       rados_snap_t *snaps, int num_snaps)
+extern "C" int rados_ioctx_selfmanaged_snap_set_write_ctx(rados_ioctx_t io, 
+	    rados_snap_t seq, rados_snap_t *snaps, int num_snaps)
 {
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
   vector<snapid_t> snv;
@@ -3018,13 +3705,21 @@ extern "C" int rados_append(rados_ioctx_t io, const char *o, const char *buf, si
   return ctx->client->append(*ctx, oid, bl, len);
 }
 
-extern "C" int rados_write_full(rados_ioctx_t io, const char *o, const char *buf, size_t len, uint64_t off)
+extern "C" int rados_write_full(rados_ioctx_t io, const char *o, const char *buf, size_t len)
 {
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
   object_t oid(o);
   bufferlist bl;
   bl.append(buf, len);
   return ctx->client->write_full(*ctx, oid, bl);
+}
+
+extern "C" int rados_clone_range(rados_ioctx_t io, const char *dst, uint64_t dst_off,
+                                 const char *src, uint64_t src_off, size_t len)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  object_t dst_oid(dst), src_oid(src);
+  return ctx->client->clone_range(*ctx, dst_oid, dst_off, src_oid, src_off, len);
 }
 
 extern "C" int rados_trunc(rados_ioctx_t io, const char *o, uint64_t size)
@@ -3113,6 +3808,12 @@ extern "C" int rados_ioctx_pool_set_auid(rados_ioctx_t io, uint64_t auid)
   return ctx->client->pool_change_auid(ctx, auid);
 }
 
+extern "C" int rados_ioctx_pool_get_auid(rados_ioctx_t io, uint64_t *auid)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  return ctx->client->pool_get_auid(ctx, (unsigned long long *)auid);
+}
+
 extern "C" void rados_ioctx_locator_set_key(rados_ioctx_t io, const char *key)
 {
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
@@ -3120,6 +3821,12 @@ extern "C" void rados_ioctx_locator_set_key(rados_ioctx_t io, const char *key)
     ctx->oloc.key = key;
   else
     ctx->oloc.key = "";
+}
+
+extern "C" int rados_ioctx_get_id(rados_ioctx_t io)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  return ctx->get_id();
 }
 // snaps
 
@@ -3225,6 +3932,75 @@ extern "C" int rados_getxattr(rados_ioctx_t io, const char *o, const char *name,
   return ret;
 }
 
+class RadosXattrsIter {
+public:
+  RadosXattrsIter()
+    : val(NULL)
+  {
+    i = attrset.end();
+  }
+  ~RadosXattrsIter()
+  {
+    free(val);
+    val = NULL;
+  }
+  std::map<std::string, bufferlist> attrset;
+  std::map<std::string, bufferlist>::iterator i;
+  char *val;
+};
+
+extern "C" int rados_getxattrs(rados_ioctx_t io, const char *oid,
+			       rados_xattrs_iter_t *iter)
+{
+  RadosXattrsIter *it = new RadosXattrsIter();
+  if (!it)
+    return ENOMEM;
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  object_t obj(oid);
+  int ret = ctx->client->getxattrs(*ctx, obj, it->attrset);
+  if (ret) {
+    delete it;
+    return ret;
+  }
+  it->i = it->attrset.begin();
+
+  RadosXattrsIter **iret = (RadosXattrsIter**)iter;
+  *iret = it;
+  *iter = it;
+  return 0;
+}
+
+extern "C" int rados_getxattrs_next(rados_xattrs_iter_t iter,
+				    const char **name, const char **val, size_t *len)
+{
+  RadosXattrsIter *it = (RadosXattrsIter*)iter;
+  if (it->i == it->attrset.end()) {
+    *name = NULL;
+    *val = NULL;
+    *len = 0;
+    return 0;
+  }
+  free(it->val);
+  const std::string &s(it->i->first);
+  *name = s.c_str();
+  bufferlist &bl(it->i->second);
+  size_t bl_len = bl.length();
+  it->val = (char*)malloc(bl_len);
+  if (!it->val)
+    return ENOMEM;
+  memcpy(it->val, bl.c_str(), bl_len);
+  *val = it->val;
+  *len = bl_len;
+  ++it->i;
+  return 0;
+}
+
+extern "C" void rados_getxattrs_end(rados_xattrs_iter_t iter)
+{
+  RadosXattrsIter *it = (RadosXattrsIter*)iter;
+  delete it;
+}
+
 extern "C" int rados_setxattr(rados_ioctx_t io, const char *o, const char *name, const char *buf, size_t len)
 {
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
@@ -3255,6 +4031,29 @@ extern "C" int rados_tmap_update(rados_ioctx_t io, const char *o, const char *cm
   bufferlist cmdbl;
   cmdbl.append(cmdbuf, cmdbuflen);
   return ctx->client->tmap_update(*ctx, oid, cmdbl);
+}
+
+extern "C" int rados_tmap_put(rados_ioctx_t io, const char *o, const char *buf, size_t buflen)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  object_t oid(o);
+  bufferlist bl;
+  bl.append(buf, buflen);
+  return ctx->client->tmap_put(*ctx, oid, bl);
+}
+
+extern "C" int rados_tmap_get(rados_ioctx_t io, const char *o, char *buf, size_t buflen)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  object_t oid(o);
+  bufferlist bl;
+  int r = ctx->client->tmap_get(*ctx, oid, bl);
+  if (r < 0)
+    return r;
+  if (bl.length() > buflen)
+    return -ERANGE;
+  bl.copy(0, bl.length(), buf);
+  return bl.length();
 }
 
 extern "C" int rados_exec(rados_ioctx_t io, const char *o, const char *cls, const char *method,
@@ -3308,7 +4107,7 @@ extern "C" int rados_objects_list_next(rados_list_ctx_t listctx, const char **en
 
   if (h->list.empty()) {
     ret = lh->ctx->client->list(lh->lc, RADOS_LIST_MAX_ENTRIES);
-    if (!h->list.size())
+    if (h->list.empty())
       return -ENOENT;
   }
 
@@ -3409,11 +4208,18 @@ extern "C" int rados_aio_write_full(rados_ioctx_t io, const char *o,
 	      (librados::AioCompletionImpl*)completion, bl);
 }
 
+extern "C" int rados_aio_flush(rados_ioctx_t io)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  ctx->flush_aio_writes();
+  return 0;
+}
+
 struct C_WatchCB : public librados::WatchCtx {
   rados_watchcb_t wcb;
   void *arg;
   C_WatchCB(rados_watchcb_t _wcb, void *_arg) : wcb(_wcb), arg(_arg) {}
-  void notify(uint8_t opcode, uint64_t ver) {
+  void notify(uint8_t opcode, uint64_t ver, bufferlist& bl) {
     wcb(opcode, ver, arg);
   }
 };
@@ -3436,9 +4242,15 @@ int rados_unwatch(rados_ioctx_t io, const char *o, uint64_t handle)
   return ctx->client->unwatch(*ctx, oid, cookie);
 }
 
-int rados_notify(rados_ioctx_t io, const char *o, uint64_t ver)
+int rados_notify(rados_ioctx_t io, const char *o, uint64_t ver, const char *buf, int buf_len)
 {
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
   object_t oid(o);
-  return ctx->client->notify(*ctx, oid, ver);
+  bufferlist bl;
+  if (buf) {
+    bufferptr p = buffer::create(buf_len);
+    memcpy(p.c_str(), buf, buf_len);
+    bl.push_back(p);
+  }
+  return ctx->client->notify(*ctx, oid, ver, bl);
 }

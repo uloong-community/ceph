@@ -25,7 +25,7 @@ using namespace std;
 #include "messages/MPing.h"
 
 #include "common/Timer.h"
-#include "common/common_init.h"
+#include "global/global_init.h"
 #include "common/ceph_argparse.h"
 
 #ifndef DARWIN
@@ -45,6 +45,12 @@ Cond cond;
 uint64_t received = 0;
 
 class Admin : public Dispatcher {
+public:
+  Admin() 
+    : Dispatcher(g_ceph_context)
+  {
+  }
+private:
   bool ms_dispatch(Message *m) {
 
     //cerr << "got ping from " << m->get_source() << std::endl;
@@ -70,22 +76,23 @@ int main(int argc, const char **argv, const char *envp[]) {
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  common_init_finish(g_ceph_context);
 
   vec_to_argv(args, argc, argv);
 
   dout(0) << "i am mon " << args[0] << dendl;
 
   // get monmap
-  MonClient mc;
+  MonClient mc(g_ceph_context);
   if (mc.build_initial_monmap() < 0)
     return -1;
   
   // start up network
   int whoami = mc.monmap.get_rank(args[0]);
   assert(whoami >= 0);
-  g_conf.public_addr = mc.monmap.get_addr(whoami);
-  SimpleMessenger *rank = new SimpleMessenger();
+  g_conf->public_addr = mc.monmap.get_addr(whoami);
+  SimpleMessenger *rank = new SimpleMessenger(g_ceph_context);
   int err = rank->bind(getpid());
   if (err < 0)
     return 1;
@@ -96,7 +103,7 @@ int main(int argc, const char **argv, const char *envp[]) {
   messenger->set_default_send_priority(CEPH_MSG_PRIO_HIGH);
   messenger->add_dispatcher_head(&dispatcher);
 
-  rank->start(false); // do not daemonize
+  rank->start();
   
   int isend = 0;
   if (whoami == 0)

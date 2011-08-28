@@ -88,26 +88,79 @@ public:
   int get_params();
 };
 
+class RGWInitMultipart_REST : public RGWInitMultipart {
+public:
+  RGWInitMultipart_REST() {}
+  ~RGWInitMultipart_REST() {}
+
+  int get_params();
+};
+
+class RGWCompleteMultipart_REST : public RGWCompleteMultipart {
+public:
+  RGWCompleteMultipart_REST() {}
+  ~RGWCompleteMultipart_REST() {}
+
+  int get_params();
+};
+
+class RGWAbortMultipart_REST : public RGWAbortMultipart {
+public:
+  RGWAbortMultipart_REST() {}
+  ~RGWAbortMultipart_REST() {}
+};
+
+class RGWListMultipart_REST : public RGWListMultipart {
+public:
+  RGWListMultipart_REST() {}
+  ~RGWListMultipart_REST() {}
+
+  int get_params();
+};
+
+class RGWListBucketMultiparts_REST : public RGWListBucketMultiparts {
+public:
+  RGWListBucketMultiparts_REST() {}
+  ~RGWListBucketMultiparts_REST() {}
+
+  int get_params();
+};
+
 class RGWHandler_REST : public RGWHandler {
 protected:
-  bool is_acl_op(struct req_state *s) {
+  bool is_acl_op() {
     return s->args.exists("acl");
   }
 
-  virtual RGWOp *get_retrieve_obj_op(struct req_state *s, bool get_data) = 0;
-  virtual RGWOp *get_retrieve_op(struct req_state *s, bool get_data) = 0;
-  virtual RGWOp *get_create_op(struct req_state *s) = 0;
-  virtual RGWOp *get_delete_op(struct req_state *s) = 0;
+  virtual RGWOp *get_retrieve_obj_op(bool get_data) = 0;
+  virtual RGWOp *get_retrieve_op(bool get_data) = 0;
+  virtual RGWOp *get_create_op() = 0;
+  virtual RGWOp *get_delete_op() = 0;
+  virtual RGWOp *get_post_op() = 0;
 
-  static int init_rest(struct req_state *s, struct fcgx_state *fcgx);
 public:
   int read_permissions();
   RGWOp *get_op();
+  void put_op(RGWOp *op);
 
-  virtual bool authorize(struct req_state *s) = 0;
+  static int preprocess(struct req_state *s, FCGX_Request *fcgx);
+  virtual int authorize() = 0;
+};
 
-  static RGWHandler *init_handler(struct req_state *s, struct fcgx_state *fcgx,
-				  int *init_error);
+class RGWHandler_REST_OS;
+class RGWHandler_OS_Auth;
+class RGWHandler_REST_S3;
+
+class RGWRESTMgr {
+  RGWHandler_REST_OS *m_os_handler;
+  RGWHandler_OS_Auth *m_os_auth_handler;
+  RGWHandler_REST_S3 *m_s3_handler;
+
+public:
+  RGWRESTMgr();
+  ~RGWRESTMgr();
+  RGWHandler *get_handler(struct req_state *s, FCGX_Request *fcgx,
+			  int *init_error);
 };
 
 extern void set_req_state_err(struct req_state *s, int err_no);
@@ -116,13 +169,12 @@ extern void dump_errno(struct req_state *s, int ret);
 extern void end_header(struct req_state *s, const char *content_type = NULL);
 extern void dump_start(struct req_state *s);
 extern void list_all_buckets_start(struct req_state *s);
-extern void dump_owner(struct req_state *s, string& id, string& name);
+extern void dump_owner(struct req_state *s, string& id, string& name, const char *section = NULL);
 extern void dump_content_length(struct req_state *s, size_t len);
 extern void dump_etag(struct req_state *s, const char *etag);
 extern void dump_last_modified(struct req_state *s, time_t t);
-extern void dump_bucket(struct req_state *s, RGWObjEnt& obj);
 extern void abort_early(struct req_state *s, int err);
-extern void dump_range(struct req_state *s, off_t ofs, off_t end);
+extern void dump_range(struct req_state *s, off_t ofs, off_t end, size_t total_size);
 extern void dump_continue(struct req_state *s);
 extern void list_all_buckets_end(struct req_state *s);
 extern void dump_time(struct req_state *s, const char *name, time_t *t);

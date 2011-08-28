@@ -18,7 +18,8 @@ using namespace std;
 
 #include "common/ConfUtils.h"
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
+#include "global/global_context.h"
+#include "global/global_init.h"
 #include "auth/Crypto.h"
 #include "auth/Auth.h"
 #include "auth/KeyRing.h"
@@ -53,9 +54,10 @@ int main(int argc, const char **argv)
   env_to_vec(args);
   DEFINE_CONF_VARS(usage);
 
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
 	      CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
-  EntityName ename(g_conf.name);
+  common_init_finish(g_ceph_context);
+  EntityName ename(g_conf->name);
 
   const char *me = argv[0];
 
@@ -129,7 +131,7 @@ int main(int argc, const char **argv)
 
   if (gen_print_key) {
     CryptoKey key;
-    key.create(CEPH_CRYPTO_AES);
+    key.create(g_ceph_context, CEPH_CRYPTO_AES);
     cout << key << std::endl;    
     return 0;
   }
@@ -144,7 +146,8 @@ int main(int argc, const char **argv)
     cout << "creating " << fn << std::endl;
     modified = true;
   } else {
-    r = bl.read_file(fn, true);
+    std::string err;
+    r = bl.read_file(fn, &err);
     if (r >= 0) {
       try {
 	bufferlist::iterator iter = bl.begin();
@@ -154,7 +157,7 @@ int main(int argc, const char **argv)
 	exit(1);
       }
     } else {
-      cerr << "can't open " << fn << ": " << strerror(-r) << std::endl;
+      cerr << "can't open " << fn << ": " << err << std::endl;
       exit(1);
     }
   }
@@ -163,7 +166,8 @@ int main(int argc, const char **argv)
   if (import_keyring) {
     KeyRing other;
     bufferlist obl;
-    int r = obl.read_file(import_keyring);
+    std::string err;
+    int r = obl.read_file(import_keyring, &err);
     if (r >= 0) {
       try {
 	bufferlist::iterator iter = obl.begin();
@@ -175,16 +179,16 @@ int main(int argc, const char **argv)
       
       cout << "importing contents of " << import_keyring << " into " << fn << std::endl;
       //other.print(cout);
-      keyring.import(other);
+      keyring.import(g_ceph_context, other);
       modified = true;
     } else {
-      cerr << "can't open " << import_keyring << ": " << strerror(-r) << std::endl;
+      cerr << "can't open " << import_keyring << ": " << err << std::endl;
       exit(1);
     }
   }
   if (gen_key) {
     EntityAuth eauth;
-    eauth.key.create(CEPH_CRYPTO_AES);
+    eauth.key.create(g_ceph_context, CEPH_CRYPTO_AES);
     keyring.add(ename, eauth);
     modified = true;
   }
@@ -208,7 +212,7 @@ int main(int argc, const char **argv)
       cerr << "could not parse caps file " << caps_fn << std::endl;
       exit(1);
     }
-    complain_about_parse_errors(&parse_errors);
+    complain_about_parse_errors(g_ceph_context, &parse_errors);
     map<string, bufferlist> caps;
     const char *key_names[] = { "mon", "osd", "mds", NULL };
     for (int i=0; key_names[i]; i++) {
@@ -251,10 +255,7 @@ int main(int argc, const char **argv)
     if (bin_keyring) {
       ::encode(keyring, bl);
     } else {
-      std::ostringstream os;
-      keyring.print(os);
-      string str = os.str();
-      bl.append(str);
+      keyring.encode_plaintext(bl);
     }
     r = bl.write_file(fn, 0600);
     if (r < 0) {

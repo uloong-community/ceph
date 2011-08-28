@@ -53,7 +53,7 @@ class MDS;
 class LogSegment;
 class ESubtreeMap;
 
-class ProfLogger;
+class PerfCounters;
 
 #include <map>
 using std::map;
@@ -72,7 +72,7 @@ protected:
   inodeno_t ino;
   Journaler *journaler;
 
-  ProfLogger *logger;
+  PerfCounters *logger;
 
 
   // -- replay --
@@ -96,8 +96,6 @@ protected:
 
   void _replay();         // old way
   void _replay_thread();  // new way
-  void _replay_truncated();
-  friend class C_MDL_ReplayTruncated;
 
 
   // -- segments --
@@ -107,21 +105,7 @@ protected:
   int expiring_events;
   int expired_events;
 
-  class C_MDL_WroteSubtreeMap : public Context {
-    MDLog *mdlog;
-    uint64_t off;
-  public:
-    C_MDL_WroteSubtreeMap(MDLog *l, loff_t o) : mdlog(l), off(o) { }
-    void finish(int r) {
-      mdlog->_logged_subtree_map(off);
-    }
-  };
-  void _logged_subtree_map(uint64_t off);
-
-
   // -- subtreemaps --
-  bool writing_subtree_map;  // one is being written now
-
   friend class ESubtreeMap;
   friend class C_MDS_WroteImportMap;
   friend class MDCache;
@@ -145,7 +129,7 @@ private:
   void init_journaler();
   
 public:
-  void open_logger();
+  void create_logger();
   
   // replay state
   map<inodeno_t, set<inodeno_t> >   pending_exports;
@@ -162,7 +146,6 @@ public:
 		  replay_thread(this),
 		  already_replayed(false),
 		  expiring_events(0), expired_events(0),
-		  writing_subtree_map(false),
 		  cur_event(NULL) { }		  
   ~MDLog();
 
@@ -178,7 +161,6 @@ public:
       return segments[off];
     return NULL;
   }
-
 
   void flush_logger();
 
@@ -198,10 +180,7 @@ public:
 private:
   LogEvent *cur_event;
 public:
-  void start_entry(LogEvent *e) {
-    assert(cur_event == NULL);
-    cur_event = e;
-  }
+  void start_entry(LogEvent *e);
   void submit_entry(LogEvent *e, Context *c = 0);
   void start_submit_entry(LogEvent *e, Context *c = 0) {
     start_entry(e);
@@ -229,6 +208,7 @@ private:
   void try_expire(LogSegment *ls);
   void _maybe_expired(LogSegment *ls);
   void _expired(LogSegment *ls);
+  void _trim_expired_segments();
 
 public:
   void trim(int max=-1);
@@ -241,6 +221,8 @@ public:
   void open(Context *onopen);      // append() or replay() to follow!
   void append();
   void replay(Context *onfinish);
+
+  void standby_trim_segments();
 };
 
 #endif

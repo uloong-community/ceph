@@ -13,29 +13,22 @@
  */
 
 #include "auth/Auth.h"
-#include "common/BackTrace.h"
-#include "common/Clock.h"
 #include "common/ConfUtils.h"
-#include "common/ProfLogger.h"
 #include "common/ceph_argparse.h"
 #include "common/common_init.h"
 #include "common/config.h"
-#include "common/dyn_snprintf.h"
 #include "common/static_assert.h"
 #include "common/strtol.h"
 #include "common/version.h"
-#include "include/atomic.h"
 #include "include/str_list.h"
 #include "include/types.h"
 #include "msg/msg_types.h"
 #include "osd/osd_types.h"
 
 #include <errno.h>
-#include <fcntl.h>
-#include <fstream>
+#include <sstream>
 #include <stdlib.h>
 #include <string.h>
-#include <syslog.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -44,15 +37,20 @@
  * initialization happens here.
  */
 #undef dout
+#undef ldout
 #undef pdout
 #undef derr
+#undef lderr
 #undef generic_dout
 #undef dendl
 
-const char *CEPH_CONF_FILE_DEFAULT = "/etc/ceph/ceph.conf, ~/.ceph/config, ceph.conf";
+using std::map;
+using std::multimap;
+using std::pair;
+using std::set;
+using std::string;
 
-/* The Ceph configuration. */
-md_config_t g_conf __attribute__((init_priority(103)));
+const char *CEPH_CONF_FILE_DEFAULT = "/etc/ceph/ceph.conf, ~/.ceph/config, ceph.conf";
 
 // file layouts
 struct ceph_file_layout g_default_file_layout = {
@@ -68,43 +66,43 @@ struct ceph_file_layout g_default_file_layout = {
 #define _STR(x) #x
 #define STRINGIFY(x) _STR(x)
 
-#define TYCHECK(x, ty) STATIC_ASSERT(sizeof(x) == sizeof(ty))
+#define TYCHECK(x, ty) STATIC_ASSERT(sizeof(((struct md_config_t *)0)->x) == sizeof(ty))
 
 #define OPTION_OPT_STR(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, std::string), \
-	  offsetof(struct md_config_t, name), def_val, 0, 0, OPT_STR }
+       { STRINGIFY(name) + TYCHECK(name, std::string), \
+	  OPT_STR, offsetof(struct md_config_t, name), def_val, 0, 0 }
 
 #define OPTION_OPT_ADDR(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, entity_addr_t), \
-	 offsetof(struct md_config_t, name), def_val, 0, 0, OPT_ADDR }
+       { STRINGIFY(name) + TYCHECK(name, entity_addr_t), \
+	 OPT_ADDR, offsetof(struct md_config_t, name), def_val, 0, 0 }
 
 #define OPTION_OPT_LONGLONG(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, long long), \
-         offsetof(struct md_config_t, name), 0, def_val, 0, OPT_LONGLONG }
+       { STRINGIFY(name) + TYCHECK(name, long long), \
+         OPT_LONGLONG, offsetof(struct md_config_t, name), 0, def_val, 0 }
 
 #define OPTION_OPT_INT(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, int), \
-         offsetof(struct md_config_t, name), 0, def_val, 0, OPT_INT }
+       { STRINGIFY(name) + TYCHECK(name, int), \
+         OPT_INT, offsetof(struct md_config_t, name), 0, def_val, 0 }
 
 #define OPTION_OPT_BOOL(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, bool), \
-         offsetof(struct md_config_t, name), 0, def_val, 0, OPT_BOOL }
+       { STRINGIFY(name) + TYCHECK(name, bool), \
+         OPT_BOOL, offsetof(struct md_config_t, name), 0, def_val, 0 }
 
 #define OPTION_OPT_U32(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, uint32_t), \
-         offsetof(struct md_config_t, name), 0, def_val, 0, OPT_U32 }
+       { STRINGIFY(name) + TYCHECK(name, uint32_t), \
+         OPT_U32, offsetof(struct md_config_t, name), 0, def_val, 0 }
 
 #define OPTION_OPT_U64(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, uint64_t), \
-         offsetof(struct md_config_t, name), 0, def_val, 0, OPT_U64 }
+       { STRINGIFY(name) + TYCHECK(name, uint64_t), \
+         OPT_U64, offsetof(struct md_config_t, name), 0, def_val, 0 }
 
 #define OPTION_OPT_DOUBLE(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, double), \
-	 offsetof(struct md_config_t, name), 0, 0, def_val, OPT_DOUBLE }
+       { STRINGIFY(name) + TYCHECK(name, double), \
+	 OPT_DOUBLE, offsetof(struct md_config_t, name), 0, 0, def_val }
 
 #define OPTION_OPT_FLOAT(name, def_val) \
-       { STRINGIFY(name) + TYCHECK(g_conf.name, float), \
-	 offsetof(struct md_config_t, name), 0, 0, def_val, OPT_FLOAT }
+       { STRINGIFY(name) + TYCHECK(name, float), \
+	 OPT_FLOAT, offsetof(struct md_config_t, name), 0, 0, def_val }
 
 #define OPTION(name, type, def_val) OPTION_##type(name, def_val)
 
@@ -120,6 +118,8 @@ const void *config_option::conf_ptr(const md_config_t *conf) const
   return v;
 }
 
+/* All options must appear here, or else they won't be initialized
+ * when md_config_t is created. */
 struct config_option config_optionsp[] = {
   OPTION(host, OPT_STR, "localhost"),
   OPTION(public_addr, OPT_ADDR, NULL),
@@ -128,16 +128,8 @@ struct config_option config_optionsp[] = {
   OPTION(monmap, OPT_STR, 0),
   OPTION(mon_host, OPT_STR, 0),
   OPTION(daemonize, OPT_BOOL, false),
-  OPTION(tcmalloc_profiler_run, OPT_BOOL, false),
-  OPTION(profiler_allocation_interval, OPT_INT, 1073741824),
-  OPTION(profiler_highwater_interval, OPT_INT, 104857600),
-  OPTION(profiling_logger, OPT_BOOL, false),
-  OPTION(profiling_logger_interval, OPT_INT, 1),
-  OPTION(profiling_logger_calc_variance, OPT_BOOL, false),
-  OPTION(profiling_logger_subdir, OPT_STR, 0),
-  OPTION(profiling_logger_dir, OPT_STR, "/var/log/ceph/stat"),
+  OPTION(admin_socket, OPT_STR, ""),
   OPTION(log_file, OPT_STR, 0),
-  OPTION(log_dir, OPT_STR, 0),
   OPTION(log_sym_dir, OPT_STR, 0),
   OPTION(log_sym_history, OPT_INT, 10),
   OPTION(log_to_stderr, OPT_INT, LOG_TO_STDERR_ALL),
@@ -153,6 +145,7 @@ struct config_option config_optionsp[] = {
   OPTION(debug_context, OPT_INT, 0),
   OPTION(debug_mds, OPT_INT, 1),
   OPTION(debug_mds_balancer, OPT_INT, 1),
+  OPTION(debug_mds_locker, OPT_INT, 1),
   OPTION(debug_mds_log, OPT_INT, 1),
   OPTION(debug_mds_log_expire, OPT_INT, 1),
   OPTION(debug_mds_migrator, OPT_INT, 1),
@@ -176,10 +169,12 @@ struct config_option config_optionsp[] = {
   OPTION(debug_tp, OPT_INT, 0),
   OPTION(debug_auth, OPT_INT, 1),
   OPTION(debug_finisher, OPT_INT, 1),
+  OPTION(debug_heartbeatmap, OPT_INT, 1),
   OPTION(key, OPT_STR, 0),
   OPTION(keyfile, OPT_STR, 0),
   OPTION(keyring, OPT_STR, "/etc/ceph/keyring,/etc/ceph/keyring.bin"),
-  OPTION(buffer_track_alloc, OPT_BOOL, false),
+  OPTION(heartbeat_interval, OPT_INT, 5),
+  OPTION(heartbeat_file, OPT_STR, NULL),
   OPTION(ms_tcp_nodelay, OPT_BOOL, true),
   OPTION(ms_initial_backoff, OPT_DOUBLE, .2),
   OPTION(ms_max_backoff, OPT_DOUBLE, 15.0),
@@ -209,6 +204,7 @@ struct config_option config_optionsp[] = {
   OPTION(paxos_propose_interval, OPT_DOUBLE, 1.0),  // gather updates for this long before proposing a map update
   OPTION(paxos_min_wait, OPT_DOUBLE, 0.05),  // min time to gather updates for after period of inactivity
   OPTION(paxos_observer_timeout, OPT_DOUBLE, 5*60), // gather updates for this long before proposing a map update
+  OPTION(clock_offset, OPT_DOUBLE, 0), // how much to offset the system clock in Clock.cc
   OPTION(auth_supported, OPT_STR, "none"),
   OPTION(auth_mon_ticket_ttl, OPT_DOUBLE, 60*60*12),
   OPTION(auth_service_ticket_ttl, OPT_DOUBLE, 60*60),
@@ -235,13 +231,15 @@ struct config_option config_optionsp[] = {
   OPTION(client_oc_target_dirty, OPT_INT, 1024*1024* 8), // target dirty (keep this smallish)
   // note: the max amount of "in flight" dirty data is roughly (max - target)
   OPTION(client_oc_max_sync_write, OPT_U64, 128*1024),   // sync writes >= this use wrlock
+  OPTION(fuse_use_invalidate_cb, OPT_BOOL, false), // use fuse 2.8+ invalidate callback to keep page cache consistent
   OPTION(objecter_tick_interval, OPT_DOUBLE, 5.0),
   OPTION(objecter_mon_retry_interval, OPT_DOUBLE, 5.0),
   OPTION(objecter_timeout, OPT_DOUBLE, 10.0),    // before we ask for a map
   OPTION(objecter_inflight_op_bytes, OPT_U64, 1024*1024*100), //max in-flight data (both directions)
   OPTION(journaler_allow_split_entries, OPT_BOOL, true),
   OPTION(journaler_write_head_interval, OPT_INT, 15),
-  OPTION(journaler_prefetch_periods, OPT_INT, 10),   // * journal object size (1~MB? see above)
+  OPTION(journaler_prefetch_periods, OPT_INT, 10),   // * journal object size
+  OPTION(journaler_prezero_periods, OPT_INT, 5),     // * journal object size
   OPTION(journaler_batch_interval, OPT_DOUBLE, .001),   // seconds.. max add'l latency we artificially incur
   OPTION(journaler_batch_max, OPT_U64, 0),  // max bytes we'll delay flushing; disable, for now....
   OPTION(mds_max_file_size, OPT_U64, 1ULL << 40),
@@ -305,9 +303,12 @@ struct config_option config_optionsp[] = {
   OPTION(mds_verify_scatter, OPT_BOOL, false),
   OPTION(mds_debug_scatterstat, OPT_BOOL, false),
   OPTION(mds_debug_frag, OPT_BOOL, false),
+  OPTION(mds_debug_auth_pins, OPT_BOOL, false),
+  OPTION(mds_debug_subtrees, OPT_BOOL, false),
   OPTION(mds_kill_mdstable_at, OPT_INT, 0),
   OPTION(mds_kill_export_at, OPT_INT, 0),
   OPTION(mds_kill_import_at, OPT_INT, 0),
+  OPTION(mds_kill_link_at, OPT_INT, 0),
   OPTION(mds_kill_rename_at, OPT_INT, 0),
   OPTION(mds_wipe_sessions, OPT_BOOL, 0),
   OPTION(mds_wipe_ino_prealloc, OPT_BOOL, 0),
@@ -321,8 +322,6 @@ struct config_option config_optionsp[] = {
   OPTION(osd_journal_size, OPT_INT, 0),         // in mb
   OPTION(osd_max_write_size, OPT_INT, 90),
   OPTION(osd_balance_reads, OPT_BOOL, false),
-  OPTION(osd_flash_crowd_iat_threshold, OPT_INT, 0),
-  OPTION(osd_flash_crowd_iat_alpha, OPT_DOUBLE, 0.125),
   OPTION(osd_shed_reads, OPT_INT, false),     // forward from primary to replica
   OPTION(osd_shed_reads_min_latency, OPT_DOUBLE, .01),       // min local latency
   OPTION(osd_shed_reads_min_latency_diff, OPT_DOUBLE, .01),  // min latency difference
@@ -345,6 +344,13 @@ struct config_option config_optionsp[] = {
   OPTION(osd_max_opq, OPT_INT, 10),
   OPTION(osd_disk_threads, OPT_INT, 1),
   OPTION(osd_recovery_threads, OPT_INT, 1),
+  OPTION(osd_op_thread_timeout, OPT_INT, 30),
+  OPTION(osd_backlog_thread_timeout, OPT_INT, 60*60*1),
+  OPTION(osd_recovery_thread_timeout, OPT_INT, 30),
+  OPTION(osd_snap_trim_thread_timeout, OPT_INT, 60*60*1),
+  OPTION(osd_scrub_thread_timeout, OPT_INT, 60),
+  OPTION(osd_scrub_finalize_thread_timeout, OPT_INT, 60*10),
+  OPTION(osd_remove_thread_timeout, OPT_INT, 60*60),
   OPTION(osd_age, OPT_FLOAT, .8),
   OPTION(osd_age_time, OPT_INT, 0),
   OPTION(osd_heartbeat_interval, OPT_INT, 1),
@@ -356,6 +362,7 @@ struct config_option config_optionsp[] = {
   OPTION(osd_min_down_reports, OPT_INT, 3),     // number of times a down OSD must be reported for it to count
   OPTION(osd_replay_window, OPT_INT, 45),
   OPTION(osd_preserve_trimmed_log, OPT_BOOL, true),
+  OPTION(osd_auto_mark_unfound_lost, OPT_BOOL, false),
   OPTION(osd_recovery_delay_start, OPT_FLOAT, 15),
   OPTION(osd_recovery_max_active, OPT_INT, 5),
   OPTION(osd_recovery_max_chunk, OPT_U64, 1<<20),  // max size of push chunk
@@ -367,9 +374,10 @@ struct config_option config_optionsp[] = {
   OPTION(osd_auto_weight, OPT_BOOL, false),
   OPTION(osd_class_error_timeout, OPT_DOUBLE, 60.0),  // seconds
   OPTION(osd_class_timeout, OPT_DOUBLE, 60*60.0), // seconds
-  OPTION(osd_class_tmp, OPT_STR, "/var/lib/ceph/tmp"),
+  OPTION(osd_class_dir, OPT_STR, "/usr/lib/rados-classes"),
   OPTION(osd_check_for_log_corruption, OPT_BOOL, false),
   OPTION(osd_use_stale_snap, OPT_BOOL, false),
+  OPTION(osd_rollback_to_cluster_snap, OPT_STR, 0),
   OPTION(osd_max_notify_timeout, OPT_U32, 30), // max notify timeout in seconds
   OPTION(filestore, OPT_BOOL, false),
   OPTION(filestore_max_sync_interval, OPT_DOUBLE, 5),    // seconds
@@ -381,6 +389,7 @@ struct config_option config_optionsp[] = {
   OPTION(filestore_btrfs_snap, OPT_BOOL, true),
   OPTION(filestore_btrfs_clone_range, OPT_BOOL, true),
   OPTION(filestore_fsync_flushes_journal_data, OPT_BOOL, false),
+  OPTION(filestore_fiemap, OPT_BOOL, true),     // (try to) use fiemap
   OPTION(filestore_flusher, OPT_BOOL, true),
   OPTION(filestore_flusher_max_fds, OPT_INT, 512),
   OPTION(filestore_sync_flush, OPT_BOOL, false),
@@ -392,7 +401,9 @@ struct config_option config_optionsp[] = {
   OPTION(filestore_queue_committing_max_ops, OPT_INT, 500),        // this is ON TOP of filestore_queue_max_*
   OPTION(filestore_queue_committing_max_bytes, OPT_INT, 100 << 20), //  "
   OPTION(filestore_op_threads, OPT_INT, 2),
+  OPTION(filestore_op_thread_timeout, OPT_INT, 60),
   OPTION(filestore_commit_timeout, OPT_FLOAT, 600),
+  OPTION(filestore_fiemap_threshold, OPT_INT, 4096),
   OPTION(journal_dio, OPT_BOOL, true),
   OPTION(journal_block_align, OPT_BOOL, true),
   OPTION(journal_max_write_bytes, OPT_INT, 10 << 20),
@@ -410,6 +421,14 @@ struct config_option config_optionsp[] = {
   OPTION(bdev_debug_check_io_overlap, OPT_BOOL, true),  // [DEBUG] check for any pending io overlaps
   OPTION(bdev_fake_mb, OPT_INT, 0),
   OPTION(bdev_fake_max_mb, OPT_INT, 0),
+  OPTION(rgw_log, OPT_INT, 20),                 // log level for the Rados gateway
+  OPTION(rgw_cache_enabled, OPT_BOOL, false),   // rgw cache enabled
+  OPTION(rgw_cache_lru_size, OPT_INT, 10000),   // num of entries in rgw cache
+  OPTION(rgw_socket_path, OPT_STR, NULL),   // path to unix domain socket, if not specified, rgw will not run as external fcgi
+  OPTION(rgw_op_thread_timeout, OPT_INT, 10*60),
+
+  // see config.h
+  OPTION(internal_safe_to_start_threads, OPT_BOOL, false),
 };
 
 const int NUM_CONFIG_OPTIONS = sizeof(config_optionsp) / sizeof(config_option);
@@ -436,19 +455,13 @@ bool ceph_resolve_file_search(const std::string& filename_list,
 
 md_config_t::
 md_config_t()
+  : lock("md_config_t", true)
 {
-  //
-  // Note: because our md_config_t structure is a global, the memory used to
-  // store it will start out zeroed. So there is no need to manually initialize
-  // everything to 0 here.
-  //
-  // However, it's good practice to add your new config option to config_optionsp
-  // so that its default value is explicit rather than implicit.
-  //
   for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
     config_option *opt = config_optionsp + i;
     set_val_from_default(opt);
   }
+
 }
 
 md_config_t::
@@ -456,10 +469,62 @@ md_config_t::
 {
 }
 
+void md_config_t::
+add_observer(md_config_obs_t* observer_)
+{
+  Mutex::Locker l(lock);
+  const char **keys = observer_->get_tracked_conf_keys();
+  for (const char ** k = keys; *k; ++k) {
+    obs_map_t::value_type val(*k, observer_);
+    observers.insert(val);
+  }
+}
+
+void md_config_t::
+remove_observer(md_config_obs_t* observer_)
+{
+  Mutex::Locker l(lock);
+  bool found_obs = false;
+  for (obs_map_t::iterator o = observers.begin(); o != observers.end(); ) {
+    if (o->second == observer_) {
+      observers.erase(o++);
+      found_obs = true;
+    }
+    else {
+      ++o;
+    }
+  }
+  assert(found_obs);
+}
+
 int md_config_t::
-parse_config_files(const std::list<std::string> &conf_files,
+parse_config_files(const char *conf_files,
+		   std::deque<std::string> *parse_errors, int flags)
+{
+  Mutex::Locker l(lock);
+  if (internal_safe_to_start_threads)
+    return -ENOSYS;
+  if (!conf_files) {
+    const char *c = getenv("CEPH_CONF");
+    if (c) {
+      conf_files = c;
+    }
+    else {
+      if (flags & CINIT_FLAG_NO_DEFAULT_CONFIG_FILE)
+	return 0;
+      conf_files = CEPH_CONF_FILE_DEFAULT;
+    }
+  }
+  std::list<std::string> cfl;
+  get_str_list(conf_files, cfl);
+  return parse_config_files_impl(cfl, parse_errors);
+}
+
+int md_config_t::
+parse_config_files_impl(const std::list<std::string> &conf_files,
 		   std::deque<std::string> *parse_errors)
 {
+  Mutex::Locker l(lock);
   // open new conf
   list<string>::const_iterator c;
   for (c = conf_files.begin(); c != conf_files.end(); ++c) {
@@ -483,12 +548,6 @@ parse_config_files(const std::list<std::string> &conf_files,
       set_val_impl(val.c_str(), opt);
     }
   }
-
-  // FIXME: This bit of global fiddling needs to go somewhere else eventually.
-  std::string val;
-  g_lockdep =
-    ((get_val_from_conf_file(my_sections, "lockdep", val, true) == 0) &&
-      ((strcasecmp(val.c_str(), "true") == 0) || (atoi(val.c_str()) != 0)));
 
   // Warn about section names that look like old-style section names
   std::deque < std::string > old_style_section_names;
@@ -518,13 +577,24 @@ parse_config_files(const std::list<std::string> &conf_files,
 void md_config_t::
 parse_env()
 {
+  Mutex::Locker l(lock);
+  if (internal_safe_to_start_threads)
+    return;
   if (getenv("CEPH_KEYRING"))
     keyring = getenv("CEPH_KEYRING");
 }
 
-void md_config_t::
+int md_config_t::
 parse_argv(std::vector<const char*>& args)
 {
+  Mutex::Locker l(lock);
+  if (internal_safe_to_start_threads) {
+    return -ENOSYS;
+  }
+
+  // In this function, don't change any parts of the configuration directly.
+  // Instead, use set_val to set them. This will allow us to send the proper
+  // observer notifications later.
   std::string val;
   for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_flag(args, i, "--show_conf", (char*)NULL)) {
@@ -532,44 +602,39 @@ parse_argv(std::vector<const char*>& args)
       _exit(0);
     }
     else if (ceph_argparse_flag(args, i, "--foreground", "-f", (char*)NULL)) {
-      daemonize = false;
-      pid_file = "";
+      set_val_or_die("daemonize", "false");
+      set_val_or_die("pid_file", "");
     }
     else if (ceph_argparse_flag(args, i, "-d", (char*)NULL)) {
-      daemonize = false;
-      log_dir = "";
-      pid_file = "";
-      log_sym_dir = "";
-      log_sym_history = 0;
-      log_to_stderr = LOG_TO_STDERR_ALL;
-      log_to_syslog = false;
-      log_per_instance = false;
+      set_val_or_die("daemonize", "false");
+      set_val_or_die("log_file", "");
+      set_val_or_die("pid_file", "");
+      set_val_or_die("log_sym_dir", "");
+      set_val_or_die("log_sym_history", "0");
+      set_val_or_die("log_to_stderr", STRINGIFY(LOG_TO_STDERR_ALL));
+      set_val_or_die("log_to_syslog", "false");
+      set_val_or_die("log_per_instance", "false");
     }
     // Some stuff that we wanted to give universal single-character options for
     // Careful: you can burn through the alphabet pretty quickly by adding
     // to this list.
     else if (ceph_argparse_witharg(args, i, &val, "--monmap", "-M", (char*)NULL)) {
-      monmap = val;
+      set_val_or_die("monmap", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--mon_host", "-m", (char*)NULL)) {
-      mon_host = val;
+      set_val_or_die("mon_host", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--bind", (char*)NULL)) {
-      public_addr.parse(val.c_str());
+      set_val_or_die("public_addr", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--keyfile", "-K", (char*)NULL)) {
-      keyfile = val;
+      set_val_or_die("keyfile", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--keyring", "-k", (char*)NULL)) {
-      keyring = val;
+      set_val_or_die("keyring", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--client_mountpoint", "-r", (char*)NULL)) {
-      client_mountpoint = val;
-    }
-    else if (ceph_argparse_witharg(args, i, &val, "--lockdep", (char*)NULL)) {
-      // FIXME: This bit of global fiddling needs to go somewhere else eventually.
-      g_lockdep =
-	((strcasecmp(val.c_str(), "true") == 0) || (atoi(val.c_str()) != 0));
+      set_val_or_die("client_mountpoint", val.c_str());
     }
     else {
       int o;
@@ -594,11 +659,139 @@ parse_argv(std::vector<const char*>& args)
       }
     }
   }
+  return 0;
+}
+
+int md_config_t::parse_injectargs(std::vector<const char*>& args,
+      std::ostringstream *oss)
+{
+  assert(lock.is_locked());
+  std::string val;
+  int ret = 0;
+  for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
+    int o;
+    for (o = 0; o < NUM_CONFIG_OPTIONS; ++o) {
+      const config_option *opt = config_optionsp + o;
+      std::string as_option("--");
+      as_option += opt->name;
+      if ((opt->type == OPT_BOOL) &&
+	  ceph_argparse_flag(args, i, as_option.c_str(), (char*)NULL)) {
+	set_val_impl("true", opt);
+	break;
+      }
+      else if (ceph_argparse_witharg(args, i, &val,
+				     as_option.c_str(), (char*)NULL)) {
+	if (((opt->type == OPT_STR) || (opt->type == OPT_ADDR)) &&
+	    (observers.find(opt->name) == observers.end())) {
+	  *oss << "You cannot change " << opt->name << " using injectargs.\n";
+	  ret = -ENOSYS;
+	  break;
+	}
+	set_val_impl(val.c_str(), opt);
+	break;
+      }
+    }
+    if (o == NUM_CONFIG_OPTIONS) {
+      // ignore
+      ++i;
+    }
+  }
+  return ret;
+}
+
+void md_config_t::
+apply_changes(std::ostringstream *oss)
+{
+  Mutex::Locker l(lock);
+  /* Maps observers to the configuration options that they care about which
+   * have changed. */
+  typedef std::map < md_config_obs_t*, std::set <std::string> > rev_obs_map_t;
+
+  // Expand all metavariables
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
+    config_option *opt = config_optionsp + i;
+    if (opt->type == OPT_STR) {
+      std::string *str = (std::string *)opt->conf_ptr(this);
+      expand_meta(*str);
+    }
+  }
+
+  // create the reverse observer mapping, mapping observers to the set of
+  // changed keys that they'll get.
+  rev_obs_map_t robs;
+  std::set <std::string> empty_set;
+  char buf[128];
+  char *bufptr = (char*)buf;
+  for (changed_set_t::const_iterator c = changed.begin();
+       c != changed.end(); ++c) {
+    const std::string &key(*c);
+    if ((oss) && (!get_val(key.c_str(), &bufptr, sizeof(buf)))) {
+      (*oss) << "applying configuration change: " << key << " = '"
+		     << buf << "'\n";
+    }
+    pair < obs_map_t::iterator, obs_map_t::iterator >
+      range(observers.equal_range(key));
+    for (obs_map_t::iterator r = range.first; r != range.second; ++r) {
+      rev_obs_map_t::value_type robs_val(r->second, empty_set);
+      pair < rev_obs_map_t::iterator, bool > robs_ret(robs.insert(robs_val));
+      std::set <std::string> &keys(robs_ret.first->second);
+      keys.insert(key);
+    }
+  }
+
+  // Make any pending observer callbacks
+  for (rev_obs_map_t::const_iterator r = robs.begin(); r != robs.end(); ++r) {
+    md_config_obs_t *obs = r->first;
+    obs->handle_conf_change(this, r->second);
+  }
+
+  changed.clear();
+}
+
+int md_config_t::
+injectargs(const std::string& s, std::ostringstream *oss)
+{
+  int ret;
+  Mutex::Locker l(lock);
+  char b[s.length()+1];
+  strcpy(b, s.c_str());
+  std::vector<const char*> nargs;
+  char *p = b;
+  while (*p) {
+    nargs.push_back(p);
+    while (*p && *p != ' ') p++;
+    if (!*p)
+      break;
+    *p++ = 0;
+    while (*p && *p == ' ') p++;
+  }
+  ret = parse_injectargs(nargs, oss);
+  if (!nargs.empty()) {
+    *oss << "ERROR: failed to parse arguments: ";
+    std::string prefix;
+    for (std::vector<const char*>::const_iterator i = nargs.begin();
+	 i != nargs.end(); ++i) {
+      *oss << prefix << *i;
+      prefix = ",";
+    }
+    *oss << "\n";
+    ret = -EINVAL;
+  }
+  apply_changes(oss);
+  return ret;
+}
+
+void md_config_t::
+set_val_or_die(const char *key, const char *val)
+{
+  int ret = set_val(key, val);
+  assert(ret == 0);
 }
 
 int md_config_t::
 set_val(const char *key, const char *val)
 {
+  Mutex::Locker l(lock);
   if (!key)
     return -EINVAL;
   if (!val)
@@ -611,24 +804,37 @@ set_val(const char *key, const char *val)
 
   for (int i = 0; i < NUM_CONFIG_OPTIONS; ++i) {
     config_option *opt = &config_optionsp[i];
-    if (strcmp(opt->name, k.c_str()) == 0)
+    if (strcmp(opt->name, k.c_str()) == 0) {
+      if (internal_safe_to_start_threads) {
+	// If threads have been started...
+	if ((opt->type == OPT_STR) || (opt->type == OPT_ADDR)) {
+	  // And this is NOT an integer valued variable....
+	  if (observers.find(opt->name) == observers.end()) {
+	    // And there is no observer to safely change it...
+	    // You lose.
+	    return -ENOSYS;
+	  }
+	}
+      }
       return set_val_impl(v.c_str(), opt);
+    }
   }
 
   // couldn't find a configuration option with key 'key'
   return -ENOENT;
 }
 
+
 int md_config_t::
 get_val(const char *key, char **buf, int len) const
 {
+  Mutex::Locker l(lock);
   if (!key)
     return -EINVAL;
 
   // In key names, leading and trailing whitespace are not significant.
   string k(ConfFile::normalize_key_name(key));
 
-  cout << "get_val(key='" << key << "'): k = '" << k << "'" << std::endl;
   for (int i = 0; i < NUM_CONFIG_OPTIONS; ++i) {
     const config_option *opt = &config_optionsp[i];
     if (strcmp(opt->name, k.c_str()))
@@ -636,8 +842,6 @@ get_val(const char *key, char **buf, int len) const
 
     ostringstream oss;
     switch (opt->type) {
-      case OPT_NONE:
-        return -ENOSYS;
       case OPT_INT:
         oss << *(int*)opt->conf_ptr(this);
         break;
@@ -687,8 +891,9 @@ get_val(const char *key, char **buf, int len) const
  * others had nothing.  This should always be the global section.
  */
 void md_config_t::
-get_my_sections(std::vector <std::string> &sections)
+get_my_sections(std::vector <std::string> &sections) const
 {
+  Mutex::Locker l(lock);
   sections.push_back(name.to_str());
 
   sections.push_back(name.get_type_name());
@@ -698,8 +903,9 @@ get_my_sections(std::vector <std::string> &sections)
 
 // Return a list of all sections
 int md_config_t::
-get_all_sections(std::vector <std::string> &sections)
+get_all_sections(std::vector <std::string> &sections) const
 {
+  Mutex::Locker l(lock);
   for (ConfFile::const_section_iter_t s = cf.sections_begin();
        s != cf.sections_end(); ++s) {
     sections.push_back(s->first);
@@ -711,6 +917,7 @@ int md_config_t::
 get_val_from_conf_file(const std::vector <std::string> &sections,
 		    const char *key, std::string &out, bool emeta) const
 {
+  Mutex::Locker l(lock);
   std::vector <std::string>::const_iterator s = sections.begin();
   std::vector <std::string>::const_iterator s_end = sections.end();
   for (; s != s_end; ++s) {
@@ -729,6 +936,12 @@ get_val_from_conf_file(const std::vector <std::string> &sections,
 void md_config_t::
 set_val_from_default(const config_option *opt)
 {
+  Mutex::Locker l(lock);
+  // set_val_from_default can't fail! Unless the programmer screwed up, and
+  // in that case we'll abort.
+  // Anyway, we know that this function changed something.
+  changed.insert(opt->name);
+
   switch (opt->type) {
     case OPT_INT:
       *(int*)opt->conf_ptr(this) = opt->def_longlong;
@@ -740,13 +953,8 @@ set_val_from_default(const config_option *opt)
       std::string *str = (std::string *)opt->conf_ptr(this);
       *str = opt->def_str ? opt->def_str : "";
       if (expand_meta(*str)) {
-	// We don't allow metavariables in default values.  The reason for this
-	// is that default values take effect at global constructor time.  At
-	// global constructor time, we don't have valid values for $host,
-	// $name, $id and so forth. So trying to set default variables would
-	// inevitably lead to the wrong behavior.  Once g_conf is
-	// de-globalized, and we don't have to worry about global constructor
-	// time, this restriction can be eased.
+	// We currently don't allow metavariables in default values at the moment.
+        // This restriction will probably be eased soon.
 	ostringstream oss;
 	oss << "found metavariables in the default value for '"
 	    << opt->name << "'. " << "metavariables cannot be "
@@ -794,9 +1002,19 @@ set_val_from_default(const config_option *opt)
 int md_config_t::
 set_val_impl(const char *val, const config_option *opt)
 {
+  assert(lock.is_locked());
+  int ret = set_val_raw(val, opt);
+  if (ret)
+    return ret;
+  changed.insert(opt->name);
+  return 0;
+}
+
+int md_config_t::
+set_val_raw(const char *val, const config_option *opt)
+{
+  assert(lock.is_locked());
   switch (opt->type) {
-    case OPT_NONE:
-      return -ENOSYS;
     case OPT_INT: {
       std::string err;
       int f = strict_strtol(val, 10, &err);
@@ -862,18 +1080,6 @@ set_val_impl(const char *val, const config_option *opt)
   return -ENOSYS;
 }
 
-void md_config_t::
-expand_all_meta()
-{
-  for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
-    config_option *opt = config_optionsp + i;
-    if (opt->type == OPT_STR) {
-      std::string *str = (std::string *)opt->conf_ptr(this);
-      expand_meta(*str);
-    }
-  }
-}
-
 static const char *CONF_METAVARIABLES[] =
       { "type", "name", "host", "num", "id" };
 static const int NUM_CONF_METAVARIABLES =
@@ -882,6 +1088,7 @@ static const int NUM_CONF_METAVARIABLES =
 bool md_config_t::
 expand_meta(std::string &val) const
 {
+  assert(lock.is_locked());
   bool found_meta = false;
   string out;
   string::size_type sz = val.size();
@@ -921,4 +1128,9 @@ expand_meta(std::string &val) const
   }
   val = out;
   return found_meta;
+}
+
+md_config_obs_t::
+~md_config_obs_t()
+{
 }

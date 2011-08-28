@@ -1,5 +1,6 @@
 #include "common/config.h"
 
+#include "common/debug.h"
 #include "objclass/objclass.h"
 
 #include <stdio.h>
@@ -19,7 +20,7 @@ int cls_log(const char *format, ...)
      va_end(ap);
 #define MAX_SIZE 8196
      if ((n > -1 && n < size) || size > MAX_SIZE) {
-       *_dout << buf << std::endl;
+       derr << buf << dendl;
        return n;
      }
      size *= 2;

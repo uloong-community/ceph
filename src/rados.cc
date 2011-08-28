@@ -21,9 +21,11 @@ using namespace librados;
 
 #include "common/config.h"
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
+#include "global/global_init.h"
 #include "common/Cond.h"
+#include "common/debug.h"
 #include "mds/inode_backtrace.h"
+#include "auth/Crypto.h"
 #include <iostream>
 #include <fstream>
 
@@ -33,59 +35,85 @@ using namespace librados;
 #include <errno.h>
 #include <dirent.h>
 
-void usage()
+int rados_tool_sync(const std::map < std::string, std::string > &opts,
+                             std::vector<const char*> &args);
+
+void usage(ostream& out)
 {
-  cerr << "usage: rados [options] [commands]" << std::endl;
-  /*  cerr << "If no commands are specified, enter interactive mode.\n";
-  cerr << "Commands:" << std::endl;
-  cerr << "   stop              -- cleanly shut down file system" << std::endl
-       << "   (osd|pg|mds) stat -- get monitor subsystem status" << std::endl
-       << "   ..." << std::endl;
-  */
-  cerr << "Commands:\n";
-  cerr << "   lspools                         list pools\n";
-  cerr << "   df                              show per-pool and total usage\n\n";
+  out <<					\
+"usage: rados [options] [commands]\n"
+"POOL COMMANDS\n"
+"   lspools                         list pools\n"
+"   mkpool <pool-name> [123[ 4]]     create pool <pool-name>'\n"
+"                                    [with auid 123[and using crush rule 4]]\n"
+"   rmpool <pool-name>               remove pool <pool-name>'\n"
+"   mkpool <pool-name>               create the pool <pool-name>\n"
+"   df                              show per-pool and total usage\n"
+"   ls                               list objects in pool\n\n"
+"   chown 123                        change the pool owner to auid 123\n"
+"\n"
+"OBJECT COMMANDS\n"
+"   get <obj-name> [outfile]         fetch object\n"
+"   put <obj-name> [infile]          write object\n"
+"   create <obj-name> [category]     create object\n"
+"   rm <obj-name>                    remove object\n"
+"   listxattr <obj-name>\n"
+"   getxattr <obj-name> attr\n"
+"   setxattr <obj-name> attr val\n"
+"   rmxattr <obj-name> attr\n"
+"   stat objname                     stat the named object\n"
+"   mapext <obj-name>\n"
+"   lssnap                           list snaps\n"
+"   mksnap <snap-name>               create snap <snap-name>\n"
+"   rmsnap <snap-name>               remove snap <snap-name>\n"
+"   rollback <obj-name> <snap-name>  roll back object to snap <snap-name>\n\n"
+"   bench <seconds> write|seq|rand [-t concurrent_operations]\n"
+"                                    default is 16 concurrent IOs and 4 MB ops\n"
+"   load-gen [options]               generate load on the cluster\n"
+"\n"
+"IMPORT AND EXPORT\n"
+"   import [options] <local-directory> <rados-pool>\n"
+"       Upload <local-directory> to <rados-pool>\n"
+"   export [options] rados-pool> <local-directory>\n"
+"       Download <rados-pool> to <local-directory>\n"
+"   options:\n"
+"       -f / --force                 Copy everything, even if it hasn't changed.\n"
+"       -d / --delete-after          After synchronizing, delete unreferenced\n"
+"                                    files or objects from the target bucket\n"
+"                                    or directory.\n"
+"\n"
+"GLOBAL OPTIONS:\n"
+"   -p pool\n"
+"   --pool=pool\n"
+"        select given pool by name\n"
+"   -b op_size\n"
+"        set the size of write ops for put or benchmarking"
+"   -s name\n"
+"   --snap name\n"
+"        select given snap name for (read) IO\n"
+"   -i infile\n"
+"   -o outfile\n"
+"        specify input or output file (for certain commands)\n"
+"   --create\n"
+"        create the pool or directory that was specified\n"
+"\n"
+"LOAD GEN OPTIONS:\n"
+"   --num-objects                    total number of objects\n"
+"   --min-object-size                min object size\n"
+"   --max-object-size                max object size\n"
+"   --min-ops                        min number of operations\n"
+"   --max-ops                        max number of operations\n"
+"   --max-backlog                    max backlog (in MB)\n"
+"   --percent                        percent of operations that are read\n"
+"   --target-throughput              target throughput (in MB)\n"
+"   --run-length                     total time (in seconds)\n";
 
-  cerr << "Pool commands:\n";
-  cerr << "   get <obj-name> [outfile]         fetch object\n";
-  cerr << "   put <obj-name> [infile]          write object\n";
-  cerr << "   create <obj-name>                create object\n";
-  cerr << "   rm <obj-name>                    remove object\n";
-  cerr << "   listxattr <obj-name>\n";
-  cerr << "   getxattr <obj-name> attr\n";
-  cerr << "   setxattr <obj-name> attr val\n";
-  cerr << "   rmxattr <obj-name> attr\n";
-  cerr << "   stat objname                     stat the named object\n";
-  cerr << "   ls                               list objects in pool\n\n";
-  cerr << "   chown 123                        change the pool owner to auid 123\n";
-  cerr << "   mapext <obj-name>\n";
-  cerr << "   mkpool <pool-name> [123[ 4]]     create pool <pool-name>'\n"
-       << "                                    [with auid 123[and using crush rule 4]]\n";
-  cerr << "   rmpool <pool-name>               remove pool <pool-name>'\n";
-  cerr << "   mkpool <pool-name>               create the pool <pool-name>\n";
-  cerr << "   lssnap                           list snaps\n";
-  cerr << "   mksnap <snap-name>               create snap <snap-name>\n";
-  cerr << "   rmsnap <snap-name>               remove snap <snap-name>\n";
-  cerr << "   rollback <obj-name> <snap-name>  roll back object to snap <snap-name>\n\n";
-  cerr << "   import <dir>                     import pool from a directory\n";
-  cerr << "   export <dir>                     export pool into a directory\n";
-  cerr << "   bench <seconds> write|seq|rand [-t concurrent_operations]\n";
-  cerr << "                                    default is 16 concurrent IOs and 4 MB op size\n\n";
 
-  cerr << "Options:\n";
-  cerr << "   -p pool\n";
-  cerr << "   --pool=pool\n";
-  cerr << "        select given pool by name\n";
-  cerr << "   -b op_size\n";
-  cerr << "        set the size of write ops for put or benchmarking";
-  cerr << "   -s name\n";
-  cerr << "   --snap name\n";
-  cerr << "        select given snap name for (read) IO\n";
-  cerr << "   -i infile\n";
-  cerr << "   -o outfile\n";
-  cerr << "        specify input or output file (for certain commands)\n";
-  cerr << "   --create-pool\n";
-  cerr << "        create the pool that was specified\n";
+}
+
+static void usage_exit()
+{
+  usage(cerr);
   exit(1);
 }
 
@@ -124,7 +152,7 @@ static int do_put(IoCtx& io_ctx, const char *objname, const char *infile, int op
       indata.append('\n');
     }
   } else {
-    int fd = open(infile, O_RDONLY);
+    int ret, fd = open(infile, O_RDONLY);
     if (fd < 0) {
       char buf[80];
       cerr << "error reading input file " << infile << ": " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
@@ -144,7 +172,10 @@ static int do_put(IoCtx& io_ctx, const char *objname, const char *infile, int op
         continue;
       }
       indata.append(buf, count);
-      int ret = io_ctx.write(oid, indata, count, offset);
+      if (offset == 0)
+	ret = io_ctx.write_full(oid, indata);
+      else
+	ret = io_ctx.write(oid, indata, count, offset);
       indata.clear();
 
       if (ret < 0) {
@@ -158,174 +189,473 @@ static int do_put(IoCtx& io_ctx, const char *objname, const char *infile, int op
   return 0;
 }
 
-static int import_dir(IoCtx& io_ctx, string path, const char *name, int prefix_len, int op_size)
+class RadosWatchCtx : public librados::WatchCtx {
+  string name;
+public:
+  RadosWatchCtx(const char *imgname) : name(imgname) {}
+  virtual ~RadosWatchCtx() {}
+  virtual void notify(uint8_t opcode, uint64_t ver, bufferlist& bl) {
+    string s;
+    try {
+      bufferlist::iterator iter = bl.begin();
+      ::decode(s, iter);
+    } catch (buffer::error *err) {
+      cout << "could not decode bufferlist, buffer length=" << bl.length() << std::endl;
+    }
+    cout << name << " got notification opcode=" << (int)opcode << " ver=" << ver << " msg='" << s << "'" << std::endl;
+  }
+};
+
+static const char alphanum_table[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+int gen_rand_alphanumeric(char *dest, int size) /* size should be the required string size + 1 */
 {
-  string dir_str;
-  if (!path.empty())
-    dir_str = path + "/";
-  dir_str += name;
-
-  DIR *dir = opendir(dir_str.c_str());
-  if (!dir) {
-    int err = -errno;
-    generic_dout(0) << "couldn't open " << dir_str << ": " << strerror(-err) << dendl;
-    return -errno;
+  int ret = get_random_bytes(dest, size);
+  if (ret < 0) {
+    cerr << "cannot get random bytes: " << strerror(-ret) << std::endl;
+    return -1;
   }
 
-  struct dirent *dent;
-  dent = readdir(dir);
-  while (dent) {
-    if (strcmp(dent->d_name, ".") == 0 || strcmp(dent->d_name, "..") == 0)
-      goto next;
-    char buf[dir_str.size() + 1 + strlen(dent->d_name) + 1];
-    sprintf(buf, "%s/%s", dir_str.c_str(), dent->d_name);
-    generic_dout(0) << buf << dendl;
-    struct stat s;
-    if (stat(buf, &s) < 0) {
-      int err = -errno;
-      generic_dout(0) << "WARNING: failed to stat " << buf << ": " << strerror(-err) << dendl;
-    }
-    if (s.st_mode & S_IFDIR) {
-      import_dir(io_ctx, dir_str, dent->d_name, prefix_len, op_size); 
-    } else {
-      const char *oid = buf + prefix_len + 1; // cut out the the dir name from the object name
-      do_put(io_ctx, oid, buf, op_size, false);
-    }
-next:
-    dent = readdir(dir);
+  int i;
+  for (i=0; i<size - 1; i++) {
+    int pos = (unsigned)dest[i];
+    dest[i] = alphanum_table[pos & 63];
   }
-  closedir(dir);
+  dest[i] = '\0';
+
   return 0;
 }
 
-static int do_import(IoCtx& io_ctx, const char *dir_name, int op_size)
+struct obj_info {
+  string name;
+  size_t len;
+};
+
+uint64_t get_random(uint64_t min_val, uint64_t max_val)
 {
-  string empty;
-  return import_dir(io_ctx, empty, dir_name, strlen(dir_name), op_size);
+  uint64_t r;
+  get_random_bytes((char *)&r, sizeof(r));
+  r = min_val + r % (max_val - min_val + 1);
+  return r;
 }
 
-static int do_export(IoCtx& io_ctx, const char *dir_name)
-{
-  map<string, bool> dircache;
-  map<string, bool>::iterator iter;
-  string path = dir_name;
-  path += "/";
+class LoadGen {
+  size_t total_sent;
+  size_t total_completed;
 
-  bool skip;
-  librados::ObjectIterator i = io_ctx.objects_begin();
-  librados::ObjectIterator i_end = io_ctx.objects_end();
-  int r = mkdir(dir_name, 0700);
-  if (r < 0) {
-    r = -errno;
-    if (r != -EEXIST)
-      return r;
+  IoCtx io_ctx;
+  Rados *rados;
+
+  map<int, obj_info> objs;
+
+  utime_t start_time;
+
+  bool going_down;
+
+public:
+  int read_percent;
+  int num_objs;
+  size_t min_obj_len;
+  uint64_t max_obj_len;
+  size_t min_op_len;
+  size_t max_op_len;
+  size_t max_backlog;
+  size_t target_throughput;
+  int run_length;
+
+  enum {
+    OP_READ,
+    OP_WRITE,
+  };
+
+  struct LoadGenOp {
+    int id;
+    int type;
+    string oid;
+    size_t off;
+    size_t len;
+    bufferlist bl;
+    LoadGen *lg;
+    librados::AioCompletion *completion;
+
+    LoadGenOp() {}
+    LoadGenOp(LoadGen *_lg) : lg(_lg), completion(NULL) {}
+  };
+
+  int max_op;
+
+  map<int, LoadGenOp *> pending_ops;
+
+  void gen_op(LoadGenOp *op);
+  uint64_t gen_next_op();
+  void run_op(LoadGenOp *op);
+
+  uint64_t cur_sent_rate() {
+    return total_sent / time_passed();
   }
-  for (; i != i_end; ++i) {
-    string name = *i;
-    int start = 0;
-    int pos = name.find('/');
-    skip = false;
-    while (pos >= 0) {
-      string dest = path;
-      dest += name.substr(0, pos);
-      if (dest.compare("..") == 0) {
-        skip = true;
-        break;
-      }
-      iter = dircache.find(dest);
-      if (iter == dircache.end()) {
-        generic_dout(0) << "mkdir: " << dest << dendl;
-        mkdir(dest.c_str(), 0700);
-        dircache[dest] = true;
-      }
-      start = pos + 1;
-      if ((size_t)start < name.size())
-        pos = name.find('/', start);
-      else
-        break;
+
+  uint64_t cur_completed_rate() {
+    return total_completed / time_passed();
+  }
+
+  uint64_t total_expected() {
+    return target_throughput * time_passed();
+  }
+
+  float time_passed() {
+    utime_t now = ceph_clock_now(g_ceph_context);
+    now -= start_time;
+    uint64_t ns = now.nsec();
+    float total = ns / 1000000000;
+    total += now.sec();
+    return total;
+  }
+
+  Mutex lock;
+
+  LoadGen(Rados *_rados) : rados(_rados), going_down(false), lock("LoadGen") {
+    read_percent = 80;
+    min_obj_len = 1024;
+    max_obj_len = 5ull * 1024ull * 1024ull * 1024ull;
+    min_op_len = 1024;
+    target_throughput = 5 * 1024 * 1024; // B/sec
+    max_op_len = 2 * 1024 * 1024;
+    max_backlog = target_throughput * 2;
+    run_length = 60;
+
+    total_sent = 0;
+    total_completed = 0;
+    num_objs = 200;
+    max_op = 0;
+  }
+  int bootstrap(const char *pool);
+  int run();
+  void cleanup();
+
+  void io_cb(completion_t c, LoadGenOp *op) {
+    total_completed += op->len;
+
+    Mutex::Locker l(lock);
+
+    double rate = (double)cur_completed_rate() / (1024 * 1024);
+    cout.precision(3);
+    cout << "op " << op->id << " completed, throughput=" << rate  << "MB/sec" << std::endl;
+
+    map<int, LoadGenOp *>::iterator iter = pending_ops.find(op->id);
+    if (iter != pending_ops.end())
+      pending_ops.erase(iter);
+
+    if (!going_down)
+      op->completion->release();
+
+    delete op;
+  }
+};
+
+static void _load_gen_cb(completion_t c, void *param)
+{
+  LoadGen::LoadGenOp *op = (LoadGen::LoadGenOp *)param;
+  op->lg->io_cb(c, op);
+}
+
+int LoadGen::bootstrap(const char *pool)
+{
+  char buf[128];
+  int i;
+
+  if (!pool) {
+    cerr << "ERROR: pool name was not specified" << std::endl;
+    return -EINVAL;
+  }
+
+  int ret = rados->ioctx_create(pool, io_ctx);
+  if (ret < 0) {
+    cerr << "error opening pool " << pool << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
+    return ret;
+  }
+
+  int buf_len = 1;
+  bufferptr p = buffer::create(buf_len);
+  bufferlist bl;
+  memset(p.c_str(), 0, buf_len);
+  bl.push_back(p);
+
+  vector<librados::AioCompletion *> completions;
+  for (i = 0; i < num_objs; i++) {
+    obj_info info;
+    gen_rand_alphanumeric(buf, 16);
+    info.name = "obj-";
+    info.name.append(buf);
+    info.len = get_random(min_obj_len, max_obj_len);
+
+    librados::AioCompletion *c = rados->aio_create_completion(NULL, NULL, NULL);
+    completions.push_back(c);
+    // generate object
+    ret = io_ctx.aio_write(info.name, c, bl, buf_len, info.len - buf_len);
+    if (ret < 0) {
+      cerr << "couldn't write obj: " << info.name << " ret=" << ret << std::endl;
+      return ret;
     }
-    if (skip)
-      continue;
-    if ((size_t)start == name.size())
-      continue;
-    string newfile = path + name;
-    generic_dout(0) << "exporting " << name << " => " << newfile << dendl;
-    do_get(io_ctx, name.c_str(), newfile.c_str(), false);
+    objs[i] = info;
+  }
+
+  vector<librados::AioCompletion *>::iterator iter;
+  for (iter = completions.begin(); iter != completions.end(); ++iter) {
+    AioCompletion *c = *iter;
+    c->wait_for_complete();
+    ret = c->get_return_value();
+    c->release();
+    if (ret < 0) {
+      cerr << "aio_write failed" << std::endl;
+      return ret;
+    }
+  }
+  return 0;
+}
+
+void LoadGen::run_op(LoadGenOp *op)
+{
+  op->completion = rados->aio_create_completion(op, _load_gen_cb, NULL);
+
+  switch (op->type) {
+  case OP_READ:
+    io_ctx.aio_read(op->oid, op->completion, &op->bl, op->len, op->off);
+    break;
+  case OP_WRITE:
+    bufferptr p = buffer::create(op->len);
+    memset(p.c_str(), 0, op->len);
+    op->bl.push_back(p);
+    
+    io_ctx.aio_write(op->oid, op->completion, op->bl, op->len, op->off);
+    break;
+  }
+
+  total_sent += op->len;
+}
+
+void LoadGen::gen_op(LoadGenOp *op)
+{
+  int i = get_random(0, objs.size() - 1);
+  obj_info& info = objs[i];
+  op->oid = info.name;
+
+  size_t len = get_random(min_op_len, max_op_len);
+  if (len > info.len)
+    len = info.len;
+  size_t off = get_random(0, info.len);
+
+  if (off + len > info.len)
+    off = info.len - len;
+
+  op->off = off;
+  op->len = len;
+
+  i = get_random(1, 100);
+  if (i > read_percent)
+    op->type = OP_WRITE;
+  else
+    op->type = OP_READ;
+
+  cout << (op->type == OP_READ ? "READ" : "WRITE") << " : oid=" << op->oid << " off=" << op->off << " len=" << op->len << std::endl;
+}
+
+uint64_t LoadGen::gen_next_op()
+{
+  lock.Lock();
+
+  LoadGenOp *op = new LoadGenOp(this);
+  gen_op(op);
+  op->id = max_op++;
+  pending_ops[op->id] = op;
+
+  lock.Unlock();
+
+  run_op(op);
+
+  return op->len;
+}
+
+int LoadGen::run()
+{
+  start_time = ceph_clock_now(g_ceph_context);
+  utime_t end_time = start_time;
+  end_time += run_length;
+  utime_t stamp_time = start_time;
+  uint32_t total_sec = 0;
+
+  while (1) {
+    usleep(1000);
+
+    utime_t now = ceph_clock_now(g_ceph_context);
+
+    if (now > end_time)
+      break;
+
+    uint64_t expected = total_expected();  
+    lock.Lock();
+    uint64_t sent = total_sent;
+    uint64_t completed = total_completed;
+    lock.Unlock();
+
+    if (now - stamp_time >= utime_t(1, 0)) {
+      double rate = (double)cur_completed_rate() / (1024 * 1024);
+      ++total_sec;
+      cout.precision(3);
+      cout << setw(5) << total_sec << ": throughput=" << rate  << "MB/sec" << " pending data=" << sent - completed << std::endl;
+      stamp_time = now; 
+    }
+
+    while (sent < expected &&
+           sent - completed < max_backlog) {
+      sent += gen_next_op();
+    }
+  }
+
+  // get a reference to all pending requests
+  vector<librados::AioCompletion *> completions;
+  lock.Lock();
+  going_down = true;
+  map<int, LoadGenOp *>::iterator iter;
+  for (iter = pending_ops.begin(); iter != pending_ops.end(); ++iter) {
+    LoadGenOp *op = iter->second;
+    completions.push_back(op->completion);
+  }
+  lock.Unlock();
+
+  cout << "waiting for all operations to complete" << std::endl;
+
+  // now wait on all the pending requests
+  vector<librados::AioCompletion *>::iterator citer;
+  for (citer = completions.begin(); citer != completions.end(); citer++) {
+    librados::AioCompletion *c = *citer;
+    c->wait_for_complete();
+    c->release();
   }
 
   return 0;
+}
+
+void LoadGen::cleanup()
+{
+  cout << "cleaning up objects" << std::endl;
+  map<int, obj_info>::iterator iter;
+  for (iter = objs.begin(); iter != objs.end(); ++iter) {
+    obj_info& info = iter->second;
+    int ret = io_ctx.remove(info.name);
+    if (ret < 0)
+      cerr << "couldn't remove obj: " << info.name << " ret=" << ret << std::endl;
+  }
 }
 
 /**********************************************
 
 **********************************************/
-
-int main(int argc, const char **argv)
+static int rados_tool_common(const std::map < std::string, std::string > &opts,
+                             std::vector<const char*> &nargs)
 {
-  DEFINE_CONF_VARS(usage);
-  vector<const char*> args;
-  argv_to_vec(argc, argv, args);
-  env_to_vec(args);
-
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
-  keyring_init(&g_conf);
-
-  vector<const char*> nargs;
-  bufferlist indata, outdata;
-
-  const char *pool_name = 0;
-
+  int ret;
+  bool create_pool = false;
+  const char *pool_name = NULL;
   int concurrent_ios = 16;
   int op_size = 1 << 22;
-
-  const char *snapname = 0;
+  const char *snapname = NULL;
   snap_t snapid = CEPH_NOSNAP;
+  std::map<std::string, std::string>::const_iterator i;
+  std::string category;
 
-  bool create_pool = false;
+  uint64_t min_obj_len = 0;
+  uint64_t max_obj_len = 0;
+  uint64_t min_op_len = 0;
+  uint64_t max_op_len = 0;
+  uint64_t max_backlog = 0;
+  uint64_t target_throughput = 0;
+  int64_t read_percent = -1;
+  uint64_t num_objs = 0;
+  int run_length = 0;
 
-  FOR_EACH_ARG(args) {
-    if (CEPH_ARGPARSE_EQ("pool", 'p')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&pool_name, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("snapid", 'S')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&snapid, OPT_LONGLONG);
-    } else if (CEPH_ARGPARSE_EQ("snap", 's')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&snapname, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("help", 'h')) {
-      usage();
-    } else if (CEPH_ARGPARSE_EQ("concurrent-ios", 't')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&concurrent_ios, OPT_INT);
-    } else if (CEPH_ARGPARSE_EQ("block-size", 'b')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&op_size, OPT_INT);
-    } else if (CEPH_ARGPARSE_EQ("create-pool", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&create_pool, OPT_BOOL);
-    } else if (args[i][0] == '-' && nargs.empty()) {
-      cerr << "unrecognized option " << args[i] << std::endl;
-      usage();
-    } else
-      nargs.push_back(args[i]);
+  i = opts.find("create");
+  if (i != opts.end()) {
+    create_pool = true;
   }
-
-  if (nargs.empty())
-    usage();
+  i = opts.find("pool");
+  if (i != opts.end()) {
+    pool_name = i->second.c_str();
+  }
+  i = opts.find("category");
+  if (i != opts.end()) {
+    category = i->second;
+  }
+  i = opts.find("concurrent-ios");
+  if (i != opts.end()) {
+    concurrent_ios = strtol(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("block-size");
+  if (i != opts.end()) {
+    op_size = strtol(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("snap");
+  if (i != opts.end()) {
+    snapname = i->second.c_str();
+  }
+  i = opts.find("snapid");
+  if (i != opts.end()) {
+    snapid = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("min-object-size");
+  if (i != opts.end()) {
+    min_obj_len = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("max-object-size");
+  if (i != opts.end()) {
+    max_obj_len = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("min-ops");
+  if (i != opts.end()) {
+    min_op_len = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("max-ops");
+  if (i != opts.end()) {
+    max_op_len = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("max-backlog");
+  if (i != opts.end()) {
+    max_backlog = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("target-throughput");
+  if (i != opts.end()) {
+    target_throughput = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("read-percent");
+  if (i != opts.end()) {
+    read_percent = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("num-objects");
+  if (i != opts.end()) {
+    num_objs = strtoll(i->second.c_str(), NULL, 10);
+  }
+  i = opts.find("run-length");
+  if (i != opts.end()) {
+    run_length = strtol(i->second.c_str(), NULL, 10);
+  }
 
   // open rados
   Rados rados;
-  if (rados.init_with_config(&g_conf) < 0) {
-     cerr << "couldn't initialize rados!" << std::endl;
-     exit(1);
+  ret = rados.init_with_context(g_ceph_context);
+  if (ret) {
+     cerr << "couldn't initialize rados! error " << ret << std::endl;
+     return ret;
   }
 
-  if (rados.connect() < 0) {
-     cerr << "couldn't connect to cluster!" << std::endl;
-     exit(1);
+  ret = rados.connect();
+  if (ret) {
+     cerr << "couldn't connect to cluster! error " << ret << std::endl;
+     return ret;
   }
-
-  int ret = 0;
   char buf[80];
 
   if (create_pool && !pool_name) {
     cerr << "--create-pool requested but pool_name was not specified!" << std::endl;
-    usage();
+    usage_exit();
   }
 
   if (create_pool) {
@@ -368,6 +698,8 @@ int main(int argc, const char **argv)
     cout << "selected snap " << snapid << " '" << snapname << "'" << std::endl;
   }
 
+  assert(!nargs.empty());
+
   // list pools?
   if (strcmp(nargs[0], "lspools") == 0) {
     list<string> vec;
@@ -378,29 +710,41 @@ int main(int argc, const char **argv)
   else if (strcmp(nargs[0], "df") == 0) {
     // pools
     list<string> vec;
-    rados.pool_list(vec);
 
-    map<string,pool_stat_t> stats;
-    rados.get_pool_stats(vec, stats);
+    if (!pool_name)
+      rados.pool_list(vec);
+    else
+      vec.push_back(pool_name);
 
-    printf("%-15s "
+    map<string, map<string, pool_stat_t> > stats;
+    rados.get_pool_stats(vec, category, stats);
+
+    printf("%-15s %-15s"
 	   "%12s %12s %12s %12s "
 	   "%12s %12s %12s %12s %12s\n",
 	   "pool name",
+	   "category",
 	   "KB", "objects", "clones", "degraded",
 	   "unfound", "rd", "rd KB", "wr", "wr KB");
-    for (map<string,pool_stat_t>::iterator i = stats.begin(); i != stats.end(); ++i) {
-      printf("%-15s "
-	     "%12lld %12lld %12lld %12lld"
-	     "%12lld %12lld %12lld %12lld %12lld\n",
-	     i->first.c_str(),
-	     (long long)i->second.num_kb,
-	     (long long)i->second.num_objects,
-	     (long long)i->second.num_object_clones,
-	     (long long)i->second.num_objects_degraded,
-	     (long long)i->second.num_objects_unfound,
-	     (long long)i->second.num_rd, (long long)i->second.num_rd_kb,
-	     (long long)i->second.num_wr, (long long)i->second.num_wr_kb);
+    for (map<string, librados::stats_map>::iterator c = stats.begin(); c != stats.end(); ++c) {
+      const string& pool_name = c->first;
+      stats_map& m = c->second;
+      for (stats_map::iterator i = m.begin(); i != m.end(); ++i) {
+        const char *category = (i->first.size() ? i->first.c_str() : "-");
+        printf("%-15s "
+               "%-15s "
+	       "%12lld %12lld %12lld %12lld"
+	       "%12lld %12lld %12lld %12lld %12lld\n",
+	       pool_name.c_str(),
+               category,
+	       (long long)i->second.num_kb,
+	       (long long)i->second.num_objects,
+	       (long long)i->second.num_object_clones,
+	       (long long)i->second.num_objects_degraded,
+	       (long long)i->second.num_objects_unfound,
+	       (long long)i->second.num_rd, (long long)i->second.num_rd_kb,
+	       (long long)i->second.num_wr, (long long)i->second.num_wr_kb);
+      }
     }
 
     // total
@@ -437,7 +781,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "chown") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
 
     uint64_t new_auid = strtol(nargs[1], 0, 10);
     ret = io_ctx.set_auid(new_auid);
@@ -449,7 +793,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "mapext") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
     string oid(nargs[1]);
     std::map<uint64_t,uint64_t> m;
     ret = io_ctx.mapext(oid, 0, -1, m);
@@ -464,7 +808,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "stat") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
     string oid(nargs[1]);
     uint64_t size;
     time_t mtime;
@@ -480,7 +824,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "get") == 0) {
     if (!pool_name || nargs.size() < 3)
-      usage();
+      usage_exit();
     ret = do_get(io_ctx, nargs[1], nargs[2], true);
     if (ret < 0) {
       cerr << "error getting " << pool_name << "/" << nargs[1] << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
@@ -489,7 +833,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "put") == 0) {
     if (!pool_name || nargs.size() < 3)
-      usage();
+      usage_exit();
     ret = do_put(io_ctx, nargs[1], nargs[2], op_size, true);
     if (ret < 0) {
       cerr << "error putting " << pool_name << "/" << nargs[1] << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
@@ -498,7 +842,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "setxattr") == 0) {
     if (!pool_name || nargs.size() < 4)
-      usage();
+      usage_exit();
 
     string oid(nargs[1]);
     string attr_name(nargs[2]);
@@ -512,10 +856,12 @@ int main(int argc, const char **argv)
       cerr << "error setting xattr " << pool_name << "/" << oid << "/" << attr_name << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
       return 1;
     }
+    else
+      ret = 0;
   }
   else if (strcmp(nargs[0], "getxattr") == 0) {
     if (!pool_name || nargs.size() < 3)
-      usage();
+      usage_exit();
 
     string oid(nargs[1]);
     string attr_name(nargs[2]);
@@ -526,11 +872,13 @@ int main(int argc, const char **argv)
       cerr << "error getting xattr " << pool_name << "/" << oid << "/" << attr_name << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
       return 1;
     }
+    else
+      ret = 0;
     string s(bl.c_str(), bl.length());
     cout << s << std::endl;
   } else if (strcmp(nargs[0], "rmxattr") == 0) {
     if (!pool_name || nargs.size() < 3)
-      usage();
+      usage_exit();
 
     string oid(nargs[1]);
     string attr_name(nargs[2]);
@@ -542,7 +890,7 @@ int main(int argc, const char **argv)
     }
   } else if (strcmp(nargs[0], "listxattr") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
 
     string oid(nargs[1]);
     map<std::string, bufferlist> attrset;
@@ -560,7 +908,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "rm") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
     string oid(nargs[1]);
     ret = io_ctx.remove(oid);
     if (ret < 0) {
@@ -570,9 +918,14 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "create") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
     string oid(nargs[1]);
-    ret = io_ctx.create(oid, true);
+    if (nargs.size() > 2) {
+      string category(nargs[2]);
+      ret = io_ctx.create(oid, true, category);
+    } else {
+      ret = io_ctx.create(oid, true);
+    }
     if (ret < 0) {
       cerr << "error creating " << pool_name << "/" << oid << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
       return 1;
@@ -581,8 +934,9 @@ int main(int argc, const char **argv)
 
   else if (strcmp(nargs[0], "tmap") == 0) {
     if (nargs.size() < 3)
-      usage();
+      usage_exit();
     if (strcmp(nargs[1], "dump") == 0) {
+      bufferlist outdata;
       string oid(nargs[2]);
       ret = io_ctx.read(oid, outdata, 0, 0);
       if (ret < 0) {
@@ -607,7 +961,7 @@ int main(int argc, const char **argv)
     else if (strcmp(nargs[1], "set") == 0 ||
 	     strcmp(nargs[1], "create") == 0) {
       if (nargs.size() < 5)
-	usage();
+	usage_exit();
       string oid(nargs[2]);
       string k(nargs[3]);
       string v(nargs[4]);
@@ -624,7 +978,7 @@ int main(int argc, const char **argv)
     int auid = 0;
     __u8 crush_rule = 0;
     if (nargs.size() < 2)
-      usage();
+      usage_exit();
     if (nargs.size() > 2) {
       auid = strtol(nargs[2], 0, 10);
       cerr << "setting auid:" << auid << std::endl;
@@ -643,7 +997,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "rmpool") == 0) {
     if (nargs.size() < 2)
-      usage();
+      usage_exit();
     ret = rados.pool_delete(nargs[1]);
     if (ret >= 0) {
       cout << "successfully deleted pool " << nargs[1] << std::endl;
@@ -653,7 +1007,7 @@ int main(int argc, const char **argv)
   }
   else if (strcmp(nargs[0], "lssnap") == 0) {
     if (!pool_name || nargs.size() != 1)
-      usage();
+      usage_exit();
 
     vector<snap_t> snaps;
     io_ctx.snap_list(&snaps);
@@ -687,7 +1041,7 @@ int main(int argc, const char **argv)
 
   else if (strcmp(nargs[0], "mksnap") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
 
     ret = io_ctx.snap_create(nargs[1]);
     if (ret < 0) {
@@ -700,7 +1054,7 @@ int main(int argc, const char **argv)
 
   else if (strcmp(nargs[0], "rmsnap") == 0) {
     if (!pool_name || nargs.size() < 2)
-      usage();
+      usage_exit();
 
     ret = io_ctx.snap_remove(nargs[1]);
     if (ret < 0) {
@@ -713,7 +1067,7 @@ int main(int argc, const char **argv)
 
   else if (strcmp(nargs[0], "rollback") == 0) {
     if (!pool_name || nargs.size() < 3)
-      usage();
+      usage_exit();
 
     ret = io_ctx.rollback(nargs[1], nargs[2]);
     if (ret < 0) {
@@ -724,29 +1078,9 @@ int main(int argc, const char **argv)
     cout << "rolled back pool " << pool_name
 	 << " to snapshot " << nargs[2] << std::endl;
   }
-  else if (strcmp(nargs[0], "import") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage();
-
-    ret = do_import(io_ctx, nargs[1], op_size);
-    if (ret < 0) {
-      cerr << "error importing " << pool_name << "/" << nargs[1] << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
-      return 1;
-    }
-  }
-  else if (strcmp(nargs[0], "export") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage();
-
-    ret = do_export(io_ctx, nargs[1]);
-    if (ret < 0) {
-      cerr << "error exporting " << pool_name << "/" << nargs[1] << ": " << strerror_r(-ret, buf, sizeof(buf)) << std::endl;
-      return 1;
-    }
-  }
   else if (strcmp(nargs[0], "bench") == 0) {
     if (!pool_name || nargs.size() < 3)
-      usage();
+      usage_exit();
     int seconds = atoi(nargs[1]);
     int operation = 0;
     if (strcmp(nargs[2], "write") == 0)
@@ -756,14 +1090,70 @@ int main(int argc, const char **argv)
     else if (strcmp(nargs[2], "rand") == 0)
       operation = OP_RAND_READ;
     else
-      usage();
+      usage_exit();
     ret = aio_bench(rados, io_ctx, operation, seconds, concurrent_ios, op_size);
     if (ret != 0)
       cerr << "error during benchmark: " << ret << std::endl;
   }
-  else {
+  else if (strcmp(nargs[0], "watch") == 0) {
+    if (!pool_name || nargs.size() < 2)
+      usage_exit();
+    string oid(nargs[1]);
+    RadosWatchCtx ctx(oid.c_str());
+    uint64_t cookie;
+    ret = io_ctx.watch(oid, 0, &cookie, &ctx);
+    if (ret != 0)
+      cerr << "error calling watch: " << ret << std::endl;
+    else {
+      cout << "press enter to exit..." << std::endl;
+      getchar();
+    }
+  }
+  else if (strcmp(nargs[0], "notify") == 0) {
+    if (!pool_name || nargs.size() < 3)
+      usage_exit();
+    string oid(nargs[1]);
+    string msg(nargs[2]);
+    bufferlist bl;
+    ::encode(msg, bl);
+    ret = io_ctx.notify(oid, 0, bl);
+    if (ret != 0)
+      cerr << "error calling notify: " << ret << std::endl;
+  } else if (strcmp(nargs[0], "load-gen") == 0) {
+    if (!pool_name)
+      usage_exit();
+    LoadGen lg(&rados);
+    if (min_obj_len)
+      lg.min_obj_len = min_obj_len;
+    if (max_obj_len)
+      lg.max_obj_len = max_obj_len;
+    if (min_op_len)
+      lg.min_op_len = min_op_len;
+    if (max_op_len)
+      lg.max_op_len = max_op_len;
+    if (max_backlog)
+      lg.max_backlog = max_backlog;
+    if (target_throughput)
+      lg.target_throughput = target_throughput << 20;
+    if (read_percent >= 0)
+      lg.read_percent = read_percent;
+    if (num_objs)
+      lg.num_objs = num_objs;
+    if (run_length)
+      lg.run_length = run_length;
+
+    cout << "preparing " << lg.num_objs << " objects" << std::endl;
+    ret = lg.bootstrap(pool_name);
+    if (ret < 0) {
+      cerr << "load-gen bootstrap failed" << std::endl;
+      exit(1);
+    }
+    cout << "load-gen will run " << lg.run_length << " seconds" << std::endl;
+    lg.run();
+    lg.cleanup();
+  }  else {
     cerr << "unrecognized command " << nargs[0] << std::endl;
-    usage();
+    usage_exit();
   }
 
   if (ret)
@@ -771,3 +1161,71 @@ int main(int argc, const char **argv)
   return (ret < 0) ? 1 : 0;
 }
 
+int main(int argc, const char **argv)
+{
+  DEFINE_CONF_VARS(usage_exit);
+  vector<const char*> args;
+  argv_to_vec(argc, argv, args);
+  env_to_vec(args);
+
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  common_init_finish(g_ceph_context);
+
+  std::map < std::string, std::string > opts;
+  std::vector<const char*>::iterator i;
+  std::string val;
+  for (i = args.begin(); i != args.end(); ) {
+    if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
+      usage(cout);
+      exit(0);
+    } else if (ceph_argparse_flag(args, i, "-f", "--force", (char*)NULL)) {
+      opts["force"] = "true";
+    } else if (ceph_argparse_flag(args, i, "-d", "--delete-after", (char*)NULL)) {
+      opts["delete-after"] = "true";
+    } else if (ceph_argparse_flag(args, i, "-C", "--create", "--create-pool",
+				  (char*)NULL)) {
+      opts["create"] = "true";
+    } else if (ceph_argparse_witharg(args, i, &val, "-p", "--pool", (char*)NULL)) {
+      opts["pool"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--category", (char*)NULL)) {
+      opts["category"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "-t", "--concurrent-ios", (char*)NULL)) {
+      opts["concurrent-ios"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--block-size", (char*)NULL)) {
+      opts["block-size"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "-s", "--snap", (char*)NULL)) {
+      opts["snap"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "-S", "--snapid", (char*)NULL)) {
+      opts["snapid"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--min-object-size", (char*)NULL)) {
+      opts["min-object-size"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--max-object-size", (char*)NULL)) {
+      opts["max-object-size"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--min-ops", (char*)NULL)) {
+      opts["min-ops"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--max-ops", (char*)NULL)) {
+      opts["max-ops"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--max-backlog", (char*)NULL)) {
+      opts["max-backlog"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--target-throughput", (char*)NULL)) {
+      opts["target-throughput"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--read-percent", (char*)NULL)) {
+      opts["read-percent"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--num-objects", (char*)NULL)) {
+      opts["num-objects"] = val;
+    } else {
+      if (val[0] == '-')
+        usage_exit();
+      i++;
+    }
+  }
+
+  if (args.empty()) {
+    cerr << "rados: you must give an action. Try --help" << std::endl;
+    return 1;
+  }
+  if ((strcmp(args[0], "import") == 0) || (strcmp(args[0], "export") == 0))
+    return rados_tool_sync(opts, args);
+  else
+    return rados_tool_common(opts, args);
+}

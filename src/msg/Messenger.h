@@ -28,6 +28,7 @@ using namespace std;
 #include "include/types.h"
 
 #include <errno.h>
+#include <sstream>
 
 class MDS;
 class Timer;
@@ -44,8 +45,10 @@ protected:
   atomic_t nref;
 
  public:
-  Messenger(entity_name_t w) : default_send_priority(CEPH_MSG_PRIO_DEFAULT),
-			       nref(1) {
+  CephContext *cct;
+  Messenger(CephContext *cct_, entity_name_t w)
+    : default_send_priority(CEPH_MSG_PRIO_DEFAULT), nref(1), cct(cct_)
+  {
     _my_name = w;
   }
 
@@ -63,6 +66,7 @@ protected:
   // accessors
   entity_name_t get_myname() { return _my_name; }
   virtual entity_addr_t get_myaddr() = 0;
+  virtual void set_ip(entity_addr_t &addr) = 0;
   entity_inst_t get_myinst() { return entity_inst_t(get_myname(), get_myaddr()); }
   
   void set_myname(const entity_name_t m) { _my_name = m; }
@@ -97,9 +101,10 @@ protected:
 	 p++)
       if ((*p)->ms_dispatch(m))
 	return;
-    generic_dout(0) << "unhandled message " << m << " " << *m
-		    << " from " << m->get_source_inst()
-		    << dendl;
+    std::ostringstream oss;
+    oss << "ms_deliver_dispatch: fatal error: unhandled message "
+	<< m << " " << *m << " from " << m->get_source_inst();
+    dout_emergency(oss.str());
     assert(0);
   }
   void ms_deliver_handle_connect(Connection *con) {
@@ -158,6 +163,9 @@ protected:
 
   virtual void mark_down(const entity_addr_t& a) = 0;
   virtual void mark_down(Connection *con) = 0;
+  virtual void mark_down_on_empty(Connection *con) = 0;
+  virtual void mark_disposable(Connection *con) = 0;
+  virtual void mark_down_all() = 0;
 
   virtual Connection *get_connection(const entity_inst_t& dest) = 0;
 

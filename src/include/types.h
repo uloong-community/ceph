@@ -324,15 +324,6 @@ static inline bool file_mode_is_readonly(int mode) {
   return (mode & CEPH_FILE_MODE_WR) == 0;
 }
 
-inline int DT_TO_MODE(int dt) {
-  return dt << 12;
-}
-
-inline unsigned char MODE_TO_DT(int mode) {
-  return mode >> 12;
-}
-
-
 
 struct SnapRealmInfo {
   mutable ceph_mds_snap_realm h;
@@ -342,12 +333,12 @@ struct SnapRealmInfo {
   SnapRealmInfo() {
     memset(&h, 0, sizeof(h));
   }
-  SnapRealmInfo(inodeno_t ino, snapid_t created, snapid_t seq, snapid_t current_parent_since) {
+  SnapRealmInfo(inodeno_t ino_, snapid_t created_, snapid_t seq_, snapid_t current_parent_since_) {
     memset(&h, 0, sizeof(h));
-    h.ino = ino;
-    h.created = created;
-    h.seq = seq;
-    h.parent_since = current_parent_since;
+    h.ino = ino_;
+    h.created = created_;
+    h.seq = seq_;
+    h.parent_since = current_parent_since_;
   }
   
   inodeno_t ino() { return inodeno_t(h.ino); }
