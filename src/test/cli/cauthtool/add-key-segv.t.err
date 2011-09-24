@@ -1,0 +1,7 @@
+  $ cauthtool kring --create-keyring
+  /bin/sh: line 3: cauthtool: command not found
+  [127]
+
+  $ cauthtool kring --add-key 'FAKEBASE64 foo'
+  /bin/sh: line 6: cauthtool: command not found
+  [127]

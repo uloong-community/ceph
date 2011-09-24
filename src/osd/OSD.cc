@@ -91,6 +91,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <signal.h>
+#include <boost/scoped_ptr.hpp>
 
 #ifdef DARWIN
 #include <sys/param.h>
@@ -112,25 +113,20 @@ static ostream& _prefix(std::ostream* _dout, int whoami, OSDMap *osdmap) {
 const coll_t coll_t::META_COLL("meta");
 const coll_t coll_t::TEMP_COLL("temp");
 
-const struct CompatSet::Feature ceph_osd_feature_compat[] = {
-  END_FEATURE
-};
-const struct CompatSet::Feature ceph_osd_feature_incompat[] = {
-  CEPH_OSD_FEATURE_INCOMPAT_BASE,
-  CEPH_OSD_FEATURE_INCOMPAT_PGINFO,
-  CEPH_OSD_FEATURE_INCOMPAT_OLOC,
-  CEPH_OSD_FEATURE_INCOMPAT_LEC,
-  CEPH_OSD_FEATURE_INCOMPAT_CATEGORIES, // stat categories
-  END_FEATURE
-};
-const struct CompatSet::Feature ceph_osd_feature_ro_compat[] = {
-  END_FEATURE
-};
+static CompatSet get_osd_compat_set() {
+  CompatSet::FeatureSet ceph_osd_feature_compat;
+  CompatSet::FeatureSet ceph_osd_feature_ro_compat;
+  CompatSet::FeatureSet ceph_osd_feature_incompat;
+  ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_BASE);
+  ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_PGINFO);
+  ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_OLOC);
+  ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_LEC);
+  ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_CATEGORIES);
+  return CompatSet(ceph_osd_feature_compat, ceph_osd_feature_ro_compat,
+		   ceph_osd_feature_incompat);
+}
 
-
-
-ObjectStore *OSD::
-create_object_store(const std::string &dev, const std::string &jdev)
+ObjectStore *OSD::create_object_store(const std::string &dev, const std::string &jdev)
 {
   struct stat st;
   if (::stat(dev.c_str(), &st) != 0)
@@ -147,6 +143,117 @@ create_object_store(const std::string &dev, const std::string &jdev)
 
 #undef dout_prefix
 #define dout_prefix *_dout
+
+static int convert_collection(ObjectStore *store, coll_t cid)
+{
+  vector<hobject_t> objects;
+  int r = store->collection_list(cid, objects);
+  if (r < 0)
+    return r;
+  string temp_name("temp");
+  map<string, bufferptr> aset;
+  r = store->collection_getattrs(cid, aset);
+  if (r < 0)
+    return r;
+  while (store->collection_exists(coll_t(temp_name)))
+    temp_name = "_" + temp_name;
+  coll_t temp(temp_name);
+  
+  ObjectStore::Transaction t;
+  t.collection_rename(cid, temp);
+  t.create_collection(cid);
+  for (vector<hobject_t>::iterator obj = objects.begin();
+       obj != objects.end();
+       ++obj) {
+    t.collection_add(cid, temp, *obj);
+    t.collection_remove(temp, *obj);
+  }
+  for (map<string,bufferptr>::iterator i = aset.begin();
+       i != aset.end();
+       ++i) {
+    bufferlist bl;
+    bl.append(i->second);
+    t.collection_setattr(cid, i->first, bl);
+  }
+  t.remove_collection(temp);
+  r = store->apply_transaction(t);
+  if (r < 0)
+    return r;
+  store->sync_and_flush();
+  store->sync();
+  return 0;
+}
+
+static int do_convertfs(ObjectStore *store)
+{
+  int r = store->mount();
+  if (r < 0)
+    return r;
+
+  uint32_t version;
+  r = store->version_stamp_is_valid(&version);
+  if (r < 0)
+    return r;
+  if (r == 1) {
+    derr << "FileStore is up to date." << dendl;
+    return store->umount();
+  } else {
+    derr << "FileStore is old at version " << version << ".  Updating..." 
+	 << dendl;
+  }
+
+  derr << "Getting collections" << dendl;
+  vector<coll_t> collections;
+  r = store->list_collections(collections);
+  if (r < 0)
+    return r;
+
+  derr << collections.size() << " to process." << dendl;
+  int processed = 0;
+  for (vector<coll_t>::iterator i = collections.begin();
+       i != collections.end();
+       ++i, ++processed) {
+    derr << processed << "/" << collections.size() << " processed" << dendl;
+    uint32_t collection_version;
+    r = store->collection_version_current(*i, &collection_version);
+    if (r < 0) {
+      return r;
+    } else if (r == 1) {
+      derr << "Collection " << *i << " is up to date" << dendl;
+    } else {
+      derr << "Updating collection " << *i << " current version is " 
+	   << collection_version << dendl;
+      r = convert_collection(store, *i);
+      if (r < 0)
+	return r;
+      derr << "collection " << *i << " updated" << dendl;
+    }
+  }
+  cerr << "All collections up to date, updating version stamp..." << std::endl;
+  r = store->update_version_stamp();
+  if (r < 0)
+    return r;
+  store->sync_and_flush();
+  store->sync();
+  cerr << "Version stamp updated, done!" << std::endl;
+  return store->umount();
+}
+
+int OSD::convertfs(const std::string &dev, const std::string &jdev)
+{
+  // N.B. at some point we should rewrite this to avoid playing games with
+  // g_conf here
+  char buf[16] = { 0 };
+  char *b = buf;
+  g_ceph_context->_conf->get_val("filestore_update_collections", &b, sizeof(buf));
+  g_ceph_context->_conf->set_val_or_die("filestore_update_collections", "true");
+  g_ceph_context->_conf->apply_changes(NULL);
+  boost::scoped_ptr<ObjectStore> store(new FileStore(dev, jdev));
+  int r = do_convertfs(store.get());
+  g_ceph_context->_conf->set_val_or_die("filestore_update_collections", buf);
+  g_ceph_context->_conf->apply_changes(NULL);
+  return r;
+}
 
 int OSD::mkfs(const std::string &dev, const std::string &jdev, ceph_fsid_t fsid, int whoami)
 {
@@ -202,7 +309,7 @@ int OSD::mkfs(const std::string &dev, const std::string &jdev, ceph_fsid_t fsid,
       object_t oid("disk_bw_test");
       for (int i=0; i<1000; i++) {
 	ObjectStore::Transaction *t = new ObjectStore::Transaction;
-	t->write(coll_t::META_COLL, sobject_t(oid, 0), i*bl.length(), bl.length(), bl);
+	t->write(coll_t::META_COLL, hobject_t(sobject_t(oid, 0)), i*bl.length(), bl.length(), bl);
 	store->queue_transaction(NULL, t);
       }
       store->sync();
@@ -210,7 +317,7 @@ int OSD::mkfs(const std::string &dev, const std::string &jdev, ceph_fsid_t fsid,
       end -= start;
       dout(0) << "measured " << (1000.0 / (double)end) << " mb/sec" << dendl;
       ObjectStore::Transaction tr;
-      tr.remove(coll_t::META_COLL, sobject_t(oid, 0));
+      tr.remove(coll_t::META_COLL, hobject_t(sobject_t(oid, 0)));
       ret = store->apply_transaction(tr);
       if (ret) {
 	derr << "OSD::mkfs: error while benchmarking: apply_transaction returned "
@@ -417,9 +524,7 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger,
   whoami(id),
   dev_path(dev), journal_path(jdev),
   dispatch_running(false),
-  osd_compat(ceph_osd_feature_compat,
-	     ceph_osd_feature_ro_compat,
-	     ceph_osd_feature_incompat),
+  osd_compat(get_osd_compat_set()),
   state(STATE_BOOTING), boot_epoch(0), up_epoch(0),
   op_tp(external_messenger->cct, "OSD::op_tp", g_conf->osd_op_threads),
   recovery_tp(external_messenger->cct, "OSD::recovery_tp", g_conf->osd_recovery_threads),
@@ -694,10 +799,11 @@ void OSD::create_logger()
 
 int OSD::shutdown()
 {
-  g_conf->debug_osd = 100;
-  g_conf->debug_journal = 100;
-  g_conf->debug_filestore = 100;
-  g_conf->debug_ms = 100;
+  g_ceph_context->_conf->set_val("debug_osd", "100");
+  g_ceph_context->_conf->set_val("debug_journal", "100");
+  g_ceph_context->_conf->set_val("debug_filestore", "100");
+  g_ceph_context->_conf->set_val("debug_ms", "100");
+  g_ceph_context->_conf->apply_changes(NULL);
   
   derr << "OSD::shutdown" << dendl;
 
@@ -867,7 +973,7 @@ void OSD::clear_temp()
 {
   dout(10) << "clear_temp" << dendl;
 
-  vector<sobject_t> objects;
+  vector<hobject_t> objects;
   store->collection_list(coll_t::TEMP_COLL, objects);
 
   dout(10) << objects.size() << " objects" << dendl;
@@ -876,7 +982,7 @@ void OSD::clear_temp()
 
   // delete them.
   ObjectStore::Transaction *t = new ObjectStore::Transaction;
-  for (vector<sobject_t>::iterator p = objects.begin();
+  for (vector<hobject_t>::iterator p = objects.begin();
        p != objects.end();
        p++)
     t->collection_remove(coll_t::TEMP_COLL, *p);
@@ -940,8 +1046,8 @@ PG *OSD::_open_lock_pg(pg_t pgid, bool no_lockdep_check)
 
   // create
   PG *pg;
-  sobject_t logoid = make_pg_log_oid(pgid);
-  sobject_t infooid = make_pg_biginfo_oid(pgid);
+  hobject_t logoid = make_pg_log_oid(pgid);
+  hobject_t infooid = make_pg_biginfo_oid(pgid);
   if (osdmap->get_pg_type(pgid) == CEPH_PG_TYPE_REP)
     pg = new ReplicatedPG(this, pool, pgid, logoid, infooid);
   else 
@@ -1026,24 +1132,15 @@ PG *OSD::_lookup_lock_pg(pg_t pgid)
   return pg;
 }
 
-PG *OSD::lookup_lock_pg(pg_t pgid)
-{
-  osd_lock.Lock();
-  PG *pg = _lookup_lock_pg(pgid);
-  osd_lock.Unlock();
-  return pg;
-}
-
 PG *OSD::lookup_lock_raw_pg(pg_t pgid)
 {
-  osd_lock.Lock();
+  Mutex::Locker l(osd_lock);
   if (osdmap->have_pg_pool(pgid.pool())) {
     pgid = osdmap->raw_pg_to_pg(pgid);
   } else if (!_have_pg(pgid)) {
     return NULL;
   }
   PG *pg = _lookup_lock_pg(pgid);
-  osd_lock.Unlock();
   return pg;
 }
 
@@ -1140,6 +1237,7 @@ PG *OSD::get_or_create_pg(const PG::Info& info, epoch_t epoch, int from, int& cr
 	  creating_pgs[info.pgid].prior.erase(from);
 	  if (!can_create_pg(info.pgid))
 	    return NULL;
+	  history = creating_pgs[info.pgid].history;
 	  create = true;
 	} else {
 	  dout(10) << "get_or_create_pg " << info.pgid
@@ -2110,12 +2208,18 @@ void OSD::handle_command(MMonCommand *m)
 
   dout(20) << "handle_command args: " << m->cmd << dendl;
   if (m->cmd[0] == "injectargs") {
-    ostringstream oss;
-    osd_lock.Unlock();
-    g_conf->injectargs(m->cmd[1], &oss);
-    osd_lock.Lock();
-    derr << "injectargs:" << dendl;
-    derr << oss.str() << dendl;
+    if (m->cmd.size() < 2) {
+      derr << "Ignoring empty injectargs! Perhaps you should add -- before "
+	   << "your injectargs argument." << dendl;
+    }
+    else {
+      ostringstream oss;
+      osd_lock.Unlock();
+      g_conf->injectargs(m->cmd[1], &oss);
+      osd_lock.Lock();
+      derr << "injectargs:" << dendl;
+      derr << oss.str() << dendl;
+    }
   }
   else if (m->cmd[0] == "stop") {
     dout(0) << "got shutdown" << dendl;
@@ -2141,7 +2245,7 @@ void OSD::handle_command(MMonCommand *m)
       char nm[30];
       snprintf(nm, sizeof(nm), "disk_bw_test_%lld", (long long)pos);
       object_t oid(nm);
-      sobject_t soid(oid, 0);
+      hobject_t soid(sobject_t(oid, 0));
       ObjectStore::Transaction *t = new ObjectStore::Transaction;
       t->write(coll_t::META_COLL, soid, 0, bsize, bl);
       store->queue_transaction(NULL, t);
@@ -2217,12 +2321,12 @@ void OSD::handle_command(MMonCommand *m)
 	pg->lock();
 
 	fout << *pg << std::endl;
-	std::map<sobject_t, PG::Missing::item>::iterator mend = pg->missing.missing.end();
-	std::map<sobject_t, PG::Missing::item>::iterator m = pg->missing.missing.begin();
-	for (; m != mend; ++m) {
-	  fout << m->first << " -> " << m->second << std::endl;
-	  map<sobject_t, set<int> >::const_iterator mli =
-	    pg->missing_loc.find(m->first);
+	std::map<hobject_t, PG::Missing::item>::iterator mend = pg->missing.missing.end();
+	std::map<hobject_t, PG::Missing::item>::iterator mi = pg->missing.missing.begin();
+	for (; mi != mend; ++mi) {
+	  fout << mi->first << " -> " << mi->second << std::endl;
+	  map<hobject_t, set<int> >::const_iterator mli =
+	    pg->missing_loc.find(mi->first);
 	  if (mli == pg->missing_loc.end())
 	    continue;
 	  const set<int> &mls(mli->second);
@@ -2237,13 +2341,20 @@ void OSD::handle_command(MMonCommand *m)
       fout.close();
     }
     else if (m->cmd.size() == 3 && m->cmd[1] == "kick_recovery_wq") {
-      g_conf->osd_recovery_delay_start = atoi(m->cmd[2].c_str());
-      clog.info() << "kicking recovery queue. set osd_recovery_delay_start "
-		    << "to " << g_conf->osd_recovery_delay_start << "\n";
-
-      defer_recovery_until = ceph_clock_now(g_ceph_context);
-      defer_recovery_until += g_conf->osd_recovery_delay_start;
-      recovery_wq.kick();
+      int r = g_conf->set_val("osd_recovery_delay_start", m->cmd[2].c_str());
+      if (r != 0) {
+	clog.info() << "kick_recovery_wq: error setting "
+	  << "osd_recovery_delay_start to '" << m->cmd[2] << "': error "
+	  << r << "\n";
+      }
+      else {
+	g_conf->apply_changes(NULL);
+	clog.info() << "kicking recovery queue. set osd_recovery_delay_start "
+		      << "to " << g_conf->osd_recovery_delay_start << "\n";
+	defer_recovery_until = ceph_clock_now(g_ceph_context);
+	defer_recovery_until += g_conf->osd_recovery_delay_start;
+	recovery_wq.kick();
+      }
     }
   }
   else if (m->cmd[0] == "cpu_profiler") {
@@ -2481,7 +2592,7 @@ bool OSD::ms_verify_authorizer(Connection *con, int peer_type,
     if (!s) {
       s = new Session;
       con->set_priv(s->get());
-      s->con = con->get();
+      s->con = con;
       dout(10) << " new session " << s << " con=" << s->con << " addr=" << s->con->get_peer_addr() << dendl;
     }
 
@@ -2962,7 +3073,7 @@ void OSD::handle_osd_map(MOSDMap *m)
       o->decode(bl);
       add_map(o);
 
-      sobject_t fulloid = get_osdmap_pobject_name(e);
+      hobject_t fulloid = get_osdmap_pobject_name(e);
       t.write(coll_t::META_COLL, fulloid, 0, bl.length(), bl);
       add_map_bl(e, bl);
       continue;
@@ -2972,7 +3083,7 @@ void OSD::handle_osd_map(MOSDMap *m)
     if (p != m->incremental_maps.end()) {
       dout(10) << "handle_osd_map  got inc map for epoch " << e << dendl;
       bufferlist& bl = p->second;
-      sobject_t oid = get_inc_osdmap_pobject_name(e);
+      hobject_t oid = get_inc_osdmap_pobject_name(e);
       t.write(coll_t::META_COLL, oid, 0, bl.length(), bl);
       add_map_inc_bl(e, bl);
 
@@ -2997,7 +3108,7 @@ void OSD::handle_osd_map(MOSDMap *m)
       bufferlist fbl;
       o->encode(fbl);
 
-      sobject_t fulloid = get_osdmap_pobject_name(e);
+      hobject_t fulloid = get_osdmap_pobject_name(e);
       t.write(coll_t::META_COLL, fulloid, 0, fbl.length(), fbl);
       add_map_bl(e, fbl);
       continue;
@@ -3734,11 +3845,11 @@ void OSD::split_pg(PG *parent, map<pg_t,PG*>& children, ObjectStore::Transaction
   pg_t parentid = parent->info.pgid;
 
   // split objects
-  vector<sobject_t> olist;
+  vector<hobject_t> olist;
   store->collection_list(coll_t(parent->info.pgid), olist);
 
-  for (vector<sobject_t>::iterator p = olist.begin(); p != olist.end(); p++) {
-    sobject_t poid = *p;
+  for (vector<hobject_t>::iterator p = olist.begin(); p != olist.end(); p++) {
+    hobject_t poid = *p;
     ceph_object_layout l = osdmap->make_object_layout(poid.oid, parentid.pool(), parentid.preferred());
     pg_t pgid = osdmap->raw_pg_to_pg(pg_t(l.ol_pgid));
     if (pgid != parentid) {
@@ -3787,7 +3898,7 @@ void OSD::split_pg(PG *parent, map<pg_t,PG*>& children, ObjectStore::Transaction
   while (p != parent->log.log.end()) {
     list<PG::Log::Entry>::iterator cur = p;
     p++;
-    sobject_t& poid = cur->soid;
+    hobject_t& poid = cur->soid;
     ceph_object_layout l = osdmap->make_object_layout(poid.oid, parentid.pool(), parentid.preferred());
     pg_t pgid = osdmap->raw_pg_to_pg(pg_t(l.ol_pgid));
     if (pgid != parentid) {
@@ -4040,6 +4151,8 @@ void OSD::handle_pg_notify(MOSDPGNotify *m)
     if (pg->old_peering_msg(m->get_epoch())) {
       dout(10) << "ignoring old peering message " << *m << dendl;
       pg->unlock();
+      delete t;
+      delete fin;
       continue;
     }
 
@@ -4085,6 +4198,8 @@ void OSD::handle_pg_log(MOSDPGLog *m)
   if (pg->old_peering_msg(m->get_epoch())) {
     dout(10) << "ignoring old peering message " << *m << dendl;
     pg->unlock();
+    delete t;
+    delete fin;
     return;
   }
 
@@ -4130,6 +4245,8 @@ void OSD::handle_pg_info(MOSDPGInfo *m)
     if (pg->old_peering_msg(m->get_epoch())) {
       dout(10) << "ignoring old peering message " << *m << dendl;
       pg->unlock();
+      delete t;
+      delete fin;
       continue;
     }
 
@@ -4398,6 +4515,10 @@ void OSD::_remove_pg(PG *pg)
     int tr = store->queue_transaction(&pg->osr, t);
     assert(tr == 0);
   }
+  
+  // flush all pg operations to the fs, so we can rely on
+  // collection_list below.
+  pg->osr.flush();
 
   int n = 0;
 
@@ -4410,10 +4531,10 @@ void OSD::_remove_pg(PG *pg)
     for (snapid_t cur = p.get_start();
 	 cur < p.get_start() + p.get_len();
 	 ++cur) {
-      vector<sobject_t> olist;      
+      vector<hobject_t> olist;      
       store->collection_list(coll_t(pgid, cur), olist);
       dout(10) << "_remove_pg " << pgid << " snap " << cur << " " << olist.size() << " objects" << dendl;
-      for (vector<sobject_t>::iterator q = olist.begin();
+      for (vector<hobject_t>::iterator q = olist.begin();
 	   q != olist.end();
 	   q++) {
 	ObjectStore::Transaction *t = new ObjectStore::Transaction;
@@ -4437,10 +4558,10 @@ void OSD::_remove_pg(PG *pg)
   }
 
   // (what remains of the) main collection
-  vector<sobject_t> olist;
+  vector<hobject_t> olist;
   store->collection_list(coll_t(pgid), olist);
   dout(10) << "_remove_pg " << pgid << " " << olist.size() << " objects" << dendl;
-  for (vector<sobject_t>::iterator p = olist.begin();
+  for (vector<hobject_t>::iterator p = olist.begin();
        p != olist.end();
        p++) {
     ObjectStore::Transaction *t = new ObjectStore::Transaction;
@@ -4493,6 +4614,7 @@ void OSD::_remove_pg(PG *pg)
 
   // remove from map
   pg_map.erase(pgid);
+  pg->put(); // since we've taken it out of map
   unreg_last_pg_scrub(pg->info.pgid, pg->info.history.last_scrub_stamp);
 
   _put_pool(pg->pool);
@@ -4722,7 +4844,7 @@ void OSD::do_recovery(PG *pg)
   pg->put();
 }
 
-void OSD::start_recovery_op(PG *pg, const sobject_t& soid)
+void OSD::start_recovery_op(PG *pg, const hobject_t& soid)
 {
   recovery_wq.lock();
   dout(10) << "start_recovery_op " << *pg << " " << soid
@@ -4740,7 +4862,7 @@ void OSD::start_recovery_op(PG *pg, const sobject_t& soid)
   recovery_wq.unlock();
 }
 
-void OSD::finish_recovery_op(PG *pg, const sobject_t& soid, bool dequeue)
+void OSD::finish_recovery_op(PG *pg, const hobject_t& soid, bool dequeue)
 {
   dout(10) << "finish_recovery_op " << *pg << " " << soid
 	   << " dequeue=" << dequeue
@@ -4787,6 +4909,11 @@ void OSD::defer_recovery(PG *pg)
 
 void OSD::reply_op_error(MOSDOp *op, int err)
 {
+  reply_op_error(op, err, eversion_t());
+}
+
+void OSD::reply_op_error(MOSDOp *op, int err, eversion_t v)
+{
   int flags;
   if (err == 0)
     // reply with whatever ack/safe flags the caller wanted
@@ -4797,6 +4924,7 @@ void OSD::reply_op_error(MOSDOp *op, int err)
 
   MOSDOpReply *reply = new MOSDOpReply(op, err, osdmap->get_epoch(), flags);
   Messenger *msgr = client_messenger;
+  reply->set_version(v);
   if (op->get_source().is_osd())
     msgr = cluster_messenger;
   msgr->send_message(reply, op->get_connection());
@@ -4866,7 +4994,7 @@ void OSD::handle_op(MOSDOp *op)
 
   // calc actual pgid
   pg_t pgid = op->get_pg();
-  int pool = pgid.pool();
+  int64_t pool = pgid.pool();
   if ((op->get_flags() & CEPH_OSD_FLAG_PGOP) == 0 &&
       osdmap->have_pg_pool(pool))
     pgid = osdmap->raw_pg_to_pg(pgid);
@@ -4969,7 +5097,8 @@ void OSD::handle_op(MOSDOp *op)
 
   if ((op->get_flags() & CEPH_OSD_FLAG_PGOP) == 0) {
     // missing object?
-    sobject_t head(op->get_oid(), CEPH_NOSNAP);
+    hobject_t head(op->get_oid(), op->get_object_locator().key,
+		   CEPH_NOSNAP, op->get_pg().ps());
     if (pg->is_missing_object(head)) {
       pg->wait_for_missing_object(head, op);
       pg->unlock();

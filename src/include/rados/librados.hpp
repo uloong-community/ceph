@@ -345,6 +345,7 @@ namespace librados
     void shutdown();
     int conf_read_file(const char * const path) const;
     int conf_parse_argv(int argc, const char ** argv) const;
+    int conf_parse_env(const char *env) const;
     int conf_set(const char *option, const char *value);
     int conf_get(const char *option, std::string &val);
 
@@ -356,7 +357,7 @@ namespace librados
     int pool_create_async(const char *name, uint64_t auid, __u8 crush_rule, PoolAsyncCompletion *c);
     int pool_delete(const char *name);
     int pool_delete_async(const char *name, PoolAsyncCompletion *c);
-    int pool_lookup(const char *name);
+    int64_t pool_lookup(const char *name);
 
 
     int ioctx_create(const char *name, IoCtx &pioctx);

@@ -212,7 +212,7 @@ target_vendor = @target_vendor@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 AUTOMAKE_OPTIONS = gnu
-EXTRA_DIST = autogen.sh ceph.spec.in src/test/run-cli-tests \
+EXTRA_DIST = autogen.sh ceph.spec.in ceph.spec src/test/run-cli-tests \
 	src/test/cli src/test/downloads udev/50-rbd.rules
 # the "." here makes sure check-local builds gtest before it is used
 SUBDIRS = . src man
@@ -654,7 +654,7 @@ uninstall-am:
 all-local:
 #	We need gtest to build the rados-api tests. We only build those in
 #	a debug build, though.
-@WITH_DEBUG_TRUE@	@cd src/gtest && $(MAKE) $(AM_MAKEFLAGS) lib/libgtest.la lib/libgtest_main.la
+@WITH_DEBUG_TRUE@	@cd src/gtest && $(MAKE) $(AM_MAKEFLAGS) lib/libgtest.la lib/libgtest_main.la lib/libgtest.a lib/libgtest_main.a
 
 check-local:
 #	We build gtest this way, instead of using SUBDIRS, because with that,

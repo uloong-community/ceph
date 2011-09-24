@@ -36,7 +36,7 @@ using namespace std;
 void usage();
 int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
                  int *stripe_unit, int *stripe_count,
-                 int *object_size, int *pool, int* osd, int *file_offset, bool *dir);
+                 int *object_size, int64_t *pool, int* osd, int *file_offset, bool *dir);
 int get_layout(int fd, struct ceph_ioctl_layout *layout);
 int get_location(int fd, struct ceph_ioctl_dataloc *location);
 
@@ -49,7 +49,7 @@ int main (int argc, char **argv) {
   int stripe_unit = 0;
   int stripe_count = 0;
   int object_size = 0;
-  int pool = 0;
+  int64_t pool = 0;
   int osd = -1;
   int file_offset = 0;
   bool dir = false;
@@ -131,7 +131,7 @@ void usage() {
   cerr << "Options:" << endl;
   cerr << "   Useful for setting layouts:" << endl;
   cerr << "   --stripe_unit, -u:  set the size of each stripe" << endl;
-  cerr << "   --stripe_count, -c: set the number of stripes per object" << endl;
+  cerr << "   --stripe_count, -c: set the number of objects to stripe across" << endl;
   cerr << "   --object_size, -s:  set the size of the objects to stripe across" << endl;
   cerr << "   --pool, -p:         set the pool to use" << endl;
   cerr << "   --osd, -o:          set the preferred osd to use as primary" << endl;
@@ -143,7 +143,7 @@ void usage() {
 
 int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
                  int *stripe_unit, int *stripe_count,
-                 int *object_size, int *pool, int* osd, int *file_offset,
+                 int *object_size, int64_t *pool, int* osd, int *file_offset,
                  bool *dir) {
   // look through the options, make sure they're valid,
   // and set the variables from them
@@ -188,7 +188,7 @@ int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
         cerr << "Invalid option for command!" << endl;
         return 1;
       }
-      *stripe_unit = atoi(argv[i+1]);
+      *stripe_unit = strtol(argv[i+1], NULL, 0);
       if (!*stripe_unit) {
         cerr << "invalid value for stripe unit" << endl;
         return 1;
@@ -198,7 +198,7 @@ int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
         cerr << "Invalid option for command!" << endl;
         return 1;
       }
-      *stripe_count = atoi(argv[i+1]);
+      *stripe_count = strtol(argv[i+1], NULL, 0);
       if (!*stripe_count) {
         cerr << "invalid value for stripe count" << endl;
         return 1;
@@ -208,7 +208,7 @@ int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
         cerr << "Invalid option for command!" << endl;
         return 1;
       }
-      *object_size = atoi(argv[i+1]);
+      *object_size = strtol(argv[i+1], NULL, 0);
       if (!*object_size) {
         cerr << "invalid value for object size" << endl;
         return 1;
@@ -218,8 +218,9 @@ int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
         cerr << "Invalid option for command!" << endl;
         return 1;
       }
-      *pool= atoi(argv[i+1]);
-      if (!*pool) {
+      errno = 0;
+      *pool= strtol(argv[i+1], NULL, 0);
+      if (!*pool && errno) {
         cerr << "invalid value for pool" << endl;
         return 1;
       }
@@ -228,8 +229,9 @@ int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
         cerr << "Invalid option for command!" << endl;
         return 1;
       }
-      *osd = atoi(argv[i+1]);
-      if (!*osd) {
+      errno = 0;
+      *osd = strtol(argv[i+1], NULL, 0);
+      if (!*osd && errno) {
         cerr << "invalid value for osd" << endl;
         return 1;
       }
@@ -238,8 +240,9 @@ int init_options(int argc, char **argv, int *fd, char **path, int *cmd,
         cerr << "Invalid option for command!" << endl;
         return 1;
       }
-      *file_offset = atoi(argv[i+1]);
-      if (!*file_offset) {
+      errno = 0;
+      *file_offset = strtol(argv[i+1], NULL, 0);
+      if (!*file_offset && errno) {
         cerr << "invalid value for offset" << endl;
         return 1;
       }

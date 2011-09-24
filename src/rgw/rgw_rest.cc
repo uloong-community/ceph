@@ -7,9 +7,9 @@
 #include "rgw_formats.h"
 #include "rgw_op.h"
 #include "rgw_rest.h"
-#include "rgw_rest_os.h"
+#include "rgw_rest_swift.h"
 #include "rgw_rest_s3.h"
-#include "rgw_os_auth.h"
+#include "rgw_swift_auth.h"
 
 #include "rgw_formats.h"
 
@@ -52,6 +52,7 @@ const static struct rgw_html_errors RGW_HTML_ERRORS[] = {
     { EEXIST, 409, "BucketAlreadyExists" },
     { ENOTEMPTY, 409, "BucketNotEmpty" },
     { ERANGE, 416, "InvalidRange" },
+    { ERR_INTERNAL_ERROR, 500, "InternalError" },
 };
 
 void set_req_state_err(struct req_state *s, int err_no)
@@ -67,6 +68,8 @@ void set_req_state_err(struct req_state *s, int err_no)
       return;
     }
   }
+  RGW_LOG(0) << "set_req_state_err err_no=" << err_no << " resorting to 500" << dendl;
+
   s->err.http_ret = 500;
   s->err.s3_code = "UnknownError";
 }
@@ -95,7 +98,7 @@ void dump_content_length(struct req_state *s, size_t len)
 
 void dump_etag(struct req_state *s, const char *etag)
 {
-  if (s->prot_flags & RGW_REST_OPENSTACK)
+  if (s->prot_flags & RGW_REST_SWIFT)
     CGI_PRINTF(s,"etag: %s\n", etag);
   else
     CGI_PRINTF(s,"ETag: \"%s\"\n", etag);
@@ -371,8 +374,8 @@ void init_entities_from_header(struct req_state *s)
 
   RGW_LOG(20) << "gateway_dns_name = " << gateway_dns_name << dendl;
 
-  s->bucket = NULL;
-  s->bucket_str = "";
+  s->bucket_name = NULL;
+  s->bucket.clear();
   s->object = NULL;
   s->object_str = "";
 
@@ -394,9 +397,9 @@ void init_entities_from_header(struct req_state *s)
 
     if (pos > 0 && h[pos - 1] == '.') {
       string encoded_bucket = h.substr(0, pos-1);
-      url_decode(encoded_bucket, s->bucket_str);
-      s->bucket = strdup(s->bucket_str.c_str());
-      s->host_bucket = s->bucket;
+      url_decode(encoded_bucket, s->bucket_name_str);
+      s->bucket_name = strdup(s->bucket_name_str.c_str());
+      s->host_bucket = s->bucket_name;
     } else {
       s->host_bucket = NULL;
     }
@@ -426,13 +429,13 @@ void init_entities_from_header(struct req_state *s)
 
   pos = req.find('/');
   if (pos >= 0) {
-    const char *openstack_url_prefix = s->env->get("RGW_OPENSTACK_URL_PREFIX");
-    bool cut_url = (openstack_url_prefix != NULL);
-    if (!openstack_url_prefix)
-      openstack_url_prefix = "v1";
+    const char *swift_url_prefix = s->env->get("RGW_SWIFT_URL_PREFIX");
+    bool cut_url = (swift_url_prefix != NULL);
+    if (!swift_url_prefix)
+      swift_url_prefix = "v1";
     first = req.substr(0, pos);
-    if (first.compare(openstack_url_prefix) == 0) {
-      s->prot_flags |= RGW_REST_OPENSTACK;
+    if (first.compare(swift_url_prefix) == 0) {
+      s->prot_flags |= RGW_REST_SWIFT;
       if (cut_url) {
         next_tok(req, first, '/');
       }
@@ -441,7 +444,7 @@ void init_entities_from_header(struct req_state *s)
     first = req;
   }
 
-  if (s->prot_flags & RGW_REST_OPENSTACK) {
+  if (s->prot_flags & RGW_REST_SWIFT) {
     s->format = 0;
     delete s->formatter;
     s->formatter = new RGWFormatter_Plain;
@@ -457,7 +460,7 @@ void init_entities_from_header(struct req_state *s)
     }
   }
 
-  if (s->prot_flags & RGW_REST_OPENSTACK) {
+  if (s->prot_flags & RGW_REST_SWIFT) {
     string ver;
     string auth_key;
 
@@ -472,8 +475,8 @@ void init_entities_from_header(struct req_state *s)
     if (first.size() == 0)
       goto done;
 
-    url_decode(first, s->bucket_str);
-    s->bucket = strdup(s->bucket_str.c_str());
+    url_decode(first, s->bucket_name_str);
+    s->bucket_name = strdup(s->bucket_name_str.c_str());
    
     if (req.size()) {
       url_decode(req, s->object_str);
@@ -483,17 +486,17 @@ void init_entities_from_header(struct req_state *s)
     goto done;
   }
 
-  if (!s->bucket) {
-    url_decode(first, s->bucket_str);
-    s->bucket = strdup(s->bucket_str.c_str());
+  if (!s->bucket_name) {
+    url_decode(first, s->bucket_name_str);
+    s->bucket_name = strdup(s->bucket_name_str.c_str());
   } else {
     url_decode(req, s->object_str);
     s->object = strdup(s->object_str.c_str());
     goto done;
   }
 
-  if (strcmp(s->bucket, "auth") == 0)
-    s->prot_flags |= RGW_REST_OPENSTACK_AUTH;
+  if (strcmp(s->bucket_name, "auth") == 0)
+    s->prot_flags |= RGW_REST_SWIFT_AUTH;
 
   if (pos >= 0) {
     string encoded_obj_str = req.substr(pos+1);
@@ -539,48 +542,63 @@ static void line_unfold(const char *line, string& sdest)
   sdest = dest;
 }
 
+struct str_len {
+  const char *str;
+  int len;
+};
+
+#define STR_LEN_ENTRY(s) { s, sizeof(s) - 1 }
+
+struct str_len meta_prefixes[] = { STR_LEN_ENTRY("HTTP_X_AMZ"),
+                                   STR_LEN_ENTRY("HTTP_X_GOOG"),
+                                   STR_LEN_ENTRY("HTTP_X_DHO"),
+                                   {NULL, 0} };
+
 static void init_auth_info(struct req_state *s)
 {
   const char *p;
 
-  s->x_amz_map.clear();
+  s->x_meta_map.clear();
 
   for (int i=0; (p = s->fcgx->envp[i]); ++i) {
-#define HTTP_X_AMZ "HTTP_X_AMZ"
-    if (strncmp(p, HTTP_X_AMZ, sizeof(HTTP_X_AMZ) - 1) == 0) {
-      RGW_LOG(10) << "amz>> " << p << dendl;
-      const char *amz = p+5; /* skip the HTTP_ part */
-      const char *eq = strchr(amz, '=');
-      if (!eq) /* shouldn't happen! */
-        continue;
-      int len = eq - amz;
-      char amz_low[len + 1];
-      int j;
-      for (j=0; j<len; j++) {
-        amz_low[j] = tolower(amz[j]);
-        if (amz_low[j] == '_')
-          amz_low[j] = '-';
-      }
-      amz_low[j] = 0;
-      string val;
-      line_unfold(eq + 1, val);
+    const char *prefix;
+    for (int prefix_num = 0; (prefix = meta_prefixes[prefix_num].str) != NULL; prefix_num++) {
+      int len = meta_prefixes[prefix_num].len;
+      if (strncmp(p, prefix, len) == 0) {
+        RGW_LOG(10) << "meta>> " << p << dendl;
+        const char *name = p+5; /* skip the HTTP_ part */
+        const char *eq = strchr(name, '=');
+        if (!eq) /* shouldn't happen! */
+          continue;
+        int len = eq - name;
+        char name_low[len + 1];
+        int j;
+        for (j=0; j<len; j++) {
+          name_low[j] = tolower(name[j]);
+          if (name_low[j] == '_')
+            name_low[j] = '-';
+        }
+        name_low[j] = 0;
+        string val;
+        line_unfold(eq + 1, val);
 
-      map<string, string>::iterator iter;
-      iter = s->x_amz_map.find(amz_low);
-      if (iter != s->x_amz_map.end()) {
-        string old = iter->second;
-        int pos = old.find_last_not_of(" \t"); /* get rid of any whitespaces after the value */
-        old = old.substr(0, pos + 1);
-        old.append(",");
-        old.append(val);
-        s->x_amz_map[amz_low] = old;
-      } else {
-        s->x_amz_map[amz_low] = val;
+        map<string, string>::iterator iter;
+        iter = s->x_meta_map.find(name_low);
+        if (iter != s->x_meta_map.end()) {
+          string old = iter->second;
+          int pos = old.find_last_not_of(" \t"); /* get rid of any whitespaces after the value */
+          old = old.substr(0, pos + 1);
+          old.append(",");
+          old.append(val);
+          s->x_meta_map[name_low] = old;
+        } else {
+          s->x_meta_map[name_low] = val;
+        }
       }
     }
   }
   map<string, string>::iterator iter;
-  for (iter = s->x_amz_map.begin(); iter != s->x_amz_map.end(); ++iter) {
+  for (iter = s->x_meta_map.begin(); iter != s->x_meta_map.end(); ++iter) {
     RGW_LOG(10) << "x>> " << iter->first << ":" << iter->second << dendl;
   }
 
@@ -700,30 +718,34 @@ int RGWHandler_REST::preprocess(struct req_state *s, FCGX_Request *fcgx)
   else
     s->op = OP_UNKNOWN;
 
+  init_entities_from_header(s);
   switch (s->op) {
   case OP_PUT:
-    if (!s->length)
-      ret = -ERR_LENGTH_REQUIRED;
-    else if (*s->length == '\0')
-      ret = -EINVAL;
-    else
+    if (s->object) {
+      if (!s->length)
+        ret = -ERR_LENGTH_REQUIRED;
+      else if (*s->length == '\0')
+        ret = -EINVAL;
+    }
+    if (s->length)
       s->content_length = atoll(s->length);
+    else
+      s->content_length = 0;
     break;
   default:
     break;
   }
 
-  init_entities_from_header(s);
   if (ret)
     return ret;
 
-  ret = validate_bucket_name(s->bucket_str.c_str());
+  ret = validate_bucket_name(s->bucket_name_str.c_str());
   if (ret)
     return ret;
   ret = validate_object_name(s->object_str.c_str());
   if (ret)
     return ret;
-  RGW_LOG(10) << "s->object=" << (s->object ? s->object : "<NULL>") << " s->bucket=" << (s->bucket ? s->bucket : "<NULL>") << dendl;
+  RGW_LOG(10) << "s->object=" << (s->object ? s->object : "<NULL>") << " s->bucket=" << (s->bucket_name ? s->bucket_name : "<NULL>") << dendl;
 
   init_auth_info(s);
 
@@ -753,11 +775,11 @@ int RGWHandler_REST::read_permissions()
     break;
   case OP_PUT:
   case OP_POST:
-    /* is it a 'create bucket' request? */
     if (is_acl_op()) {
       only_bucket = false;
       break;
     }
+    /* is it a 'create bucket' request? */
     if (s->object_str.size() == 0)
       return 0;
   case OP_DELETE:
@@ -802,8 +824,8 @@ RGWOp *RGWHandler_REST::get_op()
 
 RGWRESTMgr::RGWRESTMgr()
 {
-  m_os_handler = new RGWHandler_REST_OS;
-  m_os_auth_handler = new RGWHandler_OS_Auth;
+  m_os_handler = new RGWHandler_REST_SWIFT;
+  m_os_auth_handler = new RGWHandler_SWIFT_Auth;
   m_s3_handler = new RGWHandler_REST_S3;
 }
 
@@ -821,9 +843,9 @@ RGWHandler *RGWRESTMgr::get_handler(struct req_state *s, FCGX_Request *fcgx,
 
   *init_error = RGWHandler_REST::preprocess(s, fcgx);
 
-  if (s->prot_flags & RGW_REST_OPENSTACK)
+  if (s->prot_flags & RGW_REST_SWIFT)
     handler = m_os_handler;
-  else if (s->prot_flags & RGW_REST_OPENSTACK_AUTH)
+  else if (s->prot_flags & RGW_REST_SWIFT_AUTH)
     handler = m_os_auth_handler;
   else
     handler = m_s3_handler;

@@ -158,31 +158,31 @@ public:
   ClassHandler  *class_handler;
   int get_nodeid() { return whoami; }
   
-  static sobject_t get_osdmap_pobject_name(epoch_t epoch) { 
+  static hobject_t get_osdmap_pobject_name(epoch_t epoch) { 
     char foo[20];
     snprintf(foo, sizeof(foo), "osdmap.%d", epoch);
-    return sobject_t(object_t(foo), 0); 
+    return hobject_t(sobject_t(object_t(foo), 0)); 
   }
-  static sobject_t get_inc_osdmap_pobject_name(epoch_t epoch) { 
+  static hobject_t get_inc_osdmap_pobject_name(epoch_t epoch) { 
     char foo[20];
     snprintf(foo, sizeof(foo), "inc_osdmap.%d", epoch);
-    return sobject_t(object_t(foo), 0); 
+    return hobject_t(sobject_t(object_t(foo), 0)); 
   }
 
-  sobject_t make_pg_log_oid(pg_t pg) {
+  hobject_t make_pg_log_oid(pg_t pg) {
     stringstream ss;
     ss << "pglog_" << pg;
     string s;
     getline(ss, s);
-    return sobject_t(object_t(s.c_str()), 0);
+    return hobject_t(sobject_t(object_t(s.c_str()), 0));
   }
   
-  sobject_t make_pg_biginfo_oid(pg_t pg) {
+  hobject_t make_pg_biginfo_oid(pg_t pg) {
     stringstream ss;
     ss << "pginfo_" << pg;
     string s;
     getline(ss, s);
-    return sobject_t(object_t(s.c_str()), 0);
+    return hobject_t(sobject_t(object_t(s.c_str()), 0));
   }
   
 
@@ -229,7 +229,6 @@ public:
     std::map<void *, entity_name_t> notifs;
 
     Session() : last_sent_epoch(0), con(0) {}
-    ~Session() { if (con) con->put(); }
     void add_notif(void *n, entity_name_t& name) {
       notifs[n] = name;
     }
@@ -318,7 +317,7 @@ private:
   struct OpWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
     OpWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<PG>("OSD::OpWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<PG>("OSD::OpWQ", ti, ti*10, tp), osd(o) {}
 
     bool _enqueue(PG *pg) {
       pg->get();
@@ -436,7 +435,6 @@ protected:
                             PG::Info::History history);
   //void  _remove_unlock_pg(PG *pg);         // remove from store and memory
 
-  PG *lookup_lock_pg(pg_t pgid);
   PG *lookup_lock_raw_pg(pg_t pgid);
 
   PG *get_or_create_pg(const PG::Info& info, epoch_t epoch, int from, int& pcreated, bool primary,
@@ -596,7 +594,7 @@ protected:
   struct BacklogWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
     BacklogWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<PG>("OSD::BacklogWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<PG>("OSD::BacklogWQ", ti, 0, tp), osd(o) {}
 
     bool _empty() {
       return osd->backlog_queue.empty();
@@ -642,13 +640,13 @@ protected:
   utime_t defer_recovery_until;
   int recovery_ops_active;
 #ifdef DEBUG_RECOVERY_OIDS
-  map<pg_t, set<sobject_t> > recovery_oids;
+  map<pg_t, set<hobject_t> > recovery_oids;
 #endif
 
   struct RecoveryWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
     RecoveryWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<PG>("OSD::RecoveryWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<PG>("OSD::RecoveryWQ", ti, ti*10, tp), osd(o) {}
 
     bool _empty() {
       return osd->recovery_queue.empty();
@@ -694,8 +692,8 @@ protected:
   } recovery_wq;
 
   bool queue_for_recovery(PG *pg);
-  void start_recovery_op(PG *pg, const sobject_t& soid);
-  void finish_recovery_op(PG *pg, const sobject_t& soid, bool dequeue);
+  void start_recovery_op(PG *pg, const hobject_t& soid);
+  void finish_recovery_op(PG *pg, const hobject_t& soid, bool dequeue);
   void defer_recovery(PG *pg);
   void do_recovery(PG *pg);
   bool _recover_now();
@@ -723,7 +721,7 @@ protected:
   struct SnapTrimWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
     SnapTrimWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<PG>("OSD::SnapTrimWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<PG>("OSD::SnapTrimWQ", ti, 0, tp), osd(o) {}
 
     bool _empty() {
       return osd->snap_trim_queue.empty();
@@ -783,7 +781,7 @@ protected:
   struct ScrubWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
     ScrubWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<PG>("OSD::ScrubWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<PG>("OSD::ScrubWQ", ti, 0, tp), osd(o) {}
 
     bool _empty() {
       return osd->scrub_queue.empty();
@@ -827,7 +825,7 @@ protected:
 
   public:
     ScrubFinalizeWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<PG>("OSD::ScrubFinalizeWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<PG>("OSD::ScrubFinalizeWQ", ti, ti*10, tp), osd(o) {}
 
     bool _empty() {
       return scrub_finalize_queue.empty();
@@ -872,7 +870,7 @@ protected:
 
   public:
     RepScrubWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<MOSDRepScrub>("OSD::RepScrubWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<MOSDRepScrub>("OSD::RepScrubWQ", ti, 0, tp), osd(o) {}
 
     bool _empty() {
       return rep_scrub_queue.empty();
@@ -919,7 +917,7 @@ protected:
   struct RemoveWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
     RemoveWQ(OSD *o, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<PG>("OSD::RemoveWQ", ti, tp), osd(o) {}
+      : ThreadPool::WorkQueue<PG>("OSD::RemoveWQ", ti, 0, tp), osd(o) {}
 
     bool _empty() {
       return osd->remove_queue.empty();
@@ -974,6 +972,7 @@ protected:
   // static bits
   static int find_osd_dev(char *result, int whoami);
   static ObjectStore *create_object_store(const std::string &dev, const std::string &jdev);
+  static int convertfs(const std::string &dev, const std::string &jdev);
   static int mkfs(const std::string &dev, const std::string &jdev,
 		  ceph_fsid_t fsid, int whoami);
   static int mkjournal(const std::string &dev, const std::string &jdev);
@@ -1005,6 +1004,7 @@ public:
   int shutdown();
 
   void reply_op_error(MOSDOp *op, int r);
+  void reply_op_error(MOSDOp *op, int r, eversion_t v);
   void handle_misdirected_op(PG *pg, MOSDOp *op);
 
   void handle_rep_scrub(MOSDRepScrub *m);

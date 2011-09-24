@@ -1,0 +1,25 @@
+  $ cauthtool kring --create-keyring
+  /bin/sh: line 3: cauthtool: command not found
+  [127]
+
+  $ cauthtool kring --list
+  /bin/sh: line 6: cauthtool: command not found
+  [127]
+
+  $ cauthtool kring --gen-key
+  /bin/sh: line 9: cauthtool: command not found
+  [127]
+
+# cram makes matching escape-containing lines with regexps a bit ugly
+  $ cauthtool kring --list
+  /bin/sh: line 12: cauthtool: command not found
+  [127]
+
+# synonym
+  $ cauthtool kring -l
+  /bin/sh: line 15: cauthtool: command not found
+  [127]
+
+  $ cat kring
+  cat: kring: No such file or directory
+  [1]

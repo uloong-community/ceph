@@ -7,9 +7,9 @@
 ostream& operator<<(ostream &out, Inode &in)
 {
   out << in.vino() << "("
+      << "ref=" << in._ref
       << " cap_refs=" << in.cap_refs
       << " open=" << in.open_by_mode
-      << " ref=" << in.ref
       << " mode=" << oct << in.mode << dec
       << " size=" << in.size
       << " mtime=" << in.mtime
@@ -34,11 +34,9 @@ ostream& operator<<(ostream &out, Inode &in)
   if (in.is_file())
     out << " " << in.oset;
 
-  set<Dentry*>::iterator i = in.dn_set.begin();
-  while(i != in.dn_set.end()) {
-      out << " parent=" << *i;
-      ++i;
-  }
+  if (!in.dn_set.empty())
+    out << " parents=" << in.dn_set;
+
   out << ' ' << &in << ")";
   return out;
 }
@@ -254,11 +252,12 @@ bool Inode::have_valid_size()
 Dir *Inode::open_dir()
 {
   if (!dir) {
+    dir = new Dir(this);
+    ldout(cct, 15) << "open_dir " << dir << " on " << this << dendl;
     assert(dn_set.size() < 2); // dirs can't be hard-linked
     if (!dn_set.empty())
       (*dn_set.begin())->get();      // pin dentry
     get();                  // pin inode
-    dir = new Dir(this);
   }
   return dir;
 }

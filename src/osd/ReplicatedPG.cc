@@ -89,21 +89,21 @@ bool ReplicatedPG::same_for_rep_modify_since(epoch_t e)
 // ====================
 // missing objects
 
-bool ReplicatedPG::is_missing_object(const sobject_t& soid)
+bool ReplicatedPG::is_missing_object(const hobject_t& soid)
 {
   return missing.missing.count(soid);
 }
 
-void ReplicatedPG::wait_for_missing_object(const sobject_t& soid, Message *m)
+void ReplicatedPG::wait_for_missing_object(const hobject_t& soid, Message *m)
 {
   assert(is_missing_object(soid));
 
   // we don't have it (yet).
-  map<sobject_t, Missing::item>::const_iterator g = missing.missing.find(soid);
+  map<hobject_t, Missing::item>::const_iterator g = missing.missing.find(soid);
   assert(g != missing.missing.end());
   const eversion_t &v(g->second.need);
 
-  map<sobject_t, pull_info_t>::const_iterator p = pulling.find(soid);
+  map<hobject_t, pull_info_t>::const_iterator p = pulling.find(soid);
   if (p != pulling.end()) {
     dout(7) << "missing " << soid << " v " << v << ", already pulling." << dendl;
   }
@@ -117,7 +117,7 @@ void ReplicatedPG::wait_for_missing_object(const sobject_t& soid, Message *m)
   waiting_for_missing_object[soid].push_back(m);
 }
 
-bool ReplicatedPG::is_degraded_object(const sobject_t& soid)
+bool ReplicatedPG::is_degraded_object(const hobject_t& soid)
 {
   if (missing.missing.count(soid))
     return true;
@@ -130,7 +130,7 @@ bool ReplicatedPG::is_degraded_object(const sobject_t& soid)
   return false;
 }
 
-void ReplicatedPG::wait_for_degraded_object(const sobject_t& soid, Message *m)
+void ReplicatedPG::wait_for_degraded_object(const hobject_t& soid, Message *m)
 {
   assert(is_degraded_object(soid));
 
@@ -191,7 +191,7 @@ bool PGLSPlainFilter::filter(bufferlist& xattr_data, bufferlist& outdata)
   return true;
 }
 
-bool ReplicatedPG::pgls_filter(PGLSFilter *filter, sobject_t& sobj, bufferlist& outdata)
+bool ReplicatedPG::pgls_filter(PGLSFilter *filter, hobject_t& sobj, bufferlist& outdata)
 {
   bufferlist bl;
 
@@ -259,9 +259,9 @@ void ReplicatedPG::do_pg_op(MOSDOp *op)
       } else {
         dout(10) << " pgls pg=" << op->get_pg() << " count " << p->op.pgls.count << dendl;
 	// read into a buffer
-        vector<sobject_t> sentries;
+        vector<hobject_t> sentries;
         PGLSResponse response;
-        response.handle = (collection_list_handle_t)(uint64_t)(p->op.pgls.cookie);
+	::decode(response.handle, bp);
 
 	// reset cookie?
 	if (p->op.pgls.start_epoch &&
@@ -269,39 +269,38 @@ void ReplicatedPG::do_pg_op(MOSDOp *op)
 	  dout(10) << " pgls sequence started epoch " << p->op.pgls.start_epoch
 		   << " < same_primary_since " << info.history.same_primary_since
 		   << ", resetting cookie" << dendl;
-	  response.handle = 0;
+	  response.handle = collection_list_handle_t();
 	}
 
-	uint64_t high_bit = 1ull << 63;
-	if ((response.handle & high_bit) == 0) {
+	if (response.handle.in_missing_set) {
 	  // it's an offset into the missing set
-	  version_t v = response.handle;
+	  version_t v = response.handle.index;
 	  dout(10) << " handle low/missing " << v << dendl;
-	  map<version_t, sobject_t>::iterator mp = missing.rmissing.lower_bound(v);
+	  map<version_t, hobject_t>::iterator mp = missing.rmissing.lower_bound(v);
 	  result = 0;
 	  while (sentries.size() < p->op.pgls.count) {
 	    if (mp == missing.rmissing.end()) {
 	      dout(10) << " handle finished low/missing, moving to high/ondisk" << dendl;
-	      response.handle = high_bit;
+	      response.handle.in_missing_set = false;
 	      break;
 	    }
 	    sentries.push_back(mp->second);
-	    response.handle = mp->first + 1;
+	    response.handle.index = mp->first + 1;
 	  }
 	}
 	if (sentries.size() < p->op.pgls.count &&
-	    (response.handle & high_bit)) {
+	    !response.handle.in_missing_set) {
 	  // it's a readdir cookie
-	  response.handle &= high_bit - 1ull;
 	  dout(10) << " handle high/missing " << response.handle << dendl;
+	  osr.flush();  // order wrt preceeding writes
 	  result = osd->store->collection_list_partial(coll, snapid,
 						       sentries, p->op.pgls.count - sentries.size(),
 						       &response.handle);
-	  response.handle |= high_bit;
+	  response.handle.in_missing_set = false;
 	}
 
 	if (result == 0) {
-          vector<sobject_t>::iterator iter;
+          vector<hobject_t>::iterator iter;
           for (iter = sentries.begin(); iter != sentries.end(); ++iter) {
 	    bool keep = true;
 	    // skip snapdir objects
@@ -378,10 +377,17 @@ void ReplicatedPG::calc_trim_to()
   }
 }
 
-ReplicatedPG::ReplicatedPG(OSD *o, PGPool *_pool, pg_t p, const sobject_t& oid, const sobject_t& ioid) : 
+ReplicatedPG::ReplicatedPG(OSD *o, PGPool *_pool, pg_t p, const hobject_t& oid, const hobject_t& ioid) : 
   PG(o, _pool, p, oid, ioid), snap_trimmer_machine(this)
 { 
   snap_trimmer_machine.initiate();
+}
+
+void ReplicatedPG::get_src_oloc(const object_t& oid, const object_locator_t& oloc, object_locator_t& src_oloc)
+{
+  src_oloc = oloc;
+  if (oloc.key.empty())
+    src_oloc.key = oid.name;
 }
 
 /** do_op - do an op
@@ -393,7 +399,7 @@ void ReplicatedPG::do_op(MOSDOp *op)
   if ((op->get_rmw_flags() & CEPH_OSD_FLAG_PGOP))
     return do_pg_op(op);
 
-  dout(10) << "do_op " << *op << dendl;
+  dout(10) << "do_op " << *op << (op->may_write() ? " may_write" : "") << dendl;
   if (finalizing_scrub && op->may_write()) {
     dout(20) << __func__ << ": waiting for scrub" << dendl;
     waiting_for_active.push_back(op);
@@ -405,9 +411,11 @@ void ReplicatedPG::do_op(MOSDOp *op)
   ObjectContext *obc;
   bool can_create = op->may_write();
   snapid_t snapid;
-  int r = find_object_context(op->get_oid(), op->get_object_locator(),
-			      op->get_snapid(), &obc, can_create, &snapid);
-
+  int r = find_object_context(hobject_t(op->get_oid(), 
+					op->get_object_locator().key,
+					op->get_snapid(), op->get_pg().ps()),
+			      op->get_object_locator(),
+			      &obc, can_create, &snapid);
   if (r) {
     if (r == -EAGAIN) {
       // If we're not the primary of this OSD, and we have
@@ -416,7 +424,8 @@ void ReplicatedPG::do_op(MOSDOp *op)
       if (is_primary() || (!(op->get_rmw_flags() & CEPH_OSD_FLAG_LOCALIZE_READS))) {
 	// missing the specific snap we need; requeue and wait.
 	assert(!can_create); // only happens on a read
-	sobject_t soid(op->get_oid(), snapid);
+	hobject_t soid(op->get_oid(), op->get_object_locator().key,
+		       snapid, op->get_pg().ps());
 	wait_for_missing_object(soid, op);
 	return;
       }
@@ -473,19 +482,25 @@ void ReplicatedPG::do_op(MOSDOp *op)
   dout(10) << "do_op mode now " << mode << dendl;
 
   // src_oids
-  map<sobject_t,ObjectContext*> src_obc;
+  map<hobject_t,ObjectContext*> src_obc;
   for (vector<OSDOp>::iterator p = op->ops.begin(); p != op->ops.end(); p++) {
     OSDOp& osd_op = *p;
+    object_locator_t src_oloc;
+    get_src_oloc(op->get_oid(), op->get_object_locator(), src_oloc);
+    hobject_t toid(osd_op.soid, src_oloc.key, op->get_pg().ps());
     if (osd_op.soid.oid.name.length()) {
-      if (!src_obc.count(osd_op.soid)) {
+      if (!src_obc.count(toid)) {
 	ObjectContext *sobc;
 	snapid_t ssnapid;
-	int r = find_object_context(osd_op.soid.oid, op->get_object_locator(), osd_op.soid.snap,
+
+	int r = find_object_context(hobject_t(toid.oid, src_oloc.key,
+					      toid.snap, op->get_pg().ps()),
+				    src_oloc,
 				    &sobc, false, &ssnapid);
 	if (r == -EAGAIN) {
 	  // missing the specific snap we need; requeue and wait.
-	  sobject_t soid(osd_op.soid.oid, ssnapid);
-	  wait_for_missing_object(soid, op);
+	  hobject_t wait_oid(osd_op.soid.oid, src_oloc.key, ssnapid, op->get_pg().ps());
+	  wait_for_missing_object(wait_oid, op);
 	} else if (r) {
 	  osd->reply_op_error(op, r);
 	} else if (is_degraded_object(sobc->obs.oi.soid)) { 
@@ -497,7 +512,7 @@ void ReplicatedPG::do_op(MOSDOp *op)
 		  << op->get_oid() << " oloc " << obc->obs.oi.oloc << dendl;
 	  osd->reply_op_error(op, -EINVAL);
 	} else {
-	  src_obc[osd_op.soid] = sobc;
+	  src_obc[toid] = sobc;
 	  continue;
 	}
 	// Error cleanup below
@@ -513,7 +528,7 @@ void ReplicatedPG::do_op(MOSDOp *op)
     return;
   }
 
-  const sobject_t& soid = obc->obs.oi.soid;
+  const hobject_t& soid = obc->obs.oi.soid;
   OpContext *ctx = new OpContext(op, op->get_reqid(), op->ops,
 				 &obc->obs, obc->ssc, 
 				 this);
@@ -549,7 +564,7 @@ void ReplicatedPG::do_op(MOSDOp *op)
       put_object_context(obc);
       put_object_contexts(src_obc);
       if (oldv <= last_update_ondisk) {
-	osd->reply_op_error(op, 0);
+	osd->reply_op_error(op, 0, oldv);
       } else {
 	dout(10) << " waiting for " << oldv << " to commit" << dendl;
 	waiting_for_ondisk[oldv].push_back(op);
@@ -587,15 +602,24 @@ void ReplicatedPG::do_op(MOSDOp *op)
   uint64_t old_size = obc->obs.oi.size;
   eversion_t old_version = obc->obs.oi.version;
 
-  // we are acker.
   if (op->may_read()) {
     dout(10) << " taking ondisk_read_lock" << dendl;
     obc->ondisk_read_lock();
   }
+  for (map<hobject_t,ObjectContext*>::iterator p = src_obc.begin(); p != src_obc.end(); ++p) {
+    dout(10) << " taking ondisk_read_lock for src " << p->first << dendl;
+    p->second->ondisk_read_lock();
+  }
+
   int result = prepare_transaction(ctx);
+
   if (op->may_read()) {
     dout(10) << " dropping ondisk_read_lock" << dendl;
     obc->ondisk_read_unlock();
+  }
+  for (map<hobject_t,ObjectContext*>::iterator p = src_obc.begin(); p != src_obc.end(); ++p) {
+    dout(10) << " dropping ondisk_read_lock for src " << p->first << dendl;
+    p->second->ondisk_read_unlock();
   }
 
   if (result == -EAGAIN) {
@@ -776,7 +800,7 @@ void ReplicatedPG::do_sub_op_reply(MOSDSubOpReply *r)
  * obs_to_trim */
 bool ReplicatedPG::get_obs_to_trim(snapid_t &snap_to_trim,
 				   coll_t &col_to_trim,
-				   vector<sobject_t> &obs_to_trim)
+				   vector<hobject_t> &obs_to_trim)
 {
   assert_locked();
   obs_to_trim.clear();
@@ -800,18 +824,22 @@ bool ReplicatedPG::get_obs_to_trim(snapid_t &snap_to_trim,
     return true;
   }
 
+  // flush pg ops to fs so we can rely on collection_list()
+  osr.flush();
+
   osd->store->collection_list(col_to_trim, obs_to_trim);
 
   return true;
 }
 
-ReplicatedPG::RepGather *ReplicatedPG::trim_object(const sobject_t &coid,
+ReplicatedPG::RepGather *ReplicatedPG::trim_object(const hobject_t &coid,
 						   const snapid_t &sn)
 {
   // load clone info
   bufferlist bl;
   ObjectContext *obc = 0;
-  int r = find_object_context(coid.oid, OLOC_BLANK, sn, &obc, false, NULL);
+  int r = find_object_context(hobject_t(coid.oid, coid.get_key(), sn, coid.hash),
+			      OLOC_BLANK, &obc, false, NULL);
   if (r == -ENOENT || coid.snap != obc->obs.oi.soid.snap) {
     if (obc) put_object_context(obc);
     return 0;
@@ -823,7 +851,7 @@ ReplicatedPG::RepGather *ReplicatedPG::trim_object(const sobject_t &coid,
 
   // get snap set context
   if (!obc->ssc)
-    obc->ssc = get_snapset_context(coid.oid, false);
+    obc->ssc = get_snapset_context(coid.oid, coid.get_key(), coid.hash, false);
   SnapSetContext *ssc = obc->ssc;
   assert(ssc);
   SnapSet& snapset = ssc->snapset;
@@ -920,7 +948,7 @@ ReplicatedPG::RepGather *ReplicatedPG::trim_object(const sobject_t &coid,
   // save head snapset
   dout(10) << coid << " new snapset " << snapset << dendl;
 
-  sobject_t snapoid(coid.oid, snapset.head_exists ? CEPH_NOSNAP:CEPH_SNAPDIR);
+  hobject_t snapoid(coid.oid, coid.get_key(), snapset.head_exists ? CEPH_NOSNAP:CEPH_SNAPDIR, coid.hash);
   ctx->snapset_obc = get_object_context(snapoid, coi.oloc, false);
   assert(ctx->snapset_obc->registered);
   if (snapset.clones.empty() && !snapset.head_exists) {
@@ -1099,7 +1127,7 @@ void ReplicatedPG::remove_watchers()
   dout(10) << "remove_watchers" << dendl;
 
   osd->watch_lock.Lock();
-  for (map<sobject_t, ObjectContext*>::iterator iter = object_contexts.begin();
+  for (map<hobject_t, ObjectContext*>::iterator iter = object_contexts.begin();
        iter != object_contexts.end();
        ++iter) {
     ObjectContext *obc = iter->second;
@@ -1125,7 +1153,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 
   bool maybe_created = false;
 
-  const sobject_t& soid = oi.soid;
+  const hobject_t& soid = oi.soid;
 
   ObjectStore::Transaction& t = ctx->op_t;
 
@@ -1151,7 +1179,9 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 
     ObjectContext *src_obc = 0;
     if (ceph_osd_op_type_multi(op.op)) {
-      src_obc = ctx->src_obc[osd_op.soid];
+      src_obc = ctx->src_obc[hobject_t(osd_op.soid, 
+				       ((MOSDOp *)ctx->op)->get_object_locator().key,
+				       soid.hash)];
       assert(src_obc);
     }
 
@@ -1672,8 +1702,10 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	  result = -EINVAL;
 	  break;
 	}
-	t.clone_range(coll, osd_op.soid, obs.oi.soid,
-		      op.clonerange.src_offset, op.clonerange.length, op.clonerange.offset);
+	t.clone_range(coll, src_obc->obs.oi.soid,
+		      obs.oi.soid, op.clonerange.src_offset,
+		      op.clonerange.length, op.clonerange.offset);
+		      
 
 	write_update_size_and_usage(ctx->delta_stats, oi, ssc->snapset, ctx->modified_ranges,
 				    op.clonerange.offset, op.clonerange.length, false);
@@ -2051,7 +2083,7 @@ inline void ReplicatedPG::_delete_head(OpContext *ctx)
   SnapSet& snapset = ctx->new_snapset;
   ObjectState& obs = ctx->new_obs;
   object_info_t& oi = obs.oi;
-  const sobject_t& soid = oi.soid;
+  const hobject_t& soid = oi.soid;
   ObjectStore::Transaction& t = ctx->op_t;
 
   if (obs.exists)
@@ -2082,7 +2114,7 @@ int ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
   SnapSet& snapset = ctx->new_snapset;
   ObjectState& obs = ctx->new_obs;
   object_info_t& oi = obs.oi;
-  const sobject_t& soid = oi.soid;
+  const hobject_t& soid = oi.soid;
   ObjectStore::Transaction& t = ctx->op_t;
   snapid_t snapid = (uint64_t)op.snap.snapid;
   snapid_t cloneid = 0;
@@ -2090,7 +2122,8 @@ int ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
   dout(10) << "_rollback_to " << soid << " snapid " << snapid << dendl;
 
   ObjectContext *rollback_to;
-  int ret = find_object_context(soid.oid, oi.oloc, snapid, &rollback_to, false, &cloneid);
+  int ret = find_object_context(hobject_t(soid.oid, oi.oloc.key, snapid, soid.hash), 
+				oi.oloc, &rollback_to, false, &cloneid);
   if (ret) {
     if (-ENOENT == ret) {
       // there's no snapshot here, or there's no object.
@@ -2102,7 +2135,7 @@ int ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
       /* a different problem, like degraded pool
        * with not-yet-restored object. We shouldn't have been able
        * to get here; recovery should have completed first! */
-      sobject_t rollback_target(soid.oid, cloneid);
+      hobject_t rollback_target(soid.oid, soid.get_key(), cloneid, soid.hash);
       assert(is_missing_object(rollback_target));
       dout(20) << "_rollback_to attempted to roll back to a missing object " 
 	       << rollback_target << " (requested snapid: ) " << snapid << dendl;
@@ -2112,7 +2145,7 @@ int ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
       assert(0);
     }
   } else { //we got our context, let's use it to do the rollback!
-    sobject_t& rollback_to_sobject = rollback_to->obs.oi.soid;
+    hobject_t& rollback_to_sobject = rollback_to->obs.oi.soid;
     if (is_degraded_object(rollback_to_sobject)) {
       dout(20) << "_rollback_to attempted to roll back to a degraded object " 
 	       << rollback_to_sobject << " (requested snapid: ) " << snapid << dendl;
@@ -2176,7 +2209,7 @@ int ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
 }
 
 void ReplicatedPG::_make_clone(ObjectStore::Transaction& t,
-			       const sobject_t& head, const sobject_t& coid,
+			       const hobject_t& head, const hobject_t& coid,
 			       object_info_t *poi)
 {
   bufferlist bv;
@@ -2193,7 +2226,7 @@ void ReplicatedPG::_make_clone(ObjectStore::Transaction& t,
 
 void ReplicatedPG::make_writeable(OpContext *ctx)
 {
-  const sobject_t& soid = ctx->obs->oi.soid;
+  const hobject_t& soid = ctx->obs->oi.soid;
   SnapContext& snapc = ctx->snapc;
   /*
   ObjectState& obs = ctx->new_obs;
@@ -2217,7 +2250,7 @@ void ReplicatedPG::make_writeable(OpContext *ctx)
       snapc.snaps.size() &&                 // there are snaps
       snapc.snaps[0] > ctx->new_snapset.seq) {  // existing object is old
     // clone
-    sobject_t coid = soid;
+    hobject_t coid = soid;
     coid.snap = snapc.seq;
     
     unsigned l;
@@ -2330,7 +2363,7 @@ void ReplicatedPG::do_osd_op_effects(OpContext *ctx)
     OSD::Session *session = (OSD::Session *)ctx->op->get_connection()->get_priv();
     ObjectContext *obc = ctx->obc;
     object_info_t& oi = ctx->new_obs.oi;
-    sobject_t& soid = oi.soid;
+    hobject_t& soid = oi.soid;
     entity_name_t entity = ctx->reqid.name;
 
     dout(10) << "do_osd_op_effects applying watch/notify effects on session " << session << dendl;
@@ -2461,7 +2494,7 @@ int ReplicatedPG::prepare_transaction(OpContext *ctx)
 {
   assert(!ctx->ops.empty());
   
-  const sobject_t& soid = ctx->obs->oi.soid;
+  const hobject_t& soid = ctx->obs->oi.soid;
 
   // we'll need this to log
   eversion_t old_version = ctx->obs->oi.version;
@@ -2539,7 +2572,7 @@ int ReplicatedPG::prepare_transaction(OpContext *ctx)
     ctx->op_t.setattr(coll, soid, SS_ATTR, bss);   
     if (!head_existed) {
       // if we logically recreated the head, remove old _snapdir object
-      sobject_t snapoid(soid.oid, CEPH_SNAPDIR);
+      hobject_t snapoid(soid.oid, soid.get_key(), CEPH_SNAPDIR, soid.hash);
 
       ctx->snapset_obc = get_object_context(snapoid, ctx->new_obs.oi.oloc, false);
       if (ctx->snapset_obc && ctx->snapset_obc->obs.exists) {
@@ -2556,7 +2589,7 @@ int ReplicatedPG::prepare_transaction(OpContext *ctx)
     }
   } else if (ctx->new_snapset.clones.size()) {
     // save snapset on _snap
-    sobject_t snapoid(soid.oid, CEPH_SNAPDIR);
+    hobject_t snapoid(soid.oid, soid.get_key(), CEPH_SNAPDIR, soid.hash);
     dout(10) << " final snapset " << ctx->new_snapset
 	     << " in " << snapoid << dendl;
     ctx->at_version.version++;
@@ -2802,7 +2835,8 @@ void ReplicatedPG::eval_repop(RepGather *repop)
 	  reply = new MOSDOpReply(op, 0, osd->osdmap->get_epoch(), 0);
 	reply->add_flags(CEPH_OSD_FLAG_ACK);
 	dout(10) << " sending ack on " << *repop << " " << reply << dendl;
-	osd->cluster_messenger->send_message(reply, op->get_connection());
+        assert(entity_name_t::TYPE_OSD != op->get_connection()->peer_type);
+	osd->client_messenger->send_message(reply, op->get_connection());
 	repop->sent_ack = true;
       }
 
@@ -2841,7 +2875,7 @@ void ReplicatedPG::issue_repop(RepGather *repop, utime_t now,
 			       eversion_t old_last_update, bool old_exists, uint64_t old_size, eversion_t old_version)
 {
   OpContext *ctx = repop->ctx;
-  const sobject_t& soid = ctx->obs->oi.soid;
+  const hobject_t& soid = ctx->obs->oi.soid;
   MOSDOp *op = (MOSDOp *)ctx->op;
 
   dout(7) << "issue_repop rep_tid " << repop->rep_tid
@@ -2979,11 +3013,11 @@ void ReplicatedPG::repop_ack(RepGather *repop, int result, int ack_type,
 // -------------------------------------------------------
 
 
-ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const sobject_t& soid,
+ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const hobject_t& soid,
 							      const object_locator_t& oloc,
 							      bool can_create)
 {
-  map<sobject_t, ObjectContext*>::iterator p = object_contexts.find(soid);
+  map<hobject_t, ObjectContext*>::iterator p = object_contexts.find(soid);
   ObjectContext *obc;
   if (p != object_contexts.end()) {
     obc = p->second;
@@ -3010,13 +3044,13 @@ ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const sobject_t& s
 
       SnapSetContext *ssc = NULL;
       if (can_create)
-	ssc = get_snapset_context(soid.oid, true);
+	ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, true);
       obc = new ObjectContext(oi, true, ssc);
     }
     register_object_context(obc);
 
     if (can_create && !obc->ssc)
-      obc->ssc = get_snapset_context(soid.oid, true);
+      obc->ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, true);
 
     if (r >= 0) {
       obc->obs.oi.decode(bv);
@@ -3044,41 +3078,41 @@ ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const sobject_t& s
 }
 
 
-int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_t& oloc,
-				      snapid_t snapid,
+int ReplicatedPG::find_object_context(const hobject_t& oid,
+				      const object_locator_t& oloc,
 				      ObjectContext **pobc,
 				      bool can_create,
 				      snapid_t *psnapid)
 {
   // want the head?
-  sobject_t head(oid, CEPH_NOSNAP);
-  if (snapid == CEPH_NOSNAP) {
+  hobject_t head(oid.oid, oid.get_key(), CEPH_NOSNAP, oid.hash);
+  if (oid.snap == CEPH_NOSNAP) {
     ObjectContext *obc = get_object_context(head, oloc, can_create);
     if (!obc)
       return -ENOENT;
-    dout(10) << "find_object_context " << oid << " @" << snapid << dendl;
+    dout(10) << "find_object_context " << oid << " @" << oid.snap << dendl;
     *pobc = obc;
 
     if (can_create && !obc->ssc)
-      obc->ssc = get_snapset_context(oid, true);
+      obc->ssc = get_snapset_context(oid.oid, oid.get_key(), oid.hash, true);
 
     return 0;
   }
 
   // we want a snap
-  SnapSetContext *ssc = get_snapset_context(oid, can_create);
+  SnapSetContext *ssc = get_snapset_context(oid.oid, oid.get_key(), oid.hash, can_create);
   if (!ssc)
     return -ENOENT;
 
-  dout(10) << "find_object_context " << oid << " @" << snapid
+  dout(10) << "find_object_context " << oid << " @" << oid.snap
 	   << " snapset " << ssc->snapset << dendl;
  
   // head?
-  if (snapid > ssc->snapset.seq) {
+  if (oid.snap > ssc->snapset.seq) {
     if (ssc->snapset.head_exists) {
       ObjectContext *obc = get_object_context(head, oloc, false);
       dout(10) << "find_object_context  " << head
-	       << " want " << snapid << " > snapset seq " << ssc->snapset.seq
+	       << " want " << oid.snap << " > snapset seq " << ssc->snapset.seq
 	       << " -- HIT " << obc->obs
 	       << dendl;
       if (!obc->ssc)
@@ -3091,7 +3125,7 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
       return 0;
     }
     dout(10) << "find_object_context  " << head
-	     << " want " << snapid << " > snapset seq " << ssc->snapset.seq
+	     << " want " << oid.snap << " > snapset seq " << ssc->snapset.seq
 	     << " but head dne -- DNE"
 	     << dendl;
     put_snapset_context(ssc);
@@ -3101,14 +3135,14 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
   // which clone would it be?
   unsigned k = 0;
   while (k < ssc->snapset.clones.size() &&
-	 ssc->snapset.clones[k] < snapid)
+	 ssc->snapset.clones[k] < oid.snap)
     k++;
   if (k == ssc->snapset.clones.size()) {
-    dout(10) << "find_object_context  no clones with last >= snapid " << snapid << " -- DNE" << dendl;
+    dout(10) << "find_object_context  no clones with last >= oid.snap " << oid.snap << " -- DNE" << dendl;
     put_snapset_context(ssc);
     return -ENOENT;
   }
-  sobject_t soid(oid, ssc->snapset.clones[k]);
+  hobject_t soid(oid.oid, oid.get_key(), ssc->snapset.clones[k], oid.hash);
 
   put_snapset_context(ssc); // we're done with ssc
   ssc = 0;
@@ -3126,14 +3160,14 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
   dout(20) << "find_object_context  " << soid << " snaps " << obc->obs.oi.snaps << dendl;
   snapid_t first = obc->obs.oi.snaps[obc->obs.oi.snaps.size()-1];
   snapid_t last = obc->obs.oi.snaps[0];
-  if (first <= snapid) {
+  if (first <= oid.snap) {
     dout(20) << "find_object_context  " << soid << " [" << first << "," << last
-	     << "] contains " << snapid << " -- HIT " << obc->obs << dendl;
+	     << "] contains " << oid.snap << " -- HIT " << obc->obs << dendl;
     *pobc = obc;
     return 0;
   } else {
     dout(20) << "find_object_context  " << soid << " [" << first << "," << last
-	     << "] does not contain " << snapid << " -- DNE" << dendl;
+	     << "] does not contain " << oid.snap << " -- DNE" << dendl;
     put_object_context(obc);
     return -ENOENT;
   }
@@ -3165,14 +3199,17 @@ void ReplicatedPG::put_object_context(ObjectContext *obc)
   }
 }
 
-void ReplicatedPG::put_object_contexts(map<sobject_t,ObjectContext*>& obcv)
+void ReplicatedPG::put_object_contexts(map<hobject_t,ObjectContext*>& obcv)
 {
-  for (map<sobject_t,ObjectContext*>::iterator p = obcv.begin(); p != obcv.end(); ++p)
+  for (map<hobject_t,ObjectContext*>::iterator p = obcv.begin(); p != obcv.end(); ++p)
     put_object_context(p->second);
   obcv.clear();
 }
 
-ReplicatedPG::SnapSetContext *ReplicatedPG::get_snapset_context(const object_t& oid, bool can_create)
+ReplicatedPG::SnapSetContext *ReplicatedPG::get_snapset_context(const object_t& oid,
+								const string& key,
+								ps_t seed,
+								bool can_create)
 {
   SnapSetContext *ssc;
   map<object_t, SnapSetContext*>::iterator p = snapset_contexts.find(oid);
@@ -3180,11 +3217,11 @@ ReplicatedPG::SnapSetContext *ReplicatedPG::get_snapset_context(const object_t& 
     ssc = p->second;
   } else {
     bufferlist bv;
-    sobject_t head(oid, CEPH_NOSNAP);
+    hobject_t head(oid, key, CEPH_NOSNAP, seed);
     int r = osd->store->getattr(coll, head, SS_ATTR, bv);
     if (r < 0) {
       // try _snapset
-      sobject_t snapdir(oid, CEPH_SNAPDIR);
+      hobject_t snapdir(oid, key, CEPH_SNAPDIR, seed);
       r = osd->store->getattr(coll, snapdir, SS_ATTR, bv);
       if (r < 0 && !can_create)
 	return NULL;
@@ -3220,7 +3257,7 @@ void ReplicatedPG::put_snapset_context(SnapSetContext *ssc)
 
 void ReplicatedPG::sub_op_modify(MOSDSubOp *op)
 {
-  const sobject_t& soid = op->poid;
+  const hobject_t& soid = op->poid;
 
   const char *opname;
   if (op->noop)
@@ -3414,10 +3451,10 @@ void ReplicatedPG::sub_op_modify_reply(MOSDSubOpReply *r)
 
 // ===========================================================
 
-void ReplicatedPG::calc_head_subsets(SnapSet& snapset, const sobject_t& head,
+void ReplicatedPG::calc_head_subsets(SnapSet& snapset, const hobject_t& head,
 				     Missing& missing,
 				     interval_set<uint64_t>& data_subset,
-				     map<sobject_t, interval_set<uint64_t> >& clone_subsets)
+				     map<hobject_t, interval_set<uint64_t> >& clone_subsets)
 {
   dout(10) << "calc_head_subsets " << head
 	   << " clone_overlap " << snapset.clone_overlap << dendl;
@@ -3431,7 +3468,7 @@ void ReplicatedPG::calc_head_subsets(SnapSet& snapset, const sobject_t& head,
     prev.insert(0, st.st_size);    
   
   for (int j=snapset.clones.size()-1; j>=0; j--) {
-    sobject_t c = head;
+    hobject_t c = head;
     c.snap = snapset.clones[j];
     prev.intersection_of(snapset.clone_overlap[snapset.clones[j]]);
     if (!missing.is_missing(c)) {
@@ -3455,10 +3492,10 @@ void ReplicatedPG::calc_head_subsets(SnapSet& snapset, const sobject_t& head,
 	   << "  clone_subsets " << clone_subsets << dendl;
 }
 
-void ReplicatedPG::calc_clone_subsets(SnapSet& snapset, const sobject_t& soid,
+void ReplicatedPG::calc_clone_subsets(SnapSet& snapset, const hobject_t& soid,
 				      Missing& missing,
 				      interval_set<uint64_t>& data_subset,
-				      map<sobject_t, interval_set<uint64_t> >& clone_subsets)
+				      map<hobject_t, interval_set<uint64_t> >& clone_subsets)
 {
   dout(10) << "calc_clone_subsets " << soid
 	   << " clone_overlap " << snapset.clone_overlap << dendl;
@@ -3476,7 +3513,7 @@ void ReplicatedPG::calc_clone_subsets(SnapSet& snapset, const sobject_t& soid,
   if (size)
     prev.insert(0, size);    
   for (int j=i-1; j>=0; j--) {
-    sobject_t c = soid;
+    hobject_t c = soid;
     c.snap = snapset.clones[j];
     prev.intersection_of(snapset.clone_overlap[snapset.clones[j]]);
     if (!missing.is_missing(c)) {
@@ -3495,7 +3532,7 @@ void ReplicatedPG::calc_clone_subsets(SnapSet& snapset, const sobject_t& soid,
   if (size)
     next.insert(0, size);    
   for (unsigned j=i+1; j<snapset.clones.size(); j++) {
-    sobject_t c = soid;
+    hobject_t c = soid;
     c.snap = snapset.clones[j];
     next.intersection_of(snapset.clone_overlap[snapset.clones[j-1]]);
     if (!missing.is_missing(c)) {
@@ -3531,12 +3568,12 @@ void ReplicatedPG::calc_clone_subsets(SnapSet& snapset, const sobject_t& soid,
  */
 enum { PULL_NONE, PULL_OTHER, PULL_YES };
 
-int ReplicatedPG::pull(const sobject_t& soid)
+int ReplicatedPG::pull(const hobject_t& soid)
 {
   eversion_t v = missing.missing[soid].need;
 
   int fromosd = -1;
-  map<sobject_t,set<int> >::iterator q = missing_loc.find(soid);
+  map<hobject_t,set<int> >::iterator q = missing_loc.find(soid);
   if (q != missing_loc.end()) {
     for (set<int>::iterator p = q->second.begin();
 	 p != q->second.end();
@@ -3560,14 +3597,14 @@ int ReplicatedPG::pull(const sobject_t& soid)
 	  << " from osd" << fromosd
 	  << dendl;
 
-  map<sobject_t, interval_set<uint64_t> > clone_subsets;
+  map<hobject_t, interval_set<uint64_t> > clone_subsets;
   interval_set<uint64_t> data_subset;
   bool need_size = false;
 
   // is this a snapped object?  if so, consult the snapset.. we may not need the entire object!
   if (soid.snap && soid.snap < CEPH_NOSNAP) {
     // do we have the head and/or snapdir?
-    sobject_t head = soid;
+    hobject_t head = soid;
     head.snap = CEPH_NOSNAP;
     if (missing.is_missing(head)) {
       if (pulling.count(head)) {
@@ -3594,7 +3631,7 @@ int ReplicatedPG::pull(const sobject_t& soid)
     }
 
     // check snapset
-    SnapSetContext *ssc = get_snapset_context(soid.oid, false);
+    SnapSetContext *ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, false);
     dout(10) << " snapset " << ssc->snapset << dendl;
     calc_clone_subsets(ssc->snapset, soid, missing,
 		       data_subset, clone_subsets);
@@ -3629,7 +3666,7 @@ int ReplicatedPG::pull(const sobject_t& soid)
   return PULL_YES;
 }
 
-void ReplicatedPG::send_pull_op(const sobject_t& soid, eversion_t v, bool first,
+void ReplicatedPG::send_pull_op(const hobject_t& soid, eversion_t v, bool first,
 				const interval_set<uint64_t>& data_subset, int fromosd)
 {
   // send op
@@ -3662,19 +3699,19 @@ void ReplicatedPG::send_pull_op(const sobject_t& soid, eversion_t v, bool first,
  * intelligently push an object to a replica.  make use of existing
  * clones/heads and dup data ranges where possible.
  */
-void ReplicatedPG::push_to_replica(ObjectContext *obc, const sobject_t& soid, int peer)
+void ReplicatedPG::push_to_replica(ObjectContext *obc, const hobject_t& soid, int peer)
 {
   const object_info_t& oi = obc->obs.oi;
   uint64_t size = obc->obs.oi.size;
 
   dout(10) << "push_to_replica " << soid << " v" << oi.version << " size " << size << " to osd" << peer << dendl;
 
-  map<sobject_t, interval_set<uint64_t> > clone_subsets;
+  map<hobject_t, interval_set<uint64_t> > clone_subsets;
   interval_set<uint64_t> data_subset;
   
   // are we doing a clone on the replica?
   if (soid.snap && soid.snap < CEPH_NOSNAP) {	
-    sobject_t head = soid;
+    hobject_t head = soid;
     head.snap = CEPH_NOSNAP;
     if (peer_missing[peer].is_missing(head) &&
 	peer_missing[peer].have_old(head) == oi.prior_version) {
@@ -3682,7 +3719,7 @@ void ReplicatedPG::push_to_replica(ObjectContext *obc, const sobject_t& soid, in
 	       << " v" << oi.prior_version 
 	       << ", pushing " << soid << " attrs as a clone op" << dendl;
       interval_set<uint64_t> data_subset;
-      map<sobject_t, interval_set<uint64_t> > clone_subsets;
+      map<hobject_t, interval_set<uint64_t> > clone_subsets;
       if (size)
 	clone_subsets[head].insert(0, size);
       push_start(soid, peer, size, oi.version, data_subset, clone_subsets);
@@ -3695,14 +3732,14 @@ void ReplicatedPG::push_to_replica(ObjectContext *obc, const sobject_t& soid, in
       dout(15) << "push_to_replica missing head " << head << ", pushing raw clone" << dendl;
       return push_start(soid, peer);
     }
-    sobject_t snapdir = head;
+    hobject_t snapdir = head;
     snapdir.snap = CEPH_SNAPDIR;
     if (missing.is_missing(snapdir)) {
       dout(15) << "push_to_replica missing snapdir " << snapdir << ", pushing raw clone" << dendl;
       return push_start(snapdir, peer);
     }
     
-    SnapSetContext *ssc = get_snapset_context(soid.oid, false);
+    SnapSetContext *ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, false);
     dout(15) << "push_to_replica snapset is " << ssc->snapset << dendl;
     calc_clone_subsets(ssc->snapset, soid, peer_missing[peer],
 		       data_subset, clone_subsets);
@@ -3710,7 +3747,7 @@ void ReplicatedPG::push_to_replica(ObjectContext *obc, const sobject_t& soid, in
   } else if (soid.snap == CEPH_NOSNAP) {
     // pushing head or unversioned object.
     // base this on partially on replica's clones?
-    SnapSetContext *ssc = get_snapset_context(soid.oid, false);
+    SnapSetContext *ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, false);
     dout(15) << "push_to_replica snapset is " << ssc->snapset << dendl;
     calc_head_subsets(ssc->snapset, soid, peer_missing[peer], data_subset, clone_subsets);
     put_snapset_context(ssc);
@@ -3719,7 +3756,7 @@ void ReplicatedPG::push_to_replica(ObjectContext *obc, const sobject_t& soid, in
   push_start(soid, peer, size, oi.version, data_subset, clone_subsets);
 }
 
-void ReplicatedPG::push_start(const sobject_t& soid, int peer)
+void ReplicatedPG::push_start(const hobject_t& soid, int peer)
 {
   struct stat st;
   int r = osd->store->stat(coll, soid, &st);
@@ -3731,16 +3768,16 @@ void ReplicatedPG::push_start(const sobject_t& soid, int peer)
   object_info_t oi(bl);
 
   interval_set<uint64_t> data_subset;
-  map<sobject_t, interval_set<uint64_t> > clone_subsets;
+  map<hobject_t, interval_set<uint64_t> > clone_subsets;
   data_subset.insert(0, size);
 
   push_start(soid, peer, size, oi.version, data_subset, clone_subsets);
 }
 
-void ReplicatedPG::push_start(const sobject_t& soid, int peer,
+void ReplicatedPG::push_start(const hobject_t& soid, int peer,
 			      uint64_t size, eversion_t version,
 			      interval_set<uint64_t> &data_subset,
-			      map<sobject_t, interval_set<uint64_t> >& clone_subsets)
+			      map<hobject_t, interval_set<uint64_t> >& clone_subsets)
 {
   // take note.
   push_info_t *pi = &pushing[soid][peer];
@@ -3762,10 +3799,10 @@ void ReplicatedPG::push_start(const sobject_t& soid, int peer,
  * push - send object to a peer
  */
 
-int ReplicatedPG::send_push_op(const sobject_t& soid, eversion_t version, int peer, 
+int ReplicatedPG::send_push_op(const hobject_t& soid, eversion_t version, int peer, 
 			       uint64_t size, bool first, bool complete,
 			       interval_set<uint64_t> &data_subset,
-			       map<sobject_t, interval_set<uint64_t> >& clone_subsets)
+			       map<hobject_t, interval_set<uint64_t> >& clone_subsets)
 {
   // read data+attrs
   bufferlist bl;
@@ -3829,7 +3866,7 @@ int ReplicatedPG::send_push_op(const sobject_t& soid, eversion_t version, int pe
   return 0;
 }
 
-void ReplicatedPG::send_push_op_blank(const sobject_t& soid, int peer)
+void ReplicatedPG::send_push_op_blank(const hobject_t& soid, int peer)
 {
   // send a blank push back to the primary
   osd_reqid_t rid;
@@ -3847,7 +3884,7 @@ void ReplicatedPG::sub_op_push_reply(MOSDSubOpReply *reply)
   dout(10) << "sub_op_push_reply from " << reply->get_source() << " " << *reply << dendl;
   
   int peer = reply->get_source().num();
-  const sobject_t& soid = reply->get_poid();
+  const hobject_t& soid = reply->get_poid();
   
   if (pushing.count(soid) == 0) {
     dout(10) << "huh, i wasn't pushing " << soid << " to osd" << peer
@@ -3905,7 +3942,7 @@ void ReplicatedPG::sub_op_push_reply(MOSDSubOpReply *reply)
  */
 void ReplicatedPG::sub_op_pull(MOSDSubOp *op)
 {
-  const sobject_t soid = op->poid;
+  const hobject_t soid = op->poid;
 
   dout(7) << "op_pull " << soid << " v " << op->version
           << " from " << op->get_source()
@@ -3990,7 +4027,7 @@ void ReplicatedPG::_applied_pushed_object(ObjectStore::Transaction *t, ObjectCon
  */
 void ReplicatedPG::sub_op_push(MOSDSubOp *op)
 {
-  const sobject_t& soid = op->poid;
+  const hobject_t& soid = op->poid;
   eversion_t v = op->version;
   OSDOp& push = op->ops[0];
 
@@ -4011,7 +4048,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
   }
 
   interval_set<uint64_t> data_subset;
-  map<sobject_t, interval_set<uint64_t> > clone_subsets;
+  map<hobject_t, interval_set<uint64_t> > clone_subsets;
 
   bufferlist data;
   op->claim_data(data);
@@ -4054,7 +4091,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
 
     if (soid.snap && soid.snap < CEPH_NOSNAP) {
       // clone.  make sure we have enough data.
-      SnapSetContext *ssc = get_snapset_context(soid.oid, false);
+      SnapSetContext *ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, false);
       assert(ssc);
 
       clone_subsets.clear();   // forget what pusher said; recalculate cloning.
@@ -4160,7 +4197,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
     }
 
     // clone bits
-    for (map<sobject_t, interval_set<uint64_t> >::const_iterator p = clone_subsets.begin();
+    for (map<hobject_t, interval_set<uint64_t> >::const_iterator p = clone_subsets.begin();
 	 p != clone_subsets.end();
 	 ++p)
     {
@@ -4300,7 +4337,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
       waiting_for_missing_object.erase(soid);
     } else {
       dout(20) << " no waiters on " << soid << dendl;
-      /*for (hash_map<sobject_t,list<class Message*> >::iterator p = waiting_for_missing_object.begin();
+      /*for (hash_map<hobject_t,list<class Message*> >::iterator p = waiting_for_missing_object.begin();
 	 p != waiting_for_missing_object.end();
 	 p++)
       dout(20) << "   " << p->first << dendl;
@@ -4313,9 +4350,9 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
 
 void ReplicatedPG::_failed_push(MOSDSubOp *op)
 {
-  const sobject_t& soid = op->poid;
+  const hobject_t& soid = op->poid;
   int from = op->get_source().num();
-  map<sobject_t,set<int> >::iterator p = missing_loc.find(soid);
+  map<hobject_t,set<int> >::iterator p = missing_loc.find(soid);
   if (p != missing_loc.end()) {
     dout(0) << "_failed_push " << soid << " from osd" << from
 	    << ", reps on " << p->second << dendl;
@@ -4435,7 +4472,7 @@ void ReplicatedPG::_clear_recovery_state()
 
 void ReplicatedPG::check_recovery_op_pulls(const OSDMap *osdmap)
 {
-  for (map<int, set<sobject_t> >::iterator j = pull_from_peer.begin();
+  for (map<int, set<hobject_t> >::iterator j = pull_from_peer.begin();
        j != pull_from_peer.end();
        ) {
     if (osdmap->is_up(j->first)) {
@@ -4445,7 +4482,7 @@ void ReplicatedPG::check_recovery_op_pulls(const OSDMap *osdmap)
     dout(10) << "Reseting pulls from osd" << j->first
 	     << ", osdmap has it marked down" << dendl;
     
-    for (set<sobject_t>::iterator i = j->second.begin();
+    for (set<hobject_t>::iterator i = j->second.begin();
 	 i != j->second.end();
 	 ++i) {
       assert(pulling.count(*i) == 1);
@@ -4520,9 +4557,9 @@ int ReplicatedPG::recover_primary(int max)
   int started = 0;
   int skipped = 0;
 
-  map<version_t, sobject_t>::iterator p = missing.rmissing.lower_bound(log.last_requested);
+  map<version_t, hobject_t>::iterator p = missing.rmissing.lower_bound(log.last_requested);
   while (p != missing.rmissing.end()) {
-    sobject_t soid;
+    hobject_t soid;
     version_t v = p->first;
 
     if (log.objects.count(p->second)) {
@@ -4536,7 +4573,7 @@ int ReplicatedPG::recover_primary(int max)
     Missing::item& item = missing.missing[p->second];
     p++;
 
-    sobject_t head = soid;
+    hobject_t head = soid;
     head.snap = CEPH_NOSNAP;
 
     bool unfound = (missing_loc.find(soid) == missing_loc.end());
@@ -4615,7 +4652,7 @@ int ReplicatedPG::recover_primary(int max)
   return started;
 }
 
-int ReplicatedPG::recover_object_replicas(const sobject_t& soid, eversion_t v)
+int ReplicatedPG::recover_object_replicas(const hobject_t& soid, eversion_t v)
 {
   dout(10) << "recover_object_replicas " << soid << dendl;
 
@@ -4679,10 +4716,10 @@ int ReplicatedPG::recover_replicas(int max)
 
     // oldest first!
     const Missing &m(pm->second);
-    for (map<version_t, sobject_t>::const_iterator p = m.rmissing.begin();
+    for (map<version_t, hobject_t>::const_iterator p = m.rmissing.begin();
 	   p != m.rmissing.end() && started < max;
 	   ++p) {
-      const sobject_t soid(p->second);
+      const hobject_t soid(p->second);
 
       if (pushing.count(soid)) {
 	dout(10) << __func__ << ": already pushing " << soid << dendl;
@@ -4698,7 +4735,7 @@ int ReplicatedPG::recover_replicas(int max)
       }
 
       dout(10) << __func__ << ": recover_object_replicas(" << soid << ")" << dendl;
-      map<sobject_t,Missing::item>::const_iterator p = m.missing.find(soid);
+      map<hobject_t,Missing::item>::const_iterator p = m.missing.find(soid);
       started += recover_object_replicas(soid, p->second.need);
     }
   }
@@ -4706,7 +4743,7 @@ int ReplicatedPG::recover_replicas(int max)
   return started;
 }
 
-void ReplicatedPG::remove_object_with_snap_hardlinks(ObjectStore::Transaction& t, const sobject_t& soid)
+void ReplicatedPG::remove_object_with_snap_hardlinks(ObjectStore::Transaction& t, const hobject_t& soid)
 {
   t.remove(coll, soid);
   if (soid.snap < CEPH_MAXSNAP) {
@@ -4734,14 +4771,12 @@ void ReplicatedPG::clean_up_local(ObjectStore::Transaction& t)
 
   if (log.backlog) {
 
-    // FIXME: sloppy pobject vs object conversions abound!  ***
-    
     // be thorough.
-    vector<sobject_t> ls;
+    vector<hobject_t> ls;
     osd->store->collection_list(coll, ls);
 
-    set<sobject_t> s;   
-    for (vector<sobject_t>::iterator i = ls.begin();
+    set<hobject_t> s;   
+    for (vector<hobject_t>::iterator i = ls.begin();
          i != ls.end();
          i++)
       if (i->snap == CEPH_NOSNAP)
@@ -4749,7 +4784,7 @@ void ReplicatedPG::clean_up_local(ObjectStore::Transaction& t)
 
     dout(10) << " " << s.size() << " local objects" << dendl;
 
-    set<sobject_t> did;
+    set<hobject_t> did;
     for (list<Log::Entry>::reverse_iterator p = log.log.rbegin();
          p != log.log.rend();
          p++) {
@@ -4769,7 +4804,7 @@ void ReplicatedPG::clean_up_local(ObjectStore::Transaction& t)
       }
     }
 
-    for (set<sobject_t>::iterator i = s.begin(); 
+    for (set<hobject_t>::iterator i = s.begin(); 
          i != s.end();
          i++) {
       dout(10) << " deleting stray " << *i << dendl;
@@ -4778,7 +4813,7 @@ void ReplicatedPG::clean_up_local(ObjectStore::Transaction& t)
 
   } else {
     // just scan the log.
-    set<sobject_t> did;
+    set<hobject_t> did;
     for (list<Log::Entry>::reverse_iterator p = log.log.rbegin();
          p != log.log.rend();
          p++) {
@@ -4813,7 +4848,7 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
   const char *mode = repair ? "repair":"scrub";
 
   // traverse in reverse order.
-  sobject_t head;
+  hobject_t head;
   SnapSet snapset;
   vector<snapid_t>::reverse_iterator curclone;
 
@@ -4821,10 +4856,10 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
 
   bufferlist last_data;
 
-  for (map<sobject_t,ScrubMap::object>::reverse_iterator p = scrubmap.objects.rbegin(); 
+  for (map<hobject_t,ScrubMap::object>::reverse_iterator p = scrubmap.objects.rbegin(); 
        p != scrubmap.objects.rend(); 
        p++) {
-    const sobject_t& soid = p->first;
+    const hobject_t& soid = p->first;
     object_stat_sum_t stat;
     stat.num_objects++;
 
@@ -4842,14 +4877,14 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
       ::decode(snapset, blp);
 
       // did we finish the last oid?
-      if (head != sobject_t()) {
+      if (head != hobject_t()) {
 	osd->clog.error() << "Missing clone(s) for " << head << "\n";
 	errors++;
       }
       
       // what will be next?
       if (snapset.clones.empty())
-	head = sobject_t();  // no clones.
+	head = hobject_t();  // no clones.
       else {
 	curclone = snapset.clones.rbegin();
 	head = p->first;
@@ -4880,6 +4915,13 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
     bv.push_back(p->second.attrs[OI_ATTR]);
     object_info_t oi(bv);
 
+    if (oi.size != p->second.size) {
+      derr << "on disk size (" << p->second.size
+	   << ") does not match object info size (" << oi.size
+	   << ") for " << soid << dendl;
+      ++errors;
+    }
+
     dout(20) << mode << "  " << soid << " " << oi << dendl;
 
     stat.num_bytes += p->second.size;
@@ -4897,7 +4939,7 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
       }
     } else if (soid.snap) {
       // it's a clone
-      assert(head != sobject_t());
+      assert(head != hobject_t());
 
       stat.num_object_clones++;
       
@@ -4913,7 +4955,7 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
 	curclone++;
 
       if (curclone == snapset.clones.rend())
-	head = sobject_t();
+	head = hobject_t();
 
     } else {
       // it's unversioned.
@@ -5012,7 +5054,7 @@ boost::statechart::result ReplicatedPG::NotTrimming::react(const SnapTrim&)
   }
 
   // Primary trimming
-  vector<sobject_t> &obs_to_trim = context<SnapTrimmer>().obs_to_trim;
+  vector<hobject_t> &obs_to_trim = context<SnapTrimmer>().obs_to_trim;
   snapid_t &snap_to_trim = context<SnapTrimmer>().snap_to_trim;
   coll_t &col_to_trim = context<SnapTrimmer>().col_to_trim;
   if (!pg->get_obs_to_trim(snap_to_trim,
@@ -5071,10 +5113,14 @@ boost::statechart::result ReplicatedPG::RepColTrim::react(const SnapTrim&)
   coll_t col_to_trim(pg->info.pgid, snap_to_trim);
   to_trim.erase(snap_to_trim);
   
-  vector<sobject_t> obs_to_trim;
+  // flush all operations to fs so we can rely on collection_list
+  // below.
+  pg->osr.flush();
+
+  vector<hobject_t> obs_to_trim;
   pg->osd->store->collection_list(col_to_trim, obs_to_trim);
   ObjectStore::Transaction *t = new ObjectStore::Transaction;
-  for (vector<sobject_t>::iterator i = obs_to_trim.begin();
+  for (vector<hobject_t>::iterator i = obs_to_trim.begin();
        i != obs_to_trim.end();
        ++i) {
     t->collection_remove(col_to_trim, *i);
@@ -5104,7 +5150,7 @@ boost::statechart::result ReplicatedPG::TrimmingObjects::react(const SnapTrim&)
 {
   dout(10) << "TrimmingObjects react" << dendl;
   ReplicatedPG *pg = context< SnapTrimmer >().pg;
-  vector<sobject_t> &obs_to_trim = context<SnapTrimmer>().obs_to_trim;
+  vector<hobject_t> &obs_to_trim = context<SnapTrimmer>().obs_to_trim;
   snapid_t &snap_to_trim = context<SnapTrimmer>().snap_to_trim;
   set<RepGather *> &repops = context<SnapTrimmer>().repops;
 

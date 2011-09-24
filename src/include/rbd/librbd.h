@@ -26,7 +26,7 @@ extern "C" {
 
 #define LIBRBD_VER_MAJOR 0
 #define LIBRBD_VER_MINOR 1
-#define LIBRBD_VER_EXTRA 0
+#define LIBRBD_VER_EXTRA 1
 
 #define LIBRBD_VERSION(maj, min, extra) ((maj << 16) + (min << 8) + extra)
 
@@ -36,6 +36,8 @@ extern "C" {
 
 typedef void *rbd_snap_t;
 typedef void *rbd_image_t;
+
+typedef int (*librbd_progress_fn_t)(uint64_t offset, uint64_t total, void *ptr);
 
 typedef struct {
   uint64_t id;
@@ -62,13 +64,19 @@ void rbd_version(int *major, int *minor, int *extra);
 int rbd_list(rados_ioctx_t io, char *names, size_t *size);
 int rbd_create(rados_ioctx_t io, const char *name, uint64_t size, int *order);
 int rbd_remove(rados_ioctx_t io, const char *name);
-int rbd_copy(rados_ioctx_t src_io_ctx, const char *srcname, rados_ioctx_t dest_io_ctx, const char *destname);
+int rbd_remove_with_progress(rados_ioctx_t io, const char *name,
+			     librbd_progress_fn_t cb, void *cbdata);
 int rbd_rename(rados_ioctx_t src_io_ctx, const char *srcname, const char *destname);
 
 int rbd_open(rados_ioctx_t io, const char *name, rbd_image_t *image, const char *snap_name);
 int rbd_close(rbd_image_t image);
 int rbd_resize(rbd_image_t image, uint64_t size);
+int rbd_resize_with_progress(rbd_image_t image, uint64_t size,
+			     librbd_progress_fn_t cb, void *cbdata);
 int rbd_stat(rbd_image_t image, rbd_image_info_t *info, size_t infosize);
+int rbd_copy(rbd_image_t image, rados_ioctx_t dest_io_ctx, const char *destname);
+int rbd_copy_with_progress(rbd_image_t image, rados_ioctx_t dest_p, const char *destname,
+			   librbd_progress_fn_t cb, void *cbdata);
 
 /* snapshots */
 int rbd_snap_list(rbd_image_t image, rbd_snap_info_t *snaps, int *max_snaps);
@@ -76,6 +84,8 @@ void rbd_snap_list_end(rbd_snap_info_t *snaps);
 int rbd_snap_create(rbd_image_t image, const char *snapname);
 int rbd_snap_remove(rbd_image_t image, const char *snapname);
 int rbd_snap_rollback(rbd_image_t image, const char *snapname);
+int rbd_snap_rollback_with_progress(rbd_image_t image, const char *snapname,
+				    librbd_progress_fn_t cb, void *cbdata);
 int rbd_snap_set(rbd_image_t image, const char *snapname);
 
 /* I/O */
@@ -91,6 +101,7 @@ int rbd_aio_create_completion(void *cb_arg, rbd_callback_t complete_cb, rbd_comp
 int rbd_aio_wait_for_complete(rbd_completion_t c);
 ssize_t rbd_aio_get_return_value(rbd_completion_t c);
 void rbd_aio_release(rbd_completion_t c);
+int rbd_flush(rbd_image_t image);
 
 #ifdef __cplusplus
 }

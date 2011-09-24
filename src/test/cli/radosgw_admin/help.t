@@ -15,22 +15,23 @@
     buckets list               list buckets
     bucket link                link bucket to specified user
     bucket unlink              unlink bucket from specified user
+    bucket stats               returns bucket statistics
     pool info                  show pool information
     pool create                generate pool information (requires bucket)
     policy                     read bucket/object policy
     log show                   dump a log from specific object or (bucket + date
-                               + pool-id)
+                               + bucket-id)
     temp remove                remove temporary objects that were created up to
                                specified date (and optional time)
   options:
      --uid=<id>                user id
      --subuser=<name>          subuser name
      --access-key=<key>        S3 access key
-     --os-user=<group:name>    OpenStack user
+     --swift-user=<group:name> Swift user
      --email=<email>
      --auth_uid=<auid>         librados uid
      --secret=<key>            S3 key
-     --os-secret=<key>         OpenStack key
+     --swift-secret=<key>      Swift key
      --gen-access-key          generate random access key
      --gen-secret              generate random secret key
      --access=<access>         Set access permissions for sub-user, should be one
@@ -40,7 +41,7 @@
      --object=<object>
      --date=<yyyy-mm-dd>
      --time=<HH:MM:SS>
-     --pool-id=<pool-id>
+     --bucket-id=<bucket-id>
      --format=<format>         specify output format for certain operations: xml,
                                json
      --purge-data              when specified, user removal will also purge all the

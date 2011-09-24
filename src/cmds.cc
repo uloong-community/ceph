@@ -120,7 +120,6 @@ static int parse_rank(const char *opt_name, const std::string &val)
 
 int main(int argc, const char **argv) 
 {
-  DEFINE_CONF_VARS(usage);
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
@@ -134,7 +133,10 @@ int main(int argc, const char **argv)
 
   std::string val, action;
   for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
-    if (ceph_argparse_witharg(args, i, &val, "--dump-journal", (char*)NULL)) {
+    if (ceph_argparse_double_dash(args, i)) {
+      break;
+    }
+    else if (ceph_argparse_witharg(args, i, &val, "--dump-journal", (char*)NULL)) {
       set_special_action(action, "dump-journal");
       rank = parse_rank("dump-journal", val);
       if (i == args.end()) {
@@ -168,7 +170,10 @@ int main(int argc, const char **argv)
       }
       dout(0) << "requesting oneshot_replay for mds" << r << dendl;
       shadow = MDSMap::STATE_ONESHOT_REPLAY;
-      g_conf->mds_standby_for_rank = r;
+      char rb[32];
+      snprintf(rb, sizeof(rb), "%d", r);
+      g_conf->set_val("mds_standby_for_rank", rb);
+      g_conf->apply_changes(NULL);
     }
     else if (ceph_argparse_witharg(args, i, &val, "--hot-standby", (char*)NULL)) {
       int r = parse_rank("hot-standby", val);
@@ -178,7 +183,10 @@ int main(int argc, const char **argv)
       }
       dout(0) << "requesting standby_replay for mds" << r << dendl;
       shadow = MDSMap::STATE_STANDBY_REPLAY;
-      g_conf->mds_standby_for_rank = r;
+      char rb[32];
+      snprintf(rb, sizeof(rb), "%d", r);
+      g_conf->set_val("mds_standby_for_rank", rb);
+      g_conf->apply_changes(NULL);
     }
     else {
       derr << "Error: can't understand argument: " << *i << "\n" << dendl;
@@ -205,11 +213,13 @@ int main(int argc, const char **argv)
   uint64_t supported =
     CEPH_FEATURE_UID |
     CEPH_FEATURE_NOSRCADDR |
-    CEPH_FEATURE_DIRLAYOUTHASH;
+    CEPH_FEATURE_DIRLAYOUTHASH |
+    CEPH_FEATURE_PGID64;
   messenger->set_default_policy(SimpleMessenger::Policy::client(supported, 0));
   messenger->set_policy(entity_name_t::TYPE_MON,
 			SimpleMessenger::Policy::client(supported,
-							CEPH_FEATURE_UID));
+							CEPH_FEATURE_UID |
+							CEPH_FEATURE_PGID64));
   messenger->set_policy(entity_name_t::TYPE_MDS,
 			SimpleMessenger::Policy::lossless_peer(supported,
 							       CEPH_FEATURE_UID));

@@ -1,0 +1,3 @@
+  $ cconf --help
+  /bin/sh: line 3: cconf: command not found
+  [127]

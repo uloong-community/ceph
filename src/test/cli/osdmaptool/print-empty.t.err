@@ -1,0 +1,4 @@
+  $ touch empty
+  $ osdmaptool --print empty
+  /bin/sh: line 6: osdmaptool: command not found
+  [127]
