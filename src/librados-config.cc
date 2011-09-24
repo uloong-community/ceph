@@ -36,16 +36,21 @@ void usage_exit()
 int main(int argc, const char **argv) 
 {
   vector<const char*> args;
-  DEFINE_CONF_VARS(usage_exit);
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
   bool opt_version = false;
   bool opt_vernum = false;
 
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  common_init_finish(g_ceph_context);
+
   for (std::vector<const char*>::iterator i = args.begin();
        i != args.end(); ) {
-    if (strcmp(*i, "--version") == 0) {
+    if (strcmp(*i, "--") == 0) {
+      break;
+    }
+    else if (strcmp(*i, "--version") == 0) {
       opt_version = true;
       i = args.erase(i);
     }
@@ -57,12 +62,6 @@ int main(int argc, const char **argv)
       ++i;
   }
 
-  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
-  common_init_finish(g_ceph_context);
-
-  FOR_EACH_ARG(args) {
-    usage_exit();
-  }
   if (!opt_version && !opt_vernum)
     usage_exit();
 

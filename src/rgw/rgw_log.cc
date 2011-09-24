@@ -3,6 +3,9 @@
 #include "rgw_log.h"
 #include "rgw_acl.h"
 #include "rgw_access.h"
+#include "rgw_bucket.h"
+
+static rgw_bucket log_bucket(RGW_LOG_POOL_NAME);
 
 static void set_param_str(struct req_state *s, const char *name, string& str)
 {
@@ -14,19 +17,25 @@ static void set_param_str(struct req_state *s, const char *name, string& str)
 int rgw_log_op(struct req_state *s)
 {
   struct rgw_log_entry entry;
+  uint64_t pool_id;
 
   if (!s->should_log)
     return 0;
 
-  if (!s->bucket) {
+  if (!s->bucket_name) {
     RGW_LOG(0) << "nothing to log for operation" << dendl;
     return -EINVAL;
   }
   if (s->err.ret == -ERR_NO_SUCH_BUCKET) {
-    RGW_LOG(0) << "bucket " << s->bucket << " doesn't exist, not logging" << dendl;
-    return 0;
+    if (!g_conf->rgw_log_nonexistent_bucket) {
+      RGW_LOG(0) << "bucket " << s->bucket << " doesn't exist, not logging" << dendl;
+      return 0;
+    }
+    pool_id = 0;
+  } else {
+    pool_id = s->pool_id;
   }
-  entry.bucket = s->bucket;
+  entry.bucket = s->bucket_name;
 
   if (s->object)
     entry.obj = s->object;
@@ -64,19 +73,17 @@ int rgw_log_op(struct req_state *s)
     entry.http_status = "200"; // default
 
   entry.error_code = s->err.s3_code;
-  entry.pool_id = s->pool_id;
+  entry.pool_id = pool_id;
 
   bufferlist bl;
   ::encode(entry, bl);
-
-  string log_bucket = RGW_LOG_BUCKET_NAME;
 
   struct tm bdt;
   time_t t = entry.time.sec();
   gmtime_r(&t, &bdt);
   
   char buf[entry.bucket.size() + 16];
-  sprintf(buf, "%.4d-%.2d-%.2d-%d-%s", (bdt.tm_year+1900), (bdt.tm_mon+1), bdt.tm_mday, s->pool_id, entry.bucket.c_str());
+  sprintf(buf, "%.4d-%.2d-%.2d-%lld-%s", (bdt.tm_year+1900), (bdt.tm_mon+1), bdt.tm_mday, (long long)s->pool_id, entry.bucket.c_str());
   string oid(buf);
   rgw_obj obj(log_bucket, oid);
 
@@ -85,7 +92,7 @@ int rgw_log_op(struct req_state *s)
   if (ret == -ENOENT) {
     string id;
     map<std::string, bufferlist> attrs;
-    ret = rgwstore->create_bucket(id, log_bucket, attrs);
+    ret = rgw_create_bucket(id, log_bucket.name, log_bucket, attrs);
     if (ret < 0)
       goto done;
     obj.object = entry.bucket;
@@ -100,7 +107,7 @@ done:
 
 int rgw_log_intent(struct req_state *s, rgw_obj& obj, RGWIntentEvent intent)
 {
-  string intent_log_bucket = RGW_INTENT_LOG_BUCKET_NAME;
+  rgw_bucket intent_log_bucket(RGW_INTENT_LOG_POOL_NAME);
 
   rgw_intent_log_entry entry;
   entry.obj = obj;
@@ -111,8 +118,8 @@ int rgw_log_intent(struct req_state *s, rgw_obj& obj, RGWIntentEvent intent)
   time_t t = entry.op_time.sec();
   gmtime_r(&t, &bdt);
 
-  char buf[obj.bucket.size() + 16];
-  sprintf(buf, "%.4d-%.2d-%.2d-%d-%s", (bdt.tm_year+1900), (bdt.tm_mon+1), bdt.tm_mday, s->pool_id, obj.bucket.c_str());
+  char buf[obj.bucket.name.size() + 16];
+  sprintf(buf, "%.4d-%.2d-%.2d-%lld-%s", (bdt.tm_year+1900), (bdt.tm_mon+1), bdt.tm_mday, (long long)s->pool_id, obj.bucket.name.c_str());
   string oid(buf);
   rgw_obj log_obj(intent_log_bucket, oid);
 
@@ -123,10 +130,9 @@ int rgw_log_intent(struct req_state *s, rgw_obj& obj, RGWIntentEvent intent)
   if (ret == -ENOENT) {
     string id;
     map<std::string, bufferlist> attrs;
-    ret = rgwstore->create_bucket(id, intent_log_bucket, attrs);
+    ret = rgw_create_bucket(id, intent_log_bucket.name, intent_log_bucket, attrs);
     if (ret < 0)
       goto done;
-    obj.object = entry.obj.bucket;
     ret = rgwstore->append_async(log_obj, bl.length(), bl);
   }
 

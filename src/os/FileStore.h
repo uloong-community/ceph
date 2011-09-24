@@ -23,6 +23,8 @@
 #include "common/WorkQueue.h"
 
 #include "common/Mutex.h"
+#include "HashIndex.h"
+#include "IndexManager.h"
 
 #include "Fake.h"
 
@@ -36,7 +38,10 @@ using namespace __gnu_cxx;
 
 // fake attributes in memory, if we need to.
 
-class FileStore : public JournalingObjectStore {
+class FileStore : public JournalingObjectStore,
+                  public md_config_obs_t
+{
+  static const uint32_t on_disk_version = 2;
   string basedir, journalpath;
   std::string current_fn;
   std::string current_op_seq_fn;
@@ -63,13 +68,16 @@ class FileStore : public JournalingObjectStore {
   // fake collections?
   FakeCollections collections;
   bool fake_collections;
+
+  // Indexed Collections
+  IndexManager index_manager;
+  int get_index(coll_t c, Index *index);
+  int init_index(coll_t c);
   
   Finisher ondisk_finisher;
 
   // helper fns
-  int append_oname(const sobject_t &oid, char *s, int len);
   int get_cdir(coll_t cid, char *s, int len);
-  bool parse_object(char *s, sobject_t& o);
   
   int lock_fsid();
 
@@ -172,8 +180,8 @@ class FileStore : public JournalingObjectStore {
   ThreadPool op_tp;
   struct OpWQ : public ThreadPool::WorkQueue<OpSequencer> {
     FileStore *store;
-    OpWQ(FileStore *fs, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<OpSequencer>("FileStore::OpWQ", ti, tp), store(fs) {}
+    OpWQ(FileStore *fs, time_t timeout, time_t suicide_timeout, ThreadPool *tp)
+      : ThreadPool::WorkQueue<OpSequencer>("FileStore::OpWQ", timeout, suicide_timeout, tp), store(fs) {}
 
     bool _enqueue(OpSequencer *osr) {
       store->op_queue.push_back(osr);
@@ -238,18 +246,17 @@ public:
   void start_logger(int whoami, utime_t tare);
   void stop_logger();
 
-  int lfn_get(coll_t cid, const sobject_t& oid, char *pathname, int len, char *lfn, int lfn_len, int *exist, int *is_lfn);
-  int lfn_find(coll_t cid, const sobject_t& oid, char *pathname, int len);
-  int lfn_getxattr(coll_t cid, const sobject_t& oid, const char *name, void *val, size_t size);
-  int lfn_setxattr(coll_t cid, const sobject_t& oid, const char *name, const void *val, size_t size);
-  int lfn_removexattr(coll_t cid, const sobject_t& oid, const char *name);
-  int lfn_listxattr(coll_t cid, const sobject_t& oid, char *names, size_t len);
-  int lfn_truncate(coll_t cid, const sobject_t& oid, off_t length);
-  int lfn_stat(coll_t cid, const sobject_t& oid, struct stat *buf);
-  int lfn_open(coll_t cid, const sobject_t& oid, int flags, mode_t mode);
-  int lfn_open(coll_t cid, const sobject_t& oid, int flags);
-  int lfn_link(coll_t c, coll_t cid, const sobject_t& o) ;
-  int lfn_unlink(coll_t cid, const sobject_t& o);
+  int lfn_find(coll_t cid, const hobject_t& oid, IndexedPath *path);
+  int lfn_getxattr(coll_t cid, const hobject_t& oid, const char *name, void *val, size_t size);
+  int lfn_setxattr(coll_t cid, const hobject_t& oid, const char *name, const void *val, size_t size);
+  int lfn_removexattr(coll_t cid, const hobject_t& oid, const char *name);
+  int lfn_listxattr(coll_t cid, const hobject_t& oid, char *names, size_t len);
+  int lfn_truncate(coll_t cid, const hobject_t& oid, off_t length);
+  int lfn_stat(coll_t cid, const hobject_t& oid, struct stat *buf);
+  int lfn_open(coll_t cid, const hobject_t& oid, int flags, mode_t mode);
+  int lfn_open(coll_t cid, const hobject_t& oid, int flags);
+  int lfn_link(coll_t c, coll_t cid, const hobject_t& o) ;
+  int lfn_unlink(coll_t cid, const hobject_t& o);
 
  public:
   FileStore(const std::string &base, const std::string &jdev);
@@ -258,6 +265,9 @@ public:
   int _sanity_check_fs();
   
   bool test_mount_in_use();
+  int write_version_stamp();
+  int version_stamp_is_valid(uint32_t *version);
+  int update_version_stamp();
   int read_op_seq(const char *fn, uint64_t *seq);
   int write_op_seq(int, uint64_t seq);
   int mount();
@@ -282,23 +292,23 @@ public:
 
   // ------------------
   // objects
-  int pick_object_revision_lt(sobject_t& oid) {
+  int pick_object_revision_lt(hobject_t& oid) {
     return 0;
   }
-  bool exists(coll_t cid, const sobject_t& oid);
-  int stat(coll_t cid, const sobject_t& oid, struct stat *st);
-  int read(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len, bufferlist& bl);
-  int fiemap(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len, bufferlist& bl);
+  bool exists(coll_t cid, const hobject_t& oid);
+  int stat(coll_t cid, const hobject_t& oid, struct stat *st);
+  int read(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len, bufferlist& bl);
+  int fiemap(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len, bufferlist& bl);
 
-  int _touch(coll_t cid, const sobject_t& oid);
-  int _write(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len, const bufferlist& bl);
-  int _zero(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len);
-  int _truncate(coll_t cid, const sobject_t& oid, uint64_t size);
-  int _clone(coll_t cid, const sobject_t& oldoid, const sobject_t& newoid);
-  int _clone_range(coll_t cid, const sobject_t& oldoid, const sobject_t& newoid, uint64_t srcoff, uint64_t len, uint64_t dstoff);
+  int _touch(coll_t cid, const hobject_t& oid);
+  int _write(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len, const bufferlist& bl);
+  int _zero(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len);
+  int _truncate(coll_t cid, const hobject_t& oid, uint64_t size);
+  int _clone(coll_t cid, const hobject_t& oldoid, const hobject_t& newoid);
+  int _clone_range(coll_t cid, const hobject_t& oldoid, const hobject_t& newoid, uint64_t srcoff, uint64_t len, uint64_t dstoff);
   int _do_clone_range(int from, int to, uint64_t srcoff, uint64_t len, uint64_t dstoff);
   int _do_copy_range(int from, int to, uint64_t srcoff, uint64_t len, uint64_t dstoff);
-  int _remove(coll_t cid, const sobject_t& oid);
+  int _remove(coll_t cid, const hobject_t& oid);
 
   void _start_sync();
 
@@ -312,19 +322,19 @@ public:
   int snapshot(const string& name);
 
   // attrs
-  int getattr(coll_t cid, const sobject_t& oid, const char *name, void *value, size_t size);
-  int getattr(coll_t cid, const sobject_t& oid, const char *name, bufferptr &bp);
-  int getattrs(coll_t cid, const sobject_t& oid, map<string,bufferptr>& aset, bool user_only = false);
+  int getattr(coll_t cid, const hobject_t& oid, const char *name, void *value, size_t size);
+  int getattr(coll_t cid, const hobject_t& oid, const char *name, bufferptr &bp);
+  int getattrs(coll_t cid, const hobject_t& oid, map<string,bufferptr>& aset, bool user_only = false);
 
-  int _getattr(coll_t cid, const sobject_t& oid, const char *name, bufferptr& bp);
-  int _getattrs(coll_t cid, const sobject_t& oid, map<string,bufferptr>& aset, bool user_only = false) ;
+  int _getattr(coll_t cid, const hobject_t& oid, const char *name, bufferptr& bp);
+  int _getattrs(coll_t cid, const hobject_t& oid, map<string,bufferptr>& aset, bool user_only = false) ;
   int _getattr(const char *fn, const char *name, bufferptr& bp);
   int _getattrs(const char *fn, map<string,bufferptr>& aset, bool user_only = false);
 
-  int _setattr(coll_t cid, const sobject_t& oid, const char *name, const void *value, size_t size);
-  int _setattrs(coll_t cid, const sobject_t& oid, map<string,bufferptr>& aset);
-  int _rmattr(coll_t cid, const sobject_t& oid, const char *name);
-  int _rmattrs(coll_t cid, const sobject_t& oid);
+  int _setattr(coll_t cid, const hobject_t& oid, const char *name, const void *value, size_t size);
+  int _setattrs(coll_t cid, const hobject_t& oid, map<string,bufferptr>& aset);
+  int _rmattr(coll_t cid, const hobject_t& oid, const char *name);
+  int _rmattrs(coll_t cid, const hobject_t& oid);
 
   int collection_getattr(coll_t c, const char *name, void *value, size_t size);
   int collection_getattr(coll_t c, const char *name, bufferlist& bl);
@@ -337,19 +347,51 @@ public:
 
   // collections
   int list_collections(vector<coll_t>& ls);
+  int collection_version_current(coll_t c, uint32_t *version);
   int collection_stat(coll_t c, struct stat *st);
   bool collection_exists(coll_t c);
   bool collection_empty(coll_t c);
-  int collection_list_partial(coll_t c, snapid_t seq, vector<sobject_t>& o, int count, collection_list_handle_t *handle);
-  int collection_list(coll_t c, vector<sobject_t>& o);
+  int collection_list_partial(coll_t c, snapid_t seq, vector<hobject_t>& o, int count, collection_list_handle_t *handle);
+  int collection_list(coll_t c, vector<hobject_t>& o);
 
   int _create_collection(coll_t c);
   int _destroy_collection(coll_t c);
-  int _collection_add(coll_t c, coll_t ocid, const sobject_t& o);
-  int _collection_remove(coll_t c, const sobject_t& o);
+  int _collection_add(coll_t c, coll_t ocid, const hobject_t& o);
+  int _collection_remove(coll_t c, const hobject_t& o);
 
-  void trim_from_cache(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len) {}
-  int is_cached(coll_t cid, const sobject_t& oid, uint64_t offset, size_t len) { return -1; }
+  void trim_from_cache(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len) {}
+  int is_cached(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len) { return -1; }
+
+  virtual const char** get_tracked_conf_keys() const;
+  virtual void handle_conf_change(const struct md_config_t *conf,
+			  const std::set <std::string> &changed);
+private:
+  bool m_filestore_btrfs_clone_range;
+  bool m_filestore_btrfs_snap;
+  bool m_filestore_btrfs_trans;
+  bool m_filestore_fake_attrs;
+  bool m_filestore_fake_collections;
+  float m_filestore_commit_timeout;
+  bool m_filestore_fiemap;
+  bool m_filestore_flusher;
+  bool m_filestore_fsync_flushes_journal_data;
+  bool m_filestore_journal_parallel;
+  bool m_filestore_journal_trailing;
+  bool m_filestore_journal_writeahead;
+  std::string m_filestore_dev;
+  int m_filestore_fiemap_threshold;
+  bool m_filestore_sync_flush;
+  int m_filestore_flusher_max_fds;
+  double m_filestore_max_sync_interval;
+  double m_filestore_min_sync_interval;
+  bool m_filestore_update_collections;
+  bool m_journal_dio;
+  std::string m_osd_rollback_to_cluster_snap;
+  bool m_osd_use_stale_snap;
+  int m_filestore_queue_max_ops;
+  int m_filestore_queue_max_bytes;
+  int m_filestore_queue_committing_max_ops;
+  int m_filestore_queue_committing_max_bytes;
 };
 
 #endif

@@ -67,7 +67,7 @@ req_state::req_state(struct RGWEnv *e) : acl(NULL), os_auth_token(NULL), os_user
   perm_mask = 0;
   content_length = 0;
   object = NULL;
-  bucket = NULL;
+  bucket_name = NULL;
 }
 
 req_state::~req_state() {
@@ -75,7 +75,7 @@ req_state::~req_state() {
   free(os_user);
   free(os_groups);
   free((void *)object);
-  free((void *)bucket);
+  free((void *)bucket_name);
 }
 
 void flush_formatter_to_req_state(struct req_state *s, Formatter *formatter)
@@ -263,7 +263,10 @@ bool verify_permission(RGWAccessControlPolicy *policy, string& uid, int user_per
    if (!policy)
      return false;
 
-   int acl_perm = policy->get_perm(g_ceph_context, uid, perm) & user_perm_mask;
+   int policy_perm = policy->get_perm(g_ceph_context, uid, perm);
+   int acl_perm = policy_perm & user_perm_mask;
+
+   RGW_LOG(10) << " uid=" << uid << " requested perm (type)=" << perm << ", policy perm=" << policy_perm << ", user_perm_mask=" << user_perm_mask << ", acl perm=" << acl_perm << dendl;
 
    return (perm == acl_perm);
 }

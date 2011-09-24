@@ -43,14 +43,13 @@ using namespace std;
 void usage() 
 {
   derr << "usage: cosd -i osdid [--osd-data=path] [--osd-journal=path] "
-       << "[--mkfs] [--mkjournal]" << dendl;
+       << "[--mkfs] [--mkjournal] [--convert-filestore]" << dendl;
   derr << "   --debug_osd N   set debug level (e.g. 10)" << dendl;
   generic_server_usage();
 }
 
 int main(int argc, const char **argv) 
 {
-  DEFINE_CONF_VARS(usage);
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
@@ -64,29 +63,42 @@ int main(int argc, const char **argv)
   bool mkjournal = false;
   bool mkkey = false;
   bool flushjournal = false;
-  char *dump_pg_log = 0;
-  FOR_EACH_ARG(args) {
-    if (CEPH_ARGPARSE_EQ("mkfs", '\0')) {
-      mkfs = true;
-    } else if (CEPH_ARGPARSE_EQ("mkjournal", '\0')) {
-      mkjournal = true;
-    } else if (CEPH_ARGPARSE_EQ("mkkey", '\0')) {
-      mkkey = true;
-    } else if (CEPH_ARGPARSE_EQ("flush-journal", '\0')) {
-      flushjournal = true;
-    } else if (CEPH_ARGPARSE_EQ("dump-pg-log", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&dump_pg_log, OPT_STR);
-    } else {
-      derr << "unrecognized arg " << args[i] << dendl;
+  bool convertfilestore = false;
+  std::string dump_pg_log;
+
+  std::string val;
+  for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
+    if (ceph_argparse_double_dash(args, i)) {
+      break;
+    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
       usage();
+      exit(0);
+    } else if (ceph_argparse_flag(args, i, "--mkfs", (char*)NULL)) {
+      mkfs = true;
+    } else if (ceph_argparse_flag(args, i, "--mkjournal", (char*)NULL)) {
+      mkjournal = true;
+    } else if (ceph_argparse_flag(args, i, "--mkkey", (char*)NULL)) {
+      mkkey = true;
+    } else if (ceph_argparse_flag(args, i, "--flush-journal", (char*)NULL)) {
+      flushjournal = true;
+    } else if (ceph_argparse_flag(args, i, "--convert-filestore", (char*)NULL)) {
+      convertfilestore = true;
+    } else if (ceph_argparse_witharg(args, i, &val, "--dump-pg-log", (char*)NULL)) {
+      dump_pg_log = val;
+    } else {
+      ++i;
     }
   }
+  if (!args.empty()) {
+    derr << "unrecognized arg " << args[0] << dendl;
+    usage();
+  }
 
-  if (dump_pg_log) {
+  if (!dump_pg_log.empty()) {
     common_init_finish(g_ceph_context);
     bufferlist bl;
     std::string error;
-    int r = bl.read_file(dump_pg_log, &error);
+    int r = bl.read_file(dump_pg_log.c_str(), &error);
     if (r >= 0) {
       PG::Log::Entry e;
       bufferlist::iterator p = bl.begin();
@@ -189,6 +201,15 @@ int main(int argc, const char **argv)
 	 << dendl;
     exit(0);
   }
+
+  if (convertfilestore) {
+    int err = OSD::convertfs(g_conf->osd_data, g_conf->osd_journal);
+    if (err < 0) {
+      derr << TEXT_RED << " ** ERROR: error converting store " << g_conf->osd_data
+	   << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
+      exit(1);
+    }
+  }
   
   string magic;
   ceph_fsid_t fsid;
@@ -251,7 +272,8 @@ int main(int argc, const char **argv)
 
   uint64_t supported =
     CEPH_FEATURE_UID | 
-    CEPH_FEATURE_NOSRCADDR;
+    CEPH_FEATURE_NOSRCADDR |
+    CEPH_FEATURE_PGID64;
 
   client_messenger->set_default_policy(SimpleMessenger::Policy::stateless_server(supported, 0));
   client_messenger->set_policy(entity_name_t::TYPE_CLIENT,
@@ -259,7 +281,8 @@ int main(int argc, const char **argv)
   client_messenger->set_policy_throttler(entity_name_t::TYPE_CLIENT, &client_throttler);
   client_messenger->set_policy(entity_name_t::TYPE_MON,
                                SimpleMessenger::Policy::client(supported,
-                                                               CEPH_FEATURE_UID));
+                                                               CEPH_FEATURE_UID |
+							       CEPH_FEATURE_PGID64));
   //try to poison pill any OSD connections on the wrong address
   client_messenger->set_policy(entity_name_t::TYPE_OSD,
 			       SimpleMessenger::Policy::stateless_server(0,0));
@@ -267,7 +290,9 @@ int main(int argc, const char **argv)
   cluster_messenger->set_default_policy(SimpleMessenger::Policy::stateless_server(0, 0));
   cluster_messenger->set_policy(entity_name_t::TYPE_MON, SimpleMessenger::Policy::client(0,0));
   cluster_messenger->set_policy(entity_name_t::TYPE_OSD,
-				SimpleMessenger::Policy::lossless_peer(supported, CEPH_FEATURE_UID));
+				SimpleMessenger::Policy::lossless_peer(supported,
+								       CEPH_FEATURE_UID |
+								       CEPH_FEATURE_PGID64));
   cluster_messenger->set_policy(entity_name_t::TYPE_CLIENT,
 				SimpleMessenger::Policy::stateless_server(0, 0));
 
@@ -275,6 +300,14 @@ int main(int argc, const char **argv)
   // Leave stderr open in case we need to report errors.
   global_init_daemonize(g_ceph_context, CINIT_FLAG_NO_CLOSE_STDERR);
   common_init_finish(g_ceph_context);
+
+  int err = OSD::convertfs(g_conf->osd_data, g_conf->osd_journal);
+  if (err < 0) {
+    derr << TEXT_RED << " ** ERROR: error converting store " << g_conf->osd_data
+	 << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
+    exit(1);
+  }
+
   MonClient mc(g_ceph_context);
   if (mc.build_initial_monmap() < 0)
     return -1;
@@ -284,7 +317,7 @@ int main(int argc, const char **argv)
 		     messenger_hbin, messenger_hbout,
 		     &mc,
 		     g_conf->osd_data, g_conf->osd_journal);
-  int err = osd->pre_init();
+  err = osd->pre_init();
   if (err < 0) {
     derr << TEXT_RED << " ** ERROR: initializing osd failed: " << cpp_strerror(-err)
 	 << TEXT_NORMAL << dendl;

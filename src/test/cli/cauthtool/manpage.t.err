@@ -1,0 +1,34 @@
+  $ cauthtool
+  /bin/sh: line 3: cauthtool: command not found
+  [127]
+
+# demonstrate that manpage examples fail without config
+# TODO fix the manpage
+  $ cauthtool --create-keyring --name client.foo --gen-key keyring
+  /bin/sh: line 6: cauthtool: command not found
+  [127]
+
+# work around the above
+  $ touch ceph.conf
+
+To create a new keyring containing a key for client.foo:
+
+  $ cauthtool --create-keyring --id foo --gen-key keyring.bin
+  /bin/sh: line 12: cauthtool: command not found
+  [127]
+
+  $ cauthtool --create-keyring --name client.foo --gen-key keyring.bin
+  /bin/sh: line 15: cauthtool: command not found
+  [127]
+
+To associate some capabilities with the key (namely, the ability to mount a Ceph filesystem):
+
+  $ cauthtool -n client.foo --cap mds 'allow' --cap osd 'allow rw pool=data' --cap mon 'allow r' keyring.bin
+  /bin/sh: line 18: cauthtool: command not found
+  [127]
+
+To display the contents of the keyring:
+
+  $ cauthtool -l keyring.bin
+  /bin/sh: line 21: cauthtool: command not found
+  [127]

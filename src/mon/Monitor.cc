@@ -82,12 +82,15 @@ static ostream& _prefix(std::ostream *_dout, Monitor *mon) {
 		<< " ";
 }
 
-const CompatSet::Feature ceph_mon_feature_compat[] = 
-  {END_FEATURE};
-const CompatSet::Feature ceph_mon_feature_ro_compat[] = 
-  {END_FEATURE};
-const CompatSet::Feature ceph_mon_feature_incompat[] =
-  { CEPH_MON_FEATURE_INCOMPAT_BASE , CompatSet::Feature(0, "")};
+CompatSet get_ceph_mon_feature_compat_set()
+{
+  CompatSet::FeatureSet ceph_mon_feature_compat;
+  CompatSet::FeatureSet ceph_mon_feature_ro_compat;
+  CompatSet::FeatureSet ceph_mon_feature_incompat;
+  ceph_mon_feature_incompat.insert(CEPH_MON_FEATURE_INCOMPAT_BASE);
+  return CompatSet(ceph_mon_feature_compat, ceph_mon_feature_ro_compat,
+		   ceph_mon_feature_incompat);
+}
 
 #ifdef ENABLE_COVERAGE
 void handle_signal(int signal)
@@ -299,6 +302,34 @@ void Monitor::lose_election(epoch_t epoch, set<int> &q, int l)
   resend_routed_requests();
 }
 
+bool Monitor::_allowed_command(MonSession *s, const vector<string>& cmd)
+{
+  if (s->caps.check_privileges(PAXOS_MONMAP, MON_CAP_ALL))
+    return true;
+
+  for (list<list<string> >::iterator p = s->caps.cmd_allow.begin();
+       p != s->caps.cmd_allow.end();
+       ++p) {
+    list<string>::iterator q;
+    unsigned i;
+    dout(0) << "cmd " << cmd << " vs " << *p << dendl;
+    for (q = p->begin(), i = 0; q != p->end() && i < cmd.size(); ++q, ++i) {
+      if (*q == "*")
+	continue;
+      if (*q == "...") {
+	i = cmd.size() - 1;
+	continue;
+      }	
+      if (*q != cmd[i])
+	break;
+    }
+    if (q == p->end() && i == cmd.size())
+      return true;   // match
+  }
+
+  return false;
+}
+
 void Monitor::handle_command(MMonCommand *m)
 {
   if (ceph_fsid_compare(&m->fsid, &monmap->fsid)) {
@@ -308,8 +339,7 @@ void Monitor::handle_command(MMonCommand *m)
   }
 
   MonSession *session = m->get_session();
-  if (!session ||
-      !session->caps.check_privileges(PAXOS_MONMAP, MON_CAP_ALL)) {
+  if (!session || !_allowed_command(session, m->cmd)) {
     string rs = "Access denied";
     reply_command(m, -EACCES, rs, 0);
     return;
@@ -501,6 +531,15 @@ void Monitor::handle_forward(MForward *m)
     PaxosServiceMessage *req = m->msg;
     m->msg = NULL;  // so ~MForward doesn't delete it
     req->set_connection(c);
+    /* Because this is a special fake connection, we need to break
+       the ref loop between Connection and MonSession differently
+       than we normally do. Here, the Message refers to the Connection
+       which refers to the Session, and nobody else refers to the Connection
+       or the Session. And due to the special nature of this message,
+       nobody refers to the Connection via the Session. So, clear out that
+       half of the ref loop.*/
+    s->con->put();
+    s->con = NULL;
 
     dout(10) << " mesg " << req << " from " << m->get_source_addr() << dendl;
 
@@ -1061,9 +1100,7 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   }
 
   bufferlist features;
-  CompatSet mon_features(ceph_mon_feature_compat,
-			 ceph_mon_feature_ro_compat,
-			 ceph_mon_feature_incompat);
+  CompatSet mon_features = get_ceph_mon_feature_compat_set();
   mon_features.encode(features);
   store->put_bl_ss(features, COMPAT_SET_LOC, 0);
 

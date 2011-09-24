@@ -1,0 +1,4 @@
+  $ touch empty
+  $ monmaptool --print empty
+  /bin/sh: line 6: monmaptool: command not found
+  [127]

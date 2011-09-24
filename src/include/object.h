@@ -112,15 +112,15 @@ struct file_object_t {
 // a locator constrains the placement of an object.  mainly, which pool
 // does it go in.
 struct object_locator_t {
-  __s32 pool;
-  __s16 preferred;
+  int64_t pool;
+  int32_t preferred;
   string key;
 
   explicit object_locator_t() : pool(-1), preferred(-1) {}
 
-  explicit object_locator_t(int po) : pool(po), preferred(-1) {}
+  explicit object_locator_t(int64_t po) : pool(po), preferred(-1) {}
 
-  explicit object_locator_t(int po, int pre) : pool(po), preferred(pre) {}
+  explicit object_locator_t(int64_t po, int pre) : pool(po), preferred(pre) {}
 
   int get_pool() const {
     return pool;
@@ -136,7 +136,7 @@ struct object_locator_t {
   }
 
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 1;
+    __u8 struct_v = 2;
     ::encode(struct_v, bl);
     ::encode(pool, bl);
     ::encode(preferred, bl);
@@ -145,8 +145,17 @@ struct object_locator_t {
   void decode(bufferlist::iterator& p) {
     __u8 struct_v;
     ::decode(struct_v, p);
-    ::decode(pool, p);
-    ::decode(preferred, p);
+    if (struct_v < 2) {
+      int32_t op;
+      ::decode(op, p);
+      pool = op;
+      int16_t pref;
+      ::decode(pref, p);
+      preferred = pref;
+    } else {
+      ::decode(pool, p);
+      ::decode(preferred, p);
+    }
     ::decode(key, p);
   }
 };
@@ -240,9 +249,81 @@ inline bool operator<=(const sobject_t &l, const sobject_t &r) {
 inline ostream& operator<<(ostream& out, const sobject_t &o) {
   return out << o.oid << "/" << o.snap;
 }
-
 namespace __gnu_cxx {
   template<> struct hash<sobject_t> {
+    size_t operator()(const sobject_t &r) const {
+      static hash<object_t> H;
+      static rjhash<uint64_t> I;
+      return H(r.oid) ^ I(r.snap);
+    }
+  };
+}
+
+struct hobject_t {
+  object_t oid;
+  snapid_t snap;
+  uint32_t hash;
+
+private:
+  string key;
+
+public:
+  const string &get_key() const {
+    return key;
+  }
+
+  hobject_t() : snap(0), hash(0) {}
+  hobject_t(object_t oid, const string &key, snapid_t snap, uint32_t hash) : 
+    oid(oid), snap(snap), hash(hash), 
+    key(oid.name == key ? string() : key) {}
+
+  hobject_t(const sobject_t &soid, const string &key, uint32_t hash) : 
+    oid(soid.oid), snap(soid.snap), hash(hash),
+    key(soid.oid.name == key ? string() : key) {}
+
+  /* Do not use when a particular hash function is needed */
+  explicit hobject_t(const sobject_t &o) :
+    oid(o.oid), snap(o.snap) {
+    hash = __gnu_cxx::hash<sobject_t>()(o);
+  }
+
+  void swap(hobject_t &o) {
+    hobject_t temp(o);
+    o.oid = oid;
+    o.key = key;
+    o.snap = snap;
+    o.hash = hash;
+    oid = temp.oid;
+    key = temp.key;
+    snap = temp.snap;
+    hash = temp.hash;
+  }
+
+  operator sobject_t() const {
+    return sobject_t(oid, snap);
+  }
+
+  void encode(bufferlist& bl) const {
+    __u8 version = 1;
+    ::encode(version, bl);
+    ::encode(key, bl);
+    ::encode(oid, bl);
+    ::encode(snap, bl);
+    ::encode(hash, bl);
+  }
+  void decode(bufferlist::iterator& bl) {
+    __u8 version;
+    ::decode(version, bl);
+    if (version >= 1)
+      ::decode(key, bl);
+    ::decode(oid, bl);
+    ::decode(snap, bl);
+    ::decode(hash, bl);
+  }
+};
+WRITE_CLASS_ENCODER(hobject_t)
+namespace __gnu_cxx {
+  template<> struct hash<hobject_t> {
     size_t operator()(const sobject_t &r) const {
       static hash<object_t> H;
       static rjhash<uint64_t> I;

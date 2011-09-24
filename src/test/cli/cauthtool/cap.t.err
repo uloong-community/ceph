@@ -1,0 +1,14 @@
+  $ cauthtool kring --create-keyring --gen-key
+  /bin/sh: line 3: cauthtool: command not found
+  [127]
+
+  $ cauthtool --cap osd 'allow rx pool=swimming' kring
+  /bin/sh: line 6: cauthtool: command not found
+  [127]
+  $ cauthtool kring --list|grep -P '^\tcaps '
+  /bin/sh: line 9: cauthtool: command not found
+  [1]
+
+  $ cat kring
+  cat: kring: No such file or directory
+  [1]

@@ -30,6 +30,8 @@
 #include "CInode.h"
 #include "CDir.h"
 
+#include "Mutation.h"
+
 #include "include/ceph_fs.h"
 #include "include/filepath.h"
 
@@ -3058,9 +3060,9 @@ void MDCache::remove_inode_recursive(CInode *in)
       ++q;
       CDentry::linkage_t *dnl = dn->get_linkage();
       if (dnl->is_primary()) {
-	CInode *in = dnl->get_inode();
+	CInode *tin = dnl->get_inode();
 	subdir->unlink_inode(dn);
-	remove_inode_recursive(in);
+	remove_inode_recursive(tin);
       }
       subdir->remove_dentry(dn);
     }
@@ -5232,6 +5234,8 @@ void MDCache::_truncate_inode(CInode *in, LogSegment *ls)
 	   << pi->truncate_from << " -> " << pi->truncate_size
 	   << " on " << *in << dendl;
 
+  assert(pi->is_truncating());
+
   in->auth_pin(this);
 
   SnapRealm *realm = in->find_snaprealm();
@@ -6147,10 +6151,14 @@ void MDCache::shutdown_check()
   dout(0) << "shutdown_check at " << ceph_clock_now(g_ceph_context) << dendl;
 
   // cache
-  int o = g_conf->debug_mds;
-  g_conf->debug_mds = 10;
+  char old_val[32] = { 0 };
+  char *o = old_val;
+  g_conf->get_val("debug_mds", &o, sizeof(old_val));
+  g_conf->set_val("debug_mds", "10");
+  g_conf->apply_changes(NULL);
   show_cache();
-  g_conf->debug_mds = o;
+  g_conf->set_val("debug_mds", old_val);
+  g_conf->apply_changes(NULL);
   mds->timer.add_event_after(g_conf->mds_shutdown_check, new C_MDC_ShutdownCheck(this));
 
   // this
@@ -6489,22 +6497,6 @@ void MDCache::dispatch(Message *m)
   }
 }
 
-
-/* path_traverse
- *
- * return values:
- *   <0 : traverse error (ENOTDIR, ENOENT, etc.)
- *    0 : success
- *   >0 : delayed or forwarded
- *
- * onfail values:
- *
- *  MDS_TRAVERSE_FORWARD       - forward to auth (or best guess)
- *  MDS_TRAVERSE_DISCOVER      - discover missing items.  skip permission checks.
- *  MDS_TRAVERSE_DISCOVERXLOCK - discover XLOCKED items too (be careful!).
- *  MDS_TRAVERSE_FAIL          - return an error
- */
-
 Context *MDCache::_get_waiter(MDRequest *mdr, Message *req, Context *fin)
 {
   if (mdr) {
@@ -6518,20 +6510,13 @@ Context *MDCache::_get_waiter(MDRequest *mdr, Message *req, Context *fin)
   }
 }
 
-/*
- * Returns 0 on success, >0 if request has been put on hold or otherwise dealt with,
- * <0 if there's been a failure the caller needs to clean up from.
- *
- * on succes, @pdnvec points to a vector of dentries we traverse.  
- * on failure, @pdnvec it is either the full trace, up to and
- *             including the final null dn, or empty.
- */
 int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // who
 			   const filepath& path,                   // what
                            vector<CDentry*> *pdnvec,         // result
 			   CInode **pin,
                            int onfail)
 {
+  bool discover = (onfail == MDS_TRAVERSE_DISCOVER);
   bool null_okay = (onfail == MDS_TRAVERSE_DISCOVERXLOCK);
   bool forward = (onfail == MDS_TRAVERSE_FORWARD);
 
@@ -6616,7 +6601,7 @@ int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // wh
         // discover?
 	dout(10) << "traverse: need dirfrag " << fg << ", doing discover from " << *cur << dendl;
 	discover_path(cur, snapid, path.postfixpath(depth), _get_waiter(mdr, req, fin),
-		      onfail == MDS_TRAVERSE_DISCOVERXLOCK);
+		      null_okay);
 	if (mds->logger) mds->logger->inc(l_mds_tdis);
         return 1;
       }
@@ -6683,9 +6668,15 @@ int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // wh
     }
     
     // can we conclude ENOENT?
-    if (dnl && dnl->is_null() && dn->lock.can_read(client)) {
-      dout(12) << "traverse: miss on null+readable dentry " << path[depth] << " " << *dn << dendl;
-      return -ENOENT;
+    if (dnl && dnl->is_null()) {
+      if (dn->lock.can_read(client)) {
+        dout(12) << "traverse: miss on null+readable dentry " << path[depth] << " " << *dn << dendl;
+        return -ENOENT;
+      } else {
+        dout(12) << "miss on dentry " << *dn << ", can't read due to lock" << dendl;
+        dn->lock.add_waiter(SimpleLock::WAIT_RD, _get_waiter(mdr, req, fin));
+        return 1;
+      }
     }
 
     if (dnl && !dnl->is_null()) {
@@ -6798,24 +6789,23 @@ int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // wh
       // dirfrag/dentry is not mine.
       pair<int,int> dauth = curdir->authority();
 
-      if (onfail == MDS_TRAVERSE_FORWARD &&
+      if (forward &&
 	  snapid && mdr && mdr->client_request &&
 	  (int)depth < mdr->client_request->get_retry_attempt()) {
 	dout(7) << "traverse: snap " << snapid << " and depth " << depth
 		<< " < retry " << mdr->client_request->get_retry_attempt()
 		<< ", discovering instead of forwarding" << dendl;
-	onfail = MDS_TRAVERSE_DISCOVER;
+	discover = true;
       }
 
-      if ((onfail == MDS_TRAVERSE_DISCOVER ||
-           onfail == MDS_TRAVERSE_DISCOVERXLOCK)) {
+      if ((discover || null_okay)) {
 	dout(7) << "traverse: discover from " << path[depth] << " from " << *curdir << dendl;
 	discover_path(curdir, snapid, path.postfixpath(depth), _get_waiter(mdr, req, fin),
-		      onfail == MDS_TRAVERSE_DISCOVERXLOCK);
+		      null_okay);
 	if (mds->logger) mds->logger->inc(l_mds_tdis);
         return 1;
       } 
-      if (onfail == MDS_TRAVERSE_FORWARD) {
+      if (forward) {
         // forward
         dout(7) << "traverse: not auth for " << path << " in " << *curdir << dendl;
 	
@@ -6846,8 +6836,6 @@ int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // wh
 	if (mds->logger) mds->logger->inc(l_mds_tfw);
 	return 2;
       }    
-      if (onfail == MDS_TRAVERSE_FAIL)
-        return -ENOENT;  // not necessarily exactly true....
     }
     
     assert(0);  // i shouldn't get here
@@ -10179,4 +10167,18 @@ void MDCache::dump_cache(const char *fn)
   }
 
   myfile.close();
+}
+
+
+
+C_MDS_RetryRequest::C_MDS_RetryRequest(MDCache *c, MDRequest *r)
+  : cache(c), mdr(r)
+{
+  mdr->get();
+}
+
+void C_MDS_RetryRequest::finish(int r)
+{
+  cache->dispatch_request(mdr);
+  mdr->put();
 }

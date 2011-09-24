@@ -1,0 +1,3 @@
+  $ cauthtool
+  /bin/sh: line 3: cauthtool: command not found
+  [127]

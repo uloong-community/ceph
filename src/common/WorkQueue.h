@@ -24,6 +24,7 @@ class CephContext;
 class ThreadPool {
   CephContext *cct;
   string name;
+  string lockname;
   Mutex _lock;
   Cond _cond;
   bool _stop, _pause;
@@ -32,9 +33,9 @@ class ThreadPool {
 
   struct WorkQueue_ {
     string name;
-    time_t timeout_interval;
-    WorkQueue_(string n, time_t ti)
-      : name(n), timeout_interval(ti)
+    time_t timeout_interval, suicide_interval;
+    WorkQueue_(string n, time_t ti, time_t sti)
+      : name(n), timeout_interval(ti), suicide_interval(sti)
     { }
     virtual ~WorkQueue_() {}
     virtual void _clear() = 0;
@@ -66,7 +67,7 @@ public:
     }
 
   public:
-    WorkQueue(string n, time_t ti, ThreadPool* p) : WorkQueue_(n, ti), pool(p) {
+    WorkQueue(string n, time_t ti, time_t sti, ThreadPool* p) : WorkQueue_(n, ti, sti), pool(p) {
       pool->add_work_queue(this);
     }
     ~WorkQueue() {
@@ -129,7 +130,8 @@ private:
 public:
   ThreadPool(CephContext *cct_, string nm, int n=1) :
     cct(cct_), name(nm),
-    _lock((new string(name + "::lock"))->c_str()),  // deliberately leak this
+    lockname(nm + "::lock"),
+    _lock(lockname.c_str()),  // this should be safe due to declaration order
     _stop(false),
     _pause(false),
     _draining(0),

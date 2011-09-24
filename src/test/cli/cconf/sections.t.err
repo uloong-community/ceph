@@ -1,0 +1,19 @@
+  $ cat >test.conf <<EOF
+  > [bar]
+  > bar = green
+  > [foo]
+  > bar = blue
+  > [baz]
+  > bar = yellow
+  > [thud]
+  > bar = yellow
+  > EOF
+
+  $ cconf -c test.conf -l bar
+  /bin/sh: line 15: cconf: command not found
+  [127]
+
+  $ cconf -c test.conf -l b
+  /bin/sh: line 18: cconf: command not found
+  [127]
+

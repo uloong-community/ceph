@@ -17,14 +17,16 @@
 #include "common/config.h"
 #include "common/errno.h"
 #include "common/WorkQueue.h"
+#include "common/Timer.h"
 #include "rgw_common.h"
 #include "rgw_access.h"
 #include "rgw_acl.h"
 #include "rgw_user.h"
 #include "rgw_op.h"
 #include "rgw_rest.h"
-#include "rgw_os.h"
+#include "rgw_swift.h"
 #include "rgw_log.h"
+#include "rgw_bucket.h"
 
 #include <map>
 #include <string>
@@ -61,8 +63,8 @@ class RGWProcess {
 
   struct RGWWQ : public ThreadPool::WorkQueue<FCGX_Request> {
     RGWProcess *process;
-    RGWWQ(RGWProcess *p, time_t ti, ThreadPool *tp)
-      : ThreadPool::WorkQueue<FCGX_Request>("RGWWQ", ti, tp), process(p) {}
+    RGWWQ(RGWProcess *p, time_t timeout, time_t suicide_timeout, ThreadPool *tp)
+      : ThreadPool::WorkQueue<FCGX_Request>("RGWWQ", timeout, suicide_timeout, tp), process(p) {}
 
     bool _enqueue(FCGX_Request *req) {
       process->m_fcgx_queue.push_back(req);
@@ -107,7 +109,8 @@ class RGWProcess {
 public:
   RGWProcess(CephContext *cct, int num_threads)
     : m_tp(cct, "RGWProcess::m_tp", num_threads),
-      req_wq(this, g_conf->rgw_op_thread_timeout, &m_tp) {}
+      req_wq(this, g_conf->rgw_op_thread_timeout,
+	     g_conf->rgw_op_thread_suicide_timeout, &m_tp) {}
   void run();
   void handle_request(FCGX_Request *fcgx);
 };
@@ -217,6 +220,16 @@ done:
   RGW_LOG(0) << "====== req done fcgx=" << hex << fcgx << dec << " http_status=" << http_ret << " ======" << dendl;
 }
 
+class C_RGWMaintenanceTick : public Context {
+  SafeTimer *timer;
+public:
+  C_RGWMaintenanceTick(SafeTimer *t) : timer(t) {}
+  void finish(int r) {
+    rgw_bucket_maintain_pools();
+    RGW_LOG(20) << "C_RGWMaintenanceTick::finish()" << dendl;
+    timer->add_event_after(g_conf->rgw_maintenance_tick_interval, new C_RGWMaintenanceTick(timer));
+  }
+};
 /*
  * start up the RADOS connection and then handle HTTP messages as they come in
  */
@@ -252,9 +265,21 @@ int main(int argc, const char **argv)
     return EIO;
   }
 
-  RGWProcess process(g_ceph_context, 20);
+  RGWProcess process(g_ceph_context, g_conf->rgw_thread_pool_size);
+
+  Mutex lock("rgw_timer_lock");
+  SafeTimer timer(g_ceph_context, lock);
+
+  lock.Lock();
+  timer.init();
+  timer.add_event_after(g_conf->rgw_maintenance_tick_interval, new C_RGWMaintenanceTick(&timer));
+  lock.Unlock();
 
   process.run();
+
+  lock.Lock();
+  timer.shutdown();
+  lock.Unlock();
 
   return 0;
 }

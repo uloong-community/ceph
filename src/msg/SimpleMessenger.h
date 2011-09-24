@@ -59,7 +59,8 @@ using namespace __gnu_cxx;
   CEPH_FEATURE_FLOCK |           \
   CEPH_FEATURE_RECONNECT_SEQ |   \
   CEPH_FEATURE_DIRLAYOUTHASH |   \
-  CEPH_FEATURE_OBJECTLOCATOR
+  CEPH_FEATURE_OBJECTLOCATOR |	 \
+  CEPH_FEATURE_PGID64
 
 class SimpleMessenger : public Messenger {
 public:
@@ -605,6 +606,7 @@ public:
   void submit_message(Message *m, Pipe *pipe);
 		      
   int send_keepalive(const entity_inst_t& addr);
+  int send_keepalive(Connection *con);
 
   void learned_addr(const entity_addr_t& peer_addr_for_me);
   void init_local_pipe();
