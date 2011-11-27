@@ -25,6 +25,7 @@ class MOSDMap : public Message {
   ceph_fsid_t fsid;
   map<epoch_t, bufferlist> maps;
   map<epoch_t, bufferlist> incremental_maps;
+  epoch_t oldest_map, newest_map;
 
   epoch_t get_first() {
     epoch_t e = 0;
@@ -44,11 +45,19 @@ class MOSDMap : public Message {
         (e == 0 || i->first > e)) e = i->first;
     return e;
   }
+  epoch_t get_oldest() {
+    return oldest_map;
+  }
+  epoch_t get_newest() {
+    return newest_map;
+  }
 
 
   MOSDMap() : Message(CEPH_MSG_OSD_MAP) { }
-  MOSDMap(const ceph_fsid_t &f, OSDMap *oc=0) : Message(CEPH_MSG_OSD_MAP),
-						fsid(f) {
+  MOSDMap(const ceph_fsid_t &f, OSDMap *oc=0)
+    : Message(CEPH_MSG_OSD_MAP), fsid(f),
+      oldest_map(0), newest_map(0)
+  {
     if (oc)
       oc->encode(maps[oc->get_epoch()]);
   }
@@ -62,10 +71,19 @@ public:
     ::decode(fsid, p);
     ::decode(incremental_maps, p);
     ::decode(maps, p);
+    if (header.version > 1) {
+      ::decode(oldest_map, p);
+      ::decode(newest_map, p);
+    } else {
+      oldest_map = 0;
+      newest_map = 0;
+    }
   }
   void encode_payload(CephContext *cct) {
     ::encode(fsid, payload);
-    if (connection && !connection->has_feature(CEPH_FEATURE_PGID64)) {
+    header.version = 2;
+    if (connection && (!connection->has_feature(CEPH_FEATURE_PGID64) ||
+		       !connection->has_feature(CEPH_FEATURE_PGPOOL3))) {
       // reencode maps using old format
       //
       // FIXME: this can probably be done more efficiently higher up
@@ -78,7 +96,14 @@ public:
 	bufferlist::iterator q = p->second.begin();
 	inc.decode(q);
 	p->second.clear();
-	inc.encode_client_old(p->second);
+	if (inc.fullmap.length()) {
+	  // embedded full map?
+	  OSDMap m;
+	  m.decode(inc.fullmap);
+	  inc.fullmap.clear();
+	  m.encode(inc.fullmap, connection->get_features());
+	}
+	inc.encode(p->second, connection->get_features());
       }
       for (map<epoch_t,bufferlist>::iterator p = maps.begin();
 	   p != maps.end();
@@ -86,16 +111,24 @@ public:
 	OSDMap m;
 	m.decode(p->second);
 	p->second.clear();
-	m.encode_client_old(p->second);
+	m.encode(p->second, connection->get_features());
       }
+      header.version = 1;
     }
     ::encode(incremental_maps, payload);
     ::encode(maps, payload);
+    if (header.version >= 2) {
+      ::encode(oldest_map, payload);
+      ::encode(newest_map, payload);
+    }
   }
 
   const char *get_type_name() { return "omap"; }
   void print(ostream& out) {
-    out << "osd_map(" << get_first() << "," << get_last() << ")";
+    out << "osd_map(" << get_first() << ".." << get_last();
+    if (oldest_map || newest_map)
+      out << " src has " << oldest_map << ".." << newest_map;
+    out << ")";
   }
 };
 

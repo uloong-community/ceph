@@ -112,8 +112,9 @@ class MOSDPGMissing;
 
 class Watch;
 class Notification;
-class ObjectContext;
 class ReplicatedPG;
+
+class AuthAuthorizeHandlerRegistry;
 
 extern const coll_t meta_coll;
 
@@ -122,6 +123,8 @@ class OSD : public Dispatcher {
 protected:
   Mutex osd_lock;			// global lock
   SafeTimer timer;    // safe timer (osd_lock)
+
+  AuthAuthorizeHandlerRegistry *authorize_handler_registry;
 
   Messenger   *cluster_messenger;
   Messenger   *client_messenger;
@@ -206,6 +209,7 @@ private:
   int state;
   epoch_t boot_epoch;  // _first_ epoch we were marked up (after this process started)
   epoch_t up_epoch;    // _most_recent_ epoch we were marked up
+  epoch_t bind_epoch;  // epoch we last did a bind to new ip:ports
 
 public:
   bool is_booting() { return state == STATE_BOOTING; }
@@ -217,6 +221,7 @@ private:
   ThreadPool op_tp;
   ThreadPool recovery_tp;
   ThreadPool disk_tp;
+  ThreadPool command_tp;
 
   // -- sessions --
 public:
@@ -303,6 +308,11 @@ private:
     finished.splice(finished.end(), ls);
     finished_lock.Unlock();
   }
+  void take_waiter(Message *o) {
+    finished_lock.Lock();
+    finished.push_back(o);
+    finished_lock.Unlock();
+  }
   void push_waiters(list<class Message*>& ls) {
     assert(osd_lock.is_locked());   // currently, at least.  be careful if we change this (see #743)
     finished_lock.Lock();
@@ -351,8 +361,8 @@ private:
   Cond  op_queue_cond;
   
   void wait_for_no_ops();
-  void throttle_op_queue();
   void enqueue_op(PG *pg, Message *op);
+  void requeue_ops(PG *pg, list<Message*>& ls);
   void dequeue_op(PG *pg);
   static void static_dequeueop(OSD *o, PG *pg) {
     o->dequeue_op(pg);
@@ -395,7 +405,6 @@ private:
   map<epoch_t,bufferlist> map_inc_bl;
   map<epoch_t,bufferlist> map_bl;
   Mutex map_cache_lock;
-  epoch_t map_cache_keep_from;
 
   OSDMap* get_map(epoch_t e);
   void add_map(OSDMap *o);
@@ -404,14 +413,15 @@ private:
   void trim_map_cache(epoch_t oldest);
   void trim_map_bl_cache(epoch_t oldest);
   void clear_map_cache();
-  void keep_map_from(epoch_t from);
 
   bool get_map_bl(epoch_t e, bufferlist& bl);
   bool get_inc_map_bl(epoch_t e, bufferlist& bl);
   bool get_inc_map(epoch_t e, OSDMap::Incremental &inc);
   
-  MOSDMap *build_incremental_map_msg(epoch_t since);
+  MOSDMap *build_incremental_map_msg(epoch_t from, epoch_t to);
   void send_incremental_map(epoch_t since, const entity_inst_t& inst, bool lazy=false);
+  void send_map(MOSDMap *m, const entity_inst_t& inst, bool lazy);
+
 
 protected:
   Watch *watch; /* notify-watch handler */
@@ -486,8 +496,12 @@ protected:
   void do_mon_report();
 
   // -- boot --
+  void start_boot();
+  void _got_boot_version(epoch_t oldest, epoch_t newest);
   void send_boot();
   
+  friend class C_OSD_GetVersion;
+
   void clear_temp();
 
   // -- alive --
@@ -505,24 +519,25 @@ protected:
 
   // -- failures --
   set<int> failure_queue;
-  set<int> failure_pending;
+  map<int,entity_inst_t> failure_pending;
 
 
   void queue_failure(int n) {
     failure_queue.insert(n);
   }
   void send_failures();
-  void send_still_alive(int osd);
+  void send_still_alive(entity_inst_t i);
 
   // -- pg stats --
   Mutex pg_stat_queue_lock;
+  Cond pg_stat_queue_cond;
   xlist<PG*> pg_stat_queue;
   bool osd_stat_updated;
+  uint64_t pg_stat_tid, pg_stat_tid_flushed;
 
   void send_pg_stats(const utime_t &now);
   void handle_pg_stats_ack(class MPGStatsAck *ack);
-
-  void handle_command(class MMonCommand *m);
+  void flush_pg_stats();
 
   void pg_stat_queue_enqueue(PG *pg) {
     pg_stat_queue_lock.Lock();
@@ -566,7 +581,8 @@ protected:
 
 
   // -- generic pg peering --
-  void do_notifies(map< int, vector<PG::Info> >& notify_list);
+  void do_notifies(map< int, vector<PG::Info> >& notify_list,
+		   epoch_t query_epoch);
   void do_queries(map< int, map<pg_t,PG::Query> >& query_map);
   void do_infos(map<int, MOSDPGInfo*>& info_map);
   void repeer(PG *pg, map< int, map<pg_t,PG::Query> >& query_map);
@@ -634,6 +650,65 @@ protected:
   void cancel_generate_backlog(PG *pg);
   void generate_backlog(PG *pg);
 
+
+  // -- commands --
+  struct Command {
+    vector<string> cmd;
+    tid_t tid;
+    bufferlist indata;
+    Connection *con;
+
+    Command(vector<string>& c, tid_t t, bufferlist& bl, Connection *co)
+      : cmd(c), tid(t), indata(bl), con(co) {
+      if (con)
+	con->get();
+    }
+    ~Command() {
+      if (con)
+	con->put();
+    }
+  };
+  list<Command*> command_queue;
+  struct CommandWQ : public ThreadPool::WorkQueue<Command> {
+    OSD *osd;
+    CommandWQ(OSD *o, time_t ti, ThreadPool *tp)
+      : ThreadPool::WorkQueue<Command>("OSD::CommandWQ", ti, 0, tp), osd(o) {}
+
+    bool _empty() {
+      return osd->command_queue.empty();
+    }
+    bool _enqueue(Command *c) {
+      osd->command_queue.push_back(c);
+      return true;
+    }
+    void _dequeue(Command *pg) {
+      assert(0);
+    }
+    Command *_dequeue() {
+      if (osd->command_queue.empty())
+	return NULL;
+      Command *c = osd->command_queue.front();
+      osd->command_queue.pop_front();
+      return c;
+    }
+    void _process(Command *c) {
+      osd->osd_lock.Lock();
+      osd->do_command(c->con, c->tid, c->cmd, c->indata);
+      osd->osd_lock.Unlock();
+      delete c;
+    }
+    void _clear() {
+      while (!osd->command_queue.empty()) {
+	Command *c = osd->command_queue.front();
+	osd->command_queue.pop_front();
+	delete c;
+      }
+    }
+  } command_wq;
+
+  void handle_command(class MMonCommand *m);
+  void handle_command(class MCommand *m);
+  void do_command(Connection *con, tid_t tid, vector<string>& cmd, bufferlist& data);
 
   // -- pg recovery --
   xlist<PG*> recovery_queue;
@@ -729,11 +804,13 @@ protected:
     bool _enqueue(PG *pg) {
       if (pg->snap_trim_item.is_on_list())
 	return false;
+      pg->get();
       osd->snap_trim_queue.push_back(&pg->snap_trim_item);
       return true;
     }
     void _dequeue(PG *pg) {
-      pg->snap_trim_item.remove_myself();
+      if (pg->snap_trim_item.remove_myself())
+	pg->put();
     }
     PG *_dequeue() {
       if (osd->snap_trim_queue.empty())
@@ -1014,6 +1091,17 @@ public:
   void handle_sub_op(class MOSDSubOp *m);
   void handle_sub_op_reply(class MOSDSubOpReply *m);
 
+private:
+  /// check if we can throw out op from a disconnected client
+  bool op_is_discardable(class MOSDOp *m);
+  /// check if op has sufficient caps
+  bool op_has_sufficient_caps(PG *pg, class MOSDOp *m);
+  /// check if op should be (re)queued for processing
+  bool op_is_queueable(PG *pg, class MOSDOp *m);
+  /// check if subop should be (re)queued for processing
+  bool subop_is_queueable(PG *pg, class MOSDSubOp *m);
+
+public:
   void force_remount();
 
   int init_op_flags(MOSDOp *op);
@@ -1021,10 +1109,16 @@ public:
 
   void put_object_context(void *_obc, pg_t pgid);
   void complete_notify(void *notif, void *obc);
-  void ack_notification(entity_name_t& peer_addr, void *notif, void *obc);
+  void ack_notification(entity_name_t& peer_addr, void *notif, void *obc,
+			ReplicatedPG *pg);
   Mutex watch_lock;
   SafeTimer watch_timer;
   void handle_notify_timeout(void *notif);
+  void disconnect_session_watches(Session *session);
+  void handle_watch_timeout(void *obc,
+			    ReplicatedPG *pg,
+			    entity_name_t entity,
+			    utime_t expire);
 };
 
 //compatibility of the executable

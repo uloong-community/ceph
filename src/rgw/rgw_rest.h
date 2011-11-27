@@ -32,6 +32,12 @@ public:
   ~RGWListBucket_REST() {}
 };
 
+class RGWStatAccount_REST : public RGWStatAccount {
+public:
+  RGWStatAccount_REST() {}
+  ~RGWStatAccount_REST() {}
+};
+
 class RGWStatBucket_REST : public RGWStatBucket {
 public:
   RGWStatBucket_REST() {}
@@ -56,8 +62,15 @@ public:
   RGWPutObj_REST() {}
   ~RGWPutObj_REST() {}
 
-  int get_params();
+  virtual int get_params();
   int get_data();
+};
+
+class RGWPutObjMetadata_REST : public RGWPutObjMetadata
+{
+public:
+  RGWPutObjMetadata_REST() {}
+  ~RGWPutObjMetadata_REST() {}
 };
 
 class RGWDeleteObj_REST : public RGWDeleteObj {

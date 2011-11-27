@@ -25,19 +25,20 @@
 #include "events/ESubtreeMap.h"
 
 #include "common/config.h"
+#include "common/errno.h"
 
 #define DOUT_SUBSYS mds
 #undef DOUT_COND
 #define DOUT_COND(cct, l) l<=cct->_conf->debug_mds || l <= cct->_conf->debug_mds_log
 #undef dout_prefix
-#define dout_prefix *_dout << "mds" << mds->get_nodeid() << ".log "
+#define dout_prefix *_dout << "mds." << mds->get_nodeid() << ".log "
 
 // cons/des
 MDLog::~MDLog()
 {
   if (journaler) { delete journaler; journaler = 0; }
   if (logger) {
-    g_ceph_context->GetPerfCountersCollection()->logger_remove(logger);
+    g_ceph_context->get_perfcounters_collection()->remove(logger);
     delete logger;
     logger = 0;
   }
@@ -46,9 +47,7 @@ MDLog::~MDLog()
 
 void MDLog::create_logger()
 {
-  char name[80];
-  snprintf(name, sizeof(name), "mds.%s.log", g_conf->name.get_id().c_str());
-  PerfCountersBuilder plb(g_ceph_context, name, l_mdl_first, l_mdl_last);
+  PerfCountersBuilder plb(g_ceph_context, "mds_log", l_mdl_first, l_mdl_last);
 
   plb.add_u64_counter(l_mdl_evadd, "evadd");
   plb.add_u64_counter(l_mdl_evex, "evex");
@@ -71,7 +70,7 @@ void MDLog::create_logger()
 
   // logger
   logger = plb.create_perf_counters();
-  g_ceph_context->GetPerfCountersCollection()->logger_add(logger);
+  g_ceph_context->get_perfcounters_collection()->add(logger);
 }
 
 void MDLog::init_journaler()
@@ -132,9 +131,11 @@ void MDLog::open(Context *c)
 
 void MDLog::append()
 {
-  dout(5) << "append positioning at end" << dendl;
+  dout(5) << "append positioning at end and marking writeable" << dendl;
   journaler->set_read_pos(journaler->get_write_pos());
   journaler->set_expire_pos(journaler->get_write_pos());
+  
+  journaler->set_writeable();
 
   logger->set(l_mdl_expos, journaler->get_write_pos());
 }
@@ -499,7 +500,7 @@ void MDLog::_replay_thread()
           while (!done)
             cond.Wait(mylock);
           if (err) { // well, crap
-            dout(0) << "got error while reading head: " << strerror(err)
+            dout(0) << "got error while reading head: " << cpp_strerror(err)
                     << dendl;
             mds->suicide();
           }

@@ -109,6 +109,7 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, Mo
   monmap(map),
   clog(cct_, messenger, monmap, NULL, LogClient::FLAG_MON),
   key_server(cct),
+  auth_supported(cct),
   store(s),
   
   state(STATE_STARTING), stopping(false),
@@ -488,6 +489,7 @@ void Monitor::forward_request_leader(PaxosServiceMessage *req)
   } else if (session && !session->closed) {
     RoutedRequest *rr = new RoutedRequest;
     rr->tid = ++routed_request_tid;
+    rr->client = req->get_source_inst();
     encode_message(g_ceph_context, req, rr->request_bl);
     rr->session = (MonSession *)session->get();
     routed_requests[rr->tid] = rr;
@@ -602,6 +604,10 @@ void Monitor::handle_route(MRoute *m)
   if (m->session_mon_tid) {
     if (routed_requests.count(m->session_mon_tid)) {
       RoutedRequest *rr = routed_requests[m->session_mon_tid];
+
+      // reset payload, in case encoding is dependent on target features
+      m->msg->clear_payload();
+
       messenger->send_message(m->msg, rr->session->inst);
       m->msg = NULL;
       routed_requests.erase(m->session_mon_tid);
@@ -632,8 +638,9 @@ void Monitor::resend_routed_requests()
     bufferlist::iterator q = rr->request_bl.begin();
     PaxosServiceMessage *req = (PaxosServiceMessage *)decode_message(cct, q);
 
-    dout(10) << " resend to mon" << mon << " tid " << rr->tid << " " << *req << dendl;
+    dout(10) << " resend to mon." << mon << " tid " << rr->tid << " " << *req << dendl;
     MForward *forward = new MForward(rr->tid, req, rr->session->caps);
+    forward->client = rr->client;
     forward->set_priority(req->get_priority());
     messenger->send_message(forward, monmap->get_inst(mon));
   }  
@@ -897,7 +904,8 @@ void Monitor::handle_subscribe(MMonSubscribe *m)
       reply = true;
 
     session_map.add_update_sub(s, p->first, p->second.start, 
-			       p->second.flags & CEPH_SUBSCRIBE_ONETIME);
+			       p->second.flags & CEPH_SUBSCRIBE_ONETIME,
+			       m->get_connection()->has_feature(CEPH_FEATURE_INCSUBOSDMAP));
 
     if (p->first == "mdsmap") {
       if ((int)s->caps.check_privileges(PAXOS_MDSMAP, MON_CAP_R)) {
@@ -935,13 +943,15 @@ void Monitor::handle_get_version(MMonGetVersion *m)
 
   MMonGetVersionReply *reply = new MMonGetVersionReply();
   reply->handle = m->handle;
-
   if (m->what == "mdsmap") {
     reply->version = mdsmon()->mdsmap.get_epoch();
+    reply->oldest_version = mdsmon()->paxos->get_first_committed();
   } else if (m->what == "osdmap") {
     reply->version = osdmon()->osdmap.get_epoch();
+    reply->oldest_version = osdmon()->paxos->get_first_committed();
   } else if (m->what == "monmap") {
     reply->version = monmap->get_epoch();
+    reply->oldest_version = monmon()->paxos->get_first_committed();
   } else {
     derr << "invalid map type " << m->what << dendl;
   }
@@ -1093,7 +1103,7 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   magicbl.append("\n");
   int r = store->put_bl_ss(magicbl, "magic", 0);
   if (r < 0) {
-    dout(0) << TEXT_RED << "** ERROR: initializing cmon failed: couldn't "
+    dout(0) << TEXT_RED << "** ERROR: initializing ceph-mon failed: couldn't "
 	    << "initialize the monitor state machine: " << cpp_strerror(r)
 	    << TEXT_NORMAL << dendl;
     exit(1);
@@ -1124,6 +1134,7 @@ int Monitor::mkfs(bufferlist& osdmapbl)
     // commit to paxos
     svc->encode_pending(bl);
     store->put_bl_sn(bl, svc->get_machine_name(), 1);
+    store->put_int(1, svc->get_machine_name(), "first_committed");
     store->put_int(1, svc->get_machine_name(), "last_committed");
   }
 
@@ -1145,7 +1156,7 @@ bool Monitor::ms_get_authorizer(int service_id, AuthAuthorizer **authorizer, boo
   if (service_id != CEPH_ENTITY_TYPE_MON)
     return false;
 
-  if (!is_supported_auth(CEPH_AUTH_CEPHX, g_ceph_context))
+  if (!auth_supported.is_supported_auth(CEPH_AUTH_CEPHX))
     return false;
 
   CephXServiceTicketInfo auth_ticket_info;
@@ -1202,7 +1213,7 @@ bool Monitor::ms_verify_authorizer(Connection *con, int peer_type,
 	   << " protocol " << protocol << dendl;
 
   if (peer_type == CEPH_ENTITY_TYPE_MON &&
-      is_supported_auth(CEPH_AUTH_CEPHX, g_ceph_context)) {
+      auth_supported.is_supported_auth(CEPH_AUTH_CEPHX)) {
     // monitor, and cephx is enabled
     isvalid = false;
     if (protocol == CEPH_AUTH_CEPHX) {

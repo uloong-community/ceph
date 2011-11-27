@@ -1,3 +1,0 @@
-  $ osdmaptool --print nonexistent
-  /bin/sh: line 3: osdmaptool: command not found
-  [127]

@@ -10,6 +10,7 @@
 
 #include "common/armor.h"
 
+#define DOUT_SUBSYS rgw
 
 using namespace ceph::crypto;
 
@@ -71,7 +72,7 @@ int RGWGetObj_REST_S3::send_response(void *handle)
   }
 
   if (range_str && !ret)
-    ret = 206; /* partial content */
+    ret = STATUS_PARTIAL_CONTENT;
 done:
   set_req_state_err(s, ret);
 
@@ -114,6 +115,19 @@ void RGWListBuckets_REST_S3::send_response()
   flush_formatter_to_req_state(s, s->formatter);
 }
 
+int RGWListBucket_REST_S3::get_params()
+{
+  url_decode(s->args.get("prefix"), prefix);
+  url_decode(s->args.get("marker"), marker);
+  url_decode(s->args.get("max-keys"), max_keys);
+  ret = parse_max_keys();
+  if (ret < 0) {
+    return ret;
+  }
+  url_decode(s->args.get("delimiter"), delimiter);
+  return 0;
+}
+
 void RGWListBucket_REST_S3::send_response()
 {
   if (ret < 0)
@@ -125,7 +139,8 @@ void RGWListBucket_REST_S3::send_response()
   if (ret < 0)
     return;
 
-  s->formatter->open_object_section("ListBucketResult");
+  s->formatter->open_object_section_in_ns("ListBucketResult",
+					  "http://s3.amazonaws.com/doc/2006-03-01/");
   s->formatter->dump_format("Name", s->bucket_name);
   if (!prefix.empty())
     s->formatter->dump_format("Prefix", prefix.c_str());
@@ -142,7 +157,7 @@ void RGWListBucket_REST_S3::send_response()
       s->formatter->open_array_section("Contents");
       s->formatter->dump_format("Key", iter->name.c_str());
       dump_time(s, "LastModified", &iter->mtime);
-      s->formatter->dump_format("ETag", "\"%s\"", iter->etag);
+      s->formatter->dump_format("ETag", "\"%s\"", iter->etag.c_str());
       s->formatter->dump_int("Size", iter->size);
       s->formatter->dump_format("StorageClass", "STANDARD");
       dump_owner(s, iter->owner, iter->owner_display_name);
@@ -163,6 +178,8 @@ void RGWListBucket_REST_S3::send_response()
 
 void RGWCreateBucket_REST_S3::send_response()
 {
+  if (ret == -ERR_BUCKET_EXISTS)
+    ret = 0;
   if (ret)
     set_req_state_err(s, ret);
   dump_errno(s);
@@ -173,7 +190,7 @@ void RGWDeleteBucket_REST_S3::send_response()
 {
   int r = ret;
   if (!r)
-    r = 204;
+    r = STATUS_NO_CONTENT;
 
   set_req_state_err(s, r);
   dump_errno(s);
@@ -195,8 +212,10 @@ void RGWPutObj_REST_S3::send_response()
 void RGWDeleteObj_REST_S3::send_response()
 {
   int r = ret;
+  if (r == -ENOENT)
+    r = 0;
   if (!r)
-    r = 204;
+    r = STATUS_NO_CONTENT;
 
   set_req_state_err(s, r);
   dump_errno(s);
@@ -273,9 +292,8 @@ void RGWCompleteMultipart_REST_S3::send_response()
     dump_start(s);
     s->formatter->open_object_section_in_ns("CompleteMultipartUploadResult",
 			  "http://s3.amazonaws.com/doc/2006-03-01/");
-    const char *gateway_dns_name = s->env->get("RGW_DNS_NAME");
-    if (gateway_dns_name)
-      s->formatter->dump_format("Location", "%s.%s", s->bucket_name, gateway_dns_name);
+    if (g_conf->rgw_dns_name.length())
+      s->formatter->dump_format("Location", "%s.%s", s->bucket_name, g_conf->rgw_dns_name.c_str());
     s->formatter->dump_format("Bucket", s->bucket_name);
     s->formatter->dump_format("Key", s->object);
     s->formatter->dump_format("ETag", etag.c_str());
@@ -288,7 +306,7 @@ void RGWAbortMultipart_REST_S3::send_response()
 {
   int r = ret;
   if (!r)
-    r = 204;
+    r = STATUS_NO_CONTENT;
 
   set_req_state_err(s, r);
   dump_errno(s);
@@ -507,7 +525,7 @@ static void get_canon_resource(struct req_state *s, string& dest)
     dest.append(s->host_bucket);
   }
 
-  dest.append(s->path_name_url.c_str());
+  dest.append(s->request_uri.c_str());
 
   map<string, string>& sub = s->args.get_sub_resources();
   map<string, string>::iterator iter;
@@ -522,40 +540,7 @@ static void get_canon_resource(struct req_state *s, string& dest)
       dest.append(iter->second);
     }
   }
-  RGW_LOG(10) << "get_canon_resource(): dest=" << dest << dendl;
-}
-
-static bool check_str_end(const char *s)
-{
-  if (!s)
-    return false;
-
-  while (*s) {
-    if (!isspace(*s))
-      return false;
-    s++;
-  }
-  return true;
-}
-
-static bool parse_rfc850(const char *s, struct tm *t)
-{
-  return check_str_end(strptime(s, "%A, %d-%b-%y %H:%M:%S GMT", t));
-}
-
-static bool parse_asctime(const char *s, struct tm *t)
-{
-  return check_str_end(strptime(s, "%a %b %d %H:%M:%S %Y", t));
-}
-
-static bool parse_rfc1123(const char *s, struct tm *t)
-{
-  return check_str_end(strptime(s, "%a, %d %b %Y %H:%M:%S GMT", t));
-}
-
-static bool parse_rfc2616(const char *s, struct tm *t)
-{
-  return parse_rfc850(s, t) || parse_asctime(s, t) || parse_rfc1123(s, t);
+  dout(10) << "get_canon_resource(): dest=" << dest << dendl;
 }
 
 static inline bool is_base64_for_content_md5(unsigned char c) {
@@ -577,7 +562,7 @@ static bool get_auth_header(struct req_state *s, string& dest, bool qsr)
   if (md5) {
     for (const char *p = md5; *p; p++) {
       if (!is_base64_for_content_md5(*p)) {
-        RGW_LOG(0) << "bad content-md5 provided (not base64), aborting request p=" << *p << " " << (int)*p << dendl;
+        dout(0) << "bad content-md5 provided (not base64), aborting request p=" << *p << " " << (int)*p << dendl;
         return false;
       }
     }
@@ -601,18 +586,18 @@ static bool get_auth_header(struct req_state *s, string& dest, bool qsr)
     } else {
       req_date = s->env->get("HTTP_X_AMZ_DATE");
       if (!req_date) {
-        RGW_LOG(0) << "missing date for auth header" << dendl;
+        dout(0) << "missing date for auth header" << dendl;
         return false;
       }
     }
 
     struct tm t;
     if (!parse_rfc2616(req_date, &t)) {
-      RGW_LOG(0) << "failed to parse date for auth header" << dendl;
+      dout(0) << "failed to parse date for auth header" << dendl;
       return false;
     }
     if (t.tm_year < 70) {
-      RGW_LOG(0) << "bad date (predates epoch): " << req_date << dendl;
+      dout(0) << "bad date (predates epoch): " << req_date << dendl;
       return false;
     }
     s->header_time = utime_t(timegm(&t), 0);
@@ -677,7 +662,7 @@ int RGWHandler_REST_S3::authorize()
 
   /* first get the user info */
   if (rgw_get_user_info_by_access_key(auth_id, s->user) < 0) {
-    RGW_LOG(5) << "error reading user info, uid=" << auth_id << " can't authenticate" << dendl;
+    dout(5) << "error reading user info, uid=" << auth_id << " can't authenticate" << dendl;
     return -EPERM;
   }
 
@@ -685,22 +670,22 @@ int RGWHandler_REST_S3::authorize()
    
   string auth_hdr;
   if (!get_auth_header(s, auth_hdr, qsr)) {
-    RGW_LOG(10) << "failed to create auth header\n" << auth_hdr << dendl;
+    dout(10) << "failed to create auth header\n" << auth_hdr << dendl;
     return -EPERM;
   }
-  RGW_LOG(10) << "auth_hdr:\n" << auth_hdr << dendl;
+  dout(10) << "auth_hdr:\n" << auth_hdr << dendl;
 
   time_t req_sec = s->header_time.sec();
   if ((req_sec < now - RGW_AUTH_GRACE_MINS * 60 ||
       req_sec > now + RGW_AUTH_GRACE_MINS * 60) && !qsr) {
-    RGW_LOG(10) << "req_sec=" << req_sec << " now=" << now << "; now - RGW_AUTH_GRACE_MINS=" << now - RGW_AUTH_GRACE_MINS * 60 << "; now + RGW_AUTH_GRACE_MINS=" << now + RGW_AUTH_GRACE_MINS * 60 << dendl;
-    RGW_LOG(0) << "request time skew too big now=" << utime_t(now, 0) << " req_time=" << s->header_time << dendl;
+    dout(10) << "req_sec=" << req_sec << " now=" << now << "; now - RGW_AUTH_GRACE_MINS=" << now - RGW_AUTH_GRACE_MINS * 60 << "; now + RGW_AUTH_GRACE_MINS=" << now + RGW_AUTH_GRACE_MINS * 60 << dendl;
+    dout(0) << "request time skew too big now=" << utime_t(now, 0) << " req_time=" << s->header_time << dendl;
     return -ERR_REQUEST_TIME_SKEWED;
   }
 
   map<string, RGWAccessKey>::iterator iter = s->user.access_keys.find(auth_id);
   if (iter == s->user.access_keys.end()) {
-    RGW_LOG(0) << "ERROR: access key not encoded in user info" << dendl;
+    dout(0) << "ERROR: access key not encoded in user info" << dendl;
     return -EPERM;
   }
   RGWAccessKey& k = iter->second;
@@ -710,7 +695,7 @@ int RGWHandler_REST_S3::authorize()
   if (!k.subuser.empty()) {
     map<string, RGWSubUser>::iterator uiter = s->user.subusers.find(k.subuser);
     if (uiter == s->user.subusers.end()) {
-      RGW_LOG(0) << "ERROR: could not find subuser: " << k.subuser << dendl;
+      dout(0) << "ERROR: could not find subuser: " << k.subuser << dendl;
       return -EPERM;
     }
     RGWSubUser& subuser = uiter->second;
@@ -725,14 +710,14 @@ int RGWHandler_REST_S3::authorize()
   int ret = ceph_armor(b64, b64 + 64, hmac_sha1,
 		       hmac_sha1 + CEPH_CRYPTO_HMACSHA1_DIGESTSIZE);
   if (ret < 0) {
-    RGW_LOG(10) << "ceph_armor failed" << dendl;
+    dout(10) << "ceph_armor failed" << dendl;
     return -EPERM;
   }
   b64[ret] = '\0';
 
-  RGW_LOG(15) << "b64=" << b64 << dendl;
-  RGW_LOG(15) << "auth_sign=" << auth_sign << dendl;
-  RGW_LOG(15) << "compare=" << auth_sign.compare(b64) << dendl;
+  dout(15) << "b64=" << b64 << dendl;
+  dout(15) << "auth_sign=" << auth_sign << dendl;
+  dout(15) << "compare=" << auth_sign.compare(b64) << dendl;
   if (auth_sign.compare(b64) != 0)
     return -EPERM;
 

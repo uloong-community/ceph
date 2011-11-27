@@ -7,7 +7,8 @@
 #include "rgw_common.h"
 #include "rgw_access.h"
 #include "rgw_tools.h"
-#include "rgw_bucket.h"
+
+#define DOUT_SUBSYS rgw
 
 #define READ_CHUNK_LEN (16 * 1024)
 
@@ -17,18 +18,18 @@ int rgw_put_obj(string& uid, rgw_bucket& bucket, string& oid, const char *data, 
 
   rgw_obj obj(bucket, oid);
 
-  int ret = rgwstore->put_obj(NULL, uid, obj, data, size, NULL, attrs);
+  int ret = rgwstore->put_obj(NULL, obj, data, size, NULL, attrs);
 
   if (ret == -ENOENT) {
-    ret = rgw_create_bucket(uid, bucket.name, bucket, attrs);
+    ret = rgwstore->create_bucket(uid, bucket, attrs, true); //all callers are using system buckets
     if (ret >= 0)
-      ret = rgwstore->put_obj(NULL, uid, obj, data, size, NULL, attrs);
+      ret = rgwstore->put_obj(NULL, obj, data, size, NULL, attrs);
   }
 
   return ret;
 }
 
-int rgw_get_obj(rgw_bucket& bucket, string& key, bufferlist& bl)
+int rgw_get_obj(void *ctx, rgw_bucket& bucket, string& key, bufferlist& bl)
 {
   int ret;
   char *data = NULL;
@@ -37,13 +38,13 @@ int rgw_get_obj(rgw_bucket& bucket, string& key, bufferlist& bl)
   bufferlist::iterator iter;
   int request_len = READ_CHUNK_LEN;
   rgw_obj obj(bucket, key);
-  ret = rgwstore->prepare_get_obj(NULL, obj, 0, NULL, NULL, NULL,
+  ret = rgwstore->prepare_get_obj(ctx, obj, 0, NULL, NULL, NULL,
                                   NULL, NULL, NULL, NULL, NULL, NULL, &handle, &err);
   if (ret < 0)
     return ret;
 
   do {
-    ret = rgwstore->get_obj(NULL, &handle, obj, &data, 0, request_len - 1);
+    ret = rgwstore->get_obj(ctx, &handle, obj, &data, 0, request_len - 1);
     if (ret < 0)
       goto done;
     if (ret < request_len)

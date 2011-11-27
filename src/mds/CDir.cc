@@ -37,7 +37,7 @@
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
-#define dout_prefix *_dout << "mds" << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") "
+#define dout_prefix *_dout << "mds." << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") "
 
 
 
@@ -144,7 +144,7 @@ void CDir::print(ostream& out)
 
 ostream& CDir::print_db_line_prefix(ostream& out) 
 {
-  return out << ceph_clock_now(g_ceph_context) << " mds" << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") ";
+  return out << ceph_clock_now(g_ceph_context) << " mds." << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") ";
 }
 
 
@@ -1199,8 +1199,8 @@ void CDir::pop_and_dirty_projected_fnode(LogSegment *ls)
   dout(15) << "pop_and_dirty_projected_fnode " << projected_fnode.front()
 	   << " v" << projected_fnode.front()->version << dendl;
   fnode = *projected_fnode.front();
-  delete projected_fnode.front();
   _mark_dirty(ls);
+  delete projected_fnode.front();
   projected_fnode.pop_front();
 }
 

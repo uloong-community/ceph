@@ -17,7 +17,13 @@
 
 #include "common/ceph_crypto.h"
 #include "common/debug.h"
-#include "fcgiapp.h"
+
+#include "acconfig.h"
+#ifdef FASTCGI_INCLUDE_DIR
+# include "fastcgi/fcgiapp.h"
+#else
+# include "fcgiapp.h"
+#endif
 
 #include <errno.h>
 #include <string.h>
@@ -34,10 +40,6 @@ namespace ceph {
 
 using ceph::crypto::MD5;
 
-extern string rgw_obj_category_main;
-extern string rgw_obj_category_shadow;
-extern string rgw_obj_category_multimeta;
-extern string rgw_obj_category_none;
 
 #define RGW_ROOT_BUCKET ".rgw"
 
@@ -55,14 +57,10 @@ extern string rgw_obj_category_none;
 
 #define RGW_BUCKETS_OBJ_PREFIX ".buckets"
 
-#define USER_INFO_VER 7
+#define USER_INFO_VER 8
 
 #define RGW_MAX_CHUNK_SIZE	(512*1024)
 #define RGW_MAX_PENDING_CHUNKS  16
-
-#define RGW_LOG_BEGIN "RADOS S3 Gateway:"
-#define RGW_LOG(x) pdout(x, g_conf->rgw_log)
-#define LRGW_LOG(cct, x) lpdout(cct, x, cct->_conf->rgw_log)
 
 #define RGW_FORMAT_XML          1
 #define RGW_FORMAT_JSON         2
@@ -81,7 +79,7 @@ extern string rgw_obj_category_none;
      char __buf[l]; \
      n = snprintf(__buf, sizeof(__buf), format, __VA_ARGS__); \
      if (n != l) \
-       RGW_LOG(0) << "--> " << __buf << dendl; \
+       dout(0) << "--> " << __buf << dendl; \
        break; \
      l *= 2; \
    } \
@@ -98,21 +96,32 @@ extern string rgw_obj_category_none;
   state->bytes_received += olen; \
 } while (0)
 
-#define ERR_INVALID_BUCKET_NAME 2000
-#define ERR_INVALID_OBJECT_NAME 2001
-#define ERR_NO_SUCH_BUCKET      2002
-#define ERR_METHOD_NOT_ALLOWED  2003
-#define ERR_INVALID_DIGEST      2004
-#define ERR_BAD_DIGEST          2005
-#define ERR_UNRESOLVABLE_EMAIL  2006
-#define ERR_INVALID_PART        2007
-#define ERR_INVALID_PART_ORDER  2008
-#define ERR_NO_SUCH_UPLOAD      2009
-#define ERR_REQUEST_TIMEOUT     2010
-#define ERR_LENGTH_REQUIRED     2011
-#define ERR_REQUEST_TIME_SKEWED 2012
-#define ERR_USER_SUSPENDED      2100
-#define ERR_INTERNAL_ERROR      2200
+#define STATUS_CREATED           1900
+#define STATUS_ACCEPTED          1901
+#define STATUS_NO_CONTENT        1902
+#define STATUS_PARTIAL_CONTENT   1903
+
+#define ERR_INVALID_BUCKET_NAME  2000
+#define ERR_INVALID_OBJECT_NAME  2001
+#define ERR_NO_SUCH_BUCKET       2002
+#define ERR_METHOD_NOT_ALLOWED   2003
+#define ERR_INVALID_DIGEST       2004
+#define ERR_BAD_DIGEST           2005
+#define ERR_UNRESOLVABLE_EMAIL   2006
+#define ERR_INVALID_PART         2007
+#define ERR_INVALID_PART_ORDER   2008
+#define ERR_NO_SUCH_UPLOAD       2009
+#define ERR_REQUEST_TIMEOUT      2010
+#define ERR_LENGTH_REQUIRED      2011
+#define ERR_REQUEST_TIME_SKEWED  2012
+#define ERR_BUCKET_EXISTS        2013
+#define ERR_BAD_URL              2014
+#define ERR_PRECONDITION_FAILED  2015
+#define ERR_NOT_MODIFIED         2016
+#define ERR_INVALID_UTF8         2017
+#define ERR_UNPROCESSABLE_ENTITY 2018
+#define ERR_USER_SUSPENDED       2100
+#define ERR_INTERNAL_ERROR       2200
 
 typedef void *RGWAccessHandle;
 
@@ -124,6 +133,13 @@ extern int gen_rand_alphanumeric_upper(char *dest, int size);
 enum RGWIntentEvent {
   DEL_OBJ,
   DEL_POOL,
+};
+
+enum RGWObjCategory {
+  RGW_OBJ_CATEGORY_NONE      = 0,
+  RGW_OBJ_CATEGORY_MAIN      = 1,
+  RGW_OBJ_CATEGORY_SHADOW    = 2,
+  RGW_OBJ_CATEGORY_MULTIMETA = 3,
 };
 
 /** Store error returns for output at a different point in the program */
@@ -163,21 +179,25 @@ class XMLArgs
   map<string, string> val_map;
   map<string, string> sub_resources;
  public:
-   XMLArgs() {}
-   XMLArgs(string s) : str(s) {}
-   /** Set the arguments; as received */
-   void set(string s) { val_map.clear(); sub_resources.clear(); str = s; }
-   /** parse the received arguments */
-   int parse();
-   /** Get the value for a specific argument parameter */
-   string& get(string& name);
-   string& get(const char *name);
-   /** see if a parameter is contained in this XMLArgs */
-   bool exists(const char *name) {
-     map<string, string>::iterator iter = val_map.find(name);
-     return (iter != val_map.end());
-   }
-   map<string, string>& get_sub_resources() { return sub_resources; }
+  XMLArgs() {}
+  XMLArgs(string s) : str(s) {}
+  /** Set the arguments; as received */
+  void set(string s) { val_map.clear(); sub_resources.clear(); str = s; }
+  /** parse the received arguments */
+  int parse();
+  /** Get the value for a specific argument parameter */
+  string& get(string& name);
+  string& get(const char *name);
+  /** see if a parameter is contained in this XMLArgs */
+  bool exists(const char *name) {
+    map<string, string>::iterator iter = val_map.find(name);
+    return (iter != val_map.end());
+  }
+  bool sub_resource_exists(const char *name) {
+    map<string, string>::iterator iter = sub_resources.find(name);
+    return (iter != sub_resources.end());
+  }
+  map<string, string>& get_sub_resources() { return sub_resources; }
 };
 
 class RGWConf;
@@ -202,10 +222,8 @@ protected:
   void init(RGWEnv * env);
 public:
   RGWConf() :
-    log_level(0),
     should_log(1) {}
 
-  int log_level;
   int should_log;
 };
 
@@ -272,9 +290,8 @@ struct RGWUserInfo
   string user_id;
   string display_name;
   string user_email;
-  string swift_name;
-  string swift_key;
   map<string, RGWAccessKey> access_keys;
+  map<string, RGWAccessKey> swift_keys;
   map<string, RGWSubUser> subusers;
   __u8 suspended;
 
@@ -296,12 +313,21 @@ struct RGWUserInfo
      ::encode(secret_key, bl);
      ::encode(display_name, bl);
      ::encode(user_email, bl);
+     string swift_name;
+     string swift_key;
+     if (!swift_keys.empty()) {
+       map<string, RGWAccessKey>::const_iterator iter = swift_keys.begin();
+       const RGWAccessKey& k = iter->second;
+       swift_name = k.id;
+       swift_key = k.key;
+     }
      ::encode(swift_name, bl);
      ::encode(swift_key, bl);
      ::encode(user_id, bl);
      ::encode(access_keys, bl);
      ::encode(subusers, bl);
      ::encode(suspended, bl);
+     ::encode(swift_keys, bl);
   }
   void decode(bufferlist::iterator& bl) {
      __u32 ver;
@@ -320,6 +346,8 @@ struct RGWUserInfo
     }
     ::decode(display_name, bl);
     ::decode(user_email, bl);
+    string swift_name;
+    string swift_key;
     if (ver >= 3) ::decode(swift_name, bl);
     if (ver >= 4) ::decode(swift_key, bl);
     if (ver >= 5)
@@ -333,6 +361,9 @@ struct RGWUserInfo
     suspended = 0;
     if (ver >= 7) {
       ::decode(suspended, bl);
+    }
+    if (ver >= 8) {
+      ::decode(swift_keys, bl);
     }
   }
 
@@ -350,30 +381,43 @@ WRITE_CLASS_ENCODER(RGWUserInfo)
 struct rgw_bucket {
   std::string name;
   std::string pool;
+  std::string marker;
+  uint64_t bucket_id;
 
   rgw_bucket() {}
   rgw_bucket(const char *n) : name(n) {
     assert(*n == '.'); // only rgw private buckets should be initialized without pool
     pool = n;
+    marker = "";
+    bucket_id = 0;
   }
-  rgw_bucket(const char *n, const char *p) : name(n), pool(p) {}
+  rgw_bucket(const char *n, const char *p, const char *m, uint64_t id) :
+    name(n), pool(p), marker(m), bucket_id(id) {}
 
   void clear() {
     name = "";
     pool = "";
+    marker = "";
+    bucket_id = 0;
   }
 
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 1;
+    __u8 struct_v = 2;
     ::encode(struct_v, bl);
     ::encode(name, bl);
     ::encode(pool, bl);
+    ::encode(marker, bl);
+    ::encode(bucket_id, bl);
   }
   void decode(bufferlist::iterator& bl) {
     __u8 struct_v;
     ::decode(struct_v, bl);
     ::decode(name, bl);
     ::decode(pool, bl);
+    if (struct_v >= 2) {
+      ::decode(marker, bl);
+      ::decode(bucket_id, bl);
+    }
   }
 };
 WRITE_CLASS_ENCODER(rgw_bucket)
@@ -381,65 +425,48 @@ WRITE_CLASS_ENCODER(rgw_bucket)
 inline ostream& operator<<(ostream& out, const rgw_bucket b) {
   out << b.name;
   if (b.name.compare(b.pool))
-    out << "(@" << b.pool << ")";
+    out << "(@" << b.pool << "[" << b.marker << "])";
   return out;
 }
 
 extern rgw_bucket rgw_root_bucket;
 
-struct RGWPoolInfo
-{
-  rgw_bucket bucket;
-  string owner;
-
-  void encode(bufferlist& bl) const {
-     __u32 ver = 2;
-     ::encode(ver, bl);
-     ::encode(bucket.name, bl);
-     ::encode(owner, bl);
-     ::encode(bucket, bl);
-  }
-  void decode(bufferlist::iterator& bl) {
-     __u32 ver;
-    ::decode(ver, bl);
-    ::decode(bucket.name, bl);
-    ::decode(owner, bl);
-    if (ver >= 2)
-      ::decode(bucket, bl);
-  }
+enum RGWBucketFlags {
+  BUCKET_SUSPENDED = 0x1,
 };
-WRITE_CLASS_ENCODER(RGWPoolInfo)
 
 struct RGWBucketInfo
 {
   rgw_bucket bucket;
+  string owner;
+  uint32_t flags;
 
   void encode(bufferlist& bl) const {
-     __u32 ver = 1;
+     __u32 ver = 3;
      ::encode(ver, bl);
      ::encode(bucket, bl);
+     ::encode(owner, bl);
+     ::encode(flags, bl);
   }
   void decode(bufferlist::iterator& bl) {
      __u32 ver;
      ::decode(ver, bl);
      ::decode(bucket, bl);
+     if (ver >= 2)
+       ::decode(owner, bl);
+     if (ver >= 3)
+       ::decode(flags, bl);
   }
+
+  RGWBucketInfo() : flags(0) {}
 };
 WRITE_CLASS_ENCODER(RGWBucketInfo)
 
 struct RGWBucketStats
 {
-  string pool_name;
-  string category;
+  RGWObjCategory category;
   uint64_t num_kb;
   uint64_t num_objects;
-  uint64_t num_object_clones;
-  uint64_t num_object_copies;  // num_objects * num_replicas
-  uint64_t num_objects_missing_on_primary;
-  uint64_t num_objects_unfound;
-  uint64_t num_objects_degraded;
-  uint64_t num_rd_kb;
-  uint64_t num_wr_kb;
 };
 
 struct req_state;
@@ -455,6 +482,7 @@ struct req_state {
    ceph::Formatter *formatter;
    const char *path_name;
    string path_name_url;
+   string request_uri;
    const char *host;
    const char *method;
    const char *query;
@@ -481,8 +509,10 @@ struct req_state {
    rgw_bucket bucket;
    string bucket_name_str;
    string object_str;
+   string bucket_owner;
 
    map<string, string> x_meta_map;
+   bool has_bad_meta;
 
    RGWUserInfo user; 
    RGWAccessControlPolicy *acl;
@@ -498,8 +528,6 @@ struct req_state {
    char *os_groups;
 
    utime_t time;
-
-   uint64_t pool_id;
 
    struct RGWEnv *env;
 
@@ -517,10 +545,9 @@ struct RGWObjEnt {
   std::string name;
   std::string owner;
   std::string owner_display_name;
-  size_t size;
+  uint64_t size;
   time_t mtime;
-  // two md5 digests and a terminator
-  char etag[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 1];
+  string etag;
   string content_type;
 
   void clear() { // not clearing etag
@@ -531,12 +558,11 @@ struct RGWObjEnt {
   }
 };
 
-/** Store basic data on an object */
+/** Store basic data on bucket */
 struct RGWBucketEnt {
   rgw_bucket bucket;
   size_t size;
   time_t mtime;
-  char etag[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 1];
   uint64_t count;
 
   void encode(bufferlist& bl) const {
@@ -569,7 +595,6 @@ struct RGWBucketEnt {
     bucket.clear();
     size = 0;
     mtime = 0;
-    memset(etag, 0, sizeof(etag));
     count = 0;
   }
 };
@@ -633,7 +658,7 @@ public:
   void init(rgw_bucket& b, std::string& o) {
     bucket = b;
     set_obj(o);
-    orig_key = key = "";
+    orig_key = key = o;
   }
   int set_ns(const char *n) {
     if (!n)
@@ -651,10 +676,7 @@ public:
 
   void set_key(string& k) {
     orig_key = k;
-    if (k.compare(object) == 0)
-      key = "";
-    else
-      key = k;
+    key = k;
   }
 
   void set_obj(string& o) {
@@ -674,7 +696,10 @@ public:
       object.append("_");
       object.append(o);
     }
-    set_key(orig_key);
+    if (orig_key.size())
+      set_key(orig_key);
+    else
+      set_key(orig_obj);
   }
 
   string loc() {
@@ -684,7 +709,15 @@ public:
       return orig_key;
   }
 
-  static bool translate_raw_obj(string& obj, string& ns) {
+  /**
+   * Translate a namespace-mangled object name to the user-facing name
+   * existing in the given namespace.
+   *
+   * If the object is part of the given namespace, it returns true
+   * and cuts down the name to the unmangled version. If it is not
+   * part of the given namespace, it returns false.
+   */
+  static bool translate_raw_obj_to_obj_in_ns(string& obj, string& ns) {
     if (ns.empty()) {
       if (obj[0] != '_')
         return true;
@@ -712,6 +745,35 @@ public:
     return true;
   }
 
+  /**
+   * Given a mangled object name and an empty namespace string, this
+   * function extracts the namespace into the string and sets the object
+   * name to be the unmangled version.
+   *
+   * It returns true after successfully doing so, or
+   * false if it fails.
+   */
+  static bool strip_namespace_from_object(string& obj, string& ns) {
+    ns.clear();
+    if (obj[0] != '_') {
+      return true;
+    }
+
+    size_t pos = obj.find('_', 1);
+    if (pos == string::npos) {
+      return false;
+    }
+
+    size_t period_pos = obj.find('.');
+    if (period_pos < pos) {
+      return false;
+    }
+
+    ns = obj.substr(1, pos-1);
+    obj = obj.substr(pos+1, string::npos);
+    return true;
+  }
+
   void encode(bufferlist& bl) const {
     __u8 struct_v = 2;
     ::encode(struct_v, bl);
@@ -733,9 +795,15 @@ public:
   }
 
   bool operator<(const rgw_obj& o) const {
-    return  (bucket.name.compare(o.bucket.name) < 0) ||
-            (object.compare(o.object) < 0) ||
-            (ns.compare(o.ns) < 0);
+    int r = bucket.name.compare(o.bucket.name);
+    if (r == 0) {
+     r = object.compare(o.object);
+     if (r == 0) {
+       r = ns.compare(o.ns);
+     }
+    }
+
+    return (r < 0);
   }
 };
 WRITE_CLASS_ENCODER(rgw_obj)
@@ -807,8 +875,26 @@ static inline void append_rand_alpha(string& src, string& dest, int len)
   dest.append(buf);
 }
 
-/** */
+static inline const char *rgw_obj_category_name(RGWObjCategory category)
+{
+  switch (category) {
+  case RGW_OBJ_CATEGORY_NONE:
+    return "rgw.none";
+  case RGW_OBJ_CATEGORY_MAIN:
+    return "rgw.main";
+  case RGW_OBJ_CATEGORY_SHADOW:
+    return "rgw.shadow";
+  case RGW_OBJ_CATEGORY_MULTIMETA:
+    return "rgw.multimeta";
+  }
+
+  return "unknown";
+}
+
+/** time parsing */
 extern int parse_time(const char *time_str, time_t *time);
+extern bool parse_rfc2616(const char *s, struct tm *t);
+
 /** Check if a user has a permission on that ACL */
 extern bool verify_permission(RGWAccessControlPolicy *policy, string& uid, int user_perm_mask, int perm);
 /** Check if the req_state's user has the necessary permissions

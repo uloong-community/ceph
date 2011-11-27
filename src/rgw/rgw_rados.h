@@ -5,9 +5,11 @@
 #include "include/Context.h"
 #include "rgw_access.h"
 #include "rgw_common.h"
+#include "rgw_cls_api.h"
 
 class RGWWatcher;
 class SafeTimer;
+class ACLOwner;
 
 struct RGWObjState {
   bool is_atomic;
@@ -46,10 +48,20 @@ struct RGWRadosCtx {
   int (*intent_cb)(void *user_ctx, rgw_obj& obj, RGWIntentEvent intent);
   void *user_ctx;
   RGWObjState *get_state(rgw_obj& obj) {
-    return &objs_state[obj];
+    if (obj.object.size()) {
+      return &objs_state[obj];
+    } else {
+      rgw_obj new_obj(rgw_root_bucket, obj.bucket.name);
+      return &objs_state[new_obj];
+    }
   }
   void set_atomic(rgw_obj& obj) {
-    objs_state[obj].is_atomic = true;
+    if (obj.object.size()) {
+      objs_state[obj].is_atomic = true;
+    } else {
+      rgw_obj new_obj(rgw_root_bucket, obj.bucket.name);
+      objs_state[new_obj].is_atomic = true;
+    }
   }
   void set_intent_cb(int (*cb)(void *user_ctx, rgw_obj& obj, RGWIntentEvent intent)) {
     intent_cb = cb;
@@ -94,8 +106,8 @@ class RGWRados  : public RGWAccess
 
   RGWWatcher *watcher;
   uint64_t watch_handle;
-  librados::IoCtx root_pool_ctx;
-  librados::IoCtx control_pool_ctx;
+  librados::IoCtx root_pool_ctx;      // .rgw
+  librados::IoCtx control_pool_ctx;   // .rgw.control
 
   int get_obj_state(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io_ctx, string& actual_obj, RGWObjState **state);
   int append_atomic_test(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io_ctx,
@@ -114,12 +126,16 @@ class RGWRados  : public RGWAccess
   int clone_objs_impl(void *ctx, rgw_obj& dst_obj, 
                  vector<RGWCloneRangeInfo>& ranges,
                  map<string, bufferlist> attrs,
-                 string& category,
+                 RGWObjCategory category,
                  time_t *pmtime,
                  bool truncate_dest,
                  bool exclusive,
                  pair<string, bufferlist> *cmp_xattr);
-  int delete_obj_impl(void *ctx, std::string& id, rgw_obj& src_obj, bool sync);
+  int delete_obj_impl(void *ctx, rgw_obj& src_obj, bool sync);
+
+  int select_bucket_placement(std::string& bucket_name, rgw_bucket& bucket);
+  int store_bucket_info(RGWBucketInfo& info);
+
 public:
   RGWRados() : lock("rados_timer_lock"), timer(NULL), watcher(NULL), watch_handle(0) {}
 
@@ -127,16 +143,28 @@ public:
 
   /** Initialize the RADOS instance and prepare to do other ops */
   virtual int initialize(CephContext *cct);
-  /** set up a bucket listing. id is ignored, handle is filled in. */
-  virtual int list_buckets_init(std::string& id, RGWAccessHandle *handle);
+  /** set up a bucket listing. handle is filled in. */
+  virtual int list_buckets_init(RGWAccessHandle *handle);
   /** 
-   * get the next bucket in the listing. id is ignored, obj is filled in,
+   * get the next bucket in the listing. obj is filled in,
    * handle is updated.
    */
-  virtual int list_buckets_next(std::string& id, RGWObjEnt& obj, RGWAccessHandle *handle);
+  virtual int list_buckets_next(RGWObjEnt& obj, RGWAccessHandle *handle);
+
+  /// list logs
+  int log_list_init(const string& prefix, RGWAccessHandle *handle);
+  int log_list_next(RGWAccessHandle handle, string *name);
+
+  /// remove log
+  int log_remove(const string& name);
+
+  /// show log
+  int log_show_init(const string& name, RGWAccessHandle *handle);
+  int log_show_next(RGWAccessHandle handle, rgw_log_entry *entry);
+
 
   /** get listing of the objects in a bucket */
-  virtual int list_objects(std::string& id, rgw_bucket& bucket, int max, std::string& prefix, std::string& delim,
+  virtual int list_objects(rgw_bucket& bucket, int max, std::string& prefix, std::string& delim,
                    std::string& marker, std::vector<RGWObjEnt>& result, map<string, bool>& common_prefixes,
 		   bool get_content_type, string& ns, bool *is_truncated, RGWAccessListFilter *filter);
 
@@ -144,22 +172,27 @@ public:
    * create a bucket with name bucket and the given list of attrs
    * returns 0 on success, -ERR# otherwise.
    */
-  virtual int create_bucket(std::string& id, rgw_bucket& bucket, map<std::string,bufferlist>& attrs, bool create_pool, bool exclusive = true, uint64_t auid = 0);
-  virtual int create_pools(std::string& id, vector<string>& names, vector<int>& retcodes, int auid = 0);
+  virtual int create_bucket(string& owner, rgw_bucket& bucket,
+                            map<std::string,bufferlist>& attrs,
+                            bool system_bucket, bool exclusive = true,
+                            uint64_t auid = 0);
+  virtual int add_bucket_placement(std::string& new_pool);
+  virtual int create_pools(vector<string>& names, vector<int>& retcodes, int auid = 0);
 
   /** Write/overwrite an object to the bucket storage. */
-  virtual int put_obj_meta(void *ctx, std::string& id, rgw_obj& obj, time_t *mtime,
-              map<std::string, bufferlist>& attrs, string& category, bool exclusive);
-  virtual int put_obj_data(void *ctx, std::string& id, rgw_obj& obj, const char *data,
+  virtual int put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mtime,
+              map<std::string, bufferlist>& attrs, RGWObjCategory category, bool exclusive,
+              map<std::string, bufferlist>* rmattrs);
+  virtual int put_obj_data(void *ctx, rgw_obj& obj, const char *data,
               off_t ofs, size_t len);
-  virtual int aio_put_obj_data(void *ctx, std::string& id, rgw_obj& obj, const char *data,
+  virtual int aio_put_obj_data(void *ctx, rgw_obj& obj, const char *data,
                                off_t ofs, size_t len, void **handle);
   virtual int aio_wait(void *handle);
   virtual bool aio_completed(void *handle);
   virtual int clone_objs(void *ctx, rgw_obj& dst_obj, 
                          vector<RGWCloneRangeInfo>& ranges,
                          map<string, bufferlist> attrs,
-                         string& category,
+                         RGWObjCategory category,
                          time_t *pmtime, bool truncate_dest, bool exclusive) {
     return clone_objs(ctx, dst_obj, ranges, attrs, category, pmtime, truncate_dest, exclusive, NULL);
   }
@@ -167,7 +200,7 @@ public:
   int clone_objs(void *ctx, rgw_obj& dst_obj, 
                  vector<RGWCloneRangeInfo>& ranges,
                  map<string, bufferlist> attrs,
-                 string& category,
+                 RGWObjCategory category,
                  time_t *pmtime,
                  bool truncate_dest,
                  bool exclusive,
@@ -176,7 +209,7 @@ public:
   int clone_obj_cond(void *ctx, rgw_obj& dst_obj, off_t dst_ofs,
                 rgw_obj& src_obj, off_t src_ofs,
                 uint64_t size, map<string, bufferlist> attrs,
-                string& category,
+                RGWObjCategory category,
                 time_t *pmtime,
                 bool truncate_dest,
                 bool exclusive,
@@ -192,7 +225,7 @@ public:
   }
 
   /** Copy an object, with many extra options */
-  virtual int copy_obj(void *ctx, std::string& id, rgw_obj& dest_obj,
+  virtual int copy_obj(void *ctx, rgw_obj& dest_obj,
                rgw_obj& src_obj,
                time_t *mtime,
                const time_t *mod_ptr,
@@ -200,18 +233,17 @@ public:
                const char *if_match,
                const char *if_nomatch,
                map<std::string, bufferlist>& attrs,
-               string& category,
+               RGWObjCategory category,
                struct rgw_err *err);
   /** delete a bucket*/
-  virtual int delete_bucket(std::string& id, rgw_bucket& bucket, bool remove_pool);
-  virtual int purge_buckets(std::string& id, vector<rgw_bucket>& buckets);
+  virtual int delete_bucket(rgw_bucket& bucket, bool remove_pool);
+  virtual int purge_buckets(vector<rgw_bucket>& buckets);
 
-  virtual int disable_buckets(std::vector<rgw_bucket>& buckets);
-  virtual int enable_buckets(std::vector<rgw_bucket>& buckets, uint64_t auid);
+  virtual int set_buckets_enabled(std::vector<rgw_bucket>& buckets, bool enabled);
   virtual int bucket_suspended(rgw_bucket& bucket, bool *suspended);
 
   /** Delete an object.*/
-  virtual int delete_obj(void *ctx, std::string& id, rgw_obj& src_obj, bool sync);
+  virtual int delete_obj(void *ctx, rgw_obj& src_obj, bool sync);
 
   /** Get the attributes for an object.*/
   virtual int get_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& dest);
@@ -240,9 +272,7 @@ public:
 
   virtual int read(void *ctx, rgw_obj& obj, off_t ofs, size_t size, bufferlist& bl);
 
-  virtual int obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime);
-
-  virtual int get_bucket_id(rgw_bucket& bucket, uint64_t *bucket_id);
+  virtual int obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs);
 
   virtual bool supports_tmap() { return true; }
   virtual int tmap_get(rgw_obj& obj, bufferlist& header, std::map<string, bufferlist>& m);
@@ -275,7 +305,56 @@ public:
     rctx->set_intent_cb(cb);
   }
 
-  int get_bucket_stats(rgw_bucket& bucket, map<string, RGWBucketStats>& stats);
+  int decode_policy(bufferlist& bl, ACLOwner *owner);
+  int get_bucket_stats(rgw_bucket& bucket, map<RGWObjCategory, RGWBucketStats>& stats);
+  virtual int get_bucket_info(void *ctx, string& bucket_name, RGWBucketInfo& info);
+  virtual int put_bucket_info(string& bucket_name, RGWBucketInfo& info);
+
+  int cls_rgw_init_index(rgw_bucket& bucket, string& oid);
+  int cls_obj_prepare_op(rgw_bucket& bucket, uint8_t op, string& tag,
+                         string& name, string& locator);
+  int cls_obj_complete_op(rgw_bucket& bucket, uint8_t op, string& tag, uint64_t epoch,
+                          RGWObjEnt& ent, RGWObjCategory category);
+  int cls_obj_complete_add(rgw_bucket& bucket, string& tag, uint64_t epoch, RGWObjEnt& ent, RGWObjCategory category);
+  int cls_obj_complete_del(rgw_bucket& bucket, string& tag, uint64_t epoch, string& name);
+  int cls_bucket_list(rgw_bucket& bucket, string start, uint32_t num,
+                      map<string, RGWObjEnt>& m, bool *is_truncated,
+                      string *last_entry = NULL);
+  int cls_bucket_head(rgw_bucket& bucket, struct rgw_bucket_dir_header& header);
+  int prepare_update_index(RGWObjState *state, rgw_bucket& bucket,
+                           rgw_obj& oid, string& tag);
+  int complete_update_index(rgw_bucket& bucket, string& oid, string& tag, uint64_t epoch, uint64_t size,
+                            utime_t& ut, string& etag, string& content_type, bufferlist *acl_bl, RGWObjCategory category);
+  int complete_update_index_del(rgw_bucket& bucket, string& oid, string& tag, uint64_t epoch) {
+    return cls_obj_complete_del(bucket, tag, epoch, oid);
+  }
+
+  /// clean up/process any temporary objects older than given date[/time]
+  int remove_temp_objects(string date, string time);
+
+ private:
+  int process_intent_log(rgw_bucket& bucket, string& oid,
+			 time_t epoch, int flags, bool purge);
+  /**
+   * Check the actual on-disk state of the object specified
+   * by list_state, and fill in the time and size of object.
+   * Then append any changes to suggested_updates for
+   * the rgw class' dir_suggest_changes function.
+   *
+   * Note that this can maul list_state; don't use it afterwards. Also
+   * it expects object to already be filled in from list_state; it only
+   * sets the size and mtime.
+   *
+   * Returns 0 on success, -ENOENT if the object doesn't exist on disk,
+   * and -errno on other failures. (-ENOENT is not a failure, and it
+   * will encode that info as a suggested update.)
+   */
+  int check_disk_state(librados::IoCtx io_ctx,
+                       rgw_bucket& bucket,
+                       rgw_bucket_dir_entry& list_state,
+                       RGWObjEnt& object,
+                       bufferlist& suggested_updates);
+
 };
 
 #endif
