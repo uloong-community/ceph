@@ -1,4 +1,0 @@
-# TODO synchronize with man page
-  $ cauthtool --help
-  /bin/sh: line 3: cauthtool: command not found
-  [127]

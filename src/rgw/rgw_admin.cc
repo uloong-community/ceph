@@ -14,22 +14,20 @@ using namespace std;
 
 #include "common/armor.h"
 #include "rgw_user.h"
-#include "rgw_bucket.h"
 #include "rgw_access.h"
 #include "rgw_acl.h"
 #include "rgw_log.h"
 #include "rgw_formats.h"
 #include "auth/Crypto.h"
 
+#define DOUT_SUBSYS rgw
 
 #define SECRET_KEY_LEN 40
 #define PUBLIC_ID_LEN 20
 
-static XMLFormatter default_formatter;
-
 void _usage() 
 {
-  cerr << "usage: radosgw_admin <cmd> [options...]" << std::endl;
+  cerr << "usage: radosgw-admin <cmd> [options...]" << std::endl;
   cerr << "commands:\n";
   cerr << "  user create                create a new user\n" ;
   cerr << "  user modify                modify user\n";
@@ -42,32 +40,35 @@ void _usage()
   cerr << "  subuser rm                 remove subuser\n";
   cerr << "  key create                 create access key\n";
   cerr << "  key rm                     remove access key\n";
-  cerr << "  buckets list               list buckets\n";
+  cerr << "  bucket list                list buckets\n";
   cerr << "  bucket link                link bucket to specified user\n";
   cerr << "  bucket unlink              unlink bucket from specified user\n";
   cerr << "  bucket stats               returns bucket statistics\n";
+  cerr << "  pool add                   add an existing pool to those which can store buckets\n";
   cerr << "  pool info                  show pool information\n";
   cerr << "  pool create                generate pool information (requires bucket)\n";
   cerr << "  policy                     read bucket/object policy\n";
+  cerr << "  log list                   list log objects\n";
   cerr << "  log show                   dump a log from specific object or (bucket + date\n";
   cerr << "                             + bucket-id)\n";
+  cerr << "  log rm                     remove log object\n";
   cerr << "  temp remove                remove temporary objects that were created up to\n";
   cerr << "                             specified date (and optional time)\n";
   cerr << "options:\n";
   cerr << "   --uid=<id>                user id\n";
+  cerr << "   --auth-uid=<auid>         librados uid\n";
   cerr << "   --subuser=<name>          subuser name\n";
   cerr << "   --access-key=<key>        S3 access key\n";
-  cerr << "   --swift-user=<group:name> Swift user\n";
   cerr << "   --email=<email>\n";
-  cerr << "   --auth_uid=<auid>         librados uid\n";
-  cerr << "   --secret=<key>            S3 key\n";
-  cerr << "   --swift-secret=<key>      Swift key\n";
-  cerr << "   --gen-access-key          generate random access key\n";
+  cerr << "   --secret=<key>            specify secret key\n";
+  cerr << "   --gen-access-key          generate random access key (for S3)\n";
   cerr << "   --gen-secret              generate random secret key\n";
+  cerr << "   --key-type=<type>         key type, options are: swift, s3\n";
   cerr << "   --access=<access>         Set access permissions for sub-user, should be one\n";
   cerr << "                             of read, write, readwrite, full\n";
   cerr << "   --display-name=<name>\n";
   cerr << "   --bucket=<bucket>\n";
+  cerr << "   --pool=<pool>\n";
   cerr << "   --object=<object>\n";
   cerr << "   --date=<yyyy-mm-dd>\n";
   cerr << "   --time=<HH:MM:SS>\n";
@@ -76,6 +77,10 @@ void _usage()
   cerr << "                             json\n";
   cerr << "   --purge-data              when specified, user removal will also purge all the\n";
   cerr << "                             user data\n";
+  cerr << "   --show-log-entries=<flag> enable/disable dump of log entries on log show\n";
+  cerr << "   --show-log-sum=<flag>     enable/disable dump of log summation on log show\n";
+  cerr << "   --skip-zero-entries       log show only dumps entries that don't have zero value\n";
+  cerr << "                             in one of the numeric field\n";
   generic_client_usage();
 }
 
@@ -109,9 +114,12 @@ enum {
   OPT_BUCKET_UNLINK,
   OPT_BUCKET_STATS,
   OPT_POLICY,
+  OPT_POOL_ADD,
   OPT_POOL_INFO,
   OPT_POOL_CREATE,
+  OPT_LOG_LIST,
   OPT_LOG_SHOW,
+  OPT_LOG_RM,
   OPT_TEMP_REMOVE,
 };
 
@@ -222,6 +230,8 @@ static int get_cmd(const char *cmd, const char *prev_cmd, bool *need_more)
     if (strcmp(cmd, "list") == 0)
       return OPT_BUCKETS_LIST;
   } else if (strcmp(prev_cmd, "bucket") == 0) {
+    if (strcmp(cmd, "list") == 0)
+      return OPT_BUCKETS_LIST;
     if (strcmp(cmd, "link") == 0)
       return OPT_BUCKET_LINK;
     if (strcmp(cmd, "unlink") == 0)
@@ -229,12 +239,18 @@ static int get_cmd(const char *cmd, const char *prev_cmd, bool *need_more)
     if (strcmp(cmd, "stats") == 0)
       return OPT_BUCKET_STATS;
   } else if (strcmp(prev_cmd, "log") == 0) {
+    if (strcmp(cmd, "list") == 0)
+      return OPT_LOG_LIST;
     if (strcmp(cmd, "show") == 0)
       return OPT_LOG_SHOW;
+    if (strcmp(cmd, "rm") == 0)
+      return OPT_LOG_RM;
   } else if (strcmp(prev_cmd, "temp") == 0) {
     if (strcmp(cmd, "remove") == 0)
       return OPT_TEMP_REMOVE;
   } else if (strcmp(prev_cmd, "pool") == 0) {
+    if (strcmp(cmd, "add") == 0)
+      return OPT_POOL_ADD;
     if (strcmp(cmd, "info") == 0)
       return OPT_POOL_INFO;
     if (strcmp(cmd, "create") == 0)
@@ -266,76 +282,62 @@ string escape_str(string& src, char c)
   return dest;
 }
 
-static void show_user_info(RGWUserInfo& info, const char *format, Formatter *formatter)
+static void show_user_info(RGWUserInfo& info, Formatter *formatter)
 {
   map<string, RGWAccessKey>::iterator kiter;
   map<string, RGWSubUser>::iterator uiter;
 
 
-  if (!format) {
-    cout << "User ID: " << info.user_id << std::endl;
-    cout << "RADOS UID: " << info.auid << std::endl;
-    cout << "Keys:" << std::endl;
-    for (kiter = info.access_keys.begin(); kiter != info.access_keys.end(); ++kiter) {
-      RGWAccessKey& k = kiter->second;
-      cout << " User: " << info.user_id << (k.subuser.empty() ? "" : ":") << k.subuser << std::endl;
-      cout << "  Access Key: " << k.id << std::endl;
-      cout << "  Secret Key: " << k.key << std::endl;
-    }
-    cout << "Users: " << std::endl;
-    for (uiter = info.subusers.begin(); uiter != info.subusers.end(); ++uiter) {
-      RGWSubUser& u = uiter->second;
-      cout << " Name: " << info.user_id << ":" << u.name << std::endl;
-      char buf[256];
-      perm_to_str(u.perm_mask, buf, sizeof(buf));
-      cout << " Permissions: " << buf << std::endl;
-    }
-    cout << "Display Name: " << info.display_name << std::endl;
-    cout << "Email: " << info.user_email << std::endl;
-    cout << "Swift User: " << (info.swift_name.size() ? info.swift_name : "<undefined>")<< std::endl;
-    cout << "Swift Key: " << (info.swift_key.size() ? info.swift_key : "<undefined>")<< std::endl;
-  } else {
-    formatter->open_object_section("user_info");
+  formatter->open_object_section("user_info");
 
-    formatter->dump_string("user_id", info.user_id.c_str());
-    formatter->dump_format("rados_uid", "%lld", info.auid);
-    formatter->dump_string("display_name", info.display_name.c_str());
-    formatter->dump_string("email", info.user_email.c_str());
-    formatter->dump_string("swift_user", info.swift_name.c_str());
-    formatter->dump_string("swift_key", info.swift_key.c_str());
+  formatter->dump_string("user_id", info.user_id.c_str());
+  formatter->dump_int("rados_uid", info.auid);
+  formatter->dump_string("display_name", info.display_name.c_str());
+  formatter->dump_string("email", info.user_email.c_str());
+  formatter->dump_int("suspended", (int)info.suspended);
 
-    // keys
-    formatter->open_array_section("keys");
-    for (kiter = info.access_keys.begin(); kiter != info.access_keys.end(); ++kiter) {
-      RGWAccessKey& k = kiter->second;
-      const char *sep = (k.subuser.empty() ? "" : ":");
-      const char *subuser = (k.subuser.empty() ? "" : k.subuser.c_str());
-      formatter->open_object_section("key");
-      formatter->dump_format("user", "%s%s%s", info.user_id.c_str(), sep, subuser);
-      formatter->dump_string("access_key", k.id);
-      formatter->dump_string("secret_key", k.key);
-      formatter->close_section();
-      formatter->flush(cout);
-    }
-    formatter->close_section();
-
-    // subusers
-    formatter->open_array_section("subusers");
-    for (uiter = info.subusers.begin(); uiter != info.subusers.end(); ++uiter) {
-      RGWSubUser& u = uiter->second;
-      formatter->open_object_section("user");
-      formatter->dump_format("id", "%s:%s", info.user_id.c_str(), u.name.c_str());
-      char buf[256];
-      perm_to_str(u.perm_mask, buf, sizeof(buf));
-      formatter->dump_string("permissions", buf);
-      formatter->close_section();
-      formatter->flush(cout);
-    }
-    formatter->close_section();
-
+  // subusers
+  formatter->open_array_section("subusers");
+  for (uiter = info.subusers.begin(); uiter != info.subusers.end(); ++uiter) {
+    RGWSubUser& u = uiter->second;
+    formatter->open_object_section("user");
+    formatter->dump_format("id", "%s:%s", info.user_id.c_str(), u.name.c_str());
+    char buf[256];
+    perm_to_str(u.perm_mask, buf, sizeof(buf));
+    formatter->dump_string("permissions", buf);
     formatter->close_section();
     formatter->flush(cout);
   }
+  formatter->close_section();
+
+  // keys
+  formatter->open_array_section("keys");
+  for (kiter = info.access_keys.begin(); kiter != info.access_keys.end(); ++kiter) {
+    RGWAccessKey& k = kiter->second;
+    const char *sep = (k.subuser.empty() ? "" : ":");
+    const char *subuser = (k.subuser.empty() ? "" : k.subuser.c_str());
+    formatter->open_object_section("key");
+    formatter->dump_format("user", "%s%s%s", info.user_id.c_str(), sep, subuser);
+    formatter->dump_string("access_key", k.id);
+    formatter->dump_string("secret_key", k.key);
+    formatter->close_section();
+  }
+  formatter->close_section();
+
+  formatter->open_array_section("swift_keys");
+  for (kiter = info.swift_keys.begin(); kiter != info.swift_keys.end(); ++kiter) {
+    RGWAccessKey& k = kiter->second;
+    const char *sep = (k.subuser.empty() ? "" : ":");
+    const char *subuser = (k.subuser.empty() ? "" : k.subuser.c_str());
+    formatter->open_object_section("key");
+    formatter->dump_format("user", "%s%s%s", info.user_id.c_str(), sep, subuser);
+    formatter->dump_string("secret_key", k.key);
+    formatter->close_section();
+  }
+  formatter->close_section();
+
+  formatter->close_section();
+  formatter->flush(cout);
 }
 
 static int create_bucket(string bucket_str, string& user_id, string& display_name, uint64_t auid)
@@ -353,7 +355,7 @@ static int create_bucket(string bucket_str, string& user_id, string& display_nam
   policy.create_default(user_id, display_name);
   policy.encode(aclbl);
 
-  ret = rgw_get_bucket_info(bucket_str, bucket_info);
+  ret = rgwstore->get_bucket_info(NULL, bucket_str, bucket_info);
   if (ret < 0)
     return ret;
 
@@ -372,7 +374,7 @@ static int create_bucket(string bucket_str, string& user_id, string& display_nam
 
   ret = rgw_add_bucket(user_id, bucket);
 
-  RGW_LOG(20) << "ret=" << ret << dendl;
+  dout(20) << "ret=" << ret << dendl;
 
   if (ret == -EEXIST)
     ret = 0;
@@ -395,19 +397,23 @@ static void remove_old_indexes(RGWUserInfo& old_info, RGWUserInfo new_info)
 
   if (!old_info.user_email.empty() &&
       old_info.user_email.compare(new_info.user_email) != 0) {
-    ret = rgw_remove_email_index(new_info.user_id, old_info.user_email);
+    ret = rgw_remove_email_index(old_info.user_email);
     if (ret < 0 && ret != -ENOENT) {
       cerr << "ERROR: could not remove index for email " << old_info.user_email << " return code: " << ret << std::endl;
       success = false;
     }
   }
 
-  if (!old_info.swift_name.empty() &&
-      old_info.swift_name.compare(new_info.swift_name) != 0) {
-    ret = rgw_remove_swift_name_index(new_info.user_id, old_info.swift_name);
-    if (ret < 0 && ret != -ENOENT) {
-      cerr << "ERROR: could not remove index for swift_name " << old_info.swift_name << " return code: " << ret << std::endl;
-      success = false;
+  map<string, RGWAccessKey>::iterator old_iter;
+  for (old_iter = old_info.swift_keys.begin(); old_iter != old_info.swift_keys.end(); ++old_iter) {
+    RGWAccessKey& swift_key = old_iter->second;
+    map<string, RGWAccessKey>::iterator new_iter = new_info.swift_keys.find(swift_key.id);
+    if (new_iter == new_info.swift_keys.end()) {
+      ret = rgw_remove_swift_name_index(swift_key.id);
+      if (ret < 0 && ret != -ENOENT) {
+        cerr << "ERROR: could not remove index for swift_name " << swift_key.id << " return code: " << ret << std::endl;
+        success = false;
+      }
     }
   }
 
@@ -418,110 +424,46 @@ static void remove_old_indexes(RGWUserInfo& old_info, RGWUserInfo new_info)
     cerr << "ERROR: this should be fixed manually!" << std::endl;
 }
 
-class IntentLogNameFilter : public RGWAccessListFilter
+int bucket_stats(rgw_bucket& bucket, Formatter *formatter)
 {
-  string prefix;
-  bool filter_exact_date;
-public:
-  IntentLogNameFilter(const char *date, struct tm *tm) {
-    prefix = date;
-    filter_exact_date = !(tm->tm_hour || tm->tm_min || tm->tm_sec); /* if time was specified and is not 00:00:00
-                                                                       we should look at objects from that date */
-  }
-  bool filter(string& name, string& key) {
-    if (filter_exact_date)
-      return name.compare(prefix) < 0;
-    else
-      return name.compare(0, prefix.size(), prefix) <= 0;
-  }
-};
+  RGWBucketInfo bucket_info;
+  int r = rgwstore->get_bucket_info(NULL, bucket.name, bucket_info);
+  if (r < 0)
+    return r;
 
-enum IntentFlags { // bitmask
-  I_DEL_OBJ = 1,
-  I_DEL_POOL = 2,
-};
-
-int process_intent_log(rgw_bucket& bucket, string& oid, time_t epoch, int flags, bool purge)
-{
-  uint64_t size;
-  rgw_obj obj(bucket, oid);
-  int r = rgwstore->obj_stat(NULL, obj, &size, NULL);
-  if (r < 0) {
-    cerr << "error while doing stat on " << bucket << ":" << oid
-	 << " " << cpp_strerror(-r) << std::endl;
-    return -r;
+  map<RGWObjCategory, RGWBucketStats> stats;
+  int ret = rgwstore->get_bucket_stats(bucket, stats);
+  if (ret < 0) {
+    cerr << "error getting bucket stats ret=" << ret << std::endl;
+    return ret;
   }
-  bufferlist bl;
-  r = rgwstore->read(NULL, obj, 0, size, bl);
-  if (r < 0) {
-    cerr << "error while reading from " <<  bucket << ":" << oid
-	 << " " << cpp_strerror(-r) << std::endl;
-    return -r;
+  map<RGWObjCategory, RGWBucketStats>::iterator iter;
+  formatter->open_object_section("stats");
+  formatter->dump_string("bucket", bucket.name.c_str());
+  formatter->dump_string("pool", bucket.pool.c_str());
+  
+  formatter->dump_int("id", bucket.bucket_id);
+  formatter->dump_string("marker", bucket.marker.c_str());
+  formatter->dump_string("owner", bucket_info.owner.c_str());
+  formatter->open_object_section("usage");
+  for (iter = stats.begin(); iter != stats.end(); ++iter) {
+    RGWBucketStats& s = iter->second;
+    const char *cat_name = rgw_obj_category_name(iter->first);
+    formatter->open_object_section(cat_name);
+    formatter->dump_int("size_kb", s.num_kb);
+    formatter->dump_int("num_objects", s.num_objects);
+    formatter->close_section();
+    formatter->flush(cout);
   }
-
-  bufferlist::iterator iter = bl.begin();
-  string id;
-  bool complete = true;
-  try {
-    while (!iter.end()) {
-      struct rgw_intent_log_entry entry;
-      try {
-        ::decode(entry, iter);
-      } catch (buffer::error& err) {
-        RGW_LOG(0) << "ERROR: " << __func__ << "(): caught buffer::error" << dendl;
-        return -EIO;
-      }
-      if (entry.op_time.sec() > epoch) {
-        cerr << "skipping entry for obj=" << obj << " entry.op_time=" << entry.op_time.sec() << " requested epoch=" << epoch << std::endl;
-        cerr << "skipping intent log" << std::endl; // no use to continue
-        complete = false;
-        break;
-      }
-      switch (entry.intent) {
-      case DEL_OBJ:
-        if (!flags & I_DEL_OBJ) {
-          complete = false;
-          break;
-        }
-        r = rgwstore->delete_obj(NULL, id, entry.obj);
-        if (r < 0 && r != -ENOENT) {
-          cerr << "failed to remove obj: " << entry.obj << std::endl;
-          complete = false;
-        }
-        break;
-      case DEL_POOL:
-        if (!flags & I_DEL_POOL) {
-          complete = false;
-          break;
-        }
-        r = rgwstore->delete_bucket(id, entry.obj.bucket, true);
-        if (r < 0 && r != -ENOENT) {
-          cerr << "failed to remove pool: " << entry.obj.bucket.pool << std::endl;
-          complete = false;
-        }
-        break;
-      default:
-        complete = false;
-      }
-    }
-  } catch (buffer::error& err) {
-    cerr << "failed to decode intent log entry in " << bucket << ":" << oid << std::endl;
-    complete = false;
-  }
-
-  if (complete) {
-    rgw_obj obj(bucket, oid);
-    cout << "completed intent log: " << obj << (purge ? ", purging it" : "") << std::endl;
-    if (purge) {
-      r = rgwstore->delete_obj(NULL, id, obj);
-      if (r < 0)
-        cerr << "failed to remove obj: " << obj << std::endl;
-    }
-  }
-
+  formatter->close_section();
+  formatter->close_section();
   return 0;
 }
 
+enum ObjectKeyType {
+  KEY_TYPE_SWIFT,
+  KEY_TYPE_S3,
+};
 
 int main(int argc, char **argv) 
 {
@@ -533,8 +475,10 @@ int main(int argc, char **argv)
   common_init_finish(g_ceph_context);
 
   std::string user_id, access_key, secret_key, user_email, display_name;
-  std::string bucket_name, object, swift_user, swift_key;
+  std::string bucket_name, pool_name, object;
   std::string date, time, subuser, access, format;
+  std::string key_type_str;
+  ObjectKeyType key_type = KEY_TYPE_S3;
   rgw_bucket bucket;
   uint32_t perm_mask = 0;
   uint64_t auid = -1;
@@ -542,16 +486,21 @@ int main(int argc, char **argv)
   RGWAccess *store;
   int opt_cmd = OPT_NO_CMD;
   bool need_more;
-  bool gen_secret = false;
-  bool gen_key = false;
+  int gen_secret = false;
+  int gen_key = false;
+  bool implicit_gen_secret = true;
+  bool implicit_gen_key = true;
   char secret_key_buf[SECRET_KEY_LEN + 1];
   char public_id_buf[PUBLIC_ID_LEN + 1];
   bool user_modify_op;
   int64_t bucket_id = -1;
-  Formatter *formatter = &default_formatter;
-  bool purge_data = false;
-  RGWPoolInfo pool_info;
-  bool pretty_format = false;
+  Formatter *formatter = NULL;
+  int purge_data = false;
+  RGWBucketInfo bucket_info;
+  int pretty_format = false;
+  int show_log_entries = true;
+  int show_log_sum = true;
+  int skip_zero_entries = false;  // log show
 
   std::string val;
   std::ostringstream errs;
@@ -576,22 +525,36 @@ int main(int argc, char **argv)
       display_name = val;
     } else if (ceph_argparse_witharg(args, i, &val, "-b", "--bucket", (char*)NULL)) {
       bucket_name = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "-p", "--pool", (char*)NULL)) {
+      pool_name = val;
     } else if (ceph_argparse_witharg(args, i, &val, "-o", "--object", (char*)NULL)) {
       object = val;
-    } else if (ceph_argparse_flag(args, i, "--gen-access-key", (char*)NULL)) {
-      gen_key = true;
-    } else if (ceph_argparse_flag(args, i, "--gen-secret", (char*)NULL)) {
-      gen_secret = true;
+    } else if (ceph_argparse_witharg(args, i, &val, "--key-type", (char*)NULL)) {
+      key_type_str = val;
+      if (key_type_str.compare("swift") == 0) {
+        key_type = KEY_TYPE_SWIFT;
+      } else if (key_type_str.compare("s3") == 0) {
+        key_type = KEY_TYPE_S3;
+      } else {
+        cerr << "bad key type: " << key_type_str << std::endl;
+        return usage();
+      }
+    } else if (ceph_argparse_binary_flag(args, i, &gen_key, NULL, "--gen-access-key", (char*)NULL)) {
+      implicit_gen_key = false;
+    } else if (ceph_argparse_binary_flag(args, i, &gen_secret, NULL, "--gen-secret", (char*)NULL)) {
+      implicit_gen_secret = false;
+    } else if (ceph_argparse_binary_flag(args, i, &show_log_entries, NULL, "--show_log_entries", (char*)NULL)) {
+      // do nothing
+    } else if (ceph_argparse_binary_flag(args, i, &show_log_sum, NULL, "--show_log_sum", (char*)NULL)) {
+      // do nothing
+    } else if (ceph_argparse_binary_flag(args, i, &skip_zero_entries, NULL, "--skip_zero_entries", (char*)NULL)) {
+      // do nothing
     } else if (ceph_argparse_withlonglong(args, i, &tmp, &errs, "-a", "--auth-uid", (char*)NULL)) {
       if (!errs.str().empty()) {
 	cerr << errs.str() << std::endl;
 	exit(EXIT_FAILURE);
       }
       auid = tmp;
-    } else if (ceph_argparse_witharg(args, i, &val, "--swift-user", (char*)NULL)) {
-      swift_user = val;
-    } else if (ceph_argparse_witharg(args, i, &val, "--swift-secret", (char*)NULL)) {
-      swift_key = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--date", (char*)NULL)) {
       date = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--time", (char*)NULL)) {
@@ -611,10 +574,10 @@ int main(int argc, char **argv)
       }
     } else if (ceph_argparse_witharg(args, i, &val, "--format", (char*)NULL)) {
       format = val;
-    } else if (ceph_argparse_witharg(args, i, &val, "--pretty-format", (char*)NULL)) {
-      pretty_format = true;
-    } else if (ceph_argparse_witharg(args, i, &val, "--purge-data", (char*)NULL)) {
-      purge_data = true;
+    } else if (ceph_argparse_binary_flag(args, i, &pretty_format, NULL, "--pretty-format", (char*)NULL)) {
+      // do nothing
+    } else if (ceph_argparse_binary_flag(args, i, &purge_data, NULL, "--purge-data", (char*)NULL)) {
+      // do nothing
     } else {
       ++i;
     }
@@ -639,15 +602,19 @@ int main(int argc, char **argv)
       return usage();
   }
 
-  if (!format.empty()) {
-    if (format ==  "xml")
-      formatter = new XMLFormatter(pretty_format);
-    else if (format == "json")
-      formatter = new JSONFormatter(pretty_format);
-    else {
-      cerr << "unrecognized format: " << format << std::endl;
-      return usage();
-    }
+  // default to pretty json
+  if (format.empty()) {
+    format = "json";
+    pretty_format = true;
+  }
+
+  if (format ==  "xml")
+    formatter = new XMLFormatter(pretty_format);
+  else if (format == "json")
+    formatter = new JSONFormatter(pretty_format);
+  else {
+    cerr << "unrecognized format: " << format << std::endl;
+    return usage();
   }
 
   if (!subuser.empty()) {
@@ -668,7 +635,7 @@ int main(int argc, char **argv)
     free(suser);
   }
 
-  if (opt_cmd == OPT_KEY_RM && access_key.empty()) {
+  if (opt_cmd == OPT_KEY_RM && key_type == KEY_TYPE_S3 && access_key.empty()) {
     cerr << "error: access key was not specified" << std::endl;
     return usage();
   }
@@ -684,7 +651,9 @@ int main(int argc, char **argv)
     return 5; //EIO
   }
 
-  if (opt_cmd != OPT_USER_CREATE && opt_cmd != OPT_LOG_SHOW && user_id.empty()) {
+  if (opt_cmd != OPT_USER_CREATE && 
+      opt_cmd != OPT_LOG_SHOW && opt_cmd != OPT_LOG_LIST && opt_cmd != OPT_LOG_RM && 
+      user_id.empty()) {
     bool found = false;
     string s;
     if (!found && (!user_email.empty())) {
@@ -702,13 +671,6 @@ int main(int argc, char **argv)
       } else {
 	cerr << "could not find user by specified access key" << std::endl;
       }
-    }
-    if (!found && (!swift_user.empty())) {
-      s = swift_user;
-      if (rgw_get_user_info_by_swift(s, info) >= 0) {
-	found = true;
-      } else
-        cerr << "could not find user by specified swift username" << std::endl;
     }
     if (found)
       user_id = info.user_id.c_str();
@@ -766,7 +728,7 @@ int main(int argc, char **argv)
       return 0;
     }
 
-    if (secret_key.empty() || gen_secret) {
+    if ((secret_key.empty() && implicit_gen_secret) || gen_secret) {
       ret = gen_rand_base64(secret_key_buf, sizeof(secret_key_buf));
       if (ret < 0) {
         cerr << "aborting" << std::endl;
@@ -774,7 +736,7 @@ int main(int argc, char **argv)
       }
       secret_key = secret_key_buf;
     }
-    if (access_key.empty() || gen_key) {
+    if ((access_key.empty() && implicit_gen_key) || gen_key) {
       RGWUserInfo duplicate_check;
       string duplicate_check_id;
       do {
@@ -795,12 +757,17 @@ int main(int argc, char **argv)
 
   if ((!bucket_name.empty()) || bucket_id >= 0) {
     if (bucket_id >= 0) {
-      int ret = rgw_retrieve_pool_info(bucket_id, pool_info);
+      char bucket_char[16];
+      snprintf(bucket_char, sizeof(bucket_char), ".%lld",
+               (long long unsigned)bucket_id);
+      string bucket_string(bucket_char);
+      int ret = rgwstore->get_bucket_info(NULL, bucket_string, bucket_info);
+
       if (ret < 0) {
-        cerr << "could not retrieve pool info for bucket_id=" << bucket_id << std::endl;
+        cerr << "could not retrieve bucket info for bucket_id=" << bucket_id << std::endl;
         return ret;
       }
-      bucket = pool_info.bucket;
+      bucket = bucket_info.bucket;
       if ((!bucket_name.empty()) && bucket.name.compare(bucket_name.c_str()) != 0) {
         cerr << "bucket name does not match bucket id (expected bucket name: " << bucket.name << ")" << std::endl;
         return -EINVAL;
@@ -808,17 +775,13 @@ int main(int argc, char **argv)
     } else {
       string bucket_name_str = bucket_name;
       RGWBucketInfo bucket_info;
-      int r = rgw_get_bucket_info(bucket_name_str, bucket_info);
+      int r = rgwstore->get_bucket_info(NULL, bucket_name_str, bucket_info);
       if (r < 0) {
         cerr << "could not get bucket info for bucket=" << bucket_name_str << std::endl;
         return r;
       }
       bucket = bucket_info.bucket;
-      int ret = rgwstore->get_bucket_id(bucket, (uint64_t *)&bucket_id);
-      if (ret < 0) {
-        cerr << "could not get bucket id for bucket" << bucket << std::endl;
-        return ret;
-      }
+      bucket_id = bucket.bucket_id;
     }
   }
 
@@ -831,15 +794,26 @@ int main(int argc, char **argv)
   case OPT_KEY_CREATE:
     if (!user_id.empty())
       info.user_id = user_id;
+    if (key_type == KEY_TYPE_SWIFT) {
+      access_key = info.user_id;
+      access_key.append(":");
+      access_key.append(subuser);
+    }
     if ((!access_key.empty()) && (!secret_key.empty())) {
       RGWAccessKey k;
       k.id = access_key;
       k.key = secret_key;
       if (!subuser.empty())
         k.subuser = subuser;
-      info.access_keys[access_key] = k;
-   } else if ((!access_key.empty()) || (!secret_key.empty())) {
-      cerr << "access key modification requires both access key and secret key" << std::endl;
+      if (key_type == KEY_TYPE_SWIFT)
+        info.swift_keys[access_key] = k;
+      else
+        info.access_keys[access_key] = k;
+   } else if (opt_cmd == OPT_KEY_CREATE && (access_key.empty() || secret_key.empty())) {
+      if (key_type == KEY_TYPE_SWIFT)
+        cerr << "swift key modification requires both subuser and secret key" << std::endl;
+      else
+        cerr << "access key modification requires both access key and secret key" << std::endl;
       return 1;
     }
     if (!display_name.empty())
@@ -848,10 +822,6 @@ int main(int argc, char **argv)
       info.user_email = user_email;
     if (auid != (uint64_t)-1)
       info.auid = auid;
-    if (!swift_user.empty())
-      info.swift_name = swift_user;
-    if (!swift_key.empty())
-      info.swift_key = swift_key;
     if (!subuser.empty()) {
       RGWSubUser u;
       u.name = subuser;
@@ -866,7 +836,7 @@ int main(int argc, char **argv)
 
     remove_old_indexes(old_info, info);
 
-    show_user_info(info, format.c_str(), formatter);
+    show_user_info(info, formatter);
     break;
 
   case OPT_SUBUSER_RM:
@@ -877,26 +847,37 @@ int main(int argc, char **argv)
       cerr << "error storing user info: " << cpp_strerror(-err) << std::endl;
       break;
     }
-    show_user_info(info, format.c_str(), formatter);
+    show_user_info(info, formatter);
     break;
 
   case OPT_KEY_RM:
-    kiter = info.access_keys.find(access_key);
-    if (kiter == info.access_keys.end()) {
-      cerr << "key not found" << std::endl;
-    } else {
-      rgw_remove_key_index(kiter->second);
-      info.access_keys.erase(kiter);
-      if ((err = rgw_store_user_info(info)) < 0) {
-        cerr << "error storing user info: " << cpp_strerror(-err) << std::endl;
-        break;
+    {
+      map<string, RGWAccessKey> *keys_map;
+      if (key_type == KEY_TYPE_SWIFT) {
+        access_key = info.user_id;
+        access_key.append(":");
+        access_key.append(subuser);
+        keys_map = &info.swift_keys;
+      } else {
+        keys_map = &info.access_keys;
+      }
+      kiter = keys_map->find(access_key);
+      if (kiter == keys_map->end()) {
+        cerr << "key not found" << std::endl;
+      } else {
+        rgw_remove_key_index(kiter->second);
+        keys_map->erase(kiter);
+        if ((err = rgw_store_user_info(info)) < 0) {
+          cerr << "error storing user info: " << cpp_strerror(-err) << std::endl;
+          break;
+        }
       }
     }
-    show_user_info(info, format.c_str(), formatter);
+    show_user_info(info, formatter);
     break;
 
   case OPT_USER_INFO:
-    show_user_info(info, format.c_str(), formatter);
+    show_user_info(info, formatter);
     break;
   }
 
@@ -911,7 +892,7 @@ int main(int argc, char **argv)
       try {
         policy.decode(iter);
       } catch (buffer::error& err) {
-        RGW_LOG(0) << "ERROR: caught buffer::error, could not decode policy" << dendl;
+        dout(0) << "ERROR: caught buffer::error, could not decode policy" << dendl;
         return -EIO;
       }
       policy.to_xml(cout);
@@ -920,33 +901,35 @@ int main(int argc, char **argv)
   }
 
   if (opt_cmd == OPT_BUCKETS_LIST) {
-    string id;
     RGWAccessHandle handle;
 
+    formatter->reset();
+    formatter->open_array_section("buckets");
     if (!user_id.empty()) {
       RGWUserBuckets buckets;
       if (rgw_read_user_buckets(user_id, buckets, false) < 0) {
-        cout << "could not get buckets for uid " << user_id << std::endl;
+        cerr << "list buckets: could not get buckets for uid " << user_id << std::endl;
       } else {
         map<string, RGWBucketEnt>& m = buckets.get_buckets();
         map<string, RGWBucketEnt>::iterator iter;
 
         for (iter = m.begin(); iter != m.end(); ++iter) {
           RGWBucketEnt obj = iter->second;
-          cout << obj.bucket.name << std::endl;
+	  formatter->dump_string("bucket", obj.bucket.name);
         }
       }
     } else {
-      if (store->list_buckets_init(id, &handle) < 0) {
-        cout << "list-buckets: no entries found" << std::endl;
+      if (store->list_buckets_init(&handle) < 0) {
+        cerr << "list buckets: no buckets found" << std::endl;
       } else {
         RGWObjEnt obj;
-        cout << "listing all buckets" << std::endl;
-        while (store->list_buckets_next(id, obj, &handle) >= 0) {
-          cout << obj.name << std::endl;
+        while (store->list_buckets_next(obj, &handle) >= 0) {
+          formatter->dump_string("bucket", obj.name);
         }
       }
     }
+    formatter->close_section();
+    formatter->flush(cout);
   }
 
   if (opt_cmd == OPT_BUCKET_LINK) {
@@ -972,8 +955,8 @@ int main(int argc, char **argv)
 	dout(10) << "couldn't decode policy" << dendl;
 	return -EINVAL;
       }
-      cout << "bucket is linked to user '" << owner.get_id() << "'.. unlinking" << std::endl;
-      r = rgw_remove_bucket(owner.get_id(), bucket, false);
+      //cout << "bucket is linked to user '" << owner.get_id() << "'.. unlinking" << std::endl;
+      r = rgw_remove_user_bucket_info(owner.get_id(), bucket, false);
       if (r < 0) {
 	cerr << "could not unlink policy from user '" << owner.get_id() << "'" << std::endl;
 	return r;
@@ -992,7 +975,7 @@ int main(int argc, char **argv)
       return usage();
     }
 
-    int r = rgw_remove_bucket(user_id, bucket, false);
+    int r = rgw_remove_user_bucket_info(user_id, bucket, false);
     if (r < 0)
       cerr << "error unlinking bucket " <<  cpp_strerror(-r) << std::endl;
     return -r;
@@ -1003,64 +986,53 @@ int main(int argc, char **argv)
       cerr << "date wasn't specified" << std::endl;
       return usage();
     }
-
-    struct tm tm;
-
-    string format = "%Y-%m-%d";
-    string datetime = date;
-    if (datetime.size() != 10) {
-      cerr << "bad date format" << std::endl;
-      return -EINVAL;
+    int r = store->remove_temp_objects(date, time);
+    if (r < 0) {
+      cerr << "failure removing temp objects: " << cpp_strerror(r) << std::endl;
+      return 1;
     }
-
-    if (!time.empty()) {
-      if (time.size() != 5 && time.size() != 8) {
-        cerr << "bad time format" << std::endl;
-        return -EINVAL;
-      }
-      format.append(" %H:%M:%S");
-      datetime.append(time.c_str());
-    }
-    const char *s = strptime(datetime.c_str(), format.c_str(), &tm);
-    if (s && *s) {
-      cerr << "failed to parse date/time" << std::endl;
-      return -EINVAL;
-    }
-    time_t epoch = mktime(&tm);
-    rgw_bucket bucket(RGW_INTENT_LOG_POOL_NAME);
-    string prefix, delim, marker;
-    vector<RGWObjEnt> objs;
-    map<string, bool> common_prefixes;
-    string ns;
-    string id;
-
-    int max = 1000;
-    bool is_truncated;
-    IntentLogNameFilter filter(date.c_str(), &tm);
-    do {
-      int r = store->list_objects(id, bucket, max, prefix, delim, marker,
-                          objs, common_prefixes, false, ns,
-                          &is_truncated, &filter);
-      if (r == -ENOENT)
-        break;
-      if (r < 0) {
-        cerr << "failed to list objects" << std::endl;
-      }
-      vector<RGWObjEnt>::iterator iter;
-      for (iter = objs.begin(); iter != objs.end(); ++iter) {
-        cout << "processing intent log " << (*iter).name << std::endl;
-        process_intent_log(bucket, (*iter).name, epoch, I_DEL_OBJ | I_DEL_POOL, true);
-      }
-    } while (is_truncated);
   }
 
-  if (opt_cmd == OPT_LOG_SHOW) {
+  if (opt_cmd == OPT_LOG_LIST) {
+    // filter by date?
+    if (date.size() && date.size() != 10) {
+      cerr << "bad date format for '" << date << "', expect YYYY-MM-DD" << std::endl;
+      return -EINVAL;
+    }
+
+    formatter->reset();
+    formatter->open_array_section("logs");
+    RGWAccessHandle h;
+    int r = store->log_list_init(date, &h);
+    if (r == -ENOENT) {
+      // no logs.
+    } else {
+      if (r < 0) {
+	cerr << "log list: error " << r << std::endl;
+	return r;
+      }
+      while (true) {
+	string name;
+	int r = store->log_list_next(h, &name);
+	if (r == -ENOENT)
+	  break;
+	if (r < 0) {
+	  cerr << "log list: error " << r << std::endl;
+	  return r;
+	}
+	formatter->dump_string("object", name);
+      }
+    }
+    formatter->close_section();
+    formatter->flush(cout);
+  }
+
+  if (opt_cmd == OPT_LOG_SHOW || opt_cmd == OPT_LOG_RM) {
     if (object.empty() && (date.empty() || bucket_name.empty() || bucket_id < 0)) {
       cerr << "object or (at least one of date, bucket, bucket-id) were not specified" << std::endl;
       return usage();
     }
 
-    rgw_bucket log_bucket(RGW_LOG_POOL_NAME);
     string oid;
     if (!object.empty()) {
       oid = object;
@@ -1074,196 +1046,184 @@ int main(int argc, char **argv)
       oid += string(bucket.name);
     }
 
-    uint64_t size;
-    rgw_obj obj(log_bucket, oid);
-    int r = store->obj_stat(NULL, obj, &size, NULL);
-    if (r < 0) {
-      cerr << "error while doing stat on " <<  log_bucket << ":" << oid
-	   << " " << cpp_strerror(-r) << std::endl;
-      return -r;
-    }
-    bufferlist bl;
-    r = store->read(NULL, obj, 0, size, bl);
-    if (r < 0) {
-      cerr << "error while reading from " <<  log_bucket << ":" << oid
-	   << " " << cpp_strerror(-r) << std::endl;
-      return -r;
-    }
+    if (opt_cmd == OPT_LOG_SHOW) {
+      RGWAccessHandle h;
 
-    bufferlist::iterator iter = bl.begin();
+      int r = store->log_show_init(oid, &h);
+      if (r < 0) {
+	cerr << "error opening log " << oid << ": " << cpp_strerror(-r) << std::endl;
+	return -r;
+      }
 
-    struct rgw_log_entry entry;
-    const char *delim = " ";
-
-    if (!format.empty()) {
       formatter->reset();
       formatter->open_object_section("log");
 
-      bufferlist::iterator first_iter = iter;
-      if (!first_iter.end()) {
-        ::decode(entry, first_iter);
-        int ret = rgw_retrieve_pool_info(entry.pool_id, pool_info);
-        if (ret >= 0) {
-          formatter->dump_string("bucket", pool_info.bucket.name.c_str());
-          formatter->dump_string("pool", pool_info.bucket.pool.c_str());
-          formatter->dump_string("bucket_owner", pool_info.owner.c_str());
-        } else {
-          cerr << "could not retrieve pool info for bucket_id=" << bucket_id << std::endl;
+      struct rgw_log_entry entry;
+      
+      // peek at first entry to get bucket metadata
+      r = store->log_show_next(h, &entry);
+      if (r < 0) {
+	cerr << "error reading log " << oid << ": " << cpp_strerror(-r) << std::endl;
+	return -r;
+      }
+      formatter->dump_int("bucket_id", entry.bucket_id);
+      formatter->dump_string("bucket_owner", entry.bucket_owner);
+      formatter->dump_string("bucket", entry.bucket);
+
+      uint64_t agg_time = 0;
+      uint64_t agg_bytes_sent = 0;
+      uint64_t agg_bytes_received = 0;
+      uint64_t total_entries = 0;
+
+      if (show_log_entries)
+        formatter->open_array_section("log_entries");
+
+      do {
+	uint64_t total_time =  entry.total_time.sec() * 1000000LL * entry.total_time.usec();
+
+        agg_time += total_time;
+        agg_bytes_sent += entry.bytes_sent;
+        agg_bytes_received += entry.bytes_received;
+        total_entries++;
+
+        if (skip_zero_entries && entry.bytes_sent == 0 &&
+            entry.bytes_received == 0)
+          goto next;
+
+        if (show_log_entries) {
+	  formatter->open_object_section("log_entry");
+	  formatter->dump_string("bucket", entry.bucket.c_str());
+	  entry.time.gmtime(formatter->dump_stream("time"));      // UTC
+	  entry.time.localtime(formatter->dump_stream("time_local"));
+	  formatter->dump_string("remote_addr", entry.remote_addr.c_str());
+	  if (entry.object_owner.length())
+	    formatter->dump_string("object_owner", entry.object_owner.c_str());
+	  formatter->dump_string("user", entry.user.c_str());
+	  formatter->dump_string("operation", entry.op.c_str());
+	  formatter->dump_string("uri", entry.uri.c_str());
+	  formatter->dump_string("http_status", entry.http_status.c_str());
+	  formatter->dump_string("error_code", entry.error_code.c_str());
+	  formatter->dump_int("bytes_sent", entry.bytes_sent);
+	  formatter->dump_int("bytes_received", entry.bytes_received);
+	  formatter->dump_int("object_size", entry.obj_size);
+	  formatter->dump_int("total_time", total_time);
+	  formatter->dump_string("user_agent",  entry.user_agent.c_str());
+	  formatter->dump_string("referrer",  entry.referrer.c_str());
+	  formatter->close_section();
+	  formatter->flush(cout);
         }
-        formatter->dump_format("bucket_id", "%lld", entry.pool_id);
+next:
+	r = store->log_show_next(h, &entry);
+      } while (r > 0);
+
+      if (r < 0) {
+      	cerr << "error reading log " << oid << ": " << cpp_strerror(-r) << std::endl;
+	return -r;
       }
-      formatter->open_array_section("log_entries");
-    }
-
-    while (!iter.end()) {
-      ::decode(entry, iter);
-
-      uint64_t total_time =  entry.total_time.sec() * 1000000LL * entry.total_time.usec();
-
-      if (format.empty()) { // for now, keeping backward compatibility a bit
-        cout << (entry.owner.size() ? entry.owner : "-" ) << delim
-             << entry.bucket << delim
-             << entry.time << delim
-             << entry.remote_addr << delim
-             << entry.user << delim
-             << entry.op << delim
-             << "\"" << escape_str(entry.uri, '"') << "\"" << delim
-             << entry.http_status << delim
-             << "\"" << entry.error_code << "\"" << delim
-             << entry.bytes_sent << delim
-             << entry.bytes_received << delim
-             << entry.obj_size << delim
-             << total_time << delim
-             << "\"" << escape_str(entry.user_agent, '"') << "\"" << delim
-             << "\"" << escape_str(entry.referrer, '"') << "\"" << std::endl;
-      } else {
-        formatter->open_object_section("log_entry");
-        formatter->dump_string("bucket", entry.bucket.c_str());
-
-        stringstream ss;
-        ss << entry.time;
-        string s = ss.str();
-
-        formatter->dump_string("time", s.c_str());
-        formatter->dump_string("remote_addr", entry.remote_addr.c_str());
-        if (entry.owner.size())
-          formatter->dump_string("owner", entry.owner.c_str());
-        formatter->dump_string("user", entry.user.c_str());
-        formatter->dump_string("operation", entry.op.c_str());
-        formatter->dump_string("uri", entry.uri.c_str());
-        formatter->dump_string("http_status", entry.http_status.c_str());
-        formatter->dump_string("error_code", entry.error_code.c_str());
-        formatter->dump_format("bytes_sent", "%lld", entry.bytes_sent);
-        formatter->dump_format("bytes_received", "%lld", entry.bytes_received);
-        formatter->dump_format("object_size", "%lld", entry.obj_size);
-        formatter->dump_format("total_time", "%lld", total_time);
-        formatter->dump_string("user_agent",  entry.user_agent.c_str());
-        formatter->dump_string("referrer",  entry.referrer.c_str());
+      if (show_log_entries)
         formatter->close_section();
-        formatter->flush(cout);
-      }
-    }
 
-    if (!format.empty()) {
-      formatter->close_section();
+      if (show_log_sum) {
+        formatter->open_object_section("log_sum");
+	formatter->dump_int("bytes_sent", agg_bytes_sent);
+	formatter->dump_int("bytes_received", agg_bytes_received);
+	formatter->dump_int("total_time", agg_time);
+	formatter->dump_int("total_entries", total_entries);
+        formatter->close_section();
+      }
       formatter->close_section();
       formatter->flush(cout);
     }
-
+    if (opt_cmd == OPT_LOG_RM) {
+      int r = store->log_remove(oid);
+      if (r < 0) {
+	cerr << "error removing log " << oid << ": " << cpp_strerror(-r) << std::endl;
+	return -r;
+      }
+    }
   }
-
+  
   if (opt_cmd == OPT_USER_RM) {
     rgw_delete_user(info, purge_data);
   }
+  
+  if (opt_cmd == OPT_POOL_ADD) {
+    if (pool_name.empty()) {
+      cerr << "need to specify pool to add!" << std::endl;
+      return usage();
+    }
+
+    rgwstore->add_bucket_placement(pool_name);
+  }
 
   if (opt_cmd == OPT_POOL_INFO) {
-    if (bucket_name.empty() && bucket_id < 0) {
-      cerr << "either bucket or bucket-id needs to be specified" << std::endl;
-      return usage();
-    }
-    formatter->reset();
-    formatter->open_object_section("pool_info");
-    formatter->dump_int("id", bucket_id);
-    formatter->dump_string("bucket", pool_info.bucket.name.c_str());
-    formatter->dump_string("pool", pool_info.bucket.pool.c_str());
-    formatter->dump_string("owner", pool_info.owner.c_str());
-    formatter->close_section();
-    formatter->flush(cout);
-  }
+     if (bucket_name.empty() && bucket_id < 0) {
+       cerr << "either bucket or bucket-id needs to be specified" << std::endl;
+       return usage();
+     }
+     formatter->reset();
+     formatter->open_object_section("pool_info");
+     formatter->dump_int("id", bucket_id);
+     formatter->dump_string("bucket", bucket_info.bucket.name.c_str());
+     formatter->dump_string("pool", bucket_info.bucket.pool.c_str());
+     formatter->dump_string("owner", bucket_info.owner.c_str());
+     formatter->close_section();
+     formatter->flush(cout);
+   }
 
-  if (opt_cmd == OPT_BUCKET_STATS) {
-    if (bucket_name.empty() && bucket_id < 0) {
-      cerr << "either bucket or bucket-id needs to be specified" << std::endl;
-      return usage();
-    }
-    map<string, RGWBucketStats> stats;
-    int ret = rgwstore->get_bucket_stats(bucket, stats);
+   if (opt_cmd == OPT_BUCKET_STATS) {
+     if (bucket_name.empty() && bucket_id < 0 && user_id.empty()) {
+       cerr << "either bucket or bucket-id or uid needs to be specified" << std::endl;
+       return usage();
+     }
+     formatter->reset();
+     if (user_id.empty()) {
+       bucket_stats(bucket, formatter);
+     } else {
+       RGWUserBuckets buckets;
+       if (rgw_read_user_buckets(user_id, buckets, false) < 0) {
+	 cerr << "could not get buckets for uid " << user_id << std::endl;
+       } else {
+	 formatter->open_array_section("buckets");
+	 map<string, RGWBucketEnt>& m = buckets.get_buckets();
+	 for (map<string, RGWBucketEnt>::iterator iter = m.begin(); iter != m.end(); ++iter) {
+	   RGWBucketEnt obj = iter->second;
+	   bucket_stats(obj.bucket, formatter);
+	 }
+	 formatter->close_section();
+       }
+     }
+     formatter->flush(cout);
+   }
+
+   if (opt_cmd == OPT_POOL_CREATE) {
+ #if 0
+     if (bucket_name.empty())
+       return usage();
+     string no_object;
+     int ret;
+     bufferlist bl;
+     rgw_obj obj(bucket, no_object);
+
+     ret = rgwstore->get_attr(NULL, obj, RGW_ATTR_ACL, bl);
+     if (ret < 0) {
+       dout(0) << "can't read bucket acls: " << ret << dendl;
+       return ret;
+     }
+     RGWAccessControlPolicy policy;
+     bufferlist::iterator iter = bl.begin();
+     policy.decode(iter);
+
+     RGWBucketInfo info;
+     info.bucket = bucket;
+     info.owner = policy.get_owner().get_id();
+
+    ret = rgw_store_bucket_info_id(bucket.bucket_id, info);
     if (ret < 0) {
-      cerr << "error getting bucket stats ret=" << ret << std::endl;
+      dout(0) << "can't store pool info: bucket_id=" << bucket.bucket_id << " ret=" << ret << dendl;
       return ret;
     }
-    map<string, RGWBucketStats>::iterator iter;
-    formatter->reset();
-    formatter->open_object_section("stats");
-    formatter->dump_string("bucket", bucket.name.c_str());
-    formatter->dump_string("pool", bucket.pool.c_str());
-    formatter->dump_int("id", bucket_id);
-    formatter->dump_string("owner", pool_info.owner.c_str());
-    formatter->open_array_section("categories");
-    for (iter = stats.begin(); iter != stats.end(); ++iter) {
-      RGWBucketStats& s = iter->second;
-      formatter->open_object_section("category");
-      const char *cat_name = (iter->first.size() ? iter->first.c_str() : "");
-      formatter->dump_string("name", cat_name);
-      formatter->dump_format("size_kb", "%lld", s.num_kb);
-      formatter->dump_format("num_objects", "%lld", s.num_objects);
-      formatter->dump_format("num_object_clones", "%lld", s.num_object_clones);
-      formatter->dump_format("num_object_copies", "%lld", s.num_object_copies);
-      formatter->dump_format("num_objects_missing_on_primary", "%lld", s.num_objects_missing_on_primary);
-      formatter->dump_format("num_objects_unfound", "%lld", s.num_objects_unfound);
-      formatter->dump_format("num_objects_degraded", "%lld", s.num_objects_degraded);
-      formatter->dump_format("num_read_kb", "%lld", s.num_rd_kb);
-      formatter->dump_format("num_write_kb", "%lld", s.num_wr_kb);
-      formatter->close_section();
-      formatter->flush(cout);
-    }
-    formatter->close_section();
-    formatter->close_section();
-    formatter->flush(cout);
-  }
-
-  if (opt_cmd == OPT_POOL_CREATE) {
-    if (bucket_name.empty())
-      return usage();
-    string no_object;
-    int ret;
-    bufferlist bl;
-    rgw_obj obj(bucket, no_object);
-
-    ret = rgwstore->get_attr(NULL, obj, RGW_ATTR_ACL, bl);
-    if (ret < 0) {
-      RGW_LOG(0) << "can't read bucket acls: " << ret << dendl;
-      return ret;
-    }
-    RGWAccessControlPolicy policy;
-    bufferlist::iterator iter = bl.begin();
-    policy.decode(iter);
-
-    RGWPoolInfo info;
-    info.bucket = bucket;
-    info.owner = policy.get_owner().get_id();
-
-    uint64_t bucket_id;
-    ret = rgwstore->get_bucket_id(bucket, &bucket_id);
-    if (ret < 0) {
-      RGW_LOG(0) << "get_bucket_id returned " << ret << dendl;
-      return ret;
-    }
-    ret = rgw_store_pool_info(bucket_id, info);
-    if (ret < 0) {
-      RGW_LOG(0) << "can't store pool info: bucket_id=" << bucket_id << " ret=" << ret << dendl;
-      return ret;
-    }
+#endif
   }
 
  if (opt_cmd == OPT_USER_SUSPEND || opt_cmd == OPT_USER_ENABLE) {
@@ -1276,7 +1236,7 @@ int main(int argc, char **argv)
     }
     RGWUserBuckets buckets;
     if (rgw_read_user_buckets(user_id, buckets, false) < 0) {
-      cout << "could not get buckets for uid " << user_id << std::endl;
+      cerr << "could not get buckets for uid " << user_id << std::endl;
     }
     map<string, RGWBucketEnt>& m = buckets.get_buckets();
     map<string, RGWBucketEnt>::iterator iter;
@@ -1290,19 +1250,16 @@ int main(int argc, char **argv)
     }
      
     if (disable)
-      RGW_LOG(0) << "disabling user buckets" << dendl;
+      dout(0) << "disabling user buckets" << dendl;
     else
-      RGW_LOG(0) << "enabling user buckets" << dendl;
+      dout(0) << "enabling user buckets" << dendl;
 
     vector<rgw_bucket> bucket_names;
     for (iter = m.begin(); iter != m.end(); ++iter) {
       RGWBucketEnt obj = iter->second;
       bucket_names.push_back(obj.bucket);
     }
-    if (disable)
-      ret = rgwstore->disable_buckets(bucket_names);
-    else
-      ret = rgwstore->enable_buckets(bucket_names, info.auid);
+    ret = rgwstore->set_buckets_enabled(bucket_names, !disable);
     if (ret < 0) {
       cerr << "ERROR: failed to change pool" << std::endl;
       return 1;

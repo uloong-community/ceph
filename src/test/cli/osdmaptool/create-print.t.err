@@ -1,7 +1,0 @@
-  $ osdmaptool --createsimple 3 myosdmap
-  /bin/sh: line 3: osdmaptool: command not found
-  [127]
-
-  $ osdmaptool --print myosdmap
-  /bin/sh: line 6: osdmaptool: command not found
-  [127]

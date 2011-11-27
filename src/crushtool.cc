@@ -94,9 +94,6 @@ void parse_device(iter_t const& i, CrushWrapper &crush)
   id_item[id] = name;
 
   if (verbose) cout << "device " << id << " '" << name << "'" << std::endl;
-
-  if (id >= crush.get_max_devices())
-    crush.set_max_devices(id+1);
 }
 
 void parse_bucket_type(iter_t const& i, CrushWrapper &crush)
@@ -836,6 +833,7 @@ int main(int argc, const char **argv)
   int num_rep = 2;
   int min_x = 0, max_x = 10000-1;
   int min_rule = 0, max_rule = 1000;
+  int force = -1;
   map<int, int> device_weight;
 
   vector<const char *> empty_args;  // we use -c, don't confuse the generic arg parsing
@@ -872,9 +870,6 @@ int main(int argc, const char **argv)
       }
       if (i == args.end())
 	usage();
-      i = args.erase(i);
-      if (i == args.end())
-	usage();
       add_weight = atof(*i);
       i = args.erase(i);
       if (i == args.end())
@@ -885,9 +880,6 @@ int main(int argc, const char **argv)
       std::string type(val);
       if (i == args.end())
 	usage();
-      i = args.erase(i);
-      if (i == args.end())
-	usage();
       std::string name(*i);
       i = args.erase(i);
       add_loc[type] = name;
@@ -895,9 +887,6 @@ int main(int argc, const char **argv)
       remove_name = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--reweight_item", (char*)NULL)) {
       reweight_name = val;
-      if (i == args.end())
-	usage();
-      i = args.erase(i);
       if (i == args.end())
 	usage();
       reweight_weight = atof(*i);
@@ -930,6 +919,11 @@ int main(int argc, const char **argv)
 	exit(EXIT_FAILURE);
       }
       max_x = min_x;
+    } else if (ceph_argparse_withint(args, i, &force, &err, "--force", (char*)NULL)) {
+      if (!err.str().empty()) {
+	cerr << err.str() << std::endl;
+	exit(EXIT_FAILURE);
+      }
     } else if (ceph_argparse_withint(args, i, &max_rule, &err, "--max_rule", (char*)NULL)) {
       if (!err.str().empty()) {
 	cerr << err.str() << std::endl;
@@ -954,10 +948,8 @@ int main(int argc, const char **argv)
       int dev = tmp;
       if (i == args.end())
 	usage();
-      i = args.erase(i);
-      if (i == args.end())
-	usage();
       float f = atof(*i);
+      i = args.erase(i);
       int w = (int)(f * 0x10000);
       if (w < 0)
 	w = 0;
@@ -1114,10 +1106,11 @@ int main(int argc, const char **argv)
 	rootid = id;
 
 	char format[20];
+	format[sizeof(format)-1] = '\0';
 	if (l.size)
-	  snprintf(format, sizeof(format), "%s%%d", l.name);
+	  snprintf(format, sizeof(format)-1, "%s%%d", l.name);
 	else
-	  strcpy(format, l.name);
+	  strncpy(format, l.name, sizeof(format)-1);
 	char name[20];
 	snprintf(name, sizeof(name), format, i);
 	crush.set_item_name(id, name);
@@ -1141,9 +1134,6 @@ int main(int argc, const char **argv)
     crush_rule_set_step(rule, 2, CRUSH_RULE_EMIT, 0, 0);
     int rno = crush_add_rule(crush.crush, rule, -1);
     crush.set_rule_name(rno, "data");
-
-    crush.finalize();
-    dout(0) << "crush max_devices " << crush.crush->max_devices << dendl;
 
     modified = true;
   }
@@ -1186,7 +1176,7 @@ int main(int argc, const char **argv)
   if (add_item >= 0) {
     cout << me << " adding item " << add_item << " weight " << add_weight
 	 << " at " << add_loc << std::endl;
-    int r = crush.insert_item(add_item, (int)(add_weight * (float)0x10000), add_name.c_str(), add_loc);
+    int r = crush.insert_item(add_item, add_weight, add_name.c_str(), add_loc);
     if (r == 0)
       modified = true;
     else {
@@ -1200,6 +1190,8 @@ int main(int argc, const char **argv)
   }
 
   if (modified) {
+    crush.finalize();
+
     if (outfn.empty()) {
       cout << me << " successfully built or modified map.  Use '-o <file>' to write it out." << std::endl;
     } else {
@@ -1237,7 +1229,7 @@ int main(int argc, const char **argv)
       map<int,int> sizes;
       for (int x = min_x; x <= max_x; x++) {
 	vector<int> out;
-	crush.do_rule(r, x, out, num_rep, -1, weight);
+	crush.do_rule(r, x, out, num_rep, force, weight);
 	if (verbose)
 	  cout << "rule " << r << " x " << x << " " << out << std::endl;
 	for (unsigned i = 0; i < out.size(); i++)

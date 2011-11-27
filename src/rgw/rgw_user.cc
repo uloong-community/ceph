@@ -9,7 +9,8 @@
 
 #include "include/types.h"
 #include "rgw_user.h"
-#include "rgw_bucket.h"
+
+#define DOUT_SUBSYS rgw
 
 using namespace std;
 
@@ -17,8 +18,6 @@ static rgw_bucket ui_key_bucket(USER_INFO_POOL_NAME);
 static rgw_bucket ui_email_bucket(USER_INFO_EMAIL_POOL_NAME);
 static rgw_bucket ui_swift_bucket(USER_INFO_SWIFT_POOL_NAME);
 static rgw_bucket ui_uid_bucket(USER_INFO_UID_POOL_NAME);
-
-static rgw_bucket pi_pool_bucket(POOL_INFO_POOL_NAME);
 
 rgw_bucket rgw_root_bucket(RGW_ROOT_BUCKET);
 
@@ -49,12 +48,14 @@ int rgw_store_user_info(RGWUserInfo& info)
   int ret;
   map<string,bufferlist> attrs;
 
-  if (info.swift_name.size()) {
+  map<string, RGWAccessKey>::iterator iter;
+  for (iter = info.swift_keys.begin(); iter != info.swift_keys.end(); ++iter) {
+    RGWAccessKey& k = iter->second;
     /* check if swift mapping exists */
     RGWUserInfo inf;
-    int r = rgw_get_user_info_by_swift(info.swift_name, inf);
+    int r = rgw_get_user_info_by_swift(k.id, inf);
     if (r >= 0 && inf.user_id.compare(info.user_id) != 0) {
-      RGW_LOG(0) << "can't store user info, swift id already mapped to another user" << dendl;
+      dout(0) << "can't store user info, swift id already mapped to another user" << dendl;
       return -EEXIST;
     }
   }
@@ -67,7 +68,7 @@ int rgw_store_user_info(RGWUserInfo& info)
       RGWAccessKey& k = iter->second;
       int r = rgw_get_user_info_by_access_key(k.id, inf);
       if (r >= 0 && inf.user_id.compare(info.user_id) != 0) {
-        RGW_LOG(0) << "can't store user info, access key already mapped to another user" << dendl;
+        dout(0) << "can't store user info, access key already mapped to another user" << dendl;
         return -EEXIST;
       }
     }
@@ -99,8 +100,13 @@ int rgw_store_user_info(RGWUserInfo& info)
     }
   }
 
-  if (info.swift_name.size())
-    ret = rgw_put_obj(info.user_id, ui_swift_bucket, info.swift_name, uid_bl.c_str(), uid_bl.length());
+  map<string, RGWAccessKey>::iterator siter;
+  for (siter = info.swift_keys.begin(); siter != info.swift_keys.end(); ++siter) {
+    RGWAccessKey& k = siter->second;
+    ret = rgw_put_obj(info.user_id, ui_swift_bucket, k.id, uid_bl.c_str(), uid_bl.length());
+    if (ret < 0)
+      return ret;
+  }
 
   return ret;
 }
@@ -110,7 +116,7 @@ int rgw_get_user_info_from_index(string& key, rgw_bucket& bucket, RGWUserInfo& i
   bufferlist bl;
   RGWUID uid;
 
-  int ret = rgw_get_obj(bucket, key, bl);
+  int ret = rgw_get_obj(NULL, bucket, key, bl);
   if (ret < 0)
     return ret;
 
@@ -120,7 +126,7 @@ int rgw_get_user_info_from_index(string& key, rgw_bucket& bucket, RGWUserInfo& i
     if (!iter.end())
       info.decode(iter);
   } catch (buffer::error& err) {
-    RGW_LOG(0) << "ERROR: failed to decode user info, caught buffer::error" << dendl;
+    dout(0) << "ERROR: failed to decode user info, caught buffer::error" << dendl;
     return -EIO;
   }
 
@@ -181,7 +187,7 @@ static int rgw_read_buckets_from_attr(string& user_id, RGWUserBuckets& buckets)
   try {
     buckets.decode(iter);
   } catch (buffer::error& err) {
-    RGW_LOG(0) << "ERROR: failed to decode buckets info, caught buffer::error" << dendl;
+    dout(0) << "ERROR: failed to decode buckets info, caught buffer::error" << dendl;
     return -EIO;
   }
   return 0;
@@ -195,7 +201,7 @@ static void store_buckets(string& user_id, RGWUserBuckets& buckets)
     RGWBucketEnt& entry = iter->second;
     int r = rgw_add_bucket(user_id, entry.bucket);
     if (r < 0)
-      RGW_LOG(0) << "failed to store bucket information for user " << user_id << " bucket=" << entry.bucket << dendl;
+      dout(0) << "failed to store bucket information for user " << user_id << " bucket=" << entry.bucket << dendl;
   }
 }
 
@@ -250,7 +256,7 @@ int rgw_read_user_buckets(string user_id, RGWUserBuckets& buckets, bool need_sta
         buckets.add(bucket);
       }
     } catch (buffer::error& err) {
-      RGW_LOG(0) << "ERROR: failed to decode bucket information, caught buffer::error" << dendl;
+      dout(0) << "ERROR: failed to decode bucket information, caught buffer::error" << dendl;
       return -EIO;
     }
   } else {
@@ -273,7 +279,7 @@ done:
    map<string, RGWBucketEnt>& m = buckets.get_buckets();
    int r = rgwstore->update_containers_stats(m);
    if (r < 0)
-     RGW_LOG(0) << "could not get stats for buckets" << dendl;
+     dout(0) << "could not get stats for buckets" << dendl;
 
   }
   return 0;
@@ -317,7 +323,7 @@ int rgw_add_bucket(string user_id, rgw_bucket& bucket)
     rgw_obj obj(ui_uid_bucket, buckets_obj_id);
     ret = rgwstore->tmap_create(obj, bucket_name, bl);
     if (ret < 0) {
-      RGW_LOG(0) << "error adding bucket to directory: "
+      dout(0) << "error adding bucket to directory: "
 		 << cpp_strerror(-ret)<< dendl;
     }
   } else {
@@ -337,7 +343,7 @@ int rgw_add_bucket(string user_id, rgw_bucket& bucket)
       ret = rgw_write_buckets_attr(user_id, buckets);
       break;
     default:
-      RGW_LOG(10) << "rgw_write_buckets_attr returned " << ret << dendl;
+      dout(10) << "rgw_write_buckets_attr returned " << ret << dendl;
       break;
     }
   }
@@ -345,7 +351,7 @@ int rgw_add_bucket(string user_id, rgw_bucket& bucket)
   return ret;
 }
 
-int rgw_remove_bucket(string user_id, rgw_bucket& bucket, bool purge_data)
+int rgw_remove_user_bucket_info(string user_id, rgw_bucket& bucket, bool purge_data)
 {
   int ret;
 
@@ -358,7 +364,7 @@ int rgw_remove_bucket(string user_id, rgw_bucket& bucket, bool purge_data)
     rgw_obj obj(ui_uid_bucket, buckets_obj_id);
     ret = rgwstore->tmap_del(obj, bucket.name);
     if (ret < 0) {
-      RGW_LOG(0) << "error removing bucket from directory: "
+      dout(0) << "error removing bucket from directory: "
 		 << cpp_strerror(-ret)<< dendl;
     }
   } else {
@@ -372,14 +378,10 @@ int rgw_remove_bucket(string user_id, rgw_bucket& bucket, bool purge_data)
     }
   }
 
-  if (ret == 0) {
-    ret = rgw_remove_bucket_info(bucket.name);
-  }
-
   if (ret == 0 && purge_data) {
     vector<rgw_bucket> buckets_vec;
     buckets_vec.push_back(bucket);
-    ret = rgwstore->purge_buckets(user_id, buckets_vec);
+    ret = rgwstore->purge_buckets(buckets_vec);
   }
 
 
@@ -389,28 +391,28 @@ int rgw_remove_bucket(string user_id, rgw_bucket& bucket, bool purge_data)
 int rgw_remove_key_index(RGWAccessKey& access_key)
 {
   rgw_obj obj(ui_key_bucket, access_key.id);
-  int ret = rgwstore->delete_obj(NULL, access_key.id, obj);
+  int ret = rgwstore->delete_obj(NULL, obj);
   return ret;
 }
 
 int rgw_remove_uid_index(string& uid)
 {
   rgw_obj obj(ui_uid_bucket, uid);
-  int ret = rgwstore->delete_obj(NULL, uid, obj);
+  int ret = rgwstore->delete_obj(NULL, obj);
   return ret;
 }
 
-int rgw_remove_email_index(string& uid, string& email)
+int rgw_remove_email_index(string& email)
 {
   rgw_obj obj(ui_email_bucket, email);
-  int ret = rgwstore->delete_obj(NULL, uid, obj);
+  int ret = rgwstore->delete_obj(NULL, obj);
   return ret;
 }
 
-int rgw_remove_swift_name_index(string& uid, string& swift_name)
+int rgw_remove_swift_name_index(string& swift_name)
 {
   rgw_obj obj(ui_swift_bucket, swift_name);
-  int ret = rgwstore->delete_obj(NULL, uid, obj);
+  int ret = rgwstore->delete_obj(NULL, obj);
   return ret;
 }
 
@@ -436,27 +438,27 @@ int rgw_delete_user(RGWUserInfo& info, bool purge_data) {
   }
   map<string, RGWAccessKey>::iterator kiter = info.access_keys.begin();
   for (; kiter != info.access_keys.end(); ++kiter) {
-    RGW_LOG(0) << "removing key index: " << kiter->first << dendl;
+    dout(0) << "removing key index: " << kiter->first << dendl;
     ret = rgw_remove_key_index(kiter->second);
     if (ret < 0 && ret != -ENOENT) {
-      RGW_LOG(0) << "ERROR: could not remove " << kiter->first << " (access key object), should be fixed (err=" << ret << ")" << dendl;
+      dout(0) << "ERROR: could not remove " << kiter->first << " (access key object), should be fixed (err=" << ret << ")" << dendl;
       return ret;
     }
   }
 
   rgw_obj email_obj(ui_email_bucket, info.user_email);
-  RGW_LOG(0) << "removing email index: " << info.user_email << dendl;
-  ret = rgwstore->delete_obj(NULL, info.user_id, email_obj);
+  dout(0) << "removing email index: " << info.user_email << dendl;
+  ret = rgwstore->delete_obj(NULL, email_obj);
   if (ret < 0 && ret != -ENOENT) {
-    RGW_LOG(0) << "ERROR: could not remove " << info.user_id << ":" << email_obj << ", should be fixed (err=" << ret << ")" << dendl;
+    dout(0) << "ERROR: could not remove " << info.user_id << ":" << email_obj << ", should be fixed (err=" << ret << ")" << dendl;
     return ret;
   }
 
   if (purge_data) {
-    RGW_LOG(0) << "purging user buckets" << dendl;
-    ret = rgwstore->purge_buckets(info.user_id, buckets_vec);
+    dout(0) << "purging user buckets" << dendl;
+    ret = rgwstore->purge_buckets(buckets_vec);
     if (ret < 0 && ret != -ENOENT) {
-      RGW_LOG(0) << "ERROR: delete_buckets returned " << ret << dendl;
+      dout(0) << "ERROR: delete_buckets returned " << ret << dendl;
       return ret;
     }
   }
@@ -464,65 +466,20 @@ int rgw_delete_user(RGWUserInfo& info, bool purge_data) {
   string buckets_obj_id;
   get_buckets_obj(info.user_id, buckets_obj_id);
   rgw_obj uid_bucks(ui_uid_bucket, buckets_obj_id);
-  RGW_LOG(0) << "removing user buckets index" << dendl;
-  ret = rgwstore->delete_obj(NULL, info.user_id, uid_bucks);
+  dout(0) << "removing user buckets index" << dendl;
+  ret = rgwstore->delete_obj(NULL, uid_bucks);
   if (ret < 0 && ret != -ENOENT) {
-    RGW_LOG(0) << "ERROR: could not remove " << info.user_id << ":" << uid_bucks << ", should be fixed (err=" << ret << ")" << dendl;
+    dout(0) << "ERROR: could not remove " << info.user_id << ":" << uid_bucks << ", should be fixed (err=" << ret << ")" << dendl;
     return ret;
   }
   
   rgw_obj uid_obj(ui_uid_bucket, info.user_id);
-  RGW_LOG(0) << "removing user index: " << info.user_id << dendl;
-  ret = rgwstore->delete_obj(NULL, info.user_id, uid_obj);
+  dout(0) << "removing user index: " << info.user_id << dendl;
+  ret = rgwstore->delete_obj(NULL, uid_obj);
   if (ret < 0 && ret != -ENOENT) {
-    RGW_LOG(0) << "ERROR: could not remove " << info.user_id << ":" << uid_obj << ", should be fixed (err=" << ret << ")" << dendl;
+    dout(0) << "ERROR: could not remove " << info.user_id << ":" << uid_obj << ", should be fixed (err=" << ret << ")" << dendl;
     return ret;
   }
 
   return 0;
 }
-
-
-int rgw_store_pool_info(int64_t pool_id, RGWPoolInfo& pool_info)
-{
-  bufferlist bl;
-
-  ::encode(pool_info, bl);
-
-  string uid;
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%lld", (long long unsigned)pool_id);
-  string pool_id_str(buf);
-
-  int ret = rgw_put_obj(uid, pi_pool_bucket, pool_id_str, bl.c_str(), bl.length());
-  if (ret < 0) {
-    RGW_LOG(0) << "ERROR: could not write to pool=" << pi_pool_bucket.name << " obj=" << pool_id_str << " ret=" << ret << dendl;
-  }
-  return ret;
-}
-
-int rgw_retrieve_pool_info(int64_t pool_id, RGWPoolInfo& pool_info)
-{
-  bufferlist bl;
-
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%lld", (long long unsigned)pool_id);
-  string pool_id_str(buf);
-
-  int ret = rgw_get_obj(pi_pool_bucket, pool_id_str, bl);
-  if (ret < 0) {
-    RGW_LOG(0) << "ERROR: could not read from pool=" << pi_pool_bucket.name << " obj=" << pool_id_str << " ret=" << ret << dendl;
-    return ret;
-  }
-  bufferlist::iterator iter = bl.begin();
-  try {
-    ::decode(pool_info, iter);
-  } catch (buffer::error& err) {
-    RGW_LOG(0) << "ERROR: failed to decode pool information, caught buffer::error" << dendl;
-    return -EIO;
-  }
-
-  return 0;
-}
-
-

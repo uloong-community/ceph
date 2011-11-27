@@ -32,14 +32,15 @@
 using std::auto_ptr;
 using namespace std;
 
-KeyRing *KeyRing::
-from_ceph_context(CephContext *cct)
+KeyRing *KeyRing::from_ceph_context(CephContext *cct)
 {
   const md_config_t *conf = cct->_conf;
   bool found_key = false;
   auto_ptr < KeyRing > keyring(new KeyRing());
 
-  if (!is_supported_auth(CEPH_AUTH_CEPHX, cct)) {
+  AuthSupported supported(cct);
+
+  if (!supported.is_supported_auth(CEPH_AUTH_CEPHX)) {
     ldout(cct, 2) << "KeyRing::from_ceph_context: CephX auth is not supported." << dendl;
     return keyring.release();
   }
@@ -90,8 +91,7 @@ from_ceph_context(CephContext *cct)
   return keyring.release();
 }
 
-KeyRing *KeyRing::
-create_empty()
+KeyRing *KeyRing::create_empty()
 {
   return new KeyRing();
 }

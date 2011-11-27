@@ -69,6 +69,7 @@
 #include "auth/KeyRing.h"
 
 #include "common/config.h"
+#include "common/errno.h"
 #include "common/DoutStreambuf.h"
 
 #include "perfglue/cpu_profiler.h"
@@ -77,7 +78,7 @@
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
-#define dout_prefix *_dout << "mds" << whoami << '.' << incarnation << ' '
+#define dout_prefix *_dout << "mds." << whoami << '.' << incarnation << ' '
 
 
 
@@ -93,6 +94,7 @@ MDS::MDS(const std::string &n, Messenger *m, MonClient *mc) :
   Dispatcher(m->cct),
   mds_lock("MDS::mds_lock"),
   timer(m->cct, mds_lock),
+  authorize_handler_registry(new AuthAuthorizeHandlerRegistry(m->cct)),
   name(n),
   whoami(-1), incarnation(0),
   standby_for_rank(MDSMap::MDS_NO_STANDBY_PREF),
@@ -154,6 +156,8 @@ MDS::MDS(const std::string &n, Messenger *m, MonClient *mc) :
 MDS::~MDS() {
   Mutex::Locker lock(mds_lock);
 
+  delete authorize_handler_registry;
+
   if (mdcache) { delete mdcache; mdcache = NULL; }
   if (mdlog) { delete mdlog; mdlog = NULL; }
   if (balancer) { delete balancer; balancer = NULL; }
@@ -172,12 +176,12 @@ MDS::~MDS() {
   if (objecter) { delete objecter; objecter = 0; }
 
   if (logger) {
-    g_ceph_context->GetPerfCountersCollection()->logger_remove(logger);
+    g_ceph_context->get_perfcounters_collection()->remove(logger);
     delete logger;
     logger = 0;
   }
   if (mlogger) {
-    g_ceph_context->GetPerfCountersCollection()->logger_remove(logger);
+    g_ceph_context->get_perfcounters_collection()->remove(logger);
     delete mlogger;
     mlogger = 0;
   }
@@ -190,12 +194,7 @@ void MDS::create_logger()
 {
   dout(10) << "create_logger" << dendl;
   {
-    char name[80];
-    snprintf(name, sizeof(name), "mds.%s.%llu.log",
-	     g_conf->name.get_id().c_str(),
-	     (unsigned long long) monc->get_global_id());
-    PerfCountersBuilder mds_plb(g_ceph_context, name,
-			      l_mds_first, l_mds_last);
+    PerfCountersBuilder mds_plb(g_ceph_context, "mds", l_mds_first, l_mds_last);
 
     mds_plb.add_u64_counter(l_mds_req, "req"); // FIXME: nobody is actually setting this
     mds_plb.add_u64_counter(l_mds_reply, "reply");
@@ -253,16 +252,11 @@ void MDS::create_logger()
     mds_plb.add_u64_counter(l_mds_im, "im");
     mds_plb.add_u64_counter(l_mds_iim, "iim");
     logger = mds_plb.create_perf_counters();
-    g_ceph_context->GetPerfCountersCollection()->logger_add(logger);
+    g_ceph_context->get_perfcounters_collection()->add(logger);
   }
 
   {
-    char name[80];
-    snprintf(name, sizeof(name), "mds.%s.%llu.mem.log",
-	     g_conf->name.get_id().c_str(),
-	     (unsigned long long) monc->get_global_id());
-    PerfCountersBuilder mdm_plb(g_ceph_context, name,
-			      l_mdm_first, l_mdm_last);
+    PerfCountersBuilder mdm_plb(g_ceph_context, "mds_mem", l_mdm_first, l_mdm_last);
     mdm_plb.add_u64(l_mdm_ino, "ino");
     mdm_plb.add_u64_counter(l_mdm_inoa, "ino+");
     mdm_plb.add_u64_counter(l_mdm_inos, "ino-");
@@ -280,7 +274,7 @@ void MDS::create_logger()
     mdm_plb.add_u64(l_mdm_malloc, "malloc");
     mdm_plb.add_u64(l_mdm_buf, "buf");
     mlogger = mdm_plb.create_perf_counters();
-    g_ceph_context->GetPerfCountersCollection()->logger_add(mlogger);
+    g_ceph_context->get_perfcounters_collection()->add(mlogger);
   }
 
   mdlog->create_logger();
@@ -324,7 +318,7 @@ void MDS::send_message(Message *m, Connection *c)
 void MDS::send_message_mds(Message *m, int mds)
 {
   if (!mdsmap->is_up(mds)) {
-    dout(10) << "send_message_mds mds" << mds << " not up, dropping " << *m << dendl;
+    dout(10) << "send_message_mds mds." << mds << " not up, dropping " << *m << dendl;
     m->put();
     return;
   }
@@ -393,7 +387,7 @@ void MDS::send_message_client_counted(Message *m, client_t client)
   if (sessionmap.have_session(entity_name_t::CLIENT(client.v))) {
     send_message_client_counted(m, sessionmap.get_session(entity_name_t::CLIENT(client.v)));
   } else {
-    dout(10) << "send_message_client_counted no session for client" << client << " " << *m << dendl;
+    dout(10) << "send_message_client_counted no session for client." << client << " " << *m << dendl;
   }
 }
 
@@ -871,7 +865,7 @@ void MDS::handle_mds_map(MMDSMap *m)
   whoami = mdsmap->get_rank_gid(monc->get_global_id());
   state = mdsmap->get_state_gid(monc->get_global_id());
   incarnation = mdsmap->get_inc_gid(monc->get_global_id());
-  dout(10) << "map says i am " << addr << " mds" << whoami << "." << incarnation
+  dout(10) << "map says i am " << addr << " mds." << whoami << "." << incarnation
 	   << " state " << ceph_mds_state_name(state) << dendl;
 
   // mark down any failed peers
@@ -932,11 +926,11 @@ void MDS::handle_mds_map(MMDSMap *m)
   if (oldwhoami != whoami || oldstate != state) {
     // update messenger.
     if (state == MDSMap::STATE_STANDBY_REPLAY || state == MDSMap::STATE_ONESHOT_REPLAY) {
-      dout(1) << "handle_mds_map i am now mds" << monc->get_global_id() << "." << incarnation
-	      << "replaying mds" << whoami << "." << incarnation << dendl;
+      dout(1) << "handle_mds_map i am now mds." << monc->get_global_id() << "." << incarnation
+	      << "replaying mds." << whoami << "." << incarnation << dendl;
       messenger->set_myname(entity_name_t::MDS(monc->get_global_id()));
     } else {
-      dout(1) << "handle_mds_map i am now mds" << whoami << "." << incarnation << dendl;
+      dout(1) << "handle_mds_map i am now mds." << whoami << "." << incarnation << dendl;
       messenger->set_myname(entity_name_t::MDS(whoami));
     }
   }
@@ -1518,7 +1512,7 @@ void MDS::recovery_done()
 
 void MDS::handle_mds_recovery(int who) 
 {
-  dout(5) << "handle_mds_recovery mds" << who << dendl;
+  dout(5) << "handle_mds_recovery mds." << who << dendl;
   
   mdcache->handle_mds_recovery(who);
 
@@ -1613,7 +1607,8 @@ void MDS::respawn()
   unblock_all_signals(NULL);
   execv(orig_argv[0], new_argv);
 
-  dout(0) << "respawn execv " << orig_argv[0] << " failed with " << strerror(errno) << dendl;
+  dout(0) << "respawn execv " << orig_argv[0]
+	  << " failed with " << cpp_strerror(errno) << dendl;
   suicide();
 }
 
@@ -2025,7 +2020,7 @@ bool MDS::ms_verify_authorizer(Connection *con, int peer_type,
   Mutex::Locker l(mds_lock);
 
   AuthAuthorizeHandler *authorize_handler =
-      get_authorize_handler(protocol, g_ceph_context);
+    authorize_handler_registry->get_handler(protocol);
   if (!authorize_handler) {
     dout(0) << "No AuthAuthorizeHandler found for protocol " << protocol << dendl;
     is_valid = false;

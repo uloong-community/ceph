@@ -365,8 +365,8 @@ bool AuthMonitor::prep_auth(MAuth *m, bool paxos_writable)
       goto reply;
     }
 
-    s->auth_handler = get_auth_service_handler(g_ceph_context,
-					       &mon->key_server, supported);
+    int type = mon->auth_supported.pick(supported);
+    s->auth_handler = get_auth_service_handler(type, g_ceph_context, &mon->key_server);
     if (!s->auth_handler) {
       ret = -ENOTSUP;
       goto reply;
@@ -495,7 +495,25 @@ bool AuthMonitor::preprocess_command(MMonCommand *m)
 	  r = 0;
 	}
       }
-    } else {
+    }
+    else if ((m->cmd[1] == "print-key" || m->cmd[1] == "print_key") &&
+	     m->cmd.size() == 3) {
+      EntityName ename;
+      if (!ename.from_str(m->cmd[2])) {
+	ss << "failed to identify entity name from " << m->cmd[2];
+	r = -ENOENT;
+	goto done;
+      }
+      EntityAuth auth;
+      if (!mon->key_server.get_auth(ename, auth)) {
+	ss << "don't have " << ename;
+	r = -ENOENT;
+	goto done;
+      }
+      ss << auth.key;
+      r = 0;      
+    }
+    else {
       auth_usage(ss);
       r = -EINVAL;
     }
@@ -504,6 +522,7 @@ bool AuthMonitor::preprocess_command(MMonCommand *m)
     r = -EINVAL;
   }
 
+ done:
   string rs;
   getline(ss, rs, '\0');
   mon->reply_command(m, r, rs, rdata, paxos->get_version());
@@ -543,9 +562,9 @@ bool AuthMonitor::prepare_command(MMonCommand *m)
       KeyRing keyring;
       try {
         ::decode(keyring, iter);
-      } catch (const buffer::error &err) {
+      } catch (const buffer::error &ex) {
         ss << "error decoding keyring";
-        rs = -EINVAL;
+        rs = err;
         goto done;
       }
       import_keyring(keyring);
@@ -559,28 +578,34 @@ bool AuthMonitor::prepare_command(MMonCommand *m)
       if (m->cmd.size() >= 3) {
         if (!auth_inc.name.from_str(m->cmd[2])) {
           ss << "bad entity name";
-          rs = -EINVAL;
+          err = -EINVAL;
           goto done;
         }
       }
 
       bufferlist bl = m->get_data();
       dout(10) << "AuthMonitor::prepare_command bl.length()=" << bl.length() << dendl;
-      bufferlist::iterator iter = bl.begin();
-      KeyRing keyring;
-      try {
-        ::decode(keyring, iter);
-      } catch (const buffer::error &err) {
-        ss << "error decoding keyring";
-        rs = -EINVAL;
-        goto done;
+      if (bl.length()) {
+	bufferlist::iterator iter = bl.begin();
+	KeyRing keyring;
+	try {
+	  ::decode(keyring, iter);
+	} catch (const buffer::error &ex) {
+	  ss << "error decoding keyring";
+	  err = -EINVAL;
+	  goto done;
+	}
+        if (!keyring.get_auth(auth_inc.name, auth_inc.auth)) {
+	  ss << "key for " << auth_inc.name << " not found in provided keyring";
+	  err = -EINVAL;
+	  goto done;
+	}
+      } else {
+	// generate a new random key
+	dout(10) << "AuthMonitor::prepare_command generating random key for " << auth_inc.name << dendl;
+	auth_inc.auth.key.create(g_ceph_context, CEPH_CRYPTO_AES);
       }
 
-      if (!keyring.get_auth(auth_inc.name, auth_inc.auth)) {
-	ss << "key for " << auth_inc.name << " not found in provided keyring";
-        rs = -EINVAL;
-        goto done;
-      }
       auth_inc.op = KeyServerData::AUTH_INC_ADD;
 
       // suck in any caps too
@@ -599,12 +624,12 @@ bool AuthMonitor::prepare_command(MMonCommand *m)
       KeyServerData::Incremental auth_inc;
       if (!auth_inc.name.from_str(m->cmd[2])) {
 	ss << "bad entity name";
-	rs = -EINVAL;
+	err = -EINVAL;
 	goto done;
       }
       if (!mon->key_server.contains(auth_inc.name)) {
         ss << "couldn't find entry " << auth_inc.name;
-        rs = -ENOENT;
+        err = -ENOENT;
         goto done;
       }
       mon->key_server.get_auth(auth_inc.name, auth_inc.auth);
@@ -628,7 +653,7 @@ bool AuthMonitor::prepare_command(MMonCommand *m)
       auth_inc.name.from_str(name);
       if (!mon->key_server.contains(auth_inc.name)) {
         ss << "couldn't find entry " << name;
-        rs = -ENOENT;
+        err = -ENOENT;
         goto done;
       }
       auth_inc.op = KeyServerData::AUTH_INC_DEL;

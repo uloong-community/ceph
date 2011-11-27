@@ -1,7 +1,0 @@
-  $ cauthtool --list --bin nonexistent
-  /bin/sh: line 3: cauthtool: command not found
-  [127]
-
-  $ cauthtool -l --bin nonexistent
-  /bin/sh: line 6: cauthtool: command not found
-  [127]

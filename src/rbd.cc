@@ -56,18 +56,18 @@ void usage()
   cout << "usage: rbd [-n <auth user>] [OPTIONS] <cmd> ...\n"
        << "where 'pool' is a rados pool name (default is 'rbd') and 'cmd' is one of:\n"
        << "  <ls | list> [pool-name]                   list rbd images\n"
-       << "  info [image-name]                         show information about image size,\n"
+       << "  info <--snap=name> [image-name]           show information about image size,\n"
        << "                                            striping, etc.\n"
        << "  create [image-name]                       create an empty image (requires size\n"
        << "                                            param)\n"
        << "  resize [image-name]                       resize (expand or contract) image\n"
        << "                                            (requires size param)\n"
        << "  rm [image-name]                           delete an image\n"
-       << "  export [image-name] [dest-path]           export image to file\n"
+       << "  export <--snap=name> [image-name] [path]  export image to file\n"
        << "  import [path] [dst-image]                 import image from file (dest defaults\n"
        << "                                            as the filename part of file)\n"
-       << "  <cp | copy> [src-image] [dest-image]      copy image to dest\n"
-       << "  <mv | rename> [src-image] [dest-image]    copy image to dest\n"
+       << "  <cp | copy> <--snap=name> [src] [dest]    copy src image to dest\n"
+       << "  <mv | rename> [src] [dest]                rename src image to dest\n"
        << "  snap ls [image-name]                      dump list of image snapshots\n"
        << "  snap create <--snap=name> [image-name]    create a snapshot\n"
        << "  snap rollback <--snap=name> [image-name]  rollback image head to snapshot\n"
@@ -119,7 +119,7 @@ struct MyProgressContext : public librbd::ProgressContext {
   const char *operation;
   int last_pc;
 
-  MyProgressContext(const char *o) : operation(o), last_pc(-1) {
+  MyProgressContext(const char *o) : operation(o), last_pc(0) {
   }
   
   int update_progress(uint64_t offset, uint64_t total) {
@@ -129,6 +129,7 @@ struct MyProgressContext : public librbd::ProgressContext {
 	//	   << offset << " / " << total << " "
 	   << pc << "% complete...";
       cout.flush();
+      last_pc = pc;
     }
     return 0;
   }
@@ -1002,15 +1003,26 @@ int main(int argc, const char **argv)
     usage_exit();
   }
 
-  set_pool_image_name(poolname, imgname, (char **)&poolname, (char **)&imgname, (char **)&snapname);
-  set_pool_image_name(dest_poolname, destname, (char **)&dest_poolname, (char **)&destname, NULL);
-
+  // do this unconditionally so we can parse pool/image@snapshot into
+  // the relevant parts
+  set_pool_image_name(poolname, imgname, (char **)&poolname,
+		      (char **)&imgname, (char **)&snapname);
+  if (snapname && opt_cmd != OPT_SNAP_CREATE && opt_cmd != OPT_SNAP_ROLLBACK &&
+      opt_cmd != OPT_SNAP_REMOVE && opt_cmd != OPT_INFO &&
+      opt_cmd != OPT_EXPORT && opt_cmd != OPT_COPY) {
+    cerr << "error: snapname specified for a command that doesn't use it" << std::endl;
+    usage_exit();
+  }
   if ((opt_cmd == OPT_SNAP_CREATE || opt_cmd == OPT_SNAP_ROLLBACK ||
        opt_cmd == OPT_SNAP_REMOVE) && !snapname) {
     cerr << "error: snap name was not specified" << std::endl;
     usage_exit();
   }
 
+  set_pool_image_name(dest_poolname, destname, (char **)&dest_poolname, (char **)&destname, NULL);
+
+  if (!poolname)
+    poolname = "rbd";
   if (!dest_poolname)
     dest_poolname = poolname;
 
@@ -1037,27 +1049,28 @@ int main(int argc, const char **argv)
   if (talk_to_cluster) {
     r = rados.ioctx_create(poolname, io_ctx);
     if (r < 0) {
-      cerr << "error opening pool " << poolname << " (err=" << r << ")" << std::endl;
+      cerr << "error opening pool " << poolname << ": " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
   }
 
-  if (imgname &&
+  if (imgname && talk_to_cluster &&
       (opt_cmd == OPT_RESIZE || opt_cmd == OPT_INFO || opt_cmd == OPT_SNAP_LIST ||
        opt_cmd == OPT_SNAP_CREATE || opt_cmd == OPT_SNAP_ROLLBACK ||
        opt_cmd == OPT_SNAP_REMOVE || opt_cmd == OPT_EXPORT || opt_cmd == OPT_WATCH ||
        opt_cmd == OPT_COPY)) {
     r = rbd.open(io_ctx, image, imgname);
     if (r < 0) {
-      cerr << "error opening image " << imgname << ": " << strerror(r) << std::endl;
+      cerr << "error opening image " << imgname << ": " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
   }
 
-  if (snapname) {
+  if (snapname && talk_to_cluster &&
+      (opt_cmd == OPT_INFO || opt_cmd == OPT_EXPORT || opt_cmd == OPT_COPY)) {
     r = image.snap_set(snapname);
-    if (r < 0 && !(r == -ENOENT && opt_cmd == OPT_SNAP_CREATE)) {
-      cerr << "error setting snapshot context: " << strerror(-r) << std::endl;
+    if (r < 0) {
+      cerr << "error setting snapshot context: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
   }
@@ -1065,7 +1078,7 @@ int main(int argc, const char **argv)
   if (opt_cmd == OPT_COPY || opt_cmd == OPT_IMPORT) {
     r = rados.ioctx_create(dest_poolname, dest_io_ctx);
     if (r < 0) {
-      cerr << "error opening pool " << dest_poolname << " (err=" << r << ")" << std::endl;
+      cerr << "error opening pool " << dest_poolname << ": " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
   }
@@ -1079,7 +1092,7 @@ int main(int argc, const char **argv)
         cerr << "pool " << poolname << " doesn't contain rbd images" << std::endl;
         break;
       default:
-        cerr << "error: " << strerror(-r) << std::endl;
+        cerr << "error: " << cpp_strerror(-r) << std::endl;
       }
       exit(1);
     }
@@ -1098,7 +1111,7 @@ int main(int argc, const char **argv)
     }
     r = do_create(rbd, io_ctx, imgname, size, &order);
     if (r < 0) {
-      cerr << "create error: " << strerror(-r) << std::endl;
+      cerr << "create error: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1106,7 +1119,7 @@ int main(int argc, const char **argv)
   case OPT_RENAME:
     r = do_rename(rbd, io_ctx, imgname, destname);
     if (r < 0) {
-      cerr << "rename error: " << strerror(-r) << std::endl;
+      cerr << "rename error: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1114,7 +1127,7 @@ int main(int argc, const char **argv)
   case OPT_INFO:
     r = do_show_info(imgname, image);
     if (r < 0) {
-      cerr << "error: " << strerror(-r) << std::endl;
+      cerr << "error: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1122,7 +1135,7 @@ int main(int argc, const char **argv)
   case OPT_RM:
     r = do_delete(rbd, io_ctx, imgname);
     if (r < 0) {
-      cerr << "delete error: " << strerror(-r) << std::endl;
+      cerr << "delete error: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1130,7 +1143,7 @@ int main(int argc, const char **argv)
   case OPT_RESIZE:
     r = do_resize(image, size);
     if (r < 0) {
-      cerr << "resize error: " << strerror(-r) << std::endl;
+      cerr << "resize error: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1142,7 +1155,7 @@ int main(int argc, const char **argv)
     }
     r = do_list_snaps(image);
     if (r < 0) {
-      cerr << "failed to list snapshots: " << strerror(-r) << std::endl;
+      cerr << "failed to list snapshots: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1154,7 +1167,7 @@ int main(int argc, const char **argv)
     }
     r = do_add_snap(image, snapname);
     if (r < 0) {
-      cerr << "failed to create snapshot: " << strerror(-r) << std::endl;
+      cerr << "failed to create snapshot: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1166,7 +1179,7 @@ int main(int argc, const char **argv)
     }
     r = do_rollback_snap(image, snapname);
     if (r < 0) {
-      cerr << "rollback failed: " << strerror(-r) << std::endl;
+      cerr << "rollback failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1178,7 +1191,7 @@ int main(int argc, const char **argv)
     }
     r = do_remove_snap(image, snapname);
     if (r < 0) {
-      cerr << "rollback failed: " << strerror(-r) << std::endl;
+      cerr << "rollback failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1190,7 +1203,7 @@ int main(int argc, const char **argv)
     }
     r = do_export(image, path);
     if (r < 0) {
-      cerr << "export error: " << strerror(-r) << std::endl;
+      cerr << "export error: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1202,7 +1215,7 @@ int main(int argc, const char **argv)
     }
     r = do_import(rbd, dest_io_ctx, destname, &order, path);
     if (r < 0) {
-      cerr << "import failed: " << strerror(-r) << std::endl;
+      cerr << "import failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1210,7 +1223,7 @@ int main(int argc, const char **argv)
   case OPT_COPY:
     r = do_copy(image, dest_io_ctx, destname);
     if (r < 0) {
-      cerr << "copy failed: " << strerror(-r) << std::endl;
+      cerr << "copy failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1218,7 +1231,7 @@ int main(int argc, const char **argv)
   case OPT_WATCH:
     r = do_watch(io_ctx, imgname);
     if (r < 0) {
-      cerr << "watch failed: " << strerror(-r) << std::endl;
+      cerr << "watch failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1226,7 +1239,7 @@ int main(int argc, const char **argv)
   case OPT_MAP:
     r = do_kernel_add(poolname, imgname, secretfile, user);
     if (r < 0) {
-      cerr << "add failed: " << strerror(-r) << std::endl;
+      cerr << "add failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1234,7 +1247,7 @@ int main(int argc, const char **argv)
   case OPT_UNMAP:
     r = do_kernel_rm(devpath);
     if (r < 0) {
-      cerr << "remove failed: " << strerror(-r) << std::endl;
+      cerr << "remove failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
@@ -1242,7 +1255,7 @@ int main(int argc, const char **argv)
   case OPT_SHOWMAPPED:
     r = do_kernel_showmapped();
     if (r < 0) {
-      cerr << "showmapped failed: " << strerror(-r) << std::endl;
+      cerr << "showmapped failed: " << cpp_strerror(-r) << std::endl;
       exit(1);
     }
     break;
