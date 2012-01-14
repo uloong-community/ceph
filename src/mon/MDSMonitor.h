@@ -66,18 +66,20 @@ class MDSMonitor : public PaxosService {
 
 
   // service methods
-  void create_initial(bufferlist& bl);
+  void create_initial();
   bool update_from_paxos();
   void create_pending(); 
   void encode_pending(bufferlist &bl);
-  
+
+  void update_logger();
+
   void _updated(MMDSBeacon *m);
  
   bool preprocess_query(PaxosServiceMessage *m);  // true if processed.
   bool prepare_update(PaxosServiceMessage *m);
   bool should_propose(double& delay);
 
-  void committed();
+  void on_active();
 
   void _note_beacon(class MMDSBeacon *m);
   bool preprocess_beacon(class MMDSBeacon *m);

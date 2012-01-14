@@ -30,7 +30,8 @@
 #include "messages/MMonCommandAck.h"
 #include "messages/MMonObserve.h"
 #include "messages/MMonObserveNotify.h"
-
+#include "messages/MMonProbe.h"
+#include "messages/MMonJoin.h"
 #include "messages/MMonPaxos.h"
 #include "messages/MRoute.h"
 #include "messages/MForward.h"
@@ -46,6 +47,8 @@
 #include "common/Clock.h"
 #include "common/DoutStreambuf.h"
 #include "common/errno.h"
+#include "common/perf_counters.h"
+
 #include "include/color.h"
 #include "include/ceph_fs.h"
 
@@ -71,15 +74,7 @@
 #define dout_prefix _prefix(_dout, this)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ?
-		    (const char*)"(starting)" : 
-		    (mon->is_leader() ?
-		     (const char*)"(leader)" :
-		     (mon->is_peon() ? 
-		      (const char*)"(peon)" : 
-		      (const char*)"(?\?)")))
-		<< " e" << mon->monmap->get_epoch()
-		<< " ";
+		<< "(" << mon->get_state_name() << ") e" << mon->monmap->get_epoch() << " ";
 }
 
 CompatSet get_ceph_mon_feature_compat_set()
@@ -92,13 +87,6 @@ CompatSet get_ceph_mon_feature_compat_set()
 		   ceph_mon_feature_incompat);
 }
 
-#ifdef ENABLE_COVERAGE
-void handle_signal(int signal)
-{
-  exit(0);
-}
-#endif
-
 Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, MonMap *map) :
   Dispatcher(cct_),
   name(nm),
@@ -106,20 +94,23 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, Mo
   messenger(m),
   lock("Monitor::lock"),
   timer(cct_, lock),
+  logger(NULL), cluster_logger(NULL), cluster_logger_registered(false),
   monmap(map),
   clog(cct_, messenger, monmap, NULL, LogClient::FLAG_MON),
   key_server(cct),
   auth_supported(cct),
   store(s),
   
-  state(STATE_STARTING), stopping(false),
+  state(STATE_PROBING),
   
   elector(this),
   leader(0),
+  probe_timeout_event(NULL),
+
   paxos(PAXOS_NUM), paxos_service(PAXOS_NUM),
   routed_request_tid(0)
 {
-  rank = map->get_rank(name);
+  rank = -1;
 
   paxos_service[PAXOS_MDSMAP] = new MDSMonitor(this, add_paxos(PAXOS_MDSMAP));
   paxos_service[PAXOS_MONMAP] = new MonmapMonitor(this, add_paxos(PAXOS_MONMAP));
@@ -131,7 +122,8 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, Mo
   mon_caps = new MonCaps();
   mon_caps->set_allow_all(true);
   mon_caps->text = "allow *";
-  myaddr = map->get_addr(name);
+
+  exited_quorum = ceph_clock_now(g_ceph_context);
 }
 
 Paxos *Monitor::add_paxos(int type)
@@ -139,6 +131,17 @@ Paxos *Monitor::add_paxos(int type)
   Paxos *p = new Paxos(this, type);
   paxos[type] = p;
   return p;
+}
+
+Paxos *Monitor::get_paxos_by_name(const string& name)
+{
+  for (vector<Paxos*>::iterator p = paxos.begin();
+       p != paxos.end();
+       ++p) {
+    if ((*p)->machine_name == name)
+      return *p;
+  }
+  return NULL;
 }
 
 Monitor::~Monitor()
@@ -163,18 +166,73 @@ Monitor::~Monitor()
   delete mon_caps;
 }
 
+enum {
+  l_mon_first = 456000,
+  l_mon_last,
+};
+
 void Monitor::init()
 {
   lock.Lock();
+
+  rank = monmap->get_rank(messenger->get_myaddr());
   
   dout(1) << "init fsid " << monmap->fsid << dendl;
   
+  assert(!logger);
+  {
+    PerfCountersBuilder pcb(g_ceph_context, "mon", l_mon_first, l_mon_last);
+    // ...
+    logger = pcb.create_perf_counters();
+    cct->get_perfcounters_collection()->add(logger);
+  }
+
+  assert(!cluster_logger);
+  {
+    PerfCountersBuilder pcb(g_ceph_context, "cluster", l_cluster_first, l_cluster_last);
+    pcb.add_u64(l_cluster_num_mon, "num_mon");
+    pcb.add_u64(l_cluster_num_mon_quorum, "num_mon_quorum");
+    pcb.add_u64(l_cluster_num_osd, "num_osd");
+    pcb.add_u64(l_cluster_num_osd_up, "num_osd_up");
+    pcb.add_u64(l_cluster_num_osd_in, "num_osd_in");
+    pcb.add_u64(l_cluster_osd_epoch, "osd_epoch");
+    pcb.add_u64(l_cluster_osd_kb, "osd_kb");
+    pcb.add_u64(l_cluster_osd_kb_used, "osd_kb_used");
+    pcb.add_u64(l_cluster_osd_kb_avail, "osd_kb_avail");
+    pcb.add_u64(l_cluster_num_pool, "num_pool");
+    pcb.add_u64(l_cluster_num_pg, "num_pg");
+    pcb.add_u64(l_cluster_num_pg_active_clean, "num_pg_active_clean");
+    pcb.add_u64(l_cluster_num_pg_active, "num_pg_active");
+    pcb.add_u64(l_cluster_num_pg_peering, "num_pg_peering");
+    pcb.add_u64(l_cluster_num_object, "num_object");
+    pcb.add_u64(l_cluster_num_object_degraded, "num_object_degraded");
+    pcb.add_u64(l_cluster_num_object_unfound, "num_object_unfound");
+    pcb.add_u64(l_cluster_num_kb, "num_kb");
+    pcb.add_u64(l_cluster_num_mds_up, "num_mds_up");
+    pcb.add_u64(l_cluster_num_mds_in, "num_mds_in");
+    pcb.add_u64(l_cluster_num_mds_failed, "num_mds_failed");
+    pcb.add_u64(l_cluster_mds_epoch, "mds_epoch");
+    cluster_logger = pcb.create_perf_counters();
+  }
+
   // init paxos
   for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
     (*p)->init();
 
   for (vector<PaxosService*>::iterator ps = paxos_service.begin(); ps != paxos_service.end(); ps++)
-    (*ps)->init();
+    (*ps)->update_from_paxos();
+
+  // we need to bootstrap authentication keys so we can form an
+  // initial quorum.
+  if (authmon()->paxos->get_version() == 0) {
+    dout(10) << "loading initial keyring to bootstrap authentication for mkfs" << dendl;
+    bufferlist bl;
+    store->get_bl_ss(bl, "mkfs", "keyring");
+    KeyRing keyring;
+    bufferlist::iterator p = bl.begin();
+    ::decode(keyring, p);
+    key_server.bootstrap_keyring(keyring);
+  }
 
   // i'm ready!
   messenger->add_dispatcher_tail(this);
@@ -184,19 +242,37 @@ void Monitor::init()
   timer.init();
   new_tick();
 
-  // call election?
-  if (monmap->size() > 1) {
-    call_election();
-  } else {
-    win_standalone_election();
-  }
+  bootstrap();
   
   lock.Unlock();
+}
 
-#ifdef ENABLE_COVERAGE
-  signal(SIGTERM, handle_signal);
-#endif
+void Monitor::register_cluster_logger()
+{
+  if (!cluster_logger_registered) {
+    dout(10) << "register_cluster_logger" << dendl;
+    cluster_logger_registered = true;
+    cct->get_perfcounters_collection()->add(cluster_logger);
+  } else {
+    dout(10) << "register_cluster_logger - already registered" << dendl;
+  }
+}
 
+void Monitor::unregister_cluster_logger()
+{
+  if (cluster_logger_registered) {
+    dout(10) << "unregister_cluster_logger" << dendl;
+    cluster_logger_registered = false;
+    cct->get_perfcounters_collection()->remove(cluster_logger);
+  } else {
+    dout(10) << "unregister_cluster_logger - not registered" << dendl;
+  }
+}
+
+void Monitor::update_logger()
+{
+  cluster_logger->set(l_cluster_num_mon, monmap->size());
+  cluster_logger->set(l_cluster_num_mon_quorum, quorum.size());
 }
 
 void Monitor::shutdown()
@@ -204,6 +280,18 @@ void Monitor::shutdown()
   dout(1) << "shutdown" << dendl;
   
   elector.shutdown();
+
+  if (logger) {
+    cct->get_perfcounters_collection()->remove(logger);
+    delete logger;
+    logger = NULL;
+  }
+  if (cluster_logger) {
+    if (cluster_logger_registered)
+      cct->get_perfcounters_collection()->remove(cluster_logger);
+    delete cluster_logger;
+    cluster_logger = NULL;
+  }
   
   // clean up
   for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++)
@@ -215,21 +303,378 @@ void Monitor::shutdown()
   messenger->shutdown();
 }
 
-
-void Monitor::call_election(bool is_new)
+void Monitor::bootstrap()
 {
-  if (monmap->size() == 1)
-    return;
+  dout(10) << "bootstrap" << dendl;
 
-  rank = monmap->get_rank(name);
-  
-  if (is_new) {
-    clog.info() << "mon." << name << " calling new monitor election\n";
+  unregister_cluster_logger();
+  cancel_probe_timeout();
+
+  // note my rank
+  int newrank = monmap->get_rank(messenger->get_myaddr());
+  if (newrank < 0 && rank >= 0) {
+    dout(0) << " removed from monmap, suicide." << dendl;
+    exit(0);
+  }
+  if (newrank != rank) {
+    dout(0) << " my rank is now " << newrank << " (was " << rank << ")" << dendl;
+    messenger->set_myname(entity_name_t::MON(newrank));
+    rank = newrank;
+
+    // reset all connections, or else our peers will think we are someone else.
+    messenger->mark_down_all();
   }
 
-  dout(10) << "call_election" << dendl;
+  // reset
+  state = STATE_PROBING;
+
+  reset();
+
+  // singleton monitor?
+  if (monmap->size() == 1 && rank == 0) {
+    win_standalone_election();
+    return;
+  }
+
+  reset_probe_timeout();
+
+  // i'm outside the quorum
+  outside_quorum.insert(name);
+
+  // probe monitors
+  dout(10) << "probing other monitors" << dendl;
+  for (unsigned i = 0; i < monmap->size(); i++) {
+    if ((int)i != rank)
+      messenger->send_message(new MMonProbe(monmap->fsid, MMonProbe::OP_PROBE, name), monmap->get_inst(i));
+  }
+}
+
+// called by bootstrap(), or on leader|peon -> electing
+void Monitor::reset()
+{
+  dout(10) << "reset" << dendl;
+  leader_since = utime_t();
+  if (!quorum.empty()) {
+    exited_quorum = ceph_clock_now(g_ceph_context);
+  }
+  quorum.clear();
+  outside_quorum.clear();
+
+  for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+    (*p)->restart();
+  for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++)
+    (*p)->restart();
+}
+
+void Monitor::cancel_probe_timeout()
+{
+  if (probe_timeout_event) {
+    dout(10) << "cancel_probe_timeout " << probe_timeout_event << dendl;
+    timer.cancel_event(probe_timeout_event);
+    probe_timeout_event = NULL;
+  } else {
+    dout(10) << "cancel_probe_timeout (none scheduled)" << dendl;
+  }
+}
+
+void Monitor::reset_probe_timeout()
+{
+  cancel_probe_timeout();
+  probe_timeout_event = new C_ProbeTimeout(this);
+  double t = is_probing() ? g_conf->mon_probe_timeout : g_conf->mon_slurp_timeout;
+  timer.add_event_after(t, probe_timeout_event);
+  dout(10) << "reset_probe_timeout " << probe_timeout_event << " after " << t << " seconds" << dendl;
+}
+
+void Monitor::probe_timeout(int r)
+{
+  dout(4) << "probe_timeout " << probe_timeout_event << dendl;
+  assert(is_probing() || is_slurping());
+  assert(probe_timeout_event);
+  probe_timeout_event = NULL;
+  bootstrap();
+}
+
+void Monitor::handle_probe(MMonProbe *m)
+{
+  dout(10) << "handle_probe " << *m << dendl;
+
+  if (m->fsid != monmap->fsid) {
+    dout(0) << "handle_probe ignoring fsid " << m->fsid << " != " << monmap->fsid << dendl;
+    m->put();
+    return;
+  }
+
+  switch (m->op) {
+  case MMonProbe::OP_PROBE:
+    handle_probe_probe(m);
+    break;
+
+  case MMonProbe::OP_REPLY:
+    handle_probe_reply(m);
+    break;
+
+  case MMonProbe::OP_SLURP:
+    handle_probe_slurp(m);
+    break;
+
+  case MMonProbe::OP_SLURP_LATEST:
+    handle_probe_slurp_latest(m);
+    break;
+
+  case MMonProbe::OP_DATA:
+    handle_probe_data(m);
+    break;
+
+  default:
+    m->put();
+  }
+}
+
+void Monitor::handle_probe_probe(MMonProbe *m)
+{
+  dout(10) << "handle_probe_probe " << m->get_source_inst() << *m << dendl;
+  MMonProbe *r = new MMonProbe(monmap->fsid, MMonProbe::OP_REPLY, name);
+  r->name = name;
+  r->quorum = quorum;
+  monmap->encode(r->monmap_bl);
+  for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); ++p)
+    r->paxos_versions[(*p)->get_machine_name()] = (*p)->get_version();
+  messenger->send_message(r, m->get_connection());
+  m->put();
+}
+
+void Monitor::handle_probe_reply(MMonProbe *m)
+{
+  dout(10) << "handle_probe_reply " << m->get_source_inst() << *m << dendl;
+
+  if (!is_probing()) {
+    m->put();
+    return;
+  }
+
+  // newer map?
+  MonMap *newmap = new MonMap;
+  newmap->decode(m->monmap_bl);
+  if (newmap->get_epoch() > monmap->get_epoch()) {
+    dout(10) << " got new monmap epoch " << newmap->get_epoch()
+	     << " > my " << monmap->get_epoch() << dendl;
+    monmap->decode(m->monmap_bl);
+    m->put();
+
+    bootstrap();
+    return;
+  }
+
+  // is there an existing quorum?
+  if (m->quorum.size()) {
+    dout(10) << " existing quorum " << m->quorum << dendl;
+
+    // do i need to catch up?
+    bool ok = true;
+    for (map<string,version_t>::iterator p = m->paxos_versions.begin();
+	 p != m->paxos_versions.end();
+	 ++p) {
+      Paxos *pax = get_paxos_by_name(p->first);
+      if (!pax) {
+	dout(0) << " peer has paxos machine " << p->first << " but i don't... weird" << dendl;
+	continue;  // weird!
+      }
+      if (pax->get_version() + g_conf->paxos_max_join_drift < p->second) {
+	dout(10) << " peer paxos machine " << p->first << " v " << p->second
+		 << " vs my v " << pax->get_version()
+		 << " (too far ahead)"
+		 << dendl;
+	ok = false;
+      } else {
+	dout(10) << " peer paxos machine " << p->first << " v " << p->second
+		 << " vs my v " << pax->get_version()
+		 << " (ok)"
+		 << dendl;
+      }
+    }
+    if (ok) {
+      if (monmap->contains(name)) {
+	// i'm part of the cluster; just initiate a new election
+	start_election();
+      } else {
+	dout(10) << " ready to join, but i'm not in the monmap, trying to join" << dendl;
+	messenger->send_message(new MMonJoin(monmap->fsid, name, messenger->get_myaddr()),
+				monmap->get_inst(*m->quorum.begin()));
+      }
+    } else {
+      slurp_source = m->get_source_inst();
+      slurp_versions = m->paxos_versions;
+      slurp();
+    }
+  } else {
+    // not part of a quorum
+    outside_quorum.insert(m->name);
+
+    unsigned need = monmap->size() / 2 + 1;
+    dout(10) << " outside_quorum now " << outside_quorum << ", need " << need << dendl;
+
+    if (outside_quorum.size() >= need) {
+      dout(10) << " that's enough to form a new quorum, calling election" << dendl;
+      start_election();
+    } else {
+      dout(10) << " that's not yet enough for a new quorum, waiting" << dendl;
+    }
+  }
+
+  m->put();
+}
+
+/*
+ * The whole slurp process is currently a bit of a hack.  Given the
+ * current storage model, we should be sharing code with Paxos to make
+ * sure we copy the right content.  But that model sucks and will
+ * hopefully soon change, and it's less work to kludge around it here
+ * than it is to make the current model clean.
+ *
+ * So: more or less duplicate the work of resyncing each paxos state
+ * machine here.  And move the monitor storage refactor stuff up the
+ * todo list.
+ *
+ */
+
+void Monitor::slurp()
+{
+  dout(10) << "slurp " << slurp_source << " " << slurp_versions << dendl;
+
+  reset_probe_timeout();
+
+  state = STATE_SLURPING;
+
+  map<string,version_t>::iterator p = slurp_versions.begin();
+  while (p != slurp_versions.end()) {
+    Paxos *pax = get_paxos_by_name(p->first);
+    if (!pax) {
+      p++;
+      continue;
+    }
+    dout(10) << " " << p->first << " v " << p->second << " vs my " << pax->get_version() << dendl;
+    if (p->second > pax->get_version()) {
+      MMonProbe *m = new MMonProbe(monmap->fsid, MMonProbe::OP_SLURP, name);
+      m->machine_name = p->first;
+      m->oldest_version = pax->get_first_committed();
+      m->newest_version = pax->get_version();
+      messenger->send_message(m, slurp_source);
+      return;
+    }
+
+    // latest?
+    if (pax->get_first_committed() > 1 &&   // don't need it!
+	pax->get_stashed_version() < pax->get_first_committed()) {
+      MMonProbe *m = new MMonProbe(monmap->fsid, MMonProbe::OP_SLURP_LATEST, name);
+      m->machine_name = p->first;
+      m->oldest_version = pax->get_first_committed();
+      m->newest_version = pax->get_version();
+      messenger->send_message(m, slurp_source);
+      return;
+    }
+
+    slurp_versions.erase(p++);
+  }
+
+  dout(10) << "done slurping" << dendl;
+  bootstrap();
+}
+
+void Monitor::handle_probe_slurp(MMonProbe *m)
+{
+  dout(10) << "handle_probe_slurp " << *m << dendl;
+
+  Paxos *pax = get_paxos_by_name(m->machine_name);
+  assert(pax);
+
+  MMonProbe *r = new MMonProbe(monmap->fsid, MMonProbe::OP_DATA, name);
+  r->machine_name = m->machine_name;
+  r->oldest_version = pax->get_first_committed();
+  r->newest_version = pax->get_version();
+
+  version_t v = MAX(pax->get_first_committed(), m->newest_version + 1);
+  int len = 0;
+  for (; v <= pax->get_version(); v++) {
+    len += store->get_bl_sn(r->paxos_values[m->machine_name][v], m->machine_name.c_str(), v);
+    for (list<string>::iterator p = pax->extra_state_dirs.begin();
+	 p != pax->extra_state_dirs.end();
+	 ++p) {
+      len += store->get_bl_sn(r->paxos_values[*p][v], p->c_str(), v);      
+    }
+    if (len >= g_conf->mon_slurp_bytes)
+      break;
+  }
+
+  messenger->send_message(r, m->get_connection());
+  
+  m->put();
+}
+
+void Monitor::handle_probe_slurp_latest(MMonProbe *m)
+{
+  dout(10) << "handle_probe_slurp_latest " << *m << dendl;
+
+  Paxos *pax = get_paxos_by_name(m->machine_name);
+  assert(pax);
+
+  MMonProbe *r = new MMonProbe(monmap->fsid, MMonProbe::OP_DATA, name);
+  r->machine_name = m->machine_name;
+  r->oldest_version = pax->get_first_committed();
+  r->newest_version = pax->get_version();
+  r->latest_version = pax->get_stashed(r->latest_value);
+
+  messenger->send_message(r, m->get_connection());
+  
+  m->put();
+}
+
+void Monitor::handle_probe_data(MMonProbe *m)
+{
+  dout(10) << "handle_probe_data " << *m << dendl;
+
+  Paxos *pax = get_paxos_by_name(m->machine_name);
+  assert(pax);
+
+  // trim old cruft?
+  if (m->oldest_version > pax->get_first_committed())
+    pax->trim_to(m->oldest_version, true);
+
+  // store any new stuff
+  if (m->paxos_values.size()) {
+    for (map<string, map<version_t, bufferlist> >::iterator p = m->paxos_values.begin();
+	 p != m->paxos_values.end();
+	 ++p) {
+      store->put_bl_sn_map(p->first.c_str(), p->second.begin(), p->second.end());
+    }
+
+    pax->first_committed = m->oldest_version;
+    pax->last_committed = m->paxos_values.begin()->second.rbegin()->first;
+
+    store->put_int(m->oldest_version, m->machine_name.c_str(), "first_committed");
+    store->put_int(pax->last_committed, m->machine_name.c_str(),
+		   "last_committed");
+  }
+
+  // latest?
+  if (m->latest_version) {
+    pax->stash_latest(m->latest_version, m->latest_value);
+  }
+
+  m->put();
+
+  slurp();
+}
+
+void Monitor::start_election()
+{
+  dout(10) << "start_election" << dendl;
+
+  cancel_probe_timeout();
 
   // call a new election
+  state = STATE_ELECTING;
+  clog.info() << "mon." << name << " calling new monitor election\n";
   elector.call_election();
 }
 
@@ -241,19 +686,6 @@ void Monitor::win_standalone_election()
   set<int> q;
   q.insert(rank);
   win_election(1, q);
-}
-
-void Monitor::starting_election()
-{
-  dout(10) << "starting_election " << get_epoch() << dendl;
-  state = STATE_STARTING;
-  leader_since = utime_t();
-
-  // tell paxos
-  for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
-    (*p)->election_starting();
-  for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++)
-    (*p)->election_starting();
 }
 
 const utime_t& Monitor::get_leader_since() const
@@ -269,10 +701,14 @@ epoch_t Monitor::get_epoch()
 
 void Monitor::win_election(epoch_t epoch, set<int>& active) 
 {
+  if (!is_electing())
+    reset();
+
   state = STATE_LEADER;
   leader_since = ceph_clock_now(g_ceph_context);
   leader = rank;
   quorum = active;
+  outside_quorum.clear();
   dout(10) << "win_election, epoch " << epoch << " quorum is " << quorum << dendl;
 
   clog.info() << "mon." << name << "@" << rank
@@ -283,8 +719,8 @@ void Monitor::win_election(epoch_t epoch, set<int>& active)
   for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++)
     (*p)->election_finished();
 
-  resend_routed_requests();
-} 
+  finish_election();
+}
 
 void Monitor::lose_election(epoch_t epoch, set<int> &q, int l) 
 {
@@ -292,6 +728,7 @@ void Monitor::lose_election(epoch_t epoch, set<int> &q, int l)
   leader_since = utime_t();
   leader = l;
   quorum = q;
+  outside_quorum.clear();
   dout(10) << "lose_election, epoch " << epoch << " leader is mon" << leader
 	   << " quorum is " << quorum << dendl;
   
@@ -300,8 +737,18 @@ void Monitor::lose_election(epoch_t epoch, set<int> &q, int l)
   for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++)
     (*p)->election_finished();
 
-  resend_routed_requests();
+  finish_election();
 }
+
+void Monitor::finish_election()
+{
+  exited_quorum = utime_t();
+  finish_contexts(g_ceph_context, waitfor_quorum);
+  resend_routed_requests();
+  update_logger();
+  register_cluster_logger();
+} 
+
 
 bool Monitor::_allowed_command(MonSession *s, const vector<string>& cmd)
 {
@@ -333,7 +780,7 @@ bool Monitor::_allowed_command(MonSession *s, const vector<string>& cmd)
 
 void Monitor::handle_command(MMonCommand *m)
 {
-  if (ceph_fsid_compare(&m->fsid, &monmap->fsid)) {
+  if (m->fsid != monmap->fsid) {
     dout(0) << "handle_command on fsid " << m->fsid << " != " << monmap->fsid << dendl;
     reply_command(m, -EPERM, "wrong fsid", 0);
     return;
@@ -366,6 +813,12 @@ void Monitor::handle_command(MMonCommand *m)
     }
     if (m->cmd[0] == "mon") {
       monmon()->dispatch(m);
+      return;
+    }
+    if (m->cmd[0] == "fsid") {
+      stringstream ss;
+      ss << monmap->fsid;
+      reply_command(m, 0, ss.str(), rdata, 0);
       return;
     }
     if (m->cmd[0] == "log") {
@@ -413,6 +866,72 @@ void Monitor::handle_command(MMonCommand *m)
       authmon()->dispatch(m);
       return;
     }
+    if (m->cmd[0] == "quorum_status") {
+
+      // make sure our map is readable and up to date
+      if (!is_leader() && !is_peon()) {
+	dout(10) << " waiting for qorum" << dendl;
+	waitfor_quorum.push_back(new C_RetryMessage(this, m));
+	return;
+      }
+
+      JSONFormatter jf(true);
+      jf.open_object_section("quorum_status");
+      jf.dump_int("election_epoch", get_epoch());
+
+      jf.open_array_section("quorum");
+      for (set<int>::iterator p = quorum.begin(); p != quorum.end(); ++p)
+	jf.dump_int("mon", *p);
+      jf.close_section();
+
+      jf.open_object_section("monmap");
+      monmap->dump(&jf);
+      jf.close_section();
+
+      jf.close_section();
+
+      stringstream ss;
+      jf.flush(ss);
+      rs = ss.str();
+      r = 0;
+    }
+    if (m->cmd[0] == "mon_status") {
+      JSONFormatter jf(true);
+      jf.open_object_section("mon_status");
+      jf.dump_string("name", name);
+      jf.dump_int("rank", rank);
+      jf.dump_string("state", get_state_name());
+      jf.dump_int("election_epoch", get_epoch());
+
+      jf.open_array_section("quorum");
+      for (set<int>::iterator p = quorum.begin(); p != quorum.end(); ++p)
+	jf.dump_int("mon", *p);
+      jf.close_section();
+
+      jf.open_array_section("outside_quorum");
+      for (set<string>::iterator p = outside_quorum.begin(); p != outside_quorum.end(); ++p)
+	jf.dump_string("mon", *p);
+      jf.close_section();
+
+      if (is_slurping()) {
+	jf.dump_stream("slurp_source") << slurp_source;
+	jf.open_object_section("slurp_version");
+	for (map<string,version_t>::iterator p = slurp_versions.begin(); p != slurp_versions.end(); ++p)
+	  jf.dump_int(p->first.c_str(), p->second);	  
+	jf.close_section();
+      }
+
+      jf.open_object_section("monmap");
+      monmap->dump(&jf);
+      jf.close_section();
+
+      jf.close_section();
+
+      stringstream ss;
+      jf.flush(ss);
+      rs = ss.str();
+      r = 0;
+    }
     if (m->cmd[0] == "health") {
       health_status_t overall = HEALTH_OK;
       string combined;
@@ -444,6 +963,24 @@ void Monitor::handle_command(MMonCommand *m)
 	rs = "tcmalloc not enabled, can't use heap profiler commands\n";
       else
 	ceph_heap_profiler_handle_command(m->cmd, clog);
+    }
+    if (m->cmd[0] == "quorum") {
+      if (m->cmd[1] == "exit") {
+        reset();
+        start_election();
+        elector.stop_participating();
+        rs = "stopped responding to quorum, initiated new election";
+        r = 0;
+      } else if (m->cmd[1] == "enter") {
+        elector.start_participating();
+        reset();
+        start_election();
+        rs = "started responding to quorum, initiated new election";
+        r = 0;
+      } else {
+	rs = "unknown quorum subcommand; use exit or enter";
+	r = -EINVAL;
+      }
     }
   } else 
     rs = "no command";
@@ -696,7 +1233,6 @@ void Monitor::send_command(const entity_inst_t& inst,
 void Monitor::stop_cluster()
 {
   dout(0) << "stop_cluster -- initiating shutdown" << dendl;
-  stopping = true;
   mdsmon()->do_stop();
 }
 
@@ -779,6 +1315,10 @@ bool Monitor::_ms_dispatch(Message *m)
       handle_subscribe((MMonSubscribe*)m);
       break;
 
+    case MSG_MON_PROBE:
+      handle_probe((MMonProbe*)m);
+      break;
+
       // OSDs
     case MSG_OSD_FAILURE:
     case MSG_OSD_BOOT:
@@ -820,6 +1360,11 @@ bool Monitor::_ms_dispatch(Message *m)
       paxos_service[PAXOS_LOG]->dispatch((PaxosServiceMessage*)m);
       break;
 
+      // monmap
+    case MSG_MON_JOIN:
+      paxos_service[PAXOS_MONMAP]->dispatch((PaxosServiceMessage*)m);
+      break;
+
       // paxos
     case MSG_MON_PAXOS:
       {
@@ -833,8 +1378,11 @@ bool Monitor::_ms_dispatch(Message *m)
 	MMonPaxos *pm = (MMonPaxos*)m;
 
 	// sanitize
-	if (pm->epoch > get_epoch()) 
-	  call_election();
+	if (pm->epoch > get_epoch()) {
+	  bootstrap();
+	  pm->put();
+	  break;
+	}
 	if (pm->epoch != get_epoch()) {
 	  pm->put();
 	  break;
@@ -863,7 +1411,10 @@ bool Monitor::_ms_dispatch(Message *m)
 	dout(0) << "MMonElection received from entity without enough caps!"
 		<< s->caps << dendl;
       }
-      elector.dispatch(m);
+      if (!is_probing() && !is_slurping())
+	elector.dispatch(m);
+      else
+	m->put();
       break;
 
     case MSG_FORWARD:
@@ -1078,6 +1629,21 @@ void Monitor::tick()
 	       << " (until " << s->until << " < now " << now << ")" << dendl;
       messenger->mark_down(s->inst.addr);
       remove_session(s);
+    } else if (!exited_quorum.is_zero()) {
+      if (s->time_established < exited_quorum) {
+        if (now > (exited_quorum + 2 * g_conf->mon_lease)) {
+          // boot the client Session because we've taken too long getting back in
+          dout(10) << " trimming session " << s->inst
+              << " because we've been out of quorum too long" << dendl;
+          messenger->mark_down(s->inst.addr);
+          remove_session(s);
+        }
+      } else if (s->time_established + g_conf->mon_lease < now) {
+        dout(10) << " trimming session " << s->inst
+                 << " because we're still not in quorum" << dendl;
+        messenger->mark_down(s->inst.addr);
+        remove_session(s);
+      }
     }
   }
 
@@ -1114,36 +1680,24 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   mon_features.encode(features);
   store->put_bl_ss(features, COMPAT_SET_LOC, 0);
 
+  // save monmap, osdmap, keyring.
   bufferlist monmapbl;
   monmap->encode(monmapbl);
+  monmap->set_epoch(0);     // must be 0 to avoid confusing first MonmapMonitor::update_from_paxos()
+  store->put_bl_ss(monmapbl, "mkfs", "monmap");
 
-  for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++) {
-    PaxosService *svc = *p;
-    if (!svc)
-      continue;
-    bufferlist bl;
-    dout(10) << "initializing " << svc->get_machine_name() << dendl;
-    svc->paxos->init();
-    svc->create_pending();
-    if (svc->paxos->machine_id == PAXOS_OSDMAP)
-      svc->create_initial(osdmapbl);
-    else if (svc->paxos->machine_id == PAXOS_MONMAP)
-      svc->create_initial(monmapbl);
-    else
-      svc->create_initial(bl);
-    // commit to paxos
-    svc->encode_pending(bl);
-    store->put_bl_sn(bl, svc->get_machine_name(), 1);
-    store->put_int(1, svc->get_machine_name(), "first_committed");
-    store->put_int(1, svc->get_machine_name(), "last_committed");
+  if (osdmapbl.length())
+    store->put_bl_ss(osdmapbl, "mkfs", "osdmap");
+
+  KeyRing keyring;
+  r = keyring.load(g_ceph_context, g_conf->keyring);
+  if (r < 0) {
+    derr << "unable to load initial keyring " << g_conf->keyring << dendl;
+    return r;
   }
-
-  // stash latest monmap
-  bufferlist latest;
-  version_t v = monmap->get_epoch();
-  ::encode(v, latest);
-  ::encode(monmapbl, latest);
-  store->put_bl_ss(latest, "monmap", "latest");
+  bufferlist keyringbl;
+  ::encode(keyring, keyringbl);
+  store->put_bl_ss(keyringbl, "mkfs", "keyring");
 
   return 0;
 }

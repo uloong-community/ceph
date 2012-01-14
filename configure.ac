@@ -1,5 +1,6 @@
 #                                               -*- Autoconf -*-
 # Process this file with autoconf to produce a configure script.
+m4_include(m4/acx_pthread.m4)
 
 # Autoconf
 AC_PREREQ(2.59)
@@ -7,7 +8,7 @@ AC_PREREQ(2.59)
 # NOTE: This version is _only_ used for naming the tarball.  The
 # VERSION define is not used by the code.  It gets a version string
 # from 'git describe'; see src/ceph_ver.[ch]
-AC_INIT([ceph], [0.38], [ceph-devel@vger.kernel.org])
+AC_INIT([ceph], [0.40], [ceph-devel@vger.kernel.org])
 
 AC_CONFIG_SUBDIRS([src/gtest])
 
@@ -20,11 +21,24 @@ AM_INIT_AUTOMAKE
 AM_PROG_CC_C_O
 AM_PROG_LIBTOOL
 
+# enable make V=0 (if automake >1.11)
+AM_INIT_AUTOMAKE([foreign])
+m4_ifdef([AM_SILENT_RULES], [AM_SILENT_RULES([yes])])
+
 # Platform
 case "${target_os}" in
 darwin*)
 	AC_DEFINE([DARWIN], [1], [Define if darwin/osx])
+	;;
+linux*)
+	linux="yes"
+	;;
+freebsd*)
+	freebsd="yes"
+	;;
 esac
+AM_CONDITIONAL(LINUX, test x"$linux" = x"yes")
+AM_CONDITIONAL(FREEBSD, test x"$freebsd" = x"yes")
 
 # Checks for programs.
 AC_PROG_CXX
@@ -55,9 +69,12 @@ AC_CHECK_CC_FLAG([-Wtype-limits], [WARN_TYPE_LIMITS])
 AC_CHECK_CC_FLAG([-Wignored-qualifiers], [WARN_IGNORED_QUALIFIERS])
 
 # Checks for libraries.
+ACX_PTHREAD
+AC_CHECK_LIB([uuid], [uuid_parse], [true], AC_MSG_FAILURE([libuuid not found]))
 AC_CHECK_LIB([m], [pow], [true], AC_MSG_FAILURE([libm not found]))
-AC_CHECK_LIB([pthread], [pthread_create], [true], AC_MSG_FAILURE([libpthread not found]))
-AC_CHECK_LIB([keyutils], [add_key], [true], AC_MSG_FAILURE([libkeyutils not found]))
+if test x"$linux" = x"yes"; then
+	AC_CHECK_LIB([keyutils], [add_key], [true], AC_MSG_FAILURE([libkeyutils not found]))
+fi
 AC_CHECK_FUNCS([syncfs], AC_DEFINE([HAVE_SYS_SYNCFS], [1], [we have syncfs]), [])
 
 # Find some crypto library for us to use, while letting user to decide which one to use.
@@ -71,10 +88,20 @@ AS_IF([test "x$with_cryptopp" != "xno"],
     [PKG_CHECK_MODULES([CRYPTOPP],
 	    [libcrypto++],
 	    [have_cryptopp=yes],
-	    [AC_SEARCH_LIBS([_ZTIN8CryptoPP14CBC_EncryptionE], [crypto++ cryptopp],
-		    [have_cryptopp=yes],
-		    [true],
-		    [-lpthread])])])
+	    [
+		   AC_LANG_PUSH([C++])
+		   SAVED_CXXFLAGS="${CXXFLAGS}"
+		   SAVED_LIBS="${LIBS}"
+		   LIBS="${LIBS} ${PTHREAD_LIBS}"
+		   CXXFLAGS="${CXXFLAGS} ${PTHREAD_CFLAGS}"
+		   AC_SEARCH_LIBS([_ZTIN8CryptoPP14CBC_EncryptionE], [crypto++ cryptopp],
+			  [have_cryptopp=yes],
+			  [true], [])
+		   CRYPTOPP_LIBS="${ac_cv_search__ZTIN8CryptoPP14CBC_EncryptionE}"
+		   LIBS="${SAVED_LIBS}"
+		   CXXFLAGS="${SAVED_CXXFLAGS}"
+		   AC_LANG_POP([C++])
+	   ])])
 # bail out if given explicit --with-cryptopp
 if test "x$have_cryptopp" = "xno" -a "x$with_cryptopp" != "xcheck" -a "x$with_cryptopp" != "xno"; then
     AC_MSG_FAILURE([--with-cryptopp was given, but library was not found])
@@ -228,8 +255,15 @@ AS_IF([test "x$with_hadoop" != xno],
              ])])
 AM_CONDITIONAL(WITH_HADOOPCLIENT, [test "$HAVE_JNI" = "1"])
 
+#
+# FreeBSD has it in base.
+#
+if test x"$freebsd" != x"yes"; then
 PKG_CHECK_MODULES([LIBEDIT], [libedit >= 2.11],
                 [], AC_MSG_FAILURE([No usable version of libedit found.]))
+else
+	LIBEDIT_LIBS="-ledit"
+fi
 
 #libatomic-ops? You want it!
 AC_ARG_WITH([libatomic-ops],
@@ -253,6 +287,12 @@ AM_CONDITIONAL(WITH_LIBATOMIC, [test "$HAVE_ATOMIC_OPS" = "1"])
 #            [AS_HELP_STRING([--with-newsyn], [build newsyn target requires mpi])],
 #            [],
 #            [with_newsyn=no])
+
+AC_ARG_WITH([ocf],
+            [AS_HELP_STRING([--with-ocf], [build OCF-compliant cluster resource agent])],
+            ,
+            [with_ocf=no])
+AM_CONDITIONAL(WITH_OCF, [ test "$with_ocf" = "yes" ])
 
 # Checks for header files.
 AC_HEADER_DIRENT
@@ -352,6 +392,8 @@ AM_PATH_PYTHON([2.4],
 AC_CONFIG_HEADERS([src/acconfig.h])
 AC_CONFIG_FILES([Makefile
 	src/Makefile
+	src/ocf/Makefile
+	src/ocf/ceph
 	man/Makefile
 	ceph.spec])
 AC_OUTPUT

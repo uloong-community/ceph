@@ -34,8 +34,8 @@
 #define dout_prefix _prefix(_dout, mon, paxos->get_version())
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, version_t v) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
-		<< ".log v" << v << " ";
+		<< "(" << mon->get_state_name()
+		<< ").log v" << v << " ";
 }
 
 ostream& operator<<(ostream& out, LogMonitor& pm)
@@ -76,7 +76,7 @@ void LogMonitor::tick()
 
 }
 
-void LogMonitor::create_initial(bufferlist& bl)
+void LogMonitor::create_initial()
 {
   dout(10) << "create_initial -- creating initial map" << dendl;
   LogEntry e;
@@ -93,7 +93,8 @@ void LogMonitor::create_initial(bufferlist& bl)
 bool LogMonitor::update_from_paxos()
 {
   version_t paxosv = paxos->get_version();
-  if (paxosv == summary.version) return true;
+  if (paxosv == summary.version)
+    return true;
   assert(paxosv >= summary.version);
 
   bufferlist blog;
@@ -103,15 +104,12 @@ bool LogMonitor::update_from_paxos()
   bufferlist blogerr;
   bufferlist blogsec;
 
-  if (summary.version == 0 && paxosv > 1) {
-    // startup: just load latest full map
+  if (summary.version != paxos->get_stashed_version()) {
     bufferlist latest;
-    version_t v = paxos->get_latest(latest);
-    if (v) {
-      dout(7) << "update_from_paxos startup: loading summary e" << v << dendl;
-      bufferlist::iterator p = latest.begin();
-      ::decode(summary, p);
-    }
+    version_t v = paxos->get_stashed(latest);
+    dout(7) << "update_from_paxos loading summary e" << v << dendl;
+    bufferlist::iterator p = latest.begin();
+    ::decode(summary, p);
   } 
 
   // walk through incrementals
@@ -228,11 +226,6 @@ bool LogMonitor::prepare_update(PaxosServiceMessage *m)
   }
 }
 
-void LogMonitor::committed()
-{
-
-}
-
 bool LogMonitor::preprocess_log(MLog *m)
 {
   dout(10) << "preprocess_log " << *m << " from " << m->get_orig_source() << dendl;
@@ -269,7 +262,7 @@ bool LogMonitor::prepare_log(MLog *m)
 {
   dout(10) << "prepare_log " << *m << " from " << m->get_orig_source() << dendl;
 
-  if (ceph_fsid_compare(&m->fsid, &mon->monmap->fsid)) {
+  if (m->fsid != mon->monmap->fsid) {
     dout(0) << "handle_log on fsid " << m->fsid << " != " << mon->monmap->fsid << dendl;
     m->put();
     return false;

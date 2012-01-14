@@ -19,9 +19,12 @@ struct RGWObjState {
   time_t mtime;
   bufferlist obj_tag;
   string shadow_obj;
+  bool has_data;
+  bufferlist data;
+  bool prefetch_data;
 
   map<string, bufferlist> attrset;
-  RGWObjState() : is_atomic(false), has_attrs(0), exists(false) {}
+  RGWObjState() : is_atomic(false), has_attrs(0), exists(false), prefetch_data(false) {}
 
   bool get_attr(string name, bufferlist& dest) {
     map<string, bufferlist>::iterator iter = attrset.find(name);
@@ -40,6 +43,7 @@ struct RGWObjState {
     obj_tag.clear();
     shadow_obj.clear();
     attrset.clear();
+    data.clear();
   }
 };
 
@@ -61,6 +65,14 @@ struct RGWRadosCtx {
     } else {
       rgw_obj new_obj(rgw_root_bucket, obj.bucket.name);
       objs_state[new_obj].is_atomic = true;
+    }
+  }
+  void set_prefetch_data(rgw_obj& obj) {
+    if (obj.object.size()) {
+      objs_state[obj].prefetch_data = true;
+    } else {
+      rgw_obj new_obj(rgw_root_bucket, obj.bucket.name);
+      objs_state[new_obj].prefetch_data = true;
     }
   }
   void set_intent_cb(int (*cb)(void *user_ctx, rgw_obj& obj, RGWIntentEvent intent)) {
@@ -134,7 +146,7 @@ class RGWRados  : public RGWAccess
   int delete_obj_impl(void *ctx, rgw_obj& src_obj, bool sync);
 
   int select_bucket_placement(std::string& bucket_name, rgw_bucket& bucket);
-  int store_bucket_info(RGWBucketInfo& info);
+  int store_bucket_info(RGWBucketInfo& info, map<string, bufferlist> *pattrs, bool exclusive);
 
 public:
   RGWRados() : lock("rados_timer_lock"), timer(NULL), watcher(NULL), watch_handle(0) {}
@@ -177,16 +189,18 @@ public:
                             bool system_bucket, bool exclusive = true,
                             uint64_t auid = 0);
   virtual int add_bucket_placement(std::string& new_pool);
+  virtual int remove_bucket_placement(std::string& new_pool);
+  virtual int list_placement_set(set<string>& names);
   virtual int create_pools(vector<string>& names, vector<int>& retcodes, int auid = 0);
 
   /** Write/overwrite an object to the bucket storage. */
   virtual int put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mtime,
               map<std::string, bufferlist>& attrs, RGWObjCategory category, bool exclusive,
-              map<std::string, bufferlist>* rmattrs);
+              map<std::string, bufferlist>* rmattrs, const bufferlist *data);
   virtual int put_obj_data(void *ctx, rgw_obj& obj, const char *data,
-              off_t ofs, size_t len);
-  virtual int aio_put_obj_data(void *ctx, rgw_obj& obj, const char *data,
-                               off_t ofs, size_t len, void **handle);
+              off_t ofs, size_t len, bool exclusive);
+  virtual int aio_put_obj_data(void *ctx, rgw_obj& obj, bufferlist& bl,
+                               off_t ofs, bool exclusive, void **handle);
   virtual int aio_wait(void *handle);
   virtual bool aio_completed(void *handle);
   virtual int clone_objs(void *ctx, rgw_obj& dst_obj, 
@@ -236,8 +250,7 @@ public:
                RGWObjCategory category,
                struct rgw_err *err);
   /** delete a bucket*/
-  virtual int delete_bucket(rgw_bucket& bucket, bool remove_pool);
-  virtual int purge_buckets(vector<rgw_bucket>& buckets);
+  virtual int delete_bucket(rgw_bucket& bucket);
 
   virtual int set_buckets_enabled(std::vector<rgw_bucket>& buckets, bool enabled);
   virtual int bucket_suspended(rgw_bucket& bucket, bool *suspended);
@@ -253,7 +266,7 @@ public:
 
   /** Get data about an object out of RADOS and into memory. */
   virtual int prepare_get_obj(void *ctx, rgw_obj& obj,
-            off_t ofs, off_t *end,
+            off_t *ofs, off_t *end,
             map<string, bufferlist> *attrs,
             const time_t *mod_ptr,
             const time_t *unmod_ptr,
@@ -272,7 +285,7 @@ public:
 
   virtual int read(void *ctx, rgw_obj& obj, off_t ofs, size_t size, bufferlist& bl);
 
-  virtual int obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs);
+  virtual int obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs, bufferlist *first_chunk);
 
   virtual bool supports_tmap() { return true; }
   virtual int tmap_get(rgw_obj& obj, bufferlist& header, std::map<string, bufferlist>& m);
@@ -300,6 +313,10 @@ public:
     RGWRadosCtx *rctx = (RGWRadosCtx *)ctx;
     rctx->set_atomic(obj);
   }
+  void set_prefetch_data(void *ctx, rgw_obj& obj) {
+    RGWRadosCtx *rctx = (RGWRadosCtx *)ctx;
+    rctx->set_prefetch_data(obj);
+  }
   void set_intent_cb(void *ctx, int (*cb)(void *user_ctx, rgw_obj& obj, RGWIntentEvent intent)) {
     RGWRadosCtx *rctx = (RGWRadosCtx *)ctx;
     rctx->set_intent_cb(cb);
@@ -308,7 +325,7 @@ public:
   int decode_policy(bufferlist& bl, ACLOwner *owner);
   int get_bucket_stats(rgw_bucket& bucket, map<RGWObjCategory, RGWBucketStats>& stats);
   virtual int get_bucket_info(void *ctx, string& bucket_name, RGWBucketInfo& info);
-  virtual int put_bucket_info(string& bucket_name, RGWBucketInfo& info);
+  virtual int put_bucket_info(string& bucket_name, RGWBucketInfo& info, bool exclusive);
 
   int cls_rgw_init_index(rgw_bucket& bucket, string& oid);
   int cls_obj_prepare_op(rgw_bucket& bucket, uint8_t op, string& tag,
@@ -354,6 +371,13 @@ public:
                        rgw_bucket_dir_entry& list_state,
                        RGWObjEnt& object,
                        bufferlist& suggested_updates);
+
+  bool bucket_is_system(rgw_bucket& bucket) {
+    return (bucket.name[0] == '.');
+  }
+
+  int pool_list(rgw_bucket& bucket, string start, uint32_t num, map<string, RGWObjEnt>& m,
+                bool *is_truncated, string *last_entry);
 
 };
 

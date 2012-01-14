@@ -45,16 +45,6 @@ protected:
 	svc->_active();
     }
   };
-  class C_Commit : public Context {
-    PaxosService *svc;
-  public:
-    C_Commit(PaxosService *s) : svc(s) {}
-    void finish(int r) {
-      if (r >= 0)
-	svc->_commit();
-    }
-  };
-  friend class C_Update;
 
   class C_Propose : public Context {
     PaxosService *ps;
@@ -81,13 +71,12 @@ public:
   const char *get_machine_name();
   
   // i implement and you ignore
-  void election_starting();
+  void restart();
   void election_finished();
   void shutdown();
 
 private:
   void _active();
-  void _commit();
 
 public:
   // i implement and you use
@@ -100,7 +89,7 @@ public:
    * In some of ours the state is actually set up
    * elsewhere so this does nothing.
    */
-  virtual void create_initial(bufferlist& bl) = 0;
+  virtual void create_initial() = 0;
 
   /*
    * Query the Paxos system for the latest state and apply it if
@@ -156,6 +145,8 @@ public:
    * This is called when the Paxos state goes to active.
    * It's a courtesy method if you have things you want/need
    * to do at that time.
+   *
+   * Note that is may get called twice in certain recovery cases.
    */
   virtual void on_active() { }
 
@@ -163,13 +154,9 @@ public:
    * Another courtesy method. Called when the Paxos
    * system enters a leader election.
    */
-  virtual void on_election_start() { }
-
-  virtual void committed() = 0;            // [leader] called after a proposed value commits
+  virtual void on_restart() { }
 
   virtual void tick() {}
-
-  virtual void init() {}
 
   virtual enum health_status_t get_health(std::ostream& os) const { return HEALTH_OK; }
 

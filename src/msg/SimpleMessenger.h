@@ -174,7 +174,7 @@ private:
     int write_ack(uint64_t s);
     int write_keepalive();
 
-    void fault(bool silent=false, bool reader=false);
+    void fault(bool onconnect=false, bool reader=false);
     void fail();
 
     void was_session_reset();
@@ -332,11 +332,6 @@ private:
       out_q[m->get_priority()].push_back(m);
       cond.Signal();
     }
-    void send_keepalive() {
-      pipe_lock.Lock();
-      _send_keepalive();
-      pipe_lock.Unlock();
-    }    
     void _send_keepalive() {
       keepalive = true;
       cond.Signal();
@@ -577,9 +572,6 @@ public:
   //void set_listen_addr(tcpaddr_t& a);
 
   int bind(entity_addr_t bind_addr, int64_t nonce);
-  int bind(uint64_t nonce) {
-    return bind(cct->_conf->public_addr, nonce);
-  }
   int start_with_nonce(uint64_t nonce);  // if we didn't bind
   int start() {                 // if we did
     assert(did_bind);

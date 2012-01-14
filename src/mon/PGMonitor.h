@@ -43,16 +43,20 @@ class PGMonitor : public PaxosService {
 public:
   PGMap pg_map;
 
+  Mutex ratio_lock;
+  bool need_full_ratio_update, need_nearfull_ratio_update;
+  float new_full_ratio, new_nearfull_ratio;
+
 private:
   PGMap::Incremental pending_inc;
 
-  void create_initial(bufferlist& bl);
+  void create_initial();
   bool update_from_paxos();
   void handle_osd_timeouts();
   void create_pending();  // prepare a new pending
   void encode_pending(bufferlist &bl);  // propose pending update to peers
 
-  void committed();
+  void update_logger();
 
   bool preprocess_query(PaxosServiceMessage *m);  // true if processed.
   bool prepare_update(PaxosServiceMessage *m);
@@ -62,13 +66,7 @@ private:
   bool prepare_pg_stats(MPGStats *stats);
   void _updated_stats(MPGStats *req, MPGStatsAck *ack);
 
-  void update_full_ratios(float full_ratio, int nearfull_ratio) {
-    if (full_ratio != 0)
-      pending_inc.full_ratio = full_ratio;
-    if (nearfull_ratio != 0)
-      pending_inc.nearfull_ratio = nearfull_ratio;
-    propose_pending();
-  }
+  void update_full_ratios(float full_ratio, float nearfull_ratio);
 
   struct C_Stats : public Context {
     PGMonitor *pgmon;
@@ -100,7 +98,7 @@ public:
   PGMonitor(Monitor *mn, Paxos *p);
   virtual ~PGMonitor();
 
-  virtual void on_election_start();
+  virtual void on_restart();
 
   /* Courtesy function provided by PaxosService, called when an election
    * finishes and the cluster goes active. We use it here to make sure we

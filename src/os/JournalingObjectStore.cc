@@ -38,14 +38,14 @@ int JournalingObjectStore::journal_replay(uint64_t fs_op_seq)
   }
 
   op_seq = fs_op_seq;
-  committed_seq = op_seq;
-  committing_seq = op_seq;
+  committed_seq = fs_op_seq;
+  committing_seq = fs_op_seq;
   applied_seq = fs_op_seq;
 
   if (!journal)
     return 0;
 
-  int err = journal->open(op_seq+1);
+  int err = journal->open(op_seq);
   if (err < 0) {
     char buf[80];
     dout(3) << "journal_replay open failed with " 
@@ -72,28 +72,32 @@ int JournalingObjectStore::journal_replay(uint64_t fs_op_seq)
     }
     assert(op_seq == seq-1);
     
-    dout(3) << "journal_replay: applying op seq " << seq << " (op_seq " << op_seq << ")" << dendl;
+    dout(3) << "journal_replay: applying op seq " << seq << dendl;
     bufferlist::iterator p = bl.begin();
     list<Transaction*> tls;
     while (!p.end()) {
       Transaction *t = new Transaction(p);
       tls.push_back(t);
     }
-    int r = do_transactions(tls, op_seq);
-    op_seq++;
+
+    open_ops++;
+    int r = do_transactions(tls, seq);
+    open_ops--;
+    cond.Signal();
+
+    op_seq = applied_seq = seq;
+
     while (!tls.empty()) {
       delete tls.front(); 
       tls.pop_front();
     }
 
-    dout(3) << "journal_replay: r = " << r << ", op now seq " << op_seq << dendl;
+    dout(3) << "journal_replay: r = " << r << ", op_seq now " << op_seq << dendl;
     assert(op_seq == seq);
     seq++;  // we expect the next op
   }
 
   replaying = false;
-
-  applied_seq = op_seq;
 
   // done reading, make writeable.
   journal->make_writeable();
@@ -175,6 +179,26 @@ void JournalingObjectStore::op_submit_finish(uint64_t op)
 
 // ------------------------------------------
 
+/*
+ * this may (will generally) get called by an op_queue thread holding
+ * an open_ops reference.  it should block only long enough for the
+ * commit to _start_ waiting for open_ops, but not longer or else we
+ * will deadlock.
+ *
+ * caller must hold journal_lock.
+ */
+void JournalingObjectStore::_trigger_commit(uint64_t seq)
+{
+  assert(journal_lock.is_locked());
+  dout(10) << "trigger_commit " << seq << dendl;
+  force_commit = true;
+  while (!blocked && committing_seq < seq) {
+    dout(20) << "trigger_commit not blocked and seq " << seq << " > committing " << committing_seq << dendl;
+    cond.Wait(journal_lock);
+  }
+  dout(10) << "trigger_commit triggered, will commit something >= " << seq << dendl;
+}
+
 bool JournalingObjectStore::commit_start() 
 {
   bool ret = false;
@@ -184,12 +208,13 @@ bool JournalingObjectStore::commit_start()
 	   << ", applied_seq " << applied_seq
 	   << ", committed_seq " << committed_seq << dendl;
   blocked = true;
+  cond.Signal();  // for trigger_commit() caller
   while (open_ops > 0) {
     dout(10) << "commit_start blocked, waiting for " << open_ops << " open ops" << dendl;
     cond.Wait(journal_lock);
   }
   
-  if (applied_seq == committed_seq) {
+  if (applied_seq == committed_seq && !force_commit) {
     dout(10) << "commit_start nothing to do" << dendl;
     blocked = false;
     if (!ops_apply_blocked.empty())
@@ -197,6 +222,8 @@ bool JournalingObjectStore::commit_start()
     assert(commit_waiters.empty());
     goto out;
   }
+
+  force_commit = false;
 
   com_lock.Lock();
   // we can _only_ read applied_seq here because open_ops == 0 (we've
@@ -265,7 +292,7 @@ void JournalingObjectStore::_op_journal_transactions(list<ObjectStore::Transacti
       if (t->get_data_length() > data_len &&
 	  (int)t->get_data_length() >= g_conf->journal_align_min_size) {
 	data_len = t->get_data_length();
-	data_align = (t->get_data_alignment() - tbl.length()) & ~PAGE_MASK;
+	data_align = (t->get_data_alignment() - tbl.length()) & ~CEPH_PAGE_MASK;
       }
       t->encode(tbl);
     }

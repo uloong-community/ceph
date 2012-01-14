@@ -38,6 +38,7 @@
 
 #include <map>
 #include <memory>
+#include <tr1/memory>
 using namespace std;
 
 #include <ext/hash_map>
@@ -323,30 +324,21 @@ private:
   
   // -- op queue --
   deque<PG*> op_queue;
-  
+  int op_queue_len;
+
   struct OpWQ : public ThreadPool::WorkQueue<PG> {
     OSD *osd;
     OpWQ(OSD *o, time_t ti, ThreadPool *tp)
       : ThreadPool::WorkQueue<PG>("OSD::OpWQ", ti, ti*10, tp), osd(o) {}
 
-    bool _enqueue(PG *pg) {
-      pg->get();
-      osd->op_queue.push_back(pg);
-      return true;
-    }
+    bool _enqueue(PG *pg);
     void _dequeue(PG *pg) {
       assert(0);
     }
     bool _empty() {
       return osd->op_queue.empty();
     }
-    PG *_dequeue() {
-      if (osd->op_queue.empty())
-	return NULL;
-      PG *pg = osd->op_queue.front();
-      osd->op_queue.pop_front();
-      return pg;
-    }
+    PG *_dequeue();
     void _process(PG *pg) {
       osd->dequeue_op(pg);
     }
@@ -355,12 +347,6 @@ private:
     }
   } op_wq;
 
-  int   pending_ops;
-  bool  waiting_for_no_ops;
-  Cond  no_pending_ops;
-  Cond  op_queue_cond;
-  
-  void wait_for_no_ops();
   void enqueue_op(PG *pg, Message *op);
   void requeue_ops(PG *pg, list<Message*>& ls);
   void dequeue_op(PG *pg);
@@ -376,7 +362,7 @@ private:
  protected:
 
   // -- osd map --
-  OSDMap         *osdmap;
+  OSDMapRef       osdmap;
   utime_t         had_map_since;
   RWLock          map_lock;
   list<Message*>  waiting_for_osdmap;
@@ -401,13 +387,13 @@ private:
   void activate_map(ObjectStore::Transaction& t, list<Context*>& tfin);
 
   // osd map cache (past osd maps)
-  map<epoch_t,OSDMap*> map_cache;
+  map<epoch_t,OSDMapRef > map_cache;
   map<epoch_t,bufferlist> map_inc_bl;
   map<epoch_t,bufferlist> map_bl;
   Mutex map_cache_lock;
 
-  OSDMap* get_map(epoch_t e);
-  void add_map(OSDMap *o);
+  OSDMapRef get_map(epoch_t e);
+  OSDMapRef add_map(OSDMap *o);
   void add_map_bl(epoch_t e, bufferlist& bl);
   void add_map_inc_bl(epoch_t e, bufferlist& bl);
   void trim_map_cache(epoch_t oldest);
@@ -492,6 +478,15 @@ protected:
   // == monitor interaction ==
   utime_t last_mon_report;
   utime_t last_pg_stats_sent;
+
+  /* if our monitor dies, we want to notice it and reconnect.
+   *  So we keep track of when it last acked our stat updates,
+   *  and if too much time passes (and we've been sending
+   *  more updates) then we can call it dead and reconnect
+   *  elsewhere.
+   */
+  utime_t last_pg_stats_ack;
+  bool outstanding_pg_stats; // some stat updates haven't been acked yet
 
   void do_mon_report();
 
@@ -1051,7 +1046,7 @@ protected:
   static ObjectStore *create_object_store(const std::string &dev, const std::string &jdev);
   static int convertfs(const std::string &dev, const std::string &jdev);
   static int mkfs(const std::string &dev, const std::string &jdev,
-		  ceph_fsid_t fsid, int whoami);
+		  uuid_d fsid, int whoami);
   static int mkjournal(const std::string &dev, const std::string &jdev);
   static int flushjournal(const std::string &dev, const std::string &jdev);
   /* remove any non-user xattrs from a map of them */
@@ -1070,9 +1065,12 @@ private:
 			const char *val, size_t vallen);
   static int read_meta(const std::string &base, const std::string &file,
 		       char *val, size_t vallen);
-  static int write_meta(const std::string &base, ceph_fsid_t& fsid, int whoami);
+  static int write_meta(const std::string &base,
+			uuid_d& cluster_fsid, uuid_d& osd_fsid, int whoami);
 public:
-  static int peek_meta(const std::string &dev, string& magic, ceph_fsid_t& fsid, int& whoami);
+  static int peek_meta(const std::string &dev, string& magic,
+		       uuid_d& cluster_fsid, uuid_d& osd_fsid, int& whoami);
+  static int peek_journal_fsid(std::string jpath, uuid_d& fsid);
   
 
   // startup/shutdown

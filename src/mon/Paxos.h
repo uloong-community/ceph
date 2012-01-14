@@ -112,6 +112,7 @@ private:
   utime_t last_commit_time;
   version_t accepted_pn;
   version_t accepted_pn_from;
+  map<int,version_t> peer_first_committed, peer_last_committed;
 
   // active (phase 2)
   utime_t lease_expire;
@@ -251,7 +252,7 @@ public:
 
   void init();
 
-  void election_starting();
+  void restart();
   void leader_init();
   void peon_init();
 
@@ -267,7 +268,7 @@ public:
     waiting_for_active.push_back(c);
   }
 
-  void trim_to(version_t first);
+  void trim_to(version_t first, bool force=false);
   
   // read
   version_t get_version() { return last_committed; }
@@ -298,7 +299,8 @@ public:
   // if state values are incrementals, it is usefult to keep
   // the latest copy of the complete structure.
   void stash_latest(version_t v, bufferlist& bl);
-  version_t get_latest(bufferlist& bl);
+  version_t get_stashed(bufferlist& bl);
+  version_t get_stashed_version() { return latest_stashed; }
 
   version_t get_first_committed() { return first_committed; }
 

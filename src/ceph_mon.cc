@@ -26,13 +26,17 @@ using namespace std;
 #include "mon/MonMap.h"
 #include "mon/Monitor.h"
 #include "mon/MonitorStore.h"
+#include "mon/MonClient.h"
 
 #include "msg/SimpleMessenger.h"
 
 #include "include/CompatSet.h"
 
 #include "common/ceph_argparse.h"
+#include "common/pick_address.h"
 #include "common/Timer.h"
+#include "common/errno.h"
+
 #include "global/global_init.h"
 
 extern CompatSet get_ceph_mon_feature_compat_set();
@@ -60,6 +64,7 @@ int main(int argc, const char **argv)
 
   global_init(args, CEPH_ENTITY_TYPE_MON, CODE_ENVIRONMENT_DAEMON, 0);
 
+  uuid_d fsid;
   std::string val;
   for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_double_dash(args, i)) {
@@ -73,12 +78,17 @@ int main(int argc, const char **argv)
       osdmapfn = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--inject_monmap", (char*)NULL)) {
       inject_monmap = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--fsid", (char*)NULL)) {
+      if (!fsid.parse(val.c_str())) {
+	cerr << "unable to parse fsid '" << val << "'" << std::endl;
+	exit(1);
+      }
     } else {
       ++i;
     }
   }
   if (!args.empty()) {
-    cerr << "too many arguments" << std::endl;
+    cerr << "too many arguments: " << args << std::endl;
     usage();
   }
 
@@ -89,36 +99,94 @@ int main(int argc, const char **argv)
 
   // -- mkfs --
   if (mkfs) {
+    // resolve public_network -> public_addr
+    pick_addresses(g_ceph_context);
+
     common_init_finish(g_ceph_context);
-    if (g_conf->monmap.empty() || osdmapfn.empty())
-      usage();
 
-    // make sure it doesn't already exist
-        /*
-    struct stat st;
-    if (::lstat(g_conf->mon_data.c_str(), &st) == 0) {
-      cerr << "monfs dir " << g_conf->mon_data << " already exists; remove it first" << std::endl;
-      usage();
-    }
-	*/
-
-    // load monmap
     bufferlist monmapbl, osdmapbl;
     std::string error;
-    int err = monmapbl.read_file(g_conf->monmap.c_str(), &error);
-    if (err < 0) {
-      cout << argv[0] << ": error reading " << g_conf->monmap.c_str() << ": "
-	   << error << std::endl;
-      exit(1);
+    MonMap monmap;
+
+    // load or generate monmap
+    if (g_conf->monmap.length()) {
+      int err = monmapbl.read_file(g_conf->monmap.c_str(), &error);
+      if (err < 0) {
+	cerr << argv[0] << ": error reading " << g_conf->monmap << ": " << error << std::endl;
+	exit(1);
+      }
+      try {
+	monmap.decode(monmapbl);
+      }
+      catch (const buffer::error& e) {
+	cerr << argv[0] << ": error decoding monmap " << g_conf->monmap << ": " << e.what() << std::endl;
+	exit(1);
+      }      
+    } else {
+      int err = MonClient::build_initial_monmap(g_ceph_context, monmap);
+      if (err < 0) {
+	cerr << argv[0] << ": error generating initial monmap: " << cpp_strerror(err) << std::endl;
+	usage();
+	exit(1);
+      }
+
+      // am i part of the initial quorum?
+      if (monmap.contains(g_conf->name.get_id())) {
+	// hmm, make sure the ip listed exists on the current host?
+	// maybe later.
+      } else if (!g_conf->public_addr.is_blank_ip()) {
+	entity_addr_t a = g_conf->public_addr;
+	if (a.get_port() == 0)
+	  a.set_port(CEPH_MON_PORT);
+	if (monmap.contains(a)) {
+	  string name;
+	  monmap.get_addr_name(a, name);
+	  monmap.rename(name, g_conf->name.get_id());
+	  cout << argv[0] << ": renaming mon." << name << " " << a
+	       << " to mon." << g_conf->name.get_id() << std::endl;
+	}
+      } else {
+	// is a local address listed without a name?  if so, name myself.
+	list<entity_addr_t> ls;
+	monmap.list_addrs(ls);
+	entity_addr_t local;
+
+	if (have_local_addr(g_ceph_context, ls, &local)) {
+	  string name;
+	  monmap.get_addr_name(local, name);
+
+	  if (name.find("noname-") == 0) {
+	    cout << argv[0] << ": mon." << name << " " << local
+		 << " is local, renaming to mon." << g_conf->name.get_id() << std::endl;
+	    monmap.rename(name, g_conf->name.get_id());
+	  } else {
+	    cout << argv[0] << ": mon." << name << " " << local
+		 << " is local, but not 'noname-' + something; not assuming it's me" << std::endl;
+	  }
+	}
+      }
     }
-    MonMap monmap(ceph_clock_now(g_ceph_context));
-    monmap.decode(monmapbl);
+
+    if (!fsid.is_zero()) {
+      cout << argv[0] << ": setting fsid to " << fsid << std::endl;
+      monmap.fsid = fsid;
+    }
     
-    err = osdmapbl.read_file(osdmapfn.c_str(), &error);
-    if (err < 0) {
-      cout << argv[0] << ": error reading " << osdmapfn << ": "
-	   << error << std::endl;
-      exit(1);
+    if (monmap.fsid.is_zero()) {
+      cerr << argv[0] << ": generated monmap has no fsid; use '--fsid <uuid>'" << std::endl;
+      exit(10);
+    }
+
+    //monmap.print(cout);
+
+    // osdmap
+    if (osdmapfn.length()) {
+      err = osdmapbl.read_file(osdmapfn.c_str(), &error);
+      if (err < 0) {
+	cerr << argv[0] << ": error reading " << osdmapfn << ": "
+	     << error << std::endl;
+	exit(1);
+      }
     }
 
     // go
@@ -136,8 +204,7 @@ int main(int argc, const char **argv)
   MonitorStore store(g_conf->mon_data);
   err = store.mount();
   if (err < 0) {
-    char buf[80];
-    cerr << "problem opening monitor store in " << g_conf->mon_data << ": " << strerror_r(-err, buf, sizeof(buf)) << std::endl;
+    cerr << "problem opening monitor store in " << g_conf->mon_data << ": " << cpp_strerror(err) << std::endl;
     exit(1);
   }
 
@@ -193,7 +260,7 @@ int main(int argc, const char **argv)
     v++;
 
     // set the version
-    MonMap tmp(ceph_clock_now(g_ceph_context));
+    MonMap tmp;
     tmp.decode(bl);
     if (tmp.get_epoch() != v) {
       cout << "changing monmap epoch from " << tmp.get_epoch() << " to " << v << std::endl;
@@ -216,40 +283,71 @@ int main(int argc, const char **argv)
 
 
   // monmap?
-  MonMap monmap(ceph_clock_now(g_ceph_context));
+  MonMap monmap;
   {
-    bufferlist latest;
-    store.get_bl_ss(latest, "monmap/latest", 0);
-    if (latest.length() == 0) {
-      cerr << "mon fs missing 'monmap'" << std::endl;
-      exit(1);
-    }
-    bufferlist::iterator p = latest.begin();
-    version_t v;
-    ::decode(v, p);
     bufferlist mapbl;
-    ::decode(mapbl, p);
-    monmap.decode(mapbl);
-    assert(v == monmap.get_epoch());
+    bufferlist latest;
+    store.get_bl_ss(latest, "monmap", "latest");
+    if (latest.length() > 0) {
+      bufferlist::iterator p = latest.begin();
+      version_t v;
+      ::decode(v, p);
+      ::decode(mapbl, p);
+    } else {
+      store.get_bl_ss(mapbl, "mkfs", "monmap");
+      if (mapbl.length() == 0) {
+	cerr << "mon fs missing 'monmap/latest' and 'mkfs/monmap'" << std::endl;
+	exit(1);
+      }
+    }
+    try {
+      monmap.decode(mapbl);
+    }
+    catch (const buffer::error& e) {
+      cerr << "can't decode monmap: " << e.what() << std::endl;
+    }
   }
 
-  if (!monmap.contains(g_conf->name.get_id())) {
-    cerr << g_conf->name << " does not exist in monmap" << std::endl;
-    exit(1);
-  }
+  // this is what i will bind to
+  entity_addr_t ipaddr;
 
-  entity_addr_t ipaddr = monmap.get_addr(g_conf->name.get_id());
-  entity_addr_t conf_addr;
-  std::vector <std::string> my_sections;
-  g_conf->get_my_sections(my_sections);
-  std::string mon_addr_str;
-  if (g_conf->get_val_from_conf_file(my_sections, "mon addr",
-				    mon_addr_str, true) == 0)
-  {
-    if (conf_addr.parse(mon_addr_str.c_str()) && (ipaddr != conf_addr)) {
-      cerr << "WARNING: 'mon addr' config option " << conf_addr
-	   << " does not match monmap file" << std::endl
-	   << "         continuing with monmap configuration" << std::endl;
+  if (monmap.contains(g_conf->name.get_id())) {
+    ipaddr = monmap.get_addr(g_conf->name.get_id());
+
+    // print helpful warning if the conf file doesn't match
+    entity_addr_t conf_addr;
+    std::vector <std::string> my_sections;
+    g_conf->get_my_sections(my_sections);
+    std::string mon_addr_str;
+    if (g_conf->get_val_from_conf_file(my_sections, "mon addr",
+				       mon_addr_str, true) == 0) {
+      if (conf_addr.parse(mon_addr_str.c_str()) && (ipaddr != conf_addr)) {
+	cerr << "WARNING: 'mon addr' config option " << conf_addr
+	     << " does not match monmap file" << std::endl
+	     << "         continuing with monmap configuration" << std::endl;
+      }
+    }
+  } else {
+    dout(0) << g_conf->name << " does not exist in monmap, will attempt to join an existing cluster" << dendl;
+
+    pick_addresses(g_ceph_context);
+    if (!g_conf->public_addr.is_blank_ip()) {
+      ipaddr = g_conf->public_addr;
+    } else {
+      MonMap tmpmap;
+      int err = MonClient::build_initial_monmap(g_ceph_context, tmpmap);
+      if (err < 0) {
+	cerr << argv[0] << ": error generating initial monmap: " << cpp_strerror(err) << std::endl;
+	usage();
+	exit(1);
+      }
+      if (tmpmap.contains(g_conf->name.get_id())) {
+	ipaddr = tmpmap.get_addr(g_conf->name.get_id());
+      } else {
+	derr << "no public_addr or public_network specified, and " << g_conf->name
+	     << " not present in monmap or ceph.conf" << dendl;
+	exit(1);
+      }
     }
   }
 
@@ -257,12 +355,15 @@ int main(int argc, const char **argv)
   SimpleMessenger *messenger = new SimpleMessenger(g_ceph_context);
   int rank = monmap.get_rank(g_conf->name.get_id());
 
+  global_print_banner();
+
   cout << "starting " << g_conf->name << " rank " << rank
-       << " at " << monmap.get_addr(g_conf->name.get_id())
+       << " at " << ipaddr
        << " mon_data " << g_conf->mon_data
        << " fsid " << monmap.get_fsid()
        << std::endl;
-  err = messenger->bind(monmap.get_addr(g_conf->name.get_id()), 0);
+
+  err = messenger->bind(ipaddr, 0);
   if (err < 0)
     return 1;
 

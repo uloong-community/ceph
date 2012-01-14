@@ -20,6 +20,8 @@ endif
 
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
+extraopts += --with-ocf
+
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
   # libatomic-ops is only usable with Ceph for ARMv6 or above.
@@ -73,7 +75,7 @@ clean:
 	  install-sh ltmain.sh missing
 	rm -f configure Makefile.in man/Makefile.in
 	cd src/ && rm -f Makefile.in acconfig.h.in gtest/aclocal.m4 \
-		gtest/configure gtest/Makefile.in
+		gtest/configure gtest/Makefile.in ocf/Makefile.in
 	cd src/gtest/build-aux/ &&  rm -f config.guess config.h.in \
 		config.sub depcomp install-sh  ltmain.sh  missing
 
@@ -105,7 +107,7 @@ binary-arch: build install
 	dh_installexamples
 	dh_install --sourcedir=$(DESTDIR) --list-missing
 	dh_installlogrotate
-	dh_installinit
+	dh_installinit --no-start
 	dh_installman
 	dh_lintian
 	dh_link

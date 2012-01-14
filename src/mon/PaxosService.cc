@@ -25,8 +25,8 @@
 #define dout_prefix _prefix(_dout, mon, paxos, paxos->machine_id)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, Paxos *paxos, int machine_id) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
-		<< ".paxosservice(" << get_paxos_name(machine_id) << ") ";
+		<< "(" << mon->get_state_name()
+		<< ").paxosservice(" << get_paxos_name(machine_id) << ") ";
 }
 
 const char *PaxosService::get_machine_name()
@@ -104,22 +104,6 @@ bool PaxosService::should_propose(double& delay)
   return true;
 }
 
-void PaxosService::_commit()
-{
-  dout(7) << "_commit" << dendl;
-  update_from_paxos();   // notify service of new paxos state
-
-  if (mon->is_leader()) {
-    dout(7) << "_commit creating new pending" << dendl;
-    assert(have_pending == false);
-    create_pending();
-    have_pending = true;
-
-    committed();
-  }
-}
-
-
 void PaxosService::propose_pending()
 {
   dout(10) << "propose_pending" << dendl;
@@ -137,21 +121,21 @@ void PaxosService::propose_pending()
   have_pending = false;
 
   // apply to paxos
-  paxos->wait_for_commit_front(new C_Commit(this));
+  paxos->wait_for_commit_front(new C_Active(this));
   paxos->propose_new_value(bl);
 }
 
 
 
-void PaxosService::election_starting()
+void PaxosService::restart()
 {
-  dout(10) << "election_starting" << dendl;
+  dout(10) << "restart" << dendl;
   if (proposal_timer) {
     mon->timer.cancel_event(proposal_timer);
     proposal_timer = 0;
   }
 
-  on_election_start();
+  on_restart();
 }
 
 void PaxosService::election_finished()
@@ -172,21 +156,36 @@ void PaxosService::election_finished()
 
 void PaxosService::_active()
 {
+  if (!paxos->is_active()) {
+    dout(10) << "_active - not active" << dendl;
+    paxos->wait_for_active(new C_Active(this));
+    return;
+  }
   dout(10) << "_active" << dendl;
-  assert(paxos->is_active());
 
   // pull latest from paxos
   update_from_paxos();
 
   // create pending state?
-  if (mon->is_leader()) {
+  if (mon->is_leader() && paxos->is_active()) {
+    dout(7) << "_active creating new pending" << dendl;
     if (!have_pending) {
       create_pending();
       have_pending = true;
     }
+
+    if (paxos->get_version() == 0) {
+      // create initial state
+      create_initial();
+      propose_pending();
+      return;
+    }
   }
 
-  on_active();
+  // NOTE: it's possible that this will get called twice if we commit
+  // an old paxos value.  Implementations should be mindful of that.
+  if (paxos->is_active())
+    on_active();
 }
 
 

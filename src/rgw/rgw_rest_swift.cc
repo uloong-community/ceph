@@ -42,7 +42,7 @@ void RGWListBuckets_REST_SWIFT::send_response()
   for (int i = 0; i < limit && iter != m.end(); ++iter, ++i) {
     RGWBucketEnt obj = iter->second;
     s->formatter->open_object_section("container");
-    s->formatter->dump_format("name", obj.bucket.name.c_str());
+    s->formatter->dump_string("name", obj.bucket.name.c_str());
     s->formatter->dump_int("count", obj.count);
     s->formatter->dump_int("bytes", obj.size);
     s->formatter->close_section();
@@ -130,8 +130,8 @@ void RGWListBucket_REST_SWIFT::send_response()
         goto next;
 
       s->formatter->open_object_section("object");
-      s->formatter->dump_format("name", iter->name.c_str());
-      s->formatter->dump_format("hash", "\"%s\"", iter->etag.c_str());
+      s->formatter->dump_string("name", iter->name.c_str());
+      s->formatter->dump_string("hash", iter->etag.c_str());
       s->formatter->dump_int("bytes", iter->size);
       string single_content_type = iter->content_type;
       if (iter->content_type.size()) {
@@ -143,7 +143,7 @@ void RGWListBucket_REST_SWIFT::send_response()
             ++pos;
           single_content_type = single_content_type.substr(pos);
         }
-        s->formatter->dump_format("content_type", single_content_type.c_str());
+        s->formatter->dump_string("content_type", single_content_type.c_str());
       }
       dump_time(s, "last_modified", &iter->mtime);
       s->formatter->close_section();
@@ -151,12 +151,11 @@ void RGWListBucket_REST_SWIFT::send_response()
 
     if (do_pref &&  (marker.empty() || pref_iter->first.compare(marker) > 0)) {
       const string& name = pref_iter->first;
-dout(0) << "name=" << name << " prefix=" << prefix << dendl;
       if (name.compare(delimiter) == 0)
         goto next;
 
       s->formatter->open_object_section("object");
-      s->formatter->dump_format("name", pref_iter->first.c_str());
+      s->formatter->dump_string("name", pref_iter->first.c_str());
       s->formatter->close_section();
     }
 next:
@@ -190,10 +189,12 @@ static void dump_container_metadata(struct req_state *s, RGWBucketEnt& bucket)
   CGI_PRINTF(s,"X-Container-Object-Count: %s\n", buf);
   snprintf(buf, sizeof(buf), "%lld", (long long)bucket.size);
   CGI_PRINTF(s,"X-Container-Bytes-Used: %s\n", buf);
+  snprintf(buf, sizeof(buf), "%lld", (long long)bucket.size_rounded);
+  CGI_PRINTF(s,"X-Container-Bytes-Used-Actual: %s\n", buf);
 }
 
 static void dump_account_metadata(struct req_state *s, uint32_t buckets_count,
-                                  uint64_t buckets_object_count, uint64_t buckets_size)
+                                  uint64_t buckets_object_count, uint64_t buckets_size, uint64_t buckets_size_rounded)
 {
   char buf[32];
   snprintf(buf, sizeof(buf), "%lld", (long long)buckets_count);
@@ -202,13 +203,15 @@ static void dump_account_metadata(struct req_state *s, uint32_t buckets_count,
   CGI_PRINTF(s,"X-Account-Object-Count: %s\n", buf);
   snprintf(buf, sizeof(buf), "%lld", (long long)buckets_size);
   CGI_PRINTF(s,"X-Account-Bytes-Used: %s\n", buf);
+  snprintf(buf, sizeof(buf), "%lld", (long long)buckets_size_rounded);
+  CGI_PRINTF(s,"X-Account-Bytes-Used-Actual: %s\n", buf);
 }
 
 void RGWStatAccount_REST_SWIFT::send_response()
 {
   if (ret >= 0) {
     ret = STATUS_NO_CONTENT;
-    dump_account_metadata(s, buckets_count, buckets_objcount, buckets_size);
+    dump_account_metadata(s, buckets_count, buckets_objcount, buckets_size, buckets_size_rounded);
   }
 
   set_req_state_err(s, ret);
@@ -261,7 +264,27 @@ int RGWPutObj_REST_SWIFT::get_params()
   if (s->has_bad_meta)
     return -EINVAL;
 
+  if (!s->length) {
+    const char *encoding = s->env->get("HTTP_TRANSFER_ENCODING");
+    if (!encoding || strcmp(encoding, "chunked") != 0)
+      return -ERR_LENGTH_REQUIRED;
+
+    chunked_upload = true;
+  }
+
   supplied_etag = s->env->get("HTTP_ETAG");
+
+  if (!s->content_type) {
+    dout(5) << "content type wasn't provided, trying to guess" << dendl;
+    const char *suffix = strrchr(s->object, '.');
+    if (suffix) {
+      suffix++;
+      if (*suffix) {
+        string suffix_str(suffix);
+        s->content_type = rgw_find_mime_by_ext(suffix_str);
+      }
+    }
+  }
   return RGWPutObj_REST::get_params();
 }
 
@@ -305,6 +328,48 @@ void RGWDeleteObj_REST_SWIFT::send_response()
   flush_formatter_to_req_state(s, s->formatter);
 }
 
+int RGWCopyObj_REST_SWIFT::get_params()
+{
+  if_mod = s->env->get("HTTP_IF_MODIFIED_SINCE");
+  if_unmod = s->env->get("HTTP_IF_UNMODIFIED_SINCE");
+  if_match = s->env->get("HTTP_COPY_IF_MATCH");
+  if_nomatch = s->env->get("HTTP_COPY_IF_NONE_MATCH");
+
+  if (s->op == OP_COPY) {
+    const char *req_dest = s->env->get("HTTP_DESTINATION");
+    if (!req_dest)
+      return -ERR_BAD_URL;
+
+    ret = parse_copy_location(req_dest, dest_bucket_name, dest_object);
+    if (!ret)
+       return -ERR_BAD_URL;
+    src_bucket_name = s->bucket_name;
+    src_object = s->object_str;
+  } else {
+    const char *req_src = s->copy_source;
+    if (!req_src)
+      return -ERR_BAD_URL;
+
+    ret = parse_copy_location(req_src, src_bucket_name, src_object);
+    if (!ret)
+       return -ERR_BAD_URL;
+
+    dest_bucket_name = s->bucket_name;
+    dest_object = s->object_str;
+  }
+
+  return 0;
+}
+
+void RGWCopyObj_REST_SWIFT::send_response()
+{
+  if (!ret)
+    ret = STATUS_CREATED;
+  set_req_state_err(s, ret);
+  dump_errno(s);
+  end_header(s);
+}
+
 int RGWGetObj_REST_SWIFT::send_response(void *handle)
 {
   const char *content_type = NULL;
@@ -340,7 +405,7 @@ int RGWGetObj_REST_SWIFT::send_response(void *handle)
     }
   }
 
-  if (range_str && !ret)
+  if (partial_content && !ret)
     ret = -STATUS_PARTIAL_CONTENT;
 
   if (ret)
@@ -430,6 +495,14 @@ RGWOp *RGWHandler_REST_SWIFT::get_post_op()
   return NULL;
 }
 
+RGWOp *RGWHandler_REST_SWIFT::get_copy_op()
+{
+  if (s->object)
+    return new RGWCopyObj_REST_SWIFT;
+
+  return NULL;
+}
+
 int RGWHandler_REST_SWIFT::authorize()
 {
   bool authorized = rgw_verify_os_token(s);
@@ -439,4 +512,11 @@ int RGWHandler_REST_SWIFT::authorize()
   s->perm_mask = RGW_PERM_FULL_CONTROL;
 
   return 0;
+}
+
+int RGWHandler_REST_SWIFT::init(struct req_state *state, FCGX_Request *fcgx)
+{
+  state->copy_source = state->env->get("HTTP_X_COPY_FROM");
+
+  return RGWHandler_REST::init(state, fcgx);
 }

@@ -32,7 +32,7 @@ using namespace std;
 #include "common/Timer.h"
 #include "global/global_init.h"
 
-#ifndef DARWIN
+#if !defined(DARWIN) && !defined(__FreeBSD__)
 #include <envz.h>
 #endif // DARWIN
 
@@ -118,7 +118,7 @@ static void handle_notify(CephToolCtx *ctx, MMonObserveNotify *notify)
 	  << (notify->is_latest ? " (latest)" : "")
 	  << dendl;
   
-  if (ceph_fsid_compare(&notify->fsid, &ctx->mc.monmap.fsid)) {
+  if (notify->fsid != ctx->mc.monmap.fsid) {
     dout(0) << notify->get_source_inst() << " notify fsid " << notify->fsid << " != "
 	    << ctx->mc.monmap.fsid << dendl;
     notify->put();
@@ -654,12 +654,14 @@ int ceph_tool_common_shutdown(CephToolCtx *ctx)
 {
   // wait for messenger to finish
   messenger->wait();
-  messenger->destroy();
-  tok_end(tok);
-  
+
   ctx->lock.Lock();
   ctx->mc.shutdown();
   ctx->timer.shutdown();
   ctx->lock.Unlock();
+
+  messenger->destroy();
+  tok_end(tok);
+  
   return 0;
 }

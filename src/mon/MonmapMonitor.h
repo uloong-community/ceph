@@ -33,16 +33,17 @@ using namespace std;
 class MMonGetMap;
 class MMonMap;
 class MMonCommand;
+class MMonJoin;
 
 class MonmapMonitor : public PaxosService {
  public:
   MonmapMonitor(Monitor *mn, Paxos *p) 
-    : PaxosService(mn, p), pending_map(ceph_clock_now(g_ceph_context))
+    : PaxosService(mn, p)
   {
   }
   MonMap pending_map; //the pending map awaiting passage
 
-  void create_initial(bufferlist& bl);
+  void create_initial();
 
   bool update_from_paxos();
 
@@ -54,6 +55,9 @@ class MonmapMonitor : public PaxosService {
   bool preprocess_query(PaxosServiceMessage *m);
   bool prepare_update(PaxosServiceMessage *m);
 
+  bool preprocess_join(MMonJoin *m);
+  bool prepare_join(MMonJoin *m);
+
   bool preprocess_command(MMonCommand *m);
   bool prepare_command(MMonCommand *m);
 
@@ -64,8 +68,6 @@ class MonmapMonitor : public PaxosService {
    * important, this implementation will just write 0.0.
    */
   bool should_propose(double& delay);
-
-  void committed();
 
   void tick();
 

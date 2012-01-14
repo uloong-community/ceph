@@ -199,7 +199,7 @@ void Objecter::init()
     cct->get_perfcounters_collection()->add(logger);
   }
 
-  timer.add_event_after(cct->_conf->objecter_tick_interval, new C_Tick(this));
+  schedule_tick();
   maybe_request_map();
 }
 
@@ -209,6 +209,11 @@ void Objecter::shutdown()
   while (!osd_sessions.empty()) {
     p = osd_sessions.begin();
     close_session(p->second);
+  }
+
+  if (tick_event) {
+    timer.cancel_event(tick_event);
+    tick_event = NULL;
   }
 
   if (logger) {
@@ -343,9 +348,10 @@ void Objecter::dispatch(Message *m)
 
 void Objecter::handle_osd_map(MOSDMap *m)
 {
+  assert(client_lock.is_locked());
   assert(osdmap); 
 
-  if (ceph_fsid_compare(&m->fsid, &monc->get_fsid())) {
+  if (m->fsid != monc->get_fsid()) {
     ldout(cct, 0) << "handle_osd_map fsid " << m->fsid << " != " << monc->get_fsid() << dendl;
     m->put();
     return;
@@ -389,7 +395,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
 	  logger->inc(l_osdc_map_full);
 	}
 	else {
-	  if (m->get_first() > m->get_oldest() || e == m->get_first()) {
+	  if (e && e > m->get_oldest()) {
 	    ldout(cct, 3) << "handle_osd_map requesting missing epoch " << osdmap->get_epoch()+1 << dendl;
 	    maybe_request_map();
 	    break;
@@ -397,6 +403,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
 	  ldout(cct, 3) << "handle_osd_map missing epoch " << osdmap->get_epoch()+1
 			<< ", jumping to " << m->get_oldest() << dendl;
 	  e = m->get_oldest() - 1;
+	  skipped_map = true;
 	  continue;
 	}
 	logger->set(l_osdc_map_epoch, osdmap->get_epoch());
@@ -711,10 +718,21 @@ void Objecter::kick_requests(OSDSession *session)
   }
 }
 
+void Objecter::schedule_tick()
+{
+  assert(tick_event == NULL);
+  tick_event = new C_Tick(this);
+  timer.add_event_after(cct->_conf->objecter_tick_interval, tick_event);
+}
 
 void Objecter::tick()
 {
   ldout(cct, 10) << "tick" << dendl;
+  assert(client_lock.is_locked());
+
+  // we are only called by C_Tick
+  assert(tick_event);
+  tick_event = NULL;
 
   set<OSDSession*> toping;
 
@@ -745,11 +763,11 @@ void Objecter::tick()
     for (set<OSDSession*>::iterator i = toping.begin();
 	 i != toping.end();
 	 i++)
-      messenger->send_message(new MPing, osdmap->get_inst((*i)->osd));
+      messenger->send_message(new MPing, (*i)->con);
   }
     
   // reschedule
-  timer.add_event_after(cct->_conf->objecter_tick_interval, new C_Tick(this));
+  schedule_tick();
 }
 
 void Objecter::resend_mon_ops()
@@ -786,6 +804,8 @@ void Objecter::resend_mon_ops()
 
 tid_t Objecter::op_submit(Op *op, OSDSession *s)
 {
+  assert(client_lock.is_locked());
+
   // throttle.  before we look at any state, because
   // take_op_budget() may drop our lock while it blocks.
   take_op_budget(op);
@@ -807,15 +827,12 @@ tid_t Objecter::op_submit(Op *op, OSDSession *s)
   }
 
   // add to gather set(s)
-  int flags = op->flags;
   if (op->onack) {
-    flags |= CEPH_OSD_FLAG_ACK;
     ++num_unacked;
   } else {
     ldout(cct, 20) << " note: not requesting ack" << dendl;
   }
   if (op->oncommit) {
-    flags |= CEPH_OSD_FLAG_ONDISK;
     ++num_uncommitted;
   } else {
     ldout(cct, 20) << " note: not requesting commit" << dendl;
@@ -949,13 +966,18 @@ int Objecter::recalc_op_target(Op *op)
 	ldout(cct, 10) << " chose random osd." << osd << " of " << acting << dendl;
       } else if (read && (op->flags & CEPH_OSD_FLAG_LOCALIZE_READS)) {
 	// look for a local replica
-	unsigned i;
-	for (i = acting.size()-1; i > 0; i++)
-	  if (osdmap->get_addr(i).is_same_host(messenger->get_myaddr())) {
+	int i;
+	/* loop through the OSD replicas and see if any are local to read from.
+	 * We don't need to check the primary since we default to it. (Be
+         * careful to preserve that default, which is why we iterate in reverse
+         * order.) */
+	for (i = acting.size()-1; i > 0; --i) {
+	  if (osdmap->get_addr(acting[i]).is_same_host(messenger->get_myaddr())) {
 	    op->used_replica = true;
 	    ldout(cct, 10) << " chose local osd." << acting[i] << " of " << acting << dendl;
 	    break;
 	  }
+	}
 	osd = acting[i];
       } else
 	osd = acting[0];
@@ -1051,10 +1073,10 @@ void Objecter::send_op(Op *op)
   if (op->priority)
     m->set_priority(op->priority);
 
-  messenger->send_message(m, op->session->con);
-
   logger->inc(l_osdc_op_send);
   logger->inc(l_osdc_op_send_bytes, m->get_data().length());
+
+  messenger->send_message(m, op->session->con);
 }
 
 int Objecter::calc_op_budget(Op *op)
@@ -1091,7 +1113,9 @@ void Objecter::throttle_op(Op *op, int op_budget)
 /* This function DOES put the passed message before returning */
 void Objecter::handle_osd_op_reply(MOSDOpReply *m)
 {
+  assert(client_lock.is_locked());
   ldout(cct, 10) << "in handle_osd_op_reply" << dendl;
+
   // get pio
   tid_t tid = m->get_tid();
 
@@ -1104,16 +1128,25 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
   }
 
   ldout(cct, 7) << "handle_osd_op_reply " << tid
-	  << (m->is_ondisk() ? " ondisk":(m->is_onnvram() ? " onnvram":" ack"))
-	  << " v " << m->get_version() << " in " << m->get_pg()
-	  << dendl;
+		<< (m->is_ondisk() ? " ondisk":(m->is_onnvram() ? " onnvram":" ack"))
+		<< " v " << m->get_version() << " in " << m->get_pg()
+		<< " attempt " << m->get_retry_attempt()
+		<< dendl;
   Op *op = ops[tid];
 
-  if (op->session->con != m->get_connection()) {
-    ldout(cct, 7) << " ignoring reply from " << m->get_source_inst()
-	    << ", i last sent to " << op->session->con->get_peer_addr() << dendl;
-    m->put();
-    return;
+  if (m->get_retry_attempt() >= 0) {
+    if (m->get_retry_attempt() != (op->attempts - 1)) {
+      ldout(cct, 7) << " ignoring reply from attempt " << m->get_retry_attempt()
+		    << " from " << m->get_source_inst()
+		    << "; last attempt " << (op->attempts - 1) << " sent to "
+		    << op->session->con->get_peer_addr() << dendl;
+      m->put();
+      return;
+    }
+  } else {
+    // we don't know the request attempt because the server is old, so
+    // just accept this one.  we may do ACK callbacks we shouldn't
+    // have, but that is better than doing callbacks out of order.
   }
 
   Context *onack = 0;
@@ -1154,7 +1187,7 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     num_unacked--;
     logger->inc(l_osdc_op_ack);
   }
-  if (op->oncommit && m->is_ondisk()) {
+  if (op->oncommit && (m->is_ondisk() || rc)) {
     ldout(cct, 15) << "handle_osd_op_reply safe" << dendl;
     oncommit = op->oncommit;
     op->oncommit = 0;
@@ -1178,9 +1211,7 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
 
   // do callbacks
   if (onack) {
-    ldout(cct, 20) << "Calling onack->finish with rc " << rc << dendl;
     onack->finish(rc);
-    ldout(cct, 20) << "Finished onack-finish" << dendl;
     delete onack;
   }
   if (oncommit) {
@@ -1483,6 +1514,7 @@ void Objecter::pool_op_submit(PoolOp *op)
  */
 void Objecter::handle_pool_op_reply(MPoolOpReply *m)
 {
+  assert(client_lock.is_locked());
   ldout(cct, 10) << "handle_pool_op_reply " << *m << dendl;
   tid_t tid = m->get_tid();
   if (pool_ops.count(tid)) {
@@ -1544,6 +1576,7 @@ void Objecter::poolstat_submit(PoolStatOp *op)
 
 void Objecter::handle_get_pool_stats_reply(MGetPoolStatsReply *m)
 {
+  assert(client_lock.is_locked());
   ldout(cct, 10) << "handle_get_pool_stats_reply " << *m << dendl;
   tid_t tid = m->get_tid();
 
@@ -1594,6 +1627,7 @@ void Objecter::fs_stats_submit(StatfsOp *op)
 
 void Objecter::handle_fs_stats_reply(MStatfsReply *m)
 {
+  assert(client_lock.is_locked());
   ldout(cct, 10) << "handle_fs_stats_reply " << *m << dendl;
   tid_t tid = m->get_tid();
 

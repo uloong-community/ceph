@@ -16,6 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__FreeBSD__)
+#include <sys/socket.h>
+#include <netinet/in.h>
+#endif
 #include <netdb.h>
 
 #define BUF_SIZE 128
@@ -91,6 +95,7 @@ char *resolve_addrs(const char *orig_str)
     //printf("name '%s' port '%s'\n", tok, port_str);
 
     memset(&hint, 0, sizeof(hint));
+    hint.ai_family = AF_UNSPEC;
     hint.ai_socktype = SOCK_STREAM;
     hint.ai_protocol = IPPROTO_TCP;
 

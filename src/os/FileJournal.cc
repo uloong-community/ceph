@@ -20,12 +20,18 @@
 #include "common/perf_counters.h"
 #include "os/ObjectStore.h"
 
+#include "include/compat.h"
+
 #include <fcntl.h>
 #include <sstream>
 #include <stdio.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+
+#if defined(__FreeBSD__)
+#include <sys/disk.h>
+#endif
 
 
 #define DOUT_SUBSYS journal
@@ -99,6 +105,9 @@ int FileJournal::_open_block_device()
 {
   int ret = 0;
   int64_t bdev_sz = 0;
+#if defined(__FreeBSD__)
+  ret = ::ioctl(fd, DIOCGMEDIASIZE, &bdev_sz);
+#elif defined(__linux__)
 #ifdef BLKGETSIZE64
   // ioctl block device
   ret = ::ioctl(fd, BLKGETSIZE64, &bdev_sz);
@@ -107,9 +116,10 @@ int FileJournal::_open_block_device()
   unsigned long sectors = 0;
   ret = ::ioctl(fd, BLKGETSIZE, &sectors);
   bdev_sz = sectors * 512ULL;
+#endif
 #else
 #error "Compile error: we don't know how to get the size of a raw block device."
-#endif
+#endif /* !__FreeBSD__ */
   if (ret) {
     dout(0) << __func__ << ": failed to read block device size." << dendl;
     return -EIO;
@@ -142,8 +152,8 @@ int FileJournal::_open_block_device()
     max_size = conf_journal_sz;
   }
 
-  /* block devices have to write in blocks of PAGE_SIZE */
-  block_size = PAGE_SIZE;
+  /* block devices have to write in blocks of CEPH_PAGE_SIZE */
+  block_size = CEPH_PAGE_SIZE;
 
   _check_disk_write_cache();
   return 0;
@@ -289,12 +299,19 @@ int FileJournal::_open_file(int64_t oldsize, blksize_t blksize,
 	   << newsize << " bytes: " << cpp_strerror(err) << dendl;
       return -err;
     }
+    ret = ::posix_fallocate(fd, 0, newsize);
+    if (ret < 0) {
+      int err = errno;
+      derr << "FileJournal::_open_file : unable to preallocation journal to "
+	   << newsize << " bytes: " << cpp_strerror(err) << dendl;
+      return -err;
+    }
     max_size = newsize;
   }
   else {
     max_size = oldsize;
   }
-  block_size = MAX(blksize, (blksize_t)PAGE_SIZE);
+  block_size = MAX(blksize, (blksize_t)CEPH_PAGE_SIZE);
 
   dout(10) << "_open journal is not a block device, NOT checking disk "
            << "write cache on '" << fn << "'" << dendl;
@@ -308,14 +325,14 @@ int FileJournal::create()
   int64_t needed_space;
   int ret;
   buffer::ptr bp;
-  dout(2) << "create " << fn << dendl;
+  dout(2) << "create " << fn << " fsid " << fsid << dendl;
 
   ret = _open(true, true);
   if (ret < 0)
     goto done;
 
   // write empty header
-  memset(&header, 0, sizeof(header));
+  header = header_t();
   header.clear();
   header.fsid = fsid;
   header.max_size = max_size;
@@ -377,9 +394,24 @@ done:
   return ret;
 }
 
-int FileJournal::open(uint64_t next_seq)
+int FileJournal::peek_fsid(uuid_d& fsid)
 {
-  dout(2) << "open " << fn << " next_seq " << next_seq << dendl;
+  int r = _open(false, false);
+  if (r < 0)
+    return r;
+  r = read_header();
+  if (r < 0)
+    return r;
+  fsid = header.fsid;
+  return 0;
+}
+
+int FileJournal::open(uint64_t fs_op_seq)
+{
+  dout(2) << "open " << fn << " fsid " << fsid << " fs_op_seq " << fs_op_seq << dendl;
+
+  last_committed_seq = fs_op_seq;
+  uint64_t next_seq = fs_op_seq + 1;
 
   int err = _open(false);
   if (err < 0) 
@@ -397,8 +429,8 @@ int FileJournal::open(uint64_t next_seq)
     //<< " vs expected fsid = " << fsid 
 	   << dendl;
   if (header.fsid != fsid) {
-    derr << "FileJournal::open: open fsid doesn't match, invalid "
-         << "(someone else's?) journal" << dendl;
+    derr << "FileJournal::open: ondisk fsid " << header.fsid << " doesn't match expected " << fsid
+         << ", invalid (someone else's?) journal" << dendl;
     return -EINVAL;
   }
   if (header.max_size > max_size) {
@@ -419,8 +451,8 @@ int FileJournal::open(uint64_t next_seq)
 	    << block_size << " (required for direct_io journal mode)" << dendl;
     return -EINVAL;
   }
-  if ((header.alignment % PAGE_SIZE) && directio) {
-    dout(0) << "open journal alignment " << header.alignment << " is not multiple of page size " << PAGE_SIZE
+  if ((header.alignment % CEPH_PAGE_SIZE) && directio) {
+    dout(0) << "open journal alignment " << header.alignment << " is not multiple of page size " << CEPH_PAGE_SIZE
 	    << " (required for direct_io journal mode)" << dendl;
     return -EINVAL;
   }
@@ -503,17 +535,23 @@ void FileJournal::print_header()
 
 int FileJournal::read_header()
 {
-  int r;
   dout(10) << "read_header" << dendl;
-  if (directio) {
-    buffer::ptr bp = buffer::create_page_aligned(block_size);
-    bp.zero();
-    r = ::pread(fd, bp.c_str(), bp.length(), 0);
-    memcpy(&header, bp.c_str(), sizeof(header));
-  } else {
-    memset(&header, 0, sizeof(header));  // zero out (read may fail)
-    r = ::pread(fd, &header, sizeof(header), 0);
+  bufferlist bl;
+
+  buffer::ptr bp = buffer::create_page_aligned(block_size);
+  bp.zero();
+  int r = ::pread(fd, bp.c_str(), bp.length(), 0);
+  bl.push_back(bp);
+
+  try {
+    bufferlist::iterator p = bl.begin();
+    ::decode(header, p);
   }
+  catch (buffer::error& e) {
+    derr << "read_header error decoding journal header" << dendl;
+    return -EINVAL;
+  }
+
   if (r < 0) {
     char buf[80];
     dout(0) << "read_header error " << errno << " " << strerror_r(errno, buf, sizeof(buf)) << dendl;
@@ -526,9 +564,11 @@ int FileJournal::read_header()
 
 bufferptr FileJournal::prepare_header()
 {
+  bufferlist bl;
+  ::encode(header, bl);
   bufferptr bp = buffer::create_page_aligned(get_top());
   bp.zero();
-  memcpy(bp.c_str(), &header, sizeof(header));
+  memcpy(bp.c_str(), bl.c_str(), bl.length());
   return bp;
 }
 
@@ -683,7 +723,7 @@ int FileJournal::prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64
   int alignment = writeq.front().alignment; // we want to start ebl with this alignment
   unsigned pre_pad = 0;
   if (alignment >= 0)
-    pre_pad = (alignment - head_size) & ~PAGE_MASK;
+    pre_pad = ((unsigned int)alignment - (unsigned int)head_size) & ~CEPH_PAGE_MASK;
   off64_t size = ROUND_UP_TO(base_size + pre_pad, header.alignment);
   unsigned post_pad = size - base_size - pre_pad;
 
@@ -708,7 +748,7 @@ int FileJournal::prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64
   h.pre_pad = pre_pad;
   h.len = ebl.length();
   h.post_pad = post_pad;
-  h.make_magic(queue_pos, header.fsid);
+  h.make_magic(queue_pos, header.get_fsid64());
 
   bl.append((const char*)&h, sizeof(h));
   if (pre_pad) {
@@ -740,11 +780,11 @@ int FileJournal::write_bl(off64_t& pos, bufferlist& bl)
   if (directio && (!bl.is_page_aligned() ||
 		   !bl.is_n_page_sized())) {
     bl.rebuild_page_aligned();
-    if ((bl.length() & ~PAGE_MASK) != 0 ||
-	(pos & ~PAGE_MASK) != 0)
+    if ((bl.length() & ~CEPH_PAGE_MASK) != 0 ||
+	(pos & ~CEPH_PAGE_MASK) != 0)
       dout(0) << "rebuild_page_aligned failed, " << bl << dendl;
-    assert((bl.length() & ~PAGE_MASK) == 0);
-    assert((pos & ~PAGE_MASK) == 0);
+    assert((bl.length() & ~CEPH_PAGE_MASK) == 0);
+    assert((pos & ~CEPH_PAGE_MASK) == 0);
   }
 
   ::lseek64(fd, pos, SEEK_SET);
@@ -832,23 +872,26 @@ void FileJournal::do_write(bufferlist& bl)
 
   if (!directio) {
     dout(20) << "do_write fsync" << dendl;
-#ifdef DARWIN
+
+    /*
+     * We'd really love to have a fsync_range or fdatasync_range and do a:
+     *
+     *  if (split) {
+     *    ::fsync_range(fd, header.max_size - split, split)l
+     *    ::fsync_range(fd, get_top(), bl.length() - split);
+     *  else
+     *    ::fsync_range(fd, write_pos, bl.length())
+     *
+     * NetBSD and AIX apparently have it, and adding it to Linux wouldn't be
+     * too hard given all the underlying infrastructure already exist.
+     *
+     * NOTE: using sync_file_range here would not be safe as it does not
+     * flush disk caches or commits any sort of metadata.
+     */
+#if defined(DARWIN) || defined(__FreeBSD__)
     ::fsync(fd);
 #else
-# ifdef HAVE_SYNC_FILE_RANGE
-    if (is_bdev) {
-      if (split) {
-	::sync_file_range(fd, header.max_size - split, split, SYNC_FILE_RANGE_WAIT_BEFORE|SYNC_FILE_RANGE_WRITE);
-	::sync_file_range(fd, get_top(), bl.length() - split, SYNC_FILE_RANGE_WAIT_BEFORE|SYNC_FILE_RANGE_WRITE);
-	::sync_file_range(fd, header.max_size - split, split, SYNC_FILE_RANGE_WAIT_AFTER);
-	::sync_file_range(fd, get_top(), bl.length() - split, SYNC_FILE_RANGE_WAIT_AFTER);
-      } else {
-	::sync_file_range(fd, write_pos, bl.length(),
-			  SYNC_FILE_RANGE_WAIT_BEFORE|SYNC_FILE_RANGE_WRITE|SYNC_FILE_RANGE_WAIT_AFTER);
-      }
-    } else
-# endif
-      ::fdatasync(fd);
+    ::fdatasync(fd);
 #endif
   }
 
@@ -1121,7 +1164,7 @@ bool FileJournal::read_entry(bufferlist& bl, uint64_t& seq)
   wrap_read_bl(pos, sizeof(*h), hbl);
   h = (entry_header_t *)hbl.c_str();
 
-  if (!h->check_magic(read_pos, header.fsid)) {
+  if (!h->check_magic(read_pos, header.get_fsid64())) {
     dout(2) << "read_entry " << read_pos << " : bad header magic, end of journal" << dendl;
     return false;
   }
@@ -1152,13 +1195,6 @@ bool FileJournal::read_entry(bufferlist& bl, uint64_t& seq)
     dout(2) << "read_entry " << read_pos << " : got seq " << h->seq << ", expected " << seq << ", stopping" << dendl;
     return false;
   }
-
-  if (h->seq < last_committed_seq) {
-    dout(0) << "read_entry seq " << seq << " < last_committed_seq " << last_committed_seq << dendl;
-    assert(h->seq >= last_committed_seq);
-    return false;
-  }
-  last_committed_seq = h->seq;
 
   // ok!
   seq = h->seq;
