@@ -28,32 +28,39 @@ namespace ceph {
 class MonMap {
  public:
   epoch_t epoch;       // what epoch/version of the monmap
-  ceph_fsid_t fsid;
+  uuid_d fsid;
   map<string, entity_addr_t> mon_addr;
   utime_t last_changed;
   utime_t created;
 
+  map<entity_addr_t,string> addr_name;
   vector<string> rank_name;
   vector<entity_addr_t> rank_addr;
   
   void calc_ranks() {
     rank_name.resize(mon_addr.size());
     rank_addr.resize(mon_addr.size());
-    unsigned i = 0;
+    addr_name.clear();
     for (map<string,entity_addr_t>::iterator p = mon_addr.begin();
 	 p != mon_addr.end();
+	 p++) {
+      addr_name[p->second] = p->first;
+    }
+    unsigned i = 0;
+    for (map<entity_addr_t,string>::iterator p = addr_name.begin();
+	 p != addr_name.end();
 	 p++, i++) {
-      rank_name[i] = p->first;
-      rank_addr[i] = p->second;
+      rank_name[i] = p->second;
+      rank_addr[i] = p->first;
     }
   }
 
-  MonMap(utime_t last_changed_) 
-    : epoch(0), last_changed(last_changed_), created(last_changed_) {
+  MonMap() 
+    : epoch(0) {
     memset(&fsid, 0, sizeof(fsid));
   }
 
-  ceph_fsid_t& get_fsid() { return fsid; }
+  uuid_d& get_fsid() { return fsid; }
 
   unsigned size() {
     return mon_addr.size();
@@ -76,6 +83,13 @@ class MonMap {
 
   epoch_t get_epoch() { return epoch; }
   void set_epoch(epoch_t e) { epoch = e; }
+
+  void list_addrs(list<entity_addr_t>& ls) const {
+    for (map<string,entity_addr_t>::const_iterator p = mon_addr.begin();
+	 p != mon_addr.end();
+	 ++p)
+      ls.push_back(p->second);
+  }
 
   void add(const string &name, const entity_addr_t &addr) {
     assert(mon_addr.count(name) == 0);
@@ -108,15 +122,24 @@ class MonMap {
 	return i;
     return -1;
   }
+  int get_rank(entity_addr_t a) {
+    for (unsigned i=0; i<rank_addr.size(); i++)
+      if (rank_addr[i] == a)
+	return i;
+    return -1;
+  }
   bool get_addr_name(entity_addr_t a, string& name) {
-    for (map<string,entity_addr_t>::iterator p = mon_addr.begin();
-	 p != mon_addr.end();
-	 p++)
-      if (p->second == a) {
-	name = p->first;
-	return true;
-      }
-    return false;
+    if (addr_name.count(a) == 0)
+      return false;
+    name = addr_name[a];
+    return true;
+  }
+
+  void rename(string oldname, string newname) {
+    assert(contains(oldname));
+    assert(!contains(newname));
+    mon_addr[newname] = mon_addr[oldname];
+    mon_addr.erase(oldname);
   }
 
   const entity_addr_t& get_addr(const string& n) {
@@ -192,8 +215,7 @@ class MonMap {
   }
 
   void generate_fsid() {
-    for (int i=0; i<16; i++)
-      fsid.fsid[i] = rand();
+    fsid.generate_random();
   }
 
   // read from/write to a file

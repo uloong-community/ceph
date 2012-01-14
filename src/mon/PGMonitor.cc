@@ -33,6 +33,7 @@
 #include "common/Timer.h"
 #include "common/Formatter.h"
 #include "common/ceph_argparse.h"
+#include "common/perf_counters.h"
 
 #include "osd/osd_types.h"
 #include "osd/PG.h"  // yuck
@@ -45,8 +46,8 @@
 #define dout_prefix _prefix(_dout, mon, pg_map)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, PGMap& pg_map) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
-		<< ".pg v" << pg_map.version << " ";
+		<< "(" << mon->get_state_name()
+		<< ").pg v" << pg_map.version << " ";
 }
 
 class RatioMonitor : public md_config_obs_t {
@@ -56,7 +57,8 @@ public:
   virtual ~RatioMonitor() {}
   virtual const char **get_tracked_conf_keys() const {
     static const char *KEYS[] = { "mon_osd_full_ratio",
-				  "mon_osd_nearfull_ratio", NULL };
+				  "mon_osd_nearfull_ratio",
+				  NULL };
     return KEYS;
   }
   virtual void handle_conf_change(const md_config_t *conf,
@@ -67,7 +69,10 @@ public:
 };
 
 PGMonitor::PGMonitor(Monitor *mn, Paxos *p)
-  : PaxosService(mn, p)
+  : PaxosService(mn, p),
+    ratio_lock("PGMonitor::ratio_lock"),
+    need_full_ratio_update(false),
+    need_nearfull_ratio_update(false)
 {
   ratio_monitor = new RatioMonitor(this);
   g_conf->add_observer(ratio_monitor);
@@ -83,7 +88,7 @@ PGMonitor::~PGMonitor()
  Tick function to update the map based on performance every N seconds
 */
 
-void PGMonitor::on_election_start()
+void PGMonitor::on_restart()
 {
   // clear leader state
   last_sent_pg_create.clear();
@@ -95,6 +100,55 @@ void PGMonitor::on_active()
   if (mon->is_leader()) {
     check_osd_map(mon->osdmon()->osdmap.epoch);
   }
+
+  update_logger();
+}
+
+void PGMonitor::update_logger()
+{
+  dout(10) << "update_logger" << dendl;
+
+  mon->cluster_logger->set(l_cluster_osd_kb, pg_map.osd_sum.kb);
+  mon->cluster_logger->set(l_cluster_osd_kb_used, pg_map.osd_sum.kb_used);
+  mon->cluster_logger->set(l_cluster_osd_kb_avail, pg_map.osd_sum.kb_avail);
+
+  mon->cluster_logger->set(l_cluster_num_pool, pg_map.pg_pool_sum.size());
+  mon->cluster_logger->set(l_cluster_num_pg, pg_map.pg_stat.size());
+
+  unsigned active = 0, active_clean = 0, peering = 0;
+  for (hash_map<int,int>::iterator p = pg_map.num_pg_by_state.begin();
+       p != pg_map.num_pg_by_state.end();
+       ++p) {
+    if (p->second & PG_STATE_ACTIVE) {
+      active++;
+      if (p->second & PG_STATE_CLEAN)
+	active_clean++;
+    }
+    if (p->second & PG_STATE_PEERING)
+      peering++;
+  }
+  mon->cluster_logger->set(l_cluster_num_pg_active_clean, active_clean);
+  mon->cluster_logger->set(l_cluster_num_pg_active, active);
+  mon->cluster_logger->set(l_cluster_num_pg_peering, peering);
+
+  mon->cluster_logger->set(l_cluster_num_object, pg_map.pg_sum.stats.sum.num_objects);
+  mon->cluster_logger->set(l_cluster_num_object_degraded, pg_map.pg_sum.stats.sum.num_objects_degraded);
+  mon->cluster_logger->set(l_cluster_num_object_unfound, pg_map.pg_sum.stats.sum.num_objects_unfound);
+  mon->cluster_logger->set(l_cluster_num_kb, pg_map.pg_sum.stats.sum.num_kb);
+}
+
+void PGMonitor::update_full_ratios(float full_ratio, float nearfull_ratio)
+{
+  Mutex::Locker l(ratio_lock);
+  dout(10) << "update_full_ratios full " << full_ratio << " nearfull " << nearfull_ratio << dendl;
+  if (full_ratio != 0) {
+    new_full_ratio = full_ratio;
+    need_full_ratio_update = true;
+  }
+  if (nearfull_ratio != 0) {
+    new_nearfull_ratio = nearfull_ratio;
+    need_nearfull_ratio_update = true;
+  }
 }
 
 void PGMonitor::tick() 
@@ -103,10 +157,36 @@ void PGMonitor::tick()
 
   update_from_paxos();
   handle_osd_timeouts();
+
+  if (mon->is_leader()) {
+    ratio_lock.Lock();
+    bool propose = false;
+    if (need_full_ratio_update) {
+      dout(10) << "tick need full ratio update " << new_full_ratio << dendl;
+      need_full_ratio_update = false;
+      if (pg_map.full_ratio != new_full_ratio) {
+	pending_inc.full_ratio = new_full_ratio;
+	propose = true;
+      }
+    }
+    if (need_nearfull_ratio_update) {
+      dout(10) << "tick need nearfull ratio update " << new_nearfull_ratio << dendl;
+      need_nearfull_ratio_update = false;
+      if (pg_map.nearfull_ratio != new_nearfull_ratio) {
+	pending_inc.nearfull_ratio = new_nearfull_ratio;
+	propose = true;
+      }
+    }
+    ratio_lock.Unlock();
+    if (propose) {
+      propose_pending();
+    }
+  }
+
   dout(10) << pg_map << dendl;
 }
 
-void PGMonitor::create_initial(bufferlist& bl)
+void PGMonitor::create_initial()
 {
   dout(10) << "create_initial -- creating initial map" << dendl;
 }
@@ -114,26 +194,24 @@ void PGMonitor::create_initial(bufferlist& bl)
 bool PGMonitor::update_from_paxos()
 {
   version_t paxosv = paxos->get_version();
-  if (paxosv == pg_map.version) return true;
+  if (paxosv == pg_map.version)
+    return true;
   assert(paxosv >= pg_map.version);
 
-  if (pg_map.version == 0 && paxosv > 1) {
-    // starting up: load latest
+  if (pg_map.version != paxos->get_stashed_version()) {
     bufferlist latest;
-    version_t v = paxos->get_latest(latest);
-    if (v) {
-      dout(7) << "update_from_paxos startup: got latest latest full pgmap v" << v << dendl;
-      try {
-	PGMap tmp_pg_map;
-	bufferlist::iterator p = latest.begin();
-	tmp_pg_map.decode(p);
-	pg_map = tmp_pg_map;
-      }
-      catch (const std::exception &e) {
-	dout(0) << "PGMonitor::update_from_paxos: error parsing update: "
-		<< e.what() << dendl;
-	return false;
-      }
+    version_t v = paxos->get_stashed(latest);
+    dout(7) << "update_from_paxos loading latest full pgmap v" << v << dendl;
+    try {
+      PGMap tmp_pg_map;
+      bufferlist::iterator p = latest.begin();
+      tmp_pg_map.decode(p);
+      pg_map = tmp_pg_map;
+    }
+    catch (const std::exception &e) {
+      dout(0) << "update_from_paxos: error parsing update: "
+	      << e.what() << dendl;
+      return false;
     }
   } 
 
@@ -151,7 +229,7 @@ bool PGMonitor::update_from_paxos()
       inc.decode(p);
     }
     catch (const std::exception &e) {
-      dout(0) << "PGMonitor::update_from_paxos: error parsing "
+      dout(0) << "update_from_paxos: error parsing "
 	      << "incremental update: " << e.what() << dendl;
       return false;
     }
@@ -186,6 +264,8 @@ bool PGMonitor::update_from_paxos()
     paxos->trim_to(paxosv - max);
 
   send_pg_creates();
+
+  update_logger();
 
   return true;
 }
@@ -260,11 +340,6 @@ bool PGMonitor::prepare_update(PaxosServiceMessage *m)
   }
 }
 
-void PGMonitor::committed()
-{
-
-}
-
 void PGMonitor::handle_statfs(MStatfs *statfs)
 {
   // check caps
@@ -280,7 +355,7 @@ void PGMonitor::handle_statfs(MStatfs *statfs)
 
   dout(10) << "handle_statfs " << *statfs << " from " << statfs->get_orig_source() << dendl;
 
-  if (ceph_fsid_compare(&statfs->fsid, &mon->monmap->fsid)) {
+  if (statfs->fsid != mon->monmap->fsid) {
     dout(0) << "handle_statfs on fsid " << statfs->fsid << " != " << mon->monmap->fsid << dendl;
     goto out;
   }
@@ -313,7 +388,7 @@ bool PGMonitor::preprocess_getpoolstats(MGetPoolStats *m)
     goto out;
   }
 
-  if (ceph_fsid_compare(&m->fsid, &mon->monmap->fsid)) {
+  if (m->fsid != mon->monmap->fsid) {
     dout(0) << "preprocess_getpoolstats on fsid " << m->fsid << " != " << mon->monmap->fsid << dendl;
     goto out;
   }
@@ -395,8 +470,8 @@ bool PGMonitor::prepare_pg_stats(MPGStats *stats)
   dout(10) << "prepare_pg_stats " << *stats << " from " << stats->get_orig_source() << dendl;
   int from = stats->get_orig_source().num();
 
-  if (ceph_fsid_compare(&stats->fsid, &mon->monmap->fsid)) {
-    dout(0) << "handle_statfs on fsid " << stats->fsid << " != " << mon->monmap->fsid << dendl;
+  if (stats->fsid != mon->monmap->fsid) {
+    dout(0) << "prepare_pg_stats on fsid " << stats->fsid << " != " << mon->monmap->fsid << dendl;
     stats->put();
     return false;
   }

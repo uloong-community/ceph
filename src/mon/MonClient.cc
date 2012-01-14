@@ -32,6 +32,7 @@
 
 #include "auth/Auth.h"
 #include "auth/KeyRing.h"
+#include "auth/AuthSupported.h"
 
 #include "include/str_list.h"
 #include "include/addr_parsing.h"
@@ -45,7 +46,6 @@
 
 MonClient::MonClient(CephContext *cct_) :
   Dispatcher(cct_),
-  monmap(ceph_clock_now(cct_)),
   state(MC_STATE_NONE),
   messenger(NULL),
   cur_con(NULL),
@@ -53,6 +53,7 @@ MonClient::MonClient(CephContext *cct_) :
   timer(cct_, monc_lock), finisher(cct_),
   initialized(false),
   log_client(NULL),
+  auth_supported(NULL),
   hunting(true),
   want_monmap(true),
   want_keys(0), global_id(0),
@@ -66,6 +67,7 @@ MonClient::MonClient(CephContext *cct_) :
 
 MonClient::~MonClient()
 {
+  delete auth_supported;
   delete auth;
   delete keyring;
   delete rotating_secrets;
@@ -94,6 +96,13 @@ int MonClient::build_initial_monmap(CephContext *cct, MonMap &monmap)
     return r;
   }
 
+  // fsid from conf?
+  if (cct->_conf->fsid.length()) {
+    if (!monmap.fsid.parse(cct->_conf->fsid.c_str())) {
+      cerr << " failed to parse fsid '" << cct->_conf->fsid << "'" << std::endl;
+    }
+  }
+
   // -m foo?
   if (!conf->mon_host.empty()) {
     vector<entity_addr_t> addrs;
@@ -104,14 +113,14 @@ int MonClient::build_initial_monmap(CephContext *cct, MonMap &monmap)
 	n[1] = 0;
 	if (addrs[i].get_port() == 0)
 	  addrs[i].set_port(CEPH_MON_PORT);
-	monmap.add(n, addrs[i]);
+	string name = "noname-";
+	name += n;
+	monmap.add(name, addrs[i]);
       }
       return 0;
     } else { //maybe they passed us a DNS-resolvable name
       char *hosts = NULL;
-      char *old_addrs = new char[conf->mon_host.size() + 1];
-      hosts = resolve_addrs(old_addrs);
-      delete [] old_addrs;
+      hosts = resolve_addrs(conf->mon_host.c_str());
       if (!hosts)
         return -EINVAL;
       bool success = parse_ip_port_vec(hosts, addrs);
@@ -223,9 +232,9 @@ int MonClient::get_monmap_privately()
   
   int attempt = 10;
   
-  ldout(cct, 10) << "have " << monmap.epoch << dendl;
+  ldout(cct, 10) << "have " << monmap.epoch << " fsid " << monmap.fsid << dendl;
   
-  while (monmap.epoch == 0) {
+  while (monmap.fsid.is_zero()) {
     cur_mon = monmap.pick_random_mon();
     cur_con = messenger->get_connection(monmap.get_inst(cur_mon));
     ldout(cct, 10) << "querying mon." << cur_mon << " " << cur_con->get_peer_addr() << dendl;
@@ -237,7 +246,7 @@ int MonClient::get_monmap_privately()
     utime_t interval(1, 0);
     map_cond.WaitInterval(cct, monc_lock, interval);
 
-    if (monmap.epoch == 0) {
+    if (monmap.fsid.is_zero()) {
       messenger->mark_down(cur_con);  // nope, clean that connection up
       cur_con->put();
     }
@@ -261,7 +270,7 @@ int MonClient::get_monmap_privately()
     cur_con = NULL;
   }
 
-  if (monmap.epoch)
+  if (!monmap.fsid.is_zero())
     return 0;
   return -1;
 }
@@ -341,14 +350,14 @@ void MonClient::handle_monmap(MMonMap *m)
 
 int MonClient::init()
 {
-  ldout(cct, 10) << "init" << dendl;
+  ldout(cct, 10) << "init auth_supported " << cct->_conf->auth_supported << dendl;
 
   messenger->add_dispatcher_head(this);
 
-  keyring = KeyRing::from_ceph_context(cct);
-  if (!keyring) {
-    lderr(cct) << "MonClient::init(): Failed to create keyring" << dendl;
-    return -EDOM;
+  int r = KeyRing::from_ceph_context(cct, &keyring);
+  if (r < 0) {
+    lderr(cct) << "failed to open keyring: " << cpp_strerror(r) << dendl;
+    return r;
   }
   rotating_secrets = new RotatingKeyRing(cct, cct->get_module_type(), keyring);
 
@@ -362,21 +371,8 @@ int MonClient::init()
   // seed rng so we choose a different monitor each time
   srand(getpid());
 
-  auth_supported.clear();
-  string str = cct->_conf->auth_supported;
-  list<string> sup_list;
-  get_str_list(str, sup_list);
-  for (list<string>::iterator iter = sup_list.begin(); iter != sup_list.end(); ++iter) {
-    if (iter->compare("cephx") == 0) {
-      ldout(cct, 10) << "supporting cephx auth protocol" << dendl;
-      auth_supported.insert(CEPH_AUTH_CEPHX);
-    } else if (iter->compare("none") == 0) {
-      auth_supported.insert(CEPH_AUTH_NONE);
-      ldout(cct, 10) << "supporting *none* auth protocol" << dendl;
-    } else {
-      ldout(cct, 0) << "WARNING: unknown auth protocol defined: " << *iter << dendl;
-    }
-  }
+  auth_supported = new AuthSupported(cct);
+  ldout(cct, 10) << "auth_supported " << auth_supported->get_supported_set() << dendl;
 
   initialized = true;
   return 0;
@@ -565,9 +561,10 @@ void MonClient::_reopen_session()
 
   MAuth *m = new MAuth;
   m->protocol = 0;
+  m->monmap_epoch = monmap.get_epoch();
   __u8 struct_v = 1;
   ::encode(struct_v, m->auth_payload);
-  ::encode(auth_supported, m->auth_payload);
+  ::encode(auth_supported->get_supported_set(), m->auth_payload);
   ::encode(entity_name, m->auth_payload);
   ::encode(global_id, m->auth_payload);
   _send_mon_message(m, true);

@@ -91,7 +91,7 @@ int RGWFS::list_buckets_next(RGWObjEnt& obj, RGWAccessHandle *handle)
   }
 }
 
-int RGWFS::obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs)
+int RGWFS::obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs, bufferlist *first_chunk)
 {
   return -ENOTSUP;
 }
@@ -207,7 +207,7 @@ int RGWFS::create_bucket(std::string& owner, rgw_bucket& bucket, map<std::string
 int RGWFS::put_obj_meta(void *ctx, rgw_obj& obj,
                   uint64_t size, time_t *mtime, map<string, bufferlist>& attrs,
                   RGWObjCategory category, bool exclusive,
-	          map<std::string, bufferlist> *rmattrs)
+	          map<std::string, bufferlist> *rmattrs, const bufferlist *data)
 {
   rgw_bucket& bucket = obj.bucket;
   std::string& oid = obj.object;
@@ -254,7 +254,7 @@ done_err:
 }
 
 int RGWFS::put_obj_data(void *ctx, rgw_obj& obj, const char *data,
-                  off_t ofs, size_t size)
+                  off_t ofs, size_t size, bool exclusive)
 {
   rgw_bucket& bucket = obj.bucket;
   std::string& oid = obj.object;
@@ -313,7 +313,7 @@ int RGWFS::copy_obj(void *ctx, rgw_obj& dest_obj,
   time_t lastmod;
 
   map<string, bufferlist> attrset;
-  ret = prepare_get_obj(ctx, src_obj, 0, &end, &attrset, mod_ptr, unmod_ptr, &lastmod,
+  ret = prepare_get_obj(ctx, src_obj, &ofs, &end, &attrset, mod_ptr, unmod_ptr, &lastmod,
                         if_match, if_nomatch, &total_len, &obj_size, &handle, err);
   if (ret < 0)
     return ret;
@@ -331,12 +331,12 @@ int RGWFS::copy_obj(void *ctx, rgw_obj& dest_obj,
   }
   attrs = attrset;
 
-  ret = put_obj(ctx, dest_obj, data, ret, mtime, attrs);
+  ret = put_obj(ctx, dest_obj, data, ret, false, mtime, attrs);
 
   return ret;
 }
 
-int RGWFS::delete_bucket(rgw_bucket& bucket, bool remove_pool)
+int RGWFS::delete_bucket(rgw_bucket& bucket)
 {
   int len = strlen(DIR_NAME) + 1 + bucket.name.size() + 1;
   char buf[len];
@@ -459,7 +459,7 @@ int RGWFS::set_attr(void *ctx, rgw_obj& obj,
 
 int RGWFS::prepare_get_obj(void *ctx,
             rgw_obj& obj,
-            off_t ofs, off_t *end,
+            off_t *pofs, off_t *pend,
             map<string, bufferlist> *attrs,
             const time_t *mod_ptr,
             const time_t *unmod_ptr,
@@ -481,6 +481,8 @@ int RGWFS::prepare_get_obj(void *ctx,
   size_t max_len;
   char *etag = NULL;
   off_t size;
+  off_t ofs = 0;
+  off_t end = -1;
 
 
   GetObjState *state = new GetObjState;
@@ -503,11 +505,6 @@ int RGWFS::prepare_get_obj(void *ctx,
     return -errno;
 
   size = st.st_size;
-
-  if (*end < 0)
-    *end = size - 1;
-
-  max_len = *end + 1 - ofs;
 
   r = -ECANCELED;
   if (mod_ptr) {
@@ -552,6 +549,35 @@ int RGWFS::prepare_get_obj(void *ctx,
 
   free(etag);
 
+  if (pofs)
+    ofs = *pofs;
+  if (pend)
+    end = *pend;
+
+  if (ofs < 0) {
+    ofs += size;
+    end = size - 1;
+  } else if (end < 0) {
+    end = size - 1;
+  }
+
+  if (size > 0) {
+    if (ofs >= (off_t)size) {
+      r = -ERANGE;
+      goto done_err;
+    }
+
+    if (end >= size) {
+      end = size - 1;
+    }
+  }
+
+  max_len = end + 1 - ofs;
+
+  if (pofs)
+    *pofs = ofs;
+  if (pend)
+    *pend = end;
   if (total_size)
     *total_size = (max_len > 0 ? max_len : 0);
   if (obj_size)
@@ -668,7 +694,7 @@ int RGWFS::get_bucket_info(void *ctx, string& bucket_name, RGWBucketInfo& info)
   return -ENOTSUP;
 }
 
-int RGWFS::put_bucket_info(string& bucket_name, RGWBucketInfo& info)
+int RGWFS::put_bucket_info(string& bucket_name, RGWBucketInfo& info, bool exclusive)
 {
   return -ENOTSUP;
 }

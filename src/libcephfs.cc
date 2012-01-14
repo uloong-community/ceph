@@ -63,6 +63,8 @@ public:
 
   int mount(const std::string &mount_root)
   {
+    int ret;
+    
     if (mounted)
       return -EDOM;
 
@@ -70,42 +72,43 @@ public:
 
     //monmap
     monclient = new MonClient(cct);
-    if (monclient->build_initial_monmap() < 0) {
-      shutdown();
-      return -1000;
-    }
+    ret = -1000;
+    if (monclient->build_initial_monmap() < 0)
+      goto fail;
 
     //network connection
     messenger = new SimpleMessenger(cct);
     if (!messenger->register_entity(entity_name_t::CLIENT())) {
       messenger->destroy();
       messenger = NULL;
-      shutdown();
-      return -1001;
+      ret = -1001;
+      goto fail;
     }
 
     //at last the client
+    ret = -1002;
     client = new Client(messenger, monclient);
-    if (!client) {
-      shutdown();
-      return -1002;
-    }
+    if (!client)
+      goto fail;
 
-    if (messenger->start_with_nonce(msgr_nonce) != 0) {
-      shutdown();
-      return -1003;
-    }
+    ret = -1003;
+    if (messenger->start_with_nonce(msgr_nonce) != 0)
+      goto fail;
 
-    client->init();
+    ret = client->init();
+    if (ret)
+      goto fail;
 
-    int ret = client->mount(mount_root);
-    if (ret) {
-      shutdown();
-      return ret;
-    }
+    ret = client->mount(mount_root);
+    if (ret)
+      goto fail;
 
     mounted = true;
     return 0;
+
+  fail:
+    shutdown();
+    return ret;
   }
 
   void shutdown()
@@ -584,21 +587,27 @@ extern "C" int ceph_set_default_preferred_pg(struct ceph_mount_info *cmount, int
 }
 
 extern "C" int ceph_get_file_stripe_address(struct ceph_mount_info *cmount, int fh,
-					    loff_t offset, char *buf, int buflen)
+					    loff_t offset, struct sockaddr_storage *addr, int naddr)
 {
-  string address;
-  int r = cmount->get_client()->get_file_stripe_address(fh, offset, address);
+  vector<entity_addr_t> address;
+  unsigned i;
+  int r;
+
+  if (naddr < 0)
+    return -EINVAL;
+
+  r = cmount->get_client()->get_file_stripe_address(fh, offset, address);
   if (r < 0)
-    return r; 
-  int len = address.size()+1;
-  if (len > buflen) {
-    if (buflen == 0)
-      return len;
+    return r;
+
+  for (i = 0; i < (unsigned)naddr && i < address.size(); i++)
+    memcpy(&addr[i], &address[i].ss_addr(), sizeof(*addr));
+
+  /* naddr == 0: drop through and return actual size */
+  if (naddr && (address.size() > (unsigned)naddr))
     return -ERANGE;
-  }
-  len = address.copy(buf, len, 0);
-  buf[len] = '\0'; // write a null char to terminate c-style string
-  return 0;
+
+  return address.size();
 }
 
 extern "C" int ceph_localize_reads(struct ceph_mount_info *cmount, int val)

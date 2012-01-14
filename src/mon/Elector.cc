@@ -27,8 +27,8 @@
 #define dout_prefix _prefix(_dout, mon, epoch)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, epoch_t epoch) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
-		<< ".elector(" << epoch << ") ";
+		<< "(" << mon->get_state_name()
+		<< ").elector(" << epoch << ") ";
 }
 
 
@@ -56,12 +56,15 @@ void Elector::bump_epoch(epoch_t e)
   // clear up some state
   electing_me = false;
   acked_me.clear();
-  leader_acked = -1;
 }
 
 
 void Elector::start()
 {
+  if (!participating) {
+    dout(0) << "not starting new election -- not participating" << dendl;
+    return;
+  }
   dout(5) << "start -- can i be leader?" << dendl;
   
   // start by trying to elect me
@@ -70,9 +73,8 @@ void Elector::start()
   start_stamp = ceph_clock_now(g_ceph_context);
   electing_me = true;
   acked_me.insert(mon->rank);
+  leader_acked = -1;
 
-  mon->starting_election();
-  
   // bcast to everyone else
   for (unsigned i=0; i<mon->monmap->size(); ++i) {
     if ((int)i == mon->rank) continue;
@@ -180,7 +182,9 @@ void Elector::handle_propose(MMonElection *m)
       // a mon just started up, call a new election so they can rejoin!
       dout(5) << " got propose from old epoch, quorum is " << mon->quorum 
 	      << ", " << m->get_source() << " must have just started" << dendl;
-      mon->call_election(false);//start();
+      // we may be active; make sure we reset things in the monitor appropriately.
+      mon->reset();
+      mon->start_election();
     } else {
       dout(5) << " ignoring old propose" << dendl;
       m->put();
@@ -195,8 +199,10 @@ void Elector::handle_propose(MMonElection *m)
       dout(5) << "no, we already acked " << leader_acked << dendl;
     } else {
       // wait, i should win!
-      if (!electing_me)
-	mon->call_election(false);//start();
+      if (!electing_me) {
+	mon->reset();
+	mon->start_election();
+      }
     }
   } else {
     // they would win over me
@@ -222,7 +228,7 @@ void Elector::handle_ack(MMonElection *m)
   if (m->epoch > epoch) {
     dout(5) << "woah, that's a newer epoch, i must have rebooted.  bumping and re-starting!" << dendl;
     bump_epoch(m->epoch);
-    mon->call_election(false);//start();
+    start();
     m->put();
     return;
   }
@@ -259,7 +265,7 @@ void Elector::handle_victory(MMonElection *m)
   if (m->epoch != epoch + 1) { 
     dout(5) << "woah, that's a funny epoch, i must have rebooted.  bumping and re-starting!" << dendl;
     bump_epoch(m->epoch);
-    mon->call_election(true);//start();
+    start();
     m->put();
     return;
   }
@@ -283,9 +289,20 @@ void Elector::dispatch(Message *m)
     
   case MSG_MON_ELECTION:
     {
+      if (!participating) {
+        m->put();
+        return;
+      }
       MMonElection *em = (MMonElection*)m;
 
-      MonMap *peermap = new MonMap(ceph_clock_now(g_ceph_context));
+      // assume an old message encoding would have matched
+      if (em->fsid != mon->monmap->fsid) {
+	dout(0) << " ignoring election msg fsid " << em->fsid << " != " << mon->monmap->fsid << dendl;
+	m->put();
+	return;
+      }
+
+      MonMap *peermap = new MonMap;
       peermap->decode(em->monmap_bl);
       if (peermap->epoch > mon->monmap->epoch) {
 	dout(0) << m->get_source_inst() << " has newer monmap epoch " << peermap->epoch
@@ -332,6 +349,10 @@ void Elector::dispatch(Message *m)
   }
 }
 
-
-
-
+void Elector::start_participating()
+{
+  if (!participating) {
+    participating = true;
+    call_election();
+  }
+}

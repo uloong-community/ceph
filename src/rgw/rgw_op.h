@@ -33,6 +33,7 @@ public:
   virtual void init(struct req_state *s) {
     this->s = s;
   }
+  virtual bool prefetch_data() { return false; }
   virtual int verify_permission() = 0;
   virtual void execute() = 0;
 };
@@ -58,10 +59,14 @@ protected:
   char *data;
   int ret;
   bool get_data;
+  bool partial_content;
+  rgw_obj obj;
 
   int init_common();
 public:
   RGWGetObj() {}
+
+  virtual bool prefetch_data() { return true; }
 
   virtual void init(struct req_state *s) {
     RGWOp::init(s);
@@ -82,6 +87,7 @@ public:
     unmod_ptr = NULL;
     attrs.clear();
     data = NULL;
+    partial_content = false;
     ret = 0;
 
     /* get_data should not be initialized here! */
@@ -121,6 +127,7 @@ protected:
   uint32_t buckets_count;
   uint64_t buckets_objcount;
   uint64_t buckets_size;
+  uint64_t buckets_size_rounded;
 
 public:
   virtual void init(struct req_state *s) {
@@ -129,6 +136,7 @@ public:
     buckets_count = 0;
     buckets_objcount = 0;
     buckets_size = 0;
+    buckets_size_rounded = 0;
   }
   RGWStatAccount() {}
 
@@ -229,14 +237,32 @@ public:
   virtual void send_response() = 0;
 };
 
+class RGWPutObjProcessor
+{
+protected:
+  struct req_state *s;
+public:
+  virtual ~RGWPutObjProcessor() {}
+  virtual int prepare(struct req_state *_s) {
+    s = _s;
+    return 0;
+  };
+  virtual int handle_data(bufferlist& bl, off_t ofs, void **phandle) = 0;
+  virtual int throttle_data(void *handle) = 0;
+  virtual int complete(string& etag, map<string, bufferlist>& attrs) = 0;
+};
+
 class RGWPutObj : public RGWOp {
+
+  friend class RGWPutObjProcessor;
+
 protected:
   int ret;
   off_t ofs;
-  char *data;
   const char *supplied_md5_b64;
   const char *supplied_etag;
   string etag;
+  bool chunked_upload;
 
 public:
   RGWPutObj() {}
@@ -245,16 +271,20 @@ public:
     RGWOp::init(s);
     ret = 0;
     ofs = 0;
-    data = NULL;
     supplied_md5_b64 = NULL;
     supplied_etag = NULL;
     etag = "";
+    chunked_upload = false;
   }
+
+  RGWPutObjProcessor *select_processor();
+  void dispose_processor(RGWPutObjProcessor *processor);
+
   int verify_permission();
   void execute();
 
   virtual int get_params() = 0;
-  virtual int get_data() = 0;
+  virtual int get_data(bufferlist& bl) = 0;
   virtual void send_response() = 0;
 };
 
@@ -303,15 +333,25 @@ protected:
   off_t ofs;
   off_t len;
   off_t end;
+  time_t mod_time;
+  time_t unmod_time;
   time_t *mod_ptr;
   time_t *unmod_ptr;
   int ret;
   map<string, bufferlist> attrs;
+  string src_bucket_name;
   rgw_bucket src_bucket;
   string src_object;
+  string dest_bucket_name;
+  rgw_bucket dest_bucket;
+  string dest_object;
   time_t mtime;
 
   int init_common();
+
+protected:
+  bool parse_copy_location(const char *src, string& bucket_name, string& object);
+
 public:
   RGWCopyObj() {}
 
@@ -588,7 +628,7 @@ class RGWHandler {
 protected:
   struct req_state *s;
 
-  int do_read_permissions(bool only_bucket);
+  int do_read_permissions(RGWOp *op, bool only_bucket);
 public:
   RGWHandler() {}
   virtual ~RGWHandler() {}
@@ -596,7 +636,7 @@ public:
 
   virtual RGWOp *get_op() = 0;
   virtual void put_op(RGWOp *op) = 0;
-  virtual int read_permissions() = 0;
+  virtual int read_permissions(RGWOp *op) = 0;
   virtual int authorize() = 0;
 };
 

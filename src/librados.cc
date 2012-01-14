@@ -128,7 +128,7 @@ struct librados::IoCtxImpl {
   void complete_aio_write(struct AioCompletionImpl *c);
   void flush_aio_writes();
 
-  int get_id() {
+  int64_t get_id() {
     return poolid;
   }
 };
@@ -952,7 +952,12 @@ int librados::RadosClient::connect()
   ldout(cct, 1) << "setting wanted keys" << dendl;
   monclient.set_want_keys(CEPH_ENTITY_TYPE_MON | CEPH_ENTITY_TYPE_OSD);
   ldout(cct, 1) << "calling monclient init" << dendl;
-  monclient.init();
+  err = monclient.init();
+  if (err) {
+    ldout(cct, 0) << conf->name << " initialization error " << cpp_strerror(-err) << dendl;
+    shutdown();
+    goto out;
+  }
 
   err = monclient.authenticate(conf->client_mount_timeout);
   if (err) {
@@ -1223,6 +1228,7 @@ int librados::RadosClient::rollback(rados_ioctx_t io_, const object_t& oid,
   IoCtxImpl* io = (IoCtxImpl *) io_;
   string sName(snapName);
 
+  lock.Lock();
   snapid_t snap;
   const map<int64_t, pg_pool_t>& pools = objecter->osdmap->get_pools();
   const pg_pool_t& pg_pool = pools.find(io->poolid)->second;
@@ -1235,7 +1241,11 @@ int librados::RadosClient::rollback(rados_ioctx_t io_, const object_t& oid,
       break;
     }
   }
-  if (p == pg_pool.snaps.end()) return -ENOENT;
+  if (p == pg_pool.snaps.end()) {
+    lock.Unlock();
+    return -ENOENT;
+  }
+  lock.Unlock();
 
   return selfmanaged_snap_rollback_object(io_, oid, io->snapc, snap);
 }
@@ -1323,13 +1333,6 @@ int librados::RadosClient::pool_delete_async(const char *name, PoolAsyncCompleti
   return 0;
 }
 
-/**
- * Attempt to change a io's associated auid "owner." Requires that you
- * have write permission on both the current and new auid.
- * io: reference to the io to change.
- * auid: the auid you wish the io to have.
- * Returns: 0 on success, or -ERROR# on failure.
- */
 int librados::RadosClient::pool_change_auid(rados_ioctx_t io, unsigned long long auid)
 {
   int reply;
@@ -1706,7 +1709,7 @@ int librados::RadosClient::operate(IoCtxImpl& io, const object_t& oid,
 
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
-    return -EINVAL;
+    return -EROFS;
 
   if (!o->size())
     return 0;
@@ -1738,10 +1741,6 @@ int librados::RadosClient::operate(IoCtxImpl& io, const object_t& oid,
 int librados::RadosClient::operate_read(IoCtxImpl& io, const object_t& oid,
 					::ObjectOperation *o, bufferlist *pbl)
 {
-  /* can't write to a snapshot */
-  if (io.snap_seq != CEPH_NOSNAP)
-    return -EINVAL;
-
   if (!o->size())
     return 0;
 
@@ -1775,12 +1774,14 @@ int librados::RadosClient::aio_operate(IoCtxImpl& io, const object_t& oid,
   utime_t ut = ceph_clock_now(cct);
   /* can't write to a snapshot */
   if (io.snap_seq != CEPH_NOSNAP)
-    return -EINVAL;
+    return -EROFS;
 
   Context *onack = new C_aio_Ack(c);
   Context *oncommit = new C_aio_Safe(c);
 
   io.queue_aio_write(c);
+
+  Mutex::Locker l(lock);
   objecter->mutate(oid, io.oloc, *o, io.snapc, ut, 0, onack, oncommit, &c->objver);
 
   return 0;
@@ -2585,8 +2586,12 @@ bool librados::ObjectIterator::operator!=(const librados::ObjectIterator& rhs) c
   return (ctx.get() != rhs.ctx.get());
 }
 
-const std::string& librados::ObjectIterator::operator*() const {
+const pair<std::string, std::string>& librados::ObjectIterator::operator*() const {
   return cur_obj;
+}
+
+const pair<std::string, std::string>* librados::ObjectIterator::operator->() const {
+  return &cur_obj;
 }
 
 librados::ObjectIterator& librados::ObjectIterator::operator++()
@@ -2604,8 +2609,8 @@ librados::ObjectIterator librados::ObjectIterator::operator++(int)
 
 void librados::ObjectIterator::get_next()
 {
-  const char *entry;
-  int ret = rados_objects_list_next(ctx.get(), &entry);
+  const char *entry, *key;
+  int ret = rados_objects_list_next(ctx.get(), &entry, &key);
   if (ret == -ENOENT) {
     ctx.reset();
     *this = __EndObjectIterator;
@@ -2613,11 +2618,11 @@ void librados::ObjectIterator::get_next()
   }
   else if (ret) {
     ostringstream oss;
-    oss << "rados_objects_list_next returned " << ret;
+    oss << "rados returned " << cpp_strerror(ret);
     throw std::runtime_error(oss.str());
   }
 
-  cur_obj = entry;
+  cur_obj = make_pair(entry, key ? key : string());
 }
 
 const librados::ObjectIterator librados::ObjectIterator::__EndObjectIterator(NULL);
@@ -3102,7 +3107,7 @@ void librados::IoCtx::locator_set_key(const string& key)
   io_ctx_impl->oloc.key = key;
 }
 
-int librados::IoCtx::get_id()
+int64_t librados::IoCtx::get_id()
 {
   return io_ctx_impl->get_id();
 }
@@ -3680,19 +3685,19 @@ extern "C" int rados_pool_create_with_auid(rados_t cluster, const char *name,
 }
 
 extern "C" int rados_pool_create_with_crush_rule(rados_t cluster, const char *name,
-						 __u8 crush_rule)
+						 __u8 crush_rule_num)
 {
   librados::RadosClient *radosp = (librados::RadosClient *)cluster;
   string sname(name);
-  return radosp->pool_create(sname, 0, crush_rule);
+  return radosp->pool_create(sname, 0, crush_rule_num);
 }
 
 extern "C" int rados_pool_create_with_all(rados_t cluster, const char *name,
-					  uint64_t auid, __u8 crush_rule)
+					  uint64_t auid, __u8 crush_rule_num)
 {
   librados::RadosClient *radosp = (librados::RadosClient *)cluster;
   string sname(name);
-  return radosp->pool_create(sname, auid, crush_rule);
+  return radosp->pool_create(sname, auid, crush_rule_num);
 }
 
 extern "C" int rados_pool_delete(rados_t cluster, const char *pool_name)
@@ -3722,7 +3727,7 @@ extern "C" void rados_ioctx_locator_set_key(rados_ioctx_t io, const char *key)
     ctx->oloc.key = "";
 }
 
-extern "C" int rados_ioctx_get_id(rados_ioctx_t io)
+extern "C" int64_t rados_ioctx_get_id(rados_ioctx_t io)
 {
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
   return ctx->get_id();
@@ -3853,7 +3858,7 @@ extern "C" int rados_getxattrs(rados_ioctx_t io, const char *oid,
 {
   RadosXattrsIter *it = new RadosXattrsIter();
   if (!it)
-    return ENOMEM;
+    return -ENOMEM;
   librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
   object_t obj(oid);
   int ret = ctx->client->getxattrs(*ctx, obj, it->attrset);
@@ -3886,7 +3891,7 @@ extern "C" int rados_getxattrs_next(rados_xattrs_iter_t iter,
   size_t bl_len = bl.length();
   it->val = (char*)malloc(bl_len);
   if (!it->val)
-    return ENOMEM;
+    return -ENOMEM;
   memcpy(it->val, bl.c_str(), bl_len);
   *val = it->val;
   *len = bl_len;
@@ -3993,7 +3998,7 @@ extern "C" void rados_objects_list_close(rados_list_ctx_t h)
   delete lh;
 }
 
-extern "C" int rados_objects_list_next(rados_list_ctx_t listctx, const char **entry)
+extern "C" int rados_objects_list_next(rados_list_ctx_t listctx, const char **entry, const char **key)
 {
   librados::ObjListCtx *lh = (librados::ObjListCtx *)listctx;
   Objecter::ListContext *h = lh->lc;
@@ -4006,11 +4011,20 @@ extern "C" int rados_objects_list_next(rados_list_ctx_t listctx, const char **en
 
   if (h->list.empty()) {
     ret = lh->ctx->client->list(lh->lc, RADOS_LIST_MAX_ENTRIES);
+    if (ret < 0)
+      return ret;
     if (h->list.empty())
       return -ENOENT;
   }
 
-  *entry = h->list.front().name.c_str();
+  *entry = h->list.front().first.name.c_str();
+
+  if (key) {
+    if (h->list.front().second.size())
+      *key = h->list.front().second.c_str();
+    else
+      *key = NULL;
+  }
   return 0;
 }
 

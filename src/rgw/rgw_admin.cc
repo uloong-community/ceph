@@ -44,9 +44,10 @@ void _usage()
   cerr << "  bucket link                link bucket to specified user\n";
   cerr << "  bucket unlink              unlink bucket from specified user\n";
   cerr << "  bucket stats               returns bucket statistics\n";
-  cerr << "  pool add                   add an existing pool to those which can store buckets\n";
-  cerr << "  pool info                  show pool information\n";
-  cerr << "  pool create                generate pool information (requires bucket)\n";
+  cerr << "  bucket info                show bucket information\n";
+  cerr << "  pool add                   add an existing pool for data placement\n";
+  cerr << "  pool rm                    remove an existing pool from data placement set\n";
+  cerr << "  pools list                 list placement active set\n";
   cerr << "  policy                     read bucket/object policy\n";
   cerr << "  log list                   list log objects\n";
   cerr << "  log show                   dump a log from specific object or (bucket + date\n";
@@ -77,6 +78,8 @@ void _usage()
   cerr << "                             json\n";
   cerr << "   --purge-data              when specified, user removal will also purge all the\n";
   cerr << "                             user data\n";
+  cerr << "   --purge-keys              when specified, subuser removal will also purge all the\n";
+  cerr << "                             subuser keys\n";
   cerr << "   --show-log-entries=<flag> enable/disable dump of log entries on log show\n";
   cerr << "   --show-log-sum=<flag>     enable/disable dump of log summation on log show\n";
   cerr << "   --skip-zero-entries       log show only dumps entries that don't have zero value\n";
@@ -115,8 +118,8 @@ enum {
   OPT_BUCKET_STATS,
   OPT_POLICY,
   OPT_POOL_ADD,
-  OPT_POOL_INFO,
-  OPT_POOL_CREATE,
+  OPT_POOL_RM,
+  OPT_POOLS_LIST,
   OPT_LOG_LIST,
   OPT_LOG_SHOW,
   OPT_LOG_RM,
@@ -189,6 +192,7 @@ static int get_cmd(const char *cmd, const char *prev_cmd, bool *need_more)
       strcmp(cmd, "buckets") == 0 ||
       strcmp(cmd, "bucket") == 0 ||
       strcmp(cmd, "pool") == 0 ||
+      strcmp(cmd, "pools") == 0 ||
       strcmp(cmd, "log") == 0 ||
       strcmp(cmd, "temp") == 0) {
     *need_more = true;
@@ -251,10 +255,11 @@ static int get_cmd(const char *cmd, const char *prev_cmd, bool *need_more)
   } else if (strcmp(prev_cmd, "pool") == 0) {
     if (strcmp(cmd, "add") == 0)
       return OPT_POOL_ADD;
-    if (strcmp(cmd, "info") == 0)
-      return OPT_POOL_INFO;
-    if (strcmp(cmd, "create") == 0)
-      return OPT_POOL_CREATE;
+    if (strcmp(cmd, "rm") == 0)
+      return OPT_POOL_RM;
+  } else if (strcmp(prev_cmd, "pools") == 0) {
+    if (strcmp(cmd, "list") == 0)
+      return OPT_POOLS_LIST;
   }
 
   return -EINVAL;
@@ -338,6 +343,7 @@ static void show_user_info(RGWUserInfo& info, Formatter *formatter)
 
   formatter->close_section();
   formatter->flush(cout);
+  cout << std::endl;
 }
 
 static int create_bucket(string bucket_str, string& user_id, string& display_name, uint64_t auid)
@@ -451,6 +457,7 @@ int bucket_stats(rgw_bucket& bucket, Formatter *formatter)
     const char *cat_name = rgw_obj_category_name(iter->first);
     formatter->open_object_section(cat_name);
     formatter->dump_int("size_kb", s.num_kb);
+    formatter->dump_int("size_kb_actual", s.num_kb_rounded);
     formatter->dump_int("num_objects", s.num_objects);
     formatter->close_section();
     formatter->flush(cout);
@@ -501,6 +508,7 @@ int main(int argc, char **argv)
   int show_log_entries = true;
   int show_log_sum = true;
   int skip_zero_entries = false;  // log show
+  int purge_keys = false;
 
   std::string val;
   std::ostringstream errs;
@@ -577,6 +585,8 @@ int main(int argc, char **argv)
     } else if (ceph_argparse_binary_flag(args, i, &pretty_format, NULL, "--pretty-format", (char*)NULL)) {
       // do nothing
     } else if (ceph_argparse_binary_flag(args, i, &purge_data, NULL, "--purge-data", (char*)NULL)) {
+      // do nothing
+    } else if (ceph_argparse_binary_flag(args, i, &purge_keys, NULL, "--purge-keys", (char*)NULL)) {
       // do nothing
     } else {
       ++i;
@@ -829,7 +839,7 @@ int main(int argc, char **argv)
 
       info.subusers[subuser] = u;
     }
-    if ((err = rgw_store_user_info(info)) < 0) {
+    if ((err = rgw_store_user_info(info, false)) < 0) {
       cerr << "error storing user info: " << cpp_strerror(-err) << std::endl;
       break;
     }
@@ -843,10 +853,24 @@ int main(int argc, char **argv)
     uiter = info.subusers.find(subuser);
     assert (uiter != info.subusers.end());
     info.subusers.erase(uiter);
-    if ((err = rgw_store_user_info(info)) < 0) {
+    if (purge_keys) {
+      map<string, RGWAccessKey> *keys_map;
+      access_key = info.user_id;
+      access_key.append(":");
+      access_key.append(subuser);
+      keys_map = &info.swift_keys;
+      kiter = keys_map->find(access_key);
+      if (kiter != keys_map->end()) {
+        rgw_remove_key_index(kiter->second);
+        keys_map->erase(kiter);
+      }
+    }
+    if ((err = rgw_store_user_info(info, false)) < 0) {
       cerr << "error storing user info: " << cpp_strerror(-err) << std::endl;
       break;
     }
+    remove_old_indexes(old_info, info);
+
     show_user_info(info, formatter);
     break;
 
@@ -867,7 +891,7 @@ int main(int argc, char **argv)
       } else {
         rgw_remove_key_index(kiter->second);
         keys_map->erase(kiter);
-        if ((err = rgw_store_user_info(info)) < 0) {
+        if ((err = rgw_store_user_info(info, false)) < 0) {
           cerr << "error storing user info: " << cpp_strerror(-err) << std::endl;
           break;
         }
@@ -930,6 +954,7 @@ int main(int argc, char **argv)
     }
     formatter->close_section();
     formatter->flush(cout);
+    cout << std::endl;
   }
 
   if (opt_cmd == OPT_BUCKET_LINK) {
@@ -956,7 +981,7 @@ int main(int argc, char **argv)
 	return -EINVAL;
       }
       //cout << "bucket is linked to user '" << owner.get_id() << "'.. unlinking" << std::endl;
-      r = rgw_remove_user_bucket_info(owner.get_id(), bucket, false);
+      r = rgw_remove_user_bucket_info(owner.get_id(), bucket);
       if (r < 0) {
 	cerr << "could not unlink policy from user '" << owner.get_id() << "'" << std::endl;
 	return r;
@@ -975,7 +1000,7 @@ int main(int argc, char **argv)
       return usage();
     }
 
-    int r = rgw_remove_user_bucket_info(user_id, bucket, false);
+    int r = rgw_remove_user_bucket_info(user_id, bucket);
     if (r < 0)
       cerr << "error unlinking bucket " <<  cpp_strerror(-r) << std::endl;
     return -r;
@@ -1025,6 +1050,7 @@ int main(int argc, char **argv)
     }
     formatter->close_section();
     formatter->flush(cout);
+    cout << std::endl;
   }
 
   if (opt_cmd == OPT_LOG_SHOW || opt_cmd == OPT_LOG_RM) {
@@ -1133,6 +1159,7 @@ next:
       }
       formatter->close_section();
       formatter->flush(cout);
+      cout << std::endl;
     }
     if (opt_cmd == OPT_LOG_RM) {
       int r = store->log_remove(oid);
@@ -1144,7 +1171,7 @@ next:
   }
   
   if (opt_cmd == OPT_USER_RM) {
-    rgw_delete_user(info, purge_data);
+    rgw_delete_user(info);
   }
   
   if (opt_cmd == OPT_POOL_ADD) {
@@ -1153,80 +1180,69 @@ next:
       return usage();
     }
 
-    rgwstore->add_bucket_placement(pool_name);
+    int ret = rgwstore->add_bucket_placement(pool_name);
+    if (ret < 0)
+      cerr << "failed to add bucket placement: " << cpp_strerror(-ret) << std::endl;
   }
 
-  if (opt_cmd == OPT_POOL_INFO) {
-     if (bucket_name.empty() && bucket_id < 0) {
-       cerr << "either bucket or bucket-id needs to be specified" << std::endl;
-       return usage();
-     }
-     formatter->reset();
-     formatter->open_object_section("pool_info");
-     formatter->dump_int("id", bucket_id);
-     formatter->dump_string("bucket", bucket_info.bucket.name.c_str());
-     formatter->dump_string("pool", bucket_info.bucket.pool.c_str());
-     formatter->dump_string("owner", bucket_info.owner.c_str());
-     formatter->close_section();
-     formatter->flush(cout);
-   }
+  if (opt_cmd == OPT_POOL_RM) {
+    if (pool_name.empty()) {
+      cerr << "need to specify pool to remove!" << std::endl;
+      return usage();
+    }
 
-   if (opt_cmd == OPT_BUCKET_STATS) {
-     if (bucket_name.empty() && bucket_id < 0 && user_id.empty()) {
-       cerr << "either bucket or bucket-id or uid needs to be specified" << std::endl;
-       return usage();
-     }
-     formatter->reset();
-     if (user_id.empty()) {
-       bucket_stats(bucket, formatter);
-     } else {
-       RGWUserBuckets buckets;
-       if (rgw_read_user_buckets(user_id, buckets, false) < 0) {
-	 cerr << "could not get buckets for uid " << user_id << std::endl;
-       } else {
-	 formatter->open_array_section("buckets");
-	 map<string, RGWBucketEnt>& m = buckets.get_buckets();
-	 for (map<string, RGWBucketEnt>::iterator iter = m.begin(); iter != m.end(); ++iter) {
-	   RGWBucketEnt obj = iter->second;
-	   bucket_stats(obj.bucket, formatter);
-	 }
-	 formatter->close_section();
-       }
-     }
-     formatter->flush(cout);
-   }
+    int ret = rgwstore->remove_bucket_placement(pool_name);
+    if (ret < 0)
+      cerr << "failed to remove bucket placement: " << cpp_strerror(-ret) << std::endl;
+  }
 
-   if (opt_cmd == OPT_POOL_CREATE) {
- #if 0
-     if (bucket_name.empty())
-       return usage();
-     string no_object;
-     int ret;
-     bufferlist bl;
-     rgw_obj obj(bucket, no_object);
-
-     ret = rgwstore->get_attr(NULL, obj, RGW_ATTR_ACL, bl);
-     if (ret < 0) {
-       dout(0) << "can't read bucket acls: " << ret << dendl;
-       return ret;
-     }
-     RGWAccessControlPolicy policy;
-     bufferlist::iterator iter = bl.begin();
-     policy.decode(iter);
-
-     RGWBucketInfo info;
-     info.bucket = bucket;
-     info.owner = policy.get_owner().get_id();
-
-    ret = rgw_store_bucket_info_id(bucket.bucket_id, info);
+  if (opt_cmd == OPT_POOLS_LIST) {
+    set<string> pools;
+    int ret = rgwstore->list_placement_set(pools);
     if (ret < 0) {
-      dout(0) << "can't store pool info: bucket_id=" << bucket.bucket_id << " ret=" << ret << dendl;
+      cerr << "could not list placement set: " << cpp_strerror(-ret) << std::endl;
       return ret;
     }
-#endif
+    formatter->reset();
+    formatter->open_array_section("pools");
+    set<string>::iterator siter;
+    for (siter = pools.begin(); siter != pools.end(); ++siter) {
+      formatter->open_object_section("pool");
+      formatter->dump_string("name",  *siter);
+      formatter->close_section();
+    }
+    formatter->close_section();
+    formatter->flush(cout);
+    cout << std::endl;
   }
 
- if (opt_cmd == OPT_USER_SUSPEND || opt_cmd == OPT_USER_ENABLE) {
+  if (opt_cmd == OPT_BUCKET_STATS) {
+    if (bucket_name.empty() && bucket_id < 0 && user_id.empty()) {
+      cerr << "either bucket or bucket-id or uid needs to be specified" << std::endl;
+      return usage();
+    }
+    formatter->reset();
+    if (user_id.empty()) {
+      bucket_stats(bucket, formatter);
+    } else {
+      RGWUserBuckets buckets;
+      if (rgw_read_user_buckets(user_id, buckets, false) < 0) {
+	cerr << "could not get buckets for uid " << user_id << std::endl;
+      } else {
+	formatter->open_array_section("buckets");
+	map<string, RGWBucketEnt>& m = buckets.get_buckets();
+	for (map<string, RGWBucketEnt>::iterator iter = m.begin(); iter != m.end(); ++iter) {
+	  RGWBucketEnt obj = iter->second;
+	  bucket_stats(obj.bucket, formatter);
+	}
+	formatter->close_section();
+      }
+    }
+    formatter->flush(cout);
+    cout << std::endl;
+  }
+
+  if (opt_cmd == OPT_USER_SUSPEND || opt_cmd == OPT_USER_ENABLE) {
     string id;
     __u8 disable = (opt_cmd == OPT_USER_SUSPEND ? 1 : 0);
 
@@ -1243,7 +1259,7 @@ next:
 
     int ret;
     info.suspended = disable;
-    ret = rgw_store_user_info(info);
+    ret = rgw_store_user_info(info, false);
     if (ret < 0) {
       cerr << "ERROR: failed to store user info user=" << user_id << " ret=" << ret << std::endl;
       return 1;

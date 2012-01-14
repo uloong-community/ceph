@@ -28,6 +28,8 @@
 
 #include "Fake.h"
 
+#include "include/uuid.h"
+
 #include <map>
 #include <deque>
 using namespace std;
@@ -45,17 +47,18 @@ class FileStore : public JournalingObjectStore,
   string basedir, journalpath;
   std::string current_fn;
   std::string current_op_seq_fn;
-  uint64_t fsid;
+  uuid_d fsid;
   
-  bool btrfs;
-  uint64_t blk_size;
-  bool btrfs_trans_start_end;
-  bool btrfs_clone_range;
-  bool btrfs_snap_create;
-  bool btrfs_snap_destroy;
-  bool btrfs_snap_create_v2;
-  bool btrfs_wait_sync;
-  bool ioctl_fiemap;
+  bool btrfs;                   ///< fs is btrfs
+  bool btrfs_stable_commits;    ///< we are using btrfs snapshots for a stable journal refernce
+  uint64_t blk_size;            ///< fs block size
+  bool btrfs_trans_start_end;   ///< btrfs trans start/end ioctls are supported
+  bool btrfs_clone_range;       ///< btrfs clone range ioctl is supported
+  bool btrfs_snap_create;       ///< btrfs snap create ioctl is supported
+  bool btrfs_snap_destroy;      ///< btrfs snap destroy ioctl is supported
+  bool btrfs_snap_create_v2;    ///< btrfs snap create v2 ioctl (async!) is supported
+  bool btrfs_wait_sync;         ///< btrfs wait sync ioctl is supported
+  bool ioctl_fiemap;            ///< fiemap ioctl is supported
   int fsid_fd, op_fd;
 
   int basedir_fd, current_fd;
@@ -79,6 +82,7 @@ class FileStore : public JournalingObjectStore,
   // helper fns
   int get_cdir(coll_t cid, char *s, int len);
   
+  int read_fsid(int fd);
   int lock_fsid();
 
   // sync thread
@@ -101,6 +105,8 @@ class FileStore : public JournalingObjectStore,
       return 0;
     }
   } sync_thread;
+
+  void trigger_commit(uint64_t);
 
   void sync_fs(); // actuall sync underlying fs
 
@@ -176,7 +182,6 @@ class FileStore : public JournalingObjectStore,
   Cond op_throttle_cond;
   Finisher op_finisher;
   uint64_t next_finish;
-  map<uint64_t, pair<Context*,Context*> > finish_queue;
 
   ThreadPool op_tp;
   struct OpWQ : public ThreadPool::WorkQueue<OpSequencer> {
@@ -283,7 +288,7 @@ public:
   unsigned apply_transactions(list<Transaction*>& tls, Context *ondisk=0);
   int _transaction_start(uint64_t bytes, uint64_t ops);
   void _transaction_finish(int id);
-  unsigned _do_transaction(Transaction& t);
+  unsigned _do_transaction(Transaction& t, uint64_t op_seq);
 
   int queue_transaction(Sequencer *osr, Transaction* t);
   int queue_transactions(Sequencer *osr, list<Transaction*>& tls, Context *onreadable, Context *ondisk=0,
@@ -318,6 +323,8 @@ public:
   void flush();
   void sync_and_flush();
 
+  uuid_d get_fsid() { return fsid; }
+
   int snapshot(const string& name);
 
   // attrs
@@ -350,8 +357,10 @@ public:
   int collection_stat(coll_t c, struct stat *st);
   bool collection_exists(coll_t c);
   bool collection_empty(coll_t c);
-  int collection_list_partial(coll_t c, snapid_t seq, vector<hobject_t>& o, int count, collection_list_handle_t *handle);
   int collection_list(coll_t c, vector<hobject_t>& o);
+  int collection_list_partial(coll_t c, hobject_t start,
+			      int min, int max, snapid_t snap,
+			      vector<hobject_t> *ls, hobject_t *next);
 
   int _create_collection(coll_t c);
   int _destroy_collection(coll_t c);

@@ -18,12 +18,23 @@
 #include <utime.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/statvfs.h>
+#include <sys/socket.h>
+
+// FreeBSD compatibility
+#ifdef __FreeBSD__
+typedef off_t loff_t;
+typedef off_t off64_t;
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#ifndef __USE_FILE_OFFSET64
+/*
+ * On FreeBSD the offset is 64 bit, but libc doesn't announce it in the way glibc does.
+ */
+#if !defined(__FreeBSD__) && !defined(__USE_FILE_OFFSET64)
 # error libceph: must define __USE_FILE_OFFSET64 or readdir results will be corrupted
 #endif
 
@@ -82,6 +93,10 @@ int ceph_readdir_r(struct ceph_mount_info *cmount, struct ceph_dir_result *dirp,
 int ceph_readdirplus_r(struct ceph_mount_info *cmount, struct ceph_dir_result *dirp, struct dirent *de,
 		       struct stat *st, int *stmask);
 int ceph_getdents(struct ceph_mount_info *cmount, struct ceph_dir_result *dirp, char *name, int buflen);
+/**
+ * This returns the used buffer space on success, -ERANGE if the buffer
+ * is not large enough to hold a name, or -errno on other issues.
+ */
 int ceph_getdnames(struct ceph_mount_info *cmount, struct ceph_dir_result *dirp, char *name, int buflen);
 void ceph_rewinddir(struct ceph_mount_info *cmount, struct ceph_dir_result *dirp);
 loff_t ceph_telldir(struct ceph_mount_info *cmount, struct ceph_dir_result *dirp);
@@ -143,8 +158,8 @@ int ceph_lsetxattr(struct ceph_mount_info *cmount, const char *path, const char 
 int ceph_get_file_stripe_unit(struct ceph_mount_info *cmount, int fh);
 int ceph_get_file_pool(struct ceph_mount_info *cmount, int fh);
 int ceph_get_file_replication(struct ceph_mount_info *cmount, int fh);
-int ceph_get_file_stripe_address(struct ceph_mount_info *cmount, int fd,
-				 loff_t offset, char *buf, int buflen);
+int ceph_get_file_stripe_address(struct ceph_mount_info *cmount, int fd, loff_t offset,
+				 struct sockaddr_storage *addr, int naddr);
 
 /* set default layout for new files */
 int ceph_set_default_file_stripe_unit(struct ceph_mount_info *cmount, int stripe);

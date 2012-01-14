@@ -17,6 +17,7 @@
 
 #include "common/ceph_crypto.h"
 #include "common/debug.h"
+#include "common/perf_counters.h"
 
 #include "acconfig.h"
 #ifdef FASTCGI_INCLUDE_DIR
@@ -79,7 +80,7 @@ using ceph::crypto::MD5;
      char __buf[l]; \
      n = snprintf(__buf, sizeof(__buf), format, __VA_ARGS__); \
      if (n != l) \
-       dout(0) << "--> " << __buf << dendl; \
+       dout(10) << "--> " << __buf << dendl; \
        break; \
      l *= 2; \
    } \
@@ -124,6 +125,37 @@ using ceph::crypto::MD5;
 #define ERR_INTERNAL_ERROR       2200
 
 typedef void *RGWAccessHandle;
+
+
+/* perf counter */
+
+extern PerfCounters *perfcounter;
+
+extern int rgw_perf_start(CephContext *cct);
+extern void rgw_perf_stop(CephContext *cct);
+
+enum {
+  l_rgw_first = 15000,
+  l_rgw_req,
+  l_rgw_failed_req,
+
+  l_rgw_get,
+  l_rgw_get_b,
+  l_rgw_get_lat,
+
+  l_rgw_put,
+  l_rgw_put_b,
+  l_rgw_put_lat,
+
+  l_rgw_qlen,
+  l_rgw_qactive,
+
+  l_rgw_cache_hit,
+  l_rgw_cache_miss,
+
+  l_rgw_last,
+};
+
 
  /* size should be the required string size + 1 */
 extern int gen_rand_base64(char *dest, int size);
@@ -233,6 +265,7 @@ enum http_op {
   OP_DELETE,
   OP_HEAD,
   OP_POST,
+  OP_COPY,
   OP_UNKNOWN,
 };
 
@@ -466,6 +499,7 @@ struct RGWBucketStats
 {
   RGWObjCategory category;
   uint64_t num_kb;
+  uint64_t num_kb_rounded;
   uint64_t num_objects;
 };
 
@@ -562,11 +596,14 @@ struct RGWObjEnt {
 struct RGWBucketEnt {
   rgw_bucket bucket;
   size_t size;
+  size_t size_rounded;
   time_t mtime;
   uint64_t count;
 
+  RGWBucketEnt() : size(0), size_rounded(0), mtime(0), count(0) {}
+
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 3;
+    __u8 struct_v = 4;
     ::encode(struct_v, bl);
     uint64_t s = size;
     __u32 mt = mtime;
@@ -575,6 +612,8 @@ struct RGWBucketEnt {
     ::encode(mt, bl);
     ::encode(count, bl);
     ::encode(bucket, bl);
+    s = size_rounded;
+    ::encode(s, bl);
   }
   void decode(bufferlist::iterator& bl) {
     __u8 struct_v;
@@ -590,10 +629,14 @@ struct RGWBucketEnt {
       ::decode(count, bl);
     if (struct_v >= 3)
       ::decode(bucket, bl);
+    if (struct_v >= 4)
+      ::decode(s, bl);
+    size_rounded = s;
   }
   void clear() {
     bucket.clear();
     size = 0;
+    size_rounded = 0;
     mtime = 0;
     count = 0;
   }

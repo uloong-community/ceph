@@ -25,7 +25,7 @@
 #include <sys/stat.h>
 #include <vector>
 
-#ifdef DARWIN
+#if defined(DARWIN) || defined(__FreeBSD__)
 #include <sys/statvfs.h>
 #else
 #include <sys/vfs.h>    /* or <sys/statfs.h> */
@@ -200,72 +200,74 @@ public:
     int get_data_alignment() {
       if (!largest_data_len)
 	return -1;
-      return (largest_data_off - get_data_offset()) & ~PAGE_MASK;
+      return (largest_data_off - get_data_offset()) & ~CEPH_PAGE_MASK;
     }
 
     bool empty() {
       return !ops;
     }
 
-    bool have_op() {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      return !p.end();
-    }
     int get_num_ops() {
       return ops;
     }
-    int get_op() {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      __u32 op;
-      ::decode(op, p);
-      return op;
-    }
-    void get_bl(bufferlist& bl) {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      ::decode(bl, p);
-    }
-    hobject_t get_oid() {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      hobject_t hoid;
-      if (sobject_encoding) {
-	sobject_t soid;
-	::decode(soid, p);
-	hoid.snap = soid.snap;
-	hoid.oid = soid.oid;
-      } else {
-	::decode(hoid, p);
+
+    // ---- iterator ----
+    class iterator {
+      bufferlist::iterator p;
+      bool sobject_encoding;
+
+      iterator(Transaction *t)
+	: p(t->tbl.begin()),
+	  sobject_encoding(t->sobject_encoding) {}
+
+      friend class Transaction;
+
+    public:
+      bool have_op() {
+	return !p.end();
       }
-      return hoid;
-    }
-    coll_t get_cid() {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      coll_t c;
-      ::decode(c, p);
-      return c;
-    }
-    uint64_t get_length() {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      uint64_t len;
-      ::decode(len, p);
-      return len;
-    }
-    string get_attrname() {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      string s;
-      ::decode(s, p);
-      return s;
-    }
-    void get_attrset(map<string,bufferptr>& aset) {
-      if (p.get_off() == 0)
-	p = tbl.begin();
-      ::decode(aset, p);
+      int get_op() {
+	__u32 op;
+	::decode(op, p);
+	return op;
+      }
+      void get_bl(bufferlist& bl) {
+	::decode(bl, p);
+      }
+      hobject_t get_oid() {
+	hobject_t hoid;
+	if (sobject_encoding) {
+	  sobject_t soid;
+	  ::decode(soid, p);
+	  hoid.snap = soid.snap;
+	  hoid.oid = soid.oid;
+	} else {
+	  ::decode(hoid, p);
+	}
+	return hoid;
+      }
+      coll_t get_cid() {
+	coll_t c;
+	::decode(c, p);
+	return c;
+      }
+      uint64_t get_length() {
+	uint64_t len;
+	::decode(len, p);
+	return len;
+      }
+      string get_attrname() {
+	string s;
+	::decode(s, p);
+	return s;
+      }
+      void get_attrset(map<string,bufferptr>& aset) {
+	::decode(aset, p);
+      }
+    };
+
+    iterator begin() {
+      return iterator(this);
     }
 
     // -----------------------------
@@ -521,6 +523,8 @@ public:
 	::decode(tbl, bl);
       }
     }
+
+    void dump(ostream& out);
   };
 
   struct C_DeleteTransaction : public Context {
@@ -620,8 +624,25 @@ public:
   virtual int collection_getattr(coll_t cid, const char *name, bufferlist& bl) = 0;
   virtual int collection_getattrs(coll_t cid, map<string,bufferptr> &aset) = 0;
   virtual bool collection_empty(coll_t c) = 0;
-  virtual int collection_list_partial(coll_t c, snapid_t seq, vector<hobject_t>& o, int count, collection_list_handle_t *handle) = 0;
   virtual int collection_list(coll_t c, vector<hobject_t>& o) = 0;
+
+
+  /**
+   * list partial contents of collection relative to a hash offset/position
+   *
+   * @param c collection
+   * @param start list objects that sort >= this value
+   * @param min return at least this many results, unless we reach the end
+   * @param max return no more than this many results
+   * @param snapid return no objects with snap < snapid
+   * @param ls [out] result
+   * @param next [out] next item sorts >= this value
+   * @return zero on success, or negative error
+   */
+  virtual int collection_list_partial(coll_t c, hobject_t start,
+				      int min, int max, snapid_t snap, 
+				      vector<hobject_t> *ls, hobject_t *next) = 0;
+
 
   /*
   virtual int _create_collection(coll_t c) = 0;
@@ -644,6 +665,7 @@ public:
   virtual void _fake_writes(bool b) {};
   virtual void _get_frag_stat(FragmentationStat& st) {};
 
+  virtual uuid_d get_fsid() = 0;
 };
 
 

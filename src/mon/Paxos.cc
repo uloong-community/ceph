@@ -28,12 +28,7 @@ static ostream& _prefix(std::ostream *_dout, Monitor *mon, const string& name, i
 			const char *machine_name, int state,
 			version_t first_committed, version_t last_committed) {
   return *_dout << "mon." << name << "@" << rank
-		<< (mon->is_starting() ?
-		    (const char*)"(starting)" :
-		    (mon->is_leader() ?
-		     (const char*)"(leader)" : 
-		     (mon->is_peon() ?
-		      (const char*)"(peon)" : (const char*)"(?\?)"))) 
+		<< "(" << mon->get_state_name() << ")"
 		<< ".paxos(" << machine_name << " " << Paxos::get_statename(state)
 		<< " c " << first_committed << ".." << last_committed
 		<< ") ";
@@ -48,7 +43,7 @@ void Paxos::init()
   accepted_pn = mon->store->get_int(machine_name, "accepted_pn");
   last_committed = mon->store->get_int(machine_name, "last_committed");
   first_committed = mon->store->get_int(machine_name, "first_committed");
-  latest_stashed = 0;
+  latest_stashed = mon->store->get_int(machine_name, "last_consumed");
 
   dout(10) << "init" << dendl;
 }
@@ -68,6 +63,8 @@ void Paxos::collect(version_t oldpn)
   uncommitted_v = 0;
   uncommitted_pn = 0;
   uncommitted_value.clear();
+  peer_first_committed.clear();
+  peer_last_committed.clear();
 
   // look for uncommitted value
   if (mon->store->exists_bl_sn(machine_name, last_committed+1)) {
@@ -162,11 +159,11 @@ void Paxos::share_state(MMonPaxos *m, version_t peer_first_committed, version_t 
 
   dout(10) << "share_state peer has fc " << peer_first_committed << " lc " << peer_last_committed << dendl;
   version_t v = peer_last_committed;
-    
+
   // start with a stashed full copy?
-  if (peer_last_committed < first_committed) {
+  if (peer_last_committed + 1 < first_committed) {
     bufferlist bl;
-    version_t l = get_latest(bl);
+    version_t l = get_stashed(bl);
     assert(l <= last_committed);
     dout(10) << "share_state starting with latest " << l << " (" << bl.length() << " bytes)" << dendl;
     m->latest_value.claim(bl);
@@ -182,7 +179,7 @@ void Paxos::share_state(MMonPaxos *m, version_t peer_first_committed, version_t 
       mon->store->get_bl_sn(m->values[v], machine_name, v);
       dout(10) << " sharing " << v << " (" 
 	       << m->values[v].length() << " bytes)" << dendl;
-    }
+   }
   }
 
   m->last_committed = last_committed;
@@ -193,18 +190,16 @@ void Paxos::store_state(MMonPaxos *m)
   // stash?
   if (m->latest_version && m->latest_version > last_committed) {
     dout(10) << "store_state got stash version " << m->latest_version << ", zapping old states" << dendl;
+
+    // wipe out everything we had previously
+    trim_to(last_committed + 1);
+
     stash_latest(m->latest_version, m->latest_value);
 
-    while (first_committed <= last_committed) {
-      dout(10) << "store_state trim " << first_committed << dendl;
-      mon->store->erase_sn(machine_name, first_committed);
-      first_committed++;
-    }
+    first_committed = m->latest_version;
     last_committed = m->latest_version;
-    first_committed = last_committed;
     mon->store->put_int(first_committed, machine_name, "first_committed");
     mon->store->put_int(last_committed, machine_name, "last_committed");
-    return;
   }
 
   // build map of values to store
@@ -254,14 +249,9 @@ void Paxos::handle_last(MMonPaxos *last)
     return;
   }
 
-  // share committed values?
-  if (last->last_committed < last_committed) {
-    // share committed values
-    dout(10) << "sending commit to " << last->get_source() << dendl;
-    MMonPaxos *commit = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COMMIT, machine_id);
-    share_state(commit, last->first_committed, last->last_committed);
-    mon->messenger->send_message(commit, last->get_source_inst());
-  }
+  // note peer's last_committed, in case we learn a new commit and need to
+  // push it to them.
+  peer_last_committed[last->get_source().num()] = last->last_committed;
 
   // did we receive a committed value?
   store_state(last);
@@ -300,6 +290,21 @@ void Paxos::handle_last(MMonPaxos *last)
       mon->timer.cancel_event(collect_timeout_event);
       collect_timeout_event = 0;
 
+      // share committed values?
+      for (map<int,version_t>::iterator p = peer_last_committed.begin();
+	   p != peer_last_committed.end();
+	   ++p) {
+	if (p->second < last_committed) {
+	  // share committed values
+	  dout(10) << " sending commit to mon." << p->first << dendl;
+	  MMonPaxos *commit = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COMMIT, machine_id);
+	  share_state(commit, peer_first_committed[p->first], p->second);
+	  mon->messenger->send_message(commit, mon->monmap->get_inst(p->first));
+	}
+      }
+      peer_first_committed.clear();
+      peer_last_committed.clear();
+
       // almost...
       state = STATE_ACTIVE;
 
@@ -332,7 +337,7 @@ void Paxos::collect_timeout()
   dout(5) << "collect timeout, calling fresh election" << dendl;
   collect_timeout_event = 0;
   assert(mon->is_leader());
-  mon->call_election();
+  mon->bootstrap();
 }
 
 
@@ -484,7 +489,7 @@ void Paxos::accept_timeout()
   accept_timeout_event = 0;
   assert(mon->is_leader());
   assert(is_updating());
-  mon->call_election();
+  mon->bootstrap();
 }
 
 void Paxos::commit()
@@ -689,7 +694,7 @@ void Paxos::lease_ack_timeout()
   assert(is_active());
 
   lease_ack_timeout_event = 0;
-  mon->call_election();
+  mon->bootstrap();
 }
 
 void Paxos::lease_timeout()
@@ -698,7 +703,7 @@ void Paxos::lease_timeout()
   assert(mon->is_peon());
 
   lease_timeout_event = 0;
-  mon->call_election();
+  mon->bootstrap();
 }
 
 void Paxos::lease_renew_timeout()
@@ -713,19 +718,17 @@ void Paxos::lease_renew_timeout()
  * trim old states
  */
 
-void Paxos::trim_to(version_t first)
+void Paxos::trim_to(version_t first, bool force)
 {
-  version_t last_consumed = mon->store->get_int(machine_name, "last_consumed");
-
   dout(10) << "trim_to " << first << " (was " << first_committed << ")"
-	   << ", last_consumed " << last_consumed
+	   << ", latest_stashed " << latest_stashed
 	   << dendl;
 
   if (first_committed >= first)
     return;
 
   while (first_committed < first &&
-	 first_committed < last_consumed) {
+	 (force || first_committed < latest_stashed)) {
     dout(10) << "trim " << first_committed << dendl;
     mon->store->erase_sn(machine_name, first_committed);
     for (list<string>::iterator p = extra_state_dirs.begin();
@@ -812,20 +815,21 @@ void Paxos::peon_init()
   finish_contexts(g_ceph_context, waiting_for_commit, -1);
 }
 
-void Paxos::election_starting()
+void Paxos::restart()
 {
-  dout(10) << "election_starting -- canceling timeouts" << dendl;
+  dout(10) << "restart -- canceling timeouts" << dendl;
   cancel_events();
   new_value.clear();
 
   finish_contexts(g_ceph_context, waiting_for_commit, -1);
+  finish_contexts(g_ceph_context, waiting_for_active, -1);
 }
 
 
 void Paxos::dispatch(PaxosServiceMessage *m)
 {
   // election in progress?
-  if (mon->is_starting()) {
+  if (!mon->is_leader() && !mon->is_peon()) {
     dout(5) << "election in progress, dropping " << *m << dendl;
     m->put();
     return;    
@@ -920,7 +924,7 @@ void Paxos::update_observers()
     
     if (observer->last_version == 0 ||
 	observer->last_version < first_committed) {
-      ver = get_latest(bl);
+      ver = get_stashed(bl);
       if (ver) {
 	dout(10) << " sending summary state v" << ver << " to " << observer->inst << dendl;
 	mon->messenger->send_message(new MMonObserveNotify(mon->monmap->fsid, machine_id, bl, ver, true),
@@ -1035,11 +1039,11 @@ void Paxos::stash_latest(version_t v, bufferlist& bl)
   latest_stashed = v;
 }
 
-version_t Paxos::get_latest(bufferlist& bl)
+version_t Paxos::get_stashed(bufferlist& bl)
 {
   bufferlist full;
   if (mon->store->get_bl_ss(full, machine_name, "latest") <= 0) {
-    dout(10) << "get_latest not found" << dendl;
+    dout(10) << "get_stashed not found" << dendl;
     return 0;
   }
   bufferlist::iterator p = full.begin();
@@ -1048,6 +1052,6 @@ version_t Paxos::get_latest(bufferlist& bl)
   ::decode(bl, p);
 
   latest_stashed = v;
-  dout(10) << "get_latest v" << latest_stashed << " len " << bl.length() << dendl;
+  dout(10) << "get_stashed v" << latest_stashed << " len " << bl.length() << dendl;
   return latest_stashed;  
 }

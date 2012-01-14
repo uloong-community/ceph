@@ -31,6 +31,7 @@
 #include "rgw_rest.h"
 #include "rgw_swift.h"
 #include "rgw_log.h"
+#include "rgw_tools.h"
 
 #include <map>
 #include <string>
@@ -74,6 +75,7 @@ class RGWProcess {
 
     bool _enqueue(FCGX_Request *req) {
       process->m_fcgx_queue.push_back(req);
+      perfcounter->inc(l_rgw_qlen);
       dout(20) << "enqueued request fcgx=" << hex << req << dec << dendl;
       _dump_queue();
       return true;
@@ -91,10 +93,13 @@ class RGWProcess {
       process->m_fcgx_queue.pop_front();
       dout(20) << "dequeued request fcgx=" << hex << req << dec << dendl;
       _dump_queue();
+      perfcounter->inc(l_rgw_qlen, -1);
       return req;
     }
     void _process(FCGX_Request *fcgx) {
+      perfcounter->inc(l_rgw_qactive);
       process->handle_request(fcgx);
+      perfcounter->inc(l_rgw_qactive, -1);
     }
     void _dump_queue() {
       deque<FCGX_Request *>::iterator iter;
@@ -166,6 +171,7 @@ void RGWProcess::handle_request(FCGX_Request *fcgx)
   RGWEnv rgw_env;
 
   dout(0) << "====== starting new request fcgx=" << hex << fcgx << dec << " =====" << dendl;
+  perfcounter->inc(l_rgw_req);
 
   rgw_env.init(fcgx->envp);
 
@@ -181,6 +187,13 @@ void RGWProcess::handle_request(FCGX_Request *fcgx)
     abort_early(s, init_error);
     goto done;
   }
+
+  op = handler->get_op();
+  if (!op) {
+    abort_early(s, -ERR_METHOD_NOT_ALLOWED);
+    goto done;
+  }
+
   ret = handler->authorize();
   if (ret < 0) {
     dout(10) << "failed to authorize request" << dendl;
@@ -192,27 +205,22 @@ void RGWProcess::handle_request(FCGX_Request *fcgx)
     abort_early(s, -ERR_USER_SUSPENDED);
     goto done;
   }
-  ret = handler->read_permissions();
+  ret = handler->read_permissions(op);
   if (ret < 0) {
     abort_early(s, ret);
     goto done;
   }
 
-  op = handler->get_op();
-  if (op) {
-    ret = op->verify_permission();
-    if (ret < 0) {
-      abort_early(s, ret);
-      goto done;
-    }
-
-    if (s->expect_cont)
-      dump_continue(s);
-
-    op->execute();
-  } else {
-    abort_early(s, -ERR_METHOD_NOT_ALLOWED);
+  ret = op->verify_permission();
+  if (ret < 0) {
+    abort_early(s, ret);
+    goto done;
   }
+
+  if (s->expect_cont)
+    dump_continue(s);
+
+  op->execute();
 done:
   rgw_log_op(s);
 
@@ -226,6 +234,15 @@ done:
 
   dout(0) << "====== req done fcgx=" << hex << fcgx << dec << " http_status=" << http_ret << " ======" << dendl;
 }
+
+class C_InitTimeout : public Context {
+public:
+  C_InitTimeout() {}
+  void finish(int r) {
+    derr << "Initialization timeout, failed to initialize" << dendl;
+    exit(1);
+  }
+};
 
 /*
  * start up the RADOS connection and then handle HTTP messages as they come in
@@ -246,7 +263,7 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
   global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_DAEMON,
-	      CINIT_FLAG_UNPRIVILEGED_DAEMON_DEFAULTS | CINIT_FLAG_NO_BANNER);
+	      CINIT_FLAG_UNPRIVILEGED_DAEMON_DEFAULTS);
 
   pid_t childpid = 0;
   if (g_conf->daemonize) {
@@ -270,8 +287,16 @@ int main(int argc, const char **argv)
       dout(0) << "weird, i couldn't chdir to '" << g_conf->chdir << "'" << dendl;
     }
   }
-  
+  Mutex mutex("main");
+  SafeTimer init_timer(g_ceph_context, mutex);
+  init_timer.init();
+  mutex.Lock();
+  init_timer.add_event_after(g_conf->rgw_init_timeout, new C_InitTimeout);
+  mutex.Unlock();
+
   common_init_finish(g_ceph_context);
+
+  rgw_tools_init(g_ceph_context);
   
   curl_global_init(CURL_GLOBAL_ALL);
   
@@ -287,8 +312,18 @@ int main(int argc, const char **argv)
     return EIO;
   }
   
+  int r = rgw_perf_start(g_ceph_context);
+  if (r < 0)
+    return 1;
+
+  mutex.Lock();
+  init_timer.cancel_all_events();
+  mutex.Unlock();
+
   RGWProcess process(g_ceph_context, g_conf->rgw_thread_pool_size);
   process.run();
+
+  rgw_perf_stop(g_ceph_context);
 
   return 0;
 }

@@ -39,6 +39,8 @@
 #include "common/safe_io.h"
 #include "include/page.h"
 
+#include "include/compat.h"
+
 #define DOUT_SUBSYS ms
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, msgr)
@@ -59,12 +61,16 @@ int SimpleMessenger::Accepter::bind(uint64_t nonce, entity_addr_t &bind_addr, in
   // bind to a socket
   ldout(msgr->cct,10) << "accepter.bind" << dendl;
   
-  int family = conf->ms_bind_ipv6 ? AF_INET6 : AF_INET;
+  int family;
   switch (bind_addr.get_family()) {
   case AF_INET:
   case AF_INET6:
     family = bind_addr.get_family();
     break;
+
+  default:
+    // bind_addr is empty
+    family = conf->ms_bind_ipv6 ? AF_INET6 : AF_INET;
   }
 
   /* socket creation */
@@ -91,7 +97,7 @@ int SimpleMessenger::Accepter::bind(uint64_t nonce, entity_addr_t &bind_addr, in
     int on = 1;
     ::setsockopt(listen_sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 
-    rc = ::bind(listen_sd, (struct sockaddr *) &listen_addr.ss_addr(), sizeof(listen_addr.ss_addr()));
+    rc = ::bind(listen_sd, (struct sockaddr *) &listen_addr.ss_addr(), listen_addr.addr_size());
     if (rc < 0) {
       char buf[80];
       ldout(msgr->cct,0) << "accepter.bind unable to bind to " << bind_addr.ss_addr()
@@ -106,7 +112,7 @@ int SimpleMessenger::Accepter::bind(uint64_t nonce, entity_addr_t &bind_addr, in
       if (port == avoid_port1 || port == avoid_port2)
 	continue;
       listen_addr.set_port(port);
-      rc = ::bind(listen_sd, (struct sockaddr *) &listen_addr.ss_addr(), sizeof(listen_addr.ss_addr()));
+      rc = ::bind(listen_sd, (struct sockaddr *) &listen_addr.ss_addr(), listen_addr.addr_size());
       if (rc == 0)
 	break;
     }
@@ -161,6 +167,7 @@ int SimpleMessenger::Accepter::bind(uint64_t nonce, entity_addr_t &bind_addr, in
 int SimpleMessenger::Accepter::rebind(int avoid_port)
 {
   ldout(msgr->cct,1) << "accepter.rebind avoid " << avoid_port << dendl;
+  assert(msgr->did_bind);
   
   stop();
 
@@ -266,6 +273,7 @@ void SimpleMessenger::Accepter::stop()
   }
   join();
   done = false;
+  msgr->did_bind = false;
 }
 
 
@@ -644,7 +652,7 @@ int SimpleMessenger::Pipe::accept()
     return -1;
   }
 
-  ldout(msgr->cct,10) << "accept sd=" << sd << dendl;
+  ldout(msgr->cct,1) << "accept sd=" << sd << dendl;
   
   // identify peer
   char banner[strlen(CEPH_BANNER)+1];
@@ -698,7 +706,6 @@ int SimpleMessenger::Pipe::accept()
   // this should roughly mirror pseudocode at
   //  http://ceph.newdream.net/wiki/Messaging_protocol
   int reply_tag = 0;
-  bool replace = false;
   uint64_t existing_seq = -1;
   while (1) {
     rc = tcp_read(msgr->cct, sd, (char*)&connect, sizeof(connect), msgr->timeout);
@@ -891,7 +898,6 @@ int SimpleMessenger::Pipe::accept()
   }
   
  replace:
-  replace = true;
   if (connect.features & CEPH_FEATURE_RECONNECT_SEQ) {
     reply_tag = CEPH_MSGR_TAG_SEQ;
     existing_seq = existing->in_seq;
@@ -1037,7 +1043,7 @@ int SimpleMessenger::Pipe::connect()
 
   // connect!
   ldout(msgr->cct,10) << "connecting to " << peer_addr << dendl;
-  rc = ::connect(sd, (sockaddr*)&peer_addr.addr, sizeof(peer_addr.addr));
+  rc = ::connect(sd, (sockaddr*)&peer_addr.addr, peer_addr.addr_size());
   if (rc < 0) {
     ldout(msgr->cct,2) << "connect error " << peer_addr
 	     << ", " << errno << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
@@ -1315,7 +1321,7 @@ int SimpleMessenger::Pipe::connect()
   pipe_lock.Lock();
  fail_locked:
   if (state == STATE_CONNECTING)
-    fault();
+    fault(true);
   else
     ldout(msgr->cct,3) << "connect fault, but state != connecting, stopping" << dendl;
 
@@ -1806,14 +1812,14 @@ static void alloc_aligned_buffer(bufferlist& data, unsigned len, unsigned off)
   // create a buffer to read into that matches the data alignment
   unsigned left = len;
   unsigned head = 0;
-  if (off & ~PAGE_MASK) {
+  if (off & ~CEPH_PAGE_MASK) {
     // head
-    head = MIN(PAGE_SIZE - (off & ~PAGE_MASK), left);
+    head = MIN(CEPH_PAGE_SIZE - (off & ~CEPH_PAGE_MASK), left);
     bufferptr bp = buffer::create(head);
     data.push_back(bp);
     left -= head;
   }
-  unsigned middle = left & PAGE_MASK;
+  unsigned middle = left & CEPH_PAGE_MASK;
   if (middle > 0) {
     bufferptr bp = buffer::create_page_aligned(middle);
     data.push_back(bp);
@@ -2683,7 +2689,6 @@ void SimpleMessenger::wait()
   ldout(cct,10) << "wait: done." << dendl;
   ldout(cct,1) << "shutdown complete." << dendl;
   started = false;
-  did_bind = false;
   my_type = -1;
 }
 
