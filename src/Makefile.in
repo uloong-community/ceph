@@ -90,20 +90,23 @@ check_PROGRAMS = unittest_encoding$(EXEEXT) unittest_base64$(EXEEXT) \
 @LINUX_TRUE@am__append_25 = rbd
 @WITH_RADOSGW_TRUE@am__append_26 = radosgw radosgw-admin
 @WITH_RADOSGW_TRUE@am__append_27 = rgw_multiparser
-@WITH_RADOSGW_TRUE@am__append_28 = libcls_rgw.la
-@WITH_HADOOPCLIENT_TRUE@am__append_29 = libhadoopcephfs.la
-@WITH_RADOSGW_TRUE@am__append_30 = unittest_librgw
-@USE_BOOST_SPIRIT_OLD_HDR_TRUE@am__append_31 = -DUSE_BOOST_SPIRIT_OLD_HDR
-@WITH_LIBATOMIC_TRUE@am__append_32 = -latomic_ops
-@ENABLE_COVERAGE_TRUE@am__append_33 = -fprofile-arcs -ftest-coverage
-@ENABLE_COVERAGE_TRUE@am__append_34 = -fprofile-arcs -ftest-coverage -O0
-@ENABLE_COVERAGE_TRUE@am__append_35 = -lgcov
-@WITH_PROFILER_TRUE@am__append_36 = perfglue/cpu_profiler.cc
-@WITH_PROFILER_FALSE@am__append_37 = perfglue/disabled_stubs.cc
+@WITH_TCMALLOC_TRUE@am__append_28 = -ltcmalloc
+@WITH_TCMALLOC_TRUE@am__append_29 = ${tcmalloc_safety_flags}
+@WITH_TCMALLOC_TRUE@am__append_30 = perfglue/heap_profiler.cc
+@WITH_RADOSGW_TRUE@am__append_31 = libcls_rgw.la
+@WITH_HADOOPCLIENT_TRUE@am__append_32 = libhadoopcephfs.la
+@WITH_RADOSGW_TRUE@am__append_33 = unittest_librgw
+@USE_BOOST_SPIRIT_OLD_HDR_TRUE@am__append_34 = -DUSE_BOOST_SPIRIT_OLD_HDR
+@WITH_LIBATOMIC_TRUE@am__append_35 = -latomic_ops
+@ENABLE_COVERAGE_TRUE@am__append_36 = -fprofile-arcs -ftest-coverage
+@ENABLE_COVERAGE_TRUE@am__append_37 = -fprofile-arcs -ftest-coverage -O0
+@ENABLE_COVERAGE_TRUE@am__append_38 = -lgcov
+@WITH_PROFILER_TRUE@am__append_39 = perfglue/cpu_profiler.cc
+@WITH_PROFILER_FALSE@am__append_40 = perfglue/disabled_stubs.cc
 
 # if we are doing a debug build, tell make to actually build the debug
 # targets
-@WITH_DEBUG_TRUE@am__append_38 = $(bin_DEBUGPROGRAMS)
+@WITH_DEBUG_TRUE@am__append_41 = $(bin_DEBUGPROGRAMS)
 subdir = src
 DIST_COMMON = README $(dist_bin_SCRIPTS) $(noinst_HEADERS) \
 	$(python_PYTHON) $(srcdir)/Makefile.am $(srcdir)/Makefile.in \
@@ -1322,9 +1325,12 @@ testcrypto_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_testdout_streambuf_OBJECTS = TestDoutStreambuf.$(OBJEXT)
 testdout_streambuf_OBJECTS = $(am_testdout_streambuf_OBJECTS)
 testdout_streambuf_DEPENDENCIES = $(am__DEPENDENCIES_3)
-am_testkeys_OBJECTS = testkeys-testkeys.$(OBJEXT)
+am__testkeys_SOURCES_DIST = testkeys.cc perfglue/heap_profiler.cc
+@WITH_TCMALLOC_TRUE@am__objects_47 = testkeys-heap_profiler.$(OBJEXT)
+am_testkeys_OBJECTS = testkeys-testkeys.$(OBJEXT) $(am__objects_47)
 testkeys_OBJECTS = $(am_testkeys_OBJECTS)
-testkeys_DEPENDENCIES = libmon.la $(am__DEPENDENCIES_3)
+testkeys_DEPENDENCIES = libmon.la $(am__DEPENDENCIES_3) \
+	$(am__DEPENDENCIES_1)
 testkeys_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(testkeys_CXXFLAGS) \
 	$(CXXFLAGS) $(AM_LDFLAGS) $(LDFLAGS) -o $@
@@ -1714,7 +1720,8 @@ DIST_SOURCES = $(libmds_a_SOURCES) $(libcephfs_la_SOURCES) \
 	$(test_str_list_SOURCES) $(test_stress_watch_SOURCES) \
 	$(test_trans_SOURCES) $(testceph_SOURCES) \
 	$(testcrypto_SOURCES) $(testdout_streambuf_SOURCES) \
-	$(testkeys_SOURCES) $(testmsgr_SOURCES) $(testrados_SOURCES) \
+	$(am__testkeys_SOURCES_DIST) $(testmsgr_SOURCES) \
+	$(testrados_SOURCES) \
 	$(testrados_delete_pools_parallel_SOURCES) \
 	$(testrados_list_parallel_SOURCES) \
 	$(testrados_open_pools_parallel_SOURCES) \
@@ -1964,7 +1971,7 @@ dist_bin_SCRIPTS =
 # target by target
 TESTS = $(check_PROGRAMS)
 EXTRALIBS = -luuid $(am__append_1) $(am__append_2) $(am__append_3) \
-	$(am__append_35)
+	$(am__append_38)
 LIBGLOBAL_LDA = libglobal.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 
 # monitor
@@ -2105,7 +2112,7 @@ multi_stress_watch_LDADD = librados.la $(LIBGLOBAL_LDA)
 ##########
 BUILT_SOURCES = init-ceph
 lib_LTLIBRARIES = libcephfs.la librados.la $(am__append_24) librbd.la \
-	$(am__append_29)
+	$(am__append_32)
 noinst_LTLIBRARIES = libsystest.la libcommon.la libglobal.la libmon.la \
 	libos.la libosd.la libosdc.la libclient.la
 noinst_LIBRARIES = libmds.a
@@ -2212,9 +2219,9 @@ rbd_LDADD = libglobal.la librbd.la librados.la $(PTHREAD_LIBS) -lm -lkeyutils $(
 testcrypto_SOURCES = testcrypto.cc
 testcrypto_LDADD = $(LIBGLOBAL_LDA)
 testcrypto_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
-testkeys_SOURCES = testkeys.cc
-testkeys_LDADD = libmon.la $(LIBGLOBAL_LDA) 
-testkeys_CXXFLAGS = ${AM_CXXFLAGS}
+testkeys_SOURCES = testkeys.cc $(am__append_30)
+testkeys_LDADD = libmon.la $(LIBGLOBAL_LDA) $(am__append_28)
+testkeys_CXXFLAGS = ${AM_CXXFLAGS} $(am__append_29)
 
 # rbd: rados block device class
 libcls_rbd_la_SOURCES = cls_rbd.cc
@@ -2223,7 +2230,7 @@ libcls_rbd_la_CXXFLAGS = ${AM_CXXFLAGS}
 libcls_rbd_la_LIBADD = $(PTHREAD_LIBS) $(EXTRALIBS)
 libcls_rbd_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '.*__cls_.*'
 radoslibdir = $(libdir)/rados-classes
-radoslib_LTLIBRARIES = libcls_rbd.la $(am__append_28)
+radoslib_LTLIBRARIES = libcls_rbd.la $(am__append_31)
 
 # rgw: rados gateway
 @WITH_RADOSGW_TRUE@libcls_rgw_la_SOURCES = cls_rgw.cc
@@ -2448,11 +2455,11 @@ AM_COMMON_FLAGS = -Wall -D__CEPH__ -D_FILE_OFFSET_BITS=64 -D_REENTRANT \
 ${WARN_TYPE_LIMITS} ${WARN_IGNORED_QUALIFIERS} -Winit-self -Wpointer-arith \
 -fno-strict-aliasing
 
-AM_CFLAGS = $(AM_COMMON_FLAGS) $(am__append_33)
+AM_CFLAGS = $(AM_COMMON_FLAGS) $(am__append_36)
 AM_CXXFLAGS = $(AM_COMMON_FLAGS) -DCEPH_LIBDIR=\"${libdir}\" \
 	-Wnon-virtual-dtor -Wno-invalid-offsetof \
-	-Wstrict-null-sentinel $(am__append_31) $(am__append_34)
-AM_LDFLAGS = -Wl,--as-needed $(am__append_32)
+	-Wstrict-null-sentinel $(am__append_34) $(am__append_37)
+AM_LDFLAGS = -Wl,--as-needed $(am__append_35)
 
 # extra bits
 EXTRA_DIST = $(srcdir)/verify-mds-journal.sh $(srcdir)/vstart.sh $(srcdir)/stop.sh \
@@ -2549,7 +2556,7 @@ libcommon_files = ./ceph_ver.c auth/AuthAuthorizeHandler.cc \
 	common/lockdep.cc common/DoutStreambuf.cc common/version.cc \
 	common/hex.cc common/entity_name.cc common/ceph_crypto.cc \
 	common/ipaddr.cc common/pick_address.cc include/addr_parsing.c \
-	$(crush_files) $(am__append_36) $(am__append_37)
+	$(crush_files) $(am__append_39) $(am__append_40)
 libmon_la_SOURCES = \
 	auth/cephx/CephxKeyServer.cc \
 	auth/cephx/CephxServiceHandler.cc \
@@ -2762,6 +2769,7 @@ noinst_HEADERS = \
 	include/ceph_frag.h\
         include/ceph_fs.h\
         include/ceph_hash.h\
+	include/cmp.h\
 	include/color.h\
 	include/compat.h\
 	include/crc32c.h\
@@ -2929,6 +2937,7 @@ noinst_HEADERS = \
         messages/MOSDMap.h\
         messages/MOSDOp.h\
         messages/MOSDOpReply.h\
+	messages/MOSDPGBackfill.h\
         messages/MOSDPGCreate.h\
         messages/MOSDPGInfo.h\
         messages/MOSDPGLog.h\
@@ -2936,6 +2945,7 @@ noinst_HEADERS = \
         messages/MOSDPGNotify.h\
         messages/MOSDPGQuery.h\
         messages/MOSDPGRemove.h\
+	messages/MOSDPGScan.h\
         messages/MOSDPGTemp.h\
         messages/MOSDPGTrim.h\
         messages/MOSDPing.h\
@@ -4373,6 +4383,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_trans.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testceph.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcrypto-testcrypto.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkeys-heap_profiler.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkeys-testkeys.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmsgr.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_admin_socket-admin_socket.Po@am__quote@
@@ -13373,6 +13384,22 @@ testkeys-testkeys.obj: testkeys.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='testkeys.cc' object='testkeys-testkeys.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(testkeys_CXXFLAGS) $(CXXFLAGS) -c -o testkeys-testkeys.obj `if test -f 'testkeys.cc'; then $(CYGPATH_W) 'testkeys.cc'; else $(CYGPATH_W) '$(srcdir)/testkeys.cc'; fi`
+
+testkeys-heap_profiler.o: perfglue/heap_profiler.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(testkeys_CXXFLAGS) $(CXXFLAGS) -MT testkeys-heap_profiler.o -MD -MP -MF $(DEPDIR)/testkeys-heap_profiler.Tpo -c -o testkeys-heap_profiler.o `test -f 'perfglue/heap_profiler.cc' || echo '$(srcdir)/'`perfglue/heap_profiler.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/testkeys-heap_profiler.Tpo $(DEPDIR)/testkeys-heap_profiler.Po
+@am__fastdepCXX_FALSE@	$(AM_V_CXX) @AM_BACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='perfglue/heap_profiler.cc' object='testkeys-heap_profiler.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(testkeys_CXXFLAGS) $(CXXFLAGS) -c -o testkeys-heap_profiler.o `test -f 'perfglue/heap_profiler.cc' || echo '$(srcdir)/'`perfglue/heap_profiler.cc
+
+testkeys-heap_profiler.obj: perfglue/heap_profiler.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(testkeys_CXXFLAGS) $(CXXFLAGS) -MT testkeys-heap_profiler.obj -MD -MP -MF $(DEPDIR)/testkeys-heap_profiler.Tpo -c -o testkeys-heap_profiler.obj `if test -f 'perfglue/heap_profiler.cc'; then $(CYGPATH_W) 'perfglue/heap_profiler.cc'; else $(CYGPATH_W) '$(srcdir)/perfglue/heap_profiler.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/testkeys-heap_profiler.Tpo $(DEPDIR)/testkeys-heap_profiler.Po
+@am__fastdepCXX_FALSE@	$(AM_V_CXX) @AM_BACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='perfglue/heap_profiler.cc' object='testkeys-heap_profiler.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(testkeys_CXXFLAGS) $(CXXFLAGS) -c -o testkeys-heap_profiler.obj `if test -f 'perfglue/heap_profiler.cc'; then $(CYGPATH_W) 'perfglue/heap_profiler.cc'; else $(CYGPATH_W) '$(srcdir)/perfglue/heap_profiler.cc'; fi`
 
 TestRados.o: test/osd/TestRados.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT TestRados.o -MD -MP -MF $(DEPDIR)/TestRados.Tpo -c -o TestRados.o `test -f 'test/osd/TestRados.cc' || echo '$(srcdir)/'`test/osd/TestRados.cc
