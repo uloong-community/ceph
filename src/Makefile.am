@@ -16,6 +16,10 @@ check_PROGRAMS =
 # target by target
 TESTS = $(check_PROGRAMS)
 
+check-local:
+	test/encoding/check-generated.sh
+	test/encoding/readable.sh ../ceph-object-corpus
+
 EXTRALIBS = -luuid
 if FREEBSD
 EXTRALIBS += -lexecinfo
@@ -105,6 +109,10 @@ osdmaptool_SOURCES = osdmaptool.cc
 osdmaptool_LDADD = $(LIBGLOBAL_LDA)
 bin_PROGRAMS += monmaptool crushtool osdmaptool
 
+ceph_dencoder_SOURCES = test/encoding/ceph_dencoder.cc
+ceph_dencoder_LDADD = $(LIBGLOBAL_LDA) libosd.la libmds.a libos.la libmon.la
+bin_PROGRAMS += ceph-dencoder
+
 mount_ceph_SOURCES = mount/mount.ceph.c common/armor.c common/safe_io.c common/secret.c include/addr_parsing.c
 mount_ceph_LDADD = -lkeyutils
 if LINUX
@@ -162,16 +170,6 @@ endif # WITH_TCMALLOC
 psim_SOURCES = psim.cc
 psim_LDADD = $(LIBGLOBAL_LDA)
 bin_DEBUGPROGRAMS += psim
-
-test_addrs_SOURCES = test/test_addrs.cc
-test_addrs_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
-test_addrs_LDADD = libglobal.la $(PTHREAD_LIBS) -lm ${UNITTEST_LDADD} $(CRYPTO_LIBS) $(EXTRALIBS)
-bin_DEBUGPROGRAMS += test_addrs
-
-test_str_list_SOURCES = test/test_str_list.cc
-test_str_list_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
-test_str_list_LDADD = libglobal.la $(PTHREAD_LIBS) -lm ${UNITTEST_LDADD} $(CRYPTO_LIBS) $(EXTRALIBS)
-bin_DEBUGPROGRAMS += test_str_list
 
 test_mutate_SOURCES = test/test_mutate.cc
 test_mutate_LDADD = libglobal.la librados.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
@@ -480,6 +478,17 @@ unittest_encoding_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} \
 		     -fno-strict-aliasing
 check_PROGRAMS += unittest_encoding
 
+unittest_addrs_SOURCES = test/test_addrs.cc
+unittest_addrs_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+unittest_addrs_LDADD = libglobal.la $(PTHREAD_LIBS) -lm ${UNITTEST_LDADD} $(CRYPTO_LIBS) $(EXTRALIBS)
+check_PROGRAMS += unittest_addrs
+
+unittest_str_list_SOURCES = test/test_str_list.cc
+unittest_str_list_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+unittest_str_list_LDADD = libglobal.la $(PTHREAD_LIBS) -lm ${UNITTEST_LDADD} $(CRYPTO_LIBS) $(EXTRALIBS)
+check_PROGRAMS += unittest_str_list
+
+
 unittest_base64_SOURCES = test/base64.cc
 unittest_base64_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
 unittest_base64_LDADD = libcephfs.la -lm ${UNITTEST_LDADD}
@@ -615,11 +624,6 @@ unittest_librgw_CXXFLAGS = ${CRYPTO_CFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 check_PROGRAMS += unittest_librgw
 endif
 
-#unittest_interval_tree_SOURCES = test/TestIntervalTree.cc
-#unittest_interval_tree_LDADD = ${UNITTEST_LDADD} $(LIBGLOBAL_LDA)
-#unittest_interval_tree_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
-#check_PROGRAMS += unittest_interval_tree
-
 unittest_ipaddr_SOURCES = test/test_ipaddr.cc
 unittest_ipaddr_LDADD = ${UNITTEST_LDADD} $(LIBGLOBAL_LDA)
 unittest_ipaddr_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
@@ -689,6 +693,12 @@ test_store_LDFLAGS = ${AM_LDFLAGS}
 test_store_LDADD =  ${UNITTEST_STATIC_LDADD} libos.la $(LIBGLOBAL_LDA)
 test_store_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_store
+
+test_filejournal_SOURCES = test/test_filejournal.cc
+test_filejournal_LDFLAGS = ${AM_LDFLAGS}
+test_filejournal_LDADD =  ${UNITTEST_STATIC_LDADD} libos.la $(LIBGLOBAL_LDA)
+test_filejournal_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_filejournal
 
 test_stress_watch_SOURCES = test/test_stress_watch.cc test/rados-api/test.cc
 test_stress_watch_LDFLAGS = ${AM_LDFLAGS}
@@ -765,7 +775,9 @@ EXTRA_DIST = $(srcdir)/verify-mds-journal.sh $(srcdir)/vstart.sh $(srcdir)/stop.
 	$(srcdir)/ceph-clsinfo $(srcdir)/make_version $(srcdir)/check_version \
 	$(srcdir)/.git_version \
 	$(srcdir)/ceph-rbdnamer \
-	$(ceph_tool_gui_DATA)
+	$(ceph_tool_gui_DATA) \
+	$(srcdir)/test/encoding/readable.sh \
+	$(srcdir)/test/encoding/check-generated.sh
 
 # work around old versions of automake that don't define $docdir
 # NOTE: this won't work on suse, where docdir is /usr/share/doc/packages/$package.
@@ -822,12 +834,14 @@ ceph_ver.h: .git_version
 
 ceph_ver.c: ./ceph_ver.h
 common/version.cc: ./ceph_ver.h
+test/encoding/ceph_dencoder.cc: ./ceph_ver.h
 
 # cleaning
 clean-local:
 	-rm *.so *.gcno *.gcda
 
 # libs
+
 libcommon_la_SOURCES = $(libcommon_files)
 libcommon_la_CFLAGS= ${CRYPTO_CFLAGS} ${AM_CFLAGS}
 libcommon_la_CXXFLAGS= ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
@@ -849,7 +863,9 @@ crush_files = \
 	crush/mapper.c \
 	crush/crush.c \
 	crush/hash.c \
-	crush/CrushWrapper.cc
+	crush/CrushWrapper.cc \
+	crush/CrushCompiler.cc \
+	crush/CrushTester.cc
 
 # this list ommits the ceph_ver.c file
 libcommon_files = \
@@ -865,6 +881,7 @@ libcommon_files = \
 	auth/KeyRing.cc \
 	auth/RotatingKeyRing.cc \
 	common/LogClient.cc \
+	common/LogEntry.cc \
 	msg/Message.cc \
 	msg/msg_types.cc \
 	common/BackTrace.cc \
@@ -885,11 +902,17 @@ libcommon_files = \
 	common/armor.c \
 	common/xattr.c \
 	common/safe_io.c \
+	common/snap_types.cc \
 	common/str_list.cc \
 	common/errno.cc \
+	json_spirit/json_spirit_reader.cpp \
+	json_spirit/json_spirit_writer.cpp \
+	json_spirit/json_spirit_value.cpp \
 	msg/SimpleMessenger.cc \
-	mon/MonMap.cc \
+	mon/MonCaps.cc \
 	mon/MonClient.cc \
+	mon/MonMap.cc \
+	os/hobject.cc \
 	osd/OSDMap.cc \
 	osd/osd_types.cc \
 	mds/MDSMap.cc \
@@ -947,8 +970,7 @@ libmon_la_SOURCES = \
 	mon/LogMonitor.cc \
 	mon/AuthMonitor.cc \
 	mon/Elector.cc \
-	mon/MonitorStore.cc \
-	mon/MonCaps.cc
+	mon/MonitorStore.cc
 libmon_la_LIBADD = libglobal.la
 noinst_LTLIBRARIES += libmon.la
 
@@ -992,6 +1014,9 @@ libos_la_SOURCES = \
 	os/FlatIndex.cc
 libos_la_CXXFLAGS= ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 libos_la_LIBADD = libglobal.la
+if WITH_LIBAIO
+libos_la_LIBADD += -laio
+endif
 noinst_LTLIBRARIES += libos.la
 
 libosd_la_SOURCES = \
@@ -1089,6 +1114,7 @@ noinst_HEADERS = \
 	common/environment.h\
 	common/likely.h\
 	common/lockdep.h\
+	common/snap_types.h\
         common/Clock.h\
         common/Cond.h\
         common/ConfUtils.h\
@@ -1127,6 +1153,8 @@ noinst_HEADERS = \
 	common/secret.h\
 	common/strtol.h\
 	common/static_assert.h\
+	crush/CrushCompiler.h\
+	crush/CrushTester.h\
         crush/CrushWrapper.h\
         crush/CrushWrapper.i\
         crush/builder.h\
@@ -1149,6 +1177,7 @@ noinst_HEADERS = \
         include/buffer.h\
         include/byteorder.h\
 	include/cephfs/libcephfs.h\
+	include/ceph_features.h\
 	include/ceph_frag.h\
         include/ceph_fs.h\
         include/ceph_hash.h\
@@ -1156,7 +1185,6 @@ noinst_HEADERS = \
 	include/color.h\
 	include/compat.h\
 	include/crc32c.h\
-        include/cstring.h\
         include/encoding.h\
         include/err.h\
         include/error.h\
@@ -1171,7 +1199,6 @@ noinst_HEADERS = \
 	include/linux_fiemap.h\
         include/lru.h\
 	include/msgr.h\
-        include/nstring.h\
         include/object.h\
         include/page.h\
         include/rangeset.h\
@@ -1180,7 +1207,6 @@ noinst_HEADERS = \
         include/statlite.h\
 	include/str_list.h\
         include/triple.h\
-        include/tstring.h\
         include/types.h\
         include/utime.h\
         include/dlist.h\
@@ -1196,6 +1222,16 @@ noinst_HEADERS = \
 	include/rbd/librbd.h\
 	include/rbd/librbd.hpp\
 	logrotate.conf\
+	json_spirit/json_spirit.h\
+	json_spirit/json_spirit_error_position.h\
+	json_spirit/json_spirit_reader.h\
+	json_spirit/json_spirit_reader_template.h\
+	json_spirit/json_spirit_stream_reader.h\
+	json_spirit/json_spirit_utils.h\
+	json_spirit/json_spirit_value.h\
+	json_spirit/json_spirit_writer.h\
+	json_spirit/json_spirit_writer_options.h\
+	json_spirit/json_spirit_writer_template.h\
 	mds/inode_backtrace.h\
 	mds/flock.h\
 	mds/locks.c\
@@ -1378,6 +1414,7 @@ noinst_HEADERS = \
 	obsync/obsync\
 	obsync/boto_tool\
 	os/btrfs_ioctl.h\
+	os/hobject.h \
 	os/CollectionIndex.h\
         os/Fake.h\
         os/FileJournal.h\
@@ -1395,8 +1432,8 @@ noinst_HEADERS = \
         osd/OSDCaps.h\
         osd/OSDMap.h\
         osd/ObjectVersioner.h\
+	osd/OpRequest.h\
         osd/PG.h\
-        osd/PGLS.h\
         osd/ReplicatedPG.h\
         osd/Watch.h\
         osd/osd_types.h\
@@ -1436,6 +1473,7 @@ noinst_HEADERS = \
 	test/osd/TestOpStat.h\
 	global/pidfile.h\
 	common/sync_filesystem.h \
+	test/encoding/types.h \
 	test/system/cross_process_sem.h \
 	test/system/st_rados_create_pool.h \
 	test/system/st_rados_list_objects.h \

@@ -51,49 +51,7 @@ using namespace __gnu_cxx;
  * the destructor will lead to badness.
  */
 
-// default feature(s) everyone gets
-#define MSGR_FEATURES_SUPPORTED  \
-  CEPH_FEATURE_NOSRCADDR |	 \
-  CEPH_FEATURE_SUBSCRIBE2 |	 \
-  CEPH_FEATURE_MONNAMES |        \
-  CEPH_FEATURE_FLOCK |           \
-  CEPH_FEATURE_RECONNECT_SEQ |   \
-  CEPH_FEATURE_DIRLAYOUTHASH |   \
-  CEPH_FEATURE_OBJECTLOCATOR |	 \
-  CEPH_FEATURE_PGID64 |		 \
-  CEPH_FEATURE_INCSUBOSDMAP |	 \
-  CEPH_FEATURE_PGPOOL3 |	 \
-  CEPH_FEATURE_OSDREPLYMUX
-
 class SimpleMessenger : public Messenger {
-public:
-  struct Policy {
-    bool lossy;
-    bool server;
-    Throttle *throttler;
-
-    uint64_t features_supported;
-    uint64_t features_required;
-
-    Policy() :
-      lossy(false), server(false), throttler(NULL),
-      features_supported(MSGR_FEATURES_SUPPORTED),
-      features_required(0) {}
-    Policy(bool l, bool s, uint64_t sup, uint64_t req) :
-      lossy(l), server(s), throttler(NULL),
-      features_supported(sup | MSGR_FEATURES_SUPPORTED),
-      features_required(req) {}
-
-    static Policy stateful_server(uint64_t sup, uint64_t req) { return Policy(false, true, sup, req); }
-    static Policy stateless_server(uint64_t sup, uint64_t req) { return Policy(true, true, sup, req); }
-    static Policy lossless_peer(uint64_t sup, uint64_t req) { return Policy(false, false, sup, req); }
-    static Policy client(uint64_t sup, uint64_t req) { return Policy(false, false, sup, req); }
-  };
-
-
-public:
-  void sigint();
-
 private:
   class Pipe;
 
@@ -112,8 +70,6 @@ private:
     int rebind(int avoid_port);
     int start();
   } accepter;
-
-  void sigint(int r);
 
   // pipe
   class Pipe : public RefCountedObject {
@@ -288,8 +244,6 @@ private:
     void queue_received(Message *m, int priority);
     
     void queue_received(Message *m) {
-      m->set_recv_stamp(ceph_clock_now(msgr->cct));
-
       // this is just to make sure that a changeset is working
       // properly; if you start using the refcounting more and have
       // multiple people hanging on to a message, ditch the assert!
@@ -508,12 +462,6 @@ private:
 
 
   /***** Messenger-required functions  **********/
-  void destroy() {
-    if (dispatch_thread.is_started())
-      dispatch_thread.join();
-    Messenger::destroy();
-  }
-
   entity_addr_t get_myaddr();
   void set_ip(entity_addr_t &addr);
 
