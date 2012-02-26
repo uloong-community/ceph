@@ -16,7 +16,7 @@
 # common
 #################################################################################
 Name:		ceph
-Version:	0.41
+Version:	0.43
 Release:	6%{?dist}
 Summary:	User space components of the Ceph file system
 License:	LGPLv2
@@ -37,6 +37,7 @@ BuildRequires:	perl
 BuildRequires:	gdbm
 BuildRequires:	pkgconfig
 BuildRequires:	python
+BuildRequires:  libaio-devel
 
 #################################################################################
 # specific
@@ -305,6 +306,7 @@ fi
 %{_bindir}/ceph-mds
 %{_bindir}/ceph-osd
 %{_bindir}/ceph-rbdnamer
+%{_bindir}/ceph-dencoder
 %{_bindir}/librados-config
 %{_bindir}/rados
 %{_bindir}/rbd
@@ -328,6 +330,7 @@ fi
 %{_mandir}/man8/mkcephfs.8*
 %{_mandir}/man8/ceph-run.8*
 %{_mandir}/man8/ceph-syn.8*
+%{_mandir}/man8/ceph-dencoder.8*
 %{_mandir}/man8/crushtool.8*
 %{_mandir}/man8/osdmaptool.8*
 %{_mandir}/man8/monmaptool.8*
@@ -347,8 +350,8 @@ fi
 %ghost %dir %{_localstatedir}/run/ceph/
 %dir %{_sysconfdir}/ceph/
 /usr/sbin/rcceph
-%{_libdir}/rados-classes/libcls_rbd.so.*
-%{_libdir}/rados-classes/libcls_rgw.so.*
+%{_libdir}/rados-classes/libcls_rbd.so*
+%{_libdir}/rados-classes/libcls_rgw.so*
 
 #################################################################################
 %files fuse
@@ -376,8 +379,6 @@ fi
 %dir %{_includedir}/rbd
 %{_includedir}/rbd/librbd.h
 %{_includedir}/rbd/librbd.hpp
-%{_libdir}/rados-classes/libcls_rbd.so
-%{_libdir}/rados-classes/libcls_rgw.so
 %{_libdir}/libcephfs.so
 %{_libdir}/librbd.so
 %{_libdir}/librgw.so

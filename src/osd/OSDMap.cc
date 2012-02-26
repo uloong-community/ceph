@@ -16,7 +16,9 @@
 
 #include "common/config.h"
 #include "common/Formatter.h"
+#include "include/ceph_features.h"
 
+#include "common/code_environment.h"
 
 // ----------------------------------
 // osd_info_t
@@ -53,6 +55,18 @@ void osd_info_t::decode(bufferlist::iterator& bl)
   ::decode(up_thru, bl);
   ::decode(down_at, bl);
   ::decode(lost_at, bl);
+}
+
+void osd_info_t::generate_test_instances(list<osd_info_t*>& o)
+{
+  o.push_back(new osd_info_t);
+  o.push_back(new osd_info_t);
+  o.back()->last_clean_begin = 1;
+  o.back()->last_clean_end = 2;
+  o.back()->up_from = 30;
+  o.back()->up_thru = 40;
+  o.back()->down_at = 5;
+  o.back()->lost_at = 6;
 }
 
 ostream& operator<<(ostream& out, const osd_info_t& info)
@@ -229,6 +243,10 @@ void OSDMap::Incremental::decode(bufferlist::iterator &p)
     ::decode(new_pg_temp, p);
   }
 
+  // decode short map, too.
+  if (v == 5 && p.end())
+    return;
+
   // extended
   __u16 ev = 0;
   if (v >= 5)
@@ -247,6 +265,148 @@ void OSDMap::Incremental::decode(bufferlist::iterator &p)
     ::decode(cluster_snapshot, p);
 }
 
+void OSDMap::Incremental::dump(Formatter *f) const
+{
+  f->dump_int("epoch", epoch);
+  f->dump_stream("fsid") << fsid;
+  f->dump_stream("modified") << modified;
+  f->dump_int("new_pool_max", new_pool_max);
+  f->dump_int("new_flags", new_flags);
+
+  if (fullmap.length()) {
+    f->open_object_section("full_map");
+    OSDMap full;
+    bufferlist fbl = fullmap;  // kludge around constness.
+    bufferlist::iterator p = fbl.begin();
+    full.decode(p);
+    full.dump(f);
+    f->close_section();
+  }
+  if (crush.length()) {
+    f->open_object_section("crush");
+    CrushWrapper c;
+    bufferlist tbl = crush;  // kludge around constness.
+    bufferlist::iterator p = tbl.begin();
+    c.decode(p);
+    c.dump(f);
+    f->close_section();
+  }
+
+  f->dump_int("new_max_osd", new_max_osd);
+
+  f->open_array_section("new_pools");
+  for (map<int64_t,pg_pool_t>::const_iterator p = new_pools.begin(); p != new_pools.end(); ++p) {
+    f->open_object_section("pool");
+    f->dump_int("pool", p->first);
+    f->dump_string("name", new_pool_names.find(p->first)->second);
+    p->second.dump(f);
+    f->close_section();
+  }
+  f->close_section();
+  f->open_array_section("old_pools");
+  for (set<int64_t>::const_iterator p = old_pools.begin(); p != old_pools.end(); ++p)
+    f->dump_int("pool", *p);
+  f->close_section();
+
+  f->open_array_section("new_up_osds");
+  for (map<int32_t,entity_addr_t>::const_iterator p = new_up_client.begin(); p != new_up_client.end(); ++p) {
+    f->open_object_section("osd");
+    f->dump_int("osd", p->first);
+    f->dump_stream("public_addr") << p->second;
+    f->dump_stream("cluster_addr") << new_up_internal.find(p->first)->second;
+    f->dump_stream("heartbeat_addr") << new_hb_up.find(p->first)->second;
+    f->close_section();
+  }
+  f->close_section();
+
+  f->open_array_section("new_weight");
+  for (map<int32_t,uint32_t>::const_iterator p = new_weight.begin(); p != new_weight.end(); ++p) {
+    f->open_object_section("osd");
+    f->dump_int("osd", p->first);
+    f->dump_int("weight", p->second);
+    f->close_section();
+  }
+  f->close_section();
+
+  f->open_array_section("osd_state_xor");
+  for (map<int32_t,uint8_t>::const_iterator p = new_state.begin(); p != new_state.end(); ++p) {
+    f->open_object_section("osd");
+    f->dump_int("osd", p->first);
+    set<string> st;
+    calc_state_set(new_state.find(p->first)->second, st);
+    f->open_array_section("state_xor");
+    for (set<string>::iterator p = st.begin(); p != st.end(); ++p)
+      f->dump_string("state", *p);
+    f->close_section();
+  }
+  f->close_section();
+
+  f->open_array_section("new_pg_temp");
+  for (map<pg_t,vector<int> >::const_iterator p = new_pg_temp.begin();
+       p != new_pg_temp.end();
+       p++) {
+    f->open_object_section("pg");
+    f->dump_stream("pgid") << p->first;
+    f->open_array_section("osds");
+    for (vector<int>::const_iterator q = p->second.begin(); q != p->second.end(); ++q)
+      f->dump_int("osd", *q);
+    f->close_section();
+    f->close_section();    
+  }
+  f->close_section();
+
+  f->open_array_section("new_up_thru");
+  for (map<int32_t,uint32_t>::const_iterator p = new_up_thru.begin(); p != new_up_thru.end(); ++p) {
+    f->open_object_section("osd");
+    f->dump_int("osd", p->first);
+    f->dump_int("up_thru", p->second);
+    f->close_section();
+  }
+  f->close_section();
+
+  f->open_array_section("new_lost");
+  for (map<int32_t,uint32_t>::const_iterator p = new_lost.begin(); p != new_lost.end(); ++p) {
+    f->open_object_section("osd");
+    f->dump_int("osd", p->first);
+    f->dump_int("epoch_lost", p->second);
+    f->close_section();
+  }
+  f->close_section();
+
+  f->open_array_section("new_last_clean_interval");
+  for (map<int32_t,pair<epoch_t,epoch_t> >::const_iterator p = new_last_clean_interval.begin();
+       p != new_last_clean_interval.end();
+       ++p) {
+    f->open_object_section("osd");
+    f->dump_int("osd", p->first);
+    f->dump_int("first", p->second.first);
+    f->dump_int("last", p->second.second);
+    f->close_section();
+  }
+  f->close_section();
+
+  f->open_array_section("new_blacklist");
+  for (map<entity_addr_t,utime_t>::const_iterator p = new_blacklist.begin();
+       p != new_blacklist.end();
+       p++) {
+    stringstream ss;
+    ss << p->first;
+    f->dump_stream(ss.str().c_str()) << p->second;
+  }
+  f->close_section();
+  f->open_array_section("old_blacklist");
+  for (vector<entity_addr_t>::const_iterator p = old_blacklist.begin(); p != old_blacklist.end(); ++p)
+    f->dump_stream("addr") << *p;
+  f->close_section();
+
+  if (cluster_snapshot.size())
+    f->dump_string("cluster_snapshot", cluster_snapshot);
+}
+
+void OSDMap::Incremental::generate_test_instances(list<Incremental*>& o)
+{
+  o.push_back(new Incremental);
+}
 
 // ----------------------------------
 // OSDMap
@@ -551,8 +711,13 @@ void OSDMap::encode(bufferlist& bl, uint64_t features) const
 
 void OSDMap::decode(bufferlist& bl)
 {
-  __u32 n, t;
   bufferlist::iterator p = bl.begin();
+  decode(p);
+}
+
+void OSDMap::decode(bufferlist::iterator& p)
+{
+  __u32 n, t;
   __u16 v;
   ::decode(v, p);
 
@@ -720,6 +885,18 @@ void OSDMap::dump(Formatter *f) const
     f->dump_stream(ss.str().c_str()) << p->second;
   }
   f->close_section();
+}
+
+void OSDMap::generate_test_instances(list<OSDMap*>& o)
+{
+  o.push_back(new OSDMap);
+
+  CephContext *cct = new CephContext(CODE_ENVIRONMENT_UTILITY);
+  o.push_back(new OSDMap);
+  uuid_d fsid;
+  o.back()->build_simple(cct, 1, fsid, 16, 7, 8, 9);
+  o.back()->created = o.back()->modified = utime_t(1, 2);  // fix timestamp
+  delete cct;
 }
 
 string OSDMap::get_flag_string() const
@@ -977,6 +1154,8 @@ void OSDMap::build_simple_crush_map(CephContext *cct, CrushWrapper& crush,
     int rno = crush_add_rule(crush.crush, rule, -1);
     crush.set_rule_name(rno, p->second);
   }
+
+  crush.finalize();
 }
 
 void OSDMap::build_simple_from_conf(CephContext *cct, epoch_t e, uuid_d &fsid,
@@ -1125,6 +1304,7 @@ void OSDMap::build_simple_crush_map_from_conf(CephContext *cct, CrushWrapper& cr
     crush.set_rule_name(rno, p->second);
   }
 
+  crush.finalize();
 }
 
 

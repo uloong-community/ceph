@@ -22,6 +22,7 @@
 #include "osd/OSDMap.h"
 #include "messages/MOSDOp.h"
 
+#include "common/admin_socket.h"
 #include "common/Timer.h"
 
 #include <list>
@@ -329,6 +330,12 @@ struct ObjectOperation {
   void tmap_put(bufferlist& bl) {
     add_data(CEPH_OSD_OP_TMAPPUT, 0, bl.length(), bl);
   }
+  void tmap_get(bufferlist *pbl, int *prval) {
+    add_op(CEPH_OSD_OP_TMAPGET);
+    unsigned p = ops.size() - 1;
+    out_bl[p] = pbl;
+    out_rval[p] = prval;
+  }
   void tmap_get() {
     add_op(CEPH_OSD_OP_TMAPGET);
   }
@@ -393,6 +400,7 @@ class Objecter {
   OSDMap    *osdmap;
   CephContext *cct;
 
+  bool initialized;
  
  private:
   tid_t last_tid;
@@ -423,6 +431,15 @@ class Objecter {
 
   void schedule_tick();
   void tick();
+
+  class RequestStateHook : public AdminSocketHook {
+    Objecter *m_objecter;
+  public:
+    RequestStateHook(Objecter *objecter);
+    bool call(std::string command, bufferlist& out);
+  };
+
+  RequestStateHook *m_request_state_hook;
 
 public:
   /*** track pending operations ***/
@@ -625,7 +642,7 @@ public:
 
   // -- lingering ops --
 
-  struct LingerOp {
+  struct LingerOp : public RefCountedObject {
     uint64_t linger_id;
     object_t oid;
     object_locator_t oloc;
@@ -654,12 +671,19 @@ public:
     // no copy!
     const LingerOp &operator=(const LingerOp& r);
     LingerOp(const LingerOp& o);
+  private:
+    ~LingerOp() {}
   };
 
   struct C_Linger_Ack : public Context {
     Objecter *objecter;
     LingerOp *info;
-    C_Linger_Ack(Objecter *o, LingerOp *l) : objecter(o), info(l) {}
+    C_Linger_Ack(Objecter *o, LingerOp *l) : objecter(o), info(l) {
+      info->get();
+    }
+    ~C_Linger_Ack() {
+      info->put();
+    }
     void finish(int r) {
       objecter->_linger_ack(info, r);
     }
@@ -668,7 +692,12 @@ public:
   struct C_Linger_Commit : public Context {
     Objecter *objecter;
     LingerOp *info;
-    C_Linger_Commit(Objecter *o, LingerOp *l) : objecter(o), info(l) {}
+    C_Linger_Commit(Objecter *o, LingerOp *l) : objecter(o), info(l) {
+      info->get();
+    }
+    ~C_Linger_Commit() {
+      info->put();
+    }
     void finish(int r) {
       objecter->_linger_commit(info, r);
     }
@@ -766,6 +795,7 @@ public:
   Objecter(CephContext *cct_, Messenger *m, MonClient *mc,
 	   OSDMap *om, Mutex& l, SafeTimer& t) : 
     messenger(m), monc(mc), osdmap(om), cct(cct_),
+    initialized(false),
     last_tid(0), client_inc(-1), max_linger_id(0),
     num_unacked(0), num_uncommitted(0),
     global_op_flags(0),
@@ -774,10 +804,13 @@ public:
     last_seen_pgmap_version(0),
     client_lock(l), timer(t),
     logger(NULL), tick_event(NULL),
+    m_request_state_hook(NULL),
     num_homeless_ops(0),
     op_throttler(cct->_conf->objecter_inflight_op_bytes)
   { }
   ~Objecter() {
+    assert(!tick_event);
+    assert(!m_request_state_hook);
     assert(!logger);
   }
 
@@ -813,7 +846,17 @@ private:
   bool is_active() {
     return !(ops.empty() && linger_ops.empty() && poolstat_ops.empty() && statfs_ops.empty());
   }
+
+  /**
+   * Output in-flight requests
+   */
   void dump_active();
+  void dump_requests(Formatter& fmt) const;
+  void dump_ops(Formatter& fmt) const;
+  void dump_linger_ops(Formatter& fmt) const;
+  void dump_pool_ops(Formatter& fmt) const;
+  void dump_pool_stat_ops(Formatter& fmt) const;
+  void dump_statfs_ops(Formatter& fmt) const;
 
   int get_client_incarnation() const { return client_inc; }
   void set_client_incarnation(int inc) { client_inc = inc; }

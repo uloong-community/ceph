@@ -259,8 +259,8 @@ int FileStore::lfn_open(coll_t cid, const hobject_t& oid, int flags, mode_t mode
   r = ::open(path->path(), flags, mode);
   if (r < 0) {
     r = -errno;
-    derr << "error opening file " << path->path() << " with flags="
-	 << flags << " and mode=" << mode << ": " << cpp_strerror(-r) << dendl;
+    dout(10) << "error opening file " << path->path() << " with flags="
+	     << flags << " and mode=" << mode << ": " << cpp_strerror(-r) << dendl;
     return r;
   }
   fd = r;
@@ -640,6 +640,7 @@ FileStore::FileStore(const std::string &base, const std::string &jdev) :
   m_filestore_min_sync_interval(g_conf->filestore_min_sync_interval),
   m_filestore_update_collections(g_conf->filestore_update_collections),
   m_journal_dio(g_conf->journal_dio),
+  m_journal_aio(g_conf->journal_aio),
   m_osd_rollback_to_cluster_snap(g_conf->osd_rollback_to_cluster_snap),
   m_osd_use_stale_snap(g_conf->osd_use_stale_snap),
   m_filestore_queue_max_ops(g_conf->filestore_queue_max_ops),
@@ -763,7 +764,8 @@ int FileStore::open_journal()
 {
   if (journalpath.length()) {
     dout(10) << "open_journal at " << journalpath << dendl;
-    journal = new FileJournal(fsid, &finisher, &sync_cond, journalpath.c_str(), m_journal_dio);
+    journal = new FileJournal(fsid, &finisher, &sync_cond, journalpath.c_str(),
+			      m_journal_dio, m_journal_aio);
     if (journal)
       journal->logger = logger;
   }
@@ -1335,18 +1337,6 @@ int FileStore::_sanity_check_fs()
 	   << "        filestore journal writeahead = true\n"
 	   << TEXT_NORMAL;
     }
-
-    // ext3?
-    struct statfs buf;
-    int r = ::statfs(basedir.c_str(), &buf);
-    if (r == 0 && buf.f_type != 0xEF53 /*EXT3_SUPER_MAGIC*/) {
-      dout(0) << "mount WARNING: not btrfs or ext3; data may be lost" << dendl;
-      cerr << TEXT_YELLOW
-	   << " ** WARNING: not btrfs or ext3.  We don't currently support file systems other\n"
-	   << "             than btrfs and ext3 (data=journal or data=ordered).  Data may be\n"
-	   << "             lost in the event of a crash.\n"
-	   << TEXT_NORMAL;
-    }    
   }
 
   if (!journal) {
@@ -1597,7 +1587,7 @@ int FileStore::mount()
 	uint64_t cp = snaps.back();
 	dout(10) << " most recent snap from " << snaps << " is " << cp << dendl;
 	
-	if (cp != curr_seq) {
+	if (curr_seq && cp != curr_seq) {
 	  if (!m_osd_use_stale_snap) { 
 	    derr << "ERROR: current/ volume data version is not equal to snapshotted version." << dendl;
 	    derr << "Current version " << curr_seq << ", last snap " << cp << dendl;
@@ -2016,6 +2006,11 @@ int FileStore::queue_transactions(Sequencer *posr, list<Transaction*> &tls,
 				  Context *onreadable, Context *ondisk,
 				  Context *onreadable_sync)
 {
+  if (g_conf->filestore_blackhole) {
+    dout(0) << "queue_transactions filestore_blackhole = TRUE, dropping transaction" << dendl;
+    return 0;
+  }
+
   // set up the sequencer
   OpSequencer *osr;
   if (!posr)
@@ -2736,14 +2731,10 @@ int FileStore::_clone(coll_t cid, const hobject_t& oldoid, const hobject_t& newo
     r = n;
     goto out;
   }
-  if (btrfs)
-    r = ::ioctl(n, BTRFS_IOC_CLONE, o);
-  else {
-    struct stat st;
-    ::fstat(o, &st);
-    dout(10) << "clone " << cid << "/" << oldoid << " -> " << cid << "/" << newoid << " READ+WRITE" << dendl;
-    r = _do_clone_range(o, n, 0, st.st_size, 0);
-  }
+
+  struct stat st;
+  ::fstat(o, &st);
+  r = _do_clone_range(o, n, 0, st.st_size, 0);
   if (r < 0)
     r = -errno;
 
@@ -2752,7 +2743,7 @@ int FileStore::_clone(coll_t cid, const hobject_t& oldoid, const hobject_t& newo
   TEMP_FAILURE_RETRY(::close(o));
  out2:
   dout(10) << "clone " << cid << "/" << oldoid << " -> " << cid << "/" << newoid << " = " << r << dendl;
-  return 0;
+  return r;
 }
 
 int FileStore::_do_clone_range(int from, int to, uint64_t srcoff, uint64_t len, uint64_t dstoff)
@@ -3264,6 +3255,16 @@ void FileStore::_flush_op_queue()
 void FileStore::flush()
 {
   dout(10) << "flush" << dendl;
+
+  if (g_conf->filestore_blackhole) {
+    // wait forever
+    Mutex lock("FileStore::flush::lock");
+    Cond cond;
+    lock.Lock();
+    while (true)
+      cond.Wait(lock);
+    assert(0);
+  }
  
   if (m_filestore_journal_writeahead) {
     if (journal)

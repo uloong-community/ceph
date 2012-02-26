@@ -405,6 +405,9 @@ int SimpleMessenger::shutdown()
     dispatch_queue.cond.Signal();
     dispatch_queue.lock.Unlock();
   }
+
+  mark_down_all();
+
   return 0;
 }
 
@@ -726,6 +729,8 @@ int SimpleMessenger::Pipe::accept()
 	     << dendl;
     
     msgr->lock.Lock();
+    if (msgr->dispatch_queue.stop)
+      goto shutting_down;
 
     // note peer's type, flags
     set_peer_type(connect.host_type);
@@ -763,6 +768,9 @@ int SimpleMessenger::Pipe::accept()
       goto reply;
     }
     msgr->lock.Lock();
+    if (msgr->dispatch_queue.stop)
+      goto shutting_down;
+
     
     // existing?
     if (msgr->rank_pipe.count(peer_addr)) {
@@ -943,6 +951,8 @@ int SimpleMessenger::Pipe::accept()
   ldout(msgr->cct,10) << "accept features " << connection_state->get_features() << dendl;
 
   // ok!
+  if (msgr->dispatch_queue.stop)
+    goto shutting_down;
   register_pipe();
   msgr->lock.Unlock();
 
@@ -982,14 +992,24 @@ int SimpleMessenger::Pipe::accept()
 
  fail_unlocked:
   pipe_lock.Lock();
-  bool queued = is_queued();
-  if (queued)
-    state = STATE_CONNECTING;
-  else
-    state = STATE_CLOSED;
+  {
+    bool queued = is_queued();
+    if (queued && state != STATE_CLOSED)
+      state = STATE_CONNECTING;
+    else
+      state = STATE_CLOSED;
+    fault();
+    if (queued)
+      start_writer();
+  }
+  pipe_lock.Unlock();
+  return -1;
+
+ shutting_down:
+  msgr->lock.Unlock();
+  pipe_lock.Lock();
+  state = STATE_CLOSED;
   fault();
-  if (queued)
-    start_writer();
   pipe_lock.Unlock();
   return -1;
 }
@@ -1752,7 +1772,7 @@ void SimpleMessenger::Pipe::writer()
 	m->set_connection(connection_state->get());
 
 	// encode and copy out of *m
-	m->encode(msgr->cct);
+	m->encode(connection_state->get_features(), !msgr->cct->_conf->ms_nocrc);
 
         ldout(msgr->cct,20) << "writer sending " << m->get_seq() << " " << m << dendl;
 	int rc = write_message(m);
@@ -1868,6 +1888,8 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
   unsigned data_len, data_off;
   int aborted;
   Message *message;
+  utime_t recv_stamp = ceph_clock_now(msgr->cct);
+  bool waited_on_throttle = false;
 
   uint64_t message_size = header.front_len + header.middle_len + header.data_len;
   if (message_size) {
@@ -1875,7 +1897,7 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
       ldout(msgr->cct,10) << "reader wants " << message_size << " from policy throttler "
 	       << policy.throttler->get_current() << "/"
 	       << policy.throttler->get_max() << dendl;
-      policy.throttler->get(message_size);
+      waited_on_throttle = policy.throttler->get(message_size);
     }
 
     // throttle total bytes waiting for dispatch.  do this _after_ the
@@ -1885,7 +1907,12 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
     ldout(msgr->cct,10) << "reader wants " << message_size << " from dispatch throttler "
 	     << msgr->dispatch_throttler.get_current() << "/"
 	     << msgr->dispatch_throttler.get_max() << dendl;
-    msgr->dispatch_throttler.get(message_size);
+    waited_on_throttle |= msgr->dispatch_throttler.get(message_size);
+  }
+
+  utime_t throttle_wait;
+  if (waited_on_throttle) {
+    throttle_wait = ceph_clock_now(msgr->cct) - recv_stamp;
   }
 
   // read front
@@ -1992,6 +2019,9 @@ int SimpleMessenger::Pipe::read_message(Message **pm)
   // store reservation size in message, so we don't get confused
   // by messages entering the dispatch queue through other paths.
   message->set_dispatch_throttle_size(message_size);
+
+  message->set_recv_stamp(recv_stamp);
+  message->set_throttle_wait(throttle_wait);
 
   *pm = message;
   return 0;
@@ -2636,6 +2666,10 @@ void SimpleMessenger::wait()
     wait_cond.Wait(lock);
     ldout(cct,10) << "wait: woke up" << dendl;
   }
+
+  ldout(cct,10) << "wait: join dispatch thread" << dendl;
+  dispatch_thread.join();
+
   ldout(cct,10) << "wait: everything stopped" << dendl;
   lock.Unlock();
   
