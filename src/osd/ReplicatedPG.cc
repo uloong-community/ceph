@@ -1535,10 +1535,10 @@ void ReplicatedPG::remove_watchers_and_notifies()
     for (map<entity_name_t, OSD::Session *>::iterator witer = obc->watchers.begin();
 	 witer != obc->watchers.end();
 	 remove_watcher(obc, (witer++)->first)) ;
-    for (map<entity_name_t, Context *>::iterator iter = obc->unconnected_watchers.begin();
+    for (map<entity_name_t,Watch::C_WatchTimeout*>::iterator iter = obc->unconnected_watchers.begin();
 	 iter != obc->unconnected_watchers.end();
 	 ) {
-      map<entity_name_t, Context *>::iterator i = iter++;
+      map<entity_name_t,Watch::C_WatchTimeout*>::iterator i = iter++;
       unregister_unconnected_watcher(obc, i->first);
     }
     for (map<Watch::Notification *, bool>::iterator niter = obc->notifs.begin();
@@ -1945,15 +1945,22 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
         }
 	if (op.extent.truncate_seq > seq) {
 	  // write arrives before trimtrunc
-	  dout(10) << " truncate_seq " << op.extent.truncate_seq << " > current " << seq
-		   << ", truncating to " << op.extent.truncate_size << dendl;
-	  t.truncate(coll, soid, op.extent.truncate_size);
-	  oi.truncate_seq = op.extent.truncate_seq;
-	  oi.truncate_size = op.extent.truncate_size;
-	  if (op.extent.truncate_size != oi.size) {
-	    ctx->delta_stats.num_bytes -= oi.size;
-	    ctx->delta_stats.num_bytes += op.extent.truncate_size;
-	    oi.size = op.extent.truncate_size;
+	  if (obs.exists) {
+	    dout(10) << " truncate_seq " << op.extent.truncate_seq << " > current " << seq
+		     << ", truncating to " << op.extent.truncate_size << dendl;
+	    t.truncate(coll, soid, op.extent.truncate_size);
+	    oi.truncate_seq = op.extent.truncate_seq;
+	    oi.truncate_size = op.extent.truncate_size;
+	    if (op.extent.truncate_size != oi.size) {
+	      ctx->delta_stats.num_bytes -= oi.size;
+	      ctx->delta_stats.num_bytes += op.extent.truncate_size;
+	      oi.size = op.extent.truncate_size;
+	    }
+	  } else {
+	    dout(10) << " truncate_seq " << op.extent.truncate_seq << " > current " << seq
+		     << ", but object is new" << dendl;
+	    oi.truncate_seq = op.extent.truncate_seq;
+	    oi.truncate_size = op.extent.truncate_size;
 	  }
 	}
 	bufferlist nbl;
@@ -2229,6 +2236,11 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
 	  assert(bp.end());
 	}
 
+	if (g_conf->osd_tmapput_sets_uses_tmap) {
+	  assert(g_conf->osd_auto_upgrade_tmap);
+	  oi.uses_tmap = true;
+	}
+
 	// write it
 	vector<OSDOp> nops(1);
 	OSDOp& newop = nops[0];
@@ -2402,7 +2414,212 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
       }
       break;
 
+      // OMAP Read ops
+    case CEPH_OSD_OP_OMAPGETKEYS:
+      {
+	string start_after;
+	uint64_t max_return;
+	::decode(start_after, bp);
+	::decode(max_return, bp);
+	set<string> out_set;
 
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  dout(20) << "CEPH_OSD_OP_OMAPGETKEYS: "
+		   << " Reading " << oi.soid << " omap from tmap" << dendl;
+	  map<string, bufferlist> vals;
+	  bufferlist header;
+	  int r = _get_tmap(ctx, &vals, &header);
+	  if (r == 0) {
+	    map<string, bufferlist>::iterator iter =
+	      vals.upper_bound(start_after);
+	    for (uint64_t i = 0;
+		 i < max_return && iter != vals.end();
+		 ++i, iter++) {
+	      out_set.insert(iter->first);
+	    }
+	    ::encode(out_set, osd_op.outdata);
+	    break;
+	  }
+	  dout(10) << "failed, reading from omap" << dendl;
+	  // No valid tmap, use omap
+	}
+
+	{
+	  ObjectMap::ObjectMapIterator iter = osd->store->get_omap_iterator(
+	    coll, soid
+	    );
+	  assert(iter);
+	  iter->upper_bound(start_after);
+	  for (uint64_t i = 0;
+	       i < max_return && iter->valid();
+	       ++i, iter->next()) {
+	    out_set.insert(iter->key());
+	  }
+	}
+	::encode(out_set, osd_op.outdata);
+      }
+      break;
+    case CEPH_OSD_OP_OMAPGETVALS:
+      {
+	string start_after;
+	uint64_t max_return;
+	string filter_prefix;
+	::decode(start_after, bp);
+	::decode(max_return, bp);
+	::decode(filter_prefix, bp);
+	map<string, bufferlist> out_set;
+
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  dout(20) << "CEPH_OSD_OP_OMAPGETVALS: "
+		   << " Reading " << oi.soid << " omap from tmap" << dendl;
+	  map<string, bufferlist> vals;
+	  bufferlist header;
+	  int r = _get_tmap(ctx, &vals, &header);
+	  if (r == 0) {
+	    map<string, bufferlist>::iterator iter = vals.upper_bound(start_after);
+	    if (filter_prefix > start_after) iter = vals.lower_bound(filter_prefix);
+	    for (uint64_t i = 0;
+		 i < max_return && iter != vals.end() &&
+		   iter->first.substr(0, filter_prefix.size()) == filter_prefix;
+		 ++i, iter++) {
+	      out_set.insert(*iter);
+	    }
+	    ::encode(out_set, osd_op.outdata);
+	    break;
+	  }
+	  // No valid tmap, use omap
+	  dout(10) << "failed, reading from omap" << dendl;
+	}
+
+	{
+	  ObjectMap::ObjectMapIterator iter = osd->store->get_omap_iterator(
+	    coll, soid
+	    );
+	  assert(iter);
+	  iter->upper_bound(start_after);
+	  if (filter_prefix >= start_after) iter->lower_bound(filter_prefix);
+	  for (uint64_t i = 0;
+	       i < max_return && iter->valid() &&
+		 iter->key().substr(0, filter_prefix.size()) == filter_prefix;
+	       ++i, iter->next()) {
+	    dout(20) << "Found key " << iter->key() << dendl;
+	    out_set.insert(make_pair(iter->key(), iter->value()));
+	  }
+	}
+	::encode(out_set, osd_op.outdata);
+      }
+      break;
+    case CEPH_OSD_OP_OMAPGETHEADER:
+      {
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  dout(20) << "CEPH_OSD_OP_OMAPGETHEADER: "
+		   << " Reading " << oi.soid << " omap from tmap" << dendl;
+	  map<string, bufferlist> vals;
+	  bufferlist header;
+	  int r = _get_tmap(ctx, &vals, &header);
+	  if (r == 0) {
+	    osd_op.outdata.claim(header);
+	    break;
+	  }
+	  // No valid tmap, fall through to omap
+	  dout(10) << "failed, reading from omap" << dendl;
+	}
+	osd->store->omap_get_header(coll, soid, &osd_op.outdata);
+      }
+      break;
+    case CEPH_OSD_OP_OMAPGETVALSBYKEYS:
+      {
+	set<string> keys_to_get;
+	::decode(keys_to_get, bp);
+	map<string, bufferlist> out;
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  dout(20) << "CEPH_OSD_OP_OMAPGET: "
+		   << " Reading " << oi.soid << " omap from tmap" << dendl;
+	  map<string, bufferlist> vals;
+	  bufferlist header;
+	  int r = _get_tmap(ctx, &vals, &header);
+	  if (r == 0) {
+	    for (set<string>::iterator iter = keys_to_get.begin();
+		 iter != keys_to_get.end();
+		 iter++) {
+	      if (vals.count(*iter)) {
+		out.insert(*(vals.find(*iter)));
+	      }
+	    }
+	    ::encode(out, osd_op.outdata);
+	    break;
+	  }
+	  // No valid tmap, use omap
+	  dout(10) << "failed, reading from omap" << dendl;
+	}
+	osd->store->omap_get_values(coll, soid, keys_to_get, &out);
+	::encode(out, osd_op.outdata);
+      }
+      break;
+
+      // OMAP Write ops
+    case CEPH_OSD_OP_OMAPSETVALS:
+      {
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  _copy_up_tmap(ctx);
+	}
+	if (!obs.exists) {
+	  ctx->delta_stats.num_objects++;
+	  obs.exists = true;
+	}
+	t.touch(coll, soid);
+	map<string, bufferlist> to_set;
+	::decode(to_set, bp);
+	dout(20) << "setting vals: " << dendl;
+	for (map<string, bufferlist>::iterator i = to_set.begin();
+	     i != to_set.end();
+	     ++i) {
+	  dout(20) << "\t" << i->first << dendl;
+	}
+	t.omap_setkeys(coll, soid, to_set);
+      }
+      break;
+    case CEPH_OSD_OP_OMAPSETHEADER:
+      {
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  _copy_up_tmap(ctx);
+	}
+	if (!obs.exists) {
+	  ctx->delta_stats.num_objects++;
+	  obs.exists = true;
+	}
+	t.touch(coll, soid);
+	t.omap_setheader(coll, soid, osd_op.indata);
+      }
+      break;
+    case CEPH_OSD_OP_OMAPCLEAR:
+      {
+	if (!obs.exists) {
+	  result = -ENOENT;
+	  break;
+	}
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  _copy_up_tmap(ctx);
+	}
+	t.touch(coll, soid);
+	t.omap_clear(coll, soid);
+      }
+      break;
+    case CEPH_OSD_OP_OMAPRMKEYS:
+      {
+	if (!obs.exists) {
+	  result = -ENOENT;
+	  break;
+	}
+	if (oi.uses_tmap && g_conf->osd_auto_upgrade_tmap) {
+	  _copy_up_tmap(ctx);
+	}
+	t.touch(coll, soid);
+	set<string> to_rm;
+	::decode(to_rm, bp);
+	t.omap_rmkeys(coll, soid, to_rm);
+      }
+      break;
     default:
       dout(1) << "unrecognized osd op " << op.op
 	      << " " << ceph_osd_op_name(op.op)
@@ -2419,6 +2636,44 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
       break;
   }
   return result;
+}
+
+int ReplicatedPG::_get_tmap(OpContext *ctx,
+			    map<string, bufferlist> *out,
+			    bufferlist *header)
+{
+  vector<OSDOp> nops(1);
+  OSDOp &newop = nops[0];
+  newop.op.op = CEPH_OSD_OP_TMAPGET;
+  do_osd_ops(ctx, nops);
+  try {
+    bufferlist::iterator i = newop.outdata.begin();
+    ::decode(*header, i);
+    ::decode(*out, i);
+  } catch (...) {
+    dout(20) << "unsuccessful at decoding tmap for " << ctx->new_obs.oi.soid
+	     << dendl;
+    return -EINVAL;
+  }
+  dout(20) << "successful at decoding tmap for " << ctx->new_obs.oi.soid
+	   << dendl;
+  return 0;
+}
+
+int ReplicatedPG::_copy_up_tmap(OpContext *ctx)
+{
+  dout(20) << "copying up tmap for " << ctx->new_obs.oi.soid << dendl;
+  ctx->new_obs.oi.uses_tmap = false;
+  map<string, bufferlist> vals;
+  bufferlist header;
+  int r = _get_tmap(ctx, &vals, &header);
+  if (r < 0)
+    return 0;
+  ctx->op_t.omap_setkeys(coll, ctx->new_obs.oi.soid,
+			 vals);
+  ctx->op_t.omap_setheader(coll, ctx->new_obs.oi.soid,
+			   header);
+  return 0;
 }
 
 inline int ReplicatedPG::_delete_head(OpContext *ctx)
@@ -2732,7 +2987,7 @@ void ReplicatedPG::do_osd_op_effects(OpContext *ctx)
 	session->get();
 	session->watches[obc] = get_osdmap()->object_locator_to_pg(soid.oid, obc->obs.oi.oloc);
       }
-      map<entity_name_t, Context *>::iterator un_iter =
+      map<entity_name_t,Watch::C_WatchTimeout*>::iterator un_iter =
 	obc->unconnected_watchers.find(entity);
       if (un_iter != obc->unconnected_watchers.end()) {
 	unregister_unconnected_watcher(obc, un_iter->first);
@@ -3411,10 +3666,10 @@ void ReplicatedPG::register_unconnected_watcher(void *_obc,
   pgid.set_ps(obc->obs.oi.soid.hash);
   get();
   obc->ref++;
-  Context *cb = new Watch::C_WatchTimeout(osd,
-					  static_cast<void *>(obc),
-					  this,
-					  entity, expire);
+  Watch::C_WatchTimeout *cb = new Watch::C_WatchTimeout(osd,
+							static_cast<void *>(obc),
+							this,
+							entity, expire);
   osd->watch_timer.add_event_at(expire, cb);
   obc->unconnected_watchers[entity] = cb;
 }
@@ -3424,6 +3679,14 @@ void ReplicatedPG::handle_watch_timeout(void *_obc,
 					utime_t expire)
 {
   ObjectContext *obc = static_cast<ObjectContext *>(_obc);
+
+  if (obc->unconnected_watchers.count(entity) == 0 ||
+      obc->unconnected_watchers[entity]->expire != expire) {
+    dout(10) << "handle_watch_timeout must have raced, no/wrong unconnected_watcher " << entity << dendl;
+    put_object_context(obc);
+    return;
+  }
+
   obc->unconnected_watchers.erase(entity);
   obc->obs.oi.watchers.erase(entity);
 
@@ -3477,6 +3740,17 @@ ReplicatedPG::ObjectContext *ReplicatedPG::_lookup_object_context(const hobject_
   return NULL;
 }
 
+ReplicatedPG::ObjectContext *ReplicatedPG::create_object_context(const object_info_t& oi,
+								 SnapSetContext *ssc)
+{
+  ObjectContext *obc = new ObjectContext(oi, false, ssc);
+  dout(10) << "create_object_context " << obc << " " << oi.soid << " " << obc->ref << dendl;
+  register_object_context(obc);
+  populate_obc_watchers(obc);
+  obc->ref++;
+  return obc;
+}
+
 ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const hobject_t& soid,
 							      const object_locator_t& oloc,
 							      bool can_create)
@@ -3494,36 +3768,34 @@ ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const hobject_t& s
     if (r < 0) {
       if (!can_create)
 	return NULL;   // -ENOENT!
+
+      // new object.
       object_info_t oi(soid, oloc);
-      obc = new ObjectContext(oi, false, NULL);
+      SnapSetContext *ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, true);
+      return create_object_context(oi, ssc);
     }
-    else {
-      object_info_t oi(bv);
 
-      // if the on-disk oloc is bad/undefined, set up the pool value
-      if (oi.oloc.get_pool() < 0) {
-	oi.oloc.pool = info.pgid.pool();
-	oi.oloc.preferred = info.pgid.preferred();
-      }
+    object_info_t oi(bv);
 
-      SnapSetContext *ssc = NULL;
-      if (can_create)
-	ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, true);
-      obc = new ObjectContext(oi, true, ssc);
+    // if the on-disk oloc is bad/undefined, set up the pool value
+    if (oi.oloc.get_pool() < 0) {
+      oi.oloc.pool = info.pgid.pool();
+      oi.oloc.preferred = info.pgid.preferred();
     }
+
+    SnapSetContext *ssc = NULL;
+    if (can_create)
+      ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, true);
+    obc = new ObjectContext(oi, true, ssc);
+    obc->obs.oi.decode(bv);
+    obc->obs.exists = true;
+
     register_object_context(obc);
 
     if (can_create && !obc->ssc)
       obc->ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, true);
 
-    if (r >= 0) {
-      obc->obs.oi.decode(bv);
-      obc->obs.exists = true;
-
-      populate_obc_watchers(obc);
-    } else {
-      obc->obs.exists = false;
-    }
+    populate_obc_watchers(obc);
     dout(10) << "get_object_context " << obc << " " << soid << " 0 -> 1 read " << obc->obs.oi << dendl;
   }
   obc->ref++;
@@ -3712,6 +3984,15 @@ void ReplicatedPG::add_object_context_to_pg_stat(ObjectContext *obc, pg_stat_t *
   pgstat->stats.sum.add(stat);
   if (oi.category.length())
     pgstat->stats.cat_sum[oi.category].add(stat);
+}
+
+ReplicatedPG::SnapSetContext *ReplicatedPG::create_snapset_context(const object_t& oid)
+{
+  SnapSetContext *ssc = new SnapSetContext(oid);
+  dout(10) << "create_snapset_context " << ssc << " " << ssc->oid << dendl;
+  register_snapset_context(ssc);
+  ssc->ref++;
+  return ssc;
 }
 
 ReplicatedPG::SnapSetContext *ReplicatedPG::get_snapset_context(const object_t& oid,
@@ -4187,6 +4468,7 @@ int ReplicatedPG::pull(const hobject_t& soid, eversion_t v)
   recovery_info.version = v;
   ObjectRecoveryProgress progress;
   progress.data_complete = false;
+  progress.omap_complete = false;
   progress.data_recovered_to = 0;
   progress.first = true;
   assert(!pulling.count(soid));
@@ -4308,6 +4590,7 @@ void ReplicatedPG::push_start(
   pi.recovery_progress.first = true;
   pi.recovery_progress.data_recovered_to = 0;
   pi.recovery_progress.data_complete = 0;
+  pi.recovery_progress.omap_complete = 0;
 
   ObjectRecoveryProgress new_progress;
   send_push(peer, pi.recovery_info, pi.recovery_progress, &new_progress);
@@ -4350,12 +4633,15 @@ void ReplicatedPG::submit_push_data(
   bool first,
   const interval_set<uint64_t> &intervals_included,
   bufferlist data_included,
+  bufferlist omap_header,
   map<string, bufferptr> &attrs,
+  map<string, bufferlist> &omap_entries,
   ObjectStore::Transaction *t)
 {
   if (first) {
     t->remove(coll_t::TEMP_COLL, recovery_info.soid);
     t->touch(coll_t::TEMP_COLL, recovery_info.soid);
+    t->omap_setheader(coll_t::TEMP_COLL, recovery_info.soid, omap_header);
   }
   uint64_t off = 0;
   for (interval_set<uint64_t>::const_iterator p = intervals_included.begin();
@@ -4368,6 +4654,8 @@ void ReplicatedPG::submit_push_data(
     off += p.get_len();
   }
 
+  t->omap_setkeys(coll_t::TEMP_COLL, recovery_info.soid,
+		  omap_entries);
   t->setattrs(coll_t::TEMP_COLL, recovery_info.soid,
 	      attrs);
 }
@@ -4376,8 +4664,7 @@ void ReplicatedPG::submit_push_complete(ObjectRecoveryInfo &recovery_info,
 					ObjectStore::Transaction *t)
 {
   remove_object_with_snap_hardlinks(*t, recovery_info.soid);
-  t->collection_add(coll, coll_t::TEMP_COLL, recovery_info.soid);
-  t->collection_remove(coll_t::TEMP_COLL, recovery_info.soid);
+  t->collection_move(coll, coll_t::TEMP_COLL, recovery_info.soid);
   for (map<hobject_t, interval_set<uint64_t> >::const_iterator p =
 	 recovery_info.clone_subset.begin();
        p != recovery_info.clone_subset.end();
@@ -4454,7 +4741,7 @@ void ReplicatedPG::handle_pull_response(OpRequest *op)
   bufferlist data;
   m->claim_data(data);
   interval_set<uint64_t> data_included = m->data_included;
-  dout(10) << "handle_pull_response"
+  dout(10) << "handle_pull_response "
 	   << m->recovery_info
 	   << m->recovery_progress
 	   << " data.size() is " << data.length()
@@ -4520,33 +4807,31 @@ void ReplicatedPG::handle_pull_response(OpRequest *op)
 
   bool complete = pi.is_complete();
 
-  if (complete && !pi.recovery_progress.data_complete) {
-    dout(0) << " uh oh, we reached EOF on peer before we got everything we wanted"
-	    << dendl;
-    _failed_push(op);
-    return;
-  }
-
   ObjectStore::Transaction *t = new ObjectStore::Transaction;
   Context *onreadable = 0;
   Context *onreadable_sync = 0;
   submit_push_data(pi.recovery_info, first,
-		   data_included, data, m->attrset,
+		   data_included, data,
+		   m->omap_header,
+		   m->attrset,
+		   m->omap_entries,
 		   t);
 
   if (complete) {
     submit_push_complete(pi.recovery_info, t);
 
-    ObjectContext *obc = get_object_context(hoid,
-					    pi.recovery_info.oi.oloc,
-					    true);
-    obc->ondisk_write_lock();
-    obc->obs.exists = true;
-    obc->obs.oi = pi.recovery_info.oi;
-
+    SnapSetContext *ssc;
     if (hoid.snap == CEPH_NOSNAP || hoid.snap == CEPH_SNAPDIR) {
-      obc->ssc->snapset = pi.recovery_info.ss;
+      ssc = create_snapset_context(hoid.oid);
+      ssc->snapset = pi.recovery_info.ss;
+    } else {
+      ssc = get_snapset_context(hoid.oid, hoid.get_key(), hoid.hash, false);
+      assert(ssc);
     }
+    ObjectContext *obc = create_object_context(pi.recovery_info.oi, ssc);
+    obc->obs.exists = true;
+
+    obc->ondisk_write_lock();
 
     onreadable = new C_OSD_AppliedRecoveredObject(this, t, obc);
     onreadable_sync = new C_OSD_OndiskWriteUnlock(obc);
@@ -4592,7 +4877,8 @@ void ReplicatedPG::handle_push(OpRequest *op)
   bufferlist data;
   m->claim_data(data);
   bool first = m->current_progress.first;
-  bool complete = m->recovery_progress.data_complete;
+  bool complete = m->recovery_progress.data_complete &&
+    m->recovery_progress.omap_complete;
   ObjectStore::Transaction *t = new ObjectStore::Transaction;
   Context *onreadable = new ObjectStore::C_DeleteTransaction(t);
   Context *onreadable_sync = 0;
@@ -4600,7 +4886,9 @@ void ReplicatedPG::handle_push(OpRequest *op)
 		   first,
 		   m->data_included,
 		   data,
+		   m->omap_header,
 		   m->attrset,
+		   m->omap_entries,
 		   t);
   if (complete)
     submit_push_complete(m->recovery_info,
@@ -4646,6 +4934,7 @@ int ReplicatedPG::send_push(int peer,
   subop->ops[0].op.op = CEPH_OSD_OP_PUSH;
 
   if (progress.first) {
+    osd->store->omap_get_header(coll, recovery_info.soid, &subop->omap_header);
     osd->store->getattrs(coll, recovery_info.soid, subop->attrset);
 
     // Debug
@@ -4666,10 +4955,28 @@ int ReplicatedPG::send_push(int peer,
     new_progress.first = false;
   }
 
+  uint64_t available = g_conf->osd_recovery_max_chunk;
+  if (!progress.omap_complete) {
+    ObjectMap::ObjectMapIterator iter =
+      osd->store->get_omap_iterator(coll,
+				    recovery_info.soid);
+    for (iter->upper_bound(progress.omap_recovered_to);
+	 iter->valid();
+	 iter->next()) {
+      if (available < (iter->key().size() + iter->value().length()))
+	break;
+      subop->omap_entries.insert(make_pair(iter->key(), iter->value()));
+      available -= (iter->key().size() + iter->value().length());
+    }
+    if (!iter->valid())
+      new_progress.omap_complete = true;
+    else
+      new_progress.omap_recovered_to = iter->key();
+  }
 
   subop->data_included.span_of(recovery_info.copy_subset,
 			       progress.data_recovered_to,
-			       g_conf->osd_recovery_max_chunk);
+			       available);
 
   for (interval_set<uint64_t>::iterator p = subop->data_included.begin();
        p != subop->data_included.end();
@@ -4884,8 +5191,6 @@ void ReplicatedPG::_applied_recovered_object(ObjectStore::Transaction *t, Object
 {
   lock();
   dout(10) << "_applied_recovered_object " << *obc << dendl;
-  if (is_primary())
-    populate_obc_watchers(obc);
   put_object_context(obc);
   unlock();
   delete t;
@@ -5404,6 +5709,13 @@ int ReplicatedPG::start_recovery_ops(int max, RecoveryCtx *prctx)
     return started;
   }
 
+  if (missing.num_missing() > 0) {
+    // this shouldn't happen!
+    osd->clog.error() << info.pgid << " recovery ending with " << missing.num_missing()
+		      << ": " << missing.missing << "\n";
+    return started;
+  }
+
   handle_recovery_complete(prctx);
 
   return 0;
@@ -5461,48 +5773,11 @@ int ReplicatedPG::recover_primary(int max)
     if (latest) {
       switch (latest->op) {
       case pg_log_entry_t::CLONE:
-	{
-	  // is this a clone operation that we can do locally?
-	  if (missing.is_missing(head) &&
-	      missing.have_old(head) == latest->prior_version) {
-	    dout(10) << "recover_primary cloning " << head << " v" << latest->prior_version
-		     << " to " << soid << " v" << latest->version
-		     << " snaps " << latest->snaps << dendl;
-	    ObjectStore::Transaction *t = new ObjectStore::Transaction;
-
-	    // NOTE: we know headobc exists on disk, and the oloc will be loaded with it, so
-	    // it is safe to pass in a blank one here.
-	    ObjectContext *headobc = get_object_context(head, OLOC_BLANK, false);
-
-	    object_info_t oi(headobc->obs.oi);
-	    oi.soid = soid;
-	    oi.version = latest->version;
-	    oi.prior_version = latest->prior_version;
-	    bufferlist::iterator i = latest->snaps.begin();
-	    ::decode(oi.snaps, i);
-	    assert(oi.snaps.size() > 0);
-	    oi.copy_user_bits(headobc->obs.oi);
-
-	    ObjectContext *clone_obc = new ObjectContext(oi, true, NULL);
-	    clone_obc->get();
-	    clone_obc->ondisk_write_lock();
-	    clone_obc->ssc = get_snapset_context(soid.oid, soid.get_key(), soid.hash, true);
-	    register_object_context(clone_obc);
-
-	    _make_clone(*t, head, soid, &clone_obc->obs.oi);
-
-	    Context *onreadable = new C_OSD_AppliedRecoveredObject(this, t, clone_obc);
-	    Context *onreadable_sync = new C_OSD_OndiskWriteUnlock(clone_obc);
-	    int tr = osd->store->queue_transaction(&osr, t, onreadable, NULL, onreadable_sync);
-	    assert(tr == 0);
-
-	    put_object_context(headobc);
-
-	    missing.got(latest->soid, latest->version);
-	    missing_loc.erase(latest->soid);
-	    continue;
-	  }
-	}
+	/*
+	 * Handling for this special case removed for now, until we
+	 * can correctly construct an accurate SnapSet from the old
+	 * one.
+	 */
 	break;
 
       case pg_log_entry_t::LOST_REVERT:

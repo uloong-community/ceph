@@ -37,7 +37,7 @@ host_triplet = @host@
 target_triplet = @target@
 subdir = src/ocf
 DIST_COMMON = $(srcdir)/Makefile.am $(srcdir)/Makefile.in \
-	$(srcdir)/ceph.in
+	$(srcdir)/ceph.in $(srcdir)/rbd.in
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/m4/acx_pthread.m4 \
 	$(top_srcdir)/configure.ac
@@ -45,7 +45,7 @@ am__configure_deps = $(am__aclocal_m4_deps) $(CONFIGURE_DEPENDENCIES) \
 	$(ACLOCAL_M4)
 mkinstalldirs = $(install_sh) -d
 CONFIG_HEADER = $(top_builddir)/src/acconfig.h
-CONFIG_CLEAN_FILES = ceph
+CONFIG_CLEAN_FILES = ceph rbd
 CONFIG_CLEAN_VPATH_FILES =
 am__vpath_adj_setup = srcdirstrip=`echo "$(srcdir)" | sed 's|.|.|g'`;
 am__vpath_adj = case $$p in \
@@ -250,7 +250,7 @@ EXTRA_DIST = ceph.in Makefile.in
 
 # The ceph provider directory
 @WITH_OCF_TRUE@radir = $(ocfdir)/resource.d/$(PACKAGE_NAME)
-@WITH_OCF_TRUE@ra_SCRIPTS = ceph
+@WITH_OCF_TRUE@ra_SCRIPTS = ceph rbd
 all: all-am
 
 .SUFFIXES:
@@ -285,6 +285,8 @@ $(ACLOCAL_M4):  $(am__aclocal_m4_deps)
 	cd $(top_builddir) && $(MAKE) $(AM_MAKEFLAGS) am--refresh
 $(am__aclocal_m4_deps):
 ceph: $(top_builddir)/config.status $(srcdir)/ceph.in
+	cd $(top_builddir) && $(SHELL) ./config.status $(subdir)/$@
+rbd: $(top_builddir)/config.status $(srcdir)/rbd.in
 	cd $(top_builddir) && $(SHELL) ./config.status $(subdir)/$@
 install-raSCRIPTS: $(ra_SCRIPTS)
 	@$(NORMAL_INSTALL)

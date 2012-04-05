@@ -25,7 +25,7 @@
 
 class MOSDSubOp : public Message {
 
-  static const int HEAD_VERSION = 4;
+  static const int HEAD_VERSION = 6;
   static const int COMPAT_VERSION = 1;
 
 public:
@@ -80,6 +80,9 @@ public:
   // reflects progress before current push
   ObjectRecoveryProgress current_progress;
 
+  map<string,bufferlist> omap_entries;
+  bufferlist omap_header;
+
   virtual void decode_payload() {
     bufferlist::iterator p = payload.begin();
     ::decode(map_epoch, p);
@@ -126,6 +129,10 @@ public:
       ::decode(recovery_progress, p);
       ::decode(current_progress, p);
     }
+    if (header.version >= 5)
+      ::decode(omap_entries, p);
+    if (header.version >= 6)
+      ::decode(omap_header, p);
   }
 
   virtual void encode_payload(uint64_t features) {
@@ -168,6 +175,8 @@ public:
     ::encode(recovery_info, payload);
     ::encode(recovery_progress, payload);
     ::encode(current_progress, payload);
+    ::encode(omap_entries, payload);
+    ::encode(omap_header, payload);
   }
 
   MOSDSubOp()

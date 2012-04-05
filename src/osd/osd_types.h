@@ -238,6 +238,8 @@ struct pg_t {
   int print(char *o, int maxlen) const;
   bool parse(const char *s);
 
+  bool is_split(unsigned old_pg_num, unsigned new_pg_num, set<pg_t> *pchildren) const;
+
   void encode(bufferlist& bl) const {
     __u8 v = 1;
     ::encode(v, bl);
@@ -659,7 +661,7 @@ struct pg_pool_t {
   unsigned get_lpg_num_mask() const { return lpg_num_mask; }
   unsigned get_lpgp_num_mask() const { return lpgp_num_mask; }
 
-  int calc_bits_of(int t);
+  static int calc_bits_of(int t);
   void calc_pg_masks();
 
   /*
@@ -1580,6 +1582,7 @@ struct object_info_t {
 
 
   map<entity_name_t, watch_info_t> watchers;
+  bool uses_tmap;
 
   void copy_user_bits(const object_info_t& other);
 
@@ -1597,12 +1600,12 @@ struct object_info_t {
 
   explicit object_info_t()
     : size(0), lost(false),
-      truncate_seq(0), truncate_size(0)
+      truncate_seq(0), truncate_size(0), uses_tmap(false)
   {}
 
   object_info_t(const hobject_t& s, const object_locator_t& o)
     : soid(s), oloc(o), size(0),
-      lost(false), truncate_seq(0), truncate_size(0) {}
+      lost(false), truncate_seq(0), truncate_size(0), uses_tmap(false) {}
 
   object_info_t(bufferlist& bl) {
     decode(bl);
@@ -1649,7 +1652,10 @@ struct ObjectRecoveryProgress {
       data_complete(false), omap_complete(false) { }
 
   bool is_complete(const ObjectRecoveryInfo& info) const {
-    return data_recovered_to >= (info.copy_subset.empty() ? 0 : info.copy_subset.range_end());
+    return (data_recovered_to >= (
+      info.copy_subset.empty() ?
+      0 : info.copy_subset.range_end())) &&
+      omap_complete;
   }
 
   static void generate_test_instances(list<ObjectRecoveryProgress*>& o);

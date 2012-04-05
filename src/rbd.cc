@@ -598,7 +598,7 @@ static int do_kernel_add(const char *poolname, const char *imgname,
 
   map<string, entity_addr_t>::const_iterator it = monmap.mon_addr.begin();
   ostringstream oss;
-  for (size_t i = 0; i < monmap.mon_addr.size(); ++i) {
+  for (size_t i = 0; i < monmap.mon_addr.size(); ++i, ++it) {
     oss << it->second.addr;
     if (i + 1 < monmap.mon_addr.size())
       oss << ",";
@@ -917,7 +917,7 @@ int main(int argc, const char **argv)
   env_to_vec(args);
 
   int opt_cmd = OPT_NO_CMD;
-  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
   const char *poolname = NULL;

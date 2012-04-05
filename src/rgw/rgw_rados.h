@@ -18,13 +18,15 @@ struct RGWObjState {
   uint64_t size;
   time_t mtime;
   bufferlist obj_tag;
+  RGWObjManifest manifest;
+  bool has_manifest;
   string shadow_obj;
   bool has_data;
   bufferlist data;
   bool prefetch_data;
 
   map<string, bufferlist> attrset;
-  RGWObjState() : is_atomic(false), has_attrs(0), exists(false), prefetch_data(false) {}
+  RGWObjState() : is_atomic(false), has_attrs(0), exists(false), has_manifest(false), prefetch_data(false) {}
 
   bool get_attr(string name, bufferlist& dest) {
     map<string, bufferlist>::iterator iter = attrset.find(name);
@@ -86,6 +88,7 @@ struct RGWRadosCtx {
     return 0;
   }
 };
+
   
 class RGWRados  : public RGWAccess
 {
@@ -144,6 +147,7 @@ class RGWRados  : public RGWAccess
                  bool exclusive,
                  pair<string, bufferlist> *cmp_xattr);
   int delete_obj_impl(void *ctx, rgw_obj& src_obj, bool sync);
+  int complete_atomic_overwrite(RGWRadosCtx *rctx, RGWObjState *state, rgw_obj& obj);
 
   int select_bucket_placement(std::string& bucket_name, rgw_bucket& bucket);
   int store_bucket_info(RGWBucketInfo& info, map<string, bufferlist> *pattrs, bool exclusive);
@@ -196,7 +200,8 @@ public:
   /** Write/overwrite an object to the bucket storage. */
   virtual int put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mtime,
               map<std::string, bufferlist>& attrs, RGWObjCategory category, bool exclusive,
-              map<std::string, bufferlist>* rmattrs, const bufferlist *data);
+              map<std::string, bufferlist>* rmattrs, const bufferlist *data,
+              RGWObjManifest *manifest);
   virtual int put_obj_data(void *ctx, rgw_obj& obj, const char *data,
               off_t ofs, size_t len, bool exclusive);
   virtual int aio_put_obj_data(void *ctx, rgw_obj& obj, bufferlist& bl,
@@ -264,6 +269,10 @@ public:
   /** Set an attr on an object. */
   virtual int set_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& bl);
 
+  virtual int set_attrs(void *ctx, rgw_obj& obj,
+                        map<string, bufferlist>& attrs,
+                        map<string, bufferlist>* rmattrs);
+
   /** Get data about an object out of RADOS and into memory. */
   virtual int prepare_get_obj(void *ctx, rgw_obj& obj,
             off_t *ofs, off_t *end,
@@ -287,12 +296,11 @@ public:
 
   virtual int obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs, bufferlist *first_chunk);
 
-  virtual bool supports_tmap() { return true; }
-  virtual int tmap_get(rgw_obj& obj, bufferlist& header, std::map<string, bufferlist>& m);
-  virtual int tmap_set(rgw_obj& obj, std::string& key, bufferlist& bl);
-  virtual int tmap_set(rgw_obj& obj, map<std::string, bufferlist>& m);
-  virtual int tmap_create(rgw_obj& obj, std::string& key, bufferlist& bl);
-  virtual int tmap_del(rgw_obj& obj, std::string& key);
+  virtual bool supports_omap() { return true; }
+  virtual int omap_get_all(rgw_obj& obj, bufferlist& header, std::map<string, bufferlist>& m);
+  virtual int omap_set(rgw_obj& obj, std::string& key, bufferlist& bl);
+  virtual int omap_set(rgw_obj& obj, map<std::string, bufferlist>& m);
+  virtual int omap_del(rgw_obj& obj, std::string& key);
   virtual int update_containers_stats(map<string, RGWBucketEnt>& m);
   virtual int append_async(rgw_obj& obj, size_t size, bufferlist& bl);
 
@@ -334,7 +342,8 @@ public:
                           RGWObjEnt& ent, RGWObjCategory category);
   int cls_obj_complete_add(rgw_bucket& bucket, string& tag, uint64_t epoch, RGWObjEnt& ent, RGWObjCategory category);
   int cls_obj_complete_del(rgw_bucket& bucket, string& tag, uint64_t epoch, string& name);
-  int cls_bucket_list(rgw_bucket& bucket, string start, uint32_t num,
+  int cls_obj_complete_cancel(rgw_bucket& bucket, string& tag, string& name);
+  int cls_bucket_list(rgw_bucket& bucket, string start, string prefix, uint32_t num,
                       map<string, RGWObjEnt>& m, bool *is_truncated,
                       string *last_entry = NULL);
   int cls_bucket_head(rgw_bucket& bucket, struct rgw_bucket_dir_header& header);
@@ -344,6 +353,9 @@ public:
                             utime_t& ut, string& etag, string& content_type, bufferlist *acl_bl, RGWObjCategory category);
   int complete_update_index_del(rgw_bucket& bucket, string& oid, string& tag, uint64_t epoch) {
     return cls_obj_complete_del(bucket, tag, epoch, oid);
+  }
+  int complete_update_index_cancel(rgw_bucket& bucket, string& oid, string& tag) {
+    return cls_obj_complete_cancel(bucket, tag, oid);
   }
 
   /// clean up/process any temporary objects older than given date[/time]

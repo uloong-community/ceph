@@ -19,6 +19,7 @@
 
 #include "common/ceph_argparse.h"
 #include "global/global_init.h"
+#include "global/signal_handler.h"
 #include "common/config.h"
 #include "common/errno.h"
 #include "common/WorkQueue.h"
@@ -231,7 +232,7 @@ void RGWProcess::handle_request(RGWRequest *req)
 
   req->log_init();
 
-  dout(0) << "====== starting new request req=" << hex << req << dec << " =====" << dendl;
+  dout(1) << "====== starting new request req=" << hex << req << dec << " =====" << dendl;
   perfcounter->inc(l_rgw_req);
 
   rgw_env.init(fcgx->envp);
@@ -309,7 +310,7 @@ done:
   FCGX_Finish_r(fcgx);
   delete req;
 
-  dout(0) << "====== req done req=" << hex << req << dec << " http_status=" << http_ret << " ======" << dendl;
+  dout(1) << "====== req done req=" << hex << req << dec << " http_status=" << http_ret << " ======" << dendl;
 }
 
 class C_InitTimeout : public Context {
@@ -336,10 +337,14 @@ int main(int argc, const char **argv)
     return ENOSYS;
   }
 
+  /* alternative default for module */
+  vector<const char *> def_args;
+  def_args.push_back("--debug-rgw=20");
+
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
-  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_DAEMON,
+  global_init(&def_args, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_DAEMON,
 	      CINIT_FLAG_UNPRIVILEGED_DAEMON_DEFAULTS);
 
   pid_t childpid = 0;
@@ -380,6 +385,9 @@ int main(int argc, const char **argv)
   sighandler_usr1 = signal(SIGUSR1, godown_handler);
   sighandler_alrm = signal(SIGALRM, godown_alarm);
   
+  init_async_signal_handler();
+  register_async_signal_handler(SIGHUP, sighup_handler);
+
   FCGX_Init();
 
   sighandler_term = signal(SIGTERM, godown_alarm);
@@ -403,6 +411,8 @@ int main(int argc, const char **argv)
   process.run();
 
   rgw_perf_stop(g_ceph_context);
+
+  unregister_async_signal_handler(SIGHUP, sighup_handler);
 
   return 0;
 }

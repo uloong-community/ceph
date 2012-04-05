@@ -1,3 +1,9 @@
+ceph (0.44.1-1) unstable; urgency=low
+
+  * New upstream release.
+
+ -- Laszlo Boszormenyi (GCS) <gcs@debian.hu>  Fri, 06 Apr 2012 01:10:15 +0200
+
 ceph (0.43-1) unstable; urgency=low
 
   * New upstream release, now creates /var/run/ceph on each start

@@ -54,9 +54,9 @@ void PG::lock(bool no_lockdep)
  * caller holds osd->map_lock, no need to take it to get a valid
  * osdmap reference.
  */
-void PG::lock_with_map_lock_held()
+void PG::lock_with_map_lock_held(bool no_lockdep)
 {
-  _lock.Lock();
+  _lock.Lock(no_lockdep);
   osdmap_ref = osd->osdmap;
 }
 
@@ -1686,18 +1686,30 @@ void PG::purge_strays()
 void PG::update_heartbeat_peers()
 {
   assert(is_locked());
-  heartbeat_peer_lock.Lock();
-  heartbeat_peers.clear();
+
+  set<int> new_peers;
   if (role == 0) {
     for (unsigned i=0; i<acting.size(); i++)
-      heartbeat_peers.insert(acting[i]);
+      new_peers.insert(acting[i]);
     for (unsigned i=0; i<up.size(); i++)
-      heartbeat_peers.insert(up[i]);
+      new_peers.insert(up[i]);
     for (map<int,pg_info_t>::iterator p = peer_info.begin(); p != peer_info.end(); ++p)
-      heartbeat_peers.insert(p->first);
+      new_peers.insert(p->first);
   }
-  dout(10) << "update_heartbeat_peers " << heartbeat_peers << dendl;
+
+  bool need_update = false;
+  heartbeat_peer_lock.Lock();
+  if (new_peers == heartbeat_peers) {
+    dout(10) << "update_heartbeat_peers " << heartbeat_peers << " unchanged" << dendl;
+  } else {
+    dout(10) << "update_heartbeat_peers " << heartbeat_peers << " -> " << new_peers << dendl;
+    heartbeat_peers.swap(new_peers);
+    need_update = true;
+  }
   heartbeat_peer_lock.Unlock();
+
+  if (need_update)
+    osd->need_heartbeat_peer_update();
 }
 
 void PG::update_stats()
@@ -1733,7 +1745,7 @@ void PG::update_stats()
     pg_stats_stable = info.stats;
 
     // calc copies, degraded
-    int target = MAX(get_osdmap()->get_pg_size(info.pgid), acting.size());
+    unsigned target = MAX(get_osdmap()->get_pg_size(info.pgid), acting.size());
     pg_stats_stable.stats.calc_copies(target);
     pg_stats_stable.stats.sum.num_objects_degraded = 0;
     if (!is_clean() && is_active()) {
@@ -1741,8 +1753,16 @@ void PG::update_stats()
       // the summation, not individual stat categories.
       uint64_t num_objects = pg_stats_stable.stats.sum.num_objects;
 
+      uint64_t degraded = 0;
+
+      // if the acting set is smaller than we want, add in those missing replicas
+      if (acting.size() < target)
+	degraded += (target - acting.size()) * num_objects;
+
+      // missing on primary
       pg_stats_stable.stats.sum.num_objects_missing_on_primary = missing.num_missing();
-      uint64_t degraded = missing.num_missing();
+      degraded += missing.num_missing();
+      
       for (unsigned i=1; i<acting.size(); i++) {
 	assert(peer_missing.count(acting[i]));
 
@@ -1903,8 +1923,15 @@ void PG::trim_ondisklog(ObjectStore::Transaction& t)
 
   ondisklog.tail = new_tail;
 
-  if (!g_conf->osd_preserve_trimmed_log)
-    t.zero(coll_t::META_COLL, log_oid, 0, ondisklog.tail & ~4095);
+  if (!g_conf->osd_preserve_trimmed_log) {
+    uint64_t zt = new_tail & ~4095;
+    if (zt > ondisklog.zero_to) {
+      t.zero(coll_t::META_COLL, log_oid, ondisklog.zero_to, zt);
+      dout(15) << "trim_ondisklog zeroing from " << ondisklog.zero_to
+	       << " to " << zt << dendl;
+      ondisklog.zero_to = zt;
+    }
+  }
 
   bufferlist blb(sizeof(ondisklog));
   ::encode(ondisklog, blb);
@@ -2286,8 +2313,7 @@ void PG::read_state(ObjectStore *store)
     ObjectStore::Transaction t;
     coll_t cr_log_coll(cr_log_coll_name);
     t.create_collection(cr_log_coll);
-    t.collection_add(cr_log_coll, coll_t::META_COLL, log_oid);
-    t.collection_remove(coll_t::META_COLL, log_oid);
+    t.collection_move(cr_log_coll, coll_t::META_COLL, log_oid);
     t.touch(coll_t::META_COLL, log_oid);
     write_info(t);
     store->apply_transaction(t);
@@ -3087,7 +3113,7 @@ void PG::_compare_scrubmaps(const map<int,ScrubMap*> &maps,
 				      ss)) {
 	    cur_inconsistent.insert(j->first);
 	    errorstream << info.pgid << " osd." << acting[j->first]
-			<< ": soid " << *k << ss.str() << std::endl;
+			<< ": soid " << *k << " " << ss.str() << std::endl;
 	  }
 	}
       } else {
@@ -3784,6 +3810,7 @@ boost::statechart::result PG::RecoveryState::Started::react(const AdvMap& advmap
     post_event(advmap);
     return transit< Reset >();
   }
+  pg->remove_down_peer_info(advmap.osdmap);
   return discard_event();
 }
 
@@ -3815,6 +3842,7 @@ boost::statechart::result PG::RecoveryState::Reset::react(const AdvMap& advmap)
 {
   PG *pg = context< RecoveryMachine >().pg;
   dout(10) << "Reset advmap" << dendl;
+  pg->remove_down_peer_info(advmap.osdmap);
   if (pg->acting_up_affected(advmap.newup, advmap.newacting)) {
     dout(10) << "up or acting affected, calling start_peering_interval again"
 	     << dendl;
@@ -3900,13 +3928,6 @@ boost::statechart::result PG::RecoveryState::Primary::react(const ActMap&)
   PG *pg = context< RecoveryMachine >().pg;
   pg->update_stats();
   return discard_event();
-}
-
-boost::statechart::result PG::RecoveryState::Primary::react(const AdvMap& advmap) 
-{
-  PG *pg = context< RecoveryMachine >().pg;
-  pg->remove_down_peer_info(advmap.osdmap);
-  return forward_event();
 }
 
 void PG::RecoveryState::Primary::exit()
@@ -4115,6 +4136,11 @@ boost::statechart::result PG::RecoveryState::Active::react(const RecoveryComplet
   pg->state_clear(PG_STATE_BACKFILL);
   pg->state_clear(PG_STATE_RECOVERING);
 
+  // if we finished backfill, all acting are active; recheck if
+  // DEGRADED is appropriate.
+  if (pg->get_osdmap()->get_pg_size(pg->info.pgid) <= pg->acting.size())
+    pg->state_clear(PG_STATE_DEGRADED);
+
   // adjust acting set?  (e.g. because backfill completed...)
   if (pg->acting != pg->up &&
       !pg->choose_acting(newest_update_osd)) {
@@ -4130,9 +4156,33 @@ boost::statechart::result PG::RecoveryState::Active::react(const RecoveryComplet
 
 boost::statechart::result PG::RecoveryState::Active::react(const QueryState& q)
 {
+  PG *pg = context< RecoveryMachine >().pg;
+
   q.f->open_object_section("state");
   q.f->dump_string("name", state_name);
   q.f->dump_stream("enter_time") << enter_time;
+
+  {
+    q.f->open_array_section("might_have_unfound");
+    for (set<int>::iterator p = pg->might_have_unfound.begin();
+	 p != pg->might_have_unfound.end();
+	 ++p) {
+      q.f->open_object_section("osd");
+      q.f->dump_int("osd", *p);
+      if (pg->peer_missing.count(*p)) {
+	q.f->dump_string("status", "already probed");
+      } else if (pg->peer_missing_requested.count(*p)) {
+	q.f->dump_string("status", "querying");
+      } else if (!pg->get_osdmap()->is_up(*p)) {
+	q.f->dump_string("status", "osd is down");
+      } else {
+	q.f->dump_string("status", "not queried");
+      }
+      q.f->close_section();
+    }
+    q.f->close_section();
+  }
+
   q.f->close_section();
   return forward_event();
 }
@@ -4437,7 +4487,7 @@ boost::statechart::result PG::RecoveryState::GetInfo::react(const QueryState& q)
   q.f->dump_string("name", state_name);
   q.f->dump_stream("enter_time") << enter_time;
 
-  q.f->open_array_section("requested_pf_info_from");
+  q.f->open_array_section("requested_info_from");
   for (set<int>::iterator p = peer_info_requested.begin(); p != peer_info_requested.end(); ++p) {
     q.f->open_object_section("osd");
     q.f->dump_int("osd", *p);
