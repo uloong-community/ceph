@@ -55,10 +55,9 @@ using ceph::crypto::MD5;
 #define RGW_ATTR_CONTENT_TYPE	RGW_ATTR_PREFIX "content_type"
 #define RGW_ATTR_ID_TAG    	RGW_ATTR_PREFIX "idtag"
 #define RGW_ATTR_SHADOW_OBJ    	RGW_ATTR_PREFIX "shadow_name"
+#define RGW_ATTR_MANIFEST    	RGW_ATTR_PREFIX "manifest"
 
 #define RGW_BUCKETS_OBJ_PREFIX ".buckets"
-
-#define USER_INFO_VER 8
 
 #define RGW_MAX_CHUNK_SIZE	(512*1024)
 #define RGW_MAX_PENDING_CHUNKS  16
@@ -280,20 +279,22 @@ struct RGWAccessKey {
 
   RGWAccessKey() {}
   void encode(bufferlist& bl) const {
-     __u32 ver = 1;
-    ::encode(ver, bl);
+    ENCODE_START(2, 2, bl);
     ::encode(id, bl);
     ::encode(key, bl);
     ::encode(subuser, bl);
+    ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
-     __u32 ver;
-     ::decode(ver, bl);
+     DECODE_START_LEGACY_COMPAT_LEN_32(2, 2, 2, bl);
      ::decode(id, bl);
      ::decode(key, bl);
      ::decode(subuser, bl);
+     DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<RGWAccessKey*>& o);
 };
 WRITE_CLASS_ENCODER(RGWAccessKey);
 
@@ -303,18 +304,20 @@ struct RGWSubUser {
 
   RGWSubUser() : perm_mask(0) {}
   void encode(bufferlist& bl) const {
-     __u32 ver = 1;
-    ::encode(ver, bl);
+    ENCODE_START(2, 2, bl);
     ::encode(name, bl);
     ::encode(perm_mask, bl);
+    ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
-     __u32 ver;
-     ::decode(ver, bl);
+     DECODE_START_LEGACY_COMPAT_LEN_32(2, 2, 2, bl);
      ::decode(name, bl);
      ::decode(perm_mask, bl);
+     DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<RGWSubUser*>& o);
 };
 WRITE_CLASS_ENCODER(RGWSubUser);
 
@@ -333,8 +336,7 @@ struct RGWUserInfo
   RGWUserInfo() : auid(0), suspended(0) {}
 
   void encode(bufferlist& bl) const {
-     __u32 ver = USER_INFO_VER;
-     ::encode(ver, bl);
+     ENCODE_START(9, 9, bl);
      ::encode(auid, bl);
      string access_key;
      string secret_key;
@@ -363,17 +365,17 @@ struct RGWUserInfo
      ::encode(subusers, bl);
      ::encode(suspended, bl);
      ::encode(swift_keys, bl);
+     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-     __u32 ver;
-    ::decode(ver, bl);
-     if (ver >= 2) ::decode(auid, bl);
+     DECODE_START_LEGACY_COMPAT_LEN_32(9, 9, 9, bl);
+     if (struct_v >= 2) ::decode(auid, bl);
      else auid = CEPH_AUTH_UID_DEFAULT;
      string access_key;
      string secret_key;
     ::decode(access_key, bl);
     ::decode(secret_key, bl);
-    if (ver < 6) {
+    if (struct_v < 6) {
       RGWAccessKey k;
       k.id = access_key;
       k.key = secret_key;
@@ -383,24 +385,27 @@ struct RGWUserInfo
     ::decode(user_email, bl);
     string swift_name;
     string swift_key;
-    if (ver >= 3) ::decode(swift_name, bl);
-    if (ver >= 4) ::decode(swift_key, bl);
-    if (ver >= 5)
+    if (struct_v >= 3) ::decode(swift_name, bl);
+    if (struct_v >= 4) ::decode(swift_key, bl);
+    if (struct_v >= 5)
       ::decode(user_id, bl);
     else
       user_id = access_key;
-    if (ver >= 6) {
+    if (struct_v >= 6) {
       ::decode(access_keys, bl);
       ::decode(subusers, bl);
     }
     suspended = 0;
-    if (ver >= 7) {
+    if (struct_v >= 7) {
       ::decode(suspended, bl);
     }
-    if (ver >= 8) {
+    if (struct_v >= 8) {
       ::decode(swift_keys, bl);
     }
+    DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<RGWUserInfo*>& o);
 
   void clear() {
     user_id.clear();
@@ -437,23 +442,25 @@ struct rgw_bucket {
   }
 
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 2;
-    ::encode(struct_v, bl);
+     ENCODE_START(3, 3, bl);
     ::encode(name, bl);
     ::encode(pool, bl);
     ::encode(marker, bl);
     ::encode(bucket_id, bl);
+    ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
+    DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
     ::decode(name, bl);
     ::decode(pool, bl);
     if (struct_v >= 2) {
       ::decode(marker, bl);
       ::decode(bucket_id, bl);
     }
+    DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<rgw_bucket*>& o);
 };
 WRITE_CLASS_ENCODER(rgw_bucket)
 
@@ -477,21 +484,23 @@ struct RGWBucketInfo
   uint32_t flags;
 
   void encode(bufferlist& bl) const {
-     __u32 ver = 3;
-     ::encode(ver, bl);
+     ENCODE_START(4, 4, bl);
      ::encode(bucket, bl);
      ::encode(owner, bl);
      ::encode(flags, bl);
+     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-     __u32 ver;
-     ::decode(ver, bl);
+    DECODE_START_LEGACY_COMPAT_LEN_32(4, 4, 4, bl);
      ::decode(bucket, bl);
-     if (ver >= 2)
+     if (struct_v >= 2)
        ::decode(owner, bl);
-     if (ver >= 3)
+     if (struct_v >= 3)
        ::decode(flags, bl);
+     DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<RGWBucketInfo*>& o);
 
   RGWBucketInfo() : flags(0) {}
 };
@@ -550,7 +559,8 @@ struct req_state {
    bool has_bad_meta;
 
    RGWUserInfo user; 
-   RGWAccessControlPolicy *acl;
+   RGWAccessControlPolicy *bucket_acl;
+   RGWAccessControlPolicy *object_acl;
 
    string canned_acl;
    const char *copy_source;
@@ -573,9 +583,6 @@ struct req_state {
    req_state(struct RGWEnv *e);
    ~req_state();
 };
-
-extern void flush_formatter_to_req_state(struct req_state *s,
-					 ceph::Formatter *formatter);
 
 /** Store basic data on an object */
 struct RGWObjEnt {
@@ -606,8 +613,7 @@ struct RGWBucketEnt {
   RGWBucketEnt() : size(0), size_rounded(0), mtime(0), count(0) {}
 
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 4;
-    ::encode(struct_v, bl);
+    ENCODE_START(5, 5, bl);
     uint64_t s = size;
     __u32 mt = mtime;
     string empty_str;  // originally had the bucket name here, but we encode bucket later
@@ -618,10 +624,10 @@ struct RGWBucketEnt {
     ::encode(bucket, bl);
     s = size_rounded;
     ::encode(s, bl);
+    ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
+    DECODE_START_LEGACY_COMPAT_LEN(5, 5, 5, bl);
     __u32 mt;
     uint64_t s;
     string empty_str;  // backward compatibility
@@ -637,7 +643,10 @@ struct RGWBucketEnt {
     if (struct_v >= 4)
       ::decode(s, bl);
     size_rounded = s;
+    DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<RGWBucketEnt*>& o);
   void clear() {
     bucket.clear();
     size = 0;
@@ -654,22 +663,26 @@ struct RGWUploadPartInfo {
   string etag;
   utime_t modified;
 
+  RGWUploadPartInfo() : num(0), size(0) {}
+
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 1;
-    ::encode(struct_v, bl);
+    ENCODE_START(2, 2, bl);
     ::encode(num, bl);
     ::encode(size, bl);
     ::encode(etag, bl);
     ::encode(modified, bl);
+    ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
+    DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
     ::decode(num, bl);
     ::decode(size, bl);
     ::decode(etag, bl);
     ::decode(modified, bl);
+    DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<RGWUploadPartInfo*>& o);
 };
 WRITE_CLASS_ENCODER(RGWUploadPartInfo)
 
@@ -683,6 +696,15 @@ public:
   std::string object;
 
   rgw_obj() {}
+  rgw_obj(const char *b, const char *o) {
+    rgw_bucket _b(b);
+    std::string _o(o);
+    init(_b, _o);
+  }
+  rgw_obj(rgw_bucket& b, const char *o) {
+    std::string _o(o);
+    init(b, _o);
+  }
   rgw_obj(rgw_bucket& b, std::string& o) {
     init(b, o);
   }
@@ -708,6 +730,12 @@ public:
     set_obj(o);
     orig_key = key = o;
   }
+  void init_ns(rgw_bucket& b, std::string& o, std::string& n) {
+    bucket = b;
+    set_ns(n);
+    set_obj(o);
+    reset_key();
+  }
   int set_ns(const char *n) {
     if (!n)
       return -EINVAL;
@@ -725,6 +753,11 @@ public:
   void set_key(string& k) {
     orig_key = k;
     key = k;
+  }
+
+  void reset_key() {
+    orig_key.clear();
+    key.clear();
   }
 
   void set_obj(string& o) {
@@ -823,25 +856,32 @@ public:
   }
 
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 2;
-    ::encode(struct_v, bl);
+    ENCODE_START(3, 3, bl);
     ::encode(bucket.name, bl);
     ::encode(key, bl);
     ::encode(ns, bl);
     ::encode(object, bl);
     ::encode(bucket, bl);
+    ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
+    DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
     ::decode(bucket.name, bl);
     ::decode(key, bl);
     ::decode(ns, bl);
     ::decode(object, bl);
     if (struct_v >= 2)
       ::decode(bucket, bl);
+    DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<rgw_obj*>& o);
 
+  bool operator==(const rgw_obj& o) const {
+    return (object.compare(o.object) == 0) &&
+           (bucket.name.compare(o.bucket.name) == 0) &&
+           (ns.compare(o.ns) == 0);
+  }
   bool operator<(const rgw_obj& o) const {
     int r = bucket.name.compare(o.bucket.name);
     if (r == 0) {
@@ -943,11 +983,10 @@ static inline const char *rgw_obj_category_name(RGWObjCategory category)
 extern int parse_time(const char *time_str, time_t *time);
 extern bool parse_rfc2616(const char *s, struct tm *t);
 
-/** Check if a user has a permission on that ACL */
-extern bool verify_permission(RGWAccessControlPolicy *policy, string& uid, int user_perm_mask, int perm);
 /** Check if the req_state's user has the necessary permissions
  * to do the requested action */
-extern bool verify_permission(struct req_state *s, int perm);
+extern bool verify_bucket_permission(struct req_state *s, int perm);
+extern bool verify_object_permission(struct req_state *s, int perm);
 /** Convert an input URL into a sane object name
  * by converting %-escaped strings into characters, etc*/
 extern bool url_decode(string& src_str, string& dest_str);

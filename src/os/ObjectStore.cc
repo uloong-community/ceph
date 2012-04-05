@@ -10,7 +10,6 @@ void ObjectStore::Transaction::dump(ceph::Formatter *f)
   int op_num = 0;
   while (i.have_op()) {
     int op = i.get_op();
-    op_num++;
     switch (op) {
     case Transaction::OP_NOP:
       f->open_object_section("nop");
@@ -246,6 +245,20 @@ void ObjectStore::Transaction::dump(ceph::Formatter *f)
        }
       break;
 
+    case Transaction::OP_COLL_MOVE:
+       {
+	coll_t ocid = i.get_cid();
+	coll_t ncid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	f->open_object_section("collection_move");
+	f->dump_stream("src_collection") << ocid;
+	f->dump_stream("dst_collection") << ncid;
+	f->dump_stream("oid") << oid;
+	f->close_section();
+       }
+      break;
+
+
     case Transaction::OP_COLL_SETATTR:
       {
 	coll_t cid = i.get_cid();
@@ -287,12 +300,70 @@ void ObjectStore::Transaction::dump(ceph::Formatter *f)
       }
       break;
 
+    case Transaction::OP_OMAP_CLEAR:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	f->open_object_section("omap_clear");
+	f->dump_stream("collection") << cid;
+	f->dump_stream("oid") << oid;
+	f->close_section();
+      }
+      break;
+
+    case Transaction::OP_OMAP_SETKEYS:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	map<string, bufferlist> aset;
+	i.get_attrset(aset);
+	f->open_object_section("omap_setkeys");
+	f->dump_stream("collection") << cid;
+	f->dump_stream("oid") << oid;
+	f->open_object_section("attr_lens");
+	for (map<string, bufferlist>::iterator p = aset.begin();
+	     p != aset.end();
+	     ++p)
+	  f->dump_unsigned(p->first.c_str(), p->second.length());
+	f->close_section();
+	f->close_section();
+      }
+      break;
+
+    case Transaction::OP_OMAP_RMKEYS:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	set<string> keys;
+	i.get_keyset(keys);
+	f->open_object_section("omap_rmkeys");
+	f->dump_stream("collection") << cid;
+	f->dump_stream("oid") << oid;
+	f->close_section();
+      }
+      break;
+
+    case Transaction::OP_OMAP_SETHEADER:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	bufferlist bl;
+	i.get_bl(bl);
+	f->open_object_section("omap_setheader");
+	f->dump_stream("collection") << cid;
+	f->dump_stream("oid") << oid;
+	f->dump_stream("header_length") << bl.length();
+	f->close_section();
+      }
+      break;
+
     default:
       f->open_object_section("unknown");
       f->dump_unsigned("opcode", op);
       f->close_section();
       return;
     }
+    op_num++;
   }
   f->close_section();
 }
@@ -303,7 +374,6 @@ void ObjectStore::Transaction::dump(ostream& out)
   int op_num = 0;
   while (i.have_op()) {
     int op = i.get_op();
-    op_num++;
     switch (op) {
     case Transaction::OP_NOP:
       break;
@@ -465,6 +535,15 @@ void ObjectStore::Transaction::dump(ostream& out)
        }
       break;
 
+    case Transaction::OP_COLL_MOVE:
+       {
+	coll_t ocid = i.get_cid();
+	coll_t ncid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	out << op_num << ": coll_move " << ocid << " " << ncid << " " << oid << "\n";
+       }
+      break;
+
     case Transaction::OP_COLL_SETATTR:
       {
 	coll_t cid = i.get_cid();
@@ -494,11 +573,46 @@ void ObjectStore::Transaction::dump(ostream& out)
 	out << op_num << ": coll_rename " << cid << " -> " << ncid << "\n";
       }
       break;
+    case Transaction::OP_OMAP_CLEAR:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	out << op_num << ": tmap_clear " << cid << "   " << oid << "\n";
+      }
+      break;
+    case Transaction::OP_OMAP_SETKEYS:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	map<string, bufferlist> aset;
+	i.get_attrset(aset);
+	out << op_num << ": tmap_setkeys " << cid << "   " << oid << "\n";
+      }
+      break;
+    case Transaction::OP_OMAP_RMKEYS:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	set<string> keys;
+	i.get_keyset(keys);
+	out << op_num << ": tmap_rmkeys " << cid << "   " << oid << "\n";
+      }
+      break;
+    case Transaction::OP_OMAP_SETHEADER:
+      {
+	coll_t cid(i.get_cid());
+	hobject_t oid = i.get_oid();
+	bufferlist bl;
+	i.get_bl(bl);
+	out << op_num << ": tmap_setheader" << cid << "   " << oid << "\n";
+      }
+      break;
 
     default:
       out << op_num << ": unknown op code " << op << "\n";
       return;
     }
+    op_num++;
   }
 }
 
@@ -515,6 +629,7 @@ void ObjectStore::Transaction::generate_test_instances(list<ObjectStore::Transac
   coll_t c2("foocoll2");
   hobject_t o1("obj", "", 123, 456);
   hobject_t o2("obj2", "", 123, 456);
+  hobject_t o3("obj3", "", 123, 456);
   t->touch(c, o1);
   bufferlist bl;
   bl.append("some data");
@@ -534,11 +649,13 @@ void ObjectStore::Transaction::generate_test_instances(list<ObjectStore::Transac
   t->rmattrs(c, o1);
 
   t->clone(c, o1, o2);
+  t->clone(c, o1, o3);
   t->clone_range(c, o1, o2, 1, 12, 99);
 
   t->create_collection(c);
   t->collection_add(c, c2, o1);
   t->collection_add(c, c2, o2);
+  t->collection_move(c, c2, o3);
   t->remove_collection(c);
   t->collection_setattr(c, "this", bl);
   t->collection_rmattr(c, "foo");

@@ -8,9 +8,10 @@ AC_PREREQ(2.59)
 # NOTE: This version is _only_ used for naming the tarball.  The
 # VERSION define is not used by the code.  It gets a version string
 # from 'git describe'; see src/ceph_ver.[ch]
-AC_INIT([ceph], [0.43], [ceph-devel@vger.kernel.org])
+AC_INIT([ceph], [0.44.1], [ceph-devel@vger.kernel.org])
 
 AC_CONFIG_SUBDIRS([src/gtest])
+AC_CONFIG_SUBDIRS([src/leveldb])
 
 # Environment
 AC_CANONICAL_HOST
@@ -338,6 +339,11 @@ AC_CHECK_FUNC([sync_file_range],
 	[AC_DEFINE([HAVE_SYNC_FILE_RANGE], [], [sync_file_range(2) is supported])],
 	[])
 
+# fallocate
+AC_CHECK_FUNC([fallocate],
+	[AC_DEFINE([HAVE_FALLOCATE], [], [fallocate(2) is supported])],
+	[])
+
 
 # Checks for typedefs, structures, and compiler characteristics.
 #AC_HEADER_STDBOOL
@@ -408,6 +414,7 @@ AC_CONFIG_FILES([Makefile
 	src/Makefile
 	src/ocf/Makefile
 	src/ocf/ceph
+	src/ocf/rbd
 	man/Makefile
 	ceph.spec])
 AC_OUTPUT

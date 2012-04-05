@@ -674,13 +674,8 @@ void Monitor::slurp()
   bootstrap();
 }
 
-void Monitor::handle_probe_slurp(MMonProbe *m)
+MMonProbe *Monitor::fill_probe_data(MMonProbe *m, Paxos *pax)
 {
-  dout(10) << "handle_probe_slurp " << *m << dendl;
-
-  Paxos *pax = get_paxos_by_name(m->machine_name);
-  assert(pax);
-
   MMonProbe *r = new MMonProbe(monmap->fsid, MMonProbe::OP_DATA, name);
   r->machine_name = m->machine_name;
   r->oldest_version = pax->get_first_committed();
@@ -691,16 +686,26 @@ void Monitor::handle_probe_slurp(MMonProbe *m)
   for (; v <= pax->get_version(); v++) {
     len += store->get_bl_sn(r->paxos_values[m->machine_name][v], m->machine_name.c_str(), v);
     for (list<string>::iterator p = pax->extra_state_dirs.begin();
-	 p != pax->extra_state_dirs.end();
-	 ++p) {
+         p != pax->extra_state_dirs.end();
+         ++p) {
       len += store->get_bl_sn(r->paxos_values[*p][v], p->c_str(), v);      
     }
     if (len >= g_conf->mon_slurp_bytes)
       break;
   }
 
+  return r;
+}
+
+void Monitor::handle_probe_slurp(MMonProbe *m)
+{
+  dout(10) << "handle_probe_slurp " << *m << dendl;
+
+  Paxos *pax = get_paxos_by_name(m->machine_name);
+  assert(pax);
+
+  MMonProbe *r = fill_probe_data(m, pax);
   messenger->send_message(r, m->get_connection());
-  
   m->put();
 }
 
@@ -711,14 +716,10 @@ void Monitor::handle_probe_slurp_latest(MMonProbe *m)
   Paxos *pax = get_paxos_by_name(m->machine_name);
   assert(pax);
 
-  MMonProbe *r = new MMonProbe(monmap->fsid, MMonProbe::OP_DATA, name);
-  r->machine_name = m->machine_name;
-  r->oldest_version = pax->get_first_committed();
-  r->newest_version = pax->get_version();
+  MMonProbe *r = fill_probe_data(m, pax);
   r->latest_version = pax->get_stashed(r->latest_value);
 
   messenger->send_message(r, m->get_connection());
-  
   m->put();
 }
 
@@ -1026,29 +1027,37 @@ void Monitor::handle_command(MMonCommand *m)
       r = 0;
     }
     if (m->cmd[0] == "health") {
-      health_status_t overall = HEALTH_OK;
-      string combined;
+      list<pair<health_status_t,string> > summary;
+      list<pair<health_status_t,string> > detail;
       for (vector<PaxosService*>::iterator p = paxos_service.begin();
 	   p != paxos_service.end();
 	   p++) {
 	PaxosService *s = *p;
 	ostringstream oss;
-	health_status_t ret = s->get_health(oss);
-	if (ret < overall)
-	  overall = ret;
-	string cur = oss.str();
-	if (cur.length()) {
-	  if (combined.length())
-	    combined += "; ";
-	  combined += cur;
-	}
+	s->get_health(summary, (m->cmd.size() > 1) ? &detail : NULL);
       }
       
       stringstream ss;
-      ss << overall;
-      if (combined.length())
-	ss << " " << combined;
-      rs = ss.str();
+      health_status_t overall = HEALTH_OK;
+      if (!summary.empty()) {
+	ss << ' ';
+	while (!summary.empty()) {
+	  if (overall > summary.front().first)
+	    overall = summary.front().first;
+	  ss << summary.front().second;
+	  summary.pop_front();
+	  if (!summary.empty())
+	    ss << "; ";
+	}
+      }
+      stringstream fss;
+      fss << overall;
+      rs = fss.str() + ss.str();
+      while (!detail.empty()) {
+	rdata.append(detail.front().second);
+	rdata.append('\n');
+	detail.pop_front();
+      }
       r = 0;
     }
     if (m->cmd[0] == "heap") {

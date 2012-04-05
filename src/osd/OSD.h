@@ -46,7 +46,7 @@ using namespace std;
 using namespace __gnu_cxx;
 
 
-#define CEPH_OSD_PROTOCOL     9 /* cluster internal */
+#define CEPH_OSD_PROTOCOL    10 /* cluster internal */
 
 
 enum {
@@ -256,7 +256,7 @@ private:
   // -- heartbeat --
   Mutex heartbeat_lock;
   Cond heartbeat_cond;
-  bool heartbeat_stop;
+  bool heartbeat_stop, heartbeat_need_update;
   epoch_t heartbeat_epoch;
   map<int, epoch_t> heartbeat_to, heartbeat_from;
   map<int, utime_t> heartbeat_from_stamp;
@@ -266,11 +266,12 @@ private:
   
   void _add_heartbeat_source(int p, map<int, epoch_t>& old_from, map<int, utime_t>& old_from_stamp,
 			     map<int,Connection*>& old_con);
-  void update_heartbeat_peers();
+  void maybe_update_heartbeat_peers();
   void reset_heartbeat_peers();
   void heartbeat();
   void heartbeat_check();
   void heartbeat_entry();
+  void need_heartbeat_peer_update();
 
   struct T_Heartbeat : public Thread {
     OSD *osd;
@@ -404,7 +405,7 @@ private:
   void note_down_osd(int osd);
   void note_up_osd(int osd);
   
-  void advance_map(ObjectStore::Transaction& t);
+  void advance_map(ObjectStore::Transaction& t, C_Contexts *tfin);
   void activate_map(ObjectStore::Transaction& t, list<Context*>& tfin);
 
   // osd map cache (past osd maps)
@@ -447,8 +448,8 @@ protected:
   bool  _have_pg(pg_t pgid);
   PG   *_lookup_lock_pg(pg_t pgid);
   PG   *_lookup_lock_pg_with_map_lock_held(pg_t pgid);
-  PG   *_open_lock_pg(pg_t pg, bool no_lockdep_check=false);  // create new PG (in memory)
-  PG   *_create_lock_pg(pg_t pgid, bool newly_created,
+  PG   *_open_lock_pg(pg_t pg, bool no_lockdep_check=false, bool hold_map_lock=false);
+  PG   *_create_lock_pg(pg_t pgid, bool newly_created, bool hold_map_lock,
 			int role, vector<int>& up, vector<int>& acting, pg_history_t history,
 			ObjectStore::Transaction& t);
 
@@ -487,12 +488,11 @@ protected:
     int split_bits;
   };
   hash_map<pg_t, create_pg_info> creating_pgs;
-  map<pg_t, set<pg_t> > pg_split_ready;  // children ready to be split to, by parent
 
   bool can_create_pg(pg_t pgid);
   void handle_pg_create(OpRequest *op);
 
-  void kick_pg_split_queue();
+  void do_split(PG *parent, set<pg_t>& children, ObjectStore::Transaction &t, C_Contexts *tfin);
   void split_pg(PG *parent, map<pg_t,PG*>& children, ObjectStore::Transaction &t);
 
 
