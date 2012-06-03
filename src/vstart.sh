@@ -198,7 +198,6 @@ $SUDO rm -f core*
 
 test -d out || mkdir out
 $SUDO rm -rf out/*
-test -d log && rm -f log/*
 test -d gmon && $SUDO rm -rf gmon/*
 
 [ "$cephx" -eq 1 ] && test -e $keyring_fn && rm $keyring_fn
@@ -246,9 +245,7 @@ do
 done
 
 DAEMONOPTS="
-	log file = out/\$host
-	log per instance = true
-	log sym history = 100
+	log file = out/\$name.log
         admin socket = out/\$name.asok
 	chdir = \"\"
 	pid file = out/\$name.pid
@@ -283,6 +280,7 @@ $DAEMONOPTS
         osd class tmp = out
         osd class dir = .libs
         osd scrub load threshold = 5.0
+        filestore xattr use omap = true
 $COSDDEBUG
 [mon]
 $DAEMONOPTS
@@ -363,10 +361,11 @@ EOF
 EOF
 	    fi
 
-	    echo add osd$osd
-	    $SUDO $CEPH_ADM osd create $osd
-	    $SUDO $CEPH_ADM osd crush add $osd osd.$osd 1.0 host=localhost rack=localrack pool=default
-	    $SUDO $CEPH_BIN/ceph-osd -i $osd $ARGS --mkfs --mkkey
+	    uuid=`uuidgen`
+	    echo "add osd$osd $uuid"
+	    $SUDO $CEPH_ADM osd create $uuid
+	    $SUDO $CEPH_ADM osd crush set $osd osd.$osd 1.0 host=localhost rack=localrack pool=default
+	    $SUDO $CEPH_BIN/ceph-osd -i $osd $ARGS --mkfs --mkkey --osd-uuid $uuid
 
 	    if [ "$cephx" -eq 1 ]; then
 		key_fn=dev/osd$osd/keyring

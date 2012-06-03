@@ -3,7 +3,7 @@
 #include "common/Formatter.h"
 #include "common/utf8.h"
 #include "rgw_common.h"
-#include "rgw_access.h"
+#include "rgw_rados.h"
 #include "rgw_formats.h"
 #include "rgw_op.h"
 #include "rgw_rest.h"
@@ -13,7 +13,13 @@
 
 #include "rgw_formats.h"
 
-#define DOUT_SUBSYS rgw
+#ifdef FASTCGI_INCLUDE_DIR
+# include "fastcgi/fcgiapp.h"
+#else
+# include "fcgiapp.h"
+#endif
+
+#define dout_subsys ceph_subsys_rgw
 
 static void dump_status(struct req_state *s, const char *status)
 {
@@ -549,7 +555,7 @@ static int init_entities_from_header(struct req_state *s)
     s->bucket_name_str = first;
     s->bucket_name = strdup(s->bucket_name_str.c_str());
   } else {
-    s->object_str = first;
+    s->object_str = req_name;
     s->object = strdup(s->object_str.c_str());
     goto done;
   }
@@ -612,6 +618,7 @@ struct str_len {
 struct str_len meta_prefixes[] = { STR_LEN_ENTRY("HTTP_X_AMZ"),
                                    STR_LEN_ENTRY("HTTP_X_GOOG"),
                                    STR_LEN_ENTRY("HTTP_X_DHO"),
+                                   STR_LEN_ENTRY("HTTP_X_RGW"),
                                    STR_LEN_ENTRY("HTTP_X_OBJECT"),
                                    STR_LEN_ENTRY("HTTP_X_CONTAINER"),
                                    {NULL, 0} };

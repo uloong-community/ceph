@@ -15,11 +15,12 @@
 #include "include/types.h"
 #include "include/buffer.h"
 #include "osd/osd_types.h"
+#include <errno.h>
 
 #include "HashIndex.h"
 
 #include "common/debug.h"
-#define DOUT_SUBSYS filestore
+#define dout_subsys ceph_subsys_filestore
 
 const string HashIndex::SUBDIR_ATTR = "contents";
 const string HashIndex::IN_PROGRESS_OP_TAG = "in_progress_op";

@@ -1,6 +1,6 @@
 #!/usr/bin/make -f
 # -*- makefile -*-
-export DH_VERBOSE=1
+#export DH_VERBOSE=1
 export DESTDIR=$(CURDIR)/debian/tmp
 
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
@@ -20,7 +20,7 @@ endif
 
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
-extraopts += --with-ocf
+extraopts += --with-ocf --with-rest-bench
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
@@ -45,6 +45,10 @@ endif
 configure: configure-stamp
 configure-stamp:
 	dh_testdir
+	./autogen.sh
+	./configure --prefix=/usr --sbindir=/sbin --localstatedir=/var \
+	  --sysconfdir=/etc --with-system-leveldb --with-system-libs3 \
+	  $(extraopts) $(confflags)
 	touch $@
 
 build-arch: build
@@ -54,9 +58,6 @@ build: build-stamp
 build-stamp: configure-stamp  
 	dh_testdir
 
-	./autogen.sh
-	./configure --prefix=/usr --sbindir=/sbin --localstatedir=/var \
-	  --sysconfdir=/etc $(extraopts) $(confflags)
 	$(MAKE)
 
 	cp src/init-ceph debian/ceph.init
@@ -74,10 +75,12 @@ clean:
 	rm -f aclocal.m4 compile config.sub config.guess config.log depcomp \
 	  install-sh ltmain.sh missing
 	rm -f configure Makefile.in man/Makefile.in
+	rm -f py-compile
 	cd src/ && rm -f Makefile.in acconfig.h.in gtest/aclocal.m4 \
 		gtest/configure gtest/Makefile.in ocf/Makefile.in
 	cd src/gtest/build-aux/ &&  rm -f config.guess config.h.in \
 		config.sub depcomp install-sh  ltmain.sh  missing
+	rm -f src/leveldb/libleveldb.a
 
 	rm -f debian/ceph.init debian/radosgw.init debian/ceph.logrotate
 
@@ -120,12 +123,12 @@ binary-arch: build install
 	dh_strip -plibcephfs1 --dbg-package=libcephfs1-dbg
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
 	dh_strip -pgceph --dbg-package=gceph-dbg
-	dh_strip -plibrgw1 --dbg-package=librgw1-dbg
+	dh_strip -prest-bench --dbg-package=rest-bench-dbg
 
 	dh_compress
 	dh_fixperms
 	dh_makeshlibs -n  # we do the postinst/postrm scripts manually
-	dh_pysupport
+	dh_python2
 	dh_installdeb
 	dh_shlibdeps
 	dh_gencontrol

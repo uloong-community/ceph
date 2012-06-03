@@ -12,7 +12,7 @@
 #include <string>
 
 #include "rgw_common.h"
-#include "rgw_access.h"
+#include "rgw_rados.h"
 #include "rgw_user.h"
 #include "rgw_acl.h"
 
@@ -63,7 +63,6 @@ protected:
   time_t *mod_ptr;
   time_t *unmod_ptr;
   map<string, bufferlist> attrs;
-  char *data;
   int ret;
   bool get_data;
   bool partial_content;
@@ -93,7 +92,6 @@ public:
     mod_ptr = NULL;
     unmod_ptr = NULL;
     attrs.clear();
-    data = NULL;
     partial_content = false;
     ret = 0;
 
@@ -106,7 +104,7 @@ public:
   void execute();
 
   virtual int get_params() = 0;
-  virtual int send_response(void *handle) = 0;
+  virtual int send_response(bufferlist& bl) = 0;
 
   virtual const char *name() { return "get_obj"; }
 };
@@ -230,6 +228,7 @@ public:
   void execute();
   virtual void init(struct req_state *s, RGWHandler *h) {
     RGWOp::init(s, h);
+    policy.set_ctx(s->cct);
     ret = 0;
   }
   virtual int get_params() { return 0; }
@@ -294,6 +293,7 @@ public:
     supplied_etag = NULL;
     etag = "";
     chunked_upload = false;
+    policy.set_ctx(s->cct);
   }
 
   RGWPutObjProcessor *select_processor();
@@ -322,6 +322,7 @@ public:
     RGWOp::init(s, h);
     has_policy = false;
     ret = 0;
+    policy.set_ctx(s->cct);
   }
   int verify_permission();
   void execute();
@@ -397,6 +398,7 @@ public:
     src_bucket.clear();
     src_object.clear();
     mtime = 0;
+    dest_policy.set_ctx(s->cct);
   }
   int verify_permission();
   void execute();
@@ -464,6 +466,7 @@ public:
     RGWOp::init(s, h);
     ret = 0;
     upload_id = "";
+    policy.set_ctx(s->cct);
   }
   int verify_permission();
   void execute();
@@ -537,7 +540,7 @@ public:
     parts.clear();
     max_parts = 1000;
     marker = 0;
-    policy = RGWAccessControlPolicy();
+    policy = RGWAccessControlPolicy(s->cct);
   }
   int verify_permission();
   void execute();
