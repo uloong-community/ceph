@@ -33,6 +33,7 @@
 #include <map>
 #include <deque>
 #include <boost/scoped_ptr.hpp>
+#include <fstream>
 using namespace std;
 
 #include <ext/hash_map>
@@ -47,6 +48,7 @@ class FileStore : public JournalingObjectStore,
                   public md_config_obs_t
 {
   static const uint32_t on_disk_version = 2;
+  string internal_name;         ///< internal name, used to name the perfcounter instance
   string basedir, journalpath;
   std::string current_fn;
   std::string current_op_seq_fn;
@@ -116,6 +118,7 @@ class FileStore : public JournalingObjectStore,
     list<Transaction*> tls;
     Context *onreadable, *onreadable_sync;
     uint64_t ops, bytes;
+    TrackedOpRef osd_op;
   };
   class OpSequencer : public Sequencer_impl {
     Mutex qlock; // to protect q, for benefit of flush (peek/dequeue also protected by lock)
@@ -172,12 +175,20 @@ class FileStore : public JournalingObjectStore,
       }
     }
 
-    OpSequencer() : qlock("FileStore::OpSequencer::qlock", false, false),
-		    apply_lock("FileStore::OpSequencer::apply_lock", false, false) {}
+    OpSequencer()
+      : qlock("FileStore::OpSequencer::qlock", false, false),
+	apply_lock("FileStore::OpSequencer::apply_lock", false, false) {}
     ~OpSequencer() {
       assert(q.empty());
     }
+
+    const string& get_name() const {
+      return parent->get_name();
+    }
   };
+
+  friend ostream& operator<<(ostream& out, const OpSequencer& s);
+
   Sequencer default_osr;
   deque<OpSequencer*> op_queue;
   uint64_t op_queue_len, op_queue_bytes;
@@ -222,7 +233,8 @@ class FileStore : public JournalingObjectStore,
   void _do_op(OpSequencer *o);
   void _finish_op(OpSequencer *o);
   Op *build_op(list<Transaction*>& tls,
-	       Context *onreadable, Context *onreadable_sync);
+	       Context *onreadable, Context *onreadable_sync,
+	       TrackedOpRef osd_op);
   void queue_op(OpSequencer *osr, Op *o);
   void op_queue_reserve_throttle(Op *o);
   void _op_queue_reserve_throttle(Op *o, const char *caller = 0);
@@ -268,9 +280,10 @@ public:
   int lfn_unlink(coll_t cid, const hobject_t& o);
 
  public:
-  FileStore(const std::string &base, const std::string &jdev);
+  FileStore(const std::string &base, const std::string &jdev, const char *internal_name = "filestore");
   ~FileStore();
 
+  int _test_fiemap();
   int _detect_fs();
   int _sanity_check_fs();
   
@@ -297,8 +310,10 @@ public:
   unsigned _do_transaction(Transaction& t, uint64_t op_seq, int trans_num);
 
   int queue_transaction(Sequencer *osr, Transaction* t);
-  int queue_transactions(Sequencer *osr, list<Transaction*>& tls, Context *onreadable, Context *ondisk=0,
-			 Context *onreadable_sync=0);
+  int queue_transactions(Sequencer *osr, list<Transaction*>& tls,
+			 Context *onreadable, Context *ondisk=0,
+			 Context *onreadable_sync=0,
+			 TrackedOpRef op = TrackedOpRef());
 
   /**
    * set replay guard xattr on given file
@@ -309,7 +324,10 @@ public:
    * @param fd open file descriptor for the file/object
    * @param spos sequencer position of the last operation we should not replay
    */
-  void _set_replay_guard(int fd, const SequencerPosition& spos);
+  void _set_replay_guard(int fd, const SequencerPosition& spos, bool in_progress=false);
+
+  /// close a replay guard opened with in_progress=true
+  void _close_replay_guard(int fd, const SequencerPosition& spos);
 
   /**
    * check replay guard xattr on given file
@@ -325,11 +343,11 @@ public:
    *
    * @param fd open fd on the file/object in question
    * @param spos sequencerposition for an operation we could apply/replay
-   * @return true if we can apply (maybe replay) this operation, false if spos has already been applied
+   * @return 1 if we can apply (maybe replay) this operation, -1 if spos has already been applied, 0 if it was in progress
    */
-  bool _check_replay_guard(int fd, const SequencerPosition& spos);
-  bool _check_replay_guard(coll_t cid, const SequencerPosition& spos);
-  bool _check_replay_guard(coll_t cid, hobject_t oid, const SequencerPosition& pos);
+  int _check_replay_guard(int fd, const SequencerPosition& spos);
+  int _check_replay_guard(coll_t cid, const SequencerPosition& spos);
+  int _check_replay_guard(coll_t cid, hobject_t oid, const SequencerPosition& pos);
 
   // ------------------
   // objects
@@ -365,12 +383,14 @@ public:
 
   int dump_journal(ostream& out);
 
+  void set_fsid(uuid_d u) {
+    fsid = u;
+  }
   uuid_d get_fsid() { return fsid; }
 
   int snapshot(const string& name);
 
   // attrs
-  int getattr(coll_t cid, const hobject_t& oid, const char *name, void *value, size_t size);
   int getattr(coll_t cid, const hobject_t& oid, const char *name, bufferptr &bp);
   int getattrs(coll_t cid, const hobject_t& oid, map<string,bufferptr>& aset, bool user_only = false);
 
@@ -379,7 +399,6 @@ public:
   int _getattr(const char *fn, const char *name, bufferptr& bp);
   int _getattrs(const char *fn, map<string,bufferptr>& aset, bool user_only = false);
 
-  int _setattr(coll_t cid, const hobject_t& oid, const char *name, const void *value, size_t size);
   int _setattrs(coll_t cid, const hobject_t& oid, map<string,bufferptr>& aset);
   int _rmattr(coll_t cid, const hobject_t& oid, const char *name);
   int _rmattrs(coll_t cid, const hobject_t& oid);
@@ -421,9 +440,14 @@ public:
   int _collection_add(coll_t c, coll_t ocid, const hobject_t& o,
 		      const SequencerPosition& spos);
   int _collection_remove(coll_t c, const hobject_t& o);
-  int _collection_move(coll_t c, coll_t ocid, const hobject_t& o);
+
+  void dump_start(const std::string& file);
+  void dump_stop();
+  void dump_transactions(list<ObjectStore::Transaction*>& ls, uint64_t seq, OpSequencer *osr);
 
 private:
+  void _inject_failure();
+
   // omap
   int _omap_clear(coll_t cid, const hobject_t &hoid);
   int _omap_setkeys(coll_t cid, const hobject_t &hoid,
@@ -458,6 +482,12 @@ private:
   int m_filestore_queue_max_bytes;
   int m_filestore_queue_committing_max_ops;
   int m_filestore_queue_committing_max_bytes;
+  bool m_filestore_do_dump;
+  std::ofstream m_filestore_dump;
+  JSONFormatter m_filestore_dump_fmt;
+  atomic_t m_filestore_kill_at;
 };
+
+ostream& operator<<(ostream& out, const FileStore::OpSequencer& s);
 
 #endif

@@ -141,10 +141,24 @@ int rgw_bucket_prepare_op(cls_method_context_t hctx, bufferlist *in, bufferlist 
     return rc;
 
   struct rgw_bucket_dir_entry entry;
-  if (rc != -ENOENT) {
-    bufferlist::iterator biter = cur_value.begin();
-    ::decode(entry, biter);
-  } else { // no entry, initialize fields
+
+  bool noent = (rc == -ENOENT);
+
+  rc = 0;
+
+  if (!noent) {
+    try {
+      bufferlist::iterator biter = cur_value.begin();
+      ::decode(entry, biter);
+    } catch (buffer::error& err) {
+      CLS_LOG("ERROR: rgw_bucket_prepare_op(): failed to decode entry\n");
+      /* ignoring error */
+
+      noent = true;
+    }
+  }
+
+  if (noent) { // no entry, initialize fields
     entry.name = op.name;
     entry.epoch = 0;
     entry.exists = false;
@@ -198,6 +212,7 @@ int rgw_bucket_complete_op(cls_method_context_t hctx, bufferlist *in, bufferlist
     if (rc != -ENOENT) {
       return rc;
     } else {
+      rc = 0;
       entry.name = op.name;
       entry.epoch = op.epoch;
       entry.meta = op.meta;
@@ -206,8 +221,12 @@ int rgw_bucket_complete_op(cls_method_context_t hctx, bufferlist *in, bufferlist
     }
   } else {
     bufferlist::iterator cur_iter = current_entry.begin();
-    ::decode(entry, cur_iter);
-    CLS_LOG("rgw_bucket_complete_op(): existing entry: epoch=%lld name=%s locator=%s\n", entry.epoch, entry.name.c_str(), entry.locator.c_str());
+    try {
+      ::decode(entry, cur_iter);
+      CLS_LOG("rgw_bucket_complete_op(): existing entry: epoch=%lld name=%s locator=%s\n", entry.epoch, entry.name.c_str(), entry.locator.c_str());
+    } catch (buffer::error& err) {
+      CLS_LOG("ERROR: rgw_bucket_complete_op(): failed to decode entry\n");
+    }
   }
 
   if (op.tag.size()) {
@@ -231,7 +250,6 @@ int rgw_bucket_complete_op(cls_method_context_t hctx, bufferlist *in, bufferlist
   }
 
   bufferlist op_bl;
-
   if (cancel) {
     if (op.tag.size()) {
       bufferlist new_key_bl;
@@ -303,14 +321,19 @@ int rgw_dir_suggest_changes(cls_method_context_t hctx, bufferlist *in, bufferlis
   int rc = cls_cxx_map_read_header(hctx, &header_bl);
   if (rc < 0)
     return rc;
-  bufferlist::iterator header_iter = header_bl.begin();
-  ::decode(header, header_iter);
+
+  try {
+    bufferlist::iterator header_iter = header_bl.begin();
+    ::decode(header, header_iter);
+  } catch (buffer::error& error) {
+    CLS_LOG("ERROR: rgw_dir_suggest_changes(): failed to decode header\n");
+    return -EINVAL;
+  }
 
   bufferlist::iterator in_iter = in->begin();
   __u8 op;
   rgw_bucket_dir_entry cur_change;
   rgw_bucket_dir_entry cur_disk;
-  bufferlist cur_disk_bl;
   bufferlist op_bl;
 
   while (!in_iter.end()) {
@@ -322,21 +345,30 @@ int rgw_dir_suggest_changes(cls_method_context_t hctx, bufferlist *in, bufferlis
       return -EINVAL;
     }
 
-    cls_cxx_map_read_key(hctx, cur_change.name, &cur_disk_bl);
-    bufferlist::iterator cur_disk_iter = cur_disk_bl.begin();
-    ::decode(cur_disk, cur_disk_iter);
+    bufferlist cur_disk_bl;
+    int ret = cls_cxx_map_read_key(hctx, cur_change.name, &cur_disk_bl);
+    if (ret < 0 && ret != -ENOENT)
+      return -EINVAL;
 
-    utime_t cur_time = ceph_clock_now(g_ceph_context);
-    map<string, struct rgw_bucket_pending_info>::iterator iter =
-              cur_disk.pending_map.begin();
-    while(iter != cur_disk.pending_map.end()) {
-      map<string, struct rgw_bucket_pending_info>::iterator cur_iter=iter++;
-      if (cur_time > (cur_iter->second.timestamp + CEPH_RGW_TAG_TIMEOUT)) {
-        cur_disk.pending_map.erase(cur_iter);
+    if (cur_disk_bl.length()) {
+      bufferlist::iterator cur_disk_iter = cur_disk_bl.begin();
+      try {
+        ::decode(cur_disk, cur_disk_iter);
+      } catch (buffer::error& error) {
+        CLS_LOG("ERROR: rgw_dir_suggest_changes(): failed to decode cur_disk\n");
+        return -EINVAL;
+      }
+
+      utime_t cur_time = ceph_clock_now(g_ceph_context);
+      map<string, struct rgw_bucket_pending_info>::iterator iter =
+                cur_disk.pending_map.begin();
+      while(iter != cur_disk.pending_map.end()) {
+        map<string, struct rgw_bucket_pending_info>::iterator cur_iter=iter++;
+        if (cur_time > (cur_iter->second.timestamp + CEPH_RGW_TAG_TIMEOUT)) {
+          cur_disk.pending_map.erase(cur_iter);
+        }
       }
     }
-
-    int ret = 0;
 
     if (cur_disk.pending_map.empty()) {
       struct rgw_bucket_category_stats& stats =

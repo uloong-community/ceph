@@ -1,0 +1,28 @@
+From 4fc109fe0f318b7e48edf5070380c61cde0177d2 Mon Sep 17 00:00:00 2001
+From: Sage Weil <sage@inktank.com>
+Date: Tue, 12 Jun 2012 21:17:11 -0700
+Subject: [PATCH] Makefile: fix leveldb dep for system library case
+
+We conditionally add this below only if using the bundled version.
+
+Signed-off-by: Sage Weil <sage@inktank.com>
+---
+ src/Makefile.am |    2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 4a27c71..34d3c7e 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -53,7 +53,7 @@ endif
+ 
+ LIBGLOBAL_LDA = libglobal.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
+ 
+-LIBOS_LDA = libos.a leveldb/libleveldb.a
++LIBOS_LDA = libos.a
+ 
+ if WITH_LIBAIO
+ LIBOS_LDA += -laio
+-- 
+1.7.10
+

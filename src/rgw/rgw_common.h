@@ -20,11 +20,6 @@
 #include "common/perf_counters.h"
 
 #include "acconfig.h"
-#ifdef FASTCGI_INCLUDE_DIR
-# include "fastcgi/fcgiapp.h"
-#else
-# include "fcgiapp.h"
-#endif
 
 #include <errno.h>
 #include <string.h>
@@ -159,9 +154,9 @@ enum {
 
 
  /* size should be the required string size + 1 */
-extern int gen_rand_base64(char *dest, int size);
-extern int gen_rand_alphanumeric(char *dest, int size);
-extern int gen_rand_alphanumeric_upper(char *dest, int size);
+extern int gen_rand_base64(CephContext *cct, char *dest, int size);
+extern int gen_rand_alphanumeric(CephContext *cct, char *dest, int size);
+extern int gen_rand_alphanumeric_upper(CephContext *cct, char *dest, int size);
 
 enum RGWIntentEvent {
   DEL_OBJ = 0,
@@ -242,7 +237,7 @@ public:
 
   RGWEnv();
   ~RGWEnv();
-  void init(char **envp);
+  void init(CephContext *cct, char **envp);
   const char *get(const char *name, const char *def_val = NULL);
   int get_int(const char *name, int def_val = 0);
   bool get_bool(const char *name, bool def_val = 0);
@@ -252,7 +247,7 @@ public:
 class RGWConf {
   friend class RGWEnv;
 protected:
-  void init(RGWEnv * env);
+  void init(CephContext *cct, RGWEnv * env);
 public:
   RGWConf() :
     should_log(1) {}
@@ -422,27 +417,26 @@ struct rgw_bucket {
   std::string name;
   std::string pool;
   std::string marker;
-  uint64_t bucket_id;
+  std::string bucket_id;
 
-  rgw_bucket() { bucket_id = 0; }
+  rgw_bucket() { }
   rgw_bucket(const char *n) : name(n) {
     assert(*n == '.'); // only rgw private buckets should be initialized without pool
     pool = n;
     marker = "";
-    bucket_id = 0;
   }
-  rgw_bucket(const char *n, const char *p, const char *m, uint64_t id) :
+  rgw_bucket(const char *n, const char *p, const char *m, const char *id) :
     name(n), pool(p), marker(m), bucket_id(id) {}
 
   void clear() {
     name = "";
     pool = "";
     marker = "";
-    bucket_id = 0;
+    bucket_id = "";
   }
 
   void encode(bufferlist& bl) const {
-     ENCODE_START(3, 3, bl);
+     ENCODE_START(4, 3, bl);
     ::encode(name, bl);
     ::encode(pool, bl);
     ::encode(marker, bl);
@@ -450,12 +444,20 @@ struct rgw_bucket {
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
+    DECODE_START_LEGACY_COMPAT_LEN(4, 3, 3, bl);
     ::decode(name, bl);
     ::decode(pool, bl);
     if (struct_v >= 2) {
       ::decode(marker, bl);
-      ::decode(bucket_id, bl);
+      if (struct_v <= 3) {
+        uint64_t id;
+        ::decode(id, bl);
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%llu", (long long)id);
+        bucket_id = buf;
+      } else {
+        ::decode(bucket_id, bl);
+      }
     }
     DECODE_FINISH(bl);
   }
@@ -517,9 +519,11 @@ struct RGWBucketStats
 struct req_state;
 
 struct RGWEnv;
+struct FCGX_Request;
 
 /** Store all the state necessary to complete and respond to an HTTP request*/
 struct req_state {
+   CephContext *cct;
    FCGX_Request *fcgx;
    http_op op;
    bool content_started;
@@ -580,7 +584,7 @@ struct req_state {
 
    string dialect;
 
-   req_state(struct RGWEnv *e);
+   req_state(CephContext *_cct, struct RGWEnv *e);
    ~req_state();
 };
 
@@ -954,11 +958,11 @@ static inline int rgw_str_to_bool(const char *s, int def_val)
           strcasecmp(s, "1") == 0);
 }
 
-static inline void append_rand_alpha(string& src, string& dest, int len)
+static inline void append_rand_alpha(CephContext *cct, string& src, string& dest, int len)
 {
   dest = src;
   char buf[len + 1];
-  gen_rand_alphanumeric(buf, len);
+  gen_rand_alphanumeric(cct, buf, len);
   dest.append("_");
   dest.append(buf);
 }

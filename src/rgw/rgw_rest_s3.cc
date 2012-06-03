@@ -10,7 +10,13 @@
 
 #include "common/armor.h"
 
-#define DOUT_SUBSYS rgw
+#ifdef FASTCGI_INCLUDE_DIR
+# include "fastcgi/fcgiapp.h"
+#else
+# include "fcgiapp.h"
+#endif
+
+#define dout_subsys ceph_subsys_rgw
 
 using namespace ceph::crypto;
 
@@ -33,7 +39,7 @@ void dump_bucket(struct req_state *s, RGWBucketEnt& obj)
   s->formatter->close_section();
 }
 
-int RGWGetObj_REST_S3::send_response(void *handle)
+int RGWGetObj_REST_S3::send_response(bufferlist& bl)
 {
   const char *content_type = NULL;
   int orig_ret = ret;
@@ -84,7 +90,7 @@ done:
 
 send_data:
   if (get_data && !orig_ret) {
-    CGI_PutStr(s, data, len);
+    CGI_PutStr(s, bl.c_str(), len);
   }
 
   return 0;
@@ -176,9 +182,31 @@ void RGWListBucket_REST_S3::send_response()
   flush_formatter_to_req_state(s, s->formatter);
 }
 
+static void dump_bucket_metadata(struct req_state *s, RGWBucketEnt& bucket)
+{
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%lld", (long long)bucket.count);
+  CGI_PRINTF(s,"X-RGW-Object-Count: %s\n", buf);
+  snprintf(buf, sizeof(buf), "%lld", (long long)bucket.size);
+  CGI_PRINTF(s,"X-RGW-Bytes-Used: %s\n", buf);
+}
+
+void RGWStatBucket_REST_S3::send_response()
+{
+  if (ret >= 0) {
+    dump_bucket_metadata(s, bucket);
+  }
+
+  set_req_state_err(s, ret);
+  dump_errno(s);
+
+  end_header(s);
+  dump_start(s);
+}
+
 int RGWCreateBucket_REST_S3::get_params()
 {
-  RGWAccessControlPolicy_S3 s3policy;
+  RGWAccessControlPolicy_S3 s3policy(s->cct);
   int r = s3policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
   if (r < 0)
     return r;
@@ -211,7 +239,7 @@ void RGWDeleteBucket_REST_S3::send_response()
 
 int RGWPutObj_REST_S3::get_params()
 {
-  RGWAccessControlPolicy_S3 s3policy;
+  RGWAccessControlPolicy_S3 s3policy(s->cct);
   if (!s->length)
     return -ERR_LENGTH_REQUIRED;
 
@@ -251,7 +279,7 @@ void RGWDeleteObj_REST_S3::send_response()
 
 int RGWCopyObj_REST_S3::init_dest_policy()
 {
-  RGWAccessControlPolicy_S3 s3policy;
+  RGWAccessControlPolicy_S3 s3policy(s->cct);
 
   /* build a policy for the target object */
   ret = s3policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
@@ -319,7 +347,7 @@ void RGWGetACLs_REST_S3::send_response()
 
 int RGWPutACLs_REST_S3::get_canned_policy(ACLOwner& owner, stringstream& ss)
 {
-  RGWAccessControlPolicy_S3 s3policy;
+  RGWAccessControlPolicy_S3 s3policy(s->cct);
   bool r = s3policy.create_canned(owner.get_id(), owner.get_display_name(), s->canned_acl);
   if (!r)
     return -EINVAL;
@@ -340,7 +368,7 @@ void RGWPutACLs_REST_S3::send_response()
 
 int RGWInitMultipart_REST_S3::get_params()
 {
-  RGWAccessControlPolicy_S3 s3policy;
+  RGWAccessControlPolicy_S3 s3policy(s->cct);
   ret = s3policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
   if (!ret)
      return -EINVAL;
@@ -436,11 +464,13 @@ void RGWListMultipart_REST_S3::send_response()
       struct tm tmp;
       gmtime_r(&sec, &tmp);
       char buf[TIME_BUF_SIZE];
+
+      s->formatter->open_object_section("Part");
+
       if (strftime(buf, sizeof(buf), "%Y-%m-%dT%T.000Z", &tmp) > 0) {
         s->formatter->dump_format("LastModified", buf);
       }
 
-      s->formatter->open_object_section("Part");
       s->formatter->dump_unsigned("PartNumber", info.num);
       s->formatter->dump_format("ETag", "%s", info.etag.c_str());
       s->formatter->dump_unsigned("Size", info.size);
@@ -525,7 +555,10 @@ RGWOp *RGWHandler_REST_S3::get_retrieve_obj_op(bool get_data)
   if (s->args.exists("uploads"))
     return new RGWListBucketMultiparts_REST_S3;
 
-  return new RGWListBucket_REST_S3;
+  if (get_data)
+    return new RGWListBucket_REST_S3;
+  else
+    return new RGWStatBucket_REST_S3;
 }
 
 RGWOp *RGWHandler_REST_S3::get_retrieve_op(bool get_data)

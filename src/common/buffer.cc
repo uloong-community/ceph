@@ -428,25 +428,44 @@ bool buffer_track_alloc = get_env_bool("CEPH_BUFFER_TRACK");
     return *this;
     }*/
 
-  void buffer::list::iterator::advance(unsigned o)
+  void buffer::list::iterator::advance(int o)
   {
     //cout << this << " advance " << o << " from " << off << " (p_off " << p_off << " in " << p->length() << ")" << std::endl;
-    p_off += o;
-    while (p_off > 0) {
-      if (p == ls->end())
-	throw end_of_buffer();
-      if (p_off >= p->length()) {
-	// skip this buffer
-	p_off -= p->length();
-	p++;
+    if (o > 0) {
+      p_off += o;
+      while (p_off > 0) {
+	if (p == ls->end())
+	  throw end_of_buffer();
+	if (p_off >= p->length()) {
+	  // skip this buffer
+	  p_off -= p->length();
+	  p++;
+	} else {
+	  // somewhere in this buffer!
+	  break;
+	}
+      }
+      off += o;
+      return;
+    }
+    while (o < 0) {
+      if (p_off) {
+	unsigned d = -o;
+	if (d > p_off)
+	  d = p_off;
+	p_off -= d;
+	off -= d;
+	o += d;
+      } else if (off > 0) {
+	assert(p != ls->begin());
+	p--;
+	p_off = p->length();
       } else {
-	// somewhere in this buffer!
-	break;
+	throw end_of_buffer();
       }
     }
-    off += o;
   }
-  
+
   void buffer::list::iterator::seek(unsigned o)
   {
     //cout << this << " seek " << o << std::endl;
@@ -609,6 +628,51 @@ bool buffer_track_alloc = get_env_bool("CEPH_BUFFER_TRACK");
     //last_p.swap(other.last_p);
     last_p = begin();
     other.last_p = other.begin();
+  }
+
+  bool buffer::list::contents_equal(ceph::buffer::list& other)
+  {
+    if (length() != other.length())
+      return false;
+
+    // buffer-wise comparison
+    if (true) {
+      std::list<ptr>::const_iterator a = _buffers.begin();
+      std::list<ptr>::const_iterator b = other._buffers.begin();
+      unsigned aoff = 0, boff = 0;
+      while (a != _buffers.end()) {
+	unsigned len = a->length() - aoff;
+	if (len > b->length() - boff)
+	  len = b->length() - boff;
+	if (memcmp(a->c_str() + aoff, b->c_str() + boff, len) != 0)
+	  return false;
+	aoff += len;
+	if (aoff == a->length()) {
+	  aoff = 0;
+	  a++;
+	}
+	boff += len;
+	if (boff == b->length()) {
+	  boff = 0;
+	  b++;
+	}
+      }
+      assert(b == other._buffers.end());
+      return true;
+    }
+
+    // byte-wise comparison
+    if (false) {
+      bufferlist::iterator me = begin();
+      bufferlist::iterator him = other.begin();
+      while (!me.end()) {
+	if (*me != *him)
+	  return false;
+	++me;
+	++him;
+      }
+      return true;
+    }
   }
 
   bool buffer::list::is_page_aligned() const
