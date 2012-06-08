@@ -1,3 +1,13 @@
+ceph (0.41-1ubuntu2.1) precise-proposed; urgency=low
+
+  * Make python-ceph installable again (LP: #981130):
+    - d/control: python-ceph - drop dependency on librgw1, no longer required,
+      and add missing dependency on librbd1.
+    - d/patches/disable-pyrgw.patch: Cherry picked patch from upstream VCS
+      to disable python rgw bindings - no longer required.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 08 Jun 2012 17:28:22 +0100
+
 ceph (0.41-1ubuntu2) precise; urgency=low
 
   * d/control: switch from libcryptopp to libnss as libcryptopp is not
