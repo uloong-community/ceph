@@ -469,6 +469,30 @@ inline void decode_nohead(int len, std::vector<T>& v, bufferlist::iterator& p)
     decode(v[i], p);
 }
 
+// vector (shared_ptr)
+template<class T>
+inline void encode(const std::vector<std::tr1::shared_ptr<T> >& v, bufferlist& bl)
+{
+  __u32 n = v.size();
+  encode(n, bl);
+  for (typename std::vector<std::tr1::shared_ptr<T> >::const_iterator p = v.begin(); p != v.end(); ++p)
+    if (*p)
+      encode(**p, bl);
+    else
+      encode(T(), bl);
+}
+template<class T>
+inline void decode(std::vector<std::tr1::shared_ptr<T> >& v, bufferlist::iterator& p)
+{
+  __u32 n;
+  decode(n, p);
+  v.resize(n);
+  for (__u32 i=0; i<n; i++) {
+    v[i].reset(new T());
+    decode(*v[i], p);
+  }
+}
+
 // map (pointers)
 /*
 template<class T, class U>
@@ -656,8 +680,9 @@ inline void decode(std::deque<T>& ls, bufferlist::iterator& p)
   ::encode(struct_v, bl);				     \
   ::encode(struct_compat, bl);				     \
   __le32 struct_len = 0;				     \
-  unsigned struct_len_pos = bl.length();		     \
   ::encode(struct_len, bl);				     \
+  buffer::list::iterator struct_len_it = bl.end();	     \
+  struct_len_it.advance(-4);				     \
   do {
 
 /**
@@ -667,8 +692,8 @@ inline void decode(std::deque<T>& ls, bufferlist::iterator& p)
  */
 #define ENCODE_FINISH(bl)						\
   } while (false);							\
-  struct_len = bl.length() - struct_len_pos - sizeof(struct_len);	\
-  bl.copy_in(struct_len_pos, 4, (char *)&struct_len);
+  struct_len = bl.length() - struct_len_it.get_off() - sizeof(struct_len); \
+  struct_len_it.copy_in(4, (char *)&struct_len);
 
 #define DECODE_ERR_VERSION(func, v)			\
   "" #func " unknown encoding version > " #v

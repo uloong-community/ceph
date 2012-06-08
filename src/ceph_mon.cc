@@ -29,7 +29,7 @@ using namespace std;
 #include "mon/MonitorStore.h"
 #include "mon/MonClient.h"
 
-#include "msg/SimpleMessenger.h"
+#include "msg/Messenger.h"
 
 #include "include/CompatSet.h"
 
@@ -40,6 +40,8 @@ using namespace std;
 
 #include "global/global_init.h"
 #include "global/signal_handler.h"
+
+#define dout_subsys ceph_subsys_mon
 
 extern CompatSet get_ceph_mon_feature_compat_set();
 
@@ -88,11 +90,6 @@ int main(int argc, const char **argv)
       osdmapfn = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--inject_monmap", (char*)NULL)) {
       inject_monmap = val;
-    } else if (ceph_argparse_witharg(args, i, &val, "--fsid", (char*)NULL)) {
-      if (!fsid.parse(val.c_str())) {
-	cerr << "unable to parse fsid '" << val << "'" << std::endl;
-	exit(1);
-      }
     } else {
       ++i;
     }
@@ -177,9 +174,9 @@ int main(int argc, const char **argv)
       }
     }
 
-    if (!fsid.is_zero()) {
-      cout << argv[0] << ": setting fsid to " << fsid << std::endl;
-      monmap.fsid = fsid;
+    if (!g_conf->fsid.is_zero()) {
+      monmap.fsid = g_conf->fsid;
+      cout << argv[0] << ": set fsid to " << g_conf->fsid << std::endl;
     }
     
     if (monmap.fsid.is_zero()) {
@@ -367,9 +364,10 @@ int main(int argc, const char **argv)
 
   // bind
   int rank = monmap.get_rank(g_conf->name.get_id());
-  SimpleMessenger *messenger = new SimpleMessenger(g_ceph_context,
-                                                   entity_name_t::MON(rank),
-                                                   0);
+  Messenger *messenger = Messenger::create(g_ceph_context,
+					   entity_name_t::MON(rank),
+					   "mon",
+					   0);
   messenger->set_cluster_protocol(CEPH_MON_PROTOCOL);
   messenger->set_default_send_priority(CEPH_MSG_PRIO_HIGH);
 

@@ -31,7 +31,7 @@ using namespace std;
 #include "mon/MonClient.h"
 
 
-#include "msg/SimpleMessenger.h"
+#include "msg/Messenger.h"
 
 #include "common/Timer.h"
 #include "common/ceph_argparse.h"
@@ -44,6 +44,8 @@ using namespace std;
 #include "common/pick_address.h"
 
 #include "perfglue/heap_profiler.h"
+
+#define dout_subsys ceph_subsys_osd
 
 OSD *osd = NULL;
 
@@ -105,9 +107,9 @@ int main(int argc, const char **argv)
       dump_journal = true;
     } else if (ceph_argparse_flag(args, i, "--get-cluster-fsid", (char*)NULL)) {
       get_cluster_fsid = true;
-    } else if (ceph_argparse_flag(args, i, "--get-osd-fsid", (char*)NULL)) {
+    } else if (ceph_argparse_flag(args, i, "--get-osd-fsid", "--get-osd-uuid", (char*)NULL)) {
       get_osd_fsid = true;
-    } else if (ceph_argparse_flag(args, i, "--get-journal-fsid", (char*)NULL)) {
+    } else if (ceph_argparse_flag(args, i, "--get-journal-fsid", "--get-journal-uuid", (char*)NULL)) {
       get_journal_fsid = true;
     } else {
       ++i;
@@ -300,21 +302,21 @@ int main(int argc, const char **argv)
 	 << TEXT_NORMAL << dendl;
   }
 
-  SimpleMessenger *client_messenger = new SimpleMessenger(g_ceph_context,
-                                                          entity_name_t::OSD(whoami),
-                                                          getpid());
-  SimpleMessenger *cluster_messenger = new SimpleMessenger(g_ceph_context,
-                                                           entity_name_t::OSD(whoami),
-                                                           getpid());
-  SimpleMessenger *messenger_hbin = new SimpleMessenger(g_ceph_context,
-                                                        entity_name_t::OSD(whoami),
-                                                        getpid());
-  SimpleMessenger *messenger_hbout = new SimpleMessenger(g_ceph_context,
-                                                         entity_name_t::OSD(whoami),
-                                                         getpid());
+  Messenger *client_messenger = Messenger::create(g_ceph_context,
+						  entity_name_t::OSD(whoami), "client",
+						  getpid());
+  Messenger *cluster_messenger = Messenger::create(g_ceph_context,
+						   entity_name_t::OSD(whoami), "cluster",
+						   getpid());
+  Messenger *messenger_hbclient = Messenger::create(g_ceph_context,
+						    entity_name_t::OSD(whoami), "hbclient",
+						    getpid());
+  Messenger *messenger_hbserver = Messenger::create(g_ceph_context,
+						    entity_name_t::OSD(whoami), "hbserver",
+						    getpid());
   cluster_messenger->set_cluster_protocol(CEPH_OSD_PROTOCOL);
-  messenger_hbin->set_cluster_protocol(CEPH_OSD_PROTOCOL);
-  messenger_hbout->set_cluster_protocol(CEPH_OSD_PROTOCOL);
+  messenger_hbclient->set_cluster_protocol(CEPH_OSD_PROTOCOL);
+  messenger_hbserver->set_cluster_protocol(CEPH_OSD_PROTOCOL);
 
   global_print_banner();
 
@@ -325,7 +327,8 @@ int main(int argc, const char **argv)
 		    "(no journal)" : g_conf->osd_journal)
        << std::endl;
 
-  Throttle client_throttler(g_conf->osd_client_message_size_cap);
+  Throttle client_throttler(g_ceph_context, "osd_client_bytes",
+			    g_conf->osd_client_message_size_cap);
 
   uint64_t supported =
     CEPH_FEATURE_UID | 
@@ -355,6 +358,11 @@ int main(int argc, const char **argv)
   cluster_messenger->set_policy(entity_name_t::TYPE_CLIENT,
 				Messenger::Policy::stateless_server(0, 0));
 
+  messenger_hbclient->set_policy(entity_name_t::TYPE_OSD,
+			     Messenger::Policy::client(0, 0));
+  messenger_hbserver->set_policy(entity_name_t::TYPE_OSD,
+			     Messenger::Policy::stateless_server(0, 0));
+
   r = client_messenger->bind(g_conf->public_addr);
   if (r < 0)
     exit(1);
@@ -363,10 +371,13 @@ int main(int argc, const char **argv)
     exit(1);
 
   // hb should bind to same ip as cluster_addr (if specified)
-  entity_addr_t hb_addr = g_conf->cluster_addr;
-  if (!hb_addr.is_blank_ip())
-    hb_addr.set_port(0);
-  r = messenger_hbout->bind(hb_addr);
+  entity_addr_t hb_addr = g_conf->osd_heartbeat_addr;
+  if (hb_addr.is_blank_ip()) {
+    hb_addr = g_conf->cluster_addr;
+    if (hb_addr.is_ip())
+      hb_addr.set_port(0);
+  }
+  r = messenger_hbserver->bind(hb_addr);
   if (r < 0)
     exit(1);
 
@@ -388,7 +399,7 @@ int main(int argc, const char **argv)
   global_init_chdir(g_ceph_context);
 
   osd = new OSD(whoami, cluster_messenger, client_messenger,
-		messenger_hbin, messenger_hbout,
+		messenger_hbclient, messenger_hbserver,
 		&mc,
 		g_conf->osd_data, g_conf->osd_journal);
   err = osd->pre_init();
@@ -402,8 +413,8 @@ int main(int argc, const char **argv)
   global_init_shutdown_stderr(g_ceph_context);
 
   client_messenger->start();
-  messenger_hbin->start();
-  messenger_hbout->start();
+  messenger_hbclient->start();
+  messenger_hbserver->start();
   cluster_messenger->start();
 
   // install signal handlers
@@ -421,8 +432,8 @@ int main(int argc, const char **argv)
   }
 
   client_messenger->wait();
-  messenger_hbin->wait();
-  messenger_hbout->wait();
+  messenger_hbclient->wait();
+  messenger_hbserver->wait();
   cluster_messenger->wait();
 
   unregister_async_signal_handler(SIGHUP, sighup_handler);
@@ -432,8 +443,8 @@ int main(int argc, const char **argv)
   // done
   delete osd;
   delete client_messenger;
-  delete messenger_hbin;
-  delete messenger_hbout;
+  delete messenger_hbclient;
+  delete messenger_hbserver;
   delete cluster_messenger;
 
   // cd on exit, so that gmon.out (if any) goes into a separate directory for each node.

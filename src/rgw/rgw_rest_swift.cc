@@ -4,9 +4,15 @@
 #include "rgw_rest_swift.h"
 #include "rgw_acl_swift.h"
 
+#ifdef FASTCGI_INCLUDE_DIR
+# include "fastcgi/fcgiapp.h"
+#else
+# include "fcgiapp.h"
+#endif
+
 #include <sstream>
 
-#define DOUT_SUBSYS rgw
+#define dout_subsys ceph_subsys_rgw
 
 int RGWListBuckets_REST_SWIFT::get_params()
 {
@@ -340,7 +346,7 @@ int RGWPutMetadata_REST_SWIFT::get_params()
     }
 
     if (read_attr || write_attr) {
-      RGWAccessControlPolicy_SWIFT swift_policy;
+      RGWAccessControlPolicy_SWIFT swift_policy(s->cct);
       int r = swift_policy.create(s->user.user_id, s->user.display_name, read_list, write_list);
       if (r < 0)
         return r;
@@ -424,7 +430,7 @@ void RGWCopyObj_REST_SWIFT::send_response()
   end_header(s);
 }
 
-int RGWGetObj_REST_SWIFT::send_response(void *handle)
+int RGWGetObj_REST_SWIFT::send_response(bufferlist& bl)
 {
   const char *content_type = NULL;
   int orig_ret = ret;
@@ -473,7 +479,7 @@ int RGWGetObj_REST_SWIFT::send_response(void *handle)
 
 send_data:
   if (get_data && !orig_ret) {
-    CGI_PutStr(s, data, len);
+    CGI_PutStr(s, bl.c_str(), len);
   }
   flush_formatter_to_req_state(s, s->formatter);
 

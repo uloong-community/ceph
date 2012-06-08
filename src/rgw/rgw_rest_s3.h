@@ -13,7 +13,7 @@ public:
   RGWGetObj_REST_S3() {}
   ~RGWGetObj_REST_S3() {}
 
-  int send_response(void *handle);
+  int send_response(bufferlist& bl);
 };
 
 class RGWListBuckets_REST_S3 : public RGWListBuckets_REST {
@@ -33,6 +33,14 @@ public:
   ~RGWListBucket_REST_S3() {}
 
   int get_params();
+  void send_response();
+};
+
+class RGWStatBucket_REST_S3 : public RGWStatBucket_REST {
+public:
+  RGWStatBucket_REST_S3() {}
+  ~RGWStatBucket_REST_S3() {}
+
   void send_response();
 };
 
