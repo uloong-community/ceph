@@ -2642,7 +2642,6 @@ libclient_la_SOURCES = \
 
 libclient_la_LIBADD = libcommon.la $(LIBEDIT_LIBS)
 python_PYTHON = pybind/rados.py \
-		pybind/rgw.py \
 		pybind/rbd.py
 
 
