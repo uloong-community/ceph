@@ -1,0 +1,70 @@
+Description: Remove python binding for rgw - its been removed upstream along
+ with librgw1 and does not work in this release either.
+Origin: https://github.com/ceph/ceph/commit/ee22c97b0f1700fa8c915c71bc3c162ef12c78f3
+Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/981130
+
+Index: ceph-precise/src/pybind/rgw.py
+===================================================================
+--- ceph-precise.orig/src/pybind/rgw.py	2012-06-08 19:34:03.136812787 +0100
++++ /dev/null	1970-01-01 00:00:00.000000000 +0000
+@@ -1,36 +0,0 @@
+-"""librgw Python ctypes wrapper
+-Copyright 2011, New Dream Network
+-"""
+-from ctypes import CDLL, c_char_p, c_void_p,\
+-    byref, c_int
+-import ctypes
+-
+-class Rgw(object):
+-    """librgw python wrapper"""
+-    def __init__(self):
+-        self.lib = CDLL('librgw.so.1')
+-        self.rgw = c_void_p(0)
+-        ret = self.lib.librgw_create(byref(self.rgw), 0)
+-        if (ret != 0):
+-            raise Exception("librgw_create failed with error %d" % ret)
+-    def __del__(self):
+-        self.lib.librgw_shutdown(self.rgw)
+-    def acl_bin2xml(self, blob):
+-        blob_buf = ctypes.create_string_buffer(blob[:])
+-        xml = c_char_p(0)
+-        ret = self.lib.librgw_acl_bin2xml(self.rgw, byref(blob_buf), len(blob), byref(xml))
+-        if (ret != 0):
+-            raise Exception("acl_bin2xml failed with error %d" % ret)
+-        rets = ctypes.string_at(xml)
+-        self.lib.librgw_free_xml(self.rgw, xml)
+-        return rets
+-    def acl_xml2bin(self, xml):
+-        blen = c_int(0)
+-        blob = c_void_p(0)
+-        ret = self.lib.librgw_acl_xml2bin(self.rgw, c_char_p(xml),
+-                                          byref(blob), byref(blen))
+-        if (ret != 0):
+-            raise Exception("acl_bin2xml failed with error %d" % ret)
+-        rets = ctypes.string_at(blob, blen)
+-        self.lib.librgw_free_bin(self.rgw, blob)
+-        return rets
+Index: ceph-precise/src/Makefile.in
+===================================================================
+--- ceph-precise.orig/src/Makefile.in	2012-06-08 19:34:03.124812744 +0100
++++ ceph-precise/src/Makefile.in	2012-06-08 19:34:24.700892415 +0100
+@@ -2642,7 +2642,6 @@
+ 
+ libclient_la_LIBADD = libcommon.la $(LIBEDIT_LIBS)
+ python_PYTHON = pybind/rados.py \
+-		pybind/rgw.py \
+ 		pybind/rbd.py
+ 
+ 
+Index: ceph-precise/src/Makefile.am
+===================================================================
+--- ceph-precise.orig/src/Makefile.am	2012-06-08 19:34:16.292547000 +0100
++++ ceph-precise/src/Makefile.am	2012-06-08 19:34:43.040960115 +0100
+@@ -1026,7 +1026,6 @@
+ 	$(srcdir)/check_version $(srcdir)/.git_version
+ 
+ python_PYTHON = pybind/rados.py \
+-		pybind/rgw.py \
+ 		pybind/rbd.py
+ 
+ # headers... and everything else we want to include in a 'make dist' 
