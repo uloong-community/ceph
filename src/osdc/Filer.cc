@@ -26,7 +26,7 @@
 
 #include "common/config.h"
 
-#define DOUT_SUBSYS filer
+#define dout_subsys ceph_subsys_filer
 #undef dout_prefix
 #define dout_prefix *_dout << objecter->messenger->get_myname() << ".filer "
 
@@ -100,7 +100,7 @@ void Filer::_probe(Probe *probe)
   // map range onto objects
   probe->known_size.clear();
   probe->probing.clear();
-  file_to_extents(probe->ino, &probe->layout,
+  file_to_extents(cct, probe->ino, &probe->layout,
 		  probe->probing_off, probe->probing_len, probe->probing);
   
   for (vector<ObjectExtent>::iterator p = probe->probing.begin();
@@ -167,7 +167,7 @@ void Filer::_probed(Probe *probe, const object_t& oid, uint64_t size, utime_t mt
       // aha, we found the end!
       // calc offset into buffer_extent to get distance from probe->from.
       uint64_t oleft = probe->known_size[p->oid] - p->offset;
-      for (map<__u32,__u32>::iterator i = p->buffer_extents.begin();
+      for (map<uint64_t, uint64_t>::iterator i = p->buffer_extents.begin();
 	   i != p->buffer_extents.end();
 	   i++) {
 	if (oleft <= (uint64_t)i->second) {
@@ -305,9 +305,13 @@ void Filer::_do_purge_range(PurgeRange *pr, int fin)
 
 // -----------------------
 
-void Filer::file_to_extents(inodeno_t ino, ceph_file_layout *layout,
-                            uint64_t offset, uint64_t len,
-                            vector<ObjectExtent>& extents)
+#undef dout_prefix
+#define dout_prefix *_dout << "filer "
+
+void Filer::file_to_extents(CephContext *cct, inodeno_t ino,
+			    ceph_file_layout *layout,
+			    uint64_t offset, uint64_t len,
+			    vector<ObjectExtent>& extents)
 {
   ldout(cct, 10) << "file_to_extents " << offset << "~" << len 
            << " on " << hex << ino << dec
@@ -345,7 +349,7 @@ void Filer::file_to_extents(inodeno_t ino, ceph_file_layout *layout,
     else {
       ex = &object_extents[oid];
       ex->oid = oid;
-      ex->oloc = objecter->osdmap->file_to_object_locator(*layout);
+      ex->oloc = OSDMap::file_to_object_locator(*layout);
     }
     
     // map range into object

@@ -13,7 +13,7 @@
 
 #include <sstream>
 
-#define DOUT_SUBSYS rgw
+#define dout_subsys ceph_subsys_rgw
 
 PerfCounters *perfcounter = NULL;
 
@@ -48,193 +48,6 @@ void rgw_perf_stop(CephContext *cct)
   cct->get_perfcounters_collection()->remove(perfcounter);
   delete perfcounter;
 }
-
-void RGWAccessKey::generate_test_instances(list<RGWAccessKey*>& o)
-{
-  RGWAccessKey *k = new RGWAccessKey;
-  k->id = "id";
-  k->key = "key";
-  k->subuser = "subuser";
-  o.push_back(k);
-  o.push_back(new RGWAccessKey);
-}
-
-void RGWAccessKey::dump(Formatter *f) const
-{
-  f->dump_string("id", id);
-  f->dump_string("key", key);
-  f->dump_string("subuser", subuser);
-}
-
-void RGWSubUser::generate_test_instances(list<RGWSubUser*>& o)
-{
-  RGWSubUser *u = new RGWSubUser;
-  u->name = "name";
-  u->perm_mask = 0xf;
-  o.push_back(u);
-  o.push_back(new RGWSubUser);
-}
-
-void RGWSubUser::dump(Formatter *f) const
-{
-  f->dump_string("name", name);
-  f->dump_unsigned("perm_mask", perm_mask);
-}
-
-void RGWUserInfo::generate_test_instances(list<RGWUserInfo*>& o)
-{
-  RGWUserInfo *i = new RGWUserInfo;
-  i->auid = 1;
-  i->user_id = "user_id";
-  i->display_name =  "display_name";
-  i->user_email = "user@email";
-  RGWAccessKey k1, k2;
-  k1.id = "id1";
-  k1.key = "key1";
-  k2.id = "id2";
-  k2.subuser = "subuser";
-  RGWSubUser u;
-  u.name = "id2";
-  u.perm_mask = 0x1;
-  i->access_keys[k1.id] = k1;
-  i->swift_keys[k2.id] = k2;
-  i->subusers[u.name] = u;
-  o.push_back(i);
-
-  o.push_back(new RGWUserInfo);
-}
-
-void RGWUserInfo::dump(Formatter *f) const
-{
-  f->dump_unsigned("auid", auid);
-  f->dump_string("user_id", user_id);
-  f->dump_string("display_name", display_name);
-  f->dump_string("user_email", user_email);
-
-  map<string, RGWAccessKey>::const_iterator aiter = access_keys.begin();
-  f->open_array_section("access_keys");
-  for (; aiter != access_keys.end(); ++aiter) {
-    f->open_object_section("entry");
-    f->dump_string("uid", aiter->first);
-    f->open_object_section("access_key");
-    aiter->second.dump(f);
-    f->close_section();
-    f->close_section();
-  }
-
-  aiter = swift_keys.begin();
-  for (; aiter != swift_keys.end(); ++aiter) {
-    f->open_object_section("entry");
-    f->dump_string("subuser", aiter->first);
-    f->open_object_section("key");
-    aiter->second.dump(f);
-    f->close_section();
-    f->close_section();
-  }
-  map<string, RGWSubUser>::const_iterator siter = subusers.begin();
-  for (; siter != subusers.end(); ++siter) {
-    f->open_object_section("entry");
-    f->dump_string("id", siter->first);
-    f->open_object_section("subuser");
-    siter->second.dump(f);
-    f->close_section();
-    f->close_section();
-  }
-  f->dump_int("suspended", (int)suspended);
-}
-
-void rgw_bucket::generate_test_instances(list<rgw_bucket*>& o)
-{
-  rgw_bucket *b = new rgw_bucket("name", "pool", "marker", 123);
-  o.push_back(b);
-  o.push_back(new rgw_bucket);
-}
-
-void rgw_bucket::dump(Formatter *f) const
-{
-  f->dump_string("name", name);
-  f->dump_string("pool", pool);
-  f->dump_string("marker", marker);
-  f->dump_unsigned("bucket_id", bucket_id);
-}
-
-void RGWBucketInfo::generate_test_instances(list<RGWBucketInfo*>& o)
-{
-  RGWBucketInfo *i = new RGWBucketInfo;
-  i->bucket = rgw_bucket("bucket", "pool", "marker", 10);
-  i->owner = "owner";
-  i->flags = BUCKET_SUSPENDED;
-  o.push_back(i);
-  o.push_back(new RGWBucketInfo);
-}
-
-void RGWBucketInfo::dump(Formatter *f) const
-{
-  f->open_object_section("bucket");
-  bucket.dump(f);
-  f->close_section();
-  f->dump_string("owner", owner);
-  f->dump_unsigned("flags", flags);
-}
-
-void RGWBucketEnt::generate_test_instances(list<RGWBucketEnt*>& o)
-{
-  RGWBucketEnt *e = new RGWBucketEnt;
-  e->bucket = rgw_bucket("bucket", "pool", "marker", 10);
-  e->size = 1024;
-  e->size_rounded = 4096;
-  e->count = 1;
-  o.push_back(e);
-  o.push_back(new RGWBucketEnt);
-}
-
-void RGWBucketEnt::dump(Formatter *f) const
-{
-  f->open_object_section("bucket");
-  bucket.dump(f);
-  f->close_section();
-  f->dump_unsigned("size", size);
-  f->dump_unsigned("size_rounded", size_rounded);
-  f->dump_stream("mtime") << mtime;
-  f->dump_unsigned("count", count);
-}
-
-void RGWUploadPartInfo::generate_test_instances(list<RGWUploadPartInfo*>& o)
-{
-  RGWUploadPartInfo *i = new RGWUploadPartInfo;
-  i->num = 1;
-  i->size = 10 * 1024 * 1024;
-  i->etag = "etag";
-  o.push_back(i);
-  o.push_back(new RGWUploadPartInfo);
-}
-
-void RGWUploadPartInfo::dump(Formatter *f) const
-{
-  f->dump_unsigned("num", num);
-  f->dump_unsigned("size", size);
-  f->dump_string("etag", etag);
-  f->dump_stream("modified") << modified;
-}
-
-void rgw_obj::generate_test_instances(list<rgw_obj*>& o)
-{
-  rgw_bucket b = rgw_bucket("bucket", "pool", "marker", 10);
-  rgw_obj *obj = new rgw_obj(b, "object");
-  o.push_back(obj);
-  o.push_back(new rgw_obj);
-}
-
-void rgw_obj::dump(Formatter *f) const
-{
-  f->open_object_section("bucket");
-  bucket.dump(f);
-  f->close_section();
-  f->dump_string("key", key);
-  f->dump_string("ns", ns);
-  f->dump_string("object", object);
-}
-
 
 using namespace ceph::crypto;
 
@@ -271,7 +84,7 @@ is_err() const
 }
 
 
-req_state::req_state(struct RGWEnv *e) : os_auth_token(NULL), os_user(NULL), os_groups(NULL), env(e)
+req_state::req_state(CephContext *_cct, struct RGWEnv *e) : cct(_cct), os_auth_token(NULL), os_user(NULL), os_groups(NULL), env(e)
 {
   should_log = env->conf->should_log;
   content_started = false;
@@ -283,7 +96,7 @@ req_state::req_state(struct RGWEnv *e) : os_auth_token(NULL), os_user(NULL), os_
   os_auth_token = NULL;
   os_user = NULL;
   os_groups = NULL;
-  time = ceph_clock_now(g_ceph_context);
+  time = ceph_clock_now(cct);
   perm_mask = 0;
   content_length = 0;
   object = NULL;
@@ -376,11 +189,9 @@ void calc_hmac_sha1(const char *key, int key_len,
   
   char hex_str[(CEPH_CRYPTO_HMACSHA1_DIGESTSIZE * 2) + 1];
   buf_to_hex((unsigned char *)dest, CEPH_CRYPTO_HMACSHA1_DIGESTSIZE, hex_str);
-
-  dout(15) << "hmac=" << hex_str << dendl;
 }
 
-int gen_rand_base64(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_base64(CephContext *cct, char *dest, int size) /* size should be the required string size + 1 */
 {
   char buf[size];
   char tmp_dest[size + 4]; /* so that there's space for the extra '=' characters, and some */
@@ -388,14 +199,14 @@ int gen_rand_base64(char *dest, int size) /* size should be the required string 
 
   ret = get_random_bytes(buf, sizeof(buf));
   if (ret < 0) {
-    derr << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
+    lderr(cct) << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
     return -1;
   }
 
   ret = ceph_armor(tmp_dest, &tmp_dest[sizeof(tmp_dest)],
 		   (const char *)buf, ((const char *)buf) + ((size - 1) * 3 + 4 - 1) / 4);
   if (ret < 0) {
-    derr << "ceph_armor failed" << dendl;
+    lderr(cct) << "ceph_armor failed" << dendl;
     return -1;
   }
   tmp_dest[ret] = '\0';
@@ -407,11 +218,11 @@ int gen_rand_base64(char *dest, int size) /* size should be the required string 
 
 static const char alphanum_upper_table[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-int gen_rand_alphanumeric_upper(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_alphanumeric_upper(CephContext *cct, char *dest, int size) /* size should be the required string size + 1 */
 {
   int ret = get_random_bytes(dest, size);
   if (ret < 0) {
-    derr << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
+    lderr(cct) << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
     return -1;
   }
 
@@ -429,11 +240,11 @@ int gen_rand_alphanumeric_upper(char *dest, int size) /* size should be the requ
 // this is basically a modified base64 charset, url friendly
 static const char alphanum_table[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-int gen_rand_alphanumeric(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_alphanumeric(CephContext *cct, char *dest, int size) /* size should be the required string size + 1 */
 {
   int ret = get_random_bytes(dest, size);
   if (ret < 0) {
-    derr << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
+    lderr(cct) << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
     return -1;
   }
 
@@ -461,7 +272,6 @@ int NameVal::parse()
     val = str.substr(delim_pos + 1);
   }
 
-  dout(10) << "parsed: name=" << name << " val=" << val << dendl;
   return ret; 
 }
 
@@ -545,7 +355,7 @@ bool verify_object_permission(struct req_state *s, int perm)
   if (ret)
     return true;
 
-  if (!g_conf->rgw_enforce_swift_acls)
+  if (!s->cct->_conf->rgw_enforce_swift_acls)
     return ret;
 
   if ((perm & (int)s->perm_mask) != perm)
@@ -585,13 +395,10 @@ static char hex_to_num(char c)
 
 bool url_decode(string& src_str, string& dest_str)
 {
-  dout(10) << "in url_decode with " << src_str << dendl;
   const char *src = src_str.c_str();
   char dest[src_str.size()];
   int pos = 0;
   char c;
-
-  dout(10) << "src=" << src << dendl;
 
   while (*src) {
     if (*src != '%') {
@@ -620,8 +427,6 @@ bool url_decode(string& src_str, string& dest_str)
   }
   dest[pos] = 0;
   dest_str = dest;
-
-  dout(10) << "dest=" << dest << dendl;
 
   return true;
 }

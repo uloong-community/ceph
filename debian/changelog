@@ -1,3 +1,12 @@
+ceph (0.47.2-0ubuntu1) quantal; urgency=low
+
+  * New upstream release:
+    - Dropped all patched; no longer required.
+  * d/control: python-ceph - Dropped dependency on librgw1 and added dependency
+    on librbd1 (LP: #981130).
+
+ -- James Page <james.page@ubuntu.com>  Fri, 08 Jun 2012 17:12:27 +0100
+
 ceph (0.44.1-1ubuntu1) quantal; urgency=low
 
   * Merge from Debian unstable.  Remaining changes:

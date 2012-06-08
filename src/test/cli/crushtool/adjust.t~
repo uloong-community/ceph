@@ -1,7 +1,0 @@
-  $ crushtool -i "$TESTDIR/multitype.template" -o mt > /dev/null
-  $ crushtool -i mt --adjust-weight osd0 2.0 > /dev/null
-  $ crushtool -i mt --adjust-weight osd3 2.0 > /dev/null
-  $ crushtool -i mt --adjust-weight osd6 2.0 > /dev/null
-  $ crushtool -i mt --adjust-weight osd7 .5 > /dev/null
-  $ crushtool -d mt -o final
-  $ cmp final "$TESTDIR/simple.template.out"

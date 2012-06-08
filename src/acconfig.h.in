@@ -1,5 +1,8 @@
 /* src/acconfig.h.in.  Generated from configure.ac by autoheader.  */
 
+/* fallocate(2) is supported */
+#undef CEPH_HAVE_FALLOCATE
+
 /* Define if darwin/osx */
 #undef DARWIN
 
@@ -22,9 +25,6 @@
 /* Define to 1 if you have the <dlfcn.h> header file. */
 #undef HAVE_DLFCN_H
 
-/* fallocate(2) is supported */
-#undef HAVE_FALLOCATE
-
 /* linux/fiemap.h was found, fiemap ioctl will be used */
 #undef HAVE_FIEMAP_H
 
@@ -39,6 +39,9 @@
 
 /* Define if you have fuse */
 #undef HAVE_LIBFUSE
+
+/* Define to 1 if you have the `leveldb' library (-lleveldb). */
+#undef HAVE_LIBLEVELDB
 
 /* Define to 1 if you have the `profiler' library (-lprofiler). */
 #undef HAVE_LIBPROFILER
@@ -184,3 +187,6 @@
 
 /* Version number of package */
 #undef VERSION
+
+/* define if radosgw enabled */
+#undef WITH_RADOSGW

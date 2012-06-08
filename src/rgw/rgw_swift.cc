@@ -10,7 +10,7 @@
 #include "rgw_swift_auth.h"
 #include "rgw_user.h"
 
-#define DOUT_SUBSYS rgw
+#define dout_subsys ceph_subsys_rgw
 
 static size_t read_http_header(void *ptr, size_t size, size_t nmemb, void *_info)
 {
@@ -87,7 +87,7 @@ bool rgw_verify_os_token(req_state *s)
     return false;
 
   if (strncmp(s->os_auth_token, "AUTH_rgwtk", 10) == 0) {
-    int ret = rgw_swift_verify_signed_token(s->os_auth_token, s->user);
+    int ret = rgw_swift_verify_signed_token(s->cct, s->os_auth_token, s->user);
     if (ret < 0)
       return false;
 

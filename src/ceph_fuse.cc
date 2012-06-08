@@ -23,7 +23,7 @@ using namespace std;
 #include "client/Client.h"
 #include "client/fuse_ll.h"
 
-#include "msg/SimpleMessenger.h"
+#include "msg/Messenger.h"
 
 #include "mon/MonClient.h"
 
@@ -90,9 +90,9 @@ int main(int argc, const char **argv, const char *envp[]) {
     return -1;
 
   // start up network
-  SimpleMessenger *messenger = new SimpleMessenger(g_ceph_context,
-                                                   entity_name_t::CLIENT(),
-                                                   getpid());
+  Messenger *messenger = Messenger::create(g_ceph_context,
+					   entity_name_t::CLIENT(), "client",
+					   getpid());
   Client *client = new Client(messenger, &mc);
   if (filer_flags) {
     client->set_filer_flags(filer_flags);
@@ -101,6 +101,7 @@ int main(int argc, const char **argv, const char *envp[]) {
   // we need to handle the forking ourselves.
   int fd[2] = {0, 0};  // parent's, child's
   pid_t childpid = 0;
+  bool restart_log = false;
   if (g_conf->daemonize) {
     int r = socketpair(AF_UNIX, SOCK_STREAM, 0, fd);
     if (r < 0) {
@@ -108,14 +109,20 @@ int main(int argc, const char **argv, const char *envp[]) {
       exit(1);
     }
 
+    g_ceph_context->_log->stop();
+    restart_log = true;
+
     childpid = fork();
   }
 
-  common_init_finish(g_ceph_context);
-
   if (childpid == 0) {
+    common_init_finish(g_ceph_context);
+
     //cout << "child, mounting" << std::endl;
     ::close(fd[0]);
+
+    if (restart_log)
+      g_ceph_context->_log->start();
 
     cout << "ceph-fuse[" << getpid() << "]: starting ceph client" << std::endl;
     messenger->start();

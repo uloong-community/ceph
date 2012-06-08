@@ -11,8 +11,6 @@
  * Foundation.  See file COPYING.
  * 
  */
-
-
 #ifndef CEPH_OBJECTSTORE_H
 #define CEPH_OBJECTSTORE_H
 
@@ -20,6 +18,7 @@
 #include "include/buffer.h"
 #include "include/types.h"
 #include "osd/osd_types.h"
+#include "common/TrackedOp.h"
 #include "ObjectMap.h"
 
 #include <errno.h>
@@ -79,16 +78,32 @@ public:
 
   Logger *logger;
 
+  /**
+   * a sequencer orders transactions
+   *
+   * Any transactions queued under a given sequencer will be applied in
+   * sequence.  Transactions queued under different sequencers may run
+   * in parallel.
+   */
   struct Sequencer_impl {
     virtual void flush() = 0;
     virtual ~Sequencer_impl() {}
   };
   struct Sequencer {
+    string name;
     Sequencer_impl *p;
-    Sequencer() : p(NULL) {}
+
+    Sequencer(string n)
+      : name(n), p(NULL) {}
     ~Sequencer() {
       delete p;
     }
+
+    /// return a unique string identifier for this sequencer
+    const string& get_name() const {
+      return name;
+    }
+    /// wait for any queued transactions on this sequencer to apply
     void flush() {
       if (p)
 	p->flush();
@@ -417,12 +432,9 @@ public:
       ops++;
     }
     void collection_move(coll_t cid, coll_t oldcid, const hobject_t& oid) {
-      __u32 op = OP_COLL_MOVE;
-      ::encode(op, tbl);
-      ::encode(cid, tbl);
-      ::encode(oldcid, tbl);
-      ::encode(oid, tbl);
-      ops++;
+      collection_add(cid, oldcid, oid);
+      collection_remove(oldcid, oid);
+      return;
     }
 
     void collection_setattr(coll_t cid, const char* name, bufferlist& val) {
@@ -560,7 +572,6 @@ public:
       DECODE_FINISH(bl);
     }
 
-    void dump(ostream& out);
     void dump(ceph::Formatter *f);
     static void generate_test_instances(list<Transaction*>& o);
   };
@@ -579,15 +590,15 @@ public:
 
   virtual int queue_transaction(Sequencer *osr, Transaction* t) = 0;
   virtual int queue_transaction(Sequencer *osr, Transaction *t, Context *onreadable, Context *ondisk=0,
-				Context *onreadable_sync=0) {
+				Context *onreadable_sync=0,
+				TrackedOpRef op = TrackedOpRef()) {
     list<Transaction*> tls;
     tls.push_back(t);
-    return queue_transactions(osr, tls, onreadable, ondisk, onreadable_sync);
+    return queue_transactions(osr, tls, onreadable, ondisk, onreadable_sync, op);
   }
   virtual int queue_transactions(Sequencer *osr, list<Transaction*>& tls, Context *onreadable, Context *ondisk=0,
-				 Context *onreadable_sync=0) = 0;
-
-
+				 Context *onreadable_sync=0,
+				 TrackedOpRef op = TrackedOpRef()) = 0;
 
  public:
   ObjectStore() : logger(NULL) {}
@@ -625,7 +636,6 @@ public:
   virtual int read(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len, bufferlist& bl) = 0;
   virtual int fiemap(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len, bufferlist& bl) = 0;
 
-  virtual int getattr(coll_t cid, const hobject_t& oid, const char *name, void *value, size_t size) = 0;
   virtual int getattr(coll_t cid, const hobject_t& oid, const char *name, bufferptr& value) = 0;
   int getattr(coll_t cid, const hobject_t& oid, const char *name, bufferlist& value) {
     bufferptr bp;
@@ -729,10 +739,13 @@ public:
 
   virtual int snapshot(const string& name) { return -EOPNOTSUPP; }
     
+  virtual void set_fsid(uuid_d u) = 0;
   virtual uuid_d get_fsid() = 0;
 };
 
 
 WRITE_CLASS_ENCODER(ObjectStore::Transaction)
+
+ostream& operator<<(ostream& out, const ObjectStore::Sequencer& s);
 
 #endif

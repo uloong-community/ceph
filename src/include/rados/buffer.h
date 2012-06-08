@@ -270,7 +270,7 @@ public:
 	//return off == bl->length();
       }
 
-      void advance(unsigned o);
+      void advance(int o);
       void seek(unsigned o);
       char operator*();
       iterator& operator++();
@@ -325,6 +325,7 @@ public:
 #endif
       return _len;
     }
+    bool contents_equal(buffer::list& other);
 
     bool is_page_aligned() const;
     bool is_n_page_sized() const;
