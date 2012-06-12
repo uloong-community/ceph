@@ -1,3 +1,12 @@
+ceph (0.47.2-0ubuntu2) quantal; urgency=low
+
+  * add-powerpc-support.patch: Fixes build failure on powerpc caused by
+    the addition of an in-tree leveldb source build. Strongly suggest
+    getting leveldb in main and using it to build against (using the
+    --with-system-leveldb configure option).
+
+ -- Ben Collins <bcollins@ubuntu.com>  Tue, 12 Jun 2012 15:12:26 -0400
+
 ceph (0.47.2-0ubuntu1) quantal; urgency=low
 
   * New upstream release:
