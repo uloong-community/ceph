@@ -1,3 +1,10 @@
+ceph (0.47.2-0ubuntu3) quantal; urgency=low
+
+  * Remove btrfs-tools from Recommends (LP: #1016435).
+
+ -- Paolo Rotolo <paolorotolo@ubuntu-it.org>  Sat, 23 Jun 2012 15:31:20 +0100
+
+
 ceph (0.47.2-0ubuntu2) quantal; urgency=low
 
   * add-powerpc-support.patch: Fixes build failure on powerpc caused by
