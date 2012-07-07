@@ -186,9 +186,23 @@ static int get_policy_from_attr(CephContext *cct, void *ctx, RGWAccessControlPol
         s3policy->to_xml(*_dout);
         *_dout << dendl;
       }
+    } else if (ret == -ENODATA) {
+      /* object exists, but policy is broken */
+      RGWBucketInfo info;
+      RGWUserInfo uinfo;
+      string name;
+      int r = rgwstore->get_bucket_info(ctx, obj.bucket.name, info);
+      if (r < 0)
+        goto done;
+      r = rgw_get_user_info_by_uid(info.owner, uinfo);
+      if (r < 0)
+        goto done;
+
+      policy->create_default(info.owner, uinfo.display_name);
+      ret = 0;
     }
   }
-
+done:
   return ret;
 }
 
@@ -518,6 +532,17 @@ int RGWCreateBucket::verify_permission()
 {
   if (!rgw_user_is_authenticated(s->user))
     return -EACCES;
+
+  if (s->user.max_buckets) {
+    RGWUserBuckets buckets;
+    int ret = rgw_read_user_buckets(s->user.user_id, buckets, false);
+    if (ret < 0)
+      return ret;
+
+    if (buckets.count() >= s->user.max_buckets) {
+      return -ERR_TOO_MANY_BUCKETS;
+    }
+  }
 
   return 0;
 }
@@ -1189,6 +1214,12 @@ int RGWCopyObj::init_common()
   attrs[RGW_ATTR_ACL] = aclbl;
   rgw_get_request_metadata(s, attrs);
 
+  if (s->content_type) {
+    bufferlist bl;
+    bl.append(s->content_type, strlen(s->content_type) + 1);
+    attrs[RGW_ATTR_CONTENT_TYPE] = bl;
+  }
+
   return 0;
 }
 
@@ -1212,6 +1243,7 @@ void RGWCopyObj::execute()
                         unmod_ptr,
                         if_match,
                         if_nomatch,
+                        replace_attrs,
                         attrs, RGW_OBJ_CATEGORY_MAIN, &s->err);
 
 done:
@@ -1349,7 +1381,6 @@ int RGWInitMultipart::verify_permission()
 
 void RGWInitMultipart::execute()
 {
-  bufferlist bl;
   bufferlist aclbl;
   map<string, bufferlist> attrs;
   rgw_obj obj;
@@ -1365,6 +1396,7 @@ void RGWInitMultipart::execute()
   attrs[RGW_ATTR_ACL] = aclbl;
 
   if (s->content_type) {
+    bufferlist bl;
     bl.append(s->content_type, strlen(s->content_type) + 1);
     attrs[RGW_ATTR_CONTENT_TYPE] = bl;
   }

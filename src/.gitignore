@@ -73,9 +73,7 @@ acconfig.h
 /cephfs
 /ceph-coverage
 /dumpjournal
-/gceph
 /init-ceph
-/ceph-kdump-copy
 /librados-config
 /rbd
 /psim

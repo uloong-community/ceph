@@ -45,6 +45,8 @@ void usage(ostream& out)
 "   -b op-size\n"
 "   --block-size=op-size\n"
 "        set the size of write ops for put or benchmarking\n"
+"   --show-time\n"
+"        prefix output lines with date and time\n"
 "REST CONFIG OPTIONS\n"
 "   --api-host=bhost\n"
 "        host name\n"
@@ -91,8 +93,10 @@ struct req_context : public RefCountedObject {
 
   OpType op;
 
+  bool used;
+
   req_context() : complete(false), status(S3StatusOK), ctx(NULL), cb(NULL), arg(NULL), in_bl(NULL), off(0), len(0),
-                  lock("req_context"), bucket_ctx(NULL), should_destroy_ctx(false), op(OP_NONE) {}
+                  lock("req_context"), bucket_ctx(NULL), should_destroy_ctx(false), op(OP_NONE), used(false) {}
   ~req_context() {
     if (should_destroy_ctx) {
       S3_destroy_request_context(ctx);
@@ -131,7 +135,6 @@ static void complete_callback(S3Status status, const S3ErrorDetails *details, vo
   struct req_context *ctx = (struct req_context *)cb_data;
 
   ctx->lock.Lock();
-  ctx->complete = true;
   ctx->status = status;
   ctx->lock.Unlock();
 
@@ -283,6 +286,7 @@ void RESTDispatcher::process_context(req_context *ctx)
   }
 
   ctx->lock.Lock();
+  ctx->complete = true;
   ctx->cond.SignalAll();
   ctx->lock.Unlock();
 
@@ -354,8 +358,12 @@ protected:
     handles = NULL;
   }
   int create_completion(int slot, void (*cb)(void *, void*), void *arg) {
+    assert (!completions[slot]);
+
     struct req_context *ctx = new req_context;
     ctx->ctx = handles[slot];
+    assert (!ctx->used);
+    ctx->used = true;
     ctx->cb = cb;
     ctx->arg = arg;
 
@@ -365,6 +373,8 @@ protected:
   }
   void release_completion(int slot) {
     struct req_context *ctx = completions[slot];
+
+    ctx->used = false;
 
     ctx->put();
     completions[slot] = 0;
@@ -541,6 +551,8 @@ int main(int argc, const char **argv)
   int op_size = 1 << 22;
   int seconds = 60;
 
+  bool show_time = false;
+
 
   for (i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_double_dash(args, i)) {
@@ -548,6 +560,8 @@ int main(int argc, const char **argv)
     } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
       usage(cout);
       exit(0);
+    } else if (ceph_argparse_flag(args, i, "--show-time", (char*)NULL)) {
+      show_time = true;
     } else if (ceph_argparse_witharg(args, i, &user_agent, "--agent", (char*)NULL)) {
       /* nothing */
     } else if (ceph_argparse_witharg(args, i, &access_key, "--access-key", (char*)NULL)) {
@@ -627,6 +641,7 @@ int main(int argc, const char **argv)
   RESTDispatcher dispatcher(g_ceph_context, concurrent_ios);
 
   RESTBencher bencher(&dispatcher);
+  bencher.set_show_time(show_time);
 
   int ret = bencher.init(user_agent, host, bucket, protocol, uri_style, access_key, secret);
   if (ret < 0) {

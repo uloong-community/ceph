@@ -68,6 +68,9 @@ private:
   bool initialized;
 
   LogClient *log_client;
+  bool more_log_pending;
+
+  void send_log();
 
   AuthSupported *auth_supported;
 
@@ -78,7 +81,6 @@ private:
   void handle_monmap(MMonMap *m);
 
   void handle_auth(MAuthReply *m);
-
 
   // monitor session
   bool hunting;
@@ -180,8 +182,6 @@ public:
   void set_log_client(LogClient *clog) {
     log_client = clog;
   }
-
-  static int build_initial_monmap(CephContext *cct, MonMap &monmap);
 
   int build_initial_monmap();
   int get_monmap();

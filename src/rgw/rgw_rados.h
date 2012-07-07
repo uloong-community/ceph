@@ -29,6 +29,23 @@ static inline void get_obj_bucket_and_oid_key(rgw_obj& obj, rgw_bucket& bucket, 
   prepend_bucket_marker(bucket, obj.key, key);
 }
 
+struct RGWUsageBatch {
+  map<utime_t, rgw_usage_log_entry> m;
+
+  void insert(utime_t& t, rgw_usage_log_entry& entry, bool *account) {
+    bool exists = m.find(t) != m.end();
+    *account = !exists;
+    m[t].aggregate(entry);
+  }
+};
+
+struct RGWUsageIter {
+  string read_iter;
+  uint32_t index;
+
+  RGWUsageIter() : index(0) {}
+};
+
 class RGWAccessListFilter {
 public:
   virtual ~RGWAccessListFilter() {}
@@ -302,6 +319,11 @@ public:
   int log_show_init(const string& name, RGWAccessHandle *handle);
   int log_show_next(RGWAccessHandle handle, rgw_log_entry *entry);
 
+  // log bandwidth info
+  int log_usage(map<rgw_user_bucket, RGWUsageBatch>& usage_info);
+  int read_usage(string& user, uint64_t start_epoch, uint64_t end_epoch, uint32_t max_entries,
+                 bool *is_truncated, RGWUsageIter& read_iter, map<rgw_user_bucket, rgw_usage_log_entry>& usage);
+  int trim_usage(string& user, uint64_t start_epoch, uint64_t end_epoch);
 
   /**
    * get listing of the objects in a bucket.
@@ -389,13 +411,9 @@ public:
 
   /**
    * Copy an object.
-   * dest_bucket: the bucket to copy into
    * dest_obj: the object to copy into
-   * src_bucket: the bucket to copy from
    * src_obj: the object to copy from
-   * mod_ptr, unmod_ptr, if_match, if_nomatch: as used in get_obj
-   * attrs: these are placed on the new object IN ADDITION to
-   *    (or overwriting) any attrs copied from the original object
+   * attrs: if replace_attrs is set then these are placed on the new object
    * err: stores any errors resulting from the get of the original object
    * Returns: 0 on success, -ERR# otherwise.
    */
@@ -406,6 +424,7 @@ public:
                const time_t *unmod_ptr,
                const char *if_match,
                const char *if_nomatch,
+               bool replace_attrs,
                map<std::string, bufferlist>& attrs,
                RGWObjCategory category,
                struct rgw_err *err);
@@ -530,8 +549,8 @@ public:
 
   int decode_policy(bufferlist& bl, ACLOwner *owner);
   int get_bucket_stats(rgw_bucket& bucket, map<RGWObjCategory, RGWBucketStats>& stats);
-  virtual int get_bucket_info(void *ctx, string& bucket_name, RGWBucketInfo& info);
-  virtual int put_bucket_info(string& bucket_name, RGWBucketInfo& info, bool exclusive);
+  virtual int get_bucket_info(void *ctx, string& bucket_name, RGWBucketInfo& info, map<string, bufferlist> *pattrs = NULL);
+  virtual int put_bucket_info(string& bucket_name, RGWBucketInfo& info, bool exclusive, map<string, bufferlist> *pattrs);
 
   int cls_rgw_init_index(librados::IoCtx& io_ctx, librados::ObjectWriteOperation& op, string& oid);
   int cls_obj_prepare_op(rgw_bucket& bucket, uint8_t op, string& tag,
@@ -555,6 +574,11 @@ public:
   int complete_update_index_cancel(rgw_bucket& bucket, string& oid, string& tag) {
     return cls_obj_complete_cancel(bucket, tag, oid);
   }
+
+  int cls_obj_usage_log_add(const string& oid, rgw_usage_log_info& info);
+  int cls_obj_usage_log_read(string& oid, string& user, uint64_t start_epoch, uint64_t end_epoch, uint32_t max_entries,
+                             string& read_iter, rgw_cls_usage_log_read_ret& result, bool *is_truncated);
+  int cls_obj_usage_log_trim(string& oid, string& user, uint64_t start_epoch, uint64_t end_epoch);
 
   /// clean up/process any temporary objects older than given date[/time]
   int remove_temp_objects(string date, string time);

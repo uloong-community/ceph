@@ -76,6 +76,9 @@ void PGMonitor::on_active()
   }
 
   update_logger();
+
+  if (mon->is_leader())
+    mon->clog.info() << "pgmap " << pg_map << "\n";
 }
 
 void PGMonitor::update_logger()
@@ -93,13 +96,13 @@ void PGMonitor::update_logger()
   for (hash_map<int,int>::iterator p = pg_map.num_pg_by_state.begin();
        p != pg_map.num_pg_by_state.end();
        ++p) {
-    if (p->second & PG_STATE_ACTIVE) {
-      active++;
-      if (p->second & PG_STATE_CLEAN)
-	active_clean++;
+    if (p->first & PG_STATE_ACTIVE) {
+      active += p->second;
+      if (p->first & PG_STATE_CLEAN)
+	active_clean += p->second;
     }
-    if (p->second & PG_STATE_PEERING)
-      peering++;
+    if (p->first & PG_STATE_PEERING)
+      peering += p->second;
   }
   mon->cluster_logger->set(l_cluster_num_pg_active_clean, active_clean);
   mon->cluster_logger->set(l_cluster_num_pg_active, active);
@@ -194,7 +197,7 @@ void PGMonitor::update_from_paxos()
 
   // save latest
   bufferlist bl;
-  pg_map.encode(bl);
+  pg_map.encode(bl, mon->get_quorum_features());
   paxos->stash_latest(paxosv, bl);
 
   // dump pgmap summaries?  (useful for debugging)
@@ -254,7 +257,7 @@ void PGMonitor::encode_pending(bufferlist &bl)
 {
   dout(10) << "encode_pending v " << pending_inc.version << dendl;
   assert(paxos->get_version() + 1 == pending_inc.version);
-  pending_inc.encode(bl);
+  pending_inc.encode(bl, mon->get_quorum_features());
 }
 
 bool PGMonitor::preprocess_query(PaxosServiceMessage *m)
@@ -594,11 +597,19 @@ void PGMonitor::check_osd_map(epoch_t epoch)
 	 ++p) {
       if (p->second & CEPH_OSD_UP) {   // true if marked up OR down, but we're too lazy to check which
 	need_check_down_pgs = true;
+
 	// clear out the last_osd_report for this OSD
         map<int, utime_t>::iterator report = last_osd_report.find(p->first);
         if (report != last_osd_report.end()) {
           last_osd_report.erase(report);
         }
+      }
+
+      if (p->second & CEPH_OSD_EXISTS) {
+	// whether it was created *or* destroyed, we can safely drop
+	// it's osd_stat_t record.
+	dout(10) << "check_osd_map  osd." << p->first << " created or destroyed" << dendl;
+	pending_inc.osd_stat_rm.insert(p->first);
       }
     }
   }
@@ -829,6 +840,15 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
   bufferlist rdata;
   stringstream ss;
 
+  MonSession *session = m->get_session();
+  if (!session ||
+      (!session->caps.get_allow_all() &&
+       !session->caps.check_privileges(PAXOS_PGMAP, MON_CAP_R) &&
+       !mon->_allowed_command(session, m->cmd))) {
+    mon->reply_command(m, -EACCES, "access denied", rdata, paxos->get_version());
+    return true;
+  }
+
   vector<const char*> args;
   for (unsigned i = 1; i < m->cmd.size(); i++)
     args.push_back(m->cmd[i].c_str());
@@ -1027,6 +1047,15 @@ bool PGMonitor::prepare_command(MMonCommand *m)
   int r = -EINVAL;
   string rs;
 
+  MonSession *session = m->get_session();
+  if (!session ||
+      (!session->caps.get_allow_all() &&
+       !session->caps.check_privileges(PAXOS_PGMAP, MON_CAP_W) &&
+       !mon->_allowed_command(session, m->cmd))) {
+    mon->reply_command(m, -EACCES, "access denied", paxos->get_version());
+    return true;
+  }
+
   if (m->cmd.size() >= 1 && m->cmd[1] == "force_create_pg") {
     if (m->cmd.size() <= 2) {
       ss << "usage: pg force_create_pg <pg>";
@@ -1096,6 +1125,19 @@ bool PGMonitor::prepare_command(MMonCommand *m)
   return false;
 }
 
+static void note_stuck_detail(hash_map<pg_t,pg_stat_t>& stuck_pgs,
+			      list<pair<health_status_t,string> > *detail)
+{
+  for (hash_map<pg_t,pg_stat_t>::iterator p = stuck_pgs.begin();
+       p != stuck_pgs.end();
+       ++p) {
+    ostringstream ss;
+    ss << "pg " << p->first << " is stuck " << pg_state_string(p->second.state)
+       << ", last acting " << p->second.acting;
+    detail->push_back(make_pair(HEALTH_WARN, ss.str()));
+  }
+}
+
 void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
 			   list<pair<health_status_t,string> > *detail) const
 {
@@ -1132,29 +1174,24 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
   pg_map.get_stuck_stats(PGMap::STUCK_INACTIVE, cutoff, stuck_pgs);
   if (!stuck_pgs.empty()) {
     note["stuck inactive"] = stuck_pgs.size();
+    if (detail)
+      note_stuck_detail(stuck_pgs, detail);
   }
   stuck_pgs.clear();
 
   pg_map.get_stuck_stats(PGMap::STUCK_UNCLEAN, cutoff, stuck_pgs);
   if (!stuck_pgs.empty()) {
     note["stuck unclean"] = stuck_pgs.size();
+    if (detail)
+      note_stuck_detail(stuck_pgs, detail);
   }
   stuck_pgs.clear();
 
   pg_map.get_stuck_stats(PGMap::STUCK_STALE, cutoff, stuck_pgs);
   if (!stuck_pgs.empty()) {
     note["stuck stale"] = stuck_pgs.size();
-  }
-
-  if (detail) {
-    for (hash_map<pg_t,pg_stat_t>::iterator p = stuck_pgs.begin();
-	 p != stuck_pgs.end();
-	 ++p) {
-      ostringstream ss;
-      ss << "pg " << p->first << " is stuck " << pg_state_string(p->second.state)
-	 << ", last acting " << p->second.acting;
-      detail->push_back(make_pair(HEALTH_WARN, ss.str()));
-    }
+    if (detail)
+      note_stuck_detail(stuck_pgs, detail);
   }
 
   if (!note.empty()) {
@@ -1180,6 +1217,7 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
 	    stuck_pgs.count(p->first) == 0) {
 	  ostringstream ss;
 	  ss << "pg " << p->first << " is " << pg_state_string(p->second.state);
+	  ss << ", acting " << p->second.acting;
 	  if (p->second.stats.sum.num_objects_unfound)
 	    ss << ", " << p->second.stats.sum.num_objects_unfound << " unfound";
 	  detail->push_back(make_pair(HEALTH_WARN, ss.str()));
