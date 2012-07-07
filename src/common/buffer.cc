@@ -88,10 +88,13 @@ bool buffer_track_alloc = get_env_bool("CEPH_BUFFER_TRACK");
   class buffer::raw_malloc : public buffer::raw {
   public:
     raw_malloc(unsigned l) : raw(l) {
-      if (len)
+      if (len) {
 	data = (char *)malloc(len);
-      else
+        if (!data)
+          throw bad_alloc();
+      } else {
 	data = 0;
+      }
       inc_total_alloc(len);
       bdout << "raw_malloc " << this << " alloc " << (void *)data << " " << l << " " << buffer::get_total_alloc() << bendl;
     }
@@ -376,6 +379,17 @@ bool buffer_track_alloc = get_env_bool("CEPH_BUFFER_TRACK");
     if (_len > o._len)
       return 1;
     return 0;
+  }
+
+  bool buffer::ptr::is_zero() const
+  {
+    const char *data = c_str();
+    for (size_t p = 0; p < _len; p++) {
+      if (data[p] != 0) {
+	return false;
+      }
+    }
+    return true;
   }
 
   void buffer::ptr::append(char c)
@@ -692,6 +706,17 @@ bool buffer_track_alloc = get_env_bool("CEPH_BUFFER_TRACK");
 	 it++) 
       if (!it->is_n_page_sized())
 	return false;
+    return true;
+  }
+
+  bool buffer::list::is_zero() const {
+    for (std::list<ptr>::const_iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 it++) {
+      if (!it->is_zero()) {
+	return false;
+      }
+    }
     return true;
   }
 

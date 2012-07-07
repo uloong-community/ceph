@@ -193,6 +193,20 @@ void RGWProcess::run()
   int s = 0;
   if (!g_conf->rgw_socket_path.empty()) {
     string path_str = g_conf->rgw_socket_path;
+
+    /* this is necessary, as FCGX_OpenSocket might not return an error, but rather ungracefully exit */
+    int fd = open(path_str.c_str(), O_CREAT, 0644);
+    if (fd < 0) {
+      int err = errno;
+      /* ENXIO is actually expected, we'll get that if we try to open a unix domain socket */
+      if (err != ENXIO) {
+        dout(0) << "ERROR: cannot create socket: path=" << path_str << " error=" << cpp_strerror(err) << dendl;
+        return;
+      }
+    } else {
+      close(fd);
+    }
+
     const char *path = path_str.c_str();
     s = FCGX_OpenSocket(path, SOCKET_BACKLOG);
     if (s < 0) {
@@ -345,6 +359,7 @@ int main(int argc, const char **argv)
   /* alternative default for module */
   vector<const char *> def_args;
   def_args.push_back("--debug-rgw=20");
+  def_args.push_back("--keyring=$rgw_data/keyring");
 
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
@@ -403,22 +418,29 @@ int main(int argc, const char **argv)
   sighandler_term = signal(SIGTERM, godown_alarm);
   
   RGWStoreManager store_manager;
-  
+
+  int r = 0;
   if (!store_manager.init(g_ceph_context)) {
     derr << "Couldn't init storage provider (RADOS)" << dendl;
-    return EIO;
+    r = EIO;
   }
-  
-  int r = rgw_perf_start(g_ceph_context);
-  if (r < 0)
-    return 1;
+  if (!r)
+    r = rgw_perf_start(g_ceph_context);
 
   mutex.Lock();
   init_timer.cancel_all_events();
+  init_timer.shutdown();
   mutex.Unlock();
+
+  if (r) 
+    return 1;
+
+  rgw_log_usage_init(g_ceph_context);
 
   RGWProcess process(g_ceph_context, g_conf->rgw_thread_pool_size);
   process.run();
+
+  rgw_log_usage_finalize();
 
   rgw_perf_stop(g_ceph_context);
 

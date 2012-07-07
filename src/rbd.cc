@@ -64,29 +64,29 @@ void usage()
 {
   cout << "usage: rbd [-n <auth user>] [OPTIONS] <cmd> ...\n"
        << "where 'pool' is a rados pool name (default is 'rbd') and 'cmd' is one of:\n"
-       << "  <ls | list> [pool-name]                   list rbd images\n"
-       << "  info <--snap=name> [image-name]           show information about image size,\n"
-       << "                                            striping, etc.\n"
-       << "  create <--order=bits> [--size MB] [name]  create an empty image\n"
-       << "  resize [--size MB] [image-name]           resize (expand or contract) image\n"
-       << "  rm [image-name]                           delete an image\n"
-       << "  export <--snap=name> [image-name] [path]  export image to file\n"
-       << "  import [path] [dst-image]                 import image from file (dest defaults\n"
-       << "                                            as the filename part of file)\n"
-       << "  <cp | copy> <--snap=name> [src] [dest]    copy src image to dest\n"
-       << "  <mv | rename> [src] [dest]                rename src image to dest\n"
-       << "  snap ls [image-name]                      dump list of image snapshots\n"
-       << "  snap create <--snap=name> [image-name]    create a snapshot\n"
-       << "  snap rollback <--snap=name> [image-name]  rollback image head to snapshot\n"
-       << "  snap rm <--snap=name> [image-name]        deletes a snapshot\n"
-       << "  snap purge [image-name]                   deletes all snapshots\n"
-       << "  watch [image-name]                        watch events on image\n"
-       << "  map [image-name]                          map the image to a block device\n"
-       << "                                            using the kernel\n"
-       << "  unmap [device]                            unmap a rbd device that was\n"
-       << "                                            mapped by the kernel\n"
-       << "  showmapped                                show the rbd images mapped\n"
-       << "                                            by the kernel\n"
+       << "  (ls | list) [pool-name]                     list rbd images\n"
+       << "  info [--snap <name>] <image-name>           show information about image size,\n"
+       << "                                              striping, etc.\n"
+       << "  create [--order <bits>] --size <MB> <name>  create an empty image\n"
+       << "  resize --size <MB> <image-name>             resize (expand or contract) image\n"
+       << "  rm <image-name>                             delete an image\n"
+       << "  export [--snap <name>] <image-name> <path>  export image to file\n"
+       << "  import <path> <dst-image>                   import image from file (dest defaults\n"
+       << "                                              as the filename part of file)\n"
+       << "  (cp | copy) [--snap <name>] <src> <dest>    copy src image to dest\n"
+       << "  (mv | rename) <src> <dest>                  rename src image to dest\n"
+       << "  snap ls <image-name>                        dump list of image snapshots\n"
+       << "  snap create --snap <name> <image-name>      create a snapshot\n"
+       << "  snap rollback --snap <name> <image-name>    rollback image head to snapshot\n"
+       << "  snap rm --snap <name> <image-name>          deletes a snapshot\n"
+       << "  snap purge <image-name>                     deletes all snapshots\n"
+       << "  watch <image-name>                          watch events on image\n"
+       << "  map <image-name>                            map the image to a block device\n"
+       << "                                              using the kernel\n"
+       << "  unmap <device>                              unmap a rbd device that was\n"
+       << "                                              mapped by the kernel\n"
+       << "  showmapped                                  show the rbd images mapped\n"
+       << "                                              by the kernel\n"
        << "\n"
        << "Other input options:\n"
        << "  -p, --pool <pool>            source pool name\n"
@@ -166,9 +166,14 @@ static int do_list(librbd::RBD &rbd, librados::IoCtx& io_ctx)
 }
 
 static int do_create(librbd::RBD &rbd, librados::IoCtx& io_ctx,
-		     const char *imgname, uint64_t size, int *order)
+		     const char *imgname, uint64_t size, int *order,
+		     bool old_format, uint64_t features)
 {
-  int r = rbd.create(io_ctx, imgname, size, order);
+  int r;
+  if (old_format)
+    r = rbd.create(io_ctx, imgname, size, order);
+  else
+    r = rbd.create2(io_ctx, imgname, size, features, order);
   if (r < 0)
     return r;
   return 0;
@@ -402,15 +407,19 @@ done_img:
 }
 
 static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
-		     const char *imgname, int *order, const char *path)
+		     const char *imgname, int *order, const char *path,
+		     bool old_format, uint64_t features, int64_t size)
 {
-  int fd = open(path, O_RDONLY);
-  int r;
-  int64_t size = 0;
+  int fd, r;
   struct stat stat_buf;
-  string md_oid;
   struct fiemap *fiemap;
   MyProgressContext pc("Importing image");
+
+  if (! strcmp(path, "-")) {
+    fd = 0;
+  } else {
+    fd = open(path, O_RDONLY);
+  }
 
   if (fd < 0) {
     r = -errno;
@@ -424,7 +433,9 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
     cerr << "stat error " << path << std::endl;
     return r;
   }
-  size = (uint64_t)stat_buf.st_size;
+  if (stat_buf.st_size)
+    size = (uint64_t)stat_buf.st_size;
+
   if (!size) {
     r = get_block_device_size(fd, &size);
     if (r < 0) {
@@ -435,10 +446,7 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 
   assert(imgname);
 
-  md_oid = imgname;
-  md_oid += RBD_SUFFIX;
-
-  r = do_create(rbd, io_ctx, imgname, size, order);
+  r = do_create(rbd, io_ctx, imgname, size, order, old_format, features);
   if (r < 0) {
     cerr << "image creation failed" << std::endl;
     return r;
@@ -505,7 +513,12 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
       while (cur_seg) {
         bufferptr p(cur_seg);
         //cerr << "reading " << cur_seg << " bytes at offset " << file_pos << std::endl;
-        ssize_t rval = TEMP_FAILURE_RETRY(::pread(fd, p.c_str(), cur_seg, file_pos));
+	ssize_t rval;
+	if(extent == 0 && fiemap->fm_extents[extent].fe_logical == 0) {
+	  rval = TEMP_FAILURE_RETRY(::read(fd, p.c_str(), cur_seg));
+	} else {
+	  rval = TEMP_FAILURE_RETRY(::pread(fd, p.c_str(), cur_seg, file_pos));
+	}
         if (rval < 0) {
           r = -errno;
           cerr << "error reading file: " << cpp_strerror(r) << std::endl;
@@ -580,10 +593,22 @@ static int do_watch(librados::IoCtx& pp, const char *imgname)
   uint64_t cookie;
   RbdWatchCtx ctx(imgname);
 
-  md_oid = imgname;
-  md_oid += RBD_SUFFIX;
+  string old_header_oid = imgname;
+  old_header_oid += RBD_SUFFIX;
+  string new_header_oid = RBD_HEADER_PREFIX;
+  new_header_oid += imgname;
+  bool old_format = true;
 
-  int r = pp.watch(md_oid, 0, &cookie, &ctx);
+  int r = pp.stat(old_header_oid, NULL, NULL);
+  if (r < 0) {
+    r = pp.stat(new_header_oid, NULL, NULL);
+    if (r < 0)
+      return r;
+    old_format = false;
+  }
+
+  r = pp.watch(old_format ? old_header_oid : new_header_oid,
+	       0, &cookie, &ctx);
   if (r < 0) {
     cerr << "watch failed" << std::endl;
     return r;
@@ -600,7 +625,7 @@ static int do_kernel_add(const char *poolname, const char *imgname,
 			 const char *user)
 {
   MonMap monmap;
-  int r = MonClient::build_initial_monmap(g_ceph_context, monmap);
+  int r = monmap.build_initial(g_ceph_context, cerr);
   if (r < 0)
     return r;
 
@@ -931,6 +956,7 @@ int main(int argc, const char **argv)
   const char *poolname = NULL;
   uint64_t size = 0;  // in bytes
   int order = 0;
+  bool old_format = true;
   const char *imgname = NULL, *snapname = NULL, *destname = NULL, *dest_poolname = NULL, *path = NULL, *secretfile = NULL, *user = NULL, *devpath = NULL;
 
   std::string val;
@@ -943,6 +969,8 @@ int main(int argc, const char **argv)
     } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
       usage();
       exit(0);
+    } else if (ceph_argparse_flag(args, i, "--new-format", (char*)NULL)) {
+      old_format = false;
     } else if (ceph_argparse_witharg(args, i, &val, "-p", "--pool", (char*)NULL)) {
       poolname = strdup(val.c_str());
     } else if (ceph_argparse_witharg(args, i, &val, "--dest-pool", (char*)NULL)) {
@@ -1174,7 +1202,7 @@ int main(int argc, const char **argv)
       usage();
       exit(1);
     }
-    r = do_create(rbd, io_ctx, imgname, size, &order);
+    r = do_create(rbd, io_ctx, imgname, size, &order, old_format, 0);
     if (r < 0) {
       cerr << "create error: " << cpp_strerror(-r) << std::endl;
       exit(1);
@@ -1299,11 +1327,12 @@ int main(int argc, const char **argv)
     break;
 
   case OPT_IMPORT:
-     if (!path) {
+    if (!path) {
       cerr << "pathname should be specified" << std::endl;
       exit(1);
     }
-    r = do_import(rbd, dest_io_ctx, destname, &order, path);
+    r = do_import(rbd, dest_io_ctx, destname, &order, path,
+		  old_format, 0, size);
     if (r < 0) {
       cerr << "import failed: " << cpp_strerror(-r) << std::endl;
       exit(1);

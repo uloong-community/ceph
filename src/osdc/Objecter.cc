@@ -266,9 +266,9 @@ void Objecter::send_linger(LingerOp *info, bool first_send)
     }
 
     if (first_send) {
-      op_submit(o, info->session);
+      op_submit(o);
     } else {
-      _op_submit(o, info->session);
+      _op_submit(o);
     }
 
     OSDSession *s = o->session;
@@ -798,10 +798,10 @@ void Objecter::tick()
        p++) {
     LingerOp *op = p->second;
     if (op->session) {
-      ldout(cct, 0) << " pinging osd that serves lingering tid " << p->first << " (osd." << op->session->osd << ")" << dendl;
+      ldout(cct, 10) << " pinging osd that serves lingering tid " << p->first << " (osd." << op->session->osd << ")" << dendl;
       toping.insert(op->session);
     } else {
-      ldout(cct, 0) << " lingering tid " << p->first << " does not have session" << dendl;
+      ldout(cct, 10) << " lingering tid " << p->first << " does not have session" << dendl;
     }
   }
   logger->set(l_osdc_op_laggy, laggy_ops);
@@ -856,7 +856,7 @@ void Objecter::resend_mon_ops()
 
 // read | write ---------------------------
 
-tid_t Objecter::op_submit(Op *op, OSDSession *s)
+tid_t Objecter::op_submit(Op *op)
 {
   assert(client_lock.is_locked());
   assert(initialized);
@@ -869,10 +869,10 @@ tid_t Objecter::op_submit(Op *op, OSDSession *s)
   // take_op_budget() may drop our lock while it blocks.
   take_op_budget(op);
 
-  return _op_submit(op, s);
+  return _op_submit(op);
 }
 
-tid_t Objecter::_op_submit(Op *op, OSDSession *s)
+tid_t Objecter::_op_submit(Op *op)
 {
   // pick tid
   tid_t mytid = ++last_tid;
@@ -881,14 +881,9 @@ tid_t Objecter::_op_submit(Op *op, OSDSession *s)
 
   // pick target
   bool check_for_latest_map = false;
-  if (s) {
-    op->session = s;
-    s->ops.push_back(&op->session_item);
-  } else {
-    int r = recalc_op_target(op);
-    check_for_latest_map = (r == RECALC_OP_TARGET_POOL_DNE);
-    num_homeless_ops++;  // initially!
-  }
+  num_homeless_ops++;  // initially; recalc_op_target() will decrement if it finds a target
+  int r = recalc_op_target(op);
+  check_for_latest_map = (r == RECALC_OP_TARGET_POOL_DNE);
 
   // add to gather set(s)
   if (op->onack) {
@@ -1385,7 +1380,8 @@ void Objecter::list_objects(ListContext *list_context, Context *onfinish) {
   op_submit(o);
 }
 
-void Objecter::_list_reply(ListContext *list_context, bufferlist *bl, Context *final_finish, epoch_t reply_epoch)
+void Objecter::_list_reply(ListContext *list_context, int r, bufferlist *bl,
+			   Context *final_finish, epoch_t reply_epoch)
 {
   ldout(cct, 10) << "_list_reply" << dendl;
 
@@ -1410,12 +1406,22 @@ void Objecter::_list_reply(ListContext *list_context, bufferlist *bl, Context *f
   if (response_size) {
     ldout(cct, 20) << "got a response with objects, proceeding" << dendl;
     list_context->list.merge(response.entries);
-    list_context->max_entries -= response_size;
-    ldout(cct, 20) << "cleaning up and exiting" << dendl;
-    if (!list_context->max_entries) {
+    if (response_size >= list_context->max_entries) {
       final_finish->finish(0);
       delete bl;
       delete final_finish;
+      return;
+    }
+
+    // ask for fewer objects next time around
+    list_context->max_entries -= response_size;
+
+    // if the osd returns 1 (newer code), or no entries, it means we
+    // hit the end of the pg.
+    if (r == 0 && response_size > 0) {
+      // not yet done with this pg
+      delete bl;
+      list_objects(list_context, final_finish);
       return;
     }
   }
@@ -2047,7 +2053,7 @@ Objecter::RequestStateHook::RequestStateHook(Objecter *objecter) :
 {
 }
 
-bool Objecter::RequestStateHook::call(std::string command, bufferlist& out)
+bool Objecter::RequestStateHook::call(std::string command, std::string args, bufferlist& out)
 {
   stringstream ss;
   JSONFormatter formatter(true);

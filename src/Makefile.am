@@ -26,7 +26,9 @@ bin_PROGRAMS =
 # like bin_PROGRAMS, but these targets are only built for debug builds
 bin_DEBUGPROGRAMS =
 sbin_PROGRAMS =
-sbin_SCRIPTS =
+sbin_SCRIPTS = \
+	ceph-disk-prepare \
+	ceph-disk-activate
 bin_SCRIPTS = ceph-run $(srcdir)/ceph-clsinfo ceph-debugpack ceph-rbdnamer
 dist_bin_SCRIPTS =
 # C/C++ tests to build will be appended to this
@@ -53,7 +55,7 @@ endif
 
 LIBGLOBAL_LDA = libglobal.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 
-LIBOS_LDA = libos.a leveldb/libleveldb.a
+LIBOS_LDA = libos.a
 
 if WITH_LIBAIO
 LIBOS_LDA += -laio
@@ -61,9 +63,11 @@ endif
 
 if WITH_SYSTEM_LEVELDB
 LIBOS_LDA += -lleveldb -lsnappy
+LEVELDB_INCLUDE =
 else
 LIBOS_LDA += leveldb/libleveldb.a
 SUBDIRS += leveldb
+LEVELDB_INCLUDE = -I$(top_srcdir)/src/leveldb/include
 endif
 
 
@@ -79,13 +83,8 @@ bin_PROGRAMS += ceph-mon
 ceph_osd_SOURCES = ceph_osd.cc objclass/class_debug.cc \
 	       objclass/class_api.cc
 ceph_osd_LDADD = libosd.a $(LIBOS_LDA) $(LIBGLOBAL_LDA)
-ceph_osd_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+ceph_osd_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} $(LEVELDB_INCLUDE)
 bin_PROGRAMS += ceph-osd
-
-if WITH_SYSTEM_LEVELDB
-else
-ceph_osd_CXXFLAGS += -I$(top_srcdir)/src/leveldb/include
-endif
 
 if LINUX
 ceph_osd_LDADD += -ldl
@@ -104,37 +103,6 @@ ceph_SOURCES = \
 	mon/PGMap.cc
 ceph_LDADD = $(LIBGLOBAL_LDA) $(LIBEDIT_LIBS)
 ceph_CXXFLAGS = ${AM_CXXFLAGS}
-
-if WITH_GTK2
-ceph_tool_guidir = ${datadir}/ceph_tool/gui_resources/
-ceph_tool_gui_DATA = \
-	tools/gui_resources/blacklist.svg \
-	tools/gui_resources/client.svg \
-	tools/gui_resources/cluster_stats_window.glade \
-	tools/gui_resources/down_osd.svg \
-	tools/gui_resources/failed_mds.svg \
-	tools/gui_resources/gui_monitor.build \
-	tools/gui_resources/gui_monitor.glade \
-	tools/gui_resources/gui_monitor_old.glade \
-	tools/gui_resources/main-window.glade \
-	tools/gui_resources/mds.svg \
-	tools/gui_resources/monitor.svg \
-	tools/gui_resources/node_stats_window.glade \
-	tools/gui_resources/osd.svg \
-	tools/gui_resources/out_osd.svg \
-	tools/gui_resources/pg.svg \
-	tools/gui_resources/stats_window.glade \
-	tools/gui_resources/stopped_mds.svg
-gceph_SOURCES = \
-	tools/common.cc \
-	mon/PGMap.cc \
-	tools/gceph.cc \
-	tools/gui.cc
-gceph_LDADD = $(LIBGLOBAL_LDA) $(LIBEDIT_LIBS) $(GTKMM_LIBS)
-gceph_CXXFLAGS = ${AM_CXXFLAGS} $(GTKMM_CFLAGS) \
-	-DCEPH_TOOL_GUIDIR="\"${ceph_tool_guidir}\""
-bin_PROGRAMS += gceph
-endif
 
 ceph_conf_SOURCES = ceph_conf.cc
 ceph_conf_LDADD = $(LIBGLOBAL_LDA)
@@ -244,6 +212,10 @@ bin_DEBUGPROGRAMS += test_trans
 testrados_SOURCES = test/osd/TestRados.cc test/osd/TestOpStat.cc test/osd/Object.cc  test/osd/RadosModel.cc
 testrados_LDADD = librados.la $(LIBGLOBAL_LDA)
 bin_DEBUGPROGRAMS += testrados
+
+omapbench_SOURCES = test/omap_bench.cc
+omapbench_LDADD = librados.la $(LIBGLOBAL_LDA)
+bin_DEBUGPROGRAMS += omapbench
 
 multi_stress_watch_SOURCES = test/multi_stress_watch.cc test/rados-api/test.cc
 multi_stress_watch_LDADD = librados.la $(LIBGLOBAL_LDA)
@@ -378,6 +350,7 @@ endif
 # librbd
 librbd_la_SOURCES = \
 	librbd.cc \
+	librbd/cls_rbd_client.cc \
 	librbd/LibrbdWriteback.cc \
 	osdc/ObjectCacher.cc
 librbd_la_CFLAGS = ${AM_CFLAGS}
@@ -528,14 +501,11 @@ unittests:: $(check_PROGRAMS)
 UNITTEST_CXXFLAGS = \
 	-I$(top_srcdir)/src/gtest/include \
 	-I$(top_builddir)/src/gtest/include
-UNITTEST_LDADD = \
-	$(top_builddir)/src/gtest/lib/libgtest.la \
-	$(top_builddir)/src/gtest/lib/libgtest_main.la \
-	$(PTHREAD_LIBS)
 UNITTEST_STATIC_LDADD = \
 	$(top_builddir)/src/gtest/lib/libgtest.a \
 	$(top_builddir)/src/gtest/lib/libgtest_main.a \
 	$(PTHREAD_LIBS)
+UNITTEST_LDADD = ${UNITTEST_STATIC_LDADD}
 
 unittest_encoding_SOURCES = test/encoding.cc
 unittest_encoding_LDADD = libcephfs.la librados.la $(PTHREAD_LIBS) -lm \
@@ -716,7 +686,7 @@ unittest_ipaddr_LDADD = ${UNITTEST_LDADD} $(LIBGLOBAL_LDA)
 unittest_ipaddr_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 check_PROGRAMS += unittest_ipaddr
 
-test_librbd_SOURCES = test/test_librbd.cc
+test_librbd_SOURCES = test/test_librbd.cc test/rados-api/test.cc
 test_librbd_LDADD =  librbd.la librados.la ${UNITTEST_STATIC_LDADD}
 test_librbd_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_librbd
@@ -725,6 +695,13 @@ test_librbd_fsx_SOURCES = test/rbd/fsx.c
 test_librbd_fsx_LDADD =  librbd.la librados.la
 test_librbd_fsx_CFLAGS = ${AM_CFLAGS} -Wno-format
 bin_DEBUGPROGRAMS += test_librbd_fsx
+
+test_cls_rbd_SOURCES = test/rbd/test_cls_rbd.cc \
+	test/rados-api/test.cc \
+	librbd/cls_rbd_client.cc
+test_cls_rbd_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
+test_cls_rbd_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_cls_rbd
 
 test_rados_api_io_SOURCES = test/rados-api/io.cc test/rados-api/test.cc
 test_rados_api_io_LDFLAGS = ${AM_LDFLAGS}
@@ -783,8 +760,7 @@ bin_DEBUGPROGRAMS += test_libcephfs_readdir
 test_filestore_SOURCES = test/filestore/store_test.cc
 test_filestore_LDFLAGS = ${AM_LDFLAGS}
 test_filestore_LDADD =  ${UNITTEST_STATIC_LDADD} $(LIBOS_LDA) $(LIBGLOBAL_LDA)
-test_filestore_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} \
-	-I$(top_srcdir)/src/leveldb/include
+test_filestore_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} $(LEVELDB_INCLUDE)
 bin_DEBUGPROGRAMS += test_filestore
 
 test_filestore_workloadgen_SOURCES = \
@@ -796,7 +772,7 @@ bin_DEBUGPROGRAMS += test_filestore_workloadgen
 
 test_filestore_idempotent_SOURCES = test/filestore/test_idempotent.cc test/filestore/FileStoreTracker.cc test/common/ObjectContents.cc
 test_filestore_idempotent_LDADD = $(LIBOS_LDA) $(LIBGLOBAL_LDA)
-test_filestore_idempotent_CXXFLAGS = -I$(top_srcdir)/src/leveldb/include
+test_filestore_idempotent_CXXFLAGS =  $(LEVELDB_INCLUDE)
 bin_DEBUGPROGRAMS += test_filestore_idempotent
 
 test_filestore_idempotent_sequence_SOURCES = \
@@ -810,8 +786,7 @@ bin_DEBUGPROGRAMS += test_filestore_idempotent_sequence
 xattr_bench_SOURCES = test/xattr_bench.cc
 xattr_bench_LDFLAGS = ${AM_LDFLAGS}
 xattr_bench_LDADD =  ${UNITTEST_STATIC_LDADD} $(LIBOS_LDA) $(LIBGLOBAL_LDA)
-xattr_bench_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} \
-	-I$(top_srcdir)/src/leveldb/include
+xattr_bench_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}  $(LEVELDB_INCLUDE)
 bin_DEBUGPROGRAMS += xattr_bench
 
 test_filejournal_SOURCES = test/test_filejournal.cc
@@ -829,15 +804,13 @@ bin_DEBUGPROGRAMS += test_stress_watch
 test_object_map_SOURCES = test/ObjectMap/test_object_map.cc test/ObjectMap/KeyValueDBMemory.cc os/DBObjectMap.cc os/LevelDBStore.cc
 test_object_map_LDFLAGS = ${AM_LDFLAGS}
 test_object_map_LDADD =  ${UNITTEST_STATIC_LDADD} $(LIBOS_LDA) $(LIBGLOBAL_LDA)
-test_object_map_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} \
-	-I$(top_srcdir)/src/leveldb/include
+test_object_map_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} $(LEVELDB_INCLUDE)
 bin_DEBUGPROGRAMS += test_object_map
 
 test_keyvaluedb_atomicity_SOURCES = test/ObjectMap/test_keyvaluedb_atomicity.cc os/LevelDBStore.cc
 test_keyvaluedb_atomicity_LDFLAGS = ${AM_LDFLAGS}
 test_keyvaluedb_atomicity_LDADD =  ${UNITTEST_STATIC_LDADD} $(LIBOS_LDA) $(LIBGLOBAL_LDA)
-test_keyvaluedb_atomicity_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} \
-	-I$(top_srcdir)/src/leveldb/include
+test_keyvaluedb_atomicity_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} $(LEVELDB_INCLUDE)
 bin_DEBUGPROGRAMS += test_keyvaluedb_atomicity
 
 
@@ -850,7 +823,7 @@ editpaths = sed \
 	-e 's|@prefix[@]|$(prefix)|g' \
 	-e 's|@@GCOV_PREFIX_STRIP[@][@]|$(GCOV_PREFIX_STRIP)|g'
 
-shell_scripts = init-ceph mkcephfs ceph-debugpack ceph-coverage ceph-kdump-copy
+shell_scripts = init-ceph mkcephfs ceph-debugpack ceph-coverage
 
 $(shell_scripts): Makefile
 
@@ -867,8 +840,6 @@ sbin_SCRIPTS += mkcephfs
 bin_SCRIPTS += obsync/obsync
 bin_SCRIPTS += obsync/boto_tool
 bin_SCRIPTS += ceph-coverage
-
-bin_SCRIPTS += ceph-kdump-copy
 
 CLEANFILES += $(shell_scripts)
 
@@ -887,6 +858,14 @@ AM_CXXFLAGS = $(AM_COMMON_FLAGS) \
 	-Wnon-virtual-dtor \
 	-Wno-invalid-offsetof \
 	-Wstrict-null-sentinel
+# note: this is position dependant, it affects the -l options that
+# come after it on the command line. when you use ${AM_LDFLAGS} in
+# later rules, take care where you place it. for more information, see
+# http://blog.flameeyes.eu/2008/11/19/relationship-between-as-needed-and-no-undefined-part-1-what-do-they-do
+# http://blog.flameeyes.eu/2008/11/20/misguided-link-and-as-needed
+# http://www.gentoo.org/proj/en/qa/asneeded.xml
+# http://gcc.gnu.org/ml/gcc-help/2010-12/msg00338.html
+# http://sigquit.wordpress.com/2011/02/16/why-asneeded-doesnt-work-as-expected-for-your-libraries-on-your-autotools-project/
 AM_LDFLAGS = -Wl,--as-needed
 
 if USE_BOOST_SPIRIT_OLD_HDR
@@ -913,7 +892,21 @@ EXTRA_DIST += \
 	$(srcdir)/ceph-rbdnamer \
 	$(ceph_tool_gui_DATA) \
 	$(srcdir)/test/encoding/readable.sh \
-	$(srcdir)/test/encoding/check-generated.sh
+	$(srcdir)/test/encoding/check-generated.sh \
+	$(srcdir)/upstart/ceph-mon.conf \
+	$(srcdir)/upstart/ceph-mon-all.conf \
+	$(srcdir)/upstart/ceph-mon-all-starter.conf \
+	$(srcdir)/upstart/ceph-osd.conf \
+	$(srcdir)/upstart/ceph-hotplug.conf \
+	$(srcdir)/upstart/ceph-mds.conf \
+	$(srcdir)/upstart/ceph-mds-all.conf \
+	$(srcdir)/upstart/ceph-mds-all-starter.conf \
+	$(srcdir)/upstart/radosgw.conf \
+	$(srcdir)/upstart/radosgw-all.conf \
+	$(srcdir)/upstart/radosgw-all-starter.conf \
+	ceph-disk-prepare \
+	ceph-disk-activate
+
 
 EXTRA_DIST += $(srcdir)/$(shell_scripts:%=%.in)
 
@@ -1041,6 +1034,7 @@ libcommon_files = \
 	json_spirit/json_spirit_writer.cpp \
 	json_spirit/json_spirit_value.cpp \
 	log/Log.cc \
+	log/SubsystemMap.cc \
 	mon/MonCaps.cc \
 	mon/MonClient.cc \
 	mon/MonMap.cc \
@@ -1153,8 +1147,7 @@ libos_a_SOURCES = \
 	os/FlatIndex.cc \
 	os/DBObjectMap.cc \
 	os/LevelDBStore.cc
-libos_a_CXXFLAGS= ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} \
-	-I$(top_srcdir)/src/leveldb/include
+libos_a_CXXFLAGS= ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} $(LEVELDB_INCLUDE)
 noinst_LIBRARIES += libos.a
 
 libosd_a_SOURCES = \
@@ -1370,6 +1363,7 @@ noinst_HEADERS = \
 	librados/IoCtxImpl.h\
 	librados/PoolAsyncCompletionImpl.h\
 	librados/RadosClient.h\
+	librbd/cls_rbd_client.h\
 	librbd/LibrbdWriteback.h\
 	logrotate.conf\
 	json_spirit/json_spirit.h\
@@ -1498,8 +1492,6 @@ noinst_HEADERS = \
 	messages/MMonGlobalID.h\
 	messages/MMonJoin.h\
         messages/MMonMap.h\
-        messages/MMonObserve.h\
-        messages/MMonObserveNotify.h\
         messages/MMonPaxos.h\
         messages/MMonProbe.h\
         messages/MMonSubscribe.h\
@@ -1619,8 +1611,6 @@ noinst_HEADERS = \
 	rgw/rgw_user.h\
 	sample.ceph.conf\
 	tools/common.h\
-	tools/gui.h\
-	tools/gui_resources.h\
 	test/osd/RadosModel.h\
 	test/osd/Object.h\
 	test/osd/TestOpStat.h\

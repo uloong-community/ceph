@@ -15,7 +15,6 @@
 #ifndef CEPH_COMMON_ADMIN_SOCKET_H
 #define CEPH_COMMON_ADMIN_SOCKET_H
 
-#include "common/config_obs.h"
 #include "common/Thread.h"
 #include "common/Mutex.h"
 
@@ -30,23 +29,27 @@ class CephContext;
 
 class AdminSocketHook {
 public:
-  virtual bool call(std::string command, bufferlist& out) = 0;
+  virtual bool call(std::string command, std::string args, bufferlist& out) = 0;
   virtual ~AdminSocketHook() {};
 };
 
-class AdminSocket : public Thread, public md_config_obs_t
+class AdminSocket : public Thread
 {
 public:
   AdminSocket(CephContext *cct);
   virtual ~AdminSocket();
 
-  // md_config_obs_t
-  virtual const char** get_tracked_conf_keys() const;
-  virtual void handle_conf_change(const md_config_t *conf,
-				  const std::set <std::string> &changed);
-
   /**
    * register an admin socket command
+   *
+   * The command is registered under a command string.  Incoming
+   * commands are split by space and matched against the longest
+   * registered command.  For example, if 'foo' and 'foo bar' are
+   * registered, and an incoming command is 'foo bar baz', it is
+   * matched with 'foo bar', while 'foo fud' will match 'foo'.
+   *
+   * The entire incoming command string is passed to the registred
+   * hook.
    *
    * @param command command string
    * @param hook implementaiton
@@ -63,12 +66,13 @@ public:
    * @return 0 on succest, -ENOENT if command dne.
    */
   int unregister_command(std::string command);
+
+  bool init(const std::string &path);
   
 private:
   AdminSocket(const AdminSocket& rhs);
   AdminSocket& operator=(const AdminSocket &rhs);
 
-  bool init(const std::string &path);
   void shutdown();
 
   std::string create_shutdown_pipe(int *pipe_rd, int *pipe_wr);

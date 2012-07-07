@@ -928,6 +928,22 @@ void PG::clear_primary_state()
  */
 map<int, pg_info_t>::const_iterator PG::find_best_info(const map<int, pg_info_t> &infos) const
 {
+  eversion_t min_last_update_acceptable = eversion_t::max();
+  epoch_t max_last_epoch_started_found = 0;
+  for (map<int, pg_info_t>::const_iterator i = infos.begin();
+       i != infos.end();
+       ++i) {
+    if (max_last_epoch_started_found < i->second.history.last_epoch_started) {
+      min_last_update_acceptable = eversion_t::max();
+      max_last_epoch_started_found = i->second.history.last_epoch_started;
+    }
+    if (max_last_epoch_started_found == i->second.history.last_epoch_started) {
+      if (min_last_update_acceptable > i->second.last_update)
+	min_last_update_acceptable = i->second.last_update;
+    }
+  }
+  assert(min_last_update_acceptable != eversion_t::max());
+
   map<int, pg_info_t>::const_iterator best = infos.end();
   // find osd with newest last_update.  if there are multiples, prefer
   //  - a longer tail, if it brings another peer into log contiguity
@@ -935,6 +951,9 @@ map<int, pg_info_t>::const_iterator PG::find_best_info(const map<int, pg_info_t>
   for (map<int, pg_info_t>::const_iterator p = infos.begin();
        p != infos.end();
        ++p) {
+    // Only consider peers with last_update >= min_last_update_acceptable
+    if (p->second.last_update < min_last_update_acceptable)
+      continue;
     // Disquality anyone who is incomplete (not fully backfilled)
     if (p->second.is_incomplete())
       continue;
@@ -1707,6 +1726,7 @@ void PG::purge_strays()
       dout(10) << "not sending PGRemove to down osd." << *p << dendl;
     }
     peer_info.erase(*p);
+    peer_purged.insert(*p);
     removed = true;
   }
 
@@ -2169,6 +2189,10 @@ void PG::read_log(ObjectStore *store)
 	}
       }
 
+      if (e.invalid_pool) {
+	e.soid.pool = info.pgid.pool();
+      }
+
       e.offset = pos;
       uint64_t endpos = ondisklog.tail + p.get_off();
       log.log.push_back(e);
@@ -2598,12 +2622,12 @@ void PG::sub_op_scrub_map(OpRequestRef op)
   bufferlist::iterator p = m->get_data().begin();
   if (scrub_received_maps.count(from)) {
     ScrubMap incoming;
-    incoming.decode(p);
+    incoming.decode(p, info.pgid.pool());
     dout(10) << "from replica " << from << dendl;
     dout(10) << "map version is " << incoming.valid_through << dendl;
     scrub_received_maps[from].merge_incr(incoming);
   } else {
-    scrub_received_maps[from].decode(p);
+    scrub_received_maps[from].decode(p, info.pgid.pool());
   }
 
   if (--scrub_waiting_on == 0) {
@@ -3592,6 +3616,7 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
   state_clear(PG_STATE_RECOVERING);
 
   peer_missing.clear();
+  peer_purged.clear();
 
   // reset primary state?
   if (oldrole == 0 || get_role() == 0)
@@ -3605,6 +3630,7 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
     dout(10) << *this << " canceling deletion!" << dendl;
     deleting = false;
     osd->remove_wq.dequeue(this);
+    osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
   }
     
   if (role != oldrole) {
@@ -4014,9 +4040,21 @@ boost::statechart::result PG::RecoveryState::Peering::react(const AdvMap& advmap
 
 boost::statechart::result PG::RecoveryState::Peering::react(const QueryState& q)
 {
+  PG *pg = context< RecoveryMachine >().pg;
+
   q.f->open_object_section("state");
   q.f->dump_string("name", state_name);
   q.f->dump_stream("enter_time") << enter_time;
+
+  q.f->open_array_section("past_intervals");
+  for (map<epoch_t,pg_interval_t>::iterator p = pg->past_intervals.begin();
+       p != pg->past_intervals.end();
+       ++p) {
+    q.f->open_object_section("past_interval");
+    p->second.dump(q.f);
+    q.f->close_section();
+  }
+  q.f->close_section();
 
   q.f->open_array_section("probing_osds");
   for (set<int>::iterator p = prior_set->probe.begin(); p != prior_set->probe.end(); ++p)
@@ -4130,6 +4168,10 @@ boost::statechart::result PG::RecoveryState::Active::react(const MNotifyRec& not
   if (pg->peer_info.count(notevt.from)) {
     dout(10) << "Active: got notify from " << notevt.from 
 	     << ", already have info from that osd, ignoring" 
+	     << dendl;
+  } else if (pg->peer_purged.count(notevt.from)) {
+    dout(10) << "Active: got notify from " << notevt.from
+	     << ", already purged that peer, ignoring"
 	     << dendl;
   } else {
     dout(10) << "Active: got notify from " << notevt.from 

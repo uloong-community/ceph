@@ -131,6 +131,7 @@ static CompatSet get_osd_compat_set() {
   ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_OLOC);
   ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_LEC);
   ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_CATEGORIES);
+  ceph_osd_feature_incompat.insert(CEPH_OSD_FEATURE_INCOMPAT_HOBJECTPOOL);
   return CompatSet(ceph_osd_feature_compat, ceph_osd_feature_ro_compat,
 		   ceph_osd_feature_incompat);
 }
@@ -153,46 +154,63 @@ ObjectStore *OSD::create_object_store(const std::string &dev, const std::string 
 #undef dout_prefix
 #define dout_prefix *_dout
 
-static int convert_collection(ObjectStore *store, coll_t cid)
+int OSD::convert_collection(ObjectStore *store, coll_t cid)
 {
+  coll_t tmp0("convertfs_temp");
+  coll_t tmp1("convertfs_temp1");
   vector<hobject_t> objects;
-  int r = store->collection_list(cid, objects);
-  if (r < 0)
-    return r;
-  string temp_name("temp");
+
   map<string, bufferptr> aset;
-  r = store->collection_getattrs(cid, aset);
+  int r = store->collection_getattrs(cid, aset);
   if (r < 0)
     return r;
-  while (store->collection_exists(coll_t(temp_name)))
-    temp_name = "_" + temp_name;
-  coll_t temp(temp_name);
-  
-  ObjectStore::Transaction t;
-  t.collection_rename(cid, temp);
-  t.create_collection(cid);
-  for (vector<hobject_t>::iterator obj = objects.begin();
-       obj != objects.end();
-       ++obj) {
-    t.collection_move(cid, temp, *obj);
+
+  {
+    ObjectStore::Transaction t;
+    t.create_collection(tmp0);
+    for (map<string, bufferptr>::iterator i = aset.begin();
+	 i != aset.end();
+	 ++i) {
+      bufferlist val;
+      val.push_back(i->second);
+      t.collection_setattr(tmp0, i->first, val);
+    }
+    store->apply_transaction(t);
   }
-  for (map<string,bufferptr>::iterator i = aset.begin();
-       i != aset.end();
-       ++i) {
-    bufferlist bl;
-    bl.append(i->second);
-    t.collection_setattr(cid, i->first, bl);
+
+  hobject_t next;
+  while (!next.is_max()) {
+    objects.clear();
+    hobject_t start = next;
+    r = store->collection_list_partial(cid, start,
+				       200, 300, 0,
+				       &objects, &next);
+    if (r < 0)
+      return r;
+
+    ObjectStore::Transaction t;
+    for (vector<hobject_t>::iterator i = objects.begin();
+	 i != objects.end();
+	 ++i) {
+      t.collection_add(tmp0, cid, *i);
+    }
+    store->apply_transaction(t);
   }
-  t.remove_collection(temp);
-  r = store->apply_transaction(t);
-  if (r < 0)
-    return r;
+
+  {
+    ObjectStore::Transaction t;
+    t.collection_rename(cid, tmp1);
+    t.collection_rename(tmp0, cid);
+    store->apply_transaction(t);
+  }
+
+  clear_temp(store, tmp1);
   store->sync_and_flush();
   store->sync();
   return 0;
 }
 
-static int do_convertfs(ObjectStore *store)
+int OSD::do_convertfs(ObjectStore *store)
 {
   int r = store->mount();
   if (r < 0)
@@ -207,13 +225,31 @@ static int do_convertfs(ObjectStore *store)
 
   derr << "FileStore is old at version " << version << ".  Updating..."  << dendl;
 
-  derr << "Getting collections" << dendl;
+  derr << "Removing tmp pgs" << dendl;
   vector<coll_t> collections;
   r = store->list_collections(collections);
   if (r < 0)
     return r;
+  for (vector<coll_t>::iterator i = collections.begin();
+       i != collections.end();
+       ++i) {
+    pg_t pgid;
+    if (i->is_temp(pgid))
+      clear_temp(store, *i);
+    else if (i->to_str() == "convertfs_temp" ||
+	     i->to_str() == "convertfs_temp1")
+      clear_temp(store, *i);
+  }
+  store->flush();
+
+
+  derr << "Getting collections" << dendl;
 
   derr << collections.size() << " to process." << dendl;
+  collections.clear();
+  r = store->list_collections(collections);
+  if (r < 0)
+    return r;
   int processed = 0;
   for (vector<coll_t>::iterator i = collections.begin();
        i != collections.end();
@@ -234,29 +270,22 @@ static int do_convertfs(ObjectStore *store)
       derr << "collection " << *i << " updated" << dendl;
     }
   }
-  cerr << "All collections up to date, updating version stamp..." << std::endl;
+  derr << "All collections up to date, updating version stamp..." << dendl;
   r = store->update_version_stamp();
   if (r < 0)
     return r;
   store->sync_and_flush();
   store->sync();
-  cerr << "Version stamp updated, done!" << std::endl;
+  derr << "Version stamp updated, done with upgrade!" << dendl;
   return store->umount();
 }
 
 int OSD::convertfs(const std::string &dev, const std::string &jdev)
 {
-  // N.B. at some point we should rewrite this to avoid playing games with
-  // g_conf here
-  char buf[16] = { 0 };
-  char *b = buf;
-  g_ceph_context->_conf->get_val("filestore_update_collections", &b, sizeof(buf));
-  g_ceph_context->_conf->set_val_or_die("filestore_update_collections", "true");
-  g_ceph_context->_conf->apply_changes(NULL);
-  boost::scoped_ptr<ObjectStore> store(new FileStore(dev, jdev));
+  boost::scoped_ptr<ObjectStore> store(
+    new FileStore(dev, jdev, "filestore", 
+		  true));
   int r = do_convertfs(store.get());
-  g_ceph_context->_conf->set_val_or_die("filestore_update_collections", buf);
-  g_ceph_context->_conf->apply_changes(NULL);
   return r;
 }
 
@@ -264,10 +293,6 @@ int OSD::mkfs(const std::string &dev, const std::string &jdev, uuid_d fsid, int 
 {
   int ret;
   ObjectStore *store = NULL;
-  OSDSuperblock sb;
-
-  sb.cluster_fsid = fsid;
-  sb.whoami = whoami;
 
   try {
     store = create_object_store(dev, jdev);
@@ -284,7 +309,6 @@ int OSD::mkfs(const std::string &dev, const std::string &jdev, uuid_d fsid, int 
       derr << "OSD::mkfs: FileStore::mkfs failed with error " << ret << dendl;
       goto free_store;
     }
-    sb.osd_fsid = store->get_fsid();
 
     ret = store->mount();
     if (ret) {
@@ -305,38 +329,64 @@ int OSD::mkfs(const std::string &dev, const std::string &jdev, uuid_d fsid, int 
       }
     }
 
-    // benchmark?
-    if (g_conf->osd_auto_weight) {
-      bufferlist bl;
-      bufferptr bp(1048576);
-      bp.zero();
-      bl.push_back(bp);
-      dout(0) << "testing disk bandwidth..." << dendl;
-      utime_t start = ceph_clock_now(g_ceph_context);
-      object_t oid("disk_bw_test");
-      for (int i=0; i<1000; i++) {
-	ObjectStore::Transaction *t = new ObjectStore::Transaction;
-	t->write(coll_t::META_COLL, hobject_t(sobject_t(oid, 0)), i*bl.length(), bl.length(), bl);
-	store->queue_transaction(NULL, t);
+    OSDSuperblock sb;
+    bufferlist sbbl;
+    ret = store->read(coll_t::META_COLL, OSD_SUPERBLOCK_POBJECT, 0, 0, sbbl);
+    if (ret >= 0) {
+      dout(0) << " have superblock" << dendl;
+      if (whoami != sb.whoami) {
+	derr << "provided osd id " << whoami << " != superblock's " << sb.whoami << dendl;
+	ret = -EINVAL;
+	goto umount_store;
       }
-      store->sync();
-      utime_t end = ceph_clock_now(g_ceph_context);
-      end -= start;
-      dout(0) << "measured " << (1000.0 / (double)end) << " mb/sec" << dendl;
-      ObjectStore::Transaction tr;
-      tr.remove(coll_t::META_COLL, hobject_t(sobject_t(oid, 0)));
-      ret = store->apply_transaction(tr);
-      if (ret) {
-	derr << "OSD::mkfs: error while benchmarking: apply_transaction returned "
-	     << ret << dendl;
+      if (fsid != sb.cluster_fsid) {
+	derr << "provided cluster fsid " << fsid << " != superblock's " << sb.cluster_fsid << dendl;
+	ret = -EINVAL;
+	goto umount_store;
+      }
+    } else {
+      // create superblock
+      if (fsid.is_zero()) {
+	derr << "must specify cluster fsid" << dendl;
+	ret = -EINVAL;
 	goto umount_store;
       }
 
-      // set osd weight
-      sb.weight = (1000.0 / (double)end);
-    }
+      sb.cluster_fsid = fsid;
+      sb.osd_fsid = store->get_fsid();
+      sb.whoami = whoami;
 
-    {
+      // benchmark?
+      if (g_conf->osd_auto_weight) {
+	bufferlist bl;
+	bufferptr bp(1048576);
+	bp.zero();
+	bl.push_back(bp);
+	dout(0) << "testing disk bandwidth..." << dendl;
+	utime_t start = ceph_clock_now(g_ceph_context);
+	object_t oid("disk_bw_test");
+	for (int i=0; i<1000; i++) {
+	  ObjectStore::Transaction *t = new ObjectStore::Transaction;
+	  t->write(coll_t::META_COLL, hobject_t(sobject_t(oid, 0)), i*bl.length(), bl.length(), bl);
+	  store->queue_transaction(NULL, t);
+	}
+	store->sync();
+	utime_t end = ceph_clock_now(g_ceph_context);
+	end -= start;
+	dout(0) << "measured " << (1000.0 / (double)end) << " mb/sec" << dendl;
+	ObjectStore::Transaction tr;
+	tr.remove(coll_t::META_COLL, hobject_t(sobject_t(oid, 0)));
+	ret = store->apply_transaction(tr);
+	if (ret) {
+	  derr << "OSD::mkfs: error while benchmarking: apply_transaction returned "
+	       << ret << dendl;
+	  goto umount_store;
+	}
+	
+	// set osd weight
+	sb.weight = (1000.0 / (double)end);
+      }
+
       bufferlist bl;
       ::encode(sb, bl);
 
@@ -422,6 +472,12 @@ int OSD::write_meta(const std::string &base, const std::string &file,
   char fn[PATH_MAX];
   char tmp[PATH_MAX];
   int fd;
+
+  // does the file already have correct content?
+  char oldval[80];
+  ret = read_meta(base, file, oldval, sizeof(oldval));
+  if (ret == (int)vallen && memcmp(oldval, val, vallen) == 0)
+    return 0;  // yes.
 
   snprintf(fn, sizeof(fn), "%s/%s", base.c_str(), file.c_str());
   snprintf(tmp, sizeof(tmp), "%s/%s.tmp", base.c_str(), file.c_str());
@@ -568,7 +624,7 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger,
   logger(NULL),
   store(NULL),
   map_in_progress(false),
-  clog(external_messenger->cct, client_messenger, &mc->monmap, mc, LogClient::NO_FLAGS),
+  clog(external_messenger->cct, client_messenger, &mc->monmap, LogClient::NO_FLAGS),
   whoami(id),
   dev_path(dev), journal_path(jdev),
   dispatch_running(false),
@@ -667,7 +723,7 @@ class OpsFlightSocketHook : public AdminSocketHook {
   OSD *osd;
 public:
   OpsFlightSocketHook(OSD *o) : osd(o) {}
-  bool call(std::string command, bufferlist& out) {
+  bool call(std::string command, std::string args, bufferlist& out) {
     stringstream ss;
     osd->dump_ops_in_flight(ss);
     out.append(ss);
@@ -733,7 +789,6 @@ int OSD::init()
     
   // i'm ready!
   client_messenger->add_dispatcher_head(this);
-  client_messenger->add_dispatcher_head(&clog);
   cluster_messenger->add_dispatcher_head(this);
 
   hbclient_messenger->add_dispatcher_head(&heartbeat_dispatcher);
@@ -1051,28 +1106,32 @@ int OSD::read_superblock()
 
 
 
-void OSD::clear_temp(coll_t tmp)
+void OSD::clear_temp(ObjectStore *store, coll_t tmp)
 {
-  dout(10) << "clear_temp" << dendl;
-
   vector<hobject_t> objects;
   store->collection_list(tmp, objects);
 
-  dout(10) << objects.size() << " objects" << dendl;
   if (objects.empty())
     return;
 
   // delete them.
-  ObjectStore::Transaction *t = new ObjectStore::Transaction;
+  ObjectStore::Transaction t;
+  unsigned removed = 0;
   for (vector<hobject_t>::iterator p = objects.begin();
        p != objects.end();
-       p++)
-    t->collection_remove(tmp, *p);
-  t->remove_collection(tmp);
-  int r = store->queue_transaction(NULL, t);
+       p++, removed++) {
+    t.collection_remove(tmp, *p);
+    if (removed > 300) {
+      int r = store->apply_transaction(t);
+      assert(r == 0);
+      t = ObjectStore::Transaction();
+      removed = 0;
+    }
+  }
+  t.remove_collection(tmp);
+  int r = store->apply_transaction(t);
   assert(r == 0);
   store->sync_and_flush();
-  dout(10) << "done" << dendl;
 }
 
 
@@ -1185,7 +1244,8 @@ bool OSD::_have_pg(pg_t pgid)
 PG *OSD::_lookup_lock_pg(pg_t pgid)
 {
   assert(osd_lock.is_locked());
-  assert(pg_map.count(pgid));
+  if (!pg_map.count(pgid))
+    return NULL;
   PG *pg = pg_map[pgid];
   pg->lock();
   return pg;
@@ -1233,7 +1293,7 @@ void OSD::load_pgs()
     snapid_t snap;
     if (!it->is_pg(pgid, snap)) {
       if (it->is_temp(pgid))
-	clear_temp(*it);
+	clear_temp(store, *it);
       dout(10) << "load_pgs skipping non-pg " << *it << dendl;
       continue;
     }
@@ -1968,6 +2028,7 @@ void OSD::disconnect_session_watches(Session *session)
 	dout(10) << " disconnected watch " << w << " by " << entity << " session " << session
 		 << ", expires " << expire << dendl;
         obc->watchers.erase(witer++);
+	pg->put_object_context(obc);
 	session->put();
       }
       if (witer == obc->watchers.end())
@@ -1975,8 +2036,6 @@ void OSD::disconnect_session_watches(Session *session)
       ++witer;
     }
     watch_lock.Unlock();
-    pg->put_object_context(obc);
-    /* now drop a reference to that obc */
     pg->unlock();
   }
 }
@@ -2338,8 +2397,8 @@ void OSD::do_command(Connection *con, tid_t tid, vector<string>& cmd, bufferlist
       } else {
 	cmd.erase(cmd.begin(), cmd.begin() + 2);
 	r = pg->do_command(cmd, ss, data, odata);
+	pg->unlock();
       }
-      pg->unlock();
     }
   }
 
@@ -2707,14 +2766,14 @@ bool OSD::ms_verify_authorizer(Connection *con, int peer_type,
       dout(10) << " new session " << s << " con=" << s->con << " addr=" << s->con->get_peer_addr() << dendl;
     }
 
+    s->entity_name = name;
     s->caps.set_allow_all(caps_info.allow_all);
     s->caps.set_auid(auid);
-    s->caps.set_peer_type(peer_type);
  
     if (caps_info.caps.length() > 0) {
       bufferlist::iterator iter = caps_info.caps.begin();
       s->caps.parse(iter);
-      dout(10) << " session " << s << " has caps " << s->caps << dendl;
+      dout(10) << " session " << s << " " << s->entity_name << " has caps " << s->caps << dendl;
     }
     
     s->put();
@@ -2831,8 +2890,8 @@ void OSD::_dispatch(Message *m)
   case CEPH_MSG_SHUTDOWN:
     session = (Session *)m->get_connection()->get_priv();
     if (!session ||
-	session->caps.is_mon() ||
-	session->caps.is_osd()) shutdown();
+	session->entity_name.is_mon() ||
+	session->entity_name.is_osd()) shutdown();
     else dout(0) << "shutdown message from connection with insufficient privs!"
 		 << m->get_connection() << dendl;
     m->put();
@@ -3108,7 +3167,7 @@ void OSD::handle_osd_map(MOSDMap *m)
   }
 
   Session *session = (Session *)m->get_connection()->get_priv();
-  if (session && !(session->caps.is_mon() || session->caps.is_osd())) {
+  if (session && !(session->entity_name.is_mon() || session->entity_name.is_osd())) {
     //not enough perms!
     m->put();
     session->put();
@@ -4929,7 +4988,7 @@ void OSD::_remove_pg(PG *pg)
   }
 
   if (store->collection_exists(coll_t::make_temp_coll(pg->get_pgid()))) {
-    clear_temp(coll_t::make_temp_coll(pg->get_pgid()));
+    clear_temp(store, coll_t::make_temp_coll(pg->get_pgid()));
   }
 
   // on_removal, which calls remove_watchers_and_notifies, and the erasure from 
@@ -5190,8 +5249,8 @@ void OSD::handle_misdirected_op(PG *pg, OpRequestRef op)
     dout(7) << "got misdirected op from " << m->get_source_inst()
             << " for pgid " << m->get_pg() << dendl;
     clog.warn() << m->get_source_inst() << " misdirected "
-                << m->get_reqid() << " " << pg->info.pgid
-                << "to osd." << whoami
+                << m->get_reqid() << " pg " << m->get_pg()
+                << " to osd." << whoami
                 << " in e" << m->get_map_epoch() << "\n";
   }
   reply_op_error(op, -ENXIO);
@@ -5280,7 +5339,7 @@ void OSD::handle_op(OpRequestRef op)
     }
 
     // okay, we aren't valid now; check send epoch
-    if (m->get_map_epoch() >= superblock.oldest_map) {
+    if (m->get_map_epoch() < superblock.oldest_map) {
       dout(7) << "don't have sender's osdmap; assuming it was valid and that client will resend" << dendl;
       return;
     }

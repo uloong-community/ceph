@@ -20,6 +20,9 @@ cluster to ensure that the storage hosts are running smoothly.
    start/index
    install/index
    config-cluster/index
+   init/index
+   cephfs/index
+   rbd/rbd
    ops/index
    rec/index
    config
@@ -29,5 +32,6 @@ cluster to ensure that the storage hosts are running smoothly.
    Internals <dev/index>
    man/index
    architecture
+   faq
    papers
    appendix/index

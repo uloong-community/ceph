@@ -168,7 +168,8 @@ int CrushWrapper::insert_item(CephContext *cct, int item, float weight, string n
     
     ldout(cct, 5) << "insert_item adding " << cur << " weight " << weight
 		  << " to bucket " << id << dendl;
-    crush_bucket_add_item(b, cur, 0);
+    int r = crush_bucket_add_item(b, cur, 0);
+    assert (!r);
 
     // now that we've added the (0-weighted) item and any parent buckets, adjust the weight.
     adjust_item_weightf(cct, item, weight);
@@ -239,6 +240,22 @@ int CrushWrapper::adjust_item_weight(CephContext *cct, int id, int weight)
   return -ENOENT;
 }
 
+bool CrushWrapper::check_item_present(int id)
+{
+  bool found = false;
+
+  for (int bidx = 0; bidx < crush->max_buckets; bidx++) {
+    crush_bucket *b = crush->buckets[bidx];
+    if (b == 0)
+      continue;
+    for (unsigned i = 0; i < b->size; i++)
+      if (b->items[i] == id)
+	found = true;
+  }
+  return found;
+}
+
+
 void CrushWrapper::reweight(CephContext *cct)
 {
   set<int> roots;
@@ -248,7 +265,8 @@ void CrushWrapper::reweight(CephContext *cct)
       continue;
     crush_bucket *b = get_bucket(*p);
     ldout(cct, 5) << "reweight bucket " << *p << dendl;
-    crush_reweight_bucket(crush, b);
+    int r = crush_reweight_bucket(crush, b);
+    assert(r == 0);
   }
 }
 
@@ -328,6 +346,11 @@ void CrushWrapper::encode(bufferlist& bl, bool lean) const
   ::encode(type_map, bl);
   ::encode(name_map, bl);
   ::encode(rule_name_map, bl);
+
+  // tunables
+  ::encode(crush->choose_local_tries, bl);
+  ::encode(crush->choose_local_fallback_tries, bl);
+  ::encode(crush->choose_total_tries, bl);
 }
 
 void CrushWrapper::decode(bufferlist::iterator& blp)
@@ -375,6 +398,12 @@ void CrushWrapper::decode(bufferlist::iterator& blp)
     ::decode(rule_name_map, blp);
     build_rmaps();
 
+    // tunables
+    if (!blp.end()) {
+      ::decode(crush->choose_local_tries, blp);
+      ::decode(crush->choose_local_fallback_tries, blp);
+      ::decode(crush->choose_total_tries, blp);
+    }
     finalize();
   }
   catch (...) {

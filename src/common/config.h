@@ -26,7 +26,6 @@ extern struct ceph_file_layout g_default_file_layout;
 #include "common/entity_name.h"
 #include "common/Mutex.h"
 #include "log/SubsystemMap.h"
-#include "include/assert.h" // TODO: remove
 #include "common/config_obs.h"
 #include "msg/msg_types.h"
 
@@ -122,7 +121,7 @@ public:
 
   // Set a configuration value.
   // Metavariables will be expanded.
-  int set_val(const char *key, const char *val);
+  int set_val(const char *key, const char *val, bool meta=true);
 
   // Get a configuration value.
   // No metavariables will be returned (they will have already been expanded)
@@ -140,9 +139,12 @@ public:
   int get_val_from_conf_file(const std::vector <std::string> &sections,
 		   const char *key, std::string &out, bool emeta) const;
 
+  /// dump all config values to a stream
   void show_config(std::ostream& out);
 
 private:
+  void _show_config(std::ostream& out);
+
   int parse_option(std::vector<const char*>& args,
 		   std::vector<const char*>::iterator& i,
 		   std::ostream *oss);
