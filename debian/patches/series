@@ -1,2 +1,2 @@
-no_leveldb_inside.patch
-make_rebuildable.patch
+leveldb_intree.patch
+add-powerpc-support.patch
