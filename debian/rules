@@ -4,17 +4,6 @@
 
 export DESTDIR=$(CURDIR)/debian/tmp
 
-export DEB_BUILD_MAINT_OPTIONS = hardening=+all
-DPKG_EXPORT_BUILDFLAGS = 1
-include /usr/share/dpkg/buildflags.mk
-
-CFLAGS		?= $(shell dpkg-buildflags --get CFLAGS)
-CPPFLAGS	?= $(shell dpkg-buildflags --get CPPFLAGS)
-LDFLAGS		?= $(shell dpkg-buildflags --get LDFLAGS)
-CFLAGS		+= $(HARDENING_CFLAGS)
-CPPFLAGS	+= $(HARDENING_CFLAGS)
-LDFLAGS		+= $(HARDENING_LDFLAGS)
-
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   MAKEFLAGS += -j$(NUMJOBS)
@@ -32,7 +21,7 @@ endif
 
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
-extraopts += --with-ocf --with-rest-bench
+extraopts += --with-ocf --without-radosgw --without-fuse
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
@@ -59,21 +48,19 @@ configure-stamp:
 	dh_testdir
 	./autogen.sh
 	./configure --prefix=/usr --sbindir=/sbin --localstatedir=/var \
-	  --sysconfdir=/etc --with-system-leveldb --with-system-libs3 \
-	  $(extraopts) $(confflags)
+	  --sysconfdir=/etc $(extraopts) $(confflags)
 	touch $@
 
 build-arch: build
 build-indep: build
 
 build: build-stamp
-build-stamp: configure-stamp  
+build-stamp: configure-stamp
 	dh_testdir
 
 	$(MAKE)
 
 	cp src/init-ceph debian/ceph.init
-	cp src/init-radosgw debian/radosgw.init
 	cp src/logrotate.conf debian/ceph.logrotate
 
 	touch $@
@@ -94,7 +81,7 @@ clean:
 		config.sub depcomp install-sh  ltmain.sh  missing
 	rm -f src/leveldb/libleveldb.a
 
-	rm -f debian/ceph.init debian/radosgw.init debian/ceph.logrotate
+	rm -f debian/ceph.init debian/ceph.logrotate
 
 	dh_clean
 
@@ -128,13 +115,13 @@ binary-arch: build install
 	dh_link
 
 	dh_strip -pceph --dbg-package=ceph-dbg -k --exclude=libcls_
-	dh_strip -pceph-fuse --dbg-package=ceph-fuse-dbg
+	dh_strip -pceph-mds --dbg-package=ceph-mds-dbg
 	dh_strip -pceph-common --dbg-package=ceph-common-dbg
+	dh_strip -pceph-fs-common --dbg-package=ceph-fs-common-dbg
 	dh_strip -plibrados2 --dbg-package=librados2-dbg
 	dh_strip -plibrbd1 --dbg-package=librbd1-dbg
 	dh_strip -plibcephfs1 --dbg-package=libcephfs1-dbg
-	dh_strip -pradosgw --dbg-package=radosgw-dbg
-	dh_strip -prest-bench --dbg-package=rest-bench-dbg
+	dh_strip -plibrados-dev
 
 	dh_compress
 	dh_fixperms

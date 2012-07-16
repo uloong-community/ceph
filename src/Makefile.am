@@ -1,6 +1,6 @@
 AUTOMAKE_OPTIONS = gnu
 SUBDIRS = ocf
-DIST_SUBDIRS = gtest ocf
+DIST_SUBDIRS = gtest ocf leveldb libs3
 
 EXTRA_DIST = \
 	libs3/COPYING \
