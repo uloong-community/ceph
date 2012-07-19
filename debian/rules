@@ -4,6 +4,17 @@
 
 export DESTDIR=$(CURDIR)/debian/tmp
 
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+DPKG_EXPORT_BUILDFLAGS = 1
+include /usr/share/dpkg/buildflags.mk
+
+CFLAGS      ?= $(shell dpkg-buildflags --get CFLAGS)
+CPPFLAGS    ?= $(shell dpkg-buildflags --get CPPFLAGS)
+LDFLAGS     ?= $(shell dpkg-buildflags --get LDFLAGS)
+CFLAGS      += $(HARDENING_CFLAGS)
+CPPFLAGS    += $(HARDENING_CFLAGS)
+LDFLAGS     += $(HARDENING_LDFLAGS)
+
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   MAKEFLAGS += -j$(NUMJOBS)
@@ -48,7 +59,8 @@ configure-stamp:
 	dh_testdir
 	./autogen.sh
 	./configure --prefix=/usr --sbindir=/sbin --localstatedir=/var \
-	  --sysconfdir=/etc $(extraopts) $(confflags)
+	  --sysconfdir=/etc --with-system-leveldb --with-system-libs3 \
+	  $(extraopts) $(confflags)
 	touch $@
 
 build-arch: build
