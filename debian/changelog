@@ -1,3 +1,9 @@
+ceph (0.48-1ubuntu3) quantal; urgency=low
+
+  * Use google-perftools on i386 and amd64 architectures.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 14 Aug 2012 11:15:57 +0100
+
 ceph (0.48-1ubuntu2) quantal; urgency=low
 
   * Drop use of in-tree dependencies, re-align with Debian:
