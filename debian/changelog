@@ -1,3 +1,10 @@
+ceph (0.48-1ubuntu4) quantal; urgency=low
+
+  * d/control: Re-instate building radosgw and rest-bench now that 
+    libfcgi is approved for main.
+
+ -- Clint Byrum <clint@fewbar.com>  Wed, 22 Aug 2012 01:13:21 -0700
+
 ceph (0.48-1ubuntu3) quantal; urgency=low
 
   * Use google-perftools on i386 and amd64 architectures.
