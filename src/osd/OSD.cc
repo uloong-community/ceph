@@ -1327,6 +1327,9 @@ void OSD::load_pgs()
     int role = osdmap->calc_pg_role(whoami, pg->acting);
     pg->set_role(role);
 
+    if (role != 0)
+      pg->state_set(PG_STATE_STRAY);
+
     PG::RecoveryCtx rctx(0, 0, 0, 0, 0);
     pg->handle_loaded(&rctx);
 
@@ -1334,8 +1337,128 @@ void OSD::load_pgs()
     pg->unlock();
   }
   dout(10) << "load_pgs done" << dendl;
+
+  build_past_intervals_parallel();
 }
- 
+
+
+/*
+ * build past_intervals efficiently on old, degraded, and buried
+ * clusters.  this is important for efficiently catching up osds that
+ * are way behind on maps to the current cluster state.
+ *
+ * this is a parallel version of PG::generate_past_intervals().
+ * follow the same logic, but do all pgs at the same time so that we
+ * can make a single pass across the osdmap history.
+ */
+struct pistate {
+  epoch_t start, end;
+  vector<int> old_acting, old_up;
+  epoch_t same_interval_since;
+};
+
+void OSD::build_past_intervals_parallel()
+{
+  map<PG*,pistate> pis;
+
+  // calculate untion of map range
+  epoch_t end_epoch = superblock.oldest_map;
+  epoch_t cur_epoch = superblock.newest_map;
+  for (hash_map<pg_t, PG*>::iterator i = pg_map.begin();
+       i != pg_map.end();
+       i++) {
+    PG *pg = i->second;
+
+    epoch_t start, end;
+    if (!pg->_calc_past_interval_range(&start, &end))
+      continue;
+
+    dout(10) << pg->info.pgid << " needs " << start << "-" << end << dendl;
+    pistate& p = pis[pg];
+    p.start = start;
+    p.end = end;
+    p.same_interval_since = 0;
+
+    if (start < cur_epoch)
+      cur_epoch = start;
+    if (end > end_epoch)
+      end_epoch = end;
+  }
+  if (pis.empty()) {
+    dout(10) << __func__ << " nothing to build" << dendl;
+    return;
+  }
+
+  dout(1) << __func__ << " over " << cur_epoch << "-" << end_epoch << dendl;
+  assert(cur_epoch <= end_epoch);
+
+  OSDMapRef cur_map, last_map;
+  for ( ; cur_epoch <= end_epoch; cur_epoch++) {
+    dout(10) << __func__ << " epoch " << cur_epoch << dendl;
+    last_map = cur_map;
+    cur_map = get_map(cur_epoch);
+
+    for (map<PG*,pistate>::iterator i = pis.begin(); i != pis.end(); ++i) {
+      PG *pg = i->first;
+      pistate& p = i->second;
+
+      if (cur_epoch < p.start || cur_epoch > p.end)
+	continue;
+
+      vector<int> acting, up;
+      cur_map->pg_to_up_acting_osds(pg->info.pgid, up, acting);
+
+      if (p.same_interval_since == 0) {
+	dout(10) << __func__ << " epoch " << cur_epoch << " pg " << pg->info.pgid
+		 << " first map, acting " << acting
+		 << " up " << up << ", same_interval_since = " << cur_epoch << dendl;
+	p.same_interval_since = cur_epoch;
+	p.old_up = up;
+	p.old_acting = acting;
+	continue;
+      }
+      assert(last_map);
+
+      std::stringstream debug;
+      bool new_interval = pg_interval_t::check_new_interval(p.old_acting, acting,
+							    p.old_up, up,
+							    p.same_interval_since,
+							    pg->info.history.last_epoch_clean,
+							    cur_map, last_map,
+							    &pg->past_intervals,
+							    &debug);
+      if (new_interval) {
+	dout(10) << __func__ << " epoch " << cur_epoch << " pg " << pg->info.pgid
+		 << " " << debug.str() << dendl;
+	p.old_up = up;
+	p.old_acting = acting;
+	p.same_interval_since = cur_epoch;
+      }
+    }
+  }
+
+  // write info only at the end.  this is necessary because we check
+  // whether the past_intervals go far enough back or forward in time,
+  // but we don't check for holes.  we could avoid it by discarding
+  // the previous past_intervals and rebuilding from scratch, or we
+  // can just do this and commit all our work at the end.
+  ObjectStore::Transaction t;
+  int num = 0;
+  for (map<PG*,pistate>::iterator i = pis.begin(); i != pis.end(); ++i) {
+    PG *pg = i->first;
+    pg->write_info(t);
+
+    // don't let the transaction get too big
+    if (++num >= g_conf->osd_target_transaction_size) {
+      store->apply_transaction(t);
+      t = ObjectStore::Transaction();
+      num = 0;
+    }
+  }
+  if (!t.empty())
+    store->apply_transaction(t);
+}
+
 
 /*
  * look up a pg.  if we have it, great.  if not, consider creating it IF the pg mapping
@@ -1821,7 +1944,7 @@ void OSD::tick()
   logger->set(l_osd_buf, buffer::get_total_alloc());
 
   // periodically kick recovery work queue
-  recovery_tp.kick();
+  recovery_tp.wake();
   
   if (scrub_should_schedule()) {
     sched_scrub();
@@ -2093,7 +2216,7 @@ void OSD::_got_boot_version(epoch_t oldest, epoch_t newest)
   if (osdmap->test_flag(CEPH_OSDMAP_NOUP)) {
     dout(5) << "osdmap NOUP flag is set, waiting for it to clear" << dendl;
   } else if (osdmap->get_epoch() >= oldest - 1 &&
-	     osdmap->get_epoch() < newest + g_conf->osd_map_message_max) {
+	     osdmap->get_epoch() + g_conf->osd_map_message_max > newest) {
     send_boot();
     return;
   }
@@ -2511,7 +2634,7 @@ void OSD::do_command(Connection *con, tid_t tid, vector<string>& cmd, bufferlist
 	 << "to " << g_conf->osd_recovery_delay_start;
       defer_recovery_until = ceph_clock_now(g_ceph_context);
       defer_recovery_until += g_conf->osd_recovery_delay_start;
-      recovery_wq.kick();
+      recovery_wq.wake();
     }
   }
 
@@ -5189,7 +5312,7 @@ void OSD::finish_recovery_op(PG *pg, const hobject_t& soid, bool dequeue)
     recovery_queue.push_front(&pg->recovery_item);  // requeue
   }
 
-  recovery_wq.kick();
+  recovery_wq._wake();
   recovery_wq.unlock();
 }
 
@@ -5201,7 +5324,7 @@ void OSD::defer_recovery(PG *pg)
   recovery_wq.lock();
   pg->get();
   recovery_queue.push_back(&pg->recovery_item);
-  recovery_wq.kick();
+  recovery_wq._wake();
   recovery_wq.unlock();
 }
 
@@ -5331,7 +5454,7 @@ void OSD::handle_op(OpRequestRef op)
   if (!pg) {
     dout(7) << "hit non-existent pg " << pgid << dendl;
 
-    if (osdmap->get_pg_role(pgid, whoami) >= 0) {
+    if (osdmap->get_pg_acting_role(pgid, whoami) >= 0) {
       dout(7) << "we are valid target for op, waiting" << dendl;
       waiting_for_pg[pgid].push_back(op);
       op->mark_delayed();
@@ -5351,7 +5474,7 @@ void OSD::handle_op(OpRequestRef op)
 	send_map->have_pg_pool(pgid.pool()))
       pgid = send_map->raw_pg_to_pg(pgid);
     
-    if (send_map->get_pg_role(m->get_pg(), whoami) >= 0) {
+    if (send_map->get_pg_acting_role(m->get_pg(), whoami) >= 0) {
       dout(7) << "dropping request; client will resend when they get new map" << dendl;
     } else {
       dout(7) << "we are invalid target" << dendl;
