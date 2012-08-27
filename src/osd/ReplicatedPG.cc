@@ -614,7 +614,7 @@ void ReplicatedPG::do_op(OpRequestRef op)
 
   dout(10) << "do_op " << *m << (m->may_write() ? " may_write" : "") << dendl;
 
-  if (finalizing_scrub && m->may_write()) {
+  if (scrub_block_writes && m->may_write()) {
     dout(20) << __func__ << ": waiting for scrub" << dendl;
     waiting_for_active.push_back(op);
     op->mark_delayed();
@@ -845,7 +845,7 @@ void ReplicatedPG::do_op(OpRequestRef op)
       delete ctx;
       put_object_context(obc);
       put_object_contexts(src_obc);
-      if (oldv <= last_update_ondisk) {
+      if (already_complete(oldv)) {
 	osd->reply_op_error(op, 0, oldv);
       } else {
 	dout(10) << " waiting for " << oldv << " to commit" << dendl;
@@ -1410,7 +1410,7 @@ bool ReplicatedPG::snap_trimmer()
       put();
       return true;
     }
-    if (!finalizing_scrub) {
+    if (!scrub_block_writes) {
       dout(10) << "snap_trimmer posting" << dendl;
       snap_trimmer_machine.process_event(SnapTrim());
     }
@@ -1784,11 +1784,19 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
     case CEPH_OSD_OP_CALL:
       {
 	string cname, mname;
-	bp.copy(op.cls.class_len, cname);
-	bp.copy(op.cls.method_len, mname);
-
 	bufferlist indata;
-	bp.copy(op.cls.indata_len, indata);
+	try {
+	  bp.copy(op.cls.class_len, cname);
+	  bp.copy(op.cls.method_len, mname);
+	  bp.copy(op.cls.indata_len, indata);
+	} catch (buffer::error& e) {
+	  dout(10) << "call unable to decode class + method + indata" << dendl;
+	  dout(30) << "in dump: ";
+	  osd_op.indata.hexdump(*_dout);
+	  *_dout << dendl;
+	  result = -EINVAL;
+	  break;
+	}
 
 	ClassHandler::ClassData *cls;
 	result = osd->class_handler->open_class(cname, &cls);
@@ -1811,6 +1819,9 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
 	dout(10) << "method called response length=" << outdata.length() << dendl;
 	op.extent.length = outdata.length();
 	osd_op.outdata.claim_append(outdata);
+	dout(30) << "out dump: ";
+	osd_op.outdata.hexdump(*_dout);
+	*_dout << dendl;
       }
       break;
 
@@ -3408,8 +3419,12 @@ void ReplicatedPG::op_applied(RepGather *repop)
   assert(info.last_update >= repop->v);
   assert(last_update_applied < repop->v);
   last_update_applied = repop->v;
-  if (last_update_applied == info.last_update && finalizing_scrub) {
+  if (last_update_applied == info.last_update && scrub_block_writes) {
     dout(10) << "requeueing scrub for cleanup" << dendl;
+    finalizing_scrub = true;
+    scrub_gather_replica_maps();
+    ++scrub_waiting_on;
+    scrub_waiting_on_whom.insert(osd->whoami);
     osd->scrub_wq.queue(this);
   }
 
@@ -3442,10 +3457,6 @@ void ReplicatedPG::op_commit(RepGather *repop)
     repop->waitfor_ack.erase(whoami);
     
     last_update_ondisk = repop->v;
-    if (waiting_for_ondisk.count(repop->v)) {
-      osd->requeue_ops(this, waiting_for_ondisk[repop->v]);
-      waiting_for_ondisk.erase(repop->v);
-    }
 
     last_complete_ondisk = repop->pg_local_last_complete;
     eval_repop(repop);
@@ -3493,6 +3504,16 @@ void ReplicatedPG::eval_repop(RepGather *repop)
 
       log_op_stats(repop->ctx);
       update_stats();
+
+      if (waiting_for_ondisk.count(repop->v)) {
+	assert(waiting_for_ondisk.begin()->first == repop->v);
+	for (list<OpRequestRef>::iterator i = waiting_for_ondisk[repop->v].begin();
+	     i != waiting_for_ondisk[repop->v].end();
+	     ++i) {
+	  osd->reply_op_error(*i, 0, repop->v);
+	}
+	waiting_for_ondisk.erase(repop->v);
+      }
 
       if (m->wants_ondisk() && !repop->sent_disk) {
 	// send commit.
@@ -4286,7 +4307,6 @@ void ReplicatedPG::sub_op_modify_applied(RepModify *rm)
   last_update_applied = m->version;
   if (finalizing_scrub) {
     assert(active_rep_scrub);
-    assert(info.last_update <= active_rep_scrub->scrub_to);
     if (last_update_applied == active_rep_scrub->scrub_to) {
       osd->rep_scrub_wq.queue(active_rep_scrub);
       active_rep_scrub = 0;
@@ -5681,7 +5701,7 @@ void ReplicatedPG::on_change()
   clear_scrub_reserved();
 
   // clear scrub state
-  if (finalizing_scrub) {
+  if (scrub_block_writes) {
     scrub_clear_state();
   } else if (is_scrubbing()) {
     state_clear(PG_STATE_SCRUBBING);
@@ -6292,14 +6312,10 @@ int ReplicatedPG::recover_backfill(int max)
     MOSDPGBackfill *m = NULL;
     if (bound.is_max()) {
       m = new MOSDPGBackfill(MOSDPGBackfill::OP_BACKFILL_FINISH, e, e, info.pgid);
-      if (info.stats.stats.sum.num_bytes != pinfo.stats.stats.sum.num_bytes)
-	osd->clog.error() << info.pgid << " backfill osd." << backfill_target << " stat mismatch on finish: "
-			  << "num_bytes " << pinfo.stats.stats.sum.num_bytes
-			  << " != expected " << info.stats.stats.sum.num_bytes << "\n";
-      if (info.stats.stats.sum.num_objects != pinfo.stats.stats.sum.num_objects)
-	osd->clog.error() << info.pgid << " backfill osd." << backfill_target << " stat mismatch on finish: "
-			  << "num_objects " << pinfo.stats.stats.sum.num_objects
-			  << " != expected " << info.stats.stats.sum.num_objects << "\n";
+      /* pinfo.stats might be wrong if we did log-based recovery on the
+       * backfilled portion in addition to continuing backfill.
+       */
+      pinfo.stats = info.stats;
       start_recovery_op(hobject_t::get_max());
     } else {
       m = new MOSDPGBackfill(MOSDPGBackfill::OP_BACKFILL_PROGRESS, e, e, info.pgid);
@@ -6631,7 +6647,7 @@ boost::statechart::result ReplicatedPG::NotTrimming::react(const SnapTrim&)
   } else if (!pg->is_primary() || !pg->is_active() || !pg->is_clean()) {
     dout(10) << "NotTrimming not primary, active, clean" << dendl;
     return discard_event();
-  } else if (pg->finalizing_scrub) {
+  } else if (pg->scrub_block_writes) {
     dout(10) << "NotTrimming finalizing scrub" << dendl;
     pg->queue_snap_trim();
     return discard_event();

@@ -710,30 +710,43 @@ bool PG::needs_recovery() const
   return ret;
 }
 
-void PG::generate_past_intervals()
+bool PG::_calc_past_interval_range(epoch_t *start, epoch_t *end)
 {
-  epoch_t end_epoch = info.history.same_interval_since;
+  *end = info.history.same_interval_since;
+
   // Do we already have the intervals we want?
   map<epoch_t,pg_interval_t>::const_iterator pif = past_intervals.begin();
   if (pif != past_intervals.end()) {
     if (pif->first <= info.history.last_epoch_clean) {
       dout(10) << __func__ << ": already have past intervals back to "
 	       << info.history.last_epoch_clean << dendl;
-      return;
+      return false;
     }
-    end_epoch = past_intervals.begin()->first;
+    *end = past_intervals.begin()->first;
   }
 
-  epoch_t cur_epoch = MAX(MAX(info.history.epoch_created,
-			      info.history.last_epoch_clean),
-			  osd->superblock.oldest_map);
-  OSDMapRef last_map, cur_map;
-  if (cur_epoch >= end_epoch) {
-    dout(10) << __func__ << " start epoch " << cur_epoch
-	     << " >= end epoch " << end_epoch
+  *start = MAX(MAX(info.history.epoch_created,
+		   info.history.last_epoch_clean),
+	       osd->superblock.oldest_map);
+  if (*start >= *end) {
+    dout(10) << __func__ << " start epoch " << *start
+	     << " >= end epoch " << *end
 	     << ", nothing to do" << dendl;
+    return false;
+  }
+
+  return true;
+}
+
+
+void PG::generate_past_intervals()
+{
+  epoch_t cur_epoch, end_epoch;
+  if (!_calc_past_interval_range(&cur_epoch, &end_epoch)) {
     return;
   }
+
+  OSDMapRef last_map, cur_map;
   vector<int> acting, up, old_acting, old_up;
 
   cur_map = osd->get_map(cur_epoch);
@@ -1128,8 +1141,8 @@ bool PG::choose_acting(int& newest_update_osd)
   vector<int> want;
 
   if (!calc_acting(newest_update_osd, want)) {
-    dout(10) << "choose_acting failed, marking pg down" << dendl;
-    state_set(PG_STATE_DOWN);
+    dout(10) << "choose_acting failed" << dendl;
+    assert(want_acting.empty());
     return false;
   }
 
@@ -1321,6 +1334,8 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
       MOSDPGLog *m = 0;
       pg_missing_t& pm = peer_missing[peer];
 
+      bool needs_past_intervals = pi.dne();
+
       if (pi.last_update == info.last_update) {
         // empty log
 	if (!pi.is_empty() && activator_map) {
@@ -1361,7 +1376,9 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
       }
 
       // share past_intervals if we are creating the pg on the replica
-      if (pi.dne())
+      // based on whether our info for that peer was dne() *before*
+      // updating pi.history in the backfill block above.
+      if (needs_past_intervals)
 	m->past_intervals = past_intervals;
 
       if (pi.last_backfill != hobject_t::get_max())
@@ -2630,9 +2647,21 @@ void PG::sub_op_scrub_map(OpRequestRef op)
     scrub_received_maps[from].decode(p, info.pgid.pool());
   }
 
-  if (--scrub_waiting_on == 0) {
-    assert(last_update_applied == info.last_update);
-    osd->scrub_finalize_wq.queue(this);
+  --scrub_waiting_on;
+  scrub_waiting_on_whom.erase(from);
+  if (scrub_waiting_on == 0) {
+    if (finalizing_scrub) { // incremental lists received
+      osd->scrub_finalize_wq.queue(this);
+    } else {                // initial lists received
+      scrub_block_writes = true;
+      if (last_update_applied == info.last_update) {
+        finalizing_scrub = true;
+        scrub_gather_replica_maps();
+        ++scrub_waiting_on;
+        scrub_waiting_on_whom.insert(osd->whoami);
+        osd->scrub_wq.queue(this);
+      }
+    }
   }
 }
 
@@ -2965,8 +2994,9 @@ void PG::replica_scrub(MOSDRepScrub *msg)
  * PG_STATE_SCRUBBING is set when the scrub is queued
  * 
  * Once the initial scrub has completed and the requests have gone out to 
- * replicas for maps, finalizing_scrub is set.  scrub_waiting_on is set to 
- * the number of maps outstanding (active.size()).
+ * replicas for maps, we set scrub_active and wait for the replicas to
+ * complete their maps. Once the maps are received, scrub_block_writes is set.
+ * scrub_waiting_on is set to the number of maps outstanding (active.size()).
  *
  * If last_update_applied is behind the head of the log, scrub returns to be
  * requeued by op_applied.
@@ -2998,8 +3028,10 @@ void PG::scrub()
     return;
   }
 
-  if (!finalizing_scrub) {
+  if (!scrub_active) {
     dout(10) << "scrub start" << dendl;
+    scrub_active = true;
+
     update_stats();
     scrub_received_maps.clear();
     scrub_epoch_start = info.history.same_interval_since;
@@ -3019,6 +3051,7 @@ void PG::scrub()
      * last_update_applied == info.last_update)
      */
     scrub_waiting_on = acting.size();
+    scrub_waiting_on_whom.insert(acting.begin(), acting.end());
 
     // request maps from replicas
     for (unsigned i=1; i<acting.size(); i++) {
@@ -3037,18 +3070,37 @@ void PG::scrub()
       return;
     }
 
-    finalizing_scrub = true;
+    --scrub_waiting_on;
+    scrub_waiting_on_whom.erase(osd->whoami);
+
+    if (scrub_waiting_on == 0) {
+      // the replicas have completed their scrub map, so lock out writes
+      scrub_block_writes = true;
+    } else {
+      dout(10) << "wait for replicas to build initial scrub map" << dendl;
+      unlock();
+      return;
+    }
+
     if (last_update_applied != info.last_update) {
       dout(10) << "wait for cleanup" << dendl;
       unlock();
       return;
     }
+
+    // fall through if last_update_applied == info.last_update and scrub_waiting_on == 0
+
+    // request incrementals from replicas
+    scrub_gather_replica_maps();
+    ++scrub_waiting_on;
+    scrub_waiting_on_whom.insert(osd->whoami);
   }
     
-
   dout(10) << "clean up scrub" << dendl;
   assert(last_update_applied == info.last_update);
-  
+
+  finalizing_scrub = true;
+
   if (scrub_epoch_start != info.history.same_interval_since) {
     dout(10) << "scrub  pg changed, aborting" << dendl;
     scrub_clear_state();
@@ -3064,6 +3116,7 @@ void PG::scrub()
   }
   
   --scrub_waiting_on;
+  scrub_waiting_on_whom.erase(osd->whoami);
   if (scrub_waiting_on == 0) {
     assert(last_update_applied == info.last_update);
     osd->scrub_finalize_wq.queue(this);
@@ -3085,6 +3138,10 @@ void PG::scrub_clear_state()
   osd->requeue_ops(this, waiting_for_active);
 
   finalizing_scrub = false;
+  scrub_block_writes = false;
+  scrub_active = false;
+  scrub_waiting_on = 0;
+  scrub_waiting_on_whom.clear();
   if (active_rep_scrub) {
     active_rep_scrub->put();
     active_rep_scrub = NULL;
@@ -3102,6 +3159,7 @@ bool PG::scrub_gather_replica_maps() {
     
     if (scrub_received_maps[p->first].valid_through != log.head) {
       scrub_waiting_on++;
+      scrub_waiting_on_whom.insert(p->first);
       // Need to request another incremental map
       _request_scrub_map(p->first, p->second.valid_through);
     }
@@ -4239,6 +4297,7 @@ boost::statechart::result PG::RecoveryState::Active::react(const RecoveryComplet
   // adjust acting set?  (e.g. because backfill completed...)
   if (pg->acting != pg->up &&
       !pg->choose_acting(newest_update_osd)) {
+    assert(pg->want_acting.size());
     post_event(NeedActingChange());
     return discard_event();
   }
@@ -4272,6 +4331,25 @@ boost::statechart::result PG::RecoveryState::Active::react(const QueryState& q)
 	q.f->dump_string("status", "osd is down");
       } else {
 	q.f->dump_string("status", "not queried");
+      }
+      q.f->close_section();
+    }
+    q.f->close_section();
+  }
+
+  {
+    q.f->open_object_section("scrub");
+    q.f->dump_stream("scrub_epoch_start") << pg->scrub_epoch_start;
+    q.f->dump_int("scrub_active", pg->scrub_active);
+    q.f->dump_int("scrub_block_writes", pg->scrub_block_writes);
+    q.f->dump_int("finalizing_scrub", pg->finalizing_scrub);
+    q.f->dump_int("scrub_waiting_on", pg->scrub_waiting_on);
+    {
+      q.f->open_array_section("scrub_waiting_on_whom");
+      for (set<int>::iterator p = pg->scrub_waiting_on_whom.begin();
+	   p != pg->scrub_waiting_on_whom.end();
+	   ++p) {
+	q.f->dump_int("osd", *p);
       }
       q.f->close_section();
     }
@@ -4357,9 +4435,12 @@ boost::statechart::result PG::RecoveryState::ReplicaActive::react(const MQuery& 
 
 boost::statechart::result PG::RecoveryState::ReplicaActive::react(const QueryState& q)
 {
+  PG *pg = context< RecoveryMachine >().pg;
+
   q.f->open_object_section("state");
   q.f->dump_string("name", state_name);
   q.f->dump_stream("enter_time") << enter_time;
+  q.f->dump_int("finalizing_scrub", pg->finalizing_scrub);
   q.f->close_section();
   return forward_event();
 }
@@ -4389,7 +4470,11 @@ boost::statechart::result PG::RecoveryState::Stray::react(const MLogRec& logevt)
 
   if (msg->info.last_backfill == hobject_t()) {
     // restart backfill
+    pg->osd->unreg_last_pg_scrub(pg->info.pgid,
+				 pg->info.history.last_scrub_stamp);
     pg->info = msg->info;
+    pg->osd->reg_last_pg_scrub(pg->info.pgid,
+			       pg->info.history.last_scrub_stamp);
     pg->log.claim_log(msg->log);
     pg->missing.clear();
   } else {
@@ -4636,7 +4721,11 @@ PG::RecoveryState::GetLog::GetLog(my_context ctx) :
 
   // adjust acting?
   if (!pg->choose_acting(newest_update_osd)) {
-    post_event(NeedActingChange());
+    if (pg->want_acting.size()) {
+      post_event(NeedActingChange());
+    } else {
+      post_event(IsIncomplete());
+    }
     return;
   }
 
@@ -4667,6 +4756,21 @@ PG::RecoveryState::GetLog::GetLog(my_context ctx) :
   dout(10) << " requesting log from osd." << newest_update_osd << dendl;
   context<RecoveryMachine>().send_query(newest_update_osd,
 					pg_query_t(pg_query_t::LOG, request_log_from, pg->info.history));
+}
+
+boost::statechart::result PG::RecoveryState::GetLog::react(const AdvMap& advmap)
+{
+  // make sure our log source didn't go down.  we need to check
+  // explicitly because it may not be part of the prior set, which
+  // means the Peering state check won't catch it going down.
+  if (!advmap.osdmap->is_up(newest_update_osd)) {
+    dout(10) << "GetLog: newest_update_osd osd." << newest_update_osd << " went down" << dendl;
+    post_event(advmap);
+    return transit< Reset >();
+  }
+
+  // let the Peering state do its checks.
+  return forward_event();
 }
 
 boost::statechart::result PG::RecoveryState::GetLog::react(const MLogRec& logevt)
@@ -4790,6 +4894,7 @@ PG::RecoveryState::Incomplete::Incomplete(my_context ctx)
   pg->state_set(PG_STATE_INCOMPLETE);
   pg->update_stats();
 }
+
 void PG::RecoveryState::Incomplete::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);

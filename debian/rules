@@ -73,6 +73,7 @@ build-stamp: configure-stamp
 	$(MAKE)
 
 	cp src/init-ceph debian/ceph.init
+	cp src/init-radosgw debian/radosgw.init
 	cp src/logrotate.conf debian/ceph.logrotate
 
 	touch $@
@@ -93,7 +94,7 @@ clean:
 		config.sub depcomp install-sh  ltmain.sh  missing
 	rm -f src/leveldb/libleveldb.a
 
-	rm -f debian/ceph.init debian/ceph.logrotate
+	rm -f debian/ceph.init debian/radosgw.init debian/ceph.logrotate
 
 	dh_clean
 
