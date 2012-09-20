@@ -1,3 +1,14 @@
+ceph (0.48.2-0ubuntu1) quantal; urgency=low
+
+  * New upstream patch release
+  * d/control: Add gdisk as suggests for package ceph per upstream
+    changes.
+  * d/control: add /var/lib/ceph subdirs from upstream packaging.
+  * d/ceph.install: install ceph-create-keys tool which was missing
+    before.
+
+ -- Clint Byrum <clint@ubuntu.com>  Thu, 20 Sep 2012 15:15:52 -0700
+
 ceph (0.48.1-0ubuntu2) quantal; urgency=low
 
   * Remove manual calls to ldconfig (LP: #1017978):

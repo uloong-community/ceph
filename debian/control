@@ -17,6 +17,7 @@ Depends: ${shlibs:Depends}, ${misc:Depends}, hdparm | sdparm, binutils, ceph-com
 Conflicts: librgw1, librgw-dev, librgw1-dbg, gceph
 Replaces: librgw1, librgw-dev, librgw1-dbg, gceph
 Recommends: libcephfs1, librados2, librbd1
+Suggests: gdisk
 Description: distributed storage and file system
  Ceph is a distributed storage and network file system designed to provide
  excellent performance, reliability, and scalability.
