@@ -387,6 +387,57 @@ void Objecter::dispatch(Message *m)
   }
 }
 
+void Objecter::scan_requests(bool skipped_map,
+			     map<tid_t, Op*>& need_resend,
+			     list<LingerOp*>& need_resend_linger)
+{
+  // check for changed linger mappings (_before_ regular ops)
+  for (map<tid_t,LingerOp*>::iterator p = linger_ops.begin();
+       p != linger_ops.end();
+       p++) {
+    LingerOp *op = p->second;
+    ldout(cct, 10) << " checking linger op " << op->linger_id << dendl;
+    int r = recalc_linger_op_target(op);
+    switch (r) {
+    case RECALC_OP_TARGET_NO_ACTION:
+      // resend if skipped map; otherwise do nothing.
+      if (!skipped_map)
+	break;
+      // -- fall-thru --
+    case RECALC_OP_TARGET_NEED_RESEND:
+      need_resend_linger.push_back(op);
+      linger_cancel_map_check(op);
+      break;
+    case RECALC_OP_TARGET_POOL_DNE:
+      linger_check_for_latest_map(op);
+      break;
+    }
+  }
+
+  // check for changed request mappings
+  for (hash_map<tid_t,Op*>::iterator p = ops.begin();
+       p != ops.end();
+       ++p) {
+    Op *op = p->second;
+    ldout(cct, 10) << " checking op " << op->tid << dendl;
+    int r = recalc_op_target(op);
+    switch (r) {
+    case RECALC_OP_TARGET_NO_ACTION:
+      // resend if skipped map; otherwise do nothing.
+      if (!skipped_map)
+	break;
+      // -- fall-thru --
+    case RECALC_OP_TARGET_NEED_RESEND:
+      need_resend[op->tid] = op;
+      op_cancel_map_check(op);
+      break;
+    case RECALC_OP_TARGET_POOL_DNE:
+      op_check_for_latest_map(op);
+      break;
+    }
+  }
+}
+
 void Objecter::handle_osd_map(MOSDMap *m)
 {
   assert(client_lock.is_locked());
@@ -450,51 +501,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
 	}
 	logger->set(l_osdc_map_epoch, osdmap->get_epoch());
 	
-	// check for changed linger mappings (_before_ regular ops)
-	for (map<tid_t,LingerOp*>::iterator p = linger_ops.begin();
-	     p != linger_ops.end();
-	     p++) {
-	  LingerOp *op = p->second;
-	  ldout(cct, 10) << " checking linger op " << op->linger_id << dendl;
-	  int r = recalc_linger_op_target(op);
-	  if (skipped_map)
-	    r = RECALC_OP_TARGET_NEED_RESEND;
-	  switch (r) {
-	  case RECALC_OP_TARGET_NO_ACTION:
-	    // do nothing
-	    break;
-	  case RECALC_OP_TARGET_NEED_RESEND:
-	    need_resend_linger.push_back(op);
-	    linger_cancel_map_check(op);
-	    break;
-	  case RECALC_OP_TARGET_POOL_DNE:
-	    linger_check_for_latest_map(op);
-	    break;
-	  }
-	}
-
-	// check for changed request mappings
-	for (hash_map<tid_t,Op*>::iterator p = ops.begin();
-	     p != ops.end();
-	     ++p) {
-	  Op *op = p->second;
-	  ldout(cct, 10) << " checking op " << op->tid << dendl;
-	  int r = recalc_op_target(op);
-	  if (skipped_map)
-	    r = RECALC_OP_TARGET_NEED_RESEND;
-	  switch (r) {
-	  case RECALC_OP_TARGET_NO_ACTION:
-	    // do nothing
-	    break;
-	  case RECALC_OP_TARGET_NEED_RESEND:
-	    need_resend[op->tid] = op;
-	    op_cancel_map_check(op);
-	    break;
-	  case RECALC_OP_TARGET_POOL_DNE:
-	    op_check_for_latest_map(op);
-	    break;
-	  }
-	}
+	scan_requests(skipped_map, need_resend, need_resend_linger);
 
 	// osd addr changes?
 	for (map<int,OSDSession*>::iterator p = osd_sessions.begin();
@@ -517,6 +524,8 @@ void Objecter::handle_osd_map(MOSDMap *m)
       if (m->maps.count(m->get_last())) {
 	ldout(cct, 3) << "handle_osd_map decoding full epoch " << m->get_last() << dendl;
 	osdmap->decode(m->maps[m->get_last()]);
+
+	scan_requests(false, need_resend, need_resend_linger);
       } else {
 	ldout(cct, 3) << "handle_osd_map hmm, i want a full map, requesting" << dendl;
 	monc->sub_want("osdmap", 0, CEPH_SUBSCRIBE_ONETIME);
@@ -584,6 +593,9 @@ void Objecter::handle_osd_map(MOSDMap *m)
   m->put();
 
   monc->sub_got("osdmap", osdmap->get_epoch());
+
+  if (!waiting_for_map.empty())
+    maybe_request_map();
 }
 
 void Objecter::C_Op_Map_Latest::finish(int r)
@@ -736,7 +748,7 @@ void Objecter::wait_for_osd_map()
 }
 
 
-void Objecter::maybe_request_map(epoch_t epoch)
+void Objecter::maybe_request_map()
 {
   int flag = 0;
   if (osdmap->test_flag(CEPH_OSDMAP_FULL)) {
@@ -745,34 +757,47 @@ void Objecter::maybe_request_map(epoch_t epoch)
     ldout(cct, 10) << "maybe_request_map subscribing (onetime) to next osd map" << dendl;
     flag = CEPH_SUBSCRIBE_ONETIME;
   }
-  if (!epoch) {
-    epoch = osdmap->get_epoch() ? osdmap->get_epoch()+1 : 0;
-  }
+  epoch_t epoch = osdmap->get_epoch() ? osdmap->get_epoch()+1 : 0;
   if (monc->sub_want("osdmap", epoch, flag))
     monc->renew_subs();
 }
 
+void Objecter::wait_for_new_map(Context *c, epoch_t epoch, int err)
+{
+  waiting_for_map[epoch].push_back(pair<Context *, int>(c, err));
+  maybe_request_map();
+}
 
 void Objecter::kick_requests(OSDSession *session)
 {
   ldout(cct, 10) << "kick_requests for osd." << session->osd << dendl;
 
   // resend ops
+  map<tid_t,Op*> resend;  // resend in tid order
   for (xlist<Op*>::iterator p = session->ops.begin(); !p.end();) {
     Op *op = *p;
     ++p;
     logger->inc(l_osdc_op_resend);
     if (op->should_resend) {
-      send_op(op);
+      resend[op->tid] = op;
     } else {
       cancel_op(op);
     }
   }
+  while (!resend.empty()) {
+    send_op(resend.begin()->second);
+    resend.erase(resend.begin());
+  }
 
   // resend lingers
+  map<uint64_t, LingerOp*> lresend;  // resend in order
   for (xlist<LingerOp*>::iterator j = session->linger_ops.begin(); !j.end(); ++j) {
     logger->inc(l_osdc_linger_resend);
-    send_linger(*j);
+    lresend[(*j)->linger_id] = *j;
+  }
+  while (!lresend.empty()) {
+    send_linger(lresend.begin()->second);
+    lresend.erase(lresend.begin());
   }
 }
 

@@ -28,7 +28,8 @@ bin_DEBUGPROGRAMS =
 sbin_PROGRAMS =
 sbin_SCRIPTS = \
 	ceph-disk-prepare \
-	ceph-disk-activate
+	ceph-disk-activate \
+	ceph-create-keys
 bin_SCRIPTS = ceph-run $(srcdir)/ceph-clsinfo ceph-debugpack ceph-rbdnamer
 dist_bin_SCRIPTS =
 # C/C++ tests to build will be appended to this
@@ -896,6 +897,7 @@ EXTRA_DIST += \
 	$(srcdir)/upstart/ceph-mon.conf \
 	$(srcdir)/upstart/ceph-mon-all.conf \
 	$(srcdir)/upstart/ceph-mon-all-starter.conf \
+	$(srcdir)/upstart/ceph-create-keys.conf \
 	$(srcdir)/upstart/ceph-osd.conf \
 	$(srcdir)/upstart/ceph-hotplug.conf \
 	$(srcdir)/upstart/ceph-mds.conf \
@@ -905,7 +907,8 @@ EXTRA_DIST += \
 	$(srcdir)/upstart/radosgw-all.conf \
 	$(srcdir)/upstart/radosgw-all-starter.conf \
 	ceph-disk-prepare \
-	ceph-disk-activate
+	ceph-disk-activate \
+	ceph-create-keys
 
 
 EXTRA_DIST += $(srcdir)/$(shell_scripts:%=%.in)
