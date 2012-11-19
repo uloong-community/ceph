@@ -54,8 +54,6 @@ int main(int argc, const char **argv, char *envp[])
 
   pick_addresses(g_ceph_context);
 
-  vec_to_argv(args, argc, argv);
-
   // get monmap
   MonClient mc(g_ceph_context);
   if (mc.build_initial_monmap() < 0)
@@ -101,6 +99,7 @@ int main(int argc, const char **argv, char *envp[])
   for (int i = 0; i < g_conf->num_client; ++i) {
     // wait for messenger to finish
     delete mclients[i];
+    messengers[i]->shutdown();
     messengers[i]->wait();
     delete messengers[i];
   }

@@ -8,8 +8,6 @@
 
 #define dout_subsys ceph_subsys_rgw
 
-static rgw_bucket log_bucket(RGW_LOG_POOL_NAME);
-
 static void set_param_str(struct req_state *s, const char *name, string& str)
 {
   const char *p = s->env->get(name);
@@ -79,6 +77,7 @@ string render_log_object_name(const string& format,
 /* usage logger */
 class UsageLogger {
   CephContext *cct;
+  RGWRados *store;
   map<rgw_user_bucket, RGWUsageBatch> usage_map;
   Mutex lock;
   int32_t num_entries;
@@ -101,7 +100,7 @@ class UsageLogger {
   }
 public:
 
-  UsageLogger(CephContext *_cct) : cct(_cct), lock("UsageLogger"), num_entries(0), timer_lock("UsageLogger::timer_lock"), timer(cct, timer_lock) {
+  UsageLogger(CephContext *_cct, RGWRados *_store) : cct(_cct), store(_store), lock("UsageLogger"), num_entries(0), timer_lock("UsageLogger::timer_lock"), timer(cct, timer_lock) {
     timer.init();
     Mutex::Locker l(timer_lock);
     set_timer();
@@ -145,15 +144,15 @@ public:
     num_entries = 0;
     lock.Unlock();
 
-    rgwstore->log_usage(old_map);
+    store->log_usage(old_map);
   }
 };
 
 static UsageLogger *usage_logger = NULL;
 
-void rgw_log_usage_init(CephContext *cct)
+void rgw_log_usage_init(CephContext *cct, RGWRados *store)
 {
-  usage_logger = new UsageLogger(cct);
+  usage_logger = new UsageLogger(cct, store);
 }
 
 void rgw_log_usage_finalize()
@@ -162,7 +161,7 @@ void rgw_log_usage_finalize()
   usage_logger = NULL;
 }
 
-static void log_usage(struct req_state *s)
+static void log_usage(struct req_state *s, const string& op_name)
 {
   if (!usage_logger)
     return;
@@ -174,24 +173,28 @@ static void log_usage(struct req_state *s)
   else
     user = s->user.user_id;
 
-  rgw_usage_log_entry entry(user, s->bucket.name, s->bytes_sent, s->bytes_received);
+  rgw_usage_log_entry entry(user, s->bucket.name);
 
-  entry.ops = 1;
+  rgw_usage_data data(s->bytes_sent, s->bytes_received);
+
+  data.ops = 1;
   if (!s->err.is_err())
-    entry.successful_ops = 1;
+    data.successful_ops = 1;
+
+  entry.add(op_name, data);
 
   utime_t ts = ceph_clock_now(s->cct);
 
   usage_logger->insert(ts, entry);
 }
 
-int rgw_log_op(struct req_state *s)
+int rgw_log_op(RGWRados *store, struct req_state *s, const string& op_name)
 {
   struct rgw_log_entry entry;
   string bucket_id;
 
   if (s->enable_usage_log)
-    log_usage(s);
+    log_usage(s, op_name);
 
   if (!s->enable_ops_log)
     return 0;
@@ -264,17 +267,15 @@ int rgw_log_op(struct req_state *s)
   string oid = render_log_object_name(s->cct->_conf->rgw_log_object_name, &bdt,
 				      s->bucket.bucket_id, entry.bucket.c_str());
 
-  rgw_obj obj(log_bucket, oid);
+  rgw_obj obj(store->params.log_pool, oid);
 
-  int ret = rgwstore->append_async(obj, bl.length(), bl);
+  int ret = store->append_async(obj, bl.length(), bl);
   if (ret == -ENOENT) {
-    string id;
-    map<std::string, bufferlist> attrs;
-    ret = rgwstore->create_bucket(id, log_bucket, attrs, true);
+    ret = store->create_pool(store->params.log_pool);
     if (ret < 0)
       goto done;
     // retry
-    ret = rgwstore->append_async(obj, bl.length(), bl);
+    ret = store->append_async(obj, bl.length(), bl);
   }
 done:
   if (ret < 0)
@@ -283,41 +284,46 @@ done:
   return ret;
 }
 
-int rgw_log_intent(struct req_state *s, rgw_obj& obj, RGWIntentEvent intent)
+int rgw_log_intent(RGWRados *store, rgw_obj& obj, RGWIntentEvent intent, const utime_t& timestamp, bool utc)
 {
-  rgw_bucket intent_log_bucket(RGW_INTENT_LOG_POOL_NAME);
+  rgw_bucket intent_log_bucket(store->params.intent_log_pool);
 
   rgw_intent_log_entry entry;
   entry.obj = obj;
   entry.intent = (uint32_t)intent;
-  entry.op_time = s->time;
+  entry.op_time = timestamp;
 
   struct tm bdt;
-  time_t t = entry.op_time.sec();
-  if (s->cct->_conf->rgw_intent_log_object_name_utc)
+  time_t t = timestamp.sec();
+  if (utc)
     gmtime_r(&t, &bdt);
   else
     localtime_r(&t, &bdt);
 
-  char buf[obj.bucket.name.size() + s->bucket.bucket_id.size() + 16];
+  struct rgw_bucket& bucket = obj.bucket;
+
+  char buf[bucket.name.size() + bucket.bucket_id.size() + 16];
   sprintf(buf, "%.4d-%.2d-%.2d-%s-%s", (bdt.tm_year+1900), (bdt.tm_mon+1), bdt.tm_mday,
-	  s->bucket.bucket_id.c_str(), obj.bucket.name.c_str());
+          bucket.bucket_id.c_str(), obj.bucket.name.c_str());
   string oid(buf);
   rgw_obj log_obj(intent_log_bucket, oid);
 
   bufferlist bl;
   ::encode(entry, bl);
 
-  int ret = rgwstore->append_async(log_obj, bl.length(), bl);
+  int ret = store->append_async(log_obj, bl.length(), bl);
   if (ret == -ENOENT) {
-    string id;
-    map<std::string, bufferlist> attrs;
-    ret = rgwstore->create_bucket(id, intent_log_bucket, attrs, true);
+    ret = store->create_pool(intent_log_bucket);
     if (ret < 0)
       goto done;
-    ret = rgwstore->append_async(log_obj, bl.length(), bl);
+    ret = store->append_async(log_obj, bl.length(), bl);
   }
 
 done:
   return ret;
+}
+
+int rgw_log_intent(RGWRados *store, struct req_state *s, rgw_obj& obj, RGWIntentEvent intent)
+{
+  return rgw_log_intent(store, obj, intent, s->time, s->cct->_conf->rgw_intent_log_object_name_utc);
 }

@@ -57,13 +57,13 @@ bool librados::RadosClient::ms_get_authorizer(int dest_type,
 
 librados::RadosClient::RadosClient(CephContext *cct_)
   : Dispatcher(cct_),
-    cct(cct_),
+    cct(cct_->get()),
     conf(cct_->_conf),
     state(DISCONNECTED),
     monclient(cct_),
     messenger(NULL),
     objecter(NULL),
-    lock("radosclient"),
+    lock("librados::RadosClient::lock"),
     timer(cct, lock),
     refcnt(1),
     finisher(cct),
@@ -71,7 +71,9 @@ librados::RadosClient::RadosClient(CephContext *cct_)
 {
 }
 
-int64_t librados::RadosClient::lookup_pool(const char *name) {
+int64_t librados::RadosClient::lookup_pool(const char *name)
+{
+  Mutex::Locker l(lock);
   int64_t ret = osdmap.lookup_pg_pool_name(name);
   if (ret < 0)
     return -ENOENT;
@@ -80,6 +82,7 @@ int64_t librados::RadosClient::lookup_pool(const char *name) {
 
 const char *librados::RadosClient::get_pool_name(int64_t pool_id)
 {
+  Mutex::Locker l(lock);
   return osdmap.get_pool_name(pool_id);
 }
 
@@ -97,9 +100,20 @@ int librados::RadosClient::pool_get_name(uint64_t pool_id, std::string *s)
 {
   Mutex::Locker l(lock);
   const char *str = osdmap.get_pool_name(pool_id);
-  if (!s)
+  if (!str)
     return -ENOENT;
   *s = str;
+  return 0;
+}
+
+int librados::RadosClient::get_fsid(std::string *s)
+{
+  if (!s)
+    return -EINVAL;
+  Mutex::Locker l(lock);
+  ostringstream oss;
+  oss << osdmap.get_fsid();
+  *s = oss.str();
   return 0;
 }
 
@@ -131,7 +145,7 @@ int librados::RadosClient::connect()
   // require OSDREPLYMUX feature.  this means we will fail to talk to
   // old servers.  this is necessary because otherwise we won't know
   // how to decompose the reply data into its consituent pieces.
-  messenger->set_default_policy(Messenger::Policy::client(0, CEPH_FEATURE_OSDREPLYMUX));
+  messenger->set_default_policy(Messenger::Policy::lossy_client(0, CEPH_FEATURE_OSDREPLYMUX));
 
   ldout(cct, 1) << "starting msgr at " << messenger->get_myaddr() << dendl;
 
@@ -220,13 +234,10 @@ void librados::RadosClient::shutdown()
 
 uint64_t librados::RadosClient::get_instance_id()
 {
-  lock.Lock();
-  if (state == DISCONNECTED) {
-    lock.Unlock();
+  Mutex::Locker l(lock);
+  if (state == DISCONNECTED)
     return 0;
-  }
   uint64_t id = monclient.get_global_id();
-  lock.Unlock();
   return id;
 }
 
@@ -236,7 +247,7 @@ librados::RadosClient::~RadosClient()
     delete messenger;
   if (objecter)
     delete objecter;
-  common_destroy_context(cct);
+  cct->put();
   cct = NULL;
 }
 
@@ -253,9 +264,9 @@ int librados::RadosClient::create_ioctx(const char *name, IoCtxImpl **io)
 
 bool librados::RadosClient::ms_dispatch(Message *m)
 {
+  Mutex::Locker l(lock);
   bool ret;
 
-  lock.Lock();
   if (state == DISCONNECTED) {
     ldout(cct, 10) << "disconnected, discarding " << *m << dendl;
     m->put();
@@ -263,7 +274,6 @@ bool librados::RadosClient::ms_dispatch(Message *m)
   } else {
     ret = _dispatch(m);
   }
-  lock.Unlock();
   return ret;
 }
 
@@ -389,16 +399,19 @@ int librados::RadosClient::pool_create(string& name, unsigned long long auid,
   Mutex mylock ("RadosClient::pool_create::mylock");
   Cond cond;
   bool done;
+  Context *onfinish = new C_SafeCond(&mylock, &cond, &done, &reply);
   lock.Lock();
-  objecter->create_pool(name,
-			new C_SafeCond(&mylock, &cond, &done, &reply),
-			auid, crush_rule);
+  reply = objecter->create_pool(name, onfinish, auid, crush_rule);
   lock.Unlock();
 
-  mylock.Lock();
-  while(!done)
-    cond.Wait(mylock);
-  mylock.Unlock();
+  if (reply < 0) {
+    delete onfinish;
+  } else {
+    mylock.Lock();
+    while(!done)
+      cond.Wait(mylock);
+    mylock.Unlock();
+  }
   return reply;
 }
 
@@ -407,42 +420,57 @@ int librados::RadosClient::pool_create_async(string& name, PoolAsyncCompletionIm
 					     __u8 crush_rule)
 {
   Mutex::Locker l(lock);
-  objecter->create_pool(name,
-			new C_PoolAsync_Safe(c),
-			auid, crush_rule);
-  return 0;
+  Context *onfinish = new C_PoolAsync_Safe(c);
+  int r = objecter->create_pool(name, onfinish, auid, crush_rule);
+  if (r < 0) {
+    delete c;
+    delete onfinish;
+  }
+  return r;
 }
 
 int librados::RadosClient::pool_delete(const char *name)
 {
+  lock.Lock();
   int tmp_pool_id = osdmap.lookup_pg_pool_name(name);
-  if (tmp_pool_id < 0)
+  if (tmp_pool_id < 0) {
+    lock.Unlock();
     return -ENOENT;
+  }
 
   Mutex mylock("RadosClient::pool_delete::mylock");
   Cond cond;
   bool done;
-  lock.Lock();
-  int reply = 0;
-  objecter->delete_pool(tmp_pool_id, new C_SafeCond(&mylock, &cond, &done, &reply));
+  int ret;
+  Context *onfinish = new C_SafeCond(&mylock, &cond, &done, &ret);
+  ret = objecter->delete_pool(tmp_pool_id, onfinish);
   lock.Unlock();
 
-  mylock.Lock();
-  while (!done) cond.Wait(mylock);
-  mylock.Unlock();
-  return reply;
+  if (ret < 0) {
+    delete onfinish;
+  } else {
+    mylock.Lock();
+    while (!done)
+      cond.Wait(mylock);
+    mylock.Unlock();
+  }
+  return ret;
 }
 
 int librados::RadosClient::pool_delete_async(const char *name, PoolAsyncCompletionImpl *c)
 {
+  Mutex::Locker l(lock);
   int tmp_pool_id = osdmap.lookup_pg_pool_name(name);
   if (tmp_pool_id < 0)
     return -ENOENT;
 
-  Mutex::Locker l(lock);
-  objecter->delete_pool(tmp_pool_id, new C_PoolAsync_Safe(c));
-
-  return 0;
+  Context *onfinish = new C_PoolAsync_Safe(c);
+  int r = objecter->delete_pool(tmp_pool_id, onfinish);
+  if (r < 0) {
+    delete c;
+    delete onfinish;
+  }
+  return r;
 }
 
 void librados::RadosClient::register_watcher(WatchContext *wc,

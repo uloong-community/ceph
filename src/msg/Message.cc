@@ -44,6 +44,7 @@ using namespace std;
 
 #include "messages/MCommand.h"
 #include "messages/MCommandReply.h"
+#include "messages/MBackfillReserve.h"
 
 #include "messages/MRoute.h"
 #include "messages/MForward.h"
@@ -146,6 +147,16 @@ using namespace std;
 #define DEBUGLVL  10    // debug level of output
 
 #define dout_subsys ceph_subsys_ms
+
+void intrusive_ptr_add_ref(Message *p)
+{
+  p->get();
+}
+
+void intrusive_ptr_release(Message *p)
+{
+  p->put();
+}
 
 void Message::encode(uint64_t features, bool datacrc)
 {
@@ -312,6 +323,9 @@ Message *decode_message(CephContext *cct, ceph_msg_header& header, ceph_msg_foot
     break;
   case MSG_COMMAND_REPLY:
     m = new MCommandReply;
+    break;
+  case MSG_OSD_BACKFILL_RESERVE:
+    m = new MBackfillReserve;
     break;
 
   case MSG_ROUTE:
@@ -605,12 +619,14 @@ Message *decode_message(CephContext *cct, ceph_msg_header& header, ceph_msg_foot
   // it against compat_version.
   if (m->get_header().version &&
       m->get_header().version < header.compat_version) {
-    ldout(cct, 0) << "will not decode message of type " << type
-		  << " version " << header.version
-		  << " because compat_version " << header.compat_version
-		  << " > supported version " << m->get_header().version << dendl;
-    if (cct->_conf->ms_die_on_bad_msg)
-      assert(0);
+    if (cct) {
+      ldout(cct, 0) << "will not decode message of type " << type
+		    << " version " << header.version
+		    << " because compat_version " << header.compat_version
+		    << " > supported version " << m->get_header().version << dendl;
+      if (cct->_conf->ms_die_on_bad_msg)
+	assert(0);
+    }
     m->put();
     return 0;
   }

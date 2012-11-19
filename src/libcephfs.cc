@@ -48,7 +48,7 @@ public:
     try {
       shutdown();
       if (cct) {
-	common_destroy_context(cct);
+	cct->put();
 	cct = NULL;
       }
     }
@@ -118,6 +118,7 @@ public:
       client = NULL;
     }
     if (messenger) {
+      messenger->shutdown();
       messenger->wait();
       delete messenger;
       messenger = NULL;
@@ -131,7 +132,7 @@ public:
   int conf_read_file(const char *path_list)
   {
     std::deque<std::string> parse_errors;
-    int ret = cct->_conf->parse_config_files(path_list, &parse_errors, 0);
+    int ret = cct->_conf->parse_config_files(path_list, &parse_errors, NULL, 0);
     if (ret)
       return ret;
     cct->_conf->apply_changes(NULL);
@@ -232,6 +233,7 @@ extern "C" int ceph_create(struct ceph_mount_info **cmount, const char * const i
 extern "C" void ceph_shutdown(struct ceph_mount_info *cmount)
 {
   cmount->shutdown();
+  delete cmount;
 }
 
 extern "C" int ceph_conf_read_file(struct ceph_mount_info *cmount, const char *path)
@@ -254,6 +256,9 @@ extern "C" int ceph_conf_set(struct ceph_mount_info *cmount, const char *option,
 extern "C" int ceph_conf_get(struct ceph_mount_info *cmount, const char *option,
 			     char *buf, size_t len)
 {
+  if (buf == NULL) {
+    return -EINVAL;
+  }
   return cmount->conf_get(option, buf, len);
 }
 

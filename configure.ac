@@ -8,7 +8,8 @@ AC_PREREQ(2.59)
 # NOTE: This version is _only_ used for naming the tarball.  The
 # VERSION define is not used by the code.  It gets a version string
 # from 'git describe'; see src/ceph_ver.[ch]
-AC_INIT([ceph], [0.48.2argonaut], [ceph-devel@vger.kernel.org])
+AC_INIT([ceph], [0.54], [ceph-devel@vger.kernel.org])
+AC_CONFIG_MACRO_DIR([m4])
 
 AC_CONFIG_SUBDIRS([src/gtest])
 AC_CONFIG_SUBDIRS([src/leveldb])
@@ -354,11 +355,17 @@ AC_CHECK_HEADER([boost/spirit/include/classic_core.hpp], [],
 AM_CONDITIONAL(USE_BOOST_SPIRIT_OLD_HDR, [test "$use_bspirit_old_hdr" = "yes"])
 
 AC_CHECK_HEADER([boost/random/discrete_distribution.hpp],
-	[AC_DEFINE([HAVE_BOOST_RANDOM_DISCRETE_DISTRIBUTION], [], [have boost::random::discrete_distrubition])],
+	[AC_DEFINE([HAVE_BOOST_RANDOM_DISCRETE_DISTRIBUTION], [], [have boost::random::discrete_distribution])],
 	[])
 
 AC_CHECK_HEADER([boost/statechart/state.hpp], [],
     AC_MSG_FAILURE(["Can't find boost statechart headers; need 1.34 or later"]))
+
+# If we have the boost system library installed, then we may want to link
+# with it.
+AC_CHECK_LIB(boost_system-mt, main, [],
+    [AC_CHECK_LIB(boost_system, main, [],
+        AC_MSG_NOTICE(["Boost system library not found."]))])
 
 AC_LANG([C])
 

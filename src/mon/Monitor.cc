@@ -16,8 +16,10 @@
 #include <sstream>
 #include <stdlib.h>
 #include <signal.h>
+#include <limits.h>
 
 #include "Monitor.h"
+#include "common/version.h"
 
 #include "osd/OSDMap.h"
 
@@ -65,7 +67,7 @@
 
 #include "osd/OSDMap.h"
 
-#include "auth/AuthSupported.h"
+#include "auth/AuthMethodList.h"
 #include "auth/KeyRing.h"
 
 #include "common/config.h"
@@ -79,15 +81,23 @@ static ostream& _prefix(std::ostream *_dout, const Monitor *mon) {
 		<< "(" << mon->get_state_name() << ") e" << mon->monmap->get_epoch() << " ";
 }
 
-CompatSet get_ceph_mon_feature_compat_set()
+long parse_pos_long(const char *s, ostream *pss)
 {
-  CompatSet::FeatureSet ceph_mon_feature_compat;
-  CompatSet::FeatureSet ceph_mon_feature_ro_compat;
-  CompatSet::FeatureSet ceph_mon_feature_incompat;
-  ceph_mon_feature_incompat.insert(CEPH_MON_FEATURE_INCOMPAT_BASE);
-  return CompatSet(ceph_mon_feature_compat, ceph_mon_feature_ro_compat,
-		   ceph_mon_feature_incompat);
+  char *e = 0;
+  long r = strtol(s, &e, 10);
+  if ((e == s || e == 0 || e != s + strlen(s)) || r < 0) {
+    if (pss)
+      *pss << "unable to parse positive integer '" << s << "'";
+    return -1;
+  }
+  if (r < 0 || r == LONG_MAX || r == LONG_MIN) {
+    if (pss)
+      *pss << "unable to parse positive integer '" << s << "': value is negative or too large";
+    return -1;
+  }
+  return r;
 }
+
 
 Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, MonMap *map) :
   Dispatcher(cct_),
@@ -101,7 +111,12 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, Mo
   monmap(map),
   clog(cct_, messenger, monmap, LogClient::FLAG_MON),
   key_server(cct, &keyring),
-  auth_supported(cct),
+  auth_cluster_required(cct,
+			cct->_conf->auth_cluster_required.length() ?
+			cct->_conf->auth_cluster_required : cct->_conf->auth_supported),
+  auth_service_required(cct,
+		       cct->_conf->auth_service_required.length() ?
+		       cct->_conf->auth_service_required : cct->_conf->auth_supported),
   store(s),
   
   state(STATE_PROBING),
@@ -190,6 +205,98 @@ Monitor::~Monitor()
   delete mon_caps;
 }
 
+void Monitor::recovered_leader(int id)
+{
+  dout(10) << "recovered_leader " << id << " " << get_paxos_name(id) << " (" << paxos_recovered << ")" << dendl;
+  assert(paxos_recovered.count(id) == 0);
+  paxos_recovered.insert(id);
+  if (paxos_recovered.size() == paxos.size()) {
+    dout(10) << "all paxos instances recovered, going writeable" << dendl;
+
+    if (!features.incompat.contains(CEPH_MON_FEATURE_INCOMPAT_GV) &&
+	(quorum_features & CEPH_FEATURE_MON_GV)) {
+      require_gv_ondisk();
+      require_gv_onwire();
+    }
+
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+      finish_contexts(g_ceph_context, (*p)->waiting_for_active);
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+      finish_contexts(g_ceph_context, (*p)->waiting_for_commit);
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+      finish_contexts(g_ceph_context, (*p)->waiting_for_readable);
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+      finish_contexts(g_ceph_context, (*p)->waiting_for_writeable);
+  }
+}
+
+void Monitor::recovered_peon(int id)
+{
+  // unlike recovered_leader(), recovered_peon() can get called
+  // multiple times, because it is triggered by a paxos lease message,
+  // and the leader may send multiples of those out for a given paxos
+  // machine while it is waiting for another instance to recover.
+  if (paxos_recovered.count(id))
+    return;
+  dout(10) << "recovered_peon " << id << " " << get_paxos_name(id) << " (" << paxos_recovered << ")" << dendl;
+  paxos_recovered.insert(id);
+  if (paxos_recovered.size() == paxos.size()) {
+    dout(10) << "all paxos instances recovered/leased" << dendl;
+
+    if (!features.incompat.contains(CEPH_MON_FEATURE_INCOMPAT_GV) &&
+	(quorum_features & CEPH_FEATURE_MON_GV)) {
+      require_gv_ondisk();
+      require_gv_onwire();
+    }
+  }
+}
+
+void Monitor::require_gv_ondisk()
+{
+  dout(0) << "setting CEPH_MON_FEATURE_INCOMPAT_GV" << dendl;
+  features.incompat.insert(CEPH_MON_FEATURE_INCOMPAT_GV);
+  write_features();
+}
+
+void Monitor::require_gv_onwire()
+{
+  dout(10) << "require_gv_onwire" << dendl;
+  // require protocol feature bit of my peers
+  Messenger::Policy p = messenger->get_policy(entity_name_t::TYPE_MON);
+  p.features_required |= CEPH_FEATURE_MON_GV;
+  messenger->set_policy(entity_name_t::TYPE_MON, p);
+}
+
+version_t Monitor::get_global_paxos_version()
+{
+  // this should only be called when paxos becomes writeable, which is
+  // *after* everything settles after an election.
+  assert(is_all_paxos_recovered());
+
+  if ((quorum_features & CEPH_FEATURE_MON_GV) == 0) {
+    // do not sure issuing gv's until the entire quorum supports them.
+    // this way we synchronize the setting of the incompat GV ondisk
+    // feature with actually writing the values to the data store, and
+    // avoid having to worry about hybrid cases.
+    dout(10) << "get_global_paxos_version no-op; quorum does not support the feature" << dendl;
+    return 0;
+  }
+
+  if (global_version == 0) {
+    global_version =
+      osdmon()->paxos->get_version() +
+      mdsmon()->paxos->get_version() +
+      monmon()->paxos->get_version() +
+      pgmon()->paxos->get_version() +
+      authmon()->paxos->get_version() +
+      logmon()->paxos->get_version();
+    dout(10) << "get_global_paxos_version first call this election epoch, starting from " << global_version << dendl;
+  }
+  ++global_version;
+  dout(20) << "get_global_paxos_version " << global_version << dendl;
+  return global_version;
+}
+
 enum {
   l_mon_first = 456000,
   l_mon_last,
@@ -226,6 +333,80 @@ void Monitor::handle_signal(int signum)
   assert(signum == SIGINT || signum == SIGTERM);
   derr << "*** Got Signal " << sys_siglist[signum] << " ***" << dendl;
   shutdown();
+}
+
+CompatSet Monitor::get_supported_features()
+{
+  CompatSet::FeatureSet ceph_mon_feature_compat;
+  CompatSet::FeatureSet ceph_mon_feature_ro_compat;
+  CompatSet::FeatureSet ceph_mon_feature_incompat;
+  ceph_mon_feature_incompat.insert(CEPH_MON_FEATURE_INCOMPAT_BASE);
+  ceph_mon_feature_incompat.insert(CEPH_MON_FEATURE_INCOMPAT_GV);
+  return CompatSet(ceph_mon_feature_compat, ceph_mon_feature_ro_compat,
+		   ceph_mon_feature_incompat);
+}
+
+CompatSet Monitor::get_legacy_features()
+{
+  CompatSet::FeatureSet ceph_mon_feature_compat;
+  CompatSet::FeatureSet ceph_mon_feature_ro_compat;
+  CompatSet::FeatureSet ceph_mon_feature_incompat;
+  ceph_mon_feature_incompat.insert(CEPH_MON_FEATURE_INCOMPAT_BASE);
+  return CompatSet(ceph_mon_feature_compat, ceph_mon_feature_ro_compat,
+		   ceph_mon_feature_incompat);
+}
+
+int Monitor::check_features(MonitorStore *store)
+{
+  CompatSet required = get_supported_features();
+  CompatSet ondisk;
+
+  bufferlist features;
+  store->get_bl_ss(features, COMPAT_SET_LOC, 0);
+  if (features.length() == 0) {
+    generic_dout(0) << "WARNING: mon fs missing feature list.\n"
+	    << "Assuming it is old-style and introducing one." << dendl;
+    //we only want the baseline ~v.18 features assumed to be on disk.
+    //If new features are introduced this code needs to disappear or
+    //be made smarter.
+    ondisk = get_legacy_features();
+
+    bufferlist bl;
+    ondisk.encode(bl);
+    store->put_bl_ss(bl, COMPAT_SET_LOC, 0);
+  } else {
+    bufferlist::iterator it = features.begin();
+    ondisk.decode(it);
+  }
+
+  if (!required.writeable(ondisk)) {
+    CompatSet diff = required.unsupported(ondisk);
+    generic_derr << "ERROR: on disk data includes unsupported features: " << diff << dendl;
+    return -EPERM;
+  }
+
+  return 0;
+}
+
+void Monitor::read_features()
+{
+  bufferlist bl;
+  store->get_bl_ss(bl, COMPAT_SET_LOC, 0);
+  assert(bl.length());
+
+  bufferlist::iterator p = bl.begin();
+  ::decode(features, p);
+  dout(10) << "features " << features << dendl;
+
+  if (features.incompat.contains(CEPH_MON_FEATURE_INCOMPAT_GV))
+    require_gv_onwire();
+}
+
+void Monitor::write_features()
+{
+  bufferlist bl;
+  features.encode(bl);
+  store->put_bl_ss(bl, COMPAT_SET_LOC, 0);
 }
 
 int Monitor::init()
@@ -270,18 +451,17 @@ int Monitor::init()
     cluster_logger = pcb.create_perf_counters();
   }
 
-  // open compatset
+  // verify cluster_uuid
   {
-    bufferlist bl;
-    store->get_bl_ss(bl, COMPAT_SET_LOC, 0);
-    if (bl.length()) {
-      bufferlist::iterator p = bl.begin();
-      ::decode(features, p);
-    } else {
-      features = get_ceph_mon_feature_compat_set();
-    }
-    dout(10) << "features " << features << dendl;
+    int r = check_fsid();
+    if (r == -ENOENT)
+      r = write_fsid();
+    if (r < 0)
+      return r;
   }
+
+  // open compatset
+  read_features();
 
   // have we ever joined a quorum?
   has_ever_joined = store->exists_bl_ss("joined");
@@ -533,6 +713,9 @@ void Monitor::reset()
   }
   quorum.clear();
   outside_quorum.clear();
+
+  paxos_recovered.clear();
+  global_version = 0;
 
   for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
     (*p)->restart();
@@ -833,6 +1016,7 @@ MMonProbe *Monitor::fill_probe_data(MMonProbe *m, Paxos *pax)
   int len = 0;
   for (; v <= pax->get_version(); v++) {
     len += store->get_bl_sn(r->paxos_values[m->machine_name][v], m->machine_name.c_str(), v);
+    r->gv[m->machine_name][v] = store->get_global_version(m->machine_name.c_str(), v);
     for (list<string>::iterator p = pax->extra_state_dirs.begin();
          p != pax->extra_state_dirs.end();
          ++p) {
@@ -891,7 +1075,7 @@ void Monitor::handle_probe_data(MMonProbe *m)
     for (map<string, map<version_t, bufferlist> >::iterator p = m->paxos_values.begin();
 	 p != m->paxos_values.end();
 	 ++p) {
-      store->put_bl_sn_map(p->first.c_str(), p->second.begin(), p->second.end());
+      store->put_bl_sn_map(p->first.c_str(), p->second.begin(), p->second.end(), &m->gv[p->first]);
     }
 
     pax->last_committed = m->paxos_values.begin()->second.rbegin()->first;
@@ -924,6 +1108,11 @@ void Monitor::start_election()
 void Monitor::win_standalone_election()
 {
   dout(1) << "win_standalone_election" << dendl;
+
+  // bump election epoch, in case the previous epoch included other
+  // monitors; we need to be able to make the distinction.
+  elector.advance_epoch();
+
   rank = monmap->get_rank(name);
   assert(rank == 0);
   set<int> q;
@@ -942,7 +1131,7 @@ epoch_t Monitor::get_epoch()
   return elector.get_epoch();
 }
 
-void Monitor::win_election(epoch_t epoch, set<int>& active, unsigned features) 
+void Monitor::win_election(epoch_t epoch, set<int>& active, uint64_t features) 
 {
   if (!is_electing())
     reset();
@@ -968,17 +1157,17 @@ void Monitor::win_election(epoch_t epoch, set<int>& active, unsigned features)
   finish_election();
 }
 
-void Monitor::lose_election(epoch_t epoch, set<int> &q, int l) 
+void Monitor::lose_election(epoch_t epoch, set<int> &q, int l, uint64_t features) 
 {
   state = STATE_PEON;
   leader_since = utime_t();
   leader = l;
   quorum = q;
   outside_quorum.clear();
-  quorum_features = 0;
+  quorum_features = features;
   dout(10) << "lose_election, epoch " << epoch << " leader is mon" << leader
-	   << " quorum is " << quorum << dendl;
-  
+	   << " quorum is " << quorum << " features are " << quorum_features << dendl;
+
   for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
     (*p)->peon_init();
   for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++)
@@ -1086,10 +1275,14 @@ void Monitor::_mon_status(ostream& ss)
   jf.flush(ss);
 }
 
-void Monitor::get_health(string& status, bufferlist *detailbl)
+void Monitor::get_health(string& status, bufferlist *detailbl, Formatter *f)
 {
   list<pair<health_status_t,string> > summary;
   list<pair<health_status_t,string> > detail;
+
+  if (f)
+    f->open_object_section("health");
+
   for (vector<PaxosService*>::iterator p = paxos_service.begin();
        p != paxos_service.end();
        p++) {
@@ -1097,9 +1290,17 @@ void Monitor::get_health(string& status, bufferlist *detailbl)
     s->get_health(summary, detailbl ? &detail : NULL);
   }
 
+  if (f)
+    f->open_array_section("summary");
   stringstream ss;
   health_status_t overall = HEALTH_OK;
   if (!summary.empty()) {
+    if (f) {
+      f->open_object_section("item");
+      f->dump_stream("severity") <<  summary.front().first;
+      f->dump_string("summary", summary.front().second);
+      f->close_section();
+    }
     ss << ' ';
     while (!summary.empty()) {
       if (overall > summary.front().first)
@@ -1110,15 +1311,28 @@ void Monitor::get_health(string& status, bufferlist *detailbl)
 	ss << "; ";
     }
   }
+  if (f)
+    f->close_section();
   stringstream fss;
   fss << overall;
   status = fss.str() + ss.str();
+  if (f)
+    f->dump_stream("overall_status") << overall;
 
+  if (f)
+    f->open_array_section("detail");
   while (!detail.empty()) {
+    if (f)
+      f->dump_string("item", detail.front().second);
     detailbl->append(detail.front().second);
     detailbl->append('\n');
     detail.pop_front();
   }
+  if (f)
+    f->close_section();
+
+  if (f)
+    f->close_section();
 }
 
 void Monitor::handle_command(MMonCommand *m)
@@ -1232,7 +1446,7 @@ void Monitor::handle_command(MMonCommand *m)
       }
       // reply with the status for all the components
       string health;
-      get_health(health, NULL);
+      get_health(health, NULL, NULL);
       stringstream ss;
       ss << "   health " << health << "\n";
       ss << "   monmap " << *monmap << ", election epoch " << get_epoch() << ", quorum " << get_quorum()
@@ -1241,6 +1455,50 @@ void Monitor::handle_command(MMonCommand *m)
       ss << "    pgmap " << pgmon()->pg_map << "\n";
       ss << "   mdsmap " << mdsmon()->mdsmap << "\n";
       rs = ss.str();
+      r = 0;
+    }
+    if (m->cmd[0] == "report") {
+      if (!access_r) {
+	r = -EACCES;
+	rs = "access denied";
+	goto out;
+      }
+
+      JSONFormatter jf(true);
+
+      jf.open_object_section("report");
+      jf.dump_string("version", ceph_version_to_str());
+      jf.dump_string("commit", git_version_to_str());
+      jf.dump_stream("timestamp") << ceph_clock_now(NULL);
+
+      string d;
+      for (unsigned i = 1; i < m->cmd.size(); i++) {
+	if (i > 1)
+	  d += " ";
+	d += m->cmd[i];
+      }
+      jf.dump_string("tag", d);
+
+      string hs;
+      get_health(hs, NULL, &jf);
+      
+      monmon()->dump_info(&jf);
+      osdmon()->dump_info(&jf);
+      mdsmon()->dump_info(&jf);
+      pgmon()->dump_info(&jf);
+
+      jf.close_section();
+      stringstream ss;
+      jf.flush(ss);
+
+      bufferlist bl;
+      bl.append("-------- BEGIN REPORT --------\n");
+      bl.append(ss);
+      ostringstream ss2;
+      ss2 << "\n-------- END REPORT " << bl.crc32c(6789) << " --------\n";
+      rdata.append(bl);
+      rdata.append(ss2.str());
+      rs = string();
       r = 0;
     }
     if (m->cmd[0] == "quorum_status") {
@@ -1277,7 +1535,7 @@ void Monitor::handle_command(MMonCommand *m)
 	rs = "access denied";
 	goto out;
       }
-      get_health(rs, (m->cmd.size() > 1) ? &rdata : NULL);
+      get_health(rs, (m->cmd.size() > 1) ? &rdata : NULL, NULL);
       r = 0;
     }
     if (m->cmd[0] == "heap") {
@@ -1288,8 +1546,11 @@ void Monitor::handle_command(MMonCommand *m)
       }
       if (!ceph_using_tcmalloc())
 	rs = "tcmalloc not enabled, can't use heap profiler commands\n";
-      else
-	ceph_heap_profiler_handle_command(m->cmd, clog);
+      else {
+	ostringstream ss;
+	ceph_heap_profiler_handle_command(m->cmd, ss);
+	rs = ss.str();
+      }
     }
     if (m->cmd[0] == "quorum") {
       if (!access_all) {
@@ -1456,6 +1717,29 @@ void Monitor::send_reply(PaxosServiceMessage *req, Message *reply)
   session->put();
 }
 
+void Monitor::no_reply(PaxosServiceMessage *req)
+{
+  MonSession *session = (MonSession*)req->get_connection()->get_priv();
+  if (!session) {
+    dout(2) << "no_reply no session, dropping non-reply to " << req << " " << *req << dendl;
+    return;
+  }
+  if (session->proxy_con) {
+    if (get_quorum_features() & CEPH_FEATURE_MON_NULLROUTE) {
+      dout(10) << "no_reply to " << req->get_source_inst() << " via mon." << req->session_mon
+	       << " for request " << *req << dendl;
+      messenger->send_message(new MRoute(session->proxy_tid, NULL),
+			      session->proxy_con);
+    } else {
+      dout(10) << "no_reply no quorum nullroute feature for " << req->get_source_inst() << " via mon." << req->session_mon
+	       << " for request " << *req << dendl;
+    }
+  } else {
+    dout(10) << "no_reply to " << req->get_source_inst() << " " << *req << dendl;
+  }
+  session->put();
+}
+
 void Monitor::handle_route(MRoute *m)
 {
   MonSession *session = (MonSession *)m->get_connection()->get_priv();
@@ -1467,7 +1751,10 @@ void Monitor::handle_route(MRoute *m)
     m->put();
     return;
   }
-  dout(10) << "handle_route " << *m->msg << " to " << m->dest << dendl;
+  if (m->msg)
+    dout(10) << "handle_route " << *m->msg << " to " << m->dest << dendl;
+  else
+    dout(10) << "handle_route null to " << m->dest << dendl;
   
   // look it up
   if (m->session_mon_tid) {
@@ -1475,10 +1762,11 @@ void Monitor::handle_route(MRoute *m)
       RoutedRequest *rr = routed_requests[m->session_mon_tid];
 
       // reset payload, in case encoding is dependent on target features
-      m->msg->clear_payload();
-
-      messenger->send_message(m->msg, rr->session->inst);
-      m->msg = NULL;
+      if (m->msg) {
+	m->msg->clear_payload();
+	messenger->send_message(m->msg, rr->session->inst);
+	m->msg = NULL;
+      }
       routed_requests.erase(m->session_mon_tid);
       rr->session->routed_request_tids.insert(rr->tid);
       delete rr;
@@ -1487,8 +1775,10 @@ void Monitor::handle_route(MRoute *m)
     }
   } else {
     dout(10) << " not a routed request, trying to send anyway" << dendl;
-    messenger->lazy_send_message(m->msg, m->dest);
-    m->msg = NULL;
+    if (m->msg) {
+      messenger->lazy_send_message(m->msg, m->dest);
+      m->msg = NULL;
+    }
   }
   m->put();
   if (session)
@@ -1817,6 +2107,10 @@ void Monitor::handle_subscribe(MMonSubscribe *m)
       if ((int)s->caps.check_privileges(PAXOS_OSDMAP, MON_CAP_R)) {
         osdmon()->check_sub(s->sub_map["osdmap"]);
       }
+    } else if (p->first == "osd_pg_creates") {
+      if ((int)s->caps.check_privileges(PAXOS_OSDMAP, MON_CAP_W)) {
+	pgmon()->check_sub(s->sub_map["osd_pg_creates"]);
+      }
     } else if (p->first == "monmap") {
       check_sub(s->sub_map["monmap"]);
     } else if (logmon()->sub_name_to_id(p->first) >= 0) {
@@ -2003,6 +2297,45 @@ void Monitor::tick()
   new_tick();
 }
 
+int Monitor::check_fsid()
+{
+  ostringstream ss;
+  ss << monmap->get_fsid();
+  string us = ss.str();
+  bufferlist ebl;
+  int r = store->get_bl_ss(ebl, "cluster_uuid", 0);
+  if (r < 0)
+    return r;
+
+  string es(ebl.c_str(), ebl.length());
+
+  // only keep the first line
+  size_t pos = es.find_first_of('\n');
+  if (pos != string::npos)
+    es.resize(pos);
+
+  dout(10) << "check_fsid cluster_uuid contains '" << es << "'" << dendl;
+  if (es.length() < us.length() ||
+      strncmp(us.c_str(), es.c_str(), us.length()) != 0) {
+    derr << "error: cluster_uuid file exists with value '" << es
+	 << "', != our uuid " << monmap->get_fsid() << dendl;
+    return -EEXIST;
+  }
+
+  return 0;
+}
+
+int Monitor::write_fsid()
+{
+  ostringstream ss;
+  ss << monmap->get_fsid() << "\n";
+  string us = ss.str();
+
+  bufferlist b;
+  b.append(us);
+  return store->put_bl_ss(b, "cluster_uuid", 0);
+}
+
 /*
  * this is the closest thing to a traditional 'mkfs' for ceph.
  * initialize the monitor state machines to their initial values.
@@ -2016,17 +2349,20 @@ int Monitor::mkfs(bufferlist& osdmapbl)
     return err;
   }
 
+  // verify cluster fsid
+  int r = check_fsid();
+  if (r < 0 && r != -ENOENT)
+    return r;
+
   bufferlist magicbl;
   magicbl.append(CEPH_MON_ONDISK_MAGIC);
   magicbl.append("\n");
-  int r = store->put_bl_ss(magicbl, "magic", 0);
+  r = store->put_bl_ss(magicbl, "magic", 0);
   if (r < 0)
     return r;
 
-  bufferlist features;
-  CompatSet mon_features = get_ceph_mon_feature_compat_set();
-  mon_features.encode(features);
-  store->put_bl_ss(features, COMPAT_SET_LOC, 0);
+  features = get_supported_features();
+  write_features();
 
   // save monmap, osdmap, keyring.
   bufferlist monmapbl;
@@ -2048,7 +2384,13 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   }
 
   KeyRing keyring;
-  r = keyring.load(g_ceph_context, g_conf->keyring);
+  string keyring_filename;
+  if (!ceph_resolve_file_search(g_conf->keyring, keyring_filename)) {
+    derr << "unable to find a keyring file on " << g_conf->keyring << dendl;
+    return -ENOENT;
+  }
+
+  r = keyring.load(g_ceph_context, keyring_filename);
   if (r < 0) {
     derr << "unable to load initial keyring " << g_conf->keyring << dendl;
     return r;
@@ -2060,6 +2402,12 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   bufferlist keyringbl;
   keyring.encode_plaintext(keyringbl);
   store->put_bl_ss(keyringbl, "mkfs", "keyring");
+
+  // sync and write out fsid to indicate completion.
+  store->sync();
+  r = write_fsid();
+  if (r < 0)
+    return r;
 
   return 0;
 }
@@ -2091,7 +2439,7 @@ bool Monitor::ms_get_authorizer(int service_id, AuthAuthorizer **authorizer, boo
   if (service_id != CEPH_ENTITY_TYPE_MON)
     return false;
 
-  if (!auth_supported.is_supported_auth(CEPH_AUTH_CEPHX))
+  if (!auth_cluster_required.is_supported_auth(CEPH_AUTH_CEPHX))
     return false;
 
   CephXServiceTicketInfo auth_ticket_info;
@@ -2152,7 +2500,7 @@ bool Monitor::ms_verify_authorizer(Connection *con, int peer_type,
     return false;
 
   if (peer_type == CEPH_ENTITY_TYPE_MON &&
-      auth_supported.is_supported_auth(CEPH_AUTH_CEPHX)) {
+      auth_cluster_required.is_supported_auth(CEPH_AUTH_CEPHX)) {
     // monitor, and cephx is enabled
     isvalid = false;
     if (protocol == CEPH_AUTH_CEPHX) {

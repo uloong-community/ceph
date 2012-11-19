@@ -1,4 +1,4 @@
-.TH "RBD" "8" "May 02, 2012" "dev" "Ceph"
+.TH "RBD" "8" "October 03, 2012" "dev" "Ceph"
 .SH NAME
 rbd \- manage rados block device (RBD) images
 .
@@ -28,7 +28,7 @@ level margin: \\n[rst2man-indent\\n[rst2man-indent-level]]
 .\" new: \\n[rst2man-indent\\n[rst2man-indent-level]]
 .in \\n[rst2man-indent\\n[rst2man-indent-level]]u
 ..
-.\" Man page generated from reStructeredText.
+.\" Man page generated from reStructuredText.
 .
 .SH SYNOPSIS
 .nf
@@ -63,6 +63,22 @@ Interact with the given pool. Required by most commands.
 .SH PARAMETERS
 .INDENT 0.0
 .TP
+.B \-\-format format
+Specifies which object layout to use. The default is 1.
+.INDENT 7.0
+.IP \(bu 2
+format 1 \- Use the original format for a new rbd image. This format is
+understood by all versions of librbd and the kernel rbd module, but
+does not support newer features like cloning.
+.IP \(bu 2
+format 2 \- Use the second rbd format, which is supported by
+librbd (but not the kernel rbd module) at this time. This adds
+support for cloning and is more easily extensible to allow more
+features in the future.
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
 .B \-\-size size\-in\-mb
 Specifies the size (in megabytes) of the new rbd image.
 .UNINDENT
@@ -79,25 +95,69 @@ Specifies the snapshot name for the specific operation.
 .UNINDENT
 .INDENT 0.0
 .TP
-.B \-\-user username
-Specifies the username to use with the map command.
+.B \-\-id username
+Specifies the username (without the \fBclient.\fP prefix) to use with the map command.
 .UNINDENT
 .INDENT 0.0
 .TP
-.B \-\-secret filename
+.B \-\-keyfile filename
 Specifies a file containing the secret to use with the map command.
+If not specified, \fBclient.admin\fP will be used by default.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B \-\-keyring filename
+Specifies a keyring file containing a secret for the specified user
+to use with the map command.  If not specified, the default keyring
+locations will be searched.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B \-\-shared tag
+Option for \fIlock add\fP that allows multiple clients to lock the
+same image if they use the same tag. The tag is an arbitrary
+string. This is useful for situations where an image must
+be open from more than one client at once, like during
+live migration of a virtual machine, or for use underneath
+a clustered filesystem.
 .UNINDENT
 .SH COMMANDS
 .INDENT 0.0
 .TP
-.B \fBls\fP [\fIpool\-name\fP]
-Will list all rbd images listed in the rbd_directory object.
+.B \fBls\fP [\-l | \-\-long] [pool\-name]
+Will list all rbd images listed in the rbd_directory object.  With
+\-l, also show snapshots, and use longer\-format output including
+size, parent (if clone), format, etc.
 .TP
 .B \fBinfo\fP [\fIimage\-name\fP]
 Will dump information (such as size and order) about a specific rbd image.
+If image is a clone, information about its parent is also displayed.
+If a snapshot is specified, whether it is protected is shown as well.
 .TP
 .B \fBcreate\fP [\fIimage\-name\fP]
 Will create a new rbd image. You must also specify the size via \-\-size.
+.TP
+.B \fBclone\fP [\fIparent\-snapname\fP] [\fIimage\-name\fP]
+Will create a clone (copy\-on\-write child) of the parent snapshot.
+Object order will be identical to that of the parent image unless
+specified. Size will be the same as the parent snapshot.
+.sp
+The parent snapshot must be protected (see \fIrbd snap protect\fP).
+This requires format 2.
+.TP
+.B \fBflatten\fP [\fIimage\-name\fP]
+If image is a clone, copy all shared blocks from the parent snapshot and
+make the child independent of the parent, severing the link between
+parent snap and child.  The parent snapshot can be unprotected and
+deleted if it has no further dependent clones.
+.sp
+This requires format 2.
+.TP
+.B \fBchildren\fP [\fIimage\-name\fP]
+List the clones of the image at the given snapshot. This checks
+every pool, and outputs the resulting poolname/imagename.
+.sp
+This requires format 2.
 .TP
 .B \fBresize\fP [\fIimage\-name\fP]
 Resizes rbd image. The size parameter also needs to be specified.
@@ -114,6 +174,7 @@ Creates a new image and imports its data from path.
 .TP
 .B \fBcp\fP [\fIsrc\-image\fP] [\fIdest\-image\fP]
 Copies the content of a src\-image into the newly created dest\-image.
+dest\-image will have the same size, order, and format as src\-image.
 .TP
 .B \fBmv\fP [\fIsrc\-image\fP] [\fIdest\-image\fP]
 Renames an image.  Note: rename across pools is not supported.
@@ -134,6 +195,22 @@ Removes the specified snapshot.
 .B \fBsnap\fP purge [\fIimage\-name\fP]
 Removes all snapshots from an image.
 .TP
+.B \fBsnap\fP protect [\fIimage\-name\fP]
+Protect a snapshot from deletion, so that clones can be made of it
+(see \fIrbd clone\fP).  Snapshots must be protected before clones are made;
+protection implies that there exist dependent cloned children that
+refer to this snapshot.  \fIrbd clone\fP will fail on a nonprotected
+snapshot.
+.sp
+This requires format 2.
+.TP
+.B \fBsnap\fP unprotect [\fIimage\-name\fP]
+Unprotect a snapshot from deletion (undo \fIsnap protect\fP).  If cloned
+children remain, \fIsnap unprotect\fP fails.  (Note that clones may exist
+in different pools than the parent snapshot.)
+.sp
+This requires format 2.
+.TP
 .B \fBmap\fP [\fIimage\-name\fP]
 Maps the specified image to a block device via the rbd kernel module.
 .TP
@@ -142,6 +219,22 @@ Unmaps the block device that was mapped via the rbd kernel module.
 .TP
 .B \fBshowmapped\fP
 Show the rbd images that are mapped via the rbd kernel module.
+.TP
+.B \fBlock\fP list [\fIimage\-name\fP]
+Show locks held on the image. The first column is the locker
+to use with the \fIlock remove\fP command.
+.TP
+.B \fBlock\fP add [\fIimage\-name\fP] [\fIlock\-id\fP]
+Lock an image. The lock\-id is an arbitrary name for the user\(aqs
+convenience. By default, this is an exclusive lock, meaning it
+will fail if the image is already locked. The \-\-shared option
+changes this behavior. Note that locking does not affect
+any operation other than adding a lock. It does not
+protect an image from being deleted.
+.TP
+.B \fBlock\fP remove [\fIimage\-name\fP] [\fIlock\-id\fP] [\fIlocker\fP]
+Release a lock on an image. The lock id and locker are
+as output by lock ls.
 .UNINDENT
 .SH IMAGE NAME
 .sp
@@ -198,6 +291,22 @@ rbd snap create mypool/myimage@mysnap
 .ft P
 .fi
 .sp
+To create a copy\-on\-write clone of a protected snapshot:
+.sp
+.nf
+.ft C
+rbd clone mypool/myimage@mysnap otherpool/cloneimage
+.ft P
+.fi
+.sp
+To see which clones of a snapshot exist:
+.sp
+.nf
+.ft C
+rbd children mypool/myimage@mysnap
+.ft P
+.fi
+.sp
 To delete a snapshot:
 .sp
 .nf
@@ -210,7 +319,7 @@ To map an image via the kernel with cephx enabled:
 .sp
 .nf
 .ft C
-rbd map myimage \-\-user admin \-\-secret secretfile
+rbd map mypool/myimage \-\-id admin \-\-keyfile secretfile
 .ft P
 .fi
 .sp
@@ -221,16 +330,52 @@ To unmap an image:
 rbd unmap /dev/rbd0
 .ft P
 .fi
+.sp
+To create an image and a clone from it:
+.sp
+.nf
+.ft C
+rbd import \-\-format 2 image mypool/parent
+rbd snap create \-\-snap snapname mypool/parent
+rbd snap protect mypool/parent@snap
+rbd clone mypool/parent@snap otherpool/child
+.ft P
+.fi
+.sp
+To change an image from one format to another, export it and then
+import it as the desired format:
+.sp
+.nf
+.ft C
+rbd export mypool/myimage@snap /tmp/img
+rbd import \-\-format 2 /tmp/img mypool/myimage2
+.ft P
+.fi
+.sp
+To lock an image for exclusive use:
+.sp
+.nf
+.ft C
+rbd lock add mypool/myimage mylockid
+.ft P
+.fi
+.sp
+To release a lock:
+.sp
+.nf
+.ft C
+rbd lock remove mypool/myimage mylockid client.2485
+.ft P
+.fi
 .SH AVAILABILITY
 .sp
 \fBrbd\fP is part of the Ceph distributed file system. Please refer to
-the Ceph wiki at \fI\%http://ceph.newdream.net/wiki\fP for more information.
+the Ceph documentation at \fI\%http://ceph.com/docs\fP for more information.
 .SH SEE ALSO
 .sp
 \fBceph\fP(8),
 \fBrados\fP(8)
 .SH COPYRIGHT
-2011, New Dream Network
+2012, Inktank Storage, Inc.
 .\" Generated by docutils manpage writer.
-.\" 
 .

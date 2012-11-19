@@ -25,6 +25,9 @@
 #include "messages/MOSDPGRemove.h"
 #include "messages/MOSDPGInfo.h"
 #include "messages/MOSDPGTrim.h"
+#include "messages/MOSDPGScan.h"
+#include "messages/MOSDPGBackfill.h"
+#include "messages/MBackfillReserve.h"
 
 #include "messages/MOSDSubOp.h"
 #include "messages/MOSDSubOpReply.h"
@@ -38,17 +41,59 @@ static ostream& _prefix(std::ostream *_dout, const PG *pg) {
   return *_dout << pg->gen_prefix();
 }
 
-/*
- * take osd->map_lock to get a valid osdmap reference
- */
+void PGPool::update(OSDMapRef map)
+{
+  const pg_pool_t *pi = map->get_pg_pool(id);
+  assert(pi);
+  info = *pi;
+  auid = pi->auid;
+  if (pi->get_snap_epoch() == map->get_epoch()) {
+    pi->build_removed_snaps(newly_removed_snaps);
+    newly_removed_snaps.subtract(cached_removed_snaps);
+    cached_removed_snaps.union_of(newly_removed_snaps);
+    snapc = pi->get_snap_context();
+  } else {
+    newly_removed_snaps.clear();
+  }
+}
+
+PG::PG(OSDService *o, OSDMapRef curmap,
+       const PGPool &_pool, pg_t p, const hobject_t& loid,
+       const hobject_t& ioid) :
+  osd(o), osdmap_ref(curmap), pool(_pool),
+  _lock("PG::_lock"),
+  _qlock("PG::_qlock"),
+  ref(0), deleting(false), dirty_info(false), dirty_log(false),
+  info(p), coll(p), log_oid(loid), biginfo_oid(ioid),
+  recovery_item(this), scrub_item(this), scrub_finalize_item(this), snap_trim_item(this), stat_queue_item(this),
+  recovery_ops_active(0),
+  waiting_on_backfill(0),
+  role(0),
+  state(0),
+  send_notify(false),
+  need_up_thru(false),
+  need_flush(false),
+  last_peering_reset(0),
+  heartbeat_peer_lock("PG::heartbeat_peer_lock"),
+  backfill_target(-1),
+  backfill_reserved(0),
+  backfill_reserving(0),
+  pg_stats_lock("PG::pg_stats_lock"),
+  pg_stats_valid(false),
+  osr(osd->osr_registry.lookup_or_create(p, (stringify(p)))),
+  finish_sync_event(NULL),
+  active_pushes(0),
+  recovery_state(this)
+{
+}
+
+PG::~PG()
+{
+}
+
 void PG::lock(bool no_lockdep)
 {
-  osd->map_lock.get_read();
-  OSDMapRef map = osd->osdmap;
-  osd->map_lock.put_read();
   _lock.Lock(no_lockdep);
-  osdmap_ref.swap(map);
-
   // if we have unrecorded dirty state with the lock dropped, there is a bug
   assert(!dirty_info);
   assert(!dirty_log);
@@ -56,15 +101,9 @@ void PG::lock(bool no_lockdep)
   dout(30) << "lock" << dendl;
 }
 
-/*
- * caller holds osd->map_lock, no need to take it to get a valid
- * osdmap reference.
- */
 void PG::lock_with_map_lock_held(bool no_lockdep)
 {
   _lock.Lock(no_lockdep);
-  osdmap_ref = osd->osdmap;
-
   // if we have unrecorded dirty state with the lock dropped, there is a bug
   assert(!dirty_info);
   assert(!dirty_log);
@@ -80,22 +119,19 @@ void PG::reassert_lock_with_map_lock_held()
   dout(30) << "reassert_lock_with_map_lock_held" << dendl;
 }
 
-void PG::unlock()
-{
-  dout(30) << "unlock" << dendl;
-  assert(!dirty_info);
-  assert(!dirty_log);
-  osdmap_ref.reset();
-  _lock.Unlock();
-}
-
 std::string PG::gen_prefix() const
 {
   stringstream out;
   OSDMapRef mapref = osdmap_ref;
-  out << "osd." << osd->whoami 
-      << " " << (mapref ? mapref->get_epoch():0)
-      << " " << *this << " ";
+  if (_lock.is_locked_by_me()) {
+    out << "osd." << osd->whoami
+	<< " pg_epoch: " << (mapref ? mapref->get_epoch():0)
+	<< " " << *this << " ";
+  } else {
+    out << "osd." << osd->whoami
+	<< " pg_epoch: " << (mapref ? mapref->get_epoch():0)
+	<< " pg[" << info.pgid << "(unlocked)] ";
+  }
   return out.str();
 }
   
@@ -122,7 +158,6 @@ void PG::IndexedLog::trim(ObjectStore::Transaction& t, eversion_t s)
   if (tail < s)
     tail = s;
 }
-
 
 /********* PG **********/
 
@@ -250,7 +285,7 @@ void PG::proc_replica_log(ObjectStore::Transaction& t,
   peer_missing[from].swap(omissing);
 }
 
-bool PG::proc_replica_info(int from, pg_info_t &oinfo)
+bool PG::proc_replica_info(int from, const pg_info_t &oinfo)
 {
   map<int,pg_info_t>::iterator p = peer_info.find(from);
   if (p != peer_info.end() && p->second.last_update == oinfo.last_update) {
@@ -282,6 +317,23 @@ bool PG::proc_replica_info(int from, pg_info_t &oinfo)
     update_heartbeat_peers();
 
   return true;
+}
+
+void PG::remove_object_with_snap_hardlinks(
+  ObjectStore::Transaction& t, const hobject_t& soid)
+{
+  t.remove(coll, soid);
+  if (soid.snap < CEPH_MAXSNAP) {
+    bufferlist ba;
+    int r = osd->store->getattr(coll, soid, OI_ATTR, ba);
+    if (r >= 0) {
+      // grr, need first snap bound, too.
+      object_info_t oi(ba);
+      if (oi.snaps.size() > 1)
+	t.remove(coll_t(info.pgid, oi.snaps[oi.snaps.size() - 1]), soid);
+      t.remove(coll_t(info.pgid, oi.snaps[0]), soid);
+    }
+  }
 }
 
 
@@ -331,13 +383,31 @@ bool PG::merge_old_entry(ObjectStore::Transaction& t, pg_log_entry_t& oe)
 	missing.revise_need(ne.soid, ne.version);
       }
     }
+  } else if (oe.prior_version > info.log_tail) {
+    dout(20) << "merge_old_entry  had " << oe
+	     << ", object with no non-divergent log entries, "
+	     << "deleting" << dendl;
+    remove_object_with_snap_hardlinks(t, oe.soid);
+    if (missing.is_missing(oe.soid))
+      missing.rm(oe.soid, missing.missing[oe.soid].need);
   } else {
-    if (oe.is_delete()) {
-      dout(20) << "merge_old_entry  had " << oe << " new dne : ok" << dendl;      
-    } else {
-      dout(20) << "merge_old_entry  had " << oe << " new dne : deleting" << dendl;
-      t.remove(coll, oe.soid);
-      missing.rm(oe.soid, oe.version);
+    if (!oe.is_delete()) {
+      dout(20) << "merge_old_entry  had " << oe << " deleting" << dendl;
+      remove_object_with_snap_hardlinks(t, oe.soid);
+    }
+    dout(20) << "merge_old_entry  had " << oe << " reverting to "
+	     << oe.prior_version << dendl;
+    if (oe.prior_version > eversion_t()) {
+      /* If missing.missing[oe.soid].need is before info.log_tail
+       * then we filled it in on a previous call to merge_old_entry
+       * and this entry refers to a previous divergent entry.
+       */
+      if (!missing.is_missing(oe.soid) ||
+	  missing.missing[oe.soid].need > info.log_tail) {
+	missing.revise_need(oe.soid, oe.prior_version);
+      }
+    } else if (missing.is_missing(oe.soid)) {
+      missing.rm(oe.soid, missing.missing[oe.soid].need);
     }
   }
   return false;
@@ -436,6 +506,11 @@ void PG::merge_log(ObjectStore::Transaction& t,
     changed = true;
   }
 
+  if (oinfo.stats.reported < info.stats.reported)   // make sure reported always increases
+    oinfo.stats.reported = info.stats.reported;
+  if (info.last_backfill.is_max())
+    info.stats = oinfo.stats;
+
   // do we have divergent entries to throw out?
   if (olog.head < log.head) {
     rewind_divergent_log(t, olog.head);
@@ -471,7 +546,7 @@ void PG::merge_log(ObjectStore::Transaction& t,
       if (ne.soid <= info.last_backfill) {
 	missing.add_next_event(ne);
 	if (ne.is_delete())
-	  t.remove(coll, ne.soid);
+	  remove_object_with_snap_hardlinks(t, ne.soid);
       }
     }
       
@@ -501,10 +576,6 @@ void PG::merge_log(ObjectStore::Transaction& t,
     log.index();   
 
     info.last_update = log.head = olog.head;
-    if (oinfo.stats.reported < info.stats.reported)   // make sure reported always increases
-      oinfo.stats.reported = info.stats.reported;
-    if (info.last_backfill.is_max())
-      info.stats = oinfo.stats;
 
     // process divergent items
     if (!divergent.empty()) {
@@ -586,7 +657,7 @@ bool PG::search_for_missing(const pg_info_t &oinfo, const pg_missing_t *omissing
       map<hobject_t, list<OpRequestRef> >::iterator wmo =
 	waiting_for_missing_object.find(soid);
       if (wmo != waiting_for_missing_object.end()) {
-	osd->requeue_ops(this, wmo->second);
+	requeue_ops(wmo->second);
       }
       stats_updated = true;
       missing_loc[soid].insert(fromosd);
@@ -649,7 +720,7 @@ void PG::discover_all_missing(map< int, map<pg_t,pg_query_t> > &query_map)
 	     << dendl;
     peer_missing_requested.insert(peer);
     query_map[peer][info.pgid] =
-      pg_query_t(pg_query_t::MISSING, info.history);
+      pg_query_t(pg_query_t::MISSING, info.history, get_osdmap()->get_epoch());
   }
 }
 
@@ -727,10 +798,9 @@ bool PG::_calc_past_interval_range(epoch_t *start, epoch_t *end)
 
   *start = MAX(MAX(info.history.epoch_created,
 		   info.history.last_epoch_clean),
-	       osd->superblock.oldest_map);
+	       osd->get_superblock().oldest_map);
   if (*start >= *end) {
-    dout(10) << __func__ << " start epoch " << *start
-	     << " >= end epoch " << *end
+    dout(10) << __func__ << " start epoch " << *start << " >= end epoch " << *end
 	     << ", nothing to do" << dendl;
     return false;
   }
@@ -926,7 +996,7 @@ void PG::clear_primary_state()
 
   log.reset_recovery_pointers();
 
-  scrub_reserved_peers.clear();
+  scrubber.reserved_peers.clear();
   osd->recovery_wq.dequeue(this);
   osd->snap_trim_wq.dequeue(this);
 }
@@ -1083,7 +1153,8 @@ bool PG::calc_acting(int& newest_update_osd_id, vector<int>& want) const
   unsigned usable = 1;
   unsigned backfill = 0;
 
-  // select replicas that have log contiguity with primary
+  // select replicas that have log contiguity with primary.
+  // prefer up, then acting, then any peer_info osds 
   for (vector<int>::const_iterator i = up.begin();
        i != up.end();
        ++i) {
@@ -1105,6 +1176,29 @@ bool PG::calc_acting(int& newest_update_osd_id, vector<int>& want) const
     }
   }
 
+  for (vector<int>::const_iterator i = acting.begin();
+       i != acting.end();
+       ++i) {
+    if (usable >= get_osdmap()->get_pg_size(info.pgid))
+      break;
+
+    // skip up osds we already considered above
+    if (*i == primary->first)
+      continue;
+    vector<int>::const_iterator up_it = find(up.begin(), up.end(), *i);
+    if (up_it != up.end())
+      continue;
+
+    const pg_info_t &cur_info = all_info.find(*i)->second;
+    if (cur_info.is_incomplete() || cur_info.last_update < primary->second.log_tail) {
+      dout(10) << " osd." << *i << " (stray) REJECTED " << cur_info << dendl;
+    } else {
+      want.push_back(*i);
+      dout(10) << " osd." << *i << " (stray) accepted " << cur_info << dendl;
+      usable++;
+    }
+  }
+
   for (map<int,pg_info_t>::const_iterator i = all_info.begin();
        i != all_info.end();
        ++i) {
@@ -1116,6 +1210,9 @@ bool PG::calc_acting(int& newest_update_osd_id, vector<int>& want) const
       continue;
     vector<int>::const_iterator up_it = find(up.begin(), up.end(), i->first);
     if (up_it != up.end())
+      continue;
+    vector<int>::const_iterator acting_it = find(acting.begin(), acting.end(), i->first);
+    if (acting_it != acting.end())
       continue;
 
     if (i->second.is_incomplete() || i->second.last_update < primary->second.log_tail) {
@@ -1156,6 +1253,8 @@ bool PG::choose_acting(int& newest_update_osd)
     } else
       osd->queue_want_pg_temp(info.pgid, want);
     return false;
+  } else {
+    want_acting.clear();
   }
   dout(10) << "choose_acting want " << want << " (== acting)" << dendl;
   return true;
@@ -1214,35 +1313,42 @@ struct C_PG_ActivateCommitted : public Context {
   PG *pg;
   epoch_t epoch;
   entity_inst_t primary;
-  C_PG_ActivateCommitted(PG *p, epoch_t e, entity_inst_t pi) : pg(p), epoch(e), primary(pi) {}
+  C_PG_ActivateCommitted(PG *p, epoch_t e, const entity_inst_t &pi)
+    : pg(p), epoch(e), primary(pi) {}
   void finish(int r) {
     pg->_activate_committed(epoch, primary);
   }
 };
 
-void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
+void PG::activate(ObjectStore::Transaction& t,
+		  epoch_t query_epoch,
+		  list<Context*>& tfin,
 		  map< int, map<pg_t,pg_query_t> >& query_map,
-		  map<int, MOSDPGInfo*> *activator_map)
+		  map<int, vector<pair<pg_notify_t, pg_interval_map_t> > > *activator_map)
 {
   assert(!is_active());
 
   // -- crash recovery?
-  if (pool->info.crash_replay_interval > 0 &&
+  if (is_primary() &&
+      pool.info.crash_replay_interval > 0 &&
       may_need_replay(get_osdmap())) {
     replay_until = ceph_clock_now(g_ceph_context);
-    replay_until += pool->info.crash_replay_interval;
-    dout(10) << "activate starting replay interval for " << pool->info.crash_replay_interval
+    replay_until += pool.info.crash_replay_interval;
+    dout(10) << "activate starting replay interval for " << pool.info.crash_replay_interval
 	     << " until " << replay_until << dendl;
     state_set(PG_STATE_REPLAY);
-    osd->replay_queue_lock.Lock();
-    osd->replay_queue.push_back(pair<pg_t,utime_t>(info.pgid, replay_until));
-    osd->replay_queue_lock.Unlock();
+
+    // TODOSAM: osd->osd-> is no good
+    osd->osd->replay_queue_lock.Lock();
+    osd->osd->replay_queue.push_back(pair<pg_t,utime_t>(info.pgid, replay_until));
+    osd->osd->replay_queue_lock.Unlock();
   }
 
   // twiddle pg state
   state_set(PG_STATE_ACTIVE);
-  state_clear(PG_STATE_STRAY);
   state_clear(PG_STATE_DOWN);
+
+  send_notify = false;
 
   if (is_primary()) {
     // If necessary, create might_have_unfound to help us find our unfound objects.
@@ -1257,7 +1363,6 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
   if (role == 0) {    // primary state
     last_update_ondisk = info.last_update;
     min_last_complete_ondisk = eversion_t(0,0);  // we don't know (yet)!
-    assert(info.last_complete >= log.tail);
   }
   last_update_applied = info.last_update;
 
@@ -1273,12 +1378,12 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 
   // find out when we commit
   get();   // for callback
-  tfin.push_back(new C_PG_ActivateCommitted(this, last_peering_reset,
+  tfin.push_back(new C_PG_ActivateCommitted(this, query_epoch,
 					    get_osdmap()->get_cluster_inst(acting[0])));
   
   // initialize snap_trimq
   if (is_primary()) {
-    snap_trimq = pool->cached_removed_snaps;
+    snap_trimq = pool.cached_removed_snaps;
     snap_trimq.subtract(info.purged_snaps);
     dout(10) << "activate - snap_trimq " << snap_trimq << dendl;
     if (!snap_trimq.empty() && is_clean())
@@ -1289,24 +1394,28 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
   adjust_local_snaps();
 
   // init complete pointer
-  if (missing.num_missing() == 0 &&
-      info.last_complete != info.last_update) {
+  if (missing.num_missing() == 0) {
     dout(10) << "activate - no missing, moving last_complete " << info.last_complete 
 	     << " -> " << info.last_update << dendl;
     info.last_complete = info.last_update;
-  }
-
-  if (info.last_complete == info.last_update) {
-    dout(10) << "activate - complete" << dendl;
     log.reset_recovery_pointers();
   } else {
     dout(10) << "activate - not complete, " << missing << dendl;
     log.complete_to = log.log.begin();
-    while (log.complete_to->version <= info.last_complete)
+    while (log.complete_to->version <
+	   missing.missing[missing.rmissing.begin()->second].need)
       log.complete_to++;
     assert(log.complete_to != log.log.end());
+    if (log.complete_to == log.log.begin()) {
+      info.last_complete = eversion_t();
+    } else {
+      log.complete_to--;
+      info.last_complete = log.complete_to->version;
+      log.complete_to++;
+    }
     log.last_requested = 0;
-    dout(10) << "activate -     complete_to = " << log.complete_to->version << dendl;
+    dout(10) << "activate -     complete_to = " << log.complete_to->version
+	     << dendl;
     if (is_primary()) {
       dout(10) << "activate - starting recovery" << dendl;
       osd->queue_for_recovery(this);
@@ -1314,7 +1423,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 	discover_all_missing(query_map);
     }
   }
-
+    
   log_weirdness();
 
   // if primary..
@@ -1340,9 +1449,13 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
         // empty log
 	if (!pi.is_empty() && activator_map) {
 	  dout(10) << "activate peer osd." << peer << " is up to date, queueing in pending_activators" << dendl;
-	  if (activator_map->count(peer) == 0)
-	    (*activator_map)[peer] = new MOSDPGInfo(get_osdmap()->get_epoch());
-	  (*activator_map)[peer]->pg_list.push_back(make_pair(info, past_intervals));
+	  (*activator_map)[peer].push_back(
+	    make_pair(
+	      pg_notify_t(
+		get_osdmap()->get_epoch(),
+		get_osdmap()->get_epoch(),
+		info),
+	      past_intervals));
 	} else {
 	  dout(10) << "activate peer osd." << peer << " is up to date, but sending pg_log anyway" << dendl;
 	  m = new MOSDPGLog(get_osdmap()->get_epoch(), info);
@@ -1382,7 +1495,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 	m->past_intervals = past_intervals;
 
       if (pi.last_backfill != hobject_t::get_max())
-	state_set(PG_STATE_BACKFILL);
+	state_set(PG_STATE_BACKFILL_WAIT);
       else
 	active++;
 
@@ -1434,7 +1547,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 
   // waiters
   if (!is_replay()) {
-    osd->requeue_ops(this, waiting_for_active);
+    requeue_ops(waiting_for_active);
   }
 
   on_activate();
@@ -1445,10 +1558,47 @@ void PG::do_pending_flush()
   assert(is_locked());
   if (need_flush) {
     dout(10) << "do_pending_flush doing pending flush" << dendl;
-    osr.flush();
+    osr->flush();
     need_flush = false;
     dout(10) << "do_pending_flush done" << dendl;
   }
+}
+
+bool PG::op_has_sufficient_caps(OpRequestRef op)
+{
+  // only check MOSDOp
+  if (op->request->get_type() != CEPH_MSG_OSD_OP)
+    return true;
+
+  MOSDOp *req = static_cast<MOSDOp*>(op->request);
+
+  OSD::Session *session = (OSD::Session *)req->get_connection()->get_priv();
+  if (!session) {
+    dout(0) << "op_has_sufficient_caps: no session for op " << *req << dendl;
+    return false;
+  }
+  OSDCap& caps = session->caps;
+  session->put();
+
+  string key = req->get_object_locator().key;
+  if (key.length() == 0)
+    key = req->get_oid().name;
+
+  bool cap = caps.is_capable(pool.name, pool.auid, key,
+			     req->need_read_cap(),
+			     req->need_write_cap(),
+			     req->need_class_read_cap(),
+			     req->need_class_write_cap());
+
+  dout(20) << "op_has_sufficient_caps pool=" << pool.id << " (" << pool.name
+	   << ") owner=" << pool.auid
+	   << " need_read_cap=" << req->need_read_cap()
+	   << " need_write_cap=" << req->need_write_cap()
+	   << " need_class_read_cap=" << req->need_class_read_cap()
+	   << " need_class_write_cap=" << req->need_class_write_cap()
+	   << " -> " << (cap ? "yes" : "NO")
+	   << dendl;
+  return cap;
 }
 
 void PG::do_request(OpRequestRef op)
@@ -1456,10 +1606,29 @@ void PG::do_request(OpRequestRef op)
   // do any pending flush
   do_pending_flush();
 
+  if (!op_has_sufficient_caps(op)) {
+    osd->reply_op_error(op, -EPERM);
+    return;
+  }
+  if (must_delay_request(op)) {
+    waiting_for_map.push_back(op);
+    return;
+  }
+  if (can_discard_request(op)) {
+    return;
+  }
+  if (!flushed) {
+    waiting_for_active.push_back(op);
+    return;
+  }
+
   switch (op->request->get_type()) {
   case CEPH_MSG_OSD_OP:
-    if (!osd->op_is_discardable((MOSDOp*)op->request))
-      do_op(op); // do it now
+    if (is_replay() || !is_active()) {
+      waiting_for_active.push_back(op);
+      return;
+    }
+    do_op(op); // do it now
     break;
 
   case MSG_OSD_SUBOP:
@@ -1507,8 +1676,8 @@ void PG::replay_queued_ops()
     replay.push_back(p->second);
   }
   replay_queue.clear();
-  osd->requeue_ops(this, replay);
-  osd->requeue_ops(this, waiting_for_active);
+  requeue_ops(replay);
+  requeue_ops(waiting_for_active);
 
   update_stats();
 }
@@ -1528,8 +1697,10 @@ void PG::_activate_committed(epoch_t e, entity_inst_t& primary)
   } else {
     dout(10) << "_activate_committed " << e << " telling primary" << dendl;
     MOSDPGInfo *m = new MOSDPGInfo(e);
-    pg_info_t i = info;
-    i.history.last_epoch_started = e;
+    pg_notify_t i = pg_notify_t(get_osdmap()->get_epoch(),
+				get_osdmap()->get_epoch(),
+				info);
+    i.info.history.last_epoch_started = e;
     m->pg_list.push_back(make_pair(i, pg_interval_map_t()));
     osd->cluster_messenger->send_message(m, primary);
   }
@@ -1537,7 +1708,7 @@ void PG::_activate_committed(epoch_t e, entity_inst_t& primary)
   if (dirty_info) {
     ObjectStore::Transaction *t = new ObjectStore::Transaction;
     write_info(*t);
-    int tr = osd->store->queue_transaction(&osr, t);
+    int tr = osd->store->queue_transaction(osr.get(), t);
     assert(tr == 0);
   }
 
@@ -1557,11 +1728,11 @@ void PG::all_activated_and_committed()
   assert(peer_activated.size() == acting.size());
 
   info.history.last_epoch_started = get_osdmap()->get_epoch();
-  dirty_info = true;
 
   // make sure CLEAN is marked if we've been clean in this interval
   if (info.last_complete == info.last_update &&
-      !state_test(PG_STATE_BACKFILL) &&
+      !state_test(PG_STATE_BACKFILL_TOOFULL) &&
+      !state_test(PG_STATE_BACKFILL_WAIT) &&
       !state_test(PG_STATE_RECOVERING)) {
     mark_clean();
   }
@@ -1572,7 +1743,7 @@ void PG::all_activated_and_committed()
 
 void PG::queue_snap_trim()
 {
-  if (osd->snap_trim_wq.queue(this))
+  if (osd->queue_for_snap_trim(this))
     dout(10) << "queue_snap_trim -- queuing" << dendl;
   else
     dout(10) << "queue_snap_trim -- already trimming" << dendl;
@@ -1585,7 +1756,7 @@ bool PG::queue_scrub()
     return false;
   }
   state_set(PG_STATE_SCRUBBING);
-  osd->scrub_wq.queue(this);
+  osd->queue_for_scrub(this);
   return true;
 }
 
@@ -1613,6 +1784,9 @@ void PG::mark_clean()
 
   trim_past_intervals();
 
+  if (is_clean() && !snap_trimq.empty())
+    queue_snap_trim();
+
   dirty_info = true;
 }
 
@@ -1621,7 +1795,8 @@ void PG::finish_recovery(ObjectStore::Transaction& t, list<Context*>& tfin)
   dout(10) << "finish_recovery" << dendl;
   assert(info.last_complete == info.last_update);
 
-  state_clear(PG_STATE_BACKFILL);
+  state_clear(PG_STATE_BACKFILL_TOOFULL);
+  state_clear(PG_STATE_BACKFILL_WAIT);
   state_clear(PG_STATE_RECOVERING);
 
   // only mark CLEAN if last_epoch_started is already stable.
@@ -1673,7 +1848,8 @@ void PG::start_recovery_op(const hobject_t& soid)
   assert(recovering_oids.count(soid) == 0);
   recovering_oids.insert(soid);
 #endif
-  osd->start_recovery_op(this, soid);
+  // TODOSAM: osd->osd-> not good
+  osd->osd->start_recovery_op(this, soid);
 }
 
 void PG::finish_recovery_op(const hobject_t& soid, bool dequeue)
@@ -1689,13 +1865,15 @@ void PG::finish_recovery_op(const hobject_t& soid, bool dequeue)
   assert(recovering_oids.count(soid));
   recovering_oids.erase(soid);
 #endif
-  osd->finish_recovery_op(this, soid, dequeue);
+  // TODOSAM: osd->osd-> not good
+  osd->osd->finish_recovery_op(this, soid, dequeue);
 }
 
 
 void PG::defer_recovery()
 {
-  osd->defer_recovery(this);
+  // TODOSAM: osd->osd-> not good
+  osd->osd->defer_recovery(this);
 }
 
 void PG::clear_recovery_state() 
@@ -1737,7 +1915,13 @@ void PG::purge_strays()
        p++) {
     if (get_osdmap()->is_up(*p)) {
       dout(10) << "sending PGRemove to osd." << *p << dendl;
-      osd->queue_for_removal(get_osdmap()->get_epoch(), *p, info.pgid);
+      vector<pg_t> to_remove;
+      to_remove.push_back(info.pgid);
+      MOSDPGRemove *m = new MOSDPGRemove(
+	get_osdmap()->get_epoch(),
+	to_remove);
+      osd->cluster_messenger->send_message(
+	m, get_osdmap()->get_cluster_inst(*p));
       stray_purged.insert(*p);
     } else {
       dout(10) << "not sending PGRemove to down osd." << *p << dendl;
@@ -1810,6 +1994,8 @@ void PG::update_stats()
     info.stats.created = info.history.epoch_created;
     info.stats.last_scrub = info.history.last_scrub;
     info.stats.last_scrub_stamp = info.history.last_scrub_stamp;
+    info.stats.last_deep_scrub = info.history.last_deep_scrub;
+    info.stats.last_deep_scrub_stamp = info.history.last_deep_scrub_stamp;
     info.stats.last_epoch_clean = info.history.last_epoch_clean;
 
     utime_t now = ceph_clock_now(g_ceph_context);
@@ -1928,16 +2114,15 @@ void PG::write_info(ObjectStore::Transaction& t)
 {
   // pg state
   bufferlist infobl;
-  __u8 struct_v = 3;
+  __u8 struct_v = 4;
   ::encode(struct_v, infobl);
-  ::encode(info, infobl);
-  dout(20) << "write_info info " << infobl.length() << dendl;
   t.collection_setattr(coll, "info", infobl);
  
   // potentially big stuff
   bufferlist bigbl;
   ::encode(past_intervals, bigbl);
   ::encode(snap_collections, bigbl);
+  ::encode(info, bigbl);
   dout(20) << "write_info bigbl " << bigbl.length() << dendl;
   t.truncate(coll_t::META_COLL, biginfo_oid, 0);
   t.write(coll_t::META_COLL, biginfo_oid, 0, bigbl.length(), bigbl);
@@ -2027,7 +2212,7 @@ void PG::trim_ondisklog(ObjectStore::Transaction& t)
   if (!g_conf->osd_preserve_trimmed_log) {
     uint64_t zt = new_tail & ~4095;
     if (zt > ondisklog.zero_to) {
-      t.zero(coll_t::META_COLL, log_oid, ondisklog.zero_to, zt);
+      t.zero(coll_t::META_COLL, log_oid, ondisklog.zero_to, zt - ondisklog.zero_to);
       dout(15) << "trim_ondisklog zeroing from " << ondisklog.zero_to
 	       << " to " << zt << dendl;
       ondisklog.zero_to = zt;
@@ -2368,7 +2553,8 @@ void PG::read_state(ObjectStore *store)
   store->collection_getattr(coll, "info", bl);
   p = bl.begin();
   ::decode(struct_v, p);
-  ::decode(info, p);
+  if (struct_v < 4)
+    ::decode(info, p);
   if (struct_v < 2) {
     ::decode(past_intervals, p);
   
@@ -2395,6 +2581,8 @@ void PG::read_state(ObjectStore *store)
     }
   } else {
     ::decode(snap_collections, p);
+    if (struct_v >= 4)
+      ::decode(info, p);
   }
 
   try {
@@ -2471,10 +2659,8 @@ coll_t PG::make_snap_collection(ObjectStore::Transaction& t, snapid_t s)
   coll_t c(info.pgid, s);
   if (!snap_collections.contains(s)) {
     snap_collections.insert(s);
+    write_info(t);
     dout(10) << "create_snap_collection " << c << ", set now " << snap_collections << dendl;
-    bufferlist bl;
-    ::encode(snap_collections, bl);
-    t.collection_setattr(coll, "snap_collections", bl);
     t.create_collection(c);
   }
   return c;
@@ -2544,8 +2730,19 @@ void PG::requeue_object_waiters(map<hobject_t, list<OpRequestRef> >& m)
   for (map<hobject_t, list<OpRequestRef> >::iterator it = m.begin();
        it != m.end();
        it++)
-    osd->requeue_ops(this, it->second);
+    requeue_ops(it->second);
   m.clear();
+}
+
+void PG::requeue_ops(list<OpRequestRef> &ls)
+{
+  dout(15) << " requeue_ops " << ls << dendl;
+  lockq();
+  assert(&ls != &op_queue);
+  size_t requeue_size = ls.size();
+  op_queue.splice(op_queue.begin(), ls, ls.begin(), ls.end());
+  for (size_t i = 0; i < requeue_size; ++i) osd->queue_for_op(this);
+  unlockq();
 }
 
 
@@ -2555,22 +2752,22 @@ void PG::requeue_object_waiters(map<hobject_t, list<OpRequestRef> >& m)
 /*
  * when holding pg and sched_scrub_lock, then the states are:
  *   scheduling:
- *     scrub_reserved = true
+ *     scrubber.reserved = true
  *     scrub_rserved_peers includes whoami
  *     osd->scrub_pending++
  *   scheduling, replica declined:
- *     scrub_reserved = true
- *     scrub_reserved_peers includes -1
+ *     scrubber.reserved = true
+ *     scrubber.reserved_peers includes -1
  *     osd->scrub_pending++
  *   pending:
- *     scrub_reserved = true
- *     scrub_reserved_peers.size() == acting.size();
+ *     scrubber.reserved = true
+ *     scrubber.reserved_peers.size() == acting.size();
  *     pg on scrub_wq
  *     osd->scrub_pending++
  *   scrubbing:
- *     scrub_reserved = false;
- *     scrub_reserved_peers empty
- *     osd->scrub_active++
+ *     scrubber.reserved = false;
+ *     scrubber.reserved_peers empty
+ *     osd->scrubber.active++
  */
 
 // returns false if waiting for a reply
@@ -2587,31 +2784,36 @@ bool PG::sched_scrub()
     return true;
   }
 
+  if (ceph_clock_now(g_ceph_context) > info.history.last_deep_scrub_stamp + g_conf->osd_deep_scrub_interval) {
+    dout(10) << "sched_scrub: scrub will be deep" << dendl;
+    scrubber.deep = true;
+  }
+
   bool ret = false;
-  if (!scrub_reserved) {
-    assert(scrub_reserved_peers.empty());
+  if (!scrubber.reserved) {
+    assert(scrubber.reserved_peers.empty());
     if (osd->inc_scrubs_pending()) {
       dout(20) << "sched_scrub: reserved locally, reserving replicas" << dendl;
-      scrub_reserved = true;
-      scrub_reserved_peers.insert(osd->whoami);
+      scrubber.reserved = true;
+      scrubber.reserved_peers.insert(osd->whoami);
       scrub_reserve_replicas();
     } else {
       dout(20) << "sched_scrub: failed to reserve locally" << dendl;
     }
   }
-  if (scrub_reserved) {
-    if (scrub_reserve_failed) {
+  if (scrubber.reserved) {
+    if (scrubber.reserve_failed) {
       dout(20) << "sched_scrub: failed, a peer declined" << dendl;
       clear_scrub_reserved();
       scrub_unreserve_replicas();
       ret = true;
-    } else if (scrub_reserved_peers.size() == acting.size()) {
+    } else if (scrubber.reserved_peers.size() == acting.size()) {
       dout(20) << "sched_scrub: success, reserved self and replicas" << dendl;
       queue_scrub();
       ret = true;
     } else {
-      // none declined, since scrub_reserved is set
-      dout(20) << "sched_scrub: reserved " << scrub_reserved_peers << ", waiting for replicas" << dendl;
+      // none declined, since scrubber.reserved is set
+      dout(20) << "sched_scrub: reserved " << scrubber.reserved_peers << ", waiting for replicas" << dendl;
     }
   }
 
@@ -2637,29 +2839,40 @@ void PG::sub_op_scrub_map(OpRequestRef op)
 
   dout(10) << " got osd." << from << " scrub map" << dendl;
   bufferlist::iterator p = m->get_data().begin();
-  if (scrub_received_maps.count(from)) {
-    ScrubMap incoming;
-    incoming.decode(p, info.pgid.pool());
-    dout(10) << "from replica " << from << dendl;
-    dout(10) << "map version is " << incoming.valid_through << dendl;
-    scrub_received_maps[from].merge_incr(incoming);
-  } else {
-    scrub_received_maps[from].decode(p, info.pgid.pool());
+
+  if (scrubber.is_chunky) { // chunky scrub
+    scrubber.received_maps[from].decode(p, info.pgid.pool());
+    dout(10) << "map version is " << scrubber.received_maps[from].valid_through << dendl;
+  } else {               // classic scrub
+    if (scrubber.received_maps.count(from)) {
+      ScrubMap incoming;
+      incoming.decode(p, info.pgid.pool());
+      dout(10) << "from replica " << from << dendl;
+      dout(10) << "map version is " << incoming.valid_through << dendl;
+      scrubber.received_maps[from].merge_incr(incoming);
+    } else {
+      scrubber.received_maps[from].decode(p, info.pgid.pool());
+    }
   }
 
-  --scrub_waiting_on;
-  scrub_waiting_on_whom.erase(from);
-  if (scrub_waiting_on == 0) {
-    if (finalizing_scrub) { // incremental lists received
-      osd->scrub_finalize_wq.queue(this);
-    } else {                // initial lists received
-      scrub_block_writes = true;
-      if (last_update_applied == info.last_update) {
-        finalizing_scrub = true;
-        scrub_gather_replica_maps();
-        ++scrub_waiting_on;
-        scrub_waiting_on_whom.insert(osd->whoami);
-        osd->scrub_wq.queue(this);
+  --scrubber.waiting_on;
+  scrubber.waiting_on_whom.erase(from);
+
+  if (scrubber.waiting_on == 0) {
+    if (scrubber.is_chunky) { // chunky scrub
+      osd->scrub_wq.queue(this);
+    } else {                  // classic scrub
+      if (scrubber.finalizing) { // incremental lists received
+        osd->scrub_finalize_wq.queue(this);
+      } else {                // initial lists received
+        scrubber.block_writes = true;
+        if (last_update_applied == info.last_update) {
+          scrubber.finalizing = true;
+          scrub_gather_replica_maps();
+          ++scrubber.waiting_on;
+          scrubber.waiting_on_whom.insert(osd->whoami);
+          osd->scrub_wq.queue(this);
+        }
       }
     }
   }
@@ -2668,9 +2881,10 @@ void PG::sub_op_scrub_map(OpRequestRef op)
 /* 
  * pg lock may or may not be held
  */
-void PG::_scan_list(ScrubMap &map, vector<hobject_t> &ls)
+void PG::_scan_list(ScrubMap &map, vector<hobject_t> &ls, bool deep)
 {
-  dout(10) << "_scan_list scanning " << ls.size() << " objects" << dendl;
+  dout(10) << "_scan_list scanning " << ls.size() << " objects"
+           << (deep ? " deeply" : "") << dendl;
   int i = 0;
   for (vector<hobject_t>::iterator p = ls.begin(); 
        p != ls.end(); 
@@ -2684,6 +2898,23 @@ void PG::_scan_list(ScrubMap &map, vector<hobject_t> &ls)
       o.size = st.st_size;
       assert(!o.negative);
       osd->store->getattrs(coll, poid, o.attrs);
+
+      // calculate the CRC32 on deep scrubs
+      if (deep) {
+        bufferhash h;
+        bufferlist bl;
+        int r;
+        __u64 pos = 0;
+        while ( (r = osd->store->read(coll, poid, pos,
+                                      g_conf->osd_deep_scrub_stride, bl)) > 0) {
+          h << bl;
+          pos += bl.length();
+          bl.clear();
+        }
+        o.digest = h.digest();
+        o.digest_present = true;
+      }
+
       dout(25) << "_scan_list  " << poid << dendl;
     } else {
       dout(25) << "_scan_list  " << poid << " got " << r << ", skipping" << dendl;
@@ -2691,7 +2922,8 @@ void PG::_scan_list(ScrubMap &map, vector<hobject_t> &ls)
   }
 }
 
-void PG::_request_scrub_map(int replica, eversion_t version)
+// send scrub v2-compatible messages (classic scrub)
+void PG::_request_scrub_map_classic(int replica, eversion_t version)
 {
   assert(replica != osd->whoami);
   dout(10) << "scrub  requesting scrubmap from osd." << replica << dendl;
@@ -2702,23 +2934,37 @@ void PG::_request_scrub_map(int replica, eversion_t version)
                                        get_osdmap()->get_cluster_inst(replica));
 }
 
+// send scrub v3 messages (chunky scrub)
+void PG::_request_scrub_map(int replica, eversion_t version,
+                            hobject_t start, hobject_t end,
+                            bool deep)
+{
+  assert(replica != osd->whoami);
+  dout(10) << "scrub  requesting scrubmap from osd." << replica << dendl;
+  MOSDRepScrub *repscrubop = new MOSDRepScrub(info.pgid, version,
+                                              get_osdmap()->get_epoch(),
+                                              start, end, deep);
+  osd->cluster_messenger->send_message(repscrubop,
+                                       get_osdmap()->get_cluster_inst(replica));
+}
+
 void PG::sub_op_scrub_reserve(OpRequestRef op)
 {
   MOSDSubOp *m = (MOSDSubOp*)op->request;
   assert(m->get_header().type == MSG_OSD_SUBOP);
   dout(7) << "sub_op_scrub_reserve" << dendl;
 
-  if (scrub_reserved) {
+  if (scrubber.reserved) {
     dout(10) << "Ignoring reserve request: Already reserved" << dendl;
     return;
   }
 
   op->mark_started();
 
-  scrub_reserved = osd->inc_scrubs_pending();
+  scrubber.reserved = osd->inc_scrubs_pending();
 
   MOSDSubOpReply *reply = new MOSDSubOpReply(m, 0, get_osdmap()->get_epoch(), CEPH_OSD_FLAG_ACK);
-  ::encode(scrub_reserved, reply->get_data());
+  ::encode(scrubber.reserved, reply->get_data());
   osd->cluster_messenger->send_message(reply, m->get_connection());
 }
 
@@ -2728,7 +2974,7 @@ void PG::sub_op_scrub_reserve_reply(OpRequestRef op)
   assert(reply->get_header().type == MSG_OSD_SUBOPREPLY);
   dout(7) << "sub_op_scrub_reserve_reply" << dendl;
 
-  if (!scrub_reserved) {
+  if (!scrubber.reserved) {
     dout(10) << "ignoring obsolete scrub reserve reply" << dendl;
     return;
   }
@@ -2740,16 +2986,16 @@ void PG::sub_op_scrub_reserve_reply(OpRequestRef op)
   bool reserved;
   ::decode(reserved, p);
 
-  if (scrub_reserved_peers.find(from) != scrub_reserved_peers.end()) {
+  if (scrubber.reserved_peers.find(from) != scrubber.reserved_peers.end()) {
     dout(10) << " already had osd." << from << " reserved" << dendl;
   } else {
     if (reserved) {
       dout(10) << " osd." << from << " scrub reserve = success" << dendl;
-      scrub_reserved_peers.insert(from);
+      scrubber.reserved_peers.insert(from);
     } else {
       /* One decline stops this pg from being scheduled for scrubbing. */
       dout(10) << " osd." << from << " scrub reserve = fail" << dendl;
-      scrub_reserve_failed = true;
+      scrubber.reserve_failed = true;
     }
     sched_scrub();
   }
@@ -2774,7 +3020,7 @@ void PG::sub_op_scrub_stop(OpRequestRef op)
   dout(7) << "sub_op_scrub_stop" << dendl;
 
   // see comment in sub_op_scrub_reserve
-  scrub_reserved = false;
+  scrubber.reserved = false;
 
   MOSDSubOpReply *reply = new MOSDSubOpReply(m, 0, get_osdmap()->get_epoch(), CEPH_OSD_FLAG_ACK);
   osd->cluster_messenger->send_message(reply, m->get_connection());
@@ -2783,11 +3029,11 @@ void PG::sub_op_scrub_stop(OpRequestRef op)
 void PG::clear_scrub_reserved()
 {
   osd->scrub_wq.dequeue(this);
-  scrub_reserved_peers.clear();
-  scrub_reserve_failed = false;
+  scrubber.reserved_peers.clear();
+  scrubber.reserve_failed = false;
 
-  if (scrub_reserved) {
-    scrub_reserved = false;
+  if (scrubber.reserved) {
+    scrubber.reserved = false;
     osd->dec_scrubs_pending();
   }
 }
@@ -2825,6 +3071,38 @@ void PG::scrub_unreserve_replicas()
 }
 
 /*
+ * build a scrub map over a chunk without releasing the lock
+ * only used by chunky scrub
+ */
+int PG::build_scrub_map_chunk(ScrubMap &map,
+                              hobject_t start, hobject_t end, bool deep)
+{
+  dout(10) << "build_scrub_map" << dendl;
+  dout(20) << "scrub_map_chunk [" << start << "," << end << ")" << dendl;
+
+  map.valid_through = info.last_update;
+
+  // objects
+  vector<hobject_t> ls;
+  int ret = osd->store->collection_list_range(coll, start, end, 0, &ls);
+  if (ret < 0) {
+    dout(5) << "collection_list_range error: " << ret << dendl;
+    return ret;
+  }
+
+  _scan_list(map, ls, deep);
+
+  // pg attrs
+  osd->store->collection_getattrs(coll, map.attrs);
+
+  // log
+  osd->store->read(coll_t(), log_oid, 0, 0, map.logbl);
+  dout(10) << " done.  pg log is " << map.logbl.length() << " bytes" << dendl;
+
+  return 0;
+}
+
+/*
  * build a (sorted) summary of pg content for purposes of scrubbing
  * called while holding pg lock
  */ 
@@ -2839,13 +3117,13 @@ void PG::build_scrub_map(ScrubMap &map)
 
   // wait for any writes on our pg to flush to disk first.  this avoids races
   // with scrub starting immediately after trim or recovery completion.
-  osr.flush();
+  osr->flush();
 
   // objects
   vector<hobject_t> ls;
   osd->store->collection_list(coll, ls);
 
-  _scan_list(map, ls);
+  _scan_list(map, ls, false);
   lock();
 
   if (epoch != info.history.same_interval_since) {
@@ -2893,7 +3171,7 @@ void PG::build_inc_scrub_map(ScrubMap &map, eversion_t v)
     }
   }
 
-  _scan_list(map, ls);
+  _scan_list(map, ls, false);
   // pg attrs
   osd->store->collection_getattrs(coll, map.attrs);
 
@@ -2924,55 +3202,82 @@ void PG::repair_object(const hobject_t& soid, ScrubMap::object *po, int bad_peer
 
 /* replica_scrub
  *
+ * Classic behavior:
+ *
  * If msg->scrub_from is not set, replica_scrub calls build_scrubmap to
  * build a complete map (with the pg lock dropped).
  *
- * If msg->scrub_from is set, replica_scrub sets finalizing_scrub.
+ * If msg->scrub_from is set, replica_scrub sets scrubber.finalizing.
  * Similarly to scrub, if last_update_applied is behind info.last_update
  * replica_scrub returns to be requeued by sub_op_modify_applied.
  * replica_scrub then builds an incremental scrub map with the 
  * pg lock held.
+ *
+ * Chunky behavior:
+ *
+ * Wait for last_update_applied to match msg->scrub_to as above. Wait
+ * for pushes to complete in case of recent recovery. Build a single
+ * scrubmap of objects that are in the range [msg->start, msg->end).
  */
 void PG::replica_scrub(MOSDRepScrub *msg)
 {
-  assert(!active_rep_scrub);
+  assert(!scrubber.active_rep_scrub);
   dout(7) << "replica_scrub" << dendl;
 
   if (msg->map_epoch < info.history.same_interval_since) {
-    if (finalizing_scrub) {
+    if (scrubber.finalizing) {
       dout(10) << "scrub  pg changed, aborting" << dendl;
-      finalizing_scrub = 0;
+      scrubber.finalizing = 0;
     } else {
       dout(10) << "replica_scrub discarding old replica_scrub from "
 	       << msg->map_epoch << " < " << info.history.same_interval_since 
 	       << dendl;
     }
-    msg->put();
     return;
   }
 
   ScrubMap map;
-  if (msg->scrub_from > eversion_t()) {
-    if (finalizing_scrub) {
-      assert(last_update_applied == info.last_update);
-      assert(last_update_applied == msg->scrub_to);
-    } else {
-      finalizing_scrub = 1;
-      if (last_update_applied != msg->scrub_to) {
-	active_rep_scrub = msg;
-	return;
-      }
-    }
-    build_inc_scrub_map(map, msg->scrub_from);
-    finalizing_scrub = 0;
-  } else {
-    build_scrub_map(map);
-  }
 
-  if (msg->map_epoch < info.history.same_interval_since) {
-    dout(10) << "scrub  pg changed, aborting" << dendl;
-    msg->put();
-    return;
+  if (msg->chunky) { // chunky scrub
+    if (last_update_applied < msg->scrub_to) {
+      dout(10) << "waiting for last_update_applied to catch up" << dendl;
+      scrubber.active_rep_scrub = msg;
+      msg->get();
+      return;
+    }
+
+    if (active_pushes > 0) {
+      dout(10) << "waiting for active pushes to finish" << dendl;
+      scrubber.active_rep_scrub = msg;
+      msg->get();
+      return;
+    }
+
+    build_scrub_map_chunk(map, msg->start, msg->end, msg->deep);
+
+  } else {
+    if (msg->scrub_from > eversion_t()) {
+      if (scrubber.finalizing) {
+        assert(last_update_applied == info.last_update);
+        assert(last_update_applied == msg->scrub_to);
+      } else {
+        scrubber.finalizing = 1;
+        if (last_update_applied != msg->scrub_to) {
+          scrubber.active_rep_scrub = msg;
+          msg->get();
+          return;
+        }
+      }
+      build_inc_scrub_map(map, msg->scrub_from);
+      scrubber.finalizing = 0;
+    } else {
+      build_scrub_map(map);
+    }
+
+    if (msg->map_epoch < info.history.same_interval_since) {
+      dout(10) << "scrub  pg changed, aborting" << dendl;
+      return;
+    }
   }
 
   vector<OSDOp> scrub(1);
@@ -2986,143 +3291,459 @@ void PG::replica_scrub(MOSDRepScrub *msg)
   subop->ops = scrub;
 
   osd->cluster_messenger->send_message(subop, msg->get_connection());
-
-  msg->put();
 }
 
 /* Scrub:
  * PG_STATE_SCRUBBING is set when the scrub is queued
  * 
- * Once the initial scrub has completed and the requests have gone out to 
- * replicas for maps, we set scrub_active and wait for the replicas to
- * complete their maps. Once the maps are received, scrub_block_writes is set.
- * scrub_waiting_on is set to the number of maps outstanding (active.size()).
- *
- * If last_update_applied is behind the head of the log, scrub returns to be
- * requeued by op_applied.
- *
- * Once last_update_applied == info.last_update, scrub catches itself up and
- * decrements scrub_waiting_on.
- *
- * sub_op_scrub_map similarly decrements scrub_waiting_on for each map received.
- * 
- * Once scrub_waiting_on hits 0 (either in scrub or sub_op_scrub_map) 
- * scrub_finalize is queued.
- * 
- * In scrub_finalize, if any replica maps are too old, new ones are requested,
- * scrub_waiting_on is reset, and scrub_finalize returns to be requeued by
- * sub_op_scrub_map.  If all maps are up to date, scrub_finalize checks 
- * the maps and performs repairs.
+ * scrub will be chunky if all OSDs in PG support chunky scrub
+ * scrub will fall back to classic in any other case
  */
 void PG::scrub()
 {
-
   lock();
+  if (deleting) {
+    unlock();
+    put();
+    return;
+  }
 
   if (!is_primary() || !is_active() || !is_clean() || !is_scrubbing()) {
     dout(10) << "scrub -- not primary or active or not clean" << dendl;
-    state_clear(PG_STATE_REPAIR);
-    state_clear(PG_STATE_SCRUBBING);
-    clear_scrub_reserved();
     unlock();
     return;
   }
 
-  if (!scrub_active) {
+  // when we're starting a scrub, we need to determine which type of scrub to do
+  if (!scrubber.active) {
+    OSDMapRef curmap = osd->get_osdmap();
+    scrubber.is_chunky = true;
+    for (unsigned i=1; i<acting.size(); i++) {
+      Connection *con = osd->cluster_messenger->get_connection(curmap->get_cluster_inst(acting[i]));
+      if (!(con->features & CEPH_FEATURE_CHUNKY_SCRUB)) {
+        dout(20) << "OSD " << acting[i]
+                 << " does not support chunky scrubs, falling back to classic"
+                 << dendl;
+        scrubber.is_chunky = false;
+        break;
+      }
+    }
+
+    if (scrubber.is_chunky) {
+      scrubber.deep = state_test(PG_STATE_DEEP_SCRUB);
+    } else {
+      state_clear(PG_STATE_DEEP_SCRUB);
+    }
+
+    dout(10) << "starting a new " << (scrubber.is_chunky ? "chunky" : "classic") << " scrub" << dendl;
+  }
+
+  if (scrubber.is_chunky) {
+    chunky_scrub();
+  } else {
+    classic_scrub();
+  }
+
+  unlock();
+}
+
+/*
+ * Classic scrub is a two stage scrub: an initial scrub with writes enabled
+ * followed by a finalize with writes blocked.
+ *
+ * A request is sent out to all replicas for initial scrub maps. Once they reply
+ * (sub_op_scrub_map) writes are blocked for all objects in the PG.
+ *
+ * Finalize: Primaries and replicas wait for all writes in the log to be applied
+ * (op_applied), then builds an incremental scrub of all the changes since the
+ * beginning of the scrub.
+ *
+ * Once the primary has received all maps, it compares them and performs
+ * repairs.
+ *
+ * The initial stage of the scrub is handled by scrub_wq and the final stage by
+ * scrub_finalize_wq.
+ *
+ * Relevant variables:
+ *
+ * scrubber.waiting_on (int)
+ * scrubber.waiting_on_whom
+ *    Number of people who still need to build an initial/incremental scrub map.
+ *    This is decremented in sub_op_scrub_map.
+ *
+ * last_update_applied
+ *    The last update that's hit the disk. In the finalize stage, we block
+ *    writes and wait for all writes to flush by checking:
+ *
+ *      last_update_appied == info.last_update
+ *
+ *    This is checked in op_applied.
+ *
+ *  scrubber.block_writes
+ *    Flag to determine if writes are blocked.
+ *
+ *  finalizing scrub
+ *    Flag set when we're in the finalize stage.
+ *
+ */
+void PG::classic_scrub()
+{
+  if (!scrubber.active) {
     dout(10) << "scrub start" << dendl;
-    scrub_active = true;
+    scrubber.active = true;
 
     update_stats();
-    scrub_received_maps.clear();
-    scrub_epoch_start = info.history.same_interval_since;
+    scrubber.received_maps.clear();
+    scrubber.epoch_start = info.history.same_interval_since;
 
     osd->sched_scrub_lock.Lock();
-    if (scrub_reserved) {
+    if (scrubber.reserved) {
       --(osd->scrubs_pending);
       assert(osd->scrubs_pending >= 0);
-      scrub_reserved = false;
-      scrub_reserved_peers.clear();
+      scrubber.reserved = false;
+      scrubber.reserved_peers.clear();
     }
     ++(osd->scrubs_active);
     osd->sched_scrub_lock.Unlock();
 
-    /* scrub_waiting_on == 0 iff all replicas have sent the requested maps and
+    /* scrubber.waiting_on == 0 iff all replicas have sent the requested maps and
      * the primary has done a final scrub (which in turn can only happen if
      * last_update_applied == info.last_update)
      */
-    scrub_waiting_on = acting.size();
-    scrub_waiting_on_whom.insert(acting.begin(), acting.end());
+    scrubber.waiting_on = acting.size();
+    scrubber.waiting_on_whom.insert(acting.begin(), acting.end());
 
     // request maps from replicas
     for (unsigned i=1; i<acting.size(); i++) {
-      _request_scrub_map(acting[i], eversion_t());
+      _request_scrub_map_classic(acting[i], eversion_t());
     }
 
     // Unlocks and relocks...
-    primary_scrubmap = ScrubMap();
-    build_scrub_map(primary_scrubmap);
+    scrubber.primary_scrubmap = ScrubMap();
+    build_scrub_map(scrubber.primary_scrubmap);
 
-    if (scrub_epoch_start != info.history.same_interval_since) {
+    if (scrubber.epoch_start != info.history.same_interval_since) {
       dout(10) << "scrub  pg changed, aborting" << dendl;
       scrub_clear_state();
       scrub_unreserve_replicas();
-      unlock();
       return;
     }
 
-    --scrub_waiting_on;
-    scrub_waiting_on_whom.erase(osd->whoami);
+    --scrubber.waiting_on;
+    scrubber.waiting_on_whom.erase(osd->whoami);
 
-    if (scrub_waiting_on == 0) {
+    if (scrubber.waiting_on == 0) {
       // the replicas have completed their scrub map, so lock out writes
-      scrub_block_writes = true;
+      scrubber.block_writes = true;
     } else {
       dout(10) << "wait for replicas to build initial scrub map" << dendl;
-      unlock();
       return;
     }
 
     if (last_update_applied != info.last_update) {
       dout(10) << "wait for cleanup" << dendl;
-      unlock();
       return;
     }
 
-    // fall through if last_update_applied == info.last_update and scrub_waiting_on == 0
+    // fall through if last_update_applied == info.last_update and scrubber.waiting_on == 0
 
     // request incrementals from replicas
     scrub_gather_replica_maps();
-    ++scrub_waiting_on;
-    scrub_waiting_on_whom.insert(osd->whoami);
+    ++scrubber.waiting_on;
+    scrubber.waiting_on_whom.insert(osd->whoami);
   }
     
   dout(10) << "clean up scrub" << dendl;
   assert(last_update_applied == info.last_update);
 
-  finalizing_scrub = true;
+  scrubber.finalizing = true;
 
-  if (scrub_epoch_start != info.history.same_interval_since) {
+  if (scrubber.epoch_start != info.history.same_interval_since) {
     dout(10) << "scrub  pg changed, aborting" << dendl;
     scrub_clear_state();
     scrub_unreserve_replicas();
-    unlock();
     return;
   }
   
-  if (primary_scrubmap.valid_through != log.head) {
+  if (scrubber.primary_scrubmap.valid_through != log.head) {
     ScrubMap incr;
-    build_inc_scrub_map(incr, primary_scrubmap.valid_through);
-    primary_scrubmap.merge_incr(incr);
+    build_inc_scrub_map(incr, scrubber.primary_scrubmap.valid_through);
+    scrubber.primary_scrubmap.merge_incr(incr);
   }
   
-  --scrub_waiting_on;
-  scrub_waiting_on_whom.erase(osd->whoami);
-  if (scrub_waiting_on == 0) {
+  --scrubber.waiting_on;
+  scrubber.waiting_on_whom.erase(osd->whoami);
+  if (scrubber.waiting_on == 0) {
     assert(last_update_applied == info.last_update);
     osd->scrub_finalize_wq.queue(this);
   }
-  
-  unlock();
+}
+
+/*
+ * Chunky scrub scrubs objects one chunk at a time with writes blocked for that
+ * chunk.
+ *
+ * The object store is partitioned into chunks which end on hash boundaries. For
+ * each chunk, the following logic is performed:
+ *
+ *  (1) Block writes on the chunk
+ *  (2) Request maps from replicas
+ *  (3) Wait for pushes to be applied (after recovery)
+ *  (4) Wait for writes to flush on the chunk
+ *  (5) Wait for maps from replicas
+ *  (6) Compare / repair all scrub maps
+ *
+ * This logic is encoded in the very linear state machine:
+ *
+ *           +------------------+
+ *  _________v__________        |
+ * |                    |       |
+ * |      INACTIVE      |       |
+ * |____________________|       |
+ *           |                  |
+ *           |   +----------+   |
+ *  _________v___v______    |   |
+ * |                    |   |   |
+ * |      NEW_CHUNK     |   |   |
+ * |____________________|   |   |
+ *           |              |   |
+ *  _________v__________    |   |
+ * |                    |   |   |
+ * |     WAIT_PUSHES    |   |   |
+ * |____________________|   |   |
+ *           |              |   |
+ *  _________v__________    |   |
+ * |                    |   |   |
+ * |  WAIT_LAST_UPDATE  |   |   |
+ * |____________________|   |   |
+ *           |              |   |
+ *  _________v__________    |   |
+ * |                    |   |   |
+ * |      BUILD_MAP     |   |   |
+ * |____________________|   |   |
+ *           |              |   |
+ *  _________v__________    |   |
+ * |                    |   |   |
+ * |    WAIT_REPLICAS   |   |   |
+ * |____________________|   |   |
+ *           |              |   |
+ *  _________v__________    |   |
+ * |                    |   |   |
+ * |    COMPARE_MAPS    |   |   |
+ * |____________________|   |   |
+ *           |   |          |   |
+ *           |   +----------+   |
+ *  _________v__________        |
+ * |                    |       |
+ * |       FINISH       |       |
+ * |____________________|       |
+ *           |                  |
+ *           +------------------+
+ *
+ * The primary determines the last update from the subset by walking the log. If
+ * it sees a log entry pertaining to a file in the chunk, it tells the replicas
+ * to wait until that update is applied before building a scrub map. Both the
+ * primary and replicas will wait for any active pushes to be applied.
+ *
+ * In contrast to classic_scrub, chunky_scrub is entirely handled by scrub_wq.
+ *
+ * scrubber.state encodes the current state of the scrub (refer to state diagram
+ * for details).
+ */
+void PG::chunky_scrub() {
+  // check for map changes
+  if (scrubber.is_chunky_scrub_active()) {
+    if (scrubber.epoch_start != info.history.same_interval_since) {
+      dout(10) << "scrub  pg changed, aborting" << dendl;
+      scrub_clear_state();
+      scrub_unreserve_replicas();
+      return;
+    }
+  }
+
+  bool done = false;
+  int ret;
+
+  while (!done) {
+    dout(20) << "scrub state " << Scrubber::state_string(scrubber.state) << dendl;
+
+    switch (scrubber.state) {
+      case PG::Scrubber::INACTIVE:
+        dout(10) << "scrub start" << dendl;
+
+        update_stats();
+        scrubber.epoch_start = info.history.same_interval_since;
+        scrubber.active = true;
+
+        osd->sched_scrub_lock.Lock();
+        if (scrubber.reserved) {
+          --(osd->scrubs_pending);
+          assert(osd->scrubs_pending >= 0);
+          scrubber.reserved = false;
+          scrubber.reserved_peers.clear();
+        }
+        ++(osd->scrubs_active);
+        osd->sched_scrub_lock.Unlock();
+
+        scrubber.start = hobject_t();
+        scrubber.state = PG::Scrubber::NEW_CHUNK;
+
+        break;
+
+      case PG::Scrubber::NEW_CHUNK:
+        scrubber.primary_scrubmap = ScrubMap();
+        scrubber.received_maps.clear();
+
+        {
+
+          // get the start and end of our scrub chunk
+          //
+          // start and end need to lie on a hash boundary. We test for this by
+          // requesting a list and searching backward from the end looking for a
+          // boundary. If there's no boundary, we request a list after the first
+          // list, and so forth.
+
+          bool boundary_found = false;
+          hobject_t start = scrubber.start;
+          while (!boundary_found) {
+            vector<hobject_t> objects;
+            ret = osd->store->collection_list_partial(coll, start,
+                                                      5, 5, 0,
+                                                      &objects, &scrubber.end);
+            assert(ret >= 0);
+
+            // in case we don't find a boundary: start again at the end
+            start = scrubber.end;
+
+            // special case: reached end of file store, implicitly a boundary
+            if (objects.size() == 0) {
+              break;
+            }
+
+            // search backward from the end looking for a boundary
+            objects.push_back(scrubber.end);
+            while (!boundary_found && objects.size() > 1) {
+              hobject_t end = objects.back();
+              objects.pop_back();
+
+              if (objects.back().get_filestore_key() != end.get_filestore_key()) {
+                scrubber.end = end;
+                boundary_found = true;
+              }
+            }
+          }
+        }
+
+        scrubber.block_writes = true;
+
+        // walk the log to find the latest update that affects our chunk
+        scrubber.subset_last_update = eversion_t();
+        for (list<pg_log_entry_t>::iterator p = log.log.begin();
+             p != log.log.end();
+             ++p) {
+          if (p->soid >= scrubber.start && p->soid < scrubber.end)
+            scrubber.subset_last_update = p->version;
+        }
+
+        // ask replicas to wait until last_update_applied >= scrubber.subset_last_update and then scan
+        scrubber.waiting_on_whom.insert(osd->whoami);
+        ++scrubber.waiting_on;
+
+        // request maps from replicas
+        for (unsigned i=1; i<acting.size(); i++) {
+          _request_scrub_map(acting[i], scrubber.subset_last_update,
+                             scrubber.start, scrubber.end, scrubber.deep);
+          scrubber.waiting_on_whom.insert(acting[i]);
+          ++scrubber.waiting_on;
+        }
+
+        scrubber.state = PG::Scrubber::WAIT_PUSHES;
+
+        break;
+
+      case PG::Scrubber::WAIT_PUSHES:
+        if (active_pushes == 0) {
+          scrubber.state = PG::Scrubber::WAIT_LAST_UPDATE;
+        } else {
+          dout(15) << "wait for pushes to apply" << dendl;
+          done = true;
+        }
+        break;
+
+      case PG::Scrubber::WAIT_LAST_UPDATE:
+        if (last_update_applied >= scrubber.subset_last_update) {
+          scrubber.state = PG::Scrubber::BUILD_MAP;
+        } else {
+          // will be requeued by op_applied
+          dout(15) << "wait for writes to flush" << dendl;
+          done = true;
+        }
+        break;
+
+      case PG::Scrubber::BUILD_MAP:
+        assert(last_update_applied >= scrubber.subset_last_update);
+
+        // build my own scrub map
+        ret = build_scrub_map_chunk(scrubber.primary_scrubmap,
+                                    scrubber.start, scrubber.end,
+                                    scrubber.deep);
+        if (ret < 0) {
+          dout(5) << "error building scrub map: " << ret << ", aborting" << dendl;
+          scrub_clear_state();
+          scrub_unreserve_replicas();
+          return;
+        }
+
+        --scrubber.waiting_on;
+        scrubber.waiting_on_whom.erase(osd->whoami);
+
+        scrubber.state = PG::Scrubber::WAIT_REPLICAS;
+        break;
+
+      case PG::Scrubber::WAIT_REPLICAS:
+        if (scrubber.waiting_on > 0) {
+          // will be requeued by sub_op_scrub_map
+          dout(10) << "wait for replicas to build scrub map" << dendl;
+          done = true;
+        } else {
+          scrubber.state = PG::Scrubber::COMPARE_MAPS;
+        }
+        break;
+
+      case PG::Scrubber::COMPARE_MAPS:
+        assert(last_update_applied >= scrubber.subset_last_update);
+        assert(scrubber.waiting_on == 0);
+
+        scrub_compare_maps();
+        scrubber.block_writes = false;
+
+        // requeue the writes from the chunk that just finished
+        requeue_ops(waiting_for_active);
+
+        if (scrubber.end < hobject_t::get_max()) {
+          // schedule another leg of the scrub
+          scrubber.start = scrubber.end;
+
+          scrubber.state = PG::Scrubber::NEW_CHUNK;
+          osd->scrub_wq.queue(this);
+          done = true;
+        } else {
+          scrubber.state = PG::Scrubber::FINISH;
+        }
+
+        break;
+
+      case PG::Scrubber::FINISH:
+        scrub_finish();
+        scrubber.state = PG::Scrubber::INACTIVE;
+        done = true;
+
+        break;
+
+      default:
+        assert(0);
+    }
+  }
 }
 
 void PG::scrub_clear_state()
@@ -3130,42 +3751,42 @@ void PG::scrub_clear_state()
   assert(_lock.is_locked());
   state_clear(PG_STATE_SCRUBBING);
   state_clear(PG_STATE_REPAIR);
+  state_clear(PG_STATE_DEEP_SCRUB);
   update_stats();
 
   // active -> nothing.
   osd->dec_scrubs_active();
 
-  osd->requeue_ops(this, waiting_for_active);
+  requeue_ops(waiting_for_active);
 
-  finalizing_scrub = false;
-  scrub_block_writes = false;
-  scrub_active = false;
-  scrub_waiting_on = 0;
-  scrub_waiting_on_whom.clear();
-  if (active_rep_scrub) {
-    active_rep_scrub->put();
-    active_rep_scrub = NULL;
+  if (scrubber.queue_snap_trim) {
+    dout(10) << "scrub finished, requeuing snap_trimmer" << dendl;
+    queue_snap_trim();
   }
-  scrub_received_maps.clear();
+
+  scrubber.reset();
+
+  // type-specific state clear
+  _scrub_clear_state();
 }
 
 bool PG::scrub_gather_replica_maps() {
-  assert(scrub_waiting_on == 0);
+  assert(scrubber.waiting_on == 0);
   assert(_lock.is_locked());
 
-  for (map<int,ScrubMap>::iterator p = scrub_received_maps.begin();
-       p != scrub_received_maps.end();
+  for (map<int,ScrubMap>::iterator p = scrubber.received_maps.begin();
+       p != scrubber.received_maps.end();
        p++) {
     
-    if (scrub_received_maps[p->first].valid_through != log.head) {
-      scrub_waiting_on++;
-      scrub_waiting_on_whom.insert(p->first);
+    if (scrubber.received_maps[p->first].valid_through != log.head) {
+      scrubber.waiting_on++;
+      scrubber.waiting_on_whom.insert(p->first);
       // Need to request another incremental map
-      _request_scrub_map(p->first, p->second.valid_through);
+      _request_scrub_map_classic(p->first, p->second.valid_through);
     }
   }
   
-  if (scrub_waiting_on > 0) {
+  if (scrubber.waiting_on > 0) {
     return false;
   } else {
     return true;
@@ -3181,6 +3802,16 @@ bool PG::_compare_scrub_objects(ScrubMap::object &auth,
     ok = false;
     errorstream << "size " << candidate.size 
 		<< " != known size " << auth.size;
+  }
+  if (auth.digest_present && candidate.digest_present) {
+    if (auth.digest != candidate.digest) {
+      if (!ok)
+        errorstream << ", ";
+      ok = false;
+
+      errorstream << "digest " << candidate.digest
+                  << " != known digest " << auth.digest;
+    }
   }
   for (map<string,bufferptr>::const_iterator i = auth.attrs.begin();
        i != auth.attrs.end();
@@ -3246,6 +3877,7 @@ void PG::_compare_scrubmaps(const map<int,ScrubMap*> &maps,
 				      j->second->objects[*k],
 				      ss)) {
 	    cur_inconsistent.insert(j->first);
+            ++scrubber.errors;
 	    errorstream << info.pgid << " osd." << acting[j->first]
 			<< ": soid " << *k << " " << ss.str() << std::endl;
 	  }
@@ -3257,6 +3889,7 @@ void PG::_compare_scrubmaps(const map<int,ScrubMap*> &maps,
 		    << " missing " << *k << std::endl;
       }
     }
+    assert(auth != maps.end());
     if (cur_missing.size()) {
       missing[*k] = cur_missing;
     }
@@ -3269,28 +3902,11 @@ void PG::_compare_scrubmaps(const map<int,ScrubMap*> &maps,
   }
 }
 
-void PG::scrub_finalize() {
-  lock();
-  assert(last_update_applied == info.last_update);
-
-  if (scrub_epoch_start != info.history.same_interval_since) {
-    dout(10) << "scrub  pg changed, aborting" << dendl;
-    scrub_clear_state();
-    scrub_unreserve_replicas();
-    unlock();
-    return;
-  }
-  
-  if (!scrub_gather_replica_maps()) {
-    dout(10) << "maps not yet up to date, sent out new requests" << dendl;
-    unlock();
-    return;
-  }
-
-  dout(10) << "scrub_finalize has maps, analyzing" << dendl;
-  int errors = 0, fixed = 0;
+void PG::scrub_compare_maps() {
+  dout(10) << "scrub_compare_maps has maps, analyzing" << dendl;
   bool repair = state_test(PG_STATE_REPAIR);
-  const char *mode = repair ? "repair":"scrub";
+  bool deep_scrub = state_test(PG_STATE_DEEP_SCRUB);
+  const char *mode = (repair ? "repair": (deep_scrub ? "deep-scrub" : "scrub"));
   if (acting.size() > 1) {
     dout(10) << "scrub  comparing replica scrub maps" << dendl;
 
@@ -3305,12 +3921,12 @@ void PG::scrub_finalize() {
     map<int,ScrubMap *> maps;
 
     dout(2) << "scrub   osd." << acting[0] << " has " 
-	    << primary_scrubmap.objects.size() << " items" << dendl;
-    maps[0] = &primary_scrubmap;
+	    << scrubber.primary_scrubmap.objects.size() << " items" << dendl;
+    maps[0] = &scrubber.primary_scrubmap;
     for (unsigned i=1; i<acting.size(); i++) {
       dout(2) << "scrub   osd." << acting[i] << " has " 
-	      << scrub_received_maps[acting[i]].objects.size() << " items" << dendl;
-      maps[i] = &scrub_received_maps[acting[i]];
+	      << scrubber.received_maps[acting[i]].objects.size() << " items" << dendl;
+      maps[i] = &scrubber.received_maps[acting[i]];
     }
 
     _compare_scrubmaps(maps, missing, inconsistent, authoritative, ss);
@@ -3346,6 +3962,7 @@ void PG::scrub_finalize() {
 			    &maps[i->second]->objects[i->first],
 			    acting[*j],
 			    acting[i->second]);
+              ++scrubber.fixed;
 	    }
 	  }
 
@@ -3355,37 +3972,82 @@ void PG::scrub_finalize() {
   }
 
   // ok, do the pg-type specific scrubbing
-  _scrub(primary_scrubmap, errors, fixed);
+  _scrub(scrubber.primary_scrubmap);
+}
+
+void PG::scrub_finalize() {
+  lock();
+  if (deleting) {
+    unlock();
+    return;
+  }
+
+  assert(last_update_applied == info.last_update);
+
+  if (scrubber.epoch_start != info.history.same_interval_since) {
+    dout(10) << "scrub  pg changed, aborting" << dendl;
+    scrub_clear_state();
+    scrub_unreserve_replicas();
+    unlock();
+    return;
+  }
+
+  if (!scrub_gather_replica_maps()) {
+    dout(10) << "maps not yet up to date, sent out new requests" << dendl;
+    unlock();
+    return;
+  }
+
+  scrub_compare_maps();
+
+  scrub_finish();
+
+  dout(10) << "scrub done" << dendl;
+  unlock();
+}
+
+// the part that actually finalizes a scrub
+void PG::scrub_finish() {
+  bool repair = state_test(PG_STATE_REPAIR);
+  bool deep_scrub = state_test(PG_STATE_DEEP_SCRUB);
+  const char *mode = (repair ? "repair": (deep_scrub ? "deep-scrub" : "scrub"));
+
+  // type-specific finish (can tally more errors)
+  _scrub_finish();
+
+  if (scrubber.errors == 0 || (repair && (scrubber.errors - scrubber.fixed) == 0))
+    state_clear(PG_STATE_INCONSISTENT);
 
   {
     stringstream oss;
     oss << info.pgid << " " << mode << " ";
-    if (errors)
-      oss << errors << " errors";
+    if (scrubber.errors)
+      oss << scrubber.errors << " errors";
     else
       oss << "ok";
     if (repair)
-      oss << ", " << fixed << " fixed";
+      oss << ", " << scrubber.fixed << " fixed";
     oss << "\n";
-    if (errors)
+    if (scrubber.errors)
       osd->clog.error(oss);
     else
       osd->clog.info(oss);
   }
 
-  if (errors == 0 || (repair && (errors - fixed) == 0))
-    state_clear(PG_STATE_INCONSISTENT);
-
   // finish up
   osd->unreg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
   info.history.last_scrub = info.last_update;
   info.history.last_scrub_stamp = ceph_clock_now(g_ceph_context);
+  if (scrubber.deep) {
+    info.history.last_deep_scrub = info.last_update;
+    info.history.last_deep_scrub_stamp = ceph_clock_now(g_ceph_context);
+  }
   osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
 
   {
     ObjectStore::Transaction *t = new ObjectStore::Transaction;
     write_info(*t);
-    int tr = osd->store->queue_transaction(&osr, t);
+    int tr = osd->store->queue_transaction(osr.get(), t);
     assert(tr == 0);
   }
 
@@ -3395,9 +4057,6 @@ void PG::scrub_finalize() {
   if (is_active() && is_primary()) {
     share_pg_info();
   }
-
-  dout(10) << "scrub done" << dendl;
-  unlock();
 }
 
 void PG::share_pg_info()
@@ -3408,7 +4067,13 @@ void PG::share_pg_info()
   for (unsigned i=1; i<acting.size(); i++) {
     int peer = acting[i];
     MOSDPGInfo *m = new MOSDPGInfo(get_osdmap()->get_epoch());
-    m->pg_list.push_back(make_pair(info, pg_interval_map_t()));
+    m->pg_list.push_back(
+      make_pair(
+	pg_notify_t(
+	  get_osdmap()->get_epoch(),
+	  get_osdmap()->get_epoch(),
+	  info),
+	pg_interval_map_t()));
     osd->cluster_messenger->send_message(m, get_osdmap()->get_cluster_inst(peer));
   }
 }
@@ -3445,6 +4110,25 @@ void PG::share_pg_log()
   }
 }
 
+void PG::update_history_from_master(pg_history_t new_history)
+{
+  osd->unreg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
+  info.history.merge(new_history);
+  osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
+}
+
+void PG::fulfill_info(int from, const pg_query_t &query, 
+		      pair<int, pg_info_t> &notify_info)
+{
+  assert(!acting.empty());
+  assert(from == acting[0]);
+  assert(query.type == pg_query_t::INFO);
+
+  // info
+  dout(10) << "sending info" << dendl;
+  notify_info = make_pair(from, info);
+}
+
 void PG::fulfill_log(int from, const pg_query_t &query, epoch_t query_epoch)
 {
   assert(!acting.empty());
@@ -3474,7 +4158,8 @@ void PG::fulfill_log(int from, const pg_query_t &query, epoch_t query_epoch)
 
   dout(10) << " sending " << mlog->log << " " << mlog->missing << dendl;
 
-  osd->_share_map_outgoing(get_osdmap()->get_cluster_inst(from));
+  osd->osd->_share_map_outgoing(get_osdmap()->get_cluster_inst(from),
+				get_osdmap());
   osd->cluster_messenger->send_message(mlog, 
 				       get_osdmap()->get_cluster_inst(from));
 }
@@ -3580,23 +4265,41 @@ bool PG::old_peering_msg(epoch_t reply_epoch, epoch_t query_epoch)
   return false;
 }
 
-
-void PG::on_removal()
-{
-  osd->recovery_wq.dequeue(this);
-  osd->scrub_wq.dequeue(this);
-  osd->scrub_finalize_wq.dequeue(this);
-  osd->snap_trim_wq.dequeue(this);
-  osd->remove_wq.dequeue(this);
-  osd->pg_stat_queue_dequeue(this);
-
-  remove_watchers_and_notifies();
-}
-
 void PG::set_last_peering_reset()
 {
   dout(20) << "set_last_peering_reset " << get_osdmap()->get_epoch() << dendl;
   last_peering_reset = get_osdmap()->get_epoch();
+}
+
+struct FlushState {
+  PG *pg;
+  epoch_t epoch;
+  FlushState(PG *pg, epoch_t epoch) : pg(pg), epoch(epoch) {
+    pg->get();
+  }
+  ~FlushState() {
+    pg->lock();
+    pg->queue_flushed(epoch);
+    pg->unlock();
+    pg->put();
+  }
+};
+typedef std::tr1::shared_ptr<FlushState> FlushStateRef;
+
+void PG::start_flush(ObjectStore::Transaction *t,
+		     list<Context *> *on_applied,
+		     list<Context *> *on_safe)
+{
+  // flush in progress ops
+  FlushStateRef flush_trigger(
+    new FlushState(this, get_osdmap()->get_epoch()));
+  t->nop();
+  flushed = false;
+  on_applied->push_back(new ContainerContext<FlushStateRef>(flush_trigger));
+  on_safe->push_back(new ContainerContext<FlushStateRef>(flush_trigger));
+  DeletingStateRef del = osd->deleting_pgs.lookup(info.pgid);
+  if (del)
+    del->register_on_delete(new ContainerContext<FlushStateRef>(flush_trigger));
 }
 
 /* Called before initializing peering during advance_map */
@@ -3684,13 +4387,8 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
   // pg->on_*
   on_change();
 
-  if (deleting) {
-    dout(10) << *this << " canceling deletion!" << dendl;
-    deleting = false;
-    osd->remove_wq.dequeue(this);
-    osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
-  }
-    
+  assert(!deleting);
+
   if (role != oldrole) {
     // old primary?
     if (oldrole == 0) {
@@ -3704,29 +4402,23 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
 	   it++)
 	ls.push_back(it->second);
       replay_queue.clear();
-      osd->requeue_ops(this, ls);
+      requeue_ops(ls);
     }
 
     on_role_change();
 
     // take active waiters
-    osd->requeue_ops(this, waiting_for_active);
+    requeue_ops(waiting_for_active);
 
-    // new primary?
-    if (role == 0) {
-      // i am new primary
-      state_clear(PG_STATE_STRAY);
-    } else {
-      // i am now replica|stray.  we need to send a notify.
-      state_set(PG_STATE_STRAY);
-    }
+    // should we tell the primary we are here?
+    send_notify = (role != 0);
       
   } else {
     // no role change.
     // did primary change?
     if (get_primary() != oldprimary) {    
       // we need to announce
-      state_set(PG_STATE_STRAY);
+      send_notify = true;
         
       dout(10) << *this << " " << oldacting << " -> " << acting 
 	       << ", acting primary " 
@@ -3744,7 +4436,7 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
     }
   }
   // make sure we clear out any pg_temp change requests
-  osd->pg_temp_wanted.erase(info.pgid);
+  osd->remove_want_pg_temp(info.pgid);
   cancel_recovery();
 
   if (acting.empty() && up.size() && up[0] == osd->whoami) {
@@ -3756,12 +4448,6 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
 void PG::proc_primary_info(ObjectStore::Transaction &t, const pg_info_t &oinfo)
 {
   assert(!is_primary());
-  assert(is_stray() || is_active());
-
-  if (info.last_backfill.is_max()) {
-    info.stats = oinfo.stats;
-    dirty_info = true;
-  }
 
   osd->unreg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
   if (info.history.merge(oinfo.history))
@@ -3836,6 +4522,8 @@ ostream& operator<<(ostream& out, const PG& pg)
   }
 
   out << " " << pg_state_string(pg.get_state());
+  if (pg.should_send_notify())
+    out << " NOTIFY";
 
   //out << " (" << pg.log.tail << "," << pg.log.head << "]";
   if (pg.missing.num_missing()) {
@@ -3849,13 +4537,275 @@ ostream& operator<<(ostream& out, const PG& pg)
   if (pg.snap_trimq.size())
     out << " snaptrimq=" << pg.snap_trimq;
 
-  if (pg.deleting)
-    out << " DELETING";
   out << "]";
 
 
   return out;
 }
+
+bool PG::can_discard_op(OpRequestRef op)
+{
+  MOSDOp *m = (MOSDOp*)op->request;
+  if (OSD::op_is_discardable(m)) {
+    return true;
+  } else if (m->may_write() &&
+	     (!is_primary() ||
+	      !same_for_modify_since(m->get_map_epoch()))) {
+    osd->handle_misdirected_op(this, op);
+    return true;
+  } else if (m->may_read() &&
+	     !same_for_read_since(m->get_map_epoch())) {
+    osd->handle_misdirected_op(this, op);
+    return true;
+  } else if (is_replay()) {
+    if (m->get_version().version > 0) {
+      dout(7) << " queueing replay at " << m->get_version()
+	      << " for " << *m << dendl;
+      replay_queue[m->get_version()] = op;
+      op->mark_delayed();
+      return true;
+    }
+  }
+  return false;
+}
+
+bool PG::can_discard_subop(OpRequestRef op)
+{
+  MOSDSubOp *m = (MOSDSubOp *)op->request;
+  assert(m->get_header().type == MSG_OSD_SUBOP);
+
+  // same pg?
+  //  if pg changes _at all_, we reset and repeer!
+  if (old_peering_msg(m->map_epoch, m->map_epoch)) {
+    dout(10) << "handle_sub_op pg changed " << info.history
+	     << " after " << m->map_epoch
+	     << ", dropping" << dendl;
+    return true;
+  }
+  return false;
+}
+
+bool PG::can_discard_scan(OpRequestRef op)
+{
+  MOSDPGScan *m = (MOSDPGScan *)op->request;
+  assert(m->get_header().type == MSG_OSD_PG_SCAN);
+
+  if (old_peering_msg(m->map_epoch, m->query_epoch)) {
+    dout(10) << " got old scan, ignoring" << dendl;
+    return true;
+  }
+  return false;
+}
+
+bool PG::can_discard_backfill(OpRequestRef op)
+{
+  MOSDPGBackfill *m = (MOSDPGBackfill *)op->request;
+  assert(m->get_header().type == MSG_OSD_PG_BACKFILL);
+
+  if (old_peering_msg(m->map_epoch, m->query_epoch)) {
+    dout(10) << " got old backfill, ignoring" << dendl;
+    return true;
+  }
+
+  return false;
+
+}
+
+bool PG::can_discard_request(OpRequestRef op)
+{
+  switch (op->request->get_type()) {
+  case CEPH_MSG_OSD_OP:
+    return can_discard_op(op);
+  case MSG_OSD_SUBOP:
+    return can_discard_subop(op);
+  case MSG_OSD_SUBOPREPLY:
+    return false;
+  case MSG_OSD_PG_SCAN:
+    return can_discard_scan(op);
+
+  case MSG_OSD_PG_BACKFILL:
+    return can_discard_backfill(op);
+  }
+  return true;
+}
+
+bool PG::must_delay_request(OpRequestRef op)
+{
+  switch (op->request->get_type()) {
+  case CEPH_MSG_OSD_OP:
+    return !require_same_or_newer_map(
+      static_cast<MOSDOp*>(op->request)->get_map_epoch());
+
+  case MSG_OSD_SUBOP:
+    return !require_same_or_newer_map(
+      static_cast<MOSDSubOp*>(op->request)->map_epoch);
+
+  case MSG_OSD_SUBOPREPLY:
+    return !require_same_or_newer_map(
+      static_cast<MOSDSubOpReply*>(op->request)->map_epoch);
+
+  case MSG_OSD_PG_SCAN:
+    return !require_same_or_newer_map(
+      static_cast<MOSDPGScan*>(op->request)->map_epoch);
+
+  case MSG_OSD_PG_BACKFILL:
+    return !require_same_or_newer_map(
+      static_cast<MOSDPGBackfill*>(op->request)->map_epoch);
+  }
+  assert(0);
+  return false;
+}
+
+void PG::queue_op(OpRequestRef op)
+{
+  _qlock.Lock();
+  op_queue.push_back(op);
+  osd->queue_for_op(this);
+  _qlock.Unlock();
+}
+
+void PG::take_waiters()
+{
+  dout(10) << "take_waiters" << dendl;
+  requeue_ops(waiting_for_map);
+  for (list<CephPeeringEvtRef>::iterator i = peering_waiters.begin();
+       i != peering_waiters.end();
+       ++i) osd->queue_for_peering(this);
+  peering_queue.splice(peering_queue.begin(), peering_waiters,
+		       peering_waiters.begin(), peering_waiters.end());
+}
+
+void PG::handle_peering_event(CephPeeringEvtRef evt, RecoveryCtx *rctx)
+{
+  dout(10) << "handle_peering_event: " << evt->get_desc() << dendl;
+  if (!require_same_or_newer_map(evt->get_epoch_sent())) {
+    dout(10) << "deferring event " << evt->get_desc() << dendl;
+    peering_waiters.push_back(evt);
+    return;
+  }
+  if (old_peering_evt(evt))
+    return;
+  recovery_state.handle_event(evt, rctx);
+}
+
+void PG::queue_peering_event(CephPeeringEvtRef evt)
+{
+  if (old_peering_evt(evt))
+    return;
+  peering_queue.push_back(evt);
+  osd->queue_for_peering(this);
+}
+
+void PG::queue_notify(epoch_t msg_epoch,
+		      epoch_t query_epoch,
+		      int from, pg_notify_t& i)
+{
+  dout(10) << "notify " << i << " from osd." << from << dendl;
+  queue_peering_event(
+    CephPeeringEvtRef(new CephPeeringEvt(msg_epoch, query_epoch,
+					 MNotifyRec(from, i))));
+}
+
+void PG::queue_info(epoch_t msg_epoch,
+		     epoch_t query_epoch,
+		     int from, pg_info_t& i)
+{
+  dout(10) << "info " << i << " from osd." << from << dendl;
+  queue_peering_event(
+    CephPeeringEvtRef(new CephPeeringEvt(msg_epoch, query_epoch,
+					 MInfoRec(from, i, msg_epoch))));
+}
+
+void PG::queue_log(epoch_t msg_epoch,
+		   epoch_t query_epoch,
+		   int from,
+		   MOSDPGLog *msg)
+{
+  dout(10) << "log " << *msg << " from osd." << from << dendl;
+  queue_peering_event(
+    CephPeeringEvtRef(new CephPeeringEvt(msg_epoch, query_epoch,
+					 MLogRec(from, msg))));
+}
+
+void PG::queue_null(epoch_t msg_epoch,
+		    epoch_t query_epoch)
+{
+  dout(10) << "null" << dendl;
+  queue_peering_event(
+    CephPeeringEvtRef(new CephPeeringEvt(msg_epoch, query_epoch,
+					 NullEvt())));
+}
+
+void PG::queue_flushed(epoch_t e)
+{
+  dout(10) << "flushed" << dendl;
+  queue_peering_event(
+    CephPeeringEvtRef(new CephPeeringEvt(e, e,
+					 FlushedEvt())));
+}
+
+void PG::queue_query(epoch_t msg_epoch,
+		     epoch_t query_epoch,
+		     int from, const pg_query_t& q)
+{
+  dout(10) << "handle_query " << q << " from osd." << from << dendl;
+  queue_peering_event(
+    CephPeeringEvtRef(new CephPeeringEvt(msg_epoch, query_epoch,
+					 MQuery(from, q, query_epoch))));
+}
+
+void PG::handle_advance_map(OSDMapRef osdmap, OSDMapRef lastmap,
+			    vector<int>& newup, vector<int>& newacting,
+			    RecoveryCtx *rctx)
+{
+  assert(osdmap->get_epoch() == (lastmap->get_epoch() + 1));
+  assert(lastmap->get_epoch() == osdmap_ref->get_epoch());
+  assert(lastmap == osdmap_ref);
+  dout(10) << "handle_advance_map " << newup << "/" << newacting << dendl;
+  osdmap_ref = osdmap;
+  pool.update(osdmap);
+  AdvMap evt(osdmap, lastmap, newup, newacting);
+  recovery_state.handle_event(evt, rctx);
+}
+
+void PG::handle_activate_map(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_activate_map " << dendl;
+  ActMap evt;
+  recovery_state.handle_event(evt, rctx);
+}
+
+void PG::handle_recovery_complete(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_recovery_complete" << dendl;
+  RecoveryComplete evt;
+  recovery_state.handle_event(evt, rctx);
+}
+
+void PG::handle_loaded(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_loaded" << dendl;
+  Load evt;
+  recovery_state.handle_event(evt, rctx);
+}
+
+void PG::handle_create(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_create" << dendl;
+  Initialize evt;
+  recovery_state.handle_event(evt, rctx);
+  ActMap evt2;
+  recovery_state.handle_event(evt2, rctx);
+}
+
+void PG::handle_query_state(Formatter *f)
+{
+  dout(10) << "handle_query_state" << dendl;
+  QueryState q(f);
+  recovery_state.handle_event(q, 0);
+}
+
+
 
 std::ostream& operator<<(std::ostream& oss,
 			 const struct PG::PriorSet &prior)
@@ -3889,11 +4839,22 @@ PG::RecoveryState::Initial::Initial(my_context ctx)
   context< RecoveryMachine >().log_enter(state_name);
 }
 
+boost::statechart::result PG::RecoveryState::Initial::react(const Load& l)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+
+  // do we tell someone we're here?
+  pg->send_notify = (pg->role != 0);
+
+  return transit< Reset >();
+}
+
 boost::statechart::result PG::RecoveryState::Initial::react(const MNotifyRec& notify)
 {
   PG *pg = context< RecoveryMachine >().pg;
-  pg->proc_replica_info(notify.from, notify.info);
+  pg->proc_replica_info(notify.from, notify.notify.info);
   pg->update_heartbeat_peers();
+  pg->set_last_peering_reset();
   return transit< Primary >();
 }
 
@@ -3915,8 +4876,6 @@ boost::statechart::result PG::RecoveryState::Initial::react(const MLogRec& i)
 
 void PG::RecoveryState::Initial::exit()
 {
-  PG *pg = context< RecoveryMachine >().pg;
-  pg->set_last_peering_reset();
   context< RecoveryMachine >().log_exit(state_name, enter_time);
 }
 
@@ -3926,7 +4885,22 @@ PG::RecoveryState::Started::Started(my_context ctx)
 {
   state_name = "Started";
   context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->start_flush(
+    context< RecoveryMachine >().get_cur_transaction(),
+    context< RecoveryMachine >().get_on_applied_context_list(),
+    context< RecoveryMachine >().get_on_safe_context_list());
 }
+
+boost::statechart::result
+PG::RecoveryState::Started::react(const FlushedEvt&)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->flushed = true;
+  pg->requeue_ops(pg->waiting_for_active);
+  return discard_event();
+}
+
 
 boost::statechart::result PG::RecoveryState::Started::react(const AdvMap& advmap)
 {
@@ -3965,6 +4939,15 @@ PG::RecoveryState::Reset::Reset(my_context ctx)
   pg->set_last_peering_reset();
 }
 
+boost::statechart::result
+PG::RecoveryState::Reset::react(const FlushedEvt&)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->flushed = true;
+  pg->requeue_ops(pg->waiting_for_active);
+  return discard_event();
+}
+
 boost::statechart::result PG::RecoveryState::Reset::react(const AdvMap& advmap)
 {
   PG *pg = context< RecoveryMachine >().pg;
@@ -3986,12 +4969,16 @@ boost::statechart::result PG::RecoveryState::Reset::react(const AdvMap& advmap)
 boost::statechart::result PG::RecoveryState::Reset::react(const ActMap&)
 {
   PG *pg = context< RecoveryMachine >().pg;
-  if (pg->is_stray() && pg->get_primary() >= 0) {
+  if (pg->should_send_notify() && pg->get_primary() >= 0) {
     context< RecoveryMachine >().send_notify(pg->get_primary(),
-					     pg->info, pg->past_intervals);
+					     pg_notify_t(pg->get_osdmap()->get_epoch(),
+							 pg->get_osdmap()->get_epoch(),
+							 pg->info),
+					     pg->past_intervals);
   }
 
   pg->update_heartbeat_peers();
+  pg->take_waiters();
 
   return transit< Started >();
 }
@@ -4045,11 +5032,11 @@ boost::statechart::result PG::RecoveryState::Primary::react(const MNotifyRec& no
   dout(7) << "handle_pg_notify from osd." << notevt.from << dendl;
   PG *pg = context< RecoveryMachine >().pg;
   if (pg->peer_info.count(notevt.from) &&
-      pg->peer_info[notevt.from].last_update == notevt.info.last_update) {
-    dout(10) << *pg << " got dup osd." << notevt.from << " info " << notevt.info
+      pg->peer_info[notevt.from].last_update == notevt.notify.info.last_update) {
+    dout(10) << *pg << " got dup osd." << notevt.from << " info " << notevt.notify.info
 	     << ", identical to ours" << dendl;
   } else {
-    pg->proc_replica_info(notevt.from, notevt.info);
+    pg->proc_replica_info(notevt.from, notevt.notify.info);
   }
   return discard_event();
 }
@@ -4059,6 +5046,7 @@ boost::statechart::result PG::RecoveryState::Primary::react(const ActMap&)
   dout(7) << "handle ActMap primary" << dendl;
   PG *pg = context< RecoveryMachine >().pg;
   pg->update_stats();
+  pg->take_waiters();
   return discard_event();
 }
 
@@ -4069,7 +5057,7 @@ void PG::RecoveryState::Primary::exit()
 
 /*---------Peering--------*/
 PG::RecoveryState::Peering::Peering(my_context ctx)
-  : my_base(ctx)
+  : my_base(ctx), flushed(false)
 {
   state_name = "Started/Primary/Peering";
   context< RecoveryMachine >().log_enter(state_name);
@@ -4079,7 +5067,7 @@ PG::RecoveryState::Peering::Peering(my_context ctx)
   assert(!pg->is_peering());
   assert(pg->is_primary());
   pg->state_set(PG_STATE_PEERING);
-} 
+}
 
 boost::statechart::result PG::RecoveryState::Peering::react(const AdvMap& advmap) 
 {
@@ -4152,6 +5140,215 @@ void PG::RecoveryState::Peering::exit()
   pg->clear_probe_targets();
 }
 
+/*------Backfilling-------*/
+PG::RecoveryState::Backfilling::Backfilling(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/Backfilling";
+  context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->backfill_reserved = true;
+  pg->osd->queue_for_recovery(pg);
+  pg->state_set(PG_STATE_BACKFILL);
+}
+
+void PG::RecoveryState::Backfilling::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->backfill_reserved = false;
+  pg->backfill_reserving = false;
+  pg->osd->local_reserver.cancel_reservation(pg->info.pgid);
+  pg->state_clear(PG_STATE_BACKFILL);
+}
+
+template <class EVT>
+struct QueuePeeringEvt : Context {
+  boost::intrusive_ptr<PG> pg;
+  epoch_t epoch;
+  EVT evt;
+  QueuePeeringEvt(PG *pg, epoch_t epoch, EVT evt) :
+    pg(pg), epoch(epoch), evt(evt) {}
+  void finish(int r) {
+    pg->lock();
+    pg->queue_peering_event(PG::CephPeeringEvtRef(
+	new PG::CephPeeringEvt(
+	  epoch,
+	  epoch,
+	  evt)));
+    pg->unlock();
+  }
+};
+
+/*--WaitRemoteBackfillReserved--*/
+
+PG::RecoveryState::WaitRemoteBackfillReserved::WaitRemoteBackfillReserved(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/WaitRemoteBackfillReserved";
+  context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+  Connection *con =
+    pg->osd->cluster_messenger->get_connection(
+      pg->get_osdmap()->get_cluster_inst(pg->backfill_target));
+  if ((con->features & CEPH_FEATURE_BACKFILL_RESERVATION)) {
+    pg->osd->cluster_messenger->send_message(
+      new MBackfillReserve(
+	MBackfillReserve::REQUEST,
+	pg->info.pgid,
+	pg->get_osdmap()->get_epoch()),
+      pg->get_osdmap()->get_cluster_inst(pg->backfill_target));
+  } else {
+    post_event(RemoteBackfillReserved());
+  }
+}
+
+void PG::RecoveryState::WaitRemoteBackfillReserved::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+boost::statechart::result
+PG::RecoveryState::WaitRemoteBackfillReserved::react(const RemoteBackfillReserved &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->state_clear(PG_STATE_BACKFILL_TOOFULL);
+  return transit<Backfilling>();
+}
+
+boost::statechart::result
+PG::RecoveryState::WaitRemoteBackfillReserved::react(const RemoteReservationRejected &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->local_reserver.cancel_reservation(pg->info.pgid);
+  pg->state_clear(PG_STATE_BACKFILL_WAIT);
+  pg->state_set(PG_STATE_BACKFILL_TOOFULL);
+
+  Mutex::Locker lock(pg->osd->backfill_request_lock);
+  pg->osd->backfill_request_timer.add_event_after(
+    g_conf->osd_backfill_retry_interval,
+    new QueuePeeringEvt<RequestBackfill>(
+      pg, pg->get_osdmap()->get_epoch(),
+      RequestBackfill()));
+
+  return transit<NotBackfilling>();
+}
+
+/*--WaitLocalBackfillReserved--*/
+PG::RecoveryState::WaitLocalBackfillReserved::WaitLocalBackfillReserved(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/WaitLocalBackfillReserved";
+  context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->local_reserver.request_reservation(
+    pg->info.pgid,
+    new QueuePeeringEvt<LocalBackfillReserved>(
+      pg, pg->get_osdmap()->get_epoch(),
+      LocalBackfillReserved()));
+}
+
+void PG::RecoveryState::WaitLocalBackfillReserved::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*----NotBackfilling------*/
+PG::RecoveryState::NotBackfilling::NotBackfilling(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/NotBackfilling";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+void PG::RecoveryState::NotBackfilling::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*---RepNotBackfilling----*/
+PG::RecoveryState::RepNotBackfilling::RepNotBackfilling(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/RepNotBackfilling";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+void PG::RecoveryState::RepNotBackfilling::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*-RepWaitBackfillReserved*/
+PG::RecoveryState::RepWaitBackfillReserved::RepWaitBackfillReserved(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/RepWaitBackfillReserved";
+  context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+
+  int64_t kb      = pg->osd->osd->osd_stat.kb,
+          kb_used = pg->osd->osd->osd_stat.kb_used;
+  int64_t max = kb * g_conf->osd_backfill_full_ratio;
+  if (kb_used >= max) {
+    dout(10) << "backfill reservation rejected: kb used >= max: "
+             << kb_used << " >= " << max << dendl;
+    post_event(RemoteReservationRejected());
+  } else {
+    pg->osd->remote_reserver.request_reservation(
+      pg->info.pgid,
+      new QueuePeeringEvt<RemoteBackfillReserved>(
+        pg, pg->get_osdmap()->get_epoch(),
+        RemoteBackfillReserved()));
+  }
+}
+
+void PG::RecoveryState::RepWaitBackfillReserved::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+boost::statechart::result
+PG::RecoveryState::RepWaitBackfillReserved::react(const RemoteBackfillReserved &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->cluster_messenger->send_message(
+    new MBackfillReserve(
+      MBackfillReserve::GRANT,
+      pg->info.pgid,
+      pg->get_osdmap()->get_epoch()),
+    pg->get_osdmap()->get_cluster_inst(pg->acting[0]));
+  return transit<RepBackfilling>();
+}
+
+boost::statechart::result
+PG::RecoveryState::RepWaitBackfillReserved::react(const RemoteReservationRejected &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->cluster_messenger->send_message(
+    new MBackfillReserve(
+      MBackfillReserve::REJECT,
+      pg->info.pgid,
+      pg->get_osdmap()->get_epoch()),
+    pg->get_osdmap()->get_cluster_inst(pg->acting[0]));
+  return transit<RepNotBackfilling>();
+}
+
+/*---RepBackfilling-------*/
+PG::RecoveryState::RepBackfilling::RepBackfilling(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/RepBackfilling";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+void PG::RecoveryState::RepBackfilling::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->remote_reserver.cancel_reservation(pg->info.pgid);
+}
+
 /*---------Active---------*/
 PG::RecoveryState::Active::Active(my_context ctx)
   : my_base(ctx)
@@ -4160,10 +5357,13 @@ PG::RecoveryState::Active::Active(my_context ctx)
   context< RecoveryMachine >().log_enter(state_name);
 
   PG *pg = context< RecoveryMachine >().pg;
+  assert(!pg->backfill_reserving);
+  assert(!pg->backfill_reserved);
   assert(pg->is_primary());
   dout(10) << "In Active, about to call activate" << dendl;
   pg->activate(*context< RecoveryMachine >().get_cur_transaction(),
-	       *context< RecoveryMachine >().get_context_list(),
+	       pg->get_osdmap()->get_epoch(),
+	       *context< RecoveryMachine >().get_on_safe_context_list(),
 	       *context< RecoveryMachine >().get_query_map(),
 	       context< RecoveryMachine >().get_info_map());
   assert(pg->is_active());
@@ -4174,10 +5374,21 @@ boost::statechart::result PG::RecoveryState::Active::react(const AdvMap& advmap)
 {
   PG *pg = context< RecoveryMachine >().pg;
   dout(10) << "Active advmap" << dendl;
-  if (!pg->pool->newly_removed_snaps.empty()) {
-    pg->snap_trimq.union_of(pg->pool->newly_removed_snaps);
+  if (!pg->pool.newly_removed_snaps.empty()) {
+    pg->snap_trimq.union_of(pg->pool.newly_removed_snaps);
     dout(10) << *pg << " snap_trimq now " << pg->snap_trimq << dendl;
     pg->dirty_info = true;
+  }
+  pg->check_recovery_sources(pg->get_osdmap());
+
+  for (vector<int>::iterator p = pg->want_acting.begin();
+       p != pg->want_acting.end(); ++p) {
+    if (!advmap.osdmap->is_up(*p)) {
+      assert((std::find(pg->acting.begin(), pg->acting.end(), *p) !=
+	      pg->acting.end()) ||
+	     (std::find(pg->up.begin(), pg->up.end(), *p) !=
+	      pg->up.end()));
+    }
   }
   return forward_event();
 }
@@ -4189,8 +5400,7 @@ boost::statechart::result PG::RecoveryState::Active::react(const ActMap&)
   assert(pg->is_active());
   assert(pg->is_primary());
 
-  if (pg->check_recovery_sources(pg->get_osdmap()) &&
-      pg->have_unfound()) {
+  if (pg->have_unfound()) {
     // object may have become unfound
     pg->discover_all_missing(*context< RecoveryMachine >().get_query_map());
   }
@@ -4215,6 +5425,10 @@ boost::statechart::result PG::RecoveryState::Active::react(const ActMap&)
     pg->queue_snap_trim();
   }
 
+  if (!pg->is_clean() &&
+      !pg->get_osdmap()->test_flag(CEPH_OSDMAP_NOBACKFILL)) {
+    pg->osd->queue_for_recovery(pg);
+  }
   return forward_event();
 }
 
@@ -4235,7 +5449,7 @@ boost::statechart::result PG::RecoveryState::Active::react(const MNotifyRec& not
     dout(10) << "Active: got notify from " << notevt.from 
 	     << ", calling proc_replica_info and discover_all_missing"
 	     << dendl;
-    pg->proc_replica_info(notevt.from, notevt.info);
+    pg->proc_replica_info(notevt.from, notevt.notify.info);
     if (pg->have_unfound()) {
       pg->discover_all_missing(*context< RecoveryMachine >().get_query_map());
     }
@@ -4286,7 +5500,8 @@ boost::statechart::result PG::RecoveryState::Active::react(const RecoveryComplet
 
   int newest_update_osd;
 
-  pg->state_clear(PG_STATE_BACKFILL);
+  pg->state_clear(PG_STATE_BACKFILL_TOOFULL);
+  pg->state_clear(PG_STATE_BACKFILL_WAIT);
   pg->state_clear(PG_STATE_RECOVERING);
 
   // if we finished backfill, all acting are active; recheck if
@@ -4298,13 +5513,12 @@ boost::statechart::result PG::RecoveryState::Active::react(const RecoveryComplet
   if (pg->acting != pg->up &&
       !pg->choose_acting(newest_update_osd)) {
     assert(pg->want_acting.size());
-    post_event(NeedActingChange());
     return discard_event();
   }
 
   assert(!pg->needs_recovery());
   pg->finish_recovery(*context< RecoveryMachine >().get_cur_transaction(),
-		      *context< RecoveryMachine >().get_context_list());
+		      *context< RecoveryMachine >().get_on_safe_context_list());
   return discard_event();
 }
 
@@ -4336,18 +5550,23 @@ boost::statechart::result PG::RecoveryState::Active::react(const QueryState& q)
     }
     q.f->close_section();
   }
+  {
+    q.f->open_object_section("recovery_progress");
+    pg->dump_recovery_info(q.f);
+    q.f->close_section();
+  }
 
   {
     q.f->open_object_section("scrub");
-    q.f->dump_stream("scrub_epoch_start") << pg->scrub_epoch_start;
-    q.f->dump_int("scrub_active", pg->scrub_active);
-    q.f->dump_int("scrub_block_writes", pg->scrub_block_writes);
-    q.f->dump_int("finalizing_scrub", pg->finalizing_scrub);
-    q.f->dump_int("scrub_waiting_on", pg->scrub_waiting_on);
+    q.f->dump_stream("scrubber.epoch_start") << pg->scrubber.epoch_start;
+    q.f->dump_int("scrubber.active", pg->scrubber.active);
+    q.f->dump_int("scrubber.block_writes", pg->scrubber.block_writes);
+    q.f->dump_int("scrubber.finalizing", pg->scrubber.finalizing);
+    q.f->dump_int("scrubber.waiting_on", pg->scrubber.waiting_on);
     {
-      q.f->open_array_section("scrub_waiting_on_whom");
-      for (set<int>::iterator p = pg->scrub_waiting_on_whom.begin();
-	   p != pg->scrub_waiting_on_whom.end();
+      q.f->open_array_section("scrubber.waiting_on_whom");
+      for (set<int>::iterator p = pg->scrubber.waiting_on_whom.begin();
+	   p != pg->scrubber.waiting_on_whom.end();
 	   ++p) {
 	q.f->dump_int("osd", *p);
       }
@@ -4364,9 +5583,13 @@ void PG::RecoveryState::Active::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);
   PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->local_reserver.cancel_reservation(pg->info.pgid);
 
+  pg->backfill_reserved = false;
+  pg->backfill_reserving = false;
   pg->state_clear(PG_STATE_DEGRADED);
-  pg->state_clear(PG_STATE_BACKFILL);
+  pg->state_clear(PG_STATE_BACKFILL_TOOFULL);
+  pg->state_clear(PG_STATE_BACKFILL_WAIT);
   pg->state_clear(PG_STATE_REPLAY);
 }
 
@@ -4377,20 +5600,20 @@ PG::RecoveryState::ReplicaActive::ReplicaActive(my_context ctx)
   state_name = "Started/ReplicaActive";
 
   context< RecoveryMachine >().log_enter(state_name);
+}
+
+
+boost::statechart::result PG::RecoveryState::ReplicaActive::react(
+  const Activate& actevt) {
   dout(10) << "In ReplicaActive, about to call activate" << dendl;
   PG *pg = context< RecoveryMachine >().pg;
   map< int, map< pg_t, pg_query_t> > query_map;
-
-  // we are replica; use current epoch as last_peering_reset to ensure
-  // that our info is not ignored by the primary later.  otherwise,
-  // our last_peering_reset may be earlier than the primary's, and
-  // they will ignore our message.
-  pg->last_peering_reset = pg->get_osdmap()->get_epoch();
-
   pg->activate(*context< RecoveryMachine >().get_cur_transaction(),
-	       *context< RecoveryMachine >().get_context_list(),
+	       actevt.query_epoch,
+	       *context< RecoveryMachine >().get_on_safe_context_list(),
 	       query_map, NULL);
   dout(10) << "Activate Finished" << dendl;
+  return discard_event();
 }
 
 boost::statechart::result PG::RecoveryState::ReplicaActive::react(const MInfoRec& infoevt)
@@ -4404,12 +5627,10 @@ boost::statechart::result PG::RecoveryState::ReplicaActive::react(const MInfoRec
 boost::statechart::result PG::RecoveryState::ReplicaActive::react(const MLogRec& logevt)
 {
   PG *pg = context< RecoveryMachine >().pg;
-  MOSDPGLog *msg = logevt.msg;
   dout(10) << "received log from " << logevt.from << dendl;
   pg->merge_log(*context<RecoveryMachine>().get_cur_transaction(),
-		msg->info, msg->log, logevt.from);
+		logevt.msg->info, logevt.msg->log, logevt.from);
 
-  assert(pg->log.tail <= pg->info.last_complete);
   assert(pg->log.head == pg->info.last_update);
 
   return discard_event();
@@ -4418,10 +5639,14 @@ boost::statechart::result PG::RecoveryState::ReplicaActive::react(const MLogRec&
 boost::statechart::result PG::RecoveryState::ReplicaActive::react(const ActMap&)
 {
   PG *pg = context< RecoveryMachine >().pg;
-  if (pg->is_stray() && pg->get_primary() >= 0) {
+  if (pg->should_send_notify() && pg->get_primary() >= 0) {
     context< RecoveryMachine >().send_notify(pg->get_primary(),
-					     pg->info, pg->past_intervals);
+					     pg_notify_t(pg->get_osdmap()->get_epoch(),
+							 pg->get_osdmap()->get_epoch(),
+							 pg->info),
+					     pg->past_intervals);
   }
+  pg->take_waiters();
   return discard_event();
 }
 
@@ -4429,6 +5654,7 @@ boost::statechart::result PG::RecoveryState::ReplicaActive::react(const MQuery& 
 {
   PG *pg = context< RecoveryMachine >().pg;
   assert(query.query.type == pg_query_t::MISSING);
+  pg->update_history_from_master(query.query.history);
   pg->fulfill_log(query.from, query.query, query.query_epoch);
   return discard_event();
 }
@@ -4440,7 +5666,7 @@ boost::statechart::result PG::RecoveryState::ReplicaActive::react(const QuerySta
   q.f->open_object_section("state");
   q.f->dump_string("name", state_name);
   q.f->dump_stream("enter_time") << enter_time;
-  q.f->dump_int("finalizing_scrub", pg->finalizing_scrub);
+  q.f->dump_int("scrubber.finalizing", pg->scrubber.finalizing);
   q.f->close_section();
   return forward_event();
 }
@@ -4448,6 +5674,8 @@ boost::statechart::result PG::RecoveryState::ReplicaActive::react(const QuerySta
 void PG::RecoveryState::ReplicaActive::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->remote_reserver.cancel_reservation(pg->info.pgid);
 }
 
 /*-------Stray---*/
@@ -4465,7 +5693,7 @@ PG::RecoveryState::Stray::Stray(my_context ctx)
 boost::statechart::result PG::RecoveryState::Stray::react(const MLogRec& logevt)
 {
   PG *pg = context< RecoveryMachine >().pg;
-  MOSDPGLog *msg = logevt.msg;
+  MOSDPGLog *msg = logevt.msg.get();
   dout(10) << "got info+log from osd." << logevt.from << " " << msg->info << " " << msg->log << dendl;
 
   if (msg->info.last_backfill == hobject_t()) {
@@ -4475,6 +5703,8 @@ boost::statechart::result PG::RecoveryState::Stray::react(const MLogRec& logevt)
     pg->info = msg->info;
     pg->osd->reg_last_pg_scrub(pg->info.pgid,
 			       pg->info.history.last_scrub_stamp);
+    pg->dirty_info = true;
+    pg->dirty_log = true;
     pg->log.claim_log(msg->log);
     pg->missing.clear();
   } else {
@@ -4482,11 +5712,10 @@ boost::statechart::result PG::RecoveryState::Stray::react(const MLogRec& logevt)
 		  msg->info, msg->log, logevt.from);
   }
 
-  assert(pg->log.tail <= pg->info.last_complete);
   assert(pg->log.head == pg->info.last_update);
 
-  post_event(Activate());
-  return discard_event();
+  post_event(Activate(logevt.msg->get_epoch()));
+  return transit<ReplicaActive>();
 }
 
 boost::statechart::result PG::RecoveryState::Stray::react(const MInfoRec& infoevt)
@@ -4498,25 +5727,28 @@ boost::statechart::result PG::RecoveryState::Stray::react(const MInfoRec& infoev
     // rewind divergent log entries
     pg->rewind_divergent_log(*context< RecoveryMachine >().get_cur_transaction(),
 			     infoevt.info.last_update);
+    pg->info.stats = infoevt.info.stats;
   }
   
   assert(infoevt.info.last_update == pg->info.last_update);
-  assert(pg->log.tail <= pg->info.last_complete);
   assert(pg->log.head == pg->info.last_update);
 
-  post_event(Activate());
-  return discard_event();
+  post_event(Activate(infoevt.msg_epoch));
+  return transit<ReplicaActive>();
 }
 
 boost::statechart::result PG::RecoveryState::Stray::react(const MQuery& query)
 {
   PG *pg = context< RecoveryMachine >().pg;
   if (query.query.type == pg_query_t::INFO) {
-    dout(10) << "sending info to osd." << query.from << dendl;
-    assert(!pg->acting.empty());
-    assert(query.from == pg->acting[0]);
-    assert(query.query.type == pg_query_t::INFO);
-    context< RecoveryMachine >().send_notify(query.from, pg->info, pg->past_intervals);
+    pair<int, pg_info_t> notify_info;
+    pg->update_history_from_master(query.query.history);
+    pg->fulfill_info(query.from, query.query, notify_info);
+    context< RecoveryMachine >().send_notify(notify_info.first,
+					     pg_notify_t(query.query_epoch,
+							 pg->get_osdmap()->get_epoch(),
+							 notify_info.second),
+					     pg->past_intervals);
   } else {
     pg->fulfill_log(query.from, query.query, query.query_epoch);
   }
@@ -4526,10 +5758,14 @@ boost::statechart::result PG::RecoveryState::Stray::react(const MQuery& query)
 boost::statechart::result PG::RecoveryState::Stray::react(const ActMap&)
 {
   PG *pg = context< RecoveryMachine >().pg;
-  if (pg->is_stray() && pg->get_primary() >= 0) {
+  if (pg->should_send_notify() && pg->get_primary() >= 0) {
     context< RecoveryMachine >().send_notify(pg->get_primary(),
-					     pg->info, pg->past_intervals);
+					     pg_notify_t(pg->get_osdmap()->get_epoch(),
+							 pg->get_osdmap()->get_epoch(),
+							 pg->info),
+					     pg->past_intervals);
   }
+  pg->take_waiters();
   return discard_event();
 }
 
@@ -4551,9 +5787,6 @@ PG::RecoveryState::GetInfo::GetInfo(my_context ctx)
 
   if (!prior_set.get())
     pg->build_prior(prior_set);
-
-  if (pg->need_up_thru)
-    pg->osd->queue_want_up_thru(pg->info.history.same_interval_since);
 
   pg->update_stats();
 
@@ -4585,7 +5818,10 @@ void PG::RecoveryState::GetInfo::get_infos()
       dout(10) << " not querying info from down osd." << peer << dendl;
     } else {
       dout(10) << " querying info from osd." << peer << dendl;
-      context< RecoveryMachine >().send_query(peer, pg_query_t(pg_query_t::INFO, pg->info.history));
+      context< RecoveryMachine >().send_query(
+	peer, pg_query_t(pg_query_t::INFO,
+			 pg->info.history,
+			 pg->get_osdmap()->get_epoch()));
       peer_info_requested.insert(peer);
     }
   }
@@ -4599,7 +5835,7 @@ boost::statechart::result PG::RecoveryState::GetInfo::react(const MNotifyRec& in
 
   PG *pg = context< RecoveryMachine >().pg;
   epoch_t old_start = pg->info.history.last_epoch_started;
-  if (pg->proc_replica_info(infoevt.from, infoevt.info)) {
+  if (pg->proc_replica_info(infoevt.from, infoevt.notify.info)) {
     // we got something new ...
     auto_ptr<PriorSet> &prior_set = context< Peering >().prior_set;
     if (old_start < pg->info.history.last_epoch_started) {
@@ -4754,8 +5990,10 @@ PG::RecoveryState::GetLog::GetLog(my_context ctx) :
 
   // how much?
   dout(10) << " requesting log from osd." << newest_update_osd << dendl;
-  context<RecoveryMachine>().send_query(newest_update_osd,
-					pg_query_t(pg_query_t::LOG, request_log_from, pg->info.history));
+  context<RecoveryMachine>().send_query(
+    newest_update_osd,
+    pg_query_t(pg_query_t::LOG, request_log_from, pg->info.history,
+	       pg->get_osdmap()->get_epoch()));
 }
 
 boost::statechart::result PG::RecoveryState::GetLog::react(const AdvMap& advmap)
@@ -4784,7 +6022,6 @@ boost::statechart::result PG::RecoveryState::GetLog::react(const MLogRec& logevt
   dout(10) << "GetLog: recieved master log from osd" 
 	   << logevt.from << dendl;
   msg = logevt.msg;
-  msg->get();
   post_event(GotLog());
   return discard_event();
 }
@@ -4815,12 +6052,6 @@ boost::statechart::result PG::RecoveryState::GetLog::react(const QueryState& q)
 void PG::RecoveryState::GetLog::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);
-}
-
-PG::RecoveryState::GetLog::~GetLog()
-{
-  if (msg)
-    msg->put();
 }
 
 /*------WaitActingChange--------*/
@@ -4948,12 +6179,17 @@ PG::RecoveryState::GetMissing::GetMissing(my_context ctx)
     assert(pi.last_update >= pg->info.log_tail);  // or else choose_acting() did a bad thing
     if (pi.log_tail <= since) {
       dout(10) << " requesting log+missing since " << since << " from osd." << *i << dendl;
-      context< RecoveryMachine >().send_query(*i, pg_query_t(pg_query_t::LOG, since, pg->info.history));
+      context< RecoveryMachine >().send_query(
+	*i,
+	pg_query_t(pg_query_t::LOG, since, pg->info.history,
+		   pg->get_osdmap()->get_epoch()));
     } else {
       dout(10) << " requesting fulllog+missing from osd." << *i
 	       << " (want since " << since << " < log.tail " << pi.log_tail << ")"
 	       << dendl;
-      context< RecoveryMachine >().send_query(*i, pg_query_t(pg_query_t::FULLLOG, pg->info.history));
+      context< RecoveryMachine >().send_query(
+	*i, pg_query_t(pg_query_t::FULLLOG,
+		       pg->info.history, pg->get_osdmap()->get_epoch()));
     }
     peer_missing_requested.insert(*i);
   }
@@ -4966,21 +6202,20 @@ PG::RecoveryState::GetMissing::GetMissing(my_context ctx)
     }
 
     // all good!
-    post_event(Activate());
+    post_event(CheckRepops());
   }
 }
 
 boost::statechart::result PG::RecoveryState::GetMissing::react(const MLogRec& logevt)
 {
   PG *pg = context< RecoveryMachine >().pg;
-  MOSDPGLog *msg = logevt.msg;
 
   peer_missing_requested.erase(logevt.from);
   pg->proc_replica_log(*context<RecoveryMachine>().get_cur_transaction(),
-		       msg->info, msg->log, msg->missing, logevt.from);
+		       logevt.msg->info, logevt.msg->log, logevt.msg->missing, logevt.from);
   
   if (peer_missing_requested.empty()) {
-    post_event(Activate());
+    post_event(CheckRepops());
   }
   return discard_event();
 };
@@ -5014,6 +6249,36 @@ void PG::RecoveryState::GetMissing::exit()
   context< RecoveryMachine >().log_exit(state_name, enter_time);
 }
 
+/*---WaitFlushedPeering---*/
+PG::RecoveryState::WaitFlushedPeering::WaitFlushedPeering(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Peering/WaitFlushedPeering";
+  PG *pg = context< RecoveryMachine >().pg;
+  context< RecoveryMachine >().log_enter(state_name);
+  if (context< RecoveryMachine >().pg->flushed)
+    post_event(Activate(pg->get_osdmap()->get_epoch()));
+}
+
+boost::statechart::result
+PG::RecoveryState::WaitFlushedPeering::react(const FlushedEvt &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->flushed = true;
+  pg->requeue_ops(pg->waiting_for_active);
+  return transit< WaitFlushedPeering >();
+}
+
+boost::statechart::result
+PG::RecoveryState::WaitFlushedPeering::react(const QueryState &q)
+{
+  q.f->open_object_section("state");
+  q.f->dump_string("name", state_name);
+  q.f->dump_stream("enter_time") << enter_time;
+  q.f->dump_string("comment", "waiting for flush");
+  return forward_event();
+}
+
 /*------WaitUpThru--------*/
 PG::RecoveryState::WaitUpThru::WaitUpThru(my_context ctx)
   : my_base(ctx)
@@ -5026,8 +6291,7 @@ boost::statechart::result PG::RecoveryState::WaitUpThru::react(const ActMap& am)
 {
   PG *pg = context< RecoveryMachine >().pg;
   if (!pg->need_up_thru) {
-    post_event(Activate());
-    return discard_event();
+    post_event(CheckRepops());
   }
   return forward_event();
 }
@@ -5081,98 +6345,6 @@ void PG::RecoveryState::RecoveryMachine::log_exit(const char *state_name, utime_
 				      event_count, event_time);
   event_count = 0;
   event_time = utime_t();
-}
-
-
-/*----RecoveryState Methods-----*/
-#undef dout_prefix
-#define dout_prefix *_dout << machine.pg->gen_prefix() 
-
-void PG::RecoveryState::handle_notify(int from, pg_info_t& i,
-				      RecoveryCtx *rctx)
-{
-  dout(10) << "handle_notify " << i << " from osd." << from << dendl;
-  start_handle(rctx);
-  machine.process_event(MNotifyRec(from, i));
-  end_handle();
-}
-
-void PG::RecoveryState::handle_info(int from, pg_info_t& i,
-				    RecoveryCtx *rctx)
-{
-  dout(10) << "handle_info " << i << " from osd." << from << dendl;
-  start_handle(rctx);
-  machine.process_event(MInfoRec(from, i));
-  end_handle();
-}
-
-void PG::RecoveryState::handle_log(int from,
-				   MOSDPGLog *msg,
-				   RecoveryCtx *rctx)
-{
-  dout(10) << "handle_log " << *msg << " from osd." << from << dendl;
-  start_handle(rctx);
-  machine.process_event(MLogRec(from, msg));
-  end_handle();
-}
-
-void PG::RecoveryState::handle_query(int from, const pg_query_t& q,
-				     epoch_t query_epoch,
-				     RecoveryCtx *rctx)
-{
-  dout(10) << "handle_query " << q << " from osd." << from << dendl;
-  start_handle(rctx);
-  machine.process_event(MQuery(from, q, query_epoch));
-  end_handle();
-}
-
-void PG::RecoveryState::handle_advance_map(OSDMapRef osdmap, OSDMapRef lastmap,
-					   vector<int>& newup, vector<int>& newacting,
-					   RecoveryCtx *rctx)
-{
-  dout(10) << "handle_advance_map " << newup << "/" << newacting << dendl;
-  start_handle(rctx);
-  machine.process_event(AdvMap(osdmap, lastmap, newup, newacting));
-  end_handle();
-}
-
-void PG::RecoveryState::handle_activate_map(RecoveryCtx *rctx)
-{
-  dout(10) << "handle_activate_map " << dendl;
-  start_handle(rctx);
-  machine.process_event(ActMap());
-  end_handle();
-}
-
-void PG::RecoveryState::handle_recovery_complete(RecoveryCtx *rctx)
-{
-  dout(10) << "handle_recovery_complete" << dendl;
-  start_handle(rctx);
-  machine.process_event(RecoveryComplete());
-  end_handle();
-}
-
-void PG::RecoveryState::handle_loaded(RecoveryCtx *rctx)
-{
-  dout(10) << "handle_loaded" << dendl;
-  start_handle(rctx);
-  machine.process_event(Load());
-  end_handle();
-}
-
-void PG::RecoveryState::handle_create(RecoveryCtx *rctx)
-{
-  dout(10) << "handle_create" << dendl;
-  start_handle(rctx);
-  machine.process_event(Initialize());
-  end_handle();
-}
-
-void PG::RecoveryState::handle_query_state(Formatter *f)
-{
-  dout(10) << "handle_query_state" << dendl;
-  QueryState q(f);
-  machine.process_event(q);
 }
 
 
@@ -5365,3 +6537,6 @@ bool PG::PriorSet::affected_by_map(const OSDMapRef osdmap, const PG *debug_pg) c
 
   return false;
 }
+
+void intrusive_ptr_add_ref(PG *pg) { pg->get(); }
+void intrusive_ptr_release(PG *pg) { pg->put(); }

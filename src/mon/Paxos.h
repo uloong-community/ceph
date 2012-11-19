@@ -623,7 +623,7 @@ private:
    *
    * @param value The value being proposed to the quorum
    */
-  void begin(bufferlist& value);
+  void begin(bufferlist& value, version_t global_version);
   /**
    * Accept or decline (by ignoring) a proposal from the Leader.
    *
@@ -842,6 +842,9 @@ public:
 		   accepted_pn(0),
 		   accepted_pn_from(0),
 		   slurping(0),
+		   latest_stashed(0),
+		   num_last(0),
+		   uncommitted_v(0), uncommitted_pn(0),
 		   collect_timeout_event(0),
 		   lease_renew_event(0),
 		   lease_ack_timeout_event(0),

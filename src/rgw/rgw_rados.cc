@@ -3,12 +3,15 @@
 #include <sys/types.h>
 
 #include "common/errno.h"
+#include "common/Formatter.h"
 
 #include "rgw_rados.h"
 #include "rgw_cache.h"
 #include "rgw_acl.h"
 
-#include "rgw_cls_api.h"
+#include "cls/rgw/cls_rgw_types.h"
+#include "cls/rgw/cls_rgw_client.h"
+#include "cls/refcount/cls_refcount_client.h"
 
 #include "rgw_tools.h"
 
@@ -26,25 +29,23 @@ using namespace librados;
 
 #include "rgw_log.h"
 
+#include "rgw_gc.h"
+
 #define dout_subsys ceph_subsys_rgw
 
 using namespace std;
 
-Rados *rados = NULL;
-
 static RGWCache<RGWRados> cached_rados_provider;
 static RGWRados rados_provider;
 
-RGWRados* RGWRados::store;
-
-
-static string notify_oid = "notify";
+static string notify_oid_prefix = "notify";
+static string *notify_oids = NULL;
 static string shadow_ns = "shadow";
 static string dir_oid_prefix = ".dir.";
 static string default_storage_pool = ".rgw.buckets";
 static string avail_pools = ".pools.avail";
 
-static rgw_bucket pi_buckets_rados = RGW_ROOT_BUCKET;
+static string cluster_info_oid = "cluster_info";
 
 
 static RGWObjCategory shadow_category = RGW_OBJ_CATEGORY_SHADOW;
@@ -52,9 +53,68 @@ static RGWObjCategory main_category = RGW_OBJ_CATEGORY_MAIN;
 
 #define RGW_USAGE_OBJ_PREFIX "usage."
 
+#define RGW_DEFAULT_CLUSTER_ROOT_POOL ".rgw.root"
+
 
 #define dout_subsys ceph_subsys_rgw
 
+void RGWRadosParams::init_default()
+{
+  domain_root = ".rgw";
+  control_pool = ".rgw.control";
+  gc_pool = ".rgw.gc";
+  log_pool = ".log";
+  intent_log_pool = ".intent-log";
+  usage_log_pool = ".usage";
+  user_keys_pool = ".users";
+  user_email_pool = ".users.email";
+  user_swift_pool = ".users.swift";
+  user_uid_pool = ".users.uid";
+}
+
+void RGWRadosParams::dump(Formatter *f) const
+{
+  f->open_object_section("cluster");
+  f->dump_string("domain_root", domain_root.pool);
+  f->dump_string("control_pool", control_pool.pool);
+  f->dump_string("gc_pool", gc_pool.pool);
+  f->dump_string("log_pool", log_pool.pool);
+  f->dump_string("intent_log_pool", intent_log_pool.pool);
+  f->dump_string("usage_log_pool", usage_log_pool.pool);
+  f->dump_string("user_keys_pool", user_keys_pool.pool);
+  f->dump_string("user_email_pool", user_email_pool.pool);
+  f->dump_string("user_swift_pool", user_swift_pool.pool);
+  f->dump_string("user_uid_pool ", user_uid_pool.pool);
+  f->close_section();
+}
+
+int RGWRadosParams::init(CephContext *cct, RGWRados *store)
+{
+  string pool_name = cct->_conf->rgw_cluster_root_pool;
+  if (pool_name.empty())
+    pool_name = RGW_DEFAULT_CLUSTER_ROOT_POOL;
+
+  rgw_bucket pool(pool_name.c_str());
+  bufferlist bl;
+
+  int ret = rgw_get_obj(store, NULL, pool, cluster_info_oid, bl);
+  if (ret == -ENOENT) {
+    init_default();
+    return 0; // don't try to store obj, we're not fully initialized yet
+  }
+  if (ret < 0)
+    return ret;
+
+  try {
+    bufferlist::iterator iter = bl.begin();
+    ::decode(*this, iter);
+  } catch (buffer::error& err) {
+    ldout(cct, 0) << "ERROR: failed to decode cluster info from " << pool << ":" << cluster_info_oid << dendl;
+    return -EIO;
+  }
+
+  return 0;
+}
 
 class RGWWatcher : public librados::WatchCtx {
   RGWRados *rados;
@@ -66,29 +126,37 @@ public:
   }
 };
 
-RGWRados *RGWRados::init_storage_provider(CephContext *cct)
-{
-  int use_cache = cct->_conf->rgw_cache_enabled;
-  store = NULL;
-  if (!use_cache) {
-    store = &rados_provider;
+RGWObjState *RGWRadosCtx::get_state(rgw_obj& obj) {
+  if (obj.object.size()) {
+    return &objs_state[obj];
   } else {
-    store = &cached_rados_provider;
+    rgw_obj new_obj(store->params.domain_root, obj.bucket.name);
+    return &objs_state[new_obj];
   }
-
-  if (store->initialize(cct) < 0)
-    store = NULL;
-
-  return store;
 }
 
-void RGWRados::close_storage()
-{
-  if (!store)
-    return;
+void RGWRadosCtx::set_atomic(rgw_obj& obj) {
+  if (obj.object.size()) {
+    objs_state[obj].is_atomic = true;
+  } else {
+    rgw_obj new_obj(store->params.domain_root, obj.bucket.name);
+    objs_state[new_obj].is_atomic = true;
+  }
+}
 
-  store->finalize();
-  store = NULL;
+void RGWRadosCtx::set_prefetch_data(rgw_obj& obj) {
+  if (obj.object.size()) {
+    objs_state[obj].prefetch_data = true;
+  } else {
+    rgw_obj new_obj(store->params.domain_root, obj.bucket.name);
+    objs_state[new_obj].prefetch_data = true;
+  }
+}
+
+void RGWRados::finalize()
+{
+  if (use_gc_thread)
+    gc->stop_processor();
 }
 
 /** 
@@ -111,16 +179,43 @@ int RGWRados::initialize()
   if (ret < 0)
    return ret;
 
+  params.init(cct, this);
+
   ret = open_root_pool_ctx();
   if (ret < 0)
     return ret;
+
+  ret = open_gc_pool_ctx();
+  if (ret < 0)
+    return ret;
+
+  pools_initialized = true;
+
+  gc = new RGWGC();
+  gc->initialize(cct, this);
+
+  if (use_gc_thread)
+    gc->start_processor();
 
   return ret;
 }
 
 void RGWRados::finalize_watch()
 {
-  control_pool_ctx.unwatch(notify_oid, watch_handle);
+  for (int i = 0; i < num_watchers; i++) {
+    string& notify_oid = notify_oids[i];
+    if (notify_oid.empty())
+      continue;
+    uint64_t watch_handle = watch_handles[i];
+    control_pool_ctx.unwatch(notify_oid, watch_handle);
+
+    RGWWatcher *watcher = watchers[i];
+    delete watcher;
+  }
+
+  delete[] notify_oids;
+  delete[] watch_handles;
+  delete[] watchers;
 }
 
 /**
@@ -129,15 +224,34 @@ void RGWRados::finalize_watch()
  */
 int RGWRados::open_root_pool_ctx()
 {
-  int r = rados->ioctx_create(RGW_ROOT_BUCKET, root_pool_ctx);
+  const string& pool = params.domain_root.name;
+  const char *pool_str = pool.c_str();
+  int r = rados->ioctx_create(pool_str, root_pool_ctx);
   if (r == -ENOENT) {
-    r = rados->pool_create(RGW_ROOT_BUCKET);
+    r = rados->pool_create(pool_str);
     if (r == -EEXIST)
       r = 0;
     if (r < 0)
       return r;
 
-    r = rados->ioctx_create(RGW_ROOT_BUCKET, root_pool_ctx);
+    r = rados->ioctx_create(pool_str, root_pool_ctx);
+  }
+
+  return r;
+}
+
+int RGWRados::open_gc_pool_ctx()
+{
+  const char *gc_pool = params.gc_pool.name.c_str();
+  int r = rados->ioctx_create(gc_pool, gc_pool_ctx);
+  if (r == -ENOENT) {
+    r = rados->pool_create(gc_pool);
+    if (r == -EEXIST)
+      r = 0;
+    if (r < 0)
+      return r;
+
+    r = rados->ioctx_create(gc_pool, gc_pool_ctx);
   }
 
   return r;
@@ -145,33 +259,73 @@ int RGWRados::open_root_pool_ctx()
 
 int RGWRados::init_watch()
 {
-  int r = rados->ioctx_create(RGW_CONTROL_BUCKET, control_pool_ctx);
+  const char *control_pool = params.control_pool.name.c_str();
+  int r = rados->ioctx_create(control_pool, control_pool_ctx);
   if (r == -ENOENT) {
-    r = rados->pool_create(RGW_CONTROL_BUCKET);
+    r = rados->pool_create(control_pool);
     if (r == -EEXIST)
       r = 0;
     if (r < 0)
       return r;
 
-    r = rados->ioctx_create(RGW_CONTROL_BUCKET, control_pool_ctx);
+    r = rados->ioctx_create(control_pool, control_pool_ctx);
     if (r < 0)
       return r;
   }
 
-  r = control_pool_ctx.create(notify_oid, false);
-  if (r < 0 && r != -EEXIST)
-    return r;
+  num_watchers = cct->_conf->rgw_num_control_oids;
 
-  watcher = new RGWWatcher(this);
-  r = control_pool_ctx.watch(notify_oid, 0, &watch_handle, watcher);
+  bool compat_oid = (num_watchers == 0);
 
-  return r;
+  if (num_watchers <= 0)
+    num_watchers = 1;
+
+  notify_oids = new string[num_watchers];
+  watchers = new RGWWatcher *[num_watchers];
+  watch_handles = new uint64_t[num_watchers];
+
+  for (int i=0; i < num_watchers; i++) {
+    string& notify_oid = notify_oids[i];
+    notify_oid = notify_oid_prefix;
+    if (!compat_oid) {
+      char buf[16];
+      snprintf(buf, sizeof(buf), ".%d", i);
+      notify_oid.append(buf);
+    }
+    r = control_pool_ctx.create(notify_oid, false);
+    if (r < 0 && r != -EEXIST)
+      return r;
+
+    RGWWatcher *watcher = new RGWWatcher(this);
+    watchers[i] = watcher;
+
+    r = control_pool_ctx.watch(notify_oid, 0, &watch_handles[i], watcher);
+    if (r < 0)
+      return r;
+  }
+
+  return 0;
+}
+
+void RGWRados::pick_control_oid(const string& key, string& notify_oid)
+{
+  uint32_t r = ceph_str_hash_linux(key.c_str(), key.size());
+
+  int i = r % num_watchers;
+  char buf[16];
+  snprintf(buf, sizeof(buf), ".%d", i);
+
+  notify_oid = notify_oid_prefix;
+  notify_oid.append(buf);
 }
 
 int RGWRados::open_bucket_ctx(rgw_bucket& bucket, librados::IoCtx&  io_ctx)
 {
   int r = rados->ioctx_create(bucket.pool.c_str(), io_ctx);
   if (r != -ENOENT)
+    return r;
+
+  if (!pools_initialized)
     return r;
 
   /* couldn't find bucket, might be a racing bucket creation,
@@ -237,9 +391,12 @@ struct log_list_state {
 int RGWRados::log_list_init(const string& prefix, RGWAccessHandle *handle)
 {
   log_list_state *state = new log_list_state;
-  int r = rados->ioctx_create(RGW_LOG_POOL_NAME, state->io_ctx);
-  if (r < 0)
+  const char *log_pool = params.log_pool.name.c_str();
+  int r = rados->ioctx_create(log_pool, state->io_ctx);
+  if (r < 0) {
+    delete state;
     return r;
+  }
   state->prefix = prefix;
   state->obit = state->io_ctx.objects_begin();
   *handle = (RGWAccessHandle)state;
@@ -269,7 +426,8 @@ int RGWRados::log_list_next(RGWAccessHandle handle, string *name)
 int RGWRados::log_remove(const string& name)
 {
   librados::IoCtx io_ctx;
-  int r = rados->ioctx_create(RGW_LOG_POOL_NAME, io_ctx);
+  const char *log_pool = params.log_pool.name.c_str();
+  int r = rados->ioctx_create(log_pool, io_ctx);
   if (r < 0)
     return r;
   return io_ctx.remove(name);
@@ -288,9 +446,12 @@ struct log_show_state {
 int RGWRados::log_show_init(const string& name, RGWAccessHandle *handle)
 {
   log_show_state *state = new log_show_state;
-  int r = rados->ioctx_create(RGW_LOG_POOL_NAME, state->io_ctx);
-  if (r < 0)
+  const char *log_pool = params.log_pool.name.c_str();
+  int r = rados->ioctx_create(log_pool, state->io_ctx);
+  if (r < 0) {
+    delete state;
     return r;
+  }
   state->name = name;
   *handle = (RGWAccessHandle)state;
   return 0;
@@ -314,7 +475,11 @@ int RGWRados::log_show_next(RGWAccessHandle handle, rgw_log_entry *entry)
       return r;
     state->pos += r;
     bufferlist old;
-    old.substr_of(state->bl, off, state->bl.length() - off);
+    try {
+      old.substr_of(state->bl, off, state->bl.length() - off);
+    } catch (buffer::error& err) {
+      return -EINVAL;
+    }
     state->bl.clear();
     state->bl.claim(old);
     state->bl.claim_append(more);
@@ -426,20 +591,20 @@ int RGWRados::read_usage(string& user, uint64_t start_epoch, uint64_t end_epoch,
   usage.clear();
 
   do {
-    rgw_cls_usage_log_read_ret read_ret;
+    map<rgw_user_bucket, rgw_usage_log_entry> ret_usage;
     map<rgw_user_bucket, rgw_usage_log_entry>::iterator iter;
 
     int ret =  cls_obj_usage_log_read(hash, user, start_epoch, end_epoch, num,
-                                    usage_iter.read_iter, read_ret, is_truncated);
+                                    usage_iter.read_iter, ret_usage, is_truncated);
     if (ret == -ENOENT)
       goto next;
 
     if (ret < 0)
       return ret;
 
-    num -= usage.size();
+    num -= ret_usage.size();
 
-    for (iter = read_ret.usage.begin(); iter != read_ret.usage.end(); ++iter) {
+    for (iter = ret_usage.begin(); iter != ret_usage.end(); ++iter) {
       usage[iter->first].aggregate(iter->second);
     }
 
@@ -559,83 +724,73 @@ int RGWRados::list_objects(rgw_bucket& bucket, int max, string& prefix, string& 
 }
 
 /**
+ * create a rados pool, associated meta info
+ * returns 0 on success, -ERR# otherwise.
+ */
+int RGWRados::create_pool(rgw_bucket& bucket) 
+{
+  int ret = 0;
+
+  ret = rados->pool_create(bucket.pool.c_str(), 0);
+  if (ret == -EEXIST)
+    ret = 0;
+  if (ret < 0)
+    return ret;
+
+  bucket.pool = bucket.name;
+
+  return 0;
+}
+/**
  * create a bucket with name bucket and the given list of attrs
  * returns 0 on success, -ERR# otherwise.
  */
 int RGWRados::create_bucket(string& owner, rgw_bucket& bucket, 
 			    map<std::string, bufferlist>& attrs, 
-			    bool system_bucket,
-			    bool exclusive, uint64_t auid)
+			    bool exclusive)
 {
   int ret = 0;
 
-  if (system_bucket) {
-    librados::ObjectWriteOperation op;
-    op.create(exclusive);
+  ret = select_bucket_placement(bucket.name, bucket);
+  if (ret < 0)
+    return ret;
+  librados::IoCtx io_ctx; // context for new bucket
 
-    for (map<string, bufferlist>::iterator iter = attrs.begin(); iter != attrs.end(); ++iter)
-      op.setxattr(iter->first.c_str(), iter->second);
+  int r = open_bucket_ctx(bucket, io_ctx);
+  if (r < 0)
+    return r;
 
-    bufferlist outbl;
-    ret = root_pool_ctx.operate(bucket.name, &op);
-    if (ret < 0)
-      return ret;
+  bufferlist bl;
+  uint32_t nop = 0;
+  ::encode(nop, bl);
 
-    ret = rados->pool_create(bucket.pool.c_str(), auid);
-    if (ret == -EEXIST)
-      ret = 0;
-    if (ret < 0) {
-      root_pool_ctx.remove(bucket.name.c_str());
-    } else {
-      bucket.pool = bucket.name;
-    }
-  } else {
-    if (ret < 0) {
-      ldout(cct, 0) << "ERROR: failed to store bucket info" << dendl;
-      return ret;
-    }
+  const string& pool = params.domain_root.name;
+  const char *pool_str = pool.c_str();
+  librados::IoCtx id_io_ctx;
+  r = rados->ioctx_create(pool_str, id_io_ctx);
+  if (r < 0)
+    return r;
 
-    ret = select_bucket_placement(bucket.name, bucket);
-    if (ret < 0)
-      return ret;
-    librados::IoCtx io_ctx; // context for new bucket
+  uint64_t iid = instance_id();
+  uint64_t bid = next_bucket_id();
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%llu.%llu", (long long)iid, (long long)bid); 
+  bucket.marker = buf;
+  bucket.bucket_id = bucket.marker;
 
-    int r = open_bucket_ctx(bucket, io_ctx);
-    if (r < 0)
-      return r;
+  string dir_oid =  dir_oid_prefix;
+  dir_oid.append(bucket.marker);
 
-    bufferlist bl;
-    uint32_t nop = 0;
-    ::encode(nop, bl);
+  librados::ObjectWriteOperation op;
+  op.create(true);
+  r = cls_rgw_init_index(io_ctx, op, dir_oid);
+  if (r < 0 && r != -EEXIST)
+    return r;
 
-    librados::IoCtx id_io_ctx;
-    r = rados->ioctx_create(RGW_ROOT_BUCKET, id_io_ctx);
-    if (r < 0)
-      return r;
-
-    uint64_t iid = instance_id();
-    uint64_t bid = next_bucket_id();
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%llu.%llu", (long long)iid, (long long)bid); 
-    bucket.marker = buf;
-    bucket.bucket_id = bucket.marker;
-
-    string dir_oid =  dir_oid_prefix;
-    dir_oid.append(bucket.marker);
-
-    librados::ObjectWriteOperation op;
-    op.create(true);
-    r = cls_rgw_init_index(io_ctx, op, dir_oid);
-    if (r < 0 && r != -EEXIST)
-      return r;
-
-    RGWBucketInfo info;
-    info.bucket = bucket;
-    info.owner = owner;
-    ret = store_bucket_info(info, &attrs, exclusive);
-    if (ret == -EEXIST)
-      return ret;
-  }
+  RGWBucketInfo info;
+  info.bucket = bucket;
+  info.owner = owner;
+  ret = store_bucket_info(info, &attrs, exclusive);
 
   return ret;
 }
@@ -645,7 +800,7 @@ int RGWRados::store_bucket_info(RGWBucketInfo& info, map<string, bufferlist> *pa
   bufferlist bl;
   ::encode(info, bl);
 
-  int ret = rgw_put_obj(info.owner, pi_buckets_rados, info.bucket.name, bl.c_str(), bl.length(), exclusive, pattrs);
+  int ret = rgw_put_system_obj(this, params.domain_root, info.bucket.name, bl.c_str(), bl.length(), exclusive, pattrs);
   if (ret < 0)
     return ret;
 
@@ -661,9 +816,9 @@ int RGWRados::select_bucket_placement(string& bucket_name, rgw_bucket& bucket)
   string pool_name;
   bool write_map = false;
 
-  rgw_obj obj(pi_buckets_rados, avail_pools);
+  rgw_obj obj(params.domain_root, avail_pools);
 
-  int ret = rgw_get_obj(NULL, pi_buckets_rados, avail_pools, map_bl);
+  int ret = rgw_get_obj(this, NULL, params.domain_root, avail_pools, map_bl);
   if (ret < 0) {
     goto read_omap;
   }
@@ -735,7 +890,7 @@ int RGWRados::update_placement_map()
 {
   bufferlist header;
   map<string, bufferlist> m;
-  rgw_obj obj(pi_buckets_rados, avail_pools);
+  rgw_obj obj(params.domain_root, avail_pools);
   int ret = omap_get_all(obj, header, m);
   if (ret < 0)
     return ret;
@@ -756,7 +911,7 @@ int RGWRados::add_bucket_placement(std::string& new_pool)
   if (ret < 0) // DNE, or something
     return ret;
 
-  rgw_obj obj(pi_buckets_rados, avail_pools);
+  rgw_obj obj(params.domain_root, avail_pools);
   bufferlist empty_bl;
   ret = omap_set(obj, new_pool, empty_bl);
 
@@ -768,7 +923,7 @@ int RGWRados::add_bucket_placement(std::string& new_pool)
 
 int RGWRados::remove_bucket_placement(std::string& old_pool)
 {
-  rgw_obj obj(pi_buckets_rados, avail_pools);
+  rgw_obj obj(params.domain_root, avail_pools);
   int ret = omap_del(obj, old_pool);
 
   // don't care about return value
@@ -783,7 +938,7 @@ int RGWRados::list_placement_set(set<string>& names)
   map<string, bufferlist> m;
   string pool_name;
 
-  rgw_obj obj(pi_buckets_rados, avail_pools);
+  rgw_obj obj(params.domain_root, avail_pools);
   int ret = omap_get_all(obj, header, m);
   if (ret < 0)
     return ret;
@@ -797,7 +952,7 @@ int RGWRados::list_placement_set(set<string>& names)
   return names.size();
 }
 
-int RGWRados::create_pools(vector<string>& names, vector<int>& retcodes, int auid)
+int RGWRados::create_pools(vector<string>& names, vector<int>& retcodes)
 {
   vector<string>::iterator iter;
   vector<librados::PoolAsyncCompletion *> completions;
@@ -807,7 +962,7 @@ int RGWRados::create_pools(vector<string>& names, vector<int>& retcodes, int aui
     librados::PoolAsyncCompletion *c = librados::Rados::pool_async_create_completion();
     completions.push_back(c);
     string& name = *iter;
-    int ret = rados->pool_create_async(name.c_str(), auid, c);
+    int ret = rados->pool_create_async(name.c_str(), c);
     rets.push_back(ret);
   }
 
@@ -843,10 +998,12 @@ int RGWRados::create_pools(vector<string>& names, vector<int>& retcodes, int aui
  * Returns: 0 on success, -ERR# otherwise.
  */
 int RGWRados::put_obj_meta(void *ctx, rgw_obj& obj,  uint64_t size,
-                  time_t *mtime, map<string, bufferlist>& attrs, RGWObjCategory category, bool exclusive,
+                  time_t *mtime, map<string, bufferlist>& attrs,
+                  RGWObjCategory category, int flags,
                   map<string, bufferlist>* rmattrs,
                   const bufferlist *data,
-                  RGWObjManifest *manifest)
+                  RGWObjManifest *manifest,
+		  const string *ptag)
 {
   rgw_bucket bucket;
   std::string oid, key;
@@ -865,18 +1022,20 @@ int RGWRados::put_obj_meta(void *ctx, rgw_obj& obj,  uint64_t size,
 
   RGWObjState *state = NULL;
 
-  if (!exclusive) {
-    r = prepare_atomic_for_write(rctx, obj, io_ctx, oid, op, &state);
+  if (flags & PUT_OBJ_EXCL) {
+    if (!(flags & PUT_OBJ_CREATE))
+	return -EINVAL;
+    op.create(true); // exclusive create
+  } else {
+    bool reset_obj = (flags & PUT_OBJ_CREATE) != 0;
+    r = prepare_atomic_for_write(rctx, obj, op, &state, reset_obj, ptag);
     if (r < 0)
       return r;
   }
 
-  op.create(exclusive);
-
   if (data) {
     /* if we want to overwrite the data, we also want to overwrite the
        xattrs, so just remove the object */
-    op.remove();
     op.write_full(*data);
   }
 
@@ -924,10 +1083,10 @@ int RGWRados::put_obj_meta(void *ctx, rgw_obj& obj,  uint64_t size,
   if (!op.size())
     return 0;
 
-  string tag;
+  string index_tag;
   uint64_t epoch;
   utime_t ut;
-  r = prepare_update_index(NULL, bucket, obj, tag);
+  r = prepare_update_index(NULL, bucket, obj, index_tag);
   if (r < 0)
     return r;
 
@@ -943,7 +1102,7 @@ int RGWRados::put_obj_meta(void *ctx, rgw_obj& obj,  uint64_t size,
   }
 
   ut = ceph_clock_now(cct);
-  r = complete_update_index(bucket, obj.object, tag, epoch, size,
+  r = complete_update_index(bucket, obj.object, index_tag, epoch, size,
                             ut, etag, content_type, &acl_bl, category);
   if (r < 0)
     goto done_cancel;
@@ -958,7 +1117,7 @@ int RGWRados::put_obj_meta(void *ctx, rgw_obj& obj,  uint64_t size,
   return 0;
 
 done_cancel:
-  int ret = complete_update_index_cancel(bucket, obj.object, tag);
+  int ret = complete_update_index_cancel(bucket, obj.object, index_tag);
   if (ret < 0) {
     ldout(cct, 0) << "ERROR: complete_update_index_cancel() returned ret=" << ret << dendl;
   }
@@ -1058,7 +1217,7 @@ int RGWRados::copy_obj(void *ctx,
                RGWObjCategory category,
                struct rgw_err *err)
 {
-  int ret, r;
+  int ret;
   uint64_t total_len, obj_size;
   time_t lastmod;
   map<string, bufferlist>::iterator iter;
@@ -1081,9 +1240,139 @@ int RGWRados::copy_obj(void *ctx,
   if (ret < 0)
     return ret;
 
+  if (replace_attrs) {
+    if (!attrs[RGW_ATTR_ETAG].length())
+      attrs[RGW_ATTR_ETAG] = attrset[RGW_ATTR_ETAG];
+
+    attrset = attrs;
+  }
+
+  RGWObjManifest manifest;
+  RGWObjState *astate = NULL;
+  RGWRadosCtx *rctx = (RGWRadosCtx *)ctx;
+  ret = get_obj_state(rctx, src_obj, &astate);
+  if (ret < 0)
+    return ret;
+
+  vector<rgw_obj> ref_objs;
+
+  bool copy_data = !astate->has_manifest;
+  bool copy_first = false;
+  if (astate->has_manifest) {
+    if (astate->manifest.objs.size() < 2) {
+      copy_data = true;
+    } else {
+      map<uint64_t, RGWObjManifestPart>::iterator iter = astate->manifest.objs.begin();
+      RGWObjManifestPart part = iter->second;
+      if (part.loc == src_obj) {
+	if (part.size > RGW_MAX_CHUNK_SIZE)  // should never happen
+	  copy_data = true;
+	else
+          copy_first = true;
+      }
+    }
+  }
+
+  if (copy_data) { /* refcounting tail wouldn't work here, just copy the data */
+    return copy_obj_data(ctx, handle, end, dest_obj, src_obj, mtime, attrset, category, err);
+  }
+
+  map<uint64_t, RGWObjManifestPart>::iterator miter = astate->manifest.objs.begin();
+
+  if (copy_first) // we need to copy first chunk, not increase refcount
+    ++miter;
+
+  RGWObjManifestPart *first_part = &miter->second;
+  string oid, key;
+  rgw_bucket bucket;
+  get_obj_bucket_and_oid_key(first_part->loc, bucket, oid, key);
+  librados::IoCtx io_ctx;
+
+  ret = open_bucket_ctx(bucket, io_ctx);
+  if (ret < 0)
+    return ret;
+
+  bufferlist first_chunk;
+
+  string tag;
+  append_rand_alpha(cct, tag, tag, 32);
+
+  for (; miter != astate->manifest.objs.end(); ++miter) {
+    RGWObjManifestPart& part = miter->second;
+    ObjectWriteOperation op;
+    manifest.objs[miter->first] = part;
+    cls_refcount_get(op, tag, true);
+
+    get_obj_bucket_and_oid_key(part.loc, bucket, oid, key);
+    io_ctx.locator_set_key(key);
+
+    ret = io_ctx.operate(oid, &op);
+    if (ret < 0)
+      goto done_ret;
+
+    ref_objs.push_back(part.loc);
+  }
+
+  if (copy_first) {
+    ret = get_obj(ctx, &handle, src_obj, first_chunk, 0, RGW_MAX_CHUNK_SIZE);
+    if (ret < 0)
+      goto done_ret;
+
+    first_part = &manifest.objs[0];
+    first_part->loc = dest_obj;
+    first_part->loc_ofs = 0;
+    first_part->size = first_chunk.length();
+  }
+
+  manifest.obj_size = total_len;
+
+  ret = put_obj_meta(ctx, dest_obj, end + 1, NULL, attrset, category, PUT_OBJ_CREATE, NULL, &first_chunk, &manifest, &tag);
+  if (mtime)
+    obj_stat(ctx, dest_obj, NULL, mtime, NULL, NULL, NULL);
+
+  return 0;
+
+done_ret:
+  vector<rgw_obj>::iterator riter;
+
+  /* rollback reference */
+  for (riter = ref_objs.begin(); riter != ref_objs.end(); ++riter) {
+    ObjectWriteOperation op;
+    cls_refcount_put(op, tag, true);
+
+    get_obj_bucket_and_oid_key(*riter, bucket, oid, key);
+    io_ctx.locator_set_key(key);
+
+    int r = io_ctx.operate(oid, &op);
+    if (r < 0) {
+      ldout(cct, 0) << "ERROR: cleanup after error failed to drop reference on obj=" << *riter << dendl;
+    }
+  }
+  return ret;
+}
+
+
+int RGWRados::copy_obj_data(void *ctx,
+	       void *handle, off_t end,
+               rgw_obj& dest_obj,
+               rgw_obj& src_obj,
+	       time_t *mtime,
+               map<string, bufferlist>& attrs,
+               RGWObjCategory category,
+               struct rgw_err *err)
+{
   bufferlist first_chunk;
   RGWObjManifest manifest;
   RGWObjManifestPart *first_part;
+
+  rgw_obj shadow_obj = dest_obj;
+  string shadow_oid;
+
+  append_rand_alpha(cct, dest_obj.object, shadow_oid, 32);
+  shadow_obj.init_ns(dest_obj.bucket, shadow_oid, shadow_ns);
+
+  int ret, r;
+  off_t ofs = 0;
 
   do {
     bufferlist bl;
@@ -1126,19 +1415,15 @@ int RGWRados::copy_obj(void *ctx,
   }
   manifest.obj_size = ofs;
 
-  if (replace_attrs) {
-    attrset = attrs;
-  }
-
-  ret = rgwstore->put_obj_meta(ctx, dest_obj, end + 1, NULL, attrset, category, false, NULL, &first_chunk, &manifest);
+  ret = put_obj_meta(ctx, dest_obj, end + 1, NULL, attrs, category, PUT_OBJ_CREATE, NULL, &first_chunk, &manifest, NULL);
   if (mtime)
-    obj_stat(ctx, dest_obj, NULL, mtime, NULL, NULL);
+    obj_stat(ctx, dest_obj, NULL, mtime, NULL, NULL, NULL);
 
   finish_get_obj(&handle);
 
   return ret;
 done_err:
-  rgwstore->delete_obj(ctx, shadow_obj, false);
+  delete_obj(ctx, shadow_obj);
   finish_get_obj(&handle);
   return r;
 }
@@ -1177,8 +1462,8 @@ int RGWRados::delete_bucket(rgw_bucket& bucket)
     }
   } while (is_truncated);
 
-  rgw_obj obj(rgw_root_bucket, bucket.name);
-  r = delete_obj(NULL, obj, true);
+  rgw_obj obj(params.domain_root, bucket.name);
+  r = delete_obj(NULL, obj);
   if (r < 0)
     return r;
 
@@ -1235,7 +1520,7 @@ int RGWRados::set_buckets_enabled(vector<rgw_bucket>& buckets, bool enabled)
 int RGWRados::bucket_suspended(rgw_bucket& bucket, bool *suspended)
 {
   RGWBucketInfo bucket_info;
-  int ret = rgwstore->get_bucket_info(NULL, bucket.name, bucket_info);
+  int ret = get_bucket_info(NULL, bucket.name, bucket_info);
   if (ret < 0) {
     return ret;
   }
@@ -1249,18 +1534,127 @@ int RGWRados::complete_atomic_overwrite(RGWRadosCtx *rctx, RGWObjState *state, r
   if (!state || !state->has_manifest)
     return 0;
 
+  cls_rgw_obj_chain chain;
   map<uint64_t, RGWObjManifestPart>::iterator iter;
   for (iter = state->manifest.objs.begin(); iter != state->manifest.objs.end(); ++iter) {
     rgw_obj& mobj = iter->second.loc;
     if (mobj == obj)
       continue;
-    int ret = rctx->notify_intent(mobj, DEL_OBJ);
-    if (ret < 0) {
-      ldout(cct, 0) << "WARNING: failed to log intent ret=" << ret << dendl;
-    }
+    string oid, key;
+    rgw_bucket bucket;
+    get_obj_bucket_and_oid_key(mobj, bucket, oid, key);
+    chain.push_obj(bucket.pool, oid, key);
   }
+
+  string tag = state->obj_tag.c_str();
+  int ret = gc->send_chain(chain, tag, false);  // do it async
+
+  return ret;
+}
+
+int RGWRados::open_bucket(rgw_bucket& bucket, librados::IoCtx& io_ctx, string& bucket_oid)
+{
+  if (bucket_is_system(bucket))
+    return -EINVAL;
+
+  int r = open_bucket_ctx(bucket, io_ctx);
+  if (r < 0)
+    return r;
+
+  if (bucket.marker.empty()) {
+    ldout(cct, 0) << "ERROR: empty marker for bucket operation" << dendl;
+    return -EIO;
+  }
+
+  bucket_oid = dir_oid_prefix;
+  bucket_oid.append(bucket.marker);
+
   return 0;
 }
+
+static void translate_raw_stats(rgw_bucket_dir_header& header, map<RGWObjCategory, RGWBucketStats>& stats)
+{
+  map<uint8_t, struct rgw_bucket_category_stats>::iterator iter = header.stats.begin();
+  for (; iter != header.stats.end(); ++iter) {
+    RGWObjCategory category = (RGWObjCategory)iter->first;
+    RGWBucketStats& s = stats[category];
+    struct rgw_bucket_category_stats& header_stats = iter->second;
+    s.category = (RGWObjCategory)iter->first;
+    s.num_kb = ((header_stats.total_size + 1023) / 1024);
+    s.num_kb_rounded = ((header_stats.total_size_rounded + 1023) / 1024);
+    s.num_objects = header_stats.num_entries;
+  }
+}
+
+int RGWRados::bucket_check_index(rgw_bucket& bucket,
+				 map<RGWObjCategory, RGWBucketStats> *existing_stats,
+				 map<RGWObjCategory, RGWBucketStats> *calculated_stats)
+{
+  librados::IoCtx io_ctx;
+  string oid;
+
+  int ret = open_bucket(bucket, io_ctx, oid);
+  if (ret < 0)
+    return ret;
+
+  rgw_bucket_dir_header existing_header;
+  rgw_bucket_dir_header calculated_header;
+
+  ret = cls_rgw_bucket_check_index_op(io_ctx, oid, &existing_header, &calculated_header);
+  if (ret < 0)
+    return ret;
+
+  translate_raw_stats(existing_header, *existing_stats);
+  translate_raw_stats(calculated_header, *calculated_stats);
+
+  return 0;
+}
+
+int RGWRados::bucket_rebuild_index(rgw_bucket& bucket)
+{
+  librados::IoCtx io_ctx;
+  string oid;
+
+  int ret = open_bucket(bucket, io_ctx, oid);
+  if (ret < 0)
+    return ret;
+
+  return cls_rgw_bucket_rebuild_index_op(io_ctx, oid);
+}
+
+
+int RGWRados::defer_gc(void *ctx, rgw_obj& obj)
+{
+  RGWRadosCtx *rctx = (RGWRadosCtx *)ctx;
+  rgw_bucket bucket;
+  std::string oid, key;
+  get_obj_bucket_and_oid_key(obj, bucket, oid, key);
+  if (!rctx)
+    return 0;
+
+  RGWObjState *state = NULL;
+
+  int r = get_obj_state(rctx, obj, &state);
+  if (r < 0)
+    return r;
+
+  if (!state->is_atomic) {
+    ldout(cct, 20) << "state for obj=" << obj << " is not atomic, not deferring gc operation" << dendl;
+    return -EINVAL;
+  }
+
+  if (state->obj_tag.length() == 0) {// check for backward compatibility
+    ldout(cct, 20) << "state->obj_tag is empty, not deferring gc operation" << dendl;
+    return -EINVAL;
+  }
+
+  string tag = state->obj_tag.c_str();
+
+  ldout(cct, 0) << "defer chain tag=" << tag << dendl;
+
+  return gc->defer_chain(tag, false);
+}
+
 
 /**
  * Delete an object.
@@ -1268,7 +1662,7 @@ int RGWRados::complete_atomic_overwrite(RGWRadosCtx *rctx, RGWObjState *state, r
  * obj: name of the object to delete
  * Returns: 0 on success, -ERR# otherwise.
  */
-int RGWRados::delete_obj_impl(void *ctx, rgw_obj& obj, bool sync)
+int RGWRados::delete_obj_impl(void *ctx, rgw_obj& obj)
 {
   rgw_bucket bucket;
   std::string oid, key;
@@ -1284,41 +1678,35 @@ int RGWRados::delete_obj_impl(void *ctx, rgw_obj& obj, bool sync)
   ObjectWriteOperation op;
 
   RGWObjState *state;
-  r = prepare_atomic_for_write(rctx, obj, io_ctx, oid, op, &state);
+  r = prepare_atomic_for_write(rctx, obj, op, &state, false, NULL);
   if (r < 0)
     return r;
 
   bool ret_not_existed = (state && !state->exists);
 
   string tag;
-  op.remove();
-  if (sync) {
-    r = prepare_update_index(state, bucket, obj, tag);
-    if (r < 0)
-      return r;
-    r = io_ctx.operate(oid, &op);
-    bool removed = (r >= 0);
+  r = prepare_update_index(state, bucket, obj, tag);
+  if (r < 0)
+    return r;
+  cls_refcount_put(op, tag, true);
+  r = io_ctx.operate(oid, &op);
+  bool removed = (r >= 0);
 
-    if ((r >= 0 || r == -ENOENT) && bucket.marker.size()) {
-      uint64_t epoch = io_ctx.get_last_version();
-      r = complete_update_index_del(bucket, obj.object, tag, epoch);
-    } else {
-      int ret = complete_update_index_cancel(bucket, obj.object, tag);
-      if (ret < 0) {
-        ldout(cct, 0) << "ERROR: complete_update_index_cancel returned ret=" << ret << dendl;
-      }
-    }
-    if (removed) {
-      int ret = complete_atomic_overwrite(rctx, state, obj);
-      if (ret < 0) {
-        ldout(cct, 0) << "ERROR: complete_atomic_removal returned ret=" << ret << dendl;
-      }
-      /* other than that, no need to propagate error */
-    }
+  if ((r >= 0 || r == -ENOENT) && bucket.marker.size()) {
+    uint64_t epoch = io_ctx.get_last_version();
+    r = complete_update_index_del(bucket, obj.object, tag, epoch);
   } else {
-    librados::AioCompletion *completion = rados->aio_create_completion(NULL, NULL, NULL);
-    r = io_ctx.aio_operate(oid, completion, &op);
-    completion->release();
+    int ret = complete_update_index_cancel(bucket, obj.object, tag);
+    if (ret < 0) {
+      ldout(cct, 0) << "ERROR: complete_update_index_cancel returned ret=" << ret << dendl;
+    }
+  }
+  if (removed) {
+    int ret = complete_atomic_overwrite(rctx, state, obj);
+    if (ret < 0) {
+      ldout(cct, 0) << "ERROR: complete_atomic_removal returned ret=" << ret << dendl;
+    }
+    /* other than that, no need to propagate error */
   }
 
   atomic_write_finish(state, r);
@@ -1332,18 +1720,50 @@ int RGWRados::delete_obj_impl(void *ctx, rgw_obj& obj, bool sync)
   return 0;
 }
 
-int RGWRados::delete_obj(void *ctx, rgw_obj& obj, bool sync)
+int RGWRados::delete_obj(void *ctx, rgw_obj& obj)
 {
   int r;
 
-  r = delete_obj_impl(ctx, obj, sync);
+  r = delete_obj_impl(ctx, obj);
   if (r == -ECANCELED)
     r = 0;
 
   return r;
 }
 
-int RGWRados::get_obj_state(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io_ctx, string& actual_obj, RGWObjState **state)
+static void generate_fake_tag(CephContext *cct, map<string, bufferlist>& attrset, RGWObjManifest& manifest, bufferlist& manifest_bl, bufferlist& tag_bl)
+{
+  string tag;
+
+  map<uint64_t, RGWObjManifestPart>::iterator mi = manifest.objs.begin();
+  if (mi != manifest.objs.end()) {
+    if (manifest.objs.size() > 1) // first object usually points at the head, let's skip to a more unique part
+      ++mi;
+    tag = mi->second.loc.object;
+    tag.append("_");
+  }
+
+  unsigned char md5[CEPH_CRYPTO_MD5_DIGESTSIZE];
+  char md5_str[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 1];
+  MD5 hash;
+  hash.Update((const byte *)manifest_bl.c_str(), manifest_bl.length());
+
+  map<string, bufferlist>::iterator iter = attrset.find(RGW_ATTR_ETAG);
+  if (iter != attrset.end()) {
+    bufferlist& bl = iter->second;
+    hash.Update((const byte *)bl.c_str(), bl.length());
+  }
+
+  hash.Final(md5);
+  buf_to_hex(md5, CEPH_CRYPTO_MD5_DIGESTSIZE, md5_str);
+  tag.append(md5_str);
+
+  ldout(cct, 10) << "generate_fake_tag new tag=" << tag << dendl;
+
+  tag_bl.append(tag.c_str(), tag.size() + 1);
+}
+
+int RGWRados::get_obj_state(RGWRadosCtx *rctx, rgw_obj& obj, RGWObjState **state)
 {
   RGWObjState *s = rctx->get_state(obj);
   ldout(cct, 20) << "get_obj_state: rctx=" << (void *)rctx << " obj=" << obj << " state=" << (void *)s << " s->prefetch_data=" << s->prefetch_data << dendl;
@@ -1351,7 +1771,7 @@ int RGWRados::get_obj_state(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io
   if (s->has_attrs)
     return 0;
 
-  int r = obj_stat(rctx, obj, &s->size, &s->mtime, &s->attrset, (s->prefetch_data ? &s->data : NULL));
+  int r = obj_stat(rctx, obj, &s->size, &s->mtime, &s->epoch, &s->attrset, (s->prefetch_data ? &s->data : NULL));
   if (r == -ENOENT) {
     s->exists = false;
     s->has_attrs = true;
@@ -1387,6 +1807,15 @@ int RGWRados::get_obj_state(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io
     for (mi = s->manifest.objs.begin(); mi != s->manifest.objs.end(); ++mi) {
       ldout(cct, 10) << "manifest: ofs=" << mi->first << " loc=" << mi->second.loc << dendl;
     }
+
+    if (!s->obj_tag.length()) {
+      /*
+       * Uh oh, something's wrong, object with manifest should have tag. Let's
+       * create one out of the manifest, would be unique
+       */
+      generate_fake_tag(cct, s->attrset, s->manifest, manifest_bl, s->obj_tag);
+      s->fake_tag = true;
+    }
   }
   if (s->obj_tag.length())
     ldout(cct, 20) << "get_obj_state: setting s->obj_tag to " << s->obj_tag.c_str() << dendl;
@@ -1415,7 +1844,7 @@ int RGWRados::get_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& de
 
   if (actual_obj.size() == 0) {
     actual_obj = bucket.name;
-    actual_bucket = rgw_root_bucket;
+    actual_bucket = params.domain_root;
   }
 
   int r = open_bucket_ctx(actual_bucket, io_ctx);
@@ -1426,7 +1855,7 @@ int RGWRados::get_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& de
 
   if (rctx) {
     RGWObjState *state;
-    r = get_obj_state(rctx, obj, io_ctx, actual_obj, &state);
+    r = get_obj_state(rctx, obj, &state);
     if (r < 0)
       return r;
     if (!state->exists)
@@ -1443,13 +1872,13 @@ int RGWRados::get_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& de
   return 0;
 }
 
-int RGWRados::append_atomic_test(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io_ctx,
-                            string& actual_obj, ObjectOperation& op, RGWObjState **pstate)
+int RGWRados::append_atomic_test(RGWRadosCtx *rctx, rgw_obj& obj,
+                            ObjectOperation& op, RGWObjState **pstate)
 {
   if (!rctx)
     return 0;
 
-  int r = get_obj_state(rctx, obj, io_ctx, actual_obj, pstate);
+  int r = get_obj_state(rctx, obj, pstate);
   if (r < 0)
     return r;
 
@@ -1460,7 +1889,7 @@ int RGWRados::append_atomic_test(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCt
     return 0;
   }
 
-  if (state->obj_tag.length() > 0) {// check for backward compatibility
+  if (state->obj_tag.length() > 0 && !state->fake_tag) {// check for backward compatibility
     op.cmpxattr(RGW_ATTR_ID_TAG, LIBRADOS_CMPXATTR_OP_EQ, state->obj_tag);
   } else {
     ldout(cct, 20) << "state->obj_tag is empty, not appending atomic test" << dendl;
@@ -1468,19 +1897,26 @@ int RGWRados::append_atomic_test(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCt
   return 0;
 }
 
-int RGWRados::prepare_atomic_for_write_impl(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io_ctx,
-                            string& actual_obj, ObjectWriteOperation& op, RGWObjState **pstate)
+int RGWRados::prepare_atomic_for_write_impl(RGWRadosCtx *rctx, rgw_obj& obj,
+                            ObjectWriteOperation& op, RGWObjState **pstate,
+			    bool reset_obj, const string *ptag)
 {
-  int r = get_obj_state(rctx, obj, io_ctx, actual_obj, pstate);
+  int r = get_obj_state(rctx, obj, pstate);
   if (r < 0)
     return r;
 
   RGWObjState *state = *pstate;
 
-  bool need_guard = state->has_manifest || (state->obj_tag.length() != 0);
+  bool need_guard = (state->has_manifest || (state->obj_tag.length() != 0)) && (!state->fake_tag);
 
   if (!state->is_atomic) {
     ldout(cct, 20) << "prepare_atomic_for_write_impl: state is not atomic. state=" << (void *)state << dendl;
+
+    if (reset_obj) {
+      op.create(false);
+      op.remove(); // we're not dropping reference here, actually removing object
+    }
+
     return 0;
   }
 
@@ -1513,7 +1949,7 @@ int RGWRados::prepare_atomic_for_write_impl(RGWRadosCtx *rctx, rgw_obj& obj, lib
       state->clear();
       return r;
     } else {
-      int ret = rctx->notify_intent(dest_obj, DEL_OBJ);
+      int ret = rctx->notify_intent(this, dest_obj, DEL_OBJ);
       if (ret < 0) {
         ldout(cct, 0) << "WARNING: failed to log intent ret=" << ret << dendl;
       }
@@ -1530,10 +1966,21 @@ int RGWRados::prepare_atomic_for_write_impl(RGWRadosCtx *rctx, rgw_obj& obj, lib
     // FIXME: need to add FAIL_NOTEXIST_OK for racing deletion
   }
 
+  if (reset_obj) {
+    op.create(false);
+    op.remove();
+  }
+
   string tag;
-  append_rand_alpha(cct, tag, tag, 32);
+  if (ptag) {
+    tag = *ptag;
+  } else {
+    append_rand_alpha(cct, tag, tag, 32);
+  }
   bufferlist bl;
-  bl.append(tag);
+  bl.append(tag.c_str(), tag.size() + 1);
+
+  ldout(cct, 0) << "setting object tag=" << tag << dendl;
 
   op.setxattr(RGW_ATTR_ID_TAG, bl);
 
@@ -1548,8 +1995,9 @@ int RGWRados::prepare_atomic_for_write_impl(RGWRadosCtx *rctx, rgw_obj& obj, lib
   return 0;
 }
 
-int RGWRados::prepare_atomic_for_write(RGWRadosCtx *rctx, rgw_obj& obj, librados::IoCtx& io_ctx,
-                            string& actual_obj, ObjectWriteOperation& op, RGWObjState **pstate)
+int RGWRados::prepare_atomic_for_write(RGWRadosCtx *rctx, rgw_obj& obj,
+                            ObjectWriteOperation& op, RGWObjState **pstate,
+			    bool reset_obj, const string *ptag)
 {
   if (!rctx) {
     *pstate = NULL;
@@ -1557,7 +2005,7 @@ int RGWRados::prepare_atomic_for_write(RGWRadosCtx *rctx, rgw_obj& obj, librados
   }
 
   int r;
-  r = prepare_atomic_for_write_impl(rctx, obj, io_ctx, actual_obj, op, pstate);
+  r = prepare_atomic_for_write_impl(rctx, obj, op, pstate, reset_obj, ptag);
 
   return r;
 }
@@ -1582,23 +2030,23 @@ int RGWRados::set_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& bl
 
   if (actual_obj.size() == 0) {
     actual_obj = bucket.name;
-    actual_bucket = rgw_root_bucket;
+    actual_bucket = params.domain_root;
   }
 
   int r = open_bucket_ctx(actual_bucket, io_ctx);
   if (r < 0)
     return r;
 
-  io_ctx.locator_set_key(key);
-
   ObjectWriteOperation op;
   RGWObjState *state = NULL;
 
-  r = append_atomic_test(rctx, obj, io_ctx, actual_obj, op, &state);
+  r = append_atomic_test(rctx, obj, op, &state);
   if (r < 0)
     return r;
 
   op.setxattr(name, bl);
+
+  io_ctx.locator_set_key(key);
   r = io_ctx.operate(actual_obj, &op);
 
   if (state && r >= 0)
@@ -1632,7 +2080,7 @@ int RGWRados::set_attrs(void *ctx, rgw_obj& obj,
 
   if (actual_obj.size() == 0) {
     actual_obj = bucket.name;
-    actual_bucket = rgw_root_bucket;
+    actual_bucket = params.domain_root;
   }
 
   int r = open_bucket_ctx(actual_bucket, io_ctx);
@@ -1644,7 +2092,7 @@ int RGWRados::set_attrs(void *ctx, rgw_obj& obj,
   ObjectWriteOperation op;
   RGWObjState *state = NULL;
 
-  r = append_atomic_test(rctx, obj, io_ctx, actual_obj, op, &state);
+  r = append_atomic_test(rctx, obj, op, &state);
   if (r < 0)
     return r;
 
@@ -1750,11 +2198,11 @@ int RGWRados::prepare_get_obj(void *ctx, rgw_obj& obj,
   state->io_ctx.locator_set_key(key);
 
   if (!rctx) {
-    new_ctx = new RGWRadosCtx();
+    new_ctx = new RGWRadosCtx(this);
     rctx = new_ctx;
   }
 
-  r = get_obj_state(rctx, obj, state->io_ctx, oid, &astate);
+  r = get_obj_state(rctx, obj, &astate);
   if (r < 0)
     goto done_err;
 
@@ -1776,14 +2224,7 @@ int RGWRados::prepare_get_obj(void *ctx, rgw_obj& obj,
 
   /* Convert all times go GMT to make them compatible */
   if (mod_ptr || unmod_ptr) {
-    struct tm mtm;
-    struct tm *gmtm = gmtime_r(&astate->mtime, &mtm);
-    if (!gmtm) {
-       ldout(cct, 0) << "NOTICE: could not get translate mtime for object" << dendl;
-       r = -EINVAL;
-       goto done_err;
-    }
-    ctime = mktime(gmtm);
+    ctime = astate->mtime;
 
     if (mod_ptr) {
       ldout(cct, 10) << "If-Modified-Since: " << *mod_ptr << " Last-Modified: " << ctime << dendl;
@@ -1807,19 +2248,22 @@ int RGWRados::prepare_get_obj(void *ctx, rgw_obj& obj,
       goto done_err;
 
     if (if_match) {
-      ldout(cct, 10) << "ETag: " << etag.c_str() << " " << " If-Match: " << if_match << dendl;
-      if (strcmp(if_match, etag.c_str())) {
+      string if_match_str = rgw_string_unquote(if_match);
+      ldout(cct, 10) << "ETag: " << etag.c_str() << " " << " If-Match: " << if_match_str << dendl;
+      if (if_match_str.compare(etag.c_str()) != 0) {
         r = -ERR_PRECONDITION_FAILED;
         goto done_err;
       }
     }
 
     if (if_nomatch) {
-      ldout(cct, 10) << "ETag: " << etag.c_str() << " " << " If-NoMatch: " << if_nomatch << dendl;
-      if (strcmp(if_nomatch, etag.c_str()) == 0) {
+      string if_nomatch_str = rgw_string_unquote(if_nomatch);
+      ldout(cct, 10) << "ETag: " << etag.c_str() << " " << " If-NoMatch: " << if_nomatch_str << dendl;
+      if (if_nomatch_str.compare(etag.c_str()) == 0) {
         r = -ERR_NOT_MODIFIED;
         goto done_err;
       }
+      if_nomatch = if_nomatch_str.c_str();
     }
   }
 
@@ -1872,6 +2316,9 @@ done_err:
 int RGWRados::prepare_update_index(RGWObjState *state, rgw_bucket& bucket,
                                    rgw_obj& obj, string& tag)
 {
+  if (bucket_is_system(bucket))
+    return 0;
+
   if (state && state->obj_tag.length()) {
     int len = state->obj_tag.length();
     char buf[len + 1];
@@ -1890,7 +2337,7 @@ int RGWRados::prepare_update_index(RGWObjState *state, rgw_bucket& bucket,
 int RGWRados::complete_update_index(rgw_bucket& bucket, string& oid, string& tag, uint64_t epoch, uint64_t size,
                                     utime_t& ut, string& etag, string& content_type, bufferlist *acl_bl, RGWObjCategory category)
 {
-  if (bucket.marker.empty())
+  if (bucket_is_system(bucket))
     return 0;
 
   RGWObjEnt ent;
@@ -1964,7 +2411,7 @@ int RGWRados::clone_objs_impl(void *ctx, rgw_obj& dst_obj,
     }
   }
   RGWObjState *state;
-  r = prepare_atomic_for_write(rctx, dst_obj, io_ctx, dst_oid, op, &state);
+  r = prepare_atomic_for_write(rctx, dst_obj, op, &state, true, NULL);
   if (r < 0)
     return r;
 
@@ -2066,7 +2513,7 @@ int RGWRados::get_obj(void *ctx, void **handle, rgw_obj& obj,
   std::string oid, key;
   rgw_obj read_obj = obj;
   uint64_t read_ofs = ofs;
-  uint64_t len;
+  uint64_t len, read_len;
   RGWRadosCtx *rctx = (RGWRadosCtx *)ctx;
   RGWRadosCtx *new_ctx = NULL;
   bool reading_from_head = true;
@@ -2075,14 +2522,18 @@ int RGWRados::get_obj(void *ctx, void **handle, rgw_obj& obj,
   GetObjState *state = *(GetObjState **)handle;
   RGWObjState *astate = NULL;
 
+  bool merge_bl = false;
+  bufferlist *pbl = &bl;
+  bufferlist read_bl;
+
   get_obj_bucket_and_oid_key(obj, bucket, oid, key);
 
   if (!rctx) {
-    new_ctx = new RGWRadosCtx();
+    new_ctx = new RGWRadosCtx(this);
     rctx = new_ctx;
   }
 
-  int r = get_obj_state(rctx, obj, state->io_ctx, oid, &astate);
+  int r = get_obj_state(rctx, obj, &astate);
   if (r < 0)
     goto done_ret;
 
@@ -2120,18 +2571,34 @@ int RGWRados::get_obj(void *ctx, void **handle, rgw_obj& obj,
 
   if (reading_from_head) {
     /* only when reading from the head object do we need to do the atomic test */
-    r = append_atomic_test(rctx, read_obj, state->io_ctx, oid, op, &astate);
+    r = append_atomic_test(rctx, read_obj, op, &astate);
     if (r < 0)
       goto done_ret;
   }
 
-  if (!ofs && astate && astate->data.length() >= len) {
-    bl = astate->data;
-    goto done;
+  read_len = len;
+
+  if (astate) {
+    if (!ofs && astate->data.length() >= len) {
+      bl = astate->data;
+      goto done;
+    }
+
+    if (ofs < astate->data.length()) {
+      unsigned copy_len = min((uint64_t)astate->data.length(), len);
+      astate->data.copy(ofs, copy_len, bl);
+      read_len -= copy_len;
+      read_ofs += copy_len;
+      if (!read_len)
+	goto done;
+
+      merge_bl = true;
+      pbl = &read_bl;
+    }
   }
 
-  ldout(cct, 20) << "rados->read obj-ofs=" << ofs << " read_ofs=" << read_ofs << " read_len=" << len << dendl;
-  op.read(read_ofs, len, &bl, NULL);
+  ldout(cct, 20) << "rados->read obj-ofs=" << ofs << " read_ofs=" << read_ofs << " read_len=" << read_len << dendl;
+  op.read(read_ofs, read_len, pbl, NULL);
 
   r = state->io_ctx.operate(oid, &op, NULL);
   ldout(cct, 20) << "rados->read r=" << r << " bl.length=" << bl.length() << dendl;
@@ -2144,6 +2611,9 @@ int RGWRados::get_obj(void *ctx, void **handle, rgw_obj& obj,
     r = get_obj(NULL, handle, shadow, bl, ofs, end);
     goto done_ret;
   }
+
+  if (merge_bl)
+    bl.append(read_bl);
 
 done:
   if (bl.length() > 0) {
@@ -2186,7 +2656,7 @@ int RGWRados::read(void *ctx, rgw_obj& obj, off_t ofs, size_t size, bufferlist& 
 
   ObjectReadOperation op;
 
-  r = append_atomic_test(rctx, obj, io_ctx, oid, op, &astate);
+  r = append_atomic_test(rctx, obj, op, &astate);
   if (r < 0)
     return r;
 
@@ -2203,7 +2673,7 @@ int RGWRados::read(void *ctx, rgw_obj& obj, off_t ofs, size_t size, bufferlist& 
   return r;
 }
 
-int RGWRados::obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs, bufferlist *first_chunk)
+int RGWRados::obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, uint64_t *epoch, map<string, bufferlist> *attrs, bufferlist *first_chunk)
 {
   rgw_bucket bucket;
   std::string oid, key;
@@ -2227,6 +2697,10 @@ int RGWRados::obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime,
   }
   bufferlist outbl;
   r = io_ctx.operate(oid, &op, &outbl);
+
+  if (epoch)
+    *epoch = io_ctx.get_last_version();
+
   if (r < 0)
     return r;
 
@@ -2248,16 +2722,8 @@ int RGWRados::get_bucket_stats(rgw_bucket& bucket, map<RGWObjCategory, RGWBucket
     return r;
 
   stats.clear();
-  map<uint8_t, struct rgw_bucket_category_stats>::iterator iter = header.stats.begin();
-  for (; iter != header.stats.end(); ++iter) {
-    RGWObjCategory category = (RGWObjCategory)iter->first;
-    RGWBucketStats& s = stats[category];
-    struct rgw_bucket_category_stats& stats = iter->second;
-    s.category = (RGWObjCategory)iter->first;
-    s.num_kb = ((stats.total_size + 1023) / 1024);
-    s.num_kb_rounded = ((stats.total_size_rounded + 1023) / 1024);
-    s.num_objects = stats.num_entries;
-  }
+
+  translate_raw_stats(header, stats);
 
   return 0;
 }
@@ -2266,7 +2732,7 @@ int RGWRados::get_bucket_info(void *ctx, string& bucket_name, RGWBucketInfo& inf
 {
   bufferlist bl;
 
-  int ret = rgw_get_obj(ctx, pi_buckets_rados, bucket_name, bl, pattrs);
+  int ret = rgw_get_obj(this, ctx, params.domain_root, bucket_name, bl, pattrs);
   if (ret < 0) {
     if (ret != -ENOENT)
       return ret;
@@ -2295,9 +2761,7 @@ int RGWRados::put_bucket_info(string& bucket_name, RGWBucketInfo& info, bool exc
 
   ::encode(info, bl);
 
-  string unused;
-
-  int ret = rgw_put_obj(unused, pi_buckets_rados, bucket_name, bl.c_str(), bl.length(), exclusive, pattrs);
+  int ret = rgw_put_system_obj(this, params.domain_root, bucket_name, bl.c_str(), bl.length(), exclusive, pattrs);
 
   return ret;
 }
@@ -2431,8 +2895,11 @@ int RGWRados::append_async(rgw_obj& obj, size_t size, bufferlist& bl)
   return r;
 }
 
-int RGWRados::distribute(bufferlist& bl)
+int RGWRados::distribute(const string& key, bufferlist& bl)
 {
+  string notify_oid;
+  pick_control_oid(key, notify_oid);
+
   ldout(cct, 10) << "distributing notification oid=" << notify_oid << " bl.length()=" << bl.length() << dendl;
   int r = control_pool_ctx.notify(notify_oid, 0, bl);
   return r;
@@ -2483,10 +2950,38 @@ int RGWRados::pool_iterate(RGWPoolIterCtx& ctx, uint32_t num, vector<RGWObjEnt>&
   return objs.size();
 }
 
+int RGWRados::gc_operate(string& oid, librados::ObjectWriteOperation *op)
+{
+  return gc_pool_ctx.operate(oid, op);
+}
+
+int RGWRados::gc_aio_operate(string& oid, librados::ObjectWriteOperation *op)
+{
+  AioCompletion *c = librados::Rados::aio_create_completion(NULL, NULL, NULL);
+  int r = gc_pool_ctx.aio_operate(oid, c, op);
+  c->release();
+  return r;
+}
+
+int RGWRados::gc_operate(string& oid, librados::ObjectReadOperation *op, bufferlist *pbl)
+{
+  return gc_pool_ctx.operate(oid, op, pbl);
+}
+
+int RGWRados::list_gc_objs(int *index, string& marker, uint32_t max, std::list<cls_rgw_gc_obj_info>& result, bool *truncated)
+{
+  return gc->list(index, marker, max, result, truncated);
+}
+
+int RGWRados::process_gc()
+{
+  return gc->process();
+}
+
 int RGWRados::cls_rgw_init_index(librados::IoCtx& io_ctx, librados::ObjectWriteOperation& op, string& oid)
 {
   bufferlist in;
-  op.exec("rgw", "bucket_init_index", in);
+  cls_rgw_bucket_init(op);
   int r = io_ctx.operate(oid, &op);
   return r;
 }
@@ -2494,67 +2989,41 @@ int RGWRados::cls_rgw_init_index(librados::IoCtx& io_ctx, librados::ObjectWriteO
 int RGWRados::cls_obj_prepare_op(rgw_bucket& bucket, uint8_t op, string& tag,
                                  string& name, string& locator)
 {
-  if (bucket_is_system(bucket))
-    return 0;
-
-  if (bucket.marker.empty()) {
-    ldout(cct, 0) << "ERROR: empty marker for cls_rgw bucket operation" << dendl;
-    return -EIO;
-  }
-
   librados::IoCtx io_ctx;
-  int r = open_bucket_ctx(bucket, io_ctx);
+  string oid;
+
+  int r = open_bucket(bucket, io_ctx, oid);
   if (r < 0)
     return r;
 
-  string oid = dir_oid_prefix;
-  oid.append(bucket.marker);
-
-  bufferlist in, out;
-  struct rgw_cls_obj_prepare_op call;
-  call.op = op;
-  call.tag = tag;
-  call.name = name;
-  call.locator = locator;
-  ::encode(call, in);
-  r = io_ctx.exec(oid, "rgw", "bucket_prepare_op", in, out);
+  ObjectWriteOperation o;
+  cls_rgw_bucket_prepare_op(o, op, tag, name, locator);
+  r = io_ctx.operate(oid, &o);
   return r;
 }
 
 int RGWRados::cls_obj_complete_op(rgw_bucket& bucket, uint8_t op, string& tag, uint64_t epoch, RGWObjEnt& ent, RGWObjCategory category)
 {
-  if (bucket_is_system(bucket))
-    return 0;
-
-  if (bucket.marker.empty()) {
-    ldout(cct, 0) << "ERROR: empty marker for cls_rgw bucket operation" << dendl;
-    return -EIO;
-  }
-
   librados::IoCtx io_ctx;
-  int r = open_bucket_ctx(bucket, io_ctx);
+  string oid;
+
+  int r = open_bucket(bucket, io_ctx, oid);
   if (r < 0)
     return r;
 
-  string oid = dir_oid_prefix;
-  oid.append(bucket.marker);
+  ObjectWriteOperation o;
+  rgw_bucket_dir_entry_meta dir_meta;
+  dir_meta.size = ent.size;
+  dir_meta.mtime = utime_t(ent.mtime, 0);
+  dir_meta.etag = ent.etag;
+  dir_meta.owner = ent.owner;
+  dir_meta.owner_display_name = ent.owner_display_name;
+  dir_meta.content_type = ent.content_type;
+  dir_meta.category = category;
+  cls_rgw_bucket_complete_op(o, op, tag, epoch, ent.name, dir_meta);
 
-  bufferlist in;
-  struct rgw_cls_obj_complete_op call;
-  call.op = op;
-  call.tag = tag;
-  call.name = ent.name;
-  call.epoch = epoch;
-  call.meta.size = ent.size;
-  call.meta.mtime = utime_t(ent.mtime, 0);
-  call.meta.etag = ent.etag;
-  call.meta.owner = ent.owner;
-  call.meta.owner_display_name = ent.owner_display_name;
-  call.meta.content_type = ent.content_type;
-  call.meta.category = category;
-  ::encode(call, in);
   AioCompletion *c = librados::Rados::aio_create_completion(NULL, NULL, NULL);
-  r = io_ctx.aio_exec(oid, c, "rgw", "bucket_complete_op", in, NULL);
+  r = io_ctx.aio_operate(oid, c, &o);
   c->release();
   return r;
 }
@@ -2585,41 +3054,16 @@ int RGWRados::cls_bucket_list(rgw_bucket& bucket, string start, string prefix,
   ldout(cct, 10) << "cls_bucket_list " << bucket << " start " << start << " num " << num << dendl;
 
   librados::IoCtx io_ctx;
-  int r = open_bucket_ctx(bucket, io_ctx);
+  string oid;
+  int r = open_bucket(bucket, io_ctx, oid);
   if (r < 0)
     return r;
 
-  if (bucket.marker.empty()) {
-    ldout(cct, 0) << "ERROR: empty marker for cls_rgw bucket operation" << dendl;
-    return -EIO;
-  }
-
-  string oid = dir_oid_prefix;
-  oid.append(bucket.marker);
-
-  bufferlist in, out;
-  struct rgw_cls_list_op call;
-  call.start_obj = start;
-  call.filter_prefix = prefix;
-  call.num_entries = num;
-  ::encode(call, in);
-  r = io_ctx.exec(oid, "rgw", "bucket_list", in, out);
+  struct rgw_bucket_dir dir;
+  r = cls_rgw_list_op(io_ctx, oid, start, prefix, num, &dir, is_truncated);
   if (r < 0)
     return r;
 
-  struct rgw_cls_list_ret ret;
-  try {
-    bufferlist::iterator iter = out.begin();
-    ::decode(ret, iter);
-  } catch (buffer::error& err) {
-    ldout(cct, 0) << "ERROR: failed to decode bucket_list returned buffer" << dendl;
-    return -EIO;
-  }
-
-  if (is_truncated != NULL)
-    *is_truncated = ret.is_truncated;
-
-  struct rgw_bucket_dir& dir = ret.dir;
   map<string, struct rgw_bucket_dir_entry>::iterator miter;
   bufferlist updates;
   for (miter = dir.m.begin(); miter != dir.m.end(); ++miter) {
@@ -2663,9 +3107,11 @@ int RGWRados::cls_bucket_list(rgw_bucket& bucket, string start, string prefix,
   }
 
   if (updates.length()) {
+    ObjectWriteOperation o;
+    cls_rgw_suggest_changes(o, updates);
     // we don't care if we lose suggested updates, send them off blindly
     AioCompletion *c = librados::Rados::aio_create_completion(NULL, NULL, NULL);
-    r = io_ctx.aio_exec(oid, c, "rgw", "dir_suggest_changes", updates, NULL);
+    r = io_ctx.aio_operate(oid, c, &o);
     c->release();
   }
   return m.size();
@@ -2675,62 +3121,42 @@ int RGWRados::cls_obj_usage_log_add(const string& oid, rgw_usage_log_info& info)
 {
   librados::IoCtx io_ctx;
 
-  int r = rados->ioctx_create(RGW_USAGE_LOG_POOL_NAME, io_ctx);
+  const char *usage_log_pool = params.usage_log_pool.name.c_str();
+  int r = rados->ioctx_create(usage_log_pool, io_ctx);
   if (r == -ENOENT) {
-    string id;
-    map<std::string, bufferlist> attrs;
-    rgw_bucket pool(RGW_USAGE_LOG_POOL_NAME);
-    r = rgwstore->create_bucket(id, pool, attrs, true);
+    rgw_bucket pool(usage_log_pool);
+    r = create_pool(pool);
     if (r < 0)
       return r;
  
     // retry
-    r = rados->ioctx_create(RGW_USAGE_LOG_POOL_NAME, io_ctx);
+    r = rados->ioctx_create(usage_log_pool, io_ctx);
   }
   if (r < 0)
     return r;
 
-  bufferlist in, out;
-  rgw_cls_usage_log_add_op call;
-  call.info = info;
-  ::encode(call, in);
-  r = io_ctx.exec(oid, "rgw", "user_usage_log_add", in, out);
+  ObjectWriteOperation op;
+  cls_rgw_usage_log_add(op, info);
+
+  r = io_ctx.operate(oid, &op);
   return r;
 }
 
 int RGWRados::cls_obj_usage_log_read(string& oid, string& user, uint64_t start_epoch, uint64_t end_epoch, uint32_t max_entries,
-                                     string& read_iter, rgw_cls_usage_log_read_ret& result, bool *is_truncated)
+                                     string& read_iter, map<rgw_user_bucket, rgw_usage_log_entry>& usage, bool *is_truncated)
 {
   librados::IoCtx io_ctx;
 
   *is_truncated = false;
 
-  int r = rados->ioctx_create(RGW_USAGE_LOG_POOL_NAME, io_ctx);
+  const char *usage_log_pool = params.usage_log_pool.name.c_str();
+  int r = rados->ioctx_create(usage_log_pool, io_ctx);
   if (r < 0)
     return r;
 
-  bufferlist in, out;
-  rgw_cls_usage_log_read_op call;
-  call.start_epoch = start_epoch;
-  call.end_epoch = end_epoch;
-  call.owner = user;
-  call.max_entries = max_entries;
-  call.iter = read_iter;
-  ::encode(call, in);
-  r = io_ctx.exec(oid, "rgw", "user_usage_log_read", in, out);
-  if (r < 0)
-    return r;
+  r = cls_rgw_usage_log_read(io_ctx, oid, user, start_epoch, end_epoch,
+			     max_entries, read_iter, usage, is_truncated);
 
-  try {
-    bufferlist::iterator iter = out.begin();
-    ::decode(result, iter);
-    read_iter = result.next_iter;
-    if (is_truncated)
-      *is_truncated = result.truncated;
-  } catch (buffer::error& e) {
-    ldout(cct, 0) << "ERROR: cls_obj_usage_log_read_op: failed to decode result" << dendl;
-    return -EINVAL;
-  }
   return r;
 }
 
@@ -2738,17 +3164,15 @@ int RGWRados::cls_obj_usage_log_trim(string& oid, string& user, uint64_t start_e
 {
   librados::IoCtx io_ctx;
 
-  int r = rados->ioctx_create(RGW_USAGE_LOG_POOL_NAME, io_ctx);
+  const char *usage_log_pool = params.usage_log_pool.name.c_str();
+  int r = rados->ioctx_create(usage_log_pool, io_ctx);
   if (r < 0)
     return r;
 
-  bufferlist in, out;
-  rgw_cls_usage_log_trim_op call;
-  call.user = user;
-  call.start_epoch = start_epoch;
-  call.end_epoch = end_epoch;
-  ::encode(call, in);
-  r = io_ctx.exec(oid, "rgw", "user_usage_log_trim", in, out);
+  ObjectWriteOperation op;
+  cls_rgw_usage_log_trim(op, user, start_epoch, end_epoch);
+
+  r = io_ctx.operate(oid, &op);
   return r;
 }
 
@@ -2768,10 +3192,15 @@ int RGWRados::check_disk_state(librados::IoCtx io_ctx,
   obj.init(bucket, oid, list_state.locator, ns);
   get_obj_bucket_and_oid_key(obj, bucket, oid, key);
   io_ctx.locator_set_key(key);
-  int r = io_ctx.stat(oid, &object.size, &object.mtime);
+
+  RGWObjState *astate = NULL;
+  RGWRadosCtx rctx(this);
+  int r = get_obj_state(&rctx, obj, &astate);
+  if (r < 0)
+    return r;
 
   list_state.pending_map.clear(); // we don't need this and it inflates size
-  if (r == -ENOENT) {
+  if (!astate->exists) {
       /* object doesn't exist right now -- hopefully because it's
        * marked as !exists and got deleted */
     if (list_state.exists) {
@@ -2781,54 +3210,67 @@ int RGWRados::check_disk_state(librados::IoCtx io_ctx,
     }
     // encode a suggested removal of that key
     list_state.epoch = io_ctx.get_last_version();
-    suggested_updates.append(CEPH_RGW_REMOVE);
-    ::encode(list_state, suggested_updates);
+    cls_rgw_encode_suggestion(CEPH_RGW_REMOVE, list_state, suggested_updates);
+    return -ENOENT;
   }
-  if (r < 0)
-    return r;
+
+  string etag;
+  string content_type;
+  ACLOwner owner;
+
+  object.size = astate->size;
+  object.mtime = astate->mtime;
+
+  map<string, bufferlist>::iterator iter = astate->attrset.find(RGW_ATTR_ETAG);
+  if (iter != astate->attrset.end()) {
+    etag = iter->second.c_str();
+  }
+  iter = astate->attrset.find(RGW_ATTR_CONTENT_TYPE);
+  if (iter != astate->attrset.end()) {
+    content_type = iter->second.c_str();
+  }
+  iter = astate->attrset.find(RGW_ATTR_ACL);
+  if (iter != astate->attrset.end()) {
+    r = decode_policy(iter->second, &owner);
+    if (r < 0) {
+      dout(0) << "WARNING: could not decode policy for object: " << obj << dendl;
+    }
+  }
+
+  object.etag = etag;
+  object.content_type = content_type;
+  object.owner = owner.get_id();
+  object.owner_display_name = owner.get_display_name();
 
   // encode suggested updates
-  list_state.epoch = io_ctx.get_last_version();
+  list_state.epoch = astate->epoch;
   list_state.meta.size = object.size;
   list_state.meta.mtime.set_from_double(double(object.mtime));
-  suggested_updates.append(CEPH_RGW_UPDATE);
-  ::encode(list_state, suggested_updates);
+  list_state.meta.category = main_category;
+  list_state.meta.etag = etag;
+  list_state.meta.content_type = content_type;
+  if (astate->obj_tag.length() > 0)
+    list_state.meta.tag = astate->obj_tag.c_str();
+  list_state.meta.owner = owner.get_id();
+  list_state.meta.owner_display_name = owner.get_display_name();
+
+
+  list_state.exists = true;
+  cls_rgw_encode_suggestion(CEPH_RGW_UPDATE, list_state, suggested_updates);
   return 0;
 }
 
 int RGWRados::cls_bucket_head(rgw_bucket& bucket, struct rgw_bucket_dir_header& header)
 {
   librados::IoCtx io_ctx;
-  int r = open_bucket_ctx(bucket, io_ctx);
+  string oid;
+  int r = open_bucket(bucket, io_ctx, oid);
   if (r < 0)
     return r;
 
-  if (bucket.marker.empty()) {
-    ldout(cct, 0) << "ERROR: empty marker for cls_rgw bucket operation" << dendl;
-    return -EIO;
-  }
-
-  string oid = dir_oid_prefix;
-  oid.append(bucket.marker);
-
-  bufferlist in, out;
-  struct rgw_cls_list_op call;
-  call.num_entries = 0;
-  ::encode(call, in);
-  r = io_ctx.exec(oid, "rgw", "bucket_list", in, out);
+  r = cls_rgw_get_dir_header(io_ctx, oid, &header);
   if (r < 0)
     return r;
-
-  struct rgw_cls_list_ret ret;
-  try {
-    bufferlist::iterator iter = out.begin();
-    ::decode(ret, iter);
-  } catch (buffer::error& err) {
-    ldout(cct, 0) << "ERROR: failed to decode bucket_list returned buffer" << dendl;
-    return -EIO;
-  }
-
-  header = ret.dir.header;
 
   return 0;
 }
@@ -2885,7 +3327,6 @@ int RGWRados::remove_temp_objects(string date, string time)
   }
   time_t epoch = mktime(&tm);
 
-  rgw_bucket bucket(RGW_INTENT_LOG_POOL_NAME);
   string prefix, delim, marker;
   vector<RGWObjEnt> objs;
   map<string, bool> common_prefixes;
@@ -2894,7 +3335,7 @@ int RGWRados::remove_temp_objects(string date, string time)
   bool is_truncated;
   IntentLogNameFilter filter(date.c_str(), &tm);
   RGWPoolIterCtx iter_ctx;
-  int r = pool_iterate_begin(bucket, iter_ctx);
+  int r = pool_iterate_begin(params.intent_log_pool, iter_ctx);
   if (r < 0) {
     cerr << "failed to list objects" << std::endl;
     return r;
@@ -2909,7 +3350,7 @@ int RGWRados::remove_temp_objects(string date, string time)
     }
     vector<RGWObjEnt>::iterator iter;
     for (iter = objs.begin(); iter != objs.end(); ++iter) {
-      process_intent_log(bucket, (*iter).name, epoch, I_DEL_OBJ | I_DEL_DIR, true);
+      process_intent_log(params.intent_log_pool, (*iter).name, epoch, I_DEL_OBJ | I_DEL_DIR, true);
     }
   } while (is_truncated);
 
@@ -2971,18 +3412,18 @@ int RGWRados::process_intent_log(rgw_bucket& bucket, string& oid,
     }
     switch (entry.intent) {
     case DEL_OBJ:
-      if (!flags & I_DEL_OBJ) {
+      if (!(flags & I_DEL_OBJ)) {
         complete = false;
         break;
       }
-      r = rgwstore->delete_obj(NULL, entry.obj, false);
+      r = delete_obj(NULL, entry.obj);
       if (r < 0 && r != -ENOENT) {
         cerr << "failed to remove obj: " << entry.obj << std::endl;
         complete = false;
       }
       break;
     case DEL_DIR:
-      if (!flags & I_DEL_DIR) {
+      if (!(flags & I_DEL_DIR)) {
         complete = false;
         break;
       } else {
@@ -3012,7 +3453,7 @@ int RGWRados::process_intent_log(rgw_bucket& bucket, string& oid,
     rgw_obj obj(bucket, oid);
     cout << "completed intent log: " << obj << (purge ? ", purging it" : "") << std::endl;
     if (purge) {
-      r = delete_obj(NULL, obj, false);
+      r = delete_obj(NULL, obj);
       if (r < 0)
         cerr << "failed to remove obj: " << obj << std::endl;
     }
@@ -3031,3 +3472,32 @@ uint64_t RGWRados::next_bucket_id()
   Mutex::Locker l(bucket_id_lock);
   return ++max_bucket_id;
 }
+
+RGWRados *RGWStoreManager::init_storage_provider(CephContext *cct, bool use_gc_thread)
+{
+  int use_cache = cct->_conf->rgw_cache_enabled;
+  RGWRados *store = NULL;
+  if (!use_cache) {
+    store = new RGWRados;
+  } else {
+    store = new RGWCache<RGWRados>; 
+  }
+
+  if (store->initialize(cct, use_gc_thread) < 0) {
+    delete store;
+    return NULL;
+  }
+
+  return store;
+}
+
+void RGWStoreManager::close_storage(RGWRados *store)
+{
+  if (!store)
+    return;
+
+  store->finalize();
+
+  delete store;
+}
+

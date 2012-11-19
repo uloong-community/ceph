@@ -42,6 +42,9 @@ using namespace __gnu_cxx;
 
 #include "common/Mutex.h"
 #include "common/Timer.h"
+#include "common/Finisher.h"
+
+#include "common/compiler_extensions.h"
 
 #include "osdc/ObjectCacher.h"
 
@@ -173,6 +176,7 @@ struct dir_result_t {
 
   void reset() {
     last_name.clear();
+    at_cache_name.clear();
     next_offset = 2;
     this_offset = 0;
     offset = 0;
@@ -196,6 +200,8 @@ class Client : public Dispatcher {
   client_ino_callback_t ino_invalidate_cb;
   void *ino_invalidate_cb_handle;
 
+  Finisher async_ino_invalidator;
+
   Context *tick_event;
   utime_t last_cap_renew;
   void renew_caps();
@@ -215,6 +221,7 @@ public:
   list<Cond*> waiting_for_mdsmap;
 
   void got_mds_push(int mds);
+  void _closed_mds_session(int mds, MetaSession *s);
   void handle_client_session(MClientSession *m);
   void send_reconnect(int mds);
   void resend_unsafe_requests(int mds);
@@ -315,6 +322,7 @@ protected:
   void close_dir(Dir *dir);
 
   friend class C_Client_PutInode; // calls put_inode()
+  friend class C_Client_CacheInvalidate;  // calls ino_invalidate_cb
 
   //int get_cache_size() { return lru.lru_get_size(); }
   //void set_cache_size(int m) { lru.lru_set_max(m); }
@@ -338,7 +346,7 @@ protected:
   void trim_dentry(Dentry *dn);
   void trim_caps(int mds, int max);
   
-  void dump_inode(Inode *in, set<Inode*>& did);
+  void dump_inode(Inode *in, set<Inode*>& did, bool disconnected);
   void dump_cache();  // debug
   
   // trace generation
@@ -370,7 +378,7 @@ protected:
 
   inodeno_t get_root_ino();
 
-  int init();
+  int init()  WARN_UNUSED_RESULT;
   void shutdown();
 
   // messaging
@@ -393,7 +401,7 @@ protected:
   void flush_caps();
   void flush_caps(Inode *in, int mds);
   void kick_flushing_caps(int mds);
-  int get_caps(Inode *in, int need, int want, int *got, loff_t endoff);
+  int get_caps(Inode *in, int need, int want, int *have, loff_t endoff);
 
   void maybe_update_snaprealm(SnapRealm *realm, snapid_t snap_created, snapid_t snap_highwater, 
 			      vector<snapid_t>& snaps);
@@ -417,9 +425,11 @@ protected:
   void finish_cap_snap(Inode *in, CapSnap *capsnap, int used);
   void _flushed_cap_snap(Inode *in, snapid_t seq);
 
-  void _invalidate_inode_cache(Inode *in);
-  void _invalidate_inode_cache(Inode *in, int64_t off, int64_t len);
-  void _release(Inode *in, bool checkafter=true);
+  void _schedule_invalidate_callback(Inode *in, int64_t off, int64_t len, bool keep_caps);
+  void _invalidate_inode_cache(Inode *in, bool keep_caps);
+  void _invalidate_inode_cache(Inode *in, int64_t off, int64_t len, bool keep_caps);
+  void _async_invalidate(Inode *in, int64_t off, int64_t len, bool keep_caps);
+  void _release(Inode *in);
   bool _flush(Inode *in);
   void _flushed(Inode *in);
   void flush_set_callback(ObjectCacher::ObjectSet *oset);
@@ -433,6 +443,7 @@ protected:
   // metadata cache
   void update_dir_dist(Inode *in, DirStat *st);
 
+  void insert_readdir_results(MetaRequest *request, int mds, Inode *diri);
   Inode* insert_trace(MetaRequest *request, int mds);
   void update_inode_file_bits(Inode *in,
 			      uint64_t truncate_seq, uint64_t truncate_size, uint64_t size,

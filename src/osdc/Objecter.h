@@ -424,6 +424,22 @@ struct ObjectOperation {
     }
   }
 
+  void omap_cmp(const std::map<std::string, pair<bufferlist, int> > &assertions,
+		int *prval) {
+    OSDOp &op = add_op(CEPH_OSD_OP_OMAP_CMP);
+    bufferlist bl;
+    ::encode(assertions, bl);
+    op.op.extent.offset = 0;
+    op.op.extent.length = bl.length();
+    op.indata.claim_append(bl);
+    if (prval) {
+      unsigned p = ops.size() - 1;
+      out_rval[p] = prval;
+      out_bl[p] = NULL;
+      out_handler[p] = NULL;
+    }
+  }
+
   void omap_get_header(bufferlist *bl, int *prval) {
     add_op(CEPH_OSD_OP_OMAPGETHEADER);
     unsigned p = ops.size() - 1;
@@ -777,7 +793,7 @@ public:
     bufferlist *poutbl;
     eversion_t *pobjver;
 
-    bool registering, registered;
+    bool registered;
     Context *on_reg_ack, *on_reg_commit;
 
     OSDSession *session;
@@ -786,7 +802,7 @@ public:
     tid_t register_tid;
 
     LingerOp() : linger_id(0), flags(0), poutbl(NULL), pobjver(NULL),
-		 registering(false), registered(false),
+		 registered(false),
 		 on_reg_ack(NULL), on_reg_commit(NULL),
 		 session(NULL), session_item(this),
 		 register_tid(0) {}
@@ -1040,22 +1056,23 @@ private:
   /**
    * set up initial ops in the op vector, and allocate a final op slot.
    *
-   * The caller is responsible for filling in the final op.
+   * The caller is responsible for filling in the final ops_count ops.
    *
    * @param ops op vector
-   * @param ops_count number of initial ops
+   * @param ops_count number of final ops the caller will fill in
    * @param extra_ops pointer to [array of] initial op[s]
    * @return index of final op (for caller to fill in)
    */
   int init_ops(vector<OSDOp>& ops, int ops_count, ObjectOperation *extra_ops) {
     int i;
+    int extra = 0;
 
     if (extra_ops)
-      ops_count += extra_ops->ops.size();
+      extra = extra_ops->ops.size();
 
-    ops.resize(ops_count);
+    ops.resize(ops_count + extra);
 
-    for (i=0; i<ops_count - 1; i++) {
+    for (i=0; i<extra; i++) {
       ops[i] = extra_ops->ops[i];
     }
 

@@ -67,6 +67,8 @@ void Elector::start()
     return;
   }
   dout(5) << "start -- can i be leader?" << dendl;
+
+  acked_me.clear();
   
   // start by trying to elect me
   if (epoch % 2 == 0) 
@@ -262,7 +264,7 @@ void Elector::handle_ack(MMonElection *m)
 
 void Elector::handle_victory(MMonElection *m)
 {
-  dout(5) << "handle_victory from " << m->get_source() << dendl;
+  dout(5) << "handle_victory from " << m->get_source() << " quorum_features " << m->quorum_features << dendl;
   int from = m->get_source().num();
 
   assert(from < mon->rank);
@@ -280,7 +282,7 @@ void Elector::handle_victory(MMonElection *m)
   bump_epoch(m->epoch);
   
   // they win
-  mon->lose_election(epoch, m->quorum, from);
+  mon->lose_election(epoch, m->quorum, from, m->quorum_features);
   
   // cancel my timer
   cancel_timer();	
@@ -334,7 +336,12 @@ void Elector::dispatch(Message *m)
 	mon->monmap->decode(em->monmap_bl);
 	mon->store->put_bl_sn(em->monmap_bl, "monmap", mon->monmap->epoch);
 	mon->monmon()->paxos->stash_latest(mon->monmap->epoch, em->monmap_bl);
-      } else if (peermap->epoch < mon->monmap->epoch) {
+	mon->bootstrap();
+	m->put();
+	delete peermap;
+	return;
+      }
+      if (peermap->epoch < mon->monmap->epoch) {
 	dout(0) << m->get_source_inst() << " has older monmap epoch " << peermap->epoch
 		<< " < my epoch " << mon->monmap->epoch 
 		<< dendl;

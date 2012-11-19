@@ -21,6 +21,7 @@
 #include "common/pipe.h"
 #include "common/safe_io.h"
 #include "common/version.h"
+#include "common/Formatter.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -104,7 +105,9 @@ AdminSocket::AdminSocket(CephContext *cct)
     m_sock_fd(-1),
     m_shutdown_rd_fd(-1),
     m_shutdown_wr_fd(-1),
-    m_lock("AdminSocket::m_lock")
+    m_lock("AdminSocket::m_lock"),
+    m_version_hook(NULL),
+    m_help_hook(NULL)
 {
 }
 
@@ -162,7 +165,14 @@ std::string AdminSocket::bind_and_listen(const std::string &sock_path, int *fd)
 	<< "failed to create socket: " << cpp_strerror(err);
     return oss.str();
   }
-  fcntl(sock_fd, F_SETFD, FD_CLOEXEC);
+  int r = fcntl(sock_fd, F_SETFD, FD_CLOEXEC);
+  if (r < 0) {
+    r = errno;
+    TEMP_FAILURE_RETRY(::close(sock_fd));
+    ostringstream oss;
+    oss << "AdminSocket::bind_and_listen: failed to fcntl on socket: " << cpp_strerror(r);
+    return oss.str();
+  }
   memset(&address, 0, sizeof(struct sockaddr_un));
   address.sun_family = AF_UNIX;
   snprintf(address.sun_path, sizeof(address.sun_path),
@@ -272,7 +282,7 @@ bool AdminSocket::do_accept()
       if (pos == 3 && cmd[0] == '\0') {
 	switch (cmd[3]) {
 	case 0:
-	  c = "version";
+	  c = "0";
 	  break;
 	case 1:
 	  c = "perfcounters_dump";
@@ -324,7 +334,7 @@ bool AdminSocket::do_accept()
   }
 
   bufferlist out;
-  if (match.size() == 0) {
+  if (p == m_hooks.end()) {
     lderr(m_cct) << "AdminSocket: request '" << c << "' not defined" << dendl;
   } else {
     string args;
@@ -395,12 +405,20 @@ int AdminSocket::unregister_command(std::string command)
 class VersionHook : public AdminSocketHook {
 public:
   virtual bool call(std::string command, std::string args, bufferlist& out) {
-    if (command == "version")
-      out.append(ceph_version_to_str());
-    else if (command == "git_version")
-      out.append(git_version_to_str());
-    else if (command == "0")
+    if (command == "0") {
       out.append(CEPH_ADMIN_SOCK_VERSION);
+    } else {
+      JSONFormatter jf;
+      jf.open_object_section("version");
+      if (command == "version")
+	jf.dump_string("version", ceph_version_to_str());
+      else if (command == "git_version")
+	jf.dump_string("git_version", git_version_to_str());
+      ostringstream ss;
+      jf.close_section();
+      jf.flush(ss);
+      out.append(ss.str());
+    }
     return true;
   }
 };
@@ -410,25 +428,17 @@ class HelpHook : public AdminSocketHook {
 public:
   HelpHook(AdminSocket *as) : m_as(as) {}
   bool call(string command, string args, bufferlist& out) {
-    unsigned max = 0;
+    JSONFormatter jf(true);
+    jf.open_object_section("help");
     for (map<string,string>::iterator p = m_as->m_help.begin();
 	 p != m_as->m_help.end();
 	 ++p) {
-      if (p->first.length() > max)
-	max = p->first.length();
+      jf.dump_string(p->first.c_str(), p->second);
     }
-    max += 1;
-    char spaces[max];
-    for (unsigned i=0; i<max; ++i)
-      spaces[i] = ' ';
-    for (map<string,string>::iterator p = m_as->m_help.begin();
-	 p != m_as->m_help.end();
-	 ++p) {
-      out.append(p->first);
-      out.append(spaces, max - p->first.length());
-      out.append(p->second);
-      out.append("\n");
-    }
+    jf.close_section();
+    ostringstream ss;
+    jf.flush(ss);
+    out.append(ss.str());
     return true;
   }
 };
