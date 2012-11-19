@@ -32,7 +32,7 @@
 
 #include "auth/Auth.h"
 #include "auth/KeyRing.h"
-#include "auth/AuthSupported.h"
+#include "auth/AuthMethodList.h"
 
 #include "include/str_list.h"
 #include "include/addr_parsing.h"
@@ -255,19 +255,37 @@ void MonClient::handle_monmap(MMonMap *m)
 
 int MonClient::init()
 {
-  ldout(cct, 10) << "init auth_supported " << cct->_conf->auth_supported << dendl;
+  ldout(cct, 10) << "init" << dendl;
 
   messenger->add_dispatcher_head(this);
 
-  int r = KeyRing::from_ceph_context(cct, &keyring);
+  entity_name = cct->_conf->name;
+
+  // keyring
+  keyring = new KeyRing;
+  int r = keyring->from_ceph_context(cct);
+  if (r == -ENOENT) {
+    // do we care?
+    string method;
+    if (entity_name.get_type() == CEPH_ENTITY_TYPE_MDS ||
+	entity_name.get_type() == CEPH_ENTITY_TYPE_OSD)
+      method = cct->_conf->auth_cluster_required;
+    else
+      method = cct->_conf->auth_client_required;
+    if (method.length() == 0)
+      method = cct->_conf->auth_supported;
+    AuthMethodList supported(cct, method);
+    if (!supported.is_supported_auth(CEPH_AUTH_CEPHX)) {
+      ldout(cct, 2) << "cephx auth is not supported, ignoring absence of keyring" << dendl;
+      r = 0;
+    }
+  }
   if (r < 0) {
     lderr(cct) << "failed to open keyring: " << cpp_strerror(r) << dendl;
     return r;
   }
   rotating_secrets = new RotatingKeyRing(cct, cct->get_module_type(), keyring);
 
-  entity_name = cct->_conf->name;
-  
   Mutex::Locker l(monc_lock);
   timer.init();
   finisher.start();
@@ -276,7 +294,14 @@ int MonClient::init()
   // seed rng so we choose a different monitor each time
   srand(getpid());
 
-  auth_supported = new AuthSupported(cct);
+  string method;
+  if (entity_name.get_type() == CEPH_ENTITY_TYPE_OSD ||
+      entity_name.get_type() == CEPH_ENTITY_TYPE_MDS ||
+      entity_name.get_type() == CEPH_ENTITY_TYPE_MON)
+    method = cct->_conf->auth_cluster_required;
+  else
+    method = cct->_conf->auth_client_required;
+  auth_supported = new AuthMethodList(cct, method.length() ? method : cct->_conf->auth_supported);
   ldout(cct, 10) << "auth_supported " << auth_supported->get_supported_set() << dendl;
 
   initialized = true;
@@ -456,7 +481,7 @@ void MonClient::_reopen_session()
 
   // throw out version check requests
   while (!version_requests.empty()) {
-    finisher.queue(version_requests.begin()->second->context, -1);
+    finisher.queue(version_requests.begin()->second->context, -EAGAIN);
     version_requests.erase(version_requests.begin());
   }
 
@@ -669,9 +694,9 @@ struct C_IsLatestMap : public Context {
   Context *onfinish;
   version_t newest;
   version_t have;
-  C_IsLatestMap(Context *f, version_t h) : onfinish(f), have(h) {}
+  C_IsLatestMap(Context *f, version_t h) : onfinish(f), newest(0), have(h) {}
   void finish(int r) {
-    onfinish->complete(have != newest);
+    onfinish->complete(r == 0 ? (have != newest) : r);
   }
 };
 

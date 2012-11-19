@@ -135,7 +135,11 @@ int main(int argc, const char **argv)
       f << fn << "/" << i;
       bufferlist bl;
       string error, s = f.str();
-      bl.read_file(s.c_str(), &error);
+      int r = bl.read_file(s.c_str(), &error);
+      if (r < 0) {
+	cerr << "unable to read " << s << ": " << cpp_strerror(r) << std::endl;
+	exit(1);
+      }
       cout << s << " got " << bl.length() << " bytes" << std::endl;
       OSDMap *o = new OSDMap;
       o->decode(bl);
@@ -189,7 +193,9 @@ int main(int argc, const char **argv)
   if (create_from_conf) {
     uuid_d fsid;
     memset(&fsid, 0, sizeof(uuid_d));
-    osdmap.build_simple_from_conf(g_ceph_context, 0, fsid, pg_bits, pgp_bits);
+    int r = osdmap.build_simple_from_conf(g_ceph_context, 0, fsid, pg_bits, pgp_bits);
+    if (r < 0)
+      return -1;
     modified = true;
   }
 
@@ -251,7 +257,7 @@ int main(int argc, const char **argv)
   }  
   if (!test_map_pg.empty()) {
     pg_t pgid;
-    if (pgid.parse(test_map_pg.c_str()) < 0) {
+    if (!pgid.parse(test_map_pg.c_str())) {
       cerr << me << ": failed to parse pg '" << test_map_pg
 	   << "', r = " << r << std::endl;
       usage();
@@ -309,7 +315,7 @@ int main(int argc, const char **argv)
   if (print_json)
     osdmap.dump_json(cout);
   if (tree) 
-    osdmap.print_tree(cout);
+    osdmap.print_tree(&cout, NULL);
 
   if (modified) {
     bl.clear();

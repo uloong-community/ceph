@@ -87,6 +87,23 @@ WRITE_CLASS_ENCODER(osd_info_t)
 ostream& operator<<(ostream& out, const osd_info_t& info);
 
 
+struct osd_xinfo_t {
+  utime_t down_stamp;      ///< timestamp when we were last marked down
+  float laggy_probability; ///< encoded as __u32: 0 = definitely not laggy, 0xffffffff definitely laggy
+  __u32 laggy_interval;    ///< average interval between being marked laggy and recovering
+
+  osd_xinfo_t() : laggy_probability(0), laggy_interval(0) {}
+
+  void dump(Formatter *f) const;
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::iterator& bl);
+  static void generate_test_instances(list<osd_xinfo_t*>& o);
+};
+WRITE_CLASS_ENCODER(osd_xinfo_t)
+
+ostream& operator<<(ostream& out, const osd_xinfo_t& xi);
+
+
 /** OSDMap
  */
 class OSDMap {
@@ -118,6 +135,7 @@ public:
     map<int32_t,pair<epoch_t,epoch_t> > new_last_clean_interval;
     map<int32_t,epoch_t> new_lost;
     map<int32_t,uuid_d> new_uuid;
+    map<int32_t,osd_xinfo_t> new_xinfo;
 
     map<entity_addr_t,utime_t> new_blacklist;
     vector<entity_addr_t> old_blacklist;
@@ -177,6 +195,7 @@ private:
   map<string,int64_t> name_pool;
 
   std::tr1::shared_ptr< vector<uuid_d> > osd_uuid;
+  vector<osd_xinfo_t> osd_xinfo;
 
   hash_map<entity_addr_t,utime_t> blacklist;
 
@@ -356,6 +375,11 @@ private:
     assert(osd < max_osd);
     return osd_info[osd];
   }
+
+  const osd_xinfo_t& get_xinfo(int osd) const {
+    assert(osd < max_osd);
+    return osd_xinfo[osd];
+  }
   
   int get_any_up_osd() const {
     for (int i=0; i<max_osd; i++)
@@ -493,12 +517,6 @@ public:
   static int calc_pg_rank(int osd, vector<int>& acting, int nrep=0);
   static int calc_pg_role(int osd, vector<int>& acting, int nrep=0);
   
-  int get_pg_role(pg_t pg, int osd) const {
-    vector<int> group;
-    int nrep = pg_to_osds(pg, group);
-    return calc_pg_role(osd, group, nrep);
-  }
-  
   /* rank is -1 (stray), 0 (primary), 1,2,3,... (replica) */
   int get_pg_acting_rank(pg_t pg, int osd) const {
     vector<int> group;
@@ -518,8 +536,8 @@ public:
    */
   void build_simple(CephContext *cct, epoch_t e, uuid_d &fsid,
 		    int num_osd, int pg_bits, int pgp_bits);
-  void build_simple_from_conf(CephContext *cct, epoch_t e, uuid_d &fsid,
-			      int pg_bits, int pgp_bits);
+  int build_simple_from_conf(CephContext *cct, epoch_t e, uuid_d &fsid,
+			     int pg_bits, int pgp_bits);
   static void build_simple_crush_map(CephContext *cct, CrushWrapper& crush,
 				     map<int, const char*>& poolsets, int num_osd);
   static void build_simple_crush_map_from_conf(CephContext *cct, CrushWrapper& crush,
@@ -527,11 +545,11 @@ public:
 
 
 private:
-  void print_osd_line(int cur, ostream& out) const;
+  void print_osd_line(int cur, ostream *out, Formatter *f) const;
 public:
   void print(ostream& out) const;
   void print_summary(ostream& out) const;
-  void print_tree(ostream& out) const;
+  void print_tree(ostream *out, Formatter *f) const;
 
   string get_flag_string() const;
   static string get_flag_string(unsigned flags);

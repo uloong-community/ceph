@@ -73,6 +73,7 @@ static void usage()
   cout << "OBJECT STORAGE DEVICE (OSD) COMMANDS\n";
   cout << "  ceph osd dump [--format=json]\n";
   cout << "  ceph osd tree\n";
+  cout << "  ceph osd map <pool-name> <object-name>\n";
   cout << "  ceph osd down <osd-id>\n";
   cout << "  ceph osd in <osd-id>\n";
   cout << "  ceph osd out <osd-id>\n";
@@ -83,8 +84,9 @@ static void usage()
   cout << "  ceph osd tell <osd-id or *> injectargs '--<switch> <value> [--<switch> <value>...]'\n";
   cout << "  ceph osd getcrushmap -o <file>\n";
   cout << "  ceph osd getmap -o <file>\n";
-  cout << "  ceph osd crush set <osd-id> <name> <weight> [<loc1> [<loc2> ...]]\n";
+  cout << "  ceph osd crush set <osd-id> <weight> <loc1> [<loc2> ...]\n";
   cout << "  ceph osd crush move <bucketname> <loc1> [<loc2> ...]\n";
+  cout << "  ceph osd crush create-or-move <osd-id> <initial-weight> <loc1> [<loc2> ...]\n";
   cout << "  ceph osd crush reweight <name> <weight>\n";
   cout << "  ceph osd create [<uuid>]\n";
   cout << "  ceph osd rm <osd-id> [<osd-id>...]\n";
@@ -99,6 +101,7 @@ static void usage()
   cout << "  ceph osd pool rename <pool> <new pool name>\n";
   cout << "  ceph osd pool set <pool> <field> <value>\n";
   cout << "  ceph osd scrub <osd-id>\n";
+  cout << "  ceph osd deep-scrub <osd-id>\n";
   cout << "  ceph osd repair <osd-id>\n";
   cout << "  ceph osd tell N bench [bytes per write] [total bytes]\n";
   cout << "\n";

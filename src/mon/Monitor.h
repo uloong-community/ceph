@@ -38,10 +38,12 @@
 #include "common/LogClient.h"
 
 #include "auth/cephx/CephxKeyServer.h"
-#include "auth/AuthSupported.h"
+#include "auth/AuthMethodList.h"
 #include "auth/KeyRing.h"
 
 #include "perfglue/heap_profiler.h"
+
+#include "messages/MMonCommand.h"
 
 #include <memory>
 
@@ -121,7 +123,8 @@ public:
   KeyRing keyring;
   KeyServer key_server;
 
-  AuthSupported auth_supported;
+  AuthMethodList auth_cluster_required;
+  AuthMethodList auth_service_required;
 
   CompatSet features;
 
@@ -186,6 +189,22 @@ private:
   list<Context*> waitfor_quorum;
   list<Context*> maybe_wait_for_quorum;
 
+  // multi-paxos global version sequencing kludge-o-rama
+  set<int> paxos_recovered;     ///< num paxos machines fully recovered during this election epoch
+  version_t global_version;
+
+  void require_gv_ondisk();
+  void require_gv_onwire();
+
+public:
+  void recovered_leader(int id);
+  void recovered_peon(int id);
+  version_t get_global_paxos_version();
+  bool is_all_paxos_recovered() {
+    return paxos_recovered.size() == paxos.size();
+  }
+
+private:
   Context *probe_timeout_event;  // for probing and slurping states
 
   struct C_ProbeTimeout : public Context {
@@ -222,8 +241,9 @@ public:
   void start_election();
   void win_standalone_election();
   void win_election(epoch_t epoch, set<int>& q,
-		    unsigned features);         // end election (called by Elector)
-  void lose_election(epoch_t epoch, set<int>& q, int l); // end election (called by Elector)
+		    uint64_t features);         // end election (called by Elector)
+  void lose_election(epoch_t epoch, set<int>& q, int l,
+		     uint64_t features); // end election (called by Elector)
   void finish_election();
 
   void update_logger();
@@ -294,7 +314,7 @@ public:
    * @param status one-line status summary
    * @param detailbl optional bufferlist* to fill with a detailed report
    */
-  void get_health(string& status, bufferlist *detailbl);
+  void get_health(string& status, bufferlist *detailbl, Formatter *f);
 
   void reply_command(MMonCommand *m, int rc, const string &rs, version_t version);
   void reply_command(MMonCommand *m, int rc, const string &rs, bufferlist& rdata, version_t version);
@@ -350,6 +370,7 @@ public:
   void handle_forward(MForward *m);
   void try_send_message(Message *m, entity_inst_t to);
   void send_reply(PaxosServiceMessage *req, Message *reply);
+  void no_reply(PaxosServiceMessage *req);
   void resend_routed_requests();
   void remove_session(MonSession *s);
 
@@ -369,7 +390,10 @@ public:
     C_Command(Monitor *_mm, MMonCommand *_m, int r, string s, bufferlist rd, version_t v) :
       mon(_mm), m(_m), rc(r), rs(s), rdata(rd), version(v){}
     void finish(int r) {
-      mon->reply_command(m, rc, rs, rdata, version);
+      if (r >= 0)
+	mon->reply_command(m, rc, rs, rdata, version);
+      else
+	mon->_ms_dispatch(m);
     }
   };
 
@@ -404,9 +428,17 @@ public:
 
   void extract_save_mon_key(KeyRing& keyring);
 
+  // features
+  static CompatSet get_supported_features();
+  static CompatSet get_legacy_features();
+  void read_features();
+  void write_features();
+
  public:
   Monitor(CephContext *cct_, string nm, MonitorStore *s, Messenger *m, MonMap *map);
   ~Monitor();
+
+  static int check_features(MonitorStore *store);
 
   int init();
   void shutdown();
@@ -418,6 +450,20 @@ public:
 
   int mkfs(bufferlist& osdmapbl);
 
+  /**
+   * check cluster_fsid file
+   *
+   * @return EEXIST if file exists and doesn't match, 0 on match, or negative error code
+   */
+  int check_fsid();
+
+  /**
+   * write cluster_fsid file
+   *
+   * @return 0 on success, or negative error code
+   */
+  int write_fsid();
+
   void do_admin_command(std::string command, std::string args, ostream& ss);
 
 private:
@@ -427,6 +473,9 @@ private:
 };
 
 #define CEPH_MON_FEATURE_INCOMPAT_BASE CompatSet::Feature (1, "initial feature set (~v.18)")
+#define CEPH_MON_FEATURE_INCOMPAT_GV CompatSet::Feature (2, "global version sequencing (v0.52)")
+
+long parse_pos_long(const char *s, ostream *pss = NULL);
 
 
 #endif

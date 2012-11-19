@@ -66,7 +66,9 @@ int main(int argc, const char **argv, const char *envp[]) {
   }
 
   // args for fuse
-  vec_to_argv(args, argc, argv);
+  const char **newargv;
+  int newargc;
+  vec_to_argv(argv[0], args, &newargc, &newargv);
 
   // FUSE will chdir("/"); be ready.
   g_ceph_context->_conf->set_val("chdir", "/");
@@ -94,6 +96,11 @@ int main(int argc, const char **argv, const char *envp[]) {
 					   entity_name_t::CLIENT(), "client",
 					   getpid());
   Client *client = new Client(messenger, &mc);
+
+  messenger->set_default_policy(Messenger::Policy::lossy_client(0, 0));
+  messenger->set_policy(entity_name_t::TYPE_MDS,
+			Messenger::Policy::lossless_client(0, 0));
+
   if (filer_flags) {
     client->set_filer_flags(filer_flags);
   }
@@ -125,21 +132,29 @@ int main(int argc, const char **argv, const char *envp[]) {
       g_ceph_context->_log->start();
 
     cout << "ceph-fuse[" << getpid() << "]: starting ceph client" << std::endl;
-    messenger->start();
+    int r = messenger->start();
+    if (r < 0) {
+      cerr << "ceph-fuse[" << getpid() << "]: ceph mount failed with " << cpp_strerror(-r) << std::endl;
+      goto out_messenger_start_failed;
+    }
 
     // start client
-    client->init();
+    r = client->init();
+    if (r < 0) {
+      cerr << "ceph-fuse[" << getpid() << "]: ceph mount failed with " << cpp_strerror(-r) << std::endl;
+      goto out_init_failed;
+    }
     
     // start up fuse
     // use my argc, argv (make sure you pass a mount point!)
-    int r = client->mount(g_conf->client_mountpoint.c_str());
+    r = client->mount(g_conf->client_mountpoint.c_str());
     if (r < 0) {
       cerr << "ceph-fuse[" << getpid() << "]: ceph mount failed with " << cpp_strerror(-r) << std::endl;
       goto out_shutdown;
     }
     
     cerr << "ceph-fuse[" << getpid() << "]: starting fuse" << std::endl;
-    r = ceph_fuse_ll_main(client, argc, argv, fd[1]);
+    r = ceph_fuse_ll_main(client, newargc, newargv, fd[1]);
     cerr << "ceph-fuse[" << getpid() << "]: fuse finished with error " << r << std::endl;
     
     client->unmount();
@@ -147,16 +162,22 @@ int main(int argc, const char **argv, const char *envp[]) {
     
   out_shutdown:
     client->shutdown();
-    delete client;
-    
+  out_init_failed:
     // wait for messenger to finish
+    messenger->shutdown();
     messenger->wait();
+  out_messenger_start_failed:
+    delete client;
 
     if (g_conf->daemonize) {
       //cout << "child signalling parent with " << r << std::endl;
       static int foo = 0;
       foo += ::write(fd[1], &r, sizeof(r));
     }
+
+    delete messenger;
+    g_ceph_context->put();
+    free(newargv);
 
     //cout << "child done" << std::endl;
     return r;

@@ -146,6 +146,8 @@ public:
     raw *_raw;
     unsigned _off, _len;
 
+    void release();
+
   public:
     ptr() : _raw(0), _off(0), _len(0) {}
     ptr(raw *r);
@@ -162,7 +164,6 @@ public:
 
     raw *clone();
     void swap(ptr& other);
-    void release();
 
     // misc
     bool at_buffer_head() const { return _off == 0; }
@@ -426,10 +427,30 @@ public:
     }
 
   };
+
+  /*
+   * efficient hash of one or more bufferlists
+   */
+
+  class hash {
+    __u32 crc;
+
+  public:
+    hash() : crc(0) { }
+
+    void update(buffer::list& bl) {
+      crc = bl.crc32c(crc);
+    }
+
+    __u32 digest() {
+      return crc;
+    }
+  };
 };
 
 typedef buffer::ptr bufferptr;
 typedef buffer::list bufferlist;
+typedef buffer::hash bufferhash;
 
 
 inline bool operator>(bufferlist& l, bufferlist& r) {
@@ -438,7 +459,6 @@ inline bool operator>(bufferlist& l, bufferlist& r) {
     if (l.length() == p) return false;
     if (l[p] > r[p]) return true;
     if (l[p] < r[p]) return false;
-    p++;
   }
 }
 inline bool operator>=(bufferlist& l, bufferlist& r) {
@@ -447,7 +467,6 @@ inline bool operator>=(bufferlist& l, bufferlist& r) {
     if (r.length() == p && l.length() == p) return true;
     if (l[p] > r[p]) return true;
     if (l[p] < r[p]) return false;
-    p++;
   }
 }
 
@@ -496,6 +515,11 @@ inline std::ostream& operator<<(std::ostream& out, const buffer::list& bl) {
 inline std::ostream& operator<<(std::ostream& out, buffer::error& e)
 {
   return out << e.what();
+}
+
+inline bufferhash& operator<<(bufferhash& l, bufferlist &r) {
+  l.update(r);
+  return l;
 }
 
 }

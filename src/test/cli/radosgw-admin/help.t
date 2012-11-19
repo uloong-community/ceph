@@ -7,6 +7,8 @@
     user rm                    remove user
     user suspend               suspend a user
     user enable                reenable user after suspension
+    caps add                   add user capabilities
+    caps rm                    remove user capabilities
     subuser create             create a new subuser
     subuser modify             modify subuser
     subuser rm                 remove subuser
@@ -16,7 +18,10 @@
     bucket link                link bucket to specified user
     bucket unlink              unlink bucket from specified user
     bucket stats               returns bucket statistics
-    bucket info                show bucket information
+    bucket rm                  remove bucket
+    bucket check               check bucket index
+    object rm                  remove object
+    cluster info               show cluster params info
     pool add                   add an existing pool for data placement
     pool rm                    remove an existing pool from data placement set
     pools list                 list placement active set
@@ -29,9 +34,10 @@
     usage trim                 trim usage (by user, date range)
     temp remove                remove temporary objects that were created up to
                                specified date (and optional time)
+    gc list                    dump expired garbage collection objects
+    gc process                 manually process garbage
   options:
      --uid=<id>                user id
-     --auth-uid=<auid>         librados uid
      --subuser=<name>          subuser name
      --access-key=<key>        S3 access key
      --email=<email>
@@ -49,16 +55,21 @@
      --start-date=<date>
      --end-date=<date>
      --bucket-id=<bucket-id>
+     --fix                     besides checking bucket index, will also fix it
      --format=<format>         specify output format for certain operations: xml,
                                json
      --purge-data              when specified, user removal will also purge all the
                                user data
      --purge-keys              when specified, subuser removal will also purge all the
                                subuser keys
+     --purge-objects           remove a bucket's objects before deleting it
+                               (NOTE: required to delete a non-empty bucket)
      --show-log-entries=<flag> enable/disable dump of log entries on log show
      --show-log-sum=<flag>     enable/disable dump of log summation on log show
      --skip-zero-entries       log show only dumps entries that don't have zero value
                                in one of the numeric field
+     --categories=<list>       comma separated list of categories, used in usage show
+     --caps=<caps>             list of caps (e.g., "usage=read, write; user=read"
      --yes-i-really-mean-it    required for certain operations
   
   <date> := "YYYY-MM-DD[ hh:mm:ss]"

@@ -64,6 +64,7 @@
 #include "common/safe_io.h"
 #include "common/perf_counters.h"
 #include "common/sync_filesystem.h"
+#include "common/fd.h"
 #include "HashIndex.h"
 #include "DBObjectMap.h"
 #include "LevelDBStore.h"
@@ -729,14 +730,13 @@ FileStore::FileStore(const std::string &base, const std::string &jdev, const cha
   stop(false), sync_thread(this),
   default_osr("default"),
   op_queue_len(0), op_queue_bytes(0), op_finisher(g_ceph_context), next_finish(0),
-  op_tp(g_ceph_context, "FileStore::op_tp", g_conf->filestore_op_threads),
+  op_tp(g_ceph_context, "FileStore::op_tp", g_conf->filestore_op_threads, "filestore_op_threads"),
   op_wq(this, g_conf->filestore_op_thread_timeout,
 	g_conf->filestore_op_thread_suicide_timeout, &op_tp),
   flusher_queue_len(0), flusher_thread(this),
   logger(NULL),
   m_filestore_btrfs_clone_range(g_conf->filestore_btrfs_clone_range),
   m_filestore_btrfs_snap (g_conf->filestore_btrfs_snap ),
-  m_filestore_btrfs_trans(g_conf->filestore_btrfs_trans),
   m_filestore_commit_timeout(g_conf->filestore_commit_timeout),
   m_filestore_fiemap(g_conf->filestore_fiemap),
   m_filestore_flusher (g_conf->filestore_flusher ),
@@ -747,6 +747,7 @@ FileStore::FileStore(const std::string &base, const std::string &jdev, const cha
   m_filestore_fiemap_threshold(g_conf->filestore_fiemap_threshold),
   m_filestore_sync_flush(g_conf->filestore_sync_flush),
   m_filestore_flusher_max_fds(g_conf->filestore_flusher_max_fds),
+  m_filestore_flush_min(g_conf->filestore_flush_min),
   m_filestore_max_sync_interval(g_conf->filestore_max_sync_interval),
   m_filestore_min_sync_interval(g_conf->filestore_min_sync_interval),
   m_filestore_fail_eio(g_conf->filestore_fail_eio),
@@ -786,6 +787,8 @@ FileStore::FileStore(const std::string &base, const std::string &jdev, const cha
   plb.add_u64(l_os_jq_bytes, "journal_queue_bytes");
   plb.add_u64_counter(l_os_j_bytes, "journal_bytes");
   plb.add_fl_avg(l_os_j_lat, "journal_latency");
+  plb.add_u64_counter(l_os_j_wr, "journal_wr");
+  plb.add_u64_avg(l_os_j_wr_bytes, "journal_wr_bytes");
   plb.add_u64(l_os_oq_max_ops, "op_queue_max_ops");
   plb.add_u64(l_os_oq_ops, "op_queue_ops");
   plb.add_u64_counter(l_os_ops, "ops");
@@ -1011,9 +1014,27 @@ int FileStore::mkfs()
     //  check fsid, and compare st_dev to see if it's a subvolume.
     struct stat basest;
     struct statfs basefs, currentfs;
-    ::fstat(basedir_fd, &basest);
-    ::fstatfs(basedir_fd, &basefs);
-    ::statfs(current_fn.c_str(), &currentfs);
+    ret = ::fstat(basedir_fd, &basest);
+    if (ret < 0) {
+      ret = -errno;
+      derr << "mkfs cannot fstat basedir "
+	   << cpp_strerror(ret) << dendl;
+      goto close_fsid_fd;
+    }
+    ret = ::fstatfs(basedir_fd, &basefs);
+    if (ret < 0) {
+      ret = -errno;
+      derr << "mkfs cannot fstatfs basedir "
+	   << cpp_strerror(ret) << dendl;
+      goto close_fsid_fd;
+    }
+    ret = ::statfs(current_fn.c_str(), &currentfs);
+    if (ret < 0) {
+      ret = -errno;
+      derr << "mkfs cannot statsf basedir "
+	   << cpp_strerror(ret) << dendl;
+      goto close_fsid_fd;
+    }
     if (basefs.f_type == BTRFS_SUPER_MAGIC &&
 	currentfs.f_type == BTRFS_SUPER_MAGIC &&
 	basest.st_dev != st.st_dev) {
@@ -1085,12 +1106,15 @@ int FileStore::mkfs()
 	if (::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE, (unsigned long int)&volargs)) {
 	  ret = -errno;
 	  if (ret != -EEXIST) {
+	    TEMP_FAILURE_RETRY(::close(fd));  
+	    TEMP_FAILURE_RETRY(::close(volargs.fd));
 	    derr << "mkfs: failed to create " << volargs.name << ": "
 		 << cpp_strerror(ret) << dendl;
 	    goto close_fsid_fd;
 	  }
 	}
 	if (::fchmod(volargs.fd, 0755)) {
+	  TEMP_FAILURE_RETRY(::close(fd));  
 	  TEMP_FAILURE_RETRY(::close(volargs.fd));
 	  ret = -errno;
 	  derr << "mkfs: failed to chmod " << basedir << "/" << volargs.name << " to 0755: "
@@ -1163,7 +1187,7 @@ int FileStore::mkjournal()
     if (ret < 0) {
       ret = journal->create();
       if (ret)
-	dout(0) << "mkjournal error creating journal on " << journalpath
+	derr << "mkjournal error creating journal on " << journalpath
 		<< ": " << cpp_strerror(ret) << dendl;
       else
 	dout(0) << "mkjournal created journal on " << journalpath << dendl;
@@ -1263,10 +1287,17 @@ int FileStore::_test_fiemap()
     // write a large extent
     char buf[len];
     memset(buf, 1, sizeof(buf));
-    ::lseek(fd, off, SEEK_SET);
-    int r = safe_write(fd, buf, sizeof(buf));
+    int r = ::lseek(fd, off, SEEK_SET);
+    if (r < 0) {
+      r = -errno;
+      derr << "_test_fiemap failed to lseek " << fn << ": " << cpp_strerror(r) << dendl;
+      TEMP_FAILURE_RETRY(::close(fd));
+      return r;
+    }
+    r = safe_write(fd, buf, sizeof(buf));
     if (r < 0) {
       derr << "_test_fiemap failed to write to " << fn << ": " << cpp_strerror(r) << dendl;
+      TEMP_FAILURE_RETRY(::close(fd));
       return r;
     }
   }
@@ -1322,6 +1353,8 @@ int FileStore::_detect_fs()
       *_dout << "Got error " + cpp_strerror(ret) + ". ";
     *_dout << "If you are using ext3 or ext4, be sure to mount the underlying "
 	   << "file system with the 'user_xattr' option." << dendl;
+    ::unlink(fn);
+    TEMP_FAILURE_RETRY(::close(tmpfd));
     return -ENOTSUP;
   }
 
@@ -1335,6 +1368,8 @@ int FileStore::_detect_fs()
   if (ret == -ENOSPC) {
     if (!g_conf->filestore_xattr_use_omap) {
       derr << "limited size xattrs -- enable filestore_xattr_use_omap" << dendl;
+      ::unlink(fn);
+      TEMP_FAILURE_RETRY(::close(tmpfd));
       return -ENOTSUP;
     } else {
       derr << "limited size xattrs -- filestore_xattr_use_omap enabled" << dendl;
@@ -1354,13 +1389,17 @@ int FileStore::_detect_fs()
     return -errno;
 
   int r = _test_fiemap();
-  if (r < 0)
+  if (r < 0) {
+    TEMP_FAILURE_RETRY(::close(fd));
     return -r;
+  }
 
   struct statfs st;
   r = ::fstatfs(fd, &st);
-  if (r < 0)
+  if (r < 0) {
+    TEMP_FAILURE_RETRY(::close(fd));
     return -errno;
+  }
   blk_size = st.f_bsize;
 
 #if defined(__linux__)
@@ -1927,6 +1966,7 @@ int FileStore::mount()
       derr << "FileStore::mount: failed to create current/nosnap" << dendl;
       goto close_current_fd;
     }
+    TEMP_FAILURE_RETRY(::close(r));
   } else {
     // clear nosnap marker, if present.
     ::unlink(nosnapfn);
@@ -1936,6 +1976,7 @@ int FileStore::mount()
     LevelDBStore *omap_store = new LevelDBStore(omap_dir);
     stringstream err;
     if (omap_store->init(err)) {
+      delete omap_store;
       derr << "Error initializing leveldb: " << err.str() << dendl;
       ret = -1;
       goto close_current_fd;
@@ -1943,6 +1984,7 @@ int FileStore::mount()
     DBObjectMap *dbomap = new DBObjectMap(omap_store);
     ret = dbomap->init(do_update);
     if (ret < 0) {
+      delete dbomap;
       derr << "Error initializing DBObjectMap: " << ret << dendl;
       goto close_current_fd;
     }
@@ -1950,6 +1992,7 @@ int FileStore::mount()
 
     if (g_conf->filestore_debug_omap_check && !dbomap->check(err2)) {
       derr << err2.str() << dendl;;
+      delete dbomap;
       ret = -EINVAL;
       goto close_current_fd;
     }
@@ -2424,11 +2467,6 @@ int FileStore::do_transactions(list<Transaction*> &tls, uint64_t op_seq)
     ops += (*p)->get_num_ops();
   }
 
-  int id = _transaction_start(bytes, ops);
-  if (id < 0) {
-    return id;
-  }
-    
   int trans_num = 0;
   for (list<Transaction*>::iterator p = tls.begin();
        p != tls.end();
@@ -2438,7 +2476,6 @@ int FileStore::do_transactions(list<Transaction*> &tls, uint64_t op_seq)
       break;
   }
   
-  _transaction_finish(id);
   return r;
 }
 
@@ -2471,52 +2508,6 @@ unsigned FileStore::apply_transactions(list<Transaction*> &tls,
   return r;
 }
 
-
-// btrfs transaction start/end interface
-
-int FileStore::_transaction_start(uint64_t bytes, uint64_t ops)
-{
-  if (!btrfs || !btrfs_trans_start_end ||
-      !m_filestore_btrfs_trans)
-    return 0;
-
-  int fd = ::open(basedir.c_str(), O_RDONLY);
-  if (fd < 0) {
-    int err = errno;
-    dout(0) << "transaction_start got " << cpp_strerror(err) << " from btrfs open" << dendl;
-    assert(0 == "couldn't open basedir");
-  }
-
-  int r = ::ioctl(fd, BTRFS_IOC_TRANS_START);
-  if (r < 0) {
-    int err = errno;
-    dout(0) << "transaction_start got " << cpp_strerror(err) << " from btrfs ioctl" << dendl;    
-    TEMP_FAILURE_RETRY(::close(fd));
-    return -err;
-  }
-  dout(10) << "transaction_start " << fd << dendl;
-
-  char fn[PATH_MAX];
-  snprintf(fn, sizeof(fn), "%s/current/trans.%d", basedir.c_str(), fd);
-  ::mknod(fn, 0644, 0);
-
-  return fd;
-}
-
-void FileStore::_transaction_finish(int fd)
-{
-  if (!btrfs || !btrfs_trans_start_end ||
-      !m_filestore_btrfs_trans)
-    return;
-
-  char fn[PATH_MAX];
-  snprintf(fn, sizeof(fn), "%s/current/trans.%d", basedir.c_str(), fd);
-  ::unlink(fn);
-  
-  dout(10) << "transaction_finish " << fd << dendl;
-  ::ioctl(fd, BTRFS_IOC_TRANS_END);
-  TEMP_FAILURE_RETRY(::close(fd));
-}
 
 void FileStore::_set_replay_guard(int fd,
 				  const SequencerPosition& spos,
@@ -3005,6 +2996,10 @@ unsigned FileStore::_do_transaction(Transaction& t, uint64_t op_seq, int trans_n
 	f.flush(*_dout);
 	*_dout << dendl;
 	assert(0 == "unexpected error");
+
+	if (r == -EMFILE) {
+	  dump_open_fds(g_ceph_context);
+	}
       }
     }
 
@@ -3213,11 +3208,13 @@ int FileStore::_write(coll_t cid, const hobject_t& oid,
   if (actual < 0) {
     r = -errno;
     dout(0) << "write lseek64 to " << offset << " failed: " << cpp_strerror(r) << dendl;
+    TEMP_FAILURE_RETRY(::close(fd));
     goto out;
   }
   if (actual != (int64_t)offset) {
     dout(0) << "write lseek64 to " << offset << " gave bad offset " << actual << dendl;
     r = -EIO;
+    TEMP_FAILURE_RETRY(::close(fd));
     goto out;
   }
 
@@ -3227,7 +3224,7 @@ int FileStore::_write(coll_t cid, const hobject_t& oid,
     r = bl.length();
 
   // flush?
-  if (
+  if ((ssize_t)len < m_filestore_flush_min ||
 #ifdef HAVE_SYNC_FILE_RANGE
       !m_filestore_flusher || !queue_flusher(fd, offset, len)
 #else
@@ -3432,8 +3429,20 @@ int FileStore::_do_copy_range(int from, int to, uint64_t srcoff, uint64_t len, u
 {
   dout(20) << "_do_copy_range " << srcoff << "~" << len << " to " << dstoff << dendl;
   int r = 0;
-  ::lseek64(from, srcoff, SEEK_SET);
-  ::lseek64(to, dstoff, SEEK_SET);
+  int64_t actual;
+
+  actual = ::lseek64(from, srcoff, SEEK_SET);
+  if (actual != (int64_t)srcoff) {
+    r = errno;
+    derr << "lseek64 to " << srcoff << " got " << cpp_strerror(r) << dendl;
+    return r;
+  }
+  actual = ::lseek64(to, dstoff, SEEK_SET);
+  if (actual != (int64_t)dstoff) {
+    r = errno;
+    derr << "lseek64 to " << dstoff << " got " << cpp_strerror(r) << dendl;
+    return r;
+  }
   
   loff_t pos = srcoff;
   loff_t end = srcoff + len;
@@ -3698,7 +3707,12 @@ void FileStore::sync_entry()
 
 	  // wait for commit
 	  dout(20) << " waiting for transid " << async_args.transid << " to complete" << dendl;
-	  ::ioctl(op_fd, BTRFS_IOC_WAIT_SYNC, &async_args.transid);
+	  r = ::ioctl(op_fd, BTRFS_IOC_WAIT_SYNC, &async_args.transid);
+	  if (r < 0) {
+	    int err = errno;
+	    derr << "ioctl WAIT_SYNC got " << cpp_strerror(err) << dendl;
+	    assert(0 == "wait_sync got error");
+	  }
 	  dout(20) << " done waiting for transid " << async_args.transid << " to complete" << dendl;
 
 	} else {
@@ -3729,7 +3743,12 @@ void FileStore::sync_entry()
 	if (btrfs) {
 	  dout(15) << "sync_entry doing btrfs SYNC" << dendl;
 	  // do a full btrfs commit
-	  ::ioctl(op_fd, BTRFS_IOC_SYNC);
+	  int r = ::ioctl(op_fd, BTRFS_IOC_SYNC);
+	  if (r < 0) {
+	    r = -errno;
+	    derr << "sync_entry btrfs IOC_SYNC got " << cpp_strerror(r) << dendl;
+	    assert(0 == "btrfs sync ioctl returned error");
+	  }
 	} else
         if (m_filestore_fsync_flushes_journal_data) {
 	  dout(15) << "sync_entry doing fsync on " << current_op_seq_fn << dendl;
@@ -4412,6 +4431,36 @@ int FileStore::_collection_setattrs(coll_t cid, map<string,bufferptr>& aset)
   return r;
 }
 
+int FileStore::_collection_remove_recursive(const coll_t &cid,
+					    const SequencerPosition &spos)
+{
+  struct stat st;
+  int r = collection_stat(cid, &st);
+  if (r < 0) {
+    if (r == -ENOENT)
+      return 0;
+    return r;
+  }
+
+  vector<hobject_t> objects;
+  hobject_t max;
+  r = 0;
+  while (!max.is_max()) {
+    r = collection_list_partial(cid, max, 200, 300, 0, &objects, &max);
+    if (r < 0)
+      return r;
+    for (vector<hobject_t>::iterator i = objects.begin();
+	 i != objects.end();
+	 ++i) {
+      assert(_check_replay_guard(cid, *i, spos));
+      r = _remove(cid, *i, spos);
+      if (r < 0)
+	return r;
+    }
+  }
+  return _destroy_collection(cid);
+}
+
 int FileStore::_collection_rename(const coll_t &cid, const coll_t &ncid,
 				  const SequencerPosition& spos)
 {
@@ -4419,16 +4468,21 @@ int FileStore::_collection_rename(const coll_t &cid, const coll_t &ncid,
   get_cdir(cid, old_coll, sizeof(old_coll));
   get_cdir(ncid, new_coll, sizeof(new_coll));
 
-  if (_check_replay_guard(ncid, spos) < 0)
-    return 0;
+  if (_check_replay_guard(ncid, spos) < 0) {
+    return _collection_remove_recursive(cid, spos);
+  }
 
   int ret = 0;
   if (::rename(old_coll, new_coll)) {
     if (replaying && !btrfs_stable_commits &&
 	(errno == EEXIST || errno == ENOTEMPTY))
-      ret = 0;   // crashed between rename and set_replay_guard
+      ret = _collection_remove_recursive(cid, spos);
     else
       ret = -errno;
+
+    dout(10) << "collection_rename '" << cid << "' to '" << ncid << "'"
+	     << ": ret = " << ret << dendl;
+    return ret;
   }
 
   if (ret >= 0) {
@@ -4553,6 +4607,41 @@ bool FileStore::collection_empty(coll_t c)
     return false;
   }
   return ls.size() > 0;
+}
+
+int FileStore::collection_list_range(coll_t c, hobject_t start, hobject_t end,
+                                     snapid_t seq, vector<hobject_t> *ls)
+{
+  int r = 0;
+  bool done = false;
+  hobject_t next = start;
+
+  while (!done) {
+    vector<hobject_t> next_objects;
+    r = collection_list_partial(c, next,
+                                get_ideal_list_min(), get_ideal_list_max(),
+                                seq, &next_objects, &next);
+    if (r < 0)
+      return r;
+
+    ls->insert(ls->end(), next_objects.begin(), next_objects.end());
+
+    // special case for empty collection
+    if (ls->size() == 0) {
+      break;
+    }
+
+    while (ls->size() > 0 && ls->back() >= end) {
+      ls->pop_back();
+      done = true;
+    }
+
+    if (next >= end) {
+      done = true;
+    }
+  }
+
+  return 0;
 }
 
 int FileStore::collection_list_partial(coll_t c, hobject_t start,
@@ -4840,6 +4929,7 @@ void FileStore::handle_conf_change(const struct md_config_t *conf,
   if (changed.count("filestore_min_sync_interval") ||
       changed.count("filestore_max_sync_interval") ||
       changed.count("filestore_flusher_max_fds") ||
+      changed.count("filestore_flush_min") ||
       changed.count("filestore_kill_at") ||
       changed.count("filestore_fail_eio")) {
     Mutex::Locker l(lock);
@@ -4847,6 +4937,7 @@ void FileStore::handle_conf_change(const struct md_config_t *conf,
     m_filestore_max_sync_interval = conf->filestore_max_sync_interval;
     m_filestore_flusher = conf->filestore_flusher;
     m_filestore_flusher_max_fds = conf->filestore_flusher_max_fds;
+    m_filestore_flush_min = conf->filestore_flush_min;
     m_filestore_sync_flush = conf->filestore_sync_flush;
     m_filestore_kill_at.set(conf->filestore_kill_at);
     m_filestore_fail_eio = conf->filestore_fail_eio;

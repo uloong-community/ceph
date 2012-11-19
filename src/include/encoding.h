@@ -439,6 +439,14 @@ inline void decode(std::vector<T*>& v, bufferlist::iterator& p)
 */
 // vector
 template<class T>
+inline void encode(const std::vector<T>& v, bufferlist& bl, uint64_t features)
+{
+  __u32 n = v.size();
+  encode(n, bl);
+  for (typename std::vector<T>::const_iterator p = v.begin(); p != v.end(); ++p)
+    encode(*p, bl, features);
+}
+template<class T>
 inline void encode(const std::vector<T>& v, bufferlist& bl)
 {
   __u32 n = v.size();
@@ -558,6 +566,14 @@ inline void encode_nohead(const std::map<T,U>& m, bufferlist& bl)
   for (typename std::map<T,U>::const_iterator p = m.begin(); p != m.end(); ++p) {
     encode(p->first, bl);
     encode(p->second, bl);
+  }
+}
+template<class T, class U>
+inline void encode_nohead(const std::map<T,U>& m, bufferlist& bl, uint64_t features)
+{
+  for (typename std::map<T,U>::const_iterator p = m.begin(); p != m.end(); ++p) {
+    encode(p->first, bl, features);
+    encode(p->second, bl, features);
   }
 }
 template<class T, class U>

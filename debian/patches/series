@@ -1,3 +1,0 @@
-no_leveldb_inside.patch
-make_rebuildable.patch
-extra-byte-for-null.patch

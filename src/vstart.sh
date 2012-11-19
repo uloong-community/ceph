@@ -1,8 +1,12 @@
 #!/bin/sh
 
+# abort on failure
+set -e
+
 [ -z "$CEPH_NUM_MON" ] && CEPH_NUM_MON=3
 [ -z "$CEPH_NUM_OSD" ] && CEPH_NUM_OSD=1
 [ -z "$CEPH_NUM_MDS" ] && CEPH_NUM_MDS=3
+[ -z "$CEPH_NUM_RGW" ] && CEPH_NUM_RGW=1
 
 extra_conf=""
 new=0
@@ -12,7 +16,8 @@ start_all=1
 start_mon=0
 start_mds=0
 start_osd=0
-localhost=0
+start_rgw=0
+ip=""
 nodaemon=0
 smallmds=0
 overwrite_conf=1
@@ -22,7 +27,7 @@ MON_ADDR=""
 
 conf="ceph.conf"
 
-keyring_fn="keyring"
+keyring_fn="$PWD/keyring"
 osdmap_fn="/tmp/ceph_osdmap.$$"
 monmap_fn="/tmp/ceph_monmap.$$"
 
@@ -30,10 +35,16 @@ usage="usage: $0 [option]... [mon] [mds] [osd]\n"
 usage=$usage"options:\n"
 usage=$usage"\t-d, --debug\n"
 usage=$usage"\t-s, --standby_mds: Generate standby-replay MDS for each active\n"
+usage=$usage"\t-l, --localhost: use localhost instead of hostname\n"
+usage=$usage"\t-i <ip>: bind to specific ip\n"
 usage=$usage"\t-n, --new\n"
 usage=$usage"\t--valgrind[_{osd,mds,mon}] 'toolname args...'\n"
+usage=$usage"\t--nodaemon: use ceph-run as wrapper for mon/osd/mds\n"
+usage=$usage"\t--smallmds: limit mds cache size\n"
 usage=$usage"\t-m ip:port\t\tspecify monitor address\n"
 usage=$usage"\t-k keep old configuration files\n"
+usage=$usage"\t-x disable authx\n"
+usage=$usage"\t-o config\t\t add extra config parameters to mds section\n"
 
 usage_exit() {
 	printf "$usage"
@@ -49,7 +60,15 @@ case $1 in
 	    standby=1
 	    ;;
     -l | --localhost )
-	    localhost=1
+	    ip="127.0.0.1"
+	    ;;
+    -i )
+	    [ -z "$2" ] && usage_exit
+	    ip="$2"
+	    shift
+	    ;;
+    -r )
+	    start_rgw=1
 	    ;;
     --new | -n )
 	    new=1
@@ -188,12 +207,15 @@ fi
 # lockdep everywhere?
 # export CEPH_ARGS="--lockdep 1"
 
+[ -z "$CEPH_BIN" ] && CEPH_BIN=.
+[ -z "$CEPH_PORT" ] && CEPH_PORT=6789
+
 
 # sudo if btrfs
 test -d dev/osd0/. && test -e dev/sudo && SUDO="sudo"
 
 if [ "$start_all" -eq 1 ]; then
-    $SUDO ./init-ceph stop
+    $SUDO $CEPH_BIN/init-ceph stop
 fi
 $SUDO rm -f core*
 
@@ -201,13 +223,13 @@ test -d out || mkdir out
 $SUDO rm -rf out/*
 test -d gmon && $SUDO rm -rf gmon/*
 
-[ "$cephx" -eq 1 ] && test -e $keyring_fn && rm $keyring_fn
+[ "$cephx" -eq 1 ] && [ "$new" -eq 1 ] && test -e $keyring_fn && rm $keyring_fn
 
 
 # figure machine's ip
 HOSTNAME=`hostname`
-if [ "$localhost" -eq 1 ]; then
-    IP="127.0.0.1"
+if [ -n "$ip" ]; then
+    IP="$ip"
 else
     echo hostname $HOSTNAME
     RAW_IP=`hostname --ip-address`
@@ -219,9 +241,6 @@ else
 fi
 echo "ip $IP"
 
-[ -z "$CEPH_BIN" ] && CEPH_BIN=.
-[ -z "$CEPH_PORT" ] && CEPH_PORT=6789
-
 
 
 if [ "$cephx" -eq 1 ]; then
@@ -229,7 +248,6 @@ if [ "$cephx" -eq 1 ]; then
 else
     CEPH_ADM="$CEPH_BIN/ceph -c $conf"
 fi
-
 
 MONS=""
 count=0
@@ -263,7 +281,6 @@ if [ "$start_mon" -eq 1 ]; then
 [global]
         osd pg bits = 3
         osd pgp bits = 5  ; (invalid, but ceph should cope!)
-$extra_conf
 EOF
 			[ "$cephx" -eq 1 ] && cat<<EOF >> $conf
         auth supported = cephx
@@ -271,7 +288,7 @@ EOF
 			cat <<EOF >> $conf
 
 [client]
-        keyring = keyring
+        keyring = $keyring_fn
 
 [mds]
 $DAEMONOPTS
@@ -280,6 +297,7 @@ $CMDSDEBUG
         mds debug auth pins = true
         mds debug subtrees = true
         mds data = dev/mds.\$id
+$extra_conf
 [osd]
 $DAEMONOPTS
         osd data = dev/osd\$id
@@ -290,10 +308,14 @@ $DAEMONOPTS
         osd scrub load threshold = 5.0
         filestore xattr use omap = true
 $COSDDEBUG
+$extra_conf
 [mon]
 $DAEMONOPTS
 $CMONDEBUG
+$extra_conf
         mon cluster log file = out/cluster.mon.\$id.log
+[global]
+$extra_conf
 EOF
 		fi
 
@@ -335,8 +357,11 @@ EOF
 
 		for f in $MONS
 		do
+		    cmd="rm -rf dev/mon.$f"
+		    echo $cmd
+		    $cmd
 		    cmd="$CEPH_BIN/ceph-mon --mkfs -c $conf -i $f --monmap=$monmap_fn"
-		    [ "$cephx" -eq 1 ] && cmd="$cmd --keyring=$keyring_fn"
+		    cmd="$cmd --keyring=$keyring_fn"
 		    echo $cmd
 		    $cmd
 		done
@@ -371,7 +396,7 @@ EOF
 	    uuid=`uuidgen`
 	    echo "add osd$osd $uuid"
 	    $SUDO $CEPH_ADM osd create $uuid
-	    $SUDO $CEPH_ADM osd crush set $osd osd.$osd 1.0 host=localhost rack=localrack pool=default
+	    $SUDO $CEPH_ADM osd crush set $osd osd.$osd 1.0 host=localhost rack=localrack root=default
 	    $SUDO $CEPH_BIN/ceph-osd -i $osd $ARGS --mkfs --mkkey --osd-uuid $uuid
 
 	    key_fn=dev/osd$osd/keyring
@@ -439,6 +464,77 @@ EOF
     cmd="$CEPH_ADM mds set_max_mds $CEPH_NUM_MDS"
     echo $cmd
     $cmd
+fi
+
+
+# rgw
+if [ "$start_rgw" -eq 1 ]; then
+    for rgw in `seq 0 $((CEPH_NUM_RGW-1))`
+    do
+	rgwport=$(( 8000 + $rgw ))
+	if [ "$new" -eq 1 ]; then
+	    if [ $overwrite_conf -eq 1 ]; then
+		    dnsname=`hostname -f`
+		    cat <<EOF >> $conf
+[client.radosgw.rgw$rgw]
+        host = $HOSTNAME
+$DAEMONOPTS
+        keyring = out/keyring.client.radosgw.rgw$rgw
+        rgw socket path = out/sock.client.radosgw.rgw$rgw
+        rgw dns name = $dnsname
+EOF
+		    mkdir -p out/htdocs
+		    mkdir -p out/fastcgi_sock
+		    cat <<EOF > out/apache.conf
+LoadModule env_module /usr/lib/apache2/modules/mod_env.so
+LoadModule rewrite_module /usr/lib/apache2/modules/mod_rewrite.so
+LoadModule fastcgi_module /usr/lib/apache2/modules/mod_fastcgi.so
+
+Listen $rgwport
+ServerName rgwtest.example.com
+
+ServerRoot $PWD/out
+ErrorLog $PWD/out/apache.error.log
+LogFormat "%h l %u %t \"%r\" %>s %b \"{Referer}i\" \"%{User-agent}i\"" combined
+CustomLog $PWD/out/apache.access.log combined
+PidFile $PWD/out/apache.pid
+DocumentRoot $PWD/out/htdocs
+FastCgiIPCDir $PWD/out/fastcgi_sock
+FastCgiExternalServer $PWD/out/htdocs/rgw.fcgi -socket $PWD/out/sock.client.radosgw.rgw$rgw
+RewriteEngine On
+
+RewriteRule ^/([a-zA-Z0-9-_.]*)([/]?.*) /rgw.fcgi?page=$1&params=$2&%{QUERY_STRING} [E=HTTP_AUTHORIZATION:%{HTTP:Authorization},L]
+
+# Set fastcgi environment variables.
+# Note that this is separate from Unix environment variables!
+SetEnv RGW_LOG_LEVEL 20
+SetEnv RGW_PRINT_CONTINUE yes
+SetEnv RGW_SHOULD_LOG yes
+
+<Directory $PWD/out/htdocs>
+  Options +ExecCGI
+  AllowOverride All
+  SetHandler fastcgi-script
+</Directory>
+
+AllowEncodedSlashes On
+ServerSignature Off
+EOF
+		    $SUDO $CEPH_ADM auth get-or-create client.radosgw.rgw$rgw osd 'allow rwx' mon 'allow r' -o out/keyring.client.radosgw.rgw$rgw
+
+		    #akey=`echo $$ | md5sum | cut -c 1-20`
+		    #skey=`dd if=/dev/urandom of=/tmp/random.$$ bs=1 count=40 2>/dev/null ; base64 < /tmp/random.$$ ; rm /tmp/random.$$`
+		    akey='0555b35654ad1656d804'
+		    skey='h7GhxuBLTrlhVUyxSPUKUV8r/2EI4ngqJxD7iBdBYLhwluN30JaT3Q=='
+		    echo access key $akey
+		    echo secret key $skey
+		    $CEPH_BIN/radosgw-admin user create --uid tester --access-key $akey --secret $skey --display-name 'M. Tester' --email tester@ceph.com
+	    fi
+	fi
+	echo start rgw$rgw on http://localhost:$rgwport
+	run 'rgw' $SUDO $CEPH_BIN/radosgw -n client.radosgw.rgw$rgw $ARGS
+	run 'apache2' $SUDO apache2 -f $PWD/out/apache.conf
+    done
 fi
 
 echo "started.  stop.sh to stop.  see out/* (e.g. 'tail -f out/????') for debug output."

@@ -131,7 +131,7 @@ static void xml_start(void *data, const char *el, const char **attr) {
 }
 
 RGWXMLParser::
-RGWXMLParser() : buf(NULL), buf_len(0), cur_obj(NULL), success(true)
+RGWXMLParser() : p(NULL), buf(NULL), buf_len(0), cur_obj(NULL), success(true)
 {
 }
 
@@ -208,6 +208,8 @@ bool RGWXMLParser::parse(const char *_buf, int len, int done)
 {
   int pos = buf_len;
   buf = (char *)realloc(buf, buf_len + len);
+  if (!buf)
+    return false;
   memcpy(&buf[buf_len], _buf, len);
   buf_len += len;
 

@@ -318,9 +318,15 @@ string SyntheticClient::get_sarg(int seq)
 int SyntheticClient::run()
 { 
   dout(15) << "initing" << dendl;
-  client->init();
+  int err = client->init();
+  if (err < 0) {
+    char buf[80];
+    dout(0) << "failed to initialize: " << strerror_r(-err, buf, sizeof(buf)) << dendl;
+    return -1;
+  }
+
   dout(15) << "mounting" << dendl;
-  int err = client->mount("");
+  err = client->mount("");
   if (err < 0) {
     char buf[80];
     dout(0) << "failed to mount: " << strerror_r(-err, buf, sizeof(buf)) << dendl;
@@ -1491,13 +1497,13 @@ int SyntheticClient::play_trace(Trace& t, string& prefix, bool metadata_only)
        fi != ll_files.end();
        fi++) {
     dout(1) << "leftover ll_release " << fi->second << dendl;
-    if (fi->second > 0) client->ll_release(fi->second);
+    if (fi->second) client->ll_release(fi->second);
   }
   for (hash_map<int64_t,void*>::iterator fi = ll_dirs.begin();
        fi != ll_dirs.end();
        fi++) {
     dout(1) << "leftover ll_releasedir " << fi->second << dendl;
-    if (fi->second > 0) client->ll_releasedir(fi->second);
+    if (fi->second) client->ll_releasedir(fi->second);
   }
   
   return 0;

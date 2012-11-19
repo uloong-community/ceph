@@ -30,16 +30,20 @@ class MonitorStore {
   int write_bl_ss(bufferlist& bl, const char *a, const char *b,
 		  bool append);
 public:
-  MonitorStore(const std::string &d) : dir(d) { }
+  MonitorStore(const std::string &d) : dir(d), lock_fd(-1) { }
   ~MonitorStore() { }
 
   int mkfs();  // wipe
   int mount();
   int umount();
+  void sync();
 
   // ints (stored as ascii)
   version_t get_int(const char *a, const char *b=0);
   void put_int(version_t v, const char *a, const char *b=0);
+
+  version_t get_global_version(const char *a, version_t b);
+  void put_global_version(const char *a, version_t b, version_t gv);
 
   // buffers
   // ss and sn varieties.
@@ -75,7 +79,8 @@ public:
    */
   int put_bl_sn_map(const char *a,
 		    map<version_t,bufferlist>::iterator start,
-		    map<version_t,bufferlist>::iterator end);
+		    map<version_t,bufferlist>::iterator end,
+		    map<version_t,version_t> *gvmap);
 
   int erase_ss(const char *a, const char *b);
   int erase_sn(const char *a, version_t b) {

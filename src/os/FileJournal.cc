@@ -138,23 +138,11 @@ int FileJournal::_open_block_device()
 
   int64_t conf_journal_sz(g_conf->osd_journal_size);
   conf_journal_sz <<= 20;
-  if (bdev_sz < conf_journal_sz) {
-    dout(0) << __func__ << ": you have configured a journal of size "
-      << conf_journal_sz << ", but the block device " << fn << " is only "
-      << bdev_sz << " bytes in size." << dendl;
-    return -EINVAL;
-  }
 
-  if (conf_journal_sz == 0) {
-    dout(10) << __func__ << ": no journal size specified in configuration. "
-      << "We'll use the entire block device (size: " << bdev_sz << ")" << dendl;
-    max_size = bdev_sz;
-  }
-  else {
-    dout(10) << __func__ << ": using " << conf_journal_sz << " bytes "
-             << "of a " << bdev_sz << " byte block device." << dendl;
-    max_size = conf_journal_sz;
-  }
+  dout(10) << __func__ << ": ignoring osd journal size. "
+	   << "We'll use the entire block device (size: " << bdev_sz << ")"
+	   << dendl;
+  max_size = bdev_sz;
 
   /* block devices have to write in blocks of CEPH_PAGE_SIZE */
   block_size = CEPH_PAGE_SIZE;
@@ -325,13 +313,17 @@ int FileJournal::_open_file(int64_t oldsize, blksize_t blksize,
     uint64_t i = 0;
     for (; (i + write_size) <= (unsigned)max_size; i += write_size) {
       ret = ::pwrite(fd, static_cast<void*>(buf), write_size, i);
-      if (ret < 0)
+      if (ret < 0) {
+	delete [] buf;
 	return -errno;
+      }
     }
     if (i < (unsigned)max_size) {
       ret = ::pwrite(fd, static_cast<void*>(buf), max_size - i, i);
-      if (ret < 0)
+      if (ret < 0) {
+	delete [] buf;
 	return -errno;
+      }
     }
     delete [] buf;
   }
@@ -425,7 +417,7 @@ int FileJournal::create()
     goto free_buf;
   }
 
-  needed_space = g_conf->osd_max_write_size << 20;
+  needed_space = ((int64_t)g_conf->osd_max_write_size) << 20;
   needed_space += (2 * sizeof(entry_header_t)) + get_top();
   if (header.max_size - header.start < needed_space) {
     derr << "FileJournal::create: OSD journal is not large enough to hold "
@@ -734,7 +726,7 @@ int FileJournal::check_for_full(uint64_t seq, off64_t pos, off64_t size)
     if (room < (header.max_size >> 1) &&
 	room + size > (header.max_size >> 1)) {
       dout(10) << " passing half full mark, triggering commit" << dendl;
-      do_sync_cond->Signal();  // initiate a real commit so we can trim
+      do_sync_cond->SloppySignal();  // initiate a real commit so we can trim
     }
   }
 
@@ -943,9 +935,15 @@ void FileJournal::align_bl(off64_t pos, bufferlist& bl)
 int FileJournal::write_bl(off64_t& pos, bufferlist& bl)
 {
   align_bl(pos, bl);
+  int ret;
 
-  ::lseek64(fd, pos, SEEK_SET);
-  int ret = bl.write_fd(fd);
+  off64_t spos = ::lseek64(fd, pos, SEEK_SET);
+  if (spos < 0) {
+    ret = -errno;
+    derr << "FileJournal::write_bl : lseek64 failed " << cpp_strerror(ret) << dendl;
+    return ret;
+  }
+  ret = bl.write_fd(fd);
   if (ret) {
     derr << "FileJournal::write_bl : write_fd failed: " << cpp_strerror(ret) << dendl;
     return ret;
@@ -1151,6 +1149,9 @@ void FileJournal::write_thread_entry()
       continue;
     }
     assert(r == 0);
+
+    logger->inc(l_os_j_wr);
+    logger->inc(l_os_j_wr_bytes, bl.length());
 
 #ifdef HAVE_LIBAIO
     if (aio)
@@ -1570,10 +1571,11 @@ void FileJournal::wrap_read_bl(off64_t& pos, int64_t olen, bufferlist& bl)
       len = olen;                         // rest
     
 #ifdef DARWIN
-    ::lseek(fd, pos, SEEK_SET);
+    int64_t actual = ::lseek(fd, pos, SEEK_SET);
 #else
-    ::lseek64(fd, pos, SEEK_SET);
+    int64_t actual = ::lseek64(fd, pos, SEEK_SET);
 #endif
+    assert(actual == pos);
     
     bufferptr bp = buffer::create(len);
     int r = safe_read_exact(fd, bp.c_str(), len);

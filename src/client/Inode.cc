@@ -107,11 +107,18 @@ void Inode::get_cap_ref(int cap)
 
 bool Inode::put_cap_ref(int cap)
 {
+  // if cap is always a single bit (which it seems to be)
+  // all this logic is equivalent to:
+  // if (--cap_refs[c]) return false; else return true;
   bool last = false;
   int n = 0;
   while (cap) {
     if (cap & 1) {
       int c = 1 << n;
+      if (cap_refs[c] <= 0) {
+	lderr(cct) << "put_cap_ref " << ccap_string(c) << " went negative on " << *this << dendl;
+	assert(cap_refs[c] > 0);
+      }
       if (--cap_refs[c] == 0)
 	last = true;      
       //cout << "inode " << *this << " put " << cap_string(c) << " " << (cap_refs[c]+1) << " -> " << cap_refs[c] << std::endl;

@@ -349,6 +349,19 @@ int rados_conf_get(rados_t cluster, const char *option, char *buf, size_t len);
  */
 int rados_cluster_stat(rados_t cluster, struct rados_cluster_stat_t *result);
 
+/**
+ * Get the fsid of the cluster as a hexadecimal string.
+ *
+ * The fsid is a unique id of an entire Ceph cluster.
+ *
+ * @param cluster where to get the fsid
+ * @param buf where to write the fsid
+ * @param len the size of buf in bytes (should be 37)
+ * @returns 0 on success, negative error code on failure
+ * @returns -ERANGE if the buffer is too short to contain the
+ * fsid
+ */
+int rados_cluster_fsid(rados_t cluster, char *buf, size_t len);
 
 /**
  * @defgroup librados_h_pools Pools
@@ -437,6 +450,16 @@ void rados_ioctx_destroy(rados_ioctx_t io);
 rados_config_t rados_ioctx_cct(rados_ioctx_t io);
 
 /**
+ * Get the cluster handle used by this rados_ioctx_t
+ * Note that this is a weak reference, and should not
+ * be destroyed via rados_destroy().
+ *
+ * @param io the io context
+ * @returns the cluster handle for this io context
+ */
+rados_t rados_ioctx_get_cluster(rados_ioctx_t io);
+
+/**
  * Get pool usage statistics
  *
  * Fills in a rados_pool_stat_t after querying the cluster.
@@ -456,6 +479,18 @@ int rados_ioctx_pool_stat(rados_ioctx_t io, struct rados_pool_stat_t *stats);
  * @returns -ENOENT if the pool is not found
  */
 int64_t rados_pool_lookup(rados_t cluster, const char *pool_name);
+
+/**
+ * Get the name of a pool
+ *
+ * @param cluster which cluster the pool is in
+ * @param id the id of the pool
+ * @param buf where to store the pool name
+ * @param maxlen size of buffer where name will be stored
+ * @returns length of string stored, or -ERANGE if buffer too small
+ */
+int rados_pool_reverse_lookup(rados_t cluster, int64_t id, char *buf,
+			      size_t maxlen);
 
 /**
  * Create a pool with default settings
@@ -555,7 +590,7 @@ int64_t rados_ioctx_get_id(rados_ioctx_t io);
  * @param io the io context to query
  * @param buf pointer to buffer where name will be stored
  * @param maxlen size of buffer where name will be stored
- * @returns length of string stored, or -ERANGE if buffer to small
+ * @returns length of string stored, or -ERANGE if buffer too small
  */
 int rados_ioctx_get_pool_name(rados_ioctx_t io, char *buf, unsigned maxlen);
 
@@ -1356,6 +1391,23 @@ int rados_aio_write_full(rados_ioctx_t io, const char *oid,
 			 const char *buf, size_t len);
 
 /**
+ * Asychronously remove an object
+ *
+ * Queues the remove and returns.
+ *
+ * The return value of the completion will be 0 on success, negative
+ * error code on failure.
+ *
+ * @param io the context to operate in
+ * @param oid the name of the object
+ * @param completion what to do when the remove is safe and complete
+ * @returns 0 on success, -EROFS if the io context specifies a snap_seq
+ * other than CEPH_NOSNAP
+ */
+int rados_aio_remove(rados_ioctx_t io, const char *oid,
+		     rados_completion_t completion);
+
+/**
  * Asychronously read data from an object
  *
  * The io context determines the snapshot to read from, if any was set
@@ -1438,6 +1490,8 @@ typedef void (*rados_watchcb_t)(uint8_t opcode, uint64_t ver, void *arg);
  *
  * @note BUG: watch timeout should be configurable
  * @note BUG: librados should provide a way for watchers to notice connection resets
+ * @note BUG: the ver parameter does not work, and -ERANGE will never be returned
+ *            (http://www.tracker.newdream.net/issues/2592)
  *
  * @param io the pool the object is in
  * @param o the object to watch

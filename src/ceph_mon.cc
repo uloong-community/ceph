@@ -45,8 +45,6 @@ using namespace std;
 
 #define dout_subsys ceph_subsys_mon
 
-extern CompatSet get_ceph_mon_feature_compat_set();
-
 Monitor *mon = NULL;
 
 void handle_mon_signal(int signum)
@@ -103,6 +101,11 @@ int main(int argc, const char **argv)
 
   if (g_conf->mon_data.empty()) {
     cerr << "must specify '--mon-data=foo' data path" << std::endl;
+    usage();
+  }
+
+  if (g_conf->name.get_id().empty()) {
+    cerr << "must specify id (--id <id> or --name mon.<id>)" << std::endl;
     usage();
   }
 
@@ -212,9 +215,6 @@ int main(int argc, const char **argv)
     return 0;
   }
 
-  CompatSet mon_features = get_ceph_mon_feature_compat_set();
-  CompatSet ondisk_features;
-
   MonitorStore store(g_conf->mon_data);
   err = store.mount();
   if (err < 0) {
@@ -234,28 +234,11 @@ int main(int argc, const char **argv)
     exit(1);
   }
 
-  bufferlist features;
-  store.get_bl_ss(features, COMPAT_SET_LOC, 0);
-  if (features.length() == 0) {
-    cerr << "WARNING: mon fs missing feature list.\n"
-	 << "Assuming it is old-style and introducing one." << std::endl;
-    //we only want the baseline ~v.18 features assumed to be on disk.
-    //If new features are introduced this code needs to disappear or
-    //be made smarter.
-    ondisk_features = get_ceph_mon_feature_compat_set();
-  } else {
-    bufferlist::iterator it = features.begin();
-    ondisk_features.decode(it);
-  }
-  
-  if (!mon_features.writeable(ondisk_features)) {
-    cerr << "monitor executable cannot read disk! Missing features: "
-	 << std::endl;
-    CompatSet diff = mon_features.unsupported(ondisk_features);
-    //NEEDS_COMPATSET_ITER
+  err = Monitor::check_features(&store);
+  if (err < 0) {
+    cerr << "error checking features: " << cpp_strerror(err) << std::endl;
     exit(1);
   }
-
 
   // inject new monmap?
   if (!inject_monmap.empty()) {
@@ -381,9 +364,9 @@ int main(int argc, const char **argv)
     CEPH_FEATURE_PGID64;
   messenger->set_default_policy(Messenger::Policy::stateless_server(supported, 0));
   messenger->set_policy(entity_name_t::TYPE_MON,
-                        Messenger::Policy::lossless_peer(supported,
-                                                         CEPH_FEATURE_UID |
-                                                         CEPH_FEATURE_PGID64));
+                        Messenger::Policy::lossless_peer_reuse(supported,
+							       CEPH_FEATURE_UID |
+							       CEPH_FEATURE_PGID64));
   messenger->set_policy(entity_name_t::TYPE_OSD,
                         Messenger::Policy::stateless_server(supported,
                                                             CEPH_FEATURE_PGID64 |
@@ -398,10 +381,14 @@ int main(int argc, const char **argv)
   Throttle client_throttler(g_ceph_context, "mon_client_bytes",
 			    g_conf->mon_client_bytes);
   messenger->set_policy_throttler(entity_name_t::TYPE_CLIENT, &client_throttler);
-  messenger->set_policy_throttler(entity_name_t::TYPE_OSD, &client_throttler);
-  messenger->set_policy_throttler(entity_name_t::TYPE_MDS, &client_throttler);
 
-  global_print_banner();
+  // throttle daemon traffic
+  // NOTE: actual usage on the leader may multiply by the number of
+  // monitors if they forward large update messages from daemons.
+  Throttle daemon_throttler(g_ceph_context, "mon_daemon_bytes",
+			    g_conf->mon_daemon_bytes);
+  messenger->set_policy_throttler(entity_name_t::TYPE_OSD, &daemon_throttler);
+  messenger->set_policy_throttler(entity_name_t::TYPE_MDS, &daemon_throttler);
 
   cout << "starting " << g_conf->name << " rank " << rank
        << " at " << ipaddr

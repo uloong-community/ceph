@@ -136,6 +136,34 @@ namespace librados
     void src_cmpxattr(const std::string& src_oid,
 		      const char *name, int op, uint64_t v);
     void exec(const char *cls, const char *method, bufferlist& inbl);
+    /**
+     * Guard operation with a check that object version == ver
+     *
+     * @param ver [in] version to check
+     */
+    void assert_version(uint64_t ver);
+
+    /**
+     * get key/value paris for specified keys
+     *
+     * @param assertions [in] comparison assertions
+     * @param prval [out] place error code in prval upon completion
+     *
+     * assertions has the form of mappings from keys to (comparison rval, assertion)
+     * The assertion field may be CEPH_OSD_CMPXATTR_OP_[GT|LT|EQ].
+     *
+     * That is, to assert that the value at key 'foo' is greater than 'bar':
+     *
+     * ObjectReadOperation op;
+     * int r;
+     * map<string, pair<bufferlist, int> > assertions;
+     * bufferlist bar(string('bar'));
+     * assertions['foo'] = make_pair(bar, CEPH_OSD_CMP_XATTR_OP_GT);
+     * op.omap_cmp(assertions, &r);
+     */
+    void omap_cmp(
+      const std::map<std::string, std::pair<bufferlist, int> > &assertions,
+      int *prval);
 
   protected:
     ObjectOperationImpl *impl;
@@ -292,6 +320,7 @@ namespace librados
     void omap_get_vals_by_keys(const std::set<std::string> &keys,
 			       std::map<std::string, bufferlist> *map,
 			       int *prval);
+
   };
 
 
@@ -428,6 +457,22 @@ namespace librados
     int aio_append(const std::string& oid, AioCompletion *c, const bufferlist& bl,
 		  size_t len);
     int aio_write_full(const std::string& oid, AioCompletion *c, const bufferlist& bl);
+
+    /**
+     * Asychronously remove an object
+     *
+     * Queues the remove and returns.
+     *
+     * The return value of the completion will be 0 on success, negative
+     * error code on failure.
+     *
+     * @param io the context to operate in
+     * @param oid the name of the object
+     * @param completion what to do when the remove is safe and complete
+     * @returns 0 on success, -EROFS if the io context specifies a snap_seq
+     * other than CEPH_NOSNAP
+     */
+    int aio_remove(const std::string& oid, AioCompletion *c);
     
     int aio_flush();
 
@@ -498,6 +543,7 @@ namespace librados
     int pool_delete(const char *name);
     int pool_delete_async(const char *name, PoolAsyncCompletion *c);
     int64_t pool_lookup(const char *name);
+    int pool_reverse_lookup(int64_t id, std::string *name);
 
     uint64_t get_instance_id();
 
@@ -511,6 +557,7 @@ namespace librados
                        std::string& category,
 		       std::map<std::string, stats_map>& stats);
     int cluster_stat(cluster_stat_t& result);
+    int cluster_fsid(std::string *fsid);
 
     /* pool aio */
     static PoolAsyncCompletion *pool_async_create_completion();

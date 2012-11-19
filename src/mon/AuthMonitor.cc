@@ -67,7 +67,8 @@ void AuthMonitor::check_rotate()
 
 void AuthMonitor::tick() 
 {
-  if (!paxos->is_active()) return;
+  if (!paxos->is_active() ||
+      !mon->is_all_paxos_recovered()) return;
 
   update_from_paxos();
   dout(10) << *this << dendl;
@@ -345,7 +346,14 @@ bool AuthMonitor::prep_auth(MAuth *m, bool paxos_writable)
       goto reply;
     }
 
-    int type = mon->auth_supported.pick(supported);
+    int type;
+
+    if (entity_name.get_type() == CEPH_ENTITY_TYPE_MON ||
+	entity_name.get_type() == CEPH_ENTITY_TYPE_OSD ||
+	entity_name.get_type() == CEPH_ENTITY_TYPE_MDS)
+      type = mon->auth_cluster_required.pick(supported);
+    else
+      type = mon->auth_service_required.pick(supported);
     s->auth_handler = get_auth_service_handler(type, g_ceph_context, &mon->key_server);
     if (!s->auth_handler) {
       ret = -ENOTSUP;
@@ -377,7 +385,7 @@ bool AuthMonitor::prep_auth(MAuth *m, bool paxos_writable)
   }
 
   try {
-    uint64_t auid;
+    uint64_t auid = 0;
     if (start) {
       // new session
 
@@ -418,8 +426,9 @@ done:
 void AuthMonitor::auth_usage(stringstream& ss)
 {
   ss << "error: usage:" << std::endl;
-  ss << "              auth <add | del> <name> <--in-file=filename>" << std::endl;
-  ss << "              auth <list>" << std::endl;
+  ss << "              auth (add | del | get-or-create | get-or-create-key | caps) <name> <--in-file=filename>" << std::endl;
+  ss << "              auth (export | get | get-key | print-key) <name>" << std::endl;
+  ss << "              auth list" << std::endl;
 }
 
 bool AuthMonitor::preprocess_command(MMonCommand *m)

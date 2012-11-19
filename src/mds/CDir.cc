@@ -175,6 +175,10 @@ CDir::CDir(CInode *in, frag_t fg, MDCache *mdcache, bool auth) :
   num_snap_items = num_snap_null = 0;
   num_dirty = 0;
 
+  num_dentries_nested = 0;
+  num_dentries_auth_subtree = 0;
+  num_dentries_auth_subtree_nested = 0;
+
   state = STATE_INITIAL;
 
   memset(&fnode, 0, sizeof(fnode));
@@ -1536,9 +1540,8 @@ void CDir::_fetched(bufferlist &bl, const string& want_dn)
         }
       } else {
 	// add inode
-	CInode *in = 0;
-	if (cache->have_inode(inode.ino, last)) {
-	  in = cache->get_inode(inode.ino, last);
+	CInode *in = cache->get_inode(inode.ino, last);
+	if (in) {
 	  dout(0) << "_fetched  badness: got (but i already had) " << *in
 		  << " mode " << in->inode.mode
 		  << " mtime " << in->inode.mtime << dendl;

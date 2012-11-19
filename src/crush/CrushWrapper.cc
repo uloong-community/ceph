@@ -65,7 +65,7 @@ int CrushWrapper::remove_item(CephContext *cct, int item)
   return ret;
 }
 
-bool CrushWrapper::check_item_loc(CephContext *cct, int item, map<string,string>& loc,
+bool CrushWrapper::check_item_loc(CephContext *cct, int item, const map<string,string>& loc,
 				  int *weight)
 {
   ldout(cct, 5) << "check_item_loc item " << item << " loc " << loc << dendl;
@@ -76,20 +76,21 @@ bool CrushWrapper::check_item_loc(CephContext *cct, int item, map<string,string>
       continue;
 
     // ignore types that aren't specified in loc
-    if (loc.count(p->second) == 0) {
+    map<string,string>::const_iterator q = loc.find(p->second);
+    if (q == loc.end()) {
       ldout(cct, 2) << "warning: did not specify location for '" << p->second << "' level (levels are "
 		    << type_map << ")" << dendl;
       continue;
     }
 
-    if (!name_exists(loc[p->second].c_str())) {
-      ldout(cct, 5) << "check_item_loc bucket " << loc[p->second] << " dne" << dendl;
+    if (!name_exists(q->second)) {
+      ldout(cct, 5) << "check_item_loc bucket " << q->second << " dne" << dendl;
       return false;
     }
 
-    int id = get_item_id(loc[p->second].c_str());
+    int id = get_item_id(q->second);
     if (id >= 0) {
-      ldout(cct, 5) << "check_item_loc requested " << loc[p->second] << " for type " << p->second
+      ldout(cct, 5) << "check_item_loc requested " << q->second << " for type " << p->second
 		    << " is a device, not bucket" << dendl;
       return false;
     }
@@ -113,9 +114,81 @@ bool CrushWrapper::check_item_loc(CephContext *cct, int item, map<string,string>
   return false;
 }
 
-int CrushWrapper::insert_item(CephContext *cct, int item, float weight, string name,
-			      map<string,string>& loc)  // typename -> bucketname
+map<string, string> CrushWrapper::get_full_location(int id){
+
+  map<string,string> full_location;
+  pair<string, string> parent_coord;
+  parent_coord = get_immediate_parent(id);
+  int parent_id;
+
+  // read the type map and get the name of the type with the largest ID
+  int high_type = 0;
+  for (map<int, string>::iterator it = type_map.begin(); it != type_map.end(); it++){
+    if ( (*it).first > high_type )
+      high_type = (*it).first;
+  }
+
+  string high_type_name = type_map[high_type];
+
+  full_location[ parent_coord.first ] = parent_coord.second;
+  parent_id = get_item_id( (parent_coord.second).c_str() );
+
+
+  while (parent_coord.first != high_type_name) {
+    parent_coord = get_immediate_parent(parent_id);
+    full_location[ parent_coord.first ] = parent_coord.second;
+    if ( parent_coord.first != high_type_name ){
+      parent_id = get_item_id( (parent_coord.second).c_str() );
+    }
+  }
+
+  return full_location;
+}
+
+
+map<int, string> CrushWrapper::get_parent_hierarchy(int id)
 {
+  map<int,string> parent_hierarchy;
+  pair<string, string> parent_coord = get_immediate_parent(id);
+  int parent_id;
+
+  // get the integer type for id and create a counter from there
+  int type_counter = get_bucket_type(id);
+
+  // if we get a negative type then we can assume that we have an OSD
+  // change behavior in get_item_type FIXME
+  if (type_counter < 0)
+    type_counter = 0;
+
+  // read the type map and get the name of the type with the largest ID
+  int high_type = 0;
+  for (map<int, string>::iterator it = type_map.begin(); it != type_map.end(); it++){
+    if ( (*it).first > high_type )
+      high_type = (*it).first;
+  }
+
+  parent_id = get_item_id((parent_coord.second).c_str());
+
+  while (type_counter < high_type) {
+    type_counter++;
+    parent_hierarchy[ type_counter ] = parent_coord.first;
+
+    if (type_counter < high_type){
+      // get the coordinate information for the next parent
+      parent_coord = get_immediate_parent(parent_id);
+      parent_id = get_item_id(parent_coord.second.c_str());
+    }
+  }
+
+  return parent_hierarchy;
+}
+
+
+
+int CrushWrapper::insert_item(CephContext *cct, int item, float weight, string name,
+			      const map<string,string>& loc)  // typename -> bucketname
+{
+
   ldout(cct, 5) << "insert_item item " << item << " weight " << weight
 		<< " name " << name << " loc " << loc << dendl;
 
@@ -135,24 +208,25 @@ int CrushWrapper::insert_item(CephContext *cct, int item, float weight, string n
       continue;
 
     // skip types that are unspecified
-    if (loc.count(p->second) == 0) {
+    map<string,string>::const_iterator q = loc.find(p->second);
+    if (q == loc.end()) {
       ldout(cct, 2) << "warning: did not specify location for '" << p->second << "' level (levels are "
 		    << type_map << ")" << dendl;
       continue;
     }
 
-    if (!name_exists(loc[p->second].c_str())) {
-      ldout(cct, 5) << "insert_item creating bucket " << loc[p->second] << dendl;
+    if (!name_exists(q->second)) {
+      ldout(cct, 5) << "insert_item creating bucket " << q->second << dendl;
       int empty = 0;
       cur = add_bucket(0, CRUSH_BUCKET_STRAW, CRUSH_HASH_DEFAULT, p->first, 1, &cur, &empty);
-      set_item_name(cur, loc[p->second].c_str());
+      set_item_name(cur, q->second);
       continue;
     }
 
     // add to an existing bucket
-    int id = get_item_id(loc[p->second].c_str());
+    int id = get_item_id(q->second);
     if (!bucket_exists(id)) {
-      ldout(cct, 1) << "insert_item don't have bucket " << id << dendl;
+      ldout(cct, 1) << "insert_item doesn't have bucket " << id << dendl;
       return -EINVAL;
     }
 
@@ -186,8 +260,54 @@ int CrushWrapper::insert_item(CephContext *cct, int item, float weight, string n
   return -EINVAL;
 }
 
+int CrushWrapper::move_bucket(CephContext *cct, int id, const map<string,string>& loc)
+{
+  // sorry this only works for buckets
+  if (id >= 0)
+    return -EINVAL;
+
+  if (!item_exists(id))
+    return -ENOENT;
+
+  // get the name of the bucket we are trying to move for later
+  string id_name = get_item_name(id);
+
+  // detach the bucket
+  int bucket_weight = detach_bucket(cct, id);
+
+  // un-set the device name so we can use add_item later
+  build_rmap(name_map, name_rmap);
+  name_map.erase(id);
+  name_rmap.erase(id_name);
+
+  // insert the bucket back into the hierarchy
+  return insert_item(cct, id, bucket_weight / (float)0x10000, id_name, loc);
+}
+
+int CrushWrapper::create_or_move_item(CephContext *cct, int item, float weight, string name,
+				      const map<string,string>& loc)  // typename -> bucketname
+{
+  int ret = 0;
+  int old_iweight;
+  if (check_item_loc(cct, item, loc, &old_iweight)) {
+    ldout(cct, 5) << "create_or_move_item " << item << " already at " << loc << dendl;
+  } else {
+    if (item_exists(item)) {
+      weight = get_item_weightf(item);
+      ldout(cct, 10) << "create_or_move_item " << item << " exists with weight " << weight << dendl;
+      remove_item(cct, item);
+    }
+    ldout(cct, 5) << "create_or_move_item adding " << item << " weight " << weight
+		  << " at " << loc << dendl;
+    ret = insert_item(cct, item, weight, name.c_str(), loc);
+    if (ret == 0)
+      ret = 1;  // changed
+  }
+  return ret;
+}
+
 int CrushWrapper::update_item(CephContext *cct, int item, float weight, string name,
-			      map<string,string>& loc)  // typename -> bucketname
+			      const map<string,string>& loc)  // typename -> bucketname
 {
   ldout(cct, 5) << "update_item item " << item << " weight " << weight
 		<< " name " << name << " loc " << loc << dendl;
@@ -222,6 +342,19 @@ int CrushWrapper::update_item(CephContext *cct, int item, float weight, string n
   return ret;
 }
 
+int CrushWrapper::get_item_weight(int id)
+{
+  for (int bidx = 0; bidx < crush->max_buckets; bidx++) {
+    crush_bucket *b = crush->buckets[bidx];
+    if (b == NULL)
+      continue;
+    for (unsigned i = 0; i < b->size; i++)
+      if (b->items[i] == id)
+	return crush_get_bucket_item_weight(b, i);
+  }
+  return -ENOENT;
+}
+
 int CrushWrapper::adjust_item_weight(CephContext *cct, int id, int weight)
 {
   ldout(cct, 5) << "adjust_item_weight " << id << " weight " << weight << dendl;
@@ -254,6 +387,29 @@ bool CrushWrapper::check_item_present(int id)
   }
   return found;
 }
+
+
+pair<string,string> CrushWrapper::get_immediate_parent(int id)
+{
+  pair <string, string> loc;
+
+
+  for (int bidx = 0; bidx < crush->max_buckets; bidx++) {
+    crush_bucket *b = crush->buckets[bidx];
+    if (b == 0)
+      continue;
+    for (unsigned i = 0; i < b->size; i++)
+      if (b->items[i] == id){
+        string parent_id = name_map[b->id];
+        string parent_bucket_type = type_map[b->type];
+        loc = make_pair(parent_bucket_type, parent_id);
+      }
+  }
+
+
+  return loc;
+}
+
 
 
 void CrushWrapper::reweight(CephContext *cct)
@@ -353,6 +509,25 @@ void CrushWrapper::encode(bufferlist& bl, bool lean) const
   ::encode(crush->choose_total_tries, bl);
 }
 
+static void decode_32_or_64_string_map(map<int32_t,string>& m, bufferlist::iterator& blp)
+{
+  m.clear();
+  __u32 n;
+  ::decode(n, blp);
+  while (n--) {
+    __s32 key;
+    ::decode(key, blp);
+
+    __u32 strlen;
+    ::decode(strlen, blp);
+    if (strlen == 0) {
+      // der, key was actually 64-bits!
+      ::decode(strlen, blp);
+    }
+    ::decode_nohead(strlen, m[key], blp);
+  }
+}
+
 void CrushWrapper::decode(bufferlist::iterator& blp)
 {
   create();
@@ -393,9 +568,12 @@ void CrushWrapper::decode(bufferlist::iterator& blp)
     }
 
     // name info
-    ::decode(type_map, blp);
-    ::decode(name_map, blp);
-    ::decode(rule_name_map, blp);
+    // NOTE: we had a bug where we were incoding int instead of int32, which means the
+    // 'key' field for these maps may be either 32 or 64 bits, depending.  tolerate
+    // both by assuming the string is always non-empty.
+    decode_32_or_64_string_map(type_map, blp);
+    decode_32_or_64_string_map(name_map, blp);
+    decode_32_or_64_string_map(rule_name_map, blp);
     build_rmaps();
 
     // tunables

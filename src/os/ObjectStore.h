@@ -53,6 +53,8 @@ enum {
   l_os_jq_bytes,
   l_os_j_bytes,
   l_os_j_lat,
+  l_os_j_wr,
+  l_os_j_wr_bytes,
   l_os_oq_max_ops,
   l_os_oq_ops,
   l_os_ops,
@@ -599,7 +601,16 @@ public:
       delete t;
     }
   };
-
+  template<class T>
+  struct C_DeleteTransactionHolder : public Context {
+    ObjectStore::Transaction *t;
+    T obj;
+    C_DeleteTransactionHolder(ObjectStore::Transaction *tt, T &obj) :
+      t(tt), obj(obj) {}
+    void finish(int r) {
+      delete t;
+    }
+  };
 
   virtual unsigned apply_transaction(Transaction& t, Context *ondisk=0) = 0;
   virtual unsigned apply_transactions(list<Transaction*>& tls, Context *ondisk=0) = 0;
@@ -692,6 +703,19 @@ public:
   virtual int collection_list_partial(coll_t c, hobject_t start,
 				      int min, int max, snapid_t snap, 
 				      vector<hobject_t> *ls, hobject_t *next) = 0;
+
+  /**
+   * list contents of a collection that fall in the range [start, end)
+   *
+   * @param c collection
+   * @param start list object that sort >= this value
+   * @param end list objects that sort < this value
+   * @param snapid return no objects with snap < snapid
+   * @param ls [out] result
+   * @return zero on success, or negative error
+   */
+  virtual int collection_list_range(coll_t c, hobject_t start, hobject_t end,
+                                    snapid_t seq, vector<hobject_t> *ls) = 0;
 
   /// OMAP
   /// Get omap contents

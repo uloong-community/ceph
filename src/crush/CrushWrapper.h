@@ -23,6 +23,9 @@ extern "C" {
 #include "include/err.h"
 #include "include/encoding.h"
 
+
+#include "common/Mutex.h"
+
 #include "include/assert.h"
 #define BUG_ON(x) assert(!(x))
 
@@ -47,15 +50,16 @@ inline static void decode(crush_rule_step &s, bufferlist::iterator &p)
 
 using namespace std;
 class CrushWrapper {
+  mutable Mutex mapper_lock;
 public:
   struct crush_map *crush;
-  std::map<int, string> type_map; /* bucket/device type names */
-  std::map<int, string> name_map; /* bucket/device names */
-  std::map<int, string> rule_name_map;
+  std::map<int32_t, string> type_map; /* bucket/device type names */
+  std::map<int32_t, string> name_map; /* bucket/device names */
+  std::map<int32_t, string> rule_name_map;
 
   /* reverse maps */
-  mutable bool have_rmaps;
-  mutable std::map<string, int> type_rmap, name_rmap, rule_name_rmap;
+  bool have_rmaps;
+  std::map<string, int> type_rmap, name_rmap, rule_name_rmap;
 
 private:
   void build_rmaps() {
@@ -75,7 +79,8 @@ public:
   CrushWrapper(const CrushWrapper& other);
   const CrushWrapper& operator=(const CrushWrapper& other);
 
-  CrushWrapper() : crush(0), have_rmaps(false) {
+  CrushWrapper() : mapper_lock("CrushWrapper::mapper_lock"),
+		   crush(0), have_rmaps(false) {
     create();
   }
   ~CrushWrapper() {
@@ -113,6 +118,13 @@ public:
     crush->choose_total_tries = n;
   }
 
+  bool has_nondefault_tunables() const {
+    return
+      (crush->choose_local_tries != 2 ||
+       crush->choose_local_fallback_tries != 5 ||
+       crush->choose_total_tries != 19);
+  }
+
   // bucket types
   int get_num_type_names() const {
     return type_map.size();
@@ -140,18 +152,24 @@ public:
   // item/bucket names
   bool name_exists(const char *s) {
     string name(s);
+    return name_exists(name);
+  }
+  bool name_exists(const string& name) {
     build_rmaps();
     return name_rmap.count(name);
   }
   bool item_exists(int i) {
     return name_map.count(i);
   }
-  int get_item_id(const char *s) {
-    string name(s);
+  int get_item_id(const string& name) {
     build_rmaps();
     if (name_rmap.count(name))
       return name_rmap[name];
     return 0;  /* hrm */
+  }
+  int get_item_id(const char *s) {
+    string name(s);
+    return get_item_id(name);
   }
   const char *get_item_name(int t) const {
     std::map<int,string>::const_iterator p = name_map.find(t);
@@ -161,6 +179,9 @@ public:
   }
   void set_item_name(int i, const char *n) {
     string name(n);
+    set_item_name(i, name);
+  }
+  void set_item_name(int i, const string& name) {
     name_map[i] = name;
     if (have_rmaps)
       name_rmap[name] = i;
@@ -207,14 +228,38 @@ public:
    * @param weight optional pointer to weight of item at that location
    * @return true if item is at specified location
    */
-  bool check_item_loc(CephContext *cct, int item, map<string,string>& loc, int *iweight);
-  bool check_item_loc(CephContext *cct, int item, map<string,string>& loc, float *weight) {
+  bool check_item_loc(CephContext *cct, int item, const map<string,string>& loc, int *iweight);
+  bool check_item_loc(CephContext *cct, int item, const map<string,string>& loc, float *weight) {
     int iweight;
     bool ret = check_item_loc(cct, item, loc, &iweight);
     if (weight)
       *weight = (float)iweight / (float)0x10000;
     return ret;
   }
+
+
+  /**
+   * returns the (type, name) of the parent bucket of id
+   */
+  pair<string,string> get_immediate_parent(int id);
+
+  /**
+   * get the fully qualified location of a device by successively finding
+   * parents beginning at ID and ending at highest type number specified in
+   * the CRUSH map which assumes that if device foo is under device bar, the
+   * type_id of foo < bar where type_id is the integer specified in the CRUSH map
+   *
+   * returns the location in the form of (type=foo) where type is a type of bucket
+   * specified in the CRUSH map and foo is a name specified in the CRUSH map
+   */
+  map<string, string> get_full_location(int id);
+
+  /**
+   * returns (type_id, type) of all parent buckets between id and
+   * default, can be used to check for anomolous CRUSH maps
+   */
+  map<int, string> get_parent_hierarchy(int id);
+
 
   /**
    * insert an item into the map at a specific position
@@ -246,7 +291,20 @@ public:
    * @param loc location (map of type to bucket names)
    * @return 0 for success, negative on error
    */
-  int insert_item(CephContext *cct, int id, float weight, string name, map<string,string>& loc);
+  int insert_item(CephContext *cct, int id, float weight, string name, const map<string,string>& loc);
+
+  /**
+   * move a bucket in the hierarchy to the given location
+   *
+   * This has the same location and ancestor creation behavior as
+   * insert_item(), but will relocate the specified existing bucket.
+   *
+   * @param cct cct
+   * @param id bucket id
+   * @param loc location (map of type to bucket names)
+   * @return 0 for success, negative on error
+   */
+  int move_bucket(CephContext *cct, int id, const map<string,string>& loc);
 
   /**
    * add or update an item's position in the map
@@ -261,7 +319,20 @@ public:
    * @param loc location (map of type to bucket names)
    * @return 0 for no change, 1 for successful change, negative on error
    */
-  int update_item(CephContext *cct, int id, float weight, string name, map<string,string>& loc);
+  int update_item(CephContext *cct, int id, float weight, string name, const map<string,string>& loc);
+
+  /**
+   * create or move an item, but do not adjust its weight if it already exists
+   *
+   * @param cct cct
+   * @param item item id
+   * @param weight initial item weight (if we need to create it)
+   * @param name item name
+   * @param loc location (map of type to bucket names)
+   * @return 0 for no change, 1 for successful change, negative on error
+   */
+  int create_or_move_item(CephContext *cct, int item, float weight, string name,
+			  const map<string,string>& loc);
 
   /**
    * remove an item from the map
@@ -271,6 +342,21 @@ public:
    * @return 0 on success, negative on error
    */
   int remove_item(CephContext *cct, int id);
+
+  /**
+   * get an item's weight
+   *
+   * Will return the weight for the first instance it finds.
+   *
+   * @param cct cct
+   * @param id item id to check
+   * @return weight of item
+   */
+  int get_item_weight(int id);
+  float get_item_weightf(int id) {
+    return (float)get_item_weight(id) / (float)0x10000;
+  }
+
   int adjust_item_weight(CephContext *cct, int id, int weight);
   int adjust_item_weightf(CephContext *cct, int id, float weight) {
     return adjust_item_weight(cct, id, (int)(weight * (float)0x10000));
@@ -419,6 +505,51 @@ private:
       return (crush_bucket *)(-ENOENT);
     return ret;
   }
+  /**
+   * detach a bucket from its parent and adjust the parent weight
+   *
+   * returns the weight of the detached bucket
+   **/
+  int detach_bucket(CephContext *cct, int item){
+    if (!crush)
+      return (-EINVAL);
+
+    if (item > 0)
+      return (-EINVAL);
+
+    // check that the bucket that we want to detach exists
+    assert( get_bucket(item) );
+
+    // get the bucket's weight
+    crush_bucket *b = get_bucket(item);
+    unsigned bucket_weight = b->weight;
+
+    // zero out the bucket weight
+    adjust_item_weight(cct, item, 0);
+
+    // get where the bucket is located
+    pair<string, string> bucket_location = get_immediate_parent(item);
+
+    // get the id of the parent bucket
+    int parent_id = get_item_id( (bucket_location.second).c_str() );
+
+    // get the parent bucket
+    crush_bucket *parent_bucket = get_bucket(parent_id);
+
+    // remove the bucket from the parent
+    crush_bucket_remove_item(parent_bucket, item);
+
+    // check that we're happy
+    int test_weight = 0;
+    map<string,string> test_location;
+    test_location[ bucket_location.first ] = (bucket_location.second);
+
+    bool successful_detach = !(check_item_loc(cct, item, test_location, &test_weight));
+    assert(successful_detach);
+    assert(test_weight == 0);
+
+    return bucket_weight;
+  }
 
 public:
   int get_max_buckets() const {
@@ -521,6 +652,7 @@ public:
   }
   void do_rule(int rule, int x, vector<int>& out, int maxout,
 	       const vector<__u32>& weight) const {
+    Mutex::Locker l(mapper_lock);
     int rawout[maxout];
     int numrep = crush_do_rule(crush, rule, x, rawout, maxout, &weight[0], weight.size());
     if (numrep < 0)

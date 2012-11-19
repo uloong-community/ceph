@@ -14,7 +14,7 @@
 
 static map<string, string> ext_mime_map;
 
-int rgw_put_obj(string& uid, rgw_bucket& bucket, string& oid, const char *data, size_t size, bool exclusive, map<string, bufferlist> *pattrs)
+int rgw_put_system_obj(RGWRados *rgwstore, rgw_bucket& bucket, string& oid, const char *data, size_t size, bool exclusive, map<string, bufferlist> *pattrs)
 {
   map<string,bufferlist> no_attrs;
   if (!pattrs)
@@ -25,7 +25,7 @@ int rgw_put_obj(string& uid, rgw_bucket& bucket, string& oid, const char *data, 
   int ret = rgwstore->put_obj(NULL, obj, data, size, exclusive, NULL, *pattrs);
 
   if (ret == -ENOENT) {
-    ret = rgwstore->create_bucket(uid, bucket, no_attrs, true); //all callers are using system buckets
+    ret = rgwstore->create_pool(bucket);
     if (ret >= 0)
       ret = rgwstore->put_obj(NULL, obj, data, size, exclusive, NULL, *pattrs);
   }
@@ -33,7 +33,7 @@ int rgw_put_obj(string& uid, rgw_bucket& bucket, string& oid, const char *data, 
   return ret;
 }
 
-int rgw_get_obj(void *ctx, rgw_bucket& bucket, string& key, bufferlist& bl, map<string, bufferlist> *pattrs)
+int rgw_get_obj(RGWRados *rgwstore, void *ctx, rgw_bucket& bucket, string& key, bufferlist& bl, map<string, bufferlist> *pattrs)
 {
   int ret;
   struct rgw_err err;
@@ -130,6 +130,7 @@ static int ext_mime_map_init(CephContext *cct, const char *ext_map)
   if (ret != st.st_size) {
     // huh? file size has changed, what are the odds?
     ldout(cct, 0) << "ext_mime_map_init(): raced! will retry.." << dendl;
+    free(buf);
     close(fd);
     return ext_mime_map_init(cct, ext_map);
   }

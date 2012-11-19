@@ -386,8 +386,10 @@ void CInode::project_past_snaprealm_parent(SnapRealm *newparent)
 
   if (newparent != oldparent) {
     snapid_t oldparentseq = oldparent->get_newest_seq();
-    new_snap->past_parents[oldparentseq].ino = oldparent->inode->ino();
-    new_snap->past_parents[oldparentseq].first = new_snap->current_parent_since;
+    if (oldparentseq + 1 > new_snap->current_parent_since) {
+      new_snap->past_parents[oldparentseq].ino = oldparent->inode->ino();
+      new_snap->past_parents[oldparentseq].first = new_snap->current_parent_since;
+    }
     new_snap->current_parent_since = MAX(oldparentseq, newparent->get_last_created()) + 1;
   }
 }
@@ -1779,14 +1781,14 @@ void CInode::finish_scatter_gather_update(int type)
       //assert(pi->rstat.rfiles >= 0);
       if (pi->rstat.rfiles < 0) {
 	clog.error() << "rfiles underflow " << pi->rstat.rfiles
-	  << " on " << *this << "\n";
+		     << " on " << *this << "\n";
 	pi->rstat.rfiles = 0;
       }
 
       //assert(pi->rstat.rsubdirs >= 0);
       if (pi->rstat.rsubdirs < 0) {
-	clog.error() << "rsubdirs underflow " << pi->rstat.rfiles
-	  << " on " << *this << "\n";
+	clog.error() << "rsubdirs underflow " << pi->rstat.rsubdirs
+		     << " on " << *this << "\n";
 	pi->rstat.rsubdirs = 0;
       }
     }

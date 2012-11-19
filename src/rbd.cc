@@ -16,11 +16,13 @@
 #include "mon/MonMap.h"
 #include "common/config.h"
 
+#include "auth/KeyRing.h"
 #include "common/errno.h"
 #include "common/ceph_argparse.h"
 #include "global/global_init.h"
 #include "common/safe_io.h"
 #include "common/secret.h"
+#include "include/stringify.h"
 #include "include/rados/librados.hpp"
 #include "include/rbd/librbd.hpp"
 #include "include/byteorder.h"
@@ -43,6 +45,7 @@
 #include <sys/ioctl.h>
 
 #include "include/rbd_types.h"
+#include "common/TextTable.h"
 
 #if defined(__linux__)
 #include <linux/fs.h>
@@ -62,62 +65,74 @@ static string dir_info_oid = RBD_INFO;
 
 void usage()
 {
-  cout << "usage: rbd [-n <auth user>] [OPTIONS] <cmd> ...\n"
-       << "where 'pool' is a rados pool name (default is 'rbd') and 'cmd' is one of:\n"
-       << "  (ls | list) [pool-name]                     list rbd images\n"
-       << "  info [--snap <name>] <image-name>           show information about image size,\n"
-       << "                                              striping, etc.\n"
-       << "  create [--order <bits>] --size <MB> <name>  create an empty image\n"
-       << "  resize --size <MB> <image-name>             resize (expand or contract) image\n"
-       << "  rm <image-name>                             delete an image\n"
-       << "  export [--snap <name>] <image-name> <path>  export image to file\n"
-       << "  import <path> <dst-image>                   import image from file (dest defaults\n"
-       << "                                              as the filename part of file)\n"
-       << "  (cp | copy) [--snap <name>] <src> <dest>    copy src image to dest\n"
-       << "  (mv | rename) <src> <dest>                  rename src image to dest\n"
-       << "  snap ls <image-name>                        dump list of image snapshots\n"
-       << "  snap create --snap <name> <image-name>      create a snapshot\n"
-       << "  snap rollback --snap <name> <image-name>    rollback image head to snapshot\n"
-       << "  snap rm --snap <name> <image-name>          deletes a snapshot\n"
-       << "  snap purge <image-name>                     deletes all snapshots\n"
-       << "  watch <image-name>                          watch events on image\n"
-       << "  map <image-name>                            map the image to a block device\n"
-       << "                                              using the kernel\n"
-       << "  unmap <device>                              unmap a rbd device that was\n"
-       << "                                              mapped by the kernel\n"
-       << "  showmapped                                  show the rbd images mapped\n"
-       << "                                              by the kernel\n"
-       << "\n"
-       << "Other input options:\n"
-       << "  -p, --pool <pool>            source pool name\n"
-       << "  --image <image-name>         image name\n"
-       << "  --dest <name>                destination [pool and] image name\n"
-       << "  --snap <snapname>            specify snapshot name\n"
-       << "  --dest-pool <name>           destination pool name\n"
-       << "  --path <path-name>           path name for import/export (if not specified)\n"
-       << "  --size <size in MB>          size parameter for create and resize commands\n"
-       << "  --order <bits>               the object size in bits, such that the objects\n"
-       << "                               are (1 << order) bytes. Default is 22 (4 MB).\n"
-       << "\n"
-       << "For the map command:\n"
-       << "  --user <username>            rados user to authenticate as\n"
-       << "  --secret <path>              file containing secret key for use with cephx\n";
+  cout << 
+"usage: rbd [-n <auth user>] [OPTIONS] <cmd> ...\n"
+"where 'pool' is a rados pool name (default is 'rbd') and 'cmd' is one of:\n"
+"  (ls | list) [-l | --long ] [pool-name] list rbd images\n"
+"                                              (-l includes snapshots/clones)\n"
+"  info <image-name>                           show information about image size,\n"
+"                                              striping, etc.\n"
+"  create [--order <bits>] --size <MB> <name>  create an empty image\n"
+"  clone [--order <bits>] <parentsnap> <clonename>\n"
+"                                              clone a snapshot into a COW\n"
+"                                              child image\n"
+"  children <snap-name>                        display children of snapshot\n"
+"  flatten <image-name>                        fill clone with parent data\n"
+"                                              (make it independent)\n"
+"  resize --size <MB> <image-name>             resize (expand or contract) image\n"
+"  rm <image-name>                             delete an image\n"
+"  export <image-name> <path>                  export image to file\n"
+"  import <path> <image-name>                  import image from file\n"
+"                                              (dest defaults)\n"
+"                                              as the filename part of file)\n"
+"  (cp | copy) <src> <dest>                    copy src image to dest\n"
+"  (mv | rename) <src> <dest>                  rename src image to dest\n"
+"  snap ls <image-name>                        dump list of image snapshots\n"
+"  snap create <snap-name>                     create a snapshot\n"
+"  snap rollback <snap-name>                   rollback image to snapshot\n"
+"  snap rm <snap-name>                         deletes a snapshot\n"
+"  snap purge <image-name>                     deletes all snapshots\n"
+"  snap protect <snap-name>                    prevent a snapshot from being deleted\n"
+"  snap unprotect <snap-name>                  allow a snapshot to be deleted\n"
+"  watch <image-name>                          watch events on image\n"
+"  map <image-name>                            map image to a block device\n"
+"                                              using the kernel\n"
+"  unmap <device>                              unmap a rbd device that was\n"
+"                                              mapped by the kernel\n"
+"  showmapped                                  show the rbd images mapped\n"
+"                                              by the kernel\n"
+"  lock list <image-name>                      show locks held on an image\n"
+"  lock add <image-name> <id> [--shared <tag>] take a lock called id on an image\n"
+"  lock remove <image-name> <id> <locker>      release a lock on an image\n"
+"\n"
+"<image-name>, <snap-name> are [pool/]name[@snap], or you may specify\n"
+"individual pieces of names with -p/--pool, --image, and/or --snap.\n"
+"\n"
+"Other input options:\n"
+"  -p, --pool <pool>            source pool name\n"
+"  --image <image-name>         image name\n"
+"  --dest <image-name>          destination [pool and] image name\n"
+"  --snap <snap-name>           snapshot name\n"
+"  --dest-pool <name>           destination pool name\n"
+"  --path <path-name>           path name for import/export\n"
+"  --size <size in MB>          size of image for create and resize\n"
+"  --order <bits>               the object size in bits; object size will be\n"
+"                               (1 << order) bytes. Default is 22 (4 MB).\n"
+"  --format <format-number>     format to use when creating an image\n"
+"                               format 1 is the original format (default)\n"
+"                               format 2 supports cloning\n"
+"  --id <username>              rados user (without 'client.' prefix) to authenticate as\n"
+"  --keyfile <path>             file containing secret key for use with cephx\n"
+"  --shared <tag>               take a shared (rather than exclusive) lock\n";
 }
 
-static void print_info(const char *imgname, librbd::image_info_t& info)
+static string feature_str(uint64_t features)
 {
-  cout << "rbd image '" << imgname << "':\n"
-       << "\tsize " << prettybyte_t(info.size) << " in "
-       << info.num_objs << " objects"
-       << std::endl
-       << "\torder " << info.order
-       << " (" << prettybyte_t(info.obj_size) << " objects)"
-       << std::endl
-       << "\tblock_name_prefix: " << info.block_name_prefix
-       << std::endl
-       << "\tparent: " << info.parent_name
-       << " (pool " << info.parent_pool << ")"
-       << std::endl;
+  string s = ""; 
+
+  if (features & RBD_FEATURE_LAYERING)
+    s += "layering";
+  return s;
 }
 
 struct MyProgressContext : public librbd::ProgressContext {
@@ -126,7 +141,7 @@ struct MyProgressContext : public librbd::ProgressContext {
 
   MyProgressContext(const char *o) : operation(o), last_pc(0) {
   }
-  
+
   int update_progress(uint64_t offset, uint64_t total) {
     int pc = total ? (offset * 100ull / total) : 0;
     if (pc != last_pc) {
@@ -146,29 +161,138 @@ struct MyProgressContext : public librbd::ProgressContext {
   }
 };
 
-static int do_list(librbd::RBD &rbd, librados::IoCtx& io_ctx)
+static int do_list(librbd::RBD &rbd, librados::IoCtx& io_ctx, bool lflag)
 {
   std::vector<string> names;
   int r = rbd.list(io_ctx, names);
-  if (r < 0)
+  if (r < 0 || (names.size() == 0))
     return r;
 
-  for (std::vector<string>::const_iterator i = names.begin(); i != names.end(); i++)
-    cout << *i << std::endl;
+  if (!lflag) {
+    for (std::vector<string>::const_iterator i = names.begin();
+       i != names.end(); ++i) {
+      cout << *i << std::endl;
+    }
+    return 0;
+  }
+
+  TextTable tbl;
+  tbl.define_column("NAME", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("SIZE", TextTable::RIGHT, TextTable::RIGHT);
+  tbl.define_column("PARENT", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("FMT", TextTable::RIGHT, TextTable::RIGHT);
+  tbl.define_column("PROT", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("LOCK", TextTable::LEFT, TextTable::LEFT);
+
+  string pool, image, snap, parent;
+
+  for (std::vector<string>::const_iterator i = names.begin();
+       i != names.end(); ++i) {
+    librbd::image_info_t info;
+    librbd::Image im;
+
+    rbd.open(io_ctx, im, i->c_str());
+
+    // handle second-nth trips through loop
+    parent.clear();
+    r = im.parent_info(&pool, &image, &snap);
+    if (r < 0 && r != -ENOENT)
+      return r;
+
+    if (r != -ENOENT)
+      parent = pool + "/" + image + "@" + snap;
+
+    if (im.stat(info, sizeof(info)) < 0)
+      return -EINVAL;
+
+    uint8_t old_format;
+    im.old_format(&old_format);
+
+    list<librbd::locker_t> lockers;
+    bool exclusive;
+    r = im.list_lockers(&lockers, &exclusive, NULL);
+    if (r < 0)
+      return r;
+    string lockstr;
+    if (lockers.size()) {
+      lockstr = (exclusive) ? "excl" : "shr";
+    }
+
+    tbl << *i
+	<< stringify(si_t(info.size))
+	<< parent
+	<< ((old_format) ? '1' : '2')
+	<< ""				// protect doesn't apply to images
+	<< lockstr
+	<< TextTable::endrow;
+
+    vector<librbd::snap_info_t> snaplist;
+    if (im.snap_list(snaplist) >= 0 && !snaplist.empty()) {
+      for (std::vector<librbd::snap_info_t>::iterator s = snaplist.begin();
+           s != snaplist.end(); ++s) {
+	bool is_protected;
+	parent.clear();
+	im.snap_set(s->name.c_str());
+        r = im.snap_is_protected(s->name.c_str(), &is_protected);
+	if (r < 0)
+	  return r;
+	if (im.parent_info(&pool, &image, &snap) >= 0) {
+	  parent = pool + "/" + image + "@" + snap;
+	}
+        tbl << *i + "@" + s->name
+	    << stringify(si_t(s->size))
+	    << parent
+	    << ((old_format) ? '1' : '2')
+	    << (is_protected ? "yes" : "")
+	    << "" 			// locks don't apply to snaps
+	    << TextTable::endrow;
+      }
+    }
+  }
+  cout << tbl;
   return 0;
 }
 
 static int do_create(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 		     const char *imgname, uint64_t size, int *order,
-		     bool old_format, uint64_t features)
+		     int format, uint64_t features)
 {
   int r;
-  if (old_format)
+  if (features == 0)
+    features = RBD_FEATURES_ALL;
+
+  if (format == 1)
     r = rbd.create(io_ctx, imgname, size, order);
   else
     r = rbd.create2(io_ctx, imgname, size, features, order);
   if (r < 0)
     return r;
+  return 0;
+}
+
+static int do_clone(librbd::RBD &rbd, librados::IoCtx &p_ioctx,
+		    const char *p_name, const char *p_snapname,
+		    librados::IoCtx &c_ioctx, const char *c_name,
+		    uint64_t features, int *c_order)
+{
+  if (features == 0)
+    features = RBD_FEATURES_ALL;
+  else if ((features & RBD_FEATURE_LAYERING) != RBD_FEATURE_LAYERING)
+    return -EINVAL;
+
+  return rbd.clone(p_ioctx, p_name, p_snapname, c_ioctx, c_name, features,
+		    c_order);
+}
+
+static int do_flatten(librbd::Image& image)
+{
+  MyProgressContext pc("Image flatten");
+  int r = image.flatten_with_progress(pc);
+  if (r < 0) {
+    pc.fail();
+    return r;
+  }
+  pc.finish();
   return 0;
 }
 
@@ -181,14 +305,66 @@ static int do_rename(librbd::RBD &rbd, librados::IoCtx& io_ctx,
   return 0;
 }
 
-static int do_show_info(const char *imgname, librbd::Image& image)
+static int do_show_info(const char *imgname, librbd::Image& image,
+			const char *snapname)
 {
   librbd::image_info_t info;
+  string parent_pool, parent_name, parent_snapname;
+  uint8_t old_format;
+  uint64_t overlap, features;
+  bool snap_protected;
   int r = image.stat(info, sizeof(info));
   if (r < 0)
     return r;
 
-  print_info(imgname, info);
+  r = image.old_format(&old_format);
+  if (r < 0)
+    return r;
+
+  r = image.overlap(&overlap);
+  if (r < 0)
+    return r;
+
+  r = image.features(&features);
+  if (r < 0)
+    return r;
+
+  if (snapname) {
+    r = image.snap_is_protected(snapname, &snap_protected);
+    if (r < 0)
+      return r;
+  }
+
+  cout << "rbd image '" << imgname << "':\n"
+       << "\tsize " << prettybyte_t(info.size) << " in "
+       << info.num_objs << " objects"
+       << std::endl
+       << "\torder " << info.order
+       << " (" << prettybyte_t(info.obj_size) << " objects)"
+       << std::endl
+       << "\tblock_name_prefix: " << info.block_name_prefix
+       << std::endl
+       << "\tformat: " << (old_format ? "1" : "2")
+       << std::endl;
+
+  if (!old_format) {
+    cout << "\tfeatures: " << feature_str(features) << std::endl;
+  }
+
+  // snapshot info, if present
+  if (snapname) {
+    cout << "\tprotected: " << (snap_protected ? "True" : "False")
+	 << std::endl;
+  }
+
+  // parent info, if present
+  if ((image.parent_info(&parent_pool, &parent_name, &parent_snapname) == 0) &&
+      parent_name.length() > 0) {
+
+    cout << "\tparent: " << parent_pool << "/" << parent_name
+	 << "@" << parent_snapname << std::endl;
+    cout << "\toverlap: " << prettybyte_t(overlap) << std::endl;
+  }
   return 0;
 }
 
@@ -220,12 +396,20 @@ static int do_list_snaps(librbd::Image& image)
 {
   std::vector<librbd::snap_info_t> snaps;
   int r = image.snap_list(snaps);
-  if (r < 0)
+  if (r < 0 || snaps.empty())
     return r;
 
-  for (std::vector<librbd::snap_info_t>::iterator i = snaps.begin(); i != snaps.end(); ++i) {
-    cout << i->id << '\t' << i->name << '\t' << i->size << std::endl;
+  TextTable t;
+  t.define_column("SNAPID", TextTable::RIGHT, TextTable::RIGHT);
+  t.define_column("NAME", TextTable::LEFT, TextTable::LEFT);
+  t.define_column("SIZE", TextTable::RIGHT, TextTable::RIGHT);
+
+  for (std::vector<librbd::snap_info_t>::iterator s = snaps.begin();
+       s != snaps.end(); ++s) {
+    t << s->id << s->name << stringify(prettybyte_t(s->size))
+      << TextTable::endrow;
   }
+  cout << t;
   return 0;
 }
 
@@ -276,6 +460,84 @@ static int do_purge_snaps(librbd::Image& image)
 
   pc.finish();
   return 0;
+}
+
+static int do_protect_snap(librbd::Image& image, const char *snapname)
+{
+  int r = image.snap_protect(snapname);
+  if (r < 0)
+    return r;
+
+  return 0;
+}
+
+static int do_unprotect_snap(librbd::Image& image, const char *snapname)
+{
+  int r = image.snap_unprotect(snapname);
+  if (r < 0)
+    return r;
+
+  return 0;
+}
+
+static int do_list_children(librbd::Image &image)
+{
+  set<pair<string, string> > children;
+  int r = image.list_children(&children);
+  if (r < 0)
+    return r;
+
+  for (set<pair<string, string> >::const_iterator child_it = children.begin();
+       child_it != children.end(); child_it++) {
+    cout << child_it->first << "/" << child_it->second << std::endl;
+  }
+  return 0;
+}
+
+static int do_lock_list(librbd::Image& image)
+{
+  list<librbd::locker_t> lockers;
+  bool exclusive;
+  string tag;
+  int r = image.list_lockers(&lockers, &exclusive, &tag);
+  if (r < 0)
+    return r;
+
+  if (lockers.size()) {
+    bool one = (lockers.size() == 1);
+    cout << "There " << (one ? "is " : "are ") << lockers.size()
+	 << (exclusive ? " exclusive" : " shared")
+	 << " lock" << (one ? "" : "s") << " on this image.\n";
+    if (!exclusive)
+      cout << "Lock tag: " << tag << "\n";
+
+    TextTable tbl;
+    tbl.define_column("Locker", TextTable::LEFT, TextTable::LEFT);
+    tbl.define_column("ID", TextTable::LEFT, TextTable::LEFT);
+    tbl.define_column("Address", TextTable::LEFT, TextTable::LEFT);
+
+    for (list<librbd::locker_t>::const_iterator it = lockers.begin();
+	 it != lockers.end(); ++it) {
+      tbl << it->client << it->cookie << it->address << TextTable::endrow;
+    }
+    cout << tbl;
+  }
+  return 0;
+}
+
+static int do_lock_add(librbd::Image& image, const char *cookie,
+		       const char *tag)
+{
+  if (tag)
+    return image.lock_shared(cookie, tag);
+  else
+    return image.lock_exclusive(cookie);
+}
+
+static int do_lock_remove(librbd::Image& image, const char *client,
+			  const char *cookie)
+{
+  return image.break_lock(client, cookie);
 }
 
 struct ExportContext {
@@ -398,7 +660,7 @@ done_img:
 
 static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 		     const char *imgname, int *order, const char *path,
-		     bool old_format, uint64_t features, int64_t size)
+		     int format, uint64_t features, int64_t size)
 {
   int fd, r;
   struct stat stat_buf;
@@ -413,14 +675,15 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 
   if (fd < 0) {
     r = -errno;
-    cerr << "error opening " << path << std::endl;
+    cerr << "rbd: error opening " << path << std::endl;
     return r;
   }
 
   r = fstat(fd, &stat_buf);
   if (r < 0) {
     r = -errno;
-    cerr << "stat error " << path << std::endl;
+    cerr << "rbd: stat error " << path << std::endl;
+    close(fd);
     return r;
   }
   if (stat_buf.st_size)
@@ -429,35 +692,40 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
   if (!size) {
     r = get_block_device_size(fd, &size);
     if (r < 0) {
-      cerr << "unable to get size of file/block device: " << cpp_strerror(r) << std::endl;
+      cerr << "rbd: unable to get size of file/block device: "
+	   << cpp_strerror(r) << std::endl;
+      close(fd);
       return r;
     }
   }
 
   assert(imgname);
 
-  r = do_create(rbd, io_ctx, imgname, size, order, old_format, features);
+  r = do_create(rbd, io_ctx, imgname, size, order, format, features);
   if (r < 0) {
-    cerr << "image creation failed" << std::endl;
+    cerr << "rbd: image creation failed" << std::endl;
+    close(fd);
     return r;
   }
   librbd::Image image;
   r = rbd.open(io_ctx, image, imgname);
   if (r < 0) {
-    cerr << "failed to open image" << std::endl;
+    cerr << "rbd: failed to open image" << std::endl;
+    close(fd);
     return r;
   }
   fsync(fd); /* flush it first, otherwise extents information might not have been flushed yet */
   fiemap = read_fiemap(fd);
   if (fiemap && !fiemap->fm_mapped_extents) {
-    cerr << "empty fiemap!" << std::endl;
+    cerr << "rbd: empty fiemap!" << std::endl;
     free(fiemap);
     fiemap = NULL;
   }
   if (!fiemap) {
     fiemap = (struct fiemap *)malloc(sizeof(struct fiemap) +  sizeof(struct fiemap_extent));
     if (!fiemap) {
-      cerr << "Failed to allocate fiemap, not enough memory." << std::endl;
+      cerr << "rbd: failed to allocate fiemap, not enough memory." << std::endl;
+      close(fd);
       return -ENOMEM;
     }
     fiemap->fm_start = 0;
@@ -491,10 +759,9 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
       extent++;
       if (extent == fiemap->fm_mapped_extents)
         break;
-      
+
     } while (end_ofs == (off_t)fiemap->fm_extents[extent].fe_logical);
 
-    //cerr << "rbd import file_pos=" << file_pos << " extent_len=" << extent_len << std::endl;
 #define READ_BLOCK_LEN (4 * 1024 * 1024)
     uint64_t left = end_ofs - file_pos;
     while (left) {
@@ -502,7 +769,6 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
       uint64_t cur_seg = (left < READ_BLOCK_LEN ? left : READ_BLOCK_LEN);
       while (cur_seg) {
         bufferptr p(cur_seg);
-        //cerr << "reading " << cur_seg << " bytes at offset " << file_pos << std::endl;
 	ssize_t rval;
 	if(extent == 0 && fiemap->fm_extents[extent].fe_logical == 0) {
 	  rval = TEMP_FAILURE_RETRY(::read(fd, p.c_str(), cur_seg));
@@ -511,7 +777,7 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 	}
         if (rval < 0) {
           r = -errno;
-          cerr << "error reading file: " << cpp_strerror(r) << std::endl;
+          cerr << "rbd: error reading file: " << cpp_strerror(r) << std::endl;
           goto done;
         }
 	size_t len = rval;
@@ -533,7 +799,7 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 	r = completion->get_return_value();
 	completion->release();
         if (r < 0) {
-          cerr << "error writing to image block" << std::endl;
+          cerr << "rbd: error writing to image block" << std::endl;
           goto done;
         }
 
@@ -552,6 +818,7 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
   else
     pc.finish();
   free(fiemap);
+  close(fd);
 
   return r;
 }
@@ -600,7 +867,7 @@ static int do_watch(librados::IoCtx& pp, const char *imgname)
   r = pp.watch(old_format ? old_header_oid : new_header_oid,
 	       0, &cookie, &ctx);
   if (r < 0) {
-    cerr << "watch failed" << std::endl;
+    cerr << "rbd: watch failed" << std::endl;
     return r;
   }
 
@@ -610,9 +877,7 @@ static int do_watch(librados::IoCtx& pp, const char *imgname)
   return 0;
 }
 
-static int do_kernel_add(const char *poolname, const char *imgname,
-			 const char *snapname, const char *secretfile,
-			 const char *user)
+static int do_kernel_add(const char *poolname, const char *imgname, const char *snapname)
 {
   MonMap monmap;
   int r = monmap.build_initial(g_ceph_context, cerr);
@@ -627,26 +892,41 @@ static int do_kernel_add(const char *poolname, const char *imgname,
       oss << ",";
   }
 
+  const char *user = g_conf->name.get_id().c_str();
   oss << " name=" << user;
 
-  char key_name[strlen(user) + strlen("client.")+1];
+  char key_name[strlen(user) + strlen("client.") + 1];
   snprintf(key_name, sizeof(key_name), "client.%s", user);
-  char secret_buf[MAX_SECRET_LEN];
-  char *secret = NULL;
-  if (secretfile) {
-    r = read_secret_from_file(secretfile, secret_buf, sizeof(secret_buf));
-    if (r < 0)
-      return r;
-    secret = secret_buf;
-  }
 
-  if (secret || is_kernel_secret(key_name)) {
-    char option[MAX_SECRET_LEN + 7];
-    r = get_secret_option(secret, key_name, option, sizeof(option));
-    if (r < 0) {
+  KeyRing keyring;
+  r = keyring.from_ceph_context(g_ceph_context);
+  if (r == -ENOENT && !(g_conf->keyfile.length() ||
+			g_conf->key.length()))
+    r = 0;
+  if (r < 0) {
+    cerr << "rbd: failed to get secret: " << cpp_strerror(r) << std::endl;
+    return r;
+  }
+  CryptoKey secret;
+  if (keyring.get_secret(g_conf->name, secret)) {
+    string secret_str;
+    secret.encode_base64(secret_str);
+
+    r = set_kernel_secret(secret_str.c_str(), key_name);
+    if (r >= 0) {
+      if (r == 0)
+	cerr << "rbd: warning: secret has length 0" << std::endl;
+      oss << ",key=" << key_name;
+    } else if (r == -ENODEV || r == -ENOSYS) {
+      /* running against older kernel; fall back to secret= in options */
+      oss << ",secret=" << secret_str;
+    } else {
+      cerr << "rbd: failed to add ceph secret key '" << key_name
+	   << "' to kernel: " << cpp_strerror(r) << std::endl;
       return r;
     }
-    oss << "," << option;
+  } else if (is_kernel_secret(key_name)) {
+    oss << ",key=" << key_name;
   }
 
   oss << " " << poolname << " " << imgname;
@@ -660,7 +940,7 @@ static int do_kernel_add(const char *poolname, const char *imgname,
   if (fd < 0) {
     r = -errno;
     if (r == -ENOENT) {
-      cerr << "/sys/bus/rbd/add does not exist!" << std::endl
+      cerr << "rbd: /sys/bus/rbd/add does not exist!" << std::endl
 	   << "Did you run 'modprobe rbd' or is your rbd module too old?" << std::endl;
     }
     return r;
@@ -681,7 +961,9 @@ static int read_file(const char *filename, char *buf, size_t bufsize)
 
     int r = safe_read(fd, buf, bufsize);
     if (r < 0) {
-      cerr << "Warning: could not read " << filename << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: could not read " << filename << ": "
+	   << cpp_strerror(-r) << std::endl;
+      close(fd);
       return r;
     }
 
@@ -704,11 +986,13 @@ void do_closedir(DIR *dp)
 static int do_kernel_showmapped()
 {
   int r;
+  bool have_output = false;
   const char *devices_path = "/sys/bus/rbd/devices";
   std::tr1::shared_ptr<DIR> device_dir(opendir(devices_path), do_closedir);
   if (!device_dir.get()) {
     r = -errno;
-    cerr << "Could not open " << devices_path << ": " << cpp_strerror(-r) << std::endl;
+    cerr << "rbd: could not open " << devices_path << ": "
+	 << cpp_strerror(-r) << std::endl;
     return r;
   }
 
@@ -716,11 +1000,17 @@ static int do_kernel_showmapped()
   dent = readdir(device_dir.get());
   if (!dent) {
     r = -errno;
-    cerr << "Error reading " << devices_path << ": " << cpp_strerror(-r) << std::endl;
+    cerr << "rbd: error reading " << devices_path << ": "
+	 << cpp_strerror(-r) << std::endl;
     return r;
   }
 
-  cout << "id\tpool\timage\tsnap\tdevice" << std::endl;
+  TextTable tbl;
+  tbl.define_column("id", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("pool", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("image", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("snap", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("device", TextTable::LEFT, TextTable::LEFT);
 
   do {
     if (strcmp(dent->d_name, ".") == 0 || strcmp(dent->d_name, "..") == 0)
@@ -735,7 +1025,8 @@ static int do_kernel_showmapped()
     snprintf(fn, sizeof(fn), "%s/%s/name", devices_path, dent->d_name);
     r = read_file(fn, name, sizeof(name));
     if (r < 0) {
-      cerr << "could not read name from " << fn << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: could not read name from " << fn << ": "
+	   << cpp_strerror(-r) << std::endl;
       continue;
     }
 
@@ -743,7 +1034,8 @@ static int do_kernel_showmapped()
     snprintf(fn, sizeof(fn), "%s/%s/pool", devices_path, dent->d_name);
     r = read_file(fn, pool, sizeof(pool));
     if (r < 0) {
-      cerr << "could not read name from " << fn << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: could not read name from " << fn << ": "
+	   << cpp_strerror(-r) << std::endl;
       continue;
     }
 
@@ -751,13 +1043,17 @@ static int do_kernel_showmapped()
     snprintf(fn, sizeof(fn), "%s/%s/current_snap", devices_path, dent->d_name);
     r = read_file(fn, snap, sizeof(snap));
     if (r < 0) {
-      cerr << "could not read name from " << fn << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: could not read name from " << fn << ": "
+	   << cpp_strerror(-r) << std::endl;
       continue;
     }
 
-    cout << dent->d_name << "\t" << pool << "\t" << name << "\t" << snap << "\t" << dev << std::endl;
+    tbl << dent->d_name << pool << name << snap << dev << TextTable::endrow;
+    have_output = true;
 
   } while ((dent = readdir(device_dir.get())));
+  if (have_output)
+    cout << tbl;
 
   return 0;
 }
@@ -769,7 +1065,8 @@ static int get_rbd_seq(int major_num, string &seq)
   DIR *device_dir = opendir(devices_path);
   if (!device_dir) {
     r = -errno;
-    cerr << "Could not open " << devices_path << ": " << cpp_strerror(-r) << std::endl;
+    cerr << "rbd: could not open " << devices_path << ": " << cpp_strerror(-r)
+	 << std::endl;
     return r;
   }
 
@@ -777,7 +1074,9 @@ static int get_rbd_seq(int major_num, string &seq)
   dent = readdir(device_dir);
   if (!dent) {
     r = -errno;
-    cerr << "Error reading " << devices_path << ": " << cpp_strerror(-r) << std::endl;
+    cerr << "Error reading " << devices_path << ": " << cpp_strerror(-r)
+	 << std::endl;
+    closedir(device_dir);
     return r;
   }
 
@@ -791,18 +1090,21 @@ static int get_rbd_seq(int major_num, string &seq)
     snprintf(fn, sizeof(fn), "%s/%s/major", devices_path, dent->d_name);
     r = read_file(fn, major, sizeof(major));
     if (r < 0) {
-      cerr << "could not read major number from " << fn << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: could not read major number from " << fn << ": "
+	   << cpp_strerror(-r) << std::endl;
       continue;
     }
 
     int cur_major = atoi(major);
     if (cur_major == major_num) {
       seq = string(dent->d_name);
+      closedir(device_dir);
       return 0;
     }
 
   } while ((dent = readdir(device_dir)));
 
+  closedir(device_dir);
   return -ENOENT;
 }
 
@@ -811,7 +1113,7 @@ static int do_kernel_rm(const char *dev)
   struct stat dev_stat;
   int r = stat(dev, &dev_stat);
   if (!S_ISBLK(dev_stat.st_mode)) {
-    cerr << dev << " is not a block device" << std::endl;
+    cerr << "rbd: " << dev << " is not a block device" << std::endl;
     return -EINVAL;
   }
 
@@ -819,7 +1121,7 @@ static int do_kernel_rm(const char *dev)
   string seq_num;
   r = get_rbd_seq(major, seq_num);
   if (r == -ENOENT) {
-    cerr << dev << " is not an rbd device" << std::endl;
+    cerr << "rbd: " << dev << " is not an rbd device" << std::endl;
     return -EINVAL;
   }
   if (r < 0)
@@ -832,7 +1134,8 @@ static int do_kernel_rm(const char *dev)
 
   r = safe_write(fd, seq_num.c_str(), seq_num.size());
   if (r < 0) {
-    cerr << "Failed to remove rbd device" << ": " << cpp_strerror(-r) << std::endl;
+    cerr << "rbd: failed to remove rbd device" << ": " << cpp_strerror(-r)
+	 << std::endl;
     close(fd);
     return r;
   }
@@ -848,6 +1151,9 @@ enum {
   OPT_LIST,
   OPT_INFO,
   OPT_CREATE,
+  OPT_CLONE,
+  OPT_FLATTEN,
+  OPT_CHILDREN,
   OPT_RESIZE,
   OPT_RM,
   OPT_EXPORT,
@@ -859,15 +1165,20 @@ enum {
   OPT_SNAP_REMOVE,
   OPT_SNAP_LIST,
   OPT_SNAP_PURGE,
+  OPT_SNAP_PROTECT,
+  OPT_SNAP_UNPROTECT,
   OPT_WATCH,
   OPT_MAP,
   OPT_UNMAP,
   OPT_SHOWMAPPED,
+  OPT_LOCK_LIST,
+  OPT_LOCK_ADD,
+  OPT_LOCK_REMOVE,
 };
 
-static int get_cmd(const char *cmd, bool snapcmd)
+static int get_cmd(const char *cmd, bool snapcmd, bool lockcmd)
 {
-  if (!snapcmd) {
+  if (!snapcmd && !lockcmd) {
     if (strcmp(cmd, "ls") == 0 ||
         strcmp(cmd, "list") == 0)
       return OPT_LIST;
@@ -875,6 +1186,12 @@ static int get_cmd(const char *cmd, bool snapcmd)
       return OPT_INFO;
     if (strcmp(cmd, "create") == 0)
       return OPT_CREATE;
+    if (strcmp(cmd, "clone") == 0)
+      return OPT_CLONE;
+    if (strcmp(cmd, "flatten") == 0)
+      return OPT_FLATTEN;
+    if (strcmp(cmd, "children") == 0)
+      return OPT_CHILDREN;
     if (strcmp(cmd, "resize") == 0)
       return OPT_RESIZE;
     if (strcmp(cmd, "rm") == 0)
@@ -897,32 +1214,57 @@ static int get_cmd(const char *cmd, bool snapcmd)
       return OPT_SHOWMAPPED;
     if (strcmp(cmd, "unmap") == 0)
       return OPT_UNMAP;
-  } else {
-    if (strcmp(cmd, "create") == 0||
+  } else if (snapcmd) {
+    if (strcmp(cmd, "create") == 0 ||
         strcmp(cmd, "add") == 0)
       return OPT_SNAP_CREATE;
-    if (strcmp(cmd, "rollback") == 0||
+    if (strcmp(cmd, "rollback") == 0 ||
         strcmp(cmd, "revert") == 0)
       return OPT_SNAP_ROLLBACK;
-    if (strcmp(cmd, "remove") == 0||
+    if (strcmp(cmd, "remove") == 0 ||
         strcmp(cmd, "rm") == 0)
       return OPT_SNAP_REMOVE;
-    if (strcmp(cmd, "ls") == 0||
+    if (strcmp(cmd, "ls") == 0 ||
         strcmp(cmd, "list") == 0)
       return OPT_SNAP_LIST;
     if (strcmp(cmd, "purge") == 0)
       return OPT_SNAP_PURGE;
+    if (strcmp(cmd, "protect") == 0)
+      return OPT_SNAP_PROTECT;
+    if (strcmp(cmd, "unprotect") == 0)
+      return OPT_SNAP_UNPROTECT;
+  } else {
+    if (strcmp(cmd, "ls") == 0 ||
+        strcmp(cmd, "list") == 0)
+      return OPT_LOCK_LIST;
+    if (strcmp(cmd, "add") == 0)
+      return OPT_LOCK_ADD;
+    if (strcmp(cmd, "remove") == 0 ||
+	strcmp(cmd, "rm") == 0)
+      return OPT_LOCK_REMOVE;
   }
 
   return OPT_NO_CMD;
 }
 
-static void set_conf_param(const char *param, const char **var1, const char **var2)
+/*
+ * Called 1-N times depending on how many args the command needs.  If
+ * the positional varN is already set, set the next one; this handles
+ * both --args above and unadorned args below.  Calling with all args
+ * filled is an error.
+ */
+static bool set_conf_param(const char *param, const char **var1,
+			   const char **var2, const char **var3)
 {
   if (!*var1)
     *var1 = param;
   else if (var2 && !*var2)
     *var2 = param;
+  else if (var3 && !*var3)
+    *var3 = param;
+  else
+    return false;
+  return true;
 }
 
 int main(int argc, const char **argv)
@@ -939,13 +1281,18 @@ int main(int argc, const char **argv)
 
   int opt_cmd = OPT_NO_CMD;
   global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
-  common_init_finish(g_ceph_context);
 
   const char *poolname = NULL;
   uint64_t size = 0;  // in bytes
   int order = 0;
-  bool old_format = true;
-  const char *imgname = NULL, *snapname = NULL, *destname = NULL, *dest_poolname = NULL, *path = NULL, *secretfile = NULL, *user = NULL, *devpath = NULL;
+  bool format_specified = false;
+  int format = 1;
+  uint64_t features = RBD_FEATURE_LAYERING;
+  const char *imgname = NULL, *snapname = NULL, *destname = NULL,
+    *dest_poolname = NULL, *dest_snapname = NULL, *path = NULL,
+    *devpath = NULL, *lock_cookie = NULL, *lock_client = NULL,
+    *lock_tag = NULL;
+  bool lflag = false;
 
   std::string val;
   std::ostringstream err;
@@ -954,11 +1301,22 @@ int main(int argc, const char **argv)
   for (i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_double_dash(args, i)) {
       break;
+    } else if (ceph_argparse_witharg(args, i, &val, "--secret", (char*)NULL)) {
+      int r = g_conf->set_val("keyfile", val.c_str());
+      assert(r == 0);
     } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
       usage();
       return 0;
     } else if (ceph_argparse_flag(args, i, "--new-format", (char*)NULL)) {
-      old_format = false;
+      format = 2;
+      format_specified = true;
+    } else if (ceph_argparse_withint(args, i, &format, &err, "--format",
+				     (char*)NULL)) {
+      if (!err.str().empty()) {
+	cerr << "rbd: " << err.str() << std::endl;
+	return EXIT_FAILURE;
+      }
+      format_specified = true;
     } else if (ceph_argparse_witharg(args, i, &val, "-p", "--pool", (char*)NULL)) {
       poolname = strdup(val.c_str());
     } else if (ceph_argparse_witharg(args, i, &val, "--dest-pool", (char*)NULL)) {
@@ -969,60 +1327,78 @@ int main(int argc, const char **argv)
       imgname = strdup(val.c_str());
     } else if (ceph_argparse_withlonglong(args, i, &sizell, &err, "-s", "--size", (char*)NULL)) {
       if (!err.str().empty()) {
-	cerr << err.str() << std::endl;
+	cerr << "rbd: " << err.str() << std::endl;
 	return EXIT_FAILURE;
       }
       size = sizell << 20;   // bytes to MB
+    } else if (ceph_argparse_flag(args, i, "-l", "--long", (char*)NULL)) {
+      lflag = true;
     } else if (ceph_argparse_withint(args, i, &order, &err, "--order", (char*)NULL)) {
       if (!err.str().empty()) {
-	cerr << err.str() << std::endl;
+	cerr << "rbd: " << err.str() << std::endl;
 	return EXIT_FAILURE;
       }
     } else if (ceph_argparse_witharg(args, i, &val, "--path", (char*)NULL)) {
       path = strdup(val.c_str());
     } else if (ceph_argparse_witharg(args, i, &val, "--dest", (char*)NULL)) {
       destname = strdup(val.c_str());
-    } else if (ceph_argparse_witharg(args, i, &val, "--secret", (char*)NULL)) {
-      secretfile = strdup(val.c_str());
-    } else if (ceph_argparse_witharg(args, i, &val, "--user", (char*)NULL)) {
-      user = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "--parent", (char *)NULL)) {
+      imgname = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "--shared", (char *)NULL)) {
+      lock_tag = strdup(val.c_str());
     } else {
       ++i;
     }
   }
 
+  common_init_finish(g_ceph_context);
+
   i = args.begin();
   if (i == args.end()) {
-    cerr << "you must specify a command." << std::endl;
-    usage();
+    cerr << "rbd: you must specify a command." << std::endl;
     return EXIT_FAILURE;
-  }
-  else if (strcmp(*i, "snap") == 0) {
+  } else if (strcmp(*i, "snap") == 0) {
     i = args.erase(i);
     if (i == args.end()) {
-      cerr << "which snap command do you want?" << std::endl;
-      usage();
+      cerr << "rbd: which snap command do you want?" << std::endl;
       return EXIT_FAILURE;
     }
-    opt_cmd = get_cmd(*i, true);
-  }
-  else {
-    opt_cmd = get_cmd(*i, false);
+    opt_cmd = get_cmd(*i, true, false);
+  } else if (strcmp(*i, "lock") == 0) {
+    i = args.erase(i);
+    if (i == args.end()) {
+      cerr << "rbd: which lock command do you want?" << std::endl;
+      return EXIT_FAILURE;
+    }
+    opt_cmd = get_cmd(*i, false, true);
+  } else {
+    opt_cmd = get_cmd(*i, false, false);
   }
   if (opt_cmd == OPT_NO_CMD) {
-    cerr << "error parsing command '" << *i << "'" << std::endl;
-    usage();
+    cerr << "rbd: error parsing command '" << *i << "'" << std::endl;
     return EXIT_FAILURE;
   }
+
+  // loop across all remaining arguments; by command, accumulate any
+  // that are still missing into the appropriate variables, one at a
+  // time (i.e. SET_CONF_PARAM will be called N times for N remaining
+  // arguments).
+
+#define SET_CONF_PARAM(v, p1, p2, p3) \
+if (!set_conf_param(v, p1, p2, p3)) { \
+  cerr << "rbd: extraneous parameter " << v << std::endl; \
+  return EXIT_FAILURE; \
+}
 
   for (i = args.erase(i); i != args.end(); ++i) {
     const char *v = *i;
     switch (opt_cmd) {
       case OPT_LIST:
-	set_conf_param(v, &poolname, NULL);
+	SET_CONF_PARAM(v, &poolname, NULL, NULL);
 	break;
       case OPT_INFO:
       case OPT_CREATE:
+      case OPT_FLATTEN:
       case OPT_RESIZE:
       case OPT_RM:
       case OPT_SNAP_CREATE:
@@ -1030,43 +1406,65 @@ int main(int argc, const char **argv)
       case OPT_SNAP_REMOVE:
       case OPT_SNAP_LIST:
       case OPT_SNAP_PURGE:
+      case OPT_SNAP_PROTECT:
+      case OPT_SNAP_UNPROTECT:
       case OPT_WATCH:
       case OPT_MAP:
-	set_conf_param(v, &imgname, NULL);
+      case OPT_LOCK_LIST:
+	SET_CONF_PARAM(v, &imgname, NULL, NULL);
 	break;
       case OPT_UNMAP:
-	set_conf_param(v, &devpath, NULL);
+	SET_CONF_PARAM(v, &devpath, NULL, NULL);
 	break;
       case OPT_EXPORT:
-	set_conf_param(v, &imgname, &path);
+	SET_CONF_PARAM(v, &imgname, &path, NULL);
 	break;
       case OPT_IMPORT:
-	set_conf_param(v, &path, &destname);
+	SET_CONF_PARAM(v, &path, &destname, NULL);
 	break;
       case OPT_COPY:
       case OPT_RENAME:
-	set_conf_param(v, &imgname, &destname);
+      case OPT_CLONE:
+	SET_CONF_PARAM(v, &imgname, &destname, NULL);
 	break;
       case OPT_SHOWMAPPED:
-	usage();
+	cerr << "rbd: showmapped takes no parameters" << std::endl;
 	return EXIT_FAILURE;
-      default:
+      case OPT_CHILDREN:
+	SET_CONF_PARAM(v, &imgname, NULL, NULL);
+	break;
+      case OPT_LOCK_ADD:
+	SET_CONF_PARAM(v, &imgname, &lock_cookie, NULL);
+	break;
+      case OPT_LOCK_REMOVE:
+	SET_CONF_PARAM(v, &imgname, &lock_client, &lock_cookie);
+	break;
+    default:
 	assert(0);
 	break;
     }
   }
-  if (!user)
-    user = "admin";
+
+  if (format_specified && opt_cmd != OPT_IMPORT && opt_cmd != OPT_CREATE) {
+    cerr << "rbd: format can only be set when "
+	 << "creating or importing an image" << std::endl;
+    return EXIT_FAILURE;
+  }
+
+  if (format_specified) {
+    if (format < 1 || format > 2) {
+      cerr << "rbd: format must be 1 or 2" << std::endl;
+      return EXIT_FAILURE;
+    }
+  }
 
   if (opt_cmd == OPT_EXPORT && !imgname) {
-    cerr << "error: image name was not specified" << std::endl;
-    usage();
+    cerr << "rbd: image name was not specified" << std::endl;
     return EXIT_FAILURE;
   }
 
   if (opt_cmd == OPT_IMPORT && !path) {
-    cerr << "error: path was not specified" << std::endl;
-    usage();
+    cerr << "rbd: path was not specified" << std::endl;
     return EXIT_FAILURE;
   }
 
@@ -1076,10 +1474,26 @@ int main(int argc, const char **argv)
       destname = imgname_from_path(path);
   }
 
+  if (opt_cmd != OPT_LOCK_ADD && lock_tag) {
+    cerr << "rbd: only the lock add command uses the --shared option"
+	 << std::endl;
+    return EXIT_FAILURE;
+  }
+
+  if ((opt_cmd == OPT_LOCK_ADD || opt_cmd == OPT_LOCK_REMOVE) &&
+      !lock_cookie) {
+    cerr << "rbd: lock id was not specified" << std::endl;
+    return EXIT_FAILURE;
+  }
+
   if (opt_cmd != OPT_LIST && opt_cmd != OPT_IMPORT && opt_cmd != OPT_UNMAP && opt_cmd != OPT_SHOWMAPPED &&
       !imgname) {
-    cerr << "error: image name was not specified" << std::endl;
-    usage();
+    cerr << "rbd: image name was not specified" << std::endl;
+    return EXIT_FAILURE;
+  }
+
+  if (opt_cmd == OPT_UNMAP && !devpath) {
+    cerr << "rbd: device path was not specified" << std::endl;
     return EXIT_FAILURE;
   }
 
@@ -1090,19 +1504,22 @@ int main(int argc, const char **argv)
   if (snapname && opt_cmd != OPT_SNAP_CREATE && opt_cmd != OPT_SNAP_ROLLBACK &&
       opt_cmd != OPT_SNAP_REMOVE && opt_cmd != OPT_INFO &&
       opt_cmd != OPT_EXPORT && opt_cmd != OPT_COPY &&
-      opt_cmd != OPT_MAP) {
-    cerr << "error: snapname specified for a command that doesn't use it" << std::endl;
-    usage();
+      opt_cmd != OPT_MAP && opt_cmd != OPT_CLONE &&
+      opt_cmd != OPT_SNAP_PROTECT && opt_cmd != OPT_SNAP_UNPROTECT &&
+      opt_cmd != OPT_CHILDREN) {
+    cerr << "rbd: snapname specified for a command that doesn't use it"
+	 << std::endl;
     return EXIT_FAILURE;
   }
   if ((opt_cmd == OPT_SNAP_CREATE || opt_cmd == OPT_SNAP_ROLLBACK ||
-       opt_cmd == OPT_SNAP_REMOVE) && !snapname) {
-    cerr << "error: snap name was not specified" << std::endl;
-    usage();
+       opt_cmd == OPT_SNAP_REMOVE || opt_cmd == OPT_CLONE ||
+       opt_cmd == OPT_SNAP_PROTECT || opt_cmd == OPT_SNAP_UNPROTECT ||
+       opt_cmd == OPT_CHILDREN) && !snapname) {
+    cerr << "rbd: snap name was not specified" << std::endl;
     return EXIT_FAILURE;
   }
 
-  set_pool_image_name(dest_poolname, destname, (char **)&dest_poolname, (char **)&destname, NULL);
+  set_pool_image_name(dest_poolname, destname, (char **)&dest_poolname, (char **)&destname, (char **)&dest_snapname);
 
   if (!poolname)
     poolname = "rbd";
@@ -1112,14 +1529,24 @@ int main(int argc, const char **argv)
   if (opt_cmd == OPT_EXPORT && !path)
     path = imgname;
 
-  if (opt_cmd == OPT_COPY && !destname ) {
-    cerr << "error: destination image name was not specified" << std::endl;
-    usage();
+  if ((opt_cmd == OPT_COPY || opt_cmd == OPT_CLONE || opt_cmd == OPT_RENAME) &&
+      !destname ) {
+    cerr << "rbd: destination image name was not specified" << std::endl;
+    return EXIT_FAILURE;
+  }
+
+  if ((opt_cmd == OPT_CLONE) && dest_snapname) {
+    cerr << "rbd: cannot clone to a snapshot" << std::endl;
+    return EXIT_FAILURE;
+  }
+
+  if ((opt_cmd == OPT_CLONE) && size) {
+    cerr << "rbd: clone must begin at size of parent" << std::endl;
     return EXIT_FAILURE;
   }
 
   if ((opt_cmd == OPT_RENAME) && (strcmp(poolname, dest_poolname) != 0)) {
-    cerr << "error: mv/rename across pools not supported" << std::endl;
+    cerr << "rbd: mv/rename across pools not supported" << std::endl;
     cerr << "source pool: " << poolname << " dest pool: " << dest_poolname
       << std::endl;
     return EXIT_FAILURE;
@@ -1129,12 +1556,12 @@ int main(int argc, const char **argv)
 			  opt_cmd != OPT_UNMAP &&
 			  opt_cmd != OPT_SHOWMAPPED);
   if (talk_to_cluster && rados.init_with_context(g_ceph_context) < 0) {
-    cerr << "error: couldn't initialize rados!" << std::endl;
+    cerr << "rbd: couldn't initialize rados!" << std::endl;
     return EXIT_FAILURE;
   }
 
   if (talk_to_cluster && rados.connect() < 0) {
-    cerr << "error: couldn't connect to the cluster!" << std::endl;
+    cerr << "rbd: couldn't connect to the cluster!" << std::endl;
     return EXIT_FAILURE;
   }
 
@@ -1142,50 +1569,61 @@ int main(int argc, const char **argv)
   if (talk_to_cluster && opt_cmd != OPT_IMPORT) {
     r = rados.ioctx_create(poolname, io_ctx);
     if (r < 0) {
-      cerr << "error opening pool " << poolname << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: error opening pool " << poolname << ": "
+	   << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
   }
 
   if (imgname && talk_to_cluster &&
-      (opt_cmd == OPT_RESIZE || opt_cmd == OPT_INFO || opt_cmd == OPT_SNAP_LIST ||
-       opt_cmd == OPT_SNAP_CREATE || opt_cmd == OPT_SNAP_ROLLBACK ||
-       opt_cmd == OPT_SNAP_REMOVE || opt_cmd == OPT_SNAP_PURGE ||
-       opt_cmd == OPT_EXPORT || opt_cmd == OPT_WATCH || opt_cmd == OPT_COPY)) {
+      (opt_cmd == OPT_RESIZE || opt_cmd == OPT_INFO ||
+       opt_cmd == OPT_SNAP_LIST || opt_cmd == OPT_SNAP_CREATE ||
+       opt_cmd == OPT_SNAP_ROLLBACK || opt_cmd == OPT_SNAP_REMOVE ||
+       opt_cmd == OPT_SNAP_PURGE || opt_cmd == OPT_EXPORT ||
+       opt_cmd == OPT_SNAP_PROTECT || opt_cmd == OPT_SNAP_UNPROTECT ||
+       opt_cmd == OPT_WATCH || opt_cmd == OPT_COPY ||
+       opt_cmd == OPT_FLATTEN || opt_cmd == OPT_CHILDREN ||
+       opt_cmd == OPT_LOCK_LIST || opt_cmd == OPT_LOCK_ADD ||
+       opt_cmd == OPT_LOCK_REMOVE)) {
     r = rbd.open(io_ctx, image, imgname);
     if (r < 0) {
-      cerr << "error opening image " << imgname << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: error opening image " << imgname << ": "
+	   << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
   }
 
   if (snapname && talk_to_cluster &&
-      (opt_cmd == OPT_INFO || opt_cmd == OPT_EXPORT || opt_cmd == OPT_COPY)) {
+      (opt_cmd == OPT_INFO || opt_cmd == OPT_EXPORT || opt_cmd == OPT_COPY ||
+       opt_cmd == OPT_CHILDREN)) {
     r = image.snap_set(snapname);
     if (r < 0) {
-      cerr << "error setting snapshot context: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: error setting snapshot context: " << cpp_strerror(-r)
+	   << std::endl;
       return EXIT_FAILURE;
     }
   }
 
-  if (opt_cmd == OPT_COPY || opt_cmd == OPT_IMPORT) {
+  if (opt_cmd == OPT_COPY || opt_cmd == OPT_IMPORT || opt_cmd == OPT_CLONE) {
     r = rados.ioctx_create(dest_poolname, dest_io_ctx);
     if (r < 0) {
-      cerr << "error opening pool " << dest_poolname << ": " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: error opening pool " << dest_poolname << ": "
+	   << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
   }
 
   switch (opt_cmd) {
   case OPT_LIST:
-    r = do_list(rbd, io_ctx);
+    r = do_list(rbd, io_ctx, lflag);
     if (r < 0) {
       switch (r) {
       case -ENOENT:
-        cerr << "pool " << poolname << " doesn't contain rbd images" << std::endl;
+        cerr << "rbd: pool " << poolname << " doesn't contain rbd images"
+	     << std::endl;
         break;
       default:
-        cerr << "error: " << cpp_strerror(-r) << std::endl;
+        cerr << "rbd: list: " << cpp_strerror(-r) << std::endl;
       }
       return EXIT_FAILURE;
     }
@@ -1193,18 +1631,41 @@ int main(int argc, const char **argv)
 
   case OPT_CREATE:
     if (!size) {
-      cerr << "must specify size in MB to create an rbd image" << std::endl;
-      usage();
+      cerr << "rbd: must specify size in MB to create an rbd image"
+	   << std::endl;
       return EXIT_FAILURE;
     }
     if (order && (order < 12 || order > 25)) {
-      cerr << "order must be between 12 (4 KB) and 25 (32 MB)" << std::endl;
-      usage();
+      cerr << "rbd: order must be between 12 (4 KB) and 25 (32 MB)"
+	   << std::endl;
       return EXIT_FAILURE;
     }
-    r = do_create(rbd, io_ctx, imgname, size, &order, old_format, 0);
+    r = do_create(rbd, io_ctx, imgname, size, &order, format, features);
     if (r < 0) {
-      cerr << "create error: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: create error: " << cpp_strerror(-r) << std::endl;
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_CLONE:
+    if (order && (order < 12 || order > 25)) {
+      cerr << "rbd: order must be between 12 (4 KB) and 25 (32 MB)"
+	   << std::endl;
+      return EXIT_FAILURE;
+    }
+
+    r = do_clone(rbd, io_ctx, imgname, snapname, dest_io_ctx, destname,
+		 features, &order);
+    if (r < 0) {
+      cerr << "rbd: clone error: " << cpp_strerror(-r) << std::endl;
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_FLATTEN:
+    r = do_flatten(image);
+    if (r < 0) {
+      cerr << "rbd: flatten error: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
@@ -1212,15 +1673,15 @@ int main(int argc, const char **argv)
   case OPT_RENAME:
     r = do_rename(rbd, io_ctx, imgname, destname);
     if (r < 0) {
-      cerr << "rename error: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: rename error: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_INFO:
-    r = do_show_info(imgname, image);
+    r = do_show_info(imgname, image, snapname);
     if (r < 0) {
-      cerr << "error: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: info: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
@@ -1229,18 +1690,18 @@ int main(int argc, const char **argv)
     r = do_delete(rbd, io_ctx, imgname);
     if (r < 0) {
       if (r == -ENOTEMPTY) {
-	cerr << "delete error: image has snapshots - these must be deleted"
+	cerr << "rbd: image has snapshots - these must be deleted"
 	     << " with 'rbd snap purge' before the image can be removed."
 	     << std::endl;
       } else if (r == -EBUSY) {
-	cerr << "delete error: image still has watchers"
+	cerr << "rbd: error: image still has watchers"
 	     << std::endl
 	     << "This means the image is still open or the client using "
 	     << "it crashed. Try again after closing/unmapping it or "
 	     << "waiting 30s for the crashed client to timeout."
 	     << std::endl;
       } else {
-	cerr << "delete error: " << cpp_strerror(-r) << std::endl;
+	cerr << "rbd: delete error: " << cpp_strerror(-r) << std::endl;
       }
       return -r ;
     }
@@ -1249,92 +1710,133 @@ int main(int argc, const char **argv)
   case OPT_RESIZE:
     r = do_resize(image, size);
     if (r < 0) {
-      cerr << "resize error: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: resize error: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_SNAP_LIST:
     if (!imgname) {
-      usage();
+      cerr << "rbd: snap list requires an image parameter" << std::endl;
       return EXIT_FAILURE;
     }
     r = do_list_snaps(image);
     if (r < 0) {
-      cerr << "failed to list snapshots: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: failed to list snapshots: " << cpp_strerror(-r)
+	   << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_SNAP_CREATE:
     if (!imgname || !snapname) {
-      usage();
+      cerr << "rbd: snap create requires image and snapname" << std::endl;
       return EXIT_FAILURE;
     }
     r = do_add_snap(image, snapname);
     if (r < 0) {
-      cerr << "failed to create snapshot: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: failed to create snapshot: " << cpp_strerror(-r)
+	   << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_SNAP_ROLLBACK:
     if (!imgname) {
-      usage();
+      cerr << "rbd: snap rollback requires image name" << std::endl;
       return EXIT_FAILURE;
     }
     r = do_rollback_snap(image, snapname);
     if (r < 0) {
-      cerr << "rollback failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: rollback failed: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_SNAP_REMOVE:
     if (!imgname) {
-      usage();
+      cerr << "rbd: snap remove requires image name" << std::endl;
       return EXIT_FAILURE;
     }
     r = do_remove_snap(image, snapname);
+    if (r == -EBUSY) {
+      cerr << "rbd: snapshot '" << snapname << "' is protected from removal."
+	   << std::endl;
+      return EXIT_FAILURE;
+    }
     if (r < 0) {
-      cerr << "failed to remove snapshot: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: failed to remove snapshot: " << cpp_strerror(-r)
+	   << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_SNAP_PURGE:
     if (!imgname) {
-      usage();
+      cerr << "rbd: snap purge requires image name" << std::endl;
       return EXIT_FAILURE;
     }
     r = do_purge_snaps(image);
     if (r < 0) {
-      cerr << "removing snaps failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: removing snaps failed: " << cpp_strerror(-r) << std::endl;
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_SNAP_PROTECT:
+    if (!imgname) {
+      cerr << "rbd: snap protect requires image name" << std::endl;
+      return EXIT_FAILURE;
+    }
+    r = do_protect_snap(image, snapname);
+    if (r < 0) {
+      cerr << "rbd: protecting snap failed: " << cpp_strerror(-r) << std::endl;
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_SNAP_UNPROTECT:
+    if (!imgname) {
+      cerr << "rbd: snap unprotect requires image name" << std::endl;
+      return EXIT_FAILURE;
+    }
+    r = do_unprotect_snap(image, snapname);
+    if (r < 0) {
+      cerr << "rbd: unprotecting snap failed: " << cpp_strerror(-r)
+	   << std::endl;
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_CHILDREN:
+    r = do_list_children(image);
+    if (r < 0) {
+      cerr << "rbd: listing children failed: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_EXPORT:
     if (!path) {
-      cerr << "pathname should be specified" << std::endl;
+      cerr << "rbd: export requires pathname" << std::endl;
       return EXIT_FAILURE;
     }
     r = do_export(image, path);
     if (r < 0) {
-      cerr << "export error: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: export error: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_IMPORT:
     if (!path) {
-      cerr << "pathname should be specified" << std::endl;
+      cerr << "rbd: import requires pathname" << std::endl;
       return EXIT_FAILURE;
     }
     r = do_import(rbd, dest_io_ctx, destname, &order, path,
-		  old_format, 0, size);
+		  format, features, size);
     if (r < 0) {
-      cerr << "import failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: import failed: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
@@ -1342,7 +1844,7 @@ int main(int argc, const char **argv)
   case OPT_COPY:
     r = do_copy(image, dest_io_ctx, destname);
     if (r < 0) {
-      cerr << "copy failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: copy failed: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
@@ -1350,15 +1852,15 @@ int main(int argc, const char **argv)
   case OPT_WATCH:
     r = do_watch(io_ctx, imgname);
     if (r < 0) {
-      cerr << "watch failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: watch failed: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
 
   case OPT_MAP:
-    r = do_kernel_add(poolname, imgname, snapname, secretfile, user);
+    r = do_kernel_add(poolname, imgname, snapname);
     if (r < 0) {
-      cerr << "add failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: add failed: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
@@ -1366,7 +1868,7 @@ int main(int argc, const char **argv)
   case OPT_UNMAP:
     r = do_kernel_rm(devpath);
     if (r < 0) {
-      cerr << "remove failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: remove failed: " << cpp_strerror(-r) << std::endl;
       return EXIT_FAILURE;
     }
     break;
@@ -1374,7 +1876,40 @@ int main(int argc, const char **argv)
   case OPT_SHOWMAPPED:
     r = do_kernel_showmapped();
     if (r < 0) {
-      cerr << "showmapped failed: " << cpp_strerror(-r) << std::endl;
+      cerr << "rbd: showmapped failed: " << cpp_strerror(-r) << std::endl;
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_LOCK_LIST:
+    r = do_lock_list(image);
+    if (r < 0) {
+      cerr << "rbd: listing locks failed: " << cpp_strerror(r) << std::endl;
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_LOCK_ADD:
+    r = do_lock_add(image, lock_cookie, lock_tag);
+    if (r < 0) {
+      if (r == -EBUSY || r == -EEXIST) {
+	if (lock_tag) {
+	  cerr << "rbd: lock is alrady held by someone else"
+	       << " with a different tag" << std::endl;
+	} else {
+	  cerr << "rbd: lock is already held by someone else" << std::endl;
+	}
+      } else {
+	cerr << "rbd: taking lock failed: " << cpp_strerror(r) << std::endl;
+      }
+      return EXIT_FAILURE;
+    }
+    break;
+
+  case OPT_LOCK_REMOVE:
+    r = do_lock_remove(image, lock_cookie, lock_client);
+    if (r < 0) {
+      cerr << "rbd: releasing lock failed: " << cpp_strerror(r) << std::endl;
       return EXIT_FAILURE;
     }
     break;

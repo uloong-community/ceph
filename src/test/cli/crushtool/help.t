@@ -1,4 +1,3 @@
-# TODO help should not fail
   $ crushtool --help
   usage: crushtool ...
      --decompile|-d map    decompile a crush map to source
@@ -12,10 +11,12 @@
         [--min-x x] [--max-x x] [--x x]
         [--min-rule r] [--max-rule r] [--rule r]
         [--num-rep n]
-        [--batches b]
-      --simulate           simulate placements using a RNG
+        [--batches b]      split the CRUSH mapping into b > 1 rounds
         [--weight|-w devno weight]
                            where weight is 0 to 1.0
+        [--simulate]       simulate placements using a random
+                           number generator in place of the CRUSH
+                           algorithm
      -i mapfn --add-item id weight name [--loc type name ...]
                            insert an item into the hierarchy at the
                            given location
@@ -41,4 +42,11 @@
                            permutation before re-descent
      --set-choose-total-tries N
                            set choose total descent attempts
+     --output-name name
+                           prepend the data file(s) generated during the
+                           testing routine with name
+     --output-csv
+                           export select data generated during testing routine
+                           to CSV files for off-line post-processing
+                           use --help-output for more information
   [1]

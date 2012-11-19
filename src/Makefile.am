@@ -1,6 +1,6 @@
 AUTOMAKE_OPTIONS = gnu
 SUBDIRS = ocf
-DIST_SUBDIRS = gtest ocf
+DIST_SUBDIRS = gtest ocf leveldb libs3
 
 EXTRA_DIST = \
 	libs3/COPYING \
@@ -124,7 +124,7 @@ rgw_dencoder_src = rgw/rgw_dencoder.cc \
 
 ceph_dencoder_SOURCES = test/encoding/ceph_dencoder.cc ${rgw_dencoder_src}
 ceph_dencoder_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
-ceph_dencoder_LDADD = $(LIBGLOBAL_LDA) libosd.a libmds.a $(LIBOS_LDA) libmon.a
+ceph_dencoder_LDADD = $(LIBGLOBAL_LDA) libcls_lock_client.a libcls_rgw_client.a libosd.a libmds.a $(LIBOS_LDA) libmon.a
 bin_PROGRAMS += ceph-dencoder
 
 mount_ceph_SOURCES = mount/mount.ceph.c common/armor.c common/safe_io.c common/secret.c include/addr_parsing.c
@@ -135,6 +135,7 @@ endif
 
 # user tools
 cephfs_SOURCES = cephfs.cc
+cephfs_LDADD = libcommon.la
 bin_PROGRAMS += cephfs
 
 librados_config_SOURCES = librados-config.cc
@@ -146,7 +147,12 @@ ceph_syn_SOURCES = ceph_syn.cc client/SyntheticClient.cc
 ceph_syn_LDADD = libclient.la libosdc.la $(LIBGLOBAL_LDA)
 bin_PROGRAMS += ceph-syn
 
-core: ceph-mon ceph-osd ceph-mds ceph cephfs librados-config ceph-conf monmaptool osdmaptool crushtool ceph-syn
+base: ceph-mon ceph-osd ceph-mds \
+	ceph cephfs \
+	ceph-syn \
+	rados radosgw librados-config \
+	ceph-conf monmaptool osdmaptool crushtool ceph-authtool \
+	init-ceph mkcephfs
 
 
 # fuse targets?
@@ -218,6 +224,10 @@ omapbench_SOURCES = test/omap_bench.cc
 omapbench_LDADD = librados.la $(LIBGLOBAL_LDA)
 bin_DEBUGPROGRAMS += omapbench
 
+kvstorebench_SOURCES = test/kv_store_bench.cc key_value_store/kv_flat_btree_async.cc
+kvstorebench_LDADD = librados.la $(LIBGLOBAL_LDA)
+bin_DEBUGPROGRAMS += kvstorebench
+
 multi_stress_watch_SOURCES = test/multi_stress_watch.cc test/rados-api/test.cc
 multi_stress_watch_LDADD = librados.la $(LIBGLOBAL_LDA)
 bin_DEBUGPROGRAMS += multi_stress_watch 
@@ -273,10 +283,6 @@ libcephfs_la_LDFLAGS =  $(PTHREAD_LIBS) $(CRYPTO_LIBS) $(EXTRALIBS) \
             ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '^ceph_.*'
 lib_LTLIBRARIES += libcephfs.la
 
-testceph_SOURCES = client/testceph.cc
-testceph_LDADD = libcephfs.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
-bin_DEBUGPROGRAMS += testceph
-
 testtimers_SOURCES = test/TestTimers.cc
 testtimers_LDADD = $(LIBGLOBAL_LDA)
 bin_DEBUGPROGRAMS += testtimers
@@ -306,7 +312,10 @@ librgw_a_SOURCES =  \
 	rgw/rgw_acl.cc \
 	rgw/rgw_acl_s3.cc \
 	rgw/rgw_acl_swift.cc \
+	rgw/rgw_client_io.cc \
+	rgw/rgw_fcgi.cc \
 	rgw/rgw_xml.cc \
+	rgw/rgw_usage.cc \
 	rgw/rgw_user.cc \
 	rgw/rgw_tools.cc \
 	rgw/rgw_rados.cc \
@@ -316,19 +325,23 @@ librgw_a_SOURCES =  \
 	rgw/rgw_formats.cc \
 	rgw/rgw_log.cc \
 	rgw/rgw_multi.cc \
+	rgw/rgw_gc.cc \
+	rgw/rgw_multi_del.cc \
 	rgw/rgw_env.cc
 librgw_a_CFLAGS = ${CRYPTO_CFLAGS} ${AM_CFLAGS}
 librgw_a_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 noinst_LIBRARIES += librgw.a
 
 my_radosgw_ldadd = \
-       libglobal.la librgw.a librados.la -lcurl -lexpat \
+       libglobal.la librgw.a librados.la libcls_rgw_client.a \
+       libcls_lock_client.a libcls_refcount_client.a -lcurl -lexpat \
        $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 
 radosgw_SOURCES = \
         rgw/rgw_rest.cc \
         rgw/rgw_rest_swift.cc \
         rgw/rgw_rest_s3.cc \
+        rgw/rgw_rest_usage.cc \
         rgw/rgw_swift.cc \
 	rgw/rgw_swift_auth.cc \
 	rgw/rgw_main.cc
@@ -350,19 +363,27 @@ endif
 
 # librbd
 librbd_la_SOURCES = \
-	librbd.cc \
+	librbd/librbd.cc \
+	librbd/AioCompletion.cc \
+	librbd/AioRequest.cc \
 	librbd/cls_rbd_client.cc \
+	librbd/ImageCtx.cc \
+	librbd/internal.cc \
 	librbd/LibrbdWriteback.cc \
-	osdc/ObjectCacher.cc
-librbd_la_CFLAGS = ${AM_CFLAGS}
-librbd_la_CXXFLAGS = ${AM_CXXFLAGS}
+	librbd/WatchCtx.cc \
+	osdc/ObjectCacher.cc \
+	cls/lock/cls_lock_client.cc \
+	cls/lock/cls_lock_types.cc \
+	cls/lock/cls_lock_ops.cc
+librbd_la_CFLAGS = ${AM_CFLAGS} ${CRYPTO_CFLAGS}
+librbd_la_CXXFLAGS = ${AM_CXXFLAGS} ${CRYPTO_CXXFLAGS}
 librbd_la_LIBADD = librados.la
 librbd_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 \
 	-export-symbols-regex '^rbd_.*' $(PTHREAD_LIBS) $(EXTRALIBS) 
 lib_LTLIBRARIES += librbd.la
 
 rados_SOURCES = rados.cc rados_import.cc rados_export.cc rados_sync.cc common/obj_bencher.cc
-rados_LDADD = libglobal.la librados.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
+rados_LDADD = libglobal.la libcls_lock_client.a librados.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 bin_PROGRAMS += rados
 
 if WITH_REST_BENCH
@@ -390,7 +411,7 @@ radosacl_SOURCES = radosacl.cc
 radosacl_LDADD = librados.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 bin_DEBUGPROGRAMS += scratchtool scratchtoolpp radosacl
 
-rbd_SOURCES = rbd.cc common/fiemap.cc common/secret.c
+rbd_SOURCES = rbd.cc common/fiemap.cc common/secret.c common/TextTable.cc
 rbd_CXXFLAGS = ${AM_CXXFLAGS}
 rbd_LDADD = libglobal.la librbd.la librados.la $(PTHREAD_LIBS) -lm -lkeyutils $(CRYPTO_LIBS) $(EXTRALIBS)
 if LINUX
@@ -428,9 +449,28 @@ radoslibdir = $(libdir)/rados-classes
 radoslib_LTLIBRARIES = libcls_rbd.la
 
 
+# lock class
+libcls_lock_la_SOURCES = cls/lock/cls_lock.cc
+libcls_lock_la_CFLAGS = ${AM_CFLAGS}
+libcls_lock_la_CXXFLAGS= ${AM_CXXFLAGS}
+libcls_lock_la_LIBADD = $(PTHREAD_LIBS) $(EXTRALIBS)
+libcls_lock_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '.*__cls_.*'
+
+radoslib_LTLIBRARIES += libcls_lock.la
+
+# refcount class
+libcls_refcount_la_SOURCES = cls/refcount/cls_refcount.cc
+libcls_refcount_la_CFLAGS = ${AM_CFLAGS}
+libcls_refcount_la_CXXFLAGS= ${AM_CXXFLAGS}
+libcls_refcount_la_LIBADD = $(PTHREAD_LIBS) $(EXTRALIBS)
+libcls_refcount_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '.*__cls_.*'
+
+radoslib_LTLIBRARIES += libcls_refcount.la
+
+
 if WITH_RADOSGW
 # rgw: rados gateway
-libcls_rgw_la_SOURCES = cls_rgw.cc
+libcls_rgw_la_SOURCES = cls/rgw/cls_rgw.cc
 libcls_rgw_la_CFLAGS = ${AM_CFLAGS}
 libcls_rgw_la_CXXFLAGS= ${AM_CXXFLAGS}
 libcls_rgw_la_LIBADD = $(PTHREAD_LIBS) $(EXTRALIBS)
@@ -438,6 +478,22 @@ libcls_rgw_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex 
 
 radoslib_LTLIBRARIES += libcls_rgw.la
 endif
+
+libcls_lock_client_a_SOURCES =  \
+	cls/lock/cls_lock_client.cc  \
+	cls/lock/cls_lock_types.cc \
+	cls/lock/cls_lock_ops.cc
+noinst_LIBRARIES += libcls_lock_client.a
+
+libcls_refcount_client_a_SOURCES =  \
+	cls/refcount/cls_refcount_client.cc
+noinst_LIBRARIES += libcls_refcount_client.a
+
+libcls_rgw_client_a_SOURCES =  \
+	cls/rgw/cls_rgw_client.cc \
+	cls/rgw/cls_rgw_types.cc \
+	cls/rgw/cls_rgw_ops.cc
+noinst_LIBRARIES += libcls_rgw_client.a
 
 ## hadoop client
 if WITH_HADOOPCLIENT
@@ -449,6 +505,17 @@ libhadoopcephfs_la_CXXFLAGS = ${AM_CXXFLAGS}
 libhadoopcephfs_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex 'hadoopcephfs_.*'
 lib_LTLIBRARIES += libhadoopcephfs.la
 endif
+
+## key_value_store classes
+
+# key_value_store: key value store class
+libcls_kvs_la_SOURCES = key_value_store/cls_kvs.cc
+libcls_kvs_la_CFLAGS = ${AM_CFLAGS}
+libcls_kvs_la_CXXFLAGS= ${AM_CXXFLAGS}
+libcls_kvs_la_LIBADD = $(PTHREAD_LIBS) $(EXTRALIBS)
+libcls_kvs_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '.*__cls_.*'
+
+radoslib_LTLIBRARIES += libcls_kvs.la
 
 ## System tests
 libsystest_la_SOURCES = \
@@ -519,6 +586,11 @@ unittest_addrs_SOURCES = test/test_addrs.cc
 unittest_addrs_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 unittest_addrs_LDADD = libglobal.la $(PTHREAD_LIBS) -lm ${UNITTEST_LDADD} $(CRYPTO_LIBS) $(EXTRALIBS)
 check_PROGRAMS += unittest_addrs
+
+unittest_workqueue_SOURCES = test/test_workqueue.cc
+unittest_workqueue_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+unittest_workqueue_LDADD = libglobal.la $(PTHREAD_LIBS) -lm ${UNITTEST_LDADD} $(CRYPTO_LIBS) $(EXTRALIBS)
+check_PROGRAMS += unittest_workqueue
 
 unittest_prebufferedstreambuf_SOURCES = test/test_prebufferedstreambuf.cc common/PrebufferedStreambuf.cc
 unittest_prebufferedstreambuf_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
@@ -674,6 +746,12 @@ unittest_daemon_config_LDADD =  ${UNITTEST_LDADD} ${LIBGLOBAL_LDA}
 unittest_daemon_config_CXXFLAGS = ${CRYPTO_CFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 check_PROGRAMS += unittest_daemon_config
 
+unittest_osd_osdcap_SOURCES = test/osd/osdcap.cc osd/OSDCap.cc
+unittest_osd_osdcap_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
+unittest_osd_osdcap_LDADD =  ${UNITTEST_LDADD} ${LIBGLOBAL_LDA}
+unittest_osd_osdcap_CXXFLAGS = ${CRYPTO_CFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+check_PROGRAMS += unittest_osd_osdcap
+
 #if WITH_RADOSGW
 #unittest_librgw_SOURCES = test/librgw.cc
 #unittest_librgw_LDFLAGS = -lrt $(PTHREAD_CFLAGS) -lcurl ${AM_LDFLAGS}
@@ -687,22 +765,53 @@ unittest_ipaddr_LDADD = ${UNITTEST_LDADD} $(LIBGLOBAL_LDA)
 unittest_ipaddr_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 check_PROGRAMS += unittest_ipaddr
 
+unittest_texttable_SOURCES = test/test_texttable.cc common/TextTable.cc 
+unittest_texttable_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
+unittest_texttable_LDADD = librados.la ${UNITTEST_LDADD}
+unittest_texttable_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+check_PROGRAMS += unittest_texttable
+
 test_librbd_SOURCES = test/test_librbd.cc test/rados-api/test.cc
 test_librbd_LDADD =  librbd.la librados.la ${UNITTEST_STATIC_LDADD}
 test_librbd_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_librbd
 
 test_librbd_fsx_SOURCES = test/rbd/fsx.c
-test_librbd_fsx_LDADD =  librbd.la librados.la
+test_librbd_fsx_LDADD =  librbd.la librados.la -lm
 test_librbd_fsx_CFLAGS = ${AM_CFLAGS} -Wno-format
 bin_DEBUGPROGRAMS += test_librbd_fsx
 
 test_cls_rbd_SOURCES = test/rbd/test_cls_rbd.cc \
 	test/rados-api/test.cc \
-	librbd/cls_rbd_client.cc
+	librbd/cls_rbd_client.cc \
+	cls/lock/cls_lock_client.cc \
+	cls/lock/cls_lock_types.cc \
+	cls/lock/cls_lock_ops.cc
 test_cls_rbd_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_cls_rbd_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_cls_rbd
+
+test_cls_refcount_SOURCES = test/cls_refcount/test_cls_refcount.cc \
+	test/rados-api/test.cc
+test_cls_refcount_LDADD = librados.la libcls_refcount_client.a ${UNITTEST_STATIC_LDADD}
+test_cls_refcount_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_cls_refcount
+
+test_cls_lock_SOURCES = test/rados-api/cls_lock.cc test/rados-api/test.cc
+test_cls_lock_LDFLAGS = ${AM_LDFLAGS}
+test_cls_lock_LDADD =  libcls_lock_client.a librados.la ${UNITTEST_STATIC_LDADD}
+test_cls_lock_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_cls_lock
+
+if WITH_RADOSGW
+
+test_cls_rgw_SOURCES = test/rgw/test_cls_rgw.cc \
+	test/rados-api/test.cc
+test_cls_rgw_LDADD = librados.la libcls_rgw_client.a ${UNITTEST_STATIC_LDADD}
+test_cls_rgw_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_cls_rgw
+
+endif
 
 test_rados_api_io_SOURCES = test/rados-api/io.cc test/rados-api/test.cc
 test_rados_api_io_LDFLAGS = ${AM_LDFLAGS}
@@ -752,11 +861,11 @@ test_rados_api_misc_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_misc_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_misc
 
-test_libcephfs_readdir_SOURCES = test/libcephfs/readdir_r_cb.cc
-test_libcephfs_readdir_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
-test_libcephfs_readdir_LDADD =  ${UNITTEST_STATIC_LDADD} libcephfs.la
-test_libcephfs_readdir_CXXFLAGS = $(AM_CXXFLAGS) ${UNITTEST_CXXFLAGS}
-bin_DEBUGPROGRAMS += test_libcephfs_readdir
+test_libcephfs_SOURCES = test/libcephfs/test.cc test/libcephfs/readdir_r_cb.cc
+test_libcephfs_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
+test_libcephfs_LDADD =  ${UNITTEST_STATIC_LDADD} libcephfs.la
+test_libcephfs_CXXFLAGS = $(AM_CXXFLAGS) ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_libcephfs
 
 test_filestore_SOURCES = test/filestore/store_test.cc
 test_filestore_LDFLAGS = ${AM_LDFLAGS}
@@ -814,6 +923,19 @@ test_keyvaluedb_atomicity_LDADD =  ${UNITTEST_STATIC_LDADD} $(LIBOS_LDA) $(LIBGL
 test_keyvaluedb_atomicity_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} $(LEVELDB_INCLUDE)
 bin_DEBUGPROGRAMS += test_keyvaluedb_atomicity
 
+test_keyvaluedb_iterators_SOURCES = test/ObjectMap/test_keyvaluedb_iterators.cc \
+                                    test/ObjectMap/KeyValueDBMemory.cc \
+                                    os/LevelDBStore.cc
+test_keyvaluedb_iterators_LDFLAGS = ${AM_LDFLAGS}
+test_keyvaluedb_iterators_LDADD =  ${UNITTEST_STATIC_LDADD} $(LIBOS_LDA) $(LIBGLOBAL_LDA)
+test_keyvaluedb_iterators_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} $(LEVELDB_INCLUDE)
+bin_DEBUGPROGRAMS += test_keyvaluedb_iterators
+
+test_cfuse_cache_invalidate_SOURCES = test/test_cfuse_cache_invalidate.cc
+test_cfuse_cache_invalidate_LDFLAGS = ${AM_LDFLAGS}
+test_cfuse_cache_invalidate_LDADD =
+test_cfuse_cache_invalidate_CXXFLAGS = ${AM_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_cfuse_cache_invalidate
 
 # shell scripts
 editpaths = sed \
@@ -838,8 +960,6 @@ $(shell_scripts): %: %.in
 BUILT_SOURCES += init-ceph
 sbin_SCRIPTS += mkcephfs
 
-bin_SCRIPTS += obsync/obsync
-bin_SCRIPTS += obsync/boto_tool
 bin_SCRIPTS += ceph-coverage
 
 CLEANFILES += $(shell_scripts)
@@ -936,6 +1056,7 @@ libcephfs_include_DATA = $(srcdir)/include/cephfs/libcephfs.h
 
 librbd_includedir = $(includedir)/rbd
 librbd_include_DATA = \
+	$(srcdir)/include/rbd/features.h \
 	$(srcdir)/include/rbd/librbd.h \
 	$(srcdir)/include/rbd/librbd.hpp
 
@@ -1000,7 +1121,7 @@ libcommon_files = \
 	./ceph_ver.c \
 	auth/AuthAuthorizeHandler.cc \
 	auth/AuthClientHandler.cc \
-	auth/AuthSupported.cc \
+	auth/AuthMethodList.cc \
 	auth/cephx/CephxAuthorizeHandler.cc \
 	auth/cephx/CephxClientHandler.cc \
 	auth/cephx/CephxProtocol.cc \
@@ -1028,6 +1149,7 @@ libcommon_files = \
 	common/ConfUtils.cc \
 	common/MemoryModel.cc \
 	common/armor.c \
+	common/fd.cc \
 	common/xattr.c \
 	common/safe_io.c \
 	common/snap_types.cc \
@@ -1041,11 +1163,13 @@ libcommon_files = \
 	mon/MonCaps.cc \
 	mon/MonClient.cc \
 	mon/MonMap.cc \
+	msg/Accepter.cc \
+	msg/DispatchQueue.cc \
 	msg/Message.cc \
 	msg/Messenger.cc \
+	msg/Pipe.cc \
 	msg/SimpleMessenger.cc \
 	msg/msg_types.cc \
-	msg/tcp.cc \
 	os/hobject.cc \
 	osd/OSDMap.cc \
 	osd/osd_types.cc \
@@ -1158,7 +1282,7 @@ libosd_a_SOURCES = \
 	osd/ReplicatedPG.cc \
 	osd/Ager.cc \
 	osd/OSD.cc \
-	osd/OSDCaps.cc \
+	osd/OSDCap.cc \
 	osd/Watch.cc \
 	osd/ClassHandler.cc \
 	osd/OpRequest.cc
@@ -1201,7 +1325,7 @@ noinst_HEADERS = \
 	auth/none/AuthNoneServiceHandler.h\
 	auth/none/AuthNoneProtocol.h\
 	auth/Auth.h\
-	auth/AuthSupported.h\
+	auth/AuthMethodList.h\
 	auth/AuthClientHandler.h\
 	auth/AuthServiceHandler.h\
 	auth/AuthAuthorizeHandler.h\
@@ -1228,6 +1352,14 @@ noinst_HEADERS = \
 	client/ObjecterWriteback.h\
 	cls_acl.cc\
 	cls_crypto.cc\
+	cls/lock/cls_lock_types.h\
+	cls/lock/cls_lock_ops.h\
+	cls/lock/cls_lock_client.h\
+	cls/refcount/cls_refcount_ops.h\
+	cls/refcount/cls_refcount_client.h\
+	cls/rgw/cls_rgw_client.h\
+	cls/rgw/cls_rgw_ops.h\
+	cls/rgw/cls_rgw_types.h\
 	common/BackTrace.h\
 	common/RefCountedObj.h\
 	common/HeartbeatMap.h\
@@ -1242,6 +1374,7 @@ noinst_HEADERS = \
 	common/debug.h\
 	common/dout.h\
 	common/escape.h\
+	common/fd.h\
 	common/version.h\
 	common/hex.h\
 	common/entity_name.h\
@@ -1262,11 +1395,13 @@ noinst_HEADERS = \
 	common/admin_socket_client.h \
 	common/shared_cache.hpp \
 	common/simple_cache.hpp \
+	common/sharedptr_registry.hpp \
         common/MemoryModel.h\
         common/Mutex.h\
 	common/PrebufferedStreambuf.h\
         common/RWLock.h\
         common/Semaphore.h\
+	common/TextTable.h\
         common/Thread.h\
         common/Throttle.h\
         common/Timer.h\
@@ -1293,6 +1428,7 @@ noinst_HEADERS = \
 	common/secret.h\
 	common/strtol.h\
 	common/static_assert.h\
+	common/AsyncReserver.h\
 	crush/CrushCompiler.h\
 	crush/CrushTester.h\
         crush/CrushWrapper.h\
@@ -1360,14 +1496,23 @@ noinst_HEADERS = \
 	include/rados/page.h\
 	include/rados/crc32c.h\
 	include/rados/buffer.h\
+	include/rbd/features.h\
 	include/rbd/librbd.h\
 	include/rbd/librbd.hpp\
 	librados/AioCompletionImpl.h\
 	librados/IoCtxImpl.h\
 	librados/PoolAsyncCompletionImpl.h\
 	librados/RadosClient.h\
+	librbd/AioCompletion.h\
+	librbd/AioRequest.h\
+	librbd/cls_rbd.h\
 	librbd/cls_rbd_client.h\
+	librbd/ImageCtx.h\
+	librbd/internal.h\
 	librbd/LibrbdWriteback.h\
+	librbd/parent_types.h\
+	librbd/SnapInfo.h\
+	librbd/WatchCtx.h\
 	logrotate.conf\
 	json_spirit/json_spirit.h\
 	json_spirit/json_spirit_error_position.h\
@@ -1379,6 +1524,9 @@ noinst_HEADERS = \
 	json_spirit/json_spirit_writer.h\
 	json_spirit/json_spirit_writer_options.h\
 	json_spirit/json_spirit_writer_template.h\
+	key_value_store/key_value_structure.h\
+	key_value_store/kv_flat_btree_async.h\
+	key_value_store/kvs_arg_types.h\
 	log/Entry.h\
 	log/EntryQueue.h\
 	log/Log.h\
@@ -1514,6 +1662,7 @@ noinst_HEADERS = \
         messages/MOSDPGQuery.h\
         messages/MOSDPGRemove.h\
 	messages/MOSDPGScan.h\
+        messages/MBackfillReserve.h\
         messages/MOSDPGTemp.h\
         messages/MOSDPGTrim.h\
         messages/MOSDPing.h\
@@ -1552,15 +1701,15 @@ noinst_HEADERS = \
         mon/mon_types.h\
 	mount/canonicalize.c\
 	mount/mtab.c\
+	msg/Accepter.h\
+	msg/DispatchQueue.h\
         msg/Dispatcher.h\
         msg/Message.h\
         msg/Messenger.h\
+	msg/Pipe.h\
         msg/SimpleMessenger.h\
         msg/msg_types.h\
-        msg/tcp.h\
 	objclass/objclass.h\
-	obsync/obsync\
-	obsync/boto_tool\
 	os/btrfs_ioctl.h\
 	os/hobject.h \
 	os/CollectionIndex.h\
@@ -1577,7 +1726,7 @@ noinst_HEADERS = \
         osd/Ager.h\
 	osd/ClassHandler.h\
         osd/OSD.h\
-        osd/OSDCaps.h\
+        osd/OSDCap.h\
         osd/OSDMap.h\
         osd/ObjectVersioner.h\
 	osd/OpRequest.h\
@@ -1596,13 +1745,17 @@ noinst_HEADERS = \
 	rgw/rgw_acl.h\
 	rgw/rgw_acl_s3.h\
 	rgw/rgw_acl_swift.h\
+	rgw/rgw_client_io.h\
+	rgw/rgw_fcgi.h\
 	rgw/rgw_xml.h\
 	rgw/rgw_cache.h\
-	rgw/rgw_cls_api.h\
 	rgw/rgw_common.h\
 	rgw/rgw_formats.h\
+	rgw/rgw_html_errors.h\
 	rgw/rgw_log.h\
 	rgw/rgw_multi.h\
+	rgw/rgw_gc.h\
+	rgw/rgw_multi_del.h\
 	rgw/rgw_op.h\
 	rgw/rgw_swift.h\
 	rgw/rgw_swift_auth.h\
@@ -1610,7 +1763,10 @@ noinst_HEADERS = \
 	rgw/rgw_rest.h\
 	rgw/rgw_rest_swift.h\
 	rgw/rgw_rest_s3.h\
+	rgw/rgw_rest_admin.h\
+	rgw/rgw_rest_usage.h\
 	rgw/rgw_tools.h\
+	rgw/rgw_usage.h\
 	rgw/rgw_user.h\
 	sample.ceph.conf\
 	tools/common.h\
@@ -1620,6 +1776,8 @@ noinst_HEADERS = \
 	global/pidfile.h\
 	common/sync_filesystem.h \
 	test/encoding/types.h \
+	test/kv_store_bench.h \
+	test/omap_bench.h \
 	test/system/cross_process_sem.h \
 	test/system/st_rados_create_pool.h \
 	test/system/st_rados_list_objects.h \
@@ -1678,12 +1836,20 @@ if WITH_DEBUG
 bin_PROGRAMS += $(bin_DEBUGPROGRAMS)
 endif
 
-project.tgz: clean
-	cov-configure -co /usr/bin/gcc
-	cov-configure -co /usr/bin/g++
-	cov-build -e emit -o output make
-	tar czvf project.tgz README emit output
 
-submit-coverity:
-	scp project.tgz ceph.newdream.net:ceph.newdream.net/coverity/`git describe`.tgz
-	echo "v2;ceph;"`cat .coverity.build.pass`";MAIL;http://ceph.newdream.net/coverity/"`git describe`.tgz | mail build@submit.scan.coverity.com
+#
+# coverity rules expect:
+#  - cov-build to be in the path
+#  - password in ~/coverity.build.pass.txt
+#  - ability to scp into the ceph.com directory
+#
+project.tgz: clean
+	rm -rf cov-int
+	cov-build --dir cov-int make
+	echo Sage Weil sage@newdream.net ceph >> README
+	tar czvf project.tgz README cov-int
+	rm -f README
+
+coverity-submit:
+	scp project.tgz ceph.com:/home/ceph_site/ceph.com/coverity/`git describe`.tgz
+	curl --data "project=ceph&password=`cat ~/coverity.build.pass.txt`&email=sage@newdream.net&url=http://ceph.com/coverity/`git describe`.tgz" http://scan5.coverity.com/cgi-bin/submit_build.py

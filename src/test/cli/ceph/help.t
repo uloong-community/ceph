@@ -30,6 +30,7 @@
   OBJECT STORAGE DEVICE (OSD) COMMANDS
     ceph osd dump [--format=json]
     ceph osd tree
+    ceph osd map <pool-name> <object-name>
     ceph osd down <osd-id>
     ceph osd in <osd-id>
     ceph osd out <osd-id>
@@ -40,8 +41,9 @@
     ceph osd tell <osd-id or *> injectargs '--<switch> <value> [--<switch> <value>...]'
     ceph osd getcrushmap -o <file>
     ceph osd getmap -o <file>
-    ceph osd crush set <osd-id> <name> <weight> [<loc1> [<loc2> ...]]
+    ceph osd crush set <osd-id> <weight> <loc1> [<loc2> ...]
     ceph osd crush move <bucketname> <loc1> [<loc2> ...]
+    ceph osd crush create-or-move <osd-id> <initial-weight> <loc1> [<loc2> ...]
     ceph osd crush reweight <name> <weight>
     ceph osd create [<uuid>]
     ceph osd rm <osd-id> [<osd-id>...]
@@ -56,6 +58,7 @@
     ceph osd pool rename <pool> <new pool name>
     ceph osd pool set <pool> <field> <value>
     ceph osd scrub <osd-id>
+    ceph osd deep-scrub <osd-id>
     ceph osd repair <osd-id>
     ceph osd tell N bench [bytes per write] [total bytes]
   

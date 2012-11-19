@@ -103,6 +103,12 @@ void librados::ObjectOperation::src_cmpxattr(const std::string& src_oid,
   o->src_cmpxattr(oid, CEPH_NOSNAP, name, bl, op, CEPH_OSD_CMPXATTR_MODE_U64);
 }
 
+void librados::ObjectOperation::assert_version(uint64_t ver)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->assert_version(ver);
+}
+
 void librados::ObjectOperation::exec(const char *cls, const char *method, bufferlist& inbl)
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
@@ -177,6 +183,14 @@ void librados::ObjectReadOperation::omap_get_vals_by_keys(
 {
   ::ObjectOperation *o = (::ObjectOperation *)impl;
   o->omap_get_vals_by_keys(keys, map, prval);
+}
+
+void librados::ObjectOperation::omap_cmp(
+  const std::map<std::string, pair<bufferlist, int> > &assertions,
+  int *prval)
+{
+  ::ObjectOperation *o = (::ObjectOperation *)impl;
+  o->omap_cmp(assertions, prval);
 }
 
 int librados::IoCtx::omap_get_vals(const std::string& oid,
@@ -947,6 +961,11 @@ int librados::IoCtx::aio_write_full(const std::string& oid, librados::AioComplet
   return io_ctx_impl->aio_write_full(obj, c->pc, bl);
 }
 
+int librados::IoCtx::aio_remove(const std::string& oid, librados::AioCompletion *c)
+{
+  return io_ctx_impl->aio_remove(oid, c->pc);
+}
+
 int librados::IoCtx::aio_flush()
 {
   io_ctx_impl->flush_aio_writes();
@@ -1094,11 +1113,13 @@ int librados::Rados::conf_set(const char *option, const char *value)
 
 int librados::Rados::conf_get(const char *option, std::string &val)
 {
-  char *str;
+  char *str = NULL;
   md_config_t *conf = client->cct->_conf;
   int ret = conf->get_val(option, &str, -1);
-  if (ret)
+  if (ret) {
+    free(str);
     return ret;
+  }
   val = str;
   free(str);
   return 0;
@@ -1159,6 +1180,11 @@ int librados::Rados::pool_list(std::list<std::string>& v)
 int64_t librados::Rados::pool_lookup(const char *name)
 {
   return client->lookup_pool(name);
+}
+
+int librados::Rados::pool_reverse_lookup(int64_t id, std::string *name)
+{
+  return client->pool_get_name(id, name);
 }
 
 int librados::Rados::ioctx_create(const char *name, IoCtx &io)
@@ -1243,6 +1269,11 @@ int librados::Rados::cluster_stat(cluster_stat_t& result)
   return r;
 }
 
+int librados::Rados::cluster_fsid(string *fsid)
+{
+  return client->get_fsid(fsid);
+}
+
 librados::PoolAsyncCompletion *librados::Rados::pool_async_create_completion()
 {
   PoolAsyncCompletionImpl *c = new PoolAsyncCompletionImpl;
@@ -1290,6 +1321,8 @@ extern "C" int rados_create(rados_t *pcluster, const char * const id)
 
   librados::RadosClient *radosp = new librados::RadosClient(cct);
   *pcluster = (void *)radosp;
+
+  cct->put();
   return 0;
 }
 
@@ -1347,7 +1380,7 @@ extern "C" int rados_conf_read_file(rados_t cluster, const char *path_list)
   librados::RadosClient *client = (librados::RadosClient *)cluster;
   md_config_t *conf = client->cct->_conf;
   std::deque<std::string> parse_errors;
-  int ret = conf->parse_config_files(path_list, &parse_errors, 0);
+  int ret = conf->parse_config_files(path_list, &parse_errors, NULL, 0);
   if (ret)
     return ret;
   conf->parse_env(); // environment variables override
@@ -1422,11 +1455,38 @@ extern "C" int64_t rados_pool_lookup(rados_t cluster, const char *name)
   return radosp->lookup_pool(name);
 }
 
+extern "C" int rados_pool_reverse_lookup(rados_t cluster, int64_t id,
+					 char *buf, size_t maxlen)
+{
+  librados::RadosClient *radosp = (librados::RadosClient *)cluster;
+  std::string name;
+  radosp->pool_get_name(id, &name);
+  if (name.length() >= maxlen)
+    return -ERANGE;
+  strcpy(buf, name.c_str());
+  return name.length();
+}
+
+extern "C" int rados_cluster_fsid(rados_t cluster, char *buf,
+				  size_t maxlen)
+{
+  librados::RadosClient *radosp = (librados::RadosClient *)cluster;
+  std::string fsid;
+  radosp->get_fsid(&fsid);
+  if (fsid.length() >= maxlen)
+    return -ERANGE;
+  strcpy(buf, fsid.c_str());
+  return fsid.length();
+}
+
 extern "C" int rados_pool_list(rados_t cluster, char *buf, size_t len)
 {
   librados::RadosClient *client = (librados::RadosClient *)cluster;
   std::list<std::string> pools;
   client->pool_list(pools);
+
+  if (!buf)
+    return -EINVAL;
 
   char *b = buf;
   if (b)
@@ -1654,6 +1714,12 @@ extern "C" void rados_ioctx_locator_set_key(rados_ioctx_t io, const char *key)
     ctx->oloc.key = key;
   else
     ctx->oloc.key = "";
+}
+
+extern "C" rados_t rados_ioctx_get_cluster(rados_ioctx_t io)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  return (rados_t)ctx->client;
 }
 
 extern "C" int64_t rados_ioctx_get_id(rados_ioctx_t io)
@@ -2084,6 +2150,14 @@ extern "C" int rados_aio_write_full(rados_ioctx_t io, const char *o,
   bufferlist bl;
   bl.append(buf, len);
   return ctx->aio_write_full(oid, (librados::AioCompletionImpl*)completion, bl);
+}
+
+extern "C" int rados_aio_remove(rados_ioctx_t io, const char *o,
+				rados_completion_t completion)
+{
+  librados::IoCtxImpl *ctx = (librados::IoCtxImpl *)io;
+  object_t oid(o);
+  return ctx->aio_remove(oid, (librados::AioCompletionImpl*)completion);
 }
 
 extern "C" int rados_aio_flush(rados_ioctx_t io)
