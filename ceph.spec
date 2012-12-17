@@ -14,8 +14,8 @@
 # common
 #################################################################################
 Name:		ceph
-Version:	0.54
-Release:	6%{?dist}
+Version:	0.55.1
+Release:	0%{?dist}
 Summary:	User space components of the Ceph file system
 License:	GPL-2.0
 Group:		System Environment/Base
@@ -165,6 +165,13 @@ Requires:	libcephfs1 = %{version}-%{release}
 %description -n python-ceph
 This package contains Python libraries for interacting with Cephs RADOS
 object storage.
+
+# Enable building of debug package on distributions that don't automatically
+# build it.
+
+%if (0%{?centos} || 0%{?opensuse} || 0%{?suse_version})
+%debug_package
+%endif
 
 #################################################################################
 # common

@@ -22,6 +22,7 @@
 #include "common/config.h"
 #include "common/Timer.h"
 #include "common/errno.h"
+#include "auth/Crypto.h"
 
 #define dout_subsys ceph_subsys_ms
 #undef dout_prefix
@@ -65,13 +66,18 @@ SimpleMessenger::~SimpleMessenger()
   assert(!did_bind); // either we didn't bind or we shut down the Accepter
   assert(rank_pipe.empty()); // we don't have any running Pipes.
   assert(reaper_stop && !reaper_started); // the reaper thread is stopped
-  delete local_connection;
+  local_connection->put();
 }
 
 void SimpleMessenger::ready()
 {
   ldout(cct,10) << "ready " << get_myaddr() << dendl;
   dispatch_queue.start();
+
+  lock.Lock();
+  if (did_bind)
+    accepter.start();
+  lock.Unlock();
 }
 
 
@@ -286,9 +292,6 @@ int SimpleMessenger::start()
 
   lock.Unlock();
 
-  if (did_bind)
-    accepter.start();
-
   reaper_started = true;
   reaper_thread.create();
   return 0;
@@ -345,9 +348,9 @@ AuthAuthorizer *SimpleMessenger::get_authorizer(int peer_type, bool force_new)
 
 bool SimpleMessenger::verify_authorizer(Connection *con, int peer_type,
 					int protocol, bufferlist& authorizer, bufferlist& authorizer_reply,
-					bool& isvalid)
+					bool& isvalid,CryptoKey& session_key)
 {
-  return ms_deliver_verify_authorizer(con, peer_type, protocol, authorizer, authorizer_reply, isvalid);
+  return ms_deliver_verify_authorizer(con, peer_type, protocol, authorizer, authorizer_reply, isvalid,session_key);
 }
 
 Connection *SimpleMessenger::get_connection(const entity_inst_t& dest)
@@ -525,8 +528,6 @@ void SimpleMessenger::wait()
       reaper_cond.Wait(lock);
       reaper();
     }
-
-    dispatch_queue.local_queue.discard_queue();
   }
   lock.Unlock();
 

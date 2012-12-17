@@ -429,7 +429,7 @@ void RGWCopyObj_ObjStore_SWIFT::send_response()
   end_header(s);
 }
 
-int RGWGetObj_ObjStore_SWIFT::send_response(bufferlist& bl)
+int RGWGetObj_ObjStore_SWIFT::send_response_data(bufferlist& bl)
 {
   const char *content_type = NULL;
   int orig_ret = ret;
@@ -492,7 +492,9 @@ int RGWGetObj_ObjStore_SWIFT::send_response(bufferlist& bl)
 
 send_data:
   if (get_data && !orig_ret) {
-    s->cio->write(bl.c_str(), len);
+    int r = s->cio->write(bl.c_str(), len);
+    if (r < 0)
+      return r;
   }
   rgw_flush_formatter_and_reset(s, s->formatter);
 
@@ -610,7 +612,7 @@ RGWOp *RGWHandler_ObjStore_Obj_SWIFT::op_copy()
 
 int RGWHandler_ObjStore_SWIFT::authorize()
 {
-  bool authorized = rgw_verify_swift_token(store, s);
+  bool authorized = rgw_swift->verify_swift_token(store, s);
   if (!authorized)
     return -EPERM;
 

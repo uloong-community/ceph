@@ -281,6 +281,19 @@ public:
     uint64_t zero_to;                // first non-zeroed byte of log.
     bool has_checksums;
 
+    /**
+     * We reconstruct the missing set by comparing the recorded log against
+     * the objects in the pg collection.  Unfortunately, it's possible to
+     * have an object in the missing set which is not in the log due to
+     * a divergent operation with a prior_version pointing before the
+     * pg log tail.  To deal with this, we store alongside the log a mapping
+     * of divergent priors to be checked along with the log during read_state.
+     */
+    map<eversion_t, hobject_t> divergent_priors;
+    void add_divergent_prior(eversion_t version, hobject_t obj) {
+      divergent_priors.insert(make_pair(version, obj));
+    }
+
     OndiskLog() : tail(0), head(0), zero_to(0),
 		  has_checksums(true) {}
 
@@ -294,10 +307,11 @@ public:
     }
 
     void encode(bufferlist& bl) const {
-      ENCODE_START(4, 3, bl);
+      ENCODE_START(5, 3, bl);
       ::encode(tail, bl);
       ::encode(head, bl);
       ::encode(zero_to, bl);
+      ::encode(divergent_priors, bl);
       ENCODE_FINISH(bl);
     }
     void decode(bufferlist::iterator& bl) {
@@ -309,6 +323,8 @@ public:
 	::decode(zero_to, bl);
       else
 	zero_to = 0;
+      if (struct_v >= 5)
+	::decode(divergent_priors, bl);
       DECODE_FINISH(bl);
     }
     void dump(Formatter *f) const {
@@ -348,7 +364,6 @@ protected:
    * put_unlock() when done with the current pointer (_most common_).
    */  
   Mutex _lock;
-  Mutex _qlock;
   Cond _cond;
   atomic_t ref;
 
@@ -356,17 +371,11 @@ public:
   bool deleting;  // true while RemoveWQ should be chewing on us
 
   void lock(bool no_lockdep = false);
-  void lockq(bool no_lockdep = false) {
-    _qlock.Lock(no_lockdep);
-  }
   void unlock() {
     //generic_dout(0) << this << " " << info.pgid << " unlock" << dendl;
     assert(!dirty_info);
     assert(!dirty_log);
     _lock.Unlock();
-  }
-  void unlockq() {
-    _qlock.Unlock();
   }
 
   /* During handle_osd_map, the osd holds a write lock to the osdmap.
@@ -402,8 +411,6 @@ public:
       delete this;
   }
 
-
-  list<OpRequestRef> op_queue;  // op queue
 
   bool dirty_info, dirty_log;
 
@@ -677,6 +684,7 @@ public:
   }
   
   bool needs_recovery() const;
+  bool needs_backfill() const;
 
   void mark_clean();  ///< mark an active pg clean
 
@@ -771,7 +779,7 @@ public:
 
   Context *finish_sync_event;
 
-  void finish_recovery(ObjectStore::Transaction& t, list<Context*>& tfin);
+  void finish_recovery(list<Context*>& tfin);
   void _finish_recovery(Context *c);
   void cancel_recovery();
   void clear_recovery_state();
@@ -1027,12 +1035,6 @@ public:
     }
   };
 
-  struct RecoveryComplete : boost::statechart::event< RecoveryComplete > {
-    RecoveryComplete() : boost::statechart::event< RecoveryComplete >() {}
-    void print(std::ostream *out) const {
-      *out << "RecoveryComplete" << std::endl;
-    }
-  };
   struct ActMap : boost::statechart::event< ActMap > {
     ActMap() : boost::statechart::event< ActMap >() {}
     void print(std::ostream *out) const {
@@ -1065,6 +1067,19 @@ public:
   TrivialEvent(RemoteBackfillReserved)
   TrivialEvent(RemoteReservationRejected)
   TrivialEvent(RequestBackfill)
+  TrivialEvent(RequestRecovery)
+  TrivialEvent(RecoveryDone)
+
+  TrivialEvent(AllReplicasRecovered)
+  TrivialEvent(DoRecovery)
+  TrivialEvent(LocalRecoveryReserved)
+  TrivialEvent(RemoteRecoveryReserved)
+  TrivialEvent(AllRemotesReserved)
+  TrivialEvent(Recovering)
+  TrivialEvent(WaitRemoteBackfillReserved)
+  TrivialEvent(GoClean)
+
+  TrivialEvent(AllReplicasActivated)
 
   /* Encapsulates PG recovery process */
   class RecoveryState {
@@ -1292,10 +1307,14 @@ public:
       boost::statechart::result react(const AdvMap &advmap);
     };
 
-    struct NotBackfilling;
-    struct Active : boost::statechart::state< Active, Primary, NotBackfilling >, NamedState {
+    struct Activating;
+    struct Active : boost::statechart::state< Active, Primary, Activating >, NamedState {
       Active(my_context ctx);
       void exit();
+
+      const set<int> sorted_acting_set;
+      set<int>::const_iterator acting_osd_it;
+      bool all_replicas_activated;
 
       typedef boost::mpl::list <
 	boost::statechart::custom_reaction< QueryState >,
@@ -1304,8 +1323,8 @@ public:
 	boost::statechart::custom_reaction< MInfoRec >,
 	boost::statechart::custom_reaction< MNotifyRec >,
 	boost::statechart::custom_reaction< MLogRec >,
-	boost::statechart::custom_reaction< RecoveryComplete >,
-	boost::statechart::custom_reaction< Backfilled >
+	boost::statechart::custom_reaction< Backfilled >,
+	boost::statechart::custom_reaction< AllReplicasActivated >
 	> reactions;
       boost::statechart::result react(const QueryState& q);
       boost::statechart::result react(const ActMap&);
@@ -1316,12 +1335,30 @@ public:
       boost::statechart::result react(const Backfilled&) {
 	return discard_event();
       }
-      boost::statechart::result react(const RecoveryComplete&);
+      boost::statechart::result react(const AllReplicasActivated&);
+    };
+
+    struct Clean : boost::statechart::state< Clean, Active >, NamedState {
+      Clean(my_context ctx);
+      void exit();
+    };
+
+    struct Recovered : boost::statechart::state< Recovered, Active >, NamedState {
+      typedef boost::mpl::list<
+	boost::statechart::transition< GoClean, Clean >,
+	boost::statechart::custom_reaction< AllReplicasActivated >
+      > reactions;
+      Recovered(my_context ctx);
+      void exit();
+      boost::statechart::result react(const AllReplicasActivated&) {
+	post_event(GoClean());
+	return forward_event();
+      }
     };
 
     struct Backfilling : boost::statechart::state< Backfilling, Active >, NamedState {
       typedef boost::mpl::list<
-	boost::statechart::transition< Backfilled, NotBackfilling >
+	boost::statechart::transition< Backfilled, Recovered >
 	> reactions;
       Backfilling(my_context ctx);
       void exit();
@@ -1354,8 +1391,8 @@ public:
       void exit();
     };
 
-    struct RepNotBackfilling;
-    struct ReplicaActive : boost::statechart::state< ReplicaActive, Started, RepNotBackfilling >, NamedState {
+    struct RepNotRecovering;
+    struct ReplicaActive : boost::statechart::state< ReplicaActive, Started, RepNotRecovering >, NamedState {
       ReplicaActive(my_context ctx);
       void exit();
 
@@ -1375,11 +1412,11 @@ public:
       boost::statechart::result react(const Activate&);
     };
 
-    struct RepBackfilling : boost::statechart::state< RepBackfilling, ReplicaActive >, NamedState {
+    struct RepRecovering : boost::statechart::state< RepRecovering, ReplicaActive >, NamedState {
       typedef boost::mpl::list<
-	boost::statechart::transition< Backfilled, RepNotBackfilling >
+	boost::statechart::transition< RecoveryDone, RepNotRecovering >
 	> reactions;
-      RepBackfilling(my_context ctx);
+      RepRecovering(my_context ctx);
       void exit();
     };
 
@@ -1394,11 +1431,60 @@ public:
       boost::statechart::result react(const RemoteReservationRejected &evt);
     };
 
-    struct RepNotBackfilling : boost::statechart::state< RepNotBackfilling, ReplicaActive>, NamedState {
+    struct RepWaitRecoveryReserved : boost::statechart::state< RepWaitRecoveryReserved, ReplicaActive >, NamedState {
       typedef boost::mpl::list<
-	boost::statechart::transition< RequestBackfill, RepWaitBackfillReserved >
+	boost::statechart::custom_reaction< RemoteRecoveryReserved >
 	> reactions;
-      RepNotBackfilling(my_context ctx);
+      RepWaitRecoveryReserved(my_context ctx);
+      void exit();
+      boost::statechart::result react(const RemoteRecoveryReserved &evt);
+    };
+
+    struct RepNotRecovering : boost::statechart::state< RepNotRecovering, ReplicaActive>, NamedState {
+      typedef boost::mpl::list<
+	boost::statechart::transition< RequestBackfill, RepWaitBackfillReserved >,
+        boost::statechart::transition< RequestRecovery, RepWaitRecoveryReserved >
+	> reactions;
+      RepNotRecovering(my_context ctx);
+      void exit();
+    };
+
+    struct Recovering : boost::statechart::state< Recovering, Active >, NamedState {
+      typedef boost::mpl::list <
+	boost::statechart::custom_reaction< AllReplicasRecovered >,
+	boost::statechart::custom_reaction< RequestBackfill >
+	> reactions;
+      Recovering(my_context ctx);
+      void exit();
+      void release_reservations();
+      boost::statechart::result react(const AllReplicasRecovered &evt);
+      boost::statechart::result react(const RequestBackfill &evt);
+    };
+
+    struct WaitRemoteRecoveryReserved : boost::statechart::state< WaitRemoteRecoveryReserved, Active >, NamedState {
+      typedef boost::mpl::list <
+	boost::statechart::transition< RemoteRecoveryReserved, WaitRemoteRecoveryReserved >,
+	boost::statechart::transition< AllRemotesReserved, Recovering >
+	> reactions;
+      WaitRemoteRecoveryReserved(my_context ctx);
+      void exit();
+    };
+
+    struct WaitLocalRecoveryReserved : boost::statechart::state< WaitLocalRecoveryReserved, Active >, NamedState {
+      typedef boost::mpl::list <
+	boost::statechart::transition< LocalRecoveryReserved, WaitRemoteRecoveryReserved >
+	> reactions;
+      WaitLocalRecoveryReserved(my_context ctx);
+      void exit();
+    };
+
+    struct Activating : boost::statechart::state< Activating, Active >, NamedState {
+      typedef boost::mpl::list <
+	boost::statechart::transition< AllReplicasRecovered, Recovered >,
+	boost::statechart::transition< DoRecovery, WaitLocalRecoveryReserved >,
+	boost::statechart::transition< RequestBackfill, WaitLocalBackfillReserved >
+	> reactions;
+      Activating(my_context ctx);
       void exit();
     };
 
@@ -1412,12 +1498,16 @@ public:
 	boost::statechart::custom_reaction< MQuery >,
 	boost::statechart::custom_reaction< MLogRec >,
 	boost::statechart::custom_reaction< MInfoRec >,
-	boost::statechart::custom_reaction< ActMap >
+	boost::statechart::custom_reaction< ActMap >,
+	boost::statechart::custom_reaction< RecoveryDone >
 	> reactions;
       boost::statechart::result react(const MQuery& query);
       boost::statechart::result react(const MLogRec& logevt);
       boost::statechart::result react(const MInfoRec& infoevt);
       boost::statechart::result react(const ActMap&);
+      boost::statechart::result react(const RecoveryDone&) {
+	return discard_event();
+      }
     };
 
     struct GetLog;
@@ -1510,7 +1600,11 @@ public:
     };
 
     struct Incomplete : boost::statechart::state< Incomplete, Peering>, NamedState {
+      typedef boost::mpl::list <
+	boost::statechart::custom_reaction< AdvMap >
+	> reactions;
       Incomplete(my_context ctx);
+      boost::statechart::result react(const AdvMap &advmap);
       void exit();
     };
 
@@ -1645,7 +1739,6 @@ public:
   bool can_discard_request(OpRequestRef op);
 
   bool must_delay_request(OpRequestRef op);
-  void queue_op(OpRequestRef op);
 
   bool old_peering_msg(epoch_t reply_epoch, epoch_t query_epoch);
   bool old_peering_evt(CephPeeringEvtRef evt) {
@@ -1676,7 +1769,6 @@ public:
 			  vector<int>& newup, vector<int>& newacting,
 			  RecoveryCtx *rctx);
   void handle_activate_map(RecoveryCtx *rctx);
-  void handle_recovery_complete(RecoveryCtx *rctx);
   void handle_create(RecoveryCtx *rctx);
   void handle_loaded(RecoveryCtx *rctx);
   void handle_query_state(Formatter *f);
@@ -1723,5 +1815,7 @@ ostream& operator<<(ostream& out, const PG& pg);
 
 void intrusive_ptr_add_ref(PG *pg);
 void intrusive_ptr_release(PG *pg);
+
+typedef boost::intrusive_ptr<PG> PGRef;
 
 #endif

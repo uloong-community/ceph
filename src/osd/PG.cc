@@ -28,6 +28,7 @@
 #include "messages/MOSDPGScan.h"
 #include "messages/MOSDPGBackfill.h"
 #include "messages/MBackfillReserve.h"
+#include "messages/MRecoveryReserve.h"
 
 #include "messages/MOSDSubOp.h"
 #include "messages/MOSDSubOpReply.h"
@@ -62,7 +63,6 @@ PG::PG(OSDService *o, OSDMapRef curmap,
        const hobject_t& ioid) :
   osd(o), osdmap_ref(curmap), pool(_pool),
   _lock("PG::_lock"),
-  _qlock("PG::_qlock"),
   ref(0), deleting(false), dirty_info(false), dirty_log(false),
   info(p), coll(p), log_oid(loid), biginfo_oid(ioid),
   recovery_item(this), scrub_item(this), scrub_finalize_item(this), snap_trim_item(this), stat_queue_item(this),
@@ -383,29 +383,35 @@ bool PG::merge_old_entry(ObjectStore::Transaction& t, pg_log_entry_t& oe)
 	missing.revise_need(ne.soid, ne.version);
       }
     }
-  } else if (oe.prior_version > info.log_tail) {
+  } else if (oe.op == pg_log_entry_t::CLONE) {
+    assert(oe.soid.snap != CEPH_NOSNAP);
     dout(20) << "merge_old_entry  had " << oe
-	     << ", object with no non-divergent log entries, "
+	     << ", clone with no non-divergent log entries, "
 	     << "deleting" << dendl;
     remove_object_with_snap_hardlinks(t, oe.soid);
     if (missing.is_missing(oe.soid))
       missing.rm(oe.soid, missing.missing[oe.soid].need);
+  } else if (oe.prior_version > info.log_tail) {
+    /**
+     * oe.prior_version is a previously divergent log entry
+     * oe.soid must have already been handled and the missing
+     * set updated appropriately
+     */
+    dout(20) << "merge_old_entry  had oe " << oe
+	     << " with divergent prior_version " << oe.prior_version
+	     << " oe.soid " << oe.soid
+	     << " must already have been merged" << dendl;
   } else {
     if (!oe.is_delete()) {
       dout(20) << "merge_old_entry  had " << oe << " deleting" << dendl;
       remove_object_with_snap_hardlinks(t, oe.soid);
     }
-    dout(20) << "merge_old_entry  had " << oe << " reverting to "
+    dout(20) << "merge_old_entry  had " << oe << " updating missing to "
 	     << oe.prior_version << dendl;
     if (oe.prior_version > eversion_t()) {
-      /* If missing.missing[oe.soid].need is before info.log_tail
-       * then we filled it in on a previous call to merge_old_entry
-       * and this entry refers to a previous divergent entry.
-       */
-      if (!missing.is_missing(oe.soid) ||
-	  missing.missing[oe.soid].need > info.log_tail) {
-	missing.revise_need(oe.soid, oe.prior_version);
-      }
+      ondisklog.add_divergent_prior(oe.prior_version, oe.soid);
+      dirty_log = true;
+      missing.revise_need(oe.soid, oe.prior_version);
     } else if (missing.is_missing(oe.soid)) {
       missing.rm(oe.soid, missing.missing[oe.soid].need);
     }
@@ -769,6 +775,25 @@ bool PG::needs_recovery() const
       dout(10) << __func__ << " osd." << peer << " has " << pm->second.num_missing() << " missing" << dendl;
       ret = true;
     }
+  }
+
+  if (!ret)
+    dout(10) << __func__ << " is recovered" << dendl;
+  return ret;
+}
+
+bool PG::needs_backfill() const
+{
+  assert(is_primary());
+
+  bool ret = false;
+
+  vector<int>::const_iterator end = acting.end();
+  vector<int>::const_iterator a = acting.begin();
+  assert(a != end);
+  ++a;
+  for (; a != end; ++a) {
+    int peer = *a;
     map<int,pg_info_t>::const_iterator pi = peer_info.find(peer);
     if (pi->second.last_backfill != hobject_t::get_max()) {
       dout(10) << __func__ << " osd." << peer << " has last_backfill " << pi->second.last_backfill << dendl;
@@ -777,7 +802,7 @@ bool PG::needs_recovery() const
   }
 
   if (!ret)
-    dout(10) << __func__ << " is recovered" << dendl;
+    dout(10) << __func__ << " does not need backfill" << dendl;
   return ret;
 }
 
@@ -843,6 +868,7 @@ void PG::generate_past_intervals()
       info.history.last_epoch_clean,
       cur_map,
       last_map,
+      info.pgid.pool(),
       &past_intervals,
       &debug);
     if (new_interval) {
@@ -1016,11 +1042,11 @@ map<int, pg_info_t>::const_iterator PG::find_best_info(const map<int, pg_info_t>
   for (map<int, pg_info_t>::const_iterator i = infos.begin();
        i != infos.end();
        ++i) {
-    if (max_last_epoch_started_found < i->second.history.last_epoch_started) {
+    if (max_last_epoch_started_found < i->second.last_epoch_started) {
       min_last_update_acceptable = eversion_t::max();
-      max_last_epoch_started_found = i->second.history.last_epoch_started;
+      max_last_epoch_started_found = i->second.last_epoch_started;
     }
-    if (max_last_epoch_started_found == i->second.history.last_epoch_started) {
+    if (max_last_epoch_started_found == i->second.last_epoch_started) {
       if (min_last_update_acceptable > i->second.last_update)
 	min_last_update_acceptable = i->second.last_update;
     }
@@ -1243,6 +1269,11 @@ bool PG::choose_acting(int& newest_update_osd)
     return false;
   }
 
+  if (want.size() < pool.info.min_size) {
+    want_acting.clear();
+    return false;
+  }
+
   if (want != acting) {
     dout(10) << "choose_acting want " << want << " != acting " << acting
 	     << ", requesting pg_temp change" << dendl;
@@ -1349,6 +1380,8 @@ void PG::activate(ObjectStore::Transaction& t,
   state_clear(PG_STATE_DOWN);
 
   send_notify = false;
+
+  info.last_epoch_started = query_epoch;
 
   if (is_primary()) {
     // If necessary, create might_have_unfound to help us find our unfound objects.
@@ -1494,9 +1527,7 @@ void PG::activate(ObjectStore::Transaction& t,
       if (needs_past_intervals)
 	m->past_intervals = past_intervals;
 
-      if (pi.last_backfill != hobject_t::get_max())
-	state_set(PG_STATE_BACKFILL_WAIT);
-      else
+      if (pi.last_backfill == hobject_t::get_max())
 	active++;
 
       // update local version of peer's missing list!
@@ -1531,12 +1562,30 @@ void PG::activate(ObjectStore::Transaction& t,
       state_set(PG_STATE_DEGRADED);
 
     // all clean?
-    if (!needs_recovery()) {
-      finish_recovery(t, tfin);
+    if (needs_recovery()) {
+      dout(10) << "activate not all replicas are up-to-date, queueing recovery" << dendl;
+      queue_peering_event(
+        CephPeeringEvtRef(
+          new CephPeeringEvt(
+            get_osdmap()->get_epoch(),
+            get_osdmap()->get_epoch(),
+            DoRecovery())));
+    } else if (needs_backfill()) {
+      dout(10) << "activate queueing backfill" << dendl;
+      queue_peering_event(
+        CephPeeringEvtRef(
+          new CephPeeringEvt(
+            get_osdmap()->get_epoch(),
+            get_osdmap()->get_epoch(),
+            RequestBackfill())));
     } else {
-      dout(10) << "activate not all replicas are uptodate, queueing recovery" << dendl;
-      state_set(PG_STATE_RECOVERING);
-      osd->queue_for_recovery(this);
+      dout(10) << "activate all replicas clean, no recovery" << dendl;
+      queue_peering_event(
+        CephPeeringEvtRef(
+          new CephPeeringEvt(
+            get_osdmap()->get_epoch(),
+            get_osdmap()->get_epoch(),
+            AllReplicasRecovered())));
     }
 
     update_stats();
@@ -1727,18 +1776,18 @@ void PG::all_activated_and_committed()
   assert(is_primary());
   assert(peer_activated.size() == acting.size());
 
-  info.history.last_epoch_started = get_osdmap()->get_epoch();
-
-  // make sure CLEAN is marked if we've been clean in this interval
-  if (info.last_complete == info.last_update &&
-      !state_test(PG_STATE_BACKFILL_TOOFULL) &&
-      !state_test(PG_STATE_BACKFILL_WAIT) &&
-      !state_test(PG_STATE_RECOVERING)) {
-    mark_clean();
-  }
+  // info.last_epoch_started is set during activate()
+  info.history.last_epoch_started = info.last_epoch_started;
 
   share_pg_info();
   update_stats();
+
+  queue_peering_event(
+    CephPeeringEvtRef(
+      new CephPeeringEvt(
+        get_osdmap()->get_epoch(),
+        get_osdmap()->get_epoch(),
+        AllReplicasActivated())));
 }
 
 void PG::queue_snap_trim()
@@ -1790,20 +1839,10 @@ void PG::mark_clean()
   dirty_info = true;
 }
 
-void PG::finish_recovery(ObjectStore::Transaction& t, list<Context*>& tfin)
+void PG::finish_recovery(list<Context*>& tfin)
 {
   dout(10) << "finish_recovery" << dendl;
   assert(info.last_complete == info.last_update);
-
-  state_clear(PG_STATE_BACKFILL_TOOFULL);
-  state_clear(PG_STATE_BACKFILL_WAIT);
-  state_clear(PG_STATE_RECOVERING);
-
-  // only mark CLEAN if last_epoch_started is already stable.
-  if (info.history.last_epoch_started >= info.history.same_interval_since) {
-    mark_clean();
-    share_pg_info();
-  }
 
   clear_recovery_state();
 
@@ -2179,6 +2218,10 @@ void PG::trim(ObjectStore::Transaction& t, eversion_t trim_to)
 {
   // trim?
   if (trim_to > log.tail) {
+    /* If we are trimming, we must be complete up to trim_to, time
+     * to throw out any divergent_priors
+     */
+    ondisklog.divergent_priors.clear();
     // We shouldn't be trimming the log past last_complete
     assert(trim_to <= info.last_complete);
 
@@ -2453,6 +2496,34 @@ void PG::read_log(ObjectStore *store)
       } else {
 	dout(15) << "read_log  missing " << *i << dendl;
 	missing.add(i->soid, i->version, eversion_t());
+      }
+    }
+    for (map<eversion_t, hobject_t>::reverse_iterator i =
+	   ondisklog.divergent_priors.rbegin();
+	 i != ondisklog.divergent_priors.rend();
+	 ++i) {
+      if (i->first <= info.last_complete) break;
+      if (did.count(i->second)) continue;
+      did.insert(i->second);
+      bufferlist bv;
+      int r = osd->store->getattr(coll, i->second, OI_ATTR, bv);
+      if (r >= 0) {
+	object_info_t oi(bv);
+	/**
+	 * 1) we see this entry in the divergent priors mapping
+	 * 2) we didn't see an entry for this object in the log
+	 *
+	 * From 1 & 2 we know that either the object does not exist
+	 * or it is at the version specified in the divergent_priors
+	 * map since the object would have been deleted atomically
+	 * with the addition of the divergent_priors entry, an older
+	 * version would not have been recovered, and a newer version
+	 * would show up in the log above.
+	 */
+	assert(oi.version == i->first);
+      } else {
+	dout(15) << "read_log  missing " << *i << dendl;
+	missing.add(i->second, i->first, eversion_t());
       }
     }
   }
@@ -2737,12 +2808,12 @@ void PG::requeue_object_waiters(map<hobject_t, list<OpRequestRef> >& m)
 void PG::requeue_ops(list<OpRequestRef> &ls)
 {
   dout(15) << " requeue_ops " << ls << dendl;
-  lockq();
-  assert(&ls != &op_queue);
-  size_t requeue_size = ls.size();
-  op_queue.splice(op_queue.begin(), ls, ls.begin(), ls.end());
-  for (size_t i = 0; i < requeue_size; ++i) osd->queue_for_op(this);
-  unlockq();
+  for (list<OpRequestRef>::reverse_iterator i = ls.rbegin();
+       i != ls.rend();
+       ++i) {
+    osd->op_wq.queue_front(make_pair(PGRef(this), *i));
+  }
+  ls.clear();
 }
 
 
@@ -3623,7 +3694,7 @@ void PG::chunky_scrub() {
             // search backward from the end looking for a boundary
             objects.push_back(scrubber.end);
             while (!boundary_found && objects.size() > 1) {
-              hobject_t end = objects.back();
+              hobject_t end = objects.back().get_boundary();
               objects.pop_back();
 
               if (objects.back().get_filestore_key() != end.get_filestore_key()) {
@@ -4066,6 +4137,10 @@ void PG::share_pg_info()
   // share new pg_info_t with replicas
   for (unsigned i=1; i<acting.size(); i++) {
     int peer = acting[i];
+    if (peer_info.count(i)) {
+      peer_info[i].last_epoch_started = info.last_epoch_started;
+      peer_info[i].history.merge(info.history);
+    }
     MOSDPGInfo *m = new MOSDPGInfo(get_osdmap()->get_epoch());
     m->pg_list.push_back(
       make_pair(
@@ -4350,7 +4425,7 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
       info.history.same_interval_since,
       info.history.last_epoch_clean,
       osdmap,
-      lastmap, &past_intervals);
+      lastmap, info.pgid.pool(), &past_intervals);
     if (new_interval) {
       dout(10) << " noting past " << past_intervals.rbegin()->second << dendl;
       dirty_info = true;
@@ -4374,6 +4449,7 @@ void PG::start_peering_interval(const OSDMapRef lastmap,
   // deactivate.
   state_clear(PG_STATE_ACTIVE);
   state_clear(PG_STATE_DOWN);
+  state_clear(PG_STATE_RECOVERY_WAIT);
   state_clear(PG_STATE_RECOVERING);
 
   peer_missing.clear();
@@ -4656,14 +4732,6 @@ bool PG::must_delay_request(OpRequestRef op)
   return false;
 }
 
-void PG::queue_op(OpRequestRef op)
-{
-  _qlock.Lock();
-  op_queue.push_back(op);
-  osd->queue_for_op(this);
-  _qlock.Unlock();
-}
-
 void PG::take_waiters()
 {
   dout(10) << "take_waiters" << dendl;
@@ -4772,13 +4840,6 @@ void PG::handle_activate_map(RecoveryCtx *rctx)
 {
   dout(10) << "handle_activate_map " << dendl;
   ActMap evt;
-  recovery_state.handle_event(evt, rctx);
-}
-
-void PG::handle_recovery_complete(RecoveryCtx *rctx)
-{
-  dout(10) << "handle_recovery_complete" << dendl;
-  RecoveryComplete evt;
   recovery_state.handle_event(evt, rctx);
 }
 
@@ -5140,6 +5201,7 @@ void PG::RecoveryState::Peering::exit()
   pg->clear_probe_targets();
 }
 
+
 /*------Backfilling-------*/
 PG::RecoveryState::Backfilling::Backfilling(my_context ctx)
   : my_base(ctx)
@@ -5149,6 +5211,7 @@ PG::RecoveryState::Backfilling::Backfilling(my_context ctx)
   PG *pg = context< RecoveryMachine >().pg;
   pg->backfill_reserved = true;
   pg->osd->queue_for_recovery(pg);
+  pg->state_clear(PG_STATE_BACKFILL_WAIT);
   pg->state_set(PG_STATE_BACKFILL);
 }
 
@@ -5158,7 +5221,6 @@ void PG::RecoveryState::Backfilling::exit()
   PG *pg = context< RecoveryMachine >().pg;
   pg->backfill_reserved = false;
   pg->backfill_reserving = false;
-  pg->osd->local_reserver.cancel_reservation(pg->info.pgid);
   pg->state_clear(PG_STATE_BACKFILL);
 }
 
@@ -5188,6 +5250,7 @@ PG::RecoveryState::WaitRemoteBackfillReserved::WaitRemoteBackfillReserved(my_con
   state_name = "Started/Primary/Active/WaitRemoteBackfillReserved";
   context< RecoveryMachine >().log_enter(state_name);
   PG *pg = context< RecoveryMachine >().pg;
+  pg->state_set(PG_STATE_BACKFILL_WAIT);
   Connection *con =
     pg->osd->cluster_messenger->get_connection(
       pg->get_osdmap()->get_cluster_inst(pg->backfill_target));
@@ -5241,6 +5304,7 @@ PG::RecoveryState::WaitLocalBackfillReserved::WaitLocalBackfillReserved(my_conte
   state_name = "Started/Primary/Active/WaitLocalBackfillReserved";
   context< RecoveryMachine >().log_enter(state_name);
   PG *pg = context< RecoveryMachine >().pg;
+  pg->state_set(PG_STATE_BACKFILL_WAIT);
   pg->osd->local_reserver.request_reservation(
     pg->info.pgid,
     new QueuePeeringEvt<LocalBackfillReserved>(
@@ -5266,15 +5330,48 @@ void PG::RecoveryState::NotBackfilling::exit()
   context< RecoveryMachine >().log_exit(state_name, enter_time);
 }
 
-/*---RepNotBackfilling----*/
-PG::RecoveryState::RepNotBackfilling::RepNotBackfilling(my_context ctx)
+/*---RepNotRecovering----*/
+PG::RecoveryState::RepNotRecovering::RepNotRecovering(my_context ctx)
   : my_base(ctx)
 {
-  state_name = "Started/Primary/Active/RepNotBackfilling";
+  state_name = "Started/ReplicaActive/RepNotRecovering";
   context< RecoveryMachine >().log_enter(state_name);
 }
 
-void PG::RecoveryState::RepNotBackfilling::exit()
+void PG::RecoveryState::RepNotRecovering::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*---RepWaitRecoveryReserved--*/
+PG::RecoveryState::RepWaitRecoveryReserved::RepWaitRecoveryReserved(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/ReplicaActive/RepWaitRecoveryReserved";
+  context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+
+  pg->osd->remote_reserver.request_reservation(
+    pg->info.pgid,
+    new QueuePeeringEvt<RemoteRecoveryReserved>(
+      pg, pg->get_osdmap()->get_epoch(),
+      RemoteRecoveryReserved()));
+}
+
+boost::statechart::result
+PG::RecoveryState::RepWaitRecoveryReserved::react(const RemoteRecoveryReserved &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->cluster_messenger->send_message(
+    new MRecoveryReserve(
+      MRecoveryReserve::GRANT,
+      pg->info.pgid,
+      pg->get_osdmap()->get_epoch()),
+    pg->get_osdmap()->get_cluster_inst(pg->acting[0]));
+  return transit<RepRecovering>();
+}
+
+void PG::RecoveryState::RepWaitRecoveryReserved::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);
 }
@@ -5283,7 +5380,7 @@ void PG::RecoveryState::RepNotBackfilling::exit()
 PG::RecoveryState::RepWaitBackfillReserved::RepWaitBackfillReserved(my_context ctx)
   : my_base(ctx)
 {
-  state_name = "Started/Primary/Active/RepWaitBackfillReserved";
+  state_name = "Started/ReplicaActive/RepWaitBackfillReserved";
   context< RecoveryMachine >().log_enter(state_name);
   PG *pg = context< RecoveryMachine >().pg;
 
@@ -5318,7 +5415,7 @@ PG::RecoveryState::RepWaitBackfillReserved::react(const RemoteBackfillReserved &
       pg->info.pgid,
       pg->get_osdmap()->get_epoch()),
     pg->get_osdmap()->get_cluster_inst(pg->acting[0]));
-  return transit<RepBackfilling>();
+  return transit<RepRecovering>();
 }
 
 boost::statechart::result
@@ -5331,32 +5428,225 @@ PG::RecoveryState::RepWaitBackfillReserved::react(const RemoteReservationRejecte
       pg->info.pgid,
       pg->get_osdmap()->get_epoch()),
     pg->get_osdmap()->get_cluster_inst(pg->acting[0]));
-  return transit<RepNotBackfilling>();
+  return transit<RepNotRecovering>();
 }
 
-/*---RepBackfilling-------*/
-PG::RecoveryState::RepBackfilling::RepBackfilling(my_context ctx)
+/*---RepRecovering-------*/
+PG::RecoveryState::RepRecovering::RepRecovering(my_context ctx)
   : my_base(ctx)
 {
-  state_name = "Started/Primary/Active/RepBackfilling";
+  state_name = "Started/ReplicaActive/RepRecovering";
   context< RecoveryMachine >().log_enter(state_name);
 }
 
-void PG::RecoveryState::RepBackfilling::exit()
+void PG::RecoveryState::RepRecovering::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);
   PG *pg = context< RecoveryMachine >().pg;
   pg->osd->remote_reserver.cancel_reservation(pg->info.pgid);
 }
 
+/*------Activating--------*/
+PG::RecoveryState::Activating::Activating(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/Activating";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+void PG::RecoveryState::Activating::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+PG::RecoveryState::WaitLocalRecoveryReserved::WaitLocalRecoveryReserved(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/WaitLocalRecoveryReserved";
+  context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->state_set(PG_STATE_RECOVERY_WAIT);
+  pg->osd->local_reserver.request_reservation(
+    pg->info.pgid,
+    new QueuePeeringEvt<LocalRecoveryReserved>(
+      pg, pg->get_osdmap()->get_epoch(),
+      LocalRecoveryReserved()));
+}
+
+void PG::RecoveryState::WaitLocalRecoveryReserved::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+PG::RecoveryState::WaitRemoteRecoveryReserved::WaitRemoteRecoveryReserved(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/WaitRemoteRecoveryReserved";
+  context< RecoveryMachine >().log_enter(state_name);
+  PG *pg = context< RecoveryMachine >().pg;
+
+  set<int>::const_iterator &acting_osd_it = context< Active >().acting_osd_it;
+
+  if (acting_osd_it != context< Active >().sorted_acting_set.end()) {
+    // skip myself
+    if (*acting_osd_it == pg->osd->whoami)
+      ++acting_osd_it;
+  }
+
+  if (acting_osd_it != context< Active >().sorted_acting_set.end()) {
+    Connection *con =
+      pg->osd->cluster_messenger->get_connection(
+        pg->get_osdmap()->get_cluster_inst(*acting_osd_it));
+    if ((con->features & CEPH_FEATURE_RECOVERY_RESERVATION)) {
+      pg->osd->cluster_messenger->send_message(
+        new MRecoveryReserve(
+          MRecoveryReserve::REQUEST,
+          pg->info.pgid,
+          pg->get_osdmap()->get_epoch()),
+        pg->get_osdmap()->get_cluster_inst(*acting_osd_it));
+    } else {
+      post_event(RemoteRecoveryReserved());
+    }
+    ++acting_osd_it;
+  } else {
+    post_event(AllRemotesReserved());
+  }
+}
+
+void PG::RecoveryState::WaitRemoteRecoveryReserved::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+PG::RecoveryState::Recovering::Recovering(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/Recovering";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->state_clear(PG_STATE_RECOVERY_WAIT);
+  pg->state_set(PG_STATE_RECOVERING);
+  pg->osd->queue_for_recovery(pg);
+}
+
+void PG::RecoveryState::Recovering::release_reservations()
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(!pg->missing.have_missing());
+  pg->state_clear(PG_STATE_RECOVERING);
+
+  // release remote reservations
+  for (set<int>::const_iterator i = context< Active >().sorted_acting_set.begin();
+        i != context< Active >().sorted_acting_set.end();
+        ++i) {
+    if (*i == pg->osd->whoami) // skip myself
+      continue;
+    Connection *con =
+      pg->osd->cluster_messenger->get_connection(
+        pg->get_osdmap()->get_cluster_inst(*i));
+    if ((con->features & CEPH_FEATURE_RECOVERY_RESERVATION)) {
+      pg->osd->cluster_messenger->send_message(
+        new MRecoveryReserve(
+          MRecoveryReserve::RELEASE,
+          pg->info.pgid,
+          pg->get_osdmap()->get_epoch()),
+        pg->get_osdmap()->get_cluster_inst(*i));
+    }
+  }
+}
+
+boost::statechart::result
+PG::RecoveryState::Recovering::react(const AllReplicasRecovered &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->state_clear(PG_STATE_RECOVERING);
+  release_reservations();
+  return transit<Recovered>();
+}
+
+boost::statechart::result
+PG::RecoveryState::Recovering::react(const RequestBackfill &evt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->state_clear(PG_STATE_RECOVERING);
+  release_reservations();
+  return transit<WaitRemoteBackfillReserved>();
+}
+
+void PG::RecoveryState::Recovering::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+PG::RecoveryState::Recovered::Recovered(my_context ctx)
+  : my_base(ctx)
+{
+  int newest_update_osd;
+
+  state_name = "Started/Primary/Active/Recovered";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->osd->local_reserver.cancel_reservation(pg->info.pgid);
+
+  // if we finished backfill, all acting are active; recheck if
+  // DEGRADED is appropriate.
+  if (pg->get_osdmap()->get_pg_size(pg->info.pgid) <= pg->acting.size())
+    pg->state_clear(PG_STATE_DEGRADED);
+
+  // adjust acting set?  (e.g. because backfill completed...)
+  if (pg->acting != pg->up && !pg->choose_acting(newest_update_osd))
+    assert(pg->want_acting.size());
+
+  assert(!pg->needs_recovery());
+
+  if (context< Active >().all_replicas_activated)
+    post_event(GoClean());
+}
+
+void PG::RecoveryState::Recovered::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+PG::RecoveryState::Clean::Clean(my_context ctx)
+  : my_base(ctx)
+{
+  state_name = "Started/Primary/Active/Clean";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+
+  if (pg->info.last_complete != pg->info.last_update) {
+    assert(0);
+  }
+  pg->finish_recovery(*context< RecoveryMachine >().get_on_safe_context_list());
+  pg->mark_clean();
+
+  pg->share_pg_info();
+  pg->update_stats();
+
+}
+
+void PG::RecoveryState::Clean::exit()
+{
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
 /*---------Active---------*/
 PG::RecoveryState::Active::Active(my_context ctx)
-  : my_base(ctx)
+  : my_base(ctx),
+    sorted_acting_set(context< RecoveryMachine >().pg->acting.begin(),
+                      context< RecoveryMachine >().pg->acting.end()),
+    acting_osd_it(sorted_acting_set.begin()),
+    all_replicas_activated(false)
 {
   state_name = "Started/Primary/Active";
   context< RecoveryMachine >().log_enter(state_name);
 
   PG *pg = context< RecoveryMachine >().pg;
+
   assert(!pg->backfill_reserving);
   assert(!pg->backfill_reserved);
   assert(pg->is_primary());
@@ -5494,34 +5784,6 @@ boost::statechart::result PG::RecoveryState::Active::react(const MLogRec& logevt
   return discard_event();
 }
 
-boost::statechart::result PG::RecoveryState::Active::react(const RecoveryComplete& evt)
-{
-  PG *pg = context< RecoveryMachine >().pg;
-
-  int newest_update_osd;
-
-  pg->state_clear(PG_STATE_BACKFILL_TOOFULL);
-  pg->state_clear(PG_STATE_BACKFILL_WAIT);
-  pg->state_clear(PG_STATE_RECOVERING);
-
-  // if we finished backfill, all acting are active; recheck if
-  // DEGRADED is appropriate.
-  if (pg->get_osdmap()->get_pg_size(pg->info.pgid) <= pg->acting.size())
-    pg->state_clear(PG_STATE_DEGRADED);
-
-  // adjust acting set?  (e.g. because backfill completed...)
-  if (pg->acting != pg->up &&
-      !pg->choose_acting(newest_update_osd)) {
-    assert(pg->want_acting.size());
-    return discard_event();
-  }
-
-  assert(!pg->needs_recovery());
-  pg->finish_recovery(*context< RecoveryMachine >().get_cur_transaction(),
-		      *context< RecoveryMachine >().get_on_safe_context_list());
-  return discard_event();
-}
-
 boost::statechart::result PG::RecoveryState::Active::react(const QueryState& q)
 {
   PG *pg = context< RecoveryMachine >().pg;
@@ -5579,6 +5841,12 @@ boost::statechart::result PG::RecoveryState::Active::react(const QueryState& q)
   return forward_event();
 }
 
+boost::statechart::result PG::RecoveryState::Active::react(const AllReplicasActivated &evt)
+{
+  all_replicas_activated = true;
+  return discard_event();
+}
+
 void PG::RecoveryState::Active::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);
@@ -5590,6 +5858,7 @@ void PG::RecoveryState::Active::exit()
   pg->state_clear(PG_STATE_DEGRADED);
   pg->state_clear(PG_STATE_BACKFILL_TOOFULL);
   pg->state_clear(PG_STATE_BACKFILL_WAIT);
+  pg->state_clear(PG_STATE_RECOVERY_WAIT);
   pg->state_clear(PG_STATE_REPLAY);
 }
 
@@ -6126,6 +6395,20 @@ PG::RecoveryState::Incomplete::Incomplete(my_context ctx)
   pg->update_stats();
 }
 
+boost::statechart::result PG::RecoveryState::Incomplete::react(const AdvMap &advmap) {
+  PG *pg = context< RecoveryMachine >().pg;
+  int64_t poolnum = pg->info.pgid.pool();
+
+  // Reset if min_size changed, pg might now be able to go active
+  if (advmap.lastmap->get_pools().find(poolnum)->second.min_size !=
+      advmap.osdmap->get_pools().find(poolnum)->second.min_size) {
+    post_event(advmap);
+    return transit< Reset >();
+  }
+
+  return forward_event();
+}
+
 void PG::RecoveryState::Incomplete::exit()
 {
   context< RecoveryMachine >().log_exit(state_name, enter_time);
@@ -6175,7 +6458,7 @@ PG::RecoveryState::GetMissing::GetMissing(my_context ctx)
 
     // We pull the log from the peer's last_epoch_started to ensure we
     // get enough log to detect divergent updates.
-    eversion_t since(pi.history.last_epoch_started, 0);
+    eversion_t since(pi.last_epoch_started, 0);
     assert(pi.last_update >= pg->info.log_tail);  // or else choose_acting() did a bad thing
     if (pi.log_tail <= since) {
       dout(10) << " requesting log+missing since " << since << " from osd." << *i << dendl;

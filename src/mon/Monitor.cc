@@ -83,16 +83,21 @@ static ostream& _prefix(std::ostream *_dout, const Monitor *mon) {
 
 long parse_pos_long(const char *s, ostream *pss)
 {
-  char *e = 0;
-  long r = strtol(s, &e, 10);
-  if ((e == s || e == 0 || e != s + strlen(s)) || r < 0) {
+  if (*s == '-' || *s == '+') {
+    *pss << "expected numerical value, got: " << s;
+    return -EINVAL;
+  }
+
+  string err;
+  long r = strict_strtol(s, 10, &err);
+  if ((r == 0) && !err.empty()) {
     if (pss)
-      *pss << "unable to parse positive integer '" << s << "'";
+      *pss << err;
     return -1;
   }
-  if (r < 0 || r == LONG_MAX || r == LONG_MIN) {
+  if (r < 0) {
     if (pss)
-      *pss << "unable to parse positive integer '" << s << "': value is negative or too large";
+      *pss << "unable to parse positive integer '" << s << "'";
     return -1;
   }
   return r;
@@ -112,11 +117,11 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorStore *s, Messenger *m, Mo
   clog(cct_, messenger, monmap, LogClient::FLAG_MON),
   key_server(cct, &keyring),
   auth_cluster_required(cct,
-			cct->_conf->auth_cluster_required.length() ?
-			cct->_conf->auth_cluster_required : cct->_conf->auth_supported),
+			cct->_conf->auth_supported.length() ?
+			cct->_conf->auth_supported : cct->_conf->auth_cluster_required),
   auth_service_required(cct,
-		       cct->_conf->auth_service_required.length() ?
-		       cct->_conf->auth_service_required : cct->_conf->auth_supported),
+			cct->_conf->auth_supported.length() ?
+			cct->_conf->auth_supported : cct->_conf->auth_service_required),
   store(s),
   
   state(STATE_PROBING),
@@ -189,19 +194,7 @@ Monitor::~Monitor()
     delete *p;
   for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
     delete *p;
-  //clean out MonSessionMap's subscriptions
-  for (map<string, xlist<Subscription*>* >::iterator i
-	 = session_map.subs.begin();
-       i != session_map.subs.end();
-       ++i) {
-    while (!i->second->empty())
-      session_map.remove_sub(i->second->front());
-    delete i->second;
-  }
-  //clean out MonSessionMap's sessions
-  while (!session_map.sessions.empty()) {
-    session_map.remove_session(session_map.sessions.front());
-  }
+  assert(session_map.sessions.empty());
   delete mon_caps;
 }
 
@@ -219,14 +212,26 @@ void Monitor::recovered_leader(int id)
       require_gv_onwire();
     }
 
-    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++) {
+      if (!(*p)->is_active())
+	continue;
       finish_contexts(g_ceph_context, (*p)->waiting_for_active);
-    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+    }
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++) {
+      if (!(*p)->is_active())
+	continue;
       finish_contexts(g_ceph_context, (*p)->waiting_for_commit);
-    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+    }
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++) {
+      if (!(*p)->is_readable())
+	continue;
       finish_contexts(g_ceph_context, (*p)->waiting_for_readable);
-    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++)
+    }
+    for (vector<Paxos*>::iterator p = paxos.begin(); p != paxos.end(); p++) {
+      if (!(*p)->is_writeable())
+	continue;
       finish_contexts(g_ceph_context, (*p)->waiting_for_writeable);
+    }
   }
 }
 
@@ -362,7 +367,7 @@ int Monitor::check_features(MonitorStore *store)
   CompatSet ondisk;
 
   bufferlist features;
-  store->get_bl_ss(features, COMPAT_SET_LOC, 0);
+  store->get_bl_ss_safe(features, COMPAT_SET_LOC, 0);
   if (features.length() == 0) {
     generic_dout(0) << "WARNING: mon fs missing feature list.\n"
 	    << "Assuming it is old-style and introducing one." << dendl;
@@ -391,7 +396,7 @@ int Monitor::check_features(MonitorStore *store)
 void Monitor::read_features()
 {
   bufferlist bl;
-  store->get_bl_ss(bl, COMPAT_SET_LOC, 0);
+  store->get_bl_ss_safe(bl, COMPAT_SET_LOC, 0);
   assert(bl.length());
 
   bufferlist::iterator p = bl.begin();
@@ -409,11 +414,11 @@ void Monitor::write_features()
   store->put_bl_ss(bl, COMPAT_SET_LOC, 0);
 }
 
-int Monitor::init()
+int Monitor::preinit()
 {
   lock.Lock();
 
-  dout(1) << "init fsid " << monmap->fsid << dendl;
+  dout(1) << "preinit fsid " << monmap->fsid << dendl;
   
   assert(!logger);
   {
@@ -456,8 +461,10 @@ int Monitor::init()
     int r = check_fsid();
     if (r == -ENOENT)
       r = write_fsid();
-    if (r < 0)
+    if (r < 0) {
+      lock.Unlock();
       return r;
+    }
   }
 
   // open compatset
@@ -495,7 +502,7 @@ int Monitor::init()
   if (authmon()->paxos->get_version() == 0) {
     dout(10) << "loading initial keyring to bootstrap authentication for mkfs" << dendl;
     bufferlist bl;
-    store->get_bl_ss(bl, "mkfs", "keyring");
+    store->get_bl_ss_safe(bl, "mkfs", "keyring");
     KeyRing keyring;
     bufferlist::iterator p = bl.begin();
     ::decode(keyring, p);
@@ -517,6 +524,7 @@ int Monitor::init()
       store->put_bl_ss(bl, "keyring", NULL);
     } else {
       derr << "unable to load initial keyring " << g_conf->keyring << dendl;
+      lock.Unlock();
       return r;
     }
   }
@@ -537,15 +545,24 @@ int Monitor::init()
   assert(r == 0);
   lock.Lock();
 
-  // i'm ready!
-  messenger->add_dispatcher_tail(this);
-  
+  lock.Unlock();
+  return 0;
+}
+
+int Monitor::init()
+{
+  dout(2) << "init" << dendl;
+  lock.Lock();
+
   // start ticker
   timer.init();
   new_tick();
 
+  // i'm ready!
+  messenger->add_dispatcher_tail(this);
+
   bootstrap();
-  
+
   lock.Unlock();
   return 0;
 }
@@ -611,11 +628,16 @@ void Monitor::shutdown()
   for (vector<PaxosService*>::iterator p = paxos_service.begin(); p != paxos_service.end(); p++)
     (*p)->shutdown();
 
+  finish_contexts(g_ceph_context, waitfor_quorum, -ECANCELED);
+  finish_contexts(g_ceph_context, maybe_wait_for_quorum, -ECANCELED);
+
+
   timer.shutdown();
 
   // unlock before msgr shutdown...
   lock.Unlock();
 
+  remove_all_sessions();
   messenger->shutdown();  // last thing!  ceph_mon.cc will delete mon.
 }
 
@@ -1015,12 +1037,14 @@ MMonProbe *Monitor::fill_probe_data(MMonProbe *m, Paxos *pax)
   version_t v = MAX(pax->get_first_committed(), m->newest_version + 1);
   int len = 0;
   for (; v <= pax->get_version(); v++) {
-    len += store->get_bl_sn(r->paxos_values[m->machine_name][v], m->machine_name.c_str(), v);
+    store->get_bl_sn_safe(r->paxos_values[m->machine_name][v], m->machine_name.c_str(), v);
+    len += r->paxos_values[m->machine_name][v].length();
     r->gv[m->machine_name][v] = store->get_global_version(m->machine_name.c_str(), v);
     for (list<string>::iterator p = pax->extra_state_dirs.begin();
          p != pax->extra_state_dirs.end();
          ++p) {
-      len += store->get_bl_sn(r->paxos_values[*p][v], p->c_str(), v);      
+      store->get_bl_sn_safe(r->paxos_values[*p][v], p->c_str(), v);
+      len += r->paxos_values[*p][v].length();
     }
     if (len >= g_conf->mon_slurp_bytes)
       break;
@@ -1324,8 +1348,10 @@ void Monitor::get_health(string& status, bufferlist *detailbl, Formatter *f)
   while (!detail.empty()) {
     if (f)
       f->dump_string("item", detail.front().second);
-    detailbl->append(detail.front().second);
-    detailbl->append('\n');
+    if (detailbl != NULL) {
+      detailbl->append(detail.front().second);
+      detailbl->append('\n');
+    }
     detail.pop_front();
   }
   if (f)
@@ -1681,7 +1707,7 @@ void Monitor::handle_forward(MForward *m)
   m->put();
 }
 
-void Monitor::try_send_message(Message *m, entity_inst_t to)
+void Monitor::try_send_message(Message *m, const entity_inst_t& to)
 {
   dout(10) << "try_send_message " << *m << " to " << to << dendl;
 
@@ -1819,9 +1845,17 @@ void Monitor::remove_session(MonSession *s)
       routed_requests.erase(*p);
     }
   }
+  s->con->set_priv(NULL);
   session_map.remove_session(s);
 }
 
+void Monitor::remove_all_sessions()
+{
+  while (!session_map.sessions.empty()) {
+    MonSession *s = session_map.sessions.front();
+    remove_session(s);
+  }
+}
 
 void Monitor::send_command(const entity_inst_t& inst,
 			   const vector<string>& com, version_t version)
@@ -2012,14 +2046,13 @@ bool Monitor::_ms_dispatch(Message *m)
       // paxos
     case MSG_MON_PAXOS:
       {
+	MMonPaxos *pm = (MMonPaxos*)m;
 	if (!src_is_mon && 
 	    !s->caps.check_privileges(PAXOS_MONMAP, MON_CAP_X)) {
 	  //can't send these!
-	  m->put();
+	  pm->put();
 	  break;
 	}
-
-	MMonPaxos *pm = (MMonPaxos*)m;
 
 	// sanitize
 	if (pm->epoch > get_epoch()) {
@@ -2050,6 +2083,8 @@ bool Monitor::_ms_dispatch(Message *m)
 	  !s->caps.check_privileges(PAXOS_MONMAP, MON_CAP_X)) {
 	dout(0) << "MMonElection received from entity without enough caps!"
 		<< s->caps << dendl;
+	m->put();
+	break;
       }
       if (!is_probing() && !is_slurping()) {
 	elector.dispatch(m);
@@ -2181,9 +2216,6 @@ bool Monitor::ms_handle_reset(Connection *con)
   if (!s->closed)
     remove_session(s);
   s->put();
-    
-  // remove from connection, too.
-  con->set_priv(NULL);
   return true;
 }
 
@@ -2333,7 +2365,8 @@ int Monitor::write_fsid()
 
   bufferlist b;
   b.append(us);
-  return store->put_bl_ss(b, "cluster_uuid", 0);
+  store->put_bl_ss(b, "cluster_uuid", 0);
+  return 0;
 }
 
 /*
@@ -2357,9 +2390,8 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   bufferlist magicbl;
   magicbl.append(CEPH_MON_ONDISK_MAGIC);
   magicbl.append("\n");
-  r = store->put_bl_ss(magicbl, "magic", 0);
-  if (r < 0)
-    return r;
+  store->put_bl_ss(magicbl, "magic", 0);
+
 
   features = get_supported_features();
   write_features();
@@ -2490,7 +2522,7 @@ bool Monitor::ms_get_authorizer(int service_id, AuthAuthorizer **authorizer, boo
 
 bool Monitor::ms_verify_authorizer(Connection *con, int peer_type,
 				   int protocol, bufferlist& authorizer_data, bufferlist& authorizer_reply,
-				   bool& isvalid)
+				   bool& isvalid, CryptoKey& session_key)
 {
   dout(10) << "ms_verify_authorizer " << con->get_peer_addr()
 	   << " " << ceph_entity_type_name(peer_type)
@@ -2510,10 +2542,12 @@ bool Monitor::ms_verify_authorizer(Connection *con, int peer_type,
       if (authorizer_data.length()) {
 	int ret = cephx_verify_authorizer(g_ceph_context, &keyring, iter,
 					  auth_ticket_info, authorizer_reply);
-	if (ret >= 0)
+	if (ret >= 0) {
+	  session_key = auth_ticket_info.session_key;
 	  isvalid = true;
-	else
+	} else {
 	  dout(0) << "ms_verify_authorizer bad authorizer from mon " << con->get_peer_addr() << dendl;
+        }
       }
     } else {
       dout(0) << "ms_verify_authorizer cephx enabled, but no authorizer (required for mon)" << dendl;

@@ -14,6 +14,7 @@
 
 #include "Objecter.h"
 #include "osd/OSDMap.h"
+#include "Filer.h"
 
 #include "mon/MonClient.h"
 
@@ -120,9 +121,8 @@ enum {
 
 // messages ------------------------------
 
-void Objecter::init()
+void Objecter::init_unlocked()
 {
-  assert(client_lock.is_locked());
   assert(!initialized);
 
   if (!logger) {
@@ -208,6 +208,12 @@ void Objecter::init()
     lderr(cct) << "error registering admin socket command: "
 	       << cpp_strerror(-ret) << dendl;
   }
+}
+
+void Objecter::init_locked()
+{
+  assert(client_lock.is_locked());
+  assert(!initialized);
 
   schedule_tick();
   maybe_request_map();
@@ -215,7 +221,7 @@ void Objecter::init()
   initialized = true;
 }
 
-void Objecter::shutdown() 
+void Objecter::shutdown_locked() 
 {
   assert(client_lock.is_locked());
   assert(initialized);
@@ -231,7 +237,10 @@ void Objecter::shutdown()
     timer.cancel_event(tick_event);
     tick_event = NULL;
   }
+}
 
+void Objecter::shutdown_unlocked()
+{
   if (m_request_state_hook) {
     AdminSocket* admin_socket = cct->get_admin_socket();
     admin_socket->unregister_command("objecter_requests");
@@ -263,7 +272,7 @@ void Objecter::send_linger(LingerOp *info)
   if (info->session) {
     int r = recalc_op_target(o);
     if (r == RECALC_OP_TARGET_POOL_DNE) {
-      linger_check_for_latest_map(info);
+      _send_linger_map_check(info);
     }
   }
 
@@ -407,7 +416,7 @@ void Objecter::scan_requests(bool skipped_map,
       linger_cancel_map_check(op);
       break;
     case RECALC_OP_TARGET_POOL_DNE:
-      linger_check_for_latest_map(op);
+      check_linger_pool_dne(op);
       break;
     }
   }
@@ -430,7 +439,7 @@ void Objecter::scan_requests(bool skipped_map,
       op_cancel_map_check(op);
       break;
     case RECALC_OP_TARGET_POOL_DNE:
-      op_check_for_latest_map(op);
+      check_op_pool_dne(op);
       break;
     }
   }
@@ -598,6 +607,8 @@ void Objecter::handle_osd_map(MOSDMap *m)
 
 void Objecter::C_Op_Map_Latest::finish(int r)
 {
+  lgeneric_subdout(objecter->cct, objecter, 10) << "op_map_latest r=" << r << " tid=" << tid
+						<< " latest " << latest << dendl;
   if (r == -EAGAIN) {
     // ignore callback; we will retry in resend_mon_ops()
     return;
@@ -608,22 +619,55 @@ void Objecter::C_Op_Map_Latest::finish(int r)
   map<tid_t, Op*>::iterator iter =
     objecter->check_latest_map_ops.find(tid);
   if (iter == objecter->check_latest_map_ops.end()) {
+    lgeneric_subdout(objecter->cct, objecter, 10) << "op_map_latest op " << tid << " not found" << dendl;
     return;
   }
 
   Op *op = iter->second;
   objecter->check_latest_map_ops.erase(iter);
 
-  if (r == 0) { // we had the latest map
-    if (op->onack) {
-      op->onack->complete(-ENOENT);
+  lgeneric_subdout(objecter->cct, objecter, 20) << "op_map_latest op " << op << dendl;
+
+  if (op->map_dne_bound == 0)
+    op->map_dne_bound = latest;
+
+  objecter->check_op_pool_dne(op);
+}
+
+void Objecter::check_op_pool_dne(Op *op)
+{
+  ldout(cct, 10) << "check_op_pool_dne tid " << op->tid
+		 << " current " << osdmap->get_epoch()
+		 << " map_dne_bound " << op->map_dne_bound
+		 << dendl;
+  if (op->map_dne_bound > 0) {
+    if (osdmap->get_epoch() >= op->map_dne_bound) {
+      // we had a new enough map
+      ldout(cct, 10) << "check_op_pool_dne tid " << op->tid
+		     << " concluding pool " << op->pgid.pool() << " dne"
+		     << dendl;
+      if (op->onack) {
+	op->onack->complete(-ENOENT);
+      }
+      if (op->oncommit) {
+	op->oncommit->complete(-ENOENT);
+      }
+      op->session_item.remove_myself();
+      ops.erase(op->tid);
+      delete op;
     }
-    if (op->oncommit) {
-      op->oncommit->complete(-ENOENT);
-    }
-    op->session_item.remove_myself();
-    objecter->ops.erase(op->tid);
-    delete op;
+  } else {
+    _send_op_map_check(op);
+  }
+}
+
+void Objecter::_send_op_map_check(Op *op)
+{
+  // ask the monitor
+  if (check_latest_map_ops.count(op->tid) == 0) {
+    check_latest_map_ops[op->tid] = op;
+    C_Op_Map_Latest *c = new C_Op_Map_Latest(this, op->tid);
+    monc->get_version("osdmap", &c->latest, NULL, c);
   }
 }
 
@@ -644,32 +688,44 @@ void Objecter::C_Linger_Map_Latest::finish(int r)
 
   LingerOp *op = iter->second;
   objecter->check_latest_map_lingers.erase(iter);
-
-  if (r == 0) { // we had the latest map
-    if (op->on_reg_ack) {
-      op->on_reg_ack->complete(-ENOENT);
-    }
-    if (op->on_reg_commit) {
-      op->on_reg_commit->complete(-ENOENT);
-    }
-    objecter->unregister_linger(op->linger_id);
-  }
   op->put();
+
+  if (op->map_dne_bound == 0)
+    op->map_dne_bound = latest;
+
+  objecter->check_linger_pool_dne(op);
 }
 
-void Objecter::op_check_for_latest_map(Op *op)
+void Objecter::check_linger_pool_dne(LingerOp *op)
 {
-  check_latest_map_ops[op->tid] = op;
-  monc->is_latest_map("osdmap", osdmap->get_epoch(),
-		      new C_Op_Map_Latest(this, op->tid));
+  ldout(cct, 10) << "check_linger_pool_dne linger_id " << op->linger_id
+		 << " current " << osdmap->get_epoch()
+		 << " map_dne_bound " << op->map_dne_bound
+		 << dendl;
+  if (op->map_dne_bound > 0) {
+    if (osdmap->get_epoch() >= op->map_dne_bound) {
+      if (op->on_reg_ack) {
+	op->on_reg_ack->complete(-ENOENT);
+      }
+      if (op->on_reg_commit) {
+	op->on_reg_commit->complete(-ENOENT);
+      }
+      unregister_linger(op->linger_id);
+    }
+  } else {
+    _send_linger_map_check(op);
+  }
 }
 
-void Objecter::linger_check_for_latest_map(LingerOp *op)
+void Objecter::_send_linger_map_check(LingerOp *op)
 {
-  op->get();
-  check_latest_map_lingers[op->linger_id] = op;
-  monc->is_latest_map("osdmap", osdmap->get_epoch(),
-		      new C_Linger_Map_Latest(this, op->linger_id));
+  // ask the monitor
+  if (check_latest_map_lingers.count(op->linger_id) == 0) {
+    op->get();
+    check_latest_map_lingers[op->linger_id] = op;
+    C_Linger_Map_Latest *c = new C_Linger_Map_Latest(this, op->linger_id);
+    monc->get_version("osdmap", &c->latest, NULL, c);
+  }
 }
 
 void Objecter::op_cancel_map_check(Op *op)
@@ -890,15 +946,15 @@ void Objecter::resend_mon_ops()
   for (map<tid_t, Op*>::iterator p = check_latest_map_ops.begin();
        p != check_latest_map_ops.end();
        ++p) {
-    monc->is_latest_map("osdmap", osdmap->get_epoch(),
-			new C_Op_Map_Latest(this, p->second->tid));
+    C_Op_Map_Latest *c = new C_Op_Map_Latest(this, p->second->tid);
+    monc->get_version("osdmap", &c->latest, NULL, c);
   }
 
   for (map<uint64_t, LingerOp*>::iterator p = check_latest_map_lingers.begin();
        p != check_latest_map_lingers.end();
        ++p) {
-    monc->is_latest_map("osdmap", osdmap->get_epoch(),
-			new C_Linger_Map_Latest(this, p->second->linger_id));
+    C_Linger_Map_Latest *c = new C_Linger_Map_Latest(this, p->second->linger_id);
+    monc->get_version("osdmap", &c->latest, NULL, c);
   }
 }
 
@@ -1024,7 +1080,7 @@ tid_t Objecter::_op_submit(Op *op)
   }
 
   if (check_for_latest_map) {
-    op_check_for_latest_map(op);
+    _send_op_map_check(op);
   }
 
   ldout(cct, 5) << num_unacked << " unacked, " << num_uncommitted << " uncommitted" << dendl;
@@ -1049,7 +1105,11 @@ int Objecter::recalc_op_target(Op *op)
 {
   vector<int> acting;
   pg_t pgid = op->pgid;
-  if (!op->precalc_pgid) {
+  if (op->precalc_pgid) {
+    ldout(cct, 10) << "recalc_op_target have " << pgid << " pool " << osdmap->have_pg_pool(pgid.pool()) << dendl;
+    if (!osdmap->have_pg_pool(pgid.pool()))
+      return RECALC_OP_TARGET_POOL_DNE;
+  } else {
     int ret = osdmap->object_locator_to_pg(op->oid, op->oloc, pgid);
     if (ret == -ENOENT)
       return RECALC_OP_TARGET_POOL_DNE;
@@ -1210,6 +1270,8 @@ void Objecter::send_op(Op *op)
 
   if (op->priority)
     m->set_priority(op->priority);
+  else
+    m->set_priority(cct->_conf->osd_client_op_priority);
 
   logger->inc(l_osdc_op_send);
   logger->inc(l_osdc_op_send_bytes, m->get_data().length());
@@ -1341,6 +1403,7 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     if (*ph) {
       ldout(cct, 10) << " op " << i << " handler " << *ph << dendl;
       (*ph)->complete(p->rval);
+      *ph = NULL;
     }
   }
 
@@ -1863,107 +1926,27 @@ void Objecter::_sg_read_finish(vector<ObjectExtent>& extents, vector<bufferlist>
 			       bufferlist *bl, Context *onfinish)
 {
   // all done
-  uint64_t bytes_read = 0;
-  
   ldout(cct, 15) << "_sg_read_finish" << dendl;
 
   if (extents.size() > 1) {
-    /** FIXME This doesn't handle holes efficiently.
-     * It allocates zero buffers to fill whole buffer, and
-     * then discards trailing ones at the end.
-     *
-     * Actually, this whole thing is pretty messy with temporary bufferlist*'s all over
-     * the heap. 
-     */
-    
-    // map extents back into buffer
-    map<uint64_t, bufferlist*> by_off;  // buffer offset -> bufferlist
-    
-    // for each object extent...
+    Striper::StripedReadResult r;
     vector<bufferlist>::iterator bit = resultbl.begin();
     for (vector<ObjectExtent>::iterator eit = extents.begin();
 	 eit != extents.end();
 	 eit++, bit++) {
-      bufferlist& ox_buf = *bit;
-      unsigned ox_len = ox_buf.length();
-      unsigned ox_off = 0;
-      assert(ox_len <= eit->length);           
-      
-      // for each buffer extent we're mapping into...
-      for (map<uint64_t, uint64_t>::iterator bit = eit->buffer_extents.begin();
-	   bit != eit->buffer_extents.end();
-	   bit++) {
-	ldout(cct, 21) << " object " << eit->oid
-		 << " extent " << eit->offset << "~" << eit->length
-		 << " : ox offset " << ox_off
-		 << " -> buffer extent " << bit->first << "~" << bit->second << dendl;
-	by_off[bit->first] = new bufferlist;
-	
-	if (ox_off + bit->second <= ox_len) {
-	  // we got the whole bx
-	  by_off[bit->first]->substr_of(ox_buf, ox_off, bit->second);
-	  if (bytes_read < bit->first + bit->second) 
-	    bytes_read = bit->first + bit->second;
-	} else if (ox_off + bit->second > ox_len && ox_off < ox_len) {
-	  // we got part of this bx
-	  by_off[bit->first]->substr_of(ox_buf, ox_off, (ox_len-ox_off));
-	  if (bytes_read < bit->first + ox_len-ox_off) 
-	    bytes_read = bit->first + ox_len-ox_off;
-	  
-	  // zero end of bx
-	  ldout(cct, 21) << "  adding some zeros to the end " << ox_off + bit->second-ox_len << dendl;
-	  bufferptr z(ox_off + bit->second - ox_len);
-	  z.zero();
-	  by_off[bit->first]->append( z );
-	} else {
-	  // we got none of this bx.  zero whole thing.
-	  assert(ox_off >= ox_len);
-	  ldout(cct, 21) << "  adding all zeros for this bit " << bit->second << dendl;
-	  bufferptr z(bit->second);
-	  z.zero();
-	  by_off[bit->first]->append( z );
-	}
-	ox_off += bit->second;
-      }
-      assert(ox_off == eit->length);
+      r.add_partial_result(cct, *bit, eit->buffer_extents);
     }
-    
-    // sort and string bits together
-    for (map<uint64_t, bufferlist*>::iterator it = by_off.begin();
-	 it != by_off.end();
-	 it++) {
-      assert(it->second->length());
-      if (it->first < (uint64_t)bytes_read) {
-	ldout(cct, 21) << "  concat buffer frag off " << it->first << " len " << it->second->length() << dendl;
-	bl->claim_append(*(it->second));
-      } else {
-	ldout(cct, 21) << "  NO concat zero buffer frag off " << it->first << " len " << it->second->length() << dendl;          
-      }
-      delete it->second;
-    }
-    
-    // trim trailing zeros?
-    if (bl->length() > bytes_read) {
-      ldout(cct, 10) << " trimming off trailing zeros . bytes_read=" << bytes_read 
-	       << " len=" << bl->length() << dendl;
-      bl->splice(bytes_read, bl->length() - bytes_read);
-      assert(bytes_read == bl->length());
-    }
-    
+    bl->clear();
+    r.assemble_result(cct, *bl, false);
   } else {
     ldout(cct, 15) << "  only one frag" << dendl;
-  
-    // only one fragment, easy
     bl->claim(resultbl[0]);
-    bytes_read = bl->length();
   }
-  
-  // finish, clean up
-  ldout(cct, 7) << " " << bytes_read << " bytes " 
-	  << bl->length()
-	  << dendl;
-    
+
   // done
+  uint64_t bytes_read = bl->length();
+  ldout(cct, 7) << "_sg_read_finish " << bytes_read << " bytes" << dendl;
+
   if (onfinish) {
     onfinish->finish(bytes_read);// > 0 ? bytes_read:m->get_result());
     delete onfinish;

@@ -49,8 +49,10 @@ MonClient::MonClient(CephContext *cct_) :
   state(MC_STATE_NONE),
   messenger(NULL),
   cur_con(NULL),
+  rng(getpid()),
   monc_lock("MonClient::monc_lock"),
   timer(cct_, monc_lock), finisher(cct_),
+  authorize_handler_registry(NULL),
   initialized(false),
   log_client(NULL),
   more_log_pending(false),
@@ -118,7 +120,7 @@ int MonClient::get_monmap_privately()
   ldout(cct, 10) << "have " << monmap.epoch << " fsid " << monmap.fsid << dendl;
   
   while (monmap.fsid.is_zero()) {
-    cur_mon = monmap.pick_random_mon();
+    cur_mon = _pick_random_mon();
     cur_con = messenger->get_connection(monmap.get_inst(cur_mon));
     ldout(cct, 10) << "querying mon." << cur_mon << " " << cur_con->get_peer_addr() << dendl;
     messenger->send_message(new MMonGetMap, cur_con);
@@ -267,13 +269,13 @@ int MonClient::init()
   if (r == -ENOENT) {
     // do we care?
     string method;
-    if (entity_name.get_type() == CEPH_ENTITY_TYPE_MDS ||
-	entity_name.get_type() == CEPH_ENTITY_TYPE_OSD)
+    if (cct->_conf->auth_supported.length() != 0) 
+      method = cct->_conf->auth_supported;
+    else if (entity_name.get_type() == CEPH_ENTITY_TYPE_MDS ||
+	     entity_name.get_type() == CEPH_ENTITY_TYPE_OSD)
       method = cct->_conf->auth_cluster_required;
     else
       method = cct->_conf->auth_client_required;
-    if (method.length() == 0)
-      method = cct->_conf->auth_supported;
     AuthMethodList supported(cct, method);
     if (!supported.is_supported_auth(CEPH_AUTH_CEPHX)) {
       ldout(cct, 2) << "cephx auth is not supported, ignoring absence of keyring" << dendl;
@@ -291,18 +293,17 @@ int MonClient::init()
   finisher.start();
   schedule_tick();
 
-  // seed rng so we choose a different monitor each time
-  srand(getpid());
-
   string method;
-  if (entity_name.get_type() == CEPH_ENTITY_TYPE_OSD ||
-      entity_name.get_type() == CEPH_ENTITY_TYPE_MDS ||
-      entity_name.get_type() == CEPH_ENTITY_TYPE_MON)
-    method = cct->_conf->auth_cluster_required;
-  else
-    method = cct->_conf->auth_client_required;
-  auth_supported = new AuthMethodList(cct, method.length() ? method : cct->_conf->auth_supported);
-  ldout(cct, 10) << "auth_supported " << auth_supported->get_supported_set() << dendl;
+    if (cct->_conf->auth_supported.length() != 0)
+      method = cct->_conf->auth_supported;
+    else if (entity_name.get_type() == CEPH_ENTITY_TYPE_OSD ||
+             entity_name.get_type() == CEPH_ENTITY_TYPE_MDS ||
+             entity_name.get_type() == CEPH_ENTITY_TYPE_MON)
+      method = cct->_conf->auth_cluster_required;
+    else
+      method = cct->_conf->auth_client_required;
+  auth_supported = new AuthMethodList(cct, method);
+  ldout(cct, 10) << "auth_supported " << auth_supported->get_supported_set() << " method " << method << dendl;
 
   initialized = true;
   return 0;
@@ -442,24 +443,39 @@ void MonClient::_send_mon_message(Message *m, bool force)
   }
 }
 
+string MonClient::_pick_random_mon()
+{
+  assert(monmap.size() > 0);
+  if (monmap.size() == 1) {
+    return monmap.get_name(0);
+  } else {
+    int max = monmap.size();
+    int o = -1;
+    if (!cur_mon.empty()) {
+      o = monmap.get_rank(cur_mon);
+      if (o >= 0)
+	max--;
+    }
+
+    int32_t n = rng() % max;
+    if (o >= 0 && n >= o)
+      n++;
+    return monmap.get_name(n);
+  }
+}
+
 void MonClient::_pick_new_mon()
 {
   assert(monc_lock.is_locked());
 
-  assert(monmap.size() > 0);
-  if (!cur_mon.empty() && monmap.size() > 1) {
-    // pick a _different_ mon
-    cur_mon = monmap.pick_random_mon_not(cur_mon);
-  } else {
-    cur_mon = monmap.pick_random_mon();
-  }
+  cur_mon = _pick_random_mon();
 
   if (cur_con) {
     messenger->mark_down(cur_con);
     cur_con->put();
   }
   cur_con = messenger->get_connection(monmap.get_inst(cur_mon));
-
+	
   ldout(cct, 10) << "_pick_new_mon picked mon." << cur_mon << " con " << cur_con
 		 << " addr " << cur_con->get_peer_addr()
 		 << dendl;
@@ -689,23 +705,6 @@ int MonClient::wait_auth_rotating(double timeout)
 }
 
 // ---------
-
-struct C_IsLatestMap : public Context {
-  Context *onfinish;
-  version_t newest;
-  version_t have;
-  C_IsLatestMap(Context *f, version_t h) : onfinish(f), newest(0), have(h) {}
-  void finish(int r) {
-    onfinish->complete(r == 0 ? (have != newest) : r);
-  }
-};
-
-void MonClient::is_latest_map(string map, version_t cur_ver, Context *onfinish)
-{
-  ldout(cct, 10) << "is_latest_map " << map << " current " << cur_ver << dendl;;
-  C_IsLatestMap *c = new C_IsLatestMap(onfinish, cur_ver);
-  get_version(map, &c->newest, NULL, c);
-}
 
 void MonClient::get_version(string map, version_t *newest, version_t *oldest, Context *onfinish)
 {

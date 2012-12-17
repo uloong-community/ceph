@@ -257,6 +257,7 @@ WRITE_RAW_ENCODER(ceph_osd_reply_head)
 WRITE_RAW_ENCODER(ceph_osd_op)
 WRITE_RAW_ENCODER(ceph_msg_header)
 WRITE_RAW_ENCODER(ceph_msg_footer)
+WRITE_RAW_ENCODER(ceph_msg_footer_old)
 WRITE_RAW_ENCODER(ceph_mon_subscribe_item)
 
 WRITE_RAW_ENCODER(ceph_mon_statfs)
@@ -351,6 +352,13 @@ static inline bool file_mode_is_readonly(int mode) {
 
 // dentries
 #define MAX_DENTRY_LEN 255
+
+// --
+namespace ceph {
+  class Formatter;
+}
+void dump(const ceph_file_layout& l, ceph::Formatter *f);
+void dump(const ceph_dir_layout& l, ceph::Formatter *f);
 
 
 // --

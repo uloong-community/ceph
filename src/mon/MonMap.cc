@@ -188,14 +188,16 @@ int MonMap::build_from_host_list(std::string hostlist, std::string prefix)
       addrs[i].set_port(CEPH_MON_PORT);
     string name = prefix;
     name += n;
-    add(name, addrs[i]);
+    if (!contains(addrs[i]) &&
+	!contains(name))
+      add(name, addrs[i]);
   }
   return 0;
 }
 
 void MonMap::set_initial_members(CephContext *cct,
 				 list<std::string>& initial_members,
-				 string my_name, entity_addr_t my_addr,
+				 string my_name, const entity_addr_t& my_addr,
 				 set<entity_addr_t> *removed)
 {
   // remove non-initial members
