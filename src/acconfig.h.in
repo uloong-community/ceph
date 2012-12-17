@@ -31,6 +31,9 @@
 /* linux/fiemap.h was found, fiemap ioctl will be used */
 #undef HAVE_FIEMAP_H
 
+/* Define to 1 if you have the `fuse_getgroups' function. */
+#undef HAVE_FUSE_GETGROUPS
+
 /* Define to 1 if you have the <inttypes.h> header file. */
 #undef HAVE_INTTYPES_H
 
@@ -43,6 +46,13 @@
 /* Define to 1 if you have the `boost_system-mt' library (-lboost_system-mt).
    */
 #undef HAVE_LIBBOOST_SYSTEM_MT
+
+/* Define to 1 if you have the `boost_thread' library (-lboost_thread). */
+#undef HAVE_LIBBOOST_THREAD
+
+/* Define to 1 if you have the `boost_thread-mt' library (-lboost_thread-mt).
+   */
+#undef HAVE_LIBBOOST_THREAD_MT
 
 /* Define if you have fuse */
 #undef HAVE_LIBFUSE

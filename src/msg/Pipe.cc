@@ -25,6 +25,14 @@
 #include "common/debug.h"
 #include "common/errno.h"
 
+// Below included to get encode_encrypt(); That probably should be in Crypto.h, instead
+
+#include "auth/Crypto.h"
+#include "auth/cephx/CephxProtocol.h"
+#include "auth/AuthSessionHandler.h"
+
+// Constant to limit starting sequence number to 2^31.  Nothing special about it, just a big number.  PLR
+#define SEQ_MASK  0x7fffffff 
 #define dout_subsys ceph_subsys_ms
 
 #undef dout_prefix
@@ -47,13 +55,16 @@ ostream& Pipe::_pipe_prefix(std::ostream *_dout) {
 Pipe::Pipe(SimpleMessenger *r, int st, Connection *con)
   : reader_thread(this), writer_thread(this),
     msgr(r),
+    conn_id(r->dispatch_queue.get_id()),
     sd(-1), port(0),
     peer_type(-1),
     pipe_lock("SimpleMessenger::Pipe::pipe_lock"),
     state(st),
+    session_security(NULL),
     connection_state(NULL),
-    reader_running(false), reader_joining(false), writer_running(false),
-    in_q(r->dispatch_queue.create_queue(this)),
+    reader_running(false), reader_needs_join(false),
+    writer_running(false),
+    in_q(&(r->dispatch_queue)),
     keepalive(false),
     close_on_empty(false),
     connect_seq(0), peer_global_seq(0),
@@ -65,6 +76,12 @@ Pipe::Pipe(SimpleMessenger *r, int st, Connection *con)
     connection_state = new Connection();
     connection_state->pipe = get();
   }
+
+  if (randomize_out_seq()) {
+    lsubdout(msgr->cct,ms,15) << "Pipe(): Could not get random bytes to set seq number for session reset; set seq number to " << out_seq << dendl;
+  }
+    
+
   msgr->timeout = msgr->cct->_conf->ms_tcp_read_timeout * 1000; //convert to ms
   if (msgr->timeout == 0)
     msgr->timeout = -1;
@@ -72,11 +89,11 @@ Pipe::Pipe(SimpleMessenger *r, int st, Connection *con)
 
 Pipe::~Pipe()
 {
-  in_q->put();
   assert(out_q.empty());
   assert(sent.empty());
   if (connection_state)
     connection_state->put();
+  delete session_security;
 }
 
 void Pipe::handle_ack(uint64_t seq)
@@ -102,6 +119,10 @@ void Pipe::start_reader()
 {
   assert(pipe_lock.is_locked());
   assert(!reader_running);
+  if (reader_needs_join) {
+    reader_thread.join();
+    reader_needs_join = false;
+  }
   reader_running = true;
   reader_thread.create(msgr->cct->_conf->ms_rwthread_stack_bytes);
 }
@@ -118,21 +139,18 @@ void Pipe::join_reader()
 {
   if (!reader_running)
     return;
-  assert(!reader_joining);
-  reader_joining = true;
   cond.Signal();
   pipe_lock.Unlock();
   reader_thread.join();
   pipe_lock.Lock();
-  assert(reader_joining);
-  reader_joining = false;
+  reader_needs_join = false;
 }
 
 
 void Pipe::queue_received(Message *m, int priority)
 {
   assert(pipe_lock.is_locked());
-  in_q->queue(m, priority);
+  in_q->enqueue(m, priority, conn_id);
 }
 
 
@@ -226,6 +244,7 @@ int Pipe::accept()
   bool authorizer_valid;
   uint64_t feat_missing;
   bool replaced = false;
+  CryptoKey session_key;
 
   // this should roughly mirror pseudocode at
   //  http://ceph.newdream.net/wiki/Messaging_protocol
@@ -284,14 +303,36 @@ int Pipe::accept()
       goto reply;
     }
     
-    msgr->lock.Unlock();
-    if (msgr->verify_authorizer(connection_state, peer_type,
-				connect.authorizer_protocol, authorizer, authorizer_reply, authorizer_valid) &&
-	!authorizer_valid) {
-      ldout(msgr->cct,0) << "accept bad authorizer" << dendl;
-      reply.tag = CEPH_MSGR_TAG_BADAUTHORIZER;
+    // If the server supports signing session messages, and it is configured to require the client
+    // to sign, and the client can't sign, bail out.  PLR
+
+    if ((policy.features_supported & CEPH_FEATURE_MSG_AUTH) &&
+	msgr->cct->_conf->cephx_require_signatures &&
+	!(connect.features & CEPH_FEATURE_MSG_AUTH)) {
+      ldout(msgr->cct,1) << "Client can't sign messages." << dendl;
+      reply.tag = CEPH_MSGR_TAG_FEATURES;
+      msgr->lock.Unlock();
       goto reply;
     }
+
+    msgr->lock.Unlock();
+
+    // Check the authorizer.  If not good, bail out.
+
+    if (!msgr->verify_authorizer(connection_state, peer_type, connect.authorizer_protocol, authorizer, 
+				 authorizer_reply, authorizer_valid, session_key) ||
+	!authorizer_valid) {
+      ldout(msgr->cct,0) << "accept: got bad authorizer" << dendl;
+      reply.tag = CEPH_MSGR_TAG_BADAUTHORIZER;
+      delete session_security;
+      session_security = NULL;
+      goto reply;
+    } 
+
+    // We've verified the authorizer for this pipe, so set up the session security structure.  PLR
+
+    ldout(msgr->cct,10) << "accept:  setting up session_security." << dendl;
+
     msgr->lock.Lock();
     if (msgr->dispatch_queue.stop)
       goto shutting_down;
@@ -464,15 +505,11 @@ int Pipe::accept()
     existing->connection_state->reset_pipe(this);
  
     // steal incoming queue
+    uint64_t replaced_conn_id = conn_id;
+    conn_id = existing->conn_id;
+    existing->conn_id = replaced_conn_id;
     in_seq = existing->in_seq;
     in_seq_acked = in_seq;
-    in_q->put();
-    in_q = existing->in_q;
-    in_q->lock.Lock();
-    in_q->parent = this;
-    in_q->restart_queue();
-    in_q->lock.Unlock();
-    existing->in_q = msgr->dispatch_queue.create_queue(existing);
 
     // steal outgoing queue and out_seq
     existing->requeue_sent();
@@ -504,6 +541,10 @@ int Pipe::accept()
 
   connection_state->set_features((int)reply.features & (int)connect.features);
   ldout(msgr->cct,10) << "accept features " << connection_state->get_features() << dendl;
+
+  delete session_security;
+  session_security = get_auth_session_handler(msgr->cct, connect.authorizer_protocol, session_key,
+					      connection_state->get_features());
 
   // notify
   msgr->dispatch_queue.queue_accept(connection_state);
@@ -800,13 +841,13 @@ int Pipe::connect()
         goto stop_locked;
       got_bad_auth = true;
       pipe_lock.Unlock();
+      delete authorizer;
       authorizer = msgr->get_authorizer(peer_type, true);  // try harder
       continue;
     }
     if (reply.tag == CEPH_MSGR_TAG_RESETSESSION) {
       ldout(msgr->cct,0) << "connect got RESETSESSION" << dendl;
       was_session_reset();
-      in_q->restart_queue();
       cseq = 0;
       pipe_lock.Unlock();
       continue;
@@ -841,6 +882,16 @@ int Pipe::connect()
 	goto fail_locked;
       }
 
+      // If the client supports signing session messages, and it is configured to require the server
+      // to sign, and the server can't sign, bail out.  PLR
+
+      if ((policy.features_supported & CEPH_FEATURE_MSG_AUTH) &&
+	  msgr->cct->_conf->cephx_require_signatures &&
+          !(reply.features & CEPH_FEATURE_MSG_AUTH)) {
+        ldout(msgr->cct,1) << "Server can't sign messages." << dendl;
+        goto fail_locked;
+      }
+
       if (reply.tag == CEPH_MSGR_TAG_SEQ) {
         ldout(msgr->cct,10) << "got CEPH_MSGR_TAG_SEQ, reading acked_seq and writing in_seq" << dendl;
         uint64_t newly_acked_seq = 0;
@@ -866,6 +917,19 @@ int Pipe::connect()
       ldout(msgr->cct,10) << "connect success " << connect_seq << ", lossy = " << policy.lossy
 	       << ", features " << connection_state->get_features() << dendl;
       
+
+      // If we have an authorizer, get a new AuthSessionHandler to deal with ongoing security of the
+      // connection.  PLR
+
+      delete session_security;
+      if (authorizer != NULL) {
+        session_security = get_auth_session_handler(msgr->cct, authorizer->protocol, authorizer->session_key,
+						    connection_state->get_features());
+      }  else {
+        // We have no authorizer, so we shouldn't be applying security to messages in this pipe.  PLR
+	session_security = NULL;
+      }
+
       msgr->dispatch_queue.queue_connect(connection_state);
       
       if (!reader_running) {
@@ -885,7 +949,7 @@ int Pipe::connect()
   pipe_lock.Lock();
  fail_locked:
   if (state == STATE_CONNECTING)
-    fault(true);
+    fault();
   else
     ldout(msgr->cct,3) << "connect fault, but state = " << get_state_name()
 		       << " != connecting, stopping" << dendl;
@@ -944,18 +1008,12 @@ void Pipe::discard_out_queue()
   ldout(msgr->cct,10) << "discard_queue" << dendl;
 
   for (list<Message*>::iterator p = sent.begin(); p != sent.end(); p++) {
-    if (*p < (void *) DispatchQueue::D_NUM_CODES) {
-      continue; // skip non-Message dispatch codes
-    }
     ldout(msgr->cct,20) << "  discard " << *p << dendl;
     (*p)->put();
   }
   sent.clear();
   for (map<int,list<Message*> >::iterator p = out_q.begin(); p != out_q.end(); p++)
     for (list<Message*>::iterator r = p->second.begin(); r != p->second.end(); r++) {
-      if (*r < (void *) DispatchQueue::D_NUM_CODES) {
-        continue; // skip non-Message dispatch codes
-      }
       ldout(msgr->cct,20) << "  discard " << *r << dendl;
       (*r)->put();
     }
@@ -986,7 +1044,7 @@ void Pipe::fault(bool onread)
   shutdown_socket();
 
   // lossy channel?
-  if (policy.lossy) {
+  if (policy.lossy && state != STATE_CONNECTING) {
     ldout(msgr->cct,10) << "fault on lossy channel, failing" << dendl;
 
     stop();
@@ -998,7 +1056,7 @@ void Pipe::fault(bool onread)
     unregister_pipe();
     msgr->lock.Unlock();
 
-    in_q->discard_queue();
+    in_q->discard_queue(conn_id);
     discard_out_queue();
 
     // disconnect from Connection, and mark it failed.  future messages
@@ -1042,17 +1100,36 @@ void Pipe::fault(bool onread)
   }
 }
 
+int Pipe::randomize_out_seq()
+{
+  if (connection_state->get_features() & CEPH_FEATURE_MSG_AUTH) {
+    // Set out_seq to a random value, so CRC won't be predictable.   Don't bother checking seq_error
+    // here.  We'll check it on the call.  PLR
+    int seq_error = get_random_bytes((char *)&out_seq, sizeof(out_seq));
+    out_seq &= SEQ_MASK;
+    lsubdout(msgr->cct, ms, 10) << "randomize_out_seq " << out_seq << dendl;
+    return seq_error;
+  } else {
+    // previously, seq #'s always started at 0.
+    out_seq = 0;
+    return 0;
+  }
+}
+
 void Pipe::was_session_reset()
 {
   assert(pipe_lock.is_locked());
 
   ldout(msgr->cct,10) << "was_session_reset" << dendl;
-  in_q->discard_queue();
+  in_q->discard_queue(conn_id);
   discard_out_queue();
 
   msgr->dispatch_queue.queue_remote_reset(connection_state);
 
-  out_seq = 0;
+  if (randomize_out_seq()) {
+    lsubdout(msgr->cct,ms,15) << "was_session_reset(): Could not get random bytes to set seq number for session reset; set seq number to " << out_seq << dendl;
+  }
+
   in_seq = 0;
   connect_seq = 0;
 }
@@ -1189,6 +1266,7 @@ void Pipe::reader()
  
   // reap?
   reader_running = false;
+  reader_needs_join = true;
   unlock_maybe_reap();
   ldout(msgr->cct,10) << "reader done" << dendl;
 }
@@ -1497,8 +1575,19 @@ int Pipe::read_message(Message **pm)
   }
 
   // footer
-  if (tcp_read((char*)&footer, sizeof(footer)) < 0)
-    goto out_dethrottle;
+  if (connection_state->has_feature(CEPH_FEATURE_MSG_AUTH)) {
+    if (tcp_read((char*)&footer, sizeof(footer)) < 0)
+      goto out_dethrottle;
+  } else {
+    ceph_msg_footer_old old_footer;
+    if (tcp_read((char*)&old_footer, sizeof(old_footer)) < 0)
+      goto out_dethrottle;
+    footer.front_crc = old_footer.front_crc;
+    footer.middle_crc = old_footer.middle_crc;
+    footer.data_crc = old_footer.data_crc;
+    footer.sig = 0;
+    footer.flags = old_footer.flags;
+  }
   
   aborted = (footer.flags & CEPH_MSG_FOOTER_COMPLETE) == 0;
   ldout(msgr->cct,10) << "aborted = " << aborted << dendl;
@@ -1515,6 +1604,20 @@ int Pipe::read_message(Message **pm)
   if (!message) {
     ret = -EINVAL;
     goto out_dethrottle;
+  }
+
+  //
+  //  Check the signature if one should be present.  A zero return indicates success. PLR
+  //
+
+  if (session_security == NULL) {
+    ldout(msgr->cct, 10) << "No session security set" << dendl;
+  } else {
+    if (session_security->check_message_signature(message)) {
+      ldout(msgr->cct, 0) << "Signature check failed" << dendl;
+      ret = -EINVAL;
+      goto out_dethrottle;
+    } 
   }
 
   message->set_throttler(policy.throttler);
@@ -1651,6 +1754,20 @@ int Pipe::write_message(Message *m)
   footer.flags = CEPH_MSG_FOOTER_COMPLETE;
   m->calc_header_crc();
 
+  // Now that we have all the crcs calculated, handle the digital signature for the message, if the 
+  // pipe has session security set up.  Some session security options do not actually calculate and 
+  // check the signature, but they should handle the calls to sign_message and check_signature.  PLR
+
+  if (session_security == NULL) {
+    ldout(msgr->cct, 20) << "Pipe: write_message:  session security NULL for this pipe." << dendl;
+  } else {
+    if (session_security->sign_message(m)) {
+      ldout(msgr->cct, 20) << "Failed to put signature in client message (seq # " << header.seq << "): sig = " << footer.sig << dendl;
+    } else {
+      ldout(msgr->cct, 20) << "Put signature in client message (seq # " << header.seq << "): sig = " << footer.sig << dendl;
+    }
+  }
+
   bufferlist blist = m->get_payload();
   blist.append(m->get_middle());
   blist.append(m->get_data());
@@ -1739,11 +1856,24 @@ int Pipe::write_message(Message *m)
   }
   assert(left == 0);
 
-  // send footer
-  msgvec[msg.msg_iovlen].iov_base = (void*)&footer;
-  msgvec[msg.msg_iovlen].iov_len = sizeof(footer);
-  msglen += sizeof(footer);
-  msg.msg_iovlen++;
+  // send footer; if receiver doesn't support signatures, use the old footer format
+
+  ceph_msg_footer_old old_footer;
+  if (connection_state->has_feature(CEPH_FEATURE_MSG_AUTH)) {
+    msgvec[msg.msg_iovlen].iov_base = (void*)&footer;
+    msgvec[msg.msg_iovlen].iov_len = sizeof(footer);
+    msglen += sizeof(footer);
+    msg.msg_iovlen++;
+  } else {
+    old_footer.front_crc = footer.front_crc;   
+    old_footer.middle_crc = footer.middle_crc;   
+    old_footer.data_crc = footer.data_crc;   
+    old_footer.flags = footer.flags;   
+    msgvec[msg.msg_iovlen].iov_base = (char*)&old_footer;
+    msgvec[msg.msg_iovlen].iov_len = sizeof(old_footer);
+    msglen += sizeof(old_footer);
+    msg.msg_iovlen++;
+  }
 
   // send
   if (do_sendmsg(&msg, msglen))

@@ -72,6 +72,7 @@
 #include "messages/MOSDPGBackfill.h"
 #include "messages/MOSDPGMissing.h"
 #include "messages/MBackfillReserve.h"
+#include "messages/MRecoveryReserve.h"
 
 #include "messages/MOSDAlive.h"
 
@@ -694,13 +695,13 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger,
   osd_lock("OSD::osd_lock"),
   timer(external_messenger->cct, osd_lock),
   authorize_handler_cluster_registry(new AuthAuthorizeHandlerRegistry(external_messenger->cct,
-								      cct->_conf->auth_cluster_required.length() ?
-								      cct->_conf->auth_cluster_required :
-								      cct->_conf->auth_supported)),
+								      cct->_conf->auth_supported.length() ?
+								      cct->_conf->auth_supported :
+								      cct->_conf->auth_cluster_required)),
   authorize_handler_service_registry(new AuthAuthorizeHandlerRegistry(external_messenger->cct,
-								      cct->_conf->auth_service_required.length() ?
-								      cct->_conf->auth_service_required :
-								      cct->_conf->auth_supported)),
+								      cct->_conf->auth_supported.length() ?
+								      cct->_conf->auth_supported :
+								      cct->_conf->auth_service_required)),
   cluster_messenger(internal_messenger),
   client_messenger(external_messenger),
   monc(mc),
@@ -711,7 +712,7 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger,
   dev_path(dev), journal_path(jdev),
   dispatch_running(false),
   osd_compat(get_osd_compat_set()),
-  state(STATE_BOOTING), boot_epoch(0), up_epoch(0), bind_epoch(0),
+  state(STATE_INITIALIZING), boot_epoch(0), up_epoch(0), bind_epoch(0),
   op_tp(external_messenger->cct, "OSD::op_tp", g_conf->osd_op_threads, "osd_op_threads"),
   recovery_tp(external_messenger->cct, "OSD::recovery_tp", g_conf->osd_recovery_threads, "osd_recovery_threads"),
   disk_tp(external_messenger->cct, "OSD::disk_tp", g_conf->osd_disk_threads, "osd_disk_threads"),
@@ -727,7 +728,6 @@ OSD::OSD(int id, Messenger *internal_messenger, Messenger *external_messenger,
   finished_lock("OSD::finished_lock"),
   admin_ops_hook(NULL),
   historic_ops_hook(NULL),
-  op_queue_len(0),
   op_wq(this, g_conf->osd_op_thread_timeout, &op_tp),
   peering_wq(this, g_conf->osd_op_thread_timeout, &op_tp, 200),
   map_lock("OSD::map_lock"),
@@ -901,20 +901,6 @@ int OSD::init()
   // tell monc about log_client so it will know about mon session resets
   monc->set_log_client(&clog);
 
-  osd_lock.Unlock();
-
-  r = monc->authenticate();
-  if (r < 0) {
-    monc->shutdown();
-    store->umount();
-    osd_lock.Lock(); // locker is going to unlock this on function exit
-    return r;
-  }
-
-  monc->wait_auth_rotating(30.0);
-
-  osd_lock.Lock();
-
   op_tp.start();
   recovery_tp.start();
   disk_tp.start();
@@ -925,15 +911,6 @@ int OSD::init()
 
   // tick
   timer.add_event_after(g_conf->osd_heartbeat_interval, new C_Tick(this));
-
-#if 0
-  int ret = monc->start_auth_rotating(ename, KEY_ROTATE_TIME);
-  if (ret < 0) {
-    dout(0) << "could not start rotating keys, err=" << ret << dendl;
-    return ret;
-  }
-  dout(0) << "started rotating keys" << dendl;
-#endif
 
   admin_ops_hook = new OpsFlightSocketHook(this);
   AdminSocket *admin_socket = cct->get_admin_socket();
@@ -947,6 +924,25 @@ int OSD::init()
   service.init();
   service.publish_map(osdmap);
   service.publish_superblock(superblock);
+
+  osd_lock.Unlock();
+
+  r = monc->authenticate();
+  if (r < 0) {
+    monc->shutdown();
+    store->umount();
+    osd_lock.Lock(); // locker is going to unlock this on function exit
+    return r;
+  }
+
+  while (monc->wait_auth_rotating(30.0) < 0) {
+    derr << "unable to obtain rotating service keys; retrying" << dendl;
+  }
+
+  state = STATE_BOOTING;
+  start_boot();
+
+  osd_lock.Lock();
   return 0;
 }
 
@@ -962,33 +958,33 @@ void OSD::create_logger()
   osd_plb.add_u64_counter(l_osd_op,       "op");           // client ops
   osd_plb.add_u64_counter(l_osd_op_inb,   "op_in_bytes");       // client op in bytes (writes)
   osd_plb.add_u64_counter(l_osd_op_outb,  "op_out_bytes");      // client op out bytes (reads)
-  osd_plb.add_fl_avg(l_osd_op_lat,   "op_latency");       // client op latency
+  osd_plb.add_time_avg(l_osd_op_lat,   "op_latency");       // client op latency
 
   osd_plb.add_u64_counter(l_osd_op_r,      "op_r");        // client reads
   osd_plb.add_u64_counter(l_osd_op_r_outb, "op_r_out_bytes");   // client read out bytes
-  osd_plb.add_fl_avg(l_osd_op_r_lat,  "op_r_latency");    // client read latency
+  osd_plb.add_time_avg(l_osd_op_r_lat,  "op_r_latency");    // client read latency
   osd_plb.add_u64_counter(l_osd_op_w,      "op_w");        // client writes
   osd_plb.add_u64_counter(l_osd_op_w_inb,  "op_w_in_bytes");    // client write in bytes
-  osd_plb.add_fl_avg(l_osd_op_w_rlat, "op_w_rlat");   // client write readable/applied latency
-  osd_plb.add_fl_avg(l_osd_op_w_lat,  "op_w_latency");    // client write latency
+  osd_plb.add_time_avg(l_osd_op_w_rlat, "op_w_rlat");   // client write readable/applied latency
+  osd_plb.add_time_avg(l_osd_op_w_lat,  "op_w_latency");    // client write latency
   osd_plb.add_u64_counter(l_osd_op_rw,     "op_rw");       // client rmw
   osd_plb.add_u64_counter(l_osd_op_rw_inb, "op_rw_in_bytes");   // client rmw in bytes
   osd_plb.add_u64_counter(l_osd_op_rw_outb,"op_rw_out_bytes");  // client rmw out bytes
-  osd_plb.add_fl_avg(l_osd_op_rw_rlat,"op_rw_rlat");  // client rmw readable/applied latency
-  osd_plb.add_fl_avg(l_osd_op_rw_lat, "op_rw_latency");   // client rmw latency
+  osd_plb.add_time_avg(l_osd_op_rw_rlat,"op_rw_rlat");  // client rmw readable/applied latency
+  osd_plb.add_time_avg(l_osd_op_rw_lat, "op_rw_latency");   // client rmw latency
 
   osd_plb.add_u64_counter(l_osd_sop,       "subop");         // subops
   osd_plb.add_u64_counter(l_osd_sop_inb,   "subop_in_bytes");     // subop in bytes
-  osd_plb.add_fl_avg(l_osd_sop_lat,   "subop_latency");     // subop latency
+  osd_plb.add_time_avg(l_osd_sop_lat,   "subop_latency");     // subop latency
 
   osd_plb.add_u64_counter(l_osd_sop_w,     "subop_w");          // replicated (client) writes
   osd_plb.add_u64_counter(l_osd_sop_w_inb, "subop_w_in_bytes");      // replicated write in bytes
-  osd_plb.add_fl_avg(l_osd_sop_w_lat, "subop_w_latency");      // replicated write latency
+  osd_plb.add_time_avg(l_osd_sop_w_lat, "subop_w_latency");      // replicated write latency
   osd_plb.add_u64_counter(l_osd_sop_pull,     "subop_pull");       // pull request
-  osd_plb.add_fl_avg(l_osd_sop_pull_lat, "subop_pull_latency");
+  osd_plb.add_time_avg(l_osd_sop_pull_lat, "subop_pull_latency");
   osd_plb.add_u64_counter(l_osd_sop_push,     "subop_push");       // push (write)
   osd_plb.add_u64_counter(l_osd_sop_push_inb, "subop_push_in_bytes");
-  osd_plb.add_fl_avg(l_osd_sop_push_lat, "subop_push_latency");
+  osd_plb.add_time_avg(l_osd_sop_push_lat, "subop_push_latency");
 
   osd_plb.add_u64_counter(l_osd_pull,      "pull");       // pull requests sent
   osd_plb.add_u64_counter(l_osd_push,      "push");       // push messages
@@ -999,7 +995,7 @@ void OSD::create_logger()
 
   osd_plb.add_u64_counter(l_osd_rop, "recovery_ops");       // recovery ops (started)
 
-  osd_plb.add_fl(l_osd_loadavg, "loadavg");
+  osd_plb.add_u64(l_osd_loadavg, "loadavg");
   osd_plb.add_u64(l_osd_buf, "buffer_bytes");       // total ceph::buffer bytes
 
   osd_plb.add_u64(l_osd_pg, "numpg");   // num pgs
@@ -1311,15 +1307,6 @@ PG *OSD::_create_lock_pg(
 
   t.create_collection(coll_t(pgid));
 
-  if (newly_created) {
-    /* This is weird, but all the peering code needs last_epoch_start
-     * to be less than same_interval_since. Make it so!
-     * This is easier to deal with if you remember that the PG, while
-     * now created in memory, still hasn't peered and started -- and
-     * the map epoch could change before that happens! */
-    history.last_epoch_started = history.epoch_created - 1;
-  }
-
   pg->init(role, up, acting, history, pi, &t);
 
   dout(7) << "_create_lock_pg " << *pg << dendl;
@@ -1543,6 +1530,7 @@ void OSD::build_past_intervals_parallel()
 							    p.same_interval_since,
 							    pg->info.history.last_epoch_clean,
 							    cur_map, last_map,
+							    pg->info.pgid.pool(),
 							    &pg->past_intervals,
 							    &debug);
       if (new_interval) {
@@ -1589,6 +1577,8 @@ PG *OSD::get_or_create_pg(const pg_info_t& info, pg_interval_map_t& pi,
 
   if (!_have_pg(info.pgid)) {
     // same primary?
+    if (!osdmap->have_pg_pool(info.pgid.pool()))
+      return 0;
     vector<int> up, acting;
     osdmap->pg_to_up_acting_osds(info.pgid, up, acting);
     int role = osdmap->calc_pg_role(whoami, acting, acting.size());
@@ -2017,7 +2007,7 @@ void OSD::heartbeat()
   // get CPU load avg
   double loadavgs[1];
   if (getloadavg(loadavgs, 1) == 1)
-    logger->fset(l_osd_loadavg, loadavgs[0]);
+    logger->set(l_osd_loadavg, 100 * loadavgs[0]);
 
   dout(30) << "heartbeat checking stats" << dendl;
 
@@ -2392,6 +2382,11 @@ void OSD::_maybe_boot(epoch_t oldest, epoch_t newest)
 {
   Mutex::Locker l(osd_lock);
   dout(10) << "_maybe_boot mon has osdmaps " << oldest << ".." << newest << dendl;
+
+  if (is_initializing()) {
+    dout(10) << "still initializing" << dendl;
+    return;
+  }
 
   // if our map within recent history, try to add ourselves to the osdmap.
   if (osdmap->test_flag(CEPH_OSDMAP_NOUP)) {
@@ -3055,9 +3050,10 @@ bool OSD::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool for
   return *authorizer != NULL;
 }
 
+
 bool OSD::ms_verify_authorizer(Connection *con, int peer_type,
 			       int protocol, bufferlist& authorizer_data, bufferlist& authorizer_reply,
-			       bool& isvalid)
+			       bool& isvalid, CryptoKey& session_key)
 {
   AuthAuthorizeHandler *authorize_handler = 0;
   switch (peer_type) {
@@ -3084,9 +3080,7 @@ bool OSD::ms_verify_authorizer(Connection *con, int peer_type,
   uint64_t auid = CEPH_AUTH_UID_DEFAULT;
 
   isvalid = authorize_handler->verify_authorizer(g_ceph_context, monc->rotating_secrets,
-						 authorizer_data, authorizer_reply, name, global_id, caps_info, &auid);
-
-  dout(10) << "OSD::ms_verify_authorizer name=" << name << " auid=" << auid << dendl;
+						 authorizer_data, authorizer_reply, name, global_id, caps_info, session_key, &auid);
 
   if (isvalid) {
     Session *s = (Session *)con->get_priv();
@@ -3136,12 +3130,12 @@ void OSD::do_waiters()
 
     finished_lock.Unlock();
     
-    dout(2) << "do_waiters -- start" << dendl;
+    dout(10) << "do_waiters -- start" << dendl;
     for (list<OpRequestRef>::iterator it = waiting.begin();
          it != waiting.end();
          it++)
       dispatch_op(*it);
-    dout(2) << "do_waiters -- finish" << dendl;
+    dout(10) << "do_waiters -- finish" << dendl;
   }
 }
 
@@ -3184,6 +3178,9 @@ void OSD::dispatch_op(OpRequestRef op)
 
   case MSG_OSD_BACKFILL_RESERVE:
     handle_pg_backfill_reserve(op);
+    break;
+  case MSG_OSD_RECOVERY_RESERVE:
+    handle_pg_recovery_reserve(op);
     break;
 
     // client ops
@@ -3759,31 +3756,28 @@ void OSD::check_osdmap_features()
   // current memory location, and setting or clearing bits in integer
   // fields, and we are the only writer, this is not a problem.
 
-  Messenger::Policy p = client_messenger->get_default_policy();
-  if (osdmap->crush->has_nondefault_tunables()) {
-    if (!(p.features_required & CEPH_FEATURE_CRUSH_TUNABLES)) {
-      dout(0) << "crush map has non-default tunables, requiring CRUSH_TUNABLES feature for clients" << dendl;
-      p.features_required |= CEPH_FEATURE_CRUSH_TUNABLES;
+  uint64_t mask = CEPH_FEATURES_CRUSH;
+  uint64_t features = 0;
+  if (osdmap->crush->has_nondefault_tunables())
+    features |= CEPH_FEATURE_CRUSH_TUNABLES;
+  if (osdmap->crush->has_nondefault_tunables2())
+    features |= CEPH_FEATURE_CRUSH_TUNABLES2;
+
+  {
+    Messenger::Policy p = client_messenger->get_default_policy();
+    if ((p.features_required & mask) != features) {
+      dout(0) << "crush map has features " << features
+	      << ", adjusting msgr requires for clients" << dendl;
+      p.features_required = (p.features_required & ~mask) | features;
       client_messenger->set_default_policy(p);
     }
-    if (!(cluster_messenger->get_policy(entity_name_t::TYPE_OSD).features_required &
-	  CEPH_FEATURE_CRUSH_TUNABLES)) {
-      dout(0) << "crush map has non-default tunables, requiring CRUSH_TUNABLES feature for osds" << dendl;
-      Messenger::Policy p = cluster_messenger->get_policy(entity_name_t::TYPE_OSD);
-      p.features_required |= CEPH_FEATURE_CRUSH_TUNABLES;
-      cluster_messenger->set_policy(entity_name_t::TYPE_OSD, p);
-    }
-  } else {
-    if (p.features_required & CEPH_FEATURE_CRUSH_TUNABLES) {
-      dout(0) << "crush map has default tunables, not requiring CRUSH_TUNABLES feature for clients" << dendl;
-      p.features_required &= ~CEPH_FEATURE_CRUSH_TUNABLES;
-      client_messenger->set_default_policy(p);
-    }
-    if (cluster_messenger->get_policy(entity_name_t::TYPE_OSD).features_required &
-	CEPH_FEATURE_CRUSH_TUNABLES) {
-      dout(0) << "crush map has default tunables, not requiring CRUSH_TUNABLES feature for osds" << dendl;
-      Messenger::Policy p = cluster_messenger->get_policy(entity_name_t::TYPE_OSD);
-      p.features_required &= ~CEPH_FEATURE_CRUSH_TUNABLES;
+  }
+  {
+    Messenger::Policy p = cluster_messenger->get_policy(entity_name_t::TYPE_OSD);
+    if ((p.features_required & mask) != features) {
+      dout(0) << "crush map has features " << features
+	      << ", adjusting msgr requires for osds" << dendl;
+      p.features_required = (p.features_required & ~mask) | features;
       cluster_messenger->set_policy(entity_name_t::TYPE_OSD, p);
     }
   }
@@ -4501,6 +4495,7 @@ void OSD::handle_pg_create(OpRequestRef op)
 	0, creating_pgs[pgid].acting, creating_pgs[pgid].acting,
 	history, pi,
 	*rctx.transaction);
+      pg->info.last_epoch_started = pg->info.history.last_epoch_started;
       creating_pgs.erase(pgid);
       wake_pg_waiters(pg->info.pgid);
       pg->handle_create(&rctx);
@@ -4941,6 +4936,52 @@ void OSD::handle_pg_backfill_reserve(OpRequestRef op)
   }
   pg->unlock();
 }
+
+void OSD::handle_pg_recovery_reserve(OpRequestRef op)
+{
+  MRecoveryReserve *m = static_cast<MRecoveryReserve*>(op->request);
+  assert(m->get_header().type == MSG_OSD_RECOVERY_RESERVE);
+
+  if (!require_osd_peer(op))
+    return;
+  if (!require_same_or_newer_map(op, m->query_epoch))
+    return;
+
+  PG *pg = 0;
+  if (!_have_pg(m->pgid))
+    return;
+
+  pg = _lookup_lock_pg(m->pgid);
+  if (!pg)
+    return;
+
+  if (m->type == MRecoveryReserve::REQUEST) {
+    pg->queue_peering_event(
+      PG::CephPeeringEvtRef(
+	new PG::CephPeeringEvt(
+	  m->query_epoch,
+	  m->query_epoch,
+	  PG::RequestRecovery())));
+  } else if (m->type == MRecoveryReserve::GRANT) {
+    pg->queue_peering_event(
+      PG::CephPeeringEvtRef(
+	new PG::CephPeeringEvt(
+	  m->query_epoch,
+	  m->query_epoch,
+	  PG::RemoteRecoveryReserved())));
+  } else if (m->type == MRecoveryReserve::RELEASE) {
+    pg->queue_peering_event(
+      PG::CephPeeringEvtRef(
+	new PG::CephPeeringEvt(
+	  m->query_epoch,
+	  m->query_epoch,
+	  PG::RecoveryDone())));
+  } else {
+    assert(0);
+  }
+  pg->unlock();
+}
+
 
 /** PGQuery
  * from primary to replica | stray
@@ -5392,6 +5433,14 @@ void OSD::handle_op(OpRequestRef op)
     return;
   }
 
+  if (g_conf->osd_debug_drop_op_probability > 0 &&
+      !m->get_source().is_mds()) {
+    if ((double)rand() / (double)RAND_MAX < g_conf->osd_debug_drop_op_probability) {
+      dout(0) << "handle_op DEBUG artificially dropping op " << *m << dendl;
+      return;
+    }
+  }
+
   if (m->may_write()) {
     // full?
     if (osdmap->test_flag(CEPH_OSDMAP_FULL) &&
@@ -5551,37 +5600,98 @@ bool OSD::op_is_discardable(MOSDOp *op)
 void OSD::enqueue_op(PG *pg, OpRequestRef op)
 {
   dout(15) << "enqueue_op " << op << " " << *(op->request) << dendl;
-  pg->queue_op(op);
+  op_wq.queue(make_pair(PGRef(pg), op));
 }
 
-bool OSD::OpWQ::_enqueue(PG *pg)
+void OSD::OpWQ::_enqueue(pair<PGRef, OpRequestRef> item)
 {
-  pg->get();
-  osd->op_queue.push_back(pg);
-  osd->op_queue_len++;
-  osd->logger->set(l_osd_opq, osd->op_queue_len);
-  return true;
+  unsigned priority = item.second->request->get_priority();
+  unsigned cost = item.second->request->get_data().length();
+  if (priority >= CEPH_MSG_PRIO_LOW)
+    pqueue.enqueue_strict(
+      item.second->request->get_source_inst(),
+      priority, item);
+  else
+    pqueue.enqueue(item.second->request->get_source_inst(),
+      priority, cost, item);
+  osd->logger->set(l_osd_opq, pqueue.length());
 }
 
-PG *OSD::OpWQ::_dequeue()
+void OSD::OpWQ::_enqueue_front(pair<PGRef, OpRequestRef> item)
 {
-  if (osd->op_queue.empty())
-    return NULL;
-  PG *pg = osd->op_queue.front();
-  osd->op_queue.pop_front();
-  osd->op_queue_len--;
-  osd->logger->set(l_osd_opq, osd->op_queue_len);
+  {
+    Mutex::Locker l(qlock);
+    if (pg_for_processing.count(&*(item.first))) {
+      pg_for_processing[&*(item.first)].push_front(item.second);
+      item.second = pg_for_processing[&*(item.first)].back();
+      pg_for_processing[&*(item.first)].pop_back();
+    }
+  }
+  unsigned priority = item.second->request->get_priority();
+  unsigned cost = item.second->request->get_data().length();
+  if (priority >= CEPH_MSG_PRIO_LOW)
+    pqueue.enqueue_strict_front(
+      item.second->request->get_source_inst(),
+      priority, item);
+  else
+    pqueue.enqueue_front(item.second->request->get_source_inst(),
+      priority, cost, item);
+  osd->logger->set(l_osd_opq, pqueue.length());
+}
+
+PGRef OSD::OpWQ::_dequeue()
+{
+  assert(!pqueue.empty());
+  PGRef pg;
+  {
+    Mutex::Locker l(qlock);
+    pair<PGRef, OpRequestRef> ret = pqueue.dequeue();
+    pg = ret.first;
+    pg_for_processing[&*pg].push_back(ret.second);
+  }
+  osd->logger->set(l_osd_opq, pqueue.length());
   return pg;
 }
+
+void OSD::OpWQ::_process(PGRef pg)
+{
+  pg->lock();
+  OpRequestRef op;
+  {
+    Mutex::Locker l(qlock);
+    assert(pg_for_processing.count(&*pg));
+    assert(pg_for_processing[&*pg].size());
+    op = pg_for_processing[&*pg].front();
+    pg_for_processing[&*pg].pop_front();
+    if (!(pg_for_processing[&*pg].size()))
+      pg_for_processing.erase(&*pg);
+  }
+  osd->dequeue_op(pg, op);
+  pg->unlock();
+}
+
+/*
+ * NOTE: dequeue called in worker thread, with pg lock
+ */
+void OSD::dequeue_op(PGRef pg, OpRequestRef op)
+{
+  dout(10) << "dequeue_op " << op << " " << *(op->request)
+	   << " pg " << *pg << dendl;
+  if (pg->deleting)
+    return;
+
+  op->mark_reached_pg();
+
+  pg->do_request(op);
+
+  // finish
+  dout(10) << "dequeue_op " << op << " finish" << dendl;
+}
+
 
 void OSDService::queue_for_peering(PG *pg)
 {
   peering_wq.queue(pg);
-}
-
-void OSDService::queue_for_op(PG *pg)
-{
-  op_wq.queue(pg);
 }
 
 void OSD::process_peering_events(const list<PG*> &pgs)
@@ -5620,44 +5730,6 @@ void OSD::process_peering_events(const list<PG*> &pgs)
   service.send_pg_temp();
 }
 
-/*
- * NOTE: dequeue called in worker thread, without osd_lock
- */
-void OSD::dequeue_op(PG *pg)
-{
-  OpRequestRef op;
-
-  pg->lock();
-  if (pg->deleting) {
-    pg->unlock();
-    pg->put();
-    return;
-  }
-
-  pg->lockq();
-  assert(!pg->op_queue.empty());
-  op = pg->op_queue.front();
-  pg->op_queue.pop_front();
-  pg->unlockq();
-    
-  dout(10) << "dequeue_op " << op << " " << *op->request << " pg " << *pg << dendl;
-
-  op->mark_reached_pg();
-
-  pg->do_request(op);
-
-  // unlock and put pg
-  pg->unlock();
-  pg->put();
-  
-  //#warning foo
-  //scrub_wq.queue(pg);
-
-  // finish
-  dout(10) << "dequeue_op " << op << " finish" << dendl;
-}
-
-
 // --------------------------------
 
 int OSD::init_op_flags(MOSDOp *op)
@@ -5693,8 +5765,14 @@ int OSD::init_op_flags(MOSDOp *op)
 
 	ClassHandler::ClassData *cls;
 	int r = class_handler->open_class(cname, &cls);
-	if (r)
+	if (r) {
+	  dout(10) << "class " << cname << " open got " << cpp_strerror(r) << dendl;
+	  if (r == -ENOENT)
+	    r = -EOPNOTSUPP;
+	  else
+	    r = -EIO;
 	  return r;
+	}
 	int flags = cls->get_method_flags(mname.c_str());
 	is_read = flags & CLS_METHOD_RD;
 	is_write = flags & CLS_METHOD_WR;

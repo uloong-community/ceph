@@ -14,6 +14,8 @@
 #include "librbd/ImageCtx.h"
 #include "librbd/internal.h"
 
+#include "osdc/Striper.h"
+
 namespace librbd {
 
   class AioRead;
@@ -45,18 +47,26 @@ namespace librbd {
     callback_t complete_cb;
     void *complete_arg;
     rbd_completion_t rbd_comp;
-    int pending_count;
+    int pending_count;   ///< number of requests
+    bool building;       ///< true if we are still building this completion
     int ref;
     bool released;
     ImageCtx *ictx;
     utime_t start_time;
     aio_type_t aio_type;
 
+    Striper::StripedReadResult destriper;
+    bufferlist *read_bl;
+    char *read_buf;
+    size_t read_buf_len;
+
     AioCompletion() : lock("AioCompletion::lock", true),
 		      done(false), rval(0), complete_cb(NULL),
-		      complete_arg(NULL), rbd_comp(NULL), pending_count(1),
+		      complete_arg(NULL), rbd_comp(NULL),
+		      pending_count(0), building(true),
 		      ref(1), released(false), ictx(NULL),
-		      aio_type(AIO_TYPE_NONE) {
+		      aio_type(AIO_TYPE_NONE),
+		      read_bl(NULL), read_buf(NULL), read_buf_len(0) {
     }
     ~AioCompletion() {
     }
@@ -76,15 +86,9 @@ namespace librbd {
       get();
     }
 
-    void finish_adding_requests() {
-      lock.Lock();
-      assert(pending_count);
-      int count = --pending_count;
-      if (!count) {
-	complete();
-      }
-      lock.Unlock();
-    }
+    void finalize(CephContext *cct, ssize_t rval);
+
+    void finish_adding_requests(CephContext *cct);
 
     void init_time(ImageCtx *i, aio_type_t t) {
       ictx = i;
@@ -101,11 +105,11 @@ namespace librbd {
       }
       switch (aio_type) {
       case AIO_TYPE_READ: 
-	ictx->perfcounter->finc(l_librbd_aio_rd_latency, elapsed); break;
+	ictx->perfcounter->tinc(l_librbd_aio_rd_latency, elapsed); break;
       case AIO_TYPE_WRITE:
-	ictx->perfcounter->finc(l_librbd_aio_wr_latency, elapsed); break;
+	ictx->perfcounter->tinc(l_librbd_aio_wr_latency, elapsed); break;
       case AIO_TYPE_DISCARD:
-	ictx->perfcounter->finc(l_librbd_aio_discard_latency, elapsed); break;
+	ictx->perfcounter->tinc(l_librbd_aio_discard_latency, elapsed); break;
       default:
 	lderr(ictx->cct) << "completed invalid aio_type: " << aio_type << dendl;
 	break;
@@ -155,8 +159,9 @@ namespace librbd {
 
   class C_AioRead : public Context {
   public:
-    C_AioRead(CephContext *cct, AioCompletion *completion, char *out_buf)
-      : m_cct(cct), m_completion(completion), m_req(NULL), m_out_buf(out_buf) {}
+    C_AioRead(CephContext *cct, AioCompletion *completion)
+      : m_cct(cct), m_completion(completion), m_req(NULL)
+    { }
     virtual ~C_AioRead() {}
     virtual void finish(int r);
     void set_req(AioRead *req) {
@@ -166,7 +171,6 @@ namespace librbd {
     CephContext *m_cct;
     AioCompletion *m_completion;
     AioRead *m_req;
-    char *m_out_buf;
   };
 
   class C_AioWrite : public Context {

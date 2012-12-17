@@ -4,35 +4,15 @@
 
 export DESTDIR=$(CURDIR)/debian/tmp
 
+# Enable hardening
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 DPKG_EXPORT_BUILDFLAGS = 1
 include /usr/share/dpkg/buildflags.mk
 
-CFLAGS      ?= $(shell dpkg-buildflags --get CFLAGS)
-CPPFLAGS    ?= $(shell dpkg-buildflags --get CPPFLAGS)
-LDFLAGS     ?= $(shell dpkg-buildflags --get LDFLAGS)
-CFLAGS      += $(HARDENING_CFLAGS)
-CPPFLAGS    += $(HARDENING_CFLAGS)
-LDFLAGS     += $(HARDENING_LDFLAGS)
-
-ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
-  NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
-  MAKEFLAGS += -j$(NUMJOBS)
-endif
-
-export DEB_HOST_GNU_TYPE  ?= $(shell dpkg-architecture -qDEB_HOST_GNU_TYPE)
-export DEB_BUILD_GNU_TYPE ?= $(shell dpkg-architecture -qDEB_BUILD_GNU_TYPE)
-
-# Recommended snippet for Autoconf 2.52 or later
-ifeq ($(DEB_BUILD_GNU_TYPE), $(DEB_HOST_GNU_TYPE))
-  confflags += --build $(DEB_HOST_GNU_TYPE)
-else
-  confflags += --build $(DEB_BUILD_GNU_TYPE) --host $(DEB_HOST_GNU_TYPE)
-endif
-
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
-extraopts += --with-ocf --with-rest-bench --without-fuse
+extraopts += --with-ocf --with-rest-bench
+extraopts += --enable-cephfs-java
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
@@ -54,81 +34,69 @@ ifeq ($(shell grep -c -E '^Build-Depends:(.*,)?[[:space:]]*libgoogle-perftools-d
   extraopts += --without-tcmalloc
 endif
 
-configure: configure-stamp
-configure-stamp:
-	dh_testdir
+ifeq ($(shell grep -c -E '^Build-Depends:(.*,)?[[:space:]]*libs3-dev([[:space:]]|,|$$)' debian/control),1)
+  # Use system provided libs3
+  extraopts += --with-system-libs3
+endif
+
+ifeq ($(shell grep -c -E '^Build-Depends:(.*,)?[[:space:]]*libleveldb-dev([[:space:]]|,|$$)' debian/control),1)
+  # Use system provided leveldb 
+  extraopts += --with-system-leveldb
+endif
+
+%:
+	dh $@ --with javahelper --with python2 --parallel
+
+override_dh_auto_configure:
 	./autogen.sh
-	./configure --prefix=/usr --sbindir=/sbin --localstatedir=/var \
-	  --sysconfdir=/etc --with-system-leveldb --with-system-libs3 \
-	  $(extraopts) $(confflags)
-	touch $@
+	dh_auto_configure -- --sbindir=/sbin $(extraopts)
 
-build-arch: build
-build-indep: build
-
-build: build-stamp
-build-stamp: configure-stamp
-	dh_testdir
-
-	$(MAKE)
-
+override_dh_auto_build:
+	dh_auto_build
 	cp src/init-ceph debian/ceph.init
 	cp src/init-radosgw debian/radosgw.init
 	cp src/logrotate.conf debian/ceph.logrotate
 
-	touch $@
-
-clean:
-	dh_testdir
-	dh_testroot
-	rm -f build-stamp configure-stamp
-
-	[ ! -f Makefile ] || $(MAKE) distclean
-	rm -f aclocal.m4 compile config.sub config.guess config.log depcomp \
-	  install-sh ltmain.sh missing
-	rm -f configure Makefile.in man/Makefile.in
-	rm -f py-compile
-	cd src/ && rm -f Makefile.in acconfig.h.in gtest/aclocal.m4 \
-		gtest/configure gtest/Makefile.in ocf/Makefile.in
-	cd src/gtest/build-aux/ &&  rm -f config.guess config.h.in \
-		config.sub depcomp install-sh  ltmain.sh  missing
-	rm -f src/leveldb/libleveldb.a
-
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -f aclocal.m4 compile config.sub config.guess depcomp install-sh \
+      ltmain.sh missing
+	rm -f configure Makefile.in man/Makefile.in src/Makefile.in
+	rm -f src/acconfig.h.in
 	rm -f debian/ceph.init debian/radosgw.init debian/ceph.logrotate
+	rm -f debian/*.upstart
 
-	dh_clean
-
-install: build
-	dh_testdir
-	dh_testroot
-	dh_prep
-	dh_installdirs
-
-	$(MAKE) DESTDIR=$(DESTDIR) install
+override_dh_auto_install:
+	dh_auto_install
 	sed -i "/dependency_libs/ s/'.*'/''/" `find . -name '*.la'`
 	install -D -m 644 udev/50-rbd.rules $(DESTDIR)/lib/udev/rules.d/50-rbd.rules
 
-# Add here commands to install the package into debian/testpack.
-# Build architecture-independent files here.
-binary-indep: build install
-
-# We have nothing to do by default.
-# Build architecture-dependent files here.
-binary-arch: build install
-	dh_testdir
-	dh_testroot
-	dh_installchangelogs 
-	dh_installdocs --all ChangeLog
-	dh_installexamples
-	dh_install --sourcedir=$(DESTDIR) --list-missing
-	dh_installlogrotate
+override_dh_installinit:
 	dh_installinit --no-start
-	dh_installman
-	dh_lintian
-	dh_link
+	# Install upstart configurations using dh_installinit
+	for conf in `ls -1 src/upstart/ceph*.conf | grep -v mds`; do \
+        name=`basename $$conf | cut -d . -f 1`; \
+        cp $$conf debian/ceph.$$name.upstart; \
+        dh_installinit -pceph --upstart-only --no-start --name=$$name; \
+    done
+	for conf in `ls -1 src/upstart/ceph-mds*.conf`; do \
+        name=`basename $$conf | cut -d . -f 1`; \
+        cp $$conf debian/ceph-mds.$$name.upstart; \
+        dh_installinit -pceph-mds --upstart-only --no-start --name=$$name; \
+    done
+	# Disable the radosgw upstart configurations for the time
+	# being; they conflict with the init script and don't actually
+	# work yet.
+	#for conf in `ls -1 src/upstart/radosgw*.conf`; do \
+    #    name=`basename $$conf | cut -d . -f 1`; \
+    #    cp $$conf debian/radosgw.$$name.upstart; \
+    #    dh_installinit -pradosgw --upstart-only --no-start --name=$$name; \
+    #done
 
+override_dh_strip:
 	dh_strip -pceph --dbg-package=ceph-dbg -k --exclude=libcls_
 	dh_strip -pceph-mds --dbg-package=ceph-mds-dbg
+	dh_strip -pceph-fuse --dbg-package=ceph-fuse-dbg
 	dh_strip -pceph-common --dbg-package=ceph-common-dbg
 	dh_strip -pceph-fs-common --dbg-package=ceph-fs-common-dbg
 	dh_strip -plibrados2 --dbg-package=librados2-dbg
@@ -137,16 +105,14 @@ binary-arch: build install
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
 	dh_strip -prest-bench --dbg-package=rest-bench-dbg
 	dh_strip -plibrados-dev
+	dh_strip -plibcephfs-jni --dbg-package=libcephfs-jni-dbg
 
-	dh_compress
-	dh_fixperms
-	dh_makeshlibs -X/usr/lib/rados-classes # exclude .so files in ceph package
-	dh_python2
-	dh_installdeb
-	dh_shlibdeps
-	dh_gencontrol
-	dh_md5sums
-	dh_builddeb
+override_dh_makeshlibs:
+	# exclude .so files in ceph package
+	# exclude jni libraries in libcephfs-jni
+	dh_makeshlibs -X/usr/lib/rados-classes -X/usr/lib/jni
 
-binary: binary-indep binary-arch
-.PHONY: build clean binary-indep binary-arch binary install configure
+override_dh_auto_test:
+	# Skip tests when building packages as they require
+	# python virtualenv
+	:
