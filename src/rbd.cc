@@ -46,6 +46,7 @@
 
 #include "include/rbd_types.h"
 #include "common/TextTable.h"
+#include "include/util.h"
 
 #if defined(__linux__)
 #include <linux/fs.h>
@@ -135,6 +136,11 @@ static string feature_str(uint64_t features)
 
   if (features & RBD_FEATURE_LAYERING)
     s += "layering";
+  if (features & RBD_FEATURE_STRIPINGV2) {
+    if (s.size())
+      s += ", ";
+    s += "striping";
+  }
   return s;
 }
 
@@ -194,7 +200,19 @@ static int do_list(librbd::RBD &rbd, librados::IoCtx& io_ctx, bool lflag)
     librbd::image_info_t info;
     librbd::Image im;
 
-    rbd.open(io_ctx, im, i->c_str());
+    r = rbd.open_read_only(io_ctx, im, i->c_str(), NULL);
+    // image might disappear between rbd.list() and rbd.open(); ignore
+    // that, warn about other possible errors (EPERM, say, for opening
+    // an old-format image, because you need execute permission for the
+    // class method)
+    if (r < 0) {
+      if (r != -ENOENT) {
+	cerr << "rbd: error opening " << *i << ": " << cpp_strerror(r)
+	     << std::endl;
+      }
+      // in any event, continue to next image
+      continue;
+    }
 
     // handle second-nth trips through loop
     parent.clear();
@@ -663,9 +681,10 @@ static int do_bench_write(librbd::Image& image, uint64_t io_size, uint64_t io_th
 
 struct ExportContext {
   int fd;
+  uint64_t totalsize;
   MyProgressContext pc;
 
-  ExportContext(int f) : fd(f), pc("Exporting image") {}
+  ExportContext(int f, uint64_t t) : fd(f), totalsize(t), pc("Exporting image") {}
 };
 
 static int export_read_cb(uint64_t ofs, size_t len, const char *buf, void *arg)
@@ -703,19 +722,21 @@ static int export_read_cb(uint64_t ofs, size_t len, const char *buf, void *arg)
       ret = write(fd, buf, len);
     }
   } else {		// not stdout
-    if (!buf) /* a hole */
+    if (!buf || buf_is_zero(buf, len)) {
+      /* a hole */
       return 0;
+    }
 
     ret = lseek64(fd, ofs, SEEK_SET);
     if (ret < 0)
       return -errno;
     ret = write(fd, buf, len);
+    ec->pc.update_progress(ofs, ec->totalsize);
   }
 
   if (ret < 0)
     return -errno;
 
-  cerr << "writing " << len << " bytes at ofs " << ofs << std::endl;
   return 0;
 }
 
@@ -736,7 +757,7 @@ static int do_export(librbd::Image& image, const char *path)
   if (fd < 0)
     return -errno;
 
-  ExportContext ec(fd);
+  ExportContext ec(fd, info.size);
   r = image.read_iterate(0, info.size, export_read_cb, (void *)&ec);
   if (r < 0)
     goto out;
@@ -831,16 +852,27 @@ static int do_import_from_stdin(librbd::RBD &rbd, librados::IoCtx& io_ctx,
     return r;
   }
 
-  size_t readlen;
-  off_t file_pos = 0;
+  off_t image_pos = 0;
 
-  size_t len = 1 << *order;
-  bufferptr p(len);
+  // try to fill whole imgblklen blocks for sparsification
 
-  while ((readlen = ::read(0, p.c_str(), len)) > 0) {
-    bufferlist bl;
-    bl.append(p);
-    if ((file_pos + readlen) > cur_size) {
+  size_t imgblklen = 1 << *order;
+  char *p = new char[imgblklen];
+  size_t reqlen = imgblklen;	// amount requested from read
+  ssize_t readlen;		// amount received from one read
+  size_t blklen = 0;		// amount accumulated from reads to fill blk
+
+  // loop body handles 0 return, as we may have a block to flush
+  while ((readlen = ::read(0, p + blklen, reqlen)) >= 0) {
+    blklen += readlen;
+    // if read was short, try again to fill the block before writing
+    if (readlen && ((size_t)readlen < reqlen)) {
+      reqlen -= readlen;
+      continue;
+    }
+
+    // resize output image by binary expansion as we go
+    if ((image_pos + (size_t)blklen) > cur_size) {
       cur_size *= 2;
       r = image.resize(cur_size);
       if (r < 0) {
@@ -848,19 +880,32 @@ static int do_import_from_stdin(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 	return r;
       }
     }
-    r = image.write(file_pos, readlen, bl);
-    if (r < 0) {
-      cerr << "rbd: error writing to image block" << std::endl;
-      return r;
+
+    // write as much as we got; perhaps less than imgblklen
+    bufferlist bl(blklen);
+    bl.append(p, blklen);
+    // but skip writing zeros to create sparse images
+    if (!bl.is_zero()) {
+      r = image.write(image_pos, blklen, bl);
+      if (r < 0) {
+	cerr << "rbd: error writing to image block" << cpp_strerror(r) << std::endl;
+	return r;
+      }
     }
-    file_pos += readlen;
+    // done with whole block, whether written or not 
+    image_pos += blklen;
+    // if read had returned 0, we're at EOF and should quit
+    if (readlen == 0)
+      break;
+    blklen = 0;
+    reqlen = imgblklen;
   }
-  r = image.resize(file_pos);
+  r = image.resize(image_pos);
   if (r < 0) {
     cerr << "rbd: final image resize failed" << std::endl;
     return r;
   }
-  return readlen;	// 0 or error
+  return readlen;	// 0 or -error
 }
 
 static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
@@ -1819,16 +1864,23 @@ if (!set_conf_param(v, p1, p2, p3)) { \
   }
 
   if (imgname && talk_to_cluster &&
-      (opt_cmd == OPT_RESIZE || opt_cmd == OPT_INFO ||
-       opt_cmd == OPT_SNAP_LIST || opt_cmd == OPT_SNAP_CREATE ||
+      (opt_cmd == OPT_RESIZE || opt_cmd == OPT_SNAP_CREATE ||
        opt_cmd == OPT_SNAP_ROLLBACK || opt_cmd == OPT_SNAP_REMOVE ||
-       opt_cmd == OPT_SNAP_PURGE || opt_cmd == OPT_EXPORT ||
-       opt_cmd == OPT_SNAP_PROTECT || opt_cmd == OPT_SNAP_UNPROTECT ||
-       opt_cmd == OPT_WATCH || opt_cmd == OPT_COPY ||
-       opt_cmd == OPT_FLATTEN || opt_cmd == OPT_CHILDREN ||
-       opt_cmd == OPT_LOCK_LIST || opt_cmd == OPT_LOCK_ADD ||
-       opt_cmd == OPT_LOCK_REMOVE || opt_cmd == OPT_BENCH_WRITE)) {
-    r = rbd.open(io_ctx, image, imgname);
+       opt_cmd == OPT_SNAP_PURGE || opt_cmd == OPT_SNAP_PROTECT ||
+       opt_cmd == OPT_SNAP_UNPROTECT || opt_cmd == OPT_WATCH ||
+       opt_cmd == OPT_FLATTEN || opt_cmd == OPT_LOCK_ADD ||
+       opt_cmd == OPT_LOCK_REMOVE || opt_cmd == OPT_BENCH_WRITE ||
+       opt_cmd == OPT_INFO || opt_cmd == OPT_SNAP_LIST ||
+       opt_cmd == OPT_EXPORT || opt_cmd == OPT_COPY ||
+       opt_cmd == OPT_CHILDREN || opt_cmd == OPT_LOCK_LIST)) {
+
+    if (opt_cmd == OPT_INFO || opt_cmd == OPT_SNAP_LIST ||
+	opt_cmd == OPT_EXPORT || opt_cmd == OPT_COPY ||
+	opt_cmd == OPT_CHILDREN || opt_cmd == OPT_LOCK_LIST) {
+      r = rbd.open_read_only(io_ctx, image, imgname, NULL);
+    } else {
+      r = rbd.open(io_ctx, image, imgname);
+    }
     if (r < 0) {
       cerr << "rbd: error opening image " << imgname << ": "
 	   << cpp_strerror(-r) << std::endl;
