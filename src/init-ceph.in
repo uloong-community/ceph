@@ -221,7 +221,7 @@ for name in $what; do
     cmd="$cmd -c $cur_conf"
 
     if echo $name | grep -q ^osd; then
-	get_conf osd_data "" "osd data"
+	get_conf osd_data "/var/lib/ceph/osd/ceph-$id" "osd data"
 	get_conf fs_path "$osd_data" "fs path"  # mount point defaults so osd data
         get_conf fs_devs "" "devs"
 	if [ -z "$fs_devs" ]; then
@@ -244,7 +244,7 @@ for name in $what; do
     case "$command" in
 	start)
             # Increase max_open_files, if the configuration calls for it.
-            get_conf max_open_files "0" "max open files"
+            get_conf max_open_files "8192" "max open files"
             if [ $max_open_files != "0" ]; then
                 # Note: Don't try to do math with these numbers, because POSIX shells
                 # can't do 64-bit math (natively). Just treat them as strings.
@@ -277,7 +277,7 @@ for name in $what; do
 		    # try to fallback to to old keys
 		    get_conf tmp_devs "" "btrfs devs"
 		    if [ -n "$tmp_devs" ]; then
-			fs_type = "btrfs"
+			fs_type="btrfs"
 		    else
 		        echo No filesystem type defined!
 		        exit 0
@@ -292,8 +292,12 @@ for name in $what; do
 		    fi
 
 		    if [ -z "$fs_opt" ]; then
-		        #fallback to use at least noatime
-		        fs_opt="rw,noatime"
+			if [ "$fs_type" = "xfs" ]; then
+			    fs_opt="rw,noatime,inode64"
+			else
+		            #fallback to use at least noatime
+		            fs_opt="rw,noatime"
+			fi
 		    fi
 		fi
 
@@ -336,8 +340,8 @@ for name in $what; do
 	status)
 	    if daemon_is_running $name ceph-$type $id $pid_file; then
 		get_conf asok "/var/run/ceph/ceph-$type.$id.asok" "admin socket"
-		version=`do_cmd "$BINDIR/ceph --admin-daemon $asok version 2>/dev/null" || echo unknown`
-                echo "$name: running $version"
+		echo -n "$name: running "
+		do_cmd "$BINDIR/ceph --admin-daemon $asok version 2>/dev/null" || echo unknown
             elif [ -e "$pid_file" ]; then
                 # daemon is dead, but pid file still exists
                 echo "$name: dead."

@@ -90,6 +90,7 @@ DATA = $(java_DATA)
 DISTFILES = $(DIST_COMMON) $(DIST_SOURCES) $(TEXINFOS) $(EXTRA_DIST)
 ACLOCAL = @ACLOCAL@
 AMTAR = @AMTAR@
+AM_CXXFLAGS = @AM_CXXFLAGS@
 AM_DEFAULT_VERBOSITY = @AM_DEFAULT_VERBOSITY@
 AR = @AR@
 AUTOCONF = @AUTOCONF@
@@ -104,7 +105,6 @@ CPPFLAGS = @CPPFLAGS@
 CRYPTOPP_CFLAGS = @CRYPTOPP_CFLAGS@
 CRYPTOPP_LIBS = @CRYPTOPP_LIBS@
 CRYPTO_CFLAGS = @CRYPTO_CFLAGS@
-CRYPTO_CXXFLAGS = @CRYPTO_CXXFLAGS@
 CRYPTO_LIBS = @CRYPTO_LIBS@
 CXX = @CXX@
 CXXCPP = @CXXCPP@
@@ -255,7 +255,8 @@ JAVA_SRC = \
 	java/com/ceph/fs/CephNativeLoader.java \
 	java/com/ceph/fs/CephNotMountedException.java \
 	java/com/ceph/fs/CephFileAlreadyExistsException.java \
-	java/com/ceph/fs/CephAlreadyMountedException.java
+	java/com/ceph/fs/CephAlreadyMountedException.java \
+	java/com/ceph/fs/CephNotDirectoryException.java
 
 JAVA_TEST_SRC = \
   test/com/ceph/fs/CephDoubleMountTest.java \

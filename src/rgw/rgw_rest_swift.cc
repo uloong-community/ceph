@@ -304,7 +304,10 @@ int RGWPutObj_ObjStore_SWIFT::get_params()
       suffix++;
       if (*suffix) {
         string suffix_str(suffix);
-        s->generic_attrs[RGW_ATTR_CONTENT_TYPE] = rgw_find_mime_by_ext(suffix_str);
+	const char *mime = rgw_find_mime_by_ext(suffix_str);
+	if (mime) {
+          s->generic_attrs[RGW_ATTR_CONTENT_TYPE] = mime;
+	}
       }
     }
   }
@@ -612,6 +615,13 @@ RGWOp *RGWHandler_ObjStore_Obj_SWIFT::op_copy()
 
 int RGWHandler_ObjStore_SWIFT::authorize()
 {
+  if (!s->os_auth_token) {
+    /* anonymous access */
+    rgw_get_anon_user(s->user);
+    s->perm_mask = RGW_PERM_FULL_CONTROL;
+    return 0;
+  }
+
   bool authorized = rgw_swift->verify_swift_token(store, s);
   if (!authorized)
     return -EPERM;

@@ -192,7 +192,7 @@ public:
   int put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mtime,
                    map<std::string, bufferlist>& attrs, RGWObjCategory category, int flags,
                    map<std::string, bufferlist>* rmattrs, const bufferlist *data,
-                   RGWObjManifest *manifest, const string *ptag);
+                   RGWObjManifest *manifest, const string *ptag, list<string> *remove_objs);
 
   int put_obj_data(void *ctx, rgw_obj& obj, const char *data,
               off_t ofs, size_t len, bool exclusive);
@@ -265,6 +265,11 @@ int RGWCache<T>::get_obj(void *ctx, void **handle, rgw_obj& obj, bufferlist& obl
       info.status = r;
       cache.put(name, info);
     }
+    return r;
+  }
+
+  if (obl.length() == end + 1) {
+    /* in this case, most likely object contains more data, we can't cache it */
     return r;
   }
 
@@ -347,7 +352,7 @@ template <class T>
 int RGWCache<T>::put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mtime,
                               map<std::string, bufferlist>& attrs, RGWObjCategory category, int flags,
                               map<std::string, bufferlist>* rmattrs, const bufferlist *data,
-                              RGWObjManifest *manifest, const string *ptag)
+                              RGWObjManifest *manifest, const string *ptag, list<string> *remove_objs)
 {
   rgw_bucket bucket;
   string oid;
@@ -364,7 +369,7 @@ int RGWCache<T>::put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mt
       info.flags |= CACHE_FLAG_DATA;
     }
   }
-  int ret = T::put_obj_meta(ctx, obj, size, mtime, attrs, category, flags, rmattrs, data, manifest, ptag);
+  int ret = T::put_obj_meta(ctx, obj, size, mtime, attrs, category, flags, rmattrs, data, manifest, ptag, remove_objs);
   if (cacheable) {
     string name = normal_name(bucket, oid);
     if (ret >= 0) {

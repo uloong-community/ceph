@@ -74,6 +74,9 @@ performance, reliability, and scalability.
 Summary:	Ceph fuse-based client
 Group:		System Environment/Base
 Requires:	%{name}
+Requires:	fuse-libs
+Requires:	libstdc++
+Requires:	libuuid
 BuildRequires:	fuse-devel
 %description fuse
 FUSE based client for Ceph distributed network file system
@@ -166,8 +169,46 @@ Requires:	libcephfs1 = %{version}-%{release}
 This package contains Python libraries for interacting with Cephs RADOS
 object storage.
 
-# Enable building of debug package on distributions that don't automatically
-# build it.
+%package -n rest-bench
+Summary:	RESTful benchmark
+Group:		System Environment/Libraries
+License:	LGPL-2.0
+Requires:	librados2 = %{version}-%{release}
+Requires:	librbd1 = %{version}-%{release}
+Requires:	libcephfs1 = %{version}-%{release}
+%description -n rest-bench
+RESTful bencher that can be used to benchmark radosgw performance.
+
+%package -n ceph-test
+Summary:	Ceph benchmarks and test tools
+Group:		System Environment/Libraries
+License:	LGPL-2.0
+Requires:	librados2 = %{version}-%{release}
+Requires:	librbd1 = %{version}-%{release}
+Requires:	libcephfs1 = %{version}-%{release}
+%description -n ceph-test
+This package contains Ceph benchmarks and test tools.
+
+%package -n libcephfs-jni
+Summary:	Java Native Interface library for CephFS Java bindings.
+Group:		System Environment/Libraries
+License:	LGPL-2.0
+Requires:	java
+Requires:	libcephfs1 = %{version}-%{release}
+BuildRequires:  java-devel
+%description -n libcephfs-jni
+This package contains the Java Native Interface library for CephFS Java
+bindings.
+
+%package -n libcephfs-java
+Summary:	Java libraries for the Ceph File System.
+Group:		System Environment/Libraries
+License:	LGPL-2.0
+Requires:	java
+Requires:	libcephfs-jni = %{version}-%{release}-
+BuildRequires:  java-devel
+%description -n libcephfs-java
+This package contains the Java libraries for the Ceph File System.
 
 %if (0%{?centos} || 0%{?opensuse} || 0%{?suse_version})
 %debug_package
@@ -180,6 +221,11 @@ object storage.
 %setup -q
 
 %build
+# Find jni.h
+for i in /usr/{lib64,lib}/jvm/java/include{,/linux}; do
+    [ -d $i ] && java_inc="$java_inc -I$i"
+done
+
 ./autogen.sh
 MY_CONF_OPT=""
 
@@ -189,7 +235,8 @@ export RPM_OPT_FLAGS=`echo $RPM_OPT_FLAGS | sed -e 's/i386/i486/'`
 
 # be explicit about --with/without-tcmalloc because the
 # autoconf default differs from what's needed for rpm
-%{configure}	--prefix=/usr \
+%{configure}	CPPFLAGS="$java_inc" \
+		--prefix=/usr \
 		--sbindir=/sbin \
 		--localstatedir=/var \
 		--sysconfdir=/etc \
@@ -197,6 +244,9 @@ export RPM_OPT_FLAGS=`echo $RPM_OPT_FLAGS | sed -e 's/i386/i486/'`
 		--without-hadoop \
 		--with-nss \
 		--without-cryptopp \
+		--with-rest-bench \
+		--with-debug \
+		--enable-cephfs-java \
 		$MY_CONF_OPT \
 		%{?_with_ocf} \
 		%{?with_tcmalloc:--with-tcmalloc} %{!?with_tcmalloc:--without-tcmalloc} \
@@ -227,6 +277,13 @@ mkdir -p $RPM_BUILD_ROOT%{_localstatedir}/lib/ceph/tmp/
 mkdir -p $RPM_BUILD_ROOT%{_localstatedir}/log/ceph/
 mkdir -p $RPM_BUILD_ROOT%{_localstatedir}/run/ceph/
 mkdir -p $RPM_BUILD_ROOT%{_sysconfdir}/ceph/
+
+#  Relocate java packages to expected locations in buildroot.
+mkdir -p $RPM_BUILD_ROOT/usr/lib/jni
+mv $RPM_BUILD_ROOT/usr/lib64/libcephfs_jni.so* $RPM_BUILD_ROOT/usr/lib/jni/.
+mkdir -p $RPM_BUILD_ROOT/usr/share/java
+mv $RPM_BUILD_ROOT/usr/lib64/libcephfs.jar  $RPM_BUILD_ROOT/usr/share/java/.
+mv $RPM_BUILD_ROOT/usr/lib64/libcephfs-test.jar $RPM_BUILD_ROOT/usr/share/java/.
 
 %clean
 rm -rf $RPM_BUILD_ROOT
@@ -334,6 +391,7 @@ fi
 %defattr(-,root,root,-)
 %{_bindir}/ceph-fuse
 %{_mandir}/man8/ceph-fuse.8*
+/sbin/mount.fuse.ceph
 
 #################################################################################
 %files devel
@@ -427,5 +485,83 @@ fi
 %defattr(-,root,root,-)
 %{python_sitelib}/rados.py*
 %{python_sitelib}/rbd.py*
+
+#################################################################################
+%files -n rest-bench
+%defattr(-,root,root,-)
+%{_bindir}/rest-bench
+
+#################################################################################
+%files -n ceph-test
+%defattr(-,root,root,-)
+%{_bindir}/bench_log
+%{_bindir}/dupstore
+%{_bindir}/kvstorebench
+%{_bindir}/multi_stress_watch
+%{_bindir}/omapbench
+%{_bindir}/psim
+%{_bindir}/radosacl
+%{_bindir}/rest-bench
+%{_bindir}/rgw_jsonparser
+%{_bindir}/rgw_multiparser
+%{_bindir}/scratchtool
+%{_bindir}/scratchtoolpp
+%{_bindir}/smalliobench
+%{_bindir}/smalliobenchdumb
+%{_bindir}/smalliobenchfs
+%{_bindir}/streamtest
+%{_bindir}/test_cfuse_cache_invalidate
+%{_bindir}/test_cls_lock
+%{_bindir}/test_cls_rbd
+%{_bindir}/test_cls_refcount
+%{_bindir}/test_cls_rgw
+%{_bindir}/test_filejournal
+%{_bindir}/test_filestore
+%{_bindir}/test_filestore_idempotent
+%{_bindir}/test_filestore_idempotent_sequence
+%{_bindir}/test_filestore_workloadgen
+%{_bindir}/test_ioctls
+%{_bindir}/test_keyvaluedb_atomicity
+%{_bindir}/test_keyvaluedb_iterators
+%{_bindir}/test_libcephfs
+%{_bindir}/test_librbd
+%{_bindir}/test_librbd_fsx
+%{_bindir}/test_mon_workloadgen
+%{_bindir}/test_mutate
+%{_bindir}/test_object_map
+%{_bindir}/test_objectcacher_stress
+%{_bindir}/test_rados_api_aio
+%{_bindir}/test_rados_api_cls
+%{_bindir}/test_rados_api_io
+%{_bindir}/test_rados_api_list
+%{_bindir}/test_rados_api_misc
+%{_bindir}/test_rados_api_pool
+%{_bindir}/test_rados_api_snapshots
+%{_bindir}/test_rados_api_stat
+%{_bindir}/test_rados_api_watch_notify
+%{_bindir}/test_rewrite_latency
+%{_bindir}/test_stress_watch
+%{_bindir}/test_trans
+%{_bindir}/testcrypto
+%{_bindir}/testkeys
+%{_bindir}/testmsgr
+%{_bindir}/testrados
+%{_bindir}/testrados_delete_pools_parallel
+%{_bindir}/testrados_list_parallel
+%{_bindir}/testrados_open_pools_parallel
+%{_bindir}/testrados_watch_notify
+%{_bindir}/testsignal_handlers
+%{_bindir}/testtimers
+%{_bindir}/tpbench
+%{_bindir}/xattr_bench
+
+%files -n libcephfs-jni
+%defattr(-,root,root,-)
+/usr/lib/jni/libcephfs_jni.so*
+
+%files -n libcephfs-java
+%defattr(-,root,root,-)
+/usr/share/java/libcephfs.jar
+/usr/share/java/libcephfs-test.jar
 
 %changelog

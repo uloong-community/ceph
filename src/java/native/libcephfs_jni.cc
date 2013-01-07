@@ -25,7 +25,7 @@
 #include <fcntl.h>
 #include <jni.h>
 
-#include <cephfs/libcephfs.h>
+#include "include/cephfs/libcephfs.h"
 #include "common/dout.h"
 
 #define dout_subsys ceph_subsys_javaclient
@@ -38,6 +38,7 @@
 #define CEPH_NOTMOUNTED_CP "com/ceph/fs/CephNotMountedException"
 #define CEPH_FILEEXISTS_CP "com/ceph/fs/CephFileAlreadyExistsException"
 #define CEPH_ALREADYMOUNTED_CP "com/ceph/fs/CephAlreadyMountedException"
+#define CEPH_NOTDIR_CP "com/ceph/fs/CephNotDirectoryException"
 
 /*
  * Flags to open(). must be synchronized with CephMount.java
@@ -200,6 +201,11 @@ static void cephThrowFileExists(JNIEnv *env, const char *msg)
   THROW(env, CEPH_FILEEXISTS_CP, msg);
 }
 
+static void cephThrowNotDir(JNIEnv *env, const char *msg)
+{
+  THROW(env, CEPH_NOTDIR_CP, msg);
+}
+
 static void handle_error(JNIEnv *env, int rc)
 {
   switch (rc) {
@@ -208,6 +214,9 @@ static void handle_error(JNIEnv *env, int rc)
     return;
   case -EEXIST:
     cephThrowFileExists(env, "");
+    return;
+  case -ENOTDIR:
+    cephThrowNotDir(env, "");
     return;
   default:
     break;
@@ -2369,84 +2378,6 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1file_1repli
 	ldout(cct, 10) << "jni: get_file_replication: exit ret " << ret << dendl;
 
   if (ret < 0)
-    handle_error(env, ret);
-
-	return ret;
-}
-
-/*
- * Class:     com_ceph_fs_CephMount
- * Method:    native_ceph_set_default_file_stripe_unit
- * Signature: (JI)I
- */
-JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1set_1default_1file_1stripe_1unit
-	(JNIEnv *env, jclass clz, jlong j_mntp, jint j_stripe_unit)
-{
-	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
-	CephContext *cct = ceph_get_mount_context(cmount);
-	int ret;
-
-	CHECK_MOUNTED(cmount, -1);
-
-	ldout(cct, 10) << "jni: set_default_file_stripe_unit: " << (int)j_stripe_unit << dendl;
-
-	ret = ceph_set_default_file_stripe_unit(cmount, (int)j_stripe_unit);
-
-	ldout(cct, 10) << "jni: set_default_file_stripe_unit: exit ret " << ret << dendl;
-
-  if (ret)
-    handle_error(env, ret);
-
-	return ret;
-}
-
-/*
- * Class:     com_ceph_fs_CephMount
- * Method:    native_ceph_set_default_file_stripe_count
- * Signature: (JI)I
- */
-JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1set_1default_1file_1stripe_1count
-	(JNIEnv *env, jclass clz, jlong j_mntp, jint j_stripe_count)
-{
-	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
-	CephContext *cct = ceph_get_mount_context(cmount);
-	int ret;
-
-	CHECK_MOUNTED(cmount, -1);
-
-	ldout(cct, 10) << "jni: set_default_file_stripe_count: " << (int)j_stripe_count << dendl;
-
-	ret = ceph_set_default_file_stripe_count(cmount, (int)j_stripe_count);
-
-	ldout(cct, 10) << "jni: set_default_file_stripe_count: exit ret " << ret << dendl;
-
-  if (ret)
-    handle_error(env, ret);
-
-	return ret;
-}
-
-/*
- * Class:     com_ceph_fs_CephMount
- * Method:    native_ceph_set_default_object_size
- * Signature: (JI)I
- */
-JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1set_1default_1object_1size
-	(JNIEnv *env, jclass clz, jlong j_mntp, jint j_object_size)
-{
-	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
-	CephContext *cct = ceph_get_mount_context(cmount);
-	int ret;
-
-	CHECK_MOUNTED(cmount, -1);
-
-	ldout(cct, 10) << "jni: set_default_object_size: " << (int)j_object_size << dendl;
-
-	ret = ceph_set_default_object_size(cmount, (int)j_object_size);
-
-	ldout(cct, 10) << "jni: set_default_object_size: exit ret " << ret << dendl;
-
-  if (ret)
     handle_error(env, ret);
 
 	return ret;

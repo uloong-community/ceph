@@ -18,6 +18,7 @@
 
 #include "librbd/internal.h"
 #include "librbd/parent_types.h"
+#include "include/util.h"
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
@@ -80,7 +81,7 @@ namespace librbd {
   }
 
   void init_rbd_header(struct rbd_obj_header_ondisk& ondisk,
-		       uint64_t size, int *order, uint64_t bid)
+		       uint64_t size, int order, uint64_t bid)
   {
     uint32_t hi = bid >> 32;
     uint32_t lo = bid & 0xFFFFFFFF;
@@ -96,7 +97,7 @@ namespace librbd {
 	     hi, lo, extra);
 
     ondisk.image_size = size;
-    ondisk.options.order = *order;
+    ondisk.options.order = order;
     ondisk.options.crypt_type = RBD_CRYPT_NONE;
     ondisk.options.comp_type = RBD_COMP_NONE;
     ondisk.snap_seq = 0;
@@ -423,6 +424,9 @@ namespace librbd {
   {
     ldout(ictx->cct, 20) << "snap_create " << ictx << " " << snap_name << dendl;
 
+    if (ictx->read_only)
+      return -EROFS;
+
     int r = ictx_check(ictx);
     if (r < 0)
       return r;
@@ -463,6 +467,9 @@ namespace librbd {
   int snap_remove(ImageCtx *ictx, const char *snap_name)
   {
     ldout(ictx->cct, 20) << "snap_remove " << ictx << " " << snap_name << dendl;
+
+    if (ictx->read_only)
+      return -EROFS;
 
     int r = ictx_check(ictx);
     if (r < 0)
@@ -515,6 +522,9 @@ namespace librbd {
     ldout(ictx->cct, 20) << "snap_protect " << ictx << " " << snap_name
 			 << dendl;
 
+    if (ictx->read_only)
+      return -EROFS;
+
     int r = ictx_check(ictx);
     if (r < 0)
       return r;
@@ -554,6 +564,9 @@ namespace librbd {
   {
     ldout(ictx->cct, 20) << "snap_unprotect " << ictx << " " << snap_name
 			 << dendl;
+
+    if (ictx->read_only)
+      return -EROFS;
 
     int r = ictx_check(ictx);
     if (r < 0)
@@ -652,6 +665,127 @@ reprotect_and_return_err:
     return ictx->is_snap_protected(snap_name, is_protected);
   }
 
+  int create_v1(IoCtx& io_ctx, const char *imgname, uint64_t bid,
+		uint64_t size, int order)
+  {
+    CephContext *cct = (CephContext *)io_ctx.cct();
+    ldout(cct, 2) << "adding rbd image to directory..." << dendl;
+    int r = tmap_set(io_ctx, imgname);
+    if (r < 0) {
+      lderr(cct) << "error adding image to directory: " << cpp_strerror(r)
+		 << dendl;
+      return r;
+    }
+
+    ldout(cct, 2) << "creating rbd image..." << dendl;
+    struct rbd_obj_header_ondisk header;
+    init_rbd_header(header, size, order, bid);
+
+    bufferlist bl;
+    bl.append((const char *)&header, sizeof(header));
+
+    string header_oid = old_header_name(imgname);
+    r = io_ctx.write(header_oid, bl, bl.length(), 0);
+    if (r < 0) {
+      lderr(cct) << "Error writing image header: " << cpp_strerror(r)
+		 << dendl;
+      int remove_r = tmap_rm(io_ctx, imgname);
+      if (remove_r < 0) {
+	lderr(cct) << "Could not remove image from directory after "
+		   << "header creation failed: "
+		   << cpp_strerror(r) << dendl;
+      }
+      return r;
+    }
+
+    ldout(cct, 2) << "done." << dendl;
+    return 0;
+  }
+
+  int create_v2(IoCtx& io_ctx, const char *imgname, uint64_t bid, uint64_t size,
+		int order, uint64_t features, uint64_t stripe_unit,
+		uint64_t stripe_count)
+  {
+    ostringstream bid_ss;
+    uint32_t extra;
+    string id, id_obj, header_oid;
+    int remove_r;
+    ostringstream oss;
+    CephContext *cct = (CephContext *)io_ctx.cct();
+
+    id_obj = id_obj_name(imgname);
+
+    int r = io_ctx.create(id_obj, true);
+    if (r < 0) {
+      lderr(cct) << "error creating rbd id object: " << cpp_strerror(r)
+		 << dendl;
+      return r;
+    }
+
+    extra = rand() % 0xFFFFFFFF;
+    bid_ss << std::hex << bid << std::hex << extra;
+    id = bid_ss.str();
+    r = cls_client::set_id(&io_ctx, id_obj, id);
+    if (r < 0) {
+      lderr(cct) << "error setting image id: " << cpp_strerror(r) << dendl;
+      goto err_remove_id;
+    }
+
+    ldout(cct, 2) << "adding rbd image to directory..." << dendl;
+    r = cls_client::dir_add_image(&io_ctx, RBD_DIRECTORY, imgname, id);
+    if (r < 0) {
+      lderr(cct) << "error adding image to directory: " << cpp_strerror(r)
+		 << dendl;
+      goto err_remove_id;
+    }
+
+    oss << RBD_DATA_PREFIX << id;
+    header_oid = header_name(id);
+    r = cls_client::create_image(&io_ctx, header_oid, size, order,
+				 features, oss.str());
+    if (r < 0) {
+      lderr(cct) << "error writing header: " << cpp_strerror(r) << dendl;
+      goto err_remove_from_dir;
+    }
+
+    if ((stripe_unit || stripe_count) &&
+	(stripe_count != 1 || stripe_unit != (1ull << order))) {
+      r = cls_client::set_stripe_unit_count(&io_ctx, header_oid,
+					    stripe_unit, stripe_count);
+      if (r < 0) {
+	lderr(cct) << "error setting striping parameters: "
+		   << cpp_strerror(r) << dendl;
+	goto err_remove_header;
+      }
+    }
+
+    ldout(cct, 2) << "done." << dendl;
+    return 0;
+
+  err_remove_header:
+    remove_r = io_ctx.remove(header_oid);
+    if (remove_r < 0) {
+      lderr(cct) << "error cleaning up image header after creation failed: "
+		 << dendl;
+    }
+  err_remove_from_dir:
+    remove_r = cls_client::dir_remove_image(&io_ctx, RBD_DIRECTORY,
+					    imgname, id);
+    if (remove_r < 0) {
+      lderr(cct) << "error cleaning up image from rbd_directory object "
+		 << "after creation failed: " << cpp_strerror(remove_r)
+		 << dendl;
+    }
+  err_remove_id:
+    remove_r = io_ctx.remove(id_obj);
+    if (remove_r < 0) {
+      lderr(cct) << "error cleaning up id object after creation failed: "
+		 << cpp_strerror(remove_r) << dendl;
+    }
+
+    return r;
+  }
+
   int create(IoCtx& io_ctx, const char *imgname, uint64_t size,
 	     bool old_format, uint64_t features, int *order,
 	     uint64_t stripe_unit, uint64_t stripe_count)
@@ -714,68 +848,11 @@ reprotect_and_return_err:
       if (stripe_count && stripe_count != 1)
 	return -EINVAL;
 
-      ldout(cct, 2) << "adding rbd image to directory..." << dendl;
-      r = tmap_set(io_ctx, imgname);
-      if (r < 0) {
-	lderr(cct) << "error adding image to directory: " << cpp_strerror(r)
-		   << dendl;
-	return r;
-      }
-
-      ldout(cct, 2) << "creating rbd image..." << dendl;
-      struct rbd_obj_header_ondisk header;
-      init_rbd_header(header, size, order, bid);
-
-      bufferlist bl;
-      bl.append((const char *)&header, sizeof(header));
-
-      string header_oid = old_header_name(imgname);
-      r = io_ctx.write(header_oid, bl, bl.length(), 0);
+      return create_v1(io_ctx, imgname, bid, size, *order);
     } else {
-      string id_obj = id_obj_name(imgname);
-      r = io_ctx.create(id_obj, true);
-      if (r < 0) {
-	lderr(cct) << "error creating rbd id object: " << cpp_strerror(r)
-		   << dendl;
-	return r;
-      }
-
-      ostringstream bid_ss;
-      uint32_t extra = rand() % 0xFFFFFFFF;
-      bid_ss << std::hex << bid << std::hex << extra;
-      string id = bid_ss.str();
-      r = cls_client::set_id(&io_ctx, id_obj, id);
-      if (r < 0) {
-	lderr(cct) << "error setting image id: " << cpp_strerror(r) << dendl;
-	return r;
-      }
-
-      ldout(cct, 2) << "adding rbd image to directory..." << dendl;
-      r = cls_client::dir_add_image(&io_ctx, RBD_DIRECTORY, imgname, id);
-      if (r < 0) {
-	lderr(cct) << "error adding image to directory: " << cpp_strerror(r)
-		   << dendl;
-	return r;
-      }
-
-      ostringstream oss;
-      oss << RBD_DATA_PREFIX << id;
-      r = cls_client::create_image(&io_ctx, header_name(id), size, *order,
-				   features, oss.str());
-      if (r == 0 &&
-	  (stripe_unit || stripe_count) &&
-	  (stripe_count != 1 || stripe_unit != (1ull<<*order))) {
-	r = cls_client::set_stripe_unit_count(&io_ctx, header_name(id), stripe_unit, stripe_count);
-      }
+      return create_v2(io_ctx, imgname, bid, size, *order, features,
+		       stripe_unit, stripe_count);
     }
-
-    if (r < 0) {
-      lderr(cct) << "error writing header: " << cpp_strerror(r) << dendl;
-      return r;
-    }
-
-    ldout(cct, 2) << "done." << dendl;
-    return 0;
   }
 
   /*
@@ -820,8 +897,8 @@ reprotect_and_return_err:
     librbd::NoOpProgressContext no_op;
     ImageCtx *c_imctx = NULL;
     // make sure parent snapshot exists
-    ImageCtx *p_imctx = new ImageCtx(p_name, "", p_snap_name, p_ioctx);
-    r = open_image(p_imctx, true);
+    ImageCtx *p_imctx = new ImageCtx(p_name, "", p_snap_name, p_ioctx, true);
+    r = open_image(p_imctx);
     if (r < 0) {
       lderr(cct) << "error opening parent image: "
 		 << cpp_strerror(-r) << dendl;
@@ -867,8 +944,8 @@ reprotect_and_return_err:
       goto err_close_parent;
     }
 
-    c_imctx = new ImageCtx(c_name, "", NULL, c_ioctx);
-    r = open_image(c_imctx, true);
+    c_imctx = new ImageCtx(c_name, "", NULL, c_ioctx, false);
+    r = open_image(c_imctx);
     if (r < 0) {
       lderr(cct) << "Error opening new image: " << cpp_strerror(r) << dendl;
       goto err_remove;
@@ -886,10 +963,15 @@ reprotect_and_return_err:
       goto err_close_child;
     }
 
-    p_imctx->snap_lock.Lock();
-    r = p_imctx->is_snap_protected(p_imctx->snap_name, &snap_protected);
-    p_imctx->snap_lock.Unlock();
+    p_imctx->md_lock.Lock();
+    r = ictx_refresh(p_imctx);
+    p_imctx->md_lock.Unlock();
 
+    if (r == 0) {
+      p_imctx->snap_lock.Lock();
+      r = p_imctx->is_snap_protected(p_imctx->snap_name, &snap_protected);
+      p_imctx->snap_lock.Unlock();
+    }
     if (r < 0 || !snap_protected) {
       // we lost the race with unprotect
       r = -EINVAL;
@@ -1115,8 +1197,8 @@ reprotect_and_return_err:
 
     // since we don't know the image and snapshot name, set their ids and
     // reset the snap_name and snap_exists fields after we read the header
-    ictx->parent = new ImageCtx("", parent_image_id, NULL, p_ioctx);
-    r = open_image(ictx->parent, false);
+    ictx->parent = new ImageCtx("", parent_image_id, NULL, p_ioctx, true);
+    r = open_image(ictx->parent);
     if (r < 0) {
       lderr(ictx->cct) << "error opening parent image: " << cpp_strerror(r)
 		       << dendl;
@@ -1208,8 +1290,8 @@ reprotect_and_return_err:
     string id;
     bool old_format = false;
     bool unknown_format = true;
-    ImageCtx *ictx = new ImageCtx(imgname, "", NULL, io_ctx);
-    int r = open_image(ictx, true);
+    ImageCtx *ictx = new ImageCtx(imgname, "", NULL, io_ctx, false);
+    int r = open_image(ictx);
     if (r < 0) {
       ldout(cct, 2) << "error opening image: " << cpp_strerror(-r) << dendl;
     } else {
@@ -1336,6 +1418,9 @@ reprotect_and_return_err:
     CephContext *cct = ictx->cct;
     ldout(cct, 20) << "resize " << ictx << " " << ictx->size << " -> "
 		   << size << dendl;
+
+    if (ictx->read_only)
+      return -EROFS;
 
     int r = ictx_check(ictx);
     if (r < 0)
@@ -1657,7 +1742,7 @@ reprotect_and_return_err:
     if (!ictx->snap_exists)
       return -ENOENT;
 
-    if (ictx->snap_id != CEPH_NOSNAP)
+    if (ictx->snap_id != CEPH_NOSNAP || ictx->read_only)
       return -EROFS;
 
     snap_t snap_id = ictx->get_snap_id(snap_name);
@@ -1742,15 +1827,16 @@ reprotect_and_return_err:
       return r;
     }
 
-    ImageCtx *dest = new librbd::ImageCtx(destname, "", NULL, dest_md_ctx);
-    r = open_image(dest, true);
+    ImageCtx *dest = new librbd::ImageCtx(destname, "", NULL,
+					  dest_md_ctx, false);
+    r = open_image(dest);
     if (r < 0) {
       lderr(cct) << "failed to read newly created header" << dendl;
       return r;
     }
 
     r = copy(src, dest, prog_ctx);
-    close_image(dest);    
+    close_image(dest);
     return r;
   }
 
@@ -1818,7 +1904,7 @@ reprotect_and_return_err:
     return _snap_set(ictx, snap_name);
   }
 
-  int open_image(ImageCtx *ictx, bool watch)
+  int open_image(ImageCtx *ictx)
   {
     ldout(ictx->cct, 20) << "open_image: ictx = " << ictx
 			 << " name = '" << ictx->name
@@ -1837,7 +1923,7 @@ reprotect_and_return_err:
 
     _snap_set(ictx, ictx->snap_name.c_str());
 
-    if (watch) {
+    if (!ictx->read_only) {
       r = ictx->register_watch();
       if (r < 0) {
 	lderr(ictx->cct) << "error registering a watch: " << cpp_strerror(r)
@@ -1869,29 +1955,14 @@ reprotect_and_return_err:
     delete ictx;
   }
 
-  // test if an entire buf is zero in 8-byte chunks
-  static bool buf_is_zero(char *buf, size_t len)
-  {
-    size_t ofs;
-    int chunk = sizeof(uint64_t);
-
-    for (ofs = 0; ofs < len; ofs += sizeof(uint64_t)) {
-      if (*(uint64_t *)(buf + ofs) != 0) {
-	return false;
-      }
-    }
-    for (ofs = (len / chunk) * chunk; ofs < len; ofs++) {
-      if (buf[ofs] != '\0') {
-	return false;
-      }
-    }
-    return true;
-  }
-
   // 'flatten' child image by copying all parent's blocks
   int flatten(ImageCtx *ictx, ProgressContext &prog_ctx)
   {
     ldout(ictx->cct, 20) << "flatten" << dendl;
+
+    if (ictx->read_only)
+      return -EROFS;
+
     int r;
     // ictx_check also updates parent data
     if ((r = ictx_check(ictx)) < 0) {
@@ -1908,7 +1979,7 @@ reprotect_and_return_err:
       lderr(ictx->cct) << "image has no parent" << dendl;
       return -EINVAL;
     }
-    if (ictx->snap_id != CEPH_NOSNAP) {
+    if (ictx->snap_id != CEPH_NOSNAP || ictx->read_only) {
       lderr(ictx->cct) << "snapshots cannot be flattened" << dendl;
       return -EROFS;
     }
@@ -2426,7 +2497,7 @@ reprotect_and_return_err:
     ictx->parent_lock.Unlock();
     ictx->snap_lock.Unlock();
 
-    if (snap_id != CEPH_NOSNAP)
+    if (snap_id != CEPH_NOSNAP || ictx->read_only)
       return -EROFS;
 
     ldout(cct, 20) << "  parent overlap " << overlap << dendl;
@@ -2510,6 +2581,9 @@ reprotect_and_return_err:
     ictx->get_parent_overlap(ictx->snap_id, &overlap);
     ictx->parent_lock.Unlock();
     ictx->snap_lock.Unlock();
+
+    if (snap_id != CEPH_NOSNAP || ictx->read_only)
+      return -EROFS;
 
     // map
     vector<ObjectExtent> extents;

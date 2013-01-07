@@ -485,6 +485,20 @@ public class CephMountTest {
     assertTrue(orig_st.blocks == other_st.blocks);
   }
 
+  @Test(expected=CephNotDirectoryException.class)
+  public void test_enotdir() throws Exception {
+    String path = makePath();
+    int fd = createFile(path, 1);
+    mount.close(fd);
+
+    try {
+      CephStat stat = new CephStat();
+      mount.lstat(path + "/blah", stat);
+    } finally {
+      mount.unlink(path);
+    }
+  }
+
   /*
    * setattr
    */
@@ -810,21 +824,6 @@ public class CephMountTest {
     assertTrue(mount.get_file_replication(fd) > 0);
     mount.close(fd);
     mount.unlink(path);
-  }
-
-  @Test
-  public void test_set_def_obj_size() throws Exception {
-    mount.set_default_object_size(1 << 21);
-  }
-
-  @Test
-  public void test_set_def_file_stripe_count() throws Exception {
-    mount.set_default_file_stripe_count(2);
-  }
-
-  @Test
-  public void test_set_def_file_stripe_unit() throws Exception {
-    mount.set_default_file_stripe_unit(1 << 10);
   }
 
 }

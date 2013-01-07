@@ -281,7 +281,11 @@ am__v_lt_0 = --silent
 libcephfs_la_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(libcephfs_la_CXXFLAGS) \
 	$(CXXFLAGS) $(libcephfs_la_LDFLAGS) $(LDFLAGS) -o $@
-@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_DEPENDENCIES = libcephfs.la
+am__DEPENDENCIES_1 =
+am__DEPENDENCIES_2 = $(am__DEPENDENCIES_1) $(am__DEPENDENCIES_1) \
+	$(am__DEPENDENCIES_1) $(am__DEPENDENCIES_1)
+@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_DEPENDENCIES = libcephfs.la \
+@ENABLE_CEPHFS_JAVA_TRUE@	$(am__DEPENDENCIES_2)
 am__libcephfs_jni_la_SOURCES_DIST = java/native/libcephfs_jni.cc
 @ENABLE_CEPHFS_JAVA_TRUE@am_libcephfs_jni_la_OBJECTS =  \
 @ENABLE_CEPHFS_JAVA_TRUE@	libcephfs_jni_la-libcephfs_jni.lo
@@ -291,13 +295,10 @@ libcephfs_jni_la_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(libcephfs_jni_la_CXXFLAGS) $(CXXFLAGS) \
 	$(libcephfs_jni_la_LDFLAGS) $(LDFLAGS) -o $@
 @ENABLE_CEPHFS_JAVA_TRUE@am_libcephfs_jni_la_rpath = -rpath $(libdir)
-am__DEPENDENCIES_1 =
 libclient_la_DEPENDENCIES = libosdc.la $(am__DEPENDENCIES_1)
 am_libclient_la_OBJECTS = Client.lo Inode.lo Dentry.lo MetaRequest.lo \
 	SnapRealm.lo MetaSession.lo Trace.lo
 libclient_la_OBJECTS = $(am_libclient_la_OBJECTS)
-am__DEPENDENCIES_2 = $(am__DEPENDENCIES_1) $(am__DEPENDENCIES_1) \
-	$(am__DEPENDENCIES_1) $(am__DEPENDENCIES_1)
 libcls_kvs_la_DEPENDENCIES = $(am__DEPENDENCIES_1) \
 	$(am__DEPENDENCIES_2)
 am_libcls_kvs_la_OBJECTS = libcls_kvs_la-cls_kvs.lo
@@ -496,7 +497,7 @@ am_librbd_la_OBJECTS = librbd_la-librbd.lo librbd_la-AioCompletion.lo \
 	librbd_la-LibrbdWriteback.lo librbd_la-WatchCtx.lo \
 	librbd_la-ObjectCacher.lo librbd_la-Striper.lo \
 	librbd_la-cls_lock_client.lo librbd_la-cls_lock_types.lo \
-	librbd_la-cls_lock_ops.lo
+	librbd_la-cls_lock_ops.lo librbd_la-util.lo
 librbd_la_OBJECTS = $(am_librbd_la_OBJECTS)
 librbd_la_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(librbd_la_CXXFLAGS) \
@@ -723,7 +724,7 @@ radosgw_admin_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(radosgw_admin_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) $(LDFLAGS) \
 	-o $@
 am_rbd_OBJECTS = rbd-rbd.$(OBJEXT) rbd-fiemap.$(OBJEXT) \
-	secret.$(OBJEXT) rbd-TextTable.$(OBJEXT)
+	secret.$(OBJEXT) rbd-TextTable.$(OBJEXT) rbd-util.$(OBJEXT)
 rbd_OBJECTS = $(am_rbd_OBJECTS)
 rbd_DEPENDENCIES = libglobal.la librbd.la librados.la \
 	$(am__DEPENDENCIES_1) $(am__DEPENDENCIES_1) \
@@ -779,18 +780,30 @@ am_smalliobench_OBJECTS = small_io_bench.$(OBJEXT) \
 	bencher.$(OBJEXT)
 smalliobench_OBJECTS = $(am_smalliobench_OBJECTS)
 smalliobench_DEPENDENCIES = librados.la $(am__DEPENDENCIES_3)
-am_smalliobenchdumb_OBJECTS = small_io_bench_dumb.$(OBJEXT) \
-	dumb_backend.$(OBJEXT) detailed_stat_collector.$(OBJEXT) \
-	bencher.$(OBJEXT)
+am_smalliobenchdumb_OBJECTS =  \
+	smalliobenchdumb-small_io_bench_dumb.$(OBJEXT) \
+	smalliobenchdumb-dumb_backend.$(OBJEXT) \
+	smalliobenchdumb-detailed_stat_collector.$(OBJEXT) \
+	smalliobenchdumb-bencher.$(OBJEXT)
 smalliobenchdumb_OBJECTS = $(am_smalliobenchdumb_OBJECTS)
 smalliobenchdumb_DEPENDENCIES = librados.la $(am__DEPENDENCIES_4) \
 	$(am__DEPENDENCIES_3)
-am_smalliobenchfs_OBJECTS = small_io_bench_fs.$(OBJEXT) \
-	filestore_backend.$(OBJEXT) detailed_stat_collector.$(OBJEXT) \
-	bencher.$(OBJEXT)
+smalliobenchdumb_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
+	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
+	$(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
+	$(LDFLAGS) -o $@
+am_smalliobenchfs_OBJECTS =  \
+	smalliobenchfs-small_io_bench_fs.$(OBJEXT) \
+	smalliobenchfs-filestore_backend.$(OBJEXT) \
+	smalliobenchfs-detailed_stat_collector.$(OBJEXT) \
+	smalliobenchfs-bencher.$(OBJEXT)
 smalliobenchfs_OBJECTS = $(am_smalliobenchfs_OBJECTS)
 smalliobenchfs_DEPENDENCIES = librados.la $(am__DEPENDENCIES_4) \
 	$(am__DEPENDENCIES_3)
+smalliobenchfs_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
+	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
+	$(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
+	$(LDFLAGS) -o $@
 am_streamtest_OBJECTS = streamtest-streamtest.$(OBJEXT)
 streamtest_OBJECTS = $(am_streamtest_OBJECTS)
 streamtest_DEPENDENCIES = $(am__DEPENDENCIES_4) $(am__DEPENDENCIES_3)
@@ -928,7 +941,8 @@ test_keyvaluedb_iterators_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(test_keyvaluedb_iterators_CXXFLAGS) $(CXXFLAGS) \
 	$(test_keyvaluedb_iterators_LDFLAGS) $(LDFLAGS) -o $@
 am_test_libcephfs_OBJECTS = test_libcephfs-test.$(OBJEXT) \
-	test_libcephfs-readdir_r_cb.$(OBJEXT)
+	test_libcephfs-readdir_r_cb.$(OBJEXT) \
+	test_libcephfs-caps.$(OBJEXT)
 test_libcephfs_OBJECTS = $(am_test_libcephfs_OBJECTS)
 test_libcephfs_DEPENDENCIES = $(am__DEPENDENCIES_7) libcephfs.la
 test_libcephfs_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
@@ -1664,11 +1678,17 @@ test_librgw_build_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(test_librgw_build_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
 	$(LDFLAGS) -o $@
-am_test_mon_workloadgen_OBJECTS = test_mon_workloadgen.$(OBJEXT) \
-	Objecter.$(OBJEXT) Striper.$(OBJEXT)
+am_test_mon_workloadgen_OBJECTS =  \
+	test_mon_workloadgen-test_mon_workloadgen.$(OBJEXT) \
+	test_mon_workloadgen-Objecter.$(OBJEXT) \
+	test_mon_workloadgen-Striper.$(OBJEXT)
 test_mon_workloadgen_OBJECTS = $(am_test_mon_workloadgen_OBJECTS)
 test_mon_workloadgen_DEPENDENCIES = $(am__DEPENDENCIES_4) \
 	$(am__DEPENDENCIES_3)
+test_mon_workloadgen_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
+	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
+	$(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
+	$(LDFLAGS) -o $@
 am_test_mutate_OBJECTS = test_mutate.$(OBJEXT)
 test_mutate_OBJECTS = $(am_test_mutate_OBJECTS)
 test_mutate_DEPENDENCIES = libglobal.la librados.la \
@@ -2397,6 +2417,10 @@ am__relativize = \
   reldir="$$dir2"
 ACLOCAL = @ACLOCAL@
 AMTAR = @AMTAR@
+AM_CXXFLAGS = @AM_CXXFLAGS@ $(AM_COMMON_FLAGS) \
+	-DCEPH_LIBDIR=\"${libdir}\" -Wnon-virtual-dtor \
+	-Wno-invalid-offsetof -Wstrict-null-sentinel $(am__append_43) \
+	$(am__append_46)
 AM_DEFAULT_VERBOSITY = @AM_DEFAULT_VERBOSITY@
 AR = @AR@
 AUTOCONF = @AUTOCONF@
@@ -2411,7 +2435,6 @@ CPPFLAGS = @CPPFLAGS@
 CRYPTOPP_CFLAGS = @CRYPTOPP_CFLAGS@
 CRYPTOPP_LIBS = @CRYPTOPP_LIBS@
 CRYPTO_CFLAGS = @CRYPTO_CFLAGS@
-CRYPTO_CXXFLAGS = @CRYPTO_CXXFLAGS@
 CRYPTO_LIBS = @CRYPTO_LIBS@
 CXX = @CXX@
 CXXCPP = @CXXCPP@
@@ -2587,7 +2610,7 @@ EXTRA_DIST = libs3/COPYING libs3/ChangeLog libs3/GNUmakefile \
 	$(srcdir)/upstart/radosgw.conf \
 	$(srcdir)/upstart/radosgw-all.conf \
 	$(srcdir)/upstart/radosgw-all-starter.conf ceph-disk-prepare \
-	ceph-disk-activate ceph-create-keys \
+	ceph-disk-activate ceph-create-keys mount.fuse.ceph \
 	$(srcdir)/$(shell_scripts:%=%.in)
 CLEANFILES = $(shell_scripts) ceph_ver.h sample.fetch_config
 # like bin_PROGRAMS, but these targets are only built for debug builds
@@ -2612,7 +2635,7 @@ bin_DEBUGPROGRAMS = psim test_mutate test_rewrite_latency testmsgr \
 	test_keyvaluedb_atomicity test_keyvaluedb_iterators \
 	test_cfuse_cache_invalidate
 sbin_SCRIPTS = ceph-disk-prepare ceph-disk-activate ceph-create-keys \
-	mkcephfs
+	mount.fuse.ceph mkcephfs
 bin_SCRIPTS = ceph-run $(srcdir)/ceph-clsinfo ceph-debugpack \
 	ceph-rbdnamer ceph-coverage
 dist_bin_SCRIPTS = 
@@ -2638,8 +2661,7 @@ ceph_osd_SOURCES = ceph_osd.cc objclass/class_debug.cc \
 	objclass/class_api.cc $(am__append_13) $(am__append_22)
 ceph_osd_LDADD = libosd.a $(LIBOS_LDA) $(LIBGLOBAL_LDA) \
 	$(am__append_8) $(am__append_11)
-ceph_osd_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} \
-	$(LEVELDB_INCLUDE) $(am__append_12)
+ceph_osd_CXXFLAGS = ${AM_CXXFLAGS} $(LEVELDB_INCLUDE) $(am__append_12)
 
 # mds
 ceph_mds_SOURCES = ceph_mds.cc $(am__append_16) $(am__append_23)
@@ -2668,7 +2690,7 @@ rgw_dencoder_src = rgw/rgw_dencoder.cc \
                    rgw/rgw_acl.cc
 
 ceph_dencoder_SOURCES = test/encoding/ceph_dencoder.cc ${rgw_dencoder_src}
-ceph_dencoder_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+ceph_dencoder_CXXFLAGS = ${AM_CXXFLAGS}
 ceph_dencoder_LDADD = $(LIBGLOBAL_LDA) libcls_lock_client.a libcls_rgw_client.a libosd.a libmds.a $(LIBOS_LDA) libmon.a
 mount_ceph_SOURCES = mount/mount.ceph.c common/armor.c common/safe_io.c common/secret.c include/addr_parsing.c
 mount_ceph_LDADD = -lkeyutils
@@ -2717,8 +2739,10 @@ smalliobench_SOURCES = test/bench/small_io_bench.cc test/bench/rados_backend.cc 
 smalliobench_LDADD = librados.la -lboost_program_options $(LIBGLOBAL_LDA)
 smalliobenchfs_SOURCES = test/bench/small_io_bench_fs.cc test/bench/filestore_backend.cc test/bench/detailed_stat_collector.cc test/bench/bencher.cc
 smalliobenchfs_LDADD = librados.la -lboost_program_options $(LIBOS_LDA) $(LIBGLOBAL_LDA)
+smalliobenchfs_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 smalliobenchdumb_SOURCES = test/bench/small_io_bench_dumb.cc test/bench/dumb_backend.cc test/bench/detailed_stat_collector.cc test/bench/bencher.cc
 smalliobenchdumb_LDADD = librados.la -lboost_program_options $(LIBOS_LDA) $(LIBGLOBAL_LDA)
+smalliobenchdumb_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 tpbench_SOURCES = test/bench/tp_bench.cc test/bench/detailed_stat_collector.cc
 tpbench_LDADD = librados.la -lboost_program_options $(LIBOS_LDA) $(LIBGLOBAL_LDA)
 omapbench_SOURCES = test/omap_bench.cc
@@ -2764,7 +2788,7 @@ libcephfs_la_SOURCES = \
 	libcephfs.cc
 
 libcephfs_la_CFLAGS = ${CRYPTO_CFLAGS} ${AM_CFLAGS}
-libcephfs_la_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+libcephfs_la_CXXFLAGS = ${AM_CXXFLAGS}
 libcephfs_la_LIBADD = libclient.la
 libcephfs_la_LDFLAGS = $(PTHREAD_LIBS) $(CRYPTO_LIBS) $(EXTRALIBS) \
             ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex '^ceph_.*'
@@ -2784,7 +2808,7 @@ librados_SOURCES = \
 
 librados_la_SOURCES = ${librados_SOURCES}
 librados_la_CFLAGS = ${CRYPTO_CFLAGS} ${AM_CFLAGS}
-librados_la_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+librados_la_CXXFLAGS = ${AM_CXXFLAGS}
 librados_la_LIBADD = libcommon.la $(PTHREAD_LIBS) $(CRYPTO_LIBS) $(EXTRALIBS)
 librados_la_LDFLAGS = ${AM_LDFLAGS} -version-info 2:0:0 -export-symbols-regex '^rados_.*'
 
@@ -2814,7 +2838,7 @@ librados_la_LDFLAGS = ${AM_LDFLAGS} -version-info 2:0:0 -export-symbols-regex '^
 @WITH_RADOSGW_TRUE@	rgw/rgw_env.cc
 
 @WITH_RADOSGW_TRUE@librgw_a_CFLAGS = ${CRYPTO_CFLAGS} ${AM_CFLAGS}
-@WITH_RADOSGW_TRUE@librgw_a_CXXFLAGS = -Woverloaded-virtual ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+@WITH_RADOSGW_TRUE@librgw_a_CXXFLAGS = -Woverloaded-virtual ${AM_CXXFLAGS}
 @WITH_RADOSGW_TRUE@my_radosgw_ldadd = \
 @WITH_RADOSGW_TRUE@       libglobal.la librgw.a librados.la libcls_rgw_client.a \
 @WITH_RADOSGW_TRUE@       libcls_lock_client.a libcls_refcount_client.a -lcurl -lexpat \
@@ -2832,12 +2856,12 @@ librados_la_LDFLAGS = ${AM_LDFLAGS} -version-info 2:0:0 -export-symbols-regex '^
 @WITH_RADOSGW_TRUE@	rgw/rgw_main.cc
 
 @WITH_RADOSGW_TRUE@radosgw_LDADD = $(my_radosgw_ldadd) -lfcgi -lresolv
-@WITH_RADOSGW_TRUE@radosgw_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+@WITH_RADOSGW_TRUE@radosgw_CXXFLAGS = ${AM_CXXFLAGS}
 @WITH_RADOSGW_TRUE@radosgw_admin_SOURCES = rgw/rgw_admin.cc
-@WITH_RADOSGW_TRUE@radosgw_admin_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+@WITH_RADOSGW_TRUE@radosgw_admin_CXXFLAGS = ${AM_CXXFLAGS}
 @WITH_RADOSGW_TRUE@radosgw_admin_LDADD = $(my_radosgw_ldadd)
 @WITH_RADOSGW_TRUE@rgw_multiparser_SOURCES = rgw/rgw_multiparser.cc
-@WITH_RADOSGW_TRUE@rgw_multiparser_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+@WITH_RADOSGW_TRUE@rgw_multiparser_CXXFLAGS = ${AM_CXXFLAGS}
 @WITH_RADOSGW_TRUE@rgw_multiparser_LDADD = $(my_radosgw_ldadd)
 @WITH_RADOSGW_TRUE@rgw_jsonparser_SOURCES = rgw/rgw_jsonparser.cc
 @WITH_RADOSGW_TRUE@rgw_jsonparser_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
@@ -2857,10 +2881,11 @@ librbd_la_SOURCES = \
 	osdc/Striper.cc \
 	cls/lock/cls_lock_client.cc \
 	cls/lock/cls_lock_types.cc \
-	cls/lock/cls_lock_ops.cc
+	cls/lock/cls_lock_ops.cc \
+	common/util.cc
 
 librbd_la_CFLAGS = ${AM_CFLAGS} ${CRYPTO_CFLAGS}
-librbd_la_CXXFLAGS = ${AM_CXXFLAGS} ${CRYPTO_CXXFLAGS}
+librbd_la_CXXFLAGS = ${AM_CXXFLAGS}
 librbd_la_LIBADD = librados.la
 librbd_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 \
 	-export-symbols-regex '^rbd_.*' $(PTHREAD_LIBS) $(EXTRALIBS) 
@@ -2879,12 +2904,12 @@ scratchtoolpp_SOURCES = scratchtoolpp.cc
 scratchtoolpp_LDADD = librados.la $(PTHREAD_LIBS) -lm
 radosacl_SOURCES = radosacl.cc
 radosacl_LDADD = librados.la $(PTHREAD_LIBS) -lm $(CRYPTO_LIBS) $(EXTRALIBS)
-rbd_SOURCES = rbd.cc common/fiemap.cc common/secret.c common/TextTable.cc
+rbd_SOURCES = rbd.cc common/fiemap.cc common/secret.c common/TextTable.cc common/util.cc
 rbd_CXXFLAGS = ${AM_CXXFLAGS}
 rbd_LDADD = libglobal.la librbd.la librados.la $(PTHREAD_LIBS) -lm -lkeyutils $(CRYPTO_LIBS) $(EXTRALIBS)
 testcrypto_SOURCES = testcrypto.cc
 testcrypto_LDADD = $(LIBGLOBAL_LDA)
-testcrypto_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+testcrypto_CXXFLAGS = ${AM_CXXFLAGS}
 testkeys_SOURCES = testkeys.cc $(am__append_38)
 testkeys_LDADD = libmon.a $(LIBGLOBAL_LDA) $(am__append_36)
 testkeys_CXXFLAGS = ${AM_CXXFLAGS} $(am__append_37)
@@ -2939,9 +2964,9 @@ libcls_rgw_client_a_SOURCES = \
 @WITH_HADOOPCLIENT_TRUE@libhadoopcephfs_la_CXXFLAGS = ${AM_CXXFLAGS}
 @WITH_HADOOPCLIENT_TRUE@libhadoopcephfs_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 -export-symbols-regex 'hadoopcephfs_.*'
 @ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_SOURCES = java/native/libcephfs_jni.cc
-@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_LIBADD = libcephfs.la
-@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_CFLAGS = $(JDK_CPPFLAGS) ${AM_CFLAGS} -I${srcdir}/include
-@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_CXXFLAGS = $(JDK_CPPFLAGS) ${AM_CXXFLAGS} -I${srcdir}/include
+@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_LIBADD = libcephfs.la $(EXTRALIBS)
+@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_CPPFLAGS = $(JDK_CPPFLAGS)
+@ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_CXXFLAGS = ${AM_CXXFLAGS}
 @ENABLE_CEPHFS_JAVA_TRUE@libcephfs_jni_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0
 
 # key_value_store: key value store class
@@ -3056,7 +3081,7 @@ unittest_bufferlist_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 unittest_crypto_SOURCES = test/crypto.cc
 unittest_crypto_LDFLAGS = ${CRYPTO_LDFLAGS} ${AM_LDFLAGS}
 unittest_crypto_LDADD = ${LIBGLOBAL_LDA} ${UNITTEST_LDADD}
-unittest_crypto_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+unittest_crypto_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 unittest_perf_counters_SOURCES = test/perf_counters.cc
 unittest_perf_counters_LDFLAGS = ${AM_LDFLAGS}
 unittest_perf_counters_LDADD = ${LIBGLOBAL_LDA} ${UNITTEST_LDADD}
@@ -3068,7 +3093,7 @@ unittest_admin_socket_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 unittest_ceph_crypto_SOURCES = test/ceph_crypto.cc
 unittest_ceph_crypto_LDFLAGS = ${CRYPTO_LDFLAGS} ${AM_LDFLAGS}
 unittest_ceph_crypto_LDADD = ${UNITTEST_LDADD} $(LIBGLOBAL_LDA)
-unittest_ceph_crypto_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+unittest_ceph_crypto_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 unittest_utf8_SOURCES = test/utf8.cc
 unittest_utf8_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
 unittest_utf8_LDADD = ${UNITTEST_LDADD} $(LIBGLOBAL_LDA)
@@ -3096,7 +3121,7 @@ unittest_heartbeatmap_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 unittest_formatter_SOURCES = test/formatter.cc rgw/rgw_formats.cc
 unittest_formatter_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
 unittest_formatter_LDADD = ${UNITTEST_LDADD} $(LIBGLOBAL_LDA)
-unittest_formatter_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+unittest_formatter_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 unittest_libcephfs_config_SOURCES = test/libcephfs_config.cc
 unittest_libcephfs_config_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
 unittest_libcephfs_config_LDADD = libcephfs.la ${UNITTEST_LDADD}
@@ -3169,6 +3194,7 @@ test_mon_workloadgen_SOURCES = \
 		 osdc/Striper.cc
 
 test_mon_workloadgen_LDADD = $(LIBOS_LDA) $(LIBGLOBAL_LDA)
+test_mon_workloadgen_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 test_rados_api_io_SOURCES = test/librados/io.cc test/librados/test.cc
 test_rados_api_io_LDFLAGS = ${AM_LDFLAGS}
 test_rados_api_io_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
@@ -3205,7 +3231,7 @@ test_rados_api_misc_SOURCES = test/librados/misc.cc test/librados/test.cc
 test_rados_api_misc_LDFLAGS = ${AM_LDFLAGS}
 test_rados_api_misc_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_misc_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
-test_libcephfs_SOURCES = test/libcephfs/test.cc test/libcephfs/readdir_r_cb.cc
+test_libcephfs_SOURCES = test/libcephfs/test.cc test/libcephfs/readdir_r_cb.cc test/libcephfs/caps.cc
 test_libcephfs_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
 test_libcephfs_LDADD = ${UNITTEST_STATIC_LDADD} libcephfs.la
 test_libcephfs_CXXFLAGS = $(AM_CXXFLAGS) ${UNITTEST_CXXFLAGS}
@@ -3222,7 +3248,7 @@ test_filestore_workloadgen_LDADD = $(LIBOS_LDA) $(LIBGLOBAL_LDA)
 test_filestore_workloadgen_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 test_filestore_idempotent_SOURCES = test/filestore/test_idempotent.cc test/filestore/FileStoreTracker.cc test/common/ObjectContents.cc
 test_filestore_idempotent_LDADD = $(LIBOS_LDA) $(LIBGLOBAL_LDA)
-test_filestore_idempotent_CXXFLAGS = ${CRYPTO_CXXFLAGS} $(LEVELDB_INCLUDE)
+test_filestore_idempotent_CXXFLAGS = $(AM_CXXFLAGS) $(LEVELDB_INCLUDE)
 test_filestore_idempotent_sequence_SOURCES = \
      test/filestore/test_idempotent_sequence.cc \
      test/filestore/DeterministicOpSequence.cc \
@@ -3283,9 +3309,6 @@ ${WARN_TYPE_LIMITS} ${WARN_IGNORED_QUALIFIERS} -Winit-self -Wpointer-arith \
 -fno-strict-aliasing
 
 AM_CFLAGS = $(AM_COMMON_FLAGS) $(am__append_45)
-AM_CXXFLAGS = $(AM_COMMON_FLAGS) -DCEPH_LIBDIR=\"${libdir}\" \
-	-Wnon-virtual-dtor -Wno-invalid-offsetof \
-	-Wstrict-null-sentinel $(am__append_43) $(am__append_46)
 # note: this is position dependant, it affects the -l options that
 # come after it on the command line. when you use ${AM_LDFLAGS} in
 # later rules, take care where you place it. for more information, see
@@ -3324,7 +3347,7 @@ rados_include_DATA = \
 # libs
 libcommon_la_SOURCES = $(libcommon_files)
 libcommon_la_CFLAGS = ${CRYPTO_CFLAGS} ${AM_CFLAGS}
-libcommon_la_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+libcommon_la_CXXFLAGS = ${AM_CXXFLAGS}
 libcommon_la_LDFLAGS = -lrt
 libglobal_la_SOURCES = \
 	global/global_context.cc \
@@ -3333,7 +3356,7 @@ libglobal_la_SOURCES = \
 	global/signal_handler.cc
 
 libglobal_la_CFLAGS = ${CRYPTO_CFLAGS} ${AM_CFLAGS}
-libglobal_la_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+libglobal_la_CXXFLAGS = ${AM_CXXFLAGS}
 libglobal_la_LIBADD = libcommon.la
 crush_files = \
 	crush/builder.c \
@@ -3404,7 +3427,7 @@ libmon_a_SOURCES = \
 	mon/Elector.cc \
 	mon/MonitorStore.cc
 
-libmon_a_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+libmon_a_CXXFLAGS = ${AM_CXXFLAGS}
 libmds_a_SOURCES = \
 	mds/Dumper.cc \
 	mds/Resetter.cc \
@@ -3447,7 +3470,7 @@ libos_a_SOURCES = \
 	os/DBObjectMap.cc \
 	os/LevelDBStore.cc
 
-libos_a_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS} $(LEVELDB_INCLUDE)
+libos_a_CXXFLAGS = ${AM_CXXFLAGS} $(LEVELDB_INCLUDE)
 libosd_a_SOURCES = \
 	osd/PG.cc \
 	osd/ReplicatedPG.cc \
@@ -3458,14 +3481,14 @@ libosd_a_SOURCES = \
 	osd/ClassHandler.cc \
 	osd/OpRequest.cc
 
-libosd_a_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+libosd_a_CXXFLAGS = ${AM_CXXFLAGS}
 libosdc_la_SOURCES = \
 	osdc/Objecter.cc \
 	osdc/ObjectCacher.cc \
 	osdc/Filer.cc \
 	osdc/Striper.cc
 
-libosdc_la_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
+libosdc_la_CXXFLAGS = ${AM_CXXFLAGS}
 libosdc_la_LIBADD = libcommon.la
 libclient_la_SOURCES = \
 	client/Client.cc \
@@ -3683,6 +3706,7 @@ noinst_HEADERS = \
 	include/rbd/features.h\
 	include/rbd/librbd.h\
 	include/rbd/librbd.hpp\
+        include/util.h\
 	librados/AioCompletionImpl.h\
 	librados/IoCtxImpl.h\
 	librados/PoolAsyncCompletionImpl.h\
@@ -3965,20 +3989,39 @@ noinst_HEADERS = \
 	test/osd/TestOpStat.h\
 	global/pidfile.h\
 	common/sync_filesystem.h \
-	test/encoding/types.h \
-	test/kv_store_bench.h \
-	test/omap_bench.h \
-	test/system/cross_process_sem.h \
-	test/system/st_rados_create_pool.h \
-	test/system/st_rados_list_objects.h \
-	test/system/st_rados_delete_objs.h \
-	test/system/st_rados_delete_pool.h \
-	test/system/st_rados_notify.h \
-	test/system/st_rados_watch.h \
-	test/system/systest_runnable.h \
-	test/system/systest_settings.h \
-	test/librados/test.h \
-	test/unit.h \
+        test/bench/distribution.h \
+        test/bench/rados_backend.h \
+        test/bench/bencher.h \
+        test/bench/backend.h \
+        test/bench/dumb_backend.h \
+        test/bench/stat_collector.h \
+        test/bench/detailed_stat_collector.h \
+        test/bench/filestore_backend.h \
+        test/common/ObjectContents.h \
+        test/encoding/types.h \
+        test/filestore/DeterministicOpSequence.h \
+        test/filestore/FileStoreTracker.h \
+        test/filestore/FileStoreDiff.h \
+        test/filestore/TestFileStoreState.h \
+        test/filestore/workload_generator.h \
+        test/kv_store_bench.h \
+        test/librados/test.h \
+        test/ObjectMap/KeyValueDBMemory.h \
+        test/omap_bench.h \
+        test/osd/Object.h \
+        test/osd/RadosModel.h \
+        test/osd/TestOpStat.h \
+        test/osdc/FakeWriteback.h \
+        test/system/cross_process_sem.h \
+        test/system/st_rados_create_pool.h \
+        test/system/st_rados_list_objects.h \
+        test/system/st_rados_delete_objs.h \
+        test/system/st_rados_delete_pool.h \
+        test/system/st_rados_notify.h \
+        test/system/st_rados_watch.h \
+        test/system/systest_runnable.h \
+        test/system/systest_settings.h \
+        test/unit.h \
 	os/ObjectMap.h \
 	os/DBObjectMap.h \
 	os/KeyValueDB.h \
@@ -4366,10 +4409,10 @@ smalliobench$(EXEEXT): $(smalliobench_OBJECTS) $(smalliobench_DEPENDENCIES) $(EX
 	$(AM_V_CXXLD)$(CXXLINK) $(smalliobench_OBJECTS) $(smalliobench_LDADD) $(LIBS)
 smalliobenchdumb$(EXEEXT): $(smalliobenchdumb_OBJECTS) $(smalliobenchdumb_DEPENDENCIES) $(EXTRA_smalliobenchdumb_DEPENDENCIES) 
 	@rm -f smalliobenchdumb$(EXEEXT)
-	$(AM_V_CXXLD)$(CXXLINK) $(smalliobenchdumb_OBJECTS) $(smalliobenchdumb_LDADD) $(LIBS)
+	$(AM_V_CXXLD)$(smalliobenchdumb_LINK) $(smalliobenchdumb_OBJECTS) $(smalliobenchdumb_LDADD) $(LIBS)
 smalliobenchfs$(EXEEXT): $(smalliobenchfs_OBJECTS) $(smalliobenchfs_DEPENDENCIES) $(EXTRA_smalliobenchfs_DEPENDENCIES) 
 	@rm -f smalliobenchfs$(EXEEXT)
-	$(AM_V_CXXLD)$(CXXLINK) $(smalliobenchfs_OBJECTS) $(smalliobenchfs_LDADD) $(LIBS)
+	$(AM_V_CXXLD)$(smalliobenchfs_LINK) $(smalliobenchfs_OBJECTS) $(smalliobenchfs_LDADD) $(LIBS)
 streamtest$(EXEEXT): $(streamtest_OBJECTS) $(streamtest_DEPENDENCIES) $(EXTRA_streamtest_DEPENDENCIES) 
 	@rm -f streamtest$(EXEEXT)
 	$(AM_V_CXXLD)$(streamtest_LINK) $(streamtest_OBJECTS) $(streamtest_LDADD) $(LIBS)
@@ -4438,7 +4481,7 @@ test_librgw_build$(EXEEXT): $(test_librgw_build_OBJECTS) $(test_librgw_build_DEP
 	$(AM_V_CXXLD)$(test_librgw_build_LINK) $(test_librgw_build_OBJECTS) $(test_librgw_build_LDADD) $(LIBS)
 test_mon_workloadgen$(EXEEXT): $(test_mon_workloadgen_OBJECTS) $(test_mon_workloadgen_DEPENDENCIES) $(EXTRA_test_mon_workloadgen_DEPENDENCIES) 
 	@rm -f test_mon_workloadgen$(EXEEXT)
-	$(AM_V_CXXLD)$(CXXLINK) $(test_mon_workloadgen_OBJECTS) $(test_mon_workloadgen_LDADD) $(LIBS)
+	$(AM_V_CXXLD)$(test_mon_workloadgen_LINK) $(test_mon_workloadgen_OBJECTS) $(test_mon_workloadgen_LDADD) $(LIBS)
 test_mutate$(EXEEXT): $(test_mutate_OBJECTS) $(test_mutate_DEPENDENCIES) $(EXTRA_test_mutate_DEPENDENCIES) 
 	@rm -f test_mutate$(EXEEXT)
 	$(AM_V_CXXLD)$(CXXLINK) $(test_mutate_OBJECTS) $(test_mutate_LDADD) $(LIBS)
@@ -4814,7 +4857,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Mutex.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/OSDMap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Object.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Objecter.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/OutputDataSocket.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Pipe.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/PrebufferedStreambuf.Po@am__quote@
@@ -4827,7 +4869,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/SimpleMessenger.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/SnapRealm.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/SnapServer.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Striper.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/SubsystemMap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/SyntheticClient.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/TestOpStat.Po@am__quote@
@@ -4898,14 +4939,12 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/detailed_stat_collector.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/disabled_stubs.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/dout.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/dumb_backend.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/dupstore-dupstore.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/entity_name.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/environment.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/errno.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/escape.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/fd.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/filestore_backend.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/flock.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/hash.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/hex.Po@am__quote@
@@ -5091,6 +5130,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librbd_la-cls_rbd_client.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librbd_la-internal.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librbd_la-librbd.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librbd_la-util.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-librgw.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_acl.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_acl_s3.Po@am__quote@
@@ -5153,6 +5193,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rbd-TextTable.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rbd-fiemap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rbd-rbd.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rbd-util.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rest_bench-obj_bencher.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rest_bench-rest_bench.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_jsonparser-rgw_jsonparser.Po@am__quote@
@@ -5166,8 +5207,14 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/signal.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/simple_spin.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/small_io_bench.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/small_io_bench_dumb.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/small_io_bench_fs.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchdumb-bencher.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchdumb-detailed_stat_collector.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchdumb-dumb_backend.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchdumb-small_io_bench_dumb.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchfs-bencher.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchfs-detailed_stat_collector.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchfs-filestore_backend.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/smalliobenchfs-small_io_bench_fs.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/snap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/snap_types.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/st_rados_create_pool.Po@am__quote@
@@ -5212,6 +5259,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_keyvaluedb_iterators-KeyValueDBMemory.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_keyvaluedb_iterators-LevelDBStore.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_keyvaluedb_iterators-test_keyvaluedb_iterators.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_libcephfs-caps.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_libcephfs-readdir_r_cb.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_libcephfs-test.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_libcephfs_build-Accepter.Po@am__quote@
@@ -5597,7 +5645,9 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librgw_build-test_libcommon_build.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librgw_build-types.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librgw_build-version.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_mon_workloadgen.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_mon_workloadgen-Objecter.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_mon_workloadgen-Striper.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_mon_workloadgen-test_mon_workloadgen.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_mutate.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_object_map-DBObjectMap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_object_map-KeyValueDBMemory.Po@am__quote@
@@ -7366,11 +7416,11 @@ libcephfs_la-libcephfs.lo: libcephfs.cc
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libcephfs_la_CXXFLAGS) $(CXXFLAGS) -c -o libcephfs_la-libcephfs.lo `test -f 'libcephfs.cc' || echo '$(srcdir)/'`libcephfs.cc
 
 libcephfs_jni_la-libcephfs_jni.lo: java/native/libcephfs_jni.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libcephfs_jni_la_CXXFLAGS) $(CXXFLAGS) -MT libcephfs_jni_la-libcephfs_jni.lo -MD -MP -MF $(DEPDIR)/libcephfs_jni_la-libcephfs_jni.Tpo -c -o libcephfs_jni_la-libcephfs_jni.lo `test -f 'java/native/libcephfs_jni.cc' || echo '$(srcdir)/'`java/native/libcephfs_jni.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libcephfs_jni_la_CPPFLAGS) $(CPPFLAGS) $(libcephfs_jni_la_CXXFLAGS) $(CXXFLAGS) -MT libcephfs_jni_la-libcephfs_jni.lo -MD -MP -MF $(DEPDIR)/libcephfs_jni_la-libcephfs_jni.Tpo -c -o libcephfs_jni_la-libcephfs_jni.lo `test -f 'java/native/libcephfs_jni.cc' || echo '$(srcdir)/'`java/native/libcephfs_jni.cc
 @am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/libcephfs_jni_la-libcephfs_jni.Tpo $(DEPDIR)/libcephfs_jni_la-libcephfs_jni.Plo
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='java/native/libcephfs_jni.cc' object='libcephfs_jni_la-libcephfs_jni.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libcephfs_jni_la_CXXFLAGS) $(CXXFLAGS) -c -o libcephfs_jni_la-libcephfs_jni.lo `test -f 'java/native/libcephfs_jni.cc' || echo '$(srcdir)/'`java/native/libcephfs_jni.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libcephfs_jni_la_CPPFLAGS) $(CPPFLAGS) $(libcephfs_jni_la_CXXFLAGS) $(CXXFLAGS) -c -o libcephfs_jni_la-libcephfs_jni.lo `test -f 'java/native/libcephfs_jni.cc' || echo '$(srcdir)/'`java/native/libcephfs_jni.cc
 
 Client.lo: client/Client.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Client.lo -MD -MP -MF $(DEPDIR)/Client.Tpo -c -o Client.lo `test -f 'client/Client.cc' || echo '$(srcdir)/'`client/Client.cc
@@ -8268,6 +8318,13 @@ librbd_la-cls_lock_ops.lo: cls/lock/cls_lock_ops.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librbd_la_CXXFLAGS) $(CXXFLAGS) -c -o librbd_la-cls_lock_ops.lo `test -f 'cls/lock/cls_lock_ops.cc' || echo '$(srcdir)/'`cls/lock/cls_lock_ops.cc
 
+librbd_la-util.lo: common/util.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librbd_la_CXXFLAGS) $(CXXFLAGS) -MT librbd_la-util.lo -MD -MP -MF $(DEPDIR)/librbd_la-util.Tpo -c -o librbd_la-util.lo `test -f 'common/util.cc' || echo '$(srcdir)/'`common/util.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/librbd_la-util.Tpo $(DEPDIR)/librbd_la-util.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='common/util.cc' object='librbd_la-util.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librbd_la_CXXFLAGS) $(CXXFLAGS) -c -o librbd_la-util.lo `test -f 'common/util.cc' || echo '$(srcdir)/'`common/util.cc
+
 cross_process_sem.lo: test/system/cross_process_sem.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT cross_process_sem.lo -MD -MP -MF $(DEPDIR)/cross_process_sem.Tpo -c -o cross_process_sem.lo `test -f 'test/system/cross_process_sem.cc' || echo '$(srcdir)/'`test/system/cross_process_sem.cc
 @am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/cross_process_sem.Tpo $(DEPDIR)/cross_process_sem.Plo
@@ -8863,6 +8920,20 @@ rbd-TextTable.obj: common/TextTable.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rbd_CXXFLAGS) $(CXXFLAGS) -c -o rbd-TextTable.obj `if test -f 'common/TextTable.cc'; then $(CYGPATH_W) 'common/TextTable.cc'; else $(CYGPATH_W) '$(srcdir)/common/TextTable.cc'; fi`
 
+rbd-util.o: common/util.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rbd_CXXFLAGS) $(CXXFLAGS) -MT rbd-util.o -MD -MP -MF $(DEPDIR)/rbd-util.Tpo -c -o rbd-util.o `test -f 'common/util.cc' || echo '$(srcdir)/'`common/util.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/rbd-util.Tpo $(DEPDIR)/rbd-util.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='common/util.cc' object='rbd-util.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rbd_CXXFLAGS) $(CXXFLAGS) -c -o rbd-util.o `test -f 'common/util.cc' || echo '$(srcdir)/'`common/util.cc
+
+rbd-util.obj: common/util.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rbd_CXXFLAGS) $(CXXFLAGS) -MT rbd-util.obj -MD -MP -MF $(DEPDIR)/rbd-util.Tpo -c -o rbd-util.obj `if test -f 'common/util.cc'; then $(CYGPATH_W) 'common/util.cc'; else $(CYGPATH_W) '$(srcdir)/common/util.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/rbd-util.Tpo $(DEPDIR)/rbd-util.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='common/util.cc' object='rbd-util.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rbd_CXXFLAGS) $(CXXFLAGS) -c -o rbd-util.obj `if test -f 'common/util.cc'; then $(CYGPATH_W) 'common/util.cc'; else $(CYGPATH_W) '$(srcdir)/common/util.cc'; fi`
+
 rest_bench-rest_bench.o: tools/rest_bench.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rest_bench_CXXFLAGS) $(CXXFLAGS) -MT rest_bench-rest_bench.o -MD -MP -MF $(DEPDIR)/rest_bench-rest_bench.Tpo -c -o rest_bench-rest_bench.o `test -f 'tools/rest_bench.cc' || echo '$(srcdir)/'`tools/rest_bench.cc
 @am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/rest_bench-rest_bench.Tpo $(DEPDIR)/rest_bench-rest_bench.Po
@@ -8975,61 +9046,117 @@ bencher.obj: test/bench/bencher.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o bencher.obj `if test -f 'test/bench/bencher.cc'; then $(CYGPATH_W) 'test/bench/bencher.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/bencher.cc'; fi`
 
-small_io_bench_dumb.o: test/bench/small_io_bench_dumb.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT small_io_bench_dumb.o -MD -MP -MF $(DEPDIR)/small_io_bench_dumb.Tpo -c -o small_io_bench_dumb.o `test -f 'test/bench/small_io_bench_dumb.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_dumb.cc
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/small_io_bench_dumb.Tpo $(DEPDIR)/small_io_bench_dumb.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_dumb.cc' object='small_io_bench_dumb.o' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-small_io_bench_dumb.o: test/bench/small_io_bench_dumb.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-small_io_bench_dumb.o -MD -MP -MF $(DEPDIR)/smalliobenchdumb-small_io_bench_dumb.Tpo -c -o smalliobenchdumb-small_io_bench_dumb.o `test -f 'test/bench/small_io_bench_dumb.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_dumb.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-small_io_bench_dumb.Tpo $(DEPDIR)/smalliobenchdumb-small_io_bench_dumb.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_dumb.cc' object='smalliobenchdumb-small_io_bench_dumb.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o small_io_bench_dumb.o `test -f 'test/bench/small_io_bench_dumb.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_dumb.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-small_io_bench_dumb.o `test -f 'test/bench/small_io_bench_dumb.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_dumb.cc
 
-small_io_bench_dumb.obj: test/bench/small_io_bench_dumb.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT small_io_bench_dumb.obj -MD -MP -MF $(DEPDIR)/small_io_bench_dumb.Tpo -c -o small_io_bench_dumb.obj `if test -f 'test/bench/small_io_bench_dumb.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_dumb.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_dumb.cc'; fi`
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/small_io_bench_dumb.Tpo $(DEPDIR)/small_io_bench_dumb.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_dumb.cc' object='small_io_bench_dumb.obj' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-small_io_bench_dumb.obj: test/bench/small_io_bench_dumb.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-small_io_bench_dumb.obj -MD -MP -MF $(DEPDIR)/smalliobenchdumb-small_io_bench_dumb.Tpo -c -o smalliobenchdumb-small_io_bench_dumb.obj `if test -f 'test/bench/small_io_bench_dumb.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_dumb.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_dumb.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-small_io_bench_dumb.Tpo $(DEPDIR)/smalliobenchdumb-small_io_bench_dumb.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_dumb.cc' object='smalliobenchdumb-small_io_bench_dumb.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o small_io_bench_dumb.obj `if test -f 'test/bench/small_io_bench_dumb.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_dumb.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_dumb.cc'; fi`
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-small_io_bench_dumb.obj `if test -f 'test/bench/small_io_bench_dumb.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_dumb.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_dumb.cc'; fi`
 
-dumb_backend.o: test/bench/dumb_backend.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT dumb_backend.o -MD -MP -MF $(DEPDIR)/dumb_backend.Tpo -c -o dumb_backend.o `test -f 'test/bench/dumb_backend.cc' || echo '$(srcdir)/'`test/bench/dumb_backend.cc
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/dumb_backend.Tpo $(DEPDIR)/dumb_backend.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/dumb_backend.cc' object='dumb_backend.o' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-dumb_backend.o: test/bench/dumb_backend.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-dumb_backend.o -MD -MP -MF $(DEPDIR)/smalliobenchdumb-dumb_backend.Tpo -c -o smalliobenchdumb-dumb_backend.o `test -f 'test/bench/dumb_backend.cc' || echo '$(srcdir)/'`test/bench/dumb_backend.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-dumb_backend.Tpo $(DEPDIR)/smalliobenchdumb-dumb_backend.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/dumb_backend.cc' object='smalliobenchdumb-dumb_backend.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o dumb_backend.o `test -f 'test/bench/dumb_backend.cc' || echo '$(srcdir)/'`test/bench/dumb_backend.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-dumb_backend.o `test -f 'test/bench/dumb_backend.cc' || echo '$(srcdir)/'`test/bench/dumb_backend.cc
 
-dumb_backend.obj: test/bench/dumb_backend.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT dumb_backend.obj -MD -MP -MF $(DEPDIR)/dumb_backend.Tpo -c -o dumb_backend.obj `if test -f 'test/bench/dumb_backend.cc'; then $(CYGPATH_W) 'test/bench/dumb_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/dumb_backend.cc'; fi`
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/dumb_backend.Tpo $(DEPDIR)/dumb_backend.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/dumb_backend.cc' object='dumb_backend.obj' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-dumb_backend.obj: test/bench/dumb_backend.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-dumb_backend.obj -MD -MP -MF $(DEPDIR)/smalliobenchdumb-dumb_backend.Tpo -c -o smalliobenchdumb-dumb_backend.obj `if test -f 'test/bench/dumb_backend.cc'; then $(CYGPATH_W) 'test/bench/dumb_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/dumb_backend.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-dumb_backend.Tpo $(DEPDIR)/smalliobenchdumb-dumb_backend.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/dumb_backend.cc' object='smalliobenchdumb-dumb_backend.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o dumb_backend.obj `if test -f 'test/bench/dumb_backend.cc'; then $(CYGPATH_W) 'test/bench/dumb_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/dumb_backend.cc'; fi`
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-dumb_backend.obj `if test -f 'test/bench/dumb_backend.cc'; then $(CYGPATH_W) 'test/bench/dumb_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/dumb_backend.cc'; fi`
 
-small_io_bench_fs.o: test/bench/small_io_bench_fs.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT small_io_bench_fs.o -MD -MP -MF $(DEPDIR)/small_io_bench_fs.Tpo -c -o small_io_bench_fs.o `test -f 'test/bench/small_io_bench_fs.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_fs.cc
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/small_io_bench_fs.Tpo $(DEPDIR)/small_io_bench_fs.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_fs.cc' object='small_io_bench_fs.o' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-detailed_stat_collector.o: test/bench/detailed_stat_collector.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-detailed_stat_collector.o -MD -MP -MF $(DEPDIR)/smalliobenchdumb-detailed_stat_collector.Tpo -c -o smalliobenchdumb-detailed_stat_collector.o `test -f 'test/bench/detailed_stat_collector.cc' || echo '$(srcdir)/'`test/bench/detailed_stat_collector.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-detailed_stat_collector.Tpo $(DEPDIR)/smalliobenchdumb-detailed_stat_collector.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/detailed_stat_collector.cc' object='smalliobenchdumb-detailed_stat_collector.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o small_io_bench_fs.o `test -f 'test/bench/small_io_bench_fs.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_fs.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-detailed_stat_collector.o `test -f 'test/bench/detailed_stat_collector.cc' || echo '$(srcdir)/'`test/bench/detailed_stat_collector.cc
 
-small_io_bench_fs.obj: test/bench/small_io_bench_fs.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT small_io_bench_fs.obj -MD -MP -MF $(DEPDIR)/small_io_bench_fs.Tpo -c -o small_io_bench_fs.obj `if test -f 'test/bench/small_io_bench_fs.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_fs.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_fs.cc'; fi`
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/small_io_bench_fs.Tpo $(DEPDIR)/small_io_bench_fs.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_fs.cc' object='small_io_bench_fs.obj' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-detailed_stat_collector.obj: test/bench/detailed_stat_collector.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-detailed_stat_collector.obj -MD -MP -MF $(DEPDIR)/smalliobenchdumb-detailed_stat_collector.Tpo -c -o smalliobenchdumb-detailed_stat_collector.obj `if test -f 'test/bench/detailed_stat_collector.cc'; then $(CYGPATH_W) 'test/bench/detailed_stat_collector.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/detailed_stat_collector.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-detailed_stat_collector.Tpo $(DEPDIR)/smalliobenchdumb-detailed_stat_collector.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/detailed_stat_collector.cc' object='smalliobenchdumb-detailed_stat_collector.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o small_io_bench_fs.obj `if test -f 'test/bench/small_io_bench_fs.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_fs.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_fs.cc'; fi`
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-detailed_stat_collector.obj `if test -f 'test/bench/detailed_stat_collector.cc'; then $(CYGPATH_W) 'test/bench/detailed_stat_collector.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/detailed_stat_collector.cc'; fi`
 
-filestore_backend.o: test/bench/filestore_backend.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT filestore_backend.o -MD -MP -MF $(DEPDIR)/filestore_backend.Tpo -c -o filestore_backend.o `test -f 'test/bench/filestore_backend.cc' || echo '$(srcdir)/'`test/bench/filestore_backend.cc
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/filestore_backend.Tpo $(DEPDIR)/filestore_backend.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/filestore_backend.cc' object='filestore_backend.o' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-bencher.o: test/bench/bencher.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-bencher.o -MD -MP -MF $(DEPDIR)/smalliobenchdumb-bencher.Tpo -c -o smalliobenchdumb-bencher.o `test -f 'test/bench/bencher.cc' || echo '$(srcdir)/'`test/bench/bencher.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-bencher.Tpo $(DEPDIR)/smalliobenchdumb-bencher.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/bencher.cc' object='smalliobenchdumb-bencher.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o filestore_backend.o `test -f 'test/bench/filestore_backend.cc' || echo '$(srcdir)/'`test/bench/filestore_backend.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-bencher.o `test -f 'test/bench/bencher.cc' || echo '$(srcdir)/'`test/bench/bencher.cc
 
-filestore_backend.obj: test/bench/filestore_backend.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT filestore_backend.obj -MD -MP -MF $(DEPDIR)/filestore_backend.Tpo -c -o filestore_backend.obj `if test -f 'test/bench/filestore_backend.cc'; then $(CYGPATH_W) 'test/bench/filestore_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/filestore_backend.cc'; fi`
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/filestore_backend.Tpo $(DEPDIR)/filestore_backend.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/filestore_backend.cc' object='filestore_backend.obj' libtool=no @AMDEPBACKSLASH@
+smalliobenchdumb-bencher.obj: test/bench/bencher.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchdumb-bencher.obj -MD -MP -MF $(DEPDIR)/smalliobenchdumb-bencher.Tpo -c -o smalliobenchdumb-bencher.obj `if test -f 'test/bench/bencher.cc'; then $(CYGPATH_W) 'test/bench/bencher.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/bencher.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchdumb-bencher.Tpo $(DEPDIR)/smalliobenchdumb-bencher.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/bencher.cc' object='smalliobenchdumb-bencher.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o filestore_backend.obj `if test -f 'test/bench/filestore_backend.cc'; then $(CYGPATH_W) 'test/bench/filestore_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/filestore_backend.cc'; fi`
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchdumb_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchdumb-bencher.obj `if test -f 'test/bench/bencher.cc'; then $(CYGPATH_W) 'test/bench/bencher.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/bencher.cc'; fi`
+
+smalliobenchfs-small_io_bench_fs.o: test/bench/small_io_bench_fs.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-small_io_bench_fs.o -MD -MP -MF $(DEPDIR)/smalliobenchfs-small_io_bench_fs.Tpo -c -o smalliobenchfs-small_io_bench_fs.o `test -f 'test/bench/small_io_bench_fs.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_fs.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-small_io_bench_fs.Tpo $(DEPDIR)/smalliobenchfs-small_io_bench_fs.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_fs.cc' object='smalliobenchfs-small_io_bench_fs.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-small_io_bench_fs.o `test -f 'test/bench/small_io_bench_fs.cc' || echo '$(srcdir)/'`test/bench/small_io_bench_fs.cc
+
+smalliobenchfs-small_io_bench_fs.obj: test/bench/small_io_bench_fs.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-small_io_bench_fs.obj -MD -MP -MF $(DEPDIR)/smalliobenchfs-small_io_bench_fs.Tpo -c -o smalliobenchfs-small_io_bench_fs.obj `if test -f 'test/bench/small_io_bench_fs.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_fs.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_fs.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-small_io_bench_fs.Tpo $(DEPDIR)/smalliobenchfs-small_io_bench_fs.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/small_io_bench_fs.cc' object='smalliobenchfs-small_io_bench_fs.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-small_io_bench_fs.obj `if test -f 'test/bench/small_io_bench_fs.cc'; then $(CYGPATH_W) 'test/bench/small_io_bench_fs.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/small_io_bench_fs.cc'; fi`
+
+smalliobenchfs-filestore_backend.o: test/bench/filestore_backend.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-filestore_backend.o -MD -MP -MF $(DEPDIR)/smalliobenchfs-filestore_backend.Tpo -c -o smalliobenchfs-filestore_backend.o `test -f 'test/bench/filestore_backend.cc' || echo '$(srcdir)/'`test/bench/filestore_backend.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-filestore_backend.Tpo $(DEPDIR)/smalliobenchfs-filestore_backend.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/filestore_backend.cc' object='smalliobenchfs-filestore_backend.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-filestore_backend.o `test -f 'test/bench/filestore_backend.cc' || echo '$(srcdir)/'`test/bench/filestore_backend.cc
+
+smalliobenchfs-filestore_backend.obj: test/bench/filestore_backend.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-filestore_backend.obj -MD -MP -MF $(DEPDIR)/smalliobenchfs-filestore_backend.Tpo -c -o smalliobenchfs-filestore_backend.obj `if test -f 'test/bench/filestore_backend.cc'; then $(CYGPATH_W) 'test/bench/filestore_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/filestore_backend.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-filestore_backend.Tpo $(DEPDIR)/smalliobenchfs-filestore_backend.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/filestore_backend.cc' object='smalliobenchfs-filestore_backend.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-filestore_backend.obj `if test -f 'test/bench/filestore_backend.cc'; then $(CYGPATH_W) 'test/bench/filestore_backend.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/filestore_backend.cc'; fi`
+
+smalliobenchfs-detailed_stat_collector.o: test/bench/detailed_stat_collector.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-detailed_stat_collector.o -MD -MP -MF $(DEPDIR)/smalliobenchfs-detailed_stat_collector.Tpo -c -o smalliobenchfs-detailed_stat_collector.o `test -f 'test/bench/detailed_stat_collector.cc' || echo '$(srcdir)/'`test/bench/detailed_stat_collector.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-detailed_stat_collector.Tpo $(DEPDIR)/smalliobenchfs-detailed_stat_collector.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/detailed_stat_collector.cc' object='smalliobenchfs-detailed_stat_collector.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-detailed_stat_collector.o `test -f 'test/bench/detailed_stat_collector.cc' || echo '$(srcdir)/'`test/bench/detailed_stat_collector.cc
+
+smalliobenchfs-detailed_stat_collector.obj: test/bench/detailed_stat_collector.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-detailed_stat_collector.obj -MD -MP -MF $(DEPDIR)/smalliobenchfs-detailed_stat_collector.Tpo -c -o smalliobenchfs-detailed_stat_collector.obj `if test -f 'test/bench/detailed_stat_collector.cc'; then $(CYGPATH_W) 'test/bench/detailed_stat_collector.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/detailed_stat_collector.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-detailed_stat_collector.Tpo $(DEPDIR)/smalliobenchfs-detailed_stat_collector.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/detailed_stat_collector.cc' object='smalliobenchfs-detailed_stat_collector.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-detailed_stat_collector.obj `if test -f 'test/bench/detailed_stat_collector.cc'; then $(CYGPATH_W) 'test/bench/detailed_stat_collector.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/detailed_stat_collector.cc'; fi`
+
+smalliobenchfs-bencher.o: test/bench/bencher.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-bencher.o -MD -MP -MF $(DEPDIR)/smalliobenchfs-bencher.Tpo -c -o smalliobenchfs-bencher.o `test -f 'test/bench/bencher.cc' || echo '$(srcdir)/'`test/bench/bencher.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-bencher.Tpo $(DEPDIR)/smalliobenchfs-bencher.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/bencher.cc' object='smalliobenchfs-bencher.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-bencher.o `test -f 'test/bench/bencher.cc' || echo '$(srcdir)/'`test/bench/bencher.cc
+
+smalliobenchfs-bencher.obj: test/bench/bencher.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -MT smalliobenchfs-bencher.obj -MD -MP -MF $(DEPDIR)/smalliobenchfs-bencher.Tpo -c -o smalliobenchfs-bencher.obj `if test -f 'test/bench/bencher.cc'; then $(CYGPATH_W) 'test/bench/bencher.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/bencher.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/smalliobenchfs-bencher.Tpo $(DEPDIR)/smalliobenchfs-bencher.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/bench/bencher.cc' object='smalliobenchfs-bencher.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(smalliobenchfs_CXXFLAGS) $(CXXFLAGS) -c -o smalliobenchfs-bencher.obj `if test -f 'test/bench/bencher.cc'; then $(CYGPATH_W) 'test/bench/bencher.cc'; else $(CYGPATH_W) '$(srcdir)/test/bench/bencher.cc'; fi`
 
 streamtest-streamtest.o: streamtest.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(streamtest_CXXFLAGS) $(CXXFLAGS) -MT streamtest-streamtest.o -MD -MP -MF $(DEPDIR)/streamtest-streamtest.Tpo -c -o streamtest-streamtest.o `test -f 'streamtest.cc' || echo '$(srcdir)/'`streamtest.cc
@@ -9478,6 +9605,20 @@ test_libcephfs-readdir_r_cb.obj: test/libcephfs/readdir_r_cb.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/libcephfs/readdir_r_cb.cc' object='test_libcephfs-readdir_r_cb.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_libcephfs_CXXFLAGS) $(CXXFLAGS) -c -o test_libcephfs-readdir_r_cb.obj `if test -f 'test/libcephfs/readdir_r_cb.cc'; then $(CYGPATH_W) 'test/libcephfs/readdir_r_cb.cc'; else $(CYGPATH_W) '$(srcdir)/test/libcephfs/readdir_r_cb.cc'; fi`
+
+test_libcephfs-caps.o: test/libcephfs/caps.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_libcephfs_CXXFLAGS) $(CXXFLAGS) -MT test_libcephfs-caps.o -MD -MP -MF $(DEPDIR)/test_libcephfs-caps.Tpo -c -o test_libcephfs-caps.o `test -f 'test/libcephfs/caps.cc' || echo '$(srcdir)/'`test/libcephfs/caps.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_libcephfs-caps.Tpo $(DEPDIR)/test_libcephfs-caps.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/libcephfs/caps.cc' object='test_libcephfs-caps.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_libcephfs_CXXFLAGS) $(CXXFLAGS) -c -o test_libcephfs-caps.o `test -f 'test/libcephfs/caps.cc' || echo '$(srcdir)/'`test/libcephfs/caps.cc
+
+test_libcephfs-caps.obj: test/libcephfs/caps.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_libcephfs_CXXFLAGS) $(CXXFLAGS) -MT test_libcephfs-caps.obj -MD -MP -MF $(DEPDIR)/test_libcephfs-caps.Tpo -c -o test_libcephfs-caps.obj `if test -f 'test/libcephfs/caps.cc'; then $(CYGPATH_W) 'test/libcephfs/caps.cc'; else $(CYGPATH_W) '$(srcdir)/test/libcephfs/caps.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_libcephfs-caps.Tpo $(DEPDIR)/test_libcephfs-caps.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/libcephfs/caps.cc' object='test_libcephfs-caps.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_libcephfs_CXXFLAGS) $(CXXFLAGS) -c -o test_libcephfs-caps.obj `if test -f 'test/libcephfs/caps.cc'; then $(CYGPATH_W) 'test/libcephfs/caps.cc'; else $(CYGPATH_W) '$(srcdir)/test/libcephfs/caps.cc'; fi`
 
 test_libcephfs_build-test_libcommon_build.o: test/test_libcommon_build.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_libcephfs_build_CXXFLAGS) $(CXXFLAGS) -MT test_libcephfs_build-test_libcommon_build.o -MD -MP -MF $(DEPDIR)/test_libcephfs_build-test_libcommon_build.Tpo -c -o test_libcephfs_build-test_libcommon_build.o `test -f 'test/test_libcommon_build.cc' || echo '$(srcdir)/'`test/test_libcommon_build.cc
@@ -16073,47 +16214,47 @@ test_librgw_build-Striper.obj: osdc/Striper.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_librgw_build_CXXFLAGS) $(CXXFLAGS) -c -o test_librgw_build-Striper.obj `if test -f 'osdc/Striper.cc'; then $(CYGPATH_W) 'osdc/Striper.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Striper.cc'; fi`
 
-test_mon_workloadgen.o: test/mon/test_mon_workloadgen.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen.o -MD -MP -MF $(DEPDIR)/test_mon_workloadgen.Tpo -c -o test_mon_workloadgen.o `test -f 'test/mon/test_mon_workloadgen.cc' || echo '$(srcdir)/'`test/mon/test_mon_workloadgen.cc
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen.Tpo $(DEPDIR)/test_mon_workloadgen.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/mon/test_mon_workloadgen.cc' object='test_mon_workloadgen.o' libtool=no @AMDEPBACKSLASH@
+test_mon_workloadgen-test_mon_workloadgen.o: test/mon/test_mon_workloadgen.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen-test_mon_workloadgen.o -MD -MP -MF $(DEPDIR)/test_mon_workloadgen-test_mon_workloadgen.Tpo -c -o test_mon_workloadgen-test_mon_workloadgen.o `test -f 'test/mon/test_mon_workloadgen.cc' || echo '$(srcdir)/'`test/mon/test_mon_workloadgen.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen-test_mon_workloadgen.Tpo $(DEPDIR)/test_mon_workloadgen-test_mon_workloadgen.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/mon/test_mon_workloadgen.cc' object='test_mon_workloadgen-test_mon_workloadgen.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen.o `test -f 'test/mon/test_mon_workloadgen.cc' || echo '$(srcdir)/'`test/mon/test_mon_workloadgen.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen-test_mon_workloadgen.o `test -f 'test/mon/test_mon_workloadgen.cc' || echo '$(srcdir)/'`test/mon/test_mon_workloadgen.cc
 
-test_mon_workloadgen.obj: test/mon/test_mon_workloadgen.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen.obj -MD -MP -MF $(DEPDIR)/test_mon_workloadgen.Tpo -c -o test_mon_workloadgen.obj `if test -f 'test/mon/test_mon_workloadgen.cc'; then $(CYGPATH_W) 'test/mon/test_mon_workloadgen.cc'; else $(CYGPATH_W) '$(srcdir)/test/mon/test_mon_workloadgen.cc'; fi`
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen.Tpo $(DEPDIR)/test_mon_workloadgen.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/mon/test_mon_workloadgen.cc' object='test_mon_workloadgen.obj' libtool=no @AMDEPBACKSLASH@
+test_mon_workloadgen-test_mon_workloadgen.obj: test/mon/test_mon_workloadgen.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen-test_mon_workloadgen.obj -MD -MP -MF $(DEPDIR)/test_mon_workloadgen-test_mon_workloadgen.Tpo -c -o test_mon_workloadgen-test_mon_workloadgen.obj `if test -f 'test/mon/test_mon_workloadgen.cc'; then $(CYGPATH_W) 'test/mon/test_mon_workloadgen.cc'; else $(CYGPATH_W) '$(srcdir)/test/mon/test_mon_workloadgen.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen-test_mon_workloadgen.Tpo $(DEPDIR)/test_mon_workloadgen-test_mon_workloadgen.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/mon/test_mon_workloadgen.cc' object='test_mon_workloadgen-test_mon_workloadgen.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen.obj `if test -f 'test/mon/test_mon_workloadgen.cc'; then $(CYGPATH_W) 'test/mon/test_mon_workloadgen.cc'; else $(CYGPATH_W) '$(srcdir)/test/mon/test_mon_workloadgen.cc'; fi`
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen-test_mon_workloadgen.obj `if test -f 'test/mon/test_mon_workloadgen.cc'; then $(CYGPATH_W) 'test/mon/test_mon_workloadgen.cc'; else $(CYGPATH_W) '$(srcdir)/test/mon/test_mon_workloadgen.cc'; fi`
 
-Objecter.o: osdc/Objecter.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Objecter.o -MD -MP -MF $(DEPDIR)/Objecter.Tpo -c -o Objecter.o `test -f 'osdc/Objecter.cc' || echo '$(srcdir)/'`osdc/Objecter.cc
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/Objecter.Tpo $(DEPDIR)/Objecter.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Objecter.cc' object='Objecter.o' libtool=no @AMDEPBACKSLASH@
+test_mon_workloadgen-Objecter.o: osdc/Objecter.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen-Objecter.o -MD -MP -MF $(DEPDIR)/test_mon_workloadgen-Objecter.Tpo -c -o test_mon_workloadgen-Objecter.o `test -f 'osdc/Objecter.cc' || echo '$(srcdir)/'`osdc/Objecter.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen-Objecter.Tpo $(DEPDIR)/test_mon_workloadgen-Objecter.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Objecter.cc' object='test_mon_workloadgen-Objecter.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Objecter.o `test -f 'osdc/Objecter.cc' || echo '$(srcdir)/'`osdc/Objecter.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen-Objecter.o `test -f 'osdc/Objecter.cc' || echo '$(srcdir)/'`osdc/Objecter.cc
 
-Objecter.obj: osdc/Objecter.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Objecter.obj -MD -MP -MF $(DEPDIR)/Objecter.Tpo -c -o Objecter.obj `if test -f 'osdc/Objecter.cc'; then $(CYGPATH_W) 'osdc/Objecter.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Objecter.cc'; fi`
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/Objecter.Tpo $(DEPDIR)/Objecter.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Objecter.cc' object='Objecter.obj' libtool=no @AMDEPBACKSLASH@
+test_mon_workloadgen-Objecter.obj: osdc/Objecter.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen-Objecter.obj -MD -MP -MF $(DEPDIR)/test_mon_workloadgen-Objecter.Tpo -c -o test_mon_workloadgen-Objecter.obj `if test -f 'osdc/Objecter.cc'; then $(CYGPATH_W) 'osdc/Objecter.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Objecter.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen-Objecter.Tpo $(DEPDIR)/test_mon_workloadgen-Objecter.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Objecter.cc' object='test_mon_workloadgen-Objecter.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Objecter.obj `if test -f 'osdc/Objecter.cc'; then $(CYGPATH_W) 'osdc/Objecter.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Objecter.cc'; fi`
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen-Objecter.obj `if test -f 'osdc/Objecter.cc'; then $(CYGPATH_W) 'osdc/Objecter.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Objecter.cc'; fi`
 
-Striper.o: osdc/Striper.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Striper.o -MD -MP -MF $(DEPDIR)/Striper.Tpo -c -o Striper.o `test -f 'osdc/Striper.cc' || echo '$(srcdir)/'`osdc/Striper.cc
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/Striper.Tpo $(DEPDIR)/Striper.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Striper.cc' object='Striper.o' libtool=no @AMDEPBACKSLASH@
+test_mon_workloadgen-Striper.o: osdc/Striper.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen-Striper.o -MD -MP -MF $(DEPDIR)/test_mon_workloadgen-Striper.Tpo -c -o test_mon_workloadgen-Striper.o `test -f 'osdc/Striper.cc' || echo '$(srcdir)/'`osdc/Striper.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen-Striper.Tpo $(DEPDIR)/test_mon_workloadgen-Striper.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Striper.cc' object='test_mon_workloadgen-Striper.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Striper.o `test -f 'osdc/Striper.cc' || echo '$(srcdir)/'`osdc/Striper.cc
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen-Striper.o `test -f 'osdc/Striper.cc' || echo '$(srcdir)/'`osdc/Striper.cc
 
-Striper.obj: osdc/Striper.cc
-@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Striper.obj -MD -MP -MF $(DEPDIR)/Striper.Tpo -c -o Striper.obj `if test -f 'osdc/Striper.cc'; then $(CYGPATH_W) 'osdc/Striper.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Striper.cc'; fi`
-@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/Striper.Tpo $(DEPDIR)/Striper.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Striper.cc' object='Striper.obj' libtool=no @AMDEPBACKSLASH@
+test_mon_workloadgen-Striper.obj: osdc/Striper.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -MT test_mon_workloadgen-Striper.obj -MD -MP -MF $(DEPDIR)/test_mon_workloadgen-Striper.Tpo -c -o test_mon_workloadgen-Striper.obj `if test -f 'osdc/Striper.cc'; then $(CYGPATH_W) 'osdc/Striper.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Striper.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_mon_workloadgen-Striper.Tpo $(DEPDIR)/test_mon_workloadgen-Striper.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='osdc/Striper.cc' object='test_mon_workloadgen-Striper.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Striper.obj `if test -f 'osdc/Striper.cc'; then $(CYGPATH_W) 'osdc/Striper.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Striper.cc'; fi`
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_mon_workloadgen_CXXFLAGS) $(CXXFLAGS) -c -o test_mon_workloadgen-Striper.obj `if test -f 'osdc/Striper.cc'; then $(CYGPATH_W) 'osdc/Striper.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Striper.cc'; fi`
 
 test_mutate.o: test/test_mutate.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT test_mutate.o -MD -MP -MF $(DEPDIR)/test_mutate.Tpo -c -o test_mutate.o `test -f 'test/test_mutate.cc' || echo '$(srcdir)/'`test/test_mutate.cc
@@ -17995,7 +18136,7 @@ base: ceph-mon ceph-osd ceph-mds \
 	ceph cephfs \
 	ceph-syn \
 	rados radosgw librados-config \
-	ceph-conf monmaptool osdmaptool crushtool jsontest ceph-authtool \
+	ceph-conf monmaptool osdmaptool crushtool ceph-authtool \
 	init-ceph mkcephfs
 
 # target to build but not run the unit tests

@@ -302,6 +302,27 @@ void OSDMonitor::remove_redundant_pg_temp()
   }
 }
 
+void OSDMonitor::remove_down_pg_temp()
+{
+  dout(10) << "remove_down_pg_temp" << dendl;
+  OSDMap tmpmap(osdmap);
+  tmpmap.apply_incremental(pending_inc);
+
+  for (map<pg_t,vector<int> >::iterator p = tmpmap.pg_temp->begin();
+       p != tmpmap.pg_temp->end();
+       p++) {
+    unsigned num_up = 0;
+    for (vector<int>::iterator i = p->second.begin();
+	 i != p->second.end();
+	 ++i) {
+      if (!tmpmap.is_down(*i))
+	++num_up;
+    }
+    if (num_up == 0)
+      pending_inc.new_pg_temp[p->first].clear();
+  }
+}
+
 /* Assign a lower weight to overloaded OSDs.
  *
  * The osds that will get a lower weight are those with with a utilization
@@ -391,6 +412,9 @@ void OSDMonitor::create_pending()
 
   // drop any redundant pg_temp entries
   remove_redundant_pg_temp();
+
+  // drop any pg_temp entries with no up entries
+  remove_down_pg_temp();
 }
 
 
@@ -754,9 +778,6 @@ bool OSDMonitor::prepare_failure(MOSDFailure *m)
   dout(1) << "prepare_failure " << m->get_target() << " from " << m->get_orig_source_inst()
           << " is reporting failure:" << m->if_osd_failed() << dendl;
 
-  mon->clog.debug() << m->get_target() << " reported failed by "
-		    << m->get_orig_source_inst() << "\n";
-  
   int target_osd = m->get_target().name.num();
   int reporter = m->get_orig_source().num();
   assert(osdmap.is_up(target_osd));
@@ -768,6 +789,8 @@ bool OSDMonitor::prepare_failure(MOSDFailure *m)
   
   if (m->if_osd_failed()) {
     // add a report
+    mon->clog.debug() << m->get_target() << " reported failed by "
+		      << m->get_orig_source_inst() << "\n";
     failure_info_t& fi = failure_info[target_osd];
     MOSDFailure *old = fi.add_report(reporter, failed_since, m);
     if (old)
@@ -776,6 +799,8 @@ bool OSDMonitor::prepare_failure(MOSDFailure *m)
     return check_failure(now, target_osd, fi);
   } else {
     // remove the report
+    mon->clog.debug() << m->get_target() << " failure report canceled by "
+		      << m->get_orig_source_inst() << "\n";
     if (failure_info.count(target_osd)) {
       failure_info_t& fi = failure_info[target_osd];
       fi.cancel_report(reporter);
@@ -1678,6 +1703,7 @@ bool OSDMonitor::preprocess_command(MMonCommand *m)
     }
     else if (m->cmd[1] == "dump" ||
 	     m->cmd[1] == "tree" ||
+	     m->cmd[1] == "ls" ||
 	     m->cmd[1] == "getmap" ||
 	     m->cmd[1] == "getcrushmap") {
       string format = "plain";
@@ -1728,6 +1754,37 @@ bool OSDMonitor::preprocess_command(MMonCommand *m)
 	  if (r == 0) {
 	    rdata.append(ds);
 	    ss << "dumped osdmap epoch " << p->get_epoch();
+	  }
+	} else if (cmd == "ls") {
+	  stringstream ds;
+	  if (format == "json") {
+	    JSONFormatter jf(true);
+	    jf.open_array_section("osds");
+	    for (int i = 0; i < osdmap.get_max_osd(); i++) {
+	      if (osdmap.exists(i)) {
+		jf.dump_int("osd", i);
+	      }
+	    }
+	    jf.close_section();
+	    jf.flush(ds);
+	    r = 0;
+	  } else if (format == "plain") {
+	    bool first = true;
+	    for (int i = 0; i < osdmap.get_max_osd(); i++) {
+	      if (osdmap.exists(i)) {
+		if (!first)
+		  ds << "\n";
+		first = false;
+		ds << i;
+	      }
+	    }
+	    r = 0;
+	  } else {
+	    ss << "unrecognized format '" << format << "'";
+	    r = -EINVAL;
+	  }
+	  if (r == 0) {
+	    rdata.append(ds);
 	  }
 	} else if (cmd == "tree") {
 	  stringstream ds;
@@ -2623,22 +2680,35 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	}
         int pg_num = 0;
         int pgp_num = 0;
-	const char *start = m->cmd[4].c_str();
-	char *end = (char*)start;
-	pgp_num = pg_num = strtol(start, &end, 10);
-	if (*end != '\0') { // failed to parse
+
+        pg_num = parse_pos_long(m->cmd[4].c_str(), &ss);
+        if ((pg_num == 0) || (pg_num > g_conf->mon_max_pool_pg_num)) {
+          ss << "'pg_num' must be greater than 0 and less than or equal to "
+             << g_conf->mon_max_pool_pg_num
+             << " (you may adjust 'mon max pool pg num' for higher values)";
+          err = -ERANGE;
+          goto out;
+        }
+
+        if (pg_num < 0) {
 	  err = -EINVAL;
-	  ss << "usage: osd pool create <poolname> <pg_num> [pgp_num]";
 	  goto out;
-	} else if (m->cmd.size() > 5) { // check for pgp_num too
-	  start = m->cmd[5].c_str();
-	  end = (char *)start;
-	  pgp_num = strtol(start, &end, 10);
-	  if (*end != '\0') { // failed to parse
-	    err = -EINVAL;
-	    ss << "usage: osd pool create <poolname> <pg_num> [pgp_num]";
-	    goto out;
-	  }
+        }
+
+        pgp_num = pg_num;
+        if (m->cmd.size() > 5) {
+          pgp_num = parse_pos_long(m->cmd[5].c_str(), &ss);
+          if (pgp_num < 0) {
+            err = -EINVAL;
+            goto out;
+          }
+
+          if ((pgp_num == 0) || (pgp_num > pg_num)) {
+            ss << "'pgp_num' must be greater than 0 and lower or equal than 'pg_num'"
+               << ", which in this case is " << pg_num;
+            err = -ERANGE;
+            goto out;
+          }
         }
 
 	if (osdmap.name_pool.count(m->cmd[3])) {
@@ -2696,7 +2766,7 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	  return true;
 	}
       } else if (m->cmd[2] == "set") {
-	if (m->cmd.size() != 6) {
+	if (m->cmd.size() < 6) {
 	  err = -EINVAL;
 	  ss << "usage: osd pool set <poolname> <field> <value>";
 	  goto out;
@@ -2740,12 +2810,12 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	      paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
 	      return true;
 	    } else if (m->cmd[4] == "pg_num") {
-	      if (true) {
-		// ** DISABLE THIS FOR NOW **
-		ss << "pg_num adjustment currently disabled (broken implementation)";
-		// ** DISABLE THIS FOR NOW **
-	      } else
-	      if (n <= p->get_pg_num()) {
+	      if (m->cmd.size() < 6 ||
+		  m->cmd[6] != "--allow-experimental-feature") {
+		ss << "increasing pg_num is currently experimental, add "
+		   << "--allow-experimental-feature as the last argument "
+		   << "to force";
+	      } else if (n <= p->get_pg_num()) {
 		ss << "specified pg_num " << n << " <= current " << p->get_pg_num();
 	      } else if (!mon->pgmon()->pg_map.creating_pgs.empty()) {
 		ss << "currently creating pgs, wait";
@@ -2979,7 +3049,6 @@ bool OSDMonitor::prepare_pool_op(MPoolOp *m)
     return prepare_pool_op_auid(m);
   }
 
-  bufferlist *blp = NULL;
   int ret = 0;
   bool changed = false;
 
@@ -2989,6 +3058,8 @@ bool OSDMonitor::prepare_pool_op(MPoolOp *m)
     pp = pending_inc.new_pools[m->pool];
   else
     pp = *osdmap.get_pg_pool(m->pool);
+
+  bufferlist reply_data;
 
   // pool snaps vs unmanaged snaps are mutually exclusive
   switch (m->op) {
@@ -3029,10 +3100,9 @@ bool OSDMonitor::prepare_pool_op(MPoolOp *m)
 
   case POOL_OP_CREATE_UNMANAGED_SNAP: 
     {
-      blp = new bufferlist();
       uint64_t snapid;
       pp.add_unmanaged_snap(snapid);
-      ::encode(snapid, *blp);
+      ::encode(snapid, reply_data);
       changed = true;
     }
     break;
@@ -3055,7 +3125,7 @@ bool OSDMonitor::prepare_pool_op(MPoolOp *m)
   }
 
  out:
-  paxos->wait_for_commit(new OSDMonitor::C_PoolOp(this, m, ret, pending_inc.epoch, blp));
+  paxos->wait_for_commit(new OSDMonitor::C_PoolOp(this, m, ret, pending_inc.epoch, &reply_data));
   propose_pending();
   return false;
 }
