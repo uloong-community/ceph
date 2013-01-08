@@ -1,3 +1,10 @@
+ceph (0.56.1-0ubuntu1) raring; urgency=low
+
+  * New upstream release.
+  * d/control: Bumped Standards-Version to 3.9.4, no changes.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 08 Jan 2013 09:14:55 +0000
+
 ceph (0.56-0ubuntu1) raring; urgency=low
 
   * New upstream release (LP: #1092137, #1092327).
