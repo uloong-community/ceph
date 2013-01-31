@@ -1,3 +1,9 @@
+ceph (0.56.2-0ubuntu1) raring; urgency=low
+
+  * New upstream release.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 31 Jan 2013 21:54:37 +0000
+
 ceph (0.56.1-0ubuntu1) raring; urgency=low
 
   * New upstream release.

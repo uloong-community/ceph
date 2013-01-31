@@ -461,13 +461,21 @@ void OSDMonitor::encode_pending(bufferlist &bl)
 
 void OSDMonitor::share_map_with_random_osd()
 {
-  // tell any osd
-  MonSession *s = mon->session_map.get_random_osd_session();
-  if (s) {
-    dout(10) << "committed, telling random " << s->inst << " all about it" << dendl;
-    MOSDMap *m = build_incremental(osdmap.get_epoch() - 1, osdmap.get_epoch());  // whatev, they'll request more if they need it
-    mon->messenger->send_message(m, s->inst);
+  if (osdmap.get_num_up_osds() == 0) {
+    dout(10) << __func__ << " no up osds, don't share with anyone" << dendl;
+    return;
   }
+
+  MonSession *s = mon->session_map.get_random_osd_session(&osdmap);
+  if (!s) {
+    dout(10) << __func__ << " no up osd on our session map" << dendl;
+    return;
+  }
+
+  dout(10) << "committed, telling random " << s->inst << " all about it" << dendl;
+  // whatev, they'll request more if they need it
+  MOSDMap *m = build_incremental(osdmap.get_epoch() - 1, osdmap.get_epoch());
+  mon->messenger->send_message(m, s->inst);
 }
 
 
@@ -1753,7 +1761,8 @@ bool OSDMonitor::preprocess_command(MMonCommand *m)
 	  }
 	  if (r == 0) {
 	    rdata.append(ds);
-	    ss << "dumped osdmap epoch " << p->get_epoch();
+            if (format != "json")
+              ss << " ";
 	  }
 	} else if (cmd == "ls") {
 	  stringstream ds;
@@ -2321,6 +2330,39 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	  return true;
 	}
       } while (false);
+    }
+    else if (m->cmd.size() == 4 && m->cmd[1] == "crush" && m->cmd[2] == "tunables") {
+      bufferlist bl;
+      if (pending_inc.crush.length())
+	bl = pending_inc.crush;
+      else
+	osdmap.crush->encode(bl);
+
+      CrushWrapper newcrush;
+      bufferlist::iterator p = bl.begin();
+      newcrush.decode(p);
+
+      err = 0;
+      if (m->cmd[3] == "legacy" || m->cmd[3] == "argonaut") {
+	newcrush.set_tunables_legacy();
+      } else if (m->cmd[3] == "bobtail") {
+	newcrush.set_tunables_bobtail();
+      } else if (m->cmd[3] == "optimal") {
+	newcrush.set_tunables_optimal();
+      } else if (m->cmd[3] == "default") {
+	newcrush.set_tunables_default();
+      } else {
+	err = -EINVAL;
+	ss << "unknown tunables profile '" << m->cmd[3] << "'; allowed values are argonaut, bobtail, optimal, or default";
+      }
+      if (err == 0) {
+	pending_inc.crush.clear();
+	newcrush.encode(pending_inc.crush);
+	ss << "adjusted tunables profile to " << m->cmd[3];
+	getline(ss, rs);
+	paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+	return true;
+      }
     }
     else if (m->cmd[1] == "setmaxosd" && m->cmd.size() > 2) {
       int newmax = parse_pos_long(m->cmd[2].c_str(), &ss);
