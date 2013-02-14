@@ -1,1 +1,2 @@
 upstart-tidy.patch
+pthread-linking.patch
