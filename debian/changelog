@@ -1,3 +1,11 @@
+ceph (0.56.3-0ubuntu2) raring; urgency=low
+
+  * Fix problem with trailing whitespace in RBD OCF (LP: #1129217):
+    - d/p/ocf-whitespace.patch: Strip any trailing whitespace from the
+      output of rbd showmapped.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 18 Feb 2013 17:32:00 +0000
+
 ceph (0.56.3-0ubuntu1) raring; urgency=low
 
   * New upstream release:
