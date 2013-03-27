@@ -14,7 +14,7 @@
 # common
 #################################################################################
 Name:		ceph
-Version:	0.56.3
+Version:	0.56.4
 Release:	0%{?dist}
 Summary:	User space components of the Ceph file system
 License:	GPL-2.0

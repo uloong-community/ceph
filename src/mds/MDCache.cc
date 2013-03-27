@@ -312,9 +312,8 @@ CInode *MDCache::create_system_inode(inodeno_t ino, int mode)
 CInode *MDCache::create_root_inode()
 {
   CInode *i = create_system_inode(MDS_INO_ROOT, S_IFDIR|0755);
-  i->default_layout = new struct default_file_layout;
-  i->default_layout->layout = default_file_layout;
-  i->default_layout->layout.fl_pg_pool = mds->mdsmap->get_data_pg_pool();
+  i->inode.layout = default_file_layout;
+  i->inode.layout.fl_pg_pool = mds->mdsmap->get_data_pg_pool();
   return i;
 }
 
@@ -575,7 +574,7 @@ void MDCache::open_root()
 void MDCache::populate_mydir()
 {
   assert(myin);
-  CDir *mydir = myin->get_dirfrag(frag_t());
+  CDir *mydir = myin->get_or_open_dirfrag(this, frag_t());
   assert(mydir);
 
   dout(10) << "populate_mydir " << *mydir << dendl;

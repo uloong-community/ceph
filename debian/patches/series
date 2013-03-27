@@ -1,3 +1,3 @@
 upstart-tidy.patch
 pthread-linking.patch
-ocf-whitespace.patch
+python_rados_cluster_stat.patch
