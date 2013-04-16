@@ -353,8 +353,13 @@ void RGWGetObj::execute()
 
     perfcounter->finc(l_rgw_get_lat,
                      (ceph_clock_now(s->cct) - start_time));
-    send_response(bl);
+    ret = send_response(bl);
     bl.clear();
+    if (ret < 0) {
+      dout(0) << "NOTICE: failed to send response to client" << dendl;
+      goto done;
+    }
+
     start_time = ceph_clock_now(s->cct);
   }
 
@@ -1298,7 +1303,6 @@ void RGWPutACLs::execute()
   RGWACLXMLParser_S3 parser(s->cct);
   RGWAccessControlPolicy_S3 new_policy(s->cct);
   stringstream ss;
-  char *orig_data = data;
   char *new_data = NULL;
   ACLOwner owner;
   rgw_obj obj;
@@ -1313,7 +1317,8 @@ void RGWPutACLs::execute()
   owner.set_id(s->user.user_id);
   owner.set_name(s->user.display_name);
 
-  if (get_params() < 0)
+  ret = get_params();
+  if (ret < 0)
     goto done;
 
   ldout(s->cct, 15) << "read len=" << len << " data=" << (data ? data : "") << dendl;
@@ -1328,6 +1333,7 @@ void RGWPutACLs::execute()
       goto done;
 
     new_data = strdup(ss.str().c_str());
+    free(data);
     data = new_data;
     len = ss.str().size();
   }
@@ -1365,9 +1371,6 @@ void RGWPutACLs::execute()
   ret = rgwstore->set_attr(s->obj_ctx, obj, RGW_ATTR_ACL, bl);
 
 done:
-  free(orig_data);
-  free(new_data);
-
   send_response();
 }
 
@@ -1580,10 +1583,6 @@ void RGWCompleteMultipart::execute()
   attrs[RGW_ATTR_ETAG] = etag_bl;
 
   target_obj.init(s->bucket, s->object_str);
-  rgwstore->set_atomic(s->obj_ctx, target_obj);
-  ret = rgwstore->put_obj_meta(s->obj_ctx, target_obj, 0, NULL, attrs, RGW_OBJ_CATEGORY_MAIN, false, NULL, NULL, NULL);
-  if (ret < 0)
-    goto done;
   
   for (obj_iter = obj_parts.begin(); obj_iter != obj_parts.end(); ++obj_iter) {
     string oid = mp.get_part(obj_iter->second.num);

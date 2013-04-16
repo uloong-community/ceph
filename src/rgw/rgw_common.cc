@@ -151,14 +151,6 @@ static bool check_gmt_end(const char *s)
     return false;
   }
 
-  /* trailing space */
-  s += 3;
-  while (isspace(*s)) {
-    ++s;
-  }
-  if (*s)
-    return false;
-
   return true;
 }
 
@@ -438,7 +430,7 @@ static char hex_to_num(char c)
 bool url_decode(string& src_str, string& dest_str)
 {
   const char *src = src_str.c_str();
-  char dest[src_str.size()];
+  char dest[src_str.size() + 1];
   int pos = 0;
   char c;
 

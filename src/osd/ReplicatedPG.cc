@@ -2197,9 +2197,9 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
         entity_name_t entity = ctx->reqid.name;
 	ObjectContext *obc = ctx->obc;
 
-	dout(0) << "watch: ctx->obc=" << (void *)obc << " cookie=" << cookie
+	dout(10) << "watch: ctx->obc=" << (void *)obc << " cookie=" << cookie
 		<< " oi.version=" << oi.version.version << " ctx->at_version=" << ctx->at_version << dendl;
-	dout(0) << "watch: oi.user_version=" << oi.user_version.version << dendl;
+	dout(10) << "watch: oi.user_version=" << oi.user_version.version << dendl;
 
 	watch_info_t w(cookie, 30);  // FIXME: where does the timeout come from?
 	if (do_watch) {
@@ -5657,17 +5657,31 @@ void ReplicatedPG::apply_and_flush_repops(bool requeue)
       apply_repop(repop);
     repop->aborted = true;
 
-    if (requeue && repop->ctx->op) {
-      dout(10) << " requeuing " << *repop->ctx->op->request << dendl;
-      rq.push_back(repop->ctx->op);
-      repop->ctx->op = OpRequestRef();
+    if (requeue) {
+      if (repop->ctx->op) {
+	dout(10) << " requeuing " << *repop->ctx->op->request << dendl;
+	rq.push_back(repop->ctx->op);
+	repop->ctx->op = OpRequestRef();
+      }
+
+      // also requeue any dups, interleaved into position
+      map<eversion_t, list<OpRequestRef> >::iterator p = waiting_for_ondisk.find(repop->v);
+      if (p != waiting_for_ondisk.end()) {
+	dout(10) << " also requeuing ondisk waiters " << p->second << dendl;
+	rq.splice(rq.end(), p->second);
+	waiting_for_ondisk.erase(p);
+      }
     }
 
     remove_repop(repop);
   }
 
-  if (requeue)
+  if (requeue) {
     osd->push_waiters(rq);
+    assert(waiting_for_ondisk.empty());
+  }
+
+  waiting_for_ondisk.clear();
 }
 
 void ReplicatedPG::on_shutdown()
@@ -5733,13 +5747,6 @@ void ReplicatedPG::on_change()
 void ReplicatedPG::on_role_change()
 {
   dout(10) << "on_role_change" << dendl;
-
-  // take commit waiters
-  for (map<eversion_t, list<OpRequestRef> >::iterator p = waiting_for_ondisk.begin();
-       p != waiting_for_ondisk.end();
-       p++)
-    osd->requeue_ops(this, p->second);
-  waiting_for_ondisk.clear();
 }
 
 
