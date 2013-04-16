@@ -174,7 +174,7 @@ void RGW_SWIFT_Auth_Get::execute()
     swift_url = protocol;
     swift_url.append("://");
     swift_url.append(host);
-    if (add_port) {
+    if (add_port && !strchr(host, ':')) {
       swift_url.append(":");
       swift_url.append(server_port);
     }
@@ -241,7 +241,7 @@ RGWOp *RGWHandler_SWIFT_Auth::get_op()
   RGWOp *op;
   switch (s->op) {
    case OP_GET:
-     op = &rgw_swift_auth_get;
+     op = new RGW_SWIFT_Auth_Get;
      break;
    default:
      return NULL;
