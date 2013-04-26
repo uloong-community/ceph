@@ -1,3 +1,9 @@
+ceph (0.56.4-0ubuntu2) saucy; urgency=low
+
+  * No change rebuild for Boost 1.53 transition.
+
+ -- Dmitrijs Ledkovs <dmitrij.ledkov@ubuntu.com>  Fri, 26 Apr 2013 19:18:40 +0100
+
 ceph (0.56.4-0ubuntu1) raring; urgency=low
 
   * New upstream bugfix release:
