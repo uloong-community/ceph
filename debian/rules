@@ -11,6 +11,7 @@ include /usr/share/dpkg/buildflags.mk
 
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
+extraopts += --disable-silent-rules
 extraopts += --with-ocf --with-rest-bench
 extraopts += --enable-cephfs-java
 

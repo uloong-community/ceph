@@ -1,3 +1,10 @@
+ceph (0.56.4-0ubuntu3) saucy; urgency=low
+
+  * Configure with --disable-silent-rules.
+  * Build-depend on libboost-system-dev.
+
+ -- Matthias Klose <doko@ubuntu.com>  Tue, 30 Apr 2013 21:27:51 +0200
+
 ceph (0.56.4-0ubuntu2) saucy; urgency=low
 
   * No change rebuild for Boost 1.53 transition.
