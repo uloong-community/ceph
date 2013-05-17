@@ -17,7 +17,7 @@ public:
   RGWGetObj_ObjStore_S3() {}
   ~RGWGetObj_ObjStore_S3() {}
 
-  int send_response_data(bufferlist& bl);
+  int send_response_data(bufferlist& bl, off_t ofs, off_t len);
 };
 
 class RGWListBuckets_ObjStore_S3 : public RGWListBuckets_ObjStore {
@@ -25,8 +25,13 @@ public:
   RGWListBuckets_ObjStore_S3() {}
   ~RGWListBuckets_ObjStore_S3() {}
 
-  int get_params() { return 0; }
-  void send_response();
+  int get_params() {
+    limit = 0; /* no limit */
+    return 0;
+  }
+  virtual void send_response_begin(bool has_buckets);
+  virtual void send_response_data(RGWUserBuckets& buckets);
+  virtual void send_response_end();
 };
 
 class RGWListBucket_ObjStore_S3 : public RGWListBucket_ObjStore {
@@ -160,10 +165,41 @@ public:
   RGWPutACLs_ObjStore_S3() {}
   ~RGWPutACLs_ObjStore_S3() {}
 
-  int get_canned_policy(ACLOwner& owner, stringstream& ss);
+  int get_policy_from_state(RGWRados *store, struct req_state *s, stringstream& ss);
   void send_response();
 };
 
+class RGWGetCORS_ObjStore_S3 : public RGWGetCORS_ObjStore {
+public:
+  RGWGetCORS_ObjStore_S3() {}
+  ~RGWGetCORS_ObjStore_S3() {}
+
+  void send_response();
+};
+
+class RGWPutCORS_ObjStore_S3 : public RGWPutCORS_ObjStore {
+public:
+  RGWPutCORS_ObjStore_S3() {}
+  ~RGWPutCORS_ObjStore_S3() {}
+
+  void send_response();
+};
+
+class RGWDeleteCORS_ObjStore_S3 : public RGWDeleteCORS_ObjStore {
+public:
+  RGWDeleteCORS_ObjStore_S3() {}
+  ~RGWDeleteCORS_ObjStore_S3() {}
+
+  void send_response();
+};
+
+class RGWOptionsCORS_ObjStore_S3 : public RGWOptionsCORS_ObjStore {
+public:
+  RGWOptionsCORS_ObjStore_S3() {}
+  ~RGWOptionsCORS_ObjStore_S3() {}
+
+  void send_response();
+};
 
 class RGWInitMultipart_ObjStore_S3 : public RGWInitMultipart_ObjStore {
 public:
@@ -230,7 +266,10 @@ public:
   RGWHandler_Auth_S3() : RGWHandler_ObjStore() {}
   virtual ~RGWHandler_Auth_S3() {}
 
-  virtual int validate_bucket_name(const string& bucket) { return 0; }
+  virtual int validate_bucket_name(const string& bucket) {
+    return 0;
+  }
+
   virtual int validate_object_name(const string& bucket) { return 0; }
 
   virtual int init(RGWRados *store, struct req_state *state, RGWClientIO *cio);
@@ -247,7 +286,7 @@ public:
   RGWHandler_ObjStore_S3() : RGWHandler_ObjStore() {}
   virtual ~RGWHandler_ObjStore_S3() {}
 
-  int validate_bucket_name(const string& bucket);
+  int validate_bucket_name(const string& bucket, bool relaxed_names);
 
   virtual int init(RGWRados *store, struct req_state *state, RGWClientIO *cio);
   virtual int authorize() {
@@ -269,8 +308,11 @@ protected:
   bool is_acl_op() {
     return s->args.exists("acl");
   }
+  bool is_cors_op() {
+      return s->args.exists("cors");
+  }
   bool is_obj_update_op() {
-    return is_acl_op();
+    return is_acl_op() || is_cors_op();
   }
   RGWOp *get_obj_op(bool get_data);
 
@@ -279,6 +321,7 @@ protected:
   RGWOp *op_put();
   RGWOp *op_delete();
   RGWOp *op_post();
+  RGWOp *op_options();
 public:
   RGWHandler_ObjStore_Bucket_S3() {}
   virtual ~RGWHandler_ObjStore_Bucket_S3() {}
@@ -289,6 +332,9 @@ protected:
   bool is_acl_op() {
     return s->args.exists("acl");
   }
+  bool is_cors_op() {
+      return s->args.exists("cors");
+  }
   bool is_obj_update_op() {
     return is_acl_op();
   }
@@ -299,6 +345,7 @@ protected:
   RGWOp *op_put();
   RGWOp *op_delete();
   RGWOp *op_post();
+  RGWOp *op_options();
 public:
   RGWHandler_ObjStore_Obj_S3() {}
   virtual ~RGWHandler_ObjStore_Obj_S3() {}

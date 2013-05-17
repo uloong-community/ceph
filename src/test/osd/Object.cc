@@ -71,7 +71,7 @@ bool VarLenGenerator::read_header(bufferlist::iterator &p, ContDesc &out) {
     unsigned test;
     p.copy(sizeof(test), (char *)&test);
     if (test != 0xDEADBEEF) return false;
-  } catch (ceph::buffer::end_of_buffer e) {
+  } catch (ceph::buffer::end_of_buffer &e) {
     std::cerr << "end_of_buffer" << endl;
     return false;
   }
@@ -90,7 +90,7 @@ ObjectDesc::iterator &ObjectDesc::iterator::advance(bool init) {
   while (pos == limit) {
     limit = *stack.begin();
     stack.pop_front();
-    cur_cont--;
+    --cur_cont;
   }
 
   if (cur_cont == obj.layers.end()) {
@@ -110,7 +110,7 @@ ObjectDesc::iterator &ObjectDesc::iterator::advance(bool init) {
     if (next < limit) {
       limit = next;
     }
-    cur_cont++;
+    ++cur_cont;
     if (cur_cont == obj.layers.end()) {
       break;
     }

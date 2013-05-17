@@ -38,8 +38,19 @@ subdir = man
 DIST_COMMON = $(dist_man_MANS) $(srcdir)/Makefile.am \
 	$(srcdir)/Makefile.in
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
-am__aclocal_m4_deps = $(top_srcdir)/m4/acx_pthread.m4 \
-	$(top_srcdir)/configure.ac
+am__aclocal_m4_deps = $(top_srcdir)/m4/ac_check_class.m4 \
+	$(top_srcdir)/m4/ac_check_classpath.m4 \
+	$(top_srcdir)/m4/ac_prog_jar.m4 \
+	$(top_srcdir)/m4/ac_prog_java.m4 \
+	$(top_srcdir)/m4/ac_prog_java_works.m4 \
+	$(top_srcdir)/m4/ac_prog_javac.m4 \
+	$(top_srcdir)/m4/ac_prog_javac_works.m4 \
+	$(top_srcdir)/m4/ac_prog_javah.m4 \
+	$(top_srcdir)/m4/ac_try_compile_java.m4 \
+	$(top_srcdir)/m4/acx_pthread.m4 $(top_srcdir)/m4/libtool.m4 \
+	$(top_srcdir)/m4/ltoptions.m4 $(top_srcdir)/m4/ltsugar.m4 \
+	$(top_srcdir)/m4/ltversion.m4 $(top_srcdir)/m4/lt~obsolete.m4 \
+	$(top_srcdir)/m4/pkg.m4 $(top_srcdir)/configure.ac
 am__configure_deps = $(am__aclocal_m4_deps) $(CONFIGURE_DEPENDENCIES) \
 	$(ACLOCAL_M4)
 mkinstalldirs = $(install_sh) -d
@@ -122,6 +133,7 @@ EXEEXT = @EXEEXT@
 EXTRA_CLASSPATH_JAR = @EXTRA_CLASSPATH_JAR@
 FGREP = @FGREP@
 GCOV_PREFIX_STRIP = @GCOV_PREFIX_STRIP@
+GIT_CHECK = @GIT_CHECK@
 GREP = @GREP@
 INSTALL = @INSTALL@
 INSTALL_DATA = @INSTALL_DATA@
@@ -129,6 +141,7 @@ INSTALL_PROGRAM = @INSTALL_PROGRAM@
 INSTALL_SCRIPT = @INSTALL_SCRIPT@
 INSTALL_STRIP_PROGRAM = @INSTALL_STRIP_PROGRAM@
 JAR = @JAR@
+JAVA = @JAVA@
 JAVAC = @JAVAC@
 JAVAH = @JAVAH@
 JDK_CPPFLAGS = @JDK_CPPFLAGS@
@@ -246,6 +259,7 @@ target_vendor = @target_vendor@
 top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
+uudecode = @uudecode@
 AUTOMAKE_OPTIONS = gnu
 dist_man_MANS = \
 	ceph-osd.8 \
@@ -271,7 +285,8 @@ dist_man_MANS = \
 	ceph-debugpack.8 \
 	cephfs.8 \
 	ceph-dencoder.8 \
-	ceph-rbdnamer.8
+	ceph-rbdnamer.8 \
+	rbd-fuse.8
 
 all: all-am
 

@@ -37,7 +37,7 @@ class AsyncReserver {
 
   void do_queues() {
     while (in_progress.size() < max_allowed &&
-           queue.size()) {
+           !queue.empty()) {
       pair<T, Context*> p = queue.front();
       queue_pointers.erase(p.first);
       queue.pop_front();
@@ -90,6 +90,7 @@ public:
     ) {
     Mutex::Locker l(lock);
     if (queue_pointers.count(item)) {
+      delete queue_pointers[item]->second;
       queue.erase(queue_pointers[item]);
       queue_pointers.erase(item);
     } else {

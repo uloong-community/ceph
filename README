@@ -76,7 +76,7 @@ To build the documentation, you must install the following:
 
 - python-dev
 - python-pip
-- python-virualenv
+- python-virtualenv
 - doxygen
 - ditaa
 - libxml2-dev
@@ -86,7 +86,7 @@ To build the documentation, you must install the following:
 
 For example:
 
-	sudo apt-get install python-dev python-pip python-virualenv doxygen ditaa libxml2-dev libxslt-dev dot graphviz
+	sudo apt-get install python-dev python-pip python-virtualenv doxygen ditaa libxml2-dev libxslt-dev dot graphviz
 
 Building the Documentation
 --------------------------
@@ -102,7 +102,6 @@ To build the source code, you must install the following:
 
 - automake
 - autoconf
-- automake
 - gcc
 - g++
 - libboost-dev
@@ -121,9 +120,10 @@ To build the source code, you must install the following:
 - libatomic-ops-dev
 - libboost-program-options-dev
 - libboost-thread-dev
-
-
+- libexpat1-dev
+- libleveldb-dev
+- libsnappy-dev
 
 For example:
 
-	$ apt-get install automake autoconf automake gcc g++ libboost-dev libedit-dev libssl-dev libtool libfcgi libfcgi-dev libfuse-dev linux-kernel-headers libcrypto++-dev libaio-dev libgoogle-perftools-dev libkeyutils-dev uuid-dev libatomic-ops-dev libboost-program-options-dev libboost-thread-dev
+	$ apt-get install automake autoconf gcc g++ libboost-dev libedit-dev libssl-dev libtool libfcgi libfcgi-dev libfuse-dev linux-kernel-headers libcrypto++-dev libaio-dev libgoogle-perftools-dev libkeyutils-dev uuid-dev libatomic-ops-dev libboost-program-options-dev libboost-thread-dev libexpat1-dev libleveldb-dev libsnappy-dev

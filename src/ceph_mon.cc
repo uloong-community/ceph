@@ -25,7 +25,7 @@ using namespace std;
 
 #include "mon/MonMap.h"
 #include "mon/Monitor.h"
-#include "mon/MonitorStore.h"
+#include "mon/MonitorDBStore.h"
 #include "mon/MonClient.h"
 
 #include "msg/Messenger.h"
@@ -36,6 +36,7 @@ using namespace std;
 #include "common/pick_address.h"
 #include "common/Timer.h"
 #include "common/errno.h"
+#include "common/Preforker.h"
 
 #include "global/global_init.h"
 #include "global/signal_handler.h"
@@ -52,6 +53,53 @@ void handle_mon_signal(int signum)
     mon->handle_signal(signum);
 }
 
+
+int obtain_monmap(MonitorDBStore &store, bufferlist &bl)
+{
+  dout(10) << __func__ << dendl;
+  /*
+   * the monmap may be in one of three places:
+   *  'monmap:<latest_version_no>' - the monmap we'd really like to have
+   *  'mon_sync:latest_monmap'     - last monmap backed up for the last sync
+   *  'mkfs:monmap'                - a monmap resulting from mkfs
+   */
+
+  if (store.exists("monmap", "last_committed")) {
+    version_t latest_ver = store.get("monmap", "last_committed");
+    if (store.exists("monmap", latest_ver)) {
+      int err = store.get("monmap", latest_ver, bl);
+      assert(err == 0);
+      assert(bl.length() > 0);
+      dout(10) << __func__ << " read last committed monmap ver "
+               << latest_ver << dendl;
+      return 0;
+    }
+  }
+
+  if (store.exists("mon_sync", "in_sync")) {
+    dout(10) << __func__ << " detected aborted sync" << dendl;
+    if (store.exists("mon_sync", "latest_monmap")) {
+      int err = store.get("mon_sync", "latest_monmap", bl);
+      assert(err == 0);
+      assert(bl.length() > 0);
+      dout(10) << __func__ << " read backup monmap" << dendl;
+      return 0;
+    }
+  }
+
+  if (store.exists("mkfs", "monmap")) {
+    dout(10) << __func__ << " found mkfs monmap" << dendl;
+    int err = store.get("mkfs", "monmap", bl);
+    assert(err == 0);
+    assert(bl.length() > 0);
+    return 0;
+  }
+
+  derr << __func__ << " unable to find a monmap" << dendl;
+  return -ENOENT;
+}
+
+
 void usage()
 {
   cerr << "usage: ceph-mon -i monid [--mon-data=pathtodata] [flags]" << std::endl;
@@ -67,6 +115,7 @@ int main(int argc, const char **argv)
   int err;
 
   bool mkfs = false;
+  bool compact = false;
   std::string osdmapfn, inject_monmap;
 
   vector<const char*> args;
@@ -85,6 +134,8 @@ int main(int argc, const char **argv)
       exit(0);
     } else if (ceph_argparse_flag(args, i, "--mkfs", (char*)NULL)) {
       mkfs = true;
+    } else if (ceph_argparse_flag(args, i, "--compact", (char*)NULL)) {
+      compact = true;
     } else if (ceph_argparse_witharg(args, i, &val, "--osdmap", (char*)NULL)) {
       osdmapfn = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--inject_monmap", (char*)NULL)) {
@@ -202,9 +253,17 @@ int main(int argc, const char **argv)
     }
 
     // go
-    MonitorStore store(g_conf->mon_data);
+    MonitorDBStore store(g_conf->mon_data);
+    int r = store.create_and_open(cerr);
+    if (r < 0) {
+      cerr << argv[0] << ": error opening mon data directory at '"
+           << g_conf->mon_data << "': " << cpp_strerror(r) << std::endl;
+      exit(1);
+    }
+    assert(r == 0);
+
     Monitor mon(g_ceph_context, g_conf->name.get_id(), &store, 0, &monmap);
-    int r = mon.mkfs(osdmapbl);
+    r = mon.mkfs(osdmapbl);
     if (r < 0) {
       cerr << argv[0] << ": error creating monfs: " << cpp_strerror(r) << std::endl;
       exit(1);
@@ -214,29 +273,57 @@ int main(int argc, const char **argv)
     return 0;
   }
 
-  MonitorStore store(g_conf->mon_data);
-  err = store.mount();
-  if (err < 0) {
-    cerr << "problem opening monitor store in " << g_conf->mon_data << ": " << cpp_strerror(err) << std::endl;
-    exit(1);
+  // we fork early to prevent leveldb's environment static state from
+  // screwing us over
+  Preforker prefork;
+  if (g_conf->daemonize) {
+    global_init_prefork(g_ceph_context, 0);
+    prefork.prefork();
+    if (prefork.is_parent()) {
+      return prefork.parent_wait();
+    }
+    global_init_postfork(g_ceph_context, 0);
+  }
+  common_init_finish(g_ceph_context);
+  global_init_chdir(g_ceph_context);
+
+  {
+    Monitor::StoreConverter converter(g_conf->mon_data);
+    int ret = converter.needs_conversion();
+    if (ret > 0) {
+      assert(!converter.convert());
+    } else if (ret < 0) {
+      derr << "found errors while attempting to convert the monitor store: "
+           << cpp_strerror(ret) << dendl;
+      prefork.exit(1);
+    }
   }
 
-  bufferlist magicbl;
-  err = store.get_bl_ss(magicbl, "magic", 0);
+  MonitorDBStore store(g_conf->mon_data);
+  err = store.open(std::cerr);
   if (err < 0) {
+    cerr << argv[0] << ": error opening mon data store at '"
+         << g_conf->mon_data << "': " << cpp_strerror(err) << std::endl;
+    prefork.exit(1);
+  }
+  assert(err == 0);
+
+  bufferlist magicbl;
+  err = store.get(Monitor::MONITOR_NAME, "magic", magicbl);
+  if (!magicbl.length()) {
     cerr << "unable to read magic from mon data.. did you run mkcephfs?" << std::endl;
-    exit(1);
+    prefork.exit(1);
   }
   string magic(magicbl.c_str(), magicbl.length()-1);  // ignore trailing \n
   if (strcmp(magic.c_str(), CEPH_MON_ONDISK_MAGIC)) {
     cerr << "mon fs magic '" << magic << "' != current '" << CEPH_MON_ONDISK_MAGIC << "'" << std::endl;
-    exit(1);
+    prefork.exit(1);
   }
 
   err = Monitor::check_features(&store);
   if (err < 0) {
     cerr << "error checking features: " << cpp_strerror(err) << std::endl;
-    exit(1);
+    prefork.exit(1);
   }
 
   // inject new monmap?
@@ -247,11 +334,11 @@ int main(int argc, const char **argv)
     if (r) {
       cerr << "unable to read monmap from " << inject_monmap << ": "
 	   << error << std::endl;
-      exit(1);
+      prefork.exit(1);
     }
 
     // get next version
-    version_t v = store.get_int("monmap", "last_committed");
+    version_t v = store.get("monmap", "last_committed");
     cout << "last committed monmap epoch is " << v << ", injected map will be " << (v+1) << std::endl;
     v++;
 
@@ -268,39 +355,33 @@ int main(int argc, const char **argv)
     ::encode(v, final);
     ::encode(mapbl, final);
 
+    MonitorDBStore::Transaction t;
     // save it
-    store.put_bl_sn(mapbl, "monmap", v);
-    store.put_bl_ss(final, "monmap", "latest");
-    store.put_int(v, "monmap", "last_committed");
+    t.put("monmap", v, mapbl);
+    t.put("monmap", "latest", final);
+    t.put("monmap", "last_committed", v);
+    store.apply_transaction(t);
 
     cout << "done." << std::endl;
-    exit(0);
+    prefork.exit(0);
   }
-
 
   // monmap?
   MonMap monmap;
   {
+    // note that even if we don't find a viable monmap, we should go ahead
+    // and try to build it up in the next if-else block.
     bufferlist mapbl;
-    bufferlist latest;
-    store.get_bl_ss_safe(latest, "monmap", "latest");
-    if (latest.length() > 0) {
-      bufferlist::iterator p = latest.begin();
-      version_t v;
-      ::decode(v, p);
-      ::decode(mapbl, p);
-    } else {
-      store.get_bl_ss_safe(mapbl, "mkfs", "monmap");
-      if (mapbl.length() == 0) {
-	cerr << "mon fs missing 'monmap/latest' and 'mkfs/monmap'" << std::endl;
-	exit(1);
+    int err = obtain_monmap(store, mapbl);
+    if (err >= 0) {
+      try {
+        monmap.decode(mapbl);
+      } catch (const buffer::error& e) {
+        cerr << "can't decode monmap: " << e.what() << std::endl;
       }
-    }
-    try {
-      monmap.decode(mapbl);
-    }
-    catch (const buffer::error& e) {
-      cerr << "can't decode monmap: " << e.what() << std::endl;
+    } else {
+      std::cerr << "unable to obtain a monmap: "
+                << cpp_strerror(err) << std::endl;
     }
   }
 
@@ -337,14 +418,14 @@ int main(int argc, const char **argv)
       if (err < 0) {
 	cerr << argv[0] << ": error generating initial monmap: " << cpp_strerror(err) << std::endl;
 	usage();
-	exit(1);
+	prefork.exit(1);
       }
       if (tmpmap.contains(g_conf->name.get_id())) {
 	ipaddr = tmpmap.get_addr(g_conf->name.get_id());
       } else {
 	derr << "no public_addr or public_network specified, and " << g_conf->name
 	     << " not present in monmap or ceph.conf" << dendl;
-	exit(1);
+	prefork.exit(1);
       }
     }
   }
@@ -368,7 +449,8 @@ int main(int argc, const char **argv)
   messenger->set_policy(entity_name_t::TYPE_MON,
                         Messenger::Policy::lossless_peer_reuse(supported,
 							       CEPH_FEATURE_UID |
-							       CEPH_FEATURE_PGID64));
+							       CEPH_FEATURE_PGID64 |
+							       CEPH_FEATURE_MON_SINGLE_PAXOS));
   messenger->set_policy(entity_name_t::TYPE_OSD,
                         Messenger::Policy::stateless_server(supported,
                                                             CEPH_FEATURE_PGID64 |
@@ -382,15 +464,15 @@ int main(int argc, const char **argv)
   // throttle client traffic
   Throttle *client_throttler = new Throttle(g_ceph_context, "mon_client_bytes",
 					    g_conf->mon_client_bytes);
-  messenger->set_policy_throttler(entity_name_t::TYPE_CLIENT, client_throttler);
+  messenger->set_policy_throttlers(entity_name_t::TYPE_CLIENT, client_throttler, NULL);
 
   // throttle daemon traffic
   // NOTE: actual usage on the leader may multiply by the number of
   // monitors if they forward large update messages from daemons.
   Throttle *daemon_throttler = new Throttle(g_ceph_context, "mon_daemon_bytes",
 					    g_conf->mon_daemon_bytes);
-  messenger->set_policy_throttler(entity_name_t::TYPE_OSD, daemon_throttler);
-  messenger->set_policy_throttler(entity_name_t::TYPE_MDS, daemon_throttler);
+  messenger->set_policy_throttlers(entity_name_t::TYPE_OSD, daemon_throttler, NULL);
+  messenger->set_policy_throttlers(entity_name_t::TYPE_MDS, daemon_throttler, NULL);
 
   cout << "starting " << g_conf->name << " rank " << rank
        << " at " << ipaddr
@@ -400,18 +482,24 @@ int main(int argc, const char **argv)
 
   err = messenger->bind(ipaddr);
   if (err < 0)
-    return 1;
+    prefork.exit(1);
 
   // start monitor
-  mon = new Monitor(g_ceph_context, g_conf->name.get_id(), &store, messenger, &monmap);
+  mon = new Monitor(g_ceph_context, g_conf->name.get_id(), &store, 
+		    messenger, &monmap);
 
   err = mon->preinit();
   if (err < 0)
-    return 1;
+    prefork.exit(1);
 
-  global_init_daemonize(g_ceph_context, 0);
-  common_init_finish(g_ceph_context);
-  global_init_chdir(g_ceph_context);
+  if (compact || g_conf->mon_compact_on_start) {
+    derr << "compacting monitor store ..." << dendl;
+    mon->store->compact();
+    derr << "done compacting" << dendl;
+  }
+
+  if (g_conf->daemonize)
+    prefork.daemonize();
 
   // set up signal handlers, now that we've daemonized/forked.
   init_async_signal_handler();
@@ -431,7 +519,6 @@ int main(int argc, const char **argv)
 
   shutdown_async_signal_handler();
 
-  store.umount();
   delete mon;
   delete messenger;
   delete client_throttler;
@@ -445,6 +532,6 @@ int main(int argc, const char **argv)
     dout(0) << "ceph-mon: gmon.out should be in " << s << dendl;
   }
 
-  return 0;
+  prefork.exit(0);
 }
 

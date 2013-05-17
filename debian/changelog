@@ -1,3 +1,13 @@
+ceph (0.61.2-0ubuntu1) saucy; urgency=low
+
+  * New upstream release:
+    - d/p/pthread_linking.patch: Dropped - included upstream.
+    - Refreshed remaining patches.
+    - Re-sync with relevant packaging changes from upstream.
+  * d/control,rules: Use google-perftools on all archs.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 17 May 2013 14:40:48 +0100
+
 ceph (0.56.4-0ubuntu3) saucy; urgency=low
 
   * Configure with --disable-silent-rules.

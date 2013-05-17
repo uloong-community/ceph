@@ -327,6 +327,7 @@ $DAEMONOPTS
         osd class dir = .libs
         osd scrub load threshold = 5.0
         filestore xattr use omap = true
+        osd debug op order = true
 $COSDDEBUG
 $extra_conf
 [mon]
@@ -348,7 +349,7 @@ EOF
 			echo
 		fi
 
-	        $SUDO $CEPH_BIN/ceph-authtool --create-keyring --gen-key --name=mon. $keyring_fn
+	        $SUDO $CEPH_BIN/ceph-authtool --create-keyring --gen-key --name=mon. $keyring_fn --cap mon 'allow *'
 	        $SUDO $CEPH_BIN/ceph-authtool --gen-key --name=client.admin --set-uid=0 \
 		    --cap mon 'allow *' \
 		    --cap osd 'allow *' \
@@ -380,6 +381,9 @@ EOF
 		    cmd="rm -rf dev/mon.$f"
 		    echo $cmd
 		    $cmd
+                    cmd="mkdir dev/mon.$f"
+                    echo $cmd
+                    $cmd
 		    cmd="$CEPH_BIN/ceph-mon --mkfs -c $conf -i $f --monmap=$monmap_fn"
 		    cmd="$cmd --keyring=$keyring_fn"
 		    echo $cmd

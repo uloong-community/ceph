@@ -15,32 +15,39 @@
 #include "PaxosService.h"
 #include "common/Clock.h"
 #include "Monitor.h"
+#include "MonitorDBStore.h"
+
 
 #include "common/config.h"
 #include "include/assert.h"
+#include "common/Formatter.h"
 
 #define dout_subsys ceph_subsys_paxos
 #undef dout_prefix
-#define dout_prefix _prefix(_dout, mon, paxos, paxos->machine_id)
-static ostream& _prefix(std::ostream *_dout, Monitor *mon, Paxos *paxos, int machine_id) {
+#define dout_prefix _prefix(_dout, mon, paxos, service_name)
+static ostream& _prefix(std::ostream *_dout, Monitor *mon, Paxos *paxos, string service_name) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< "(" << mon->get_state_name()
-		<< ").paxosservice(" << get_paxos_name(machine_id) << ") ";
+		<< ").paxosservice(" << service_name << ") ";
 }
-
-const char *PaxosService::get_machine_name()
-{
-  return paxos->get_machine_name();
-}
-
 
 bool PaxosService::dispatch(PaxosServiceMessage *m)
 {
   dout(10) << "dispatch " << *m << " from " << m->get_orig_source_inst() << dendl;
+
+  // make sure this message isn't forwarded from a previous election epoch
+  if (m->rx_election_epoch &&
+      m->rx_election_epoch < mon->get_epoch()) {
+    dout(10) << " discarding forwarded message from previous election epoch "
+	     << m->rx_election_epoch << " < " << mon->get_epoch() << dendl;
+    m->put();
+    return true;
+  }
+
   // make sure our map is readable and up to date
-  if (!paxos->is_readable(m->version)) {
+  if (!is_readable(m->version)) {
     dout(10) << " waiting for paxos -> readable (v" << m->version << ")" << dendl;
-    paxos->wait_for_readable(new C_RetryMessage(this, m));
+    wait_for_readable(new C_RetryMessage(this, m), m->version);
     return true;
   }
 
@@ -58,9 +65,9 @@ bool PaxosService::dispatch(PaxosServiceMessage *m)
   }
   
   // writeable?
-  if (!paxos->is_writeable()) {
+  if (!is_writeable()) {
     dout(10) << " waiting for paxos -> writeable" << dendl;
-    paxos->wait_for_writeable(new C_RetryMessage(this, m));
+    wait_for_writeable(new C_RetryMessage(this, m));
     return true;
   }
 
@@ -87,10 +94,30 @@ bool PaxosService::dispatch(PaxosServiceMessage *m)
   return true;
 }
 
+void PaxosService::scrub()
+{
+  dout(10) << __func__ << dendl;
+  if (!mon->store->exists(get_service_name(), "conversion_first"))
+    return;
+
+  version_t cf = mon->store->get(get_service_name(), "conversion_first");
+  version_t fc = get_first_committed();
+
+  dout(10) << __func__ << " conversion_first " << cf
+	   << " first committed " << fc << dendl;
+
+  MonitorDBStore::Transaction t;
+  if (cf < fc) {
+    trim(&t, cf, fc);
+  }
+  t.erase(get_service_name(), "conversion_first");
+  mon->store->apply_transaction(t);
+}
+
 bool PaxosService::should_propose(double& delay)
 {
   // simple default policy: quick startup, then some damping.
-  if (paxos->last_committed <= 1)
+  if (get_last_committed() <= 1)
     delay = 0.0;
   else {
     utime_t now = ceph_clock_now(g_ceph_context);
@@ -108,7 +135,10 @@ void PaxosService::propose_pending()
 {
   dout(10) << "propose_pending" << dendl;
   assert(have_pending);
-  assert(mon->is_leader() && paxos->is_active());
+  assert(mon->is_leader());
+  assert(is_active());
+  if (!is_active())
+    return;
 
   if (proposal_timer) {
     mon->timer.cancel_event(proposal_timer);
@@ -123,16 +153,45 @@ void PaxosService::propose_pending()
    *	   to encode whatever is pending on the implementation class into a
    *	   bufferlist, so we can then propose that as a value through Paxos.
    */
+  MonitorDBStore::Transaction t;
   bufferlist bl;
-  encode_pending(bl);
+
+  update_trim();
+  if (should_stash_full())
+    encode_full(&t);
+
+  if (should_trim()) {
+    encode_trim(&t);
+  }
+
+  encode_pending(&t);
   have_pending = false;
 
+  dout(30) << __func__ << " transaction dump:\n";
+  JSONFormatter f(true);
+  t.dump(&f);
+  f.flush(*_dout);
+  *_dout << dendl;
+
+  t.encode(bl);
+
   // apply to paxos
-  paxos->wait_for_commit_front(new C_Active(this));
-  paxos->propose_new_value(bl);
+  proposing.set(1);
+  paxos->propose_new_value(bl, new C_Committed(this));
 }
 
-
+bool PaxosService::should_stash_full()
+{
+  version_t latest_full = get_version_latest_full();
+  /* @note The first member of the condition is moot and it is here just for
+   *	   clarity's sake. The second member would end up returing true
+   *	   nonetheless because, in that event,
+   *	      latest_full == get_trim_to() == 0.
+   */
+  return (!latest_full ||
+	  (latest_full <= get_trim_to()) ||
+	  (get_version() - latest_full > (unsigned)g_conf->paxos_stash_full_interval));
+}
 
 void PaxosService::restart()
 {
@@ -141,6 +200,8 @@ void PaxosService::restart()
     mon->timer.cancel_event(proposal_timer);
     proposal_timer = 0;
   }
+
+  finish_contexts(g_ceph_context, waiting_for_finished_proposal, -EAGAIN);
 
   on_restart();
 }
@@ -158,19 +219,22 @@ void PaxosService::election_finished()
     discard_pending();
     have_pending = false;
   }
+  proposing.set(0);
+
+  finish_contexts(g_ceph_context, waiting_for_finished_proposal, -EAGAIN);
 
   // make sure we update our state
-  if (paxos->is_active())
+  if (is_active())
     _active();
   else
-    paxos->wait_for_active(new C_Active(this));
+    wait_for_active(new C_Active(this));
 }
 
 void PaxosService::_active()
 {
-  if (!paxos->is_active()) {
+  if (!is_active()) {
     dout(10) << "_active - not active" << dendl;
-    paxos->wait_for_active(new C_Active(this));
+    wait_for_active(new C_Active(this));
     return;
   }
   dout(10) << "_active" << dendl;
@@ -178,36 +242,119 @@ void PaxosService::_active()
   // pull latest from paxos
   update_from_paxos();
 
+  scrub();
+
   // create pending state?
-  if (mon->is_leader() && paxos->is_active()) {
+  if (mon->is_leader() && is_active()) {
     dout(7) << "_active creating new pending" << dendl;
     if (!have_pending) {
       create_pending();
       have_pending = true;
     }
 
-    if (paxos->get_version() == 0) {
+    if (get_version() == 0) {
       // create initial state
       create_initial();
       propose_pending();
       return;
     }
+  } else {
+    if (!mon->is_leader()) {
+      dout(7) << __func__ << " we are not the leader, hence we propose nothing!" << dendl;
+    } else if (!is_active()) {
+      dout(7) << __func__ << " we are not active, hence we propose nothing!" << dendl;
+    }
   }
+
+  // wake up anyone who came in while we were proposing.  note that
+  // anyone waiting for the previous proposal to commit is no longer
+  // on this list; it is on Paxos's.
+  finish_contexts(g_ceph_context, waiting_for_finished_proposal, 0);
 
   // NOTE: it's possible that this will get called twice if we commit
   // an old paxos value.  Implementations should be mindful of that.
-  if (paxos->is_active())
+  if (is_active())
     on_active();
 }
 
 
 void PaxosService::shutdown()
 {
-  paxos->cancel_events();
-  paxos->shutdown();
+  cancel_events();
 
   if (proposal_timer) {
     mon->timer.cancel_event(proposal_timer);
     proposal_timer = 0;
   }
+
+  finish_contexts(g_ceph_context, waiting_for_finished_proposal, -EAGAIN);
 }
+
+void PaxosService::put_version(MonitorDBStore::Transaction *t,
+			       const string& prefix, version_t ver,
+			       bufferlist& bl)
+{
+  ostringstream os;
+  os << ver;
+  string key = mon->store->combine_strings(prefix, os.str());
+  t->put(get_service_name(), key, bl);
+}
+
+int PaxosService::get_version(const string& prefix, version_t ver,
+			      bufferlist& bl)
+{
+  ostringstream os;
+  os << ver;
+  string key = mon->store->combine_strings(prefix, os.str());
+  return mon->store->get(get_service_name(), key, bl);
+}
+
+void PaxosService::trim(MonitorDBStore::Transaction *t,
+			version_t from, version_t to)
+{
+  dout(10) << __func__ << " from " << from << " to " << to << dendl;
+  assert(from != to);
+  for (; from < to; from++) {
+    dout(20) << __func__ << " " << from << dendl;
+    t->erase(get_service_name(), from);
+
+    string full_key = mon->store->combine_strings("full", from);
+    if (mon->store->exists(get_service_name(), full_key)) {
+      dout(20) << __func__ << " " << full_key << dendl;
+      t->erase(get_service_name(), full_key);
+    }
+  }
+  if (g_conf->mon_compact_on_trim) {
+    dout(20) << " compacting prefix " << get_service_name() << dendl;
+    t->compact_prefix(get_service_name());
+  }
+}
+
+void PaxosService::encode_trim(MonitorDBStore::Transaction *t)
+{
+  version_t first_committed = get_first_committed();
+  version_t latest_full = get_version("full", "latest");
+  version_t trim_to = get_trim_to();
+
+  dout(10) << __func__ << " " << trim_to << " (was " << first_committed << ")"
+	   << ", latest full " << latest_full << dendl;
+
+  if (first_committed >= trim_to)
+    return;
+
+  version_t trim_to_max = trim_to;
+  if ((g_conf->paxos_service_trim_max > 0)
+      && (trim_to - first_committed > (size_t)g_conf->paxos_service_trim_max)) {
+    trim_to_max = first_committed + g_conf->paxos_service_trim_max;
+  }
+
+  dout(10) << __func__ << " trimming versions " << first_committed
+           << " to " << trim_to_max << dendl;
+
+  trim(t, first_committed, trim_to_max);
+  put_first_committed(t, trim_to_max);
+
+  if (trim_to_max == trim_to)
+    set_trim_to(0);
+}
+

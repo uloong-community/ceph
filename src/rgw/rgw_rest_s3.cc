@@ -9,6 +9,8 @@
 #include "rgw_rest_s3.h"
 #include "rgw_acl.h"
 #include "rgw_policy_s3.h"
+#include "rgw_user.h"
+#include "rgw_cors.h"
 
 #include "common/armor.h"
 
@@ -66,11 +68,10 @@ static struct response_attr_param resp_attr_params[] = {
   {NULL, NULL},
 };
 
-int RGWGetObj_ObjStore_S3::send_response_data(bufferlist& bl)
+int RGWGetObj_ObjStore_S3::send_response_data(bufferlist& bl, off_t bl_ofs, off_t bl_len)
 {
   const char *content_type = NULL;
   string content_type_str;
-  int orig_ret = ret;
   map<string, string> response_attrs;
   map<string, string>::iterator riter;
 
@@ -116,8 +117,9 @@ int RGWGetObj_ObjStore_S3::send_response_data(bufferlist& bl)
 	if (response_attrs.count(aiter->second) > 0) // was already overridden by a response param
 	  continue;
 
-	if ((!content_type) && aiter->first.compare(RGW_ATTR_CONTENT_TYPE) == 0) { // special handling for content_type
-	  content_type = iter->second.c_str();
+	if (aiter->first.compare(RGW_ATTR_CONTENT_TYPE) == 0) { // special handling for content_type
+	  if (!content_type)
+	    content_type = iter->second.c_str();
 	  continue;
         }
 	response_attrs[aiter->second] = iter->second.c_str();
@@ -130,10 +132,8 @@ int RGWGetObj_ObjStore_S3::send_response_data(bufferlist& bl)
     }
   }
 
-  if (partial_content && !ret)
-    ret = STATUS_PARTIAL_CONTENT;
 done:
-  set_req_state_err(s, ret);
+  set_req_state_err(s, (partial_content && !ret) ? STATUS_PARTIAL_CONTENT : ret);
 
   dump_errno(s);
 
@@ -147,8 +147,8 @@ done:
   sent_header = true;
 
 send_data:
-  if (get_data && !orig_ret) {
-    int r = s->cio->write(bl.c_str(), len);
+  if (get_data && !ret) {
+    int r = s->cio->write(bl.c_str() + bl_ofs, bl_len);
     if (r < 0)
       return r;
   }
@@ -156,29 +156,44 @@ send_data:
   return 0;
 }
 
-void RGWListBuckets_ObjStore_S3::send_response()
+void RGWListBuckets_ObjStore_S3::send_response_begin(bool has_buckets)
 {
   if (ret)
     set_req_state_err(s, ret);
   dump_errno(s);
   dump_start(s);
+  end_header(s, "application/xml");
 
-  list_all_buckets_start(s);
-  dump_owner(s, s->user.user_id, s->user.display_name);
+  if (!ret) {
+    list_all_buckets_start(s);
+    dump_owner(s, s->user.user_id, s->user.display_name);
+    s->formatter->open_array_section("Buckets");
+    sent_data = true;
+  }
+}
+
+void RGWListBuckets_ObjStore_S3::send_response_data(RGWUserBuckets& buckets)
+{
+  if (!sent_data)
+    return;
 
   map<string, RGWBucketEnt>& m = buckets.get_buckets();
   map<string, RGWBucketEnt>::iterator iter;
 
-  s->formatter->open_array_section("Buckets");
   for (iter = m.begin(); iter != m.end(); ++iter) {
     RGWBucketEnt obj = iter->second;
     dump_bucket(s, obj);
   }
-  s->formatter->close_section();
-  list_all_buckets_end(s);
-  dump_content_length(s, s->formatter->get_len());
-  end_header(s, "application/xml");
-  rgw_flush_formatter_and_reset(s, s->formatter);
+  rgw_flush_formatter(s, s->formatter);
+}
+
+void RGWListBuckets_ObjStore_S3::send_response_end()
+{
+  if (sent_data) {
+    s->formatter->close_section();
+    list_all_buckets_end(s);
+    rgw_flush_formatter_and_reset(s, s->formatter);
+  }
 }
 
 int RGWListBucket_ObjStore_S3::get_params()
@@ -276,10 +291,23 @@ void RGWStatBucket_ObjStore_S3::send_response()
   dump_start(s);
 }
 
+static int create_s3_policy(struct req_state *s, RGWRados *store, RGWAccessControlPolicy_S3& s3policy)
+{
+  if (s->has_acl_header) {
+    if (!s->canned_acl.empty())
+      return -ERR_INVALID_REQUEST;
+
+    return s3policy.create_from_headers(store, s->env, s->owner);
+  }
+
+  return s3policy.create_canned(s->owner, s->bucket_owner, s->canned_acl);
+}
+
 int RGWCreateBucket_ObjStore_S3::get_params()
 {
   RGWAccessControlPolicy_S3 s3policy(s->cct);
-  int r = s3policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
+
+  int r = create_s3_policy(s, store, s3policy);
   if (r < 0)
     return r;
 
@@ -315,9 +343,9 @@ int RGWPutObj_ObjStore_S3::get_params()
   if (!s->length)
     return -ERR_LENGTH_REQUIRED;
 
-  int r = s3policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
-  if (!r)
-     return -EINVAL;
+  int r = create_s3_policy(s, store, s3policy);
+  if (r < 0)
+    return r;
 
   policy = s3policy;
 
@@ -671,13 +699,6 @@ void RGWPostObj_ObjStore_S3::rebuild_key(string& key)
 
 int RGWPostObj_ObjStore_S3::get_params()
 {
-  string temp_line;
-  string param;
-  string old_param;
-  string param_value;
-
-  string whitespaces (" \t\f\v\n\r");
-
   // get the part boundary
   string req_content_type_str = s->env->get("CONTENT_TYPE", "");
   string req_content_type;
@@ -813,7 +834,6 @@ int RGWPostObj_ObjStore_S3::get_params()
 int RGWPostObj_ObjStore_S3::get_policy()
 {
   bufferlist encoded_policy;
-  string uid;
 
   if (part_bl("policy", &encoded_policy)) {
 
@@ -898,6 +918,8 @@ int RGWPostObj_ObjStore_S3::get_policy()
     }
 
     s->user = user_info;
+    s->owner.set_id(user_info.user_id);
+    s->owner.set_name(user_info.display_name);
   } else {
     ldout(s->cct, 0) << "No attached policy found!" << dendl;
   }
@@ -907,7 +929,7 @@ int RGWPostObj_ObjStore_S3::get_policy()
 
   RGWAccessControlPolicy_S3 s3policy(s->cct);
   ldout(s->cct, 20) << "canned_acl=" << canned_acl << dendl;
-  if (!s3policy.create_canned(s->user.user_id, "", canned_acl)) {
+  if (s3policy.create_canned(s->owner, s->bucket_owner, canned_acl) < 0) {
     err_msg = "Bad canned ACLs";
     return -EINVAL;
   }
@@ -1114,9 +1136,9 @@ int RGWCopyObj_ObjStore_S3::init_dest_policy()
   RGWAccessControlPolicy_S3 s3policy(s->cct);
 
   /* build a policy for the target object */
-  ret = s3policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
-  if (!ret)
-     return -EINVAL;
+  int r = create_s3_policy(s, store, s3policy);
+  if (r < 0)
+    return r;
 
   dest_policy = s3policy;
 
@@ -1194,12 +1216,19 @@ void RGWGetACLs_ObjStore_S3::send_response()
   s->cio->write(acls.c_str(), acls.size());
 }
 
-int RGWPutACLs_ObjStore_S3::get_canned_policy(ACLOwner& owner, stringstream& ss)
+int RGWPutACLs_ObjStore_S3::get_policy_from_state(RGWRados *store, struct req_state *s, stringstream& ss)
 {
   RGWAccessControlPolicy_S3 s3policy(s->cct);
-  bool r = s3policy.create_canned(owner.get_id(), owner.get_display_name(), s->canned_acl);
-  if (!r)
-    return -EINVAL;
+
+  // bucket-* canned acls do not apply to bucket
+  if (s->object_str.empty()) {
+    if (s->canned_acl.find("bucket") != string::npos)
+      s->canned_acl.clear();
+  }
+
+  int r = create_s3_policy(s, store, s3policy);
+  if (r < 0)
+    return r;
 
   s3policy.to_xml(ss);
 
@@ -1215,12 +1244,72 @@ void RGWPutACLs_ObjStore_S3::send_response()
   dump_start(s);
 }
 
+void RGWGetCORS_ObjStore_S3::send_response()
+{
+  if (ret) {
+    if (ret == -ENOENT) 
+      set_req_state_err(s, ERR_NOT_FOUND);
+    else 
+      set_req_state_err(s, ret);
+  }
+  dump_errno(s);
+  end_header(s, "application/xml");
+  dump_start(s);
+  if (!ret) {
+    s->cio->write(cors.c_str(), cors.size());
+  }
+}
+
+void RGWPutCORS_ObjStore_S3::send_response()
+{
+  if (ret)
+    set_req_state_err(s, ret);
+  dump_errno(s);
+  end_header(s, "application/xml");
+  dump_start(s);
+}
+
+void RGWDeleteCORS_ObjStore_S3::send_response()
+{
+  int r = ret;
+  if (!r || r == -ENOENT)
+    r = STATUS_NO_CONTENT;
+
+  set_req_state_err(s, r);
+  dump_errno(s);
+  end_header(s);
+}
+
+void RGWOptionsCORS_ObjStore_S3::send_response()
+{
+  string hdrs, exp_hdrs;
+  uint32_t max_age = CORS_MAX_AGE_INVALID;
+  /*EACCES means, there is no CORS registered yet for the bucket
+   *ENOENT means, there is no match of the Origin in the list of CORSRule
+   *ENOTSUPP means, the HTTP_METHOD is not supported
+   */
+  if (ret == -ENOENT)
+    ret = -EACCES;
+  if (ret != -EACCES) {
+    get_response_params(hdrs, exp_hdrs, &max_age);
+  } else {
+    set_req_state_err(s, ret);
+    dump_errno(s);
+    end_header(s);
+    return;
+  }
+
+  dump_errno(s);
+  dump_access_control(s, origin, req_meth, hdrs.c_str(), exp_hdrs.c_str(), max_age); 
+  end_header(s);
+}
+
 int RGWInitMultipart_ObjStore_S3::get_params()
 {
   RGWAccessControlPolicy_S3 s3policy(s->cct);
-  ret = s3policy.create_canned(s->user.user_id, s->user.display_name, s->canned_acl);
-  if (!ret)
-     return -EINVAL;
+  ret = create_s3_policy(s, store, s3policy);
+  if (ret < 0)
+    return ret;
 
   policy = s3policy;
 
@@ -1470,6 +1559,8 @@ RGWOp *RGWHandler_ObjStore_Bucket_S3::op_get()
     return new RGWGetBucketLogging_ObjStore_S3;
   if (is_acl_op()) {
     return new RGWGetACLs_ObjStore_S3;
+  } else if (is_cors_op()) {
+    return new RGWGetCORS_ObjStore_S3;
   } else if (s->args.exists("uploads")) {
     return new RGWListBucketMultiparts_ObjStore_S3;
   }
@@ -1492,12 +1583,17 @@ RGWOp *RGWHandler_ObjStore_Bucket_S3::op_put()
     return NULL;
   if (is_acl_op()) {
     return new RGWPutACLs_ObjStore_S3;
-  }
+  } else if (is_cors_op()) {
+    return new RGWPutCORS_ObjStore_S3;
+  } 
   return new RGWCreateBucket_ObjStore_S3;
 }
 
 RGWOp *RGWHandler_ObjStore_Bucket_S3::op_delete()
 {
+  if (is_cors_op()) {
+    return new RGWDeleteCORS_ObjStore_S3;
+  }
   return new RGWDeleteBucket_ObjStore_S3;
 }
 
@@ -1508,6 +1604,11 @@ RGWOp *RGWHandler_ObjStore_Bucket_S3::op_post()
   }
 
   return new RGWPostObj_ObjStore_S3;
+}
+
+RGWOp *RGWHandler_ObjStore_Bucket_S3::op_options()
+{
+  return new RGWOptionsCORS_ObjStore_S3;
 }
 
 RGWOp *RGWHandler_ObjStore_Obj_S3::get_obj_op(bool get_data)
@@ -1570,6 +1671,11 @@ RGWOp *RGWHandler_ObjStore_Obj_S3::op_post()
     return new RGWInitMultipart_ObjStore_S3;
 
   return NULL;
+}
+
+RGWOp *RGWHandler_ObjStore_Obj_S3::op_options()
+{
+  return new RGWOptionsCORS_ObjStore_S3;
 }
 
 int RGWHandler_ObjStore_S3::init_from_header(struct req_state *s, int default_formatter, bool configurable_format)
@@ -1652,7 +1758,7 @@ static bool looks_like_ip_address(const char *bucket)
   return (num_periods == 3);
 }
 
-int RGWHandler_ObjStore_S3::validate_bucket_name(const string& bucket)
+int RGWHandler_ObjStore_S3::validate_bucket_name(const string& bucket, bool relaxed_names)
 {
   int ret = RGWHandler_ObjStore::validate_bucket_name(bucket);
   if (ret < 0)
@@ -1661,10 +1767,13 @@ int RGWHandler_ObjStore_S3::validate_bucket_name(const string& bucket)
   if (bucket.size() == 0)
     return 0;
 
+  // bucket names must start with a number, letter, or underscore
   if (!(isalpha(bucket[0]) || isdigit(bucket[0]))) {
-    // bucket names must start with a number or letter
-    return -ERR_INVALID_BUCKET_NAME;
-  }
+    if (!relaxed_names)
+      return -ERR_INVALID_BUCKET_NAME;
+    else if (!(bucket[0] == '_' || bucket[0] == '.' || bucket[0] == '-'))
+      return -ERR_INVALID_BUCKET_NAME;
+  } 
 
   for (const char *s = bucket.c_str(); *s; ++s) {
     char c = *s;
@@ -1688,7 +1797,8 @@ int RGWHandler_ObjStore_S3::init(RGWRados *store, struct req_state *s, RGWClient
 {
   dout(10) << "s->object=" << (s->object ? s->object : "<NULL>") << " s->bucket=" << (s->bucket_name ? s->bucket_name : "<NULL>") << dendl;
 
-  int ret = validate_bucket_name(s->bucket_name_str);
+  bool relaxed_names = s->cct->_conf->rgw_relaxed_s3_bucket_names;
+  int ret = validate_bucket_name(s->bucket_name_str, relaxed_names);
   if (ret)
     return ret;
   ret = validate_object_name(s->object_str);
@@ -1699,12 +1809,24 @@ int RGWHandler_ObjStore_S3::init(RGWRados *store, struct req_state *s, RGWClient
   if (cacl)
     s->canned_acl = cacl;
 
+  s->has_acl_header = s->env->exists_prefix("HTTP_X_AMZ_GRANT");
+
   s->copy_source = s->env->get("HTTP_X_AMZ_COPY_SOURCE");
 
   s->dialect = "s3";
 
   return RGWHandler_ObjStore::init(store, s, cio);
 }
+
+// subresources that we shouldn't include in the uri to sign
+static const char *nonsigned_subresources[] = {
+  "key",
+  "subuser",
+  "caps",
+  "index",
+  "object",
+  NULL
+};
 
 /*
  * ?get the canonical amazon-style header for something?
@@ -1815,6 +1937,22 @@ static bool get_auth_header(struct req_state *s, string& dest, bool qsr)
 
   string canon_resource;
   get_canon_resource(s, canon_resource);
+
+  map<string, string> sub_resources = s->args.get_sub_resources();
+  map<string, string>::iterator sres_iter;
+
+  for (const char **sres = nonsigned_subresources; *sres; ++sres) {
+    sres_iter = sub_resources.find(*sres);
+    if (sres_iter != sub_resources.end()) {
+      size_t pos = canon_resource.find(*sres) -1;
+      size_t len = strlen(*sres) + 1;
+      std::string sres_val = sres_iter->second;
+      if (!sres_val.empty())
+        len += sres_val.size();
+      canon_resource.erase(pos, len);
+    }
+  }
+
   dest.append(canon_resource);
 
   return true;
@@ -1867,6 +2005,10 @@ int RGW_Auth_S3::authorize(RGWRados *store, struct req_state *s)
     dout(5) << "error reading user info, uid=" << auth_id << " can't authenticate" << dendl;
     return -EPERM;
   }
+
+  // populate the owner info
+  s->owner.set_id(s->user.user_id);
+  s->owner.set_name(s->user.display_name);
 
   /* now verify signature */
    

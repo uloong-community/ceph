@@ -12,10 +12,11 @@
  * 
  */
 
+#include <sstream>
 
 #include "MDSMonitor.h"
 #include "Monitor.h"
-#include "MonitorStore.h"
+#include "MonitorDBStore.h"
 #include "OSDMonitor.h"
 
 #include "common/strtol.h"
@@ -30,8 +31,6 @@
 
 #include "common/perf_counters.h"
 #include "common/Timer.h"
-
-#include <sstream>
 
 #include "common/config.h"
 #include "include/assert.h"
@@ -60,9 +59,9 @@ void MDSMonitor::create_new_fs(MDSMap &m, int metadata_pool, int data_pool)
 {
   m.max_mds = g_conf->max_mds;
   m.created = ceph_clock_now(g_ceph_context);
-  m.data_pg_pools.push_back(data_pool);
-  m.metadata_pg_pool = metadata_pool;
-  m.cas_pg_pool = -1;
+  m.data_pools.insert(data_pool);
+  m.metadata_pool = metadata_pool;
+  m.cas_pool = -1;
   m.compat = get_mdsmap_compat_set();
 
   m.session_timeout = g_conf->mds_session_timeout;
@@ -83,23 +82,22 @@ void MDSMonitor::create_initial()
 
 void MDSMonitor::update_from_paxos()
 {
-  version_t paxosv = paxos->get_version();
-  if (paxosv == mdsmap.epoch)
+  version_t version = get_version();
+  if (version == mdsmap.epoch)
     return;
-  assert(paxosv >= mdsmap.epoch);
+  assert(version >= mdsmap.epoch);
 
-  dout(10) << "update_from_paxos paxosv " << paxosv 
+  dout(10) << __func__ << " version " << version
 	   << ", my e " << mdsmap.epoch << dendl;
 
   // read and decode
   mdsmap_bl.clear();
-  bool success = paxos->read(paxosv, mdsmap_bl);
-  assert(success);
-  dout(10) << "update_from_paxos  got " << paxosv << dendl;
-  mdsmap.decode(mdsmap_bl);
+  int err = get_version(version, mdsmap_bl);
+  assert(err == 0);
 
-  // save as 'latest', too.
-  paxos->stash_latest(paxosv, mdsmap_bl);
+  assert(mdsmap_bl.length() > 0);
+  dout(10) << __func__ << " got " << version << dendl;
+  mdsmap.decode(mdsmap_bl);
 
   // new map
   dout(4) << "new map" << dendl;
@@ -116,7 +114,7 @@ void MDSMonitor::create_pending()
   dout(10) << "create_pending e" << pending_mdsmap.epoch << dendl;
 }
 
-void MDSMonitor::encode_pending(bufferlist &bl)
+void MDSMonitor::encode_pending(MonitorDBStore::Transaction *t)
 {
   dout(10) << "encode_pending e" << pending_mdsmap.epoch << dendl;
 
@@ -125,8 +123,13 @@ void MDSMonitor::encode_pending(bufferlist &bl)
   //print_map(pending_mdsmap);
 
   // apply to paxos
-  assert(paxos->get_version() + 1 == pending_mdsmap.epoch);
-  pending_mdsmap.encode(bl);
+  assert(get_version() + 1 == pending_mdsmap.epoch);
+  bufferlist mdsmap_bl;
+  pending_mdsmap.encode(mdsmap_bl, mon->get_quorum_features());
+
+  /* put everything in the transaction */
+  put_version(t, pending_mdsmap.epoch, mdsmap_bl);
+  put_last_committed(t, pending_mdsmap.epoch);
 }
 
 void MDSMonitor::update_logger()
@@ -146,13 +149,13 @@ bool MDSMonitor::preprocess_query(PaxosServiceMessage *m)
   switch (m->get_type()) {
     
   case MSG_MDS_BEACON:
-    return preprocess_beacon((MMDSBeacon*)m);
+    return preprocess_beacon(static_cast<MMDSBeacon*>(m));
     
   case MSG_MON_COMMAND:
-    return preprocess_command((MMonCommand*)m);
+    return preprocess_command(static_cast<MMonCommand*>(m));
 
   case MSG_MDS_OFFLOAD_TARGETS:
-    return preprocess_offload_targets((MMDSLoadTargets*)m);
+    return preprocess_offload_targets(static_cast<MMDSLoadTargets*>(m));
 
   default:
     assert(0);
@@ -325,13 +328,13 @@ bool MDSMonitor::prepare_update(PaxosServiceMessage *m)
   switch (m->get_type()) {
     
   case MSG_MDS_BEACON:
-    return prepare_beacon((MMDSBeacon*)m);
+    return prepare_beacon(static_cast<MMDSBeacon*>(m));
 
   case MSG_MON_COMMAND:
-    return prepare_command((MMonCommand*)m);
+    return prepare_command(static_cast<MMonCommand*>(m));
 
   case MSG_MDS_OFFLOAD_TARGETS:
-    return prepare_offload_targets((MMDSLoadTargets*)m);
+    return prepare_offload_targets(static_cast<MMDSLoadTargets*>(m));
   
   default:
     assert(0);
@@ -354,6 +357,23 @@ bool MDSMonitor::prepare_beacon(MMDSBeacon *m)
 
   // boot?
   if (state == MDSMap::STATE_BOOT) {
+    // zap previous instance of this name?
+    if (g_conf->mds_enforce_unique_name) {
+      bool failed_mds = false;
+      while (uint64_t existing = pending_mdsmap.find_mds_gid_by_name(m->get_name())) {
+        if (!mon->osdmon()->is_writeable()) {
+          mon->osdmon()->wait_for_writeable(new C_RetryMessage(this, m));
+          return false;
+        }
+	fail_mds_gid(existing);
+        failed_mds = true;
+      }
+      if (failed_mds) {
+        assert(mon->osdmon()->is_writeable());
+        request_proposal(mon->osdmon());
+      }
+    }
+
     // add
     MDSMap::mds_info_t& info = pending_mdsmap.mds_info[gid];
     info.global_id = gid;
@@ -375,7 +395,6 @@ bool MDSMonitor::prepare_beacon(MMDSBeacon *m)
         }
       }
     }
-
 
     // initialize the beacon timer
     last_beacon[gid].stamp = ceph_clock_now(g_ceph_context);
@@ -448,7 +467,7 @@ bool MDSMonitor::prepare_beacon(MMDSBeacon *m)
   dout(7) << "prepare_beacon pending map now:" << dendl;
   print_map(pending_mdsmap);
   
-  paxos->wait_for_commit(new C_Updated(this, m));
+  wait_for_finished_proposal(new C_Updated(this, m));
 
   return true;
 }
@@ -519,7 +538,7 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
       (!session->caps.get_allow_all() &&
        !session->caps.check_privileges(PAXOS_MDSMAP, MON_CAP_R) &&
        !mon->_allowed_command(session, m->cmd))) {
-    mon->reply_command(m, -EACCES, "access denied", rdata, paxos->get_version());
+    mon->reply_command(m, -EACCES, "access denied", rdata, get_version());
     return true;
   }
 
@@ -539,7 +558,8 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
       for (std::vector<const char*>::iterator i = args.begin()+1; i != args.end(); ) {
 	if (ceph_argparse_double_dash(args, i))
 	  break;
-	else if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL))
+	else if (ceph_argparse_witharg_daemon(args, i, &val, "-f", "--format",
+					      (char*)NULL))
 	  format = val;
 	else if (!epoch) {
 	  long l = parse_pos_long(*i++, &ss);
@@ -549,17 +569,19 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
 	  }
 	  epoch = l;
 	} else
-	  i++;
+	  ++i;
       }
 
       MDSMap *p = &mdsmap;
       if (epoch) {
 	bufferlist b;
-	mon->store->get_bl_sn_safe(b, "mdsmap", epoch);
-	if (!b.length()) {
+	int err = get_version(epoch, b);
+	if (err == -ENOENT) {
 	  p = 0;
 	  r = -ENOENT;
 	} else {
+          assert(err == 0);
+          assert(b.length());
 	  p = new MDSMap;
 	  p->decode(b);
 	}
@@ -597,17 +619,19 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
 	}
 	epoch_t e = l;
 	bufferlist b;
-	mon->store->get_bl_sn_safe(b,"mdsmap",e);
-	if (!b.length()) {
+	int err = get_version(e, b);
+	if (err == -ENOENT) {
 	  r = -ENOENT;
 	} else {
+          assert(r == 0);
+          assert(b.length());
 	  MDSMap mm;
 	  mm.decode(b);
-	  mm.encode(rdata);
+	  mm.encode(rdata, m->get_connection()->get_features());
 	  ss << "got mdsmap epoch " << mm.get_epoch();
 	}
       } else {
-	mdsmap.encode(rdata);
+	mdsmap.encode(rdata, m->get_connection()->get_features());
 	ss << "got mdsmap epoch " << mdsmap.get_epoch();
       }
       r = 0;
@@ -622,7 +646,7 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
 	for (map<uint64_t, MDSMap::mds_info_t>::const_iterator i = mds_info.begin();
 	     i != mds_info.end();
 	     ++i) {
-	  mon->send_command(i->second.get_inst(), m->cmd, paxos->get_version());
+	  mon->send_command(i->second.get_inst(), m->cmd, get_version());
 	  r = 0;
 	}
 	if (r == -ENOENT) {
@@ -636,7 +660,7 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
 	m->cmd.erase(m->cmd.begin()); //done with target num now
 	if (!errno && who >= 0) {
 	  if (mdsmap.is_up(who)) {
-	    mon->send_command(mdsmap.get_inst(who), m->cmd, paxos->get_version());
+	    mon->send_command(mdsmap.get_inst(who), m->cmd, get_version());
 	    r = 0;
 	    ss << "ok";
 	  } else {
@@ -666,16 +690,35 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
   if (r != -1) {
     string rs;
     getline(ss, rs);
-    mon->reply_command(m, r, rs, rdata, paxos->get_version());
+    mon->reply_command(m, r, rs, rdata, get_version());
     return true;
   } else
     return false;
 }
 
+void MDSMonitor::fail_mds_gid(uint64_t gid)
+{
+  assert(pending_mdsmap.mds_info.count(gid));
+  MDSMap::mds_info_t& info = pending_mdsmap.mds_info[gid];
+  dout(10) << "fail_mds_gid " << gid << " mds." << info.name << " rank " << info.rank << dendl;
+
+  utime_t until = ceph_clock_now(g_ceph_context);
+  until += g_conf->mds_blacklist_interval;
+
+  pending_mdsmap.last_failure_osd_epoch = mon->osdmon()->blacklist(info.addr, until);
+
+  if (info.rank >= 0) {
+    pending_mdsmap.up.erase(info.rank);
+    pending_mdsmap.failed.insert(info.rank);
+  }
+
+  pending_mdsmap.mds_info.erase(gid);
+}
+
 int MDSMonitor::fail_mds(std::ostream &ss, const std::string &arg)
 {
   std::string err;
-  int w = strict_strtol(arg.c_str(), 10, &err);
+  int w = strict_strtoll(arg.c_str(), 10, &err);
   if (!err.empty()) {
     // Try to interpret the arg as an MDS name
     const MDSMap::mds_info_t *mds_info = mdsmap.find_by_name(arg);
@@ -686,20 +729,27 @@ int MDSMonitor::fail_mds(std::ostream &ss, const std::string &arg)
     w = mds_info->rank;
   }
 
+  if (!mon->osdmon()->is_writeable()) {
+    return -EAGAIN;
+ }
+
+  bool failed_mds_gid = false;
   if (pending_mdsmap.up.count(w)) {
     uint64_t gid = pending_mdsmap.up[w];
     if (pending_mdsmap.mds_info.count(gid)) {
-      utime_t until = ceph_clock_now(g_ceph_context);
-      until += g_conf->mds_blacklist_interval;
-      MDSMap::mds_info_t& info = pending_mdsmap.mds_info[pending_mdsmap.up[w]];
-      pending_mdsmap.last_failure_osd_epoch = mon->osdmon()->blacklist(info.addr, until);
-      mon->osdmon()->propose_pending();
-
-      pending_mdsmap.mds_info.erase(gid);
+      fail_mds_gid(gid);
+      failed_mds_gid = true;
     }
-    pending_mdsmap.up.erase(w);
-    pending_mdsmap.failed.insert(w);
     ss << "failed mds." << w;
+  } else if (pending_mdsmap.mds_info.count(w)) {
+    fail_mds_gid(w);
+    failed_mds_gid = true;
+    ss << "failed mds gid " << w;
+  }
+
+  if (failed_mds_gid) {
+    assert(mon->osdmon()->is_writeable());
+    request_proposal(mon->osdmon());
   }
   return 0;
 }
@@ -712,7 +762,7 @@ int MDSMonitor::cluster_fail(std::ostream &ss)
     ss << "mdsmap must be marked DOWN first ('mds cluster_down')";
     return -EPERM;
   }
-  if (pending_mdsmap.up.size() && !mon->osdmon()->paxos->is_writeable()) {
+  if (pending_mdsmap.up.size() && !mon->osdmon()->is_writeable()) {
     ss << "osdmap not writeable, can't blacklist up mds's";
     return -EAGAIN;
   }
@@ -729,7 +779,7 @@ int MDSMonitor::cluster_fail(std::ostream &ss)
       dout(10) << " blacklisting gid " << p->second << " " << info.addr << dendl;
       pending_mdsmap.last_failure_osd_epoch = mon->osdmon()->blacklist(info.addr, until);
     }
-    mon->osdmon()->propose_pending();
+    request_proposal(mon->osdmon());
   }
   pending_mdsmap.up.clear();
   pending_mdsmap.failed.insert(pending_mdsmap.in.begin(),
@@ -752,7 +802,7 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
       (!session->caps.get_allow_all() &&
        !session->caps.check_privileges(PAXOS_MDSMAP, MON_CAP_W) &&
        !mon->_allowed_command(session, m->cmd))) {
-    mon->reply_command(m, -EACCES, "access denied", rdata, paxos->get_version());
+    mon->reply_command(m, -EACCES, "access denied", rdata, get_version());
     return true;
   }
 
@@ -802,7 +852,7 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
 	map.epoch = pending_mdsmap.epoch;  // make sure epoch is correct
 	pending_mdsmap = map;
 	string rs = "set mds map";
-	paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+	wait_for_finished_proposal(new Monitor::C_Command(mon, m, 0, rs, get_version()));
 	return true;
       } else
 	ss << "next mdsmap epoch " << pending_mdsmap.epoch << " != " << e;
@@ -824,12 +874,16 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
 	ss << "set mds gid " << gid << " to state " << state << " " << ceph_mds_state_name(state);
 	string rs;
 	getline(ss, rs);
-	paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+	wait_for_finished_proposal(new Monitor::C_Command(mon, m, 0, rs, get_version()));
 	return true;
       }
     }
     else if (m->cmd[1] == "fail" && m->cmd.size() == 3) {
       r = fail_mds(ss, m->cmd[2]);
+      if (r < 0 && r == -EAGAIN) {
+        mon->osdmon()->wait_for_writeable(new C_RetryMessage(this, m));
+        return false; // don't propose yet; wait for message to be retried
+      }
     }
     else if (m->cmd[1] == "rm" && m->cmd.size() == 3) {
       int64_t gid = parse_pos_long(m->cmd[2].c_str(), &ss);
@@ -849,7 +903,7 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
 	ss << "removed mds gid " << gid;
 	string rs;
 	getline(ss, rs);
-	paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+	wait_for_finished_proposal(new Monitor::C_Command(mon, m, 0, rs, get_version()));
 	return true;
       }
     }
@@ -862,11 +916,15 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
       ss << "removed failed mds." << w;
       string rs;
       getline(ss, rs);
-      paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+      wait_for_finished_proposal(new Monitor::C_Command(mon, m, 0, rs, get_version()));
       return true;
     }
     else if (m->cmd[1] == "cluster_fail") {
       r = cluster_fail(ss);
+      if (r < 0 && r == -EAGAIN) {
+        mon->osdmon()->wait_for_writeable(new C_RetryMessage(this,m));
+        return false; // don't propose yet; wait for message to be retried
+      }
     }
     else if (m->cmd[1] == "cluster_down") {
       if (pending_mdsmap.test_flag(CEPH_MDSMAP_DOWN)) {
@@ -915,14 +973,14 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
       int64_t poolid = parse_pos_long(m->cmd[2].c_str(), &ss);
       if (poolid < 0)
 	goto out;
-      pending_mdsmap.add_data_pg_pool(poolid);
+      pending_mdsmap.add_data_pool(poolid);
       ss << "added data pool " << poolid << " to mdsmap";
       r = 0;
     } else if (m->cmd[1] == "remove_data_pool" && m->cmd.size() == 3) {
       int64_t poolid = parse_pos_long(m->cmd[2].c_str(), &ss);
       if (poolid < 0)
 	goto out;
-      r = pending_mdsmap.remove_data_pg_pool(poolid);
+      r = pending_mdsmap.remove_data_pool(poolid);
       if (r == 0)
 	ss << "removed data pool " << poolid << " from mdsmap";
     } else if (m->cmd[1] == "newfs" && m->cmd.size() >= 4) {
@@ -943,7 +1001,7 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
 	ss << "new fs with metadata pool " << metadata << " and data pool " << data;
 	string rs;
 	getline(ss, rs);
-	paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+	wait_for_finished_proposal(new Monitor::C_Command(mon, m, 0, rs, get_version()));
 	return true;
       }
     }    
@@ -956,11 +1014,11 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
 
   if (r >= 0) {
     // success.. delay reply
-    paxos->wait_for_commit(new Monitor::C_Command(mon, m, r, rs, paxos->get_version()));
+    wait_for_finished_proposal(new Monitor::C_Command(mon, m, r, rs, get_version()));
     return true;
   } else {
     // reply immediately
-    mon->reply_command(m, r, rs, rdata, paxos->get_version());
+    mon->reply_command(m, r, rs, rdata, get_version());
     return false;
   }
 }
@@ -995,8 +1053,7 @@ void MDSMonitor::tick()
 {
   // make sure mds's are still alive
   // ...if i am an active leader
-  if (!paxos->is_active() ||
-      !mon->is_all_paxos_recovered()) return;
+  if (!is_active()) return;
 
   update_from_paxos();
   dout(10) << mdsmap << dendl;
@@ -1050,7 +1107,7 @@ void MDSMonitor::tick()
     }
   }
 
-  if (mon->osdmon()->paxos->is_writeable()) {
+  if (mon->osdmon()->is_writeable()) {
 
     bool propose_osdmap = false;
 
@@ -1059,7 +1116,7 @@ void MDSMonitor::tick()
       uint64_t gid = p->first;
       utime_t since = p->second.stamp;
       uint64_t seq = p->second.seq;
-      p++;
+      ++p;
       
       if (pending_mdsmap.mds_info.count(gid) == 0) {
 	// clean it out
@@ -1150,7 +1207,7 @@ void MDSMonitor::tick()
     }
 
     if (propose_osdmap)
-      mon->osdmon()->propose_pending();
+      request_proposal(mon->osdmon());
 
   }
 
@@ -1248,62 +1305,4 @@ bool MDSMonitor::try_standby_replay(MDSMap::mds_info_t& finfo, MDSMap::mds_info_
   dout(10) << "  setting to shadow mds rank " << finfo.standby_for_rank << dendl;
   finfo.state = MDSMap::STATE_STANDBY_REPLAY;
   return true;
-}
-
-
-void MDSMonitor::do_stop()
-{
-  // hrm...
-  if (!mon->is_leader() ||
-      !paxos->is_active() ||
-      !mon->is_all_paxos_recovered()) {
-    dout(0) << "do_stop can't stop right now, mdsmap not writeable" << dendl;
-    return;
-  }
-
-  dout(7) << "do_stop stopping active mds nodes" << dendl;
-  print_map(mdsmap);
-
-  bool propose_osdmap = false;
-
-  map<uint64_t,MDSMap::mds_info_t>::iterator p = pending_mdsmap.mds_info.begin();
-  while (p != pending_mdsmap.mds_info.end()) {
-    uint64_t gid = p->first;
-    MDSMap::mds_info_t& info = p->second;
-    p++;
-    switch (info.state) {
-    case MDSMap::STATE_ACTIVE:
-    case MDSMap::STATE_STOPPING:
-      info.state = MDSMap::STATE_STOPPING;
-      break;
-    case MDSMap::STATE_STARTING:
-      pending_mdsmap.stopped.insert(info.rank);
-    case MDSMap::STATE_CREATING:
-      pending_mdsmap.up.erase(info.rank);
-      pending_mdsmap.mds_info.erase(gid);
-      pending_mdsmap.in.erase(info.rank);
-      break;
-    case MDSMap::STATE_REPLAY:
-    case MDSMap::STATE_RESOLVE:
-    case MDSMap::STATE_RECONNECT:
-    case MDSMap::STATE_REJOIN:
-    case MDSMap::STATE_CLIENTREPLAY:
-      // BUG: hrm, if this is the case, the STOPPING guys won't be able to stop, will they?
-      {
-	utime_t until = ceph_clock_now(g_ceph_context);
-	until += g_conf->mds_blacklist_interval;
-	pending_mdsmap.last_failure_osd_epoch = mon->osdmon()->blacklist(info.addr, until);
-	propose_osdmap = true;
-      }
-      pending_mdsmap.failed.insert(info.rank);
-      pending_mdsmap.up.erase(info.rank);
-      pending_mdsmap.mds_info.erase(gid);
-      pending_mdsmap.in.erase(info.rank);
-      break;
-    }
-  }
-
-  propose_pending();
-  if (propose_osdmap)
-    mon->osdmon()->propose_pending();
 }

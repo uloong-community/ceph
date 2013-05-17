@@ -37,13 +37,24 @@ POST_UNINSTALL = :
 build_triplet = @build@
 host_triplet = @host@
 target_triplet = @target@
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@am__append_1 = libcephfs-test.jar
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@am__append_2 = test/com/ceph/fs/*.class libcephfs-test.jar
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@am__append_1 = libcephfs-test.jar
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@am__append_2 = test/com/ceph/fs/*.class libcephfs-test.jar
 subdir = src/java
 DIST_COMMON = README $(srcdir)/Makefile.am $(srcdir)/Makefile.in
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
-am__aclocal_m4_deps = $(top_srcdir)/m4/acx_pthread.m4 \
-	$(top_srcdir)/configure.ac
+am__aclocal_m4_deps = $(top_srcdir)/m4/ac_check_class.m4 \
+	$(top_srcdir)/m4/ac_check_classpath.m4 \
+	$(top_srcdir)/m4/ac_prog_jar.m4 \
+	$(top_srcdir)/m4/ac_prog_java.m4 \
+	$(top_srcdir)/m4/ac_prog_java_works.m4 \
+	$(top_srcdir)/m4/ac_prog_javac.m4 \
+	$(top_srcdir)/m4/ac_prog_javac_works.m4 \
+	$(top_srcdir)/m4/ac_prog_javah.m4 \
+	$(top_srcdir)/m4/ac_try_compile_java.m4 \
+	$(top_srcdir)/m4/acx_pthread.m4 $(top_srcdir)/m4/libtool.m4 \
+	$(top_srcdir)/m4/ltoptions.m4 $(top_srcdir)/m4/ltsugar.m4 \
+	$(top_srcdir)/m4/ltversion.m4 $(top_srcdir)/m4/lt~obsolete.m4 \
+	$(top_srcdir)/m4/pkg.m4 $(top_srcdir)/configure.ac
 am__configure_deps = $(am__aclocal_m4_deps) $(CONFIGURE_DEPENDENCIES) \
 	$(ACLOCAL_M4)
 mkinstalldirs = $(install_sh) -d
@@ -124,6 +135,7 @@ EXEEXT = @EXEEXT@
 EXTRA_CLASSPATH_JAR = @EXTRA_CLASSPATH_JAR@
 FGREP = @FGREP@
 GCOV_PREFIX_STRIP = @GCOV_PREFIX_STRIP@
+GIT_CHECK = @GIT_CHECK@
 GREP = @GREP@
 INSTALL = @INSTALL@
 INSTALL_DATA = @INSTALL_DATA@
@@ -131,6 +143,7 @@ INSTALL_PROGRAM = @INSTALL_PROGRAM@
 INSTALL_SCRIPT = @INSTALL_SCRIPT@
 INSTALL_STRIP_PROGRAM = @INSTALL_STRIP_PROGRAM@
 JAR = @JAR@
+JAVA = @JAVA@
 JAVAC = @JAVAC@
 JAVAH = @JAVAH@
 JDK_CPPFLAGS = @JDK_CPPFLAGS@
@@ -248,6 +261,7 @@ target_vendor = @target_vendor@
 top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
+uudecode = @uudecode@
 JAVA_SRC = \
 	java/com/ceph/fs/CephMount.java \
 	java/com/ceph/fs/CephStat.java \
@@ -256,7 +270,10 @@ JAVA_SRC = \
 	java/com/ceph/fs/CephNotMountedException.java \
 	java/com/ceph/fs/CephFileAlreadyExistsException.java \
 	java/com/ceph/fs/CephAlreadyMountedException.java \
-	java/com/ceph/fs/CephNotDirectoryException.java
+	java/com/ceph/fs/CephNotDirectoryException.java \
+	java/com/ceph/fs/CephPoolException.java \
+	java/com/ceph/fs/CephFileExtent.java \
+	java/com/ceph/crush/Bucket.java
 
 JAVA_TEST_SRC = \
   test/com/ceph/fs/CephDoubleMountTest.java \
@@ -275,7 +292,7 @@ EXTRA_DIST = $(JAVA_SRC) $(JAVA_TEST_SRC)
 
 # target to make automake happy
 @ENABLE_CEPHFS_JAVA_TRUE@CEPH_PROXY = java/com/ceph/fs/CephMount.class
-@ENABLE_CEPHFS_JAVA_TRUE@javadir = $(libdir)
+@ENABLE_CEPHFS_JAVA_TRUE@javadir = $(datadir)/java
 @ENABLE_CEPHFS_JAVA_TRUE@java_DATA = libcephfs.jar $(am__append_1)
 @ENABLE_CEPHFS_JAVA_TRUE@CLEANFILES = -rf java/com/ceph/fs/*.class \
 @ENABLE_CEPHFS_JAVA_TRUE@	$(JAVA_H) libcephfs.jar \
@@ -283,9 +300,9 @@ EXTRA_DIST = $(JAVA_SRC) $(JAVA_TEST_SRC)
 @ENABLE_CEPHFS_JAVA_TRUE@BUILT_SOURCES = $(JAVA_H)
 
 # build the tests if *both* --enable-cephfs-java and --with-debug were specifed
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@JAVA_TEST_CLASSES = $(JAVA_TEST_SRC:test/%.java=%.class)
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@ESCAPED_JAVA_TEST_CLASSES = com/ceph/fs/CephAllTests\$$1.class
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@CEPH_TEST_PROXY = test/com/ceph/fs/CephMountTest.class
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@JAVA_TEST_CLASSES = $(JAVA_TEST_SRC:test/%.java=%.class)
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@ESCAPED_JAVA_TEST_CLASSES = com/ceph/fs/CephAllTests\$$1.class
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@CEPH_TEST_PROXY = test/com/ceph/fs/CephMountTest.class
 all: $(BUILT_SOURCES)
 	$(MAKE) $(AM_MAKEFLAGS) all-am
 
@@ -503,9 +520,16 @@ uninstall-am: uninstall-javaDATA
 	uninstall uninstall-am uninstall-javaDATA
 
 
+# note: for the -source 1.5 builds, we add
+#   -Xlint:-options
+# to get rid of the warning
+#   warning: [options] bootstrap class path not set in conjunction with -source 1.5
+# as per
+#   https://blogs.oracle.com/darcy/entry/bootclasspath_older_source
+
 @ENABLE_CEPHFS_JAVA_TRUE@$(CEPH_PROXY): $(JAVA_SRC)
 @ENABLE_CEPHFS_JAVA_TRUE@	export CLASSPATH=java/ ; \
-@ENABLE_CEPHFS_JAVA_TRUE@	$(JAVAC) -source 1.5 -target 1.5 java/com/ceph/fs/*.java
+@ENABLE_CEPHFS_JAVA_TRUE@	$(JAVAC) -source 1.5 -target 1.5 -Xlint:-options java/com/ceph/fs/*.java
 
 @ENABLE_CEPHFS_JAVA_TRUE@$(JAVA_H): $(CEPH_PROXY)
 @ENABLE_CEPHFS_JAVA_TRUE@	export CLASSPATH=java/ ; \
@@ -514,12 +538,12 @@ uninstall-am: uninstall-javaDATA
 @ENABLE_CEPHFS_JAVA_TRUE@libcephfs.jar: $(CEPH_PROXY)
 @ENABLE_CEPHFS_JAVA_TRUE@	$(JAR) cf $@ $(JAVA_CLASSES:%=-C java %) 
 
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@$(CEPH_TEST_PROXY): $(JAVA_TEST_SRC) $(CEPH_PROXY)
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@	export CLASSPATH=$(CLASSPATH):$(EXTRA_CLASSPATH_JAR):java/:test/ ; \
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@	$(JAVAC) -source 1.5 -target 1.5 test/com/ceph/fs/*.java
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@$(CEPH_TEST_PROXY): $(JAVA_TEST_SRC) $(CEPH_PROXY)
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@	export CLASSPATH=$(CLASSPATH):$(EXTRA_CLASSPATH_JAR):java/:test/ ; \
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@	$(JAVAC) -source 1.5 -target 1.5 -Xlint:-options test/com/ceph/fs/*.java
 
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@libcephfs-test.jar: $(CEPH_TEST_PROXY)
-@ENABLE_CEPHFS_JAVA_TRUE@@WITH_DEBUG_TRUE@	$(JAR) cf $@ $(JAVA_TEST_CLASSES:%=-C test %) $(ESCAPED_JAVA_TEST_CLASSES:%=-C test %)
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@libcephfs-test.jar: $(CEPH_TEST_PROXY)
+@ENABLE_CEPHFS_JAVA_TRUE@@HAVE_JUNIT4_TRUE@	$(JAR) cf $@ $(JAVA_TEST_CLASSES:%=-C test %) $(ESCAPED_JAVA_TEST_CLASSES:%=-C test %)
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

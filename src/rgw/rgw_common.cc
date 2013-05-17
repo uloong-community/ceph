@@ -1,5 +1,8 @@
 #include <errno.h>
 
+#include "json_spirit/json_spirit.h"
+#include "common/ceph_json.h"
+
 #include "rgw_common.h"
 #include "rgw_acl.h"
 #include "rgw_string.h"
@@ -89,9 +92,9 @@ is_err() const
 }
 
 
-req_state::req_state(CephContext *_cct, struct RGWEnv *e) : cct(_cct), cio(NULL), op(OP_UNKNOWN), 
-                                                            os_auth_token(NULL),
-                                                            env(e)
+req_state::req_state(CephContext *_cct, struct RGWEnv *e) : cct(_cct), cio(NULL), op(OP_UNKNOWN),
+							    bucket_cors(NULL), has_acl_header(false),
+                                                            os_auth_token(NULL), env(e)
 {
   enable_ops_log = env->conf->enable_ops_log;
   enable_usage_log = env->conf->enable_usage_log;
@@ -128,6 +131,7 @@ req_state::req_state(CephContext *_cct, struct RGWEnv *e) : cct(_cct), cio(NULL)
 req_state::~req_state() {
   delete formatter;
   delete bucket_acl;
+  delete bucket_cors;
   delete object_acl;
   free((void *)object);
   free((void *)bucket_name);
@@ -253,6 +257,28 @@ bool parse_iso8601(const char *s, struct tm *t)
     return false;
 
   return true;
+}
+
+int parse_key_value(string& in_str, const char *delim, string& key, string& val)
+{
+  if (delim == NULL)
+    return -EINVAL;
+
+  int pos = in_str.find(delim);
+  if (pos < 0)
+    return -EINVAL;
+
+  trim_whitespace(in_str.substr(0, pos), key);
+  pos++;
+
+  trim_whitespace(in_str.substr(pos), val);
+
+  return 0;
+}
+
+int parse_key_value(string& in_str, string& key, string& val)
+{
+  return parse_key_value(in_str, "=", key,val);
 }
 
 int parse_time(const char *time_str, time_t *time)
@@ -404,6 +430,7 @@ int XMLArgs::parse()
 {
   int pos = 0, fpos;
   bool end = false;
+  bool admin_subresource_added = false; 
   if (str[pos] == '?') pos++;
 
   while (!end) {
@@ -442,6 +469,17 @@ int XMLArgs::parse()
 	  sub_resources[name] = val;
 	  has_resp_modifier = true;
 	}
+      } else if  ((name.compare("subuser") == 0) ||
+          (name.compare("key") == 0) ||
+          (name.compare("caps") == 0) ||
+          (name.compare("index") == 0) ||
+          (name.compare("policy") == 0) ||
+          (name.compare("object") == 0)) {
+
+        if (!admin_subresource_added) {
+          sub_resources[name] = "";
+          admin_subresource_added = true;
+        }
       }
     }
 
@@ -469,6 +507,36 @@ string& XMLArgs::get(const char *name, bool *exists)
   return get(s, exists);
 }
 
+
+int XMLArgs::get_bool(const string& name, bool *val, bool *exists)
+{
+  map<string, string>::iterator iter;
+  iter = val_map.find(name);
+  bool e = (iter != val_map.end());
+  if (exists)
+    *exists = e;
+
+  if (e) {
+    const char *s = iter->second.c_str();
+
+    if (strcasecmp(s, "false") == 0) {
+      *val = false;
+    } else if (strcasecmp(s, "true") == 0) {
+      *val = true;
+    } else {
+      return -EINVAL;
+    }
+  }
+
+  return 0;
+}
+
+int XMLArgs::get_bool(const char *name, bool *val, bool *exists)
+{
+  string s(name);
+  return get_bool(s, val, exists);
+}
+
 bool verify_bucket_permission(struct req_state *s, int perm)
 {
   if (!s->bucket_acl)
@@ -476,14 +544,6 @@ bool verify_bucket_permission(struct req_state *s, int perm)
 
   if ((perm & (int)s->perm_mask) != perm)
     return false;
-
-  if (s->bucket_acl->verify_permission(s->user.user_id, perm, perm))
-    return true;
-
-  if (perm & (RGW_PERM_READ | RGW_PERM_READ_ACP))
-    perm |= RGW_PERM_READ_OBJS;
-  if (perm & RGW_PERM_WRITE)
-    perm |= RGW_PERM_WRITE_OBJS;
 
   return s->bucket_acl->verify_permission(s->user.user_id, perm, perm);
 }
@@ -618,7 +678,7 @@ int RGWUserCaps::get_cap(const string& cap, string& type, uint32_t *pperm)
   uint32_t perm = 0;
   if (pos < (int)cap.size() - 1) {
     cap_perm = cap.substr(pos + 1);
-    int r = parse_cap_perm(cap_perm, &perm);
+    int r = RGWUserCaps::parse_cap_perm(cap_perm, &perm);
     if (r < 0)
       return r;
   }
@@ -703,7 +763,12 @@ int RGWUserCaps::remove_from_string(const string& str)
 
 void RGWUserCaps::dump(Formatter *f) const
 {
-  f->open_array_section("caps");
+  dump(f, "caps");
+}
+
+void RGWUserCaps::dump(Formatter *f, const char *name) const
+{
+  f->open_array_section(name);
   map<string, uint32_t>::const_iterator iter;
   for (iter = caps.begin(); iter != caps.end(); ++iter)
   {
@@ -728,6 +793,32 @@ void RGWUserCaps::dump(Formatter *f) const
   }
 
   f->close_section();
+}
+
+struct RGWUserCap {
+  string type;
+  uint32_t perm;
+
+  void decode_json(JSONObj *obj) {
+    JSONDecoder::decode_json("type", type, obj);
+    string perm_str;
+    JSONDecoder::decode_json("perm", perm_str, obj);
+    if (RGWUserCaps::parse_cap_perm(perm_str, &perm) < 0) {
+      throw JSONDecoder::err("failed to parse permissions");
+    }
+  }
+};
+
+void RGWUserCaps::decode_json(JSONObj *obj)
+{
+  list<RGWUserCap> caps_list;
+  decode_json_obj(caps_list, obj);
+
+  list<RGWUserCap>::iterator iter;
+  for (iter = caps_list.begin(); iter != caps_list.end(); ++iter) {
+    RGWUserCap& cap = *iter;
+    caps[cap.type] = cap.perm;
+  }
 }
 
 int RGWUserCaps::check_cap(const string& cap, uint32_t perm)

@@ -9,7 +9,6 @@
 #include <sstream>
 #include <stdarg.h>
 #include <string>
-#include <list>
 
 namespace ceph {
 
@@ -122,7 +121,7 @@ class XMLFormatter : public Formatter {
  private:
   void open_section_in_ns(const char *name, const char *ns, const FormatterAttrs *attrs);
   void finish_pending_string();
-  void print_spaces(bool extra_space);
+  void print_spaces();
   static std::string escape_xml_str(const char *str);
   void get_attrs_str(const FormatterAttrs *attrs, std::string& attrs_str);
 

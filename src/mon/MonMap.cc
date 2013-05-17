@@ -123,7 +123,7 @@ void MonMap::print(ostream& out) const
   unsigned i = 0;
   for (map<entity_addr_t,string>::const_iterator p = addr_name.begin();
        p != addr_name.end();
-       p++)
+       ++p)
     out << i++ << ": " << p->first << " mon." << p->second << "\n";
 }
 
@@ -160,7 +160,8 @@ int MonMap::build_from_host_list(std::string hostlist, std::string prefix)
 	addrs[i].set_port(CEPH_MON_PORT);
       string name = prefix;
       name += n;
-      add(name, addrs[i]);
+      if (!contains(addrs[i]))
+	add(name, addrs[i]);
     }
     if (addrs.empty())
       return -ENOENT;

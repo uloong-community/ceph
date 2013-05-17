@@ -17,6 +17,7 @@
 #include <string.h>
 #include <string>
 
+#include "auth/Crypto.h"
 #include "client/Client.h"
 #include "include/cephfs/libcephfs.h"
 #include "common/Mutex.h"
@@ -36,6 +37,7 @@ public:
   ceph_mount_info(uint64_t msgr_nonce_, CephContext *cct_)
     : msgr_nonce(msgr_nonce_),
       mounted(false),
+      inited(false),
       client(NULL),
       monclient(NULL),
       messenger(NULL),
@@ -94,6 +96,8 @@ public:
     if (ret)
       goto fail;
 
+    inited = true;
+
     ret = client->mount(mount_root);
     if (ret)
       goto fail;
@@ -120,10 +124,9 @@ public:
       client->unmount();
       mounted = false;
     }
-    if (client) {
+    if (inited) {
       client->shutdown();
-      delete client;
-      client = NULL;
+      inited = false;
     }
     if (messenger) {
       messenger->shutdown();
@@ -134,6 +137,10 @@ public:
     if (monclient) {
       delete monclient;
       monclient = NULL;
+    }
+    if (client) {
+      delete client;
+      client = NULL;
     }
   }
 
@@ -198,6 +205,7 @@ public:
 private:
   uint64_t msgr_nonce;
   bool mounted;
+  bool inited;
   Client *client;
   MonClient *monclient;
   Messenger *messenger;
@@ -222,10 +230,13 @@ extern "C" const char *ceph_version(int *pmajor, int *pminor, int *ppatch)
 
 extern "C" int ceph_create_with_context(struct ceph_mount_info **cmount, CephContext *cct)
 {
-  // Function-static variables are thread-safe in gcc and in the forthcoming C++ standard
-  static int nonce_seed = 0;
+  uint64_t nonce = 0;
 
-  uint64_t nonce = (uint64_t)++nonce_seed * 1000000ull + (uint64_t)getpid();
+  // 6 bytes of random and 2 bytes of pid
+  get_random_bytes((char*)&nonce, sizeof(nonce));
+  nonce &= ~0xffff;
+  nonce |= (uint64_t)getpid();
+
   *cmount = new struct ceph_mount_info(nonce, cct);
   return 0;
 }
@@ -471,6 +482,8 @@ extern "C" int ceph_symlink(struct ceph_mount_info *cmount, const char *existing
 extern "C" int ceph_stat(struct ceph_mount_info *cmount, const char *path,
 			 struct stat *stbuf)
 {
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
   return cmount->get_client()->stat(path, stbuf);
 }
 
@@ -556,23 +569,29 @@ extern "C" int ceph_chmod(struct ceph_mount_info *cmount, const char *path, mode
 }
 extern "C" int ceph_fchmod(struct ceph_mount_info *cmount, int fd, mode_t mode)
 {
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
   return cmount->get_client()->fchmod(fd, mode);
 }
 extern "C" int ceph_chown(struct ceph_mount_info *cmount, const char *path,
-			  uid_t uid, gid_t gid)
+			  int uid, int gid)
 {
   if (!cmount->is_mounted())
     return -ENOTCONN;
   return cmount->get_client()->chown(path, uid, gid);
 }
 extern "C" int ceph_fchown(struct ceph_mount_info *cmount, int fd,
-			   uid_t uid, gid_t gid)
+			   int uid, int gid)
 {
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
   return cmount->get_client()->fchown(fd, uid, gid);
 }
 extern "C" int ceph_lchown(struct ceph_mount_info *cmount, const char *path,
-			   uid_t uid, gid_t gid)
+			   int uid, int gid)
 {
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
   return cmount->get_client()->lchown(path, uid, gid);
 }
 
@@ -705,6 +724,25 @@ extern "C" int ceph_get_file_pool(struct ceph_mount_info *cmount, int fh)
   return l.fl_pg_pool;
 }
 
+extern "C" int ceph_get_file_pool_name(struct ceph_mount_info *cmount, int fh, char *buf, size_t len)
+{
+  struct ceph_file_layout l;
+  int r;
+
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
+  r = cmount->get_client()->describe_layout(fh, &l);
+  if (r < 0)
+    return r;
+  string name = cmount->get_client()->get_pool_name(l.fl_pg_pool);
+  if (len == 0)
+    return name.length();
+  if (name.length() > len)
+    return -ERANGE;
+  strncpy(buf, name.c_str(), len);
+  return name.length();
+}
+
 extern "C" int ceph_get_file_replication(struct ceph_mount_info *cmount, int fh)
 {
   struct ceph_file_layout l;
@@ -722,42 +760,117 @@ extern "C" int ceph_get_file_replication(struct ceph_mount_info *cmount, int fh)
 extern "C" int ceph_set_default_file_stripe_unit(struct ceph_mount_info *cmount,
 						 int stripe)
 {
-  if (!cmount->is_mounted())
-    return -ENOTCONN;
-  cmount->get_client()->set_default_file_stripe_unit(stripe);
-  return 0;
+  // this option no longer exists
+  return -EOPNOTSUPP;
 }
 
 extern "C" int ceph_set_default_file_stripe_count(struct ceph_mount_info *cmount,
 						  int count)
 {
-  if (!cmount->is_mounted())
-    return -ENOTCONN;
-  cmount->get_client()->set_default_file_stripe_unit(count);
-  return 0;
+  // this option no longer exists
+  return -EOPNOTSUPP;
 }
 
 extern "C" int ceph_set_default_object_size(struct ceph_mount_info *cmount, int size)
 {
-  if (!cmount->is_mounted())
-    return -ENOTCONN;
-  cmount->get_client()->set_default_object_size(size);
-  return 0;
+  // this option no longer exists
+  return -EOPNOTSUPP;
 }
 
 extern "C" int ceph_set_default_file_replication(struct ceph_mount_info *cmount,
 						 int replication)
 {
-  if (!cmount->is_mounted())
-    return -ENOTCONN;
-  cmount->get_client()->set_default_file_replication(replication);
-  return 0;
+  // this option no longer exists
+  return -EOPNOTSUPP;
 }
 
 extern "C" int ceph_set_default_preferred_pg(struct ceph_mount_info *cmount, int osd)
 {
   // this option no longer exists
   return -EOPNOTSUPP;
+}
+
+extern "C" int ceph_get_file_extent_osds(struct ceph_mount_info *cmount, int fh,
+    loff_t offset, loff_t *length, int *osds, int nosds)
+{
+  if (nosds < 0)
+    return -EINVAL;
+
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
+
+  vector<int> vosds;
+  int ret = cmount->get_client()->get_file_extent_osds(fh, offset, length, vosds);
+  if (ret < 0)
+    return ret;
+
+  if (!nosds)
+    return vosds.size();
+
+  if ((int)vosds.size() > nosds)
+    return -ERANGE;
+
+  for (int i = 0; i < (int)vosds.size(); i++)
+    osds[i] = vosds[i];
+
+  return vosds.size();
+}
+
+extern "C" int ceph_get_osd_crush_location(struct ceph_mount_info *cmount,
+    int osd, char *path, size_t len)
+{
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
+
+  if (!path && len)
+    return -EINVAL;
+
+  vector<pair<string, string> > loc;
+  int ret = cmount->get_client()->get_osd_crush_location(osd, loc);
+  if (ret)
+    return ret;
+
+  size_t needed = 0;
+  size_t cur = 0;
+  vector<pair<string, string> >::iterator it;
+  for (it = loc.begin(); it != loc.end(); ++it) {
+    string& type = it->first;
+    string& name = it->second;
+    needed += type.size() + name.size() + 2;
+    if (needed <= len) {
+      strcpy(path + cur, type.c_str());
+      cur += type.size() + 1;
+      strcpy(path + cur, name.c_str());
+      cur += name.size() + 1;
+    }
+  }
+
+  if (len == 0)
+    return needed;
+
+  if (needed > len)
+    return -ERANGE;
+
+  return needed;
+}
+
+extern "C" int ceph_get_osd_addr(struct ceph_mount_info *cmount, int osd,
+    struct sockaddr_storage *addr)
+{
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
+
+  if (!addr)
+    return -EINVAL;
+
+  entity_addr_t address;
+  int ret = cmount->get_client()->get_osd_addr(osd, address);
+  if (ret < 0)
+    return ret;
+
+  memcpy(addr, &address.ss_addr(), sizeof(*addr));
+
+  return 0;
 }
 
 extern "C" int ceph_get_file_stripe_address(struct ceph_mount_info *cmount, int fh,
@@ -815,4 +928,35 @@ extern "C" int ceph_debug_get_file_caps(struct ceph_mount_info *cmount, const ch
   if (!cmount->is_mounted())
     return -ENOTCONN;
   return cmount->get_client()->get_caps_issued(path);
+}
+
+extern "C" int ceph_get_stripe_unit_granularity(struct ceph_mount_info *cmount)
+{
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
+  return CEPH_MIN_STRIPE_UNIT;
+}
+
+extern "C" int ceph_get_pool_id(struct ceph_mount_info *cmount, const char *pool_name)
+{
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
+
+  if (!pool_name || !pool_name[0])
+    return -EINVAL;
+
+  /* negative range reserved for errors */
+  int64_t pool_id = cmount->get_client()->get_pool_id(pool_name);
+  if (pool_id > 0x7fffffff)
+    return -ERANGE;
+
+  /* get_pool_id error codes fit in int */
+  return (int)pool_id;
+}
+
+extern "C" int ceph_get_pool_replication(struct ceph_mount_info *cmount, int pool_id)
+{
+  if (!cmount->is_mounted())
+    return -ENOTCONN;
+  return cmount->get_client()->get_pool_replication(pool_id);
 }

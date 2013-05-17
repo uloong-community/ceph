@@ -17,7 +17,9 @@
 #include "rgw_common.h"
 #include "rgw_rados.h"
 #include "rgw_user.h"
+#include "rgw_bucket.h"
 #include "rgw_acl.h"
+#include "rgw_cors.h"
 
 using namespace std;
 
@@ -62,7 +64,6 @@ protected:
   const char *if_match;
   const char *if_nomatch;
   off_t ofs;
-  uint64_t len;
   uint64_t total_len;
   off_t start;
   off_t end;
@@ -76,6 +77,7 @@ protected:
   bool get_data;
   bool partial_content;
   rgw_obj obj;
+  utime_t gc_invalidate_time;
 
   int init_common();
 public:
@@ -87,7 +89,6 @@ public:
     if_nomatch = NULL;
     start = 0;
     ofs = 0;
-    len = 0;
     total_len = 0;
     end = -1;
     mod_time = 0;
@@ -112,25 +113,39 @@ public:
                                   uint64_t *ptotal_len, bool read_data);
   int handle_user_manifest(const char *prefix);
 
+  int get_data_cb(bufferlist& bl, off_t ofs, off_t len);
+
   virtual int get_params() = 0;
-  virtual int send_response_data(bufferlist& bl) = 0;
+  virtual int send_response_data(bufferlist& bl, off_t ofs, off_t len) = 0;
 
   virtual const char *name() { return "get_obj"; }
 };
 
+#define RGW_LIST_BUCKETS_LIMIT_MAX 10000
+
 class RGWListBuckets : public RGWOp {
 protected:
   int ret;
-  RGWUserBuckets buckets;
+  bool sent_data;
+  string marker;
+  uint64_t limit;
+  uint64_t limit_max;
 
 public:
-  RGWListBuckets() : ret(0) {}
+  RGWListBuckets() : ret(0), sent_data(false) {
+    limit = limit_max = RGW_LIST_BUCKETS_LIMIT_MAX;
+  }
 
   int verify_permission();
   void execute();
 
   virtual int get_params() = 0;
-  virtual void send_response() = 0;
+  virtual void send_response_begin(bool has_buckets) = 0;
+  virtual void send_response_data(RGWUserBuckets& buckets) = 0;
+  virtual void send_response_end() = 0;
+  virtual void send_response() {}
+
+  virtual bool should_get_stats() { return false; }
 
   virtual const char *name() { return "list_buckets"; }
 };
@@ -362,11 +377,13 @@ class RGWPutMetadata : public RGWOp {
 protected:
   int ret;
   map<string, bufferlist> attrs;
-  bool has_policy;
+  bool has_policy, has_cors;
   RGWAccessControlPolicy policy;
+  RGWCORSConfiguration cors_config;
 
 public:
   RGWPutMetadata() {
+    has_cors = false;
     has_policy = false;
     ret = 0;
   }
@@ -492,10 +509,82 @@ public:
   int verify_permission();
   void execute();
 
-  virtual int get_canned_policy(ACLOwner& owner, stringstream& ss) { return 0; }
+  virtual int get_policy_from_state(RGWRados *store, struct req_state *s, stringstream& ss) { return 0; }
   virtual int get_params() = 0;
   virtual void send_response() = 0;
   virtual const char *name() { return "put_acls"; }
+};
+
+class RGWGetCORS : public RGWOp {
+protected:
+  int ret;
+  string cors;
+
+public:
+  RGWGetCORS() : ret(0) {}
+
+  int verify_permission();
+  void execute();
+
+  virtual void send_response() = 0;
+  virtual const char *name() { return "get_cors"; }
+};
+
+class RGWPutCORS : public RGWOp {
+protected:
+  int ret;
+  size_t len;
+  char *data;
+
+public:
+  RGWPutCORS() {
+    ret = 0;
+    len = 0;
+    data = NULL;
+  }
+  virtual ~RGWPutCORS() {
+    free(data);
+  }
+
+  int verify_permission();
+  void execute();
+
+  virtual int get_params() = 0;
+  virtual void send_response() = 0;
+  virtual const char *name() { return "put_cors"; }
+};
+
+class RGWDeleteCORS : public RGWOp {
+protected:
+  int ret;
+
+public:
+  RGWDeleteCORS() : ret(0) {}
+
+  int verify_permission();
+  void execute();
+
+  virtual void send_response() = 0;
+  virtual const char *name() { return "delete_cors"; }
+};
+
+class RGWOptionsCORS : public RGWOp {
+protected:
+  int ret;
+  RGWCORSRule *rule;
+  const char *origin, *req_hdrs, *req_meth;
+
+public:
+  RGWOptionsCORS() : ret(0), rule(NULL), origin(NULL),
+                     req_hdrs(NULL), req_meth(NULL) {
+  }
+
+  int verify_permission() {return 0;}
+  int validate_cors_request();
+  void execute();
+  void get_response_params(string& allowed_hdrs, string& exp_hdrs, unsigned *max_age);
+  virtual void send_response() = 0;
+  virtual const char *name() { return "options_cors"; }
 };
 
 class RGWInitMultipart : public RGWOp {
@@ -528,12 +617,14 @@ protected:
   string etag;
   char *data;
   int len;
+  uint64_t min_part_size;
 
 public:
   RGWCompleteMultipart() {
     ret = 0;
     data = NULL;
     len = 0;
+    min_part_size = RGW_MIN_MULTIPART_SIZE;
   }
   virtual ~RGWCompleteMultipart() {
     free(data);
@@ -743,8 +834,10 @@ protected:
   virtual RGWOp *op_head() { return NULL; }
   virtual RGWOp *op_post() { return NULL; }
   virtual RGWOp *op_copy() { return NULL; }
+  virtual RGWOp *op_options() { return NULL; }
 public:
   RGWHandler() : store(NULL), s(NULL) {}
+  int read_cors_config();
   virtual ~RGWHandler();
   virtual int init(RGWRados *store, struct req_state *_s, RGWClientIO *cio);
 

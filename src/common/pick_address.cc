@@ -26,12 +26,12 @@
 
 static const struct sockaddr *find_ip_in_subnet_list(CephContext *cct,
 						     const struct ifaddrs *ifa,
-						     const std::string networks)
+						     const std::string &networks)
 {
   std::list<string> nets;
   get_str_list(networks, nets);
 
-  for(std::list<string>::iterator s = nets.begin(); s != nets.end(); s++) {
+  for(std::list<string>::iterator s = nets.begin(); s != nets.end(); ++s) {
       struct sockaddr net;
       unsigned int prefix_len;
 

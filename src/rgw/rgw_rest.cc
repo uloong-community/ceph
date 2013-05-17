@@ -12,6 +12,7 @@
 #include "rgw_rest_swift.h"
 #include "rgw_rest_s3.h"
 #include "rgw_swift_auth.h"
+#include "rgw_cors_s3.h"
 
 #include "rgw_client_io.h"
 #include "rgw_resolve.h"
@@ -227,10 +228,10 @@ void dump_errno(struct req_state *s, int err)
   dump_status(s, buf);
 }
 
-void dump_content_length(struct req_state *s, size_t len)
+void dump_content_length(struct req_state *s, uint64_t len)
 {
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%lu", (long unsigned int)len);
+  char buf[21];
+  snprintf(buf, sizeof(buf), "%"PRIu64, len);
   int r = s->cio->print("Content-Length: %s\n", buf);
   if (r < 0) {
     ldout(s->cct, 0) << "ERROR: s->cio->print() returned err=" << r << dendl;
@@ -341,6 +342,23 @@ void dump_owner(struct req_state *s, string& id, string& name, const char *secti
   s->formatter->dump_string("ID", id);
   s->formatter->dump_string("DisplayName", name);
   s->formatter->close_section();
+}
+
+void dump_access_control(struct req_state *s, const char *origin, const char *meth,
+                         const char *hdr, const char *exp_hdr, uint32_t max_age) {
+  if (origin && (origin[0] != '\0')) {
+    s->cio->print("Access-Control-Allow-Origin: %s\n", origin?origin:"");
+    if (meth && (meth[0] != '\0'))
+      s->cio->print("Access-Control-Allow-Methods: %s\n", meth?meth:"");
+    if (hdr && (hdr[0] != '\0'))
+      s->cio->print("Access-Control-Allow-Headers: %s\n", hdr);
+    if (exp_hdr && (exp_hdr[0] != '\0')) {
+      s->cio->print("Access-Control-Expose-Headers: %s\n", exp_hdr);
+    }
+    if (max_age != CORS_MAX_AGE_INVALID) {
+      s->cio->print("Access-Control-Max-Age: %d\n", max_age);
+    }
+  }
 }
 
 void dump_start(struct req_state *s)
@@ -482,6 +500,46 @@ int RESTArgs::get_int64(struct req_state *s, const string& name, int64_t def_val
   }
 
   int r = stringtoll(sval, val);
+  if (r < 0)
+    return r;
+
+  return 0;
+}
+
+int RESTArgs::get_uint32(struct req_state *s, const string& name, uint32_t def_val, uint32_t *val, bool *existed)
+{
+  bool exists;
+  string sval = s->args.get(name, &exists);
+
+  if (existed)
+    *existed = exists;
+
+  if (!exists) {
+    *val = def_val;
+    return 0;
+  }
+
+  int r = stringtoul(sval, val);
+  if (r < 0)
+    return r;
+
+  return 0;
+}
+
+int RESTArgs::get_int32(struct req_state *s, const string& name, int32_t def_val, int32_t *val, bool *existed)
+{
+  bool exists;
+  string sval = s->args.get(name, &exists);
+
+  if (existed)
+    *existed = exists;
+
+  if (!exists) {
+    *val = def_val;
+    return 0;
+  }
+
+  int r = stringtol(sval, val);
   if (r < 0)
     return r;
 
@@ -648,6 +706,30 @@ int RGWPostObj_ObjStore::verify_params()
 }
 
 int RGWPutACLs_ObjStore::get_params()
+{
+  size_t cl = 0;
+  if (s->length)
+    cl = atoll(s->length);
+  if (cl) {
+    data = (char *)malloc(cl + 1);
+    if (!data) {
+       ret = -ENOMEM;
+       return ret;
+    }
+    int read_len;
+    int r = s->cio->read(data, cl, &read_len);
+    len = read_len;
+    if (r < 0)
+      return r;
+    data[len] = '\0';
+  } else {
+    len = 0;
+  }
+
+  return ret;
+}
+
+int RGWPutCORS_ObjStore::get_params()
 {
   size_t cl = 0;
   if (s->length)
@@ -1031,6 +1113,8 @@ static http_op op_from_method(const char *method)
     return OP_POST;
   if (strcmp(method, "COPY") == 0)
     return OP_COPY;
+  if (strcmp(method, "OPTIONS") == 0)
+    return OP_OPTIONS;
 
   return OP_UNKNOWN;
 }
@@ -1065,6 +1149,9 @@ int RGWHandler_ObjStore::read_permissions(RGWOp *op_obj)
     break;
   case OP_COPY: // op itself will read and verify the permissions
     return 0;
+  case OP_OPTIONS:
+    only_bucket = false;
+    break;
   default:
     return -EINVAL;
   }
@@ -1164,8 +1251,9 @@ int RGWREST::preprocess(struct req_state *s, RGWClientIO *cio)
   s->length = s->env->get("CONTENT_LENGTH");
   if (s->length) {
     if (*s->length == '\0')
-      return -EINVAL;
-    s->content_length = atoll(s->length);
+      s->content_length = 0;
+    else
+      s->content_length = atoll(s->length);
   }
 
   map<string, string>::iterator giter;

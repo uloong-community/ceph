@@ -47,6 +47,8 @@
 
 set -e
 
+trap 'echo "\nWARNING: mkcephfs is now deprecated in favour of ceph-deploy. Please see: \n http://github.com/ceph/ceph-deploy"' EXIT
+
 # if we start up as ./mkcephfs, assume everything else is in the
 # current directory too.
 if [ `dirname $0` = "." ] && [ $PWD != "/etc/init.d" ]; then
@@ -267,7 +269,8 @@ if [ -n "$initdaemon" ]; then
 
     if [ $type = "mon" ]; then
 	get_conf mon_data "/var/lib/ceph/mon/ceph-$id" "mon data"
-	if test -d $mon_data && ! find "$mon_data" -maxdepth 0 -empty | read foo; then
+	mkdir -p "$mon_data"
+	if ! find "$mon_data" -maxdepth 0 -empty | read foo; then
 	    echo "ERROR: $name mon_data directory $mon_data is not empty."
 	    echo "       Please make sure that it is empty before running mkcephfs."
 	    exit 1
@@ -420,7 +423,7 @@ if [ $preparemon -eq 1 ]; then
 	--cap mds 'allow' \
 	$dir/keyring.mon
 
-    $BINDIR/ceph-authtool --gen-key -n mon. $dir/keyring.mon
+    $BINDIR/ceph-authtool --gen-key -n mon. $dir/keyring.mon --cap mon 'allow *'
 
     for k in $dir/key.*
     do
@@ -475,8 +478,7 @@ if [ $allhosts -eq 1 ]; then
 	check_host || continue
 
 	if [ -n "$ssh" ]; then
-	    unique=`dd if=/dev/urandom bs=16 count=1 2>/dev/null | md5sum | awk '{print $1}'`
-	    rdir="/tmp/mkfs.ceph.$unique"
+	    rdir=`mktemp -u /tmp/mkfs.ceph.XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX` || exit 1
 	    echo pushing conf and monmap to $host:$rdir
 	    do_cmd "mkdir -p $rdir"
 	    scp -q $dir/conf $host:$rdir
@@ -505,6 +507,7 @@ if [ $allhosts -eq 1 ]; then
 	if [ -n "$ssh" ]; then
 	    echo collecting $name key
 	    scp -q $host:$rdir/key.$name $dir
+	    #cleanup no longer need rdir
 	    do_cmd "rm -r $rdir"
 	fi
     done
@@ -523,6 +526,7 @@ if [ $allhosts -eq 1 ]; then
 	check_host || continue
 	
 	if [ -n "$ssh" ]; then
+	    rdir=`mktemp -u /tmp/mkfs.ceph.XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX` || exit 1
 	    echo pushing everything to $host
 	    ssh $host mkdir -p $rdir
 	    scp -q $dir/* $host:$rdir
@@ -541,6 +545,11 @@ if [ $allhosts -eq 1 ]; then
 	fi
 	
 	do_root_cmd "$0 -d $rdir --init-daemon $name"
+
+	if [ -n "$ssh" ]; then
+	    #cleanup no longer need rdir
+	    do_cmd "rm -r $rdir"
+	fi
     done
 
     # admin keyring

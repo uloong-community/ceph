@@ -1,3 +1,4 @@
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 #include <gtest/gtest.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -64,17 +65,17 @@ int main(int argc, char **argv) {
   common_init_finish(g_ceph_context);
 
   char mb[10];
-  sprintf(mb, "%d", size_mb);
+  sprintf(mb, "%u", size_mb);
   g_ceph_context->_conf->set_val("osd_journal_size", mb);
   g_ceph_context->_conf->apply_changes(NULL);
 
   finisher = new Finisher(g_ceph_context);
   
-  if (args.size()) {
+  if (!args.empty()) {
     strcpy(path, args[0]);
   } else {
     srand(getpid()+time(0));
-    snprintf(path, sizeof(path), "/tmp/test_filejournal.tmp.%d", rand());
+    snprintf(path, sizeof(path), "/tmp/ceph_test_filejournal.tmp.%d", rand());
   }
   cout << "path " << path << std::endl;
 
@@ -390,4 +391,154 @@ TEST(TestFileJournal, WriteTrimSmall) {
   }
 
   j.close();
+}
+
+TEST(TestFileJournal, ReplayDetectCorruptFooterMagic) {
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "true");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "1");
+  g_ceph_context->_conf->apply_changes(NULL);
+
+  fsid.generate_random();
+  FileJournal j(fsid, finisher, &sync_cond, path, directio, aio);
+  ASSERT_EQ(0, j.create());
+  j.make_writeable();
+
+  C_GatherBuilder gb(g_ceph_context, new C_SafeCond(&lock, &cond, &done));
+
+  const char *needle =    "i am a needle";
+  for (unsigned i = 1; i <= 4; ++i) {
+    bufferlist bl;
+    bl.append(needle);
+    j.submit_entry(i, bl, 0, gb.new_sub());
+  }
+  gb.activate();
+  wait();
+
+  bufferlist bl;
+  bl.append("needle");
+  j.submit_entry(5, bl, 0, new C_SafeCond(&lock, &cond, &done));
+  wait();
+
+  j.close();
+  int fd = open(path, O_WRONLY);
+
+  cout << "corrupting journal" << std::endl;
+  j.open(0);
+  j.corrupt_footer_magic(fd, 2);
+
+  uint64_t seq = 0;
+  bl.clear();
+  bool corrupt = false;
+  bool result = j.read_entry(bl, seq, &corrupt);
+  ASSERT_TRUE(result);
+  ASSERT_EQ(seq, 1UL);
+  ASSERT_FALSE(corrupt);
+
+  result = j.read_entry(bl, seq, &corrupt);
+  ASSERT_FALSE(result);
+  ASSERT_TRUE(corrupt);
+
+  j.make_writeable();
+  j.close();
+  ::close(fd);
+}
+
+TEST(TestFileJournal, ReplayDetectCorruptPayload) {
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "true");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "1");
+  g_ceph_context->_conf->apply_changes(NULL);
+
+  fsid.generate_random();
+  FileJournal j(fsid, finisher, &sync_cond, path, directio, aio);
+  ASSERT_EQ(0, j.create());
+  j.make_writeable();
+
+  C_GatherBuilder gb(g_ceph_context, new C_SafeCond(&lock, &cond, &done));
+
+  const char *needle =    "i am a needle";
+  for (unsigned i = 1; i <= 4; ++i) {
+    bufferlist bl;
+    bl.append(needle);
+    j.submit_entry(i, bl, 0, gb.new_sub());
+  }
+  gb.activate();
+  wait();
+
+  bufferlist bl;
+  bl.append("needle");
+  j.submit_entry(5, bl, 0, new C_SafeCond(&lock, &cond, &done));
+  wait();
+
+  j.close();
+  int fd = open(path, O_WRONLY);
+
+  cout << "corrupting journal" << std::endl;
+  j.open(0);
+  j.corrupt_payload(fd, 2);
+
+  uint64_t seq = 0;
+  bl.clear();
+  bool corrupt = false;
+  bool result = j.read_entry(bl, seq, &corrupt);
+  ASSERT_TRUE(result);
+  ASSERT_EQ(seq, 1UL);
+  ASSERT_FALSE(corrupt);
+
+  result = j.read_entry(bl, seq, &corrupt);
+  ASSERT_FALSE(result);
+  ASSERT_TRUE(corrupt);
+
+  j.make_writeable();
+  j.close();
+  ::close(fd);
+}
+
+TEST(TestFileJournal, ReplayDetectCorruptHeader) {
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "true");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "1");
+  g_ceph_context->_conf->apply_changes(NULL);
+
+  fsid.generate_random();
+  FileJournal j(fsid, finisher, &sync_cond, path, directio, aio);
+  ASSERT_EQ(0, j.create());
+  j.make_writeable();
+
+  C_GatherBuilder gb(g_ceph_context, new C_SafeCond(&lock, &cond, &done));
+
+  const char *needle =    "i am a needle";
+  for (unsigned i = 1; i <= 4; ++i) {
+    bufferlist bl;
+    bl.append(needle);
+    j.submit_entry(i, bl, 0, gb.new_sub());
+  }
+  gb.activate();
+  wait();
+
+  bufferlist bl;
+  bl.append("needle");
+  j.submit_entry(5, bl, 0, new C_SafeCond(&lock, &cond, &done));
+  wait();
+
+  j.close();
+  int fd = open(path, O_WRONLY);
+
+  cout << "corrupting journal" << std::endl;
+  j.open(0);
+  j.corrupt_header_magic(fd, 2);
+
+  uint64_t seq = 0;
+  bl.clear();
+  bool corrupt = false;
+  bool result = j.read_entry(bl, seq, &corrupt);
+  ASSERT_TRUE(result);
+  ASSERT_EQ(seq, 1UL);
+  ASSERT_FALSE(corrupt);
+
+  result = j.read_entry(bl, seq, &corrupt);
+  ASSERT_FALSE(result);
+  ASSERT_TRUE(corrupt);
+
+  j.make_writeable();
+  j.close();
+  ::close(fd);
 }

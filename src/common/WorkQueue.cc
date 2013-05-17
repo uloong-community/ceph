@@ -99,7 +99,7 @@ void ThreadPool::worker(WorkThread *wt)
       break;
     }
 
-    if (!_pause && work_queues.size()) {
+    if (!_pause && !work_queues.empty()) {
       WorkQueue_* wq;
       int tries = work_queues.size();
       bool did = false;
@@ -196,7 +196,7 @@ void ThreadPool::stop(bool clear_after)
   _lock.Unlock();
   for (set<WorkThread*>::iterator p = _threads.begin();
        p != _threads.end();
-       p++) {
+       ++p) {
     (*p)->join();
     delete *p;
   }

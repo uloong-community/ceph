@@ -23,7 +23,7 @@
     bucket check               check bucket index
     object rm                  remove object
     object unlink              unlink object from bucket index
-    cluster info               show cluster params info
+    zone info                  show zone params info
     pool add                   add an existing pool for data placement
     pool rm                    remove an existing pool from data placement set
     pools list                 list placement active set
@@ -79,8 +79,6 @@
   <date> := "YYYY-MM-DD[ hh:mm:ss]"
   
     --conf/-c        Read configuration from the given configuration file
-    -d               Run in foreground, log to stderr.
-    -f               Run in foreground, log to usual location.
     --id/-i          set ID portion of my name
     --name/-n        set name (TYPE.ID)
     --version        show version and quit

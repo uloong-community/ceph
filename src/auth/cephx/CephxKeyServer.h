@@ -259,6 +259,11 @@ public:
     data.remove_secret(name);
   }
 
+  bool has_secrets() {
+    map<EntityName, EntityAuth>::const_iterator b = data.secrets_begin();
+    return (b != data.secrets_end());
+  }
+
   /*void add_rotating_secret(uint32_t service_id, ExpiringCryptoKey& key) {
     Mutex::Locker l(lock);
     data.add_rotating_secret(service_id, key);
@@ -271,7 +276,7 @@ public:
   void export_keyring(KeyRing& keyring) {
     for (map<EntityName, EntityAuth>::iterator p = data.secrets.begin();
 	 p != data.secrets.end();
-	 p++) {
+	 ++p) {
       keyring.add(p->first, p->second);
     }
   }

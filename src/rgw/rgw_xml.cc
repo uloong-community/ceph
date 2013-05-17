@@ -108,7 +108,10 @@ find(string name)
   map<string, XMLObj *>::iterator first;
   map<string, XMLObj *>::iterator last;
   first = children.find(name);
-  last = children.upper_bound(name);
+  if (first != children.end()) {
+    last = children.upper_bound(name);
+  }else
+    last = children.end();
   iter.set(first, last);
   return iter;
 }
@@ -124,7 +127,7 @@ find_first(string name)
   return NULL;
 }
 static void xml_start(void *data, const char *el, const char **attr) {
-  RGWXMLParser *handler = (RGWXMLParser *)data;
+  RGWXMLParser *handler = static_cast<RGWXMLParser *>(data);
 
   if (!handler->xml_start(el, attr))
     handler->set_failure();
@@ -168,7 +171,7 @@ bool RGWXMLParser::xml_start(const char *el, const char **attr) {
 }
 
 static void xml_end(void *data, const char *el) {
-  RGWXMLParser *handler = (RGWXMLParser *)data;
+  RGWXMLParser *handler = static_cast<RGWXMLParser *>(data);
 
   if (!handler->xml_end(el))
     handler->set_failure();
@@ -184,7 +187,7 @@ bool RGWXMLParser::xml_end(const char *el) {
 
 static void handle_data(void *data, const char *s, int len)
 {
-  RGWXMLParser *handler = (RGWXMLParser *)data;
+  RGWXMLParser *handler = static_cast<RGWXMLParser *>(data);
 
   handler->handle_data(s, len);
 }

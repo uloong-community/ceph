@@ -280,6 +280,7 @@ int FlatIndex::init() {
 
 int FlatIndex::created(const hobject_t &hoid, const char *path) {
   char long_name[PATH_MAX];
+  long_name[0] = '\0';
   int actual_len = append_oname(hoid, long_name, sizeof(long_name));
   if (actual_len < (int)FILENAME_PREFIX_LEN) {
     return 0;
@@ -421,7 +422,7 @@ int FlatIndex::collection_list(vector<hobject_t> *ls) {
   // build final list
   ls->resize(inolist.size());
   int i = 0;
-  for (vector< pair<ino_t,hobject_t> >::iterator p = inolist.begin(); p != inolist.end(); p++)
+  for (vector< pair<ino_t,hobject_t> >::iterator p = inolist.begin(); p != inolist.end(); ++p)
     (*ls)[i++].swap(p->second);
   
   ::closedir(dir);

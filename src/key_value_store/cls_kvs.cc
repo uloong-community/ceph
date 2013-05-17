@@ -43,7 +43,6 @@ static int get_idata_from_key(cls_method_context_t hctx, const string &key,
   bufferlist raw_val;
   int r = 0;
   std::map<std::string, bufferlist> kvmap;
-  std::map<std::string, bufferlist> dupmap;
 
   r = cls_cxx_map_get_vals(hctx, key_data(key).encoded(), "", 2, &kvmap);
   if (r < 0) {
@@ -56,7 +55,7 @@ static int get_idata_from_key(cls_method_context_t hctx, const string &key,
     CLS_LOG(20, "%s is already in the index: %d", key.c_str(), r);
     bufferlist::iterator b = raw_val.begin();
     idata.decode(b);
-    if (kvmap.size() != 0) {
+    if (!kvmap.empty()) {
       bufferlist::iterator b = kvmap.begin()->second.begin();
       next_idata.decode(b);
     }
@@ -120,7 +119,7 @@ static int get_next_idata(cls_method_context_t hctx, const index_data &idata,
     return r;
   }
 
-  if (kvs.size() > 0) {
+  if (!kvs.empty()) {
     out_data.kdata.parse(kvs.begin()->first);
     bufferlist::iterator b = kvs.begin()->second.begin();
     out_data.decode(b);
@@ -183,7 +182,7 @@ static int get_prev_idata(cls_method_context_t hctx, const index_data &idata,
     //it is the first object, there is no previous.
     return -ERANGE;
   } else {
-    it--;
+    --it;
   }
   out_data.kdata.parse(it->first);
   bufferlist::iterator b = it->second.begin();
@@ -218,19 +217,19 @@ static int read_many(cls_method_context_t hctx, const set<string> &keys,
     map<string, bufferlist> * out) {
   int r = 0;
   CLS_ERR("reading from a map of size %d, first key encoded is %s",
-      keys.size(), key_data(*keys.begin()).encoded().c_str());
+      (int)keys.size(), key_data(*keys.begin()).encoded().c_str());
   r = cls_cxx_map_get_vals(hctx, key_data(*keys.begin()).encoded().c_str(),
       "", LONG_MAX, out);
   if (r < 0) {
     CLS_ERR("getting omap vals failed with error %d", r);
   }
 
-  CLS_ERR("got map of size %d ", out->size());
+  CLS_ERR("got map of size %d ", (int)out->size());
   if (out->size() > 1) {
     out->erase(out->upper_bound(key_data(*keys.rbegin()).encoded().c_str()),
       out->end());
   }
-  CLS_ERR("returning map of size %d", out->size());
+  CLS_ERR("returning map of size %d", (int)out->size());
   return r;
 }
 
@@ -315,7 +314,8 @@ static int assert_size_in_bound(cls_method_context_t hctx, int bound,
     }
     break;
   default:
-    CLS_LOG(20, "invalid argument passed to assert_size_in_bound", r);
+    CLS_LOG(20, "invalid argument passed to assert_size_in_bound: %d",
+	    comparator);
     return -EINVAL;
   }
   return 0;
@@ -356,7 +356,7 @@ static int omap_insert(cls_method_context_t hctx,
   CLS_LOG(20, "inserting %s", omap.begin()->first.c_str());
   r = check_writable(hctx);
   if (r < 0) {
-    CLS_LOG(20, "omap_insert: this object is unwritable.", r);
+    CLS_LOG(20, "omap_insert: this object is unwritable: %d", r);
     return r;
   }
 
@@ -438,7 +438,7 @@ static int create_with_omap(cls_method_context_t hctx,
   //first make sure the object is writable
   int r = cls_cxx_create(hctx, true);
   if (r < 0) {
-    CLS_LOG(20, "omap create: creating failed: ", r);
+    CLS_LOG(20, "omap create: creating failed: %d", r);
     return r;
   }
 
@@ -621,8 +621,9 @@ static int maybe_read_for_balance(cls_method_context_t hctx,
     return r;
   }
 
-  CLS_LOG(20, "rebalance read: size xattr is %d, omap size is %d", odata.size,
-      odata.omap.size());
+  CLS_LOG(20, "rebalance read: size xattr is %llu, omap size is %llu",
+	  (unsigned long long)odata.size,
+	  (unsigned long long)odata.omap.size());
   return 0;
 }
 

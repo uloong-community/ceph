@@ -30,6 +30,7 @@ using namespace std;
 #include "common/config.h"
 
 #include "include/CompatSet.h"
+#include "include/ceph_features.h"
 #include "common/Formatter.h"
 
 /*
@@ -65,6 +66,7 @@ extern CompatSet get_mdsmap_compat_set_base(); // pre v0.20
 #define MDS_FEATURE_INCOMPAT_CLIENTRANGES CompatSet::Feature(2, "client writeable ranges")
 #define MDS_FEATURE_INCOMPAT_FILELAYOUT CompatSet::Feature(3, "default file layouts on dirs")
 #define MDS_FEATURE_INCOMPAT_DIRINODE CompatSet::Feature(4, "dir inode in separate object")
+#define MDS_FEATURE_INCOMPAT_ENCODING CompatSet::Feature(5, "mds uses versioned encoding")
 
 class MDSMap {
 public:
@@ -123,38 +125,16 @@ public:
 
     entity_inst_t get_inst() const { return entity_inst_t(entity_name_t::MDS(rank), addr); }
 
-    void encode(bufferlist& bl) const {
-      __u8 v = 3;
-      ::encode(v, bl);
-      ::encode(global_id, bl);
-      ::encode(name, bl);
-      ::encode(rank, bl);
-      ::encode(inc, bl);
-      ::encode(state, bl);
-      ::encode(state_seq, bl);
-      ::encode(addr, bl);
-      ::encode(laggy_since, bl);
-      ::encode(standby_for_rank, bl);
-      ::encode(standby_for_name, bl);
-      ::encode(export_targets, bl);
+    void encode(bufferlist& bl, uint64_t features) const {
+      if ((features & CEPH_FEATURE_MDSENC) == 0 ) encode_unversioned(bl);
+      else encode_versioned(bl, features);
     }
-    void decode(bufferlist::iterator& bl) {
-      __u8 v;
-      ::decode(v, bl);
-      ::decode(global_id, bl);
-      ::decode(name, bl);
-      ::decode(rank, bl);
-      ::decode(inc, bl);
-      ::decode(state, bl);
-      ::decode(state_seq, bl);
-      ::decode(addr, bl);
-      ::decode(laggy_since, bl);
-      ::decode(standby_for_rank, bl);
-      ::decode(standby_for_name, bl);
-      if (v >= 2)
-	::decode(export_targets, bl);
-    }
+    void decode(bufferlist::iterator& p);
     void dump(Formatter *f) const;
+    static void generate_test_instances(list<mds_info_t*>& ls);
+  private:
+    void encode_versioned(bufferlist& bl, uint64_t features) const;
+    void encode_unversioned(bufferlist& bl) const;
   };
 
 
@@ -174,9 +154,9 @@ protected:
   __u32 session_autoclose;
   uint64_t max_file_size;
 
-  vector<int64_t> data_pg_pools;  // file data pg_pools available to clients (via an ioctl).  first is the default.
-  int64_t cas_pg_pool;            // where CAS objects go
-  int64_t metadata_pg_pool;       // where fs metadata objects go
+  set<int64_t> data_pools;  // file data pools available to clients (via an ioctl).  first is the default.
+  int64_t cas_pool;            // where CAS objects go
+  int64_t metadata_pool;       // where fs metadata objects go
   
   /*
    * in: the set of logical mds #'s that define the cluster.  this is the set
@@ -207,8 +187,8 @@ public:
       session_timeout(0),
       session_autoclose(0),
       max_file_size(0),
-      cas_pg_pool(-1),
-      metadata_pg_pool(0),
+      cas_pool(-1),
+      metadata_pool(0),
       max_mds(0)
   { }
 
@@ -239,13 +219,12 @@ public:
   int get_tableserver() const { return tableserver; }
   int get_root() const { return root; }
 
-  const vector<int64_t> &get_data_pg_pools() const { return data_pg_pools; }
-  int64_t get_data_pg_pool() const { return data_pg_pools[0]; }
-  int64_t get_cas_pg_pool() const { return cas_pg_pool; }
-  int64_t get_metadata_pg_pool() const { return metadata_pg_pool; }
-
+  const set<int64_t> &get_data_pools() const { return data_pools; }
+  int64_t get_first_data_pool() const { return *data_pools.begin(); }
+  int64_t get_cas_pool() const { return cas_pool; }
+  int64_t get_metadata_pool() const { return metadata_pool; }
   bool is_data_pool(int64_t poolid) const {
-    return std::find(data_pg_pools.begin(), data_pg_pools.end(), poolid) != data_pg_pools.end();
+    return data_pools.count(poolid);
   }
 
   const map<uint64_t,mds_info_t>& get_mds_info() { return mds_info; }
@@ -256,6 +235,16 @@ public:
   const mds_info_t& get_mds_info(int m) {
     assert(up.count(m) && mds_info.count(up[m]));
     return mds_info[up[m]];
+  }
+  uint64_t find_mds_gid_by_name(const string& s) {
+    for (map<uint64_t,mds_info_t>::const_iterator p = mds_info.begin();
+	 p != mds_info.end();
+	 ++p) {
+      if (p->second.name == s) {
+	return p->first;
+      }
+    }
+    return 0;
   }
 
   // counts
@@ -268,7 +257,7 @@ public:
   int get_num_failed_mds() {
     return failed.size();
   }
-  unsigned get_num_mds(int state) {
+  unsigned get_num_mds(int state) const {
     unsigned n = 0;
     for (map<uint64_t,mds_info_t>::const_iterator p = mds_info.begin();
 	 p != mds_info.end();
@@ -278,19 +267,15 @@ public:
   }
 
   // data pools
-  void add_data_pg_pool(int64_t poolid) {
-    data_pg_pools.push_back(poolid);
+  void add_data_pool(int64_t poolid) {
+    data_pools.insert(poolid);
   }
-  int remove_data_pg_pool(int64_t poolid) {
-    for (vector<int64_t>::iterator p = data_pg_pools.begin();
-	 p != data_pg_pools.end();
-	 ++p) {
-      if (*p == poolid) {
-	data_pg_pools.erase(p);
-	return 0;
-      }
-    }
-    return -ENOENT;
+  int remove_data_pool(int64_t poolid) {
+    set<int64_t>::iterator p = data_pools.find(poolid);
+    if (p == data_pools.end())
+      return -ENOENT;
+    data_pools.erase(p);
+    return 0;
   }
 
   // sets
@@ -337,7 +322,7 @@ public:
       return -1;
     map<int32_t,uint64_t>::iterator p = up.begin();
     for (int n = rand() % up.size(); n; n--)
-      p++;
+      ++p;
     return p->first;
   }
 
@@ -398,36 +383,51 @@ public:
 		  list<pair<health_status_t,string> > *detail) const;
 
   // mds states
-  bool is_down(int m) { return up.count(m) == 0; }
-  bool is_up(int m) { return up.count(m); }
-  bool is_in(int m) { return up.count(m) || failed.count(m); }
-  bool is_out(int m) { return !is_in(m); }
+  bool is_down(int m) const { return up.count(m) == 0; }
+  bool is_up(int m) const { return up.count(m); }
+  bool is_in(int m) const { return up.count(m) || failed.count(m); }
+  bool is_out(int m) const { return !is_in(m); }
 
-  bool is_failed(int m)    { return failed.count(m); }
-  bool is_stopped(int m)    { return stopped.count(m); }
+  bool is_failed(int m) const   { return failed.count(m); }
+  bool is_stopped(int m) const    { return stopped.count(m); }
 
-  bool is_dne(int m)      { return in.count(m) == 0; }
-  bool is_dne_gid(uint64_t gid)      { return mds_info.count(gid) == 0; }
+  bool is_dne(int m) const      { return in.count(m) == 0; }
+  bool is_dne_gid(uint64_t gid) const     { return mds_info.count(gid) == 0; }
 
-  int get_state(int m) { return up.count(m) ? mds_info[up[m]].state : 0; }
-  int get_state_gid(uint64_t gid) { return mds_info.count(gid) ? mds_info[gid].state : 0; }
+  int get_state(int m) const {
+    map<int32_t,uint64_t>::const_iterator u = up.find(m);
+    if (u == up.end())
+      return 0;
+    return get_state_gid(u->second);
+  }
+  int get_state_gid(uint64_t gid) const {
+    map<uint64_t,mds_info_t>::const_iterator i = mds_info.find(gid);
+    if (i == mds_info.end())
+      return 0;
+    return i->second.state;
+  }
 
   mds_info_t& get_info(int m) { assert(up.count(m)); return mds_info[up[m]]; }
   mds_info_t& get_info_gid(uint64_t gid) { assert(mds_info.count(gid)); return mds_info[gid]; }
 
-  bool is_boot(int m)  { return get_state(m) == STATE_BOOT; }
-  bool is_creating(int m) { return get_state(m) == STATE_CREATING; }
-  bool is_starting(int m) { return get_state(m) == STATE_STARTING; }
-  bool is_replay(int m)    { return get_state(m) == STATE_REPLAY; }
-  bool is_resolve(int m)   { return get_state(m) == STATE_RESOLVE; }
-  bool is_reconnect(int m) { return get_state(m) == STATE_RECONNECT; }
-  bool is_rejoin(int m)    { return get_state(m) == STATE_REJOIN; }
-  bool is_clientreplay(int m)   { return get_state(m) == STATE_CLIENTREPLAY; }
-  bool is_active(int m)   { return get_state(m) == STATE_ACTIVE; }
-  bool is_stopping(int m) { return get_state(m) == STATE_STOPPING; }
-  bool is_clientreplay_or_active_or_stopping(int m)   { return is_clientreplay(m) || is_active(m) || is_stopping(m); }
+  bool is_boot(int m) const { return get_state(m) == STATE_BOOT; }
+  bool is_creating(int m) const { return get_state(m) == STATE_CREATING; }
+  bool is_starting(int m) const { return get_state(m) == STATE_STARTING; }
+  bool is_replay(int m) const   { return get_state(m) == STATE_REPLAY; }
+  bool is_resolve(int m) const  { return get_state(m) == STATE_RESOLVE; }
+  bool is_reconnect(int m) const { return get_state(m) == STATE_RECONNECT; }
+  bool is_rejoin(int m) const   { return get_state(m) == STATE_REJOIN; }
+  bool is_clientreplay(int m) const { return get_state(m) == STATE_CLIENTREPLAY; }
+  bool is_active(int m) const  { return get_state(m) == STATE_ACTIVE; }
+  bool is_stopping(int m) const { return get_state(m) == STATE_STOPPING; }
+  bool is_active_or_stopping(int m) const {
+    return is_active(m) || is_stopping(m);
+  }
+  bool is_clientreplay_or_active_or_stopping(int m) const {
+    return is_clientreplay(m) || is_active(m) || is_stopping(m);
+  }
 
-  bool is_followable(int m) {
+  bool is_followable(int m) const {
     return (is_resolve(m) ||
 	    is_replay(m) ||
 	    is_rejoin(m) ||
@@ -436,14 +436,19 @@ public:
 	    is_stopping(m));
   }
 
-  bool is_laggy_gid(uint64_t gid) { return mds_info.count(gid) && mds_info[gid].laggy(); }
+  bool is_laggy_gid(uint64_t gid) const {
+    if (!mds_info.count(gid))
+      return false;
+    map<uint64_t,mds_info_t>::const_iterator p = mds_info.find(gid);
+    return p->second.laggy();
+  }
 
 
   // cluster states
-  bool is_full() {
+  bool is_full() const {
     return in.size() >= max_mds;
   }
-  bool is_degraded() {   // degraded = some recovery in process.  fixes active membership and recovery_set.
+  bool is_degraded() const {   // degraded = some recovery in process.  fixes active membership and recovery_set.
     return 
       get_num_mds(STATE_REPLAY) + 
       get_num_mds(STATE_RESOLVE) + 
@@ -453,6 +458,12 @@ public:
   }
   bool is_any_failed() {
     return failed.size();
+  }
+  bool is_resolving() {
+    return
+      get_num_mds(STATE_RESOLVE) > 0 &&
+      get_num_mds(STATE_REPLAY) == 0 &&
+      failed.empty();
   }
   bool is_rejoining() {  
     // nodes are rejoining cache state
@@ -464,7 +475,7 @@ public:
       failed.empty();
   }
   bool is_stopped() {
-    return up.size() == 0;
+    return up.empty();
   }
 
   // inst
@@ -503,112 +514,8 @@ public:
       return mds_info[gid].inc;
     return -1;
   }
-
-  void encode_client_old(bufferlist& bl) const {
-    __u16 v = 2;
-    ::encode(v, bl);
-    ::encode(epoch, bl);
-    ::encode(flags, bl);
-    ::encode(last_failure, bl);
-    ::encode(root, bl);
-    ::encode(session_timeout, bl);
-    ::encode(session_autoclose, bl);
-    ::encode(max_file_size, bl);
-    ::encode(max_mds, bl);
-    ::encode(mds_info, bl);
-    __u32 n = data_pg_pools.size();
-    ::encode(n, bl);
-    for (vector<int64_t>::const_iterator p = data_pg_pools.begin(); p != data_pg_pools.end(); ++p) {
-      n = *p;
-      ::encode(n, bl);
-    }
-    int32_t m = cas_pg_pool;
-    ::encode(m, bl);
-  }
-  void encode(bufferlist& bl) const {
-    __u16 v = 3;
-    ::encode(v, bl);
-    ::encode(epoch, bl);
-    ::encode(flags, bl);
-    ::encode(last_failure, bl);
-    ::encode(root, bl);
-    ::encode(session_timeout, bl);
-    ::encode(session_autoclose, bl);
-    ::encode(max_file_size, bl);
-    ::encode(max_mds, bl);
-    ::encode(mds_info, bl);
-    ::encode(data_pg_pools, bl);
-    ::encode(cas_pg_pool, bl);
-
-    // kclient ignores everything from here
-    __u16 ev = 5;
-    ::encode(ev, bl);
-    ::encode(compat, bl);
-    ::encode(metadata_pg_pool, bl);
-    ::encode(created, bl);
-    ::encode(modified, bl);
-    ::encode(tableserver, bl);
-    ::encode(in, bl);
-    ::encode(inc, bl);
-    ::encode(up, bl);
-    ::encode(failed, bl);
-    ::encode(stopped, bl);
-    ::encode(last_failure_osd_epoch, bl);
-  }
-  void decode(bufferlist::iterator& p) {
-    __u16 v;
-    ::decode(v, p);
-    ::decode(epoch, p);
-    ::decode(flags, p);
-    ::decode(last_failure, p);
-    ::decode(root, p);
-    ::decode(session_timeout, p);
-    ::decode(session_autoclose, p);
-    ::decode(max_file_size, p);
-    ::decode(max_mds, p);
-    ::decode(mds_info, p);
-    if (v < 3) {
-      __u32 n;
-      ::decode(n, p);
-      while (n--) {
-	__u32 m;
-	::decode(m, p);
-	data_pg_pools.push_back(m);
-      }
-      __s32 s;
-      ::decode(s, p);
-      cas_pg_pool = s;
-    } else {
-      ::decode(data_pg_pools, p);
-      ::decode(cas_pg_pool, p);
-    }
-
-    // kclient ignores everything from here
-    __u16 ev = 1;
-    if (v >= 2)
-      ::decode(ev, p);
-    if (ev >= 3)
-      ::decode(compat, p);
-    else
-      compat = get_mdsmap_compat_set_base();
-    if (ev < 5) {
-      __u32 n;
-      ::decode(n, p);
-      metadata_pg_pool = n;
-    } else {
-      ::decode(metadata_pg_pool, p);
-    }
-    ::decode(created, p);
-    ::decode(modified, p);
-    ::decode(tableserver, p);
-    ::decode(in, p);
-    ::decode(inc, p);
-    ::decode(up, p);
-    ::decode(failed, p);
-    ::decode(stopped, p);
-    if (ev >= 4)
-      ::decode(last_failure_osd_epoch, p);
-  }
+  void encode(bufferlist& bl, uint64_t features) const;
+  void decode(bufferlist::iterator& p);
   void decode(bufferlist& bl) {
     bufferlist::iterator p = bl.begin();
     decode(p);
@@ -619,9 +526,10 @@ public:
   void print_summary(ostream& out);
 
   void dump(Formatter *f) const;
+  static void generate_test_instances(list<MDSMap*>& ls);
 };
-WRITE_CLASS_ENCODER(MDSMap::mds_info_t)
-WRITE_CLASS_ENCODER(MDSMap)
+WRITE_CLASS_ENCODER_FEATURES(MDSMap::mds_info_t)
+WRITE_CLASS_ENCODER_FEATURES(MDSMap)
 
 inline ostream& operator<<(ostream& out, MDSMap& m) {
   m.print_summary(out);

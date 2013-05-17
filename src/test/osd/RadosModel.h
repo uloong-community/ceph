@@ -34,7 +34,7 @@ typename T::iterator rand_choose(T &cont) {
   int index = rand() % cont.size();
   typename T::iterator retval = cont.begin();
 
-  for (; index > 0; --index) retval++;
+  for (; index > 0; --index) ++retval;
   return retval;
 }
 
@@ -215,7 +215,7 @@ public:
     state_lock.Lock();
 
     TestOp *next = gen->next(*this);
-    while (next || inflight.size()) {
+    while (next || !inflight.empty()) {
       if (next) {
 	inflight.push_back(next);
       }
@@ -235,7 +235,7 @@ public:
 	  }
 	}
 	
-	if (inflight.size() >= (unsigned) max_in_flight || (!next && inflight.size())) {
+	if (inflight.size() >= (unsigned) max_in_flight || (!next && !inflight.empty())) {
 	  cout << "Waiting on " << inflight.size() << std::endl;
 	  wait();
 	} else {
@@ -499,7 +499,7 @@ public:
 	    op.rmxattr(i->first.c_str());
 	  }
 	}
-	if (!to_remove.size()) {
+	if (to_remove.empty()) {
 	  context->kick();
 	  context->oid_in_use.erase(oid);
 	  context->oid_not_in_use.insert(oid);
@@ -563,7 +563,6 @@ public:
   void _begin()
   {
     ContDesc cont;
-    stringstream acc;
     {
       Mutex::Locker l(context->state_lock);
       cont = ContDesc(context->seq_num, context->current_snap,
@@ -656,7 +655,6 @@ public:
   void _begin()
   {
     ContDesc cont;
-    stringstream acc;
     {
       Mutex::Locker l(context->state_lock);
       cont = ContDesc(context->seq_num, context->current_snap,
@@ -876,8 +874,6 @@ public:
       context->state_lock.Unlock();
       return;
     }
-
-    stringstream acc;
 
     ObjectDesc contents(&context->cont_gen);
     context->find_object(oid, &contents);
