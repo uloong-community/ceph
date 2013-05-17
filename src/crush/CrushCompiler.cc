@@ -11,7 +11,7 @@
 #include <string>
 #include <stdexcept>
 #include <map>
-
+#include <cctype>
 
 #include <typeinfo>
 
@@ -100,12 +100,9 @@ int CrushCompiler::decompile_bucket_impl(int i, ostream &out)
     print_item_name(out, item, crush);
     out << " weight ";
     print_fixedpoint(out, w);
-    if (dopos) {
-      if (alg == CRUSH_BUCKET_TREE)
-	out << " pos " << j;
-      else
-	out << " pos " << j;
-    }
+    if (dopos) 
+      out << " pos " << j;
+    
     out << "\n";
   }
   out << "}\n";
@@ -680,13 +677,14 @@ int CrushCompiler::parse_crush(iter_t const& i)
   return 0;
 } 
 
+// squash runs of whitespace to one space, excepting newlines
 string CrushCompiler::consolidate_whitespace(string in)
 {
   string out;
 
   bool white = false;
   for (unsigned p=0; p<in.length(); p++) {
-    if (in[p] == ' ' || in[p] == '\t') {
+    if (isspace(in[p]) && in[p] != '\n') {
       if (white)
 	continue;
       white = true;
@@ -770,7 +768,7 @@ int CrushCompiler::compile(istream& in, const char *infn)
     assert(!line_pos.empty());
     map<int,int>::iterator p = line_pos.upper_bound(cpos);
     if (p != line_pos.begin())
-      p--;
+      --p;
     int line = p->second;
     int pos = cpos - p->first;
     err << infn << ":" << line //<< ":" << (pos+1)

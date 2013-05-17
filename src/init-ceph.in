@@ -18,10 +18,12 @@ RUN_DIR=/var/run/ceph
 # current directory too.
 if [ `dirname $0` = "." ] && [ $PWD != "/etc/init.d" ]; then
     BINDIR=.
+    SBINDIR=.
     LIBDIR=.
     ETCDIR=.
 else
     BINDIR=@bindir@
+    SBINDIR=@prefix@/sbin
     LIBDIR=@libdir@/ceph
     ETCDIR=@sysconfdir@/ceph
 fi
@@ -165,6 +167,7 @@ verify_conf
 command=$1
 [ -n "$*" ] && shift
 
+get_local_name_list "$@"
 get_name_list "$@"
 
 for name in $what; do
@@ -179,15 +182,16 @@ for name in $what; do
     cmd="$binary -i $id"
 
     get_conf pid_file "$RUN_DIR/$type.$id.pid" "pid file"
-    if [ -n "$pid_file" ]; then
-	do_cmd "mkdir -p "`dirname $pid_file`
-	cmd="$cmd --pid-file $pid_file"
-    fi
-
-    get_conf log_dir "" "log dir"
-    [ -n "$log_dir" ] && do_cmd "mkdir -p $log_dir"
 
     if [ "$command" = "start" ]; then
+	if [ -n "$pid_file" ]; then
+	    do_cmd "mkdir -p "`dirname $pid_file`
+	    cmd="$cmd --pid-file $pid_file"
+	fi
+
+	get_conf log_dir "" "log dir"
+	[ -n "$log_dir" ] && do_cmd "mkdir -p $log_dir"
+
         get_conf auto_start "" "auto start"
         if [ "$auto_start" = "no" ] || [ "$auto_start" = "false" ] || [ "$auto_start" = "0" ]; then
             if [ -z "$@" ]; then
@@ -209,18 +213,7 @@ for name in $what; do
     fi
 
     # conf file
-    if [ "$host" = "$hostname" ]; then
-	cur_conf=$conf
-    else
-	unique=`dd if=/dev/urandom bs=16 count=1 2>/dev/null | md5sum | awk '{print $1}'`
-	if echo $pushed_to | grep -v -q " $host "; then
-	    scp -q $conf $host:/tmp/ceph.conf.$unique
-	    trap "ssh $host rm /tmp/ceph.conf.$unique" EXIT
-	    pushed_to="$pushed_to $host "
-	fi
-	cur_conf="/tmp/ceph.conf.$unique"
-    fi
-    cmd="$cmd -c $cur_conf"
+    cmd="$cmd -c $conf"
 
     if echo $name | grep -q ^osd; then
 	get_conf osd_data "/var/lib/ceph/osd/ceph-$id" "osd data"
@@ -243,6 +236,8 @@ for name in $what; do
 	lockfile=""
     fi
 
+    get_conf asok "$RUN_DIR/ceph-$type.$id.asok" "admin socket"
+
     case "$command" in
 	start)
             # Increase max_open_files, if the configuration calls for it.
@@ -253,8 +248,8 @@ for name in $what; do
 	    runmode=""
 	    runarg=""
 	    
-	    [ -z "$crun" ] && get_conf_bool crun "0" "restart on core dump"
-	    [ "$crun" -eq 1 ] && wrap="$BINDIR/ceph-run"
+	    [ -z "$docrun" ] && get_conf_bool docrun "0" "restart on core dump"
+	    [ "$docrun" -eq 1 ] && wrap="$BINDIR/ceph-run"
 	    
 	    [ -z "$dovalgrind" ] && get_conf_bool valgrind "" "valgrind"
 	    [ -n "$valgrind" ] && wrap="$wrap valgrind $valgrind"
@@ -307,6 +302,30 @@ for name in $what; do
 		    do_root_cmd "modprobe $fs_type ; egrep -q '^[^ ]+ $fs_path' /proc/mounts || mount -t $fs_type $fs_opt $first_dev $fs_path"
 		fi
 	    fi
+
+	    if [ "$type" = "osd" ]; then
+		get_conf update_crush "" "osd crush update on start"
+		if [ "${update_crush:-1}" = "1" -o "{$update_crush:-1}" = "true" ]; then
+		    # update location in crush; put in some suitable defaults on the
+                    # command line, ceph.conf can override what it wants
+		    get_conf osd_location "" "osd crush location"
+		    get_conf osd_weight "" "osd crush initial weight"
+		    defaultweight=`df $osd_data/. | tail -1 | awk '{ d= $2/1073741824 ; r = sprintf("%.2f", d); print r }'`
+		    get_conf osd_keyring "$osd_data/keyring" "keyring"
+		    $BINDIR/ceph \
+			--name="osd.$id" \
+			--keyring="$osd_keyring" \
+			osd crush create-or-move \
+			-- \
+			"$id" \
+			"${osd_weight:-${defaultweight:-1}}" \
+			root=default \
+			host="$(hostname -s)" \
+			$osd_location \
+			|| :
+		fi
+	    fi
+
 	    echo Starting Ceph $name on $host...
 	    mkdir -p $RUN_DIR
 	    get_conf pre_start_eval "" "pre start eval"
@@ -314,7 +333,27 @@ for name in $what; do
 	    get_conf pre_start "" "pre start command"
 	    get_conf post_start "" "post start command"
 	    [ -n "$pre_start" ] && do_cmd "$pre_start"
-	    do_cmd "$cmd" $runarg
+	    do_cmd_okfail "$cmd" $runarg
+	    if [ "$ERR" != "0" ]; then
+		EXIT_STATUS=$ERR
+	    fi
+
+	    if [ "$type" = "mon" ]; then
+		# this will only work if we are using default paths
+		# for the mon data and admin socket.  if so, run
+		# ceph-create-keys.  this is the case for (normal)
+		# chef and ceph-deploy clusters, which is who needs
+		# these keys.  it's also true for default installs
+		# via mkcephfs, which is fine too; there is no harm
+		# in creating these keys.
+		get_conf mon_data "/var/lib/ceph/mon/ceph-$id" "mon data"
+		if [ "$mon_data" = "/var/lib/ceph/mon/ceph-$id" -a "$asok" = "/var/run/ceph/ceph-mon.$id.asok" ]; then
+		    echo Starting ceph-create-keys on $host...
+		    cmd2="$SBINDIR/ceph-create-keys -i $id 2> /dev/null &"
+		    do_cmd "$cmd2"
+		fi
+	    fi
+
 	    [ -n "$post_start" ] && do_cmd "$post_start"
 	    [ -n "$lockfile" ] && [ "$?" -eq 0 ] && touch $lockfile
 	    ;;
@@ -334,7 +373,6 @@ for name in $what; do
 
 	status)
 	    if daemon_is_running $name ceph-$type $id $pid_file; then
-		get_conf asok "/var/run/ceph/ceph-$type.$id.asok" "admin socket"
 		echo -n "$name: running "
 		do_cmd "$BINDIR/ceph --admin-daemon $asok version 2>/dev/null" || echo unknown
             elif [ -e "$pid_file" ]; then

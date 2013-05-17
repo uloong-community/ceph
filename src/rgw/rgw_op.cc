@@ -15,9 +15,12 @@
 #include "rgw_acl.h"
 #include "rgw_acl_s3.h"
 #include "rgw_user.h"
+#include "rgw_bucket.h"
 #include "rgw_log.h"
 #include "rgw_multi.h"
 #include "rgw_multi_del.h"
+#include "rgw_cors.h"
+#include "rgw_cors_s3.h"
 
 #include "rgw_client_io.h"
 
@@ -210,7 +213,6 @@ static int get_policy_from_attr(CephContext *cct, RGWRados *store, void *ctx, RG
       /* object exists, but policy is broken */
       RGWBucketInfo info;
       RGWUserInfo uinfo;
-      string name;
       int r = store->get_bucket_info(ctx, obj.bucket.name, info);
       if (r < 0)
         goto done;
@@ -287,6 +289,7 @@ int rgw_build_policies(RGWRados *store, struct req_state *s, bool only_bucket, b
 {
   int ret = 0;
   string obj_str;
+  RGWUserInfo bucket_owner_info;
 
   s->bucket_acl = new RGWAccessControlPolicy(s->cct);
 
@@ -298,11 +301,12 @@ int rgw_build_policies(RGWRados *store, struct req_state *s, bool only_bucket, b
       return ret;
     }
     s->bucket = bucket_info.bucket;
-    s->bucket_owner = bucket_info.owner;
 
     string no_obj;
     RGWAccessControlPolicy bucket_acl(s->cct);
     ret = read_policy(store, s, bucket_info, s->bucket_acl, s->bucket, no_obj);
+
+    s->bucket_owner = s->bucket_acl->get_owner();
   }
 
   /* we're passed only_bucket = true when we specifically need the bucket's
@@ -384,13 +388,13 @@ int RGWGetObj::read_user_manifest_part(rgw_bucket& bucket, RGWObjEnt& ent, RGWAc
     if (ret < 0)
       goto done_err;
 
-    len = bl.length();
+    off_t len = bl.length();
     cur_ofs += len;
     ofs += len;
     ret = 0;
     perfcounter->tinc(l_rgw_get_lat,
                       (ceph_clock_now(s->cct) - start_time));
-    send_response_data(bl);
+    send_response_data(bl, 0, len);
 
     start_time = ceph_clock_now(s->cct);
   }
@@ -524,13 +528,42 @@ int RGWGetObj::handle_user_manifest(const char *prefix)
   return 0;
 }
 
+class RGWGetObj_CB : public RGWGetDataCB
+{
+  RGWGetObj *op;
+public:
+  RGWGetObj_CB(RGWGetObj *_op) : op(_op) {}
+  virtual ~RGWGetObj_CB() {}
+  
+  int handle_data(bufferlist& bl, off_t bl_ofs, off_t bl_len) {
+    return op->get_data_cb(bl, bl_ofs, bl_len);
+  }
+};
+
+int RGWGetObj::get_data_cb(bufferlist& bl, off_t bl_ofs, off_t bl_len)
+{
+  /* garbage collection related handling */
+  utime_t start_time = ceph_clock_now(s->cct);
+  if (start_time > gc_invalidate_time) {
+    int r = store->defer_gc(s->obj_ctx, obj);
+    if (r < 0) {
+      dout(0) << "WARNING: could not defer gc entry for obj" << dendl;
+    }
+    gc_invalidate_time = start_time;
+    gc_invalidate_time += (s->cct->_conf->rgw_gc_obj_min_wait / 2);
+  }
+  return send_response_data(bl, bl_ofs, bl_len);
+}
+
 void RGWGetObj::execute()
 {
   void *handle = NULL;
   utime_t start_time = s->time;
   bufferlist bl;
-  utime_t gc_invalidate_time = ceph_clock_now(s->cct);
+  gc_invalidate_time = ceph_clock_now(s->cct);
   gc_invalidate_time += (s->cct->_conf->rgw_gc_obj_min_wait / 2);
+
+  RGWGetObj_CB cb(this);
 
   map<string, bufferlist>::iterator attr_iter;
 
@@ -539,11 +572,11 @@ void RGWGetObj::execute()
 
   ret = get_params();
   if (ret < 0)
-    goto done;
+    goto done_err;
 
   ret = init_common();
   if (ret < 0)
-    goto done;
+    goto done_err;
 
   new_ofs = ofs;
   new_end = end;
@@ -551,7 +584,7 @@ void RGWGetObj::execute()
   ret = store->prepare_get_obj(s->obj_ctx, obj, &new_ofs, &new_end, &attrs, mod_ptr,
                                unmod_ptr, &lastmod, if_match, if_nomatch, &total_len, &s->obj_size, &handle, &s->err);
   if (ret < 0)
-    goto done;
+    goto done_err;
 
   attr_iter = attrs.find(RGW_ATTR_USER_MANIFEST);
   if (attr_iter != attrs.end()) {
@@ -568,53 +601,22 @@ void RGWGetObj::execute()
   start = ofs;
 
   if (!get_data || ofs > end)
-    goto done;
+    goto done_err;
 
   perfcounter->inc(l_rgw_get_b, end - ofs);
 
-  while (ofs <= end) {
-    ret = store->get_obj(s->obj_ctx, &handle, obj, bl, ofs, end);
-    if (ret < 0) {
-      goto done;
-    }
-    len = ret;
+  ret = store->get_obj_iterate(s->obj_ctx, &handle, obj, ofs, end, &cb);
 
-    if (!len) {
-      dout(0) << "WARNING: failed to read object, returned zero length" << dendl;
-      ret = -EIO;
-      goto done;
-    }
-
-    ofs += len;
-    ret = 0;
-
-    perfcounter->tinc(l_rgw_get_lat,
-                     (ceph_clock_now(s->cct) - start_time));
-    ret = send_response_data(bl);
-    bl.clear();
-    if (ret < 0) {
-      dout(0) << "NOTICE: failed to send response to client" << dendl;
-      goto done;
-    }
-
-    start_time = ceph_clock_now(s->cct);
-
-    if (ofs <= end) {
-      if (start_time > gc_invalidate_time) {
-	int r = store->defer_gc(s->obj_ctx, obj);
-	if (r < 0) {
-	  dout(0) << "WARNING: could not defer gc entry for obj" << dendl;
-	}
-	gc_invalidate_time = start_time;
-        gc_invalidate_time += (s->cct->_conf->rgw_gc_obj_min_wait / 2);
-      }
-    }
+  perfcounter->tinc(l_rgw_get_lat,
+                   (ceph_clock_now(s->cct) - start_time));
+  if (ret < 0) {
+    goto done_err;
   }
 
-  return;
+  store->finish_get_obj(&handle);
 
-done:
-  send_response_data(bl);
+done_err:
+  send_response_data(bl, 0, 0);
   store->finish_get_obj(&handle);
 }
 
@@ -647,25 +649,57 @@ int RGWListBuckets::verify_permission()
 
 void RGWListBuckets::execute()
 {
+  bool done;
+  bool started = false;
+  uint64_t total_count = 0;
+
+  uint64_t max_buckets = s->cct->_conf->rgw_list_buckets_max_chunk;
+
   ret = get_params();
   if (ret < 0)
-    return;
+    goto send_end;
 
-  ret = rgw_read_user_buckets(store, s->user.user_id, buckets, !!(s->prot_flags & RGW_REST_SWIFT));
-  if (ret < 0) {
-    /* hmm.. something wrong here.. the user was authenticated, so it
-       should exist, just try to recreate */
-    ldout(s->cct, 10) << "WARNING: failed on rgw_get_user_buckets uid=" << s->user.user_id << dendl;
+  do {
+    RGWUserBuckets buckets;
+    uint64_t read_count;
+    if (limit > 0)
+      read_count = min(limit - total_count, (uint64_t)max_buckets);
+    else
+      read_count = max_buckets;
 
-    /*
+    ret = rgw_read_user_buckets(store, s->user.user_id, buckets,
+                                marker, read_count, should_get_stats());
 
-    on a second thought, this is probably a bug and we should fail
+    if (!started) {
+      send_response_begin(buckets.count() > 0);
+      started = true;
+    }
 
-    rgw_put_user_buckets(s->user.user_id, buckets);
-    ret = 0;
+    if (ret < 0) {
+      /* hmm.. something wrong here.. the user was authenticated, so it
+         should exist */
+      ldout(s->cct, 10) << "WARNING: failed on rgw_get_user_buckets uid=" << s->user.user_id << dendl;
+      break;
+    }
+    map<string, RGWBucketEnt>& m = buckets.get_buckets();
 
-    */
+    total_count += m.size();
+
+    done = (m.size() < read_count || (limit > 0 && total_count == limit));
+
+    if (m.size()) {
+      send_response_data(buckets);
+
+      map<string, RGWBucketEnt>::reverse_iterator riter = m.rbegin();
+      marker = riter->first;
+    }
+  } while (!done);
+
+send_end:
+  if (!started) {
+    send_response_begin(false);
   }
+  send_response_end();
 }
 
 int RGWStatAccount::verify_permission()
@@ -675,33 +709,35 @@ int RGWStatAccount::verify_permission()
 
 void RGWStatAccount::execute()
 {
-  RGWUserBuckets buckets;
+  string marker;
+  bool done;
+  uint64_t max_buckets = s->cct->_conf->rgw_list_buckets_max_chunk;
 
-  ret = rgw_read_user_buckets(store, s->user.user_id, buckets, true);
-  if (ret < 0) {
-    /* hmm.. something wrong here.. the user was authenticated, so it
-       should exist, just try to recreate */
-    ldout(s->cct, 10) << "WARNING: failed on rgw_get_user_buckets uid=" << s->user.user_id << dendl;
+  do {
+    RGWUserBuckets buckets;
 
-    /*
+    ret = rgw_read_user_buckets(store, s->user.user_id, buckets, marker, max_buckets, true);
+    if (ret < 0) {
+      /* hmm.. something wrong here.. the user was authenticated, so it
+         should exist */
+      ldout(s->cct, 10) << "WARNING: failed on rgw_get_user_buckets uid=" << s->user.user_id << dendl;
+      break;
+    } else {
+      map<string, RGWBucketEnt>& m = buckets.get_buckets();
+      map<string, RGWBucketEnt>::iterator iter;
+      for (iter = m.begin(); iter != m.end(); ++iter) {
+        RGWBucketEnt& bucket = iter->second;
+        buckets_size += bucket.size;
+        buckets_size_rounded += bucket.size_rounded;
+        buckets_objcount += bucket.count;
 
-    on a second thought, this is probably a bug and we should fail
+        marker = iter->first;
+      }
+      buckets_count += m.size();
 
-    rgw_put_user_buckets(s->user.user_id, buckets);
-    ret = 0;
-
-    */
-  } else {
-    map<string, RGWBucketEnt>& m = buckets.get_buckets();
-    map<string, RGWBucketEnt>::iterator iter;
-    for (iter = m.begin(); iter != m.end(); ++iter) {
-      RGWBucketEnt& bucket = iter->second;
-      buckets_size += bucket.size;
-      buckets_size_rounded += bucket.size_rounded;
-      buckets_objcount += bucket.count;
+      done = (m.size() < max_buckets);
     }
-    buckets_count = m.size();
-  }
+  } while (!done);
 }
 
 int RGWStatBucket::verify_permission()
@@ -773,7 +809,7 @@ void RGWListBucket::execute()
 
 int RGWGetBucketLogging::verify_permission()
 {
-  if (s->user.user_id.compare(s->bucket_owner) != 0)
+  if (s->user.user_id.compare(s->bucket_owner.get_id()) != 0)
     return -EACCES;
 
   return 0;
@@ -786,11 +822,13 @@ int RGWCreateBucket::verify_permission()
 
   if (s->user.max_buckets) {
     RGWUserBuckets buckets;
-    int ret = rgw_read_user_buckets(store, s->user.user_id, buckets, false);
+    string marker;
+    int ret = rgw_read_user_buckets(store, s->user.user_id, buckets, marker, s->user.max_buckets, false);
     if (ret < 0)
       return ret;
 
-    if (buckets.count() >= s->user.max_buckets) {
+    map<string, RGWBucketEnt>& m = buckets.get_buckets();
+    if (m.size() >= s->user.max_buckets) {
       return -ERR_TOO_MANY_BUCKETS;
     }
   }
@@ -802,16 +840,18 @@ void RGWCreateBucket::execute()
 {
   RGWAccessControlPolicy old_policy(s->cct);
   map<string, bufferlist> attrs;
-  bufferlist aclbl;
+  bufferlist aclbl, corsbl;
   bool existed;
   int r;
-  rgw_obj obj(store->params.domain_root, s->bucket_name_str);
+  rgw_obj obj(store->zone.domain_root, s->bucket_name_str);
 
   ret = get_params();
   if (ret < 0)
     return;
 
-  s->bucket_owner = s->user.user_id;
+  s->bucket_owner.set_id(s->user.user_id);
+  s->bucket_owner.set_name(s->user.display_name);
+
   r = get_policy_from_attr(s->cct, store, s->obj_ctx, &old_policy, obj);
   if (r >= 0)  {
     if (old_policy.get_owner().get_id().compare(s->user.user_id) != 0) {
@@ -1025,7 +1065,7 @@ int RGWPutObjProcessor_Aio::wait_pending_front()
 
 bool RGWPutObjProcessor_Aio::pending_has_completed()
 {
-  if (pending.size() == 0)
+  if (pending.empty())
     return false;
 
   struct put_obj_aio_info& info = pending.front();
@@ -1117,7 +1157,6 @@ int RGWPutObjProcessor_Atomic::prepare(RGWRados *store, struct req_state *s)
 {
   RGWPutObjProcessor::prepare(store, s);
 
-  string oid = s->object_str;
   head_obj.init(s->bucket, s->object_str);
 
   char buf[33];
@@ -1184,6 +1223,7 @@ class RGWPutObjProcessor_Multipart : public RGWPutObjProcessor_Atomic
 {
   string part_num;
   RGWMPObj mp;
+
 protected:
   bool immutable_head() { return true; }
   int prepare(RGWRados *store, struct req_state *s);
@@ -1206,6 +1246,7 @@ int RGWPutObjProcessor_Multipart::prepare(RGWRados *store, struct req_state *s)
   if (part_num.empty()) {
     return -EINVAL;
   }
+
   oid = mp.get_part(part_num);
 
   head_obj.init_ns(s->bucket, oid, mp_ns);
@@ -1524,7 +1565,7 @@ void RGWPutMetadata::execute()
   int meta_prefix_len = sizeof(RGW_ATTR_META_PREFIX) - 1;
   map<string, bufferlist> attrs, orig_attrs, rmattrs;
   map<string, bufferlist>::iterator iter;
-  bufferlist bl;
+  bufferlist bl, cors_bl;
 
   rgw_obj obj(s->bucket, s->object_str);
 
@@ -1554,6 +1595,10 @@ void RGWPutMetadata::execute()
   if (has_policy) {
     policy.encode(bl);
     attrs[RGW_ATTR_ACL] = bl;
+  }
+  if (has_cors) {
+    cors_config.encode(cors_bl);
+    attrs[RGW_ATTR_CORS] = cors_bl;
   }
   ret = store->set_attrs(s->obj_ctx, obj, attrs, &rmattrs);
 }
@@ -1792,8 +1837,9 @@ void RGWPutACLs::execute()
     ret = -EINVAL;
     return;
   }
-  if (!s->canned_acl.empty()) {
-    ret = get_canned_policy(owner, ss);
+
+  if (!s->canned_acl.empty() || s->has_acl_header) {
+    ret = get_policy_from_state(store, s, ss);
     if (ret < 0)
       return;
 
@@ -1803,12 +1849,11 @@ void RGWPutACLs::execute()
     len = ss.str().size();
   }
 
-
   if (!parser.parse(data, len, 1)) {
     ret = -EACCES;
     return;
   }
-  policy = (RGWAccessControlPolicy_S3 *)parser.find_first("AccessControlPolicy");
+  policy = static_cast<RGWAccessControlPolicy_S3 *>(parser.find_first("AccessControlPolicy"));
   if (!policy) {
     ret = -EINVAL;
     return;
@@ -1834,6 +1879,191 @@ void RGWPutACLs::execute()
   obj.init(s->bucket, s->object_str);
   store->set_atomic(s->obj_ctx, obj);
   ret = store->set_attr(s->obj_ctx, obj, RGW_ATTR_ACL, bl);
+}
+
+int RGWGetCORS::verify_permission()
+{
+  if (s->user.user_id.compare(s->bucket_owner.get_id()) != 0)
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWGetCORS::execute()
+{
+  stringstream ss;
+  if (!s->bucket_cors) {
+    dout(2) << "No CORS configuration set yet for this bucket" << dendl;
+    ret = -ENOENT;
+    return;
+  }
+  RGWCORSConfiguration_S3 *s3cors = static_cast<RGWCORSConfiguration_S3 *>(s->bucket_cors);
+  s3cors->to_xml(ss);
+  cors = ss.str(); 
+}
+
+int RGWPutCORS::verify_permission()
+{
+  if (s->user.user_id.compare(s->bucket_owner.get_id()) != 0)
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWPutCORS::execute()
+{
+  bufferlist bl;
+
+  RGWCORSConfiguration_S3 *cors_config;
+  RGWCORSXMLParser_S3 parser(s->cct);
+  rgw_obj obj;
+
+  ret = 0;
+
+  if (!parser.init()) {
+    ret = -EINVAL;
+    return;
+  }
+  ret = get_params();
+  if (ret < 0)
+    return;
+
+  ldout(s->cct, 15) << "read len=" << len << " data=" << (data ? data : "") << dendl;
+  if (!parser.parse(data, len, 1)) {
+    ret = -EINVAL;
+    return;
+  }
+  cors_config = static_cast<RGWCORSConfiguration_S3 *>(parser.find_first("CORSConfiguration"));
+  if (!cors_config) {
+    ret = -EINVAL;
+    return;
+  }
+
+  if (s->cct->_conf->subsys.should_gather(ceph_subsys_rgw, 15)) {
+    ldout(s->cct, 15) << "CORSConfiguration";
+    cors_config->to_xml(*_dout);
+    *_dout << dendl;
+  }
+
+  string no_obj;
+  cors_config->encode(bl);
+  obj.init(s->bucket, no_obj);
+  store->set_atomic(s->obj_ctx, obj);
+  ret = store->set_attr(s->obj_ctx, obj, RGW_ATTR_CORS, bl);
+}
+
+int RGWDeleteCORS::verify_permission()
+{
+  if (s->user.user_id.compare(s->bucket_owner.get_id()) != 0)
+    return -EACCES;
+
+  return 0;
+}
+
+void RGWDeleteCORS::execute()
+{
+  bufferlist bl;
+  rgw_obj obj;
+  string no_obj;
+  if (!s->bucket_cors) {
+    dout(2) << "No CORS configuration set yet for this bucket" << dendl;
+    ret = -ENOENT;
+    return;
+  }
+  obj.init(s->bucket, no_obj);
+  store->set_atomic(s->obj_ctx, obj);
+  map<string, bufferlist> orig_attrs, attrs, rmattrs;
+  map<string, bufferlist>::iterator iter;
+  /* check if obj exists, read orig attrs */
+  ret = get_obj_attrs(store, s, obj, orig_attrs, NULL);
+  if (ret < 0)
+    return;
+
+  /* only remove meta attrs */
+  for (iter = orig_attrs.begin(); iter != orig_attrs.end(); ++iter) {
+    const string& name = iter->first;
+    dout(10) << "DeleteCORS : attr: " << name << dendl;
+    if (name.compare(0, (sizeof(RGW_ATTR_CORS) - 1), RGW_ATTR_CORS) == 0) {
+      rmattrs[name] = iter->second;
+    } else if (attrs.find(name) == attrs.end()) {
+      attrs[name] = iter->second;
+    }
+  }
+  ret = store->set_attrs(s->obj_ctx, obj, attrs, &rmattrs);
+}
+
+void RGWOptionsCORS::get_response_params(string& hdrs, string& exp_hdrs, unsigned *max_age) {
+  if (req_hdrs) {
+    list<string> hl;
+    get_str_list(req_hdrs, hl);
+    for(list<string>::iterator it = hl.begin(); it != hl.end(); ++it) {
+      if (!rule->is_header_allowed((*it).c_str(), (*it).length())) {
+        dout(5) << "Header " << (*it) << " is not registered in this rule" << dendl;
+      } else {
+        if (hdrs.length() > 0)hdrs.append(",");
+        hdrs.append((*it));
+      }
+    }
+  }
+  rule->format_exp_headers(exp_hdrs);
+  *max_age = rule->get_max_age();
+}
+
+int RGWOptionsCORS::validate_cors_request() {
+  RGWCORSConfiguration *cc = s->bucket_cors;
+  rule = cc->host_name_rule(origin);
+  if (!rule) {
+    dout(10) << "There is no corsrule present for " << origin << dendl;
+    return -ENOENT;
+  }
+
+  uint8_t flags = 0;
+  if (strcmp(req_meth, "GET") == 0) flags = RGW_CORS_GET;
+  else if (strcmp(req_meth, "POST") == 0) flags = RGW_CORS_POST;
+  else if (strcmp(req_meth, "PUT") == 0) flags = RGW_CORS_PUT;
+  else if (strcmp(req_meth, "DELETE") == 0) flags = RGW_CORS_DELETE;
+  else if (strcmp(req_meth, "HEAD") == 0) flags = RGW_CORS_HEAD;
+
+  if ((rule->get_allowed_methods() & flags) == flags) {
+    dout(10) << "Method " << req_meth << " is supported" << dendl;
+  } else {
+    dout(5) << "Method " << req_meth << " is not supported" << dendl;
+    req_meth = NULL;
+    return -ENOTSUP;
+  }
+  return 0;
+}
+
+void RGWOptionsCORS::execute()
+{
+  if (!s->bucket_cors) {
+    dout(2) << "No CORS configuration set yet for this bucket" << dendl;
+    ret = -EACCES;
+    return;
+  }
+  req_meth = s->env->get("HTTP_ACCESS_CONTROL_REQUEST_METHOD");
+  if (!req_meth) {
+    dout(0) << 
+    "Preflight request without mandatory Access-control-request-method header"
+    << dendl;
+    ret = -EACCES;
+    return;
+  }
+  origin = s->env->get("HTTP_ORIGIN");
+  if (!origin) {
+    dout(0) << 
+    "Preflight request without mandatory Origin header"
+    << dendl;
+    ret = -EACCES;
+    return;
+  }
+  req_hdrs = s->env->get("HTTP_ACCESS_CONTROL_ALLOW_HEADERS");
+  ret = validate_cors_request();
+  if (!rule) {
+    origin = req_meth = NULL;
+    return;
+  }
+  return;
 }
 
 int RGWInitMultipart::verify_permission()
@@ -1980,10 +2210,18 @@ void RGWCompleteMultipart::execute()
     return;
   }
 
-  parts = (RGWMultiCompleteUpload *)parser.find_first("CompleteMultipartUpload");
+  parts = static_cast<RGWMultiCompleteUpload *>(parser.find_first("CompleteMultipartUpload"));
   if (!parts) {
     ret = -EINVAL;
     return;
+  }
+
+  // ensure that each part if of the minimum size
+  for (obj_iter = obj_parts.begin(); obj_iter != obj_parts.end(); ++obj_iter) {
+    if ((obj_iter->second).size < min_part_size) {
+      ret = -ERR_TOO_SMALL;
+      return;
+    }
   }
 
   mp.init(s->object_str, upload_id);
@@ -2079,7 +2317,6 @@ void RGWAbortMultipart::execute()
   ret = -EINVAL;
   string upload_id;
   string meta_oid;
-  string prefix;
   upload_id = s->args.get("uploadId");
   map<uint32_t, RGWUploadPartInfo> obj_parts;
   map<uint32_t, RGWUploadPartInfo>::iterator obj_iter;
@@ -2183,7 +2420,7 @@ void RGWListBucketMultiparts::execute()
   marker_meta = marker.get_meta();
   ret = store->list_objects(s->bucket, max_uploads, prefix, delimiter, marker_meta, objs, common_prefixes,
                                !!(s->prot_flags & RGW_REST_SWIFT), mp_ns, &is_truncated, &mp_filter);
-  if (objs.size()) {
+  if (!objs.empty()) {
     vector<RGWObjEnt>::iterator iter;
     RGWMultipartUploadEntry entry;
     for (iter = objs.begin(); iter != objs.end(); ++iter) {
@@ -2233,7 +2470,7 @@ void RGWDeleteMultiObj::execute()
     goto error;
   }
 
-  multi_delete = (RGWMultiDelDelete *)parser.find_first("Delete");
+  multi_delete = static_cast<RGWMultiDelDelete *>(parser.find_first("Delete"));
   if (!multi_delete) {
     ret = -EINVAL;
     goto error;
@@ -2243,7 +2480,7 @@ void RGWDeleteMultiObj::execute()
     quiet = true;
 
   begin_response();
-  if (multi_delete->objects.size() == 0) {
+  if (multi_delete->objects.empty()) {
     goto done;
   }
 
@@ -2309,6 +2546,40 @@ int RGWHandler::do_read_permissions(RGWOp *op, bool only_bucket)
   return ret;
 }
 
+int RGWHandler::read_cors_config(void)
+{
+  int ret = 0;
+  bufferlist bl;
+ 
+  dout(10) << "Going to read cors from attrs" << dendl;
+  string no_object;
+  rgw_obj no_obj(s->bucket, no_object);
+  if (no_obj.bucket.name.size()) {
+    ret = store->get_attr(s->obj_ctx, no_obj, RGW_ATTR_CORS, bl);
+    if (ret >= 0) {
+      bufferlist::iterator iter = bl.begin();
+      s->bucket_cors = new RGWCORSConfiguration();
+      try {
+        s->bucket_cors->decode(iter);
+      } catch (buffer::error& err) {
+        ldout(s->cct, 0) << "ERROR: could not decode policy, caught buffer::error" << dendl;
+        return -EIO;
+      }
+      if (s->cct->_conf->subsys.should_gather(ceph_subsys_rgw, 15)) {
+        RGWCORSConfiguration_S3 *s3cors = static_cast<RGWCORSConfiguration_S3 *>(s->bucket_cors);
+        ldout(s->cct, 15) << "Read RGWCORSConfiguration";
+        s3cors->to_xml(*_dout);
+        *_dout << dendl;
+      }
+    } else {
+      /*Not a serious error*/
+      dout(2) << "Warning: There is no content for CORS xattr,"
+            " cors may not be set yet" << dendl;
+    }
+  }
+  return ret;
+}
+
 
 RGWOp *RGWHandler::get_op(RGWRados *store)
 {
@@ -2331,6 +2602,9 @@ RGWOp *RGWHandler::get_op(RGWRados *store)
      break;
    case OP_COPY:
      op = op_copy();
+     break;
+   case OP_OPTIONS:
+     op = op_options();
      break;
    default:
      return NULL;

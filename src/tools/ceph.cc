@@ -53,6 +53,7 @@ static void usage()
   cout << "CLUSTER COMMANDS\n";
   cout << "  ceph health [detail]\n";
   cout << "  ceph quorum_status\n";
+  cout << "  ceph df [detail]\n";
   cout << "  ceph -m <mon-ip-or-host> mon_status\n";
   cout << "\n";
   cout << "AUTHENTICATION (AUTH) COMMANDS\n";
@@ -63,10 +64,11 @@ static void usage()
   cout << "METADATA SERVER (MDS) COMMANDS\n";
   cout << "  ceph mds stat\n";
   cout << "  ceph mds tell <mds-id or *> injectargs '--<switch> <value> [--<switch> <value>...]'\n";
+  cout << "  ceph mds add_data_pool <pool-id>\n";
   cout << "\n";
   cout << "MONITOR (MON) COMMANDS\n";
   cout << "  ceph mon add <name> <ip>[:<port>]\n";
-  cout << "  ceph mon delete <name>\n";
+  cout << "  ceph mon remove <name>\n";
   cout << "  ceph mon stat\n";
   cout << "  ceph mon tell <mon-id or *> injectargs '--<switch> <value> [--<switch> <value>...]'\n";
   cout << "\n";
@@ -78,16 +80,21 @@ static void usage()
   cout << "  ceph osd down <osd-id>\n";
   cout << "  ceph osd in <osd-id>\n";
   cout << "  ceph osd out <osd-id>\n";
-  cout << "  ceph osd set <noout|noin|nodown|noup>\n";
-  cout << "  ceph osd unset <noout|noin|nodown|noup>\n";
+  cout << "  ceph osd set <noout|noin|nodown|noup|noscrub|nodeep-scrub>\n";
+  cout << "  ceph osd unset <noout|noin|nodown|noup|noscrub|nodeep-scrub>\n";
   cout << "  ceph osd pause\n";
   cout << "  ceph osd unpause\n";
   cout << "  ceph osd tell <osd-id or *> injectargs '--<switch> <value> [--<switch> <value>...]'\n";
   cout << "  ceph osd getcrushmap -o <file>\n";
   cout << "  ceph osd getmap -o <file>\n";
   cout << "  ceph osd crush set <osd-id> <weight> <loc1> [<loc2> ...]\n";
-  cout << "  ceph osd crush move <bucketname> <loc1> [<loc2> ...]\n";
+  cout << "  ceph osd crush add <osd-id> <weight> <loc1> [<loc2> ...]\n";
   cout << "  ceph osd crush create-or-move <osd-id> <initial-weight> <loc1> [<loc2> ...]\n";
+  cout << "  ceph osd crush rm <name> [ancestor]\n";
+  cout << "  ceph osd crush move <bucketname> <loc1> [<loc2> ...]\n";
+  cout << "  ceph osd crush link <bucketname> <loc1> [<loc2> ...]\n";
+  cout << "  ceph osd crush unlink <bucketname> [ancestor]\n";
+  cout << "  ceph osd crush add-bucket <bucketname> <type>\n";
   cout << "  ceph osd crush reweight <name> <weight>\n";
   cout << "  ceph osd crush tunables <legacy|argonaut|bobtail|optimal|default>\n";
   cout << "  ceph osd create [<uuid>]\n";
@@ -99,9 +106,10 @@ static void usage()
   cout << "  ceph osd pool mksnap <pool> <snapname>\n";
   cout << "  ceph osd pool rmsnap <pool> <snapname>\n";
   cout << "  ceph osd pool create <pool> <pg_num> [<pgp_num>]\n";
-  cout << "  ceph osd pool delete <pool>\n";
+  cout << "  ceph osd pool delete <pool> [<pool> --yes-i-really-really-mean-it]\n";
   cout << "  ceph osd pool rename <pool> <new pool name>\n";
   cout << "  ceph osd pool set <pool> <field> <value>\n";
+  cout << "  ceph osd pool set-quota <pool> (max_bytes|max_objects) <value>\n";
   cout << "  ceph osd scrub <osd-id>\n";
   cout << "  ceph osd deep-scrub <osd-id>\n";
   cout << "  ceph osd repair <osd-id>\n";
@@ -111,6 +119,7 @@ static void usage()
   cout << "  ceph pg dump\n";
   cout << "  ceph pg <pg-id> query\n";
   cout << "  ceph pg scrub <pg-id>\n";
+  cout << "  ceph pg deep-scrub <pg-id>\n";
   cout << "  ceph pg map <pg-id>\n";
   cout << "\n";
   cout << "OPTIONS\n";
@@ -237,6 +246,7 @@ int do_admin_socket(string path, string cmd)
   }
   if (r < 4) {
     cerr << "read only got " << r << " bytes of 4 expected for response length; invalid command?" << std::endl;
+    r = -1;
     goto out;
   }
   len = ntohl(len);
@@ -334,8 +344,9 @@ int main(int argc, const char **argv)
 	  }
 
 	  bufferlist obl;
-	  if (do_command(ctx, cmd, indata, obl) < 0) {
-	    ret = 1;
+	  ret = do_command(ctx, cmd, indata, obl);
+	  if (ret < 0) {
+	    ret = -ret;
 	    break;
 	  }
 	  outbl.claim(obl);

@@ -27,7 +27,6 @@
 #include <boost/scoped_ptr.hpp>
 #include <boost/lexical_cast.hpp>
 #include "workload_generator.h"
-#include "common/debug.h"
 #include "include/assert.h"
 
 #include "TestFileStoreState.h"
@@ -350,8 +349,7 @@ void WorkloadGenerator::do_destroy_collection(ObjectStore::Transaction *t,
   dout(2) << __func__ << " coll " << entry->m_coll
       << " (" << ls.size() << " objects)" << dendl;
 
-  vector<hobject_t>::iterator it;
-  for (it = ls.begin(); it < ls.end(); it++) {
+  for (vector<hobject_t>::iterator it = ls.begin(); it < ls.end(); ++it) {
     t->remove(entry->m_coll, *it);
   }
 

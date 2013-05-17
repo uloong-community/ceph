@@ -435,6 +435,8 @@ int md_config_t::parse_option(std::vector<const char*>& args,
 	//	  cout << "subsys " << subsys.get_name(o) << " log " << log << " gather " << gather << std::endl;
 	subsys.set_log_level(o, log);
 	subsys.set_gather_level(o, gather);
+	if (oss)
+	  *oss << "debug_" << subsys.get_name(o) << "=" << log << "/" << gather << " ";
       }
       break;
     }	
@@ -503,7 +505,6 @@ int md_config_t::parse_injectargs(std::vector<const char*>& args,
 				  std::ostream *oss)
 {
   assert(lock.is_locked());
-  std::string val;
   int ret = 0;
   for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
     int r = parse_option(args, i, oss);
@@ -517,6 +518,13 @@ void md_config_t::apply_changes(std::ostream *oss)
 {
   Mutex::Locker l(lock);
   _apply_changes(oss);
+}
+
+bool md_config_t::_internal_field(const string& s)
+{
+  if (s == "internal_safe_to_start_threads")
+    return true;
+  return false;
 }
 
 void md_config_t::_apply_changes(std::ostream *oss)
@@ -536,9 +544,10 @@ void md_config_t::_apply_changes(std::ostream *oss)
   for (changed_set_t::const_iterator c = changed.begin();
        c != changed.end(); ++c) {
     const std::string &key(*c);
-    if ((oss) && (!_get_val(key.c_str(), &bufptr, sizeof(buf)))) {
-      (*oss) << "applying configuration change: " << key << " = '"
-		     << buf << "'\n";
+    if ((oss) &&
+	(!_get_val(key.c_str(), &bufptr, sizeof(buf))) &&
+	!_internal_field(key)) {
+      (*oss) << key << " = '" << buf << "' ";
     }
     pair < obs_map_t::iterator, obs_map_t::iterator >
       range(observers.equal_range(key));

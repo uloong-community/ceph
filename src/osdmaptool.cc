@@ -64,7 +64,6 @@ int main(int argc, const char **argv)
   bool clobber = false;
   bool modified = false;
   std::string export_crush, import_crush, test_map_pg, test_map_object;
-  list<entity_addr_t> add, rm;
   bool test_crush = false;
   int range_first = -1;
   int range_last = -1;
@@ -120,7 +119,7 @@ int main(int argc, const char **argv)
       ++i;
     }
   }
-  if (args.size() < 1) {
+  if (args.empty()) {
     cerr << me << ": must specify osdmap filename" << std::endl;
     usage();
   }
@@ -283,14 +282,14 @@ int main(int argc, const char **argv)
       hash_map<pg_t,vector<int> > m;
       for (map<int64_t,pg_pool_t>::const_iterator p = osdmap.get_pools().begin();
 	   p != osdmap.get_pools().end();
-	   p++) {
+	   ++p) {
 	const pg_pool_t *pool = osdmap.get_pg_pool(p->first);
 	for (ps_t ps = 0; ps < pool->get_pg_num(); ps++) {
 	  pg_t pgid(ps, p->first, -1);
 	  for (int i=0; i<100; i++) {
 	    cout << pgid << " attempt " << i << std::endl;
 
-	    vector<int> r, s;
+	    vector<int> r;
 	    osdmap.pg_to_acting_osds(pgid, r);
 	    //cout << pgid << " " << r << std::endl;
 	    if (m.count(pgid)) {

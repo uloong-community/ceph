@@ -4,6 +4,7 @@
 #include "rgw_swift.h"
 #include "rgw_rest_swift.h"
 #include "rgw_acl_swift.h"
+#include "rgw_cors_swift.h"
 #include "rgw_formats.h"
 #include "rgw_client_io.h"
 
@@ -16,55 +17,78 @@ int RGWListBuckets_ObjStore_SWIFT::get_params()
   marker = s->args.get("marker");
   string limit_str;
   limit_str = s->args.get("limit");
-  limit = strtol(limit_str.c_str(), NULL, 10);
-  if (limit > limit_max || limit < 0)
+  long l = strtol(limit_str.c_str(), NULL, 10);
+  if (l > (long)limit_max || l < 0)
     return -ERR_PRECONDITION_FAILED;
+
+  limit = (uint64_t)l;
 
   if (limit == 0)
     limit = limit_max;
 
+  need_stats = (s->format != RGW_FORMAT_PLAIN);
+
+  if (need_stats) {
+    bool stats, exists;
+    int r = s->args.get_bool("stats", &stats, &exists);
+
+    if (r < 0)
+      return r;
+
+    if (exists) {
+      need_stats = stats;
+    }
+  }
+
   return 0;
 }
 
-void RGWListBuckets_ObjStore_SWIFT::send_response()
+void RGWListBuckets_ObjStore_SWIFT::send_response_begin(bool has_buckets)
+{
+  if (ret) {
+    set_req_state_err(s, ret);
+  } else if (!has_buckets && s->format == RGW_FORMAT_PLAIN) {
+    ret = STATUS_NO_CONTENT;
+    set_req_state_err(s, ret);
+  }
+  dump_errno(s);
+  end_header(s);
+
+  if (!ret) {
+    dump_start(s);
+    s->formatter->open_array_section("account");
+
+    sent_data = true;
+  }
+}
+
+void RGWListBuckets_ObjStore_SWIFT::send_response_data(RGWUserBuckets& buckets)
 {
   map<string, RGWBucketEnt>& m = buckets.get_buckets();
   map<string, RGWBucketEnt>::iterator iter;
 
-  if (ret < 0)
-    goto done;
+  if (!sent_data)
+    return;
 
-  dump_start(s);
-
-  s->formatter->open_array_section("account");
-
-  if (marker.empty())
-    iter = m.begin();
-  else
-    iter = m.upper_bound(marker);
-
-  for (int i = 0; i < limit && iter != m.end(); ++iter, ++i) {
+  for (iter = m.begin(); iter != m.end(); ++iter) {
     RGWBucketEnt obj = iter->second;
     s->formatter->open_object_section("container");
     s->formatter->dump_string("name", obj.bucket.name);
-    s->formatter->dump_int("count", obj.count);
-    s->formatter->dump_int("bytes", obj.size);
+    if (need_stats) {
+      s->formatter->dump_int("count", obj.count);
+      s->formatter->dump_int("bytes", obj.size);
+    }
     s->formatter->close_section();
+    rgw_flush_formatter(s, s->formatter);
   }
-  s->formatter->close_section();
+}
 
-  if (!ret && s->formatter->get_len() == 0)
-    ret = STATUS_NO_CONTENT;
-done:
-  set_req_state_err(s, ret);
-  dump_errno(s);
-  end_header(s);
-
-  if (ret < 0) {
-    return;
+void RGWListBuckets_ObjStore_SWIFT::send_response_end()
+{
+  if (sent_data) {
+    s->formatter->close_section();
+    rgw_flush_formatter_and_reset(s, s->formatter);
   }
-
-  rgw_flush_formatter_and_reset(s, s->formatter);
 }
 
 int RGWListBucket_ObjStore_SWIFT::get_params()
@@ -123,7 +147,7 @@ void RGWListBucket_ObjStore_SWIFT::send_response()
       do_pref = true;
     else if (iter->name.compare(pref_iter->first) == 0) {
       do_objs = true;
-      pref_iter++;
+      ++pref_iter;
     } else if (iter->name.compare(pref_iter->first) <= 0)
       do_objs = true;
     else
@@ -172,9 +196,9 @@ void RGWListBucket_ObjStore_SWIFT::send_response()
     }
 next:
     if (do_objs)
-      iter++;
+      ++iter;
     else
-      pref_iter++;
+      ++pref_iter;
   }
 
   s->formatter->close_section();
@@ -364,6 +388,25 @@ int RGWPutMetadata_ObjStore_SWIFT::get_params()
       policy = swift_policy;
       has_policy = true;
     }
+
+    /*Check and update CORS configuration*/
+    const char *allow_origins = s->env->get("HTTP_X_CONTAINER_META_ACCESS_CONTROL_ALLOW_ORIGIN");
+    const char *allow_headers = s->env->get("HTTP_X_CONTAINER_META_ACCESS_CONTROL_ALLOW_HEADERS");
+    const char *expose_headers = s->env->get("HTTP_X_CONTAINER_META_ACCESS_CONTROL_EXPOSE_HEADERS");
+    const char *max_age = s->env->get("HTTP_X_CONTAINER_META_ACCESS_CONTROL_MAX_AGE");
+    if (allow_origins) {
+      RGWCORSConfiguration_SWIFT *swift_cors = new RGWCORSConfiguration_SWIFT;
+      int r = swift_cors->create_update(allow_origins, allow_headers, expose_headers, max_age);
+      if (r < 0) {
+        dout(0) << "Error creating/updating the cors configuration" << dendl;
+        delete swift_cors;
+        return r;
+      }
+      has_cors = true;
+      cors_config = *swift_cors;
+      cors_config.dump();
+      delete swift_cors;
+    }
   }
 
   return 0;
@@ -440,7 +483,7 @@ void RGWCopyObj_ObjStore_SWIFT::send_response()
   end_header(s);
 }
 
-int RGWGetObj_ObjStore_SWIFT::send_response_data(bufferlist& bl)
+int RGWGetObj_ObjStore_SWIFT::send_response_data(bufferlist& bl, off_t bl_ofs, off_t bl_len)
 {
   const char *content_type = NULL;
   int orig_ret = ret;
@@ -503,13 +546,36 @@ int RGWGetObj_ObjStore_SWIFT::send_response_data(bufferlist& bl)
 
 send_data:
   if (get_data && !orig_ret) {
-    int r = s->cio->write(bl.c_str(), len);
+    int r = s->cio->write(bl.c_str() + bl_ofs, bl_len);
     if (r < 0)
       return r;
   }
   rgw_flush_formatter_and_reset(s, s->formatter);
 
   return 0;
+}
+
+void RGWOptionsCORS_ObjStore_SWIFT::send_response()
+{
+  string hdrs, exp_hdrs;
+  uint32_t max_age = CORS_MAX_AGE_INVALID;
+  /*EACCES means, there is no CORS registered yet for the bucket
+   *ENOENT means, there is no match of the Origin in the list of CORSRule
+   *ENOTSUPP means, the HTTP_METHOD is not supported
+   */
+  if (ret == -ENOENT)
+    ret = -EACCES;
+  if (ret != -EACCES) {
+    get_response_params(hdrs, exp_hdrs, &max_age);
+  } else {
+    set_req_state_err(s, ret);
+    dump_errno(s);
+    end_header(s);
+    return;
+  }
+  dump_errno(s);
+  dump_access_control(s, origin, req_meth, hdrs.c_str(), exp_hdrs.c_str(), max_age); 
+  end_header(s);
 }
 
 RGWOp *RGWHandler_ObjStore_Service_SWIFT::op_get()
@@ -568,6 +634,11 @@ RGWOp *RGWHandler_ObjStore_Bucket_SWIFT::op_post()
   return new RGWPutMetadata_ObjStore_SWIFT;
 }
 
+RGWOp *RGWHandler_ObjStore_Bucket_SWIFT::op_options()
+{
+  return new RGWOptionsCORS_ObjStore_SWIFT;
+}
+
 RGWOp *RGWHandler_ObjStore_Obj_SWIFT::get_obj_op(bool get_data)
 {
   if (is_acl_op()) {
@@ -619,6 +690,11 @@ RGWOp *RGWHandler_ObjStore_Obj_SWIFT::op_post()
 RGWOp *RGWHandler_ObjStore_Obj_SWIFT::op_copy()
 {
   return new RGWCopyObj_ObjStore_SWIFT;
+}
+
+RGWOp *RGWHandler_ObjStore_Obj_SWIFT::op_options()
+{
+  return new RGWOptionsCORS_ObjStore_SWIFT;
 }
 
 int RGWHandler_ObjStore_SWIFT::authorize()
@@ -767,7 +843,7 @@ int RGWHandler_ObjStore_SWIFT::init(RGWRados *store, struct req_state *s, RGWCli
   int ret = validate_bucket_name(s->bucket_name_str.c_str());
   if (ret)
     return ret;
-  ret = validate_object_name(s->object_str.c_str());
+  ret = validate_object_name(s->object_str);
   if (ret)
     return ret;
 

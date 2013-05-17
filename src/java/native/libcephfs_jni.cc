@@ -23,7 +23,11 @@
 #include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/un.h>
 #include <jni.h>
+
+#include "ScopedLocalRef.h"
+#include "JniConstants.h"
 
 #include "include/cephfs/libcephfs.h"
 #include "common/dout.h"
@@ -34,6 +38,7 @@
 
 #define CEPH_STAT_CP "com/ceph/fs/CephStat"
 #define CEPH_STAT_VFS_CP "com/ceph/fs/CephStatVFS"
+#define CEPH_FILE_EXTENT_CP "com/ceph/fs/CephFileExtent"
 #define CEPH_MOUNT_CP "com/ceph/fs/CephMount"
 #define CEPH_NOTMOUNTED_CP "com/ceph/fs/CephNotMountedException"
 #define CEPH_FILEEXISTS_CP "com/ceph/fs/CephFileAlreadyExistsException"
@@ -149,6 +154,10 @@ static jfieldID cephstatvfs_namemax_fid;
 /* Cached field IDs for com.ceph.fs.CephMount */
 static jfieldID cephmount_instance_ptr_fid;
 
+/* Cached field IDs for com.ceph.fs.CephFileExtent */
+static jclass cephfileextent_cls;
+static jmethodID cephfileextent_ctor_fid;
+
 /*
  * Exception throwing helper. Adapted from Apache Hadoop header
  * org_apache_hadoop.h by adding the do {} while (0) construct.
@@ -173,7 +182,7 @@ static void cephThrowNullArg(JNIEnv *env, const char *msg)
 
 static void cephThrowOutOfMemory(JNIEnv *env, const char *msg)
 {
-	THROW(env, "java/lang/OutOfMemoryException", msg);
+	THROW(env, "java/lang/OutOfMemoryError", msg);
 }
 
 static void cephThrowInternal(JNIEnv *env, const char *msg)
@@ -193,36 +202,36 @@ static void cephThrowIllegalArg(JNIEnv *env, const char *msg)
 
 static void cephThrowFNF(JNIEnv *env, const char *msg)
 {
-  THROW(env, "java/io/FileNotFoundException", msg);
+	THROW(env, "java/io/FileNotFoundException", msg);
 }
 
 static void cephThrowFileExists(JNIEnv *env, const char *msg)
 {
-  THROW(env, CEPH_FILEEXISTS_CP, msg);
+	THROW(env, CEPH_FILEEXISTS_CP, msg);
 }
 
 static void cephThrowNotDir(JNIEnv *env, const char *msg)
 {
-  THROW(env, CEPH_NOTDIR_CP, msg);
+	THROW(env, CEPH_NOTDIR_CP, msg);
 }
 
 static void handle_error(JNIEnv *env, int rc)
 {
-  switch (rc) {
-  case -ENOENT:
-    cephThrowFNF(env, "");
-    return;
-  case -EEXIST:
-    cephThrowFileExists(env, "");
-    return;
-  case -ENOTDIR:
-    cephThrowNotDir(env, "");
-    return;
-  default:
-    break;
-  }
+	switch (rc) {
+		case -ENOENT:
+			cephThrowFNF(env, "");
+			return;
+		case -EEXIST:
+			cephThrowFileExists(env, "");
+			return;
+		case -ENOTDIR:
+			cephThrowNotDir(env, "");
+			return;
+		default:
+			break;
+	}
 
-  THROW(env, "java/io/IOException", strerror(-rc));
+	THROW(env, "java/io/IOException", strerror(-rc));
 }
 
 #define CHECK_ARG_NULL(v, m, r) do { \
@@ -260,6 +269,7 @@ static void setup_field_ids(JNIEnv *env, jclass clz)
 {
 	jclass cephstat_cls;
 	jclass cephstatvfs_cls;
+	jclass tmp_cephfileextent_cls;
 
 /*
  * Get a fieldID from a class with a specific type
@@ -312,6 +322,21 @@ static void setup_field_ids(JNIEnv *env, jclass clz)
 	GETFID(cephstatvfs, fsid, J);
 	GETFID(cephstatvfs, namemax, J);
 
+	/* Cache CephFileExtent fields */
+
+	tmp_cephfileextent_cls = env->FindClass(CEPH_FILE_EXTENT_CP);
+	if (!tmp_cephfileextent_cls)
+		return;
+
+	cephfileextent_cls = (jclass)env->NewGlobalRef(tmp_cephfileextent_cls);
+	env->DeleteLocalRef(tmp_cephfileextent_cls);
+
+	cephfileextent_ctor_fid = env->GetMethodID(cephfileextent_cls, "<init>", "(JJ[I)V");
+	if (!cephfileextent_ctor_fid)
+		return;
+
+  JniConstants::init(env);
+
 #undef GETFID
 
 	cephmount_instance_ptr_fid = env->GetFieldID(clz, "instance_ptr", "J");
@@ -326,7 +351,7 @@ static void setup_field_ids(JNIEnv *env, jclass clz)
 JNIEXPORT void JNICALL Java_com_ceph_fs_CephMount_native_1initialize
 	(JNIEnv *env, jclass clz)
 {
-  setup_field_ids(env, clz);
+	setup_field_ids(env, clz);
 }
 
 /*
@@ -356,12 +381,12 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1create
 	if (c_id)
 		env->ReleaseStringUTFChars(j_id, c_id);
 
-  if (ret) {
-    THROW(env, "java/lang/RuntimeException", "failed to create Ceph mount object");
-    return ret;
-  }
+	if (ret) {
+		THROW(env, "java/lang/RuntimeException", "failed to create Ceph mount object");
+		return ret;
+	}
 
-  env->SetLongField(j_cephmount, cephmount_instance_ptr_fid, (long)cmount);
+	env->SetLongField(j_cephmount, cephmount_instance_ptr_fid, (long)cmount);
 
 	return ret;
 }
@@ -404,8 +429,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1mount
 	if (c_root)
 		env->ReleaseStringUTFChars(j_root, c_root);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -418,22 +443,22 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1mount
 JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1unmount
   (JNIEnv *env, jclass clz, jlong j_mntp)
 {
-  struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
-  CephContext *cct = ceph_get_mount_context(cmount);
-  int ret;
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	int ret;
 
-  ldout(cct, 10) << "jni: ceph_unmount enter" << dendl;
+	ldout(cct, 10) << "jni: ceph_unmount enter" << dendl;
 
-  CHECK_MOUNTED(cmount, -1);
+	CHECK_MOUNTED(cmount, -1);
 
-  ret = ceph_unmount(cmount);
+	ret = ceph_unmount(cmount);
 
-  ldout(cct, 10) << "jni: ceph_unmount exit ret " << ret << dendl;
+	ldout(cct, 10) << "jni: ceph_unmount exit ret " << ret << dendl;
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
-  return ret;
+	return ret;
 }
 
 /*
@@ -444,18 +469,18 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1unmount
 JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1release
   (JNIEnv *env, jclass clz, jlong j_mntp)
 {
-  struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
-  CephContext *cct = ceph_get_mount_context(cmount);
-  int ret;
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	int ret;
 
-  ldout(cct, 10) << "jni: ceph_release called" << dendl;
+	ldout(cct, 10) << "jni: ceph_release called" << dendl;
 
-  ret = ceph_release(cmount);
+	ret = ceph_release(cmount);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
-  return ret;
+	return ret;
 }
 
 /*
@@ -496,8 +521,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1conf_1set
 	env->ReleaseStringUTFChars(j_opt, c_opt);
 	env->ReleaseStringUTFChars(j_val, c_val);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -534,7 +559,7 @@ JNIEXPORT jstring JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1conf_1get
 
 	while (1) {
 		memset(buf, 0, sizeof(char)*buflen);
-	  ldout(cct, 10) << "jni: conf_get: opt " << c_opt << " len " << buflen << dendl;
+		ldout(cct, 10) << "jni: conf_get: opt " << c_opt << " len " << buflen << dendl;
 		ret = ceph_conf_get(cmount, c_opt, buf, buflen);
 		if (ret == -ENAMETOOLONG) {
 			buflen *= 2;
@@ -553,7 +578,7 @@ JNIEXPORT jstring JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1conf_1get
 	if (ret == 0)
 		value = env->NewStringUTF(buf);
 	else if (ret != -ENOENT)
-    handle_error(env, ret);
+		handle_error(env, ret);
 
 	delete [] buf;
 
@@ -591,8 +616,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1conf_1read_1file
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -629,10 +654,10 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1statfs
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret) {
-    handle_error(env, ret);
-    return ret;
-  }
+	if (ret) {
+		handle_error(env, ret);
+		return ret;
+	}
 
 	env->SetLongField(j_cephstatvfs, cephstatvfs_bsize_fid, st.f_bsize);
 	env->SetLongField(j_cephstatvfs, cephstatvfs_frsize_fid, st.f_frsize);
@@ -702,8 +727,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1chdir
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -743,7 +768,7 @@ JNIEXPORT jobjectArray JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1listdir
 	ret = ceph_opendir(cmount, c_path, &dirp);
 	if (ret) {
 		env->ReleaseStringUTFChars(j_path, c_path);
-    handle_error(env, ret);
+		handle_error(env, ret);
 		return NULL;
 	}
 
@@ -800,27 +825,27 @@ JNIEXPORT jobjectArray JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1listdir
 	delete [] buf;
 
 	if (ret < 0) {
-    handle_error(env, ret);
+		handle_error(env, ret);
 		goto out;
-  }
+	}
 
 	/* directory list */
 	dirlist = env->NewObjectArray(contents.size(), env->FindClass("java/lang/String"), NULL);
 	if (!dirlist)
 		goto out;
 
-  /*
-   * Fill directory listing array.
-   *
-   * FIXME: how should a partially filled array be cleaned-up properly?
-   */
-	for (i = 0, it = contents.begin(); it != contents.end(); it++) {
+	/*
+	* Fill directory listing array.
+	*
+	* FIXME: how should a partially filled array be cleaned-up properly?
+	*/
+	for (i = 0, it = contents.begin(); it != contents.end(); ++it) {
 		name = env->NewStringUTF(it->c_str());
 		if (!name)
 			goto out;
 		env->SetObjectArrayElement(dirlist, i++, name);
-    if (env->ExceptionOccurred())
-      goto out;
+		if (env->ExceptionOccurred())
+			goto out;
 		env->DeleteLocalRef(name);
 	}
 
@@ -875,8 +900,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1link
 	env->ReleaseStringUTFChars(j_oldpath, c_oldpath);
 	env->ReleaseStringUTFChars(j_newpath, c_newpath);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -911,8 +936,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1unlink
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -956,8 +981,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1rename
 	env->ReleaseStringUTFChars(j_from, c_from);
 	env->ReleaseStringUTFChars(j_to, c_to);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -992,8 +1017,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1mkdir
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1028,8 +1053,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1mkdirs
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1064,8 +1089,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1rmdir
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1081,9 +1106,9 @@ JNIEXPORT jstring JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1readlink
 	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
 	CephContext *cct = ceph_get_mount_context(cmount);
 	const char *c_path;
-  char *linkname;
-  struct stat st;
-  jstring j_linkname;
+	char *linkname;
+	struct stat st;
+	jstring j_linkname;
 	int ret;
 
 	CHECK_ARG_NULL(j_path, "@path is null", NULL);
@@ -1095,50 +1120,50 @@ JNIEXPORT jstring JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1readlink
 		return NULL;
 	}
 
-  for (;;) {
-    ldout(cct, 10) << "jni: readlink: lstatx " << c_path << dendl;
-    ret = ceph_lstat(cmount, c_path, &st);
-    ldout(cct, 10) << "jni: readlink: lstat exit ret " << ret << dendl;
-    if (ret) {
-      env->ReleaseStringUTFChars(j_path, c_path);
-      handle_error(env, ret);
-      return NULL;
-    }
+	for (;;) {
+		ldout(cct, 10) << "jni: readlink: lstatx " << c_path << dendl;
+		ret = ceph_lstat(cmount, c_path, &st);
+		ldout(cct, 10) << "jni: readlink: lstat exit ret " << ret << dendl;
+		if (ret) {
+			env->ReleaseStringUTFChars(j_path, c_path);
+			handle_error(env, ret);
+			return NULL;
+		}
 
-    linkname = new (std::nothrow) char[st.st_size + 1];
-    if (!linkname) {
-      env->ReleaseStringUTFChars(j_path, c_path);
-      cephThrowOutOfMemory(env, "head allocation failed");
-      return NULL;
-    }
+		linkname = new (std::nothrow) char[st.st_size + 1];
+		if (!linkname) {
+			env->ReleaseStringUTFChars(j_path, c_path);
+			cephThrowOutOfMemory(env, "head allocation failed");
+			return NULL;
+		}
 
-    ldout(cct, 10) << "jni: readlink: size " << st.st_size << " path " << c_path << dendl;
+		ldout(cct, 10) << "jni: readlink: size " << st.st_size << " path " << c_path << dendl;
 
-    ret = ceph_readlink(cmount, c_path, linkname, st.st_size + 1);
+		ret = ceph_readlink(cmount, c_path, linkname, st.st_size + 1);
 
-	  ldout(cct, 10) << "jni: readlink: exit ret " << ret << dendl;
+		ldout(cct, 10) << "jni: readlink: exit ret " << ret << dendl;
 
-    if (ret < 0) {
-      delete [] linkname;
-      env->ReleaseStringUTFChars(j_path, c_path);
-      handle_error(env, ret);
-      return NULL;
-    }
+		if (ret < 0) {
+			delete [] linkname;
+			env->ReleaseStringUTFChars(j_path, c_path);
+			handle_error(env, ret);
+			return NULL;
+		}
 
-    /* re-stat and try again */
-    if (ret > st.st_size) {
-      delete [] linkname;
-      continue;
-    }
+		/* re-stat and try again */
+		if (ret > st.st_size) {
+			delete [] linkname;
+			continue;
+		}
 
-    linkname[ret] = '\0';
-    break;
-  }
+		linkname[ret] = '\0';
+		break;
+	}
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  j_linkname = env->NewStringUTF(linkname);
-  delete [] linkname;
+	j_linkname = env->NewStringUTF(linkname);
+	delete [] linkname;
 
 	return j_linkname;
 }
@@ -1183,10 +1208,39 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1symlink
 	env->ReleaseStringUTFChars(j_oldpath, c_oldpath);
 	env->ReleaseStringUTFChars(j_newpath, c_newpath);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
+}
+
+static void fill_cephstat(JNIEnv *env, jobject j_cephstat, struct stat *st)
+{
+	env->SetIntField(j_cephstat, cephstat_mode_fid, st->st_mode);
+	env->SetIntField(j_cephstat, cephstat_uid_fid, st->st_uid);
+	env->SetIntField(j_cephstat, cephstat_gid_fid, st->st_gid);
+	env->SetLongField(j_cephstat, cephstat_size_fid, st->st_size);
+	env->SetLongField(j_cephstat, cephstat_blksize_fid, st->st_blksize);
+	env->SetLongField(j_cephstat, cephstat_blocks_fid, st->st_blocks);
+
+	long long time = st->st_mtim.tv_sec;
+	time *= 1000;
+	time += st->st_mtim.tv_nsec / 1000000;
+	env->SetLongField(j_cephstat, cephstat_m_time_fid, time);
+
+	time = st->st_atim.tv_sec;
+	time *= 1000;
+	time += st->st_atim.tv_nsec / 1000000;
+	env->SetLongField(j_cephstat, cephstat_a_time_fid, time);
+
+	env->SetBooleanField(j_cephstat, cephstat_is_file_fid,
+			S_ISREG(st->st_mode) ? JNI_TRUE : JNI_FALSE);
+
+	env->SetBooleanField(j_cephstat, cephstat_is_directory_fid,
+			S_ISDIR(st->st_mode) ? JNI_TRUE : JNI_FALSE);
+
+	env->SetBooleanField(j_cephstat, cephstat_is_symlink_fid,
+			S_ISLNK(st->st_mode) ? JNI_TRUE : JNI_FALSE);
 }
 
 /*
@@ -1200,7 +1254,6 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1lstat
 	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
 	CephContext *cct = ceph_get_mount_context(cmount);
 	const char *c_path;
-	long long time;
 	struct stat st;
 	int ret;
 
@@ -1222,36 +1275,54 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1lstat
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret) {
-    handle_error(env, ret);
-    return ret;
-  }
+	if (ret) {
+	    handle_error(env, ret);
+	    return ret;
+	}
 
-	env->SetIntField(j_cephstat, cephstat_mode_fid, st.st_mode);
-	env->SetIntField(j_cephstat, cephstat_uid_fid, st.st_uid);
-	env->SetIntField(j_cephstat, cephstat_gid_fid, st.st_gid);
-	env->SetLongField(j_cephstat, cephstat_size_fid, st.st_size);
-	env->SetLongField(j_cephstat, cephstat_blksize_fid, st.st_blksize);
-  env->SetLongField(j_cephstat, cephstat_blocks_fid, st.st_blocks);
+	fill_cephstat(env, j_cephstat, &st);
 
-	time = st.st_mtim.tv_sec;
-	time *= 1000;
-	time += st.st_mtim.tv_nsec / 1000000;
-	env->SetLongField(j_cephstat, cephstat_m_time_fid, time);
+	return ret;
+}
 
-	time = st.st_atim.tv_sec;
-	time *= 1000;
-	time += st.st_atim.tv_nsec / 1000000;
-	env->SetLongField(j_cephstat, cephstat_a_time_fid, time);
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_stat
+ * Signature: (JLjava/lang/String;Lcom/ceph/fs/CephStat;)I
+ */
+JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1stat
+	(JNIEnv *env, jclass clz, jlong j_mntp, jstring j_path, jobject j_cephstat)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	const char *c_path;
+	struct stat st;
+	int ret;
 
-	env->SetBooleanField(j_cephstat, cephstat_is_file_fid,
-			S_ISREG(st.st_mode) ? JNI_TRUE : JNI_FALSE);
+	CHECK_ARG_NULL(j_path, "@path is null", -1);
+	CHECK_ARG_NULL(j_cephstat, "@stat is null", -1);
+	CHECK_MOUNTED(cmount, -1);
 
-	env->SetBooleanField(j_cephstat, cephstat_is_directory_fid,
-			S_ISDIR(st.st_mode) ? JNI_TRUE : JNI_FALSE);
+	c_path = env->GetStringUTFChars(j_path, NULL);
+	if (!c_path) {
+		cephThrowInternal(env, "Failed to pin memory");
+		return -1;
+	}
 
-	env->SetBooleanField(j_cephstat, cephstat_is_symlink_fid,
-			S_ISLNK(st.st_mode) ? JNI_TRUE : JNI_FALSE);
+	ldout(cct, 10) << "jni: lstat: path " << c_path << dendl;
+
+	ret = ceph_stat(cmount, c_path, &st);
+
+	ldout(cct, 10) << "jni: lstat exit ret " << ret << dendl;
+
+	env->ReleaseStringUTFChars(j_path, c_path);
+
+	if (ret) {
+		handle_error(env, ret);
+		return ret;
+	}
+
+	fill_cephstat(env, j_cephstat, &st);
 
 	return ret;
 }
@@ -1296,8 +1367,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1setattr
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1332,8 +1403,34 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1chmod
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
+
+	return ret;
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_fchmod
+ * Signature: (JII)I
+ */
+JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1fchmod
+  (JNIEnv *env, jclass clz, jlong j_mntp, jint j_fd, jint j_mode)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	int ret;
+
+	CHECK_MOUNTED(cmount, -1);
+
+	ldout(cct, 10) << "jni: fchmod: fd " << (int)j_fd << " mode " << (int)j_mode << dendl;
+
+	ret = ceph_fchmod(cmount, (int)j_fd, (int)j_mode);
+
+	ldout(cct, 10) << "jni: fchmod: exit ret " << ret << dendl;
+
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1368,8 +1465,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1truncate
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1405,8 +1502,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1open
 
 	env->ReleaseStringUTFChars(j_path, c_path);
 
-  if (ret < 0)
-    handle_error(env, ret);
+	if (ret < 0)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1457,8 +1554,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1open_1layout
 	if (j_data_pool)
 		env->ReleaseStringUTFChars(j_data_pool, c_data_pool);
 
-  if (ret < 0)
-    handle_error(env, ret);
+	if (ret < 0)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1483,8 +1580,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1close
 
 	ldout(cct, 10) << "jni: close: ret " << ret << dendl;
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1526,8 +1623,8 @@ JNIEXPORT jlong JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1lseek
 
 	ldout(cct, 10) << "jni: lseek: exit ret " << ret << dendl;
 
-  if (ret < 0)
-    handle_error(env, ret);
+	if (ret < 0)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1566,10 +1663,10 @@ JNIEXPORT jlong JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1read
 
 	ldout(cct, 10) << "jni: read: exit ret " << ret << dendl;
 
-  if (ret < 0)
-    handle_error(env, (int)ret);
-  else
-    env->ReleaseByteArrayElements(j_buf, c_buf, 0);
+	if (ret < 0)
+		handle_error(env, (int)ret);
+	else
+		env->ReleaseByteArrayElements(j_buf, c_buf, 0);
 
 	return (jlong)ret;
 }
@@ -1608,10 +1705,10 @@ JNIEXPORT jlong JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1write
 
 	ldout(cct, 10) << "jni: write: exit ret " << ret << dendl;
 
-  if (ret < 0)
-    handle_error(env, (int)ret);
-  else
-	  env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
+	if (ret < 0)
+		handle_error(env, (int)ret);
+	else
+		env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
 
 	return ret;
 }
@@ -1638,8 +1735,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1ftruncate
 
 	ldout(cct, 10) << "jni: ftruncate: exit ret " << ret << dendl;
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1663,8 +1760,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1fsync
 
 	ldout(cct, 10) << "jni: fsync: exit ret " << ret << dendl;
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1693,9 +1790,9 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1fstat
 	ldout(cct, 10) << "jni: fstat exit ret " << ret << dendl;
 
 	if (ret) {
-    handle_error(env, ret);
+		handle_error(env, ret);
 		return ret;
-  }
+	}
 
 	env->SetIntField(j_cephstat, cephstat_mode_fid, st.st_mode);
 	env->SetIntField(j_cephstat, cephstat_uid_fid, st.st_uid);
@@ -1735,8 +1832,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1sync_1fs
 
 	ldout(cct, 10) << "jni: sync_fs: exit ret " << ret << dendl;
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -1806,8 +1903,8 @@ do_getxattr:
 	if (j_buf)
 		env->ReleaseByteArrayElements(j_buf, c_buf, 0);
 
-  if (ret < 0)
-    handle_error(env, (int)ret);
+	if (ret < 0)
+		handle_error(env, (int)ret);
 
 	return (jlong)ret;
 }
@@ -1845,7 +1942,7 @@ JNIEXPORT jlong JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1lgetxattr
 		return -1;
 	}
 
-  /* just lookup the size if buf is null */
+	/* just lookup the size if buf is null */
 	if (!j_buf) {
 		buf_size = 0;
 		goto do_lgetxattr;
@@ -1877,8 +1974,8 @@ do_lgetxattr:
 	if (j_buf)
 		env->ReleaseByteArrayElements(j_buf, c_buf, 0);
 
-  if (ret < 0)
-    handle_error(env, (int)ret);
+	if (ret < 0)
+		handle_error(env, (int)ret);
 
 	return (jlong)ret;
 }
@@ -1938,7 +2035,7 @@ JNIEXPORT jobjectArray JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1listxatt
 
 	if (ret < 0) {
 		delete [] buf;
-    handle_error(env, ret);
+		handle_error(env, ret);
 		goto out;
 	}
 
@@ -1961,13 +2058,13 @@ JNIEXPORT jobjectArray JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1listxatt
 	if (!xattrlist)
 		goto out;
 
-	for (i = 0, it = contents.begin(); it != contents.end(); it++) {
+	for (i = 0, it = contents.begin(); it != contents.end(); ++it) {
 		name = env->NewStringUTF(it->c_str());
 		if (!name)
 			goto out;
 		env->SetObjectArrayElement(xattrlist, i++, name);
-    if (env->ExceptionOccurred())
-      goto out;
+		if (env->ExceptionOccurred())
+			goto out;
 		env->DeleteLocalRef(name);
 	}
 
@@ -2034,7 +2131,7 @@ JNIEXPORT jobjectArray JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1llistxat
 
 	if (ret < 0) {
 		delete [] buf;
-    handle_error(env, ret);
+		handle_error(env, ret);
 		goto out;
 	}
 
@@ -2057,13 +2154,13 @@ JNIEXPORT jobjectArray JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1llistxat
 	if (!xattrlist)
 		goto out;
 
-	for (i = 0, it = contents.begin(); it != contents.end(); it++) {
+	for (i = 0, it = contents.begin(); it != contents.end(); ++it) {
 		name = env->NewStringUTF(it->c_str());
 		if (!name)
 			goto out;
 		env->SetObjectArrayElement(xattrlist, i++, name);
-    if (env->ExceptionOccurred())
-      goto out;
+		if (env->ExceptionOccurred())
+			goto out;
 		env->DeleteLocalRef(name);
 	}
 
@@ -2115,8 +2212,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1removexattr
 	env->ReleaseStringUTFChars(j_path, c_path);
 	env->ReleaseStringUTFChars(j_name, c_name);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -2161,8 +2258,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1lremovexattr
 	env->ReleaseStringUTFChars(j_path, c_path);
 	env->ReleaseStringUTFChars(j_name, c_name);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -2225,11 +2322,11 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1setxattr
 		flags = 0;
 		break;
 	default:
-    env->ReleaseStringUTFChars(j_path, c_path);
-    env->ReleaseStringUTFChars(j_name, c_name);
-    env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
-    cephThrowIllegalArg(env, "setxattr flag");
-    return -1;
+		env->ReleaseStringUTFChars(j_path, c_path);
+		env->ReleaseStringUTFChars(j_name, c_name);
+		env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
+		cephThrowIllegalArg(env, "setxattr flag");
+		return -1;
 	}
 
 	ldout(cct, 10) << "jni: setxattr: path " << c_path << " name " << c_name
@@ -2243,8 +2340,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1setxattr
 	env->ReleaseStringUTFChars(j_name, c_name);
 	env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -2307,11 +2404,11 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1lsetxattr
 		flags = 0;
 		break;
 	default:
-    env->ReleaseStringUTFChars(j_path, c_path);
-    env->ReleaseStringUTFChars(j_name, c_name);
-    env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
-    cephThrowIllegalArg(env, "lsetxattr flag");
-    return -1;
+		env->ReleaseStringUTFChars(j_path, c_path);
+		env->ReleaseStringUTFChars(j_name, c_name);
+		env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
+		cephThrowIllegalArg(env, "lsetxattr flag");
+		return -1;
 	}
 
 	ldout(cct, 10) << "jni: lsetxattr: path " << c_path << " name " << c_name
@@ -2325,8 +2422,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1lsetxattr
 	env->ReleaseStringUTFChars(j_name, c_name);
 	env->ReleaseByteArrayElements(j_buf, c_buf, JNI_ABORT);
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -2351,8 +2448,8 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1file_1strip
 
 	ldout(cct, 10) << "jni: get_file_stripe_unit: exit ret " << ret << dendl;
 
-  if (ret < 0)
-    handle_error(env, ret);
+	if (ret < 0)
+		handle_error(env, ret);
 
 	return ret;
 }
@@ -2377,10 +2474,71 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1file_1repli
 
 	ldout(cct, 10) << "jni: get_file_replication: exit ret " << ret << dendl;
 
-  if (ret < 0)
-    handle_error(env, ret);
+	if (ret < 0)
+		handle_error(env, ret);
 
 	return ret;
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_get_file_pool_name
+ * Signature: (JI)Ljava/lang/String;
+ */
+JNIEXPORT jstring JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1file_1pool_1name
+  (JNIEnv *env, jclass clz, jlong j_mntp, jint j_fd)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	jstring pool = NULL;
+	int ret, buflen = 0;
+	char *buf = NULL;
+
+	CHECK_MOUNTED(cmount, NULL);
+
+	ldout(cct, 10) << "jni: get_file_pool_name: fd " << (int)j_fd << dendl;
+
+	for (;;) {
+		/* get pool name length (len==0) */
+		ret = ceph_get_file_pool_name(cmount, (int)j_fd, NULL, 0);
+		if (ret < 0)
+			break;
+
+		/* allocate buffer */
+		if (buf)
+			delete [] buf;
+		buflen = ret;
+		buf = new (std::nothrow) char[buflen+1]; /* +1 for '\0' */
+		if (!buf) {
+			cephThrowOutOfMemory(env, "head allocation failed");
+			goto out;
+		}
+		memset(buf, 0, (buflen+1)*sizeof(*buf));
+
+		/* handle zero-length pool name!? */
+		if (buflen == 0)
+			break;
+
+		/* fill buffer */
+		ret = ceph_get_file_pool_name(cmount, (int)j_fd, buf, buflen);
+		if (ret == -ERANGE) /* size changed! */
+			continue;
+		else
+			break;
+	}
+
+	ldout(cct, 10) << "jni: get_file_pool_name: ret " << ret << dendl;
+
+	if (ret < 0)
+		handle_error(env, ret);
+	else
+		pool = env->NewStringUTF(buf);
+
+out:
+	if (buf)
+	delete [] buf;
+
+	return pool;
 }
 
 /*
@@ -2403,8 +2561,383 @@ JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1localize_1reads
 
 	ldout(cct, 10) << "jni: localize_reads: exit ret " << ret << dendl;
 
-  if (ret)
-    handle_error(env, ret);
+	if (ret)
+		handle_error(env, ret);
 
 	return ret;
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_get_stripe_unit_granularity
+ * Signature: (J)I
+ */
+JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1stripe_1unit_1granularity
+	(JNIEnv *env, jclass clz, jlong j_mntp)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	int ret;
+
+	CHECK_MOUNTED(cmount, -1);
+
+	ldout(cct, 10) << "jni: get_stripe_unit_granularity" << dendl;
+
+	ret = ceph_get_stripe_unit_granularity(cmount);
+
+	ldout(cct, 10) << "jni: get_stripe_unit_granularity: exit ret " << ret << dendl;
+
+	if (ret < 0)
+		handle_error(env, ret);
+
+	return ret;
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_get_pool_id
+ * Signature: (JLjava/lang/String;)I
+ */
+JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1pool_1id
+  (JNIEnv *env, jclass clz, jlong j_mntp, jstring jname)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	const char *c_name;
+	int ret;
+
+	CHECK_MOUNTED(cmount, -1);
+	CHECK_ARG_NULL(jname, "@name is null", -1);
+
+	c_name = env->GetStringUTFChars(jname, NULL);
+	if (!c_name) {
+		cephThrowInternal(env, "failed to pin memory");
+		return -1;
+	}
+
+	ldout(cct, 10) << "jni: get_pool_id: name " << c_name << dendl;
+
+	ret = ceph_get_pool_id(cmount, c_name);
+	if (ret < 0)
+		handle_error(env, ret);
+
+	ldout(cct, 10) << "jni: get_pool_id: ret " << ret << dendl;
+
+	env->ReleaseStringUTFChars(jname, c_name);
+
+	return ret;
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_get_pool_replication
+ * Signature: (JI)I
+ */
+JNIEXPORT jint JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1pool_1replication
+  (JNIEnv *env, jclass clz, jlong j_mntp, jint jpoolid)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+	int ret;
+
+	CHECK_MOUNTED(cmount, -1);
+
+	ldout(cct, 10) << "jni: get_pool_replication: poolid " << jpoolid << dendl;
+
+	ret = ceph_get_pool_replication(cmount, jpoolid);
+	if (ret < 0)
+		handle_error(env, ret);
+
+	ldout(cct, 10) << "jni: get_pool_replication: ret " << ret << dendl;
+
+	return ret;
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_get_file_extent_osds
+ * Signature: (JIJ)Lcom/ceph/fs/CephFileExtent;
+ */
+JNIEXPORT jobject JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1file_1extent_1osds
+  (JNIEnv *env, jclass clz, jlong mntp, jint fd, jlong off)
+{
+  struct ceph_mount_info *cmount = get_ceph_mount(mntp);
+  CephContext *cct = ceph_get_mount_context(cmount);
+  jobject extent = NULL;
+  int ret, nosds, *osds = NULL;
+  jintArray osd_array;
+  loff_t len;
+
+	CHECK_MOUNTED(cmount, NULL);
+
+	ldout(cct, 10) << "jni: get_file_extent_osds: fd " << fd << " off " << off << dendl;
+
+  for (;;) {
+    /* get pg size */
+    ret = ceph_get_file_extent_osds(cmount, fd, off, NULL, NULL, 0);
+    if (ret < 0)
+      break;
+
+    /* alloc osd id array */
+    if (osds)
+      delete [] osds;
+    nosds = ret;
+    osds = new int[nosds];
+
+    /* get osd ids */
+    ret = ceph_get_file_extent_osds(cmount, fd, off, &len, osds, nosds);
+    if (ret == -ERANGE)
+      continue;
+    else
+      break;
+  }
+
+	ldout(cct, 10) << "jni: get_file_extent_osds: ret " << ret << dendl;
+
+  if (ret < 0) {
+    handle_error(env, ret);
+    goto out;
+  }
+
+  nosds = ret;
+
+  osd_array = env->NewIntArray(nosds);
+  if (!osd_array)
+    goto out;
+
+  env->SetIntArrayRegion(osd_array, 0, nosds, osds);
+  if (env->ExceptionOccurred())
+    goto out;
+
+  extent = env->NewObject(cephfileextent_cls, cephfileextent_ctor_fid, off, len, osd_array);
+  if (!extent)
+    goto out;
+
+out:
+  if (osds)
+    delete [] osds;
+
+  return extent;
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_get_osd_crush_location
+ * Signature: (JI)[Ljava/lang/String;
+ */
+JNIEXPORT jobjectArray JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1osd_1crush_1location
+  (JNIEnv *env, jclass clz, jlong j_mntp, jint osdid)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+  jobjectArray path = NULL;
+  vector<string> str_path;
+	int ret, bufpos, buflen = 0;
+  char *buf = NULL;
+
+	CHECK_MOUNTED(cmount, NULL);
+
+  ldout(cct, 10) << "jni: osd loc: osd " << osdid << dendl;
+
+  for (;;) {
+    /* get length of the location path */
+    ret = ceph_get_osd_crush_location(cmount, osdid, NULL, 0);
+    if (ret < 0)
+      break;
+
+    /* alloc path buffer */
+    if (buf)
+      delete [] buf;
+    buflen = ret;
+    buf = new char[buflen+1];
+    memset(buf, 0, buflen*sizeof(*buf));
+
+    /* empty path */
+    if (buflen == 0)
+      break;
+
+    /* get the path */
+    ret = ceph_get_osd_crush_location(cmount, osdid, buf, buflen);
+    if (ret == -ERANGE)
+      continue;
+    else
+      break;
+  }
+
+  ldout(cct, 10) << "jni: osd loc: osd " << osdid << " ret " << ret << dendl;
+
+  if (ret < 0) {
+    handle_error(env, ret);
+    goto out;
+  }
+
+  bufpos = 0;
+  while (bufpos < ret) {
+    string type(buf + bufpos);
+    bufpos += type.size() + 1;
+    string name(buf + bufpos);
+    bufpos += name.size() + 1;
+    str_path.push_back(type);
+    str_path.push_back(name);
+  }
+
+  path = env->NewObjectArray(str_path.size(), env->FindClass("java/lang/String"), NULL);
+  if (!path)
+    goto out;
+
+  for (unsigned i = 0; i < str_path.size(); i++) {
+    jstring ent = env->NewStringUTF(str_path[i].c_str());
+    if (!ent)
+      goto out;
+    env->SetObjectArrayElement(path, i, ent);
+    if (env->ExceptionOccurred())
+      goto out;
+    env->DeleteLocalRef(ent);
+  }
+
+out:
+  if (buf)
+    delete [] buf;
+
+  return path;
+}
+
+/*
+ * sockaddrToInetAddress uses with the following license, and is adapted for
+ * use in this project by using Ceph JNI exception utilities.
+ *
+ * ----
+ *
+ * Copyright (C) 2010 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+jobject sockaddrToInetAddress(JNIEnv* env, const sockaddr_storage& ss, jint* port) {
+    // Convert IPv4-mapped IPv6 addresses to IPv4 addresses.
+    // The RI states "Java will never return an IPv4-mapped address".
+    const sockaddr_in6& sin6 = reinterpret_cast<const sockaddr_in6&>(ss);
+    if (ss.ss_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&sin6.sin6_addr)) {
+        // Copy the IPv6 address into the temporary sockaddr_storage.
+        sockaddr_storage tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        memcpy(&tmp, &ss, sizeof(sockaddr_in6));
+        // Unmap it into an IPv4 address.
+        sockaddr_in& sin = reinterpret_cast<sockaddr_in&>(tmp);
+        sin.sin_family = AF_INET;
+        sin.sin_port = sin6.sin6_port;
+        memcpy(&sin.sin_addr.s_addr, &sin6.sin6_addr.s6_addr[12], 4);
+        // Do the regular conversion using the unmapped address.
+        return sockaddrToInetAddress(env, tmp, port);
+    }
+
+    const void* rawAddress;
+    size_t addressLength;
+    int sin_port = 0;
+    int scope_id = 0;
+    if (ss.ss_family == AF_INET) {
+        const sockaddr_in& sin = reinterpret_cast<const sockaddr_in&>(ss);
+        rawAddress = &sin.sin_addr.s_addr;
+        addressLength = 4;
+        sin_port = ntohs(sin.sin_port);
+    } else if (ss.ss_family == AF_INET6) {
+        const sockaddr_in6& sin6 = reinterpret_cast<const sockaddr_in6&>(ss);
+        rawAddress = &sin6.sin6_addr.s6_addr;
+        addressLength = 16;
+        sin_port = ntohs(sin6.sin6_port);
+        scope_id = sin6.sin6_scope_id;
+    } else if (ss.ss_family == AF_UNIX) {
+        const sockaddr_un& sun = reinterpret_cast<const sockaddr_un&>(ss);
+        rawAddress = &sun.sun_path;
+        addressLength = strlen(sun.sun_path);
+    } else {
+        // We can't throw SocketException. We aren't meant to see bad addresses, so seeing one
+        // really does imply an internal error.
+        //jniThrowExceptionFmt(env, "java/lang/IllegalArgumentException",
+        //                     "sockaddrToInetAddress unsupported ss_family: %i", ss.ss_family);
+        cephThrowIllegalArg(env, "sockaddrToInetAddress unsupposed ss_family");
+        return NULL;
+    }
+    if (port != NULL) {
+        *port = sin_port;
+    }
+
+    ScopedLocalRef<jbyteArray> byteArray(env, env->NewByteArray(addressLength));
+    if (byteArray.get() == NULL) {
+        return NULL;
+    }
+    env->SetByteArrayRegion(byteArray.get(), 0, addressLength,
+            reinterpret_cast<const jbyte*>(rawAddress));
+
+    if (ss.ss_family == AF_UNIX) {
+        // Note that we get here for AF_UNIX sockets on accept(2). The unix(7) man page claims
+        // that the peer's sun_path will contain the path, but in practice it doesn't, and the
+        // peer length is returned as 2 (meaning only the sun_family field was set).
+        //
+        // Ceph Note: this isn't supported. inetUnixAddress appears to just be
+        // something in Dalvik/Android stuff.
+        cephThrowInternal(env, "OSD address should never be a UNIX socket");
+        return NULL;
+        //static jmethodID ctor = env->GetMethodID(JniConstants::inetUnixAddressClass, "<init>", "([B)V");
+        //return env->NewObject(JniConstants::inetUnixAddressClass, ctor, byteArray.get());
+    }
+
+    if (addressLength == 4) {
+      static jmethodID getByAddressMethod = env->GetStaticMethodID(JniConstants::inetAddressClass,
+          "getByAddress", "(Ljava/lang/String;[B)Ljava/net/InetAddress;");
+      if (getByAddressMethod == NULL) {
+        return NULL;
+      }
+      return env->CallStaticObjectMethod(JniConstants::inetAddressClass, getByAddressMethod,
+          NULL, byteArray.get());
+    } else if (addressLength == 16) {
+      static jmethodID getByAddressMethod = env->GetStaticMethodID(JniConstants::inet6AddressClass,
+          "getByAddress", "(Ljava/lang/String;[BI)Ljava/net/Inet6Address;");
+      if (getByAddressMethod == NULL) {
+        return NULL;
+      }
+      return env->CallStaticObjectMethod(JniConstants::inet6AddressClass, getByAddressMethod,
+          NULL, byteArray.get(), scope_id);
+    } else {
+      abort();
+      return NULL;
+    }
+}
+
+/*
+ * Class:     com_ceph_fs_CephMount
+ * Method:    native_ceph_get_osd_addr
+ * Signature: (JI)Ljava/net/InetAddress;
+ */
+JNIEXPORT jobject JNICALL Java_com_ceph_fs_CephMount_native_1ceph_1get_1osd_1addr
+  (JNIEnv *env, jclass clz, jlong j_mntp, jint osd)
+{
+	struct ceph_mount_info *cmount = get_ceph_mount(j_mntp);
+	CephContext *cct = ceph_get_mount_context(cmount);
+  struct sockaddr_storage addr;
+  int ret;
+
+	CHECK_MOUNTED(cmount, NULL);
+
+  ldout(cct, 10) << "jni: get_osd_addr: osd " << osd << dendl;
+
+  ret = ceph_get_osd_addr(cmount, osd, &addr);
+
+  ldout(cct, 10) << "jni: get_osd_addr: ret " << ret << dendl;
+
+  if (ret < 0) {
+    handle_error(env, ret);
+    return NULL;
+  }
+
+  return sockaddrToInetAddress(env, addr, NULL);
 }

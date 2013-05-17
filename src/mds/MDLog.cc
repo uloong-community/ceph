@@ -81,7 +81,7 @@ void MDLog::init_journaler()
   
   // log streamer
   if (journaler) delete journaler;
-  journaler = new Journaler(ino, mds->mdsmap->get_metadata_pg_pool(), CEPH_FS_ONDISK_MAGIC, mds->objecter, 
+  journaler = new Journaler(ino, mds->mdsmap->get_metadata_pool(), CEPH_FS_ONDISK_MAGIC, mds->objecter,
 			    logger, l_mdl_jlat,
 			    &mds->timer);
   assert(journaler->is_readonly());
@@ -219,9 +219,8 @@ void MDLog::submit_entry(LogEvent *le, Context *c)
   //  FIXME: should this go elsewhere?
   uint64_t last_seg = get_last_segment_offset();
   uint64_t period = journaler->get_layout_period();
-  if (!segments.empty() && 
-      (journaler->get_write_pos()/period != last_seg/period &&
-       journaler->get_write_pos() - last_seg > period/2)) {
+  // start a new segment if there are none or if we reach end of last segment
+  if (journaler->get_write_pos()/period != last_seg/period) {
     dout(10) << "submit_entry also starting new segment: last = " << last_seg
 	     << ", cur pos = " << journaler->get_write_pos() << dendl;
     start_new_segment();
@@ -328,7 +327,7 @@ void MDLog::trim(int m)
     // look at first segment
     LogSegment *ls = p->second;
     assert(ls);
-    p++;
+    ++p;
     
     if (ls->end > journaler->get_write_safe_pos()) {
       dout(5) << "trim segment " << ls->offset << ", not fully flushed yet, safe "
@@ -620,10 +619,10 @@ void MDLog::standby_trim_segments()
     seg->dirty_inodes.clear_list();
     seg->dirty_dentries.clear_list();
     seg->open_files.clear_list();
-    seg->renamed_files.clear_list();
     seg->dirty_dirfrag_dir.clear_list();
     seg->dirty_dirfrag_nest.clear_list();
     seg->dirty_dirfrag_dirfragtree.clear_list();
+    seg->update_backtraces.clear_list();
     remove_oldest_segment();
     removed_segment = true;
   }

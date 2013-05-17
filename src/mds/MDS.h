@@ -35,7 +35,7 @@
 #include "SessionMap.h"
 
 
-#define CEPH_MDS_PROTOCOL    15 /* cluster internal */
+#define CEPH_MDS_PROTOCOL    16 /* cluster internal */
 
 
 enum {
@@ -196,10 +196,11 @@ class MDS : public Dispatcher {
   int state;         // my confirmed state
   int want_state;    // the state i want
 
-  list<Context*> waiting_for_active, waiting_for_replay, waiting_for_reconnect;
+  list<Context*> waiting_for_active, waiting_for_replay, waiting_for_reconnect, waiting_for_resolve;
   list<Context*> replay_queue;
   map<int, list<Context*> > waiting_for_active_peer;
   list<Message*> waiting_for_nolaggy;
+  map<epoch_t, list<Context*> > waiting_for_mdsmap;
 
   map<int,version_t> peer_mdsmap_epoch;
 
@@ -217,6 +218,12 @@ class MDS : public Dispatcher {
   }
   void wait_for_reconnect(Context *c) {
     waiting_for_reconnect.push_back(c);
+  }
+  void wait_for_resolve(Context *c) {
+    waiting_for_resolve.push_back(c);
+  }
+  void wait_for_mdsmap(epoch_t e, Context *c) {
+    waiting_for_mdsmap[e].push_back(c);
   }
   void enqueue_replay(Context *c) {
     replay_queue.push_back(c);
@@ -371,12 +378,14 @@ class MDS : public Dispatcher {
   void rejoin_joint_start();
   void rejoin_done();
   void recovery_done();
-  void handle_mds_recovery(int who);
   void clientreplay_start();
   void clientreplay_done();
   void active_start();
   void stopping_start();
   void stopping_done();
+
+  void handle_mds_recovery(int who);
+  void handle_mds_failure(int who);
 
   void suicide();
   void respawn();
@@ -386,6 +395,8 @@ class MDS : public Dispatcher {
   void beacon_start();
   void beacon_send();
   void handle_mds_beacon(MMDSBeacon *m);
+
+  void request_osdmap(Context *c);
 
   // messages
   bool _dispatch(Message *m);

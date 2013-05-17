@@ -35,10 +35,6 @@
 
 using namespace std;
 
-void usage();
-void data_analysis();
-
-
 const char *infn = "stdin";
 
 
@@ -413,7 +409,7 @@ int main(int argc, const char **argv)
   }
 
   if (test && !display && !write_to_file) {
-    cerr << "WARNING: no output selected (via -o <filename>)" << std::endl;
+    cerr << "WARNING: no output selected; use --output-csv or --show-X" << std::endl;
     exit(EXIT_FAILURE);
   }
 
@@ -427,7 +423,7 @@ int main(int argc, const char **argv)
     cout << "no action specified; -h for help" << std::endl;
     exit(EXIT_FAILURE);
   }
-  if ((!build) && (args.size() > 0)) {
+  if ((!build) && (!args.empty())) {
     cerr << "unrecognized arguments: " << args << std::endl;
     exit(EXIT_FAILURE);
   }
@@ -521,7 +517,7 @@ int main(int argc, const char **argv)
 
     int type = 1;
     int rootid = 0;
-    for (vector<layer_t>::iterator p = layers.begin(); p != layers.end(); p++, type++) {
+    for (vector<layer_t>::iterator p = layers.begin(); p != layers.end(); ++p, type++) {
       layer_t &l = *p;
 
       dout(0) << "layer " << type
@@ -620,7 +616,7 @@ int main(int argc, const char **argv)
       int item = crush.get_item_id(reweight_name.c_str());
       r = crush.adjust_item_weightf(g_ceph_context, item, reweight_weight);
     }
-    if (r == 0)
+    if (r >= 0)
       modified = true;
     else {
       cerr << me << " " << cpp_strerror(r) << std::endl;
@@ -636,7 +632,7 @@ int main(int argc, const char **argv)
       r = -ENOENT;
     } else {
       int remove_item = crush.get_item_id(remove_name.c_str());
-      r = crush.remove_item(g_ceph_context, remove_item);
+      r = crush.remove_item(g_ceph_context, remove_item, false);
     }
     if (r == 0)
       modified = true;

@@ -101,7 +101,7 @@ struct MonSessionMap {
     if (s->inst.name.is_osd()) {
       for (multimap<int,MonSession*>::iterator p = by_osd.find(s->inst.name.num());
 	   p->first == s->inst.name.num();
-	   p++)
+	   ++p)
 	if (p->second == s) {
 	  by_osd.erase(p);
 	  break;
@@ -129,7 +129,7 @@ struct MonSessionMap {
 
     multimap<int,MonSession*>::iterator p = by_osd.lower_bound(r);
     if (p == by_osd.end())
-      p--;
+      --p;
 
     if (!osdmap) {
       return p->second;

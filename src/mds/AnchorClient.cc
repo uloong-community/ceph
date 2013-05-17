@@ -41,12 +41,14 @@ void AnchorClient::handle_query_result(class MMDSTableRequest *m)
   ::decode(ino, p);
   ::decode(trace, p);
 
-  assert(pending_lookup.count(ino));
+  if (!pending_lookup.count(ino))
+    return;
+
   list<_pending_lookup> ls;
   ls.swap(pending_lookup[ino]);
   pending_lookup.erase(ino);
 
-  for (list<_pending_lookup>::iterator q = ls.begin(); q != ls.end(); q++) {
+  for (list<_pending_lookup>::iterator q = ls.begin(); q != ls.end(); ++q) {
     *q->trace = trace;
     if (q->onfinish) {
       q->onfinish->finish(0);
@@ -60,7 +62,7 @@ void AnchorClient::resend_queries()
   // resend any pending lookups.
   for (map<inodeno_t, list<_pending_lookup> >::iterator p = pending_lookup.begin();
        p != pending_lookup.end();
-       p++) {
+       ++p) {
     dout(10) << "resending lookup on " << p->first << dendl;
     _lookup(p->first);
   }
@@ -80,9 +82,12 @@ void AnchorClient::lookup(inodeno_t ino, vector<Anchor>& trace, Context *onfinis
 
 void AnchorClient::_lookup(inodeno_t ino)
 {
+  int ts = mds->mdsmap->get_tableserver();
+  if (mds->mdsmap->get_state(ts) < MDSMap::STATE_REJOIN)
+    return;
   MMDSTableRequest *req = new MMDSTableRequest(table, TABLESERVER_OP_QUERY, 0, 0);
   ::encode(ino, req->bl);
-  mds->send_message_mds(req, mds->mdsmap->get_tableserver());
+  mds->send_message_mds(req, ts);
 }
 
 

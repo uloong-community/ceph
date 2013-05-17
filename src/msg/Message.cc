@@ -39,6 +39,7 @@ using namespace std;
 #include "messages/MMonProbe.h"
 #include "messages/MMonJoin.h"
 #include "messages/MMonElection.h"
+#include "messages/MMonSync.h"
 
 #include "messages/MLog.h"
 #include "messages/MLogAck.h"
@@ -57,6 +58,7 @@ using namespace std;
 #include "messages/MOSDAlive.h"
 #include "messages/MOSDPGTemp.h"
 #include "messages/MOSDFailure.h"
+#include "messages/MOSDMarkMeDown.h"
 #include "messages/MOSDPing.h"
 #include "messages/MOSDOp.h"
 #include "messages/MOSDOpReply.h"
@@ -83,6 +85,7 @@ using namespace std;
 #include "messages/MMonGetMap.h"
 #include "messages/MMonGetVersion.h"
 #include "messages/MMonGetVersionReply.h"
+#include "messages/MMonHealth.h"
 
 #include "messages/MAuth.h"
 #include "messages/MAuthReply.h"
@@ -145,6 +148,7 @@ using namespace std;
 #include "messages/MLock.h"
 
 #include "messages/MWatchNotify.h"
+#include "messages/MTimeCheck.h"
 
 #include "common/config.h"
 
@@ -309,6 +313,9 @@ Message *decode_message(CephContext *cct, ceph_msg_header& header, ceph_msg_foot
   case MSG_MON_ELECTION:
     m = new MMonElection;
     break;
+  case MSG_MON_SYNC:
+    m = new MMonSync;
+    break;
 
   case MSG_LOG:
     m = new MLog;
@@ -364,6 +371,9 @@ Message *decode_message(CephContext *cct, ceph_msg_header& header, ceph_msg_foot
     break;
   case MSG_OSD_FAILURE:
     m = new MOSDFailure();
+    break;
+  case MSG_OSD_MARK_ME_DOWN:
+    m = new MOSDMarkMeDown();
     break;
   case MSG_OSD_PING:
     m = new MOSDPing();
@@ -603,6 +613,13 @@ Message *decode_message(CephContext *cct, ceph_msg_header& header, ceph_msg_foot
     m = new MLock();
     break;
 
+  case MSG_TIMECHECK:
+    m = new MTimeCheck();
+    break;
+
+  case MSG_MON_HEALTH:
+    m = new MMonHealth();
+    break;
 
     // -- simple messages without payload --
 
@@ -650,6 +667,9 @@ Message *decode_message(CephContext *cct, ceph_msg_header& header, ceph_msg_foot
       lderr(cct) << "failed to decode message of type " << type
 		 << " v" << header.version
 		 << ": " << e.what() << dendl;
+      ldout(cct, 30) << "dump: \n";
+      m->get_payload().hexdump(*_dout);
+      *_dout << dendl;
       if (cct->_conf->ms_die_on_bad_msg)
 	assert(0);
     }

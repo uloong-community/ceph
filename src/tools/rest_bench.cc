@@ -246,7 +246,7 @@ class RESTDispatcher {
     }
     void _dump_queue() {
       deque<req_context *>::iterator iter;
-      if (dispatcher->m_req_queue.size() == 0) {
+      if (dispatcher->m_req_queue.empty()) {
         generic_dout(20) << "DispatcherWQ: empty" << dendl;
         return;
       }
@@ -659,7 +659,6 @@ int main(int argc, const char **argv)
   global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
-  std::map < std::string, std::string > opts;
   std::vector<const char*>::iterator i;
   std::string host;
   std::string val;
@@ -727,7 +726,7 @@ int main(int argc, const char **argv)
     } else {
       if (val[0] == '-')
         usage_exit();
-      i++;
+      ++i;
     }
   }
 
@@ -735,7 +734,7 @@ int main(int argc, const char **argv)
     cerr << "rest-bench: bucket not specified" << std::endl;
     usage_exit();
   }
-  if (args.size() < 1)
+  if (args.empty())
     usage_exit();
   int operation = 0;
   const char *prefix = NULL;

@@ -49,7 +49,6 @@ void IndexCache::push(const string &key, const index_data &idata) {
   if (cache_size == 0) {
     return;
   }
-  stringstream rs;
   index_data old_idata;
   map<key_data, pair<index_data, utime_t> >::iterator old_it =
       k2itmap.lower_bound(key_data(key));
@@ -76,7 +75,6 @@ void IndexCache::push(const index_data &idata) {
   if (cache_size == 0) {
     return;
   }
-  stringstream rs;
   if (k2itmap.count(idata.kdata) > 0) {
     utime_t old_time = k2itmap[idata.kdata].second;
     t2kmap.erase(old_time);
@@ -145,7 +143,7 @@ int IndexCache::get(const string &key, index_data *idata,
       return -ENODATA;
     } else {
       *idata = it->second.first;
-      it++;
+      ++it;
       if (it != k2itmap.end()) {
 	*next_idata = it->second.first;
       }
@@ -189,7 +187,7 @@ int KvFlatBtreeAsync::next(const index_data &idata, index_data * out_data)
 	<< err << std::endl;
     return err;
   }
-  if (kvs.size() > 0) {
+  if (!kvs.empty()) {
     out_data->kdata.parse(kvs.begin()->first);
     bufferlist::iterator b = kvs.begin()->second.begin();
     out_data->decode(b);
@@ -375,7 +373,7 @@ int KvFlatBtreeAsync::split(const index_data &idata) {
   client_index_lock.Unlock();
   for (int i = 0; i < k; i++) {
     to_create[0].omap.insert(*it);
-    it++;
+    ++it;
   }
   to_create[0].min_kdata = idata.min_kdata;
   to_create[0].max_kdata = key_data(to_create[0].omap.rbegin()->first);
@@ -760,7 +758,7 @@ void KvFlatBtreeAsync::set_up_ops(
     librados::ObjectWriteOperation* > >::iterator it;
 
   //skip the prefixing part
-  for(it = ops->begin(); it->first.first == ADD_PREFIX; it++) {}
+  for(it = ops->begin(); it->first.first == ADD_PREFIX; ++it) {}
   map<string, bufferlist> to_insert;
   std::set<string> to_remove;
   map<string, pair<bufferlist, int> > assertions;
@@ -768,7 +766,7 @@ void KvFlatBtreeAsync::set_up_ops(
     for (int i = 0; i < (int)idata.to_delete.size(); ++i) {
       it->first = pair<int, string>(UNWRITE_OBJECT, idata.to_delete[i].obj);
       set_up_unwrite_object(delete_vector[i].version, it->second);
-      it++;
+      ++it;
     }
   }
   for (int i = 0; i < (int)idata.to_create.size(); ++i) {
@@ -781,7 +779,7 @@ void KvFlatBtreeAsync::set_up_ops(
       it->first = pair<int, string>(AIO_MAKE_OBJECT, idata.to_create[i].obj);
     }
     set_up_make_object(create_vector[i].omap, it->second);
-    it++;
+    ++it;
   }
   for (int i = 0; i < (int)idata.to_delete.size(); ++i) {
     index_data this_entry = idata;
@@ -795,7 +793,7 @@ void KvFlatBtreeAsync::set_up_ops(
     to_remove.insert(idata.to_delete[i].max.encoded());
     it->first = pair<int, string>(REMOVE_OBJECT, idata.to_delete[i].obj);
     set_up_delete_object(it->second);
-    it++;
+    ++it;
   }
   if ((int)idata.to_create.size() <= 2) {
     it->second->omap_cmp(assertions, err);
@@ -1380,7 +1378,6 @@ int KvFlatBtreeAsync::set(const string &key, const bufferlist &val,
       << (update_on_existing? "updating " : "setting ")
       << key << std::endl;
   int err = 0;
-  string obj;
   utime_t mytime;
   index_data idata(key);
 
@@ -1430,7 +1427,6 @@ int KvFlatBtreeAsync::set_op(const string &key, const bufferlist &val,
       cerr << "\t" << client_name << ": writing key failed with "
   	<< err << std::endl;
       return err;
-      break;
     }
     case -EKEYREJECTED: {
       //the object needs to be split.
@@ -1498,7 +1494,6 @@ int KvFlatBtreeAsync::remove(const string &key) {
   if (verbose) cout << client_name << ": removing " << key << std::endl;
   int err = 0;
   string obj;
-  string hk;
   utime_t mytime;
   index_data idata;
   index_data next_idata;
@@ -1547,7 +1542,6 @@ int KvFlatBtreeAsync::remove_op(const string &key, index_data &idata,
     case -ENODATA: {
       //the key does not exist in the object
       return err;
-      break;
     }
     case -EKEYREJECTED: {
       //the object needs to be split.
@@ -1606,7 +1600,6 @@ int KvFlatBtreeAsync::remove_op(const string &key, index_data &idata,
 	return err;
       }
       return remove(key);
-      break;
     }
     default:
       if (err == -ENOENT || err == -EACCES) {
@@ -1665,8 +1658,6 @@ int KvFlatBtreeAsync::get(const string &key, bufferlist *val) {
   if (verbose) cout << client_name << ": getting " << key << std::endl;
   int err = 0;
   index_data idata;
-  string obj;
-  string hk;
   utime_t mytime;
 
   if ((((KeyValueStructure *)this)->*KvFlatBtreeAsync::interrupt)() == 1 ) {
@@ -1959,7 +1950,7 @@ int KvFlatBtreeAsync::remove_all() {
     return err;
   }
 
-  if (index_set.size() != 0) {
+  if (!index_set.empty()) {
     for (std::map<std::string,bufferlist>::iterator it = index_set.begin();
 	it != index_set.end(); ++it){
       librados::ObjectWriteOperation sub;
@@ -2061,7 +2052,7 @@ bool KvFlatBtreeAsync::is_consistent() {
       idata.decode(b);
       if (idata.prefix != "") {
 	for(vector<delete_data>::iterator dit = idata.to_delete.begin();
-	    dit != idata.to_delete.end(); dit++) {
+	    dit != idata.to_delete.end(); ++dit) {
 	  librados::ObjectReadOperation oro;
 	  librados::AioCompletion * aioc = rados.aio_create_completion();
 	  bufferlist un;
@@ -2091,7 +2082,7 @@ bool KvFlatBtreeAsync::is_consistent() {
 	  special_names.insert(dit->obj);
 	}
 	for(vector<create_data >::iterator cit = idata.to_create.begin();
-	    cit != idata.to_create.end(); cit++) {
+	    cit != idata.to_create.end(); ++cit) {
 	  special_names.insert(cit->obj);
 	}
       }
@@ -2179,7 +2170,7 @@ string KvFlatBtreeAsync::str() {
     if (verbose) cout << "getting keys failed with error " << err << std::endl;
     return ret.str();
   }
-  if(index.size() == 0) {
+  if(index.empty()) {
     ret << "There are no objects!" << std::endl;
     return ret.str();
   }
