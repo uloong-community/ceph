@@ -1,3 +1,22 @@
+ceph (0.61.2-0ubuntu2) saucy; urgency=low
+
+  * Fix ceph-test package:
+    - d/ceph-test.install: Add missing install file.
+    - d/rules: Enable --with-debug option to build test executables.
+    - d/p/fix_test_ftbfs.patch: Fix format-security errors.
+  * Fix rbd-fuse package:
+    - d/rbd-fuse.install: Add missing install file.
+  * d/ceph.install: Include missing udev rule for ceph-osd disks.
+  * d/rules: Drop --with-system-leveldb as this is now the default.
+  * d/control,rules: Review and further re-sync with upstream packaging.
+  * d/ceph.{postinst,prerm}: start/stop ceph-all upstart configuration
+    if upstart is in use.
+  * d/ceph-mds.{postinst,prerm}: start/stop ceph-mds-all upstart configuration
+    if upstart is in use.
+  * d/p/python_rados_cluster_stat.patch: Dropped - included upstream.
+
+ -- James Page <james.page@ubuntu.com>  Sun, 19 May 2013 21:04:18 +0100
+
 ceph (0.61.2-0ubuntu1) saucy; urgency=low
 
   * New upstream release:

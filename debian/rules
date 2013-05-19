@@ -12,7 +12,8 @@ include /usr/share/dpkg/buildflags.mk
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
 extraopts += --disable-silent-rules
-extraopts += --with-ocf --with-rest-bench
+extraopts += --with-ocf --with-rest-bench --with-nss
+extraopts += --with-debug
 extraopts += --enable-cephfs-java
 
 ifeq ($(DEB_HOST_ARCH), armel)
@@ -23,8 +24,6 @@ endif
 
 # Use system provided libs3
 extraopts += --with-system-libs3
-# Use system provided leveldb 
-extraopts += --with-system-leveldb
 
 %:
 	dh $@ --with javahelper --with python2 --parallel
