@@ -1,0 +1,18 @@
+Description: Fix -Werror=format-security errors
+Author: James Page <james.page@ubuntu.com>
+Forwarded: https://github.com/ceph/ceph/pull/300
+
+--- a/src/test/librbd/fsx.c
++++ b/src/test/librbd/fsx.c
+@@ -211,9 +211,9 @@ prt(char *fmt, ...)
+ 	va_start(args, fmt);
+ 	vsnprintf(buffer, BUF_SIZE, fmt, args);
+ 	va_end(args);
+-	fprintf(stdout, buffer);
++	fprintf(stdout, "%s", buffer);
+ 	if (fsxlogf)
+-		fprintf(fsxlogf, buffer);
++		fprintf(fsxlogf, "%s", buffer);
+ }
+ 
+ void

@@ -2,7 +2,7 @@ Description: Remove stop on from tasks
  Upstart tasks don't have to concept of 'stop on' as they
  are not long running.
 Author: James Page <james.page@ubuntu.com>
-Forwarded: no
+Forwarded: https://github.com/ceph/ceph/pull/301
 ---
 This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
 

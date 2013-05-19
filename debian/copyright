@@ -9,7 +9,7 @@ License: LGPL2.1 (see /usr/share/common-licenses/LGPL-2.1)
 
 Files: src/client/hadoop/ceph
 Copyright: Copyright (C) New Dream Network and contributors
-License: Apache License v2 
+License: Apache License v2
   /usr/share/common-licenses/Apache-2.0
 
 Files: src/rbd.cc

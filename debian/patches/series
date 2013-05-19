@@ -1,2 +1,2 @@
 upstart-tidy.patch
-python_rados_cluster_stat.patch
+fix_test_ftbfs.patch
