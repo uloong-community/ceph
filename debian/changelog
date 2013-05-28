@@ -1,3 +1,9 @@
+ceph (0.61.2-0ubuntu3) saucy; urgency=low
+
+  * Depend on the new package name: fuse-utils is renamed to fuse.
+
+ -- Dmitrijs Ledkovs <dmitrij.ledkov@ubuntu.com>  Tue, 28 May 2013 16:10:49 +0100
+
 ceph (0.61.2-0ubuntu2) saucy; urgency=low
 
   * Fix ceph-test package:
