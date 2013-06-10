@@ -1,3 +1,10 @@
+ceph (0.61.3-0ubuntu1) saucy; urgency=low
+
+  * New upstream release.
+    - debian/*: Sync relevant upstream packaging changes.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 10 Jun 2013 11:49:34 +0100
+
 ceph (0.61.2-0ubuntu3) saucy; urgency=low
 
   * Depend on the new package name: fuse-utils is renamed to fuse.
