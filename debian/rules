@@ -68,14 +68,11 @@ override_dh_installinit:
         cp $$conf debian/ceph-mds.$$name.upstart; \
         dh_installinit -pceph-mds --upstart-only --no-start --name=$$name; \
     done
-	# Disable the radosgw upstart configurations for the time
-	# being; they conflict with the init script and don't actually
-	# work yet.
-	#for conf in `ls -1 src/upstart/radosgw*.conf`; do \
-    #    name=`basename $$conf | cut -d . -f 1`; \
-    #    cp $$conf debian/radosgw.$$name.upstart; \
-    #    dh_installinit -pradosgw --upstart-only --no-start --name=$$name; \
-    #done
+	for conf in `ls -1 src/upstart/radosgw*.conf`; do \
+        name=`basename $$conf | cut -d . -f 1`; \
+        cp $$conf debian/radosgw.$$name.upstart; \
+        dh_installinit -pradosgw --upstart-only --no-start --name=$$name; \
+    done
 
 override_dh_strip:
 	dh_strip -pceph --dbg-package=ceph-dbg -k --exclude=libcls_

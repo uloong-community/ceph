@@ -1,3 +1,12 @@
+ceph (0.61.4-0ubuntu1) saucy; urgency=low
+
+  * New upstream release:
+    - d/p/upstart-tidy.patch: Dropped; included upstream.
+    - debian/*: Sync relevant upstream packaging changes.
+  * d/rules: Enabled radosgw upstart configurations.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 21 Jun 2013 10:05:54 +0100
+
 ceph (0.61.3-0ubuntu1) saucy; urgency=low
 
   * New upstream release.

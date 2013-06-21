@@ -26,25 +26,22 @@ set -e
 
 
 case "$1" in
-    configure)
-	rm -f /etc/init/ceph.conf
-	invoke-rc.d ceph-all start || {
-		RESULT=$?
-		# Ignore if ceph-all upstart config does not
-		# exist or upstart is not in use
-		if [ $RESULT != 100 ]; then
-			exit $RESULT
-		fi
-	}
-    ;;
-    abort-upgrade|abort-remove|abort-deconfigure)
-	:
-    ;;
-
-    *)
-        echo "postinst called with unknown argument \`$1'" >&2
-        exit 1
-    ;;
+	configure)
+		rm -f /etc/init/ceph.conf
+		invoke-rc.d ceph-all start || {
+			RESULT=$?
+			if [ $RESULT != 100 ]; then
+				exit $RESULT
+			fi
+		}
+	;;
+	abort-upgrade|abort-remove|abort-deconfigure)
+		:
+	;;
+	*)
+		echo "postinst called with unknown argument \`$1'" >&2
+		exit 1
+	;;
 esac
 
 # dh_installdeb will replace this with shell code automatically
@@ -53,5 +50,3 @@ esac
 #DEBHELPER#
 
 exit 0
-
-
