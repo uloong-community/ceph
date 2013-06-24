@@ -26,11 +26,17 @@ bin_PROGRAMS =
 # like bin_PROGRAMS, but these targets are only built for debug builds
 bin_DEBUGPROGRAMS =
 sbin_PROGRAMS =
-sbin_SCRIPTS = \
+# like sbin_SCRIPTS but can be used to install to e.g. /usr/sbin
+ceph_sbindir = $(prefix)$(sbindir)
+ceph_sbin_SCRIPTS = \
+	ceph-disk \
 	ceph-disk-prepare \
 	ceph-disk-activate \
-	ceph-create-keys \
+	ceph-create-keys
+
+sbin_SCRIPTS = \
 	mount.fuse.ceph
+
 bin_SCRIPTS = ceph-run $(srcdir)/ceph-clsinfo ceph-debugpack ceph-rbdnamer
 dist_bin_SCRIPTS =
 # C/C++ tests to build will be appended to this
@@ -571,13 +577,13 @@ testrados_list_parallel_SOURCES = \
 	test/system/rados_list_parallel.cc \
 	test/system/st_rados_create_pool.cc \
 	test/system/st_rados_list_objects.cc
-testrados_list_parallel_LDADD = libsystest.la librados.la
+testrados_list_parallel_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 bin_DEBUGPROGRAMS += testrados_list_parallel
 
 testrados_open_pools_parallel_SOURCES = \
 	test/system/rados_open_pools_parallel.cc \
 	test/system/st_rados_create_pool.cc
-testrados_open_pools_parallel_LDADD = libsystest.la librados.la
+testrados_open_pools_parallel_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 bin_DEBUGPROGRAMS += testrados_open_pools_parallel
 
 testrados_delete_pools_parallel_SOURCES = \
@@ -585,7 +591,7 @@ testrados_delete_pools_parallel_SOURCES = \
 	test/system/st_rados_create_pool.cc \
 	test/system/st_rados_delete_pool.cc \
 	test/system/st_rados_list_objects.cc
-testrados_delete_pools_parallel_LDADD = libsystest.la librados.la
+testrados_delete_pools_parallel_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 bin_DEBUGPROGRAMS += testrados_delete_pools_parallel
 
 testrados_watch_notify_SOURCES = \
@@ -595,7 +601,7 @@ testrados_watch_notify_SOURCES = \
 	test/system/st_rados_delete_objs.cc \
 	test/system/st_rados_watch.cc \
 	test/system/st_rados_notify.cc
-testrados_watch_notify_LDADD = libsystest.la librados.la
+testrados_watch_notify_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 bin_DEBUGPROGRAMS += testrados_watch_notify
 
 bench_log_SOURCES = \
@@ -1093,13 +1099,13 @@ EXTRA_DIST += \
 	$(srcdir)/upstart/ceph-osd.conf \
 	$(srcdir)/upstart/ceph-osd-all.conf \
 	$(srcdir)/upstart/ceph-osd-all-starter.conf \
-	$(srcdir)/upstart/ceph-hotplug.conf \
 	$(srcdir)/upstart/ceph-mds.conf \
 	$(srcdir)/upstart/ceph-mds-all.conf \
 	$(srcdir)/upstart/ceph-mds-all-starter.conf \
 	$(srcdir)/upstart/radosgw.conf \
 	$(srcdir)/upstart/radosgw-all.conf \
 	$(srcdir)/upstart/radosgw-all-starter.conf \
+	ceph-disk \
 	ceph-disk-prepare \
 	ceph-disk-activate \
 	ceph-create-keys \

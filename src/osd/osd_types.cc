@@ -1579,7 +1579,8 @@ bool pg_interval_t::check_new_interval(
     i.acting = old_acting;
     i.up = old_up;
 
-    if (i.acting.size() >=
+    if (!i.acting.empty() &&
+	i.acting.size() >=
 	osdmap->get_pools().find(pool_id)->second.min_size) {
       if (out)
 	*out << "generate_past_intervals " << i
@@ -2896,6 +2897,10 @@ ostream& operator<<(ostream& out, const OSDOp& op)
       break;
     case CEPH_OSD_OP_ROLLBACK:
       out << " " << snapid_t(op.op.snap.snapid);
+      break;
+    case CEPH_OSD_OP_WATCH:
+      out << (op.op.watch.flag ? " add":" remove")
+	  << " cookie " << op.op.watch.cookie << " ver " << op.op.watch.ver;
       break;
     default:
       out << " " << op.op.extent.offset << "~" << op.op.extent.length;
