@@ -264,10 +264,11 @@ am__uninstall_files_from_dir = { \
   }
 am__installdirs = "$(DESTDIR)$(libdir)" "$(DESTDIR)$(radoslibdir)" \
 	"$(DESTDIR)$(bindir)" "$(DESTDIR)$(sbindir)" \
-	"$(DESTDIR)$(bindir)" "$(DESTDIR)$(bindir)" \
-	"$(DESTDIR)$(sbindir)" "$(DESTDIR)$(shell_commondir)" \
-	"$(DESTDIR)$(pythondir)" "$(DESTDIR)$(bash_completiondir)" \
-	"$(DESTDIR)$(docdir)" "$(DESTDIR)$(libcephfs_includedir)" \
+	"$(DESTDIR)$(bindir)" "$(DESTDIR)$(ceph_sbindir)" \
+	"$(DESTDIR)$(bindir)" "$(DESTDIR)$(sbindir)" \
+	"$(DESTDIR)$(shell_commondir)" "$(DESTDIR)$(pythondir)" \
+	"$(DESTDIR)$(bash_completiondir)" "$(DESTDIR)$(docdir)" \
+	"$(DESTDIR)$(libcephfs_includedir)" \
 	"$(DESTDIR)$(librbd_includedir)" \
 	"$(DESTDIR)$(rados_includedir)"
 LTLIBRARIES = $(lib_LTLIBRARIES) $(noinst_LTLIBRARIES) \
@@ -1843,24 +1844,27 @@ am_testrados_delete_pools_parallel_OBJECTS =  \
 testrados_delete_pools_parallel_OBJECTS =  \
 	$(am_testrados_delete_pools_parallel_OBJECTS)
 testrados_delete_pools_parallel_DEPENDENCIES = libsystest.la \
-	librados.la
+	librados.la $(am__DEPENDENCIES_1)
 am_testrados_list_parallel_OBJECTS = rados_list_parallel.$(OBJEXT) \
 	st_rados_create_pool.$(OBJEXT) st_rados_list_objects.$(OBJEXT)
 testrados_list_parallel_OBJECTS =  \
 	$(am_testrados_list_parallel_OBJECTS)
-testrados_list_parallel_DEPENDENCIES = libsystest.la librados.la
+testrados_list_parallel_DEPENDENCIES = libsystest.la librados.la \
+	$(am__DEPENDENCIES_1)
 am_testrados_open_pools_parallel_OBJECTS =  \
 	rados_open_pools_parallel.$(OBJEXT) \
 	st_rados_create_pool.$(OBJEXT)
 testrados_open_pools_parallel_OBJECTS =  \
 	$(am_testrados_open_pools_parallel_OBJECTS)
-testrados_open_pools_parallel_DEPENDENCIES = libsystest.la librados.la
+testrados_open_pools_parallel_DEPENDENCIES = libsystest.la librados.la \
+	$(am__DEPENDENCIES_1)
 am_testrados_watch_notify_OBJECTS = rados_watch_notify.$(OBJEXT) \
 	st_rados_create_pool.$(OBJEXT) st_rados_delete_pool.$(OBJEXT) \
 	st_rados_delete_objs.$(OBJEXT) st_rados_watch.$(OBJEXT) \
 	st_rados_notify.$(OBJEXT)
 testrados_watch_notify_OBJECTS = $(am_testrados_watch_notify_OBJECTS)
-testrados_watch_notify_DEPENDENCIES = libsystest.la librados.la
+testrados_watch_notify_DEPENDENCIES = libsystest.la librados.la \
+	$(am__DEPENDENCIES_1)
 am_testsignal_handlers_OBJECTS = TestSignalHandlers.$(OBJEXT)
 testsignal_handlers_OBJECTS = $(am_testsignal_handlers_OBJECTS)
 testsignal_handlers_DEPENDENCIES = $(am__DEPENDENCIES_3)
@@ -2167,8 +2171,8 @@ xattr_bench_DEPENDENCIES = $(am__DEPENDENCIES_7) $(am__DEPENDENCIES_4) \
 xattr_bench_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(xattr_bench_CXXFLAGS) \
 	$(CXXFLAGS) $(xattr_bench_LDFLAGS) $(LDFLAGS) -o $@
-SCRIPTS = $(bin_SCRIPTS) $(dist_bin_SCRIPTS) $(sbin_SCRIPTS) \
-	$(shell_common_SCRIPTS)
+SCRIPTS = $(bin_SCRIPTS) $(ceph_sbin_SCRIPTS) $(dist_bin_SCRIPTS) \
+	$(sbin_SCRIPTS) $(shell_common_SCRIPTS)
 DEFAULT_INCLUDES = -I.@am__isrc@
 depcomp = $(SHELL) $(top_srcdir)/depcomp
 am__depfiles_maybe = depfiles
@@ -2603,15 +2607,14 @@ EXTRA_DIST = libs3/COPYING libs3/ChangeLog libs3/GNUmakefile \
 	$(srcdir)/upstart/ceph-osd.conf \
 	$(srcdir)/upstart/ceph-osd-all.conf \
 	$(srcdir)/upstart/ceph-osd-all-starter.conf \
-	$(srcdir)/upstart/ceph-hotplug.conf \
 	$(srcdir)/upstart/ceph-mds.conf \
 	$(srcdir)/upstart/ceph-mds-all.conf \
 	$(srcdir)/upstart/ceph-mds-all-starter.conf \
 	$(srcdir)/upstart/radosgw.conf \
 	$(srcdir)/upstart/radosgw-all.conf \
-	$(srcdir)/upstart/radosgw-all-starter.conf ceph-disk-prepare \
-	ceph-disk-activate ceph-create-keys mount.fuse.ceph \
-	$(srcdir)/$(shell_scripts:%=%.in)
+	$(srcdir)/upstart/radosgw-all-starter.conf ceph-disk \
+	ceph-disk-prepare ceph-disk-activate ceph-create-keys \
+	mount.fuse.ceph $(srcdir)/$(shell_scripts:%=%.in)
 CLEANFILES = $(shell_scripts) ceph_ver.h sample.fetch_config
 # like bin_PROGRAMS, but these targets are only built for debug builds
 bin_DEBUGPROGRAMS = psim test_mutate test_rewrite_latency testmsgr \
@@ -2634,8 +2637,15 @@ bin_DEBUGPROGRAMS = psim test_mutate test_rewrite_latency testmsgr \
 	test_objectcacher_stress test_object_map \
 	test_keyvaluedb_atomicity test_keyvaluedb_iterators \
 	test_cfuse_cache_invalidate
-sbin_SCRIPTS = ceph-disk-prepare ceph-disk-activate ceph-create-keys \
-	mount.fuse.ceph mkcephfs
+# like sbin_SCRIPTS but can be used to install to e.g. /usr/sbin
+ceph_sbindir = $(prefix)$(sbindir)
+ceph_sbin_SCRIPTS = \
+	ceph-disk \
+	ceph-disk-prepare \
+	ceph-disk-activate \
+	ceph-create-keys
+
+sbin_SCRIPTS = mount.fuse.ceph mkcephfs
 bin_SCRIPTS = ceph-run $(srcdir)/ceph-clsinfo ceph-debugpack \
 	ceph-rbdnamer ceph-coverage
 dist_bin_SCRIPTS = 
@@ -2986,19 +2996,19 @@ testrados_list_parallel_SOURCES = \
 	test/system/st_rados_create_pool.cc \
 	test/system/st_rados_list_objects.cc
 
-testrados_list_parallel_LDADD = libsystest.la librados.la
+testrados_list_parallel_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 testrados_open_pools_parallel_SOURCES = \
 	test/system/rados_open_pools_parallel.cc \
 	test/system/st_rados_create_pool.cc
 
-testrados_open_pools_parallel_LDADD = libsystest.la librados.la
+testrados_open_pools_parallel_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 testrados_delete_pools_parallel_SOURCES = \
 	test/system/rados_delete_pools_parallel.cc \
 	test/system/st_rados_create_pool.cc \
 	test/system/st_rados_delete_pool.cc \
 	test/system/st_rados_list_objects.cc
 
-testrados_delete_pools_parallel_LDADD = libsystest.la librados.la
+testrados_delete_pools_parallel_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 testrados_watch_notify_SOURCES = \
 	test/system/rados_watch_notify.cc \
 	test/system/st_rados_create_pool.cc \
@@ -3007,7 +3017,7 @@ testrados_watch_notify_SOURCES = \
 	test/system/st_rados_watch.cc \
 	test/system/st_rados_notify.cc
 
-testrados_watch_notify_LDADD = libsystest.la librados.la
+testrados_watch_notify_LDADD = libsystest.la librados.la $(PTHREAD_LIBS)
 bench_log_SOURCES = \
 	test/bench_log.cc
 
@@ -4694,6 +4704,38 @@ uninstall-binSCRIPTS:
 	files=`for p in $$list; do echo "$$p"; done | \
 	       sed -e 's,.*/,,;$(transform)'`; \
 	dir='$(DESTDIR)$(bindir)'; $(am__uninstall_files_from_dir)
+install-ceph_sbinSCRIPTS: $(ceph_sbin_SCRIPTS)
+	@$(NORMAL_INSTALL)
+	test -z "$(ceph_sbindir)" || $(MKDIR_P) "$(DESTDIR)$(ceph_sbindir)"
+	@list='$(ceph_sbin_SCRIPTS)'; test -n "$(ceph_sbindir)" || list=; \
+	for p in $$list; do \
+	  if test -f "$$p"; then d=; else d="$(srcdir)/"; fi; \
+	  if test -f "$$d$$p"; then echo "$$d$$p"; echo "$$p"; else :; fi; \
+	done | \
+	sed -e 'p;s,.*/,,;n' \
+	    -e 'h;s|.*|.|' \
+	    -e 'p;x;s,.*/,,;$(transform)' | sed 'N;N;N;s,\n, ,g' | \
+	$(AWK) 'BEGIN { files["."] = ""; dirs["."] = 1; } \
+	  { d=$$3; if (dirs[d] != 1) { print "d", d; dirs[d] = 1 } \
+	    if ($$2 == $$4) { files[d] = files[d] " " $$1; \
+	      if (++n[d] == $(am__install_max)) { \
+		print "f", d, files[d]; n[d] = 0; files[d] = "" } } \
+	    else { print "f", d "/" $$4, $$1 } } \
+	  END { for (d in files) print "f", d, files[d] }' | \
+	while read type dir files; do \
+	     if test "$$dir" = .; then dir=; else dir=/$$dir; fi; \
+	     test -z "$$files" || { \
+	       echo " $(INSTALL_SCRIPT) $$files '$(DESTDIR)$(ceph_sbindir)$$dir'"; \
+	       $(INSTALL_SCRIPT) $$files "$(DESTDIR)$(ceph_sbindir)$$dir" || exit $$?; \
+	     } \
+	; done
+
+uninstall-ceph_sbinSCRIPTS:
+	@$(NORMAL_UNINSTALL)
+	@list='$(ceph_sbin_SCRIPTS)'; test -n "$(ceph_sbindir)" || exit 0; \
+	files=`for p in $$list; do echo "$$p"; done | \
+	       sed -e 's,.*/,,;$(transform)'`; \
+	dir='$(DESTDIR)$(ceph_sbindir)'; $(am__uninstall_files_from_dir)
 install-dist_binSCRIPTS: $(dist_bin_SCRIPTS)
 	@$(NORMAL_INSTALL)
 	test -z "$(bindir)" || $(MKDIR_P) "$(DESTDIR)$(bindir)"
@@ -17968,7 +18010,7 @@ install-binPROGRAMS: install-libLTLIBRARIES
 
 installdirs: installdirs-recursive
 installdirs-am:
-	for dir in "$(DESTDIR)$(libdir)" "$(DESTDIR)$(radoslibdir)" "$(DESTDIR)$(bindir)" "$(DESTDIR)$(sbindir)" "$(DESTDIR)$(bindir)" "$(DESTDIR)$(bindir)" "$(DESTDIR)$(sbindir)" "$(DESTDIR)$(shell_commondir)" "$(DESTDIR)$(pythondir)" "$(DESTDIR)$(bash_completiondir)" "$(DESTDIR)$(docdir)" "$(DESTDIR)$(libcephfs_includedir)" "$(DESTDIR)$(librbd_includedir)" "$(DESTDIR)$(rados_includedir)"; do \
+	for dir in "$(DESTDIR)$(libdir)" "$(DESTDIR)$(radoslibdir)" "$(DESTDIR)$(bindir)" "$(DESTDIR)$(sbindir)" "$(DESTDIR)$(bindir)" "$(DESTDIR)$(ceph_sbindir)" "$(DESTDIR)$(bindir)" "$(DESTDIR)$(sbindir)" "$(DESTDIR)$(shell_commondir)" "$(DESTDIR)$(pythondir)" "$(DESTDIR)$(bash_completiondir)" "$(DESTDIR)$(docdir)" "$(DESTDIR)$(libcephfs_includedir)" "$(DESTDIR)$(librbd_includedir)" "$(DESTDIR)$(rados_includedir)"; do \
 	  test -z "$$dir" || $(MKDIR_P) "$$dir"; \
 	done
 install: $(BUILT_SOURCES)
@@ -18029,11 +18071,11 @@ info: info-recursive
 
 info-am:
 
-install-data-am: install-bash_completionDATA install-data-local \
-	install-docDATA install-libcephfs_includeDATA \
-	install-librbd_includeDATA install-pythonPYTHON \
-	install-rados_includeDATA install-radoslibLTLIBRARIES \
-	install-shell_commonSCRIPTS
+install-data-am: install-bash_completionDATA install-ceph_sbinSCRIPTS \
+	install-data-local install-docDATA \
+	install-libcephfs_includeDATA install-librbd_includeDATA \
+	install-pythonPYTHON install-rados_includeDATA \
+	install-radoslibLTLIBRARIES install-shell_commonSCRIPTS
 
 install-dvi: install-dvi-recursive
 
@@ -18082,13 +18124,13 @@ ps: ps-recursive
 ps-am:
 
 uninstall-am: uninstall-bash_completionDATA uninstall-binPROGRAMS \
-	uninstall-binSCRIPTS uninstall-dist_binSCRIPTS \
-	uninstall-docDATA uninstall-libLTLIBRARIES \
-	uninstall-libcephfs_includeDATA uninstall-librbd_includeDATA \
-	uninstall-local uninstall-pythonPYTHON \
-	uninstall-rados_includeDATA uninstall-radoslibLTLIBRARIES \
-	uninstall-sbinPROGRAMS uninstall-sbinSCRIPTS \
-	uninstall-shell_commonSCRIPTS
+	uninstall-binSCRIPTS uninstall-ceph_sbinSCRIPTS \
+	uninstall-dist_binSCRIPTS uninstall-docDATA \
+	uninstall-libLTLIBRARIES uninstall-libcephfs_includeDATA \
+	uninstall-librbd_includeDATA uninstall-local \
+	uninstall-pythonPYTHON uninstall-rados_includeDATA \
+	uninstall-radoslibLTLIBRARIES uninstall-sbinPROGRAMS \
+	uninstall-sbinSCRIPTS uninstall-shell_commonSCRIPTS
 
 .MAKE: $(RECURSIVE_CLEAN_TARGETS) $(RECURSIVE_TARGETS) all check \
 	check-am ctags-recursive install install-am install-strip \
@@ -18104,28 +18146,29 @@ uninstall-am: uninstall-bash_completionDATA uninstall-binPROGRAMS \
 	distclean-generic distclean-hdr distclean-libtool \
 	distclean-tags distdir dvi dvi-am html html-am info info-am \
 	install install-am install-bash_completionDATA \
-	install-binPROGRAMS install-binSCRIPTS install-data \
-	install-data-am install-data-local install-dist_binSCRIPTS \
-	install-docDATA install-dvi install-dvi-am install-exec \
-	install-exec-am install-html install-html-am install-info \
-	install-info-am install-libLTLIBRARIES \
-	install-libcephfs_includeDATA install-librbd_includeDATA \
-	install-man install-pdf install-pdf-am install-ps \
-	install-ps-am install-pythonPYTHON install-rados_includeDATA \
-	install-radoslibLTLIBRARIES install-sbinPROGRAMS \
-	install-sbinSCRIPTS install-shell_commonSCRIPTS install-strip \
-	installcheck installcheck-am installdirs installdirs-am \
-	maintainer-clean maintainer-clean-generic mostlyclean \
-	mostlyclean-compile mostlyclean-generic mostlyclean-libtool \
-	pdf pdf-am ps ps-am tags tags-recursive uninstall uninstall-am \
+	install-binPROGRAMS install-binSCRIPTS \
+	install-ceph_sbinSCRIPTS install-data install-data-am \
+	install-data-local install-dist_binSCRIPTS install-docDATA \
+	install-dvi install-dvi-am install-exec install-exec-am \
+	install-html install-html-am install-info install-info-am \
+	install-libLTLIBRARIES install-libcephfs_includeDATA \
+	install-librbd_includeDATA install-man install-pdf \
+	install-pdf-am install-ps install-ps-am install-pythonPYTHON \
+	install-rados_includeDATA install-radoslibLTLIBRARIES \
+	install-sbinPROGRAMS install-sbinSCRIPTS \
+	install-shell_commonSCRIPTS install-strip installcheck \
+	installcheck-am installdirs installdirs-am maintainer-clean \
+	maintainer-clean-generic mostlyclean mostlyclean-compile \
+	mostlyclean-generic mostlyclean-libtool pdf pdf-am ps ps-am \
+	tags tags-recursive uninstall uninstall-am \
 	uninstall-bash_completionDATA uninstall-binPROGRAMS \
-	uninstall-binSCRIPTS uninstall-dist_binSCRIPTS \
-	uninstall-docDATA uninstall-libLTLIBRARIES \
-	uninstall-libcephfs_includeDATA uninstall-librbd_includeDATA \
-	uninstall-local uninstall-pythonPYTHON \
-	uninstall-rados_includeDATA uninstall-radoslibLTLIBRARIES \
-	uninstall-sbinPROGRAMS uninstall-sbinSCRIPTS \
-	uninstall-shell_commonSCRIPTS
+	uninstall-binSCRIPTS uninstall-ceph_sbinSCRIPTS \
+	uninstall-dist_binSCRIPTS uninstall-docDATA \
+	uninstall-libLTLIBRARIES uninstall-libcephfs_includeDATA \
+	uninstall-librbd_includeDATA uninstall-local \
+	uninstall-pythonPYTHON uninstall-rados_includeDATA \
+	uninstall-radoslibLTLIBRARIES uninstall-sbinPROGRAMS \
+	uninstall-sbinSCRIPTS uninstall-shell_commonSCRIPTS
 
 
 check-local:

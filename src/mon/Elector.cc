@@ -53,6 +53,7 @@ void Elector::bump_epoch(epoch_t e)
   assert(epoch <= e);
   epoch = e;
   mon->store->put_int(epoch, "election_epoch");
+  mon->reset();
 
   // clear up some state
   electing_me = false;
@@ -168,6 +169,7 @@ void Elector::victory()
     if (*p == mon->rank) continue;
     MMonElection *m = new MMonElection(MMonElection::OP_VICTORY, epoch, mon->monmap);
     m->quorum = quorum;
+    m->quorum_features = features;
     mon->messenger->send_message(m, mon->monmap->get_inst(*p));
   }
     

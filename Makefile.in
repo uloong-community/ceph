@@ -278,7 +278,7 @@ AUTOMAKE_OPTIONS = gnu
 ACLOCAL_AMFLAGS = -I m4
 EXTRA_DIST = autogen.sh ceph.spec.in ceph.spec src/test/run-cli-tests \
 	src/test/run-cli-tests-maybe-unset-ccache src/test/cli \
-	src/test/downloads udev/50-rbd.rules
+	src/test/downloads udev/50-rbd.rules udev/95-ceph-osd.rules
 # the "." here makes sure check-local builds gtest before it is used
 SUBDIRS = . src man
 all: all-recursive
