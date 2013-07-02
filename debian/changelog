@@ -1,3 +1,16 @@
+ceph (0.48-1.1) unstable; urgency=low
+
+  * Non-maintainer upload, fixing two RC bugs:
+    - Clean up .symbols files (Closes: #679686)
+    - Add patch to link librados-config against pthreads, fixing FTBFS
+      (Closes: #713541); make sure that the resulting binary is stripped.
+  * fuse-utils is obsolete (Closes: #698178)
+  * Fix bashism in ceph-debugpack (Closes: #690654)
+  * Update watch file
+  * Do not install .la files
+
+ -- Hilko Bengen <bengen@debian.org>  Tue, 02 Jul 2013 22:39:07 +0200
+
 ceph (0.48-1) unstable; urgency=low
 
   * New upstream release, the first with long-term support.

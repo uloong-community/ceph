@@ -105,7 +105,6 @@ install: build
 	dh_installdirs
 
 	$(MAKE) DESTDIR=$(DESTDIR) install
-	sed -i "/dependency_libs/ s/'.*'/''/" `find . -name '*.la'`
 	install -D -m 644 udev/50-rbd.rules $(DESTDIR)/lib/udev/rules.d/50-rbd.rules
 
 # Add here commands to install the package into debian/testpack.
@@ -117,10 +116,10 @@ binary-indep: build install
 binary-arch: build install
 	dh_testdir
 	dh_testroot
-	dh_installchangelogs 
+	dh_installchangelogs
 	dh_installdocs --all ChangeLog
 	dh_installexamples
-	dh_install --sourcedir=$(DESTDIR) --list-missing
+	dh_install --sourcedir=$(DESTDIR) --list-missing -X.la
 	dh_installlogrotate
 	dh_installinit --no-start
 	dh_installman
@@ -135,6 +134,7 @@ binary-arch: build install
 	dh_strip -plibcephfs1 --dbg-package=libcephfs1-dbg
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
 	dh_strip -prest-bench --dbg-package=rest-bench-dbg
+	dh_strip
 
 	dh_compress
 	dh_fixperms
