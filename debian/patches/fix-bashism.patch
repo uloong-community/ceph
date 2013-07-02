@@ -1,0 +1,27 @@
+From b29cb98d9591feb2fd6bc357be5b47ea8e23c339 Mon Sep 17 00:00:00 2001
+From: Hilko Bengen <bengen@debian.org>
+Subject: Fix bashism
+
+---
+ src/ceph-debugpack.in | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+ mode change 100644 => 100755 src/ceph-debugpack.in
+
+diff --git a/src/ceph-debugpack.in b/src/ceph-debugpack.in
+old mode 100644
+new mode 100755
+index 7bcafbf..f5e2dcb
+--- a/src/ceph-debugpack.in
++++ b/src/ceph-debugpack.in
+@@ -24,7 +24,7 @@ usage_exit() {
+ wait_pid_exit() {
+ 	pid=$1
+ 
+-	for i in {1..10}; do
++	for i in $(seq 1 10); do
+ 		[ -e /proc/$pid ] || return
+ 		sleep 1
+ 	done
+-- 
+1.8.3.1
+

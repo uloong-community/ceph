@@ -1,0 +1,24 @@
+From 224c19bf826d88750d01dce7807663b823761322 Mon Sep 17 00:00:00 2001
+From: Hilko Bengen <bengen@debian.org>
+Subject: link librados-config with pthreads
+
+---
+ src/Makefile.am | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 14fe7d8..203d193 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -137,7 +137,7 @@ cephfs_SOURCES = cephfs.cc
+ bin_PROGRAMS += cephfs
+ 
+ librados_config_SOURCES = librados-config.cc
+-librados_config_LDADD = libglobal.la librados.la $(EXTRALIBS) $(CRYPTO_LIBS)
++librados_config_LDADD = libglobal.la librados.la $(EXTRALIBS) $(CRYPTO_LIBS) $(PTHREAD_LIBS)
+ bin_PROGRAMS += librados-config
+ 
+ # synthetic client
+-- 
+1.8.3.1
+
