@@ -1,3 +1,10 @@
+ceph (0.67~rc3-0ubuntu1) saucy; urgency=low
+
+  * New upstream dumpling stable release candidate:
+    - debian/*: Sync relevant upstream packaging changes.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 09 Aug 2013 12:39:12 +0100
+
 ceph (0.61.4-0ubuntu1) saucy; urgency=low
 
   * New upstream release:

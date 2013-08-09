@@ -25,7 +25,6 @@
 
 class QuorumService
 {
-  uint32_t flags;
   Context *tick_event;
   double tick_period;
 

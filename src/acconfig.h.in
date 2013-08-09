@@ -21,6 +21,9 @@
 /* have boost::random::discrete_distribution */
 #undef HAVE_BOOST_RANDOM_DISCRETE_DISTRIBUTION
 
+/* Define if have curl_multi_wait() */
+#undef HAVE_CURL_MULTI_WAIT
+
 /* Define to 1 if you have the <dirent.h> header file, and it defines `DIR'.
    */
 #undef HAVE_DIRENT_H
