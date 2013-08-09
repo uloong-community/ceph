@@ -10,16 +10,10 @@ License: LGPL2.1 (see /usr/share/common-licenses/LGPL-2.1)
 Files: src/client/hadoop/ceph
 Copyright: Copyright (C) New Dream Network and contributors
 License: Apache License v2
-  /usr/share/common-licenses/Apache-2.0
 
 Files: src/rbd.cc
 Copyright:
     Copyright (C) 2004-2006 Sage Weil <sage@newdream.net>
-License: GPL2
-
-Files: src/common/fiemap.cc
-Copyright:
-    Copyright (C) 2010 Canonical
 License: GPL2
 
 Files: src/mount/canonicalize.c
@@ -101,5 +95,4 @@ License:
 Packaging:
     Copyright (C) 2004-2009 by Sage Weil <sage@newdream.net>
     Copyright (C) 2010 Canonical, Ltd.
-    Copyright (C) 2011-     by Laszlo Boszormenyi (GCS) <gcs@debian.hu>
     Licensed under LGPL-2.1

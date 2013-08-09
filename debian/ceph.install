@@ -1,6 +1,8 @@
 etc/bash_completion.d/ceph
-lib/udev/rules.d/95-ceph-osd.rules
+etc/ceph/rbdmap
+etc/init.d/rbdmap
 lib/udev/rules.d/60-ceph-partuuid-workaround.rules
+lib/udev/rules.d/95-ceph-osd.rules
 sbin/mkcephfs
 usr/bin/ceph-clsinfo
 usr/bin/ceph-debugpack
