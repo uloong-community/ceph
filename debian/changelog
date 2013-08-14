@@ -1,3 +1,11 @@
+ceph (0.67-0ubuntu1) saucy; urgency=low
+
+  * New upstream stable release.
+  * d/tests/*: Added autopkgtests for librbd, librados, python-ceph
+    and the ceph CLI.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 14 Aug 2013 10:51:04 +0100
+
 ceph (0.67~rc3-0ubuntu1) saucy; urgency=low
 
   * New upstream dumpling stable release candidate:

@@ -39,6 +39,7 @@ Build-Depends: autoconf,
                uuid-dev
 Standards-Version: 3.9.4
 X-Python-Version: >= 2.6
+XS-Testsuite: autopkgtest
 
 Package: ceph
 Architecture: linux-any
