@@ -1,3 +1,9 @@
+ceph (0.67.2-0ubuntu1) saucy; urgency=low
+
+  * New upstream point release.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 23 Aug 2013 17:41:28 +0100
+
 ceph (0.67.1-0ubuntu1) saucy; urgency=low
 
   * New upstream point release.
