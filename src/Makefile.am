@@ -42,7 +42,7 @@ check-local:
 	$(srcdir)/test/encoding/check-generated.sh
 	$(srcdir)/test/encoding/readable.sh ../ceph-object-corpus
 
-EXTRALIBS = -luuid
+EXTRALIBS = -luuid -lboost_system
 if FREEBSD
 EXTRALIBS += -lexecinfo
 endif
