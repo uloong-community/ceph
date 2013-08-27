@@ -1,3 +1,13 @@
+ceph (0.48-2) unstable; urgency=low
+
+  * Update Standards-Version to 3.9.4 .
+
+  [ Hilko Bengen <bengen@debian.org> ]
+  * Link with libboost_system, add necessary build-dependency
+    (closes: #720798).
+
+ -- Laszlo Boszormenyi (GCS) <gcs@debian.org>  Wed, 28 Aug 2013 00:32:03 +0200
+
 ceph (0.48-1.1) unstable; urgency=low
 
   * Non-maintainer upload, fixing two RC bugs:

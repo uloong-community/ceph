@@ -1,0 +1,13 @@
+Index: ceph/src/Makefile.am
+===================================================================
+--- ceph.orig/src/Makefile.am	2013-08-27 20:14:47.055334009 +0200
++++ ceph/src/Makefile.am	2013-08-27 20:16:32.252729453 +0200
+@@ -42,7 +42,7 @@
+ 	$(srcdir)/test/encoding/check-generated.sh
+ 	$(srcdir)/test/encoding/readable.sh ../ceph-object-corpus
+ 
+-EXTRALIBS = -luuid
++EXTRALIBS = -luuid -lboost_system
+ if FREEBSD
+ EXTRALIBS += -lexecinfo
+ endif

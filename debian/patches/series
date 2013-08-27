@@ -2,3 +2,4 @@ no_leveldb_inside.patch
 make_rebuildable.patch
 link-librados-config-with-pthreads.patch
 fix-bashism.patch
+boost_system.patch
