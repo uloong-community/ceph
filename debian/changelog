@@ -1,3 +1,11 @@
+ceph (0.56.7-0ubuntu1) raring-proposed; urgency=low
+
+  * New upstream point release (LP: #1218341).
+  * d/p/upstart_detect_uppercase.patch: Support use of uppercase host
+    and cluster names when starting ceph daemons (LP: #1218852).
+
+ -- James Page <james.page@ubuntu.com>  Mon, 02 Sep 2013 11:00:02 +0100
+
 ceph (0.56.6-0ubuntu1) raring-proposed; urgency=low
 
   * New upstream LTS point release (LP: #1194166):

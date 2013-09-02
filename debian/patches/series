@@ -1,3 +1,4 @@
 upstart-tidy.patch
 pthread-linking.patch
 python_rados_cluster_stat.patch
+upstart_detect_uppercase.patch

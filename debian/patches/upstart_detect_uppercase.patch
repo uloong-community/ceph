@@ -1,0 +1,58 @@
+From 57cb25c851ff25a4270e414b1db617d0db68df53 Mon Sep 17 00:00:00 2001
+From: Alexandre Marangone <alexandre.marangone@inktank.com>
+Date: Fri, 31 May 2013 12:33:11 -0700
+Subject: [PATCH] upstart: handle upper case in cluster name and id
+
+Signed-off-by: Alexandre Marangone <alexandre.marangone@inktank.com>
+(cherry picked from commit 851619ab6645967e5d7659d9b0eea63d5c402b15)
+---
+ src/upstart/ceph-mds-all-starter.conf | 2 +-
+ src/upstart/ceph-mon-all-starter.conf | 2 +-
+ src/upstart/ceph-osd-all-starter.conf | 2 +-
+ src/upstart/radosgw-all-starter.conf  | 2 +-
+ 4 files changed, 4 insertions(+), 4 deletions(-)
+
+--- a/src/upstart/ceph-mds-all-starter.conf
++++ b/src/upstart/ceph-mds-all-starter.conf
+@@ -7,7 +7,7 @@ task
+ script
+   set -e
+   # TODO what's the valid charset for cluster names and mds ids?
+-  find /var/lib/ceph/mds/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[a-z0-9]+-[a-z0-9._-]+' -printf '%P\n' \
++  find /var/lib/ceph/mds/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[A-Za-z0-9]+-[A-Za-z0-9._-]+' -printf '%P\n' \
+   | while read f; do
+     if [ -e "/var/lib/ceph/mds/$f/done" ] && [ -e "/var/lib/ceph/mds/$f/upstart" ]; then
+         cluster="${f%%-*}"
+--- a/src/upstart/ceph-mon-all-starter.conf
++++ b/src/upstart/ceph-mon-all-starter.conf
+@@ -7,7 +7,7 @@ task
+ script
+   set -e
+   # TODO what's the valid charset for cluster names and mon ids?
+-  find /var/lib/ceph/mon/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[a-z0-9]+-[a-z0-9._-]+' -printf '%P\n' \
++  find /var/lib/ceph/mon/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[A-Za-z0-9]+-[A-Za-z0-9._-]+' -printf '%P\n' \
+   | while read f; do
+     if [ -e "/var/lib/ceph/mon/$f/done" ] && [ -e "/var/lib/ceph/mon/$f/upstart" ]; then
+         cluster="${f%%-*}"
+--- a/src/upstart/ceph-osd-all-starter.conf
++++ b/src/upstart/ceph-osd-all-starter.conf
+@@ -7,7 +7,7 @@ task
+ script
+   set -e
+   # TODO what's the valid charset for cluster names and osd ids?
+-  find /var/lib/ceph/osd/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[a-z0-9]+-[a-z0-9._-]+' -printf '%P\n' \
++  find /var/lib/ceph/osd/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[A-Za-z0-9]+-[A-Za-z0-9._-]+' -printf '%P\n' \
+   | while read f; do
+     if [ -e "/var/lib/ceph/osd/$f/ready" ] && [ -e "/var/lib/ceph/osd/$f/upstart" ]; then
+         cluster="${f%%-*}"
+--- a/src/upstart/radosgw-all-starter.conf
++++ b/src/upstart/radosgw-all-starter.conf
+@@ -7,7 +7,7 @@ task
+ script
+   set -e
+   # TODO what's the valid charset for cluster names and daemon ids?
+-  find /var/lib/ceph/radosgw/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[a-z0-9]+-[a-z0-9._-]+' -printf '%P\n' \
++  find /var/lib/ceph/radosgw/ -mindepth 1 -maxdepth 1 -regextype posix-egrep -regex '.*/[A-Za-z0-9]+-[A-Za-z0-9._-]+' -printf '%P\n' \
+   | while read f; do
+     if [ -e "/var/lib/ceph/radosgw/$f/done" ]; then
+         cluster="${f%%-*}"
