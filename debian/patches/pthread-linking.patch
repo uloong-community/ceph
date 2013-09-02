@@ -7,7 +7,7 @@ Forwarded: https://github.com/ceph/ceph/pull/54
 
 --- a/src/Makefile.am
 +++ b/src/Makefile.am
-@@ -138,7 +138,7 @@ cephfs_LDADD = libcommon.la
+@@ -144,7 +144,7 @@ cephfs_LDADD = libcommon.la
  bin_PROGRAMS += cephfs
  
  librados_config_SOURCES = librados-config.cc
@@ -18,7 +18,7 @@ Forwarded: https://github.com/ceph/ceph/pull/54
  # synthetic client
 --- a/src/Makefile.in
 +++ b/src/Makefile.in
-@@ -2699,7 +2699,7 @@ mount_ceph_LDADD = -lkeyutils
+@@ -2709,7 +2709,7 @@ mount_ceph_LDADD = -lkeyutils
  cephfs_SOURCES = cephfs.cc
  cephfs_LDADD = libcommon.la
  librados_config_SOURCES = librados-config.cc

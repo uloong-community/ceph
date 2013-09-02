@@ -14,7 +14,7 @@
 # common
 #################################################################################
 Name:		ceph
-Version:	0.56.6
+Version:	0.56.7
 Release:	0%{?dist}
 Summary:	User space components of the Ceph file system
 License:	GPL-2.0
@@ -210,7 +210,7 @@ BuildRequires:  java-devel
 %description -n libcephfs-java
 This package contains the Java libraries for the Ceph File System.
 
-%if (0%{?centos} || 0%{?opensuse} || 0%{?suse_version})
+%if 0%{?opensuse} || 0%{?suse_version}
 %debug_package
 %endif
 
