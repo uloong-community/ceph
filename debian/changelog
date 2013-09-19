@@ -1,3 +1,10 @@
+ceph (0.67.3-0ubuntu2) saucy; urgency=low
+
+  * d/control: Add libcephfs1 to Depends of python-ceph, ensure that
+    binary versions of librbd1, librados2 and libcephfs1 match. 
+
+ -- James Page <james.page@ubuntu.com>  Thu, 19 Sep 2013 10:57:01 +0100
+
 ceph (0.67.3-0ubuntu1) saucy; urgency=low
 
   * New upstream stable point release.
