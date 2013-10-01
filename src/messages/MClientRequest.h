@@ -40,7 +40,6 @@
 #include <sys/types.h>
 #include <utime.h>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <fcntl.h>
 
 
@@ -100,8 +99,7 @@ public:
   bool may_write() {
     return
       (head.op & CEPH_MDS_OP_WRITE) || 
-      (head.op == CEPH_MDS_OP_OPEN && (head.args.open.flags & (O_CREAT|O_TRUNC))) ||
-      (head.op == CEPH_MDS_OP_CREATE);
+      (head.op == CEPH_MDS_OP_OPEN && (head.args.open.flags & (O_CREAT|O_TRUNC)));
   }
 
   int get_flags() const {
@@ -166,7 +164,7 @@ public:
       out << " " << ccap_string(head.args.getattr.mask);
     if (head.op == CEPH_MDS_OP_SETATTR) {
       if (head.args.setattr.mask & CEPH_SETATTR_MODE)
-	out << " mode=0" << ios::oct << head.args.setattr.mode << ios::dec;
+	out << " mode=0" << std::oct << head.args.setattr.mode << std::dec;
       if (head.args.setattr.mask & CEPH_SETATTR_UID)
 	out << " uid=" << head.args.setattr.uid;
       if (head.args.setattr.mask & CEPH_SETATTR_GID)

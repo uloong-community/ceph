@@ -27,7 +27,6 @@
 #include <boost/scoped_ptr.hpp>
 #include <boost/lexical_cast.hpp>
 #include "workload_generator.h"
-#include "common/debug.h"
 #include "include/assert.h"
 
 #include "TestFileStoreState.h"
@@ -195,13 +194,15 @@ int WorkloadGenerator::get_uniform_random_value(int min, int max)
 
 TestFileStoreState::coll_entry_t *WorkloadGenerator::get_rnd_coll_entry(bool erase = false)
 {
-  int index = get_uniform_random_value(0, m_collections.size()-1);
+  int index = get_uniform_random_value(0, m_collections_ids.size()-1);
   coll_entry_t *entry = get_coll_at(index, erase);
   return entry;
 }
 
 hobject_t *WorkloadGenerator::get_rnd_obj(coll_entry_t *entry)
 {
+  assert(entry != NULL);
+
   bool create =
       (get_uniform_random_value(0,100) < 50 || !entry->m_objects.size());
 
@@ -348,8 +349,7 @@ void WorkloadGenerator::do_destroy_collection(ObjectStore::Transaction *t,
   dout(2) << __func__ << " coll " << entry->m_coll
       << " (" << ls.size() << " objects)" << dendl;
 
-  vector<hobject_t>::iterator it;
-  for (it = ls.begin(); it < ls.end(); it++) {
+  for (vector<hobject_t>::iterator it = ls.begin(); it < ls.end(); ++it) {
     t->remove(entry->m_coll, *it);
   }
 
@@ -456,6 +456,7 @@ void WorkloadGenerator::run()
 
     destroy_collection = should_destroy_collection();
     entry = get_rnd_coll_entry(destroy_collection);
+    assert(entry != NULL);
 
     if (destroy_collection) {
       do_destroy_collection(t, entry, stat_state);

@@ -70,7 +70,7 @@ xml_end(const char *el)
 void XMLObj::
 xml_handle_data(const char *s, int len)
 {
-  data = string(s, len);
+  data.append(s, len);
 }
 
 string& XMLObj::
@@ -108,7 +108,10 @@ find(string name)
   map<string, XMLObj *>::iterator first;
   map<string, XMLObj *>::iterator last;
   first = children.find(name);
-  last = children.upper_bound(name);
+  if (first != children.end()) {
+    last = children.upper_bound(name);
+  }else
+    last = children.end();
   iter.set(first, last);
   return iter;
 }
@@ -124,7 +127,7 @@ find_first(string name)
   return NULL;
 }
 static void xml_start(void *data, const char *el, const char **attr) {
-  RGWXMLParser *handler = (RGWXMLParser *)data;
+  RGWXMLParser *handler = static_cast<RGWXMLParser *>(data);
 
   if (!handler->xml_start(el, attr))
     handler->set_failure();
@@ -133,11 +136,14 @@ static void xml_start(void *data, const char *el, const char **attr) {
 RGWXMLParser::
 RGWXMLParser() : buf(NULL), buf_len(0), cur_obj(NULL), success(true)
 {
+  p = XML_ParserCreate(NULL);
 }
 
 RGWXMLParser::
 ~RGWXMLParser()
 {
+  XML_ParserFree(p);
+
   free(buf);
   vector<XMLObj *>::iterator iter;
   for (iter = objs.begin(); iter != objs.end(); ++iter) {
@@ -165,7 +171,7 @@ bool RGWXMLParser::xml_start(const char *el, const char **attr) {
 }
 
 static void xml_end(void *data, const char *el) {
-  RGWXMLParser *handler = (RGWXMLParser *)data;
+  RGWXMLParser *handler = static_cast<RGWXMLParser *>(data);
 
   if (!handler->xml_end(el))
     handler->set_failure();
@@ -181,7 +187,7 @@ bool RGWXMLParser::xml_end(const char *el) {
 
 static void handle_data(void *data, const char *s, int len)
 {
-  RGWXMLParser *handler = (RGWXMLParser *)data;
+  RGWXMLParser *handler = static_cast<RGWXMLParser *>(data);
 
   handler->handle_data(s, len);
 }
@@ -194,7 +200,6 @@ void RGWXMLParser::handle_data(const char *s, int len)
 
 bool RGWXMLParser::init()
 {
-  p = XML_ParserCreate(NULL);
   if (!p) {
     return false;
   }
@@ -207,7 +212,16 @@ bool RGWXMLParser::init()
 bool RGWXMLParser::parse(const char *_buf, int len, int done)
 {
   int pos = buf_len;
-  buf = (char *)realloc(buf, buf_len + len);
+  char *tmp_buf;
+  tmp_buf = (char *)realloc(buf, buf_len + len);
+  if (tmp_buf == NULL){
+    free(buf);
+    buf = NULL;
+    return false;
+  } else {
+    buf = tmp_buf;
+  }
+
   memcpy(&buf[buf_len], _buf, len);
   buf_len += len;
 
@@ -218,9 +232,6 @@ bool RGWXMLParser::parse(const char *_buf, int len, int done)
 	      XML_ErrorString(XML_GetErrorCode(p)));
     success = false;
   }
-
-  if (done || !success)
-    XML_ParserFree(p);
 
   return success;
 }

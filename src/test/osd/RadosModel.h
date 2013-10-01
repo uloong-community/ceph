@@ -16,7 +16,7 @@
 #include "Object.h"
 #include "TestOpStat.h"
 #include "inttypes.h"
-#include "test/rados-api/test.h"
+#include "test/librados/test.h"
 
 #ifndef RADOSMODEL_H
 #define RADOSMODEL_H
@@ -34,7 +34,7 @@ typename T::iterator rand_choose(T &cont) {
   int index = rand() % cont.size();
   typename T::iterator retval = cont.begin();
 
-  for (; index > 0; --index) retval++;
+  for (; index > 0; --index) ++retval;
   return retval;
 }
 
@@ -164,6 +164,7 @@ public:
     pool_obj_cont(),
     current_snap(0),
     pool_name(pool_name),
+    next_oid(0),
     errors(0),
     max_in_flight(max_in_flight),
     cont_gen(cont_gen), seq_num(0), seq(0),
@@ -214,7 +215,7 @@ public:
     state_lock.Lock();
 
     TestOp *next = gen->next(*this);
-    while (next || inflight.size()) {
+    while (next || !inflight.empty()) {
       if (next) {
 	inflight.push_back(next);
       }
@@ -234,7 +235,7 @@ public:
 	  }
 	}
 	
-	if (inflight.size() >= (unsigned) max_in_flight || (!next && inflight.size())) {
+	if (inflight.size() >= (unsigned) max_in_flight || (!next && !inflight.empty())) {
 	  cout << "Waiting on " << inflight.size() << std::endl;
 	  wait();
 	} else {
@@ -467,7 +468,7 @@ public:
   RemoveAttrsOp(RadosTestContext *context,
 	       const string &oid,
 	       TestOpStat *stat) :
-    TestOp(context, stat), oid(oid), done(false)
+    TestOp(context, stat), oid(oid), comp(NULL), done(false)
     {}
 
   void _begin()
@@ -498,7 +499,7 @@ public:
 	    op.rmxattr(i->first.c_str());
 	  }
 	}
-	if (!to_remove.size()) {
+	if (to_remove.empty()) {
 	  context->kick();
 	  context->oid_in_use.erase(oid);
 	  context->oid_not_in_use.insert(oid);
@@ -556,13 +557,12 @@ public:
   TmapPutOp(RadosTestContext *context,
 	       const string &oid,
 	       TestOpStat *stat) :
-    TestOp(context, stat), oid(oid), done(false)
+    TestOp(context, stat), oid(oid), comp(NULL), done(false)
     {}
 
   void _begin()
   {
     ContDesc cont;
-    stringstream acc;
     {
       Mutex::Locker l(context->state_lock);
       cont = ContDesc(context->seq_num, context->current_snap,
@@ -649,13 +649,12 @@ public:
   SetAttrsOp(RadosTestContext *context,
 	       const string &oid,
 	       TestOpStat *stat) :
-    TestOp(context, stat), oid(oid), done(false)
+    TestOp(context, stat), oid(oid), comp(NULL), done(false)
     {}
 
   void _begin()
   {
     ContDesc cont;
-    stringstream acc;
     {
       Mutex::Locker l(context->state_lock);
       cont = ContDesc(context->seq_num, context->current_snap,
@@ -876,8 +875,6 @@ public:
       return;
     }
 
-    stringstream acc;
-
     ObjectDesc contents(&context->cont_gen);
     context->find_object(oid, &contents);
     bool present = !contents.deleted();
@@ -948,8 +945,10 @@ public:
 	 const string &oid,
 	 TestOpStat *stat = 0) : 
     TestOp(context, stat),
+    completion(NULL),
     oid(oid),
     old_value(&context->cont_gen),
+    snap(0),
     retval(0),
     attrretval(0)
   {}

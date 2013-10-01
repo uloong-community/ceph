@@ -10,14 +10,14 @@
 class CryptoEnvironment: public ::testing::Environment {
 public:
   void SetUp() {
-    ceph::crypto::init();
+    ceph::crypto::init(g_ceph_context);
   }
 };
 
 ::testing::Environment* const crypto_env = ::testing::AddGlobalTestEnvironment(new CryptoEnvironment);
 
 TEST(AES, ValidateSecret) {
-  CryptoHandler *h = get_crypto_handler(CEPH_CRYPTO_AES);
+  CryptoHandler *h = g_ceph_context->get_crypto_handler(CEPH_CRYPTO_AES);
   int l;
 
   for (l=0; l<16; l++) {
@@ -36,26 +36,26 @@ TEST(AES, ValidateSecret) {
 }
 
 TEST(AES, Encrypt) {
-  CryptoHandler *h = get_crypto_handler(CEPH_CRYPTO_AES);
+  CryptoHandler *h = g_ceph_context->get_crypto_handler(CEPH_CRYPTO_AES);
   char secret_s[] = {
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
     0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
   };
   bufferptr secret(secret_s, sizeof(secret_s));
 
-  char plaintext_s[] = {
+  unsigned char plaintext_s[] = {
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
     0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
   };
   bufferlist plaintext;
-  plaintext.append(plaintext_s, sizeof(plaintext_s));
+  plaintext.append((char *)plaintext_s, sizeof(plaintext_s));
 
   bufferlist cipher;
   std::string error;
   h->encrypt(secret, plaintext, cipher, error);
   ASSERT_EQ(error, "");
 
-  char want_cipher[] = {
+  unsigned char want_cipher[] = {
     0xb3, 0x8f, 0x5b, 0xc9, 0x35, 0x4c, 0xf8, 0xc6,
     0x13, 0x15, 0x66, 0x6f, 0x37, 0xd7, 0x79, 0x3a,
     0x11, 0x90, 0x7b, 0xe9, 0xd8, 0x3c, 0x35, 0x70,
@@ -72,23 +72,23 @@ TEST(AES, Encrypt) {
 }
 
 TEST(AES, Decrypt) {
-  CryptoHandler *h = get_crypto_handler(CEPH_CRYPTO_AES);
+  CryptoHandler *h = g_ceph_context->get_crypto_handler(CEPH_CRYPTO_AES);
   char secret_s[] = {
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
     0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
   };
   bufferptr secret(secret_s, sizeof(secret_s));
 
-  char cipher_s[] = {
+  unsigned char cipher_s[] = {
     0xb3, 0x8f, 0x5b, 0xc9, 0x35, 0x4c, 0xf8, 0xc6,
     0x13, 0x15, 0x66, 0x6f, 0x37, 0xd7, 0x79, 0x3a,
     0x11, 0x90, 0x7b, 0xe9, 0xd8, 0x3c, 0x35, 0x70,
     0x58, 0x7b, 0x97, 0x9b, 0x03, 0xd2, 0xa5, 0x01,
   };
   bufferlist cipher;
-  cipher.append(cipher_s, sizeof(cipher_s));
+  cipher.append((char *)cipher_s, sizeof(cipher_s));
 
-  char want_plaintext[] = {
+  unsigned char want_plaintext[] = {
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
     0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
   };
@@ -125,7 +125,7 @@ TEST(AES, Loop) {
   for (int i=0; i<10000; i++) {
     bufferlist cipher;
     {
-      CryptoHandler *h = get_crypto_handler(CEPH_CRYPTO_AES);
+      CryptoHandler *h = g_ceph_context->get_crypto_handler(CEPH_CRYPTO_AES);
 
       std::string error;
       h->encrypt(secret, plaintext, cipher, error);
@@ -134,7 +134,7 @@ TEST(AES, Loop) {
     plaintext.clear();
 
     {
-      CryptoHandler *h = get_crypto_handler(CEPH_CRYPTO_AES);
+      CryptoHandler *h = g_ceph_context->get_crypto_handler(CEPH_CRYPTO_AES);
       std::string error;
       h->decrypt(secret, cipher, plaintext, error);
       ASSERT_EQ(error, "");

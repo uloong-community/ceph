@@ -123,7 +123,7 @@ void MonMap::print(ostream& out) const
   unsigned i = 0;
   for (map<entity_addr_t,string>::const_iterator p = addr_name.begin();
        p != addr_name.end();
-       p++)
+       ++p)
     out << i++ << ": " << p->first << " mon." << p->second << "\n";
 }
 
@@ -160,7 +160,8 @@ int MonMap::build_from_host_list(std::string hostlist, std::string prefix)
 	addrs[i].set_port(CEPH_MON_PORT);
       string name = prefix;
       name += n;
-      add(name, addrs[i]);
+      if (!contains(addrs[i]))
+	add(name, addrs[i]);
     }
     if (addrs.empty())
       return -ENOENT;
@@ -188,14 +189,16 @@ int MonMap::build_from_host_list(std::string hostlist, std::string prefix)
       addrs[i].set_port(CEPH_MON_PORT);
     string name = prefix;
     name += n;
-    add(name, addrs[i]);
+    if (!contains(addrs[i]) &&
+	!contains(name))
+      add(name, addrs[i]);
   }
   return 0;
 }
 
 void MonMap::set_initial_members(CephContext *cct,
 				 list<std::string>& initial_members,
-				 string my_name, entity_addr_t my_addr,
+				 string my_name, const entity_addr_t& my_addr,
 				 set<entity_addr_t> *removed)
 {
   // remove non-initial members
@@ -265,8 +268,11 @@ int MonMap::build_initial(CephContext *cct, ostream& errout)
   // -m foo?
   if (!conf->mon_host.empty()) {
     int r = build_from_host_list(conf->mon_host, "noname-");
-    if (r < 0)
-      errout << "unable to parse addrs in '" << conf->mon_host << "'" << std::endl;
+    if (r < 0) {
+      errout << "unable to parse addrs in '" << conf->mon_host << "'"
+             << std::endl;
+      return r;
+    }
     return 0;
   }
 

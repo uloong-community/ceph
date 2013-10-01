@@ -16,7 +16,6 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 
-#include <sys/stat.h>
 #include <iostream>
 #include <string>
 using namespace std;
@@ -61,7 +60,7 @@ void usage()
        << "  --journal-check rank\n"
        << "        replay the journal for rank, then exit\n"
        << "  --hot-standby rank\n"
-       << "        stat up as a hot standby for rank\n"
+       << "        start up as a hot standby for rank\n"
        << "  --reset-journal rank\n"
        << "        discard the MDS journal for rank, and replace it with a single\n"
        << "        event that updates/resets inotable and sessionmap on replay.\n"
@@ -220,7 +219,7 @@ int main(int argc, const char **argv)
     }
   }
 
-  pick_addresses(g_ceph_context);
+  pick_addresses(g_ceph_context, CEPH_PICK_ADDRESS_PUBLIC);
 
   // Check for special actions
   if (!action.empty()) {
@@ -233,8 +232,6 @@ int main(int argc, const char **argv)
     usage();
   }
 
-  global_print_banner();
-
   Messenger *messenger = Messenger::create(g_ceph_context,
 					   entity_name_t::MDS(-1), "mds",
 					   getpid());
@@ -246,14 +243,15 @@ int main(int argc, const char **argv)
     CEPH_FEATURE_UID |
     CEPH_FEATURE_NOSRCADDR |
     CEPH_FEATURE_DIRLAYOUTHASH |
-    CEPH_FEATURE_PGID64;
+    CEPH_FEATURE_PGID64 |
+    CEPH_FEATURE_MSG_AUTH;
   uint64_t required =
     CEPH_FEATURE_OSDREPLYMUX;
-  messenger->set_default_policy(Messenger::Policy::client(supported, required));
+  messenger->set_default_policy(Messenger::Policy::lossy_client(supported, required));
   messenger->set_policy(entity_name_t::TYPE_MON,
-			Messenger::Policy::client(supported,
-						  CEPH_FEATURE_UID |
-						  CEPH_FEATURE_PGID64));
+			Messenger::Policy::lossy_client(supported,
+							CEPH_FEATURE_UID |
+							CEPH_FEATURE_PGID64));
   messenger->set_policy(entity_name_t::TYPE_MDS,
 			Messenger::Policy::lossless_peer(supported,
 							 CEPH_FEATURE_UID));
@@ -276,12 +274,6 @@ int main(int argc, const char **argv)
 
   messenger->start();
 
-  // set up signal handlers, now that we've daemonized/forked.
-  init_async_signal_handler();
-  register_async_signal_handler(SIGHUP, sighup_handler);
-  register_async_signal_handler_oneshot(SIGINT, handle_mds_signal);
-  register_async_signal_handler_oneshot(SIGTERM, handle_mds_signal);
-
   // start mds
   mds = new MDS(g_conf->name.get_id().c_str(), messenger, &mc);
 
@@ -290,16 +282,29 @@ int main(int argc, const char **argv)
   mds->orig_argv = argv;
 
   if (shadow)
-    mds->init(shadow);
+    r = mds->init(shadow);
   else
-    mds->init();
+    r = mds->init();
+  if (r < 0)
+    goto shutdown;
+
+  // set up signal handlers, now that we've daemonized/forked.
+  init_async_signal_handler();
+  register_async_signal_handler(SIGHUP, sighup_handler);
+  register_async_signal_handler_oneshot(SIGINT, handle_mds_signal);
+  register_async_signal_handler_oneshot(SIGTERM, handle_mds_signal);
+
+  if (g_conf->inject_early_sigterm)
+    kill(getpid(), SIGTERM);
 
   messenger->wait();
 
   unregister_async_signal_handler(SIGHUP, sighup_handler);
   unregister_async_signal_handler(SIGINT, handle_mds_signal);
   unregister_async_signal_handler(SIGTERM, handle_mds_signal);
+  shutdown_async_signal_handler();
 
+ shutdown:
   // yuck: grab the mds lock, so we can be sure that whoever in *mds
   // called shutdown finishes what they were doing.
   mds->mds_lock.Lock();
@@ -312,14 +317,15 @@ int main(int argc, const char **argv)
   if (mds->is_stopped())
     delete mds;
 
+  g_ceph_context->put();
+
   // cd on exit, so that gmon.out (if any) goes into a separate directory for each node.
   char s[20];
   snprintf(s, sizeof(s), "gmon/%d", getpid());
   if ((mkdir(s, 0755) == 0) && (chdir(s) == 0)) {
-    dout(0) << "ceph-mds: gmon.out should be in " << s << dendl;
+    cerr << "ceph-mds: gmon.out should be in " << s << std::endl;
   }
 
-  generic_dout(0) << "stopped." << dendl;
   return 0;
 }
 

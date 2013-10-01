@@ -1,3 +1,7 @@
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// vim: ts=8 sw=2 smarttab
+
+#include <errno.h>
 
 #include "common/Throttle.h"
 #include "common/dout.h"
@@ -25,12 +29,16 @@ enum {
   l_throttle_last,
 };
 
-Throttle::Throttle(CephContext *cct, std::string n, int64_t m)
-  : cct(cct), name(n),
-    count(0), max(m),
-    lock("Throttle::lock")
+Throttle::Throttle(CephContext *cct, std::string n, int64_t m, bool _use_perf)
+  : cct(cct), name(n), logger(NULL),
+		max(m),
+    lock("Throttle::lock"),
+    use_perf(_use_perf)
 {
   assert(m >= 0);
+
+  if (!use_perf)
+    return;
 
   PerfCountersBuilder b(cct, string("throttle-") + name, l_throttle_first, l_throttle_last);
   b.add_u64_counter(l_throttle_val, "val");
@@ -43,11 +51,11 @@ Throttle::Throttle(CephContext *cct, std::string n, int64_t m)
   b.add_u64_counter(l_throttle_take_sum, "take_sum");
   b.add_u64_counter(l_throttle_put, "put");
   b.add_u64_counter(l_throttle_put_sum, "put_sum");
-  b.add_fl_avg(l_throttle_wait, "wait");
+  b.add_time_avg(l_throttle_wait, "wait");
 
   logger = b.create_perf_counters();
   cct->get_perfcounters_collection()->add(logger);
-  logger->set(l_throttle_max, max);
+  logger->set(l_throttle_max, max.read());
 }
 
 Throttle::~Throttle()
@@ -58,16 +66,21 @@ Throttle::~Throttle()
     cond.pop_front();
   }
 
+  if (!use_perf)
+    return;
+
   cct->get_perfcounters_collection()->remove(logger);
   delete logger;
 }
 
 void Throttle::_reset_max(int64_t m)
 {
-  if (m < max && !cond.empty())
+  assert(lock.is_locked());
+  if (!cond.empty())
     cond.front()->SignalOne();
-  max = m;
-  logger->set(l_throttle_max, max);
+  if (logger)
+    logger->set(l_throttle_max, m);
+  max.set((size_t)m);
 }
 
 bool Throttle::_wait(int64_t c)
@@ -89,7 +102,8 @@ bool Throttle::_wait(int64_t c)
     if (waited) {
       ldout(cct, 3) << "_wait finished waiting" << dendl;
       utime_t dur = ceph_clock_now(cct) - start;
-      logger->finc(l_throttle_wait, dur);
+      if (logger)
+        logger->tinc(l_throttle_wait, dur);
     }
 
     delete cv;
@@ -109,36 +123,45 @@ bool Throttle::wait(int64_t m)
     assert(m > 0);
     _reset_max(m);
   }
-  ldout(cct, 5) << "wait" << dendl;
+  ldout(cct, 10) << "wait" << dendl;
   return _wait(0);
 }
 
 int64_t Throttle::take(int64_t c)
 {
   assert(c >= 0);
-  Mutex::Locker l(lock);
-  ldout(cct, 5) << "take " << c << dendl;
-  count += c;
-  logger->inc(l_throttle_take);
-  logger->inc(l_throttle_take_sum, c);
-  logger->set(l_throttle_val, count);
-  return count;
+  ldout(cct, 10) << "take " << c << dendl;
+  {
+    Mutex::Locker l(lock);
+    count.add(c);
+  }
+  if (logger) {
+    logger->inc(l_throttle_take);
+    logger->inc(l_throttle_take_sum, c);
+    logger->set(l_throttle_val, count.read());
+  }
+  return count.read();
 }
 
 bool Throttle::get(int64_t c, int64_t m)
 {
   assert(c >= 0);
-  Mutex::Locker l(lock);
-  ldout(cct, 5) << "get " << c << " (" << count << " -> " << (count + c) << ")" << dendl;
-  if (m) {
-    assert(m > 0);
-    _reset_max(m);
+  ldout(cct, 10) << "get " << c << " (" << count.read() << " -> " << (count.read() + c) << ")" << dendl;
+  bool waited = false;
+  {
+    Mutex::Locker l(lock);
+    if (m) {
+      assert(m > 0);
+      _reset_max(m);
+    }
+    waited = _wait(c);
+    count.add(c);
   }
-  bool waited = _wait(c);
-  count += c;
-  logger->inc(l_throttle_get);
-  logger->inc(l_throttle_get_sum, c);
-  logger->set(l_throttle_val, count);
+  if (logger) {
+    logger->inc(l_throttle_get);
+    logger->inc(l_throttle_get_sum, c);
+    logger->set(l_throttle_val, count.read());
+  }
   return waited;
 }
 
@@ -150,16 +173,20 @@ bool Throttle::get_or_fail(int64_t c)
   assert (c >= 0);
   Mutex::Locker l(lock);
   if (_should_wait(c) || !cond.empty()) {
-    ldout(cct, 2) << "get_or_fail " << c << " failed" << dendl;
-    logger->inc(l_throttle_get_or_fail_fail);
+    ldout(cct, 10) << "get_or_fail " << c << " failed" << dendl;
+    if (logger) {
+      logger->inc(l_throttle_get_or_fail_fail);
+    }
     return false;
   } else {
-    ldout(cct, 5) << "get_or_fail " << c << " success (" << count << " -> " << (count + c) << ")" << dendl;
-    count += c;
-    logger->inc(l_throttle_get_or_fail_success);
-    logger->inc(l_throttle_get);
-    logger->inc(l_throttle_get_sum, c);
-    logger->set(l_throttle_val, count);
+    ldout(cct, 10) << "get_or_fail " << c << " success (" << count.read() << " -> " << (count.read() + c) << ")" << dendl;
+    count.add(c);
+    if (logger) {
+      logger->inc(l_throttle_get_or_fail_success);
+      logger->inc(l_throttle_get);
+      logger->inc(l_throttle_get_sum, c);
+      logger->set(l_throttle_val, count.read());
+    }
     return true;
   }
 }
@@ -167,16 +194,58 @@ bool Throttle::get_or_fail(int64_t c)
 int64_t Throttle::put(int64_t c)
 {
   assert(c >= 0);
+  ldout(cct, 10) << "put " << c << " (" << count.read() << " -> " << (count.read()-c) << ")" << dendl;
   Mutex::Locker l(lock);
-  ldout(cct, 5) << "put " << c << " (" << cout << " -> " << (count-c) << ")" << dendl;
   if (c) {
     if (!cond.empty())
       cond.front()->SignalOne();
-    count -= c;
-    assert(count >= 0); //if count goes negative, we failed somewhere!
-    logger->inc(l_throttle_put);
-    logger->inc(l_throttle_put_sum, c);
-    logger->set(l_throttle_val, count);
+    assert(((int64_t)count.read()) >= c); //if count goes negative, we failed somewhere!
+    count.sub(c);
+    if (logger) {
+      logger->inc(l_throttle_put);
+      logger->inc(l_throttle_put_sum, c);
+      logger->set(l_throttle_val, count.read());
+    }
   }
-  return count;
+  return count.read();
+}
+
+SimpleThrottle::SimpleThrottle(uint64_t max, bool ignore_enoent)
+  : m_lock("SimpleThrottle"),
+    m_max(max),
+    m_current(0),
+    m_ret(0),
+    m_ignore_enoent(ignore_enoent)
+{
+}
+
+SimpleThrottle::~SimpleThrottle()
+{
+  Mutex::Locker l(m_lock);
+  assert(m_current == 0);
+}
+
+void SimpleThrottle::start_op()
+{
+  Mutex::Locker l(m_lock);
+  while (m_max == m_current)
+    m_cond.Wait(m_lock);
+  ++m_current;
+}
+
+void SimpleThrottle::end_op(int r)
+{
+  Mutex::Locker l(m_lock);
+  --m_current;
+  if (r < 0 && !m_ret && !(r == -ENOENT && m_ignore_enoent))
+    m_ret = r;
+  m_cond.Signal();
+}
+
+int SimpleThrottle::wait_for_ret()
+{
+  Mutex::Locker l(m_lock);
+  while (m_current > 0)
+    m_cond.Wait(m_lock);
+  return m_ret;
 }

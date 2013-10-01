@@ -55,8 +55,6 @@ private:
   vector<snapid_t> snaps;
 
 public:
-  int rmw_flags;
-
   friend class MOSDOpReply;
 
   // read
@@ -92,12 +90,6 @@ public:
   
   utime_t get_mtime() { return mtime; }
 
-  int get_rmw_flags() { assert(rmw_flags); return rmw_flags; }
-  bool may_read() { assert(rmw_flags); return rmw_flags & CEPH_OSD_FLAG_READ; }
-  bool may_write() { assert(rmw_flags); return rmw_flags & CEPH_OSD_FLAG_WRITE; }
-  bool may_exec() { assert(rmw_flags); return rmw_flags & (CEPH_OSD_FLAG_EXEC | CEPH_OSD_FLAG_EXEC_PUBLIC); }
-  bool require_exec_caps() { assert(rmw_flags); return rmw_flags & CEPH_OSD_FLAG_EXEC; }
-
   MOSDOp()
     : Message(CEPH_MSG_OSD_OP, HEAD_VERSION, COMPAT_VERSION) { }
   MOSDOp(int inc, long tid,
@@ -106,8 +98,7 @@ public:
     : Message(CEPH_MSG_OSD_OP, HEAD_VERSION, COMPAT_VERSION),
       client_inc(inc),
       osdmap_epoch(_osdmap_epoch), flags(_flags), retry_attempt(-1),
-      oid(_oid), oloc(_oloc), pgid(_pgid),
-      rmw_flags(flags) {
+      oid(_oid), oloc(_oloc), pgid(_pgid) {
     set_tid(tid);
   }
 private:
@@ -350,7 +341,10 @@ struct ceph_osd_request_head {
   const char *get_type_name() const { return "osd_op"; }
   void print(ostream& out) const {
     out << "osd_op(" << get_reqid();
-    out << " " << oid;
+    out << " ";
+    if (!oloc.nspace.empty())
+      out << oloc.nspace << "/";
+    out << oid;
 
 #if 0
     out << " ";
@@ -367,7 +361,8 @@ struct ceph_osd_request_head {
 
     out << " " << ops;
     out << " " << pgid;
-    if (is_retry_attempt()) out << " RETRY";
+    if (is_retry_attempt())
+      out << " RETRY=" << get_retry_attempt();
     if (get_snap_seq())
       out << " snapc " << get_snap_seq() << "=" << snaps;
     if (get_flags() & CEPH_OSD_FLAG_ORDERSNAP)
@@ -380,6 +375,7 @@ struct ceph_osd_request_head {
       out << " localize_reads";
     if (get_flags() & CEPH_OSD_FLAG_RWORDERED)
       out << " rwordered";
+    out << " e" << osdmap_epoch;
     out << ")";
   }
 };

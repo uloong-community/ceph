@@ -86,10 +86,8 @@ void LogClient::do_log(clog_type type, const std::string& s)
 
   // log to syslog?
   if (cct->_conf->clog_to_syslog) {
-    ostringstream oss;
-    oss << e;
-    string str(oss.str());
-    syslog(clog_type_to_syslog_prio(e.type) | LOG_USER, "%s", str.c_str());
+    e.log_to_syslog(cct->_conf->clog_to_syslog_level,
+		    cct->_conf->clog_to_syslog_facility);
   }
 
   // log to monitor?
@@ -152,7 +150,7 @@ Message *LogClient::_get_mon_log_message()
   std::deque<LogEntry>::iterator p = log_queue.begin();
   std::deque<LogEntry> o;
   while (p->seq < last_log_sent) {
-    p++;
+    ++p;
     assert(p != log_queue.end());
   }
   while (num_send--) {
@@ -160,7 +158,7 @@ Message *LogClient::_get_mon_log_message()
     o.push_back(*p);
     last_log_sent = p->seq;
     ldout(cct,10) << " will send " << *p << dendl;
-    p++;
+    ++p;
   }
   
   MLog *log = new MLog(monmap->get_fsid());

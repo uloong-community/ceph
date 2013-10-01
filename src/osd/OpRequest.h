@@ -27,6 +27,23 @@
 
 class OpRequest;
 typedef std::tr1::shared_ptr<OpRequest> OpRequestRef;
+class OpHistory {
+  set<pair<utime_t, OpRequestRef> > arrived;
+  set<pair<double, OpRequestRef> > duration;
+  void cleanup(utime_t now);
+  bool shutdown;
+
+public:
+  OpHistory() : shutdown(false) {}
+  ~OpHistory() {
+    assert(arrived.empty());
+    assert(duration.empty());
+  }
+  void insert(utime_t now, OpRequestRef op);
+  void dump_ops(utime_t now, Formatter *f);
+  void on_shutdown();
+};
+
 class OpTracker {
   class RemoveOnDelete {
     OpTracker *tracker;
@@ -38,12 +55,17 @@ class OpTracker {
   uint64_t seq;
   Mutex ops_in_flight_lock;
   xlist<OpRequest *> ops_in_flight;
+  OpHistory history;
 
 public:
   OpTracker() : seq(0), ops_in_flight_lock("OpTracker mutex") {}
-  void dump_ops_in_flight(std::ostream& ss);
+  void dump_ops_in_flight(Formatter *f);
+  void dump_historic_ops(Formatter *f);
   void register_inflight_op(xlist<OpRequest*>::item *i);
-  void unregister_inflight_op(xlist<OpRequest*>::item *i);
+  void unregister_inflight_op(OpRequest *i);
+
+  void get_age_ms_histogram(pow2_hist_t *h);
+
   /**
    * Look for Ops which are too old, and insert warning
    * strings for each Op that is too old.
@@ -56,6 +78,13 @@ public:
   void mark_event(OpRequest *op, const string &evt);
   void _mark_event(OpRequest *op, const string &evt, utime_t now);
   OpRequestRef create_request(Message *req);
+  void on_shutdown() {
+    Mutex::Locker l(ops_in_flight_lock);
+    history.on_shutdown();
+  }
+  ~OpTracker() {
+    assert(ops_in_flight.empty());
+  }
 };
 
 /**
@@ -67,11 +96,54 @@ public:
  */
 struct OpRequest : public TrackedOp {
   friend class OpTracker;
+  friend class OpHistory;
   Message *request;
   xlist<OpRequest*>::item xitem;
+
+  // rmw flags
+  int rmw_flags;
+
+  bool check_rmw(int flag) {
+    return rmw_flags & flag;
+  }
+  bool may_read() { return need_read_cap() || need_class_read_cap(); }
+  bool may_write() { return need_write_cap() || need_class_write_cap(); }
+  bool includes_pg_op() { return check_rmw(CEPH_OSD_RMW_FLAG_PGOP); }
+  bool need_read_cap() {
+    return check_rmw(CEPH_OSD_RMW_FLAG_READ);
+  }
+  bool need_write_cap() {
+    return check_rmw(CEPH_OSD_RMW_FLAG_WRITE);
+  }
+  bool need_class_read_cap() {
+    return check_rmw(CEPH_OSD_RMW_FLAG_CLASS_READ);
+  }
+  bool need_class_write_cap() {
+    return check_rmw(CEPH_OSD_RMW_FLAG_CLASS_WRITE);
+  }
+  void set_read() { rmw_flags |= CEPH_OSD_RMW_FLAG_READ; }
+  void set_write() { rmw_flags |= CEPH_OSD_RMW_FLAG_WRITE; }
+  void set_class_read() { rmw_flags |= CEPH_OSD_RMW_FLAG_CLASS_READ; }
+  void set_class_write() { rmw_flags |= CEPH_OSD_RMW_FLAG_CLASS_WRITE; }
+  void set_pg_op() { rmw_flags |= CEPH_OSD_RMW_FLAG_PGOP; }
+
   utime_t received_time;
   uint8_t warn_interval_multiplier;
+  utime_t get_arrived() const {
+    return received_time;
+  }
+  double get_duration() const {
+    return events.size() ?
+      (events.rbegin()->first - received_time) :
+      0.0;
+  }
+
+  void dump(utime_t now, Formatter *f) const;
+
 private:
+  list<pair<utime_t, string> > events;
+  string current;
+  Mutex lock;
   OpTracker *tracker;
   osd_reqid_t reqid;
   uint8_t hit_flag_points;
@@ -82,15 +154,9 @@ private:
   static const uint8_t flag_delayed =     1 << 2;
   static const uint8_t flag_started =     1 << 3;
   static const uint8_t flag_sub_op_sent = 1 << 4;
+  static const uint8_t flag_commit_sent = 1 << 5;
 
-  OpRequest(Message *req, OpTracker *tracker) :
-    request(req), xitem(this),
-    warn_interval_multiplier(1),
-    tracker(tracker),
-    seq(0) {
-    received_time = request->get_recv_stamp();
-    tracker->register_inflight_op(&xitem);
-  }
+  OpRequest(Message *req, OpTracker *tracker);
 public:
   ~OpRequest() {
     assert(request);
@@ -102,19 +168,22 @@ public:
   bool been_delayed() { return hit_flag_points & flag_delayed; }
   bool been_started() { return hit_flag_points & flag_started; }
   bool been_sub_op_sent() { return hit_flag_points & flag_sub_op_sent; }
+  bool been_commit_sent() { return hit_flag_points & flag_commit_sent; }
   bool currently_queued_for_pg() { return latest_flag_point & flag_queued_for_pg; }
   bool currently_reached_pg() { return latest_flag_point & flag_reached_pg; }
   bool currently_delayed() { return latest_flag_point & flag_delayed; }
   bool currently_started() { return latest_flag_point & flag_started; }
   bool currently_sub_op_sent() { return latest_flag_point & flag_sub_op_sent; }
+  bool currently_commit_sent() { return latest_flag_point & flag_commit_sent; }
 
-  const char *state_string() {
+  const char *state_string() const {
     switch(latest_flag_point) {
     case flag_queued_for_pg: return "queued for pg";
     case flag_reached_pg: return "reached pg";
     case flag_delayed: return "delayed";
     case flag_started: return "started";
     case flag_sub_op_sent: return "waiting for sub ops";
+    case flag_commit_sent: return "commit sent; apply or cleanup";
     default: break;
     }
     return "no flag points reached";
@@ -122,27 +191,39 @@ public:
 
   void mark_queued_for_pg() {
     mark_event("queued_for_pg");
+    current = "queued for pg";
     hit_flag_points |= flag_queued_for_pg;
     latest_flag_point = flag_queued_for_pg;
   }
   void mark_reached_pg() {
     mark_event("reached_pg");
+    current = "reached pg";
     hit_flag_points |= flag_reached_pg;
     latest_flag_point = flag_reached_pg;
   }
-  void mark_delayed() {
+  void mark_delayed(string s) {
+    mark_event(s);
+    current = s;
     hit_flag_points |= flag_delayed;
     latest_flag_point = flag_delayed;
   }
   void mark_started() {
     mark_event("started");
+    current = "started";
     hit_flag_points |= flag_started;
     latest_flag_point = flag_started;
   }
-  void mark_sub_op_sent() {
-    mark_event("sub_op_sent");
+  void mark_sub_op_sent(string s) {
+    mark_event(s);
+    current = s;
     hit_flag_points |= flag_sub_op_sent;
     latest_flag_point = flag_sub_op_sent;
+  }
+  void mark_commit_sent() {
+    mark_event("commit_sent");
+    current = "commit sent";
+    hit_flag_points |= flag_commit_sent;
+    latest_flag_point = flag_commit_sent;
   }
 
   void mark_event(const string &event);

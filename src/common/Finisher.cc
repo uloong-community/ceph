@@ -51,17 +51,17 @@ void *Finisher::finisher_thread_entry()
 
       for (vector<Context*>::iterator p = ls.begin();
 	   p != ls.end();
-	   p++) {
+	   ++p) {
 	if (*p) {
-	  (*p)->finish(0);
-	  delete *p;
+	  (*p)->complete(0);
 	} else {
 	  assert(!ls_rval.empty());
 	  Context *c = ls_rval.front().first;
-	  c->finish(ls_rval.front().second);
-	  delete c;
+	  c->complete(ls_rval.front().second);
 	  ls_rval.pop_front();
 	}
+	if (logger)
+	  logger->dec(l_finisher_queue_len);
       }
       ldout(cct, 10) << "finisher_thread done with " << ls << dendl;
       ls.clear();

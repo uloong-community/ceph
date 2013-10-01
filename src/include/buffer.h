@@ -16,17 +16,18 @@
 #define CEPH_BUFFER_H
 
 #if defined(__linux__)
+#include <stdlib.h>
 #include <linux/types.h>
 #elif defined(__FreeBSD__)
 #include <sys/types.h>
 #include "include/inttypes.h"
+#include <stdlib.h>
 #endif
 
 #ifndef _XOPEN_SOURCE
 # define _XOPEN_SOURCE 600
 #endif
 
-#include <stdlib.h>
 #include <stdio.h>
 
 #ifdef DARWIN
@@ -46,7 +47,6 @@ void	*valloc(size_t);
 #endif
 
 #include <stdint.h>
-#include <stdio.h>	// snprintf
 #include <string.h>
 
 #ifndef __CYGWIN__
@@ -146,6 +146,8 @@ public:
     raw *_raw;
     unsigned _off, _len;
 
+    void release();
+
   public:
     ptr() : _raw(0), _off(0), _len(0) {}
     ptr(raw *r);
@@ -162,7 +164,6 @@ public:
 
     raw *clone();
     void swap(ptr& other);
-    void release();
 
     // misc
     bool at_buffer_head() const { return _off == 0; }
@@ -248,7 +249,7 @@ public:
 					p(other.p),
 					p_off(other.p_off) {}
 
-      iterator operator=(const iterator& other) {
+      iterator& operator=(const iterator& other) {
 	if (this != &other) {
 	  bl = other.bl;
 	  ls = other.ls;
@@ -305,8 +306,10 @@ public:
     
     list(const list& other) : _buffers(other._buffers), _len(other._len), last_p(this) { }
     list& operator= (const list& other) {
-      _buffers = other._buffers;
-      _len = other._len;
+      if (this != &other) {
+        _buffers = other._buffers;
+        _len = other._len;
+      }
       return *this;
     }
 
@@ -370,6 +373,7 @@ public:
     // sort-of-like-assignment-op
     void claim(list& bl);
     void claim_append(list& bl);
+    void claim_prepend(list& bl);
 
     iterator begin() {
       return iterator(this, 0);
@@ -419,17 +423,37 @@ public:
     __u32 crc32c(__u32 crc) {
       for (std::list<ptr>::const_iterator it = _buffers.begin(); 
 	   it != _buffers.end(); 
-	   it++)
+	   ++it)
 	if (it->length())
 	  crc = ceph_crc32c_le(crc, (unsigned char*)it->c_str(), it->length());
       return crc;
     }
 
   };
+
+  /*
+   * efficient hash of one or more bufferlists
+   */
+
+  class hash {
+    __u32 crc;
+
+  public:
+    hash() : crc(0) { }
+
+    void update(buffer::list& bl) {
+      crc = bl.crc32c(crc);
+    }
+
+    __u32 digest() {
+      return crc;
+    }
+  };
 };
 
 typedef buffer::ptr bufferptr;
 typedef buffer::list bufferlist;
+typedef buffer::hash bufferhash;
 
 
 inline bool operator>(bufferlist& l, bufferlist& r) {
@@ -438,16 +462,15 @@ inline bool operator>(bufferlist& l, bufferlist& r) {
     if (l.length() == p) return false;
     if (l[p] > r[p]) return true;
     if (l[p] < r[p]) return false;
-    p++;
   }
 }
 inline bool operator>=(bufferlist& l, bufferlist& r) {
   for (unsigned p = 0; ; p++) {
     if (l.length() > p && r.length() == p) return true;
     if (r.length() == p && l.length() == p) return true;
+    if (l.length() == p && r.length() > p) return false;
     if (l[p] > r[p]) return true;
     if (l[p] < r[p]) return false;
-    p++;
   }
 }
 
@@ -496,6 +519,11 @@ inline std::ostream& operator<<(std::ostream& out, const buffer::list& bl) {
 inline std::ostream& operator<<(std::ostream& out, buffer::error& e)
 {
   return out << e.what();
+}
+
+inline bufferhash& operator<<(bufferhash& l, bufferlist &r) {
+  l.update(r);
+  return l;
 }
 
 }

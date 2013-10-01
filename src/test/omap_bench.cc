@@ -1,5 +1,5 @@
 /*
- * Generate latency statistics for a configurable number of object map write
+ * Generate latency statistics for a configurable number of write
  * operations of configurable size.
  *
  *  Created on: May 21, 2012
@@ -19,7 +19,7 @@
 #include "include/utime.h"
 #include "global/global_context.h"
 #include "common/ceph_argparse.h"
-#include "omap_bench.hpp"
+#include "test/omap_bench.h"
 
 #include <string>
 #include <iostream>
@@ -31,7 +31,7 @@ using namespace std;
 using ceph::bufferlist;
 
 int OmapBench::setup(int argc, const char** argv) {
-  //parse omap_bench args
+  //parse key_value_store_bench args
   vector<const char*> args;
   argv_to_vec(argc,argv,args);
   for (unsigned i = 0; i < args.size(); i++) {
@@ -41,11 +41,11 @@ int OmapBench::setup(int argc, const char** argv) {
       } else if (strcmp(args[i], "-o") == 0) {
 	objects = atoi(args[i+1]);
       } else if (strcmp(args[i], "--entries") == 0) {
-	omap_entries = atoi(args[i+1]);
+	entries_per_omap = atoi(args[i+1]);
       } else if (strcmp(args[i], "--keysize") == 0) {
-	omap_key_size = atoi(args[i+1]);
+	key_size = atoi(args[i+1]);
       } else if (strcmp(args[i], "--valsize") == 0) {
-	omap_value_size = atoi(args[i+1]);
+	value_size = atoi(args[i+1]);
       } else if (strcmp(args[i], "--inc") == 0) {
 	increment = atoi(args[i+1]);
       } else if (strcmp(args[i], "--omaptype") == 0) {
@@ -59,23 +59,23 @@ int OmapBench::setup(int argc, const char** argv) {
 	rados_id = args[i+1];
       }
     } else if (strcmp(args[i], "--help") == 0) {
-      cout << "\nUsage: omapbench [options]\n"
+      cout << "\nUsage: ostorebench [options]\n"
 	   << "Generate latency statistics for a configurable number of "
-	   << "object map write operations of\n"
+	   << "key value pair operations of\n"
 	   << "configurable size.\n\n"
 	   << "OPTIONS\n"
 	   << "	-t              number of threads to use (default "<<threads;
       cout << ")\n"
 	   << "	-o              number of objects to write (default "<<objects;
       cout << ")\n"
-	   << "	--entries       number of entries per object map (default "
-	   << omap_entries;
+	   << "	--entries       number of entries per (default "
+	   << entries_per_omap;
       cout <<")\n"
-	   << "	--keysize       number of characters per object map key "
-	   << "(default "<<omap_key_size;
+	   << "	--keysize       number of characters per key "
+	   << "(default "<<key_size;
       cout << ")\n"
-      	   << "	--valsize       number of characters per object map value "
-      	   << "(default "<<omap_value_size;
+      	   << "	--valsize       number of characters per value "
+      	   << "(default "<<value_size;
       cout << ")\n"
       	   << "	--inc           specify the increment to use in the displayed "
       	   << "histogram (default "<<increment;
@@ -84,7 +84,7 @@ int OmapBench::setup(int argc, const char** argv) {
       	   << "rand for random sizes between\n"
       	   << "                        0 and max size, uniform for all sizes"
       	   << " to be specified size.\n"
-      	   << "                        (default "<<omap_value_size;
+      	   << "                        (default "<<value_size;
       cout <<"\n  --name          the rados id to use (default "<<rados_id;
       cout<<")\n";
       exit(1);
@@ -163,6 +163,8 @@ void AioWriter::set_aioc(librados::callback_t complete,
   aioc = ob->rados.aio_create_completion(this, complete, safe);
 }
 
+
+//Helper methods
 void OmapBench::aio_is_safe(rados_completion_t c, void *arg) {
   AioWriter *aiow = reinterpret_cast<AioWriter *>(arg);
   aiow->stop_time();
@@ -170,7 +172,7 @@ void OmapBench::aio_is_safe(rados_completion_t c, void *arg) {
   Mutex * thread_is_free_lock = &aiow->ob->thread_is_free_lock;
   Cond * thread_is_free = &aiow->ob->thread_is_free;
   int &busythreads_count = aiow->ob->busythreads_count;
-  omap_bench_data &data = aiow->ob->data;
+  o_bench_data &data = aiow->ob->data;
   int INCREMENT = aiow->ob->increment;
   int err = aiow->get_aioc()->get_return_value();
   if (err < 0) {
@@ -180,7 +182,8 @@ void OmapBench::aio_is_safe(rados_completion_t c, void *arg) {
   double time = aiow->get_time();
   delete aiow;
   data_lock->Lock();
-  data.avg_latency = (data.avg_latency * data.completed_ops + time) / (data.completed_ops + 1);
+  data.avg_latency = (data.avg_latency * data.completed_ops + time)
+      / (data.completed_ops + 1);
   data.completed_ops++;
   if (time < data.min_latency) {
     data.min_latency = time;
@@ -209,114 +212,10 @@ string OmapBench::random_string(int len) {
       "abcdefghijklmnopqrstuvwxyz";
 
   for (int i = 0; i < len; ++i) {
-    ret.push_back(alphanum[rand() % (alphanum.size()) - 1]);
+    ret.push_back(alphanum[rand() % (alphanum.size() - 1)]);
   }
 
   return ret;
-}
-
-int OmapBench::generate_uniform_omap(const int omap_entries, const int key_size,
-    const int value_size, std::map<std::string,bufferlist> * out_omap) {
-  bufferlist bl;
-  stringstream data;
-  int err = 0;
-
-  //setup omap
-  for (int i = 0; i < omap_entries; i++) {
-    bufferlist omap_val;
-    omap_val.append(random_string(value_size));
-    string key = random_string(key_size);
-    (*out_omap)[key]= omap_val;
-  }
-  if (err < 0) {
-    cout << "generating uniform omap failed - "
-	<< "appending random string to omap failed" << std::endl;
-  }
-  return err;
-}
-
-int OmapBench::generate_non_uniform_omap(const int omap_entries,
-    const int key_size, const int value_size,
-    std::map<std::string,bufferlist> * out_omap) {
-  bufferlist bl;
-  stringstream data;
-  int err = 0;
-
-  int num_entries = rand() % omap_entries + 1;
-  int key_len = rand() % key_size +1;
-  int val_len = rand() % value_size +1;
-
-  //setup omap
-  for (int i = 0; i < num_entries; i++) {
-    bufferlist omap_val;
-    omap_val.append(random_string(val_len));
-    string key = random_string(key_len);
-    (*out_omap)[key] = omap_val;
-  }
-  if (err < 0) {
-    cout << "generating non-uniform omap failed - "
-	"appending random string to omap failed" << std::endl;
-  }
-  return err;
-}
-
-
-int OmapBench::write_omap_asynchronously(AioWriter *aiow,
-    const std::map<std::string,bufferlist> &omap) {
-  librados::ObjectWriteOperation owo;
-  owo.create(false);
-  owo.omap_clear();
-  owo.omap_set(omap);
-  aiow->start_time();
-  int err = io_ctx.aio_operate(aiow->get_oid(), aiow->get_aioc(), &owo);
-  if (err < 0) {
-    cout << "writing omap failed with code "<<err;
-    cout << std::endl;
-    return err;
-  }
-  return 0;
-}
-
-int OmapBench::write_objects_in_parallel(omap_generator_t omap_gen) {
-  comp = NULL;
-  AioWriter *this_aio_writer;
-
-  Mutex::Locker l(thread_is_free_lock);
-  for (int i = 0; i < objects; i++) {
-    assert(busythreads_count <= threads);
-    //wait for a writer to be free
-    if (busythreads_count == threads) {
-      int err = thread_is_free.Wait(thread_is_free_lock);
-      assert(busythreads_count < threads);
-      if (err < 0) {
-	return err;
-      }
-    }
-
-    //set up the write
-    this_aio_writer = new AioWriter(this);
-    this_aio_writer->set_aioc(NULL,safe);
-
-    //perform the write
-    busythreads_count++;
-    int err = omap_gen(omap_entries, omap_key_size, omap_value_size,
-	& this_aio_writer->get_omap());
-    if (err < 0) {
-      return err;
-    }
-    err = OmapBench::write_omap_asynchronously(this_aio_writer,
-	(this_aio_writer->get_omap()));
-
-
-    if (err < 0) {
-      return err;
-    }
-  }
-  while(busythreads_count > 0) {
-    thread_is_free.Wait(thread_is_free_lock);
-  }
-
-  return 0;
 }
 
 int OmapBench::run() {
@@ -360,11 +259,11 @@ int OmapBench::print_written_omap() {
 
 void OmapBench::print_results() {
   cout << "========================================================";
-  cout << "\nNumber of object maps written:\t" << objects;
-  cout << "\nNumber of threads used:\t\t" << threads;
-  cout << "\nEntries per object map:\t\t" << omap_entries;
-  cout << "\nCharacters per object map key:\t" <<omap_key_size;
-  cout << "\nCharacters per object map val:\t" << omap_value_size;
+  cout << "\nNumber of kvmaps written:\t" << objects;
+  cout << "\nNumber of ops at once:\t" << threads;
+  cout << "\nEntries per kvmap:\t\t" << entries_per_omap;
+  cout << "\nCharacters per key:\t" << key_size;
+  cout << "\nCharacters per val:\t" << value_size;
   cout << std::endl;
   cout << std::endl;
   cout << "Average latency:\t" << data.avg_latency;
@@ -390,9 +289,120 @@ void OmapBench::print_results() {
     for(int j = 0; j < ((data.freq_map)[i])*45/(data.mode.second); j++) {
       cout << "*";
     }
+    cout << std::endl;
   }
   cout << "\n========================================================"
        << std::endl;
+}
+
+int OmapBench::write_omap_asynchronously(AioWriter *aiow,
+    const std::map<std::string,bufferlist> &omap) {
+  librados::ObjectWriteOperation owo;
+  owo.create(false);
+  owo.omap_clear();
+  owo.omap_set(omap);
+  aiow->start_time();
+  int err = io_ctx.aio_operate(aiow->get_oid(), aiow->get_aioc(), &owo);
+  if (err < 0) {
+    cout << "writing omap failed with code "<<err;
+    cout << std::endl;
+    return err;
+  }
+  return 0;
+}
+
+//Omap Generators
+int OmapBench::generate_uniform_omap(const int omap_entries, const int key_size,
+    const int value_size, std::map<std::string,bufferlist> * out_omap) {
+  bufferlist bl;
+
+  //setup omap
+  for (int i = 0; i < omap_entries; i++) {
+    bufferlist omap_val;
+    omap_val.append(random_string(value_size));
+    string key = random_string(key_size);
+    (*out_omap)[key]= omap_val;
+  }
+  return 0;
+}
+
+int OmapBench::generate_non_uniform_omap(const int omap_entries,
+    const int key_size, const int value_size,
+    std::map<std::string,bufferlist> * out_omap) {
+  bufferlist bl;
+
+  int num_entries = rand() % omap_entries + 1;
+  int key_len = rand() % key_size +1;
+  int val_len = rand() % value_size +1;
+
+  //setup omap
+  for (int i = 0; i < num_entries; i++) {
+    bufferlist omap_val;
+    omap_val.append(random_string(val_len));
+    string key = random_string(key_len);
+    (*out_omap)[key] = omap_val;
+  }
+  return 0;
+}
+
+int OmapBench::generate_small_non_random_omap(const int omap_entries,
+    const int key_size, const int value_size,
+    std::map<std::string,bufferlist> * out_omap) {
+  bufferlist bl;
+  stringstream key;
+
+  //setup omap
+  for (int i = 0; i < omap_entries; i++) {
+    bufferlist omap_val;
+    omap_val.append("Value ");
+    omap_val.append(i);
+    key << "Key " << i;
+    (*out_omap)[key.str()]= omap_val;
+  }
+  return 0;
+}
+
+//tests
+int OmapBench::test_write_objects_in_parallel(omap_generator_t omap_gen) {
+  comp = NULL;
+  AioWriter *this_aio_writer;
+
+  Mutex::Locker l(thread_is_free_lock);
+  for (int i = 0; i < objects; i++) {
+    assert(busythreads_count <= threads);
+    //wait for a writer to be free
+    if (busythreads_count == threads) {
+      int err = thread_is_free.Wait(thread_is_free_lock);
+      assert(busythreads_count < threads);
+      if (err < 0) {
+	return err;
+      }
+    }
+
+    //set up the write
+    this_aio_writer = new AioWriter(this);
+    this_aio_writer->set_aioc(NULL,safe);
+
+    //perform the write
+    busythreads_count++;
+    int err = omap_gen(entries_per_omap, key_size, value_size,
+	& this_aio_writer->get_omap());
+    if (err < 0) {
+      return err;
+    }
+    err = OmapBench::write_omap_asynchronously(this_aio_writer,
+	(this_aio_writer->get_omap()));
+
+
+    if (err < 0) {
+      return err;
+    }
+  }
+  while(busythreads_count > 0) {
+    thread_is_free.Wait(thread_is_free_lock);
+  }
+
+  return 0;
 }
 
 /**

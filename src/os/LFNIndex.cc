@@ -29,8 +29,8 @@
 #include "common/debug.h"
 #include "include/buffer.h"
 #include "common/ceph_crypto.h"
-
 #include "include/compat.h"
+#include "chain_xattr.h"
 
 #include "LFNIndex.h"
 using ceph::crypto::SHA1;
@@ -47,73 +47,96 @@ const string LFNIndex::FILENAME_COOKIE = "long";
 const int LFNIndex::FILENAME_PREFIX_LEN =  FILENAME_SHORT_LEN - FILENAME_HASH_LEN - 
 								FILENAME_COOKIE.size() - 
 								FILENAME_EXTRA;
-
-int do_getxattr(const char *fn, const char *name, void *val, size_t size);
-int do_setxattr(const char *fn, const char *name, const void *val, size_t size);
-int do_removexattr(const char *fn, const char *name);
+void LFNIndex::maybe_inject_failure()
+{
+  if (error_injection_enabled) {
+    if (current_failure > last_failure &&
+	(((double)(rand() % 10000))/((double)(10000))
+	 < error_injection_probability)) {
+      last_failure = current_failure;
+      current_failure = 0;
+      throw RetryException();
+    }
+    ++current_failure;
+  }
+}
 
 /* Public methods */
 
-void LFNIndex::set_ref(std::tr1::shared_ptr<CollectionIndex> ref) {
+void LFNIndex::set_ref(std::tr1::shared_ptr<CollectionIndex> ref)
+{
   self_ref = ref;
 }
 
-int LFNIndex::init() {
+int LFNIndex::init()
+{
   return _init();
 }
 
-int LFNIndex::created(const hobject_t &hoid, const char *path) {
+int LFNIndex::created(const hobject_t &hoid, const char *path)
+{
+  WRAP_RETRY(
   vector<string> path_comp;
   string short_name;
-  int r;
   r = decompose_full_path(path, &path_comp, 0, &short_name);
   if (r < 0)
-    return r;
+    goto out;
   r = lfn_created(path_comp, hoid, short_name);
   if (r < 0)
-    return r;
-  return _created(path_comp, hoid, short_name);
+    goto out;
+  r = _created(path_comp, hoid, short_name);
+  if (r < 0)
+    goto out;
+    );
 }
 
-int LFNIndex::unlink(const hobject_t &hoid) {
+int LFNIndex::unlink(const hobject_t &hoid)
+{
+  WRAP_RETRY(
   vector<string> path;
   string short_name;
-  int r;
   r = _lookup(hoid, &path, &short_name, NULL);
-  if (r < 0)
-    return r;
+  if (r < 0) {
+    goto out;
+  }
   r = _remove(path, hoid, short_name);
-  if (r < 0)
-    return r;
-  return 0;
+  if (r < 0) {
+    goto out;
+  }
+  );
 }
 
 int LFNIndex::lookup(const hobject_t &hoid,
 		     IndexedPath *out_path,
 		     int *exist) {
+  WRAP_RETRY(
   vector<string> path;
   string short_name;
-  int r;
   r = _lookup(hoid, &path, &short_name, exist);
   if (r < 0)
-    return r;
+    goto out;
   string full_path = get_full_path(path, short_name);
   struct stat buf;
+  maybe_inject_failure();
   r = ::stat(full_path.c_str(), &buf);
+  maybe_inject_failure();
   if (r < 0) {
     if (errno == ENOENT) {
       *exist = 0;
     } else {
-      return -errno;
+      r = -errno;
+      goto out;
     }
   } else {
     *exist = 1;
   }
   *out_path = IndexedPath(new Path(full_path, self_ref));
-  return 0;
+  r = 0;
+  );
 }
 
-int LFNIndex::collection_list(vector<hobject_t> *ls) {
+int LFNIndex::collection_list(vector<hobject_t> *ls)
+{
   return _collection_list(ls);
 }
 
@@ -123,18 +146,23 @@ int LFNIndex::collection_list_partial(const hobject_t &start,
 				      int max_count,
 				      snapid_t seq,
 				      vector<hobject_t> *ls,
-				      hobject_t *next) {
+				      hobject_t *next)
+{
   return _collection_list_partial(start, min_count, max_count, seq, ls, next);
 }
 
 /* Derived class utility methods */
 
-int LFNIndex::fsync_dir(const vector<string> &path) {
+int LFNIndex::fsync_dir(const vector<string> &path)
+{
+  maybe_inject_failure();
   int fd = ::open(get_full_path_subdir(path).c_str(), O_RDONLY);
   if (fd < 0)
     return -errno;
+  maybe_inject_failure();
   int r = ::fsync(fd);
   TEMP_FAILURE_RETRY(::close(fd));
+  maybe_inject_failure();
   if (r < 0)
     return -errno;
   else
@@ -148,10 +176,13 @@ int LFNIndex::link_object(const vector<string> &from,
   int r;
   string from_path = get_full_path(from, from_short_name);
   string to_path;
+  maybe_inject_failure();
   r = lfn_get_name(to, hoid, 0, &to_path, 0);
   if (r < 0)
     return r;
+  maybe_inject_failure();
   r = ::link(from_path.c_str(), to_path.c_str());
+  maybe_inject_failure();
   if (r < 0)
     return -errno;
   else
@@ -166,7 +197,9 @@ int LFNIndex::remove_objects(const vector<string> &dir,
        to_clean != to_remove.end();
        ++to_clean) {
     if (!lfn_is_hashed_filename(to_clean->first)) {
+      maybe_inject_failure();
       int r = ::unlink(get_full_path(dir, to_clean->first).c_str());
+      maybe_inject_failure();
       if (r < 0)
 	return -errno;
       continue;
@@ -193,23 +226,27 @@ int LFNIndex::remove_objects(const vector<string> &dir,
       if (candidate == chain.rend() || *i > candidate->first) {
 	string remove_path_name = 
 	  get_full_path(dir, lfn_get_short_name(to_clean->second, *i)); 
+	maybe_inject_failure();
 	int r = ::unlink(remove_path_name.c_str());
+	maybe_inject_failure();
 	if (r < 0)
 	  return -errno;
 	continue;
       }
       string from = get_full_path(dir, candidate->second.first);
       string to = get_full_path(dir, lfn_get_short_name(candidate->second.second, *i));
+      maybe_inject_failure();
       int r = ::rename(from.c_str(), to.c_str());
+      maybe_inject_failure();
       if (r < 0)
 	return -errno;
       remaining->erase(candidate->second.first);
       remaining->insert(pair<string, hobject_t>(
 			  lfn_get_short_name(candidate->second.second, *i),
 					     candidate->second.second));
-      candidate++;
+      ++candidate;
     }
-    if (holes.size() > 0)
+    if (!holes.empty())
       clean_chains.insert(lfn_get_short_name(to_clean->second, 0));
   }
   return 0;
@@ -230,10 +267,13 @@ int LFNIndex::move_objects(const vector<string> &from,
     r = lfn_get_name(to, i->second, &to_name, &to_path, 0);
     if (r < 0)
       return r;
+    maybe_inject_failure();
     r = ::link(from_path.c_str(), to_path.c_str());
     if (r < 0 && errno != EEXIST)
       return -errno;
+    maybe_inject_failure();
     r = lfn_created(to, i->second, to_name);
+    maybe_inject_failure();
     if (r < 0)
       return r;
   }
@@ -243,7 +283,9 @@ int LFNIndex::move_objects(const vector<string> &from,
   for (map<string,hobject_t>::iterator i = to_move.begin();
        i != to_move.end();
        ++i) {
+    maybe_inject_failure();
     r = ::unlink(get_full_path(from, i->first).c_str());
+    maybe_inject_failure();
     if (r < 0)
       return -errno;
   }
@@ -254,7 +296,9 @@ int LFNIndex::remove_object(const vector<string> &from,
 			    const hobject_t &hoid) {
   string short_name;
   int r, exist;
+  maybe_inject_failure();
   r = get_mangled_name(from, hoid, &short_name, &exist);
+  maybe_inject_failure();
   if (r < 0)
     return r;
   return lfn_unlink(from, hoid, short_name);
@@ -266,13 +310,60 @@ int LFNIndex::get_mangled_name(const vector<string> &from,
   return lfn_get_name(from, hoid, mangled_name, 0, exists);
 }
 
+int LFNIndex::move_subdir(
+  LFNIndex &from,
+  LFNIndex &dest,
+  const vector<string> &path,
+  string dir
+  ) {
+  vector<string> sub_path(path.begin(), path.end());
+  sub_path.push_back(dir);
+  string from_path(from.get_full_path_subdir(sub_path));
+  string to_path(dest.get_full_path_subdir(sub_path));
+  int r = ::rename(from_path.c_str(), to_path.c_str());
+  if (r < 0)
+    return -errno;
+  return 0;
+}
+
+int LFNIndex::move_object(
+  LFNIndex &from,
+  LFNIndex &dest,
+  const vector<string> &path,
+  const pair<string, hobject_t> &obj
+  ) {
+  string from_path(from.get_full_path(path, obj.first));
+  string to_path;
+  string to_name;
+  int exists;
+  int r = dest.lfn_get_name(path, obj.second, &to_name, &to_path, &exists);
+  if (r < 0)
+    return r;
+  if (!exists) {
+    r = ::link(from_path.c_str(), to_path.c_str());
+    if (r < 0)
+      return r;
+  }
+  r = dest.lfn_created(path, obj.second, to_name);
+  if (r < 0)
+    return r;
+  r = dest.fsync_dir(path);
+  if (r < 0)
+    return r;
+  r = from.remove_object(path, obj.second);
+  if (r < 0)
+    return r;
+  return from.fsync_dir(path);
+}
+
+
 static int get_hobject_from_oinfo(const char *dir, const char *file, 
 				  hobject_t *o) {
   char path[PATH_MAX];
   bufferptr bp(PATH_MAX);
   snprintf(path, sizeof(path), "%s/%s", dir, file);
   // Hack, user.ceph._ is the attribute used to store the object info
-  int r = do_getxattr(path, "user.ceph._", bp.c_str(), bp.length());
+  int r = chain_getxattr(path, "user.ceph._", bp.c_str(), bp.length());
   if (r < 0)
     return r;
   bufferlist bl;
@@ -287,7 +378,7 @@ int LFNIndex::list_objects(const vector<string> &to_list, int max_objs,
 			   long *handle, map<string, hobject_t> *out) {
   string to_list_path = get_full_path_subdir(to_list);
   DIR *dir = ::opendir(to_list_path.c_str());
-  char buf[PATH_MAX];
+  char buf[offsetof(struct dirent, d_name) + PATH_MAX + 1];
   int r;
   if (!dir) {
     return -errno;
@@ -347,7 +438,7 @@ int LFNIndex::list_subdirs(const vector<string> &to_list,
 				  set<string> *out) {
   string to_list_path = get_full_path_subdir(to_list);
   DIR *dir = ::opendir(to_list_path.c_str());
-  char buf[PATH_MAX];
+  char buf[offsetof(struct dirent, d_name) + PATH_MAX + 1];
   if (!dir)
     return -errno;
 
@@ -368,23 +459,30 @@ int LFNIndex::list_subdirs(const vector<string> &to_list,
   return 0;
 }
 
-int LFNIndex::create_path(const vector<string> &to_create) {
+int LFNIndex::create_path(const vector<string> &to_create)
+{
+  maybe_inject_failure();
   int r = ::mkdir(get_full_path_subdir(to_create).c_str(), 0777);
+  maybe_inject_failure();
   if (r < 0)
     return -errno;
   else
     return 0;
 }
 
-int LFNIndex::remove_path(const vector<string> &to_remove) {
+int LFNIndex::remove_path(const vector<string> &to_remove)
+{
+  maybe_inject_failure();
   int r = ::rmdir(get_full_path_subdir(to_remove).c_str());
+  maybe_inject_failure();
   if (r < 0)
     return -errno;
   else
     return 0;
 }
 
-int LFNIndex::path_exists(const vector<string> &to_check, int *exists) {
+int LFNIndex::path_exists(const vector<string> &to_check, int *exists)
+{
   string full_path = get_full_path_subdir(to_check);
   struct stat buf;
   if (::stat(full_path.c_str(), &buf)) {
@@ -405,7 +503,8 @@ int LFNIndex::add_attr_path(const vector<string> &path,
 			    const string &attr_name, 
 			    bufferlist &attr_value) {
   string full_path = get_full_path_subdir(path);
-  return do_setxattr(full_path.c_str(), mangle_attr_name(attr_name).c_str(),
+  maybe_inject_failure();
+  return chain_setxattr(full_path.c_str(), mangle_attr_name(attr_name).c_str(),
 		     reinterpret_cast<void *>(attr_value.c_str()),
 		     attr_value.length());
 }
@@ -417,7 +516,7 @@ int LFNIndex::get_attr_path(const vector<string> &path,
   size_t size = 1024; // Initial
   while (1) {
     bufferptr buf(size);
-    int r = do_getxattr(full_path.c_str(), mangle_attr_name(attr_name).c_str(),
+    int r = chain_getxattr(full_path.c_str(), mangle_attr_name(attr_name).c_str(),
 			 reinterpret_cast<void *>(buf.c_str()),
 			 size);
     if (r > 0) {
@@ -440,10 +539,12 @@ int LFNIndex::remove_attr_path(const vector<string> &path,
 			       const string &attr_name) {
   string full_path = get_full_path_subdir(path);
   string mangled_attr_name = mangle_attr_name(attr_name);
-  return do_removexattr(full_path.c_str(), mangled_attr_name.c_str());
+  maybe_inject_failure();
+  return chain_removexattr(full_path.c_str(), mangled_attr_name.c_str());
 }
   
-string LFNIndex::lfn_generate_object_name_keyless(const hobject_t &hoid) {
+string LFNIndex::lfn_generate_object_name_keyless(const hobject_t &hoid)
+{
   char s[FILENAME_MAX_LEN];
   char *end = s + sizeof(s);
   char *t = s;
@@ -483,7 +584,8 @@ string LFNIndex::lfn_generate_object_name_keyless(const hobject_t &hoid) {
 
 static void append_escaped(string::const_iterator begin,
 			   string::const_iterator end, 
-			   string *out) {
+			   string *out)
+{
   for (string::const_iterator i = begin; i != end; ++i) {
     if (*i == '\\') {
       out->append("\\\\");
@@ -491,13 +593,16 @@ static void append_escaped(string::const_iterator begin,
       out->append("\\s");
     } else if (*i == '_') {
       out->append("\\u");
+    } else if (*i == '\0') {
+      out->append("\\n");
     } else {
       out->append(i, i+1);
     }
   }
 }
 
-string LFNIndex::lfn_generate_object_name(const hobject_t &hoid) {
+string LFNIndex::lfn_generate_object_name(const hobject_t &hoid)
+{
   if (index_version == HASH_INDEX_TAG)
     return lfn_generate_object_name_keyless(hoid);
   if (index_version == HASH_INDEX_TAG_2)
@@ -544,7 +649,8 @@ string LFNIndex::lfn_generate_object_name(const hobject_t &hoid) {
   return full_name;
 }
 
-string LFNIndex::lfn_generate_object_name_poolless(const hobject_t &hoid) {
+string LFNIndex::lfn_generate_object_name_poolless(const hobject_t &hoid)
+{
   if (index_version == HASH_INDEX_TAG)
     return lfn_generate_object_name_keyless(hoid);
 
@@ -579,7 +685,8 @@ string LFNIndex::lfn_generate_object_name_poolless(const hobject_t &hoid) {
 int LFNIndex::lfn_get_name(const vector<string> &path, 
 			   const hobject_t &hoid,
 			   string *mangled_name, string *out_path,
-			   int *exists) {
+			   int *exists)
+{
   string subdir_path = get_full_path_subdir(path);
   string full_name = lfn_generate_object_name(hoid);
   int r;
@@ -592,6 +699,7 @@ int LFNIndex::lfn_get_name(const vector<string> &path,
     if (exists) {
       struct stat buf;
       string full_path = get_full_path(path, full_name);
+      maybe_inject_failure();
       r = ::stat(full_path.c_str(), &buf);
       if (r < 0) {
 	if (errno == ENOENT)
@@ -612,13 +720,15 @@ int LFNIndex::lfn_get_name(const vector<string> &path,
   for ( ; ; ++i) {
     candidate = lfn_get_short_name(hoid, i);
     candidate_path = get_full_path(path, candidate);
-    r = do_getxattr(candidate_path.c_str(), get_lfn_attr().c_str(), buf, sizeof(buf));
+    r = chain_getxattr(candidate_path.c_str(), get_lfn_attr().c_str(), buf, sizeof(buf));
     if (r < 0) {
       if (errno != ENODATA && errno != ENOENT)
 	return -errno;
       if (errno == ENODATA) {
 	// Left over from incomplete transaction, it'll be replayed
+	maybe_inject_failure();
 	r = ::unlink(candidate_path.c_str());
+	maybe_inject_failure();
 	if (r < 0)
 	  return -errno;
       }
@@ -648,21 +758,26 @@ int LFNIndex::lfn_get_name(const vector<string> &path,
 
 int LFNIndex::lfn_created(const vector<string> &path,
 			  const hobject_t &hoid,
-			  const string &mangled_name) {
+			  const string &mangled_name)
+{
   if (!lfn_is_hashed_filename(mangled_name))
     return 0;
   string full_path = get_full_path(path, mangled_name);
   string full_name = lfn_generate_object_name(hoid);
-  return do_setxattr(full_path.c_str(), get_lfn_attr().c_str(), 
+  maybe_inject_failure();
+  return chain_setxattr(full_path.c_str(), get_lfn_attr().c_str(), 
 		     full_name.c_str(), full_name.size());
 }
 
 int LFNIndex::lfn_unlink(const vector<string> &path,
 			 const hobject_t &hoid,
-			 const string &mangled_name) {
+			 const string &mangled_name)
+{
   if (!lfn_is_hashed_filename(mangled_name)) {
     string full_path = get_full_path(path, mangled_name);
+    maybe_inject_failure();
     int r = ::unlink(full_path.c_str());
+    maybe_inject_failure();
     if (r < 0)
       return -errno;
     return 0;
@@ -693,7 +808,9 @@ int LFNIndex::lfn_unlink(const vector<string> &path,
   }
   if (i == removed_index + 1) {
     string full_path = get_full_path(path, mangled_name);
+    maybe_inject_failure();
     int r = ::unlink(full_path.c_str());
+    maybe_inject_failure();
     if (r < 0)
       return -errno;
     else
@@ -701,7 +818,9 @@ int LFNIndex::lfn_unlink(const vector<string> &path,
   } else {
     string rename_to = get_full_path(path, mangled_name);
     string rename_from = get_full_path(path, lfn_get_short_name(hoid, i - 1));
+    maybe_inject_failure();
     int r = ::rename(rename_from.c_str(), rename_to.c_str());
+    maybe_inject_failure();
     if (r < 0)
       return -errno;
     else
@@ -711,14 +830,15 @@ int LFNIndex::lfn_unlink(const vector<string> &path,
 
 int LFNIndex::lfn_translate(const vector<string> &path,
 			    const string &short_name,
-			    hobject_t *out) {
+			    hobject_t *out)
+{
   if (!lfn_is_hashed_filename(short_name)) {
     return lfn_parse_object_name(short_name, out);
   }
   // Get lfn_attr
   string full_path = get_full_path(path, short_name);
   char attr[PATH_MAX];
-  int r = do_getxattr(full_path.c_str(), get_lfn_attr().c_str(), attr, sizeof(attr) - 1);
+  int r = chain_getxattr(full_path.c_str(), get_lfn_attr().c_str(), attr, sizeof(attr) - 1);
   if (r < 0)
     return -errno;
   if (r < (int)sizeof(attr))
@@ -728,11 +848,13 @@ int LFNIndex::lfn_translate(const vector<string> &path,
   return lfn_parse_object_name(long_name, out);
 }
 
-bool LFNIndex::lfn_is_object(const string &short_name) {
+bool LFNIndex::lfn_is_object(const string &short_name)
+{
   return lfn_is_hashed_filename(short_name) || !lfn_is_subdir(short_name, 0);
 }
 
-bool LFNIndex::lfn_is_subdir(const string &name, string *demangled) {
+bool LFNIndex::lfn_is_subdir(const string &name, string *demangled)
+{
   if (name.substr(0, SUBDIR_PREFIX.size()) == SUBDIR_PREFIX) {
     if (demangled)
       *demangled = demangle_path_component(name);
@@ -791,12 +913,12 @@ static int parse_object(const char *s, hobject_t& o)
   return 0;
 }
 
-bool LFNIndex::lfn_parse_object_name_keyless(const string &long_name, hobject_t *out) {
+bool LFNIndex::lfn_parse_object_name_keyless(const string &long_name, hobject_t *out)
+{
   bool r = parse_object(long_name.c_str(), *out);
   int64_t pool = -1;
   pg_t pg;
-  snapid_t snap;
-  if (coll().is_pg(pg, snap))
+  if (coll().is_pg_prefix(pg))
     pool = (int64_t)pg.pool();
   out->pool = pool;
   if (!r) return r;
@@ -814,6 +936,8 @@ static bool append_unescaped(string::const_iterator begin,
 	out->append("\\");
       else if (*i == 's')
 	out->append("/");
+      else if (*i == 'n')
+	(*out) += '\0';
       else if (*i == 'u')
 	out->append("_");
       else
@@ -885,15 +1009,15 @@ bool LFNIndex::lfn_parse_object_name_poolless(const string &long_name,
 
   int64_t pool = -1;
   pg_t pg;
-  snapid_t pg_snap;
-  if (coll().is_pg(pg, pg_snap))
+  if (coll().is_pg_prefix(pg))
     pool = (int64_t)pg.pool();
-  (*out) = hobject_t(name, key, snap, hash, pool);
+  (*out) = hobject_t(name, key, snap, hash, pool, "");
   return true;
 }
 
 
-bool LFNIndex::lfn_parse_object_name(const string &long_name, hobject_t *out) {
+bool LFNIndex::lfn_parse_object_name(const string &long_name, hobject_t *out)
+{
   string name;
   string key;
   string ns;
@@ -974,11 +1098,12 @@ bool LFNIndex::lfn_parse_object_name(const string &long_name, hobject_t *out) {
   else
     pool = strtoull(pstring.c_str(), NULL, 16);
 
-  (*out) = hobject_t(name, key, snap, hash, (int64_t)pool);
+  (*out) = hobject_t(name, key, snap, hash, (int64_t)pool, ns);
   return true;
 }
 
-bool LFNIndex::lfn_is_hashed_filename(const string &name) {
+bool LFNIndex::lfn_is_hashed_filename(const string &name)
+{
   if (name.size() < (unsigned)FILENAME_SHORT_LEN) {
     return 0;
   }
@@ -990,7 +1115,8 @@ bool LFNIndex::lfn_is_hashed_filename(const string &name) {
   }
 }
 
-bool LFNIndex::lfn_must_hash(const string &long_name) {
+bool LFNIndex::lfn_must_hash(const string &long_name)
+{
   return (int)long_name.size() >= FILENAME_SHORT_LEN;
 }
 
@@ -1036,16 +1162,16 @@ void LFNIndex::build_filename(const char *old_filename, int i, char *filename, i
 
   hash_filename(old_filename, hash, sizeof(hash));
   int ofs = FILENAME_PREFIX_LEN;
-  int suffix_len;
   while (1) {
-    suffix_len = sprintf(filename + ofs, "_%s_%d_%s", hash, i, FILENAME_COOKIE.c_str());
+    int suffix_len = sprintf(filename + ofs, "_%s_%d_%s", hash, i, FILENAME_COOKIE.c_str());
     if (ofs + suffix_len <= FILENAME_SHORT_LEN || !ofs)
       break;
     ofs--;
   }
 }
 
-string LFNIndex::lfn_get_short_name(const hobject_t &hoid, int i) {
+string LFNIndex::lfn_get_short_name(const hobject_t &hoid, int i)
+{
   string long_name = lfn_generate_object_name(hoid);
   assert(lfn_must_hash(long_name));
   char buf[FILENAME_SHORT_LEN + 4];
@@ -1053,11 +1179,13 @@ string LFNIndex::lfn_get_short_name(const hobject_t &hoid, int i) {
   return string(buf);
 }
 
-const string &LFNIndex::get_base_path() {
+const string &LFNIndex::get_base_path()
+{
   return base_path;
 }
 
-string LFNIndex::get_full_path_subdir(const vector<string> &rel) {
+string LFNIndex::get_full_path_subdir(const vector<string> &rel)
+{
   string retval = get_base_path();
   for (vector<string>::const_iterator i = rel.begin();
        i != rel.end();
@@ -1068,20 +1196,24 @@ string LFNIndex::get_full_path_subdir(const vector<string> &rel) {
   return retval;
 }
 
-string LFNIndex::get_full_path(const vector<string> &rel, const string &name) {
+string LFNIndex::get_full_path(const vector<string> &rel, const string &name)
+{
   return get_full_path_subdir(rel) + "/" + name;
 }
 
-string LFNIndex::mangle_path_component(const string &component) {
+string LFNIndex::mangle_path_component(const string &component)
+{
   return SUBDIR_PREFIX + component;
 }
 
-string LFNIndex::demangle_path_component(const string &component) {
+string LFNIndex::demangle_path_component(const string &component)
+{
   return component.substr(SUBDIR_PREFIX.size(), component.size() - SUBDIR_PREFIX.size());
 }
 
 int LFNIndex::decompose_full_path(const char *in, vector<string> *out,
-				  hobject_t *hoid, string *shortname) {
+				  hobject_t *hoid, string *shortname)
+{
   const char *beginning = in + get_base_path().size();
   const char *end = beginning;
   while (1) {
@@ -1104,6 +1236,7 @@ int LFNIndex::decompose_full_path(const char *in, vector<string> *out,
   return 0;
 }
 
-string LFNIndex::mangle_attr_name(const string &attr) {
+string LFNIndex::mangle_attr_name(const string &attr)
+{
   return PHASH_ATTR_PREFIX + attr;
 }

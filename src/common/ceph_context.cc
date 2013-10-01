@@ -22,7 +22,11 @@
 #include "common/debug.h"
 #include "common/HeartbeatMap.h"
 #include "common/errno.h"
+#include "common/lockdep.h"
+#include "common/Formatter.h"
 #include "log/Log.h"
+#include "auth/Crypto.h"
+#include "include/str_list.h"
 
 #include <iostream>
 #include <pthread.h>
@@ -48,19 +52,19 @@ public:
   {
     while (1) {
       if (_cct->_conf->heartbeat_interval) {
-	struct timespec timeout;
-	clock_gettime(CLOCK_REALTIME, &timeout);
-	timeout.tv_sec += _cct->_conf->heartbeat_interval;
-	sem_timedwait(&_sem, &timeout);
+        struct timespec timeout;
+        clock_gettime(CLOCK_REALTIME, &timeout);
+        timeout.tv_sec += _cct->_conf->heartbeat_interval;
+        sem_timedwait(&_sem, &timeout);
       } else {
-	sem_wait(&_sem);
+        sem_wait(&_sem);
       }
       if (_exit_thread) {
-	break;
+        break;
       }
       if (_reopen_logs) {
-	_cct->_log->reopen_log_file();
-	_reopen_logs = false;
+        _cct->_log->reopen_log_file();
+        _reopen_logs = false;
       }
       _cct->_heartbeat_map->check_touch_file();
     }
@@ -115,7 +119,7 @@ public:
   }
 
   void handle_conf_change(const md_config_t *conf,
-			  const std::set <std::string> &changed) {
+                          const std::set <std::string> &changed) {
     // stderr
     if (changed.count("log_to_stderr") || changed.count("err_to_stderr")) {
       int l = conf->log_to_stderr ? 99 : (conf->err_to_stderr ? -1 : -2);
@@ -139,7 +143,7 @@ public:
     }
 
     if (changed.count("log_max_recent")) {
-      log->set_max_new(conf->log_max_recent);
+      log->set_max_recent(conf->log_max_recent);
     }
   }
 };
@@ -153,65 +157,96 @@ class CephContextHook : public AdminSocketHook {
 public:
   CephContextHook(CephContext *cct) : m_cct(cct) {}
 
-  bool call(std::string command, std::string args, bufferlist& out) {
-    m_cct->do_command(command, args, &out);
+  bool call(std::string command, cmdmap_t& cmdmap, std::string format,
+	    bufferlist& out) {
+    m_cct->do_command(command, cmdmap, format, &out);
     return true;
   }
 };
 
-void CephContext::do_command(std::string command, std::string args, bufferlist *out)
+void CephContext::do_command(std::string command, cmdmap_t& cmdmap,
+			     std::string format, bufferlist *out)
 {
-  lgeneric_dout(this, 1) << "do_command '" << command << "' '" << args << "'" << dendl;
-  if (command == "perfcounters_dump" || command == "1" ||
-      command == "perf dump") {
-    _perf_counters_collection->write_json_to_buf(*out, false);
-  }
-  else if (command == "perfcounters_schema" || command == "2" ||
-	   command == "perf schema") {
-    _perf_counters_collection->write_json_to_buf(*out, true);
-  }
-  else if (command == "config show") {
-    ostringstream ss;
-    _conf->show_config(ss);
-    out->append(ss.str());
-  }
-  else if (command == "config set ") {
-    std::string var = args;
-    size_t pos = var.find(' ');
-    if (pos == string::npos) {
-      out->append("set_config syntax is 'set_config <var> <value>'");
-    } else {
-      std::string val = var.substr(pos+1);
-      var.resize(pos);
-      std::vector<const char*> args;
-      int r = _conf->set_val(var.c_str(), val.c_str());
-      ostringstream ss;
-      if (r < 0) {
-	ss << "error setting '" << var << "' to '" << val << "': " << cpp_strerror(r);
-      } else {
-	_conf->apply_changes(&ss);
-      }
-      out->append(ss.str());
+  Formatter *f = new_formatter(format);
+  stringstream ss;
+  for (cmdmap_t::iterator it = cmdmap.begin(); it != cmdmap.end(); ++it) {
+    if (it->first != "prefix") {
+      ss << it->first  << ":" << cmd_vartype_stringify(it->second) << " ";
     }
   }
-  else if (command == "log flush") {
-    _log->flush();
+  lgeneric_dout(this, 1) << "do_command '" << command << "' '"
+			 << ss.str() << dendl;
+  if (command == "perfcounters_dump" || command == "1" ||
+      command == "perf dump") {
+    _perf_counters_collection->dump_formatted(f, false);
   }
-  else if (command == "log dump") {
-    _log->dump_recent();
-  }
-  else if (command == "log reopen") {
-    _log->reopen_log_file();
+  else if (command == "perfcounters_schema" || command == "2" ||
+    command == "perf schema") {
+    _perf_counters_collection->dump_formatted(f, true);
   }
   else {
-    assert(0 == "registered under wrong command?");    
+    f->open_object_section(command.c_str());
+    if (command == "config show") {
+      _conf->show_config(f);
+    }
+    else if (command == "config set") {
+      std::string var;
+      std::vector<std::string> val;
+
+      if (!(cmd_getval(this, cmdmap, "var", var)) ||
+          !(cmd_getval(this, cmdmap, "val", val))) {
+        f->dump_string("error", "syntax error: 'config set <var> <value>'");
+      } else {
+	// val may be multiple words
+	string valstr = str_join(val, " ");
+        int r = _conf->set_val(var.c_str(), valstr.c_str());
+        if (r < 0) {
+          f->dump_stream("error") << "error setting '" << var << "' to '" << valstr << "': " << cpp_strerror(r);
+        } else {
+          ostringstream ss;
+          _conf->apply_changes(&ss);
+          f->dump_string("success", ss.str());
+        }
+      }
+    } else if (command == "config get") {
+      std::string var;
+      if (!cmd_getval(this, cmdmap, "var", var)) {
+	f->dump_string("error", "syntax error: 'config get <var>'");
+      } else {
+	char buf[4096];
+	memset(buf, 0, sizeof(buf));
+	char *tmp = buf;
+	int r = _conf->get_val(var.c_str(), &tmp, sizeof(buf));
+	if (r < 0) {
+	    f->dump_stream("error") << "error getting '" << var << "': " << cpp_strerror(r);
+	} else {
+	    f->dump_string(var.c_str(), buf);
+	}
+      }
+    } else if (command == "log flush") {
+      _log->flush();
+    }
+    else if (command == "log dump") {
+      _log->dump_recent();
+    }
+    else if (command == "log reopen") {
+      _log->reopen_log_file();
+    }
+    else {
+      assert(0 == "registered under wrong command?");    
+    }
+    f->close_section();
   }
-  lgeneric_dout(this, 1) << "do_command '" << command << "' '" << args << "' result is " << out->length() << " bytes" << dendl;
+  f->flush(*out);
+  delete f;
+  lgeneric_dout(this, 1) << "do_command '" << command << "' '" << ss.str()
+		         << "result is " << out->length() << " bytes" << dendl;
 };
 
 
 CephContext::CephContext(uint32_t module_type_)
-  : _conf(new md_config_t()),
+  : nref(1),
+    _conf(new md_config_t()),
     _log(NULL),
     _module_type(module_type_),
     _service_thread(NULL),
@@ -219,7 +254,9 @@ CephContext::CephContext(uint32_t module_type_)
     _admin_socket(NULL),
     _perf_counters_collection(NULL),
     _perf_counters_conf_obs(NULL),
-    _heartbeat_map(NULL)
+    _heartbeat_map(NULL),
+    _crypto_none(NULL),
+    _crypto_aes(NULL)
 {
   pthread_spin_init(&_service_thread_lock, PTHREAD_PROCESS_SHARED);
 
@@ -234,21 +271,29 @@ CephContext::CephContext(uint32_t module_type_)
   _heartbeat_map = new HeartbeatMap(this);
 
   _admin_hook = new CephContextHook(this);
-  _admin_socket->register_command("perfcounters_dump", _admin_hook, "");
-  _admin_socket->register_command("1", _admin_hook, "");
-  _admin_socket->register_command("perf dump", _admin_hook, "dump perfcounters value");
-  _admin_socket->register_command("perfcounters_schema", _admin_hook, "");
-  _admin_socket->register_command("2", _admin_hook, "");
-  _admin_socket->register_command("perf schema", _admin_hook, "dump perfcounters schema");
-  _admin_socket->register_command("config show", _admin_hook, "dump current config settings");
-  _admin_socket->register_command("config set", _admin_hook, "set_config <field> <val>: set a config settings");
-  _admin_socket->register_command("log flush", _admin_hook, "flush log entries to log file");
-  _admin_socket->register_command("log dump", _admin_hook, "dump recent log entries to log file");
-  _admin_socket->register_command("log reopen", _admin_hook, "reopen log file");
+  _admin_socket->register_command("perfcounters_dump", "perfcounters_dump", _admin_hook, "");
+  _admin_socket->register_command("1", "1", _admin_hook, "");
+  _admin_socket->register_command("perf dump", "perf dump", _admin_hook, "dump perfcounters value");
+  _admin_socket->register_command("perfcounters_schema", "perfcounters_schema", _admin_hook, "");
+  _admin_socket->register_command("2", "2", _admin_hook, "");
+  _admin_socket->register_command("perf schema", "perf schema", _admin_hook, "dump perfcounters schema");
+  _admin_socket->register_command("config show", "config show", _admin_hook, "dump current config settings");
+  _admin_socket->register_command("config set", "config set name=var,type=CephString name=val,type=CephString,n=N",  _admin_hook, "config set <field> <val> [<val> ...]: set a config variable");
+  _admin_socket->register_command("config get", "config get name=var,type=CephString", _admin_hook, "config get <field>: get the config value");
+  _admin_socket->register_command("log flush", "log flush", _admin_hook, "flush log entries to log file");
+  _admin_socket->register_command("log dump", "log dump", _admin_hook, "dump recent log entries to log file");
+  _admin_socket->register_command("log reopen", "log reopen", _admin_hook, "reopen log file");
+
+  _crypto_none = new CryptoNone;
+  _crypto_aes = new CryptoAES;
 }
 
 CephContext::~CephContext()
 {
+  if (_conf->lockdep) {
+    lockdep_unregister_ceph_context(this);
+  }
+
   join_service_thread();
 
   _admin_socket->unregister_command("perfcounters_dump");
@@ -259,10 +304,12 @@ CephContext::~CephContext()
   _admin_socket->unregister_command("2");
   _admin_socket->unregister_command("config show");
   _admin_socket->unregister_command("config set");
+  _admin_socket->unregister_command("config get");
   _admin_socket->unregister_command("log flush");
   _admin_socket->unregister_command("log dump");
   _admin_socket->unregister_command("log reopen");
   delete _admin_hook;
+  delete _admin_socket;
 
   delete _heartbeat_map;
 
@@ -283,6 +330,8 @@ CephContext::~CephContext()
   delete _conf;
   pthread_spin_destroy(&_service_thread_lock);
 
+  delete _crypto_none;
+  delete _crypto_aes;
 }
 
 void CephContext::start_service_thread()
@@ -347,4 +396,16 @@ PerfCountersCollection *CephContext::get_perfcounters_collection()
 AdminSocket *CephContext::get_admin_socket()
 {
   return _admin_socket;
+}
+
+CryptoHandler *CephContext::get_crypto_handler(int type)
+{
+  switch (type) {
+  case CEPH_CRYPTO_NONE:
+    return _crypto_none;
+  case CEPH_CRYPTO_AES:
+    return _crypto_aes;
+  default:
+    return NULL;
+  }
 }

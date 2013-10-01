@@ -28,13 +28,13 @@ typename T::iterator rand_choose(T &cont) {
   int index = rand() % cont.size();
   typename T::iterator retval = cont.begin();
 
-  for (; index > 0; --index) retval++;
+  for (; index > 0; --index) ++retval;
   return retval;
 }
 
 string num_str(unsigned i) {
   char buf[100];
-  snprintf(buf, sizeof(buf), "%.10d", i);
+  snprintf(buf, sizeof(buf), "%.10u", i);
   return string(buf);
 }
 
@@ -125,7 +125,7 @@ public:
     to_get.insert(key);
     map<string, bufferlist> got;
     db->get_xattrs(hoid, to_get, &got);
-    if (got.size()) {
+    if (!got.empty()) {
       *value = string(got.begin()->second.c_str(),
 		      got.begin()->second.length());
       return 1;
@@ -145,7 +145,7 @@ public:
     to_get.insert(key);
     map<string, bufferlist> got;
     db->get_values(hoid, to_get, &got);
-    if (got.size()) {
+    if (!got.empty()) {
       *value = string(got.begin()->second.c_str(),
 		      got.begin()->second.length());
       return 1;
@@ -518,8 +518,8 @@ public:
     string strpath(path);
 
     cerr << "using path " << strpath << std::endl;;
-    LevelDBStore *store = new LevelDBStore(strpath);
-    assert(!store->init(cerr));
+    LevelDBStore *store = new LevelDBStore(g_ceph_context, strpath);
+    assert(!store->create_and_open(cerr));
 
     db.reset(new DBObjectMap(store));
     tester.db = db.get();

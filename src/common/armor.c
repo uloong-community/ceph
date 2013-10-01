@@ -24,9 +24,9 @@ static int decode_bits(char c)
 		return c - 'a' + 26;
 	if (c >= '0' && c <= '9')
 		return c - '0' + 52;
-	if (c == '+')
+	if (c == '+' || c == '-')
 		return 62;
-	if (c == '/')
+	if (c == '/' || c == '_')
 		return 63;
 	if (c == '=')
 		return 0; /* just non-negative, please */
@@ -45,7 +45,7 @@ static int set_str_val(char **pdst, const char *end, char c)
 	return 0;
 }
 
-int ceph_armor(char *dst, const char *dst_end, const char *src, const char *end)
+int ceph_armor_line_break(char *dst, const char *dst_end, const char *src, const char *end, int line_width)
 {
 	int olen = 0;
 	int line = 0;
@@ -57,14 +57,16 @@ int ceph_armor(char *dst, const char *dst_end, const char *src, const char *end)
 } while (0);
 
 	while (src < end) {
-		unsigned char a, b, c;
+		unsigned char a;
 
 		a = *src++;
 		SET_DST(encode_bits(a >> 2));
 		if (src < end) {
+			unsigned char b;
 			b = *src++;
 			SET_DST(encode_bits(((a & 3) << 4) | (b >> 4)));
 			if (src < end) {
+				unsigned char c;
 				c = *src++;
 				SET_DST(encode_bits(((b & 15) << 2) |
 								(c >> 6)));
@@ -80,13 +82,18 @@ int ceph_armor(char *dst, const char *dst_end, const char *src, const char *end)
 		}
 		olen += 4;
 		line += 4;
-		if (line == 64) {
+		if (line_width && line == line_width) {
 			line = 0;
 			SET_DST('\n');
 			olen++;
 		}
 	}
 	return olen;
+}
+
+int ceph_armor(char *dst, const char *dst_end, const char *src, const char *end)
+{
+	return ceph_armor_line_break(dst, dst_end, src, end, 0);
 }
 
 int ceph_unarmor(char *dst, const char *dst_end, const char *src, const char *end)

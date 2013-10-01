@@ -81,6 +81,7 @@
 #define CEPHX_GET_ROTATING_KEY          0x0400
 
 #define CEPHX_REQUEST_TYPE_MASK            0x0F00
+#define CEPHX_CRYPT_ERR			1
 
 #include "../Auth.h"
 #include "../RotatingKeyRing.h"
@@ -201,8 +202,9 @@ struct CephXChallengeBlob {
 };
 WRITE_CLASS_ENCODER(CephXChallengeBlob)
 
-void cephx_calc_client_server_challenge(CryptoKey& secret, uint64_t server_challenge, uint64_t client_challenge,
-				       uint64_t *key, std::string &error);
+void cephx_calc_client_server_challenge(CephContext *cct, 
+					CryptoKey& secret, uint64_t server_challenge, uint64_t client_challenge,
+					uint64_t *key, std::string &error);
 
 
 /*
@@ -219,10 +221,11 @@ struct CephXSessionAuthInfo {
 
 
 extern bool cephx_build_service_ticket_blob(CephContext *cct,
-		  CephXSessionAuthInfo& ticket_info, CephXTicketBlob& blob);
+					    CephXSessionAuthInfo& ticket_info, CephXTicketBlob& blob);
 
-extern void cephx_build_service_ticket_request(uint32_t keys,
-					 bufferlist& request);
+extern void cephx_build_service_ticket_request(CephContext *cct, 
+					       uint32_t keys,
+					       bufferlist& request);
 
 extern bool cephx_build_service_ticket_reply(CephContext *cct,
 					     CryptoKey& principal_secret,
@@ -273,10 +276,9 @@ private:
   CephContext *cct;
 public:
   uint64_t nonce;
-  CryptoKey session_key;
 
   CephXAuthorizer(CephContext *cct_)
-    : AuthAuthorizer(CEPH_AUTH_CEPHX), cct(cct_) {}
+    : AuthAuthorizer(CEPH_AUTH_CEPHX), cct(cct_), nonce(0) {}
 
   bool build_authorizer();
   bool verify_reply(bufferlist::iterator& reply);
@@ -425,13 +427,13 @@ extern bool cephx_verify_authorizer(CephContext *cct, KeyStore *keys,
 #define AUTH_ENC_MAGIC 0xff009cad8826aa55ull
 
 template <typename T>
-void decode_decrypt_enc_bl(T& t, CryptoKey key, bufferlist& bl_enc, 
+void decode_decrypt_enc_bl(CephContext *cct, T& t, CryptoKey key, bufferlist& bl_enc, 
 			   std::string &error)
 {
   uint64_t magic;
   bufferlist bl;
 
-  key.decrypt(bl_enc, bl, error);
+  key.decrypt(cct, bl_enc, bl, error);
   if (!error.empty())
     return;
 
@@ -450,7 +452,7 @@ void decode_decrypt_enc_bl(T& t, CryptoKey key, bufferlist& bl_enc,
 }
 
 template <typename T>
-void encode_encrypt_enc_bl(const T& t, const CryptoKey& key,
+void encode_encrypt_enc_bl(CephContext *cct, const T& t, const CryptoKey& key,
 			   bufferlist& out, std::string &error)
 {
   bufferlist bl;
@@ -460,27 +462,37 @@ void encode_encrypt_enc_bl(const T& t, const CryptoKey& key,
   ::encode(magic, bl);
   ::encode(t, bl);
 
-  key.encrypt(bl, out, error);
+  key.encrypt(cct, bl, out, error);
 }
 
 template <typename T>
-void decode_decrypt(T& t, const CryptoKey key,
+int decode_decrypt(CephContext *cct, T& t, const CryptoKey& key,
 		    bufferlist::iterator& iter, std::string &error)
 {
   bufferlist bl_enc;
-  ::decode(bl_enc, iter);
-  decode_decrypt_enc_bl(t, key, bl_enc, error);
+  try {
+    ::decode(bl_enc, iter);
+    decode_decrypt_enc_bl(cct, t, key, bl_enc, error);
+  }
+  catch (buffer::error &e) {
+    error = "error decoding block for decryption";
+  }
+  if (!error.empty())
+    return CEPHX_CRYPT_ERR;
+  return 0;
 }
 
 template <typename T>
-void encode_encrypt(const T& t, const CryptoKey& key,
+int encode_encrypt(CephContext *cct, const T& t, const CryptoKey& key,
 		    bufferlist& out, std::string &error)
 {
   bufferlist bl_enc;
-  encode_encrypt_enc_bl(t, key, bl_enc, error);
-  if (!error.empty())
-    return;
+  encode_encrypt_enc_bl(cct, t, key, bl_enc, error);
+  if (!error.empty()){
+    return CEPHX_CRYPT_ERR;
+  }
   ::encode(bl_enc, out);
+  return 0;
 }
 
 

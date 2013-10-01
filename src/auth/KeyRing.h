@@ -20,7 +20,6 @@
 #include "auth/Crypto.h"
 #include "auth/Auth.h"
 
-class md_config_t;
 
 class KeyRing : public KeyStore {
   map<EntityName, EntityAuth> keys;
@@ -30,7 +29,8 @@ class KeyRing : public KeyStore {
 public:
   /* Create a KeyRing from a Ceph context.
    * We will use the configuration stored inside the context. */
-  static int from_ceph_context(CephContext *cct, KeyRing **pkeyring);
+  int from_ceph_context(CephContext *cct);
+
   /* Create an empty KeyRing */
   static KeyRing *create_empty();
 
@@ -97,6 +97,7 @@ public:
   void decode(bufferlist::iterator& bl);
 
   void encode_plaintext(bufferlist& bl);
+  void encode_formatted(string label, Formatter *f, bufferlist& bl);
 };
 
 // don't use WRITE_CLASS_ENCODER macro because we don't have an encode

@@ -33,7 +33,6 @@ using namespace std;
 #endif // DARWIN
 
 #include <sys/types.h>
-#include <sys/stat.h>
 #include <fcntl.h>
 
 #define dout_subsys ceph_subsys_ms
@@ -79,8 +78,6 @@ int main(int argc, const char **argv, const char *envp[]) {
 
   global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
-
-  vec_to_argv(args, argc, argv);
 
   dout(0) << "i am mon " << args[0] << dendl;
 

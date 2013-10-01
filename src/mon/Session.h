@@ -19,8 +19,9 @@
 #include "msg/msg_types.h"
 
 #include "auth/AuthServiceHandler.h"
+#include "osd/OSDMap.h"
 
-#include "MonCaps.h"
+#include "MonCap.h"
 
 struct MonSession;
 
@@ -37,14 +38,15 @@ struct Subscription {
 };
 
 struct MonSession : public RefCountedObject {
-  Connection *con;
+  ConnectionRef con;
   entity_inst_t inst;
   utime_t until;
   utime_t time_established;
   bool closed;
   xlist<MonSession*>::item item;
   set<uint64_t> routed_request_tids;
-  MonCaps caps;
+  MonCap caps;
+  uint64_t auid;
   uint64_t global_id;
   uint64_t notified_global_id;
 
@@ -52,25 +54,30 @@ struct MonSession : public RefCountedObject {
 
   AuthServiceHandler *auth_handler;
 
-  Connection *proxy_con;
+  ConnectionRef proxy_con;
   uint64_t proxy_tid;
 
-  MonSession(entity_inst_t i, Connection *c) :
-    con(c->get()), inst(i), closed(false), item(this),
+  MonSession(const entity_inst_t& i, Connection *c) :
+    con(c), inst(i), closed(false), item(this),
+    auid(0),
     global_id(0), notified_global_id(0), auth_handler(NULL),
     proxy_con(NULL), proxy_tid(0) {
     time_established = ceph_clock_now(g_ceph_context);
   }
   ~MonSession() {
-    if (con)
-      con->put();
-    if (proxy_con)
-      proxy_con->put();
     //generic_dout(0) << "~MonSession " << this << dendl;
     // we should have been removed before we get destructed; see MonSessionMap::remove_session()
     assert(!item.is_on_list());
     assert(sub_map.empty());
     delete auth_handler;
+  }
+
+  bool is_capable(string service, int mask) {
+    map<string,string> args;
+    return caps.is_capable(g_ceph_context,
+			   inst.name,
+			   service, "", args,
+			   mask & MON_CAP_R, mask & MON_CAP_W, mask & MON_CAP_X);
   }
 };
 
@@ -79,6 +86,15 @@ struct MonSessionMap {
   xlist<MonSession*> sessions;
   map<string, xlist<Subscription*>* > subs;
   multimap<int, MonSession*> by_osd;
+
+  MonSessionMap() {}
+  ~MonSessionMap() {
+    while (!subs.empty()) {
+      assert(subs.begin()->second->empty());
+      delete subs.begin()->second;
+      subs.erase(subs.begin());
+    }
+  }
 
   void remove_session(MonSession *s) {
     assert(!s->closed);
@@ -91,7 +107,7 @@ struct MonSessionMap {
     if (s->inst.name.is_osd()) {
       for (multimap<int,MonSession*>::iterator p = by_osd.find(s->inst.name.num());
 	   p->first == s->inst.name.num();
-	   p++)
+	   ++p)
 	if (p->second == s) {
 	  by_osd.erase(p);
 	  break;
@@ -101,7 +117,7 @@ struct MonSessionMap {
     s->put();
   }
 
-  MonSession *new_session(entity_inst_t i, Connection *c) {
+  MonSession *new_session(const entity_inst_t& i, Connection *c) {
     MonSession *s = new MonSession(i, c);
     sessions.push_back(&s->item);
     if (i.name.is_osd())
@@ -109,19 +125,50 @@ struct MonSessionMap {
     s->get();  // caller gets a ref
     return s;
   }
-  
-  MonSession *get_random_osd_session() {
+
+  MonSession *get_random_osd_session(OSDMap *osdmap) {
     // ok, this isn't actually random, but close enough.
     if (by_osd.empty())
       return 0;
     int n = by_osd.rbegin()->first + 1;
     int r = rand() % n;
+
     multimap<int,MonSession*>::iterator p = by_osd.lower_bound(r);
     if (p == by_osd.end())
-      p--;
-    return p->second;
-  }
+      --p;
 
+    if (!osdmap) {
+      return p->second;
+    }
+
+    MonSession *s = NULL;
+
+    multimap<int,MonSession*>::iterator b = p, f = p;
+    bool backward = true, forward = true;
+    while (backward || forward) {
+      if (backward) {
+        if (osdmap->is_up(b->first)) {
+          s = b->second;
+          break;
+        }
+        if (b != by_osd.begin())
+          --b;
+        else
+          backward = false;
+      }
+
+      forward = (f != by_osd.end());
+      if (forward) {
+        if (osdmap->is_up(f->first)) {
+          s = f->second;
+          break;
+        }
+        ++f;
+      }
+    }
+
+    return s;
+  }
 
   void add_update_sub(MonSession *s, const string& what, version_t start, bool onetime, bool incremental_onetime) {
     Subscription *sub = 0;
