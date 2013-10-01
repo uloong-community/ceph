@@ -33,12 +33,14 @@ StRadosListObjects(int argc, const char **argv,
 		   bool accept_list_errors,
 		   int midway_cnt,
 		   CrossProcessSem *pool_setup_sem,
-		   CrossProcessSem *midway_sem)
+		   CrossProcessSem *midway_sem_wait,
+		   CrossProcessSem *midway_sem_post)
   : SysTestRunnable(argc, argv),
     m_accept_list_errors(accept_list_errors),
     m_midway_cnt(midway_cnt),
     m_pool_setup_sem(pool_setup_sem),
-    m_midway_sem(midway_sem)
+    m_midway_sem_wait(midway_sem_wait),
+    m_midway_sem_post(midway_sem_post)
 {
 }
 
@@ -54,39 +56,40 @@ run()
   RETURN1_IF_NONZERO(rados_create(&cl, NULL));
   rados_conf_parse_argv(cl, m_argc, m_argv);
   RETURN1_IF_NONZERO(rados_conf_read_file(cl, NULL));
+  rados_conf_parse_env(cl, NULL);
   RETURN1_IF_NONZERO(rados_connect(cl));
   m_pool_setup_sem->wait();
   m_pool_setup_sem->post();
 
   rados_ioctx_t io_ctx;
-  RETURN1_IF_NOT_VAL(-EEXIST, rados_pool_create(cl, "foo"));
+  rados_pool_create(cl, "foo");
   RETURN1_IF_NONZERO(rados_ioctx_create(cl, "foo", &io_ctx));
 
-  int ret, saw = 0;
+  int saw = 0;
   const char *obj_name;
   rados_list_ctx_t h;
   printf("%s: listing objects.\n", get_id_str());
   RETURN1_IF_NONZERO(rados_objects_list_open(io_ctx, &h));
   while (true) {
-    ret = rados_objects_list_next(h, &obj_name, NULL);
+    int ret = rados_objects_list_next(h, &obj_name, NULL);
     if (ret == -ENOENT) {
       break;
     }
     else if (ret != 0) {
-      if (m_accept_list_errors)
+      if (m_accept_list_errors && (!m_midway_sem_post || saw > m_midway_cnt))
 	break;
       printf("%s: rados_objects_list_next error: %d\n", get_id_str(), ret);
       return ret;
     }
-    char *obj_name_copy = strdup(obj_name);
-    free(obj_name_copy);
     if ((saw % 25) == 0) {
       printf("%s: listed object %d...\n", get_id_str(), saw);
     }
     ++saw;
     if (saw == m_midway_cnt) {
-      if (m_midway_sem)
-	m_midway_sem->wait();
+      if (m_midway_sem_wait)
+	m_midway_sem_wait->wait();
+      if (m_midway_sem_post)
+	m_midway_sem_post->post();
     }
   }
   rados_objects_list_close(h);

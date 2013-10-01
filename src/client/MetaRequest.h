@@ -1,3 +1,6 @@
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// vim: ts=8 sw=2 smarttab
+
 #ifndef CEPH_CLIENT_METAREQUEST_H
 #define CEPH_CLIENT_METAREQUEST_H
 
@@ -17,6 +20,12 @@ class Inode;
 class Dentry;
 
 struct MetaRequest {
+private:
+  Inode *_inode;
+  Inode *_old_inode, *_other_inode;
+  Dentry *_dentry; //associated with path
+  Dentry *_old_dentry; //associated with path2
+public:
   uint64_t tid;
   ceph_mds_request_head head;
   filepath path, path2;
@@ -28,11 +37,8 @@ struct MetaRequest {
   int old_dentry_drop, old_dentry_unless;
   int other_inode_drop, other_inode_unless;
   vector<MClientRequest::Release> cap_releases;
-  Inode *inode;
-  Inode *old_inode, *other_inode;
-  Dentry *dentry; //associated with path
-  Dentry *old_dentry; //associated with path2
 
+  int regetattr_mask;          // getattr mask if i need to re-stat after a traceless reply
  
   utime_t  sent_stamp;
   int      mds;                // who i am asking
@@ -57,7 +63,6 @@ struct MetaRequest {
   string readdir_last_name;
 
   //possible responses
-  bool got_safe;
   bool got_unsafe;
 
   xlist<MetaRequest*>::item item;
@@ -70,17 +75,21 @@ struct MetaRequest {
   Inode *target;
 
   MetaRequest(int op) : 
+    _inode(NULL), _old_inode(NULL), _other_inode(NULL),
+    _dentry(NULL), _old_dentry(NULL),
+    tid(0),
     inode_drop(0), inode_unless(0),
     old_inode_drop(0), old_inode_unless(0),
     dentry_drop(0), dentry_unless(0),
     old_dentry_drop(0), old_dentry_unless(0),
     other_inode_drop(0), other_inode_unless(0),
-    inode(NULL), old_inode(NULL), other_inode(NULL),
-    dentry(NULL), old_dentry(NULL),
+    regetattr_mask(0),
     mds(-1), resend_mds(-1), send_to_auth(false), sent_on_mseq(0),
     num_fwd(0), retry_attempt(0),
     ref(1), reply(0), 
-    kick(false), got_safe(false), got_unsafe(false), item(this), unsafe_item(this),
+    kick(false),
+    readdir_offset(0), readdir_end(false), readdir_num(0),
+    got_unsafe(false), item(this), unsafe_item(this),
     lock("MetaRequest lock"),
     caller_cond(0), dispatch_cond(0),
     target(0) {
@@ -89,14 +98,44 @@ struct MetaRequest {
   }
   ~MetaRequest();
 
+  void set_inode(Inode *in);
+  Inode *inode();
+  Inode *take_inode() {
+    Inode *i = _inode;
+    _inode = 0;
+    return i;
+  }
+  void set_old_inode(Inode *in);
+  Inode *old_inode();
+  Inode *take_old_inode() {
+    Inode *i = _old_inode;
+    _old_inode = NULL;
+    return i;
+  }
+  void set_other_inode(Inode *in);
+  Inode *other_inode();
+  Inode *take_other_inode() {
+    Inode *i = _other_inode;
+    _other_inode = 0;
+    return i;
+  }
+  void set_dentry(Dentry *d);
+  Dentry *dentry();
+  void set_old_dentry(Dentry *d);
+  Dentry *old_dentry();
+
   MetaRequest* get() {
     ++ref;
     return this;
   }
 
-  void put() {
+  /// psuedo-private put method; use Client::put_request()
+  void _put() {
     if (--ref == 0)
       delete this;
+  }
+  int get_num_ref() {
+    return ref;
   }
 
   // normal fields
@@ -140,6 +179,9 @@ struct MetaRequest {
       return true;
     return false;    
   }
+
+  void dump(Formatter *f) const;
+
 };
 
 #endif

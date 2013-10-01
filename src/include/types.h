@@ -120,14 +120,14 @@ namespace __gnu_cxx {
 // -- io helpers --
 
 template<class A, class B>
-inline ostream& operator<<(ostream& out, const pair<A,B> v) {
+inline ostream& operator<<(ostream& out, const pair<A,B>& v) {
   return out << v.first << "," << v.second;
 }
 
 template<class A>
 inline ostream& operator<<(ostream& out, const vector<A>& v) {
   out << "[";
-  for (typename vector<A>::const_iterator p = v.begin(); p != v.end(); p++) {
+  for (typename vector<A>::const_iterator p = v.begin(); p != v.end(); ++p) {
     if (p != v.begin()) out << ",";
     out << *p;
   }
@@ -137,7 +137,7 @@ inline ostream& operator<<(ostream& out, const vector<A>& v) {
 template<class A>
 inline ostream& operator<<(ostream& out, const deque<A>& v) {
   out << "<";
-  for (typename deque<A>::const_iterator p = v.begin(); p != v.end(); p++) {
+  for (typename deque<A>::const_iterator p = v.begin(); p != v.end(); ++p) {
     if (p != v.begin()) out << ",";
     out << *p;
   }
@@ -149,7 +149,7 @@ template<class A>
 inline ostream& operator<<(ostream& out, const list<A>& ilist) {
   for (typename list<A>::const_iterator it = ilist.begin();
        it != ilist.end();
-       it++) {
+       ++it) {
     if (it != ilist.begin()) out << ",";
     out << *it;
   }
@@ -160,7 +160,7 @@ template<class A>
 inline ostream& operator<<(ostream& out, const set<A>& iset) {
   for (typename set<A>::const_iterator it = iset.begin();
        it != iset.end();
-       it++) {
+       ++it) {
     if (it != iset.begin()) out << ",";
     out << *it;
   }
@@ -171,7 +171,7 @@ template<class A>
 inline ostream& operator<<(ostream& out, const multiset<A>& iset) {
   for (typename multiset<A>::const_iterator it = iset.begin();
        it != iset.end();
-       it++) {
+       ++it) {
     if (it != iset.begin()) out << ",";
     out << *it;
   }
@@ -184,7 +184,7 @@ inline ostream& operator<<(ostream& out, const map<A,B>& m)
   out << "{";
   for (typename map<A,B>::const_iterator it = m.begin();
        it != m.end();
-       it++) {
+       ++it) {
     if (it != m.begin()) out << ",";
     out << it->first << "=" << it->second;
   }
@@ -198,7 +198,7 @@ inline ostream& operator<<(ostream& out, const multimap<A,B>& m)
   out << "{{";
   for (typename multimap<A,B>::const_iterator it = m.begin();
        it != m.end();
-       it++) {
+       ++it) {
     if (it != m.begin()) out << ",";
     out << it->first << "=" << it->second;
   }
@@ -257,6 +257,7 @@ WRITE_RAW_ENCODER(ceph_osd_reply_head)
 WRITE_RAW_ENCODER(ceph_osd_op)
 WRITE_RAW_ENCODER(ceph_msg_header)
 WRITE_RAW_ENCODER(ceph_msg_footer)
+WRITE_RAW_ENCODER(ceph_msg_footer_old)
 WRITE_RAW_ENCODER(ceph_mon_subscribe_item)
 
 WRITE_RAW_ENCODER(ceph_mon_statfs)
@@ -269,8 +270,6 @@ WRITE_RAW_ENCODER(ceph_mon_statfs_reply)
 typedef uint64_t tid_t;         // transaction id
 typedef uint64_t version_t;
 typedef __u32 epoch_t;       // map epoch  (32bits -> 13 epochs/second for 10 years)
-
-#define O_LAZY 01000000
 
 // --------------------------------------
 // identify individual mount clients by 64bit value
@@ -352,6 +351,13 @@ static inline bool file_mode_is_readonly(int mode) {
 // dentries
 #define MAX_DENTRY_LEN 255
 
+// --
+namespace ceph {
+  class Formatter;
+}
+void dump(const ceph_file_layout& l, ceph::Formatter *f);
+void dump(const ceph_dir_layout& l, ceph::Formatter *f);
+
 
 // --
 
@@ -376,6 +382,29 @@ inline ostream& operator<<(ostream& out, const prettybyte_t& b)
   if (b.v > bump_after << 10)
     return out << (b.v >> 10) << " KB";
   return out << b.v << " bytes";
+}
+
+struct si_t {
+  uint64_t v;
+  si_t(uint64_t _v) : v(_v) {}
+};
+
+inline ostream& operator<<(ostream& out, const si_t& b)
+{
+  uint64_t bump_after = 100;
+  if (b.v > bump_after << 60)
+    return out << (b.v >> 60) << "E";
+  if (b.v > bump_after << 50)
+    return out << (b.v >> 50) << "P";
+  if (b.v > bump_after << 40)
+    return out << (b.v >> 40) << "T";
+  if (b.v > bump_after << 30)
+    return out << (b.v >> 30) << "G";
+  if (b.v > bump_after << 20)
+    return out << (b.v >> 20) << "M";
+  if (b.v > bump_after << 10)
+    return out << (b.v >> 10) << "K";
+  return out << b.v;
 }
 
 struct kb_t {

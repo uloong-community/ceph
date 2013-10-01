@@ -79,6 +79,8 @@ CephContext *common_preinit(const CephInitParameters &iparams,
     conf->set_val_or_die("pid_file", "");
     conf->set_val_or_die("admin_socket", "");
     conf->set_val_or_die("log_file", "");
+    // use less memory for logs
+    conf->set_val_or_die("log_max_recent", "500");
   }
 
   return cct;
@@ -109,11 +111,12 @@ void complain_about_parse_errors(CephContext *cct,
  * same application. */
 void common_init_finish(CephContext *cct)
 {
-  ceph::crypto::init();
+  ceph::crypto::init(cct);
   cct->start_service_thread();
-}
 
-void common_destroy_context(CephContext *cct)
-{
-  //delete cct;        // TODO: fix #845
+  if (cct->_conf->lockdep) {
+    g_lockdep = true;
+    ldout(cct,0) << "lockdep is enabled" << dendl;
+    lockdep_register_ceph_context(cct);
+  }
 }

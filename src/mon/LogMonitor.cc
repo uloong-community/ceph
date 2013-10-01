@@ -17,7 +17,7 @@
 
 #include "LogMonitor.h"
 #include "Monitor.h"
-#include "MonitorStore.h"
+#include "MonitorDBStore.h"
 
 #include "messages/MMonCommand.h"
 #include "messages/MLog.h"
@@ -29,10 +29,11 @@
 #include "common/errno.h"
 #include "common/config.h"
 #include "include/assert.h"
+#include "include/str_list.h"
 
 #define dout_subsys ceph_subsys_mon
 #undef dout_prefix
-#define dout_prefix _prefix(_dout, mon, paxos->get_version())
+#define dout_prefix _prefix(_dout, mon, get_last_committed())
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, version_t v) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< "(" << mon->get_state_name()
@@ -41,8 +42,8 @@ static ostream& _prefix(std::ostream *_dout, Monitor *mon, version_t v) {
 
 ostream& operator<<(ostream& out, LogMonitor& pm)
 {
-  std::stringstream ss;
   /*
+  std::stringstream ss;
   for (hash_map<int,int>::iterator p = pm.pg_map.num_pg_by_state.begin();
        p != pm.pg_map.num_pg_by_state.end();
        ++p) {
@@ -68,9 +69,8 @@ ostream& operator<<(ostream& out, LogMonitor& pm)
 
 void LogMonitor::tick() 
 {
-  if (!paxos->is_active()) return;
+  if (!is_active()) return;
 
-  update_from_paxos();
   dout(10) << *this << dendl;
 
   if (!mon->is_leader()) return; 
@@ -91,28 +91,36 @@ void LogMonitor::create_initial()
   pending_log.insert(pair<utime_t,LogEntry>(e.stamp, e));
 }
 
-void LogMonitor::update_from_paxos()
+void LogMonitor::update_from_paxos(bool *need_bootstrap)
 {
-  version_t paxosv = paxos->get_version();
-  if (paxosv == summary.version)
+  dout(10) << __func__ << dendl;
+  version_t version = get_last_committed();
+  dout(10) << __func__ << " version " << version
+           << " summary v " << summary.version << dendl;
+  if (version == summary.version)
     return;
-  assert(paxosv >= summary.version);
+  assert(version >= summary.version);
 
   bufferlist blog;
 
-  if (summary.version != paxos->get_stashed_version()) {
-    bufferlist latest;
-    version_t v = paxos->get_stashed(latest);
-    dout(7) << "update_from_paxos loading summary e" << v << dendl;
-    bufferlist::iterator p = latest.begin();
+  version_t latest_full = get_version_latest_full();
+  dout(10) << __func__ << " latest full " << latest_full << dendl;
+  if ((latest_full > 0) && (latest_full > summary.version)) {
+    bufferlist latest_bl;
+    get_version_full(latest_full, latest_bl);
+    assert(latest_bl.length() != 0);
+    dout(7) << __func__ << " loading summary e" << latest_full << dendl;
+    bufferlist::iterator p = latest_bl.begin();
     ::decode(summary, p);
-  } 
+    dout(7) << __func__ << " loaded summary e" << summary.version << dendl;
+  }
 
   // walk through incrementals
-  while (paxosv > summary.version) {
+  while (version > summary.version) {
     bufferlist bl;
-    bool success = paxos->read(summary.version+1, bl);
-    assert(success);
+    int err = get_version(summary.version+1, bl);
+    assert(err == 0);
+    assert(bl.length());
 
     bufferlist::iterator p = bl.begin();
     __u8 v;
@@ -127,7 +135,8 @@ void LogMonitor::update_from_paxos()
       string s = ss.str();
 
       if (g_conf->mon_cluster_log_to_syslog) {
-	syslog(clog_type_to_syslog_prio(le.type) | LOG_USER, "%s", s.c_str());
+	le.log_to_syslog(g_conf->mon_cluster_log_to_syslog_level,
+			 g_conf->mon_cluster_log_to_syslog_facility);
       }
       if (g_conf->mon_cluster_log_file.length()) {
 	blog.append(s + "\n");
@@ -139,9 +148,6 @@ void LogMonitor::update_from_paxos()
     summary.version++;
   }
 
-  bufferlist bl;
-  ::encode(summary, bl);
-  paxos->stash_latest(paxosv, bl);
 
   if (blog.length()) {
     int fd = ::open(g_conf->mon_cluster_log_file.c_str(), O_WRONLY|O_APPEND|O_CREAT, 0600);
@@ -149,35 +155,70 @@ void LogMonitor::update_from_paxos()
       int err = -errno;
       dout(1) << "unable to write to " << g_conf->mon_cluster_log_file << ": " << cpp_strerror(err) << dendl;
     } else {
-      blog.write_fd(fd);
+      int err = blog.write_fd(fd);
+      if (err < 0) {
+	dout(1) << "error writing to " << g_conf->mon_cluster_log_file
+		<< ": " << cpp_strerror(err) << dendl;
+      }
       TEMP_FAILURE_RETRY(::close(fd));
     }
   }
 
-  // trim
-  unsigned max = g_conf->mon_max_log_epochs;
-  if (mon->is_leader() && paxosv > max)
-    paxos->trim_to(paxosv - max);
-
   check_subs();
+}
+
+void LogMonitor::store_do_append(MonitorDBStore::Transaction *t,
+    const string& key, bufferlist& bl)
+{
+  bufferlist existing_bl;
+  int err = get_value(key, existing_bl);
+  assert(err == 0);
+
+  existing_bl.append(bl);
+  put_value(t, key, existing_bl);
 }
 
 void LogMonitor::create_pending()
 {
   pending_log.clear();
   pending_summary = summary;
-  dout(10) << "create_pending v " << (paxos->get_version() + 1) << dendl;
+  dout(10) << "create_pending v " << (get_last_committed() + 1) << dendl;
 }
 
-void LogMonitor::encode_pending(bufferlist &bl)
+void LogMonitor::encode_pending(MonitorDBStore::Transaction *t)
 {
-  dout(10) << "encode_pending v " << (paxos->get_version() + 1) << dendl;
+  version_t version = get_last_committed() + 1;
+  bufferlist bl;
+  dout(10) << __func__ << " v" << version << dendl;
   __u8 v = 1;
   ::encode(v, bl);
-  for (multimap<utime_t,LogEntry>::iterator p = pending_log.begin();
-       p != pending_log.end();
-       p++)
+  multimap<utime_t,LogEntry>::iterator p;
+  for (p = pending_log.begin(); p != pending_log.end(); ++p)
     p->second.encode(bl);
+
+  put_version(t, version, bl);
+  put_last_committed(t, version);
+}
+
+void LogMonitor::encode_full(MonitorDBStore::Transaction *t)
+{
+  dout(10) << __func__ << " log v " << summary.version << dendl;
+  assert(get_last_committed() == summary.version);
+
+  bufferlist summary_bl;
+  ::encode(summary, summary_bl);
+
+  put_version_full(t, summary.version, summary_bl);
+  put_version_latest_full(t, summary.version);
+}
+
+version_t LogMonitor::get_trim_to()
+{
+  unsigned max = g_conf->mon_max_log_epochs;
+  version_t version = get_last_committed();
+  if (mon->is_leader() && version > max)
+    return version - max;
+  return 0;
 }
 
 bool LogMonitor::preprocess_query(PaxosServiceMessage *m)
@@ -185,7 +226,7 @@ bool LogMonitor::preprocess_query(PaxosServiceMessage *m)
   dout(10) << "preprocess_query " << *m << " from " << m->get_orig_source_inst() << dendl;
   switch (m->get_type()) {
   case MSG_MON_COMMAND:
-    return preprocess_command((MMonCommand*)m);
+    return preprocess_command(static_cast<MMonCommand*>(m));
 
   case MSG_LOG:
     return preprocess_log((MLog*)m);
@@ -202,7 +243,7 @@ bool LogMonitor::prepare_update(PaxosServiceMessage *m)
   dout(10) << "prepare_update " << *m << " from " << m->get_orig_source_inst() << dendl;
   switch (m->get_type()) {
   case MSG_MON_COMMAND:
-    return prepare_command((MMonCommand*)m);
+    return prepare_command(static_cast<MMonCommand*>(m));
   case MSG_LOG:
     return prepare_log((MLog*)m);
   default:
@@ -220,7 +261,7 @@ bool LogMonitor::preprocess_log(MLog *m)
   MonSession *session = m->get_session();
   if (!session)
     goto done;
-  if (!session->caps.check_privileges(PAXOS_LOG, MON_CAP_X)) {
+  if (!session->is_capable("log", MON_CAP_W)) {
     dout(0) << "preprocess_log got MLog from entity with insufficient privileges "
 	    << session->caps << dendl;
     goto done;
@@ -228,7 +269,7 @@ bool LogMonitor::preprocess_log(MLog *m)
   
   for (deque<LogEntry>::iterator p = m->entries.begin();
        p != m->entries.end();
-       p++) {
+       ++p) {
     if (!pending_summary.contains(p->key()))
       num_new++;
   }
@@ -257,15 +298,14 @@ bool LogMonitor::prepare_log(MLog *m)
 
   for (deque<LogEntry>::iterator p = m->entries.begin();
        p != m->entries.end();
-       p++) {
+       ++p) {
     dout(10) << " logging " << *p << dendl;
     if (!pending_summary.contains(p->key())) {
       pending_summary.add(*p);
       pending_log.insert(pair<utime_t,LogEntry>(p->stamp, *p));
-
     }
   }
-  paxos->wait_for_commit(new C_Log(this, m));
+  wait_for_finished_proposal(new C_Log(this, m));
   return true;
 }
 
@@ -298,7 +338,7 @@ bool LogMonitor::preprocess_command(MMonCommand *m)
   if (r != -1) {
     string rs;
     getline(ss, rs);
-    mon->reply_command(m, r, rs, rdata, paxos->get_version());
+    mon->reply_command(m, r, rs, rdata, get_last_committed());
     return true;
   } else
     return false;
@@ -311,29 +351,71 @@ bool LogMonitor::prepare_command(MMonCommand *m)
   string rs;
   int err = -EINVAL;
 
-  // nothing here yet
-  ss << "unrecognized command";
+  map<string, cmd_vartype> cmdmap;
+  if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
+    // ss has reason for failure
+    string rs = ss.str();
+    mon->reply_command(m, -EINVAL, rs, get_last_committed());
+    return true;
+  }
+
+  string prefix;
+  cmd_getval(g_ceph_context, cmdmap, "prefix", prefix);
+
+  MonSession *session = m->get_session();
+  if (!session ||
+      (!session->is_capable("log", MON_CAP_W) &&
+       !mon->_allowed_command(session, cmdmap))) {
+    mon->reply_command(m, -EACCES, "access denied", get_last_committed());
+    return true;
+  }
+
+  if (prefix == "log") {
+    vector<string> logtext;
+    cmd_getval(g_ceph_context, cmdmap, "logtext", logtext);
+    LogEntry le;
+    le.who = m->get_orig_source_inst();
+    le.stamp = m->get_recv_stamp();
+    le.seq = 0;
+    le.type = CLOG_INFO;
+    le.msg = str_join(logtext, " ");
+    pending_summary.add(le);
+    pending_log.insert(pair<utime_t,LogEntry>(le.stamp, le));
+    wait_for_finished_proposal(new Monitor::C_Command(mon, m, 0, string(), get_last_committed()));
+    return true;
+  }
 
   getline(ss, rs);
-  mon->reply_command(m, err, rs, paxos->get_version());
+  mon->reply_command(m, err, rs, get_last_committed());
   return false;
 }
 
 
+int LogMonitor::sub_name_to_id(const string& n)
+{
+  if (n == "log-debug")
+    return CLOG_DEBUG;
+  if (n == "log-info")
+    return CLOG_INFO;
+  if (n == "log-sec")
+    return CLOG_SEC;
+  if (n == "log-warn")
+    return CLOG_WARN;
+  if (n == "log-error")
+    return CLOG_ERROR;
+  return -1;
+}
+
 void LogMonitor::check_subs()
 {
   dout(10) << __func__ << dendl;
-
-  map<string, xlist<Subscription*>*>::iterator subs_map_it;
-  subs_map_it = mon->session_map.subs.begin();
-
-  for (; subs_map_it != mon->session_map.subs.end(); subs_map_it++) {
-
-    xlist<Subscription*> *subs_lst = subs_map_it->second;
-    xlist<Subscription*>::iterator subs_lst_it = subs_lst->begin();
-
-    for (; !subs_lst_it.end(); ++subs_lst_it)
-      check_sub(*subs_lst_it);
+  for (map<string, xlist<Subscription*>*>::iterator i = mon->session_map.subs.begin();
+       i != mon->session_map.subs.end();
+       ++i) {
+    for (xlist<Subscription*>::iterator j = i->second->begin(); !j.end(); ++j) {
+      if (sub_name_to_id((*j)->type) >= 0)
+	check_sub(*j);
+    }
   }
 }
 
@@ -341,20 +423,10 @@ void LogMonitor::check_sub(Subscription *s)
 {
   dout(10) << __func__ << " client wants " << s->type << " ver " << s->next << dendl;
 
-  map<string, int> types;
-  types["log-debug"]  = CLOG_DEBUG;
-  types["log-info"]   = CLOG_INFO;
-  types["log-sec"]    = CLOG_SEC;
-  types["log-warn"]   = CLOG_WARN;
-  types["log-error"]  = CLOG_ERROR;
-
-  if (!types.count(s->type)) {
-    dout(1) << __func__ << " sub " << s->type << " not log type " << dendl;
-    return;
-  }
+  int sub_level = sub_name_to_id(s->type);
+  assert(sub_level >= 0);
 
   version_t summary_version = summary.version;
-
   if (s->next > summary_version) {
     dout(10) << __func__ << " client " << s->session->inst 
 	    << " requested version (" << s->next << ") is greater than ours (" 
@@ -363,7 +435,6 @@ void LogMonitor::check_sub(Subscription *s)
     return;
   } 
  
-  int sub_level = types[s->type];
   MLog *mlog = new MLog(mon->monmap->fsid);
 
   if (s->next == 0) { 
@@ -408,7 +479,7 @@ bool LogMonitor::_create_sub_summary(MLog *mlog, int level)
     return false;
 
   list<LogEntry>::reverse_iterator it = summary.tail.rbegin();
-  for (; it != summary.tail.rend(); it++) {
+  for (; it != summary.tail.rend(); ++it) {
     LogEntry e = *it;
     if (e.type < level)
       continue;
@@ -434,24 +505,25 @@ void LogMonitor::_create_sub_incremental(MLog *mlog, int level, version_t sv)
   dout(10) << __func__ << " level " << level << " ver " << sv 
 	  << " cur summary ver " << summary.version << dendl; 
 
-  if (sv < paxos->get_first_committed()) {
+  if (sv < get_first_committed()) {
     dout(10) << __func__ << " skipped from " << sv
-	     << " to first_committed " << paxos->get_first_committed() << dendl;
+	     << " to first_committed " << get_first_committed() << dendl;
     LogEntry le;
     le.stamp = ceph_clock_now(NULL);
     le.type = CLOG_WARN;
     ostringstream ss;
-    ss << "skipped log messages from " << sv << " to " << paxos->get_first_committed();
+    ss << "skipped log messages from " << sv << " to " << get_first_committed();
     le.msg = ss.str();
     mlog->entries.push_back(le);
-    sv = paxos->get_first_committed();
+    sv = get_first_committed();
   }
 
   version_t summary_ver = summary.version;
   while (sv <= summary_ver) {
     bufferlist bl;
-    bool success = paxos->read(sv, bl);
-    assert(success);
+    int err = get_version(sv, bl);
+    assert(err == 0);
+    assert(bl.length());
     bufferlist::iterator p = bl.begin();
     __u8 v;
     ::decode(v,p);

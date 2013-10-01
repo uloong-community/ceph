@@ -4,7 +4,7 @@
 #include "include/utime.h"
 #include "common/Thread.h"
 #include "common/Clock.h"
-#include "test/rados-api/test.h"
+#include "test/librados/test.h"
 
 #include "gtest/gtest.h"
 #include <semaphore.h>
@@ -38,10 +38,10 @@ struct WatcherUnwatcher : public Thread {
   WatcherUnwatcher(string& _pool) : pool(_pool) {}
 
   void *entry() {
+    Rados cluster;
+    connect_cluster_pp(cluster);
     while (!stop_flag.read()) {
-      Rados cluster;
       IoCtx ioctx;
-      connect_cluster_pp(cluster);
       cluster.ioctx_create(pool.c_str(), ioctx);
 
       uint64_t handle;
@@ -56,34 +56,55 @@ struct WatcherUnwatcher : public Thread {
 };
 TEST(WatchStress, Stress1) {
   ASSERT_EQ(0, sem_init(&sem, 0, 0));
-  Rados cluster;
+  Rados ncluster;
   std::string pool_name = get_temp_pool_name();
-  ASSERT_EQ("", create_one_pool_pp(pool_name, cluster));
-  IoCtx ioctx;
-  cluster.ioctx_create(pool_name.c_str(), ioctx);
+  ASSERT_EQ("", create_one_pool_pp(pool_name, ncluster));
+  IoCtx nioctx;
+  ncluster.ioctx_create(pool_name.c_str(), nioctx);
   WatchNotifyTestCtx ctx;
 
   WatcherUnwatcher *thr = new WatcherUnwatcher(pool_name);
   thr->create();
-  ASSERT_EQ(0, ioctx.create("foo", false));
+  ASSERT_EQ(0, nioctx.create("foo", false));
 
-  for (int i = 0; i < 10000; ++i) {
+  for (unsigned i = 0; i < 75; ++i) {
     std::cerr << "Iteration " << i << std::endl;
     uint64_t handle;
+    Rados cluster;
+    IoCtx ioctx;
     WatchNotifyTestCtx ctx;
+
+    connect_cluster_pp(cluster);
+    cluster.ioctx_create(pool_name.c_str(), ioctx);
     ASSERT_EQ(0, ioctx.watch("foo", 0, &handle, &ctx));
+
+    bool do_blacklist = i % 2;
+    if (do_blacklist) {
+      cluster.test_blacklist_self(true);
+      std::cerr << "blacklisted" << std::endl;
+      sleep(1);
+    }
+
     bufferlist bl2;
-    utime_t timestamp = ceph_clock_now(NULL);
-    ASSERT_EQ(0, ioctx.notify("foo", 0, bl2));
-    timestamp = ceph_clock_now(NULL) - timestamp;
-    ASSERT_LT(timestamp.sec(), 5);
-    TestAlarm alarm;
-    sem_wait(&sem);
+    ASSERT_EQ(0, nioctx.notify("foo", 0, bl2));
+
+    if (do_blacklist) {
+      sleep(1); // Give a change to see an incorrect notify
+    } else {
+      TestAlarm alarm;
+      sem_wait(&sem);
+    }
+
+    if (do_blacklist) {
+      cluster.test_blacklist_self(false);
+    }
+
     ioctx.unwatch("foo", handle);
+    ioctx.close();
   }
   stop_flag.set(1);
   thr->join();
-  ioctx.close();
-  ASSERT_EQ(0, destroy_one_pool_pp(pool_name, cluster));
+  nioctx.close();
+  ASSERT_EQ(0, destroy_one_pool_pp(pool_name, ncluster));
   sem_destroy(&sem);
 }

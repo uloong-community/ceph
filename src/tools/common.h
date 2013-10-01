@@ -1,3 +1,5 @@
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// vim: ts=8 sw=2 smarttab
 #ifndef CEPH_TOOLS_COMMON_DOT_H
 #define CEPH_TOOLS_COMMON_DOT_H
 
@@ -44,7 +46,7 @@ struct Subscriptions {
   version_t last_known_version;
   string name;
 
-  Subscriptions(CephToolCtx *c) : ctx(c) { }
+  Subscriptions(CephToolCtx *c) : ctx(c), last_known_version(0) { }
 
   void handle_log(MLog *m);
 };
@@ -63,7 +65,7 @@ public:
 
   bool ms_dispatch(Message *m);
   void ms_handle_connect(Connection *con);
-  bool ms_handle_reset(Connection *con) { return false; }
+  bool ms_handle_reset(Connection *con);
   void ms_handle_remote_reset(Connection *con) {}
 
   bool ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool force_new);

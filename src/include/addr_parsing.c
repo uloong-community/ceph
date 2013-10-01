@@ -49,18 +49,21 @@ int safe_cat(char **pstr, int *plen, int pos, const char *str2)
 char *resolve_addrs(const char *orig_str)
 {
   char *new_str;
-  char *tok, *port_str, *saveptr = NULL;
+  char *tok, *saveptr = NULL;
   int len, pos;
   char *buf = strdup(orig_str);
+  const char *delim = ",; ";
 
   len = BUF_SIZE;
   new_str = (char *)malloc(len);
-  if (!new_str)
+  if (!new_str) {
+    free(buf);
     return NULL;
+  }
 
   pos = 0;
 
-  tok = strtok_r(buf, ",", &saveptr);
+  tok = strtok_r(buf, delim, &saveptr);
 
   while (tok) {
     struct addrinfo hint;
@@ -73,7 +76,7 @@ char *resolve_addrs(const char *orig_str)
     lastcolon = strrchr(tok, ':');
     bracecolon = strstr(tok, "]:");
 
-    port_str = 0;
+    char *port_str = 0;
     if (firstcolon && firstcolon == lastcolon) {
       /* host:port or a.b.c.d:port */
       *firstcolon = 0;
@@ -103,9 +106,8 @@ char *resolve_addrs(const char *orig_str)
 
     r = getaddrinfo(tok, port_str, &hint, &res);
     if (r < 0) {
-      char error_buf[80];
       printf("server name not found: %s (%s)\n", tok,
-	     strerror_r(errno, error_buf, sizeof(error_buf)));
+	     gai_strerror(r));
       free(new_str);
       free(buf);
       return 0;
@@ -140,7 +142,7 @@ char *resolve_addrs(const char *orig_str)
     }
     freeaddrinfo(ores);
 
-    tok = strtok_r(NULL, ",", &saveptr);
+    tok = strtok_r(NULL, delim, &saveptr);
     if (tok)
       pos = safe_cat(&new_str, &len, pos, ",");
 

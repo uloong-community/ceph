@@ -45,6 +45,17 @@
 #undef generic_dout
 #undef dendl
 
+void string_to_vec(std::vector<std::string>& args, std::string argstr)
+{
+  istringstream iss(argstr);
+  while(iss) {
+    string sub;
+    iss >> sub;
+    if (sub == "") break;
+    args.push_back(sub);
+  }
+}
+
 void env_to_vec(std::vector<const char*>& args, const char *name)
 {
   if (!name)
@@ -78,20 +89,17 @@ void argv_to_vec(int argc, const char **argv,
     args.push_back(argv[i]);
 }
 
-void vec_to_argv(std::vector<const char*>& args,
-                 int& argc, const char **&argv)
+void vec_to_argv(const char *argv0, std::vector<const char*>& args,
+                 int *argc, const char ***argv)
 {
-  const char *myname = "asdf";
-  if (argc && argv)
-    myname = argv[0];
-  argv = (const char**)malloc(sizeof(char*) * argc);
-  if (!argv)
+  *argv = (const char**)malloc(sizeof(char*) * (args.size() + 1));
+  if (!*argv)
     throw bad_alloc();
-  argc = 1;
-  argv[0] = myname;
+  *argc = 1;
+  (*argv)[0] = argv0;
 
   for (unsigned i=0; i<args.size(); i++)
-    argv[argc++] = args[i];
+    (*argv)[(*argc)++] = args[i];
 }
 
 bool parse_ip_port_vec(const char *s, vector<entity_addr_t>& vec)
@@ -164,12 +172,11 @@ bool ceph_argparse_flag(std::vector<const char*> &args,
   char tmp[strlen(first)+1];
   dashes_to_underscores(first, tmp);
   first = tmp;
-  const char *a;
   va_list ap;
 
   va_start(ap, i);
   while (1) {
-    a = va_arg(ap, char*);
+    const char *a = va_arg(ap, char*);
     if (a == NULL) {
       va_end(ap);
       return false;
@@ -192,26 +199,24 @@ static bool va_ceph_argparse_binary_flag(std::vector<const char*> &args,
   char tmp[strlen(first)+1];
   dashes_to_underscores(first, tmp);
   first = tmp;
-  const char *a;
-  int strlen_a;
 
   // does this argument match any of the possibilities?
   while (1) {
-    a = va_arg(ap, char*);
+    const char *a = va_arg(ap, char*);
     if (a == NULL)
       return false;
-    strlen_a = strlen(a);
+    int strlen_a = strlen(a);
     char a2[strlen_a+1];
     dashes_to_underscores(a, a2);
     if (strncmp(a2, first, strlen(a2)) == 0) {
       if (first[strlen_a] == '=') {
 	i = args.erase(i);
 	const char *val = first + strlen_a + 1;
-	if (strcmp(val, "true") == 0) {
+	if ((strcmp(val, "true") == 0) || (strcmp(val, "1") == 0)) {
 	  *ret = 1;
 	  return true;
 	}
-	else if (strcmp(val, "false") == 0) {
+	else if ((strcmp(val, "false") == 0) || (strcmp(val, "0") == 0)) {
 	  *ret = 0;
 	  return true;
 	}
@@ -244,21 +249,20 @@ bool ceph_argparse_binary_flag(std::vector<const char*> &args,
 }
 
 static bool va_ceph_argparse_witharg(std::vector<const char*> &args,
-	std::vector<const char*>::iterator &i, std::string *ret, va_list ap)
+	std::vector<const char*>::iterator &i, std::string *ret, bool cli,
+	va_list ap)
 {
   const char *first = *i;
   char tmp[strlen(first)+1];
   dashes_to_underscores(first, tmp);
   first = tmp;
-  const char *a;
-  int strlen_a;
 
   // does this argument match any of the possibilities?
   while (1) {
-    a = va_arg(ap, char*);
+    const char *a = va_arg(ap, char*);
     if (a == NULL)
       return false;
-    strlen_a = strlen(a);
+    int strlen_a = strlen(a);
     char a2[strlen_a+1];
     dashes_to_underscores(a, a2);
     if (strncmp(a2, first, strlen(a2)) == 0) {
@@ -270,8 +274,12 @@ static bool va_ceph_argparse_witharg(std::vector<const char*> &args,
       else if (first[strlen_a] == '\0') {
 	// find second part (or not)
 	if (i+1 == args.end()) {
-	  cerr << "Option " << *i << " requires an argument." << std::endl;
-	  _exit(1);
+	  if (cli) {
+	    cerr << "Option " << *i << " requires an argument." << std::endl;
+	    _exit(1);
+	  } else {
+	    return false;
+	  }
 	}
 	i = args.erase(i);
 	*ret = *i;
@@ -288,11 +296,21 @@ bool ceph_argparse_witharg(std::vector<const char*> &args,
   bool r;
   va_list ap;
   va_start(ap, ret);
-  r = va_ceph_argparse_witharg(args, i, ret, ap);
+  r = va_ceph_argparse_witharg(args, i, ret, false, ap);
   va_end(ap);
   return r;
 }
 
+bool ceph_argparse_witharg_daemon(std::vector<const char*> &args,
+	std::vector<const char*>::iterator &i, std::string *ret, ...)
+{
+  bool r;
+  va_list ap;
+  va_start(ap, ret);
+  r = va_ceph_argparse_witharg(args, i, ret, false, ap);
+  va_end(ap);
+  return r;
+}
 bool ceph_argparse_withint(std::vector<const char*> &args,
 	std::vector<const char*>::iterator &i, int *ret,
 	std::ostream *oss, ...)
@@ -301,7 +319,30 @@ bool ceph_argparse_withint(std::vector<const char*> &args,
   va_list ap;
   std::string str;
   va_start(ap, oss);
-  r = va_ceph_argparse_witharg(args, i, &str, ap);
+  r = va_ceph_argparse_witharg(args, i, &str, true, ap);
+  va_end(ap);
+  if (!r) {
+    return false;
+  }
+
+  std::string err;
+  int myret = strict_strtol(str.c_str(), 10, &err);
+  *ret = myret;
+  if (!err.empty()) {
+    *oss << err;
+  }
+  return true;
+}
+
+bool ceph_argparse_withint_daemon(std::vector<const char*> &args,
+	std::vector<const char*>::iterator &i, int *ret,
+	std::ostream *oss, ...)
+{
+  bool r;
+  va_list ap;
+  std::string str;
+  va_start(ap, oss);
+  r = va_ceph_argparse_witharg(args, i, &str, false, ap);
   va_end(ap);
   if (!r) {
     return false;
@@ -324,7 +365,7 @@ bool ceph_argparse_withlonglong(std::vector<const char*> &args,
   va_list ap;
   std::string str;
   va_start(ap, oss);
-  r = va_ceph_argparse_witharg(args, i, &str, ap);
+  r = va_ceph_argparse_witharg(args, i, &str, false, ap);
   va_end(ap);
   if (!r) {
     return false;
@@ -347,7 +388,7 @@ bool ceph_argparse_withfloat(std::vector<const char*> &args,
   va_list ap;
   std::string str;
   va_start(ap, oss);
-  r = va_ceph_argparse_witharg(args, i, &str, ap);
+  r = va_ceph_argparse_witharg(args, i, &str, false, ap);
   va_end(ap);
   if (!r) {
     return false;
@@ -392,7 +433,7 @@ CephInitParameters ceph_argparse_early_args
 	     (ceph_argparse_witharg(args, i, &val, "-i", (char*)NULL))) {
       iparams.name.set_id(val);
     }
-    else if (ceph_argparse_witharg(args, i, &val, "--id", (char*)NULL)) {
+    else if (ceph_argparse_witharg(args, i, &val, "--id", "--user", (char*)NULL)) {
       iparams.name.set_id(val);
     }
     else if (ceph_argparse_witharg(args, i, &val, "--name", "-n", (char*)NULL)) {
@@ -423,16 +464,17 @@ CephInitParameters ceph_argparse_early_args
 static void generic_usage(bool is_server)
 {
   cout << "\
---conf/-c        Read configuration from the given configuration file\n\
--d               Run in foreground, log to stderr.\n\
--f               Run in foreground, log to usual location.\n\
---id/-i          set ID portion of my name\n\
---name/-n        set name (TYPE.ID)\n\
---version        show version and quit\n\
+  --conf/-c        Read configuration from the given configuration file\n\
+  --id/-i          set ID portion of my name\n\
+  --name/-n        set name (TYPE.ID)\n\
+  --version        show version and quit\n\
 " << std::endl;
 
   if (is_server) {
-    cout << "   --debug_ms N\n";
+    cout << "\
+  -d               Run in foreground, log to stderr.\n\
+  -f               Run in foreground, log to usual location.\n";
+    cout << "  --debug_ms N\n";
     cout << "        set message debug level (e.g. 1)\n";
   }
 }

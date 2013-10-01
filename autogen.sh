@@ -12,12 +12,11 @@ check_for_pkg_config() {
 }
 
 rm -f config.cache
-aclocal #-I m4
+aclocal -I m4 --install
 check_for_pkg_config
 libtoolize --force --copy
 autoconf
 autoheader
 automake -a --add-missing -Wall
 ( cd src/gtest && autoreconf -fvi; )
-#( cd src/leveldb && autoreconf -fvi; )
 exit

@@ -1,2 +1,3 @@
-no_leveldb_inside.patch
-make_rebuildable.patch
+virtualenv-never-download
+make-clean
+modules

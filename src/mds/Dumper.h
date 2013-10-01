@@ -19,7 +19,6 @@
 #include "osdc/Journaler.h"
 #include "msg/Dispatcher.h"
 #include "msg/Messenger.h"
-#include "msg/Messenger.h"
 #include "auth/Auth.h"
 
 /**
@@ -50,14 +49,20 @@ public:
    */
   Dumper(Messenger *messenger_, MonClient *monc_) :
     Dispatcher(messenger_->cct),
+    objecter(NULL),
+    journaler(NULL),
+    osdmap(NULL),
     messenger(messenger_),
     monc(monc_),
-    lock("Dumper::lock"), timer(g_ceph_context, lock)
-  {}
+    lock("Dumper::lock"),
+    timer(g_ceph_context, lock),
+    rank(-1)
+  { }
 
   virtual ~Dumper();
 
   bool ms_dispatch(Message *m) {
+    Mutex::Locker locker(lock);
     switch (m->get_type()) {
     case CEPH_MSG_OSD_OPREPLY:
       objecter->handle_osd_op_reply((MOSDOpReply *)m);

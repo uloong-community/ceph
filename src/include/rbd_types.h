@@ -19,20 +19,19 @@
 #include <sys/types.h>
 #endif
 
-
+#include "rbd/features.h"
 
 /* New-style rbd image 'foo' consists of objects
- *   rbd_header.foo         - image metadata
+ *   rbd_id.foo              - id of image
+ *   rbd_header.<id>         - image metadata
  *   rbd_data.<id>.00000000
  *   rbd_data.<id>.00000001
- *   ...                    - data
+ *   ...                     - data
  */
 
 #define RBD_HEADER_PREFIX      "rbd_header."
 #define RBD_DATA_PREFIX        "rbd_data."
-
-#define RBD_FEATURES_INCOMPATIBLE 0
-#define RBD_FEATURES_ALL 0
+#define RBD_ID_PREFIX          "rbd_id."
 
 /*
  * old-style rbd image 'foo' consists of objects
@@ -45,6 +44,23 @@
 #define RBD_SUFFIX	 	".rbd"
 #define RBD_DIRECTORY           "rbd_directory"
 #define RBD_INFO                "rbd_info"
+
+/*
+ * rbd_children object in each pool contains omap entries
+ * that map parent (poolid, imageid, snapid) to a list of children
+ * (imageids; snapids aren't required because we get all the snapshot
+ * info from a read of the child's header object anyway).
+ *
+ * The clone operation writes a new item to this child list, and rm or
+ * flatten removes an item, and may remove the whole entry if no children
+ * exist after the rm/flatten.
+ *
+ * When attempting to remove a parent, all pools are searched for
+ * rbd_children objects with entries referring to that parent; if any
+ * exist (and those children exist), the parent removal is prevented.
+ */
+#define RBD_CHILDREN		"rbd_children"
+#define RBD_LOCK_NAME		"rbd_lock"
 
 #define RBD_DEFAULT_OBJ_ORDER	22   /* 4MB */
 

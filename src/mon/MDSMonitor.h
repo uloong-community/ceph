@@ -30,8 +30,8 @@ using namespace std;
 #include "PaxosService.h"
 #include "Session.h"
 
+#include "messages/MMDSBeacon.h"
 
-class MMDSBeacon;
 class MMDSGetMap;
 class MMonCommand;
 class MMDSLoadTargets;
@@ -56,20 +56,25 @@ class MDSMonitor : public PaxosService {
     void finish(int r) {
       if (r >= 0)
 	mm->_updated(m);   // success
+      else if (r == -ECANCELED)
+	m->put();
       else
 	mm->dispatch((PaxosServiceMessage*)m);        // try again
     }
   };
-
 
   void create_new_fs(MDSMap &m, int metadata_pool, int data_pool);
 
 
   // service methods
   void create_initial();
-  void update_from_paxos();
+  void update_from_paxos(bool *need_bootstrap);
   void create_pending(); 
-  void encode_pending(bufferlist &bl);
+  void encode_pending(MonitorDBStore::Transaction *t);
+  // we don't require full versions; don't encode any.
+  virtual void encode_full(MonitorDBStore::Transaction *t) { }
+
+  void encode_trim(MonitorDBStore::Transaction *t) { }
 
   void update_logger();
 
@@ -91,7 +96,7 @@ class MDSMonitor : public PaxosService {
   void get_health(list<pair<health_status_t,string> >& summary,
 		  list<pair<health_status_t,string> > *detail) const;
   int fail_mds(std::ostream &ss, const std::string &arg);
-  int cluster_fail(std::ostream &ss);
+  void fail_mds_gid(uint64_t gid);
 
   bool preprocess_command(MMonCommand *m);
   bool prepare_command(MMonCommand *m);
@@ -106,13 +111,14 @@ class MDSMonitor : public PaxosService {
   bool try_standby_replay(MDSMap::mds_info_t& finfo, MDSMap::mds_info_t& ainfo);
 
 public:
-  MDSMonitor(Monitor *mn, Paxos *p)
-    : PaxosService(mn, p)
+  MDSMonitor(Monitor *mn, Paxos *p, string service_name)
+    : PaxosService(mn, p, service_name)
   {
   }
 
   void tick();     // check state, take actions
-  void do_stop();
+
+  void dump_info(Formatter *f);
 
   void check_subs();
   void check_sub(Subscription *sub);

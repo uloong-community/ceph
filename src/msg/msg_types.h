@@ -15,13 +15,21 @@
 #ifndef CEPH_MSG_TYPES_H
 #define CEPH_MSG_TYPES_H
 
+#include <netinet/in.h>
+
 #include "include/types.h"
 #include "include/blobhash.h"
-#include "tcp.h"
 #include "include/encoding.h"
 
 namespace ceph {
   class Formatter;
+}
+
+inline bool operator==(const sockaddr_in& a, const sockaddr_in& b) {
+  return strncmp((const char*)&a, (const char*)&b, sizeof(a)) == 0;
+}
+inline bool operator!=(const sockaddr_in& a, const sockaddr_in& b) {
+  return strncmp((const char*)&a, (const char*)&b, sizeof(a)) != 0;
 }
 
 extern ostream& operator<<(ostream& out, const sockaddr_storage &ss);
@@ -134,7 +142,7 @@ inline std::ostream& operator<<(std::ostream& out, const ceph_entity_name& addr)
 namespace __gnu_cxx {
   template<> struct hash< entity_name_t >
   {
-    size_t operator()( const entity_name_t m ) const
+    size_t operator()( const entity_name_t &m ) const
     {
       return rjhash32(m.type() ^ m.num());
     }
@@ -295,7 +303,7 @@ struct entity_addr_t {
     if (addr.ss_family == AF_INET6)
       return memcmp(addr6.sin6_addr.s6_addr,
 		    o.addr6.sin6_addr.s6_addr,
-		    sizeof(addr6.sin6_addr.s6_addr));
+		    sizeof(addr6.sin6_addr.s6_addr)) == 0;
     return false;
   }
 

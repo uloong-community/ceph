@@ -36,8 +36,8 @@ namespace __gnu_cxx {
 #undef DOUT_COND
 #define DOUT_COND(cct, l) cct && l <= XDOUT_CONDVAR(cct, dout_subsys)
 #define lockdep_dout(v) lsubdout(g_lockdep_ceph_ctx, lockdep, v)
-#define MAX_LOCKS  100   // increase me as needed
-#define BACKTRACE_SKIP 3
+#define MAX_LOCKS  1000   // increase me as needed
+#define BACKTRACE_SKIP 2
 
 /******* Globals **********/
 int g_lockdep = get_env_int("CEPH_LOCKDEP");
@@ -64,17 +64,28 @@ void lockdep_register_ceph_context(CephContext *cct)
   pthread_mutex_unlock(&lockdep_mutex);
 }
 
+void lockdep_unregister_ceph_context(CephContext *cct)
+{
+  pthread_mutex_lock(&lockdep_mutex);
+  if (cct == g_lockdep_ceph_ctx) {
+    // this cct is going away; shut it down!
+    g_lockdep = false;
+    g_lockdep_ceph_ctx = NULL;
+  }
+  pthread_mutex_unlock(&lockdep_mutex);
+}
+
 int lockdep_dump_locks()
 {
   pthread_mutex_lock(&lockdep_mutex);
 
   for (hash_map<pthread_t, map<int,BackTrace*> >::iterator p = held.begin();
        p != held.end();
-       p++) {
+       ++p) {
     lockdep_dout(0) << "--- thread " << p->first << " ---" << dendl;
     for (map<int,BackTrace*>::iterator q = p->second.begin();
 	 q != p->second.end();
-	 q++) {
+	 ++q) {
       lockdep_dout(0) << "  * " << lock_names[q->first] << "\n";
       if (q->second)
 	q->second->print(*_dout);
@@ -155,7 +166,7 @@ int lockdep_will_lock(const char *name, int id)
   map<int, BackTrace *> &m = held[p];
   for (map<int, BackTrace *>::iterator p = m.begin();
        p != m.end();
-       p++) {
+       ++p) {
     if (p->first == id) {
       lockdep_dout(0) << "\n";
       *_dout << "recursive lock of " << name << " (" << id << ")\n";
@@ -165,6 +176,7 @@ int lockdep_will_lock(const char *name, int id)
 	*_dout << "\npreviously locked at\n";
 	p->second->print(*_dout);
       }
+      delete bt;
       *_dout << dendl;
       assert(0);
     }
@@ -183,7 +195,7 @@ int lockdep_will_lock(const char *name, int id)
 	lockdep_dout(0) << "btw, i am holding these locks:" << dendl;
 	for (map<int, BackTrace *>::iterator q = m.begin();
 	     q != m.end();
-	     q++) {
+	     ++q) {
 	  lockdep_dout(0) << "  " << lock_names[q->first] << " (" << q->first << ")" << dendl;
 	  if (q->second) {
 	    lockdep_dout(0) << " ";

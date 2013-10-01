@@ -27,6 +27,7 @@ using namespace std;
 #include "include/Context.h"
 #include "include/types.h"
 #include "include/ceph_features.h"
+#include "auth/Crypto.h"
 
 #include <errno.h>
 #include <sstream>
@@ -64,12 +65,17 @@ public:
     bool lossy;
     /// If true, the underlying connection can't be re-established from this end.
     bool server;
+    /// If true, we will standby when idle
+    bool standby;
+    /// If true, we will try to detect session resets
+    bool resetcheck;
     /**
      *  The throttler is used to limit how much data is held by Messages from
      *  the associated Connection(s). When reading in a new Message, the Messenger
      *  will call throttler->throttle() for the size of the new Message.
      */
-    Throttle *throttler;
+    Throttle *throttler_bytes;
+    Throttle *throttler_messages;
 
     /// Specify features supported locally by the endpoint.
     uint64_t features_supported;
@@ -77,25 +83,37 @@ public:
     uint64_t features_required;
 
     Policy()
-      : lossy(false), server(false), throttler(NULL),
+      : lossy(false), server(false), standby(false), resetcheck(true),
+	throttler_bytes(NULL),
+	throttler_messages(NULL),
 	features_supported(CEPH_FEATURES_SUPPORTED_DEFAULT),
 	features_required(0) {}
-    Policy(bool l, bool s, uint64_t sup, uint64_t req)
-      : lossy(l), server(s), throttler(NULL),
+  private:
+    Policy(bool l, bool s, bool st, bool r, uint64_t sup, uint64_t req)
+      : lossy(l), server(s), standby(st), resetcheck(r),
+	throttler_bytes(NULL),
+	throttler_messages(NULL),
 	features_supported(sup | CEPH_FEATURES_SUPPORTED_DEFAULT),
 	features_required(req) {}
 
+  public:
     static Policy stateful_server(uint64_t sup, uint64_t req) {
-      return Policy(false, true, sup, req);
+      return Policy(false, true, true, true, sup, req);
     }
     static Policy stateless_server(uint64_t sup, uint64_t req) {
-      return Policy(true, true, sup, req);
+      return Policy(true, true, false, false, sup, req);
     }
     static Policy lossless_peer(uint64_t sup, uint64_t req) {
-      return Policy(false, false, sup, req);
+      return Policy(false, false, true, false, sup, req);
     }
-    static Policy client(uint64_t sup, uint64_t req) {
-      return Policy(false, false, sup, req);
+    static Policy lossless_peer_reuse(uint64_t sup, uint64_t req) {
+      return Policy(false, false, true, true, sup, req);
+    }
+    static Policy lossy_client(uint64_t sup, uint64_t req) {
+      return Policy(true, false, false, false, sup, req);
+    }
+    static Policy lossless_client(uint64_t sup, uint64_t req) {
+      return Policy(false, false, false, true, sup, req);
     }
   };
 
@@ -141,26 +159,37 @@ public:
    */
   const entity_inst_t& get_myinst() { return my_inst; }
   /**
+   * set messenger's instance
+   */
+  void set_myinst(entity_inst_t i) { my_inst = i; }
+  /**
    * Retrieve the Messenger's address.
    *
    * @return A const reference to the address this Messenger
    * currently believes to be its own.
    */
   const entity_addr_t& get_myaddr() { return my_inst.addr; }
+protected:
+  /**
+   * set messenger's address
+   */
+  void set_myaddr(const entity_addr_t& a) { my_inst.addr = a; }
+public:
   /**
    * Retrieve the Messenger's name.
    *
    * @return A const reference to the name this Messenger
    * currently believes to be its own.
    */
-  const entity_name_t& get_myname() { return my_inst.name; }  /**
+  const entity_name_t& get_myname() { return my_inst.name; }
+  /**
    * Set the name of the local entity. The name is reported to others and
    * can be changed while the system is running, but doing so at incorrect
    * times may have bad results.
    *
    * @param m The name to set.
    */
-  void set_myname(const entity_name_t m) { my_inst.name = m; }
+  void set_myname(const entity_name_t& m) { my_inst.name = m; }
   /**
    * Set the unknown address components for this Messenger.
    * This is useful if the Messenger doesn't know its full address just by
@@ -178,6 +207,13 @@ public:
    * but not yet dispatched.
    */
   virtual int get_dispatch_queue_len() = 0;
+
+  /**
+   * Get age of oldest undelivered message
+   * (0 if the queue is empty)
+   */
+  virtual double get_dispatch_queue_max_age(utime_t now) = 0;
+
   /**
    * @} // Accessors
    */
@@ -213,8 +249,27 @@ public:
    */
   virtual void set_policy(int type, Policy p) = 0;
   /**
+   * Set the Policy associated with a type of peer.
+   *
+   * This can be called either on initial setup, or after connections
+   * are already established.  However, the policies for existing
+   * connections will not be affected; the new policy will only apply
+   * to future connections.
+   *
+   * @param t The peer type to get the default policy for.
+   * @return A const Policy reference.
+   */
+  virtual Policy get_policy(int t) = 0;
+  /**
+   * Get the default Policy
+   *
+   * @return A const Policy reference.
+   */
+  virtual Policy get_default_policy() = 0;
+  /**
    * Set a Throttler which is applied to all Messages from the given
    * type of peer.
+   *
    * This is an init-time function and cannot be called after calling
    * start() or bind().
    *
@@ -223,9 +278,10 @@ public:
    * ownership of this pointer, but you must not destroy it before
    * you destroy the Messenger.
    */
-  virtual void set_policy_throttler(int type, Throttle *t) = 0;
+  virtual void set_policy_throttlers(int type, Throttle *bytes, Throttle *msgs=NULL) = 0;
   /**
    * Set the default send priority
+   *
    * This is an init-time function and must be called *before* calling
    * start().
    *
@@ -271,21 +327,17 @@ public:
    * @return 0 on success, or -1 on error, or -errno if
    * we can be more specific about the failure.
    */
-  virtual int bind(entity_addr_t bind_addr) = 0;
+  virtual int bind(const entity_addr_t& bind_addr) = 0;
   /**
-   * This is an optional function for implementations
-   * to override. For those implementations that do
-   * implement it, this function shall perform a full
-   * restart of the Messenger component, whatever that means.
-   * Other entities who connect to this Messenger post-rebind()
-   * should perceive it as a new entity which they have not
-   * previously contacted, and it MUST bind to a different
-   * address than it did previously. If avoid_port is non-zero
-   * it must additionally avoid that port.
+   * This function performs a full restart of the Messenger component,
+   * whatever that means.  Other entities who connect to this
+   * Messenger post-rebind() should perceive it as a new entity which
+   * they have not previously contacted, and it MUST bind to a
+   * different address than it did previously.
    *
-   * @param avoid_port An additional port to avoid binding to.
+   * @param avoid_ports Additional port to avoid binding to.
    */
-  virtual int rebind(int avoid_port) { return -EOPNOTSUPP; }
+  virtual int rebind(const set<int>& avoid_ports) { return -EOPNOTSUPP; }
   /**
    * @} // Configuration
    */
@@ -336,6 +388,9 @@ public:
    * when you pass it in.
    * @param dest The entity to send the Message to.
    *
+   * DEPRECATED: please do not use this interface for any new code;
+   * use the Connection* variant.
+   *
    * @return 0 on success, or -errno on failure.
    */
   virtual int send_message(Message *m, const entity_inst_t& dest) = 0;
@@ -352,6 +407,9 @@ public:
    * @return 0 on success, or -errno on failure.
    */
   virtual int send_message(Message *m, Connection *con) = 0;
+  int send_message(Message *m, const ConnectionRef& con) {
+    return send_message(m, con.get());
+  }
   /**
    * Lazily queue the given Message for the given entity. Unlike with
    * send_message(), lazy_send_message() will not establish a
@@ -361,6 +419,9 @@ public:
    * @param m The Message to send. The Messenger consumes a single reference
    * when you pass it in.
    * @param dest The entity to send the Message to.
+   *
+   * DEPRECATED: please do not use this interface for any new code;
+   * use the Connection* variant.
    *
    * @return 0.
    */
@@ -394,7 +455,11 @@ public:
    *
    * @param dest The entity to get a connection for.
    */
-  virtual Connection *get_connection(const entity_inst_t& dest) = 0;
+  virtual ConnectionRef get_connection(const entity_inst_t& dest) = 0;
+  /**
+   * Get the Connection object associated with ourselves.
+   */
+  virtual ConnectionRef get_loopback_connection() = 0;
   /**
    * Send a "keepalive" ping to the given dest, if it has a working Connection.
    * If the Messenger doesn't already have a Connection, or if the underlying
@@ -413,26 +478,49 @@ public:
    */
   virtual int send_keepalive(Connection *con) = 0;
   /**
-   * Mark down a Connection to a remote. This will cause us to
-   * discard our outgoing queue for them, and if they try
-   * to reconnect they will discard their queue when we
-   * inform them of the session reset. If there is no
-   * Connection to the given dest, it is a no-op.
-   * It does not generate any notifications to the Dispatcher.
+   * Mark down a Connection to a remote.
+   *
+   * This will cause us to discard our outgoing queue for them, and if
+   * reset detection is enabled in the policy and the endpoint tries
+   * to reconnect they will discard their queue when we inform them of
+   * the session reset.
+   *
+   * If there is no Connection to the given dest, it is a no-op.
+   *
+   * This generates a RESET notification to the Dispatcher.
+   *
+   * DEPRECATED: please do not use this interface for any new code;
+   * use the Connection* variant.
    *
    * @param a The address to mark down.
    */
   virtual void mark_down(const entity_addr_t& a) = 0;
   /**
-   * Mark down the given Connection. This will cause us to
-   * discard its outgoing queue, and if the endpoint tries
-   * to reconnect they will discard their queue when we
-   * inform them of the session reset.
+   * Mark down the given Connection.
+   *
+   * This will cause us to discard its outgoing queue, and if reset
+   * detection is enabled in the policy and the endpoint tries to
+   * reconnect they will discard their queue when we inform them of
+   * the session reset.
+   *
+   * If the Connection* is NULL, this is a no-op.
+   *
    * It does not generate any notifications to the Dispatcher.
    *
    * @param con The Connection to mark down.
    */
   virtual void mark_down(Connection *con) = 0;
+  void mark_down(const ConnectionRef& con) {
+    mark_down(con.get());
+  }
+  /**
+   * Mark all the existing Connections down. This is equivalent
+   * to iterating over all Connections and calling mark_down()
+   * on each.
+   *
+   * This will generate a RESET event for each closed connections.
+   */
+  virtual void mark_down_all() = 0;
   /**
    * Unlike mark_down, this function will try and deliver
    * all messages before ending the connection, and it will use
@@ -463,12 +551,6 @@ public:
    */
   virtual void mark_disposable(Connection *con) = 0;
   /**
-   * Mark all the existing Connections down. This is equivalent
-   * to iterating over all Connections and calling mark_down()
-   * on each.
-   */
-  virtual void mark_down_all() = 0;
-  /**
    * @} // Connection Management
    */
 protected:
@@ -488,6 +570,7 @@ protected:
    * @defgroup Dispatcher Interfacing
    * @{
    */
+public:
   /**
    *  Deliver a single Message. Send it to each Dispatcher
    *  in sequence until one of them handles it.
@@ -500,14 +583,14 @@ protected:
     m->set_dispatch_stamp(ceph_clock_now(cct));
     for (list<Dispatcher*>::iterator p = dispatchers.begin();
 	 p != dispatchers.end();
-	 p++)
+	 ++p) {
       if ((*p)->ms_dispatch(m))
 	return;
-    std::ostringstream oss;
-    oss << "ms_deliver_dispatch: fatal error: unhandled message "
-	<< m << " " << *m << " from " << m->get_source_inst();
-    dout_emergency(oss.str());
-    assert(0);
+    }
+    lsubdout(cct, ms, 0) << "ms_deliver_dispatch: unhandled message " << m << " " << *m << " from "
+			 << m->get_source_inst() << dendl;
+    assert(!cct->_conf->ms_die_on_unhandled_msg);
+    m->put();
   }
   /**
    * Notify each Dispatcher of a new Connection. Call
@@ -518,9 +601,23 @@ protected:
   void ms_deliver_handle_connect(Connection *con) {
     for (list<Dispatcher*>::iterator p = dispatchers.begin();
 	 p != dispatchers.end();
-	 p++)
+	 ++p)
       (*p)->ms_handle_connect(con);
   }
+
+  /**
+   * Notify each Dispatcher of a new incomming Connection. Call
+   * this function whenever a new Connection is accepted.
+   *
+   * @param con Pointer to the new Connection.
+   */
+  void ms_deliver_handle_accept(Connection *con) {
+    for (list<Dispatcher*>::iterator p = dispatchers.begin();
+	 p != dispatchers.end();
+	 ++p)
+      (*p)->ms_handle_accept(con);
+  }
+
   /**
    * Notify each Dispatcher of a Connection which may have lost
    * Messages. Call this function whenever you detect that a lossy Connection
@@ -531,9 +628,10 @@ protected:
   void ms_deliver_handle_reset(Connection *con) {
     for (list<Dispatcher*>::iterator p = dispatchers.begin();
 	 p != dispatchers.end();
-	 p++)
+	 ++p) {
       if ((*p)->ms_handle_reset(con))
 	return;
+    }
   }
   /**
    * Notify each Dispatcher of a Connection which has been "forgotten" about
@@ -545,7 +643,7 @@ protected:
   void ms_deliver_handle_remote_reset(Connection *con) {
     for (list<Dispatcher*>::iterator p = dispatchers.begin();
 	 p != dispatchers.end();
-	 p++)
+	 ++p)
       (*p)->ms_handle_remote_reset(con);
   }
   /**
@@ -559,9 +657,10 @@ protected:
     AuthAuthorizer *a = 0;
     for (list<Dispatcher*>::iterator p = dispatchers.begin();
 	 p != dispatchers.end();
-	 p++)
+	 ++p) {
       if ((*p)->ms_get_authorizer(peer_type, &a, force_new))
 	return a;
+    }
     return NULL;
   }
   /**
@@ -580,14 +679,16 @@ protected:
    */
   bool ms_deliver_verify_authorizer(Connection *con, int peer_type,
 				    int protocol, bufferlist& authorizer, bufferlist& authorizer_reply,
-				    bool& isvalid) {
+				    bool& isvalid, CryptoKey& session_key) {
     for (list<Dispatcher*>::iterator p = dispatchers.begin();
 	 p != dispatchers.end();
-	 p++)
-      if ((*p)->ms_verify_authorizer(con, peer_type, protocol, authorizer, authorizer_reply, isvalid))
+	 ++p) {
+      if ((*p)->ms_verify_authorizer(con, peer_type, protocol, authorizer, authorizer_reply, isvalid, session_key))
 	return true;
+    }
     return false;
   }
+
   /**
    * @} // Dispatcher Interfacing
    */

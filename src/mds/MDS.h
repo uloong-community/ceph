@@ -35,7 +35,7 @@
 #include "SessionMap.h"
 
 
-#define CEPH_MDS_PROTOCOL    14 /* cluster internal */
+#define CEPH_MDS_PROTOCOL    19 /* cluster internal */
 
 
 enum {
@@ -147,7 +147,8 @@ class MDS : public Dispatcher {
   Mutex        mds_lock;
   SafeTimer    timer;
 
-  AuthAuthorizeHandlerRegistry *authorize_handler_registry;
+  AuthAuthorizeHandlerRegistry *authorize_handler_cluster_registry;
+  AuthAuthorizeHandlerRegistry *authorize_handler_service_registry;
 
   string name;
   int whoami;
@@ -195,10 +196,11 @@ class MDS : public Dispatcher {
   int state;         // my confirmed state
   int want_state;    // the state i want
 
-  list<Context*> waiting_for_active, waiting_for_replay, waiting_for_reconnect;
+  list<Context*> waiting_for_active, waiting_for_replay, waiting_for_reconnect, waiting_for_resolve;
   list<Context*> replay_queue;
   map<int, list<Context*> > waiting_for_active_peer;
   list<Message*> waiting_for_nolaggy;
+  map<epoch_t, list<Context*> > waiting_for_mdsmap;
 
   map<int,version_t> peer_mdsmap_epoch;
 
@@ -216,6 +218,12 @@ class MDS : public Dispatcher {
   }
   void wait_for_reconnect(Context *c) {
     waiting_for_reconnect.push_back(c);
+  }
+  void wait_for_resolve(Context *c) {
+    waiting_for_resolve.push_back(c);
+  }
+  void wait_for_mdsmap(epoch_t e, Context *c) {
+    waiting_for_mdsmap[e].push_back(c);
   }
   void enqueue_replay(Context *c) {
     replay_queue.push_back(c);
@@ -314,7 +322,8 @@ class MDS : public Dispatcher {
   bool ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool force_new);
   bool ms_verify_authorizer(Connection *con, int peer_type,
 			       int protocol, bufferlist& authorizer_data, bufferlist& authorizer_reply,
-			       bool& isvalid);
+			       bool& isvalid, CryptoKey& session_key);
+  void ms_handle_accept(Connection *con);
   void ms_handle_connect(Connection *con);
   bool ms_handle_reset(Connection *con);
   void ms_handle_remote_reset(Connection *con);
@@ -337,8 +346,14 @@ class MDS : public Dispatcher {
   void send_message_client_counted(Message *m, client_t client);
   void send_message_client_counted(Message *m, Session *session);
   void send_message_client_counted(Message *m, Connection *connection);
+  void send_message_client_counted(Message *m, const ConnectionRef& con) {
+    send_message_client_counted(m, con.get());
+  }
   void send_message_client(Message *m, Session *session);
   void send_message(Message *m, Connection *c);
+  void send_message(Message *m, const ConnectionRef& c) {
+    send_message(m, c.get());
+  }
 
   // start up, shutdown
   int init(int wanted_state=MDSMap::STATE_BOOT);
@@ -357,6 +372,7 @@ class MDS : public Dispatcher {
   void starting_done();
   void replay_done();
   void standby_replay_restart();
+  void _standby_replay_restart_finish(int r, uint64_t old_read_pos);
   class C_MDS_StandbyReplayRestart;
   class C_MDS_StandbyReplayRestartFinish;
 
@@ -367,14 +383,17 @@ class MDS : public Dispatcher {
   void reconnect_start();
   void reconnect_done();
   void rejoin_joint_start();
+  void rejoin_start();
   void rejoin_done();
   void recovery_done();
-  void handle_mds_recovery(int who);
   void clientreplay_start();
   void clientreplay_done();
   void active_start();
   void stopping_start();
   void stopping_done();
+
+  void handle_mds_recovery(int who);
+  void handle_mds_failure(int who);
 
   void suicide();
   void respawn();
@@ -384,6 +403,8 @@ class MDS : public Dispatcher {
   void beacon_start();
   void beacon_send();
   void handle_mds_beacon(MMDSBeacon *m);
+
+  void request_osdmap(Context *c);
 
   // messages
   bool _dispatch(Message *m);

@@ -19,13 +19,18 @@
 #include <stdint.h>
 
 #include "include/buffer.h"
+#include "include/atomic.h"
+#include "common/cmdparse.h"
 
 class AdminSocket;
 class CephContextServiceThread;
 class PerfCountersCollection;
 class md_config_obs_t;
-class md_config_t;
+struct md_config_t;
 class CephContextHook;
+class CryptoNone;
+class CryptoAES;
+class CryptoHandler;
 
 namespace ceph {
   class HeartbeatMap;
@@ -46,9 +51,22 @@ using ceph::bufferlist;
 class CephContext {
 public:
   CephContext(uint32_t module_type_);
-  ~CephContext();
-  md_config_t *_conf;
 
+  // ref count!
+private:
+  ~CephContext();
+  atomic_t nref;
+public:
+  CephContext *get() {
+    nref.inc();
+    return this;
+  }
+  void put() {
+    if (nref.dec() == 0)
+      delete this;
+  }
+
+  md_config_t *_conf;
   ceph::log::Log *_log;
 
   /* Start the Ceph Context's service thread */
@@ -80,7 +98,13 @@ public:
   /**
    * process an admin socket command
    */
-  void do_command(std::string command, std::string args, bufferlist *out);
+  void do_command(std::string command, cmdmap_t& cmdmap, std::string format,
+		  bufferlist *out);
+
+  /**
+   * get a crypto handler
+   */
+  CryptoHandler *get_crypto_handler(int type);
 
 private:
   CephContext(const CephContext &rhs);
@@ -112,6 +136,10 @@ private:
   CephContextHook *_admin_hook;
 
   ceph::HeartbeatMap *_heartbeat_map;
+
+  // crypto
+  CryptoNone *_crypto_none;
+  CryptoAES *_crypto_aes;
 };
 
 #endif

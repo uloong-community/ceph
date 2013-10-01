@@ -14,7 +14,7 @@
 
 #include "MonmapMonitor.h"
 #include "Monitor.h"
-#include "MonitorStore.h"
+#include "MonitorDBStore.h"
 
 #include "messages/MMonCommand.h"
 #include "messages/MMonJoin.h"
@@ -27,6 +27,8 @@
 
 #include <sstream>
 #include "common/config.h"
+#include "common/cmdparse.h"
+#include "include/str_list.h"
 #include "include/assert.h"
 
 #define dout_subsys ceph_subsys_mon
@@ -45,45 +47,34 @@ void MonmapMonitor::create_initial()
   pending_map.epoch = 1;
 }
 
-void MonmapMonitor::update_from_paxos()
+void MonmapMonitor::update_from_paxos(bool *need_bootstrap)
 {
-  version_t paxosv = paxos->get_version();
-  if (paxosv <= paxos->get_stashed_version() &&
-      paxosv <= mon->monmap->get_epoch())
+  version_t version = get_last_committed();
+  if (version <= mon->monmap->get_epoch())
     return;
 
-  dout(10) << "update_from_paxos paxosv " << paxosv
+  dout(10) << __func__ << " version " << version
 	   << ", my v " << mon->monmap->epoch << dendl;
   
-  version_t orig_latest = paxos->get_stashed_version();
-  bool need_restart = paxosv != mon->monmap->get_epoch();  
-  
-  if (paxosv > 0 && (mon->monmap->get_epoch() == 0 ||
-		     paxos->get_stashed_version() != paxosv)) {
-    bufferlist latest;
-    version_t v = paxos->get_stashed(latest);
-    if (v) {
-      mon->monmap->decode(latest);
-    }
+  if (need_bootstrap && version != mon->monmap->get_epoch()) {
+    dout(10) << " signaling that we need a bootstrap" << dendl;
+    *need_bootstrap = true;
   }
 
-  if (paxosv > mon->monmap->get_epoch()) {
-    // read and decode
-    monmap_bl.clear();
-    bool success = paxos->read(paxosv, monmap_bl);
-    assert(success);
-    dout(10) << "update_from_paxos got " << paxosv << dendl;
-    mon->monmap->decode(monmap_bl);
+  // read and decode
+  monmap_bl.clear();
+  int ret = get_version(version, monmap_bl);
+  assert(ret == 0);
+  assert(monmap_bl.length());
 
-    // save the bufferlist version in the paxos instance as well
-    paxos->stash_latest(paxosv, monmap_bl);
+  dout(10) << "update_from_paxos got " << version << dendl;
+  mon->monmap->decode(monmap_bl);
 
-    if (orig_latest == 0)
-      mon->store->erase_ss("mkfs", "monmap");
+  if (mon->store->exists("mkfs", "monmap")) {
+    MonitorDBStore::Transaction t;
+    t.erase("mkfs", "monmap");
+    mon->store->apply_transaction(t);
   }
-
-  if (need_restart)
-    mon->bootstrap();
 }
 
 void MonmapMonitor::create_pending()
@@ -94,21 +85,34 @@ void MonmapMonitor::create_pending()
   dout(10) << "create_pending monmap epoch " << pending_map.epoch << dendl;
 }
 
-void MonmapMonitor::encode_pending(bufferlist& bl)
+void MonmapMonitor::encode_pending(MonitorDBStore::Transaction *t)
 {
   dout(10) << "encode_pending epoch " << pending_map.epoch << dendl;
 
   assert(mon->monmap->epoch + 1 == pending_map.epoch ||
 	 pending_map.epoch == 1);  // special case mkfs!
+  bufferlist bl;
   pending_map.encode(bl, mon->get_quorum_features());
+
+  put_version(t, pending_map.epoch, bl);
+  put_last_committed(t, pending_map.epoch);
 }
 
 void MonmapMonitor::on_active()
 {
-  if (paxos->get_version() >= 1 && !mon->has_ever_joined) {
+  if (get_last_committed() >= 1 && !mon->has_ever_joined) {
     // make note of the fact that i was, once, part of the quorum.
     dout(10) << "noting that i was, once, part of an active quorum." << dendl;
-    mon->store->put_int(1, "joined");
+
+    /* This is some form of nasty in-breeding we have between the MonmapMonitor
+       and the Monitor itself. We should find a way to get rid of it given our
+       new architecture. Until then, stick with it since we are a
+       single-threaded process and, truth be told, no one else relies on this
+       thing besides us.
+     */
+    MonitorDBStore::Transaction t;
+    t.put(Monitor::MONITOR_NAME, "joined", 1);
+    mon->store->apply_transaction(t);
     mon->has_ever_joined = true;
   }
 
@@ -121,14 +125,26 @@ bool MonmapMonitor::preprocess_query(PaxosServiceMessage *m)
   switch (m->get_type()) {
     // READs
   case MSG_MON_COMMAND:
-    return preprocess_command((MMonCommand*)m);
+    return preprocess_command(static_cast<MMonCommand*>(m));
   case MSG_MON_JOIN:
-    return preprocess_join((MMonJoin*)m);
+    return preprocess_join(static_cast<MMonJoin*>(m));
   default:
     assert(0);
     m->put();
     return true;
   }
+}
+
+void MonmapMonitor::dump_info(Formatter *f)
+{
+  f->dump_unsigned("monmap_first_committed", get_first_committed());
+  f->open_object_section("monmap");
+  mon->monmap->dump(f);
+  f->close_section();
+  f->open_array_section("quorum");
+  for (set<int>::iterator q = mon->get_quorum().begin(); q != mon->get_quorum().end(); ++q)
+    f->dump_int("mon", *q);
+  f->close_section();
 }
 
 bool MonmapMonitor::preprocess_command(MMonCommand *m)
@@ -137,130 +153,89 @@ bool MonmapMonitor::preprocess_command(MMonCommand *m)
   bufferlist rdata;
   stringstream ss;
 
-  MonSession *session = m->get_session();
-  if (!session ||
-      (!session->caps.get_allow_all() &&
-       !session->caps.check_privileges(PAXOS_MONMAP, MON_CAP_R) &&
-       !mon->_allowed_command(session, m->cmd))) {
-    mon->reply_command(m, -EACCES, "access denied", paxos->get_version());
+  map<string, cmd_vartype> cmdmap;
+  if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
+    string rs = ss.str();
+    mon->reply_command(m, -EINVAL, rs, rdata, get_last_committed());
     return true;
   }
 
-  vector<const char*> args;
-  for (unsigned i = 1; i < m->cmd.size(); i++)
-    args.push_back(m->cmd[i].c_str());
+  string prefix;
+  cmd_getval(g_ceph_context, cmdmap, "prefix", prefix);
 
-  if (m->cmd.size() > 1) {
-    if (m->cmd[1] == "stat") {
-      mon->monmap->print_summary(ss);
-      ss << ", election epoch " << mon->get_epoch() << ", quorum " << mon->get_quorum()
-	 << " " << mon->get_quorum_names();
-      r = 0;
-    }
-    else if (m->cmd.size() == 2 && m->cmd[1] == "getmap") {
-      mon->monmap->encode(rdata, CEPH_FEATURES_ALL);
-      r = 0;
-      ss << "got latest monmap";
-    }
-    else if (m->cmd[1] == "dump") {
-      string format = "plain";
-      string val;
-      epoch_t epoch = 0;
-      string cmd = args[0];
-      for (std::vector<const char*>::iterator i = args.begin()+1; i != args.end(); ) {
-	if (ceph_argparse_double_dash(args, i))
-	  break;
-	else if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL))
-	  format = val;
-	else if (!epoch)
-	  epoch = atoi(*i++);
-	else
-	  i++;
-      }
-
-      MonMap *p = mon->monmap;
-      if (epoch) {
-	/*
-	bufferlist b;
-	mon->store->get_bl_sn(b,"osdmap_full", epoch);
-	if (!b.length()) {
-	  p = 0;
-	  r = -ENOENT;
-	} else {
-	  p = new OSDMap;
-	  p->decode(b);
-	}
-	*/
-      }
-      if (p) {
-	stringstream ds;
-	if (format == "json") {
-	  Formatter *f = new JSONFormatter(true);
-	  f->open_object_section("monmap");
-	  p->dump(f);
-	  f->open_array_section("quorum");
-	  for (set<int>::iterator q = mon->get_quorum().begin(); q != mon->get_quorum().end(); ++q)
-	    f->dump_int("mon", *q);
-	  f->close_section();
-	  f->close_section();
-	  f->flush(ds);
-	  delete f;
-	  r = 0;
-	} else if (format == "plain") {
-	  p->print(ds);
-	  r = 0;
-	} else {
-	  ss << "unrecognized format '" << format << "'";
-	  r = -EINVAL;
-	}
-	if (r == 0) {
-	  rdata.append(ds);
-	  ss << "dumped monmap epoch " << p->get_epoch();
-	}
-  	if (p != mon->monmap)
-	  delete p;
-      }
-
-      
-
-    }
-    else if (m->cmd.size() >= 3 && m->cmd[1] == "tell") {
-      dout(20) << "got tell: " << m->cmd << dendl;
-      if (m->cmd[2] == "*") { // send to all mons and do myself
-        for (unsigned i = 0; i < mon->monmap->size(); ++i) {
-	  MMonCommand *newm = new MMonCommand(m->fsid, m->version);
-	  newm->cmd.insert(newm->cmd.begin(), m->cmd.begin() + 3, m->cmd.end());
-	  mon->messenger->send_message(newm, mon->monmap->get_inst(i));
-        }
-        ss << "bcast to all mons";
-        r = 0;
-      } else {
-        // find target
-        int target = atoi(m->cmd[2].c_str());
-        stringstream ss;
-        if (target == 0 && m->cmd[2] != "0") {
-          ss << "could not parse target " << m->cmd[2];
-        } else {
-          // send to target, or handle if it's me
-   	  MMonCommand *newm = new MMonCommand(m->fsid, m->version);
-	  newm->cmd.insert(newm->cmd.begin(), m->cmd.begin() + 3, m->cmd.end());
-	  mon->messenger->send_message(newm, mon->monmap->get_inst(target));
-	  ss << "fw to mon." << target;
-	  r = 0;
-        }
-      }
-    }
-    else if (m->cmd[1] == "add")
-      return false;
-    else if (m->cmd[1] == "remove")
-      return false;
+  MonSession *session = m->get_session();
+  if (!session ||
+      (!session->is_capable("mon", MON_CAP_R) &&
+       !mon->_allowed_command(session, cmdmap))) {
+    mon->reply_command(m, -EACCES, "access denied", get_last_committed());
+    return true;
   }
+
+  if (prefix == "mon stat") {
+    mon->monmap->print_summary(ss);
+    ss << ", election epoch " << mon->get_epoch() << ", quorum " << mon->get_quorum()
+       << " " << mon->get_quorum_names();
+    rdata.append(ss);
+    ss.str("");
+    r = 0;
+
+  } else if (prefix == "mon getmap") {
+    mon->monmap->encode(rdata, CEPH_FEATURES_ALL);
+    r = 0;
+    ss << "got latest monmap";
+
+  } else if (prefix == "mon dump") {
+    string format;
+    cmd_getval(g_ceph_context, cmdmap, "format", format, string("plain"));
+    epoch_t epoch = 0;
+    int64_t epochval;
+    if (cmd_getval(g_ceph_context, cmdmap, "epoch", epochval))
+      epoch = epochval;
+
+    MonMap *p = mon->monmap;
+    if (epoch) {
+      bufferlist b;
+      r = get_version(epoch, b);
+      if (r == -ENOENT) {
+	p = 0;
+      } else {
+	p = new MonMap;
+	p->decode(b);
+      }
+    }
+    if (p) {
+      stringstream ds;
+      boost::scoped_ptr<Formatter> f(new_formatter(format));
+      if (f) {
+	f->open_object_section("monmap");
+	p->dump(f.get());
+	f->open_array_section("quorum");
+	for (set<int>::iterator q = mon->get_quorum().begin(); q != mon->get_quorum().end(); ++q)
+	  f->dump_int("mon", *q);
+	f->close_section();
+	f->close_section();
+	f->flush(ds);
+	r = 0;
+      } else {
+	p->print(ds);
+	r = 0;
+      } 
+      rdata.append(ds);
+      ss << "dumped monmap epoch " << p->get_epoch();
+      if (p != mon->monmap)
+	delete p;
+    }
+  }
+  else if (prefix == "mon add")
+    return false;
+  else if (prefix == "mon remove")
+    return false;
 
   if (r != -1) {
     string rs;
     getline(ss, rs);
 
-    mon->reply_command(m, r, rs, rdata, paxos->get_version());
+    mon->reply_command(m, r, rs, rdata, get_last_committed());
     return true;
   } else
     return false;
@@ -273,9 +248,9 @@ bool MonmapMonitor::prepare_update(PaxosServiceMessage *m)
   
   switch (m->get_type()) {
   case MSG_MON_COMMAND:
-    return prepare_command((MMonCommand*)m);
+    return prepare_command(static_cast<MMonCommand*>(m));
   case MSG_MON_JOIN:
-    return prepare_join((MMonJoin*)m);
+    return prepare_join(static_cast<MMonJoin*>(m));
   default:
     assert(0);
     m->put();
@@ -290,73 +265,88 @@ bool MonmapMonitor::prepare_command(MMonCommand *m)
   string rs;
   int err = -EINVAL;
 
-  MonSession *session = m->get_session();
-  if (!session ||
-      (!session->caps.get_allow_all() &&
-       !session->caps.check_privileges(PAXOS_MONMAP, MON_CAP_R) &&
-       !mon->_allowed_command(session, m->cmd))) {
-    mon->reply_command(m, -EACCES, "access denied", paxos->get_version());
+  map<string, cmd_vartype> cmdmap;
+  if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
+    string rs = ss.str();
+    mon->reply_command(m, -EINVAL, rs, get_last_committed());
     return true;
   }
 
-  if (m->cmd.size() > 1) {
-    if (m->cmd.size() == 4 && m->cmd[1] == "add") {
-      string name = m->cmd[2];
-      entity_addr_t addr;
-      bufferlist rdata;
+  string prefix;
+  cmd_getval(g_ceph_context, cmdmap, "prefix", prefix);
 
-      if (!addr.parse(m->cmd[3].c_str())) {
-	err = -EINVAL;
-	ss << "addr " << m->cmd[3] << "does not parse";
-	goto out;
-      }
+  MonSession *session = m->get_session();
+  if (!session ||
+      (!session->is_capable("mon", MON_CAP_R) &&
+       !mon->_allowed_command(session, cmdmap))) {
+    mon->reply_command(m, -EACCES, "access denied", get_last_committed());
+    return true;
+  }
 
-      if (addr.get_port() == 0) {
-	ss << "port defaulted to " << CEPH_MON_PORT;
-	addr.set_port(CEPH_MON_PORT);
-      }
+  if (prefix == "mon add") {
+    string name;
+    cmd_getval(g_ceph_context, cmdmap, "name", name);
+    string addrstr;
+    cmd_getval(g_ceph_context, cmdmap, "addr", addrstr);
+    entity_addr_t addr;
+    bufferlist rdata;
 
-      if (pending_map.contains(addr) ||
-	  pending_map.contains(name)) {
-	err = -EEXIST;
-	if (!ss.str().empty())
-	  ss << "; ";
-	ss << "mon " << name << " " << addr << " already exists";
-	goto out;
-      }
-
-      pending_map.add(name, addr);
-      pending_map.last_changed = ceph_clock_now(g_ceph_context);
-      ss << "added mon." << name << " at " << addr;
-      getline(ss, rs);
-      paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
-      return true;
+    if (!addr.parse(addrstr.c_str())) {
+      err = -EINVAL;
+      ss << "addr " << addrstr << "does not parse";
+      goto out;
     }
-    else if (m->cmd.size() == 3 && m->cmd[1] == "remove") {
-      string name = m->cmd[2];
-      if (!pending_map.contains(name)) {
-        err = -ENOENT;
-        ss << "mon " << name << " does not exist";
-        goto out;
-      }
 
-      entity_addr_t addr = pending_map.get_addr(name);
-      pending_map.remove(name);
-      pending_map.last_changed = ceph_clock_now(g_ceph_context);
-      ss << "removed mon." << name << " at " << addr << ", there are now " << pending_map.size() << " monitors" ;
-      getline(ss, rs);
-      // send reply immediately in case we get removed
-      mon->reply_command(m, 0, rs, paxos->get_version());
-      return true;
+    if (addr.get_port() == 0) {
+      ss << "port defaulted to " << CEPH_MON_PORT;
+      addr.set_port(CEPH_MON_PORT);
     }
-    else
-      ss << "unknown command " << m->cmd[1];
-  } else
-    ss << "no command?";
-  
+
+    if (pending_map.contains(addr) ||
+	pending_map.contains(name)) {
+      err = -EEXIST;
+      if (!ss.str().empty())
+	ss << "; ";
+      ss << "mon " << name << " " << addr << " already exists";
+      goto out;
+    }
+
+    pending_map.add(name, addr);
+    pending_map.last_changed = ceph_clock_now(g_ceph_context);
+    ss << "added mon." << name << " at " << addr;
+    getline(ss, rs);
+    wait_for_finished_proposal(new Monitor::C_Command(mon, m, 0, rs, get_last_committed()));
+    return true;
+
+  } else if (prefix == "mon remove") {
+    string name;
+    cmd_getval(g_ceph_context, cmdmap, "name", name);
+    if (!pending_map.contains(name)) {
+      err = 0;
+      ss << "mon " << name << " does not exist or has already been removed";
+      goto out;
+    }
+
+    if (pending_map.size() == 1) {
+      err = -EINVAL;
+      ss << "error: refusing removal of last monitor " << name;
+      goto out;
+    }
+    entity_addr_t addr = pending_map.get_addr(name);
+    pending_map.remove(name);
+    pending_map.last_changed = ceph_clock_now(g_ceph_context);
+    ss << "removed mon." << name << " at " << addr << ", there are now " << pending_map.size() << " monitors" ;
+    getline(ss, rs);
+    // send reply immediately in case we get removed
+    mon->reply_command(m, 0, rs, get_last_committed());
+    return true;
+  }
+  else
+    ss << "unknown command " << prefix;
+
 out:
   getline(ss, rs);
-  mon->reply_command(m, err, rs, paxos->get_version());
+  mon->reply_command(m, err, rs, get_last_committed());
   return false;
 }
 
@@ -366,8 +356,7 @@ bool MonmapMonitor::preprocess_join(MMonJoin *join)
 
   MonSession *session = join->get_session();
   if (!session ||
-      (!session->caps.get_allow_all() &&
-       !session->caps.check_privileges(PAXOS_MONMAP, MON_CAP_ALL))) {
+      !session->is_capable("mon", MON_CAP_W | MON_CAP_X)) {
     dout(10) << " insufficient caps" << dendl;
     join->put();
     return true;
@@ -406,7 +395,6 @@ bool MonmapMonitor::should_propose(double& delay)
 
 void MonmapMonitor::tick()
 {
-  update_from_paxos();
 }
 
 void MonmapMonitor::get_health(list<pair<health_status_t, string> >& summary,
@@ -431,4 +419,34 @@ void MonmapMonitor::get_health(list<pair<health_status_t, string> >& summary,
       }
     }
   }
+}
+
+int MonmapMonitor::get_monmap(bufferlist &bl)
+{
+  version_t latest_ver = get_last_committed();
+  dout(10) << __func__ << " ver " << latest_ver << dendl;
+
+  if (!mon->store->exists(get_service_name(), stringify(latest_ver)))
+    return -ENOENT;
+
+  int err = get_version(latest_ver, bl);
+  if (err < 0) {
+    dout(1) << __func__ << " error obtaining monmap: "
+            << cpp_strerror(err) << dendl;
+    return err;
+  }
+  return 0;
+}
+
+int MonmapMonitor::get_monmap(MonMap &m)
+{
+  dout(10) << __func__ << dendl;
+  bufferlist monmap_bl;
+
+  int err = get_monmap(monmap_bl);
+  if (err < 0) {
+    return err;
+  }
+  m.decode(monmap_bl);
+  return 0;
 }

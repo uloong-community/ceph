@@ -16,12 +16,16 @@ methods, a :class:`TypeError` will be raised.
 """
 # Copyright 2011 Josh Durgin
 from ctypes import CDLL, c_char, c_char_p, c_size_t, c_void_p, c_int, \
-    create_string_buffer, byref, Structure, c_uint64
+    create_string_buffer, byref, Structure, c_uint64, c_int64, c_uint8, \
+    CFUNCTYPE
 import ctypes
 import errno
 
 ANONYMOUS_AUID = 0xffffffffffffffff
 ADMIN_AUID = 0
+
+RBD_FEATURE_LAYERING = 1
+RBD_FEATURE_STRIPINGV2 = 2
 
 class Error(Exception):
     pass
@@ -59,6 +63,15 @@ class ImageBusy(Error):
 class ImageHasSnapshots(Error):
     pass
 
+class FunctionNotSupported(Error):
+    pass
+
+class ArgumentOutOfRange(Error):
+    pass
+
+class ConnectionShutdown(Error):
+    pass
+
 def make_ex(ret, msg):
     """
     Translate a librbd return code into an exception.
@@ -79,6 +92,9 @@ def make_ex(ret, msg):
         errno.EROFS     : ReadOnlyImage,
         errno.EBUSY     : ImageBusy,
         errno.ENOTEMPTY : ImageHasSnapshots,
+        errno.ENOSYS    : FunctionNotSupported,
+        errno.EDOM      : ArgumentOutOfRange,
+        errno.ESHUTDOWN : ConnectionShutdown
         }
     ret = abs(ret)
     if ret in errors:
@@ -92,7 +108,7 @@ class rbd_image_info_t(Structure):
                 ("num_objs", c_uint64),
                 ("order", c_int),
                 ("block_name_prefix", c_char * 24),
-                ("parent_pool", c_int),
+                ("parent_pool", c_int64),
                 ("parent_name", c_char * 96)]
 
 class rbd_snap_info_t(Structure):
@@ -121,7 +137,7 @@ class RBD(object):
         return (major.value, minor.value, extra.value)
 
     def create(self, ioctx, name, size, order=None, old_format=True,
-               features=0):
+               features=0, stripe_unit=0, stripe_count=0):
         """
         Create an rbd image.
 
@@ -139,23 +155,88 @@ class RBD(object):
         :type old_format: bool
         :param features: bitmask of features to enable
         :type features: int
+        :param stripe_unit: stripe unit in bytes (default 0 for object size)
+        :type stripe_unit: int
+        :param stripe_count: objects to stripe over before looping
+        :type stripe_count: int
         :raises: :class:`ImageExists`
+        :raises: :class:`TypeError`
+        :raises: :class:`InvalidArgument`
+        :raises: :class:`FunctionNotSupported`
         """
         if order is None:
             order = 0
         if not isinstance(name, str):
             raise TypeError('name must be a string')
         if old_format:
+            if features != 0 or stripe_unit != 0 or stripe_count != 0:
+                raise InvalidArgument('format 1 images do not support feature'
+                                      ' masks or non-default striping')
             ret = self.librbd.rbd_create(ioctx.io, c_char_p(name),
                                          c_uint64(size),
                                          byref(c_int(order)))
         else:
-            ret = self.librbd.rbd_create2(ioctx.io, c_char_p(name),
-                                          c_uint64(size),
+            if not hasattr(self.librbd, 'rbd_create2'):
+                raise FunctionNotSupported('installed version of librbd does'
+                                           ' not support format 2 images')
+            has_create3 = hasattr(self.librbd, 'rbd_create3')
+            if (stripe_unit != 0 or stripe_count != 0) and not has_create3:
+                raise FunctionNotSupported('installed version of librbd does'
+                                           ' not support stripe unit or count')
+            if has_create3:
+                ret = self.librbd.rbd_create3(ioctx.io, c_char_p(name),
+                                              c_uint64(size),
+                                              c_uint64(features),
+                                              byref(c_int(order)),
+                                              c_uint64(stripe_unit),
+                                              c_uint64(stripe_count))
+            else:
+                ret = self.librbd.rbd_create2(ioctx.io, c_char_p(name),
+                                              c_uint64(size),
+                                              c_uint64(features),
+                                              byref(c_int(order)))
+        if ret < 0:
+            raise make_ex(ret, 'error creating image')
+
+    def clone(self, p_ioctx, p_name, p_snapname, c_ioctx, c_name,
+              features=0, order=None):
+        """
+        Clone a parent rbd snapshot into a COW sparse child.
+
+        :param p_ioctx: the parent context that represents the parent snap
+        :type ioctx: :class:`rados.Ioctx`
+        :param p_name: the parent image name
+        :type name: str
+        :param p_snapname: the parent image snapshot name
+        :type name: str
+        :param c_ioctx: the child context that represents the new clone
+        :type ioctx: :class:`rados.Ioctx`
+        :param c_name: the clone (child) name
+        :type name: str
+        :param features: bitmask of features to enable; if set, must include layering
+        :type features: int
+        :param order: the image is split into (2**order) byte objects
+        :type order: int
+        :raises: :class:`TypeError`
+        :raises: :class:`InvalidArgument`
+        :raises: :class:`ImageExists`
+        :raises: :class:`FunctionNotSupported`
+        :raises: :class:`ArgumentOutOfRange`
+        """
+        if order is None:
+            order = 0
+        if not isinstance(p_snapname, str) or not isinstance(p_name, str):
+            raise TypeError('parent name and snapname must be strings')
+        if not isinstance(c_name, str):
+            raise TypeError('child name must be a string')
+
+        ret = self.librbd.rbd_clone(p_ioctx.io, c_char_p(p_name),
+                                    c_char_p(p_snapname),
+                                    c_ioctx.io, c_char_p(c_name),
                                           c_uint64(features),
                                           byref(c_int(order)))
         if ret < 0:
-            raise make_ex(ret, 'error creating image')
+            raise make_ex(ret, 'error creating clone')
 
     def list(self, ioctx):
         """
@@ -225,10 +306,15 @@ class Image(object):
     if the image has been deleted.
     """
 
-    def __init__(self, ioctx, name, snapshot=None):
+    def __init__(self, ioctx, name, snapshot=None, read_only=False):
         """
         Open the image at the given snapshot.
-        If a snapshot is specified, the image will be read-only.
+        If a snapshot is specified, the image will be read-only, unless
+        :func:`Image.set_snap` is called later.
+
+        If read-only mode is used, metadata for the :class:`Image`
+        object (such as which snapshots exist) may become obsolete. See
+        the C api for more details.
 
         To clean up from opening the image, :func:`Image.close` should
         be called.  For ease of use, this is done automatically when
@@ -240,7 +326,10 @@ class Image(object):
         :type name: str
         :param snapshot: which snapshot to read from
         :type snaphshot: str
+        :param read_only: whether to open the image in read-only mode
+        :type read_only: bool
         """
+        self.closed = True
         self.librbd = CDLL('librbd.so.1')
         self.image = c_void_p()
         self.name = name
@@ -248,11 +337,19 @@ class Image(object):
             raise TypeError('name must be a string')
         if snapshot is not None and not isinstance(snapshot, str):
             raise TypeError('snapshot must be a string or None')
-        ret = self.librbd.rbd_open(ioctx.io, c_char_p(name),
-                                   byref(self.image), c_char_p(snapshot))
+        if read_only:
+            if not hasattr(self.librbd, 'rbd_open_read_only'):
+                raise FunctionNotSupported('installed version of librbd does '
+                                           'not support open in read-only mode')
+            ret = self.librbd.rbd_open_read_only(ioctx.io, c_char_p(name),
+                                                 byref(self.image),
+                                                 c_char_p(snapshot))
+        else:
+            ret = self.librbd.rbd_open(ioctx.io, c_char_p(name),
+                                       byref(self.image), c_char_p(snapshot))
         if ret != 0:
             raise make_ex(ret, 'error opening image %s at snapshot %s' % (name, snapshot))
-	self.closed = False
+        self.closed = False
 
     def __enter__(self):
         return self
@@ -276,6 +373,10 @@ class Image(object):
 
     def __del__(self):
         self.close()
+
+    def __str__(self):
+        s = "rbd.Image(" + dict.__repr__(self.__dict__) + ")"
+        return s
 
     def resize(self, size):
         """
@@ -307,9 +408,12 @@ class Image(object):
             * ``block_name_prefix`` (str) - the prefix of the RADOS objects used
               to store the image
 
-            * ``parent_pool`` (int) - parent pool id (-1 if no parent pool)
+            * ``parent_pool`` (int) - deprecated
 
-            * ``parent_name``  (str) - name of parent pool ('' if no parent pool)
+            * ``parent_name``  (str) - deprecated
+
+            See also :meth:`format` and :meth:`features`.
+
         """
         info = rbd_image_info_t()
         ret = self.librbd.rbd_stat(self.image, byref(info), ctypes.sizeof(info))
@@ -322,8 +426,58 @@ class Image(object):
             'order'             : info.order,
             'block_name_prefix' : info.block_name_prefix,
             'parent_pool'       : info.parent_pool,
-            'parent_name'       : info.parent_name,
+            'parent_name'       : info.parent_name
             }
+
+    def parent_info(self):
+        ret = -errno.ERANGE
+        size = 8
+        while ret == -errno.ERANGE and size < 128:
+            pool = create_string_buffer(size)
+            name = create_string_buffer(size)
+            snapname = create_string_buffer(size)
+            ret = self.librbd.rbd_get_parent_info(self.image, pool, len(pool), 
+                name, len(name), snapname, len(snapname))
+            if ret == -errno.ERANGE:
+                size *= 2
+
+        if (ret != 0):
+            raise make_ex(ret, 'error getting parent info for image %s' % (self.name,))
+        return (pool.value, name.value, snapname.value)
+
+    def old_format(self):
+        old = c_uint8()
+        ret = self.librbd.rbd_get_old_format(self.image, byref(old))
+        if (ret != 0):
+            raise make_ex(ret, 'error getting old_format for image' % (self.name))
+        return old.value != 0
+
+    def size(self):
+        """
+        Get the size of the image. If open to a snapshot, returns the
+        size of that snapshot.
+
+        :returns: the size of the image in bytes
+        """
+        image_size = c_uint64()
+        ret = self.librbd.rbd_get_size(self.image, byref(image_size))
+        if (ret != 0):
+            raise make_ex(ret, 'error getting size for image' % (self.name))
+        return image_size.value
+
+    def features(self):
+        features = c_uint64()
+        ret = self.librbd.rbd_get_features(self.image, byref(features))
+        if (ret != 0):
+            raise make_ex(ret, 'error getting features for image' % (self.name))
+        return features.value
+
+    def overlap(self):
+        overlap = c_uint64()
+        ret = self.librbd.rbd_get_overlap(self.image, byref(overlap))
+        if (ret != 0):
+            raise make_ex(ret, 'error getting overlap for image' % (self.name))
+        return overlap.value
 
     def copy(self, dest_ioctx, dest_name):
         """
@@ -369,7 +523,7 @@ class Image(object):
 
         :param name: the name of the snapshot
         :type name: str
-        :raises: :class:`IOError`
+        :raises: :class:`IOError`, :class:`ImageBusy`
         """
         if not isinstance(name, str):
             raise TypeError('name must be a string')
@@ -392,6 +546,54 @@ class Image(object):
         ret = self.librbd.rbd_snap_rollback(self.image, c_char_p(name))
         if ret != 0:
             raise make_ex(ret, 'error rolling back image %s to snapshot %s' % (self.name, name))
+
+    def protect_snap(self, name):
+        """
+        Mark a snapshot as protected. This means it can't be deleted
+        until it is unprotected.
+
+        :param name: the snapshot to protect
+        :type name: str
+        :raises: :class:`IOError`, :class:`ImageNotFound`
+        """
+        if not isinstance(name, str):
+            raise TypeError('name must be a string')
+        ret = self.librbd.rbd_snap_protect(self.image, c_char_p(name))
+        if ret != 0:
+            raise make_ex(ret, 'error protecting snapshot %s@%s' % (self.name, name))
+
+    def unprotect_snap(self, name):
+        """
+        Mark a snapshot unprotected. This allows it to be deleted if
+        it was protected.
+
+        :param name: the snapshot to unprotect
+        :type name: str
+        :raises: :class:`IOError`, :class:`ImageNotFound`
+        """
+        if not isinstance(name, str):
+            raise TypeError('name must be a string')
+        ret = self.librbd.rbd_snap_unprotect(self.image, c_char_p(name))
+        if ret != 0:
+            raise make_ex(ret, 'error unprotecting snapshot %s@%s' % (self.name, name))
+
+    def is_protected_snap(self, name):
+        """
+        Find out whether a snapshot is protected from deletion.
+
+        :param name: the snapshot to check
+        :type name: str
+        :returns: bool - whether the snapshot is protected
+        :raises: :class:`IOError`, :class:`ImageNotFound`
+        """
+        if not isinstance(name, str):
+            raise TypeError('name must be a string')
+        is_protected = c_int()
+        ret = self.librbd.rbd_snap_is_protected(self.image, c_char_p(name),
+                                                byref(is_protected))
+        if ret != 0:
+            raise make_ex(ret, 'error checking if snapshot %s@%s is protected' % (self.name, name))
+        return is_protected.value == 1
 
     def set_snap(self, name):
         """
@@ -427,6 +629,58 @@ class Image(object):
             raise make_ex(ret, 'error reading %s %ld~%ld' % (self.image, offset, length))
         return ctypes.string_at(ret_buf, ret)
 
+    def diff_iterate(self, offset, length, from_snapshot, iterate_cb):
+        """
+        Iterate over the changed extents of an image.
+
+        This will call iterate_cb with three arguments:
+
+        (offset, length, exists)
+
+        where the changed extent starts at offset bytes, continues for
+        length bytes, and is full of data (if exists is True) or zeroes
+        (if exists is False).
+
+        If from_snapshot is None, it is interpreted as the beginning
+        of time and this generates all allocated extents.
+
+        The end version is whatever is currently selected (via set_snap)
+        for the image.
+
+        Raises :class:`InvalidArgument` if from_snapshot is after
+        the currently set snapshot.
+
+        Raises :class:`ImageNotFound` if from_snapshot is not the name
+        of a snapshot of the image.
+
+        :param offset: start offset in bytes
+        :type offset: int
+        :param length: size of region to report on, in bytes
+        :type length: int
+        :param from_snapshot: starting snapshot name, or None
+        :type from_snapshot: str or None
+        :param iterate_cb: function to call for each extent
+        :type iterate_cb: function acception arguments for offset,
+                           length, and exists
+        :raises: :class:`InvalidArgument`, :class:`IOError`,
+                 :class:`ImageNotFound`
+        """
+        if from_snapshot is not None and not isinstance(from_snapshot, str):
+            raise TypeError('client must be a string')
+
+        RBD_DIFF_CB = CFUNCTYPE(c_int, c_uint64, c_size_t, c_int, c_void_p)
+        cb_holder = DiffIterateCB(iterate_cb)
+        cb = RBD_DIFF_CB(cb_holder.callback)
+        ret = self.librbd.rbd_diff_iterate(self.image,
+                                           c_char_p(from_snapshot),
+                                           c_uint64(offset),
+                                           c_uint64(length),
+                                           cb,
+                                           c_void_p(None))
+        if ret < 0:
+            msg = 'error generating diff from snapshot %s' % from_snapshot
+            raise make_ex(ret, msg)
+
     def write(self, data, offset):
         """
         Write data to the image. Raises :class:`InvalidArgument` if
@@ -455,6 +709,191 @@ class Image(object):
             raise LogicError("logic error: rbd_write(%s) \
 returned %d, but %d was the maximum number of bytes it could have \
 written." % (self.name, ret, length))
+
+    def discard(self, offset, length):
+        """
+        Trim the range from the image. It will be logically filled
+        with zeroes.
+        """
+        ret = self.librbd.rbd_discard(self.image,
+                                      c_uint64(offset),
+                                      c_uint64(length))
+        if ret < 0:
+            msg = 'error discarding region %d~%d' % (offset, length)
+            raise make_ex(ret, msg)
+
+    def flush(self):
+        """
+        Block until all writes are fully flushed if caching is enabled.
+        """
+        ret = self.librbd.rbd_flush(self.image)
+        if ret < 0:
+            raise make_ex(ret, 'error flushing image')
+
+    def stripe_unit(self):
+        """
+        Returns the stripe unit used for the image.
+        """
+        stripe_unit = c_uint64()
+        ret = self.librbd.rbd_get_stripe_unit(self.image, byref(stripe_unit))
+        if ret != 0:
+            raise make_ex(ret, 'error getting stripe unit for image' % (self.name))
+        return stripe_unit.value
+
+    def stripe_count(self):
+        """
+        Returns the stripe count used for the image.
+        """
+        stripe_count = c_uint64()
+        ret = self.librbd.rbd_get_stripe_count(self.image, byref(stripe_count))
+        if ret != 0:
+            raise make_ex(ret, 'error getting stripe count for image' % (self.name))
+        return stripe_count.value
+
+    def flatten(self):
+        """
+        Flatten clone image (copy all blocks from parent to child)
+        """
+        ret = self.librbd.rbd_flatten(self.image)
+        if (ret < 0):
+            raise make_ex(ret, "error flattening %s" % self.name)
+
+    def list_children(self):
+        """
+        List children of the currently set snapshot (set via set_snap()).
+
+        :returns: list - a list of (pool name, image name) tuples
+        """
+        pools_size = c_size_t(512)
+        images_size = c_size_t(512)
+        while True:
+            c_pools = create_string_buffer(pools_size.value)
+            c_images = create_string_buffer(images_size.value)
+            ret = self.librbd.rbd_list_children(self.image,
+                                                byref(c_pools),
+                                                byref(pools_size),
+                                                byref(c_images),
+                                                byref(images_size))
+            if ret >= 0:
+                break
+            elif ret != -errno.ERANGE:
+                raise make_ex(ret, 'error listing images')
+        if ret == 0:
+            return []
+        pools = c_pools.raw[:pools_size.value - 1].split('\0')
+        images = c_images.raw[:images_size.value - 1].split('\0')
+        return zip(pools, images)
+
+    def list_lockers(self):
+        """
+        List clients that have locked the image and information
+        about the lock.
+
+        :returns: dict - contains the following keys:
+
+                  * ``tag`` - the tag associated with the lock (every
+                    additional locker must use the same tag)
+                  * ``exclusive`` - boolean indicating whether the
+                     lock is exclusive or shared
+                  * ``lockers`` - a list of (client, cookie, address)
+                    tuples
+        """
+        clients_size = c_size_t(512)
+        cookies_size = c_size_t(512)
+        addrs_size = c_size_t(512)
+        tag_size = c_size_t(512)
+        exclusive = c_int(0)
+
+        while True:
+            c_clients = create_string_buffer(clients_size.value)
+            c_cookies = create_string_buffer(cookies_size.value)
+            c_addrs = create_string_buffer(addrs_size.value)
+            c_tag = create_string_buffer(tag_size.value)
+            ret = self.librbd.rbd_list_lockers(self.image,
+                                               byref(exclusive),
+                                               byref(c_tag),
+                                               byref(tag_size),
+                                               byref(c_clients),
+                                               byref(clients_size),
+                                               byref(c_cookies),
+                                               byref(cookies_size),
+                                               byref(c_addrs),
+                                               byref(addrs_size))
+            if ret >= 0:
+                break
+            elif ret != -errno.ERANGE:
+                raise make_ex(ret, 'error listing images')
+        if ret == 0:
+            return []
+        clients = c_clients.raw[:clients_size.value - 1].split('\0')
+        cookies = c_cookies.raw[:cookies_size.value - 1].split('\0')
+        addrs = c_addrs.raw[:addrs_size.value - 1].split('\0')
+        return {
+            'tag'       : c_tag.value,
+            'exclusive' : exclusive.value == 1,
+            'lockers'   : zip(clients, cookies, addrs),
+            }
+
+    def lock_exclusive(self, cookie):
+        """
+        Take an exclusive lock on the image.
+
+        :raises: :class:`ImageBusy` if a different client or cookie locked it
+                 :class:`ImageExists` if the same client and cookie locked it
+        """
+        if not isinstance(cookie, str):
+            raise TypeError('cookie must be a string')
+        ret = self.librbd.rbd_lock_exclusive(self.image, c_char_p(cookie))
+        if ret < 0:
+            raise make_ex(ret, 'error acquiring exclusive lock on image')
+
+    def lock_shared(self, cookie, tag):
+        """
+        Take a shared lock on the image. The tag must match
+        that of the existing lockers, if any.
+
+        :raises: :class:`ImageBusy` if a different client or cookie locked it
+                 :class:`ImageExists` if the same client and cookie locked it
+        """
+        if not isinstance(cookie, str):
+            raise TypeError('cookie must be a string')
+        if not isinstance(tag, str):
+            raise TypeError('tag must be a string')
+        ret = self.librbd.rbd_lock_shared(self.image, c_char_p(cookie),
+                                          c_char_p(tag))
+        if ret < 0:
+            raise make_ex(ret, 'error acquiring shared lock on image')
+
+    def unlock(self, cookie):
+        """
+        Release a lock on the image that was locked by this rados client.
+        """
+        if not isinstance(cookie, str):
+            raise TypeError('cookie must be a string')
+        ret = self.librbd.rbd_unlock(self.image, c_char_p(cookie))
+        if ret < 0:
+            raise make_ex(ret, 'error unlocking image')
+
+    def break_lock(self, client, cookie):
+        """
+        Release a lock held by another rados client.
+        """
+        if not isinstance(client, str):
+            raise TypeError('client must be a string')
+        if not isinstance(cookie, str):
+            raise TypeError('cookie must be a string')
+        ret = self.librbd.rbd_break_lock(self.image, c_char_p(client),
+                                         c_char_p(cookie))
+        if ret < 0:
+            raise make_ex(ret, 'error unlocking image')
+
+class DiffIterateCB(object):
+    def __init__(self, cb):
+        self.cb = cb
+
+    def callback(self, offset, length, exists, unused):
+        self.cb(offset, length, exists == 1)
+        return 0
 
 class SnapIterator(object):
     """

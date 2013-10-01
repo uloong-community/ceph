@@ -30,14 +30,16 @@ using namespace std;
 #include "include/utime.h"
 #include "msg/Messenger.h"
 #include "common/config.h"
+#include "mon/MonitorDBStore.h"
 
-class MPGStats;
-class MPGStatsAck;
+#include "messages/MPGStats.h"
+#include "messages/MPGStatsAck.h"
 class MStatfs;
 class MMonCommand;
 class MGetPoolStats;
 
 class RatioMonitor;
+class TextTable;
 
 class PGMonitor : public PaxosService {
 public:
@@ -45,16 +47,31 @@ public:
 
   bool need_check_down_pgs;
 
+  epoch_t last_map_pg_create_osd_epoch;
+
+
 private:
   PGMap::Incremental pending_inc;
 
+  const char *pgmap_meta_prefix;
+  const char *pgmap_pg_prefix;
+  const char *pgmap_osd_prefix;
+
   void create_initial();
-  void update_from_paxos();
+  void update_from_paxos(bool *need_bootstrap);
+  void upgrade_format();
+  void on_upgrade();
+  void post_paxos_update();
   void handle_osd_timeouts();
   void create_pending();  // prepare a new pending
-  void encode_pending(bufferlist &bl);  // propose pending update to peers
-
+  // propose pending update to peers
+  version_t get_trim_to();
   void update_logger();
+
+  void encode_pending(MonitorDBStore::Transaction *t);
+  void read_pgmap_meta();
+  void read_pgmap_full();
+  void apply_pgmap_delta(bufferlist& bl);
 
   bool preprocess_query(PaxosServiceMessage *m);  // true if processed.
   bool prepare_update(PaxosServiceMessage *m);
@@ -71,7 +88,17 @@ private:
     entity_inst_t who;
     C_Stats(PGMonitor *p, MPGStats *r, MPGStatsAck *a) : pgmon(p), req(r), ack(a) {}
     void finish(int r) {
-      pgmon->_updated_stats(req, ack);
+      if (r >= 0) {
+	pgmon->_updated_stats(req, ack);
+      } else if (r == -ECANCELED) {
+	req->put();
+	ack->put();
+      } else if (r == -EAGAIN) {
+	pgmon->dispatch(req);
+	ack->put();
+      } else {
+	assert(0 == "bad C_Stats return value");
+      }
     }    
   };
 
@@ -95,7 +122,9 @@ private:
    */
   bool register_new_pgs();
 
+  void map_pg_creates();
   void send_pg_creates();
+  void send_pg_creates(int osd, Connection *con);
 
   /**
    * check pgs for down primary osds
@@ -111,13 +140,30 @@ private:
    *
    * @return 0 on success, negative error code on failure
    */
-  int dump_stuck_pg_stats(ostream& ss,
-			  bufferlist& rdata,
-			  vector<const char*>& args) const;
+  int dump_stuck_pg_stats(stringstream &ds, Formatter *f,
+			  int threshold,
+			  vector<string>& args) const;
+
+  void dump_object_stat_sum(TextTable &tbl, Formatter *f,
+                            object_stat_sum_t &sum, bool verbose);
 
 public:
-  PGMonitor(Monitor *mn, Paxos *p);
-  virtual ~PGMonitor();
+  PGMonitor(Monitor *mn, Paxos *p, const string& service_name)
+    : PaxosService(mn, p, service_name),
+      need_check_down_pgs(false),
+      last_map_pg_create_osd_epoch(0),
+      pgmap_meta_prefix("pgmap_meta"),
+      pgmap_pg_prefix("pgmap_pg"),
+      pgmap_osd_prefix("pgmap_osd")
+  { }
+  ~PGMonitor() { }
+
+  virtual void get_store_prefixes(set<string>& s) {
+    s.insert(get_service_name());
+    s.insert(pgmap_meta_prefix);
+    s.insert(pgmap_pg_prefix);
+    s.insert(pgmap_osd_prefix);
+  }
 
   virtual void on_restart();
 
@@ -126,15 +172,34 @@ public:
    * haven't lost any PGs from new pools. */
   virtual void on_active();
 
+  bool should_stash_full() {
+    return false;  // never
+  }
+  virtual void encode_full(MonitorDBStore::Transaction *t) {
+    assert(0 == "unimplemented encode_full");
+  }
+
+
   void tick();  // check state, take actions
 
   void check_osd_map(epoch_t epoch);
+
+  void dump_pool_stats(stringstream &ss, Formatter *f, bool verbose);
+  void dump_fs_stats(stringstream &ss, Formatter *f, bool verbose);
+
+  void dump_info(Formatter *f);
+
+  int _warn_slow_request_histogram(const pow2_hist_t& h, string suffix,
+				   list<pair<health_status_t,string> >& summary,
+				   list<pair<health_status_t,string> > *detail) const;
 
   void get_health(list<pair<health_status_t,string> >& summary,
 		  list<pair<health_status_t,string> > *detail) const;
   void check_full_osd_health(list<pair<health_status_t,string> >& summary,
 			     list<pair<health_status_t,string> > *detail,
 			     const set<int>& s, const char *desc, health_status_t sev) const;
+
+  void check_sub(Subscription *sub);
 
 private:
   // no copying allowed

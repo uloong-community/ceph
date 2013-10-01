@@ -9,10 +9,11 @@
 #include "include/xlist.h"
 
 #include "common/Cond.h"
+#include "common/Finisher.h"
 #include "common/Thread.h"
 
 #include "Objecter.h"
-#include "Filer.h"
+#include "Striper.h"
 
 class CephContext;
 class WritebackHandler;
@@ -45,6 +46,7 @@ class ObjectCacher {
   CephContext *cct;
   class Object;
   class ObjectSet;
+  class C_ReadFinish;
 
   typedef void (*flush_set_callback_t) (void *p, ObjectSet *oset);
 
@@ -84,10 +86,11 @@ class ObjectCacher {
     // states
     static const int STATE_MISSING = 0;
     static const int STATE_CLEAN = 1;
-    static const int STATE_DIRTY = 2;
-    static const int STATE_RX = 3;
-    static const int STATE_TX = 4;
-    static const int STATE_ERROR = 5; // a read error occurred
+    static const int STATE_ZERO = 2;   // NOTE: these are *clean* zeros
+    static const int STATE_DIRTY = 3;
+    static const int STATE_RX = 4;
+    static const int STATE_TX = 5;
+    static const int STATE_ERROR = 6; // a read error occurred
 
   private:
     // my fields
@@ -101,6 +104,7 @@ class ObjectCacher {
     Object *ob;
     bufferlist  bl;
     tid_t last_write_tid;  // version of bh (if non-zero)
+    tid_t last_read_tid;   // tid of last read op (if any)
     utime_t last_write;
     SnapContext snapc;
     int error; // holds return value for failed reads
@@ -113,7 +117,10 @@ class ObjectCacher {
       ref(0),
       ob(o),
       last_write_tid(0),
-      error(0) {}
+      last_read_tid(0),
+      error(0) {
+      ex.start = ex.length = 0;
+    }
   
     // extent
     loff_t start() const { return ex.start; }
@@ -134,6 +141,7 @@ class ObjectCacher {
     bool is_missing() { return state == STATE_MISSING; }
     bool is_dirty() { return state == STATE_DIRTY; }
     bool is_clean() { return state == STATE_CLEAN; }
+    bool is_zero() { return state == STATE_ZERO; }
     bool is_tx() { return state == STATE_TX; }
     bool is_rx() { return state == STATE_RX; }
     bool is_error() { return state == STATE_ERROR; }
@@ -153,9 +161,10 @@ class ObjectCacher {
   };
 
   // ******* Object *********
-  class Object {
+  class Object : public LRUObject {
   private:
     // ObjectCacher::Object fields
+    int ref;
     ObjectCacher *oc;
     sobject_t oid;
     friend class ObjectSet;
@@ -164,7 +173,10 @@ class ObjectCacher {
     ObjectSet *oset;
     xlist<Object*>::item set_item;
     object_locator_t oloc;
+    uint64_t truncate_size, truncate_seq;
     
+    bool complete;
+    bool exists;
 
   public:
     map<loff_t, BufferHead*>     data;
@@ -175,37 +187,27 @@ class ObjectCacher {
     int dirty_or_tx;
 
     map< tid_t, list<Context*> > waitfor_commit;
-    list<Context*> waitfor_rd;
-    list<Context*> waitfor_wr;
-
-    // lock
-    static const int LOCK_NONE = 0;
-    static const int LOCK_WRLOCKING = 1;
-    static const int LOCK_WRLOCK = 2;
-    static const int LOCK_WRUNLOCKING = 3;
-    static const int LOCK_RDLOCKING = 4;
-    static const int LOCK_RDLOCK = 5;
-    static const int LOCK_RDUNLOCKING = 6;
-    static const int LOCK_UPGRADING = 7;    // rd -> wr
-    static const int LOCK_DOWNGRADING = 8;  // wr -> rd
-    int lock_state;
-    int wrlock_ref;  // how many ppl want or are using a WRITE lock
-    int rdlock_ref;  // how many ppl want or are using a READ lock
+    xlist<C_ReadFinish*> reads;
 
   public:
     Object(const Object& other);
     const Object& operator=(const Object& other);
 
-    Object(ObjectCacher *_oc, sobject_t o, ObjectSet *os, object_locator_t& l) : 
+    Object(ObjectCacher *_oc, sobject_t o, ObjectSet *os, object_locator_t& l,
+	   uint64_t ts, uint64_t tq) :
+      ref(0),
       oc(_oc),
       oid(o), oset(os), set_item(this), oloc(l),
+      truncate_size(ts), truncate_seq(tq),
+      complete(false), exists(true),
       last_write_tid(0), last_commit_tid(0),
-      dirty_or_tx(0),
-      lock_state(LOCK_NONE), wrlock_ref(0), rdlock_ref(0) {
+      dirty_or_tx(0) {
       // add to set
       os->objects.push_back(&set_item);
     }
     ~Object() {
+      reads.clear();
+      assert(ref == 0);
       assert(data.empty());
       assert(dirty_or_tx == 0);
       set_item.remove_myself();
@@ -215,16 +217,27 @@ class ObjectCacher {
     object_t get_oid() { return oid.oid; }
     snapid_t get_snap() { return oid.snap; }
     ObjectSet *get_object_set() { return oset; }
+    string get_namespace() { return oloc.nspace; }
     
     object_locator_t& get_oloc() { return oloc; }
     void set_object_locator(object_locator_t& l) { oloc = l; }
 
     bool can_close() {
-      return data.empty() && lock_state == LOCK_NONE &&
-        waitfor_commit.empty() &&
-        waitfor_rd.empty() && waitfor_wr.empty() &&
-	dirty_or_tx == 0;
+      if (lru_is_expireable()) {
+	assert(data.empty());
+	assert(waitfor_commit.empty());
+	return true;
+      }
+      return false;
     }
+
+    /**
+     * Check buffers and waiters for consistency
+     * - no overlapping buffers
+     * - index in map matches BH
+     * - waiters fall within BH
+     */
+    void audit_buffers();
 
     /**
      * find first buffer that includes or follows an offset
@@ -236,9 +249,9 @@ class ObjectCacher {
       map<loff_t,BufferHead*>::iterator p = data.lower_bound(offset);
       if (p != data.begin() &&
 	  (p == data.end() || p->first > offset)) {
-	p--;     // might overlap!
+	--p;     // might overlap!
 	if (p->first + p->second->length() <= offset)
-	  p++;   // doesn't overlap.
+	  ++p;   // doesn't overlap.
       }
       return p;
     }
@@ -246,12 +259,16 @@ class ObjectCacher {
     // bh
     // add to my map
     void add_bh(BufferHead *bh) {
+      if (data.empty())
+	get();
       assert(data.count(bh->start()) == 0);
       data[bh->start()] = bh;
     }
     void remove_bh(BufferHead *bh) {
       assert(data.count(bh->start()));
       data.erase(bh->start());
+      if (data.empty())
+	put();
     }
 
     bool is_empty() { return data.empty(); }
@@ -271,6 +288,19 @@ class ObjectCacher {
     
     void truncate(loff_t s);
     void discard(loff_t off, loff_t len);
+
+    // reference counting
+    int get() {
+      assert(ref >= 0);
+      if (ref == 0) lru_pin();
+      return ++ref;
+    }
+    int put() {
+      assert(ref > 0);
+      if (ref == 1) lru_unpin();
+      --ref;
+      return ref;
+    }
   };
   
 
@@ -284,10 +314,13 @@ class ObjectCacher {
     xlist<Object*> objects;
 
     int dirty_or_tx;
+    bool return_enoent;
 
     ObjectSet(void *p, int64_t _poolid, inodeno_t i)
       : parent(p), ino(i), truncate_seq(0),
-	truncate_size(0), poolid(_poolid), dirty_or_tx(0) {}
+	truncate_size(0), poolid(_poolid), dirty_or_tx(0),
+	return_enoent(false) {}
+
   };
 
 
@@ -299,16 +332,20 @@ class ObjectCacher {
   string name;
   Mutex& lock;
   
-  int64_t max_dirty, target_dirty, max_size;
+  int64_t max_dirty, target_dirty, max_size, max_objects;
   utime_t max_dirty_age;
+  bool block_writes_upfront;
 
   flush_set_callback_t flush_set_callback;
   void *flush_set_callback_arg;
 
   vector<hash_map<sobject_t, Object*> > objects; // indexed by pool_id
 
+  tid_t last_read_tid;
+
   set<BufferHead*>    dirty_bh;
-  LRU   lru_dirty, lru_rest;
+  LRU   bh_lru_dirty, bh_lru_rest;
+  LRU   ob_lru;
 
   Cond flusher_cond;
   bool flusher_stop;
@@ -322,7 +359,8 @@ class ObjectCacher {
       return 0;
     }
   } flusher_thread;
-  
+
+  Finisher finisher;
 
   // objects
   Object *get_object_maybe(sobject_t oid, object_locator_t &l) {
@@ -333,14 +371,15 @@ class ObjectCacher {
     return NULL;
   }
 
-  Object *get_object(sobject_t oid, ObjectSet *oset,
-                     object_locator_t &l);
+  Object *get_object(sobject_t oid, ObjectSet *oset, object_locator_t &l,
+		     uint64_t truncate_size, uint64_t truncate_seq);
   void close_object(Object *ob);
 
   // bh stats
   Cond  stat_cond;
 
   loff_t stat_clean;
+  loff_t stat_zero;
   loff_t stat_dirty;
   loff_t stat_rx;
   loff_t stat_tx;
@@ -357,12 +396,17 @@ class ObjectCacher {
   loff_t get_stat_dirty() { return stat_dirty; }
   loff_t get_stat_dirty_waiting() { return stat_dirty_waiting; }
   loff_t get_stat_clean() { return stat_clean; }
+  loff_t get_stat_zero() { return stat_zero; }
 
   void touch_bh(BufferHead *bh) {
     if (bh->is_dirty())
-      lru_dirty.lru_touch(bh);
+      bh_lru_dirty.lru_touch(bh);
     else
-      lru_rest.lru_touch(bh);
+      bh_lru_rest.lru_touch(bh);
+    touch_ob(bh->ob);
+  }
+  void touch_ob(Object *ob) {
+    ob_lru.lru_touch(ob);
   }
 
   // bh states
@@ -373,12 +417,13 @@ class ObjectCacher {
   
   void mark_missing(BufferHead *bh) { bh_set_state(bh, BufferHead::STATE_MISSING); };
   void mark_clean(BufferHead *bh) { bh_set_state(bh, BufferHead::STATE_CLEAN); };
+  void mark_zero(BufferHead *bh) { bh_set_state(bh, BufferHead::STATE_ZERO); };
   void mark_rx(BufferHead *bh) { bh_set_state(bh, BufferHead::STATE_RX); };
   void mark_tx(BufferHead *bh) { bh_set_state(bh, BufferHead::STATE_TX); };
   void mark_error(BufferHead *bh) { bh_set_state(bh, BufferHead::STATE_ERROR); };
   void mark_dirty(BufferHead *bh) { 
     bh_set_state(bh, BufferHead::STATE_DIRTY); 
-    lru_dirty.lru_touch(bh);
+    bh_lru_dirty.lru_touch(bh);
     //bh->set_dirty_stamp(ceph_clock_now(g_ceph_context));
   };
 
@@ -389,7 +434,7 @@ class ObjectCacher {
   void bh_read(BufferHead *bh);
   void bh_write(BufferHead *bh);
 
-  void trim(loff_t max=-1);
+  void trim(loff_t max_bytes=-1, loff_t max_objects=-1);
   void flush(loff_t amount=0);
 
   /**
@@ -407,20 +452,19 @@ class ObjectCacher {
   loff_t release(Object *o);
   void purge(Object *o);
 
-  void rdlock(Object *o);
-  void rdunlock(Object *o);
-  void wrlock(Object *o);
-  void wrunlock(Object *o);
+  int64_t reads_outstanding;
+  Cond read_cond;
 
   int _readx(OSDRead *rd, ObjectSet *oset, Context *onfinish,
 	     bool external_call);
 
  public:
-  void bh_read_finish(int64_t poolid, sobject_t oid, loff_t offset,
-		      uint64_t length, bufferlist &bl, int r);
+  void bh_read_finish(int64_t poolid, sobject_t oid, tid_t tid,
+		      loff_t offset, uint64_t length,
+		      bufferlist &bl, int r,
+		      bool trust_enoent);
   void bh_write_commit(int64_t poolid, sobject_t oid, loff_t offset,
 		       uint64_t length, tid_t t, int r);
-  void lock_ack(int64_t poolid, list<sobject_t>& oids, tid_t tid);
 
   class C_ReadFinish : public Context {
     ObjectCacher *oc;
@@ -428,12 +472,29 @@ class ObjectCacher {
     sobject_t oid;
     loff_t start;
     uint64_t length;
+    xlist<C_ReadFinish*>::item set_item;
+    bool trust_enoent;
+    tid_t tid;
+
   public:
     bufferlist bl;
-    C_ReadFinish(ObjectCacher *c, int _poolid, sobject_t o, loff_t s, uint64_t l) :
-      oc(c), poolid(_poolid), oid(o), start(s), length(l) {}
+    C_ReadFinish(ObjectCacher *c, Object *ob, tid_t t, loff_t s, uint64_t l) :
+      oc(c), poolid(ob->oloc.pool), oid(ob->get_soid()), start(s), length(l),
+      set_item(this), trust_enoent(true),
+      tid(t) {
+      ob->reads.push_back(&set_item);
+    }
+
     void finish(int r) {
-      oc->bh_read_finish(poolid, oid, start, length, bl, r);
+      oc->bh_read_finish(poolid, oid, tid, start, length, bl, r, trust_enoent);
+
+      // object destructor clears the list
+      if (set_item.is_on_list())
+	set_item.remove_myself();
+    }
+
+    void distrust_enoent() {
+      trust_enoent = false;
     }
   };
 
@@ -446,24 +507,21 @@ class ObjectCacher {
   public:
     tid_t tid;
     C_WriteCommit(ObjectCacher *c, int64_t _poolid, sobject_t o, loff_t s, uint64_t l) :
-      oc(c), poolid(_poolid), oid(o), start(s), length(l) {}
+      oc(c), poolid(_poolid), oid(o), start(s), length(l), tid(0) {}
     void finish(int r) {
       oc->bh_write_commit(poolid, oid, start, length, tid, r);
     }
   };
 
-  class C_LockAck : public Context {
-    ObjectCacher *oc;
+  class C_WaitForWrite : public Context {
   public:
-    int64_t poolid;
-    list<sobject_t> oids;
-    tid_t tid;
-    C_LockAck(ObjectCacher *c, int64_t _poolid, sobject_t o) : oc(c), poolid(_poolid) {
-      oids.push_back(o);
-    }
-    void finish(int r) {
-      oc->lock_ack(poolid, oids, tid);
-    }
+    C_WaitForWrite(ObjectCacher *oc, uint64_t len, Context *onfinish) :
+      m_oc(oc), m_len(len), m_onfinish(onfinish) {}
+    void finish(int r);
+  private:
+    ObjectCacher *m_oc;
+    uint64_t m_len;
+    Context *m_onfinish;
   };
 
   void perf_start();
@@ -474,7 +532,9 @@ class ObjectCacher {
   ObjectCacher(CephContext *cct_, string name, WritebackHandler& wb, Mutex& l,
 	       flush_set_callback_t flush_callback,
 	       void *flush_callback_arg,
-	       uint64_t max_size, uint64_t max_dirty, uint64_t target_dirty, double max_age);
+	       uint64_t max_bytes, uint64_t max_objects,
+	       uint64_t max_dirty, uint64_t target_dirty, double max_age,
+	       bool block_writes_upfront);
   ~ObjectCacher();
 
   void start() {
@@ -519,13 +579,17 @@ class ObjectCacher {
    * the return value is total bytes read
    */
   int readx(OSDRead *rd, ObjectSet *oset, Context *onfinish);
-  int writex(OSDWrite *wr, ObjectSet *oset, Mutex& wait_on_lock);
+  int writex(OSDWrite *wr, ObjectSet *oset, Mutex& wait_on_lock,
+	     Context *onfreespace);
   bool is_cached(ObjectSet *oset, vector<ObjectExtent>& extents, snapid_t snapid);
 
 private:
   // write blocking
-  int _wait_for_write(OSDWrite *wr, uint64_t len, ObjectSet *oset, Mutex& lock);
-  
+  int _wait_for_write(OSDWrite *wr, uint64_t len, ObjectSet *oset, Mutex& lock,
+		      Context *onfreespace);
+  void maybe_wait_for_writeback(uint64_t len);
+  bool _flush_set_finish(C_GatherBuilder *gather, Context *onfinish);
+
 public:
   bool set_is_cached(ObjectSet *oset);
   bool set_is_dirty_or_committing(ObjectSet *oset);
@@ -534,14 +598,21 @@ public:
   bool flush_set(ObjectSet *oset, vector<ObjectExtent>& ex, Context *onfinish=0);
   void flush_all(Context *onfinish=0);
 
-  bool commit_set(ObjectSet *oset, Context *oncommit);
-
   void purge_set(ObjectSet *oset);
 
   loff_t release_set(ObjectSet *oset);  // returns # of bytes not released (ie non-clean)
   uint64_t release_all();
 
   void discard_set(ObjectSet *oset, vector<ObjectExtent>& ex);
+
+  /**
+   * Retry any in-flight reads that get -ENOENT instead of marking
+   * them zero, and get rid of any cached -ENOENTs.
+   * After this is called and the cache's lock is unlocked,
+   * any new requests will treat -ENOENT normally.
+   */
+  void clear_nonexistence(ObjectSet *oset);
+
 
   // cache sizes
   void set_max_dirty(int64_t v) {
@@ -556,6 +627,10 @@ public:
   void set_max_dirty_age(double a) {
     max_dirty_age.set_from_double(a);
   }
+  void set_max_objects(int64_t v) {
+    max_objects = v;
+  }
+
 
   // file functions
 
@@ -563,7 +638,7 @@ public:
   int file_is_cached(ObjectSet *oset, ceph_file_layout *layout, snapid_t snapid,
 		     loff_t offset, uint64_t len) {
     vector<ObjectExtent> extents;
-    Filer::file_to_extents(cct, oset->ino, layout, offset, len, extents);
+    Striper::file_to_extents(cct, oset->ino, layout, offset, len, oset->truncate_size, extents);
     return is_cached(oset, extents, snapid);
   }
 
@@ -573,7 +648,7 @@ public:
 		int flags,
                 Context *onfinish) {
     OSDRead *rd = prepare_read(snapid, bl, flags);
-    Filer::file_to_extents(cct, oset->ino, layout, offset, len, rd->extents);
+    Striper::file_to_extents(cct, oset->ino, layout, offset, len, oset->truncate_size, rd->extents);
     return readx(rd, oset, onfinish);
   }
 
@@ -582,15 +657,22 @@ public:
                  bufferlist& bl, utime_t mtime, int flags,
 		 Mutex& wait_on_lock) {
     OSDWrite *wr = prepare_write(snapc, bl, mtime, flags);
-    Filer::file_to_extents(cct, oset->ino, layout, offset, len, wr->extents);
-    return writex(wr, oset, wait_on_lock);
+    Striper::file_to_extents(cct, oset->ino, layout, offset, len, oset->truncate_size, wr->extents);
+    return writex(wr, oset, wait_on_lock, NULL);
+  }
+
+  bool file_flush(ObjectSet *oset, ceph_file_layout *layout, const SnapContext& snapc,
+                  loff_t offset, uint64_t len, Context *onfinish) {
+    vector<ObjectExtent> extents;
+    Striper::file_to_extents(cct, oset->ino, layout, offset, len, oset->truncate_size, extents);
+    return flush_set(oset, extents, onfinish);
   }
 };
 
 
 inline ostream& operator<<(ostream& out, ObjectCacher::BufferHead &bh)
 {
-  out << "bh["
+  out << "bh[ " << &bh << " "
       << bh.start() << "~" << bh.length()
       << " " << bh.ob
       << " (" << bh.bl.length() << ")"
@@ -599,10 +681,22 @@ inline ostream& operator<<(ostream& out, ObjectCacher::BufferHead &bh)
   if (bh.is_rx()) out << " rx";
   if (bh.is_dirty()) out << " dirty";
   if (bh.is_clean()) out << " clean";
+  if (bh.is_zero()) out << " zero";
   if (bh.is_missing()) out << " missing";
   if (bh.bl.length() > 0) out << " firstbyte=" << (int)bh.bl[0];
   if (bh.error) out << " error=" << bh.error;
   out << "]";
+  out << " waiters = {";
+  for (map<loff_t, list<Context*> >::const_iterator it = bh.waitfor_read.begin();
+       it != bh.waitfor_read.end(); ++it) {
+    out << " " << it->first << "->[";
+    for (list<Context*>::const_iterator lit = it->second.begin();
+	 lit != it->second.end(); ++lit) {
+	 out << *lit << ", ";
+    }
+    out << "]";
+  }
+  out << "}";
   return out;
 }
 
@@ -621,14 +715,10 @@ inline ostream& operator<<(ostream& out, ObjectCacher::Object &ob)
       << ob.get_soid() << " oset " << ob.oset << dec
       << " wr " << ob.last_write_tid << "/" << ob.last_commit_tid;
 
-  switch (ob.lock_state) {
-  case ObjectCacher::Object::LOCK_WRLOCKING: out << " wrlocking"; break;
-  case ObjectCacher::Object::LOCK_WRLOCK: out << " wrlock"; break;
-  case ObjectCacher::Object::LOCK_WRUNLOCKING: out << " wrunlocking"; break;
-  case ObjectCacher::Object::LOCK_RDLOCKING: out << " rdlocking"; break;
-  case ObjectCacher::Object::LOCK_RDLOCK: out << " rdlock"; break;
-  case ObjectCacher::Object::LOCK_RDUNLOCKING: out << " rdunlocking"; break;
-  }
+  if (ob.complete)
+    out << " COMPLETE";
+  if (!ob.exists)
+    out << " !EXISTS";
 
   out << "]";
   return out;

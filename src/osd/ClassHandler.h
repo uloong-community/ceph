@@ -29,7 +29,7 @@ public:
       return flags;
     }
 
-    ClassMethod() : cls(0), func(0), cxx_func(0) {}
+    ClassMethod() : cls(0), flags(0), func(0), cxx_func(0) {}
   };
 
   struct ClassData {
@@ -53,6 +53,7 @@ public:
     ClassMethod *_get_method(const char *mname);
 
     ClassData() : status(CLASS_UNKNOWN), 
+		  handler(NULL),
 		  handle(NULL) {}
     ~ClassData() { }
 
@@ -77,11 +78,14 @@ private:
 public:
   ClassHandler() : mutex("ClassHandler") {}
   
+  int open_all_classes();
+
   int open_class(const string& cname, ClassData **pcls);
   
   ClassData *register_class(const char *cname);
   void unregister_class(ClassData *cls);
-  
+
+  void shutdown();
 };
 
 

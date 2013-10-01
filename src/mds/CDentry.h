@@ -98,7 +98,7 @@ public:
   static const int EXPORT_NONCE = 1;
 
   bool is_lt(const MDSCacheObject *r) const {
-    return *this < *(CDentry*)r;
+    return *this < *static_cast<const CDentry*>(r);
   }
 
 public:
@@ -231,7 +231,7 @@ public:
   bool is_projected() { return projected.size(); }
 
   linkage_t *get_projected_linkage() {
-    if (projected.size())
+    if (!projected.empty())
       return &projected.back();
     return &linkage;
   }
@@ -301,6 +301,9 @@ public:
   
   // -- replication
   void encode_replica(int mds, bufferlist& bl) {
+    if (!is_replicated())
+      lock.replicate_relax();
+
     __u32 nonce = add_replica(mds);
     ::encode(nonce, bl);
     ::encode(first, bl);
