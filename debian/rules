@@ -22,6 +22,10 @@ ifeq ($(DEB_HOST_ARCH), armel)
   extraopts += --without-libatomic-ops
 endif
 
+ifeq ($(DEB_HOST_ARCH), arm64)
+  extraopts += --without-tcmalloc
+endif
+
 # Use system provided libs3
 extraopts += --with-system-libs3
 

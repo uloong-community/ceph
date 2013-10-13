@@ -1,3 +1,14 @@
+ceph (0.67.4-0ubuntu2) saucy; urgency=low
+
+  * Configure --without-tcmalloc on AArch64.
+  * Do not build depend on libgoogle-perftools-dev on AArch64.
+  * No, it's not specific enough ...
+    /* this probably isn't specific enough for x86_64?  fix me someday */
+    #ifdef __LP64__
+    Fix it.
+
+ -- Matthias Klose <doko@ubuntu.com>  Sun, 13 Oct 2013 02:23:21 +0200
+
 ceph (0.67.4-0ubuntu1) saucy; urgency=low
 
   * New upstream bugfix release (LP: #1236367).
