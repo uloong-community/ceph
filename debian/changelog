@@ -1,3 +1,13 @@
+ceph (0.72-0ubuntu1) trusty; urgency=low
+
+  * New upstream Emperor stable release:
+    - d/patches/aarch64.diff: Dropped, equivalent included upstream.
+    - d/*: Synced with relevant upstream packaging changes.
+  * d/control,rules: Use dh-autoreconf to ensure clean package builds.
+  * d/ceph.install: Tweaked install path /usr/sbin -> /sbin.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 11 Nov 2013 14:13:01 +0000
+
 ceph (0.67.4-0ubuntu3) trusty; urgency=low
 
   * No change rebuild for Boost 1.54 transition.
