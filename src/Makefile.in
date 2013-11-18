@@ -59,13 +59,13 @@ DIST_COMMON = README $(am__noinst_HEADERS_DIST) $(dist_bin_SCRIPTS) \
 	$(srcdir)/perfglue/Makefile.am $(srcdir)/rgw/Makefile.am \
 	$(srcdir)/test/Makefile.am $(srcdir)/tools/Makefile.am TODO
 bin_PROGRAMS = $(am__EXEEXT_6) $(am__EXEEXT_7) ceph-dencoder$(EXEEXT) \
-	ceph_filestore_dump$(EXEEXT) monmaptool$(EXEEXT) \
-	crushtool$(EXEEXT) osdmaptool$(EXEEXT) rados$(EXEEXT) \
-	$(am__EXEEXT_8) ceph-conf$(EXEEXT) ceph-authtool$(EXEEXT) \
-	ceph_mon_store_converter$(EXEEXT) ceph-mon$(EXEEXT) \
-	ceph-osd$(EXEEXT) ceph-mds$(EXEEXT) cephfs$(EXEEXT) \
-	librados-config$(EXEEXT) ceph-syn$(EXEEXT) $(am__EXEEXT_9) \
-	$(am__EXEEXT_10)
+	ceph_filestore_tool$(EXEEXT) ceph_filestore_dump$(EXEEXT) \
+	monmaptool$(EXEEXT) crushtool$(EXEEXT) osdmaptool$(EXEEXT) \
+	rados$(EXEEXT) $(am__EXEEXT_8) ceph-conf$(EXEEXT) \
+	ceph-authtool$(EXEEXT) ceph_mon_store_converter$(EXEEXT) \
+	ceph-mon$(EXEEXT) ceph-osd$(EXEEXT) ceph-mds$(EXEEXT) \
+	cephfs$(EXEEXT) librados-config$(EXEEXT) ceph-syn$(EXEEXT) \
+	$(am__EXEEXT_9) $(am__EXEEXT_10)
 noinst_PROGRAMS = get_command_descriptions$(EXEEXT)
 sbin_PROGRAMS =
 su_sbin_PROGRAMS = $(am__EXEEXT_11)
@@ -168,15 +168,16 @@ check_PROGRAMS = unittest_encoding$(EXEEXT) unittest_addrs$(EXEEXT) \
 @WITH_RADOSGW_TRUE@	ceph_test_cls_rgw_opstate
 @WITH_RADOSGW_TRUE@am__append_39 = ceph_test_cls_rgw
 @LINUX_TRUE@am__append_40 = -ldl
-@WITH_REST_BENCH_TRUE@am__append_41 = rest-bench
-@WITH_REST_BENCH_TRUE@@WITH_SYSTEM_LIBS3_TRUE@am__append_42 = -ls3
-@WITH_REST_BENCH_TRUE@@WITH_SYSTEM_LIBS3_FALSE@am__append_43 = libs3/build/lib/libs3.a -lcurl -lxml2
-@WITH_REST_BENCH_TRUE@@WITH_SYSTEM_LIBS3_FALSE@am__append_44 = libs3
-@LINUX_TRUE@am__append_45 = -ldl
-@LINUX_TRUE@am__append_46 = mount.ceph
-@LINUX_TRUE@am__append_47 = rbd
-@WITH_FUSE_TRUE@am__append_48 = ceph-fuse rbd-fuse
-@ENABLE_CEPHFS_JAVA_TRUE@am__append_49 = libcephfs_jni.la
+@LINUX_TRUE@am__append_41 = -ldl
+@WITH_REST_BENCH_TRUE@am__append_42 = rest-bench
+@WITH_REST_BENCH_TRUE@@WITH_SYSTEM_LIBS3_TRUE@am__append_43 = -ls3
+@WITH_REST_BENCH_TRUE@@WITH_SYSTEM_LIBS3_FALSE@am__append_44 = libs3/build/lib/libs3.a -lcurl -lxml2
+@WITH_REST_BENCH_TRUE@@WITH_SYSTEM_LIBS3_FALSE@am__append_45 = libs3
+@LINUX_TRUE@am__append_46 = -ldl
+@LINUX_TRUE@am__append_47 = mount.ceph
+@LINUX_TRUE@am__append_48 = rbd
+@WITH_FUSE_TRUE@am__append_49 = ceph-fuse rbd-fuse
+@ENABLE_CEPHFS_JAVA_TRUE@am__append_50 = libcephfs_jni.la
 subdir = src
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/m4/ac_check_classpath.m4 \
@@ -862,6 +863,11 @@ ceph_dupstore_DEPENDENCIES = $(am__DEPENDENCIES_5) \
 am_ceph_filestore_dump_OBJECTS = tools/ceph-filestore-dump.$(OBJEXT)
 ceph_filestore_dump_OBJECTS = $(am_ceph_filestore_dump_OBJECTS)
 ceph_filestore_dump_DEPENDENCIES = $(am__DEPENDENCIES_8) \
+	$(am__DEPENDENCIES_5) $(am__DEPENDENCIES_6) \
+	$(am__DEPENDENCIES_1)
+am_ceph_filestore_tool_OBJECTS = tools/ceph-filestore-tool.$(OBJEXT)
+ceph_filestore_tool_OBJECTS = $(am_ceph_filestore_tool_OBJECTS)
+ceph_filestore_tool_DEPENDENCIES = $(am__DEPENDENCIES_8) \
 	$(am__DEPENDENCIES_5) $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_1)
 am_ceph_kvstorebench_OBJECTS = test/kv_store_bench.$(OBJEXT) \
@@ -2278,7 +2284,7 @@ SOURCES = $(libcls_log_client_a_SOURCES) \
 	$(ceph_osd_SOURCES) $(ceph_osdomap_tool_SOURCES) \
 	$(ceph_syn_SOURCES) $(ceph_bench_log_SOURCES) \
 	$(ceph_dupstore_SOURCES) $(ceph_filestore_dump_SOURCES) \
-	$(ceph_kvstorebench_SOURCES) \
+	$(ceph_filestore_tool_SOURCES) $(ceph_kvstorebench_SOURCES) \
 	$(ceph_mon_store_converter_SOURCES) \
 	$(ceph_multi_stress_watch_SOURCES) $(ceph_omapbench_SOURCES) \
 	$(ceph_psim_SOURCES) $(ceph_radosacl_SOURCES) \
@@ -2406,7 +2412,8 @@ DIST_SOURCES = $(libcls_log_client_a_SOURCES) \
 	$(ceph_monstore_tool_SOURCES) $(ceph_osd_SOURCES) \
 	$(ceph_osdomap_tool_SOURCES) $(ceph_syn_SOURCES) \
 	$(ceph_bench_log_SOURCES) $(ceph_dupstore_SOURCES) \
-	$(ceph_filestore_dump_SOURCES) $(ceph_kvstorebench_SOURCES) \
+	$(ceph_filestore_dump_SOURCES) $(ceph_filestore_tool_SOURCES) \
+	$(ceph_kvstorebench_SOURCES) \
 	$(ceph_mon_store_converter_SOURCES) \
 	$(ceph_multi_stress_watch_SOURCES) $(ceph_omapbench_SOURCES) \
 	$(ceph_psim_SOURCES) $(ceph_radosacl_SOURCES) \
@@ -2981,7 +2988,7 @@ top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 AUTOMAKE_OPTIONS = gnu subdir-objects
-SUBDIRS = ocf java $(am__append_44)
+SUBDIRS = ocf java $(am__append_45)
 DIST_SUBDIRS = gtest ocf libs3 java
 BUILT_SOURCES = init-ceph
 
@@ -3286,7 +3293,7 @@ bin_SCRIPTS = ceph ceph-run ceph-rest-api ceph-clsinfo ceph-debugpack \
 sbin_SCRIPTS = 
 su_sbin_SCRIPTS = mount.fuse.ceph mkcephfs
 dist_bin_SCRIPTS = 
-lib_LTLIBRARIES = librados.la librbd.la libcephfs.la $(am__append_49)
+lib_LTLIBRARIES = librados.la librbd.la libcephfs.la $(am__append_50)
 noinst_LTLIBRARIES = libarch.la libauth.la libcrush.la libmon.la \
 	libmds.la libos.la libosd.la libosdc.la libclient.la \
 	$(am__append_15) libglobal.la libjson_spirit.la liblog.la \
@@ -4454,9 +4461,12 @@ ceph_monstore_tool_LDADD = $(LIBOS) $(CEPH_GLOBAL) -lboost_program_options
 ceph_kvstore_tool_SOURCES = tools/ceph-kvstore-tool.cc
 ceph_kvstore_tool_LDADD = $(LIBOS) $(CEPH_GLOBAL)
 ceph_kvstore_tool_CXXFLAGS = $(UNITTEST_CXXFLAGS)
+ceph_filestore_tool_SOURCES = tools/ceph-filestore-tool.cc
+ceph_filestore_tool_LDADD = $(LIBOSD) $(LIBOS) $(CEPH_GLOBAL) \
+	-lboost_program_options $(am__append_40)
 ceph_filestore_dump_SOURCES = tools/ceph-filestore-dump.cc
 ceph_filestore_dump_LDADD = $(LIBOSD) $(LIBOS) $(CEPH_GLOBAL) \
-	-lboost_program_options $(am__append_40)
+	-lboost_program_options $(am__append_41)
 monmaptool_SOURCES = tools/monmaptool.cc
 monmaptool_LDADD = $(CEPH_GLOBAL)
 crushtool_SOURCES = tools/crushtool.cc
@@ -4482,7 +4492,7 @@ rados_LDADD = libcls_lock_client.la $(LIBRADOS) $(CEPH_GLOBAL)
 @WITH_REST_BENCH_TRUE@	common/obj_bencher.cc # needs cleanup so \
 @WITH_REST_BENCH_TRUE@	it can go in libcommon.la
 @WITH_REST_BENCH_TRUE@rest_bench_LDADD = $(CEPH_GLOBAL) \
-@WITH_REST_BENCH_TRUE@	$(am__append_42) $(am__append_43)
+@WITH_REST_BENCH_TRUE@	$(am__append_43) $(am__append_44)
 @WITH_REST_BENCH_TRUE@@WITH_SYSTEM_LIBS3_FALSE@rest_bench_CXXFLAGS = ${AM_CXXFLAGS} -I$(top_srcdir)/src/libs3/inc
 ceph_conf_SOURCES = tools/ceph_conf.cc
 ceph_conf_LDADD = $(CEPH_GLOBAL)
@@ -4497,7 +4507,7 @@ ceph_mon_store_converter_LDADD = $(LIBMON) $(LIBOS) $(CEPH_GLOBAL)
 ceph_mon_SOURCES = ceph_mon.cc
 ceph_mon_LDADD = $(LIBMON) $(LIBOS) $(CEPH_GLOBAL)
 ceph_osd_SOURCES = ceph_osd.cc
-ceph_osd_LDADD = $(LIBOSD) $(CEPH_GLOBAL) $(am__append_45)
+ceph_osd_LDADD = $(LIBOSD) $(CEPH_GLOBAL) $(am__append_46)
 ceph_mds_SOURCES = ceph_mds.cc
 ceph_mds_LDADD = $(LIBMDS) $(LIBOSDC) $(CEPH_GLOBAL)
 
@@ -5836,6 +5846,11 @@ tools/ceph-filestore-dump.$(OBJEXT): tools/$(am__dirstamp) \
 ceph_filestore_dump$(EXEEXT): $(ceph_filestore_dump_OBJECTS) $(ceph_filestore_dump_DEPENDENCIES) $(EXTRA_ceph_filestore_dump_DEPENDENCIES) 
 	@rm -f ceph_filestore_dump$(EXEEXT)
 	$(AM_V_CXXLD)$(CXXLINK) $(ceph_filestore_dump_OBJECTS) $(ceph_filestore_dump_LDADD) $(LIBS)
+tools/ceph-filestore-tool.$(OBJEXT): tools/$(am__dirstamp) \
+	tools/$(DEPDIR)/$(am__dirstamp)
+ceph_filestore_tool$(EXEEXT): $(ceph_filestore_tool_OBJECTS) $(ceph_filestore_tool_DEPENDENCIES) $(EXTRA_ceph_filestore_tool_DEPENDENCIES) 
+	@rm -f ceph_filestore_tool$(EXEEXT)
+	$(AM_V_CXXLD)$(CXXLINK) $(ceph_filestore_tool_OBJECTS) $(ceph_filestore_tool_LDADD) $(LIBS)
 test/kv_store_bench.$(OBJEXT): test/$(am__dirstamp) \
 	test/$(DEPDIR)/$(am__dirstamp)
 key_value_store/kv_flat_btree_async.$(OBJEXT):  \
@@ -8262,6 +8277,7 @@ mostlyclean-compile:
 	-rm -f test/unittest_utf8-utf8.$(OBJEXT)
 	-rm -f test/unittest_workqueue-test_workqueue.$(OBJEXT)
 	-rm -f tools/ceph-filestore-dump.$(OBJEXT)
+	-rm -f tools/ceph-filestore-tool.$(OBJEXT)
 	-rm -f tools/ceph-monstore-tool.$(OBJEXT)
 	-rm -f tools/ceph-osdomap-tool.$(OBJEXT)
 	-rm -f tools/ceph_authtool.$(OBJEXT)
@@ -8929,6 +8945,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@test/system/$(DEPDIR)/systest_runnable.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/system/$(DEPDIR)/systest_settings.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@tools/$(DEPDIR)/ceph-filestore-dump.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@tools/$(DEPDIR)/ceph-filestore-tool.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@tools/$(DEPDIR)/ceph-monstore-tool.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@tools/$(DEPDIR)/ceph-osdomap-tool.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@tools/$(DEPDIR)/ceph_authtool.Po@am__quote@

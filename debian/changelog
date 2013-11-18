@@ -1,3 +1,10 @@
+ceph (0.72.1-0ubuntu1) trusty; urgency=low
+
+  * New upstream point release.
+    - d/ceph-test.install: Add new ceph_filestore_tool binary.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 18 Nov 2013 14:52:00 +0000
+
 ceph (0.72-0ubuntu1) trusty; urgency=low
 
   * New upstream Emperor stable release:
