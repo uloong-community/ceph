@@ -1,3 +1,12 @@
+ceph (0.67.4-0ubuntu2.1) saucy-proposed; urgency=low
+
+  * Fix namespace conflict between init script and upstart configurations
+    which breaks backwards compatibility of radosgw startup (LP: #1255464):
+    - d/rules: Rename radosgw upstart configuration to radosgw-instance to
+      avoid conflict with radosgw init script. 
+
+ -- James Page <james.page@ubuntu.com>  Fri, 29 Nov 2013 09:40:37 +0000
+
 ceph (0.67.4-0ubuntu2) saucy; urgency=low
 
   * Configure --without-tcmalloc on AArch64.
