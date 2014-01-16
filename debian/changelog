@@ -1,3 +1,10 @@
+ceph (0.67.4-0ubuntu2.2) saucy-proposed; urgency=medium
+
+  * d/radosgw.postinst,postrm,preinst: Handle renaming of radosgw upstart
+    configuration@0.67.4-0ubuntu2.1.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 16 Jan 2014 08:58:04 +0000
+
 ceph (0.67.4-0ubuntu2.1) saucy-proposed; urgency=low
 
   * Fix namespace conflict between init script and upstart configurations
