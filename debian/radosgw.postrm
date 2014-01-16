@@ -1,0 +1,13 @@
+#!/bin/sh
+
+set -e
+
+if dpkg-maintscript-helper supports mv_conffile 2>/dev/null; then
+    dpkg-maintscript-helper mv_conffile \
+        /etc/init/radosgw.conf /etc/init/radosgw-instance.conf \
+        0.67.4-0ubuntu2.1~ radosgw -- "$@"
+fi
+
+#DEBHELPER#
+
+exit 0
