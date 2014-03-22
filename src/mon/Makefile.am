@@ -14,7 +14,7 @@ libmon_la_SOURCES = \
 	mon/HealthMonitor.cc \
 	mon/DataHealthService.cc \
 	mon/ConfigKeyService.cc
-libmon_la_LIBADD = $(LIBAUTH) $(LIBCOMMON) $(LIBOS)
+libmon_la_LIBADD = $(LIBAUTH) $(LIBCOMMON) $(LIBOS) $(LIBERASURE_CODE)
 noinst_LTLIBRARIES += libmon.la
 
 noinst_HEADERS += \
@@ -30,6 +30,7 @@ noinst_HEADERS += \
 	mon/MonCap.h \
 	mon/MonClient.h \
 	mon/MonCommands.h \
+	mon/DumplingMonCommands.h \
 	mon/MonMap.h \
 	mon/Monitor.h \
 	mon/MonitorStore.h \

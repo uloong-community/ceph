@@ -1,3 +1,19 @@
+ceph (0.78-1) experimental; urgency=medium
+
+  * New upstream release:
+    - d/control: Add xfslib-dev to BD's.
+    - d/*: Sync relevant packaging changes from upstream.
+    - d/p/*: Drop upstreamed patches.
+    - d/p/modules.patch: Mark libcls_user.so and libec_jerasure.so as modules.
+    - d/ceph.install: Only install libec_jerasure.so.
+  * d/ceph-test.install: Install test binaries to /usr/lib/ceph/bin; they
+    really don't need to be installed on the default path.
+  * d/{ceph|radosgw|ceph-mds}.lintian-overrides: Add overrides for intentional
+    difference in naming and structure between upstart configurations and
+    init.d scripts.
+
+ -- James Page <james.page@ubuntu.com>  Sat, 22 Mar 2014 18:27:40 +0000
+
 ceph (0.72.2-2) unstable; urgency=medium
 
   * d/radosgw.{postinst,postrm,preinst}: Handle renaming of radosgw
