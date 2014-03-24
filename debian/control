@@ -3,7 +3,8 @@ Section: admin
 Priority: optional
 Maintainer: Ceph Maintainers <ceph-maintainers@lists.ceph.com>
 Uploaders: Laszlo Boszormenyi (GCS) <gcs@debian.org>,
-           James Page <jamespage@debian.org>
+           James Page <jamespage@debian.org>,
+           Dmitry Smirnov <onlyjob@debian.org>
 Homepage: http://ceph.com/
 Vcs-Git: git://anonscm.debian.org/pkg-ceph/ceph.git
 Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-ceph/ceph.git
@@ -15,11 +16,11 @@ Build-Depends: debhelper (>= 9~),
                junit4,
                libaio-dev,
                libatomic-ops-dev,
-               libblkid-dev (>= 2.17),
-               libboost-dev (>= 1.42),
-               libboost-program-options-dev (>= 1.42),
-               libboost-system-dev (>= 1.42),
-               libboost-thread-dev (>= 1.42),
+               libblkid-dev,
+               libboost-dev,
+               libboost-program-options-dev,
+               libboost-system-dev,
+               libboost-thread-dev,
                libcurl4-gnutls-dev,
                libedit-dev,
                libexpat1-dev,
@@ -41,7 +42,7 @@ Build-Depends: debhelper (>= 9~),
                xfslibs-dev,
                yasm
 Build-Conflicts: libcrypto++-dev
-Standards-Version: 3.9.4
+Standards-Version: 3.9.5
 X-Python-Version: >= 2.6
 XS-Testsuite: autopkgtest
 
@@ -390,7 +391,7 @@ Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: rest-bench (= ${binary:Version}), ${misc:Depends}
-Description: RESTful bencher that can be used to benchmark radosgw performance
+Description: debugging symbols for rest-bench
  Simple tool to benchmark radosgw (or S3) (based on 'rados-bench' command).
  .
  This package contains the debugging symbols for rest-bench.
@@ -409,7 +410,7 @@ Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: ceph-common, curl, xml2, ${misc:Depends}, ${shlibs:Depends}
-Description: Debugging symbols for ceph-test
+Description: debugging symbols for ceph-test
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
  .
@@ -460,7 +461,7 @@ Architecture: linux-any
 Section: debug
 Priority: extra
 Depends: libcephfs-jni (= ${binary:Version}), ${misc:Depends}
-Description: Debugging symbols for libcephfs-jni
+Description: debugging symbols for libcephfs-jni
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
  .
