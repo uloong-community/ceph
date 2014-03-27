@@ -54,20 +54,20 @@ check_PROGRAMS = unittest_encoding$(EXEEXT) unittest_addrs$(EXEEXT) \
 	unittest_striper$(EXEEXT) \
 	unittest_prebufferedstreambuf$(EXEEXT) \
 	unittest_str_list$(EXEEXT) unittest_log$(EXEEXT) \
-	unittest_throttle$(EXEEXT) unittest_base64$(EXEEXT) \
-	unittest_ceph_argparse$(EXEEXT) unittest_osd_types$(EXEEXT) \
-	unittest_pglog$(EXEEXT) unittest_gather$(EXEEXT) \
-	unittest_run_cmd$(EXEEXT) unittest_signals$(EXEEXT) \
-	unittest_simple_spin$(EXEEXT) unittest_librados$(EXEEXT) \
-	unittest_bufferlist$(EXEEXT) unittest_crypto$(EXEEXT) \
-	unittest_perf_counters$(EXEEXT) unittest_admin_socket$(EXEEXT) \
-	unittest_ceph_crypto$(EXEEXT) unittest_utf8$(EXEEXT) \
-	unittest_mime$(EXEEXT) unittest_escape$(EXEEXT) \
-	unittest_chain_xattr$(EXEEXT) unittest_flatindex$(EXEEXT) \
-	unittest_strtol$(EXEEXT) unittest_confutils$(EXEEXT) \
-	unittest_heartbeatmap$(EXEEXT) unittest_formatter$(EXEEXT) \
-	unittest_libcephfs_config$(EXEEXT) unittest_lfnindex$(EXEEXT) \
-	unittest_librados_config$(EXEEXT) \
+	unittest_throttle$(EXEEXT) unittest_context$(EXEEXT) \
+	unittest_base64$(EXEEXT) unittest_ceph_argparse$(EXEEXT) \
+	unittest_osd_types$(EXEEXT) unittest_pglog$(EXEEXT) \
+	unittest_gather$(EXEEXT) unittest_run_cmd$(EXEEXT) \
+	unittest_signals$(EXEEXT) unittest_simple_spin$(EXEEXT) \
+	unittest_librados$(EXEEXT) unittest_bufferlist$(EXEEXT) \
+	unittest_crypto$(EXEEXT) unittest_perf_counters$(EXEEXT) \
+	unittest_admin_socket$(EXEEXT) unittest_ceph_crypto$(EXEEXT) \
+	unittest_utf8$(EXEEXT) unittest_mime$(EXEEXT) \
+	unittest_escape$(EXEEXT) unittest_chain_xattr$(EXEEXT) \
+	unittest_flatindex$(EXEEXT) unittest_strtol$(EXEEXT) \
+	unittest_confutils$(EXEEXT) unittest_heartbeatmap$(EXEEXT) \
+	unittest_formatter$(EXEEXT) unittest_libcephfs_config$(EXEEXT) \
+	unittest_lfnindex$(EXEEXT) unittest_librados_config$(EXEEXT) \
 	unittest_daemon_config$(EXEEXT) unittest_osd_osdcap$(EXEEXT) \
 	unittest_mon_moncap$(EXEEXT) unittest_ipaddr$(EXEEXT) \
 	unittest_texttable$(EXEEXT)
@@ -230,7 +230,8 @@ am_libmon_a_OBJECTS = libmon_a-CephxKeyServer.$(OBJEXT) \
 	libmon_a-LevelDBStore.$(OBJEXT) \
 	libmon_a-HealthMonitor.$(OBJEXT) \
 	libmon_a-DataHealthService.$(OBJEXT) \
-	libmon_a-ConfigKeyService.$(OBJEXT) libmon_a-util.$(OBJEXT)
+	libmon_a-ConfigKeyService.$(OBJEXT) libmon_a-util.$(OBJEXT) \
+	libmon_a-TextTable.$(OBJEXT)
 libmon_a_OBJECTS = $(am_libmon_a_OBJECTS)
 libos_a_AR = $(AR) $(ARFLAGS)
 libos_a_LIBADD =
@@ -263,7 +264,7 @@ am__librgw_a_SOURCES_DIST = rgw/librgw.cc rgw/rgw_acl.cc \
 	rgw/rgw_log.cc rgw/rgw_multi.cc rgw/rgw_policy_s3.cc \
 	rgw/rgw_gc.cc rgw/rgw_multi_del.cc rgw/rgw_env.cc \
 	rgw/rgw_cors.cc rgw/rgw_cors_s3.cc rgw/rgw_auth_s3.cc \
-	rgw/rgw_metadata.cc rgw/rgw_replica_log.cc
+	rgw/rgw_metadata.cc rgw/rgw_replica_log.cc rgw/rgw_keystone.cc
 @WITH_RADOSGW_TRUE@am_librgw_a_OBJECTS = librgw_a-librgw.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	librgw_a-rgw_acl.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	librgw_a-rgw_acl_s3.$(OBJEXT) \
@@ -294,7 +295,8 @@ am__librgw_a_SOURCES_DIST = rgw/librgw.cc rgw/rgw_acl.cc \
 @WITH_RADOSGW_TRUE@	librgw_a-rgw_cors_s3.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	librgw_a-rgw_auth_s3.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	librgw_a-rgw_metadata.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	librgw_a-rgw_replica_log.$(OBJEXT)
+@WITH_RADOSGW_TRUE@	librgw_a-rgw_replica_log.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	librgw_a-rgw_keystone.$(OBJEXT)
 librgw_a_OBJECTS = $(am_librgw_a_OBJECTS)
 am__vpath_adj_setup = srcdirstrip=`echo "$(srcdir)" | sed 's|.|.|g'`;
 am__vpath_adj = case $$p in \
@@ -2376,6 +2378,14 @@ unittest_confutils_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_confutils_CXXFLAGS) $(CXXFLAGS) \
 	$(unittest_confutils_LDFLAGS) $(LDFLAGS) -o $@
+am_unittest_context_OBJECTS = unittest_context-test_context.$(OBJEXT)
+unittest_context_OBJECTS = $(am_unittest_context_OBJECTS)
+unittest_context_DEPENDENCIES = libcommon.la $(am__DEPENDENCIES_3) \
+	$(am__DEPENDENCIES_7)
+unittest_context_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
+	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
+	$(unittest_context_CXXFLAGS) $(CXXFLAGS) \
+	$(unittest_context_LDFLAGS) $(LDFLAGS) -o $@
 am_unittest_crypto_OBJECTS = unittest_crypto-crypto.$(OBJEXT)
 unittest_crypto_OBJECTS = $(am_unittest_crypto_OBJECTS)
 unittest_crypto_DEPENDENCIES = $(am__DEPENDENCIES_3) \
@@ -2787,11 +2797,12 @@ SOURCES = $(libcls_lock_client_a_SOURCES) \
 	$(unittest_ceph_argparse_SOURCES) \
 	$(unittest_ceph_crypto_SOURCES) \
 	$(unittest_chain_xattr_SOURCES) $(unittest_confutils_SOURCES) \
-	$(unittest_crypto_SOURCES) $(unittest_daemon_config_SOURCES) \
-	$(unittest_encoding_SOURCES) $(unittest_escape_SOURCES) \
-	$(unittest_flatindex_SOURCES) $(unittest_formatter_SOURCES) \
-	$(unittest_gather_SOURCES) $(unittest_heartbeatmap_SOURCES) \
-	$(unittest_ipaddr_SOURCES) $(unittest_lfnindex_SOURCES) \
+	$(unittest_context_SOURCES) $(unittest_crypto_SOURCES) \
+	$(unittest_daemon_config_SOURCES) $(unittest_encoding_SOURCES) \
+	$(unittest_escape_SOURCES) $(unittest_flatindex_SOURCES) \
+	$(unittest_formatter_SOURCES) $(unittest_gather_SOURCES) \
+	$(unittest_heartbeatmap_SOURCES) $(unittest_ipaddr_SOURCES) \
+	$(unittest_lfnindex_SOURCES) \
 	$(unittest_libcephfs_config_SOURCES) \
 	$(unittest_librados_SOURCES) \
 	$(unittest_librados_config_SOURCES) $(unittest_log_SOURCES) \
@@ -2901,11 +2912,12 @@ DIST_SOURCES = $(libcls_lock_client_a_SOURCES) \
 	$(unittest_ceph_argparse_SOURCES) \
 	$(unittest_ceph_crypto_SOURCES) \
 	$(unittest_chain_xattr_SOURCES) $(unittest_confutils_SOURCES) \
-	$(unittest_crypto_SOURCES) $(unittest_daemon_config_SOURCES) \
-	$(unittest_encoding_SOURCES) $(unittest_escape_SOURCES) \
-	$(unittest_flatindex_SOURCES) $(unittest_formatter_SOURCES) \
-	$(unittest_gather_SOURCES) $(unittest_heartbeatmap_SOURCES) \
-	$(unittest_ipaddr_SOURCES) $(unittest_lfnindex_SOURCES) \
+	$(unittest_context_SOURCES) $(unittest_crypto_SOURCES) \
+	$(unittest_daemon_config_SOURCES) $(unittest_encoding_SOURCES) \
+	$(unittest_escape_SOURCES) $(unittest_flatindex_SOURCES) \
+	$(unittest_formatter_SOURCES) $(unittest_gather_SOURCES) \
+	$(unittest_heartbeatmap_SOURCES) $(unittest_ipaddr_SOURCES) \
+	$(unittest_lfnindex_SOURCES) \
 	$(unittest_libcephfs_config_SOURCES) \
 	$(unittest_librados_SOURCES) \
 	$(unittest_librados_config_SOURCES) $(unittest_log_SOURCES) \
@@ -3150,7 +3162,7 @@ EXTRA_DIST = libs3/COPYING libs3/ChangeLog libs3/GNUmakefile \
 	$(srcdir)/.git_version $(srcdir)/ceph-rbdnamer \
 	$(ceph_tool_gui_DATA) $(srcdir)/test/encoding/readable.sh \
 	$(srcdir)/test/encoding/check-generated.sh \
-	$(srcdir)/upstart/ceph-all.conf \
+	$(srcdir)/test/ceph-disk.sh $(srcdir)/upstart/ceph-all.conf \
 	$(srcdir)/upstart/ceph-mon.conf \
 	$(srcdir)/upstart/ceph-mon-all.conf \
 	$(srcdir)/upstart/ceph-mon-all-starter.conf \
@@ -3455,7 +3467,8 @@ librados_la_LDFLAGS = ${AM_LDFLAGS} -version-info 2:0:0 -export-symbols-regex '^
 @WITH_RADOSGW_TRUE@	rgw/rgw_cors_s3.cc \
 @WITH_RADOSGW_TRUE@        rgw/rgw_auth_s3.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_metadata.cc \
-@WITH_RADOSGW_TRUE@	rgw/rgw_replica_log.cc
+@WITH_RADOSGW_TRUE@	rgw/rgw_replica_log.cc \
+@WITH_RADOSGW_TRUE@	rgw/rgw_keystone.cc
 
 @WITH_RADOSGW_TRUE@librgw_a_CFLAGS = ${CRYPTO_CFLAGS} ${AM_CFLAGS}
 @WITH_RADOSGW_TRUE@librgw_a_CXXFLAGS = -Woverloaded-virtual ${AM_CXXFLAGS}
@@ -3747,6 +3760,10 @@ unittest_throttle_SOURCES = test/common/Throttle.cc
 unittest_throttle_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
 unittest_throttle_LDADD = libcommon.la ${LIBGLOBAL_LDA} ${UNITTEST_LDADD}
 unittest_throttle_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} -O2
+unittest_context_SOURCES = test/common/test_context.cc
+unittest_context_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
+unittest_context_LDADD = libcommon.la ${LIBGLOBAL_LDA} ${UNITTEST_LDADD}
+unittest_context_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS} -O2
 unittest_base64_SOURCES = test/base64.cc
 unittest_base64_LDFLAGS = $(PTHREAD_CFLAGS) ${AM_LDFLAGS}
 unittest_base64_LDADD = libcephfs.la -lm ${UNITTEST_LDADD}
@@ -4228,7 +4245,8 @@ libmon_a_SOURCES = \
 	mon/HealthMonitor.cc \
 	mon/DataHealthService.cc \
 	mon/ConfigKeyService.cc \
-	common/util.cc
+	common/util.cc \
+	common/TextTable.cc
 
 libmon_a_CXXFLAGS = ${AM_CXXFLAGS}
 libmds_a_SOURCES = \
@@ -4851,6 +4869,7 @@ noinst_HEADERS = \
 	rgw/rgw_usage.h\
 	rgw/rgw_user.h\
 	rgw/rgw_bucket.h\
+	rgw/rgw_keystone.h\
         sample.ceph.conf\
 	tools/common.h\
 	test/osd/RadosModel.h\
@@ -5533,6 +5552,9 @@ unittest_chain_xattr$(EXEEXT): $(unittest_chain_xattr_OBJECTS) $(unittest_chain_
 unittest_confutils$(EXEEXT): $(unittest_confutils_OBJECTS) $(unittest_confutils_DEPENDENCIES) $(EXTRA_unittest_confutils_DEPENDENCIES) 
 	@rm -f unittest_confutils$(EXEEXT)
 	$(AM_V_CXXLD)$(unittest_confutils_LINK) $(unittest_confutils_OBJECTS) $(unittest_confutils_LDADD) $(LIBS)
+unittest_context$(EXEEXT): $(unittest_context_OBJECTS) $(unittest_context_DEPENDENCIES) $(EXTRA_unittest_context_DEPENDENCIES) 
+	@rm -f unittest_context$(EXEEXT)
+	$(AM_V_CXXLD)$(unittest_context_LINK) $(unittest_context_OBJECTS) $(unittest_context_LDADD) $(LIBS)
 unittest_crypto$(EXEEXT): $(unittest_crypto_OBJECTS) $(unittest_crypto_DEPENDENCIES) $(EXTRA_unittest_crypto_DEPENDENCIES) 
 	@rm -f unittest_crypto$(EXEEXT)
 	$(AM_V_CXXLD)$(unittest_crypto_LINK) $(unittest_crypto_OBJECTS) $(unittest_crypto_LDADD) $(LIBS)
@@ -6646,6 +6668,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libmon_a-PGMonitor.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libmon_a-Paxos.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libmon_a-PaxosService.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libmon_a-TextTable.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libmon_a-util.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_a-DBObjectMap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_a-FileJournal.Po@am__quote@
@@ -6714,6 +6737,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_gc.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_http_client.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_json_enc.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_keystone.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_log.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_metadata.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librgw_a-rgw_multi.Po@am__quote@
@@ -6818,6 +6842,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_ceph_crypto-ceph_crypto.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_chain_xattr-chain_xattr.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_confutils-confutils.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_context-test_context.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_crypto-crypto.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_daemon_config-daemon_config.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_encoding-encoding.Po@am__quote@
@@ -8229,6 +8254,20 @@ libmon_a-util.obj: common/util.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libmon_a_CXXFLAGS) $(CXXFLAGS) -c -o libmon_a-util.obj `if test -f 'common/util.cc'; then $(CYGPATH_W) 'common/util.cc'; else $(CYGPATH_W) '$(srcdir)/common/util.cc'; fi`
 
+libmon_a-TextTable.o: common/TextTable.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libmon_a_CXXFLAGS) $(CXXFLAGS) -MT libmon_a-TextTable.o -MD -MP -MF $(DEPDIR)/libmon_a-TextTable.Tpo -c -o libmon_a-TextTable.o `test -f 'common/TextTable.cc' || echo '$(srcdir)/'`common/TextTable.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/libmon_a-TextTable.Tpo $(DEPDIR)/libmon_a-TextTable.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='common/TextTable.cc' object='libmon_a-TextTable.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libmon_a_CXXFLAGS) $(CXXFLAGS) -c -o libmon_a-TextTable.o `test -f 'common/TextTable.cc' || echo '$(srcdir)/'`common/TextTable.cc
+
+libmon_a-TextTable.obj: common/TextTable.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libmon_a_CXXFLAGS) $(CXXFLAGS) -MT libmon_a-TextTable.obj -MD -MP -MF $(DEPDIR)/libmon_a-TextTable.Tpo -c -o libmon_a-TextTable.obj `if test -f 'common/TextTable.cc'; then $(CYGPATH_W) 'common/TextTable.cc'; else $(CYGPATH_W) '$(srcdir)/common/TextTable.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/libmon_a-TextTable.Tpo $(DEPDIR)/libmon_a-TextTable.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='common/TextTable.cc' object='libmon_a-TextTable.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libmon_a_CXXFLAGS) $(CXXFLAGS) -c -o libmon_a-TextTable.obj `if test -f 'common/TextTable.cc'; then $(CYGPATH_W) 'common/TextTable.cc'; else $(CYGPATH_W) '$(srcdir)/common/TextTable.cc'; fi`
+
 libos_a-FileJournal.o: os/FileJournal.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_a_CXXFLAGS) $(CXXFLAGS) -MT libos_a-FileJournal.o -MD -MP -MF $(DEPDIR)/libos_a-FileJournal.Tpo -c -o libos_a-FileJournal.o `test -f 'os/FileJournal.cc' || echo '$(srcdir)/'`os/FileJournal.cc
 @am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/libos_a-FileJournal.Tpo $(DEPDIR)/libos_a-FileJournal.Po
@@ -8970,6 +9009,20 @@ librgw_a-rgw_replica_log.obj: rgw/rgw_replica_log.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='rgw/rgw_replica_log.cc' object='librgw_a-rgw_replica_log.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librgw_a_CXXFLAGS) $(CXXFLAGS) -c -o librgw_a-rgw_replica_log.obj `if test -f 'rgw/rgw_replica_log.cc'; then $(CYGPATH_W) 'rgw/rgw_replica_log.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_replica_log.cc'; fi`
+
+librgw_a-rgw_keystone.o: rgw/rgw_keystone.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librgw_a_CXXFLAGS) $(CXXFLAGS) -MT librgw_a-rgw_keystone.o -MD -MP -MF $(DEPDIR)/librgw_a-rgw_keystone.Tpo -c -o librgw_a-rgw_keystone.o `test -f 'rgw/rgw_keystone.cc' || echo '$(srcdir)/'`rgw/rgw_keystone.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/librgw_a-rgw_keystone.Tpo $(DEPDIR)/librgw_a-rgw_keystone.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='rgw/rgw_keystone.cc' object='librgw_a-rgw_keystone.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librgw_a_CXXFLAGS) $(CXXFLAGS) -c -o librgw_a-rgw_keystone.o `test -f 'rgw/rgw_keystone.cc' || echo '$(srcdir)/'`rgw/rgw_keystone.cc
+
+librgw_a-rgw_keystone.obj: rgw/rgw_keystone.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librgw_a_CXXFLAGS) $(CXXFLAGS) -MT librgw_a-rgw_keystone.obj -MD -MP -MF $(DEPDIR)/librgw_a-rgw_keystone.Tpo -c -o librgw_a-rgw_keystone.obj `if test -f 'rgw/rgw_keystone.cc'; then $(CYGPATH_W) 'rgw/rgw_keystone.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_keystone.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/librgw_a-rgw_keystone.Tpo $(DEPDIR)/librgw_a-rgw_keystone.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='rgw/rgw_keystone.cc' object='librgw_a-rgw_keystone.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(librgw_a_CXXFLAGS) $(CXXFLAGS) -c -o librgw_a-rgw_keystone.obj `if test -f 'rgw/rgw_keystone.cc'; then $(CYGPATH_W) 'rgw/rgw_keystone.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_keystone.cc'; fi`
 
 libcephfs_la-libcephfs.lo: libcephfs.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libcephfs_la_CXXFLAGS) $(CXXFLAGS) -MT libcephfs_la-libcephfs.lo -MD -MP -MF $(DEPDIR)/libcephfs_la-libcephfs.Tpo -c -o libcephfs_la-libcephfs.lo `test -f 'libcephfs.cc' || echo '$(srcdir)/'`libcephfs.cc
@@ -19821,6 +19874,20 @@ unittest_confutils-confutils.obj: test/confutils.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_confutils_CXXFLAGS) $(CXXFLAGS) -c -o unittest_confutils-confutils.obj `if test -f 'test/confutils.cc'; then $(CYGPATH_W) 'test/confutils.cc'; else $(CYGPATH_W) '$(srcdir)/test/confutils.cc'; fi`
 
+unittest_context-test_context.o: test/common/test_context.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_context_CXXFLAGS) $(CXXFLAGS) -MT unittest_context-test_context.o -MD -MP -MF $(DEPDIR)/unittest_context-test_context.Tpo -c -o unittest_context-test_context.o `test -f 'test/common/test_context.cc' || echo '$(srcdir)/'`test/common/test_context.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/unittest_context-test_context.Tpo $(DEPDIR)/unittest_context-test_context.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/common/test_context.cc' object='unittest_context-test_context.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_context_CXXFLAGS) $(CXXFLAGS) -c -o unittest_context-test_context.o `test -f 'test/common/test_context.cc' || echo '$(srcdir)/'`test/common/test_context.cc
+
+unittest_context-test_context.obj: test/common/test_context.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_context_CXXFLAGS) $(CXXFLAGS) -MT unittest_context-test_context.obj -MD -MP -MF $(DEPDIR)/unittest_context-test_context.Tpo -c -o unittest_context-test_context.obj `if test -f 'test/common/test_context.cc'; then $(CYGPATH_W) 'test/common/test_context.cc'; else $(CYGPATH_W) '$(srcdir)/test/common/test_context.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/unittest_context-test_context.Tpo $(DEPDIR)/unittest_context-test_context.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/common/test_context.cc' object='unittest_context-test_context.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_context_CXXFLAGS) $(CXXFLAGS) -c -o unittest_context-test_context.obj `if test -f 'test/common/test_context.cc'; then $(CYGPATH_W) 'test/common/test_context.cc'; else $(CYGPATH_W) '$(srcdir)/test/common/test_context.cc'; fi`
+
 unittest_crypto-crypto.o: test/crypto.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_crypto_CXXFLAGS) $(CXXFLAGS) -MT unittest_crypto-crypto.o -MD -MP -MF $(DEPDIR)/unittest_crypto-crypto.Tpo -c -o unittest_crypto-crypto.o `test -f 'test/crypto.cc' || echo '$(srcdir)/'`test/crypto.cc
 @am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/unittest_crypto-crypto.Tpo $(DEPDIR)/unittest_crypto-crypto.Po
@@ -21024,6 +21091,7 @@ uninstall-am: uninstall-bash_completionDATA uninstall-binPROGRAMS \
 
 check-local:
 	$(srcdir)/test/encoding/check-generated.sh
+	$(srcdir)/test/ceph-disk.sh
 	$(srcdir)/test/encoding/readable.sh ../ceph-object-corpus
 
 base: ceph-mon ceph-osd ceph-mds \

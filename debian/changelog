@@ -1,3 +1,10 @@
+ceph (0.67.7-0ubuntu1) saucy; urgency=medium
+
+  * New upstream point release (LP: #1298290):
+    - d/p/*: Dropped, no longer required.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 27 Mar 2014 11:48:10 +0000
+
 ceph (0.67.4-0ubuntu2.2) saucy-proposed; urgency=medium
 
   * d/radosgw.postinst,postrm,preinst: Handle renaming of radosgw upstart
