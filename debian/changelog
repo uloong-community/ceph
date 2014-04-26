@@ -1,3 +1,9 @@
+ceph (0.79-0ubuntu2) utopic; urgency=high
+
+  * No change rebuild against boost1.55.
+
+ -- Dimitri John Ledkov <xnox@ubuntu.com>  Sun, 27 Apr 2014 00:08:15 +0100
+
 ceph (0.79-0ubuntu1) trusty; urgency=medium
 
   * New upstream release (LP: #1278466):
