@@ -4,23 +4,25 @@
 
 -------- -------- --------
 
-## rbdmap caveats
+## Upgrade procedure (0.72.2 to 0.80):
 
- Rbd kernel driver do not support authentication so the following setting
- in "/etc/ceph/ceph.conf" may be used to relax client auth. requirements:
+ * Read "Upgrade Sequencing" in release notes:
 
-    cephx cluster require signatures = true
-    cephx service require signatures = false
-
--------- -------- --------
-
-## Upgrade procedure (0.72.2 to 0.78):
+    http://ceph.com/docs/firefly/release-notes/
 
  * Upgrade packages.
- * Restart all OSDs.
- * Run `ceph osd crush tunables default`.
+
  * Restart MONs.
+
+ * Restart all OSDs.
+
+ * Run `ceph osd crush tunables default`.
+
  * (Restart MDSes).
+
+ * Set 'hashpspool' flag on your pools (new default):
+
+    ceph osd pool set {pool} hashpspool true
 
  Read more about tunables in
 
@@ -41,14 +43,22 @@
 
  See also:
 
-    http://ceph.com/docs/master/install/upgrading-ceph/
-    http://ceph.com/docs/master/release-notes/
+    http://ceph.com/docs/firefly/install/upgrading-ceph/
 
 -------- -------- --------
 
-## CephFS
+ Jerasure pool(s) will bump requirements to Linux_3.15 (not yet released) for
+ kernel CephFS and RBD clients.
 
- **CephFS is not production quality yet.**
+-------- -------- --------
+
+ RBD kernel driver do not support authentication so the following setting
+ in "/etc/ceph/ceph.conf" may be used to relax client auth. requirements:
+
+    cephx cluster require signatures = true
+    cephx service require signatures = false
+
+-------- -------- --------
 
 > How to mount CephFS using fuse client from "/etc/fstab"?
 
@@ -62,9 +72,19 @@
 
  as root.
 
-### Caveats
+-------- -------- --------
 
  To avoid known issue with kernel FS client it is recommended to use
  'readdir_max_entries' mount option, for example:
 
     mount -t ceph 1.2.3.4:/ /mnt/ceph -o readdir_max_entries=64
+
+-------- -------- --------
+
+ Beware of "mlocate" scanning of OSD file systems. To avoid problems add
+ "/var/lib/ceph" to PRUNEPATHS in the "/etc/updatedb.conf" like in the
+ following example:
+
+    PRUNEPATHS="/tmp /var/spool /media /mnt /var/lib/ceph"
+
+-------- -------- --------
