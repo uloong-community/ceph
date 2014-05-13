@@ -1,13 +1,13 @@
-## Backported
-8113.patch
-8175.patch
-8282.patch
-8291.patch
-bp0001.patch
+## Backported / Upstream
+client-sleep1.patch
+client-sleep2.patch
+client-sleep3.patch
+sleep-recover.patch
 
 ## Debian
 arch.patch
 gcj.patch
+gcj_search_path.patch
 modules.patch
 sample.ceph.conf.patch
 virtualenv-never-download.patch
