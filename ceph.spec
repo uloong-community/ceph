@@ -9,7 +9,7 @@
 # common
 #################################################################################
 Name:		ceph
-Version:	0.67.7
+Version:	0.67.9
 Release:	0%{?dist}
 Summary:	User space components of the Ceph file system
 License:	GPL-2.0
@@ -568,6 +568,8 @@ fi
 
 %post -n librbd1
 /sbin/ldconfig
+mkdir -p /usr/lib64/qemu/ 
+ln -sf %{_libdir}/librbd.so.1 /usr/lib64/qemu/librbd.so.1
 
 %postun -n librbd1
 /sbin/ldconfig
