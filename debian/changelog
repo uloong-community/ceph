@@ -1,3 +1,10 @@
+ceph (0.80.4-0ubuntu0.14.04.1) trusty; urgency=medium
+
+  * New upstream stable point release (LP: #1346166):
+    - d/p/bug-8428.patch: Dropped, included upstream.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 21 Jul 2014 12:04:25 +0100
+
 ceph (0.80.1-0ubuntu1.1) trusty; urgency=medium
 
   * Fix issue setting Swift ACL's on existing containers (LP: #1322498):
