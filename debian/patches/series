@@ -1,3 +1,2 @@
 virtualenv-never-download
 modules.patch
-bug-8428.patch
