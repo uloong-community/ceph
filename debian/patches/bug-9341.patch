@@ -1,4 +1,4 @@
-Last-update: 2014-05-20
+Last-update: 2014-10-20
 Forwarded: not-needed
 Origin: upstream, http://tracker.ceph.com/attachments/download/1388/0001-client-trim-unused-inodes-before-reconnecting-to-rec.patch
 Bug-Ceph: http://tracker.ceph.com/issues/9341
@@ -7,7 +7,7 @@ Description: dramatically (e.g seconds instead of hours) reduce rejoin (i.e. MDS
 
 --- a/src/client/Client.cc
 +++ b/src/client/Client.cc
-@@ -466,16 +466,21 @@
+@@ -479,16 +479,21 @@
  
  // ===================
  // metadata cache stuff
@@ -32,7 +32,7 @@ Description: dramatically (e.g seconds instead of hours) reduce rejoin (i.e. MDS
      // trim!
      Dentry *dn = static_cast<Dentry*>(lru.lru_expire());
      if (!dn)
-@@ -483,8 +488,24 @@
+@@ -496,8 +501,24 @@
      
      trim_dentry(dn);
    }
@@ -57,14 +57,15 @@ Description: dramatically (e.g seconds instead of hours) reduce rejoin (i.e. MDS
    if (lru.lru_get_size() == 0 && root && root->get_num_ref() == 0 && inode_map.size() == 1) {
      ldout(cct, 15) << "trim_cache trimmed root " << root << dendl;
      delete root;
-@@ -1977,10 +1998,15 @@
+@@ -2051,10 +2072,15 @@
      int newstate = mdsmap->get_state(p->first);
      if (!mdsmap->is_up(p->first) ||
  	mdsmap->get_inst(p->first) != p->second->inst) {
-       messenger->mark_down(p->second->con);
+       p->second->con->mark_down();
 -      if (mdsmap->is_up(p->first))
+-	p->second->inst = mdsmap->get_inst(p->first);
 +      if (mdsmap->is_up(p->first)) {
- 	p->second->inst = mdsmap->get_inst(p->first);
++ 	p->second->inst = mdsmap->get_inst(p->first);
 +	// When new MDS starts to take over, notify kernel to trim unused entries
 +	// in its dcache/icache. Hopefully, the kernel will release some unused
 +	// inodes before the new MDS enters reconnect state.
@@ -74,7 +75,7 @@ Description: dramatically (e.g seconds instead of hours) reduce rejoin (i.e. MDS
        continue;  // no change
      
      if (newstate == MDSMap::STATE_RECONNECT &&
-@@ -2016,8 +2042,16 @@
+@@ -2090,8 +2116,16 @@
  {
    int mds = session->mds_num;
    ldout(cct, 10) << "send_reconnect to mds." << mds << dendl;
@@ -93,7 +94,7 @@ Description: dramatically (e.g seconds instead of hours) reduce rejoin (i.e. MDS
    ceph::unordered_set<inodeno_t> did_snaprealm;
 --- a/src/client/Client.h
 +++ b/src/client/Client.h
-@@ -392,9 +392,9 @@
+@@ -399,9 +399,9 @@
    int fill_stat(Inode *in, struct stat *st, frag_info_t *dirstat=0, nest_info_t *rstat=0);
    void touch_dn(Dentry *dn);
  
