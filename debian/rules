@@ -18,6 +18,12 @@ extraopts += --disable-silent-rules
 extraopts += --with-ocf --with-rest-bench --with-nss
 extraopts += --with-debug
 extraopts += --enable-cephfs-java
+extraopts += --with-babeltrace
+## do not build with lttng just yet, see #765842.
+#extraopts += --with-lttng
+
+## build bundled RocksDB
+extraopts += --with-librocksdb-static=check
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
@@ -52,6 +58,7 @@ override_dh_auto_build:
 	cp -v src/upstart/rbdmap.conf debian/ceph.rbdmap.upstart
 
 override_dh_auto_clean:
+	dh_auto_clean --sourcedirectory=src/rocksdb
 	dh_auto_clean
 	rm -fv debian/*.upstart
 
@@ -87,6 +94,7 @@ override_dh_strip:
 	dh_strip -pceph-common --dbg-package=ceph-common-dbg
 	dh_strip -pceph-fs-common --dbg-package=ceph-fs-common-dbg
 	dh_strip -plibrados2 --dbg-package=librados2-dbg
+	dh_strip -plibradosstriper1 --dbg-package=libradosstriper1-dbg
 	dh_strip -plibrbd1 --dbg-package=librbd1-dbg
 	dh_strip -plibcephfs1 --dbg-package=libcephfs1-dbg
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
@@ -97,8 +105,8 @@ override_dh_strip:
 
 override_dh_makeshlibs:
 	# exclude jni libraries in libcephfs-jni to avoid pointless ldconfig
-	# calls in maintainer scripts
-	dh_makeshlibs -V -X/usr/lib/jni
+	# calls in maintainer scripts; exclude private erasure-code plugins.
+	dh_makeshlibs -V -X/usr/lib/jni -X/usr/lib/$(DEB_HOST_MULTIARCH)/ceph/erasure-code
 
 override_dh_auto_test:
 	# Skip tests as they rely on virtualenv
