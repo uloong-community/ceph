@@ -60,7 +60,7 @@ Date:   Tue Jun 24 02:09:49 2014
     *
 --- a/src/common/config_opts.h
 +++ b/src/common/config_opts.h
-@@ -389,6 +389,9 @@ OPTION(osd_compact_leveldb_on_mount, OPT
+@@ -390,6 +390,9 @@ OPTION(osd_compact_leveldb_on_mount, OPT
  // Maximum number of backfills to or from a single osd
  OPTION(osd_max_backfills, OPT_U64, 10)
  
@@ -85,7 +85,7 @@ Date:   Tue Jun 24 02:09:49 2014
      : Message(MSG_OSD_BACKFILL_RESERVE, HEAD_VERSION, COMPAT_VERSION),
 --- a/src/osd/OSD.cc
 +++ b/src/osd/OSD.cc
-@@ -217,8 +217,10 @@ OSDService::OSDService(OSD *osd) :
+@@ -219,8 +219,10 @@ OSDService::OSDService(OSD *osd) :
    last_tid(0),
    tid_lock("OSDService::tid_lock"),
    reserver_finisher(cct),
@@ -98,15 +98,15 @@ Date:   Tue Jun 24 02:09:49 2014
    pg_temp_lock("OSDService::pg_temp_lock"),
    map_cache_lock("OSDService::map_lock"),
    map_cache(cct->_conf->osd_map_cache_size),
-@@ -7806,6 +7808,7 @@ const char** OSD::get_tracked_conf_keys(
+@@ -7871,6 +7873,7 @@ const char** OSD::get_tracked_conf_keys(
  {
    static const char* KEYS[] = {
      "osd_max_backfills",
 +    "osd_min_recovery_priority",
      "osd_op_complaint_time", "osd_op_log_threshold",
      "osd_op_history_size", "osd_op_history_duration",
-     NULL
-@@ -7820,6 +7823,10 @@ void OSD::handle_conf_change(const struc
+     "osd_map_cache_size",
+@@ -7890,6 +7893,10 @@ void OSD::handle_conf_change(const struc
      service.local_reserver.set_max(cct->_conf->osd_max_backfills);
      service.remote_reserver.set_max(cct->_conf->osd_max_backfills);
    }
@@ -119,7 +119,7 @@ Date:   Tue Jun 24 02:09:49 2014
      op_tracker.set_complaint_and_threshold(cct->_conf->osd_op_complaint_time,
 --- a/src/osd/OSD.h
 +++ b/src/osd/OSD.h
-@@ -594,11 +594,6 @@ public:
+@@ -630,11 +630,6 @@ public:
    }
  
    // -- backfill_reservation --
@@ -133,7 +133,7 @@ Date:   Tue Jun 24 02:09:49 2014
    AsyncReserver<spg_t> remote_reserver;
 --- a/src/osd/PG.cc
 +++ b/src/osd/PG.cc
-@@ -1874,6 +1874,26 @@ void PG::mark_clean()
+@@ -1885,6 +1885,26 @@ void PG::mark_clean()
    dirty_info = true;
  }
  
@@ -160,7 +160,7 @@ Date:   Tue Jun 24 02:09:49 2014
  void PG::finish_recovery(list<Context*>& tfin)
  {
    dout(10) << "finish_recovery" << dendl;
-@@ -5735,13 +5755,12 @@ PG::RecoveryState::WaitRemoteBackfillRes
+@@ -5852,13 +5872,12 @@ PG::RecoveryState::WaitRemoteBackfillRes
        backfill_osd_it->osd, pg->get_osdmap()->get_epoch());
      if (con) {
        if (con->has_feature(CEPH_FEATURE_BACKFILL_RESERVATION)) {
@@ -176,7 +176,7 @@ Date:   Tue Jun 24 02:09:49 2014
  	con.get());
        } else {
          post_event(RemoteBackfillReserved());
-@@ -5810,8 +5829,8 @@ PG::RecoveryState::WaitLocalBackfillRese
+@@ -5927,8 +5946,8 @@ PG::RecoveryState::WaitLocalBackfillRese
      pg->info.pgid,
      new QueuePeeringEvt<LocalBackfillReserved>(
        pg, pg->get_osdmap()->get_epoch(),
@@ -187,7 +187,7 @@ Date:   Tue Jun 24 02:09:49 2014
  }
  
  void PG::RecoveryState::WaitLocalBackfillReserved::exit()
-@@ -5866,7 +5885,8 @@ PG::RecoveryState::RepWaitRecoveryReserv
+@@ -5995,7 +6014,8 @@ PG::RecoveryState::RepWaitRecoveryReserv
      pg->info.pgid,
      new QueuePeeringEvt<RemoteRecoveryReserved>(
        pg, pg->get_osdmap()->get_epoch(),
@@ -197,7 +197,7 @@ Date:   Tue Jun 24 02:09:49 2014
  }
  
  boost::statechart::result
-@@ -6007,7 +6027,8 @@ PG::RecoveryState::WaitLocalRecoveryRese
+@@ -6136,7 +6156,8 @@ PG::RecoveryState::WaitLocalRecoveryRese
      pg->info.pgid,
      new QueuePeeringEvt<LocalRecoveryReserved>(
        pg, pg->get_osdmap()->get_epoch(),
@@ -209,7 +209,7 @@ Date:   Tue Jun 24 02:09:49 2014
  void PG::RecoveryState::WaitLocalRecoveryReserved::exit()
 --- a/src/osd/PG.h
 +++ b/src/osd/PG.h
-@@ -710,6 +710,11 @@ public:
+@@ -777,6 +777,11 @@ public:
    bool needs_recovery() const;
    bool needs_backfill() const;
  
