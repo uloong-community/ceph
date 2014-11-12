@@ -1,3 +1,9 @@
+ceph (0.80.7-0ubuntu0.14.04.1) trusty; urgency=medium
+
+  * New upstream stable point release (LP: #1381410).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 12 Nov 2014 11:31:46 +0000
+
 ceph (0.80.5-0ubuntu0.14.04.1) trusty; urgency=medium
 
   * New upstream stable point release (LP: #1346166).
