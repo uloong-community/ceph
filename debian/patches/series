@@ -9,7 +9,6 @@ client-sleep3.patch
 sleep-recover.patch
 backfill-prio.patch
 bash-completion.patch
-ceph-ao-require-cas.patch
 rbdmap1-mount.patch
 rbdmap2-hooks.patch
 

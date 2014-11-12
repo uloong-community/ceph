@@ -30,7 +30,7 @@ Subject: [PATCH 3/3] rbd: respect rbd_default_* parameters
 
 --- a/src/common/config_opts.h
 +++ b/src/common/config_opts.h
-@@ -738,8 +738,8 @@ OPTION(rbd_localize_parent_reads, OPT_BO
+@@ -750,8 +750,8 @@ OPTION(rbd_localize_parent_reads, OPT_BO
   */
  OPTION(rbd_default_format, OPT_INT, 1)
  OPTION(rbd_default_order, OPT_INT, 22)
