@@ -1,23 +1,15 @@
 ## Backported / Upstream
-firefly-latest.patch
-bug-8342.patch
-bug-8624a.patch
-bug-8624b.patch
-bug-8821.patch
-bug-9341.patch
-p2139.patch
-client-sleep1.patch
-client-sleep2.patch
-client-sleep3.patch
+0latest-giant.patch
+bug-9814.patch
+bug-10059.patch
 sleep-recover.patch
-backfill-prio.patch
-bash-completion.patch
-rbdmap1-mount.patch
-rbdmap2-hooks.patch
 
 ## Debian
 rbdmap3-lazyumount.patch
 arch.patch
 modules.patch
 sample.ceph.conf.patch
+tests-disable.patch
+tests-disable-ceph-disk.patch
+#use_system_gtest.patch
 virtualenv-never-download.patch
