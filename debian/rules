@@ -22,8 +22,11 @@ extraopts += --with-babeltrace
 ## do not build with lttng just yet, see #765842.
 extraopts += --without-lttng
 
-## build bundled RocksDB
-extraopts += --with-librocksdb-static=check
+rocksdb_archs = i386 amd64 armhf
+ifneq (,$(filter $(DEB_HOST_ARCH), $(rocksdb_archs)))
+  ## build bundled RocksDB
+  extraopts += --with-librocksdb-static=check
+endif
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
