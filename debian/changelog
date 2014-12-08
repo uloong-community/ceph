@@ -1,3 +1,10 @@
+ceph (0.87-0ubuntu2) vivid; urgency=medium
+
+  * d/rules: Limit rocksdb support to x86 + armhf, fixing FTBFS on
+    unsupported and broken architectures.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 08 Dec 2014 12:36:51 +0000
+
 ceph (0.87-0ubuntu1) vivid; urgency=medium
 
   [ Dmitry Smirnov ]
