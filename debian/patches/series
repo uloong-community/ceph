@@ -13,3 +13,4 @@ tests-disable.patch
 tests-disable-ceph-disk.patch
 #use_system_gtest.patch
 virtualenv-never-download.patch
+ceph-osd-prestart-path.patch
