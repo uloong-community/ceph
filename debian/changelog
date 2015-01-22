@@ -1,3 +1,12 @@
+ceph (0.87-0ubuntu5) vivid; urgency=medium
+
+  * d/p/fix-argparse-defaults.patch: Workaround behavioural change in
+    argparse set_defaults in python 2.7.9 (LP: #1413321).
+  * d/rules: Disable build and support for RocksDB over concerns around
+    performance > 1TB in size.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 22 Jan 2015 09:54:19 +0000
+
 ceph (0.87-0ubuntu4) vivid; urgency=medium
 
   * d/p/ceph-osd-prestart-path.patch: Fixup path for ceph-osd upstart
