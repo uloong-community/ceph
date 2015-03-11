@@ -1,3 +1,14 @@
+ceph (0.80.9-0ubuntu0.14.04.1) trusty; urgency=medium
+
+  [ James Page ]
+  * New upstream stable point release (LP: #1413917).
+
+  [ Dave Chiluk ]
+  * Increase file limit to prevent hitting the file limit on large
+    installations (LP: #1420647)
+
+ -- James Page <james.page@ubuntu.com>  Wed, 11 Mar 2015 09:14:35 +0000
+
 ceph (0.80.8-0ubuntu0.14.04.1) trusty; urgency=low
 
   * New upstream stable point release (LP: #1413917).
