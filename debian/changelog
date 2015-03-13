@@ -1,3 +1,11 @@
+ceph (0.93-0ubuntu2) vivid; urgency=medium
+
+  * d/p/fix-cycles-arch.patch: Expand highres cycles support to cover
+    PPC architectures, warn and default to return 0 for archs without
+    support, fixing FTBFS.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 13 Mar 2015 19:40:03 +0000
+
 ceph (0.93-0ubuntu1) vivid; urgency=medium
 
   * New upstream release candidate for Hammer stable release (LP: #1423601).
