@@ -1,3 +1,21 @@
+ceph (0.93-0ubuntu1) vivid; urgency=medium
+
+  * New upstream release candidate for Hammer stable release (LP: #1423601).
+    - d/*.symbols: Refresh inline with upstream, removing common code
+      symbols which don't form part of the public API.
+    - d/p/*: Refresh and drop patches as required.
+  * Resync with upstream packaging changes and enable new features:
+    - d/control,ceph-common.install,librbd1.install: Move rbdnamer and
+      associated udev rules into ceph-common package.
+    - d/control,python-*: Split out rbd, rados and cephfs bindings into
+      separate python packages, move some bits into ceph/ceph-common.
+    - d/control: Move python-flask dependency to ceph package, only required
+      for REST API.
+    - d/control: Use google-perftools on arm64.
+    - d/rules,control: Enable use of lttng for userspace tracing.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 13 Mar 2015 07:42:45 +0000
+
 ceph (0.87-0ubuntu5) vivid; urgency=medium
 
   * d/p/fix-argparse-defaults.patch: Workaround behavioural change in
