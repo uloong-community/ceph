@@ -1,3 +1,10 @@
+ceph (0.93-0ubuntu3) vivid; urgency=medium
+
+  * d/ceph{-common}.install,control: Move ceph_argparse.py down into
+    ceph-common package to fixup ceph cli usage/autopkgtest failure.
+
+ -- James Page <james.page@ubuntu.com>  Sat, 14 Mar 2015 21:27:26 +0000
+
 ceph (0.93-0ubuntu2) vivid; urgency=medium
 
   * d/p/fix-cycles-arch.patch: Expand highres cycles support to cover
