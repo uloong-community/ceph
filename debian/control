@@ -118,8 +118,12 @@ Depends:
  ${python:Depends},
  ${shlibs:Depends}
 Conflicts: ceph-client-tools
-Breaks: librbd1 (<< 0.93-0ubuntu1~), python-ceph (<< 0.93-0ubuntu1~)
+Breaks:
+ ceph (<< 0.93-0ubuntu3~),
+ librbd1 (<< 0.93-0ubuntu1~),
+ python-ceph (<< 0.93-0ubuntu1~)
 Replaces:
+ ceph (<< 0.93-0ubuntu3~),
  ceph-client-tools,
  librbd1 (<< 0.93-0ubuntu1~),
  python-ceph (<< 0.93-0ubuntu1~)
