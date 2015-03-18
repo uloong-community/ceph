@@ -1,3 +1,10 @@
+ceph (0.93-0ubuntu4) vivid; urgency=medium
+
+  * d/p/fix-cycles-arch.patch: Skip initialization of cycles_per_sec
+    if rtdsc (or equivalent) is not supported (LP: #1432786). 
+
+ -- James Page <james.page@ubuntu.com>  Wed, 18 Mar 2015 14:44:39 +0000
+
 ceph (0.93-0ubuntu3) vivid; urgency=medium
 
   * d/ceph{-common}.install,control: Move ceph_argparse.py down into
