@@ -20,10 +20,7 @@ extraopts += --with-debug
 extraopts += --enable-cephfs-java
 extraopts += --with-babeltrace
 ## do not build with lttng just yet, see #765842.
-#extraopts += --with-lttng
-
-## build bundled RocksDB
-extraopts += --with-librocksdb-static=check
+extraopts += --without-lttng
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
@@ -42,8 +39,10 @@ endif
 # Use system provided libs3
 extraopts += --with-system-libs3
 
+#extraopts += --with-cluster-tests
+
 %:
-	dh $@ --with javahelper,python2,autoreconf --parallel
+	dh $@ --with javahelper,python2,autoreconf,systemd --parallel
 
 # use --as-needed only if supported by dh-autoreconf (to simplify backporting)
 DH_AS_NEEDED=$(shell dpkg --compare-versions $$(dpkg --status dh-autoreconf | grep Version | cut -d' ' -f2) ge 6 && echo --as-needed)
@@ -51,6 +50,8 @@ override_dh_autoreconf:
 	dh_autoreconf $(DH_AS_NEEDED)
 
 override_dh_auto_configure:
+	## copy gtest sources
+	#cp -Rv /usr/src/gtest src/
 	dh_auto_configure -- $(extraopts)
 
 override_dh_auto_build:
@@ -58,6 +59,8 @@ override_dh_auto_build:
 	cp -v src/upstart/rbdmap.conf debian/ceph.rbdmap.upstart
 
 override_dh_auto_clean:
+	#$(RM) -rv src/gtest
+	$(RM) -rv src/test/fake_home src/mkfs src/test-ceph-disk/osd
 	dh_auto_clean --sourcedirectory=src/rocksdb
 	dh_auto_clean
 	rm -fv debian/*.upstart
@@ -86,6 +89,12 @@ override_dh_installinit:
         dh_installinit -pradosgw --no-start --name=$$name; \
     done
 
+override_dh_systemd_enable:
+	## Do not enable services to match `dh_installinit --no-start`
+	## behaviour.
+	## Users are expected to "systemctl enable" services once their
+	## configuration is correct.
+
 override_dh_strip:
 	dh_strip -pceph --dbg-package=ceph-dbg
 	dh_strip -pceph-mds --dbg-package=ceph-mds-dbg
@@ -109,7 +118,6 @@ override_dh_makeshlibs:
 	dh_makeshlibs -V -X/usr/lib/jni -X/usr/lib/$(DEB_HOST_MULTIARCH)/ceph/erasure-code
 
 override_dh_auto_test:
-	# Skip tests as they rely on virtualenv
-	:
+	-dh_auto_test -v
 
 .PHONY: override_dh_auto_configure override_dh_installinit override_dh_strip override_dh_makeshlibs override_dh_auto_test
