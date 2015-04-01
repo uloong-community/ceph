@@ -3,12 +3,11 @@ Section: admin
 Priority: optional
 Maintainer: Ceph Maintainers <ceph-maintainers@lists.ceph.com>
 Uploaders: Laszlo Boszormenyi (GCS) <gcs@debian.org>,
-           James Page <jamespage@debian.org>,
-           Dmitry Smirnov <onlyjob@debian.org>
+           James Page <jamespage@debian.org>
 Homepage: http://ceph.com/
 Vcs-Git: git://anonscm.debian.org/pkg-ceph/ceph.git
 Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-ceph/ceph.git
-Build-Depends: debhelper (>= 9~),
+Build-Depends: debhelper (>= 9~), dh-systemd (>= 1.5),
                default-jdk,
                dh-autoreconf,
                dpkg-dev (>= 1.16.1~),
@@ -30,6 +29,8 @@ Build-Depends: debhelper (>= 9~),
                libfcgi-dev,
                libfuse-dev,
                libgoogle-perftools-dev [i386 amd64 powerpc armhf ppc64el],
+#               libgtest-dev (>= 1.6.0), cmake,
+               libjerasure-dev (>= 2.0.0-2~),
                libkeyutils-dev,
                libleveldb-dev,
                libnss3-dev,
@@ -44,9 +45,12 @@ Build-Depends: debhelper (>= 9~),
                python-nose,
                uuid-dev,
                uuid-runtime,
+               virtualenv,
                xfslibs-dev,
                yasm [amd64],
                zlib1g-dev
+# valgrind is only used in post-build tests, enable on available architectures
+ ,valgrind [amd64 armhf i386 powerpc]
 Build-Conflicts: libcrypto++-dev
 Standards-Version: 3.9.6
 X-Python-Version: >= 2.6
@@ -68,7 +72,7 @@ Depends: binutils,
 Pre-Depends: ${misc:Pre-Depends}
 Conflicts: gceph, librgw-dev, librgw1, librgw1-dbg, obsync
 Replaces: gceph, librgw-dev, librgw1, librgw1-dbg, obsync
-Recommends: libcephfs1, librados2, librbd1, time-daemon | chrony
+Recommends: libcephfs1, librados2, librbd1, time-daemon | chrony | ntp
 Suggests: logrotate
 Description: distributed storage and file system
  Ceph is a distributed storage system designed to provide excellent
