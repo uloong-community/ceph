@@ -1,3 +1,11 @@
+ceph (0.93-0ubuntu6) vivid; urgency=medium
+
+  * d/control,rules,*.symbols: Disable lttng support until we can make
+    it play a bit nicer with libvirt and apparmor, drop associated
+    symbols (LP: #1432644). 
+
+ -- James Page <james.page@ubuntu.com>  Wed, 01 Apr 2015 10:37:03 +0100
+
 ceph (0.93-0ubuntu5) vivid; urgency=medium
 
   * d/lib-systemd/system/ceph-create-keys.service: Automatically create
