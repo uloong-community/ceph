@@ -1,5 +1,7 @@
+if WITH_CLUSTER_TESTS
 check_SCRIPTS += \
 	test/erasure-code/test-erasure-code.sh
+endif
 
 ceph_erasure_code_benchmark_SOURCES = \
 	erasure-code/ErasureCode.cc \
