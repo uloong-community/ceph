@@ -1,3 +1,12 @@
+ceph (0.94-0ubuntu1) vivid; urgency=low
+
+  * New upstream stable release 'Hammer' (LP: #1423601):
+    - d/p/*: Refresh.
+    - d/*.symbols: Update inline with upstream additions, use regex
+      for ceph version symbol.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 08 Apr 2015 18:57:08 +0100
+
 ceph (0.93-0ubuntu6) vivid; urgency=medium
 
   * d/control,rules,*.symbols: Disable lttng support until we can make
