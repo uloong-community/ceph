@@ -1,3 +1,11 @@
+ceph (0.94.1-0ubuntu1) vivid; urgency=high
+
+  * New upstream stable point release (LP: #1443821):
+    - Includes critical fix for communication from pre-0.94 clients
+      during cluster upgrades.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 14 Apr 2015 11:46:12 +0100
+
 ceph (0.94-0ubuntu1) vivid; urgency=low
 
   * New upstream stable release 'Hammer' (LP: #1423601):
