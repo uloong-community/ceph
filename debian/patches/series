@@ -19,3 +19,4 @@ modules.patch
 sample.ceph.conf.patch
 virtualenv-never-download.patch
 increaseFileLimit.patch
+fix-python-rados-memleak.patch

@@ -1,3 +1,12 @@
+ceph (0.80.9-0ubuntu0.14.10.2) utopic; urgency=medium
+
+  * Fix memory leak in rados.py (LP: #1425164):
+    - d/p/fix-python-rados-memleak.patch: patches the rados.py Ioctx
+      class to remove circular dependencies which prevent python from
+      garbage collecting object references.
+
+ -- Billy Olsen <billy.olsen@canonical.com>  Tue, 14 Apr 2015 09:38:13 +0100
+
 ceph (0.80.9-0ubuntu0.14.10.1) utopic; urgency=medium
 
   [ James Page ]
