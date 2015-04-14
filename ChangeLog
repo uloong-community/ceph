@@ -1,5 +1,10 @@
-e61c4f0 (HEAD, tag: v0.94) 0.94
-4347a32 (origin/hammer) debian: remove lttng checking from rules
+e4bfad3 (HEAD, tag: v0.94.1) 0.94.1
+5ca771a crush: fix has_v4_buckets()
+33e79ab crush: fix dump of has_v4_buckets
+b5921d5 crush/mapper: fix divide-by-0 in straw2
+93c8f43 osd: fix negative degraded objects during backfilling
+e61c4f0 (tag: v0.94) 0.94
+4347a32 debian: remove lttng checking from rules
 57d2781 (origin/wip-11113-hammer) librbd: snap_remove should ignore -ENOENT errors
 572a2f5 librbd: get_parent_info should protect against invalid parent
 0b2e272 ReplicatedPG::cancel_pull: requeue waiters as well

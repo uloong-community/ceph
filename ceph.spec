@@ -9,7 +9,7 @@
 # common
 #################################################################################
 Name:		ceph
-Version:	0.94
+Version:	0.94.1
 Release:	0%{?dist}
 Epoch:		1
 Summary:	User space components of the Ceph file system
