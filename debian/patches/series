@@ -1,8 +1,4 @@
 ## Backported / Upstream
-0latest-giant.patch
-bug-9814.patch
-bug-10036.patch
-bug-10059.patch
 sleep-recover.patch
 
 ## Debian
@@ -10,8 +6,12 @@ rbdmap3-lazyumount.patch
 arch.patch
 modules.patch
 sample.ceph.conf.patch
-tests-disable.patch
-tests-disable-ceph-disk.patch
-#use_system_gtest.patch
-use_system_jerasure.patch
+# Disabled until adopted upstream
+# use_system_jerasure.patch
 virtualenv-never-download.patch
+
+## From Ubuntu
+ceph-osd-prestart-path.patch
+fix-argparse-defaults.patch
+fix-cycles-arch.patch
+vivid-does-systemd.patch
