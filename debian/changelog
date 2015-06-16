@@ -1,3 +1,10 @@
+ceph (0.94.2-0ubuntu1) wily; urgency=medium
+
+  * New upstream point release (LP: #1465553):
+    - d/p/*: Refreshed.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 16 Jun 2015 09:53:23 +0100
+
 ceph (0.94.1-0ubuntu1) vivid; urgency=high
 
   * New upstream stable point release (LP: #1443821):
