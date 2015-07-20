@@ -62,6 +62,7 @@ bin_DEBUGPROGRAMS += ceph_bench_log
 
 ## Unit tests
 
+if WITH_CLUSTER_TESTS
 check_SCRIPTS += \
 	test/ceph_objectstore_tool.py \
 	test/test-ceph-helpers.sh \
@@ -80,6 +81,7 @@ check_SCRIPTS += \
 	test/osd/osd-bench.sh \
 	test/osd/osd-copy-from.sh \
 	test/mon/mon-handle-forward.sh
+endif
 
 if ENABLE_ROOT_MAKE_CHECK
 check_SCRIPTS += test/ceph-disk-root.sh
