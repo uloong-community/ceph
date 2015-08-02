@@ -1,3 +1,9 @@
+ceph (0.94.2-0ubuntu2) wily; urgency=medium
+
+  * No change rebuild for boost1.58/libstdc++6.
+
+ -- Dimitri John Ledkov <dimitri.j.ledkov@linux.intel.com>  Sun, 02 Aug 2015 13:25:26 +0100
+
 ceph (0.94.2-0ubuntu1) wily; urgency=medium
 
   * New upstream point release (LP: #1465553):
