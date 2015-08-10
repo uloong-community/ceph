@@ -1,3 +1,10 @@
+ceph (0.94.2-0ubuntu3) wily; urgency=medium
+
+  * Fix compile failure with boost 1.58 (LP: #1483403):
+    - src/mon/OSDMonitor.cc: remove unused variable (Ceph issue #11576)
+
+ -- Tiago Stürmer Daitx <tiago.daitx@canonical.com>  Mon, 10 Aug 2015 18:36:48 -0300
+
 ceph (0.94.2-0ubuntu2) wily; urgency=medium
 
   * No change rebuild for boost1.58/libstdc++6.
