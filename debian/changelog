@@ -1,3 +1,11 @@
+ceph (0.80.10-0ubuntu1.14.04.2) trusty; urgency=medium
+
+  * Switch to two step 'zapping' of disks, ensuring that disks with invalid
+    metadata don't cause hangs are fully cleaned and initialized prior
+    to use (LP: #1475247).
+
+ -- Christopher Glass (Canonical) <christopher.glass@canonical.com>  Mon, 10 Aug 2015 11:00:44 +0100
+
 ceph (0.80.10-0ubuntu0.14.04.1) trusty; urgency=medium
 
   * New upstream stable point release (LP: #1477174):
