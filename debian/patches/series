@@ -11,4 +11,6 @@ ceph-osd-prestart-path.patch
 fix-argparse-defaults.patch
 fix-cycles-arch.patch
 vivid-does-systemd.patch
-remove-unused-variable-ceph-bug-11576.patch
+
+# Ubuntu
+ceph-radosgw-init.patch
