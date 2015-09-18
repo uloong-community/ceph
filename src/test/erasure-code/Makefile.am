@@ -1,8 +1,10 @@
 if ENABLE_SERVER
 if WITH_OSD
 
+if WITH_CLUSTER_TESTS
 check_SCRIPTS += \
 	test/erasure-code/test-erasure-code.sh
+endif
 
 noinst_HEADERS += \
 	test/erasure-code/ceph_erasure_code_benchmark.h
