@@ -1,3 +1,17 @@
+ceph (0.94.5-0ubuntu0.15.10.1) wily; urgency=medium
+
+  * New upstream release (LP: #1512292):
+    - d/p/ceph-radosgw-init.patch: Dropped, included upstream.
+    - d/p/*: Refresh
+  * Fixup problems with missing erasure coding plugins and dangling
+    symlinks (LP: #1507244):
+    - d/p/modules.patch: Add jerasure_neon and shec erasure coding plugins
+      to generate unversioned so's for plugin loading.
+    - d/rules: Ensure that any remaining versioned so symlinks are dropped
+      from the packaging - this is all test code.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 04 Nov 2015 09:43:19 +0000
+
 ceph (0.94.3-0ubuntu2) wily; urgency=medium
 
   * d/ceph.install: Drop ceph-deploy manpage from packaging, provided
