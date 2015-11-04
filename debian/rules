@@ -8,7 +8,7 @@ export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed
 # Enable hardening
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
-export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
+export DEB_HOST_ARCH	  ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
 export JAVA_HOME=/usr/lib/jvm/default-java
 ## Set JAVAC to prevent FTBFS due to incorrect use of 'gcj' if found (see "m4/ac_prog_javac.m4").
@@ -64,27 +64,31 @@ override_dh_auto_clean:
 
 override_dh_auto_install:
 	dh_auto_install --destdir=$(CURDIR)/debian/tmp
+	# NOTE: ensure that any versioned erasure coding test code is dropped
+	#	   from the package install - package ships unversioned modules.
+	rm -f $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code/libec_*.so.*
+	find $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code -type l -delete || :
 
 override_dh_installinit:
 	dh_installinit --no-start
 	dh_installinit -pceph --no-start --name=rbdmap
 	# Install upstart configurations using dh_installinit
 	for conf in `ls -1 src/upstart/ceph*.conf | grep -v mds`; do \
-        name=`basename $$conf | cut -d . -f 1`; \
-        cp -v $$conf debian/ceph.$$name.upstart; \
-        dh_installinit -pceph --no-start --name=$$name; \
-    done
+		name=`basename $$conf | cut -d . -f 1`; \
+		cp -v $$conf debian/ceph.$$name.upstart; \
+		dh_installinit -pceph --no-start --name=$$name; \
+	done
 	for conf in `ls -1 src/upstart/ceph-mds*.conf`; do \
-        name=`basename $$conf | cut -d . -f 1`; \
-        cp -v $$conf debian/ceph-mds.$$name.upstart; \
-        dh_installinit -pceph-mds --no-start --name=$$name; \
-    done
+		name=`basename $$conf | cut -d . -f 1`; \
+		cp -v $$conf debian/ceph-mds.$$name.upstart; \
+		dh_installinit -pceph-mds --no-start --name=$$name; \
+	done
 	for conf in `ls -1 src/upstart/radosgw*.conf`; do \
-        name=`basename $$conf | cut -d . -f 1`; \
-        [ $$name = "radosgw" ] && name="radosgw-instance";\
-        cp -v $$conf debian/radosgw.$$name.upstart; \
-        dh_installinit -pradosgw --no-start --name=$$name; \
-    done
+		name=`basename $$conf | cut -d . -f 1`; \
+		[ $$name = "radosgw" ] && name="radosgw-instance";\
+		cp -v $$conf debian/radosgw.$$name.upstart; \
+		dh_installinit -pradosgw --no-start --name=$$name; \
+	done
 
 override_dh_systemd_enable:
 	## Do not enable services to match `dh_installinit --no-start`
