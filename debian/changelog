@@ -1,3 +1,9 @@
+ceph (9.2.0-0ubuntu2) xenial; urgency=medium
+
+  * d/control: Fixup broken Breaks/Replaces for backports to 14.04.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 06 Jan 2016 10:46:19 +0000
+
 ceph (9.2.0-0ubuntu1) xenial; urgency=medium
 
   * [754935] Imported Upstream version 9.2.0
