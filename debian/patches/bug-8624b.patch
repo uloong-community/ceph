@@ -11,7 +11,7 @@ Signed-off-by: Joao Eduardo Luis <joao.luis@inktank.com>
 
 --- a/src/mon/MDSMonitor.cc
 +++ b/src/mon/MDSMonitor.cc
-@@ -1131,7 +1131,10 @@ bool MDSMonitor::prepare_command(MMonCom
+@@ -1140,7 +1140,10 @@
        r = -ENOENT;
        goto out;
      } else if (p->is_erasure()) {
@@ -23,7 +23,7 @@ Signed-off-by: Joao Eduardo Luis <joao.luis@inktank.com>
        r = -EINVAL;
        goto out;
      }
-@@ -1142,7 +1145,10 @@ bool MDSMonitor::prepare_command(MMonCom
+@@ -1151,7 +1154,10 @@
        r = -ENOENT;
        goto out;
      } else if (p->is_erasure()) {
