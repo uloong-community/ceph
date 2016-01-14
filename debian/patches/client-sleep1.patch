@@ -11,8 +11,7 @@ Signed-off-by: Yan, Zheng <zheng.z.yan@intel.com>
 
 --- a/src/client/Client.cc
 +++ b/src/client/Client.cc
-@@ -3108,14 +3108,29 @@
-   while (!in->caps.empty())
+@@ -3123,12 +3123,27 @@
      remove_cap(in->caps.begin()->second, true);
  }
  
@@ -43,4 +42,3 @@ Signed-off-by: Yan, Zheng <zheng.z.yan@intel.com>
  }
  
  void Client::trim_caps(MetaSession *s, int max)
- {

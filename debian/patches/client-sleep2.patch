@@ -10,8 +10,7 @@ Signed-off-by: Yan, Zheng <zheng.z.yan@intel.com>
 
 --- a/src/client/Client.cc
 +++ b/src/client/Client.cc
-@@ -2385,8 +2385,11 @@
- 
+@@ -2400,6 +2400,9 @@
  int Client::get_caps(Inode *in, int need, int want, int *phave, loff_t endoff)
  {
    while (1) {
@@ -21,9 +20,7 @@ Signed-off-by: Yan, Zheng <zheng.z.yan@intel.com>
      if (endoff > 0 &&
  	(endoff >= (loff_t)in->max_size ||
  	 endoff > (loff_t)(in->size << 1)) &&
- 	endoff > (loff_t)in->wanted_max_size) {
-@@ -3116,11 +3119,15 @@
-   while (s->caps.size()) {
+@@ -3131,9 +3134,13 @@
      Cap *cap = *s->caps.begin();
      Inode *in = cap->inode;
      int dirty_caps = 0;
@@ -38,4 +35,3 @@ Signed-off-by: Yan, Zheng <zheng.z.yan@intel.com>
      if (dirty_caps) {
        lderr(cct) << "remove_session_caps still has dirty|flushing caps on " << *in << dendl;
        if (in->flushing_caps)
- 	num_flushing_caps--;
