@@ -1,3 +1,12 @@
+ceph (0.80.11-0ubuntu1.14.04.1) trusty; urgency=medium
+
+  * New upstream stable point release (LP: #1535278):
+    - d/p/ceph-radosgw-init.patch
+      d/p/zap-in-two-phases.patch: Dropped, included upstream.
+    - d/p/increaseFileLimit.patch: Refresh.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 18 Jan 2016 14:25:14 +0000
+
 ceph (0.80.10-0ubuntu1.14.04.3) trusty; urgency=medium
 
   * d/p/ceph-radosgw-init.patch: Cherry pick patch from upstream VCS to

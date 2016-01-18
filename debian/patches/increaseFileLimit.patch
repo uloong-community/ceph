@@ -19,11 +19,11 @@ Author: Dave Chiluk <chiluk@canonical.com>
 Bug-Ubuntu: https://bugs.launchpad.net/bugs/1420647
 Origin: https://github.com/ceph/ceph/commit/5773a374d0089ce824dec0a0c74a76e57806cc43
 ---
---- ceph-0.80.8.orig/src/upstart/ceph-osd.conf
-+++ ceph-0.80.8/src/upstart/ceph-osd.conf
+--- a/src/upstart/ceph-osd.conf
++++ b/src/upstart/ceph-osd.conf
 @@ -6,7 +6,7 @@ stop on runlevel [!2345] or stopping cep
  respawn
- respawn limit 5 30
+ respawn limit 3 1800
  
 -limit nofile 32768 32768
 +limit nofile 327680 327680
