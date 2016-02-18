@@ -88,8 +88,6 @@ check_SCRIPTS += \
 	test/libradosstriper/rados-striper.sh \
 	test/test_objectstore_memstore.sh
 
-check_SCRIPTS += test/ceph-disk.sh
-
 EXTRA_DIST += \
 	$(srcdir)/test/python/ceph-disk/setup.py \
 	$(srcdir)/test/python/ceph-disk/tox.ini \
