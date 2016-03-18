@@ -1,3 +1,16 @@
+ceph (10.0.3-0ubuntu1) xenial; urgency=medium
+
+  * New upstream point release, in preparation for Ceph Jewel.
+    - d/p/*: Refresh patches
+    - d/rules,d/p/rocksdb-flags.patch: Enable rocksdb build for
+      experimental bluestore support, add patch to set g++ flags
+      correctly across all Ubuntu archs.
+    - d/rules: Enable gperftools use on arm64 architecture.
+    - d/ceph.install: Add ceph-bluefs-tool to install.
+  * d/*: wrap-and-sort.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 18 Mar 2016 10:41:37 +0000
+
 ceph (10.0.2-0ubuntu1) xenial; urgency=medium
 
   * New upstream release, in preparation for Ceph Jewel stable release:
