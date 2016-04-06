@@ -104,6 +104,11 @@ override_dh_installinit:
         cp -v $$conf debian/radosgw.$$name.upstart; \
         dh_installinit -pradosgw --no-start --name=$$name; \
     done
+	for conf in `ls -1 src/upstart/ceph-rbd-mirror*.conf`; do \
+		name=`basename $$conf | cut -d . -f 1`; \
+		cp -v $$conf debian/rbd-mirror.$$name.upstart; \
+		dh_installinit -prbd-mirror --no-start --name=$$name; \
+	done
 	# install the systemd stuff manually since we have funny service names
 	# and need to update the paths in all of the files post install
 	# systemd:ceph-common
@@ -136,6 +141,10 @@ override_dh_installinit:
 	install -d -m0755 debian/radosgw/lib/systemd/system
 	install -m0644 systemd/ceph-radosgw@.service debian/radosgw/lib/systemd/system
 	sed -i s./etc/sysconfig/./etc/default/.g debian/radosgw/lib/systemd/system/ceph-radosgw@.service
+	# systemd:rbd-mirror
+	install -d -m0755 debian/rbd-mirror/lib/systemd/system
+	install -m0644 systemd/ceph-rbd-mirror@.service debian/rbd-mirror/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/rbd-mirror/lib/systemd/system/ceph-rbd-mirror@.service
 
 override_dh_systemd_enable:
 	## Do not enable services to match `dh_installinit --no-start`
@@ -143,12 +152,18 @@ override_dh_systemd_enable:
 	## Users are expected to "systemctl enable" services once their
 	## configuration is correct.
 
+override_dh_systemd_start:
+	## Do not start services to match `dh_installinit --no-start`
+	## behaviour.
+	## Users are expected to "systemctl start" services once their
+	## configuration is correct or after package updates.
+
 override_dh_strip:
 	dh_strip -pceph --dbg-package=ceph-dbg
 	dh_strip -pceph-mds --dbg-package=ceph-mds-dbg
 	dh_strip -pceph-fuse --dbg-package=ceph-fuse-dbg
 	dh_strip -prbd-fuse --dbg-package=rbd-fuse-dbg
-	#dh_strip -prbd-mirror --dbg-package=rbd-mirror-dbg
+	dh_strip -prbd-mirror --dbg-package=rbd-mirror-dbg
 	dh_strip -prbd-nbd --dbg-package=rbd-nbd-dbg
 	dh_strip -pceph-common --dbg-package=ceph-common-dbg
 	dh_strip -pceph-fs-common --dbg-package=ceph-fs-common-dbg
@@ -156,6 +171,7 @@ override_dh_strip:
 	dh_strip -plibradosstriper1 --dbg-package=libradosstriper1-dbg
 	dh_strip -plibrbd1 --dbg-package=librbd1-dbg
 	dh_strip -plibcephfs1 --dbg-package=libcephfs1-dbg
+	dh_strip -plibrgw2 --dbg-package=librgw2-dbg
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
 	dh_strip -pceph-test --dbg-package=ceph-test-dbg
 	dh_strip -plibcephfs-jni --dbg-package=libcephfs-jni-dbg
