@@ -32,8 +32,6 @@ endif
 include arch/Makefile.am
 include auth/Makefile.am
 include brag/Makefile.am
-include ceph-detect-init/Makefile.am
-include ceph-disk/Makefile.am
 include crush/Makefile.am
 include kv/Makefile.am
 include mon/Makefile.am
