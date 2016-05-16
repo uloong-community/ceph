@@ -1,11 +1,189 @@
-e832001 (HEAD, tag: v0.94.6, origin/hammer) 0.94.6
+d56bdf9 (HEAD, tag: v0.94.7, origin/hammer) 0.94.7
+76c33de OSDMonitor: avoid underflow in reweight-by-utilization if max_change=1
+3c03eee rgw:bucket link now set the bucket.instance acl
+77a4ed0 ceph.spec.in: disable lttng and babeltrace explicitly
+97f474f cls_rbd: protect against excessively large object maps
+ac3569c hammer: monclient: avoid key renew storm on clock skew
+f8d2abd osd/osd_types: encode pg_pool_t the old way
+720a090 mon: disable gmt_hitset if not supported
+7aec079 osd: do not let OSD_HITSET_GMT reuse the feature bit
+3704341 osd: Decode use_gmt_hitset with a unique version
+64bca2a mon: print use_gmt_hitset in "ceph osd pool get"
+87df212 mon: add "ceph osd pool set $pool use_gmt_hitset true" cmd
+0392404 osd: use GMT time for the object name of hitsets
+744e9f8 test/bufferlist: do not expect !is_page_aligned() after unaligned rebuild
+0830275 osd/PG: fix generate_past_intervals
+7eae05e osd/ReplicatedPG: do not proxy read *and* process op locally
+be4a9fe osd/OSDMap: fix typo in summarize_mapping_stats
+2072a53 qa/workunits: remove 'mds setmap' from workunits
+01672b4 mon: Monitor: get rid of weighted clock skew reports
+f90b8bc mon: Monitor: adaptative clock skew detection interval
+57fd7f8 test/librados/test.cc: clean up EC pools' crush rules too
+d4cf190 keyring permissions for mon daemon
+1b922e5 test/pybind/test_ceph_argparse: fix reweight-by-utilization tests
+06a2a75 man/8/ceph.rst: remove invalid option for reweight-by-*
+241f762 mon: remove range=100 from reweight-by-* commands
+55ad2c7 mon: make max_osds an optional arg
+f13cdea mon: make reweight max_change default configurable
+f4b4ef7 mon/OSDMonitor: fix indentation
+76eb3c8 qa/workunits/cephtool/test.sh: test reweight-by-x commands
+9a9d147 osd/MonCommand: add/fix up 'osd [test-]reweight-by-{pg,utilization}'
+6ec676d mon: add 'osd utilization' command
+94134d9 osd/OSDMap: add summarize_mapping_stats
+932f75d mon: make reweight-by-* max_change an argument
+d8372ce osd: add mon_reweight_max_osds to limit reweight-by-* commands
+6a422b2 osd: add mon_reweight_max_change option which limits reweight-by-*
+d3635b7 test: add simple test for new reweight-by-* options
+e993851 osd: add sure and no-increasing options to reweight-by-*
+281d63d librbd: complete cache reads on cache's dedicate thread
+621e3ae test: reproducer for writeback CoW deadlock
+38b9c0b osdc/Objecter: call notify completion only once
+f794ada tests: Add TEST_no_segfault_for_bad_keyring to test/mon/misc.sh
+94da46b tests: make sure no segfault occurs when using some bad keyring
+a371c0f auth: fix a crash issue due to CryptoHandler::create() failed
+af5da4f auth: fix double PK11_DestroyContext() if PK11_DigestFinal() failed
+c3f031a ceph-objectstore-tool, osd: Fix import handling
+647723e tools, test: Add ceph-objectstore-tool to operate on the meta collection
+d875620 common/obj_bencher.cc: make verify error fatal
+04fe951 test/test_rados_tool.sh: force rados bench rand and seq
+6a6754f hammer: tools: fix race condition in seq/rand bench (part 2)
+3a5b102 hammer: tools: fix race condition in seq/rand bench (part 1)
+c4ba93a client: use fuse_req_getgroups() to get group list
+a84ed87 client: use thread local data to track fuse request
+e7f299a client/Client.cc: remove only once used variable
+16e3e2f client/Client.cc: fix realloc memory leak
+b13ddc0 client: added permission check based on getgrouplist
+562c0a9 configure.ac: added autoconf check for getgrouplist
+e014ea8 init-ceph: check if /lib/lsb/init-functions exists
+5726463 packaging: lsb_release build and runtime dependency
+c63baeb global: do not start two daemons with a single pid-file (part 2)
+9282c1d ceph-objectstore-tool: Add dry-run checking to ops missing it
+efc2183 test: Remove redundant test output
+3226615 test: osd-scrub-snaps.sh uses ceph-helpers.sh and added to make check
+995a004 test: Verify replicated PG beyond just data after vstart
+6afb5d3 osd: Use boost::optional instead of snap 0 for "all_clones"
+750f817 test: Fix verify() used after import to also check xattr and omap
+b8c9507 osd, test: When head missing a snapset, clones not an error
+59fee8a test: Add test cases for xattr and omap ceph-objectstore-tool operations
+0988b12 osd, test: Keep missing count and log number of missing clones
+37be959 rados: Minor output changes for consistency across operations
+6c51e48 test: Eliminate check for bogus "obj13/head snaps empty" error
+e92505b ceph-objectstore-tool: Add new remove-clone-metadata object op
+8f88b44 osd: Fix trim_object() to not crash on corrupt snapset
+78b13f5 ceph-objectstore-tool: Improve object spec error handling
+7b800b7 ceph-objectstore-tool: Add undocumented clear-snapset command for testing
+7f398bd ceph-objectstore-tool: Add set-size command for objects
+53dc87f ceph-objectstore-tool: Enhanced dump command replaces dump-info
+a46fc66 test: Add some clones to ceph-objectstore-tool test
+fd518e7 ceph-objectstore-tool: For corrupt objectstores, don't abort listing on errors
+ad7825a ceph-objectstore-tool: Improve some error messages
+26cbf14 ceph-objectstore-tool: White space fixes
+0f78564 tools/rados: Improve xattr import handling so future internal xattrs ignored
+c8e2772 test: Test scrubbing of snapshot problems
+113d5c7 osd: Don't crash if OI_ATTR attribute is missing or corrupt
+3af8f9e osd: Additional _scrub() check for snapset inconsistency
+7103e74 osd: Better SnapSet scrub checking (find issues instead of asserting)
+18af852 osd: Make the _scrub routine produce good output and detect errors properly
+3a1b588 osd: Fix log message name of ceph-objectstore-tool
+0fe3dfe ceph-objectstore-tool: add mark-complete operation
+1bc8882 test: Fix failure test to find message anywhere in stderr
+6ff4217 test: add test for {get,set}-inc-osdmap commands.
+de80bbf test: Add debug argument to the ceph-objectstore-tool test
+0643797 rados: Fix usage for "notify" command
+5ba8649 test: add test for {get,set}-osdmap commands
+3276258 tools, test: Some ceph-objectstore-tool error handling fixes
+cfabcc1 tools/ceph-objectstore-tool: add get-inc-osdmap command
+c7d0fda tools: Check for valid --op earlier so we can get a better error message
+be24c50 tools/ceph-objectstore-tool: add set-inc-osdmap command
+06dcf74 tools: Fix newlines in output of --op list
+e44c042 tools/ceph-objectstore-tool: add "get-osdmap" command
+3f9e467 tools: Fix dump-super which doesn't require pgid
+c60eee1 tools/ceph-objectstore-tool: add "set-osdmap" command
+cfe7d47 tools: Check and specify commands that require the pgid specification
+df0e11e hobject_t: modify operator<<
+6c8884b test, tools: Improve ceph-objectstore-tool import error handling and add tests
+87a7f99 tools: For ec pools list objects in all shards if the pgid doesn't specify
+9ca2f35 tools: clean up errors in ceph-objectstore-tool
+78a59f8 test/ceph-objectstore-tool: Don't need stderr noise
+eab0f24 osd: Show number of divergent_priors in log message
+d58793d osd, tools: Always filter temp objects since not being exported
+efc402e test/ceph-objectstore-tool: Show command that should have failed
+88ac519 test: Add config changes to all tests to avoid order dependency
+3d99ecd tools: Don't export temporary objects until we have persistent-temp objects
+13360d3 test/ceph_objectstore_tool: Improve dump-journal testing
+444ce0a ceph-objectstore-tool: Allow --pgid specified on import (for post split)
+aed1c49 ceph-objectstore-tool: Invalidate pg stats when objects were skipped during pg import
+af3f8ae ceph-objectstore-tool: Add dump-super to show OSDSuperblock in format specified
+4dcf15b mds, include: Fix dump() numeric char array to include additional alpha chars
+feecacf ceph-objectstore-tool: Add dump-journal as not requiring --pgid in usage
+5e8fbb1 test: ceph_test_filejournal: Conform to test infrastructure requirements
+c161cbf test: ceph_test_filejournal need to force aio because testing with a file
+06d3f51 test: ceph_test_filejournal fix missing argument to FileJournal constructor
+2078f63 test: ceph_test_filejournal  Add check of journalq in WriteTrim test
+ab893d7 test: Fix ceph-objectstore-tool test missing fd.close()
+b5f2ccd test: Fix ceph-objectstore-tool test error message
+848822d test: ceph-objectstore-tool: Remove duplicate debug messages, keep cmd/log/call together
+771dcd9 test: ceph-objectstore-tool import after split testing
+4f387b1 test: Use CEPH_DIR where appropriate
+b337d67 test: Limit how long ceph-objectstore-tool test will wait for health
+09cb8a4 test: Add optional arg to vstart() to provide additional args to vstart
+b4ac42b test: Test ceph-objectstore-tool --op dump-journal output
+729abf5 test: Pep8 fixes for ceph-objectstore-tool test
+33813b6 test: Fix ceph-objectstore-tool test, overwrite OTHERFILE so second check is meaningful
+f7ab316 osd: FileJournal: Add _fdump() that takes Formatter instead of ostream
+99d3e17 osd: Add simple_dump() to FileJournal for unit testing
+80fc57f osd: FileJournal clean-up
+b8f4ea1 osd: Dump header in FileJournal::dump()
+21c3c18 osd: FileJournal::read_entry() can't use a zero seq to check for corruption
+288902f osd: Fix flushing in FileJournal::dump()
+a935ce5 osd: Add admin socket feature set_recovery_delay
+4ae3f88 ceph-objectstore-tool: For import/export --debug dump the log
+cc5fa68 ceph-objectstore-tool: If object re-appears after removal, just skip it
+d8ae1a9 ceph-objectstore-tool: Add --no-overwrite flag for import-rados
+2dbf843 ceph-objectstore-tool: Remove list-lost because now we have --dry-run flag
+3599174 ceph-objectstore-tool: Add --dry-run option
+05d3b73 ceph-objectstore-tool: Add dump-info command to show object info
+2d764c5 ceph-objectstore-tool: Use empty string for <object> to specify pgmeta object
+3a533d7 ceph-objectstore-tool: Add a couple of strategically placed prints
+7947f4f ceph-objectstore-tool: Clean up error handling
+83de86e ceph-objectstore-tool: Create section around log/missing/divergent_priors of --op log
+ddfaa70 ceph-objectstore-tool: Add divergent_priors handling
+add937c ceph-objectstore-tool: Add --force option which is used for import only
+f332748 ceph-objectstore-tool: Fix pgid scan to skip snapdirs
+3e68825 ceph-objectstore-tool: Add dump-journal op
+aaff4d7 ceph-objectstore-tool: On any exit release CephContext so logging can flush
+7445cf5 ceph-objectstore-tool: Check for keyvaluestore experimental feature
+9da6c01 ceph-objectstore-tool: Eliminate obscure "Invalid params" error
+c5ac7ce ceph-objectstore-tool: Check pgid validity earlier like we did before
+18c49b6 Backport the merge commit of branch 'wip-journal-header' of git://github.com/XinzeChi/ceph
+cf433ba global/pidfile: do not start two daemons with a single pid-file
+b43c5b2 unittest_crypto: benchmark 100,000 CryptoKey::encrypt() calls
+e832001 (tag: v0.94.6) 0.94.6
+a1fc101 crushtool: send --tree to stdout
+4fb688d osd: write journal header by force when journal write close
+31a2fc4 common/bit_vector: use hard-coded value for block size
+3352b14 ceph.in: Notify user that 'tell' can't be used in interactive mode
+14b5fea mon/LogMonitor: use the configured facility if log to syslog
+10d29da os/LevelDBStore:fix bug when compact_on_mount
+d5ba063 OSDMap: reset osd_primary_affinity shared_ptr when deepish_copy_from
+9e0a165 OSD::consume_map: correctly remove pg shards which are no longer acting
+5a450e6 mon: add mon_config_key prefix when sync full
 9ab5fd9 rgw-admin: document orphans commands in usage
 0e1378e [backport] rgw: fix wrong etag calculation during POST on S3 bucket.
 5c8d1d7 [backport] rgw: Make RGW_MAX_PUT_SIZE configurable
 f2ca42b doc: add orphans commands to radosgw-admin(8)
 e42ed6d man: rebuild manpages
 a8fc6a9 fsx: checkout old version until it compiles properly on miras
+eb048a3 qa/workunits/post-file.sh: sudo
+e9039f4 qa/workunits/post-file: pick a dir that's readable by world
+902abe7 qa/workunits/post-file.sh: use /etc/default
+1c8c708 librbd: ensure librados callbacks are flushed prior to destroying image
+f892566 librbd: simplify IO flush handling
+e5dfd3d WorkQueue: PointerWQ drain no longer waits for other queues
+edf60b4 test: new librbd flatten test case
+88ffcc2 ceph-disk: use blkid instead of sgdisk -i
 1b02859 qa/fsstress.sh: fix 'cp not writing through dangling symlink'
+f209819 [ceph-fuse] fix ceph-fuse writing to stale log file after log rotation
 9109304 mon: compact full epochs also
 2817ffc Check for full before changing the cached obc
 ae56de0 osd: recency should look at newest (not oldest) hitsets
@@ -13,6 +191,8 @@ ae56de0 osd: recency should look at newest (not oldest) hitsets
 a5e4f70 man: document listwatchers cmd in "rados" manpage
 46d626d rbd: remove canceled tasks from timer thread
 24c0b27 rbd-replay: handle EOF gracefully
+3d84420 PG::activate(): handle unexpected cached_removed_snaps more gracefully
+ad4df3b rgw: warn on suspicious civetweb frontend parameters
 70f1ba3 tools: monstore: add 'show-versions' command.
 9260171 tools: ceph_monstore_tool: add inflate-pgmap command
 a1d5728 tools:support printing the crushmap in readable fashion.
@@ -37,17 +217,28 @@ f7acd44 qa: remove legacy OS support from rbd/qemu-iotests
 53742bd ceph_osd: Add required feature bits related to this branch to osd_required mask
 3066231 osd: CEPH_FEATURE_CHUNKY_SCRUB feature now required
 6379ff1 configure.ac: no use to add "+" before ac_ext=c
+5c92d1d rgw: Add default quota config
 f96c812 rgw: fix reload on non Debian systems.
 cbb5c1f Fixing NULL pointer dereference
+17d1b0d rgw: radosgw-admin bucket check --fix not work
 b2961ce rbd: fix bench-write
 9cee89b Check that delta_sum.stats.sum.num_object_copies and delta_sum.stats.sum.num_object are greater than zero
 1ab2b48 ReplicatedPG: fix sparse-read result code checking logic
 86f5cf6 osd: clear pg_stat_queue after stopping pgs
 b0856ee osd: Test osd_find_best_info_ignore_history_les config in another assert
 b2f1e76 Compare parted output with the dereferenced path
+df3f971 auth: return error code from encrypt/decrypt; make error string optional
+224bb39 auth: optimize crypto++ key context
+f11718d auth/Crypto: optimize libnss key
+d1b6096 auth: refactor crypto key context
+3249f48 auth/cephx: optimize signature check
+51eaf98 auth/cephx: move signature calc into helper
+c240da9 auth/Crypto: avoid memcpy on libnss crypto operation
+86cc0f0 auth: make CryptoHandler implementations totally private
 5264bc6 mon: OSDMonitor: do not assume a session exists in send_incremental()
 4d0b9a1 log: Log.cc: Assign LOG_DEBUG priority to syslog calls
 26e832e librbd: fix merge-diff for >2GB diff-files
+f04e007 osd: log inconsistent shard sizes
 a9d3f07 osd/osd_types: skip encoding newer object_info_t fields if they are unused
 1548a3f osd/ReplicatedPG: do not set local_mtime on non-tiered pool
 98bdb09 osd/PGBackend: use mtime for digest decision if local_mtime is empty
@@ -71,6 +262,7 @@ d02beff tracing: dynamic tracepoint provider helper
 e53d66e packaging: add new tracepoint probe shared libraries
 bb7c0f5 ceph.spec.in: add new tracepoint probe shared libraries
 e1da271 lttng: move tracepoint probes to dynamic libraries
+b2393dc client: add InodeRef.h to make dist
 8358fb8 revert: osd: use GMT time for hitsets
 4420929 rgw: fix modification to index attrs when setting acls
 8378aaf build/ops: rbd-replay moved from ceph-test-dbg to ceph-common-dbg
@@ -83,6 +275,14 @@ a322317 librbd: resize should only update image size within header
 6a40e4f ceph.spec.in: lttng in SLES12 only
 e508a44 ceph.spec.in: fix lttng/babeltrace conditionals
 19c9546 packaging: move rbd-replay* to ceph-common
+fa79bd9 client: use smart pointer to track 'cwd' and 'root_parents'
+fcafc65 client: convert Inode::snapdir_parent to smart pointer
+78cca4e client: use smart pointer to track temporary inode reference
+bad6f33 client: convert CapSnap::in to smart pointer
+4bb48ee client: convert Fh::inode to smart pointer
+5bebb3a client: use smart pointers in MetaRequest
+e18f1ae client: convert Dentry::inode to smart pointer
+a7f6d2f client: hold reference for returned inode
 3d3595f krbd: remove deprecated --quiet param from udevadm
 4d81cd1 run_cmd: close parent process console file descriptors
 2052187 init-rbdmap: Rewrite to use logger + clean-up
@@ -3354,7 +3554,7 @@ fa0bd06 ceph-disk: bootstrap-osd keyring ignores --statedir
 19be358 PG::actingset should be used when checking the number of acting OSDs for a given PG. Signed-off-by: Guang Yang <yguang@yahoo-inc.com>
 8253ead osdc/Objecter: use SafeTimer; make callbacks race-tolerant
 6c37984 mailmap: Yehuda Sadeh name normalization
-beff616 ceph-disk: set guid if reusing a journal partition
+beff616f ceph-disk: set guid if reusing a journal partition
 50e8040 tools: rados put /dev/null should write() and not create()
 0b0a373 mailmap: update email address
 188370a doc/release-notes: fix attributions for 8702 fix
@@ -5078,7 +5278,7 @@ e720314 doc: Updated the OS Recommendations for Firefly.
 2e3302c doc: Updated the example configuration.
 5a31df2 doc: Updated doc for more recent versions.
 2eab1c1 Update RBD doc for OpenStack
-a290d34 test_librbd_fsx: fix sign-compare gcc warning
+a290d349 test_librbd_fsx: fix sign-compare gcc warning
 40c48bc qa: add script to test krbd setting ro/rw ioctl
 b2542f8 rgw: set a default data extra pool name
 94c8f70 doc: Made mention of "incomplete" status.
@@ -10425,7 +10625,7 @@ ffe7045 install rules for init-rbdmap
 cfc1f2e rgw: modify RGWBucketInfo::creation_time encoding / decoding
 4089001 rgw: Fix return value for swift user not found
 c73a24b rgw: end-marker serves as last value, not as upperbound
-c414030 rgw: relax marker requirements for log apis
+c4140303 rgw: relax marker requirements for log apis
 b21a41a rgw: update log APIs to use markers
 ce7d816 rgw: cls_log_entry has id field
 064e92f Makefile.am: some more makefile rules fixes
@@ -19888,7 +20088,7 @@ a50fbe2 PG: merge_old_entry: merged delete might not be in missing
 e07b956 rgw: implement some missing swift api, other swift fixes
 5790a36 rgw: encoded swift key contains full user name
 f883e63 rgw: multiple swift keys per user
-9b18e55 PG,OSD: clean up xlist::items on pg removal
+9b18e55e PG,OSD: clean up xlist::items on pg removal
 b43b864 osd: fix race between op requeueing and _dispatch
 f7ec9f7 thread: whitespace
 fc3aac6 filestore: clean up error output
@@ -27929,7 +28129,7 @@ bc9b863 kclient: include fs/{Kconfig,Makefile} in patchset
 3a3ccd8 kclient: checkpatch cleanups
 522f570 mds: fix default layout settings
 38dbaa5 (tag: v0.16) v0.16
-e678fbc msgr: authorizer get/verify callbacks
+e678fbc1 msgr: authorizer get/verify callbacks
 faa5fb5 msgr: get_authorizer hook?
 56f45b4 objecter: Session type
 8b04f9a auth: authorizer for osd
