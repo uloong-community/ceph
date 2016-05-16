@@ -1,3 +1,10 @@
+ceph (0.94.7-0ubuntu0.15.10.1) wily; urgency=medium
+
+  * New upstream version (LP: #1582189).
+  * d/copyright,gbp.conf: Exclude debian folder using uscan.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 16 May 2016 15:11:26 +0100
+
 ceph (0.94.6-0ubuntu0.15.10.1) wily; urgency=medium
 
   * New upstream release (LP: #1549778):
