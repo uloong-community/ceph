@@ -1,3 +1,10 @@
+ceph (10.2.0-0ubuntu0.16.04.2) xenial; urgency=medium
+
+  * Recompile to resolve miscompilation on s390x architecture. LP:
+    #1572613
+
+ -- Dimitri John Ledkov <xnox@ubuntu.com>  Fri, 20 May 2016 04:27:37 +0100
+
 ceph (10.2.0-0ubuntu0.16.04.1) xenial; urgency=medium
 
   * Ceph Jewel stable release (LP: #1563714).
