@@ -3,9 +3,11 @@
 
 #include "ImageCopyRequest.h"
 #include "ObjectCopyRequest.h"
+#include "include/stringify.h"
 #include "common/errno.h"
 #include "journal/Journaler.h"
 #include "librbd/Utils.h"
+#include "tools/rbd_mirror/ProgressContext.h"
 
 #define dout_subsys ceph_subsys_rbd_mirror
 #undef dout_prefix
@@ -25,11 +27,14 @@ ImageCopyRequest<I>::ImageCopyRequest(I *local_image_ctx, I *remote_image_ctx,
                                       Journaler *journaler,
                                       MirrorPeerClientMeta *client_meta,
                                       MirrorPeerSyncPoint *sync_point,
-                                      Context *on_finish)
-  : m_local_image_ctx(local_image_ctx), m_remote_image_ctx(remote_image_ctx),
+                                      Context *on_finish,
+				      ProgressContext *progress_ctx)
+  : BaseRequest("rbd::mirror::image_sync::ImageCopyRequest",
+		local_image_ctx->cct, on_finish),
+    m_local_image_ctx(local_image_ctx), m_remote_image_ctx(remote_image_ctx),
     m_timer(timer), m_timer_lock(timer_lock), m_journaler(journaler),
     m_client_meta(client_meta), m_sync_point(sync_point),
-    m_on_finish(on_finish),
+    m_progress_ctx(progress_ctx),
     m_lock(unique_lock_name("ImageCopyRequest::m_lock", this)),
     m_client_meta_copy(*client_meta) {
   assert(!m_client_meta_copy.sync_points.empty());
@@ -51,8 +56,7 @@ template <typename I>
 void ImageCopyRequest<I>::cancel() {
   Mutex::Locker locker(m_lock);
 
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << dendl;
+  dout(20) << dendl;
   m_canceled = true;
 }
 
@@ -74,8 +78,9 @@ void ImageCopyRequest<I>::send_update_max_object_count() {
     return;
   }
 
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << ": sync_object_count=" << max_objects << dendl;
+  update_progress("UPDATE_MAX_OBJECT_COUNT");
+
+  dout(20) << ": sync_object_count=" << max_objects << dendl;
 
   m_client_meta_copy = *m_client_meta;
   m_client_meta_copy.sync_object_count = max_objects;
@@ -92,12 +97,20 @@ void ImageCopyRequest<I>::send_update_max_object_count() {
 
 template <typename I>
 void ImageCopyRequest<I>::handle_update_max_object_count(int r) {
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << ": r=" << r << dendl;
+  dout(20) << ": r=" << r << dendl;
+
+  if (r == 0) {
+    Mutex::Locker locker(m_lock);
+    if (m_canceled) {
+      dout(10) << ": image copy canceled" << dendl;
+      r = -ECANCELED;
+    }
+  }
 
   if (r < 0) {
-    lderr(cct) << ": failed to update client data: " << cpp_strerror(r)
-               << dendl;
+    if (r != -ECANCELED) {
+      derr << ": failed to update client data: " << cpp_strerror(r) << dendl;
+    }
     finish(r);
     return;
   }
@@ -121,6 +134,8 @@ void ImageCopyRequest<I>::send_object_copies() {
   dout(20) << ": start_object=" << m_object_no << ", "
            << "end_object=" << m_end_object_no << dendl;
 
+  update_progress("COPY_OBJECT");
+
   bool complete;
   {
     Mutex::Locker locker(m_lock);
@@ -140,16 +155,19 @@ void ImageCopyRequest<I>::send_object_copies() {
 template <typename I>
 void ImageCopyRequest<I>::send_next_object_copy() {
   assert(m_lock.is_locked());
-  if (m_canceled) {
-    return;
-  } else if (m_ret_val < 0 || m_object_no >= m_end_object_no) {
+
+  if (m_canceled && m_ret_val == 0) {
+    dout(10) << ": image copy canceled" << dendl;
+    m_ret_val = -ECANCELED;
+  }
+
+  if (m_ret_val < 0 || m_object_no >= m_end_object_no) {
     return;
   }
 
   uint64_t ono = m_object_no++;
 
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << ": object_num=" << ono << dendl;
+  dout(20) << ": object_num=" << ono << dendl;
 
   ++m_current_ops;
 
@@ -162,17 +180,19 @@ void ImageCopyRequest<I>::send_next_object_copy() {
 
 template <typename I>
 void ImageCopyRequest<I>::handle_object_copy(int r) {
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << ": r=" << r << dendl;
+  dout(20) << ": r=" << r << dendl;
 
+  int percent;
   bool complete;
   {
     Mutex::Locker locker(m_lock);
     assert(m_current_ops > 0);
     --m_current_ops;
 
+    percent = 100 * m_object_no / m_end_object_no;
+
     if (r < 0) {
-      lderr(cct) << ": object copy failed: " << cpp_strerror(r) << dendl;
+      derr << ": object copy failed: " << cpp_strerror(r) << dendl;
       if (m_ret_val == 0) {
         m_ret_val = r;
       }
@@ -181,6 +201,8 @@ void ImageCopyRequest<I>::handle_object_copy(int r) {
     send_next_object_copy();
     complete = (m_current_ops == 0);
   }
+
+  update_progress("COPY_OBJECT " + stringify(percent) + "%", false);
 
   if (complete) {
     send_flush_sync_point();
@@ -194,6 +216,8 @@ void ImageCopyRequest<I>::send_flush_sync_point() {
     return;
   }
 
+  update_progress("FLUSH_SYNC_POINT");
+
   m_client_meta_copy = *m_client_meta;
   if (m_object_no > 0) {
     m_sync_point->object_number = m_object_no - 1;
@@ -201,8 +225,7 @@ void ImageCopyRequest<I>::send_flush_sync_point() {
     m_sync_point->object_number = boost::none;
   }
 
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << ": sync_point=" << *m_sync_point << dendl;
+  dout(20) << ": sync_point=" << *m_sync_point << dendl;
 
   bufferlist client_data_bl;
   librbd::journal::ClientData client_data(m_client_meta_copy);
@@ -216,14 +239,13 @@ void ImageCopyRequest<I>::send_flush_sync_point() {
 
 template <typename I>
 void ImageCopyRequest<I>::handle_flush_sync_point(int r) {
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << ": r=" << r << dendl;
+  dout(20) << ": r=" << r << dendl;
 
   if (r < 0) {
     *m_client_meta = m_client_meta_copy;
 
-    lderr(cct) << ": failed to update client data: " << cpp_strerror(r)
-               << dendl;
+    derr << ": failed to update client data: " << cpp_strerror(r)
+         << dendl;
     finish(r);
     return;
   }
@@ -232,17 +254,7 @@ void ImageCopyRequest<I>::handle_flush_sync_point(int r) {
 }
 
 template <typename I>
-void ImageCopyRequest<I>::finish(int r) {
-  CephContext *cct = m_local_image_ctx->cct;
-  ldout(cct, 20) << ": r=" << r << dendl;
-
-  m_on_finish->complete(r);
-  delete this;
-}
-
-template <typename I>
 int ImageCopyRequest<I>::compute_snap_map() {
-  CephContext *cct = m_local_image_ctx->cct;
 
   librados::snap_t snap_id_start = 0;
   librados::snap_t snap_id_end;
@@ -250,8 +262,8 @@ int ImageCopyRequest<I>::compute_snap_map() {
     RWLock::RLocker snap_locker(m_remote_image_ctx->snap_lock);
     snap_id_end = m_remote_image_ctx->get_snap_id(m_sync_point->snap_name);
     if (snap_id_end == CEPH_NOSNAP) {
-      lderr(cct) << ": failed to locate snapshot: "
-                 << m_sync_point->snap_name << dendl;
+      derr << ": failed to locate snapshot: "
+           << m_sync_point->snap_name << dendl;
       return -ENOENT;
     }
 
@@ -259,8 +271,8 @@ int ImageCopyRequest<I>::compute_snap_map() {
       snap_id_start = m_remote_image_ctx->get_snap_id(
         m_sync_point->from_snap_name);
       if (snap_id_start == CEPH_NOSNAP) {
-        lderr(cct) << ": failed to locate from snapshot: "
-                   << m_sync_point->from_snap_name << dendl;
+        derr << ": failed to locate from snapshot: "
+             << m_sync_point->from_snap_name << dendl;
         return -ENOENT;
       }
     }
@@ -280,11 +292,21 @@ int ImageCopyRequest<I>::compute_snap_map() {
   }
 
   if (m_snap_map.empty()) {
-    lderr(cct) << ": failed to map snapshots within boundary" << dendl;
+    derr << ": failed to map snapshots within boundary" << dendl;
     return -EINVAL;
   }
 
   return 0;
+}
+
+template <typename I>
+void ImageCopyRequest<I>::update_progress(const std::string &description,
+					  bool flush) {
+  dout(20) << ": " << description << dendl;
+
+  if (m_progress_ctx) {
+    m_progress_ctx->update_progress("IMAGE_COPY/" + description, flush);
+  }
 }
 
 } // namespace image_sync
