@@ -1,3 +1,16 @@
+ceph (10.2.2-0ubuntu2) yakkety; urgency=medium
+
+  * d/ceph.install,d/etc/*: Drop pm based power management scripts as they
+    are not used under systemd (LP: #1455097).
+  * d/*: Split ceph-osd and ceph-mon into separate binary packages and add
+    new ceph-base binary package inline with upstream packaging changes
+    (LP: #1596063).
+  * d/rules,*.{postinst,prerm}: Drop install and management of upstart
+    configuration files; this package version onwards will only ever
+    target >= Xenial, which is a systemd baseline.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 14 Jul 2016 10:51:10 +0100
+
 ceph (10.2.2-0ubuntu1) yakkety; urgency=medium
 
   * New upstream version (LP: #1585660):
