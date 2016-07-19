@@ -1,3 +1,11 @@
+ceph (10.2.2-0ubuntu0.16.04.2) xenial; urgency=medium
+
+  * d/ceph-common.{preinst,postinst,postrm}: Fix version checks in maintainer
+    scripts to ensure that /etc/default/ceph actually gets installed on
+    upgrade (LP: #1587516).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 19 Jul 2016 10:32:34 +0100
+
 ceph (10.2.2-0ubuntu0.16.04.1) xenial; urgency=medium
 
   * New upstream stable release (LP: #1585660).
