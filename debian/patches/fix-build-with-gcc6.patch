@@ -1,0 +1,18 @@
+Description: Fix FTBFS with gcc-6 where g++ defaults to gnu++14
+Author: Vincent Lefevre <vincent@vinc17.net>
+Acked-By: Mattia Rizzolo <mattia@debian.org>
+Bug-Debian: https://bugs.debian.org/811674
+Last-Update: 2016-09-28
+Forwarded: no
+
+--- a/src/Makefile-env.am
++++ b/src/Makefile-env.am
+@@ -83,7 +83,7 @@
+ 	-Wnon-virtual-dtor \
+ 	-Wno-invalid-offsetof
+ if !CLANG
+-	AM_CXXFLAGS += -Wstrict-null-sentinel
++	AM_CXXFLAGS += -Wstrict-null-sentinel -std=gnu++98
+ endif
+ 
+ # note: this is position dependant, it affects the -l options that
