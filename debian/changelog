@@ -1,3 +1,11 @@
+ceph (0.80.11-1.1) unstable; urgency=medium
+
+  * Non-maintainer upload.
+  * Apply patch from Vincent Lefevre <vincent@vinc17.net> to fix FTBFS
+    with gcc-6.  Closes: #811674
+
+ -- Mattia Rizzolo <mattia@debian.org>  Thu, 29 Sep 2016 08:57:24 +0000
+
 ceph (0.80.11-1) unstable; urgency=medium
 
   * [a82967] Imported Upstream version 0.80.11

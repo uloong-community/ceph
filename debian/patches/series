@@ -21,3 +21,4 @@ modules.patch
 sample.ceph.conf.patch
 use_system_jerasure.patch
 virtualenv-never-download.patch
+fix-build-with-gcc6.patch
