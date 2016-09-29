@@ -80,7 +80,7 @@ AM_CXXFLAGS = \
 	-Wnon-virtual-dtor \
 	-Wno-invalid-offsetof
 if !CLANG
-	AM_CXXFLAGS += -Wstrict-null-sentinel
+	AM_CXXFLAGS += -Wstrict-null-sentinel -std=gnu++98
 endif
 
 # note: this is position dependant, it affects the -l options that
