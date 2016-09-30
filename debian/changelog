@@ -1,3 +1,19 @@
+ceph (10.2.3-0ubuntu0.16.04.1) xenial; urgency=medium
+
+  * New upstream stable release (LP: #1628809).
+    - d/p/*: Refresh.
+    - d/p/rocksdb-flags.patch: Dropped, accepted upstream.
+    - d/p/32bit-ftbfs.patch: Cherry pick fix for 32bit arch compat.
+    - d/ceph-{fs-common,fuse}.install: Fix install locations
+      for mount{.fuse}.ceph.
+  * Limit the amount of data per chunk in omap push operations to 64k,
+    ensuring that OSD threads don't hit timeouts during recovery
+    operations (LP: #1628750):
+    - d/p/osd-limit-omap-data-in-push-op.patch: Cherry pick fix from
+      upstream master branch.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 30 Sep 2016 09:22:50 +0100
+
 ceph (10.2.2-0ubuntu0.16.04.2) xenial; urgency=medium
 
   * d/ceph-common.{preinst,postinst,postrm}: Fix version checks in maintainer
