@@ -1,3 +1,9 @@
+ceph (10.2.3-0ubuntu4) zesty; urgency=high
+
+  * No change rebuild against boost1.62.
+
+ -- Dimitri John Ledkov <xnox@ubuntu.com>  Tue, 01 Nov 2016 16:12:26 +0000
+
 ceph (10.2.3-0ubuntu3) zesty; urgency=medium
 
   * rgw: Fixes for creation times for buckets (LP: #1587261).
