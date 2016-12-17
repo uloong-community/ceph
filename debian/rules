@@ -2,6 +2,8 @@
 # -*- makefile -*-
 #export DH_VERBOSE=1
 
+# Limit parallel builds to 2 for now
+
 # minimise needless linking
 export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed
 
@@ -15,12 +17,15 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 export JAVAC=javac
 
 extraopts += --disable-silent-rules
-extraopts += --with-ocf --with-rest-bench --with-nss
+extraopts += --with-ocf --with-nss
 extraopts += --with-debug
 extraopts += --enable-cephfs-java
 extraopts += --with-babeltrace
 ## do not build with lttng just yet, see #765842.
 extraopts += --without-lttng
+
+# rocksdb is not packaged by anyone.  build it if we can.
+extraopts += --with-librocksdb-static=check
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
@@ -29,62 +34,92 @@ ifeq ($(DEB_HOST_ARCH), armel)
 endif
 
 # Only selected architectures support gperftools
-gperftools_archs = i386 amd64 powerpc armhf ppc64el
+gperftools_archs = i386 amd64 powerpc armhf ppc64el arm64
 ifneq (,$(filter $(DEB_HOST_ARCH), $(gperftools_archs)))
   extraopts += --with-tcmalloc
 else
   extraopts += --without-tcmalloc
 endif
 
+# Setup max parallel builds based on architecture
+ifeq ($(DEB_HOST_ARCH), arm64)
+  maxparallel=1
+else ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+  maxparallel=$(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+else
+  maxparallel=2
+endif
+
 # Use system provided libs3
 extraopts += --with-system-libs3
 
 %:
-	dh $@ --with javahelper,python2,autoreconf,systemd --parallel
+	dh $@ --with javahelper,python2,autoreconf,systemd --parallel --max-parallel=$(maxparallel)
 
-# use --as-needed only if supported by dh-autoreconf (to simplify backporting)
-DH_AS_NEEDED=$(shell dpkg --compare-versions $$(dpkg --status dh-autoreconf | grep Version | cut -d' ' -f2) ge 6 && echo --as-needed)
 override_dh_autoreconf:
-	dh_autoreconf $(DH_AS_NEEDED)
+	dh_autoreconf --as-needed
 
 override_dh_auto_configure:
 	dh_auto_configure -- $(extraopts)
 
-override_dh_auto_build:
-	dh_auto_build
-	cp -v src/upstart/rbdmap.conf debian/ceph.rbdmap.upstart
-
-override_dh_auto_clean:
-	dh_auto_clean
-	rm -fv debian/*.upstart
-
-override_dh_auto_install:
-	dh_auto_install --destdir=$(CURDIR)/debian/tmp
+override_dh_install:
+	# remove .la files, we don't want to install these in Debian,
+	# see Policy 10.2
+	find debian/tmp -name '*.la' -delete
+	# NOTE: manually install python modules to avoid virtualenvs
+	#       during the package build process.
+	set -e; for comp in ceph-detect-init ceph-disk; do \
+		(set -e; cd src/$$comp; python setup.py install --root=$(CURDIR)/debian/tmp \
+			--install-script=/usr/sbin --install-layout=deb); \
+	done
 	# NOTE: ensure that any versioned erasure coding test code is dropped
 	#       from the package install - package ships unversioned modules.
 	rm -f $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code/libec_*.so.*
 	find $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code -type l -delete || :
+	install -D -m 644 src/etc-rbdmap $(CURDIR)/debian/tmp/etc/ceph/rbdmap
+	dh_install --fail-missing
+
+override_dh_installchangelogs:
+	dh_installchangelogs ChangeLog
 
 override_dh_installinit:
 	dh_installinit --no-start
-	dh_installinit -pceph --no-start --name=rbdmap
-	# Install upstart configurations using dh_installinit
-	for conf in `ls -1 src/upstart/ceph*.conf | grep -v mds`; do \
-        name=`basename $$conf | cut -d . -f 1`; \
-        cp -v $$conf debian/ceph.$$name.upstart; \
-        dh_installinit -pceph --no-start --name=$$name; \
-    done
-	for conf in `ls -1 src/upstart/ceph-mds*.conf`; do \
-        name=`basename $$conf | cut -d . -f 1`; \
-        cp -v $$conf debian/ceph-mds.$$name.upstart; \
-        dh_installinit -pceph-mds --no-start --name=$$name; \
-    done
-	for conf in `ls -1 src/upstart/radosgw*.conf`; do \
-        name=`basename $$conf | cut -d . -f 1`; \
-        [ $$name = "radosgw" ] && name="radosgw-instance";\
-        cp -v $$conf debian/radosgw.$$name.upstart; \
-        dh_installinit -pradosgw --no-start --name=$$name; \
-    done
+	dh_installinit -pceph-common --no-start --name=rbdmap
+	# install the systemd stuff manually since we have funny service names
+	# and need to update the paths in all of the files post install
+	# systemd:ceph-common
+	install -d -m0755 debian/ceph-common/lib/systemd/system
+	install -m0644 systemd/ceph.target debian/ceph-common/lib/systemd/system
+	install -d -m0755 debian/ceph-common/usr/lib/tmpfiles.d
+	install -m 0644 -D systemd/ceph.tmpfiles.d debian/ceph-common/usr/lib/tmpfiles.d/ceph.conf
+	# systemd:ceph-base
+	install -d -m0755 debian/ceph-base/lib/systemd/system
+	install -m0644 systemd/ceph-create-keys@.service debian/ceph-base/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-base/lib/systemd/system/ceph-create-keys@.service
+	# systemd:ceph-mon
+	install -d -m0755 debian/ceph-mon/lib/systemd/system
+	install -m0644 systemd/ceph-mon@.service debian/ceph-mon/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-mon/lib/systemd/system/ceph-mon@.service
+	# systemd:ceph-osd
+	install -d -m0755 debian/ceph-osd/lib/systemd/system
+	install -m0644 systemd/ceph-osd@.service debian/ceph-osd/lib/systemd/system
+	install -m0644 systemd/ceph-disk@.service debian/ceph-osd/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-osd/lib/systemd/system/ceph-osd@.service
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-osd/lib/systemd/system/ceph-disk@.service
+	# systemd:ceph-mds
+	install -d -m0755 debian/ceph-mds/lib/systemd/system
+	install -m0644 systemd/ceph-mds@.service debian/ceph-mds/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-mds/lib/systemd/system/ceph-mds@.service
+	# systemd:radosgw
+	install -d -m0755 debian/radosgw/lib/systemd/system
+	install -m0644 systemd/ceph-radosgw@.service debian/radosgw/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/radosgw/lib/systemd/system/ceph-radosgw@.service
+	# disable SysV init file for systemd
+	ln -s /dev/null debian/radosgw/lib/systemd/system/radosgw.service
+	# systemd:rbd-mirror
+	install -d -m0755 debian/rbd-mirror/lib/systemd/system
+	install -m0644 systemd/ceph-rbd-mirror@.service debian/rbd-mirror/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/rbd-mirror/lib/systemd/system/ceph-rbd-mirror@.service
 
 override_dh_systemd_enable:
 	## Do not enable services to match `dh_installinit --no-start`
@@ -92,22 +127,11 @@ override_dh_systemd_enable:
 	## Users are expected to "systemctl enable" services once their
 	## configuration is correct.
 
-override_dh_strip:
-	dh_strip -pceph --dbg-package=ceph-dbg
-	dh_strip -pceph-mds --dbg-package=ceph-mds-dbg
-	dh_strip -pceph-fuse --dbg-package=ceph-fuse-dbg
-	dh_strip -prbd-fuse --dbg-package=rbd-fuse-dbg
-	dh_strip -pceph-common --dbg-package=ceph-common-dbg
-	dh_strip -pceph-fs-common --dbg-package=ceph-fs-common-dbg
-	dh_strip -plibrados2 --dbg-package=librados2-dbg
-	dh_strip -plibradosstriper1 --dbg-package=libradosstriper1-dbg
-	dh_strip -plibrbd1 --dbg-package=librbd1-dbg
-	dh_strip -plibcephfs1 --dbg-package=libcephfs1-dbg
-	dh_strip -pradosgw --dbg-package=radosgw-dbg
-	dh_strip -prest-bench --dbg-package=rest-bench-dbg
-	dh_strip -pceph-test --dbg-package=ceph-test-dbg
-	dh_strip -plibrados-dev
-	dh_strip -plibcephfs-jni --dbg-package=libcephfs-jni-dbg
+override_dh_systemd_start:
+	## Do not start services to match `dh_installinit --no-start`
+	## behaviour.
+	## Users are expected to "systemctl start" services once their
+	## configuration is correct or after package updates.
 
 override_dh_makeshlibs:
 	# exclude jni libraries in libcephfs-jni to avoid pointless ldconfig
@@ -117,4 +141,4 @@ override_dh_makeshlibs:
 override_dh_auto_test:
 	-dh_auto_test -v || cat src/test-suite.log
 
-.PHONY: override_dh_auto_configure override_dh_installinit override_dh_strip override_dh_makeshlibs override_dh_auto_test
+.PHONY: override_dh_auto_configure override_dh_installinit override_dh_makeshlibs override_dh_auto_test
