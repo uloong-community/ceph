@@ -1,0 +1,25 @@
+--- a/src/common/Makefile.am
++++ b/src/common/Makefile.am
+@@ -78,17 +78,17 @@
+ 	common/TracepointProvider.cc \
+ 	common/PluginRegistry.cc \
+ 	common/scrub_types.cc \
++	common/ceph_json.cc \
++	common/ipaddr.cc \
++	common/pick_address.cc \
++	common/util.cc \
+ 	common/blkdev.cc
+ 
+ common/PluginRegistry.cc: ./ceph_ver.h
+ 
+ if ENABLE_SERVER
+ libcommon_internal_la_SOURCES += \
+-	common/xattr.c \
+-	common/ipaddr.cc \
+-	common/ceph_json.cc \
+-	common/util.cc \
+-	common/pick_address.cc
++	common/xattr.c
+ endif
+ 
+ if LINUX
