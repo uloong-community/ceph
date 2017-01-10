@@ -7,6 +7,9 @@ AC_DEFUN([AX_ARM_FEATURES],
       AX_CHECK_COMPILE_FLAG(-mfpu=neon, ax_cv_support_neon_ext=yes, [])
       if test x"$ax_cv_support_neon_ext" = x"yes"; then
         ARM_NEON_FLAGS="-mfpu=neon -DARM_NEON"
+        if test x"$target_os" = x"linux-gnueabi"; then
+          ARM_NEON_FLAGS="$ARM_NEON_FLAGS -mfloat-abi=softfp"
+        fi
         AC_SUBST(ARM_NEON_FLAGS)
         ARM_FLAGS="$ARM_FLAGS $ARM_NEON_FLAGS"
         AC_DEFINE(HAVE_NEON,,[Support NEON instructions])
