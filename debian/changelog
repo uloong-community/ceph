@@ -1,3 +1,13 @@
+ceph (10.2.5-0ubuntu2) zesty; urgency=medium
+
+  * d/rules: Install upstream provided systemd targets and ensure they
+    are enabled and started on install to ensure that integrations aligned
+    to upstream packaging work with Ubuntu packages (LP: #1646583).
+  * d/rules,d/p/powerpc_libatomic.patch: Ensure linking with -latomic,
+    resolving FTBFS on powerpc architecture.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 17 Jan 2017 11:10:40 +0000
+
 ceph (10.2.5-0ubuntu1) zesty; urgency=medium
 
   * New upstream stable release (LP: #1649856).
