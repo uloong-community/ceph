@@ -1,3 +1,11 @@
+ceph (10.2.5-0ubuntu3) zesty; urgency=medium
+
+  * Start ceph-all after static-network-up (LP: #1636322).
+    - d/p/start-ceph-all-after-network.patch: add dependency on
+      the static-network-up event before starting ceph-all.
+
+ -- Billy Olsen <billy.olsen@canonical.com>  Mon, 30 Jan 2017 09:50:25 -0700
+
 ceph (10.2.5-0ubuntu2) zesty; urgency=medium
 
   * d/rules: Install upstream provided systemd targets and ensure they
