@@ -1,3 +1,12 @@
+ceph (10.2.6-0ubuntu0.16.04.1) xenial; urgency=medium
+
+  * New upstream stable point release (LP: #1671117):
+    - d/p/osd-limit-omap-data-in-push-op.patch,rgw_rados-creation_time.patch:
+      Dropped, included upstream.
+    - d/p/*: Refresh.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 09 Mar 2017 16:21:36 +0000
+
 ceph (10.2.5-0ubuntu0.16.04.1) xenial; urgency=medium
 
   * New upstream stable release (LP: #1649856):
@@ -12,7 +21,7 @@ ceph (10.2.5-0ubuntu0.16.04.1) xenial; urgency=medium
     log files, deal with removal of logrotate configuration in
     ceph for upgrades (LP: #1609866).
 
- -- James Page <james.page@ubuntu.com>  Wed, 18 Jan 2017 13:59:57 +0000
+ -- James Page <james.page@ubuntu.com>  Wed, 14 Dec 2016 11:42:36 +0000
 
 ceph (10.2.3-0ubuntu0.16.04.2) xenial; urgency=medium
 
