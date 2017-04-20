@@ -1,3 +1,11 @@
+ceph (0.80.11-0ubuntu1.14.04.2) trusty; urgency=medium
+
+  * Start ceph-all after static-network-up (LP: #1636322).
+    - d/p/start-ceph-all-after-network.patch: add dependency on
+      the static-network-up event before starting ceph-all.
+
+ -- Billy Olsen <billy.olsen@canonical.com>  Thu, 20 Apr 2017 09:53:08 +0100
+
 ceph (0.80.11-0ubuntu1.14.04.1) trusty; urgency=medium
 
   * New upstream stable point release (LP: #1535278):
