@@ -15,4 +15,3 @@ tests-disable.patch
 fix-argparse-defaults.patch
 fix-cycles-arch.patch
 skip-setup.py-makefiles.patch
-disable-openssl-linking.patch
