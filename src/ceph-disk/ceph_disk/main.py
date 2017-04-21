@@ -4515,6 +4515,7 @@ def parse_args(argv):
     parser.set_defaults(
         # we want to hold on to this, for later
         prog=parser.prog,
+        cluster='ceph',
     )
 
     subparsers = parser.add_subparsers(
