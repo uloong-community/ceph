@@ -1,3 +1,18 @@
+ceph (10.2.7-0ubuntu0.16.04.1) xenial; urgency=medium
+
+  [ Billy Olsen ]
+  * Start ceph-all after static-network-up (LP: #1636322):
+    - d/p/start-ceph-all-after-network.patch: add dependency on
+      the static-network-up event before starting ceph-all.
+
+  [ James Page ]
+  * New upstream point release (LP: #1684527):
+    - d/p/disable-openssl-linking.patch: Dropped, no longer required.
+    - d/control: Add BD on libssl-dev to support optional runtime
+      loading of openssl in the radosgw.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 21 Apr 2017 09:21:10 +0100
+
 ceph (10.2.6-0ubuntu0.16.04.1) xenial; urgency=medium
 
   * New upstream stable point release (LP: #1671117):
