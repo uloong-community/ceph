@@ -16,6 +16,7 @@ tests-disable.patch
 # Use correct compiler flags on armel
 softfp-armel.patch
 mips_mipsel_libatomic.patch
+fix-init-system-detection.patch
 
 ## From Ubuntu
 fix-cycles-arch.patch

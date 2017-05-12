@@ -1,3 +1,12 @@
+ceph (10.2.5-7) unstable; urgency=medium
+
+  * [a12798] Add fix-init-system-detection.patch.
+    This replaces the static init system detection by more appropriate
+    runtime detection which also works if a Debian system is running with
+    sysvinit. (Closes: #862075)
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Fri, 12 May 2017 12:12:00 +0200
+
 ceph (10.2.5-6) unstable; urgency=medium
 
   * [e44a30] Disable running dh_auto_install with parallel jobs
