@@ -2,7 +2,6 @@
 sleep-recover.patch
 
 ## Security
-cve-2016-9579_short_cors_request.patch
 
 ## Debian
 #rbdmap3-lazyumount.patch
@@ -21,6 +20,3 @@ fix-init-system-detection.patch
 ## From Ubuntu
 fix-cycles-arch.patch
 skip-setup.py-makefiles.patch
-disable-openssl-linking.patch
-osd-limit-omap-data-in-push-op.patch
-rgw_rados-creation_time.patch
