@@ -1,3 +1,22 @@
+ceph (10.2.7-0exp1) experimental; urgency=medium
+
+  [ James Page ]
+  * [585f53] New upstream version 10.2.6
+
+  [ Gaudenz Steinlin ]
+  * [41b6fd] New upstream version 10.2.7
+  * [916972] Remove patch "cve-2016-9579_short_cors_request" applied upstream
+  * [541204] Remove patch "disable-openssl-linking" sovled upstream
+  * [60cc3d] Remove patch "osd-limit-omap-data-in-push-op" applied upstream
+  * [ee0f76] Remove patch "rgw_rados-creation_time" applied upstream
+  * [f07cb0] Refresh patches for 10.2.7
+  * [be7663] Build depend on libssl-dev.
+    This is only needed to satisfy the build system checks the resulting
+    binary is not linked against openssl and only dlopens it at runtime. So
+    there is no GPL violation.
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Tue, 16 May 2017 22:20:40 +0200
+
 ceph (10.2.5-7) unstable; urgency=medium
 
   * [a12798] Add fix-init-system-detection.patch.
