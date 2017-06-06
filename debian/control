@@ -183,8 +183,10 @@ Depends: ceph-base (= ${binary:Version}),
          ${misc:Depends},
          ${python:Depends},
          ${shlibs:Depends}
-Replaces: ceph (<< 10.2.2-0ubuntu2~)
-Breaks: ceph (<< 10.2.2-0ubuntu2~)
+Replaces: ceph (<< 10.2.2-0ubuntu2~),
+          ceph-common (<< 10),
+Breaks: ceph (<< 10.2.2-0ubuntu2~),
+        ceph-common (<< 10),
 Description: monitor server for the ceph storage system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,

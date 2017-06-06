@@ -1,3 +1,11 @@
+ceph (10.2.5-7.1) unstable; urgency=medium
+
+  * Non-maintainer upload.
+  * ceph-mon: Add Breaks+Replaces: ceph-common (<< 10) for taking over
+    /usr/bin/ceph-rest-api.  (Closes: #864161)
+
+ -- Andreas Beckmann <anbe@debian.org>  Tue, 06 Jun 2017 09:08:30 +0200
+
 ceph (10.2.5-7) unstable; urgency=medium
 
   * [a12798] Add fix-init-system-detection.patch.
