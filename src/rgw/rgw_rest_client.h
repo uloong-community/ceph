@@ -4,8 +4,6 @@
 #ifndef CEPH_RGW_REST_CLIENT_H
 #define CEPH_RGW_REST_CLIENT_H
 
-#include <list>
-
 #include "rgw_http_client.h"
 
 class RGWGetDataCB;
@@ -18,7 +16,7 @@ protected:
   string url;
 
   map<string, string> out_headers;
-  list<pair<string, string> > params;
+  param_vec_t params;
 
   bufferlist::iterator *send_iter;
 
@@ -31,27 +29,27 @@ protected:
 
   int sign_request(RGWAccessKey& key, RGWEnv& env, req_info& info);
 public:
-  RGWRESTSimpleRequest(CephContext *_cct, const string& _url, list<pair<string, string> > *_headers,
-                list<pair<string, string> > *_params) : RGWHTTPClient(_cct), http_status(0), status(0),
+  RGWRESTSimpleRequest(CephContext *_cct, const string& _url, param_vec_t *_headers,
+		param_vec_t *_params) : RGWHTTPClient(_cct), http_status(0), status(0),
                 url(_url), send_iter(NULL),
                 max_response(0) {
     set_headers(_headers);
     set_params(_params);
   }
 
-  void set_headers(list<pair<string, string> > *_headers) {
+  void set_headers(param_vec_t *_headers) {
     if (_headers)
       headers = *_headers;
   }
 
-  void set_params(list<pair<string, string> > *_params) {
+  void set_params(param_vec_t *_params) {
     if (_params)
       params = *_params;
   }
 
-  int receive_header(void *ptr, size_t len);
-  virtual int receive_data(void *ptr, size_t len);
-  virtual int send_data(void *ptr, size_t len);
+  int receive_header(void *ptr, size_t len) override;
+  int receive_data(void *ptr, size_t len) override;
+  int send_data(void *ptr, size_t len) override;
 
   bufferlist& get_response() { return response; }
 
@@ -72,12 +70,12 @@ class RGWRESTStreamWriteRequest : public RGWRESTSimpleRequest {
   RGWHTTPManager http_manager;
 public:
   int add_output_data(bufferlist& bl);
-  int send_data(void *ptr, size_t len);
+  int send_data(void *ptr, size_t len) override;
 
-  RGWRESTStreamWriteRequest(CephContext *_cct, const string& _url, list<pair<string, string> > *_headers,
-                list<pair<string, string> > *_params) : RGWRESTSimpleRequest(_cct, _url, _headers, _params),
+  RGWRESTStreamWriteRequest(CephContext *_cct, const string& _url, param_vec_t *_headers,
+		param_vec_t *_params) : RGWRESTSimpleRequest(_cct, _url, _headers, _params),
                 lock("RGWRESTStreamWriteRequest"), cb(NULL), http_manager(_cct) {}
-  ~RGWRESTStreamWriteRequest();
+  ~RGWRESTStreamWriteRequest() override;
   int put_obj_init(RGWAccessKey& key, rgw_obj& obj, uint64_t obj_size, map<string, bufferlist>& attrs);
   int complete(string& etag, real_time *mtime);
 
@@ -95,21 +93,20 @@ class RGWRESTStreamRWRequest : public RGWRESTSimpleRequest {
   const char *method;
   uint64_t write_ofs;
 protected:
-  int handle_header(const string& name, const string& val);
+  int handle_header(const string& name, const string& val) override;
 public:
-  int send_data(void *ptr, size_t len);
-  int receive_data(void *ptr, size_t len);
+  int send_data(void *ptr, size_t len) override;
+  int receive_data(void *ptr, size_t len) override;
 
   RGWRESTStreamRWRequest(CephContext *_cct, const char *_method, const string& _url, RGWGetDataCB *_cb,
-	        list<pair<string, string> > *_headers,
-                list<pair<string, string> > *_params) : RGWRESTSimpleRequest(_cct, _url, _headers, _params),
+		param_vec_t *_headers, param_vec_t *_params) : RGWRESTSimpleRequest(_cct, _url, _headers, _params),
                 lock("RGWRESTStreamReadRequest"), cb(_cb),
                 chunk_ofs(0), ofs(0), http_manager(_cct), method(_method), write_ofs(0) {
   }
-  virtual ~RGWRESTStreamRWRequest() {}
-  int get_obj(RGWAccessKey& key, map<string, string>& extra_headers, rgw_obj& obj);
-  int get_resource(RGWAccessKey& key, map<string, string>& extra_headers, const string& resource, RGWHTTPManager *mgr = NULL);
-  int complete(string& etag, real_time *mtime, map<string, string>& attrs);
+  virtual ~RGWRESTStreamRWRequest() override {}
+  int send_request(RGWAccessKey& key, map<string, string>& extra_headers, rgw_obj& obj, RGWHTTPManager *mgr = NULL);
+  int send_request(RGWAccessKey *key, map<string, string>& extra_headers, const string& resource, bufferlist *send_data = NULL /* optional input data */, RGWHTTPManager *mgr = NULL);
+  int complete_request(string& etag, real_time *mtime, uint64_t *psize, map<string, string>& attrs);
 
   void set_outbl(bufferlist& _outbl) {
     outbl.swap(_outbl);
@@ -120,8 +117,14 @@ public:
 
 class RGWRESTStreamReadRequest : public RGWRESTStreamRWRequest {
 public:
-  RGWRESTStreamReadRequest(CephContext *_cct, const string& _url, RGWGetDataCB *_cb, list<pair<string, string> > *_headers,
-                list<pair<string, string> > *_params) : RGWRESTStreamRWRequest(_cct, "GET", _url, _cb, _headers, _params) {}
+  RGWRESTStreamReadRequest(CephContext *_cct, const string& _url, RGWGetDataCB *_cb, param_vec_t *_headers,
+		param_vec_t *_params) : RGWRESTStreamRWRequest(_cct, "GET", _url, _cb, _headers, _params) {}
+};
+
+class RGWRESTStreamHeadRequest : public RGWRESTStreamRWRequest {
+public:
+  RGWRESTStreamHeadRequest(CephContext *_cct, const string& _url, RGWGetDataCB *_cb, param_vec_t *_headers,
+		param_vec_t *_params) : RGWRESTStreamRWRequest(_cct, "HEAD", _url, _cb, _headers, _params) {}
 };
 
 #endif

@@ -1,4 +1,6 @@
+#!/usr/bin/dh-exec --with=install
 etc/bash_completion.d/rados
+etc/bash_completion.d/radosgw-admin
 etc/bash_completion.d/rbd
 etc/ceph/rbdmap
 etc/default/ceph
@@ -12,11 +14,15 @@ usr/bin/ceph-post-file
 usr/bin/ceph-rbdnamer
 usr/bin/ceph-syn
 usr/bin/rados
+usr/bin/radosgw-admin
 usr/bin/rbd
 usr/bin/rbd-replay*
 usr/bin/rbdmap
+usr/lib/*/ceph/compressor/*
+usr/lib/*/ceph/crypto/* [amd64]
 usr/lib/python*/dist-packages/ceph_argparse.py*
 usr/lib/python*/dist-packages/ceph_daemon.py*
+usr/sbin/mount.ceph sbin
 usr/share/ceph/id_rsa_drop.ceph.com
 usr/share/ceph/id_rsa_drop.ceph.com.pub
 usr/share/ceph/known_hosts_drop.ceph.com
@@ -27,6 +33,8 @@ usr/share/man/man8/ceph-post-file.8
 usr/share/man/man8/ceph-rbdnamer.8
 usr/share/man/man8/ceph-syn.8
 usr/share/man/man8/ceph.8
+usr/share/man/man8/mount.ceph.8
 usr/share/man/man8/rados.8
+usr/share/man/man8/radosgw-admin.8
 usr/share/man/man8/rbd-replay*.8
 usr/share/man/man8/rbd.8

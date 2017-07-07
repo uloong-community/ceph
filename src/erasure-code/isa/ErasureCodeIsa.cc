@@ -14,7 +14,6 @@
 
 // -----------------------------------------------------------------------------
 #include <algorithm>
-#include <dlfcn.h>
 #include <errno.h>
 // -----------------------------------------------------------------------------
 #include "common/debug.h"
@@ -22,11 +21,14 @@
 #include "xor_op.h"
 #include "crush/CrushWrapper.h"
 #include "osd/osd_types.h"
+using namespace std;
+
 // -----------------------------------------------------------------------------
 extern "C" {
 #include "isa-l/include/erasure_code.h"
 }
 // -----------------------------------------------------------------------------
+#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_osd
 #undef dout_prefix
 #define dout_prefix _prefix(_dout)
@@ -49,12 +51,13 @@ ErasureCodeIsa::create_ruleset(const string &name,
                                CrushWrapper &crush,
                                ostream *ss) const
 {
-  int ruleid = crush.add_simple_ruleset(name,
-                                        ruleset_root,
-                                        ruleset_failure_domain,
-                                        "indep",
-                                        pg_pool_t::TYPE_ERASURE,
-                                        ss);
+  int ruleid = crush.add_simple_rule(
+    name,
+    ruleset_root,
+    ruleset_failure_domain,
+    "indep",
+    pg_pool_t::TYPE_ERASURE,
+    ss);
 
   if (ruleid < 0)
     return ruleid;

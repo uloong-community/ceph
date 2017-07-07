@@ -1,18 +1,5 @@
-## Backported / Upstream
-sleep-recover.patch
-
-## Debian
-#rbdmap3-lazyumount.patch
-arch.patch
-sample.ceph.conf.patch
-# Disabled until adopted upstream
-# use_system_jerasure.patch
-virtualenv-never-download.patch
-# Testing patches
-tests-disable.patch
-
-## From Ubuntu
-fix-argparse-defaults.patch
-fix-cycles-arch.patch
-skip-setup.py-makefiles.patch
-powerpc_libatomic.patch
+# Ubuntu: i386 build failure
+0001-CoreLocalArray-class.patch
+0002-core-local-array-type-conversions.patch
+0003-Core-local-statistics.patch
+ec-isa-module.patch

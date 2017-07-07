@@ -2,7 +2,13 @@
 # -*- makefile -*-
 #export DH_VERBOSE=1
 
-# Limit parallel builds to 2 for now
+# Reduce size of debug symbols to fix FTBFS due to the
+# 2GB/3GB address space limits on 32bit
+DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
+ifeq (32,$(DEB_HOST_ARCH_BITS))
+       export DEB_CFLAGS_MAINT_APPEND = -g1
+       export DEB_CXXFLAGS_MAINT_APPEND = -g1
+endif
 
 # minimise needless linking and link to libatomic
 # The last is needed because long long atomic operations are not directly
@@ -18,54 +24,42 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 ## Set JAVAC to prevent FTBFS due to incorrect use of 'gcj' if found (see "m4/ac_prog_javac.m4").
 export JAVAC=javac
 
-extraopts += --disable-silent-rules
-extraopts += --with-ocf --with-nss
-extraopts += --with-debug
-extraopts += --enable-cephfs-java
-extraopts += --with-babeltrace
-## do not build with lttng just yet, see #765842.
-extraopts += --without-lttng
+extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON
+extraopts += -DWITH_CEPHFS_JAVA=ON
+extraopts += -DWITH_LTTNG=OFF -DWITH_EMBEDDED=OFF
+extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
+extraopts += -DWITH_SYSTEM_BOOST=ON
 
-# rocksdb is not packaged by anyone.  build it if we can.
-extraopts += --with-librocksdb-static=check
+ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+  NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+  extraopts += -DBOOST_J=$(NUMJOBS)
+endif
 
 ifeq ($(DEB_HOST_ARCH), armel)
   # armel supports ARMv4t or above instructions sets.
   # libatomic-ops is only usable with Ceph for ARMv6 or above.
-  extraopts += --without-libatomic-ops
+  extraopts += -DWITH_ATOMIC_OPS=OFF
 endif
 
-# Only selected architectures support gperftools
-gperftools_archs = i386 amd64 powerpc armhf ppc64el arm64
-ifneq (,$(filter $(DEB_HOST_ARCH), $(gperftools_archs)))
-  extraopts += --with-tcmalloc
-else
-  extraopts += --without-tcmalloc
+ifeq ($(DEB_HOST_ARCH), s390x)
+  # beast depends on libboost_{context,coroutine} which is not supported on s390x
+  extraopts += -DWITH_RADOSGW_BEAST_FRONTEND=OFF
 endif
 
-# Setup max parallel builds based on architecture
 ifeq ($(DEB_HOST_ARCH), arm64)
-  maxparallel=1
-else
-  maxparallel=2
+  # Use gcc-7 toolchain for arm64 until
+  # https://bugs.launchpad.net/ubuntu/+source/gcc-6/+bug/1702044 is resolved
+  extraopts += -DCMAKE_C_COMPILER=gcc-7 -DCMAKE_CXX_COMPILER=g++-7
 endif
-
-# Use system provided libs3
-extraopts += --with-system-libs3
 
 %:
-	dh $@ --with javahelper,python2,autoreconf,systemd --parallel --max-parallel=$(maxparallel)
-
-# use --as-needed only if supported by dh-autoreconf (to simplify backporting)
-DH_AS_NEEDED=$(shell dpkg --compare-versions $$(dpkg --status dh-autoreconf | grep Version | cut -d' ' -f2) ge 6 && echo --as-needed)
-override_dh_autoreconf:
-	dh_autoreconf $(DH_AS_NEEDED)
+	dh $@ --buildsystem=cmake --with javahelper,python2,python3,systemd --parallel --max-parallel=2
 
 override_dh_auto_configure:
-	dh_auto_configure -- $(extraopts)
+	dh_auto_configure --buildsystem=cmake -- $(extraopts)
 
 override_dh_auto_install:
-	dh_auto_install --destdir=$(CURDIR)/debian/tmp
+	dh_auto_install --destdir=$(CURDIR)/debian/tmp --buildsystem=cmake
 	# NOTE: manually install python modules to avoid virtualenvs
 	#       during the package build process.
 	set -e; for comp in ceph-detect-init ceph-disk; do \
@@ -94,18 +88,15 @@ override_dh_installinit:
 	install -d -m0755 debian/ceph-mon/lib/systemd/system
 	install -d -m0755 debian/ceph-osd/lib/systemd/system
 	install -m0644 systemd/ceph-mon@.service debian/ceph-mon/lib/systemd/system
-	install -m0644 systemd/ceph-create-keys@.service debian/ceph-base/lib/systemd/system
 	install -m0644 systemd/ceph-osd@.service debian/ceph-osd/lib/systemd/system
 	install -m0644 systemd/ceph-disk@.service debian/ceph-osd/lib/systemd/system
 	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-mon/lib/systemd/system/ceph-mon@.service
-	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-base/lib/systemd/system/ceph-create-keys@.service
 	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-osd/lib/systemd/system/ceph-osd@.service
 	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-osd/lib/systemd/system/ceph-disk@.service
 	install -m0644 systemd/ceph-mon.target debian/ceph-mon/lib/systemd/system
 	install -m0644 systemd/ceph-osd.target debian/ceph-osd/lib/systemd/system
-	# NOTE(jamespage): Install previous ceph-mon/create-keys service from packaging for upgrades
+	# NOTE(jamespage): Install previous ceph-mon service from packaging for upgrades
 	install -m0644 debian/lib-systemd/system/ceph-mon.service debian/ceph-mon/lib/systemd/system
-	install -m0644 debian/lib-systemd/system/ceph-create-keys.service debian/ceph-base/lib/systemd/system
 	# systemd:ceph-mds
 	install -d -m0755 debian/ceph-mds/lib/systemd/system
 	install -m0644 systemd/ceph-mds@.service debian/ceph-mds/lib/systemd/system
@@ -113,6 +104,16 @@ override_dh_installinit:
 	install -m0644 systemd/ceph-mds.target debian/ceph-mds/lib/systemd/system
 	# NOTE(jamespage): Install previous ceph-mds service from packaging for upgrades
 	install -m0644 debian/lib-systemd/system/ceph-mds.service debian/ceph-mds/lib/systemd/system
+	install -d -m0755 debian/ceph-fuse/lib/systemd/system
+	# systemd:ceph-fuse
+	install -m0644 systemd/ceph-fuse@.service debian/ceph-fuse/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-fuse/lib/systemd/system/ceph-fuse@.service
+	install -m0644 systemd/ceph-fuse.target debian/ceph-fuse/lib/systemd/system
+	# systemd:ceph-mgr
+	install -d -m0755 debian/ceph-mgr/lib/systemd/system
+	install -m0644 systemd/ceph-mgr@.service debian/ceph-mgr/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-mgr/lib/systemd/system/ceph-mgr@.service
+	install -m0644 systemd/ceph-mgr.target debian/ceph-mgr/lib/systemd/system
 	# systemd:radosgw
 	install -d -m0755 debian/radosgw/lib/systemd/system
 	install -m0644 systemd/ceph-radosgw@.service debian/radosgw/lib/systemd/system
@@ -141,6 +142,21 @@ override_dh_makeshlibs:
 	dh_makeshlibs -V -X/usr/lib/jni -X/usr/lib/$(DEB_HOST_MULTIARCH)/ceph/erasure-code
 
 override_dh_auto_test:
-	-dh_auto_test -v || cat src/test-suite.log
+	# do not run tests
+
+override_dh_python2:
+	for binding in rados cephfs rbd rgw; do \
+		dh_python2 -p python-$$binding;       \
+	done
+	dh_python2 -p ceph-common
+	dh_python2 -p ceph-base
+	dh_python2 -p ceph-osd
+	dh_python2 -p ceph-mgr
+
+override_dh_python3:
+	for binding in rados cephfs rbd rgw; do \
+		dh_python3 -p python3-$$binding;      \
+        done
+	dh_python3 -p python3-ceph-argparse
 
 .PHONY: override_dh_auto_configure override_dh_installinit override_dh_makeshlibs override_dh_auto_test
