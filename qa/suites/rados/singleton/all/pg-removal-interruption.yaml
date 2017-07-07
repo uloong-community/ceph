@@ -1,5 +1,6 @@
 roles:
 - - mon.a
+  - mgr.x
   - osd.0
   - osd.1
   - osd.2
@@ -25,7 +26,4 @@ tasks:
     client.0:
       - sudo ceph osd down 0
 - ceph.restart: [osd.0]
-- exec:
-    client.0:
-      - sudo ceph tell osd.0 flush_pg_stats
 - ceph.healthy:
