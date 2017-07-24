@@ -1,3 +1,9 @@
+ceph (12.1.0-0ubuntu2) artful; urgency=medium
+
+  * No-change rebuild for python3.6.
+
+ -- Matthias Klose <doko@ubuntu.com>  Mon, 24 Jul 2017 20:34:21 +0200
+
 ceph (12.1.0-0ubuntu1) artful; urgency=medium
 
   * New release candidate for next stable release.
