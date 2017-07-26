@@ -1,3 +1,10 @@
+ceph (12.1.1-0ubuntu1) artful; urgency=medium
+
+  * New release candidate for next stable release.
+  * d/p/ec-isa-module.patch: Drop, included upstream.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 26 Jul 2017 10:43:04 +0100
+
 ceph (12.1.0-0ubuntu1) artful; urgency=medium
 
   * New release candidate for next stable release.
