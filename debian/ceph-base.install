@@ -5,8 +5,8 @@ usr/bin/ceph-run
 usr/bin/crushtool
 usr/bin/monmaptool
 usr/bin/osdmaptool
-usr/lib/*/ceph/erasure-code/libec_*.so
-usr/lib/*/rados-classes/*.so
+usr/lib/*/ceph/erasure-code/*
+usr/lib/*/rados-classes/*
 usr/lib/ceph/ceph_common.sh
 usr/lib/python*/dist-packages/ceph_detect_init*
 usr/sbin/ceph-create-keys
