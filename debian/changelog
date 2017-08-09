@@ -1,3 +1,12 @@
+ceph (12.1.2-0ubuntu2) artful; urgency=medium
+
+  * d/p/rocksdb-fallthrough-i386.patch: Mark intentional fallthroughs
+    for compatibility with gcc-7.
+  * d/p/32bit-compat-service-daemon.patch: Fix implicit type conversion
+    for Boost variant types on 32 bit architectures (LP: #1709396).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 09 Aug 2017 16:43:46 +0100
+
 ceph (12.1.2-0ubuntu1) artful; urgency=medium
 
   * New release candidate for next stable release.
