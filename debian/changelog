@@ -1,3 +1,12 @@
+ceph (12.2.0-0ubuntu1) artful; urgency=medium
+
+  * New upstream stable release.
+  * d/p/32bit-compat-service-daemon.patch: Dropped, accepted upstream.
+  * d/rules: Install ceph-volume systemd configuration.
+  * d/*.symbols: Refresh for new release.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 30 Aug 2017 17:27:07 +0100
+
 ceph (12.1.2-0ubuntu2) artful; urgency=medium
 
   * d/p/rocksdb-fallthrough-i386.patch: Mark intentional fallthroughs

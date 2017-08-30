@@ -28,6 +28,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_fstatx@Base 12.0.3
  ceph_fsync@Base 12.0.3
  ceph_ftruncate@Base 12.0.3
+ ceph_get_default_data_pool_name@Base 12.1.4
  ceph_get_file_extent_osds@Base 12.0.3
  ceph_get_file_layout@Base 12.0.3
  ceph_get_file_object_size@Base 12.0.3
