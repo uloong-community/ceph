@@ -1,6 +1,7 @@
 librbd.so.1 librbd1 #MINVER#
  (regex|c++)"^_.*" 0.87
  rbd_aio_close@Base 10.1.0
+ rbd_aio_compare_and_write@Base 12.1.4
  rbd_aio_create_completion@Base 0.72.2
  rbd_aio_discard@Base 0.72.2
  rbd_aio_flush@Base 0.72.2
@@ -29,6 +30,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_clone3@Base 10.1.0
  rbd_clone@Base 0.72.2
  rbd_close@Base 0.72.2
+ rbd_compare_and_write@Base 12.1.4
  rbd_copy2@Base 0.72.2
  rbd_copy3@Base 10.1.0
  rbd_copy4@Base 12.0.3
@@ -48,6 +50,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_flatten_with_progress@Base 12.0.3
  rbd_flush@Base 0.72.2
  rbd_get_block_name_prefix@Base 12.0.3
+ rbd_get_create_timestamp@Base 12.1.4
  rbd_get_data_pool_id@Base 12.0.3
  rbd_get_features@Base 0.72.2
  rbd_get_flags@Base 0.93
@@ -59,17 +62,6 @@ librbd.so.1 librbd1 #MINVER#
  rbd_get_size@Base 0.72.2
  rbd_get_stripe_count@Base 0.72.2
  rbd_get_stripe_unit@Base 0.72.2
- rbd_group_create@Base 12.0.3
- rbd_group_image_add@Base 12.0.3
- rbd_group_image_list@Base 12.0.3
- rbd_group_image_remove@Base 12.0.3
- rbd_group_image_remove_by_id@Base 12.0.3
- rbd_group_image_status_cleanup@Base 12.0.3
- rbd_group_image_status_list_cleanup@Base 12.0.3
- rbd_group_list@Base 12.0.3
- rbd_group_remove@Base 12.0.3
- rbd_group_spec_cleanup@Base 12.0.3
- rbd_image_get_group@Base 12.0.3
  rbd_image_options_clear@Base 10.1.0
  rbd_image_options_create@Base 10.1.0
  rbd_image_options_destroy@Base 10.1.0
