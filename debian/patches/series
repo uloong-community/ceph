@@ -2,3 +2,7 @@ virtualenv-never-download
 modules.patch
 increaseFileLimit.patch
 start-ceph-all-after-network.patch
+CVE-2016-5009.patch
+CVE-2016-7031.patch
+CVE-2016-8626.patch
+CVE-2016-9579.patch
