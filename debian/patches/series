@@ -1,6 +1,3 @@
-## Backported / Upstream
-sleep-recover.patch
-
 ## Debian
 #rbdmap3-lazyumount.patch
 arch.patch

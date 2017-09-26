@@ -1,3 +1,10 @@
+ceph (10.2.9-0ubuntu0.17.04.1) zesty; urgency=medium
+
+  * New upstream point release (LP: #1706566).
+    - d/p/sleep-recover.patch: Dropped, superceeded by upstream fixes.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 26 Sep 2017 07:36:22 +0100
+
 ceph (10.2.7-0ubuntu0.17.04.1) zesty; urgency=medium
 
   * New upstream point release (LP: #1684527):

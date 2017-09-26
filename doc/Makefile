@@ -243,10 +243,10 @@ OTOOL64 =
 PACKAGE = ceph
 PACKAGE_BUGREPORT = ceph-devel@vger.kernel.org
 PACKAGE_NAME = ceph
-PACKAGE_STRING = ceph 10.2.7
+PACKAGE_STRING = ceph 10.2.9
 PACKAGE_TARNAME = ceph
 PACKAGE_URL = 
-PACKAGE_VERSION = 10.2.7
+PACKAGE_VERSION = 10.2.9
 PATH_SEPARATOR = :
 PKG_CONFIG = /usr/bin/pkg-config
 PKG_CONFIG_LIBDIR = 
@@ -272,7 +272,7 @@ SHELL = /bin/bash
 SONAME_DEFINES =  -DSSL_LIB=\"libssl.so.1.0.0\" -DCRYPTO_LIB=\"libcrypto.so.1.0.0\"
 SPHINX_BUILD = sphinx-build
 STRIP = strip
-VERSION = 10.2.7
+VERSION = 10.2.9
 WARN_ERROR_FORMAT_SECURITY = -Werror=format-security
 WARN_IGNORED_QUALIFIERS = -Wignored-qualifiers
 WARN_TYPE_LIMITS = -Wtype-limits
