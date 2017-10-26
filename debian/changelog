@@ -1,3 +1,9 @@
+ceph (12.2.0-0ubuntu2) bionic; urgency=medium
+
+  * No-change rebuild for boost soname change.
+
+ -- Matthias Klose <doko@ubuntu.com>  Thu, 26 Oct 2017 17:10:59 +0000
+
 ceph (12.2.0-0ubuntu1) artful; urgency=medium
 
   * New upstream stable release.
