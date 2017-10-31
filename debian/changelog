@@ -1,3 +1,9 @@
+ceph (12.2.1-0ubuntu1) bionic; urgency=medium
+
+  * New upstream point release (LP: #1728576).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 31 Oct 2017 09:13:22 +0000
+
 ceph (12.2.0-0ubuntu2) bionic; urgency=medium
 
   * No-change rebuild for boost soname change.
