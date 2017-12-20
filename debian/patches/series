@@ -4,3 +4,5 @@
 0003-Core-local-statistics.patch
 # Ubuntu: rocksdb/i386/gcc-7 compat
 rocksdb-fallthrough-i386.patch
+# Ubuntu: FTBFS on armhf
+armhf-ftbfs.patch
