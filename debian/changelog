@@ -1,3 +1,10 @@
+ceph (12.2.2-0ubuntu2) bionic; urgency=medium
+
+  * d/control: Re-order Recommends to prefer chrony over time-daemon
+    (chrony/openntp) and ntp for Ubuntu (LP: #1744072).
+
+ -- Christian Ehrhardt <christian.ehrhardt@canonical.com>  Fri, 16 Feb 2018 09:19:21 +0100
+
 ceph (12.2.2-0ubuntu1) bionic; urgency=medium
 
   * New upstream point release (LP: #1739002).
