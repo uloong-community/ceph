@@ -1,3 +1,4 @@
+udev/60-ceph-by-parttypeuuid.rules lib/udev/rules.d
 udev/95-ceph-osd.rules lib/udev/rules.d
 usr/bin/ceph-bluestore-tool
 usr/bin/ceph-clsinfo
@@ -6,7 +7,14 @@ usr/bin/ceph-osd
 usr/bin/ceph_objectstore_bench
 usr/lib/ceph/ceph-osd-prestart.sh
 usr/lib/python*/dist-packages/ceph_disk*
+usr/lib/python*/dist-packages/ceph_volume
+usr/lib/python*/dist-packages/ceph_volume-*
 usr/sbin/ceph-disk
+usr/sbin/ceph-volume
+usr/sbin/ceph-volume-systemd
+usr/share/man/man8/ceph-bluestore-tool.8
 usr/share/man/man8/ceph-clsinfo.8
 usr/share/man/man8/ceph-disk.8
 usr/share/man/man8/ceph-osd.8
+usr/share/man/man8/ceph-volume-systemd.8
+usr/share/man/man8/ceph-volume.8

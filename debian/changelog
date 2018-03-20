@@ -1,3 +1,27 @@
+ceph (12.2.4-0ubuntu1) bionic; urgency=medium
+
+  [ James Page ]
+  * New upstream point release (LP: #1750826, #1731819, #1718134).
+  * d/ceph-osd.install: Add ceph-volume tools (LP: #1750376).
+  * d/*: wrap-and-sort -bast.
+  * d/control,compat: Bump debhelper compat level to 10.
+  * d/control: Switch to using python3-sphinx.
+  * d/rules: Switch to using WITH_BOOST_CONTEXT for rgw beast frontend
+    enablement.
+  * d/rules,control: Switch to using vendored boost as 1.66 is required.
+  * d/control: Add python-jinja2 to Depends of ceph-mgr (LP: #1752308).
+
+  [ Tiago Stürmer Daitx ]
+  * Update java source and target flags from 1.5 to 1.8. Allows it to run
+    using OpenJDK 8 or earlier and to be build with OpenJDK 9, 10, and 11
+    (LP: #1756854).
+
+  [ James Page ]
+  * d/ceph*.prerm: Drop, no longer needed as only use for removed upstart
+    and init.d methods of managing ceph daemons (LP: #1754585).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 20 Mar 2018 09:28:22 +0000
+
 ceph (12.2.2-0ubuntu2) bionic; urgency=medium
 
   * d/control: Re-order Recommends to prefer chrony over time-daemon
