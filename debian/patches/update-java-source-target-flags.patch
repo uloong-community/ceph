@@ -1,0 +1,26 @@
+Description: update java source and target to 1.8
+ In order to build ceph with OpenJDK the source and target flags need to be
+ set to at least 1.6. Setting them to 1.8 allows us to some head space for
+ OpenJDK 11 (see JEP-182).
+ .
+ ceph (12.2.2-0ubuntu3) UNRELEASED; urgency=medium
+ .
+   * Update java source and target flags from 1.5 to 1.8. Allows it to run
+     using OpenJDK 8 or earlier and to be build with OpenJDK 9, 10, and 11.
+Author: Tiago Stürmer Daitx <tiago.daitx@ubuntu.com>
+Bug-Ubuntu: https://launchpad.net/bugs/1756854
+Forwarded: no
+Last-Update: 2018-02-28
+---
+
+--- ceph-12.2.2.orig/src/java/CMakeLists.txt
++++ ceph-12.2.2/src/java/CMakeLists.txt
+@@ -21,7 +21,7 @@ set(java_srcs
+ #   warning: [options] bootstrap class path not set in conjunction with -source 1.5
+ # as per
+ #   https://blogs.oracle.com/darcy/entry/bootclasspath_older_source
+-set(CMAKE_JAVA_COMPILE_FLAGS "-source" "1.5" "-target" "1.5" "-Xlint:-options")
++set(CMAKE_JAVA_COMPILE_FLAGS "-source" "1.8" "-target" "1.8" "-Xlint:-options")
+ add_jar(libcephfs ${java_srcs})
+ install_jar(libcephfs share/java)
+ get_property(libcephfs_jar TARGET libcephfs PROPERTY JAR_FILE)
