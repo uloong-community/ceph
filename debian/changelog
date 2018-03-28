@@ -1,3 +1,16 @@
+ceph (12.2.4-0ubuntu0.17.10.1) artful; urgency=medium
+
+  * New upstream stable release (LP: #1750826):
+    - d/rules,control: Switch to using vendored boost as 1.66 is required.
+    - d/rules: Switch to using WITH_BOOST_CONTEXT for rgw beast frontend
+      enablement.
+  * d/ceph-osd.install: Add ceph-volume tools (LP: #1750376).
+  * d/control: Add python-jinja2 to Depends of ceph-mgr (LP: #1752308).
+  * d/ceph*.prerm: Drop, no longer needed as only use for removed upstart
+    and init.d methods of managing ceph daemons (LP: #1754585).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 28 Mar 2018 08:06:32 +0100
+
 ceph (12.2.2-0ubuntu0.17.10.1) artful; urgency=medium
 
   * New upstream stable release (LP: #1739002).
