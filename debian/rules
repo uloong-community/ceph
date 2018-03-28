@@ -28,7 +28,6 @@ extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON
 extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_LTTNG=OFF -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
-extraopts += -DWITH_SYSTEM_BOOST=ON
 
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
@@ -43,7 +42,9 @@ endif
 
 ifeq ($(DEB_HOST_ARCH), s390x)
   # beast depends on libboost_{context,coroutine} which is not supported on s390x
-  extraopts += -DWITH_RADOSGW_BEAST_FRONTEND=OFF
+  extraopts += -DWITH_BOOST_CONTEXT=OFF
+else
+  extraopts += -DWITH_BOOST_CONTEXT=ON
 endif
 
 ifeq ($(DEB_HOST_ARCH), arm64)
