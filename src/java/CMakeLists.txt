@@ -15,21 +15,20 @@ set(java_srcs
   java/com/ceph/fs/CephStat.java
   java/com/ceph/fs/CephStatVFS.java)
 
+set(java_h_dir ${CMAKE_CURRENT_BINARY_DIR}/native)
+set(java_h ${java_h_dir}/com_ceph_fs_CephMount.h)
+
 # note: for the -source 1.5 builds, we add
 #   -Xlint:-options
 # to get rid of the warning
 #   warning: [options] bootstrap class path not set in conjunction with -source 1.5
 # as per
 #   https://blogs.oracle.com/darcy/entry/bootclasspath_older_source
-set(CMAKE_JAVA_COMPILE_FLAGS "-source" "1.8" "-target" "1.8" "-Xlint:-options")
+set(CMAKE_JAVA_COMPILE_FLAGS "--release" "7" "-Xlint:-options" "-h" "${java_h_dir}")
 add_jar(libcephfs ${java_srcs})
 install_jar(libcephfs share/java)
 get_property(libcephfs_jar TARGET libcephfs PROPERTY JAR_FILE)
 
-set(java_h native/com_ceph_fs_CephMount.h)
-add_custom_command(
-  OUTPUT ${java_h}
-  COMMAND ${Java_JAVAH_EXECUTABLE} -classpath ${libcephfs_jar} -jni -o ${CMAKE_CURRENT_BINARY_DIR}/${java_h} com.ceph.fs.CephMount)
 add_custom_target(
   jni-header
   DEPENDS ${java_h})

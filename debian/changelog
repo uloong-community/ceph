@@ -1,3 +1,15 @@
+ceph (12.2.4-0ubuntu1.1) bionic; urgency=medium
+
+  * d/p/update-java-source-target-flags.patch: Use --release instead
+    of -source/-target and set release to 7 as that is the minimum
+    required for OpenJDK 11 (LP: #1766998).
+  * d/p/replace-javah-usage.patch: call -h during compilation time to
+    generate native header files and remove the javah call as the binary
+    is no longer part of openjdk-10 - javah has been deprecated since
+    openjdk-9 (LP: #1766995).
+
+ -- Tiago Stürmer Daitx <tiago.daitx@ubuntu.com>  Wed, 25 Apr 2018 01:45:34 +0000
+
 ceph (12.2.4-0ubuntu1) bionic; urgency=medium
 
   [ James Page ]
