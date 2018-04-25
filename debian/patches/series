@@ -7,3 +7,4 @@ rocksdb-fallthrough-i386.patch
 # Ubuntu: FTBFS on armhf
 armhf-ftbfs.patch
 update-java-source-target-flags.patch
+replace-javah-usage.patch
