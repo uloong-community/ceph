@@ -1,6 +1,10 @@
 # Rocksdb Change Log
 ## Unreleased
 ### New Features
+* Change ticker/histogram statistics implementations to use core-local storage. This improves aggregation speed compared to our previous thread-local approach, particularly for applications with many threads.
+
+## 5.5.0 (05/17/2017)
+### New Features
 * DB::ResetStats() to reset internal stats.
 * Statistics::Reset() to reset user stats.
 * ldb add option --try_load_options, which will open DB with its own option file.
