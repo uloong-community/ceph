@@ -1,3 +1,9 @@
+ceph (12.2.4-0ubuntu1.1build1) cosmic; urgency=medium
+
+  * No-change rebuild to add python3.7 support.
+
+ -- Matthias Klose <doko@ubuntu.com>  Thu, 28 Jun 2018 14:41:38 +0200
+
 ceph (12.2.4-0ubuntu1.1) bionic; urgency=medium
 
   * d/p/update-java-source-target-flags.patch: Use --release instead
