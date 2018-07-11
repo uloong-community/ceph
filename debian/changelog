@@ -1,3 +1,10 @@
+ceph (10.2.10-0ubuntu0.16.04.1) xenial; urgency=medium
+
+  * d/watch: Scope to 10.2.x series, use tarball download site.
+  * New upstream point release (LP: #1780930).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 11 Jul 2018 11:10:52 +0100
+
 ceph (10.2.9-0ubuntu0.16.04.1) xenial; urgency=medium
 
   * New upstream point release (LP: #1706566):
