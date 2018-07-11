@@ -16,6 +16,7 @@ Ailing Zhang <zhangal1992@gmail.com>
 Alan Grosskurth <code@alan.grosskurth.ca>
 Alan Somers <asomers@gmail.com>
 Albert Tu <albert.t@inwinstack.com>
+Aleksei Gutikov <aleksey.gutikov@synesis.ru>
 Alexander Chuzhoy <achuzhoy@redhat.com>
 Alexander Graf <agraf@suse.de>
 Alexandre Derumier <aderumier@odiso.com>
@@ -25,6 +26,7 @@ Alexandre Oliva <oliva@gnu.org>
 Alex Elder <elder@inktank.com>
 Alexey Lapitsky <lex@realisticgroup.com>
 Alexey Sheplyakov <asheplyakov@mirantis.com>
+Alexey Sheplyakov <asheplyakov@yandex.ru>
 Alexis Normand <n.al3xis@gmail.com>
 Alfredo Deza <adeza@redhat.com>
 Alfredo Deza <alfredo.deza@inktank.com>
@@ -173,6 +175,8 @@ Evgeniy Firsov <evgeniy.firsov@sandisk.com>
 Fabian Grünbichler <f.gruenbichler@proxmox.com>
 Fabio Alessandro Locati <fabiolocati@gmail.com>
 fangdong <yp.fangdong@gmail.com>
+fang yuxiang <fang.yuxiang@eisoo.com>
+fang.yuxiang <fang.yuxiang@eisoo.com>
 Federico Gimenez <fgimenez@coit.es>
 Federico Simoncelli <fsimonce@redhat.com>
 Feng Guo <diluga@gmail.com>
@@ -197,6 +201,7 @@ George Ryall <george.ryall@stfc.ac.uk>
 Gerben Meijer <gerben@daybyday.nl>
 Gerhard Muntingh <gerhard@warpnet.nl>
 Germain Chipaux <germain.chipaux@gmail.com>
+Giovani Rinaldi <gr.gigio@terra.com.br>
 Greg Farnum <gfarnum@redhat.com>
 Greg Farnum <greg@inktank.com>
 GregMeno <greg.meno@gmail.com>
@@ -207,6 +212,7 @@ Guangliang Zhao <guangliang@unitedstack.com>
 Guang Yang <yguang@yahoo-inc.com>
 Gui Hecheng <guihecheng@cmss.chinamobile.com>
 Guilhem Lettron <guilhem@lettron.fr>
+Guo Zhandong <guozhandong@cmss.chinamobile.com>
 Gu Zhongyan <guzhongyan@360.cn>
 Haifeng Liu <haifeng@yahoo-inc.com>
 Hannes Reinecke <hare@suse.de>
@@ -267,6 +273,7 @@ Jenkins Build Slave User <jenkins-build@trusty-small-unique--68a2c286-dc75-4669-
 Jenkins <jenkins@ceph.com>
 Jens-Christian Fischer <jens-christian.fischer@switch.ch>
 Jeremy Qian <vanpire110@163.com>
+Jesse Williamson <jwilliamson@suse.de>
 Jevon Qiao <qiaojianfeng@unitedstack.com>
 Jiang Heng <jiangheng0511@gmail.com>
 Jianhui Yuan <zuiwanyuan@gmail.com>
@@ -361,6 +368,7 @@ Luo Kexue <luo.kexue@zte.com.cn>
 Luo Runbing <runsisi@zte.com.cn>
 lu.shasha <lu.shasha@eisoo.com>
 Lu Shi <shi.lu@h3c.com>
+lvshuhua <lvshuhua@cmss.chinamobile.com>
 Ma Jianpeng <jianpeng.ma@intel.com>
 Marcel Lauhoff <lauhoff@uni-mainz.de>
 Marc Koderer <marc@koderer.com>
@@ -434,6 +442,8 @@ Patrick McGarry <pmcgarry@redhat.com>
 Paul Chiang <paul_chiang@tcloudcomputing.com>
 Paul Meserve <paul@pogodan.com>
 Pavan Rallabhandi <pavan.rallabhandi@sandisk.com>
+Pavan Rallabhandi <PRallabhandi@walmartlabs.com>
+Peng Xie <peng.hse@xtaotech.com>
 Peter Reiher <reiher@inktank.com>
 Peter Sabaini <peter@sabaini.at>
 Peter Vinson <peter@hq.newdream.net>
@@ -450,6 +460,7 @@ Qiankun Zheng <zheng.qiankun@h3c.com>
 Qinghua Jin <qhjin_dev@163.com>
 Rachana Patel <rachana83.patel@gmail.com>
 Radoslaw Zarzynski <rzarzynski@mirantis.com>
+Radoslaw Zarzynski <rzarzyns@redhat.com>
 Rahul Aggarwal <rahul.1aggarwal@gmail.com>
 Rajesh Nambiar <rajesh.n@msystechnologies.com>
 Raju Kurunkad <raju.kurunkad@sandisk.com>
@@ -457,6 +468,7 @@ Ramana Raja <rraja@redhat.com>
 Rémi Buisson <remi.buisson@cdiscount.com>
 Ray Lv <xiangyulv@gmail.com>
 rca <bertosmailbox@gmail.com>
+redickwang <redickwang@tencent.com>
 Ren Huanwen <ren.huanwen@zte.com.cn>
 Ricardo Dias <rdias@suse.com>
 riccardo80 <riccardo80@29311d96-e01e-0410-9327-a35deaab8ce9>
@@ -477,6 +489,7 @@ Ronak Jain <ronakjain@outlook.in>
 Ron Allred <rallred@itrefined.com>
 Rongze Zhu <zrzhit@gmail.com>
 root <root@ceph-node1.homeoffice.wal-mart.com>
+root <root@dlp-dev01.novalocal>
 root <root@korea-fg-ceph-57-117.120.120.117>
 root <root@phenom.dyweni.com>
 Ross Turk <ross.turk@inktank.com>
@@ -556,6 +569,7 @@ Thomas Cantin <thomas.cantin@telecom-bretagne.eu>
 Thomas Johnson <NTmatter@gmail.com>
 Thomas Laumondais <thomas.laumondais@gmail.com>
 Thomas Mueller <thomas@chaschperli.ch>
+Thomas Serlin <tserlin@redhat.com>
 Thorsten Behrens <tbehrens@suse.com>
 Thorsten Glaser <tg@mirbsd.de>
 Tianshan Qu <tianshan@xsky.com>
@@ -605,6 +619,7 @@ Wesley Spikes <wesley.spikes@dreamhost.com>
 Wido den Hollander <wido@42on.com>
 Willem Jan Withagen <wjw@digiware.nl>
 William A. Kennington III <william@wkennington.com>
+wumingqiao <wumingqiao@inspur.com>
 Wu Xingyi <wuxingyi@letv.com>
 Wyllys Ingersoll <wyllys.ingersoll@keepertech.com>
 Xan Peng <xanpeng@gmail.com>
@@ -653,6 +668,7 @@ yuriw <yuri.weinstein@gmail.com>
 Zack Cerza <zack.cerza@inktank.com>
 Zack Cerza <zack@cerza.org>
 Zack Cerza <zack@redhat.com>
+Zac Medico <zmedico@gmail.com>
 Zengran Zhang <zhangzengran@h3c.com>
 Zeqiang Zhuang <zhuang.zeqiang@h3c.com>
 Zhang Huan <zhanghuan@ict.ac.cn>
@@ -660,6 +676,7 @@ Zhang Shaowen <zhangshaowen@cmss.chinamobile.com>
 zhangweibing <zhangweibing@unitedstack.com>
 Zhao Chao <zhaochao1984@gmail.com>
 Zhao Junwang <zhjwpku@gmail.com>
+zhaokun <jswps2011@163.com>
 Zhe Zhang <zzxuanyuan@gmail.com>
 Zhicheng Wei <zhicheng@opensourceforge.net>
 Zhi (David) Zhang <zhangz@yahoo-inc.com>

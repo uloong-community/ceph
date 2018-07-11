@@ -2846,8 +2846,9 @@ libradosstripertest_la_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 @ENABLE_CLIENT_TRUE@@WITH_RADOSSTRIPER_TRUE@@WITH_RADOS_TRUE@am_libradosstripertest_la_rpath =
 libradostest_la_LIBADD =
 am__libradostest_la_SOURCES_DIST = test/librados/test.cc \
-	test/librados/TestCase.cc
+	test/librados/test_common.cc test/librados/TestCase.cc
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@am_libradostest_la_OBJECTS = test/librados/libradostest_la-test.lo \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@	test/librados/libradostest_la-test_common.lo \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@	test/librados/libradostest_la-TestCase.lo
 libradostest_la_OBJECTS = $(am_libradostest_la_OBJECTS)
 libradostest_la_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
@@ -4338,17 +4339,17 @@ ceph_test_librbd_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(ceph_test_librbd_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
 	$(LDFLAGS) -o $@
 am__ceph_test_librbd_api_SOURCES_DIST = test/librbd/test_support.cc \
-	test/librbd/test_librbd.cc test/librbd/test_main.cc
+	test/librbd/test_librbd.cc test/librbd/test_main.cc \
+	test/librados/test.cc
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@am_ceph_test_librbd_api_OBJECTS = test/librbd/ceph_test_librbd_api-test_support.$(OBJEXT) \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/ceph_test_librbd_api-test_librbd.$(OBJEXT) \
-@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/ceph_test_librbd_api-test_main.$(OBJEXT)
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/ceph_test_librbd_api-test_main.$(OBJEXT) \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librados/ceph_test_librbd_api-test.$(OBJEXT)
 ceph_test_librbd_api_OBJECTS = $(am_ceph_test_librbd_api_OBJECTS)
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@ceph_test_librbd_api_DEPENDENCIES =  \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(LIBRBD) \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(LIBRADOS) \
-@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(am__DEPENDENCIES_4) \
-@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(am__DEPENDENCIES_26) \
-@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(am__DEPENDENCIES_9)
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(am__DEPENDENCIES_26)
 ceph_test_librbd_api_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(ceph_test_librbd_api_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
@@ -6367,6 +6368,8 @@ unittest_librados_config_LINK = $(LIBTOOL) $(AM_V_lt) --tag=CXX \
 	$(LDFLAGS) -o $@
 am__unittest_librbd_SOURCES_DIST = test/librbd/test_BlockGuard.cc \
 	test/librbd/test_main.cc test/librbd/test_mock_fixture.cc \
+	test/librbd/test_mock_AioImageRequest.cc \
+	test/librbd/test_mock_AioImageRequestWQ.cc \
 	test/librbd/test_mock_ExclusiveLock.cc \
 	test/librbd/test_mock_Journal.cc \
 	test/librbd/test_mock_ObjectWatcher.cc \
@@ -6396,6 +6399,8 @@ am__unittest_librbd_SOURCES_DIST = test/librbd/test_BlockGuard.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@am_unittest_librbd_OBJECTS = test/librbd/unittest_librbd-test_BlockGuard.$(OBJEXT) \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/unittest_librbd-test_main.$(OBJEXT) \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/unittest_librbd-test_mock_fixture.$(OBJEXT) \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/unittest_librbd-test_mock_AioImageRequest.$(OBJEXT) \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.$(OBJEXT) \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/unittest_librbd-test_mock_ExclusiveLock.$(OBJEXT) \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/unittest_librbd-test_mock_Journal.$(OBJEXT) \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/unittest_librbd-test_mock_ObjectWatcher.$(OBJEXT) \
@@ -8056,8 +8061,8 @@ am__noinst_HEADERS_DIST = arch/intel.h arch/arm.h arch/probe.h \
 	test/objectstore/FileStoreTracker.h \
 	test/objectstore/TestObjectStoreState.h \
 	test/objectstore/workload_generator.h test/kv_store_bench.h \
-	test/librados/test.h test/librados/TestCase.h \
-	test/libradosstriper/TestCase.h \
+	test/librados/test.h test/librados/test_common.h \
+	test/librados/TestCase.h test/libradosstriper/TestCase.h \
 	test/ObjectMap/KeyValueDBMemory.h test/omap_bench.h \
 	test/osdc/FakeWriteback.h test/osdc/MemWriteback.h \
 	test/osd/Object.h test/osd/RadosModel.h test/osd/TestOpStat.h \
@@ -9618,8 +9623,8 @@ noinst_HEADERS = arch/intel.h arch/arm.h arch/probe.h \
 	test/objectstore/FileStoreTracker.h \
 	test/objectstore/TestObjectStoreState.h \
 	test/objectstore/workload_generator.h test/kv_store_bench.h \
-	test/librados/test.h test/librados/TestCase.h \
-	test/libradosstriper/TestCase.h \
+	test/librados/test.h test/librados/test_common.h \
+	test/librados/TestCase.h test/libradosstriper/TestCase.h \
 	test/ObjectMap/KeyValueDBMemory.h test/omap_bench.h \
 	test/osdc/FakeWriteback.h test/osdc/MemWriteback.h \
 	test/osd/Object.h test/osd/RadosModel.h test/osd/TestOpStat.h \
@@ -11406,6 +11411,7 @@ librbd_types_la_SOURCES = \
 @ENABLE_CLIENT_TRUE@	$(am__append_224)
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@libradostest_la_SOURCES = \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@	test/librados/test.cc \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@	test/librados/test_common.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@	test/librados/TestCase.cc
 
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@libradostest_la_CXXFLAGS = $(UNITTEST_CXXFLAGS)
@@ -11665,6 +11671,8 @@ librbd_types_la_SOURCES = \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@        test/librbd/test_BlockGuard.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@        test/librbd/test_main.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_mock_fixture.cc \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_mock_AioImageRequest.cc \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_mock_AioImageRequestWQ.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_mock_ExclusiveLock.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_mock_Journal.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_mock_ObjectWatcher.cc \
@@ -11716,11 +11724,12 @@ librbd_types_la_SOURCES = \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@ceph_test_librbd_api_SOURCES = \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_support.cc \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_librbd.cc \
-@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_main.cc
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librbd/test_main.cc \
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/librados/test.cc
 
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@ceph_test_librbd_api_CXXFLAGS = $(UNITTEST_CXXFLAGS)
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@ceph_test_librbd_api_LDADD = \
-@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(LIBRBD) $(LIBRADOS) $(LIBCOMMON) $(UNITTEST_LDADD) $(RADOS_TEST_LDADD)
+@ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	$(LIBRBD) $(LIBRADOS) $(UNITTEST_LDADD)
 
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@librbd_mirror_test_la_SOURCES = \
 @ENABLE_CLIENT_TRUE@@WITH_RADOS_TRUE@@WITH_RBD_TRUE@	test/rbd_mirror/test_ClusterWatcher.cc \
@@ -15071,6 +15080,9 @@ test/librados/$(DEPDIR)/$(am__dirstamp):
 	@: > test/librados/$(DEPDIR)/$(am__dirstamp)
 test/librados/libradostest_la-test.lo: test/librados/$(am__dirstamp) \
 	test/librados/$(DEPDIR)/$(am__dirstamp)
+test/librados/libradostest_la-test_common.lo:  \
+	test/librados/$(am__dirstamp) \
+	test/librados/$(DEPDIR)/$(am__dirstamp)
 test/librados/libradostest_la-TestCase.lo:  \
 	test/librados/$(am__dirstamp) \
 	test/librados/$(DEPDIR)/$(am__dirstamp)
@@ -16528,6 +16540,9 @@ test/librbd/ceph_test_librbd_api-test_librbd.$(OBJEXT):  \
 test/librbd/ceph_test_librbd_api-test_main.$(OBJEXT):  \
 	test/librbd/$(am__dirstamp) \
 	test/librbd/$(DEPDIR)/$(am__dirstamp)
+test/librados/ceph_test_librbd_api-test.$(OBJEXT):  \
+	test/librados/$(am__dirstamp) \
+	test/librados/$(DEPDIR)/$(am__dirstamp)
 
 ceph_test_librbd_api$(EXEEXT): $(ceph_test_librbd_api_OBJECTS) $(ceph_test_librbd_api_DEPENDENCIES) $(EXTRA_ceph_test_librbd_api_DEPENDENCIES) 
 	@rm -f ceph_test_librbd_api$(EXEEXT)
@@ -18231,6 +18246,12 @@ test/librbd/unittest_librbd-test_main.$(OBJEXT):  \
 	test/librbd/$(am__dirstamp) \
 	test/librbd/$(DEPDIR)/$(am__dirstamp)
 test/librbd/unittest_librbd-test_mock_fixture.$(OBJEXT):  \
+	test/librbd/$(am__dirstamp) \
+	test/librbd/$(DEPDIR)/$(am__dirstamp)
+test/librbd/unittest_librbd-test_mock_AioImageRequest.$(OBJEXT):  \
+	test/librbd/$(am__dirstamp) \
+	test/librbd/$(DEPDIR)/$(am__dirstamp)
+test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.$(OBJEXT):  \
 	test/librbd/$(am__dirstamp) \
 	test/librbd/$(DEPDIR)/$(am__dirstamp)
 test/librbd/unittest_librbd-test_mock_ExclusiveLock.$(OBJEXT):  \
@@ -20339,6 +20360,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@test/libcephfs/$(DEPDIR)/ceph_test_libcephfs-multiclient.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/libcephfs/$(DEPDIR)/ceph_test_libcephfs-readdir_r_cb.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/libcephfs/$(DEPDIR)/ceph_test_libcephfs-test.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/ceph_test_librbd_api-test.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/ceph_test_rados_api_aio-aio.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/ceph_test_rados_api_c_read_operations-c_read_operations.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/ceph_test_rados_api_c_write_operations-c_write_operations.Po@am__quote@
@@ -20357,6 +20379,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/ceph_test_rados_api_watch_notify-watch_notify.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/libradostest_la-TestCase.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/libradostest_la-test.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/libradostest_la-test_common.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/unittest_librados-librados.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados/$(DEPDIR)/unittest_librados_config-librados_config.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librados_test_stub/$(DEPDIR)/LibradosTestStub.Plo@am__quote@
@@ -20385,6 +20408,8 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/librbd_test_la-test_support.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/unittest_librbd-test_BlockGuard.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/unittest_librbd-test_main.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequest.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequestWQ.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/unittest_librbd-test_mock_ExclusiveLock.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/unittest_librbd-test_mock_Journal.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@test/librbd/$(DEPDIR)/unittest_librbd-test_mock_ObjectWatcher.Po@am__quote@
@@ -24325,6 +24350,13 @@ test/librados/libradostest_la-test.lo: test/librados/test.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libradostest_la_CXXFLAGS) $(CXXFLAGS) -c -o test/librados/libradostest_la-test.lo `test -f 'test/librados/test.cc' || echo '$(srcdir)/'`test/librados/test.cc
 
+test/librados/libradostest_la-test_common.lo: test/librados/test_common.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libradostest_la_CXXFLAGS) $(CXXFLAGS) -MT test/librados/libradostest_la-test_common.lo -MD -MP -MF test/librados/$(DEPDIR)/libradostest_la-test_common.Tpo -c -o test/librados/libradostest_la-test_common.lo `test -f 'test/librados/test_common.cc' || echo '$(srcdir)/'`test/librados/test_common.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librados/$(DEPDIR)/libradostest_la-test_common.Tpo test/librados/$(DEPDIR)/libradostest_la-test_common.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librados/test_common.cc' object='test/librados/libradostest_la-test_common.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libradostest_la_CXXFLAGS) $(CXXFLAGS) -c -o test/librados/libradostest_la-test_common.lo `test -f 'test/librados/test_common.cc' || echo '$(srcdir)/'`test/librados/test_common.cc
+
 test/librados/libradostest_la-TestCase.lo: test/librados/TestCase.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(LIBTOOL) $(AM_V_lt) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libradostest_la_CXXFLAGS) $(CXXFLAGS) -MT test/librados/libradostest_la-TestCase.lo -MD -MP -MF test/librados/$(DEPDIR)/libradostest_la-TestCase.Tpo -c -o test/librados/libradostest_la-TestCase.lo `test -f 'test/librados/TestCase.cc' || echo '$(srcdir)/'`test/librados/TestCase.cc
 @am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librados/$(DEPDIR)/libradostest_la-TestCase.Tpo test/librados/$(DEPDIR)/libradostest_la-TestCase.Plo
@@ -26081,6 +26113,20 @@ test/librbd/ceph_test_librbd_api-test_main.obj: test/librbd/test_main.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librbd/test_main.cc' object='test/librbd/ceph_test_librbd_api-test_main.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(ceph_test_librbd_api_CXXFLAGS) $(CXXFLAGS) -c -o test/librbd/ceph_test_librbd_api-test_main.obj `if test -f 'test/librbd/test_main.cc'; then $(CYGPATH_W) 'test/librbd/test_main.cc'; else $(CYGPATH_W) '$(srcdir)/test/librbd/test_main.cc'; fi`
+
+test/librados/ceph_test_librbd_api-test.o: test/librados/test.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(ceph_test_librbd_api_CXXFLAGS) $(CXXFLAGS) -MT test/librados/ceph_test_librbd_api-test.o -MD -MP -MF test/librados/$(DEPDIR)/ceph_test_librbd_api-test.Tpo -c -o test/librados/ceph_test_librbd_api-test.o `test -f 'test/librados/test.cc' || echo '$(srcdir)/'`test/librados/test.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librados/$(DEPDIR)/ceph_test_librbd_api-test.Tpo test/librados/$(DEPDIR)/ceph_test_librbd_api-test.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librados/test.cc' object='test/librados/ceph_test_librbd_api-test.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(ceph_test_librbd_api_CXXFLAGS) $(CXXFLAGS) -c -o test/librados/ceph_test_librbd_api-test.o `test -f 'test/librados/test.cc' || echo '$(srcdir)/'`test/librados/test.cc
+
+test/librados/ceph_test_librbd_api-test.obj: test/librados/test.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(ceph_test_librbd_api_CXXFLAGS) $(CXXFLAGS) -MT test/librados/ceph_test_librbd_api-test.obj -MD -MP -MF test/librados/$(DEPDIR)/ceph_test_librbd_api-test.Tpo -c -o test/librados/ceph_test_librbd_api-test.obj `if test -f 'test/librados/test.cc'; then $(CYGPATH_W) 'test/librados/test.cc'; else $(CYGPATH_W) '$(srcdir)/test/librados/test.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librados/$(DEPDIR)/ceph_test_librbd_api-test.Tpo test/librados/$(DEPDIR)/ceph_test_librbd_api-test.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librados/test.cc' object='test/librados/ceph_test_librbd_api-test.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(ceph_test_librbd_api_CXXFLAGS) $(CXXFLAGS) -c -o test/librados/ceph_test_librbd_api-test.obj `if test -f 'test/librados/test.cc'; then $(CYGPATH_W) 'test/librados/test.cc'; else $(CYGPATH_W) '$(srcdir)/test/librados/test.cc'; fi`
 
 test/librbd/ceph_test_librbd_fsx-fsx.o: test/librbd/fsx.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(ceph_test_librbd_fsx_CXXFLAGS) $(CXXFLAGS) -MT test/librbd/ceph_test_librbd_fsx-fsx.o -MD -MP -MF test/librbd/$(DEPDIR)/ceph_test_librbd_fsx-fsx.Tpo -c -o test/librbd/ceph_test_librbd_fsx-fsx.o `test -f 'test/librbd/fsx.cc' || echo '$(srcdir)/'`test/librbd/fsx.cc
@@ -29427,6 +29473,34 @@ test/librbd/unittest_librbd-test_mock_fixture.obj: test/librbd/test_mock_fixture
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librbd/test_mock_fixture.cc' object='test/librbd/unittest_librbd-test_mock_fixture.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -c -o test/librbd/unittest_librbd-test_mock_fixture.obj `if test -f 'test/librbd/test_mock_fixture.cc'; then $(CYGPATH_W) 'test/librbd/test_mock_fixture.cc'; else $(CYGPATH_W) '$(srcdir)/test/librbd/test_mock_fixture.cc'; fi`
+
+test/librbd/unittest_librbd-test_mock_AioImageRequest.o: test/librbd/test_mock_AioImageRequest.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -MT test/librbd/unittest_librbd-test_mock_AioImageRequest.o -MD -MP -MF test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequest.Tpo -c -o test/librbd/unittest_librbd-test_mock_AioImageRequest.o `test -f 'test/librbd/test_mock_AioImageRequest.cc' || echo '$(srcdir)/'`test/librbd/test_mock_AioImageRequest.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequest.Tpo test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequest.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librbd/test_mock_AioImageRequest.cc' object='test/librbd/unittest_librbd-test_mock_AioImageRequest.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -c -o test/librbd/unittest_librbd-test_mock_AioImageRequest.o `test -f 'test/librbd/test_mock_AioImageRequest.cc' || echo '$(srcdir)/'`test/librbd/test_mock_AioImageRequest.cc
+
+test/librbd/unittest_librbd-test_mock_AioImageRequest.obj: test/librbd/test_mock_AioImageRequest.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -MT test/librbd/unittest_librbd-test_mock_AioImageRequest.obj -MD -MP -MF test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequest.Tpo -c -o test/librbd/unittest_librbd-test_mock_AioImageRequest.obj `if test -f 'test/librbd/test_mock_AioImageRequest.cc'; then $(CYGPATH_W) 'test/librbd/test_mock_AioImageRequest.cc'; else $(CYGPATH_W) '$(srcdir)/test/librbd/test_mock_AioImageRequest.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequest.Tpo test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequest.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librbd/test_mock_AioImageRequest.cc' object='test/librbd/unittest_librbd-test_mock_AioImageRequest.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -c -o test/librbd/unittest_librbd-test_mock_AioImageRequest.obj `if test -f 'test/librbd/test_mock_AioImageRequest.cc'; then $(CYGPATH_W) 'test/librbd/test_mock_AioImageRequest.cc'; else $(CYGPATH_W) '$(srcdir)/test/librbd/test_mock_AioImageRequest.cc'; fi`
+
+test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.o: test/librbd/test_mock_AioImageRequestWQ.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -MT test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.o -MD -MP -MF test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequestWQ.Tpo -c -o test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.o `test -f 'test/librbd/test_mock_AioImageRequestWQ.cc' || echo '$(srcdir)/'`test/librbd/test_mock_AioImageRequestWQ.cc
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequestWQ.Tpo test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequestWQ.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librbd/test_mock_AioImageRequestWQ.cc' object='test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -c -o test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.o `test -f 'test/librbd/test_mock_AioImageRequestWQ.cc' || echo '$(srcdir)/'`test/librbd/test_mock_AioImageRequestWQ.cc
+
+test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.obj: test/librbd/test_mock_AioImageRequestWQ.cc
+@am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -MT test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.obj -MD -MP -MF test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequestWQ.Tpo -c -o test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.obj `if test -f 'test/librbd/test_mock_AioImageRequestWQ.cc'; then $(CYGPATH_W) 'test/librbd/test_mock_AioImageRequestWQ.cc'; else $(CYGPATH_W) '$(srcdir)/test/librbd/test_mock_AioImageRequestWQ.cc'; fi`
+@am__fastdepCXX_TRUE@	$(AM_V_at)$(am__mv) test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequestWQ.Tpo test/librbd/$(DEPDIR)/unittest_librbd-test_mock_AioImageRequestWQ.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	$(AM_V_CXX)source='test/librbd/test_mock_AioImageRequestWQ.cc' object='test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(AM_V_CXX@am__nodep@)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -c -o test/librbd/unittest_librbd-test_mock_AioImageRequestWQ.obj `if test -f 'test/librbd/test_mock_AioImageRequestWQ.cc'; then $(CYGPATH_W) 'test/librbd/test_mock_AioImageRequestWQ.cc'; else $(CYGPATH_W) '$(srcdir)/test/librbd/test_mock_AioImageRequestWQ.cc'; fi`
 
 test/librbd/unittest_librbd-test_mock_ExclusiveLock.o: test/librbd/test_mock_ExclusiveLock.cc
 @am__fastdepCXX_TRUE@	$(AM_V_CXX)$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(unittest_librbd_CXXFLAGS) $(CXXFLAGS) -MT test/librbd/unittest_librbd-test_mock_ExclusiveLock.o -MD -MP -MF test/librbd/$(DEPDIR)/unittest_librbd-test_mock_ExclusiveLock.Tpo -c -o test/librbd/unittest_librbd-test_mock_ExclusiveLock.o `test -f 'test/librbd/test_mock_ExclusiveLock.cc' || echo '$(srcdir)/'`test/librbd/test_mock_ExclusiveLock.cc
