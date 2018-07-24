@@ -7,8 +7,8 @@ Uploaders:
  Laszlo Boszormenyi (GCS) <gcs@debian.org>,
  James Page <jamespage@debian.org>,
 Homepage: http://ceph.com/
-Vcs-Git: git://anonscm.debian.org/pkg-ceph/ceph.git
-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-ceph/ceph.git
+Vcs-Browser: https://git.launchpad.net/~ubuntu-server-dev/ubuntu/+source/ceph
+Vcs-Git: https://git.launchpad.net/~ubuntu-server-dev/ubuntu/+source/ceph
 Build-Depends:
  cmake,
  cython,
@@ -27,6 +27,7 @@ Build-Depends:
  libbabeltrace-dev,
  libblkid-dev,
  libbz2-dev,
+ libcunit1-dev,
  libcurl4-gnutls-dev,
  libedit-dev,
  libexpat1-dev,
@@ -36,7 +37,9 @@ Build-Depends:
  libkeyutils-dev,
  libldap2-dev,
  libleveldb-dev,
+ liblz4-dev (>= 0.0~r131),
  libnss3-dev,
+ liboath-dev,
  libsnappy-dev,
  libssl-dev,
  libtool,
@@ -45,11 +48,14 @@ Build-Depends:
  lsb-release,
  pkg-config,
  python-all-dev (>= 2.6.6-3~),
+ python-bcrypt,
  python-cherrypy3,
+ python-coverage,
  python-nose,
  python-pecan,
  python-prettytable,
  python-setuptools,
+ python-tox,
  python-werkzeug,
  python3-all-dev,
  python3-setuptools,
@@ -68,7 +74,7 @@ X-Python-Version: >= 2.6
 XS-Testsuite: autopkgtest
 
 Package: ceph
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph-mgr (= ${binary:Version}),
  ceph-mon (= ${binary:Version}),
@@ -82,7 +88,7 @@ Description: distributed storage and file system
  block and file system storage.
 
 Package: ceph-base
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  binutils,
  ceph-common (= ${binary:Version}),
@@ -124,7 +130,7 @@ Description: common ceph daemon libraries and management tools
  are necessary for creating, running, and administering a Ceph storage cluster.
 
 Package: ceph-common
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  librbd1 (= ${binary:Version}),
  python-cephfs (= ${binary:Version}),
@@ -180,7 +186,7 @@ Description: FUSE-based client for the Ceph distributed file system
  do.
 
 Package: ceph-mds
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph,
  ${misc:Depends},
@@ -201,9 +207,10 @@ Description: metadata server for the ceph distributed file system
  create a distributed file system on top of the ceph storage cluster.
 
 Package: ceph-mgr
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph-base (= ${binary:Version}),
+ python-bcrypt,
  python-cherrypy3,
  python-jinja2,
  python-openssl,
@@ -225,7 +232,7 @@ Description: manager for the ceph distributed file system
  level management and monitoring functionality.
 
 Package: ceph-mon
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph-base (= ${binary:Version}),
  ${misc:Depends},
@@ -246,7 +253,7 @@ Description: monitor server for the ceph storage system
  membership, configuration, and state.
 
 Package: ceph-osd
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph-base (= ${binary:Version}),
  ${misc:Depends},
@@ -285,7 +292,7 @@ Description: OCF-compliant resource agents for Ceph
  such as Pacemaker.
 
 Package: ceph-test
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph-common,
  curl,
@@ -301,7 +308,7 @@ Description: Ceph test and benchmarking tools
  This package contains tools for testing and benchmarking Ceph.
 
 Package: libcephfs-dev
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libdevel
 Depends:
  libcephfs2 (= ${binary:Version}),
@@ -338,7 +345,7 @@ Description: Java library for the Ceph File System
  File System.
 
 Package: libcephfs-jni
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libs
 Depends:
  libcephfs2 (= ${binary:Version}),
@@ -352,7 +359,7 @@ Description: Java Native Interface library for CephFS Java bindings
  with the Ceph File System.
 
 Package: libcephfs2
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libs
 Conflicts:
  libceph,
@@ -374,7 +381,7 @@ Description: Ceph distributed file system client library
  file system via a POSIX-like interface.
 
 Package: librados-dev
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libdevel
 Depends:
  librados2 (= ${binary:Version}),
@@ -396,7 +403,7 @@ Description: RADOS distributed object store client library (development files)
  link against librados2.
 
 Package: librados2
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libs
 Conflicts:
  librados,
@@ -416,7 +423,7 @@ Description: RADOS distributed object store client library
  store using a simple file-like interface.
 
 Package: libradosstriper-dev
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libdevel
 Depends:
  libradosstriper1 (= ${binary:Version}),
@@ -430,7 +437,7 @@ Description: RADOS striping interface (development files)
  link against libradosstriper.
 
 Package: libradosstriper1
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
@@ -442,7 +449,7 @@ Description: RADOS striping interface
  an interface very similar to the rados one.
 
 Package: librbd-dev
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libdevel
 Depends:
  librados-dev,
@@ -462,7 +469,7 @@ Description: RADOS block device client library (development files)
  link against librbd1.
 
 Package: librbd1
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
@@ -477,7 +484,7 @@ Description: RADOS block device client library
  shared library allowing applications to manage these block devices.
 
 Package: librgw-dev
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
@@ -493,7 +500,7 @@ Description: RADOS client library (development files)
  that link against librgw2.
 
 Package: librgw2
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
@@ -525,7 +532,7 @@ Description: Meta-package for python libraries for the Ceph libraries
  This package is a metapackage for all python bindings.
 
 Package: python-cephfs
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  libcephfs2 (= ${binary:Version}),
@@ -544,7 +551,7 @@ Description: Python libraries for the Ceph libcephfs library
  CephFS file system client library.
 
 Package: python-rados
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  librados2 (= ${binary:Version}),
@@ -564,7 +571,7 @@ Description: Python libraries for the Ceph librados library
  RADOS object storage.
 
 Package: python-rbd
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  librbd1 (= ${binary:Version}),
@@ -584,7 +591,7 @@ Description: Python libraries for the Ceph librbd library
  RBD block device library.
 
 Package: python-rgw
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  librgw2 (>= ${binary:Version}),
@@ -604,7 +611,7 @@ Description: Python 2 libraries for the Ceph librgw library
  RGW library.
 
 Package: python3-ceph-argparse
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  ${misc:Depends},
@@ -618,7 +625,7 @@ Description: Python 3 utility libraries for Ceph CLI
  Ceph CLI as well as the RESTful interface.
 
 Package: python3-cephfs
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  libcephfs2 (= ${binary:Version}),
@@ -634,7 +641,7 @@ Description: Python 3 libraries for the Ceph libcephfs library
  CephFS file system client library.
 
 Package: python3-rados
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  librados2 (= ${binary:Version}),
@@ -650,7 +657,7 @@ Description: Python 3 libraries for the Ceph librados library
  RADOS object storage.
 
 Package: python3-rbd
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  librbd1 (>= ${binary:Version}),
@@ -666,7 +673,7 @@ Description: Python 3 libraries for the Ceph librbd library
  RBD block device library.
 
 Package: python3-rgw
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: python
 Depends:
  librgw2 (>= ${binary:Version}),
@@ -682,7 +689,7 @@ Description: Python 3 libraries for the Ceph librgw library
  RGW library.
 
 Package: rados-objclass-dev
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
@@ -692,7 +699,7 @@ Description: RADOS object class development kit.
  This package contains development files needed for building RADOS object class plugins.
 
 Package: radosgw
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph-common (= ${binary:Version}),
  librgw2 (= ${binary:Version}),
@@ -709,7 +716,7 @@ Description: REST gateway for RADOS distributed object store
  This package contains the proxy daemon and related tools only.
 
 Package: rbd-fuse
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ${misc:Depends},
  ${shlibs:Depends},
@@ -721,7 +728,7 @@ Description: FUSE-based rbd client for the Ceph distributed file system
  FUSE-based client that allows one to map Ceph rbd images as files.
 
 Package: rbd-mirror
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ceph-common (= ${binary:Version}),
  librados2 (= ${binary:Version}),
@@ -735,7 +742,7 @@ Description: Ceph daemon for mirroring RBD images
  Ceph clusters, streaming changes asynchronously.
 
 Package: rbd-nbd
-Architecture: linux-any
+Architecture: amd64 arm64 ppc64el s390x
 Depends:
  ${misc:Depends},
  ${shlibs:Depends},

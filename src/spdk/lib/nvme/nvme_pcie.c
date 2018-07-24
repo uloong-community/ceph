@@ -2,6 +2,7 @@
  *   BSD LICENSE
  *
  *   Copyright (c) Intel Corporation.
+ *   Copyright (c) 2017, IBM Corporation.
  *   All rights reserved.
  *
  *   Redistribution and use in source and binary forms, with or without
@@ -35,27 +36,20 @@
  * NVMe over PCIe transport
  */
 
-#include <sys/mman.h>
-#include <signal.h>
-#include <sys/syscall.h>
-#include <sys/types.h>
-
+#include "spdk/stdinc.h"
+#include "spdk/env.h"
+#include "spdk/likely.h"
 #include "nvme_internal.h"
 #include "nvme_uevent.h"
 
-#define NVME_ADMIN_ENTRIES	(128)
-#define NVME_ADMIN_TRACKERS	(64)
-
 /*
- * NVME_IO_ENTRIES defines the size of an I/O qpair's submission and completion
- *  queues, while NVME_IO_TRACKERS defines the maximum number of I/O that we
- *  will allow outstanding on an I/O qpair at any time.  The only advantage in
- *  having IO_ENTRIES > IO_TRACKERS is for debugging purposes - when dumping
- *  the contents of the submission and completion queues, it will show a longer
- *  history of data.
+ * Number of completion queue entries to process before ringing the
+ *  completion queue doorbell.
  */
-#define NVME_IO_ENTRIES		(256)
-#define NVME_IO_TRACKERS	(128)
+#define NVME_MIN_COMPLETIONS	(1)
+#define NVME_MAX_COMPLETIONS	(128)
+
+#define NVME_ADMIN_ENTRIES	(128)
 
 /*
  * NVME_MAX_SGL_DESCRIPTORS defines the maximum number of descriptors in one SGL
@@ -64,15 +58,6 @@
 #define NVME_MAX_SGL_DESCRIPTORS	(253)
 
 #define NVME_MAX_PRP_LIST_ENTRIES	(506)
-
-/*
- * For commands requiring more than 2 PRP entries, one PRP will be
- *  embedded in the command (prp1), and the rest of the PRP entries
- *  will be in a list pointed to by the command (prp2).  This means
- *  that real max number of PRP entries we support is 506+1, which
- *  results in a max xfer size of 506*PAGE_SIZE.
- */
-#define NVME_MAX_XFER_SIZE	NVME_MAX_PRP_LIST_ENTRIES * PAGE_SIZE
 
 struct nvme_pcie_enum_ctx {
 	spdk_nvme_probe_cb probe_cb;
@@ -108,6 +93,9 @@ struct nvme_pcie_ctrlr {
 
 	/* Opaque handle to associated PCI device. */
 	struct spdk_pci_device *devhandle;
+
+	/* File descriptor returned from spdk_pci_device_claim().  Closed when ctrlr is detached. */
+	int claim_fd;
 
 	/* Flag to indicate the MMIO register has been remapped */
 	bool is_remapped;
@@ -150,6 +138,18 @@ struct nvme_pcie_qpair {
 	/* Completion queue head doorbell */
 	volatile uint32_t *cq_hdbl;
 
+	/* Submission queue shadow tail doorbell */
+	volatile uint32_t *sq_shadow_tdbl;
+
+	/* Completion queue shadow head doorbell */
+	volatile uint32_t *cq_shadow_hdbl;
+
+	/* Submission queue event index */
+	volatile uint32_t *sq_eventidx;
+
+	/* Completion queue event index */
+	volatile uint32_t *cq_eventidx;
+
 	/* Submission queue */
 	struct spdk_nvme_cmd *cmd;
 
@@ -164,8 +164,11 @@ struct nvme_pcie_qpair {
 
 	uint16_t num_entries;
 
+	uint16_t max_completions_cap;
+
 	uint16_t sq_tail;
 	uint16_t cq_head;
+	uint16_t sq_head;
 
 	uint8_t phase;
 
@@ -241,14 +244,16 @@ static int
 _nvme_pcie_hotplug_monitor(void *cb_ctx, spdk_nvme_probe_cb probe_cb,
 			   spdk_nvme_remove_cb remove_cb)
 {
-	struct spdk_nvme_ctrlr *ctrlr;
+	struct spdk_nvme_ctrlr *ctrlr, *tmp;
 	struct spdk_uevent event;
 	struct spdk_pci_addr pci_addr;
+	union spdk_nvme_csts_register csts;
 
 	while (spdk_get_uevent(hotplug_fd, &event) > 0) {
-		if (event.subsystem == SPDK_NVME_UEVENT_SUBSYSTEM_UIO) {
+		if (event.subsystem == SPDK_NVME_UEVENT_SUBSYSTEM_UIO ||
+		    event.subsystem == SPDK_NVME_UEVENT_SUBSYSTEM_VFIO) {
 			if (event.action == SPDK_NVME_UEVENT_ADD) {
-				SPDK_TRACELOG(SPDK_TRACE_NVME, "add nvme address: %s\n",
+				SPDK_DEBUGLOG(SPDK_LOG_NVME, "add nvme address: %s\n",
 					      event.traddr);
 				if (spdk_process_is_primary()) {
 					if (!spdk_pci_addr_parse(&pci_addr, event.traddr)) {
@@ -256,18 +261,17 @@ _nvme_pcie_hotplug_monitor(void *cb_ctx, spdk_nvme_probe_cb probe_cb,
 					}
 				}
 			} else if (event.action == SPDK_NVME_UEVENT_REMOVE) {
-				bool in_list = false;
+				struct spdk_nvme_transport_id trid;
 
-				TAILQ_FOREACH(ctrlr, &g_spdk_nvme_driver->attached_ctrlrs, tailq) {
-					if (strcmp(event.traddr, ctrlr->trid.traddr) == 0) {
-						in_list = true;
-						break;
-					}
-				}
-				if (in_list == false) {
+				memset(&trid, 0, sizeof(trid));
+				trid.trtype = SPDK_NVME_TRANSPORT_PCIE;
+				snprintf(trid.traddr, sizeof(trid.traddr), "%s", event.traddr);
+
+				ctrlr = spdk_nvme_get_ctrlr_by_trid_unsafe(&trid);
+				if (ctrlr == NULL) {
 					return 0;
 				}
-				SPDK_TRACELOG(SPDK_TRACE_NVME, "remove nvme address: %s\n",
+				SPDK_DEBUGLOG(SPDK_LOG_NVME, "remove nvme address: %s\n",
 					      event.traddr);
 
 				nvme_ctrlr_fail(ctrlr, true);
@@ -279,6 +283,17 @@ _nvme_pcie_hotplug_monitor(void *cb_ctx, spdk_nvme_probe_cb probe_cb,
 					nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
 				}
 			}
+		}
+	}
+
+	/* This is a work around for vfio-attached device hot remove detection. */
+	TAILQ_FOREACH_SAFE(ctrlr, &g_spdk_nvme_driver->shared_attached_ctrlrs, tailq, tmp) {
+		csts = spdk_nvme_ctrlr_get_regs_csts(ctrlr);
+		if (csts.raw == 0xffffffffU) {
+			nvme_ctrlr_fail(ctrlr, true);
+			nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
+			remove_cb(cb_ctx, ctrlr);
+			nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
 		}
 	}
 	return 0;
@@ -402,13 +417,20 @@ nvme_pcie_ctrlr_get_cmbsz(struct nvme_pcie_ctrlr *pctrlr, union spdk_nvme_cmbsz_
 uint32_t
 nvme_pcie_ctrlr_get_max_xfer_size(struct spdk_nvme_ctrlr *ctrlr)
 {
-	return NVME_MAX_XFER_SIZE;
+	/*
+	 * For commands requiring more than 2 PRP entries, one PRP will be
+	 *  embedded in the command (prp1), and the rest of the PRP entries
+	 *  will be in a list pointed to by the command (prp2).  This means
+	 *  that real max number of PRP entries we support is 506+1, which
+	 *  results in a max xfer size of 506*ctrlr->page_size.
+	 */
+	return NVME_MAX_PRP_LIST_ENTRIES * ctrlr->page_size;
 }
 
-uint32_t
-nvme_pcie_ctrlr_get_max_io_queue_size(struct spdk_nvme_ctrlr *ctrlr)
+uint16_t
+nvme_pcie_ctrlr_get_max_sges(struct spdk_nvme_ctrlr *ctrlr)
 {
-	return NVME_IO_ENTRIES;
+	return NVME_MAX_SGL_DESCRIPTORS;
 }
 
 static void
@@ -427,13 +449,15 @@ nvme_pcie_ctrlr_map_cmb(struct nvme_pcie_ctrlr *pctrlr)
 		goto exit;
 	}
 
-	if (!cmbsz.bits.sz)
+	if (!cmbsz.bits.sz) {
 		goto exit;
+	}
 
 	bir = cmbloc.bits.bir;
 	/* Values 0 2 3 4 5 are valid for BAR */
-	if (bir > 5 || bir == 1)
+	if (bir > 5 || bir == 1) {
 		goto exit;
+	}
 
 	/* unit size for 4KB/64KB/1MB/16MB/256MB/4GB/64GB */
 	unit_size = (uint64_t)1 << (12 + 4 * cmbsz.bits.szu);
@@ -499,8 +523,9 @@ nvme_pcie_ctrlr_alloc_cmb(struct spdk_nvme_ctrlr *ctrlr, uint64_t length, uint64
 	round_offset = pctrlr->cmb_current_offset;
 	round_offset = (round_offset + (aligned - 1)) & ~(aligned - 1);
 
-	if (round_offset + length > pctrlr->cmb_size)
+	if (round_offset + length > pctrlr->cmb_size) {
 		return -1;
+	}
 
 	*offset = round_offset;
 	pctrlr->cmb_current_offset = round_offset + length;
@@ -561,7 +586,7 @@ nvme_pcie_ctrlr_construct_admin_qpair(struct spdk_nvme_ctrlr *ctrlr)
 	struct nvme_pcie_qpair *pqpair;
 	int rc;
 
-	pqpair = spdk_zmalloc(sizeof(*pqpair), 64, NULL);
+	pqpair = spdk_dma_zmalloc(sizeof(*pqpair), 64, NULL);
 	if (pqpair == NULL) {
 		return -ENOMEM;
 	}
@@ -589,7 +614,6 @@ pcie_nvme_enum_cb(void *ctx, struct spdk_pci_device *pci_dev)
 	struct spdk_nvme_transport_id trid = {};
 	struct nvme_pcie_enum_ctx *enum_ctx = ctx;
 	struct spdk_nvme_ctrlr *ctrlr;
-	int rc = 0;
 	struct spdk_pci_addr pci_addr;
 
 	pci_addr = spdk_pci_device_get_addr(pci_dev);
@@ -598,16 +622,13 @@ pcie_nvme_enum_cb(void *ctx, struct spdk_pci_device *pci_dev)
 	spdk_pci_addr_fmt(trid.traddr, sizeof(trid.traddr), &pci_addr);
 
 	/* Verify that this controller is not already attached */
-	TAILQ_FOREACH(ctrlr, &g_spdk_nvme_driver->attached_ctrlrs, tailq) {
-		/* NOTE: In the case like multi-process environment where the device handle is
-		 * different per each process, we compare by BDF to determine whether it is the
-		 * same controller.
-		 */
-		if (strcmp(trid.traddr, ctrlr->trid.traddr) == 0) {
-			if (!spdk_process_is_primary()) {
-				rc = nvme_ctrlr_add_process(ctrlr, pci_dev);
-			}
-			return rc;
+	ctrlr = spdk_nvme_get_ctrlr_by_trid_unsafe(&trid);
+	if (ctrlr) {
+		if (spdk_process_is_primary()) {
+			/* Already attached */
+			return 0;
+		} else {
+			return nvme_ctrlr_add_process(ctrlr, pci_dev);
 		}
 	}
 
@@ -625,7 +646,8 @@ int
 nvme_pcie_ctrlr_scan(const struct spdk_nvme_transport_id *trid,
 		     void *cb_ctx,
 		     spdk_nvme_probe_cb probe_cb,
-		     spdk_nvme_remove_cb remove_cb)
+		     spdk_nvme_remove_cb remove_cb,
+		     bool direct_connect)
 {
 	struct nvme_pcie_enum_ctx enum_ctx = {};
 
@@ -642,7 +664,7 @@ nvme_pcie_ctrlr_scan(const struct spdk_nvme_transport_id *trid,
 	if (hotplug_fd < 0) {
 		hotplug_fd = spdk_uevent_connect();
 		if (hotplug_fd < 0) {
-			SPDK_TRACELOG(SPDK_TRACE_NVME, "Failed to open uevent netlink socket\n");
+			SPDK_DEBUGLOG(SPDK_LOG_NVME, "Failed to open uevent netlink socket\n");
 		}
 	} else {
 		_nvme_pcie_hotplug_monitor(cb_ctx, probe_cb, remove_cb);
@@ -674,10 +696,22 @@ struct spdk_nvme_ctrlr *nvme_pcie_ctrlr_construct(const struct spdk_nvme_transpo
 	struct nvme_pcie_ctrlr *pctrlr;
 	union spdk_nvme_cap_register cap;
 	uint32_t cmd_reg;
-	int rc;
+	int rc, claim_fd;
 	struct spdk_pci_id pci_id;
+	struct spdk_pci_addr pci_addr;
 
-	pctrlr = spdk_zmalloc(sizeof(struct nvme_pcie_ctrlr), 64, NULL);
+	if (spdk_pci_addr_parse(&pci_addr, trid->traddr)) {
+		SPDK_ERRLOG("could not parse pci address\n");
+		return NULL;
+	}
+
+	claim_fd = spdk_pci_device_claim(&pci_addr);
+	if (claim_fd < 0) {
+		SPDK_ERRLOG("could not claim device %s\n", trid->traddr);
+		return NULL;
+	}
+
+	pctrlr = spdk_dma_zmalloc(sizeof(struct nvme_pcie_ctrlr), 64, NULL);
 	if (pctrlr == NULL) {
 		SPDK_ERRLOG("could not allocate ctrlr\n");
 		return NULL;
@@ -688,11 +722,12 @@ struct spdk_nvme_ctrlr *nvme_pcie_ctrlr_construct(const struct spdk_nvme_transpo
 	pctrlr->ctrlr.trid.trtype = SPDK_NVME_TRANSPORT_PCIE;
 	pctrlr->devhandle = devhandle;
 	pctrlr->ctrlr.opts = *opts;
+	pctrlr->claim_fd = claim_fd;
 	memcpy(&pctrlr->ctrlr.trid, trid, sizeof(pctrlr->ctrlr.trid));
 
 	rc = nvme_pcie_ctrlr_allocate_bars(pctrlr);
 	if (rc != 0) {
-		spdk_free(pctrlr);
+		spdk_dma_free(pctrlr);
 		return NULL;
 	}
 
@@ -703,7 +738,7 @@ struct spdk_nvme_ctrlr *nvme_pcie_ctrlr_construct(const struct spdk_nvme_transpo
 
 	if (nvme_ctrlr_get_cap(&pctrlr->ctrlr, &cap)) {
 		SPDK_ERRLOG("get_cap() failed\n");
-		spdk_free(pctrlr);
+		spdk_dma_free(pctrlr);
 		return NULL;
 	}
 
@@ -777,6 +812,9 @@ int
 nvme_pcie_ctrlr_destruct(struct spdk_nvme_ctrlr *ctrlr)
 {
 	struct nvme_pcie_ctrlr *pctrlr = nvme_pcie_ctrlr(ctrlr);
+	struct spdk_pci_device *devhandle = nvme_ctrlr_proc_get_devhandle(ctrlr);
+
+	close(pctrlr->claim_fd);
 
 	if (ctrlr->adminq) {
 		nvme_pcie_qpair_destroy(ctrlr->adminq);
@@ -785,8 +823,12 @@ nvme_pcie_ctrlr_destruct(struct spdk_nvme_ctrlr *ctrlr)
 	nvme_ctrlr_free_processes(ctrlr);
 
 	nvme_pcie_ctrlr_free_bars(pctrlr);
-	spdk_pci_device_detach(pctrlr->devhandle);
-	spdk_free(pctrlr);
+
+	if (devhandle) {
+		spdk_pci_device_detach(devhandle);
+	}
+
+	spdk_dma_free(pctrlr);
 
 	return 0;
 }
@@ -835,44 +877,47 @@ nvme_pcie_qpair_construct(struct spdk_nvme_qpair *qpair)
 	uint64_t		phys_addr = 0;
 	uint64_t		offset;
 	uint16_t		num_trackers;
+	size_t 			page_size = sysconf(_SC_PAGESIZE);
 
-	if (qpair->id == 0) {
-		num_trackers = NVME_ADMIN_TRACKERS;
-	} else {
-		/*
-		 * No need to have more trackers than entries in the submit queue.
-		 *  Note also that for a queue size of N, we can only have (N-1)
-		 *  commands outstanding, hence the "-1" here.
-		 */
-		num_trackers = spdk_min(NVME_IO_TRACKERS, pqpair->num_entries - 1);
-	}
+	/*
+	 * Limit the maximum number of completions to return per call to prevent wraparound,
+	 * and calculate how many trackers can be submitted at once without overflowing the
+	 * completion queue.
+	 */
+	pqpair->max_completions_cap = pqpair->num_entries / 4;
+	pqpair->max_completions_cap = spdk_max(pqpair->max_completions_cap, NVME_MIN_COMPLETIONS);
+	pqpair->max_completions_cap = spdk_min(pqpair->max_completions_cap, NVME_MAX_COMPLETIONS);
+	num_trackers = pqpair->num_entries - pqpair->max_completions_cap;
+
+	SPDK_INFOLOG(SPDK_LOG_NVME, "max_completions_cap = %" PRIu16 " num_trackers = %" PRIu16 "\n",
+		     pqpair->max_completions_cap, num_trackers);
 
 	assert(num_trackers != 0);
 
 	pqpair->sq_in_cmb = false;
 
-	/* cmd and cpl rings must be aligned on 4KB boundaries. */
+	/* cmd and cpl rings must be aligned on page size boundaries. */
 	if (ctrlr->opts.use_cmb_sqs) {
 		if (nvme_pcie_ctrlr_alloc_cmb(ctrlr, pqpair->num_entries * sizeof(struct spdk_nvme_cmd),
-					      0x1000, &offset) == 0) {
+					      page_size, &offset) == 0) {
 			pqpair->cmd = pctrlr->cmb_bar_virt_addr + offset;
 			pqpair->cmd_bus_addr = pctrlr->cmb_bar_phys_addr + offset;
 			pqpair->sq_in_cmb = true;
 		}
 	}
 	if (pqpair->sq_in_cmb == false) {
-		pqpair->cmd = spdk_zmalloc(pqpair->num_entries * sizeof(struct spdk_nvme_cmd),
-					   0x1000,
-					   &pqpair->cmd_bus_addr);
+		pqpair->cmd = spdk_dma_zmalloc(pqpair->num_entries * sizeof(struct spdk_nvme_cmd),
+					       page_size,
+					       &pqpair->cmd_bus_addr);
 		if (pqpair->cmd == NULL) {
 			SPDK_ERRLOG("alloc qpair_cmd failed\n");
 			return -ENOMEM;
 		}
 	}
 
-	pqpair->cpl = spdk_zmalloc(pqpair->num_entries * sizeof(struct spdk_nvme_cpl),
-				   0x1000,
-				   &pqpair->cpl_bus_addr);
+	pqpair->cpl = spdk_dma_zmalloc(pqpair->num_entries * sizeof(struct spdk_nvme_cpl),
+				       page_size,
+				       &pqpair->cpl_bus_addr);
 	if (pqpair->cpl == NULL) {
 		SPDK_ERRLOG("alloc qpair_cpl failed\n");
 		return -ENOMEM;
@@ -888,7 +933,7 @@ nvme_pcie_qpair_construct(struct spdk_nvme_qpair *qpair)
 	 *   This ensures the PRP list embedded in the nvme_tracker object will not span a
 	 *   4KB boundary, while allowing access to trackers in tr[] via normal array indexing.
 	 */
-	pqpair->tr = spdk_zmalloc(num_trackers * sizeof(*tr), sizeof(*tr), &phys_addr);
+	pqpair->tr = spdk_dma_zmalloc(num_trackers * sizeof(*tr), sizeof(*tr), &phys_addr);
 	if (pqpair->tr == NULL) {
 		SPDK_ERRLOG("nvme_tr failed\n");
 		return -ENOMEM;
@@ -1014,6 +1059,33 @@ nvme_pcie_qpair_complete_pending_admin_request(struct spdk_nvme_qpair *qpair)
 	}
 }
 
+static inline int
+nvme_pcie_qpair_need_event(uint16_t event_idx, uint16_t new_idx, uint16_t old)
+{
+	return (uint16_t)(new_idx - event_idx) <= (uint16_t)(new_idx - old);
+}
+
+static bool
+nvme_pcie_qpair_update_mmio_required(struct spdk_nvme_qpair *qpair, uint16_t value,
+				     volatile uint32_t *shadow_db,
+				     volatile uint32_t *eventidx)
+{
+	uint16_t old;
+
+	if (!shadow_db) {
+		return true;
+	}
+
+	old = *shadow_db;
+	*shadow_db = value;
+
+	if (!nvme_pcie_qpair_need_event(*eventidx, value, old)) {
+		return false;
+	}
+
+	return true;
+}
+
 static void
 nvme_pcie_qpair_submit_tracker(struct spdk_nvme_qpair *qpair, struct nvme_tracker *tr)
 {
@@ -1021,8 +1093,10 @@ nvme_pcie_qpair_submit_tracker(struct spdk_nvme_qpair *qpair, struct nvme_tracke
 	struct nvme_pcie_qpair	*pqpair = nvme_pcie_qpair(qpair);
 	struct nvme_pcie_ctrlr	*pctrlr = nvme_pcie_ctrlr(qpair->ctrlr);
 
-	tr->submit_tick = spdk_get_ticks();
 	tr->timed_out = 0;
+	if (spdk_unlikely(qpair->ctrlr->timeout_cb_fn != NULL)) {
+		tr->submit_tick = spdk_get_ticks();
+	}
 
 	req = tr->req;
 	pqpair->tr[tr->cid].active = true;
@@ -1034,9 +1108,18 @@ nvme_pcie_qpair_submit_tracker(struct spdk_nvme_qpair *qpair, struct nvme_tracke
 		pqpair->sq_tail = 0;
 	}
 
+	if (pqpair->sq_tail == pqpair->sq_head) {
+		SPDK_ERRLOG("sq_tail is passing sq_head!\n");
+	}
+
 	spdk_wmb();
 	g_thread_mmio_ctrlr = pctrlr;
-	spdk_mmio_write_4(pqpair->sq_tdbl, pqpair->sq_tail);
+	if (spdk_likely(nvme_pcie_qpair_update_mmio_required(qpair,
+			pqpair->sq_tail,
+			pqpair->sq_shadow_tdbl,
+			pqpair->sq_eventidx))) {
+		spdk_mmio_write_4(pqpair->sq_tdbl, pqpair->sq_tail);
+	}
 	g_thread_mmio_ctrlr = NULL;
 }
 
@@ -1170,16 +1253,16 @@ nvme_pcie_qpair_destroy(struct spdk_nvme_qpair *qpair)
 		nvme_pcie_admin_qpair_destroy(qpair);
 	}
 	if (pqpair->cmd && !pqpair->sq_in_cmb) {
-		spdk_free(pqpair->cmd);
+		spdk_dma_free(pqpair->cmd);
 	}
 	if (pqpair->cpl) {
-		spdk_free(pqpair->cpl);
+		spdk_dma_free(pqpair->cpl);
 	}
 	if (pqpair->tr) {
-		spdk_free(pqpair->tr);
+		spdk_dma_free(pqpair->tr);
 	}
 
-	spdk_free(pqpair);
+	spdk_dma_free(pqpair);
 
 	return 0;
 }
@@ -1355,6 +1438,8 @@ static int
 _nvme_pcie_ctrlr_create_io_qpair(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_qpair *qpair,
 				 uint16_t qid)
 {
+	struct nvme_pcie_ctrlr	*pctrlr = nvme_pcie_ctrlr(ctrlr);
+	struct nvme_pcie_qpair	*pqpair = nvme_pcie_qpair(qpair);
 	struct nvme_completion_poll_status	status;
 	int					rc;
 
@@ -1395,6 +1480,12 @@ _nvme_pcie_ctrlr_create_io_qpair(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme
 		return -1;
 	}
 
+	if (ctrlr->shadow_doorbell) {
+		pqpair->sq_shadow_tdbl = ctrlr->shadow_doorbell + (2 * qpair->id + 0) * pctrlr->doorbell_stride_u32;
+		pqpair->cq_shadow_hdbl = ctrlr->shadow_doorbell + (2 * qpair->id + 1) * pctrlr->doorbell_stride_u32;
+		pqpair->sq_eventidx = ctrlr->eventidx + (2 * qpair->id + 0) * pctrlr->doorbell_stride_u32;
+		pqpair->cq_eventidx = ctrlr->eventidx + (2 * qpair->id + 1) * pctrlr->doorbell_stride_u32;
+	}
 	nvme_pcie_qpair_reset(qpair);
 
 	return 0;
@@ -1402,7 +1493,7 @@ _nvme_pcie_ctrlr_create_io_qpair(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme
 
 struct spdk_nvme_qpair *
 nvme_pcie_ctrlr_create_io_qpair(struct spdk_nvme_ctrlr *ctrlr, uint16_t qid,
-				enum spdk_nvme_qprio qprio)
+				const struct spdk_nvme_io_qpair_opts *opts)
 {
 	struct nvme_pcie_qpair *pqpair;
 	struct spdk_nvme_qpair *qpair;
@@ -1410,16 +1501,16 @@ nvme_pcie_ctrlr_create_io_qpair(struct spdk_nvme_ctrlr *ctrlr, uint16_t qid,
 
 	assert(ctrlr != NULL);
 
-	pqpair = spdk_zmalloc(sizeof(*pqpair), 64, NULL);
+	pqpair = spdk_dma_zmalloc(sizeof(*pqpair), 64, NULL);
 	if (pqpair == NULL) {
 		return NULL;
 	}
 
-	pqpair->num_entries = ctrlr->opts.io_queue_size;
+	pqpair->num_entries = opts->io_queue_size;
 
 	qpair = &pqpair->qpair;
 
-	rc = nvme_qpair_init(qpair, qid, ctrlr, qprio, ctrlr->opts.io_queue_requests);
+	rc = nvme_qpair_init(qpair, qid, ctrlr, opts->qprio, opts->io_queue_requests);
 	if (rc != 0) {
 		nvme_pcie_qpair_destroy(qpair);
 		return NULL;
@@ -1460,8 +1551,7 @@ nvme_pcie_ctrlr_delete_io_qpair(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_
 		goto free;
 	}
 
-	/* Delete the I/O submission queue and then the completion queue */
-
+	/* Delete the I/O submission queue */
 	status.done = false;
 	rc = nvme_pcie_ctrlr_cmd_delete_io_sq(ctrlr, qpair, nvme_completion_poll_cb, &status);
 	if (rc != 0) {
@@ -1474,6 +1564,15 @@ nvme_pcie_ctrlr_delete_io_qpair(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_
 		return -1;
 	}
 
+	if (qpair->no_deletion_notification_needed == 0) {
+		/* Complete any I/O in the completion queue */
+		nvme_pcie_qpair_process_completions(qpair, 0);
+
+		/* Abort the rest of the I/O */
+		nvme_pcie_qpair_abort_trackers(qpair, 1);
+	}
+
+	/* Delete the completion queue */
 	status.done = false;
 	rc = nvme_pcie_ctrlr_cmd_delete_io_cq(ctrlr, qpair, nvme_completion_poll_cb, &status);
 	if (rc != 0) {
@@ -1503,6 +1602,83 @@ nvme_pcie_fail_request_bad_vtophys(struct spdk_nvme_qpair *qpair, struct nvme_tr
 						1 /* do not retry */, true);
 }
 
+/*
+ * Append PRP list entries to describe a virtually contiguous buffer starting at virt_addr of len bytes.
+ *
+ * *prp_index will be updated to account for the number of PRP entries used.
+ */
+static int
+nvme_pcie_prp_list_append(struct nvme_tracker *tr, uint32_t *prp_index, void *virt_addr, size_t len,
+			  uint32_t page_size)
+{
+	struct spdk_nvme_cmd *cmd = &tr->req->cmd;
+	uintptr_t page_mask = page_size - 1;
+	uint64_t phys_addr;
+	uint32_t i;
+
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "prp_index:%u virt_addr:%p len:%u\n",
+		      *prp_index, virt_addr, (uint32_t)len);
+
+	if (spdk_unlikely(((uintptr_t)virt_addr & 3) != 0)) {
+		SPDK_ERRLOG("virt_addr %p not dword aligned\n", virt_addr);
+		return -EINVAL;
+	}
+
+	i = *prp_index;
+	while (len) {
+		uint32_t seg_len;
+
+		/*
+		 * prp_index 0 is stored in prp1, and the rest are stored in the prp[] array,
+		 * so prp_index == count is valid.
+		 */
+		if (spdk_unlikely(i > SPDK_COUNTOF(tr->u.prp))) {
+			SPDK_ERRLOG("out of PRP entries\n");
+			return -EINVAL;
+		}
+
+		phys_addr = spdk_vtophys(virt_addr);
+		if (spdk_unlikely(phys_addr == SPDK_VTOPHYS_ERROR)) {
+			SPDK_ERRLOG("vtophys(%p) failed\n", virt_addr);
+			return -EINVAL;
+		}
+
+		if (i == 0) {
+			SPDK_DEBUGLOG(SPDK_LOG_NVME, "prp1 = %p\n", (void *)phys_addr);
+			cmd->dptr.prp.prp1 = phys_addr;
+			seg_len = page_size - ((uintptr_t)virt_addr & page_mask);
+		} else {
+			if ((phys_addr & page_mask) != 0) {
+				SPDK_ERRLOG("PRP %u not page aligned (%p)\n", i, virt_addr);
+				return -EINVAL;
+			}
+
+			SPDK_DEBUGLOG(SPDK_LOG_NVME, "prp[%u] = %p\n", i - 1, (void *)phys_addr);
+			tr->u.prp[i - 1] = phys_addr;
+			seg_len = page_size;
+		}
+
+		seg_len = spdk_min(seg_len, len);
+		virt_addr += seg_len;
+		len -= seg_len;
+		i++;
+	}
+
+	cmd->psdt = SPDK_NVME_PSDT_PRP;
+	if (i <= 1) {
+		cmd->dptr.prp.prp2 = 0;
+	} else if (i == 2) {
+		cmd->dptr.prp.prp2 = tr->u.prp[0];
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "prp2 = %p\n", (void *)cmd->dptr.prp.prp2);
+	} else {
+		cmd->dptr.prp.prp2 = tr->prp_sgl_bus_addr;
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "prp2 = %p (PRP list)\n", (void *)cmd->dptr.prp.prp2);
+	}
+
+	*prp_index = i;
+	return 0;
+}
+
 /**
  * Build PRP list describing physically contiguous payload buffer.
  */
@@ -1510,51 +1686,14 @@ static int
 nvme_pcie_qpair_build_contig_request(struct spdk_nvme_qpair *qpair, struct nvme_request *req,
 				     struct nvme_tracker *tr)
 {
-	uint64_t phys_addr;
-	void *seg_addr;
-	uint32_t nseg, cur_nseg, modulo, unaligned;
-	void *md_payload;
-	void *payload = req->payload.u.contig + req->payload_offset;
+	uint32_t prp_index = 0;
+	int rc;
 
-	phys_addr = spdk_vtophys(payload);
-	if (phys_addr == SPDK_VTOPHYS_ERROR) {
+	rc = nvme_pcie_prp_list_append(tr, &prp_index, req->payload.u.contig + req->payload_offset,
+				       req->payload_size, qpair->ctrlr->page_size);
+	if (rc) {
 		nvme_pcie_fail_request_bad_vtophys(qpair, tr);
-		return -1;
-	}
-	nseg = req->payload_size >> spdk_u32log2(PAGE_SIZE);
-	modulo = req->payload_size & (PAGE_SIZE - 1);
-	unaligned = phys_addr & (PAGE_SIZE - 1);
-	if (modulo || unaligned) {
-		nseg += 1 + ((modulo + unaligned - 1) >> spdk_u32log2(PAGE_SIZE));
-	}
-
-	if (req->payload.md) {
-		md_payload = req->payload.md + req->md_offset;
-		tr->req->cmd.mptr = spdk_vtophys(md_payload);
-		if (tr->req->cmd.mptr == SPDK_VTOPHYS_ERROR) {
-			nvme_pcie_fail_request_bad_vtophys(qpair, tr);
-			return -1;
-		}
-	}
-
-	tr->req->cmd.psdt = SPDK_NVME_PSDT_PRP;
-	tr->req->cmd.dptr.prp.prp1 = phys_addr;
-	if (nseg == 2) {
-		seg_addr = payload + PAGE_SIZE - unaligned;
-		tr->req->cmd.dptr.prp.prp2 = spdk_vtophys(seg_addr);
-	} else if (nseg > 2) {
-		cur_nseg = 1;
-		tr->req->cmd.dptr.prp.prp2 = (uint64_t)tr->prp_sgl_bus_addr;
-		while (cur_nseg < nseg) {
-			seg_addr = payload + cur_nseg * PAGE_SIZE - unaligned;
-			phys_addr = spdk_vtophys(seg_addr);
-			if (phys_addr == SPDK_VTOPHYS_ERROR) {
-				nvme_pcie_fail_request_bad_vtophys(qpair, tr);
-				return -1;
-			}
-			tr->u.prp[cur_nseg - 1] = phys_addr;
-			cur_nseg++;
-		}
+		return rc;
 	}
 
 	return 0;
@@ -1584,7 +1723,7 @@ nvme_pcie_qpair_build_hw_sgl_request(struct spdk_nvme_qpair *qpair, struct nvme_
 	req->payload.u.sgl.reset_sgl_fn(req->payload.u.sgl.cb_arg, req->payload_offset);
 
 	sgl = tr->u.sgl;
-	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_SGL;
+	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_CONTIG;
 	req->cmd.dptr.sgl1.unkeyed.subtype = 0;
 
 	remaining_transfer_len = req->payload_size;
@@ -1648,11 +1787,9 @@ nvme_pcie_qpair_build_prps_sgl_request(struct spdk_nvme_qpair *qpair, struct nvm
 {
 	int rc;
 	void *virt_addr;
-	uint64_t phys_addr;
-	uint32_t data_transferred, remaining_transfer_len, length;
-	uint32_t nseg, cur_nseg, total_nseg, last_nseg, modulo, unaligned;
-	uint32_t sge_count = 0;
-	uint64_t prp2 = 0;
+	uint32_t remaining_transfer_len, length;
+	uint32_t prp_index = 0;
+	uint32_t page_size = qpair->ctrlr->page_size;
 
 	/*
 	 * Build scattered payloads.
@@ -1662,9 +1799,6 @@ nvme_pcie_qpair_build_prps_sgl_request(struct spdk_nvme_qpair *qpair, struct nvm
 	req->payload.u.sgl.reset_sgl_fn(req->payload.u.sgl.cb_arg, req->payload_offset);
 
 	remaining_transfer_len = req->payload_size;
-	total_nseg = 0;
-	last_nseg = 0;
-
 	while (remaining_transfer_len > 0) {
 		assert(req->payload.u.sgl.next_sge_fn != NULL);
 		rc = req->payload.u.sgl.next_sge_fn(req->payload.u.sgl.cb_arg, &virt_addr, &length);
@@ -1673,66 +1807,24 @@ nvme_pcie_qpair_build_prps_sgl_request(struct spdk_nvme_qpair *qpair, struct nvm
 			return -1;
 		}
 
-		phys_addr = spdk_vtophys(virt_addr);
-		if (phys_addr == SPDK_VTOPHYS_ERROR) {
-			nvme_pcie_fail_request_bad_vtophys(qpair, tr);
-			return -1;
-		}
+		length = spdk_min(remaining_transfer_len, length);
 
 		/*
 		 * Any incompatible sges should have been handled up in the splitting routine,
 		 *  but assert here as an additional check.
+		 *
+		 * All SGEs except last must end on a page boundary.
 		 */
-		assert((phys_addr & 0x3) == 0); /* Address must be dword aligned. */
-		/* All SGEs except last must end on a page boundary. */
-		assert((length >= remaining_transfer_len) || _is_page_aligned(phys_addr + length));
-		/* All SGe except first must start on a page boundary. */
-		assert((sge_count == 0) || _is_page_aligned(phys_addr));
+		assert((length == remaining_transfer_len) ||
+		       _is_page_aligned((uintptr_t)virt_addr + length, page_size));
 
-		data_transferred = spdk_min(remaining_transfer_len, length);
-
-		nseg = data_transferred >> spdk_u32log2(PAGE_SIZE);
-		modulo = data_transferred & (PAGE_SIZE - 1);
-		unaligned = phys_addr & (PAGE_SIZE - 1);
-		if (modulo || unaligned) {
-			nseg += 1 + ((modulo + unaligned - 1) >> spdk_u32log2(PAGE_SIZE));
+		rc = nvme_pcie_prp_list_append(tr, &prp_index, virt_addr, length, page_size);
+		if (rc) {
+			nvme_pcie_fail_request_bad_vtophys(qpair, tr);
+			return rc;
 		}
 
-		if (total_nseg == 0) {
-			req->cmd.psdt = SPDK_NVME_PSDT_PRP;
-			req->cmd.dptr.prp.prp1 = phys_addr;
-			phys_addr -= unaligned;
-		}
-
-		total_nseg += nseg;
-		sge_count++;
-		remaining_transfer_len -= data_transferred;
-
-		if (total_nseg == 2) {
-			if (sge_count == 1)
-				tr->req->cmd.dptr.prp.prp2 = phys_addr + PAGE_SIZE;
-			else if (sge_count == 2)
-				tr->req->cmd.dptr.prp.prp2 = phys_addr;
-			/* save prp2 value */
-			prp2 = tr->req->cmd.dptr.prp.prp2;
-		} else if (total_nseg > 2) {
-			if (sge_count == 1)
-				cur_nseg = 1;
-			else
-				cur_nseg = 0;
-
-			tr->req->cmd.dptr.prp.prp2 = (uint64_t)tr->prp_sgl_bus_addr;
-			while (cur_nseg < nseg) {
-				if (prp2) {
-					tr->u.prp[0] = prp2;
-					tr->u.prp[last_nseg + 1] = phys_addr + cur_nseg * PAGE_SIZE;
-				} else
-					tr->u.prp[last_nseg] = phys_addr + cur_nseg * PAGE_SIZE;
-
-				last_nseg++;
-				cur_nseg++;
-			}
-		}
+		remaining_transfer_len -= length;
 	}
 
 	return 0;
@@ -1755,6 +1847,7 @@ nvme_pcie_qpair_submit_request(struct spdk_nvme_qpair *qpair, struct nvme_reques
 {
 	struct nvme_tracker	*tr;
 	int			rc = 0;
+	void			*md_payload;
 	struct spdk_nvme_ctrlr	*ctrlr = qpair->ctrlr;
 	struct nvme_pcie_qpair	*pqpair = nvme_pcie_qpair(qpair);
 
@@ -1784,6 +1877,16 @@ nvme_pcie_qpair_submit_request(struct spdk_nvme_qpair *qpair, struct nvme_reques
 	TAILQ_INSERT_TAIL(&pqpair->outstanding_tr, tr, tq_list);
 	tr->req = req;
 	req->cmd.cid = tr->cid;
+
+	if (req->payload_size && req->payload.md) {
+		md_payload = req->payload.md + req->md_offset;
+		tr->req->cmd.mptr = spdk_vtophys(md_payload);
+		if (tr->req->cmd.mptr == SPDK_VTOPHYS_ERROR) {
+			nvme_pcie_fail_request_bad_vtophys(qpair, tr);
+			rc = -EINVAL;
+			goto exit;
+		}
+	}
 
 	if (req->payload_size == 0) {
 		/* Null payload - leave PRP fields zeroed */
@@ -1865,7 +1968,7 @@ nvme_pcie_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 	uint32_t		 num_completions = 0;
 	struct spdk_nvme_ctrlr	*ctrlr = qpair->ctrlr;
 
-	if (!nvme_pcie_qpair_check_enabled(qpair)) {
+	if (spdk_unlikely(!nvme_pcie_qpair_check_enabled(qpair))) {
 		/*
 		 * qpair is not enabled, likely because a controller reset is
 		 *  is in progress.  Ignore the interrupt - any I/O that was
@@ -1875,27 +1978,36 @@ nvme_pcie_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 		return 0;
 	}
 
-	if (nvme_qpair_is_admin_queue(qpair)) {
+	if (spdk_unlikely(nvme_qpair_is_admin_queue(qpair))) {
 		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
 	}
 
-	if (max_completions == 0 || (max_completions > (pqpair->num_entries - 1U))) {
-
+	if (max_completions == 0 || max_completions > pqpair->max_completions_cap) {
 		/*
-		 * max_completions == 0 means unlimited, but complete at most one
-		 * queue depth batch of I/O at a time so that the completion
+		 * max_completions == 0 means unlimited, but complete at most
+		 * max_completions_cap batch of I/O at a time so that the completion
 		 * queue doorbells don't wrap around.
 		 */
-		max_completions = pqpair->num_entries - 1;
+		max_completions = pqpair->max_completions_cap;
 	}
 
 	while (1) {
 		cpl = &pqpair->cpl[pqpair->cq_head];
 
-		if (cpl->status.p != pqpair->phase)
+		if (cpl->status.p != pqpair->phase) {
 			break;
+		}
+#ifdef __PPC64__
+		/*
+		 * This memory barrier prevents reordering of:
+		 * - load after store from/to tr
+		 * - load after load cpl phase and cpl cid
+		 */
+		spdk_mb();
+#endif
 
 		tr = &pqpair->tr[cpl->cid];
+		pqpair->sq_head = cpl->sqhd;
 
 		if (tr->active) {
 			nvme_pcie_qpair_complete_tracker(qpair, tr, cpl, true);
@@ -1905,7 +2017,7 @@ nvme_pcie_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 			assert(0);
 		}
 
-		if (++pqpair->cq_head == pqpair->num_entries) {
+		if (spdk_unlikely(++pqpair->cq_head == pqpair->num_entries)) {
 			pqpair->cq_head = 0;
 			pqpair->phase = !pqpair->phase;
 		}
@@ -1917,21 +2029,24 @@ nvme_pcie_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 
 	if (num_completions > 0) {
 		g_thread_mmio_ctrlr = pctrlr;
-		spdk_mmio_write_4(pqpair->cq_hdbl, pqpair->cq_head);
+		if (spdk_likely(nvme_pcie_qpair_update_mmio_required(qpair, pqpair->cq_head,
+				pqpair->cq_shadow_hdbl,
+				pqpair->cq_eventidx))) {
+			spdk_mmio_write_4(pqpair->cq_hdbl, pqpair->cq_head);
+		}
 		g_thread_mmio_ctrlr = NULL;
 	}
 
-	if (qpair->ctrlr->state == NVME_CTRLR_STATE_READY) {
-		if (qpair->ctrlr->timeout_cb_fn) {
-			/*
-			 * User registered for timeout callback
-			 */
-			nvme_pcie_qpair_check_timeout(qpair);
-		}
+	if (spdk_unlikely(qpair->ctrlr->timeout_cb_fn != NULL) &&
+	    qpair->ctrlr->state == NVME_CTRLR_STATE_READY) {
+		/*
+		 * User registered for timeout callback
+		 */
+		nvme_pcie_qpair_check_timeout(qpair);
 	}
 
 	/* Before returning, complete any pending admin request. */
-	if (nvme_qpair_is_admin_queue(qpair)) {
+	if (spdk_unlikely(nvme_qpair_is_admin_queue(qpair))) {
 		nvme_pcie_qpair_complete_pending_admin_request(qpair);
 
 		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);

@@ -1,7 +1,6 @@
 libceph-common.so.0 librados2 #MINVER#
  (regex|c++)"^_.*" 12.0.3
  (regex)"^ceph_ver__[0-9a-f]{40}@Base$" 12.0.3
- CEPH_CONF_FILE_DEFAULT@Base 12.0.3
  MDS_GID_NONE@Base 12.0.3
  MDS_RANK_NONE@Base 12.0.3
  XXH32@Base 12.0.3
@@ -132,10 +131,6 @@ libceph-common.so.0 librados2 #MINVER#
  current_maxid@Base 12.0.3
  decode_utf8@Base 12.0.3
  encode_utf8@Base 12.0.3
- escape_json_attr@Base 12.0.3
- escape_json_attr_len@Base 12.0.3
- escape_xml_attr@Base 12.0.3
- escape_xml_attr_len@Base 12.0.3
  g_ceph_context@Base 12.0.3
  g_code_env@Base 12.0.3
  g_conf@Base 12.0.3
@@ -175,6 +170,7 @@ libceph-common.so.0 librados2 #MINVER#
  sctp_crc_tableil8_o88@Base 12.0.3
  set_legacy_crush_map@Base 12.0.3
  set_optimal_crush_map@Base 12.0.3
+ t_os@Base 13.2.0
 librados.so.2 librados2 #MINVER#
  (regex|c++)"^_.*" 0.87
  rados_aio_append@Base 0.72.2
@@ -247,6 +243,7 @@ librados.so.2 librados2 #MINVER#
  rados_exec@Base 0.72.2
  rados_get_instance_id@Base 0.72.2
  rados_get_last_version@Base 0.72.2
+ rados_get_min_compatible_client@Base 13.2.0
  rados_getxattr@Base 0.72.2
  rados_getxattrs@Base 0.72.2
  rados_getxattrs_end@Base 0.72.2
@@ -312,6 +309,7 @@ librados.so.2 librados2 #MINVER#
  rados_objects_list_open@Base 0.72.2
  rados_objects_list_seek@Base 0.79
  rados_omap_get_end@Base 0.79
+ rados_omap_get_next2@Base 13.2.0
  rados_omap_get_next@Base 0.79
  rados_osd_command@Base 0.72.2
  rados_pg_command@Base 0.72.2
@@ -334,11 +332,13 @@ librados.so.2 librados2 #MINVER#
  rados_read_op_exec@Base 0.79
  rados_read_op_exec_user_buf@Base 0.79
  rados_read_op_getxattrs@Base 0.79
+ rados_read_op_omap_cmp2@Base 13.2.0
  rados_read_op_omap_cmp@Base 0.79
  rados_read_op_omap_get_keys2@Base 12.0.3
  rados_read_op_omap_get_keys@Base 0.79
  rados_read_op_omap_get_vals2@Base 12.0.3
  rados_read_op_omap_get_vals@Base 0.79
+ rados_read_op_omap_get_vals_by_keys2@Base 13.2.0
  rados_read_op_omap_get_vals_by_keys@Base 0.79
  rados_read_op_operate@Base 0.79
  rados_read_op_read@Base 0.79
@@ -353,6 +353,7 @@ librados.so.2 librados2 #MINVER#
  rados_service_update_status@Base 12.1.4
  rados_set_alloc_hint2@Base 12.0.3
  rados_set_alloc_hint@Base 0.79
+ rados_set_osdmap_full_try@Base 13.2.0
  rados_setxattr@Base 0.72.2
  rados_shutdown@Base 0.72.2
  rados_stat@Base 0.72.2
@@ -362,6 +363,7 @@ librados.so.2 librados2 #MINVER#
  rados_tmap_update@Base 0.72.2
  rados_trunc@Base 0.72.2
  rados_unlock@Base 0.72.2
+ rados_unset_osdmap_full_try@Base 13.2.0
  rados_unwatch2@Base 0.93
  rados_unwatch@Base 0.72.2
  rados_version@Base 0.72.2
@@ -381,8 +383,11 @@ librados.so.2 librados2 #MINVER#
  rados_write_op_create@Base 0.79
  rados_write_op_exec@Base 0.79
  rados_write_op_omap_clear@Base 0.79
+ rados_write_op_omap_cmp2@Base 13.2.0
  rados_write_op_omap_cmp@Base 0.79
+ rados_write_op_omap_rm_keys2@Base 13.2.0
  rados_write_op_omap_rm_keys@Base 0.79
+ rados_write_op_omap_set2@Base 13.2.0
  rados_write_op_omap_set@Base 0.79
  rados_write_op_operate2@Base 10.1.0
  rados_write_op_operate@Base 0.79

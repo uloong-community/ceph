@@ -1,3 +1,19 @@
+ceph (13.2.0-0ubuntu1) cosmic; urgency=medium
+
+  * New upstream release.
+  * Sync with changes in upstream packaging:
+    - d/*.install,rules: Use generated systemd unit files for install
+    - d/ceph-test.install: Drop binaries removed upstream.
+  * d/p/*: Refresh and drop as needed.
+  * d/*.symbols: Refresh for new release.
+  * d/rules,calc-max-parallel.sh: Automatically calculate the maximum
+    number of parallel compilation units based on total memory.
+  * d/control: Drop support for 32 bit architectures.
+  * d/control: Update Vcs-* fields for Ubuntu.
+  * d/control: Drop min python version field.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 24 Jul 2018 11:01:39 +0100
+
 ceph (12.2.4-0ubuntu1.1) bionic; urgency=medium
 
   * d/p/update-java-source-target-flags.patch: Use --release instead

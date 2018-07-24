@@ -31,15 +31,7 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdbool.h>
-#include <unistd.h>
-
-#include <rte_config.h>
-#include <rte_ring.h>
-#include <rte_lcore.h>
+#include "spdk/stdinc.h"
 
 #include "spdk/env.h"
 #include "spdk/event.h"
@@ -48,51 +40,73 @@
 
 static uint64_t g_tsc_rate;
 static uint64_t g_tsc_us_rate;
+static uint64_t g_tsc_end;
 
 static int g_time_in_sec;
 
-static __thread uint64_t __call_count = 0;
-static uint64_t call_count[RTE_MAX_LCORE];
+static uint64_t *call_count;
+
+static bool g_app_stopped = false;
 
 static void
 submit_new_event(void *arg1, void *arg2)
 {
 	struct spdk_event *event;
-	static __thread uint32_t next_lcore = RTE_MAX_LCORE;
+	static __thread uint32_t next_lcore = UINT32_MAX;
 
-	if (next_lcore == RTE_MAX_LCORE) {
-		next_lcore = rte_get_next_lcore(rte_lcore_id(), 0, 1);
+	if (spdk_get_ticks() > g_tsc_end) {
+		if (__sync_bool_compare_and_swap(&g_app_stopped, false, true)) {
+			spdk_app_stop(0);
+		}
+		return;
 	}
 
-	++__call_count;
+	if (next_lcore == UINT32_MAX) {
+		next_lcore = spdk_env_get_next_core(spdk_env_get_current_core());
+		if (next_lcore == UINT32_MAX) {
+			next_lcore = spdk_env_get_first_core();
+		}
+	}
+
+	call_count[next_lcore]++;
 	event = spdk_event_allocate(next_lcore, submit_new_event, NULL, NULL);
 	spdk_event_call(event);
 }
 
-static int
-event_work_fn(void *arg)
+static void
+event_work_fn(void *arg1, void *arg2)
 {
-	uint64_t tsc_end;
-
-	tsc_end = spdk_get_ticks() + g_time_in_sec * g_tsc_rate;
 
 	submit_new_event(NULL, NULL);
 	submit_new_event(NULL, NULL);
 	submit_new_event(NULL, NULL);
 	submit_new_event(NULL, NULL);
+}
 
-	while (1) {
+static void
+event_perf_start(void *arg1, void *arg2)
+{
+	uint32_t i;
 
-		spdk_event_queue_run_batch(rte_lcore_id());
-
-		if (spdk_get_ticks() > tsc_end) {
-			break;
-		}
+	call_count = calloc(spdk_env_get_last_core() + 1, sizeof(*call_count));
+	if (call_count == NULL) {
+		fprintf(stderr, "call_count allocation failed\n");
+		spdk_app_stop(1);
+		return;
 	}
 
-	call_count[rte_lcore_id()] = __call_count;
+	g_tsc_rate = spdk_get_ticks_hz();
+	g_tsc_us_rate = g_tsc_rate / (1000 * 1000);
+	g_tsc_end = spdk_get_ticks() + g_time_in_sec * g_tsc_rate;
 
-	return 0;
+	printf("Running I/O for %d seconds...", g_time_in_sec);
+	fflush(stdout);
+
+	SPDK_ENV_FOREACH_CORE(i) {
+		spdk_event_call(spdk_event_allocate(i, event_work_fn,
+						    NULL, NULL));
+	}
+
 }
 
 static void
@@ -109,22 +123,25 @@ performance_dump(int io_time)
 {
 	uint32_t i;
 
+	if (call_count == NULL) {
+		return;
+	}
+
 	printf("\n");
 	SPDK_ENV_FOREACH_CORE(i) {
 		printf("lcore %2d: %8ju\n", i, call_count[i] / g_time_in_sec);
 	}
 
 	fflush(stdout);
+	free(call_count);
 }
 
 int
 main(int argc, char **argv)
 {
-	struct spdk_app_opts opts;
+	struct spdk_app_opts opts = {};
 	int op;
-	uint32_t i, current_core;
 
-	spdk_app_opts_init(&opts);
 	opts.name = "event_perf";
 
 	g_time_in_sec = 0;
@@ -148,29 +165,12 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	optind = 1;  /*reset the optind */
-
-	spdk_app_init(&opts);
-
-	g_tsc_rate = spdk_get_ticks_hz();
-	g_tsc_us_rate = g_tsc_rate / (1000 * 1000);
-
 	printf("Running I/O for %d seconds...", g_time_in_sec);
 	fflush(stdout);
 
-	/* call event_work_fn on each slave lcore */
-	current_core = spdk_env_get_current_core();
-	SPDK_ENV_FOREACH_CORE(i) {
-		if (i != current_core) {
-			rte_eal_remote_launch(event_work_fn, NULL, i);
-		}
-	}
+	spdk_app_start(&opts, event_perf_start, NULL, NULL);
 
-	/* call event_work_fn on lcore0 */
-	event_work_fn(NULL);
-
-	rte_eal_mp_wait_lcore();
-
+	spdk_app_fini();
 	performance_dump(g_time_in_sec);
 
 	printf("done.\n");

@@ -31,10 +31,7 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "spdk/stdinc.h"
 
 #include "spdk/env.h"
 
@@ -48,8 +45,9 @@ vtophys_negative_test(void)
 
 	for (i = 0; i < 31; i++) {
 		p = malloc(size);
-		if (p == NULL)
+		if (p == NULL) {
 			continue;
+		}
 
 		if (spdk_vtophys(p) != SPDK_VTOPHYS_ERROR) {
 			rc = -1;
@@ -69,10 +67,11 @@ vtophys_negative_test(void)
 		printf("Err: kernel-mode address incorrectly allowed\n");
 	}
 
-	if (!rc)
+	if (!rc) {
 		printf("vtophys_negative_test passed\n");
-	else
+	} else {
 		printf("vtophys_negative_test failed\n");
+	}
 
 	return rc;
 }
@@ -86,30 +85,32 @@ vtophys_positive_test(void)
 	int rc = 0;
 
 	for (i = 0; i < 31; i++) {
-		p = spdk_zmalloc(size, 512, NULL);
-		if (p == NULL)
+		p = spdk_dma_zmalloc(size, 512, NULL);
+		if (p == NULL) {
 			continue;
+		}
 
 		if (spdk_vtophys(p) == SPDK_VTOPHYS_ERROR) {
 			rc = -1;
 			printf("Err: VA=%p is not mapped to a huge_page,\n", p);
-			spdk_free(p);
+			spdk_dma_free(p);
 			break;
 		}
 
-		spdk_free(p);
+		spdk_dma_free(p);
 		size = size << 1;
 	}
 
-	if (!rc)
+	if (!rc) {
 		printf("vtophys_positive_test passed\n");
-	else
+	} else {
 		printf("vtophys_positive_test failed\n");
+	}
 
 	return rc;
 }
 
-static void
+static int
 test_map_notify(void *cb_ctx, struct spdk_mem_map *map,
 		enum spdk_mem_map_notify_action action,
 		void *vaddr, size_t size)
@@ -126,6 +127,7 @@ test_map_notify(void *cb_ctx, struct spdk_mem_map *map,
 	}
 
 	printf("%s: %s %p-%p (%zu bytes)\n", __func__, action_str, vaddr, vaddr + size - 1, size);
+	return 0;
 }
 
 static int
@@ -153,15 +155,20 @@ main(int argc, char **argv)
 	spdk_env_opts_init(&opts);
 	opts.name = "vtophys";
 	opts.core_mask = "0x1";
-	spdk_env_init(&opts);
+	if (spdk_env_init(&opts) < 0) {
+		printf("Err: Unable to initialize SPDK env\n");
+		return 1;
+	}
 
 	rc = vtophys_negative_test();
-	if (rc < 0)
+	if (rc < 0) {
 		return rc;
+	}
 
 	rc = vtophys_positive_test();
-	if (rc < 0)
+	if (rc < 0) {
 		return rc;
+	}
 
 	rc = mem_map_test();
 	return rc;
