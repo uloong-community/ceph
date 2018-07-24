@@ -35,17 +35,11 @@
  * NVMe over RDMA transport
  */
 
-#include <arpa/inet.h>
-#include <fcntl.h>
+#include "spdk/stdinc.h"
+
 #include <infiniband/verbs.h>
 #include <rdma/rdma_cma.h>
 #include <rdma/rdma_verbs.h>
-#include <unistd.h>
-#include <stdint.h>
-#include <sys/types.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <netdb.h>
 
 #include "spdk/assert.h"
 #include "spdk/log.h"
@@ -55,14 +49,12 @@
 #include "spdk/nvme.h"
 #include "spdk/nvmf_spec.h"
 #include "spdk/string.h"
+#include "spdk/endian.h"
 
 #include "nvme_internal.h"
 
 #define NVME_RDMA_TIME_OUT_IN_MS 2000
 #define NVME_RDMA_RW_BUFFER_SIZE 131072
-#define NVME_HOST_ID_DEFAULT "12345679890"
-
-#define NVME_HOST_MAX_ENTRIES_PER_QUEUE (128)
 
 /*
 NVME RDMA qpair Resouce Defaults
@@ -127,6 +119,25 @@ struct spdk_nvme_rdma_req {
 	STAILQ_ENTRY(spdk_nvme_rdma_req)	link;
 };
 
+static const char *rdma_cm_event_str[] = {
+	"RDMA_CM_EVENT_ADDR_RESOLVED",
+	"RDMA_CM_EVENT_ADDR_ERROR",
+	"RDMA_CM_EVENT_ROUTE_RESOLVED",
+	"RDMA_CM_EVENT_ROUTE_ERROR",
+	"RDMA_CM_EVENT_CONNECT_REQUEST",
+	"RDMA_CM_EVENT_CONNECT_RESPONSE",
+	"RDMA_CM_EVENT_CONNECT_ERROR",
+	"RDMA_CM_EVENT_UNREACHABLE",
+	"RDMA_CM_EVENT_REJECTED",
+	"RDMA_CM_EVENT_ESTABLISHED",
+	"RDMA_CM_EVENT_DISCONNECTED",
+	"RDMA_CM_EVENT_DEVICE_REMOVAL",
+	"RDMA_CM_EVENT_MULTICAST_JOIN",
+	"RDMA_CM_EVENT_MULTICAST_ERROR",
+	"RDMA_CM_EVENT_ADDR_CHANGE",
+	"RDMA_CM_EVENT_TIMEWAIT_EXIT"
+};
+
 static int nvme_rdma_qpair_destroy(struct spdk_nvme_qpair *qpair);
 
 static inline struct nvme_rdma_qpair *
@@ -170,6 +181,16 @@ nvme_rdma_req_complete(struct nvme_request *req,
 	nvme_free_request(req);
 }
 
+static const char *
+nvme_rdma_cm_event_str_get(uint32_t event)
+{
+	if (event < SPDK_COUNTOF(rdma_cm_event_str)) {
+		return rdma_cm_event_str[event];
+	} else {
+		return "Undefined";
+	}
+}
+
 static struct rdma_cm_event *
 nvme_rdma_get_event(struct rdma_event_channel *channel,
 		    enum rdma_cm_event_type evt)
@@ -180,13 +201,14 @@ nvme_rdma_get_event(struct rdma_event_channel *channel,
 	rc = rdma_get_cm_event(channel, &event);
 	if (rc < 0) {
 		SPDK_ERRLOG("Failed to get event from CM event channel. Error %d (%s)\n",
-			    errno, strerror(errno));
+			    errno, spdk_strerror(errno));
 		return NULL;
 	}
 
 	if (event->event != evt) {
-		SPDK_ERRLOG("Received event %d from CM event channel, but expected event %d\n",
-			    event->event, evt);
+		SPDK_ERRLOG("Received event: %d(%s) from CM event channel, but expected event: (%s)\n",
+			    event->event, nvme_rdma_cm_event_str_get(event->event),
+			    nvme_rdma_cm_event_str_get(evt));
 		rdma_ack_cm_event(event);
 		return NULL;
 	}
@@ -202,8 +224,7 @@ nvme_rdma_qpair_init(struct nvme_rdma_qpair *rqpair)
 
 	rqpair->cq = ibv_create_cq(rqpair->cm_id->verbs, rqpair->num_entries * 2, rqpair, NULL, 0);
 	if (!rqpair->cq) {
-		SPDK_ERRLOG("Unable to create completion queue\n");
-		SPDK_ERRLOG("Errno %d: %s\n", errno, strerror(errno));
+		SPDK_ERRLOG("Unable to create completion queue: errno %d: %s\n", errno, spdk_strerror(errno));
 		return -1;
 	}
 
@@ -229,7 +250,7 @@ nvme_rdma_qpair_init(struct nvme_rdma_qpair *rqpair)
 
 #define nvme_rdma_trace_ibv_sge(sg_list) \
 	if (sg_list) { \
-		SPDK_TRACELOG(SPDK_TRACE_DEBUG, "local addr %p length 0x%x lkey 0x%x\n", \
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "local addr %p length 0x%x lkey 0x%x\n", \
 			      (void *)(sg_list)->addr, (sg_list)->length, (sg_list)->lkey); \
 	}
 
@@ -433,13 +454,14 @@ nvme_rdma_recv(struct nvme_rdma_qpair *rqpair, uint64_t rsp_idx)
 
 static int
 nvme_rdma_resolve_addr(struct nvme_rdma_qpair *rqpair,
-		       struct sockaddr_storage *sin,
+		       struct sockaddr *src_addr,
+		       struct sockaddr *dst_addr,
 		       struct rdma_event_channel *cm_channel)
 {
 	int ret;
 	struct rdma_cm_event *event;
 
-	ret = rdma_resolve_addr(rqpair->cm_id, NULL, (struct sockaddr *) sin,
+	ret = rdma_resolve_addr(rqpair->cm_id, src_addr, dst_addr,
 				NVME_RDMA_TIME_OUT_IN_MS);
 	if (ret) {
 		SPDK_ERRLOG("rdma_resolve_addr, %d\n", errno);
@@ -503,6 +525,7 @@ nvme_rdma_connect(struct nvme_rdma_qpair *rqpair)
 
 	param.private_data = &request_data;
 	param.private_data_len = sizeof(request_data);
+	param.retry_count = 7;
 
 	ret = rdma_connect(rqpair->cm_id, &param);
 	if (ret) {
@@ -523,7 +546,7 @@ nvme_rdma_connect(struct nvme_rdma_qpair *rqpair)
 		return -1;
 	}
 
-	SPDK_TRACELOG(SPDK_TRACE_NVME, "Requested queue depth %d. Actually got queue depth %d.\n",
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "Requested queue depth %d. Actually got queue depth %d.\n",
 		      rqpair->num_entries, accept_data->crqsize);
 
 	rqpair->num_entries = spdk_min(rqpair->num_entries, accept_data->crqsize);
@@ -547,7 +570,7 @@ nvme_rdma_parse_addr(struct sockaddr_storage *sa, int family, const char *addr, 
 
 	ret = getaddrinfo(addr, service, &hints, &res);
 	if (ret) {
-		SPDK_ERRLOG("getaddrinfo failed - invalid hostname or IP address\n");
+		SPDK_ERRLOG("getaddrinfo failed: %s (%d)\n", gai_strerror(ret), ret);
 		return ret;
 	}
 
@@ -580,7 +603,7 @@ nvme_rdma_qpair_fabric_connect(struct nvme_rdma_qpair *rqpair)
 
 	rctrlr = nvme_rdma_ctrlr(ctrlr);
 
-	nvmf_data = spdk_zmalloc(sizeof(*nvmf_data), 0, NULL);
+	nvmf_data = spdk_dma_zmalloc(sizeof(*nvmf_data), 0, NULL);
 	if (!nvmf_data) {
 		SPDK_ERRLOG("nvmf_data allocation error\n");
 		rc = -1;
@@ -602,8 +625,9 @@ nvme_rdma_qpair_fabric_connect(struct nvme_rdma_qpair *rqpair)
 		nvmf_data->cntlid = rctrlr->cntlid;
 	}
 
-	strncpy((char *)&nvmf_data->hostid, (char *)NVME_HOST_ID_DEFAULT,
-		strlen((char *)NVME_HOST_ID_DEFAULT));
+	SPDK_STATIC_ASSERT(sizeof(nvmf_data->hostid) == sizeof(ctrlr->opts.extended_host_id),
+			   "host ID size mismatch");
+	memcpy(nvmf_data->hostid, ctrlr->opts.extended_host_id, sizeof(nvmf_data->hostid));
 	strncpy((char *)nvmf_data->hostnqn, ctrlr->opts.hostnqn, sizeof(nvmf_data->hostnqn));
 	strncpy((char *)nvmf_data->subnqn, ctrlr->trid.subnqn, sizeof(nvmf_data->subnqn));
 
@@ -626,20 +650,23 @@ nvme_rdma_qpair_fabric_connect(struct nvme_rdma_qpair *rqpair)
 		return -1;
 	}
 
-	rsp = (struct spdk_nvmf_fabric_connect_rsp *)&status.cpl;
-	rctrlr->cntlid = rsp->status_code_specific.success.cntlid;
+	if (nvme_qpair_is_admin_queue(&rqpair->qpair)) {
+		rsp = (struct spdk_nvmf_fabric_connect_rsp *)&status.cpl;
+		rctrlr->cntlid = rsp->status_code_specific.success.cntlid;
+	}
 ret:
-	spdk_free(nvmf_data);
+	spdk_dma_free(nvmf_data);
 	return rc;
 }
 
-static void
+static int
 nvme_rdma_mr_map_notify(void *cb_ctx, struct spdk_mem_map *map,
 			enum spdk_mem_map_notify_action action,
 			void *vaddr, size_t size)
 {
 	struct ibv_pd *pd = cb_ctx;
 	struct ibv_mr *mr;
+	int rc;
 
 	switch (action) {
 	case SPDK_MEM_MAP_NOTIFY_REGISTER:
@@ -649,18 +676,23 @@ nvme_rdma_mr_map_notify(void *cb_ctx, struct spdk_mem_map *map,
 				IBV_ACCESS_REMOTE_WRITE);
 		if (mr == NULL) {
 			SPDK_ERRLOG("ibv_reg_mr() failed\n");
+			return -EFAULT;
 		} else {
-			spdk_mem_map_set_translation(map, (uint64_t)vaddr, size, (uint64_t)mr);
+			rc = spdk_mem_map_set_translation(map, (uint64_t)vaddr, size, (uint64_t)mr);
 		}
 		break;
 	case SPDK_MEM_MAP_NOTIFY_UNREGISTER:
 		mr = (struct ibv_mr *)spdk_mem_map_translate(map, (uint64_t)vaddr);
-		spdk_mem_map_clear_translation(map, (uint64_t)vaddr, size);
+		rc = spdk_mem_map_clear_translation(map, (uint64_t)vaddr, size);
 		if (mr) {
 			ibv_dereg_mr(mr);
 		}
 		break;
+	default:
+		SPDK_UNREACHABLE();
 	}
+
+	return rc;
 }
 
 
@@ -692,7 +724,9 @@ nvme_rdma_unregister_mem(struct nvme_rdma_qpair *rqpair)
 static int
 nvme_rdma_qpair_connect(struct nvme_rdma_qpair *rqpair)
 {
-	struct sockaddr_storage  sin;
+	struct sockaddr_storage dst_addr;
+	struct sockaddr_storage src_addr;
+	bool src_addr_specified;
 	int rc;
 	struct spdk_nvme_ctrlr *ctrlr;
 	int family;
@@ -717,15 +751,27 @@ nvme_rdma_qpair_connect(struct nvme_rdma_qpair *rqpair)
 		return -1;
 	}
 
-	SPDK_TRACELOG(SPDK_TRACE_NVME, "adrfam %d ai_family %d\n", ctrlr->trid.adrfam, family);
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "adrfam %d ai_family %d\n", ctrlr->trid.adrfam, family);
 
-	memset(&sin, 0, sizeof(struct sockaddr_storage));
+	memset(&dst_addr, 0, sizeof(dst_addr));
 
-	SPDK_TRACELOG(SPDK_TRACE_DEBUG, "trsvcid is %s\n", ctrlr->trid.trsvcid);
-	rc = nvme_rdma_parse_addr(&sin, family, ctrlr->trid.traddr, ctrlr->trid.trsvcid);
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "trsvcid is %s\n", ctrlr->trid.trsvcid);
+	rc = nvme_rdma_parse_addr(&dst_addr, family, ctrlr->trid.traddr, ctrlr->trid.trsvcid);
 	if (rc != 0) {
-		SPDK_ERRLOG("nvme_rdma_parse_addr() failed\n");
+		SPDK_ERRLOG("dst_addr nvme_rdma_parse_addr() failed\n");
 		return -1;
+	}
+
+	if (ctrlr->opts.src_addr[0] || ctrlr->opts.src_svcid[0]) {
+		memset(&src_addr, 0, sizeof(src_addr));
+		rc = nvme_rdma_parse_addr(&src_addr, family, ctrlr->opts.src_addr, ctrlr->opts.src_svcid);
+		if (rc != 0) {
+			SPDK_ERRLOG("src_addr nvme_rdma_parse_addr() failed\n");
+			return -1;
+		}
+		src_addr_specified = true;
+	} else {
+		src_addr_specified = false;
 	}
 
 	rc = rdma_create_id(rqpair->cm_channel, &rqpair->cm_id, rqpair, RDMA_PS_TCP);
@@ -734,7 +780,9 @@ nvme_rdma_qpair_connect(struct nvme_rdma_qpair *rqpair)
 		return -1;
 	}
 
-	rc = nvme_rdma_resolve_addr(rqpair, &sin, rqpair->cm_channel);
+	rc = nvme_rdma_resolve_addr(rqpair,
+				    src_addr_specified ? (struct sockaddr *)&src_addr : NULL,
+				    (struct sockaddr *)&dst_addr, rqpair->cm_channel);
 	if (rc < 0) {
 		SPDK_ERRLOG("nvme_rdma_resolve_addr() failed\n");
 		return -1;
@@ -753,20 +801,20 @@ nvme_rdma_qpair_connect(struct nvme_rdma_qpair *rqpair)
 	}
 
 	rc = nvme_rdma_alloc_reqs(rqpair);
-	SPDK_TRACELOG(SPDK_TRACE_DEBUG, "rc =%d\n", rc);
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "rc =%d\n", rc);
 	if (rc) {
 		SPDK_ERRLOG("Unable to allocate rqpair  RDMA requests\n");
 		return -1;
 	}
-	SPDK_TRACELOG(SPDK_TRACE_DEBUG, "RDMA requests allocated\n");
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "RDMA requests allocated\n");
 
 	rc = nvme_rdma_alloc_rsps(rqpair);
-	SPDK_TRACELOG(SPDK_TRACE_DEBUG, "rc =%d\n", rc);
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "rc =%d\n", rc);
 	if (rc < 0) {
 		SPDK_ERRLOG("Unable to allocate rqpair RDMA responses\n");
 		return -1;
 	}
-	SPDK_TRACELOG(SPDK_TRACE_DEBUG, "RDMA responses allocated\n");
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "RDMA responses allocated\n");
 
 	rc = nvme_rdma_register_mem(rqpair);
 	if (rc < 0) {
@@ -791,7 +839,7 @@ nvme_rdma_build_null_request(struct nvme_request *req)
 {
 	struct spdk_nvme_sgl_descriptor *nvme_sgl;
 
-	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_SGL;
+	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_CONTIG;
 
 	nvme_sgl = &req->cmd.dptr.sgl1;
 	nvme_sgl->keyed.type = SPDK_NVME_SGL_TYPE_KEYED_DATA_BLOCK;
@@ -820,7 +868,7 @@ nvme_rdma_build_contig_request(struct nvme_rdma_qpair *rqpair, struct nvme_reque
 		return -1;
 	}
 
-	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_SGL;
+	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_CONTIG;
 	req->cmd.dptr.sgl1.keyed.type = SPDK_NVME_SGL_TYPE_KEYED_DATA_BLOCK;
 	req->cmd.dptr.sgl1.keyed.subtype = SPDK_NVME_SGL_SUBTYPE_ADDRESS;
 	req->cmd.dptr.sgl1.keyed.length = req->payload_size;
@@ -853,7 +901,7 @@ nvme_rdma_build_sgl_request(struct nvme_rdma_qpair *rqpair, struct nvme_request 
 		return -1;
 	}
 
-	if (length != req->payload_size) {
+	if (length < req->payload_size) {
 		SPDK_ERRLOG("multi-element SGL currently not supported for RDMA\n");
 		return -1;
 	}
@@ -863,10 +911,10 @@ nvme_rdma_build_sgl_request(struct nvme_rdma_qpair *rqpair, struct nvme_request 
 		return -1;
 	}
 
-	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_SGL;
+	req->cmd.psdt = SPDK_NVME_PSDT_SGL_MPTR_CONTIG;
 	req->cmd.dptr.sgl1.keyed.type = SPDK_NVME_SGL_TYPE_KEYED_DATA_BLOCK;
 	req->cmd.dptr.sgl1.keyed.subtype = SPDK_NVME_SGL_SUBTYPE_ADDRESS;
-	req->cmd.dptr.sgl1.keyed.length = length;
+	req->cmd.dptr.sgl1.keyed.length = req->payload_size;
 	req->cmd.dptr.sgl1.keyed.key = mr->rkey;
 	req->cmd.dptr.sgl1.address = (uint64_t)virt_addr;
 
@@ -1049,10 +1097,10 @@ nvme_rdma_qpair_destroy(struct spdk_nvme_qpair *qpair)
 
 struct spdk_nvme_qpair *
 nvme_rdma_ctrlr_create_io_qpair(struct spdk_nvme_ctrlr *ctrlr, uint16_t qid,
-				enum spdk_nvme_qprio qprio)
+				const struct spdk_nvme_io_qpair_opts *opts)
 {
-	return nvme_rdma_ctrlr_create_qpair(ctrlr, qid, ctrlr->opts.io_queue_size, qprio,
-					    ctrlr->opts.io_queue_requests);
+	return nvme_rdma_ctrlr_create_qpair(ctrlr, qid, opts->io_queue_size, opts->qprio,
+					    opts->io_queue_requests);
 }
 
 int
@@ -1064,13 +1112,13 @@ nvme_rdma_ctrlr_enable(struct spdk_nvme_ctrlr *ctrlr)
 
 static int
 nvme_fabrics_get_log_discovery_page(struct spdk_nvme_ctrlr *ctrlr,
-				    void *log_page, uint32_t size)
+				    void *log_page, uint32_t size, uint64_t offset)
 {
 	struct nvme_completion_poll_status status;
 	int rc;
 
 	status.done = false;
-	rc = spdk_nvme_ctrlr_cmd_get_log_page(ctrlr, SPDK_NVME_LOG_DISCOVERY, 0, log_page, size, 0,
+	rc = spdk_nvme_ctrlr_cmd_get_log_page(ctrlr, SPDK_NVME_LOG_DISCOVERY, 0, log_page, size, offset,
 					      nvme_completion_poll_cb, &status);
 	if (rc < 0) {
 		return -1;
@@ -1115,7 +1163,7 @@ nvme_rdma_discovery_probe(struct spdk_nvmf_discovery_log_page_entry *entry,
 	trid.adrfam = entry->adrfam;
 
 	/* Ensure that subnqn is null terminated. */
-	end = memchr(entry->subnqn, '\0', SPDK_NVMF_NQN_MAX_LEN);
+	end = memchr(entry->subnqn, '\0', SPDK_NVMF_NQN_MAX_LEN + 1);
 	if (!end) {
 		SPDK_ERRLOG("Discovery entry SUBNQN is not null terminated\n");
 		return;
@@ -1127,12 +1175,18 @@ nvme_rdma_discovery_probe(struct spdk_nvmf_discovery_log_page_entry *entry,
 	/* Convert traddr to a null terminated string. */
 	len = spdk_strlen_pad(entry->traddr, sizeof(entry->traddr), ' ');
 	memcpy(trid.traddr, entry->traddr, len);
+	if (spdk_str_chomp(trid.traddr) != 0) {
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Trailing newlines removed from discovery TRADDR\n");
+	}
 
 	/* Convert trsvcid to a null terminated string. */
 	len = spdk_strlen_pad(entry->trsvcid, sizeof(entry->trsvcid), ' ');
 	memcpy(trid.trsvcid, entry->trsvcid, len);
+	if (spdk_str_chomp(trid.trsvcid) != 0) {
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Trailing newlines removed from discovery TRSVCID\n");
+	}
 
-	SPDK_TRACELOG(SPDK_TRACE_DEBUG, "subnqn=%s, trtype=%u, traddr=%s, trsvcid=%s\n",
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "subnqn=%s, trtype=%u, traddr=%s, trsvcid=%s\n",
 		      trid.subnqn, trid.trtype,
 		      trid.traddr, trid.trsvcid);
 
@@ -1144,17 +1198,28 @@ int
 nvme_rdma_ctrlr_scan(const struct spdk_nvme_transport_id *discovery_trid,
 		     void *cb_ctx,
 		     spdk_nvme_probe_cb probe_cb,
-		     spdk_nvme_remove_cb remove_cb)
+		     spdk_nvme_remove_cb remove_cb,
+		     bool direct_connect)
 {
 	struct spdk_nvme_ctrlr_opts discovery_opts;
 	struct spdk_nvme_ctrlr *discovery_ctrlr;
 	struct spdk_nvmf_discovery_log_page *log_page;
+	struct spdk_nvmf_discovery_log_page_entry *log_page_entry;
 	union spdk_nvme_cc_register cc;
 	char buffer[4096];
 	int rc;
-	uint64_t i, numrec, buffer_max_entries;
+	uint64_t i, numrec, buffer_max_entries_first, buffer_max_entries, log_page_offset = 0;
+	uint64_t remaining_num_rec = 0;
+	uint16_t recfmt;
+	struct nvme_completion_poll_status status;
 
-	spdk_nvme_ctrlr_opts_set_defaults(&discovery_opts);
+	if (strcmp(discovery_trid->subnqn, SPDK_NVMF_DISCOVERY_NQN) != 0) {
+		/* It is not a discovery_ctrlr info and try to directly connect it */
+		rc = nvme_ctrlr_probe(discovery_trid, NULL, probe_cb, cb_ctx);
+		return rc;
+	}
+
+	spdk_nvme_ctrlr_get_default_ctrlr_opts(&discovery_opts, sizeof(discovery_opts));
 	/* For discovery_ctrlr set the timeout to 0 */
 	discovery_opts.keep_alive_timeout_ms = 0;
 
@@ -1177,33 +1242,68 @@ nvme_rdma_ctrlr_scan(const struct spdk_nvme_transport_id *discovery_trid,
 		return -1;
 	}
 
-	rc = nvme_fabrics_get_log_discovery_page(discovery_ctrlr, buffer, sizeof(buffer));
-	if (rc < 0) {
-		SPDK_TRACELOG(SPDK_TRACE_NVME, "nvme_fabrics_get_log_discovery_page error\n");
-		nvme_ctrlr_destruct(discovery_ctrlr);
-		/* It is not a discovery_ctrlr info and try to directly connect it */
-		rc = nvme_ctrlr_probe(discovery_trid, NULL, probe_cb, cb_ctx);
+	/* get the cdata info */
+	status.done = false;
+	rc = nvme_ctrlr_cmd_identify_controller(discovery_ctrlr, &discovery_ctrlr->cdata,
+						nvme_completion_poll_cb, &status);
+	if (rc != 0) {
+		SPDK_ERRLOG("Failed to identify cdata\n");
 		return rc;
 	}
 
-	log_page = (struct spdk_nvmf_discovery_log_page *)buffer;
-
-	/*
-	 * For now, only support retrieving one buffer of discovery entries.
-	 * This could be extended to call Get Log Page multiple times as needed.
-	 */
-	buffer_max_entries = (sizeof(buffer) - offsetof(struct spdk_nvmf_discovery_log_page, entries[0])) /
-			     sizeof(struct spdk_nvmf_discovery_log_page_entry);
-	numrec = spdk_min(log_page->numrec, buffer_max_entries);
-	if (numrec != log_page->numrec) {
-		SPDK_WARNLOG("Discovery service returned %" PRIu64 " entries,"
-			     "but buffer can only hold %" PRIu64 "\n",
-			     log_page->numrec, numrec);
+	while (status.done == false) {
+		spdk_nvme_qpair_process_completions(discovery_ctrlr->adminq, 0);
+	}
+	if (spdk_nvme_cpl_is_error(&status.cpl)) {
+		SPDK_ERRLOG("nvme_identify_controller failed!\n");
+		return -ENXIO;
 	}
 
-	for (i = 0; i < numrec; i++) {
-		nvme_rdma_discovery_probe(&log_page->entries[i], cb_ctx, probe_cb);
+	/* Direct attach through spdk_nvme_connect() API */
+	if (direct_connect == true) {
+		/* Set the ready state to skip the normal init process */
+		discovery_ctrlr->state = NVME_CTRLR_STATE_READY;
+		nvme_ctrlr_connected(discovery_ctrlr);
+		nvme_ctrlr_add_process(discovery_ctrlr, 0);
+		return 0;
 	}
+
+	buffer_max_entries_first = (sizeof(buffer) - offsetof(struct spdk_nvmf_discovery_log_page,
+				    entries[0])) /
+				   sizeof(struct spdk_nvmf_discovery_log_page_entry);
+	buffer_max_entries = sizeof(buffer) / sizeof(struct spdk_nvmf_discovery_log_page_entry);
+	do {
+		rc = nvme_fabrics_get_log_discovery_page(discovery_ctrlr, buffer, sizeof(buffer), log_page_offset);
+		if (rc < 0) {
+			SPDK_DEBUGLOG(SPDK_LOG_NVME, "nvme_fabrics_get_log_discovery_page error\n");
+			nvme_ctrlr_destruct(discovery_ctrlr);
+			return rc;
+		}
+
+		if (!remaining_num_rec) {
+			log_page = (struct spdk_nvmf_discovery_log_page *)buffer;
+			recfmt = from_le16(&log_page->recfmt);
+			if (recfmt != 0) {
+				SPDK_ERRLOG("Unrecognized discovery log record format %" PRIu16 "\n", recfmt);
+				nvme_ctrlr_destruct(discovery_ctrlr);
+				return -EPROTO;
+			}
+			remaining_num_rec = log_page->numrec;
+			log_page_offset = offsetof(struct spdk_nvmf_discovery_log_page, entries[0]);
+			log_page_entry = &log_page->entries[0];
+			numrec = spdk_min(remaining_num_rec, buffer_max_entries_first);
+		} else {
+			numrec = spdk_min(remaining_num_rec, buffer_max_entries);
+			log_page_entry = (struct spdk_nvmf_discovery_log_page_entry *)buffer;
+		}
+
+
+		for (i = 0; i < numrec; i++) {
+			nvme_rdma_discovery_probe(log_page_entry++, cb_ctx, probe_cb);
+		}
+		remaining_num_rec -= numrec;
+		log_page_offset += numrec * sizeof(struct spdk_nvmf_discovery_log_page_entry);
+	} while (remaining_num_rec != 0);
 
 	nvme_ctrlr_destruct(discovery_ctrlr);
 	return 0;
@@ -1248,7 +1348,7 @@ struct spdk_nvme_ctrlr *nvme_rdma_ctrlr_construct(const struct spdk_nvme_transpo
 
 	nvme_ctrlr_init_cap(&rctrlr->ctrlr, &cap);
 
-	SPDK_TRACELOG(SPDK_TRACE_DEBUG, "succesully initialized the nvmf ctrlr\n");
+	SPDK_DEBUGLOG(SPDK_LOG_NVME, "succesully initialized the nvmf ctrlr\n");
 	return &rctrlr->ctrlr;
 }
 
@@ -1331,7 +1431,7 @@ nvme_rdma_qpair_submit_request(struct spdk_nvme_qpair *qpair,
 
 	rc = ibv_post_send(rqpair->cm_id->qp, wr, &bad_wr);
 	if (rc) {
-		SPDK_ERRLOG("Failure posting rdma send for NVMf completion: %d (%s)\n", rc, strerror(rc));
+		SPDK_ERRLOG("Failure posting rdma send for NVMf completion: %d (%s)\n", rc, spdk_strerror(rc));
 	}
 
 	return rc;
@@ -1404,7 +1504,7 @@ nvme_rdma_qpair_process_completions(struct spdk_nvme_qpair *qpair,
 		rc = ibv_poll_cq(cq, batch_size, wc);
 		if (rc < 0) {
 			SPDK_ERRLOG("Error polling CQ! (%d): %s\n",
-				    errno, strerror(errno));
+				    errno, spdk_strerror(errno));
 			return -1;
 		} else if (rc == 0) {
 			/* Ran out of completions */
@@ -1420,7 +1520,7 @@ nvme_rdma_qpair_process_completions(struct spdk_nvme_qpair *qpair,
 
 			switch (wc[i].opcode) {
 			case IBV_WC_RECV:
-				SPDK_TRACELOG(SPDK_TRACE_DEBUG, "CQ recv completion\n");
+				SPDK_DEBUGLOG(SPDK_LOG_NVME, "CQ recv completion\n");
 
 				reaped++;
 
@@ -1455,8 +1555,14 @@ nvme_rdma_ctrlr_get_max_xfer_size(struct spdk_nvme_ctrlr *ctrlr)
 	return NVME_RDMA_RW_BUFFER_SIZE;
 }
 
-uint32_t
-nvme_rdma_ctrlr_get_max_io_queue_size(struct spdk_nvme_ctrlr *ctrlr)
+uint16_t
+nvme_rdma_ctrlr_get_max_sges(struct spdk_nvme_ctrlr *ctrlr)
 {
-	return NVME_HOST_MAX_ENTRIES_PER_QUEUE;
+	/*
+	 * We do not support >1 SGE in the initiator currently,
+	 *  so we can only return 1 here.  Once that support is
+	 *  added, this should return ctrlr->cdata.nvmf_specific.msdbd
+	 *  instead.
+	 */
+	return 1;
 }

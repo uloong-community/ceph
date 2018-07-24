@@ -15,17 +15,14 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <sstream>
-#include <boost/regex.hpp>
+#include <regex>
 
 #include "include/assert.h"
 #include "include/stringify.h"
 
 #include "mon/Monitor.h"
-#include "mon/HealthService.h"
 #include "mon/HealthMonitor.h"
-#include "mon/DataHealthService.h"
 
-#include "messages/MMonHealth.h"
 #include "messages/MMonHealthChecks.h"
 
 #include "common/Formatter.h"
@@ -63,7 +60,7 @@ void HealthMonitor::update_from_paxos(bool *need_bootstrap)
   mon->store->get(service_name, "quorum", qbl);
   if (qbl.length()) {
     auto p = qbl.begin();
-    ::decode(quorum_checks, p);
+    decode(quorum_checks, p);
   } else {
     quorum_checks.clear();
   }
@@ -72,7 +69,7 @@ void HealthMonitor::update_from_paxos(bool *need_bootstrap)
   mon->store->get(service_name, "leader", lbl);
   if (lbl.length()) {
     auto p = lbl.begin();
-    ::decode(leader_checks, p);
+    decode(leader_checks, p);
   } else {
     leader_checks.clear();
   }
@@ -104,10 +101,10 @@ void HealthMonitor::encode_pending(MonitorDBStore::TransactionRef t)
   put_last_committed(t, version);
 
   bufferlist qbl;
-  ::encode(quorum_checks, qbl);
+  encode(quorum_checks, qbl);
   t->put(service_name, "quorum", qbl);
   bufferlist lbl;
-  ::encode(leader_checks, lbl);
+  encode(leader_checks, lbl);
   t->put(service_name, "leader", lbl);
 
   health_check_map_t pending_health;
@@ -121,20 +118,20 @@ void HealthMonitor::encode_pending(MonitorDBStore::TransactionRef t)
     pending_health.merge(p.second);
   }
   for (auto &p : pending_health.checks) {
-    p.second.summary = boost::regex_replace(
+    p.second.summary = std::regex_replace(
       p.second.summary,
-      boost::regex("%hasorhave%"),
+      std::regex("%hasorhave%"),
       names[p.first].size() > 1 ? "have" : "has");
-    p.second.summary = boost::regex_replace(
+    p.second.summary = std::regex_replace(
       p.second.summary,
-      boost::regex("%names%"), stringify(names[p.first]));
-    p.second.summary = boost::regex_replace(
+      std::regex("%names%"), stringify(names[p.first]));
+    p.second.summary = std::regex_replace(
       p.second.summary,
-      boost::regex("%plurals%"),
+      std::regex("%plurals%"),
       names[p.first].size() > 1 ? "s" : "");
-    p.second.summary = boost::regex_replace(
+    p.second.summary = std::regex_replace(
       p.second.summary,
-      boost::regex("%isorare%"),
+      std::regex("%isorare%"),
       names[p.first].size() > 1 ? "are" : "is");
   }
 
@@ -142,7 +139,7 @@ void HealthMonitor::encode_pending(MonitorDBStore::TransactionRef t)
   encode_health(pending_health, t);
 }
 
-version_t HealthMonitor::get_trim_to()
+version_t HealthMonitor::get_trim_to() const
 {
   // we don't actually need *any* old states, but keep a few.
   if (version > 5) {
@@ -162,17 +159,6 @@ bool HealthMonitor::prepare_update(MonOpRequestRef op)
   dout(7) << "prepare_update " << *m
 	  << " from " << m->get_orig_source_inst() << dendl;
   switch (m->get_type()) {
-  case MSG_MON_HEALTH:
-    {
-      MMonHealth *hm = static_cast<MMonHealth*>(op->get_req());
-      int service_type = hm->get_service_type();
-      if (services.count(service_type) == 0) {
-	dout(1) << __func__ << " service type " << service_type
-		<< " not registered -- drop message!" << dendl;
-	return false;
-      }
-      return services[service_type]->service_dispatch(op);
-    }
   case MSG_MON_HEALTH_CHECKS:
     return prepare_health_checks(op);
   default:
@@ -226,9 +212,9 @@ bool HealthMonitor::check_member_health()
   stats.store_stats.bytes_misc = extra["misc"];
   stats.last_update = ceph_clock_now();
   dout(10) << __func__ << " avail " << stats.fs_stats.avail_percent << "%"
-	   << " total " << prettybyte_t(stats.fs_stats.byte_total)
-	   << ", used " << prettybyte_t(stats.fs_stats.byte_used)
-	   << ", avail " << prettybyte_t(stats.fs_stats.byte_avail) << dendl;
+	   << " total " << byte_u_t(stats.fs_stats.byte_total)
+	   << ", used " << byte_u_t(stats.fs_stats.byte_used)
+	   << ", avail " << byte_u_t(stats.fs_stats.byte_avail) << dendl;
 
   // MON_DISK_{LOW,CRIT,BIG}
   health_check_map_t next;
@@ -252,9 +238,9 @@ bool HealthMonitor::check_member_health()
     ss << "mon%plurals% %names% %isorare% using a lot of disk space";
     auto& d = next.add("MON_DISK_BIG", HEALTH_WARN, ss.str());
     ss2 << "mon." << mon->name << " is "
-	<< prettybyte_t(stats.store_stats.bytes_total)
+	<< byte_u_t(stats.store_stats.bytes_total)
 	<< " >= mon_data_size_warn ("
-	<< prettybyte_t(g_conf->mon_data_size_warn) << ")";
+	<< byte_u_t(g_conf->mon_data_size_warn) << ")";
     d.detail.push_back(ss2.str());
   }
 

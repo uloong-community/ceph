@@ -2,13 +2,14 @@
 etc/bash_completion.d/rados
 etc/bash_completion.d/radosgw-admin
 etc/bash_completion.d/rbd
+lib/systemd/system/ceph.target
+lib/systemd/system/rbdmap.service
 etc/ceph/rbdmap
 etc/default/ceph
 udev/50-rbd.rules /lib/udev/rules.d
 usr/bin/ceph
 usr/bin/ceph-authtool
 usr/bin/ceph-conf
-usr/bin/ceph-crush-location
 usr/bin/ceph-dencoder
 usr/bin/ceph-post-file
 usr/bin/ceph-rbdnamer

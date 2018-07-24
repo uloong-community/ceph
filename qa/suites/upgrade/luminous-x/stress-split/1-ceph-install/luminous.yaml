@@ -9,7 +9,7 @@ tasks:
     osd.0:
       - ceph osd require-osd-release luminous
       - ceph osd set-require-min-compat-client luminous
-- print: "**** done ceph "
+- print: "**** done ceph"
 overrides:
   ceph:
     conf:

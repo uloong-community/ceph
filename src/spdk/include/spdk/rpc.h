@@ -34,13 +34,20 @@
 #ifndef SPDK_RPC_CONFIG_H_
 #define SPDK_RPC_CONFIG_H_
 
-#include <stdint.h>
+#include "spdk/stdinc.h"
 
 #include "spdk/jsonrpc.h"
 
-typedef void (*spdk_rpc_method_handler)(struct spdk_jsonrpc_server_conn *conn,
-					const struct spdk_json_val *params,
-					const struct spdk_json_val *id);
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int spdk_rpc_listen(const char *listen_addr);
+void spdk_rpc_accept(void);
+void spdk_rpc_close(void);
+
+typedef void (*spdk_rpc_method_handler)(struct spdk_jsonrpc_request *request,
+					const struct spdk_json_val *params);
 
 void spdk_rpc_register_method(const char *method, spdk_rpc_method_handler func);
 
@@ -49,5 +56,9 @@ static void __attribute__((constructor)) rpc_register_##func(void) \
 { \
 	spdk_rpc_register_method(method, func); \
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

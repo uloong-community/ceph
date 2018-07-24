@@ -6,6 +6,7 @@
 
 #include "include/types.h"
 #include "cls/rbd/cls_rbd_types.h"
+#include <map>
 #include <string>
 
 namespace librbd {
@@ -24,9 +25,8 @@ enum {
   l_librbd_discard_bytes,
   l_librbd_discard_latency,
   l_librbd_flush,
+  l_librbd_flush_latency,
 
-  l_librbd_aio_flush,
-  l_librbd_aio_flush_latency,
   l_librbd_ws,
   l_librbd_ws_bytes,
   l_librbd_ws_latency,
@@ -53,6 +53,8 @@ enum {
 
   l_librbd_last,
 };
+
+typedef std::map<uint64_t, uint64_t> SnapSeqs;
 
 /** @brief Unique identification of a parent in clone relationship.
  * Cloning an image creates a child image that keeps a reference

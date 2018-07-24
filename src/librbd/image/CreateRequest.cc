@@ -8,6 +8,7 @@
 #include "include/assert.h"
 #include "librbd/Utils.h"
 #include "common/ceph_context.h"
+#include "osdc/Striper.h"
 #include "librbd/Journal.h"
 #include "librbd/MirroringWatcher.h"
 #include "librbd/journal/CreateRequest.h"
@@ -51,7 +52,7 @@ int validate_features(CephContext *cct, uint64_t features,
       return -EINVAL;
     }
   } else if (force_non_primary) {
-    assert(false);
+    ceph_abort();
   }
 
   return 0;

@@ -36,7 +36,7 @@ Set configuration values using the following command:
 
 ::
 
-    ceph config-key set mgr/influx/<key> <value>
+    ceph config set mgr mgr/influx/<key> <value>
 
 
 The most important settings are ``hostname``, ``username`` and ``password``.  
@@ -44,16 +44,17 @@ For example, a typical configuration might look like this:
 
 ::
 
-    ceph config-key set mgr/influx/hostname influx.mydomain.com
-    ceph config-key set mgr/influx/username admin123
-    ceph config-key set mgr/influx/password p4ssw0rd
+    ceph config set mgr mgr/influx/hostname influx.mydomain.com
+    ceph config set mgr mgr/influx/username admin123
+    ceph config set mgr mgr/influx/password p4ssw0rd
     
 Additional optional configuration settings are:
 
 :interval: Time between reports to InfluxDB.  Default 5 seconds.
 :database: InfluxDB database name.  Default "ceph".  You will need to create this database and grant write privileges to the configured username or the username must have admin privileges to create it.  
 :port: InfluxDB server port.  Default 8086
-    
+:ssl: Use https connection for InfluxDB server. Use "true" or "false". Default false
+:verify_ssl: Verify https cert for InfluxDB server. Use "true" or "false". Default true
 
 ---------
 Debugging 

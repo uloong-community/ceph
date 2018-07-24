@@ -34,37 +34,246 @@
 #ifndef __NVMF_INTERNAL_H__
 #define __NVMF_INTERNAL_H__
 
-#include <stdbool.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdio.h>
+#include "spdk/stdinc.h"
 
+#include "spdk/likely.h"
+#include "spdk/nvmf.h"
 #include "spdk/nvmf_spec.h"
 #include "spdk/assert.h"
 #include "spdk/queue.h"
 #include "spdk/util.h"
 
-#define SPDK_NVMF_DEFAULT_NUM_SESSIONS_PER_LCORE 1
+#define SPDK_NVMF_DEFAULT_NUM_CTRLRS_PER_LCORE 1
 
-struct spdk_nvmf_tgt {
-	uint16_t				max_queue_depth;
-	uint16_t				max_queues_per_session;
-	uint32_t				in_capsule_data_size;
-	uint32_t				max_io_size;
-	uint64_t				discovery_genctr;
-	TAILQ_HEAD(, spdk_nvmf_subsystem)	subsystems;
-	struct spdk_nvmf_discovery_log_page	*discovery_log_page;
-	size_t					discovery_log_page_size;
-	TAILQ_HEAD(, spdk_nvmf_listen_addr)	listen_addrs;
-	uint32_t				current_subsystem_id;
+enum spdk_nvmf_subsystem_state {
+	SPDK_NVMF_SUBSYSTEM_INACTIVE = 0,
+	SPDK_NVMF_SUBSYSTEM_ACTIVATING,
+	SPDK_NVMF_SUBSYSTEM_ACTIVE,
+	SPDK_NVMF_SUBSYSTEM_PAUSING,
+	SPDK_NVMF_SUBSYSTEM_PAUSED,
+	SPDK_NVMF_SUBSYSTEM_RESUMING,
+	SPDK_NVMF_SUBSYSTEM_DEACTIVATING,
 };
 
-extern struct spdk_nvmf_tgt g_nvmf_tgt;
+struct spdk_nvmf_tgt {
+	struct spdk_nvmf_tgt_opts		opts;
 
-struct spdk_nvmf_listen_addr *spdk_nvmf_listen_addr_create(const char *trname, const char *traddr,
-		const char *trsvcid);
-void spdk_nvmf_listen_addr_destroy(struct spdk_nvmf_listen_addr *addr);
-void spdk_nvmf_listen_addr_cleanup(struct spdk_nvmf_listen_addr *addr);
+	uint64_t				discovery_genctr;
+
+	/* Array of subsystem pointers of size max_sid indexed by sid */
+	struct spdk_nvmf_subsystem		**subsystems;
+	uint32_t 				max_sid;
+
+	struct spdk_nvmf_discovery_log_page	*discovery_log_page;
+	size_t					discovery_log_page_size;
+	TAILQ_HEAD(, spdk_nvmf_transport)	transports;
+};
+
+struct spdk_nvmf_host {
+	char				*nqn;
+	TAILQ_ENTRY(spdk_nvmf_host)	link;
+};
+
+struct spdk_nvmf_listener {
+	struct spdk_nvme_transport_id	trid;
+	struct spdk_nvmf_transport	*transport;
+	TAILQ_ENTRY(spdk_nvmf_listener)	link;
+};
+
+struct spdk_nvmf_transport_poll_group {
+	struct spdk_nvmf_transport			*transport;
+	TAILQ_ENTRY(spdk_nvmf_transport_poll_group)	link;
+};
+
+struct spdk_nvmf_subsystem_poll_group {
+	/* Array of channels for each namespace indexed by nsid - 1 */
+	struct spdk_io_channel	**channels;
+	uint32_t		num_channels;
+
+	enum spdk_nvmf_subsystem_state state;
+};
+
+struct spdk_nvmf_poll_group {
+	struct spdk_poller				*poller;
+
+	TAILQ_HEAD(, spdk_nvmf_transport_poll_group)	tgroups;
+
+	/* Array of poll groups indexed by subsystem id (sid) */
+	struct spdk_nvmf_subsystem_poll_group		*sgroups;
+	uint32_t					num_sgroups;
+};
+
+typedef enum _spdk_nvmf_request_exec_status {
+	SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE,
+	SPDK_NVMF_REQUEST_EXEC_STATUS_ASYNCHRONOUS,
+} spdk_nvmf_request_exec_status;
+
+union nvmf_h2c_msg {
+	struct spdk_nvmf_capsule_cmd			nvmf_cmd;
+	struct spdk_nvme_cmd				nvme_cmd;
+	struct spdk_nvmf_fabric_prop_set_cmd		prop_set_cmd;
+	struct spdk_nvmf_fabric_prop_get_cmd		prop_get_cmd;
+	struct spdk_nvmf_fabric_connect_cmd		connect_cmd;
+};
+SPDK_STATIC_ASSERT(sizeof(union nvmf_h2c_msg) == 64, "Incorrect size");
+
+union nvmf_c2h_msg {
+	struct spdk_nvme_cpl				nvme_cpl;
+	struct spdk_nvmf_fabric_prop_get_rsp		prop_get_rsp;
+	struct spdk_nvmf_fabric_connect_rsp		connect_rsp;
+};
+SPDK_STATIC_ASSERT(sizeof(union nvmf_c2h_msg) == 16, "Incorrect size");
+
+struct spdk_nvmf_request {
+	struct spdk_nvmf_qpair		*qpair;
+	uint32_t			length;
+	enum spdk_nvme_data_transfer	xfer;
+	void				*data;
+	union nvmf_h2c_msg		*cmd;
+	union nvmf_c2h_msg		*rsp;
+};
+
+struct spdk_nvmf_ns {
+	struct spdk_nvmf_subsystem *subsystem;
+	struct spdk_bdev *bdev;
+	struct spdk_bdev_desc *desc;
+	uint32_t id;
+	bool allocated;
+};
+
+enum spdk_nvmf_qpair_type {
+	QPAIR_TYPE_AQ = 0,
+	QPAIR_TYPE_IOQ = 1,
+};
+
+struct spdk_nvmf_qpair {
+	struct spdk_nvmf_transport		*transport;
+	struct spdk_nvmf_ctrlr			*ctrlr;
+	struct spdk_nvmf_poll_group		*group;
+	enum spdk_nvmf_qpair_type		type;
+
+	uint16_t				qid;
+	uint16_t				sq_head;
+	uint16_t				sq_head_max;
+
+	TAILQ_ENTRY(spdk_nvmf_qpair) 		link;
+};
+
+/*
+ * This structure represents an NVMe-oF controller,
+ * which is like a "session" in networking terms.
+ */
+struct spdk_nvmf_ctrlr {
+	uint16_t			cntlid;
+	struct spdk_nvmf_subsystem 	*subsys;
+
+	struct {
+		union spdk_nvme_cap_register	cap;
+		union spdk_nvme_vs_register	vs;
+		union spdk_nvme_cc_register	cc;
+		union spdk_nvme_csts_register	csts;
+	} vcprop; /* virtual controller properties */
+
+	TAILQ_HEAD(, spdk_nvmf_qpair) qpairs;
+	int num_qpairs;
+	int max_qpairs_allowed;
+	uint32_t kato;
+	union {
+		uint32_t raw;
+		struct {
+			union spdk_nvme_critical_warning_state crit_warn;
+			uint8_t ns_attr_notice : 1;
+			uint8_t fw_activation_notice : 1;
+		} bits;
+	} async_event_config;
+	struct spdk_nvmf_request *aer_req;
+	uint8_t hostid[16];
+
+	TAILQ_ENTRY(spdk_nvmf_ctrlr) 		link;
+};
+
+struct spdk_nvmf_subsystem {
+	uint32_t			id;
+	enum spdk_nvmf_subsystem_state	state;
+
+	char subnqn[SPDK_NVMF_NQN_MAX_LEN + 1];
+	enum spdk_nvmf_subtype subtype;
+	uint16_t next_cntlid;
+	bool allow_any_host;
+
+	struct spdk_nvmf_tgt			*tgt;
+
+	char sn[SPDK_NVME_CTRLR_SN_LEN + 1];
+
+	/* Array of namespaces of size max_nsid indexed by nsid - 1 */
+	struct spdk_nvmf_ns			*ns;
+	uint32_t 				max_nsid;
+	uint32_t				num_allocated_nsid;
+
+	TAILQ_HEAD(, spdk_nvmf_ctrlr)		ctrlrs;
+
+	TAILQ_HEAD(, spdk_nvmf_host)		hosts;
+
+	TAILQ_HEAD(, spdk_nvmf_listener)	listeners;
+
+	TAILQ_ENTRY(spdk_nvmf_subsystem)	entries;
+};
+
+struct spdk_nvmf_transport *spdk_nvmf_tgt_get_transport(struct spdk_nvmf_tgt *tgt,
+		enum spdk_nvme_transport_type);
+
+int spdk_nvmf_poll_group_add_transport(struct spdk_nvmf_poll_group *group,
+				       struct spdk_nvmf_transport *transport);
+int spdk_nvmf_poll_group_add_subsystem(struct spdk_nvmf_poll_group *group,
+				       struct spdk_nvmf_subsystem *subsystem);
+int spdk_nvmf_poll_group_remove_subsystem(struct spdk_nvmf_poll_group *group,
+		struct spdk_nvmf_subsystem *subsystem);
+int spdk_nvmf_poll_group_pause_subsystem(struct spdk_nvmf_poll_group *group,
+		struct spdk_nvmf_subsystem *subsystem);
+int spdk_nvmf_poll_group_resume_subsystem(struct spdk_nvmf_poll_group *group,
+		struct spdk_nvmf_subsystem *subsystem);
+void spdk_nvmf_request_exec(struct spdk_nvmf_request *req);
+int spdk_nvmf_request_complete(struct spdk_nvmf_request *req);
+int spdk_nvmf_request_abort(struct spdk_nvmf_request *req);
+
+void spdk_nvmf_get_discovery_log_page(struct spdk_nvmf_tgt *tgt,
+				      void *buffer, uint64_t offset,
+				      uint32_t length);
+
+struct spdk_nvmf_qpair *spdk_nvmf_ctrlr_get_qpair(struct spdk_nvmf_ctrlr *ctrlr, uint16_t qid);
+void spdk_nvmf_ctrlr_destruct(struct spdk_nvmf_ctrlr *ctrlr);
+int spdk_nvmf_ctrlr_process_fabrics_cmd(struct spdk_nvmf_request *req);
+int spdk_nvmf_ctrlr_process_admin_cmd(struct spdk_nvmf_request *req);
+int spdk_nvmf_ctrlr_process_io_cmd(struct spdk_nvmf_request *req);
+bool spdk_nvmf_ctrlr_dsm_supported(struct spdk_nvmf_ctrlr *ctrlr);
+bool spdk_nvmf_ctrlr_write_zeroes_supported(struct spdk_nvmf_ctrlr *ctrlr);
+
+int spdk_nvmf_bdev_ctrlr_identify_ns(struct spdk_bdev *bdev, struct spdk_nvme_ns_data *nsdata);
+
+int spdk_nvmf_subsystem_add_ctrlr(struct spdk_nvmf_subsystem *subsystem,
+				  struct spdk_nvmf_ctrlr *ctrlr);
+void spdk_nvmf_subsystem_remove_ctrlr(struct spdk_nvmf_subsystem *subsystem,
+				      struct spdk_nvmf_ctrlr *ctrlr);
+struct spdk_nvmf_ctrlr *spdk_nvmf_subsystem_get_ctrlr(struct spdk_nvmf_subsystem *subsystem,
+		uint16_t cntlid);
+
+static inline struct spdk_nvmf_ns *
+_spdk_nvmf_subsystem_get_ns(struct spdk_nvmf_subsystem *subsystem, uint32_t nsid)
+{
+	struct spdk_nvmf_ns *ns;
+
+	/* NOTE: This implicitly also checks for 0, since 0 - 1 wraps around to UINT32_MAX. */
+	if (spdk_unlikely(nsid - 1 >= subsystem->max_nsid)) {
+		return NULL;
+	}
+
+	ns = &subsystem->ns[nsid - 1];
+	if (!ns->allocated) {
+		return NULL;
+	}
+
+	return ns;
+}
 
 #define OBJECT_NVMF_IO				0x30
 

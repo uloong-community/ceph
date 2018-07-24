@@ -1,10 +1,2 @@
-# Ubuntu: i386 build failure
-0001-CoreLocalArray-class.patch
-0002-core-local-array-type-conversions.patch
-0003-Core-local-statistics.patch
-# Ubuntu: rocksdb/i386/gcc-7 compat
-rocksdb-fallthrough-i386.patch
-# Ubuntu: FTBFS on armhf
-armhf-ftbfs.patch
 update-java-source-target-flags.patch
-replace-javah-usage.patch
+disable-crypto.patch

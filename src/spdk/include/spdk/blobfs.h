@@ -38,11 +38,13 @@
 #ifndef SPDK_FS_H
 #define SPDK_FS_H
 
-#include <stddef.h>
-#include <stdint.h>
-#include <semaphore.h>
+#include "spdk/stdinc.h"
 
 #include "spdk/blob.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define SPDK_FILE_NAME_MAX	255
 
@@ -50,6 +52,10 @@ struct spdk_file;
 struct spdk_filesystem;
 
 typedef struct spdk_file *spdk_fs_iter;
+
+struct spdk_blobfs_opts {
+	uint32_t	cluster_sz;
+};
 
 struct spdk_file_stat {
 	spdk_blob_id	blobid;
@@ -67,13 +73,16 @@ typedef void (*spdk_file_stat_op_complete)(void *ctx, struct spdk_file_stat *sta
 typedef void (*fs_request_fn)(void *);
 typedef void (*fs_send_request_fn)(fs_request_fn, void *);
 
-void spdk_fs_init(struct spdk_bs_dev *dev, fs_send_request_fn send_request_fn,
+/* Initialize an spdk_blobfs_opts structure to the default blobfs option values. */
+void spdk_fs_opts_init(struct spdk_blobfs_opts *opts);
+void spdk_fs_init(struct spdk_bs_dev *dev, struct spdk_blobfs_opts *opt,
+		  fs_send_request_fn send_request_fn,
 		  spdk_fs_op_with_handle_complete cb_fn, void *cb_arg);
 void spdk_fs_load(struct spdk_bs_dev *dev, fs_send_request_fn send_request_fn,
 		  spdk_fs_op_with_handle_complete cb_fn, void *cb_arg);
 void spdk_fs_unload(struct spdk_filesystem *fs, spdk_fs_op_complete cb_fn, void *cb_arg);
 
-struct spdk_io_channel *spdk_fs_alloc_io_channel(struct spdk_filesystem *fs, uint32_t priority);
+struct spdk_io_channel *spdk_fs_alloc_io_channel(struct spdk_filesystem *fs);
 
 /*
  * Allocates an I/O channel suitable for using the synchronous blobfs API.  These channels do
@@ -81,8 +90,7 @@ struct spdk_io_channel *spdk_fs_alloc_io_channel(struct spdk_filesystem *fs, uin
  *  primitives used to block until any necessary I/O operations are completed on a separate
  *  polling thread.
  */
-struct spdk_io_channel *spdk_fs_alloc_io_channel_sync(struct spdk_filesystem *fs,
-		uint32_t priority);
+struct spdk_io_channel *spdk_fs_alloc_io_channel_sync(struct spdk_filesystem *fs);
 
 void spdk_fs_free_io_channel(struct spdk_io_channel *channel);
 
@@ -131,5 +139,9 @@ uint64_t spdk_fs_get_cache_size(void);
 void spdk_file_set_priority(struct spdk_file *file, uint32_t priority);
 
 int spdk_file_sync(struct spdk_file *file, struct spdk_io_channel *channel);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SPDK_FS_H_ */

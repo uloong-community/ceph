@@ -49,6 +49,7 @@ and ``ceph-disk`` is fully disabled. Encryption is fully supported.
    lvm/activate
    lvm/encryption
    lvm/prepare
+   lvm/create
    lvm/scan
    lvm/systemd
    lvm/list
