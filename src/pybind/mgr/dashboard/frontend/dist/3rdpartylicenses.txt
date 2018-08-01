@@ -260,7 +260,7 @@ SOFTWARE.
 MIT
 MIT
 
-@types/lodash@4.14.109
+@types/lodash@4.14.113
 MIT
 MIT License
 
