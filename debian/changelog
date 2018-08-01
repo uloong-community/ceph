@@ -1,3 +1,12 @@
+ceph (13.2.1-0ubuntu1) cosmic; urgency=medium
+
+  * d/copyright,source.lintian-overrides: Exclude jsonchecker component
+    of rapidjson avoiding license-problem-json-evil non-free issue.
+  * New upstream point release.
+  * d/control: Remove obsolete X{S}-* fields.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 01 Aug 2018 11:13:12 +0100
+
 ceph (13.2.0-0ubuntu1) cosmic; urgency=medium
 
   * New upstream release.
