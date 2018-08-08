@@ -1,3 +1,12 @@
+ceph (12.2.7-0ubuntu0.18.04.1) bionic; urgency=medium
+
+  * New upstream point release (LP: #1769252).
+    - d/p/replace-javah-usage.patch,
+      d/p/update-java-source-target-flags.patch: Drop, equivalent patches
+      included in upstream release.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 08 Aug 2018 09:36:28 +0100
+
 ceph (12.2.4-0ubuntu1.1) bionic; urgency=medium
 
   * d/p/update-java-source-target-flags.patch: Use --release instead
