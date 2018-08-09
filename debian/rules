@@ -45,10 +45,9 @@ else
   extraopts += -DWITH_BOOST_CONTEXT=ON
 endif
 
-ifeq ($(DEB_HOST_ARCH), arm64)
-  # Use gcc-7 toolchain for arm64 until
-  # https://bugs.launchpad.net/ubuntu/+source/gcc-6/+bug/1702044 is resolved
-  extraopts += -DCMAKE_C_COMPILER=gcc-7 -DCMAKE_CXX_COMPILER=g++-7
+ifeq ($(DEB_HOST_ARCH), i386)
+  # Disable SPDK under 32 bit x86 as it fails to build
+  extraopts += -DWITH_SPDK=OFF
 endif
 
 MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)

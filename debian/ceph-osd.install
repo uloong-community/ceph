@@ -3,6 +3,7 @@ lib/systemd/system/ceph-osd*
 lib/systemd/system/ceph-volume@.service
 udev/60-ceph-by-parttypeuuid.rules lib/udev/rules.d
 udev/95-ceph-osd.rules lib/udev/rules.d
+debian/udev/* lib/udev/rules.d
 usr/bin/ceph-bluestore-tool
 usr/bin/ceph-clsinfo
 usr/bin/ceph-objectstore-tool
