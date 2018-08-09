@@ -1,2 +1,3 @@
 update-java-source-target-flags.patch
 disable-crypto.patch
+misc-32-bit-fixes.patch

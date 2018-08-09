@@ -1,4 +1,3 @@
 version=3
-pgpmode=auto
-opts="uversionmangle=s/-/~/" \
+opts="uversionmangle=s/-/~/,dversionmangle=s/\+dfsg\d*$//" \
  http://download.ceph.com/tarballs/ceph-(\d.*)\.tar\.gz

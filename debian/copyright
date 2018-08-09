@@ -5,6 +5,11 @@ Source: http://ceph.com/
 Files-Excluded:
  debian
  src/rapidjson/bin/jsonchecker/*
+ */DotZLib.chm
+ src/rocksdb/docs/*
+ qa/workunits/erasure-code/jquery.flot.js
+ */jquery.js
+ src/civetweb/src/third_party/duktape*
 
 Files: *
 Copyright: 2004-2014 Sage Weil <sage@newdream.net>
