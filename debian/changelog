@@ -1,3 +1,10 @@
+ceph (13.2.1+dfsg1-0ubuntu2) cosmic; urgency=medium
+
+  * d/ceph-mds.install: Install missing systemd configuration
+    (LP: #1789927).
+
+ -- James Page <james.page@ubuntu.com>  Thu, 30 Aug 2018 16:07:10 +0100
+
 ceph (13.2.1+dfsg1-0ubuntu1) cosmic; urgency=medium
 
   * Re-instate 32bit architectures.
