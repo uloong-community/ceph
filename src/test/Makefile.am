@@ -100,6 +100,7 @@ bin_DEBUGPROGRAMS += ceph_bench_log
 
 ## Unit tests
 
+if WITH_CLUSTER_TESTS
 check_SCRIPTS += \
 	test/ceph_objectstore_tool.py \
 	test/test-ceph-helpers.sh \
@@ -133,6 +134,8 @@ check_SCRIPTS += \
 	test/libradosstriper/rados-striper.sh \
 	test/test_objectstore_memstore.sh \
 	test/test_subman.sh
+
+endif
 
 EXTRA_DIST += \
 	$(srcdir)/test/python/brag-client/setup.py \
