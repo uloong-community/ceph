@@ -13,8 +13,8 @@ Description: disable tests that depend on network...
  check_SCRIPTS += \
  	test/ceph_objectstore_tool.py \
  	test/test-ceph-helpers.sh \
-@@ -133,6 +134,8 @@ check_SCRIPTS += \
-         test/test_pidfile.sh \
+@@ -134,6 +135,8 @@ check_SCRIPTS += \
+ 	test/test_objectstore_memstore.sh \
  	test/test_subman.sh
  
 +endif
@@ -24,7 +24,7 @@ Description: disable tests that depend on network...
  	$(srcdir)/test/python/brag-client/tox.ini \
 --- a/configure.ac
 +++ b/configure.ac
-@@ -1349,6 +1349,13 @@ AC_LANG_POP([C++])
+@@ -1386,6 +1386,13 @@ AC_LANG_POP([C++])
  
  AM_CONDITIONAL(WITH_BUILD_TESTS, test "$WITH_BUILD_TESTS" = "1")
  

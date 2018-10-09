@@ -162,6 +162,7 @@ CRYPTOPP_CFLAGS =
 CRYPTOPP_LIBS = 
 CRYPTO_CFLAGS = -I/usr/include/nss -I/usr/include/nspr
 CRYPTO_LIBS = -lnss3 -lnssutil3 -lsmime3 -lssl3 -lplds4 -lplc4 -lnspr4
+CURL_CONFIG = yes
 CXX = g++
 CXXCPP = g++ -E
 CXXDEPMODE = depmode=gcc3
@@ -243,10 +244,10 @@ OTOOL64 =
 PACKAGE = ceph
 PACKAGE_BUGREPORT = ceph-devel@vger.kernel.org
 PACKAGE_NAME = ceph
-PACKAGE_STRING = ceph 10.2.10
+PACKAGE_STRING = ceph 10.2.11
 PACKAGE_TARNAME = ceph
 PACKAGE_URL = 
-PACKAGE_VERSION = 10.2.10
+PACKAGE_VERSION = 10.2.11
 PATH_SEPARATOR = :
 PKG_CONFIG = /usr/bin/pkg-config
 PKG_CONFIG_LIBDIR = 
@@ -272,7 +273,7 @@ SHELL = /bin/bash
 SONAME_DEFINES =  -DSSL_LIB=\"libssl.so.1.0.0\" -DCRYPTO_LIB=\"libcrypto.so.1.0.0\"
 SPHINX_BUILD = sphinx-build
 STRIP = strip
-VERSION = 10.2.10
+VERSION = 10.2.11
 WARN_ERROR_FORMAT_SECURITY = -Werror=format-security
 WARN_IGNORED_QUALIFIERS = -Wignored-qualifiers
 WARN_TYPE_LIMITS = -Wtype-limits
