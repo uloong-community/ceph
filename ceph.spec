@@ -56,11 +56,11 @@
 # common
 #################################################################################
 Name:		ceph
-Version:	10.2.10
+Version:	10.2.11
 Release:	0%{?dist}
-Epoch:		1
+Epoch:		2
 Summary:	User space components of the Ceph file system
-License:	LGPL-2.1 and CC-BY-SA-1.0 and GPL-2.0 and BSL-1.0 and GPL-2.0-with-autoconf-exception and BSD-3-Clause and MIT
+License:	LGPL-2.1 and CC-BY-SA-3.0 and GPL-2.0 and BSL-1.0 and GPL-2.0-with-autoconf-exception and BSD-3-Clause and MIT
 %if 0%{?suse_version}
 Group:         System/Filesystems
 %endif

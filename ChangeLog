@@ -1,11 +1,372 @@
-5dc1e4c (HEAD, tag: v10.2.10, origin/jewel) 10.2.10
+e4b061b (HEAD, tag: v10.2.11, origin/jewel) 10.2.11
+3a0b203 Revert "Merge pull request #17893 from dzafman/wip-19140-19224"
+198b746 Revert "rgw: fix index update in dir_suggest_changes"
+1106b89 ceph_test_objectstore: don't test kstore
+198e424 qa/workunits/rbd: adapt import_export test to handle multiple units
+f06bc9e qa/suites/krbd: use 8 osds instead of 6
+34a5a02 msg/async: recover lock to continue later
+b711dcd qa/tests: for pre luminous, fix testing branch of ceph-deploy to 1.5.39 as the new master branch assumes ceph-volume by default.
+18243ec qa/workunits/rados: test pool op permissions
+ad94e73 qa/workunits/rbd: test self-managed snapshot create/remove permissions
+883e30f pybind/rados: new methods for manipulating self-managed snapshots
+47950f2 mon/OSDMonitor: enforce caps for all remaining pool ops
+94676d3 mon/OSDMonitor: enforce caps when creating/deleting unmanaged snapshots
+2e3f9de rgw: fix index update in dir_suggest_changes
+c135cd7 mon/LogMonitor: call no_reply() on ignored log message
+c794002 common: fix typo in rados bench write JSON output
+97cb011 auth/cephx/CephxProtocol: better random
+ab04e60 cephx: update docs
+26816cd auth/cephx: add authorizer challenge
+9a88a7c mon,msg: implement cephx_*_require_version options
+d3e0db4 mds: change libmon to .la archive
+0d68146 doc: mention stricter caps checking in PendingReleaseNotes
+c9bba4d qa/workunits/cephtool: test with valid auth syntax
+2ec7a21 mon/AuthMonitor: check caps validity for all cap-related commands
+7e97e4d mon: expand cap validity check for mgr, osd, mds
+546d15b auth/cephx/CephxSessionHandler: implement CEPHX_V2 calculation mode
+a1b8df4 include/ceph_features: define CEPHX2 feature
+5bd1fb2 mon/MDSMonitor: no_reply on MMDSLoadTargets
+54b2064 librados: fix potential race condition if notify immediately fails
+f41be93 osdc: guard op->on_notify_finish with lock
+373be2e osdc: invoke notify finish context on linger commit failure
+0598cd0 makefile: bump java source option from 5 to 6
+c029d2d makefile: use javac for creating JNI headers
+d50e460 qa/test: added supported ditro
+a6af917 mon/OSDMonitor.cc: fix expected_num_objects interpret error
+a0965b7 osdc/Objecter: prevent double-invocation of linger op callback
+4f88316 OSD: print log when osd want to kill self
+8b3a7de client: avoid second lock on client_lock
+ac93fb9 rgw: rgw-rados, rgw-admin add an option to recalculate user stats
+df477bb cls/user: implement reset user stats
+8cc1b52 doc update template call for toctree
+5a8e700 osd: Fix stale scrub stats when a primary takes over
+4319b93 client: quit on failed remount during dentry invalidate test
+dc24a1b rgw: If use 'copy part' without 'x-amz-copy-source-range',
+82e57cf rgw: fix memory fragmentation problem reading data from client.
+462f75c qa: rgw/multifs: test on XFS, drop BTRFS
+499c017 qa: rgw/verify: test on XFS, drop BTRFS
+b991c33 PendingReleaseNotes: note about changing omap backend to rocksdb
+69a0192 os/filestore: disable rocksdb compression
+56740d0 common/options: enable multiple rocksdb compaction threads for filestore
+73e6ffc tools/ceph-kvstore-tool: clean up destination store object
+3ffa4bd tools/ceph-kvstore-tool: add destination store type to store-copy
+757776a Makefile-rocksdb.am: update for new rocksdb version
+2fe67f2 osd: switch filestore to default to rocksdb
+3d1d216 rocksdb: remove experimental status
+daafa5d include/assert: define ceph_abort_msg(cct, msg)
+7eaa0a1 kv/RocksDBStore: abort if rocksdb EIO, don't return incorrect result
+29eed00 os/kv: beautify kvdb statistics
+dea24a6 src/kv/RocksDBStore.cc:fix typos
+c869622 kv/RocksDBStore: dump extended stats
+6f21ed9 kv/RocksDBStore: no reason to make write_batch using new/delete
+40388fb Logging rocksdb transaction in ceph log
+2c6de6b RocksDBStore: use Get for multiget
+c7ade3a kv/RocksDBStore: convert get() to use rocksdb Get() instead of iterator
+48b48d4 tests: unittest_rocksdb_option: remove deprecated option
+9c32ded rocksdb update
+4c0c8f5 kv/Makefile: fix rocksdb build options (USE_RTTI=1)
+40925da kv/RocksDBStore: Add table options for filter and index tuning.
+593ccf6 rocksdb: disable jemalloc explicitly
+8f18a48 rbd-nbd: fix ebusy when do map
+1716326 rbd: mirror "get" actions now have cleaner error messages
+90960b1 cls/rbd: avoid recursively listing the watchers on rbd_mirroring object
+d2570bb test_librbd:add a test case of 70 key/val pairs in TestClone2
+e7ae4f8 test_librbd:add a test case of 70 key/val pairs in TestClone
+82a15ab librbd: cannot clone all image-metas if we have more than 64 key/value pairs
+2a4d15a rbd-mirror: ignore permission errors on rbd_mirroring object
+0c43de4 librbd: list_children should not attempt to refresh image
+720398a rbd-mirror: strip environment/CLI overrides for remote cluster
+f8ef84f librbd: fix snap create/rm may taking long time
+873868b librbd: batch large object map updates into multiple chunks
+a1b7312 librbd: combine trim state machine object map batch update states
+34fdb09 cls/rbd: object map update now utilizes constant-time bit vector operations
+c302b41 common/bit_vector: provide constant time iteration of underlying bufferlist
+bf9b5e2 common/buffer: expose hidden const deference operator
+c637b2c librbd: create+truncate for whole-object layered discards
+ffaf5eb journal: limit number of appends sent in one librados op
+f49beb8 rgw: log unlink_instance mtime as object's mtime
+196b9a7 rgw: unlink deleted bucket from bucket's owner
+bba6dfe mds: fix check of underwater dentries
+99293fd rgw: add radosgw-admin sync error trim to trim sync error log
+90ce806 tools/cephfs: fix tmap_upgrade crash
+2b6e002 qa/suites/rbd: set qemu task time_wait param
+f6fdd94 qa/tasks/qemu: add a parameter to wait for workloads detect qemu finished
+4566bfd journal: flush commit positions should wait for refresh
+f62eeb1 journal: support concurrent refresh requests
+d1add0b librbd: flush journal commit position after stopping replay
+8a87193 qa/workunits/rbd: simplify split-brain test to avoid potential race
+fd68554 test:add a test case in test_librbd
+c7fee95 rbd:can not copy all image-metas if we have more than 64 key/value pairs
+54a8b2c osd/PrimaryLogPG: dump snap_trimq size
+b8e48c0 osd/PrimaryLogPG: move cache_mode==none check to top
+b9593c9 osd/PrimaryLogPG: send requests to primary on cache miss
+da899e5 ceph_authtool: add mode option
+44c44c6 common: by default, do not assert on leaks in the shared_cache code
+d14dfb2 mds: fix compilation error ensuing from session ref leak fix
+8f61576 rpm: bump epoch ahead of RHEL base
+f00cb54 client: use either dentry_invalidate_cb or remount_cb to invalidate kernel dcache
+4882935 src: s/--use-wheel//
+895db2a mds: reset connection's priv when marking down connection
+61b8b1d mds: fix session reference leak
+f3e4c69 test: pass correct buffer length to ceph_getdents
+c834c43 mds: handle client reconnect gather race
+7386b58 crushtool: print error message to stderr not dout(1)
+1ed5fcd mds: fix CDir::log_mark_dirty()
+4d73050 mds: fix CDir::log_mark_dirty()
+ec6ca50 ceph: do link/rename semantic checks after srcdn is readable
+30a26a7 tests: remove TestPGLog ASSERT_DEATH test
+3e89dc4 tests: remove TestPGLog EXPECT_DEATH tests
+f0372aa qa/workunits/rbd: remove sanity check in test_admin_socket.sh
+52037a2 Got rid of recursive mutex.
+4e5601a rgw: s3website error handler uses original object name
+9288198 rgw: fix the subdir without slash of s3 website url
+8492520 log: Fix AddressSanitizer: new-delete-type-mismatch
+a1ff633 radosgw: conditionally link with tcmalloc
+9f4a8b1 legal: remove doc license ambiguity
+8464ade test: Replace bc command with printf command
+d3f63ac ceph-osdomap-tool: Add compact comand option
+d094895 tools: Add pg log trim command to ceph-objectstore-tool
+6ee4779 rgw:  make init env methods return an error
+6d46702 ceph.in: bypass codec when writing raw binary data
+b53166c rgw: rgw_admin use raii for curl init/teardown
+d425311 rgw: call setup and release curl handles in setup_curl
+bb3e636 rgw: rgw_admin also inits curl
+e037abd rgw: make frontend map optional for ssl init
+1e96259 rgw: setup locks for libopenssl
+788bbd9 jewel: build/rgw: configure if curl is linked against openssl
+4746a7f rgw: reuse CURL* for keystone.
+291cf2d build/link against curl w/ openssl not nss or gnutls. (debian)
+c206d79 test/librbd: fix required features for ViaLockOwner tests
+c540239 librbd: make rename request complete with filtered code
+3108c35 osd: Change a check to an assert() since it can't happen anymore
+7a7b5ac osd: Check for and automatically repair object info soid during scrub
+b4f6867 rgw: fix ECANCELED handling in rgw_get_system_obj()
+e05d8bd Client: mkdirs bugs when two clients send mkdir request for a same dir
+10b6813 test/CMakeLists: disable test_pidfile.sh
+e91f5d4 test/librbd: utilize unique pool for cache tier testing
+d4aee35 test/CMakeLists: disable test-pidfile.sh
+bbfafed osd/PrimaryLogPG: cancel all objecter ops atomically
+30fceb8 osdc/Objecter: allow multiple ops to be canceled atomically
+9c8c47d qa/tasks/ceph.py: fix timing of wait-for-* and osd markdown
+6dae8ec tasks/ceph.restart osd fix
+bd48809 rgw: upldate the max-buckets when the quota is uploaded
+1c2d948 rgw: fix the max-uploads parameter not work
+4084afe test: Adjust for Jewel quirk caused of differences with master
+742629d common/options.cc: Set Filestore rocksdb compaction readahead option.
+a7c0d26 osdc/Journaler: make sure flush() writes enough data
+05cdbde rgw: bucket resharding should not update bucket ACL or user stats
+d131f89 rbd-mirror: fix potential infinite loop when formatting status message
+a0def69 test/pybind/test_rados.py: expand test_xattrs/test_obj_xattrs to cover attribute with empty value case.
+e725cc8 librados: invalid free() in rados_getxattrs_next()
+2c1eef2 mon/OSDMonitor: fix deviding by zero in OSDUtilizationDumper
+bd443ee mds: fix scrub crash
+610c6a1 cephfs-journal-tool: move shutdown to the deconstructor of MDSUtility
+0f064d2 rgw: RGWDataSyncControlCR retries on all errors
+a78b171 osd: be_select_auth_object() sanity check oi soid
+ba7f0e4 osd: Primary shard needs to be at the front to be preferred
+3741545 osd: Check snapset for validity when selecting authoritative shard
+d32ff8b librbd: added missing locks for snap rollback and rename
+3631ea9 librbd: possible deadlock with synchronous maintenance operations
+086ae1a throttle: Minimal destructor fix for Luminous
+dbec54b osdc/ObjectCacher: don't merge TX buffer heads
+3740d26 osdc/ObjectCacher: fix off-by-one error in bh_write_commit()
+dde61bc rgw: resharding needs to set back the bucket ACL after link
+1b075dd rgw: fix BZ 1500904, Stale bucket index entry remains after object deletion
+b8e35ab rgw: add missing current_history initialization
+d541671 rgw: init oldest period after setting run_sync_thread
+15d0eae rgw:fix list objects with marker when bucket is enable versioning
+2003e6d rbd discard return -EINVAL if len > MAX_INT32
+25189d5 librbd: prevent overflow of discard API result code
+353e861 osd: subscribe to new osdmap while waiting_for_healthy
+92359e7 rbd-nbd: fix unused nbd device search bug in container
+8ee3d7b rbd-nbd: only try to load nbd module once when open nbd device, during do_map operation.
+fa5e136 cls/journal: ensure tags are properly expired
+79d4e7f rbd: support iterating over metadata items when listing
+ad7f35c librbd: rename of non-existent image results in seg fault
+16e6acb ceph-objectstore-tool: performance: Add --pgid for faster search for object by name
+986f014 rgw: fix error handling in ListBucketIndexesCR
+6115270 rgw: ListBucketIndexesCR spawns entries_index after listing metadata
+7a712d9 rgw: don't change rados object's mtime when update olh
+ad8b4e1 rgw: use bucket marker for multipart complete oid
+270498d rgw: release cls lock if taken in RGWCompleteMultipart
+1fc467f RGW: Fix duplicate tag removal during GC
+4a35610 rgw: admin api - add ability to sync user stats from admin api
+a19210b qa/tasks/reg11184: import run
+96cd822 qa/tasks/ceph_manager: wait for osd to start after objectstore-tool sequence
+16a900e test: fix misc fiemap testing
+b639fa3 OSD: heartbeat peers need to be updated when a new OSD added into an already existed cluster
+9ad43cd cephfs-journal-tool: add usage help info for header set <field>
+6e62dec mds: add error log info
+7b6d61d cephfs-journal-tool: add "set pool_id" option
+f374444 rgw: add TODOs to split trim logic into separate source files
+1dc97ae rgw: use RGWShardCollectCR in MetaMasterTrimCR
+6dbaecf radosgw-admin: add 'mdlog autotrim' command
+befe59a rgw: RGWSyncLogTrimThread runs mdlog trim
+8fc8004 rgw: add MetaTrimPollCR to coordinate polling and leases
+e4ffe3a rgw: peer trims mdlog shards up to master's oldest entry
+0f8156a rgw: add MetaPeerTrimShardCR to trim mdlog shards
+dd458fa rgw: peer purges mdlog periods before master's oldest
+5caf51e rgw: add MetaPeerTrimCR to query master mdlog info
+90b9149 rgw: master trims mdlogs as peers make progress on current period
+0d837a3 rgw: add MetaMasterTrimShardCollectCR
+119a3b2 rgw: master purges period mdlogs once all peers are done
+a724ceb rgw: add PurgePeriodLogsCR to purge entire mdlog periods
+cf261ac rgw: master calculates minimum sync status of peers
+919f50b rgw: add MetaMasterTrimCR to query sync status from peers
+fbfa4c3 rgw: add CRs for async mdlog history operations
+ea170d0 rgw: use objv_tracker for mdlog history
+67addc2 rgw: add RGWRadosRemoveCR
+dc48e5b rgw_file: alternate fix deadlock on lru eviction
+816397e rgw: RGWUser::init no longer overwrites user_id
+84b64a8 ceph-objectstore-tool: Fix set-size to clear data_digest if changing disk size
+ae9c4c8 test: Add undocumented corrupt-size for testing
+e49a8cd mds: handle 'inode gets queued for recovery multiple times'
+1145c02 mds: use elist to track recover queue items
+80b7b7e rgw: add objv_tracker arg to RGWSimpleRadosRead/WriteCR
+f97015a rgw: add objv_tracker arg to RGWRados::put_system_obj_data
+34f5f98 rgw: move coroutines out of anonymous namespace
+c41bdb7 rgw: move timelog trim wrapper to header
+86d670e rgw: skip sync thread if current period is empty
+1ad8d2a rgw: DataLogTrimCR renamed zone to zone_id
+f885c7b rgw: hold lock for data log trimming
+3bea2a3 rgw: add static function to generate lock cookie
+67f81c4 rgw: use factory function to hide RGWDataLogTrimCR
+608430f rgw: pass cr registry to managers
+446d8b2 rgw: add RGWSyncLogTrimThread to RGWRados
+9b20b55 rgw: add RGWDataLogTrimCR
+0fa2db4 rgw: add RGWRadosTimelogTrimCR
+691bfec rgw: enable async calls to time_log_trim
+3a46af7 rgw: add rest handlers to query sync status
+50971dc rgw: expose sync managers through RGWRados
+9d2090b rgw: add json decoders for data sync status
+1f9eb57 rgw: add dout_prefix for rgw_data_sync.cc
+ce041f0 rgw: use RGWShardCollectCR for RGWReadDataSyncStatusCoroutine
+dd5dccf rgw_file: alternate fix deadlock on lru eviction
+8b5de18 ceph-fuse: ::rmdir() uses a deleted memory structure of dentry leads a core
+7d23827 common: compute SimpleLRU's size with contents.size() instead of lru.size()
+9e1efd6 client: fix cap revoke race
+360e980 client: release revoking Fc after invalidate cache
+fb51be7 mds: fix dump last_sent
+ec40147 config: lower default omap entries recovered at once
+1eab3f0 rgw: dont log EBUSY errors in 'sync error list'
+e52ae36 HashIndex: randomize split threshold by a configurable amount
+e12f85e ceph.in: pass RADOS inst to LibCephFS
+e64e37c rgw: add xml output header in RGWCopyObj_ObjStore_S3 response msg
+b8dcc5a rgw: Fix swift object expiry not deleting objects
+a8c69a8 librbd: filter out potential race with image rename
+76a64d8 doc: hyperlink fix
+057a95a doc/mds: add generated files into the /etc/ceph/
+c384f30 qa/workunits/rbd: fixed variable name for resync image id
+24f768d librbd: hold cache_lock while clearing cache nonexistence flags
+8d6b89c rgw: data sync: set num_shards when building full maps
+c0b59f2 rgw: set num_shards on 'radosgw-admin data sync init'
+a819f5e rgw: Plumb refresh logic into object cache
+ce7cd1d rgw: Add expiration in the object cache
+371683a rgw: retry CORS put/delete operations on ECANCELLED
+106061f rgw: Expire entries in bucket info cache
+72a103b rgw: Handle stale bucket info in RGWDeleteBucketWebsite
+66df0d4 rgw: Handle stale bucket info in RGWSetBucketWebsite
+04dbb57 rgw: Handle stale bucket info in RGWSetBucketVersioning
+ea7e2fd rgw: Handle stale bucket info in RGWPutMetadataBucket
+57bee5f rgw: Add retry_raced_bucket_write
+2c14cf0 rgw: Add try_refresh_bucket_info function
+4bb5c85 radosgw: fix doubled underscore with s3/swift server-side copy
+248a157 install-deps.sh: update g++ symlink also
+caa0aef rbd-mirror: cluster watcher should ensure it has latest OSD map
+af0a65e RGW: S3 POST policy should not require Content-Type
+1f864e7 include/fs_types: fix unsigned integer overflow
+afabd49 qa/tests: use 'stable-2.1' branch for jewel testing
+5be6ff1 install-deps.sh: readlink /usr/bin/gcc not /usr/bin/x86_64-linux-gnu-gcc
+ccc4dea install-deps.sh: point gcc to the one shipped by distro
+a8336c7 rgw: fix GET website response error code
+6f6cbcd rgw: fix chained cache invalidation to prevent cache size growth above the rgw_cache_lru_size limit
+abedb31 tools/ceph-conf: dump parsed config in plain text or as json
+9a6b59d qa/workunitse/rados/test/test-upgrade-11.0.0-noec: more *EC* skipping
+d794438 radosgw: fix swift anonymous access.
+2c2e02f qa/workunits/rados/test-upgrade-11.0.0-noec.yaml: skip ec tests
+71d30ca rbd: disk usage on empty pool no longer returns an error message
+47ab677 tests: ceph-disk: ignore E722 in flake8 test
+b104504 tests: ceph-disk: ignore E722 in flake8 test
+3710a3c mds: prevent filelock from being stuck at XSYN state
+32e16a4 mds: implement LOCK_XSYN_LOCK and LOCK_XSYN_MIX
+0388a3c mds: cleanup set/drop loner code
+a2d454e qa/workunits/rados/test-upgrade-11.0.0: skip LibRadosMiscECPP.CompareExtentRange
+0b433c2 librbd: invalidating the cache shouldn't hold write lock
+8b0475d rbd-nbd: rescan partition table after image resize event
+069bfb7 librbd: set deleted parent pointer to null
+a766397 rgw: add cors header rule check in cors option request
+59a2f50 osd: Scrub of object with only object error(s) are not logged
+1519e46 osd: Only scan for omap corruption once
+db9df5a tools: Add the ability to reset state to v2
+1deb144 tools: Show DB state information
+2a41ee7 tools: Add --backend option to ceph-osdomap-tool default to rocksdb
+225829e common/config: set rocksdb_cache_size to OPT_U64
+490c474 rbd: fix crash during map
+6eaaa81 test: Fix osd-scrub-repair.sh for Jewel
+9673bff test: Test case that reproduces tracker 18162
+adf52c9 selinux: Allow nvme devices
+0eff124 Revert "radosgw: fix awsv4 header line sort order."
+cdcc1ce osdc/Objecter: skip sparse-read result decode if bufferlist is empty
+5a9e62c qa/suites: add objectstore facet where it was missing
+cef725b osd: Better handle failure to get enough EC shards to backfill
+cf5e769 osd: For recovery get all possible shards to read on errors
+8af596b osd: Allow recovery to send additional reads
+6d36e2a test: Allow modified options to existing setup functions
+2584be2 test: Use feature to get last array element
+b5e4d1d test: Add a removal test for erasure code read
+de27b7a qa: Add common generalized inject_eio() to ceph-helpers.sh
+ba1a5fe   osd/ECBackend: only need check missing_loc when doing recovery
+d3b955e test: test-erasure-eio.sh fix recovery testing and enable it
+6c1afa5 test: CLEANUP make test clearer by using "fail" as argument
+14ac81e test: CLEANUP to later enable TEST_rados_get_with_subreadall_eio_shard_*
+06dceca erasure: Remove unused variable
+66d8a44 test/librbd: updated test_notify to handle new release lock semantics
+46ce23c test/librbd: fixed metadata tests under upgrade scenarios
+d9a1b49 rgw: return bucket's location no matter which zonegroup it located in.
+886228a rgw/multisite: unify zg is_master judge
+d8d2834 rgw: fix slave zonegroup cannot enable the bucket versioning
+5e0e00c rgw_file: fix write error when the write offset overlaps.
+e5819aa doc: replace region with zonegroup in configure bucket sharding section
+424241c arch/arm: set ceph_arch_aarch64_crc32 only if the build host supports crc32cx
+0a458b9 rgw: refrain from incrementing bi list entry count on error
+a40bd6d qa/workunits/cephtool/test.sh: add sudo for daemon compact
+a47cb1c test: add test of ceph compact command
+603c667 osd: new command compact via tell/daemon
+306510f os: export compact interface in ObjectStore and ObjectMap
+e0b02ba ceph-disk: retry on OSError
+d36009b ceph-disk: factor out the retry logic into a decorator
+b606427 admin/build-doc: support optional argument for specifying sphinx builders
+9e1735a doc,cmake: do not scan non-man pages when building man pages
+dcb703d doc: switch to upstream sphinx-ditaa
+2012426 admin: bump sphinx to 1.6
+1f07897 qa: stop testing btrfs
+94e233f qa/suites: remove 'fs' facet from all tests
+f5fc76c qa/objectstore: split filestore into xfs and btrfs variants
+32f8b5f RGW: Multipart upload may double the quota
+5dc1e4c (tag: v10.2.10) 10.2.10
 c6846df tests - Added openstack.yaml bits to enable runs on ovh nodes
+36d61bc ceph_volume_client: fix setting caps for IDs
+1d97156 radosgw: fix awsv4 header line sort order.
 add0661 Changed distros symlink to point to supported OSs
 06e8f38 tests - Added suit to test upgraded clients against jewel ceph clusters
+487755f osd: default osd_scrub_during_recovery=false
+aa16311 ceph-disk: fix '--runtime' omission for ceph-osd service
+98b357e client: set client_try_dentry_invalidate to false by default
 8398a8a qa: point-to-point-x: upgrade client.1 to -x along with cluster nodes
 d377266 tests: use special branch of ceph/s3-tests with pre-10.2.10
+12efd66 global/signal_handler: fix typo
+46f81ef qa/tasks/thrashosds: chance_thrash_cluster_full
+c1946e3 osdc/Objecter: resend RWORDERED ops on full
+9ab4294 osdc/Objecter: If osd full, it should pause read op which w/ rwordered flag.
+12f100b qa: use xfs instead of btrfs w/ filestore
+3c64007 systemd: Add explicit Before=ceph.target
+1bc91a1 osd: Fixes for osd_scrub_during_recovery handling
+c25e192 tests: make upgrade tests use supported distros
 d7d988d tests: Removed 11429 config
 de00e2b tests: CentOS 7.4 is now the latest
+34cf013 rgw: fix marker encoding problem.
+f96d2d8 OSD: also check the exsistence of clone obc for "CEPH_SNAPDIR" requests
+8e79c12 ceph_test_rados_api_tier: add ListSnap test
 c9b42c8 qa: disable kstore to fix false positive case
 c47e5ab rgw: fix radosgw-admin data sync run crash
 f86dc69 tests: use XFS explicitly in singleton-nomsgr/pool-access.yaml
@@ -19,6 +380,7 @@ a0755a7 qa/suites/rados/singleton-nomsgr/pool-access: behave on ext4
 a2fd527 tasks/ceph: construct CephManager earlier
 833c28e kv: let ceph_logger destructed after db reset
 0215989 rgw_file:  fix LRU lane lock in evict_block()
+ef9b498 librados: copy out data to users' buffer for xio
 c755a0f qa/suites/rbd: fixed cache override
 3e70f3d libradosstriper: remove format injection vulnerability
 a4c3ef5 osd: Reverse order of op_has_sufficient_caps and do_pg_op
@@ -63,6 +425,7 @@ ca55778 librbd: batch ObjectMap updations upon trim
 88126f8 qa/workunits/rados/test-upgrade-v11.0.0: skip ListObjectsError
 8199f39 qa/workunits/rados/test-upgrade-v11.0.0: skip more tests
 8581349 qa/workunits/rados/test-upgrade-v11.0.0.sh: more tests skipped
+7a92b71 mds: use client_t instead of int for client ID
 c909690 rgw: call update_latest_epoch() on all period updates
 6c8a7ca rgw: remove set_latest_epoch from RGWPeriod::store_info
 ab2d358 librbd: default features should be negotiated with the OSD
@@ -76,6 +439,8 @@ c864d5c rgw: remove unused RGWPeriod::use_next_epoch
 73c9d33 rgw: fix error message in removing bucket with --bypass-gc flag
 e761987 rgw:multisite: fix RGWRadosRemoveOmapKeysCR
 71262f1 rgw: lock is not released when set sync marker is failed.
+23bb66e rgw: don't specify a length when convert bl -> string
+042c652 rgw_file: avoid a recursive lane lock in LRU drain
 38718ac rgw_file: prevent conflict of mkdir between restarts
 0bb0883 tests: upgrade:client-upgrade/firefly-client-x: drop CentOS
 53e97da ceph-disk: set the default systemd unit timeout to 3h
@@ -96,6 +461,7 @@ e6f86ba qa/workunits/rados/test-upgrade-v11.0.0: skip api_io *CmpExt*
 5a7ea27 rgw : fix race in RGWCompleteMultipart
 6d5ef4b qa/workunits/rados/test-upgrade-11.0.0: skip RoundTrip3
 f965bdd ceph-disk: dmcrypt cluster must default to ceph
+0fdcc0a rgw: fix the bug that part's index can't be removed after completing multipart upload when the bucket versioning is enabled.
 c49e249 osdc/Filer: truncate large file party by party
 314952c rgw: lease_stack: use reset method instead of assignment
 0930eb0 rgw: meta sync thread crash at RGWMetaSyncShardCR
@@ -115,6 +481,7 @@ d3e8158 qa/tasks: rbd-mirror daemon not properly run in foreground mode
 0cd7df3 rbd: do not attempt to load key if auth is disabled
 787ba33 librbd: filter expected error codes from is_exclusive_lock_owner
 f9e87fe rbd: properly decode features when using image name optional
+6739e93 upstart: start radosgw-all according to runlevel
 9a5425d rgw: allow larger payload for period commit
 61df8ea rgw: when create_bucket use the same num_shards with info.num_shards
 9379937 rgw: using the same bucket num_shards as master zg when create bucket in secondary zg
@@ -3294,7 +3661,7 @@ ed7906e test: update rbd integration cram tests for new default features
 87ca3ef rgw: add a pure c++, header-only base64 encode/decode
 2025d63 Add script to test connectivity and availability of Ceph mirrors
 0a7407b mirror: Add examle rsync daemon configuration
-63be401 doc: Updated docs with additional mirror information
+63be401a doc: Updated docs with additional mirror information
 39954da os/bluestore/BlueStore: Allow _dump_onode dynamic accept log level.
 5a5969e os/bluestore/BlueStore: For overwrite a extent, allocate new extent rather than WAL.
 b413a8f cls_rgw: use sized uint64_t for encoded time_t
@@ -3544,7 +3911,7 @@ d1fec4f mds: fix typo
 78e80de mds: make scrubstack queue CInode instead of CDentry
 cc1f902 mds: don't ignore scrubbing non-regular non-directory inodes
 4000f01 mds: and 'recursive/repair' options to scrub_path asok command
-506b536 mds: remove old scrub_dentry code
+506b536c mds: remove old scrub_dentry code
 5327521 mds: use scrubstack code to scrub single dentry
 e3ef072 mds: handle non-recursive scrubbing
 5651a0d mds: store ScrubHeader refernce in CInode's scrub_info_t
@@ -6319,7 +6686,7 @@ fc9d952 vstart.sh: k=2 for ec
 88c3ee8 CMakeLists: update for os/ reorg
 491e2ce os/Makefile: fix typo
 645b535 os/kstore: cache in-flight stripe updates in memory
-5c62690 common/buffer: make hexdump look like 'hexdump -C ...'
+5c626908 common/buffer: make hexdump look like 'hexdump -C ...'
 e4e1a7f os/kstore: debug nid
 b57fcf6 os/kstore: fix bugs in read stripe logic
 5950eae ceph_test_objectstore: clean out test dir for each test
@@ -14400,7 +14767,7 @@ de9f18d osdc/Objecter: take Finisher ref from creator
 889cd87 messages/MWatchNotify: print more nicer
 0377850 librados: watch_check() to check on status of watch
 8c867b8 ceph_test_rados: use new watch/notify API
-42e4baa librados: unwatch doesn't need the oid argument
+42e4baa0 librados: unwatch doesn't need the oid argument
 85f336d rados: use new notify API
 ea53983 librados: no need for '2' suffix in c++
 219f824 librados: mark old rollback call deprecated
@@ -16408,7 +16775,7 @@ bfe31be Add centos/rhel7 to distros 'all' folder.
 fc41273 mon: fix signed/unsigned warnings
 1441ffe rgw: subuser creation fixes
 82409ee mon: make reweight-by-* sanity limits configurable
-3304841 mon/OSDMonitor: respect CRUSH weights for reweight-by-pg
+33048410 mon/OSDMonitor: respect CRUSH weights for reweight-by-pg
 1ecf44e mon/OSDMonitor: reweight-by-pg for pool(s)
 8b971e9 mon/OSDMonitor: adjust weights up, when possible
 977f852 qa/workunits/cephtool/test.sh: test reweight-by-pg
@@ -19094,7 +19461,7 @@ b2fcc6e Remove code duplication from s3 tests.
 979e8b4 PG::build_might_have_unfound: check pg_whomai, not osd whoami
 0f75c54 osd/ReplicatedPG: fix enqueue_front race
 ef1d7c9 rados.py: Fixed docstring syntax warnings.
-02b746d doc: Fixed release notes syntax warnings.
+02b746d4 doc: Fixed release notes syntax warnings.
 752380d added print task
 9cd67bb doc: Fixed hyperlink.
 599a8d7 test: Add ceph_filestore_dump.sh to test ceph_filestore_dump
@@ -20392,7 +20759,7 @@ e73a9f7 ReplicatedPG: make STARTSYNC a noop
 167f852 RadosModel: RollBack dirties the object
 6e74123 RadosModel: undirty with update_object_undirty
 ca37d08 ReplicatedPG::trim_object: remove unused int r; declaration
-d0eda79 common/hobject: print shard as unsigned, not as char
+d0eda792 common/hobject: print shard as unsigned, not as char
 9273177 ReplicatedPG::_process_copy_chunk: use append
 183f41c ReplicatedPG: fill in mod_desc for hitset repops
 9fd7a80 ReplicatedPG: use append for write and writefull
@@ -20489,7 +20856,7 @@ d1de32c doc: Added default-placement to list of placement targets. Added SSL com
 0215342 rgw: loadgen, configurable num of objs, buckets
 7c86764 rgw: loadgen shutdown, error out on failures
 85267cf rgw: sign loadgen requests
-e8a4b30 rgw: loadgen frontend read uid, init access key
+e8a4b307 rgw: loadgen frontend read uid, init access key
 57137cb rgw: add a load generation frontend
 e8bb165 call wait() on the teuthology-results Popen object
 f01202d Fixes: #7172
@@ -23579,7 +23946,7 @@ c2131d4 mon/OSDMonitor: search for latest full osdmap if record version is missi
 8ad065d rgw: add multi-region and zone support
 721280b task_util: move rados command here
 6d2434b rgw: move common rgwadmin function to a new utility file
-88cab47 teuth: reworked rgw to support regions / zones
+88cab471 teuth: reworked rgw to support regions / zones
 afd0d87 teuthology: updating RGW task to support regions
 a055988 rgw/rgw_metadata.h: init cur_shard in LogListCtx with 0
 ebff1eb rgw/rgw_metadata.cc: fix possible null dereferencing
@@ -26008,7 +26375,7 @@ b021036 PG,ReplicatedPG: move intrusive_ptr declarations to top
 cb1e8ed turn on debugging for MDS and Client in FS runs
 e21fdf8 ior-cfuse: remove the binary/ dir that make install creates
 cd2cabe doc: Trimmed toc depth for nicer visual appearance.
-44aa696 doc: Added new PG troubleshooting use case.
+44aa696b doc: Added new PG troubleshooting use case.
 2e3579e doc: Updated title.
 304a234 doc: Added PG troubleshooting to toctree.
 d5139ba doc: Bifurcating OSD and PG Troubleshooting. Updated hyperlink.
@@ -27463,7 +27830,7 @@ dbadb3e PG: remove weirdness log for last_complete < log.tail
 56c5a07 osd: requeue pg waiters at the front of the finished queue
 f1841e4 osd: pull requeued requests off one at a time
 9a7a9d0 (tag: v0.57) v0.57
-4002d70 osd: fix printf warning on pg_log_entry_t::get_key_name
+4002d70a osd: fix printf warning on pg_log_entry_t::get_key_name
 f80f849 qa: test_mon_workloadgen: use default config file path
 6d33859 qa: mon/workloadgen.sh: drop TEST_CEPH_CONF code
 8ca2274 rbd: udevadm settle before unmap
@@ -27563,7 +27930,7 @@ a6534bc osd/OSDCap: add unit test for parsing pools/objects with _ and -
 4dfcad4 OSD: always activate_map in advance_pgs, only send messages if up
 2ce28ef osd/OSDCap: add unit test for parsing pools/objects with _ and -
 a14bae6 rgw: user can specify 'rgw port' to listen on a tcp port.
-93bfb36 test/filestore/chain_xattr: remove testfile; disable LOGFILE
+93bfb361 test/filestore/chain_xattr: remove testfile; disable LOGFILE
 1de16ac osd: log error when ondisk snap collections do not match
 971b161 osd: fix read_log error/warning messages to mon
 533fd7a wireshark/ceph/packet-ceph.c: fix some issues from cppcheck
@@ -32842,7 +33209,7 @@ bdb72c2 filestore_idempotent: get coverage and coredumps
 94f0ba1 run valgrind with cwd set to /tmp/cephtest/archive/coredump
 fd85130 ReplicatedPG: there should be no object_contexts during on_activate
 77c08f8 osd: fix object_info.size mismatch file due to truncate_seq on new object
-619fe73 .gitignore: xattr_bench
+619fe730 .gitignore: xattr_bench
 3a6c085 heartbeatmap: use utimes(2) instead of futimens(2)
 63ec06b osd: remove special handline for head recovery from clone
 d8bcc1b config: fix recursive locking of md_config_t::lock
@@ -37589,7 +37956,7 @@ f00edf7 rgw: switch bucket creation operations
 6d70592 osd: log debug output for Crashed state
 7ada5cd osd: wait for up_thru updates
 7a6b9b9 osd: fix pollution of peer_info
-8a781f1 osd: fix osd$foo typos
+8a781f11 osd: fix osd$foo typos
 70d8c99 osd: simplify build_might_have_unfound
 8e1e45c osd: reset last_complete on mark_all_unfound_as_lost if no more missing
 0ac419e osd: drop bad warning
@@ -43607,7 +43974,7 @@ f2e3692 auth: fix session key, encode_encrypt using templates
 4347f4a Hadoop: Return a couple of unecessary isX calls.
 b510ad5 Hadoop: Fix an apparent bug and remove an unnecessary conditional. (the cwd can't be set to "".) Also replace references to "/" with root.
 11f5197 uclient: Add better in/out dout messages to a few functions.
-5673148 auth: fix decoding
+56731488 auth: fix decoding
 9e95265 auth: consolidate messages, rename
 81a2efa auth: rewrite second authentication stage
 d0cde49 auth: rewrite messages encoding/decoding stuff
@@ -47731,7 +48098,7 @@ d38b0af ceph.spec changes
 90a0dfc mds: fix purging for unlinked inodes with caps
 1949cce client: cache versioned inodes.  use high bits of ino in fuse client.
 45e0889 no more m4
-2cdc7b1 autoconf fixup
+2cdc7b16 autoconf fixup
 24113c9 client: basic objectacher read/write support
 d4f917f mds: use set (not vector) for cached_snaps
 156d276 mds: snapid_t, multiversion inodes, fixed up perdirty_nested

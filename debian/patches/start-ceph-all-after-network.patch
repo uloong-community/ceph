@@ -22,8 +22,6 @@ Signed-off-by: Billy Olsen <billy.olsen@gmail.com>
  src/upstart/ceph-all.conf | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)
 
-diff --git a/src/upstart/ceph-all.conf b/src/upstart/ceph-all.conf
-index c0b0edd..52d0f08 100644
 --- a/src/upstart/ceph-all.conf
 +++ b/src/upstart/ceph-all.conf
 @@ -1,4 +1,4 @@
@@ -32,6 +30,3 @@ index c0b0edd..52d0f08 100644
 -start on runlevel [2345]
 +start on runlevel [2345] and static-network-up
  stop on runlevel [!2345]
--- 
-2.7.4
-
