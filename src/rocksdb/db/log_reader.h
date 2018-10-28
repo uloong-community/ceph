@@ -1,4 +1,4 @@
-//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
@@ -19,7 +19,6 @@
 namespace rocksdb {
 
 class SequentialFileReader;
-class DBOptions;
 class Logger;
 using std::unique_ptr;
 
@@ -57,8 +56,7 @@ class Reader {
   Reader(std::shared_ptr<Logger> info_log,
 	 unique_ptr<SequentialFileReader>&& file,
          Reporter* reporter, bool checksum, uint64_t initial_offset,
-         uint64_t log_num,
-	 const DBOptions *opt = NULL);
+         uint64_t log_num);
 
   ~Reader();
 
@@ -91,7 +89,6 @@ class Reader {
   SequentialFileReader* file() { return file_.get(); }
 
  private:
-  const DBOptions *db_options_;
   std::shared_ptr<Logger> info_log_;
   const unique_ptr<SequentialFileReader> file_;
   Reporter* const reporter_;

@@ -2,6 +2,9 @@
 # -*- makefile -*-
 #export DH_VERBOSE=1
 
+# Set multiarch triplet
+DEB_HOST_MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
+
 # Reduce size of debug symbols to fix FTBFS due to the
 # 2GB/3GB address space limits on 32bit
 DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
@@ -26,42 +29,31 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 ## Set JAVAC to prevent FTBFS due to incorrect use of 'gcj' if found (see "m4/ac_prog_javac.m4").
 export JAVAC=javac
 
-extraopts += --disable-silent-rules
-extraopts += --with-ocf --with-nss
-extraopts += --with-debug
-extraopts += --enable-cephfs-java
-extraopts += --with-babeltrace
+extraopts += -DWITH_OCF=ON
+extraopts += -DWITH_DEBUG=ON
+extraopts += -DWITH_CEPHFS_JAVA=ON
 ## do not build with lttng just yet, see #765842.
-extraopts += --without-lttng
+extraopts += -DWITH_LTTNG=OFF
+extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
 
 # rocksdb is not packaged by anyone.  build it if we can.
-extraopts += --with-librocksdb-static=check
+extraopts += -DWITH_SYSTEM_ROCKSDB=OFF
 
-ifeq ($(DEB_HOST_ARCH), armel)
-  # armel supports ARMv4t or above instructions sets.
-  # libatomic-ops is only usable with Ceph for ARMv6 or above.
-  extraopts += --without-libatomic-ops
-endif
+# Build Python 3 bindings
+extraopts += -DWITH_PYTHON3=ON
 
-# Only selected architectures support gperftools
-gperftools_archs = i386 amd64 powerpc armhf ppc64el arm64
-ifneq (,$(filter $(DEB_HOST_ARCH), $(gperftools_archs)))
-  extraopts += --with-tcmalloc
-else
-  extraopts += --without-tcmalloc
-endif
+# Use system boost
+extraopts += -DWITH_SYSTEM_BOOST=ON
 
 # Setup max parallel builds based on architecture
 ifeq ($(DEB_HOST_ARCH), arm64)
-  maxparallel=1
+  NUMJOBS=1
 else ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
-  maxparallel=$(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+  NUMJOBS=$(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
 else
-  maxparallel=2
+  NUMJOBS=2
 endif
-
-# Use system provided libs3
-extraopts += --with-system-libs3
+extraopts += -DBOOST_J=$(NUMJOBS)
 
 # Set _FILE_OFFSET_BITS=64 globally. While this is set by the build system
 # through an automake variable, configure does not know about this and thus
@@ -78,55 +70,38 @@ ifneq (,$(filter $(DEB_HOST_ARCH), mips mipsel))
 endif
 
 %:
-	dh $@ --with javahelper,python2,autoreconf,systemd --parallel --max-parallel=$(maxparallel)
-
-override_dh_autoreconf:
-	dh_autoreconf --as-needed
+	dh $@ --buildsystem=cmake --with javahelper,python2,python3 --max-parallel=$(NUMJOBS)
 
 override_dh_auto_configure:
-	dh_auto_configure -- $(extraopts)
-
-override_dh_auto_install:
-	# At least on armel installation of the Python modules fails in weird ways
-	# when run in parallel. As this is probably not specific to armel but just only
-	# triggered there because the architecture is too slow, run without parallelism
-	# everywhere.
-	dh_auto_install --no-parallel
+	dh_auto_configure --buildsystem=cmake -- $(extraopts)
 
 override_dh_install:
-	# remove .la files, we don't want to install these in Debian,
-	# see Policy 10.2
-	find debian/tmp -name '*.la' -delete
-	# NOTE: manually install python modules to avoid virtualenvs
-	#       during the package build process.
-	set -e; for comp in ceph-detect-init ceph-disk; do \
-		(set -e; cd src/$$comp; python setup.py install --root=$(CURDIR)/debian/tmp \
-			--install-script=/usr/sbin --install-layout=deb); \
-	done
 	# NOTE: ensure that any versioned erasure coding test code is dropped
 	#       from the package install - package ships unversioned modules.
 	rm -f $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code/libec_*.so.*
 	find $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code -type l -delete || :
-	install -D -m 644 src/etc-rbdmap $(CURDIR)/debian/tmp/etc/ceph/rbdmap
-	dh_install --list-missing
-
-override_dh_installchangelogs:
-	dh_installchangelogs ChangeLog
+	# Remove RUNPATH from JNI libraries. I did not find a way to disable this
+	# using the upstream build system. Pointers welcome.
+	# The /usr/lib/*/ceph directory needs to be preserved to find libceph-common.
+	chrpath --replace /usr/lib/$(DEB_HOST_MULTIARCH)/ceph debian/tmp/usr/lib/*/libcephfs_jni.so.1.0.0
+	dh_install
 
 override_dh_installinit:
-	dh_installinit --no-start
 	dh_installinit -pceph-common --no-start --name=rbdmap
+	# The /etc/init.d/ceph SysV init script is already installed by the upstream
+	# build system.
+	dh_installinit -pceph-base --no-start --name=ceph --only-scripts
+	dh_installinit --no-start --remaining
 	# install the systemd stuff manually since we have funny service names
 	# and need to update the paths in all of the files post install
 	# systemd:ceph-common
-	install -d -m0755 debian/ceph-common/lib/systemd/system
-	install -m0644 systemd/ceph.target debian/ceph-common/lib/systemd/system
 	install -d -m0755 debian/ceph-common/usr/lib/tmpfiles.d
 	install -m 0644 -D systemd/ceph.tmpfiles.d debian/ceph-common/usr/lib/tmpfiles.d/ceph.conf
+	install -d -m0755 debian/ceph-common/lib/systemd/system
+	install -m 0644 systemd/rbdmap.service debian/ceph-common/lib/systemd/system
 	# systemd:ceph-base
 	install -d -m0755 debian/ceph-base/lib/systemd/system
-	install -m0644 systemd/ceph-create-keys@.service debian/ceph-base/lib/systemd/system
-	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-base/lib/systemd/system/ceph-create-keys@.service
+	install -m0644 systemd/ceph.target debian/ceph-common/lib/systemd/system
 	# systemd:ceph-mon
 	install -d -m0755 debian/ceph-mon/lib/systemd/system
 	install -m0644 systemd/ceph-mon@.service debian/ceph-mon/lib/systemd/system
@@ -156,25 +131,41 @@ override_dh_installinit:
 	install -m0644 systemd/ceph-rbd-mirror@.service debian/rbd-mirror/lib/systemd/system
 	sed -i s./etc/sysconfig/./etc/default/.g debian/rbd-mirror/lib/systemd/system/ceph-rbd-mirror@.service
 	install -m0644 systemd/ceph-rbd-mirror.target debian/rbd-mirror/lib/systemd/system
+	# Ensure Debian/Ubuntu specific systemd units are NOT automatically enabled and started
+	# Enable systemd targets only
+	dh_systemd_enable -Xceph-mon.service -Xceph-osd.service -X ceph-mds.service
+	# Start systemd targets only
+	dh_systemd_start --no-restart-on-upgrade -Xceph-mon.service -Xceph-osd.service -X ceph-mds.service
 
 override_dh_systemd_enable:
-	## Do not enable services to match `dh_installinit --no-start`
-	## behaviour.
-	## Users are expected to "systemctl enable" services once their
-	## configuration is correct.
+	# systemd enable done as part of dh_installinit
 
 override_dh_systemd_start:
-	## Do not start services to match `dh_installinit --no-start`
-	## behaviour.
-	## Users are expected to "systemctl start" services once their
-	## configuration is correct or after package updates.
+	# systemd start done as part of dh_installinit
 
 override_dh_makeshlibs:
 	# exclude jni libraries in libcephfs-jni to avoid pointless ldconfig
 	# calls in maintainer scripts; exclude private erasure-code plugins.
-	dh_makeshlibs -V -X/usr/lib/jni -X/usr/lib/$(DEB_HOST_MULTIARCH)/ceph/erasure-code
+	dh_makeshlibs -V -X/usr/lib/jni -X/usr/lib/$(DEB_HOST_MULTIARCH)/ceph/erasure-code \
+		-X/usr/lib/$(DEB_HOST_MULTIARCH)/ceph/compressor \
+		-X/usr/lib/$(DEB_HOST_MULTIARCH)/rados-classes \
 
 override_dh_auto_test:
 	-dh_auto_test -v || cat src/test-suite.log
 
-.PHONY: override_dh_auto_configure override_dh_installinit override_dh_makeshlibs override_dh_auto_test
+# can be removed once migrated to debhelper compat level 12 where --list-missing is
+# the default
+override_dh_missing:
+	dh_missing --list-missing
+
+override_dh_clean:
+	# While these files look silly they are really part of the upstream source
+	# tarball and should thus be kept until upstream fixes this.
+	dh_clean --exclude=src/civetweb/examples/websocket_client/ssl/server.key.orig \
+	         --exclude=src/civetweb/resources/cert/client.key.orig \
+	         --exclude=src/civetweb/resources/cert/server.key.orig \
+	         --exclude=src/erasure-code/jerasure/jerasure/Examples/makefile.orig \
+	         --exclude=src/erasure-code/jerasure/jerasure/include/config.h.in~ \
+	         --exclude=src/erasure-code/jerasure/jerasure/makefile.orig
+
+.PHONY: override_dh_auto_configure override_dh_installinit override_dh_makeshlibs override_dh_auto_test override_dh_missing
