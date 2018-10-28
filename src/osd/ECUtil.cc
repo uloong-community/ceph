@@ -3,6 +3,7 @@
 #include <errno.h>
 #include "include/encoding.h"
 #include "ECUtil.h"
+using namespace std;
 
 int ECUtil::decode(
   const stripe_info_t &sinfo,
@@ -139,16 +140,18 @@ int ECUtil::encode(
 
 void ECUtil::HashInfo::append(uint64_t old_size,
 			      map<int, bufferlist> &to_append) {
-  assert(to_append.size() == cumulative_shard_hashes.size());
   assert(old_size == total_chunk_size);
   uint64_t size_to_append = to_append.begin()->second.length();
-  for (map<int, bufferlist>::iterator i = to_append.begin();
-       i != to_append.end();
-       ++i) {
-    assert(size_to_append == i->second.length());
-    assert((unsigned)i->first < cumulative_shard_hashes.size());
-    uint32_t new_hash = i->second.crc32c(cumulative_shard_hashes[i->first]);
-    cumulative_shard_hashes[i->first] = new_hash;
+  if (has_chunk_hash()) {
+    assert(to_append.size() == cumulative_shard_hashes.size());
+    for (map<int, bufferlist>::iterator i = to_append.begin();
+	 i != to_append.end();
+	 ++i) {
+      assert(size_to_append == i->second.length());
+      assert((unsigned)i->first < cumulative_shard_hashes.size());
+      uint32_t new_hash = i->second.crc32c(cumulative_shard_hashes[i->first]);
+      cumulative_shard_hashes[i->first] = new_hash;
+    }
   }
   total_chunk_size += size_to_append;
 }
@@ -166,13 +169,14 @@ void ECUtil::HashInfo::decode(bufferlist::iterator &bl)
   DECODE_START(1, bl);
   ::decode(total_chunk_size, bl);
   ::decode(cumulative_shard_hashes, bl);
+  projected_total_chunk_size = total_chunk_size;
   DECODE_FINISH(bl);
 }
 
 void ECUtil::HashInfo::dump(Formatter *f) const
 {
   f->dump_unsigned("total_chunk_size", total_chunk_size);
-  f->open_object_section("cumulative_shard_hashes");
+  f->open_array_section("cumulative_shard_hashes");
   for (unsigned i = 0; i != cumulative_shard_hashes.size(); ++i) {
     f->open_object_section("hash");
     f->dump_unsigned("shard", i);
@@ -180,6 +184,16 @@ void ECUtil::HashInfo::dump(Formatter *f) const
     f->close_section();
   }
   f->close_section();
+}
+
+namespace ECUtil {
+std::ostream& operator<<(std::ostream& out, const HashInfo& hi)
+{
+  ostringstream hashes;
+  for (auto hash: hi.cumulative_shard_hashes)
+    hashes << " " << hex << hash;
+  return out << "tcs=" << hi.total_chunk_size << hashes.str();
+}
 }
 
 void ECUtil::HashInfo::generate_test_instances(list<HashInfo*>& o)

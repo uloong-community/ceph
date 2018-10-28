@@ -17,5 +17,5 @@ def choose_init():
     if not subprocess.call('. /lib/lsb/init-functions ; init_is_upstart',
                            shell=True):
         return 'upstart'
-    elif os.path.isfile('/sbin/init') and not os.path.islink('/sbin/init'):
+    if os.path.isfile('/sbin/init') and not os.path.islink('/sbin/init'):
         return 'sysvinit'

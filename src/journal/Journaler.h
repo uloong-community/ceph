@@ -58,9 +58,9 @@ public:
 	    const std::string &client_id, const Settings &settings);
   ~Journaler();
 
-  int exists(bool *header_exists) const;
-  int create(uint8_t order, uint8_t splay_width, int64_t pool_id);
-  int remove(bool force);
+  void exists(Context *on_finish) const;
+  void create(uint8_t order, uint8_t splay_width, int64_t pool_id, Context *ctx);
+  void remove(bool force, Context *on_finish);
 
   void init(Context *on_init);
   void shut_down();
@@ -123,7 +123,7 @@ private:
     C_InitJournaler(Journaler *_journaler, Context *_on_safe)
       : journaler(_journaler), on_safe(_on_safe) {
     }
-    virtual void finish(int r) {
+    void finish(int r) override {
       if (r == 0) {
 	r = journaler->init_complete();
       }

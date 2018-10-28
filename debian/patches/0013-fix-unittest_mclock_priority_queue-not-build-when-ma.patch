@@ -1,0 +1,22 @@
+From: Shengjing Zhu <i@zhsj.me>
+Date: Mon, 12 Mar 2018 11:01:10 +0800
+Subject: fix unittest_mclock_priority_queue not build when make
+
+Origin: backport, https://github.com/ceph/ceph/commit/494b2f8f5ae11a689bb2032e4527968ff09bcdeb
+---
+ src/test/common/CMakeLists.txt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/test/common/CMakeLists.txt b/src/test/common/CMakeLists.txt
+index d31c363..041f127 100644
+--- a/src/test/common/CMakeLists.txt
++++ b/src/test/common/CMakeLists.txt
+@@ -43,7 +43,7 @@ add_ceph_unittest(unittest_prioritized_queue ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/u
+ target_link_libraries(unittest_prioritized_queue global ${BLKID_LIBRARIES})
+ 
+ # unittest_mclock_priority_queue
+-add_executable(unittest_mclock_priority_queue EXCLUDE_FROM_ALL
++add_executable(unittest_mclock_priority_queue
+   test_mclock_priority_queue.cc
+   )
+ add_ceph_unittest(unittest_mclock_priority_queue ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_mclock_priority_queue)

@@ -21,10 +21,10 @@ struct C_HandleComplete : public Context {
     : replay_handler(_replay_handler) {
     replay_handler->get();
   }
-  virtual ~C_HandleComplete() {
+  ~C_HandleComplete() override {
     replay_handler->put();
   }
-  virtual void finish(int r) {
+  void finish(int r) override {
     replay_handler->handle_complete(r);
   }
 };
@@ -36,10 +36,10 @@ struct C_HandleEntriesAvailable : public Context {
       : replay_handler(_replay_handler) {
     replay_handler->get();
   }
-  virtual ~C_HandleEntriesAvailable() {
+  ~C_HandleEntriesAvailable() override {
     replay_handler->put();
   }
-  virtual void finish(int r) {
+  void finish(int r) override {
     replay_handler->handle_entries_available();
   }
 };
@@ -502,7 +502,7 @@ void JournalPlayer::prune_tag(uint64_t tag_tid) {
 
   // avoid watch delay when pruning stale tags from journal objects
   if (pruned) {
-    ldout(m_cct, 15) << __func__ << ": reseting refetch state to immediate"
+    ldout(m_cct, 15) << __func__ << ": resetting refetch state to immediate"
                      << dendl;
     for (auto &player_pair : m_object_players) {
       ObjectPlayerPtr object_player(player_pair.second);

@@ -3,76 +3,89 @@ Section: admin
 Priority: optional
 Maintainer: Ceph Maintainers <ceph-maintainers@lists.ceph.com>
 Uploaders: James Page <jamespage@debian.org>,
-           Gaudenz Steinlin <gaudenz@debian.org>
+           Gaudenz Steinlin <gaudenz@debian.org>,
 Homepage: http://ceph.com/
-Vcs-Git: git://anonscm.debian.org/pkg-ceph/ceph.git
-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-ceph/ceph.git
-Build-Depends: cython,
-               debhelper (>= 9~),
+Vcs-Git: https://salsa.debian.org/ceph-team/ceph.git
+Vcs-Browser: https://salsa.debian.org/ceph-team/ceph
+Build-Depends: chrpath,
+               cmake,
+               cython,
+               cython3,
+               debhelper (>= 10),
                default-jdk,
-               dh-autoreconf,
+               dh-exec,
                dh-python,
-               dh-systemd (>= 1.5),
-               dpkg-dev (>= 1.16.1~),
+               gperf,
                javahelper,
                junit4,
                libaio-dev,
-               libatomic-ops-dev,
                libbabeltrace-ctf-dev,
                libbabeltrace-dev,
                libblkid-dev,
-               libboost-dev (>= 1.42),
-               libboost-iostreams-dev,
-               libboost-program-options-dev (>= 1.42),
-               libboost-random-dev,
-               libboost-regex-dev,
-               libboost-system-dev (>= 1.42),
-               libboost-thread-dev (>= 1.42),
+               libboost-atomic1.67-dev,
+               libboost-context1.67-dev,
+               libboost-coroutine1.67-dev,
+               libboost-date-time1.67-dev,
+               libboost-filesystem1.67-dev,
+               libboost-iostreams1.67-dev,
+               libboost-program-options1.67-dev,
+               libboost-python1.67-dev,
+               libboost-random1.67-dev,
+               libboost-regex1.67-dev,
+               libboost-system1.67-dev,
+               libboost-thread1.67-dev,
+               libboost1.67-dev,
                libbz2-dev,
                libcurl4-gnutls-dev,
                libedit-dev,
                libexpat1-dev,
-               libfcgi-dev,
                libfuse-dev,
-               libgoogle-perftools-dev [i386 amd64 powerpc armhf arm64 ppc64el],
+               libgoogle-perftools-dev [amd64 arm64 armel armhf i386 mips mips64el mipsel ppc64el s390x],
+               libibverbs-dev,
                libkeyutils-dev,
                libldap2-dev,
                libleveldb-dev,
                libnss3-dev,
                libsnappy-dev,
+               libssl-dev,
                libtool,
                libudev-dev,
                libxml2-dev,
                lsb-release,
                pkg-config,
-               python-all (>= 2.6.6-3~),
-               python-dev,
+               python-all-dev,
+               python-cherrypy3,
                python-nose,
+               python-pecan,
+               python-prettytable,
                python-setuptools,
-               python-sphinx,
+               python-werkzeug,
+               python3-all-dev,
+               python3-setuptools,
+               python3-sphinx,
                uuid-dev,
                uuid-runtime,
                valgrind [amd64 armhf i386 powerpc],
                xfslibs-dev,
                xfsprogs,
                yasm [amd64],
-               zlib1g-dev
-Build-Conflicts: libcrypto++-dev
-Standards-Version: 3.9.8
-X-Python-Version: >= 2.6
-XS-Testsuite: autopkgtest
+               zlib1g-dev,
+Build-Conflicts: libcrypto++-dev,
+Standards-Version: 4.2.1
 
 Package: ceph
-Architecture: linux-any
-Depends: ceph-mon (= ${binary:Version}),
-         ceph-osd (= ${binary:Version}),
-         lsb-base (>= 3.0-6),
-         ${misc:Depends}
-Suggests: ceph-mds (= ${binary:Version})
+Architecture: all
+Depends: ceph-mgr (>= ${source:Version}),
+         ceph-mon (>= ${source:Version}),
+         ceph-osd (>= ${source:Version}),
+         ${misc:Depends},
+Suggests: ceph-mds (= ${binary:Version}),
 Description: distributed storage and file system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
  block and file system storage.
+ .
+ This package is a metapackage to install most Ceph server components.
 
 Package: ceph-base
 Architecture: linux-any
@@ -81,41 +94,42 @@ Depends: binutils,
          cryptsetup-bin | cryptsetup,
          gdisk,
          hdparm | sdparm,
+         lsb-base,
          parted,
          uuid-runtime,
          xfsprogs,
          ${misc:Depends},
          ${python:Depends},
-         ${shlibs:Depends}
-Pre-Depends: ${misc:Pre-Depends}
-Breaks: ceph (<< 10.2.2-0ubuntu2~),
+         ${shlibs:Depends},
+Pre-Depends: ${misc:Pre-Depends},
+Breaks: ceph (<< 10.2.7-0exp1),
         ceph-common (<< 9.2.0-0ubuntu1~),
-        ceph-test (<< 9.2.0-0ubuntu1~),
-        python-ceph (<< 0.94.1-1~)
-Replaces: ceph (<< 10.2.2-0ubuntu2~),
+        ceph-test (<< 10.2.7-0exp1),
+        python-ceph (<< 0.94.1-1~),
+Replaces: ceph (<< 10.2.7-0exp1),
           ceph-common (<< 9.2.0-0ubuntu1~),
-          ceph-test (<< 9.2.0-0ubuntu1~),
-          python-ceph (<< 0.94.1-1~)
-Recommends: libcephfs1,
+          ceph-test (<< 10.2.7-0exp1),
+          python-ceph (<< 0.94.1-1~),
+Recommends: libcephfs2,
             librados2,
             libradosstriper1,
             librbd1,
-            ntp | time-daemon
-Suggests: logrotate
+            ntp | time-daemon,
+Suggests: logrotate,
 Description: common ceph daemon libraries and management tools
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
  .
  This package contains the libraries and management tools that are common among
- the three Ceph server daemons (ceph-mon, ceph-osd, ceph-mds). These tools are
- necessary for creating, running, and administering a Ceph storage cluster.
+ the Ceph server daemons (ceph-mon, ceph-mgr, ceph-osd, ceph-mds). These tools
+ are necessary for creating, running, and administering a Ceph storage cluster.
 
 Package: rbd-mirror
 Architecture: linux-any
 Depends: ceph-common (= ${binary:Version}),
          librados2 (= ${binary:Version}),
          ${misc:Depends},
-         ${shlibs:Depends}
+         ${shlibs:Depends},
 Description: Ceph daemon for mirroring RBD images
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -125,7 +139,8 @@ Description: Ceph daemon for mirroring RBD images
 
 Package: rbd-nbd
 Architecture: linux-any
-Depends: ${misc:Depends}, ${shlibs:Depends}
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
 Description: NBD-based rbd client for the Ceph distributed file system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -139,25 +154,32 @@ Description: NBD-based rbd client for the Ceph distributed file system
 Package: ceph-common
 Architecture: linux-any
 Depends: librbd1 (= ${binary:Version}),
-         lsb-base (>= 3.0-6),
          python-cephfs (= ${binary:Version}),
+         python-prettytable,
          python-rados (= ${binary:Version}),
          python-rbd (= ${binary:Version}),
          python-requests,
+         python3-prettytable,
          ${misc:Depends},
+         ${python3:Depends},
          ${python:Depends},
-         ${shlibs:Depends}
-Conflicts: ceph-client-tools
+         ${shlibs:Depends},
+Conflicts: ceph-client-tools,
 Breaks: ceph (<< 9.2.0-1~),
+        ceph-fs-common (<< 10.2.7-0exp1~),
         ceph-test (<< 9.2.0-1~),
         librbd1 (<< 0.94.1-1~),
-        python-ceph (<< 0.94.1-1~)
+        python-ceph (<< 0.94.1-1~),
+        radosgw (<< 10.2.7-0exp1~),
 Replaces: ceph (<< 9.2.0-1~),
           ceph-client-tools,
+          ceph-fs-common (<< 10.2.7-0exp1~),
           ceph-test (<< 9.2.0-1~),
           librbd1 (<< 0.94.1-1~),
-          python-ceph (<< 0.94.1-1~)
-Suggests: ceph, ceph-mds
+          python-ceph (<< 0.94.1-1~),
+          radosgw (<< 10.2.7-0exp1~),
+Suggests: ceph,
+          ceph-mds,
 Description: common utilities to mount and interact with a ceph storage cluster
  Ceph is a distributed storage and file system designed to provide
  excellent performance, reliability, and scalability.  This is a collection
@@ -165,10 +187,13 @@ Description: common utilities to mount and interact with a ceph storage cluster
 
 Package: ceph-mds
 Architecture: linux-any
-Depends: ceph, ${misc:Depends}, ${shlibs:Depends}
-Recommends: ceph-fs-common, ceph-fuse, libcephfs1
-Breaks: ceph (<< 0.67.3-1)
-Replaces: ceph (<< 0.67.3-1)
+Depends: ceph,
+         ${misc:Depends},
+         ${shlibs:Depends},
+Recommends: ceph-fuse,
+            libcephfs2,
+Breaks: ceph (<< 0.67.3-1),
+Replaces: ceph (<< 0.67.3-1),
 Description: metadata server for the ceph distributed file system
  Ceph is a distributed storage and network file system designed to
  provide excellent performance, reliability, and scalability.
@@ -176,17 +201,37 @@ Description: metadata server for the ceph distributed file system
  This package contains the metadata server daemon, which is used to
  create a distributed file system on top of the ceph storage cluster.
 
+Package: ceph-mgr
+Architecture: linux-any
+Depends: ceph-base (= ${binary:Version}),
+         python-cherrypy3,
+         python-openssl,
+         python-pecan,
+         python-werkzeug,
+         ${misc:Depends},
+         ${python:Depends},
+         ${shlibs:Depends},
+Description: Manager for the ceph distributed file system
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the manager daemon, which is used to expose high
+ level management and monitoring functionality.
+
 Package: ceph-mon
 Architecture: linux-any
 Depends: ceph-base (= ${binary:Version}),
          python-flask,
          ${misc:Depends},
          ${python:Depends},
-         ${shlibs:Depends}
+         ${shlibs:Depends},
 Replaces: ceph (<< 10.2.2-0ubuntu2~),
           ceph-common (<< 10),
+          ceph-test (<< 10.2.7-0exp1),
 Breaks: ceph (<< 10.2.2-0ubuntu2~),
         ceph-common (<< 10),
+        ceph-test (<< 10.2.7-0exp1),
 Description: monitor server for the ceph storage system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -199,10 +244,15 @@ Description: monitor server for the ceph storage system
 
 Package: ceph-osd
 Architecture: linux-any
-Depends: ceph-base (= ${binary:Version}), ${misc:Depends}, ${python:Depends}, ${shlibs:Depends}
-Pre-Depends: ceph-common (= ${binary:Version})
-Replaces: ceph (<< 10.2.2-0ubuntu2~)
-Breaks: ceph (<< 10.2.2-0ubuntu2~)
+Depends: ceph-base (= ${binary:Version}),
+         ${misc:Depends},
+         ${python:Depends},
+         ${shlibs:Depends},
+Pre-Depends: ceph-common (= ${binary:Version}),
+Replaces: ceph (<< 10.2.2-0ubuntu2~),
+          ceph-test (<< 10.2.7-0exp1),
+Breaks: ceph (<< 10.2.2-0ubuntu2~),
+        ceph-test (<< 10.2.7-0exp1),
 Description: OSD server for the ceph storage system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -213,9 +263,11 @@ Description: OSD server for the ceph storage system
  and providing access to them over the network.
 
 Package: ceph-fuse
-Architecture: amd64
-Depends: ${misc:Depends}, ${shlibs:Depends}
-Recommends: fuse
+Architecture: linux-any
+Depends: ${misc:Depends},
+         ${python:Depends},
+         ${shlibs:Depends},
+Recommends: fuse,
 Description: FUSE-based client for the Ceph distributed file system
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
@@ -230,31 +282,20 @@ Description: FUSE-based client for the Ceph distributed file system
 
 Package: rbd-fuse
 Architecture: linux-any
-Depends: ${misc:Depends}, ${shlibs:Depends}
-Recommends: fuse
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
+Recommends: fuse,
 Description: FUSE-based rbd client for the Ceph distributed file system
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
  FUSE-based client that allows one to map Ceph rbd images as files.
 
-Package: ceph-fs-common
-Architecture: linux-any
-Depends: ${misc:Depends}, ${shlibs:Depends}
-Breaks: ceph-common (<< 0.67.3-1)
-Conflicts: ceph-client-tools
-Replaces: ceph-client-tools, ceph-common (<< 0.67.3-1)
-Suggests: ceph-mds
-Description: common utilities to mount and interact with a ceph file system
- Ceph is a distributed network file system designed to provide
- excellent performance, reliability, and scalability.  This is a collection
- of common tools, including the mount utility, that allows one to mount the
- Ceph file system with the kernel client.
-
 Package: ceph-resource-agents
 Architecture: all
-Priority: extra
-Recommends: pacemaker
-Depends: ceph (>= ${binary:Version}), resource-agents, ${misc:Depends}
+Recommends: pacemaker,
+Depends: ceph (>= ${binary:Version}),
+         resource-agents,
+         ${misc:Depends},
 Description: OCF-compliant resource agents for Ceph
  Ceph is a distributed storage and network file system designed to provide
  excellent performance, reliability, and scalability.
@@ -265,11 +306,15 @@ Description: OCF-compliant resource agents for Ceph
 
 Package: librados2
 Architecture: linux-any
+Multi-Arch: same
 Section: libs
-Conflicts: librados, librados1
-Replaces: librados, librados1
-Depends: ${misc:Depends}, ${shlibs:Depends}
-Pre-Depends: ${misc:Pre-Depends}
+Conflicts: librados,
+           librados1,
+Replaces: librados,
+          librados1,
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
+Pre-Depends: ${misc:Pre-Depends},
 Description: RADOS distributed object store client library
  RADOS is a reliable, autonomic distributed object storage cluster
  developed as part of the Ceph distributed storage system.  This is a
@@ -279,9 +324,13 @@ Description: RADOS distributed object store client library
 Package: librados-dev
 Architecture: linux-any
 Section: libdevel
-Depends: librados2 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
-Conflicts: librados1-dev, librados2-dev
-Replaces: librados1-dev, librados2-dev
+Depends: librados2 (= ${binary:Version}),
+         ${misc:Depends},
+         ${shlibs:Depends},
+Conflicts: librados1-dev,
+           librados2-dev,
+Replaces: librados1-dev,
+          librados2-dev,
 Description: RADOS distributed object store client library (development files)
  RADOS is a reliable, autonomic distributed object storage cluster
  developed as part of the Ceph distributed storage system.  This is a
@@ -293,8 +342,11 @@ Description: RADOS distributed object store client library (development files)
 
 Package: libradosstriper1
 Architecture: linux-any
+Multi-Arch: same
 Section: libs
-Depends: librados2 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
+Depends: librados2 (= ${binary:Version}),
+         ${misc:Depends},
+         ${shlibs:Depends},
 Description: RADOS striping interface
  Striping interface built on top of the rados library, allowing
  to stripe bigger objects onto several standard rados objects using
@@ -303,7 +355,8 @@ Description: RADOS striping interface
 Package: libradosstriper-dev
 Architecture: linux-any
 Section: libdevel
-Depends: libradosstriper1 (= ${binary:Version}), ${misc:Depends}
+Depends: libradosstriper1 (= ${binary:Version}),
+         ${misc:Depends},
 Description: RADOS striping interface (development files)
  libradosstriper is a striping interface built on top of the rados
  library, allowing to stripe bigger objects onto several standard
@@ -314,9 +367,12 @@ Description: RADOS striping interface (development files)
 
 Package: librbd1
 Architecture: linux-any
+Multi-Arch: same
 Section: libs
-Depends: librados2 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
-Pre-Depends: ${misc:Pre-Depends}
+Depends: librados2 (= ${binary:Version}),
+         ${misc:Depends},
+         ${shlibs:Depends},
+Pre-Depends: ${misc:Pre-Depends},
 Description: RADOS block device client library
  RBD is a block device striped across multiple distributed objects
  in RADOS, a reliable, autonomic distributed object storage cluster
@@ -326,9 +382,11 @@ Description: RADOS block device client library
 Package: librbd-dev
 Architecture: linux-any
 Section: libdevel
-Depends: librados-dev, librbd1 (= ${binary:Version}), ${misc:Depends}
-Conflicts: librbd1-dev
-Replaces: librbd1-dev
+Depends: librados-dev,
+         librbd1 (= ${binary:Version}),
+         ${misc:Depends},
+Conflicts: librbd1-dev,
+Replaces: librbd1-dev,
 Description: RADOS block device client library (development files)
  RBD is a block device striped across multiple distributed objects
  in RADOS, a reliable, autonomic distributed object storage cluster
@@ -338,13 +396,19 @@ Description: RADOS block device client library (development files)
  This package contains development files needed for building applications that
  link against librbd1.
 
-Package: libcephfs1
+Package: libcephfs2
 Architecture: linux-any
+Multi-Arch: same
 Section: libs
-Conflicts: libceph, libceph1, libcephfs
-Replaces: libceph, libceph1, libcephfs
-Depends: ${misc:Depends}, ${shlibs:Depends}
-Pre-Depends: ${misc:Pre-Depends}
+Conflicts: libceph,
+           libceph1,
+           libcephfs,
+Replaces: libceph,
+          libceph1,
+          libcephfs,
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
+Pre-Depends: ${misc:Pre-Depends},
 Description: Ceph distributed file system client library
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
@@ -354,9 +418,14 @@ Description: Ceph distributed file system client library
 Package: libcephfs-dev
 Architecture: linux-any
 Section: libdevel
-Depends: libcephfs1 (= ${binary:Version}), ${misc:Depends}
-Conflicts: libceph-dev, libceph1-dev, libcephfs1-dev
-Replaces: libceph-dev, libceph1-dev, libcephfs1-dev
+Depends: libcephfs2 (= ${binary:Version}),
+         ${misc:Depends},
+Conflicts: libceph-dev,
+           libceph1-dev,
+           libcephfs1-dev,
+Replaces: libceph-dev,
+          libceph1-dev,
+          libcephfs1-dev,
 Description: Ceph distributed file system client library (development files)
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
@@ -364,12 +433,15 @@ Description: Ceph distributed file system client library (development files)
  file system via a POSIX-like interface.
  .
  This package contains development files needed for building applications that
- link against libcephfs1.
+ link against libcephfs2.
 
 Package: librgw2
 Architecture: linux-any
+Multi-Arch: same
 Section: libs
-Depends: librados2 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
+Depends: librados2 (= ${binary:Version}),
+         ${misc:Depends},
+         ${shlibs:Depends},
 Description: RADOS Gateway client library
  RADOS is a distributed object store used by the Ceph distributed
  storage system.  This package provides a REST gateway to the
@@ -383,7 +455,7 @@ Architecture: linux-any
 Section: libdevel
 Depends: librados-dev (= ${binary:Version}),
          librgw2 (= ${binary:Version}),
-         ${misc:Depends}
+         ${misc:Depends},
 Description: RADOS client library (development files)
  RADOS is a distributed object store used by the Ceph distributed
  storage system.  This package provides a REST gateway to the
@@ -399,8 +471,8 @@ Depends: ceph-common (= ${binary:Version}),
          librgw2 (= ${binary:Version}),
          lsb-base (>= 3.0-6),
          ${misc:Depends},
-         ${shlibs:Depends}
-Suggests: logrotate
+         ${shlibs:Depends},
+Suggests: logrotate,
 Description: REST gateway for RADOS distributed object store
  RADOS is a distributed object store used by the Ceph distributed
  storage system.  This package provides a REST gateway to the
@@ -411,12 +483,18 @@ Description: REST gateway for RADOS distributed object store
 
 Package: ceph-test
 Architecture: linux-any
-Depends: ceph-common,
+Depends: ceph-base (>= 12.2.8+dfsg1-1~),
+         ceph-common,
+         ceph-mon (>= 12.2.8+dfsg1-1~),
+         ceph-osd (>= 12.2.8+dfsg1-1~),
          curl,
+         jq,
+         junit4,
+         libcephfs-java,
          xml2,
          xmlstarlet,
          ${misc:Depends},
-         ${shlibs:Depends}
+         ${shlibs:Depends},
 Description: Ceph test and benchmarking tools
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -429,21 +507,38 @@ Section: python
 Depends: python-cephfs (>= ${binary:Version}),
          python-rados (>= ${binary:Version}),
          python-rbd (>= ${binary:Version}),
+         python-rgw (>= ${binary:Version}),
          ${misc:Depends},
-         ${python:Depends}
-Description: Meta-package for python libraries for the Ceph libraries
+Description: Meta-package for Python modules for the Ceph libraries
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
  block and file system storage.
  .
- This package is a metapackage for all python bindings.
+ This package is a metapackage for all Python bindings.
+
+Package: python3-ceph
+Architecture: all
+Section: python
+Depends: python3-cephfs (>= ${binary:Version}),
+         python3-rados (>= ${binary:Version}),
+         python3-rbd (>= ${binary:Version}),
+         python3-rgw (>= ${binary:Version}),
+         ${misc:Depends},
+Description: Meta-package for Python 3 modules for the Ceph libraries
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package is a metapackage for all Python 3 bindings.
 
 Package: python-rados
 Architecture: linux-any
 Section: python
-Depends: librados2 (= ${binary:Version}), ${misc:Depends}, ${python:Depends}, ${shlibs:Depends}
-Replaces: python-ceph (<< 0.94.1-1~)
-Breaks: python-ceph (<< 0.94.1-1~)
+Depends: ${misc:Depends},
+         ${python:Depends},
+         ${shlibs:Depends},
+Replaces: python-ceph (<< 0.94.1-1~),
+Breaks: python-ceph (<< 0.94.1-1~),
 Description: Python libraries for the Ceph librados library
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -452,12 +547,28 @@ Description: Python libraries for the Ceph librados library
  This package contains Python libraries for interacting with Ceph's
  RADOS object storage.
 
+Package: python3-rados
+Architecture: linux-any
+Section: python
+Depends: ${misc:Depends},
+         ${python3:Depends},
+         ${shlibs:Depends},
+Description: Python 3 libraries for the Ceph librados library
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains Python 3 libraries for interacting with Ceph's
+ RADOS object storage.
+
 Package: python-rbd
 Architecture: linux-any
 Section: python
-Depends: librbd1 (= ${binary:Version}), ${misc:Depends}, ${python:Depends}, ${shlibs:Depends}
-Replaces: python-ceph (<< 0.94.1-1~)
-Breaks: python-ceph (<< 0.94.1-1~)
+Depends: ${misc:Depends},
+         ${python:Depends},
+         ${shlibs:Depends},
+Replaces: python-ceph (<< 0.94.1-1~),
+Breaks: python-ceph (<< 0.94.1-1~),
 Description: Python libraries for the Ceph librbd library
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -466,12 +577,57 @@ Description: Python libraries for the Ceph librbd library
  This package contains Python libraries for interacting with Ceph's
  RBD block device library.
 
+Package: python3-rbd
+Architecture: linux-any
+Section: python
+Depends: ${misc:Depends},
+         ${python3:Depends},
+         ${shlibs:Depends},
+Description: Python 3 libraries for the Ceph librbd library
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains Python 3 libraries for interacting with Ceph's
+ RBD block device library.
+
+Package: python-rgw
+Architecture: linux-any
+Section: python
+Depends: ${misc:Depends},
+         ${python:Depends},
+         ${shlibs:Depends},
+Description: Python 2 libraries for the Ceph librgw library
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains Python 2 libraries for interacting with Ceph's
+ RGW library.
+
+Package: python3-rgw
+Architecture: linux-any
+Section: python
+Depends: ${misc:Depends},
+         ${python3:Depends},
+         ${shlibs:Depends},
+Description: Python 3 libraries for the Ceph librgw library
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains Python 3 libraries for interacting with Ceph's
+ RGW library.
+
 Package: python-cephfs
 Architecture: linux-any
 Section: python
-Depends: libcephfs1 (= ${binary:Version}), ${misc:Depends}, ${python:Depends}, ${shlibs:Depends}
-Replaces: python-ceph (<< 0.94.1-1~)
-Breaks: python-ceph (<< 0.94.1-1~)
+Depends: ceph-common,
+         ${misc:Depends},
+         ${python:Depends},
+         ${shlibs:Depends},
+Replaces: python-ceph (<< 0.94.1-1~),
+Breaks: python-ceph (<< 0.94.1-1~),
 Description: Python libraries for the Ceph libcephfs library
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -480,10 +636,27 @@ Description: Python libraries for the Ceph libcephfs library
  This package contains Python libraries for interacting with Ceph's
  CephFS file system client library.
 
+Package: python3-cephfs
+Architecture: linux-any
+Section: python
+Depends: ceph-common (>= 12.2.8+dfsg1-1~),
+         ${misc:Depends},
+         ${python3:Depends},
+         ${shlibs:Depends},
+Description: Python 3 libraries for the Ceph libcephfs library
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains Python 3 libraries for interacting with Ceph's
+ CephFS file system client library.
+
 Package: libcephfs-java
 Architecture: all
 Section: java
-Depends: libcephfs-jni (>= ${binary:Version}), ${java:Depends}, ${misc:Depends}
+Depends: libcephfs-jni (>= ${binary:Version}),
+         ${java:Depends},
+         ${misc:Depends},
 Description: Java library for the Ceph File System
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -493,11 +666,23 @@ Description: Java library for the Ceph File System
 
 Package: libcephfs-jni
 Architecture: linux-any
-Section: libs
-Depends: libcephfs1 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
+Section: java
+Depends: libcephfs2 (= ${binary:Version}),
+         ${misc:Depends},
+         ${shlibs:Depends},
 Description: Java Native Interface library for CephFS Java bindings
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
  .
  This package contains the Java Native Interface library for interacting
  with the Ceph File System.
+
+Package: rados-objclass-dev
+Architecture: linux-any
+Section: libdevel
+Depends: librados-dev (= ${binary:Version}),
+         ${misc:Depends},
+Description: RADOS object class development kit.
+ .
+ This package contains development files needed for building RADOS object class
+ plugins.

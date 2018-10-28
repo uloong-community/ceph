@@ -1,0 +1,3 @@
+# Ceph service files define their own targets which are then WantedBy
+# multi-user.target
+systemd-service-file-refers-to-unusual-wantedby-target lib/systemd/system/ceph-rbd-mirror@.service ceph-rbd-mirror.target

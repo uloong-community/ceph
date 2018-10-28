@@ -1,0 +1,21 @@
+From: Shengjing Zhu <i@zhsj.me>
+Date: Sun, 11 Mar 2018 22:59:20 +0800
+Subject: remove ceph.com ref to favicon
+
+Origin: backport, https://github.com/ceph/ceph/commit/409b8923a24ff557c53260842aaff6400054bc9b
+---
+ src/pybind/mgr/dashboard/base.html | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/src/pybind/mgr/dashboard/base.html b/src/pybind/mgr/dashboard/base.html
+index 9936eae..0c0a971 100644
+--- a/src/pybind/mgr/dashboard/base.html
++++ b/src/pybind/mgr/dashboard/base.html
+@@ -156,7 +156,6 @@
+         });
+       </script>
+ 
+-      <link rel="shortcut icon" href="https://ceph.com/wp-content/themes/cephTheme/Resources/Favicons/favicon-96x96.png">
+       <link rel="shortcut icon" href="{{ url_prefix }}/static/favicon.ico">
+ 
+     <style>

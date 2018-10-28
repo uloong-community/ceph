@@ -79,7 +79,7 @@ case "$1" in
 
        # create /run/ceph.  fail softly if systemd isn't present or
        # something.
-       [ -x /bin/systemd-tmpfiles ] && systemd-tmpfiles --create || true
+       which systemd-tmpfiles > /dev/null && systemd-tmpfiles --create || true
     ;;
     abort-upgrade|abort-remove|abort-deconfigure)
 	:
