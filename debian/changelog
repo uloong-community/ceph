@@ -1,3 +1,9 @@
+ceph (13.2.1+dfsg1-0ubuntu3) disco; urgency=medium
+
+  * No-change rebuild for python3.7 as the default python3.
+
+ -- Matthias Klose <doko@ubuntu.com>  Tue, 30 Oct 2018 19:25:09 +0100
+
 ceph (13.2.1+dfsg1-0ubuntu2) cosmic; urgency=medium
 
   * d/ceph-mds.install: Install missing systemd configuration
