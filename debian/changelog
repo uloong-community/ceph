@@ -1,3 +1,11 @@
+ceph (12.2.8+dfsg1-2) unstable; urgency=medium
+
+  * [5c4b36] Add architecture specific symbols for librados2
+  * [38bc1b] Build depend on libatomic1 on armel, m68k, mips, mipsel, powerpc,
+    powerpcspe and sh4
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Wed, 31 Oct 2018 23:38:05 +0100
+
 ceph (12.2.8+dfsg1-1) unstable; urgency=medium
 
   [ James Page ]
