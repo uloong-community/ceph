@@ -1,0 +1,49 @@
+Description: msg: don't truncate message sequence to 32-bits
+
+Message sequence is 64-bits number, but the upper 32-bits get lost
+when setting/getting message sequence. This causes messenger to
+malfunction after receiving 1^32 messages
+I have modified this patch to fit for trusty ceph as there are sections 
+for xio and Async messengers does not exist
+
+Bug: http://tracker.ceph.com/issues/16122
+Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/1798081
+Origin: https://github.com/ceph/ceph/pull/9456/commits/d52832d498e2364a38f49bad67d300f0773f889d
+From: Yan, Zheng <zyan@redhat.com>
+Date: Thu Jun 2 20:04:38 2016 +0800
+---
+ src/msg/Message.h | 4 ++--
+ src/msg/Pipe.h    | 2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/msg/Message.h b/src/msg/Message.h
+index a69944f..e056b01 100644
+--- a/src/msg/Message.h
++++ b/src/msg/Message.h
+@@ -484,8 +484,8 @@ public:
+   uint64_t get_tid() const { return header.tid; }
+   void set_tid(uint64_t t) { header.tid = t; }
+ 
+-  unsigned get_seq() const { return header.seq; }
+-  void set_seq(unsigned s) { header.seq = s; }
++  uint64_t get_seq() const { return header.seq; }
++  void set_seq(uint64_t s) { header.seq = s; }
+ 
+   unsigned get_priority() const { return header.priority; }
+   void set_priority(__s16 p) { header.priority = p; }
+diff --git a/src/msg/Pipe.h b/src/msg/Pipe.h
+index 468a6a5..2851fa1 100644
+--- a/src/msg/Pipe.h
++++ b/src/msg/Pipe.h
+@@ -222,7 +222,7 @@ class DispatchQueue;
+     static const Pipe& Server(int s);
+     static const Pipe& Client(const entity_addr_t& pi);
+ 
+-    __u32 get_out_seq() { return out_seq; }
++    uint64_t get_out_seq() { return out_seq; }
+ 
+     bool is_queued() { return !out_q.empty() || send_keepalive || send_keepalive_ack; }
+ 
+-- 
+1.9.1
+

@@ -1,3 +1,11 @@
+ceph (0.80.11-0ubuntu1.14.04.4) trusty; urgency=medium
+
+  * Don't truncate message sequence to 32-bit (LP: #1798081).
+    - d/p/msg-don-t-truncate-message-sequence-to-32-bits.patch:
+      use uint64_t for message seq instead of 32 bits.
+
+ -- dongdong tao <dongdong.tao@canonical.com>  Mon, 12 Nov 2018 15:01:00 +0800
+
 ceph (0.80.11-0ubuntu1.14.04.3) trusty-security; urgency=medium
 
   * SECURITY UPDATE: DoS in handle_command function
