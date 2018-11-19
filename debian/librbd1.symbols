@@ -35,8 +35,11 @@ librbd.so.1 librbd1 #MINVER#
  rbd_discard@Base 0.72.2
  rbd_flatten@Base 0.72.2
  rbd_flush@Base 0.72.2
+ rbd_get_block_name_prefix@Base 10.2.6
+ rbd_get_data_pool_id@Base 10.2.6
  rbd_get_features@Base 0.72.2
  rbd_get_flags@Base 0.93
+ rbd_get_id@Base 10.2.6
  rbd_get_old_format@Base 0.72.2
  rbd_get_overlap@Base 0.72.2
  rbd_get_parent_info@Base 0.72.2
@@ -58,7 +61,12 @@ librbd.so.1 librbd1 #MINVER#
  rbd_list@Base 0.72.2
  rbd_list_children@Base 0.72.2
  rbd_list_lockers@Base 0.72.2
+ rbd_lock_acquire@Base 10.2.6
+ rbd_lock_break@Base 10.2.6
  rbd_lock_exclusive@Base 0.72.2
+ rbd_lock_get_owners@Base 10.2.6
+ rbd_lock_get_owners_cleanup@Base 10.2.6
+ rbd_lock_release@Base 10.2.6
  rbd_lock_shared@Base 0.72.2
  rbd_metadata_get@Base 9.2.0
  rbd_metadata_list@Base 9.2.0

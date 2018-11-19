@@ -1,3 +1,36 @@
+ceph (10.2.11-2) stretch-security; urgency=medium
+
+  [ James Page ]
+  * [d34d35] Fix build on i386 (Closes: #913909)
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Mon, 19 Nov 2018 21:29:23 +0100
+
+ceph (10.2.11-1) stretch-security; urgency=medium
+
+  * [1aebf9] New upstream version 10.2.11
+    Fixes the following security vulnerabilities:
+    - CVE-2017-7519: libradosstripper printf format string injection
+      vulnerability
+    - CVE-2018-1128: The cephx authentication protocol was vulnerable to a
+      replay attack.
+    - CVE-2018-1129: Cephx signature calculation did not cover the whole message
+      being sent. This allowed an attacker to alter parts of the message.
+    - CVE-2018-1086: A flaw was found in the way ceph mon handles user requests.
+      Any authenticated ceph user having read access to ceph can delete, create
+      ceph storage pools and corrupt snapshot images.
+  * [20b8e7] Replace sleep-recover.patch by reconnect-after-mds-reset.patch
+  * [33f8d2] Remove CVE-2016-9597 patch applied upstream
+  * [a9c2ee] Remove disable-openssl-linking.patch fixed upstream
+    The upstream solution requires a build dependency on libssl-dev to be
+    able to look up the sonames. The resulting code is not linked against
+    libssl but can dlopen it at runtime.
+  * [edc23d] Remove osd-limit-omap-data-in-push-op.patch applied upstream
+  * [9dd30c] Remove rgw_rados-creation_time.patch applied upstream
+  * [fff91f] Refresh patches
+  * [c2925f] Update symbols for librbd1 (added in 10.2.6)
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Fri, 09 Nov 2018 14:45:23 +0100
+
 ceph (10.2.5-7.2) unstable; urgency=medium
 
   * Non-maintainer upload.

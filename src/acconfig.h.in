@@ -495,6 +495,9 @@
 /* Define if you want to use Babeltrace */
 #undef WITH_BABELTRACE
 
+/* Define if curl is linked with ssl */
+#undef WITH_CURL_OPENSSL
+
 /* Define if you want to use LTTng */
 #undef WITH_LTTNG
 
