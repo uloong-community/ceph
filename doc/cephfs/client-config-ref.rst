@@ -151,7 +151,7 @@
 
 :Description: Automatically reconnect stale session.
 :Type: Boolean
-:Default: ``false``
+:Default: ``true``
 
 ``client_snapdir``
 
