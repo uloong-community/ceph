@@ -1,7 +1,7 @@
 --- a/src/rocksdb/build_tools/build_detect_platform
 +++ b/src/rocksdb/build_tools/build_detect_platform
-@@ -362,6 +362,10 @@
-   COMMON_FLAGS="$COMMON_FLAGS -march=native "
+@@ -451,6 +451,10 @@
+   fi
  fi
  
 +if [ "$TARGET_ARCHITECTURE" = "mips" ] ; then

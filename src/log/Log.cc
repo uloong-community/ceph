@@ -281,7 +281,7 @@ void Log::flush()
 
   // trim
   while (m_recent.m_len > m_max_recent) {
-    delete m_recent.dequeue();
+    m_recent.dequeue()->destroy();
   }
 
   m_flush_mutex_holder = 0;
@@ -472,6 +472,11 @@ bool Log::is_inside_log_lock()
 void Log::inject_segv()
 {
   m_inject_segv = true;
+}
+
+void Log::reset_segv()
+{
+  m_inject_segv = false;
 }
 
 } // ceph::log::
