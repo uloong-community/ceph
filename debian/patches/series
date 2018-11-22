@@ -14,3 +14,4 @@ fix-var-run-perms-sysvinit.patch
 # Ubuntu: FTBFS on armhf
 armhf-ftbfs.patch
 boost-1.67-fixes.patch
+softfp-armel.patch
