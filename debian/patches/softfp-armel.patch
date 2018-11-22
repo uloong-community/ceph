@@ -4,7 +4,7 @@
    CHECK_C_COMPILER_FLAG(-mfpu=neon HAVE_ARM_NEON)
    if(HAVE_ARM_NEON)
      set(SIMD_COMPILE_FLAGS "${SIMD_COMPILE_FLAGS} -mfpu=neon")
-+    if(CMAKE_LIBRARY_ARCHITECTURE EQUAL "arm-linux-gnueabi")
++    if(CMAKE_LIBRARY_ARCHITECTURE STREQUAL "arm-linux-gnueabi")
 +      set(SIMD_COMPILE_FLAGS "${SIMD_COMPILE_FLAGS} -mfloat-abi=softfp")
 +    endif()
    endif()
