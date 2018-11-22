@@ -1,3 +1,15 @@
+ceph (12.2.8+dfsg1-3) unstable; urgency=medium
+
+  * [168bb9] Build depend on pythonX-dev instead of pythonX-all-dev
+    (Closes: #912905)
+  * [38d140] Patch to check for atomic support during build (Closes: #913601)
+  * [9cc0a5] Disable libboost-context on unsupported archs (Closes: #913600)
+  * [238143] Fix building with -g1 on 32 bit architectures
+  * [3b48d5] Use -mfloat-abi=softfp on armel for NEON instructions
+    (Closes: #913599)
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Thu, 22 Nov 2018 09:38:09 +0100
+
 ceph (12.2.8+dfsg1-2) unstable; urgency=medium
 
   * [5c4b36] Add architecture specific symbols for librados2

@@ -5,20 +5,21 @@
 # Set multiarch triplet
 DEB_HOST_MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
 
+# Initialize empty flag variables and export them
+export DEB_CFLAGS_MAINT_APPEND =
+export DEB_CXXFLAGS_MAINT_APPEND =
+export DEB_CPPFLAGS_MAINT_APPEND =
+
 # Reduce size of debug symbols to fix FTBFS due to the
 # 2GB/3GB address space limits on 32bit
 DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
 ifeq (32,$(DEB_HOST_ARCH_BITS))
-       export DEB_CFLAGS_MAINT_APPEND = -g1
-       export DEB_CXXFLAGS_MAINT_APPEND = -g1
+  DEB_CFLAGS_MAINT_APPEND += -g1
+  DEB_CXXFLAGS_MAINT_APPEND += -g1
 endif
 
-# Limit parallel builds to 2 for now
-
-# minimise needless linking and link to libatomic
-# The last is needed because long long atomic operations are not directly
-# supported by all processor architectures
-export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic
+# minimise needless linking
+export DEB_LDFLAGS_MAINT_APPEND = -Wl,--as-needed
 
 # Enable hardening
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
@@ -45,6 +46,14 @@ extraopts += -DWITH_PYTHON3=ON
 # Use system boost
 extraopts += -DWITH_SYSTEM_BOOST=ON
 
+# Not all architectures support libboost-context and libboost-coroutine
+# Disabling boost-context also disables the RADOS GW Beast frontend
+ifneq (,$(filter $(DEB_HOST_ARCH), i386 amd64 armel armhf arm64 mips mipsel powerpc ppc64el))
+  extraopts += -DWITH_BOOST_CONTEXT=ON
+else
+  extraopts += -DWITH_BOOST_CONTEXT=OFF
+endif
+
 # Setup max parallel builds based on architecture
 ifeq ($(DEB_HOST_ARCH), arm64)
   NUMJOBS=1
@@ -53,20 +62,19 @@ else ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
 else
   NUMJOBS=2
 endif
-extraopts += -DBOOST_J=$(NUMJOBS)
 
 # Set _FILE_OFFSET_BITS=64 globally. While this is set by the build system
 # through an automake variable, configure does not know about this and thus
 # fails when testing xfs.h on 32bit systems.
-export DEB_CPPFLAGS_MAINT_APPEND=-D_FILE_OFFSET_BITS=64
+DEB_CPPFLAGS_MAINT_APPEND += -D_FILE_OFFSET_BITS=64
 
 # Build fix for mips/mipsel
 # The first two variables work around a compiler bug which leads to virtual
 # memory exhaustion while compiling the testsuite. See Debian bug #849657 and
 # https://gcc.gnu.org/bugzilla/show_bug.cgi?id=79030
 ifneq (,$(filter $(DEB_HOST_ARCH), mips mipsel))
-  export DEB_CFLAGS_MAINT_APPEND= --param ggc-min-expand=5
-  export DEB_CXXFLAGS_MAINT_APPEND= --param ggc-min-expand=5
+  DEB_CFLAGS_MAINT_APPEND += --param ggc-min-expand=5
+  DEB_CXXFLAGS_MAINT_APPEND += --param ggc-min-expand=5
 endif
 
 %:
@@ -166,6 +174,7 @@ override_dh_clean:
 	         --exclude=src/civetweb/resources/cert/server.key.orig \
 	         --exclude=src/erasure-code/jerasure/jerasure/Examples/makefile.orig \
 	         --exclude=src/erasure-code/jerasure/jerasure/include/config.h.in~ \
-	         --exclude=src/erasure-code/jerasure/jerasure/makefile.orig
+	         --exclude=src/erasure-code/jerasure/jerasure/makefile.orig \
+	         etc/sysctl/90-ceph-osd.conf
 
 .PHONY: override_dh_auto_configure override_dh_installinit override_dh_makeshlibs override_dh_auto_test override_dh_missing
