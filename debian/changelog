@@ -1,3 +1,11 @@
+ceph (13.2.1+dfsg1-0ubuntu2.18.10.1) cosmic; urgency=medium
+
+  * Re-introduce Ceph Mimic to Ubuntu Cosmic (LP: #1805355).
+  * d/p/misc-32-bit-fixes.patch: Update type of rgw_max_attr_name_len,
+    resolving SIGABRT in radosgw (LP: #1805145).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 28 Nov 2018 10:35:58 +0000
+
 ceph (13.2.1+dfsg1-0ubuntu2) cosmic; urgency=medium
 
   * d/ceph-mds.install: Install missing systemd configuration
