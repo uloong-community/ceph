@@ -31,17 +31,15 @@ Author: James Page <james.page@canonical.com>
      ps_t end = first + n;
 --- a/src/osd/PrimaryLogPG.cc
 +++ b/src/osd/PrimaryLogPG.cc
-@@ -1631,8 +1631,8 @@ void PrimaryLogPG::calc_trim_to()
-   if (limit != eversion_t() &&
-       limit != pg_trim_to &&
+@@ -1635,7 +1635,7 @@ void PrimaryLogPG::calc_trim_to()
        pg_log.get_log().approx_size() > target) {
+     dout(10) << __func__ << " approx pg log length =  "
+              << pg_log.get_log().approx_size() << dendl;
 -    size_t num_to_trim = std::min(pg_log.get_log().approx_size() - target,
--				  cct->_conf->osd_pg_log_trim_max);
 +    size_t num_to_trim = std::min<uint64_t>(pg_log.get_log().approx_size() - target,
-+      				            cct->_conf->osd_pg_log_trim_max);
+ 				  cct->_conf->osd_pg_log_trim_max);
+     dout(10) << __func__ << " num_to_trim =  " << num_to_trim << dendl;
      if (num_to_trim < cct->_conf->osd_pg_log_trim_min &&
- 	cct->_conf->osd_pg_log_trim_max >= cct->_conf->osd_pg_log_trim_min) {
-       return;
 --- a/src/test/rbd_mirror/test_ImageSync.cc
 +++ b/src/test/rbd_mirror/test_ImageSync.cc
 @@ -41,7 +41,7 @@ int flush(librbd::ImageCtx *image_ctx) {
@@ -75,9 +73,9 @@ Author: James Page <james.page@canonical.com>
          return -E2BIG;
 --- a/src/os/bluestore/BlueStore.cc
 +++ b/src/os/bluestore/BlueStore.cc
-@@ -12235,8 +12235,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
-   assert(!was_filtered_out);
-   assert(collections_bfs.size() == objects_bfs.size());
+@@ -12266,8 +12266,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
+   ceph_assert(!was_filtered_out);
+   ceph_assert(collections_bfs.size() == objects_bfs.size());
  
 -  size_t prev_pos = 0;
 -  size_t npos = collections_bfs.size();
@@ -86,7 +84,7 @@ Author: James Page <james.page@canonical.com>
  
    bloom_vector collections_reduced;
    bloom_vector objects_reduced;
-@@ -12245,8 +12245,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
+@@ -12276,8 +12276,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
      if (e.second == 0) {
        continue;
      }
@@ -95,7 +93,7 @@ Author: James Page <james.page@canonical.com>
 +    uint64_t pos = max(e.first / granularity, prev_pos);
 +    uint64_t end_pos = 1 + (e.first + e.second - 1) / granularity;
      while (pos != npos && pos < end_pos)  {
-         assert( collections_bfs[pos].element_count() ==
+         ceph_assert( collections_bfs[pos].element_count() ==
            objects_bfs[pos].element_count());
 --- a/src/rgw/rgw_sync_log_trim.cc
 +++ b/src/rgw/rgw_sync_log_trim.cc
@@ -137,3 +135,14 @@ Author: James Page <james.page@canonical.com>
    if (meta_num_limit) {
      formatter.dump_int("max_meta_count", meta_num_limit);
    }
+--- a/src/common/options.cc
++++ b/src/common/options.cc
+@@ -4919,7 +4919,7 @@ std::vector<Option> get_rgw_options() {
+     .set_default(0)
+     .set_description("The maximum length of metadata value. 0 skips the check"),
+ 
+-    Option("rgw_max_attr_name_len", Option::TYPE_UINT, Option::LEVEL_ADVANCED)
++    Option("rgw_max_attr_name_len", Option::TYPE_SIZE, Option::LEVEL_ADVANCED)
+     .set_default(0)
+     .set_description("The maximum length of metadata name. 0 skips the check"),
+ 

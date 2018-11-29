@@ -5607,33 +5607,17 @@ push_inner(struct mg_context *ctx,
 			 * maybe an average disk seek time. */
 			mg_sleep(ms_wait > 10 ? 10 : ms_wait);
 		} else {
-			/* For sockets, wait for the socket using select */
-			fd_set wfds;
-			struct timeval tv;
-			int sret;
+			/* For sockets, wait for the socket using poll */
+			struct pollfd pfd[1];
+			int pollres;
 
-#if defined(__GNUC__) || defined(__MINGW32__)
-/* GCC seems to have a flaw with it's own socket macros:
- * http://www.linuxquestions.org/questions/programming-9/impossible-to-use-gcc-with-wconversion-and-standard-socket-macros-841935/
- */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wsign-conversion"
-#endif
-
-			FD_ZERO(&wfds);
-			FD_SET(sock, &wfds);
-			tv.tv_sec = (time_t)(ms_wait / 1000);
-			tv.tv_usec = (long)((ms_wait % 1000) * 1000);
-
-			sret = select((int)sock + 1, NULL, &wfds, NULL, &tv);
-
-#if defined(__GNUC__) || defined(__MINGW32__)
-#pragma GCC diagnostic pop
-#endif
-
-			if (sret > 0) {
-				/* We got ready to write. Don't check the timeout
-				 * but directly go back to write again. */
+			pfd[0].fd = sock;
+			pfd[0].events = POLLOUT;
+			pollres = mg_poll(pfd, 1, (int)(ms_wait), &(ctx->stop_flag));
+			if (ctx->stop_flag) {
+				return -2;
+			}
+			if (pollres > 0) {
 				continue;
 			}
 		}
@@ -15108,32 +15092,37 @@ get_uri_type(const char *uri, int allow_unicode)
 	 * and unreserved characters A-Z a-z 0-9 and -._~
 	 * and % encoded symbols.
 	 */
-	for (i = 0; uri[i] != 0; i++) {
-		if (!allow_unicode && uri[i] < 33) {
-			/* control characters and spaces are invalid */
-			return 0;
-		}
-		if (!allow_unicode && uri[i] > 126) {
-			/* non-ascii characters must be % encoded */
-			return 0;
-		} else {
-			switch (uri[i]) {
-			case '"':  /* 34 */
-			case '<':  /* 60 */
-			case '>':  /* 62 */
-			case '\\': /* 92 */
-			case '^':  /* 94 */
-			case '`':  /* 96 */
-			case '{':  /* 123 */
-			case '|':  /* 124 */
-			case '}':  /* 125 */
-				return 0;
-			default:
-				/* character is ok */
-				break;
-			}
-		}
-	}
+  /* (downstream): don't validate urls at all, RGW parses them and can return
+   *the relevant error codes if invalid
+   */
+  if (!allow_unicode) {
+    for (i = 0; uri[i] != 0; i++) {
+      if (uri[i] < 33) {
+        /* control characters and spaces are invalid */
+        return 0;
+      }
+      if (uri[i] > 126) {
+        /* non-ascii characters must be % encoded */
+        return 0;
+      } else {
+        switch (uri[i]) {
+        case '"':  /* 34 */
+        case '<':  /* 60 */
+        case '>':  /* 62 */
+        case '\\': /* 92 */
+        case '^':  /* 94 */
+        case '`':  /* 96 */
+        case '{':  /* 123 */
+        case '|':  /* 124 */
+        case '}':  /* 125 */
+          return 0;
+        default:
+          /* character is ok */
+          break;
+        }
+      }
+    }
+  }
 
 	/* A relative uri starts with a / character */
 	if (uri[0] == '/') {

@@ -25,6 +25,7 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 export JAVAC=javac
 
 extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON
+extraopts += -DWITH_PYTHON2=OFF -DMGR_PYTHON_VERSION=3
 extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_LTTNG=OFF -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
@@ -53,7 +54,7 @@ endif
 MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
 
 %:
-	dh $@ --buildsystem=cmake --with javahelper,python2,python3,systemd $(MAX_PARALLEL)
+	dh $@ --buildsystem=cmake --with javahelper,python3,systemd $(MAX_PARALLEL)
 
 override_dh_auto_configure:
 	dh_auto_configure --buildsystem=cmake -- $(extraopts)
@@ -63,7 +64,7 @@ override_dh_auto_install:
 	# NOTE: manually install python modules to avoid virtualenvs
 	#       during the package build process.
 	set -e; for comp in ceph-detect-init ceph-disk; do \
-		(set -e; cd src/$$comp; python setup.py install --root=$(CURDIR)/debian/tmp \
+		(set -e; cd src/$$comp; python3 setup.py install --root=$(CURDIR)/debian/tmp \
 			--install-script=/usr/sbin --install-layout=deb); \
 	done
 	# NOTE: ensure that any versioned erasure coding test code is dropped
@@ -104,19 +105,12 @@ override_dh_makeshlibs:
 override_dh_auto_test:
 	# do not run tests
 
-override_dh_python2:
-	for binding in rados cephfs rbd rgw; do \
-		dh_python2 -p python-$$binding;       \
-	done
-	dh_python2 -p ceph-common
-	dh_python2 -p ceph-base
-	dh_python2 -p ceph-osd
-	dh_python2 -p ceph-mgr
-
 override_dh_python3:
 	for binding in rados cephfs rbd rgw; do \
-		dh_python3 -p python3-$$binding;      \
+		dh_python3 -p python3-$$binding --shebang=/usr/bin/python3;      \
         done
-	dh_python3 -p python3-ceph-argparse
-
-.PHONY: override_dh_auto_configure override_dh_installinit override_dh_makeshlibs override_dh_auto_test
+	dh_python3 -p python3-ceph-argparse --shebang=/usr/bin/python3
+	dh_python3 -p ceph-common --shebang=/usr/bin/python3
+	dh_python3 -p ceph-base --shebang=/usr/bin/python3
+	dh_python3 -p ceph-osd --shebang=/usr/bin/python3
+	dh_python3 -p ceph-mgr --shebang=/usr/bin/python3
