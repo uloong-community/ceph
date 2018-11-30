@@ -5,7 +5,7 @@
 
 ## Debian
 virtualenv-never-download.patch
-mips_mipsel_libatomic.patch
+libatomic.patch
 rocksdb-fallthrough-i386.patch
 0001-CoreLocalArray-class.patch
 0002-core-local-array-type-conversions.patch
