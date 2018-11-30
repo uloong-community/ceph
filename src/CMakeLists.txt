@@ -161,7 +161,7 @@ endif()
 # check if linking against libatomic is necessary
 include(CheckAtomic)
 if(HAVE_CXX_ATOMIC_WITH_LIB OR HAVE_CXX_ATOMICS64_WITH_LIB)
-  link_libraries(atomic)
+  set(ATOMIC_LIBRARIES atomic)
 endif()
 
 ## Handle diagnostics color if compiler supports them.
@@ -661,10 +661,10 @@ if(HAVE_ARMV8_CRC)
 endif(HAVE_ARMV8_CRC)
 
 add_library(common STATIC ${ceph_common_objs})
-target_link_libraries(common ${ceph_common_deps})
+target_link_libraries(common ${ceph_common_deps} ${ATOMIC_LIBRARIES})
 
 add_library(ceph-common SHARED ${ceph_common_objs})
-target_link_libraries(ceph-common ${ceph_common_deps})
+target_link_libraries(ceph-common ${ceph_common_deps} ${ATOMIC_LIBRARIES})
 # appease dpkg-shlibdeps
 set_target_properties(ceph-common PROPERTIES
   SOVERSION 0
@@ -859,7 +859,7 @@ if (NOT WITH_SYSTEM_ROCKSDB)
   add_library(rocksdb STATIC IMPORTED)
   add_dependencies(rocksdb rocksdb_ext)
   set_property(TARGET rocksdb PROPERTY IMPORTED_LOCATION "${CMAKE_CURRENT_BINARY_DIR}/rocksdb/librocksdb.a")
-  set(ROCKSDB_LIBRARIES rocksdb)
+  set(ROCKSDB_LIBRARIES rocksdb ${ATOMIC_LIBRARIES})
 
 endif(NOT WITH_SYSTEM_ROCKSDB)
 

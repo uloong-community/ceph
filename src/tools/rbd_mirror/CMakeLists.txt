@@ -41,6 +41,7 @@ set(rbd_mirror_internal
   service_daemon/Types.cc)
 add_library(rbd_mirror_internal STATIC
   ${rbd_mirror_internal})
+target_link_libraries(rbd_mirror_internal ${ATMOIC_LIBRARIES})
 
 add_executable(rbd-mirror
   main.cc)
