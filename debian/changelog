@@ -1,3 +1,10 @@
+ceph (13.2.2+dfsg1-0ubuntu2) disco; urgency=medium
+
+  * d/tests/python-ceph: Fix python3 test support resolving
+    autopkgtest failure.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 30 Nov 2018 13:00:55 +0000
+
 ceph (13.2.2+dfsg1-0ubuntu1) disco; urgency=medium
 
   * New upstream point release.

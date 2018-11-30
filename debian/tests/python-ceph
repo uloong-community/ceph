@@ -4,4 +4,4 @@
 import rbd
 import rados
 
-print "python-ceph: OK"
+print("python-ceph: OK")
