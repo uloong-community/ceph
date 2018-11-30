@@ -11,6 +11,8 @@
  * Foundation.  See file COPYING.
  */
 
+#include <boost/python.hpp>
+
 #include "StandbyPyModules.h"
 
 #include "common/debug.h"
@@ -19,7 +21,6 @@
 #include "mgr/Gil.h"
 
 
-#include <boost/python.hpp>
 #include "include/assert.h"  // boost clobbers this
 
 // For ::config_prefix
