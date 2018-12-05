@@ -1,3 +1,9 @@
+ceph (13.2.2+dfsg1-0ubuntu3) disco; urgency=medium
+
+  * d/p/more-py3-compat.patch: Misc Python 3 fixes in ceph-create-keys.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 05 Dec 2018 16:37:07 +0000
+
 ceph (13.2.2+dfsg1-0ubuntu2) disco; urgency=medium
 
   * d/tests/python-ceph: Fix python3 test support resolving
