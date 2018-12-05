@@ -4,3 +4,4 @@ misc-32-bit-fixes.patch
 py37-compat.patch
 boost-py37-compat.patch
 collections.abc-compat.patch
+more-py3-compat.patch
