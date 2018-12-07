@@ -1,3 +1,9 @@
+ceph (13.2.2+dfsg1-0ubuntu4) disco; urgency=medium
+
+  * d/p/more-py3-compat.patch: Add more py3 fixes.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 07 Dec 2018 10:31:26 +0000
+
 ceph (13.2.2+dfsg1-0ubuntu3) disco; urgency=medium
 
   * d/p/more-py3-compat.patch: Misc Python 3 fixes in ceph-create-keys.
