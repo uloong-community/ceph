@@ -1,3 +1,14 @@
+ceph (12.2.10+dfsg1-1) unstable; urgency=medium
+
+  * [22146e] ceph-base: create directory for bootstrap-rbd key
+  * [8c0362] Move ceph bash completion to ceph-common
+  * [b9e790] Make ceph binary package Suggests binNMU safe
+  * [fc83f1] Install ceph-fuse systemd service file
+  * [e70c29] Enable LTTng
+  * [234e9b] New upstream version 12.2.10+dfsg1
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Sat, 29 Dec 2018 22:08:52 +0100
+
 ceph (12.2.8+dfsg1-5) unstable; urgency=medium
 
   * [66e03b] Fix linking on archs which require libatomic

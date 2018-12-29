@@ -87,7 +87,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
              #   File "/home/teuthworker/src/git.ceph.com_git_teuthology_master/virtualenv/local/lib/python2.7/site-packages/gevent/hub.py", line 558, in handle_error
 --- a/src/cls/rgw/cls_rgw.cc
 +++ b/src/cls/rgw/cls_rgw.cc
-@@ -2513,7 +2513,7 @@
+@@ -2530,7 +2530,7 @@
    bool more;
    int ret = list_plain_entries(hctx, op.name, op.marker, max, &op_ret.entries, &more);
    if (ret < 0) {
@@ -96,7 +96,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
      return ret;
    }
    int count = ret;
-@@ -2523,7 +2523,7 @@
+@@ -2540,7 +2540,7 @@
    if (!more) {
      ret = list_instance_entries(hctx, op.name, op.marker, max - count, &op_ret.entries, &more);
      if (ret < 0) {
@@ -105,7 +105,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
        return ret;
      }
  
-@@ -2533,7 +2533,7 @@
+@@ -2550,7 +2550,7 @@
    if (!more) {
      ret = list_olh_entries(hctx, op.name, op.marker, max - count, &op_ret.entries, &more);
      if (ret < 0) {
@@ -116,7 +116,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
  
 --- a/src/common/legacy_config_opts.h
 +++ b/src/common/legacy_config_opts.h
-@@ -1552,7 +1552,7 @@
+@@ -1554,7 +1554,7 @@
  
  /* The following are tunables for torrent data */
  OPTION(rgw_torrent_flag, OPT_BOOL)    // produce torrent function flag
@@ -127,7 +127,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
  OPTION(rgw_torrent_encoding, OPT_STR)    // torrent field encoding
 --- a/src/common/options.cc
 +++ b/src/common/options.cc
-@@ -5115,7 +5115,7 @@
+@@ -5162,7 +5162,7 @@
      .set_default(0)
      .set_description("HTTP return code override for object creation")
      .set_long_description(
@@ -136,7 +136,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          "object creation."),
  
      Option("rgw_resolve_cname", Option::TYPE_BOOL, Option::LEVEL_ADVANCED)
-@@ -5423,7 +5423,7 @@
+@@ -5470,7 +5470,7 @@
      .set_description("Length of time to aggregate metadata changes")
      .set_long_description(
          "Length of time (in milliseconds) in which the master zone aggregates all the "
@@ -145,7 +145,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          "zones."),
  
      Option("rgw_run_sync_thread", Option::TYPE_BOOL, Option::LEVEL_ADVANCED)
-@@ -5557,7 +5557,7 @@
+@@ -5604,7 +5604,7 @@
  
      Option("rgw_torrent_tracker", Option::TYPE_STR, Option::LEVEL_ADVANCED)
      .set_default("")
@@ -207,7 +207,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
    } else {
 --- a/src/librbd/internal.cc
 +++ b/src/librbd/internal.cc
-@@ -1353,7 +1353,7 @@
+@@ -1354,7 +1354,7 @@
        r = cls_client::dir_get_id(&io_ctx, RBD_DIRECTORY, image_name, &image_id);
        if (r < 0) {
          if (r != -ENOENT) {
@@ -240,7 +240,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
    }
 --- a/src/mds/CDir.cc
 +++ b/src/mds/CDir.cc
-@@ -1734,7 +1734,7 @@
+@@ -1740,7 +1740,7 @@
          dn->link_remote(dn->get_linkage(), in);
          dout(12) << "_fetched  got remote link " << ino << " which we have " << *in << dendl;
        } else {
@@ -251,7 +251,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
    } 
 --- a/src/msg/async/PosixStack.cc
 +++ b/src/msg/async/PosixStack.cc
-@@ -74,7 +74,7 @@
+@@ -75,7 +75,7 @@
    }
  
    // return the sent length
@@ -262,7 +262,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
      size_t sent = 0;
 --- a/src/os/bluestore/BlueStore.cc
 +++ b/src/os/bluestore/BlueStore.cc
-@@ -3649,7 +3649,7 @@
+@@ -3837,7 +3837,7 @@
  
    if (comp_mode == Compressor::COMP_NONE) {
      dout(10) << __func__ << " compression mode set to 'none', "
@@ -313,7 +313,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
        struct stat st;
 --- a/src/pybind/rados/rados.pyx
 +++ b/src/pybind/rados/rados.pyx
-@@ -3298,7 +3298,7 @@
+@@ -3312,7 +3312,7 @@
      @requires(('write_op', WriteOp), ('oid', str_type), ('mtime', opt(int)), ('flags', opt(int)))
      def operate_write_op(self, write_op, oid, mtime=0, flags=LIBRADOS_OPERATION_NOFLAG):
          """
@@ -322,7 +322,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          :para write_op: write operation object
          :type write_op: WriteOp
          :para oid: object name
-@@ -3324,7 +3324,7 @@
+@@ -3338,7 +3338,7 @@
      @requires(('write_op', WriteOp), ('oid', str_type), ('oncomplete', opt(Callable)), ('onsafe', opt(Callable)), ('mtime', opt(int)), ('flags', opt(int)))
      def operate_aio_write_op(self, write_op, oid, oncomplete=None, onsafe=None, mtime=0, flags=LIBRADOS_OPERATION_NOFLAG):
          """
@@ -331,7 +331,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          :para write_op: write operation object
          :type write_op: WriteOp
          :para oid: object name
-@@ -3366,7 +3366,7 @@
+@@ -3380,7 +3380,7 @@
      @requires(('read_op', ReadOp), ('oid', str_type), ('flag', opt(int)))
      def operate_read_op(self, read_op, oid, flag=LIBRADOS_OPERATION_NOFLAG):
          """
@@ -340,7 +340,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          :para read_op: read operation object
          :type read_op: ReadOp
          :para oid: object name
-@@ -3388,7 +3388,7 @@
+@@ -3402,7 +3402,7 @@
      @requires(('read_op', ReadOp), ('oid', str_type), ('oncomplete', opt(Callable)), ('onsafe', opt(Callable)), ('flag', opt(int)))
      def operate_aio_read_op(self, read_op, oid, oncomplete=None, onsafe=None, flag=LIBRADOS_OPERATION_NOFLAG):
          """
