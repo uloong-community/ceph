@@ -1,4 +1,5 @@
 #!/usr/bin/dh-exec --with=install
+etc/bash_completion.d/ceph /usr/share/bash-completion/completions/
 etc/bash_completion.d/rados /usr/share/bash-completion/completions/
 etc/bash_completion.d/radosgw-admin /usr/share/bash-completion/completions/
 etc/bash_completion.d/rbd   /usr/share/bash-completion/completions/

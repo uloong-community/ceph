@@ -1,7 +1,6 @@
 ## Backported / Upstream
 0010-fix-various-spelling-errors.patch
 0013-remove-ceph.com-ref-to-favicon.patch
-0013-fix-unittest_mclock_priority_queue-not-build-when-ma.patch
 
 ## Debian
 virtualenv-never-download.patch

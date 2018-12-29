@@ -1,6 +1,5 @@
 ## install from source tree
 debian/etc/pm/sleep.d/*    /etc/pm/sleep.d/
-etc/bash_completion.d/ceph /usr/share/bash-completion/completions/
 etc/init.d/ceph
 usr/bin/ceph-debugpack
 usr/bin/ceph-detect-init

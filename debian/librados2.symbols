@@ -20,6 +20,11 @@ libceph-common.so.0 librados2 #MINVER#
  XXH64_reset@Base 12.2.8
  XXH64_update@Base 12.2.8
  XXH_versionNumber@Base 12.2.8
+ __start___tracepoints_ptrs@Base 12.2.10
+ __stop___tracepoints_ptrs@Base 12.2.10
+ __tracepoint_oprequest___mark_flag_point@Base 12.2.10
+ __tracepoint_oprequest___set_rmw_flags@Base 12.2.10
+ __tracepoints__disable_destructors@Base 12.2.10
  boost_asio_detail_posix_thread_function@Base 12.2.8
  (arch=arm64 armhf)ceph_arch_aarch64_crc32@Base 12.2.8
  (arch=arm64 armhf)ceph_arch_aarch64_pmull@Base 12.2.8
@@ -58,7 +63,7 @@ libceph-common.so.0 librados2 #MINVER#
  ceph_os_removexattr@Base 12.2.8
  ceph_os_setxattr@Base 12.2.8
  ceph_unarmor@Base 12.2.8
- ceph_ver__ae699615bac534ea496ee965ac6192cb7e0e07c0@Base 12.2.8
+ (optional)ceph_ver__177915764b752804194937482a39e95e0ca3de94@Base 12.2.10
  check_for_control_characters@Base 12.2.8
  check_for_control_characters_cstr@Base 12.2.8
  check_utf8@Base 12.2.8
@@ -149,7 +154,6 @@ libceph-common.so.0 librados2 #MINVER#
  module_has_param@Base 12.2.8
  module_load@Base 12.2.8
  pem_key@Base 12.2.8
- pipe_cloexec@Base 12.2.8
  resolve_addrs@Base 12.2.8
  reverse_bits@Base 12.2.8
  reverse_nibbles@Base 12.2.8
@@ -177,6 +181,10 @@ libceph-common.so.0 librados2 #MINVER#
  set_optimal_crush_map@Base 12.2.8
 librados.so.2 librados2 #MINVER#
  (regex|c++)"^_.*" 0.87
+ __start___tracepoints_ptrs@Base 12.2.10
+ __stop___tracepoints_ptrs@Base 12.2.10
+ (regex)"^__tracepoint_librados___rados_.*@Base$" 12.2.10
+ __tracepoints__disable_destructors@Base 12.2.10
  rados_aio_append@Base 0.72.2
  rados_aio_cancel@Base 0.87
  rados_aio_cmpext@Base 12.2.8

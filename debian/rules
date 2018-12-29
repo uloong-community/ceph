@@ -1,6 +1,7 @@
 #!/usr/bin/make -f
 # -*- makefile -*-
 #export DH_VERBOSE=1
+export DESTDIR=$(CURDIR)/debian/tmp
 
 # Set multiarch triplet
 DEB_HOST_MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
@@ -33,8 +34,6 @@ export JAVAC=javac
 extraopts += -DWITH_OCF=ON
 extraopts += -DWITH_DEBUG=ON
 extraopts += -DWITH_CEPHFS_JAVA=ON
-## do not build with lttng just yet, see #765842.
-extraopts += -DWITH_LTTNG=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
 
 # rocksdb is not packaged by anyone.  build it if we can.
@@ -86,12 +85,12 @@ override_dh_auto_configure:
 override_dh_install:
 	# NOTE: ensure that any versioned erasure coding test code is dropped
 	#       from the package install - package ships unversioned modules.
-	rm -f $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code/libec_*.so.*
-	find $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code -type l -delete || :
+	rm -f $(DESTDIR)/usr/lib/*/ceph/erasure-code/libec_*.so.*
+	find $(DESTDIR)/usr/lib/*/ceph/erasure-code -type l -delete || :
 	# Remove RUNPATH from JNI libraries. I did not find a way to disable this
 	# using the upstream build system. Pointers welcome.
 	# The /usr/lib/*/ceph directory needs to be preserved to find libceph-common.
-	chrpath --replace /usr/lib/$(DEB_HOST_MULTIARCH)/ceph debian/tmp/usr/lib/*/libcephfs_jni.so.1.0.0
+	chrpath --replace /usr/lib/$(DEB_HOST_MULTIARCH)/ceph $(DESTDIR)/usr/lib/*/libcephfs_jni.so.1.0.0
 	dh_install
 
 override_dh_installinit:
@@ -139,6 +138,12 @@ override_dh_installinit:
 	install -m0644 systemd/ceph-rbd-mirror@.service debian/rbd-mirror/lib/systemd/system
 	sed -i s./etc/sysconfig/./etc/default/.g debian/rbd-mirror/lib/systemd/system/ceph-rbd-mirror@.service
 	install -m0644 systemd/ceph-rbd-mirror.target debian/rbd-mirror/lib/systemd/system
+	# systemd:ceph-fuse
+	install -d -m0755 debian/ceph-fuse/lib/systemd/system
+	install -m0644 systemd/ceph-fuse@.service debian/ceph-fuse/lib/systemd/system
+	sed -i s./etc/sysconfig/./etc/default/.g debian/ceph-fuse/lib/systemd/system/ceph-fuse@.service
+	install -m0644 systemd/ceph-fuse.target debian/ceph-fuse/lib/systemd/system
+
 	# Ensure Debian/Ubuntu specific systemd units are NOT automatically enabled and started
 	# Enable systemd targets only
 	dh_systemd_enable -Xceph-mon.service -Xceph-osd.service -X ceph-mds.service
