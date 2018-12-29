@@ -47,7 +47,7 @@ target_link_libraries(rbd librbd librados
   rbd_types
   journal
   ceph-common global
-  ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS})
+  ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS} ${ATMOIC_LIBRARIES})
 if(WITH_KRBD)
   target_link_libraries(rbd 
     krbd)
