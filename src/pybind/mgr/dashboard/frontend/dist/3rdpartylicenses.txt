@@ -48,7 +48,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-chart.js@2.7.2
+chart.js@2.7.3
 MIT
 The MIT License (MIT)
 
@@ -260,7 +260,7 @@ SOFTWARE.
 MIT
 MIT
 
-@types/lodash@4.14.116
+@types/lodash@4.14.119
 MIT
 MIT License
 
@@ -296,7 +296,7 @@ MIT
 MIT
 MIT
 
-core-js@2.5.7
+core-js@2.6.1
 MIT
 Copyright (c) 2014-2018 Denis Pushkarev
 
@@ -342,11 +342,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-bootstrap@3.3.7
+bootstrap@3.4.0
 MIT
 The MIT License (MIT)
 
-Copyright (c) 2011-2016 Twitter, Inc.
+Copyright (c) 2011-2018 Twitter, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

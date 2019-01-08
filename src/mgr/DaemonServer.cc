@@ -213,7 +213,7 @@ bool DaemonServer::ms_verify_authorizer(
 	is_valid = false;
       }
     }
-    con->set_priv(s->get());
+    con->set_priv(s);
 
     if (peer_type == CEPH_ENTITY_TYPE_OSD) {
       Mutex::Locker l(lock);
@@ -913,6 +913,7 @@ bool DaemonServer::handle_command(MCommand *m)
       ss << "pg " << pgid << " primary osd." << acting_primary
 	 << " is not currently connected";
       cmdctx->reply(-EAGAIN, ss);
+      return true;
     }
     for (auto& con : p->second) {
       if (HAVE_FEATURE(con->get_features(), SERVER_MIMIC)) {
