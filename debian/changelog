@@ -1,3 +1,10 @@
+ceph (13.2.4+dfsg1-0ubuntu1) disco; urgency=medium
+
+  * New upstream release (LP: #1810766).
+  * d/p/*: Refresh.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 08 Jan 2019 11:40:47 +0000
+
 ceph (13.2.2+dfsg1-0ubuntu4) disco; urgency=medium
 
   * d/p/more-py3-compat.patch: Add more py3 fixes.

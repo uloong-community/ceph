@@ -10,8 +10,6 @@ Date:   Thu Sep 13 13:19:02 2018 +1000
     
     Signed-off-by: Brad Hubbard <bhubbard@redhat.com>
 
-diff --git a/src/mgr/PythonCompat.h b/src/mgr/PythonCompat.h
-index 745dad1a7e..7bbaf9c43c 100644
 --- a/src/mgr/PythonCompat.h
 +++ b/src/mgr/PythonCompat.h
 @@ -13,7 +13,7 @@
