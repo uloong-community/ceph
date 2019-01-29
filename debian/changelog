@@ -1,3 +1,10 @@
+ceph (12.2.8-0ubuntu0.18.04.2) bionic; urgency=medium
+
+  * d/p/lp1813582.patch: Cherry pick fix for crash in rados py binding
+    under gnocchi (LP: #1813582).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 29 Jan 2019 09:32:49 +0000
+
 ceph (12.2.8-0ubuntu0.18.04.1) bionic; urgency=medium
 
   * New upstream point release (LP: #1796645).
