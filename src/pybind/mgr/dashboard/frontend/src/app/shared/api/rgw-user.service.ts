@@ -6,10 +6,13 @@ import 'rxjs/add/observable/forkJoin';
 import 'rxjs/add/observable/of';
 import { Observable } from 'rxjs/Observable';
 
+import { cdEncode } from '../decorators/cd-encode';
+
+@cdEncode
 @Injectable()
 export class RgwUserService {
 
-  private url = '/api/rgw/proxy/user';
+  private url = 'api/rgw/proxy/user';
 
   constructor(private http: HttpClient) { }
 
@@ -35,7 +38,7 @@ export class RgwUserService {
    * @return {Observable<string[]>}
    */
   enumerate() {
-    return this.http.get('/api/rgw/proxy/metadata/user');
+    return this.http.get('api/rgw/proxy/metadata/user');
   }
 
   get(uid: string) {
@@ -75,9 +78,7 @@ export class RgwUserService {
   }
 
   delete(uid: string) {
-    let params = new HttpParams();
-    params = params.append('uid', uid);
-    return this.http.delete(this.url, {params: params});
+    return this.http.delete(`api/rgw/user/${uid}`);
   }
 
   addSubuser(uid: string, subuser: string, permissions: string,
