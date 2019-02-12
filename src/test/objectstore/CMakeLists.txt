@@ -59,6 +59,7 @@ target_link_libraries(ceph_test_objectstore_workloadgen
   ${EXTRALIBS}
   ${BLKID_LIBRARIES}
   ${CMAKE_DL_LIBS}
+  ${ATMOIC_LIBRARIES}
   )
 
 # ceph_test_filestore_idempotent
