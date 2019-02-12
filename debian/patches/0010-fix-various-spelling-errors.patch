@@ -87,7 +87,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
              #   File "/home/teuthworker/src/git.ceph.com_git_teuthology_master/virtualenv/local/lib/python2.7/site-packages/gevent/hub.py", line 558, in handle_error
 --- a/src/cls/rgw/cls_rgw.cc
 +++ b/src/cls/rgw/cls_rgw.cc
-@@ -2530,7 +2530,7 @@
+@@ -2532,7 +2532,7 @@
    bool more;
    int ret = list_plain_entries(hctx, op.name, op.marker, max, &op_ret.entries, &more);
    if (ret < 0) {
@@ -96,7 +96,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
      return ret;
    }
    int count = ret;
-@@ -2540,7 +2540,7 @@
+@@ -2542,7 +2542,7 @@
    if (!more) {
      ret = list_instance_entries(hctx, op.name, op.marker, max - count, &op_ret.entries, &more);
      if (ret < 0) {
@@ -105,7 +105,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
        return ret;
      }
  
-@@ -2550,7 +2550,7 @@
+@@ -2552,7 +2552,7 @@
    if (!more) {
      ret = list_olh_entries(hctx, op.name, op.marker, max - count, &op_ret.entries, &more);
      if (ret < 0) {
@@ -116,7 +116,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
  
 --- a/src/common/legacy_config_opts.h
 +++ b/src/common/legacy_config_opts.h
-@@ -1554,7 +1554,7 @@
+@@ -1558,7 +1558,7 @@
  
  /* The following are tunables for torrent data */
  OPTION(rgw_torrent_flag, OPT_BOOL)    // produce torrent function flag
@@ -127,7 +127,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
  OPTION(rgw_torrent_encoding, OPT_STR)    // torrent field encoding
 --- a/src/common/options.cc
 +++ b/src/common/options.cc
-@@ -5162,7 +5162,7 @@
+@@ -5186,7 +5186,7 @@
      .set_default(0)
      .set_description("HTTP return code override for object creation")
      .set_long_description(
@@ -136,7 +136,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          "object creation."),
  
      Option("rgw_resolve_cname", Option::TYPE_BOOL, Option::LEVEL_ADVANCED)
-@@ -5470,7 +5470,7 @@
+@@ -5494,7 +5494,7 @@
      .set_description("Length of time to aggregate metadata changes")
      .set_long_description(
          "Length of time (in milliseconds) in which the master zone aggregates all the "
@@ -145,7 +145,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          "zones."),
  
      Option("rgw_run_sync_thread", Option::TYPE_BOOL, Option::LEVEL_ADVANCED)
-@@ -5604,7 +5604,7 @@
+@@ -5639,7 +5639,7 @@
  
      Option("rgw_torrent_tracker", Option::TYPE_STR, Option::LEVEL_ADVANCED)
      .set_default("")
@@ -262,7 +262,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
      size_t sent = 0;
 --- a/src/os/bluestore/BlueStore.cc
 +++ b/src/os/bluestore/BlueStore.cc
-@@ -3837,7 +3837,7 @@
+@@ -3856,7 +3856,7 @@
  
    if (comp_mode == Compressor::COMP_NONE) {
      dout(10) << __func__ << " compression mode set to 'none', "
@@ -284,7 +284,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
    }
 --- a/src/os/bluestore/bluestore_tool.cc
 +++ b/src/os/bluestore/bluestore_tool.cc
-@@ -214,7 +214,7 @@
+@@ -236,7 +236,7 @@
        exit(EXIT_FAILURE);
      }
      if (devs.empty()) {
@@ -293,7 +293,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
        for (auto fn : {"block", "block.wal", "block.db"}) {
  	string p = path + "/" + fn;
  	struct stat st;
-@@ -233,7 +233,7 @@
+@@ -255,7 +255,7 @@
        cerr << "must specify out-dir to export bluefs" << std::endl;
        exit(EXIT_FAILURE);
      }
@@ -302,7 +302,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
      for (auto fn : {"block", "block.wal", "block.db"}) {
        string p = path + "/" + fn;
        struct stat st;
-@@ -247,7 +247,7 @@
+@@ -269,7 +269,7 @@
        cerr << "must specify bluestore path" << std::endl;
        exit(EXIT_FAILURE);
      }
@@ -351,7 +351,7 @@ Forwarded: https://github.com/ceph/ceph/pull/20831
          :para oid: object name
 --- a/src/pybind/rbd/rbd.pyx
 +++ b/src/pybind/rbd/rbd.pyx
-@@ -2658,7 +2658,7 @@
+@@ -2659,7 +2659,7 @@
  
      def aio_flush(self, oncomplete):
          """

@@ -242,16 +242,16 @@
  endif()
 --- a/src/rgw/CMakeLists.txt
 +++ b/src/rgw/CMakeLists.txt
-@@ -153,7 +153,7 @@
+@@ -149,7 +149,7 @@
    cls_replica_log_client cls_user_client ceph-common common_utf8 global
    ${CURL_LIBRARIES}
    ${EXPAT_LIBRARIES}
 -  ${OPENLDAP_LIBRARIES} ${CRYPTO_LIBS})
 +  ${OPENLDAP_LIBRARIES} ${CRYPTO_LIBS} ${ATMOIC_LIBRARIES})
  
- if (WITH_CURL_OPENSSL)
+ if (WITH_CURL_OPENSSL OR (WITH_RADOSGW_BEAST_FRONTEND AND WITH_RADOSGW_BEAST_OPENSSL))
    target_link_libraries(rgw_a ${OPENSSL_LIBRARIES})
-@@ -186,7 +186,7 @@
+@@ -188,7 +188,7 @@
    cls_version_client cls_replica_log_client cls_user_client
    global ${FCGI_LIBRARY} ${LIB_RESOLV}
    ${CURL_LIBRARIES} ${EXPAT_LIBRARIES} ${BLKID_LIBRARIES}
@@ -260,7 +260,7 @@
  # radosgw depends on cls libraries at runtime, but not as link dependencies
  add_dependencies(radosgw cls_rgw cls_lock cls_refcount
    cls_log cls_statelog cls_timeindex
-@@ -202,7 +202,7 @@
+@@ -208,7 +208,7 @@
    cls_log_client cls_statelog_client cls_timeindex_client
    cls_version_client cls_replica_log_client cls_user_client
    global ${FCGI_LIBRARY} ${LIB_RESOLV}
@@ -269,7 +269,7 @@
  install(TARGETS radosgw-admin DESTINATION bin)
  
  set(radosgw_es_srcs
-@@ -213,7 +213,7 @@
+@@ -219,7 +219,7 @@
    cls_log_client cls_statelog_client cls_timeindex_client
    cls_version_client cls_replica_log_client cls_user_client
    global ${FCGI_LIBRARY} ${LIB_RESOLV}
@@ -278,7 +278,7 @@
  install(TARGETS radosgw-es DESTINATION bin)
  
  set(radosgw_token_srcs
-@@ -231,7 +231,7 @@
+@@ -237,7 +237,7 @@
    cls_log_client cls_statelog_client cls_timeindex_client
    cls_version_client cls_replica_log_client cls_user_client
    global ${FCGI_LIBRARY} ${LIB_RESOLV}
@@ -287,7 +287,7 @@
  install(TARGETS radosgw-object-expirer DESTINATION bin)
  
  set(librgw_srcs
-@@ -253,7 +253,8 @@
+@@ -259,7 +259,8 @@
    global
    ${LIB_RESOLV}
    ${CURL_LIBRARIES}

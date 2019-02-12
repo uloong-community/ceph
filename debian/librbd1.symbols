@@ -1,7 +1,7 @@
 librbd.so.1 librbd1 #MINVER#
  (regex|c++)"^_.*" 0.87
- __start___tracepoints_ptrs@Base 12.2.10
- __stop___tracepoints_ptrs@Base 12.2.10
+ (optional)__start___tracepoints_ptrs@Base 12.2.10
+ (optional)__stop___tracepoints_ptrs@Base 12.2.10
  rbd_aio_close@Base 10.1.0
  rbd_aio_compare_and_write@Base 12.2.8
  rbd_aio_create_completion@Base 0.72.2
