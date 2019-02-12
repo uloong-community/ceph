@@ -1,3 +1,21 @@
+ceph (12.2.11+dfsg1-1) unstable; urgency=medium
+
+  * [8b6f70] Build depend on cmake >= 3.13.2
+  * [98ed84] New upstream version 12.2.11+dfsg1
+    - Fixes CVE-2018-14662, CVE-2018-16889, CVE-2018-16846
+    (Closes: #921948, #918969, #921947)
+  * [4d5c86] Mark all LTTng tracepoints symbols as optional
+  * [b92a2f] Build depend on debhelper >= 11.5.4~
+  * [5781cc] Add Breaks/Replaces ceph-base (<< 12.2.10+dfsg1-1~) to ceph-common
+    (Closes: #919898)
+  * [658bd3] Fixup Breaks/Replaces for files moved between binary packages
+  * [c24137] Install systemd units for Ceph MGR service
+    (Closes: #920176, #919871)
+  * [091e14] Remove no longer needed dpkg-maintscript-helper calls in radosgw
+  * [567dde] Temp changelog commit
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Tue, 12 Feb 2019 10:55:02 +0100
+
 ceph (12.2.10+dfsg1-1) unstable; urgency=medium
 
   * [22146e] ceph-base: create directory for bootstrap-rbd key
