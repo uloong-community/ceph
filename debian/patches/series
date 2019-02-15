@@ -6,5 +6,5 @@
 rocksdb-fallthrough-i386.patch
 # Ubuntu: FTBFS on armhf
 armhf-ftbfs.patch
-# Ubuntu: py3/gnocchi crash
-lp1813582.patch
+misc-32-bit-fixes.patch
+s390x-link.patch

@@ -1,3 +1,12 @@
+ceph (12.2.11-0ubuntu0.18.04.1) bionic; urgency=medium
+
+  * New upstream point release (LP: #1813807).
+  * d/p/lp1813582.patch: Dropped, included in upstream release.
+  * d/p/misc-32-bit-fixes.patch: Misc fixes for 32bit FTBFS.
+  * d/p/s390x-link.patch: Fix linking in s390x.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 15 Feb 2019 10:08:01 +0000
+
 ceph (12.2.8-0ubuntu0.18.04.2) bionic; urgency=medium
 
   * d/p/lp1813582.patch: Cherry pick fix for crash in rados py binding
