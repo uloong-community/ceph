@@ -410,7 +410,7 @@ if(PERF_LOCAL_FLAGS)
   set_target_properties(ceph_perf_local PROPERTIES COMPILE_FLAGS
     ${PERF_LOCAL_FLAGS})
 endif()
-target_link_libraries(ceph_perf_local os global ${UNITTEST_LIBS})
+target_link_libraries(ceph_perf_local os global ${UNITTEST_LIBS} ${ATMOIC_LIBRARIES})
 
 # ceph_xattr_bench
 add_executable(ceph_xattr_bench
@@ -483,6 +483,7 @@ target_link_libraries(ceph_test_stress_watch
   ${EXTRALIBS}
   ${BLKID_LIBRARIES}
   ${CMAKE_DL_LIBS}
+  ${ATMOIC_LIBRARIES}
   )
 install(TARGETS
   ceph_test_stress_watch
