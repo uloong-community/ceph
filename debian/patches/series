@@ -14,3 +14,5 @@ fix-var-run-perms-sysvinit.patch
 armhf-ftbfs.patch
 boost-1.67-fixes.patch
 softfp-armel.patch
+32-bit-ftbfs.patch
+radosgw-linkage-without-beast.patch
