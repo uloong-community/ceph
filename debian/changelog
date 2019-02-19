@@ -1,3 +1,10 @@
+ceph (12.2.11+dfsg1-2) unstable; urgency=medium
+
+  * [27a321] Fix builds on 32bit architectures
+  * [346bfa] Fix linking radosgw without BEAST frontend
+
+ -- Gaudenz Steinlin <gaudenz@debian.org>  Tue, 19 Feb 2019 08:50:12 +0100
+
 ceph (12.2.11+dfsg1-1) unstable; urgency=medium
 
   * [8b6f70] Build depend on cmake >= 3.13.2
