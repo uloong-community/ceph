@@ -28,10 +28,15 @@ if (TARGET gtest AND TARGET gtest_main)
     LINK_PRIVATE $<TARGET_FILE:dmclock>
     pthread
     $<TARGET_FILE:gtest>
-    $<TARGET_FILE:gtest_main>)
+    $<TARGET_FILE:gtest_main>
+    ${ATOMICS_LIBRARIES})
 else()
   target_link_libraries(dmclock-tests
-    LINK_PRIVATE $<TARGET_FILE:dmclock> pthread ${GTEST_LIBRARIES} ${GTEST_MAIN_LIBRARIES})
+    LINK_PRIVATE $<TARGET_FILE:dmclock>
+    pthread
+    ${GTEST_LIBRARIES}
+    ${GTEST_MAIN_LIBRARIES}
+    ${ATMOIC_LIBRARIES})
 endif()
   
 add_dependencies(dmclock-tests dmclock)

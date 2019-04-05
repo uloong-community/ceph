@@ -17,6 +17,7 @@ if(${WITH_CEPHFS})
     ${UNITTEST_LIBS}
     ${EXTRALIBS}
     ${CMAKE_DL_LIBS}
+    ${ATMOIC_LIBRARIES}
     )
   install(TARGETS ceph_test_libcephfs
     DESTINATION ${CMAKE_INSTALL_BINDIR})

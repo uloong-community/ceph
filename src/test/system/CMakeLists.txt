@@ -10,6 +10,7 @@ set(libsystest_srcs
   st_rados_watch.cc
   st_rados_notify.cc)
 add_library(systest STATIC ${libsystest_srcs})
+target_link_libraries(systest ${ATMOIC_LIBRARIES})
 
 # test_rados_list_parallel
 add_executable(ceph_test_rados_list_parallel
