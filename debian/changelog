@@ -1,3 +1,11 @@
+ceph (12.2.11+dfsg1-2.1) unstable; urgency=medium
+
+  * Non-maintainer upload.
+  * [3194010] Install ceph-volume@.service into ceph-osd.
+    (Closes: #924061)
+
+ -- Bernd Zeimetz <bzed@debian.org>  Fri, 05 Apr 2019 15:12:52 +0200
+
 ceph (12.2.11+dfsg1-2) unstable; urgency=medium
 
   * [27a321] Fix builds on 32bit architectures
