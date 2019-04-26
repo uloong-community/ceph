@@ -38,7 +38,7 @@ Build-Depends:
  libleveldb-dev,
  libnss3-dev,
  libsnappy-dev,
- libssl-dev,
+ libssl1.0-dev,
  libtool,
  libudev-dev,
  libxml2-dev,
@@ -696,6 +696,7 @@ Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
  librgw2 (= ${binary:Version}),
+ libssl1.0.0,
  ${misc:Depends},
  ${shlibs:Depends},
 Suggests:
