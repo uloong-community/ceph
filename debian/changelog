@@ -1,3 +1,12 @@
+ceph (12.2.11-0ubuntu0.18.04.2) bionic; urgency=medium
+
+  * d/control: Use openssl1.0 at build and runtime as
+    civetweb v1.8 is incompatible with 1.1 abi. It is
+    only compatible starting with civetweb v1.10 and late.
+    (LP: #1822872)
+
+ -- Eric Desrochers <eric.desrochers@canonical.com>  Fri, 26 Apr 2019 08:17:04 -0400
+
 ceph (12.2.11-0ubuntu0.18.04.1) bionic; urgency=medium
 
   * New upstream point release (LP: #1813807).
