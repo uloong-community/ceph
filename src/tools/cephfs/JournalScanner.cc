@@ -93,7 +93,7 @@ int JournalScanner::scan_pointer()
 
     JournalPointer jp;
     try {
-      bufferlist::iterator q = pointer_bl.begin();
+      auto q = pointer_bl.cbegin();
       jp.decode(q);
     } catch(buffer::error &e) {
       derr << "Pointer " << pointer_oid << " is corrupt: " << e.what() << dendl;
@@ -122,7 +122,7 @@ int JournalScanner::scan_header()
     header_present = true;
   }
 
-  bufferlist::iterator header_bl_i = header_bl.begin();
+  auto header_bl_i = header_bl.cbegin();
   header = new Journaler::Header();
   try
   {
@@ -152,7 +152,7 @@ int JournalScanner::scan_header()
 
 int JournalScanner::scan_events()
 {
-  uint64_t object_size = g_conf->mds_log_segment_size;
+  uint64_t object_size = g_conf()->mds_log_segment_size;
   if (object_size == 0) {
     // Default layout object size
     object_size = file_layout_t::get_default().object_size;
@@ -211,7 +211,7 @@ int JournalScanner::scan_events()
               << ", 0x" << read_buf.length() << std::dec << " bytes available" << dendl;
 
       do {
-        bufferlist::iterator p = read_buf.begin();
+        auto p = read_buf.cbegin();
         uint64_t candidate_sentinel;
         decode(candidate_sentinel, p);
 
@@ -276,15 +276,15 @@ int JournalScanner::scan_events()
         }
         bool valid_entry = true;
         if (is_mdlog) {
-          LogEvent *le = LogEvent::decode(le_bl);
+          auto le = LogEvent::decode_event(le_bl.cbegin());
 
           if (le) {
             dout(10) << "Valid entry at 0x" << std::hex << read_offset << std::dec << dendl;
 
             if (le->get_type() == EVENT_SUBTREEMAP
                 || le->get_type() == EVENT_SUBTREEMAP_TEST) {
-              ESubtreeMap *sle = dynamic_cast<ESubtreeMap*>(le);
-              if (sle->expire_pos > read_offset) {
+              auto&& sle = dynamic_cast<ESubtreeMap&>(*le);
+              if (sle.expire_pos > read_offset) {
                 errors.insert(std::make_pair(
                       read_offset, EventError(
                         -ERANGE,
@@ -293,22 +293,18 @@ int JournalScanner::scan_events()
             }
 
             if (filter.apply(read_offset, *le)) {
-              events[read_offset] = EventRecord(le, consumed);
-            } else {
-              delete le;
+              events.insert_or_assign(read_offset, EventRecord(std::move(le), consumed));
             }
           } else {
             valid_entry = false;
           }
         } else if (type == "purge_queue"){
-           PurgeItem* pi = new PurgeItem();
+           auto pi = std::make_unique<PurgeItem>();
            try {
-             auto q = le_bl.begin();
+             auto q = le_bl.cbegin();
              pi->decode(q);
 	     if (filter.apply(read_offset, *pi)) {
-	       events[read_offset] = EventRecord(pi, consumed);
-	     } else {
-	       delete pi;
+	       events.insert_or_assign(read_offset, EventRecord(std::move(pi), consumed));
 	     }
            } catch (const buffer::error &err) {
              valid_entry = false;
@@ -351,12 +347,6 @@ JournalScanner::~JournalScanner()
     header = NULL;
   }
   dout(4) << events.size() << " events" << dendl;
-  for (EventMap::iterator i = events.begin(); i != events.end(); ++i) {
-    if (i->second.log_event)
-      delete i->second.log_event;
-    else if (i->second.pi)
-      delete i->second.pi;
-  }
   events.clear();
 }
 

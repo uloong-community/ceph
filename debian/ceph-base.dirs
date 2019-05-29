@@ -1,5 +1,8 @@
 var/lib/ceph/bootstrap-mds
 var/lib/ceph/bootstrap-mgr
 var/lib/ceph/bootstrap-osd
+var/lib/ceph/bootstrap-rbd
+var/lib/ceph/bootstrap-rbd-mirror
 var/lib/ceph/bootstrap-rgw
+var/lib/ceph/crash/posted
 var/lib/ceph/tmp

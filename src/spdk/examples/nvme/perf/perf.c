@@ -77,11 +77,13 @@ struct ns_entry {
 
 	struct ns_entry		*next;
 	uint32_t		io_size_blocks;
+	uint32_t		num_io_requests;
 	uint64_t		size_in_ios;
 	uint32_t		io_flags;
 	uint16_t		apptag_mask;
 	uint16_t		apptag;
 	char			name[1024];
+	const struct spdk_nvme_ns_data	*nsdata;
 };
 
 static const double g_latency_cutoffs[] = {
@@ -137,13 +139,15 @@ struct perf_task {
 	uint64_t		submit_tsc;
 	uint16_t		appmask;
 	uint16_t		apptag;
+	uint64_t		lba;
+	bool			is_read;
 #if HAVE_LIBAIO
 	struct iocb		iocb;
 #endif
 };
 
 struct worker_thread {
-	struct ns_worker_ctx 	*ns_ctx;
+	struct ns_worker_ctx	*ns_ctx;
 	struct worker_thread	*next;
 	unsigned		lcore;
 };
@@ -183,6 +187,7 @@ static const char *g_core_mask;
 
 struct trid_entry {
 	struct spdk_nvme_transport_id	trid;
+	uint16_t			nsid;
 	TAILQ_ENTRY(trid_entry)		tailq;
 };
 
@@ -231,10 +236,9 @@ register_ns(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_ns *ns)
 	if ((g_queue_depth * entries) > opts.io_queue_size) {
 		printf("controller IO queue size %u less than required\n",
 		       opts.io_queue_size);
-		printf("configure an IO queue depth and IO size such that "
-		       "the product is less than or equal to %u\n", opts.io_queue_size);
+		printf("Consider using lower queue depth or small IO size because "
+		       "IO requests may be queued at the NVMe driver.\n");
 		g_warn = true;
-		return;
 	}
 
 	entry = calloc(1, sizeof(struct ns_entry));
@@ -246,6 +250,7 @@ register_ns(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_ns *ns)
 	entry->type = ENTRY_TYPE_NVME_NS;
 	entry->u.nvme.ctrlr = ctrlr;
 	entry->u.nvme.ns = ns;
+	entry->num_io_requests = entries;
 
 	entry->size_in_ios = spdk_nvme_ns_get_size(ns) /
 			     g_io_size_bytes;
@@ -262,6 +267,8 @@ register_ns(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_ns *ns)
 	if (g_max_io_size_blocks < entry->io_size_blocks) {
 		g_max_io_size_blocks = entry->io_size_blocks;
 	}
+
+	entry->nsdata = spdk_nvme_ns_get_data(ns);
 
 	snprintf(entry->name, 44, "%-20.20s (%-20.20s)", cdata->mn, cdata->sn);
 
@@ -317,12 +324,12 @@ set_latency_tracking_feature(struct spdk_nvme_ctrlr *ctrlr, bool enable)
 }
 
 static void
-register_ctrlr(struct spdk_nvme_ctrlr *ctrlr)
+register_ctrlr(struct spdk_nvme_ctrlr *ctrlr, struct trid_entry *trid_entry)
 {
-	int nsid, num_ns;
 	struct spdk_nvme_ns *ns;
 	struct ctrlr_entry *entry = malloc(sizeof(struct ctrlr_entry));
 	const struct spdk_nvme_ctrlr_data *cdata = spdk_nvme_ctrlr_get_data(ctrlr);
+	uint32_t nsid;
 
 	if (entry == NULL) {
 		perror("ctrlr_entry malloc");
@@ -347,12 +354,22 @@ register_ctrlr(struct spdk_nvme_ctrlr *ctrlr)
 		set_latency_tracking_feature(ctrlr, true);
 	}
 
-	num_ns = spdk_nvme_ctrlr_get_num_ns(ctrlr);
-	for (nsid = 1; nsid <= num_ns; nsid++) {
-		ns = spdk_nvme_ctrlr_get_ns(ctrlr, nsid);
-		if (ns == NULL) {
-			continue;
+	if (trid_entry->nsid == 0) {
+		for (nsid = spdk_nvme_ctrlr_get_first_active_ns(ctrlr);
+		     nsid != 0; nsid = spdk_nvme_ctrlr_get_next_active_ns(ctrlr, nsid)) {
+			ns = spdk_nvme_ctrlr_get_ns(ctrlr, nsid);
+			if (ns == NULL) {
+				continue;
+			}
+			register_ns(ctrlr, ns);
 		}
+	} else {
+		ns = spdk_nvme_ctrlr_get_ns(ctrlr, trid_entry->nsid);
+		if (!ns) {
+			perror("Namespace does not exist.");
+			exit(1);
+		}
+
 		register_ns(ctrlr, ns);
 	}
 
@@ -475,7 +492,6 @@ task_extended_lba_setup_pi(struct ns_entry *entry, struct perf_task *task, uint6
 	struct spdk_nvme_protection_info *pi;
 	uint32_t i, md_size, sector_size, pi_offset;
 	uint16_t crc16;
-	const struct spdk_nvme_ns_data *nsdata;
 
 	task->appmask = 0;
 	task->apptag = 0;
@@ -501,12 +517,11 @@ task_extended_lba_setup_pi(struct ns_entry *entry, struct perf_task *task, uint6
 
 	sector_size = spdk_nvme_ns_get_sector_size(entry->u.nvme.ns);
 	md_size = spdk_nvme_ns_get_md_size(entry->u.nvme.ns);
-	nsdata = spdk_nvme_ns_get_data(entry->u.nvme.ns);
 
 	/* PI locates at the first 8 bytes of metadata,
 	 * doesn't support now
 	 */
-	if (nsdata->dps.md_start) {
+	if (entry->nsdata->dps.md_start) {
 		return;
 	}
 
@@ -539,6 +554,70 @@ task_extended_lba_setup_pi(struct ns_entry *entry, struct perf_task *task, uint6
 	}
 }
 
+static void
+task_extended_lba_pi_verify(struct ns_entry *entry, struct perf_task *task,
+			    uint64_t lba, uint32_t lba_count)
+{
+	struct spdk_nvme_protection_info *pi;
+	uint32_t i, md_size, sector_size, pi_offset, ref_tag;
+	uint16_t crc16, guard, app_tag;
+
+	if (spdk_nvme_ns_get_pi_type(entry->u.nvme.ns) ==
+	    SPDK_NVME_FMT_NVM_PROTECTION_DISABLE) {
+		return;
+	}
+
+	sector_size = spdk_nvme_ns_get_sector_size(entry->u.nvme.ns);
+	md_size = spdk_nvme_ns_get_md_size(entry->u.nvme.ns);
+
+	/* PI locates at the first 8 bytes of metadata,
+	 * doesn't support now
+	 */
+	if (entry->nsdata->dps.md_start) {
+		return;
+	}
+
+	for (i = 0; i < lba_count; i++) {
+		pi_offset = ((sector_size + md_size) * (i + 1)) - 8;
+		pi = (struct spdk_nvme_protection_info *)(task->buf + pi_offset);
+
+		if (entry->io_flags & SPDK_NVME_IO_FLAGS_PRCHK_GUARD) {
+			/* CRC buffer should not include last 8 bytes of PI */
+			crc16 = spdk_crc16_t10dif(task->buf + (sector_size + md_size) * i,
+						  sector_size + md_size - 8);
+			to_be16(&guard, crc16);
+			if (pi->guard != guard) {
+				fprintf(stdout, "Get Guard Error LBA 0x%16.16"PRIx64","
+					" Preferred 0x%04x but returned with 0x%04x,"
+					" may read the LBA without write it first\n",
+					lba + i, guard, pi->guard);
+			}
+
+		}
+		if (entry->io_flags & SPDK_NVME_IO_FLAGS_PRCHK_APPTAG) {
+			/* Previously we used the number of lbas as
+			 * application tag for writes
+			 */
+			to_be16(&app_tag, lba_count);
+			if (pi->app_tag != app_tag) {
+				fprintf(stdout, "Get Application Tag Error LBA 0x%16.16"PRIx64","
+					" Preferred 0x%04x but returned with 0x%04x,"
+					" may read the LBA without write it first\n",
+					lba + i, app_tag, pi->app_tag);
+			}
+		}
+		if (entry->io_flags & SPDK_NVME_IO_FLAGS_PRCHK_REFTAG) {
+			to_be32(&ref_tag, (uint32_t)lba + i);
+			if (pi->ref_tag != ref_tag) {
+				fprintf(stdout, "Get Reference Tag Error LBA 0x%16.16"PRIx64","
+					" Preferred 0x%08x but returned with 0x%08x,"
+					" may read the LBA without write it first\n",
+					lba + i, ref_tag, pi->ref_tag);
+			}
+		}
+	}
+}
+
 static void io_complete(void *ctx, const struct spdk_nvme_cpl *completion);
 
 static __thread unsigned int seed = 0;
@@ -560,7 +639,9 @@ submit_single_io(struct perf_task *task)
 		}
 	}
 
+	task->is_read = false;
 	task->submit_tsc = spdk_get_ticks();
+	task->lba = offset_in_ios * entry->io_size_blocks;
 
 	if ((g_rw_percentage == 100) ||
 	    (g_rw_percentage != 0 && ((rand_r(&seed) % 100) < g_rw_percentage))) {
@@ -571,12 +652,13 @@ submit_single_io(struct perf_task *task)
 		} else
 #endif
 		{
-			task_extended_lba_setup_pi(entry, task, offset_in_ios * entry->io_size_blocks,
+			task_extended_lba_setup_pi(entry, task, task->lba,
 						   entry->io_size_blocks, false);
+			task->is_read = true;
 
 			rc = spdk_nvme_ns_cmd_read_with_md(entry->u.nvme.ns, ns_ctx->u.nvme.qpair,
 							   task->buf, NULL,
-							   offset_in_ios * entry->io_size_blocks,
+							   task->lba,
 							   entry->io_size_blocks, io_complete,
 							   task, entry->io_flags,
 							   task->appmask, task->apptag);
@@ -589,12 +671,12 @@ submit_single_io(struct perf_task *task)
 		} else
 #endif
 		{
-			task_extended_lba_setup_pi(entry, task, offset_in_ios * entry->io_size_blocks,
+			task_extended_lba_setup_pi(entry, task, task->lba,
 						   entry->io_size_blocks, true);
 
 			rc = spdk_nvme_ns_cmd_write_with_md(entry->u.nvme.ns, ns_ctx->u.nvme.qpair,
 							    task->buf, NULL,
-							    offset_in_ios * entry->io_size_blocks,
+							    task->lba,
 							    entry->io_size_blocks, io_complete,
 							    task, entry->io_flags,
 							    task->appmask, task->apptag);
@@ -613,8 +695,10 @@ task_complete(struct perf_task *task)
 {
 	struct ns_worker_ctx	*ns_ctx;
 	uint64_t		tsc_diff;
+	struct ns_entry		*entry;
 
 	ns_ctx = task->ns_ctx;
+	entry = ns_ctx->entry;
 	ns_ctx->current_queue_depth--;
 	ns_ctx->io_completed++;
 	tsc_diff = spdk_get_ticks() - task->submit_tsc;
@@ -627,6 +711,15 @@ task_complete(struct perf_task *task)
 	}
 	if (g_latency_sw_tracking_level > 0) {
 		spdk_histogram_data_tally(ns_ctx->histogram, tsc_diff);
+	}
+
+	/* add application level verification for end-to-end data protection */
+	if (entry->type == ENTRY_TYPE_NVME_NS) {
+		if (spdk_nvme_ns_supports_extended_lba(entry->u.nvme.ns) &&
+		    task->is_read && !g_metacfg_pract_flag) {
+			task_extended_lba_pi_verify(entry, task, task->lba,
+						    entry->io_size_blocks);
+		}
 	}
 
 	/*
@@ -723,7 +816,15 @@ init_ns_worker_ctx(struct ns_worker_ctx *ns_ctx)
 		 * TODO: If a controller has multiple namespaces, they could all use the same queue.
 		 *  For now, give each namespace/thread combination its own queue.
 		 */
-		ns_ctx->u.nvme.qpair = spdk_nvme_ctrlr_alloc_io_qpair(ns_ctx->entry->u.nvme.ctrlr, NULL, 0);
+		struct spdk_nvme_io_qpair_opts opts;
+
+		spdk_nvme_ctrlr_get_default_io_qpair_opts(ns_ctx->entry->u.nvme.ctrlr, &opts, sizeof(opts));
+		if (opts.io_queue_requests < ns_ctx->entry->num_io_requests) {
+			opts.io_queue_requests = ns_ctx->entry->num_io_requests;
+		}
+
+		ns_ctx->u.nvme.qpair = spdk_nvme_ctrlr_alloc_io_qpair(ns_ctx->entry->u.nvme.ctrlr, &opts,
+				       sizeof(opts));
 		if (!ns_ctx->u.nvme.qpair) {
 			printf("ERROR: spdk_nvme_ctrlr_alloc_io_qpair failed\n");
 			return -1;
@@ -809,7 +910,7 @@ static void usage(char *program_name)
 #endif
 	printf("\n");
 	printf("\t[-q io depth]\n");
-	printf("\t[-s io size in bytes]\n");
+	printf("\t[-o io size in bytes]\n");
 	printf("\t[-w io pattern type, must be one of\n");
 	printf("\t\t(read, write, randread, randwrite, rw, randrw)]\n");
 	printf("\t[-M rwmixread (100 for reads, 0 for writes)]\n");
@@ -836,7 +937,7 @@ static void usage(char *program_name)
 	printf("\t  PRCHK      Control of Protection Information Checking (PRCHK=GUARD|REFTAG|APPTAG)\n");
 	printf("\t Example: -e 'PRACT=0,PRCHK=GUARD|REFTAG|APPTAG'\n");
 	printf("\t          -e 'PRACT=1,PRCHK=GUARD'\n");
-	printf("\t[-d DPDK huge memory size in MB.]\n");
+	printf("\t[-s DPDK huge memory size in MB.]\n");
 	printf("\t[-m max completions per poll]\n");
 	printf("\t\t(default: 0 - unlimited)\n");
 	printf("\t[-i shared memory group ID]\n");
@@ -1083,6 +1184,7 @@ add_trid(const char *trid_str)
 {
 	struct trid_entry *trid_entry;
 	struct spdk_nvme_transport_id *trid;
+	char *ns;
 
 	trid_entry = calloc(1, sizeof(*trid_entry));
 	if (trid_entry == NULL) {
@@ -1098,6 +1200,34 @@ add_trid(const char *trid_str)
 		fprintf(stderr, "Invalid transport ID format '%s'\n", trid_str);
 		free(trid_entry);
 		return 1;
+	}
+
+	ns = strcasestr(trid_str, "ns:");
+	if (ns) {
+		char nsid_str[6]; /* 5 digits maximum in an nsid */
+		int len;
+		int nsid;
+
+		ns += 3;
+
+		len = strcspn(ns, " \t\n");
+		if (len > 5) {
+			fprintf(stderr, "NVMe namespace IDs must be 5 digits or less\n");
+			free(trid_entry);
+			return 1;
+		}
+
+		memcpy(nsid_str, ns, len);
+		nsid_str[len] = '\0';
+
+		nsid = atoi(nsid_str);
+		if (nsid <= 0 || nsid > 65535) {
+			fprintf(stderr, "NVMe namespace IDs must be less than 65536 and greater than 0\n");
+			free(trid_entry);
+			return 1;
+		}
+
+		trid_entry->nsid = (uint16_t)nsid;
 	}
 
 	TAILQ_INSERT_TAIL(&g_trid_list, trid_entry, tailq);
@@ -1149,13 +1279,10 @@ parse_args(int argc, char **argv)
 	g_core_mask = NULL;
 	g_max_completions = 0;
 
-	while ((op = getopt(argc, argv, "c:d:e:i:lm:q:r:s:t:w:DLM:")) != -1) {
+	while ((op = getopt(argc, argv, "c:e:i:lm:o:q:r:s:t:w:DLM:")) != -1) {
 		switch (op) {
 		case 'c':
 			g_core_mask = optarg;
-			break;
-		case 'd':
-			g_dpdk_mem = atoi(optarg);
 			break;
 		case 'e':
 			if (parse_metadata(optarg)) {
@@ -1172,6 +1299,9 @@ parse_args(int argc, char **argv)
 		case 'm':
 			g_max_completions = atoi(optarg);
 			break;
+		case 'o':
+			g_io_size_bytes = atoi(optarg);
+			break;
 		case 'q':
 			g_queue_depth = atoi(optarg);
 			break;
@@ -1182,7 +1312,7 @@ parse_args(int argc, char **argv)
 			}
 			break;
 		case 's':
-			g_io_size_bytes = atoi(optarg);
+			g_dpdk_mem = atoi(optarg);
 			break;
 		case 't':
 			g_time_in_sec = atoi(optarg);
@@ -1345,33 +1475,17 @@ static bool
 probe_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 	 struct spdk_nvme_ctrlr_opts *opts)
 {
-	struct spdk_pci_addr	pci_addr;
-	struct spdk_pci_device	*pci_dev;
-	struct spdk_pci_id	pci_id;
-
 	if (trid->trtype != SPDK_NVME_TRANSPORT_PCIE) {
 		printf("Attaching to NVMe over Fabrics controller at %s:%s: %s\n",
 		       trid->traddr, trid->trsvcid,
 		       trid->subnqn);
 	} else {
-		if (spdk_pci_addr_parse(&pci_addr, trid->traddr)) {
-			return false;
-		}
-
-		pci_dev = spdk_pci_get_device(&pci_addr);
-		if (!pci_dev) {
-			return false;
-		}
-
 		if (g_disable_sq_cmb) {
 			opts->use_cmb_sqs = false;
 		}
 
-		pci_id = spdk_pci_device_get_id(pci_dev);
-
-		printf("Attaching to NVMe Controller at %s [%04x:%04x]\n",
-		       trid->traddr,
-		       pci_id.vendor_id, pci_id.device_id);
+		printf("Attaching to NVMe Controller at %s\n",
+		       trid->traddr);
 	}
 
 	/* Set io_queue_size to UINT16_MAX, NVMe driver
@@ -1387,6 +1501,7 @@ static void
 attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 	  struct spdk_nvme_ctrlr *ctrlr, const struct spdk_nvme_ctrlr_opts *opts)
 {
+	struct trid_entry	*trid_entry = cb_ctx;
 	struct spdk_pci_addr	pci_addr;
 	struct spdk_pci_device	*pci_dev;
 	struct spdk_pci_id	pci_id;
@@ -1401,7 +1516,7 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 			return;
 		}
 
-		pci_dev = spdk_pci_get_device(&pci_addr);
+		pci_dev = spdk_nvme_ctrlr_get_pci_device(ctrlr);
 		if (!pci_dev) {
 			return;
 		}
@@ -1413,7 +1528,7 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 		       pci_id.vendor_id, pci_id.device_id);
 	}
 
-	register_ctrlr(ctrlr);
+	register_ctrlr(ctrlr, trid_entry);
 }
 
 static int
@@ -1424,7 +1539,7 @@ register_controllers(void)
 	printf("Initializing NVMe Controllers\n");
 
 	TAILQ_FOREACH(trid_entry, &g_trid_list, tailq) {
-		if (spdk_nvme_probe(&trid_entry->trid, NULL, probe_cb, attach_cb, NULL) != 0) {
+		if (spdk_nvme_probe(&trid_entry->trid, trid_entry, probe_cb, attach_cb, NULL) != 0) {
 			fprintf(stderr, "spdk_nvme_probe() failed for transport address '%s'\n",
 				trid_entry->trid.traddr);
 			return -1;

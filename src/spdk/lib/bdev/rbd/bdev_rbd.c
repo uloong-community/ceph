@@ -42,16 +42,19 @@
 #include "spdk/conf.h"
 #include "spdk/env.h"
 #include "spdk/bdev.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 #include "spdk/json.h"
 #include "spdk/string.h"
+#include "spdk/util.h"
 
-#include "spdk_internal/bdev.h"
+#include "spdk/bdev_module.h"
 #include "spdk_internal/log.h"
 
 #define SPDK_RBD_QUEUE_DEPTH 128
 
 static int bdev_rbd_count = 0;
+
+#define BDEV_RBD_POLL_US 50
 
 struct bdev_rbd {
 	struct spdk_bdev disk;
@@ -59,6 +62,8 @@ struct bdev_rbd {
 	char *pool_name;
 	rbd_image_info_t info;
 	TAILQ_ENTRY(bdev_rbd) tailq;
+	struct spdk_poller *reset_timer;
+	struct spdk_bdev_io *reset_bdev_io;
 };
 
 struct bdev_rbd_io_channel {
@@ -68,6 +73,12 @@ struct bdev_rbd_io_channel {
 	rbd_image_t image;
 	struct bdev_rbd *disk;
 	struct spdk_poller *poller;
+};
+
+struct bdev_rbd_io {
+	uint64_t remaining_len;
+	int num_segments;
+	bool failed;
 };
 
 static void
@@ -104,8 +115,9 @@ bdev_rados_context_init(const char *rbd_pool_name, rados_t *cluster,
 
 	ret = rados_connect(*cluster);
 	if (ret < 0) {
-		SPDK_ERRLOG("Failed to connect rbd_pool\n");
+		SPDK_ERRLOG("Failed to connect to rbd_pool\n");
 		rados_shutdown(*cluster);
+		return -1;
 	}
 
 	ret = rados_ioctx_create(*cluster, rbd_pool_name, io_ctx);
@@ -130,7 +142,7 @@ bdev_rbd_init(const char *rbd_pool_name, const char *rbd_name, rbd_image_info_t 
 	ret = bdev_rados_context_init(rbd_pool_name, &cluster, &io_ctx);
 	if (ret < 0) {
 		SPDK_ERRLOG("Failed to create rados context for rbd_pool=%s\n",
-			    rbd_name);
+			    rbd_pool_name);
 		return -1;
 	}
 
@@ -146,6 +158,7 @@ bdev_rbd_init(const char *rbd_pool_name, const char *rbd_name, rbd_image_info_t 
 		goto err;
 	}
 
+	rados_ioctx_destroy(io_ctx);
 	return 0;
 err:
 	rados_ioctx_destroy(io_ctx);
@@ -199,21 +212,61 @@ bdev_rbd_start_aio(rbd_image_t image, struct spdk_bdev_io *bdev_io,
 
 static int bdev_rbd_library_init(void);
 
-SPDK_BDEV_MODULE_REGISTER(rbd, bdev_rbd_library_init, NULL, NULL,
-			  NULL, NULL)
+static int
+bdev_rbd_get_ctx_size(void)
+{
+	return sizeof(struct bdev_rbd_io);
+}
+
+static struct spdk_bdev_module rbd_if = {
+	.name = "rbd",
+	.module_init = bdev_rbd_library_init,
+	.get_ctx_size = bdev_rbd_get_ctx_size,
+
+};
+SPDK_BDEV_MODULE_REGISTER(&rbd_if)
 
 static int64_t
 bdev_rbd_rw(struct bdev_rbd *disk, struct spdk_io_channel *ch,
 	    struct spdk_bdev_io *bdev_io, struct iovec *iov,
 	    int iovcnt, size_t len, uint64_t offset)
 {
+	struct bdev_rbd_io *rbd_io = (struct bdev_rbd_io *)bdev_io->driver_ctx;
 	struct bdev_rbd_io_channel *rbdio_ch = spdk_io_channel_get_ctx(ch);
+	size_t remaining = len;
+	int i, rc;
 
-	if (iovcnt != 1 || iov->iov_len != len) {
-		return -1;
+	rbd_io->remaining_len = 0;
+	rbd_io->num_segments = 0;
+	rbd_io->failed = false;
+
+	for (i = 0; i < iovcnt && remaining > 0; i++) {
+		size_t seg_len = spdk_min(remaining, iov[i].iov_len);
+
+		rc = bdev_rbd_start_aio(rbdio_ch->image, bdev_io, iov[i].iov_base, offset, seg_len);
+		if (rc) {
+			/*
+			 * This bdev_rbd_start_aio() call failed, but if any previous ones were
+			 * submitted, we need to wait for them to finish.
+			 */
+			if (rbd_io->num_segments == 0) {
+				/* No previous I/O submitted - return error code immediately. */
+				return rc;
+			}
+
+			/* Return and wait for outstanding I/O to complete. */
+			rbd_io->failed = true;
+			return 0;
+		}
+
+		rbd_io->num_segments++;
+		rbd_io->remaining_len += seg_len;
+
+		offset += seg_len;
+		remaining -= seg_len;
 	}
 
-	return bdev_rbd_start_aio(rbdio_ch->image, bdev_io, iov->iov_base, offset, len);
+	return 0;
 }
 
 static int64_t
@@ -226,9 +279,41 @@ bdev_rbd_flush(struct bdev_rbd *disk, struct spdk_io_channel *ch,
 }
 
 static int
+bdev_rbd_reset_timer(void *arg)
+{
+	struct bdev_rbd *disk = arg;
+
+	/*
+	 * TODO: This should check if any I/O is still in flight before completing the reset.
+	 * For now, just complete after the timer expires.
+	 */
+	spdk_bdev_io_complete(disk->reset_bdev_io, SPDK_BDEV_IO_STATUS_SUCCESS);
+	spdk_poller_unregister(&disk->reset_timer);
+	disk->reset_bdev_io = NULL;
+
+	return -1;
+}
+
+static int
+bdev_rbd_reset(struct bdev_rbd *disk, struct spdk_bdev_io *bdev_io)
+{
+	/*
+	 * HACK: Since librbd doesn't provide any way to cancel outstanding aio, just kick off a
+	 * timer to wait for in-flight I/O to complete.
+	 */
+	assert(disk->reset_bdev_io == NULL);
+	disk->reset_bdev_io = bdev_io;
+	disk->reset_timer = spdk_poller_register(bdev_rbd_reset_timer, disk, 1 * 1000 * 1000);
+
+	return 0;
+}
+
+static int
 bdev_rbd_destruct(void *ctx)
 {
 	struct bdev_rbd *rbd = ctx;
+
+	spdk_io_device_unregister(rbd, NULL);
 
 	bdev_rbd_free(rbd);
 	return 0;
@@ -274,6 +359,11 @@ static int _bdev_rbd_submit_request(struct spdk_io_channel *ch, struct spdk_bdev
 				      bdev_io,
 				      bdev_io->u.bdev.offset_blocks * bdev_io->bdev->blocklen,
 				      bdev_io->u.bdev.num_blocks * bdev_io->bdev->blocklen);
+
+	case SPDK_BDEV_IO_TYPE_RESET:
+		return bdev_rbd_reset((struct bdev_rbd *)bdev_io->bdev->ctxt,
+				      bdev_io);
+
 	default:
 		return -1;
 	}
@@ -294,6 +384,7 @@ bdev_rbd_io_type_supported(void *ctx, enum spdk_bdev_io_type io_type)
 	case SPDK_BDEV_IO_TYPE_READ:
 	case SPDK_BDEV_IO_TYPE_WRITE:
 	case SPDK_BDEV_IO_TYPE_FLUSH:
+	case SPDK_BDEV_IO_TYPE_RESET:
 		return true;
 
 	default:
@@ -301,43 +392,56 @@ bdev_rbd_io_type_supported(void *ctx, enum spdk_bdev_io_type io_type)
 	}
 }
 
-static void
+static int
 bdev_rbd_io_poll(void *arg)
 {
 	struct bdev_rbd_io_channel *ch = arg;
 	int i, io_status, rc;
 	rbd_completion_t comps[SPDK_RBD_QUEUE_DEPTH];
 	struct spdk_bdev_io *bdev_io;
-	enum spdk_bdev_io_status status;
+	struct bdev_rbd_io *rbd_io;
 
 	rc = poll(&ch->pfd, 1, 0);
 
 	/* check the return value of poll since we have only one fd for each channel */
 	if (rc != 1) {
-		return;
+		return 0;
 	}
 
 	rc = rbd_poll_io_events(ch->image, comps, SPDK_RBD_QUEUE_DEPTH);
 	for (i = 0; i < rc; i++) {
 		bdev_io = rbd_aio_get_arg(comps[i]);
+		rbd_io = (struct bdev_rbd_io *)bdev_io->driver_ctx;
 		io_status = rbd_aio_get_return_value(comps[i]);
+
+		assert(rbd_io->num_segments > 0);
+		rbd_io->num_segments--;
+
 		if (bdev_io->type == SPDK_BDEV_IO_TYPE_READ) {
-			if ((int)(bdev_io->u.bdev.num_blocks * bdev_io->bdev->blocklen) == io_status) {
-				status = SPDK_BDEV_IO_STATUS_SUCCESS;
-			} else {
-				status = SPDK_BDEV_IO_STATUS_FAILED;
+			if (io_status > 0) {
+				/* For reads, io_status is the length */
+				rbd_io->remaining_len -= io_status;
+			}
+
+			if (rbd_io->num_segments == 0 && rbd_io->remaining_len != 0) {
+				rbd_io->failed = true;
 			}
 		} else {
 			/* For others, 0 means success */
-			if (!io_status) {
-				status = SPDK_BDEV_IO_STATUS_SUCCESS;
-			} else {
-				status = SPDK_BDEV_IO_STATUS_FAILED;
+			if (io_status != 0) {
+				rbd_io->failed = true;
 			}
 		}
+
 		rbd_aio_release(comps[i]);
-		spdk_bdev_io_complete(bdev_io, status);
+
+		if (rbd_io->num_segments == 0) {
+			spdk_bdev_io_complete(bdev_io,
+					      rbd_io->failed ? SPDK_BDEV_IO_STATUS_FAILED : SPDK_BDEV_IO_STATUS_SUCCESS);
+		}
 	}
+
+	return rc;
 }
 
 static void
@@ -384,7 +488,7 @@ bdev_rbd_create_cb(void *io_device, void *ctx_buf)
 	struct bdev_rbd_io_channel *ch = ctx_buf;
 	int ret;
 
-	ch->disk = (struct bdev_rbd *)((uintptr_t)io_device - offsetof(struct bdev_rbd, info));
+	ch->disk = io_device;
 	ch->image = NULL;
 	ch->io_ctx = NULL;
 	ch->pfd.fd = -1;
@@ -413,7 +517,7 @@ bdev_rbd_create_cb(void *io_device, void *ctx_buf)
 		goto err;
 	}
 
-	ch->poller = spdk_poller_register(bdev_rbd_io_poll, ch, 0);
+	ch->poller = spdk_poller_register(bdev_rbd_io_poll, ch, BDEV_RBD_POLL_US);
 
 	return 0;
 
@@ -437,11 +541,11 @@ bdev_rbd_get_io_channel(void *ctx)
 {
 	struct bdev_rbd *rbd_bdev = ctx;
 
-	return spdk_get_io_channel(&rbd_bdev->info);
+	return spdk_get_io_channel(rbd_bdev);
 }
 
 static int
-bdev_rbd_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
+bdev_rbd_dump_info_json(void *ctx, struct spdk_json_write_ctx *w)
 {
 	struct bdev_rbd *rbd_bdev = ctx;
 
@@ -459,16 +563,37 @@ bdev_rbd_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
 	return 0;
 }
 
+static void
+bdev_rbd_write_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
+{
+	struct bdev_rbd *rbd = bdev->ctxt;
+
+	spdk_json_write_object_begin(w);
+
+	spdk_json_write_named_string(w, "method", "construct_rbd_bdev");
+
+	spdk_json_write_named_object_begin(w, "params");
+	spdk_json_write_named_string(w, "name", bdev->name);
+	spdk_json_write_named_string(w, "pool_name", rbd->pool_name);
+	spdk_json_write_named_string(w, "rbd_name", rbd->rbd_name);
+	spdk_json_write_named_uint32(w, "block_size", bdev->blocklen);
+	spdk_json_write_object_end(w);
+
+	spdk_json_write_object_end(w);
+}
+
 static const struct spdk_bdev_fn_table rbd_fn_table = {
 	.destruct		= bdev_rbd_destruct,
 	.submit_request		= bdev_rbd_submit_request,
 	.io_type_supported	= bdev_rbd_io_type_supported,
 	.get_io_channel		= bdev_rbd_get_io_channel,
-	.dump_config_json	= bdev_rbd_dump_config_json,
+	.dump_info_json		= bdev_rbd_dump_info_json,
+	.write_config_json	= bdev_rbd_write_config_json,
 };
 
 struct spdk_bdev *
-spdk_bdev_rbd_create(const char *pool_name, const char *rbd_name, uint32_t block_size)
+spdk_bdev_rbd_create(const char *name, const char *pool_name, const char *rbd_name,
+		     uint32_t block_size)
 {
 	struct bdev_rbd *rbd;
 	int ret;
@@ -502,7 +627,11 @@ spdk_bdev_rbd_create(const char *pool_name, const char *rbd_name, uint32_t block
 		return NULL;
 	}
 
-	rbd->disk.name = spdk_sprintf_alloc("Ceph%d", bdev_rbd_count);
+	if (name) {
+		rbd->disk.name = strdup(name);
+	} else {
+		rbd->disk.name = spdk_sprintf_alloc("Ceph%d", bdev_rbd_count);
+	}
 	if (!rbd->disk.name) {
 		bdev_rbd_free(rbd);
 		return NULL;
@@ -515,21 +644,33 @@ spdk_bdev_rbd_create(const char *pool_name, const char *rbd_name, uint32_t block
 	rbd->disk.blockcnt = rbd->info.size / rbd->disk.blocklen;
 	rbd->disk.ctxt = rbd;
 	rbd->disk.fn_table = &rbd_fn_table;
-	rbd->disk.module = SPDK_GET_BDEV_MODULE(rbd);
+	rbd->disk.module = &rbd_if;
 
 	SPDK_NOTICELOG("Add %s rbd disk to lun\n", rbd->disk.name);
 
-	spdk_io_device_register(&rbd->info, bdev_rbd_create_cb,
+	spdk_io_device_register(rbd, bdev_rbd_create_cb,
 				bdev_rbd_destroy_cb,
-				sizeof(struct bdev_rbd_io_channel));
+				sizeof(struct bdev_rbd_io_channel),
+				rbd_name);
 	ret = spdk_bdev_register(&rbd->disk);
 	if (ret) {
-		spdk_io_device_unregister(&rbd->info, NULL);
+		spdk_io_device_unregister(rbd, NULL);
 		bdev_rbd_free(rbd);
 		return NULL;
 	}
 
 	return &rbd->disk;
+}
+
+void
+spdk_bdev_rbd_delete(struct spdk_bdev *bdev, spdk_delete_rbd_complete cb_fn, void *cb_arg)
+{
+	if (!bdev || bdev->module != &rbd_if) {
+		cb_fn(cb_arg, -ENODEV);
+		return;
+	}
+
+	spdk_bdev_unregister(bdev, cb_fn, cb_arg);
 }
 
 static int
@@ -586,7 +727,7 @@ bdev_rbd_library_init(void)
 			}
 		}
 
-		if (spdk_bdev_rbd_create(pool_name, rbd_name, block_size) == NULL) {
+		if (spdk_bdev_rbd_create(NULL, pool_name, rbd_name, block_size) == NULL) {
 			rc = -1;
 			goto end;
 		}

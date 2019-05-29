@@ -1,15 +1,29 @@
-from client import print_dict, print_array, int_arg
+def add_ip_address(client, ifc_index, ip_addr):
+    """Add IP address.
+
+    Args:
+        ifc_index: ifc index of the nic device (int)
+        ip_addr: ip address will be added
+    """
+    params = {'ifc_index': ifc_index, 'ip_address': ip_addr}
+    return client.call('add_ip_address', params)
 
 
-def add_ip_address(args):
-    params = {'ifc_index': args.ifc_index, 'ip_address': args.ip_addr}
-    args.client.call('add_ip_address', params, verbose=args.verbose)
+def delete_ip_address(client, ifc_index, ip_addr):
+    """Delete IP address.
+
+    Args:
+        ifc_index: ifc index of the nic device (int)
+        ip_addr: ip address will be deleted
+    """
+    params = {'ifc_index': ifc_index, 'ip_address': ip_addr}
+    return client.call('delete_ip_address', params)
 
 
-def delete_ip_address(args):
-    params = {'ifc_index': args.ifc_index, 'ip_address': args.ip_addr}
-    args.client.call('delete_ip_address', params, verbose=args.verbose)
+def get_interfaces(client):
+    """Display current interface list
 
-
-def get_interfaces(args):
-    print_dict(args.client.call('get_interfaces', verbose=args.verbose))
+    Returns:
+        List of current interface
+    """
+    return client.call('get_interfaces')

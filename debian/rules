@@ -27,6 +27,9 @@ export JAVAC=javac
 extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON
 extraopts += -DWITH_PYTHON2=OFF -DMGR_PYTHON_VERSION=3
 extraopts += -DWITH_CEPHFS_JAVA=ON
+extraopts += -DWITH_CEPHFS_SHELL=ON
+extraopts += -DWITH_TESTS=OFF
+extraopts += -DWITH_SYSTEM_BOOST=ON
 extraopts += -DWITH_LTTNG=OFF -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
 extraopts += -DWITH_MGR_DASHBOARD_FRONTEND=OFF
@@ -61,18 +64,13 @@ override_dh_auto_configure:
 
 override_dh_auto_install:
 	dh_auto_install --destdir=$(CURDIR)/debian/tmp --buildsystem=cmake
-	# NOTE: manually install python modules to avoid virtualenvs
-	#       during the package build process.
-	set -e; for comp in ceph-detect-init ceph-disk; do \
-		(set -e; cd src/$$comp; python3 setup.py install --root=$(CURDIR)/debian/tmp \
-			--install-script=/usr/sbin --install-layout=deb); \
-	done
 	# NOTE: ensure that any versioned erasure coding test code is dropped
 	#       from the package install - package ships unversioned modules.
 	rm -f $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code/libec_*.so.*
 	find $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code -type l -delete || :
 	install -D -m 644 src/etc-rbdmap $(CURDIR)/debian/tmp/etc/ceph/rbdmap
 	install -D -m 644 etc/sysctl/90-ceph-osd.conf $(CURDIR)/debian/tmp/etc/sysctl.d/30-ceph-osd.conf
+	install -D -m 600 sudoers.d/ceph-osd-smartctl $(CURDIR)/debian/tmp/etc/sudoers.d/ceph-osd-smartctl
 
 override_dh_installinit:
 	dh_installinit --no-start
@@ -114,3 +112,4 @@ override_dh_python3:
 	dh_python3 -p ceph-base --shebang=/usr/bin/python3
 	dh_python3 -p ceph-osd --shebang=/usr/bin/python3
 	dh_python3 -p ceph-mgr --shebang=/usr/bin/python3
+	dh_python3 -p cephfs-shell --shebang=/usr/bin/python3

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -e
 BASE_DIR=$(readlink -f $(dirname $0))
-[[ -z "$TEST_DIR" ]] && TEST_DIR="$(cd $BASE_DIR/../../../../ && pwd)"
-
 . $BASE_DIR/common.sh
+
+if [[ $scsi_hot_remove_test == 1 ]] && [[ $blk_hot_remove_test == 1 ]]; then
+    notice "Vhost-scsi and vhost-blk hotremove tests cannot be run together"
+fi
 
 # Add split section into vhost config
 function gen_config() {
@@ -11,6 +13,11 @@ function gen_config() {
     cat << END_OF_CONFIG >> $BASE_DIR/vhost.conf.in
 [Split]
   Split Nvme0n1 16
+  Split Nvme1n1 20
+  Split HotInNvme0n1 2
+  Split HotInNvme1n1 2
+  Split HotInNvme2n1 2
+  Split HotInNvme3n1 2
 END_OF_CONFIG
 }
 
@@ -59,15 +66,25 @@ function clear_vhost_config() {
 
 trap 'error_exit "${FUNCNAME}" "${LINENO}"' ERR
 gen_config
+# Hotremove/hotattach/hotdetach test cases prerequisites
+# 1. Run vhost with 2 NVMe disks.
 run_vhost
 rm $BASE_DIR/vhost.conf.in
-pre_hot_attach_detach_test_case
-$BASE_DIR/scsi_hotattach.sh --fio-bin=$fio_bin &
-first_script=$!
-$BASE_DIR/scsi_hotdetach.sh --fio-bin=$fio_bin &
-second_script=$!
-wait $first_script
-wait $second_script
-vm_shutdown_all
-clear_vhost_config
-spdk_vhost_kill
+if [[ $scsi_hot_remove_test == 0 ]] && [[ $blk_hot_remove_test == 0 ]]; then
+    pre_hot_attach_detach_test_case
+    $BASE_DIR/scsi_hotattach.sh --fio-bin=$fio_bin &
+    first_script=$!
+    $BASE_DIR/scsi_hotdetach.sh --fio-bin=$fio_bin &
+    second_script=$!
+    wait $first_script
+    wait $second_script
+    vm_shutdown_all
+    clear_vhost_config
+fi
+if [[ $scsi_hot_remove_test == 1 ]]; then
+    source $BASE_DIR/scsi_hotremove.sh
+fi
+if [[ $blk_hot_remove_test == 1 ]]; then
+    source $BASE_DIR/blk_hotremove.sh
+fi
+post_test_case

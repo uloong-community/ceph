@@ -44,6 +44,7 @@
 #include "spdk/nvme.h"
 #include "spdk/nvmf_spec.h"
 #include "spdk/queue.h"
+#include "spdk/uuid.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,30 +60,70 @@ struct spdk_nvmf_request;
 struct spdk_nvmf_host;
 struct spdk_nvmf_listener;
 struct spdk_nvmf_poll_group;
+struct spdk_json_write_ctx;
+struct spdk_nvmf_transport;
 
 struct spdk_nvmf_tgt_opts {
 	uint16_t max_queue_depth;
 	uint16_t max_qpairs_per_ctrlr;
 	uint32_t in_capsule_data_size;
 	uint32_t max_io_size;
+	uint32_t max_subsystems;
+	uint32_t io_unit_size;
 };
 
+struct spdk_nvmf_transport_opts {
+	uint16_t max_queue_depth;
+	uint16_t max_qpairs_per_ctrlr;
+	uint32_t in_capsule_data_size;
+	uint32_t max_io_size;
+	uint32_t io_unit_size;
+	uint32_t max_aq_depth;
+};
+
+/**
+ * Initialize the default value of opts.
+ *
+ * \param opts Data structure where SPDK will initialize the default options.
+ */
 void spdk_nvmf_tgt_opts_init(struct spdk_nvmf_tgt_opts *opts);
 
 /**
- * Construct an NVMe-oF target
+ * Construct an NVMe-oF target.
  *
- * \param opts Options
- * \return An spdk_nvmf_tgt on success, NULL on failure.
+ * \param opts Options.
+ *
+ * \return a pointer to a NVMe-oF target on success, or NULL on failure.
  */
 struct spdk_nvmf_tgt *spdk_nvmf_tgt_create(struct spdk_nvmf_tgt_opts *opts);
 
+typedef void (spdk_nvmf_tgt_destroy_done_fn)(void *ctx, int status);
+
 /**
- * Destroy an NVMe-oF target
+ * Destroy an NVMe-oF target.
  *
  * \param tgt The target to destroy. This releases all resources.
+ * \param cb_fn A callback that will be called once the target is destroyed
+ * \param cb_arg A context argument passed to cb_fn.
  */
-void spdk_nvmf_tgt_destroy(struct spdk_nvmf_tgt *tgt);
+void spdk_nvmf_tgt_destroy(struct spdk_nvmf_tgt *tgt,
+			   spdk_nvmf_tgt_destroy_done_fn cb_fn,
+			   void *cb_arg);
+
+/**
+ * Write NVMe-oF target configuration into provided JSON context.
+ * \param w JSON write context
+ * \param tgt The NVMe-oF target
+ */
+void spdk_nvmf_tgt_write_config_json(struct spdk_json_write_ctx *w, struct spdk_nvmf_tgt *tgt);
+
+/**
+ * Function to be called once the target is listening.
+ *
+ * \param ctx Context argument passed to this function.
+ * \param status 0 if it completed successfully, or negative errno if it failed.
+ */
+typedef void (*spdk_nvmf_tgt_listen_done_fn)(void *ctx, int status);
 
 /**
  * Begin accepting new connections at the address provided.
@@ -91,14 +132,24 @@ void spdk_nvmf_tgt_destroy(struct spdk_nvmf_tgt *tgt);
  * the connection based on a subsystem-specific whitelist. See
  * spdk_nvmf_subsystem_add_host() and spdk_nvmf_subsystem_add_listener()
  *
- * \param tgt The target associated with this listen address
- * \param trid The address to listen at
+ * \param tgt The target associated with this listen address.
+ * \param trid The address to listen at.
+ * \param cb_fn A callback that will be called once the target is listening
+ * \param cb_arg A context argument passed to cb_fn.
  *
- * \return 0 on success. Negated errno on failure.
+ * \return void. The callback status argument will be 0 on success
+ *	   or a negated errno on failure.
  */
-int spdk_nvmf_tgt_listen(struct spdk_nvmf_tgt *tgt,
-			 struct spdk_nvme_transport_id *trid);
+void spdk_nvmf_tgt_listen(struct spdk_nvmf_tgt *tgt,
+			  struct spdk_nvme_transport_id *trid,
+			  spdk_nvmf_tgt_listen_done_fn cb_fn,
+			  void *cb_arg);
 
+/**
+ * Function to be called for each newly discovered qpair.
+ *
+ * \param qpair The newly discovered qpair.
+ */
 typedef void (*new_qpair_fn)(struct spdk_nvmf_qpair *qpair);
 
 /**
@@ -107,30 +158,89 @@ typedef void (*new_qpair_fn)(struct spdk_nvmf_qpair *qpair);
  * The new_qpair_fn cb_fn will be called for each newly discovered
  * qpair. The user is expected to add that qpair to a poll group
  * to establish the connection.
+ *
+ * \param tgt The target associated with the listen address.
+ * \param cb_fn Called for each newly discovered qpair.
  */
 void spdk_nvmf_tgt_accept(struct spdk_nvmf_tgt *tgt, new_qpair_fn cb_fn);
 
 /**
  * Create a poll group.
+ *
+ * \param tgt The target to create a poll group.
+ *
+ * \return a poll group on success, or NULL on failure.
  */
 struct spdk_nvmf_poll_group *spdk_nvmf_poll_group_create(struct spdk_nvmf_tgt *tgt);
 
 /**
  * Destroy a poll group.
+ *
+ * \param group The poll group to destroy.
  */
 void spdk_nvmf_poll_group_destroy(struct spdk_nvmf_poll_group *group);
 
 /**
  * Add the given qpair to the poll group.
+ *
+ * \param group The group to add qpair to.
+ * \param qpair The qpair to add.
+ *
+ * \return 0 on success, -1 on failure.
  */
 int spdk_nvmf_poll_group_add(struct spdk_nvmf_poll_group *group,
 			     struct spdk_nvmf_qpair *qpair);
 
+typedef void (*nvmf_qpair_disconnect_cb)(void *ctx);
+
 /**
- * Remove the given qpair from the poll group.
+ * Disconnect an NVMe-oF qpair
+ *
+ * \param qpair The NVMe-oF qpair to disconnect.
+ * \param cb_fn The function to call upon completion of the disconnect.
+ * \param ctx The context to pass to the callback function.
+ *
+ * \return 0 upon success.
+ * \return -ENOMEM if the function specific context could not be allocated.
  */
-int spdk_nvmf_poll_group_remove(struct spdk_nvmf_poll_group *group,
-				struct spdk_nvmf_qpair *qpair);
+int spdk_nvmf_qpair_disconnect(struct spdk_nvmf_qpair *qpair, nvmf_qpair_disconnect_cb cb_fn,
+			       void *ctx);
+
+/**
+ * Get the peer's transport ID for this queue pair.
+ *
+ * \param qpair The NVMe-oF qpair
+ * \param trid Output parameter that will contain the transport id.
+ *
+ * \return 0 for success.
+ * \return -EINVAL if the qpair is not connected.
+ */
+int spdk_nvmf_qpair_get_peer_trid(struct spdk_nvmf_qpair *qpair,
+				  struct spdk_nvme_transport_id *trid);
+
+/**
+ * Get the local transport ID for this queue pair.
+ *
+ * \param qpair The NVMe-oF qpair
+ * \param trid Output parameter that will contain the transport id.
+ *
+ * \return 0 for success.
+ * \return -EINVAL if the qpair is not connected.
+ */
+int spdk_nvmf_qpair_get_local_trid(struct spdk_nvmf_qpair *qpair,
+				   struct spdk_nvme_transport_id *trid);
+
+/**
+ * Get the associated listener transport ID for this queue pair.
+ *
+ * \param qpair The NVMe-oF qpair
+ * \param trid Output parameter that will contain the transport id.
+ *
+ * \return 0 for success.
+ * \return -EINVAL if the qpair is not connected.
+ */
+int spdk_nvmf_qpair_get_listen_trid(struct spdk_nvmf_qpair *qpair,
+				    struct spdk_nvme_transport_id *trid);
 
 /**
  * Create an NVMe-oF subsystem.
@@ -146,7 +256,7 @@ int spdk_nvmf_poll_group_remove(struct spdk_nvmf_poll_group *group,
  * \param type Whether this subsystem is an I/O subsystem or a Discovery subsystem.
  * \param num_ns The number of namespaces this subsystem contains.
  *
- * \return An spdk_nvmf_subsystem or NULL on error.
+ * \return a pointer to a NVMe-oF subsystem on success, or NULL on failure.
  */
 struct spdk_nvmf_subsystem *spdk_nvmf_subsystem_create(struct spdk_nvmf_tgt *tgt,
 		const char *nqn,
@@ -161,6 +271,13 @@ struct spdk_nvmf_subsystem *spdk_nvmf_subsystem_create(struct spdk_nvmf_tgt *tgt
  */
 void spdk_nvmf_subsystem_destroy(struct spdk_nvmf_subsystem *subsystem);
 
+/**
+ * Function to be called once the subsystem has changed state.
+ *
+ * \param subsytem NVMe-oF subsystem that has changed state.
+ * \param cb_arg Argument passed to callback function.
+ * \param status 0 if it completed successfully, or negative errno if it failed.
+ */
 typedef void (*spdk_nvmf_subsystem_state_change_done)(struct spdk_nvmf_subsystem *subsystem,
 		void *cb_arg, int status);
 
@@ -171,8 +288,8 @@ typedef void (*spdk_nvmf_subsystem_state_change_done)(struct spdk_nvmf_subsystem
  * \param cb_fn A function that will be called once the subsystem has changed state.
  * \param cb_arg Argument passed to cb_fn.
  *
- * \return 0 on success. Negated errno on failure. The callback provided
- *	     will only be called on success.
+ * \return 0 on success, or negated errno on failure. The callback provided will only
+ * be called on success.
  */
 int spdk_nvmf_subsystem_start(struct spdk_nvmf_subsystem *subsystem,
 			      spdk_nvmf_subsystem_state_change_done cb_fn,
@@ -185,8 +302,8 @@ int spdk_nvmf_subsystem_start(struct spdk_nvmf_subsystem *subsystem,
  * \param cb_fn A function that will be called once the subsystem has changed state.
  * \param cb_arg Argument passed to cb_fn.
  *
- * \return 0 on success. Negated errno on failure. The callback provided
- *	     will only be called on success.
+ * \return 0 on success, or negated errno on failure. The callback provided will only
+ * be called on success.
  */
 int spdk_nvmf_subsystem_stop(struct spdk_nvmf_subsystem *subsystem,
 			     spdk_nvmf_subsystem_state_change_done cb_fn,
@@ -199,8 +316,8 @@ int spdk_nvmf_subsystem_stop(struct spdk_nvmf_subsystem *subsystem,
  * \param cb_fn A function that will be called once the subsystem has changed state.
  * \param cb_arg Argument passed to cb_fn.
  *
- * \return 0 on success. Negated errno on failure. The callback provided
- *	     will only be called on success.
+ * \return 0 on success, or negated errno on failure. The callback provided will only
+ * be called on success.
  */
 int spdk_nvmf_subsystem_pause(struct spdk_nvmf_subsystem *subsystem,
 			      spdk_nvmf_subsystem_state_change_done cb_fn,
@@ -213,26 +330,40 @@ int spdk_nvmf_subsystem_pause(struct spdk_nvmf_subsystem *subsystem,
  * \param cb_fn A function that will be called once the subsystem has changed state.
  * \param cb_arg Argument passed to cb_fn.
  *
- * \return 0 on success. Negated errno on failure. The callback provided
- *	     will only be called on success.
+ * \return 0 on success, or negated errno on failure. The callback provided will only
+ * be called on success.
  */
 int spdk_nvmf_subsystem_resume(struct spdk_nvmf_subsystem *subsystem,
 			       spdk_nvmf_subsystem_state_change_done cb_fn,
 			       void *cb_arg);
 
 /**
- * Search the target for a subsystem with the given NQN
+ * Search the target for a subsystem with the given NQN.
+ *
+ * \param tgt The NVMe-oF target to search from.
+ * \param subnqn NQN of the subsystem.
+ *
+ * \return a pointer to the NVMe-oF subsystem on success, or NULL on failure.
  */
 struct spdk_nvmf_subsystem *spdk_nvmf_tgt_find_subsystem(struct spdk_nvmf_tgt *tgt,
 		const char *subnqn);
 
 /**
  * Begin iterating over all known subsystems. If no subsystems are present, return NULL.
+ *
+ * \param tgt The NVMe-oF target to iterate.
+ *
+ * \return a pointer to the first NVMe-oF subsystem on success, or NULL on failure.
  */
 struct spdk_nvmf_subsystem *spdk_nvmf_subsystem_get_first(struct spdk_nvmf_tgt *tgt);
 
 /**
  * Continue iterating over all known subsystems. If no additional subsystems, return NULL.
+ *
+ * \param subsystem Previous subsystem returned from \ref spdk_nvmf_subsystem_get_first or
+ *                  \ref spdk_nvmf_subsystem_get_next.
+ *
+ * \return a pointer to the next NVMe-oF subsystem on success, or NULL on failure.
  */
 struct spdk_nvmf_subsystem *spdk_nvmf_subsystem_get_next(struct spdk_nvmf_subsystem *subsystem);
 
@@ -241,12 +372,25 @@ struct spdk_nvmf_subsystem *spdk_nvmf_subsystem_get_next(struct spdk_nvmf_subsys
  *
  * May only be performed on subsystems in the PAUSED or INACTIVE states.
  *
- * \param subsystem Subsystem to add host to
- * \param host_nqn The NQN for the host
- * \return 0 on success. Negated errno value on failure.
+ * \param subsystem Subsystem to add host to.
+ * \param hostnqn The NQN for the host.
+ *
+ * \return 0 on success, or negated errno value on failure.
  */
 int spdk_nvmf_subsystem_add_host(struct spdk_nvmf_subsystem *subsystem,
 				 const char *hostnqn);
+
+/**
+ * Remove the given host NQN from the allowed hosts whitelist.
+ *
+ * May only be performed on subsystems in the PAUSED or INACTIVE states.
+ *
+ * \param subsystem Subsystem to remove host from.
+ * \param hostnqn The NQN for the host.
+ *
+ * \return 0 on success, or negated errno value on failure.
+ */
+int spdk_nvmf_subsystem_remove_host(struct spdk_nvmf_subsystem *subsystem, const char *hostnqn);
 
 /**
  * Set whether a subsystem should allow any host or only hosts in the allowed list.
@@ -254,9 +398,10 @@ int spdk_nvmf_subsystem_add_host(struct spdk_nvmf_subsystem *subsystem,
  * May only be performed on subsystems in the PAUSED or INACTIVE states.
  *
  * \param subsystem Subsystem to modify.
- * \param allow_any_host true to allow any host to connect to this subsystem, or false to enforce
- *                       the whitelist configured with spdk_nvmf_subsystem_add_host().
- * \return 0 on success. Negated errno value on failure.
+ * \param allow_any_host true to allow any host to connect to this subsystem,
+ * or false to enforce the whitelist configured with spdk_nvmf_subsystem_add_host().
+ *
+ * \return 0 on success, or negated errno value on failure.
  */
 int spdk_nvmf_subsystem_set_allow_any_host(struct spdk_nvmf_subsystem *subsystem,
 		bool allow_any_host);
@@ -265,83 +410,107 @@ int spdk_nvmf_subsystem_set_allow_any_host(struct spdk_nvmf_subsystem *subsystem
  * Check whether a subsystem should allow any host or only hosts in the allowed list.
  *
  * \param subsystem Subsystem to modify.
- * \return true if any host is allowed to connect to this subsystem, or false if connecting hosts
- *         must be in the whitelist configured with spdk_nvmf_subsystem_add_host().
+ *
+ * \return true if any host is allowed to connect to this subsystem, or false if
+ * connecting hosts must be in the whitelist configured with spdk_nvmf_subsystem_add_host().
  */
 bool spdk_nvmf_subsystem_get_allow_any_host(const struct spdk_nvmf_subsystem *subsystem);
 
 /**
  * Check if the given host is allowed to connect to the subsystem.
  *
- * \param subsystem The subsystem to query
- * \param hostnqn The NQN of the host
+ * \param subsystem The subsystem to query.
+ * \param hostnqn The NQN of the host.
+ *
  * \return true if allowed, false if not.
  */
 bool spdk_nvmf_subsystem_host_allowed(struct spdk_nvmf_subsystem *subsystem, const char *hostnqn);
 
 /**
- * Return the first allowed host in a subsystem.
+ * Get the first allowed host in a subsystem.
  *
  * \param subsystem Subsystem to query.
- * \return First allowed host in this subsystem, or NULL if none allowed.
+ *
+ * \return first allowed host in this subsystem, or NULL if none allowed.
  */
 struct spdk_nvmf_host *spdk_nvmf_subsystem_get_first_host(struct spdk_nvmf_subsystem *subsystem);
 
 /**
- * Return the next allowed host in a subsystem.
+ * Get the next allowed host in a subsystem.
  *
  * \param subsystem Subsystem to query.
  * \param prev_host Previous host returned from this function.
- * \return Next allowed host in this subsystem, or NULL if prev_host was the last host.
+ *
+ * \return next allowed host in this subsystem, or NULL if prev_host was the last host.
  */
 struct spdk_nvmf_host *spdk_nvmf_subsystem_get_next_host(struct spdk_nvmf_subsystem *subsystem,
 		struct spdk_nvmf_host *prev_host);
 
 /**
- * Get a host's NQN
+ * Get a host's NQN.
  *
  * \param host Host to query.
+ *
  * \return NQN of host.
  */
 const char *spdk_nvmf_host_get_nqn(struct spdk_nvmf_host *host);
 
 /**
- * Accept new connections on the address provided
+ * Accept new connections on the address provided.
  *
  * May only be performed on subsystems in the PAUSED or INACTIVE states.
  *
- * \param subsystem Subsystem to add listener to
- * \param trid The address to accept connections from
- * \return 0 on success. Negated errno value on failure.
+ * \param subsystem Subsystem to add listener to.
+ * \param trid The address to accept connections from.
+ *
+ * \return 0 on success, or negated errno value on failure.
  */
 int spdk_nvmf_subsystem_add_listener(struct spdk_nvmf_subsystem *subsystem,
 				     struct spdk_nvme_transport_id *trid);
 
 /**
- * Check if connections originated from the given address are allowed to connect to the subsystem.
+ * Stop accepting new connections on the address provided
  *
- * \param subsystem The subsystem to query
- * \param trid The listen address
- * \return true if allowed, false if not.
+ * May only be performed on subsystems in the PAUSED or INACTIVE states.
+ *
+ * \param subsystem Subsystem to remove listener from.
+ * \param trid The address to no longer accept connections from.
+ *
+ * \return 0 on success, or negated errno value on failure.
+ */
+int spdk_nvmf_subsystem_remove_listener(struct spdk_nvmf_subsystem *subsystem,
+					const struct spdk_nvme_transport_id *trid);
+
+/**
+ * Check if connections originated from the given address are allowed to connect
+ * to the subsystem.
+ *
+ * \param subsystem The subsystem to query.
+ * \param trid The listen address.
+ *
+ * \return true if allowed, or false if not.
  */
 bool spdk_nvmf_subsystem_listener_allowed(struct spdk_nvmf_subsystem *subsystem,
 		struct spdk_nvme_transport_id *trid);
 
 /**
- * Return the first allowed listen address in the subsystem.
+ * Get the first allowed listen address in the subsystem.
  *
  * \param subsystem Subsystem to query.
- * \return First allowed listen address in this subsystem, or NULL if none allowed.
+ *
+ * \return first allowed listen address in this subsystem, or NULL if none allowed.
  */
 struct spdk_nvmf_listener *spdk_nvmf_subsystem_get_first_listener(
 	struct spdk_nvmf_subsystem *subsystem);
 
 /**
- * Return the next allowed listen address in a subsystem.
+ * Get the next allowed listen address in a subsystem.
  *
  * \param subsystem Subsystem to query.
- * \param prev_listener Previous listen address for this subsystem
- * \return Next allowed listen address in this subsystem, or NULL if prev_listener was the last address.
+ * \param prev_listener Previous listen address for this subsystem.
+ *
+ * \return next allowed listen address in this subsystem, or NULL if prev_listener
+ * was the last address.
  */
 struct spdk_nvmf_listener *spdk_nvmf_subsystem_get_next_listener(
 	struct spdk_nvmf_subsystem *subsystem,
@@ -350,11 +519,51 @@ struct spdk_nvmf_listener *spdk_nvmf_subsystem_get_next_listener(
 /**
  * Get a listen address' transport ID
  *
- * \param listener This listener
- * \return The transport ID for this listener
+ * \param listener This listener.
+ *
+ * \return the transport ID for this listener.
  */
 const struct spdk_nvme_transport_id *spdk_nvmf_listener_get_trid(
 	struct spdk_nvmf_listener *listener);
+
+/** NVMe-oF target namespace creation options */
+struct spdk_nvmf_ns_opts {
+	/**
+	 * Namespace ID
+	 *
+	 * Set to 0 to automatically assign a free NSID.
+	 */
+	uint32_t nsid;
+
+	/**
+	 * Namespace Globally Unique Identifier
+	 *
+	 * Fill with 0s if not specified.
+	 */
+	uint8_t nguid[16];
+
+	/**
+	 * IEEE Extended Unique Identifier
+	 *
+	 * Fill with 0s if not specified.
+	 */
+	uint8_t eui64[8];
+
+	/**
+	 * Namespace UUID
+	 *
+	 * Fill with 0s if not specified.
+	 */
+	struct spdk_uuid uuid;
+};
+
+/**
+ * Get default namespace creation options.
+ *
+ * \param opts Namespace options to fill with defaults.
+ * \param opts_size sizeof(struct spdk_nvmf_ns_opts)
+ */
+void spdk_nvmf_ns_opts_get_defaults(struct spdk_nvmf_ns_opts *opts, size_t opts_size);
 
 /**
  * Add a namespace to a subsytem.
@@ -363,13 +572,13 @@ const struct spdk_nvme_transport_id *spdk_nvmf_listener_get_trid(
  *
  * \param subsystem Subsystem to add namespace to.
  * \param bdev Block device to add as a namespace.
- * \param nsid Namespace ID to assign to the new namespace, or 0 to automatically use an available
- *             NSID.
+ * \param opts Namespace options, or NULL to use defaults.
+ * \param opts_size sizeof(*opts)
  *
- * \return Newly added NSID on success or 0 on failure.
+ * \return newly added NSID on success, or 0 on failure.
  */
 uint32_t spdk_nvmf_subsystem_add_ns(struct spdk_nvmf_subsystem *subsystem, struct spdk_bdev *bdev,
-				    uint32_t nsid);
+				    const struct spdk_nvmf_ns_opts *opts, size_t opts_size);
 
 /**
  * Remove a namespace from a subsytem.
@@ -378,25 +587,32 @@ uint32_t spdk_nvmf_subsystem_add_ns(struct spdk_nvmf_subsystem *subsystem, struc
  *
  * \param subsystem Subsystem the namespace belong to.
  * \param nsid Namespace ID to be removed.
+ * \param cb_fn Function to call when all thread local ns information has been updated
+ * \param cb_arg Context for the above cb_fn
  *
- * \return 0 on success or -1 on failure.
+ * \return 0 on success, -1 on failure.
  */
-int spdk_nvmf_subsystem_remove_ns(struct spdk_nvmf_subsystem *subsystem, uint32_t nsid);
+int spdk_nvmf_subsystem_remove_ns(struct spdk_nvmf_subsystem *subsystem, uint32_t nsid,
+				  spdk_nvmf_subsystem_state_change_done cb_fn, void *cb_arg);
 
 /**
- * Return the first allocated namespace in a subsystem.
+ * Get the first allocated namespace in a subsystem.
  *
  * \param subsystem Subsystem to query.
- * \return First allocated namespace in this subsystem, or NULL if this subsystem has no namespaces.
+ *
+ * \return first allocated namespace in this subsystem, or NULL if this subsystem
+ * has no namespaces.
  */
 struct spdk_nvmf_ns *spdk_nvmf_subsystem_get_first_ns(struct spdk_nvmf_subsystem *subsystem);
 
 /**
- * Return the next allocated namespace in a subsystem.
+ * Get the next allocated namespace in a subsystem.
  *
  * \param subsystem Subsystem to query.
  * \param prev_ns Previous ns returned from this function.
- * \return Next allocated namespace in this subsystem, or NULL if prev_ns was the last namespace.
+ *
+ * \return next allocated namespace in this subsystem, or NULL if prev_ns was the
+ * last namespace.
  */
 struct spdk_nvmf_ns *spdk_nvmf_subsystem_get_next_ns(struct spdk_nvmf_subsystem *subsystem,
 		struct spdk_nvmf_ns *prev_ns);
@@ -406,15 +622,26 @@ struct spdk_nvmf_ns *spdk_nvmf_subsystem_get_next_ns(struct spdk_nvmf_subsystem 
  *
  * \param subsystem Subsystem to search.
  * \param nsid Namespace ID to find.
- * \return Namespace matching nsid, or NULL if nsid was not found.
+ *
+ * \return namespace matching nsid, or NULL if nsid was not found.
  */
 struct spdk_nvmf_ns *spdk_nvmf_subsystem_get_ns(struct spdk_nvmf_subsystem *subsystem,
 		uint32_t nsid);
 
 /**
+ * Get the maximum number of namespaces allowed in a subsystem.
+ *
+ * \param subsystem Subsystem to query.
+ *
+ * \return Maximum number of namespaces allowed in the subsystem, or 0 for unlimited.
+ */
+uint32_t spdk_nvmf_subsystem_get_max_namespaces(const struct spdk_nvmf_subsystem *subsystem);
+
+/**
  * Get a namespace's NSID.
  *
  * \param ns Namespace to query.
+ *
  * \return NSID of ns.
  */
 uint32_t spdk_nvmf_ns_get_id(const struct spdk_nvmf_ns *ns);
@@ -422,21 +649,148 @@ uint32_t spdk_nvmf_ns_get_id(const struct spdk_nvmf_ns *ns);
 /**
  * Get a namespace's associated bdev.
  *
- * \param ns Namespace to query
- * \return Backing bdev of ns.
+ * \param ns Namespace to query.
+ *
+ * \return backing bdev of ns.
  */
 struct spdk_bdev *spdk_nvmf_ns_get_bdev(struct spdk_nvmf_ns *ns);
 
+/**
+ * Get the options specified for a namespace.
+ *
+ * \param ns Namespace to query.
+ * \param opts Output parameter for options.
+ * \param opts_size sizeof(*opts)
+ */
+void spdk_nvmf_ns_get_opts(const struct spdk_nvmf_ns *ns, struct spdk_nvmf_ns_opts *opts,
+			   size_t opts_size);
+
+/**
+ * Get the serial number of the specified subsystem.
+ *
+ * \param subsystem Subsystem to query.
+ *
+ * \return serial number of the specified subsystem.
+ */
 const char *spdk_nvmf_subsystem_get_sn(const struct spdk_nvmf_subsystem *subsystem);
 
+
+/**
+ * Set the serial number for the specified subsystem.
+ *
+ * \param subsystem Subsystem to set for.
+ * \param sn serial number to set.
+ *
+ * \return 0 on success, -1 on failure.
+ */
 int spdk_nvmf_subsystem_set_sn(struct spdk_nvmf_subsystem *subsystem, const char *sn);
 
+/**
+ * Get the NQN of the specified subsystem.
+ *
+ * \param subsystem Subsystem to query.
+ *
+ * \return NQN of the specified subsystem.
+ */
 const char *spdk_nvmf_subsystem_get_nqn(struct spdk_nvmf_subsystem *subsystem);
+
+/**
+ * Get the type of the specified subsystem.
+ *
+ * \param subsystem Subsystem to query.
+ *
+ * \return the type of the specified subsystem.
+ */
 enum spdk_nvmf_subtype spdk_nvmf_subsystem_get_type(struct spdk_nvmf_subsystem *subsystem);
 
-void spdk_nvmf_handle_connect(struct spdk_nvmf_request *req);
+/**
+ * Initialize transport options
+ *
+ * \param type The transport type to create
+ * \param opts The transport options (e.g. max_io_size)
+ *
+ * \return bool. true if successful, false if transport type
+ *	   not found.
+ */
+bool
+spdk_nvmf_transport_opts_init(enum spdk_nvme_transport_type type,
+			      struct spdk_nvmf_transport_opts *opts);
 
-void spdk_nvmf_ctrlr_disconnect(struct spdk_nvmf_qpair *qpair);
+/**
+ * Create a protocol transport
+ *
+ * \param type The transport type to create
+ * \param opts The transport options (e.g. max_io_size)
+ *
+ * \return new transport or NULL if create fails
+ */
+struct spdk_nvmf_transport *spdk_nvmf_transport_create(enum spdk_nvme_transport_type type,
+		struct spdk_nvmf_transport_opts *opts);
+
+/**
+ * Destroy a protocol transport
+ *
+ * \param transport The transport to destory
+ *
+ * \return 0 on success, -1 on failure.
+ */
+int spdk_nvmf_transport_destroy(struct spdk_nvmf_transport *transport);
+
+/**
+ * Get an existing transport from the target
+ *
+ * \param tgt The NVMe-oF target
+ * \param type The transport type to get
+ *
+ * \return the transport or NULL if not found
+ */
+struct spdk_nvmf_transport *spdk_nvmf_tgt_get_transport(struct spdk_nvmf_tgt *tgt,
+		enum spdk_nvme_transport_type type);
+
+/**
+ * Function to be called once transport add is complete
+ *
+ * \param cb_arg Callback argument passed to this function.
+ * \param status 0 if it completed successfully, or negative errno if it failed.
+ */
+typedef void (*spdk_nvmf_tgt_add_transport_done_fn)(void *cb_arg, int status);
+
+/**
+ * Add a transport to a target
+ *
+ * \param tgt The NVMe-oF target
+ * \param transport The transport to add
+ * \param cb_fn A callback that will be called once the transport is created
+ * \param cb_arg A context argument passed to cb_fn.
+ *
+ * \return void. The callback status argument will be 0 on success
+ *	   or a negated errno on failure.
+ */
+void spdk_nvmf_tgt_add_transport(struct spdk_nvmf_tgt *tgt,
+				 struct spdk_nvmf_transport *transport,
+				 spdk_nvmf_tgt_add_transport_done_fn cb_fn,
+				 void *cb_arg);
+
+/**
+ *
+ * Add listener to transport and begin accepting new connections.
+ *
+ * \param transport The transport to add listener to
+ * \param trid Address to listen at
+ *
+ * \return int. 0 if it completed successfully, or negative errno if it failed.
+ */
+
+int spdk_nvmf_transport_listen(struct spdk_nvmf_transport *transport,
+			       const struct spdk_nvme_transport_id *trid);
+
+/**
+ * Write NVMe-oF target's transport configurations into provided JSON context.
+ * \param w JSON write context
+ * \param tgt The NVMe-oF target
+ */
+void
+spdk_nvmf_tgt_transport_write_config_json(struct spdk_json_write_ctx *w, struct spdk_nvmf_tgt *tgt);
 
 #ifdef __cplusplus
 }

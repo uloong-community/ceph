@@ -3,9 +3,8 @@ set -e
 BASE_DIR=$(readlink -f $(dirname $0))
 [[ -z "$TEST_DIR" ]] && TEST_DIR="$(cd $BASE_DIR/../../ && pwd)"
 
-total_size=64
+total_size=256
 block_size=512
-cluster_sz=1048576 #1MiB
 test_cases=all
 x=""
 
@@ -19,7 +18,6 @@ function usage() {
     echo "-h, --help                print help and exit"
     echo "    --total-size          Size of malloc bdev in MB (int > 0)"
     echo "    --block-size          Block size for this bdev"
-    echo "    --cluster-sz          size of cluster (in bytes)"
     echo "-x                        set -x for script debug"
     echo "    --test-cases=         List test cases which will be run:
                                     1: 'construct_lvs_positive',
@@ -48,11 +46,35 @@ function usage() {
                                     452: 'construct_lvs_name_twice',
                                     500: 'nested_construct_lvol_bdev_on_full_lvol_store',
                                     550: 'delete_bdev_positive',
+                                    551: 'delete_lvol_bdev',
+                                    552: 'destroy_lvol_store_with_clones',
+                                    553: 'unregister_lvol_bdev',
                                     600: 'construct_lvol_store_with_cluster_size_max',
-                                    601 'construct_lvol_store_with_cluster_size_min',
-                                    650: 'tasting_positive',
-                                    651: 'tasting_lvol_store_positive',
-                                    700: 'SIGTERM'
+                                    601: 'construct_lvol_store_with_cluster_size_min',
+                                    650: 'thin_provisioning_check_space',
+                                    651: 'thin_provisioning_read_empty_bdev',
+                                    652: 'thin_provisionind_data_integrity_test',
+                                    653: 'thin_provisioning_resize',
+                                    654: 'thin_overprovisioning',
+                                    655: 'thin_provisioning_filling_disks_less_than_lvs_size',
+                                    700: 'tasting_positive',
+                                    701: 'tasting_lvol_store_positive',
+                                    750: 'snapshot_readonly',
+                                    751: 'snapshot_compare_with_lvol_bdev',
+                                    752: 'snapshot_during_io_traffic',
+                                    753: 'snapshot_of_snapshot',
+                                    754: 'clone_bdev_only',
+                                    755: 'clone_writing_clone',
+                                    756: 'clone_and_snapshot_consistency',
+                                    757: 'clone_inflate',
+                                    758: 'clone_decouple_parent',
+                                    759: 'clone_decouple_parent_rw',
+                                    800: 'rename_positive',
+                                    801: 'rename_lvs_nonexistent',
+                                    802: 'rename_lvs_EEXIST',
+                                    803: 'rename_lvol_bdev_nonexistent',
+                                    804: 'rename_lvol_bdev_EEXIST',
+                                    10000: 'SIGTERM'
                                     or
                                     all: This parameter runs all tests
                                     Ex: \"1,2,19,20\", default: all"
@@ -67,7 +89,6 @@ while getopts 'xh-:' optchar; do
             help) usage $0 && exit 0;;
             total-size=*) total_size="${OPTARG#*=}" ;;
             block-size=*) block_size="${OPTARG#*=}" ;;
-            cluster-sz=*) cluster_sz="${OPTARG#*=}" ;;
             test-cases=*) test_cases="${OPTARG#*=}" ;;
             *) usage $0 "Invalid argument '$OPTARG'" && exit 1 ;;
         esac
@@ -80,14 +101,13 @@ while getopts 'xh-:' optchar; do
 done
 shift $(( OPTIND - 1 ))
 
-source $TEST_DIR/scripts/autotest_common.sh
+source $TEST_DIR/test/common/autotest_common.sh
 
 ###  Function starts vhost app
 function vhost_start()
 {
-    touch $BASE_DIR/vhost.conf
-    $TEST_DIR/scripts/gen_nvme.sh >> $BASE_DIR/vhost.conf
-    $TEST_DIR/app/vhost/vhost -c $BASE_DIR/vhost.conf &
+    modprobe nbd
+    $TEST_DIR/app/vhost/vhost &
     vhost_pid=$!
     echo $vhost_pid > $BASE_DIR/vhost.pid
     waitforlisten $vhost_pid
@@ -101,13 +121,15 @@ function vhost_kill()
         sleep 1
     fi
     rm $BASE_DIR/vhost.pid || true
-    rm $BASE_DIR/vhost.conf || true
+    rmmod nbd || true
 }
 
-trap "vhost_kill; exit 1" SIGINT SIGTERM EXIT
+trap "vhost_kill; rm -f $BASE_DIR/aio_bdev_0 $BASE_DIR/aio_bdev_1; exit 1" SIGINT SIGTERM EXIT
 
+truncate -s 400M $BASE_DIR/aio_bdev_0 $BASE_DIR/aio_bdev_1
 vhost_start
-$BASE_DIR/lvol_test.py $rpc_py $total_size $block_size $cluster_sz $BASE_DIR $TEST_DIR/app/vhost "${test_cases[@]}"
+$BASE_DIR/lvol_test.py $rpc_py $total_size $block_size $BASE_DIR $TEST_DIR/app/vhost "${test_cases[@]}"
 
 vhost_kill
+rm -rf $BASE_DIR/aio_bdev_0 $BASE_DIR/aio_bdev_1
 trap - SIGINT SIGTERM EXIT

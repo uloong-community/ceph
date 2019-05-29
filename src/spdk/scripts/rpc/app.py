@@ -1,14 +1,23 @@
-from client import print_dict, print_array, int_arg
+def kill_instance(client, sig_name):
+    """Send a signal to the SPDK process.
+
+    Args:
+        sig_name: signal to send ("SIGINT", "SIGTERM", "SIGQUIT", "SIGHUP", or "SIGKILL")
+    """
+    params = {'sig_name': sig_name}
+    return client.call('kill_instance', params)
 
 
-def kill_instance(args):
-    params = {'sig_name': args.sig_name}
-    args.client.call('kill_instance', params, verbose=args.verbose)
+def context_switch_monitor(client, enabled=None):
+    """Query or set state of context switch monitoring.
 
-def context_switch_monitor(args):
+    Args:
+        enabled: True to enable monitoring; False to disable monitoring; None to query (optional)
+
+    Returns:
+        Current context switch monitoring state (after applying enabled flag).
+    """
     params = {}
-    if args.enable:
-        params['enabled'] = True
-    if args.disable:
-        params['enabled'] = False
-    print_dict(args.client.call('context_switch_monitor', params))
+    if enabled is not None:
+        params['enabled'] = enabled
+    return client.call('context_switch_monitor', params)

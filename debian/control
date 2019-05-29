@@ -25,6 +25,18 @@ Build-Depends:
  libbabeltrace-ctf-dev,
  libbabeltrace-dev,
  libblkid-dev,
+ libboost-atomic-dev (>= 1.67.0),
+ libboost-chrono-dev (>= 1.67.0),
+ libboost-context-dev (>= 1.67.0) [!s390x],
+ libboost-coroutine-dev (>= 1.67.0) [!s390x],
+ libboost-date-time-dev (>= 1.67.0),
+ libboost-iostreams-dev (>= 1.67.0),
+ libboost-program-options-dev (>= 1.67.0),
+ libboost-python-dev (>= 1.67.0),
+ libboost-random-dev (>= 1.67.0),
+ libboost-regex-dev (>= 1.67.0),
+ libboost-system-dev (>= 1.67.0),
+ libboost-thread-dev (>= 1.67.0),
  libbz2-dev,
  libcunit1-dev,
  libcurl4-gnutls-dev,
@@ -37,8 +49,11 @@ Build-Depends:
  libldap2-dev,
  libleveldb-dev,
  liblz4-dev (>= 0.0~r131),
+ libncurses-dev,
  libnss3-dev,
  liboath-dev,
+ librabbitmq-dev,
+ librdmacm-dev,
  libsnappy-dev,
  libssl-dev,
  libtool,
@@ -206,7 +221,7 @@ Depends:
  ceph-base (= ${binary:Version}),
  python3-bcrypt,
  python3-cherrypy3,
- python3-jinja2,
+ python3-jwt,
  python3-openssl,
  python3-pecan,
  python3-werkzeug,
@@ -217,6 +232,12 @@ Replaces:
  ceph (<< 0.93-417),
 Breaks:
  ceph (<< 0.93-417),
+Suggests:
+ ceph-mgr-dashboard,
+ ceph-mgr-diskprediction-cloud,
+ ceph-mgr-diskprediction-local,
+ ceph-mgr-rook,
+ ceph-mgr-ssh,
 Description: manager for the ceph distributed file system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -224,6 +245,96 @@ Description: manager for the ceph distributed file system
  .
  This package contains the manager daemon, which is used to expose high
  level management and monitoring functionality.
+
+Package: ceph-mgr-dashboard
+Architecture: all
+Depends:
+ ceph-mgr (>= ${binary:Version}),
+ python3-bcrypt,
+ python3-cherrypy3,
+ python3-jwt,
+ python3-openssl,
+ python3-werkzeug,
+ ${misc:Depends},
+ ${python3:Depends},
+ ${shlibs:Depends},
+Description: dashboard plugin for ceph-mgr
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package provides a ceph-mgr plugin, providing a web-based
+ application to monitor and manage many aspects of a Ceph cluster and
+ related components.
+ .
+ See the Dashboard documentation at http://docs.ceph.com/ for details
+ and a detailed feature overview.
+
+Package: ceph-mgr-diskprediction-cloud
+Architecture: all
+Depends:
+ ceph-mgr (>= ${binary:Version}),
+ ${misc:Depends},
+ ${python3:Depends},
+ ${shlibs:Depends},
+Description: diskprediction-cloud plugin for ceph-mgr
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the diskprediction_cloud plugin for the ceph-mgr
+ daemon, which helps predict disk failures.
+
+Package: ceph-mgr-diskprediction-local
+Architecture: all
+Depends:
+ ceph-mgr (>= ${binary:Version}),
+ python3-numpy,
+ python3-scipy,
+ python3-sklearn,
+ ${misc:Depends},
+ ${python3:Depends},
+ ${shlibs:Depends},
+Description: diskprediction-local plugin for ceph-mgr
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the diskprediction_local plugin for the ceph-mgr
+ daemon, which helps predict disk failures.
+
+Package: ceph-mgr-rook
+Architecture: all
+Depends:
+ ceph-mgr (>= ${binary:Version}),
+ python3-six,
+ ${misc:Depends},
+ ${python3:Depends},
+ ${shlibs:Depends},
+Description: rook plugin for ceph-mgr
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the rook plugin for ceph-mgr's orchestration
+ functionality, to allow ceph-mgr to install and configure ceph using
+ Rook.
+
+Package: ceph-mgr-ssh
+Architecture: all
+Depends:
+ ceph-mgr (>= ${binary:Version}),
+ python3-six,
+ ${misc:Depends},
+ ${python3:Depends},
+Description: ssh orchestrator plugin for ceph-mgr
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the SSH plugin for ceph-mgr's orchestration
+ functionality, to allow ceph-mgr to perform orchestration functions
+ over a standard SSH connection.
 
 Package: ceph-mon
 Architecture: linux-any
@@ -250,9 +361,14 @@ Package: ceph-osd
 Architecture: linux-any
 Depends:
  ceph-base (= ${binary:Version}),
+ lvm2,
+ smartmontools (>= 7.0),
+ sudo,
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
+Suggests:
+ nvme-cli,
 Pre-Depends:
  ceph-common (= ${binary:Version}),
 Replaces:
@@ -285,21 +401,19 @@ Description: OCF-compliant resource agents for Ceph
  Ceph with OCF-compliant cluster resource managers,
  such as Pacemaker.
 
-Package: ceph-test
-Architecture: linux-any
+Package: cephfs-shell
+Architecture: all
 Depends:
- ceph-common,
- curl,
- jq,
- xml2,
- xmlstarlet,
  ${misc:Depends},
- ${shlibs:Depends},
-Description: Ceph test and benchmarking tools
- Ceph is a distributed storage system designed to provide excellent
- performance, reliability, and scalability.
+ ${python3:Depends},
+Description: interactive shell for the Ceph distributed file system
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.  This is an interactive tool that
+ allows accessing a Ceph file system without mounting it by providing
+ a nice pseudo-shell which works like an FTP client.
  .
- This package contains tools for testing and benchmarking Ceph.
+ This package contains a CLI for interacting with the CephFS.
 
 Package: libcephfs-dev
 Architecture: linux-any
@@ -416,6 +530,22 @@ Description: RADOS distributed object store client library
  shared library allowing applications to access the distributed object
  store using a simple file-like interface.
 
+Package: libradospp-dev
+Architecture: linux-any
+Section: libdevel
+Depends:
+ librados-dev (= ${binary:Version}),
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: RADOS distributed object store client C++ library (development files)
+ RADOS is a reliable, autonomic distributed object storage cluster
+ developed as part of the Ceph distributed storage system.  This is a
+ shared library allowing applications to access the distributed object
+ store using a simple file-like interface.
+ .
+ This package contains development files needed for building C++ applications that
+ link against librados.
+
 Package: libradosstriper-dev
 Architecture: linux-any
 Section: libdevel
@@ -514,6 +644,10 @@ Section: python
 Depends:
  ${misc:Depends},
  ${python3:Depends},
+Breaks:
+ ceph-common (<< 14.2.1-0ubuntu1~),
+Replaces:
+ ceph-common (<< 14.2.1-0ubuntu1~),
 Description: Python 3 utility libraries for Ceph CLI
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -527,6 +661,8 @@ Architecture: linux-any
 Section: python
 Depends:
  libcephfs2 (= ${binary:Version}),
+ python3-ceph-argparse (= ${binary:Version}),
+ python3-rados (= ${binary:Version}),
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
@@ -575,6 +711,7 @@ Architecture: linux-any
 Section: python
 Depends:
  librgw2 (>= ${binary:Version}),
+ python3-rados (= ${binary:Version}),
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},

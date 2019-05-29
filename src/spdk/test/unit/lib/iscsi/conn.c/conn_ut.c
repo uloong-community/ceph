@@ -33,11 +33,10 @@
 
 #include "spdk/stdinc.h"
 
+#include "common/lib/test_env.c"
 #include "spdk_cunit.h"
-#include "CUnit/Basic.h"
 
 #include "iscsi/conn.c"
-#include "net/net_framework_default.c"
 
 SPDK_LOG_REGISTER_COMPONENT("iscsi", SPDK_LOG_ISCSI)
 
@@ -76,16 +75,6 @@ spdk_env_get_next_core(uint32_t prev_core)
 	return 0;
 }
 
-uint64_t spdk_get_ticks(void)
-{
-	return 0;
-}
-
-uint64_t spdk_get_ticks_hz(void)
-{
-	return 0;
-}
-
 struct spdk_event *
 spdk_event_allocate(uint32_t lcore, spdk_event_fn fn, void *arg1, void *arg2)
 {
@@ -98,43 +87,58 @@ spdk_event_call(struct spdk_event *event)
 }
 
 int
-spdk_sock_getaddr(int sock, char *saddr, int slen, char *caddr, int clen)
+spdk_sock_getaddr(struct spdk_sock *sock, char *saddr, int slen, uint16_t *sport,
+		  char *caddr, int clen, uint16_t *cport)
 {
 	return 0;
 }
 
 int
-spdk_sock_close(int sock)
+spdk_sock_close(struct spdk_sock **sock)
+{
+	*sock = NULL;
+	return 0;
+}
+
+ssize_t
+spdk_sock_recv(struct spdk_sock *sock, void *buf, size_t len)
 {
 	return 0;
 }
 
 ssize_t
-spdk_sock_recv(int sock, void *buf, size_t len)
-{
-	return 0;
-}
-
-ssize_t
-spdk_sock_writev(int sock, struct iovec *iov, int iovcnt)
+spdk_sock_writev(struct spdk_sock *sock, struct iovec *iov, int iovcnt)
 {
 	return 0;
 }
 
 int
-spdk_sock_set_recvlowat(int s, int nbytes)
+spdk_sock_set_recvlowat(struct spdk_sock *s, int nbytes)
 {
 	return 0;
 }
 
 int
-spdk_sock_set_recvbuf(int sock, int sz)
+spdk_sock_set_recvbuf(struct spdk_sock *sock, int sz)
 {
 	return 0;
 }
 
 int
-spdk_sock_set_sendbuf(int sock, int sz)
+spdk_sock_set_sendbuf(struct spdk_sock *sock, int sz)
+{
+	return 0;
+}
+
+int
+spdk_sock_group_add_sock(struct spdk_sock_group *group, struct spdk_sock *sock,
+			 spdk_sock_cb cb_fn, void *cb_arg)
+{
+	return 0;
+}
+
+int
+spdk_sock_group_remove_sock(struct spdk_sock_group *group, struct spdk_sock *sock)
 {
 	return 0;
 }
@@ -144,13 +148,41 @@ spdk_scsi_task_put(struct spdk_scsi_task *task)
 {
 }
 
+struct spdk_scsi_lun *
+spdk_scsi_dev_get_lun(struct spdk_scsi_dev *dev, int lun_id)
+{
+	return NULL;
+}
+
+bool
+spdk_scsi_dev_has_pending_tasks(const struct spdk_scsi_dev *dev)
+{
+	return true;
+}
+
+int
+spdk_scsi_lun_open(struct spdk_scsi_lun *lun, spdk_scsi_remove_cb_t hotremove_cb,
+		   void *hotremove_ctx, struct spdk_scsi_desc **desc)
+{
+	return 0;
+}
+
 void
-spdk_scsi_dev_free_io_channels(struct spdk_scsi_dev *dev)
+spdk_scsi_lun_close(struct spdk_scsi_desc *desc)
+{
+}
+
+int spdk_scsi_lun_allocate_io_channel(struct spdk_scsi_desc *desc)
+{
+	return 0;
+}
+
+void spdk_scsi_lun_free_io_channel(struct spdk_scsi_desc *desc)
 {
 }
 
 int
-spdk_scsi_dev_allocate_io_channels(struct spdk_scsi_dev *dev)
+spdk_scsi_lun_get_id(const struct spdk_scsi_lun *lun)
 {
 	return 0;
 }
@@ -159,6 +191,12 @@ const char *
 spdk_scsi_port_get_name(const struct spdk_scsi_port *port)
 {
 	return NULL;
+}
+
+void
+spdk_scsi_task_copy_status(struct spdk_scsi_task *dst,
+			   struct spdk_scsi_task *src)
+{
 }
 
 void
@@ -205,9 +243,8 @@ spdk_iscsi_task_mgmt_response(struct spdk_iscsi_conn *conn,
 {
 }
 
-int spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn)
+void spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn)
 {
-	return 0;
 }
 
 int
@@ -243,7 +280,7 @@ spdk_iscsi_tgt_node_cleanup_luns(struct spdk_iscsi_conn *conn,
 }
 
 void
-spdk_iscsi_fini_done(void)
+spdk_shutdown_iscsi_conns_done(void)
 {
 }
 

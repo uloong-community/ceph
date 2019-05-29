@@ -31,10 +31,16 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "spdk/thread.h"
+#include "bs_scheduler.c"
+
+
 #define DEV_BUFFER_SIZE (64 * 1024 * 1024)
 #define DEV_BUFFER_BLOCKLEN (4096)
 #define DEV_BUFFER_BLOCKCNT (DEV_BUFFER_SIZE / DEV_BUFFER_BLOCKLEN)
 uint8_t *g_dev_buffer;
+uint64_t g_dev_write_bytes;
+uint64_t g_dev_read_bytes;
 
 /* Define here for UT only. */
 struct spdk_io_channel g_io_channel;
@@ -56,6 +62,21 @@ dev_destroy(struct spdk_bs_dev *dev)
 	free(dev);
 }
 
+
+static void
+dev_complete_cb(void *arg)
+{
+	struct spdk_bs_dev_cb_args *cb_args = arg;
+
+	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+}
+
+static void
+dev_complete(void *arg)
+{
+	_bs_send_msg(dev_complete_cb, arg, NULL);
+}
+
 static void
 dev_read(struct spdk_bs_dev *dev, struct spdk_io_channel *channel, void *payload,
 	 uint64_t lba, uint32_t lba_count,
@@ -63,11 +84,12 @@ dev_read(struct spdk_bs_dev *dev, struct spdk_io_channel *channel, void *payload
 {
 	uint64_t offset, length;
 
-	offset = lba * DEV_BUFFER_BLOCKLEN;
-	length = lba_count * DEV_BUFFER_BLOCKLEN;
+	offset = lba * dev->blocklen;
+	length = lba_count * dev->blocklen;
 	SPDK_CU_ASSERT_FATAL(offset + length <= DEV_BUFFER_SIZE);
 	memcpy(payload, &g_dev_buffer[offset], length);
-	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+	g_dev_read_bytes += length;
+	spdk_thread_send_msg(spdk_get_thread(), dev_complete, cb_args);
 }
 
 static void
@@ -77,11 +99,12 @@ dev_write(struct spdk_bs_dev *dev, struct spdk_io_channel *channel, void *payloa
 {
 	uint64_t offset, length;
 
-	offset = lba * DEV_BUFFER_BLOCKLEN;
-	length = lba_count * DEV_BUFFER_BLOCKLEN;
+	offset = lba * dev->blocklen;
+	length = lba_count * dev->blocklen;
 	SPDK_CU_ASSERT_FATAL(offset + length <= DEV_BUFFER_SIZE);
 	memcpy(&g_dev_buffer[offset], payload, length);
-	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+	g_dev_write_bytes += length;
+	spdk_thread_send_msg(spdk_get_thread(), dev_complete, cb_args);
 }
 
 static void
@@ -105,8 +128,8 @@ dev_readv(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 	uint64_t offset, length;
 	int i;
 
-	offset = lba * DEV_BUFFER_BLOCKLEN;
-	length = lba_count * DEV_BUFFER_BLOCKLEN;
+	offset = lba * dev->blocklen;
+	length = lba_count * dev->blocklen;
 	SPDK_CU_ASSERT_FATAL(offset + length <= DEV_BUFFER_SIZE);
 	__check_iov(iov, iovcnt, length);
 
@@ -115,7 +138,8 @@ dev_readv(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 		offset += iov[i].iov_len;
 	}
 
-	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+	g_dev_read_bytes += length;
+	spdk_thread_send_msg(spdk_get_thread(), dev_complete, cb_args);
 }
 
 static void
@@ -127,8 +151,8 @@ dev_writev(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 	uint64_t offset, length;
 	int i;
 
-	offset = lba * DEV_BUFFER_BLOCKLEN;
-	length = lba_count * DEV_BUFFER_BLOCKLEN;
+	offset = lba * dev->blocklen;
+	length = lba_count * dev->blocklen;
 	SPDK_CU_ASSERT_FATAL(offset + length <= DEV_BUFFER_SIZE);
 	__check_iov(iov, iovcnt, length);
 
@@ -137,14 +161,15 @@ dev_writev(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 		offset += iov[i].iov_len;
 	}
 
-	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+	g_dev_write_bytes += length;
+	spdk_thread_send_msg(spdk_get_thread(), dev_complete, cb_args);
 }
 
 static void
 dev_flush(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 	  struct spdk_bs_dev_cb_args *cb_args)
 {
-	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+	spdk_thread_send_msg(spdk_get_thread(), dev_complete, cb_args);
 }
 
 static void
@@ -154,10 +179,11 @@ dev_unmap(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 {
 	uint64_t offset, length;
 
-	offset = lba * DEV_BUFFER_BLOCKLEN;
-	length = lba_count * DEV_BUFFER_BLOCKLEN;
+	offset = lba * dev->blocklen;
+	length = lba_count * dev->blocklen;
 	SPDK_CU_ASSERT_FATAL(offset + length <= DEV_BUFFER_SIZE);
-	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+	memset(&g_dev_buffer[offset], 0, length);
+	spdk_thread_send_msg(spdk_get_thread(), dev_complete, cb_args);
 }
 
 static void
@@ -167,11 +193,12 @@ dev_write_zeroes(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 {
 	uint64_t offset, length;
 
-	offset = lba * DEV_BUFFER_BLOCKLEN;
-	length = lba_count * DEV_BUFFER_BLOCKLEN;
+	offset = lba * dev->blocklen;
+	length = lba_count * dev->blocklen;
 	SPDK_CU_ASSERT_FATAL(offset + length <= DEV_BUFFER_SIZE);
 	memset(&g_dev_buffer[offset], 0, length);
-	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, 0);
+	g_dev_write_bytes += length;
+	spdk_thread_send_msg(spdk_get_thread(), dev_complete, cb_args);
 }
 
 static struct spdk_bs_dev *

@@ -34,19 +34,14 @@
 
 #include "spdk/stdinc.h"
 
-#if defined(__FreeBSD__)
-#include <sys/event.h>
-#else
-#include <sys/epoll.h>
-#endif
-
 #include "spdk/endian.h"
 #include "spdk/env.h"
 #include "spdk/event.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 #include "spdk/queue.h"
 #include "spdk/trace.h"
 #include "spdk/net.h"
+#include "spdk/sock.h"
 #include "spdk/string.h"
 
 #include "spdk_internal/log.h"
@@ -55,31 +50,28 @@
 #include "iscsi/conn.h"
 #include "iscsi/tgt_node.h"
 #include "iscsi/portal_grp.h"
-#include "spdk/scsi.h"
 
 #define SPDK_ISCSI_CONNECTION_MEMSET(conn)		\
 	memset(&(conn)->portal, 0, sizeof(*(conn)) -	\
 		offsetof(struct spdk_iscsi_conn, portal));
 
-#define DEFAULT_CONNECTIONS_PER_LCORE	4
-#define SPDK_MAX_POLLERS_PER_CORE	4096
-static int g_connections_per_lcore = DEFAULT_CONNECTIONS_PER_LCORE;
+static int g_connections_per_lcore;
 static uint32_t *g_num_connections;
 
-struct spdk_iscsi_conn *g_conns_array;
+struct spdk_iscsi_conn *g_conns_array = MAP_FAILED;
+static int g_conns_array_fd = -1;
 static char g_shm_name[64];
 
-static pthread_mutex_t g_conns_mutex;
+static pthread_mutex_t g_conns_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static struct spdk_poller *g_shutdown_timer = NULL;
 
 static uint32_t spdk_iscsi_conn_allocate_reactor(const struct spdk_cpuset *cpumask);
 
-void spdk_iscsi_conn_login_do_work(void *arg);
-void spdk_iscsi_conn_full_feature_do_work(void *arg);
-
 static void spdk_iscsi_conn_full_feature_migrate(void *arg1, void *arg2);
-static void spdk_iscsi_conn_stop_poller(struct spdk_iscsi_conn *conn);
+static void spdk_iscsi_conn_stop(struct spdk_iscsi_conn *conn);
+static void spdk_iscsi_conn_sock_cb(void *arg, struct spdk_sock_group *group,
+				    struct spdk_sock *sock);
 
 static struct spdk_iscsi_conn *
 allocate_conn(void)
@@ -120,242 +112,31 @@ spdk_find_iscsi_connection_by_id(int cid)
 	}
 }
 
-/*
- * Some of this code may be useful once we add back an epoll/kqueue descriptor
- * for normal processing.  So just #if 0 it out for now.
- */
-#if 0
-#if defined(__FreeBSD__)
-
-static int
-init_idle_conns(void)
-{
-	assert(g_poll_fd == 0);
-	g_poll_fd = kqueue();
-	if (g_poll_fd < 0) {
-		SPDK_ERRLOG("kqueue() failed, errno %d: %s\n", errno, spdk_strerror(errno));
-		return -1;
-	}
-
-	return 0;
-}
-
-static int
-add_idle_conn(struct spdk_iscsi_conn *conn)
-{
-	struct kevent event;
-	struct timespec ts = {0};
-	int rc;
-
-	EV_SET(&event, conn->sock, EVFILT_READ, EV_ADD, 0, 0, conn);
-
-	rc = kevent(g_poll_fd, &event, 1, NULL, 0, &ts);
-	if (rc == -1) {
-		SPDK_ERRLOG("kevent(EV_ADD) failed\n");
-		return -1;
-	}
-
-	return 0;
-}
-
-static int
-del_idle_conn(struct spdk_iscsi_conn *conn)
-{
-	struct kevent event;
-	struct timespec ts = {0};
-	int rc;
-
-	EV_SET(&event, conn->sock, EVFILT_READ, EV_DELETE, 0, 0, NULL);
-
-	rc = kevent(g_poll_fd, &event, 1, NULL, 0, &ts);
-	if (rc == -1) {
-		SPDK_ERRLOG("kevent(EV_DELETE) failed\n");
-		return -1;
-	}
-	if (event.flags & EV_ERROR) {
-		SPDK_ERRLOG("kevent(EV_DELETE) failed: %s\n", spdk_strerror(event.data));
-		return -1;
-	}
-
-	return 0;
-}
-
-static void
-check_idle_conns(void)
-{
-	struct kevent events[SPDK_MAX_POLLERS_PER_CORE];
-	int i;
-	int nfds;
-	struct spdk_iscsi_conn *conn;
-	struct timespec ts = {0};
-
-	/* if nothing idle, can exit now */
-	if (STAILQ_EMPTY(&g_idle_conn_list_head)) {
-		/* this kevent is needed to finish socket closing process */
-		kevent(g_poll_fd, NULL, 0, events, SPDK_MAX_POLLERS_PER_CORE, &ts);
-	}
-
-	/* Perform a non-blocking poll */
-	nfds = kevent(g_poll_fd, NULL, 0, events, SPDK_MAX_POLLERS_PER_CORE, &ts);
-	if (nfds < 0) {
-		SPDK_ERRLOG("kevent failed! (ret: %d)\n", nfds);
-		return;
-	}
-
-	if (nfds > SPDK_MAX_POLLERS_PER_CORE) {
-		SPDK_ERRLOG("kevent events exceeded limit! %d > %d\n", nfds,
-			    SPDK_MAX_POLLERS_PER_CORE);
-		assert(0);
-	}
-
-	/*
-	 * In the case of any event cause (EPOLLIN or EPOLLERR)
-	 * just make the connection active for normal process loop.
-	 */
-	for (i = 0; i < nfds; i++) {
-
-		conn = (struct spdk_iscsi_conn *)events[i].udata;
-
-		/*
-		 * Flag the connection that an event was noticed
-		 * such that during the list scan process it will
-		 * be re-inserted into the active ring
-		 */
-		conn->pending_activate_event = true;
-	}
-}
-
-#else
-
-static int
-init_idle_conns(void)
-{
-	assert(g_poll_fd == 0);
-	g_poll_fd = epoll_create1(0);
-	if (g_poll_fd < 0) {
-		SPDK_ERRLOG("epoll_create1() failed, errno %d: %s\n", errno, spdk_strerror(errno));
-		return -1;
-	}
-
-	return 0;
-}
-
-static int
-add_idle_conn(struct spdk_iscsi_conn *conn)
-{
-	struct epoll_event event;
-	int rc;
-
-	event.events = EPOLLIN;
-	event.data.u64 = 0LL;
-	event.data.ptr = conn;
-
-	rc = epoll_ctl(g_poll_fd, EPOLL_CTL_ADD, conn->sock, &event);
-	if (rc == 0) {
-		return 0;
-	} else {
-		SPDK_ERRLOG("conn epoll_ctl failed\n");
-		return -1;
-	}
-}
-
-static int
-del_idle_conn(struct spdk_iscsi_conn *conn)
-{
-	struct epoll_event event;
-	int rc;
-
-	/*
-	 * The event parameter is ignored but needs to be non-NULL to work around a bug in old
-	 * kernel versions.
-	 */
-	rc = epoll_ctl(g_poll_fd, EPOLL_CTL_DEL, conn->sock, &event);
-	if (rc == 0) {
-		return 0;
-	} else {
-		SPDK_ERRLOG("epoll_ctl(EPOLL_CTL_DEL) failed\n");
-		return -1;
-	}
-}
-
-static void
-check_idle_conns(void)
-{
-	struct epoll_event events[SPDK_MAX_POLLERS_PER_CORE];
-	int i;
-	int nfds;
-	struct spdk_iscsi_conn *conn;
-
-	/* if nothing idle, can exit now */
-	if (STAILQ_EMPTY(&g_idle_conn_list_head)) {
-		/* this epoll_wait is needed to finish socket closing process */
-		epoll_wait(g_poll_fd, events, SPDK_MAX_POLLERS_PER_CORE, 0);
-	}
-
-	/* Perform a non-blocking epoll */
-	nfds = epoll_wait(g_poll_fd, events, SPDK_MAX_POLLERS_PER_CORE, 0);
-	if (nfds < 0) {
-		SPDK_ERRLOG("epoll_wait failed! (ret: %d)\n", nfds);
-		return;
-	}
-
-	if (nfds > SPDK_MAX_POLLERS_PER_CORE) {
-		SPDK_ERRLOG("epoll_wait events exceeded limit! %d > %d\n", nfds,
-			    SPDK_MAX_POLLERS_PER_CORE);
-		assert(0);
-	}
-
-	/*
-	 * In the case of any event cause (EPOLLIN or EPOLLERR)
-	 * just make the connection active for normal process loop.
-	 */
-	for (i = 0; i < nfds; i++) {
-
-		conn = (struct spdk_iscsi_conn *)events[i].data.ptr;
-
-		/*
-		 * Flag the connection that an event was noticed
-		 * such that during the list scan process it will
-		 * be re-inserted into the active ring
-		 */
-		conn->pending_activate_event = true;
-	}
-}
-
-#endif
-#endif
-
 int spdk_initialize_iscsi_conns(void)
 {
-	size_t conns_size;
-	int conns_array_fd, rc;
+	size_t conns_size = sizeof(struct spdk_iscsi_conn) * MAX_ISCSI_CONNECTIONS;
 	uint32_t i, last_core;
 
 	SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "spdk_iscsi_init\n");
 
-	rc = pthread_mutex_init(&g_conns_mutex, NULL);
-	if (rc != 0) {
-		SPDK_ERRLOG("mutex_init() failed\n");
-		return -1;
-	}
-
 	snprintf(g_shm_name, sizeof(g_shm_name), "/spdk_iscsi_conns.%d", spdk_app_get_shm_id());
-	conns_array_fd = shm_open(g_shm_name, O_RDWR | O_CREAT, 0600);
-	if (conns_array_fd < 0) {
+	g_conns_array_fd = shm_open(g_shm_name, O_RDWR | O_CREAT, 0600);
+	if (g_conns_array_fd < 0) {
 		SPDK_ERRLOG("could not shm_open %s\n", g_shm_name);
-		return -1;
+		goto err;
 	}
 
-	conns_size = sizeof(struct spdk_iscsi_conn) * MAX_ISCSI_CONNECTIONS;
-
-	if (ftruncate(conns_array_fd, conns_size) != 0) {
+	if (ftruncate(g_conns_array_fd, conns_size) != 0) {
 		SPDK_ERRLOG("could not ftruncate\n");
-		close(conns_array_fd);
-		shm_unlink(g_shm_name);
-		return -1;
+		goto err;
 	}
 	g_conns_array = mmap(0, conns_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-			     conns_array_fd, 0);
+			     g_conns_array_fd, 0);
+
+	if (g_conns_array == MAP_FAILED) {
+		fprintf(stderr, "could not mmap cons array file %s (%d)\n", g_shm_name, errno);
+		goto err;
+	}
 
 	memset(g_conns_array, 0, conns_size);
 
@@ -368,10 +149,83 @@ int spdk_initialize_iscsi_conns(void)
 	if (!g_num_connections) {
 		SPDK_ERRLOG("Could not allocate array size=%u for g_num_connections\n",
 			    last_core + 1);
-		return -1;
+		goto err;
 	}
 
 	return 0;
+
+err:
+	if (g_conns_array != MAP_FAILED) {
+		munmap(g_conns_array, conns_size);
+		g_conns_array = MAP_FAILED;
+	}
+
+	if (g_conns_array_fd >= 0) {
+		close(g_conns_array_fd);
+		g_conns_array_fd = -1;
+		shm_unlink(g_shm_name);
+	}
+
+	return -1;
+}
+
+static void
+spdk_iscsi_poll_group_add_conn_sock(struct spdk_iscsi_conn *conn)
+{
+	struct spdk_iscsi_poll_group *poll_group;
+	int rc;
+
+	assert(conn->lcore == spdk_env_get_current_core());
+
+	poll_group = &g_spdk_iscsi.poll_group[conn->lcore];
+
+	rc = spdk_sock_group_add_sock(poll_group->sock_group, conn->sock, spdk_iscsi_conn_sock_cb, conn);
+	if (rc < 0) {
+		SPDK_ERRLOG("Failed to add sock=%p of conn=%p\n", conn->sock, conn);
+	}
+}
+
+static void
+spdk_iscsi_poll_group_remove_conn_sock(struct spdk_iscsi_conn *conn)
+{
+	struct spdk_iscsi_poll_group *poll_group;
+	int rc;
+
+	assert(conn->lcore == spdk_env_get_current_core());
+
+	poll_group = &g_spdk_iscsi.poll_group[conn->lcore];
+
+	rc = spdk_sock_group_remove_sock(poll_group->sock_group, conn->sock);
+	if (rc < 0) {
+		SPDK_ERRLOG("Failed to remove sock=%p of conn=%p\n", conn->sock, conn);
+	}
+}
+
+static void
+spdk_iscsi_poll_group_add_conn(struct spdk_iscsi_conn *conn)
+{
+	struct spdk_iscsi_poll_group *poll_group;
+
+	assert(conn->lcore == spdk_env_get_current_core());
+
+	poll_group = &g_spdk_iscsi.poll_group[conn->lcore];
+
+	conn->is_stopped = false;
+	STAILQ_INSERT_TAIL(&poll_group->connections, conn, link);
+	spdk_iscsi_poll_group_add_conn_sock(conn);
+}
+
+static void
+spdk_iscsi_poll_group_remove_conn(struct spdk_iscsi_conn *conn)
+{
+	struct spdk_iscsi_poll_group *poll_group;
+
+	assert(conn->lcore == spdk_env_get_current_core());
+
+	poll_group = &g_spdk_iscsi.poll_group[conn->lcore];
+
+	conn->is_stopped = true;
+	STAILQ_REMOVE(&poll_group->connections, conn, spdk_iscsi_conn, link);
 }
 
 /**
@@ -390,7 +244,7 @@ int spdk_initialize_iscsi_conns(void)
  */
 int
 spdk_iscsi_conn_construct(struct spdk_iscsi_portal *portal,
-			  int sock)
+			  struct spdk_sock *sock)
 {
 	struct spdk_iscsi_conn *conn;
 	int bufsize, i, rc;
@@ -441,10 +295,10 @@ spdk_iscsi_conn_construct(struct spdk_iscsi_portal *portal,
 	TAILQ_INIT(&conn->queued_r2t_tasks);
 	TAILQ_INIT(&conn->active_r2t_tasks);
 	TAILQ_INIT(&conn->queued_datain_tasks);
+	memset(&conn->open_lun_descs, 0, sizeof(conn->open_lun_descs));
 
-	rc = spdk_sock_getaddr(sock, conn->target_addr,
-			       sizeof conn->target_addr,
-			       conn->initiator_addr, sizeof conn->initiator_addr);
+	rc = spdk_sock_getaddr(sock, conn->target_addr, sizeof conn->target_addr, NULL,
+			       conn->initiator_addr, sizeof conn->initiator_addr, NULL);
 	if (rc < 0) {
 		SPDK_ERRLOG("spdk_sock_getaddr() failed\n");
 		goto error_return;
@@ -487,15 +341,10 @@ error_return:
 	conn->pending_task_cnt = 0;
 	conn->pending_activate_event = false;
 
-	/*
-	 * Since we are potentially moving control of this socket to a different
-	 *  core, suspend the connection here.
-	 */
 	conn->lcore = spdk_env_get_current_core();
-	spdk_net_framework_clear_socket_association(conn->sock);
 	__sync_fetch_and_add(&g_num_connections[conn->lcore], 1);
-	conn->poller = spdk_poller_register(spdk_iscsi_conn_login_do_work, conn, 0);
 
+	spdk_iscsi_poll_group_add_conn(conn);
 	return 0;
 }
 
@@ -525,20 +374,15 @@ spdk_iscsi_conn_free_pdu(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pd
 
 static int spdk_iscsi_conn_free_tasks(struct spdk_iscsi_conn *conn)
 {
-	struct spdk_iscsi_pdu *pdu;
-	struct spdk_iscsi_task *iscsi_task;
+	struct spdk_iscsi_pdu *pdu, *tmp_pdu;
+	struct spdk_iscsi_task *iscsi_task, *tmp_iscsi_task;
 
-	while (!TAILQ_EMPTY(&conn->write_pdu_list)) {
-		pdu = TAILQ_FIRST(&conn->write_pdu_list);
+	TAILQ_FOREACH_SAFE(pdu, &conn->write_pdu_list, tailq, tmp_pdu) {
 		TAILQ_REMOVE(&conn->write_pdu_list, pdu, tailq);
-		if (pdu->task) {
-			spdk_iscsi_task_put(pdu->task);
-		}
-		spdk_put_pdu(pdu);
+		spdk_iscsi_conn_free_pdu(conn, pdu);
 	}
 
-	while (!TAILQ_EMPTY(&conn->snack_pdu_list)) {
-		pdu = TAILQ_FIRST(&conn->snack_pdu_list);
+	TAILQ_FOREACH_SAFE(pdu, &conn->snack_pdu_list, tailq, tmp_pdu) {
 		TAILQ_REMOVE(&conn->snack_pdu_list, pdu, tailq);
 		if (pdu->task) {
 			spdk_iscsi_task_put(pdu->task);
@@ -546,12 +390,11 @@ static int spdk_iscsi_conn_free_tasks(struct spdk_iscsi_conn *conn)
 		spdk_put_pdu(pdu);
 	}
 
-	while (!TAILQ_EMPTY(&conn->queued_datain_tasks)) {
-		iscsi_task = TAILQ_FIRST(&conn->queued_datain_tasks);
-		TAILQ_REMOVE(&conn->queued_datain_tasks, iscsi_task, link);
-		pdu = iscsi_task->pdu;
-		spdk_iscsi_task_put(iscsi_task);
-		spdk_put_pdu(pdu);
+	TAILQ_FOREACH_SAFE(iscsi_task, &conn->queued_datain_tasks, link, tmp_iscsi_task) {
+		if (!iscsi_task->is_queued) {
+			TAILQ_REMOVE(&conn->queued_datain_tasks, iscsi_task, link);
+			spdk_iscsi_task_put(iscsi_task);
+		}
 	}
 
 	if (conn->pending_task_cnt) {
@@ -559,12 +402,10 @@ static int spdk_iscsi_conn_free_tasks(struct spdk_iscsi_conn *conn)
 	}
 
 	return 0;
-
 }
 
 static void spdk_iscsi_conn_free(struct spdk_iscsi_conn *conn)
 {
-
 	if (conn == NULL) {
 		return;
 	}
@@ -577,10 +418,6 @@ static void spdk_iscsi_conn_free(struct spdk_iscsi_conn *conn)
 	 */
 	spdk_put_pdu(conn->pdu_in_progress);
 
-	free(conn->auth.user);
-	free(conn->auth.secret);
-	free(conn->auth.muser);
-	free(conn->auth.msecret);
 	free_conn(conn);
 }
 
@@ -629,7 +466,6 @@ static void spdk_iscsi_remove_conn(struct spdk_iscsi_conn *conn)
 		spdk_free_sess(sess);
 	}
 
-
 	SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "cleanup free conn\n");
 	spdk_iscsi_conn_free(conn);
 }
@@ -638,15 +474,18 @@ static void
 spdk_iscsi_conn_cleanup_backend(struct spdk_iscsi_conn *conn)
 {
 	int rc;
+	struct spdk_iscsi_tgt_node *target;
 
 	if (conn->sess->connections > 1) {
 		/* connection specific cleanup */
 	} else if (!g_spdk_iscsi.AllowDuplicateIsid) {
 		/* clean up all tasks to all LUNs for session */
-		rc = spdk_iscsi_tgt_node_cleanup_luns(conn,
-						      conn->sess->target);
-		if (rc < 0) {
-			SPDK_ERRLOG("target abort failed\n");
+		target = conn->sess->target;
+		if (target != NULL) {
+			rc = spdk_iscsi_tgt_node_cleanup_luns(conn, target);
+			if (rc < 0) {
+				SPDK_ERRLOG("target abort failed\n");
+			}
 		}
 	}
 }
@@ -659,7 +498,7 @@ _spdk_iscsi_conn_free(struct spdk_iscsi_conn *conn)
 	pthread_mutex_unlock(&g_conns_mutex);
 }
 
-static void
+static int
 _spdk_iscsi_conn_check_shutdown(void *arg)
 {
 	struct spdk_iscsi_conn *conn = arg;
@@ -667,40 +506,67 @@ _spdk_iscsi_conn_check_shutdown(void *arg)
 
 	rc = spdk_iscsi_conn_free_tasks(conn);
 	if (rc < 0) {
-		return;
+		return -1;
 	}
 
 	spdk_poller_unregister(&conn->shutdown_timer);
 
-	spdk_iscsi_conn_stop_poller(conn);
+	spdk_iscsi_conn_stop(conn);
 	_spdk_iscsi_conn_free(conn);
+
+	return -1;
 }
 
-void spdk_iscsi_conn_destruct(struct spdk_iscsi_conn *conn)
+static void
+_spdk_iscsi_conn_destruct(struct spdk_iscsi_conn *conn)
 {
-	struct spdk_iscsi_tgt_node	*target;
-	int				rc;
-
-	conn->state = ISCSI_CONN_STATE_EXITED;
-
-	if (conn->sess != NULL && conn->pending_task_cnt > 0) {
-		target = conn->sess->target;
-		if (target != NULL) {
-			spdk_iscsi_conn_cleanup_backend(conn);
-		}
-	}
+	int rc;
 
 	spdk_clear_all_transfer_task(conn, NULL);
-	spdk_sock_close(conn->sock);
+	spdk_iscsi_poll_group_remove_conn_sock(conn);
+	spdk_sock_close(&conn->sock);
 	spdk_poller_unregister(&conn->logout_timer);
+	spdk_poller_unregister(&conn->flush_poller);
 
 	rc = spdk_iscsi_conn_free_tasks(conn);
 	if (rc < 0) {
 		/* The connection cannot be freed yet. Check back later. */
 		conn->shutdown_timer = spdk_poller_register(_spdk_iscsi_conn_check_shutdown, conn, 1000);
 	} else {
-		spdk_iscsi_conn_stop_poller(conn);
+		spdk_iscsi_conn_stop(conn);
 		_spdk_iscsi_conn_free(conn);
+	}
+}
+
+static int
+_spdk_iscsi_conn_check_pending_tasks(void *arg)
+{
+	struct spdk_iscsi_conn *conn = arg;
+
+	if (conn->dev != NULL && spdk_scsi_dev_has_pending_tasks(conn->dev)) {
+		return -1;
+	}
+
+	spdk_poller_unregister(&conn->shutdown_timer);
+
+	_spdk_iscsi_conn_destruct(conn);
+
+	return -1;
+}
+
+void
+spdk_iscsi_conn_destruct(struct spdk_iscsi_conn *conn)
+{
+	conn->state = ISCSI_CONN_STATE_EXITED;
+
+	if (conn->sess != NULL && conn->pending_task_cnt > 0) {
+		spdk_iscsi_conn_cleanup_backend(conn);
+	}
+
+	if (conn->dev != NULL && spdk_scsi_dev_has_pending_tasks(conn->dev)) {
+		conn->shutdown_timer = spdk_poller_register(_spdk_iscsi_conn_check_pending_tasks, conn, 1000);
+	} else {
+		_spdk_iscsi_conn_destruct(conn);
 	}
 }
 
@@ -730,33 +596,146 @@ spdk_iscsi_conns_cleanup(void)
 	munmap(g_conns_array, sizeof(struct spdk_iscsi_conn) *
 	       MAX_ISCSI_CONNECTIONS);
 	shm_unlink(g_shm_name);
+	if (g_conns_array_fd >= 0) {
+		close(g_conns_array_fd);
+		g_conns_array_fd = -1;
+	}
 }
 
 static void
 spdk_iscsi_conn_check_shutdown_cb(void *arg1, void *arg2)
 {
 	spdk_iscsi_conns_cleanup();
-	spdk_iscsi_fini_done();
+	spdk_shutdown_iscsi_conns_done();
 }
 
-static void
+static int
 spdk_iscsi_conn_check_shutdown(void *arg)
 {
 	struct spdk_event *event;
 
 	if (spdk_iscsi_get_active_conns() == 0) {
 		spdk_poller_unregister(&g_shutdown_timer);
-		event = spdk_event_allocate(spdk_env_get_current_core(), spdk_iscsi_conn_check_shutdown_cb, NULL,
-					    NULL);
+		event = spdk_event_allocate(spdk_env_get_current_core(),
+					    spdk_iscsi_conn_check_shutdown_cb, NULL, NULL);
 		spdk_event_call(event);
+	}
+
+	return -1;
+}
+
+static void
+spdk_iscsi_conn_close_lun(struct spdk_iscsi_conn *conn, int lun_id)
+{
+	struct spdk_scsi_desc *desc;
+
+	desc = conn->open_lun_descs[lun_id];
+	if (desc != NULL) {
+		spdk_scsi_lun_free_io_channel(desc);
+		spdk_scsi_lun_close(desc);
+		conn->open_lun_descs[lun_id] = NULL;
 	}
 }
 
+static void
+spdk_iscsi_conn_close_luns(struct spdk_iscsi_conn *conn)
+{
+	int i;
+
+	for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; i++) {
+		spdk_iscsi_conn_close_lun(conn, i);
+	}
+}
+
+static void
+_iscsi_conn_remove_lun(void *arg1, void *arg2)
+{
+	struct spdk_iscsi_conn *conn = arg1;
+	struct spdk_scsi_lun *lun = arg2;
+	int lun_id = spdk_scsi_lun_get_id(lun);
+	struct spdk_iscsi_pdu *pdu, *tmp_pdu;
+	struct spdk_iscsi_task *iscsi_task, *tmp_iscsi_task;
+
+	/* If a connection is already in stating status, just return */
+	if (conn->state >= ISCSI_CONN_STATE_EXITING) {
+		return;
+	}
+
+	spdk_clear_all_transfer_task(conn, lun);
+	TAILQ_FOREACH_SAFE(pdu, &conn->write_pdu_list, tailq, tmp_pdu) {
+		if (pdu->task && (lun == pdu->task->scsi.lun)) {
+			TAILQ_REMOVE(&conn->write_pdu_list, pdu, tailq);
+			spdk_iscsi_conn_free_pdu(conn, pdu);
+		}
+	}
+
+	TAILQ_FOREACH_SAFE(pdu, &conn->snack_pdu_list, tailq, tmp_pdu) {
+		if (pdu->task && (lun == pdu->task->scsi.lun)) {
+			TAILQ_REMOVE(&conn->snack_pdu_list, pdu, tailq);
+			spdk_iscsi_task_put(pdu->task);
+			spdk_put_pdu(pdu);
+		}
+	}
+
+	TAILQ_FOREACH_SAFE(iscsi_task, &conn->queued_datain_tasks, link, tmp_iscsi_task) {
+		if ((!iscsi_task->is_queued) && (lun == iscsi_task->scsi.lun)) {
+			TAILQ_REMOVE(&conn->queued_datain_tasks, iscsi_task, link);
+			spdk_iscsi_task_put(iscsi_task);
+		}
+	}
+
+	spdk_iscsi_conn_close_lun(conn, lun_id);
+}
+
+static void
+spdk_iscsi_conn_remove_lun(struct spdk_scsi_lun *lun, void *remove_ctx)
+{
+	struct spdk_iscsi_conn *conn = remove_ctx;
+	struct spdk_event *event;
+
+	event = spdk_event_allocate(conn->lcore, _iscsi_conn_remove_lun,
+				    conn, lun);
+	spdk_event_call(event);
+}
+
+static void
+spdk_iscsi_conn_open_luns(struct spdk_iscsi_conn *conn)
+{
+	int i, rc;
+	struct spdk_scsi_lun *lun;
+	struct spdk_scsi_desc *desc;
+
+	for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; i++) {
+		lun = spdk_scsi_dev_get_lun(conn->dev, i);
+		if (lun == NULL) {
+			continue;
+		}
+
+		rc = spdk_scsi_lun_open(lun, spdk_iscsi_conn_remove_lun, conn, &desc);
+		if (rc != 0) {
+			goto error;
+		}
+
+		rc = spdk_scsi_lun_allocate_io_channel(desc);
+		if (rc != 0) {
+			spdk_scsi_lun_close(desc);
+			goto error;
+		}
+
+		conn->open_lun_descs[i] = desc;
+	}
+
+	return;
+
+error:
+	spdk_iscsi_conn_close_luns(conn);
+}
+
 /**
- *  This function will stop the poller for the specified connection.
+ *  This function will stop executing the specified connection.
  */
 static void
-spdk_iscsi_conn_stop_poller(struct spdk_iscsi_conn *conn)
+spdk_iscsi_conn_stop(struct spdk_iscsi_conn *conn)
 {
 	struct spdk_iscsi_tgt_node *target;
 
@@ -768,12 +747,13 @@ spdk_iscsi_conn_stop_poller(struct spdk_iscsi_conn *conn)
 		target->num_active_conns--;
 		pthread_mutex_unlock(&target->mutex);
 
-		assert(conn->dev != NULL);
-		spdk_scsi_dev_free_io_channels(conn->dev);
+		spdk_iscsi_conn_close_luns(conn);
 	}
-	__sync_fetch_and_sub(&g_num_connections[spdk_env_get_current_core()], 1);
-	spdk_net_framework_clear_socket_association(conn->sock);
-	spdk_poller_unregister(&conn->poller);
+
+	assert(conn->lcore == spdk_env_get_current_core());
+
+	__sync_fetch_and_sub(&g_num_connections[conn->lcore], 1);
+	spdk_iscsi_poll_group_remove_conn(conn);
 }
 
 void spdk_shutdown_iscsi_conns(void)
@@ -788,7 +768,13 @@ void spdk_shutdown_iscsi_conns(void)
 		if (conn == NULL) {
 			continue;
 		}
-		conn->state = ISCSI_CONN_STATE_EXITING;
+
+		/* Do not set conn->state if the connection has already started exiting.
+		  * This ensures we do not move a connection from EXITED state back to EXITING.
+		  */
+		if (conn->state < ISCSI_CONN_STATE_EXITING) {
+			conn->state = ISCSI_CONN_STATE_EXITING;
+		}
 	}
 
 	pthread_mutex_unlock(&g_conns_mutex);
@@ -847,7 +833,13 @@ spdk_iscsi_drop_conns(struct spdk_iscsi_conn *conn, const char *conn_match,
 			}
 
 			SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "CID=%u\n", xconn->cid);
-			xconn->state = ISCSI_CONN_STATE_EXITING;
+
+			/* Do not set xconn->state if the connection has already started exiting.
+			  * This ensures we do not move a connection from EXITED state back to EXITING.
+			  */
+			if (xconn->state < ISCSI_CONN_STATE_EXITING) {
+				xconn->state = ISCSI_CONN_STATE_EXITING;
+			}
 			num++;
 		}
 	}
@@ -886,25 +878,27 @@ spdk_iscsi_conn_read_data(struct spdk_iscsi_conn *conn, int bytes,
 	ret = spdk_sock_recv(conn->sock, buf, bytes);
 
 	if (ret > 0) {
-		spdk_trace_record(TRACE_READ_FROM_SOCKET_DONE, conn->id, ret, 0, 0);
+		spdk_trace_record(TRACE_ISCSI_READ_FROM_SOCKET_DONE, conn->id, ret, 0, 0);
+		return ret;
 	}
 
 	if (ret < 0) {
 		if (errno == EAGAIN || errno == EWOULDBLOCK) {
 			return 0;
-		} else {
-			SPDK_ERRLOG("spdk_sock_recv() failed (fd=%d), errno %d: %s\n",
-				    conn->sock, errno, spdk_strerror(errno));
 		}
-		return SPDK_ISCSI_CONNECTION_FATAL;
+
+		/* For connect reset issue, do not output error log */
+		if (errno == ECONNRESET) {
+			SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "spdk_sock_recv() failed, errno %d: %s\n",
+				      errno, spdk_strerror(errno));
+		} else {
+			SPDK_ERRLOG("spdk_sock_recv() failed, errno %d: %s\n",
+				    errno, spdk_strerror(errno));
+		}
 	}
 
 	/* connection closed */
-	if (ret == 0) {
-		return SPDK_ISCSI_CONNECTION_FATAL;
-	}
-
-	return ret;
+	return SPDK_ISCSI_CONNECTION_FATAL;
 }
 
 void
@@ -920,15 +914,14 @@ static void
 process_completed_read_subtask_list(struct spdk_iscsi_conn *conn,
 				    struct spdk_iscsi_task *primary)
 {
-	struct spdk_iscsi_task *tmp;
+	struct spdk_iscsi_task *subtask, *tmp;
 
-	while (!TAILQ_EMPTY(&primary->subtask_list)) {
-		tmp = TAILQ_FIRST(&primary->subtask_list);
-		if (tmp->scsi.offset == primary->bytes_completed) {
-			TAILQ_REMOVE(&primary->subtask_list, tmp, subtask_link);
-			primary->bytes_completed += tmp->scsi.length;
-			spdk_iscsi_task_response(conn, tmp);
-			spdk_iscsi_task_put(tmp);
+	TAILQ_FOREACH_SAFE(subtask, &primary->subtask_list, subtask_link, tmp) {
+		if (subtask->scsi.offset == primary->bytes_completed) {
+			TAILQ_REMOVE(&primary->subtask_list, subtask, subtask_link);
+			primary->bytes_completed += subtask->scsi.length;
+			spdk_iscsi_task_response(conn, subtask);
+			spdk_iscsi_task_put(subtask);
 		} else {
 			break;
 		}
@@ -941,14 +934,10 @@ process_read_task_completion(struct spdk_iscsi_conn *conn,
 			     struct spdk_iscsi_task *primary)
 {
 	struct spdk_iscsi_task *tmp;
-	bool flag = false;
 
 	if (task->scsi.status != SPDK_SCSI_STATUS_GOOD) {
 		TAILQ_FOREACH(tmp, &primary->subtask_list, subtask_link) {
-			memcpy(tmp->scsi.sense_data, task->scsi.sense_data,
-			       task->scsi.sense_data_len);
-			tmp->scsi.sense_data_len = task->scsi.sense_data_len;
-			tmp->scsi.status = task->scsi.status;
+			spdk_scsi_task_copy_status(&tmp->scsi, &task->scsi);
 		}
 	}
 
@@ -957,13 +946,11 @@ process_read_task_completion(struct spdk_iscsi_conn *conn,
 		TAILQ_FOREACH(tmp, &primary->subtask_list, subtask_link) {
 			if (task->scsi.offset < tmp->scsi.offset) {
 				TAILQ_INSERT_BEFORE(tmp, task, subtask_link);
-				flag = true;
-				break;
+				return;
 			}
 		}
-		if (!flag) {
-			TAILQ_INSERT_TAIL(&primary->subtask_list, task, subtask_link);
-		}
+
+		TAILQ_INSERT_TAIL(&primary->subtask_list, task, subtask_link);
 		return;
 	}
 
@@ -975,6 +962,8 @@ process_read_task_completion(struct spdk_iscsi_conn *conn,
 		spdk_iscsi_task_put(task);
 	}
 	process_completed_read_subtask_list(conn, primary);
+
+	spdk_iscsi_conn_handle_queued_datain_tasks(conn);
 }
 
 void
@@ -983,21 +972,23 @@ spdk_iscsi_task_cpl(struct spdk_scsi_task *scsi_task)
 	struct spdk_iscsi_task *primary;
 	struct spdk_iscsi_task *task = spdk_iscsi_task_from_scsi_task(scsi_task);
 	struct spdk_iscsi_conn *conn = task->conn;
+	struct spdk_iscsi_pdu *pdu = task->pdu;
 
 	spdk_trace_record(TRACE_ISCSI_TASK_DONE, conn->id, 0, (uintptr_t)task, 0);
 
+	task->is_queued = false;
 	primary = spdk_iscsi_task_get_primary(task);
 
 	if (spdk_iscsi_task_is_read(primary)) {
 		process_read_task_completion(conn, task, primary);
 	} else {
 		primary->bytes_completed += task->scsi.length;
-		if ((task != primary) &&
-		    (task->scsi.status != SPDK_SCSI_STATUS_GOOD)) {
-			memcpy(primary->scsi.sense_data, task->scsi.sense_data,
-			       task->scsi.sense_data_len);
-			primary->scsi.sense_data_len = task->scsi.sense_data_len;
-			primary->scsi.status = task->scsi.status;
+		if (task != primary) {
+			if (task->scsi.status == SPDK_SCSI_STATUS_GOOD) {
+				primary->scsi.data_transferred += task->scsi.data_transferred;
+			} else {
+				spdk_scsi_task_copy_status(&primary->scsi, &task->scsi);
+			}
 		}
 
 		if (primary->bytes_completed == primary->scsi.transfer_len) {
@@ -1017,6 +1008,9 @@ spdk_iscsi_task_cpl(struct spdk_scsi_task *scsi_task)
 			}
 		}
 		spdk_iscsi_task_put(task);
+	}
+	if (!task->parent) {
+		spdk_trace_record(TRACE_ISCSI_PDU_COMPLETED, 0, 0, (uintptr_t)pdu, 0);
 	}
 }
 
@@ -1050,10 +1044,20 @@ spdk_iscsi_get_pdu_length(struct spdk_iscsi_pdu *pdu, int header_digest,
 	return total;
 }
 
-static int
+void
 spdk_iscsi_conn_handle_nop(struct spdk_iscsi_conn *conn)
 {
 	uint64_t	tsc;
+
+	/**
+	  * This function will be executed by nop_poller of iSCSI polling group, so
+	  * we need to check the connection state first, then do the nop interval
+	  * expiration check work.
+	  */
+	if ((conn->state == ISCSI_CONN_STATE_EXITED) ||
+	    (conn->state == ISCSI_CONN_STATE_EXITING)) {
+		return;
+	}
 
 	/* Check for nop interval expiration */
 	tsc = spdk_get_ticks();
@@ -1061,14 +1065,13 @@ spdk_iscsi_conn_handle_nop(struct spdk_iscsi_conn *conn)
 		if ((tsc - conn->last_nopin) > (conn->timeout  * spdk_get_ticks_hz())) {
 			SPDK_ERRLOG("Timed out waiting for NOP-Out response from initiator\n");
 			SPDK_ERRLOG("  tsc=0x%lx, last_nopin=0x%lx\n", tsc, conn->last_nopin);
-			return -1;
+			SPDK_ERRLOG("  initiator=%s, target=%s\n", conn->initiator_name,
+				    conn->target_short_name);
+			conn->state = ISCSI_CONN_STATE_EXITING;
 		}
 	} else if (tsc - conn->last_nopin > conn->nopininterval) {
-		conn->last_nopin = tsc;
 		spdk_iscsi_send_nopin(conn);
 	}
-
-	return 0;
 }
 
 /**
@@ -1143,20 +1146,20 @@ spdk_iscsi_conn_flush_pdus_internal(struct spdk_iscsi_conn *conn)
 		}
 	}
 
-	spdk_trace_record(TRACE_FLUSH_WRITEBUF_START, conn->id, total_length, 0, iovec_cnt);
+	spdk_trace_record(TRACE_ISCSI_FLUSH_WRITEBUF_START, conn->id, total_length, 0, iovec_cnt);
 
 	bytes = spdk_sock_writev(conn->sock, iov, iovec_cnt);
 	if (bytes == -1) {
 		if (errno == EWOULDBLOCK || errno == EAGAIN) {
 			return 1;
 		} else {
-			SPDK_ERRLOG("spdk_sock_writev() failed (fd=%d), errno %d: %s\n",
-				    conn->sock, errno, spdk_strerror(errno));
+			SPDK_ERRLOG("spdk_sock_writev() failed, errno %d: %s\n",
+				    errno, spdk_strerror(errno));
 			return -1;
 		}
 	}
 
-	spdk_trace_record(TRACE_FLUSH_WRITEBUF_DONE, conn->id, bytes, 0, 0);
+	spdk_trace_record(TRACE_ISCSI_FLUSH_WRITEBUF_DONE, conn->id, bytes, 0, 0);
 
 	pdu = TAILQ_FIRST(&conn->write_pdu_list);
 
@@ -1219,12 +1222,18 @@ spdk_iscsi_conn_flush_pdus_internal(struct spdk_iscsi_conn *conn)
  * should be closed.
  */
 static int
-spdk_iscsi_conn_flush_pdus(struct spdk_iscsi_conn *conn)
+spdk_iscsi_conn_flush_pdus(void *_conn)
 {
+	struct spdk_iscsi_conn *conn = _conn;
 	int rc;
 
 	if (conn->state == ISCSI_CONN_STATE_RUNNING) {
 		rc = spdk_iscsi_conn_flush_pdus_internal(conn);
+		if (rc == 0 && conn->flush_poller != NULL) {
+			spdk_poller_unregister(&conn->flush_poller);
+		} else if (rc == 1 && conn->flush_poller == NULL) {
+			conn->flush_poller = spdk_poller_register(spdk_iscsi_conn_flush_pdus, conn, 50);
+		}
 	} else {
 		/*
 		 * If the connection state is not RUNNING, then
@@ -1237,13 +1246,23 @@ spdk_iscsi_conn_flush_pdus(struct spdk_iscsi_conn *conn)
 		} while (rc == 1);
 	}
 
-	return rc;
+	if (rc < 0 && conn->state < ISCSI_CONN_STATE_EXITING) {
+		/*
+		 * If the poller has already started destruction of the connection,
+		 *  i.e. the socket read failed, then the connection state may already
+		 *  be EXITED.  We don't want to set it back to EXITING in that case.
+		 */
+		conn->state = ISCSI_CONN_STATE_EXITING;
+	}
+
+	return -1;
 }
 
 void
 spdk_iscsi_conn_write_pdu(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu)
 {
 	TAILQ_INSERT_TAIL(&conn->write_pdu_list, pdu, tailq);
+	spdk_iscsi_conn_flush_pdus(conn);
 }
 
 #define GET_PDU_LOOP_COUNT	16
@@ -1277,29 +1296,27 @@ spdk_iscsi_conn_handle_incoming_pdus(struct spdk_iscsi_conn *conn)
 				    conn->initiator_port != NULL ? spdk_scsi_port_get_name(conn->initiator_port) : "NULL");
 			return rc;
 		}
+
+		spdk_trace_record(TRACE_ISCSI_TASK_EXECUTED, 0, 0, (uintptr_t)pdu, 0);
+		if (conn->is_stopped) {
+			break;
+		}
 	}
 
 	return i;
 }
 
-static int
-spdk_iscsi_conn_execute(struct spdk_iscsi_conn *conn)
+static void
+spdk_iscsi_conn_sock_cb(void *arg, struct spdk_sock_group *group, struct spdk_sock *sock)
 {
-	int				rc = 0;
-	bool				conn_active = false;
+	struct spdk_iscsi_conn *conn = arg;
+	int rc;
 
-	if (conn->state == ISCSI_CONN_STATE_EXITED) {
-		return -1;
-	}
+	assert(conn != NULL);
 
-	if (conn->state == ISCSI_CONN_STATE_EXITING) {
-		goto conn_exit;
-	}
-	/* Check for nop interval expiration */
-	rc = spdk_iscsi_conn_handle_nop(conn);
-	if (rc < 0) {
-		conn->state = ISCSI_CONN_STATE_EXITING;
-		goto conn_exit;
+	if ((conn->state == ISCSI_CONN_STATE_EXITED) ||
+	    (conn->state == ISCSI_CONN_STATE_EXITING)) {
+		return;
 	}
 
 	/* Handle incoming PDUs */
@@ -1307,29 +1324,7 @@ spdk_iscsi_conn_execute(struct spdk_iscsi_conn *conn)
 	if (rc < 0) {
 		conn->state = ISCSI_CONN_STATE_EXITING;
 		spdk_iscsi_conn_flush_pdus(conn);
-		goto conn_exit;
-	} else if (rc > 0) {
-		conn_active = true;
 	}
-
-	if (spdk_iscsi_conn_flush_pdus(conn) < 0) {
-		conn->state = ISCSI_CONN_STATE_EXITING;
-		goto conn_exit;
-	}
-
-	spdk_iscsi_conn_handle_queued_datain_tasks(conn);
-
-	if (conn_active) {
-		return 1;
-	}
-
-conn_exit:
-	if (conn->state == ISCSI_CONN_STATE_EXITING) {
-		spdk_iscsi_conn_destruct(conn);
-		return -1;
-	}
-
-	return 0;
 }
 
 static void
@@ -1338,74 +1333,54 @@ spdk_iscsi_conn_full_feature_migrate(void *arg1, void *arg2)
 	struct spdk_iscsi_conn *conn = arg1;
 
 	if (conn->sess->session_type == SESSION_TYPE_NORMAL) {
-		assert(conn->dev != NULL);
-		spdk_scsi_dev_allocate_io_channels(conn->dev);
+		spdk_iscsi_conn_open_luns(conn);
 	}
 
 	/* The poller has been unregistered, so now we can re-register it on the new core. */
 	conn->lcore = spdk_env_get_current_core();
-	conn->poller = spdk_poller_register(spdk_iscsi_conn_full_feature_do_work, conn,
-					    0);
+	spdk_iscsi_poll_group_add_conn(conn);
 }
 
 void
-spdk_iscsi_conn_login_do_work(void *arg)
+spdk_iscsi_conn_migration(struct spdk_iscsi_conn *conn)
 {
-	struct spdk_iscsi_conn	*conn = arg;
 	int				lcore;
-	int				rc;
 	struct spdk_event		*event;
+	struct spdk_iscsi_tgt_node *target;
 
-	/* General connection processing */
-	rc = spdk_iscsi_conn_execute(conn);
-	if (rc < 0) {
-		return;
-	}
-
-	/* Check if this connection transitioned to full feature phase. If it
-	 * did, migrate it to a dedicated reactor for the target node.
-	 */
-	if (conn->login_phase == ISCSI_FULL_FEATURE_PHASE) {
-		struct spdk_iscsi_tgt_node *target;
-
-		lcore = spdk_iscsi_conn_allocate_reactor(conn->portal->cpumask);
-		if (conn->sess->session_type == SESSION_TYPE_NORMAL) {
-			target = conn->sess->target;
-			pthread_mutex_lock(&target->mutex);
-			target->num_active_conns++;
-			if (target->num_active_conns == 1) {
-				/**
-				 * This is the only active connection for this target node.
-				 *  Save the lcore in the target node so it can be used for
-				 *  any other connections to this target node.
-				 */
-				target->lcore = lcore;
-			} else {
-				/**
-				 * There are other active connections for this target node.
-				 *  Ignore the lcore specified by the allocator and use the
-				 *  the target node's lcore to ensure this connection runs on
-				 *  the same lcore as other connections for this target node.
-				 */
-				lcore = target->lcore;
-			}
-			pthread_mutex_unlock(&target->mutex);
+	lcore = spdk_iscsi_conn_allocate_reactor(conn->portal->cpumask);
+	if (conn->sess->session_type == SESSION_TYPE_NORMAL) {
+		target = conn->sess->target;
+		pthread_mutex_lock(&target->mutex);
+		target->num_active_conns++;
+		if (target->num_active_conns == 1) {
+			/**
+			 * This is the only active connection for this target node.
+			 *  Save the lcore in the target node so it can be used for
+			 *  any other connections to this target node.
+			 */
+			target->lcore = lcore;
+		} else {
+			/**
+			 * There are other active connections for this target node.
+			 *  Ignore the lcore specified by the allocator and use the
+			 *  the target node's lcore to ensure this connection runs on
+			 *  the same lcore as other connections for this target node.
+			 */
+			lcore = target->lcore;
 		}
-
-		spdk_iscsi_conn_stop_poller(conn);
-
-		__sync_fetch_and_add(&g_num_connections[lcore], 1);
-		event = spdk_event_allocate(lcore, spdk_iscsi_conn_full_feature_migrate, conn, NULL);
-		spdk_event_call(event);
+		pthread_mutex_unlock(&target->mutex);
 	}
-}
 
-void
-spdk_iscsi_conn_full_feature_do_work(void *arg)
-{
-	struct spdk_iscsi_conn	*conn = arg;
+	spdk_iscsi_poll_group_remove_conn_sock(conn);
+	spdk_poller_unregister(&conn->flush_poller);
+	spdk_iscsi_conn_stop(conn);
 
-	spdk_iscsi_conn_execute(conn);
+	__sync_fetch_and_add(&g_num_connections[lcore], 1);
+	conn->last_nopin = spdk_get_ticks();
+	event = spdk_event_allocate(lcore, spdk_iscsi_conn_full_feature_migrate,
+				    conn, NULL);
+	spdk_event_call(event);
 }
 
 void
@@ -1454,12 +1429,14 @@ spdk_iscsi_conn_allocate_reactor(const struct spdk_cpuset *cpumask)
 	return selected_core;
 }
 
-static void
+static int
 logout_timeout(void *arg)
 {
 	struct spdk_iscsi_conn *conn = arg;
 
 	spdk_iscsi_conn_destruct(conn);
+
+	return -1;
 }
 
 void
@@ -1473,20 +1450,21 @@ SPDK_TRACE_REGISTER_FN(iscsi_conn_trace)
 {
 	spdk_trace_register_owner(OWNER_ISCSI_CONN, 'c');
 	spdk_trace_register_object(OBJECT_ISCSI_PDU, 'p');
-	spdk_trace_register_description("READ FROM SOCKET DONE", "", TRACE_READ_FROM_SOCKET_DONE,
-					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, 0, "");
-	spdk_trace_register_description("FLUSH WRITEBUF START", "", TRACE_FLUSH_WRITEBUF_START,
-					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, 0, "iovec: ");
-	spdk_trace_register_description("FLUSH WRITEBUF DONE", "", TRACE_FLUSH_WRITEBUF_DONE,
-					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, 0, "");
-	spdk_trace_register_description("READ PDU", "", TRACE_READ_PDU,
-					OWNER_ISCSI_CONN, OBJECT_ISCSI_PDU, 1, 0, 0, "opc:   ");
-	spdk_trace_register_description("ISCSI TASK DONE", "", TRACE_ISCSI_TASK_DONE,
-					OWNER_ISCSI_CONN, OBJECT_SCSI_TASK, 0, 0, 0, "");
-	spdk_trace_register_description("ISCSI TASK QUEUE", "", TRACE_ISCSI_TASK_QUEUE,
-					OWNER_ISCSI_CONN, OBJECT_SCSI_TASK, 1, 1, 0, "pdu:   ");
-	spdk_trace_register_description("ISCSI CONN ACTIVE", "", TRACE_ISCSI_CONN_ACTIVE,
-					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, 0, "");
-	spdk_trace_register_description("ISCSI CONN IDLE", "", TRACE_ISCSI_CONN_IDLE,
-					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, 0, "");
+	spdk_trace_register_description("ISCSI_READ_FROM_SOCKET_DONE", "",
+					TRACE_ISCSI_READ_FROM_SOCKET_DONE,
+					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, "");
+	spdk_trace_register_description("ISCSI_FLUSH_WRITEBUF_START", "", TRACE_ISCSI_FLUSH_WRITEBUF_START,
+					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, "iovec: ");
+	spdk_trace_register_description("ISCSI_FLUSH_WRITEBUF_DONE", "", TRACE_ISCSI_FLUSH_WRITEBUF_DONE,
+					OWNER_ISCSI_CONN, OBJECT_NONE, 0, 0, "");
+	spdk_trace_register_description("ISCSI_READ_PDU", "", TRACE_ISCSI_READ_PDU,
+					OWNER_ISCSI_CONN, OBJECT_ISCSI_PDU, 1, 0, "opc:   ");
+	spdk_trace_register_description("ISCSI_TASK_DONE", "", TRACE_ISCSI_TASK_DONE,
+					OWNER_ISCSI_CONN, OBJECT_SCSI_TASK, 0, 0, "");
+	spdk_trace_register_description("ISCSI_TASK_QUEUE", "", TRACE_ISCSI_TASK_QUEUE,
+					OWNER_ISCSI_CONN, OBJECT_SCSI_TASK, 1, 1, "pdu:   ");
+	spdk_trace_register_description("ISCSI_TASK_EXECUTED", "", TRACE_ISCSI_TASK_EXECUTED,
+					OWNER_ISCSI_CONN, OBJECT_ISCSI_PDU, 0, 0, "");
+	spdk_trace_register_description("ISCSI_PDU_COMPLETED", "", TRACE_ISCSI_PDU_COMPLETED,
+					OWNER_ISCSI_CONN, OBJECT_ISCSI_PDU, 0, 0, "");
 }

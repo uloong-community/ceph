@@ -88,15 +88,15 @@ spdk_rpc_start_nbd_disk(struct spdk_jsonrpc_request *request,
 		goto invalid;
 	}
 
-	free_rpc_start_nbd_disk(&req);
-
 	w = spdk_jsonrpc_begin_result(request);
 	if (w == NULL) {
+		free_rpc_start_nbd_disk(&req);
 		return;
 	}
 
-	spdk_json_write_bool(w, true);
+	spdk_json_write_string(w, req.nbd_device);
 	spdk_jsonrpc_end_result(request, w);
+	free_rpc_start_nbd_disk(&req);
 	return;
 
 invalid:
@@ -104,7 +104,7 @@ invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
 }
 
-SPDK_RPC_REGISTER("start_nbd_disk", spdk_rpc_start_nbd_disk)
+SPDK_RPC_REGISTER("start_nbd_disk", spdk_rpc_start_nbd_disk, SPDK_RPC_RUNTIME)
 
 struct rpc_stop_nbd_disk {
 	char *nbd_device;
@@ -217,7 +217,7 @@ out:
 	free_rpc_stop_nbd_disk(&req);
 }
 
-SPDK_RPC_REGISTER("stop_nbd_disk", spdk_rpc_stop_nbd_disk)
+SPDK_RPC_REGISTER("stop_nbd_disk", spdk_rpc_stop_nbd_disk, SPDK_RPC_RUNTIME)
 
 static void
 spdk_rpc_dump_nbd_info(struct spdk_json_write_ctx *w,
@@ -245,7 +245,7 @@ free_rpc_get_nbd_disks(struct rpc_get_nbd_disks *r)
 }
 
 static const struct spdk_json_object_decoder rpc_get_nbd_disks_decoders[] = {
-	{"nbd_device", offsetof(struct rpc_get_nbd_disks, nbd_device), spdk_json_decode_string},
+	{"nbd_device", offsetof(struct rpc_get_nbd_disks, nbd_device), spdk_json_decode_string, true},
 };
 
 static void
@@ -262,12 +262,9 @@ spdk_rpc_get_nbd_disks(struct spdk_jsonrpc_request *request,
 					    &req)) {
 			SPDK_ERRLOG("spdk_json_decode_object failed\n");
 			goto invalid;
-		} else {
-			if (req.nbd_device == NULL) {
-				SPDK_ERRLOG("missing nbd_device param\n");
-				goto invalid;
-			}
+		}
 
+		if (req.nbd_device) {
 			nbd = spdk_nbd_disk_find_by_nbd_path(req.nbd_device);
 			if (nbd == NULL) {
 				SPDK_ERRLOG("nbd device '%s' does not exist\n", req.nbd_device);
@@ -304,4 +301,4 @@ invalid:
 
 	free_rpc_get_nbd_disks(&req);
 }
-SPDK_RPC_REGISTER("get_nbd_disks", spdk_rpc_get_nbd_disks)
+SPDK_RPC_REGISTER("get_nbd_disks", spdk_rpc_get_nbd_disks, SPDK_RPC_RUNTIME)

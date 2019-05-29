@@ -10,6 +10,13 @@ Files-Excluded:
  qa/workunits/erasure-code/jquery.flot.js
  */jquery.js
  src/civetweb/src/third_party/duktape*
+ src/civetweb/examples/_obsolete/websocket_client/ssl/server.key.orig
+ src/civetweb/resources/cert/client.key.orig
+ src/civetweb/resources/cert/server.key.orig
+ src/civetweb/resources/cert/server_bkup.key.orig
+ src/erasure-code/jerasure/jerasure/Examples/makefile.orig
+ src/erasure-code/jerasure/jerasure/include/config.h.in~
+ src/erasure-code/jerasure/jerasure/makefile.orig
 
 Files: *
 Copyright: 2004-2014 Sage Weil <sage@newdream.net>

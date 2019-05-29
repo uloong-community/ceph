@@ -38,7 +38,7 @@
 #include "blobfs_internal.h"
 
 #include "spdk/queue.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 #include "spdk/assert.h"
 #include "spdk/env.h"
 #include "spdk/util.h"
@@ -50,23 +50,15 @@
 #define BLOBFS_TRACE_RW(file, str, args...) \
 	SPDK_DEBUGLOG(SPDK_LOG_BLOBFS_RW, "file=%s " str, file->name, ##args)
 
-#define BLOBFS_CACHE_SIZE (4ULL * 1024 * 1024 * 1024)
-#define SPDK_BLOBFS_OPTS_CLUSTER_SZ (1024 * 1024)
+#define BLOBFS_DEFAULT_CACHE_SIZE (4ULL * 1024 * 1024 * 1024)
+#define SPDK_BLOBFS_DEFAULT_OPTS_CLUSTER_SZ (1024 * 1024)
 
-static uint64_t g_fs_cache_size = BLOBFS_CACHE_SIZE;
+static uint64_t g_fs_cache_size = BLOBFS_DEFAULT_CACHE_SIZE;
 static struct spdk_mempool *g_cache_pool;
 static TAILQ_HEAD(, spdk_file) g_caches;
 static int g_fs_count = 0;
 static pthread_mutex_t g_cache_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_spinlock_t g_caches_lock;
-
-static void
-__sem_post(void *arg, int bserrno)
-{
-	sem_t *sem = arg;
-
-	sem_post(sem);
-}
 
 void
 spdk_cache_buffer_free(struct cache_buffer *cache_buffer)
@@ -157,8 +149,8 @@ struct spdk_fs_cb_args {
 			int		is_read;
 			off_t		offset;
 			size_t		length;
-			uint64_t	start_page;
-			uint64_t	num_pages;
+			uint64_t	start_lba;
+			uint64_t	num_lba;
 			uint32_t	blocklen;
 		} rw;
 		struct {
@@ -188,7 +180,8 @@ struct spdk_fs_cb_args {
 			TAILQ_ENTRY(spdk_fs_request)	tailq;
 		} open;
 		struct {
-			const char	*name;
+			const char		*name;
+			struct spdk_blob	*blob;
 		} create;
 		struct {
 			const char	*name;
@@ -204,7 +197,7 @@ static void cache_free_buffers(struct spdk_file *file);
 void
 spdk_fs_opts_init(struct spdk_blobfs_opts *opts)
 {
-	opts->cluster_sz = SPDK_BLOBFS_OPTS_CLUSTER_SZ;
+	opts->cluster_sz = SPDK_BLOBFS_DEFAULT_OPTS_CLUSTER_SZ;
 }
 
 static void
@@ -217,6 +210,11 @@ __initialize_cache(void)
 					   CACHE_BUFFER_SIZE,
 					   SPDK_MEMPOOL_DEFAULT_CACHE_SIZE,
 					   SPDK_ENV_SOCKET_ID_ANY);
+	if (!g_cache_pool) {
+		SPDK_ERRLOG("Create mempool failed, you may "
+			    "increase the memory and try again\n");
+		assert(false);
+	}
 	TAILQ_INIT(&g_caches);
 	pthread_spin_init(&g_caches_lock, 0);
 }
@@ -442,21 +440,30 @@ fs_alloc(struct spdk_bs_dev *dev, fs_send_request_fn send_request_fn)
 
 	fs->md_target.max_ops = 512;
 	spdk_io_device_register(&fs->md_target, _spdk_fs_md_channel_create, _spdk_fs_channel_destroy,
-				sizeof(struct spdk_fs_channel));
+				sizeof(struct spdk_fs_channel), "blobfs_md");
 	fs->md_target.md_io_channel = spdk_get_io_channel(&fs->md_target);
 	fs->md_target.md_fs_channel = spdk_io_channel_get_ctx(fs->md_target.md_io_channel);
 
 	fs->sync_target.max_ops = 512;
 	spdk_io_device_register(&fs->sync_target, _spdk_fs_sync_channel_create, _spdk_fs_channel_destroy,
-				sizeof(struct spdk_fs_channel));
+				sizeof(struct spdk_fs_channel), "blobfs_sync");
 	fs->sync_target.sync_io_channel = spdk_get_io_channel(&fs->sync_target);
 	fs->sync_target.sync_fs_channel = spdk_io_channel_get_ctx(fs->sync_target.sync_io_channel);
 
 	fs->io_target.max_ops = 512;
 	spdk_io_device_register(&fs->io_target, _spdk_fs_io_channel_create, _spdk_fs_channel_destroy,
-				sizeof(struct spdk_fs_channel));
+				sizeof(struct spdk_fs_channel), "blobfs_io");
 
 	return fs;
+}
+
+static void
+__wake_caller(void *arg, int fserrno)
+{
+	struct spdk_fs_cb_args *args = arg;
+
+	args->rc = fserrno;
+	sem_post(args->sem);
 }
 
 void
@@ -495,7 +502,7 @@ spdk_fs_init(struct spdk_bs_dev *dev, struct spdk_blobfs_opts *opt,
 	args->fs = fs;
 
 	spdk_bs_opts_init(&opts);
-	strncpy(opts.bstype.bstype, "BLOBFS", SPDK_BLOBSTORE_TYPE_LENGTH);
+	snprintf(opts.bstype.bstype, sizeof(opts.bstype.bstype), "BLOBFS");
 	if (opt) {
 		opts.cluster_sz = opt->cluster_sz;
 	}
@@ -527,7 +534,7 @@ file_alloc(struct spdk_filesystem *fs)
 	return file;
 }
 
-static void iter_delete_cb(void *ctx, int bserrno);
+static void fs_load_done(void *ctx, int bserrno);
 
 static int
 _handle_deleted_files(struct spdk_fs_request *req)
@@ -540,7 +547,7 @@ _handle_deleted_files(struct spdk_fs_request *req)
 
 		deleted_file = TAILQ_FIRST(&args->op.fs_load.deleted_files);
 		TAILQ_REMOVE(&args->op.fs_load.deleted_files, deleted_file, tailq);
-		spdk_bs_delete_blob(fs->bs, deleted_file->id, iter_delete_cb, req);
+		spdk_bs_delete_blob(fs->bs, deleted_file->id, fs_load_done, req);
 		free(deleted_file);
 		return 0;
 	}
@@ -549,13 +556,21 @@ _handle_deleted_files(struct spdk_fs_request *req)
 }
 
 static void
-iter_delete_cb(void *ctx, int bserrno)
+fs_load_done(void *ctx, int bserrno)
 {
 	struct spdk_fs_request *req = ctx;
 	struct spdk_fs_cb_args *args = &req->args;
 	struct spdk_filesystem *fs = args->fs;
 
+	/* The filesystem has been loaded.  Now check if there are any files that
+	 *  were marked for deletion before last unload.  Do not complete the
+	 *  fs_load callback until all of them have been deleted on disk.
+	 */
 	if (_handle_deleted_files(req) == 0) {
+		/* We found a file that's been marked for deleting but not actually
+		 *  deleted yet.  This function will get called again once the delete
+		 *  operation is completed.
+		 */
 		return;
 	}
 
@@ -575,15 +590,7 @@ iter_cb(void *ctx, struct spdk_blob *blob, int rc)
 	uint32_t *is_deleted;
 	size_t value_len;
 
-	if (rc == -ENOENT) {
-		/* Finished iterating */
-		if (_handle_deleted_files(req) == 0) {
-			return;
-		}
-		args->fn.fs_op_with_handle(args->arg, fs, 0);
-		free_fs_request(req);
-		return;
-	} else if (rc < 0) {
+	if (rc < 0) {
 		args->fn.fs_op_with_handle(args->arg, fs, rc);
 		free_fs_request(req);
 		return;
@@ -635,8 +642,6 @@ iter_cb(void *ctx, struct spdk_blob *blob, int rc)
 		deleted_file->id = spdk_blob_get_id(blob);
 		TAILQ_INSERT_TAIL(&args->op.fs_load.deleted_files, deleted_file, tailq);
 	}
-
-	spdk_bs_iter_next(fs->bs, blob, iter_cb, req);
 }
 
 static void
@@ -671,7 +676,25 @@ load_cb(void *ctx, struct spdk_blob_store *bs, int bserrno)
 	}
 
 	common_fs_bs_init(fs, bs);
-	spdk_bs_iter_first(fs->bs, iter_cb, req);
+	fs_load_done(req, 0);
+}
+
+static void
+spdk_fs_io_device_unregister(struct spdk_filesystem *fs)
+{
+	assert(fs != NULL);
+	spdk_io_device_unregister(&fs->md_target, NULL);
+	spdk_io_device_unregister(&fs->sync_target, NULL);
+	spdk_io_device_unregister(&fs->io_target, NULL);
+	free(fs);
+}
+
+static void
+spdk_fs_free_io_channels(struct spdk_filesystem *fs)
+{
+	assert(fs != NULL);
+	spdk_fs_free_io_channel(fs->md_target.md_io_channel);
+	spdk_fs_free_io_channel(fs->sync_target.sync_io_channel);
 }
 
 void
@@ -681,6 +704,7 @@ spdk_fs_load(struct spdk_bs_dev *dev, fs_send_request_fn send_request_fn,
 	struct spdk_filesystem *fs;
 	struct spdk_fs_cb_args *args;
 	struct spdk_fs_request *req;
+	struct spdk_bs_opts	bs_opts;
 
 	fs = fs_alloc(dev, send_request_fn);
 	if (fs == NULL) {
@@ -692,12 +716,8 @@ spdk_fs_load(struct spdk_bs_dev *dev, fs_send_request_fn send_request_fn,
 
 	req = alloc_fs_request(fs->md_target.md_fs_channel);
 	if (req == NULL) {
-		spdk_put_io_channel(fs->md_target.md_io_channel);
-		spdk_io_device_unregister(&fs->md_target, NULL);
-		spdk_put_io_channel(fs->sync_target.sync_io_channel);
-		spdk_io_device_unregister(&fs->sync_target, NULL);
-		spdk_io_device_unregister(&fs->io_target, NULL);
-		free(fs);
+		spdk_fs_free_io_channels(fs);
+		spdk_fs_io_device_unregister(fs);
 		cb_fn(cb_arg, NULL, -ENOMEM);
 		return;
 	}
@@ -707,7 +727,10 @@ spdk_fs_load(struct spdk_bs_dev *dev, fs_send_request_fn send_request_fn,
 	args->arg = cb_arg;
 	args->fs = fs;
 	TAILQ_INIT(&args->op.fs_load.deleted_files);
-	spdk_bs_load(dev, NULL, load_cb, req);
+	spdk_bs_opts_init(&bs_opts);
+	bs_opts.iter_cb_fn = iter_cb;
+	bs_opts.iter_cb_arg = req;
+	spdk_bs_load(dev, &bs_opts, load_cb, req);
 }
 
 static void
@@ -716,6 +739,15 @@ unload_cb(void *ctx, int bserrno)
 	struct spdk_fs_request *req = ctx;
 	struct spdk_fs_cb_args *args = &req->args;
 	struct spdk_filesystem *fs = args->fs;
+	struct spdk_file *file, *tmp;
+
+	TAILQ_FOREACH_SAFE(file, &fs->files, tailq, tmp) {
+		TAILQ_REMOVE(&fs->files, file, tailq);
+		cache_free_buffers(file);
+		free(file->name);
+		free(file->tree);
+		free(file);
+	}
 
 	pthread_mutex_lock(&g_cache_init_lock);
 	g_fs_count--;
@@ -727,11 +759,7 @@ unload_cb(void *ctx, int bserrno)
 	args->fn.fs_op(args->arg, bserrno);
 	free(req);
 
-	spdk_io_device_unregister(&fs->io_target, NULL);
-	spdk_io_device_unregister(&fs->sync_target, NULL);
-	spdk_io_device_unregister(&fs->md_target, NULL);
-
-	free(fs);
+	spdk_fs_io_device_unregister(fs);
 }
 
 void
@@ -755,8 +783,7 @@ spdk_fs_unload(struct spdk_filesystem *fs, spdk_fs_op_complete cb_fn, void *cb_a
 	args->arg = cb_arg;
 	args->fs = fs;
 
-	spdk_fs_free_io_channel(fs->md_target.md_io_channel);
-	spdk_fs_free_io_channel(fs->sync_target.sync_io_channel);
+	spdk_fs_free_io_channels(fs);
 	spdk_bs_unload(fs->bs, unload_cb, req);
 }
 
@@ -829,7 +856,9 @@ spdk_fs_file_stat(struct spdk_filesystem *fs, struct spdk_io_channel *_channel,
 	int rc;
 
 	req = alloc_fs_request(channel);
-	assert(req != NULL);
+	if (req == NULL) {
+		return -ENOMEM;
+	}
 
 	req->args.fs = fs;
 	req->args.op.stat.name = name;
@@ -848,11 +877,34 @@ spdk_fs_file_stat(struct spdk_filesystem *fs, struct spdk_io_channel *_channel,
 static void
 fs_create_blob_close_cb(void *ctx, int bserrno)
 {
+	int rc;
 	struct spdk_fs_request *req = ctx;
 	struct spdk_fs_cb_args *args = &req->args;
 
-	args->fn.file_op(args->arg, bserrno);
+	rc = args->rc ? args->rc : bserrno;
+	args->fn.file_op(args->arg, rc);
 	free_fs_request(req);
+}
+
+static void
+fs_create_blob_resize_cb(void *ctx, int bserrno)
+{
+	struct spdk_fs_request *req = ctx;
+	struct spdk_fs_cb_args *args = &req->args;
+	struct spdk_file *f = args->file;
+	struct spdk_blob *blob = args->op.create.blob;
+	uint64_t length = 0;
+
+	args->rc = bserrno;
+	if (bserrno) {
+		spdk_blob_close(blob, fs_create_blob_close_cb, args);
+		return;
+	}
+
+	spdk_blob_set_xattr(blob, "name", f->name, strlen(f->name) + 1);
+	spdk_blob_set_xattr(blob, "length", &length, sizeof(length));
+
+	spdk_blob_close(blob, fs_create_blob_close_cb, args);
 }
 
 static void
@@ -860,14 +912,15 @@ fs_create_blob_open_cb(void *ctx, struct spdk_blob *blob, int bserrno)
 {
 	struct spdk_fs_request *req = ctx;
 	struct spdk_fs_cb_args *args = &req->args;
-	struct spdk_file *f = args->file;
-	uint64_t length = 0;
 
-	spdk_blob_resize(blob, 1);
-	spdk_blob_set_xattr(blob, "name", f->name, strlen(f->name) + 1);
-	spdk_blob_set_xattr(blob, "length", &length, sizeof(length));
+	if (bserrno) {
+		args->fn.file_op(args->arg, bserrno);
+		free_fs_request(req);
+		return;
+	}
 
-	spdk_blob_close(blob, fs_create_blob_close_cb, args);
+	args->op.create.blob = blob;
+	spdk_blob_resize(blob, 1, fs_create_blob_resize_cb, req);
 }
 
 static void
@@ -876,6 +929,12 @@ fs_create_blob_create_cb(void *ctx, spdk_blob_id blobid, int bserrno)
 	struct spdk_fs_request *req = ctx;
 	struct spdk_fs_cb_args *args = &req->args;
 	struct spdk_file *f = args->file;
+
+	if (bserrno) {
+		args->fn.file_op(args->arg, bserrno);
+		free_fs_request(req);
+		return;
+	}
 
 	f->blobid = blobid;
 	spdk_bs_open_blob(f->fs->bs, blobid, fs_create_blob_open_cb, req);
@@ -953,7 +1012,9 @@ spdk_fs_create_file(struct spdk_filesystem *fs, struct spdk_io_channel *_channel
 	SPDK_DEBUGLOG(SPDK_LOG_BLOBFS, "file=%s\n", name);
 
 	req = alloc_fs_request(channel);
-	assert(req != NULL);
+	if (req == NULL) {
+		return -ENOMEM;
+	}
 
 	args = &req->args;
 	args->fs = fs;
@@ -1070,8 +1131,7 @@ __fs_open_file_done(void *arg, struct spdk_file *file, int bserrno)
 	struct spdk_fs_cb_args *args = &req->args;
 
 	args->file = file;
-	args->rc = bserrno;
-	sem_post(args->sem);
+	__wake_caller(args, bserrno);
 	SPDK_DEBUGLOG(SPDK_LOG_BLOBFS, "file=%s\n", args->op.open.name);
 }
 
@@ -1098,7 +1158,9 @@ spdk_fs_open_file(struct spdk_filesystem *fs, struct spdk_io_channel *_channel,
 	SPDK_DEBUGLOG(SPDK_LOG_BLOBFS, "file=%s\n", name);
 
 	req = alloc_fs_request(channel);
-	assert(req != NULL);
+	if (req == NULL) {
+		return -ENOMEM;
+	}
 
 	args = &req->args;
 	args->fs = fs;
@@ -1211,8 +1273,7 @@ __fs_rename_file_done(void *arg, int fserrno)
 	struct spdk_fs_request *req = arg;
 	struct spdk_fs_cb_args *args = &req->args;
 
-	args->rc = fserrno;
-	sem_post(args->sem);
+	__wake_caller(args, fserrno);
 }
 
 static void
@@ -1235,7 +1296,9 @@ spdk_fs_rename_file(struct spdk_filesystem *fs, struct spdk_io_channel *_channel
 	int rc;
 
 	req = alloc_fs_request(channel);
-	assert(req != NULL);
+	if (req == NULL) {
+		return -ENOMEM;
+	}
 
 	args = &req->args;
 
@@ -1319,8 +1382,7 @@ __fs_delete_file_done(void *arg, int fserrno)
 	struct spdk_fs_request *req = arg;
 	struct spdk_fs_cb_args *args = &req->args;
 
-	args->rc = fserrno;
-	sem_post(args->sem);
+	__wake_caller(args, fserrno);
 }
 
 static void
@@ -1342,7 +1404,9 @@ spdk_fs_delete_file(struct spdk_filesystem *fs, struct spdk_io_channel *_channel
 	int rc;
 
 	req = alloc_fs_request(channel);
-	assert(req != NULL);
+	if (req == NULL) {
+		return -ENOMEM;
+	}
 
 	args = &req->args;
 	args->fs = fs;
@@ -1402,6 +1466,30 @@ fs_truncate_complete_cb(void *ctx, int bserrno)
 	free_fs_request(req);
 }
 
+static void
+fs_truncate_resize_cb(void *ctx, int bserrno)
+{
+	struct spdk_fs_request *req = ctx;
+	struct spdk_fs_cb_args *args = &req->args;
+	struct spdk_file *file = args->file;
+	uint64_t *length = &args->op.truncate.length;
+
+	if (bserrno) {
+		args->fn.file_op(args->arg, bserrno);
+		free_fs_request(req);
+		return;
+	}
+
+	spdk_blob_set_xattr(file->blob, "length", length, sizeof(*length));
+
+	file->length = *length;
+	if (file->append_pos > file->length) {
+		file->append_pos = file->length;
+	}
+
+	spdk_blob_sync_md(file->blob, fs_truncate_complete_cb, args);
+}
+
 static uint64_t
 __bytes_to_clusters(uint64_t length, uint64_t cluster_sz)
 {
@@ -1433,19 +1521,12 @@ spdk_file_truncate_async(struct spdk_file *file, uint64_t length,
 	args->fn.file_op = cb_fn;
 	args->arg = cb_arg;
 	args->file = file;
+	args->op.truncate.length = length;
 	fs = file->fs;
 
 	num_clusters = __bytes_to_clusters(length, fs->bs_opts.cluster_sz);
 
-	spdk_blob_resize(file->blob, num_clusters);
-	spdk_blob_set_xattr(file->blob, "length", &length, sizeof(length));
-
-	file->length = length;
-	if (file->append_pos > file->length) {
-		file->append_pos = file->length;
-	}
-
-	spdk_blob_sync_md(file->blob, fs_truncate_complete_cb, args);
+	spdk_blob_resize(file->blob, num_clusters, fs_truncate_resize_cb, req);
 }
 
 static void
@@ -1455,30 +1536,36 @@ __truncate(void *arg)
 	struct spdk_fs_cb_args *args = &req->args;
 
 	spdk_file_truncate_async(args->file, args->op.truncate.length,
-				 args->fn.file_op, args->arg);
+				 args->fn.file_op, args);
 }
 
-void
+int
 spdk_file_truncate(struct spdk_file *file, struct spdk_io_channel *_channel,
 		   uint64_t length)
 {
 	struct spdk_fs_channel *channel = spdk_io_channel_get_ctx(_channel);
 	struct spdk_fs_request *req;
 	struct spdk_fs_cb_args *args;
+	int rc;
 
 	req = alloc_fs_request(channel);
-	assert(req != NULL);
+	if (req == NULL) {
+		return -ENOMEM;
+	}
 
 	args = &req->args;
 
 	args->file = file;
 	args->op.truncate.length = length;
-	args->fn.file_op = __sem_post;
-	args->arg = &channel->sem;
+	args->fn.file_op = __wake_caller;
+	args->sem = &channel->sem;
 
 	channel->send_request(__truncate, req);
 	sem_wait(&channel->sem);
+	rc = args->rc;
 	free_fs_request(req);
+
+	return rc;
 }
 
 static void
@@ -1498,19 +1585,20 @@ __read_done(void *ctx, int bserrno)
 	struct spdk_fs_request *req = ctx;
 	struct spdk_fs_cb_args *args = &req->args;
 
+	assert(req != NULL);
 	if (args->op.rw.is_read) {
 		memcpy(args->op.rw.user_buf,
-		       args->op.rw.pin_buf + (args->op.rw.offset & 0xFFF),
+		       args->op.rw.pin_buf + (args->op.rw.offset & (args->op.rw.blocklen - 1)),
 		       args->op.rw.length);
 		__rw_done(req, 0);
 	} else {
-		memcpy(args->op.rw.pin_buf + (args->op.rw.offset & 0xFFF),
+		memcpy(args->op.rw.pin_buf + (args->op.rw.offset & (args->op.rw.blocklen - 1)),
 		       args->op.rw.user_buf,
 		       args->op.rw.length);
-		spdk_bs_io_write_blob(args->file->blob, args->op.rw.channel,
-				      args->op.rw.pin_buf,
-				      args->op.rw.start_page, args->op.rw.num_pages,
-				      __rw_done, req);
+		spdk_blob_io_write(args->file->blob, args->op.rw.channel,
+				   args->op.rw.pin_buf,
+				   args->op.rw.start_lba, args->op.rw.num_lba,
+				   __rw_done, req);
 	}
 }
 
@@ -1520,22 +1608,26 @@ __do_blob_read(void *ctx, int fserrno)
 	struct spdk_fs_request *req = ctx;
 	struct spdk_fs_cb_args *args = &req->args;
 
-	spdk_bs_io_read_blob(args->file->blob, args->op.rw.channel,
-			     args->op.rw.pin_buf,
-			     args->op.rw.start_page, args->op.rw.num_pages,
-			     __read_done, req);
+	if (fserrno) {
+		__rw_done(req, fserrno);
+		return;
+	}
+	spdk_blob_io_read(args->file->blob, args->op.rw.channel,
+			  args->op.rw.pin_buf,
+			  args->op.rw.start_lba, args->op.rw.num_lba,
+			  __read_done, req);
 }
 
 static void
 __get_page_parameters(struct spdk_file *file, uint64_t offset, uint64_t length,
-		      uint64_t *start_page, uint32_t *page_size, uint64_t *num_pages)
+		      uint64_t *start_lba, uint32_t *lba_size, uint64_t *num_lba)
 {
-	uint64_t end_page;
+	uint64_t end_lba;
 
-	*page_size = spdk_bs_get_page_size(file->fs->bs);
-	*start_page = offset / *page_size;
-	end_page = (offset + length - 1) / *page_size;
-	*num_pages = (end_page - *start_page + 1);
+	*lba_size = spdk_bs_get_io_unit_size(file->fs->bs);
+	*start_lba = offset / *lba_size;
+	end_lba = (offset + length - 1) / *lba_size;
+	*num_lba = (end_lba - *start_lba + 1);
 }
 
 static void
@@ -1546,8 +1638,8 @@ __readwrite(struct spdk_file *file, struct spdk_io_channel *_channel,
 	struct spdk_fs_request *req;
 	struct spdk_fs_cb_args *args;
 	struct spdk_fs_channel *channel = spdk_io_channel_get_ctx(_channel);
-	uint64_t start_page, num_pages, pin_buf_length;
-	uint32_t page_size;
+	uint64_t start_lba, num_lba, pin_buf_length;
+	uint32_t lba_size;
 
 	if (is_read && offset + length > file->length) {
 		cb_fn(cb_arg, -EINVAL);
@@ -1560,6 +1652,8 @@ __readwrite(struct spdk_file *file, struct spdk_io_channel *_channel,
 		return;
 	}
 
+	__get_page_parameters(file, offset, length, &start_lba, &lba_size, &num_lba);
+
 	args = &req->args;
 	args->fn.file_op = cb_fn;
 	args->arg = cb_arg;
@@ -1569,13 +1663,20 @@ __readwrite(struct spdk_file *file, struct spdk_io_channel *_channel,
 	args->op.rw.is_read = is_read;
 	args->op.rw.offset = offset;
 	args->op.rw.length = length;
+	args->op.rw.blocklen = lba_size;
 
-	__get_page_parameters(file, offset, length, &start_page, &page_size, &num_pages);
-	pin_buf_length = num_pages * page_size;
-	args->op.rw.pin_buf = spdk_dma_malloc(pin_buf_length, 4096, NULL);
+	pin_buf_length = num_lba * lba_size;
+	args->op.rw.pin_buf = spdk_dma_malloc(pin_buf_length, lba_size, NULL);
+	if (args->op.rw.pin_buf == NULL) {
+		SPDK_DEBUGLOG(SPDK_LOG_BLOBFS, "Failed to allocate buf for: file=%s offset=%jx length=%jx\n",
+			      file->name, offset, length);
+		free_fs_request(req);
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
 
-	args->op.rw.start_page = start_page;
-	args->op.rw.num_pages = num_pages;
+	args->op.rw.start_lba = start_lba;
+	args->op.rw.num_lba = num_lba;
 
 	if (!is_read && file->length < offset + length) {
 		spdk_file_truncate_async(file, offset + length, __do_blob_read, req);
@@ -1774,17 +1875,12 @@ cache_append_buffer(struct spdk_file *file)
 	return last;
 }
 
-static void
-__wake_caller(struct spdk_fs_cb_args *args)
-{
-	sem_post(args->sem);
-}
-
 static void __check_sync_reqs(struct spdk_file *file);
 
 static void
-__file_cache_finish_sync(struct spdk_file *file)
+__file_cache_finish_sync(void *ctx, int bserrno)
 {
+	struct spdk_file *file = ctx;
 	struct spdk_fs_request *sync_req;
 	struct spdk_fs_cb_args *sync_args;
 
@@ -1796,20 +1892,12 @@ __file_cache_finish_sync(struct spdk_file *file)
 	TAILQ_REMOVE(&file->sync_requests, sync_req, args.op.sync.tailq);
 	pthread_spin_unlock(&file->lock);
 
-	sync_args->fn.file_op(sync_args->arg, 0);
+	sync_args->fn.file_op(sync_args->arg, bserrno);
 	__check_sync_reqs(file);
 
 	pthread_spin_lock(&file->lock);
 	free_fs_request(sync_req);
 	pthread_spin_unlock(&file->lock);
-}
-
-static void
-__file_cache_finish_sync_bs_cb(void *ctx, int bserrno)
-{
-	struct spdk_file *file = ctx;
-
-	__file_cache_finish_sync(file);
 }
 
 static void
@@ -1846,7 +1934,7 @@ __check_sync_reqs(struct spdk_file *file)
 				    sizeof(file->length_flushed));
 
 		pthread_spin_unlock(&file->lock);
-		spdk_blob_sync_md(file->blob, __file_cache_finish_sync_bs_cb, file);
+		spdk_blob_sync_md(file->blob, __file_cache_finish_sync, file);
 	} else {
 		pthread_spin_unlock(&file->lock);
 	}
@@ -1893,8 +1981,8 @@ __file_flush(void *_args)
 	struct spdk_fs_cb_args *args = _args;
 	struct spdk_file *file = args->file;
 	struct cache_buffer *next;
-	uint64_t offset, length, start_page, num_pages;
-	uint32_t page_size;
+	uint64_t offset, length, start_lba, num_lba;
+	uint32_t lba_size;
 
 	pthread_spin_lock(&file->lock);
 	next = spdk_tree_find_buffer(file->tree, file->length_flushed);
@@ -1905,7 +1993,23 @@ __file_flush(void *_args)
 		 *  progress we will flush more data after that is completed.
 		 */
 		__free_args(args);
+		if (next == NULL) {
+			/*
+			 * For cases where a file's cache was evicted, and then the
+			 *  file was later appended, we will write the data directly
+			 *  to disk and bypass cache.  So just update length_flushed
+			 *  here to reflect that all data was already written to disk.
+			 */
+			file->length_flushed = file->append_pos;
+		}
 		pthread_spin_unlock(&file->lock);
+		if (next == NULL) {
+			/*
+			 * There is no data to flush, but we still need to check for any
+			 *  outstanding sync requests to make sure metadata gets updated.
+			 */
+			__check_sync_reqs(file);
+		}
 		return;
 	}
 
@@ -1919,16 +2023,15 @@ __file_flush(void *_args)
 	args->op.flush.length = length;
 	args->op.flush.cache_buffer = next;
 
-	__get_page_parameters(file, offset, length, &start_page, &page_size, &num_pages);
+	__get_page_parameters(file, offset, length, &start_lba, &lba_size, &num_lba);
 
 	next->in_progress = true;
 	BLOBFS_TRACE(file, "offset=%jx length=%jx page start=%jx num=%jx\n",
-		     offset, length, start_page, num_pages);
+		     offset, length, start_lba, num_lba);
 	pthread_spin_unlock(&file->lock);
-	spdk_bs_io_write_blob(file->blob, file->fs->sync_target.sync_fs_channel->bs_channel,
-			      next->buf + (start_page * page_size) - next->offset,
-			      start_page, num_pages,
-			      __file_flush_done, args);
+	spdk_blob_io_write(file->blob, file->fs->sync_target.sync_fs_channel->bs_channel,
+			   next->buf + (start_lba * lba_size) - next->offset,
+			   start_lba, num_lba, __file_flush_done, args);
 }
 
 static void
@@ -1936,7 +2039,21 @@ __file_extend_done(void *arg, int bserrno)
 {
 	struct spdk_fs_cb_args *args = arg;
 
-	__wake_caller(args);
+	__wake_caller(args, bserrno);
+}
+
+static void
+__file_extend_resize_cb(void *_args, int bserrno)
+{
+	struct spdk_fs_cb_args *args = _args;
+	struct spdk_file *file = args->file;
+
+	if (bserrno) {
+		__wake_caller(args, bserrno);
+		return;
+	}
+
+	spdk_blob_sync_md(file->blob, __file_extend_done, args);
 }
 
 static void
@@ -1945,9 +2062,7 @@ __file_extend_blob(void *_args)
 	struct spdk_fs_cb_args *args = _args;
 	struct spdk_file *file = args->file;
 
-	spdk_blob_resize(file->blob, args->op.resize.num_clusters);
-
-	spdk_blob_sync_md(file->blob, __file_extend_done, args);
+	spdk_blob_resize(file->blob, args->op.resize.num_clusters, __file_extend_resize_cb, args);
 }
 
 static void
@@ -1955,7 +2070,7 @@ __rw_from_file_done(void *arg, int bserrno)
 {
 	struct spdk_fs_cb_args *args = arg;
 
-	__wake_caller(args);
+	__wake_caller(args, bserrno);
 	__free_args(args);
 }
 
@@ -2051,6 +2166,9 @@ spdk_file_write(struct spdk_file *file, struct spdk_io_channel *_channel,
 		pthread_spin_unlock(&file->lock);
 		file->fs->send_request(__file_extend_blob, &extend_args);
 		sem_wait(&channel->sem);
+		if (extend_args.rc) {
+			return extend_args.rc;
+		}
 	}
 
 	last = file->last;
@@ -2120,21 +2238,20 @@ __readahead(void *_args)
 {
 	struct spdk_fs_cb_args *args = _args;
 	struct spdk_file *file = args->file;
-	uint64_t offset, length, start_page, num_pages;
-	uint32_t page_size;
+	uint64_t offset, length, start_lba, num_lba;
+	uint32_t lba_size;
 
 	offset = args->op.readahead.offset;
 	length = args->op.readahead.length;
 	assert(length > 0);
 
-	__get_page_parameters(file, offset, length, &start_page, &page_size, &num_pages);
+	__get_page_parameters(file, offset, length, &start_lba, &lba_size, &num_lba);
 
 	BLOBFS_TRACE(file, "offset=%jx length=%jx page start=%jx num=%jx\n",
-		     offset, length, start_page, num_pages);
-	spdk_bs_io_read_blob(file->blob, file->fs->sync_target.sync_fs_channel->bs_channel,
-			     args->op.readahead.cache_buffer->buf,
-			     start_page, num_pages,
-			     __readahead_done, args);
+		     offset, length, start_lba, num_lba);
+	spdk_blob_io_read(file->blob, file->fs->sync_target.sync_fs_channel->bs_channel,
+			  args->op.readahead.cache_buffer->buf,
+			  start_lba, num_lba, __readahead_done, args);
 }
 
 static uint64_t
@@ -2163,6 +2280,12 @@ check_readahead(struct spdk_file *file, uint64_t offset)
 	args->file = file;
 	args->op.readahead.offset = offset;
 	args->op.readahead.cache_buffer = cache_insert_buffer(file, offset);
+	if (!args->op.readahead.cache_buffer) {
+		BLOBFS_TRACE(file, "Cannot allocate buf for offset=%jx\n", offset);
+		free(args);
+		return;
+	}
+
 	args->op.readahead.cache_buffer->in_progress = true;
 	if (file->length < (offset + CACHE_BUFFER_SIZE)) {
 		args->op.readahead.length = file->length & (CACHE_BUFFER_SIZE - 1);
@@ -2278,7 +2401,7 @@ _file_sync(struct spdk_file *file, struct spdk_fs_channel *channel,
 	BLOBFS_TRACE(file, "offset=%jx\n", file->append_pos);
 
 	pthread_spin_lock(&file->lock);
-	if (file->append_pos <= file->length_flushed || file->last == NULL) {
+	if (file->append_pos <= file->length_flushed) {
 		BLOBFS_TRACE(file, "done - no data to flush\n");
 		pthread_spin_unlock(&file->lock);
 		cb_fn(cb_arg, 0);
@@ -2286,11 +2409,19 @@ _file_sync(struct spdk_file *file, struct spdk_fs_channel *channel,
 	}
 
 	sync_req = alloc_fs_request(channel);
-	assert(sync_req != NULL);
+	if (!sync_req) {
+		pthread_spin_unlock(&file->lock);
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
 	sync_args = &sync_req->args;
 
 	flush_req = alloc_fs_request(channel);
-	assert(flush_req != NULL);
+	if (!flush_req) {
+		pthread_spin_unlock(&file->lock);
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
 	flush_args = &flush_req->args;
 
 	sync_args->file = file;
@@ -2309,11 +2440,13 @@ int
 spdk_file_sync(struct spdk_file *file, struct spdk_io_channel *_channel)
 {
 	struct spdk_fs_channel *channel = spdk_io_channel_get_ctx(_channel);
+	struct spdk_fs_cb_args args = {};
 
-	_file_sync(file, channel, __sem_post, &channel->sem);
+	args.sem = &channel->sem;
+	_file_sync(file, channel, __wake_caller, &args);
 	sem_wait(&channel->sem);
 
-	return 0;
+	return args.rc;
 }
 
 void
@@ -2410,15 +2543,6 @@ spdk_file_close_async(struct spdk_file *file, spdk_file_op_complete cb_fn, void 
 }
 
 static void
-__file_close_done(void *arg, int fserrno)
-{
-	struct spdk_fs_cb_args *args = arg;
-
-	args->rc = fserrno;
-	sem_post(args->sem);
-}
-
-static void
 __file_close(void *arg)
 {
 	struct spdk_fs_request *req = arg;
@@ -2436,7 +2560,9 @@ spdk_file_close(struct spdk_file *file, struct spdk_io_channel *_channel)
 	struct spdk_fs_cb_args *args;
 
 	req = alloc_fs_request(channel);
-	assert(req != NULL);
+	if (req == NULL) {
+		return -ENOMEM;
+	}
 
 	args = &req->args;
 
@@ -2444,12 +2570,24 @@ spdk_file_close(struct spdk_file *file, struct spdk_io_channel *_channel)
 	BLOBFS_TRACE(file, "name=%s\n", file->name);
 	args->file = file;
 	args->sem = &channel->sem;
-	args->fn.file_op = __file_close_done;
+	args->fn.file_op = __wake_caller;
 	args->arg = req;
 	channel->send_request(__file_close, req);
 	sem_wait(&channel->sem);
 
 	return args->rc;
+}
+
+int
+spdk_file_get_id(struct spdk_file *file, void *id, size_t size)
+{
+	if (size < sizeof(spdk_blob_id)) {
+		return -EINVAL;
+	}
+
+	memcpy(id, &file->blobid, sizeof(spdk_blob_id));
+
+	return sizeof(spdk_blob_id);
 }
 
 static void

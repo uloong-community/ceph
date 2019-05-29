@@ -17,7 +17,6 @@
 
 #include "include/types.h"
 #include "include/utime.h"
-#include "include/memory.h"
 #include "include/buffer.h"
 
 #include <string>
@@ -81,6 +80,8 @@ public:
 			      const out_slice_t& out) const;
   virtual std::size_t decrypt(const in_slice_t& in,
 			      const out_slice_t& out) const;
+
+  sha256_digest_t hmac_sha256(const ceph::bufferlist& in) const;
 };
 
 /*
@@ -94,7 +95,7 @@ protected:
 
   // cache a pointer to the implementation-specific key handler, so we
   // don't have to create it for every crypto operation.
-  mutable ceph::shared_ptr<CryptoKeyHandler> ckh;
+  mutable std::shared_ptr<CryptoKeyHandler> ckh;
 
   int _set_secret(int type, const bufferptr& s);
 
@@ -108,7 +109,7 @@ public:
   }
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
 
   int get_type() const { return type; }
   utime_t get_created() const { return created; }
@@ -117,6 +118,8 @@ public:
   int set_secret(int type, const bufferptr& s, utime_t created);
   const bufferptr& get_secret() { return secret; }
   const bufferptr& get_secret() const { return secret; }
+
+  bool empty() const { return ckh.get() == nullptr; }
 
   void encode_base64(string& s) const {
     bufferlist bl;
@@ -136,7 +139,7 @@ public:
     e.append(s);
     bufferlist bl;
     bl.decode_base64(e);
-    bufferlist::iterator p = bl.begin();
+    auto p = std::cbegin(bl);
     decode(p);
   }
 
@@ -147,12 +150,12 @@ public:
   int create(CephContext *cct, int type);
   int encrypt(CephContext *cct, const bufferlist& in, bufferlist& out,
 	       std::string *error) const {
-    assert(ckh); // Bad key?
+    ceph_assert(ckh); // Bad key?
     return ckh->encrypt(in, out, error);
   }
   int decrypt(CephContext *cct, const bufferlist& in, bufferlist& out,
 	       std::string *error) const {
-    assert(ckh); // Bad key?
+    ceph_assert(ckh); // Bad key?
     return ckh->decrypt(in, out, error);
   }
 
@@ -161,13 +164,18 @@ public:
 
   std::size_t encrypt(CephContext*, const in_slice_t& in,
 		      const out_slice_t& out) {
-    assert(ckh);
+    ceph_assert(ckh);
     return ckh->encrypt(in, out);
   }
   std::size_t decrypt(CephContext*, const in_slice_t& in,
 		      const out_slice_t& out) {
-    assert(ckh);
+    ceph_assert(ckh);
     return ckh->encrypt(in, out);
+  }
+
+  sha256_digest_t hmac_sha256(CephContext*, const ceph::bufferlist& in) {
+    ceph_assert(ckh);
+    return ckh->hmac_sha256(in);
   }
 
   static constexpr std::size_t get_max_outbuf_size(std::size_t want_size) {

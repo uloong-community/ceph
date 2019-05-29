@@ -43,9 +43,10 @@ struct spdk_iscsi_conn;
 struct spdk_iscsi_init_grp;
 struct spdk_iscsi_portal_grp;
 struct spdk_iscsi_portal;
+struct spdk_json_write_ctx;
 
 #define MAX_TARGET_MAP			256
-#define SPDK_TN_TAG_MAX 		0x0000ffff
+#define SPDK_TN_TAG_MAX			0x0000ffff
 
 struct spdk_iscsi_ig_map {
 	struct spdk_iscsi_init_grp *ig;
@@ -66,12 +67,12 @@ struct spdk_iscsi_tgt_node {
 
 	pthread_mutex_t mutex;
 
-	int auth_chap_disabled;
-	int auth_chap_required;
-	int auth_chap_mutual;
-	int auth_group;
-	int header_digest;
-	int data_digest;
+	bool disable_chap;
+	bool require_chap;
+	bool mutual_chap;
+	int chap_group;
+	bool header_digest;
+	bool data_digest;
 	int queue_depth;
 
 	struct spdk_scsi_dev *dev;
@@ -87,7 +88,7 @@ struct spdk_iscsi_tgt_node {
 	TAILQ_ENTRY(spdk_iscsi_tgt_node) tailq;
 };
 
-int spdk_iscsi_init_tgt_nodes(void);
+int spdk_iscsi_parse_tgt_nodes(void);
 
 void spdk_iscsi_shutdown_tgt_nodes(void);
 int spdk_iscsi_shutdown_tgt_node_by_name(const char *target_name);
@@ -112,8 +113,10 @@ spdk_iscsi_tgt_node_construct(int target_index,
 			      int *pg_tag_list, int *ig_tag_list, uint16_t num_maps,
 			      const char *bdev_name_list[], int *lun_id_list, int num_luns,
 			      int queue_depth,
-			      int no_auth_chap, int auth_chap, int auth_chap_mutual, int auth_group,
-			      int header_digest, int data_digest);
+			      bool disable_chap, bool require_chap, bool mutual_chap, int chap_group,
+			      bool header_digest, bool data_digest);
+
+bool spdk_iscsi_check_chap_params(bool disable, bool require, bool mutual, int group);
 
 int spdk_iscsi_tgt_node_add_pg_ig_maps(struct spdk_iscsi_tgt_node *target,
 				       int *pg_tag_list, int *ig_tag_list,
@@ -134,4 +137,10 @@ void spdk_iscsi_tgt_node_delete_map(struct spdk_iscsi_portal_grp *portal_group,
 				    struct spdk_iscsi_init_grp *initiator_group);
 int spdk_iscsi_tgt_node_add_lun(struct spdk_iscsi_tgt_node *target,
 				const char *bdev_name, int lun_id);
+int spdk_iscsi_tgt_node_set_chap_params(struct spdk_iscsi_tgt_node *target,
+					bool disable_chap, bool require_chap,
+					bool mutual_chap, int32_t chap_group);
+void spdk_iscsi_tgt_nodes_config_text(FILE *fp);
+void spdk_iscsi_tgt_nodes_info_json(struct spdk_json_write_ctx *w);
+void spdk_iscsi_tgt_nodes_config_json(struct spdk_json_write_ctx *w);
 #endif /* SPDK_ISCSI_TGT_NODE_H_ */

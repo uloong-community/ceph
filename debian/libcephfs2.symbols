@@ -1,5 +1,6 @@
 libcephfs.so.2 libcephfs2 #MINVER#
  (regex|c++)"^_.*" 12.0.3
+ ceph_abort_conn@Base 14.2.0
  ceph_buffer_free@Base 12.0.3
  ceph_chdir@Base 12.0.3
  ceph_chmod@Base 12.0.3
@@ -20,14 +21,19 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_fchmod@Base 12.0.3
  ceph_fchown@Base 12.0.3
  ceph_fgetxattr@Base 12.0.3
+ ceph_finish_reclaim@Base 14.2.0
  ceph_flistxattr@Base 12.0.3
  ceph_flock@Base 12.0.3
  ceph_fremovexattr@Base 12.0.3
  ceph_fsetattrx@Base 12.0.3
  ceph_fsetxattr@Base 12.0.3
+ ceph_fstat@Base 14.2.0
  ceph_fstatx@Base 12.0.3
  ceph_fsync@Base 12.0.3
  ceph_ftruncate@Base 12.0.3
+ ceph_futime@Base 14.2.0
+ ceph_futimens@Base 14.2.0
+ ceph_futimes@Base 14.2.0
  ceph_get_cap_return_timeout@Base 13.2.0
  ceph_get_default_data_pool_name@Base 12.1.4
  ceph_get_file_extent_osds@Base 12.0.3
@@ -39,6 +45,8 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_get_file_stripe_address@Base 12.0.3
  ceph_get_file_stripe_count@Base 12.0.3
  ceph_get_file_stripe_unit@Base 12.0.3
+ ceph_get_fs_cid@Base 14.2.0
+ ceph_get_instance_id@Base 14.2.0
  ceph_get_local_osd@Base 12.0.3
  ceph_get_mount_context@Base 12.0.3
  ceph_get_osd_addr@Base 12.0.3
@@ -60,6 +68,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_getxattr@Base 12.0.3
  ceph_init@Base 12.0.3
  ceph_is_mounted@Base 12.0.3
+ ceph_lazyio@Base 14.2.0
  ceph_lchown@Base 12.0.3
  ceph_lgetxattr@Base 12.0.3
  ceph_link@Base 12.0.3
@@ -68,6 +77,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_ll_commit_blocks@Base 12.0.3
  ceph_ll_create@Base 12.0.3
  ceph_ll_delegation@Base 13.2.0
+ ceph_ll_fallocate@Base 14.2.0
  ceph_ll_file_layout@Base 12.0.3
  ceph_ll_forget@Base 12.0.3
  ceph_ll_fsync@Base 12.0.3
@@ -77,6 +87,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_ll_getattr@Base 12.0.3
  ceph_ll_getlk@Base 12.0.3
  ceph_ll_getxattr@Base 12.0.3
+ ceph_ll_lazyio@Base 14.2.0
  ceph_ll_link@Base 12.0.3
  ceph_ll_listxattr@Base 12.0.3
  ceph_ll_lookup@Base 12.0.3
@@ -116,6 +127,8 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_lremovexattr@Base 12.0.3
  ceph_lseek@Base 12.0.3
  ceph_lsetxattr@Base 12.0.3
+ ceph_lstat@Base 14.2.0
+ ceph_lutimes@Base 14.2.0
  ceph_mds_command@Base 12.0.3
  ceph_mkdir@Base 12.0.3
  ceph_mkdirs@Base 12.0.3
@@ -139,25 +152,32 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_rewinddir@Base 12.0.3
  ceph_rmdir@Base 12.0.3
  ceph_seekdir@Base 12.0.3
+ ceph_select_filesystem@Base 14.2.0
  ceph_set_default_file_replication@Base 12.0.3
  ceph_set_default_file_stripe_count@Base 12.0.3
  ceph_set_default_file_stripe_unit@Base 12.0.3
  ceph_set_default_object_size@Base 12.0.3
  ceph_set_default_preferred_pg@Base 12.0.3
  ceph_set_deleg_timeout@Base 13.2.0
+ ceph_set_session_timeout@Base 14.2.0
+ ceph_set_uuid@Base 14.2.0
  ceph_setattrx@Base 12.0.3
  ceph_setxattr@Base 12.0.3
  ceph_shutdown@Base 12.0.3
+ ceph_start_reclaim@Base 14.2.0
+ ceph_stat@Base 14.2.0
  ceph_statfs@Base 12.0.3
  ceph_statx@Base 12.0.3
  ceph_symlink@Base 12.0.3
  ceph_sync_fs@Base 12.0.3
  ceph_telldir@Base 12.0.3
  ceph_truncate@Base 12.0.3
+ ceph_umask@Base 14.2.0
  ceph_unlink@Base 12.0.3
  ceph_unmount@Base 12.0.3
  ceph_userperm_destroy@Base 12.0.3
  ceph_userperm_new@Base 12.0.3
  ceph_utime@Base 12.0.3
+ ceph_utimes@Base 14.2.0
  ceph_version@Base 12.0.3
  ceph_write@Base 12.0.3
