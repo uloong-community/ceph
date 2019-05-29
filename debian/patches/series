@@ -1,3 +1,5 @@
 update-java-source-target-flags.patch
 disable-crypto.patch
 misc-32-bit-fixes.patch
+CVE-2018-16889.patch
+CVE-2019-3821.patch
