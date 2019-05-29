@@ -1505,3 +1505,7 @@ OPTION(debug_deliberately_leak_memory, OPT_BOOL, false)
 OPTION(debug_asserts_on_shutdown, OPT_BOOL, false)
 
 OPTION(rgw_swift_custom_header, OPT_STR, "") // option to enable swift custom headers
+
+// This caps the maximum permitted value for listing-like operations in RGW S3.
+OPTION(rgw_max_listing_results, OPT_U64, 1000)
+

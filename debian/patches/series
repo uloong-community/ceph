@@ -18,3 +18,6 @@ start-ceph-all-after-network.patch
 0001-CoreLocalArray-class.patch
 0002-core-local-array-type-conversions.patch
 0003-Core-local-statistics.patch
+CVE-2018-14662.patch
+CVE-2018-16846-pre1.patch
+CVE-2018-16846.patch
