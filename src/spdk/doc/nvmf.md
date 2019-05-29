@@ -1,7 +1,7 @@
 # NVMe over Fabrics Target {#nvmf}
 
 @sa @ref nvme_fabrics_host
-
+@sa @ref nvmf_tgt_tracepoints
 
 # NVMe-oF Target Getting Started Guide {#nvmf_getting_started}
 
@@ -56,7 +56,8 @@ userspace processes to use InfiniBand/RDMA verbs directly.
 ~~~{.sh}
 modprobe ib_cm
 modprobe ib_core
-modprobe ib_ucm
+# Please note that ib_ucm does not exist in newer versions of the kernel and is not required.
+modprobe ib_ucm || true
 modprobe ib_umad
 modprobe ib_uverbs
 modprobe iw_cm
@@ -67,6 +68,12 @@ modprobe rdma_ucm
 ## Prerequisites for RDMA NICs {#nvmf_prereqs_rdma_nics}
 
 Before starting our NVMe-oF target we must detect RDMA NICs and assign them IP addresses.
+
+### Finding RDMA NICs and associated network interfaces
+
+~~~{.sh}
+ls /sys/class/infiniband/*/device/net
+~~~
 
 ### Mellanox ConnectX-3 RDMA NICs
 
@@ -92,66 +99,92 @@ ifconfig eth2 192.168.100.9 netmask 255.255.255.0 up
 
 ## Configuring the SPDK NVMe over Fabrics Target {#nvmf_config}
 
-A `nvmf_tgt`-specific configuration file is used to configure the NVMe over Fabrics target. This
-file's primary purpose is to define subsystems. A fully documented example configuration file is
-located at `etc/spdk/nvmf.conf.in`.
+An NVMe over Fabrics target can be configured using JSON RPCs.
+The basic RPCs needed to configure the NVMe-oF subsystem are detailed below. More information about
+working with NVMe over Fabrics specific RPCs can be found on the @ref jsonrpc_components_nvmf_tgt RPC page.
 
-You should make a copy of the example configuration file, modify it to suit your environment, and
-then run the nvmf_tgt application and pass it the configuration file using the -c option. Right now,
-the target requires elevated privileges (root) to run.
+Using .ini style configuration files for configuration of the NVMe-oF target is deprecated and should
+be replaced with JSON based RPCs. .ini style configuration files can be converted to json format by way
+of the new script `scripts/config_converter.py`.
 
-~~~{.sh}
-app/nvmf_tgt/nvmf_tgt -c /path/to/nvmf.conf
-~~~
+### Using RPCs {#nvmf_config_rpc}
 
-### Subsystem Configuration {#nvmf_config_subsystem}
-
-The `[Subsystem]` section in the configuration file is used to configure
-subysystems for the NVMe-oF target.
-
-This example shows two local PCIe NVMe devices exposed as separate NVMe-oF target subsystems:
+Start the nvmf_tgt application with elevated privileges and instruct it to wait for RPCs.
+The set_nvmf_target_options RPC can then be used to configure basic target parameters.
+Below is an example where the target is configured with an I/O unit size of 8192,
+4 max qpairs per controller, and an in capsule data size of 0. The parameters controlled
+by set_nvmf_target_options may only be modified before the SPDK NVMe-oF subsystem is initialized.
+Once the target options are configured. You need to start the NVMe-oF subsystem with start_subsystem_init.
 
 ~~~{.sh}
-[Nvme]
-TransportID "trtype:PCIe traddr:0000:02:00.0" Nvme0
-TransportID "trtype:PCIe traddr:0000:82:00.0" Nvme1
-
-[Subsystem1]
-NQN nqn.2016-06.io.spdk:cnode1
-Listen RDMA 192.168.100.8:4420
-AllowAnyHost No
-Host nqn.2016-06.io.spdk:init
-SN SPDK00000000000001
-Namespace Nvme0n1 1
-
-[Subsystem2]
-NQN nqn.2016-06.io.spdk:cnode2
-Listen RDMA 192.168.100.9:4420
-AllowAnyHost Yes
-SN SPDK00000000000002
-Namespace Nvme1n1 1
+app/nvmf_tgt/nvmf_tgt --wait-for-rpc
+scripts/rpc.py set_nvmf_target_options -u 8192 -p 4 -c 0
+scripts/rpc.py start_subsystem_init
 ~~~
 
-Any bdev may be presented as a namespace.
-See @ref bdev for details on setting up bdevs.
-For example, to create a virtual controller with two namespaces backed by the malloc bdevs
-named Malloc0 and Malloc1 and made available as NSID 1 and 2:
+Note: The start_subsystem_init rpc is referring to SPDK application subsystems and not the NVMe over Fabrics concept.
+
+Below is an example of creating a malloc bdev and assigning it to a subsystem. Adjust the bdevs,
+NQN, serial number, and IP address to your own circumstances.
+
 ~~~{.sh}
-[Subsystem3]
-  NQN nqn.2016-06.io.spdk:cnode3
-  Listen RDMA 192.168.2.21:4420
-  AllowAnyHost Yes
-  SN SPDK00000000000003
-  Namespace Malloc0 1
-  Namespace Malloc1 2
+scripts/rpc.py construct_malloc_bdev -b Malloc0 512 512
+scripts/rpc.py nvmf_subsystem_create nqn.2016-06.io.spdk:cnode1 -a -s SPDK00000000000001
+scripts/rpc.py nvmf_subsystem_add_ns nqn.2016-06.io.spdk:cnode1 Malloc0
+scripts/rpc.py nvmf_subsystem_add_listener nqn.2016-06.io.spdk:cnode1 -t rdma -a 192.168.100.8 -s 4420
 ~~~
+
+### NQN Formal Definition
+
+NVMe qualified names or NQNs are defined in section 7.9 of the
+[NVMe specification](http://nvmexpress.org/wp-content/uploads/NVM_Express_Revision_1.3.pdf). SPDK has attempted to
+formalize that definition using [Extended Backus-Naur form](https://en.wikipedia.org/wiki/Extended_Backus%E2%80%93Naur_form).
+SPDK modules use this formal definition (provided below) when validating NQNs.
+
+~~~{.sh}
+
+Basic Types
+year = 4 * digit ;
+month = '01' | '02' | '03' | '04' | '05' | '06' | '07' | '08' | '09' | '10' | '11' | '12' ;
+digit = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' ;
+hex digit = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' ;
+
+NQN Definition
+NVMe Qualified Name = ( NVMe-oF Discovery NQN | NVMe UUID NQN | NVMe Domain NQN ), '\0' ;
+NVMe-oF Discovery NQN = "nqn.2014-08.org.nvmexpress.discovery" ;
+NVMe UUID NQN = "nqn.2014-08.org.nvmexpress:uuid:", string UUID ;
+string UUID = 8 * hex digit, '-', 3 * (4 * hex digit, '-'), 12 * hex digit ;
+NVMe Domain NQN = "nqn.", year, '-', month, '.', reverse domain, ':', utf-8 string ;
+
+~~~
+
+Please note that the following types from the definition above are defined elsewhere:
+1. utf-8 string: Defined in [rfc 3629](https://tools.ietf.org/html/rfc3629).
+2. reverse domain: Equivalent to domain name as defined in [rfc 1034](https://tools.ietf.org/html/rfc1034).
+
+While not stated in the formal definition, SPDK enforces the requirement from the spec that the
+"maximum name is 223 bytes in length". SPDK does not include the null terminating character when
+defining the length of an nqn, and will accept an nqn containing up to 223 valid bytes with an
+additional null terminator. To be precise, SPDK follows the same conventions as the c standard
+library function [strlen()](http://man7.org/linux/man-pages/man3/strlen.3.html).
+
+#### NQN Comparisons
+
+SPDK compares NQNs byte for byte without case matching or unicode normalization. This has specific implications for
+uuid based NQNs. The following pair of NQNs, for example, would not match when compared in the SPDK NVMe-oF Target:
+
+nqn.2014-08.org.nvmexpress:uuid:11111111-aaaa-bbdd-ffee-123456789abc
+nqn.2014-08.org.nvmexpress:uuid:11111111-AAAA-BBDD-FFEE-123456789ABC
+
+In order to ensure the consistency of uuid based NQNs while using SPDK, users should use lowercase when representing
+alphabetic hex digits in their NQNs.
 
 ### Assigning CPU Cores to the NVMe over Fabrics Target {#nvmf_config_lcore}
 
 SPDK uses the [DPDK Environment Abstraction Layer](http://dpdk.org/doc/guides/prog_guide/env_abstraction_layer.html)
 to gain access to hardware resources such as huge memory pages and CPU core(s). DPDK EAL provides
 functions to assign threads to specific cores.
-To ensure the SPDK NVMe-oF target has the best performance, configure the RNICs and NVMe devices to
+To ensure the SPDK NVMe-oF target has the best performance, configure the NICs and NVMe devices to
 be located on the same NUMA node.
 
 The `-m` core mask option specifies a bit mask of the CPU cores that
@@ -186,3 +219,8 @@ Disconnect:
 ~~~{.sh}
 nvme disconnect -n "nqn.2016-06.io.spdk:cnode1"
 ~~~
+
+## Enabling NVMe-oF target tracepoints for offline analysis and debug {#nvmf_trace}
+
+SPDK has a tracing framework for capturing low-level event information at runtime.
+@ref nvmf_tgt_tracepoints enable analysis of both performance and application crashes.

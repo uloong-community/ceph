@@ -1,21 +1,18 @@
-from client import print_dict, print_array, int_arg
-
-
-def start_nbd_disk(args):
+def start_nbd_disk(client, bdev_name, nbd_device):
     params = {
-        'bdev_name': args.bdev_name,
-        'nbd_device': args.nbd_device
+        'bdev_name': bdev_name,
+        'nbd_device': nbd_device
     }
-    args.client.call('start_nbd_disk', params)
+    return client.call('start_nbd_disk', params)
 
 
-def stop_nbd_disk(args):
-    params = {'nbd_device': args.nbd_device}
-    args.client.call('stop_nbd_disk', params)
+def stop_nbd_disk(client, nbd_device):
+    params = {'nbd_device': nbd_device}
+    return client.call('stop_nbd_disk', params)
 
 
-def get_nbd_disks(args):
+def get_nbd_disks(client, nbd_device=None):
     params = {}
-    if args.nbd_device:
-        params['nbd_device'] = args.nbd_device
-    print_dict(args.client.call('get_nbd_disks', params))
+    if nbd_device:
+        params['nbd_device'] = nbd_device
+    return client.call('get_nbd_disks', params)

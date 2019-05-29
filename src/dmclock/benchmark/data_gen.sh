@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 config_dir="configs"
 repeat=2 #5
 

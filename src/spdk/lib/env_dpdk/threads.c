@@ -58,16 +58,13 @@ uint32_t
 spdk_env_get_last_core(void)
 {
 	uint32_t i;
-	static uint32_t last_core = UINT32_MAX;
-
-	/* Already know the last_core, just return */
-	if (last_core != UINT32_MAX) {
-		return last_core;
-	}
+	uint32_t last_core = UINT32_MAX;
 
 	SPDK_ENV_FOREACH_CORE(i) {
 		last_core = i;
 	}
+
+	assert(last_core != UINT32_MAX);
 
 	return last_core;
 }
@@ -87,6 +84,10 @@ spdk_env_get_next_core(uint32_t prev_core)
 uint32_t
 spdk_env_get_socket_id(uint32_t core)
 {
+	if (core >= RTE_MAX_LCORE) {
+		return SPDK_ENV_SOCKET_ID_ANY;
+	}
+
 	return rte_lcore_to_socket_id(core);
 }
 

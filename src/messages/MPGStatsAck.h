@@ -17,17 +17,19 @@
 
 #include "osd/osd_types.h"
 
-class MPGStatsAck : public Message {
+class MPGStatsAck : public MessageInstance<MPGStatsAck> {
 public:
+  friend factory;
+
   map<pg_t,pair<version_t,epoch_t> > pg_stat;
   
-  MPGStatsAck() : Message(MSG_PGSTATSACK) {}
+  MPGStatsAck() : MessageInstance(MSG_PGSTATSACK) {}
 
 private:
   ~MPGStatsAck() override {}
 
 public:
-  const char *get_type_name() const override { return "pg_stats_ack"; }
+  std::string_view get_type_name() const override { return "pg_stats_ack"; }
   void print(ostream& out) const override {
     out << "pg_stats_ack(" << pg_stat.size() << " pgs tid " << get_tid() << ")";
   }
@@ -37,7 +39,7 @@ public:
     encode(pg_stat, payload);
   }
   void decode_payload() override {
-    bufferlist::iterator p = payload.begin();
+    auto p = payload.cbegin();
     decode(pg_stat, p);
   }
 };

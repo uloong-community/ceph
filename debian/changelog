@@ -1,3 +1,23 @@
+ceph (14.2.1-0ubuntu1) eoan; urgency=medium
+
+  * New upstream release.
+  * d/p/misc-32-bit-fixes.patch: Drop, included upstream.
+  * d/p/py37-compat.patch: Drop, included upstream.
+  * d/p/collections.abc-compat.patch: Drop, included in release.
+  * d/p/*: Refresh.
+  * d/*: Re-sync packaging with upstream for Nautilus release.
+  * d/control,ceph-test.*,rules: Disable build of test binaries, drop
+    ceph-test binary package (reduce build size).
+  * d/control,rules: Use system boost libraries (reduce build time).
+  * d/control: Add dependency on smartmontools, suggest use of nvme-cli
+    for ceph-osd package.
+  * d/p/32bit-*.patch: Fix misc 32 bit related issues which cause
+    compilation failures on armhf and i386 architectures.
+  * d/control: Add Breaks/Replaces on ceph-common for ceph-argparse to
+    deal with move of Python module.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 29 May 2019 05:25:27 +0100
+
 ceph (13.2.4+dfsg1-0ubuntu2) disco; urgency=medium
 
   * Rebuild for libleveldb1v5 -> libleveldb1d transition.

@@ -33,11 +33,19 @@
 
 #include "spdk_cunit.h"
 
-#include "lib/test_env.c"
+#include "common/lib/test_env.c"
+#include "unit/lib/json_mock.c"
 
-#include "pmem/bdev_pmem.c"
+#include "bdev/pmem/bdev_pmem.c"
 
-static struct spdk_bdev_module_if *g_bdev_pmem_module;
+DEFINE_STUB(spdk_conf_find_section, struct spdk_conf_section *,
+	    (struct spdk_conf *cp, const char *name), NULL);
+DEFINE_STUB(spdk_conf_section_get_nval, char *,
+	    (struct spdk_conf_section *sp, const char *key, int idx), NULL);
+DEFINE_STUB(spdk_conf_section_get_nmval, char *,
+	    (struct spdk_conf_section *sp, const char *key, int idx1, int idx2), NULL);
+
+static struct spdk_bdev_module *g_bdev_pmem_module;
 static int g_bdev_module_cnt;
 
 struct pmemblk {
@@ -90,10 +98,11 @@ static struct spdk_bdev *g_bdev;
 static const char *g_check_version_msg;
 static bool g_pmemblk_open_allow_open = true;
 
-DEFINE_STUB(spdk_json_write_object_begin, int, (struct spdk_json_write_ctx *w), 0);
-DEFINE_STUB(spdk_json_write_object_end, int, (struct spdk_json_write_ctx *w), 0);
-DEFINE_STUB(spdk_json_write_string, int, (struct spdk_json_write_ctx *w, const char *val), 0);
-DEFINE_STUB(spdk_json_write_name, int, (struct spdk_json_write_ctx *w, const char *name), 0);
+static void
+_pmem_send_msg(spdk_thread_fn fn, void *ctx, void *thread_ctx)
+{
+	fn(ctx);
+}
 
 static PMEMblkpool *
 find_pmemblk_pool(const char *path)
@@ -258,7 +267,7 @@ pmemblk_check(const char *path, size_t bsize)
 void
 spdk_bdev_io_complete(struct spdk_bdev_io *bdev_io, enum spdk_bdev_io_status status)
 {
-	bdev_io->status = status;
+	bdev_io->internal.status = status;
 }
 
 int
@@ -296,7 +305,7 @@ ut_bdev_pmem_destruct(struct spdk_bdev *bdev)
 }
 
 void
-spdk_bdev_module_list_add(struct spdk_bdev_module_if *bdev_module)
+spdk_bdev_module_list_add(struct spdk_bdev_module *bdev_module)
 {
 	g_bdev_pmem_module = bdev_module;
 	g_bdev_module_cnt++;
@@ -344,10 +353,10 @@ bdev_submit_request(struct spdk_bdev *bdev, int16_t io_type, uint64_t offset_blo
 	 * Set status to value that shouldn't be returned
 	 */
 	bio.type = io_type;
-	bio.status = SPDK_BDEV_IO_STATUS_PENDING;
+	bio.internal.status = SPDK_BDEV_IO_STATUS_PENDING;
 	bio.bdev = bdev;
 	bdev_pmem_submit_request(NULL, &bio);
-	return bio.status;
+	return bio.internal.status;
 }
 
 
@@ -359,6 +368,9 @@ ut_pmem_blk_clean(void)
 
 	/* Unload module to free IO channel */
 	g_bdev_pmem_module->module_fini();
+
+	spdk_free_thread();
+
 	return 0;
 }
 
@@ -366,6 +378,8 @@ static int
 ut_pmem_blk_init(void)
 {
 	errno = 0;
+
+	spdk_allocate_thread(_pmem_send_msg, NULL, NULL, NULL, NULL);
 
 	g_pool_ok.buffer = calloc(g_pool_ok.nblock, g_pool_ok.bsize);
 	if (g_pool_ok.buffer == NULL) {
@@ -468,12 +482,13 @@ ut_pmem_write_read(void)
 	size_t i;
 	const uint64_t nblock_offset = 10;
 	uint64_t offset;
-	size_t io_size, nblock, total_io_size;
+	size_t io_size, nblock, total_io_size, bsize;
 
+	bsize = 4096;
 	struct iovec iov[] = {
-		{ 0, 2 * g_pool_ok.bsize },
-		{ 0, 3 * g_pool_ok.bsize },
-		{ 0, 4 * g_pool_ok.bsize },
+		{ 0, 2 * bsize },
+		{ 0, 3 * bsize },
+		{ 0, 4 * bsize },
 	};
 
 	rc = spdk_create_pmem_disk(g_pool_ok.name, g_bdev_name, &bdev);
@@ -508,7 +523,7 @@ ut_pmem_write_read(void)
 	CU_ASSERT_EQUAL(rc, SPDK_BDEV_IO_STATUS_FAILED);
 
 	/*
-	 * Write with insuficient IOV buffers length.
+	 * Write with insufficient IOV buffers length.
 	 */
 	rc = bdev_submit_request(bdev, SPDK_BDEV_IO_TYPE_WRITE, 0, g_pool_ok.nblock, &iov[0], 2);
 	CU_ASSERT_EQUAL(rc, SPDK_BDEV_IO_STATUS_FAILED);
@@ -574,7 +589,7 @@ ut_pmem_write_read(void)
 	CU_ASSERT_EQUAL(rc, SPDK_BDEV_IO_STATUS_FAILED);
 
 	/*
-	 * Read with insuficient IOV buffers length.
+	 * Read with insufficient IOV buffers length.
 	 */
 	rc = bdev_submit_request(bdev, SPDK_BDEV_IO_TYPE_READ, 0, g_pool_ok.nblock, &iov[0], 2);
 	CU_ASSERT_EQUAL(rc, SPDK_BDEV_IO_STATUS_FAILED);

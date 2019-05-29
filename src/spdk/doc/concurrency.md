@@ -64,9 +64,9 @@ SPDK provides several layers of message passing infrastructure. The most
 fundamental libraries in SPDK, for instance, don't do any message passing on
 their own and instead enumerate rules about when functions may be called in
 their documentation (e.g. @ref nvme). Most libraries, however, depend on SPDK's
-[io_channel](http://www.spdk.io/doc/io__channel_8h.html) infrastructure,
-located in `libspdk_util.a`. The io_channel infrastructure is an abstraction
-around a basic message passing framework and defines a few key abstractions.
+[thread](http://www.spdk.io/doc/thread_8h.html)
+abstraction, located in `libspdk_thread.a`. The thread abstraction provides a
+basic message passing framework and defines a few key primitives.
 
 First, spdk_thread is an abstraction for a thread of execution and
 spdk_poller is an abstraction for a function that should be
@@ -97,7 +97,7 @@ chose. In today's code spdk_io_device is any pointer, whose uniqueness is
 predicated only on its memory address, and spdk_io_channel is the per-thread
 context associated with a particular spdk_io_device.
 
-The io_channel infrastructure provides functions to send a message to any other
+The threading abstraction provides functions to send a message to any other
 thread, to send a message to all threads one by one, and to send a message to
 all threads for which there is an io_channel for a given io_device.
 
@@ -108,17 +108,16 @@ large portion of the code in each was implementing the basic message passing
 infrastructure required to call spdk_allocate_thread(). This includes spawning
 one thread per core, pinning each thread to a unique core, and allocating
 lockless rings between the threads for message passing. Instead of
-re-implementing that infrastructure for each example application, SPDK provides
-the SPDK [event framework](http://www.spdk.io/doc/event_8h.html). This library
-handles setting up all of the message passing infrastructure, installing signal
-handlers to cleanly shutdown, implements periodic pollers, and does basic
-command line parsing. When started through spdk_app_start(), the library
-automatically spawns all of the threads requested, pins them, and calls
-spdk_allocate_thread() with appropriate function pointers for each one. This
-makes it much easier to implement a brand new SPDK application and is the
-recommended method for those starting out. Only established applications with
-sufficient message passing infrastructure should consider directly integrating
-the lower level libraries.
+re-implementing that infrastructure for each example application, SPDK
+provides the SPDK @ref event. This library handles setting up all of the
+message passing infrastructure, installing signal handlers to cleanly
+shutdown, implements periodic pollers, and does basic command line parsing.
+When started through spdk_app_start(), the library automatically spawns all of
+the threads requested, pins them, and calls spdk_allocate_thread() with
+appropriate function pointers for each one. This makes it much easier to
+implement a brand new SPDK application and is the recommended method for those
+starting out. Only established applications with sufficient message passing
+infrastructure should consider directly integrating the lower level libraries.
 
 # Limitations of the C Language
 
@@ -154,7 +153,7 @@ Don't split these functions up - keep them as a nice unit that can be read from 
 
 For more complex callback chains, especially ones that have logical branches
 or loops, it's best to write out a state machine. It turns out that higher
-level langauges that support futures and promises are just generating state
+level languages that support futures and promises are just generating state
 machines at compile time, so even though we don't have the ability to generate
 them in C we can still write them out by hand. As an example, here's a
 callback chain that performs `foo` 5 times and then calls `bar` - effectively

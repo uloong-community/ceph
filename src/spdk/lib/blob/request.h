@@ -113,7 +113,7 @@ struct spdk_bs_request_set {
 
 	struct spdk_bs_channel		*channel;
 
-	struct spdk_bs_dev_cb_args 	cb_args;
+	struct spdk_bs_dev_cb_args	cb_args;
 
 	union {
 		struct {
@@ -122,8 +122,8 @@ struct spdk_bs_request_set {
 		} sequence;
 
 		struct {
-			uint32_t        	outstanding_ops;
-			uint32_t        	batch_closed;
+			uint32_t		outstanding_ops;
+			uint32_t		batch_closed;
 			spdk_bs_sequence_cpl	cb_fn;
 			void			*cb_arg;
 		} batch;
@@ -182,6 +182,8 @@ void spdk_bs_sequence_write_zeroes_dev(spdk_bs_sequence_t *seq,
 
 void spdk_bs_sequence_finish(spdk_bs_sequence_t *seq, int bserrno);
 
+void spdk_bs_user_op_sequence_finish(void *cb_arg, int bserrno);
+
 spdk_bs_batch_t *spdk_bs_batch_open(struct spdk_io_channel *channel,
 				    struct spdk_bs_cpl *cpl);
 
@@ -200,23 +202,13 @@ void spdk_bs_batch_unmap_dev(spdk_bs_batch_t *batch,
 void spdk_bs_batch_write_zeroes_dev(spdk_bs_batch_t *batch,
 				    uint64_t lba, uint32_t lba_count);
 
-void spdk_bs_batch_read_blob(spdk_bs_batch_t *batch, struct spdk_blob *blob,
-			     void *payload, uint64_t offset, uint64_t length);
-
-void spdk_bs_batch_write_blob(spdk_bs_batch_t *batch, struct spdk_blob *blob,
-			      void *payload, uint64_t offset, uint64_t length);
-
-void spdk_bs_batch_unmap_blob(spdk_bs_batch_t *batch, struct spdk_blob *blob,
-			      uint64_t offset, uint64_t length);
-
-void spdk_bs_batch_write_zeroes_blob(spdk_bs_batch_t *batch, struct spdk_blob *blob,
-				     uint64_t offset, uint64_t length);
-
 void spdk_bs_batch_close(spdk_bs_batch_t *batch);
 
 spdk_bs_batch_t *spdk_bs_sequence_to_batch(spdk_bs_sequence_t *seq,
 		spdk_bs_sequence_cpl cb_fn,
 		void *cb_arg);
+
+spdk_bs_sequence_t *spdk_bs_batch_to_sequence(spdk_bs_batch_t *batch);
 
 spdk_bs_user_op_t *spdk_bs_user_op_alloc(struct spdk_io_channel *channel, struct spdk_bs_cpl *cpl,
 		enum spdk_blob_op_type op_type, struct spdk_blob *blob,
@@ -225,5 +217,7 @@ spdk_bs_user_op_t *spdk_bs_user_op_alloc(struct spdk_io_channel *channel, struct
 void spdk_bs_user_op_execute(spdk_bs_user_op_t *op);
 
 void spdk_bs_user_op_abort(spdk_bs_user_op_t *op);
+
+void spdk_bs_sequence_to_batch_completion(void *cb_arg, int bserrno);
 
 #endif

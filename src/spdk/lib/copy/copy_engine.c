@@ -38,7 +38,7 @@
 #include "spdk/env.h"
 #include "spdk/event.h"
 #include "spdk/log.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 
 static size_t g_max_copy_module_size = 0;
 
@@ -70,6 +70,12 @@ spdk_memcpy_register(struct spdk_copy_engine *copy_engine)
 {
 	assert(mem_copy_engine == NULL);
 	mem_copy_engine = copy_engine;
+}
+
+static void
+spdk_memcpy_unregister(void)
+{
+	mem_copy_engine = NULL;
 }
 
 static void
@@ -214,9 +220,19 @@ static int
 copy_engine_mem_init(void)
 {
 	spdk_memcpy_register(&memcpy_copy_engine);
-	spdk_io_device_register(&memcpy_copy_engine, memcpy_create_cb, memcpy_destroy_cb, 0);
+	spdk_io_device_register(&memcpy_copy_engine, memcpy_create_cb, memcpy_destroy_cb, 0,
+				"memcpy_engine");
 
 	return 0;
+}
+
+static void
+copy_engine_mem_fini(void *ctxt)
+{
+	spdk_io_device_unregister(&memcpy_copy_engine, NULL);
+	spdk_memcpy_unregister();
+
+	spdk_copy_engine_module_finish();
 }
 
 static void
@@ -238,7 +254,7 @@ spdk_copy_engine_initialize(void)
 	 *  spdk_copy_module_list address for this purpose.
 	 */
 	spdk_io_device_register(&spdk_copy_module_list, copy_create_cb, copy_destroy_cb,
-				sizeof(struct copy_io_channel));
+				sizeof(struct copy_io_channel), "copy_module");
 
 	return 0;
 }
@@ -282,7 +298,21 @@ spdk_copy_engine_finish(spdk_copy_fini_cb cb_fn, void *cb_arg)
 	g_fini_cb_fn = cb_fn;
 	g_fini_cb_arg = cb_arg;
 
+	spdk_io_device_unregister(&spdk_copy_module_list, NULL);
 	spdk_copy_engine_module_finish();
 }
 
-SPDK_COPY_MODULE_REGISTER(copy_engine_mem_init, NULL, NULL, copy_engine_mem_get_ctx_size)
+void
+spdk_copy_engine_config_text(FILE *fp)
+{
+	struct spdk_copy_module_if *copy_engine_module;
+
+	TAILQ_FOREACH(copy_engine_module, &spdk_copy_module_list, tailq) {
+		if (copy_engine_module->config_text) {
+			copy_engine_module->config_text(fp);
+		}
+	}
+}
+
+SPDK_COPY_MODULE_REGISTER(copy_engine_mem_init, copy_engine_mem_fini,
+			  NULL, copy_engine_mem_get_ctx_size)

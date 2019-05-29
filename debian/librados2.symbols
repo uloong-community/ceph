@@ -2,7 +2,6 @@ libceph-common.so.0 librados2 #MINVER#
  (regex|c++)"^_.*" 12.0.3
  (regex)"^ceph_ver__[0-9a-f]{40}@Base$" 12.0.3
  MDS_GID_NONE@Base 12.0.3
- MDS_RANK_NONE@Base 12.0.3
  XXH32@Base 12.0.3
  XXH32_canonicalFromHash@Base 12.0.3
  XXH32_createState@Base 12.0.3
@@ -20,7 +19,6 @@ libceph-common.so.0 librados2 #MINVER#
  XXH64_reset@Base 12.0.3
  XXH64_update@Base 12.0.3
  XXH_versionNumber@Base 12.0.3
- (arch=ppc64el)__crc32_vpmsum@Base 12.0.3
  boost_asio_detail_posix_thread_function@Base 12.0.3
  (arch=amd64 i386)ceph_arch_intel_aesni@Base 12.0.3
  (arch=amd64 i386)ceph_arch_intel_pclmul@Base 12.0.3
@@ -42,7 +40,7 @@ libceph-common.so.0 librados2 #MINVER#
  ceph_choose_crc32@Base 12.1.4
  (arch=arm64)ceph_crc32c_aarch64@Base 12.0.3
  ceph_crc32c_func@Base 12.0.3
- ceph_crc32c_intel_baseline@Base 12.0.3
+ (arch=amd64)ceph_crc32c_intel_baseline@Base 12.0.3
  (arch=amd64 i386)ceph_crc32c_intel_fast@Base 12.0.3
  (arch=amd64 i386)ceph_crc32c_intel_fast_exists@Base 12.0.3
  (arch=ppc64el)ceph_crc32c_ppc@Base 12.0.3
@@ -69,7 +67,7 @@ libceph-common.so.0 librados2 #MINVER#
  (arch=amd64)crc32_iscsi_zero_00@Base 12.0.3
  (arch=amd64)crc32_iscsi_zero_00_slver@Base 12.0.3
  (arch=amd64)crc32_iscsi_zero_00_slver_00020014@Base 12.0.3
- crc32_table_iscsi_base@Base 12.0.3
+ (arch=amd64)crc32_table_iscsi_base@Base 12.0.3
  (arch=ppc64el)crc_zero@Base 12.1.4
  crush_add_bucket@Base 12.0.3
  crush_add_list_bucket_item@Base 12.0.3
@@ -131,10 +129,24 @@ libceph-common.so.0 librados2 #MINVER#
  current_maxid@Base 12.0.3
  decode_utf8@Base 12.0.3
  encode_utf8@Base 12.0.3
+ g_assert_condition@Base 14.2.0
+ g_assert_file@Base 14.2.0
+ g_assert_func@Base 14.2.0
+ g_assert_line@Base 14.2.0
+ g_assert_msg@Base 14.2.0
+ g_assert_thread@Base 14.2.0
+ g_assert_thread_name@Base 14.2.0
  g_ceph_context@Base 12.0.3
  g_code_env@Base 12.0.3
- g_conf@Base 12.0.3
+ g_eio@Base 14.2.0
+ g_eio_devname@Base 14.2.0
+ g_eio_error@Base 14.2.0
+ g_eio_iotype@Base 14.2.0
+ g_eio_length@Base 14.2.0
+ g_eio_offset@Base 14.2.0
+ g_eio_path@Base 14.2.0
  g_lockdep@Base 12.0.3
+ g_process_name@Base 14.2.0
  get_linux_version@Base 12.0.3
  get_process_name@Base 12.0.3
  is_control_character@Base 12.0.3
@@ -144,7 +156,6 @@ libceph-common.so.0 librados2 #MINVER#
  module_has_param@Base 12.0.3
  module_load@Base 12.0.3
  pem_key@Base 12.0.3
- pipe_cloexec@Base 12.0.3
  resolve_addrs@Base 12.0.3
  reverse_bits@Base 12.1.4
  reverse_nibbles@Base 12.1.4
@@ -170,9 +181,9 @@ libceph-common.so.0 librados2 #MINVER#
  sctp_crc_tableil8_o88@Base 12.0.3
  set_legacy_crush_map@Base 12.0.3
  set_optimal_crush_map@Base 12.0.3
- t_os@Base 13.2.0
 librados.so.2 librados2 #MINVER#
- (regex|c++)"^_.*" 0.87
+ (symver)LIBRADOS_14.2.0 14.2.0
+ (symver)LIBRADOS_PRIVATE 14.2.0
  rados_aio_append@Base 0.72.2
  rados_aio_cancel@Base 0.87
  rados_aio_cmpext@Base 12.0.3
@@ -244,6 +255,7 @@ librados.so.2 librados2 #MINVER#
  rados_get_instance_id@Base 0.72.2
  rados_get_last_version@Base 0.72.2
  rados_get_min_compatible_client@Base 13.2.0
+ rados_get_min_compatible_osd@Base 14.2.0
  rados_getxattr@Base 0.72.2
  rados_getxattrs@Base 0.72.2
  rados_getxattrs_end@Base 0.72.2
@@ -255,6 +267,7 @@ librados.so.2 librados2 #MINVER#
  rados_ioctx_destroy@Base 0.72.2
  rados_ioctx_get_cluster@Base 0.72.2
  rados_ioctx_get_id@Base 0.72.2
+ rados_ioctx_get_namespace@Base 14.2.0
  rados_ioctx_get_pool_name@Base 0.72.2
  rados_ioctx_locator_set_key@Base 0.72.2
  rados_ioctx_pool_get_auid@Base 0.72.2
@@ -264,6 +277,7 @@ librados.so.2 librados2 #MINVER#
  rados_ioctx_pool_requires_alignment@Base 0.79
  rados_ioctx_pool_set_auid@Base 0.72.2
  rados_ioctx_pool_stat@Base 0.72.2
+ rados_ioctx_pool_stat@LIBRADOS_14.2.0 14.2.0
  rados_ioctx_selfmanaged_snap_create@Base 0.72.2
  rados_ioctx_selfmanaged_snap_remove@Base 0.72.2
  rados_ioctx_selfmanaged_snap_rollback@Base 0.72.2
@@ -311,6 +325,7 @@ librados.so.2 librados2 #MINVER#
  rados_omap_get_end@Base 0.79
  rados_omap_get_next2@Base 13.2.0
  rados_omap_get_next@Base 0.79
+ rados_omap_iter_size@Base 14.2.0
  rados_osd_command@Base 0.72.2
  rados_pg_command@Base 0.72.2
  rados_ping_monitor@Base 0.72.2
@@ -358,9 +373,11 @@ librados.so.2 librados2 #MINVER#
  rados_shutdown@Base 0.72.2
  rados_stat@Base 0.72.2
  rados_tmap_get@Base 0.72.2
+ rados_tmap_get@LIBRADOS_14.2.0 14.2.0
  rados_tmap_put@Base 0.72.2
- rados_tmap_to_omap@Base 12.0.3
+ rados_tmap_put@LIBRADOS_14.2.0 14.2.0
  rados_tmap_update@Base 0.72.2
+ rados_tmap_update@LIBRADOS_14.2.0 14.2.0
  rados_trunc@Base 0.72.2
  rados_unlock@Base 0.72.2
  rados_unset_osdmap_full_try@Base 13.2.0

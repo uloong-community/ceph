@@ -4,12 +4,12 @@ set -e
 rootdir=$(readlink -f $(dirname $0))/../../..
 source "$rootdir/scripts/common.sh"
 
-BASE_DIR=$(readlink -f $(dirname $0))
-[[ -z "$TEST_DIR" ]] && TEST_DIR="$(cd $BASE_DIR/../../../../ && pwd)"
-[[ -z "$COMMON_DIR" ]] && COMMON_DIR="$(cd $BASE_DIR/../common && pwd)"
+LVOL_TEST_DIR=$(readlink -f $(dirname $0))
+[[ -z "$TEST_DIR" ]] && TEST_DIR="$(cd $LVOL_TEST_DIR/../../../../ && pwd)"
+[[ -z "$COMMON_DIR" ]] && COMMON_DIR="$(cd $LVOL_TEST_DIR/../common && pwd)"
 
 . $COMMON_DIR/common.sh
-rpc_py="python $SPDK_BUILD_DIR/scripts/rpc.py "
+rpc_py="$SPDK_BUILD_DIR/scripts/rpc.py -s $(get_vhost_dir)/rpc.sock"
 
 vm_count=1
 max_disks=""
@@ -39,9 +39,13 @@ function usage()
     echo "                          lvol store and lvol bdevs."
     echo "                          (NVMe->lvol_store->lvol_bdev->lvol_store->lvol_bdev)"
     echo "                          Default: False"
-    echo "-x                        set -x for script debug"
+    echo "    --thin-provisioning   Create lvol bdevs thin provisioned instead of"
+    echo "                          allocating space up front"
     echo "    --distribute-cores    Use custom config file and run vhost controllers"
     echo "                          on different CPU cores instead of single core."
+    echo "                          Default: False"
+    echo "-x                        set -x for script debug"
+    echo "    --multi-os            Run tests on different os types in VMs"
     echo "                          Default: False"
     exit 0
 }
@@ -50,7 +54,7 @@ function clean_lvol_cfg()
 {
     notice "Removing nested lvol bdevs"
     for lvol_bdev in "${nest_lvol_bdevs[@]}"; do
-        $rpc_py delete_bdev $lvol_bdev
+        $rpc_py destroy_lvol_bdev $lvol_bdev
         notice "nested lvol bdev $lvol_bdev removed"
     done
 
@@ -62,7 +66,7 @@ function clean_lvol_cfg()
 
     notice "Removing lvol bdevs"
     for lvol_bdev in "${lvol_bdevs[@]}"; do
-        $rpc_py delete_bdev $lvol_bdev
+        $rpc_py destroy_lvol_bdev $lvol_bdev
         notice "lvol bdev $lvol_bdev removed"
     done
 
@@ -84,6 +88,8 @@ while getopts 'xh-:' optchar; do
             ctrl-type=*) ctrl_type="${OPTARG#*=}" ;;
             nested-lvol) nested_lvol=true ;;
             distribute-cores) distribute_cores=true ;;
+            thin-provisioning) thin=" -t " ;;
+            multi-os) multi_os=true ;;
             *) usage $0 "Invalid argument '$OPTARG'" ;;
         esac
         ;;
@@ -107,7 +113,7 @@ fi
 
 if $distribute_cores; then
     # FIXME: this need to be handled entirely in common.sh
-    source $BASE_DIR/autotest.config
+    source $LVOL_TEST_DIR/autotest.config
 fi
 
 trap 'error_exit "${FUNCNAME}" "${LINENO}"' SIGTERM SIGABRT ERR
@@ -115,7 +121,7 @@ trap 'error_exit "${FUNCNAME}" "${LINENO}"' SIGTERM SIGABRT ERR
 vm_kill_all
 
 notice "running SPDK vhost"
-spdk_vhost_run $BASE_DIR
+spdk_vhost_run
 notice "..."
 
 trap 'clean_lvol_cfg; error_exit "${FUNCNAME}" "${LINENO}"' SIGTERM SIGABRT ERR
@@ -131,7 +137,7 @@ for (( i=0; i<$max_disks; i++ ));do
 
     # Create base lvol store on NVMe
     notice "Creating lvol store on device Nvme${i}n1"
-    ls_guid=$($rpc_py construct_lvol_store Nvme${i}n1 lvs_$i)
+    ls_guid=$($rpc_py construct_lvol_store Nvme${i}n1 lvs_$i -c 4194304)
     lvol_stores+=("$ls_guid")
 
     if $nested_lvol; then
@@ -139,17 +145,17 @@ for (( i=0; i<$max_disks; i++ ));do
         size=$((free_mb / (vm_count+1) ))
 
         notice "Creating lvol bdev on lvol store: $ls_guid"
-        lb_name=$($rpc_py construct_lvol_bdev -u $ls_guid lbd_nest $size)
+        lb_name=$($rpc_py construct_lvol_bdev -u $ls_guid lbd_nest $size $thin)
 
         notice "Creating nested lvol store on lvol bdev: $lb_name"
-        nest_ls_guid=$($rpc_py construct_lvol_store $lb_name lvs_n_$i)
+        nest_ls_guid=$($rpc_py construct_lvol_store $lb_name lvs_n_$i -c 4194304)
         nest_lvol_stores+=("$nest_ls_guid")
 
         for (( j=0; j<$vm_count; j++)); do
             notice "Creating nested lvol bdev for VM $i on lvol store $nest_ls_guid"
             free_mb=$(get_lvs_free_mb "$nest_ls_guid")
             nest_size=$((free_mb / (vm_count-j) ))
-            lb_name=$($rpc_py construct_lvol_bdev -u $nest_ls_guid lbd_vm_$j $nest_size)
+            lb_name=$($rpc_py construct_lvol_bdev -u $nest_ls_guid lbd_vm_$j $nest_size $thin)
             nest_lvol_bdevs+=("$lb_name")
         done
     fi
@@ -159,7 +165,7 @@ for (( i=0; i<$max_disks; i++ ));do
         notice "Creating lvol bdev for VM $i on lvol store $ls_guid"
         free_mb=$(get_lvs_free_mb "$ls_guid")
         size=$((free_mb / (vm_count-j) ))
-        lb_name=$($rpc_py construct_lvol_bdev -u $ls_guid lbd_vm_$j $size)
+        lb_name=$($rpc_py construct_lvol_bdev -u $ls_guid lbd_vm_$j $size $thin)
         lvol_bdevs+=("$lb_name")
     done
 done
@@ -174,12 +180,16 @@ for (( i=0; i<$vm_count; i++)); do
     vm="vm_$i"
 
     # Get all lvol bdevs associated with this VM number
-    bdevs=$(jq -r "map(select(.product_name==\"Logical Volume\") |
-        select(.name | contains(\"$vm\")) | .name) | join(\" \")" <<< "$bdev_info")
+    bdevs=$(jq -r "map(select(.aliases[] | contains(\"$vm\")) | \
+            .aliases[]) | join(\" \")" <<< "$bdev_info")
     bdevs=($bdevs)
 
     setup_cmd="vm_setup --disk-type=$ctrl_type --force=$i"
-    setup_cmd+=" --os=/home/sys_sgsw/vhost_vm_image.qcow2"
+    if [[ $i%2 -ne 0 ]] && [[ $multi_os ]]; then
+        setup_cmd+=" --os=/home/sys_sgsw/spdk_vhost_CentOS_vm_image.qcow2"
+    else
+        setup_cmd+=" --os=/home/sys_sgsw/vhost_vm_image.qcow2"
+    fi
 
     # Create single SCSI controller or multiple BLK controllers for this VM
     if $distribute_cores; then
@@ -196,10 +206,8 @@ for (( i=0; i<$vm_count; i++)); do
     elif [[ "$ctrl_type" == "spdk_vhost_blk" ]]; then
         disk=""
         for (( j=0; j<${#bdevs[@]}; j++)); do
-            blk_dev_size=$(get_bdev_size "${bdevs[$j]}")
-
             $rpc_py construct_vhost_blk_controller naa.$j.$i ${bdevs[$j]} $mask_arg
-            disk+="${j}_size_${blk_dev_size}M:"
+            disk+="${j}:"
         done
         disk="${disk::-1}"
         setup_cmd+=" --disks=$disk"

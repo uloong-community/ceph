@@ -37,13 +37,13 @@
 #include "spdk/conf.h"
 #include "spdk/endian.h"
 #include "spdk/env.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 #include "spdk/scsi_spec.h"
 #include "spdk/string.h"
 #include "spdk/util.h"
 #include "spdk/json.h"
 
-#include "spdk_internal/bdev.h"
+#include "spdk/bdev_module.h"
 #include "spdk_internal/log.h"
 #include "spdk_internal/virtio.h"
 
@@ -96,6 +96,8 @@ struct virtio_scsi_dev {
 
 	/** Context for the `remove_cb`. */
 	void				*remove_ctx;
+
+	TAILQ_ENTRY(virtio_scsi_dev) tailq;
 };
 
 struct virtio_scsi_io_ctx {
@@ -179,13 +181,20 @@ struct bdev_virtio_io_channel {
 	struct spdk_poller	*poller;
 };
 
+static TAILQ_HEAD(, virtio_scsi_dev) g_virtio_scsi_devs =
+	TAILQ_HEAD_INITIALIZER(g_virtio_scsi_devs);
+
+static pthread_mutex_t g_virtio_scsi_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 /** Module finish in progress */
 static bool g_bdev_virtio_finish = false;
 
 /* Features desired/implemented by this driver. */
 #define VIRTIO_SCSI_DEV_SUPPORTED_FEATURES		\
 	(1ULL << VIRTIO_SCSI_F_INOUT		|	\
-	 1ULL << VIRTIO_SCSI_F_HOTPLUG)
+	 1ULL << VIRTIO_SCSI_F_HOTPLUG		|	\
+	 1ULL << VIRTIO_RING_F_EVENT_IDX	|	\
+	 1ULL << VHOST_USER_F_PROTOCOL_FEATURES)
 
 static void virtio_scsi_dev_unregister_cb(void *io_device);
 static void virtio_scsi_dev_remove(struct virtio_scsi_dev *svdev,
@@ -193,7 +202,7 @@ static void virtio_scsi_dev_remove(struct virtio_scsi_dev *svdev,
 static int bdev_virtio_scsi_ch_create_cb(void *io_device, void *ctx_buf);
 static void bdev_virtio_scsi_ch_destroy_cb(void *io_device, void *ctx_buf);
 static void process_scan_resp(struct virtio_scsi_scan_base *base);
-static void bdev_virtio_mgmt_poll(void *arg);
+static int bdev_virtio_mgmt_poll(void *arg);
 
 static int
 virtio_scsi_dev_send_eventq_io(struct virtqueue *vq, struct virtio_scsi_eventq_io *io)
@@ -258,7 +267,7 @@ virtio_scsi_dev_init(struct virtio_scsi_dev *svdev, uint16_t max_queues)
 	svdev->eventq_ios = spdk_dma_zmalloc(sizeof(*svdev->eventq_ios) * num_events,
 					     0, NULL);
 	if (svdev->eventq_ios == NULL) {
-		SPDK_ERRLOG("cannot allocate memory for %"PRIu16" eventq buffers \n",
+		SPDK_ERRLOG("cannot allocate memory for %"PRIu16" eventq buffers\n",
 			    num_events);
 		virtio_dev_release_queue(vdev, VIRTIO_SCSI_EVENTQ);
 		virtio_dev_release_queue(vdev, VIRTIO_SCSI_CONTROLQ);
@@ -286,9 +295,12 @@ virtio_scsi_dev_init(struct virtio_scsi_dev *svdev, uint16_t max_queues)
 
 	spdk_io_device_register(svdev, bdev_virtio_scsi_ch_create_cb,
 				bdev_virtio_scsi_ch_destroy_cb,
-				sizeof(struct bdev_virtio_io_channel));
+				sizeof(struct bdev_virtio_io_channel),
+				svdev->vdev.name);
 
-	TAILQ_INSERT_TAIL(&g_virtio_driver.scsi_devs, &svdev->vdev, tailq);
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+	TAILQ_INSERT_TAIL(&g_virtio_scsi_devs, svdev, tailq);
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
 	return 0;
 }
 
@@ -326,8 +338,14 @@ virtio_pci_scsi_dev_create(const char *name, struct virtio_pci_ctx *pci_ctx)
 		return NULL;
 	}
 
-	virtio_dev_read_dev_config(vdev, offsetof(struct virtio_scsi_config, num_queues),
-				   &num_queues, sizeof(num_queues));
+	rc = virtio_dev_read_dev_config(vdev, offsetof(struct virtio_scsi_config, num_queues),
+					&num_queues, sizeof(num_queues));
+	if (rc) {
+		SPDK_ERRLOG("%s: config read failed: %s\n", vdev->name, spdk_strerror(-rc));
+		virtio_dev_destruct(vdev);
+		free(svdev);
+		return NULL;
+	}
 
 	rc = virtio_scsi_dev_init(svdev, num_queues);
 	if (rc != 0) {
@@ -389,7 +407,7 @@ static int virtio_scsi_dev_scan(struct virtio_scsi_dev *svdev,
 				bdev_virtio_create_cb cb_fn, void *cb_arg);
 static int send_scan_io(struct virtio_scsi_scan_base *base);
 static void _virtio_scsi_dev_scan_tgt(struct virtio_scsi_scan_base *base, uint8_t target);
-static int _virtio_scsi_dev_scan_next(struct virtio_scsi_scan_base *base);
+static int _virtio_scsi_dev_scan_next(struct virtio_scsi_scan_base *base, int rc);
 static void _virtio_scsi_dev_scan_finish(struct virtio_scsi_scan_base *base, int errnum);
 static int virtio_scsi_dev_scan_tgt(struct virtio_scsi_dev *svdev, uint8_t target);
 
@@ -399,17 +417,46 @@ bdev_virtio_get_ctx_size(void)
 	return sizeof(struct virtio_scsi_io_ctx);
 }
 
-SPDK_BDEV_MODULE_REGISTER(virtio_scsi, bdev_virtio_initialize, bdev_virtio_finish,
-			  NULL, bdev_virtio_get_ctx_size, NULL)
-
-SPDK_BDEV_MODULE_ASYNC_INIT(virtio_scsi)
-SPDK_BDEV_MODULE_ASYNC_FINI(virtio_scsi);
-
-static struct virtio_scsi_dev *
-virtio_dev_to_scsi(struct virtio_dev *vdev)
+static int
+bdev_virtio_scsi_config_json(struct spdk_json_write_ctx *w)
 {
-	return SPDK_CONTAINEROF(vdev, struct virtio_scsi_dev, vdev);
+	struct virtio_scsi_dev *svdev;
+
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+	TAILQ_FOREACH(svdev, &g_virtio_scsi_devs, tailq) {
+		spdk_json_write_object_begin(w);
+
+		spdk_json_write_named_string(w, "method", "construct_virtio_dev");
+
+		spdk_json_write_named_object_begin(w, "params");
+		spdk_json_write_named_string(w, "name", svdev->vdev.name);
+		spdk_json_write_named_string(w, "dev_type", "scsi");
+
+		/* Write transport specific parameters. */
+		svdev->vdev.backend_ops->write_json_config(&svdev->vdev, w);
+
+		spdk_json_write_object_end(w);
+
+		spdk_json_write_object_end(w);
+
+	}
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
+
+	return 0;
 }
+
+
+static struct spdk_bdev_module virtio_scsi_if = {
+	.name = "virtio_scsi",
+	.module_init = bdev_virtio_initialize,
+	.module_fini = bdev_virtio_finish,
+	.get_ctx_size = bdev_virtio_get_ctx_size,
+	.config_json = bdev_virtio_scsi_config_json,
+	.async_init = true,
+	.async_fini = true,
+};
+
+SPDK_BDEV_MODULE_REGISTER(&virtio_scsi_if)
 
 static struct virtio_scsi_io_ctx *
 bdev_virtio_init_io_vreq(struct spdk_io_channel *ch, struct spdk_bdev_io *bdev_io)
@@ -540,7 +587,7 @@ bdev_virtio_unmap(struct spdk_io_channel *ch, struct spdk_bdev_io *bdev_io)
 	uint64_t offset_blocks, num_blocks;
 	uint16_t cmd_len;
 
-	buf = bdev_io->u.bdev.iov.iov_base;
+	buf = bdev_io->u.bdev.iovs[0].iov_base;
 
 	offset_blocks = bdev_io->u.bdev.offset_blocks;
 	num_blocks = bdev_io->u.bdev.num_blocks;
@@ -656,6 +703,7 @@ bdev_virtio_disk_destruct(void *ctx)
 	struct virtio_scsi_dev *svdev = disk->svdev;
 
 	TAILQ_REMOVE(&svdev->luns, disk, link);
+	free(disk->bdev.name);
 	free(disk);
 
 	if (svdev->removed && TAILQ_EMPTY(&svdev->luns)) {
@@ -666,12 +714,20 @@ bdev_virtio_disk_destruct(void *ctx)
 }
 
 static int
-bdev_virtio_dump_json_config(void *ctx, struct spdk_json_write_ctx *w)
+bdev_virtio_dump_info_json(void *ctx, struct spdk_json_write_ctx *w)
 {
 	struct virtio_scsi_disk *disk = ctx;
 
-	virtio_dev_dump_json_config(&disk->svdev->vdev, w);
+	virtio_dev_dump_json_info(&disk->svdev->vdev, w);
 	return 0;
+}
+
+static void
+bdev_virtio_write_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
+{
+	/* SCSI targets and LUNS are discovered during scan process so nothing
+	 * to save here.
+	 */
 }
 
 static const struct spdk_bdev_fn_table virtio_fn_table = {
@@ -679,7 +735,8 @@ static const struct spdk_bdev_fn_table virtio_fn_table = {
 	.submit_request		= bdev_virtio_submit_request,
 	.io_type_supported	= bdev_virtio_io_type_supported,
 	.get_io_channel		= bdev_virtio_get_io_channel,
-	.dump_config_json	= bdev_virtio_dump_json_config,
+	.dump_info_json		= bdev_virtio_dump_info_json,
+	.write_config_json	= bdev_virtio_write_config_json,
 };
 
 static void
@@ -719,7 +776,7 @@ bdev_virtio_io_cpl(struct spdk_bdev_io *bdev_io)
 	spdk_bdev_io_complete_scsi_status(bdev_io, io_ctx->resp.status, sk, asc, ascq);
 }
 
-static void
+static int
 bdev_virtio_poll(void *arg)
 {
 	struct bdev_virtio_io_channel *ch = arg;
@@ -735,7 +792,7 @@ bdev_virtio_poll(void *arg)
 		if (spdk_unlikely(scan_ctx && io[i] == &scan_ctx->io_ctx)) {
 			if (svdev->removed) {
 				_virtio_scsi_dev_scan_finish(scan_ctx, -EINTR);
-				return;
+				return -1;
 			}
 
 			if (scan_ctx->restart) {
@@ -755,9 +812,9 @@ bdev_virtio_poll(void *arg)
 	if (spdk_unlikely(scan_ctx && scan_ctx->needs_resend)) {
 		if (svdev->removed) {
 			_virtio_scsi_dev_scan_finish(scan_ctx, -EINTR);
-			return;
+			return -1;
 		} else if (cnt == 0) {
-			return;
+			return 0;
 		}
 
 		rc = send_scan_io(scan_ctx);
@@ -770,6 +827,8 @@ bdev_virtio_poll(void *arg)
 			}
 		}
 	}
+
+	return cnt;
 }
 
 static void
@@ -881,7 +940,7 @@ bdev_virtio_send_tmf_io(struct virtqueue *ctrlq, struct spdk_bdev_io *bdev_io)
 	return 0;
 }
 
-static void
+static int
 bdev_virtio_mgmt_poll(void *arg)
 {
 	struct virtio_scsi_dev *svdev = arg;
@@ -893,8 +952,10 @@ bdev_virtio_mgmt_poll(void *arg)
 	uint32_t io_len[16];
 	uint16_t i, cnt;
 	int rc;
+	int total = 0;
 
 	cnt = spdk_ring_dequeue(send_ring, io, SPDK_COUNTOF(io));
+	total += cnt;
 	for (i = 0; i < cnt; ++i) {
 		rc = bdev_virtio_send_tmf_io(ctrlq, io[i]);
 		if (rc != 0) {
@@ -903,14 +964,18 @@ bdev_virtio_mgmt_poll(void *arg)
 	}
 
 	cnt = virtio_recv_pkts(ctrlq, io, io_len, SPDK_COUNTOF(io));
+	total += cnt;
 	for (i = 0; i < cnt; ++i) {
 		bdev_virtio_tmf_cpl(io[i]);
 	}
 
 	cnt = virtio_recv_pkts(eventq, io, io_len, SPDK_COUNTOF(io));
+	total += cnt;
 	for (i = 0; i < cnt; ++i) {
 		bdev_virtio_eventq_io_cpl(svdev, io[i]);
 	}
+
+	return total;
 }
 
 static int
@@ -1101,7 +1166,7 @@ process_scan_start_stop_unit(struct virtio_scsi_scan_base *base)
 {
 	struct virtio_scsi_cmd_resp *resp = &base->io_ctx.resp;
 
-	if (resp->response == VIRTIO_SCSI_S_OK && resp->status == SPDK_SCSI_STATUS_GOOD) {
+	if (resp->status == SPDK_SCSI_STATUS_GOOD) {
 		return send_inquiry_vpd(base, SPDK_SPC_VPD_SUPPORTED_VPD_PAGES);
 	}
 
@@ -1117,7 +1182,7 @@ process_scan_test_unit_ready(struct virtio_scsi_scan_base *base)
 	get_scsi_status(resp, &sk, &asc, &ascq);
 
 	/* check response, get VPD if spun up otherwise send SSU */
-	if (resp->response == VIRTIO_SCSI_S_OK && resp->status == SPDK_SCSI_STATUS_GOOD) {
+	if (resp->status == SPDK_SCSI_STATUS_GOOD) {
 		return send_inquiry_vpd(base, SPDK_SPC_VPD_SUPPORTED_VPD_PAGES);
 	} else if (resp->response == VIRTIO_SCSI_S_OK &&
 		   resp->status == SPDK_SCSI_STATUS_CHECK_CONDITION &&
@@ -1136,7 +1201,7 @@ process_scan_inquiry_standard(struct virtio_scsi_scan_base *base)
 	struct spdk_scsi_cdb_inquiry_data *inquiry_data =
 		(struct spdk_scsi_cdb_inquiry_data *)base->payload;
 
-	if (resp->response != VIRTIO_SCSI_S_OK || resp->status != SPDK_SCSI_STATUS_GOOD) {
+	if (resp->status != SPDK_SCSI_STATUS_GOOD) {
 		return -1;
 	}
 
@@ -1158,7 +1223,7 @@ process_scan_inquiry_vpd_supported_vpd_pages(struct virtio_scsi_scan_base *base)
 	struct virtio_scsi_cmd_resp *resp = &base->io_ctx.resp;
 	bool block_provisioning_page_supported = false;
 
-	if (resp->response == VIRTIO_SCSI_S_OK && resp->status == SPDK_SCSI_STATUS_GOOD) {
+	if (resp->status == SPDK_SCSI_STATUS_GOOD) {
 		const uint8_t *vpd_data = base->payload;
 		const uint8_t *supported_vpd_pages = vpd_data + 4;
 		uint16_t page_length;
@@ -1190,7 +1255,7 @@ process_scan_inquiry_vpd_block_thin_provision(struct virtio_scsi_scan_base *base
 
 	base->info.unmap_supported = false;
 
-	if (resp->response == VIRTIO_SCSI_S_OK && resp->status == SPDK_SCSI_STATUS_GOOD) {
+	if (resp->status == SPDK_SCSI_STATUS_GOOD) {
 		uint8_t *vpd_data = base->payload;
 
 		base->info.unmap_supported = !!(vpd_data[5] & SPDK_SCSI_UNMAP_LBPU);
@@ -1247,6 +1312,12 @@ virtio_scsi_dev_add_tgt(struct virtio_scsi_dev *svdev, struct virtio_scsi_scan_i
 		}
 	}
 
+	if (info->block_size == 0 || info->num_blocks == 0) {
+		SPDK_ERRLOG("%s: invalid target %u: bs=%"PRIu32" blocks=%"PRIu64"\n",
+			    svdev->vdev.name, info->target, info->block_size, info->num_blocks);
+		return -EINVAL;
+	}
+
 	disk = calloc(1, sizeof(*disk));
 	if (disk == NULL) {
 		SPDK_ERRLOG("could not allocate disk\n");
@@ -1271,11 +1342,12 @@ virtio_scsi_dev_add_tgt(struct virtio_scsi_dev *svdev, struct virtio_scsi_scan_i
 
 	bdev->ctxt = disk;
 	bdev->fn_table = &virtio_fn_table;
-	bdev->module = SPDK_GET_BDEV_MODULE(virtio_scsi);
+	bdev->module = &virtio_scsi_if;
 
 	rc = spdk_bdev_register(&disk->bdev);
 	if (rc) {
 		SPDK_ERRLOG("Failed to register bdev name=%s\n", disk->bdev.name);
+		free(bdev->name);
 		free(disk);
 		return rc;
 	}
@@ -1319,7 +1391,7 @@ process_read_cap_10(struct virtio_scsi_scan_base *base)
 		return rc;
 	}
 
-	return _virtio_scsi_dev_scan_next(base);
+	return _virtio_scsi_dev_scan_next(base, 0);
 }
 
 static int
@@ -1342,7 +1414,7 @@ process_read_cap_16(struct virtio_scsi_scan_base *base)
 		return rc;
 	}
 
-	return _virtio_scsi_dev_scan_next(base);
+	return _virtio_scsi_dev_scan_next(base, 0);
 }
 
 static void
@@ -1356,23 +1428,29 @@ process_scan_resp(struct virtio_scsi_scan_base *base)
 	if (base->io_ctx.iov_req.iov_len < sizeof(struct virtio_scsi_cmd_req) ||
 	    base->io_ctx.iov_resp.iov_len < sizeof(struct virtio_scsi_cmd_resp)) {
 		SPDK_ERRLOG("Received target scan message with invalid length.\n");
-		_virtio_scsi_dev_scan_next(base);
+		_virtio_scsi_dev_scan_next(base, -EIO);
 		return;
 	}
 
 	get_scsi_status(resp, &sk, &asc, &ascq);
 	target_id = req->lun[1];
 
-	if (resp->response == VIRTIO_SCSI_S_OK &&
-	    resp->status == SPDK_SCSI_STATUS_CHECK_CONDITION &&
-	    sk != SPDK_SCSI_SENSE_ILLEGAL_REQUEST) {
+	if (resp->response == VIRTIO_SCSI_S_BAD_TARGET ||
+	    resp->response == VIRTIO_SCSI_S_INCORRECT_LUN) {
+		_virtio_scsi_dev_scan_next(base, -ENODEV);
+		return;
+	}
+
+	if (resp->response != VIRTIO_SCSI_S_OK ||
+	    (resp->status == SPDK_SCSI_STATUS_CHECK_CONDITION &&
+	     sk != SPDK_SCSI_SENSE_ILLEGAL_REQUEST)) {
 		assert(base->retries > 0);
 		base->retries--;
 		if (base->retries == 0) {
 			SPDK_NOTICELOG("Target %"PRIu8" is present, but unavailable.\n", target_id);
 			SPDK_TRACEDUMP(SPDK_LOG_VIRTIO, "CDB", req->cdb, sizeof(req->cdb));
 			SPDK_TRACEDUMP(SPDK_LOG_VIRTIO, "SENSE DATA", resp->sense, sizeof(resp->sense));
-			_virtio_scsi_dev_scan_next(base);
+			_virtio_scsi_dev_scan_next(base, -EBUSY);
 			return;
 		}
 
@@ -1413,17 +1491,26 @@ process_scan_resp(struct virtio_scsi_scan_base *base)
 			return; /* Let response poller do the resend */
 		}
 
-		_virtio_scsi_dev_scan_next(base);
+		_virtio_scsi_dev_scan_next(base, rc);
 	}
 }
 
 static int
-_virtio_scsi_dev_scan_next(struct virtio_scsi_scan_base *base)
+_virtio_scsi_dev_scan_next(struct virtio_scsi_scan_base *base, int rc)
 {
 	struct virtio_scsi_scan_info *next;
+	struct virtio_scsi_disk *disk;
 	uint8_t target_id;
 
 	if (base->full_scan) {
+		if (rc != 0) {
+			disk = virtio_scsi_dev_get_disk_by_id(base->svdev,
+							      base->info.target);
+			if (disk != NULL) {
+				spdk_bdev_unregister(&disk->bdev, NULL, NULL);
+			}
+		}
+
 		target_id = base->info.target + 1;
 		if (target_id < BDEV_VIRTIO_MAX_TARGET) {
 			_virtio_scsi_dev_scan_tgt(base, target_id);
@@ -1462,7 +1549,7 @@ bdev_virtio_process_config(void)
 	struct spdk_conf_section *sp;
 	struct virtio_scsi_dev *svdev;
 	char *default_name = NULL;
-	char *path, *name;
+	char *path, *type, *name;
 	unsigned vdev_num;
 	int num_queues;
 	bool enable_pci;
@@ -1487,9 +1574,16 @@ bdev_virtio_process_config(void)
 			goto out;
 		}
 
+		type = spdk_conf_section_get_val(sp, "Type");
+		if (type != NULL && strcmp(type, "SCSI") != 0) {
+			continue;
+		}
+
 		num_queues = spdk_conf_section_get_intval(sp, "Queues");
 		if (num_queues < 1) {
 			num_queues = 1;
+		} else if (num_queues > SPDK_VIRTIO_MAX_VIRTQUEUES) {
+			num_queues = SPDK_VIRTIO_MAX_VIRTQUEUES;
 		}
 
 		name = spdk_conf_section_get_val(sp, "Name");
@@ -1649,79 +1743,73 @@ virtio_scsi_dev_scan_tgt(struct virtio_scsi_dev *svdev, uint8_t target)
 }
 
 static void
-bdev_virtio_initial_scan_complete(void *ctx __attribute__((unused)),
-				  int result  __attribute__((unused)),
-				  struct spdk_bdev **bdevs __attribute__((unused)), size_t bdevs_cnt __attribute__((unused)))
+bdev_virtio_initial_scan_complete(void *ctx, int result,
+				  struct spdk_bdev **bdevs, size_t bdevs_cnt)
 {
-	struct virtio_dev *vdev;
+	struct virtio_scsi_dev *svdev;
 
-	TAILQ_FOREACH(vdev, &g_virtio_driver.scsi_devs, tailq) {
-		if (virtio_dev_to_scsi(vdev)->scan_ctx) {
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+	TAILQ_FOREACH(svdev, &g_virtio_scsi_devs, tailq) {
+		if (svdev->scan_ctx) {
 			/* another device is still being scanned */
+			pthread_mutex_unlock(&g_virtio_scsi_mutex);
 			return;
 		}
 	}
 
-	spdk_bdev_module_init_done(SPDK_GET_BDEV_MODULE(virtio_scsi));
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
+	spdk_bdev_module_init_done(&virtio_scsi_if);
 }
 
 static int
 bdev_virtio_initialize(void)
 {
-	struct virtio_scsi_dev *svdev;
-	struct virtio_dev *vdev, *next_vdev;
+	struct virtio_scsi_dev *svdev, *next_svdev;
 	int rc;
 
 	rc = bdev_virtio_process_config();
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+
 	if (rc != 0) {
-		goto out;
+		goto err_unlock;
 	}
 
-	if (TAILQ_EMPTY(&g_virtio_driver.scsi_devs)) {
-		spdk_bdev_module_init_done(SPDK_GET_BDEV_MODULE(virtio_scsi));
-		return 0;
+	if (TAILQ_EMPTY(&g_virtio_scsi_devs)) {
+		goto out_unlock;
 	}
 
 	/* Initialize all created devices and scan available targets */
-	TAILQ_FOREACH(vdev, &g_virtio_driver.scsi_devs, tailq) {
-		svdev = virtio_dev_to_scsi(vdev);
+	TAILQ_FOREACH(svdev, &g_virtio_scsi_devs, tailq) {
 		rc = virtio_scsi_dev_scan(svdev, bdev_virtio_initial_scan_complete, NULL);
 		if (rc != 0) {
-			goto out;
+			goto err_unlock;
 		}
 	}
 
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
 	return 0;
 
-out:
+err_unlock:
 	/* Remove any created devices */
-	TAILQ_FOREACH_SAFE(vdev, &g_virtio_driver.scsi_devs, tailq, next_vdev) {
-		svdev = virtio_dev_to_scsi(vdev);
-		TAILQ_REMOVE(&g_virtio_driver.scsi_devs, vdev, tailq);
+	TAILQ_FOREACH_SAFE(svdev, &g_virtio_scsi_devs, tailq, next_svdev) {
 		virtio_scsi_dev_remove(svdev, NULL, NULL);
 	}
 
-	spdk_bdev_module_init_done(SPDK_GET_BDEV_MODULE(virtio_scsi));
+out_unlock:
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
+	spdk_bdev_module_init_done(&virtio_scsi_if);
 	return rc;
 }
 
 static void
-virtio_scsi_dev_unregister_cb(void *io_device)
+_virtio_scsi_dev_unregister_cb(void *io_device)
 {
 	struct virtio_scsi_dev *svdev = io_device;
 	struct virtio_dev *vdev = &svdev->vdev;
-	struct spdk_thread *thread;
 	bool finish_module;
 	bdev_virtio_remove_cb remove_cb;
 	void *remove_ctx;
 
-	thread = virtio_dev_queue_get_thread(vdev, VIRTIO_SCSI_CONTROLQ);
-	if (thread != spdk_get_thread()) {
-		spdk_thread_send_msg(thread, virtio_scsi_dev_unregister_cb, io_device);
-		return;
-	}
-
-	/* bdevs built on top of this vdev mustn't be destroyed with outstanding I/O. */
 	assert(spdk_ring_count(svdev->ctrlq_ring) == 0);
 	spdk_ring_free(svdev->ctrlq_ring);
 	spdk_poller_unregister(&svdev->mgmt_poller);
@@ -1732,7 +1820,10 @@ virtio_scsi_dev_unregister_cb(void *io_device)
 	virtio_dev_stop(vdev);
 	virtio_dev_destruct(vdev);
 
-	TAILQ_REMOVE(&g_virtio_driver.scsi_devs, vdev, tailq);
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+	TAILQ_REMOVE(&g_virtio_scsi_devs, svdev, tailq);
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
+
 	remove_cb = svdev->remove_cb;
 	remove_ctx = svdev->remove_ctx;
 	spdk_dma_free(svdev->eventq_ios);
@@ -1742,11 +1833,21 @@ virtio_scsi_dev_unregister_cb(void *io_device)
 		remove_cb(remove_ctx, 0);
 	}
 
-	finish_module = TAILQ_EMPTY(&g_virtio_driver.scsi_devs);
+	finish_module = TAILQ_EMPTY(&g_virtio_scsi_devs);
 
 	if (g_bdev_virtio_finish && finish_module) {
 		spdk_bdev_module_finish_done();
 	}
+}
+
+static void
+virtio_scsi_dev_unregister_cb(void *io_device)
+{
+	struct virtio_scsi_dev *svdev = io_device;
+	struct spdk_thread *thread;
+
+	thread = virtio_dev_queue_get_thread(&svdev->vdev, VIRTIO_SCSI_CONTROLQ);
+	spdk_thread_send_msg(thread, _virtio_scsi_dev_unregister_cb, io_device);
 }
 
 static void
@@ -1787,19 +1888,22 @@ virtio_scsi_dev_remove(struct virtio_scsi_dev *svdev,
 static void
 bdev_virtio_finish(void)
 {
-	struct virtio_dev *vdev, *next;
+	struct virtio_scsi_dev *svdev, *next;
 
 	g_bdev_virtio_finish = true;
 
-	if (TAILQ_EMPTY(&g_virtio_driver.scsi_devs)) {
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+	if (TAILQ_EMPTY(&g_virtio_scsi_devs)) {
+		pthread_mutex_unlock(&g_virtio_scsi_mutex);
 		spdk_bdev_module_finish_done();
 		return;
 	}
 
 	/* Defer module finish until all controllers are removed. */
-	TAILQ_FOREACH_SAFE(vdev, &g_virtio_driver.scsi_devs, tailq, next) {
-		virtio_scsi_dev_remove(virtio_dev_to_scsi(vdev), NULL, NULL);
+	TAILQ_FOREACH_SAFE(svdev, &g_virtio_scsi_devs, tailq, next) {
+		virtio_scsi_dev_remove(svdev, NULL, NULL);
 	}
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
 }
 
 int
@@ -1863,26 +1967,51 @@ bdev_virtio_pci_scsi_dev_create(const char *name, struct spdk_pci_addr *pci_addr
 				     PCI_DEVICE_ID_VIRTIO_SCSI_MODERN, pci_addr);
 }
 
-void
+int
 bdev_virtio_scsi_dev_remove(const char *name, bdev_virtio_remove_cb cb_fn, void *cb_arg)
 {
-	struct virtio_scsi_dev *svdev = NULL;
-	struct virtio_dev *vdev;
+	struct virtio_scsi_dev *svdev;
 
-	TAILQ_FOREACH(vdev, &g_virtio_driver.scsi_devs, tailq) {
-		if (strcmp(vdev->name, name) == 0) {
-			svdev = virtio_dev_to_scsi(vdev);
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+	TAILQ_FOREACH(svdev, &g_virtio_scsi_devs, tailq) {
+		if (strcmp(svdev->vdev.name, name) == 0) {
 			break;
 		}
 	}
 
 	if (svdev == NULL) {
+		pthread_mutex_unlock(&g_virtio_scsi_mutex);
 		SPDK_ERRLOG("Cannot find Virtio-SCSI device named '%s'\n", name);
-		cb_fn(cb_arg, -ENODEV);
-		return;
+		return -ENODEV;
 	}
 
 	virtio_scsi_dev_remove(svdev, cb_fn, cb_arg);
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
+
+	return 0;
+}
+
+void
+bdev_virtio_scsi_dev_list(struct spdk_json_write_ctx *w)
+{
+	struct virtio_scsi_dev *svdev;
+
+	spdk_json_write_array_begin(w);
+
+	pthread_mutex_lock(&g_virtio_scsi_mutex);
+	TAILQ_FOREACH(svdev, &g_virtio_scsi_devs, tailq) {
+		spdk_json_write_object_begin(w);
+
+		spdk_json_write_name(w, "name");
+		spdk_json_write_string(w, svdev->vdev.name);
+
+		virtio_dev_dump_json_info(&svdev->vdev, w);
+
+		spdk_json_write_object_end(w);
+	}
+	pthread_mutex_unlock(&g_virtio_scsi_mutex);
+
+	spdk_json_write_array_end(w);
 }
 
 SPDK_LOG_REGISTER_COMPONENT("virtio", SPDK_LOG_VIRTIO)

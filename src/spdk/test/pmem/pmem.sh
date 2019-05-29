@@ -65,6 +65,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 source $TEST_DIR/test/pmem/common.sh
+source $TEST_DIR/test/common/autotest_common.sh
 
 #================================================
 # pmem_pool_info tests
@@ -100,7 +101,7 @@ function pmem_pool_info_tc3()
 	if hash pmempool; then
 		pmempool create -s 32000000 obj $obj_pool_file
 	else
-		echo "Warning: nvml-tools package not found! Creating stub file."
+		echo "Warning: pmempool package not found! Creating stub file."
 		truncate -s "32M" $obj_pool_file
 	fi
 
@@ -391,7 +392,7 @@ function delete_pmem_pool_tc2()
 	if hash pmempool; then
 		pmempool create -s 32000000 obj $obj_pool_file
 	else
-		echo "Warning: nvml-tools package not found! Creating stub file."
+		echo "Warning: pmempool package not found! Creating stub file."
 		truncate -s "32M" $obj_pool_file
 	fi
 
@@ -498,7 +499,7 @@ function construct_pmem_bdev_tc4()
 	if hash pmempool; then
 		pmempool create -s 32000000 obj $obj_pool_file
 	else
-		echo "Warning: nvml-tools package not found! Creating stub file."
+		echo "Warning: pmempool package not found! Creating stub file."
 		truncate -s "32M" $obj_pool_file
 	fi
 
@@ -531,7 +532,7 @@ function construct_pmem_bdev_tc5()
 		error "Pmem bdev not found!"
 	fi
 
-	if ! $rpc_py delete_bdev $pmem_bdev_name; then
+	if ! $rpc_py delete_pmem_bdev $pmem_bdev_name; then
 		error "Failed to delete pmem bdev!"
 	fi
 
@@ -567,7 +568,7 @@ function construct_pmem_bdev_tc6()
 		error "Constructed pmem bdev with occupied path!"
 	fi
 
-	if ! $rpc_py delete_bdev $pmem_bdev_name; then
+	if ! $rpc_py delete_pmem_bdev $pmem_bdev_name; then
 		error "Failed to delete pmem bdev!"
 	fi
 
@@ -603,7 +604,7 @@ function delete_bdev_tc1()
 		error "$pmem_bdev_name bdev not found!"
 	fi
 
-	if ! $rpc_py delete_bdev $pmem_bdev_name; then
+	if ! $rpc_py delete_pmem_bdev $pmem_bdev_name; then
 		error "Failed to delete $pmem_bdev_name bdev!"
 	fi
 
@@ -636,18 +637,19 @@ function delete_bdev_tc2()
 		error "Pmem bdev not found!"
 	fi
 
-	if ! $rpc_py delete_bdev $pmem_bdev_name; then
+	if ! $rpc_py delete_pmem_bdev $pmem_bdev_name; then
 		error "Failed to delete pmem bdev!"
 	fi
 
-	if $rpc_py delete_bdev $pmem_bdev_name; then
-		error "delete_bdev deleted pmem bdev for second time!"
+	if $rpc_py delete_pmem_bdev $pmem_bdev_name; then
+		error "delete_pmem_bdev deleted pmem bdev for second time!"
 	fi
 
 	pmem_clean_pool_file
 	return 0
 }
 
+timing_enter pmem
 vhost_start
 if ! $enable_script_debug; then
 	set +x
@@ -694,4 +696,6 @@ if $test_delete_bdev || $test_all; then
 fi
 
 pmem_clean_pool_file
+report_test_completion "pmem"
 vhost_kill
+timing_exit pmem

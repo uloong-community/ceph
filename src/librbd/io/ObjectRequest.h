@@ -74,7 +74,7 @@ public:
   virtual const char *get_op_type() const = 0;
 
 protected:
-  bool compute_parent_extents(Extents *parent_extents);
+  bool compute_parent_extents(Extents *parent_extents, bool read_request);
 
   ImageCtxT *m_ictx;
   std::string m_oid;
@@ -184,6 +184,7 @@ public:
 
 protected:
   bool m_full_object = false;
+  bool m_copyup_enabled = true;
 
   virtual bool is_no_op_for_nonexistent_object() const {
     return false;
@@ -242,8 +243,10 @@ private:
 
   Extents m_parent_extents;
   bool m_object_may_exist = false;
-  bool m_copyup_enabled = true;
   bool m_copyup_in_progress = false;
+  bool m_guarding_migration_write = false;
+
+  void compute_parent_info();
 
   void pre_write_object_map_update();
   void handle_pre_write_object_map_update(int r);
@@ -303,8 +306,12 @@ public:
     if (this->m_full_object) {
       if ((m_discard_flags & OBJECT_DISCARD_FLAG_DISABLE_CLONE_REMOVE) != 0 &&
           this->has_parent()) {
-        // need to hide the parent object instead of child object
-        m_discard_action = DISCARD_ACTION_REMOVE_TRUNCATE;
+        if (!this->m_copyup_enabled) {
+          // need to hide the parent object instead of child object
+          m_discard_action = DISCARD_ACTION_REMOVE_TRUNCATE;
+        } else {
+          m_discard_action = DISCARD_ACTION_TRUNCATE;
+        }
         this->m_object_len = 0;
       } else {
         m_discard_action = DISCARD_ACTION_REMOVE;
@@ -327,7 +334,7 @@ public:
     case DISCARD_ACTION_ZERO:
       return "zero";
     }
-    assert(false);
+    ceph_abort();
     return nullptr;
   }
 
@@ -337,8 +344,6 @@ public:
     }
     return OBJECT_EXISTS;
   }
-
-  void send() override;
 
 protected:
   bool is_no_op_for_nonexistent_object() const override {
@@ -371,7 +376,7 @@ protected:
       wr->zero(this->m_object_off, this->m_object_len);
       break;
     default:
-      assert(false);
+      ceph_abort();
       break;
     }
   }

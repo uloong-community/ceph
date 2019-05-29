@@ -36,8 +36,8 @@
 #include "spdk_cunit.h"
 #include "spdk/log.h"
 
-#include "log.c"
-#include "log_flags.c"
+#include "log/log.c"
+#include "log/log_flags.c"
 
 static void
 log_test(void)
@@ -53,6 +53,17 @@ log_test(void)
 	spdk_log_set_level(SPDK_LOG_DEBUG);
 	CU_ASSERT_EQUAL(spdk_log_get_level(), SPDK_LOG_DEBUG);
 
+	spdk_log_set_print_level(SPDK_LOG_ERROR);
+	CU_ASSERT_EQUAL(spdk_log_get_print_level(), SPDK_LOG_ERROR);
+	spdk_log_set_print_level(SPDK_LOG_WARN);
+	CU_ASSERT_EQUAL(spdk_log_get_print_level(), SPDK_LOG_WARN);
+	spdk_log_set_print_level(SPDK_LOG_NOTICE);
+	CU_ASSERT_EQUAL(spdk_log_get_print_level(), SPDK_LOG_NOTICE);
+	spdk_log_set_print_level(SPDK_LOG_INFO);
+	CU_ASSERT_EQUAL(spdk_log_get_print_level(), SPDK_LOG_INFO);
+	spdk_log_set_print_level(SPDK_LOG_DEBUG);
+	CU_ASSERT_EQUAL(spdk_log_get_print_level(), SPDK_LOG_DEBUG);
+
 #ifdef DEBUG
 	CU_ASSERT(spdk_log_get_trace_flag("log") == false);
 
@@ -64,7 +75,7 @@ log_test(void)
 #endif
 
 	spdk_log_open();
-	spdk_log_set_trace_flag("debug");
+	spdk_log_set_trace_flag("log");
 	SPDK_WARNLOG("log warning unit test\n");
 	SPDK_DEBUGLOG(SPDK_LOG_LOG, "log trace test\n");
 	SPDK_TRACEDUMP(SPDK_LOG_LOG, "log trace dump test:", "trace dump", 10);

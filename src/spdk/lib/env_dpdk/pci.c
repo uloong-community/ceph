@@ -59,27 +59,19 @@ spdk_pci_device_init(struct rte_pci_driver *driver,
 		return 1;
 	}
 
-	if (device->kdrv == RTE_KDRV_VFIO) {
-		/*
-		 * TODO: This is a workaround for an issue where the device is not ready after VFIO reset.
-		 * Figure out what is actually going wrong and remove this sleep.
-		 */
-		usleep(500 * 1000);
-	}
-
 	rc = ctx->cb_fn(ctx->cb_arg, (struct spdk_pci_device *)device);
 	if (rc != 0) {
 		return rc;
 	}
 
-	spdk_vtophys_get_ref();
+	spdk_vtophys_pci_device_added(device);
 	return 0;
 }
 
 int
 spdk_pci_device_fini(struct rte_pci_device *device)
 {
-	spdk_vtophys_put_ref();
+	spdk_vtophys_pci_device_removed(device);
 	return 0;
 }
 
@@ -205,38 +197,6 @@ spdk_pci_enumerate(struct spdk_pci_enum_ctx *ctx,
 	pthread_mutex_unlock(&ctx->mtx);
 
 	return 0;
-}
-
-struct spdk_pci_device *
-spdk_pci_get_device(struct spdk_pci_addr *pci_addr)
-{
-	struct rte_pci_device	*dev;
-	struct rte_pci_addr	addr;
-	int			rc;
-
-	addr.domain = pci_addr->domain;
-	addr.bus = pci_addr->bus;
-	addr.devid = pci_addr->dev;
-	addr.function = pci_addr->func;
-
-#if RTE_VERSION >= RTE_VERSION_NUM(17, 05, 0, 2)
-	FOREACH_DEVICE_ON_PCIBUS(dev) {
-#else
-	TAILQ_FOREACH(dev, &pci_device_list, next) {
-#endif
-		rc = rte_eal_compare_pci_addr(&dev->addr, &addr);
-		if (rc < 0) {
-			continue;
-		}
-
-		if (rc == 0) {
-			return (struct spdk_pci_device *)dev;
-		} else {
-			break;
-		}
-	}
-
-	return NULL;
 }
 
 int
@@ -506,8 +466,8 @@ spdk_pci_device_claim(const struct spdk_pci_addr *pci_addr)
 
 	dev_map = mmap(NULL, sizeof(int), PROT_READ | PROT_WRITE,
 		       MAP_SHARED, dev_fd, 0);
-	if (dev_map == NULL) {
-		fprintf(stderr, "could not mmap dev %s\n", dev_name);
+	if (dev_map == MAP_FAILED) {
+		fprintf(stderr, "could not mmap dev %s (%d)\n", dev_name, errno);
 		close(dev_fd);
 		return -1;
 	}

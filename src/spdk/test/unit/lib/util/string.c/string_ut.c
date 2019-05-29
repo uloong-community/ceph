@@ -35,7 +35,7 @@
 
 #include "spdk_cunit.h"
 
-#include "string.c"
+#include "util/string.c"
 
 static void
 test_parse_ip_addr(void)
@@ -142,7 +142,7 @@ test_parse_capacity(void)
 	char str[128];
 	uint64_t cap;
 	int rc;
-	bool has_prefix;
+	bool has_prefix = true;
 
 	rc = spdk_parse_capacity("472", &cap, &has_prefix);
 	CU_ASSERT(rc == 0);
