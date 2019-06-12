@@ -1,3 +1,11 @@
+ceph (12.2.12-0ubuntu0.18.04.1) bionic; urgency=medium
+
+  * d/copyright: Exclude cruft from upstream tarballs.
+  * New upstream point release (LP: #1829716).
+  * d/p/s390x-link.patch: Drop, included upstream.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 12 Jun 2019 11:05:49 +0100
+
 ceph (12.2.11-0ubuntu0.18.04.2) bionic; urgency=medium
 
   * d/control: Use openssl1.0 at build and runtime as
