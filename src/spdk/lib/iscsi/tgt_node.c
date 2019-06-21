@@ -35,7 +35,7 @@
 #include "spdk/stdinc.h"
 
 #include "spdk/conf.h"
-#include "spdk/net.h"
+#include "spdk/sock.h"
 #include "spdk/scsi.h"
 
 #include "spdk_internal/log.h"
@@ -388,13 +388,6 @@ spdk_iscsi_send_tgts(struct spdk_iscsi_conn *conn, const char *iiqn,
 	return total;
 }
 
-static void
-spdk_iscsi_tgt_node_list_init(void)
-{
-	g_spdk_iscsi.ntargets = 0;
-	TAILQ_INIT(&g_spdk_iscsi.target_head);
-}
-
 struct spdk_iscsi_tgt_node *
 spdk_iscsi_find_tgt_node(const char *target_name)
 {
@@ -423,7 +416,6 @@ spdk_iscsi_tgt_node_register(struct spdk_iscsi_tgt_node *target)
 	}
 
 	TAILQ_INSERT_TAIL(&g_spdk_iscsi.target_head, target, tailq);
-	g_spdk_iscsi.ntargets++;
 
 	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
 	return 0;
@@ -437,7 +429,6 @@ spdk_iscsi_tgt_node_unregister(struct spdk_iscsi_tgt_node *target)
 	TAILQ_FOREACH(t, &g_spdk_iscsi.target_head, tailq) {
 		if (t == target) {
 			TAILQ_REMOVE(&g_spdk_iscsi.target_head, t, tailq);
-			g_spdk_iscsi.ntargets--;
 			return 0;
 		}
 	}
@@ -693,9 +684,9 @@ spdk_iscsi_tgt_node_add_pg_ig_map(struct spdk_iscsi_tgt_node *target,
 				  int pg_tag, int ig_tag)
 {
 	struct spdk_iscsi_portal_grp	*pg;
-	struct spdk_iscsi_pg_map 	*pg_map;
+	struct spdk_iscsi_pg_map	*pg_map;
 	struct spdk_iscsi_init_grp	*ig;
-	struct spdk_iscsi_ig_map 	*ig_map;
+	struct spdk_iscsi_ig_map	*ig_map;
 	bool				new_pg_map = false;
 
 	pg = spdk_iscsi_portal_grp_find_by_tag(pg_tag);
@@ -843,21 +834,21 @@ spdk_check_iscsi_name(const char *name)
 	return 0;
 }
 
-static bool
-spdk_iscsi_check_chap_params(int disabled, int required, int mutual, int group)
+bool
+spdk_iscsi_check_chap_params(bool disable, bool require, bool mutual, int group)
 {
 	if (group < 0) {
 		SPDK_ERRLOG("Invalid auth group ID (%d)\n", group);
 		return false;
 	}
-	if ((disabled == 0 && required == 0 && mutual == 0) ||	/* Auto */
-	    (disabled == 1 && required == 0 && mutual == 0) ||	/* None */
-	    (disabled == 0 && required == 1 && mutual == 0) ||	/* CHAP */
-	    (disabled == 0 && required == 1 && mutual == 1)) {	/* CHAP Mutual */
+	if ((!disable && !require && !mutual) ||	/* Auto */
+	    (disable && !require && !mutual) ||	/* None */
+	    (!disable && require && !mutual) ||	/* CHAP */
+	    (!disable && require && mutual)) {	/* CHAP Mutual */
 		return true;
 	}
 	SPDK_ERRLOG("Invalid combination of CHAP params (d=%d,r=%d,m=%d)\n",
-		    disabled, required, mutual);
+		    disable, require, mutual);
 	return false;
 }
 
@@ -867,15 +858,15 @@ spdk_iscsi_tgt_node_construct(int target_index,
 			      int *pg_tag_list, int *ig_tag_list, uint16_t num_maps,
 			      const char *bdev_name_list[], int *lun_id_list, int num_luns,
 			      int queue_depth,
-			      int auth_chap_disabled, int auth_chap_required, int auth_chap_mutual, int auth_group,
-			      int header_digest, int data_digest)
+			      bool disable_chap, bool require_chap, bool mutual_chap, int chap_group,
+			      bool header_digest, bool data_digest)
 {
 	char				fullname[MAX_TMPBUF];
 	struct spdk_iscsi_tgt_node	*target;
 	int				rc;
 
-	if (!spdk_iscsi_check_chap_params(auth_chap_disabled, auth_chap_required,
-					  auth_chap_mutual, auth_group)) {
+	if (!spdk_iscsi_check_chap_params(disable_chap, require_chap,
+					  mutual_chap, chap_group)) {
 		return NULL;
 	}
 
@@ -954,10 +945,10 @@ spdk_iscsi_tgt_node_construct(int target_index,
 		return NULL;
 	}
 
-	target->auth_chap_disabled = auth_chap_disabled;
-	target->auth_chap_required = auth_chap_required;
-	target->auth_chap_mutual = auth_chap_mutual;
-	target->auth_group = auth_group;
+	target->disable_chap = disable_chap;
+	target->require_chap = require_chap;
+	target->mutual_chap = mutual_chap;
+	target->chap_group = chap_group;
 	target->header_digest = header_digest;
 	target->data_digest = data_digest;
 
@@ -980,7 +971,7 @@ spdk_iscsi_tgt_node_construct(int target_index,
 }
 
 static int
-spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
+spdk_iscsi_parse_tgt_node(struct spdk_conf_section *sp)
 {
 	char buf[MAX_TMPBUF];
 	struct spdk_iscsi_tgt_node *target;
@@ -989,9 +980,9 @@ spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
 	const char *alias, *pg_tag, *ig_tag;
 	const char *ag_tag;
 	const char *val, *name;
-	int target_num, auth_group, pg_tag_i, ig_tag_i;
-	int header_digest, data_digest;
-	int auth_chap_disabled, auth_chap_required, auth_chap_mutual;
+	int target_num, chap_group, pg_tag_i, ig_tag_i;
+	bool header_digest, data_digest;
+	bool disable_chap, require_chap, mutual_chap;
 	int i;
 	int lun_id_list[SPDK_SCSI_DEV_MAX_LUN];
 	const char *bdev_name_list[SPDK_SCSI_DEV_MAX_LUN];
@@ -1001,8 +992,8 @@ spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
 
 	SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "add unit %d\n", target_num);
 
-	data_digest = 0;
-	header_digest = 0;
+	data_digest = false;
+	header_digest = false;
 
 	name = spdk_conf_section_get_val(sp, "TargetName");
 
@@ -1056,9 +1047,9 @@ spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
 
 	/* Setup AuthMethod */
 	val = spdk_conf_section_get_val(sp, "AuthMethod");
-	auth_chap_disabled = 0;
-	auth_chap_required = 0;
-	auth_chap_mutual = 0;
+	disable_chap = false;
+	require_chap = false;
+	mutual_chap = false;
 	if (val != NULL) {
 		for (i = 0; ; i++) {
 			val = spdk_conf_section_get_nmval(sp, "AuthMethod", 0, i);
@@ -1066,61 +1057,60 @@ spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
 				break;
 			}
 			if (strcasecmp(val, "CHAP") == 0) {
-				auth_chap_required = 1;
+				require_chap = true;
 			} else if (strcasecmp(val, "Mutual") == 0) {
-				auth_chap_mutual = 1;
+				mutual_chap = true;
 			} else if (strcasecmp(val, "Auto") == 0) {
-				auth_chap_disabled = 0;
-				auth_chap_required = 0;
-				auth_chap_mutual = 0;
+				disable_chap = false;
+				require_chap = false;
+				mutual_chap = false;
 			} else if (strcasecmp(val, "None") == 0) {
-				auth_chap_disabled = 1;
-				auth_chap_required = 0;
-				auth_chap_mutual = 0;
+				disable_chap = true;
+				require_chap = false;
+				mutual_chap = false;
 			} else {
 				SPDK_ERRLOG("tgt_node%d: unknown auth\n", target_num);
 				return -1;
 			}
 		}
-		if (auth_chap_mutual && !auth_chap_required) {
+		if (mutual_chap && !require_chap) {
 			SPDK_ERRLOG("tgt_node%d: Mutual but not CHAP\n", target_num);
 			return -1;
 		}
 	}
-	if (auth_chap_disabled == 1) {
+	if (disable_chap) {
 		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "AuthMethod None\n");
-	} else if (auth_chap_required == 0) {
+	} else if (!require_chap) {
 		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "AuthMethod Auto\n");
 	} else {
 		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "AuthMethod CHAP %s\n",
-			      auth_chap_mutual ? "Mutual" : "");
+			      mutual_chap ? "Mutual" : "");
 	}
 
 	val = spdk_conf_section_get_val(sp, "AuthGroup");
 	if (val == NULL) {
-		auth_group = 0;
+		chap_group = 0;
 	} else {
 		ag_tag = val;
 		if (strcasecmp(ag_tag, "None") == 0) {
-			auth_group = 0;
+			chap_group = 0;
 		} else {
 			if (strncasecmp(ag_tag, "AuthGroup",
 					strlen("AuthGroup")) != 0
-			    || sscanf(ag_tag, "%*[^0-9]%d", &auth_group) != 1) {
+			    || sscanf(ag_tag, "%*[^0-9]%d", &chap_group) != 1) {
 				SPDK_ERRLOG("tgt_node%d: auth group error\n", target_num);
 				return -1;
 			}
-			if (auth_group == 0) {
+			if (chap_group == 0) {
 				SPDK_ERRLOG("tgt_node%d: invalid auth group 0\n", target_num);
 				return -1;
 			}
 		}
 	}
-	if (auth_group == 0) {
+	if (chap_group == 0) {
 		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "AuthGroup None\n");
 	} else {
-		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "AuthGroup AuthGroup%d\n",
-			      auth_group);
+		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "AuthGroup AuthGroup%d\n", chap_group);
 	}
 
 	val = spdk_conf_section_get_val(sp, "UseDigest");
@@ -1131,19 +1121,19 @@ spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
 				break;
 			}
 			if (strcasecmp(val, "Header") == 0) {
-				header_digest = 1;
+				header_digest = true;
 			} else if (strcasecmp(val, "Data") == 0) {
-				data_digest = 1;
+				data_digest = true;
 			} else if (strcasecmp(val, "Auto") == 0) {
-				header_digest = 0;
-				data_digest = 0;
+				header_digest = false;
+				data_digest = false;
 			} else {
 				SPDK_ERRLOG("tgt_node%d: unknown digest\n", target_num);
 				return -1;
 			}
 		}
 	}
-	if (header_digest == 0 && data_digest == 0) {
+	if (!header_digest && !data_digest) {
 		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "UseDigest Auto\n");
 	} else {
 		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "UseDigest %s %s\n",
@@ -1180,8 +1170,7 @@ spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
 	target = spdk_iscsi_tgt_node_construct(target_num, name, alias,
 					       pg_tag_list, ig_tag_list, num_target_maps,
 					       bdev_name_list, lun_id_list, num_luns, queue_depth,
-					       auth_chap_disabled, auth_chap_required,
-					       auth_chap_mutual, auth_group,
+					       disable_chap, require_chap, mutual_chap, chap_group,
 					       header_digest, data_digest);
 
 	if (target == NULL) {
@@ -1203,14 +1192,12 @@ spdk_cf_add_iscsi_tgt_node(struct spdk_conf_section *sp)
 	return 0;
 }
 
-int spdk_iscsi_init_tgt_nodes(void)
+int spdk_iscsi_parse_tgt_nodes(void)
 {
 	struct spdk_conf_section *sp;
 	int rc;
 
-	SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "spdk_iscsi_init_tgt_nodes\n");
-
-	spdk_iscsi_tgt_node_list_init();
+	SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "spdk_iscsi_parse_tgt_nodes\n");
 
 	sp = spdk_conf_first_section(NULL);
 	while (sp != NULL) {
@@ -1221,9 +1208,9 @@ int spdk_iscsi_init_tgt_nodes(void)
 				SPDK_ERRLOG("tag %d is invalid\n", tag);
 				return -1;
 			}
-			rc = spdk_cf_add_iscsi_tgt_node(sp);
+			rc = spdk_iscsi_parse_tgt_node(sp);
 			if (rc < 0) {
-				SPDK_ERRLOG("spdk_cf_add_iscsi_tgt_node() failed\n");
+				SPDK_ERRLOG("spdk_iscsi_parse_tgt_node() failed\n");
 				return -1;
 			}
 		}
@@ -1240,7 +1227,6 @@ spdk_iscsi_shutdown_tgt_nodes(void)
 	pthread_mutex_lock(&g_spdk_iscsi.mutex);
 	TAILQ_FOREACH_SAFE(target, &g_spdk_iscsi.target_head, tailq, tmp) {
 		TAILQ_REMOVE(&g_spdk_iscsi.target_head, target, tailq);
-		g_spdk_iscsi.ntargets--;
 		spdk_iscsi_tgt_node_destruct(target);
 	}
 	pthread_mutex_unlock(&g_spdk_iscsi.mutex);

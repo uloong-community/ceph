@@ -41,7 +41,8 @@
 #include "spdk/trace.h"
 #include "spdk/string.h"
 
-#define SPDK_APP_DEFAULT_LOG_PRIORITY	SPDK_LOG_INFO
+#define SPDK_APP_DEFAULT_LOG_LEVEL		SPDK_LOG_NOTICE
+#define SPDK_APP_DEFAULT_LOG_PRINT_LEVEL	SPDK_LOG_INFO
 
 #define SPDK_APP_DPDK_DEFAULT_MEM_SIZE		-1
 #define SPDK_APP_DPDK_DEFAULT_MASTER_CORE	-1
@@ -140,7 +141,6 @@ spdk_app_get_running_config(char **config_str, char *name)
 	setvbuf(fp, vbuf, _IOFBF, BUFSIZ);
 
 	spdk_app_config_dump_global_section(fp);
-	spdk_rpc_config_text(fp);
 	spdk_subsystem_config(fp);
 
 	length = ftell(fp);
@@ -204,7 +204,7 @@ spdk_app_opts_init(struct spdk_app_opts *opts)
 	opts->mem_channel = SPDK_APP_DPDK_DEFAULT_MEM_CHANNEL;
 	opts->reactor_mask = NULL;
 	opts->max_delay_us = 0;
-	opts->print_level = SPDK_LOG_NOTICE;
+	opts->print_level = SPDK_APP_DEFAULT_LOG_PRINT_LEVEL;
 	opts->rpc_addr = SPDK_DEFAULT_RPC_ADDR;
 }
 
@@ -274,22 +274,136 @@ start_rpc(void *arg1, void *arg2)
 	g_app_start_fn(g_app_start_arg1, g_app_start_arg2);
 }
 
+static struct spdk_conf *
+spdk_app_setup_conf(const char *config_file)
+{
+	struct spdk_conf *config;
+	int rc;
+
+	config = spdk_conf_allocate();
+	assert(config != NULL);
+	if (config_file) {
+		rc = spdk_conf_read(config, config_file);
+		if (rc != 0) {
+			SPDK_ERRLOG("Could not read config file %s\n", config_file);
+			goto error;
+		}
+		if (spdk_conf_first_section(config) == NULL) {
+			SPDK_ERRLOG("Invalid config file %s\n", config_file);
+			goto error;
+		}
+	}
+	spdk_conf_set_as_default(config);
+	return config;
+
+error:
+	spdk_conf_free(config);
+	return NULL;
+}
+
+static void
+spdk_app_read_config_file_global_params(struct spdk_app_opts *opts)
+{
+	struct spdk_conf_section *sp;
+
+	sp = spdk_conf_find_section(NULL, "Global");
+
+	if (opts->shm_id == -1) {
+		if (sp != NULL) {
+			opts->shm_id = spdk_conf_section_get_intval(sp, "SharedMemoryID");
+		}
+	}
+
+	if (opts->reactor_mask == NULL) {
+		if (sp && spdk_conf_section_get_val(sp, "ReactorMask")) {
+			opts->reactor_mask = spdk_conf_section_get_val(sp, "ReactorMask");
+		} else {
+			opts->reactor_mask = SPDK_APP_DPDK_DEFAULT_CORE_MASK;
+		}
+	}
+
+	if (!opts->no_pci && sp) {
+		opts->no_pci = spdk_conf_section_get_boolval(sp, "NoPci", false);
+	}
+
+	if (opts->tpoint_group_mask == NULL) {
+		if (sp != NULL) {
+			opts->tpoint_group_mask = spdk_conf_section_get_val(sp, "TpointGroupMask");
+		}
+	}
+}
+
+static int
+spdk_app_setup_env(struct spdk_app_opts *opts)
+{
+	struct spdk_env_opts env_opts = {};
+	int rc;
+
+	spdk_env_opts_init(&env_opts);
+
+	env_opts.name = opts->name;
+	env_opts.core_mask = opts->reactor_mask;
+	env_opts.shm_id = opts->shm_id;
+	env_opts.mem_channel = opts->mem_channel;
+	env_opts.master_core = opts->master_core;
+	env_opts.mem_size = opts->mem_size;
+	env_opts.hugepage_single_segments = opts->hugepage_single_segments;
+	env_opts.no_pci = opts->no_pci;
+
+	rc = spdk_env_init(&env_opts);
+	if (rc < 0) {
+		SPDK_ERRLOG("Unable to initialize SPDK env\n");
+	}
+
+	return rc;
+}
+
+static int
+spdk_app_setup_trace(struct spdk_app_opts *opts)
+{
+	char		shm_name[64];
+	uint64_t	tpoint_group_mask;
+	char		*end;
+
+	if (opts->shm_id >= 0) {
+		snprintf(shm_name, sizeof(shm_name), "/%s_trace.%d", opts->name, opts->shm_id);
+	} else {
+		snprintf(shm_name, sizeof(shm_name), "/%s_trace.pid%d", opts->name, (int)getpid());
+	}
+
+	if (spdk_trace_init(shm_name) != 0) {
+		return -1;
+	}
+
+	if (opts->tpoint_group_mask != NULL) {
+		errno = 0;
+		tpoint_group_mask = strtoull(opts->tpoint_group_mask, &end, 16);
+		if (*end != '\0' || errno) {
+			SPDK_ERRLOG("invalid tpoint mask %s\n", opts->tpoint_group_mask);
+		} else {
+			SPDK_NOTICELOG("Tracepoint Group Mask %s specified.\n", opts->tpoint_group_mask);
+			SPDK_NOTICELOG("Use 'spdk_trace -s %s %s %d' to capture a snapshot of events at runtime.\n",
+				       opts->name,
+				       opts->shm_id >= 0 ? "-i" : "-p",
+				       opts->shm_id >= 0 ? opts->shm_id : getpid());
+			spdk_trace_set_tpoint_group_mask(tpoint_group_mask);
+		}
+	}
+
+	return 0;
+}
+
 int
 spdk_app_start(struct spdk_app_opts *opts, spdk_event_fn start_fn,
 	       void *arg1, void *arg2)
 {
-	struct spdk_conf		*config;
-	struct spdk_conf_section	*sp;
-	char			shm_name[64];
+	struct spdk_conf	*config = NULL;
 	int			rc;
-	uint64_t		tpoint_group_mask;
-	char			*end;
-	struct spdk_env_opts env_opts = {};
-	struct spdk_event *app_start_event;
+	struct spdk_event	*app_start_event;
 
 	if (!opts) {
 		SPDK_ERRLOG("opts should not be NULL\n");
-		exit(EXIT_FAILURE);
+		return 1;
 	}
 
 	if (opts->print_level > SPDK_LOG_WARN &&
@@ -313,65 +427,18 @@ spdk_app_start(struct spdk_app_opts *opts, spdk_event_fn start_fn,
 	}
 #endif
 
-	config = spdk_conf_allocate();
-	assert(config != NULL);
-	if (opts->config_file) {
-		rc = spdk_conf_read(config, opts->config_file);
-		if (rc != 0) {
-			SPDK_ERRLOG("Could not read config file %s\n", opts->config_file);
-			spdk_conf_free(config);
-			exit(EXIT_FAILURE);
-		}
-		if (spdk_conf_first_section(config) == NULL) {
-			SPDK_ERRLOG("Invalid config file %s\n", opts->config_file);
-			spdk_conf_free(config);
-			exit(EXIT_FAILURE);
-		}
-	}
-	spdk_conf_set_as_default(config);
-
-	if (opts->shm_id == -1) {
-		sp = spdk_conf_find_section(config, "Global");
-		if (sp != NULL) {
-			opts->shm_id = spdk_conf_section_get_intval(sp, "SharedMemoryID");
-		}
+	config = spdk_app_setup_conf(opts->config_file);
+	if (config == NULL) {
+		goto app_start_setup_conf_err;
 	}
 
-	memset(&g_spdk_app, 0, sizeof(g_spdk_app));
-	g_spdk_app.config = config;
-	g_spdk_app.shm_id = opts->shm_id;
-	g_spdk_app.shutdown_cb = opts->shutdown_cb;
+	spdk_app_read_config_file_global_params(opts);
 
-	spdk_log_set_level(SPDK_APP_DEFAULT_LOG_PRIORITY);
+	spdk_log_set_level(SPDK_APP_DEFAULT_LOG_LEVEL);
 	spdk_log_open();
 
-	sp = spdk_conf_find_section(g_spdk_app.config, "Global");
-	if (opts->reactor_mask == NULL) {
-		if (sp && spdk_conf_section_get_val(sp, "ReactorMask")) {
-			opts->reactor_mask = spdk_conf_section_get_val(sp, "ReactorMask");
-		} else {
-			opts->reactor_mask = SPDK_APP_DPDK_DEFAULT_CORE_MASK;
-		}
-	}
-
-	if (!opts->no_pci && sp) {
-		opts->no_pci = spdk_conf_section_get_boolval(sp, "NoPci", false);
-	}
-
-	spdk_env_opts_init(&env_opts);
-
-	env_opts.name = opts->name;
-	env_opts.core_mask = opts->reactor_mask;
-	env_opts.shm_id = opts->shm_id;
-	env_opts.mem_channel = opts->mem_channel;
-	env_opts.master_core = opts->master_core;
-	env_opts.mem_size = opts->mem_size;
-	env_opts.no_pci = opts->no_pci;
-
-	if (spdk_env_init(&env_opts) < 0) {
-		SPDK_ERRLOG("Unable to initialize SPDK env\n");
-		spdk_conf_free(g_spdk_app.config);
-		exit(EXIT_FAILURE);
+	if (spdk_app_setup_env(opts) < 0) {
+		goto app_start_log_close_err;
 	}
 
 	SPDK_NOTICELOG("Total cores available: %d\n", spdk_env_get_core_count());
@@ -381,47 +448,30 @@ spdk_app_start(struct spdk_app_opts *opts, spdk_event_fn start_fn,
 	 *  reactor_mask will be 0x1 which will enable core 0 to run one
 	 *  reactor.
 	 */
-	if (spdk_reactors_init(opts->max_delay_us)) {
+	if ((rc = spdk_reactors_init(opts->max_delay_us)) != 0) {
 		SPDK_ERRLOG("Invalid reactor mask.\n");
-		spdk_conf_free(g_spdk_app.config);
-		exit(EXIT_FAILURE);
+		goto app_start_log_close_err;
 	}
 
-	if (spdk_app_setup_signal_handlers(opts)) {
-		spdk_conf_free(g_spdk_app.config);
-		exit(EXIT_FAILURE);
+	/*
+	 * Note the call to spdk_app_setup_trace() is located here
+	 * ahead of spdk_app_setup_signal_handlers().
+	 * That's because there is not an easy/direct clean
+	 * way of unwinding alloc'd resources that can occur
+	 * in spdk_app_setup_signal_handlers().
+	 */
+	if (spdk_app_setup_trace(opts) != 0) {
+		goto app_start_log_close_err;
 	}
 
-	if (opts->shm_id >= 0) {
-		snprintf(shm_name, sizeof(shm_name), "/%s_trace.%d", opts->name, opts->shm_id);
-	} else {
-		snprintf(shm_name, sizeof(shm_name), "/%s_trace.pid%d", opts->name, (int)getpid());
+	if ((rc = spdk_app_setup_signal_handlers(opts)) != 0) {
+		goto app_start_trace_cleanup_err;
 	}
 
-	spdk_trace_init(shm_name);
-
-	if (opts->tpoint_group_mask == NULL) {
-		sp = spdk_conf_find_section(g_spdk_app.config, "Global");
-		if (sp != NULL) {
-			opts->tpoint_group_mask = spdk_conf_section_get_val(sp, "TpointGroupMask");
-		}
-	}
-
-	if (opts->tpoint_group_mask != NULL) {
-		errno = 0;
-		tpoint_group_mask = strtoull(opts->tpoint_group_mask, &end, 16);
-		if (*end != '\0' || errno) {
-			SPDK_ERRLOG("invalid tpoint mask %s\n", opts->tpoint_group_mask);
-		} else {
-			SPDK_NOTICELOG("Tracepoint Group Mask %s specified.\n", opts->tpoint_group_mask);
-			SPDK_NOTICELOG("Use 'spdk_trace -s %s %s %d' to capture a snapshot of events at runtime.\n",
-				       opts->name,
-				       opts->shm_id >= 0 ? "-i" : "-p",
-				       opts->shm_id >= 0 ? opts->shm_id : getpid());
-			spdk_trace_set_tpoint_group_mask(tpoint_group_mask);
-		}
-	}
-
+	memset(&g_spdk_app, 0, sizeof(g_spdk_app));
+	g_spdk_app.config = config;
+	g_spdk_app.shm_id = opts->shm_id;
+	g_spdk_app.shutdown_cb = opts->shutdown_cb;
 	g_spdk_app.rc = 0;
 	g_init_lcore = spdk_env_get_current_core();
 	g_app_start_fn = start_fn;
@@ -435,6 +485,15 @@ spdk_app_start(struct spdk_app_opts *opts, spdk_event_fn start_fn,
 	spdk_reactors_start();
 
 	return g_spdk_app.rc;
+
+app_start_trace_cleanup_err:
+	spdk_trace_cleanup();
+
+app_start_log_close_err:
+	spdk_log_close();
+
+app_start_setup_conf_err:
+	return 1;
 }
 
 void
@@ -460,6 +519,9 @@ _spdk_app_stop(void *arg1, void *arg2)
 void
 spdk_app_stop(int rc)
 {
+	if (rc) {
+		SPDK_WARNLOG("spdk_app_stop'd on non-zero\n");
+	}
 	g_spdk_app.rc = rc;
 	/*
 	 * We want to run spdk_subsystem_fini() from the same lcore where spdk_subsystem_init()
@@ -476,6 +538,7 @@ usage(char *executable_name, struct spdk_app_opts *default_opts, void (*app_usag
 	printf(" -c config  config file (default %s)\n", default_opts->config_file);
 	printf(" -d         disable coredump file enabling\n");
 	printf(" -e mask    tracepoint group mask for spdk trace buffers (default 0x0)\n");
+	printf(" -g         force creating just one hugetlbfs file\n");
 	printf(" -h         show this usage\n");
 	printf(" -i shared memory ID (optional)\n");
 	printf(" -m mask    core mask for DPDK\n");
@@ -489,11 +552,12 @@ usage(char *executable_name, struct spdk_app_opts *default_opts, void (*app_usag
 	} else {
 		printf("all hugepage memory)\n");
 	}
+	printf(" -u         disable PCI access.\n");
 	spdk_tracelog_usage(stdout, "-t");
 	app_usage();
 }
 
-int
+spdk_app_parse_args_rvals_t
 spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
 		    const char *app_getopt_str, void (*app_parse)(int ch, char *arg),
 		    void (*app_usage)(void))
@@ -501,6 +565,7 @@ spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
 	int ch, rc;
 	struct spdk_app_opts default_opts;
 	char *getopt_str;
+	spdk_app_parse_args_rvals_t rval = SPDK_APP_PARSE_ARGS_SUCCESS;
 
 	memcpy(&default_opts, opts, sizeof(default_opts));
 
@@ -511,7 +576,8 @@ spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
 	getopt_str = spdk_sprintf_alloc("%s%s", app_getopt_str, SPDK_APP_GETOPT_STRING);
 	if (getopt_str == NULL) {
 		fprintf(stderr, "Could not allocate getopt_str in %s()\n", __func__);
-		exit(EXIT_FAILURE);
+		rval = SPDK_APP_PARSE_ARGS_FAIL;
+		goto parse_early_fail;
 	}
 
 	while ((ch = getopt(argc, argv, getopt_str)) != -1) {
@@ -525,19 +591,35 @@ spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
 		case 'e':
 			opts->tpoint_group_mask = optarg;
 			break;
+		case 'g':
+			opts->hugepage_single_segments = true;
+			break;
 		case 'h':
 			usage(argv[0], &default_opts, app_usage);
-			exit(EXIT_SUCCESS);
+			rval = SPDK_APP_PARSE_ARGS_HELP;
+			goto parse_done;
 		case 'i':
+			if (optarg == NULL) {
+				rval = SPDK_APP_PARSE_ARGS_FAIL;
+				goto parse_done;
+			}
 			opts->shm_id = atoi(optarg);
 			break;
 		case 'm':
 			opts->reactor_mask = optarg;
 			break;
 		case 'n':
+			if (optarg == NULL) {
+				rval = SPDK_APP_PARSE_ARGS_FAIL;
+				goto parse_done;
+			}
 			opts->mem_channel = atoi(optarg);
 			break;
 		case 'p':
+			if (optarg == NULL) {
+				rval = SPDK_APP_PARSE_ARGS_FAIL;
+				goto parse_done;
+			}
 			opts->master_core = atoi(optarg);
 			break;
 		case 'q':
@@ -554,7 +636,8 @@ spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
 			if (rc != 0) {
 				fprintf(stderr, "invalid memory pool size `-s %s`\n", optarg);
 				usage(argv[0], &default_opts, app_usage);
-				exit(EXIT_FAILURE);
+				rval = SPDK_APP_PARSE_ARGS_FAIL;
+				goto parse_done;
 			}
 
 			if (mem_size_has_prefix) {
@@ -567,7 +650,8 @@ spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
 			if (mem_size_mb > INT_MAX) {
 				fprintf(stderr, "invalid memory pool size `-s %s`\n", optarg);
 				usage(argv[0], &default_opts, app_usage);
-				exit(EXIT_FAILURE);
+				rval = SPDK_APP_PARSE_ARGS_FAIL;
+				goto parse_done;
 			}
 
 			opts->mem_size = (int) mem_size_mb;
@@ -578,25 +662,39 @@ spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
 			if (rc < 0) {
 				fprintf(stderr, "unknown flag\n");
 				usage(argv[0], &default_opts, app_usage);
-				exit(EXIT_FAILURE);
+				rval = SPDK_APP_PARSE_ARGS_FAIL;
+				goto parse_done;
 			}
 			opts->print_level = SPDK_LOG_DEBUG;
 #ifndef DEBUG
 			fprintf(stderr, "%s must be built with CONFIG_DEBUG=y for -t flag\n",
 				argv[0]);
 			usage(argv[0], &default_opts, app_usage);
-			exit(EXIT_FAILURE);
+			rval = SPDK_APP_PARSE_ARGS_FAIL;
+			goto parse_done;
+#else
+			break;
 #endif
+		case 'u':
+			opts->no_pci = true;
 			break;
 		case '?':
+			/*
+			 * In the event getopt() above detects an option
+			 * in argv that is NOT in the getopt_str,
+			 * getopt() will return a '?' indicating failure.
+			 */
 			usage(argv[0], &default_opts, app_usage);
-			exit(EXIT_FAILURE);
+			rval = SPDK_APP_PARSE_ARGS_FAIL;
+			goto parse_done;
 		default:
 			app_parse(ch, optarg);
 		}
 	}
 
+parse_done:
 	free(getopt_str);
 
-	return 0;
+parse_early_fail:
+	return rval;
 }

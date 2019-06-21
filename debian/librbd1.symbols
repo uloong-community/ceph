@@ -151,6 +151,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_snap_get_limit@Base 12.0.3
  rbd_snap_get_namespace_type@Base 13.2.0
  rbd_snap_get_timestamp@Base 12.0.3
+ rbd_snap_get_trash_namespace@Base 13.2.6
  rbd_snap_group_namespace_cleanup@Base 13.2.0
  rbd_snap_is_protected@Base 0.72.2
  rbd_snap_list@Base 0.72.2
@@ -158,6 +159,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_snap_protect@Base 0.72.2
  rbd_snap_remove2@Base 12.0.3
  rbd_snap_remove@Base 0.72.2
+ rbd_snap_remove_by_id@Base 13.2.6
  rbd_snap_rename@Base 10.1.0
  rbd_snap_rollback@Base 0.72.2
  rbd_snap_rollback_with_progress@Base 0.72.2

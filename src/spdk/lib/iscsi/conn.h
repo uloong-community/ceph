@@ -83,7 +83,7 @@ struct spdk_iscsi_conn {
 	char				*portal_port;
 	struct spdk_cpuset		*portal_cpumask;
 	uint32_t			lcore;
-	int				sock;
+	struct spdk_sock		*sock;
 	struct spdk_iscsi_sess		*sess;
 
 	enum iscsi_connection_state	state;
@@ -159,7 +159,7 @@ struct spdk_iscsi_conn {
 	char *partial_text_parameter;
 
 	STAILQ_ENTRY(spdk_iscsi_conn) link;
-	struct spdk_poller	*poller;
+	struct spdk_poller	*flush_poller;
 	TAILQ_HEAD(queued_r2t_tasks, spdk_iscsi_task)	queued_r2t_tasks;
 	TAILQ_HEAD(active_r2t_tasks, spdk_iscsi_task)	active_r2t_tasks;
 	TAILQ_HEAD(queued_datain_tasks, spdk_iscsi_task)	queued_datain_tasks;
@@ -170,8 +170,10 @@ extern struct spdk_iscsi_conn *g_conns_array;
 int spdk_initialize_iscsi_conns(void);
 void spdk_shutdown_iscsi_conns(void);
 
-int spdk_iscsi_conn_construct(struct spdk_iscsi_portal *portal, int sock);
+int spdk_iscsi_conn_construct(struct spdk_iscsi_portal *portal, struct spdk_sock *sock);
 void spdk_iscsi_conn_destruct(struct spdk_iscsi_conn *conn);
+void spdk_iscsi_conn_handle_nop(struct spdk_iscsi_conn *conn);
+void spdk_iscsi_conn_migration(struct spdk_iscsi_conn *conn);
 void spdk_iscsi_conn_logout(struct spdk_iscsi_conn *conn);
 int spdk_iscsi_drop_conns(struct spdk_iscsi_conn *conn,
 			  const char *conn_match, int drop_all);

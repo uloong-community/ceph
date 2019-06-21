@@ -114,6 +114,17 @@ int spdk_lvs_init(struct spdk_bs_dev *bs_dev, struct spdk_lvs_opts *o,
 		  spdk_lvs_op_with_handle_complete cb_fn, void *cb_arg);
 
 /**
+ * \brief Renames given lvolstore.
+ *
+ * \param lvs Pointer to lvolstore
+ * \param new_name New name of lvs
+ * \param cb_fn Completion callback
+ * \param cb_arg Completion callback custom arguments
+ */
+void spdk_lvs_rename(struct spdk_lvol_store *lvs, const char *new_name,
+		     spdk_lvs_op_complete cb_fn, void *cb_arg);
+
+/**
  * \brief Unloads lvolstore
  *
  * All lvols have to be closed beforehand, when doing unload.
@@ -143,12 +154,44 @@ int spdk_lvs_destroy(struct spdk_lvol_store *lvol_store,
  * \param lvs Handle to lvolstore
  * \param name Name of lvol
  * \param sz size of lvol in bytes
+ * \param thin_provisioned Enables thin provisioning
  * \param cb_fn Completion callback
  * \param cb_arg Completion callback custom arguments
  * \return error
  */
 int spdk_lvol_create(struct spdk_lvol_store *lvs, const char *name, uint64_t sz,
-		     spdk_lvol_op_with_handle_complete cb_fn, void *cb_arg);
+		     bool thin_provisioned, spdk_lvol_op_with_handle_complete cb_fn, void *cb_arg);
+/**
+ * \brief Create snapshot of given lvol
+ * \param lvol Handle to lvol
+ * \param snapshot_name Name of created snapshot
+ * \param cb_fn Completion callback
+ * \param cb_arg Completion callback custom arguments
+ */
+void spdk_lvol_create_snapshot(struct spdk_lvol *lvol, const char *snapshot_name,
+			       spdk_lvol_op_with_handle_complete cb_fn, void *cb_arg);
+
+/**
+ * \brief Create clone of given snapshot
+ * \param lvol Handle to lvol snapshot
+ * \param clone_name Name of created clone
+ * \param cb_fn Completion callback
+ * \param cb_arg Completion callback custom arguments
+ */
+void spdk_lvol_create_clone(struct spdk_lvol *lvol, const char *clone_name,
+			    spdk_lvol_op_with_handle_complete cb_fn, void *cb_arg);
+
+
+/**
+ * \brief Renames lvol with new_name.
+ * \param lvol Handle to lvol
+ * \param new_name new name for lvol
+ * \param cb_fn Completion callback
+ * \param cb_arg Completion callback custom arguments
+ */
+void
+spdk_lvol_rename(struct spdk_lvol *lvol, const char *new_name,
+		 spdk_lvol_op_complete cb_fn, void *cb_arg);
 
 /**
  * \brief Closes lvol and removes information about lvol from its lvolstore.

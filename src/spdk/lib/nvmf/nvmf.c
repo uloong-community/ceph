@@ -62,19 +62,23 @@ spdk_nvmf_tgt_opts_init(struct spdk_nvmf_tgt_opts *opts)
 	opts->max_io_size = SPDK_NVMF_DEFAULT_MAX_IO_SIZE;
 }
 
-static void
+static int
 spdk_nvmf_poll_group_poll(void *ctx)
 {
 	struct spdk_nvmf_poll_group *group = ctx;
 	int rc;
+	int count = 0;
 	struct spdk_nvmf_transport_poll_group *tgroup;
 
 	TAILQ_FOREACH(tgroup, &group->tgroups, link) {
 		rc = spdk_nvmf_transport_poll_group_poll(tgroup);
 		if (rc < 0) {
-			return;
+			return -1;
 		}
+		count += rc;
 	}
+
+	return count;
 }
 
 static int
@@ -109,6 +113,7 @@ spdk_nvmf_tgt_create_poll_group(void *io_device, void *ctx_buf)
 	}
 
 	group->poller = spdk_poller_register(spdk_nvmf_poll_group_poll, group, 0);
+	group->thread = spdk_get_thread();
 
 	return 0;
 }
@@ -188,11 +193,6 @@ spdk_nvmf_tgt_destroy(struct spdk_nvmf_tgt *tgt)
 	struct spdk_nvmf_transport *transport, *transport_tmp;
 	uint32_t i;
 
-	TAILQ_FOREACH_SAFE(transport, &tgt->transports, link, transport_tmp) {
-		TAILQ_REMOVE(&tgt->transports, transport, link);
-		spdk_nvmf_transport_destroy(transport);
-	}
-
 	if (tgt->discovery_log_page) {
 		free(tgt->discovery_log_page);
 	}
@@ -206,18 +206,29 @@ spdk_nvmf_tgt_destroy(struct spdk_nvmf_tgt *tgt)
 		free(tgt->subsystems);
 	}
 
+	TAILQ_FOREACH_SAFE(transport, &tgt->transports, link, transport_tmp) {
+		TAILQ_REMOVE(&tgt->transports, transport, link);
+		spdk_nvmf_transport_destroy(transport);
+	}
+
 	free(tgt);
 }
 
 struct spdk_nvmf_tgt_listen_ctx {
+	struct spdk_nvmf_tgt *tgt;
 	struct spdk_nvmf_transport *transport;
 	struct spdk_nvme_transport_id trid;
+
+	spdk_nvmf_tgt_listen_done_fn cb_fn;
+	void *cb_arg;
 };
 
 static void
 spdk_nvmf_tgt_listen_done(struct spdk_io_channel_iter *i, int status)
 {
-	void *ctx = spdk_io_channel_iter_get_ctx(i);
+	struct spdk_nvmf_tgt_listen_ctx *ctx = spdk_io_channel_iter_get_ctx(i);
+
+	ctx->cb_fn(ctx->cb_arg, status);
 
 	free(ctx);
 }
@@ -234,53 +245,60 @@ spdk_nvmf_tgt_listen_add_transport(struct spdk_io_channel_iter *i)
 	spdk_for_each_channel_continue(i, rc);
 }
 
-int
+void
 spdk_nvmf_tgt_listen(struct spdk_nvmf_tgt *tgt,
-		     struct spdk_nvme_transport_id *trid)
+		     struct spdk_nvme_transport_id *trid,
+		     spdk_nvmf_tgt_listen_done_fn cb_fn,
+		     void *cb_arg)
 {
 	struct spdk_nvmf_transport *transport;
 	int rc;
+	bool propagate = false;
 
 	transport = spdk_nvmf_tgt_get_transport(tgt, trid->trtype);
 	if (!transport) {
-		struct spdk_nvmf_tgt_listen_ctx *ctx;
-
 		transport = spdk_nvmf_transport_create(tgt, trid->trtype);
 		if (!transport) {
 			SPDK_ERRLOG("Transport initialization failed\n");
-			return -EINVAL;
+			cb_fn(cb_arg, -EINVAL);
+			return;
 		}
 		TAILQ_INSERT_TAIL(&tgt->transports, transport, link);
 
-		ctx = calloc(1, sizeof(*ctx));
-		if (!ctx) {
-			return -ENOMEM;
-		}
-
-		ctx->trid = *trid;
-		ctx->transport = transport;
-
-		/* Send a message to each poll group to notify it that a new transport
-		 * is available.
-		 * TODO: This call does not currently allow the user to wait for these
-		 * messages to propagate. It also does not protect against two calls
-		 * to this function overlapping
-		 */
-		spdk_for_each_channel(tgt,
-				      spdk_nvmf_tgt_listen_add_transport,
-				      ctx,
-				      spdk_nvmf_tgt_listen_done);
+		propagate = true;
 	}
 
 	rc = spdk_nvmf_transport_listen(transport, trid);
 	if (rc < 0) {
 		SPDK_ERRLOG("Unable to listen on address '%s'\n", trid->traddr);
-		return rc;
+		cb_fn(cb_arg, rc);
+		return;
 	}
 
 	tgt->discovery_genctr++;
 
-	return 0;
+	if (propagate) {
+		struct spdk_nvmf_tgt_listen_ctx *ctx;
+
+		ctx = calloc(1, sizeof(*ctx));
+		if (!ctx) {
+			cb_fn(cb_arg, -ENOMEM);
+			return;
+		}
+
+		ctx->tgt = tgt;
+		ctx->transport = transport;
+		ctx->trid = *trid;
+		ctx->cb_fn = cb_fn;
+		ctx->cb_arg = cb_arg;
+
+		spdk_for_each_channel(tgt,
+				      spdk_nvmf_tgt_listen_add_transport,
+				      ctx,
+				      spdk_nvmf_tgt_listen_done);
+	} else {
+		cb_fn(cb_arg, 0);
+	}
 }
 
 struct spdk_nvmf_subsystem *
@@ -398,6 +416,13 @@ spdk_nvmf_poll_group_add_transport(struct spdk_nvmf_poll_group *group,
 {
 	struct spdk_nvmf_transport_poll_group *tgroup;
 
+	TAILQ_FOREACH(tgroup, &group->tgroups, link) {
+		if (tgroup->transport == transport) {
+			/* Transport already in the poll group */
+			return 0;
+		}
+	}
+
 	tgroup = spdk_nvmf_transport_poll_group_create(transport);
 	if (!tgroup) {
 		SPDK_ERRLOG("Unable to create poll group for transport\n");
@@ -415,10 +440,10 @@ poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
 {
 	struct spdk_nvmf_subsystem_poll_group *sgroup;
 	uint32_t new_num_channels, old_num_channels;
-	void *buf;
 	uint32_t i;
 	struct spdk_nvmf_ns *ns;
 
+	/* Make sure our poll group has memory for this subsystem allocated */
 	if (subsystem->id >= group->num_sgroups) {
 		void *buf;
 
@@ -439,68 +464,84 @@ poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
 
 	sgroup = &group->sgroups[subsystem->id];
 
+	/* Make sure the array of channels is the correct size */
 	new_num_channels = subsystem->max_nsid;
 	old_num_channels = sgroup->num_channels;
 
-	if (new_num_channels == old_num_channels) {
-		/* Nothing to do */
-	} else if (old_num_channels == 0) {
-		/* First allocation */
-		sgroup->channels = calloc(new_num_channels, sizeof(sgroup->channels[0]));
-		if (!sgroup->channels) {
-			return -ENOMEM;
-		}
-		sgroup->num_channels = new_num_channels;
-
-		/* Initialize new channels */
-		for (i = old_num_channels; i < new_num_channels; i++) {
-			ns = &subsystem->ns[i];
-			if (ns->allocated) {
-				sgroup->channels[i] = spdk_bdev_get_io_channel(ns->desc);
-			} else {
-				sgroup->channels[i] = NULL;
+	if (old_num_channels == 0) {
+		if (new_num_channels > 0) {
+			/* First allocation */
+			sgroup->channels = calloc(new_num_channels, sizeof(sgroup->channels[0]));
+			if (!sgroup->channels) {
+				return -ENOMEM;
 			}
 		}
-	} else if (new_num_channels < old_num_channels) {
-		/* Free the extra I/O channels */
-		for (i = new_num_channels; i < old_num_channels; i++) {
-			if (sgroup->channels[i]) {
-				spdk_put_io_channel(sgroup->channels[i]);
-			}
-		}
+	} else if (new_num_channels > old_num_channels) {
+		void *buf;
 
-		/* Shrink array */
-		buf = realloc(sgroup->channels, new_num_channels * sizeof(sgroup->channels[0]));
-		if (new_num_channels > 0 && !buf) {
-			return -ENOMEM;
-		}
-
-		sgroup->channels = buf;
-		sgroup->num_channels = new_num_channels;
-	} else {
-		/* Grow array */
+		/* Make the array larger */
 		buf = realloc(sgroup->channels, new_num_channels * sizeof(sgroup->channels[0]));
 		if (!buf) {
 			return -ENOMEM;
 		}
 
 		sgroup->channels = buf;
-		sgroup->num_channels = new_num_channels;
 
-		/* Initialize new channels */
+		/* Null out the new channels slots */
 		for (i = old_num_channels; i < new_num_channels; i++) {
-			ns = &subsystem->ns[i];
-			if (ns->allocated) {
-				sgroup->channels[i] = spdk_bdev_get_io_channel(ns->desc);
-			} else {
+			sgroup->channels[i] = NULL;
+		}
+	} else if (new_num_channels < old_num_channels) {
+		void *buf;
+
+		/* Free the extra I/O channels */
+		for (i = new_num_channels; i < old_num_channels; i++) {
+			if (sgroup->channels[i]) {
+				spdk_put_io_channel(sgroup->channels[i]);
 				sgroup->channels[i] = NULL;
 			}
 		}
+
+		/* Make the array smaller */
+		if (new_num_channels > 0) {
+			buf = realloc(sgroup->channels, new_num_channels * sizeof(sgroup->channels[0]));
+			if (!buf) {
+				return -ENOMEM;
+			}
+			sgroup->channels = buf;
+		} else {
+			free(sgroup->channels);
+			sgroup->channels = NULL;
+		}
 	}
 
-	/* TODO: Handle namespaces where the bdev was swapped out */
+	sgroup->num_channels = new_num_channels;
+
+	/* Detect bdevs that were added or removed */
+	for (i = 0; i < sgroup->num_channels; i++) {
+		ns = subsystem->ns[i];
+		if (ns == NULL && sgroup->channels[i] == NULL) {
+			/* Both NULL. Leave empty */
+		} else if (ns == NULL && sgroup->channels[i] != NULL) {
+			/* There was a channel here, but the namespace is gone. */
+			spdk_put_io_channel(sgroup->channels[i]);
+			sgroup->channels[i] = NULL;
+		} else if (ns != NULL && sgroup->channels[i] == NULL) {
+			/* A namespace appeared but there is no channel yet */
+			sgroup->channels[i] = spdk_bdev_get_io_channel(ns->desc);
+		} else {
+			/* A namespace was present before and didn't change. */
+		}
+	}
 
 	return 0;
+}
+
+int
+spdk_nvmf_poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
+				      struct spdk_nvmf_subsystem *subsystem)
+{
+	return poll_group_update_subsystem(group, subsystem);
 }
 
 int
@@ -517,6 +558,7 @@ spdk_nvmf_poll_group_add_subsystem(struct spdk_nvmf_poll_group *group,
 
 	sgroup = &group->sgroups[subsystem->id];
 	sgroup->state = SPDK_NVMF_SUBSYSTEM_ACTIVE;
+	TAILQ_INIT(&sgroup->queued);
 
 	return 0;
 }
@@ -529,6 +571,7 @@ spdk_nvmf_poll_group_remove_subsystem(struct spdk_nvmf_poll_group *group,
 	uint32_t nsid;
 
 	sgroup = &group->sgroups[subsystem->id];
+	sgroup->state = SPDK_NVMF_SUBSYSTEM_INACTIVE;
 
 	for (nsid = 0; nsid < sgroup->num_channels; nsid++) {
 		if (sgroup->channels[nsid]) {
@@ -570,20 +613,34 @@ int
 spdk_nvmf_poll_group_resume_subsystem(struct spdk_nvmf_poll_group *group,
 				      struct spdk_nvmf_subsystem *subsystem)
 {
+	struct spdk_nvmf_request *req, *tmp;
+	struct spdk_nvmf_subsystem_poll_group *sgroup;
 	int rc;
 
 	if (subsystem->id >= group->num_sgroups) {
 		return -1;
 	}
 
-	assert(group->sgroups[subsystem->id].state == SPDK_NVMF_SUBSYSTEM_PAUSED);
+	sgroup = &group->sgroups[subsystem->id];
+
+	assert(sgroup->state == SPDK_NVMF_SUBSYSTEM_PAUSED);
 
 	rc = poll_group_update_subsystem(group, subsystem);
 	if (rc) {
 		return rc;
 	}
 
-	group->sgroups[subsystem->id].state = SPDK_NVMF_SUBSYSTEM_ACTIVE;
+	/* poll_group_update_subsystem may realloc the sgroups array. We need
+	 * to do a new lookup to get the correct pointer. */
+	sgroup = &group->sgroups[subsystem->id];
+
+	sgroup->state = SPDK_NVMF_SUBSYSTEM_ACTIVE;
+
+	/* Release all queued requests */
+	TAILQ_FOREACH_SAFE(req, &sgroup->queued, link, tmp) {
+		TAILQ_REMOVE(&sgroup->queued, req, link);
+		spdk_nvmf_request_exec(req);
+	}
 
 	return 0;
 }

@@ -35,9 +35,12 @@
 
 #include "spdk_cunit.h"
 
-#include "lib/test_env.c"
+#include "common/lib/test_env.c"
 
 #include "nvme/nvme_pcie.c"
+
+DEFINE_STUB(spdk_mem_register, int, (void *vaddr, size_t len), 0);
+DEFINE_STUB(spdk_mem_unregister, int, (void *vaddr, size_t len), 0);
 
 struct spdk_trace_flag SPDK_LOG_NVME = {
 	.name = "nvme",
@@ -154,6 +157,12 @@ spdk_pci_device_claim(const struct spdk_pci_addr *pci_addr)
 
 int
 nvme_ctrlr_construct(struct spdk_nvme_ctrlr *ctrlr)
+{
+	abort();
+}
+
+void
+nvme_ctrlr_destruct_finish(struct spdk_nvme_ctrlr *ctrlr)
 {
 	abort();
 }
@@ -361,7 +370,7 @@ static void
 ut_insert_cq_entry(struct spdk_nvme_qpair *qpair, uint32_t slot)
 {
 	struct nvme_request	*req;
-	struct nvme_tracker 	*tr;
+	struct nvme_tracker	*tr;
 	struct spdk_nvme_cpl	*cpl;
 
 	req = calloc(1, sizeof(*req));
@@ -428,8 +437,8 @@ test_sgl_req(void)
 	struct nvme_request	*req;
 	struct spdk_nvme_ctrlr	ctrlr = {};
 	struct nvme_payload	payload = {};
-	struct nvme_tracker 	*sgl_tr = NULL;
-	uint64_t 		i;
+	struct nvme_tracker	*sgl_tr = NULL;
+	uint64_t		i;
 	struct io_request	io_req = {};
 
 	payload.type = NVME_PAYLOAD_TYPE_SGL;
@@ -506,8 +515,8 @@ test_hw_sgl_req(void)
 	struct nvme_request	*req;
 	struct spdk_nvme_ctrlr	ctrlr = {};
 	struct nvme_payload	payload = {};
-	struct nvme_tracker 	*sgl_tr = NULL;
-	uint64_t 		i;
+	struct nvme_tracker	*sgl_tr = NULL;
+	uint64_t		i;
 	struct io_request	io_req = {};
 
 	payload.type = NVME_PAYLOAD_TYPE_SGL;

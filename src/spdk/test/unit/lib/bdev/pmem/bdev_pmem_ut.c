@@ -33,11 +33,19 @@
 
 #include "spdk_cunit.h"
 
-#include "lib/test_env.c"
+#include "common/lib/test_env.c"
+#include "unit/lib/json_mock.c"
 
-#include "pmem/bdev_pmem.c"
+#include "bdev/pmem/bdev_pmem.c"
 
-static struct spdk_bdev_module_if *g_bdev_pmem_module;
+DEFINE_STUB(spdk_conf_find_section, struct spdk_conf_section *,
+	    (struct spdk_conf *cp, const char *name), NULL);
+DEFINE_STUB(spdk_conf_section_get_nval, char *,
+	    (struct spdk_conf_section *sp, const char *key, int idx), NULL);
+DEFINE_STUB(spdk_conf_section_get_nmval, char *,
+	    (struct spdk_conf_section *sp, const char *key, int idx1, int idx2), NULL);
+
+static struct spdk_bdev_module *g_bdev_pmem_module;
 static int g_bdev_module_cnt;
 
 struct pmemblk {
@@ -90,10 +98,11 @@ static struct spdk_bdev *g_bdev;
 static const char *g_check_version_msg;
 static bool g_pmemblk_open_allow_open = true;
 
-DEFINE_STUB(spdk_json_write_object_begin, int, (struct spdk_json_write_ctx *w), 0);
-DEFINE_STUB(spdk_json_write_object_end, int, (struct spdk_json_write_ctx *w), 0);
-DEFINE_STUB(spdk_json_write_string, int, (struct spdk_json_write_ctx *w, const char *val), 0);
-DEFINE_STUB(spdk_json_write_name, int, (struct spdk_json_write_ctx *w, const char *name), 0);
+static void
+_pmem_send_msg(spdk_thread_fn fn, void *ctx, void *thread_ctx)
+{
+	fn(ctx);
+}
 
 static PMEMblkpool *
 find_pmemblk_pool(const char *path)
@@ -296,7 +305,7 @@ ut_bdev_pmem_destruct(struct spdk_bdev *bdev)
 }
 
 void
-spdk_bdev_module_list_add(struct spdk_bdev_module_if *bdev_module)
+spdk_bdev_module_list_add(struct spdk_bdev_module *bdev_module)
 {
 	g_bdev_pmem_module = bdev_module;
 	g_bdev_module_cnt++;
@@ -359,6 +368,9 @@ ut_pmem_blk_clean(void)
 
 	/* Unload module to free IO channel */
 	g_bdev_pmem_module->module_fini();
+
+	spdk_free_thread();
+
 	return 0;
 }
 
@@ -366,6 +378,8 @@ static int
 ut_pmem_blk_init(void)
 {
 	errno = 0;
+
+	spdk_allocate_thread(_pmem_send_msg, NULL, NULL, NULL, NULL);
 
 	g_pool_ok.buffer = calloc(g_pool_ok.nblock, g_pool_ok.bsize);
 	if (g_pool_ok.buffer == NULL) {

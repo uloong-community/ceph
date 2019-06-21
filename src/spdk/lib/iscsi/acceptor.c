@@ -37,7 +37,7 @@
 #include "spdk/env.h"
 #include "spdk/io_channel.h"
 #include "spdk/log.h"
-#include "spdk/net.h"
+#include "spdk/sock.h"
 #include "spdk/string.h"
 #include "iscsi/acceptor.h"
 #include "iscsi/conn.h"
@@ -45,26 +45,28 @@
 
 #define ACCEPT_TIMEOUT_US 1000 /* 1ms */
 
-static void
+static int
 spdk_iscsi_portal_accept(void *arg)
 {
 	struct spdk_iscsi_portal	*portal = arg;
-	int				rc, sock;
+	struct spdk_sock		*sock;
+	int				rc;
+	int				count = 0;
 
-	if (portal->sock < 0) {
-		return;
+	if (portal->sock == NULL) {
+		return -1;
 	}
 
 	while (1) {
-		rc = spdk_sock_accept(portal->sock);
-		if (rc >= 0) {
-			sock = rc;
+		sock = spdk_sock_accept(portal->sock);
+		if (sock != NULL) {
 			rc = spdk_iscsi_conn_construct(portal, sock);
 			if (rc < 0) {
-				spdk_sock_close(sock);
+				spdk_sock_close(&sock);
 				SPDK_ERRLOG("spdk_iscsi_connection_construct() failed\n");
 				break;
 			}
+			count++;
 		} else {
 			if (errno != EAGAIN && errno != EWOULDBLOCK) {
 				SPDK_ERRLOG("accept error(%d): %s\n", errno, spdk_strerror(errno));
@@ -72,6 +74,8 @@ spdk_iscsi_portal_accept(void *arg)
 			break;
 		}
 	}
+
+	return count;
 }
 
 void

@@ -50,6 +50,7 @@ struct spdk_fio_options {
 	void *pad;
 	char *conf;
 	unsigned mem_mb;
+	bool mem_single_seg;
 };
 
 /* Used to pass messages between fio threads */
@@ -127,7 +128,7 @@ spdk_fio_bdev_init_done(void *cb_arg, int rc)
 
 static struct spdk_poller *
 spdk_fio_start_poller(void *thread_ctx,
-		      spdk_thread_fn fn,
+		      spdk_poller_fn fn,
 		      void *arg,
 		      uint64_t period_microseconds)
 {
@@ -250,6 +251,7 @@ spdk_fio_init_env(struct thread_data *td)
 	if (eo->mem_mb) {
 		opts.mem_size = eo->mem_mb;
 	}
+	opts.hugepage_single_segments = eo->mem_single_seg;
 
 	if (spdk_env_init(&opts) < 0) {
 		SPDK_ERRLOG("Unable to initialize SPDK env\n");
@@ -273,10 +275,18 @@ spdk_fio_init_env(struct thread_data *td)
 	/* Initialize the bdev layer */
 	spdk_bdev_initialize(spdk_fio_bdev_init_done, &done);
 
+	/* First, poll until initialization is done. */
 	do {
-		/* Handle init and all cleanup events */
+		spdk_fio_poll_thread(fio_thread);
+	} while (!done);
+
+	/*
+	 * Continue polling until there are no more events.
+	 * This handles any final events posted by pollers.
+	 */
+	do {
 		count = spdk_fio_poll_thread(fio_thread);
-	} while (!done || count > 0);
+	} while (count > 0);
 
 	return 0;
 }
@@ -479,7 +489,13 @@ spdk_fio_completion_cb(struct spdk_bdev_io *bdev_io,
 	spdk_bdev_free_io(bdev_io);
 }
 
-static int
+#if FIO_IOOPS_VERSION >= 24
+typedef enum fio_q_status fio_q_status_t;
+#else
+typedef int fio_q_status_t;
+#endif
+
+static fio_q_status_t
 spdk_fio_queue(struct thread_data *td, struct io_u *io_u)
 {
 	int rc = 1;
@@ -607,7 +623,7 @@ static struct fio_option options[] = {
 		.lname		= "SPDK configuration file",
 		.type		= FIO_OPT_STR_STORE,
 		.off1		= offsetof(struct spdk_fio_options, conf),
-		.help 		= "An SPDK configuration file",
+		.help		= "An SPDK configuration file",
 		.category	= FIO_OPT_C_ENGINE,
 		.group		= FIO_OPT_G_INVALID,
 	},
@@ -616,7 +632,16 @@ static struct fio_option options[] = {
 		.lname		= "SPDK memory in MB",
 		.type		= FIO_OPT_INT,
 		.off1		= offsetof(struct spdk_fio_options, mem_mb),
-		.help 		= "Amount of memory in MB to allocate for SPDK",
+		.help		= "Amount of memory in MB to allocate for SPDK",
+		.category	= FIO_OPT_C_ENGINE,
+		.group		= FIO_OPT_G_INVALID,
+	},
+	{
+		.name		= "spdk_single_seg",
+		.lname		= "SPDK switch to create just a single hugetlbfs file",
+		.type		= FIO_OPT_BOOL,
+		.off1		= offsetof(struct spdk_fio_options, mem_single_seg),
+		.help		= "If set to 1, SPDK will use just a single hugetlbfs file",
 		.category	= FIO_OPT_C_ENGINE,
 		.group		= FIO_OPT_G_INVALID,
 	},
@@ -678,15 +703,23 @@ spdk_fio_finish_env(void)
 	spdk_bdev_finish(spdk_fio_module_finish_done, &done);
 
 	do {
+		spdk_fio_poll_thread(fio_thread);
+	} while (!done);
+
+	do {
 		count = spdk_fio_poll_thread(fio_thread);
-	} while (!done || count > 0);
+	} while (count > 0);
 
 	done = false;
 	spdk_copy_engine_finish(spdk_fio_module_finish_done, &done);
 
 	do {
+		spdk_fio_poll_thread(fio_thread);
+	} while (!done);
+
+	do {
 		count = spdk_fio_poll_thread(fio_thread);
-	} while (!done || count > 0);
+	} while (count > 0);
 
 	spdk_fio_cleanup_thread(fio_thread);
 }

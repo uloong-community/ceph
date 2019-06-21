@@ -789,9 +789,11 @@ INPUT                  = ../include/spdk \
                          getting_started.md \
                          memory.md \
                          porting.md \
+                         bdev.md \
+                         bdev_module.md \
+                         bdev_pg.md \
                          blob.md \
                          blobfs.md \
-                         bdev.md \
                          event.md \
                          ioat.md \
                          iscsi.md \
@@ -800,6 +802,10 @@ INPUT                  = ../include/spdk \
                          nvme.md \
                          nvme-cli.md \
                          nvmf.md \
+                         nvmf_tgt_pg.md \
+                         peer_2_peer.md \
+                         spdkcli.md \
+                         ssd_internals.md \
                          userspace.md \
                          vagrant.md \
                          vhost.md \
@@ -1547,7 +1553,7 @@ MATHJAX_CODEFILE       =
 # The default value is: YES.
 # This tag requires that the tag GENERATE_HTML is set to YES.
 
-SEARCHENGINE           = NO
+SEARCHENGINE           = YES
 
 # When the SERVER_BASED_SEARCH tag is enabled the search engine will be
 # implemented using a web server instead of a web client using Javascript. There

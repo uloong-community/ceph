@@ -62,6 +62,8 @@ nvme_cb_complete_child(void *child_arg, const struct spdk_nvme_cpl *cpl)
 static void
 nvme_request_add_child(struct nvme_request *parent, struct nvme_request *child)
 {
+	assert(parent->num_children != UINT16_MAX);
+
 	if (parent->num_children == 0) {
 		/*
 		 * Defer initialization of the children TAILQ since it falls
@@ -105,6 +107,7 @@ nvme_request_free_children(struct nvme_request *req)
 	/* free all child nvme_request */
 	TAILQ_FOREACH_SAFE(child, &req->children, child_tailq, tmp) {
 		nvme_request_remove_child(req, child);
+		nvme_request_free_children(child);
 		nvme_free_request(child);
 	}
 }

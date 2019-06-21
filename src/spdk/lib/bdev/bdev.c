@@ -35,6 +35,7 @@
 #include "spdk/stdinc.h"
 
 #include "spdk/bdev.h"
+#include "spdk/conf.h"
 
 #include "spdk/env.h"
 #include "spdk/event.h"
@@ -55,15 +56,16 @@
 int __itt_init_ittlib(const char *, __itt_group_id);
 #endif
 
-#define SPDK_BDEV_IO_POOL_SIZE	(64 * 1024)
-#define SPDK_BDEV_IO_CACHE_SIZE	256
-#define BUF_SMALL_POOL_SIZE	8192
-#define BUF_LARGE_POOL_SIZE	1024
-#define NOMEM_THRESHOLD_COUNT	8
-#define ZERO_BUFFER_SIZE	0x100000
-
-typedef TAILQ_HEAD(, spdk_bdev_io) bdev_io_tailq_t;
-typedef STAILQ_HEAD(, spdk_bdev_io) bdev_io_stailq_t;
+#define SPDK_BDEV_IO_POOL_SIZE			(64 * 1024)
+#define SPDK_BDEV_IO_CACHE_SIZE			256
+#define BUF_SMALL_POOL_SIZE			8192
+#define BUF_LARGE_POOL_SIZE			1024
+#define NOMEM_THRESHOLD_COUNT			8
+#define ZERO_BUFFER_SIZE			0x100000
+#define SPDK_BDEV_QOS_TIMESLICE_IN_USEC		1000
+#define SPDK_BDEV_SEC_TO_USEC			1000000ULL
+#define SPDK_BDEV_QOS_MIN_IO_PER_TIMESLICE	1
+#define SPDK_BDEV_QOS_MIN_IOS_PER_SEC		10000
 
 struct spdk_bdev_mgr {
 	struct spdk_mempool *bdev_io_pool;
@@ -73,7 +75,7 @@ struct spdk_bdev_mgr {
 
 	void *zero_buffer;
 
-	TAILQ_HEAD(, spdk_bdev_module_if) bdev_modules;
+	TAILQ_HEAD(, spdk_bdev_module) bdev_modules;
 
 	TAILQ_HEAD(, spdk_bdev) bdevs;
 
@@ -99,7 +101,6 @@ static spdk_bdev_fini_cb	g_fini_cb_fn = NULL;
 static void			*g_fini_cb_arg = NULL;
 static struct spdk_thread	*g_fini_thread = NULL;
 
-
 struct spdk_bdev_mgmt_channel {
 	bdev_io_stailq_t need_buf_small;
 	bdev_io_stailq_t need_buf_large;
@@ -113,44 +114,6 @@ struct spdk_bdev_mgmt_channel {
 	 */
 	bdev_io_stailq_t per_thread_cache;
 	uint32_t	per_thread_cache_count;
-
-	TAILQ_HEAD(, spdk_bdev_module_channel) module_channels;
-};
-
-struct spdk_bdev_desc {
-	struct spdk_bdev		*bdev;
-	spdk_bdev_remove_cb_t		remove_cb;
-	void				*remove_ctx;
-	bool				write;
-	TAILQ_ENTRY(spdk_bdev_desc)	link;
-};
-
-#define BDEV_CH_RESET_IN_PROGRESS	(1 << 0)
-
-struct spdk_bdev_channel {
-	struct spdk_bdev	*bdev;
-
-	/* The channel for the underlying device */
-	struct spdk_io_channel	*channel;
-
-	/* Channel for the bdev manager */
-	struct spdk_io_channel *mgmt_channel;
-
-	struct spdk_bdev_io_stat stat;
-
-	bdev_io_tailq_t		queued_resets;
-
-	uint32_t		flags;
-
-	/* Per-device channel */
-	struct spdk_bdev_module_channel *module_ch;
-
-#ifdef SPDK_CONFIG_VTUNE
-	uint64_t		start_tsc;
-	uint64_t		interval_tsc;
-	__itt_string_handle	*handle;
-#endif
-
 };
 
 /*
@@ -159,6 +122,10 @@ struct spdk_bdev_channel {
  * IO to one bdev after IO from other bdev completes.
  */
 struct spdk_bdev_module_channel {
+
+	/* The bdev management channel */
+	struct spdk_bdev_mgmt_channel *mgmt_ch;
+
 	/*
 	 * Count of I/O submitted to bdev module and waiting for completion.
 	 * Incremented before submit_request() is called on an spdk_bdev_io.
@@ -176,13 +143,51 @@ struct spdk_bdev_module_channel {
 	 */
 	uint64_t		nomem_threshold;
 
-	/* I/O channel allocated by a bdev module */
-	struct spdk_io_channel	*module_ch;
-
-	uint32_t		ref;
-
 	TAILQ_ENTRY(spdk_bdev_module_channel) link;
 };
+
+#define BDEV_CH_RESET_IN_PROGRESS	(1 << 0)
+#define BDEV_CH_QOS_ENABLED		(1 << 1)
+
+struct spdk_bdev_channel {
+	struct spdk_bdev	*bdev;
+
+	/* The channel for the underlying device */
+	struct spdk_io_channel	*channel;
+
+	/* Channel for the bdev module */
+	struct spdk_bdev_module_channel	*module_ch;
+
+	struct spdk_bdev_io_stat stat;
+
+	/*
+	 * Count of I/O submitted through this channel and waiting for completion.
+	 * Incremented before submit_request() is called on an spdk_bdev_io.
+	 */
+	uint64_t		io_outstanding;
+
+	bdev_io_tailq_t		queued_resets;
+
+	uint32_t		flags;
+
+#ifdef SPDK_CONFIG_VTUNE
+	uint64_t		start_tsc;
+	uint64_t		interval_tsc;
+	__itt_string_handle	*handle;
+#endif
+
+};
+
+struct spdk_bdev_desc {
+	struct spdk_bdev		*bdev;
+	spdk_bdev_remove_cb_t		remove_cb;
+	void				*remove_ctx;
+	bool				write;
+	TAILQ_ENTRY(spdk_bdev_desc)	link;
+};
+
+#define __bdev_to_io_dev(bdev)		(((char *)bdev) + 1)
+#define __bdev_from_io_dev(io_dev)	((struct spdk_bdev *)(((char *)io_dev) - 1))
 
 static void spdk_bdev_write_zeroes_split(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg);
 
@@ -216,7 +221,7 @@ static struct spdk_bdev *
 _bdev_next_leaf(struct spdk_bdev *bdev)
 {
 	while (bdev != NULL) {
-		if (TAILQ_EMPTY(&bdev->vbdevs)) {
+		if (bdev->claim_module == NULL) {
 			return bdev;
 		} else {
 			bdev = TAILQ_NEXT(bdev, link);
@@ -302,7 +307,7 @@ spdk_bdev_io_put_buf(struct spdk_bdev_io *bdev_io)
 	assert(bdev_io->u.bdev.iovcnt == 1);
 
 	buf = bdev_io->buf;
-	ch = bdev_io->mgmt_ch;
+	ch = bdev_io->ch->module_ch->mgmt_ch;
 
 	if (bdev_io->buf_len <= SPDK_BDEV_SMALL_BUF_MAX_SIZE) {
 		pool = g_bdev_mgr.buf_small_pool;
@@ -327,7 +332,7 @@ spdk_bdev_io_get_buf(struct spdk_bdev_io *bdev_io, spdk_bdev_io_get_buf_cb cb, u
 	struct spdk_mempool *pool;
 	bdev_io_stailq_t *stailq;
 	void *buf = NULL;
-	struct spdk_bdev_mgmt_channel *ch;
+	struct spdk_bdev_mgmt_channel *mgmt_ch;
 
 	assert(cb != NULL);
 	assert(bdev_io->u.bdev.iovs != NULL);
@@ -339,16 +344,16 @@ spdk_bdev_io_get_buf(struct spdk_bdev_io *bdev_io, spdk_bdev_io_get_buf_cb cb, u
 	}
 
 	assert(len <= SPDK_BDEV_LARGE_BUF_MAX_SIZE);
-	ch = spdk_io_channel_get_ctx(bdev_io->ch->mgmt_channel);
+	mgmt_ch = bdev_io->ch->module_ch->mgmt_ch;
 
 	bdev_io->buf_len = len;
 	bdev_io->get_buf_cb = cb;
 	if (len <= SPDK_BDEV_SMALL_BUF_MAX_SIZE) {
 		pool = g_bdev_mgr.buf_small_pool;
-		stailq = &ch->need_buf_small;
+		stailq = &mgmt_ch->need_buf_small;
 	} else {
 		pool = g_bdev_mgr.buf_large_pool;
-		stailq = &ch->need_buf_large;
+		stailq = &mgmt_ch->need_buf_large;
 	}
 
 	buf = spdk_mempool_get(pool);
@@ -363,7 +368,7 @@ spdk_bdev_io_get_buf(struct spdk_bdev_io *bdev_io, spdk_bdev_io_get_buf_cb cb, u
 static int
 spdk_bdev_module_get_max_ctx_size(void)
 {
-	struct spdk_bdev_module_if *bdev_module;
+	struct spdk_bdev_module *bdev_module;
 	int max_bdev_module_size = 0;
 
 	TAILQ_FOREACH(bdev_module, &g_bdev_mgr.bdev_modules, tailq) {
@@ -378,13 +383,36 @@ spdk_bdev_module_get_max_ctx_size(void)
 void
 spdk_bdev_config_text(FILE *fp)
 {
-	struct spdk_bdev_module_if *bdev_module;
+	struct spdk_bdev_module *bdev_module;
 
 	TAILQ_FOREACH(bdev_module, &g_bdev_mgr.bdev_modules, tailq) {
 		if (bdev_module->config_text) {
 			bdev_module->config_text(fp);
 		}
 	}
+}
+
+void
+spdk_bdev_subsystem_config_json(struct spdk_json_write_ctx *w)
+{
+	struct spdk_bdev_module *bdev_module;
+	struct spdk_bdev *bdev;
+
+	assert(w != NULL);
+
+	spdk_json_write_array_begin(w);
+
+	TAILQ_FOREACH(bdev_module, &g_bdev_mgr.bdev_modules, tailq) {
+		if (bdev_module->config_json) {
+			bdev_module->config_json(w);
+		}
+	}
+
+	TAILQ_FOREACH(bdev, &g_bdev_mgr.bdevs, link) {
+		spdk_bdev_config_json(bdev, w);
+	}
+
+	spdk_json_write_array_end(w);
 }
 
 static int
@@ -398,14 +426,13 @@ spdk_bdev_mgmt_channel_create(void *io_device, void *ctx_buf)
 	STAILQ_INIT(&ch->per_thread_cache);
 	ch->per_thread_cache_count = 0;
 
-	TAILQ_INIT(&ch->module_channels);
-
 	return 0;
 }
 
 static void
-spdk_bdev_mgmt_channel_free_resources(struct spdk_bdev_mgmt_channel *ch)
+spdk_bdev_mgmt_channel_destroy(void *io_device, void *ctx_buf)
 {
+	struct spdk_bdev_mgmt_channel *ch = ctx_buf;
 	struct spdk_bdev_io *bdev_io;
 
 	if (!STAILQ_EMPTY(&ch->need_buf_small) || !STAILQ_EMPTY(&ch->need_buf_large)) {
@@ -423,22 +450,25 @@ spdk_bdev_mgmt_channel_free_resources(struct spdk_bdev_mgmt_channel *ch)
 }
 
 static void
-spdk_bdev_mgmt_channel_destroy(void *io_device, void *ctx_buf)
-{
-	struct spdk_bdev_mgmt_channel *ch = ctx_buf;
-
-	spdk_bdev_mgmt_channel_free_resources(ch);
-}
-
-static void
 spdk_bdev_init_complete(int rc)
 {
 	spdk_bdev_init_cb cb_fn = g_init_cb_fn;
 	void *cb_arg = g_init_cb_arg;
+	struct spdk_bdev_module *m;
 
 	g_bdev_mgr.init_complete = true;
 	g_init_cb_fn = NULL;
 	g_init_cb_arg = NULL;
+
+	/*
+	 * For modules that need to know when subsystem init is complete,
+	 * inform them now.
+	 */
+	TAILQ_FOREACH(m, &g_bdev_mgr.bdev_modules, tailq) {
+		if (m->init_complete) {
+			m->init_complete();
+		}
+	}
 
 	cb_fn(cb_arg, rc);
 }
@@ -446,7 +476,7 @@ spdk_bdev_init_complete(int rc)
 static void
 spdk_bdev_module_action_complete(void)
 {
-	struct spdk_bdev_module_if *m;
+	struct spdk_bdev_module *m;
 
 	/*
 	 * Don't finish bdev subsystem initialization if
@@ -477,7 +507,7 @@ spdk_bdev_module_action_complete(void)
 }
 
 static void
-spdk_bdev_module_action_done(struct spdk_bdev_module_if *module)
+spdk_bdev_module_action_done(struct spdk_bdev_module *module)
 {
 	assert(module->action_in_progress > 0);
 	module->action_in_progress--;
@@ -485,24 +515,59 @@ spdk_bdev_module_action_done(struct spdk_bdev_module_if *module)
 }
 
 void
-spdk_bdev_module_init_done(struct spdk_bdev_module_if *module)
+spdk_bdev_module_init_done(struct spdk_bdev_module *module)
 {
 	spdk_bdev_module_action_done(module);
 }
 
 void
-spdk_bdev_module_examine_done(struct spdk_bdev_module_if *module)
+spdk_bdev_module_examine_done(struct spdk_bdev_module *module)
 {
 	spdk_bdev_module_action_done(module);
 }
 
 static int
+spdk_bdev_module_channel_create(void *io_device, void *ctx_buf)
+{
+	struct spdk_bdev_module_channel *ch = ctx_buf;
+	struct spdk_io_channel *mgmt_ch;
+
+	ch->io_outstanding = 0;
+	TAILQ_INIT(&ch->nomem_io);
+	ch->nomem_threshold = 0;
+
+	mgmt_ch = spdk_get_io_channel(&g_bdev_mgr);
+	if (!mgmt_ch) {
+		return -1;
+	}
+
+	ch->mgmt_ch = spdk_io_channel_get_ctx(mgmt_ch);
+
+	return 0;
+}
+
+static void
+spdk_bdev_module_channel_destroy(void *io_device, void *ctx_buf)
+{
+	struct spdk_bdev_module_channel *ch = ctx_buf;
+
+	assert(ch->io_outstanding == 0);
+	assert(TAILQ_EMPTY(&ch->nomem_io));
+
+	spdk_put_io_channel(spdk_io_channel_from_ctx(ch->mgmt_ch));
+}
+
+static int
 spdk_bdev_modules_init(void)
 {
-	struct spdk_bdev_module_if *module;
+	struct spdk_bdev_module *module;
 	int rc = 0;
 
 	TAILQ_FOREACH(module, &g_bdev_mgr.bdev_modules, tailq) {
+		spdk_io_device_register(module,
+					spdk_bdev_module_channel_create,
+					spdk_bdev_module_channel_destroy,
+					sizeof(struct spdk_bdev_module_channel));
 		rc = module->module_init();
 		if (rc != 0) {
 			break;
@@ -599,18 +664,10 @@ spdk_bdev_initialize(spdk_bdev_init_cb cb_fn, void *cb_arg)
 }
 
 static void
-spdk_bdev_module_finish_cb(void *io_device)
+spdk_bdev_mgr_unregister_cb(void *io_device)
 {
 	spdk_bdev_fini_cb cb_fn = g_fini_cb_fn;
 
-	cb_fn(g_fini_cb_arg);
-	g_fini_cb_fn = NULL;
-	g_fini_cb_arg = NULL;
-}
-
-static void
-spdk_bdev_module_finish_complete(struct spdk_io_channel_iter *i, int status)
-{
 	if (spdk_mempool_count(g_bdev_mgr.bdev_io_pool) != SPDK_BDEV_IO_POOL_SIZE) {
 		SPDK_ERRLOG("bdev IO pool count is %zu but should be %u\n",
 			    spdk_mempool_count(g_bdev_mgr.bdev_io_pool),
@@ -636,68 +693,63 @@ spdk_bdev_module_finish_complete(struct spdk_io_channel_iter *i, int status)
 	spdk_mempool_free(g_bdev_mgr.buf_large_pool);
 	spdk_dma_free(g_bdev_mgr.zero_buffer);
 
-	spdk_io_device_unregister(&g_bdev_mgr, spdk_bdev_module_finish_cb);
+	cb_fn(g_fini_cb_arg);
+	g_fini_cb_fn = NULL;
+	g_fini_cb_arg = NULL;
 }
 
-static void
-mgmt_channel_free_resources(struct spdk_io_channel_iter *i)
-{
-	struct spdk_io_channel *_ch = spdk_io_channel_iter_get_channel(i);
-	struct spdk_bdev_mgmt_channel *ch = spdk_io_channel_get_ctx(_ch);
-
-	spdk_bdev_mgmt_channel_free_resources(ch);
-	spdk_for_each_channel_continue(i, 0);
-}
+static struct spdk_bdev_module *g_resume_bdev_module = NULL;
 
 static void
 spdk_bdev_module_finish_iter(void *arg)
 {
-	/* Notice that this variable is static. It is saved between calls to
-	 * this function. */
-	static struct spdk_bdev_module_if *resume_bdev_module = NULL;
-	struct spdk_bdev_module_if *bdev_module;
+	struct spdk_bdev_module *bdev_module;
 
 	/* Start iterating from the last touched module */
-	if (!resume_bdev_module) {
+	if (!g_resume_bdev_module) {
 		bdev_module = TAILQ_FIRST(&g_bdev_mgr.bdev_modules);
 	} else {
-		bdev_module = TAILQ_NEXT(resume_bdev_module, tailq);
+		bdev_module = TAILQ_NEXT(g_resume_bdev_module, tailq);
 	}
 
-	while (bdev_module) {
-		if (bdev_module->async_fini) {
-			/* Save our place so we can resume later. We must
-			 * save the variable here, before calling module_fini()
-			 * below, because in some cases the module may immediately
-			 * call spdk_bdev_module_finish_done() and re-enter
-			 * this function to continue iterating. */
-			resume_bdev_module = bdev_module;
-		}
+	if (bdev_module) {
+		/* Save our place so we can resume later. We must
+		 * save the variable here, before calling module_fini()
+		 * below, because in some cases the module may immediately
+		 * call spdk_bdev_module_finish_done() and re-enter
+		 * this function to continue iterating. */
+		g_resume_bdev_module = bdev_module;
 
 		if (bdev_module->module_fini) {
 			bdev_module->module_fini();
 		}
 
-		if (bdev_module->async_fini) {
-			return;
+		if (!bdev_module->async_fini) {
+			spdk_bdev_module_finish_done();
 		}
 
-		bdev_module = TAILQ_NEXT(bdev_module, tailq);
+		return;
 	}
 
-	resume_bdev_module = NULL;
-	spdk_for_each_channel(&g_bdev_mgr, mgmt_channel_free_resources, NULL,
-			      spdk_bdev_module_finish_complete);
+	g_resume_bdev_module = NULL;
+
+	spdk_io_device_unregister(&g_bdev_mgr, spdk_bdev_mgr_unregister_cb);
 }
 
-void
-spdk_bdev_module_finish_done(void)
+static void
+spdk_bdev_module_unregister_cb(void *io_device)
 {
 	if (spdk_get_thread() != g_fini_thread) {
 		spdk_thread_send_msg(g_fini_thread, spdk_bdev_module_finish_iter, NULL);
 	} else {
 		spdk_bdev_module_finish_iter(NULL);
 	}
+}
+
+void
+spdk_bdev_module_finish_done(void)
+{
+	spdk_io_device_unregister(g_resume_bdev_module, spdk_bdev_module_unregister_cb);
 }
 
 static void
@@ -719,7 +771,12 @@ _spdk_bdev_finish_unregister_bdevs_iter(void *cb_arg, int bdeverrno)
 
 	if (TAILQ_EMPTY(&g_bdev_mgr.bdevs)) {
 		SPDK_DEBUGLOG(SPDK_LOG_BDEV, "Done unregistering bdevs\n");
-		spdk_bdev_module_finish_iter(NULL);
+		/*
+		 * Bdev module finish need to be deffered as we might be in the middle of some context
+		 * (like bdev part free) that will use this bdev (or private bdev driver ctx data)
+		 * after returning.
+		 */
+		spdk_thread_send_msg(spdk_get_thread(), spdk_bdev_module_finish_iter, NULL);
 		return;
 	}
 
@@ -738,12 +795,6 @@ _spdk_bdev_finish_unregister_bdevs_iter(void *cb_arg, int bdeverrno)
 	spdk_bdev_unregister(bdev, _spdk_bdev_finish_unregister_bdevs_iter, bdev);
 }
 
-static void
-_spdk_bdev_finish_unregister_bdevs(void)
-{
-	_spdk_bdev_finish_unregister_bdevs_iter(NULL, 0);
-}
-
 void
 spdk_bdev_finish(spdk_bdev_fini_cb cb_fn, void *cb_arg)
 {
@@ -754,13 +805,13 @@ spdk_bdev_finish(spdk_bdev_fini_cb cb_fn, void *cb_arg)
 	g_fini_cb_fn = cb_fn;
 	g_fini_cb_arg = cb_arg;
 
-	_spdk_bdev_finish_unregister_bdevs();
+	_spdk_bdev_finish_unregister_bdevs_iter(NULL, 0);
 }
 
 static struct spdk_bdev_io *
-spdk_bdev_get_io(struct spdk_io_channel *_ch)
+spdk_bdev_get_io(struct spdk_bdev_channel *channel)
 {
-	struct spdk_bdev_mgmt_channel *ch = spdk_io_channel_get_ctx(_ch);
+	struct spdk_bdev_mgmt_channel *ch = channel->module_ch->mgmt_ch;
 	struct spdk_bdev_io *bdev_io;
 
 	if (ch->per_thread_cache_count > 0) {
@@ -771,11 +822,9 @@ spdk_bdev_get_io(struct spdk_io_channel *_ch)
 		bdev_io = spdk_mempool_get(g_bdev_mgr.bdev_io_pool);
 		if (!bdev_io) {
 			SPDK_ERRLOG("Unable to get spdk_bdev_io\n");
-			abort();
+			return NULL;
 		}
 	}
-
-	bdev_io->mgmt_ch = ch;
 
 	return bdev_io;
 }
@@ -783,7 +832,7 @@ spdk_bdev_get_io(struct spdk_io_channel *_ch)
 static void
 spdk_bdev_put_io(struct spdk_bdev_io *bdev_io)
 {
-	struct spdk_bdev_mgmt_channel *ch = bdev_io->mgmt_ch;
+	struct spdk_bdev_mgmt_channel *ch = bdev_io->ch->module_ch->mgmt_ch;
 
 	if (bdev_io->buf != NULL) {
 		spdk_bdev_io_put_buf(bdev_io);
@@ -798,32 +847,76 @@ spdk_bdev_put_io(struct spdk_bdev_io *bdev_io)
 }
 
 static void
-spdk_bdev_io_submit(struct spdk_bdev_io *bdev_io)
+_spdk_bdev_qos_io_submit(struct spdk_bdev_channel *ch)
 {
+	struct spdk_bdev_io		*bdev_io = NULL;
+	struct spdk_bdev		*bdev = ch->bdev;
+	struct spdk_bdev_qos		*qos = &bdev->qos;
+	struct spdk_bdev_module_channel *module_ch = ch->module_ch;
+
+	while (!TAILQ_EMPTY(&qos->queued)) {
+		if (qos->io_submitted_this_timeslice < qos->max_ios_per_timeslice) {
+			bdev_io = TAILQ_FIRST(&qos->queued);
+			TAILQ_REMOVE(&qos->queued, bdev_io, link);
+			qos->io_submitted_this_timeslice++;
+			ch->io_outstanding++;
+			module_ch->io_outstanding++;
+			bdev->fn_table->submit_request(ch->channel, bdev_io);
+		} else {
+			break;
+		}
+	}
+}
+
+static void
+_spdk_bdev_io_submit(void *ctx)
+{
+	struct spdk_bdev_io *bdev_io = ctx;
 	struct spdk_bdev *bdev = bdev_io->bdev;
 	struct spdk_bdev_channel *bdev_ch = bdev_io->ch;
 	struct spdk_io_channel *ch = bdev_ch->channel;
-	struct spdk_bdev_module_channel	*shared_ch = bdev_ch->module_ch;
-
-	assert(bdev_io->status == SPDK_BDEV_IO_STATUS_PENDING);
+	struct spdk_bdev_module_channel	*module_ch = bdev_ch->module_ch;
 
 	bdev_io->submit_tsc = spdk_get_ticks();
-	shared_ch->io_outstanding++;
+	bdev_ch->io_outstanding++;
+	module_ch->io_outstanding++;
 	bdev_io->in_submit_request = true;
 	if (spdk_likely(bdev_ch->flags == 0)) {
-		if (spdk_likely(TAILQ_EMPTY(&shared_ch->nomem_io))) {
+		if (spdk_likely(TAILQ_EMPTY(&module_ch->nomem_io))) {
 			bdev->fn_table->submit_request(ch, bdev_io);
 		} else {
-			shared_ch->io_outstanding--;
-			TAILQ_INSERT_TAIL(&shared_ch->nomem_io, bdev_io, link);
+			bdev_ch->io_outstanding--;
+			module_ch->io_outstanding--;
+			TAILQ_INSERT_TAIL(&module_ch->nomem_io, bdev_io, link);
 		}
 	} else if (bdev_ch->flags & BDEV_CH_RESET_IN_PROGRESS) {
 		spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_FAILED);
+	} else if (bdev_ch->flags & BDEV_CH_QOS_ENABLED) {
+		bdev_ch->io_outstanding--;
+		module_ch->io_outstanding--;
+		TAILQ_INSERT_TAIL(&bdev->qos.queued, bdev_io, link);
+		_spdk_bdev_qos_io_submit(bdev_ch);
 	} else {
 		SPDK_ERRLOG("unknown bdev_ch flag %x found\n", bdev_ch->flags);
 		spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_FAILED);
 	}
 	bdev_io->in_submit_request = false;
+}
+
+static void
+spdk_bdev_io_submit(struct spdk_bdev_io *bdev_io)
+{
+	struct spdk_bdev *bdev = bdev_io->bdev;
+
+	assert(bdev_io->status == SPDK_BDEV_IO_STATUS_PENDING);
+
+	if (bdev_io->ch->flags & BDEV_CH_QOS_ENABLED) {
+		bdev_io->io_submit_ch = bdev_io->ch;
+		bdev_io->ch = bdev->qos.ch;
+		spdk_thread_send_msg(bdev->qos.thread, _spdk_bdev_io_submit, bdev_io);
+	} else {
+		_spdk_bdev_io_submit(bdev_io);
+	}
 }
 
 static void
@@ -851,6 +944,7 @@ spdk_bdev_io_init(struct spdk_bdev_io *bdev_io,
 	bdev_io->status = SPDK_BDEV_IO_STATUS_PENDING;
 	bdev_io->in_submit_request = false;
 	bdev_io->buf = NULL;
+	bdev_io->io_submit_ch = NULL;
 }
 
 bool
@@ -860,10 +954,141 @@ spdk_bdev_io_type_supported(struct spdk_bdev *bdev, enum spdk_bdev_io_type io_ty
 }
 
 int
-spdk_bdev_dump_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
+spdk_bdev_dump_info_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
 {
-	if (bdev->fn_table->dump_config_json) {
-		return bdev->fn_table->dump_config_json(bdev->ctxt, w);
+	if (bdev->fn_table->dump_info_json) {
+		return bdev->fn_table->dump_info_json(bdev->ctxt, w);
+	}
+
+	return 0;
+}
+
+void
+spdk_bdev_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
+{
+	assert(bdev != NULL);
+	assert(w != NULL);
+
+	if (bdev->fn_table->write_config_json) {
+		bdev->fn_table->write_config_json(bdev, w);
+	} else {
+		spdk_json_write_object_begin(w);
+		spdk_json_write_named_string(w, "name", bdev->name);
+		spdk_json_write_object_end(w);
+	}
+}
+
+static void
+spdk_bdev_qos_update_max_ios_per_timeslice(struct spdk_bdev_qos *qos)
+{
+	uint64_t max_ios_per_timeslice = 0;
+
+	max_ios_per_timeslice = qos->rate_limit * SPDK_BDEV_QOS_TIMESLICE_IN_USEC /
+				SPDK_BDEV_SEC_TO_USEC;
+	qos->max_ios_per_timeslice = spdk_max(max_ios_per_timeslice,
+					      SPDK_BDEV_QOS_MIN_IO_PER_TIMESLICE);
+}
+
+static int
+spdk_bdev_channel_poll_qos(void *arg)
+{
+	struct spdk_bdev_channel	*ch = arg;
+
+	/* Reset for next round of rate limiting */
+	ch->bdev->qos.io_submitted_this_timeslice = 0;
+
+	_spdk_bdev_qos_io_submit(ch);
+
+	return -1;
+}
+
+static int
+_spdk_bdev_channel_create(struct spdk_bdev_channel *ch, void *io_device)
+{
+	struct spdk_bdev		*bdev = __bdev_from_io_dev(io_device);
+
+	ch->bdev = bdev;
+	ch->channel = bdev->fn_table->get_io_channel(bdev->ctxt);
+	if (!ch->channel) {
+		return -1;
+	}
+
+	ch->module_ch = spdk_io_channel_get_ctx(spdk_get_io_channel(bdev->module));
+
+	memset(&ch->stat, 0, sizeof(ch->stat));
+	ch->io_outstanding = 0;
+	TAILQ_INIT(&ch->queued_resets);
+	ch->flags = 0;
+
+	return 0;
+}
+
+static void
+_spdk_bdev_channel_destroy_resource(struct spdk_bdev_channel *ch)
+{
+	if (!ch) {
+		return;
+	}
+
+	if (ch->channel) {
+		spdk_put_io_channel(ch->channel);
+	}
+
+	if (ch->module_ch) {
+		spdk_put_io_channel(spdk_io_channel_from_ctx(ch->module_ch));
+	}
+}
+
+/* Caller must hold bdev->mutex. */
+static int
+spdk_bdev_qos_channel_create(struct spdk_bdev *bdev)
+{
+	assert(bdev->qos.ch == NULL);
+	assert(bdev->qos.thread == NULL);
+
+	bdev->qos.ch = calloc(1, sizeof(struct spdk_bdev_channel));
+	if (!bdev->qos.ch) {
+		return -1;
+	}
+
+	bdev->qos.thread = spdk_get_thread();
+	if (!bdev->qos.thread) {
+		free(bdev->qos.ch);
+		bdev->qos.ch = NULL;
+		return -1;
+	}
+
+	if (_spdk_bdev_channel_create(bdev->qos.ch, __bdev_to_io_dev(bdev)) != 0) {
+		free(bdev->qos.ch);
+		bdev->qos.ch = NULL;
+		bdev->qos.thread = NULL;
+		return -1;
+	}
+
+	TAILQ_INIT(&bdev->qos.queued);
+
+	bdev->qos.ch->flags |= BDEV_CH_QOS_ENABLED;
+	spdk_bdev_qos_update_max_ios_per_timeslice(&bdev->qos);
+
+	bdev->qos.poller = spdk_poller_register(spdk_bdev_channel_poll_qos,
+						bdev->qos.ch,
+						SPDK_BDEV_QOS_TIMESLICE_IN_USEC);
+
+	return 0;
+}
+
+/* Caller must hold bdev->mutex */
+static int
+_spdk_bdev_enable_qos(struct spdk_bdev *bdev, struct spdk_bdev_channel *ch)
+{
+	/* Rate limiting on this bdev enabled */
+	if (bdev->qos.enabled) {
+		if (bdev->qos.ch == NULL) {
+			if (spdk_bdev_qos_channel_create(bdev) != 0) {
+				return -1;
+			}
+		}
+		ch->flags |= BDEV_CH_QOS_ENABLED;
 	}
 
 	return 0;
@@ -872,51 +1097,13 @@ spdk_bdev_dump_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w
 static int
 spdk_bdev_channel_create(void *io_device, void *ctx_buf)
 {
-	struct spdk_bdev		*bdev = io_device;
+	struct spdk_bdev		*bdev = __bdev_from_io_dev(io_device);
 	struct spdk_bdev_channel	*ch = ctx_buf;
-	struct spdk_bdev_mgmt_channel	*mgmt_ch;
-	struct spdk_bdev_module_channel	*shared_ch;
 
-	ch->bdev = io_device;
-	ch->channel = bdev->fn_table->get_io_channel(bdev->ctxt);
-	if (!ch->channel) {
+	if (_spdk_bdev_channel_create(ch, io_device) != 0) {
+		_spdk_bdev_channel_destroy_resource(ch);
 		return -1;
 	}
-
-	ch->mgmt_channel = spdk_get_io_channel(&g_bdev_mgr);
-	if (!ch->mgmt_channel) {
-		spdk_put_io_channel(ch->channel);
-		return -1;
-	}
-
-	mgmt_ch = spdk_io_channel_get_ctx(ch->mgmt_channel);
-	TAILQ_FOREACH(shared_ch, &mgmt_ch->module_channels, link) {
-		if (shared_ch->module_ch == ch->channel) {
-			shared_ch->ref++;
-			break;
-		}
-	}
-
-	if (shared_ch == NULL) {
-		shared_ch = calloc(1, sizeof(*shared_ch));
-		if (!shared_ch) {
-			spdk_put_io_channel(ch->channel);
-			spdk_put_io_channel(ch->mgmt_channel);
-			return -1;
-		}
-
-		shared_ch->io_outstanding = 0;
-		TAILQ_INIT(&shared_ch->nomem_io);
-		shared_ch->nomem_threshold = 0;
-		shared_ch->module_ch = ch->channel;
-		shared_ch->ref = 1;
-		TAILQ_INSERT_TAIL(&mgmt_ch->module_channels, shared_ch, link);
-	}
-
-	memset(&ch->stat, 0, sizeof(ch->stat));
-	TAILQ_INIT(&ch->queued_resets);
-	ch->flags = 0;
-	ch->module_ch = shared_ch;
 
 #ifdef SPDK_CONFIG_VTUNE
 	{
@@ -924,8 +1111,7 @@ spdk_bdev_channel_create(void *io_device, void *ctx_buf)
 		__itt_init_ittlib(NULL, 0);
 		name = spdk_sprintf_alloc("spdk_bdev_%s_%p", ch->bdev->name, ch);
 		if (!name) {
-			spdk_put_io_channel(ch->channel);
-			spdk_put_io_channel(ch->mgmt_channel);
+			_spdk_bdev_channel_destroy_resource(ch);
 			return -1;
 		}
 		ch->handle = __itt_string_handle_create(name);
@@ -934,6 +1120,18 @@ spdk_bdev_channel_create(void *io_device, void *ctx_buf)
 		ch->interval_tsc = spdk_get_ticks_hz() / 100;
 	}
 #endif
+
+	pthread_mutex_lock(&bdev->mutex);
+
+	if (_spdk_bdev_enable_qos(bdev, ch)) {
+		_spdk_bdev_channel_destroy_resource(ch);
+		pthread_mutex_unlock(&bdev->mutex);
+		return -1;
+	}
+
+	bdev->channel_count++;
+
+	pthread_mutex_unlock(&bdev->mutex);
 
 	return 0;
 }
@@ -982,6 +1180,7 @@ _spdk_bdev_abort_queued_io(bdev_io_tailq_t *queue, struct spdk_bdev_channel *ch)
 			 *  that spdk_bdev_io_complete() will do.
 			 */
 			if (bdev_io->type != SPDK_BDEV_IO_TYPE_RESET) {
+				ch->io_outstanding++;
 				ch->module_ch->io_outstanding++;
 			}
 			spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_FAILED);
@@ -990,28 +1189,77 @@ _spdk_bdev_abort_queued_io(bdev_io_tailq_t *queue, struct spdk_bdev_channel *ch)
 }
 
 static void
+_spdk_bdev_channel_destroy(struct spdk_bdev_channel *ch)
+{
+	struct spdk_bdev_mgmt_channel	*mgmt_ch;
+	struct spdk_bdev_module_channel	*module_ch = ch->module_ch;
+
+	mgmt_ch = module_ch->mgmt_ch;
+
+	_spdk_bdev_abort_queued_io(&ch->queued_resets, ch);
+	_spdk_bdev_abort_queued_io(&module_ch->nomem_io, ch);
+	_spdk_bdev_abort_buf_io(&mgmt_ch->need_buf_small, ch);
+	_spdk_bdev_abort_buf_io(&mgmt_ch->need_buf_large, ch);
+
+	_spdk_bdev_channel_destroy_resource(ch);
+}
+
+struct qos_channel_destroy_ctx {
+	struct spdk_bdev_channel *qos_channel;
+	struct spdk_poller *poller;
+};
+
+static void
+spdk_bdev_qos_channel_destroy(void *cb_arg)
+{
+	struct qos_channel_destroy_ctx *ctx = cb_arg;
+
+	_spdk_bdev_channel_destroy(ctx->qos_channel);
+
+	spdk_poller_unregister(&ctx->poller);
+
+	free(ctx->qos_channel);
+	free(ctx);
+}
+
+static void
 spdk_bdev_channel_destroy(void *io_device, void *ctx_buf)
 {
 	struct spdk_bdev_channel	*ch = ctx_buf;
-	struct spdk_bdev_mgmt_channel	*mgmt_channel;
-	struct spdk_bdev_module_channel	*shared_ch = ch->module_ch;
+	struct spdk_bdev		*bdev = ch->bdev;
 
-	mgmt_channel = spdk_io_channel_get_ctx(ch->mgmt_channel);
+	_spdk_bdev_channel_destroy(ch);
 
-	_spdk_bdev_abort_queued_io(&ch->queued_resets, ch);
-	_spdk_bdev_abort_queued_io(&shared_ch->nomem_io, ch);
-	_spdk_bdev_abort_buf_io(&mgmt_channel->need_buf_small, ch);
-	_spdk_bdev_abort_buf_io(&mgmt_channel->need_buf_large, ch);
+	pthread_mutex_lock(&bdev->mutex);
+	bdev->channel_count--;
+	if (bdev->channel_count == 0 && bdev->qos.enabled && bdev->qos.ch != NULL) {
+		struct qos_channel_destroy_ctx *ctx;
 
-	assert(shared_ch->ref > 0);
-	shared_ch->ref--;
-	if (shared_ch->ref == 0) {
-		assert(shared_ch->io_outstanding == 0);
-		TAILQ_REMOVE(&mgmt_channel->module_channels, shared_ch, link);
-		free(shared_ch);
+		/* All I/O channels for this bdev have been destroyed - destroy the QoS channel. */
+
+		ctx = calloc(1, sizeof(*ctx));
+		if (!ctx) {
+			/* We can't stop the old QoS thread. Just leave it where it is. */
+			pthread_mutex_unlock(&bdev->mutex);
+			return;
+		}
+
+		ctx->qos_channel = bdev->qos.ch;
+		ctx->poller = bdev->qos.poller;
+
+		spdk_thread_send_msg(bdev->qos.thread, spdk_bdev_qos_channel_destroy,
+				     ctx);
+
+		/*
+		 * Set qos_channel to NULL within the critical section so that
+		 * if another channel is created, it will see qos_channel == NULL and
+		 * re-create the QoS channel even if the asynchronous qos_channel_destroy
+		 * isn't finished yet.
+		 */
+		bdev->qos.ch = NULL;
+		bdev->qos.thread = NULL;
 	}
-	spdk_put_io_channel(ch->channel);
-	spdk_put_io_channel(ch->mgmt_channel);
+	pthread_mutex_unlock(&bdev->mutex);
 }
 
 int
@@ -1069,7 +1317,7 @@ spdk_bdev_alias_del(struct spdk_bdev *bdev, const char *alias)
 struct spdk_io_channel *
 spdk_bdev_get_io_channel(struct spdk_bdev_desc *desc)
 {
-	return spdk_get_io_channel(desc->bdev);
+	return spdk_get_io_channel(__bdev_to_io_dev(desc->bdev));
 }
 
 const char *
@@ -1102,6 +1350,12 @@ spdk_bdev_get_num_blocks(const struct spdk_bdev *bdev)
 	return bdev->blockcnt;
 }
 
+uint64_t
+spdk_bdev_get_qos_ios_per_sec(const struct spdk_bdev *bdev)
+{
+	return bdev->qos.rate_limit;
+}
+
 size_t
 spdk_bdev_get_buf_align(const struct spdk_bdev *bdev)
 {
@@ -1123,6 +1377,12 @@ bool
 spdk_bdev_has_write_cache(const struct spdk_bdev *bdev)
 {
 	return bdev->write_cache;
+}
+
+const struct spdk_uuid *
+spdk_bdev_get_uuid(const struct spdk_bdev *bdev)
+{
+	return &bdev->uuid;
 }
 
 int
@@ -1207,7 +1467,7 @@ spdk_bdev_read_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 		return -EINVAL;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("spdk_bdev_io memory allocation failed duing read\n");
 		return -ENOMEM;
@@ -1255,7 +1515,7 @@ int spdk_bdev_readv_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *
 		return -EINVAL;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("spdk_bdev_io memory allocation failed duing read\n");
 		return -ENOMEM;
@@ -1304,7 +1564,7 @@ spdk_bdev_write_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 		return -EINVAL;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed duing write\n");
 		return -ENOMEM;
@@ -1357,7 +1617,7 @@ spdk_bdev_writev_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 		return -EINVAL;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed duing writev\n");
 		return -ENOMEM;
@@ -1409,7 +1669,7 @@ spdk_bdev_write_zeroes_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channe
 		return -EINVAL;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed duing write_zeroes\n");
@@ -1441,12 +1701,12 @@ spdk_bdev_write_zeroes_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channe
 		bdev_io->u.bdev.iovs = &bdev_io->u.bdev.iov;
 		bdev_io->u.bdev.iovcnt = 1;
 		bdev_io->u.bdev.num_blocks = len / spdk_bdev_get_block_size(bdev);
-		bdev_io->split_remaining_num_blocks = num_blocks - bdev_io->u.bdev.num_blocks;
-		bdev_io->split_current_offset_blocks = offset_blocks + bdev_io->u.bdev.num_blocks;
+		bdev_io->u.bdev.split_remaining_num_blocks = num_blocks - bdev_io->u.bdev.num_blocks;
+		bdev_io->u.bdev.split_current_offset_blocks = offset_blocks + bdev_io->u.bdev.num_blocks;
 	}
 
 	if (split_request) {
-		bdev_io->stored_user_cb = cb;
+		bdev_io->u.bdev.stored_user_cb = cb;
 		spdk_bdev_io_init(bdev_io, bdev, cb_arg, spdk_bdev_write_zeroes_split);
 	} else {
 		spdk_bdev_io_init(bdev_io, bdev, cb_arg, cb);
@@ -1491,7 +1751,7 @@ spdk_bdev_unmap_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 		return -EINVAL;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed duing unmap\n");
 		return -ENOMEM;
@@ -1542,7 +1802,7 @@ spdk_bdev_flush_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 		return -EINVAL;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed duing flush\n");
 		return -ENOMEM;
@@ -1574,19 +1834,19 @@ _spdk_bdev_reset_dev(struct spdk_io_channel_iter *i, int status)
 static void
 _spdk_bdev_reset_freeze_channel(struct spdk_io_channel_iter *i)
 {
-	struct spdk_io_channel 		*ch;
+	struct spdk_io_channel		*ch;
 	struct spdk_bdev_channel	*channel;
 	struct spdk_bdev_mgmt_channel	*mgmt_channel;
-	struct spdk_bdev_module_channel	*shared_ch;
+	struct spdk_bdev_module_channel	*module_ch;
 
 	ch = spdk_io_channel_iter_get_channel(i);
 	channel = spdk_io_channel_get_ctx(ch);
-	mgmt_channel = spdk_io_channel_get_ctx(channel->mgmt_channel);
-	shared_ch = channel->module_ch;
+	module_ch = channel->module_ch;
+	mgmt_channel = module_ch->mgmt_ch;
 
 	channel->flags |= BDEV_CH_RESET_IN_PROGRESS;
 
-	_spdk_bdev_abort_queued_io(&shared_ch->nomem_io, channel);
+	_spdk_bdev_abort_queued_io(&module_ch->nomem_io, channel);
 	_spdk_bdev_abort_buf_io(&mgmt_channel->need_buf_small, channel);
 	_spdk_bdev_abort_buf_io(&mgmt_channel->need_buf_large, channel);
 
@@ -1594,11 +1854,32 @@ _spdk_bdev_reset_freeze_channel(struct spdk_io_channel_iter *i)
 }
 
 static void
+_spdk_bdev_reset_freeze_qos_channel(void *ctx)
+{
+	struct spdk_bdev		*bdev = ctx;
+	struct spdk_bdev_mgmt_channel	*mgmt_channel = NULL;
+	struct spdk_bdev_channel	*qos_channel = bdev->qos.ch;
+	struct spdk_bdev_module_channel	*module_ch = NULL;
+
+	if (qos_channel) {
+		module_ch = qos_channel->module_ch;
+		mgmt_channel = module_ch->mgmt_ch;
+
+		qos_channel->flags |= BDEV_CH_RESET_IN_PROGRESS;
+
+		_spdk_bdev_abort_queued_io(&module_ch->nomem_io, qos_channel);
+		_spdk_bdev_abort_queued_io(&bdev->qos.queued, qos_channel);
+		_spdk_bdev_abort_buf_io(&mgmt_channel->need_buf_small, qos_channel);
+		_spdk_bdev_abort_buf_io(&mgmt_channel->need_buf_large, qos_channel);
+	}
+}
+
+static void
 _spdk_bdev_start_reset(void *ctx)
 {
 	struct spdk_bdev_channel *ch = ctx;
 
-	spdk_for_each_channel(ch->bdev, _spdk_bdev_reset_freeze_channel,
+	spdk_for_each_channel(__bdev_to_io_dev(ch->bdev), _spdk_bdev_reset_freeze_channel,
 			      ch, _spdk_bdev_reset_dev);
 }
 
@@ -1619,7 +1900,7 @@ _spdk_bdev_channel_start_reset(struct spdk_bdev_channel *ch)
 		 *  progress.  We will release the reference when this reset is
 		 *  completed.
 		 */
-		bdev->reset_in_progress->u.reset.ch_ref = spdk_get_io_channel(bdev);
+		bdev->reset_in_progress->u.reset.ch_ref = spdk_get_io_channel(__bdev_to_io_dev(bdev));
 		_spdk_bdev_start_reset(ch);
 	}
 	pthread_mutex_unlock(&bdev->mutex);
@@ -1633,7 +1914,7 @@ spdk_bdev_reset(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 	struct spdk_bdev_io *bdev_io;
 	struct spdk_bdev_channel *channel = spdk_io_channel_get_ctx(ch);
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed duing reset\n");
 		return -ENOMEM;
@@ -1649,6 +1930,12 @@ spdk_bdev_reset(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 	pthread_mutex_unlock(&bdev->mutex);
 
 	_spdk_bdev_channel_start_reset(channel);
+
+	/* Explicitly handle the QoS bdev channel as no IO channel associated */
+	if (bdev->qos.enabled && bdev->qos.thread) {
+		spdk_thread_send_msg(bdev->qos.thread,
+				     _spdk_bdev_reset_freeze_qos_channel, bdev);
+	}
 
 	return 0;
 }
@@ -1683,7 +1970,7 @@ spdk_bdev_nvme_admin_passthru(struct spdk_bdev_desc *desc, struct spdk_io_channe
 		return -EBADF;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed during nvme_admin_passthru\n");
 		return -ENOMEM;
@@ -1721,7 +2008,7 @@ spdk_bdev_nvme_io_passthru(struct spdk_bdev_desc *desc, struct spdk_io_channel *
 		return -EBADF;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed during nvme_admin_passthru\n");
 		return -ENOMEM;
@@ -1759,7 +2046,7 @@ spdk_bdev_nvme_io_passthru_md(struct spdk_bdev_desc *desc, struct spdk_io_channe
 		return -EBADF;
 	}
 
-	bdev_io = spdk_bdev_get_io(channel->mgmt_channel);
+	bdev_io = spdk_bdev_get_io(channel);
 	if (!bdev_io) {
 		SPDK_ERRLOG("bdev_io memory allocation failed during nvme_admin_passthru\n");
 		return -ENOMEM;
@@ -1802,10 +2089,10 @@ static void
 _spdk_bdev_ch_retry_io(struct spdk_bdev_channel *bdev_ch)
 {
 	struct spdk_bdev *bdev = bdev_ch->bdev;
-	struct spdk_bdev_module_channel	*shared_ch = bdev_ch->module_ch;
+	struct spdk_bdev_module_channel	*module_ch = bdev_ch->module_ch;
 	struct spdk_bdev_io *bdev_io;
 
-	if (shared_ch->io_outstanding > shared_ch->nomem_threshold) {
+	if (module_ch->io_outstanding > module_ch->nomem_threshold) {
 		/*
 		 * Allow some more I/O to complete before retrying the nomem_io queue.
 		 *  Some drivers (such as nvme) cannot immediately take a new I/O in
@@ -1817,10 +2104,11 @@ _spdk_bdev_ch_retry_io(struct spdk_bdev_channel *bdev_ch)
 		return;
 	}
 
-	while (!TAILQ_EMPTY(&shared_ch->nomem_io)) {
-		bdev_io = TAILQ_FIRST(&shared_ch->nomem_io);
-		TAILQ_REMOVE(&shared_ch->nomem_io, bdev_io, link);
-		shared_ch->io_outstanding++;
+	while (!TAILQ_EMPTY(&module_ch->nomem_io)) {
+		bdev_io = TAILQ_FIRST(&module_ch->nomem_io);
+		TAILQ_REMOVE(&module_ch->nomem_io, bdev_io, link);
+		bdev_io->ch->io_outstanding++;
+		module_ch->io_outstanding++;
 		bdev_io->status = SPDK_BDEV_IO_STATUS_PENDING;
 		bdev->fn_table->submit_request(bdev_io->ch->channel, bdev_io);
 		if (bdev_io->status == SPDK_BDEV_IO_STATUS_NOMEM) {
@@ -1829,13 +2117,83 @@ _spdk_bdev_ch_retry_io(struct spdk_bdev_channel *bdev_ch)
 	}
 }
 
-static void
+static inline void
 _spdk_bdev_io_complete(void *ctx)
 {
 	struct spdk_bdev_io *bdev_io = ctx;
 
+	if (spdk_unlikely(bdev_io->in_submit_request || bdev_io->io_submit_ch)) {
+		/*
+		 * Send the completion to the thread that originally submitted the I/O,
+		 * which may not be the current thread in the case of QoS.
+		 */
+		if (bdev_io->io_submit_ch) {
+			bdev_io->ch = bdev_io->io_submit_ch;
+			bdev_io->io_submit_ch = NULL;
+		}
+
+		/*
+		 * Defer completion to avoid potential infinite recursion if the
+		 * user's completion callback issues a new I/O.
+		 */
+		spdk_thread_send_msg(spdk_io_channel_get_thread(bdev_io->ch->channel),
+				     _spdk_bdev_io_complete, bdev_io);
+		return;
+	}
+
+	if (bdev_io->status == SPDK_BDEV_IO_STATUS_SUCCESS) {
+		switch (bdev_io->type) {
+		case SPDK_BDEV_IO_TYPE_READ:
+			bdev_io->ch->stat.bytes_read += bdev_io->u.bdev.num_blocks * bdev_io->bdev->blocklen;
+			bdev_io->ch->stat.num_read_ops++;
+			bdev_io->ch->stat.read_latency_ticks += (spdk_get_ticks() - bdev_io->submit_tsc);
+			break;
+		case SPDK_BDEV_IO_TYPE_WRITE:
+			bdev_io->ch->stat.bytes_written += bdev_io->u.bdev.num_blocks * bdev_io->bdev->blocklen;
+			bdev_io->ch->stat.num_write_ops++;
+			bdev_io->ch->stat.write_latency_ticks += (spdk_get_ticks() - bdev_io->submit_tsc);
+			break;
+		default:
+			break;
+		}
+	}
+
+#ifdef SPDK_CONFIG_VTUNE
+	uint64_t now_tsc = spdk_get_ticks();
+	if (now_tsc > (bdev_io->ch->start_tsc + bdev_io->ch->interval_tsc)) {
+		uint64_t data[5];
+
+		data[0] = bdev_io->ch->stat.num_read_ops;
+		data[1] = bdev_io->ch->stat.bytes_read;
+		data[2] = bdev_io->ch->stat.num_write_ops;
+		data[3] = bdev_io->ch->stat.bytes_written;
+		data[4] = bdev_io->bdev->fn_table->get_spin_time ?
+			  bdev_io->bdev->fn_table->get_spin_time(bdev_io->ch->channel) : 0;
+
+		__itt_metadata_add(g_bdev_mgr.domain, __itt_null, bdev_io->ch->handle,
+				   __itt_metadata_u64, 5, data);
+
+		memset(&bdev_io->ch->stat, 0, sizeof(bdev_io->ch->stat));
+		bdev_io->ch->start_tsc = now_tsc;
+	}
+#endif
+
 	assert(bdev_io->cb != NULL);
-	bdev_io->cb(bdev_io, bdev_io->status == SPDK_BDEV_IO_STATUS_SUCCESS, bdev_io->caller_ctx);
+	assert(spdk_get_thread() == spdk_io_channel_get_thread(bdev_io->ch->channel));
+
+	bdev_io->cb(bdev_io, bdev_io->status == SPDK_BDEV_IO_STATUS_SUCCESS,
+		    bdev_io->caller_ctx);
+}
+
+static void
+_spdk_bdev_unfreeze_qos_channel(void *ctx)
+{
+	struct spdk_bdev	*bdev = ctx;
+
+	if (bdev->qos.ch) {
+		bdev->qos.ch->flags &= ~BDEV_CH_RESET_IN_PROGRESS;
+		assert(TAILQ_EMPTY(&bdev->qos.ch->queued_resets));
+	}
 }
 
 static void
@@ -1870,7 +2228,7 @@ spdk_bdev_io_complete(struct spdk_bdev_io *bdev_io, enum spdk_bdev_io_status sta
 {
 	struct spdk_bdev *bdev = bdev_io->bdev;
 	struct spdk_bdev_channel *bdev_ch = bdev_io->ch;
-	struct spdk_bdev_module_channel	*shared_ch = bdev_ch->module_ch;
+	struct spdk_bdev_module_channel	*module_ch = bdev_ch->module_ch;
 
 	bdev_io->status = status;
 
@@ -1888,78 +2246,41 @@ spdk_bdev_io_complete(struct spdk_bdev_io *bdev_io, enum spdk_bdev_io_status sta
 		pthread_mutex_unlock(&bdev->mutex);
 
 		if (unlock_channels) {
-			spdk_for_each_channel(bdev, _spdk_bdev_unfreeze_channel, bdev_io,
-					      _spdk_bdev_reset_complete);
+			/* Explicitly handle the QoS bdev channel as no IO channel associated */
+			if (bdev->qos.enabled && bdev->qos.thread) {
+				spdk_thread_send_msg(bdev->qos.thread,
+						     _spdk_bdev_unfreeze_qos_channel, bdev);
+			}
+
+			spdk_for_each_channel(__bdev_to_io_dev(bdev), _spdk_bdev_unfreeze_channel,
+					      bdev_io, _spdk_bdev_reset_complete);
 			return;
 		}
 	} else {
-		assert(shared_ch->io_outstanding > 0);
-		shared_ch->io_outstanding--;
-		if (spdk_likely(status != SPDK_BDEV_IO_STATUS_NOMEM)) {
-			if (spdk_unlikely(!TAILQ_EMPTY(&shared_ch->nomem_io))) {
-				_spdk_bdev_ch_retry_io(bdev_ch);
-			}
-		} else {
-			TAILQ_INSERT_HEAD(&shared_ch->nomem_io, bdev_io, link);
+		assert(bdev_ch->io_outstanding > 0);
+		assert(module_ch->io_outstanding > 0);
+		bdev_ch->io_outstanding--;
+		module_ch->io_outstanding--;
+
+		if (spdk_unlikely(status == SPDK_BDEV_IO_STATUS_NOMEM)) {
+			TAILQ_INSERT_HEAD(&module_ch->nomem_io, bdev_io, link);
 			/*
 			 * Wait for some of the outstanding I/O to complete before we
 			 *  retry any of the nomem_io.  Normally we will wait for
 			 *  NOMEM_THRESHOLD_COUNT I/O to complete but for low queue
 			 *  depth channels we will instead wait for half to complete.
 			 */
-			shared_ch->nomem_threshold = spdk_max((int64_t)shared_ch->io_outstanding / 2,
-							      (int64_t)shared_ch->io_outstanding - NOMEM_THRESHOLD_COUNT);
+			module_ch->nomem_threshold = spdk_max((int64_t)module_ch->io_outstanding / 2,
+							      (int64_t)module_ch->io_outstanding - NOMEM_THRESHOLD_COUNT);
 			return;
 		}
-	}
 
-	if (status == SPDK_BDEV_IO_STATUS_SUCCESS) {
-		switch (bdev_io->type) {
-		case SPDK_BDEV_IO_TYPE_READ:
-			bdev_ch->stat.bytes_read += bdev_io->u.bdev.num_blocks * bdev->blocklen;
-			bdev_ch->stat.num_read_ops++;
-			bdev_ch->stat.read_latency_ticks += (spdk_get_ticks() - bdev_io->submit_tsc);
-			break;
-		case SPDK_BDEV_IO_TYPE_WRITE:
-			bdev_ch->stat.bytes_written += bdev_io->u.bdev.num_blocks * bdev->blocklen;
-			bdev_ch->stat.num_write_ops++;
-			bdev_ch->stat.write_latency_ticks += (spdk_get_ticks() - bdev_io->submit_tsc);
-			break;
-		default:
-			break;
+		if (spdk_unlikely(!TAILQ_EMPTY(&module_ch->nomem_io))) {
+			_spdk_bdev_ch_retry_io(bdev_ch);
 		}
 	}
 
-#ifdef SPDK_CONFIG_VTUNE
-	uint64_t now_tsc = spdk_get_ticks();
-	if (now_tsc > (bdev_ch->start_tsc + bdev_ch->interval_tsc)) {
-		uint64_t data[5];
-
-		data[0] = bdev_ch->stat.num_read_ops;
-		data[1] = bdev_ch->stat.bytes_read;
-		data[2] = bdev_ch->stat.num_write_ops;
-		data[3] = bdev_ch->stat.bytes_written;
-		data[4] = bdev->fn_table->get_spin_time ?
-			  bdev->fn_table->get_spin_time(bdev_ch->channel) : 0;
-
-		__itt_metadata_add(g_bdev_mgr.domain, __itt_null, bdev_ch->handle,
-				   __itt_metadata_u64, 5, data);
-
-		memset(&bdev_ch->stat, 0, sizeof(bdev_ch->stat));
-		bdev_ch->start_tsc = now_tsc;
-	}
-#endif
-
-	if (bdev_io->in_submit_request) {
-		/*
-		 * Defer completion to avoid potential infinite recursion if the
-		 * user's completion callback issues a new I/O.
-		 */
-		spdk_thread_send_msg(spdk_io_channel_get_thread(bdev_ch->channel),
-				     _spdk_bdev_io_complete, bdev_io);
-	} else {
-		_spdk_bdev_io_complete(bdev_io);
-	}
+	_spdk_bdev_io_complete(bdev_io);
 }
 
 void
@@ -2051,11 +2372,56 @@ spdk_bdev_io_get_thread(struct spdk_bdev_io *bdev_io)
 	return spdk_io_channel_get_thread(bdev_io->ch->channel);
 }
 
-static int
-_spdk_bdev_register(struct spdk_bdev *bdev)
+static void
+_spdk_bdev_qos_config(struct spdk_bdev *bdev)
 {
-	struct spdk_bdev_module_if *module;
+	struct spdk_conf_section	*sp = NULL;
+	const char			*val = NULL;
+	uint64_t			ios_per_sec = 0;
+	int				i = 0;
 
+	sp = spdk_conf_find_section(NULL, "QoS");
+	if (!sp) {
+		return;
+	}
+
+	while (true) {
+		val = spdk_conf_section_get_nmval(sp, "Limit_IOPS", i, 0);
+		if (!val) {
+			break;
+		}
+
+		if (strcmp(bdev->name, val) != 0) {
+			i++;
+			continue;
+		}
+
+		val = spdk_conf_section_get_nmval(sp, "Limit_IOPS", i, 1);
+		if (!val) {
+			return;
+		}
+
+		ios_per_sec = strtoull(val, NULL, 10);
+		if (ios_per_sec > 0) {
+			if (ios_per_sec % SPDK_BDEV_QOS_MIN_IOS_PER_SEC) {
+				SPDK_ERRLOG("Assigned IOPS %" PRIu64 " on bdev %s is not multiple of %u\n",
+					    ios_per_sec, bdev->name, SPDK_BDEV_QOS_MIN_IOS_PER_SEC);
+				SPDK_ERRLOG("Failed to enable QoS on this bdev %s\n", bdev->name);
+			} else {
+				bdev->qos.enabled = true;
+				bdev->qos.rate_limit = ios_per_sec;
+				SPDK_DEBUGLOG(SPDK_LOG_BDEV, "Bdev:%s QoS:%lu\n",
+					      bdev->name, bdev->qos.rate_limit);
+			}
+		}
+
+		return;
+	}
+}
+
+static int
+spdk_bdev_init(struct spdk_bdev *bdev)
+{
 	assert(bdev->module != NULL);
 
 	if (!bdev->name) {
@@ -2072,17 +2438,55 @@ _spdk_bdev_register(struct spdk_bdev *bdev)
 
 	TAILQ_INIT(&bdev->open_descs);
 
-	TAILQ_INIT(&bdev->vbdevs);
-	TAILQ_INIT(&bdev->base_bdevs);
-
 	TAILQ_INIT(&bdev->aliases);
 
 	bdev->reset_in_progress = NULL;
 
-	spdk_io_device_register(bdev, spdk_bdev_channel_create, spdk_bdev_channel_destroy,
+	_spdk_bdev_qos_config(bdev);
+
+	spdk_io_device_register(__bdev_to_io_dev(bdev),
+				spdk_bdev_channel_create, spdk_bdev_channel_destroy,
 				sizeof(struct spdk_bdev_channel));
 
 	pthread_mutex_init(&bdev->mutex, NULL);
+	return 0;
+}
+
+static void
+spdk_bdev_destroy_cb(void *io_device)
+{
+	int			rc;
+	struct spdk_bdev	*bdev;
+	spdk_bdev_unregister_cb	cb_fn;
+	void			*cb_arg;
+
+	bdev = __bdev_from_io_dev(io_device);
+	cb_fn = bdev->unregister_cb;
+	cb_arg = bdev->unregister_ctx;
+
+	rc = bdev->fn_table->destruct(bdev->ctxt);
+	if (rc < 0) {
+		SPDK_ERRLOG("destruct failed\n");
+	}
+	if (rc <= 0 && cb_fn != NULL) {
+		cb_fn(cb_arg, rc);
+	}
+}
+
+
+static void
+spdk_bdev_fini(struct spdk_bdev *bdev)
+{
+	pthread_mutex_destroy(&bdev->mutex);
+
+	spdk_io_device_unregister(__bdev_to_io_dev(bdev), spdk_bdev_destroy_cb);
+}
+
+static void
+spdk_bdev_start(struct spdk_bdev *bdev)
+{
+	struct spdk_bdev_module *module;
+
 	SPDK_DEBUGLOG(SPDK_LOG_BDEV, "Inserting bdev %s into list\n", bdev->name);
 	TAILQ_INSERT_TAIL(&g_bdev_mgr.bdevs, bdev, link);
 
@@ -2092,60 +2496,169 @@ _spdk_bdev_register(struct spdk_bdev *bdev)
 			module->examine(bdev);
 		}
 	}
-
-	return 0;
 }
 
 int
 spdk_bdev_register(struct spdk_bdev *bdev)
 {
-	return _spdk_bdev_register(bdev);
-}
+	int rc = spdk_bdev_init(bdev);
 
-int
-spdk_vbdev_register(struct spdk_bdev *vbdev, struct spdk_bdev **base_bdevs, int base_bdev_count)
-{
-	int i, rc;
-
-	rc = _spdk_bdev_register(vbdev);
-	if (rc) {
-		return rc;
+	if (rc == 0) {
+		spdk_bdev_start(bdev);
 	}
 
-	for (i = 0; i < base_bdev_count; i++) {
-		assert(base_bdevs[i] != NULL);
-		TAILQ_INSERT_TAIL(&vbdev->base_bdevs, base_bdevs[i], base_bdev_link);
-		TAILQ_INSERT_TAIL(&base_bdevs[i]->vbdevs, vbdev, vbdev_link);
+	return rc;
+}
+
+static void
+spdk_vbdev_remove_base_bdevs(struct spdk_bdev *vbdev)
+{
+	struct spdk_bdev **bdevs;
+	struct spdk_bdev *base;
+	size_t i, j, k;
+	bool found;
+
+	/* Iterate over base bdevs to remove vbdev from them. */
+	for (i = 0; i < vbdev->base_bdevs_cnt; i++) {
+		found = false;
+		base = vbdev->base_bdevs[i];
+
+		for (j = 0; j < base->vbdevs_cnt; j++) {
+			if (base->vbdevs[j] != vbdev) {
+				continue;
+			}
+
+			for (k = j; k + 1 < base->vbdevs_cnt; k++) {
+				base->vbdevs[k] = base->vbdevs[k + 1];
+			}
+
+			base->vbdevs_cnt--;
+			if (base->vbdevs_cnt > 0) {
+				bdevs = realloc(base->vbdevs, base->vbdevs_cnt * sizeof(bdevs[0]));
+				/* It would be odd if shrinking memory block fail. */
+				assert(bdevs);
+				base->vbdevs = bdevs;
+			} else {
+				free(base->vbdevs);
+				base->vbdevs = NULL;
+			}
+
+			found = true;
+			break;
+		}
+
+		if (!found) {
+			SPDK_WARNLOG("Bdev '%s' is not base bdev of '%s'.\n", base->name, vbdev->name);
+		}
+	}
+
+	free(vbdev->base_bdevs);
+	vbdev->base_bdevs = NULL;
+	vbdev->base_bdevs_cnt = 0;
+}
+
+static int
+spdk_vbdev_set_base_bdevs(struct spdk_bdev *vbdev, struct spdk_bdev **base_bdevs, size_t cnt)
+{
+	struct spdk_bdev **vbdevs;
+	struct spdk_bdev *base;
+	size_t i;
+
+	/* Adding base bdevs isn't supported (yet?). */
+	assert(vbdev->base_bdevs_cnt == 0);
+
+	vbdev->base_bdevs = malloc(cnt * sizeof(vbdev->base_bdevs[0]));
+	if (!vbdev->base_bdevs) {
+		SPDK_ERRLOG("%s - realloc() failed\n", vbdev->name);
+		return -ENOMEM;
+	}
+
+	memcpy(vbdev->base_bdevs, base_bdevs, cnt * sizeof(vbdev->base_bdevs[0]));
+	vbdev->base_bdevs_cnt = cnt;
+
+	/* Iterate over base bdevs to add this vbdev to them. */
+	for (i = 0; i < cnt; i++) {
+		base = vbdev->base_bdevs[i];
+
+		assert(base != NULL);
+		assert(base->claim_module != NULL);
+
+		vbdevs = realloc(base->vbdevs, (base->vbdevs_cnt + 1) * sizeof(vbdevs[0]));
+		if (!vbdevs) {
+			SPDK_ERRLOG("%s - realloc() failed\n", base->name);
+			spdk_vbdev_remove_base_bdevs(vbdev);
+			return -ENOMEM;
+		}
+
+		vbdevs[base->vbdevs_cnt] = vbdev;
+		base->vbdevs = vbdevs;
+		base->vbdevs_cnt++;
 	}
 
 	return 0;
 }
 
+int
+spdk_vbdev_register(struct spdk_bdev *vbdev, struct spdk_bdev **base_bdevs, int base_bdev_count)
+{
+	int rc;
+
+	rc = spdk_bdev_init(vbdev);
+	if (rc) {
+		return rc;
+	}
+
+	if (base_bdev_count == 0) {
+		spdk_bdev_start(vbdev);
+		return 0;
+	}
+
+	rc = spdk_vbdev_set_base_bdevs(vbdev, base_bdevs, base_bdev_count);
+	if (rc) {
+		spdk_bdev_fini(vbdev);
+		return rc;
+	}
+
+	spdk_bdev_start(vbdev);
+	return 0;
+
+}
+
 void
-spdk_bdev_unregister_done(struct spdk_bdev *bdev, int bdeverrno)
+spdk_bdev_destruct_done(struct spdk_bdev *bdev, int bdeverrno)
 {
 	if (bdev->unregister_cb != NULL) {
 		bdev->unregister_cb(bdev->unregister_ctx, bdeverrno);
 	}
 }
 
+static void
+_remove_notify(void *arg)
+{
+	struct spdk_bdev_desc *desc = arg;
+
+	desc->remove_cb(desc->remove_ctx);
+}
+
 void
 spdk_bdev_unregister(struct spdk_bdev *bdev, spdk_bdev_unregister_cb cb_fn, void *cb_arg)
 {
 	struct spdk_bdev_desc	*desc, *tmp;
-	int			rc;
 	bool			do_destruct = true;
-	struct spdk_bdev	*base_bdev;
+	struct spdk_thread	*thread;
 
 	SPDK_DEBUGLOG(SPDK_LOG_BDEV, "Removing bdev %s from list\n", bdev->name);
 
+	thread = spdk_get_thread();
+	if (!thread) {
+		/* The user called this from a non-SPDK thread. */
+		cb_fn(cb_arg, -ENOTSUP);
+		return;
+	}
+
 	pthread_mutex_lock(&bdev->mutex);
 
-	if (!TAILQ_EMPTY(&bdev->base_bdevs)) {
-		TAILQ_FOREACH(base_bdev, &bdev->base_bdevs, base_bdev_link) {
-			TAILQ_REMOVE(&base_bdev->vbdevs, bdev, vbdev_link);
-		}
-	}
+	spdk_vbdev_remove_base_bdevs(bdev);
 
 	bdev->status = SPDK_BDEV_STATUS_REMOVING;
 	bdev->unregister_cb = cb_fn;
@@ -2153,10 +2666,14 @@ spdk_bdev_unregister(struct spdk_bdev *bdev, spdk_bdev_unregister_cb cb_fn, void
 
 	TAILQ_FOREACH_SAFE(desc, &bdev->open_descs, link, tmp) {
 		if (desc->remove_cb) {
-			pthread_mutex_unlock(&bdev->mutex);
 			do_destruct = false;
-			desc->remove_cb(desc->remove_ctx);
-			pthread_mutex_lock(&bdev->mutex);
+			/*
+			 * Defer invocation of the remove_cb to a separate message that will
+			 *  run later on this thread.  This ensures this context unwinds and
+			 *  we don't recursively unregister this bdev again if the remove_cb
+			 *  immediately closes its descriptor.
+			 */
+			spdk_thread_send_msg(thread, _remove_notify, desc);
 		}
 	}
 
@@ -2168,17 +2685,7 @@ spdk_bdev_unregister(struct spdk_bdev *bdev, spdk_bdev_unregister_cb cb_fn, void
 	TAILQ_REMOVE(&g_bdev_mgr.bdevs, bdev, link);
 	pthread_mutex_unlock(&bdev->mutex);
 
-	pthread_mutex_destroy(&bdev->mutex);
-
-	spdk_io_device_unregister(bdev, NULL);
-
-	rc = bdev->fn_table->destruct(bdev->ctxt);
-	if (rc < 0) {
-		SPDK_ERRLOG("destruct failed\n");
-	}
-	if (rc <= 0 && cb_fn != NULL) {
-		cb_fn(cb_arg, rc);
-	}
+	spdk_bdev_fini(bdev);
 }
 
 int
@@ -2238,7 +2745,7 @@ spdk_bdev_close(struct spdk_bdev_desc *desc)
 
 int
 spdk_bdev_module_claim_bdev(struct spdk_bdev *bdev, struct spdk_bdev_desc *desc,
-			    struct spdk_bdev_module_if *module)
+			    struct spdk_bdev_module *module)
 {
 	if (bdev->claim_module != NULL) {
 		SPDK_ERRLOG("bdev %s already claimed by module %s\n", bdev->name,
@@ -2301,8 +2808,18 @@ spdk_bdev_io_get_iovec(struct spdk_bdev_io *bdev_io, struct iovec **iovp, int *i
 }
 
 void
-spdk_bdev_module_list_add(struct spdk_bdev_module_if *bdev_module)
+spdk_bdev_module_list_add(struct spdk_bdev_module *bdev_module)
 {
+
+	if (spdk_bdev_module_list_find(bdev_module->name)) {
+		fprintf(stderr, "ERROR: module '%s' already registered.\n", bdev_module->name);
+		assert(false);
+	}
+
+	if (bdev_module->async_init) {
+		bdev_module->action_in_progress = 1;
+	}
+
 	/*
 	 * Modules with examine callbacks must be initialized first, so they are
 	 *  ready to handle examine callbacks from later modules that will
@@ -2315,72 +2832,18 @@ spdk_bdev_module_list_add(struct spdk_bdev_module_if *bdev_module)
 	}
 }
 
-void
-spdk_bdev_part_base_free(struct spdk_bdev_part_base *base)
+struct spdk_bdev_module *
+spdk_bdev_module_list_find(const char *name)
 {
-	if (base->desc) {
-		spdk_bdev_close(base->desc);
-		base->desc = NULL;
-	}
-	base->base_free_fn(base);
-}
+	struct spdk_bdev_module *bdev_module;
 
-void
-spdk_bdev_part_free(struct spdk_bdev_part *part)
-{
-	struct spdk_bdev_part_base *base;
-
-	assert(part);
-	assert(part->base);
-
-	base = part->base;
-	spdk_io_device_unregister(&part->base, NULL);
-	TAILQ_REMOVE(base->tailq, part, tailq);
-	free(part->bdev.name);
-	free(part);
-
-	if (__sync_sub_and_fetch(&base->ref, 1) == 0) {
-		spdk_bdev_module_release_bdev(base->bdev);
-		spdk_bdev_part_base_free(base);
-	}
-}
-
-void
-spdk_bdev_part_base_hotremove(struct spdk_bdev *base_bdev, struct bdev_part_tailq *tailq)
-{
-	struct spdk_bdev_part *part, *tmp;
-
-	TAILQ_FOREACH_SAFE(part, tailq, tailq, tmp) {
-		if (part->base->bdev == base_bdev) {
-			spdk_bdev_unregister(&part->bdev, NULL, NULL);
+	TAILQ_FOREACH(bdev_module, &g_bdev_mgr.bdev_modules, tailq) {
+		if (strcmp(name, bdev_module->name) == 0) {
+			break;
 		}
 	}
-}
 
-static bool
-spdk_bdev_part_io_type_supported(void *_part, enum spdk_bdev_io_type io_type)
-{
-	struct spdk_bdev_part *part = _part;
-
-	return part->base->bdev->fn_table->io_type_supported(part->base->bdev, io_type);
-}
-
-static struct spdk_io_channel *
-spdk_bdev_part_get_io_channel(void *_part)
-{
-	struct spdk_bdev_part *part = _part;
-
-	return spdk_get_io_channel(&part->base);
-}
-
-static void
-spdk_bdev_part_complete_io(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
-{
-	struct spdk_bdev_io *part_io = cb_arg;
-	int status = success ? SPDK_BDEV_IO_STATUS_SUCCESS : SPDK_BDEV_IO_STATUS_FAILED;
-
-	spdk_bdev_io_complete(part_io, status);
-	spdk_bdev_free_io(bdev_io);
+	return bdev_module;
 }
 
 static void
@@ -2389,189 +2852,198 @@ spdk_bdev_write_zeroes_split(struct spdk_bdev_io *bdev_io, bool success, void *c
 	uint64_t len;
 
 	if (!success) {
-		bdev_io->cb = bdev_io->stored_user_cb;
+		bdev_io->cb = bdev_io->u.bdev.stored_user_cb;
 		_spdk_bdev_io_complete(bdev_io);
 		return;
 	}
 
 	/* no need to perform the error checking from write_zeroes_blocks because this request already passed those checks. */
-	len = spdk_min(spdk_bdev_get_block_size(bdev_io->bdev) * bdev_io->split_remaining_num_blocks,
+	len = spdk_min(spdk_bdev_get_block_size(bdev_io->bdev) * bdev_io->u.bdev.split_remaining_num_blocks,
 		       ZERO_BUFFER_SIZE);
 
-	bdev_io->u.bdev.offset_blocks = bdev_io->split_current_offset_blocks;
+	bdev_io->u.bdev.offset_blocks = bdev_io->u.bdev.split_current_offset_blocks;
 	bdev_io->u.bdev.iov.iov_len = len;
 	bdev_io->u.bdev.num_blocks = len / spdk_bdev_get_block_size(bdev_io->bdev);
-	bdev_io->split_remaining_num_blocks -= bdev_io->u.bdev.num_blocks;
-	bdev_io->split_current_offset_blocks += bdev_io->u.bdev.num_blocks;
+	bdev_io->u.bdev.split_remaining_num_blocks -= bdev_io->u.bdev.num_blocks;
+	bdev_io->u.bdev.split_current_offset_blocks += bdev_io->u.bdev.num_blocks;
 
 	/* if this round completes the i/o, change the callback to be the original user callback */
-	if (bdev_io->split_remaining_num_blocks == 0) {
-		spdk_bdev_io_init(bdev_io, bdev_io->bdev, cb_arg, bdev_io->stored_user_cb);
+	if (bdev_io->u.bdev.split_remaining_num_blocks == 0) {
+		spdk_bdev_io_init(bdev_io, bdev_io->bdev, cb_arg, bdev_io->u.bdev.stored_user_cb);
 	} else {
 		spdk_bdev_io_init(bdev_io, bdev_io->bdev, cb_arg, spdk_bdev_write_zeroes_split);
 	}
 	spdk_bdev_io_submit(bdev_io);
 }
 
-void
-spdk_bdev_part_submit_request(struct spdk_bdev_part_channel *ch, struct spdk_bdev_io *bdev_io)
+struct set_qos_limit_ctx {
+	void (*cb_fn)(void *cb_arg, int status);
+	void *cb_arg;
+	struct spdk_bdev *bdev;
+};
+
+static void
+_spdk_bdev_set_qos_limit_done(struct set_qos_limit_ctx *ctx, int status)
 {
-	struct spdk_bdev_part *part = ch->part;
-	struct spdk_io_channel *base_ch = ch->base_ch;
-	struct spdk_bdev_desc *base_desc = part->base->desc;
-	uint64_t offset;
-	int rc = 0;
+	pthread_mutex_lock(&ctx->bdev->mutex);
+	ctx->bdev->qos.mod_in_progress = false;
+	pthread_mutex_unlock(&ctx->bdev->mutex);
 
-	/* Modify the I/O to adjust for the offset within the base bdev. */
-	switch (bdev_io->type) {
-	case SPDK_BDEV_IO_TYPE_READ:
-		offset = bdev_io->u.bdev.offset_blocks + part->offset_blocks;
-		rc = spdk_bdev_readv_blocks(base_desc, base_ch, bdev_io->u.bdev.iovs,
-					    bdev_io->u.bdev.iovcnt, offset,
-					    bdev_io->u.bdev.num_blocks, spdk_bdev_part_complete_io,
-					    bdev_io);
-		break;
-	case SPDK_BDEV_IO_TYPE_WRITE:
-		offset = bdev_io->u.bdev.offset_blocks + part->offset_blocks;
-		rc = spdk_bdev_writev_blocks(base_desc, base_ch, bdev_io->u.bdev.iovs,
-					     bdev_io->u.bdev.iovcnt, offset,
-					     bdev_io->u.bdev.num_blocks, spdk_bdev_part_complete_io,
-					     bdev_io);
-		break;
-	case SPDK_BDEV_IO_TYPE_WRITE_ZEROES:
-		offset = bdev_io->u.bdev.offset_blocks + part->offset_blocks;
-		rc = spdk_bdev_write_zeroes_blocks(base_desc, base_ch, offset, bdev_io->u.bdev.num_blocks,
-						   spdk_bdev_part_complete_io, bdev_io);
-		break;
-	case SPDK_BDEV_IO_TYPE_UNMAP:
-		offset = bdev_io->u.bdev.offset_blocks + part->offset_blocks;
-		rc = spdk_bdev_unmap_blocks(base_desc, base_ch, offset, bdev_io->u.bdev.num_blocks,
-					    spdk_bdev_part_complete_io, bdev_io);
-		break;
-	case SPDK_BDEV_IO_TYPE_FLUSH:
-		offset = bdev_io->u.bdev.offset_blocks + part->offset_blocks;
-		rc = spdk_bdev_flush_blocks(base_desc, base_ch, offset, bdev_io->u.bdev.num_blocks,
-					    spdk_bdev_part_complete_io, bdev_io);
-		break;
-	case SPDK_BDEV_IO_TYPE_RESET:
-		rc = spdk_bdev_reset(base_desc, base_ch,
-				     spdk_bdev_part_complete_io, bdev_io);
-		break;
-	default:
-		SPDK_ERRLOG("split: unknown I/O type %d\n", bdev_io->type);
-		spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_FAILED);
-		return;
-	}
-
-	if (rc != 0) {
-		spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_FAILED);
-	}
+	ctx->cb_fn(ctx->cb_arg, status);
+	free(ctx);
 }
-static int
-spdk_bdev_part_channel_create_cb(void *io_device, void *ctx_buf)
+
+static void
+_spdk_bdev_disable_qos_done(void *cb_arg)
 {
-	struct spdk_bdev_part *part = SPDK_CONTAINEROF(io_device, struct spdk_bdev_part, base);
-	struct spdk_bdev_part_channel *ch = ctx_buf;
+	struct set_qos_limit_ctx *ctx = cb_arg;
+	struct spdk_bdev *bdev = ctx->bdev;
+	struct spdk_bdev_qos *qos;
 
-	ch->part = part;
-	ch->base_ch = spdk_bdev_get_io_channel(part->base->desc);
-	if (ch->base_ch == NULL) {
-		return -1;
-	}
+	pthread_mutex_lock(&bdev->mutex);
+	qos = &bdev->qos;
 
-	if (part->base->ch_create_cb) {
-		return part->base->ch_create_cb(io_device, ctx_buf);
-	} else {
-		return 0;
+	qos->enabled = false;
+	_spdk_bdev_abort_queued_io(&qos->queued, qos->ch);
+	_spdk_bdev_channel_destroy(qos->ch);
+	free(qos->ch);
+	qos->ch = NULL;
+	qos->thread = NULL;
+	qos->max_ios_per_timeslice = 0;
+	qos->io_submitted_this_timeslice = 0;
+	spdk_poller_unregister(&qos->poller);
+	pthread_mutex_unlock(&bdev->mutex);
+
+	_spdk_bdev_set_qos_limit_done(ctx, 0);
+}
+
+static void
+_spdk_bdev_disable_qos_msg_done(struct spdk_io_channel_iter *i, int status)
+{
+	void *io_device = spdk_io_channel_iter_get_io_device(i);
+	struct spdk_bdev *bdev = __bdev_from_io_dev(io_device);
+	struct set_qos_limit_ctx *ctx = spdk_io_channel_iter_get_ctx(i);
+	struct spdk_thread *thread;
+
+	pthread_mutex_lock(&bdev->mutex);
+	thread = bdev->qos.thread;
+	pthread_mutex_unlock(&bdev->mutex);
+
+	if (thread) {
+		spdk_thread_send_msg(thread, _spdk_bdev_disable_qos_done, ctx);
 	}
 }
 
 static void
-spdk_bdev_part_channel_destroy_cb(void *io_device, void *ctx_buf)
+_spdk_bdev_disable_qos_msg(struct spdk_io_channel_iter *i)
 {
-	struct spdk_bdev_part *part = SPDK_CONTAINEROF(io_device, struct spdk_bdev_part, base);
-	struct spdk_bdev_part_channel *ch = ctx_buf;
+	struct spdk_io_channel *ch = spdk_io_channel_iter_get_channel(i);
+	struct spdk_bdev_channel *bdev_ch = spdk_io_channel_get_ctx(ch);
 
-	if (part->base->ch_destroy_cb) {
-		part->base->ch_destroy_cb(io_device, ctx_buf);
-	}
-	spdk_put_io_channel(ch->base_ch);
+	bdev_ch->flags &= ~BDEV_CH_QOS_ENABLED;
+
+	spdk_for_each_channel_continue(i, 0);
 }
 
-int
-spdk_bdev_part_base_construct(struct spdk_bdev_part_base *base, struct spdk_bdev *bdev,
-			      spdk_bdev_remove_cb_t remove_cb, struct spdk_bdev_module_if *module,
-			      struct spdk_bdev_fn_table *fn_table, struct bdev_part_tailq *tailq,
-			      spdk_bdev_part_base_free_fn free_fn,
-			      uint32_t channel_size, spdk_io_channel_create_cb ch_create_cb,
-			      spdk_io_channel_destroy_cb ch_destroy_cb)
+static void
+_spdk_bdev_update_qos_limit_iops_msg(void *cb_arg)
 {
+	struct set_qos_limit_ctx *ctx = cb_arg;
+	struct spdk_bdev *bdev = ctx->bdev;
+
+	pthread_mutex_lock(&bdev->mutex);
+	spdk_bdev_qos_update_max_ios_per_timeslice(&bdev->qos);
+	pthread_mutex_unlock(&bdev->mutex);
+
+	_spdk_bdev_set_qos_limit_done(ctx, 0);
+}
+
+static void
+_spdk_bdev_enable_qos_msg(struct spdk_io_channel_iter *i)
+{
+	void *io_device = spdk_io_channel_iter_get_io_device(i);
+	struct spdk_bdev *bdev = __bdev_from_io_dev(io_device);
+	struct spdk_io_channel *ch = spdk_io_channel_iter_get_channel(i);
+	struct spdk_bdev_channel *bdev_ch = spdk_io_channel_get_ctx(ch);
 	int rc;
 
-	fn_table->get_io_channel = spdk_bdev_part_get_io_channel;
-	fn_table->io_type_supported = spdk_bdev_part_io_type_supported;
+	pthread_mutex_lock(&bdev->mutex);
+	rc = _spdk_bdev_enable_qos(bdev, bdev_ch);
+	pthread_mutex_unlock(&bdev->mutex);
 
-	base->bdev = bdev;
-	base->desc = NULL;
-	base->ref = 0;
-	base->module = module;
-	base->fn_table = fn_table;
-	base->tailq = tailq;
-	base->claimed = false;
-	base->channel_size = channel_size;
-	base->ch_create_cb = ch_create_cb;
-	base->ch_destroy_cb = ch_destroy_cb;
-	base->base_free_fn = free_fn;
-
-	rc = spdk_bdev_open(bdev, false, remove_cb, bdev, &base->desc);
-	if (rc) {
-		spdk_bdev_part_base_free(base);
-		SPDK_ERRLOG("could not open bdev %s\n", spdk_bdev_get_name(bdev));
-		return -1;
-	}
-
-	return 0;
+	spdk_for_each_channel_continue(i, rc);
 }
 
-int
-spdk_bdev_part_construct(struct spdk_bdev_part *part, struct spdk_bdev_part_base *base,
-			 char *name, uint64_t offset_blocks, uint64_t num_blocks,
-			 char *product_name)
+static void
+_spdk_bdev_enable_qos_done(struct spdk_io_channel_iter *i, int status)
 {
-	part->bdev.name = name;
-	part->bdev.blocklen = base->bdev->blocklen;
-	part->bdev.blockcnt = num_blocks;
-	part->offset_blocks = offset_blocks;
+	struct set_qos_limit_ctx *ctx = spdk_io_channel_iter_get_ctx(i);
 
-	part->bdev.write_cache = base->bdev->write_cache;
-	part->bdev.need_aligned_buffer = base->bdev->need_aligned_buffer;
-	part->bdev.product_name = product_name;
-	part->bdev.ctxt = part;
-	part->bdev.module = base->module;
-	part->bdev.fn_table = base->fn_table;
+	_spdk_bdev_set_qos_limit_done(ctx, status);
+}
 
-	__sync_fetch_and_add(&base->ref, 1);
-	part->base = base;
+void
+spdk_bdev_set_qos_limit_iops(struct spdk_bdev *bdev, uint64_t ios_per_sec,
+			     void (*cb_fn)(void *cb_arg, int status), void *cb_arg)
+{
+	struct set_qos_limit_ctx *ctx;
+	struct spdk_thread *thread;
 
-	if (!base->claimed) {
-		int rc;
-
-		rc = spdk_bdev_module_claim_bdev(base->bdev, base->desc, base->module);
-		if (rc) {
-			SPDK_ERRLOG("could not claim bdev %s\n", spdk_bdev_get_name(base->bdev));
-			free(part->bdev.name);
-			return -1;
-		}
-		base->claimed = true;
+	if (ios_per_sec > 0 && ios_per_sec % SPDK_BDEV_QOS_MIN_IOS_PER_SEC) {
+		SPDK_ERRLOG("Requested ios_per_sec limit %" PRIu64 " is not a multiple of %u\n",
+			    ios_per_sec, SPDK_BDEV_QOS_MIN_IOS_PER_SEC);
+		cb_fn(cb_arg, -EINVAL);
+		return;
 	}
 
-	spdk_io_device_register(&part->base, spdk_bdev_part_channel_create_cb,
-				spdk_bdev_part_channel_destroy_cb,
-				base->channel_size);
-	spdk_vbdev_register(&part->bdev, &base->bdev, 1);
-	TAILQ_INSERT_TAIL(base->tailq, part, tailq);
+	ctx = calloc(1, sizeof(*ctx));
+	if (ctx == NULL) {
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
 
-	return 0;
+	ctx->cb_fn = cb_fn;
+	ctx->cb_arg = cb_arg;
+	ctx->bdev = bdev;
+
+	pthread_mutex_lock(&bdev->mutex);
+	if (bdev->qos.mod_in_progress) {
+		pthread_mutex_unlock(&bdev->mutex);
+		free(ctx);
+		cb_fn(cb_arg, -EAGAIN);
+		return;
+	}
+	thread = bdev->qos.thread;
+	/* QoS not enabled on this bdev */
+	if (!thread && ios_per_sec == 0) {
+		pthread_mutex_unlock(&bdev->mutex);
+		SPDK_ERRLOG("Requested ios_per_sec limit %" PRIu64 " is not a multiple of %u\n",
+			    ios_per_sec, SPDK_BDEV_QOS_MIN_IOS_PER_SEC);
+		free(ctx);
+		cb_fn(cb_arg, -EINVAL);
+		return;
+	}
+	bdev->qos.enabled = true;
+	bdev->qos.mod_in_progress = true;
+	bdev->qos.rate_limit = ios_per_sec;
+	pthread_mutex_unlock(&bdev->mutex);
+
+	if (thread) {
+		if (ios_per_sec == 0) {
+			/* Disabling */
+			spdk_for_each_channel(__bdev_to_io_dev(bdev),
+					      _spdk_bdev_disable_qos_msg, ctx,
+					      _spdk_bdev_disable_qos_msg_done);
+		} else {
+			/* Updating */
+			spdk_thread_send_msg(thread, _spdk_bdev_update_qos_limit_iops_msg, ctx);
+		}
+	} else {
+		/* Enabling */
+		spdk_for_each_channel(__bdev_to_io_dev(bdev),
+				      _spdk_bdev_enable_qos_msg, ctx,
+				      _spdk_bdev_enable_qos_done);
+	}
 }
 
 SPDK_LOG_REGISTER_COMPONENT("bdev", SPDK_LOG_BDEV)

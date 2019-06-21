@@ -173,7 +173,7 @@ usage(struct cli_context_t *cli_context, char *msg)
 		printf("%s", msg);
 	}
 
-	if (cli_context && cli_context->cli_mode == CLI_MODE_CMD) {
+	if (!cli_context || cli_context->cli_mode == CLI_MODE_CMD) {
 		printf("Version %s\n", SPDK_VERSION_STRING);
 		printf("Usage: %s [-c SPDK config_file] Command\n", program_name);
 		printf("\n%s is a command line tool for interacting with blobstore\n",
@@ -181,7 +181,7 @@ usage(struct cli_context_t *cli_context, char *msg)
 		printf("on the underlying device specified in the conf file passed\n");
 		printf("in as a command line option.\n");
 	}
-	if (cli_context && cli_context->cli_mode != CLI_MODE_SCRIPT) {
+	if (!cli_context || cli_context->cli_mode != CLI_MODE_SCRIPT) {
 		print_cmds();
 	}
 }
@@ -289,25 +289,13 @@ sync_cb(void *arg1, int bserrno)
 	spdk_blob_close(cli_context->blob, close_cb, cli_context);
 }
 
-/*
- * Callback function for opening a blob after creating.
- */
 static void
-open_now_resize_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
+resize_cb(void *cb_arg, int bserrno)
 {
 	struct cli_context_t *cli_context = cb_arg;
-	int rc = 0;
 	uint64_t total = 0;
 
 	if (bserrno) {
-		unload_bs(cli_context, "Error in open completion",
-			  bserrno);
-		return;
-	}
-	cli_context->blob = blob;
-
-	rc = spdk_blob_resize(cli_context->blob, cli_context->num_clusters);
-	if (rc) {
 		unload_bs(cli_context, "Error in blob resize",
 			  bserrno);
 		return;
@@ -322,6 +310,25 @@ open_now_resize_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 	 * may be lost if things aren't closed cleanly.
 	 */
 	spdk_blob_sync_md(cli_context->blob, sync_cb, cli_context);
+}
+
+/*
+ * Callback function for opening a blob after creating.
+ */
+static void
+open_now_resize_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
+{
+	struct cli_context_t *cli_context = cb_arg;
+
+	if (bserrno) {
+		unload_bs(cli_context, "Error in open completion",
+			  bserrno);
+		return;
+	}
+	cli_context->blob = blob;
+
+	spdk_blob_resize(cli_context->blob, cli_context->num_clusters,
+			 resize_cb, cli_context);
 }
 
 /*
@@ -405,7 +412,7 @@ show_bs_cb(void *arg1, spdk_blob_id blobid, int bserrno)
 	printf("\nBlobstore Private Info:\n");
 	printf("\tMetadata start (pages): %" PRIu64 "\n",
 	       cli_context->bs->md_start);
-	printf("\tMetadata length (pages): %d \n",
+	printf("\tMetadata length (pages): %d\n",
 	       cli_context->bs->md_len);
 
 	unload_bs(cli_context, "", 0);
@@ -462,7 +469,7 @@ show_blob(struct cli_context_t *cli_context)
 	 * may be useful for debug of blobstore based applications.
 	 */
 	printf("\nBlob Private Info:\n");
-	switch (__blob_to_data(cli_context->blob)->state) {
+	switch (cli_context->blob->state) {
 	case SPDK_BLOB_STATE_DIRTY:
 		printf("state: DIRTY\n");
 		break;
@@ -472,15 +479,12 @@ show_blob(struct cli_context_t *cli_context)
 	case SPDK_BLOB_STATE_LOADING:
 		printf("state: LOADING\n");
 		break;
-	case SPDK_BLOB_STATE_SYNCING:
-		printf("state: SYNCING\n");
-		break;
 	default:
 		printf("state: UNKNOWN\n");
 		break;
 	}
 	printf("open ref count: %d\n",
-	       __blob_to_data(cli_context->blob)->open_ref);
+	       cli_context->blob->open_ref);
 
 	spdk_xattr_names_free(names);
 }
@@ -595,9 +599,9 @@ read_dump_cb(void *arg1, int bserrno)
 	printf(".");
 	if (++cli_context->page_count < cli_context->blob_pages) {
 		/* perform another read */
-		spdk_bs_io_read_blob(cli_context->blob, cli_context->channel,
-				     cli_context->buff, cli_context->page_count,
-				     NUM_PAGES, read_dump_cb, cli_context);
+		spdk_blob_io_read(cli_context->blob, cli_context->channel,
+				  cli_context->buff, cli_context->page_count,
+				  NUM_PAGES, read_dump_cb, cli_context);
 	} else {
 		/* done reading */
 		printf("\nFile write complete (to %s).\n", cli_context->file);
@@ -643,9 +647,9 @@ write_imp_cb(void *arg1, int bserrno)
 	}
 	if (++cli_context->page_count < cli_context->blob_pages) {
 		printf(".");
-		spdk_bs_io_write_blob(cli_context->blob, cli_context->channel,
-				      cli_context->buff, cli_context->page_count,
-				      NUM_PAGES, write_imp_cb, cli_context);
+		spdk_blob_io_write(cli_context->blob, cli_context->channel,
+				   cli_context->buff, cli_context->page_count,
+				   NUM_PAGES, write_imp_cb, cli_context);
 	} else {
 		/* done writing */
 		printf("\nBlob import complete (from %s).\n", cli_context->file);
@@ -695,13 +699,13 @@ dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 		}
 
 		/* read a page of data from the blob */
-		spdk_bs_io_read_blob(cli_context->blob, cli_context->channel,
-				     cli_context->buff, cli_context->page_count,
-				     NUM_PAGES, read_dump_cb, cli_context);
+		spdk_blob_io_read(cli_context->blob, cli_context->channel,
+				  cli_context->buff, cli_context->page_count,
+				  NUM_PAGES, read_dump_cb, cli_context);
 	} else {
 		cli_context->fp = fopen(cli_context->file, "r");
 		if (cli_context->fp == NULL) {
-			printf("Error in opening file\n");
+			printf("Error in opening file: errno %d\n", errno);
 			spdk_blob_close(cli_context->blob, close_cb, cli_context);
 			return;
 		}
@@ -723,9 +727,9 @@ dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 			       cli_context->page_size - cli_context->filesize);
 		}
 
-		spdk_bs_io_write_blob(cli_context->blob, cli_context->channel,
-				      cli_context->buff, cli_context->page_count,
-				      NUM_PAGES, write_imp_cb, cli_context);
+		spdk_blob_io_write(cli_context->blob, cli_context->channel,
+				   cli_context->buff, cli_context->page_count,
+				   NUM_PAGES, write_imp_cb, cli_context);
 	}
 }
 
@@ -744,9 +748,9 @@ write_cb(void *arg1, int bserrno)
 	}
 	printf(".");
 	if (++cli_context->page_count < cli_context->blob_pages) {
-		spdk_bs_io_write_blob(cli_context->blob, cli_context->channel,
-				      cli_context->buff, cli_context->page_count,
-				      NUM_PAGES, write_cb, cli_context);
+		spdk_blob_io_write(cli_context->blob, cli_context->channel,
+				   cli_context->buff, cli_context->page_count,
+				   NUM_PAGES, write_cb, cli_context);
 	} else {
 		/* done writing */
 		printf("\nBlob fill complete (with 0x%x).\n", cli_context->fill_value);
@@ -782,9 +786,9 @@ fill_blob_cb(void *arg1, struct spdk_blob *blob, int bserrno)
 	memset(cli_context->buff, cli_context->fill_value,
 	       cli_context->page_size);
 	printf("Working");
-	spdk_bs_io_write_blob(cli_context->blob, cli_context->channel,
-			      cli_context->buff,
-			      STARTING_PAGE, NUM_PAGES, write_cb, cli_context);
+	spdk_blob_io_write(cli_context->blob, cli_context->channel,
+			   cli_context->buff,
+			   STARTING_PAGE, NUM_PAGES, write_cb, cli_context);
 }
 
 /*
@@ -1295,6 +1299,13 @@ cli_shell(void *arg1, void *arg2)
 
 	printf("blob> ");
 	bytes_in = getline(&line, &buf_size, stdin);
+
+	/* If getline() failed (EOF), exit the shell. */
+	if (bytes_in < 0) {
+		free(line);
+		cli_context->action = CLI_SHELL_EXIT;
+		return true;
+	}
 
 	/* parse input and update cli_context so we can use common option parser */
 	if (bytes_in > 0) {

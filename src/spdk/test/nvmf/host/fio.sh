@@ -2,7 +2,7 @@
 
 testdir=$(readlink -f $(dirname $0))
 rootdir=$(readlink -f $testdir/../../..)
-source $rootdir/scripts/autotest_common.sh
+source $rootdir/test/common/autotest_common.sh
 source $rootdir/scripts/common.sh
 source $rootdir/test/nvmf/common.sh
 
@@ -66,9 +66,9 @@ if [ $RUN_NIGHTLY -eq 1 ]; then
 
 	sync
 	# Delete lvol_bdev and destroy lvol_store.
-	$rpc_py delete_bdev "$lb_nested_guid"
+	$rpc_py destroy_lvol_bdev "$lb_nested_guid"
 	$rpc_py destroy_lvol_store -l lvs_n_0
-	$rpc_py delete_bdev "$lb_guid"
+	$rpc_py destroy_lvol_bdev "$lb_guid"
 	$rpc_py destroy_lvol_store -l lvs_0
 	$rpc_py delete_bdev "Nvme0n1"
 fi

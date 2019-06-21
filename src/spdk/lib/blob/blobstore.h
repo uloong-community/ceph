@@ -101,19 +101,24 @@ enum spdk_blob_state {
 	/* The in-memory state being synchronized with the on-disk
 	 * blob state. */
 	SPDK_BLOB_STATE_LOADING,
-
-	/* The disk state is being synchronized with the current
-	 * blob state.
-	 */
-	SPDK_BLOB_STATE_SYNCING,
 };
 
-struct spdk_blob_data {
+TAILQ_HEAD(spdk_xattr_tailq, spdk_xattr);
+
+struct spdk_blob_list {
+	spdk_blob_id id;
+	size_t clone_count;
+	TAILQ_HEAD(, spdk_blob_list) clones;
+	TAILQ_ENTRY(spdk_blob_list) link;
+};
+
+struct spdk_blob {
 	struct spdk_blob_store *bs;
 
 	uint32_t	open_ref;
 
 	spdk_blob_id	id;
+	spdk_blob_id	parent_id;
 
 	enum spdk_blob_state		state;
 
@@ -133,16 +138,16 @@ struct spdk_blob_data {
 	uint64_t	data_ro_flags;
 	uint64_t	md_ro_flags;
 
+	struct spdk_bs_dev *back_bs_dev;
+
 	/* TODO: The xattrs are mutable, but we don't want to be
 	 * copying them unecessarily. Figure this out.
 	 */
-	TAILQ_HEAD(, spdk_xattr) xattrs;
+	struct spdk_xattr_tailq xattrs;
+	struct spdk_xattr_tailq xattrs_internal;
 
-	TAILQ_ENTRY(spdk_blob_data) link;
+	TAILQ_ENTRY(spdk_blob) link;
 };
-
-#define __blob_to_data(x)	((struct spdk_blob_data *)(x))
-#define __data_to_blob(x)	((struct spdk_blob *)(x))
 
 struct spdk_blob_store {
 	uint64_t			md_start; /* Offset from beginning of disk, in pages */
@@ -159,6 +164,8 @@ struct spdk_blob_store {
 	struct spdk_bit_array		*used_clusters;
 	struct spdk_bit_array		*used_blobids;
 
+	pthread_mutex_t			used_clusters_mutex;
+
 	uint32_t			cluster_sz;
 	uint64_t			total_clusters;
 	uint64_t			total_data_clusters;
@@ -166,12 +173,13 @@ struct spdk_blob_store {
 	uint32_t			pages_per_cluster;
 
 	spdk_blob_id			super_blob;
-	struct spdk_bs_type 		bstype;
+	struct spdk_bs_type		bstype;
 
 	struct spdk_bs_cpl		unload_cpl;
 	int				unload_err;
 
-	TAILQ_HEAD(, spdk_blob_data) 	blobs;
+	TAILQ_HEAD(, spdk_blob)		blobs;
+	TAILQ_HEAD(, spdk_blob_list)	snapshots;
 };
 
 struct spdk_bs_channel {
@@ -182,6 +190,8 @@ struct spdk_bs_channel {
 
 	struct spdk_bs_dev		*dev;
 	struct spdk_io_channel		*dev_channel;
+
+	TAILQ_HEAD(, spdk_bs_request_set) need_cluster_alloc;
 };
 
 /** operation type */
@@ -192,6 +202,16 @@ enum spdk_blob_op_type {
 	SPDK_BLOB_WRITE_ZEROES,
 	SPDK_BLOB_WRITEV,
 	SPDK_BLOB_READV,
+};
+
+/* back bs_dev */
+
+#define BLOB_SNAPSHOT "SNAP"
+#define SNAPSHOT_IN_PROGRESS "SNAPTMP"
+
+struct spdk_blob_bs_dev {
+	struct spdk_bs_dev bs_dev;
+	struct spdk_blob *blob;
 };
 
 /* On-Disk Data Structures
@@ -217,6 +237,7 @@ struct spdk_bs_md_mask {
 #define SPDK_MD_DESCRIPTOR_TYPE_EXTENT 1
 #define SPDK_MD_DESCRIPTOR_TYPE_XATTR 2
 #define SPDK_MD_DESCRIPTOR_TYPE_FLAGS 3
+#define SPDK_MD_DESCRIPTOR_TYPE_XATTR_INTERNAL 4
 
 struct spdk_blob_md_descriptor_xattr {
 	uint8_t		type;
@@ -240,13 +261,12 @@ struct spdk_blob_md_descriptor_extent {
 };
 
 #define SPDK_BLOB_THIN_PROV (1ULL << 0)
-#define SPDK_BLOB_INVALID_FLAGS_MASK	SPDK_BLOB_THIN_PROV
+#define SPDK_BLOB_INTERNAL_XATTR (1ULL << 1)
+#define SPDK_BLOB_INVALID_FLAGS_MASK	(SPDK_BLOB_THIN_PROV | SPDK_BLOB_INTERNAL_XATTR)
 
 #define SPDK_BLOB_READ_ONLY (1ULL << 0)
 #define SPDK_BLOB_DATA_RO_FLAGS_MASK	SPDK_BLOB_READ_ONLY
 #define SPDK_BLOB_MD_RO_FLAGS_MASK	0
-
-#define spdk_blob_is_thin_provisioned(blob) (blob->invalid_flags & SPDK_BLOB_THIN_PROV)
 
 struct spdk_blob_md_descriptor_flags {
 	uint8_t		type;
@@ -313,7 +333,7 @@ struct spdk_bs_super_block {
 	uint32_t	md_start; /* Offset from beginning of disk, in pages */
 	uint32_t	md_len; /* Count, in pages */
 
-	struct spdk_bs_type 	bstype; /* blobstore type */
+	struct spdk_bs_type	bstype; /* blobstore type */
 
 	uint32_t	used_blobid_mask_start; /* Offset from beginning of disk, in pages */
 	uint32_t	used_blobid_mask_len; /* Count, in pages */
@@ -324,6 +344,9 @@ struct spdk_bs_super_block {
 SPDK_STATIC_ASSERT(sizeof(struct spdk_bs_super_block) == 0x1000, "Invalid super block size");
 
 #pragma pack(pop)
+
+struct spdk_bs_dev *spdk_bs_create_zeroes_dev(void);
+struct spdk_bs_dev *spdk_bs_create_blob_bs_dev(struct spdk_blob *blob);
 
 /* Unit Conversions
  *
@@ -351,6 +374,14 @@ _spdk_bs_byte_to_lba(struct spdk_blob_store *bs, uint64_t length)
 }
 
 static inline uint64_t
+_spdk_bs_dev_byte_to_lba(struct spdk_bs_dev *bs_dev, uint64_t length)
+{
+	assert(length % bs_dev->blocklen == 0);
+
+	return length / bs_dev->blocklen;
+}
+
+static inline uint64_t
 _spdk_bs_lba_to_byte(struct spdk_blob_store *bs, uint64_t lba)
 {
 	return lba * bs->dev->blocklen;
@@ -362,12 +393,30 @@ _spdk_bs_page_to_lba(struct spdk_blob_store *bs, uint64_t page)
 	return page * SPDK_BS_PAGE_SIZE / bs->dev->blocklen;
 }
 
+static inline uint64_t
+_spdk_bs_dev_page_to_lba(struct spdk_bs_dev *bs_dev, uint64_t page)
+{
+	return page * SPDK_BS_PAGE_SIZE / bs_dev->blocklen;
+}
+
 static inline uint32_t
 _spdk_bs_lba_to_page(struct spdk_blob_store *bs, uint64_t lba)
 {
 	uint64_t	lbas_per_page;
 
 	lbas_per_page = SPDK_BS_PAGE_SIZE / bs->dev->blocklen;
+
+	assert(lba % lbas_per_page == 0);
+
+	return lba / lbas_per_page;
+}
+
+static inline uint64_t
+_spdk_bs_dev_lba_to_page(struct spdk_bs_dev *bs_dev, uint64_t lba)
+{
+	uint64_t	lbas_per_page;
+
+	lbas_per_page = SPDK_BS_PAGE_SIZE / bs_dev->blocklen;
 
 	assert(lba % lbas_per_page == 0);
 
@@ -402,6 +451,18 @@ _spdk_bs_lba_to_cluster(struct spdk_blob_store *bs, uint64_t lba)
 	return lba / (bs->cluster_sz / bs->dev->blocklen);
 }
 
+static inline uint64_t
+_spdk_bs_blob_lba_to_back_dev_lba(struct spdk_blob *blob, uint64_t lba)
+{
+	return lba * blob->bs->dev->blocklen / blob->back_bs_dev->blocklen;
+}
+
+static inline uint64_t
+_spdk_bs_blob_lba_from_back_dev_lba(struct spdk_blob *blob, uint64_t lba)
+{
+	return lba * blob->back_bs_dev->blocklen / blob->bs->dev->blocklen;
+}
+
 /* End basic conversions */
 
 static inline uint32_t
@@ -424,7 +485,7 @@ _spdk_bs_page_to_blobid(uint32_t page_idx)
  * start of that page.
  */
 static inline uint64_t
-_spdk_bs_blob_page_to_lba(struct spdk_blob_data *blob, uint32_t page)
+_spdk_bs_blob_page_to_lba(struct spdk_blob *blob, uint32_t page)
 {
 	uint64_t	lba;
 	uint32_t	pages_per_cluster;
@@ -443,13 +504,45 @@ _spdk_bs_blob_page_to_lba(struct spdk_blob_data *blob, uint32_t page)
  * next cluster boundary.
  */
 static inline uint32_t
-_spdk_bs_num_pages_to_cluster_boundary(struct spdk_blob_data *blob, uint32_t page)
+_spdk_bs_num_pages_to_cluster_boundary(struct spdk_blob *blob, uint32_t page)
 {
 	uint32_t	pages_per_cluster;
 
 	pages_per_cluster = blob->bs->pages_per_cluster;
 
 	return pages_per_cluster - (page % pages_per_cluster);
+}
+
+/* Given a page offset into a blob, look up the number of pages into blob to beginning of current cluster */
+static inline uint32_t
+_spdk_bs_page_to_cluster_start(struct spdk_blob *blob, uint32_t page)
+{
+	uint32_t	pages_per_cluster;
+
+	pages_per_cluster = blob->bs->pages_per_cluster;
+
+	return page - (page % pages_per_cluster);
+}
+
+/* Given a page offset into a blob, look up if it is from allocated cluster. */
+static inline bool
+_spdk_bs_page_is_allocated(struct spdk_blob *blob, uint32_t page)
+{
+	uint64_t	lba;
+	uint32_t	pages_per_cluster;
+
+	pages_per_cluster = blob->bs->pages_per_cluster;
+
+	assert(page < blob->active.num_clusters * pages_per_cluster);
+
+	lba = blob->active.clusters[page / pages_per_cluster];
+
+	if (lba == 0) {
+		assert(spdk_blob_is_thin_provisioned(blob));
+		return false;
+	} else {
+		return true;
+	}
 }
 
 #endif

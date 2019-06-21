@@ -34,11 +34,10 @@
 #include "spdk/nvmf_spec.h"
 #include "nvme_internal.h"
 
-#include <uuid/uuid.h>
-
 #define SPDK_NVME_DRIVER_NAME "spdk_nvme_driver"
 
 struct nvme_driver	*g_spdk_nvme_driver;
+static pid_t g_pid;
 
 int32_t			spdk_nvme_retry_count;
 
@@ -128,7 +127,7 @@ nvme_allocate_request(struct spdk_nvme_qpair *qpair,
 	req->payload = *payload;
 	req->payload_size = payload_size;
 	req->qpair = qpair;
-	req->pid = getpid();
+	req->pid = g_pid;
 
 	return req;
 }
@@ -254,10 +253,12 @@ nvme_robust_mutex_init_shared(pthread_mutex_t *mtx)
 static int
 nvme_driver_init(void)
 {
-	uuid_t host_id;
 	int ret = 0;
 	/* Any socket ID */
 	int socket_id = -1;
+
+	/* Each process needs its own pid. */
+	g_pid = getpid();
 
 	/*
 	 * Only one thread from one process will do this driver init work.
@@ -327,10 +328,7 @@ nvme_driver_init(void)
 
 	TAILQ_INIT(&g_spdk_nvme_driver->shared_attached_ctrlrs);
 
-	SPDK_STATIC_ASSERT(sizeof(host_id) == sizeof(g_spdk_nvme_driver->default_extended_host_id),
-			   "host ID size mismatch");
-	uuid_generate(host_id);
-	memcpy(g_spdk_nvme_driver->default_extended_host_id, host_id, sizeof(host_id));
+	spdk_uuid_generate(&g_spdk_nvme_driver->default_extended_host_id);
 
 	nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
 
@@ -344,12 +342,14 @@ nvme_ctrlr_probe(const struct spdk_nvme_transport_id *trid, void *devhandle,
 	struct spdk_nvme_ctrlr *ctrlr;
 	struct spdk_nvme_ctrlr_opts opts;
 
+	assert(trid != NULL);
+
 	spdk_nvme_ctrlr_get_default_ctrlr_opts(&opts, sizeof(opts));
 
 	if (!probe_cb || probe_cb(cb_ctx, trid, &opts)) {
 		ctrlr = nvme_transport_ctrlr_construct(trid, &opts, devhandle);
 		if (ctrlr == NULL) {
-			SPDK_ERRLOG("Failed to construct NVMe controller\n");
+			SPDK_ERRLOG("Failed to construct NVMe controller for SSD: %s\n", trid->traddr);
 			return -1;
 		}
 
@@ -387,6 +387,7 @@ nvme_init_controllers(void *cb_ctx, spdk_nvme_attach_cb attach_cb)
 			if (start_rc) {
 				/* Controller failed to initialize. */
 				TAILQ_REMOVE(&g_nvme_init_ctrlrs, ctrlr, tailq);
+				SPDK_ERRLOG("Failed to initialize SSD: %s\n", ctrlr->trid.traddr);
 				nvme_ctrlr_destruct(ctrlr);
 				rc = -1;
 				break;

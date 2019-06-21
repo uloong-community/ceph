@@ -16,7 +16,7 @@ Some configuration calls may also be validated by use of
 "get_*" RPC calls, which provide additional information for verifying
 results.
 
-Tests with thin provisioned lvol bdev are using nbd devices.
+Tests with thin provisioned lvol bdevs, snapshots and clones are using nbd devices.
 Before writing/reading to lvol bdev, bdev is installed with rpc start_nbd_disk.
 After finishing writing/reading, rpc stop_nbd_disk is used.
 
@@ -544,122 +544,15 @@ Expected result:
 
 #### TEST CASE 601 - Name: construct_lvol_store_with_cluster_size_min
 Negative test for constructing a new lvol store.
-Call construct_lvol_store with cluster size = 0.
+Call construct_lvol_store with cluster size smaller than minimal value of 8192.
 Steps:
 - create a malloc bdev
-- construct_lvol_store on correct, exisitng malloc bdev and cluster size 0
+- try construct lvol store on malloc bdev with cluster size 8191
+- verify that lvol store was not created
 
 Expected result:
-- return code != 0
+- construct lvol store return code != 0
 - Error code response printed to stdout
-
-### Provisioning
-
-#### TEST CASE 650 - Name: thin_provisioning_check_space
-- create malloc bdev
-- construct lvol store on malloc bdev
-- create thin provisioned lvol bdev with size equals to lvol store free space
-- check and save number of free clusters for lvol store
-- write data (less than lvs cluster size) to created lvol bdev starting from offset 0.
-- check that free clusters on lvol store was decremented by 1
-- write data (lvs cluster size) to lvol bdev with offset set to one and half of cluster size
-- check that free clusters on lvol store was decremented by 2
-- write data to lvol bdev to the end of its size
-- check that lvol store free clusters number equals to 0
-- destroy thin provisioned lvol bdev
-- check that saved number of free clusters equals to current free clusters
-- destroy lvol store
-- destroy malloc bdev
-
-Expected result:
-- calls successful, return code = 0
-- no other operation fails
-
-#### TEST CASE 651 - Name: thin_provisioning_read_empty_bdev
-- create malloc bdev
-- construct lvol store on malloc bdev
-- create thick provisioned lvol bvdev with size equal to lvol store
-- create thin provisioned lvol bdev with the same size
-- fill the whole thick provisioned lvol bdev
-- perform read operations on thin provisioned lvol bdev
-  and check if they return zeroes
-- destroy thin provisioned lvol bdev
-- destroy lvol store
-- destroy malloc bdev
-
-Expected result:
-- calls successful, return code = 0
-- no other operation fails
-
-#### TEST CASE 652 - Name: thin_provisioning_data_integrity_test
-- create malloc bdev
-- construct lvol store on malloc bdev
-- construct thin provisioned lvol bdev with size equal to lvol store
-- on the whole lvol bdev perform write operation with verification
-- destroy thin provisioned lvol bdev
-- destroy lvol store
-- destroy malloc bdev
-
-Expected result:
-- calls successful, return code = 0
-- verification ends with success
-- no other operation fails
-
-#### TEST CASE 653 - Name: thin_provisioning_resize
-- create malloc bdev
-- construct lvol store on malloc bdev
-- construct thin provisioned lvol bdevs on created lvol store
-  with size equal to 50% of lvol store
-- fill all free space of lvol bdev with data
-- save number of free clusters for lvs
-- resize bdev to full size of lvs
-- check if bdev size changed (total_data_clusters*cluster_size
-  equal to num_blocks*block_size)
-- check if free_clusters on lvs remain unaffected
-- perform write operation with verification
-  to newly created free space of lvol bdev
-- resize bdev to 30M and check if it ended with success
-- check if free clusters on lvs equals to saved counter
-- destroy thin provisioned lvol bdev
-- destroy lvol store
-- destroy malloc bdev
-
-Expected result:
-- calls successful, return code = 0
-- no other operation fails
-
-#### TEST CASE 654 - Name: thin_overprovisioning
-- create malloc bdev
-- construct lvol store on malloc bdev
-- construct two thin provisioned lvol bdevs on created lvol store
-  with size equals to free lvs size
-- fill first bdev to 75% of its space with specific pattern
-- fill second bdev up to 75% of its space
-- check that error message occured while filling second bdev with data
-- check if data on first disk stayed unchanged
-- destroy thin provisioned lvol bdev
-- destroy lvol store
-- destroy malloc bdev
-
-Expected result:
-- calls successful, return code = 0
-- no other operation fails
-
-#### TEST CASE 655 - Name: thin_provisioning_filling_disks_less_than_lvs_size
-- create malloc bdev
-- construct lvol store on malloc bdev
-- construct two thin provisioned lvol bdevs on created lvol store
-  with size equal to 70% of lvs size
-- check if bdevs are available and size of every disk is equal to 70% of lvs size
-- fill first disk with 70% of its size and second one also with 70% of its size
-- check if operation didn't fail
-- destroy thin provisioned lvol bdevs
-- destroy lvol store
-- destroy malloc bdev
-
-Expected result:
-- calls successful, return code = 0
-- no other operation fails
 
 ### logical volume tasting tests
 
@@ -674,7 +567,7 @@ Steps:
 - construct lvol store on NVMe bdev
 - using get_lvol_stores command verify lvol store was correctly created
 - construct five lvol bdevs on previously created lvol store;
-  each lvol bdev size is approximately equal to 10% of total lvol store size
+  each lvol bdev size is approximately equal to 2% of total lvol store size
   (approximately because of the lvol metadata which consumes some of the space)
 - using get_bdevs command verify lvol bdevs were correctly created
 - shutdown vhost application by sending SIGTERM signal
@@ -719,9 +612,210 @@ Expected result:
 - calls successful (lvol store should be tasted correctly), return code = 0
 - no other operation fails
 
+### snapshot and clone
+
+#### TEST CASE 750 - Name: snapshot_readonly
+- constrcut malloc bdev
+- construct lvol store on malloc bdev
+- construct lvol bdev
+- fill lvol bdev with 100% of its space using write operation
+- create snapshot of created lvol bdev
+- check if created snapshot has readonly status
+- try to perform write operation on created snapshot
+- check if write failed
+- destroy lvol bdev
+- destroy lvol store
+- destroy malloc bdev
+
+Expected result:
+- calls successful, return code = 0
+- no other operation fails
+
+#### TEST CASE 751 - Name: snapshot_compare_with_lvol_bdev
+- construct malloc bdev
+- construct lvol store on malloc bdev
+- construct thin provisioned lvol bdev with size less than 25% of lvs
+- construct thick provisioned lvol bdev with size less than 25% of lvs
+- fill first lvol bdev with 50% of its space
+- fill second lvol bdev with 100% of their space
+- create snapshots of created lvol bdevs and check that they are readonly
+- check using cmp program if data on corresponding lvol bdevs
+  and snapshots are the same
+- fill lvol bdev again with 50% of its space using write operation
+- compare thin provisioned bdev clusters with snapshot clusters
+  and check that 50% of data are the same and 50% are different
+- destroy lvol bdevs
+- destroy lvol store
+- destroy malloc bdev
+
+Expected result:
+- calls successful, return code = 0
+- removing snapshot should always end with success
+- no other operation fails
+
+#### TEST CASE 752 - Name: snapshot_during_io_traffic
+- construct malloc bdev
+- construct lvol store on malloc bdev
+- construct thin provisioned lvol bdev
+- perform write operation with verification to created lvol bdev
+- during write operation create snapshot of created lvol bdev
+- check that snapshot has been created successfully and check that it is readonly
+- check that write operation ended with success
+- destroy lvol bdev
+- destroy lvol store
+- destroy malloc bdev
+
+Expected result:
+- calls successful, return code = 0
+- no other operation fails
+
+#### TEST CASE 753 - Name: snapshot_of_snapshot
+- construct malloc bdev
+- construct lvol store on malloc bdev
+- construct thick provisioned lvol bdev
+- create snapshot of created lvol bdev and check that it is readonly
+- create snapshot of previously created snapshot
+- check if operation fails
+- destroy lvol bdev
+- destroy lvol store
+- destroy malloc bdev
+
+Expected result:
+- calls successful, return code = 0
+- creating snapshot of snapshot should fail
+- no other operation fails
+
+#### TEST CASE 754 - Name: clone_bdev_only
+- construct malloc bdev
+- construct lvol store on malloc
+- construct thick provisioned lvol bdev
+- create clone of created lvol bdev
+- check if operation fails
+- create snapshot of lvol bdev and check that it is readonly
+- create clone of created lvol bdev
+- check if operation failed
+- create clone of snapshot on the same lvs
+  where snaphot was created
+- check if operation ends with success
+- check if clone is not readonly
+- check that clone is thin provisioned
+- destroy lvol bdev
+- destroy lvol store
+- destroy malloc bdev
+
+Expected result:
+- calls successful, return code = 0
+- cloning thick provisioned lvol bdev should fail
+- no other operation fails
+
+#### TEST CASE 755 - Name: clone_writing_to_clone
+- construct with malloc bdev
+- construct lvol store on malloc bdev
+- construct thick provisioned lvol bdev
+- fill lvol bdev with 100% of its space
+- create snapshot of thick provisioned lvol bdev
+- create two clones of created snapshot
+- perform write operation to first clone
+  and verify that data were written correctly
+- check that operation ended with success
+- compare second clone with snapshot and check
+  that data on both bdevs are the same
+- destroy lvol bdev
+- destroy lvol store
+- destroy malloc bdev
+
+Expected result:
+- calls successful, return code = 0
+- no other operation fails
+
+### logical volume rename tests
+
+#### TEST CASE 800 - Name: rename_positive
+Positive test for lvol store and lvol bdev rename.
+Steps:
+- create malloc bdev
+- construct lvol store on malloc bdev
+- create 4 lvol bdevs on top of previously created lvol store
+- rename lvol store; verify that lvol store friendly name was
+  updated in get_lvol_stores output; verify that prefix in lvol bdevs
+  friendly names were also updated
+- rename lvol bdevs; use lvols UUID's to point which lvol bdev name to change;
+  verify that all bdev names were successfully updated
+- rename lvol bdevs; use lvols alias name to point which lvol bdev
+  name to change; verify that all bdev names were successfully updated
+- clean running configuration: delete lvol bdevs, destroy lvol store,
+  delete malloc bdev; use lvol store and lvol bdev friendly names for delete
+  and destroy commands to check if new names can be correctly used for performing
+  other RPC operations;
+
+Expected results:
+- lvol store and lvol bdevs correctly created
+- lvol store and lvol bdevs names updated after renaming operation
+- lvol store and lvol bdevs possible to delete using new names
+- no other operation fails
+
+#### TEST CASE 801 - Name: rename_lvs_nonexistent
+Negative test case for lvol store rename.
+Check that error is returned when trying to rename not existing lvol store.
+
+Steps:
+- call rename_lvol_store with name pointing to not existing lvol store
+
+Expected results:
+- rename_lvol_store return code != 0
+- no other operation fails
+
+#### TEST CASE 802 - Name: rename_lvs_EEXIST
+Negative test case for lvol store rename.
+Check that error is returned when trying to rename to a name which is already
+used by another lvol store.
+
+Steps:
+- create 2 malloc bdevs
+- construct lvol store on each malloc bdev
+- on each lvol store create 4 lvol bdevs
+- call rename_lvol_store on first lvol store and try to change its name to
+  the same name as used by second lvol store
+- verify that both lvol stores still have the same names as before
+- verify that lvol bdev have the same aliases as before
+
+Expected results:
+- rename_lvol_store return code != 0; not possible to rename to already
+  used name
+- no other operation fails
+
+#### TEST CASE 803 - Name: rename_lvol_bdev_nonexistent
+Negative test case for lvol bdev rename.
+Check that error is returned when trying to rename not existing lvol bdev.
+
+Steps:
+- call rename_lvol_bdev with name pointing to not existing lvol bdev
+
+Expected results:
+- rename_lvol_bdev return code != 0
+- no other operation fails
+
+#### TEST CASE 804 - Name: rename_lvol_bdev_EEXIST
+Negative test case for lvol bdev rename.
+Check that error is returned when trying to rename to a name which is already
+used by another lvol bdev.
+
+Steps:
+- create malloc bdev
+- construct lvol store on malloc bdev
+- construct 2 lvol bdevs on lvol store
+- call rename_lvol_bdev on first lvol bdev and try to change its name to
+  the same name as used by second lvol bdev
+- verify that both lvol bdev still have the same names as before
+
+Expected results:
+- rename_lvol_bdev return code != 0; not possible to rename to already
+  used name
+- no other operation fails
+
 ### SIGTERM
 
-#### TEST CASE 750 - Name: SIGTERM
+#### TEST CASE 10000 - Name: SIGTERM
 Call CTRL+C (SIGTERM) occurs after creating lvol store
 Steps:
 - create a malloc bdev

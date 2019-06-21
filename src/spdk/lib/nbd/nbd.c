@@ -44,6 +44,7 @@
 #include "spdk/log.h"
 #include "spdk/util.h"
 #include "spdk/io_channel.h"
+#include "spdk/event.h"
 
 #include "spdk_internal/log.h"
 #include "spdk/queue.h"
@@ -212,6 +213,30 @@ spdk_nbd_disk_get_bdev_name(struct spdk_nbd_disk *nbd)
 }
 
 void
+spdk_nbd_write_config_json(struct spdk_json_write_ctx *w, struct spdk_event *done_ev)
+{
+	struct spdk_nbd_disk *nbd;
+
+	spdk_json_write_array_begin(w);
+
+	TAILQ_FOREACH(nbd, &g_spdk_nbd.disk_head, tailq) {
+		spdk_json_write_object_begin(w);
+
+		spdk_json_write_named_string(w, "method", "start_nbd_disk");
+
+		spdk_json_write_named_object_begin(w, "params");
+		spdk_json_write_named_string(w, "nbd_device",  spdk_nbd_disk_get_nbd_path(nbd));
+		spdk_json_write_named_string(w, "bdev_name", spdk_nbd_disk_get_bdev_name(nbd));
+		spdk_json_write_object_end(w);
+
+		spdk_json_write_object_end(w);
+	}
+
+	spdk_json_write_array_end(w);
+	spdk_event_call(done_ev);
+}
+
+void
 nbd_disconnect(struct spdk_nbd_disk *nbd)
 {
 	/*
@@ -229,8 +254,7 @@ spdk_get_nbd_io(struct spdk_nbd_disk *nbd)
 
 	io = calloc(1, sizeof(*io));
 	if (!io) {
-		SPDK_ERRLOG("Unable to get nbd_io\n");
-		abort();
+		return NULL;
 	}
 
 	io->nbd = nbd;
@@ -509,6 +533,9 @@ spdk_nbd_io_recv_internal(struct spdk_nbd_disk *nbd)
 
 	if (nbd->io_in_recv == NULL) {
 		nbd->io_in_recv = spdk_get_nbd_io(nbd);
+		if (!nbd->io_in_recv) {
+			return -ENOMEM;
+		}
 	}
 
 	io = nbd->io_in_recv;
@@ -726,7 +753,7 @@ _spdk_nbd_poll(struct spdk_nbd_disk *nbd)
 	return rc;
 }
 
-static void
+static int
 spdk_nbd_poll(void *arg)
 {
 	struct spdk_nbd_disk *nbd = arg;
@@ -738,6 +765,8 @@ spdk_nbd_poll(void *arg)
 			     spdk_strerror(-rc), rc);
 		spdk_nbd_stop(nbd);
 	}
+
+	return -1;
 }
 
 static void *

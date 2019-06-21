@@ -1,14 +1,12 @@
-from client import print_dict, print_array, int_arg
-
-
-def kill_instance(args):
+def kill_instance(client, args):
     params = {'sig_name': args.sig_name}
-    args.client.call('kill_instance', params, verbose=args.verbose)
+    return client.call('kill_instance', params)
 
-def context_switch_monitor(args):
+
+def context_switch_monitor(client, args):
     params = {}
     if args.enable:
         params['enabled'] = True
     if args.disable:
         params['enabled'] = False
-    print_dict(args.client.call('context_switch_monitor', params))
+    return client.call('context_switch_monitor', params)

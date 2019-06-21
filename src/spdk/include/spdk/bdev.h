@@ -43,6 +43,7 @@
 
 #include "spdk/scsi_spec.h"
 #include "spdk/nvme_spec.h"
+#include "spdk/json.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -63,6 +64,7 @@ struct spdk_bdev_io;
 struct spdk_bdev_fn_table;
 struct spdk_io_channel;
 struct spdk_json_write_ctx;
+struct spdk_uuid;
 
 /** bdev status */
 enum spdk_bdev_status {
@@ -95,6 +97,7 @@ enum spdk_bdev_io_type {
 	SPDK_BDEV_IO_TYPE_NVME_IO,
 	SPDK_BDEV_IO_TYPE_NVME_IO_MD,
 	SPDK_BDEV_IO_TYPE_WRITE_ZEROES,
+	SPDK_BDEV_NUM_IO_TYPES /* Keep last */
 };
 
 /**
@@ -145,6 +148,13 @@ void spdk_bdev_finish(spdk_bdev_fini_cb cb_fn, void *cb_arg);
  * \param fp The pointer to a file that will be written to the configuration options.
  */
 void spdk_bdev_config_text(FILE *fp);
+
+/**
+ * Get the full configuration options for the registered block device modules and created bdevs.
+ *
+ * \param w pointer to a JSON write context where the configuration will be written.
+ */
+void spdk_bdev_subsystem_config_json(struct spdk_json_write_ctx *w);
 
 /**
  * Get block device by the block device name.
@@ -229,7 +239,7 @@ struct spdk_bdev *spdk_bdev_desc_get_bdev(struct spdk_bdev_desc *desc);
 bool spdk_bdev_io_type_supported(struct spdk_bdev *bdev, enum spdk_bdev_io_type io_type);
 
 /**
- * Output driver-specific configuration to a JSON stream.
+ * Output driver-specific information to a JSON stream.
  *
  * The JSON write context will be initialized with an open object, so the bdev
  * driver should write a name(based on the driver name) followed by a JSON value
@@ -239,7 +249,22 @@ bool spdk_bdev_io_type_supported(struct spdk_bdev *bdev, enum spdk_bdev_io_type 
  * \param w JSON write context. It will store the driver-specific configuration context.
  * \return 0 on success, negated errno on failure.
  */
-int spdk_bdev_dump_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w);
+int spdk_bdev_dump_info_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w);
+
+/**
+ * Output bdev-specific configuration to a JSON stream.
+ *
+ * If supported, the object with following keys will be written:
+ * method - name of the constructor method
+ * params - parameters necessary to recreate this \c bdev
+ *
+ * If \c bdev does not support writing JSON configuration then object will be written
+ * with only one key - the name of this bdev.
+ *
+ * \param bdev block device to query configuration.
+ * \param w pointer to a JSON write context where \c bdev the configuration will be written.
+ */
+void spdk_bdev_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w);
 
 /**
  * Get block device name.
@@ -276,6 +301,16 @@ uint32_t spdk_bdev_get_block_size(const struct spdk_bdev *bdev);
 uint64_t spdk_bdev_get_num_blocks(const struct spdk_bdev *bdev);
 
 /**
+ * Get IOs per second of block device for the QoS rate limiting.
+ *
+ * \param bdev Block device to query.
+ * \return IOs per second.
+ *
+ * Return 0 for no QoS enforced on the queried block device.
+ */
+uint64_t spdk_bdev_get_qos_ios_per_sec(const struct spdk_bdev *bdev);
+
+/**
  * Get minimum I/O buffer address alignment for a bdev.
  *
  * \param bdev Block device to query.
@@ -302,6 +337,17 @@ uint32_t spdk_bdev_get_optimal_io_boundary(const struct spdk_bdev *bdev);
  * is issued.
  */
 bool spdk_bdev_has_write_cache(const struct spdk_bdev *bdev);
+
+/**
+ * Get a bdev's UUID.
+ *
+ * \param bdev Block device to query.
+ * \return Pointer to UUID.
+ *
+ * Not all bdevs will have a UUID; in this case, the returned UUID will be
+ * the nil UUID (all bytes zero).
+ */
+const struct spdk_uuid *spdk_bdev_get_uuid(const struct spdk_bdev *bdev);
 
 /**
  * Obtain an I/O channel for the block device opened by the specified
@@ -623,6 +669,17 @@ int spdk_bdev_flush_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *
  */
 int spdk_bdev_reset(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 		    spdk_bdev_io_completion_cb cb, void *cb_arg);
+
+/**
+ * Set an IOPS-based quality of service rate limit on a bdev.
+ *
+ * \param bdev Block device.
+ * \param ios_per_sec I/O per second limit.
+ * \param cb_fn Callback function to be called when the QoS limit has been updated.
+ * \param cb_arg Argument to pass to cb_fn.
+ */
+void spdk_bdev_set_qos_limit_iops(struct spdk_bdev *bdev, uint64_t ios_per_sec,
+				  void (*cb_fn)(void *cb_arg, int status), void *cb_arg);
 
 /**
  * Submit an NVMe Admin command to the bdev. This passes directly through

@@ -5,5 +5,3 @@ py37-compat.patch
 boost-py37-compat.patch
 collections.abc-compat.patch
 more-py3-compat.patch
-CVE-2018-16889.patch
-CVE-2019-3821.patch

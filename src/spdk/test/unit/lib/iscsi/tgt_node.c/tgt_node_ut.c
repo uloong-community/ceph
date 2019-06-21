@@ -62,13 +62,13 @@ DEFINE_STUB(spdk_scsi_lun_get_id,
 	    0);
 
 bool
-spdk_sock_is_ipv6(int sock)
+spdk_sock_is_ipv6(struct spdk_sock *sock)
 {
 	return false;
 }
 
 bool
-spdk_sock_is_ipv4(int sock)
+spdk_sock_is_ipv4(struct spdk_sock *sock)
 {
 	return false;
 }
@@ -179,7 +179,7 @@ config_file_fail_cases(void)
 		if (sp == NULL) {
 			break;
 		}
-		rc = spdk_cf_add_iscsi_tgt_node(sp);
+		rc = spdk_iscsi_parse_tgt_node(sp);
 		CU_ASSERT(rc < 0);
 		section_index++;
 	}
@@ -388,7 +388,7 @@ node_access_allowed(void)
 	TAILQ_INIT(&tgtnode.pg_map_head);
 
 	memset(&scsi_dev, 0, sizeof(struct spdk_scsi_dev));
-	strncpy(scsi_dev.name, "iqn.2017-10.spdk.io:0001", SPDK_SCSI_DEV_MAX_NAME);
+	snprintf(scsi_dev.name, sizeof(scsi_dev.name), "iqn.2017-10.spdk.io:0001");
 	tgtnode.dev = &scsi_dev;
 
 	pg_map = spdk_iscsi_tgt_node_add_pg_map(&tgtnode, &pg);
@@ -450,7 +450,7 @@ node_access_denied_by_empty_netmask(void)
 	TAILQ_INIT(&tgtnode.pg_map_head);
 
 	memset(&scsi_dev, 0, sizeof(struct spdk_scsi_dev));
-	strncpy(scsi_dev.name, "iqn.2017-10.spdk.io:0001", SPDK_SCSI_DEV_MAX_NAME);
+	snprintf(scsi_dev.name, sizeof(scsi_dev.name), "iqn.2017-10.spdk.io:0001");
 	tgtnode.dev = &scsi_dev;
 
 	pg_map = spdk_iscsi_tgt_node_add_pg_map(&tgtnode, &pg);
@@ -503,7 +503,7 @@ node_access_multi_initiator_groups_cases(void)
 	TAILQ_INIT(&tgtnode.pg_map_head);
 
 	memset(&scsi_dev, 0, sizeof(struct spdk_scsi_dev));
-	strncpy(scsi_dev.name, IQN1, SPDK_SCSI_DEV_MAX_NAME);
+	snprintf(scsi_dev.name, sizeof(scsi_dev.name), IQN1);
 	tgtnode.dev = &scsi_dev;
 
 	/* initiator group initialization */
@@ -753,7 +753,7 @@ allow_iscsi_name_multi_maps_case(void)
 	TAILQ_INIT(&tgtnode.pg_map_head);
 
 	memset(&scsi_dev, 0, sizeof(struct spdk_scsi_dev));
-	strncpy(scsi_dev.name, IQN1, SPDK_SCSI_DEV_MAX_NAME);
+	snprintf(scsi_dev.name, sizeof(scsi_dev.name), IQN1);
 	tgtnode.dev = &scsi_dev;
 
 	/* initiator group initialization */
@@ -796,39 +796,39 @@ allow_iscsi_name_multi_maps_case(void)
 
 /*
  * static bool
- * spdk_iscsi_check_chap_params(int auth_chap_disabled, int auth_chap_required,
- *                              int auth_chap_mutual, int auth_group);
+ * spdk_iscsi_check_chap_params(bool disable_chap, bool require_chap,
+ *                              bool mutual_chap, int chap_group);
  */
 static void
 chap_param_test_cases(void)
 {
 	/* Auto */
-	CU_ASSERT(spdk_iscsi_check_chap_params(0, 0, 0, 0) == true);
+	CU_ASSERT(spdk_iscsi_check_chap_params(false, false, false, 0) == true);
 
 	/* None */
-	CU_ASSERT(spdk_iscsi_check_chap_params(1, 0, 0, 0) == true);
+	CU_ASSERT(spdk_iscsi_check_chap_params(true, false, false, 0) == true);
 
 	/* CHAP */
-	CU_ASSERT(spdk_iscsi_check_chap_params(0, 1, 0, 0) == true);
+	CU_ASSERT(spdk_iscsi_check_chap_params(false, true, false, 0) == true);
 
 	/* CHAP Mutual */
-	CU_ASSERT(spdk_iscsi_check_chap_params(0, 1, 1, 0) == true);
+	CU_ASSERT(spdk_iscsi_check_chap_params(false, true, true, 0) == true);
 
 	/* Check mutual exclusiveness of disabled and required */
-	CU_ASSERT(spdk_iscsi_check_chap_params(1, 1, 0, 0) == false);
+	CU_ASSERT(spdk_iscsi_check_chap_params(true, true, false, 0) == false);
 
 	/* Mutual requires Required */
-	CU_ASSERT(spdk_iscsi_check_chap_params(0, 0, 1, 0) == false);
+	CU_ASSERT(spdk_iscsi_check_chap_params(false, false, true, 0) == false);
 
 	/* Remaining combinations */
-	CU_ASSERT(spdk_iscsi_check_chap_params(1, 0, 1, 0) == false);
-	CU_ASSERT(spdk_iscsi_check_chap_params(1, 1, 1, 0) == false);
+	CU_ASSERT(spdk_iscsi_check_chap_params(true, false, true, 0) == false);
+	CU_ASSERT(spdk_iscsi_check_chap_params(true, true, true, 0) == false);
 
 	/* Valid auth group ID */
-	CU_ASSERT(spdk_iscsi_check_chap_params(0, 0, 0, 1) == true);
+	CU_ASSERT(spdk_iscsi_check_chap_params(false, false, false, 1) == true);
 
 	/* Invalid auth group ID */
-	CU_ASSERT(spdk_iscsi_check_chap_params(0, 0, 0, -1) == false);
+	CU_ASSERT(spdk_iscsi_check_chap_params(false, false, false, -1) == false);
 }
 
 int

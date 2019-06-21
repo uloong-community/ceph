@@ -50,6 +50,7 @@
 #include "spdk_internal/log.h"
 
 static void bdev_nvme_get_spdk_running_config(FILE *fp);
+static int bdev_nvme_config_json(struct spdk_json_write_ctx *w);
 
 struct nvme_ctrlr {
 	/**
@@ -158,9 +159,16 @@ bdev_nvme_get_ctx_size(void)
 	return sizeof(struct nvme_bdev_io);
 }
 
-SPDK_BDEV_MODULE_REGISTER(nvme, bdev_nvme_library_init, bdev_nvme_library_fini,
-			  bdev_nvme_get_spdk_running_config,
-			  bdev_nvme_get_ctx_size, NULL)
+static struct spdk_bdev_module nvme_if = {
+	.name = "nvme",
+	.module_init = bdev_nvme_library_init,
+	.module_fini = bdev_nvme_library_fini,
+	.config_text = bdev_nvme_get_spdk_running_config,
+	.config_json = bdev_nvme_config_json,
+	.get_ctx_size = bdev_nvme_get_ctx_size,
+
+};
+SPDK_BDEV_MODULE_REGISTER(&nvme_if)
 
 static int
 bdev_nvme_readv(struct nvme_bdev *nbdev, struct spdk_io_channel *ch,
@@ -190,14 +198,14 @@ bdev_nvme_writev(struct nvme_bdev *nbdev, struct spdk_io_channel *ch,
 				   iov, iovcnt, lba_count, lba);
 }
 
-static void
+static int
 bdev_nvme_poll(void *arg)
 {
 	struct nvme_io_channel *ch = arg;
 	int32_t num_completions;
 
 	if (ch->qpair == NULL) {
-		return;
+		return -1;
 	}
 
 	if (ch->collect_spin_stat && ch->start_ticks == 0) {
@@ -217,14 +225,16 @@ bdev_nvme_poll(void *arg)
 			ch->end_ticks = spdk_get_ticks();
 		}
 	}
+
+	return num_completions;
 }
 
-static void
+static int
 bdev_nvme_poll_adminq(void *arg)
 {
 	struct spdk_nvme_ctrlr *ctrlr = arg;
 
-	spdk_nvme_ctrlr_process_admin_completions(ctrlr);
+	return spdk_nvme_ctrlr_process_admin_completions(ctrlr);
 }
 
 static void
@@ -558,7 +568,7 @@ bdev_nvme_get_io_channel(void *ctx)
 }
 
 static int
-bdev_nvme_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
+bdev_nvme_dump_info_json(void *ctx, struct spdk_json_write_ctx *w)
 {
 	struct nvme_bdev *nvme_bdev = ctx;
 	struct nvme_ctrlr *nvme_ctrlr = nvme_bdev->nvme_ctrlr;
@@ -575,88 +585,66 @@ bdev_nvme_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
 	csts = spdk_nvme_ctrlr_get_regs_csts(nvme_bdev->nvme_ctrlr->ctrlr);
 	ns = nvme_bdev->ns;
 
-	spdk_json_write_name(w, "nvme");
-	spdk_json_write_object_begin(w);
+	spdk_json_write_named_object_begin(w, "nvme");
 
 	if (nvme_ctrlr->trid.trtype == SPDK_NVME_TRANSPORT_PCIE) {
-		spdk_json_write_name(w, "pci_address");
-		spdk_json_write_string(w, nvme_ctrlr->trid.traddr);
+		spdk_json_write_named_string(w, "pci_address", nvme_ctrlr->trid.traddr);
 	}
 
-	spdk_json_write_name(w, "trid");
-	spdk_json_write_object_begin(w);
+	spdk_json_write_named_object_begin(w, "trid");
 
 	trtype_str = spdk_nvme_transport_id_trtype_str(nvme_ctrlr->trid.trtype);
 	if (trtype_str) {
-		spdk_json_write_name(w, "trtype");
-		spdk_json_write_string(w, trtype_str);
+		spdk_json_write_named_string(w, "trtype", trtype_str);
 	}
 
 	adrfam_str = spdk_nvme_transport_id_adrfam_str(nvme_ctrlr->trid.adrfam);
 	if (adrfam_str) {
-		spdk_json_write_name(w, "adrfam");
-		spdk_json_write_string(w, adrfam_str);
+		spdk_json_write_named_string(w, "adrfam", adrfam_str);
 	}
 
 	if (nvme_ctrlr->trid.traddr[0] != '\0') {
-		spdk_json_write_name(w, "traddr");
-		spdk_json_write_string(w, nvme_ctrlr->trid.traddr);
+		spdk_json_write_named_string(w, "traddr", nvme_ctrlr->trid.traddr);
 	}
 
 	if (nvme_ctrlr->trid.trsvcid[0] != '\0') {
-		spdk_json_write_name(w, "trsvcid");
-		spdk_json_write_string(w, nvme_ctrlr->trid.trsvcid);
+		spdk_json_write_named_string(w, "trsvcid", nvme_ctrlr->trid.trsvcid);
 	}
 
 	if (nvme_ctrlr->trid.subnqn[0] != '\0') {
-		spdk_json_write_name(w, "subnqn");
-		spdk_json_write_string(w, nvme_ctrlr->trid.subnqn);
+		spdk_json_write_named_string(w, "subnqn", nvme_ctrlr->trid.subnqn);
 	}
 
 	spdk_json_write_object_end(w);
 
-	spdk_json_write_name(w, "ctrlr_data");
-	spdk_json_write_object_begin(w);
+	spdk_json_write_named_object_begin(w, "ctrlr_data");
 
-	spdk_json_write_name(w, "vendor_id");
-	spdk_json_write_string_fmt(w, "0x%04x", cdata->vid);
+	spdk_json_write_named_string_fmt(w, "vendor_id", "0x%04x", cdata->vid);
 
 	snprintf(buf, sizeof(cdata->mn) + 1, "%s", cdata->mn);
 	spdk_str_trim(buf);
-	spdk_json_write_name(w, "model_number");
-	spdk_json_write_string(w, buf);
+	spdk_json_write_named_string(w, "model_number", buf);
 
 	snprintf(buf, sizeof(cdata->sn) + 1, "%s", cdata->sn);
 	spdk_str_trim(buf);
-	spdk_json_write_name(w, "serial_number");
-	spdk_json_write_string(w, buf);
+	spdk_json_write_named_string(w, "serial_number", buf);
 
 	snprintf(buf, sizeof(cdata->fr) + 1, "%s", cdata->fr);
 	spdk_str_trim(buf);
-	spdk_json_write_name(w, "firmware_revision");
-	spdk_json_write_string(w, buf);
+	spdk_json_write_named_string(w, "firmware_revision", buf);
 
-	spdk_json_write_name(w, "oacs");
-	spdk_json_write_object_begin(w);
+	spdk_json_write_named_object_begin(w, "oacs");
 
-	spdk_json_write_name(w, "security");
-	spdk_json_write_uint32(w, cdata->oacs.security);
-
-	spdk_json_write_name(w, "format");
-	spdk_json_write_uint32(w, cdata->oacs.format);
-
-	spdk_json_write_name(w, "firmware");
-	spdk_json_write_uint32(w, cdata->oacs.firmware);
-
-	spdk_json_write_name(w, "ns_manage");
-	spdk_json_write_uint32(w, cdata->oacs.ns_manage);
+	spdk_json_write_named_uint32(w, "security", cdata->oacs.security);
+	spdk_json_write_named_uint32(w, "format", cdata->oacs.format);
+	spdk_json_write_named_uint32(w, "firmware", cdata->oacs.firmware);
+	spdk_json_write_named_uint32(w, "ns_manage", cdata->oacs.ns_manage);
 
 	spdk_json_write_object_end(w);
 
 	spdk_json_write_object_end(w);
 
-	spdk_json_write_name(w, "vs");
-	spdk_json_write_object_begin(w);
+	spdk_json_write_named_object_begin(w, "vs");
 
 	spdk_json_write_name(w, "nvme_version");
 	if (vs.bits.ter) {
@@ -667,28 +655,28 @@ bdev_nvme_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
 
 	spdk_json_write_object_end(w);
 
-	spdk_json_write_name(w, "csts");
-	spdk_json_write_object_begin(w);
+	spdk_json_write_named_object_begin(w, "csts");
 
-	spdk_json_write_name(w, "rdy");
-	spdk_json_write_uint32(w, csts.bits.rdy);
-
-	spdk_json_write_name(w, "cfs");
-	spdk_json_write_uint32(w, csts.bits.cfs);
+	spdk_json_write_named_uint32(w, "rdy", csts.bits.rdy);
+	spdk_json_write_named_uint32(w, "cfs", csts.bits.cfs);
 
 	spdk_json_write_object_end(w);
 
-	spdk_json_write_name(w, "ns_data");
-	spdk_json_write_object_begin(w);
+	spdk_json_write_named_object_begin(w, "ns_data");
 
-	spdk_json_write_name(w, "id");
-	spdk_json_write_uint32(w, spdk_nvme_ns_get_id(ns));
+	spdk_json_write_named_uint32(w, "id", spdk_nvme_ns_get_id(ns));
 
 	spdk_json_write_object_end(w);
 
 	spdk_json_write_object_end(w);
 
 	return 0;
+}
+
+static void
+bdev_nvme_write_config_json(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
+{
+	/* No config per bdev needed */
 }
 
 static uint64_t
@@ -718,7 +706,8 @@ static const struct spdk_bdev_fn_table nvmelib_fn_table = {
 	.submit_request		= bdev_nvme_submit_request,
 	.io_type_supported	= bdev_nvme_io_type_supported,
 	.get_io_channel		= bdev_nvme_get_io_channel,
-	.dump_config_json	= bdev_nvme_dump_config_json,
+	.dump_info_json		= bdev_nvme_dump_info_json,
+	.write_config_json	= bdev_nvme_write_config_json,
 	.get_spin_time		= bdev_nvme_get_spin_time,
 };
 
@@ -902,12 +891,14 @@ remove_cb(void *cb_ctx, struct spdk_nvme_ctrlr *ctrlr)
 	pthread_mutex_unlock(&g_bdev_nvme_mutex);
 }
 
-static void
+static int
 bdev_nvme_hotplug(void *arg)
 {
 	if (spdk_nvme_probe(NULL, NULL, hotplug_probe_cb, attach_cb, remove_cb) != 0) {
 		SPDK_ERRLOG("spdk_nvme_probe() failed\n");
 	}
+
+	return -1;
 }
 
 int
@@ -1122,21 +1113,23 @@ nvme_ctrlr_create_bdevs(struct nvme_ctrlr *nvme_ctrlr)
 	struct spdk_nvme_ctrlr	*ctrlr = nvme_ctrlr->ctrlr;
 	struct spdk_nvme_ns	*ns;
 	const struct spdk_nvme_ctrlr_data *cdata;
-	int			ns_id, num_ns, rc;
+	const struct spdk_uuid	*uuid;
+	int			rc;
 	int			bdev_created = 0;
+	uint32_t		nsid;
 
-	num_ns = spdk_nvme_ctrlr_get_num_ns(ctrlr);
 	cdata = spdk_nvme_ctrlr_get_data(ctrlr);
 
-	for (ns_id = 1; ns_id <= num_ns; ns_id++) {
-		ns = spdk_nvme_ctrlr_get_ns(ctrlr, ns_id);
+	for (nsid = spdk_nvme_ctrlr_get_first_active_ns(ctrlr);
+	     nsid != 0; nsid = spdk_nvme_ctrlr_get_next_active_ns(ctrlr, nsid)) {
+		ns = spdk_nvme_ctrlr_get_ns(ctrlr, nsid);
 		if (!ns) {
-			SPDK_DEBUGLOG(SPDK_LOG_BDEV_NVME, "Skipping invalid NS %d\n", ns_id);
+			SPDK_DEBUGLOG(SPDK_LOG_BDEV_NVME, "Skipping invalid NS %d\n", nsid);
 			continue;
 		}
 
 		if (!spdk_nvme_ns_is_active(ns)) {
-			SPDK_DEBUGLOG(SPDK_LOG_BDEV_NVME, "Skipping inactive NS %d\n", ns_id);
+			SPDK_DEBUGLOG(SPDK_LOG_BDEV_NVME, "Skipping inactive NS %d\n", nsid);
 			continue;
 		}
 
@@ -1164,9 +1157,15 @@ nvme_ctrlr_create_bdevs(struct nvme_ctrlr *nvme_ctrlr)
 		bdev->disk.blocklen = spdk_nvme_ns_get_sector_size(ns);
 		bdev->disk.blockcnt = spdk_nvme_ns_get_num_sectors(ns);
 		bdev->disk.optimal_io_boundary = spdk_nvme_ns_get_optimal_io_boundary(ns);
+
+		uuid = spdk_nvme_ns_get_uuid(ns);
+		if (uuid != NULL) {
+			bdev->disk.uuid = *uuid;
+		}
+
 		bdev->disk.ctxt = bdev;
 		bdev->disk.fn_table = &nvmelib_fn_table;
-		bdev->disk.module = SPDK_GET_BDEV_MODULE(nvme);
+		bdev->disk.module = &nvme_if;
 		rc = spdk_bdev_register(&bdev->disk);
 		if (rc) {
 			free(bdev->disk.name);
@@ -1415,16 +1414,34 @@ bdev_nvme_get_spdk_running_config(FILE *fp)
 		"# Y is the NSID (starts at 1).\n");
 
 	TAILQ_FOREACH(nvme_ctrlr, &g_nvme_ctrlrs, tailq) {
+		const char *trtype;
+
+		trtype = spdk_nvme_transport_id_trtype_str(nvme_ctrlr->trid.trtype);
+		if (!trtype) {
+			continue;
+		}
+
 		if (nvme_ctrlr->trid.trtype == SPDK_NVME_TRANSPORT_PCIE) {
 			fprintf(fp, "TransportId \"trtype:%s traddr:%s\" %s\n",
-				spdk_nvme_transport_id_trtype_str(nvme_ctrlr->trid.trtype),
+				trtype,
 				nvme_ctrlr->trid.traddr, nvme_ctrlr->name);
 		} else {
-			fprintf(fp, "TransportId \"trtype:%s adrfam:%s traddr:%s trsvcid:%s subnqn:%s\" %s\n",
-				spdk_nvme_transport_id_trtype_str(nvme_ctrlr->trid.trtype),
-				spdk_nvme_transport_id_adrfam_str(nvme_ctrlr->trid.adrfam),
-				nvme_ctrlr->trid.traddr, nvme_ctrlr->trid.trsvcid,
-				nvme_ctrlr->trid.subnqn, nvme_ctrlr->name);
+			const char *adrfam;
+
+			adrfam = spdk_nvme_transport_id_adrfam_str(nvme_ctrlr->trid.adrfam);
+
+			if (adrfam) {
+				fprintf(fp, "TransportId \"trtype:%s adrfam:%s traddr:%s trsvcid:%s subnqn:%s\" %s\n",
+					trtype,	adrfam,
+					nvme_ctrlr->trid.traddr, nvme_ctrlr->trid.trsvcid,
+					nvme_ctrlr->trid.subnqn, nvme_ctrlr->name);
+			} else {
+				fprintf(fp, "TransportId \"trtype:%s traddr:%s trsvcid:%s subnqn:%s\" %s\n",
+					trtype,
+					nvme_ctrlr->trid.traddr, nvme_ctrlr->trid.trsvcid,
+					nvme_ctrlr->trid.subnqn, nvme_ctrlr->name);
+			}
+
 		}
 	}
 
@@ -1470,10 +1487,52 @@ bdev_nvme_get_spdk_running_config(FILE *fp)
 	fprintf(fp, "\n");
 }
 
+static int
+bdev_nvme_config_json(struct spdk_json_write_ctx *w)
+{
+	struct nvme_ctrlr		*nvme_ctrlr;
+	struct spdk_nvme_transport_id	*trid;
+	const char			*adrfam;
+
+	pthread_mutex_lock(&g_bdev_nvme_mutex);
+	TAILQ_FOREACH(nvme_ctrlr, &g_nvme_ctrlrs, tailq) {
+		trid = &nvme_ctrlr->trid;
+
+		spdk_json_write_object_begin(w);
+
+		spdk_json_write_named_string(w, "method", "construct_nvme_bdev");
+
+		spdk_json_write_named_object_begin(w, "params");
+		spdk_json_write_named_string(w, "name", nvme_ctrlr->name);
+		spdk_json_write_named_string(w, "trtype", spdk_nvme_transport_id_trtype_str(trid->trtype));
+		spdk_json_write_named_string(w, "traddr", trid->traddr);
+
+		adrfam = spdk_nvme_transport_id_adrfam_str(trid->adrfam);
+		if (adrfam) {
+			spdk_json_write_named_string(w, "adrfam", adrfam);
+		}
+
+		if (trid->trsvcid[0] != '\0') {
+			spdk_json_write_named_string(w, "trsvcid", trid->trsvcid);
+		}
+
+		if (trid->subnqn[0] != '\0') {
+			spdk_json_write_named_string(w, "subnqn", trid->subnqn);
+		}
+
+		spdk_json_write_object_end(w);
+
+		spdk_json_write_object_end(w);
+	}
+
+	pthread_mutex_unlock(&g_bdev_nvme_mutex);
+	return 0;
+}
+
 struct spdk_nvme_ctrlr *
 spdk_bdev_nvme_get_ctrlr(struct spdk_bdev *bdev)
 {
-	if (!bdev || bdev->module != SPDK_GET_BDEV_MODULE(nvme)) {
+	if (!bdev || bdev->module != &nvme_if) {
 		return NULL;
 	}
 
