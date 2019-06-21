@@ -1,0 +1,42 @@
+From 8219d39d6ba2b587121d61b4f67a5e0ce5106d1c Mon Sep 17 00:00:00 2001
+From: Kefu Chai <kchai@redhat.com>
+Date: Thu, 21 Feb 2019 23:00:35 +0800
+Subject: [PATCH] pybind: auto encode/decode cstr
+
+assuming all string in the cythonized string use the legacy python2
+string type, instead of using the unicode, and assuming all c strings
+are ASCII, so we don't need encode/decode them when coerce from/to C
+strings.
+
+this helps when generating py3 bindings
+
+Signed-off-by: Kefu Chai <kchai@redhat.com>
+(cherry picked from commit c36d0f1a7de4668eb81075e4a94846cf81fc30cd)
+---
+ src/pybind/rados/rados.pyx | 2 +-
+ src/pybind/rbd/rbd.pyx     | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/pybind/rados/rados.pyx b/src/pybind/rados/rados.pyx
+index 808681ae91..6c62f5f9d1 100644
+--- a/src/pybind/rados/rados.pyx
++++ b/src/pybind/rados/rados.pyx
+@@ -1,4 +1,4 @@
+-# cython: embedsignature=True
++# cython: embedsignature=True, c_string_type=str, c_string_encoding=ascii
+ """
+ This module is a thin wrapper around librados.
+ 
+diff --git a/src/pybind/rbd/rbd.pyx b/src/pybind/rbd/rbd.pyx
+index 0b65bca754..22caad1041 100644
+--- a/src/pybind/rbd/rbd.pyx
++++ b/src/pybind/rbd/rbd.pyx
+@@ -1,4 +1,4 @@
+-# cython: embedsignature=True
++# cython: embedsignature=True, c_string_type=str, c_string_encoding=ascii
+ """
+ This module is a thin wrapper around librbd.
+ 
+-- 
+2.20.1
+
