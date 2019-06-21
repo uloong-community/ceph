@@ -1,3 +1,16 @@
+ceph (13.2.6-0ubuntu0.19.04.1) disco; urgency=medium
+
+  * New upstream release (LP: #1831732).
+  * d/p/CVE-2018-16889.patch,CVE-2019-3821.patch: Drop, included
+    in upstream release.
+  * d/p/more-py3-compat.patch: Refresh inline with patches accepted
+    upstream.
+  * d/p/misc-32-bit-fixes.patch: Misc updates for 32bit type mismatches,
+    refresh with accepted patches upstream.
+  * d/{librados2,librbd1}.symbols: Misc updates for new point release.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 21 Jun 2019 06:31:26 +0100
+
 ceph (13.2.4+dfsg1-0ubuntu2.1) disco-security; urgency=medium
 
   * SECURITY UPDATE: encryption key leak in log

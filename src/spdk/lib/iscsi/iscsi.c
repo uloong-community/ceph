@@ -66,7 +66,13 @@
 #define HAVE_ARC4RANDOM 1
 #endif
 
-struct spdk_iscsi_globals g_spdk_iscsi;
+struct spdk_iscsi_globals g_spdk_iscsi = {
+	.mutex = PTHREAD_MUTEX_INITIALIZER,
+	.portal_head = TAILQ_HEAD_INITIALIZER(g_spdk_iscsi.portal_head),
+	.pg_head = TAILQ_HEAD_INITIALIZER(g_spdk_iscsi.pg_head),
+	.ig_head = TAILQ_HEAD_INITIALIZER(g_spdk_iscsi.ig_head),
+	.target_head = TAILQ_HEAD_INITIALIZER(g_spdk_iscsi.target_head),
+};
 
 /* random value generation */
 static void spdk_gen_random(uint8_t *buf, size_t len);
@@ -362,6 +368,9 @@ spdk_iscsi_read_pdu(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu **_pdu)
 
 	if (conn->pdu_in_progress == NULL) {
 		conn->pdu_in_progress = spdk_get_pdu();
+		if (conn->pdu_in_progress == NULL) {
+			return SPDK_ISCSI_CONNECTION_FATAL;
+		}
 	}
 
 	pdu = conn->pdu_in_progress;
@@ -524,15 +533,18 @@ spdk_iscsi_read_pdu(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu **_pdu)
 		if (data_len > max_segment_len) {
 			SPDK_ERRLOG("Data(%d) > MaxSegment(%d)\n",
 				    data_len, max_segment_len);
-			spdk_iscsi_reject(conn, pdu, ISCSI_REASON_PROTOCOL_ERROR);
+			rc = spdk_iscsi_reject(conn, pdu, ISCSI_REASON_PROTOCOL_ERROR);
 			spdk_put_pdu(pdu);
+
 			/*
-			 * This PDU was rejected and will not be returned to
-			 *  the caller for execution.  We do not want to
-			 *  drop the connection, so return SUCCESS here so that
-			 *  the caller will continue to attempt reading PDUs.
+			 * If spdk_iscsi_reject() was not able to reject the PDU,
+			 * treat it as a fatal connection error.  Otherwise,
+			 * return SUCCESS here so that the caller will continue
+			 * to attempt to read PDUs.
 			 */
-			return SPDK_SUCCESS;
+			rc = (rc < 0) ? SPDK_ISCSI_CONNECTION_FATAL :
+			     SPDK_SUCCESS;
+			return rc;
 		}
 
 		pdu->data = pdu->data_buf;
@@ -770,7 +782,7 @@ spdk_iscsi_get_authinfo(struct spdk_iscsi_conn *conn, const char *authuser)
 	int rc;
 
 	if (conn->sess->target != NULL) {
-		ag_tag = conn->sess->target->auth_group;
+		ag_tag = conn->sess->target->chap_group;
 	} else {
 		ag_tag = -1;
 	}
@@ -1079,6 +1091,11 @@ spdk_iscsi_reject(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu,
 	}
 
 	rsp_pdu = spdk_get_pdu();
+	if (rsp_pdu == NULL) {
+		free(data);
+		return -ENOMEM;
+	}
+
 	rsph = (struct iscsi_bhs_reject *)&rsp_pdu->bhs;
 	rsp_pdu->data = data;
 	rsph->opcode = ISCSI_OP_REJECT;
@@ -1291,14 +1308,14 @@ spdk_iscsi_op_login_negotiate_chap_param(struct spdk_iscsi_conn *conn,
 {
 	int rc;
 
-	if (target->auth_chap_disabled) {
+	if (target->disable_chap) {
 		conn->req_auth = 0;
 		rc = spdk_iscsi_op_login_update_param(conn, "AuthMethod",
 						      "None", "None");
 		if (rc < 0) {
 			return rc;
 		}
-	} else if (target->auth_chap_required) {
+	} else if (target->require_chap) {
 		conn->req_auth = 1;
 		rc = spdk_iscsi_op_login_update_param(conn, "AuthMethod",
 						      "CHAP", "CHAP");
@@ -1307,7 +1324,7 @@ spdk_iscsi_op_login_negotiate_chap_param(struct spdk_iscsi_conn *conn,
 		}
 	}
 
-	if (target->auth_chap_mutual) {
+	if (target->mutual_chap) {
 		conn->req_mutual = 1;
 	}
 
@@ -2120,6 +2137,7 @@ spdk_iscsi_op_login_rsp_handle_t_bit(struct spdk_iscsi_conn *conn,
 		}
 
 		conn->full_feature = 1;
+		spdk_iscsi_conn_migration(conn);
 		break;
 
 	default:
@@ -2201,6 +2219,9 @@ spdk_iscsi_op_login(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu)
 
 
 	rsp_pdu = spdk_get_pdu();
+	if (rsp_pdu == NULL) {
+		return SPDK_ISCSI_CONNECTION_FATAL;
+	}
 	rc = spdk_iscsi_op_login_rsp_init(conn, pdu, rsp_pdu, params_p,
 					  &alloc_len, &cid);
 	if (rc == SPDK_ISCSI_LOGIN_ERROR_RESPONSE || rc == SPDK_ISCSI_LOGIN_ERROR_PARAMETER) {
@@ -2376,6 +2397,7 @@ spdk_iscsi_op_text(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu)
 	} else {
 		if (spdk_iscsi_param_eq_val(conn->sess->params,
 					    "SessionType", "Discovery")) {
+			spdk_iscsi_param_free(*params_p);
 			free(data);
 			return SPDK_ISCSI_CONNECTION_FATAL;
 		}
@@ -2385,6 +2407,11 @@ spdk_iscsi_op_text(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu)
 
 	/* response PDU */
 	rsp_pdu = spdk_get_pdu();
+	if (rsp_pdu == NULL) {
+		spdk_iscsi_param_free(*params_p);
+		free(data);
+		return SPDK_ISCSI_CONNECTION_FATAL;
+	}
 	rsph = (struct iscsi_bhs_text_resp *)&rsp_pdu->bhs;
 
 	rsp_pdu->data = data;
@@ -2503,6 +2530,9 @@ spdk_iscsi_op_logout(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu)
 
 	/* response PDU */
 	rsp_pdu = spdk_get_pdu();
+	if (rsp_pdu == NULL) {
+		return SPDK_ISCSI_CONNECTION_FATAL;
+	}
 	rsph = (struct iscsi_bhs_logout_resp *)&rsp_pdu->bhs;
 	rsp_pdu->data = NULL;
 	rsph->opcode = ISCSI_OP_LOGOUT_RSP;
@@ -3502,6 +3532,10 @@ spdk_iscsi_op_nopout(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu)
 
 	/* response PDU */
 	rsp_pdu = spdk_get_pdu();
+	if (rsp_pdu == NULL) {
+		free(data);
+		return SPDK_ISCSI_CONNECTION_FATAL;
+	}
 	rsph = (struct iscsi_bhs_nop_in *)&rsp_pdu->bhs;
 	rsp_pdu->data = data;
 	rsph->opcode = ISCSI_OP_NOPIN;
@@ -3811,8 +3845,7 @@ spdk_iscsi_handle_status_snack(struct spdk_iscsi_conn *conn,
 			    "but already got ExpStatSN: 0x%08x on CID:%hu.\n",
 			    beg_run, run_length, conn->StatSN, conn->cid);
 
-		spdk_iscsi_reject(conn, pdu, ISCSI_REASON_INVALID_PDU_FIELD);
-		return 0;
+		return spdk_iscsi_reject(conn, pdu, ISCSI_REASON_INVALID_PDU_FIELD);
 	}
 
 	last_statsn = (!run_length) ? conn->StatSN : (beg_run + run_length);
@@ -3957,6 +3990,7 @@ spdk_iscsi_send_r2t_recovery(struct spdk_iscsi_conn *conn,
 	struct iscsi_bhs_r2t *rsph;
 	uint32_t transfer_len;
 	uint32_t len;
+	int rc;
 
 	/* remove the r2t pdu from the snack_list */
 	pdu = spdk_iscsi_remove_r2t_pdu_from_snack_list(conn, task, r2t_sn);
@@ -3988,8 +4022,11 @@ spdk_iscsi_send_r2t_recovery(struct spdk_iscsi_conn *conn,
 		spdk_put_pdu(pdu);
 
 		/* re-send a new r2t pdu */
-		spdk_iscsi_send_r2t(conn, task, task->next_expected_r2t_offset,
-				    len, task->ttt, &task->R2TSN);
+		rc = spdk_iscsi_send_r2t(conn, task, task->next_expected_r2t_offset,
+					 len, task->ttt, &task->R2TSN);
+		if (rc < 0) {
+			return SPDK_ISCSI_CONNECTION_FATAL;
+		}
 	}
 
 	return 0;
@@ -4239,6 +4276,9 @@ spdk_iscsi_send_r2t(struct spdk_iscsi_conn *conn,
 
 	/* R2T PDU */
 	rsp_pdu = spdk_get_pdu();
+	if (rsp_pdu == NULL) {
+		return SPDK_ISCSI_CONNECTION_FATAL;
+	}
 	rsph = (struct iscsi_bhs_r2t *)&rsp_pdu->bhs;
 	rsp_pdu->data = NULL;
 	rsph->opcode = ISCSI_OP_R2T;
@@ -4270,7 +4310,7 @@ spdk_iscsi_send_r2t(struct spdk_iscsi_conn *conn,
 	return SPDK_SUCCESS;
 }
 
-int spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn)
+void spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn)
 {
 	struct spdk_iscsi_pdu *rsp_pdu;
 	struct iscsi_bhs_nop_in	*rsp;
@@ -4279,7 +4319,7 @@ int spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn)
 	if (conn->sess == NULL ||
 	    !conn->full_feature ||
 	    !spdk_iscsi_param_eq_val(conn->sess->params, "SessionType", "Normal")) {
-		return SPDK_SUCCESS;
+		return;
 	}
 
 	SPDK_DEBUGLOG(SPDK_LOG_ISCSI,
@@ -4311,9 +4351,8 @@ int spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn)
 	to_be32(&rsp->max_cmd_sn, conn->sess->MaxCmdSN);
 
 	spdk_iscsi_conn_write_pdu(conn, rsp_pdu);
+	conn->last_nopin = spdk_get_ticks();
 	conn->nop_outstanding = true;
-
-	return SPDK_SUCCESS;
 }
 
 static void
@@ -4366,6 +4405,9 @@ spdk_iscsi_execute(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu)
 	 * */
 	if (!conn->full_feature && conn->state == ISCSI_CONN_STATE_RUNNING) {
 		rsp_pdu = spdk_get_pdu();
+		if (rsp_pdu == NULL) {
+			return SPDK_ISCSI_CONNECTION_FATAL;
+		}
 		spdk_init_login_reject_response(pdu, rsp_pdu);
 		spdk_iscsi_conn_write_pdu(conn, rsp_pdu);
 		SPDK_ERRLOG("Received opcode %d in login phase\n", opcode);

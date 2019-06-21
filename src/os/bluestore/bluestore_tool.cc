@@ -401,7 +401,7 @@ int main(int argc, char **argv)
 	}
       } else {
 	v += "\n";
-	int fd = ::open(p.c_str(), O_CREAT|O_TRUNC|O_WRONLY, 0600);
+	int fd = ::open(p.c_str(), O_CREAT|O_TRUNC|O_WRONLY|O_CLOEXEC, 0600);
 	if (fd < 0) {
 	  cerr << "error writing " << p << ": " << cpp_strerror(errno)
 	       << std::endl;
@@ -493,21 +493,34 @@ int main(int argc, char **argv)
   }
   else if (action == "bluefs-bdev-expand") {
     BlueFS *fs = open_bluefs(cct.get(), path, devs);
-    cout << "start:" << std::endl;
     fs->dump_block_extents(cout);
-    for (int devid : { BlueFS::BDEV_WAL, BlueFS::BDEV_DB }) {
+    cout << "Expanding..." << std::endl;
+
+    // enumerate BDEV_SLOW to report it's unexpandable only
+    for (int devid : { BlueFS::BDEV_WAL, BlueFS::BDEV_DB, BlueFS::BDEV_SLOW }) {
+      if (!fs->is_device(devid)) {
+        continue;
+      }
+      if (!fs->is_device_expandable(devid)) {
+	cout << devid
+	     << " : unable to expand. Bypassed."
+	     << std::endl;
+	continue;
+      }
       interval_set<uint64_t> before;
       fs->get_block_extents(devid, &before);
-      if (before.empty()) continue;
+      ceph_assert(!before.empty());
       uint64_t end = before.range_end();
       uint64_t size = fs->get_block_device_size(devid);
       if (end < size) {
-	cout << "expanding dev " << devid << " from 0x" << std::hex
+	cout << devid
+	     <<" : expanding " << " from 0x" << std::hex
 	     << end << " to 0x" << size << std::dec << std::endl;
 	fs->add_block_extent(devid, end, size-end);
 	const char* path = find_device_path(devid, cct.get(), devs);
 	if (path == nullptr) {
-	  cerr << "Can't find device path for dev " << devid << std::endl;
+	  cerr << devid
+	       <<": can't find device path " << std::endl;
 	  continue;
 	}
 	bluestore_bdev_label_t label;
@@ -524,8 +537,14 @@ int main(int argc, char **argv)
 		<< cpp_strerror(r) << std::endl;
 	  continue;
 	}
-	cout << "dev " << devid << " size label updated to "
-	      << size << std::endl;
+	cout << devid
+	     <<" : size label updated to " << size
+	     << std::endl;
+      } else {
+	cout << devid
+	     << " : no changes detected. Bypassed."
+	     << std::endl;
+	continue;
       }
     }
     delete fs;
@@ -580,7 +599,7 @@ int main(int argc, char **argv)
 	  exit(EXIT_FAILURE);
 	}
 	string path = out_dir + "/" + dir + "/" + file;
-	int fd = ::open(path.c_str(), O_CREAT|O_WRONLY|O_TRUNC, 0644);
+	int fd = ::open(path.c_str(), O_CREAT|O_WRONLY|O_TRUNC|O_CLOEXEC, 0644);
 	if (fd < 0) {
 	  r = -errno;
 	  cerr << "open " << path << " failed: " << cpp_strerror(r) << std::endl;

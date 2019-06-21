@@ -13,13 +13,13 @@ run_step() {
 	echo "--spdk_cache_size=$CACHE_SIZE" >> "$1"_flags.txt
 
 	echo -n Start $1 test phase...
-	/usr/bin/time taskset 0xFFF $DB_BENCH --flagfile="$1"_flags.txt &> "$1"_db_bench.txt
+	/usr/bin/time taskset 0xFF $DB_BENCH --flagfile="$1"_flags.txt &> "$1"_db_bench.txt
 	echo done.
 }
 
 testdir=$(readlink -f $(dirname $0))
 rootdir=$(readlink -f $testdir/../../..)
-source $rootdir/scripts/autotest_common.sh
+source $rootdir/test/common/autotest_common.sh
 
 DB_BENCH_DIR=/usr/src/rocksdb
 DB_BENCH=$DB_BENCH_DIR/db_bench
@@ -47,13 +47,13 @@ $rootdir/scripts/gen_nvme.sh >> $ROCKSDB_CONF
 trap 'rm -f $ROCKSDB_CONF; exit 1' SIGINT SIGTERM EXIT
 
 timing_enter mkfs
-$rootdir/test/lib/blobfs/mkfs/mkfs $ROCKSDB_CONF Nvme0n1
+$rootdir/test/blobfs/mkfs/mkfs $ROCKSDB_CONF Nvme0n1
 timing_exit mkfs
 
 mkdir $output_dir/rocksdb
 RESULTS_DIR=$output_dir/rocksdb
 CACHE_SIZE=4096
-if [ $RUN_NIGHTLY -eq 1 ]; then
+if [ $RUN_NIGHTLY_FAILING -eq 1 ]; then
 	DURATION=60
 	NUM_KEYS=100000000
 else
@@ -62,7 +62,6 @@ else
 fi
 
 cd $RESULTS_DIR
-
 cp $testdir/common_flags.txt insert_flags.txt
 echo "--benchmarks=fillseq" >> insert_flags.txt
 echo "--threads=1" >> insert_flags.txt
@@ -127,4 +126,5 @@ trap - SIGINT SIGTERM EXIT
 
 rm -f $ROCKSDB_CONF
 
+report_test_completion "blobfs"
 timing_exit rocksdb

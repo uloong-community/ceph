@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
+rootdir=$(readlink -f $(dirname $0))/../..
+source "$rootdir/test/common/autotest_common.sh"
 
 set -e
 
 DEFAULT_VM_IMAGE="/home/sys_sgsw/vhost_vm_image.qcow2"
+CENTOS_VM_IMAGE="/home/sys_sgsw/spdk_vhost_CentOS_vm_image.qcow2"
 DEFAULT_FIO_BIN="/home/sys_sgsw/fio_ubuntu"
+CENTOS_FIO_BIN="/home/sys_sgsw/fio_ubuntu_bak"
 
 case $1 in
 	-h|--help)
@@ -20,6 +24,8 @@ case $1 in
 		echo "  -ilsn|--integrity-lvol-scsi-nightly  for running an nightly integrity test with vhost scsi and lvol backends"
 		echo "  -ilbn|--integrity-lvol-blk-nightly   for running an nightly integrity test with vhost blk and lvol backends"
 		echo "  -hp|--hotplug                        for running hotplug tests"
+		echo "  -shr|--scsi-hot-remove               for running scsi hot remove tests"
+		echo "  -bhr|--blk-hot-remove                for running blk hot remove tests"
 		echo "  -ro|--readonly                       for running readonly test for vhost blk"
 		echo "  -h |--help                           prints this message"
 		echo ""
@@ -53,105 +59,143 @@ fi
 DISKS_NUMBER=`lspci -mm -n | grep 0108 | tr -d '"' | awk -F " " '{print "0000:"$1}'| wc -l`
 
 WORKDIR=$(readlink -f $(dirname $0))
-cd $WORKDIR
 
 case $1 in
 	-n|--negative)
 		echo 'Negative tests suite...'
-		./other/negative.sh
+		$WORKDIR/other/negative.sh
+		report_test_completion "vhost_negative"
 		;;
 	-p|--performance)
 		echo 'Running performance suite...'
-		./fiotest/autotest.sh --fio-bin=$FIO_BIN \
+		$WORKDIR/fiotest/autotest.sh --fio-bin=$FIO_BIN \
 		--vm=0,$VM_IMAGE,Nvme0n1p0 \
 		--test-type=spdk_vhost_scsi \
 		--fio-job=$WORKDIR/common/fio_jobs/default_performance.job
+		report_test_completion "vhost_perf"
 		;;
 	-pb|--performance-blk)
 		echo 'Running blk performance suite...'
-		./fiotest/autotest.sh --fio-bin=$FIO_BIN \
+		$WORKDIR/fiotest/autotest.sh --fio-bin=$FIO_BIN \
 		--vm=0,$VM_IMAGE,Nvme0n1p0 \
 		--test-type=spdk_vhost_blk \
 		--fio-job=$WORKDIR/common/fio_jobs/default_performance.job
+		report_test_completion "vhost_perf_blk"
 		;;
 	-m|--migration)
 		echo 'Running migration suite...'
-		./migration/migration-malloc.sh -x \
-		--fio-bin=$FIO_BIN --os=$VM_IMAGE
+		$WORKDIR/migration/migration.sh -x \
+		--fio-bin=$FIO_BIN --os=$VM_IMAGE --test-cases=1,2
 		;;
 	-i|--integrity)
 		echo 'Running SCSI integrity suite...'
-		./fiotest/autotest.sh -x --fio-bin=$FIO_BIN \
+		$WORKDIR/fiotest/autotest.sh -x --fio-bin=$FIO_BIN \
 		--vm=0,$VM_IMAGE,Nvme0n1p0:Nvme0n1p1:Nvme0n1p2:Nvme0n1p3 \
 		--test-type=spdk_vhost_scsi \
 		--fio-job=$WORKDIR/common/fio_jobs/default_integrity.job
+		report_test_completion "nightly_vhost_integrity"
 		;;
 	-ib|--integrity-blk)
 		echo 'Running blk integrity suite...'
-		./fiotest/autotest.sh -x --fio-bin=$FIO_BIN \
+		$WORKDIR/fiotest/autotest.sh -x --fio-bin=$FIO_BIN \
 		--vm=0,$VM_IMAGE,Nvme0n1p0:Nvme0n1p1:Nvme0n1p2:Nvme0n1p3 \
 		--test-type=spdk_vhost_blk \
 		--fio-job=$WORKDIR/common/fio_jobs/default_integrity.job
+		report_test_completion "nightly_vhost_integrity_blk"
 		;;
 	-fs|--fs-integrity-scsi)
-		echo 'Running filesystem integrity suite...'
-		./integrity/integrity_start.sh -i $VM_IMAGE -m scsi -f "xfs ntfs btrfs ext4"
+		echo 'Running filesystem integrity suite with SCSI...'
+		$WORKDIR/integrity/integrity_start.sh --ctrl-type=spdk_vhost_scsi --fs="xfs ntfs btrfs ext4"
+		report_test_completion "vhost_fs_integrity_scsi"
 		;;
 	-fb|--fs-integrity-blk)
-		echo 'Running filesystem integrity suite...'
-		./integrity/integrity_start.sh -i $VM_IMAGE -m blk -f "xfs ntfs btrfs ext4"
+		echo 'Running filesystem integrity suite with BLK...'
+		$WORKDIR/integrity/integrity_start.sh --ctrl-type=spdk_vhost_blk --fs="xfs ntfs btrfs ext4"
+		report_test_completion "vhost_fs_integrity_blk"
 		;;
 	-ils|--integrity-lvol-scsi)
 		echo 'Running lvol integrity suite...'
-		./lvol/lvol_test.sh -x --fio-bin=$FIO_BIN \
-		--ctrl-type=spdk_vhost_scsi
+		$WORKDIR/lvol/lvol_test.sh -x --fio-bin=$FIO_BIN \
+		--ctrl-type=spdk_vhost_scsi --thin-provisioning
+		report_test_completion "vhost_integrity_lvol_scsi"
 		;;
 	-ilb|--integrity-lvol-blk)
 		echo 'Running lvol integrity suite...'
-		./lvol/lvol_test.sh -x --fio-bin=$FIO_BIN \
+		$WORKDIR/lvol/lvol_test.sh -x --fio-bin=$FIO_BIN \
 		--ctrl-type=spdk_vhost_blk
+		report_test_completion "vhost_integrity_lvol_blk"
 		;;
 	-ilsn|--integrity-lvol-scsi-nightly)
 		if [[ $DISKS_NUMBER -ge 2 ]]; then
 			echo 'Running lvol integrity nightly suite with two cores and two controllers'
-			./lvol/lvol_test.sh --fio-bin=$FIO_BIN \
+			$WORKDIR/lvol/lvol_test.sh --fio-bin=$FIO_BIN \
 			--ctrl-type=spdk_vhost_scsi --max-disks=2 --distribute-cores --vm-count=2
 
 			echo 'Running lvol integrity nightly suite with one core and two controllers'
-			./lvol/lvol_test.sh --fio-bin=$FIO_BIN \
+			$WORKDIR/lvol/lvol_test.sh --fio-bin=$FIO_BIN \
 			--ctrl-type=spdk_vhost_scsi --max-disks=2 --vm-count=2
 		fi
+		if [[ -e $CENTOS_VM_IMAGE ]]; then
+			echo 'Running lvol integrity nightly suite with different os types'
+			$WORKDIR/lvol/lvol_test.sh --fio-bin=$CENTOS_FIO_BIN \
+			--ctrl-type=spdk_vhost_scsi --vm-count=2 --multi-os
+		fi
 		echo 'Running lvol integrity nightly suite with one core and one controller'
-		./lvol/lvol_test.sh --fio-bin=$FIO_BIN \
+		$WORKDIR/lvol/lvol_test.sh --fio-bin=$FIO_BIN \
 		--ctrl-type=spdk_vhost_scsi --max-disks=1
 		;;
 	-ilbn|--integrity-lvol-blk-nightly)
 		if [[ $DISKS_NUMBER -ge 2 ]]; then
 			echo 'Running lvol integrity nightly suite with two cores and two controllers'
-			./lvol/lvol_test.sh --fio-bin=$FIO_BIN \
+			$WORKDIR/lvol/lvol_test.sh --fio-bin=$FIO_BIN \
 			--ctrl-type=spdk_vhost_blk --max-disks=2 --distribute-cores --vm-count=2
 
 			echo 'Running lvol integrity nightly suite with one core and two controllers'
-			./lvol/lvol_test.sh --fio-bin=$FIO_BIN \
+			$WORKDIR/lvol/lvol_test.sh --fio-bin=$FIO_BIN \
 			--ctrl-type=spdk_vhost_blk --max-disks=2 --vm-count=2
 		fi
+		if [[ -e $CENTOS_VM_IMAGE ]]; then
+			echo 'Running lvol integrity nightly suite with different os types'
+			$WORKDIR/lvol/lvol_test.sh --fio-bin=$CENTOS_FIO_BIN \
+			--ctrl-type=spdk_vhost_blk --vm-count=2 --multi-os
+		fi
 		echo 'Running lvol integrity nightly suite with one core and one controller'
-		./lvol/lvol_test.sh --fio-bin=$FIO_BIN \
+		$WORKDIR/lvol/lvol_test.sh --fio-bin=$FIO_BIN \
 		--ctrl-type=spdk_vhost_blk --max-disks=1
 		;;
 	-hp|--hotplug)
 		echo 'Running hotplug tests suite...'
-		./hotplug/scsi_hotplug.sh --fio-bin=$FIO_BIN \
+		$WORKDIR/hotplug/scsi_hotplug.sh --fio-bin=$FIO_BIN \
 			--vm=0,$VM_IMAGE,Nvme0n1p0:Nvme0n1p1 \
 			--vm=1,$VM_IMAGE,Nvme0n1p2:Nvme0n1p3 \
 			--vm=2,$VM_IMAGE,Nvme0n1p4:Nvme0n1p5 \
 			--vm=3,$VM_IMAGE,Nvme0n1p6:Nvme0n1p7 \
 			--test-type=spdk_vhost_scsi \
 			--fio-jobs=$WORKDIR/hotplug/fio_jobs/default_integrity.job -x
+		report_test_completion "vhost_hotplug"
 		;;
+	-shr|--scsi-hot-remove)
+		echo 'Running scsi hotremove tests suite...'
+		$WORKDIR/hotplug/scsi_hotplug.sh --fio-bin=$FIO_BIN \
+			--vm=0,$VM_IMAGE,Nvme0n1p0:Nvme0n1p1 \
+			--vm=1,$VM_IMAGE,Nvme0n1p2:Nvme0n1p3 \
+			--test-type=spdk_vhost_scsi \
+			--scsi-hotremove-test \
+			--fio-jobs=$WORKDIR/hotplug/fio_jobs/default_integrity.job
+		;;
+	-bhr|--blk-hot-remove)
+		echo 'Running blk hotremove tests suite...'
+		$WORKDIR/hotplug/scsi_hotplug.sh --fio-bin=$FIO_BIN \
+			--vm=0,$VM_IMAGE,Nvme0n1p0:Nvme0n1p1 \
+			--vm=1,$VM_IMAGE,Nvme0n1p2:Nvme0n1p3 \
+			--test-type=spdk_vhost_blk \
+			--blk-hotremove-test \
+			--fio-jobs=$WORKDIR/hotplug/fio_jobs/default_integrity.job
+	;;
 	-ro|--readonly)
 		echo 'Running readonly tests suite...'
-		./readonly/readonly.sh --vm_image=$VM_IMAGE --disk=Nvme0n1_size_1G
+		$WORKDIR/readonly/readonly.sh --vm_image=$VM_IMAGE --disk=Nvme0n1 -x
+		report_test_completion "vhost_readonly"
 		;;
 	*)
 		echo "unknown test type: $1"

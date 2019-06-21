@@ -62,7 +62,7 @@ struct spdk_nvmf_tgt {
 
 	/* Array of subsystem pointers of size max_sid indexed by sid */
 	struct spdk_nvmf_subsystem		**subsystems;
-	uint32_t 				max_sid;
+	uint32_t				max_sid;
 
 	struct spdk_nvmf_discovery_log_page	*discovery_log_page;
 	size_t					discovery_log_page_size;
@@ -91,9 +91,12 @@ struct spdk_nvmf_subsystem_poll_group {
 	uint32_t		num_channels;
 
 	enum spdk_nvmf_subsystem_state state;
+
+	TAILQ_HEAD(, spdk_nvmf_request)	queued;
 };
 
 struct spdk_nvmf_poll_group {
+	struct spdk_thread				*thread;
 	struct spdk_poller				*poller;
 
 	TAILQ_HEAD(, spdk_nvmf_transport_poll_group)	tgroups;
@@ -131,32 +134,38 @@ struct spdk_nvmf_request {
 	void				*data;
 	union nvmf_h2c_msg		*cmd;
 	union nvmf_c2h_msg		*rsp;
+
+	TAILQ_ENTRY(spdk_nvmf_request)	link;
 };
 
 struct spdk_nvmf_ns {
 	struct spdk_nvmf_subsystem *subsystem;
 	struct spdk_bdev *bdev;
 	struct spdk_bdev_desc *desc;
-	uint32_t id;
-	bool allocated;
-};
-
-enum spdk_nvmf_qpair_type {
-	QPAIR_TYPE_AQ = 0,
-	QPAIR_TYPE_IOQ = 1,
+	struct spdk_nvmf_ns_opts opts;
 };
 
 struct spdk_nvmf_qpair {
 	struct spdk_nvmf_transport		*transport;
 	struct spdk_nvmf_ctrlr			*ctrlr;
 	struct spdk_nvmf_poll_group		*group;
-	enum spdk_nvmf_qpair_type		type;
 
 	uint16_t				qid;
 	uint16_t				sq_head;
 	uint16_t				sq_head_max;
 
-	TAILQ_ENTRY(spdk_nvmf_qpair) 		link;
+	TAILQ_ENTRY(spdk_nvmf_qpair)		link;
+};
+
+struct spdk_nvmf_ctrlr_feat {
+	union spdk_nvme_feat_arbitration arbitration;
+	union spdk_nvme_feat_power_management power_management;
+	union spdk_nvme_feat_error_recovery error_recovery;
+	union spdk_nvme_feat_volatile_write_cache volatile_write_cache;
+	union spdk_nvme_feat_number_of_queues number_of_queues;
+	union spdk_nvme_feat_write_atomicity write_atomicity;
+	union spdk_nvme_feat_async_event_configuration async_event_configuration;
+	union spdk_nvme_feat_keep_alive_timer keep_alive_timer;
 };
 
 /*
@@ -165,7 +174,7 @@ struct spdk_nvmf_qpair {
  */
 struct spdk_nvmf_ctrlr {
 	uint16_t			cntlid;
-	struct spdk_nvmf_subsystem 	*subsys;
+	struct spdk_nvmf_subsystem	*subsys;
 
 	struct {
 		union spdk_nvme_cap_register	cap;
@@ -174,25 +183,24 @@ struct spdk_nvmf_ctrlr {
 		union spdk_nvme_csts_register	csts;
 	} vcprop; /* virtual controller properties */
 
+	struct spdk_nvmf_ctrlr_feat feat;
+
+	struct spdk_nvmf_qpair *admin_qpair;
 	TAILQ_HEAD(, spdk_nvmf_qpair) qpairs;
 	int num_qpairs;
 	int max_qpairs_allowed;
-	uint32_t kato;
-	union {
-		uint32_t raw;
-		struct {
-			union spdk_nvme_critical_warning_state crit_warn;
-			uint8_t ns_attr_notice : 1;
-			uint8_t fw_activation_notice : 1;
-		} bits;
-	} async_event_config;
 	struct spdk_nvmf_request *aer_req;
+	union spdk_nvme_async_event_completion notice_event;
 	uint8_t hostid[16];
 
-	TAILQ_ENTRY(spdk_nvmf_ctrlr) 		link;
+	uint16_t changed_ns_list_count;
+	struct spdk_nvme_ns_list changed_ns_list;
+
+	TAILQ_ENTRY(spdk_nvmf_ctrlr)		link;
 };
 
 struct spdk_nvmf_subsystem {
+	struct spdk_thread		*thread;
 	uint32_t			id;
 	enum spdk_nvmf_subsystem_state	state;
 
@@ -205,9 +213,11 @@ struct spdk_nvmf_subsystem {
 
 	char sn[SPDK_NVME_CTRLR_SN_LEN + 1];
 
-	/* Array of namespaces of size max_nsid indexed by nsid - 1 */
-	struct spdk_nvmf_ns			*ns;
-	uint32_t 				max_nsid;
+	/* Array of pointers to namespaces of size max_nsid indexed by nsid - 1 */
+	struct spdk_nvmf_ns			**ns;
+	uint32_t				max_nsid;
+	/* This is the maximum allowed nsid to a subsystem */
+	uint32_t				max_allowed_nsid;
 	uint32_t				num_allocated_nsid;
 
 	TAILQ_HEAD(, spdk_nvmf_ctrlr)		ctrlrs;
@@ -224,6 +234,8 @@ struct spdk_nvmf_transport *spdk_nvmf_tgt_get_transport(struct spdk_nvmf_tgt *tg
 
 int spdk_nvmf_poll_group_add_transport(struct spdk_nvmf_poll_group *group,
 				       struct spdk_nvmf_transport *transport);
+int spdk_nvmf_poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
+		struct spdk_nvmf_subsystem *subsystem);
 int spdk_nvmf_poll_group_add_subsystem(struct spdk_nvmf_poll_group *group,
 				       struct spdk_nvmf_subsystem *subsystem);
 int spdk_nvmf_poll_group_remove_subsystem(struct spdk_nvmf_poll_group *group,
@@ -247,8 +259,9 @@ int spdk_nvmf_ctrlr_process_admin_cmd(struct spdk_nvmf_request *req);
 int spdk_nvmf_ctrlr_process_io_cmd(struct spdk_nvmf_request *req);
 bool spdk_nvmf_ctrlr_dsm_supported(struct spdk_nvmf_ctrlr *ctrlr);
 bool spdk_nvmf_ctrlr_write_zeroes_supported(struct spdk_nvmf_ctrlr *ctrlr);
+void spdk_nvmf_ctrlr_ns_changed(struct spdk_nvmf_ctrlr *ctrlr, uint32_t nsid);
 
-int spdk_nvmf_bdev_ctrlr_identify_ns(struct spdk_bdev *bdev, struct spdk_nvme_ns_data *nsdata);
+int spdk_nvmf_bdev_ctrlr_identify_ns(struct spdk_nvmf_ns *ns, struct spdk_nvme_ns_data *nsdata);
 
 int spdk_nvmf_subsystem_add_ctrlr(struct spdk_nvmf_subsystem *subsystem,
 				  struct spdk_nvmf_ctrlr *ctrlr);
@@ -256,23 +269,23 @@ void spdk_nvmf_subsystem_remove_ctrlr(struct spdk_nvmf_subsystem *subsystem,
 				      struct spdk_nvmf_ctrlr *ctrlr);
 struct spdk_nvmf_ctrlr *spdk_nvmf_subsystem_get_ctrlr(struct spdk_nvmf_subsystem *subsystem,
 		uint16_t cntlid);
+int spdk_nvmf_ctrlr_async_event_ns_notice(struct spdk_nvmf_ctrlr *ctrlr);
 
 static inline struct spdk_nvmf_ns *
 _spdk_nvmf_subsystem_get_ns(struct spdk_nvmf_subsystem *subsystem, uint32_t nsid)
 {
-	struct spdk_nvmf_ns *ns;
-
 	/* NOTE: This implicitly also checks for 0, since 0 - 1 wraps around to UINT32_MAX. */
 	if (spdk_unlikely(nsid - 1 >= subsystem->max_nsid)) {
 		return NULL;
 	}
 
-	ns = &subsystem->ns[nsid - 1];
-	if (!ns->allocated) {
-		return NULL;
-	}
+	return subsystem->ns[nsid - 1];
+}
 
-	return ns;
+static inline bool
+spdk_nvmf_qpair_is_admin_queue(struct spdk_nvmf_qpair *qpair)
+{
+	return qpair->qid == 0;
 }
 
 #define OBJECT_NVMF_IO				0x30
@@ -281,7 +294,7 @@ _spdk_nvmf_subsystem_get_ns(struct spdk_nvmf_subsystem *subsystem, uint32_t nsid
 #define TRACE_NVMF_IO_START			SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x0)
 #define TRACE_RDMA_READ_START			SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x1)
 #define TRACE_RDMA_WRITE_START			SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x2)
-#define TRACE_RDMA_READ_COMPLETE      		SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x3)
+#define TRACE_RDMA_READ_COMPLETE		SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x3)
 #define TRACE_RDMA_WRITE_COMPLETE		SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x4)
 #define TRACE_NVMF_LIB_READ_START		SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x5)
 #define TRACE_NVMF_LIB_WRITE_START		SPDK_TPOINT_ID(TRACE_GROUP_NVMF, 0x6)

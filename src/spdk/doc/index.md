@@ -13,36 +13,49 @@
 - @ref userspace
 - @ref memory
 - @ref concurrency
+- @ref ssd_internals
 - @ref porting
 
 # User Guides {#user_guides}
 
-- @ref iscsi_getting_started
-- @ref nvmf_getting_started
-- @ref blobfs_getting_started
+- @ref iscsi
+- @ref nvmf
+- @ref vhost
+- @ref bdev
+- @ref blobfs
 - @ref jsonrpc
 
-# Programmer Guides {#general}
+# Programmer Guides {#prog_guides}
 
+- @ref blob
+
+# General Information {#general}
+
+- @ref bdev_pg
+- @ref bdev_module
 - @ref directory_structure
 - [Public API header files](files.html)
+- @ref nvmf_tgt_pg
+- @ref event
+- @ref blob
+
+# Miscellaneous {#misc}
+
+- @ref peer_2_peer
 
 # Modules {#modules}
 
-- @ref event
 - @ref nvme
-- @ref nvmf
 - @ref ioat
-- @ref iscsi
-- @ref bdev
-- @ref blob
-- @ref blobfs
-- @ref vhost
 - @ref virtio
 
 # Tools {#tools}
 
 - @ref nvme-cli
+
+# Experimental Tools {#experimental_tools}
+
+- @ref spdkcli
 
 # Performance Reports {#performancereports}
 

@@ -35,8 +35,8 @@
 
 #include "spdk_cunit.h"
 
-#include "task.c"
-#include "lun.c"
+#include "scsi/task.c"
+#include "scsi/lun.c"
 
 #include "spdk_internal/mock.h"
 
@@ -599,7 +599,7 @@ int
 main(int argc, char **argv)
 {
 	CU_pSuite	suite = NULL;
-	unsigned int 	num_failures;
+	unsigned int	num_failures;
 	int		rc;
 
 	if (CU_initialize_registry() != CUE_SUCCESS) {

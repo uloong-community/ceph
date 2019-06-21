@@ -45,13 +45,39 @@
 #include "spdk_internal/log.h"
 
 static void
+dump_initiator_group(struct spdk_json_write_ctx *w, struct spdk_iscsi_init_grp *ig)
+{
+	struct spdk_iscsi_initiator_name *iname;
+	struct spdk_iscsi_initiator_netmask *imask;
+
+	spdk_json_write_object_begin(w);
+
+	spdk_json_write_name(w, "initiators");
+	spdk_json_write_array_begin(w);
+	TAILQ_FOREACH(iname, &ig->initiator_head, tailq) {
+		spdk_json_write_string(w, iname->name);
+	}
+	spdk_json_write_array_end(w);
+
+	spdk_json_write_name(w, "tag");
+	spdk_json_write_int32(w, ig->tag);
+
+	spdk_json_write_name(w, "netmasks");
+	spdk_json_write_array_begin(w);
+	TAILQ_FOREACH(imask, &ig->netmask_head, tailq) {
+		spdk_json_write_string(w, imask->mask);
+	}
+	spdk_json_write_array_end(w);
+
+	spdk_json_write_object_end(w);
+}
+
+static void
 spdk_rpc_get_initiator_groups(struct spdk_jsonrpc_request *request,
 			      const struct spdk_json_val *params)
 {
 	struct spdk_json_write_ctx *w;
 	struct spdk_iscsi_init_grp *ig;
-	struct spdk_iscsi_initiator_name *iname;
-	struct spdk_iscsi_initiator_netmask *imask;
 
 	if (params != NULL) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
@@ -67,26 +93,7 @@ spdk_rpc_get_initiator_groups(struct spdk_jsonrpc_request *request,
 	spdk_json_write_array_begin(w);
 
 	TAILQ_FOREACH(ig, &g_spdk_iscsi.ig_head, tailq) {
-		spdk_json_write_object_begin(w);
-
-		spdk_json_write_name(w, "initiators");
-		spdk_json_write_array_begin(w);
-		TAILQ_FOREACH(iname, &ig->initiator_head, tailq) {
-			spdk_json_write_string(w, iname->name);
-		}
-		spdk_json_write_array_end(w);
-
-		spdk_json_write_name(w, "tag");
-		spdk_json_write_int32(w, ig->tag);
-
-		spdk_json_write_name(w, "netmasks");
-		spdk_json_write_array_begin(w);
-		TAILQ_FOREACH(imask, &ig->netmask_head, tailq) {
-			spdk_json_write_string(w, imask->mask);
-		}
-		spdk_json_write_array_end(w);
-
-		spdk_json_write_object_end(w);
+		dump_initiator_group(w, ig);
 	}
 
 	spdk_json_write_array_end(w);
@@ -206,6 +213,91 @@ invalid:
 }
 SPDK_RPC_REGISTER("add_initiator_group", spdk_rpc_add_initiator_group)
 
+static const struct spdk_json_object_decoder rpc_add_or_delete_initiators_decoders[] = {
+	{"tag", offsetof(struct rpc_initiator_group, tag), spdk_json_decode_int32},
+	{"initiators", offsetof(struct rpc_initiator_group, initiator_list), decode_rpc_initiator_list, true},
+	{"netmasks", offsetof(struct rpc_initiator_group, netmask_list), decode_rpc_netmask_list, true},
+};
+
+static void
+spdk_rpc_add_initiators_to_initiator_group(struct spdk_jsonrpc_request *request,
+		const struct spdk_json_val *params)
+{
+	struct rpc_initiator_group req = {};
+	struct spdk_json_write_ctx *w;
+
+	if (spdk_json_decode_object(params, rpc_add_or_delete_initiators_decoders,
+				    SPDK_COUNTOF(rpc_add_or_delete_initiators_decoders), &req)) {
+		SPDK_ERRLOG("spdk_json_decode_object failed\n");
+		goto invalid;
+	}
+
+	if (spdk_iscsi_init_grp_add_initiators_from_initiator_list(req.tag,
+			req.initiator_list.num_initiators,
+			req.initiator_list.initiators,
+			req.netmask_list.num_netmasks,
+			req.netmask_list.netmasks)) {
+		SPDK_ERRLOG("add_initiators_from_initiator_list failed\n");
+		goto invalid;
+	}
+
+	free_rpc_initiator_group(&req);
+
+	w = spdk_jsonrpc_begin_result(request);
+	if (w == NULL) {
+		return;
+	}
+
+	spdk_json_write_bool(w, true);
+	spdk_jsonrpc_end_result(request, w);
+	return;
+
+invalid:
+	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+	free_rpc_initiator_group(&req);
+}
+SPDK_RPC_REGISTER("add_initiators_to_initiator_group", spdk_rpc_add_initiators_to_initiator_group)
+
+static void
+spdk_rpc_delete_initiators_from_initiator_group(struct spdk_jsonrpc_request *request,
+		const struct spdk_json_val *params)
+{
+	struct rpc_initiator_group req = {};
+	struct spdk_json_write_ctx *w;
+
+	if (spdk_json_decode_object(params, rpc_add_or_delete_initiators_decoders,
+				    SPDK_COUNTOF(rpc_add_or_delete_initiators_decoders), &req)) {
+		SPDK_ERRLOG("spdk_json_decode_object failed\n");
+		goto invalid;
+	}
+
+	if (spdk_iscsi_init_grp_delete_initiators_from_initiator_list(req.tag,
+			req.initiator_list.num_initiators,
+			req.initiator_list.initiators,
+			req.netmask_list.num_netmasks,
+			req.netmask_list.netmasks)) {
+		SPDK_ERRLOG("delete_initiators_from_initiator_list failed\n");
+		goto invalid;
+	}
+
+	free_rpc_initiator_group(&req);
+
+	w = spdk_jsonrpc_begin_result(request);
+	if (w == NULL) {
+		return;
+	}
+
+	spdk_json_write_bool(w, true);
+	spdk_jsonrpc_end_result(request, w);
+	return;
+
+invalid:
+	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+	free_rpc_initiator_group(&req);
+}
+SPDK_RPC_REGISTER("delete_initiators_from_initiator_group",
+		  spdk_rpc_delete_initiators_from_initiator_group)
+
 struct rpc_delete_initiator_group {
 	int32_t tag;
 };
@@ -229,12 +321,12 @@ spdk_rpc_delete_initiator_group(struct spdk_jsonrpc_request *request,
 		goto invalid;
 	}
 
-	ig = spdk_iscsi_init_grp_find_by_tag(req.tag);
+	ig = spdk_iscsi_init_grp_unregister(req.tag);
 	if (!ig) {
 		goto invalid;
 	}
 	spdk_iscsi_tgt_node_delete_map(NULL, ig);
-	spdk_iscsi_init_grp_release(ig);
+	spdk_iscsi_init_grp_destroy(ig);
 
 	w = spdk_jsonrpc_begin_result(request);
 	if (w == NULL) {
@@ -251,14 +343,82 @@ invalid:
 SPDK_RPC_REGISTER("delete_initiator_group", spdk_rpc_delete_initiator_group)
 
 static void
+dump_target_node(struct spdk_json_write_ctx *w, struct spdk_iscsi_tgt_node *tgtnode)
+{
+	struct spdk_iscsi_pg_map *pg_map;
+	struct spdk_iscsi_ig_map *ig_map;
+	int i;
+
+	spdk_json_write_object_begin(w);
+
+	spdk_json_write_name(w, "name");
+	spdk_json_write_string(w, tgtnode->name);
+
+	if (tgtnode->alias) {
+		spdk_json_write_name(w, "alias_name");
+		spdk_json_write_string(w, tgtnode->alias);
+	}
+
+	spdk_json_write_name(w, "pg_ig_maps");
+	spdk_json_write_array_begin(w);
+	TAILQ_FOREACH(pg_map, &tgtnode->pg_map_head, tailq) {
+		TAILQ_FOREACH(ig_map, &pg_map->ig_map_head, tailq) {
+			spdk_json_write_object_begin(w);
+			spdk_json_write_name(w, "pg_tag");
+			spdk_json_write_int32(w, pg_map->pg->tag);
+			spdk_json_write_name(w, "ig_tag");
+			spdk_json_write_int32(w, ig_map->ig->tag);
+			spdk_json_write_object_end(w);
+		}
+	}
+	spdk_json_write_array_end(w);
+
+	spdk_json_write_name(w, "luns");
+	spdk_json_write_array_begin(w);
+	for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; i++) {
+		struct spdk_scsi_lun *lun = spdk_scsi_dev_get_lun(tgtnode->dev, i);
+
+		if (lun) {
+			spdk_json_write_object_begin(w);
+			spdk_json_write_name(w, "bdev_name");
+			spdk_json_write_string(w, spdk_scsi_lun_get_bdev_name(lun));
+			spdk_json_write_name(w, "id");
+			spdk_json_write_int32(w, spdk_scsi_lun_get_id(lun));
+			spdk_json_write_object_end(w);
+		}
+	}
+	spdk_json_write_array_end(w);
+
+	spdk_json_write_name(w, "queue_depth");
+	spdk_json_write_int32(w, tgtnode->queue_depth);
+
+	spdk_json_write_name(w, "disable_chap");
+	spdk_json_write_bool(w, tgtnode->disable_chap);
+
+	spdk_json_write_name(w, "require_chap");
+	spdk_json_write_bool(w, tgtnode->require_chap);
+
+	spdk_json_write_name(w, "mutual_chap");
+	spdk_json_write_bool(w, tgtnode->mutual_chap);
+
+	spdk_json_write_name(w, "chap_group");
+	spdk_json_write_int32(w, tgtnode->chap_group);
+
+	spdk_json_write_name(w, "header_digest");
+	spdk_json_write_bool(w, tgtnode->header_digest);
+
+	spdk_json_write_name(w, "data_digest");
+	spdk_json_write_bool(w, tgtnode->data_digest);
+
+	spdk_json_write_object_end(w);
+}
+
+static void
 spdk_rpc_get_target_nodes(struct spdk_jsonrpc_request *request,
 			  const struct spdk_json_val *params)
 {
 	struct spdk_json_write_ctx *w;
 	struct spdk_iscsi_tgt_node *tgtnode;
-	struct spdk_iscsi_pg_map *pg_map;
-	struct spdk_iscsi_ig_map *ig_map;
-	int i;
 
 	if (params != NULL) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
@@ -274,167 +434,111 @@ spdk_rpc_get_target_nodes(struct spdk_jsonrpc_request *request,
 	spdk_json_write_array_begin(w);
 
 	TAILQ_FOREACH(tgtnode, &g_spdk_iscsi.target_head, tailq) {
-		spdk_json_write_object_begin(w);
-
-		spdk_json_write_name(w, "name");
-		spdk_json_write_string(w, tgtnode->name);
-
-		if (tgtnode->alias) {
-			spdk_json_write_name(w, "alias_name");
-			spdk_json_write_string(w, tgtnode->alias);
-		}
-
-		spdk_json_write_name(w, "pg_ig_maps");
-		spdk_json_write_array_begin(w);
-		TAILQ_FOREACH(pg_map, &tgtnode->pg_map_head, tailq) {
-			TAILQ_FOREACH(ig_map, &pg_map->ig_map_head, tailq) {
-				spdk_json_write_object_begin(w);
-				spdk_json_write_name(w, "pg_tag");
-				spdk_json_write_int32(w, pg_map->pg->tag);
-				spdk_json_write_name(w, "ig_tag");
-				spdk_json_write_int32(w, ig_map->ig->tag);
-				spdk_json_write_object_end(w);
-			}
-		}
-		spdk_json_write_array_end(w);
-
-		spdk_json_write_name(w, "luns");
-		spdk_json_write_array_begin(w);
-		for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; i++) {
-			struct spdk_scsi_lun *lun = spdk_scsi_dev_get_lun(tgtnode->dev, i);
-
-			if (lun) {
-				spdk_json_write_object_begin(w);
-				spdk_json_write_name(w, "bdev_name");
-				spdk_json_write_string(w, spdk_scsi_lun_get_bdev_name(lun));
-				spdk_json_write_name(w, "id");
-				spdk_json_write_int32(w, spdk_scsi_lun_get_id(lun));
-				spdk_json_write_object_end(w);
-			}
-		}
-		spdk_json_write_array_end(w);
-
-		spdk_json_write_name(w, "queue_depth");
-		spdk_json_write_int32(w, tgtnode->queue_depth);
-
-		/*
-		 * TODO: convert these to bool
-		 */
-
-		spdk_json_write_name(w, "chap_disabled");
-		spdk_json_write_int32(w, tgtnode->auth_chap_disabled);
-
-		spdk_json_write_name(w, "chap_required");
-		spdk_json_write_int32(w, tgtnode->auth_chap_required);
-
-		spdk_json_write_name(w, "chap_mutual");
-		spdk_json_write_int32(w, tgtnode->auth_chap_mutual);
-
-		spdk_json_write_name(w, "chap_auth_group");
-		spdk_json_write_int32(w, tgtnode->auth_group);
-
-		spdk_json_write_name(w, "header_digest");
-		spdk_json_write_int32(w, tgtnode->header_digest);
-
-		spdk_json_write_name(w, "data_digest");
-		spdk_json_write_int32(w, tgtnode->data_digest);
-
-		spdk_json_write_object_end(w);
+		dump_target_node(w, tgtnode);
 	}
+
 	spdk_json_write_array_end(w);
 
 	spdk_jsonrpc_end_result(request, w);
 }
 SPDK_RPC_REGISTER("get_target_nodes", spdk_rpc_get_target_nodes)
 
-struct rpc_pg_tags {
-	size_t num_tags;
-	int32_t tags[MAX_TARGET_MAP];
+struct rpc_pg_ig_map {
+	int32_t pg_tag;
+	int32_t ig_tag;
+};
+
+static const struct spdk_json_object_decoder rpc_pg_ig_map_decoders[] = {
+	{"pg_tag", offsetof(struct rpc_pg_ig_map, pg_tag), spdk_json_decode_int32},
+	{"ig_tag", offsetof(struct rpc_pg_ig_map, ig_tag), spdk_json_decode_int32},
 };
 
 static int
-decode_rpc_pg_tags(const struct spdk_json_val *val, void *out)
+decode_rpc_pg_ig_map(const struct spdk_json_val *val, void *out)
 {
-	struct rpc_pg_tags *pg_tags = out;
+	struct rpc_pg_ig_map *pg_ig_map = out;
 
-	return spdk_json_decode_array(val, spdk_json_decode_int32, pg_tags->tags, MAX_TARGET_MAP,
-				      &pg_tags->num_tags, sizeof(int32_t));
+	return spdk_json_decode_object(val, rpc_pg_ig_map_decoders,
+				       SPDK_COUNTOF(rpc_pg_ig_map_decoders),
+				       pg_ig_map);
 }
 
-struct rpc_ig_tags {
-	size_t num_tags;
-	int32_t tags[MAX_TARGET_MAP];
+struct rpc_pg_ig_maps {
+	size_t num_maps;
+	struct rpc_pg_ig_map maps[MAX_TARGET_MAP];
 };
 
 static int
-decode_rpc_ig_tags(const struct spdk_json_val *val, void *out)
+decode_rpc_pg_ig_maps(const struct spdk_json_val *val, void *out)
 {
-	struct rpc_ig_tags *ig_tags = out;
+	struct rpc_pg_ig_maps *pg_ig_maps = out;
 
-	return spdk_json_decode_array(val, spdk_json_decode_int32, ig_tags->tags, MAX_TARGET_MAP,
-				      &ig_tags->num_tags, sizeof(int32_t));
+	return spdk_json_decode_array(val, decode_rpc_pg_ig_map, pg_ig_maps->maps,
+				      MAX_TARGET_MAP, &pg_ig_maps->num_maps,
+				      sizeof(struct rpc_pg_ig_map));
 }
 
 #define RPC_CONSTRUCT_TARGET_NODE_MAX_LUN	64
 
-struct rpc_bdev_names {
-	size_t num_names;
-	char *names[RPC_CONSTRUCT_TARGET_NODE_MAX_LUN];
+struct rpc_lun {
+	char *bdev_name;
+	int32_t lun_id;
+};
+
+static const struct spdk_json_object_decoder rpc_lun_decoders[] = {
+	{"bdev_name", offsetof(struct rpc_lun, bdev_name), spdk_json_decode_string},
+	{"lun_id", offsetof(struct rpc_lun, lun_id), spdk_json_decode_int32},
 };
 
 static int
-decode_rpc_bdev_names(const struct spdk_json_val *val, void *out)
+decode_rpc_lun(const struct spdk_json_val *val, void *out)
 {
-	struct rpc_bdev_names *bdev_names = out;
+	struct rpc_lun *lun = out;
 
-	return spdk_json_decode_array(val, spdk_json_decode_string, bdev_names->names,
+	return spdk_json_decode_object(val, rpc_lun_decoders,
+				       SPDK_COUNTOF(rpc_lun_decoders), lun);
+}
+
+struct rpc_luns {
+	size_t num_luns;
+	struct rpc_lun luns[RPC_CONSTRUCT_TARGET_NODE_MAX_LUN];
+};
+
+static int
+decode_rpc_luns(const struct spdk_json_val *val, void *out)
+{
+	struct rpc_luns *luns = out;
+
+	return spdk_json_decode_array(val, decode_rpc_lun, luns->luns,
 				      RPC_CONSTRUCT_TARGET_NODE_MAX_LUN,
-				      &bdev_names->num_names, sizeof(char *));
+				      &luns->num_luns, sizeof(struct rpc_lun));
 }
 
 static void
-free_rpc_bdev_names(struct rpc_bdev_names *r)
+free_rpc_luns(struct rpc_luns *p)
 {
 	size_t i;
 
-	for (i = 0; i < r->num_names; i++) {
-		free(r->names[i]);
+	for (i = 0; i < p->num_luns; i++) {
+		free(p->luns[i].bdev_name);
 	}
-}
-
-struct rpc_lun_ids {
-	size_t num_ids;
-	int32_t ids[RPC_CONSTRUCT_TARGET_NODE_MAX_LUN];
-};
-
-static int
-decode_rpc_lun_ids(const struct spdk_json_val *val, void *out)
-{
-	struct rpc_lun_ids *lun_ids = out;
-
-	return spdk_json_decode_array(val, spdk_json_decode_int32, lun_ids->ids,
-				      RPC_CONSTRUCT_TARGET_NODE_MAX_LUN,
-				      &lun_ids->num_ids, sizeof(int32_t));
 }
 
 struct rpc_target_node {
 	char *name;
 	char *alias_name;
 
-	struct rpc_pg_tags pg_tags;
-	struct rpc_ig_tags ig_tags;
-
-	struct rpc_bdev_names bdev_names;
-	struct rpc_lun_ids lun_ids;
+	struct rpc_pg_ig_maps pg_ig_maps;
+	struct rpc_luns luns;
 
 	int32_t queue_depth;
-	int32_t chap_disabled;
-	int32_t chap_required;
-	int32_t chap_mutual;
-	int32_t chap_auth_group;
+	bool disable_chap;
+	bool require_chap;
+	bool mutual_chap;
+	int32_t chap_group;
 
-	int32_t header_digest;
-	int32_t data_digest;
+	bool header_digest;
+	bool data_digest;
 };
 
 static void
@@ -442,23 +546,21 @@ free_rpc_target_node(struct rpc_target_node *req)
 {
 	free(req->name);
 	free(req->alias_name);
-	free_rpc_bdev_names(&req->bdev_names);
+	free_rpc_luns(&req->luns);
 }
 
 static const struct spdk_json_object_decoder rpc_target_node_decoders[] = {
 	{"name", offsetof(struct rpc_target_node, name), spdk_json_decode_string},
 	{"alias_name", offsetof(struct rpc_target_node, alias_name), spdk_json_decode_string},
-	{"pg_tags", offsetof(struct rpc_target_node, pg_tags), decode_rpc_pg_tags},
-	{"ig_tags", offsetof(struct rpc_target_node, ig_tags), decode_rpc_ig_tags},
-	{"bdev_names", offsetof(struct rpc_target_node, bdev_names), decode_rpc_bdev_names},
-	{"lun_ids", offsetof(struct rpc_target_node, lun_ids), decode_rpc_lun_ids},
+	{"pg_ig_maps", offsetof(struct rpc_target_node, pg_ig_maps), decode_rpc_pg_ig_maps},
+	{"luns", offsetof(struct rpc_target_node, luns), decode_rpc_luns},
 	{"queue_depth", offsetof(struct rpc_target_node, queue_depth), spdk_json_decode_int32},
-	{"chap_disabled", offsetof(struct rpc_target_node, chap_disabled), spdk_json_decode_int32},
-	{"chap_required", offsetof(struct rpc_target_node, chap_required), spdk_json_decode_int32},
-	{"chap_mutual", offsetof(struct rpc_target_node, chap_mutual), spdk_json_decode_int32},
-	{"chap_auth_group", offsetof(struct rpc_target_node, chap_auth_group), spdk_json_decode_int32},
-	{"header_digest", offsetof(struct rpc_target_node, header_digest), spdk_json_decode_int32, true},
-	{"data_digest", offsetof(struct rpc_target_node, data_digest), spdk_json_decode_int32, true},
+	{"disable_chap", offsetof(struct rpc_target_node, disable_chap), spdk_json_decode_bool, true},
+	{"require_chap", offsetof(struct rpc_target_node, require_chap), spdk_json_decode_bool, true},
+	{"mutual_chap", offsetof(struct rpc_target_node, mutual_chap), spdk_json_decode_bool, true},
+	{"chap_group", offsetof(struct rpc_target_node, chap_group), spdk_json_decode_int32, true},
+	{"header_digest", offsetof(struct rpc_target_node, header_digest), spdk_json_decode_bool, true},
+	{"data_digest", offsetof(struct rpc_target_node, data_digest), spdk_json_decode_bool, true},
 };
 
 static void
@@ -468,9 +570,10 @@ spdk_rpc_construct_target_node(struct spdk_jsonrpc_request *request,
 	struct rpc_target_node req = {};
 	struct spdk_json_write_ctx *w;
 	struct spdk_iscsi_tgt_node *target;
-
-	req.header_digest = 0;
-	req.data_digest = 0;
+	int32_t pg_tags[MAX_TARGET_MAP] = {0}, ig_tags[MAX_TARGET_MAP] = {0};
+	char *bdev_names[RPC_CONSTRUCT_TARGET_NODE_MAX_LUN] = {0};
+	int32_t lun_ids[RPC_CONSTRUCT_TARGET_NODE_MAX_LUN] = {0};
+	size_t i;
 
 	if (spdk_json_decode_object(params, rpc_target_node_decoders,
 				    SPDK_COUNTOF(rpc_target_node_decoders),
@@ -479,34 +582,33 @@ spdk_rpc_construct_target_node(struct spdk_jsonrpc_request *request,
 		goto invalid;
 	}
 
-	if (req.pg_tags.num_tags != req.ig_tags.num_tags) {
-		SPDK_ERRLOG("pg_tags/ig_tags count mismatch\n");
-		goto invalid;
+	for (i = 0; i < req.pg_ig_maps.num_maps; i++) {
+		pg_tags[i] = req.pg_ig_maps.maps[i].pg_tag;
+		ig_tags[i] = req.pg_ig_maps.maps[i].ig_tag;
 	}
 
-	if (req.bdev_names.num_names != req.lun_ids.num_ids) {
-		SPDK_ERRLOG("bdev_names/lun_ids count mismatch\n");
-		goto invalid;
+	for (i = 0; i < req.luns.num_luns; i++) {
+		bdev_names[i] = req.luns.luns[i].bdev_name;
+		lun_ids[i] = req.luns.luns[i].lun_id;
 	}
 
 	/*
 	 * Use default parameters in a few places:
 	 *  index = -1 : automatically pick an index for the new target node
 	 *  alias = NULL
-	 *  0, 0 = disable header/data digests
 	 */
 	target = spdk_iscsi_tgt_node_construct(-1, req.name, req.alias_name,
-					       req.pg_tags.tags,
-					       req.ig_tags.tags,
-					       req.pg_tags.num_tags,
-					       (const char **)req.bdev_names.names,
-					       req.lun_ids.ids,
-					       req.bdev_names.num_names,
+					       pg_tags,
+					       ig_tags,
+					       req.pg_ig_maps.num_maps,
+					       (const char **)bdev_names,
+					       lun_ids,
+					       req.luns.num_luns,
 					       req.queue_depth,
-					       req.chap_disabled,
-					       req.chap_required,
-					       req.chap_mutual,
-					       req.chap_auth_group,
+					       req.disable_chap,
+					       req.require_chap,
+					       req.mutual_chap,
+					       req.chap_group,
 					       req.header_digest,
 					       req.data_digest);
 
@@ -531,36 +633,31 @@ invalid:
 }
 SPDK_RPC_REGISTER("construct_target_node", spdk_rpc_construct_target_node)
 
-struct rpc_pg_ig_maps {
+struct rpc_tgt_node_pg_ig_maps {
 	char *name;
-	struct rpc_pg_tags pg_tags;
-	struct rpc_ig_tags ig_tags;
+	struct rpc_pg_ig_maps pg_ig_maps;
 };
 
-static const struct spdk_json_object_decoder rpc_pg_ig_maps_decoders[] = {
-	{"name", offsetof(struct rpc_pg_ig_maps, name), spdk_json_decode_string},
-	{"pg_tags", offsetof(struct rpc_pg_ig_maps, pg_tags), decode_rpc_pg_tags},
-	{"ig_tags", offsetof(struct rpc_pg_ig_maps, ig_tags), decode_rpc_ig_tags},
+static const struct spdk_json_object_decoder rpc_tgt_node_pg_ig_maps_decoders[] = {
+	{"name", offsetof(struct rpc_tgt_node_pg_ig_maps, name), spdk_json_decode_string},
+	{"pg_ig_maps", offsetof(struct rpc_tgt_node_pg_ig_maps, pg_ig_maps), decode_rpc_pg_ig_maps},
 };
 
 static void
 spdk_rpc_add_pg_ig_maps(struct spdk_jsonrpc_request *request,
 			const struct spdk_json_val *params)
 {
-	struct rpc_pg_ig_maps req = {};
+	struct rpc_tgt_node_pg_ig_maps req = {};
 	struct spdk_json_write_ctx *w;
 	struct spdk_iscsi_tgt_node *target;
+	int32_t pg_tags[MAX_TARGET_MAP] = {0}, ig_tags[MAX_TARGET_MAP] = {0};
+	size_t i;
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_pg_ig_maps_decoders,
-				    SPDK_COUNTOF(rpc_pg_ig_maps_decoders),
+	if (spdk_json_decode_object(params, rpc_tgt_node_pg_ig_maps_decoders,
+				    SPDK_COUNTOF(rpc_tgt_node_pg_ig_maps_decoders),
 				    &req)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
-		goto invalid;
-	}
-
-	if (req.pg_tags.num_tags != req.ig_tags.num_tags) {
-		SPDK_ERRLOG("pg_tags/ig_tags count mismatch\n");
 		goto invalid;
 	}
 
@@ -570,9 +667,13 @@ spdk_rpc_add_pg_ig_maps(struct spdk_jsonrpc_request *request,
 		goto invalid;
 	}
 
-	rc = spdk_iscsi_tgt_node_add_pg_ig_maps(target, req.pg_tags.tags,
-						req.ig_tags.tags,
-						req.pg_tags.num_tags);
+	for (i = 0; i < req.pg_ig_maps.num_maps; i++) {
+		pg_tags[i] = req.pg_ig_maps.maps[i].pg_tag;
+		ig_tags[i] = req.pg_ig_maps.maps[i].ig_tag;
+	}
+
+	rc = spdk_iscsi_tgt_node_add_pg_ig_maps(target, pg_tags, ig_tags,
+						req.pg_ig_maps.num_maps);
 	if (rc < 0) {
 		SPDK_ERRLOG("add pg-ig maps failed\n");
 		goto invalid;
@@ -598,20 +699,17 @@ static void
 spdk_rpc_delete_pg_ig_maps(struct spdk_jsonrpc_request *request,
 			   const struct spdk_json_val *params)
 {
-	struct rpc_pg_ig_maps req = {};
+	struct rpc_tgt_node_pg_ig_maps req = {};
 	struct spdk_json_write_ctx *w;
 	struct spdk_iscsi_tgt_node *target;
+	int32_t pg_tags[MAX_TARGET_MAP] = {0}, ig_tags[MAX_TARGET_MAP] = {0};
+	size_t i;
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_pg_ig_maps_decoders,
-				    SPDK_COUNTOF(rpc_pg_ig_maps_decoders),
+	if (spdk_json_decode_object(params, rpc_tgt_node_pg_ig_maps_decoders,
+				    SPDK_COUNTOF(rpc_tgt_node_pg_ig_maps_decoders),
 				    &req)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
-		goto invalid;
-	}
-
-	if (req.pg_tags.num_tags != req.ig_tags.num_tags) {
-		SPDK_ERRLOG("pg_tags/ig_tags count mismatch\n");
 		goto invalid;
 	}
 
@@ -621,9 +719,13 @@ spdk_rpc_delete_pg_ig_maps(struct spdk_jsonrpc_request *request,
 		goto invalid;
 	}
 
-	rc = spdk_iscsi_tgt_node_delete_pg_ig_maps(target, req.pg_tags.tags,
-			req.ig_tags.tags,
-			req.pg_tags.num_tags);
+	for (i = 0; i < req.pg_ig_maps.num_maps; i++) {
+		pg_tags[i] = req.pg_ig_maps.maps[i].pg_tag;
+		ig_tags[i] = req.pg_ig_maps.maps[i].ig_tag;
+	}
+
+	rc = spdk_iscsi_tgt_node_delete_pg_ig_maps(target, pg_tags, ig_tags,
+			req.pg_ig_maps.num_maps);
 	if (rc < 0) {
 		SPDK_ERRLOG("remove pg-ig maps failed\n");
 		goto invalid;
@@ -701,12 +803,38 @@ invalid:
 SPDK_RPC_REGISTER("delete_target_node", spdk_rpc_delete_target_node)
 
 static void
+dump_portal_group(struct spdk_json_write_ctx *w, struct spdk_iscsi_portal_grp *pg)
+{
+	struct spdk_iscsi_portal *portal;
+
+	spdk_json_write_object_begin(w);
+
+	spdk_json_write_name(w, "portals");
+	spdk_json_write_array_begin(w);
+	TAILQ_FOREACH(portal, &pg->head, per_pg_tailq) {
+		spdk_json_write_object_begin(w);
+		spdk_json_write_name(w, "host");
+		spdk_json_write_string(w, portal->host);
+		spdk_json_write_name(w, "port");
+		spdk_json_write_string(w, portal->port);
+		spdk_json_write_name(w, "cpumask");
+		spdk_json_write_string_fmt(w, "0x%s", spdk_cpuset_fmt(portal->cpumask));
+		spdk_json_write_object_end(w);
+	}
+	spdk_json_write_array_end(w);
+
+	spdk_json_write_name(w, "tag");
+	spdk_json_write_int32(w, pg->tag);
+
+	spdk_json_write_object_end(w);
+}
+
+static void
 spdk_rpc_get_portal_groups(struct spdk_jsonrpc_request *request,
 			   const struct spdk_json_val *params)
 {
 	struct spdk_json_write_ctx *w;
 	struct spdk_iscsi_portal_grp *pg;
-	struct spdk_iscsi_portal *portal;
 
 	if (params != NULL) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
@@ -722,26 +850,7 @@ spdk_rpc_get_portal_groups(struct spdk_jsonrpc_request *request,
 	spdk_json_write_array_begin(w);
 
 	TAILQ_FOREACH(pg, &g_spdk_iscsi.pg_head, tailq) {
-		spdk_json_write_object_begin(w);
-
-		spdk_json_write_name(w, "portals");
-		spdk_json_write_array_begin(w);
-		TAILQ_FOREACH(portal, &pg->head, per_pg_tailq) {
-			spdk_json_write_object_begin(w);
-			spdk_json_write_name(w, "host");
-			spdk_json_write_string(w, portal->host);
-			spdk_json_write_name(w, "port");
-			spdk_json_write_string(w, portal->port);
-			spdk_json_write_name(w, "cpumask");
-			spdk_json_write_string_fmt(w, "0x%s", spdk_cpuset_fmt(portal->cpumask));
-			spdk_json_write_object_end(w);
-		}
-		spdk_json_write_array_end(w);
-
-		spdk_json_write_name(w, "tag");
-		spdk_json_write_int32(w, pg->tag);
-
-		spdk_json_write_object_end(w);
+		dump_portal_group(w, pg);
 	}
 
 	spdk_json_write_array_end(w);
@@ -826,7 +935,8 @@ spdk_rpc_add_portal_group(struct spdk_jsonrpc_request *request,
 			  const struct spdk_json_val *params)
 {
 	struct rpc_portal_group req = {};
-	struct spdk_iscsi_portal *portal_list[MAX_PORTAL] = {};
+	struct spdk_iscsi_portal_grp *pg = NULL;
+	struct spdk_iscsi_portal *portal;
 	struct spdk_json_write_ctx *w;
 	size_t i = 0;
 	int rc = -1;
@@ -838,21 +948,31 @@ spdk_rpc_add_portal_group(struct spdk_jsonrpc_request *request,
 		goto out;
 	}
 
+	pg = spdk_iscsi_portal_grp_create(req.tag);
+	if (pg == NULL) {
+		SPDK_ERRLOG("portal_grp_create failed\n");
+		goto out;
+	}
 	for (i = 0; i < req.portal_list.num_portals; i++) {
-		portal_list[i] = spdk_iscsi_portal_create(req.portal_list.portals[i].host,
-				 req.portal_list.portals[i].port,
-				 req.portal_list.portals[i].cpumask);
-		if (portal_list[i] == NULL) {
-			SPDK_ERRLOG("portal_list allocation failed\n");
+		portal = spdk_iscsi_portal_create(req.portal_list.portals[i].host,
+						  req.portal_list.portals[i].port,
+						  req.portal_list.portals[i].cpumask);
+		if (portal == NULL) {
+			SPDK_ERRLOG("portal_create failed\n");
 			goto out;
 		}
+		spdk_iscsi_portal_grp_add_portal(pg, portal);
 	}
 
-	rc = spdk_iscsi_portal_grp_create_from_portal_list(req.tag, portal_list,
-			req.portal_list.num_portals);
+	rc = spdk_iscsi_portal_grp_open(pg);
+	if (rc != 0) {
+		SPDK_ERRLOG("portal_grp_open failed\n");
+		goto out;
+	}
 
-	if (rc < 0) {
-		SPDK_ERRLOG("create_from_portal_list failed\n");
+	rc = spdk_iscsi_portal_grp_register(pg);
+	if (rc != 0) {
+		SPDK_ERRLOG("portal_grp_register failed\n");
 	}
 
 out:
@@ -865,8 +985,8 @@ out:
 	} else {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
 
-		for (; i > 0; --i) {
-			spdk_iscsi_portal_destroy(portal_list[i - 1]);
+		if (pg != NULL) {
+			spdk_iscsi_portal_grp_release(pg);
 		}
 	}
 	free_rpc_portal_group(&req);
@@ -896,7 +1016,7 @@ spdk_rpc_delete_portal_group(struct spdk_jsonrpc_request *request,
 		goto invalid;
 	}
 
-	pg = spdk_iscsi_portal_grp_find_by_tag(req.tag);
+	pg = spdk_iscsi_portal_grp_unregister(req.tag);
 	if (!pg) {
 		goto invalid;
 	}
@@ -1110,16 +1230,14 @@ spdk_rpc_get_iscsi_global_params(struct spdk_jsonrpc_request *request,
 	spdk_json_write_name(w, "nop_in_interval");
 	spdk_json_write_int32(w, g_spdk_iscsi.nopininterval);
 
-	spdk_json_write_name(w, "discovery_auth_method");
-	if (g_spdk_iscsi.no_discovery_auth != 0) {
-		spdk_json_write_string(w, "none");
-	} else if (g_spdk_iscsi.req_discovery_auth == 0) {
-		spdk_json_write_string(w, "auto");
-	} else if (g_spdk_iscsi.req_discovery_auth_mutual != 0) {
-		spdk_json_write_string(w, "chap mutual");
-	} else {
-		spdk_json_write_string(w, "chap");
-	}
+	spdk_json_write_name(w, "no_discovery_auth");
+	spdk_json_write_bool(w, g_spdk_iscsi.no_discovery_auth);
+
+	spdk_json_write_name(w, "req_discovery_auth");
+	spdk_json_write_bool(w, g_spdk_iscsi.req_discovery_auth);
+
+	spdk_json_write_name(w, "req_discovery_auth_mutual");
+	spdk_json_write_bool(w, g_spdk_iscsi.req_discovery_auth_mutual);
 
 	spdk_json_write_name(w, "discovery_auth_group");
 	spdk_json_write_int32(w, g_spdk_iscsi.discovery_auth_group);

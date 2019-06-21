@@ -144,7 +144,6 @@ libceph-common.so.0 librados2 #MINVER#
  module_has_param@Base 12.0.3
  module_load@Base 12.0.3
  pem_key@Base 12.0.3
- pipe_cloexec@Base 12.0.3
  resolve_addrs@Base 12.0.3
  reverse_bits@Base 12.1.4
  reverse_nibbles@Base 12.1.4

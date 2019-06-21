@@ -40,6 +40,7 @@
 #include "spdk/endian.h"
 #include "spdk/env.h"
 #include "spdk/copy_engine.h"
+#include "spdk/json.h"
 #include "spdk/io_channel.h"
 #include "spdk/queue.h"
 #include "spdk/string.h"
@@ -49,7 +50,7 @@
 
 struct malloc_disk {
 	struct spdk_bdev		disk;
-	void 				*malloc_buf;
+	void				*malloc_buf;
 	TAILQ_ENTRY(malloc_disk)	link;
 };
 
@@ -101,8 +102,15 @@ bdev_malloc_get_ctx_size(void)
 	return sizeof(struct malloc_task) + spdk_copy_task_size();
 }
 
-SPDK_BDEV_MODULE_REGISTER(malloc, bdev_malloc_initialize, NULL,
-			  bdev_malloc_get_spdk_running_config, bdev_malloc_get_ctx_size, NULL)
+static struct spdk_bdev_module malloc_if = {
+	.name = "malloc",
+	.module_init = bdev_malloc_initialize,
+	.config_text = bdev_malloc_get_spdk_running_config,
+	.get_ctx_size = bdev_malloc_get_ctx_size,
+
+};
+
+SPDK_BDEV_MODULE_REGISTER(&malloc_if)
 
 static void
 malloc_disk_free(struct malloc_disk *malloc_disk)
@@ -339,14 +347,37 @@ bdev_malloc_get_io_channel(void *ctx)
 	return spdk_copy_engine_get_io_channel();
 }
 
+static void
+bdev_malloc_write_json_config(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
+{
+	char uuid_str[SPDK_UUID_STRING_LEN];
+
+	spdk_json_write_object_begin(w);
+
+	spdk_json_write_named_string(w, "method", "construct_malloc_bdev");
+
+	spdk_json_write_named_object_begin(w, "params");
+	spdk_json_write_named_string(w, "name", bdev->name);
+	spdk_json_write_named_uint64(w, "num_blocks", bdev->blockcnt);
+	spdk_json_write_named_uint32(w, "block_size", bdev->blocklen);
+	spdk_uuid_fmt_lower(uuid_str, sizeof(uuid_str), &bdev->uuid);
+	spdk_json_write_named_string(w, "uuid", uuid_str);
+
+	spdk_json_write_object_end(w);
+
+	spdk_json_write_object_end(w);
+}
+
 static const struct spdk_bdev_fn_table malloc_fn_table = {
 	.destruct		= bdev_malloc_destruct,
 	.submit_request		= bdev_malloc_submit_request,
 	.io_type_supported	= bdev_malloc_io_type_supported,
 	.get_io_channel		= bdev_malloc_get_io_channel,
+	.write_config_json	= bdev_malloc_write_json_config,
 };
 
-struct spdk_bdev *create_malloc_disk(const char *name, uint64_t num_blocks, uint32_t block_size)
+struct spdk_bdev *create_malloc_disk(const char *name, const struct spdk_uuid *uuid,
+				     uint64_t num_blocks, uint32_t block_size)
 {
 	struct malloc_disk	*mdisk;
 	int			rc;
@@ -396,10 +427,15 @@ struct spdk_bdev *create_malloc_disk(const char *name, uint64_t num_blocks, uint
 	mdisk->disk.write_cache = 1;
 	mdisk->disk.blocklen = block_size;
 	mdisk->disk.blockcnt = num_blocks;
+	if (uuid) {
+		mdisk->disk.uuid = *uuid;
+	} else {
+		spdk_uuid_generate(&mdisk->disk.uuid);
+	}
 
 	mdisk->disk.ctxt = mdisk;
 	mdisk->disk.fn_table = &malloc_fn_table;
-	mdisk->disk.module = SPDK_GET_BDEV_MODULE(malloc);
+	mdisk->disk.module = &malloc_if;
 
 	rc = spdk_bdev_register(&mdisk->disk);
 	if (rc) {
@@ -434,7 +470,7 @@ static int bdev_malloc_initialize(void)
 		}
 		size = (uint64_t)LunSizeInMB * 1024 * 1024;
 		for (i = 0; i < NumberOfLuns; i++) {
-			bdev = create_malloc_disk(NULL, size / BlockSize, BlockSize);
+			bdev = create_malloc_disk(NULL, NULL, size / BlockSize, BlockSize);
 			if (bdev == NULL) {
 				SPDK_ERRLOG("Could not create malloc disk\n");
 				rc = EINVAL;
@@ -469,7 +505,7 @@ bdev_malloc_get_spdk_running_config(FILE *fp)
 			"\n"
 			"# Users may change this section to create a different number or size of\n"
 			"# malloc LUNs.\n"
-			"# This will generate %d LUNs with a malloc-allocated backend. Each LUN \n"
+			"# This will generate %d LUNs with a malloc-allocated backend. Each LUN\n"
 			"# will be %" PRIu64 "MB in size and these will be named Malloc0 through Malloc%d.\n"
 			"# Not all LUNs defined here are necessarily used below.\n"
 			"[Malloc]\n"

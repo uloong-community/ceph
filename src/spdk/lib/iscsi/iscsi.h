@@ -39,6 +39,8 @@
 
 #include "spdk/bdev.h"
 #include "spdk/iscsi_spec.h"
+#include "spdk/event.h"
+#include "spdk/io_channel.h"
 
 #include "iscsi/param.h"
 #include "iscsi/tgt_node.h"
@@ -68,14 +70,15 @@
 #define DEFAULT_DEFAULTTIME2WAIT 2
 #define DEFAULT_DEFAULTTIME2RETAIN 20
 #define DEFAULT_FIRSTBURSTLENGTH 8192
-#define DEFAULT_INITIALR2T 1
-#define DEFAULT_IMMEDIATEDATA 1
-#define DEFAULT_DATAPDUINORDER 1
-#define DEFAULT_DATASEQUENCEINORDER 1
+#define DEFAULT_INITIALR2T true
+#define DEFAULT_IMMEDIATEDATA true
+#define DEFAULT_DATAPDUINORDER true
+#define DEFAULT_DATASEQUENCEINORDER true
 #define DEFAULT_ERRORRECOVERYLEVEL 0
 #define DEFAULT_TIMEOUT 60
 #define MAX_NOPININTERVAL 60
 #define DEFAULT_NOPININTERVAL 30
+#define DEFAULT_CONNECTIONS_PER_LCORE 4
 
 /*
  * SPDK iSCSI target currently only supports 64KB as the maximum data segment length
@@ -242,16 +245,45 @@ struct spdk_iscsi_sess {
 	uint32_t DefaultTime2Retain;
 	uint32_t FirstBurstLength;
 	uint32_t MaxBurstLength;
-	uint32_t InitialR2T;
-	uint32_t ImmediateData;
-	uint32_t DataPDUInOrder;
-	uint32_t DataSequenceInOrder;
+	bool InitialR2T;
+	bool ImmediateData;
+	bool DataPDUInOrder;
+	bool DataSequenceInOrder;
 	uint32_t ErrorRecoveryLevel;
 
 	uint32_t ExpCmdSN;
 	uint32_t MaxCmdSN;
 
 	uint32_t current_text_itt;
+};
+
+struct spdk_iscsi_poll_group {
+	uint32_t					core;
+	struct spdk_poller				*poller;
+	struct spdk_poller				*nop_poller;
+	STAILQ_HEAD(connections, spdk_iscsi_conn)	connections;
+	struct spdk_sock_group				*sock_group;
+};
+
+struct spdk_iscsi_opts {
+	char *authfile;
+	char *nodebase;
+	int timeout;
+	int nopininterval;
+	bool no_discovery_auth;
+	bool req_discovery_auth;
+	bool req_discovery_auth_mutual;
+	int discovery_auth_group;
+	uint32_t MaxSessions;
+	uint32_t MaxConnectionsPerSession;
+	uint32_t MaxConnections;
+	uint32_t MaxQueueDepth;
+	uint32_t DefaultTime2Wait;
+	uint32_t DefaultTime2Retain;
+	bool ImmediateData;
+	uint32_t ErrorRecoveryLevel;
+	bool AllowDuplicateIsid;
+	uint32_t min_connections_per_core;
 };
 
 struct spdk_iscsi_globals {
@@ -261,14 +293,13 @@ struct spdk_iscsi_globals {
 	TAILQ_HEAD(, spdk_iscsi_portal)		portal_head;
 	TAILQ_HEAD(, spdk_iscsi_portal_grp)	pg_head;
 	TAILQ_HEAD(, spdk_iscsi_init_grp)	ig_head;
-	int ntargets;
 	TAILQ_HEAD(, spdk_iscsi_tgt_node)	target_head;
 
 	int timeout;
 	int nopininterval;
-	int no_discovery_auth;
-	int req_discovery_auth;
-	int req_discovery_auth_mutual;
+	bool no_discovery_auth;
+	bool req_discovery_auth;
+	bool req_discovery_auth_mutual;
 	int discovery_auth_group;
 
 	uint32_t MaxSessions;
@@ -277,9 +308,9 @@ struct spdk_iscsi_globals {
 	uint32_t MaxQueueDepth;
 	uint32_t DefaultTime2Wait;
 	uint32_t DefaultTime2Retain;
-	uint32_t ImmediateData;
+	bool ImmediateData;
 	uint32_t ErrorRecoveryLevel;
-	uint32_t AllowDuplicateIsid;
+	bool AllowDuplicateIsid;
 
 	struct spdk_mempool *pdu_pool;
 	struct spdk_mempool *pdu_immediate_data_pool;
@@ -288,6 +319,7 @@ struct spdk_iscsi_globals {
 	struct spdk_mempool *task_pool;
 
 	struct spdk_iscsi_sess	**session;
+	struct spdk_iscsi_poll_group *poll_group;
 };
 
 #define ISCSI_SECURITY_NEGOTIATION_PHASE	0
@@ -317,13 +349,15 @@ extern struct spdk_iscsi_globals g_spdk_iscsi;
 
 struct spdk_iscsi_task;
 
-int spdk_iscsi_init(void);
+typedef void (*spdk_iscsi_init_cb)(void *cb_arg, int rc);
+
+void spdk_iscsi_init(spdk_iscsi_init_cb cb_fn, void *cb_arg);
 typedef void (*spdk_iscsi_fini_cb)(void *arg);
 void spdk_iscsi_fini(spdk_iscsi_fini_cb cb_fn, void *cb_arg);
-void spdk_iscsi_fini_done(void);
+void spdk_shutdown_iscsi_conns_done(void);
 void spdk_iscsi_config_text(FILE *fp);
 
-int spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn);
+void spdk_iscsi_send_nopin(struct spdk_iscsi_conn *conn);
 void spdk_iscsi_task_response(struct spdk_iscsi_conn *conn,
 			      struct spdk_iscsi_task *task);
 int spdk_iscsi_execute(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu);

@@ -49,6 +49,23 @@ function usage()
 	exit 0
 }
 
+# In monolithic kernels the lsmod won't work. So
+# back that with a /sys/modules check. Return a different code for
+# built-in vs module just in case we want that down the road.
+function check_for_driver {
+	$(lsmod | grep $1 > /dev/null)
+	if [ $? -eq 0 ]; then
+		return 1
+	else
+		if [[ -d /sys/module/$1 ]]; then
+			return 2
+		else
+			return 0
+		fi
+	fi
+	return 0
+}
+
 function pci_can_bind() {
 	if [[ ${#PCI_WHITELIST[@]} == 0 ]]; then
 		#no whitelist specified, bind all devices
@@ -122,8 +139,8 @@ function get_nvme_name_from_bdf {
 		if [ -z "$link_name" ]; then
 			link_name=$(readlink /sys/block/$dev/device)
 		fi
-		bdf=$(basename "$link_name")
-		if [ "$bdf" = "$1" ]; then
+		link_bdf=$(basename "$link_name")
+		if [ "$link_bdf" = "$1" ]; then
 			eval "$2=$dev"
 			return
 		fi
@@ -131,14 +148,12 @@ function get_nvme_name_from_bdf {
 }
 
 function get_virtio_names_from_bdf {
-	set +e
-	virtio_ctrlrs=`lsblk --nodeps --output "NAME,SUBSYSTEMS" | grep virtio | awk '{print $1}'`
-	set -e
+	blk_devs=`lsblk --nodeps --output NAME`
 	virtio_names=''
 
-	for ctrlr in $virtio_ctrlrs; do
-		if readlink "/sys/block/$ctrlr" | grep -q "$1"; then
-			virtio_names="$virtio_names $ctrlr"
+	for dev in $blk_devs; do
+		if readlink "/sys/block/$dev" | grep -q "$1"; then
+			virtio_names="$virtio_names $dev"
 		fi
 	done
 
@@ -190,10 +205,10 @@ function configure_linux_pci {
 	done
 	rm $TMP
 
-	# virtio-scsi
+	# virtio
 	TMP=`mktemp`
-	#collect all the device_id info of virtio-scsi devices.
-	grep "PCI_DEVICE_ID_VIRTIO_SCSI" $rootdir/include/spdk/pci_ids.h \
+	#collect all the device_id info of virtio devices.
+	grep "PCI_DEVICE_ID_VIRTIO" $rootdir/include/spdk/pci_ids.h \
 	| awk -F"x" '{print $2}' > $TMP
 
 	for dev_id in `cat $TMP`; do
@@ -277,7 +292,7 @@ function configure_linux {
 function reset_linux_pci {
 	# NVMe
 	set +e
-	lsmod | grep nvme > /dev/null
+	check_for_driver nvme
 	driver_loaded=$?
 	set -e
 	for bdf in $(iter_pci_class_code 01 08 02); do
@@ -285,7 +300,7 @@ function reset_linux_pci {
 			echo "Skipping un-whitelisted NVMe controller $blkname ($bdf)"
 			continue
 		fi
-		if [ $driver_loaded -eq 0 ]; then
+		if [ $driver_loaded -ne 0 ]; then
 			linux_bind_driver "$bdf" nvme
 		else
 			linux_unbind_driver "$bdf"
@@ -299,7 +314,7 @@ function reset_linux_pci {
 	| awk -F"x" '{print $2}' > $TMP
 
 	set +e
-	lsmod | grep ioatdma > /dev/null
+	check_for_driver ioatdma
 	driver_loaded=$?
 	set -e
 	for dev_id in `cat $TMP`; do
@@ -308,7 +323,7 @@ function reset_linux_pci {
 				echo "Skipping un-whitelisted I/OAT device at $bdf"
 				continue
 			fi
-			if [ $driver_loaded -eq 0 ]; then
+			if [ $driver_loaded -ne 0 ]; then
 				linux_bind_driver "$bdf" ioatdma
 			else
 				linux_unbind_driver "$bdf"
@@ -317,10 +332,10 @@ function reset_linux_pci {
 	done
 	rm $TMP
 
-	# virtio-scsi
+	# virtio
 	TMP=`mktemp`
-	#collect all the device_id info of virtio-scsi devices.
-	grep "PCI_DEVICE_ID_VIRTIO_SCSI" $rootdir/include/spdk/pci_ids.h \
+	#collect all the device_id info of virtio devices.
+	grep "PCI_DEVICE_ID_VIRTIO" $rootdir/include/spdk/pci_ids.h \
 	| awk -F"x" '{print $2}' > $TMP
 
 	# TODO: check if virtio-pci is loaded first and just unbind if it is not loaded
@@ -351,6 +366,35 @@ function reset_linux {
 }
 
 function status_linux {
+	echo "Hugepages"
+	printf "%-6s %10s %8s / %6s\n" "node" "hugesize"  "free" "total"
+
+	numa_nodes=0
+	shopt -s nullglob
+	for path in /sys/devices/system/node/node?/hugepages/hugepages-*/; do
+		numa_nodes=$((numa_nodes + 1))
+		free_pages=`cat $path/free_hugepages`
+		all_pages=`cat $path/nr_hugepages`
+
+		[[ $path =~ (node[0-9]+)/hugepages/hugepages-([0-9]+kB) ]]
+
+		node=${BASH_REMATCH[1]}
+		huge_size=${BASH_REMATCH[2]}
+
+		printf "%-6s %10s %8s / %6s\n" $node $huge_size $free_pages $all_pages
+	done
+	shopt -u nullglob
+
+	# fall back to system-wide hugepages
+	if [ "$numa_nodes" = "0" ]; then
+		free_pages=`grep HugePages_Free /proc/meminfo | awk '{ print $2 }'`
+		all_pages=`grep HugePages_Total /proc/meminfo | awk '{ print $2 }'`
+		node="-"
+		huge_size="$HUGEPGSZ"
+
+		printf "%-6s %10s %8s / %6s\n" $node $huge_size $free_pages $all_pages
+	fi
+
 	echo "NVMe devices"
 
 	echo -e "BDF\t\tNuma Node\tDriver name\t\tDevice name"
@@ -381,8 +425,8 @@ function status_linux {
 
 	echo "virtio"
 
-	#collect all the device_id info of virtio-scsi devices.
-	TMP=`grep "PCI_DEVICE_ID_VIRTIO_SCSI" $rootdir/include/spdk/pci_ids.h \
+	#collect all the device_id info of virtio devices.
+	TMP=`grep "PCI_DEVICE_ID_VIRTIO" $rootdir/include/spdk/pci_ids.h \
 	| awk -F"x" '{print $2}'`
 	echo -e "BDF\t\tNuma Node\tDriver Name\t\tDevice Name"
 	for dev_id in $TMP; do

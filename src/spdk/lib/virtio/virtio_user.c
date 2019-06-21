@@ -59,9 +59,7 @@ virtio_user_create_queue(struct virtio_dev *vdev, uint32_t queue_sel)
 
 	file.index = queue_sel;
 	file.fd = dev->callfds[queue_sel];
-	dev->ops->send_request(dev, VHOST_USER_SET_VRING_CALL, &file);
-
-	return 0;
+	return dev->ops->send_request(dev, VHOST_USER_SET_VRING_CALL, &file);
 }
 
 static int
@@ -79,16 +77,26 @@ virtio_user_kick_queue(struct virtio_dev *vdev, uint32_t queue_sel)
 		.log_guest_addr = 0,
 		.flags = 0, /* disable log */
 	};
+	int rc;
 
 	state.index = queue_sel;
 	state.num = vring->num;
-	dev->ops->send_request(dev, VHOST_USER_SET_VRING_NUM, &state);
+	rc = dev->ops->send_request(dev, VHOST_USER_SET_VRING_NUM, &state);
+	if (rc < 0) {
+		return rc;
+	}
 
 	state.index = queue_sel;
 	state.num = 0; /* no reservation */
-	dev->ops->send_request(dev, VHOST_USER_SET_VRING_BASE, &state);
+	rc = dev->ops->send_request(dev, VHOST_USER_SET_VRING_BASE, &state);
+	if (rc < 0) {
+		return rc;
+	}
 
-	dev->ops->send_request(dev, VHOST_USER_SET_VRING_ADDR, &addr);
+	rc = dev->ops->send_request(dev, VHOST_USER_SET_VRING_ADDR, &addr);
+	if (rc < 0) {
+		return rc;
+	}
 
 	/* Of all per virtqueue MSGs, make sure VHOST_USER_SET_VRING_KICK comes
 	 * lastly because vhost depends on this msg to judge if
@@ -96,9 +104,7 @@ virtio_user_kick_queue(struct virtio_dev *vdev, uint32_t queue_sel)
 	 */
 	file.index = queue_sel;
 	file.fd = dev->kickfds[queue_sel];
-	dev->ops->send_request(dev, VHOST_USER_SET_VRING_KICK, &file);
-
-	return 0;
+	return dev->ops->send_request(dev, VHOST_USER_SET_VRING_KICK, &file);
 }
 
 static int
@@ -109,9 +115,8 @@ virtio_user_stop_queue(struct virtio_dev *vdev, uint32_t queue_sel)
 
 	state.index = queue_sel;
 	state.num = 0;
-	dev->ops->send_request(dev, VHOST_USER_GET_VRING_BASE, &state);
 
-	return 0;
+	return dev->ops->send_request(dev, VHOST_USER_GET_VRING_BASE, &state);
 }
 
 static int
@@ -201,28 +206,58 @@ static void
 virtio_user_read_dev_config(struct virtio_dev *vdev, size_t offset,
 			    void *dst, int length)
 {
-	SPDK_ERRLOG("not supported offset=%zu, len=%d\n", offset, length);
+	struct virtio_user_dev *dev = vdev->ctx;
+	struct vhost_user_config cfg = {0};
+
+	cfg.offset = 0;
+	cfg.size = VHOST_USER_MAX_CONFIG_SIZE;
+
+	if (dev->ops->send_request(dev, VHOST_USER_GET_CONFIG, &cfg) < 0) {
+		SPDK_ERRLOG("get_config failed: %s\n", spdk_strerror(errno));
+		return;
+	}
+
+	memcpy(dst, cfg.region + offset, length);
 }
 
 static void
 virtio_user_write_dev_config(struct virtio_dev *vdev, size_t offset,
 			     const void *src, int length)
 {
-	SPDK_ERRLOG("not supported offset=%zu, len=%d\n", offset, length);
+	struct virtio_user_dev *dev = vdev->ctx;
+	struct vhost_user_config cfg = {0};
+
+	cfg.offset = offset;
+	cfg.size = length;
+	memcpy(cfg.region, src, length);
+
+	if (dev->ops->send_request(dev, VHOST_USER_SET_CONFIG, &cfg) < 0) {
+		SPDK_ERRLOG("set_config failed: %s\n", spdk_strerror(errno));
+		return;
+	}
 }
 
 static void
 virtio_user_set_status(struct virtio_dev *vdev, uint8_t status)
 {
 	struct virtio_user_dev *dev = vdev->ctx;
+	int rc = 0;
 
-	if (status & VIRTIO_CONFIG_S_DRIVER_OK) {
-		virtio_user_start_device(vdev);
+	if ((dev->status & VIRTIO_CONFIG_S_NEEDS_RESET) &&
+	    status != VIRTIO_CONFIG_S_RESET) {
+		rc = -1;
+	} else if (status & VIRTIO_CONFIG_S_DRIVER_OK) {
+		rc = virtio_user_start_device(vdev);
 	} else if (status == VIRTIO_CONFIG_S_RESET &&
 		   (dev->status & VIRTIO_CONFIG_S_DRIVER_OK)) {
-		virtio_user_stop_device(vdev);
+		rc = virtio_user_stop_device(vdev);
 	}
-	dev->status = status;
+
+	if (rc != 0) {
+		dev->status |= VIRTIO_CONFIG_S_NEEDS_RESET;
+	} else {
+		dev->status = status;
+	}
 }
 
 static uint8_t
@@ -264,16 +299,12 @@ virtio_user_set_features(struct virtio_dev *vdev, uint64_t features)
 	return 0;
 }
 
-/* This function is to get the queue size, aka, number of descs, of a specified
- * queue. Different with the VHOST_USER_GET_QUEUE_NUM, which is used to get the
- * max supported queues.
- */
 static uint16_t
-virtio_user_get_queue_num(struct virtio_dev *vdev, uint16_t queue_id)
+virtio_user_get_queue_size(struct virtio_dev *vdev, uint16_t queue_id)
 {
 	struct virtio_user_dev *dev = vdev->ctx;
 
-	/* Currently, each queue has same queue size */
+	/* Currently each queue has same queue size */
 	return dev->queue_size;
 }
 
@@ -366,7 +397,7 @@ virtio_user_destroy(struct virtio_dev *vdev)
 }
 
 static void
-virtio_user_dump_json_config(struct virtio_dev *vdev, struct spdk_json_write_ctx *w)
+virtio_user_dump_json_info(struct virtio_dev *vdev, struct spdk_json_write_ctx *w)
 {
 	struct virtio_user_dev *dev = vdev->ctx;
 
@@ -377,6 +408,17 @@ virtio_user_dump_json_config(struct virtio_dev *vdev, struct spdk_json_write_ctx
 	spdk_json_write_string(w, dev->path);
 }
 
+static void
+virtio_user_write_json_config(struct virtio_dev *vdev, struct spdk_json_write_ctx *w)
+{
+	struct virtio_user_dev *dev = vdev->ctx;
+
+	spdk_json_write_named_string(w, "trtype", "user");
+	spdk_json_write_named_string(w, "traddr", dev->path);
+	spdk_json_write_named_uint32(w, "vq_count", vdev->max_queues - vdev->fixed_queues_num);
+	spdk_json_write_named_uint32(w, "vq_size", virtio_dev_backend_ops(vdev)->get_queue_size(vdev, 0));
+}
+
 static const struct virtio_dev_ops virtio_user_ops = {
 	.read_dev_cfg	= virtio_user_read_dev_config,
 	.write_dev_cfg	= virtio_user_write_dev_config,
@@ -385,11 +427,12 @@ static const struct virtio_dev_ops virtio_user_ops = {
 	.get_features	= virtio_user_get_features,
 	.set_features	= virtio_user_set_features,
 	.destruct_dev	= virtio_user_destroy,
-	.get_queue_num	= virtio_user_get_queue_num,
+	.get_queue_size	= virtio_user_get_queue_size,
 	.setup_queue	= virtio_user_setup_queue,
 	.del_queue	= virtio_user_del_queue,
 	.notify_queue	= virtio_user_notify_queue,
-	.dump_json_config = virtio_user_dump_json_config,
+	.dump_json_info = virtio_user_dump_json_info,
+	.write_json_config = virtio_user_write_json_config,
 };
 
 int

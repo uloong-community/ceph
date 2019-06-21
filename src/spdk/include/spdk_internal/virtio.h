@@ -91,8 +91,6 @@ struct virtio_dev {
 
 	/** Context for the backend ops */
 	void		*ctx;
-
-	TAILQ_ENTRY(virtio_dev) tailq;
 };
 
 struct virtio_dev_ops {
@@ -119,12 +117,13 @@ struct virtio_dev_ops {
 	/** Destruct virtio device */
 	void (*destruct_dev)(struct virtio_dev *vdev);
 
-	uint16_t (*get_queue_num)(struct virtio_dev *hw, uint16_t queue_id);
+	uint16_t (*get_queue_size)(struct virtio_dev *vdev, uint16_t queue_id);
 	int (*setup_queue)(struct virtio_dev *hw, struct virtqueue *vq);
 	void (*del_queue)(struct virtio_dev *hw, struct virtqueue *vq);
 	void (*notify_queue)(struct virtio_dev *hw, struct virtqueue *vq);
 
-	void (*dump_json_config)(struct virtio_dev *hw, struct spdk_json_write_ctx *w);
+	void (*dump_json_info)(struct virtio_dev *hw, struct spdk_json_write_ctx *w);
+	void (*write_json_config)(struct virtio_dev *hw, struct spdk_json_write_ctx *w);
 };
 
 struct vq_desc_extra {
@@ -179,12 +178,6 @@ enum spdk_virtio_desc_type {
 	SPDK_VIRTIO_DESC_WR = VRING_DESC_F_WRITE, /**< Write only */
 	/* TODO VIRTIO_DESC_INDIRECT */
 };
-
-struct virtio_driver {
-	TAILQ_HEAD(, virtio_dev) scsi_devs;
-};
-
-extern struct virtio_driver g_virtio_driver;
 
 /** Context for creating PCI virtio_devs */
 struct virtio_pci_ctx;
@@ -432,7 +425,7 @@ virtio_dev_has_feature(struct virtio_dev *vdev, uint64_t bit)
  * \param vdev virtio device
  * \param w json stream
  */
-void virtio_dev_dump_json_config(struct virtio_dev *vdev, struct spdk_json_write_ctx *w);
+void virtio_dev_dump_json_info(struct virtio_dev *vdev, struct spdk_json_write_ctx *w);
 
 /**
  * Enumerate all PCI Virtio devices of given type on the system.

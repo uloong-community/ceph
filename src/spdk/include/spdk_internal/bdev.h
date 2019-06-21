@@ -45,6 +45,7 @@
 #include "spdk/queue.h"
 #include "spdk/scsi_spec.h"
 #include "spdk/io_channel.h"
+#include "spdk/uuid.h"
 
 /** \page block_backend_modules Block Device Backend Modules
  *
@@ -76,7 +77,7 @@
  */
 
 /** Block device module */
-struct spdk_bdev_module_if {
+struct spdk_bdev_module {
 	/**
 	 * Initialization function for the module.  Called by the spdk
 	 * application during startup.
@@ -84,6 +85,14 @@ struct spdk_bdev_module_if {
 	 * Modules are required to define this function.
 	 */
 	int (*module_init)(void);
+
+	/**
+	 * Optional callback for modules that require notification of when
+	 * the bdev subsystem has completed initialization.
+	 *
+	 * Modules are not required to define this function.
+	 */
+	void (*init_complete)(void);
 
 	/**
 	 * Finish function for the module.  Called by the spdk application
@@ -98,6 +107,14 @@ struct spdk_bdev_module_if {
 	 * module's configuration options for inclusion in a configuration file.
 	 */
 	void (*config_text)(FILE *fp);
+
+	/**
+	 * Function called to return a text string representing the
+	 * module's configuration options for inclusion in a configuration file.
+	 *
+	 * \return 0 on success or Bdev specific negative error code.
+	 */
+	int (*config_json)(struct spdk_json_write_ctx *w);
 
 	/** Name for the modules being defined. */
 	const char *name;
@@ -118,15 +135,26 @@ struct spdk_bdev_module_if {
 	/**
 	 * Count of bdev inits/examinations in progress. Used by generic bdev
 	 * layer and must not be modified by bdev modules.
+	 *
+	 * \note Used internally by bdev subsystem, don't change this value in bdev module.
 	 */
 	uint32_t action_in_progress;
 
 	/**
+	 * Denotes if the module_init function may complete asynchronously. If set to true,
+	 * the module initialization has to be explicitly completed by calling
+	 * spdk_bdev_module_init_done().
+	 */
+	bool async_init;
+
+	/**
 	 * Denotes if the module_fini function may complete asynchronously.
+	 * If set to true finishing has to be explicitly completed by calling
+	 * spdk_bdev_module_fini_done().
 	 */
 	bool async_fini;
 
-	TAILQ_ENTRY(spdk_bdev_module_if) tailq;
+	TAILQ_ENTRY(spdk_bdev_module) tailq;
 };
 
 typedef void (*spdk_bdev_unregister_cb)(void *cb_arg, int rc);
@@ -152,13 +180,22 @@ struct spdk_bdev_fn_table {
 	struct spdk_io_channel *(*get_io_channel)(void *ctx);
 
 	/**
-	 * Output driver-specific configuration to a JSON stream. Optional - may be NULL.
+	 * Output driver-specific information to a JSON stream. Optional - may be NULL.
 	 *
 	 * The JSON write context will be initialized with an open object, so the bdev
 	 * driver should write a name (based on the driver name) followed by a JSON value
 	 * (most likely another nested object).
 	 */
-	int (*dump_config_json)(void *ctx, struct spdk_json_write_ctx *w);
+	int (*dump_info_json)(void *ctx, struct spdk_json_write_ctx *w);
+
+	/**
+	 * Output bdev-specific configuration to a JSON stream. Optional - may be NULL.
+	 *
+	 * The JSON write context will be initialized with an open object, so the bdev
+	 * driver should write all data necessary to recreate this bdev by invoking
+	 * constructor method. No other data should be written.
+	 */
+	void (*write_config_json)(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w);
 
 	/** Get spin-time per I/O channel in microseconds.
 	 *  Optional - may be NULL.
@@ -187,6 +224,9 @@ struct spdk_bdev_alias {
 	TAILQ_ENTRY(spdk_bdev_alias) tailq;
 };
 
+typedef TAILQ_HEAD(, spdk_bdev_io) bdev_io_tailq_t;
+typedef STAILQ_HEAD(, spdk_bdev_io) bdev_io_stailq_t;
+
 struct spdk_bdev {
 	/** User context passed in by the backend */
 	void *ctxt;
@@ -206,6 +246,40 @@ struct spdk_bdev {
 	/** Number of blocks */
 	uint64_t blockcnt;
 
+	/** Number of active channels on this bdev except the QoS bdev channel */
+	uint32_t channel_count;
+
+	/** Quality of service parameters */
+	struct spdk_bdev_qos {
+		/** True if QoS is enabled */
+		bool enabled;
+
+		/** True if the state of the QoS is being modified */
+		bool mod_in_progress;
+
+		/** Rate limit, in I/O per second */
+		uint64_t rate_limit;
+
+		/** The channel that all I/O are funneled through */
+		struct spdk_bdev_channel *ch;
+
+		/** The thread on which the poller is running. */
+		struct spdk_thread *thread;
+
+		/** Queue of I/O waiting to be issued. */
+		bdev_io_tailq_t queued;
+
+		/** Maximum allowed IOs to be issued in one timeslice (e.g., 1ms) and
+		 *  only valid for the master channel which manages the outstanding IOs. */
+		uint64_t max_ios_per_timeslice;
+
+		/** Submitted IO in one timeslice (e.g., 1ms) */
+		uint64_t io_submitted_this_timeslice;
+
+		/** Polller that processes queued I/O commands each time slice. */
+		struct spdk_poller *poller;
+	} qos;
+
 	/** write cache enabled, not used at the moment */
 	int write_cache;
 
@@ -221,9 +295,16 @@ struct spdk_bdev {
 	uint32_t optimal_io_boundary;
 
 	/**
+	 * UUID for this bdev.
+	 *
+	 * Fill with zeroes if no uuid is available.
+	 */
+	struct spdk_uuid uuid;
+
+	/**
 	 * Pointer to the bdev module that registered this bdev.
 	 */
-	struct spdk_bdev_module_if *module;
+	struct spdk_bdev_module *module;
 
 	/** function table for all LUN ops */
 	const struct spdk_bdev_fn_table *fn_table;
@@ -234,21 +315,20 @@ struct spdk_bdev {
 	/** The bdev status */
 	enum spdk_bdev_status status;
 
-	/** The list of block devices that this block device is built on top of (if any). */
-	TAILQ_HEAD(, spdk_bdev) base_bdevs;
+	/** The array of block devices that this block device is built on top of (if any). */
+	struct spdk_bdev **base_bdevs;
+	size_t base_bdevs_cnt;
 
-	TAILQ_ENTRY(spdk_bdev) base_bdev_link;
 
-	/** The list of virtual block devices built on top of this block device. */
-	TAILQ_HEAD(, spdk_bdev) vbdevs;
-
-	TAILQ_ENTRY(spdk_bdev) vbdev_link;
+	/** The array of virtual block devices built on top of this block device. */
+	struct spdk_bdev **vbdevs;
+	size_t vbdevs_cnt;
 
 	/**
 	 * Pointer to the module that has claimed this bdev for purposes of creating virtual
 	 *  bdevs on top of it.  Set to NULL if the bdev has not been claimed.
 	 */
-	struct spdk_bdev_module_if *claim_module;
+	struct spdk_bdev_module *claim_module;
 
 	/** Callback function that will be called after bdev destruct is completed. */
 	spdk_bdev_unregister_cb	unregister_cb;
@@ -271,35 +351,20 @@ struct spdk_bdev_io {
 	/** The block device that this I/O belongs to. */
 	struct spdk_bdev *bdev;
 
-	/** The bdev I/O channel that this was submitted on. */
+	/** The bdev I/O channel that this was handled on. */
 	struct spdk_bdev_channel *ch;
 
-	/** The mgmt channel that this I/O was allocated from. */
-	struct spdk_bdev_mgmt_channel *mgmt_ch;
+	/** The bdev I/O channel that this was submitted on. */
+	struct spdk_bdev_channel *io_submit_ch;
 
-	/** bdev allocated memory associated with this request */
-	void *buf;
+	/** User function that will be called when this completes */
+	spdk_bdev_io_completion_cb cb;
 
-	/** requested size of the buffer associated with this I/O */
-	uint64_t buf_len;
+	/** Context that will be passed to the completion callback */
+	void *caller_ctx;
 
-	/** Callback for when buf is allocated */
-	spdk_bdev_io_get_buf_cb get_buf_cb;
-
-	/** Entry to the list need_buf of struct spdk_bdev. */
-	STAILQ_ENTRY(spdk_bdev_io) buf_link;
-
-	/** Enumerated value representing the I/O type. */
-	int16_t type;
-
-	/** Status for the IO */
-	int16_t status;
-
-	/** number of blocks remaining in a split i/o */
-	uint64_t split_remaining_num_blocks;
-
-	/** current offset of the split I/O in the bdev */
-	uint64_t split_current_offset_blocks;
+	/** Current tsc at submit time. Used to calculate latency at completion. */
+	uint64_t submit_tsc;
 
 	/**
 	 * Set to true while the bdev module submit_request function is in progress.
@@ -308,6 +373,34 @@ struct spdk_bdev_io {
 	 * or if completion must be deferred via an event.
 	 */
 	bool in_submit_request;
+
+	/** Status for the IO */
+	int8_t status;
+
+	/** Error information from a device */
+	union {
+		/** Only valid when status is SPDK_BDEV_IO_STATUS_NVME_ERROR */
+		struct {
+			/** NVMe status code type */
+			uint8_t sct;
+			/** NVMe status code */
+			uint8_t sc;
+		} nvme;
+		/** Only valid when status is SPDK_BDEV_IO_STATUS_SCSI_ERROR */
+		struct {
+			/** SCSI status code */
+			uint8_t sc;
+			/** SCSI sense key */
+			uint8_t sk;
+			/** SCSI additional sense code */
+			uint8_t asc;
+			/** SCSI additional sense code qualifier */
+			uint8_t ascq;
+		} scsi;
+	} error;
+
+	/** Enumerated value representing the I/O type. */
+	uint8_t type;
 
 	union {
 		struct {
@@ -325,6 +418,15 @@ struct spdk_bdev_io {
 
 			/** Starting offset (in blocks) of the bdev for this I/O. */
 			uint64_t offset_blocks;
+
+			/** stored user callback in case we split the I/O and use a temporary callback */
+			spdk_bdev_io_completion_cb stored_user_cb;
+
+			/** number of blocks remaining in a split i/o */
+			uint64_t split_remaining_num_blocks;
+
+			/** current offset of the split I/O in the bdev */
+			uint64_t split_current_offset_blocks;
 		} bdev;
 		struct {
 			/** Channel reference held while messages for this reset are in progress. */
@@ -348,45 +450,23 @@ struct spdk_bdev_io {
 		} nvme_passthru;
 	} u;
 
-	/** Error information from a device */
-	union {
-		/** Only valid when status is SPDK_BDEV_IO_STATUS_NVME_ERROR */
-		struct {
-			/** NVMe status code type */
-			int sct;
-			/** NVMe status code */
-			int sc;
-		} nvme;
-		/** Only valid when status is SPDK_BDEV_IO_STATUS_SCSI_ERROR */
-		struct {
-			/** SCSI status code */
-			enum spdk_scsi_status sc;
-			/** SCSI sense key */
-			enum spdk_scsi_sense sk;
-			/** SCSI additional sense code */
-			uint8_t asc;
-			/** SCSI additional sense code qualifier */
-			uint8_t ascq;
-		} scsi;
-	} error;
+	/** bdev allocated memory associated with this request */
+	void *buf;
 
-	/** User function that will be called when this completes */
-	spdk_bdev_io_completion_cb cb;
+	/** requested size of the buffer associated with this I/O */
+	uint64_t buf_len;
 
-	/** stored user callback in case we split the I/O and use a temporary callback */
-	spdk_bdev_io_completion_cb stored_user_cb;
+	/** Callback for when buf is allocated */
+	spdk_bdev_io_get_buf_cb get_buf_cb;
 
-	/** Context that will be passed to the completion callback */
-	void *caller_ctx;
+	/** Entry to the list need_buf of struct spdk_bdev. */
+	STAILQ_ENTRY(spdk_bdev_io) buf_link;
 
 	/** Member used for linking child I/Os together. */
 	TAILQ_ENTRY(spdk_bdev_io) link;
 
 	/** It may be used by modules to put the bdev_io into its own list. */
 	TAILQ_ENTRY(spdk_bdev_io) module_link;
-
-	/** Current tsc at submit time. Used to calculate latency at completion. */
-	uint64_t submit_tsc;
 
 	/**
 	 * Per I/O context for use by the bdev module.
@@ -398,15 +478,15 @@ struct spdk_bdev_io {
 
 int spdk_bdev_register(struct spdk_bdev *bdev);
 void spdk_bdev_unregister(struct spdk_bdev *bdev, spdk_bdev_unregister_cb cb_fn, void *cb_arg);
-void spdk_bdev_unregister_done(struct spdk_bdev *bdev, int bdeverrno);
+void spdk_bdev_destruct_done(struct spdk_bdev *bdev, int bdeverrno);
 int spdk_vbdev_register(struct spdk_bdev *vbdev, struct spdk_bdev **base_bdevs,
 			int base_bdev_count);
 
-void spdk_bdev_module_examine_done(struct spdk_bdev_module_if *module);
-void spdk_bdev_module_init_done(struct spdk_bdev_module_if *module);
+void spdk_bdev_module_examine_done(struct spdk_bdev_module *module);
+void spdk_bdev_module_init_done(struct spdk_bdev_module *module);
 void spdk_bdev_module_finish_done(void);
 int spdk_bdev_module_claim_bdev(struct spdk_bdev *bdev, struct spdk_bdev_desc *desc,
-				struct spdk_bdev_module_if *module);
+				struct spdk_bdev_module *module);
 void spdk_bdev_module_release_bdev(struct spdk_bdev *bdev);
 
 /**
@@ -505,7 +585,15 @@ int spdk_bdev_notify_blockcnt_change(struct spdk_bdev *bdev, uint64_t size);
 void spdk_scsi_nvme_translate(const struct spdk_bdev_io *bdev_io,
 			      int *sc, int *sk, int *asc, int *ascq);
 
-void spdk_bdev_module_list_add(struct spdk_bdev_module_if *bdev_module);
+void spdk_bdev_module_list_add(struct spdk_bdev_module *bdev_module);
+
+/**
+ * Find registered module with name pointed by \c name.
+ *
+ * \param name name of module to be searched for.
+ * \return pointer to module or NULL if no module with \c name exist
+ */
+struct spdk_bdev_module *spdk_bdev_module_list_find(const char *name);
 
 static inline struct spdk_bdev_io *
 spdk_bdev_io_from_ctx(void *ctx)
@@ -525,7 +613,7 @@ struct spdk_bdev_part_base {
 	uint32_t			channel_size;
 	spdk_bdev_part_base_free_fn	base_free_fn;
 	bool				claimed;
-	struct spdk_bdev_module_if	*module;
+	struct spdk_bdev_module		*module;
 	struct spdk_bdev_fn_table	*fn_table;
 	struct bdev_part_tailq		*tailq;
 	spdk_io_channel_create_cb	ch_create_cb;
@@ -547,11 +635,11 @@ struct spdk_bdev_part_channel {
 typedef TAILQ_HEAD(bdev_part_tailq, spdk_bdev_part)	SPDK_BDEV_PART_TAILQ;
 
 void spdk_bdev_part_base_free(struct spdk_bdev_part_base *base);
-void spdk_bdev_part_free(struct spdk_bdev_part *part);
+int spdk_bdev_part_free(struct spdk_bdev_part *part);
 void spdk_bdev_part_base_hotremove(struct spdk_bdev *base_bdev, struct bdev_part_tailq *tailq);
 int spdk_bdev_part_base_construct(struct spdk_bdev_part_base *base, struct spdk_bdev *bdev,
 				  spdk_bdev_remove_cb_t remove_cb,
-				  struct spdk_bdev_module_if *module,
+				  struct spdk_bdev_module *module,
 				  struct spdk_bdev_fn_table *fn_table,
 				  struct bdev_part_tailq *tailq,
 				  spdk_bdev_part_base_free_fn free_fn,
@@ -563,47 +651,26 @@ int spdk_bdev_part_construct(struct spdk_bdev_part *part, struct spdk_bdev_part_
 			     char *product_name);
 void spdk_bdev_part_submit_request(struct spdk_bdev_part_channel *ch, struct spdk_bdev_io *bdev_io);
 
-#define SPDK_BDEV_MODULE_REGISTER(_name, init_fn, fini_fn, config_fn, ctx_size_fn, examine_fn)	\
-	static struct spdk_bdev_module_if _name ## _if = {					\
-	.name		= #_name,								\
-	.module_init 	= init_fn,								\
-	.module_fini	= fini_fn,								\
-	.config_text	= config_fn,								\
-	.get_ctx_size	= ctx_size_fn,                                				\
-	.examine	= examine_fn,								\
-	};  											\
-	__attribute__((constructor)) static void _name ## _init(void) 				\
-	{                                                           				\
-	    spdk_bdev_module_list_add(&_name ## _if);                  				\
-	}
-
-#define SPDK_GET_BDEV_MODULE(name) (&name ## _if)
 
 /*
- * Set module initialization to be asynchronous. After using this macro, the module
- * initialization has to be explicitly completed by calling spdk_bdev_module_init_done().
+ * Macro used to register module for later initialization.
  */
-#define SPDK_BDEV_MODULE_ASYNC_INIT(name)							\
-	__attribute__((constructor)) static void name ## _async_init(void)			\
+#define SPDK_BDEV_MODULE_REGISTER(_module)							\
+	__attribute__((constructor)) static void						\
+	SPDK_BDEV_MODULE_REGISTER_FN_NAME(__LINE__)  (void)					\
 	{											\
-		SPDK_GET_BDEV_MODULE(name)->action_in_progress = 1;				\
+	    spdk_bdev_module_list_add(_module);							\
 	}
 
 /*
- * Set module finish to be asynchronous. After using this macro, the module
- * finishing has to be explicitly completed by calling spdk_bdev_module_fini_done().
+ * This is helper macro for automatic function generation.
+ *
  */
-#define SPDK_BDEV_MODULE_ASYNC_FINI(name)							\
-	__attribute__((constructor)) static void name ## _async_fini(void)			\
-	{											\
-		SPDK_GET_BDEV_MODULE(name)->async_fini = true;					\
-	}
+#define SPDK_BDEV_MODULE_REGISTER_FN_NAME(line) SPDK_BDEV_MODULE_REGISTER_FN_NAME_(line)
 
 /*
- * Modules are not required to use this macro.  It allows modules to reference the module with
- * SPDK_GET_BDEV_MODULE() before it is defined by SPDK_BDEV_MODULE_REGISTER.
+ *  Second helper macro for "stringize" trick to work.
  */
-#define SPDK_DECLARE_BDEV_MODULE(name)								\
-	static struct spdk_bdev_module_if name ## _if;
+#define SPDK_BDEV_MODULE_REGISTER_FN_NAME_(line) spdk_bdev_module_register_ ## line
 
 #endif /* SPDK_INTERNAL_BDEV_H */

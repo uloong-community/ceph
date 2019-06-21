@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 testdir=$(readlink -f $(dirname $0))
 rootdir=$(readlink -f $testdir/../..)
-source $rootdir/scripts/autotest_common.sh
+source $rootdir/test/common/autotest_common.sh
 
 if [ ! $(uname -s) = Linux ]; then
 	exit 0
@@ -29,29 +29,17 @@ run_test test/nvmf/nvme_cli/nvme_cli.sh
 run_test test/nvmf/lvol/nvmf_lvol.sh
 run_test test/nvmf/shutdown/shutdown.sh
 
-if [ $SPDK_TEST_NVML -eq 1 ]; then
-	if [ $RUN_NIGHTLY -eq 1 ]; then
-		run_test test/nvmf/pmem/nvmf_pmem.sh 30
-	else
-		run_test test/nvmf/pmem/nvmf_pmem.sh 10
-	fi
-fi
-
-if [ $RUN_NIGHTLY -eq 1 ]; then
+if [ $RUN_NIGHTLY_FAILING -eq 1 ]; then
 	run_test test/nvmf/multiconnection/multiconnection.sh
 fi
 
 timing_enter host
 
-if [ $RUN_NIGHTLY -eq 1 ]; then
-	# TODO: temporarily disabled - temperature AER doesn't fire on emulated controllers
-	#run_test test/nvmf/host/aer.sh
-	true
-fi
 run_test test/nvmf/host/bdevperf.sh
 run_test test/nvmf/host/identify.sh
 run_test test/nvmf/host/perf.sh
 run_test test/nvmf/host/identify_kernel_nvmf.sh
+run_test test/nvmf/host/aer.sh
 run_test test/nvmf/host/fio.sh
 
 timing_exit host
@@ -63,4 +51,6 @@ kill_stub
 run_test test/nvmf/rpc/rpc.sh
 run_test test/nvmf/fio/fio.sh
 revert_soft_roce
+
+report_test_completion "nvmf"
 timing_exit nvmf_tgt

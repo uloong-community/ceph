@@ -39,15 +39,7 @@
 
 DPDK_DIR ?= $(CONFIG_DPDK_DIR)
 
-ifeq ($(DPDK_DIR), )
-ifeq ($(OS),FreeBSD)
-export DPDK_ABS_DIR = /usr/local/share/dpdk/x86_64-native-freebsdapp-clang
-else
-export DPDK_ABS_DIR = /usr/local/share/dpdk/x86_64-native-linuxapp-gcc
-endif
-else
 export DPDK_ABS_DIR = $(abspath $(DPDK_DIR))
-endif
 
 ifneq (, $(wildcard $(DPDK_ABS_DIR)/include/rte_config.h))
 DPDK_INC_DIR := $(DPDK_ABS_DIR)/include
@@ -88,7 +80,8 @@ endif
 
 DPDK_LIB = $(DPDK_LIB_LIST:%=$(DPDK_ABS_DIR)/lib/lib%$(DPDK_LIB_EXT))
 
-ENV_CFLAGS = $(DPDK_INC)
+# SPDK memory registration requires experimental (deprecated) rte_memory API for DPDK 18.05
+ENV_CFLAGS = $(DPDK_INC) -Wno-deprecated-declarations
 ENV_CXXFLAGS = $(ENV_CFLAGS)
 ENV_DPDK_FILE = $(call spdk_lib_list_to_files,env_dpdk)
 ENV_LIBS = $(ENV_DPDK_FILE) $(DPDK_LIB)

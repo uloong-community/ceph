@@ -59,8 +59,16 @@ bdev_aio_get_ctx_size(void)
 	return sizeof(struct bdev_aio_task);
 }
 
-SPDK_BDEV_MODULE_REGISTER(aio, bdev_aio_initialize, NULL, bdev_aio_get_spdk_running_config,
-			  bdev_aio_get_ctx_size, NULL)
+static struct spdk_bdev_module aio_if = {
+	.name		= "aio",
+	.module_init	= bdev_aio_initialize,
+	.module_fini	= NULL,
+	.config_text	= bdev_aio_get_spdk_running_config,
+	.get_ctx_size	= bdev_aio_get_ctx_size,
+	.examine	= NULL,
+};
+
+SPDK_BDEV_MODULE_REGISTER(&aio_if)
 
 static int
 bdev_aio_open(struct file_disk *disk)
@@ -123,12 +131,12 @@ bdev_aio_readv(struct file_disk *fdisk, struct spdk_io_channel *ch,
 
 	rc = io_submit(aio_ch->io_ctx, 1, &iocb);
 	if (rc < 0) {
-		if (rc == EAGAIN) {
+		if (rc == -EAGAIN) {
 			spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), SPDK_BDEV_IO_STATUS_NOMEM);
 		} else {
 			spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), SPDK_BDEV_IO_STATUS_FAILED);
+			SPDK_ERRLOG("%s: io_submit returned %d\n", __func__, rc);
 		}
-		SPDK_ERRLOG("%s: io_submit returned %d\n", __func__, rc);
 		return -1;
 	}
 	aio_ch->io_inflight++;
@@ -153,12 +161,12 @@ bdev_aio_writev(struct file_disk *fdisk, struct spdk_io_channel *ch,
 
 	rc = io_submit(aio_ch->io_ctx, 1, &iocb);
 	if (rc < 0) {
-		if (rc == EAGAIN) {
+		if (rc == -EAGAIN) {
 			spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), SPDK_BDEV_IO_STATUS_NOMEM);
 		} else {
 			spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), SPDK_BDEV_IO_STATUS_FAILED);
+			SPDK_ERRLOG("%s: io_submit returned %d\n", __func__, rc);
 		}
-		SPDK_ERRLOG("%s: io_submit returned %d\n", __func__, rc);
 		return -1;
 	}
 	aio_ch->io_inflight++;
@@ -201,7 +209,7 @@ bdev_aio_initialize_io_channel(struct bdev_aio_io_channel *ch)
 	return 0;
 }
 
-static void
+static int
 bdev_aio_poll(void *arg)
 {
 	struct bdev_aio_io_channel *ch = arg;
@@ -219,7 +227,7 @@ bdev_aio_poll(void *arg)
 
 	if (nr < 0) {
 		SPDK_ERRLOG("%s: io_getevents returned %d\n", __func__, nr);
-		return;
+		return -1;
 	}
 
 	for (i = 0; i < nr; i++) {
@@ -233,6 +241,8 @@ bdev_aio_poll(void *arg)
 		spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), status);
 		ch->io_inflight--;
 	}
+
+	return nr;
 }
 
 static void
@@ -249,8 +259,7 @@ _bdev_aio_get_io_inflight(struct spdk_io_channel_iter *i)
 	spdk_for_each_channel_continue(i, 0);
 }
 
-static void
-bdev_aio_reset_retry_timer(void *arg);
+static int bdev_aio_reset_retry_timer(void *arg);
 
 static void
 _bdev_aio_get_io_inflight_done(struct spdk_io_channel_iter *i, int status)
@@ -265,7 +274,7 @@ _bdev_aio_get_io_inflight_done(struct spdk_io_channel_iter *i, int status)
 	spdk_bdev_io_complete(spdk_bdev_io_from_ctx(fdisk->reset_task), SPDK_BDEV_IO_STATUS_SUCCESS);
 }
 
-static void
+static int
 bdev_aio_reset_retry_timer(void *arg)
 {
 	struct file_disk *fdisk = arg;
@@ -274,10 +283,12 @@ bdev_aio_reset_retry_timer(void *arg)
 		spdk_poller_unregister(&fdisk->reset_retry_timer);
 	}
 
-	spdk_for_each_channel(&fdisk->fd,
+	spdk_for_each_channel(fdisk,
 			      _bdev_aio_get_io_inflight,
 			      fdisk,
 			      _bdev_aio_get_io_inflight_done);
+
+	return -1;
 }
 
 static void
@@ -381,12 +392,12 @@ bdev_aio_get_io_channel(void *ctx)
 {
 	struct file_disk *fdisk = ctx;
 
-	return spdk_get_io_channel(&fdisk->fd);
+	return spdk_get_io_channel(fdisk);
 }
 
 
 static int
-bdev_aio_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
+bdev_aio_dump_info_json(void *ctx, struct spdk_json_write_ctx *w)
 {
 	struct file_disk *fdisk = ctx;
 
@@ -401,12 +412,33 @@ bdev_aio_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
 	return 0;
 }
 
+static void
+bdev_aio_write_json_config(struct spdk_bdev *bdev, struct spdk_json_write_ctx *w)
+{
+	struct file_disk *fdisk = bdev->ctxt;
+
+	spdk_json_write_object_begin(w);
+
+	spdk_json_write_named_string(w, "method", "construct_aio_bdev");
+
+	spdk_json_write_named_object_begin(w, "params");
+	spdk_json_write_named_string(w, "name", bdev->name);
+	if (fdisk->block_size_override) {
+		spdk_json_write_named_uint32(w, "block_size", bdev->blocklen);
+	}
+	spdk_json_write_named_string(w, "filename", fdisk->filename);
+	spdk_json_write_object_end(w);
+
+	spdk_json_write_object_end(w);
+}
+
 static const struct spdk_bdev_fn_table aio_fn_table = {
 	.destruct		= bdev_aio_destruct,
 	.submit_request		= bdev_aio_submit_request,
 	.io_type_supported	= bdev_aio_io_type_supported,
 	.get_io_channel		= bdev_aio_get_io_channel,
-	.dump_config_json	= bdev_aio_dump_config_json,
+	.dump_info_json		= bdev_aio_dump_info_json,
+	.write_config_json	= bdev_aio_write_json_config,
 };
 
 static void aio_free_disk(struct file_disk *fdisk)
@@ -450,7 +482,7 @@ create_aio_disk(const char *name, const char *filename, uint32_t block_size)
 		goto error_return;
 	}
 	fdisk->disk.product_name = "AIO disk";
-	fdisk->disk.module = SPDK_GET_BDEV_MODULE(aio);
+	fdisk->disk.module = &aio_if;
 
 	fdisk->disk.need_aligned_buffer = 1;
 	fdisk->disk.write_cache = 1;
@@ -501,11 +533,11 @@ create_aio_disk(const char *name, const char *filename, uint32_t block_size)
 
 	fdisk->disk.fn_table = &aio_fn_table;
 
-	spdk_io_device_register(&fdisk->fd, bdev_aio_create_cb, bdev_aio_destroy_cb,
+	spdk_io_device_register(fdisk, bdev_aio_create_cb, bdev_aio_destroy_cb,
 				sizeof(struct bdev_aio_io_channel));
 	rc = spdk_bdev_register(&fdisk->disk);
 	if (rc) {
-		spdk_io_device_unregister(&fdisk->fd, NULL);
+		spdk_io_device_unregister(fdisk, NULL);
 		goto error_return;
 	}
 
@@ -571,10 +603,10 @@ bdev_aio_initialize(void)
 static void
 bdev_aio_get_spdk_running_config(FILE *fp)
 {
-	char 	*file;
-	char 	*name;
-	uint32_t block_size;
-	struct 	 file_disk *fdisk;
+	char			*file;
+	char			*name;
+	uint32_t		block_size;
+	struct file_disk	*fdisk;
 
 	fprintf(fp,
 		"\n"

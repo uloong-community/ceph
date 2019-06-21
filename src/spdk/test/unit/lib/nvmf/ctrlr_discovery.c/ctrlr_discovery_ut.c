@@ -35,7 +35,8 @@
 
 #include "spdk_cunit.h"
 
-#include "ctrlr_discovery.c"
+#include "nvmf/ctrlr_discovery.c"
+#include "nvmf/subsystem.c"
 
 SPDK_LOG_REGISTER_COMPONENT("nvmf", SPDK_LOG_NVMF)
 
@@ -75,6 +76,12 @@ spdk_bdev_get_name(const struct spdk_bdev *bdev)
 	return "test";
 }
 
+const struct spdk_uuid *
+spdk_bdev_get_uuid(const struct spdk_bdev *bdev)
+{
+	return &bdev->uuid;
+}
+
 int
 spdk_nvmf_transport_listen(struct spdk_nvmf_transport *transport,
 			   const struct spdk_nvme_transport_id *trid)
@@ -101,6 +108,12 @@ spdk_nvmf_transport_create(struct spdk_nvmf_tgt *tgt,
 		return &g_transport;
 	}
 
+	return NULL;
+}
+
+struct spdk_nvmf_subsystem *
+spdk_nvmf_tgt_find_subsystem(struct spdk_nvmf_tgt *tgt, const char *subnqn)
+{
 	return NULL;
 }
 
@@ -141,8 +154,20 @@ spdk_nvme_transport_id_compare(const struct spdk_nvme_transport_id *trid1,
 }
 
 void
+spdk_nvmf_ctrlr_ns_changed(struct spdk_nvmf_ctrlr *ctrlr, uint32_t nsid)
+{
+}
+
+void
 spdk_nvmf_ctrlr_destruct(struct spdk_nvmf_ctrlr *ctrlr)
 {
+}
+
+int
+spdk_nvmf_poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
+				      struct spdk_nvmf_subsystem *subsystem)
+{
+	return 0;
 }
 
 int
@@ -171,21 +196,6 @@ spdk_nvmf_poll_group_resume_subsystem(struct spdk_nvmf_poll_group *group,
 				      struct spdk_nvmf_subsystem *subsystem)
 {
 	return 0;
-}
-
-static bool
-all_zero(const void *buf, size_t size)
-{
-	const uint8_t *b = buf;
-
-	while (size--) {
-		if (*b != 0) {
-			return false;
-		}
-		b++;
-	}
-
-	return true;
 }
 
 static void
@@ -238,8 +248,8 @@ test_discovery_log(void)
 	CU_ASSERT(disc_log->genctr != 0);
 	CU_ASSERT(disc_log->numrec == 1);
 	CU_ASSERT(disc_log->entries[0].trtype == 42);
-	CU_ASSERT(all_zero(buffer + sizeof(*disc_log) + sizeof(disc_log->entries[0]),
-			   sizeof(buffer) - (sizeof(*disc_log) + sizeof(disc_log->entries[0]))));
+	CU_ASSERT(spdk_mem_all_zero(buffer + sizeof(*disc_log) + sizeof(disc_log->entries[0]),
+				    sizeof(buffer) - (sizeof(*disc_log) + sizeof(disc_log->entries[0]))));
 
 	/* Get just the first entry, no header */
 	memset(buffer, 0xCC, sizeof(buffer));

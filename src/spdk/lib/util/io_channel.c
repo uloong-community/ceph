@@ -51,9 +51,12 @@ struct io_device {
 	spdk_io_channel_create_cb create_cb;
 	spdk_io_channel_destroy_cb destroy_cb;
 	spdk_io_device_unregister_cb unregister_cb;
+	struct spdk_thread	*unregister_thread;
 	uint32_t		ctx_size;
 	uint32_t		for_each_count;
 	TAILQ_ENTRY(io_device)	tailq;
+
+	uint32_t		refcnt;
 
 	bool			unregistered;
 };
@@ -300,6 +303,10 @@ spdk_io_device_register(void *io_device, spdk_io_channel_create_cb create_cb,
 {
 	struct io_device *dev, *tmp;
 
+	assert(io_device != NULL);
+	assert(create_cb != NULL);
+	assert(destroy_cb != NULL);
+
 	dev = calloc(1, sizeof(struct io_device));
 	if (dev == NULL) {
 		SPDK_ERRLOG("could not allocate io_device\n");
@@ -313,6 +320,7 @@ spdk_io_device_register(void *io_device, spdk_io_channel_create_cb create_cb,
 	dev->ctx_size = ctx_size;
 	dev->for_each_count = 0;
 	dev->unregistered = false;
+	dev->refcnt = 0;
 
 	pthread_mutex_lock(&g_devlist_mutex);
 	TAILQ_FOREACH(tmp, &g_io_devices, tailq) {
@@ -328,37 +336,33 @@ spdk_io_device_register(void *io_device, spdk_io_channel_create_cb create_cb,
 }
 
 static void
-_spdk_io_device_attempt_free(struct io_device *dev)
+_finish_unregister(void *arg)
 {
-	struct spdk_thread *thread;
-	struct spdk_io_channel *ch;
+	struct io_device *dev = arg;
 
-	pthread_mutex_lock(&g_devlist_mutex);
-	TAILQ_FOREACH(thread, &g_threads, tailq) {
-		TAILQ_FOREACH(ch, &thread->io_channels, tailq) {
-			if (ch->dev == dev) {
-				/* A channel that references this I/O
-				 * device still exists. Defer deletion
-				 * until it is removed.
-				 */
-				pthread_mutex_unlock(&g_devlist_mutex);
-				return;
-			}
-		}
-	}
-	pthread_mutex_unlock(&g_devlist_mutex);
-
-	if (dev->unregister_cb) {
-		dev->unregister_cb(dev->io_device);
-	}
-
+	dev->unregister_cb(dev->io_device);
 	free(dev);
+}
+
+static void
+_spdk_io_device_free(struct io_device *dev)
+{
+	if (dev->unregister_cb == NULL) {
+		free(dev);
+	} else {
+		assert(dev->unregister_thread != NULL);
+		spdk_thread_send_msg(dev->unregister_thread, _finish_unregister, dev);
+	}
 }
 
 void
 spdk_io_device_unregister(void *io_device, spdk_io_device_unregister_cb unregister_cb)
 {
 	struct io_device *dev;
+	uint32_t refcnt;
+	struct spdk_thread *thread;
+
+	thread = spdk_get_thread();
 
 	pthread_mutex_lock(&g_devlist_mutex);
 	TAILQ_FOREACH(dev, &g_io_devices, tailq) {
@@ -382,8 +386,16 @@ spdk_io_device_unregister(void *io_device, spdk_io_device_unregister_cb unregist
 	dev->unregister_cb = unregister_cb;
 	dev->unregistered = true;
 	TAILQ_REMOVE(&g_io_devices, dev, tailq);
+	refcnt = dev->refcnt;
+	dev->unregister_thread = thread;
 	pthread_mutex_unlock(&g_devlist_mutex);
-	_spdk_io_device_attempt_free(dev);
+
+	if (refcnt > 0) {
+		/* defer deletion */
+		return;
+	}
+
+	_spdk_io_device_free(dev);
 }
 
 struct spdk_io_channel *
@@ -438,12 +450,15 @@ spdk_get_io_channel(void *io_device)
 	ch->ref = 1;
 	TAILQ_INSERT_TAIL(&thread->io_channels, ch, tailq);
 
+	dev->refcnt++;
+
 	pthread_mutex_unlock(&g_devlist_mutex);
 
 	rc = dev->create_cb(io_device, (uint8_t *)ch + sizeof(*ch));
 	if (rc == -1) {
 		pthread_mutex_lock(&g_devlist_mutex);
 		TAILQ_REMOVE(&ch->thread->io_channels, ch, tailq);
+		dev->refcnt--;
 		free(ch);
 		pthread_mutex_unlock(&g_devlist_mutex);
 		return NULL;
@@ -456,26 +471,28 @@ static void
 _spdk_put_io_channel(void *arg)
 {
 	struct spdk_io_channel *ch = arg;
+	bool do_remove_dev = true;
 
-	if (ch->ref == 0) {
-		SPDK_ERRLOG("ref already zero\n");
-		return;
-	}
-
-	ch->ref--;
-
-	if (ch->ref > 0) {
-		return;
-	}
+	assert(ch->thread == spdk_get_thread());
+	assert(ch->ref == 0);
 
 	ch->destroy_cb(ch->dev->io_device, spdk_io_channel_get_ctx(ch));
 
 	pthread_mutex_lock(&g_devlist_mutex);
-	TAILQ_REMOVE(&ch->thread->io_channels, ch, tailq);
+	ch->dev->refcnt--;
+
+	if (!ch->dev->unregistered) {
+		do_remove_dev = false;
+	}
+
+	if (ch->dev->refcnt > 0) {
+		do_remove_dev = false;
+	}
+
 	pthread_mutex_unlock(&g_devlist_mutex);
 
-	if (ch->dev->unregistered) {
-		_spdk_io_device_attempt_free(ch->dev);
+	if (do_remove_dev) {
+		_spdk_io_device_free(ch->dev);
 	}
 	free(ch);
 }
@@ -483,7 +500,16 @@ _spdk_put_io_channel(void *arg)
 void
 spdk_put_io_channel(struct spdk_io_channel *ch)
 {
-	spdk_thread_send_msg(ch->thread, _spdk_put_io_channel, ch);
+	ch->ref--;
+
+	if (ch->ref == 0) {
+		/* If this was the last reference, remove the channel from the list */
+		pthread_mutex_lock(&g_devlist_mutex);
+		TAILQ_REMOVE(&ch->thread->io_channels, ch, tailq);
+		pthread_mutex_unlock(&g_devlist_mutex);
+
+		spdk_thread_send_msg(ch->thread, _spdk_put_io_channel, ch);
+	}
 }
 
 struct spdk_io_channel *

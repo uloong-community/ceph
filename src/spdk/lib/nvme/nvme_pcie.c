@@ -85,8 +85,16 @@ struct nvme_pcie_ctrlr {
 	/* Controller memory buffer size in Bytes */
 	uint64_t cmb_size;
 
-	/* Current offset of controller memory buffer */
+	/* Current offset of controller memory buffer, relative to start of BAR virt addr */
 	uint64_t cmb_current_offset;
+
+	/* Last valid offset into CMB, this differs if CMB memory registration occurs or not */
+	uint64_t cmb_max_offset;
+
+	void *cmb_mem_register_addr;
+	size_t cmb_mem_register_size;
+
+	bool cmb_io_data_supported;
 
 	/** stride in uint32_t units between doorbell registers (1 = 4 bytes, 2 = 8 bytes, ...) */
 	uint32_t doorbell_stride_u32;
@@ -291,9 +299,11 @@ _nvme_pcie_hotplug_monitor(void *cb_ctx, spdk_nvme_probe_cb probe_cb,
 		csts = spdk_nvme_ctrlr_get_regs_csts(ctrlr);
 		if (csts.raw == 0xffffffffU) {
 			nvme_ctrlr_fail(ctrlr, true);
-			nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
-			remove_cb(cb_ctx, ctrlr);
-			nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
+			if (remove_cb) {
+				nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
+				remove_cb(cb_ctx, ctrlr);
+				nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
+			}
 		}
 	}
 	return 0;
@@ -442,6 +452,7 @@ nvme_pcie_ctrlr_map_cmb(struct nvme_pcie_ctrlr *pctrlr)
 	union spdk_nvme_cmbsz_register cmbsz;
 	union spdk_nvme_cmbloc_register cmbloc;
 	uint64_t size, unit_size, offset, bar_size, bar_phys_addr;
+	uint64_t mem_register_start, mem_register_end;
 
 	if (nvme_pcie_ctrlr_get_cmbsz(pctrlr, &cmbsz) ||
 	    nvme_pcie_ctrlr_get_cmbloc(pctrlr, &cmbloc)) {
@@ -484,10 +495,36 @@ nvme_pcie_ctrlr_map_cmb(struct nvme_pcie_ctrlr *pctrlr)
 	pctrlr->cmb_bar_phys_addr = bar_phys_addr;
 	pctrlr->cmb_size = size;
 	pctrlr->cmb_current_offset = offset;
+	pctrlr->cmb_max_offset = offset + size;
 
 	if (!cmbsz.bits.sqs) {
 		pctrlr->ctrlr.opts.use_cmb_sqs = false;
 	}
+
+	/* If only SQS is supported use legacy mapping */
+	if (cmbsz.bits.sqs && !(cmbsz.bits.wds || cmbsz.bits.rds)) {
+		return;
+	}
+
+	/* If CMB is less than 4MiB in size then abort CMB mapping */
+	if (pctrlr->cmb_size < (1ULL << 22)) {
+		goto exit;
+	}
+
+	mem_register_start = (((uintptr_t)pctrlr->cmb_bar_virt_addr + offset + 0x1fffff) & ~(0x200000 - 1));
+	mem_register_end = ((uintptr_t)pctrlr->cmb_bar_virt_addr + offset + pctrlr->cmb_size);
+	mem_register_end &= ~(uint64_t)(0x200000 - 1);
+	pctrlr->cmb_mem_register_addr = (void *)mem_register_start;
+	pctrlr->cmb_mem_register_size = mem_register_end - mem_register_start;
+
+	rc = spdk_mem_register(pctrlr->cmb_mem_register_addr, pctrlr->cmb_mem_register_size);
+	if (rc) {
+		SPDK_ERRLOG("spdk_mem_register() failed\n");
+		goto exit;
+	}
+	pctrlr->cmb_current_offset = mem_register_start - ((uint64_t)pctrlr->cmb_bar_virt_addr);
+	pctrlr->cmb_max_offset = mem_register_end - ((uint64_t)pctrlr->cmb_bar_virt_addr);
+	pctrlr->cmb_io_data_supported = true;
 
 	return;
 exit:
@@ -504,6 +541,10 @@ nvme_pcie_ctrlr_unmap_cmb(struct nvme_pcie_ctrlr *pctrlr)
 	void *addr = pctrlr->cmb_bar_virt_addr;
 
 	if (addr) {
+		if (pctrlr->cmb_mem_register_addr) {
+			spdk_mem_unregister(pctrlr->cmb_mem_register_addr, pctrlr->cmb_mem_register_size);
+		}
+
 		if (nvme_pcie_ctrlr_get_cmbloc(pctrlr, &cmbloc)) {
 			SPDK_ERRLOG("get_cmbloc() failed\n");
 			return -EIO;
@@ -523,13 +564,51 @@ nvme_pcie_ctrlr_alloc_cmb(struct spdk_nvme_ctrlr *ctrlr, uint64_t length, uint64
 	round_offset = pctrlr->cmb_current_offset;
 	round_offset = (round_offset + (aligned - 1)) & ~(aligned - 1);
 
-	if (round_offset + length > pctrlr->cmb_size) {
+	/* CMB may only consume part of the BAR, calculate accordingly */
+	if (round_offset + length > pctrlr->cmb_max_offset) {
+		SPDK_ERRLOG("Tried to allocate past valid CMB range!\n");
 		return -1;
 	}
 
 	*offset = round_offset;
 	pctrlr->cmb_current_offset = round_offset + length;
 
+	return 0;
+}
+
+void *
+nvme_pcie_ctrlr_alloc_cmb_io_buffer(struct spdk_nvme_ctrlr *ctrlr, size_t size)
+{
+	struct nvme_pcie_ctrlr *pctrlr = nvme_pcie_ctrlr(ctrlr);
+	uint64_t offset;
+
+	if (pctrlr->cmb_bar_virt_addr == NULL) {
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "CMB not available\n");
+		return NULL;
+	}
+
+	if (!pctrlr->cmb_io_data_supported) {
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "CMB doesn't support I/O data\n");
+		return NULL;
+	}
+
+	if (nvme_pcie_ctrlr_alloc_cmb(ctrlr, size, 4, &offset) != 0) {
+		SPDK_DEBUGLOG(SPDK_LOG_NVME, "%zu-byte CMB allocation failed\n", size);
+		return NULL;
+	}
+
+	return pctrlr->cmb_bar_virt_addr + offset;
+}
+
+int
+nvme_pcie_ctrlr_free_cmb_io_buffer(struct spdk_nvme_ctrlr *ctrlr, void *buf, size_t size)
+{
+	/*
+	 * Do nothing for now.
+	 * TODO: Track free space so buffers may be reused.
+	 */
+	SPDK_ERRLOG("%s: no deallocation for CMB buffers yet!\n",
+		    __func__);
 	return 0;
 }
 
@@ -713,6 +792,7 @@ struct spdk_nvme_ctrlr *nvme_pcie_ctrlr_construct(const struct spdk_nvme_transpo
 
 	pctrlr = spdk_dma_zmalloc(sizeof(struct nvme_pcie_ctrlr), 64, NULL);
 	if (pctrlr == NULL) {
+		close(claim_fd);
 		SPDK_ERRLOG("could not allocate ctrlr\n");
 		return NULL;
 	}
@@ -727,6 +807,7 @@ struct spdk_nvme_ctrlr *nvme_pcie_ctrlr_construct(const struct spdk_nvme_transpo
 
 	rc = nvme_pcie_ctrlr_allocate_bars(pctrlr);
 	if (rc != 0) {
+		close(claim_fd);
 		spdk_dma_free(pctrlr);
 		return NULL;
 	}
@@ -738,6 +819,7 @@ struct spdk_nvme_ctrlr *nvme_pcie_ctrlr_construct(const struct spdk_nvme_transpo
 
 	if (nvme_ctrlr_get_cap(&pctrlr->ctrlr, &cap)) {
 		SPDK_ERRLOG("get_cap() failed\n");
+		close(claim_fd);
 		spdk_dma_free(pctrlr);
 		return NULL;
 	}
@@ -820,6 +902,8 @@ nvme_pcie_ctrlr_destruct(struct spdk_nvme_ctrlr *ctrlr)
 		nvme_pcie_qpair_destroy(ctrlr->adminq);
 	}
 
+	nvme_ctrlr_destruct_finish(ctrlr);
+
 	nvme_ctrlr_free_processes(ctrlr);
 
 	nvme_pcie_ctrlr_free_bars(pctrlr);
@@ -877,7 +961,7 @@ nvme_pcie_qpair_construct(struct spdk_nvme_qpair *qpair)
 	uint64_t		phys_addr = 0;
 	uint64_t		offset;
 	uint16_t		num_trackers;
-	size_t 			page_size = sysconf(_SC_PAGESIZE);
+	size_t			page_size = sysconf(_SC_PAGESIZE);
 
 	/*
 	 * Limit the maximum number of completions to return per call to prevent wraparound,
@@ -1094,7 +1178,7 @@ nvme_pcie_qpair_submit_tracker(struct spdk_nvme_qpair *qpair, struct nvme_tracke
 	struct nvme_pcie_ctrlr	*pctrlr = nvme_pcie_ctrlr(qpair->ctrlr);
 
 	tr->timed_out = 0;
-	if (spdk_unlikely(qpair->ctrlr->timeout_cb_fn != NULL)) {
+	if (spdk_unlikely(qpair->active_proc && qpair->active_proc->timeout_cb_fn != NULL)) {
 		tr->submit_tick = spdk_get_ticks();
 	}
 
@@ -1927,26 +2011,23 @@ nvme_pcie_qpair_check_timeout(struct spdk_nvme_qpair *qpair)
 	struct nvme_pcie_qpair *pqpair = nvme_pcie_qpair(qpair);
 	struct spdk_nvme_ctrlr *ctrlr = qpair->ctrlr;
 
-	/* We don't want to expose the admin queue to the user,
-	 * so when we're timing out admin commands set the
-	 * qpair to NULL.
-	 */
-	if (qpair == ctrlr->adminq) {
-		qpair = NULL;
-	}
-
 	t02 = spdk_get_ticks();
 	TAILQ_FOREACH_SAFE(tr, &pqpair->outstanding_tr, tq_list, tmp) {
 		if (tr->timed_out) {
 			continue;
 		}
 
-		if (qpair == NULL &&
-		    tr->req->cmd.opc == SPDK_NVME_OPC_ASYNC_EVENT_REQUEST) {
-			continue;
+		if (nvme_qpair_is_admin_queue(qpair)) {
+			if (tr->req->pid != getpid()) {
+				continue;
+			}
+
+			if (tr->req->cmd.opc == SPDK_NVME_OPC_ASYNC_EVENT_REQUEST) {
+				continue;
+			}
 		}
 
-		if (tr->submit_tick + ctrlr->timeout_ticks > t02) {
+		if (tr->submit_tick + qpair->active_proc->timeout_ticks > t02) {
 			/* The trackers are in order, so as soon as one has not timed out,
 			 * stop iterating.
 			 */
@@ -1954,7 +2035,9 @@ nvme_pcie_qpair_check_timeout(struct spdk_nvme_qpair *qpair)
 		}
 
 		tr->timed_out = 1;
-		ctrlr->timeout_cb_fn(ctrlr->timeout_cb_arg, ctrlr, qpair, tr->cid);
+		qpair->active_proc->timeout_cb_fn(qpair->active_proc->timeout_cb_arg, ctrlr,
+						  nvme_qpair_is_admin_queue(qpair) ? NULL : qpair,
+						  tr->cid);
 	}
 }
 
@@ -2037,7 +2120,11 @@ nvme_pcie_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 		g_thread_mmio_ctrlr = NULL;
 	}
 
-	if (spdk_unlikely(qpair->ctrlr->timeout_cb_fn != NULL) &&
+	/* We don't want to expose the admin queue to the user,
+	 * so when we're timing out admin commands set the
+	 * qpair to NULL.
+	 */
+	if (!nvme_qpair_is_admin_queue(qpair) && spdk_unlikely(qpair->active_proc->timeout_cb_fn != NULL) &&
 	    qpair->ctrlr->state == NVME_CTRLR_STATE_READY) {
 		/*
 		 * User registered for timeout callback

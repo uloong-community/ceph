@@ -65,6 +65,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 source $TEST_DIR/test/pmem/common.sh
+source $TEST_DIR/test/common/autotest_common.sh
 
 #================================================
 # pmem_pool_info tests
@@ -648,6 +649,7 @@ function delete_bdev_tc2()
 	return 0
 }
 
+timing_enter pmem
 vhost_start
 if ! $enable_script_debug; then
 	set +x
@@ -694,4 +696,6 @@ if $test_delete_bdev || $test_all; then
 fi
 
 pmem_clean_pool_file
+report_test_completion "pmem"
 vhost_kill
+timing_exit pmem

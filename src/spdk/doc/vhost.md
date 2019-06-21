@@ -1,4 +1,4 @@
-# vhost {#vhost}
+# vhost Target {#vhost}
 
 # Table of Contents {#vhost_toc}
 
@@ -72,22 +72,20 @@ the following command to confirm your QEMU supports userspace vhost-scsi.
 qemu-system-x86_64 -device vhost-user-scsi-pci,help
 ~~~
 
-Userspace vhost-blk target support is not yet upstream in QEMU, but patches
-are available in SPDK's QEMU repository:
-
-~~~{.sh}
-git clone -b spdk https://github.com/spdk/qemu
-cd qemu
-mkdir build
-cd build
-../configure
-make
-~~~
-
-Run the following command to confirm your QEMU supports userspace vhost-blk.
+Userspace vhost-blk target support was added to upstream QEMU in v2.12.0.  Run
+the following command to confirm your QEMU supports userspace vhost-blk.
 
 ~~~{.sh}
 qemu-system-x86_64 -device vhost-user-blk-pci,help
+~~~
+
+Userspace vhost-nvme target was added as experimental feature for SPDK 18.04
+release, patches for QEMU are available in SPDK's QEMU repository only.
+
+Run the following command to confirm your QEMU supports userspace vhost-nvme.
+
+~~~{.sh}
+qemu-system-x86_64 -device vhost-user-nvme,help
 ~~~
 
 # Starting SPDK vhost target {#vhost_start}
@@ -187,6 +185,26 @@ extra `-r` or `--readonly` parameter.
 scripts/rpc.py construct_vhost_blk_controller --cpumask 0x1 -r vhost.1 Malloc0
 ~~~
 
+### Vhost-NVMe (experimental)
+
+The following RPC will attach the Malloc0 bdev to the vhost.0 vhost-nvme
+controller. Malloc0 will appear as Namespace 1 of vhost.0 controller. Users
+can use `--cpumask` parameter to specify which cores should be used for this
+controller. Users must specify the maximum I/O queues supported for the
+controller, at least 1 Namespace is required for each controller.
+
+~~~{.sh}
+$rpc_py construct_vhost_nvme_controller --cpumask 0x1 vhost.2 16
+$rpc_py add_vhost_nvme_ns vhost.2 Malloc0
+~~~
+
+Users can use the following command to remove the controller, all the block
+devices attached to controller's Namespace will be removed automatically.
+
+~~~{.sh}
+$rpc_py remove_vhost_controller vhost.2
+~~~
+
 ## QEMU {#vhost_qemu_config}
 
 Now the virtual machine can be started with QEMU.  The following command-line
@@ -198,6 +216,7 @@ must be specified in this format with share=on.
 
 ~~~{.sh}
 -object memory-backend-file,id=mem,size=1G,mem-path=/dev/hugepages,share=on
+-numa node,memdev=mem
 ~~~
 
 Second, ensure QEMU boots from the virtual machine image and not the
@@ -221,7 +240,14 @@ Finally, specify the SPDK vhost devices:
 
 ~~~{.sh}
 -chardev socket,id=char1,path=/var/tmp/vhost.1
--device vhost-user-blk-pci,id=blk0,chardev=char1,logical_block_size=512,size=64M
+-device vhost-user-blk-pci,id=blk0,chardev=char1
+~~~
+
+### Vhost-NVMe (experimental)
+
+~~~{.sh}
+-chardev socket,id=char2,path=/var/tmp/vhost.2
+-device vhost-user-nvme,id=nvme0,chardev=char2,num_io_queues=4
 ~~~
 
 ## Example output {#vhost_example}
@@ -297,7 +323,7 @@ host:~# taskset -c 2,3 qemu-system-x86_64 \
   -chardev socket,id=spdk_vhost_scsi0,path=/var/tmp/vhost.0 \
   -device vhost-user-scsi-pci,id=scsi0,chardev=spdk_vhost_scsi0,num_queues=4 \
   -chardev socket,id=spdk_vhost_blk0,path=/var/tmp/vhost.1 \
-  -device vhost-user-blk-pci,logical_block_size=512,size=64M,chardev=spdk_vhost_blk0,num_queues=4
+  -device vhost-user-blk-pci,chardev=spdk_vhost_blk0,num-queues=4
 ~~~
 
 Please note the following two commands are run on the guest VM.
@@ -386,9 +412,19 @@ scripts/rpc.py delete_bdev Malloc0
 
 # Known bugs and limitations {#vhost_bugs}
 
+## Vhost-NVMe (experimental) can only be supported with latest Linux kernel
+
+Vhost-NVMe target was designed for one new feature of NVMe 1.3 specification, Doorbell
+Buffer Config Admin command, which is used for emulated NVMe controller only. Linux 4.12
+added this feature, so a new Guest kernel later than 4.12 is required to test this feature.
+
 ## Windows virtio-blk driver before version 0.1.130-1 only works with 512-byte sectors
 
 The Windows `viostor` driver before version 0.1.130-1 is buggy and does not
 correctly support vhost-blk devices with non-512-byte block size.
 See the [bug report](https://bugzilla.redhat.com/show_bug.cgi?id=1411092) for
 more information.
+
+## QEMU vhost-user-blk
+QEMU [vhost-user-blk](https://git.qemu.org/?p=qemu.git;a=commit;h=00343e4b54ba) is
+supported from version 2.12.

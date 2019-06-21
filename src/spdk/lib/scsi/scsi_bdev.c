@@ -174,7 +174,7 @@ spdk_bdev_scsi_pad_scsi_name(char *dst, const char *name)
 {
 	size_t len;
 
-	len = strnlen(name, SPDK_SCSI_DEV_MAX_NAME);
+	len = strlen(name);
 	memcpy(dst, name, len);
 	do {
 		dst[len++] = '\0';
@@ -1549,7 +1549,7 @@ spdk_bdev_scsi_unmap(struct spdk_bdev *bdev, struct spdk_bdev_desc *bdev_desc,
 {
 	uint8_t				*data;
 	struct spdk_bdev_scsi_unmap_ctx	*ctx;
-	int 				desc_count, i;
+	int				desc_count, i;
 	int				data_len;
 	int				rc;
 

@@ -47,11 +47,6 @@ spdk_iscsi_init_grp_create(int tag)
 {
 	struct spdk_iscsi_init_grp *ig;
 
-	if (spdk_iscsi_init_grp_find_by_tag(tag)) {
-		SPDK_ERRLOG("duplicate initiator group tag (%d)\n", tag);
-		return NULL;
-	}
-
 	ig = calloc(1, sizeof(*ig));
 	if (ig == NULL) {
 		SPDK_ERRLOG("calloc() failed for initiator group\n");
@@ -111,7 +106,7 @@ spdk_iscsi_init_grp_add_initiator(struct spdk_iscsi_init_grp *ig, char *name)
 	if (p != NULL) {
 		SPDK_WARNLOG("Please use \"%s\" instead of \"%s\"\n", "ANY", "ALL");
 		SPDK_WARNLOG("Converting \"%s\" to \"%s\" automatically\n", "ALL", "ANY");
-		strncpy(p, "ANY", 3);
+		memcpy(p, "ANY", 3);
 	}
 
 	TAILQ_INSERT_TAIL(&ig->initiator_head, iname, tailq);
@@ -172,6 +167,31 @@ spdk_iscsi_init_grp_delete_all_initiators(struct spdk_iscsi_init_grp *ig)
 	}
 }
 
+static int
+spdk_iscsi_init_grp_delete_initiators(struct spdk_iscsi_init_grp *ig, int num_inames, char **inames)
+{
+	int i;
+	int rc;
+
+	for (i = 0; i < num_inames; i++) {
+		rc = spdk_iscsi_init_grp_delete_initiator(ig, inames[i]);
+		if (rc < 0) {
+			goto cleanup;
+		}
+	}
+	return 0;
+
+cleanup:
+	for (; i > 0; --i) {
+		rc = spdk_iscsi_init_grp_add_initiator(ig, inames[i - 1]);
+		if (rc != 0) {
+			spdk_iscsi_init_grp_delete_all_initiators(ig);
+			break;
+		}
+	}
+	return -1;
+}
+
 static struct spdk_iscsi_initiator_netmask *
 spdk_iscsi_init_grp_find_netmask(struct spdk_iscsi_init_grp *ig, const char *mask)
 {
@@ -219,7 +239,7 @@ spdk_iscsi_init_grp_add_netmask(struct spdk_iscsi_init_grp *ig, char *mask)
 	if (p != NULL) {
 		SPDK_WARNLOG("Please use \"%s\" instead of \"%s\"\n", "ANY", "ALL");
 		SPDK_WARNLOG("Converting \"%s\" to \"%s\" automatically\n", "ALL", "ANY");
-		strncpy(p, "ANY", 3);
+		memcpy(p, "ANY", 3);
 	}
 
 	TAILQ_INSERT_TAIL(&ig->netmask_head, imask, tailq);
@@ -280,10 +300,34 @@ spdk_iscsi_init_grp_delete_all_netmasks(struct spdk_iscsi_init_grp *ig)
 	}
 }
 
+static int
+spdk_iscsi_init_grp_delete_netmasks(struct spdk_iscsi_init_grp *ig, int num_imasks, char **imasks)
+{
+	int i;
+	int rc;
+
+	for (i = 0; i < num_imasks; i++) {
+		rc = spdk_iscsi_init_grp_delete_netmask(ig, imasks[i]);
+		if (rc != 0) {
+			goto cleanup;
+		}
+	}
+	return 0;
+
+cleanup:
+	for (; i > 0; --i) {
+		rc = spdk_iscsi_init_grp_add_netmask(ig, imasks[i - 1]);
+		if (rc != 0) {
+			spdk_iscsi_init_grp_delete_all_netmasks(ig);
+			break;
+		}
+	}
+	return -1;
+}
 
 /* Read spdk iscsi target's config file and create initiator group */
 static int
-spdk_iscsi_init_grp_create_from_configfile(struct spdk_conf_section *sp)
+spdk_iscsi_parse_init_grp(struct spdk_conf_section *sp)
 {
 	int i, rc = 0;
 	const char *val = NULL;
@@ -396,14 +440,23 @@ cleanup:
 	return rc;
 }
 
-static void
+int
 spdk_iscsi_init_grp_register(struct spdk_iscsi_init_grp *ig)
 {
+	struct spdk_iscsi_init_grp *tmp;
+	int rc = -1;
+
 	assert(ig != NULL);
 
 	pthread_mutex_lock(&g_spdk_iscsi.mutex);
-	TAILQ_INSERT_TAIL(&g_spdk_iscsi.ig_head, ig, tailq);
+	tmp = spdk_iscsi_init_grp_find_by_tag(ig->tag);
+	if (tmp == NULL) {
+		TAILQ_INSERT_TAIL(&g_spdk_iscsi.ig_head, ig, tailq);
+		rc = 0;
+	}
 	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
+
+	return rc;
 }
 
 /*
@@ -442,19 +495,107 @@ spdk_iscsi_init_grp_create_from_initiator_list(int tag,
 					      initiator_masks);
 	if (rc < 0) {
 		SPDK_ERRLOG("add initiator netmask error\n");
-		spdk_iscsi_init_grp_delete_all_initiators(ig);
 		goto cleanup;
 	}
 
-	spdk_iscsi_init_grp_register(ig);
+	rc = spdk_iscsi_init_grp_register(ig);
+	if (rc < 0) {
+		SPDK_ERRLOG("initiator group register error (%d)\n", tag);
+		goto cleanup;
+	}
 	return 0;
 
 cleanup:
-	free(ig);
+	spdk_iscsi_init_grp_destroy(ig);
 	return rc;
 }
 
-static void
+int
+spdk_iscsi_init_grp_add_initiators_from_initiator_list(int tag,
+		int num_initiator_names,
+		char **initiator_names,
+		int num_initiator_masks,
+		char **initiator_masks)
+{
+	int rc = -1;
+	struct spdk_iscsi_init_grp *ig;
+
+	SPDK_DEBUGLOG(SPDK_LOG_ISCSI,
+		      "add initiator to initiator group: tag=%d, #initiators=%d, #masks=%d\n",
+		      tag, num_initiator_names, num_initiator_masks);
+
+	pthread_mutex_lock(&g_spdk_iscsi.mutex);
+	ig = spdk_iscsi_init_grp_find_by_tag(tag);
+	if (!ig) {
+		pthread_mutex_unlock(&g_spdk_iscsi.mutex);
+		SPDK_ERRLOG("initiator group (%d) is not found\n", tag);
+		return rc;
+	}
+
+	rc = spdk_iscsi_init_grp_add_initiators(ig, num_initiator_names,
+						initiator_names);
+	if (rc < 0) {
+		SPDK_ERRLOG("add initiator name error\n");
+		goto error;
+	}
+
+	rc = spdk_iscsi_init_grp_add_netmasks(ig, num_initiator_masks,
+					      initiator_masks);
+	if (rc < 0) {
+		SPDK_ERRLOG("add initiator netmask error\n");
+		spdk_iscsi_init_grp_delete_initiators(ig, num_initiator_names,
+						      initiator_names);
+	}
+
+error:
+	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
+	return rc;
+}
+
+int
+spdk_iscsi_init_grp_delete_initiators_from_initiator_list(int tag,
+		int num_initiator_names,
+		char **initiator_names,
+		int num_initiator_masks,
+		char **initiator_masks)
+{
+	int rc = -1;
+	struct spdk_iscsi_init_grp *ig;
+
+	SPDK_DEBUGLOG(SPDK_LOG_ISCSI,
+		      "delete initiator from initiator group: tag=%d, #initiators=%d, #masks=%d\n",
+		      tag, num_initiator_names, num_initiator_masks);
+
+	pthread_mutex_lock(&g_spdk_iscsi.mutex);
+	ig = spdk_iscsi_init_grp_find_by_tag(tag);
+	if (!ig) {
+		pthread_mutex_unlock(&g_spdk_iscsi.mutex);
+		SPDK_ERRLOG("initiator group (%d) is not found\n", tag);
+		return rc;
+	}
+
+	rc = spdk_iscsi_init_grp_delete_initiators(ig, num_initiator_names,
+			initiator_names);
+	if (rc < 0) {
+		SPDK_ERRLOG("delete initiator name error\n");
+		goto error;
+	}
+
+	rc = spdk_iscsi_init_grp_delete_netmasks(ig, num_initiator_masks,
+			initiator_masks);
+	if (rc < 0) {
+		SPDK_ERRLOG("delete initiator netmask error\n");
+		spdk_iscsi_init_grp_add_initiators(ig, num_initiator_names,
+						   initiator_names);
+		goto error;
+	}
+
+error:
+	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
+	return rc;
+}
+
+void
 spdk_iscsi_init_grp_destroy(struct spdk_iscsi_init_grp *ig)
 {
 	if (!ig) {
@@ -481,12 +622,11 @@ spdk_iscsi_init_grp_find_by_tag(int tag)
 }
 
 int
-spdk_iscsi_init_grp_array_create(void)
+spdk_iscsi_parse_init_grps(void)
 {
 	struct spdk_conf_section *sp;
 	int rc;
 
-	TAILQ_INIT(&g_spdk_iscsi.ig_head);
 	sp = spdk_conf_first_section(NULL);
 	while (sp != NULL) {
 		if (spdk_conf_section_match_prefix(sp, "InitiatorGroup")) {
@@ -494,9 +634,9 @@ spdk_iscsi_init_grp_array_create(void)
 				SPDK_ERRLOG("Group 0 is invalid\n");
 				return -1;
 			}
-			rc = spdk_iscsi_init_grp_create_from_configfile(sp);
+			rc = spdk_iscsi_parse_init_grp(sp);
 			if (rc < 0) {
-				SPDK_ERRLOG("add_initiator_group() failed\n");
+				SPDK_ERRLOG("parse_init_group() failed\n");
 				return -1;
 			}
 		}
@@ -506,7 +646,7 @@ spdk_iscsi_init_grp_array_create(void)
 }
 
 void
-spdk_iscsi_init_grp_array_destroy(void)
+spdk_iscsi_init_grps_destroy(void)
 {
 	struct spdk_iscsi_init_grp *ig, *tmp;
 
@@ -518,28 +658,20 @@ spdk_iscsi_init_grp_array_destroy(void)
 	}
 	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
 }
-static inline void
-spdk_initiator_group_unregister(struct spdk_iscsi_init_grp *ig)
-{
-	struct spdk_iscsi_init_grp *initiator_group;
-	struct spdk_iscsi_init_grp *initiator_group_tmp;
 
-	assert(ig != NULL);
+struct spdk_iscsi_init_grp *
+spdk_iscsi_init_grp_unregister(int tag)
+{
+	struct spdk_iscsi_init_grp *ig;
 
 	pthread_mutex_lock(&g_spdk_iscsi.mutex);
-	TAILQ_FOREACH_SAFE(initiator_group, &g_spdk_iscsi.ig_head, tailq, initiator_group_tmp) {
-		if (ig->tag == initiator_group->tag) {
-			TAILQ_REMOVE(&g_spdk_iscsi.ig_head, initiator_group, tailq);
+	TAILQ_FOREACH(ig, &g_spdk_iscsi.ig_head, tailq) {
+		if (ig->tag == tag) {
+			TAILQ_REMOVE(&g_spdk_iscsi.ig_head, ig, tailq);
+			pthread_mutex_unlock(&g_spdk_iscsi.mutex);
+			return ig;
 		}
 	}
 	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
-}
-
-void
-spdk_iscsi_init_grp_release(struct spdk_iscsi_init_grp *ig)
-{
-	spdk_initiator_group_unregister(ig);
-	pthread_mutex_lock(&g_spdk_iscsi.mutex);
-	spdk_iscsi_init_grp_destroy(ig);
-	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
+	return NULL;
 }

@@ -43,6 +43,12 @@
   #AIO /dev/sdb AIO0
   #AIO /dev/sdc AIO1
 
+# PMDK libpmemblk-based block device
+[Pmem]
+  # Syntax:
+  #   Blk <pmemblk pool file name> <bdev name>
+  Blk /path/to/pmem-pool Pmem0
+
 # Users may change this section to create a different number or size of
 #  malloc LUNs.
 # If the system has hardware DMA engine, it will use an IOAT
@@ -128,6 +134,20 @@
   #Dev Malloc2p0
   # Put controller in read-only mode
   #ReadOnly no
+  # Start the poller for this vhost controller on one of the cores in
+  #  this cpumask.  By default, it not specified, will use any core in the
+  #  SPDK process.
+  #Cpumask 0x1
+
+#[VhostNvme0]
+  # Define name for controller
+  #Name vhost.0
+  #NumberOfQueues 2
+  # Use first partition from the first NVMe device
+  #Namespace Nvme0n1p0
+  # Use first partition from the first NVMe device
+  #Namespace Nvme0n1p1
+
   # Start the poller for this vhost controller on one of the cores in
   #  this cpumask.  By default, it not specified, will use any core in the
   #  SPDK process.

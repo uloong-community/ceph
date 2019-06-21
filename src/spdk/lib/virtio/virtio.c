@@ -65,10 +65,6 @@
 #define virtio_rmb()	spdk_smp_rmb()
 #define virtio_wmb()	spdk_smp_wmb()
 
-struct virtio_driver g_virtio_driver = {
-	.scsi_devs = TAILQ_HEAD_INITIALIZER(g_virtio_driver.scsi_devs),
-};
-
 /* Chain all the descriptors in the ring with an END */
 static inline void
 vring_desc_init(struct vring_desc *dp, uint16_t n)
@@ -79,48 +75,6 @@ vring_desc_init(struct vring_desc *dp, uint16_t n)
 		dp[i].next = (uint16_t)(i + 1);
 	}
 	dp[i].next = VQ_RING_DESC_CHAIN_END;
-}
-
-/**
- * Tell the backend not to interrupt us.
- */
-static inline void
-virtqueue_disable_intr(struct virtqueue *vq)
-{
-	vq->vq_ring.avail->flags |= VRING_AVAIL_F_NO_INTERRUPT;
-}
-
-#define VIRTQUEUE_NUSED(vq) ((uint16_t)((vq)->vq_ring.used->idx - (vq)->vq_used_cons_idx))
-
-static inline void
-vq_update_avail_idx(struct virtqueue *vq)
-{
-	virtio_wmb();
-	vq->vq_ring.avail->idx = vq->vq_avail_idx;
-}
-
-static inline void
-vq_update_avail_ring(struct virtqueue *vq, uint16_t desc_idx)
-{
-	uint16_t avail_idx;
-	/*
-	 * Place the head of the descriptor chain into the next slot and make
-	 * it usable to the host. The chain is made available now rather than
-	 * deferring to virtqueue_notify() in the hopes that if the host is
-	 * currently running on another CPU, we can keep it processing the new
-	 * descriptor.
-	 */
-	avail_idx = (uint16_t)(vq->vq_avail_idx & (vq->vq_nentries - 1));
-	if (spdk_unlikely(vq->vq_ring.avail->ring[avail_idx] != desc_idx)) {
-		vq->vq_ring.avail->ring[avail_idx] = desc_idx;
-	}
-	vq->vq_avail_idx++;
-}
-
-static inline int
-virtqueue_kick_prepare(struct virtqueue *vq)
-{
-	return !(vq->vq_ring.used->flags & VRING_USED_F_NO_NOTIFY);
 }
 
 static void
@@ -146,10 +100,8 @@ virtio_init_vring(struct virtqueue *vq)
 
 	vring_desc_init(vr->desc, size);
 
-	/*
-	 * Disable device(host) interrupting guest
-	 */
-	virtqueue_disable_intr(vq);
+	/* Tell the backend not to interrupt us. */
+	vq->vq_ring.avail->flags |= VRING_AVAIL_F_NO_INTERRUPT;
 }
 
 static int
@@ -167,7 +119,7 @@ virtio_init_queue(struct virtio_dev *dev, uint16_t vtpci_queue_idx)
 	 * Read the virtqueue size from the Queue Size field
 	 * Always power of 2 and if 0 virtqueue does not exist
 	 */
-	vq_size = virtio_dev_backend_ops(dev)->get_queue_num(dev, vtpci_queue_idx);
+	vq_size = virtio_dev_backend_ops(dev)->get_queue_size(dev, vtpci_queue_idx);
 	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "vq_size: %u\n", vq_size);
 	if (vq_size == 0) {
 		SPDK_ERRLOG("virtqueue %"PRIu16" does not exist\n", vtpci_queue_idx);
@@ -352,14 +304,19 @@ virtio_dev_reset(struct virtio_dev *dev, uint64_t req_features)
 {
 	req_features |= (1ULL << VIRTIO_F_VERSION_1);
 
-	/* Reset the device although not necessary at startup */
 	virtio_dev_stop(dev);
 
-	/* Tell the host we've noticed this device. */
 	virtio_dev_set_status(dev, VIRTIO_CONFIG_S_ACKNOWLEDGE);
+	if (!(virtio_dev_get_status(dev) & VIRTIO_CONFIG_S_ACKNOWLEDGE)) {
+		SPDK_ERRLOG("Failed to set VIRTIO_CONFIG_S_ACKNOWLEDGE status.\n");
+		return -1;
+	}
 
-	/* Tell the host we've known how to drive the device. */
 	virtio_dev_set_status(dev, VIRTIO_CONFIG_S_DRIVER);
+	if (!(virtio_dev_get_status(dev) & VIRTIO_CONFIG_S_DRIVER)) {
+		SPDK_ERRLOG("Failed to set VIRTIO_CONFIG_S_DRIVER status.\n");
+		return -1;
+	}
 
 	return virtio_negotiate_features(dev, req_features);
 }
@@ -375,6 +332,11 @@ virtio_dev_start(struct virtio_dev *vdev, uint16_t max_queues, uint16_t fixed_qu
 	}
 
 	virtio_dev_set_status(vdev, VIRTIO_CONFIG_S_DRIVER_OK);
+	if (!(virtio_dev_get_status(vdev) & VIRTIO_CONFIG_S_DRIVER_OK)) {
+		SPDK_ERRLOG("Failed to set VIRTIO_CONFIG_S_DRIVER_OK status.\n");
+		return -1;
+	}
+
 	return 0;
 }
 
@@ -459,8 +421,6 @@ virtqueue_req_start(struct virtqueue *vq, void *cookie, int iovcnt)
 	struct vring_desc *desc;
 	struct vq_desc_extra *dxp;
 
-	assert(virtio_dev_get_status(vq->vdev) & VIRTIO_CONFIG_S_DRIVER_OK);
-
 	if (iovcnt > vq->vq_free_cnt) {
 		return iovcnt > vq->vq_nentries ? -EINVAL : -ENOMEM;
 	}
@@ -482,6 +442,7 @@ void
 virtqueue_req_flush(struct virtqueue *vq)
 {
 	struct vring_desc *desc;
+	uint16_t avail_idx;
 
 	if (vq->req_start == VQ_RING_DESC_CHAIN_END) {
 		/* no requests have been started */
@@ -491,10 +452,26 @@ virtqueue_req_flush(struct virtqueue *vq)
 	desc = &vq->vq_ring.desc[vq->req_end];
 	desc->flags &= ~VRING_DESC_F_NEXT;
 
-	vq_update_avail_ring(vq, vq->req_start);
+	/*
+	 * Place the head of the descriptor chain into the next slot and make
+	 * it usable to the host. The chain is made available now rather than
+	 * deferring to virtqueue_notify() in the hopes that if the host is
+	 * currently running on another CPU, we can keep it processing the new
+	 * descriptor.
+	 */
+	avail_idx = (uint16_t)(vq->vq_avail_idx & (vq->vq_nentries - 1));
+	if (spdk_unlikely(vq->vq_ring.avail->ring[avail_idx] != vq->req_start)) {
+		vq->vq_ring.avail->ring[avail_idx] = vq->req_start;
+	}
+
+	vq->vq_avail_idx++;
 	vq->req_start = VQ_RING_DESC_CHAIN_END;
-	vq_update_avail_idx(vq);
-	if (spdk_unlikely(virtqueue_kick_prepare(vq))) {
+
+	virtio_wmb();
+	vq->vq_ring.avail->idx = vq->vq_avail_idx;
+
+	virtio_mb();
+	if (spdk_unlikely(!(vq->vq_ring.used->flags & VRING_USED_F_NO_NOTIFY))) {
 		virtio_dev_backend_ops(vq->vdev)->notify_queue(vq->vdev, vq);
 		SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "Notified backend after xmit\n");
 	}
@@ -571,10 +548,7 @@ virtio_recv_pkts(struct virtqueue *vq, void **io, uint32_t *len, uint16_t nb_pkt
 {
 	uint16_t nb_used, num;
 
-	assert(virtio_dev_get_status(vq->vdev) & VIRTIO_CONFIG_S_DRIVER_OK);
-
-	nb_used = VIRTQUEUE_NUSED(vq);
-
+	nb_used = vq->vq_ring.used->idx - vq->vq_used_cons_idx;
 	virtio_rmb();
 
 	num = (uint16_t)(spdk_likely(nb_used <= nb_pkts) ? nb_used : nb_pkts);
@@ -639,20 +613,16 @@ virtio_dev_find_and_acquire_queue(struct virtio_dev *vdev, uint16_t start_index)
 struct spdk_thread *
 virtio_dev_queue_get_thread(struct virtio_dev *vdev, uint16_t index)
 {
-	struct virtqueue *vq;
 	struct spdk_thread *thread = NULL;
 
 	if (index >= vdev->max_queues) {
 		SPDK_ERRLOG("given vq index %"PRIu16" exceeds max queue count %"PRIu16"\n",
 			    index, vdev->max_queues);
-		return NULL;
+		abort(); /* This is not recoverable */
 	}
 
 	pthread_mutex_lock(&vdev->mutex);
-	vq = vdev->vqs[index];
-	if (vq != NULL) {
-		thread = vq->owner_thread;
-	}
+	thread = vdev->vqs[index]->owner_thread;
 	pthread_mutex_unlock(&vdev->mutex);
 
 	return thread;
@@ -734,7 +704,7 @@ virtio_dev_backend_ops(struct virtio_dev *dev)
 }
 
 void
-virtio_dev_dump_json_config(struct virtio_dev *hw, struct spdk_json_write_ctx *w)
+virtio_dev_dump_json_info(struct virtio_dev *hw, struct spdk_json_write_ctx *w)
 {
 	spdk_json_write_name(w, "virtio");
 	spdk_json_write_object_begin(w);
@@ -743,9 +713,9 @@ virtio_dev_dump_json_config(struct virtio_dev *hw, struct spdk_json_write_ctx *w
 	spdk_json_write_uint32(w, hw->max_queues);
 
 	spdk_json_write_name(w, "vq_size");
-	spdk_json_write_uint32(w, virtio_dev_backend_ops(hw)->get_queue_num(hw, 0));
+	spdk_json_write_uint32(w, virtio_dev_backend_ops(hw)->get_queue_size(hw, 0));
 
-	virtio_dev_backend_ops(hw)->dump_json_config(hw, w);
+	virtio_dev_backend_ops(hw)->dump_json_info(hw, w);
 
 	spdk_json_write_object_end(w);
 }

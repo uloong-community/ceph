@@ -64,7 +64,7 @@ spdk_nvmf_subsystem_bdev_io_type_supported(struct spdk_nvmf_subsystem *subsystem
 			SPDK_DEBUGLOG(SPDK_LOG_NVMF,
 				      "Subsystem %s namespace %u (%s) does not support io_type %d\n",
 				      spdk_nvmf_subsystem_get_nqn(subsystem),
-				      ns->id, spdk_bdev_get_name(ns->bdev), (int)io_type);
+				      ns->opts.nsid, spdk_bdev_get_name(ns->bdev), (int)io_type);
 			return false;
 		}
 	}
@@ -90,11 +90,11 @@ static void
 nvmf_bdev_ctrlr_complete_cmd(struct spdk_bdev_io *bdev_io, bool success,
 			     void *cb_arg)
 {
-	struct spdk_nvmf_request 	*req = cb_arg;
-	struct spdk_nvme_cpl 		*response = &req->rsp->nvme_cpl;
+	struct spdk_nvmf_request	*req = cb_arg;
+	struct spdk_nvme_cpl		*response = &req->rsp->nvme_cpl;
 	int				sc, sct;
 
-	spdk_bdev_io_get_nvme_status(bdev_io, &sc, &sct);
+	spdk_bdev_io_get_nvme_status(bdev_io, &sct, &sc);
 	response->status.sc = sc;
 	response->status.sct = sct;
 
@@ -103,8 +103,9 @@ nvmf_bdev_ctrlr_complete_cmd(struct spdk_bdev_io *bdev_io, bool success,
 }
 
 int
-spdk_nvmf_bdev_ctrlr_identify_ns(struct spdk_bdev *bdev, struct spdk_nvme_ns_data *nsdata)
+spdk_nvmf_bdev_ctrlr_identify_ns(struct spdk_nvmf_ns *ns, struct spdk_nvme_ns_data *nsdata)
 {
+	struct spdk_bdev *bdev = ns->bdev;
 	uint64_t num_blocks;
 
 	num_blocks = spdk_bdev_get_num_blocks(bdev);
@@ -116,6 +117,13 @@ spdk_nvmf_bdev_ctrlr_identify_ns(struct spdk_bdev *bdev, struct spdk_nvme_ns_dat
 	nsdata->flbas.format = 0;
 	nsdata->lbaf[0].lbads = spdk_u32log2(spdk_bdev_get_block_size(bdev));
 	nsdata->noiob = spdk_bdev_get_optimal_io_boundary(bdev);
+	nsdata->nmic.can_share = 1;
+
+	SPDK_STATIC_ASSERT(sizeof(nsdata->nguid) == sizeof(ns->opts.nguid), "size mismatch");
+	memcpy(nsdata->nguid, ns->opts.nguid, sizeof(nsdata->nguid));
+
+	SPDK_STATIC_ASSERT(sizeof(nsdata->eui64) == sizeof(ns->opts.eui64), "size mismatch");
+	memcpy(&nsdata->eui64, ns->opts.eui64, sizeof(nsdata->eui64));
 
 	return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 }
@@ -257,6 +265,16 @@ nvmf_bdev_ctrlr_flush_cmd(struct spdk_bdev *bdev, struct spdk_bdev_desc *desc,
 {
 	struct spdk_nvme_cpl *response = &req->rsp->nvme_cpl;
 
+	/* As for NVMeoF controller, SPDK always set volatile write
+	 * cache bit to 1, return success for those block devices
+	 * which can't support FLUSH command.
+	 */
+	if (!spdk_bdev_io_type_supported(bdev, SPDK_BDEV_IO_TYPE_FLUSH)) {
+		response->status.sct = SPDK_NVME_SCT_GENERIC;
+		response->status.sc = SPDK_NVME_SC_SUCCESS;
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
+
 	if (spdk_bdev_flush_blocks(desc, ch, 0, spdk_bdev_get_num_blocks(bdev),
 				   nvmf_bdev_ctrlr_complete_cmd, req)) {
 		response->status.sc = SPDK_NVME_SC_INTERNAL_DEVICE_ERROR;
@@ -275,24 +293,24 @@ nvmf_virtual_ctrlr_dsm_cpl(struct spdk_bdev_io *bdev_io, bool success,
 			   void *cb_arg)
 {
 	struct nvmf_virtual_ctrlr_unmap *unmap_ctx = cb_arg;
-	struct spdk_nvmf_request 	*req = unmap_ctx->req;
-	struct spdk_nvme_cpl 		*response = &req->rsp->nvme_cpl;
+	struct spdk_nvmf_request	*req = unmap_ctx->req;
+	struct spdk_nvme_cpl		*response = &req->rsp->nvme_cpl;
 	int				sc, sct;
 
 	unmap_ctx->count--;
 
 	if (response->status.sct == SPDK_NVME_SCT_GENERIC &&
 	    response->status.sc == SPDK_NVME_SC_SUCCESS) {
-		spdk_bdev_io_get_nvme_status(bdev_io, &sc, &sct);
+		spdk_bdev_io_get_nvme_status(bdev_io, &sct, &sc);
 		response->status.sc = sc;
 		response->status.sct = sct;
 	}
 
 	if (unmap_ctx->count == 0) {
 		spdk_nvmf_request_complete(req);
-		spdk_bdev_free_io(bdev_io);
 		free(unmap_ctx);
 	}
+	spdk_bdev_free_io(bdev_io);
 }
 
 static int
@@ -354,7 +372,8 @@ nvmf_bdev_ctrlr_dsm_cmd(struct spdk_bdev *bdev, struct spdk_bdev_desc *desc,
 		return SPDK_NVMF_REQUEST_EXEC_STATUS_ASYNCHRONOUS;
 	}
 
-	response->status.sc = SPDK_NVME_SC_INTERNAL_DEVICE_ERROR;
+	response->status.sct = SPDK_NVME_SCT_GENERIC;
+	response->status.sc = SPDK_NVME_SC_SUCCESS;
 	return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 }
 

@@ -1,6 +1,7 @@
 set -e
 
 : ${SPDK_VHOST_VERBOSE=false}
+: ${QEMU_PREFIX="/usr/local/qemu/spdk-2.12-pre"}
 
 BASE_DIR=$(readlink -f $(dirname $0))
 
@@ -66,8 +67,6 @@ echo "Using SSH key file $SPDK_VHOST_SSH_KEY_FILE"
 VM_BASE_DIR="$TEST_DIR/vms"
 
 
-INSTALL_DIR="$TEST_DIR/root"
-
 mkdir -p $TEST_DIR
 
 #
@@ -78,66 +77,130 @@ source $(readlink -f $(dirname ${BASH_SOURCE[0]}))/autotest.config
 # Trace flag is optional, if it wasn't set earlier - disable it after sourcing
 # autotest_common.sh
 if [[ $- =~ x ]]; then
-	source $SPDK_BUILD_DIR/scripts/autotest_common.sh
+	source $SPDK_BUILD_DIR/test/common/autotest_common.sh
 else
-	source $SPDK_BUILD_DIR/scripts/autotest_common.sh
+	source $SPDK_BUILD_DIR/test/common/autotest_common.sh
 	set +x
 fi
 
+function get_vhost_dir()
+{
+	if [[ ! -z "$1" ]]; then
+		assert_number "$1"
+		local vhost_num=$1
+	else
+		local vhost_num=0
+	fi
+
+	echo "$SPDK_VHOST_SCSI_TEST_DIR${vhost_num}"
+}
+
+function spdk_vhost_list_all()
+{
+	shopt -s nullglob
+	local vhost_list="$(echo $SPDK_VHOST_SCSI_TEST_DIR[0-9]*)"
+	shopt -u nullglob
+
+	if [[ ! -z "$vhost_list" ]]; then
+		vhost_list="$(basename --multiple $vhost_list)"
+		echo "${vhost_list//vhost/}"
+	fi
+}
+
 function spdk_vhost_run()
 {
-	local vhost_conf_path="$1"
+	local param
+	local vhost_num=0
+	local vhost_conf_path=""
+	local memory=1024
+
+	for param in "$@"; do
+		case $param in
+			--vhost-num=*)
+				vhost_num="${param#*=}"
+				assert_number "$vhost_num"
+				;;
+			--conf-path=*) local vhost_conf_path="${param#*=}" ;;
+			--memory=*) local memory=${param#*=} ;;
+			*)
+				error "Invalid parameter '$param'"
+				return 1
+				;;
+		esac
+	done
+
+	local vhost_dir="$(get_vhost_dir $vhost_num)"
+	if [[ -z "$vhost_conf_path" ]]; then
+		error "Missing mandatory parameter '--conf-path'"
+		return 1
+	fi
 	local vhost_app="$SPDK_BUILD_DIR/app/vhost/vhost"
-	local vhost_log_file="$SPDK_VHOST_SCSI_TEST_DIR/vhost.log"
-	local vhost_pid_file="$SPDK_VHOST_SCSI_TEST_DIR/vhost.pid"
-	local vhost_socket="$SPDK_VHOST_SCSI_TEST_DIR/usvhost"
+	local vhost_log_file="$vhost_dir/vhost.log"
+	local vhost_pid_file="$vhost_dir/vhost.pid"
+	local vhost_socket="$vhost_dir/usvhost"
 	local vhost_conf_template="$vhost_conf_path/vhost.conf.in"
 	local vhost_conf_file="$vhost_conf_path/vhost.conf"
 	notice "starting vhost app in background"
-	[[ -r "$vhost_pid_file" ]] && spdk_vhost_kill
-	[[ -d $SPDK_VHOST_SCSI_TEST_DIR ]] && rm -f $SPDK_VHOST_SCSI_TEST_DIR/*
-	mkdir -p $SPDK_VHOST_SCSI_TEST_DIR
+	[[ -r "$vhost_pid_file" ]] && spdk_vhost_kill $vhost_num
+	[[ -d $vhost_dir ]] && rm -f $vhost_dir/*
+	mkdir -p $vhost_dir
 
 	if [[ ! -x $vhost_app ]]; then
 		error "application not found: $vhost_app"
 		return 1
 	fi
 
-	if [[ -z "$vhost_reactor_mask" ]] || [[ -z "$vhost_master_core" ]]; then
-		error "Parameters vhost_reactor_mask or vhost_master_core not found in autotest.config file"
+	local reactor_mask="vhost_${vhost_num}_reactor_mask"
+	reactor_mask="${!reactor_mask}"
+
+	local master_core="vhost_${vhost_num}_master_core"
+	master_core="${!master_core}"
+
+	if [[ -z "$reactor_mask" ]] || [[ -z "$master_core" ]]; then
+		error "Parameters vhost_${vhost_num}_reactor_mask or vhost_${vhost_num}_master_core not found in autotest.config file"
 		return 1
 	fi
 
 	cp $vhost_conf_template $vhost_conf_file
 	$SPDK_BUILD_DIR/scripts/gen_nvme.sh >> $vhost_conf_file
 
-	local cmd="$vhost_app -m $vhost_reactor_mask -p $vhost_master_core -c $vhost_conf_file"
+	local cmd="$vhost_app -m $reactor_mask -p $master_core -c $vhost_conf_file -s $memory -r $vhost_dir/rpc.sock"
 
 	notice "Loging to:   $vhost_log_file"
 	notice "Config file: $vhost_conf_file"
 	notice "Socket:      $vhost_socket"
 	notice "Command:     $cmd"
 
-	cd $SPDK_VHOST_SCSI_TEST_DIR; $cmd &
+	timing_enter vhost_start
+	cd $vhost_dir; $cmd &
 	vhost_pid=$!
 	echo $vhost_pid > $vhost_pid_file
 
 	notice "waiting for app to run..."
-	waitforlisten "$vhost_pid"
+	waitforlisten "$vhost_pid" "$vhost_dir/rpc.sock"
 	notice "vhost started - pid=$vhost_pid"
+	timing_exit vhost_start
 
 	rm $vhost_conf_file
 }
 
 function spdk_vhost_kill()
 {
-	local vhost_pid_file="$SPDK_VHOST_SCSI_TEST_DIR/vhost.pid"
+	local rc=0
+	local vhost_num=0
+	if [[ ! -z "$1" ]]; then
+		vhost_num=$1
+		assert_number "$vhost_num"
+	fi
+
+	local vhost_pid_file="$(get_vhost_dir $vhost_num)/vhost.pid"
 
 	if [[ ! -r $vhost_pid_file ]]; then
 		warning "no vhost pid file found"
 		return 0
 	fi
 
+	timing_enter vhost_kill
 	local vhost_pid="$(cat $vhost_pid_file)"
 	notice "killing vhost (PID $vhost_pid) app"
 
@@ -155,16 +218,25 @@ function spdk_vhost_kill()
 			error "ERROR: vhost was NOT killed - sending SIGABRT"
 			/bin/kill -ABRT $vhost_pid
 			rm $vhost_pid_file
-			return 1
+			rc=1
+		else
+			while kill -0 $vhost_pid; do
+				echo "."
+			done
 		fi
 	elif /bin/kill -0 $vhost_pid; then
 		error "vhost NOT killed - you need to kill it manually"
-		return 1
+		rc=1
 	else
 		notice "vhost was no running"
 	fi
 
-	rm $vhost_pid_file
+	timing_exit vhost_kill
+	if [[ $rc == 0 ]]; then
+		rm $vhost_pid_file
+	fi
+
+	return $rc
 }
 
 ###
@@ -217,15 +289,18 @@ function vm_create_ssh_config()
 		(
 		echo "Host *"
 		echo "  ControlPersist=10m"
-		echo "  ConnectTimeout=2"
+		echo "  ConnectTimeout=1"
 		echo "  Compression=no"
 		echo "  ControlMaster=auto"
 		echo "  UserKnownHostsFile=/dev/null"
 		echo "  StrictHostKeyChecking=no"
 		echo "  User root"
-		echo "  ControlPath=$VM_BASE_DIR/%r@%h:%p.ssh"
+		echo "  ControlPath=/tmp/%r@%h:%p.ssh"
 		echo ""
 		) > $ssh_config
+		# Control path created at /tmp because of live migration test case 3.
+		# In case of using sshfs share for the test - control path cannot be
+		# on share because remote server will fail on ssh commands.
 	fi
 }
 
@@ -301,6 +376,9 @@ function vm_os_booted()
 		return 1
 	fi
 
+	# Shutdown existing master. Ignore errors as it might not exist.
+	ssh -O exit -F $VM_BASE_DIR/ssh_config -p $(vm_ssh_socket $1) 127.0.0.1 2> /dev/null || true
+
 	if ! vm_ssh $1 "true" 2>/dev/null; then
 		return 1
 	fi
@@ -360,15 +438,24 @@ function vm_kill()
 	fi
 }
 
+# List all VM numbers in VM_BASE_DIR
+#
+function vm_list_all()
+{
+	local vms="$(shopt -s nullglob; echo $VM_BASE_DIR/[0-9]*)"
+	if [[ ! -z "$vms" ]]; then
+		basename --multiple $vms
+	fi
+}
+
 # Kills all VM in $VM_BASE_DIR
 #
 function vm_kill_all()
 {
-	shopt -s nullglob
-	for vm in $VM_BASE_DIR/[0-9]*; do
-		vm_kill $(basename $vm)
+	local vm
+	for vm in $(vm_list_all); do
+		vm_kill $vm
 	done
-	shopt -u nullglob
 }
 
 # Shutdown all VM in $VM_BASE_DIR
@@ -376,19 +463,22 @@ function vm_kill_all()
 function vm_shutdown_all()
 {
 	local shell_restore_x="$( [[ "$-" =~ x ]] && echo 'set -x' )"
-	set +x
+	# XXX: temporally disable to debug shutdown issue
+	# set +x
 
-	shopt -s nullglob
-	for vm in $VM_BASE_DIR/[0-9]*; do
-		vm_shutdown $(basename $vm)
+	local vms=$(vm_list_all)
+	local vm
+
+	for vm in $vms; do
+		vm_shutdown $vm
 	done
 
 	notice "Waiting for VMs to shutdown..."
-	timeo=10
+	local timeo=30
 	while [[ $timeo -gt 0 ]]; do
-		all_vms_down=1
-		for vm in $VM_BASE_DIR/[0-9]*; do
-			if [[ -r $vm/qemu.pid ]] && pkill -0 -F "$vm/qemu.pid"; then
+		local all_vms_down=1
+		for vm in $vms; do
+			if vm_is_running $vm; then
 				all_vms_down=0
 				break
 			fi
@@ -396,7 +486,6 @@ function vm_shutdown_all()
 
 		if [[ $all_vms_down == 1 ]]; then
 			notice "All VMs successfully shut down"
-			shopt -u nullglob
 			$shell_restore_x
 			return 0
 		fi
@@ -404,8 +493,9 @@ function vm_shutdown_all()
 		((timeo-=1))
 		sleep 1
 	done
-	shopt -u nullglob
+
 	$shell_restore_x
+	error "Timeout waiting for some VMs to shutdown"
 	return 1
 }
 
@@ -417,7 +507,8 @@ function vm_setup()
 	local os=""
 	local os_mode=""
 	local qemu_args=""
-	local disk_type=NOT_DEFINED
+	local disk_type_g=NOT_DEFINED
+	local read_only="false"
 	local disks=""
 	local raw_cache=""
 	local vm_incoming=""
@@ -425,6 +516,7 @@ function vm_setup()
 	local force_vm=""
 	local guest_memory=1024
 	local queue_number=""
+	local vhost_dir="$(get_vhost_dir)"
 	while getopts ':-:' optchar; do
 		case "$optchar" in
 			-)
@@ -432,7 +524,8 @@ function vm_setup()
 				os=*) local os="${OPTARG#*=}" ;;
 				os-mode=*) local os_mode="${OPTARG#*=}" ;;
 				qemu-args=*) local qemu_args="${qemu_args} ${OPTARG#*=}" ;;
-				disk-type=*) local disk_type="${OPTARG#*=}" ;;
+				disk-type=*) local disk_type_g="${OPTARG#*=}" ;;
+				read-only=*) local read_only="${OPTARG#*=}" ;;
 				disks=*) local disks="${OPTARG#*=}" ;;
 				raw-cache=*) local raw_cache=",cache${OPTARG#*=}" ;;
 				force=*) local force_vm=${OPTARG#*=} ;;
@@ -440,6 +533,7 @@ function vm_setup()
 				queue_num=*) local queue_number=${OPTARG#*=} ;;
 				incoming=*) local vm_incoming="${OPTARG#*=}" ;;
 				migrate-to=*) local vm_migrate_to="${OPTARG#*=}" ;;
+				vhost-num=*) local vhost_dir="$(get_vhost_dir ${OPTARG#*=})" ;;
 				*)
 					error "unknown argument $OPTARG"
 					return 1
@@ -498,7 +592,7 @@ function vm_setup()
 
 	if [[ "$os_mode" == "backing" ]]; then
 		notice "Creating backing file for OS image file: $os"
-		if ! $INSTALL_DIR/bin/qemu-img create -f qcow2 -b $os $vm_dir/os.qcow2; then
+		if ! $QEMU_PREFIX/bin/qemu-img create -f qcow2 -b $os $vm_dir/os.qcow2; then
 			error "Failed to create OS backing file in '$vm_dir/os.qcow2' using '$os'"
 			return 1
 		fi
@@ -531,7 +625,7 @@ function vm_setup()
 	local task_mask=${!qemu_mask_param}
 
 	notice "TASK MASK: $task_mask"
-	local cmd="taskset -a $task_mask $INSTALL_DIR/bin/qemu-system-x86_64 ${eol}"
+	local cmd="taskset -a $task_mask $QEMU_PREFIX/bin/qemu-system-x86_64 ${eol}"
 	local vm_socket_offset=$(( 10000 + 100 * vm_num ))
 
 	local ssh_socket=$(( vm_socket_offset + 0 ))
@@ -571,11 +665,18 @@ function vm_setup()
 	cmd+="-drive file=$os,if=none,id=os_disk ${eol}"
 	cmd+="-device ide-hd,drive=os_disk,bootindex=0 ${eol}"
 
-	if ( [[ $disks == '' ]] && [[ $disk_type == virtio* ]] ); then
+	if ( [[ $disks == '' ]] && [[ $disk_type_g == virtio* ]] ); then
 		disks=1
 	fi
 
 	for disk in ${disks//:/ }; do
+		if [[ $disk = *","* ]]; then
+			disk_type=${disk#*,}
+			disk=${disk%,*}
+		else
+			disk_type=$disk_type_g
+		fi
+
 		case $disk_type in
 			virtio)
 				local raw_name="RAWSCSI"
@@ -591,7 +692,7 @@ function vm_setup()
 					[[ ! -e $raw_disk ]]; then
 					if [[ $raw_disk =~ /dev/.* ]]; then
 						error \
-							"ERROR: Virtio disk point to missing device ($raw_disk) - \n" \
+							"ERROR: Virtio disk point to missing device ($raw_disk) -\n" \
 							"       this is probably not what you want."
 							return 1
 					fi
@@ -602,26 +703,19 @@ function vm_setup()
 					notice "Using existing image $raw_disk"
 				fi
 
-				cmd+="-device virtio-scsi-pci ${eol}"
+				cmd+="-device virtio-scsi-pci,num_queues=$queue_number ${eol}"
 				cmd+="-device scsi-hd,drive=hd$i,vendor=$raw_name ${eol}"
 				cmd+="-drive if=none,id=hd$i,file=$raw_disk,format=raw$raw_cache ${eol}"
 				;;
 			spdk_vhost_scsi)
-				notice "using socket $SPDK_VHOST_SCSI_TEST_DIR/naa.$disk.$vm_num"
-				cmd+="-chardev socket,id=char_$disk,path=$SPDK_VHOST_SCSI_TEST_DIR/naa.$disk.$vm_num ${eol}"
+				notice "using socket $vhost_dir/naa.$disk.$vm_num"
+				cmd+="-chardev socket,id=char_$disk,path=$vhost_dir/naa.$disk.$vm_num ${eol}"
 				cmd+="-device vhost-user-scsi-pci,id=scsi_$disk,num_queues=$queue_number,chardev=char_$disk ${eol}"
 				;;
 			spdk_vhost_blk)
-				[[ $disk =~ _size_([0-9]+[MG]?) ]] || true
-				size=${BASH_REMATCH[1]}
-				if [ -z "$size" ]; then
-					size="20G"
-				fi
-				disk=${disk%%_*}
-				notice "using socket $SPDK_VHOST_SCSI_TEST_DIR/naa.$disk.$vm_num"
-				cmd+="-chardev socket,id=char_$disk,path=$SPDK_VHOST_SCSI_TEST_DIR/naa.$disk.$vm_num ${eol}"
-				cmd+="-device vhost-user-blk-pci,num_queues=$queue_number,chardev=char_$disk,"
-				cmd+="logical_block_size=4096,size=$size ${eol}"
+				notice "using socket $vhost_dir/naa.$disk.$vm_num"
+				cmd+="-chardev socket,id=char_$disk,path=$vhost_dir/naa.$disk.$vm_num ${eol}"
+				cmd+="-device vhost-user-blk-pci,num-queues=$queue_number,chardev=char_$disk,config-ro=$read_only ${eol}"
 				;;
 			kernel_vhost)
 				if [[ -z $disk ]]; then
@@ -688,8 +782,10 @@ function vm_setup()
 
 function vm_run()
 {
-	local OPTIND optchar a
+	local OPTIND optchar vm
 	local run_all=false
+	local vms_to_run=""
+
 	while getopts 'a-:' optchar; do
 		case "$optchar" in
 			a) run_all=true ;;
@@ -700,11 +796,8 @@ function vm_run()
 		esac
 	done
 
-	local vms_to_run=""
-
 	if $run_all; then
-		shopt -s nullglob
-		vms_to_run=$VM_BASE_DIR/[0-9]*
+		vms_to_run="$(vm_list_all)"
 	else
 		shift $((OPTIND-1))
 		for vm in $@; do
@@ -713,18 +806,18 @@ function vm_run()
 				error "VM$vm not defined - setup it first"
 				return 1
 			fi
-			vms_to_run+=" $VM_BASE_DIR/$vm"
+			vms_to_run+=" $vm"
 		done
 	fi
 
 	for vm in $vms_to_run; do
-		if vm_is_running $(basename $vm); then
-			warning "VM$(basename $vm) ($vm) already running"
+		if vm_is_running $vm; then
+			warning "VM$vm ($VM_BASE_DIR/$vm) already running"
 			continue
 		fi
 
-		notice "running $vm/run.sh"
-		if ! $vm/run.sh; then
+		notice "running $VM_BASE_DIR/$vm/run.sh"
+		if ! $VM_BASE_DIR/$vm/run.sh; then
 			error "FAILED to run vm $vm"
 			return 1
 		fi
@@ -948,12 +1041,17 @@ function run_fio()
 #
 function at_app_exit()
 {
+	local vhost_num
+
 	notice "APP EXITING"
 	notice "killing all VMs"
 	vm_kill_all
 	# Kill vhost application
 	notice "killing vhost app"
-	spdk_vhost_kill
+
+	for vhost_num in $(spdk_vhost_list_all); do
+		spdk_vhost_kill $vhost_num
+	done
 
 	notice "EXIT DONE"
 }

@@ -41,6 +41,7 @@
 #include "spdk/bit_array.h"
 #include "spdk/likely.h"
 
+#include "spdk_internal/assert.h"
 #include "spdk_internal/log.h"
 
 #include "blobstore.h"
@@ -50,8 +51,22 @@
 static int spdk_bs_register_md_thread(struct spdk_blob_store *bs);
 static int spdk_bs_unregister_md_thread(struct spdk_blob_store *bs);
 static void _spdk_blob_close_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno);
-void _spdk_blob_insert_cluster_on_md_thread(struct spdk_blob_data *blob, uint32_t cluster_num,
+void _spdk_blob_insert_cluster_on_md_thread(struct spdk_blob *blob, uint32_t cluster_num,
 		uint64_t cluster, spdk_blob_op_complete cb_fn, void *cb_arg);
+
+static int _spdk_blob_set_xattr(struct spdk_blob *blob, const char *name, const void *value,
+				uint16_t value_len, bool internal);
+static int _spdk_blob_get_xattr_value(struct spdk_blob *blob, const char *name,
+				      const void **value, size_t *value_len, bool internal);
+static int _spdk_blob_remove_xattr(struct spdk_blob *blob, const char *name, bool internal);
+
+static void
+_spdk_blob_verify_md_op(struct spdk_blob *blob)
+{
+	assert(blob != NULL);
+	assert(spdk_get_thread() == blob->bs->md_thread);
+	assert(blob->state != SPDK_BLOB_STATE_LOADING);
+}
 
 static inline size_t
 divide_round_up(size_t num, size_t divisor)
@@ -73,11 +88,11 @@ _spdk_bs_claim_cluster(struct spdk_blob_store *bs, uint32_t cluster_num)
 }
 
 static int
-_spdk_blob_insert_cluster(struct spdk_blob_data *blob, uint32_t cluster_num, uint64_t cluster)
+_spdk_blob_insert_cluster(struct spdk_blob *blob, uint32_t cluster_num, uint64_t cluster)
 {
 	uint64_t *cluster_lba = &blob->active.clusters[cluster_num];
 
-	assert(spdk_get_thread() == blob->bs->md_thread);
+	_spdk_blob_verify_md_op(blob);
 
 	if (*cluster_lba != 0) {
 		return -EEXIST;
@@ -88,19 +103,25 @@ _spdk_blob_insert_cluster(struct spdk_blob_data *blob, uint32_t cluster_num, uin
 }
 
 static int
-_spdk_bs_allocate_cluster(struct spdk_blob_data *blob, uint32_t cluster_num,
-			  uint64_t *lowest_free_cluster)
+_spdk_bs_allocate_cluster(struct spdk_blob *blob, uint32_t cluster_num,
+			  uint64_t *lowest_free_cluster, bool update_map)
 {
+	pthread_mutex_lock(&blob->bs->used_clusters_mutex);
 	*lowest_free_cluster = spdk_bit_array_find_first_clear(blob->bs->used_clusters,
 			       *lowest_free_cluster);
 	if (*lowest_free_cluster >= blob->bs->total_clusters) {
 		/* No more free clusters. Cannot satisfy the request */
+		pthread_mutex_unlock(&blob->bs->used_clusters_mutex);
 		return -ENOSPC;
 	}
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Claiming cluster %lu for blob %lu\n", *lowest_free_cluster, blob->id);
 	_spdk_bs_claim_cluster(blob->bs, *lowest_free_cluster);
-	_spdk_blob_insert_cluster(blob, cluster_num, *lowest_free_cluster);
+	pthread_mutex_unlock(&blob->bs->used_clusters_mutex);
+
+	if (update_map) {
+		_spdk_blob_insert_cluster(blob, cluster_num, *lowest_free_cluster);
+	}
 
 	return 0;
 }
@@ -114,8 +135,19 @@ _spdk_bs_release_cluster(struct spdk_blob_store *bs, uint32_t cluster_num)
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Releasing cluster %u\n", cluster_num);
 
+	pthread_mutex_lock(&bs->used_clusters_mutex);
 	spdk_bit_array_clear(bs->used_clusters, cluster_num);
 	bs->num_free_clusters++;
+	pthread_mutex_unlock(&bs->used_clusters_mutex);
+}
+
+static void
+_spdk_blob_xattrs_init(struct spdk_blob_xattr_opts *xattrs)
+{
+	xattrs->count = 0;
+	xattrs->names = NULL;
+	xattrs->ctx = NULL;
+	xattrs->get_value = NULL;
 }
 
 void
@@ -123,16 +155,13 @@ spdk_blob_opts_init(struct spdk_blob_opts *opts)
 {
 	opts->num_clusters = 0;
 	opts->thin_provision = false;
-	opts->xattr_count = 0;
-	opts->xattr_names = NULL;
-	opts->xattr_ctx = NULL;
-	opts->get_xattr_value = NULL;
+	_spdk_blob_xattrs_init(&opts->xattrs);
 }
 
-static struct spdk_blob_data *
+static struct spdk_blob *
 _spdk_blob_alloc(struct spdk_blob_store *bs, spdk_blob_id id)
 {
-	struct spdk_blob_data *blob;
+	struct spdk_blob *blob;
 
 	blob = calloc(1, sizeof(*blob));
 	if (!blob) {
@@ -141,6 +170,8 @@ _spdk_blob_alloc(struct spdk_blob_store *bs, spdk_blob_id id)
 
 	blob->id = id;
 	blob->bs = bs;
+
+	blob->parent_id = SPDK_BLOBID_INVALID;
 
 	blob->state = SPDK_BLOB_STATE_DIRTY;
 	blob->active.num_pages = 1;
@@ -153,15 +184,27 @@ _spdk_blob_alloc(struct spdk_blob_store *bs, spdk_blob_id id)
 	blob->active.pages[0] = _spdk_bs_blobid_to_page(id);
 
 	TAILQ_INIT(&blob->xattrs);
+	TAILQ_INIT(&blob->xattrs_internal);
 
 	return blob;
 }
 
 static void
-_spdk_blob_free(struct spdk_blob_data *blob)
+_spdk_xattrs_free(struct spdk_xattr_tailq *xattrs)
 {
-	struct spdk_xattr 	*xattr, *xattr_tmp;
+	struct spdk_xattr	*xattr, *xattr_tmp;
 
+	TAILQ_FOREACH_SAFE(xattr, xattrs, link, xattr_tmp) {
+		TAILQ_REMOVE(xattrs, xattr, link);
+		free(xattr->name);
+		free(xattr->value);
+		free(xattr);
+	}
+}
+
+static void
+_spdk_blob_free(struct spdk_blob *blob)
+{
 	assert(blob != NULL);
 
 	free(blob->active.clusters);
@@ -169,25 +212,23 @@ _spdk_blob_free(struct spdk_blob_data *blob)
 	free(blob->active.pages);
 	free(blob->clean.pages);
 
-	TAILQ_FOREACH_SAFE(xattr, &blob->xattrs, link, xattr_tmp) {
-		TAILQ_REMOVE(&blob->xattrs, xattr, link);
-		free(xattr->name);
-		free(xattr->value);
-		free(xattr);
+	_spdk_xattrs_free(&blob->xattrs);
+	_spdk_xattrs_free(&blob->xattrs_internal);
+
+	if (blob->back_bs_dev) {
+		blob->back_bs_dev->destroy(blob->back_bs_dev);
 	}
 
 	free(blob);
 }
 
 static int
-_spdk_blob_mark_clean(struct spdk_blob_data *blob)
+_spdk_blob_mark_clean(struct spdk_blob *blob)
 {
 	uint64_t *clusters = NULL;
 	uint32_t *pages = NULL;
 
 	assert(blob != NULL);
-	assert(blob->state == SPDK_BLOB_STATE_LOADING ||
-	       blob->state == SPDK_BLOB_STATE_SYNCING);
 
 	if (blob->active.num_clusters) {
 		assert(blob->active.clusters);
@@ -219,13 +260,60 @@ _spdk_blob_mark_clean(struct spdk_blob_data *blob)
 	blob->active.clusters = clusters;
 	blob->active.pages = pages;
 
-	blob->state = SPDK_BLOB_STATE_CLEAN;
+	/* If the metadata was dirtied again while the metadata was being written to disk,
+	 *  we do not want to revert the DIRTY state back to CLEAN here.
+	 */
+	if (blob->state == SPDK_BLOB_STATE_LOADING) {
+		blob->state = SPDK_BLOB_STATE_CLEAN;
+	}
 
 	return 0;
 }
 
 static int
-_spdk_blob_parse_page(const struct spdk_blob_md_page *page, struct spdk_blob_data *blob)
+_spdk_blob_deserialize_xattr(struct spdk_blob *blob,
+			     struct spdk_blob_md_descriptor_xattr *desc_xattr, bool internal)
+{
+	struct spdk_xattr                       *xattr;
+
+	if (desc_xattr->length != sizeof(desc_xattr->name_length) +
+	    sizeof(desc_xattr->value_length) +
+	    desc_xattr->name_length + desc_xattr->value_length) {
+		return -EINVAL;
+	}
+
+	xattr = calloc(1, sizeof(*xattr));
+	if (xattr == NULL) {
+		return -ENOMEM;
+	}
+
+	xattr->name = malloc(desc_xattr->name_length + 1);
+	if (xattr->name == NULL) {
+		free(xattr);
+		return -ENOMEM;
+	}
+	memcpy(xattr->name, desc_xattr->name, desc_xattr->name_length);
+	xattr->name[desc_xattr->name_length] = '\0';
+
+	xattr->value = malloc(desc_xattr->value_length);
+	if (xattr->value == NULL) {
+		free(xattr->name);
+		free(xattr);
+		return -ENOMEM;
+	}
+	xattr->value_len = desc_xattr->value_length;
+	memcpy(xattr->value,
+	       (void *)((uintptr_t)desc_xattr->name + desc_xattr->name_length),
+	       desc_xattr->value_length);
+
+	TAILQ_INSERT_TAIL(internal ? &blob->xattrs_internal : &blob->xattrs, xattr, link);
+
+	return 0;
+}
+
+
+static int
+_spdk_blob_parse_page(const struct spdk_blob_md_page *page, struct spdk_blob *blob)
 {
 	struct spdk_blob_md_descriptor *desc;
 	size_t	cur_desc = 0;
@@ -318,42 +406,21 @@ _spdk_blob_parse_page(const struct spdk_blob_md_page *page, struct spdk_blob_dat
 			}
 
 		} else if (desc->type == SPDK_MD_DESCRIPTOR_TYPE_XATTR) {
-			struct spdk_blob_md_descriptor_xattr	*desc_xattr;
-			struct spdk_xattr 			*xattr;
+			int rc;
 
-			desc_xattr = (struct spdk_blob_md_descriptor_xattr *)desc;
-
-			if (desc_xattr->length != sizeof(desc_xattr->name_length) +
-			    sizeof(desc_xattr->value_length) +
-			    desc_xattr->name_length + desc_xattr->value_length) {
-				return -EINVAL;
+			rc = _spdk_blob_deserialize_xattr(blob,
+							  (struct spdk_blob_md_descriptor_xattr *) desc, false);
+			if (rc != 0) {
+				return rc;
 			}
+		} else if (desc->type == SPDK_MD_DESCRIPTOR_TYPE_XATTR_INTERNAL) {
+			int rc;
 
-			xattr = calloc(1, sizeof(*xattr));
-			if (xattr == NULL) {
-				return -ENOMEM;
+			rc = _spdk_blob_deserialize_xattr(blob,
+							  (struct spdk_blob_md_descriptor_xattr *) desc, true);
+			if (rc != 0) {
+				return rc;
 			}
-
-			xattr->name = malloc(desc_xattr->name_length + 1);
-			if (xattr->name == NULL) {
-				free(xattr);
-				return -ENOMEM;
-			}
-			strncpy(xattr->name, desc_xattr->name, desc_xattr->name_length);
-			xattr->name[desc_xattr->name_length] = '\0';
-
-			xattr->value = malloc(desc_xattr->value_length);
-			if (xattr->value == NULL) {
-				free(xattr->name);
-				free(xattr);
-				return -ENOMEM;
-			}
-			xattr->value_len = desc_xattr->value_length;
-			memcpy(xattr->value,
-			       (void *)((uintptr_t)desc_xattr->name + desc_xattr->name_length),
-			       desc_xattr->value_length);
-
-			TAILQ_INSERT_TAIL(&blob->xattrs, xattr, link);
 		} else {
 			/* Unrecognized descriptor type.  Do not fail - just continue to the
 			 *  next descriptor.  If this descriptor is associated with some feature
@@ -376,7 +443,7 @@ _spdk_blob_parse_page(const struct spdk_blob_md_page *page, struct spdk_blob_dat
 
 static int
 _spdk_blob_parse(const struct spdk_blob_md_page *pages, uint32_t page_count,
-		 struct spdk_blob_data *blob)
+		 struct spdk_blob *blob)
 {
 	const struct spdk_blob_md_page *page;
 	uint32_t i;
@@ -387,7 +454,6 @@ _spdk_blob_parse(const struct spdk_blob_md_page *pages, uint32_t page_count,
 	assert(blob != NULL);
 	assert(blob->state == SPDK_BLOB_STATE_LOADING);
 	assert(blob->active.clusters == NULL);
-	assert(blob->state == SPDK_BLOB_STATE_LOADING);
 
 	/* The blobid provided doesn't match what's in the MD, this can
 	 * happen for example if a bogus blobid is passed in through open.
@@ -414,7 +480,7 @@ _spdk_blob_parse(const struct spdk_blob_md_page *pages, uint32_t page_count,
 }
 
 static int
-_spdk_blob_serialize_add_page(const struct spdk_blob_data *blob,
+_spdk_blob_serialize_add_page(const struct spdk_blob *blob,
 			      struct spdk_blob_md_page **pages,
 			      uint32_t *page_count,
 			      struct spdk_blob_md_page **last_page)
@@ -462,7 +528,7 @@ _spdk_blob_serialize_add_page(const struct spdk_blob_data *blob,
 static int
 _spdk_blob_serialize_xattr(const struct spdk_xattr *xattr,
 			   uint8_t *buf, size_t buf_sz,
-			   size_t *required_sz)
+			   size_t *required_sz, bool internal)
 {
 	struct spdk_blob_md_descriptor_xattr	*desc;
 
@@ -476,7 +542,7 @@ _spdk_blob_serialize_xattr(const struct spdk_xattr *xattr,
 
 	desc = (struct spdk_blob_md_descriptor_xattr *)buf;
 
-	desc->type = SPDK_MD_DESCRIPTOR_TYPE_XATTR;
+	desc->type = internal ? SPDK_MD_DESCRIPTOR_TYPE_XATTR_INTERNAL : SPDK_MD_DESCRIPTOR_TYPE_XATTR;
 	desc->length = sizeof(desc->name_length) +
 		       sizeof(desc->value_length) +
 		       strlen(xattr->name) +
@@ -493,7 +559,7 @@ _spdk_blob_serialize_xattr(const struct spdk_xattr *xattr,
 }
 
 static void
-_spdk_blob_serialize_extent(const struct spdk_blob_data *blob,
+_spdk_blob_serialize_extent(const struct spdk_blob *blob,
 			    uint64_t start_cluster, uint64_t *next_cluster,
 			    uint8_t *buf, size_t buf_sz)
 {
@@ -550,7 +616,7 @@ _spdk_blob_serialize_extent(const struct spdk_blob_data *blob,
 }
 
 static void
-_spdk_blob_serialize_flags(const struct spdk_blob_data *blob,
+_spdk_blob_serialize_flags(const struct spdk_blob *blob,
 			   uint8_t *buf, size_t *buf_sz)
 {
 	struct spdk_blob_md_descriptor_flags *desc;
@@ -572,12 +638,63 @@ _spdk_blob_serialize_flags(const struct spdk_blob_data *blob,
 }
 
 static int
-_spdk_blob_serialize(const struct spdk_blob_data *blob, struct spdk_blob_md_page **pages,
+_spdk_blob_serialize_xattrs(const struct spdk_blob *blob,
+			    const struct spdk_xattr_tailq *xattrs, bool internal,
+			    struct spdk_blob_md_page **pages,
+			    struct spdk_blob_md_page *cur_page,
+			    uint32_t *page_count, uint8_t **buf,
+			    size_t *remaining_sz)
+{
+	const struct spdk_xattr	*xattr;
+	int	rc;
+
+	TAILQ_FOREACH(xattr, xattrs, link) {
+		size_t required_sz = 0;
+
+		rc = _spdk_blob_serialize_xattr(xattr,
+						*buf, *remaining_sz,
+						&required_sz, internal);
+		if (rc < 0) {
+			/* Need to add a new page to the chain */
+			rc = _spdk_blob_serialize_add_page(blob, pages, page_count,
+							   &cur_page);
+			if (rc < 0) {
+				spdk_dma_free(*pages);
+				*pages = NULL;
+				*page_count = 0;
+				return rc;
+			}
+
+			*buf = (uint8_t *)cur_page->descriptors;
+			*remaining_sz = sizeof(cur_page->descriptors);
+
+			/* Try again */
+			required_sz = 0;
+			rc = _spdk_blob_serialize_xattr(xattr,
+							*buf, *remaining_sz,
+							&required_sz, internal);
+
+			if (rc < 0) {
+				spdk_dma_free(*pages);
+				*pages = NULL;
+				*page_count = 0;
+				return -1;
+			}
+		}
+
+		*remaining_sz -= required_sz;
+		*buf += required_sz;
+	}
+
+	return 0;
+}
+
+static int
+_spdk_blob_serialize(const struct spdk_blob *blob, struct spdk_blob_md_page **pages,
 		     uint32_t *page_count)
 {
 	struct spdk_blob_md_page		*cur_page;
-	const struct spdk_xattr			*xattr;
-	int 					rc;
+	int					rc;
 	uint8_t					*buf;
 	size_t					remaining_sz;
 	uint64_t				last_cluster;
@@ -585,7 +702,7 @@ _spdk_blob_serialize(const struct spdk_blob_data *blob, struct spdk_blob_md_page
 	assert(pages != NULL);
 	assert(page_count != NULL);
 	assert(blob != NULL);
-	assert(blob->state == SPDK_BLOB_STATE_SYNCING);
+	assert(blob->state == SPDK_BLOB_STATE_DIRTY);
 
 	*pages = NULL;
 	*page_count = 0;
@@ -604,41 +721,17 @@ _spdk_blob_serialize(const struct spdk_blob_data *blob, struct spdk_blob_md_page
 	buf += sizeof(struct spdk_blob_md_descriptor_flags);
 
 	/* Serialize xattrs */
-	TAILQ_FOREACH(xattr, &blob->xattrs, link) {
-		size_t required_sz = 0;
-		rc = _spdk_blob_serialize_xattr(xattr,
-						buf, remaining_sz,
-						&required_sz);
-		if (rc < 0) {
-			/* Need to add a new page to the chain */
-			rc = _spdk_blob_serialize_add_page(blob, pages, page_count,
-							   &cur_page);
-			if (rc < 0) {
-				spdk_dma_free(*pages);
-				*pages = NULL;
-				*page_count = 0;
-				return rc;
-			}
+	rc = _spdk_blob_serialize_xattrs(blob, &blob->xattrs, false,
+					 pages, cur_page, page_count, &buf, &remaining_sz);
+	if (rc < 0) {
+		return rc;
+	}
 
-			buf = (uint8_t *)cur_page->descriptors;
-			remaining_sz = sizeof(cur_page->descriptors);
-
-			/* Try again */
-			required_sz = 0;
-			rc = _spdk_blob_serialize_xattr(xattr,
-							buf, remaining_sz,
-							&required_sz);
-
-			if (rc < 0) {
-				spdk_dma_free(*pages);
-				*pages = NULL;
-				*page_count = 0;
-				return -1;
-			}
-		}
-
-		remaining_sz -= required_sz;
-		buf += required_sz;
+	/* Serialize internal xattrs */
+	rc = _spdk_blob_serialize_xattrs(blob, &blob->xattrs_internal, true,
+					 pages, cur_page, page_count, &buf, &remaining_sz);
+	if (rc < 0) {
+		return rc;
 	}
 
 	/* Serialize extents */
@@ -665,10 +758,11 @@ _spdk_blob_serialize(const struct spdk_blob_data *blob, struct spdk_blob_md_page
 }
 
 struct spdk_blob_load_ctx {
-	struct spdk_blob_data 		*blob;
+	struct spdk_blob		*blob;
 
 	struct spdk_blob_md_page	*pages;
 	uint32_t			num_pages;
+	spdk_bs_sequence_t	        *seq;
 
 	spdk_bs_sequence_cpl		cb_fn;
 	void				*cb_arg;
@@ -688,11 +782,56 @@ _spdk_blob_md_page_calc_crc(void *page)
 }
 
 static void
+_spdk_blob_load_final(void *cb_arg, int bserrno)
+{
+	struct spdk_blob_load_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
+
+	_spdk_blob_mark_clean(blob);
+
+	ctx->cb_fn(ctx->seq, ctx->cb_arg, bserrno);
+
+	/* Free the memory */
+	spdk_dma_free(ctx->pages);
+	free(ctx);
+}
+
+static void
+_spdk_blob_load_snapshot_cpl(void *cb_arg, struct spdk_blob *snapshot, int bserrno)
+{
+	struct spdk_blob_load_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
+
+	if (bserrno != 0) {
+		goto error;
+	}
+
+	blob->back_bs_dev = spdk_bs_create_blob_bs_dev(snapshot);
+
+	if (blob->back_bs_dev == NULL) {
+		bserrno = -ENOMEM;
+		goto error;
+	}
+
+	_spdk_blob_load_final(ctx, bserrno);
+	return;
+
+error:
+	SPDK_ERRLOG("Snapshot fail\n");
+	_spdk_blob_free(blob);
+	ctx->cb_fn(ctx->seq, NULL, bserrno);
+	spdk_dma_free(ctx->pages);
+	free(ctx);
+}
+
+static void
 _spdk_blob_load_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_load_ctx 	*ctx = cb_arg;
-	struct spdk_blob_data 		*blob = ctx->blob;
+	struct spdk_blob_load_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
 	struct spdk_blob_md_page	*page;
+	const void			*value;
+	size_t				len;
 	int				rc;
 	uint32_t			crc;
 
@@ -740,19 +879,38 @@ _spdk_blob_load_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 		free(ctx);
 		return;
 	}
+	ctx->seq = seq;
 
-	_spdk_blob_mark_clean(blob);
 
-	ctx->cb_fn(seq, ctx->cb_arg, rc);
-
-	/* Free the memory */
-	spdk_dma_free(ctx->pages);
-	free(ctx);
+	if (spdk_blob_is_thin_provisioned(blob)) {
+		rc = _spdk_blob_get_xattr_value(blob, BLOB_SNAPSHOT, &value, &len, true);
+		if (rc == 0) {
+			if (len != sizeof(spdk_blob_id)) {
+				_spdk_blob_free(blob);
+				ctx->cb_fn(seq, NULL, -EINVAL);
+				spdk_dma_free(ctx->pages);
+				free(ctx);
+				return;
+			}
+			/* open snapshot blob and continue in the callback function */
+			blob->parent_id = *(spdk_blob_id *)value;
+			spdk_bs_open_blob(blob->bs, blob->parent_id,
+					  _spdk_blob_load_snapshot_cpl, ctx);
+			return;
+		} else {
+			/* add zeroes_dev for thin provisioned blob */
+			blob->back_bs_dev = spdk_bs_create_zeroes_dev();
+		}
+	} else {
+		/* standard blob */
+		blob->back_bs_dev = NULL;
+	}
+	_spdk_blob_load_final(ctx, bserrno);
 }
 
 /* Load a blob from disk given a blobid */
 static void
-_spdk_blob_load(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
+_spdk_blob_load(spdk_bs_sequence_t *seq, struct spdk_blob *blob,
 		spdk_bs_sequence_cpl cb_fn, void *cb_arg)
 {
 	struct spdk_blob_load_ctx *ctx;
@@ -760,9 +918,7 @@ _spdk_blob_load(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
 	uint32_t page_num;
 	uint64_t lba;
 
-	assert(blob != NULL);
-	assert(blob->state == SPDK_BLOB_STATE_CLEAN ||
-	       blob->state == SPDK_BLOB_STATE_DIRTY);
+	_spdk_blob_verify_md_op(blob);
 
 	bs = blob->bs;
 
@@ -795,12 +951,13 @@ _spdk_blob_load(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
 }
 
 struct spdk_blob_persist_ctx {
-	struct spdk_blob_data 		*blob;
+	struct spdk_blob		*blob;
 
 	struct spdk_blob_md_page	*pages;
 
 	uint64_t			idx;
 
+	spdk_bs_sequence_t		*seq;
 	spdk_bs_sequence_cpl		cb_fn;
 	void				*cb_arg;
 };
@@ -808,8 +965,8 @@ struct spdk_blob_persist_ctx {
 static void
 _spdk_blob_persist_complete(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_persist_ctx 	*ctx = cb_arg;
-	struct spdk_blob_data 		*blob = ctx->blob;
+	struct spdk_blob_persist_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
 
 	if (bserrno == 0) {
 		_spdk_blob_mark_clean(blob);
@@ -826,8 +983,8 @@ _spdk_blob_persist_complete(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 static void
 _spdk_blob_persist_unmap_clusters_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_persist_ctx 	*ctx = cb_arg;
-	struct spdk_blob_data 		*blob = ctx->blob;
+	struct spdk_blob_persist_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
 	struct spdk_blob_store		*bs = blob->bs;
 	void				*tmp;
 	size_t				i;
@@ -859,8 +1016,8 @@ _spdk_blob_persist_unmap_clusters_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int
 static void
 _spdk_blob_persist_unmap_clusters(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_persist_ctx 	*ctx = cb_arg;
-	struct spdk_blob_data 		*blob = ctx->blob;
+	struct spdk_blob_persist_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
 	struct spdk_blob_store		*bs = blob->bs;
 	spdk_bs_batch_t			*batch;
 	size_t				i;
@@ -916,7 +1073,7 @@ static void
 _spdk_blob_persist_zero_pages_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
 	struct spdk_blob_persist_ctx	*ctx = cb_arg;
-	struct spdk_blob_data 		*blob = ctx->blob;
+	struct spdk_blob		*blob = ctx->blob;
 	struct spdk_blob_store		*bs = blob->bs;
 	size_t				i;
 
@@ -942,8 +1099,8 @@ _spdk_blob_persist_zero_pages_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bse
 static void
 _spdk_blob_persist_zero_pages(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_persist_ctx 	*ctx = cb_arg;
-	struct spdk_blob_data 		*blob = ctx->blob;
+	struct spdk_blob_persist_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
 	struct spdk_blob_store		*bs = blob->bs;
 	uint64_t			lba;
 	uint32_t			lba_count;
@@ -982,7 +1139,7 @@ static void
 _spdk_blob_persist_write_page_root(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
 	struct spdk_blob_persist_ctx	*ctx = cb_arg;
-	struct spdk_blob_data		*blob = ctx->blob;
+	struct spdk_blob		*blob = ctx->blob;
 	struct spdk_blob_store		*bs = blob->bs;
 	uint64_t			lba;
 	uint32_t			lba_count;
@@ -1007,10 +1164,10 @@ _spdk_blob_persist_write_page_root(spdk_bs_sequence_t *seq, void *cb_arg, int bs
 static void
 _spdk_blob_persist_write_page_chain(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_persist_ctx 	*ctx = cb_arg;
-	struct spdk_blob_data 		*blob = ctx->blob;
+	struct spdk_blob_persist_ctx	*ctx = cb_arg;
+	struct spdk_blob		*blob = ctx->blob;
 	struct spdk_blob_store		*bs = blob->bs;
-	uint64_t 			lba;
+	uint64_t			lba;
 	uint32_t			lba_count;
 	struct spdk_blob_md_page	*page;
 	spdk_bs_batch_t			*batch;
@@ -1040,7 +1197,7 @@ _spdk_blob_persist_write_page_chain(spdk_bs_sequence_t *seq, void *cb_arg, int b
 }
 
 static int
-_spdk_resize_blob(struct spdk_blob_data *blob, uint64_t sz)
+_spdk_blob_resize(struct spdk_blob *blob, uint64_t sz)
 {
 	uint64_t	i;
 	uint64_t	*tmp;
@@ -1050,8 +1207,7 @@ _spdk_resize_blob(struct spdk_blob_data *blob, uint64_t sz)
 
 	bs = blob->bs;
 
-	assert(blob->state != SPDK_BLOB_STATE_LOADING &&
-	       blob->state != SPDK_BLOB_STATE_SYNCING);
+	_spdk_blob_verify_md_op(blob);
 
 	if (blob->active.num_clusters == sz) {
 		return 0;
@@ -1103,7 +1259,7 @@ _spdk_resize_blob(struct spdk_blob_data *blob, uint64_t sz)
 	if (spdk_blob_is_thin_provisioned(blob) == false) {
 		lfc = 0;
 		for (i = num_clusters; i < sz; i++) {
-			_spdk_bs_allocate_cluster(blob, i, &lfc);
+			_spdk_bs_allocate_cluster(blob, i, &lfc, true);
 			lfc++;
 		}
 	}
@@ -1113,44 +1269,22 @@ _spdk_resize_blob(struct spdk_blob_data *blob, uint64_t sz)
 	return 0;
 }
 
-/* Write a blob to disk */
 static void
-_spdk_blob_persist(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
-		   spdk_bs_sequence_cpl cb_fn, void *cb_arg)
+_spdk_blob_persist_start(struct spdk_blob_persist_ctx *ctx)
 {
-	struct spdk_blob_persist_ctx *ctx;
-	int rc;
+	spdk_bs_sequence_t *seq = ctx->seq;
+	struct spdk_blob *blob = ctx->blob;
+	struct spdk_blob_store *bs = blob->bs;
 	uint64_t i;
 	uint32_t page_num;
-	struct spdk_blob_store *bs;
-
-	assert(blob != NULL);
-	assert(blob->state == SPDK_BLOB_STATE_CLEAN ||
-	       blob->state == SPDK_BLOB_STATE_DIRTY);
-
-	if (blob->state == SPDK_BLOB_STATE_CLEAN) {
-		cb_fn(seq, cb_arg, 0);
-		return;
-	}
-
-	bs = blob->bs;
-
-	ctx = calloc(1, sizeof(*ctx));
-	if (!ctx) {
-		cb_fn(seq, cb_arg, -ENOMEM);
-		return;
-	}
-	ctx->blob = blob;
-	ctx->cb_fn = cb_fn;
-	ctx->cb_arg = cb_arg;
-
-	blob->state = SPDK_BLOB_STATE_SYNCING;
+	int rc;
 
 	if (blob->active.num_pages == 0) {
 		/* This is the signal that the blob should be deleted.
 		 * Immediately jump to the clean up routine. */
 		assert(blob->clean.num_pages > 0);
 		ctx->idx = blob->clean.num_pages - 1;
+		blob->state = SPDK_BLOB_STATE_CLEAN;
 		_spdk_blob_persist_zero_pages(seq, ctx, 0);
 		return;
 
@@ -1159,8 +1293,7 @@ _spdk_blob_persist(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
 	/* Generate the new metadata */
 	rc = _spdk_blob_serialize(blob, &ctx->pages, &blob->active.num_pages);
 	if (rc < 0) {
-		free(ctx);
-		cb_fn(seq, cb_arg, rc);
+		_spdk_blob_persist_complete(seq, ctx, rc);
 		return;
 	}
 
@@ -1170,8 +1303,7 @@ _spdk_blob_persist(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
 	blob->active.pages = realloc(blob->active.pages,
 				     blob->active.num_pages * sizeof(*blob->active.pages));
 	if (!blob->active.pages) {
-		free(ctx);
-		cb_fn(seq, cb_arg, -ENOMEM);
+		_spdk_blob_persist_complete(seq, ctx, -ENOMEM);
 		return;
 	}
 
@@ -1183,10 +1315,7 @@ _spdk_blob_persist(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
 	for (i = 1; i < blob->active.num_pages; i++) {
 		page_num = spdk_bit_array_find_first_clear(bs->used_md_pages, page_num);
 		if (page_num >= spdk_bit_array_capacity(bs->used_md_pages)) {
-			spdk_dma_free(ctx->pages);
-			free(ctx);
-			blob->state = SPDK_BLOB_STATE_DIRTY;
-			cb_fn(seq, cb_arg, -ENOMEM);
+			_spdk_blob_persist_complete(seq, ctx, -ENOMEM);
 			return;
 		}
 		page_num++;
@@ -1207,72 +1336,330 @@ _spdk_blob_persist(spdk_bs_sequence_t *seq, struct spdk_blob_data *blob,
 	ctx->pages[i - 1].crc = _spdk_blob_md_page_calc_crc(&ctx->pages[i - 1]);
 	/* Start writing the metadata from last page to first */
 	ctx->idx = blob->active.num_pages - 1;
+	blob->state = SPDK_BLOB_STATE_CLEAN;
 	_spdk_blob_persist_write_page_chain(seq, ctx, 0);
 }
 
+/* Write a blob to disk */
 static void
-_spdk_blob_request_submit_op_split(struct spdk_io_channel *ch, struct spdk_blob *_blob,
+_spdk_blob_persist(spdk_bs_sequence_t *seq, struct spdk_blob *blob,
+		   spdk_bs_sequence_cpl cb_fn, void *cb_arg)
+{
+	struct spdk_blob_persist_ctx *ctx;
+
+	_spdk_blob_verify_md_op(blob);
+
+	if (blob->state == SPDK_BLOB_STATE_CLEAN) {
+		cb_fn(seq, cb_arg, 0);
+		return;
+	}
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		cb_fn(seq, cb_arg, -ENOMEM);
+		return;
+	}
+	ctx->blob = blob;
+	ctx->seq = seq;
+	ctx->cb_fn = cb_fn;
+	ctx->cb_arg = cb_arg;
+
+	_spdk_blob_persist_start(ctx);
+}
+
+struct spdk_blob_copy_cluster_ctx {
+	struct spdk_blob *blob;
+	uint8_t *buf;
+	uint64_t page;
+	uint64_t new_cluster;
+	spdk_bs_sequence_t *seq;
+};
+
+static void
+_spdk_blob_allocate_and_copy_cluster_cpl(void *cb_arg, int bserrno)
+{
+	struct spdk_blob_copy_cluster_ctx *ctx = cb_arg;
+	struct spdk_bs_request_set *set = (struct spdk_bs_request_set *)ctx->seq;
+	TAILQ_HEAD(, spdk_bs_request_set) requests;
+	spdk_bs_user_op_t *op;
+
+	TAILQ_INIT(&requests);
+	TAILQ_SWAP(&set->channel->need_cluster_alloc, &requests, spdk_bs_request_set, link);
+
+	while (!TAILQ_EMPTY(&requests)) {
+		op = TAILQ_FIRST(&requests);
+		TAILQ_REMOVE(&requests, op, link);
+		if (bserrno == 0) {
+			spdk_bs_user_op_execute(op);
+		} else {
+			spdk_bs_user_op_abort(op);
+		}
+	}
+
+	spdk_dma_free(ctx->buf);
+	free(ctx);
+}
+
+static void
+_spdk_blob_insert_cluster_cpl(void *cb_arg, int bserrno)
+{
+	struct spdk_blob_copy_cluster_ctx *ctx = cb_arg;
+
+	if (bserrno) {
+		uint32_t cluster_number;
+
+		if (bserrno == -EEXIST) {
+			/* The metadata insert failed because another thread
+			 * allocated the cluster first. Free our cluster
+			 * but continue without error. */
+			bserrno = 0;
+		}
+
+		cluster_number = _spdk_bs_page_to_cluster(ctx->blob->bs, ctx->page);
+		_spdk_bs_release_cluster(ctx->blob->bs, cluster_number);
+	}
+
+	spdk_bs_sequence_finish(ctx->seq, bserrno);
+}
+
+static void
+_spdk_blob_write_copy_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
+{
+	struct spdk_blob_copy_cluster_ctx *ctx = cb_arg;
+	uint32_t cluster_number;
+
+	if (bserrno) {
+		/* The write failed, so jump to the final completion handler */
+		spdk_bs_sequence_finish(seq, bserrno);
+		return;
+	}
+
+	cluster_number = _spdk_bs_page_to_cluster(ctx->blob->bs, ctx->page);
+
+	_spdk_blob_insert_cluster_on_md_thread(ctx->blob, cluster_number, ctx->new_cluster,
+					       _spdk_blob_insert_cluster_cpl, ctx);
+}
+
+static void
+_spdk_blob_write_copy(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
+{
+	struct spdk_blob_copy_cluster_ctx *ctx = cb_arg;
+
+	if (bserrno != 0) {
+		/* The read failed, so jump to the final completion handler */
+		spdk_bs_sequence_finish(seq, bserrno);
+		return;
+	}
+
+	/* Write whole cluster */
+	spdk_bs_sequence_write_dev(seq, ctx->buf,
+				   _spdk_bs_cluster_to_lba(ctx->blob->bs, ctx->new_cluster),
+				   _spdk_bs_cluster_to_lba(ctx->blob->bs, 1),
+				   _spdk_blob_write_copy_cpl, ctx);
+}
+
+static void
+_spdk_bs_allocate_and_copy_cluster(struct spdk_blob *blob,
+				   struct spdk_io_channel *_ch,
+				   uint64_t offset, spdk_bs_user_op_t *op)
+{
+	struct spdk_bs_cpl cpl;
+	struct spdk_bs_channel *ch;
+	struct spdk_blob_copy_cluster_ctx *ctx;
+	uint32_t cluster_start_page;
+	uint32_t cluster_number;
+	int rc;
+
+	ch = spdk_io_channel_get_ctx(_ch);
+
+	if (!TAILQ_EMPTY(&ch->need_cluster_alloc)) {
+		/* There are already operations pending. Queue this user op
+		 * and return because it will be re-executed when the outstanding
+		 * cluster allocation completes. */
+		TAILQ_INSERT_TAIL(&ch->need_cluster_alloc, op, link);
+		return;
+	}
+
+	/* Round the page offset down to the first page in the cluster */
+	cluster_start_page = _spdk_bs_page_to_cluster_start(blob, offset);
+
+	/* Calculate which index in the metadata cluster array the corresponding
+	 * cluster is supposed to be at. */
+	cluster_number = _spdk_bs_page_to_cluster(blob->bs, cluster_start_page);
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		spdk_bs_user_op_abort(op);
+		return;
+	}
+
+	assert(blob->bs->cluster_sz % blob->back_bs_dev->blocklen == 0);
+
+	ctx->blob = blob;
+	ctx->page = cluster_start_page;
+
+	ctx->buf = spdk_dma_malloc(blob->bs->cluster_sz, blob->back_bs_dev->blocklen, NULL);
+	if (!ctx->buf) {
+		SPDK_ERRLOG("DMA allocation for cluster of size = %" PRIu32 " failed.\n",
+			    blob->bs->cluster_sz);
+		free(ctx);
+		spdk_bs_user_op_abort(op);
+		return;
+	}
+
+	rc = _spdk_bs_allocate_cluster(blob, cluster_number, &ctx->new_cluster, false);
+	if (rc != 0) {
+		spdk_dma_free(ctx->buf);
+		free(ctx);
+		spdk_bs_user_op_abort(op);
+		return;
+	}
+
+	cpl.type = SPDK_BS_CPL_TYPE_BLOB_BASIC;
+	cpl.u.blob_basic.cb_fn = _spdk_blob_allocate_and_copy_cluster_cpl;
+	cpl.u.blob_basic.cb_arg = ctx;
+
+	ctx->seq = spdk_bs_sequence_start(_ch, &cpl);
+	if (!ctx->seq) {
+		_spdk_bs_release_cluster(blob->bs, ctx->new_cluster);
+		spdk_dma_free(ctx->buf);
+		free(ctx);
+		spdk_bs_user_op_abort(op);
+		return;
+	}
+
+	/* Queue the user op to block other incoming operations */
+	TAILQ_INSERT_TAIL(&ch->need_cluster_alloc, op, link);
+
+	/* Read cluster from backing device */
+	spdk_bs_sequence_read_bs_dev(ctx->seq, blob->back_bs_dev, ctx->buf,
+				     _spdk_bs_dev_page_to_lba(blob->back_bs_dev, cluster_start_page),
+				     _spdk_bs_dev_byte_to_lba(blob->back_bs_dev, blob->bs->cluster_sz),
+				     _spdk_blob_write_copy, ctx);
+}
+
+static void
+_spdk_blob_calculate_lba_and_lba_count(struct spdk_blob *blob, uint64_t page, uint64_t length,
+				       uint64_t *lba,	uint32_t *lba_count)
+{
+	*lba_count = _spdk_bs_page_to_lba(blob->bs, length);
+
+	if (!_spdk_bs_page_is_allocated(blob, page)) {
+		assert(blob->back_bs_dev != NULL);
+		*lba = _spdk_bs_dev_page_to_lba(blob->back_bs_dev, page);
+		*lba_count = _spdk_bs_blob_lba_to_back_dev_lba(blob, *lba_count);
+	} else {
+		*lba = _spdk_bs_blob_page_to_lba(blob, page);
+	}
+}
+
+struct op_split_ctx {
+	struct spdk_blob *blob;
+	struct spdk_io_channel *channel;
+	uint64_t page_offset;
+	uint64_t pages_remaining;
+	void *curr_payload;
+	enum spdk_blob_op_type op_type;
+	spdk_bs_sequence_t *seq;
+};
+
+static void
+_spdk_blob_request_submit_op_split_next(void *cb_arg, int bserrno)
+{
+	struct op_split_ctx	*ctx = cb_arg;
+	struct spdk_blob	*blob = ctx->blob;
+	struct spdk_io_channel	*ch = ctx->channel;
+	enum spdk_blob_op_type	op_type = ctx->op_type;
+	uint8_t			*buf = ctx->curr_payload;
+	uint64_t		offset = ctx->page_offset;
+	uint64_t		length = ctx->pages_remaining;
+	uint64_t		op_length;
+
+	if (bserrno != 0 || ctx->pages_remaining == 0) {
+		spdk_bs_sequence_finish(ctx->seq, bserrno);
+		free(ctx);
+		return;
+	}
+
+	op_length = spdk_min(length, _spdk_bs_num_pages_to_cluster_boundary(blob, offset));
+
+	/* Update length and payload for next operation */
+	ctx->pages_remaining -= op_length;
+	ctx->page_offset += op_length;
+	if (op_type == SPDK_BLOB_WRITE || op_type == SPDK_BLOB_READ) {
+		ctx->curr_payload += (op_length * SPDK_BS_PAGE_SIZE);
+	}
+
+	switch (op_type) {
+	case SPDK_BLOB_READ:
+		spdk_blob_io_read(blob, ch, buf, offset, op_length,
+				  _spdk_blob_request_submit_op_split_next, ctx);
+		break;
+	case SPDK_BLOB_WRITE:
+		spdk_blob_io_write(blob, ch, buf, offset, op_length,
+				   _spdk_blob_request_submit_op_split_next, ctx);
+		break;
+	case SPDK_BLOB_UNMAP:
+		spdk_blob_io_unmap(blob, ch, offset, op_length,
+				   _spdk_blob_request_submit_op_split_next, ctx);
+		break;
+	case SPDK_BLOB_WRITE_ZEROES:
+		spdk_blob_io_write_zeroes(blob, ch, offset, op_length,
+					  _spdk_blob_request_submit_op_split_next, ctx);
+		break;
+	case SPDK_BLOB_READV:
+	case SPDK_BLOB_WRITEV:
+		SPDK_ERRLOG("readv/write not valid for %s\n", __func__);
+		spdk_bs_sequence_finish(ctx->seq, -EINVAL);
+		free(ctx);
+		break;
+	}
+}
+
+static void
+_spdk_blob_request_submit_op_split(struct spdk_io_channel *ch, struct spdk_blob *blob,
 				   void *payload, uint64_t offset, uint64_t length,
 				   spdk_blob_op_complete cb_fn, void *cb_arg, enum spdk_blob_op_type op_type)
 {
-	spdk_bs_batch_t		*batch;
-	struct spdk_bs_cpl	cpl;
-	struct spdk_blob_data	*blob = __blob_to_data(_blob);
-	uint64_t		op_length;
-	uint8_t			*buf;
+	struct op_split_ctx *ctx;
+	spdk_bs_sequence_t *seq;
+	struct spdk_bs_cpl cpl;
 
 	assert(blob != NULL);
+
+	ctx = calloc(1, sizeof(struct op_split_ctx));
+	if (ctx == NULL) {
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
 
 	cpl.type = SPDK_BS_CPL_TYPE_BLOB_BASIC;
 	cpl.u.blob_basic.cb_fn = cb_fn;
 	cpl.u.blob_basic.cb_arg = cb_arg;
 
-	batch = spdk_bs_batch_open(ch, &cpl);
-	if (!batch) {
+	seq = spdk_bs_sequence_start(ch, &cpl);
+	if (!seq) {
+		free(ctx);
 		cb_fn(cb_arg, -ENOMEM);
 		return;
 	}
 
-	buf = payload;
-	while (length > 0) {
-		op_length = spdk_min(length, _spdk_bs_num_pages_to_cluster_boundary(blob, offset));
+	ctx->blob = blob;
+	ctx->channel = ch;
+	ctx->curr_payload = payload;
+	ctx->page_offset = offset;
+	ctx->pages_remaining = length;
+	ctx->op_type = op_type;
+	ctx->seq = seq;
 
-		switch (op_type) {
-		case SPDK_BLOB_READ:
-			spdk_bs_batch_read_blob(batch, _blob, buf, offset, op_length);
-			break;
-		case SPDK_BLOB_WRITE:
-			spdk_bs_batch_write_blob(batch, _blob, buf, offset, op_length);
-			break;
-		case SPDK_BLOB_UNMAP:
-			spdk_bs_batch_unmap_blob(batch, _blob, offset, op_length);
-			break;
-		case SPDK_BLOB_WRITE_ZEROES:
-			spdk_bs_batch_write_zeroes_blob(batch, _blob, offset, op_length);
-			break;
-		case SPDK_BLOB_READV:
-		case SPDK_BLOB_WRITEV:
-			SPDK_ERRLOG("readv/write not valid for %s\n", __func__);
-			break;
-		}
-
-		length -= op_length;
-		offset += op_length;
-		if (op_type == SPDK_BLOB_WRITE || op_type == SPDK_BLOB_READ) {
-			buf += op_length * SPDK_BS_PAGE_SIZE;
-		}
-	}
-
-	spdk_bs_batch_close(batch);
+	_spdk_blob_request_submit_op_split_next(ctx, 0);
 }
 
 static void
-_spdk_blob_request_submit_op_single(struct spdk_io_channel *_ch, struct spdk_blob *_blob,
+_spdk_blob_request_submit_op_single(struct spdk_io_channel *_ch, struct spdk_blob *blob,
 				    void *payload, uint64_t offset, uint64_t length,
 				    spdk_blob_op_complete cb_fn, void *cb_arg, enum spdk_blob_op_type op_type)
 {
-	struct spdk_blob_data *blob = __blob_to_data(_blob);
-	spdk_bs_batch_t *batch;
 	struct spdk_bs_cpl cpl;
 	uint64_t lba;
 	uint32_t lba_count;
@@ -1283,44 +1670,91 @@ _spdk_blob_request_submit_op_single(struct spdk_io_channel *_ch, struct spdk_blo
 	cpl.u.blob_basic.cb_fn = cb_fn;
 	cpl.u.blob_basic.cb_arg = cb_arg;
 
-	batch = spdk_bs_batch_open(_ch, &cpl);
-	if (!batch) {
-		cb_fn(cb_arg, -ENOMEM);
-		return;
-	}
-
-	lba = _spdk_bs_blob_page_to_lba(blob, offset);
-	lba_count = _spdk_bs_page_to_lba(blob->bs, length);
+	_spdk_blob_calculate_lba_and_lba_count(blob, offset, length, &lba, &lba_count);
 
 	switch (op_type) {
-	case SPDK_BLOB_READ:
-		spdk_bs_batch_read_dev(batch, payload, lba, lba_count);
-		break;
-	case SPDK_BLOB_WRITE:
-		spdk_bs_batch_write_dev(batch, payload, lba, lba_count);
-		break;
-	case SPDK_BLOB_UNMAP:
-		spdk_bs_batch_unmap_dev(batch, lba, lba_count);
-		break;
-	case SPDK_BLOB_WRITE_ZEROES:
-		spdk_bs_batch_write_zeroes_dev(batch, lba, lba_count);
-		break;
-	case SPDK_BLOB_READV:
-	case SPDK_BLOB_WRITEV:
-		SPDK_ERRLOG("readv/write not valid for %s\n", __func__);
+	case SPDK_BLOB_READ: {
+		spdk_bs_batch_t *batch;
+
+		batch = spdk_bs_batch_open(_ch, &cpl);
+		if (!batch) {
+			cb_fn(cb_arg, -ENOMEM);
+			return;
+		}
+
+		if (_spdk_bs_page_is_allocated(blob, offset)) {
+			/* Read from the blob */
+			spdk_bs_batch_read_dev(batch, payload, lba, lba_count);
+		} else {
+			/* Read from the backing block device */
+			spdk_bs_batch_read_bs_dev(batch, blob->back_bs_dev, payload, lba, lba_count);
+		}
+
+		spdk_bs_batch_close(batch);
 		break;
 	}
+	case SPDK_BLOB_WRITE:
+	case SPDK_BLOB_WRITE_ZEROES: {
+		if (_spdk_bs_page_is_allocated(blob, offset)) {
+			/* Write to the blob */
+			spdk_bs_batch_t *batch;
 
-	spdk_bs_batch_close(batch);
+			batch = spdk_bs_batch_open(_ch, &cpl);
+			if (!batch) {
+				cb_fn(cb_arg, -ENOMEM);
+				return;
+			}
+
+			if (op_type == SPDK_BLOB_WRITE) {
+				spdk_bs_batch_write_dev(batch, payload, lba, lba_count);
+			} else {
+				spdk_bs_batch_write_zeroes_dev(batch, lba, lba_count);
+			}
+
+			spdk_bs_batch_close(batch);
+		} else {
+			/* Queue this operation and allocate the cluster */
+			spdk_bs_user_op_t *op;
+
+			op = spdk_bs_user_op_alloc(_ch, &cpl, op_type, blob, payload, 0, offset, length);
+			if (!op) {
+				cb_fn(cb_arg, -ENOMEM);
+				return;
+			}
+
+			_spdk_bs_allocate_and_copy_cluster(blob, _ch, offset, op);
+		}
+		break;
+	}
+	case SPDK_BLOB_UNMAP: {
+		spdk_bs_batch_t *batch;
+
+		batch = spdk_bs_batch_open(_ch, &cpl);
+		if (!batch) {
+			cb_fn(cb_arg, -ENOMEM);
+			return;
+		}
+
+		if (_spdk_bs_page_is_allocated(blob, offset)) {
+			spdk_bs_batch_unmap_dev(batch, lba, lba_count);
+		}
+
+		spdk_bs_batch_close(batch);
+		break;
+	}
+	case SPDK_BLOB_READV:
+	case SPDK_BLOB_WRITEV:
+		SPDK_ERRLOG("readv/write not valid\n");
+		cb_fn(cb_arg, -EINVAL);
+		break;
+	}
 }
 
 static void
-_spdk_blob_request_submit_op(struct spdk_blob *_blob, struct spdk_io_channel *_channel,
+_spdk_blob_request_submit_op(struct spdk_blob *blob, struct spdk_io_channel *_channel,
 			     void *payload, uint64_t offset, uint64_t length,
 			     spdk_blob_op_complete cb_fn, void *cb_arg, enum spdk_blob_op_type op_type)
 {
-	struct spdk_blob_data		*blob = __blob_to_data(_blob);
-
 	assert(blob != NULL);
 
 	if (blob->data_ro && op_type != SPDK_BLOB_READ) {
@@ -1334,10 +1768,10 @@ _spdk_blob_request_submit_op(struct spdk_blob *_blob, struct spdk_io_channel *_c
 	}
 
 	if (length <= _spdk_bs_num_pages_to_cluster_boundary(blob, offset)) {
-		_spdk_blob_request_submit_op_single(_channel, _blob, payload, offset, length,
+		_spdk_blob_request_submit_op_single(_channel, blob, payload, offset, length,
 						    cb_fn, cb_arg, op_type);
 	} else {
-		_spdk_blob_request_submit_op_split(_channel, _blob, payload, offset, length,
+		_spdk_blob_request_submit_op_split(_channel, blob, payload, offset, length,
 						   cb_fn, cb_arg, op_type);
 	}
 }
@@ -1367,7 +1801,7 @@ static void
 _spdk_rw_iov_split_next(void *cb_arg, int bserrno)
 {
 	struct rw_iov_ctx *ctx = cb_arg;
-	struct spdk_blob_data *blob = __blob_to_data(ctx->blob);
+	struct spdk_blob *blob = ctx->blob;
 	struct iovec *iov, *orig_iov;
 	int iovcnt;
 	size_t orig_iovoff;
@@ -1425,22 +1859,20 @@ _spdk_rw_iov_split_next(void *cb_arg, int bserrno)
 	iov = &ctx->iov[0];
 
 	if (ctx->read) {
-		spdk_bs_io_readv_blob(ctx->blob, ctx->channel, iov, iovcnt, page_offset,
-				      page_count, _spdk_rw_iov_split_next, ctx);
+		spdk_blob_io_readv(ctx->blob, ctx->channel, iov, iovcnt, page_offset,
+				   page_count, _spdk_rw_iov_split_next, ctx);
 	} else {
-		spdk_bs_io_writev_blob(ctx->blob, ctx->channel, iov, iovcnt, page_offset,
-				       page_count, _spdk_rw_iov_split_next, ctx);
+		spdk_blob_io_writev(ctx->blob, ctx->channel, iov, iovcnt, page_offset,
+				    page_count, _spdk_rw_iov_split_next, ctx);
 	}
 }
 
 static void
-_spdk_blob_request_submit_rw_iov(struct spdk_blob *_blob, struct spdk_io_channel *_channel,
+_spdk_blob_request_submit_rw_iov(struct spdk_blob *blob, struct spdk_io_channel *_channel,
 				 struct iovec *iov, int iovcnt, uint64_t offset, uint64_t length,
 				 spdk_blob_op_complete cb_fn, void *cb_arg, bool read)
 {
-	struct spdk_blob_data		*blob = __blob_to_data(_blob);
-	spdk_bs_sequence_t		*seq;
-	struct spdk_bs_cpl		cpl;
+	struct spdk_bs_cpl	cpl;
 
 	assert(blob != NULL);
 
@@ -1474,23 +1906,53 @@ _spdk_blob_request_submit_rw_iov(struct spdk_blob *_blob, struct spdk_io_channel
 	 *  when the batch was completed, to allow for freeing the memory for the iov arrays.
 	 */
 	if (spdk_likely(length <= _spdk_bs_num_pages_to_cluster_boundary(blob, offset))) {
-		uint64_t lba = _spdk_bs_blob_page_to_lba(blob, offset);
-		uint32_t lba_count = _spdk_bs_page_to_lba(blob->bs, length);
+		uint32_t lba_count;
+		uint64_t lba;
+
+		_spdk_blob_calculate_lba_and_lba_count(blob, offset, length, &lba, &lba_count);
 
 		cpl.type = SPDK_BS_CPL_TYPE_BLOB_BASIC;
 		cpl.u.blob_basic.cb_fn = cb_fn;
 		cpl.u.blob_basic.cb_arg = cb_arg;
 
-		seq = spdk_bs_sequence_start(_channel, &cpl);
-		if (!seq) {
-			cb_fn(cb_arg, -ENOMEM);
-			return;
-		}
-
 		if (read) {
-			spdk_bs_sequence_readv_dev(seq, iov, iovcnt, lba, lba_count, _spdk_rw_iov_done, NULL);
+			spdk_bs_sequence_t *seq;
+
+			seq = spdk_bs_sequence_start(_channel, &cpl);
+			if (!seq) {
+				cb_fn(cb_arg, -ENOMEM);
+				return;
+			}
+
+			if (_spdk_bs_page_is_allocated(blob, offset)) {
+				spdk_bs_sequence_readv_dev(seq, iov, iovcnt, lba, lba_count, _spdk_rw_iov_done, NULL);
+			} else {
+				spdk_bs_sequence_readv_bs_dev(seq, blob->back_bs_dev, iov, iovcnt, lba, lba_count,
+							      _spdk_rw_iov_done, NULL);
+			}
 		} else {
-			spdk_bs_sequence_writev_dev(seq, iov, iovcnt, lba, lba_count, _spdk_rw_iov_done, NULL);
+			if (_spdk_bs_page_is_allocated(blob, offset)) {
+				spdk_bs_sequence_t *seq;
+
+				seq = spdk_bs_sequence_start(_channel, &cpl);
+				if (!seq) {
+					cb_fn(cb_arg, -ENOMEM);
+					return;
+				}
+
+				spdk_bs_sequence_writev_dev(seq, iov, iovcnt, lba, lba_count, _spdk_rw_iov_done, NULL);
+			} else {
+				/* Queue this operation and allocate the cluster */
+				spdk_bs_user_op_t *op;
+
+				op = spdk_bs_user_op_alloc(_channel, &cpl, SPDK_BLOB_WRITEV, blob, iov, iovcnt, offset, length);
+				if (!op) {
+					cb_fn(cb_arg, -ENOMEM);
+					return;
+				}
+
+				_spdk_bs_allocate_and_copy_cluster(blob, _channel, offset, op);
+			}
 		}
 	} else {
 		struct rw_iov_ctx *ctx;
@@ -1501,7 +1963,7 @@ _spdk_blob_request_submit_rw_iov(struct spdk_blob *_blob, struct spdk_io_channel
 			return;
 		}
 
-		ctx->blob = _blob;
+		ctx->blob = blob;
 		ctx->channel = _channel;
 		ctx->cb_fn = cb_fn;
 		ctx->cb_arg = cb_arg;
@@ -1516,10 +1978,10 @@ _spdk_blob_request_submit_rw_iov(struct spdk_blob *_blob, struct spdk_io_channel
 	}
 }
 
-static struct spdk_blob_data *
+static struct spdk_blob *
 _spdk_blob_lookup(struct spdk_blob_store *bs, spdk_blob_id blobid)
 {
-	struct spdk_blob_data *blob;
+	struct spdk_blob *blob;
 
 	TAILQ_FOREACH(blob, &bs->blobs, link) {
 		if (blob->id == blobid) {
@@ -1562,6 +2024,8 @@ _spdk_bs_channel_create(void *io_device, void *ctx_buf)
 		return -1;
 	}
 
+	TAILQ_INIT(&channel->need_cluster_alloc);
+
 	return 0;
 }
 
@@ -1569,6 +2033,13 @@ static void
 _spdk_bs_channel_destroy(void *io_device, void *ctx_buf)
 {
 	struct spdk_bs_channel *channel = ctx_buf;
+	spdk_bs_user_op_t *op;
+
+	while (!TAILQ_EMPTY(&channel->need_cluster_alloc)) {
+		op = TAILQ_FIRST(&channel->need_cluster_alloc);
+		TAILQ_REMOVE(&channel->need_cluster_alloc, op, link);
+		spdk_bs_user_op_abort(op);
+	}
 
 	free(channel->req_mem);
 	channel->dev->destroy_channel(channel->dev, channel->dev_channel);
@@ -1578,7 +2049,7 @@ static void
 _spdk_bs_dev_destroy(void *io_device)
 {
 	struct spdk_blob_store *bs = io_device;
-	struct spdk_blob_data	*blob, *blob_tmp;
+	struct spdk_blob	*blob, *blob_tmp;
 
 	bs->dev->destroy(bs->dev);
 
@@ -1586,6 +2057,8 @@ _spdk_bs_dev_destroy(void *io_device)
 		TAILQ_REMOVE(&bs->blobs, blob, link);
 		_spdk_blob_free(blob);
 	}
+
+	pthread_mutex_destroy(&bs->used_clusters_mutex);
 
 	spdk_bit_array_free(&bs->used_blobids);
 	spdk_bit_array_free(&bs->used_md_pages);
@@ -1599,9 +2072,127 @@ _spdk_bs_dev_destroy(void *io_device)
 	free(bs);
 }
 
+static int
+_spdk_bs_blob_list_add(struct spdk_blob *blob)
+{
+	spdk_blob_id snapshot_id;
+	struct spdk_blob_list *snapshot_entry = NULL;
+	struct spdk_blob_list *clone_entry = NULL;
+
+	assert(blob != NULL);
+
+	snapshot_id = blob->parent_id;
+	if (snapshot_id == SPDK_BLOBID_INVALID) {
+		return 0;
+	}
+
+	TAILQ_FOREACH(snapshot_entry, &blob->bs->snapshots, link) {
+		if (snapshot_entry->id == snapshot_id) {
+			break;
+		}
+	}
+
+	if (snapshot_entry == NULL) {
+		/* Snapshot not found */
+		snapshot_entry = calloc(1, sizeof(struct spdk_blob_list));
+		if (snapshot_entry == NULL) {
+			return -ENOMEM;
+		}
+		snapshot_entry->id = snapshot_id;
+		TAILQ_INIT(&snapshot_entry->clones);
+		TAILQ_INSERT_TAIL(&blob->bs->snapshots, snapshot_entry, link);
+	} else {
+		TAILQ_FOREACH(clone_entry, &snapshot_entry->clones, link) {
+			if (clone_entry->id == blob->id) {
+				break;
+			}
+		}
+	}
+
+	if (clone_entry == NULL) {
+		/* Clone not found */
+		clone_entry = calloc(1, sizeof(struct spdk_blob_list));
+		if (clone_entry == NULL) {
+			return -ENOMEM;
+		}
+		clone_entry->id = blob->id;
+		TAILQ_INIT(&clone_entry->clones);
+		TAILQ_INSERT_TAIL(&snapshot_entry->clones, clone_entry, link);
+		snapshot_entry->clone_count++;
+	}
+
+	return 0;
+}
+
+static int
+_spdk_bs_blob_list_remove(struct spdk_blob *blob)
+{
+	struct spdk_blob_list *snapshot_entry = NULL;
+	struct spdk_blob_list *clone_entry = NULL;
+	spdk_blob_id snapshot_id;
+
+	assert(blob != NULL);
+
+	snapshot_id = blob->parent_id;
+	if (snapshot_id == SPDK_BLOBID_INVALID) {
+		return 0;
+	}
+
+	TAILQ_FOREACH(snapshot_entry, &blob->bs->snapshots, link) {
+		if (snapshot_entry->id == snapshot_id) {
+			break;
+		}
+	}
+
+	assert(snapshot_entry != NULL);
+
+	TAILQ_FOREACH(clone_entry, &snapshot_entry->clones, link) {
+		if (clone_entry->id == blob->id) {
+			break;
+		}
+	}
+
+	assert(clone_entry != NULL);
+
+	blob->parent_id = SPDK_BLOBID_INVALID;
+	TAILQ_REMOVE(&snapshot_entry->clones, clone_entry, link);
+	free(clone_entry);
+
+	snapshot_entry->clone_count--;
+	if (snapshot_entry->clone_count == 0) {
+		/* Snapshot have no more clones */
+		TAILQ_REMOVE(&blob->bs->snapshots, snapshot_entry, link);
+		free(snapshot_entry);
+	}
+
+	return 0;
+}
+
+static int
+_spdk_bs_blob_list_free(struct spdk_blob_store *bs)
+{
+	struct spdk_blob_list *snapshot_entry;
+	struct spdk_blob_list *snapshot_entry_tmp;
+	struct spdk_blob_list *clone_entry;
+	struct spdk_blob_list *clone_entry_tmp;
+
+	TAILQ_FOREACH_SAFE(snapshot_entry, &bs->snapshots, link, snapshot_entry_tmp) {
+		TAILQ_FOREACH_SAFE(clone_entry, &snapshot_entry->clones, link, clone_entry_tmp) {
+			TAILQ_REMOVE(&snapshot_entry->clones, clone_entry, link);
+			free(clone_entry);
+		}
+		TAILQ_REMOVE(&bs->snapshots, snapshot_entry, link);
+		free(snapshot_entry);
+	}
+
+	return 0;
+}
+
 static void
 _spdk_bs_free(struct spdk_blob_store *bs)
 {
+	_spdk_bs_blob_list_free(bs);
+
 	spdk_bs_unregister_md_thread(bs);
 	spdk_io_device_unregister(bs, _spdk_bs_dev_destroy);
 }
@@ -1614,6 +2205,8 @@ spdk_bs_opts_init(struct spdk_bs_opts *opts)
 	opts->max_md_ops = SPDK_BLOB_OPTS_MAX_MD_OPS;
 	opts->max_channel_ops = SPDK_BLOB_OPTS_DEFAULT_CHANNEL_OPS;
 	memset(&opts->bstype, 0, sizeof(opts->bstype));
+	opts->iter_cb_fn = NULL;
+	opts->iter_cb_arg = NULL;
 }
 
 static int
@@ -1638,13 +2231,13 @@ _spdk_bs_alloc(struct spdk_bs_dev *dev, struct spdk_bs_opts *opts)
 	dev_size = dev->blocklen * dev->blockcnt;
 	if (dev_size < opts->cluster_sz) {
 		/* Device size cannot be smaller than cluster size of blobstore */
-		SPDK_ERRLOG("Device size %" PRIu64 " is smaller than cluster size %d\n", dev_size,
-			    opts->cluster_sz);
+		SPDK_ERRLOG("Device size %" PRIu64 " is smaller than cluster size %" PRIu32 "\n",
+			    dev_size, opts->cluster_sz);
 		return NULL;
 	}
 	if (opts->cluster_sz < SPDK_BS_PAGE_SIZE) {
 		/* Cluster size cannot be smaller than page size */
-		SPDK_ERRLOG("Cluster size %d is smaller than page size %d\n",
+		SPDK_ERRLOG("Cluster size %" PRIu32 " is smaller than page size %d\n",
 			    opts->cluster_sz, SPDK_BS_PAGE_SIZE);
 		return NULL;
 	}
@@ -1654,6 +2247,7 @@ _spdk_bs_alloc(struct spdk_bs_dev *dev, struct spdk_bs_opts *opts)
 	}
 
 	TAILQ_INIT(&bs->blobs);
+	TAILQ_INIT(&bs->snapshots);
 	bs->dev = dev;
 	bs->md_thread = spdk_get_thread();
 	assert(bs->md_thread != NULL);
@@ -1680,11 +2274,14 @@ _spdk_bs_alloc(struct spdk_bs_dev *dev, struct spdk_bs_opts *opts)
 	bs->used_md_pages = spdk_bit_array_create(1);
 	bs->used_blobids = spdk_bit_array_create(0);
 
+	pthread_mutex_init(&bs->used_clusters_mutex, NULL);
+
 	spdk_io_device_register(bs, _spdk_bs_channel_create, _spdk_bs_channel_destroy,
 				sizeof(struct spdk_bs_channel));
 	rc = spdk_bs_register_md_thread(bs);
 	if (rc == -1) {
 		spdk_io_device_unregister(bs, NULL);
+		pthread_mutex_destroy(&bs->used_clusters_mutex);
 		spdk_bit_array_free(&bs->used_blobids);
 		spdk_bit_array_free(&bs->used_md_pages);
 		spdk_bit_array_free(&bs->used_clusters);
@@ -1707,6 +2304,10 @@ struct spdk_bs_load_ctx {
 	uint32_t			cur_page;
 	struct spdk_blob_md_page	*page;
 	bool				is_load;
+
+	spdk_bs_sequence_t			*seq;
+	spdk_blob_op_with_handle_complete	iter_cb_fn;
+	void					*iter_cb_arg;
 };
 
 static void
@@ -1715,6 +2316,7 @@ _spdk_bs_load_ctx_fail(spdk_bs_sequence_t *seq, struct spdk_bs_load_ctx *ctx, in
 	assert(bserrno != 0);
 
 	spdk_dma_free(ctx->super);
+	spdk_bs_sequence_finish(seq, bserrno);
 	/*
 	 * Only free the blobstore when a load fails.  If an unload fails (for some reason)
 	 *  we want to keep the blobstore in case the caller wants to try again.
@@ -1723,7 +2325,6 @@ _spdk_bs_load_ctx_fail(spdk_bs_sequence_t *seq, struct spdk_bs_load_ctx *ctx, in
 		_spdk_bs_free(ctx->bs);
 	}
 	free(ctx);
-	spdk_bs_sequence_finish(seq, bserrno);
 }
 
 static void
@@ -1834,6 +2435,47 @@ _spdk_bs_write_used_blobids(spdk_bs_sequence_t *seq, void *arg, spdk_bs_sequence
 }
 
 static void
+_spdk_bs_load_iter(void *arg, struct spdk_blob *blob, int bserrno)
+{
+	struct spdk_bs_load_ctx *ctx = arg;
+
+	if (bserrno == 0) {
+		if (ctx->iter_cb_fn) {
+			ctx->iter_cb_fn(ctx->iter_cb_arg, blob, 0);
+		}
+		_spdk_bs_blob_list_add(blob);
+		spdk_bs_iter_next(ctx->bs, blob, _spdk_bs_load_iter, ctx);
+		return;
+	}
+
+	if (bserrno == -ENOENT) {
+		bserrno = 0;
+	} else {
+		/*
+		 * This case needs to be looked at further.  Same problem
+		 *  exists with applications that rely on explicit blob
+		 *  iteration.  We should just skip the blob that failed
+		 *  to load and coontinue on to the next one.
+		 */
+		SPDK_ERRLOG("Error in iterating blobs\n");
+	}
+
+	ctx->iter_cb_fn = NULL;
+
+	spdk_dma_free(ctx->super);
+	spdk_dma_free(ctx->mask);
+	spdk_bs_sequence_finish(ctx->seq, bserrno);
+	free(ctx);
+}
+
+static void
+_spdk_bs_load_complete(spdk_bs_sequence_t *seq, struct spdk_bs_load_ctx *ctx, int bserrno)
+{
+	ctx->seq = seq;
+	spdk_bs_iter_first(ctx->bs, _spdk_bs_load_iter, ctx);
+}
+
+static void
 _spdk_bs_load_used_blobids_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
 	struct spdk_bs_load_ctx *ctx = cb_arg;
@@ -1868,11 +2510,7 @@ _spdk_bs_load_used_blobids_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrn
 		}
 	}
 
-	spdk_dma_free(ctx->super);
-	spdk_dma_free(ctx->mask);
-	free(ctx);
-
-	spdk_bs_sequence_finish(seq, bserrno);
+	_spdk_bs_load_complete(seq, ctx, bserrno);
 }
 
 static void
@@ -2010,16 +2648,24 @@ _spdk_bs_load_replay_md_parse_page(const struct spdk_blob_md_page *page, struct 
 			struct spdk_blob_md_descriptor_extent	*desc_extent;
 			unsigned int				i, j;
 			unsigned int				cluster_count = 0;
+			uint32_t				cluster_idx;
 
 			desc_extent = (struct spdk_blob_md_descriptor_extent *)desc;
 
 			for (i = 0; i < desc_extent->length / sizeof(desc_extent->extents[0]); i++) {
 				for (j = 0; j < desc_extent->extents[i].length; j++) {
-					spdk_bit_array_set(bs->used_clusters, desc_extent->extents[i].cluster_idx + j);
-					if (bs->num_free_clusters == 0) {
-						return -1;
+					cluster_idx = desc_extent->extents[i].cluster_idx;
+					/*
+					 * cluster_idx = 0 means an unallocated cluster - don't mark that
+					 * in the used cluster map.
+					 */
+					if (cluster_idx != 0) {
+						spdk_bit_array_set(bs->used_clusters, cluster_idx + j);
+						if (bs->num_free_clusters == 0) {
+							return -1;
+						}
+						bs->num_free_clusters--;
 					}
-					bs->num_free_clusters--;
 					cluster_count++;
 				}
 			}
@@ -2027,6 +2673,8 @@ _spdk_bs_load_replay_md_parse_page(const struct spdk_blob_md_page *page, struct 
 				return -1;
 			}
 		} else if (desc->type == SPDK_MD_DESCRIPTOR_TYPE_XATTR) {
+			/* Skip this item */
+		} else if (desc->type == SPDK_MD_DESCRIPTOR_TYPE_XATTR_INTERNAL) {
 			/* Skip this item */
 		} else if (desc->type == SPDK_MD_DESCRIPTOR_TYPE_FLAGS) {
 			/* Skip this item */
@@ -2067,10 +2715,7 @@ _spdk_bs_load_write_used_clusters_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int
 {
 	struct spdk_bs_load_ctx	*ctx = cb_arg;
 
-	spdk_dma_free(ctx->mask);
-	spdk_dma_free(ctx->super);
-	spdk_bs_sequence_finish(seq, bserrno);
-	free(ctx);
+	_spdk_bs_load_complete(seq, ctx, bserrno);
 }
 
 static void
@@ -2188,7 +2833,7 @@ static void
 _spdk_bs_recover(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
 	struct spdk_bs_load_ctx *ctx = cb_arg;
-	int 		rc;
+	int		rc;
 
 	if (bserrno != 0) {
 		_spdk_bs_load_ctx_fail(seq, ctx, -EIO);
@@ -2293,6 +2938,13 @@ spdk_bs_load(struct spdk_bs_dev *dev, struct spdk_bs_opts *o,
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Loading blobstore from dev %p\n", dev);
 
+	if ((SPDK_BS_PAGE_SIZE % dev->blocklen) != 0) {
+		SPDK_DEBUGLOG(SPDK_LOG_BLOB, "unsupported dev block length of %d\n", dev->blocklen);
+		dev->destroy(dev);
+		cb_fn(cb_arg, NULL, -EINVAL);
+		return;
+	}
+
 	if (o) {
 		opts = *o;
 	} else {
@@ -2300,12 +2952,14 @@ spdk_bs_load(struct spdk_bs_dev *dev, struct spdk_bs_opts *o,
 	}
 
 	if (opts.max_md_ops == 0 || opts.max_channel_ops == 0) {
+		dev->destroy(dev);
 		cb_fn(cb_arg, NULL, -EINVAL);
 		return;
 	}
 
 	bs = _spdk_bs_alloc(dev, &opts);
 	if (!bs) {
+		dev->destroy(dev);
 		cb_fn(cb_arg, NULL, -ENOMEM);
 		return;
 	}
@@ -2319,6 +2973,8 @@ spdk_bs_load(struct spdk_bs_dev *dev, struct spdk_bs_opts *o,
 
 	ctx->bs = bs;
 	ctx->is_load = true;
+	ctx->iter_cb_fn = opts.iter_cb_fn;
+	ctx->iter_cb_arg = opts.iter_cb_arg;
 
 	/* Allocate memory for the super block */
 	ctx->super = spdk_dma_zmalloc(sizeof(*ctx->super), 0x1000, NULL);
@@ -2741,13 +3397,91 @@ spdk_bs_unload(struct spdk_blob_store *bs, spdk_bs_op_complete cb_fn, void *cb_a
 
 /* END spdk_bs_unload */
 
+/* START spdk_bs_set_super */
+
+struct spdk_bs_set_super_ctx {
+	struct spdk_blob_store		*bs;
+	struct spdk_bs_super_block	*super;
+};
+
+static void
+_spdk_bs_set_super_write_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
+{
+	struct spdk_bs_set_super_ctx	*ctx = cb_arg;
+
+	if (bserrno != 0) {
+		SPDK_ERRLOG("Unable to write to super block of blobstore\n");
+	}
+
+	spdk_dma_free(ctx->super);
+
+	spdk_bs_sequence_finish(seq, bserrno);
+
+	free(ctx);
+}
+
+static void
+_spdk_bs_set_super_read_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
+{
+	struct spdk_bs_set_super_ctx	*ctx = cb_arg;
+
+	if (bserrno != 0) {
+		SPDK_ERRLOG("Unable to read super block of blobstore\n");
+		spdk_dma_free(ctx->super);
+		spdk_bs_sequence_finish(seq, bserrno);
+		free(ctx);
+		return;
+	}
+
+	_spdk_bs_write_super(seq, ctx->bs, ctx->super, _spdk_bs_set_super_write_cpl, ctx);
+}
+
 void
 spdk_bs_set_super(struct spdk_blob_store *bs, spdk_blob_id blobid,
 		  spdk_bs_op_complete cb_fn, void *cb_arg)
 {
+	struct spdk_bs_cpl		cpl;
+	spdk_bs_sequence_t		*seq;
+	struct spdk_bs_set_super_ctx	*ctx;
+
+	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Setting super blob id on blobstore\n");
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
+
+	ctx->bs = bs;
+
+	ctx->super = spdk_dma_zmalloc(sizeof(*ctx->super), 0x1000, NULL);
+	if (!ctx->super) {
+		free(ctx);
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
+
+	cpl.type = SPDK_BS_CPL_TYPE_BS_BASIC;
+	cpl.u.bs_basic.cb_fn = cb_fn;
+	cpl.u.bs_basic.cb_arg = cb_arg;
+
+	seq = spdk_bs_sequence_start(bs->md_channel, &cpl);
+	if (!seq) {
+		spdk_dma_free(ctx->super);
+		free(ctx);
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
+
 	bs->super_blob = blobid;
-	cb_fn(cb_arg, 0);
+
+	/* Read super block */
+	spdk_bs_sequence_read_dev(seq, ctx->super, _spdk_bs_page_to_lba(bs, 0),
+				  _spdk_bs_byte_to_lba(bs, sizeof(*ctx->super)),
+				  _spdk_bs_set_super_read_cpl, ctx);
 }
+
+/* END spdk_bs_set_super */
 
 void
 spdk_bs_get_super(struct spdk_blob_store *bs,
@@ -2804,28 +3538,22 @@ spdk_bs_unregister_md_thread(struct spdk_blob_store *bs)
 	return 0;
 }
 
-spdk_blob_id spdk_blob_get_id(struct spdk_blob *_blob)
+spdk_blob_id spdk_blob_get_id(struct spdk_blob *blob)
 {
-	struct spdk_blob_data *blob = __blob_to_data(_blob);
-
 	assert(blob != NULL);
 
 	return blob->id;
 }
 
-uint64_t spdk_blob_get_num_pages(struct spdk_blob *_blob)
+uint64_t spdk_blob_get_num_pages(struct spdk_blob *blob)
 {
-	struct spdk_blob_data *blob = __blob_to_data(_blob);
-
 	assert(blob != NULL);
 
 	return _spdk_bs_cluster_to_page(blob->bs, blob->active.num_clusters);
 }
 
-uint64_t spdk_blob_get_num_clusters(struct spdk_blob *_blob)
+uint64_t spdk_blob_get_num_clusters(struct spdk_blob *blob)
 {
-	struct spdk_blob_data *blob = __blob_to_data(_blob);
-
 	assert(blob != NULL);
 
 	return blob->active.num_clusters;
@@ -2836,7 +3564,7 @@ uint64_t spdk_blob_get_num_clusters(struct spdk_blob *_blob)
 static void
 _spdk_bs_create_blob_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_data *blob = cb_arg;
+	struct spdk_blob *blob = cb_arg;
 
 	_spdk_blob_free(blob);
 
@@ -2844,21 +3572,22 @@ _spdk_bs_create_blob_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 }
 
 static int
-_spdk_blob_set_xattrs(struct spdk_blob	*blob, const struct spdk_blob_opts *opts)
+_spdk_blob_set_xattrs(struct spdk_blob *blob, const struct spdk_blob_xattr_opts *xattrs,
+		      bool internal)
 {
 	uint64_t i;
 	size_t value_len = 0;
 	int rc;
 	const void *value = NULL;
-	if (opts->xattr_count > 0 && opts->get_xattr_value == NULL) {
+	if (xattrs->count > 0 && xattrs->get_value == NULL) {
 		return -EINVAL;
 	}
-	for (i = 0; i < opts->xattr_count; i++) {
-		opts->get_xattr_value(opts->xattr_ctx, opts->xattr_names[i], &value, &value_len);
+	for (i = 0; i < xattrs->count; i++) {
+		xattrs->get_value(xattrs->ctx, xattrs->names[i], &value, &value_len);
 		if (value == NULL || value_len == 0) {
 			return -EINVAL;
 		}
-		rc = spdk_blob_set_xattr(blob, opts->xattr_names[i], value, value_len);
+		rc = _spdk_blob_set_xattr(blob, xattrs->names[i], value, value_len, internal);
 		if (rc < 0) {
 			return rc;
 		}
@@ -2867,22 +3596,29 @@ _spdk_blob_set_xattrs(struct spdk_blob	*blob, const struct spdk_blob_opts *opts)
 }
 
 static void
-_spdk_blob_set_thin_provision(struct spdk_blob_data *blob)
+_spdk_blob_set_thin_provision(struct spdk_blob *blob)
 {
+	_spdk_blob_verify_md_op(blob);
 	blob->invalid_flags |= SPDK_BLOB_THIN_PROV;
 	blob->state = SPDK_BLOB_STATE_DIRTY;
 }
 
-void spdk_bs_create_blob_ext(struct spdk_blob_store *bs, const struct spdk_blob_opts *opts,
-			     spdk_blob_op_with_id_complete cb_fn, void *cb_arg)
+static void
+_spdk_bs_create_blob(struct spdk_blob_store *bs,
+		     const struct spdk_blob_opts *opts,
+		     const struct spdk_blob_xattr_opts *internal_xattrs,
+		     spdk_blob_op_with_id_complete cb_fn, void *cb_arg)
 {
-	struct spdk_blob_data	*blob;
+	struct spdk_blob	*blob;
 	uint32_t		page_idx;
-	struct spdk_bs_cpl 	cpl;
+	struct spdk_bs_cpl	cpl;
 	struct spdk_blob_opts	opts_default;
+	struct spdk_blob_xattr_opts internal_xattrs_default;
 	spdk_bs_sequence_t	*seq;
 	spdk_blob_id		id;
 	int rc;
+
+	assert(spdk_get_thread() == bs->md_thread);
 
 	page_idx = spdk_bit_array_find_first_clear(bs->used_md_pages, 0);
 	if (page_idx >= spdk_bit_array_capacity(bs->used_md_pages)) {
@@ -2906,17 +3642,30 @@ void spdk_bs_create_blob_ext(struct spdk_blob_store *bs, const struct spdk_blob_
 		spdk_blob_opts_init(&opts_default);
 		opts = &opts_default;
 	}
-	rc = _spdk_blob_set_xattrs(__data_to_blob(blob), opts);
+	if (!internal_xattrs) {
+		_spdk_blob_xattrs_init(&internal_xattrs_default);
+		internal_xattrs = &internal_xattrs_default;
+	}
+
+	rc = _spdk_blob_set_xattrs(blob, &opts->xattrs, false);
 	if (rc < 0) {
 		_spdk_blob_free(blob);
 		cb_fn(cb_arg, 0, rc);
 		return;
 	}
+
+	rc = _spdk_blob_set_xattrs(blob, internal_xattrs, true);
+	if (rc < 0) {
+		_spdk_blob_free(blob);
+		cb_fn(cb_arg, 0, rc);
+		return;
+	}
+
 	if (opts->thin_provision) {
 		_spdk_blob_set_thin_provision(blob);
 	}
 
-	rc = spdk_blob_resize(__data_to_blob(blob), opts->num_clusters);
+	rc = _spdk_blob_resize(blob, opts->num_clusters);
 	if (rc < 0) {
 		_spdk_blob_free(blob);
 		cb_fn(cb_arg, 0, rc);
@@ -2940,37 +3689,411 @@ void spdk_bs_create_blob_ext(struct spdk_blob_store *bs, const struct spdk_blob_
 void spdk_bs_create_blob(struct spdk_blob_store *bs,
 			 spdk_blob_op_with_id_complete cb_fn, void *cb_arg)
 {
-	spdk_bs_create_blob_ext(bs, NULL, cb_fn, cb_arg);
+	_spdk_bs_create_blob(bs, NULL, NULL, cb_fn, cb_arg);
+}
+
+void spdk_bs_create_blob_ext(struct spdk_blob_store *bs, const struct spdk_blob_opts *opts,
+			     spdk_blob_op_with_id_complete cb_fn, void *cb_arg)
+{
+	_spdk_bs_create_blob(bs, opts, NULL, cb_fn, cb_arg);
 }
 
 /* END spdk_bs_create_blob */
 
-/* START spdk_blob_resize */
-int
-spdk_blob_resize(struct spdk_blob *_blob, uint64_t sz)
+/* START blob_cleanup */
+
+struct spdk_clone_snapshot_ctx {
+	struct spdk_bs_cpl      cpl;
+	int bserrno;
+
+	struct {
+		spdk_blob_id id;
+		struct spdk_blob *blob;
+	} original;
+	struct {
+		spdk_blob_id id;
+		struct spdk_blob *blob;
+	} new;
+
+	/* xattrs specified for snapshot/clones only. They have no impact on
+	 * the original blobs xattrs. */
+	const struct spdk_blob_xattr_opts *xattrs;
+};
+
+static void
+_spdk_bs_clone_snapshot_cleanup_finish(void *cb_arg, int bserrno)
 {
-	struct spdk_blob_data	*blob = __blob_to_data(_blob);
+	struct spdk_clone_snapshot_ctx *ctx = cb_arg;
+	struct spdk_bs_cpl *cpl = &ctx->cpl;
+
+	if (bserrno != 0) {
+		if (ctx->bserrno != 0) {
+			SPDK_ERRLOG("Cleanup error %d\n", bserrno);
+		} else {
+			ctx->bserrno = bserrno;
+		}
+	}
+
+	switch (cpl->type) {
+	case SPDK_BS_CPL_TYPE_BLOBID:
+		cpl->u.blobid.cb_fn(cpl->u.blobid.cb_arg, cpl->u.blobid.blobid, ctx->bserrno);
+		break;
+	default:
+		SPDK_UNREACHABLE();
+		break;
+	}
+
+	free(ctx);
+}
+
+static void
+_spdk_bs_clone_snapshot_origblob_cleanup(void *cb_arg, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob *origblob = ctx->original.blob;
+
+	if (bserrno != 0) {
+		if (ctx->bserrno != 0) {
+			SPDK_ERRLOG("Cleanup error %d\n", bserrno);
+		} else {
+			ctx->bserrno = bserrno;
+		}
+	}
+
+	ctx->original.id = origblob->id;
+	spdk_blob_close(origblob, _spdk_bs_clone_snapshot_cleanup_finish, ctx);
+}
+
+static void
+_spdk_bs_clone_snapshot_newblob_cleanup(void *cb_arg, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob *newblob = ctx->new.blob;
+
+	if (bserrno != 0) {
+		if (ctx->bserrno != 0) {
+			SPDK_ERRLOG("Cleanup error %d\n", bserrno);
+		} else {
+			ctx->bserrno = bserrno;
+		}
+	}
+
+	ctx->new.id = newblob->id;
+	spdk_blob_close(newblob, _spdk_bs_clone_snapshot_origblob_cleanup, ctx);
+}
+
+/* END blob_cleanup */
+
+/* START spdk_bs_create_snapshot */
+
+static void
+_spdk_bs_snapshot_origblob_sync_cpl(void *cb_arg, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob *newblob = ctx->new.blob;
+
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_newblob_cleanup(ctx, bserrno);
+		return;
+	}
+
+	/* Remove metadata descriptor SNAPSHOT_IN_PROGRESS */
+	bserrno = _spdk_blob_remove_xattr(newblob, SNAPSHOT_IN_PROGRESS, true);
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_origblob_cleanup(ctx, bserrno);
+		return;
+	}
+
+	_spdk_bs_blob_list_add(ctx->original.blob);
+
+	spdk_blob_set_read_only(newblob);
+
+	/* sync snapshot metadata */
+	spdk_blob_sync_md(newblob, _spdk_bs_clone_snapshot_origblob_cleanup, cb_arg);
+}
+
+static void
+_spdk_bs_snapshot_newblob_sync_cpl(void *cb_arg, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob *origblob = ctx->original.blob;
+	struct spdk_blob *newblob = ctx->new.blob;
+
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_newblob_cleanup(ctx, bserrno);
+		return;
+	}
+
+	/* Set internal xattr for snapshot id */
+	bserrno = _spdk_blob_set_xattr(origblob, BLOB_SNAPSHOT, &newblob->id, sizeof(spdk_blob_id), true);
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_newblob_cleanup(ctx, bserrno);
+		return;
+	}
+	origblob->parent_id = newblob->id;
+
+	/* Create new back_bs_dev for snapshot */
+	origblob->back_bs_dev = spdk_bs_create_blob_bs_dev(newblob);
+	if (origblob->back_bs_dev == NULL) {
+		_spdk_bs_clone_snapshot_newblob_cleanup(ctx, -EINVAL);
+		return;
+	}
+
+	/* set clone blob as thin provisioned */
+	_spdk_blob_set_thin_provision(origblob);
+
+	_spdk_bs_blob_list_add(newblob);
+
+	/* Zero out origblob cluster map */
+	memset(origblob->active.clusters, 0,
+	       origblob->active.num_clusters * sizeof(origblob->active.clusters));
+
+	/* sync clone metadata */
+	spdk_blob_sync_md(origblob, _spdk_bs_snapshot_origblob_sync_cpl, ctx);
+}
+
+static void
+_spdk_bs_snapshot_newblob_open_cpl(void *cb_arg, struct spdk_blob *_blob, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob *origblob = ctx->original.blob;
+	struct spdk_blob *newblob = _blob;
+
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_origblob_cleanup(ctx, bserrno);
+		return;
+	}
+
+	ctx->new.blob = newblob;
+
+	/* set new back_bs_dev for snapshot */
+	newblob->back_bs_dev = origblob->back_bs_dev;
+	/* Set invalid flags from origblob */
+	newblob->invalid_flags = origblob->invalid_flags;
+
+	/* Copy cluster map to snapshot */
+	memcpy(newblob->active.clusters, origblob->active.clusters,
+	       origblob->active.num_clusters * sizeof(origblob->active.clusters));
+
+	/* sync snapshot metadata */
+	spdk_blob_sync_md(newblob, _spdk_bs_snapshot_newblob_sync_cpl, ctx);
+}
+
+static void
+_spdk_bs_snapshot_newblob_create_cpl(void *cb_arg, spdk_blob_id blobid, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob *origblob = ctx->original.blob;
+
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_origblob_cleanup(ctx, bserrno);
+		return;
+	}
+
+	ctx->new.id = blobid;
+	ctx->cpl.u.blobid.blobid = blobid;
+
+	spdk_bs_open_blob(origblob->bs, ctx->new.id, _spdk_bs_snapshot_newblob_open_cpl, ctx);
+}
+
+
+static void
+_spdk_bs_xattr_snapshot(void *arg, const char *name,
+			const void **value, size_t *value_len)
+{
+	assert(strncmp(name, SNAPSHOT_IN_PROGRESS, sizeof(SNAPSHOT_IN_PROGRESS)) == 0);
+
+	struct spdk_blob *blob = (struct spdk_blob *)arg;
+	*value = &blob->id;
+	*value_len = sizeof(blob->id);
+}
+
+static void
+_spdk_bs_snapshot_origblob_open_cpl(void *cb_arg, struct spdk_blob *_blob, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob_opts opts;
+	struct spdk_blob_xattr_opts internal_xattrs;
+	char *xattrs_names[] = { SNAPSHOT_IN_PROGRESS };
+
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_cleanup_finish(ctx, bserrno);
+		return;
+	}
+
+	ctx->original.blob = _blob;
+
+	if (_blob->data_ro || _blob->md_ro) {
+		SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Cannot create snapshot from read only blob with id %lu\n",
+			      _blob->id);
+		_spdk_bs_clone_snapshot_origblob_cleanup(ctx, -EINVAL);
+		return;
+	}
+
+	spdk_blob_opts_init(&opts);
+	_spdk_blob_xattrs_init(&internal_xattrs);
+
+	/* Change the size of new blob to the same as in original blob,
+	 * but do not allocate clusters */
+	opts.thin_provision = true;
+	opts.num_clusters = spdk_blob_get_num_clusters(_blob);
+
+	/* If there are any xattrs specified for snapshot, set them now */
+	if (ctx->xattrs) {
+		memcpy(&opts.xattrs, ctx->xattrs, sizeof(*ctx->xattrs));
+	}
+	/* Set internal xattr SNAPSHOT_IN_PROGRESS */
+	internal_xattrs.count = 1;
+	internal_xattrs.ctx = _blob;
+	internal_xattrs.names = xattrs_names;
+	internal_xattrs.get_value = _spdk_bs_xattr_snapshot;
+
+	_spdk_bs_create_blob(_blob->bs, &opts, &internal_xattrs,
+			     _spdk_bs_snapshot_newblob_create_cpl, ctx);
+}
+
+void spdk_bs_create_snapshot(struct spdk_blob_store *bs, spdk_blob_id blobid,
+			     const struct spdk_blob_xattr_opts *snapshot_xattrs,
+			     spdk_blob_op_with_id_complete cb_fn, void *cb_arg)
+{
+	struct spdk_clone_snapshot_ctx *ctx = calloc(1, sizeof(*ctx));
+
+	if (!ctx) {
+		cb_fn(cb_arg, SPDK_BLOBID_INVALID, -ENOMEM);
+		return;
+	}
+	ctx->cpl.type = SPDK_BS_CPL_TYPE_BLOBID;
+	ctx->cpl.u.blobid.cb_fn = cb_fn;
+	ctx->cpl.u.blobid.cb_arg = cb_arg;
+	ctx->cpl.u.blobid.blobid = SPDK_BLOBID_INVALID;
+	ctx->bserrno = 0;
+	ctx->original.id = blobid;
+	ctx->xattrs = snapshot_xattrs;
+
+	spdk_bs_open_blob(bs, ctx->original.id, _spdk_bs_snapshot_origblob_open_cpl, ctx);
+}
+/* END spdk_bs_create_snapshot */
+
+/* START spdk_bs_create_clone */
+
+static void
+_spdk_bs_xattr_clone(void *arg, const char *name,
+		     const void **value, size_t *value_len)
+{
+	assert(strncmp(name, BLOB_SNAPSHOT, sizeof(BLOB_SNAPSHOT)) == 0);
+
+	struct spdk_blob *blob = (struct spdk_blob *)arg;
+	*value = &blob->id;
+	*value_len = sizeof(blob->id);
+}
+
+static void
+_spdk_bs_clone_newblob_open_cpl(void *cb_arg, struct spdk_blob *_blob, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob *clone = _blob;
+
+	ctx->new.blob = clone;
+	_spdk_bs_blob_list_add(clone);
+
+	spdk_blob_close(clone, _spdk_bs_clone_snapshot_origblob_cleanup, ctx);
+}
+
+static void
+_spdk_bs_clone_newblob_create_cpl(void *cb_arg, spdk_blob_id blobid, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx *ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+
+	ctx->cpl.u.blobid.blobid = blobid;
+	spdk_bs_open_blob(ctx->original.blob->bs, blobid, _spdk_bs_clone_newblob_open_cpl, ctx);
+}
+
+static void
+_spdk_bs_clone_origblob_open_cpl(void *cb_arg, struct spdk_blob *_blob, int bserrno)
+{
+	struct spdk_clone_snapshot_ctx	*ctx = (struct spdk_clone_snapshot_ctx *)cb_arg;
+	struct spdk_blob_opts		opts;
+	struct spdk_blob_xattr_opts internal_xattrs;
+	char *xattr_names[] = { BLOB_SNAPSHOT };
+
+	if (bserrno != 0) {
+		_spdk_bs_clone_snapshot_cleanup_finish(ctx, bserrno);
+		return;
+	}
+
+	ctx->original.blob = _blob;
+
+	if (!_blob->data_ro || !_blob->md_ro) {
+		SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Clone not from read-only blob\n");
+		_spdk_bs_clone_snapshot_origblob_cleanup(ctx, -EINVAL);
+		return;
+	}
+
+	spdk_blob_opts_init(&opts);
+	_spdk_blob_xattrs_init(&internal_xattrs);
+
+	opts.thin_provision = true;
+	opts.num_clusters = spdk_blob_get_num_clusters(_blob);
+	if (ctx->xattrs) {
+		memcpy(&opts.xattrs, ctx->xattrs, sizeof(*ctx->xattrs));
+	}
+
+	/* Set internal xattr BLOB_SNAPSHOT */
+	internal_xattrs.count = 1;
+	internal_xattrs.ctx = _blob;
+	internal_xattrs.names = xattr_names;
+	internal_xattrs.get_value = _spdk_bs_xattr_clone;
+
+	_spdk_bs_create_blob(_blob->bs, &opts, &internal_xattrs,
+			     _spdk_bs_clone_newblob_create_cpl, ctx);
+}
+
+void spdk_bs_create_clone(struct spdk_blob_store *bs, spdk_blob_id blobid,
+			  const struct spdk_blob_xattr_opts *clone_xattrs,
+			  spdk_blob_op_with_id_complete cb_fn, void *cb_arg)
+{
+	struct spdk_clone_snapshot_ctx	*ctx = calloc(1, sizeof(*ctx));
+
+	if (!ctx) {
+		cb_fn(cb_arg, SPDK_BLOBID_INVALID, -ENOMEM);
+		return;
+	}
+
+	ctx->cpl.type = SPDK_BS_CPL_TYPE_BLOBID;
+	ctx->cpl.u.blobid.cb_fn = cb_fn;
+	ctx->cpl.u.blobid.cb_arg = cb_arg;
+	ctx->cpl.u.blobid.blobid = SPDK_BLOBID_INVALID;
+	ctx->bserrno = 0;
+	ctx->xattrs = clone_xattrs;
+	ctx->original.id = blobid;
+
+	spdk_bs_open_blob(bs, ctx->original.id, _spdk_bs_clone_origblob_open_cpl, ctx);
+}
+
+/* END spdk_bs_create_clone */
+
+/* START spdk_blob_resize */
+void
+spdk_blob_resize(struct spdk_blob *blob, uint64_t sz, spdk_blob_op_complete cb_fn, void *cb_arg)
+{
 	int			rc;
 
-	assert(blob != NULL);
-	assert(spdk_get_thread() == blob->bs->md_thread);
+	_spdk_blob_verify_md_op(blob);
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Resizing blob %lu to %lu clusters\n", blob->id, sz);
 
 	if (blob->md_ro) {
-		return -EPERM;
+		cb_fn(cb_arg, -EPERM);
+		return;
 	}
 
 	if (sz == blob->active.num_clusters) {
-		return 0;
+		cb_fn(cb_arg, 0);
+		return;
 	}
 
-	rc = _spdk_resize_blob(blob, sz);
-	if (rc < 0) {
-		return rc;
-	}
-
-	return 0;
+	rc = _spdk_blob_resize(blob, sz);
+	cb_fn(cb_arg, rc);
 }
 
 /* END spdk_blob_resize */
@@ -2989,8 +4112,7 @@ _spdk_bs_delete_close_cpl(void *cb_arg, int bserrno)
 static void
 _spdk_bs_delete_persist_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob *_blob = cb_arg;
-	struct spdk_blob_data *blob = __blob_to_data(_blob);
+	struct spdk_blob *blob = cb_arg;
 
 	if (bserrno != 0) {
 		/*
@@ -3010,20 +4132,21 @@ _spdk_bs_delete_persist_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 	 *  points into code that touches the blob->open_ref count
 	 *  and the blobstore's blob list.
 	 */
-	spdk_blob_close(_blob, _spdk_bs_delete_close_cpl, seq);
+	spdk_blob_close(blob, _spdk_bs_delete_close_cpl, seq);
 }
 
 static void
-_spdk_bs_delete_open_cpl(void *cb_arg, struct spdk_blob *_blob, int bserrno)
+_spdk_bs_delete_open_cpl(void *cb_arg, struct spdk_blob *blob, int bserrno)
 {
 	spdk_bs_sequence_t *seq = cb_arg;
-	struct spdk_blob_data *blob = __blob_to_data(_blob);
 	uint32_t page_num;
 
 	if (bserrno != 0) {
 		spdk_bs_sequence_finish(seq, bserrno);
 		return;
 	}
+
+	_spdk_blob_verify_md_op(blob);
 
 	if (blob->open_ref > 1) {
 		/*
@@ -3032,6 +4155,13 @@ _spdk_bs_delete_open_cpl(void *cb_arg, struct spdk_blob *_blob, int bserrno)
 		 */
 		blob->open_ref--;
 		spdk_bs_sequence_finish(seq, -EBUSY);
+		return;
+	}
+
+	bserrno = _spdk_bs_blob_list_remove(blob);
+	if (bserrno != 0) {
+		SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Remove blob #%" PRIu64 " from a list\n", blob->id);
+		spdk_bs_sequence_finish(seq, bserrno);
 		return;
 	}
 
@@ -3044,9 +4174,9 @@ _spdk_bs_delete_open_cpl(void *cb_arg, struct spdk_blob *_blob, int bserrno)
 	spdk_bit_array_clear(blob->bs->used_blobids, page_num);
 	blob->state = SPDK_BLOB_STATE_DIRTY;
 	blob->active.num_pages = 0;
-	_spdk_resize_blob(blob, 0);
+	_spdk_blob_resize(blob, 0);
 
-	_spdk_blob_persist(seq, blob, _spdk_bs_delete_persist_cpl, _blob);
+	_spdk_blob_persist(seq, blob, _spdk_bs_delete_persist_cpl, blob);
 }
 
 void
@@ -3054,9 +4184,27 @@ spdk_bs_delete_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
 		    spdk_blob_op_complete cb_fn, void *cb_arg)
 {
 	struct spdk_bs_cpl	cpl;
-	spdk_bs_sequence_t 	*seq;
+	spdk_bs_sequence_t	*seq;
+	struct spdk_blob_list	*snapshot_entry = NULL;
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Deleting blob %lu\n", blobid);
+
+	assert(spdk_get_thread() == bs->md_thread);
+
+	/* Check if this is a snapshot with clones */
+	TAILQ_FOREACH(snapshot_entry, &bs->snapshots, link) {
+		if (snapshot_entry->id == blobid) {
+			break;
+		}
+	}
+	if (snapshot_entry != NULL) {
+		/* If snapshot have clones, we cannot remove it */
+		if (!TAILQ_EMPTY(&snapshot_entry->clones)) {
+			SPDK_ERRLOG("Cannot remove snapshot with clones\n");
+			cb_fn(cb_arg, -EBUSY);
+			return;
+		}
+	}
 
 	cpl.type = SPDK_BS_CPL_TYPE_BLOB_BASIC;
 	cpl.u.blob_basic.cb_fn = cb_fn;
@@ -3078,7 +4226,7 @@ spdk_bs_delete_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
 static void
 _spdk_bs_open_blob_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_data *blob = cb_arg;
+	struct spdk_blob *blob = cb_arg;
 
 	/* If the blob have crc error, we just return NULL. */
 	if (blob == NULL) {
@@ -3097,12 +4245,13 @@ _spdk_bs_open_blob_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 void spdk_bs_open_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
 		       spdk_blob_op_with_handle_complete cb_fn, void *cb_arg)
 {
-	struct spdk_blob_data		*blob;
+	struct spdk_blob		*blob;
 	struct spdk_bs_cpl		cpl;
 	spdk_bs_sequence_t		*seq;
 	uint32_t			page_num;
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Opening blob %lu\n", blobid);
+	assert(spdk_get_thread() == bs->md_thread);
 
 	page_num = _spdk_bs_blobid_to_page(blobid);
 	if (spdk_bit_array_get(bs->used_blobids, page_num) == false) {
@@ -3114,7 +4263,7 @@ void spdk_bs_open_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
 	blob = _spdk_blob_lookup(bs, blobid);
 	if (blob) {
 		blob->open_ref++;
-		cb_fn(cb_arg, __data_to_blob(blob), 0);
+		cb_fn(cb_arg, blob, 0);
 		return;
 	}
 
@@ -3127,7 +4276,7 @@ void spdk_bs_open_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
 	cpl.type = SPDK_BS_CPL_TYPE_BLOB_HANDLE;
 	cpl.u.blob_handle.cb_fn = cb_fn;
 	cpl.u.blob_handle.cb_arg = cb_arg;
-	cpl.u.blob_handle.blob = __data_to_blob(blob);
+	cpl.u.blob_handle.blob = blob;
 
 	seq = spdk_bs_sequence_start(bs->md_channel, &cpl);
 	if (!seq) {
@@ -3141,15 +4290,14 @@ void spdk_bs_open_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
 /* END spdk_bs_open_blob */
 
 /* START spdk_blob_set_read_only */
-void spdk_blob_set_read_only(struct spdk_blob *b)
+int spdk_blob_set_read_only(struct spdk_blob *blob)
 {
-	struct spdk_blob_data *blob = __blob_to_data(b);
-
-	assert(spdk_get_thread() == blob->bs->md_thread);
+	_spdk_blob_verify_md_op(blob);
 
 	blob->data_ro_flags |= SPDK_BLOB_READ_ONLY;
 
 	blob->state = SPDK_BLOB_STATE_DIRTY;
+	return 0;
 }
 /* END spdk_blob_set_read_only */
 
@@ -3158,7 +4306,7 @@ void spdk_blob_set_read_only(struct spdk_blob *b)
 static void
 _spdk_blob_sync_md_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_data *blob = __blob_to_data(cb_arg);
+	struct spdk_blob *blob = cb_arg;
 
 	if (bserrno == 0 && (blob->data_ro_flags & SPDK_BLOB_READ_ONLY)) {
 		blob->data_ro = true;
@@ -3169,7 +4317,7 @@ _spdk_blob_sync_md_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 }
 
 static void
-_spdk_blob_sync_md(struct spdk_blob_data *blob, spdk_blob_op_complete cb_fn, void *cb_arg)
+_spdk_blob_sync_md(struct spdk_blob *blob, spdk_blob_op_complete cb_fn, void *cb_arg)
 {
 	struct spdk_bs_cpl	cpl;
 	spdk_bs_sequence_t	*seq;
@@ -3188,25 +4336,14 @@ _spdk_blob_sync_md(struct spdk_blob_data *blob, spdk_blob_op_complete cb_fn, voi
 }
 
 void
-spdk_blob_sync_md(struct spdk_blob *_blob, spdk_blob_op_complete cb_fn, void *cb_arg)
+spdk_blob_sync_md(struct spdk_blob *blob, spdk_blob_op_complete cb_fn, void *cb_arg)
 {
-	struct spdk_blob_data	*blob = __blob_to_data(_blob);
-
-	assert(blob != NULL);
-	assert(spdk_get_thread() == blob->bs->md_thread);
+	_spdk_blob_verify_md_op(blob);
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Syncing blob %lu\n", blob->id);
 
-	assert(blob->state != SPDK_BLOB_STATE_LOADING &&
-	       blob->state != SPDK_BLOB_STATE_SYNCING);
-
 	if (blob->md_ro) {
 		assert(blob->state == SPDK_BLOB_STATE_CLEAN);
-		cb_fn(cb_arg, 0);
-		return;
-	}
-
-	if (blob->state == SPDK_BLOB_STATE_CLEAN) {
 		cb_fn(cb_arg, 0);
 		return;
 	}
@@ -3218,7 +4355,7 @@ spdk_blob_sync_md(struct spdk_blob *_blob, spdk_blob_op_complete cb_fn, void *cb
 
 struct spdk_blob_insert_cluster_ctx {
 	struct spdk_thread	*thread;
-	struct spdk_blob_data	*blob;
+	struct spdk_blob	*blob;
 	uint32_t		cluster_num;	/* cluster index in blob */
 	uint32_t		cluster;	/* cluster on disk */
 	int			rc;
@@ -3260,7 +4397,7 @@ _spdk_blob_insert_cluster_msg(void *arg)
 }
 
 void
-_spdk_blob_insert_cluster_on_md_thread(struct spdk_blob_data *blob, uint32_t cluster_num,
+_spdk_blob_insert_cluster_on_md_thread(struct spdk_blob *blob, uint32_t cluster_num,
 				       uint64_t cluster, spdk_blob_op_complete cb_fn, void *cb_arg)
 {
 	struct spdk_blob_insert_cluster_ctx *ctx;
@@ -3286,7 +4423,7 @@ _spdk_blob_insert_cluster_on_md_thread(struct spdk_blob_data *blob, uint32_t clu
 static void
 _spdk_blob_close_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
-	struct spdk_blob_data *blob = cb_arg;
+	struct spdk_blob *blob = cb_arg;
 
 	if (bserrno == 0) {
 		blob->open_ref--;
@@ -3307,21 +4444,14 @@ _spdk_blob_close_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 	spdk_bs_sequence_finish(seq, bserrno);
 }
 
-void spdk_blob_close(struct spdk_blob *b, spdk_blob_op_complete cb_fn, void *cb_arg)
+void spdk_blob_close(struct spdk_blob *blob, spdk_blob_op_complete cb_fn, void *cb_arg)
 {
 	struct spdk_bs_cpl	cpl;
-	struct spdk_blob_data	*blob;
 	spdk_bs_sequence_t	*seq;
 
-	assert(b != NULL);
-	blob = __blob_to_data(b);
-	assert(blob != NULL);
-	assert(spdk_get_thread() == blob->bs->md_thread);
+	_spdk_blob_verify_md_op(blob);
 
 	SPDK_DEBUGLOG(SPDK_LOG_BLOB, "Closing blob %lu\n", blob->id);
-
-	assert(blob->state != SPDK_BLOB_STATE_LOADING &&
-	       blob->state != SPDK_BLOB_STATE_SYNCING);
 
 	if (blob->open_ref == 0) {
 		cb_fn(cb_arg, -EBADF);
@@ -3335,11 +4465,6 @@ void spdk_blob_close(struct spdk_blob *b, spdk_blob_op_complete cb_fn, void *cb_
 	seq = spdk_bs_sequence_start(blob->bs->md_channel, &cpl);
 	if (!seq) {
 		cb_fn(cb_arg, -ENOMEM);
-		return;
-	}
-
-	if (blob->state == SPDK_BLOB_STATE_CLEAN) {
-		_spdk_blob_close_cpl(seq, blob, 0);
 		return;
 	}
 
@@ -3359,48 +4484,88 @@ void spdk_bs_free_io_channel(struct spdk_io_channel *channel)
 	spdk_put_io_channel(channel);
 }
 
-void spdk_bs_io_unmap_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
-			   uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg)
+void spdk_blob_io_unmap(struct spdk_blob *blob, struct spdk_io_channel *channel,
+			uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg)
 {
 	_spdk_blob_request_submit_op(blob, channel, NULL, offset, length, cb_fn, cb_arg,
 				     SPDK_BLOB_UNMAP);
 }
 
-void spdk_bs_io_write_zeroes_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
-				  uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg)
+void spdk_blob_io_write_zeroes(struct spdk_blob *blob, struct spdk_io_channel *channel,
+			       uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg)
 {
 	_spdk_blob_request_submit_op(blob, channel, NULL, offset, length, cb_fn, cb_arg,
 				     SPDK_BLOB_WRITE_ZEROES);
+}
+
+void spdk_blob_io_write(struct spdk_blob *blob, struct spdk_io_channel *channel,
+			void *payload, uint64_t offset, uint64_t length,
+			spdk_blob_op_complete cb_fn, void *cb_arg)
+{
+	_spdk_blob_request_submit_op(blob, channel, payload, offset, length, cb_fn, cb_arg,
+				     SPDK_BLOB_WRITE);
+}
+
+void spdk_blob_io_read(struct spdk_blob *blob, struct spdk_io_channel *channel,
+		       void *payload, uint64_t offset, uint64_t length,
+		       spdk_blob_op_complete cb_fn, void *cb_arg)
+{
+	_spdk_blob_request_submit_op(blob, channel, payload, offset, length, cb_fn, cb_arg,
+				     SPDK_BLOB_READ);
+}
+
+void spdk_blob_io_writev(struct spdk_blob *blob, struct spdk_io_channel *channel,
+			 struct iovec *iov, int iovcnt, uint64_t offset, uint64_t length,
+			 spdk_blob_op_complete cb_fn, void *cb_arg)
+{
+	_spdk_blob_request_submit_rw_iov(blob, channel, iov, iovcnt, offset, length, cb_fn, cb_arg, false);
+}
+
+void spdk_blob_io_readv(struct spdk_blob *blob, struct spdk_io_channel *channel,
+			struct iovec *iov, int iovcnt, uint64_t offset, uint64_t length,
+			spdk_blob_op_complete cb_fn, void *cb_arg)
+{
+	_spdk_blob_request_submit_rw_iov(blob, channel, iov, iovcnt, offset, length, cb_fn, cb_arg, true);
+}
+
+void spdk_bs_io_unmap_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
+			   uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg)
+{
+	spdk_blob_io_unmap(blob, channel, offset, length, cb_fn, cb_arg);
+}
+
+void spdk_bs_io_write_zeroes_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
+				  uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg)
+{
+	spdk_blob_io_write_zeroes(blob, channel, offset, length, cb_fn, cb_arg);
 }
 
 void spdk_bs_io_write_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
 			   void *payload, uint64_t offset, uint64_t length,
 			   spdk_blob_op_complete cb_fn, void *cb_arg)
 {
-	_spdk_blob_request_submit_op(blob, channel, payload, offset, length, cb_fn, cb_arg,
-				     SPDK_BLOB_WRITE);
+	spdk_blob_io_write(blob, channel, payload, offset, length, cb_fn, cb_arg);
 }
 
 void spdk_bs_io_read_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
 			  void *payload, uint64_t offset, uint64_t length,
 			  spdk_blob_op_complete cb_fn, void *cb_arg)
 {
-	_spdk_blob_request_submit_op(blob, channel, payload, offset, length, cb_fn, cb_arg,
-				     SPDK_BLOB_READ);
+	spdk_blob_io_read(blob, channel, payload, offset, length, cb_fn, cb_arg);
 }
 
 void spdk_bs_io_writev_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
 			    struct iovec *iov, int iovcnt, uint64_t offset, uint64_t length,
 			    spdk_blob_op_complete cb_fn, void *cb_arg)
 {
-	_spdk_blob_request_submit_rw_iov(blob, channel, iov, iovcnt, offset, length, cb_fn, cb_arg, false);
+	spdk_blob_io_writev(blob, channel, iov, iovcnt, offset, length, cb_fn, cb_arg);
 }
 
 void spdk_bs_io_readv_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
 			   struct iovec *iov, int iovcnt, uint64_t offset, uint64_t length,
 			   spdk_blob_op_complete cb_fn, void *cb_arg)
 {
-	_spdk_blob_request_submit_rw_iov(blob, channel, iov, iovcnt, offset, length, cb_fn, cb_arg, true);
+	spdk_blob_io_readv(blob, channel, iov, iovcnt, offset, length, cb_fn, cb_arg);
 }
 
 struct spdk_bs_iter_ctx {
@@ -3466,14 +4631,11 @@ _spdk_bs_iter_close_cpl(void *cb_arg, int bserrno)
 }
 
 void
-spdk_bs_iter_next(struct spdk_blob_store *bs, struct spdk_blob *b,
+spdk_bs_iter_next(struct spdk_blob_store *bs, struct spdk_blob *blob,
 		  spdk_blob_op_with_handle_complete cb_fn, void *cb_arg)
 {
 	struct spdk_bs_iter_ctx *ctx;
-	struct spdk_blob_data	*blob;
 
-	assert(b != NULL);
-	blob = __blob_to_data(b);
 	assert(blob != NULL);
 
 	ctx = calloc(1, sizeof(*ctx));
@@ -3488,26 +4650,30 @@ spdk_bs_iter_next(struct spdk_blob_store *bs, struct spdk_blob *b,
 	ctx->cb_arg = cb_arg;
 
 	/* Close the existing blob */
-	spdk_blob_close(b, _spdk_bs_iter_close_cpl, ctx);
+	spdk_blob_close(blob, _spdk_bs_iter_close_cpl, ctx);
 }
 
-int
-spdk_blob_set_xattr(struct spdk_blob *_blob, const char *name, const void *value,
-		    uint16_t value_len)
+static int
+_spdk_blob_set_xattr(struct spdk_blob *blob, const char *name, const void *value,
+		     uint16_t value_len, bool internal)
 {
-	struct spdk_blob_data	*blob = __blob_to_data(_blob);
-	struct spdk_xattr 	*xattr;
+	struct spdk_xattr_tailq *xattrs;
+	struct spdk_xattr	*xattr;
 
-	assert(blob != NULL);
-
-	assert(blob->state != SPDK_BLOB_STATE_LOADING &&
-	       blob->state != SPDK_BLOB_STATE_SYNCING);
+	_spdk_blob_verify_md_op(blob);
 
 	if (blob->md_ro) {
 		return -EPERM;
 	}
 
-	TAILQ_FOREACH(xattr, &blob->xattrs, link) {
+	if (internal) {
+		xattrs = &blob->xattrs_internal;
+		blob->invalid_flags |= SPDK_BLOB_INTERNAL_XATTR;
+	} else {
+		xattrs = &blob->xattrs;
+	}
+
+	TAILQ_FOREACH(xattr, xattrs, link) {
 		if (!strcmp(name, xattr->name)) {
 			free(xattr->value);
 			xattr->value_len = value_len;
@@ -3528,7 +4694,7 @@ spdk_blob_set_xattr(struct spdk_blob *_blob, const char *name, const void *value
 	xattr->value_len = value_len;
 	xattr->value = malloc(value_len);
 	memcpy(xattr->value, value, value_len);
-	TAILQ_INSERT_TAIL(&blob->xattrs, xattr, link);
+	TAILQ_INSERT_TAIL(xattrs, xattr, link);
 
 	blob->state = SPDK_BLOB_STATE_DIRTY;
 
@@ -3536,27 +4702,35 @@ spdk_blob_set_xattr(struct spdk_blob *_blob, const char *name, const void *value
 }
 
 int
-spdk_blob_remove_xattr(struct spdk_blob *_blob, const char *name)
+spdk_blob_set_xattr(struct spdk_blob *blob, const char *name, const void *value,
+		    uint16_t value_len)
 {
-	struct spdk_blob_data	*blob = __blob_to_data(_blob);
+	return _spdk_blob_set_xattr(blob, name, value, value_len, false);
+}
+
+static int
+_spdk_blob_remove_xattr(struct spdk_blob *blob, const char *name, bool internal)
+{
+	struct spdk_xattr_tailq *xattrs;
 	struct spdk_xattr	*xattr;
 
-	assert(blob != NULL);
-
-	assert(blob->state != SPDK_BLOB_STATE_LOADING &&
-	       blob->state != SPDK_BLOB_STATE_SYNCING);
+	_spdk_blob_verify_md_op(blob);
 
 	if (blob->md_ro) {
 		return -EPERM;
 	}
+	xattrs = internal ? &blob->xattrs_internal : &blob->xattrs;
 
-	TAILQ_FOREACH(xattr, &blob->xattrs, link) {
+	TAILQ_FOREACH(xattr, xattrs, link) {
 		if (!strcmp(name, xattr->name)) {
-			TAILQ_REMOVE(&blob->xattrs, xattr, link);
+			TAILQ_REMOVE(xattrs, xattr, link);
 			free(xattr->value);
 			free(xattr->name);
 			free(xattr);
 
+			if (internal && TAILQ_EMPTY(&blob->xattrs_internal)) {
+				blob->invalid_flags &= ~SPDK_BLOB_INTERNAL_XATTR;
+			}
 			blob->state = SPDK_BLOB_STATE_DIRTY;
 
 			return 0;
@@ -3567,21 +4741,37 @@ spdk_blob_remove_xattr(struct spdk_blob *_blob, const char *name)
 }
 
 int
-spdk_blob_get_xattr_value(struct spdk_blob *_blob, const char *name,
-			  const void **value, size_t *value_len)
+spdk_blob_remove_xattr(struct spdk_blob *blob, const char *name)
 {
-	struct spdk_blob_data	*blob = __blob_to_data(_blob);
-	struct spdk_xattr	*xattr;
+	return _spdk_blob_remove_xattr(blob, name, false);
+}
 
-	TAILQ_FOREACH(xattr, &blob->xattrs, link) {
+static int
+_spdk_blob_get_xattr_value(struct spdk_blob *blob, const char *name,
+			   const void **value, size_t *value_len, bool internal)
+{
+	struct spdk_xattr	*xattr;
+	struct spdk_xattr_tailq *xattrs;
+
+	xattrs = internal ? &blob->xattrs_internal : &blob->xattrs;
+
+	TAILQ_FOREACH(xattr, xattrs, link) {
 		if (!strcmp(name, xattr->name)) {
 			*value = xattr->value;
 			*value_len = xattr->value_len;
 			return 0;
 		}
 	}
-
 	return -ENOENT;
+}
+
+int
+spdk_blob_get_xattr_value(struct spdk_blob *blob, const char *name,
+			  const void **value, size_t *value_len)
+{
+	_spdk_blob_verify_md_op(blob);
+
+	return _spdk_blob_get_xattr_value(blob, name, value, value_len, false);
 }
 
 struct spdk_xattr_names {
@@ -3589,14 +4779,13 @@ struct spdk_xattr_names {
 	const char	*names[0];
 };
 
-int
-spdk_blob_get_xattr_names(struct spdk_blob *_blob, struct spdk_xattr_names **names)
+static int
+_spdk_blob_get_xattr_names(struct spdk_xattr_tailq *xattrs, struct spdk_xattr_names **names)
 {
-	struct spdk_blob_data	*blob = __blob_to_data(_blob);
 	struct spdk_xattr	*xattr;
 	int			count = 0;
 
-	TAILQ_FOREACH(xattr, &blob->xattrs, link) {
+	TAILQ_FOREACH(xattr, xattrs, link) {
 		count++;
 	}
 
@@ -3605,11 +4794,19 @@ spdk_blob_get_xattr_names(struct spdk_blob *_blob, struct spdk_xattr_names **nam
 		return -ENOMEM;
 	}
 
-	TAILQ_FOREACH(xattr, &blob->xattrs, link) {
+	TAILQ_FOREACH(xattr, xattrs, link) {
 		(*names)->names[(*names)->count++] = xattr->name;
 	}
 
 	return 0;
+}
+
+int
+spdk_blob_get_xattr_names(struct spdk_blob *blob, struct spdk_xattr_names **names)
+{
+	_spdk_blob_verify_md_op(blob);
+
+	return _spdk_blob_get_xattr_names(&blob->xattrs, names);
 }
 
 uint32_t
@@ -3646,6 +4843,101 @@ void
 spdk_bs_set_bstype(struct spdk_blob_store *bs, struct spdk_bs_type bstype)
 {
 	memcpy(&bs->bstype, &bstype, sizeof(bstype));
+}
+
+bool
+spdk_blob_is_read_only(struct spdk_blob *blob)
+{
+	assert(blob != NULL);
+	return (blob->data_ro || blob->md_ro);
+}
+
+bool
+spdk_blob_is_snapshot(struct spdk_blob *blob)
+{
+	struct spdk_blob_list *snapshot_entry;
+
+	assert(blob != NULL);
+
+	TAILQ_FOREACH(snapshot_entry, &blob->bs->snapshots, link) {
+		if (snapshot_entry->id == blob->id) {
+			break;
+		}
+	}
+
+	if (snapshot_entry == NULL) {
+		return false;
+	}
+
+	return true;
+}
+
+bool
+spdk_blob_is_clone(struct spdk_blob *blob)
+{
+	assert(blob != NULL);
+
+	if (blob->parent_id != SPDK_BLOBID_INVALID) {
+		assert(spdk_blob_is_thin_provisioned(blob));
+		return true;
+	}
+
+	return false;
+}
+
+bool
+spdk_blob_is_thin_provisioned(struct spdk_blob *blob)
+{
+	assert(blob != NULL);
+	return !!(blob->invalid_flags & SPDK_BLOB_THIN_PROV);
+}
+
+spdk_blob_id
+spdk_blob_get_parent_snapshot(struct spdk_blob_store *bs, spdk_blob_id blob_id)
+{
+	struct spdk_blob_list *snapshot_entry = NULL;
+	struct spdk_blob_list *clone_entry = NULL;
+
+	TAILQ_FOREACH(snapshot_entry, &bs->snapshots, link) {
+		TAILQ_FOREACH(clone_entry, &snapshot_entry->clones, link) {
+			if (clone_entry->id == blob_id) {
+				return snapshot_entry->id;
+			}
+		}
+	}
+
+	return SPDK_BLOBID_INVALID;
+}
+
+int
+spdk_blob_get_clones(struct spdk_blob_store *bs, spdk_blob_id blobid, spdk_blob_id *ids,
+		     size_t *count)
+{
+	struct spdk_blob_list *snapshot_entry, *clone_entry;
+	size_t n;
+
+	TAILQ_FOREACH(snapshot_entry, &bs->snapshots, link) {
+		if (snapshot_entry->id == blobid) {
+			break;
+		}
+	}
+	if (snapshot_entry == NULL) {
+		*count = 0;
+		return 0;
+	}
+
+	if (ids == NULL || *count < snapshot_entry->clone_count) {
+		*count = snapshot_entry->clone_count;
+		return -ENOMEM;
+	}
+	*count = snapshot_entry->clone_count;
+
+	n = 0;
+	TAILQ_FOREACH(clone_entry, &snapshot_entry->clones, link) {
+		ids[n++] = clone_entry->id;
+	}
+
+	return 0;
 }
 
 SPDK_LOG_REGISTER_COMPONENT("blob", SPDK_LOG_BLOB)

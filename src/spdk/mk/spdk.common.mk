@@ -48,6 +48,7 @@ ifneq ($(prefix),)
 CONFIG_PREFIX=$(prefix)
 endif
 
+bindir?=$(CONFIG_PREFIX)/bin
 libdir?=$(CONFIG_PREFIX)/lib
 includedir?=$(CONFIG_PREFIX)/include
 
@@ -73,7 +74,7 @@ ifneq ($(filter powerpc%,$(TARGET_MACHINE)),)
 COMMON_CFLAGS += -mcpu=native
 endif
 ifeq ($(TARGET_MACHINE),x86_64)
-COMMON_CFLAGS += -march=core2
+COMMON_CFLAGS += -march=native
 endif
 
 COMMON_CFLAGS += -include $(SPDK_ROOT_DIR)/config.h
@@ -113,10 +114,15 @@ LIBS += -L/usr/local/lib
 COMMON_CFLAGS += -I/usr/local/include
 endif
 
-# Attach only if NVML lib specified with configure
-ifneq ($(CONFIG_NVML_DIR),)
-LIBS += -L$(CONFIG_NVML_DIR)/src/nondebug
-COMMON_CFLAGS += -I$(CONFIG_NVML_DIR)/src/include
+# Attach only if PMDK lib specified with configure
+ifneq ($(CONFIG_PMDK_DIR),)
+LIBS += -L$(CONFIG_PMDK_DIR)/src/nondebug
+COMMON_CFLAGS += -I$(CONFIG_PMDK_DIR)/src/include
+endif
+
+ifneq ($(CONFIG_VPP_DIR),)
+LIBS += -L$(CONFIG_VPP_DIR)/lib64
+COMMON_CFLAGS += -I$(CONFIG_VPP_DIR)/include
 endif
 
 ifeq ($(CONFIG_DEBUG), y)
@@ -205,6 +211,12 @@ INSTALL_LIB=\
 	$(Q)echo "  INSTALL $(DESTDIR)$(libdir)/$(notdir $(LIB))"; \
 	install -d -m 755 "$(DESTDIR)$(libdir)"; \
 	install -m 644 "$(LIB)" "$(DESTDIR)$(libdir)/"
+
+# Install an app binary
+INSTALL_APP=\
+	$(Q)echo "  INSTALL $(DESTDIR)$(bindir)/$(APP)"; \
+	install -d -m 755 "$(DESTDIR)$(bindir)"; \
+	install -m 755 "$(APP)" "$(DESTDIR)$(bindir)/"
 
 # Install a header
 INSTALL_HEADER=\
