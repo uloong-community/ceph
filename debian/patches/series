@@ -4,4 +4,4 @@ boost-py37-compat.patch
 more-py3-compat.patch
 32bit-avoid-overloading.patch
 32bit-avoid-size_t.patch
-pybind-auto-encode-decode-cstr.patch
+fix-py3-encoding-fsid.patch
