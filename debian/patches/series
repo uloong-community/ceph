@@ -5,3 +5,6 @@ py37-compat.patch
 boost-py37-compat.patch
 collections.abc-compat.patch
 more-py3-compat.patch
+bug1832105.patch
+mgr-crash-fix-python3-invalid-syntax-problems.patch
+mgr-python-3-compat-fixes.patch
