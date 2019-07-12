@@ -11,6 +11,10 @@
  * Foundation.  See file COPYING.
  */
 
+// Courtesy of http://stackoverflow.com/questions/1418015/how-to-get-python-exception-text
+#include <boost/python.hpp>
+#include <boost/algorithm/string/predicate.hpp>
+
 #include "BaseMgrModule.h"
 #include "BaseMgrStandbyModule.h"
 #include "PyOSDMap.h"
@@ -28,9 +32,6 @@
 // definition for non-const static member
 std::string PyModule::config_prefix = "mgr/";
 
-// Courtesy of http://stackoverflow.com/questions/1418015/how-to-get-python-exception-text
-#include <boost/python.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 #include "include/assert.h"  // boost clobbers this
 // decode a Python exception into a string
 std::string handle_pyerror()
