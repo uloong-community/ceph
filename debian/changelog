@@ -1,3 +1,13 @@
+ceph (13.2.6-0ubuntu0.19.04.2) disco; urgency=medium
+
+  * d/p/bug1832105.patch: Cherry pick fix to avoid cython interpreter
+    check raising import error when loading ceph mgr modules
+    (LP: #1832105).
+  * d/p/mgr-*.patch: Misc fixes to resolve Python 3 syntax issues
+    (LP: #1835354).
+
+ -- James Page <james.page@ubuntu.com>  Fri, 12 Jul 2019 12:03:05 +0100
+
 ceph (13.2.6-0ubuntu0.19.04.1) disco; urgency=medium
 
   * New upstream release (LP: #1831732).
