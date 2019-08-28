@@ -8,3 +8,4 @@ more-py3-compat.patch
 bug1832105.patch
 mgr-crash-fix-python3-invalid-syntax-problems.patch
 mgr-python-3-compat-fixes.patch
+CVE-2019-10222.patch
