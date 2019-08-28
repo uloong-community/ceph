@@ -1,3 +1,12 @@
+ceph (12.2.12-0ubuntu0.18.04.2) bionic-security; urgency=medium
+
+  * SECURITY UPDATE: RADOS gateway remote denial of service
+    - d/p/CVE-2019-10222.patch: rgw: asio: check the remote endpoint
+      before processing requests.
+    - CVE-2019-10222
+
+ -- Steve Beattie <sbeattie@ubuntu.com>  Tue, 27 Aug 2019 23:12:03 -0700
+
 ceph (12.2.12-0ubuntu0.18.04.1) bionic; urgency=medium
 
   * d/copyright: Exclude cruft from upstream tarballs.
