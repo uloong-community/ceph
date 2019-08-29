@@ -4,3 +4,11 @@ boost-py37-compat.patch
 more-py3-compat.patch
 32bit-avoid-overloading.patch
 32bit-avoid-size_t.patch
+# Ubuntu: civetweb max connections
+civetweb-755-1.8-somaxconn-configurable_conf.patch
+civetweb-755-1.8-somaxconn-configurable.patch
+civetweb-755-1.8-somaxconn-configurable_test.patch
+# Ubuntu: lv wait
+ceph-volume-wait-for-lvs.patch
+# Ubuntu: security
+CVE-2019-10222.patch
