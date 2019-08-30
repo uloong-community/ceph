@@ -132,7 +132,7 @@ override_dh_installinit:
 	# Enable systemd targets only
 	dh_systemd_enable -Xceph-mon.service -Xceph-osd.service -X ceph-mds.service
 	# Start systemd targets only
-	dh_systemd_start --no-restart-on-upgrade -Xceph-mon.service -Xceph-osd.service -X ceph-mds.service
+	dh_systemd_start --no-stop-on-upgrade --no-restart-after-upgrade
 
 override_dh_systemd_enable:
 	# systemd enable done as part of dh_installinit
