@@ -8,4 +8,11 @@ more-py3-compat.patch
 bug1832105.patch
 mgr-crash-fix-python3-invalid-syntax-problems.patch
 mgr-python-3-compat-fixes.patch
+# Ubuntu: lv wait
+ceph-volume-wait-for-lvs.patch
+# Ubuntu: civetweb max connections
+civetweb-755-1.8-somaxconn-configurable_conf.patch
+civetweb-755-1.8-somaxconn-configurable.patch
+civetweb-755-1.8-somaxconn-configurable_test.patch
+# Ubuntu: security
 CVE-2019-10222.patch
