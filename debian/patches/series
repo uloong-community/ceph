@@ -12,3 +12,5 @@ civetweb-755-1.8-somaxconn-configurable_test.patch
 ceph-volume-wait-for-lvs.patch
 # Ubuntu: security
 CVE-2019-10222.patch
+# Upstream: py3
+issue40781.patch
