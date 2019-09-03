@@ -49,10 +49,9 @@ else
   extraopts += -DWITH_BOOST_CONTEXT=ON
 endif
 
-ifeq ($(DEB_HOST_ARCH), i386)
-  # Disable SPDK under 32 bit x86 as it fails to build
-  extraopts += -DWITH_SPDK=OFF
-endif
+# Disable SPDK as it generates a build which is no compatible
+# with older CPU's which are still supported by Ubuntu.
+extraopts += -DWITH_SPDK=OFF
 
 MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
 
