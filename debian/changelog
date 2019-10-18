@@ -1,3 +1,9 @@
+ceph (14.2.2-0ubuntu4) focal; urgency=medium
+
+  * No-change rebuild to build with python3.8.
+
+ -- Matthias Klose <doko@ubuntu.com>  Fri, 18 Oct 2019 18:38:16 +0000
+
 ceph (14.2.2-0ubuntu3) eoan; urgency=medium
 
   * d/rules: Disable SPDK support as this generates a build which
