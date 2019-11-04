@@ -1,3 +1,13 @@
+ceph (14.2.4-0ubuntu1) focal; urgency=medium
+
+  * New upstream release (LP: #1850901):
+    - d/p/more-py3-compat.patch,ceph-volume-wait-for-lvs.patch,
+      ceph-volume-wait-for-lvs.patch: Drop, included upstream.
+    - d/p/bluefs-use-uint64_t-for-len.patch: Cherry pick fix to resolve
+      FTBFS on 32 bit architectures.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 04 Nov 2019 14:10:20 +0000
+
 ceph (14.2.2-0ubuntu4) focal; urgency=medium
 
   * No-change rebuild to build with python3.8.
