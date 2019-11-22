@@ -1,3 +1,21 @@
+ceph (14.2.4-0ubuntu0.19.10.1) eoan; urgency=medium
+
+  [ Dariusz Gadomski ]
+  * d/p/issue37490.patch: Cherry pick fix to optimize LVM queries in
+    ceph-volume, resolving performance issues in systems under heavy load
+    or with large numbers of disks (LP: #1850754).
+
+  [ James Page ]
+  * New upstream release (LP: #1850901):
+    - d/p/CVE-2019-10222.patch,ceph-volume-wait-for-lvs.patch,
+      more-py3-compat.patch: Drop, included upstream.
+    - d/p/bluefs-use-uint64_t-for-len.patch: Cherry pick fix to resolve
+      FTBFS on 32 bit architectures.
+  * d/p/issue40114.patch: Cherry pick endian fixes to resolve issues
+    using Ceph on big-endian architectures such as s390x (LP: #1851290).
+
+ -- James Page <james.page@ubuntu.com>  Fri, 22 Nov 2019 09:59:04 +0000
+
 ceph (14.2.2-0ubuntu3) eoan; urgency=medium
 
   * d/rules: Disable SPDK support as this generates a build which
