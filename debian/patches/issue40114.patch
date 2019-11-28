@@ -1,0 +1,1657 @@
+Description: nautilus: backport endian fixes
+ Misc fixes to resolve issues with Ceph on big-endian systems
+ .
+ These fixes have landed into the upstream nautilus branch
+ and can be dropped with the next upstream release.
+
+Bug: http://tracker.ceph.com/issues/40114
+Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/1851290
+Origin: upstream, https://github.com/ceph/ceph/commit/bd8a493e6672c0600d352592a4a07e905052a8c0
+
+--- a/src/msg/msg_types.h
++++ b/src/msg/msg_types.h
+@@ -154,8 +154,8 @@ namespace std {
+ 
+ // define a wire format for sockaddr that matches Linux's.
+ struct ceph_sockaddr_storage {
+-  __le16 ss_family;
+-  __u8 __ss_padding[128 - sizeof(__le16)];
++  ceph_le16 ss_family;
++  __u8 __ss_padding[128 - sizeof(ceph_le16)];
+ 
+   void encode(bufferlist& bl) const {
+     struct ceph_sockaddr_storage ss = *this;
+@@ -488,16 +488,16 @@ struct entity_addr_t {
+     }
+     encode(nonce, bl);
+     __u32 elen = get_sockaddr_len();
++#if (__FreeBSD__) || defined(__APPLE__)
++      elen -= sizeof(u.sa.sa_len);
++#endif
+     encode(elen, bl);
+     if (elen) {
+-#if (__FreeBSD__) || defined(__APPLE__)
+-      __le16 ss_family = u.sa.sa_family;
++      uint16_t ss_family = u.sa.sa_family;
++
+       encode(ss_family, bl);
+-      bl.append(u.sa.sa_data,
+-		elen - sizeof(u.sa.sa_len) - sizeof(u.sa.sa_family));
+-#else
+-      bl.append((char*)get_sockaddr(), elen);
+-#endif
++      elen -= sizeof(u.sa.sa_family);
++      bl.append(u.sa.sa_data, elen);
+     }
+     ENCODE_FINISH(bl);
+   }
+@@ -519,7 +519,8 @@ struct entity_addr_t {
+     if (elen) {
+ #if defined(__FreeBSD__) || defined(__APPLE__)
+       u.sa.sa_len = 0;
+-      __le16 ss_family;
++#endif
++      uint16_t ss_family;
+       if (elen < sizeof(ss_family)) {
+ 	throw buffer::malformed_input("elen smaller than family len");
+       }
+@@ -530,17 +531,6 @@ struct entity_addr_t {
+ 	throw buffer::malformed_input("elen exceeds sockaddr len");
+       }
+       bl.copy(elen, u.sa.sa_data);
+-#else
+-      if (elen < sizeof(u.sa.sa_family)) {
+-	throw buffer::malformed_input("elen smaller than family len");
+-      }
+-      bl.copy(sizeof(u.sa.sa_family), (char*)&u.sa.sa_family);
+-      if (elen > get_sockaddr_len()) {
+-	throw buffer::malformed_input("elen exceeds sockaddr len");
+-      }
+-      elen -= sizeof(u.sa.sa_family);
+-      bl.copy(elen, u.sa.sa_data);
+-#endif
+     }
+     DECODE_FINISH(bl);
+   }
+--- a/src/include/ceph_fs.h
++++ b/src/include/ceph_fs.h
+@@ -16,6 +16,27 @@
+ #include "rados.h"
+ 
+ /*
++ * The data structures defined here are shared between Linux kernel and
++ * user space.  Also, those data structures are maintained always in
++ * little-endian byte order, even on big-endian systems.  This is handled
++ * differently in kernel vs. user space.  For use as kernel headers, the
++ * little-endian fields need to use the __le16/__le32/__le64 types.  These
++ * are markers that indicate endian conversion routines must be used
++ * whenever such fields are accessed, which can be verified by checker
++ * tools like "sparse".  For use as user-space headers, the little-endian
++ * fields instead use types ceph_le16/ceph_le32/ceph_le64, which are C++
++ * classes that implement automatic endian conversion on every access.
++ * To still allow for header sharing, this file uses the __le types, but
++ * redefines those to the ceph_ types when compiled in user space.
++ */
++#ifndef __KERNEL__
++#include "byteorder.h"
++#define __le16 ceph_le16
++#define __le32 ceph_le32
++#define __le64 ceph_le64
++#endif
++
++/*
+  * subprotocol versions.  when specific messages types or high-level
+  * protocols change, bump the affected components.  we keep rev
+  * internal cluster protocols separately from the public,
+@@ -710,6 +731,7 @@ int ceph_flags_to_mode(int flags);
+ #define CEPH_CAP_PIN         1  /* no specific capabilities beyond the pin */
+ 
+ /* generic cap bits */
++/* note: these definitions are duplicated in mds/locks.c */
+ #define CEPH_CAP_GSHARED     1  /* client can reads */
+ #define CEPH_CAP_GEXCL       2  /* client can read and update */
+ #define CEPH_CAP_GCACHE      4  /* (file) client can cache reads */
+@@ -951,4 +973,10 @@ struct ceph_mds_snap_realm {
+ } __attribute__ ((packed));
+ /* followed by my snap list, then prior parent snap list */
+ 
++#ifndef __KERNEL__
++#undef __le16
++#undef __le32
++#undef __le64
++#endif
++
+ #endif
+--- a/src/include/msgr.h
++++ b/src/include/msgr.h
+@@ -7,6 +7,14 @@
+ 
+ #include "include/int_types.h"
+ 
++/* See comment in ceph_fs.h.  */
++#ifndef __KERNEL__
++#include "byteorder.h"
++#define __le16 ceph_le16
++#define __le32 ceph_le32
++#define __le64 ceph_le64
++#endif
++
+ /*
+  * Data types for message passing layer used by Ceph.
+  */
+@@ -236,5 +244,10 @@ struct ceph_msg_footer {
+ #define CEPH_MSG_FOOTER_NOCRC     (1<<1)   /* no data crc */
+ #define CEPH_MSG_FOOTER_SIGNED	  (1<<2)   /* msg was signed */
+ 
++#ifndef __KERNEL__
++#undef __le16
++#undef __le32
++#undef __le64
++#endif
+ 
+ #endif
+--- a/src/include/rados.h
++++ b/src/include/rados.h
+@@ -9,6 +9,14 @@
+ #include <string.h>
+ #include "msgr.h"
+ 
++/* See comment in ceph_fs.h.  */
++#ifndef __KERNEL__
++#include "byteorder.h"
++#define __le16 ceph_le16
++#define __le32 ceph_le32
++#define __le64 ceph_le64
++#endif
++
+ /*
+  * fs id
+  */
+@@ -663,5 +671,10 @@ struct ceph_osd_reply_head {
+ 	struct ceph_osd_op ops[0];  /* ops[], object */
+ } __attribute__ ((packed));
+ 
++#ifndef __KERNEL__
++#undef __le16
++#undef __le32
++#undef __le64
++#endif
+ 
+ #endif
+--- a/src/include/rbd_types.h
++++ b/src/include/rbd_types.h
+@@ -119,12 +119,12 @@
+ #define RBD_MIRROR_PEER_CONFIG_KEY_PREFIX "rbd/mirror/peer/"
+ 
+ struct rbd_info {
+-	__le64 max_id;
++	ceph_le64 max_id;
+ } __attribute__ ((packed));
+ 
+ struct rbd_obj_snap_ondisk {
+-	__le64 id;
+-	__le64 image_size;
++	ceph_le64 id;
++	ceph_le64 image_size;
+ } __attribute__((packed));
+ 
+ struct rbd_obj_header_ondisk {
+@@ -138,11 +138,11 @@ struct rbd_obj_header_ondisk {
+ 		__u8 comp_type;
+ 		__u8 unused;
+ 	} __attribute__((packed)) options;
+-	__le64 image_size;
+-	__le64 snap_seq;
+-	__le32 snap_count;
+-	__le32 reserved;
+-	__le64 snap_names_len;
++	ceph_le64 image_size;
++	ceph_le64 snap_seq;
++	ceph_le32 snap_count;
++	ceph_le32 reserved;
++	ceph_le64 snap_names_len;
+ 	struct rbd_obj_snap_ondisk snaps[0];
+ } __attribute__((packed));
+ 
+--- a/src/include/types.h
++++ b/src/include/types.h
+@@ -24,19 +24,9 @@
+ #include <fcntl.h>
+ #include <string.h>
+ 
+-// <macro hackery>
+-// temporarily remap __le* to ceph_le* for benefit of shared kernel/userland headers
+-#define __le16 ceph_le16
+-#define __le32 ceph_le32
+-#define __le64 ceph_le64
+ #include "ceph_fs.h"
+ #include "ceph_frag.h"
+ #include "rbd_types.h"
+-#undef __le16
+-#undef __le32
+-#undef __le64
+-// </macro hackery>
+-
+ 
+ #ifdef __cplusplus
+ #ifndef _BACKWARD_BACKWARD_WARNING_H
+--- a/src/mds/locks.c
++++ b/src/mds/locks.c
+@@ -8,9 +8,18 @@ typedef char bool;
+ #include <string.h>
+ #include <fcntl.h>
+ 
+-#include "include/ceph_fs.h"
+ #include "locks.h"
+ 
++/* Duplicated from ceph_fs.h, which we cannot include into a C file.  */
++#define CEPH_CAP_GSHARED     1  /* client can reads */
++#define CEPH_CAP_GEXCL       2  /* client can read and update */
++#define CEPH_CAP_GCACHE      4  /* (file) client can cache reads */
++#define CEPH_CAP_GRD         8  /* (file) client can read */
++#define CEPH_CAP_GWR        16  /* (file) client can write */
++#define CEPH_CAP_GBUFFER    32  /* (file) client can buffer writes */
++#define CEPH_CAP_GWREXTEND  64  /* (file) client can extend EOF */
++#define CEPH_CAP_GLAZYIO   128  /* (file) client can perform lazy io */
++
+ static const struct sm_state_t simplelock[LOCK_MAX] = {
+                       // stable     loner  rep state  r     rp   rd   wr   fwr  l    x    caps,other
+     [LOCK_SYNC]      = { 0,         false, LOCK_SYNC, ANY,  0,   ANY, 0,   0,   ANY, 0,   CEPH_CAP_GSHARED,0,0,CEPH_CAP_GSHARED },
+--- a/src/include/byteorder.h
++++ b/src/include/byteorder.h
+@@ -83,14 +83,20 @@ using ceph_le64 = ceph_le<__u64>;
+ using ceph_le32 = ceph_le<__u32>;
+ using ceph_le16 = ceph_le<__u16>;
+ 
+-inline __u64 init_le64(__u64 x) {
+-  return mswab<__u64>(x);
++inline ceph_le64 init_le64(__u64 x) {
++  ceph_le64 v;
++  v = x;
++  return v;
+ }
+-inline __u32 init_le32(__u32 x) {
+-  return mswab<__u32>(x);
++inline ceph_le32 init_le32(__u32 x) {
++  ceph_le32 v;
++  v = x;
++  return v;
+ }
+-inline __u16 init_le16(__u16 x) {
+-  return mswab<__u16>(x);
++inline ceph_le16 init_le16(__u16 x) {
++  ceph_le16 v;
++  v = x;
++  return v;
+ }
+ 
+   /*
+--- a/src/include/denc.h
++++ b/src/include/denc.h
+@@ -321,19 +321,19 @@ template<typename T, typename=void> stru
+ template<typename T>
+ struct ExtType<T, std::enable_if_t<std::is_same_v<T, int16_t> ||
+ 				   std::is_same_v<T, uint16_t>>> {
+-  using type = __le16;
++  using type = ceph_le16;
+ };
+ 
+ template<typename T>
+ struct ExtType<T, std::enable_if_t<std::is_same_v<T, int32_t> ||
+ 				   std::is_same_v<T, uint32_t>>> {
+-  using type = __le32;
++  using type = ceph_le32;
+ };
+ 
+ template<typename T>
+ struct ExtType<T, std::enable_if_t<std::is_same_v<T, int64_t> ||
+ 				   std::is_same_v<T, uint64_t>>> {
+-  using type = __le64;
++  using type = ceph_le64;
+ };
+ 
+ template<>
+@@ -548,11 +548,11 @@ denc_lba(uint64_t v, It& p) {
+   word |= (v << pos) & 0x7fffffff;
+   v >>= 31 - pos;
+   if (!v) {
+-    *(__le32*)p.get_pos_add(sizeof(uint32_t)) = word;
++    *(ceph_le32*)p.get_pos_add(sizeof(uint32_t)) = word;
+     return;
+   }
+   word |= 0x80000000;
+-  *(__le32*)p.get_pos_add(sizeof(uint32_t)) = word;
++  *(ceph_le32*)p.get_pos_add(sizeof(uint32_t)) = word;
+   uint8_t byte = v & 0x7f;
+   v >>= 7;
+   while (v) {
+@@ -567,7 +567,7 @@ denc_lba(uint64_t v, It& p) {
+ template<class It>
+ inline std::enable_if_t<is_const_iterator_v<It>>
+ denc_lba(uint64_t& v, It& p) {
+-  uint32_t word = *(__le32*)p.get_pos_add(sizeof(uint32_t));
++  uint32_t word = *(ceph_le32*)p.get_pos_add(sizeof(uint32_t));
+   int shift;
+   switch (word & 7) {
+   case 0:
+@@ -1638,7 +1638,7 @@ inline std::enable_if_t<traits::supporte
+ 			   __u8 *struct_compat,				\
+ 			   char **len_pos,				\
+ 			   uint32_t *start_oob_off) {			\
+-    *(__le32*)*len_pos = p.get_pos() - *len_pos - sizeof(uint32_t) +	\
++    *(ceph_le32*)*len_pos = p.get_pos() - *len_pos - sizeof(uint32_t) +	\
+       p.get_out_of_band_offset() - *start_oob_off;			\
+   }									\
+   /* decode */								\
+--- a/src/common/Checksummer.h
++++ b/src/common/Checksummer.h
+@@ -5,6 +5,7 @@
+ #define CEPH_OS_BLUESTORE_CHECKSUMMER
+ 
+ #include "xxHash/xxhash.h"
++#include "include/byteorder.h"
+ 
+ class Checksummer {
+ public:
+@@ -69,7 +70,7 @@ public:
+ 
+   struct crc32c {
+     typedef uint32_t init_value_t;
+-    typedef __le32 value_t;
++    typedef ceph_le32 value_t;
+ 
+     // we have no execution context/state.
+     typedef int state_t;
+@@ -78,7 +79,7 @@ public:
+     static void fini(state_t *state) {
+     }
+ 
+-    static value_t calc(
++    static init_value_t calc(
+       state_t state,
+       init_value_t init_value,
+       size_t len,
+@@ -90,7 +91,7 @@ public:
+ 
+   struct crc32c_16 {
+     typedef uint32_t init_value_t;
+-    typedef __le16 value_t;
++    typedef ceph_le16 value_t;
+ 
+     // we have no execution context/state.
+     typedef int state_t;
+@@ -99,7 +100,7 @@ public:
+     static void fini(state_t *state) {
+     }
+ 
+-    static value_t calc(
++    static init_value_t calc(
+       state_t state,
+       init_value_t init_value,
+       size_t len,
+@@ -120,7 +121,7 @@ public:
+     static void fini(state_t *state) {
+     }
+ 
+-    static value_t calc(
++    static init_value_t calc(
+       state_t state,
+       init_value_t init_value,
+       size_t len,
+@@ -132,7 +133,7 @@ public:
+ 
+   struct xxhash32 {
+     typedef uint32_t init_value_t;
+-    typedef __le32 value_t;
++    typedef ceph_le32 value_t;
+ 
+     typedef XXH32_state_t *state_t;
+     static void init(state_t *s) {
+@@ -142,7 +143,7 @@ public:
+       XXH32_freeState(*s);
+     }
+ 
+-    static value_t calc(
++    static init_value_t calc(
+       state_t state,
+       init_value_t init_value,
+       size_t len,
+@@ -161,7 +162,7 @@ public:
+ 
+   struct xxhash64 {
+     typedef uint64_t init_value_t;
+-    typedef __le64 value_t;
++    typedef ceph_le64 value_t;
+ 
+     typedef XXH64_state_t *state_t;
+     static void init(state_t *s) {
+@@ -171,7 +172,7 @@ public:
+       XXH64_freeState(*s);
+     }
+ 
+-    static value_t calc(
++    static init_value_t calc(
+       state_t state,
+       init_value_t init_value,
+       size_t len,
+@@ -250,7 +251,7 @@ public:
+     pv += offset / csum_block_size;
+     size_t pos = offset;
+     while (length > 0) {
+-      typename Alg::value_t v = Alg::calc(state, -1, csum_block_size, p);
++      typename Alg::init_value_t v = Alg::calc(state, -1, csum_block_size, p);
+       if (*pv != v) {
+ 	if (bad_csum) {
+ 	  *bad_csum = v;
+--- a/src/auth/cephx/CephxProtocol.cc
++++ b/src/auth/cephx/CephxProtocol.cc
+@@ -37,9 +37,9 @@ void cephx_calc_client_server_challenge(
+     return;
+ 
+   uint64_t k = 0;
+-  const uint64_t *p = (const uint64_t *)enc.c_str();
++  const ceph_le64 *p = (const ceph_le64 *)enc.c_str();
+   for (int pos = 0; pos + sizeof(k) <= enc.length(); pos+=sizeof(k), p++)
+-    k ^= mswab(*p);
++    k ^= *p;
+   *key = k;
+ }
+ 
+--- a/src/auth/cephx/CephxSessionHandler.cc
++++ b/src/auth/cephx/CephxSessionHandler.cc
+@@ -37,16 +37,16 @@ int CephxSessionHandler::_calc_signature
+     // - skip the leading 4 byte wrapper from encode_encrypt
+     struct {
+       __u8 v;
+-      __le64 magic;
+-      __le32 len;
+-      __le32 header_crc;
+-      __le32 front_crc;
+-      __le32 middle_crc;
+-      __le32 data_crc;
++      ceph_le64 magic;
++      ceph_le32 len;
++      ceph_le32 header_crc;
++      ceph_le32 front_crc;
++      ceph_le32 middle_crc;
++      ceph_le32 data_crc;
+     } __attribute__ ((packed)) sigblock = {
+-      1, mswab(AUTH_ENC_MAGIC), mswab<uint32_t>(4*4),
+-      mswab<uint32_t>(header.crc), mswab<uint32_t>(footer.front_crc),
+-      mswab<uint32_t>(footer.middle_crc), mswab<uint32_t>(footer.data_crc)
++      1, init_le64(AUTH_ENC_MAGIC), init_le32(4*4),
++      init_le32(header.crc), init_le32(footer.front_crc),
++      init_le32(footer.middle_crc), init_le32(footer.data_crc)
+     };
+ 
+     char exp_buf[CryptoKey::get_max_outbuf_size(sizeof(sigblock))];
+@@ -66,27 +66,27 @@ int CephxSessionHandler::_calc_signature
+       return -1;
+     }
+ 
+-    *psig = *reinterpret_cast<__le64*>(exp_buf);
++    *psig = *reinterpret_cast<ceph_le64*>(exp_buf);
+   } else {
+     // newer mimic+ signatures
+     struct {
+-      __le32 header_crc;
+-      __le32 front_crc;
+-      __le32 front_len;
+-      __le32 middle_crc;
+-      __le32 middle_len;
+-      __le32 data_crc;
+-      __le32 data_len;
+-      __le32 seq_lower_word;
++      ceph_le32 header_crc;
++      ceph_le32 front_crc;
++      ceph_le32 front_len;
++      ceph_le32 middle_crc;
++      ceph_le32 middle_len;
++      ceph_le32 data_crc;
++      ceph_le32 data_len;
++      ceph_le32 seq_lower_word;
+     } __attribute__ ((packed)) sigblock = {
+-      mswab<uint32_t>(header.crc),
+-      mswab<uint32_t>(footer.front_crc),
+-      mswab<uint32_t>(header.front_len),
+-      mswab<uint32_t>(footer.middle_crc),
+-      mswab<uint32_t>(header.middle_len),
+-      mswab<uint32_t>(footer.data_crc),
+-      mswab<uint32_t>(header.data_len),
+-      mswab<uint32_t>(header.seq)
++      init_le32(header.crc),
++      init_le32(footer.front_crc),
++      init_le32(header.front_len),
++      init_le32(footer.middle_crc),
++      init_le32(header.middle_len),
++      init_le32(footer.data_crc),
++      init_le32(header.data_len),
++      init_le32(header.seq)
+     };
+ 
+     char exp_buf[CryptoKey::get_max_outbuf_size(sizeof(sigblock))];
+@@ -107,7 +107,7 @@ int CephxSessionHandler::_calc_signature
+     }
+ 
+     struct enc {
+-      __le64 a, b, c, d;
++      ceph_le64 a, b, c, d;
+     } *penc = reinterpret_cast<enc*>(exp_buf);
+     *psig = penc->a ^ penc->b ^ penc->c ^ penc->d;
+   }
+--- a/src/mds/mdstypes.h
++++ b/src/mds/mdstypes.h
+@@ -1414,13 +1414,13 @@ WRITE_CLASS_ENCODER(snaprealm_reconnect_
+ 
+ // compat for pre-FLOCK feature
+ struct old_ceph_mds_cap_reconnect {
+-	__le64 cap_id;
+-	__le32 wanted;
+-	__le32 issued;
+-  __le64 old_size;
++	ceph_le64 cap_id;
++	ceph_le32 wanted;
++	ceph_le32 issued;
++  ceph_le64 old_size;
+   struct ceph_timespec old_mtime, old_atime;
+-	__le64 snaprealm;
+-	__le64 pathbase;        /* base ino for our path to this ino */
++	ceph_le64 snaprealm;
++	ceph_le64 pathbase;        /* base ino for our path to this ino */
+ } __attribute__ ((packed));
+ WRITE_RAW_ENCODER(old_ceph_mds_cap_reconnect)
+ 
+--- a/src/messages/MMonSubscribe.h
++++ b/src/messages/MMonSubscribe.h
+@@ -22,8 +22,8 @@
+  * compatibility with old crap
+  */
+ struct ceph_mon_subscribe_item_old {
+-	__le64 unused;
+-	__le64 have;
++	ceph_le64 unused;
++	ceph_le64 have;
+ 	__u8 onetime;
+ } __attribute__ ((packed));
+ WRITE_RAW_ENCODER(ceph_mon_subscribe_item_old)
+--- a/src/msg/async/frames_v2.h
++++ b/src/msg/async/frames_v2.h
+@@ -62,8 +62,8 @@ struct segment_t {
+ 
+   static constexpr __le16 DEFAULT_ALIGNMENT = sizeof(void *);
+ 
+-  __le32 length;
+-  __le16 alignment;
++  ceph_le32 length;
++  ceph_le16 alignment;
+ } __attribute__((packed));
+ 
+ struct SegmentIndex {
+@@ -102,7 +102,7 @@ struct preamble_block_t {
+   __u8 _reserved[2];
+ 
+   // CRC32 for this single preamble block.
+-  __le32 crc;
++  ceph_le32 crc;
+ } __attribute__((packed));
+ static_assert(sizeof(preamble_block_t) % CRYPTO_BLOCK_SIZE == 0);
+ static_assert(std::is_standard_layout<preamble_block_t>::value);
+@@ -128,7 +128,7 @@ static_assert(std::is_standard_layout<pr
+ // frame abortion facility.
+ struct epilogue_plain_block_t {
+   __u8 late_flags;
+-  std::array<__le32, MAX_NUM_SEGMENTS> crc_values;
++  std::array<ceph_le32, MAX_NUM_SEGMENTS> crc_values;
+ } __attribute__((packed));
+ static_assert(std::is_standard_layout<epilogue_plain_block_t>::value);
+ 
+--- a/src/msg/xio/XioMsg.h
++++ b/src/msg/xio/XioMsg.h
+@@ -33,7 +33,7 @@ class XioMessenger;
+ class XioMsgCnt
+ {
+ public:
+-  __le32 msg_cnt;
++  ceph_le32 msg_cnt;
+   buffer::list bl;
+ public:
+   explicit XioMsgCnt(buffer::ptr p)
+@@ -48,8 +48,8 @@ class XioMsgHdr
+ {
+ public:
+   char tag;
+-  __le32 msg_cnt;
+-  __le32 peer_type;
++  ceph_le32 msg_cnt;
++  ceph_le32 peer_type;
+   entity_addr_t addr; /* XXX hack! */
+   ceph_msg_header* hdr;
+   ceph_msg_footer* ftr;
+@@ -57,7 +57,7 @@ public:
+   buffer::list bl;
+ public:
+   XioMsgHdr(ceph_msg_header& _hdr, ceph_msg_footer& _ftr, uint64_t _features)
+-    : tag(CEPH_MSGR_TAG_MSG), msg_cnt(0), hdr(&_hdr), ftr(&_ftr),
++    : tag(CEPH_MSGR_TAG_MSG), msg_cnt(init_le32(0)), hdr(&_hdr), ftr(&_ftr),
+       features(_features)
+     { }
+ 
+--- a/src/msg/async/ProtocolV2.cc
++++ b/src/msg/async/ProtocolV2.cc
+@@ -502,8 +502,8 @@ ssize_t ProtocolV2::write_message(Messag
+   ceph_msg_header2 header2{header.seq,        header.tid,
+                            header.type,       header.priority,
+                            header.version,
+-                           0,                 header.data_off,
+-                           ack_seq,
++                           init_le32(0),      header.data_off,
++                           init_le64(ack_seq),
+                            footer.flags,      header.compat_version,
+                            header.reserved};
+ 
+@@ -1385,15 +1385,16 @@ CtPtr ProtocolV2::handle_message() {
+                          current_header.type,
+                          current_header.priority,
+                          current_header.version,
+-                         msg_frame.front_len(),
+-                         msg_frame.middle_len(),
+-                         msg_frame.data_len(),
++                         init_le32(msg_frame.front_len()),
++                         init_le32(msg_frame.middle_len()),
++                         init_le32(msg_frame.data_len()),
+                          current_header.data_off,
+                          peer_name,
+                          current_header.compat_version,
+                          current_header.reserved,
+-                         0};
+-  ceph_msg_footer footer{0, 0, 0, 0, current_header.flags};
++                         init_le32(0)};
++  ceph_msg_footer footer{init_le32(0), init_le32(0),
++	                 init_le32(0), init_le64(0), current_header.flags};
+ 
+   Message *message = decode_message(cct, 0, header, footer,
+       msg_frame.front(),
+--- a/src/os/bluestore/BlueStore.cc
++++ b/src/os/bluestore/BlueStore.cc
+@@ -639,9 +639,9 @@ struct Int64ArrayMergeOperator : public
+     ceph_assert(llen == rlen);
+     ceph_assert((rlen % 8) == 0);
+     new_value->resize(rlen);
+-    const __le64* lv = (const __le64*)ldata;
+-    const __le64* rv = (const __le64*)rdata;
+-    __le64* nv = &(__le64&)new_value->at(0);
++    const ceph_le64* lv = (const ceph_le64*)ldata;
++    const ceph_le64* rv = (const ceph_le64*)rdata;
++    ceph_le64* nv = &(ceph_le64&)new_value->at(0);
+     for (size_t i = 0; i < rlen >> 3; ++i) {
+       nv[i] = lv[i] + rv[i];
+     }
+--- a/src/os/bluestore/bluestore_types.h
++++ b/src/os/bluestore/bluestore_types.h
+@@ -756,11 +756,11 @@ public:
+     case 1:
+       return reinterpret_cast<const uint8_t*>(p)[i];
+     case 2:
+-      return reinterpret_cast<const __le16*>(p)[i];
++      return reinterpret_cast<const ceph_le16*>(p)[i];
+     case 4:
+-      return reinterpret_cast<const __le32*>(p)[i];
++      return reinterpret_cast<const ceph_le32*>(p)[i];
+     case 8:
+-      return reinterpret_cast<const __le64*>(p)[i];
++      return reinterpret_cast<const ceph_le64*>(p)[i];
+     default:
+       ceph_abort_msg("unrecognized csum word size");
+     }
+--- a/src/crimson/os/Transaction.h
++++ b/src/crimson/os/Transaction.h
+@@ -149,42 +149,42 @@ public:
+   };
+ 
+   struct Op {
+-    __le32 op;
+-    __le32 cid;
+-    __le32 oid;
+-    __le64 off;
+-    __le64 len;
+-    __le32 dest_cid;
+-    __le32 dest_oid;                  //OP_CLONE, OP_CLONERANGE
+-    __le64 dest_off;                  //OP_CLONERANGE
++    ceph_le32 op;
++    ceph_le32 cid;
++    ceph_le32 oid;
++    ceph_le64 off;
++    ceph_le64 len;
++    ceph_le32 dest_cid;
++    ceph_le32 dest_oid;               //OP_CLONE, OP_CLONERANGE
++    ceph_le64 dest_off;               //OP_CLONERANGE
+     union {
+       struct {
+-        __le32 hint_type;             //OP_COLL_HINT
++        ceph_le32 hint_type;          //OP_COLL_HINT
+       };
+       struct {
+-        __le32 alloc_hint_flags;      //OP_SETALLOCHINT
++        ceph_le32 alloc_hint_flags;   //OP_SETALLOCHINT
+       };
+     };
+-    __le64 expected_object_size;      //OP_SETALLOCHINT
+-    __le64 expected_write_size;       //OP_SETALLOCHINT
+-    __le32 split_bits;                //OP_SPLIT_COLLECTION2,OP_COLL_SET_BITS,
++    ceph_le64 expected_object_size;   //OP_SETALLOCHINT
++    ceph_le64 expected_write_size;    //OP_SETALLOCHINT
++    ceph_le32 split_bits;             //OP_SPLIT_COLLECTION2,OP_COLL_SET_BITS,
+                                       //OP_MKCOLL
+-    __le32 split_rem;                 //OP_SPLIT_COLLECTION2
++    ceph_le32 split_rem;              //OP_SPLIT_COLLECTION2
+   } __attribute__ ((packed)) ;
+ 
+   struct TransactionData {
+-    __le64 ops;
+-    __le32 largest_data_len;
+-    __le32 largest_data_off;
+-    __le32 largest_data_off_in_data_bl;
+-    __le32 fadvise_flags;
++    ceph_le64 ops;
++    ceph_le32 largest_data_len;
++    ceph_le32 largest_data_off;
++    ceph_le32 largest_data_off_in_data_bl;
++    ceph_le32 fadvise_flags;
+ 
+     TransactionData() noexcept :
+-    ops(0),
+-      largest_data_len(0),
+-      largest_data_off(0),
+-      largest_data_off_in_data_bl(0),
+-	fadvise_flags(0) { }
++    ops(init_le64(0)),
++      largest_data_len(init_le32(0)),
++      largest_data_off(init_le32(0)),
++      largest_data_off_in_data_bl(init_le32(0)),
++	fadvise_flags(init_le32(0)) { }
+ 
+       // override default move operations to reset default values
+     TransactionData(TransactionData&& other) noexcept :
+@@ -498,13 +498,13 @@ public:
+   /// operations are removed from the parameter Transaction
+   void append(Transaction& other) {
+ 
+-    data.ops += other.data.ops;
++    data.ops = data.ops + other.data.ops;
+     if (other.data.largest_data_len > data.largest_data_len) {
+       data.largest_data_len = other.data.largest_data_len;
+       data.largest_data_off = other.data.largest_data_off;
+       data.largest_data_off_in_data_bl = data_bl.length() + other.data.largest_data_off_in_data_bl;
+     }
+-    data.fadvise_flags |= other.data.fadvise_flags;
++    data.fadvise_flags = data.fadvise_flags | other.data.fadvise_flags;
+     on_applied.splice(on_applied.end(), other.on_applied);
+     on_commit.splice(on_commit.end(), other.on_commit);
+     on_applied_sync.splice(on_applied_sync.end(), other.on_applied_sync);
+@@ -777,7 +777,7 @@ public:
+   void nop() {
+     Op* _op = _get_next_op();
+     _op->op = OP_NOP;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /**
+    * touch
+@@ -790,7 +790,7 @@ public:
+     _op->op = OP_TOUCH;
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /**
+    * Write data to an offset within an object. If the object is too
+@@ -824,7 +824,7 @@ public:
+       // we are about to
+       data.largest_data_off_in_data_bl = orig_len + sizeof(__u32);  
+     }
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /**
+    * zero out the indicated byte range within an object. Some
+@@ -843,7 +843,7 @@ public:
+     _op->oid = _get_object_id(oid);
+     _op->off = off;
+     _op->len = len;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// Discard all data in the object beyond the specified size.
+   void truncate(const coll_t& cid, const ghobject_t& oid, uint64_t off) {
+@@ -852,7 +852,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     _op->off = off;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// Remove an object. All four parts of the object are removed.
+   void remove(const coll_t& cid, const ghobject_t& oid) {
+@@ -860,7 +860,7 @@ public:
+     _op->op = OP_REMOVE;
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// Set an xattr of an object
+   void setattr(const coll_t& cid, const ghobject_t& oid,
+@@ -879,7 +879,7 @@ public:
+     _op->oid = _get_object_id(oid);
+     encode(s, data_bl);
+     encode(val, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// Set multiple xattrs of an object
+   void setattrs(const coll_t& cid, const ghobject_t& oid,
+@@ -890,7 +890,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     encode(attrset, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// Set multiple xattrs of an object
+   void setattrs(const coll_t& cid, const ghobject_t& oid,
+@@ -901,7 +901,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     encode(attrset, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// remove an xattr from an object
+   void rmattr(const coll_t& cid, const ghobject_t& oid, const char *name) {
+@@ -916,7 +916,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     encode(s, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// remove all xattrs from an object
+   void rmattrs(const coll_t& cid, const ghobject_t& oid) {
+@@ -924,7 +924,7 @@ public:
+     _op->op = OP_RMATTRS;
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /**
+    * Clone an object into another object.
+@@ -944,7 +944,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     _op->dest_oid = _get_object_id(noid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /**
+    * Clone a byte range from one object to another.
+@@ -969,7 +969,7 @@ public:
+     _op->off = srcoff;
+     _op->len = srclen;
+     _op->dest_off = dstoff;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   
+   /// Create the collection
+@@ -978,7 +978,7 @@ public:
+     _op->op = OP_MKCOLL;
+     _op->cid = _get_coll_id(cid);
+     _op->split_bits = bits;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   
+   /**
+@@ -996,7 +996,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->hint_type = type;
+     encode(hint, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   
+   /// remove the collection, the collection must be empty
+@@ -1004,7 +1004,7 @@ public:
+     Op* _op = _get_next_op();
+     _op->op = OP_RMCOLL;
+     _op->cid = _get_coll_id(cid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   void collection_move(const coll_t& cid, const coll_t &oldcid,
+ 		       const ghobject_t& oid)
+@@ -1016,13 +1016,13 @@ public:
+     _op->cid = _get_coll_id(oldcid);
+     _op->oid = _get_object_id(oid);
+     _op->dest_cid = _get_coll_id(cid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+     
+     _op = _get_next_op();
+     _op->op = OP_COLL_REMOVE;
+     _op->cid = _get_coll_id(oldcid);
+     _op->oid = _get_object_id(oid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   void collection_move_rename(const coll_t& oldcid, const ghobject_t& oldoid,
+ 			      const coll_t &cid, const ghobject_t& oid) {
+@@ -1032,7 +1032,7 @@ public:
+     _op->oid = _get_object_id(oldoid);
+     _op->dest_cid = _get_coll_id(cid);
+     _op->dest_oid = _get_object_id(oid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   void try_rename(const coll_t &cid, const ghobject_t& oldoid,
+ 		  const ghobject_t& oid) {
+@@ -1041,7 +1041,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oldoid);
+     _op->dest_oid = _get_object_id(oid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   
+   /// Remove omap from oid
+@@ -1053,7 +1053,7 @@ public:
+     _op->op = OP_OMAP_CLEAR;
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   /// Set keys on oid omap.  Replaces duplicate keys.
+   void omap_setkeys(
+@@ -1067,7 +1067,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     encode(attrset, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+     /// Set keys on an oid omap (bufferlist variant).
+@@ -1081,7 +1081,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     data_bl.append(attrset_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   /// Remove keys from oid omap
+@@ -1096,7 +1096,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     encode(keys, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   /// Remove keys from oid omap
+@@ -1110,7 +1110,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     data_bl.append(keys_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+   
+   /// Remove key range from oid omap
+@@ -1127,7 +1127,7 @@ public:
+     _op->oid = _get_object_id(oid);
+     encode(first, data_bl);
+     encode(last, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   /// Set omap header
+@@ -1142,7 +1142,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->oid = _get_object_id(oid);
+     encode(bl, data_bl);
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   /// Split collection based on given prefixes, objects matching the specified
+@@ -1158,7 +1158,7 @@ public:
+     _op->dest_cid = _get_coll_id(destination);
+     _op->split_bits = bits;
+     _op->split_rem = rem;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   /// Merge collection into another.
+@@ -1171,7 +1171,7 @@ public:
+     _op->cid = _get_coll_id(cid);
+     _op->dest_cid = _get_coll_id(destination);
+     _op->split_bits = bits;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   void collection_set_bits(
+@@ -1181,7 +1181,7 @@ public:
+     _op->op = OP_COLL_SET_BITS;
+     _op->cid = _get_coll_id(cid);
+     _op->split_bits = bits;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   /// Set allocation hint for an object
+@@ -1200,7 +1200,7 @@ public:
+     _op->expected_object_size = expected_object_size;
+     _op->expected_write_size = expected_write_size;
+     _op->alloc_hint_flags = flags;
+-    data.ops++;
++    data.ops = data.ops + 1;
+   }
+ 
+   void encode(bufferlist& bl) const {
+--- a/src/os/ObjectStore.h
++++ b/src/os/ObjectStore.h
+@@ -359,42 +359,42 @@ public:
+     };
+ 
+     struct Op {
+-      __le32 op;
+-      __le32 cid;
+-      __le32 oid;
+-      __le64 off;
+-      __le64 len;
+-      __le32 dest_cid;
+-      __le32 dest_oid;                  //OP_CLONE, OP_CLONERANGE
+-      __le64 dest_off;                  //OP_CLONERANGE
++      ceph_le32 op;
++      ceph_le32 cid;
++      ceph_le32 oid;
++      ceph_le64 off;
++      ceph_le64 len;
++      ceph_le32 dest_cid;
++      ceph_le32 dest_oid;               //OP_CLONE, OP_CLONERANGE
++      ceph_le64 dest_off;               //OP_CLONERANGE
+       union {
+ 	struct {
+-	  __le32 hint_type;             //OP_COLL_HINT
++	  ceph_le32 hint_type;          //OP_COLL_HINT
+ 	};
+ 	struct {
+-	  __le32 alloc_hint_flags;      //OP_SETALLOCHINT
++	  ceph_le32 alloc_hint_flags;   //OP_SETALLOCHINT
+ 	};
+       };
+-      __le64 expected_object_size;      //OP_SETALLOCHINT
+-      __le64 expected_write_size;       //OP_SETALLOCHINT
+-      __le32 split_bits;                //OP_SPLIT_COLLECTION2,OP_COLL_SET_BITS,
++      ceph_le64 expected_object_size;   //OP_SETALLOCHINT
++      ceph_le64 expected_write_size;    //OP_SETALLOCHINT
++      ceph_le32 split_bits;             //OP_SPLIT_COLLECTION2,OP_COLL_SET_BITS,
+                                         //OP_MKCOLL
+-      __le32 split_rem;                 //OP_SPLIT_COLLECTION2
++      ceph_le32 split_rem;              //OP_SPLIT_COLLECTION2
+     } __attribute__ ((packed)) ;
+ 
+     struct TransactionData {
+-      __le64 ops;
+-      __le32 largest_data_len;
+-      __le32 largest_data_off;
+-      __le32 largest_data_off_in_data_bl;
+-      __le32 fadvise_flags;
++      ceph_le64 ops;
++      ceph_le32 largest_data_len;
++      ceph_le32 largest_data_off;
++      ceph_le32 largest_data_off_in_data_bl;
++      ceph_le32 fadvise_flags;
+ 
+       TransactionData() noexcept :
+-        ops(0),
+-        largest_data_len(0),
+-        largest_data_off(0),
+-        largest_data_off_in_data_bl(0),
+-	fadvise_flags(0) { }
++        ops(init_le64(0)),
++        largest_data_len(init_le32(0)),
++        largest_data_off(init_le32(0)),
++        largest_data_off_in_data_bl(init_le32(0)),
++	fadvise_flags(init_le32(0)) { }
+ 
+       // override default move operations to reset default values
+       TransactionData(TransactionData&& other) noexcept :
+@@ -709,13 +709,13 @@ public:
+     /// Append the operations of the parameter to this Transaction. Those operations are removed from the parameter Transaction
+     void append(Transaction& other) {
+ 
+-      data.ops += other.data.ops;
++      data.ops = data.ops + other.data.ops;
+       if (other.data.largest_data_len > data.largest_data_len) {
+ 	data.largest_data_len = other.data.largest_data_len;
+ 	data.largest_data_off = other.data.largest_data_off;
+ 	data.largest_data_off_in_data_bl = data_bl.length() + other.data.largest_data_off_in_data_bl;
+       }
+-      data.fadvise_flags |= other.data.fadvise_flags;
++      data.fadvise_flags = data.fadvise_flags | other.data.fadvise_flags;
+       on_applied.splice(on_applied.end(), other.on_applied);
+       on_commit.splice(on_commit.end(), other.on_commit);
+       on_applied_sync.splice(on_applied_sync.end(), other.on_applied_sync);
+@@ -990,7 +990,7 @@ public:
+     void nop() {
+       Op* _op = _get_next_op();
+       _op->op = OP_NOP;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /**
+      * touch
+@@ -1003,7 +1003,7 @@ public:
+       _op->op = OP_TOUCH;
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /**
+      * Write data to an offset within an object. If the object is too
+@@ -1036,7 +1036,7 @@ public:
+ 	data.largest_data_off = off;
+ 	data.largest_data_off_in_data_bl = orig_len + sizeof(__u32);  // we are about to
+       }
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /**
+      * zero out the indicated byte range within an object. Some
+@@ -1055,7 +1055,7 @@ public:
+       _op->oid = _get_object_id(oid);
+       _op->off = off;
+       _op->len = len;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// Discard all data in the object beyond the specified size.
+     void truncate(const coll_t& cid, const ghobject_t& oid, uint64_t off) {
+@@ -1064,7 +1064,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       _op->off = off;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// Remove an object. All four parts of the object are removed.
+     void remove(const coll_t& cid, const ghobject_t& oid) {
+@@ -1072,7 +1072,7 @@ public:
+       _op->op = OP_REMOVE;
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// Set an xattr of an object
+     void setattr(const coll_t& cid, const ghobject_t& oid, const char* name, bufferlist& val) {
+@@ -1088,7 +1088,7 @@ public:
+       _op->oid = _get_object_id(oid);
+       encode(s, data_bl);
+       encode(val, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// Set multiple xattrs of an object
+     void setattrs(const coll_t& cid, const ghobject_t& oid, const map<string,bufferptr>& attrset) {
+@@ -1098,7 +1098,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       encode(attrset, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// Set multiple xattrs of an object
+     void setattrs(const coll_t& cid, const ghobject_t& oid, const map<string,bufferlist>& attrset) {
+@@ -1108,7 +1108,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       encode(attrset, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// remove an xattr from an object
+     void rmattr(const coll_t& cid, const ghobject_t& oid, const char *name) {
+@@ -1123,7 +1123,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       encode(s, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// remove all xattrs from an object
+     void rmattrs(const coll_t& cid, const ghobject_t& oid) {
+@@ -1131,7 +1131,7 @@ public:
+       _op->op = OP_RMATTRS;
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /**
+      * Clone an object into another object.
+@@ -1151,7 +1151,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       _op->dest_oid = _get_object_id(noid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /**
+      * Clone a byte range from one object to another.
+@@ -1176,7 +1176,7 @@ public:
+       _op->off = srcoff;
+       _op->len = srclen;
+       _op->dest_off = dstoff;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Create the collection
+@@ -1185,7 +1185,7 @@ public:
+       _op->op = OP_MKCOLL;
+       _op->cid = _get_coll_id(cid);
+       _op->split_bits = bits;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /**
+@@ -1203,7 +1203,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->hint_type = type;
+       encode(hint, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// remove the collection, the collection must be empty
+@@ -1211,7 +1211,7 @@ public:
+       Op* _op = _get_next_op();
+       _op->op = OP_RMCOLL;
+       _op->cid = _get_coll_id(cid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     void collection_move(const coll_t& cid, const coll_t &oldcid, const ghobject_t& oid)
+       __attribute__ ((deprecated)) {
+@@ -1222,13 +1222,13 @@ public:
+ 	_op->cid = _get_coll_id(oldcid);
+ 	_op->oid = _get_object_id(oid);
+ 	_op->dest_cid = _get_coll_id(cid);
+-	data.ops++;
++	data.ops = data.ops + 1;
+ 
+ 	_op = _get_next_op();
+ 	_op->op = OP_COLL_REMOVE;
+ 	_op->cid = _get_coll_id(oldcid);
+ 	_op->oid = _get_object_id(oid);
+-	data.ops++;
++	data.ops = data.ops + 1;
+       }
+     void collection_move_rename(const coll_t& oldcid, const ghobject_t& oldoid,
+ 				const coll_t &cid, const ghobject_t& oid) {
+@@ -1238,7 +1238,7 @@ public:
+       _op->oid = _get_object_id(oldoid);
+       _op->dest_cid = _get_coll_id(cid);
+       _op->dest_oid = _get_object_id(oid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     void try_rename(const coll_t &cid, const ghobject_t& oldoid,
+                     const ghobject_t& oid) {
+@@ -1247,7 +1247,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oldoid);
+       _op->dest_oid = _get_object_id(oid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Remove omap from oid
+@@ -1259,7 +1259,7 @@ public:
+       _op->op = OP_OMAP_CLEAR;
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+     /// Set keys on oid omap.  Replaces duplicate keys.
+     void omap_setkeys(
+@@ -1273,7 +1273,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       encode(attrset, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Set keys on an oid omap (bufferlist variant).
+@@ -1287,7 +1287,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       data_bl.append(attrset_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Remove keys from oid omap
+@@ -1302,7 +1302,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       encode(keys, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Remove keys from oid omap
+@@ -1316,7 +1316,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       data_bl.append(keys_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Remove key range from oid omap
+@@ -1333,7 +1333,7 @@ public:
+ 	_op->oid = _get_object_id(oid);
+ 	encode(first, data_bl);
+ 	encode(last, data_bl);
+-	data.ops++;
++	data.ops = data.ops + 1;
+       }
+ 
+     /// Set omap header
+@@ -1348,7 +1348,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->oid = _get_object_id(oid);
+       encode(bl, data_bl);
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Split collection based on given prefixes, objects matching the specified bits/rem are
+@@ -1364,7 +1364,7 @@ public:
+       _op->dest_cid = _get_coll_id(destination);
+       _op->split_bits = bits;
+       _op->split_rem = rem;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Merge collection into another.
+@@ -1377,7 +1377,7 @@ public:
+       _op->cid = _get_coll_id(cid);
+       _op->dest_cid = _get_coll_id(destination);
+       _op->split_bits = bits;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     void collection_set_bits(
+@@ -1387,7 +1387,7 @@ public:
+       _op->op = OP_COLL_SET_BITS;
+       _op->cid = _get_coll_id(cid);
+       _op->split_bits = bits;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     /// Set allocation hint for an object
+@@ -1406,7 +1406,7 @@ public:
+       _op->expected_object_size = expected_object_size;
+       _op->expected_write_size = expected_write_size;
+       _op->alloc_hint_flags = flags;
+-      data.ops++;
++      data.ops = data.ops + 1;
+     }
+ 
+     void encode(bufferlist& bl) const {
+--- a/src/test/librados/aio.cc
++++ b/src/test/librados/aio.cc
+@@ -226,8 +226,8 @@ TEST(LibRadosAio, RoundTrip3) {
+   rados_read_op_read(op2, 0, sizeof(buf2), buf2, NULL, NULL);
+   rados_read_op_set_flags(op2, LIBRADOS_OP_FLAG_FADVISE_NOCACHE |
+ 			       LIBRADOS_OP_FLAG_FADVISE_RANDOM);
+-  __le32 init_value = -1;
+-  __le32 checksum[2];
++  ceph_le32 init_value = init_le32(-1);
++  ceph_le32 checksum[2];
+   rados_read_op_checksum(op2, LIBRADOS_CHECKSUM_TYPE_CRC32C,
+ 			 reinterpret_cast<char *>(&init_value),
+ 			 sizeof(init_value), 0, 0, 0,
+--- a/src/cls/rgw/cls_rgw_types.cc
++++ b/src/cls/rgw/cls_rgw_types.cc
+@@ -481,7 +481,7 @@ void rgw_bi_log_entry::generate_test_ins
+   ls.push_back(new rgw_bi_log_entry);
+   ls.back()->id = "midf";
+   ls.back()->object = "obj";
+-  ls.back()->timestamp = ceph::real_clock::from_ceph_timespec({{2}, {3}});
++  ls.back()->timestamp = ceph::real_clock::from_ceph_timespec({init_le32(2), init_le32(3)});
+   ls.back()->index_ver = 4323;
+   ls.back()->tag = "tagasdfds";
+   ls.back()->op = CLS_RGW_OP_DEL;
+@@ -663,7 +663,7 @@ void cls_rgw_reshard_entry::generate_tes
+ {
+   ls.push_back(new cls_rgw_reshard_entry);
+   ls.push_back(new cls_rgw_reshard_entry);
+-  ls.back()->time = ceph::real_clock::from_ceph_timespec({{2}, {3}});
++  ls.back()->time = ceph::real_clock::from_ceph_timespec({init_le32(2), init_le32(3)});
+   ls.back()->tenant = "tenant";
+   ls.back()->bucket_name = "bucket1""";
+   ls.back()->bucket_id = "bucket_id";
+--- a/src/cls/rgw/cls_rgw_types.h
++++ b/src/cls/rgw/cls_rgw_types.h
+@@ -1093,7 +1093,7 @@ struct cls_rgw_gc_obj_info
+     ls.push_back(new cls_rgw_gc_obj_info);
+     ls.push_back(new cls_rgw_gc_obj_info);
+     ls.back()->tag = "footag";
+-    ceph_timespec ts{21, 32};
++    ceph_timespec ts{init_le32(21), init_le32(32)};
+     ls.back()->time = ceph::real_clock::from_ceph_timespec(ts);
+   }
+ };
+--- a/src/test/common/test_time.cc
++++ b/src/test/common/test_time.cc
+@@ -50,7 +50,7 @@ static constexpr uint32_t bns = 12345678
+ static constexpr uint32_t bus = 123456;
+ static constexpr time_t btt = bs;
+ static constexpr struct timespec bts = { bs, bns };
+-static constexpr struct ceph_timespec bcts = { bs, bns };
++static struct ceph_timespec bcts = { init_le32(bs), init_le32(bns) };
+ static constexpr struct timeval btv = { bs, bus };
+ static constexpr double bd = bs + ((double)bns / 1000000000.);
+ 
+--- a/src/librbd/operation/ResizeRequest.cc
++++ b/src/librbd/operation/ResizeRequest.cc
+@@ -401,9 +401,9 @@ void ResizeRequest<I>::send_update_heade
+   librados::ObjectWriteOperation op;
+   if (image_ctx.old_format) {
+     // rewrite only the size field of the header
+-    // NOTE: format 1 image headers are not stored in fixed endian format
++    ceph_le64 new_size = init_le64(m_new_size);
+     bufferlist bl;
+-    bl.append(reinterpret_cast<const char*>(&m_new_size), sizeof(m_new_size));
++    bl.append(reinterpret_cast<const char*>(&new_size), sizeof(new_size));
+     op.write(offsetof(rbd_obj_header_ondisk, image_size), bl);
+   } else {
+     cls_client::set_size(&op, m_new_size);
+--- a/src/osd/OSDMap.h
++++ b/src/osd/OSDMap.h
+@@ -106,7 +106,7 @@ ostream& operator<<(ostream& out, const
+ struct PGTempMap {
+ #if 1
+   bufferlist data;
+-  typedef btree::btree_map<pg_t,int32_t*> map_t;
++  typedef btree::btree_map<pg_t,ceph_le32*> map_t;
+   map_t map;
+ 
+   void encode(bufferlist& bl) const {
+@@ -115,7 +115,7 @@ struct PGTempMap {
+     encode(n, bl);
+     for (auto &p : map) {
+       encode(p.first, bl);
+-      bl.append((char*)p.second, (*p.second + 1) * sizeof(int32_t));
++      bl.append((char*)p.second, (*p.second + 1) * sizeof(ceph_le32));
+     }
+   }
+   void decode(bufferlist::const_iterator& p) {
+@@ -147,7 +147,7 @@ struct PGTempMap {
+     //map.reserve(n);
+     char *start = data.c_str();
+     for (auto i : offsets) {
+-      map.insert(map.end(), make_pair(i.first, (int32_t*)(start + i.second)));
++      map.insert(map.end(), make_pair(i.first, (ceph_le32*)(start + i.second)));
+     }
+   }
+   void rebuild() {
+@@ -171,8 +171,8 @@ struct PGTempMap {
+ 	current.first = it->first;
+ 	ceph_assert(it->second);
+ 	current.second.resize(*it->second);
+-	int32_t *p = it->second + 1;
+-	for (int n = 0; n < *it->second; ++n, ++p) {
++	ceph_le32 *p = it->second + 1;
++	for (uint32_t n = 0; n < *it->second; ++n, ++p) {
+ 	  current.second[n] = *p;
+ 	}
+       }
+@@ -234,18 +234,18 @@ struct PGTempMap {
+   }
+   void set(pg_t pgid, const mempool::osdmap::vector<int32_t>& v) {
+     using ceph::encode;
+-    size_t need = sizeof(int32_t) * (1 + v.size());
++    size_t need = sizeof(ceph_le32) * (1 + v.size());
+     if (need < data.get_append_buffer_unused_tail_length()) {
+       bufferptr z(data.get_append_buffer_unused_tail_length());
+       z.zero();
+       data.append(z.c_str(), z.length());
+     }
+     encode(v, data);
+-    map[pgid] = (int32_t*)(data.back().end_c_str()) - (1 + v.size());
++    map[pgid] = (ceph_le32*)(data.back().end_c_str()) - (1 + v.size());
+   }
+   mempool::osdmap::vector<int32_t> get(pg_t pgid) {
+     mempool::osdmap::vector<int32_t> v;
+-    int32_t *p = map[pgid];
++    ceph_le32 *p = map[pgid];
+     size_t n = *p++;
+     v.resize(n);
+     for (size_t i = 0; i < n; ++i, ++p) {
+--- a/src/test/common/test_bloom_filter.cc
++++ b/src/test/common/test_bloom_filter.cc
+@@ -28,7 +28,7 @@ TEST(BloomFilter, Basic) {
+ TEST(BloomFilter, Empty) {
+   bloom_filter bf;
+   for (int i=0; i<100; ++i) {
+-    ASSERT_FALSE(bf.contains(i));
++    ASSERT_FALSE(bf.contains((uint32_t) i));
+     ASSERT_FALSE(bf.contains(stringify(i)));
+   }
+ }
+@@ -74,6 +74,7 @@ TEST(BloomFilter, Sweep) {
+ }
+ 
+ TEST(BloomFilter, SweepInt) {
++  unsigned int seed = 0;
+   std::cout.setf(std::ios_base::fixed, std::ios_base::floatfield);
+   std::cout.precision(5);
+   std::cout << "# max\tfpp\tactual\tsize\tB/insert\tdensity\tapprox_element_count" << std::endl;
+@@ -87,13 +88,21 @@ TEST(BloomFilter, SweepInt) {
+       ASSERT_TRUE(123);
+       ASSERT_TRUE(456);
+ 
++      // In Ceph code, the uint32_t input routines to the bloom filter
++      // are used with hash values that are uniformly distributed over
++      // the uint32_t range.  To model this behavior in the test, we
++      // pass in values generated by a pseudo-random generator.
++      // To make the test reproducible anyway, use a fixed seed here,
++      // but a different one in each instance.
++      srand(seed++);
++
+       for (int n = 0; n < max; n++)
+-	bf.insert(n);
++	bf.insert((uint32_t) rand());
+ 
+       int test = max * 100;
+       int hit = 0;
+       for (int n = 0; n < test; n++)
+-	if (bf.contains(100000 + n))
++	if (bf.contains((uint32_t) rand()))
+ 	  hit++;
+ 
+       ASSERT_TRUE(123);
+@@ -108,8 +117,8 @@ TEST(BloomFilter, SweepInt) {
+ 
+       std::cout << max << "\t" << fpp << "\t" << actual << "\t" << bl.length() << "\t" << byte_per_insert
+ 		<< "\t" << bf.density() << "\t" << bf.approx_unique_element_count() << std::endl;
+-      ASSERT_TRUE(actual < fpp * 10);
+-      ASSERT_TRUE(actual > fpp / 10);
++      ASSERT_TRUE(actual < fpp * 3);
++      ASSERT_TRUE(actual > fpp / 3);
+       ASSERT_TRUE(bf.density() > 0.40);
+       ASSERT_TRUE(bf.density() < 0.60);
+     }
+@@ -118,6 +127,7 @@ TEST(BloomFilter, SweepInt) {
+ 
+ 
+ TEST(BloomFilter, CompressibleSweep) {
++  unsigned int seed = 0;
+   std::cout.setf(std::ios_base::fixed, std::ios_base::floatfield);
+   std::cout.precision(5);
+   std::cout << "# max\tins\test ins\tafter\ttgtfpp\tactual\tsize\tb/elem\n";
+@@ -125,21 +135,29 @@ TEST(BloomFilter, CompressibleSweep) {
+   int max = 1024;
+   for (int div = 1; div < 10; div++) {
+     compressible_bloom_filter bf(max, fpp, 1);
++
++    // See the comment in SweepInt.
++    srand(seed++);
++
++    std::vector<uint32_t> values;
+     int t = max/div;
+-    for (int n = 0; n < t; n++)
+-      bf.insert(n);
++    for (int n = 0; n < t; n++) {
++      uint32_t val = (uint32_t) rand();
++      bf.insert(val);
++      values.push_back(val);
++    }
+ 
+     unsigned est = bf.approx_unique_element_count();
+     if (div > 1)
+       bf.compress(1.0 / div);
+ 
+-    for (int n = 0; n < t; n++)
+-      ASSERT_TRUE(bf.contains(n));
++    for (auto val : values)
++      ASSERT_TRUE(bf.contains(val));
+ 
+     int test = max * 100;
+     int hit = 0;
+     for (int n = 0; n < test; n++)
+-      if (bf.contains(100000 + n))
++      if (bf.contains((uint32_t) rand()))
+ 	hit++;
+ 
+     double actual = (double)hit / (double)test;

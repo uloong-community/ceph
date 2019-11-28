@@ -1,18 +1,15 @@
-## Backported / Upstream
-0010-fix-various-spelling-errors.patch
-0013-remove-ceph.com-ref-to-favicon.patch
-
-## Debian
-virtualenv-never-download.patch
-libatomic.patch
-rocksdb-fallthrough-i386.patch
-0001-CoreLocalArray-class.patch
-0002-core-local-array-type-conversions.patch
-0003-Core-local-statistics.patch
-fix-var-run-perms-sysvinit.patch
-# Ubuntu: FTBFS on armhf
-armhf-ftbfs.patch
-boost-1.67-fixes.patch
-softfp-armel.patch
-32-bit-ftbfs.patch
-radosgw-linkage-without-beast.patch
+update-java-source-target-flags.patch
+disable-crypto.patch
+boost-py37-compat.patch
+32bit-avoid-overloading.patch
+32bit-avoid-size_t.patch
+# Ubuntu: civetweb max connections
+civetweb-755-1.8-somaxconn-configurable_conf.patch
+civetweb-755-1.8-somaxconn-configurable.patch
+civetweb-755-1.8-somaxconn-configurable_test.patch
+# Upstream: py3
+issue40781.patch
+# Upstream: 32bit
+bluefs-use-uint64_t-for-len.patch
+issue37490.patch
+issue40114.patch

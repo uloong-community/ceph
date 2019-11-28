@@ -1,3 +1,157 @@
+ceph (14.2.4-2) unstable; urgency=medium
+
+  [ Thomas Goirand ]
+  * [4b2327d] Add a python3-ceph metapackage.
+
+  [ Bernd Zeimetz ]
+  * [dbc7d2f] Add lintian override for empty python3-ceph package.
+  * [5381390] Remove -en from description.
+    We actually want to have a description in the changes file...
+  * [4a57f31] Make python3-ceph dependencies binNMU safe
+
+ -- Bernd Zeimetz <bzed@debian.org>  Thu, 28 Nov 2019 09:43:37 +0100
+
+ceph (14.2.4-1) unstable; urgency=medium
+
+  * Uploading 14.2.4 to Debian.
+    (Closes: #936282, #943961, #940854, #942733)
+  * Adding missing sources (two.js, bootstrap 3.3.4)
+  * ceph-mon.postinst missed the interpreter
+  * Add missing dependency on python3
+  * ignore lintian errors about minified js with shipped sources
+  * Radowgw uses a systemd template, override lintian.
+  * libcephfs-jni: rpath to java libraries needed.
+    Add lintian override.
+  * Remove .pc folder from debian folder.
+  * Adding myself to Uploaders
+  * Merging the work done in Ubuntu.
+
+      [ Dariusz Gadomski ]
+      * d/p/issue37490.patch: Cherry pick fix to optimize LVM queries in
+        ceph-volume, resolving performance issues in systems under heavy load
+        or with large numbers of disks (LP: #1850754).
+    
+      [ James Page ]
+      * d/p/issue40114.patch: Cherry pick endian fixes to resolve issues
+        using Ceph on big-endian architectures such as s390x (LP: #1851290).
+      * New upstream release (LP: #1850901):
+        - d/p/more-py3-compat.patch,ceph-volume-wait-for-lvs.patch,
+          ceph-volume-wait-for-lvs.patch: Drop, included upstream.
+        - d/p/bluefs-use-uint64_t-for-len.patch: Cherry pick fix to resolve
+          FTBFS on 32 bit architectures.
+      * d/rules: Disable SPDK support as this generates a build which
+        has a minimum CPU baseline of 'corei7' on x86_64 which is not
+        compatible with older CPU's (LP: #1842020).
+      * d/p/issue40781.patch: Cherry pick fix for py3 compatibility in ceph-
+        crash.
+    
+      [ Eric Desrochers ]
+      * Ensure that daemons are not automatically restarted during package
+        upgrades (LP: #1840347):
+        - d/rules: Use "--no-restart-after-upgrade" and "--no-stop-on-upgrade"
+          instead of "--no-restart-on-upgrade".
+        - d/rules: Drop exclusion for ceph-[osd,mon,mds] for restarts.
+    
+      [ Jesse Williamson ]
+      * d/p/civetweb-755-1.8-somaxconn-configurable*.patch: Backport changes
+        to civetweb to allow tuning of SOMAXCONN in Ceph RADOS Gateway
+        deployments (LP: #1838109).
+    
+      [ James Page ]
+      * d/p/ceph-volume-wait-for-lvs.patch: Cherry pick inflight fix to
+        ensure that required wal and db devices are present before
+        activating OSD's (LP: #1828617).
+    
+      [ Steve Beattie ]
+      * SECURITY UPDATE: RADOS gateway remote denial of service
+        - d/p/CVE-2019-10222.patch: rgw: asio: check the remote endpoint
+          before processing requests.
+        - CVE-2019-10222
+        - Closes: #936015
+    
+      [ James Page ]
+      * New upstream release.
+      * d/p/fix-py3-encoding-fsid.patch: Drop, no longer required.
+      * d/p/pybind-auto-encode-decode-cstr.patch: Drop, reverted upstream.
+      * d/p/fix-py3-encoding-fsid.patch: Cherry pick correct fix to resolve
+        FSID encoding issues under Python 3 (LP: #1833079).
+      * d/p/pybind-auto-encode-decode-cstr.patch: Cherry pick fix to ensure
+        that encoding/decoding of strings is correctly performed under
+        Python 3 (LP: #1833079).
+    
+      * New upstream release.
+      * d/p/misc-32-bit-fixes.patch: Drop, included upstream.
+      * d/p/py37-compat.patch: Drop, included upstream.
+      * d/p/collections.abc-compat.patch: Drop, included in release.
+      * d/p/*: Refresh.
+      * d/*: Re-sync packaging with upstream for Nautilus release.
+      * d/control,ceph-test.*,rules: Disable build of test binaries, drop
+        ceph-test binary package (reduce build size).
+      * d/control,rules: Use system boost libraries (reduce build time).
+      * d/control: Add dependency on smartmontools, suggest use of nvme-cli
+        for ceph-osd package.
+      * d/p/32bit-*.patch: Fix misc 32 bit related issues which cause
+        compilation failures on armhf and i386 architectures.
+      * d/control: Add Breaks/Replaces on ceph-common for ceph-argparse to
+        deal with move of Python module.
+    
+      * New upstream release (LP: #1810766).
+      * d/p/*: Refresh.
+    
+      * d/p/more-py3-compat.patch: Add more py3 fixes.
+    
+      * d/p/more-py3-compat.patch: Misc Python 3 fixes in ceph-create-keys.
+    
+      * d/tests/python-ceph: Fix python3 test support resolving
+        autopkgtest failure.
+    
+      * New upstream point release.
+      * d/p/*: Refresh.
+      * d/control,python-*.install,rules: Drop Python 2 support.
+      * d/tests: Update for Python 2 removal.
+      * d/p/misc-32-bit-fixes.patch: Update type of rgw_max_attr_name_len,
+        resolving SIGABRT in radosgw (LP: #1805145).
+      * d/p/boost-py37-compat.patch: Fix compilation issue with boost
+        imports conflicting with ceph's assert.h header.
+      * d/p/collections.abc-compat.patch: Selective cherry-pick of upstream
+        fix for future compatibility with Python 3.8, avoiding deprecation
+        warnings under Python 3.7.
+    
+      * d/ceph-mds.install: Install missing systemd configuration
+        (LP: #1789927).
+    
+      * Re-instate 32bit architectures.
+        - d/control: Switch back to linux-any
+        - d/p/misc-32-bit-fixes.patch: Misc fixes for compilation
+          failures under 32 bit architectures.
+        - d/rules: Disable SPDK integration under i386.
+      * Repack upstream tarball, excluding non-DFSG sources (LP: #1750848):
+        - d/copyright: Purge upstream tarball of minified js files, which
+          are neither shipped in binaries or required for package build.
+        - d/watch: Add dversionmangle for +dfsg\d version suffix.
+      * d/control,rules: Drop requirement for gcc-7 for arm64.
+      * d/ceph-osd.udev: Add udev rules for sample LVM layout for OSD's,
+        ensuring that LV's have ceph:ceph ownership (LP: #1767087).
+    
+      * d/copyright,source.lintian-overrides: Exclude jsonchecker component
+        of rapidjson avoiding license-problem-json-evil non-free issue.
+      * New upstream point release.
+      * d/control: Remove obsolete X{S}-* fields.
+    
+      * New upstream release.
+      * Sync with changes in upstream packaging:
+        - d/*.install,rules: Use generated systemd unit files for install
+        - d/ceph-test.install: Drop binaries removed upstream.
+      * d/p/*: Refresh and drop as needed.
+      * d/*.symbols: Refresh for new release.
+      * d/rules,calc-max-parallel.sh: Automatically calculate the maximum
+        number of parallel compilation units based on total memory.
+      * d/control: Drop support for 32 bit architectures.
+      * d/control: Update Vcs-* fields for Ubuntu.
+      * d/control: Drop min python version field.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Mon, 18 Nov 2019 14:18:10 +0100
+
 ceph (12.2.11+dfsg1-2.1) unstable; urgency=medium
 
   * Non-maintainer upload.
