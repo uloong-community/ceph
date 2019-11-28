@@ -1,4 +1,3 @@
-#!/bin/sh
 # vim: set noet ts=8:
 # postinst script for ceph-osd
 #
@@ -23,7 +22,10 @@ set -e
 [ -z "$SERVER_GROUP" ] && SERVER_GROUP=ceph
 
 case "$1" in
-    configure|abort-upgrade|abort-remove|abort-deconfigure)
+    configure)
+	:
+    ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
 	:
     ;;
 

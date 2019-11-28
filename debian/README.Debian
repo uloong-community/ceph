@@ -49,7 +49,7 @@
 
     This changes the pool to use a new hashing algorithm for the distribution of
     Placement Groups (PGs) to OSDs. This new algorithm ensures a better distribution
-    to all OSDs. Be aware that this change will temporarily put some of your PGs into
+    to all OSDs. Be aware that this change will temporarly put some of your PGs into
     "misplaced" state and cause additional I/O until all PGs are moved to their new
     location. See http://tracker.ceph.com/issues/4128 for the details about the new
     algorithm.

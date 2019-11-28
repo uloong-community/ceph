@@ -1,0 +1,24 @@
+From 6fd63a6abbad4054744ba980600ee3fca20768bf Mon Sep 17 00:00:00 2001
+From: Dan Mick <dan.mick@redhat.com>
+Date: Mon, 15 Jul 2019 14:39:52 -0700
+Subject: [PATCH] ceph-crash: use open(..,'rb') to read bytes for Python3
+
+Fixes: http://tracker.ceph.com/issues/40781
+Signed-off-by: Dan Mick <dan.mick@redhat.com>
+---
+ src/ceph-crash.in | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/ceph-crash.in b/src/ceph-crash.in
+index 5bfb50c474b8..f0d24dec6446 100755
+--- a/src/ceph-crash.in
++++ b/src/ceph-crash.in
+@@ -32,7 +32,7 @@ def post_crash(path):
+         stdout=subprocess.PIPE,
+         stderr=subprocess.PIPE,
+     )
+-    f = open(os.path.join(path, 'meta'), 'r')
++    f = open(os.path.join(path, 'meta'), 'rb')
+     stdout, stderr = pr.communicate(input=f.read())
+     rc = pr.wait()
+     f.close()

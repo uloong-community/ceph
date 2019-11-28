@@ -4,8 +4,8 @@ libradosstriper.so.1 libradosstriper1 #MINVER#
  rados_striper_aio_append@Base 0.87
  rados_striper_aio_flush@Base 0.87
  rados_striper_aio_read@Base 0.87
- rados_striper_aio_remove@Base 12.2.8
- rados_striper_aio_stat@Base 12.2.8
+ rados_striper_aio_remove@Base 12.0.3
+ rados_striper_aio_stat@Base 12.0.3
  rados_striper_aio_write@Base 0.87
  rados_striper_aio_write_full@Base 0.87
  rados_striper_append@Base 0.87

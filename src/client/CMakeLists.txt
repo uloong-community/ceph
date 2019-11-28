@@ -10,4 +10,4 @@ set(libclient_srcs
   posix_acl.cc
   Delegation.cc)
 add_library(client STATIC ${libclient_srcs})
-target_link_libraries(client osdc ${ATOMIC_LIBRARIES})
+target_link_libraries(client osdc)

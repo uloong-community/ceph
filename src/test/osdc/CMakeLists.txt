@@ -8,7 +8,6 @@ target_link_libraries(ceph_test_objectcacher_stress
   global
   ${EXTRALIBS}
   ${CMAKE_DL_LIBS}
-  ${ATMOIC_LIBRARIES}
   )
 install(TARGETS ceph_test_objectcacher_stress
   DESTINATION ${CMAKE_INSTALL_BINDIR})

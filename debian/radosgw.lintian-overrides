@@ -1,3 +1,8 @@
-# Ceph service files define their own targets which are then WantedBy
-# multi-user.target
-systemd-service-file-refers-to-unusual-wantedby-target lib/systemd/system/ceph-radosgw@.service ceph-radosgw.target
+# Ceph upstart configuration's don't have init.d equivalents
+radosgw: init.d-script-not-marked-as-conffile etc/init.d/radosgw-all-starter
+radosgw: init.d-script-not-included-in-package etc/init.d/radosgw-all-starter
+radosgw: init.d-script-not-marked-as-conffile etc/init.d/radosgw-instance
+radosgw: init.d-script-not-included-in-package etc/init.d/radosgw-instance
+radosgw: init.d-script-not-marked-as-conffile etc/init.d/radosgw-all
+radosgw: init.d-script-not-included-in-package etc/init.d/radosgw-all
+radosgw: omitted-systemd-service-for-init.d-script radosgw
