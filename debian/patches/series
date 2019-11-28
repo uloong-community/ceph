@@ -17,3 +17,9 @@ civetweb-755-1.8-somaxconn-configurable_conf.patch
 civetweb-755-1.8-somaxconn-configurable.patch
 # RGW: GC use AIO
 rgw-gc-use-aio.patch
+# CephFS caps
+dont-validate-fs-caps-on-authorize.patch
+# RGW: resolve bugs and cleanup
+issue38454.patch
+# ceph-volume: avoid lv requeries
+issue37490.patch
