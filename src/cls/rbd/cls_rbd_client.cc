@@ -7,6 +7,7 @@
 #include "include/encoding.h"
 #include "include/rbd_types.h"
 #include "include/rados/librados.hpp"
+#include "common/bit_vector.hpp"
 
 #include <errno.h>
 
@@ -1679,8 +1680,8 @@ namespace librbd {
 
     int mirror_peer_add(librados::IoCtx *ioctx, const std::string &uuid,
                         const std::string &cluster_name,
-                        const std::string &client_name, int64_t pool_id) {
-      cls::rbd::MirrorPeer peer(uuid, cluster_name, client_name, pool_id);
+                        const std::string &client_name) {
+      cls::rbd::MirrorPeer peer(uuid, cluster_name, client_name, -1);
       bufferlist in_bl;
       encode(peer, in_bl);
 
