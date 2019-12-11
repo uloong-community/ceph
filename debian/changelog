@@ -1,3 +1,15 @@
+ceph (13.2.7-0ubuntu0.19.04.1) disco; urgency=medium
+
+  * New upstream point release (LP: #1855859) including fix for
+    ceph-volume performance issues (LP: #1850754).
+    - d/p/CVE-2019-10222.patch,bug1832105.patch,
+      ceph-volume-wait-for-lvs.patch,issue37490.patch,
+      mgr-crash-fix-python3-invalid-syntax-problems.patch,
+      more-py3-compat.patch: Drop, included upstream.
+    - d/p/misc-32-bit-fixes.patch: Rebased.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 11 Dec 2019 11:05:14 +0000
+
 ceph (13.2.6-0ubuntu0.19.04.4) disco; urgency=medium
 
   [ Eric Desrochers ]

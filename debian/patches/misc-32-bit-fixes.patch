@@ -20,7 +20,7 @@ Author: James Page <james.page@canonical.com>
    T& lookup_or_create_singleton_object(std::string_view name,
 --- a/src/mon/OSDMonitor.cc
 +++ b/src/mon/OSDMonitor.cc
-@@ -821,8 +821,8 @@ OSDMonitor::update_pending_pgs(const OSD
+@@ -820,8 +820,8 @@ OSDMonitor::update_pending_pgs(const OSD
  	     << " modified " << p->second.modified
  	     << " [" << p->second.start << "-" << p->second.end << ")"
  	     << dendl;
@@ -77,29 +77,9 @@ Author: James Page <james.page@canonical.com>
    for (int i=0; i<num_ops; i++) {
      uint64_t off = rand() % (image_ctx->size - max_size + 1);
      uint64_t len = 1 + rand() % max_size;
---- a/src/rgw/rgw_op.h
-+++ b/src/rgw/rgw_op.h
-@@ -1977,7 +1977,7 @@ static inline int rgw_get_request_metada
-        * as ObjectStore::get_max_attr_name_length() can set the limit even
-        * lower than the "osd_max_attr_name_len" configurable.  */
-       const size_t max_attr_name_len = \
--        cct->_conf->get_val<size_t>("rgw_max_attr_name_len");
-+        cct->_conf->get_val<Option::size_t>("rgw_max_attr_name_len");
-       if (max_attr_name_len && attr_name.length() > max_attr_name_len) {
-         return -ENAMETOOLONG;
-       }
-@@ -1993,7 +1993,7 @@ static inline int rgw_get_request_metada
-       /* Swift allows administrators to limit the number of metadats items
-        * send _in a single request_. */
-       const auto rgw_max_attrs_num_in_req = \
--        cct->_conf->get_val<size_t>("rgw_max_attrs_num_in_req");
-+        cct->_conf->get_val<uint64_t>("rgw_max_attrs_num_in_req");
-       if (rgw_max_attrs_num_in_req &&
-           ++valid_meta_count > rgw_max_attrs_num_in_req) {
-         return -E2BIG;
 --- a/src/os/bluestore/BlueStore.cc
 +++ b/src/os/bluestore/BlueStore.cc
-@@ -12559,8 +12559,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
+@@ -12604,8 +12604,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
    ceph_assert(!was_filtered_out);
    ceph_assert(collections_bfs.size() == objects_bfs.size());
  
@@ -110,7 +90,7 @@ Author: James Page <james.page@canonical.com>
  
    bloom_vector collections_reduced;
    bloom_vector objects_reduced;
-@@ -12569,8 +12569,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
+@@ -12614,8 +12614,8 @@ size_t BlueStoreRepairer::StoreSpaceTrac
      if (e.second == 0) {
        continue;
      }
@@ -121,17 +101,6 @@ Author: James Page <james.page@canonical.com>
      while (pos != npos && pos < end_pos)  {
          ceph_assert( collections_bfs[pos].element_count() ==
            objects_bfs[pos].element_count());
---- a/src/rgw/rgw_sync_log_trim.cc
-+++ b/src/rgw/rgw_sync_log_trim.cc
-@@ -351,7 +351,7 @@ int take_min_status(CephContext *cct, It
-   status->clear();
-   // The initialisation below is required to silence a false positive
-   // -Wmaybe-uninitialized warning
--  boost::optional<size_t> num_shards = boost::make_optional(false, 0UL);
-+  boost::optional<uint64_t> num_shards = boost::make_optional(false, uint64_t());
-   for (auto peer = first; peer != last; ++peer) {
-     const size_t peer_shards = peer->size();
-     if (!num_shards) {
 --- a/src/rgw/rgw_rest_swift.cc
 +++ b/src/rgw/rgw_rest_swift.cc
 @@ -726,7 +726,7 @@ static inline int handle_metadata_errors
@@ -163,7 +132,7 @@ Author: James Page <james.page@canonical.com>
    }
 --- a/src/common/options.cc
 +++ b/src/common/options.cc
-@@ -5019,7 +5019,7 @@ std::vector<Option> get_rgw_options() {
+@@ -5082,7 +5082,7 @@ std::vector<Option> get_rgw_options() {
      .set_default(0)
      .set_description("The maximum length of metadata value. 0 skips the check"),
  
