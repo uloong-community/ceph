@@ -1,3 +1,9 @@
+ceph (14.2.4-0ubuntu3) focal; urgency=medium
+
+  * Drop uninstallable and unneeded server binaries on i386.
+
+ -- Steve Langasek <steve.langasek@ubuntu.com>  Sat, 21 Dec 2019 17:05:10 -0600
+
 ceph (14.2.4-0ubuntu2) focal; urgency=medium
 
   [ Dariusz Gadomski ]
