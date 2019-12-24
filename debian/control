@@ -1,11 +1,11 @@
 Source: ceph
 Section: admin
 Priority: optional
-Maintainer: Ceph Maintainers <ceph-maintainers@lists.ceph.com>
+Maintainer: Ceph Packaging Team <team+ceph@tracker.debian.org>
 Uploaders: James Page <jamespage@debian.org>,
            Gaudenz Steinlin <gaudenz@debian.org>,
            Bernd Zeimetz <bzed@debian.org>
-XSBC-Original-Maintainer: Ceph Maintainers <ceph-maintainers@lists.ceph.com>
+XSBC-Original-Maintainer: Ceph Packaging Team <team+ceph@tracker.debian.org>
 Homepage: http://ceph.com/
 Vcs-Git: https://salsa.debian.org/ceph-team/ceph.git
 Vcs-Browser: https://salsa.debian.org/ceph-team/ceph

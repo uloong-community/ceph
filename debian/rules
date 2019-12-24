@@ -10,6 +10,10 @@ ifeq (32,$(DEB_HOST_ARCH_BITS))
        export DEB_CXXFLAGS_MAINT_APPEND = -g1
 endif
 
+ifeq ($(shell dpkg-vendor --is Ubuntu && echo yes) $(DEB_HOST_ARCH), yes i386)
+   skip_packages = -Nceph -Nceph-base -Nceph-mds -Nceph-mgr -Nceph-mon -Nceph-osd
+endif
+
 # minimise needless linking and link to libatomic
 # The last is needed because long long atomic operations are not directly
 # supported by all processor architectures
@@ -112,3 +116,9 @@ override_dh_python3:
 	dh_python3 -p ceph-osd --shebang=/usr/bin/python3
 	dh_python3 -p ceph-mgr --shebang=/usr/bin/python3
 	dh_python3 -p cephfs-shell --shebang=/usr/bin/python3
+
+override_dh_builddeb:
+	dh_builddeb ${skip_packages}
+
+override_dh_gencontrol:
+	dh_gencontrol ${skip_packages}
