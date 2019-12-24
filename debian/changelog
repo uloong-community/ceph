@@ -1,3 +1,24 @@
+ceph (14.2.4-3) unstable; urgency=medium
+
+  [ Bernd Zeimetz ]
+  * [f3f47f5] CI: disable extra-long running tests.
+
+  [ Steve Langasek ]
+  * [9794fc4] Drop uninstallable and unneeded server binaries on i386.
+    (Closes: #947156)
+
+  [ Bernd Zeimetz ]
+  * [6c2993f] Merge tag 'debian/14.2.4-0ubuntu3' into debian/unstable
+  * [0c5b41f] Use a tracker.d.o list instead of a closed one. (Closes: #760538)
+  * [d95db97] Try to build with --max-parallel=1 on slow arches.
+    We run into out-of-memory errors again.
+  * [e8d9e63] Use -mfloat-abi=softfp on armel for NEON instructions.
+    And again, that patch went missing somewhere.
+    Taken from
+    https://salsa.debian.org/ceph-team/ceph/commit/fa7d0d84f736d0b8450572f3192a43ff7b3252c4
+
+ -- Bernd Zeimetz <bzed@debian.org>  Tue, 24 Dec 2019 13:03:45 +0100
+
 ceph (14.2.4-2) unstable; urgency=medium
 
   [ Thomas Goirand ]
