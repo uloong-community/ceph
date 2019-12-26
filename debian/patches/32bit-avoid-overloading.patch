@@ -2,7 +2,8 @@ Description: Avoid overloading on 32 bit architectures
  unsigned and size_t are equivalent on 32 bit architectures,
  so only define the size_t based overload of advance on 64
  bit architectures.
-Author: James Page <james.page@ubuntu.com>
+ https://wiki.debian.org/ArchitectureSpecificsMemo
+Author: James Page <james.page@ubuntu.com>, Bernd Zeimetz <bzed@debian.org>
 Forwarded: no
 
 --- a/src/include/buffer.h
@@ -11,7 +12,7 @@ Forwarded: no
  
        void advance(int o) = delete;
        void advance(unsigned o);
-+#if !defined(__i386__) && !defined(__arm__)
++#if !defined(__i386__) && !defined(__arm__) && !(defined(__mips__) && defined(_MIPSEL) && _MIPS_SIM==_ABIO32)
        void advance(size_t o) { advance(static_cast<unsigned>(o)); }
 +#endif
        void seek(unsigned o);

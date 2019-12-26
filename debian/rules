@@ -5,9 +5,15 @@
 # Reduce size of debug symbols to fix FTBFS due to the
 # 2GB/3GB address space limits on 32bit
 DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
-ifeq (32,$(DEB_HOST_ARCH_BITS))
-       export DEB_CFLAGS_MAINT_APPEND = -g1
-       export DEB_CXXFLAGS_MAINT_APPEND = -g1
+DEB_BUILD_ARCH      ?= $(shell dpkg-architecture -qDEB_BUILD_ARCH)
+ifeq (armhf,$(DEB_BUILD_ARCH))
+    export DEB_CFLAGS_MAINT_APPEND = -g0
+    export DEB_CXXFLAGS_MAINT_APPEND = -g0
+else
+    ifeq (32,$(DEB_HOST_ARCH_BITS))
+        export DEB_CFLAGS_MAINT_APPEND = -g1
+        export DEB_CXXFLAGS_MAINT_APPEND = -g1
+    endif
 endif
 
 ifeq ($(shell dpkg-vendor --is Ubuntu && echo yes) $(DEB_HOST_ARCH), yes i386)
@@ -85,6 +91,7 @@ override_dh_installinit:
 	install -d -m0755 debian/ceph-common/usr/lib/tmpfiles.d
 	install -m 0644 -D systemd/ceph.tmpfiles.d debian/ceph-common/usr/lib/tmpfiles.d/ceph.conf
 	# NOTE(jamespage): Install previous ceph-mon service from packaging for upgrades
+	install -d -m0755 debian/ceph-mon/lib/systemd/system
 	install -m0644 debian/lib-systemd/system/ceph-mon.service debian/ceph-mon/lib/systemd/system
 	# Ensure Debian/Ubuntu specific systemd units are NOT automatically enabled and started
 	# Enable systemd targets only
