@@ -10,3 +10,15 @@
    endif()
  
  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "i386|i686|amd64|x86_64|AMD64")
+--- a/src/erasure-code/jerasure/CMakeLists.txt
++++ b/src/erasure-code/jerasure/CMakeLists.txt
+@@ -13,6 +13,9 @@ if(HAVE_ARMV8_SIMD)
+ endif()
+ if(HAVE_ARM_NEON)
+   list(APPEND GF_COMPILE_FLAGS ARM_NEON)
++  if(CMAKE_LIBRARY_ARCHITECTURE EQUAL "arm-linux-gnueabi")
++    list(APPEND GF_COMPILE_FLAGS "-mfloat-abi=softfp")
++  endif()
+ endif()
+ if(HAVE_INTEL_SSE)
+   list(APPEND GF_COMPILE_FLAGS INTEL_SSE)

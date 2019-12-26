@@ -737,7 +737,7 @@ inline namespace v14_2_0 {
 
       void advance(int o) = delete;
       void advance(unsigned o);
-#if !defined(__i386__) && !defined(__arm__)
+#if !defined(__i386__) && !defined(__arm__) && !(defined(__mips__) && defined(_MIPSEL) && _MIPS_SIM==_ABIO32)
       void advance(size_t o) { advance(static_cast<unsigned>(o)); }
 #endif
       void seek(unsigned o);

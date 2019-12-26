@@ -1,3 +1,14 @@
+ceph (14.2.4-4) unstable; urgency=medium
+
+  * [b70efb1] Create missing directories for arch:all build.
+  * [3e4530f] try to save even more memory on armhf.
+    Don't build debug flags at all.
+  * [b478ee5] Avoid overloading on mipsel.
+    Add mipsel to debian/patches/32bit-avoid-overloading.patch
+  * [85eb6e9] Also build jerasure with softfp on armel.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Thu, 26 Dec 2019 16:03:51 +0100
+
 ceph (14.2.4-3) unstable; urgency=medium
 
   [ Bernd Zeimetz ]
