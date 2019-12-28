@@ -1,3 +1,19 @@
+ceph (14.2.4-5) unstable; urgency=medium
+
+  [ Bernd Zeimetz ]
+  * [453eaa4] Avoid using make -j 32 on powerpc.
+    A lot of CPU do not always help.
+
+  [ Milan Kupcevic ]
+  * [c6ec924] cherry pick critical bluestore data corruption fix
+    (Closes: #947457)
+
+  [ Bernd Zeimetz ]
+  * [e88fc21] Set -DWITH_BOOST_CONTEXT=OFF where necessary.
+    [!s390x !mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32]
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sat, 28 Dec 2019 15:54:51 +0100
+
 ceph (14.2.4-4) unstable; urgency=medium
 
   * [b70efb1] Create missing directories for arch:all build.
