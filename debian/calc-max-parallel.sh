@@ -22,4 +22,6 @@ elif [ ${total_ram} -le ${eight_g} ]; then
     echo "--max-parallel=2"
 elif [ ${total_ram} -le ${sixteen_g} ]; then
     echo "--max-parallel=4"
+else
+    echo "--max-parallel=6"
 fi

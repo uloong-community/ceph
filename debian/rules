@@ -52,7 +52,7 @@ ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   extraopts += -DBOOST_J=$(NUMJOBS)
 endif
 
-ifeq ($(DEB_HOST_ARCH), s390x)
+ifneq (,$(findstring $(DEB_HOST_ARCH),s390x mips64el ia64 m68k ppc64 riscv64 sh4 sparc64 x32))
   # beast depends on libboost_{context,coroutine} which is not supported on s390x
   extraopts += -DWITH_BOOST_CONTEXT=OFF
 else

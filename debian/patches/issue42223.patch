@@ -1,0 +1,22 @@
+Description: os/bluestore: consolidate extents from the same device only
+ Critical Bluestore data corruption fix for a bug first introduced in 14.2.3
+ and affecting both 14.2.3 and 14.2.4. This bug has been fixed in the upstream
+ 14.2.5 release.
+Origin: upstream, https://github.com/ceph/ceph/commit/20a90698a262905e97bae771b5950af04c00c67a
+Bug: https://tracker.ceph.com/issues/42223
+Bug-Github: https://github.com/ceph/ceph/pull/31621
+Bug-Debian: https://bugs.debian.org/947457
+Applied-Upstream: https://github.com/ceph/ceph/commit/117c8b5ca0130e02be98848b6c323812e271af27
+Last-Update: 2019-12-24
+---
+This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
+--- a/src/os/bluestore/bluefs_types.h
++++ b/src/os/bluestore/bluefs_types.h
+@@ -90,6 +90,7 @@
+   void append_extent(const bluefs_extent_t& ext) {
+     if (!extents.empty() &&
+ 	extents.back().end() == ext.offset &&
++	extents.back().bdev == ext.bdev &&
+ 	(uint64_t)extents.back().length + (uint64_t)ext.length < 0xffffffff) {
+       extents.back().length += ext.length;
+     } else {
