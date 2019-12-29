@@ -1,3 +1,20 @@
+ceph (14.2.4-6) unstable; urgency=medium
+
+  * [b1c9b5d] Try to reduce memory usage even further if needed.
+    gcc loves to eat too much memory on armhf mipsel armel.
+  * [d695778] Remove softfp patch in favour of build flags.
+    This hopefully avoids the need to update and debug the patch.
+  * [6eddb32] Build with clang(++) on armhf mipsel armel.
+    Reports seem to suggest that clang does not need as much memory as gcc.
+  * [b9420ba] Fix unsigned/size_t issue for sh4 & m86k.
+  * [0027181] Updating changelog
+  * [6502f60] Fix another 32bit size_t/uint64_t issue.
+    In src/common/options.cc line 192.
+  * [4a0b044] Fix another 32bit size_t/uint64_t issue.
+    This time: powerpc.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sun, 29 Dec 2019 17:38:10 +0100
+
 ceph (14.2.4-5) unstable; urgency=medium
 
   [ Bernd Zeimetz ]
