@@ -13,5 +13,4 @@ issue40781.patch
 bluefs-use-uint64_t-for-len.patch
 issue37490.patch
 issue40114.patch
-softfp-armel.patch
 issue42223.patch

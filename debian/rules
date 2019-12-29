@@ -2,14 +2,24 @@
 # -*- makefile -*-
 #export DH_VERBOSE=1
 
-# Reduce size of debug symbols to fix FTBFS due to the
-# 2GB/3GB address space limits on 32bit
 DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
-DEB_BUILD_ARCH      ?= $(shell dpkg-architecture -qDEB_BUILD_ARCH)
-ifeq (armhf,$(DEB_BUILD_ARCH))
-    export DEB_CFLAGS_MAINT_APPEND = -g0
-    export DEB_CXXFLAGS_MAINT_APPEND = -g0
+export DEB_BUILD_ARCH      ?= $(shell dpkg-architecture -qDEB_BUILD_ARCH)
+export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
+
+# try to save even more memory on some architectures
+# see #849657 for hints.
+ifneq (,$(findstring $(DEB_HOST_ARCH),armhf mipsel armel))
+  export CC=clang
+  export CXX=clang++
+  extraopts += -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+  extraopts += -DCMAKE_C_COMPILER=/usr/bin/clang
+  ifeq ($(DEB_HOST_ARCH),armel)
+    export DEB_CFLAGS_MAINT_APPEND= -mfloat-abi=softfp
+    export DEB_CXXFLAGS_MAINT_APPEND= -mfloat-abi=softfp
+  endif
 else
+    # Reduce size of debug symbols to fix FTBFS due to the
+    # 2GB/3GB address space limits on 32bit
     ifeq (32,$(DEB_HOST_ARCH_BITS))
         export DEB_CFLAGS_MAINT_APPEND = -g1
         export DEB_CXXFLAGS_MAINT_APPEND = -g1
@@ -28,7 +38,6 @@ export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic
 # Enable hardening
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
-export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
 export JAVA_HOME=/usr/lib/jvm/default-java
 ## Set JAVAC to prevent FTBFS due to incorrect use of 'gcj' if found (see "m4/ac_prog_javac.m4").
