@@ -10,7 +10,7 @@ Homepage: http://ceph.com/
 Vcs-Git: https://salsa.debian.org/ceph-team/ceph.git
 Vcs-Browser: https://salsa.debian.org/ceph-team/ceph
 Build-Depends:
- clang [armhf mipsel armel],
+ clang [armhf mipsel armel m68k sh4],
  cmake,
  cython,
  cython3,

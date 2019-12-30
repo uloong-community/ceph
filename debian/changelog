@@ -1,3 +1,17 @@
+ceph (14.2.4-7) unstable; urgency=medium
+
+  * [9b97753] Make sure we use ccache if needed.
+  * [e11bd05] Make ceph build with clang.
+  * [cd20706] Disable NEON for armel.
+    Patching cmake/modules/SIMDExt.cmake and
+    src/erasure-code/jerasure/gf-complete/m4/ax_ext.m4 to avoid -mfpu=neon
+    on armel.
+  * [3dbd1ac] d/rules: Remove the armel fpu options.
+    Hopefully properly patched now.
+  * [da253e4] m68k, sh4: build with clang to avoid gcc OOM.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Tue, 31 Dec 2019 00:13:23 +0100
+
 ceph (14.2.4-6) unstable; urgency=medium
 
   * [b1c9b5d] Try to reduce memory usage even further if needed.
