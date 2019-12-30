@@ -6,17 +6,20 @@ DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
 export DEB_BUILD_ARCH      ?= $(shell dpkg-architecture -qDEB_BUILD_ARCH)
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 
+# support ccache for faster build
+# cmake uses /usr/bin/c*
+ifeq (yes,$(findstring yes,$(shell test -L /usr/lib/ccache/c++ && test -L /usr/lib/ccache/cc && echo -n yes)))
+  extraopts += -DCMAKE_CXX_COMPILER=/usr/lib/ccache/c++
+  extraopts += -DCMAKE_C_COMPILER=/usr/lib/ccache/cc
+endif
+
 # try to save even more memory on some architectures
 # see #849657 for hints.
-ifneq (,$(findstring $(DEB_HOST_ARCH),armhf mipsel armel))
+ifneq (,$(findstring $(DEB_HOST_ARCH),armhf mipsel armel sh4 m68k))
   export CC=clang
   export CXX=clang++
   extraopts += -DCMAKE_CXX_COMPILER=/usr/bin/clang++
   extraopts += -DCMAKE_C_COMPILER=/usr/bin/clang
-  ifeq ($(DEB_HOST_ARCH),armel)
-    export DEB_CFLAGS_MAINT_APPEND= -mfloat-abi=softfp
-    export DEB_CXXFLAGS_MAINT_APPEND= -mfloat-abi=softfp
-  endif
 else
     # Reduce size of debug symbols to fix FTBFS due to the
     # 2GB/3GB address space limits on 32bit

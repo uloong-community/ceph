@@ -14,3 +14,5 @@ bluefs-use-uint64_t-for-len.patch
 issue37490.patch
 issue40114.patch
 issue42223.patch
+fix-clang-build.patch
+debian-armel-armhf-buildflags.patch
