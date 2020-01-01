@@ -9,8 +9,7 @@ export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 # support ccache for faster build
 # cmake uses /usr/bin/c*
 ifeq (yes,$(findstring yes,$(shell test -L /usr/lib/ccache/c++ && test -L /usr/lib/ccache/cc && echo -n yes)))
-  extraopts += -DCMAKE_CXX_COMPILER=/usr/lib/ccache/c++
-  extraopts += -DCMAKE_C_COMPILER=/usr/lib/ccache/cc
+  extraopts += -DWITH_CCACHE=ON
 endif
 
 # try to save even more memory on some architectures
@@ -82,6 +81,12 @@ MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
 
 override_dh_auto_configure:
 	dh_auto_configure --buildsystem=cmake -- $(extraopts)
+# after trying to patch the various places where HAVE_ARM_NEON is used
+# the easiest way to get rid of it on armel seems to be to patch the cmake
+# cache file.
+ifeq ($(DEB_HOST_ARCH),armel)
+	sed 's,^HAVE_ARM_NEON.*,HAVE_ARM_NEON:INTERNAL=0,' -i obj-arm-linux-gnueabi/CMakeCache.txt
+endif
 
 override_dh_auto_install:
 	dh_auto_install --destdir=$(CURDIR)/debian/tmp --buildsystem=cmake
