@@ -11,8 +11,8 @@ usr/share/ceph/mgr/iostat
 usr/share/ceph/mgr/localpool
 usr/share/ceph/mgr/mgr_module.*
 usr/share/ceph/mgr/mgr_util.*
-usr/share/ceph/mgr/orchestrator.*
 usr/share/ceph/mgr/orchestrator_cli
+usr/share/ceph/mgr/orchestrator.*
 usr/share/ceph/mgr/osd_perf_query
 usr/share/ceph/mgr/pg_autoscaler
 usr/share/ceph/mgr/progress
@@ -21,8 +21,8 @@ usr/share/ceph/mgr/rbd_support
 usr/share/ceph/mgr/restful
 usr/share/ceph/mgr/selftest
 usr/share/ceph/mgr/status
+usr/share/ceph/mgr/test_orchestrator
 usr/share/ceph/mgr/telegraf
 usr/share/ceph/mgr/telemetry
-usr/share/ceph/mgr/test_orchestrator
 usr/share/ceph/mgr/volumes
 usr/share/ceph/mgr/zabbix

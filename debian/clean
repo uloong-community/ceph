@@ -28,3 +28,5 @@ src/rapidjson/thirdparty/gtest/googletest/msvc/gtest_prod_test-md.vcproj
 src/rapidjson/thirdparty/gtest/googletest/msvc/gtest_prod_test.vcproj
 src/rapidjson/thirdparty/gtest/googletest/msvc/gtest_unittest-md.vcproj
 src/rapidjson/thirdparty/gtest/googletest/msvc/gtest_unittest.vcproj
+debian/ceph-common.logrotate
+debian/radosgw.init

@@ -152,6 +152,8 @@ librbd.so.1 librbd1 #MINVER#
  rbd_mirror_mode_get@Base 10.1.0
  rbd_mirror_mode_set@Base 10.1.0
  rbd_mirror_peer_add@Base 10.1.0
+ rbd_mirror_peer_bootstrap_create@Base 14.2.5
+ rbd_mirror_peer_bootstrap_import@Base 14.2.5
  rbd_mirror_peer_get_attributes@Base 14.2.0
  rbd_mirror_peer_list@Base 10.1.0
  rbd_mirror_peer_list_cleanup@Base 10.1.0
@@ -159,6 +161,8 @@ librbd.so.1 librbd1 #MINVER#
  rbd_mirror_peer_set_attributes@Base 14.2.0
  rbd_mirror_peer_set_client@Base 10.1.0
  rbd_mirror_peer_set_cluster@Base 10.1.0
+ rbd_mirror_site_name_get@Base 14.2.5
+ rbd_mirror_site_name_set@Base 14.2.5
  rbd_namespace_create@Base 14.2.0
  rbd_namespace_exists@Base 14.2.0
  rbd_namespace_list@Base 14.2.0
