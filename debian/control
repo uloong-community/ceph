@@ -21,11 +21,12 @@ Build-Depends:
  dpkg-dev (>= 1.16.1~),
  gperf,
  javahelper,
+# Make-Check	jq,
  junit4,
  libaio-dev,
  libbabeltrace-ctf-dev,
  libbabeltrace-dev,
- libblkid-dev,
+ libblkid-dev (>= 2.17),
  libboost-atomic-dev (>= 1.67.0),
  libboost-chrono-dev (>= 1.67.0),
  libboost-context-dev (>= 1.67.0) [!s390x !mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32],
@@ -39,6 +40,7 @@ Build-Depends:
  libboost-system-dev (>= 1.67.0),
  libboost-thread-dev (>= 1.67.0),
  libbz2-dev,
+ libcap-ng-dev,
  libcunit1-dev,
  libcurl4-gnutls-dev,
  libedit-dev,
@@ -53,30 +55,41 @@ Build-Depends:
  libncurses-dev,
  libnss3-dev,
  liboath-dev,
- librabbitmq-dev,
  librdmacm-dev,
  libsnappy-dev,
  libssl-dev,
  libtool,
  libudev-dev,
+ libnl-3-dev,
+ libnl-genl-3-dev,
  libxml2-dev,
+ librabbitmq-dev,
  lsb-release,
  pkg-config,
  python3-all-dev,
- python3-bcrypt,
+# Make-Check    python3-bcrypt,
  python3-cherrypy3,
- python3-coverage,
- python3-nose,
+# Make-Check    python3-coverage,
+# Make-Check    python-jwt,
+# Make-Check    python3-nose,
  python3-pecan,
- python3-prettytable,
+# Make-Check    python3-openssl,
+# Make-Check    python3-prettytable,
+# Make-Check    python3-requests,
  python3-setuptools,
+# Make-Check    python3-six,
  python3-sphinx,
+# Make-Check    python3-tox,
+# Make-Check    python3-werkzeug,
+# Make-Check    socat,
  tox,
- uuid-dev,
+# Make-Check    uuid-dev,
  uuid-runtime,
  valgrind [amd64 armhf i386 powerpc],
+ virtualenv,
  xfslibs-dev,
- xfsprogs,
+# Make-Check    xfsprogs,
+# Make-Check    xmlstarlet,
  yasm [amd64],
  zlib1g-dev,
 Build-Conflicts:
@@ -125,12 +138,12 @@ Replaces:
  python-ceph (<< 0.94.1-1~),
 Recommends:
  chrony | time-daemon | ntp,
- libcephfs2,
- librados2,
- libradosstriper1,
- librbd1,
+ ceph-mds (= ${binary:Version}),
+ librados2 (= ${binary:Version}),
+ brbd1 (= ${binary:Version}),
 Suggests:
  logrotate,
+ btrfs-tools,
 Description: common ceph daemon libraries and management tools
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -274,21 +287,6 @@ Description: dashboard plugin for ceph-mgr
  See the Dashboard documentation at http://docs.ceph.com/ for details
  and a detailed feature overview.
 
-Package: ceph-mgr-diskprediction-cloud
-Architecture: all
-Depends:
- ceph-mgr (>= ${binary:Version}),
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
-Description: diskprediction-cloud plugin for ceph-mgr
- Ceph is a massively scalable, open-source, distributed
- storage system that runs on commodity hardware and delivers object,
- block and file system storage.
- .
- This package contains the diskprediction_cloud plugin for the ceph-mgr
- daemon, which helps predict disk failures.
-
 Package: ceph-mgr-diskprediction-local
 Architecture: all
 Depends:
@@ -307,14 +305,29 @@ Description: diskprediction-local plugin for ceph-mgr
  This package contains the diskprediction_local plugin for the ceph-mgr
  daemon, which helps predict disk failures.
 
-Package: ceph-mgr-rook
+Package: ceph-mgr-diskprediction-cloud
 Architecture: all
 Depends:
  ceph-mgr (>= ${binary:Version}),
- python3-six,
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
+Description: diskprediction-cloud plugin for ceph-mgr
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the diskprediction_cloud plugin for the ceph-mgr
+ daemon, which helps predict disk failures.
+
+
+Package: ceph-mgr-rook
+Architecture: all
+Depends: ceph-mgr (>= ${binary:Version}),
+         python3-six,
+         ${misc:Depends},
+         ${python3:Depends},
+         ${shlibs:Depends},
 Description: rook plugin for ceph-mgr
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -323,6 +336,24 @@ Description: rook plugin for ceph-mgr
  This package contains the rook plugin for ceph-mgr's orchestration
  functionality, to allow ceph-mgr to install and configure ceph using
  Rook.
+
+
+Package: ceph-mgr-k8sevents
+Architecture: all
+Depends: ceph-mgr (>= ${binary:Version}),
+         python3-kubernetes,
+         ${misc:Depends},
+         ${python:Depends},
+Description: kubernetes events plugin for ceph-mgr
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the k8sevents plugin, to allow ceph-mgr to send
+ ceph related events to the kubernetes events API, and track all events
+ that occur within the rook-ceph namespace.
+
+
 
 Package: ceph-mgr-ssh
 Architecture: all
@@ -457,6 +488,26 @@ Description: Java library for the Ceph File System
  .
  This package contains the Java library for interacting with the Ceph
  File System.
+
+
+Package: python3-ceph-argparse
+Architecture: linux-any
+Section: python
+Depends:
+ ${misc:Depends},
+ ${python3:Depends},
+Breaks:
+ ceph-common (<< 14.2.1-0~),
+Replaces:
+ ceph-common (<< 14.2.1-0~),
+Description: Python 3 utility libraries for Ceph CLI
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains types and routines for Python 3 used by the
+ Ceph CLI as well as the RESTful interface.
+
 
 Package: libcephfs-jni
 Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
@@ -658,24 +709,6 @@ Description: Meta-package for all Python 3.x modules for the Ceph libraries
  block and file system storage.
  .
  This package is a metapackage for all Ceph Python 3.x bindings.
-
-Package: python3-ceph-argparse
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
-Section: python
-Depends:
- ${misc:Depends},
- ${python3:Depends},
-Breaks:
- ceph-common (<< 14.2.1-0~),
-Replaces:
- ceph-common (<< 14.2.1-0~),
-Description: Python 3 utility libraries for Ceph CLI
- Ceph is a massively scalable, open-source, distributed
- storage system that runs on commodity hardware and delivers object,
- block and file system storage.
- .
- This package contains types and routines for Python 3 used by the
- Ceph CLI as well as the RESTful interface.
 
 Package: python3-cephfs
 Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32

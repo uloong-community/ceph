@@ -23,7 +23,7 @@ Signed-off-by: Kefu Chai <kchai@redhat.com>
 
 --- a/src/os/bluestore/BlueFS.cc
 +++ b/src/os/bluestore/BlueFS.cc
-@@ -1335,7 +1335,7 @@ void BlueFS::_drop_link(FileRef file)
+@@ -1468,7 +1468,7 @@ void BlueFS::_drop_link(FileRef file)
  int BlueFS::_read_random(
    FileReader *h,         ///< [in] read from here
    uint64_t off,          ///< [in] offset
@@ -32,7 +32,7 @@ Signed-off-by: Kefu Chai <kchai@redhat.com>
    char *out)             ///< [out] optional: or copy it here
  {
    auto* buf = &h->buf;
-@@ -1365,7 +1365,7 @@ int BlueFS::_read_random(
+@@ -1498,7 +1498,7 @@ int BlueFS::_read_random(
        s_lock.unlock();
        uint64_t x_off = 0;
        auto p = h->file->fnode.seek(off, &x_off);
@@ -43,7 +43,7 @@ Signed-off-by: Kefu Chai <kchai@redhat.com>
  	       << " of " << *p << dendl;
 --- a/src/os/bluestore/BlueFS.h
 +++ b/src/os/bluestore/BlueFS.h
-@@ -375,7 +375,7 @@ private:
+@@ -387,7 +387,7 @@ private:
    int _read_random(
      FileReader *h,   ///< [in] read from here
      uint64_t offset, ///< [in] offset
