@@ -1,3 +1,18 @@
+ceph (14.2.4-9) unstable; urgency=medium
+
+  * [8c74414] lower --max-parallel for >=16GB
+    g++ loves to eat ram
+  * [b15dcdd] Build-dep. on python3-dev instead python3-all-dev.
+    Thanks to Graham Inggs (Closes: #948021)
+  * [c98ea07] Install bash-completion in /usr again.
+    This change went missing somewhere during the import of the
+    changes done in Ubuntu between 12.2.11 and 14.2.4.
+    Thanks to Andreas Beckmann (Closes: #948165)
+  * [c7d90b9] Move manpages to ceph-common again.
+    This also went missing during the import.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sun, 05 Jan 2020 00:22:21 +0100
+
 ceph (14.2.4-8) unstable; urgency=medium
 
   * [e187e6a] Use WITH_CCACHE from cmake to build with ccache.

@@ -1,5 +1,4 @@
 ## install from source tree
-etc/bash_completion.d/ceph
 lib/systemd/system/ceph-crash.service
 usr/bin/ceph-crash
 usr/bin/ceph-run
