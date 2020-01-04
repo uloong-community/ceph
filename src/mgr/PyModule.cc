@@ -11,10 +11,6 @@
  * Foundation.  See file COPYING.
  */
 
-// Courtesy of http://stackoverflow.com/questions/1418015/how-to-get-python-exception-text
-#include <boost/python.hpp>
-#include <boost/algorithm/string/predicate.hpp>
-
 #include "BaseMgrModule.h"
 #include "BaseMgrStandbyModule.h"
 #include "PyOSDMap.h"
