@@ -1,6 +1,5 @@
 update-java-source-target-flags.patch
 disable-crypto.patch
-boost-py37-compat.patch
 32bit-avoid-overloading.patch
 32bit-avoid-size_t.patch
 # Ubuntu: civetweb max connections
@@ -12,3 +11,4 @@ civetweb-755-1.8-somaxconn-configurable_test.patch
 bluefs-use-uint64_t-for-len.patch
 fix-clang-build.patch
 debian-armel-armhf-buildflags.patch
+fix-bash-completion-location

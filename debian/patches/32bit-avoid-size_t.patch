@@ -1,7 +1,7 @@
-Description: Avoid use of size_t for pg trim calculations
+Description: Avoid use of size_t when necessary
  On 32 bit architectures size_t is not a 64 bit type, which
  causes comparison mismatch failures during compilation.
-Author: James Page <james.page@ubuntu.com>
+Author: James Page <james.page@ubuntu.com>, Bernd Zeimetz <bzed@debian.org>
 Forwarded: no
 
 --- a/src/osd/PrimaryLogPG.cc
@@ -56,3 +56,45 @@ Forwarded: no
      if (!error_message->empty()) {
        return -EINVAL;
      }
+--- a/src/os/bluestore/BlueFS.h
++++ b/src/os/bluestore/BlueFS.h
+@@ -69,7 +69,7 @@ public:
+    * @params
+    * alloc_size - allocation unit size to check
+    */
+-  virtual size_t available_freespace(uint64_t alloc_size) = 0;
++  virtual uint64_t available_freespace(uint64_t alloc_size) = 0;
+ };
+ 
+ class BlueFS {
+--- a/src/os/bluestore/BlueStore.cc
++++ b/src/os/bluestore/BlueStore.cc
+@@ -5523,12 +5523,12 @@ int BlueStore::allocate_bluefs_freespace
+   return 0;
+ }
+ 
+-size_t BlueStore::available_freespace(uint64_t alloc_size) {
+-  size_t total = 0;
+-  auto iterated_allocation = [&](size_t off, size_t len) {
++uint64_t BlueStore::available_freespace(uint64_t alloc_size) {
++  uint64_t total = 0;
++  auto iterated_allocation = [&](uint64_t off, uint64_t len) {
+     //only count in size that is alloc_size aligned
+-    size_t dist_to_alignment;
+-    size_t offset_in_block = off & (alloc_size - 1);
++    uint64_t dist_to_alignment;
++    uint64_t offset_in_block = off & (alloc_size - 1);
+     if (offset_in_block == 0)
+       dist_to_alignment = 0;
+     else
+--- a/src/os/bluestore/BlueStore.h
++++ b/src/os/bluestore/BlueStore.h
+@@ -3064,7 +3064,7 @@ private:
+     PExtentVector& extents) override {
+     return allocate_bluefs_freespace(min_size, size, &extents);
+   };
+-  size_t available_freespace(uint64_t alloc_size) override;
++  uint64_t available_freespace(uint64_t alloc_size) override;
+ 
+ public:
+   struct sb_info_t {
