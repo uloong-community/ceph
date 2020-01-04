@@ -16,3 +16,4 @@ issue40114.patch
 issue42223.patch
 fix-clang-build.patch
 debian-armel-armhf-buildflags.patch
+fix-bash-completion-location
