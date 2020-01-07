@@ -5,7 +5,6 @@ Maintainer: Ceph Packaging Team <team+ceph@tracker.debian.org>
 Uploaders: James Page <jamespage@debian.org>,
            Gaudenz Steinlin <gaudenz@debian.org>,
            Bernd Zeimetz <bzed@debian.org>
-XSBC-Original-Maintainer: Ceph Packaging Team <team+ceph@tracker.debian.org>
 Homepage: http://ceph.com/
 Vcs-Git: https://salsa.debian.org/ceph-team/ceph.git
 Vcs-Browser: https://salsa.debian.org/ceph-team/ceph
@@ -174,6 +173,7 @@ Breaks:
  librbd1 (<< 0.94.1-1~),
  python-ceph (<< 0.94.1-1~),
  radosgw (<< 12.0.3-0~),
+ ceph-mds (<< 14.2.5-3~),
 Replaces:
  ceph (<< 9.2.0-0~),
  ceph-client-tools,
@@ -182,6 +182,7 @@ Replaces:
  librbd1 (<< 0.94.1-1~),
  python-ceph (<< 0.94.1-1~),
  radosgw (<< 12.0.3-0~),
+ ceph-mds (<< 14.2.5-3~),
 Suggests:
  ceph,
  ceph-mds,

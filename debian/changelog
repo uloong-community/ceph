@@ -1,5 +1,25 @@
-ceph (14.2.5-2) experimental; urgency=medium
+ceph (14.2.5-3) unstable; urgency=medium
 
+  * Uploading to unstable
+
+  * [010db9a] Fix ceph-mgr - indefinite queue growth hangs.
+    Applying the backport for the fix
+    https://github.com/ceph/ceph/pull/32466
+    Thanks to Milan Kupcevic (Closes: #947969)
+  * [b01de37] Merge branch 'debian/unstable' into debian/experimental
+  * [c8f35e5] Add breaks/replaces for ceph-common - ceph mds.
+  * [ee905cb] Revert "Configure gbp for experimental"
+    This reverts commit 3bcd5ac5f416b902a868036c243d7f19752c82f8.
+  * [6303513] Revert "CI: build in experimental"
+    This reverts commit d481122833e611c69c28e2b381e1cc1c8f689385.
+  * [f1a9482] Snapshot changelog
+  * [6e955c8] Removing automatic Ubuntu header
+  * [b90d95a] Mark patch as forwarded
+
+ -- Bernd Zeimetz <bzed@debian.org>  Tue, 07 Jan 2020 20:50:28 +0100
+
+ceph (14.2.5-2) experimental; urgency=medium
+  
   * [8c74414] lower --max-parallel for >=16GB
     g++ loves to eat ram
   * [b15dcdd] Build-dep. on python3-dev instead python3-all-dev.
@@ -42,6 +62,21 @@ ceph (14.2.5-1) experimental; urgency=medium
   * [fbc33a3] Add missing > in Dependency.
 
  -- Bernd Zeimetz <bzed@debian.org>  Thu, 02 Jan 2020 10:52:50 +0100
+
+ceph (14.2.4-9) unstable; urgency=medium
+
+  * [8c74414] lower --max-parallel for >=16GB
+    g++ loves to eat ram
+  * [b15dcdd] Build-dep. on python3-dev instead python3-all-dev.
+    Thanks to Graham Inggs (Closes: #948021)
+  * [c98ea07] Install bash-completion in /usr again.
+    This change went missing somewhere during the import of the
+    changes done in Ubuntu between 12.2.11 and 14.2.4.
+    Thanks to Andreas Beckmann (Closes: #948165)
+  * [c7d90b9] Move manpages to ceph-common again.
+    This also went missing during the import.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sun, 05 Jan 2020 00:22:21 +0100
 
 ceph (14.2.4-8) unstable; urgency=medium
 

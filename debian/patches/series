@@ -12,3 +12,5 @@ bluefs-use-uint64_t-for-len.patch
 fix-clang-build.patch
 debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
+32466.patch-1
+32466.patch-2

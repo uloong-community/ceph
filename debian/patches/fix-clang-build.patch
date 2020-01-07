@@ -1,7 +1,7 @@
 Description: Fix building with clang.
   https://tracker.ceph.com/issues/43437
 Author: Bernd Zeimetz <bzed@debian.org>
-Forwarded: no
+Forwarded: yes
 
 --- a/src/rgw/rgw_rest_conn.h
 +++ b/src/rgw/rgw_rest_conn.h
