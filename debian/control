@@ -1,7 +1,8 @@
 Source: ceph
 Section: admin
 Priority: optional
-Maintainer: Ceph Packaging Team <team+ceph@tracker.debian.org>
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+XSBC-Original-Maintainer: Ceph Packaging Team <team+ceph@tracker.debian.org>
 Uploaders: James Page <jamespage@debian.org>,
            Gaudenz Steinlin <gaudenz@debian.org>,
            Bernd Zeimetz <bzed@debian.org>
@@ -139,7 +140,7 @@ Recommends:
  chrony | time-daemon | ntp,
  ceph-mds (= ${binary:Version}),
  librados2 (= ${binary:Version}),
- brbd1 (= ${binary:Version}),
+ librbd1 (= ${binary:Version}),
 Suggests:
  logrotate,
  btrfs-tools,
@@ -270,8 +271,10 @@ Depends:
  ceph-mgr (>= ${binary:Version}),
  python3-bcrypt,
  python3-cherrypy3,
+ python3-distutils,
  python3-jwt,
  python3-openssl,
+ python3-routes,
  python3-werkzeug,
  ${misc:Depends},
  ${python3:Depends},
@@ -703,7 +706,8 @@ Depends:
  python3-cephfs (>= ${source:Version}), python3-cephfs (<< ${source:Version}.1~),
  python3-rados (>= ${source:Version}), python3-rados (<< ${source:Version}.1~),
  python3-rbd (>= ${source:Version}), python3-rbd (<< ${source:Version}.1~),
- python3-rgw (>= ${source:Version}), python3-rgw (<< ${source:Version}.1~)
+ python3-rgw (>= ${source:Version}), python3-rgw (<< ${source:Version}.1~),
+ ${misc:Depends},
 Description: Meta-package for all Python 3.x modules for the Ceph libraries
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
