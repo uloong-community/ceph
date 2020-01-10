@@ -1,3 +1,14 @@
+ceph (14.2.5-3ubuntu1) focal; urgency=medium
+
+  * Merge from Debian unstable, remaining changes:
+    - d/control: Add missing Depends on python3-{distutils,routes} to
+      ceph-mgr-dashboard package (LP: #1858304).
+  * All other changes merged into Debian packaging (Thanks Bernd).
+  * d/control: Fix misnamed package Recommends brbd1 -> librbd1.
+  * d/control: Add missing debhelper misc:Depends for python3-ceph.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 10 Jan 2020 09:22:49 +0000
+
 ceph (14.2.5-3) unstable; urgency=medium
 
   * Uploading to unstable
@@ -318,6 +329,224 @@ ceph (14.2.4-1) unstable; urgency=medium
 
  -- Bernd Zeimetz <bzed@debian.org>  Mon, 18 Nov 2019 14:18:10 +0100
 
+ceph (14.2.4-0ubuntu3) focal; urgency=medium
+
+  * Drop uninstallable and unneeded server binaries on i386.
+
+ -- Steve Langasek <steve.langasek@ubuntu.com>  Sat, 21 Dec 2019 17:05:10 -0600
+
+ceph (14.2.4-0ubuntu2) focal; urgency=medium
+
+  [ Dariusz Gadomski ]
+  * d/p/issue37490.patch: Cherry pick fix to optimize LVM queries in
+    ceph-volume, resolving performance issues in systems under heavy load
+    or with large numbers of disks (LP: #1850754).
+
+  [ James Page ]
+  * d/p/issue40114.patch: Cherry pick endian fixes to resolve issues
+    using Ceph on big-endian architectures such as s390x (LP: #1851290).
+
+ -- Dariusz Gadomski <dariusz.gadomski@canonical.com>  Wed, 06 Nov 2019 11:08:53 +0100
+
+ceph (14.2.4-0ubuntu1) focal; urgency=medium
+
+  * New upstream release (LP: #1850901):
+    - d/p/more-py3-compat.patch,ceph-volume-wait-for-lvs.patch,
+      ceph-volume-wait-for-lvs.patch: Drop, included upstream.
+    - d/p/bluefs-use-uint64_t-for-len.patch: Cherry pick fix to resolve
+      FTBFS on 32 bit architectures.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 04 Nov 2019 14:10:20 +0000
+
+ceph (14.2.2-0ubuntu4) focal; urgency=medium
+
+  * No-change rebuild to build with python3.8.
+
+ -- Matthias Klose <doko@ubuntu.com>  Fri, 18 Oct 2019 18:38:16 +0000
+
+ceph (14.2.2-0ubuntu3) eoan; urgency=medium
+
+  * d/rules: Disable SPDK support as this generates a build which
+    has a minimum CPU baseline of 'corei7' on x86_64 which is not
+    compatible with older CPU's (LP: #1842020).
+  * d/p/issue40781.patch: Cherry pick fix for py3 compatibility in ceph-
+    crash.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 03 Sep 2019 14:52:38 +0100
+
+ceph (14.2.2-0ubuntu2) eoan; urgency=medium
+
+  [ Eric Desrochers ]
+  * Ensure that daemons are not automatically restarted during package
+    upgrades (LP: #1840347):
+    - d/rules: Use "--no-restart-after-upgrade" and "--no-stop-on-upgrade"
+      instead of "--no-restart-on-upgrade".
+    - d/rules: Drop exclusion for ceph-[osd,mon,mds] for restarts.
+
+  [ Jesse Williamson ]
+  * d/p/civetweb-755-1.8-somaxconn-configurable*.patch: Backport changes
+    to civetweb to allow tuning of SOMAXCONN in Ceph RADOS Gateway
+    deployments (LP: #1838109).
+
+  [ James Page ]
+  * d/p/ceph-volume-wait-for-lvs.patch: Cherry pick inflight fix to
+    ensure that required wal and db devices are present before
+    activating OSD's (LP: #1828617).
+
+  [ Steve Beattie ]
+  * SECURITY UPDATE: RADOS gateway remote denial of service
+    - d/p/CVE-2019-10222.patch: rgw: asio: check the remote endpoint
+      before processing requests.
+    - CVE-2019-10222
+
+ -- James Page <james.page@ubuntu.com>  Thu, 29 Aug 2019 13:54:25 +0100
+
+ceph (14.2.2-0ubuntu1) eoan; urgency=medium
+
+  * New upstream release.
+  * d/p/fix-py3-encoding-fsid.patch: Drop, no longer required.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 28 Aug 2019 08:42:02 +0100
+
+ceph (14.2.1-0ubuntu3) eoan; urgency=medium
+
+  * d/p/pybind-auto-encode-decode-cstr.patch: Drop, reverted upstream.
+  * d/p/fix-py3-encoding-fsid.patch: Cherry pick correct fix to resolve
+    FSID encoding issues under Python 3 (LP: #1833079).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 25 Jun 2019 08:02:09 +0100
+
+ceph (14.2.1-0ubuntu2) eoan; urgency=medium
+
+  * d/p/pybind-auto-encode-decode-cstr.patch: Cherry pick fix to ensure
+    that encoding/decoding of strings is correctly performed under
+    Python 3 (LP: #1833079).
+
+ -- James Page <james.page@ubuntu.com>  Fri, 21 Jun 2019 07:08:20 +0100
+
+ceph (14.2.1-0ubuntu1) eoan; urgency=medium
+
+  * New upstream release.
+  * d/p/misc-32-bit-fixes.patch: Drop, included upstream.
+  * d/p/py37-compat.patch: Drop, included upstream.
+  * d/p/collections.abc-compat.patch: Drop, included in release.
+  * d/p/*: Refresh.
+  * d/*: Re-sync packaging with upstream for Nautilus release.
+  * d/control,ceph-test.*,rules: Disable build of test binaries, drop
+    ceph-test binary package (reduce build size).
+  * d/control,rules: Use system boost libraries (reduce build time).
+  * d/control: Add dependency on smartmontools, suggest use of nvme-cli
+    for ceph-osd package.
+  * d/p/32bit-*.patch: Fix misc 32 bit related issues which cause
+    compilation failures on armhf and i386 architectures.
+  * d/control: Add Breaks/Replaces on ceph-common for ceph-argparse to
+    deal with move of Python module.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 29 May 2019 05:25:27 +0100
+
+ceph (13.2.4+dfsg1-0ubuntu2) disco; urgency=medium
+
+  * Rebuild for libleveldb1v5 -> libleveldb1d transition.
+
+ -- Adam Conrad <adconrad@ubuntu.com>  Fri, 12 Apr 2019 12:37:05 -0600
+
+ceph (13.2.4+dfsg1-0ubuntu1) disco; urgency=medium
+
+  * New upstream release (LP: #1810766).
+  * d/p/*: Refresh.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 08 Jan 2019 11:40:47 +0000
+
+ceph (13.2.2+dfsg1-0ubuntu4) disco; urgency=medium
+
+  * d/p/more-py3-compat.patch: Add more py3 fixes.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 07 Dec 2018 10:31:26 +0000
+
+ceph (13.2.2+dfsg1-0ubuntu3) disco; urgency=medium
+
+  * d/p/more-py3-compat.patch: Misc Python 3 fixes in ceph-create-keys.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 05 Dec 2018 16:37:07 +0000
+
+ceph (13.2.2+dfsg1-0ubuntu2) disco; urgency=medium
+
+  * d/tests/python-ceph: Fix python3 test support resolving
+    autopkgtest failure.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 30 Nov 2018 13:00:55 +0000
+
+ceph (13.2.2+dfsg1-0ubuntu1) disco; urgency=medium
+
+  * New upstream point release.
+  * d/p/*: Refresh.
+  * d/control,python-*.install,rules: Drop Python 2 support.
+  * d/tests: Update for Python 2 removal.
+  * d/p/misc-32-bit-fixes.patch: Update type of rgw_max_attr_name_len,
+    resolving SIGABRT in radosgw (LP: #1805145).
+  * d/p/boost-py37-compat.patch: Fix compilation issue with boost
+    imports conflicting with ceph's assert.h header.
+  * d/p/collections.abc-compat.patch: Selective cherry-pick of upstream
+    fix for future compatibility with Python 3.8, avoiding deprecation
+    warnings under Python 3.7.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 29 Nov 2018 09:34:25 +0000
+
+ceph (13.2.1+dfsg1-0ubuntu3) disco; urgency=medium
+
+  * No-change rebuild for python3.7 as the default python3.
+
+ -- Matthias Klose <doko@ubuntu.com>  Tue, 30 Oct 2018 19:25:09 +0100
+
+ceph (13.2.1+dfsg1-0ubuntu2) cosmic; urgency=medium
+
+  * d/ceph-mds.install: Install missing systemd configuration
+    (LP: #1789927).
+
+ -- James Page <james.page@ubuntu.com>  Thu, 30 Aug 2018 16:07:10 +0100
+
+ceph (13.2.1+dfsg1-0ubuntu1) cosmic; urgency=medium
+
+  * Re-instate 32bit architectures.
+    - d/control: Switch back to linux-any
+    - d/p/misc-32-bit-fixes.patch: Misc fixes for compilation
+      failures under 32 bit architectures.
+    - d/rules: Disable SPDK integration under i386.
+  * Repack upstream tarball, excluding non-DFSG sources (LP: #1750848):
+    - d/copyright: Purge upstream tarball of minified js files, which
+      are neither shipped in binaries or required for package build.
+    - d/watch: Add dversionmangle for +dfsg\d version suffix.
+  * d/control,rules: Drop requirement for gcc-7 for arm64.
+  * d/ceph-osd.udev: Add udev rules for sample LVM layout for OSD's,
+    ensuring that LV's have ceph:ceph ownership (LP: #1767087).
+
+ -- James Page <james.page@ubuntu.com>  Thu, 09 Aug 2018 14:20:08 +0100
+
+ceph (13.2.1-0ubuntu1) cosmic; urgency=medium
+
+  * d/copyright,source.lintian-overrides: Exclude jsonchecker component
+    of rapidjson avoiding license-problem-json-evil non-free issue.
+  * New upstream point release.
+  * d/control: Remove obsolete X{S}-* fields.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 01 Aug 2018 11:13:12 +0100
+
+ceph (13.2.0-0ubuntu1) cosmic; urgency=medium
+
+  * New upstream release.
+  * Sync with changes in upstream packaging:
+    - d/*.install,rules: Use generated systemd unit files for install
+    - d/ceph-test.install: Drop binaries removed upstream.
+  * d/p/*: Refresh and drop as needed.
+  * d/*.symbols: Refresh for new release.
+  * d/rules,calc-max-parallel.sh: Automatically calculate the maximum
+    number of parallel compilation units based on total memory.
+  * d/control: Drop support for 32 bit architectures.
+  * d/control: Update Vcs-* fields for Ubuntu.
+  * d/control: Drop min python version field.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 24 Jul 2018 11:01:39 +0100
+
 ceph (12.2.11+dfsg1-2.1) unstable; urgency=medium
 
   * Non-maintainer upload.
@@ -484,6 +713,159 @@ ceph (12.2.8+dfsg1-1) unstable; urgency=medium
   * [b83166] Change architecture of ceph-fuse to linux-any (from amd64)
 
  -- Gaudenz Steinlin <gaudenz@debian.org>  Sun, 28 Oct 2018 23:43:10 +0100
+
+ceph (12.2.4-0ubuntu1.1) bionic; urgency=medium
+
+  * d/p/update-java-source-target-flags.patch: Use --release instead
+    of -source/-target and set release to 7 as that is the minimum
+    required for OpenJDK 11 (LP: #1766998).
+  * d/p/replace-javah-usage.patch: call -h during compilation time to
+    generate native header files and remove the javah call as the binary
+    is no longer part of openjdk-10 - javah has been deprecated since
+    openjdk-9 (LP: #1766995).
+
+ -- Tiago Stürmer Daitx <tiago.daitx@ubuntu.com>  Wed, 25 Apr 2018 01:45:34 +0000
+
+ceph (12.2.4-0ubuntu1) bionic; urgency=medium
+
+  [ James Page ]
+  * New upstream point release (LP: #1750826, #1731819, #1718134).
+  * d/ceph-osd.install: Add ceph-volume tools (LP: #1750376).
+  * d/*: wrap-and-sort -bast.
+  * d/control,compat: Bump debhelper compat level to 10.
+  * d/control: Switch to using python3-sphinx.
+  * d/rules: Switch to using WITH_BOOST_CONTEXT for rgw beast frontend
+    enablement.
+  * d/rules,control: Switch to using vendored boost as 1.66 is required.
+  * d/control: Add python-jinja2 to Depends of ceph-mgr (LP: #1752308).
+
+  [ Tiago Stürmer Daitx ]
+  * Update java source and target flags from 1.5 to 1.8. Allows it to run
+    using OpenJDK 8 or earlier and to be build with OpenJDK 9, 10, and 11
+    (LP: #1756854).
+
+  [ James Page ]
+  * d/ceph*.prerm: Drop, no longer needed as only use for removed upstart
+    and init.d methods of managing ceph daemons (LP: #1754585).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 20 Mar 2018 09:28:22 +0000
+
+ceph (12.2.2-0ubuntu2) bionic; urgency=medium
+
+  * d/control: Re-order Recommends to prefer chrony over time-daemon
+    (chrony/openntp) and ntp for Ubuntu (LP: #1744072).
+
+ -- Christian Ehrhardt <christian.ehrhardt@canonical.com>  Fri, 16 Feb 2018 09:19:21 +0100
+
+ceph (12.2.2-0ubuntu1) bionic; urgency=medium
+
+  * New upstream point release (LP: #1739002).
+    - d/p/armhf-ftbfs.patch: Cherry pick upstream fix to resolve
+      FTBFS on armhf.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 20 Dec 2017 08:44:40 +0000
+
+ceph (12.2.1-0ubuntu1) bionic; urgency=medium
+
+  * New upstream point release (LP: #1728576).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 31 Oct 2017 09:13:22 +0000
+
+ceph (12.2.0-0ubuntu2) bionic; urgency=medium
+
+  * No-change rebuild for boost soname change.
+
+ -- Matthias Klose <doko@ubuntu.com>  Thu, 26 Oct 2017 17:10:59 +0000
+
+ceph (12.2.0-0ubuntu1) artful; urgency=medium
+
+  * New upstream stable release.
+  * d/p/32bit-compat-service-daemon.patch: Dropped, accepted upstream.
+  * d/rules: Install ceph-volume systemd configuration.
+  * d/*.symbols: Refresh for new release.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 30 Aug 2017 17:27:07 +0100
+
+ceph (12.1.2-0ubuntu2) artful; urgency=medium
+
+  * d/p/rocksdb-fallthrough-i386.patch: Mark intentional fallthroughs
+    for compatibility with gcc-7.
+  * d/p/32bit-compat-service-daemon.patch: Fix implicit type conversion
+    for Boost variant types on 32 bit architectures (LP: #1709396).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 09 Aug 2017 16:43:46 +0100
+
+ceph (12.1.2-0ubuntu1) artful; urgency=medium
+
+  * New release candidate for next stable release.
+  * d/ceph-base.install: Increase scope of install wildcards to ensure
+    that all ceph modules are included in the binary package.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 07 Aug 2017 14:23:59 +0100
+
+ceph (12.1.1-0ubuntu1) artful; urgency=medium
+
+  * New release candidate for next stable release.
+  * d/p/ec-isa-module.patch: Drop, included upstream.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 26 Jul 2017 10:43:04 +0100
+
+ceph (12.1.0-0ubuntu1) artful; urgency=medium
+
+  * New release candidate for next stable release.
+  * Sync packaging changes with upstream:
+    - d/control,python3-*,rules: Add Python 3 support
+    - d/control,python-rgw.*: Add Python rgw module.
+    - d/control,ceph-mgr.*,rules: Add ceph-mgr binary packages.
+    - d/*.symbols: Update for new release.
+    - d/control,rules,*.install: Switch buildsystem to cmake.
+    - d/control,rados-objclass-dev.*: Add rados-objclass-dev
+      binary package.
+    - d/control,ceph-fs-common.install: Drop ceph-fs-common, fold
+      binaries into ceph-common.
+    - d/control,ceph-common.install: Move radosgw-admin to
+      ceph-common package.
+    - d/ceph-common.install: Install crypto modules on amd64 only.
+    - d/*: wrap-and-sort.
+    - d/p/*: Drop existing patches, either upstream or obsolete due
+      to switch to cmake build.
+    - d/control,rules: Drop use of dh-autoreconf.
+  * Use distro provided boost libraries:
+    - d/rules: Enable use of system boost instead of vendored copy.
+    - d/control: Add required boost dependencies >= 1.61.
+  * Support build on s390x:
+    - d/rules: Disable RGW Beast frontend on s390x architecture.
+    - d/control: Scope libboost-{context,coroutine}-dev to exclude
+      s390x.
+  * Support build on i386:
+    - d/p/0001-CoreLocalArray-class.patch,
+      d/p/0002-core-local-array-type-conversions.patch,
+      d/p/0003-Core-local-statistics.patch: Cherry pick rocksdb commits
+      to resolve compatibility with gcc-6 on i386.
+  * d/p/ec-isa-module.patch: Drop versioning of libec_isa.so to ensure
+    that it gets installed as part of the package.
+  * d/control,rules: Workaround arm64 compilation segfault by forcing
+    use of gcc-7 toolchain for this architecture.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 07 Jul 2017 08:02:02 +0000
+
+ceph (10.2.7-0ubuntu1) artful; urgency=medium
+
+  * New upstream point release (LP: #1684527):
+    - d/p/disable-openssl-linking.patch: Dropped, no longer required.
+    - d/control: Add BD on libssl-dev to support optional runtime
+      loading of openssl in the radosgw.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 21 Apr 2017 09:20:08 +0100
+
+ceph (10.2.6-0ubuntu1) zesty; urgency=medium
+
+  * New upstream stable point release (LP: #1671117):
+    - d/p/osd-limit-omap-data-in-push-op.patch,rgw_rados-creation_time.patch:
+      Dropped, included upstream.
+    - d/p/*: Refresh.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 09 Mar 2017 09:23:49 +0000
 
 ceph (10.2.5-7.2) unstable; urgency=medium
 
@@ -682,6 +1064,302 @@ ceph (10.2.5-1) unstable; urgency=medium
   * [e5aa0f] Remove Laszlo and add myself to uploaders
 
  -- Gaudenz Steinlin <gaudenz@debian.org>  Sat, 17 Dec 2016 22:40:22 +0100
+
+ceph (10.2.5-0ubuntu2) zesty; urgency=medium
+
+  * d/rules: Install upstream provided systemd targets and ensure they
+    are enabled and started on install to ensure that integrations aligned
+    to upstream packaging work with Ubuntu packages (LP: #1646583).
+  * d/rules,d/p/powerpc_libatomic.patch: Ensure linking with -latomic,
+    resolving FTBFS on powerpc architecture.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 17 Jan 2017 11:10:40 +0000
+
+ceph (10.2.5-0ubuntu1) zesty; urgency=medium
+
+  * New upstream stable release (LP: #1649856).
+    - d/p/32bit-ftbfs.patch: Drop, no longer needed.
+    - d/p/*: Refresh.
+    - d/ceph-common.install: Switch to RSA keys for drop.ceph.com.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 15 Dec 2016 07:51:11 +0000
+
+ceph (10.2.3-0ubuntu5) zesty; urgency=medium
+
+  * d/ceph.{postinst,preinst,postrm}: Ensure that ceph logrotate
+    configuration is purged on upgrade from pre-yakkety installs
+    (LP: #1635844).
+  * d/ceph-base.*,d/*.logrotate: Install logrotate configuration
+    in ceph-common, ensuring that all daemons get log rotation on
+    log files, deal with removal of logrotate configuration in
+    ceph-base for upgrades (LP: #1609866).
+
+ -- James Page <james.page@ubuntu.com>  Thu, 01 Dec 2016 08:54:21 +0000
+
+ceph (10.2.3-0ubuntu4) zesty; urgency=high
+
+  * No change rebuild against boost1.62.
+
+ -- Dimitri John Ledkov <xnox@ubuntu.com>  Tue, 01 Nov 2016 16:12:26 +0000
+
+ceph (10.2.3-0ubuntu3) zesty; urgency=medium
+
+  * rgw: Fixes for creation times for buckets (LP: #1587261).
+    - d/p/rgw_rados-creation_time.patch: Backport fix from upstream master.
+      - Fix logic error that leads to creation time being 0 instead of current
+        time when creating buckets.
+
+ -- Frode Nordahl <frode.nordahl@canonical.com>  Wed, 26 Oct 2016 14:39:55 +0200
+
+ceph (10.2.3-0ubuntu2) yakkety; urgency=medium
+
+  * d/control: Add Pre-Depends on ceph-common to ceph-osd to ensure
+    that ceph user and group are created prior to unpacking of udev
+    rules (LP: #1631328).
+  * d/control: Drop surplus Recommends on ceph-common for ceph-mon, as
+    it already has a in-direct Depends via ceph-base.
+
+ -- James Page <james.page@ubuntu.com>  Sat, 08 Oct 2016 16:16:00 +0100
+
+ceph (10.2.3-0ubuntu1) yakkety; urgency=medium
+
+  * New upstream point release (LP: #1628809):
+    - d/p/rocksdb-flags.patch: Dropped, included upstream.
+    - d/p/*: Refreshed.
+    - d/p/32bit-ftbfs.patch: Cherry pick fix for 32bit arch compat.
+    - d/ceph-{fs-common,fuse}.install: Fix install locations
+      for mount{.fuse}.ceph.
+  * Limit the amount of data per chunk in omap push operations to 64k,
+    ensuring that OSD threads don't hit timeouts during recovery
+    operations (LP: #1628750):
+    - d/p/osd-limit-omap-data-in-push-op.patch: Cherry pick fix from
+      upstream master branch.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 29 Sep 2016 21:44:33 +0100
+
+ceph (10.2.2-0ubuntu5) yakkety; urgency=medium
+
+  * No-change rebuild for boost soname change.
+
+ -- Matthias Klose <doko@ubuntu.com>  Thu, 04 Aug 2016 08:13:41 +0000
+
+ceph (10.2.2-0ubuntu4) yakkety; urgency=medium
+
+  * d/rules: Drop override_dh_strip from .PHONY to ensure files actually
+    get stripped.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 20 Jul 2016 09:26:41 +0100
+
+ceph (10.2.2-0ubuntu3) yakkety; urgency=medium
+
+  * d/rules,control: Drop -dbg packages and let Ubuntu builds take care of
+    ddeb generation instead.
+  * d/ceph-mon.install: Only install .py files for ceph_rest_api module.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 19 Jul 2016 10:36:32 +0100
+
+ceph (10.2.2-0ubuntu2) yakkety; urgency=medium
+
+  * d/ceph.install,d/etc/*: Drop pm based power management scripts as they
+    are not used under systemd (LP: #1455097).
+  * d/*: Split ceph-osd and ceph-mon into separate binary packages and add
+    new ceph-base binary package inline with upstream packaging changes
+    (LP: #1596063).
+  * d/rules,*.{postinst,prerm}: Drop install and management of upstart
+    configuration files; this package version onwards will only ever
+    target >= Xenial, which is a systemd baseline.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 14 Jul 2016 10:51:10 +0100
+
+ceph (10.2.2-0ubuntu1) yakkety; urgency=medium
+
+  * New upstream version (LP: #1585660):
+    - d/ceph.install: Drop install of 60-ceph-partuuid-workaround.rules
+      as no longer part of upstream codebase.
+  * d/control: Bumped Standards-Version to 3.9.8, no changes.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 16 Jun 2016 17:40:04 +0100
+
+ceph (10.2.1-0ubuntu2) yakkety; urgency=medium
+
+  * d/ceph-common.{preinst,postinst,postrm}: Ensure that rename of
+    /etc/default/ceph/ceph -> /etc/default/ceph is handled correctly
+    and that any end-user changes are preserved (LP: #1587516).
+
+ -- James Page <james.page@ubuntu.com>  Mon, 13 Jun 2016 20:53:52 +0100
+
+ceph (10.2.1-0ubuntu1) yakkety; urgency=medium
+
+  * New upstream version (LP: #1585660).
+    - d/p/drop-user-group-osd-prestart.patch: Dropped, included upstream.
+  * d/rules,ceph-common.install: Ensure that /etc/default/ceph is a file
+    and not a directory (LP: #1587516).
+
+ -- James Page <james.page@ubuntu.com>  Mon, 06 Jun 2016 09:23:35 +0100
+
+ceph (10.2.0-0ubuntu1) yakkety; urgency=medium
+
+  * Ceph Jewel stable release (LP: #1569249).
+
+ -- James Page <james.page@ubuntu.com>  Thu, 21 Apr 2016 19:54:54 +0100
+
+ceph (10.1.2-0ubuntu1) xenial; urgency=medium
+
+  * New upstream release candidate for Ceph Jewel:
+    - FFe: http://pad.lv/1563714.
+    - d/p/32bit-compat.patch,tasksmax-infinity.patch: Dropped,
+      included upstream.
+  * d/ceph-common.postinst: Silence output of usermod call (LP: #1569249).
+
+ -- James Page <james.page@ubuntu.com>  Thu, 14 Apr 2016 14:46:58 +0100
+
+ceph (10.1.1-0ubuntu1) xenial; urgency=medium
+
+  * New upstream release candidate for Ceph Jewel:
+    - FFe: http://pad.lv/1563714.
+    - d/p/*: Refresh.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 08 Apr 2016 16:30:43 +0100
+
+ceph (10.1.0-0ubuntu1) xenial; urgency=medium
+
+  * New upstream release candidate for Ceph Jewel
+    (see http://pad.lv/1563714 for FFe):
+    - d/control,rules,librgw*: Add new binary packages for librgw2.
+    - d/p/fix-systemd-escaping.patch,pybind-flags.patch: Dropped,
+      included upstream.
+    - d/p/*: Refresh remaining patches.
+    - d/control: Add BD on libldap2-dev for rados gateway.
+    - d/p/disable-openssl-linking.patch: Disable build time linking
+      with OpenSSL due to licensing incompatibilities.
+    - d/*.symbols: Add new symbols for RC.
+    - d/python-*.install: Correct wildcards for python module install.
+    - d/p/32bit-compat.patch: Cherry pick upstream fix for 32 bit
+      compatibility, resolving FTBFS on armhf/i386.
+  * d/rules: Strip rbd-mirror package correctly.
+  * d/rules: Install upstart and systemd configurations for rbd-mirror.
+  * d/copyright: Ensure that jerasure and gf-complete are not stripped
+    from the upstream release tarball.
+  * d/p/drop-user-group-osd-prestart.patch: Drop --setuser/--setgroup
+    arguments from call to ceph-osd-prestart.sh; they are not supported
+    and generate spurious non-fatal warning messages (LP: #1557461).
+  * d/p/tasksmax-infinity.patch: Drop systemd limitation of number of
+    processes and threads to long running ceph processes; the default
+    of 512 tasks is way to low for even a modest Ceph cluster
+    (LP: #1564917).
+  * d/rules: Ensure that dh_systemd_start does not insert maintainer
+    script snippets for ceph-mon and ceph-create-keys - service restart
+    should be handled outside of the packaging as it is under upstart
+    and for all other systemd unit files installed (LP: #1563330).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 06 Apr 2016 09:17:59 +0100
+
+ceph (10.0.5-0ubuntu1) xenial; urgency=medium
+
+  * New upstream point release, in preparation for Ceph Jewel.
+    - d/p/*: Refresh patches
+    - d/control: Enable rbd-mirror(-dbg) packages.
+    - d/control: Add BD on libboost-iostreams-dev.
+    - d/p/skip-setup.py-makefiles.patch,rules: Avoid use of virtualenv
+      to install ceph-disk and ceph-detect-init python modules.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 23 Mar 2016 14:07:58 +0000
+
+ceph (10.0.3-0ubuntu1) xenial; urgency=medium
+
+  * New upstream point release, in preparation for Ceph Jewel.
+    - d/p/*: Refresh patches
+    - d/rules,d/p/rocksdb-flags.patch: Enable rocksdb build for
+      experimental bluestore support, add patch to set g++ flags
+      correctly across all Ubuntu archs.
+    - d/rules: Enable gperftools use on arm64 architecture.
+    - d/ceph.install: Add ceph-bluefs-tool to install.
+  * d/*: wrap-and-sort.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 18 Mar 2016 10:41:37 +0000
+
+ceph (10.0.2-0ubuntu1) xenial; urgency=medium
+
+  * New upstream release, in preparation for Ceph Jewel stable release:
+    - d/control: Add python-dev to BD's.
+    - d/p/pybind-flags.patch: Ensure that python flags are correct
+      set for cython rbd build.
+    - d/python-rbd.install: Switch rbd python binding to cython.
+    - d/p/modules.patch: Dropped, no longer required as upstream.
+    - d/control,rbd-nbd.*,rules: Add rbd-nbd package.
+    - d/p/*: Tidy old redundant patches.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 18 Feb 2016 08:07:30 +0000
+
+ceph (9.2.0-0ubuntu6) xenial; urgency=medium
+
+  * d/ceph-mds.dirs: Actually create /var/lib/ceph/mds prior to changing
+    permissions (LP: #1544647).
+  * d/ceph.init: Restore link to init-ceph, resolving un-install failures
+    due to missing init script (LP: #1546112).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 17 Feb 2016 10:33:24 +0000
+
+ceph (9.2.0-0ubuntu5) xenial; urgency=medium
+
+  [ guessi ]
+  * d/ceph-mds.postinst: Fixup syntax error (LP: #1544647).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 16 Feb 2016 12:54:16 +0000
+
+ceph (9.2.0-0ubuntu4) xenial; urgency=medium
+
+  * d/p/fix-systemd-escaping.patch: Ensure that leading '/' is stripped
+    from block device paths when escaping for use in systemd unit
+    names.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 09 Feb 2016 11:03:03 +0000
+
+ceph (9.2.0-0ubuntu3) xenial; urgency=medium
+
+  * d/ceph{-common}.install: Move ceph_daemon module to common package
+    as its required to use the ceph command.
+  * d/rules: Disable parallel builds on arm64, resolving FTBFS due to
+    memory constraints in builders.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 15 Jan 2016 10:00:47 +0200
+
+ceph (9.2.0-0ubuntu2) xenial; urgency=medium
+
+  * d/control: Fixup broken Breaks/Replaces for backports to 14.04.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 06 Jan 2016 10:46:19 +0000
+
+ceph (9.2.0-0ubuntu1) xenial; urgency=medium
+
+  * [754935] Imported Upstream version 9.2.0
+    - [df85c3] Resync relevant packaging changes with upstream.
+    - [be5f82] Refresh patches.
+    - [d1f3fe] Add python-setuptools to BD's for ceph-detect-init.
+    - [b2f926] Add lsb-release to BD's to ensure that python modules are
+               installed to correct locations.
+    - [e4d702] Add python-sphinx to BD's to ensure man pages get generated
+               and installed.
+    - [3ead6e] Correct install location for ceph-monstore-update tool.
+    - [269754] [177b7a] Update symbols for new release.
+  * [6f322e5] Imported Upstream version 10.0.2
+    - [ba06deb] Add python-dev to BD's.
+    - [62c26dc] d/p/fix-systemd-escaping.patch: Ensure that leading '/' is
+                stripped from block device paths when escaping for use in
+                systemd unit names.
+    - [e02b2a1] d/p/pybind-flags.patch: Ensure that python flags are correct
+                set for cython rbd build.
+    - [d9dad09] Switch rbd python binding to cython
+  * [4c45629] Update NEWS file for infernalis changes.
+  * [940491e] Limit number of parallel builds to 2 to reduce memory footprint
+              on builders.
+  * [23e78f3] d/ceph-mds.postinst: Fix syntax error.
+  * [26182b5] d/ceph-mds.dirs: Actually create /var/lib/ceph/mds prior
+              to changing permissions (LP: #1544647).
+  * [414f4c1] d/ceph.init: Restore link to init-ceph, resolving un-install
+              failures due to missing init script (LP: #1546112).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 09 Dec 2015 18:02:30 +0000
 
 ceph (0.94.5-1) experimental; urgency=medium
 
@@ -1265,3 +1943,4 @@ ceph (0.23.1-1) experimental; urgency=low
   * Initial release (Closes: #506040)
 
  -- Sage Weil <sage@newdream.net>  Sun, 21 Nov 2010 15:22:21 -0800
+
