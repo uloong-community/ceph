@@ -1,3 +1,20 @@
+ceph (14.2.6-1) unstable; urgency=medium
+
+  [ James Page ]
+  * [2e50d5b] Fix misnamed package Recommends brbd1 -> librbd1
+  * [11df8ed] Add missing debhelper misc:Depends for python3-ceph
+  * [08c3c8b] Add missing Depends on python3-{distutils,routes} to ceph-mgr-dashboard package
+
+  [ Bernd Zeimetz ]
+  * [a87f434] Update upstream source from tag 'upstream/14.2.6'
+    Update to upstream version '14.2.6'
+    with Debian dir f37aa9f99ec09cc88d8e5e468c1f642fa7f77ef1
+  * [e91626b] Revert "Fix ceph-mgr - indefinite queue growth hangs"
+    This reverts commit 010db9a30458a6417ff667c3c11a3870edb8ee0c.
+    Patches were applied upstream for 14.2.6
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sun, 12 Jan 2020 23:13:27 +0100
+
 ceph (14.2.5-3) unstable; urgency=medium
 
   * Uploading to unstable
