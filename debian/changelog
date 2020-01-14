@@ -1,3 +1,11 @@
+ceph (14.2.5-3ubuntu2) focal; urgency=medium
+
+  * d/control: Recommends->Suggests on ceph-fuse for ceph-mds
+    package to avoid main inclusion.
+  * d/rules: Skip radosgw, ceph-common and rbd-mirror packages on i386.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 14 Jan 2020 09:27:03 +0000
+
 ceph (14.2.5-3ubuntu1) focal; urgency=medium
 
   * Merge from Debian unstable, remaining changes:
