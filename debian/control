@@ -221,8 +221,9 @@ Depends:
  ${shlibs:Depends},
 Recommends:
  ceph-common,
- ceph-fuse,
  libcephfs2,
+Suggests:
+ ceph-fuse,
 Breaks:
  ceph (<< 0.67.3-1),
 Replaces:
