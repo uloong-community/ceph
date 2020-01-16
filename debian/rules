@@ -14,7 +14,7 @@ endif
 
 # try to save even more memory on some architectures
 # see #849657 for hints.
-ifneq (,$(findstring $(DEB_HOST_ARCH),armhf mipsel armel sh4 m68k))
+ifneq (,$(findstring -$(DEB_HOST_ARCH)-,-armhf- -mipsel- -armel- -sh4- -m68k-))
   export CC=clang
   export CXX=clang++
   extraopts += -DCMAKE_CXX_COMPILER=/usr/bin/clang++
@@ -26,6 +26,11 @@ else
         export DEB_CFLAGS_MAINT_APPEND = -g1
         export DEB_CXXFLAGS_MAINT_APPEND = -g1
     endif
+endif
+
+# disable ceph-dencoder on mipsel to avoid clang oom
+ifneq (,$(findstring -$(DEB_HOST_ARCH)-,-mipsel-))
+    extraopts += -DDISABLE_DENCODER=1
 endif
 
 ifeq ($(shell dpkg-vendor --is Ubuntu && echo yes) $(DEB_HOST_ARCH), yes i386)
@@ -64,7 +69,7 @@ ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   extraopts += -DBOOST_J=$(NUMJOBS)
 endif
 
-ifneq (,$(findstring $(DEB_HOST_ARCH),s390x mips64el ia64 m68k ppc64 riscv64 sh4 sparc64 x32))
+ifneq (,$(findstring -$(DEB_HOST_ARCH)-,-s390x- -mips64el- -ia64- -m68k- -ppc64- -riscv64- -sh4- -sparc64- -x32-))
   # beast depends on libboost_{context,coroutine} which is not supported on s390x
   extraopts += -DWITH_BOOST_CONTEXT=OFF
 else
@@ -92,6 +97,10 @@ endif
 
 override_dh_auto_install:
 	dh_auto_install --buildsystem=cmake --destdir=$(DESTDIR)
+	if [ ! -f $(DESTDIR)/usr/bin/ceph-dencoder ]; then \
+	    cp debian/workarounds/ceph-dencoder-oom $(DESTDIR)/usr/bin/ceph-dencoder ;\
+	    chmod 755 $(DESTDIR)/usr/bin/ceph-dencoder ;\
+	fi
 	install -D -m 644 udev/50-rbd.rules $(DESTDIR)/lib/udev/rules.d/50-rbd.rules
 	install -D -m 644 src/etc-rbdmap $(DESTDIR)/etc/ceph/rbdmap
 	install -D -m 644 etc/sysctl/90-ceph-osd.conf $(DESTDIR)/etc/sysctl.d/30-ceph-osd.conf
