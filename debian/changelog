@@ -1,3 +1,15 @@
+ceph (14.2.6-2) experimental; urgency=medium
+
+  * [fc4df2f] d/rules: make sure mips doesn't match on mipsel/mips64el
+  * [3d9ed86] Add patch to disable dencoder build if needed.
+  * [ce0c9bb] Don't build ceph-dencoder on mipsel.
+    Its a debugging tool and does not build on mipsel due to g++/clang++
+    running out of memory.
+    Replacing it by a shellscript that prints an error message.
+  * [0d83e22] Configure gbp for experimental
+
+ -- Bernd Zeimetz <bzed@debian.org>  Thu, 16 Jan 2020 23:59:37 +0100
+
 ceph (14.2.6-1) unstable; urgency=medium
 
   [ James Page ]
