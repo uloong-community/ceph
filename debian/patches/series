@@ -13,3 +13,4 @@ fix-clang-build.patch
 debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 add-option-to-disable-ceph-dencoder.patch
+0443e40c11280ba3b7efcba61522afa70c4f8158.patch
