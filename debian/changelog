@@ -1,3 +1,9 @@
+ceph (14.2.6-4) unstable; urgency=high
+
+  * Really uploading to unstable now.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sat, 18 Jan 2020 19:58:32 +0100
+
 ceph (14.2.6-3) experimental; urgency=high
 
   * Uploading to unstable, including changes to make ceph
