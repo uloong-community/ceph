@@ -14,7 +14,7 @@ endif
 
 # try to save even more memory on some architectures
 # see #849657 for hints.
-ifneq (,$(findstring -$(DEB_HOST_ARCH)-,-armhf- -mipsel- -armel- -sh4- -m68k-))
+ifneq (,$(filter $(DEB_HOST_ARCH),armhf mipsel armel m68k))
   export CC=clang
   export CXX=clang++
   extraopts += -DCMAKE_CXX_COMPILER=/usr/bin/clang++
@@ -28,8 +28,13 @@ else
     endif
 endif
 
+# we don't have NEON on armel.
+ifeq ($(DEB_HOST_ARCH),armel)
+    extraopts += -DHAVE_ARM_NEON=0
+endif
+
 # disable ceph-dencoder on mipsel to avoid clang oom
-ifneq (,$(findstring -$(DEB_HOST_ARCH)-,-mipsel-))
+ifneq (,$(filter $(DEB_HOST_ARCH),mipsel))
     extraopts += -DDISABLE_DENCODER=1
 endif
 
@@ -69,7 +74,7 @@ ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   extraopts += -DBOOST_J=$(NUMJOBS)
 endif
 
-ifneq (,$(findstring -$(DEB_HOST_ARCH)-,-s390x- -mips64el- -ia64- -m68k- -ppc64- -riscv64- -sh4- -sparc64- -x32-))
+ifneq (,$(filter $(DEB_HOST_ARCH),s390x mips64el ia64 m68k ppc64 riscv64 sh4 sparc64 x32))
   # beast depends on libboost_{context,coroutine} which is not supported on s390x
   extraopts += -DWITH_BOOST_CONTEXT=OFF
 else
@@ -88,12 +93,6 @@ MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
 override_dh_auto_configure:
 	env | sort
 	dh_auto_configure --buildsystem=cmake -- $(extraopts)
-# after trying to patch the various places where HAVE_ARM_NEON is used
-# the easiest way to get rid of it on armel seems to be to patch the cmake
-# cache file.
-ifeq ($(DEB_HOST_ARCH),armel)
-	sed 's,^HAVE_ARM_NEON.*,HAVE_ARM_NEON:INTERNAL=0,' -i obj-arm-linux-gnueabi/CMakeCache.txt
-endif
 
 override_dh_auto_install:
 	dh_auto_install --buildsystem=cmake --destdir=$(DESTDIR)

@@ -9,9 +9,8 @@ Homepage: http://ceph.com/
 Vcs-Git: https://salsa.debian.org/ceph-team/ceph.git
 Vcs-Browser: https://salsa.debian.org/ceph-team/ceph
 Build-Depends:
- clang [armhf mipsel armel m68k sh4],
+ clang [armhf mipsel armel m68k],
  cmake,
- cython,
  cython3,
  debhelper (>= 10~),
  default-jdk,
@@ -96,7 +95,7 @@ Build-Conflicts:
 Standards-Version: 4.2.1
 
 Package: ceph
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ceph-mgr (= ${binary:Version}),
  ceph-mon (= ${binary:Version}),
@@ -110,7 +109,7 @@ Description: distributed storage and file system
  block and file system storage.
 
 Package: ceph-base
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  binutils,
  ceph-common (= ${binary:Version}),
@@ -152,7 +151,7 @@ Description: common ceph daemon libraries and management tools
  are necessary for creating, running, and administering a Ceph storage cluster.
 
 Package: ceph-common
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  librbd1 (= ${binary:Version}),
  python3-cephfs (= ${binary:Version}),
@@ -213,7 +212,7 @@ Description: FUSE-based client for the Ceph distributed file system
  do.
 
 Package: ceph-mds
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ceph,
  ${misc:Depends},
@@ -234,7 +233,7 @@ Description: metadata server for the ceph distributed file system
  create a distributed file system on top of the ceph storage cluster.
 
 Package: ceph-mgr
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ceph-base (= ${binary:Version}),
  python3-bcrypt,
@@ -375,7 +374,7 @@ Description: ssh orchestrator plugin for ceph-mgr
  over a standard SSH connection.
 
 Package: ceph-mon
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ceph-base (= ${binary:Version}),
  ${misc:Depends},
@@ -396,7 +395,7 @@ Description: monitor server for the ceph storage system
  membership, configuration, and state.
 
 Package: ceph-osd
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ceph-base (= ${binary:Version}),
  lvm2,
@@ -456,7 +455,7 @@ Description: interactive shell for the Ceph distributed file system
  This package contains a CLI for interacting with the CephFS.
 
 Package: libcephfs-dev
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libdevel
 Depends:
  libcephfs2 (= ${binary:Version}),
@@ -513,7 +512,7 @@ Description: Python 3 utility libraries for Ceph CLI
 
 
 Package: libcephfs-jni
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libs
 Depends:
  libcephfs2 (= ${binary:Version}),
@@ -527,7 +526,7 @@ Description: Java Native Interface library for CephFS Java bindings
  with the Ceph File System.
 
 Package: libcephfs2
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libs
 Conflicts:
  libceph,
@@ -549,7 +548,7 @@ Description: Ceph distributed file system client library
  file system via a POSIX-like interface.
 
 Package: librados-dev
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libdevel
 Depends:
  librados2 (= ${binary:Version}),
@@ -571,7 +570,7 @@ Description: RADOS distributed object store client library (development files)
  link against librados2.
 
 Package: librados2
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libs
 Conflicts:
  librados,
@@ -591,7 +590,7 @@ Description: RADOS distributed object store client library
  store using a simple file-like interface.
 
 Package: libradospp-dev
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
@@ -607,7 +606,7 @@ Description: RADOS distributed object store client C++ library (development file
  link against librados.
 
 Package: libradosstriper-dev
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libdevel
 Depends:
  libradosstriper1 (= ${binary:Version}),
@@ -621,7 +620,7 @@ Description: RADOS striping interface (development files)
  link against libradosstriper.
 
 Package: libradosstriper1
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
@@ -633,7 +632,7 @@ Description: RADOS striping interface
  an interface very similar to the rados one.
 
 Package: librbd-dev
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libdevel
 Depends:
  librados-dev,
@@ -653,7 +652,7 @@ Description: RADOS block device client library (development files)
  link against librbd1.
 
 Package: librbd1
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
@@ -668,7 +667,7 @@ Description: RADOS block device client library
  shared library allowing applications to manage these block devices.
 
 Package: librgw-dev
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
@@ -684,7 +683,7 @@ Description: RADOS client library (development files)
  that link against librgw2.
 
 Package: librgw2
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
@@ -715,7 +714,7 @@ Description: Meta-package for all Python 3.x modules for the Ceph libraries
  This package is a metapackage for all Ceph Python 3.x bindings.
 
 Package: python3-cephfs
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: python
 Depends:
  libcephfs2 (= ${binary:Version}),
@@ -733,7 +732,7 @@ Description: Python 3 libraries for the Ceph libcephfs library
  CephFS file system client library.
 
 Package: python3-rados
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: python
 Depends:
  librados2 (= ${binary:Version}),
@@ -749,7 +748,7 @@ Description: Python 3 libraries for the Ceph librados library
  RADOS object storage.
 
 Package: python3-rbd
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: python
 Depends:
  librbd1 (>= ${binary:Version}),
@@ -765,7 +764,7 @@ Description: Python 3 libraries for the Ceph librbd library
  RBD block device library.
 
 Package: python3-rgw
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: python
 Depends:
  librgw2 (>= ${binary:Version}),
@@ -782,7 +781,7 @@ Description: Python 3 libraries for the Ceph librgw library
  RGW library.
 
 Package: rados-objclass-dev
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
@@ -792,7 +791,7 @@ Description: RADOS object class development kit.
  This package contains development files needed for building RADOS object class plugins.
 
 Package: radosgw
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
  librgw2 (= ${binary:Version}),
@@ -809,7 +808,7 @@ Description: REST gateway for RADOS distributed object store
  This package contains the proxy daemon and related tools only.
 
 Package: rbd-fuse
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ${misc:Depends},
  ${shlibs:Depends},
@@ -821,7 +820,7 @@ Description: FUSE-based rbd client for the Ceph distributed file system
  FUSE-based client that allows one to map Ceph rbd images as files.
 
 Package: rbd-mirror
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
  librados2 (= ${binary:Version}),
@@ -835,7 +834,7 @@ Description: Ceph daemon for mirroring RBD images
  Ceph clusters, streaming changes asynchronously.
 
 Package: rbd-nbd
-Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
+Architecture: linux-any
 Depends:
  ${misc:Depends},
  ${shlibs:Depends},

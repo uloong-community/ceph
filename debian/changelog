@@ -1,3 +1,19 @@
+ceph (14.2.6-5) unstable; urgency=medium
+
+  * [966df1a] Removing cython from Build-deps.
+    Thanks to Sandro Tosi (Closes: #936282)
+  * [38fdd89] clang ist not available on sh4
+  * [3c97474] Replace findstring by filter where needed.
+    Thanks jrtc27 for the hint.
+  * [c694d0d] Pass -DHAVE_NEON=0 to cmake on armel.
+    Instead of "fixing" CMakeCache.txt.
+  * [825a942] Revert "Don't build ceph on mipsel."
+    This reverts commit 424ea9b82f956daa8fa9c0539d0752ccfdc7caf6.
+    Thanks to peter green (Closes: #949528)
+  * [79aef26] Remove merge fail
+
+ -- Bernd Zeimetz <bzed@debian.org>  Tue, 21 Jan 2020 21:21:17 +0100
+
 ceph (14.2.6-4) unstable; urgency=high
 
   * Really uploading to unstable now.
