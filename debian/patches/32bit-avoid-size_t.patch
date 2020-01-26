@@ -4,8 +4,10 @@ Description: Avoid use of size_t when necessary
 Author: James Page <james.page@ubuntu.com>, Bernd Zeimetz <bzed@debian.org>
 Forwarded: no
 
---- a/src/osd/PrimaryLogPG.cc
-+++ b/src/osd/PrimaryLogPG.cc
+Index: ceph/src/osd/PrimaryLogPG.cc
+===================================================================
+--- ceph.orig/src/osd/PrimaryLogPG.cc
++++ ceph/src/osd/PrimaryLogPG.cc
 @@ -1611,7 +1611,7 @@ int PrimaryLogPG::do_scrub_ls(MOSDOp *m,
  
  void PrimaryLogPG::calc_trim_to()
@@ -34,30 +36,10 @@ Forwarded: no
        new_trim_to = it->version;
        ++it;
        if (new_trim_to > limit) {
---- a/src/common/config_values.h
-+++ b/src/common/config_values.h
-@@ -50,7 +50,7 @@ public:
- #define OPTION_OPT_U32(name) uint64_t name;
- #define OPTION_OPT_U64(name) uint64_t name;
- #define OPTION_OPT_UUID(name) uuid_d name;
--#define OPTION_OPT_SIZE(name) size_t name;
-+#define OPTION_OPT_SIZE(name) uint64_t name;
- #define OPTION(name, ty)       \
-   public:                      \
-     OPTION_##ty(name)          
---- a/src/common/options.cc
-+++ b/src/common/options.cc
-@@ -189,7 +189,7 @@ int Option::parse_value(
-     }
-     *out = uuid;
-   } else if (type == Option::TYPE_SIZE) {
--    Option::size_t sz{strict_iecstrtoll(val.c_str(), error_message)};
-+    uint64_t sz{strict_iecstrtoll(val.c_str(), error_message)};
-     if (!error_message->empty()) {
-       return -EINVAL;
-     }
---- a/src/os/bluestore/BlueFS.h
-+++ b/src/os/bluestore/BlueFS.h
+Index: ceph/src/os/bluestore/BlueFS.h
+===================================================================
+--- ceph.orig/src/os/bluestore/BlueFS.h
++++ ceph/src/os/bluestore/BlueFS.h
 @@ -69,7 +69,7 @@ public:
     * @params
     * alloc_size - allocation unit size to check
@@ -67,8 +49,10 @@ Forwarded: no
  };
  
  class BlueFS {
---- a/src/os/bluestore/BlueStore.cc
-+++ b/src/os/bluestore/BlueStore.cc
+Index: ceph/src/os/bluestore/BlueStore.cc
+===================================================================
+--- ceph.orig/src/os/bluestore/BlueStore.cc
++++ ceph/src/os/bluestore/BlueStore.cc
 @@ -5523,12 +5523,12 @@ int BlueStore::allocate_bluefs_freespace
    return 0;
  }
@@ -87,8 +71,10 @@ Forwarded: no
      if (offset_in_block == 0)
        dist_to_alignment = 0;
      else
---- a/src/os/bluestore/BlueStore.h
-+++ b/src/os/bluestore/BlueStore.h
+Index: ceph/src/os/bluestore/BlueStore.h
+===================================================================
+--- ceph.orig/src/os/bluestore/BlueStore.h
++++ ceph/src/os/bluestore/BlueStore.h
 @@ -3064,7 +3064,7 @@ private:
      PExtentVector& extents) override {
      return allocate_bluefs_freespace(min_size, size, &extents);
@@ -98,3 +84,29 @@ Forwarded: no
  
  public:
    struct sb_info_t {
+Index: ceph/src/common/config_values.h
+===================================================================
+--- ceph.orig/src/common/config_values.h
++++ ceph/src/common/config_values.h
+@@ -50,7 +50,7 @@ public:
+ #define OPTION_OPT_U32(name) uint64_t name;
+ #define OPTION_OPT_U64(name) uint64_t name;
+ #define OPTION_OPT_UUID(name) uuid_d name;
+-#define OPTION_OPT_SIZE(name) size_t name;
++#define OPTION_OPT_SIZE(name) uint64_t name;
+ #define OPTION(name, ty)       \
+   public:                      \
+     OPTION_##ty(name)          
+Index: ceph/src/common/options.cc
+===================================================================
+--- ceph.orig/src/common/options.cc
++++ ceph/src/common/options.cc
+@@ -189,7 +189,7 @@ int Option::parse_value(
+     }
+     *out = uuid;
+   } else if (type == Option::TYPE_SIZE) {
+-    Option::size_t sz{strict_iecstrtoll(val.c_str(), error_message)};
++    Option::size_t sz{static_cast<std::size_t>(strict_iecstrtoll(val.c_str(), error_message))};
+     if (!error_message->empty()) {
+       return -EINVAL;
+     }

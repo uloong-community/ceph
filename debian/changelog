@@ -1,3 +1,19 @@
+ceph (14.2.6-6) unstable; urgency=medium
+
+  * [c18d632] Remove broken patch (Option::TYPE_SIZE as uint64_t).
+    This patch actually results in a segfault while parsing options.
+    Revert it and then see what it was actually needed for on 32bit.
+    Thanks to Martin Mlynář (Closes: #949743)
+  * [b5c7be8] Update patch with a non-segfaulting version.
+    Took me some time to figure out that in option.cc size_t is not what you
+    expect, but a struct instead, just with the same name.
+    So to make clang happy we'll use static_cast<std::size_t> now, although
+    this will for sure show various other issues on 32bit as not all
+    possible config values will fit into 32bit numbers.
+    Fixing this will need a lot of upstream work unfortunately.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sun, 26 Jan 2020 15:39:29 +0100
+
 ceph (14.2.6-5) unstable; urgency=medium
 
   * [966df1a] Removing cython from Build-deps.
