@@ -12,6 +12,9 @@ ifeq (yes,$(findstring yes,$(shell test -L /usr/lib/ccache/c++ && test -L /usr/l
   extraopts += -DWITH_CCACHE=ON
 endif
 
+# Don't switch to clang for Ubuntu - armhf builder is
+# just fine using g++
+ifeq ($(shell dpkg-vendor --is Debian && echo yes), yes)
 # try to save even more memory on some architectures
 # see #849657 for hints.
 ifneq (,$(findstring $(DEB_HOST_ARCH),armhf mipsel armel sh4 m68k))
@@ -27,6 +30,14 @@ else
         export DEB_CXXFLAGS_MAINT_APPEND = -g1
     endif
 endif
+else
+    # Reduce size of debug symbols to fix FTBFS due to the
+    # 2GB/3GB address space limits on 32bit
+    ifeq (32,$(DEB_HOST_ARCH_BITS))
+        export DEB_CFLAGS_MAINT_APPEND = -g1
+        export DEB_CXXFLAGS_MAINT_APPEND = -g1
+    endif
+endif # dpkg-vendor --is Debian
 
 ifeq ($(shell dpkg-vendor --is Ubuntu && echo yes) $(DEB_HOST_ARCH), yes i386)
    skip_packages = -Nceph -Nceph-base -Nceph-mds -Nceph-mgr -Nceph-mon -Nceph-osd -Nceph-common -Nradosgw -Nrbd-mirror
