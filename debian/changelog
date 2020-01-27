@@ -1,3 +1,10 @@
+ceph (14.2.5-3ubuntu4) focal; urgency=medium
+
+  * d/rules: Don't switch to using clang for armhf on Ubuntu as g++
+    is just fine and does not produce an over linked set of binaries.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 27 Jan 2020 09:20:28 +0000
+
 ceph (14.2.5-3ubuntu3) focal; urgency=medium
 
   * No-change rebuild to build with python3.8.
