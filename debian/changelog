@@ -1,3 +1,9 @@
+ceph (14.2.5-3ubuntu5) focal; urgency=medium
+
+  * No change rebuild against new boost1.71 ABI
+
+ -- Dimitri John Ledkov <xnox@ubuntu.com>  Mon, 03 Feb 2020 20:03:18 +0000
+
 ceph (14.2.5-3ubuntu4) focal; urgency=medium
 
   * d/rules: Don't switch to using clang for armhf on Ubuntu as g++
