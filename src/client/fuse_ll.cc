@@ -89,7 +89,7 @@ public:
   struct fuse_session *se;
   char *mountpoint;
 
-  Mutex stag_lock;
+  ceph::mutex stag_lock = ceph::make_mutex("fuse_ll.cc stag_lock");
   int last_stag;
 
   ceph::unordered_map<uint64_t,int> snap_stag_map;
@@ -956,9 +956,7 @@ static void do_init(void *data, fuse_conn_info *conn)
   Client *client = cfuse->client;
 
 #if !defined(__APPLE__)
-  auto fuse_default_permissions = client->cct->_conf.get_val<bool>(
-    "fuse_default_permissions");
-  if (!fuse_default_permissions && client->ll_handle_umask()) {
+  if (!client->fuse_default_permissions && client->ll_handle_umask()) {
     // apply umask in userspace if posix acl is enabled
     if(conn->capable & FUSE_CAP_DONT_MASK)
       conn->want |= FUSE_CAP_DONT_MASK;
@@ -1048,7 +1046,6 @@ CephFuse::Handle::Handle(Client *c, int fd) :
   ch(NULL),
   se(NULL),
   mountpoint(NULL),
-  stag_lock("fuse_ll.cc stag_lock"),
   last_stag(0)
 {
   snap_stag_map[CEPH_NOSNAP] = 0;

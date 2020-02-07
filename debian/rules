@@ -76,7 +76,7 @@ ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
 endif
 
 ifneq (,$(findstring $(DEB_HOST_ARCH),s390x mips64el ia64 m68k ppc64 riscv64 sh4 sparc64 x32))
-  # beast depends on libboost_{context,coroutine} which is not supported on s390x
+  # beast depends on libboost_{context,coroutine} which is not supported on various archs
   extraopts += -DWITH_BOOST_CONTEXT=OFF
 else
   extraopts += -DWITH_BOOST_CONTEXT=ON
@@ -107,6 +107,10 @@ override_dh_auto_install:
 	install -D -m 644 src/etc-rbdmap $(DESTDIR)/etc/ceph/rbdmap
 	install -D -m 644 etc/sysctl/90-ceph-osd.conf $(DESTDIR)/etc/sysctl.d/30-ceph-osd.conf
 	install -D -m 600 sudoers.d/ceph-osd-smartctl $(DESTDIR)/etc/sudoers.d/ceph-osd-smartctl
+	install -D -m 600 sudoers.d/cephadm $(DESTDIR)/etc/sudoers.d/cephadm
+
+	install -m 755 src/cephadm/cephadm $(DESTDIR)/usr/sbin/cephadm
+
 	# NOTE: ensure that any versioned erasure coding test code is dropped
 	#       from the package install - package ships unversioned modules.
 	rm -f $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code/libec_*.so.*
@@ -163,11 +167,13 @@ override_dh_python3:
 		dh_python3 -p python3-$$binding --shebang=/usr/bin/python3;      \
         done
 	dh_python3 -p python3-ceph-argparse --shebang=/usr/bin/python3
+	dh_python3 -p python3-ceph-common --shebang=/usr/bin/python3
 	dh_python3 -p ceph-common --shebang=/usr/bin/python3
 	dh_python3 -p ceph-base --shebang=/usr/bin/python3
 	dh_python3 -p ceph-osd --shebang=/usr/bin/python3
 	dh_python3 -p ceph-mgr --shebang=/usr/bin/python3
 	dh_python3 -p cephfs-shell --shebang=/usr/bin/python3
+	dh_python3 -p cephadm --shebang=/usr/bin/python3
 
 override_dh_builddeb:
 	dh_builddeb ${skip_packages}

@@ -1,0 +1,2 @@
+etc/sudoers.d/cephadm
+usr/sbin/cephadm
