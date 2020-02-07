@@ -1,3 +1,29 @@
+ceph (15.1.0-0ubuntu1) focal; urgency=medium
+
+  * SECURITY UPDATE: New upstream release (LP: #1861789) including
+    fixes for:
+    - CVE-2020-1699
+    - CVE-2020-1700
+  * d/p/32466.patch-*: Drop, included in release.
+  * New upstream release candidate for Octopus.
+  * d/p/32bit-avoid-overloading.patch,32bit-avoid-size_t.patch,bluefs-
+    use-uint64_t-for-len.patch,fix-clang-build.patch: Drop, no longer
+    needed.
+  * Sync packaging changes with upstream:
+    - d/control,rules,ceph-mgr-ssh.*: Drop ceph-mgr-ssh package.
+    - d/control,rules,{ceph-mgr-}cephadm.*: Add new ceph-mgr-cephadm
+      and cephadm packages, install sudoers file.
+    - d/control,ceph-immutable-object-cache.*: Add new
+      ceph-immutable-object-cache package.
+    - d/control,python3-ceph-common.install: Add new python3-ceph-common
+      package.
+  * d/*: wrap-and-sort -bast.
+  * d/control: Add librdkafka-dev to BD's.
+  * d/p/32bit-fixes.patch: Misc fixes for compilation failures on 32 bit
+    architectures.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 07 Feb 2020 11:24:29 +0000
+
 ceph (14.2.5-3ubuntu5) focal; urgency=medium
 
   * No change rebuild against new boost1.71 ABI

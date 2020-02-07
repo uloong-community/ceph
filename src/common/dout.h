@@ -120,25 +120,15 @@ struct is_dynamic<dynamic_marker_t<T>> : public std::true_type {};
 #ifdef WITH_SEASTAR
 #define dout_impl(cct, sub, v)                                          \
   do {                                                                  \
-    if (ceph::common::local_conf()->subsys.should_gather(sub, v)) {     \
-      seastar::logger& _logger = ceph::get_logger(sub);                 \
+    if (crimson::common::local_conf()->subsys.should_gather(sub, v)) {  \
+      seastar::logger& _logger = crimson::get_logger(sub);              \
       const auto _lv = v;                                               \
       std::ostringstream _out;                                          \
       std::ostream* _dout = &_out;
 #define dendl_impl                              \
      "";                                        \
-      const std::string _s = _out.str();        \
-      if (_lv < 0) {                            \
-        _logger.error(_s.c_str());              \
-      } else if (_lv < 1) {                     \
-        _logger.warn(_s.c_str());               \
-      } else if (_lv < 5) {                     \
-        _logger.info(_s.c_str());               \
-      } else if (_lv < 10) {                    \
-        _logger.debug(_s.c_str());              \
-      } else {                                  \
-        _logger.trace(_s.c_str());              \
-      }                                         \
+      _logger.log(crimson::to_log_level(_lv),   \
+                  _out.str().c_str());          \
     }                                           \
   } while (0)
 #else

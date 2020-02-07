@@ -1,16 +1,10 @@
 update-java-source-target-flags.patch
 disable-crypto.patch
-32bit-avoid-overloading.patch
-32bit-avoid-size_t.patch
 # Ubuntu: civetweb max connections
 civetweb-755-1.8-somaxconn-configurable_conf.patch
 civetweb-755-1.8-somaxconn-configurable.patch
 civetweb-755-1.8-somaxconn-configurable_test.patch
-# Upstream: py3
-# Upstream: 32bit
-bluefs-use-uint64_t-for-len.patch
-fix-clang-build.patch
+# Debian misc fixes
 debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
-32466.patch-1
-32466.patch-2
+32bit-fixes.patch
