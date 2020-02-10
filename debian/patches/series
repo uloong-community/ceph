@@ -23,3 +23,4 @@ dont-validate-fs-caps-on-authorize.patch
 issue38454.patch
 # ceph-volume: avoid lv requeries
 issue37490.patch
+CVE-2020-1700.patch

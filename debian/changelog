@@ -1,3 +1,12 @@
+ceph (12.2.12-0ubuntu0.18.04.5) bionic-security; urgency=medium
+
+  * SECURITY UPDATE: DoS via RGW Beast front-end unexpected disconnects
+    - debian/patches/CVE-2020-1700.patch: avoid leaking connections in
+      src/rgw/rgw_asio_frontend.cc.
+    - CVE-2020-1700
+
+ -- Marc Deslauriers <marc.deslauriers@ubuntu.com>  Mon, 10 Feb 2020 11:12:03 -0500
+
 ceph (12.2.12-0ubuntu0.18.04.4) bionic; urgency=medium
 
   [ Billy Olsen ]
