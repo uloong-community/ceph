@@ -1,3 +1,9 @@
+ceph (15.1.0-0ubuntu2) focal; urgency=medium
+
+  * d/rules,control: Disable Kafka endpoint support for RGW.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 10 Feb 2020 11:53:47 +0000
+
 ceph (15.1.0-0ubuntu1) focal; urgency=medium
 
   * SECURITY UPDATE: New upstream release (LP: #1861789) including
