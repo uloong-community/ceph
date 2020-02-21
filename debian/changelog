@@ -1,3 +1,9 @@
+ceph (15.1.0-0ubuntu3) focal; urgency=medium
+
+  * d/*.symbols: Update symbols files for new release.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 21 Feb 2020 08:51:34 +0000
+
 ceph (15.1.0-0ubuntu2) focal; urgency=medium
 
   * d/rules,control: Disable Kafka endpoint support for RGW.
