@@ -1,4 +1,4 @@
-libceph-common.so.0 librados2 #MINVER#
+libceph-common.so.2 librados2 #MINVER#
  (regex|c++)"^_.*" 12.0.3
  (regex)"^ceph_ver__[0-9a-f]{40}@Base$" 12.0.3
  MDS_GID_NONE@Base 12.0.3
@@ -47,14 +47,7 @@ libceph-common.so.0 librados2 #MINVER#
  ceph_crc32c_sctp@Base 12.0.3
  ceph_crc32c_zeros@Base 12.1.4
  ceph_options@Base 12.1.4
- ceph_os_fgetxattr@Base 12.0.3
- ceph_os_flistxattr@Base 12.0.3
- ceph_os_fremovexattr@Base 12.0.3
- ceph_os_fsetxattr@Base 12.0.3
- ceph_os_getxattr@Base 12.0.3
- ceph_os_listxattr@Base 12.0.3
- ceph_os_removexattr@Base 12.0.3
- ceph_os_setxattr@Base 12.0.3
+ ceph_strerror_r@Base 15.1.0
  ceph_unarmor@Base 12.0.3
  check_for_control_characters@Base 12.0.3
  check_for_control_characters_cstr@Base 12.0.3
@@ -187,12 +180,14 @@ librados.so.2 librados2 #MINVER#
  rados_aio_append@Base 0.72.2
  rados_aio_cancel@Base 0.87
  rados_aio_cmpext@Base 12.0.3
+ rados_aio_create_completion2@Base 15.1.0
  rados_aio_create_completion@Base 0.72.2
  rados_aio_exec@Base 12.0.3
  rados_aio_flush@Base 0.72.2
  rados_aio_flush_async@Base 0.72.2
  rados_aio_get_return_value@Base 0.72.2
  rados_aio_get_version@Base 12.0.3
+ rados_getaddrs@Base 15.1.0
  rados_aio_getxattr@Base 12.0.3
  rados_aio_getxattrs@Base 12.0.3
  rados_aio_ioctx_selfmanaged_snap_create@Base 12.0.3
@@ -295,6 +290,7 @@ librados.so.2 librados2 #MINVER#
  rados_lock_exclusive@Base 0.72.2
  rados_lock_shared@Base 0.72.2
  rados_mgr_command@Base 12.0.3
+ rados_mgr_command_target@Base 15.1.0
  rados_mon_command@Base 0.72.2
  rados_mon_command_target@Base 0.72.2
  rados_monitor_log2@Base 12.1.4
@@ -369,6 +365,7 @@ librados.so.2 librados2 #MINVER#
  rados_set_alloc_hint2@Base 12.0.3
  rados_set_alloc_hint@Base 0.79
  rados_set_osdmap_full_try@Base 13.2.0
+ rados_set_pool_full_try@Base 15.1.0
  rados_setxattr@Base 0.72.2
  rados_shutdown@Base 0.72.2
  rados_stat@Base 0.72.2
@@ -381,6 +378,7 @@ librados.so.2 librados2 #MINVER#
  rados_trunc@Base 0.72.2
  rados_unlock@Base 0.72.2
  rados_unset_osdmap_full_try@Base 13.2.0
+ rados_unset_pool_full_try@Base 15.1.0
  rados_unwatch2@Base 0.93
  rados_unwatch@Base 0.72.2
  rados_version@Base 0.72.2
@@ -404,6 +402,7 @@ librados.so.2 librados2 #MINVER#
  rados_write_op_omap_cmp@Base 0.79
  rados_write_op_omap_rm_keys2@Base 13.2.0
  rados_write_op_omap_rm_keys@Base 0.79
+ rados_write_op_omap_rm_range2@Base 15.1.0
  rados_write_op_omap_set2@Base 13.2.0
  rados_write_op_omap_set@Base 0.79
  rados_write_op_operate2@Base 10.1.0
