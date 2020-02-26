@@ -5,8 +5,8 @@ Bug: https://github.com/civetweb/civetweb/issues/775
 Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/1838109
 ---
 This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
---- a/src/civetweb/resources/civetweb.conf	2019-07-30 17:57:20.168531928 +0000
-+++ b/src/civetweb/resources/civetweb.conf	2019-07-16 22:34:28.000000000 +0000
+--- a/src/civetweb/resources/civetweb.conf
++++ b/src/civetweb/resources/civetweb.conf
 @@ -8,6 +8,8 @@
  document_root .
  listening_ports 8080

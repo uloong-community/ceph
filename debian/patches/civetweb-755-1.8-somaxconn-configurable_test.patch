@@ -5,9 +5,9 @@ Bug: https://github.com/civetweb/civetweb/issues/775
 Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/1838109
 ---
 This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
---- a/src/civetweb/test/page3.ssjs	2017-11-02 17:58:06.000000000 +0000
-+++ b/src/civetweb/test/page3.ssjs	2019-07-30 19:01:46.097440968 +0000
-@@ -21,6 +21,7 @@
+--- a/src/civetweb/test/page3.ssjs
++++ b/src/civetweb/test/page3.ssjs
+@@ -21,6 +21,7 @@ opts = [
  "document_root",
  "ssl_certificate",
  "num_threads",

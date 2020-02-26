@@ -18,11 +18,9 @@ Signed-off-by: Boris Ranto <branto@redhat.com>
  src/test/librbd/operation/test_mock_ResizeRequest.cc | 1 -
  1 file changed, 1 deletion(-)
 
-diff --git a/src/test/librbd/operation/test_mock_ResizeRequest.cc b/src/test/librbd/operation/test_mock_ResizeRequest.cc
-index e67f8a2a8321..7b70a50e8f48 100644
 --- a/src/test/librbd/operation/test_mock_ResizeRequest.cc
 +++ b/src/test/librbd/operation/test_mock_ResizeRequest.cc
-@@ -44,7 +44,6 @@ TrimRequest<MockImageCtx> *TrimRequest<MockImageCtx>::s_instance = nullptr;
+@@ -44,7 +44,6 @@ TrimRequest<MockImageCtx> *TrimRequest<M
  
  // template definitions
  #include "librbd/operation/ResizeRequest.cc"
