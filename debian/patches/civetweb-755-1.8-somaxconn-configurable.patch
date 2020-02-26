@@ -5,11 +5,9 @@ Bug: https://github.com/civetweb/civetweb/issues/775
 Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/1838109
 ---
 This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
-Index: ceph-12.2.12/src/civetweb/src/civetweb.c
-===================================================================
---- ceph-12.2.12.orig/src/civetweb/src/civetweb.c
-+++ ceph-12.2.12/src/civetweb/src/civetweb.c
-@@ -836,10 +836,6 @@ typedef int socklen_t;
+--- a/src/civetweb/src/civetweb.c
++++ b/src/civetweb/src/civetweb.c
+@@ -1541,10 +1541,6 @@ typedef int socklen_t;
  #define MSG_NOSIGNAL (0)
  #endif
  
@@ -20,23 +18,23 @@ Index: ceph-12.2.12/src/civetweb/src/civetweb.c
  /* Size of the accepted socket queue */
  #if !defined(MGSQLEN)
  #define MGSQLEN (20)
-@@ -1085,6 +1081,7 @@ enum {
- 	DOCUMENT_ROOT,
+@@ -2063,6 +2059,7 @@ enum {
  	SSL_CERTIFICATE,
+ 	SSL_CERTIFICATE_CHAIN,
  	NUM_THREADS,
 +	SO_MAX_CONNECTIONS,
  	RUN_AS_USER,
- 	REWRITE,
+ 	URL_REWRITE_PATTERN,
  	HIDE_FILES,
-@@ -1161,6 +1158,7 @@ static struct mg_option config_options[]
-     {"document_root", CONFIG_TYPE_DIRECTORY, NULL},
+@@ -2165,6 +2162,7 @@ static struct mg_option config_options[]
      {"ssl_certificate", CONFIG_TYPE_FILE, NULL},
+     {"ssl_certificate_chain", CONFIG_TYPE_FILE, NULL},
      {"num_threads", CONFIG_TYPE_NUMBER, "50"},
 +    {"max_connections", CONFIG_TYPE_NUMBER, "100"},
      {"run_as_user", CONFIG_TYPE_STRING, NULL},
-     {"url_rewrite_patterns", CONFIG_TYPE_STRING, NULL},
+     {"url_rewrite_patterns", CONFIG_TYPE_STRING_LIST, NULL},
      {"hide_files_patterns", CONFIG_TYPE_EXT_PATTERN, NULL},
-@@ -10491,7 +10489,15 @@ set_ports_option(struct mg_context *ctx)
+@@ -13340,7 +13338,15 @@ set_ports_option(struct mg_context *ctx)
  			continue;
  		}
  
