@@ -9,7 +9,7 @@ civetweb-755-1.8-somaxconn-configurable_test.patch
 # Upstream: py3
 # Upstream: 32bit
 bluefs-use-uint64_t-for-len.patch
-fix-clang-build.patch
 debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 add-option-to-disable-ceph-dencoder.patch
+riscv64-link-pthread.patch

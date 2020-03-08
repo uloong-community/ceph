@@ -53,7 +53,7 @@ Index: ceph/src/os/bluestore/BlueStore.cc
 ===================================================================
 --- ceph.orig/src/os/bluestore/BlueStore.cc
 +++ ceph/src/os/bluestore/BlueStore.cc
-@@ -5523,12 +5523,12 @@ int BlueStore::allocate_bluefs_freespace
+@@ -5585,12 +5585,12 @@ int BlueStore::allocate_bluefs_freespace
    return 0;
  }
  
@@ -75,7 +75,7 @@ Index: ceph/src/os/bluestore/BlueStore.h
 ===================================================================
 --- ceph.orig/src/os/bluestore/BlueStore.h
 +++ ceph/src/os/bluestore/BlueStore.h
-@@ -3064,7 +3064,7 @@ private:
+@@ -3067,7 +3067,7 @@ private:
      PExtentVector& extents) override {
      return allocate_bluefs_freespace(min_size, size, &extents);
    };

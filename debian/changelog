@@ -1,3 +1,16 @@
+ceph (14.2.8-1) unstable; urgency=medium
+
+  * [e14a030] Update upstream source from tag 'upstream/14.2.8'
+    Update to upstream version '14.2.8'
+    with Debian dir 6c28e7789e84694b28409f0aceb9bfe6f2acdade
+    Closes: #953364
+  * [6bc660e] Refreshing patches
+  * [9e935e3] Fix FTBFS on riscv64.
+    Thanks to Aurelien Jarno (Closes: #953003)
+  * [4287e84] fix lintian override
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sun, 08 Mar 2020 22:31:55 +0100
+
 ceph (14.2.7-1) unstable; urgency=medium
 
   * [a68d12f] Update upstream source from tag 'upstream/14.2.7'
