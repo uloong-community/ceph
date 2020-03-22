@@ -1,3 +1,14 @@
+ceph (14.2.8-2) unstable; urgency=medium
+
+  * [eed9184] Fix 32bit issues in src/mds/PurgeQueue.cc
+    mips64el (as reported in the bug report) built fine.
+    s390x is a buildd issue, gets stuck sometimes for unknown (and not
+    reproducible) reasons.
+    Other build issues are fixed hopefully.
+    Thanks to Ivo De Decker (Closes: #953749)
+
+ -- Bernd Zeimetz <bzed@debian.org>  Mon, 23 Mar 2020 00:14:25 +0100
+
 ceph (14.2.8-1) unstable; urgency=medium
 
   * [e14a030] Update upstream source from tag 'upstream/14.2.8'
