@@ -31,14 +31,14 @@ from rbd import (RBD, Group, Image, ImageNotFound, InvalidArgument, ImageExists,
                  RBD_MIRROR_IMAGE_MODE_JOURNAL, RBD_MIRROR_IMAGE_MODE_SNAPSHOT,
                  RBD_LOCK_MODE_EXCLUSIVE, RBD_OPERATION_FEATURE_GROUP,
                  RBD_SNAP_NAMESPACE_TYPE_TRASH,
-                 RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY,
-                 RBD_SNAP_NAMESPACE_TYPE_MIRROR_NON_PRIMARY,
+                 RBD_SNAP_NAMESPACE_TYPE_MIRROR,
                  RBD_IMAGE_MIGRATION_STATE_PREPARED, RBD_CONFIG_SOURCE_CONFIG,
                  RBD_CONFIG_SOURCE_POOL, RBD_CONFIG_SOURCE_IMAGE,
                  RBD_MIRROR_PEER_ATTRIBUTE_NAME_MON_HOST,
                  RBD_MIRROR_PEER_ATTRIBUTE_NAME_KEY,
                  RBD_MIRROR_PEER_DIRECTION_RX, RBD_MIRROR_PEER_DIRECTION_RX_TX,
-                 RBD_SNAP_REMOVE_UNPROTECT)
+                 RBD_SNAP_REMOVE_UNPROTECT, RBD_SNAP_MIRROR_STATE_PRIMARY,
+                 RBD_SNAP_MIRROR_STATE_PRIMARY_DEMOTED)
 
 rados = None
 ioctx = None
@@ -496,7 +496,7 @@ def test_features_to_string():
     features_string = rbd.features_to_string(features)
     eq(features_string, "layering")
 
-    features = 1024
+    features = 16777216
     assert_raises(InvalidArgument, rbd.features_to_string, features)
 
 @require_new_format()
@@ -1905,6 +1905,10 @@ class TestMirroring(object):
         remove_image()
         self.rbd.mirror_mode_set(ioctx, self.initial_mirror_mode)
 
+    def test_uuid(self):
+        mirror_uuid = self.rbd.mirror_uuid_get(ioctx)
+        assert(mirror_uuid)
+
     def test_site_name(self):
         site_name = "us-west-1"
         self.rbd.mirror_site_name_set(rados, site_name)
@@ -1942,7 +1946,7 @@ class TestMirroring(object):
             'direction': RBD_MIRROR_PEER_DIRECTION_RX_TX,
             'site_name' : site_name,
             'cluster_name' : site_name,
-            'fsid': '',
+            'mirror_uuid': '',
             'client_name' : client_name,
             }
         eq([peer], list(self.rbd.mirror_peer_list(ioctx)))
@@ -1955,7 +1959,7 @@ class TestMirroring(object):
             'direction': RBD_MIRROR_PEER_DIRECTION_RX_TX,
             'site_name' : cluster_name,
             'cluster_name' : cluster_name,
-            'fsid': '',
+            'mirror_uuid': '',
             'client_name' : client_name,
             }
         eq([peer], list(self.rbd.mirror_peer_list(ioctx)))
@@ -2076,6 +2080,12 @@ class TestMirroring(object):
         mode = self.image.mirror_image_get_mode()
         eq(RBD_MIRROR_IMAGE_MODE_SNAPSHOT, mode)
 
+        snaps = list(self.image.list_snaps())
+        eq(1, len(snaps))
+        snap = snaps[0]
+        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR)
+        eq(RBD_SNAP_MIRROR_STATE_PRIMARY, snap['mirror']['state'])
+
         info = self.image.mirror_image_get_info()
         eq(True, info['primary'])
         entries = dict(
@@ -2087,36 +2097,42 @@ class TestMirroring(object):
         snap_id = self.image.mirror_image_create_snapshot()
 
         snaps = list(self.image.list_snaps())
-        eq(1, len(snaps))
+        eq(2, len(snaps))
         snap = snaps[0]
+        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR)
+        eq(RBD_SNAP_MIRROR_STATE_PRIMARY, snap['mirror']['state'])
+        snap = snaps[1]
         eq(snap['id'], snap_id)
-        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY)
-        eq(False, snap['mirror_primary']['demoted'])
+        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR)
+        eq(RBD_SNAP_MIRROR_STATE_PRIMARY, snap['mirror']['state'])
         eq(sorted([peer1_uuid, peer2_uuid]),
-           sorted(snap['mirror_primary']['mirror_peer_uuids']))
+           sorted(snap['mirror']['mirror_peer_uuids']))
 
-        eq(RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY,
+        eq(RBD_SNAP_NAMESPACE_TYPE_MIRROR,
            self.image.snap_get_namespace_type(snap_id))
-        mirror_snap = self.image.snap_get_mirror_primary_namespace(snap_id)
-        eq(mirror_snap, snap['mirror_primary'])
+        mirror_snap = self.image.snap_get_mirror_namespace(snap_id)
+        eq(mirror_snap, snap['mirror'])
 
         self.image.mirror_image_demote()
 
         assert_raises(InvalidArgument, self.image.mirror_image_create_snapshot)
 
         snaps = list(self.image.list_snaps())
-        eq(2, len(snaps))
+        eq(3, len(snaps))
         snap = snaps[0]
-        eq(snap['id'], snap_id)
-        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY)
+        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR)
         snap = snaps[1]
-        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY)
-        eq(True, snap['mirror_primary']['demoted'])
+        eq(snap['id'], snap_id)
+        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR)
+        snap = snaps[2]
+        eq(snap['namespace'], RBD_SNAP_NAMESPACE_TYPE_MIRROR)
+        eq(RBD_SNAP_MIRROR_STATE_PRIMARY_DEMOTED, snap['mirror']['state'])
         eq(sorted([peer1_uuid, peer2_uuid]),
-           sorted(snap['mirror_primary']['mirror_peer_uuids']))
+           sorted(snap['mirror']['mirror_peer_uuids']))
 
         self.rbd.mirror_peer_remove(ioctx, peer1_uuid)
         self.rbd.mirror_peer_remove(ioctx, peer2_uuid)
+        self.image.mirror_image_promote(False)
 
 class TestTrash(object):
 

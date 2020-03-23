@@ -24,7 +24,7 @@
 #include "include/spinlock.h"
 
 namespace ceph::buffer {
-inline namespace v14_2_0 {
+inline namespace v15_2_0 {
 
   class raw {
   public:
@@ -93,12 +93,6 @@ public:
       memcpy(c->data, data, len);
       return ceph::unique_leakable_ptr<raw>(c);
     }
-    virtual bool is_shareable() const {
-      // true if safe to reference/share the existing buffer copy
-      // false if it is not safe to share the buffer, e.g., due to special
-      // and/or registered memory that is scarce
-      return true;
-    }
     bool get_crc(const std::pair<size_t, size_t> &fromto,
 		 std::pair<uint32_t, uint32_t> *crc) const {
       std::lock_guard lg(crc_spinlock);
@@ -121,7 +115,7 @@ public:
     }
   };
 
-} // inline namespace v14_2_0
+} // inline namespace v15_2_0
 } // namespace ceph::buffer
 
 #endif // CEPH_BUFFER_RAW_H

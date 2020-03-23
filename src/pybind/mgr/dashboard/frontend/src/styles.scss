@@ -1,6 +1,9 @@
 /* You can add global styles to this file, and also import other style files */
 @import 'defaults';
 
+// Angular2-Tree Component
+@import '~angular-tree-component/dist/angular-tree-component.css';
+
 // Fork-Awesome
 $fa-font-path: '~fork-awesome/fonts';
 $font-family-icon: 'ForkAwesome';
@@ -82,6 +85,9 @@ option {
 
 .full-height {
   height: 100vh;
+}
+.full-width {
+  width: 100vw;
 }
 .vertical-align {
   display: flex;
@@ -287,6 +293,11 @@ a {
   padding-left: 4px;
 }
 
+.form-footer {
+  width: 100%;
+  display: flex;
+}
+
 .form-control {
   display: table-cell;
 
@@ -333,6 +344,10 @@ cd-modal {
 
   .cd-col-form-input {
     @extend .col-lg-8;
+  }
+
+  .cd-col-form-offset {
+    @extend .offset-lg-4;
   }
 }
 

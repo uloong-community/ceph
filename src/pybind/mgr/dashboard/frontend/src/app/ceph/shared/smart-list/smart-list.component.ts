@@ -1,6 +1,8 @@
 import { Component, Input, OnChanges, OnInit, SimpleChanges } from '@angular/core';
+
 import { I18n } from '@ngx-translate/i18n-polyfill';
 import * as _ from 'lodash';
+
 import { HostService } from '../../../shared/api/host.service';
 import { OsdService } from '../../../shared/api/osd.service';
 import { CdTableColumn } from '../../../shared/models/cd-table-column';
@@ -25,6 +27,7 @@ export class SmartListComponent implements OnInit, OnChanges {
 
   loading = false;
   incompatible = false;
+  error = false;
 
   data: { [deviceId: string]: SmartDataResult | SmartErrorResult } = {};
 
@@ -48,7 +51,7 @@ export class SmartListComponent implements OnInit, OnChanges {
     return _.get(data, 'device.protocol', '').toLowerCase() === 'ata';
   }
 
-  private fetchData(data) {
+  private fetchData(data: any) {
     const result: { [deviceId: string]: SmartDataResult | SmartErrorResult } = {};
     _.each(data, (smartData, deviceId) => {
       if (this.isSmartError(smartData)) {
@@ -128,9 +131,17 @@ export class SmartListComponent implements OnInit, OnChanges {
     this.loading = true;
 
     if (this.osdId !== null) {
-      this.osdService.getSmartData(this.osdId).subscribe(this.fetchData.bind(this));
+      this.osdService.getSmartData(this.osdId).subscribe(this.fetchData.bind(this), (error) => {
+        error.preventDefault();
+        this.error = error;
+        this.loading = false;
+      });
     } else if (this.hostname !== null) {
-      this.hostService.getSmartData(this.hostname).subscribe(this.fetchData.bind(this));
+      this.hostService.getSmartData(this.hostname).subscribe(this.fetchData.bind(this), (error) => {
+        error.preventDefault();
+        this.error = error;
+        this.loading = false;
+      });
     }
   }
 

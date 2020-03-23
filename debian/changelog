@@ -1,3 +1,25 @@
+ceph (15.1.1-0ubuntu1) focal; urgency=medium
+
+  * New upstream release candidate for Octopus.
+  * d/p/*: Refresh
+  * d/ceph-mgr.install: Drop ansible module.
+  * d/ceph-mgr.install: Drop deepsea module.
+  * d/control: Make cephadm Recommend (but not require) docker.io.
+  * d/control: Add python3-jsonpatch to ceph-mgr-rook Depends.
+  * d/ceph-mgr.install: Rename orchestrator_cli to orchestrator.
+  * d/ceph-mgr.install: Add osd_support module.
+  * d/control,ceph-mgr-modules-core.install: Add new arch:all package
+    for mgr modules, rename plugin->module as needed.
+  * d/ceph-mgr.install: Drop modules that have moved to
+    ceph-mgr-modules-core.
+  * d/control: fix upgrade path for move of modules to -core package.
+  * d/control: Move python3-openssl Depends to -modules-core package.
+  * d/control: Add missing Depends on python3-dateutil to
+    ceph-mgr-modules-core.
+  * d/*.symbols: Refresh for new RC.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 23 Mar 2020 11:19:04 +0000
+
 ceph (15.1.0-0ubuntu3) focal; urgency=medium
 
   * d/*.symbols: Update symbols files for new release.

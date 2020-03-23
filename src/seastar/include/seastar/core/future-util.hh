@@ -133,7 +133,9 @@ public:
 /// Given a range [\c begin, \c end) of objects, run \c func on each \c *i in
 /// the range, and return a future<> that resolves when all the functions
 /// complete.  \c func should return a future<> that indicates when it is
-/// complete.  All invocations are performed in parallel.
+/// complete.  All invocations are performed in parallel. This allows the range
+/// to refer to stack objects, but means that unlike other loops this cannot
+/// check need_preempt and can only be used with small ranges.
 ///
 /// \param begin an \c InputIterator designating the beginning of the range
 /// \param end an \c InputIterator designating the end of the range
@@ -178,7 +180,9 @@ parallel_for_each(Iterator begin, Iterator end, Func&& func) noexcept {
 /// Given a \c range of objects, apply \c func to each object
 /// in the range, and return a future<> that resolves when all
 /// the functions complete.  \c func should return a future<> that indicates
-/// when it is complete.  All invocations are performed in parallel.
+/// when it is complete.  All invocations are performed in parallel. This allows
+/// the range to refer to stack objects, but means that unlike other loops this
+/// cannot check need_preempt and can only be used with small ranges.
 ///
 /// \param range A range of objects to iterate run \c func on
 /// \param func  A callable, accepting reference to the range's
@@ -541,6 +545,46 @@ future<> keep_doing(AsyncAction action) {
     });
 }
 
+namespace internal {
+template <typename Iterator, typename AsyncAction>
+class do_for_each_state final : public continuation_base<> {
+    Iterator _begin;
+    Iterator _end;
+    AsyncAction _action;
+    promise<> _pr;
+
+public:
+    do_for_each_state(Iterator begin, Iterator end, AsyncAction action, future<> first_unavailable)
+        : _begin(std::move(begin)), _end(std::move(end)), _action(std::move(action)) {
+        internal::set_callback(first_unavailable, this);
+    }
+    virtual void run_and_dispose() noexcept override {
+        std::unique_ptr<do_for_each_state> zis(this);
+        if (_state.failed()) {
+            _pr.set_urgent_state(std::move(_state));
+            return;
+        }
+        while (_begin != _end) {
+            auto f = futurize<void>::apply(_action, *_begin++);
+            if (f.failed()) {
+                f.forward_to(std::move(_pr));
+                return;
+            }
+            if (!f.available() || need_preempt()) {
+                _state = {};
+                internal::set_callback(f, this);
+                zis.release();
+                return;
+            }
+        }
+        _pr.set_value();
+    }
+    future<> get_future() {
+        return _pr.get_future();
+    }
+};
+}
+
 /// Call a function for each item in a range, sequentially (iterator version).
 ///
 /// For each item in a range, call a function, waiting for the previous
@@ -559,25 +603,18 @@ GCC6_CONCEPT( requires requires (Iterator i, AsyncAction aa) {
 } )
 inline
 future<> do_for_each(Iterator begin, Iterator end, AsyncAction action) {
-    if (begin == end) {
-        return make_ready_future<>();
-    }
-    while (true) {
-        auto f = futurize<void>::apply(action, *begin);
-        ++begin;
-        if (begin == end) {
-            return f;
-        }
-        if (!f.available() || need_preempt()) {
-            return std::move(f).then([action = std::move(action),
-                    begin = std::move(begin), end = std::move(end)] () mutable {
-                return do_for_each(std::move(begin), std::move(end), std::move(action));
-            });
-        }
+    while (begin != end) {
+        auto f = futurize<void>::apply(action, *begin++);
         if (f.failed()) {
             return f;
         }
+        if (!f.available() || need_preempt()) {
+            auto* s = new internal::do_for_each_state<Iterator, AsyncAction>{
+                std::move(begin), std::move(end), std::move(action), std::move(f)};
+            return s->get_future();
+        }
     }
+    return make_ready_future<>();
 }
 
 /// Call a function for each item in a range, sequentially (range version).
@@ -675,7 +712,7 @@ public:
 };
 
 template <typename Future>
-class when_all_state_component : public continuation_base_for_future_t<Future> {
+class when_all_state_component final : public continuation_base_for_future_t<Future> {
     when_all_state_base* _base;
     Future* _final_resting_place;
 public:

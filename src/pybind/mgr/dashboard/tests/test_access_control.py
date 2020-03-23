@@ -15,6 +15,7 @@ from ..security import Scope, Permission
 from ..services.access_control import load_access_control_db, \
                                       password_hash, AccessControlDB, \
                                       SYSTEM_ROLES, PasswordPolicy
+from ..settings import Settings
 
 
 class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
@@ -289,6 +290,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'username': username,
             'password': pass_hash,
             'pwdExpirationDate': pwdExpirationDate,
+            'pwdUpdateRequired': False,
             'lastUpdate': user['lastUpdate'],
             'name': '{} User'.format(username),
             'email': '{}@user.com'.format(username),
@@ -503,6 +505,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'lastUpdate': user['lastUpdate'],
             'password': pass_hash,
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': 'admin User',
             'email': 'admin@user.com',
             'roles': ['block-manager', 'pool-manager'],
@@ -545,6 +548,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'username': 'admin',
             'password': pass_hash,
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': 'Admin Name',
             'email': 'admin@admin.com',
             'lastUpdate': user['lastUpdate'],
@@ -572,6 +576,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'username': 'admin',
             'password': pass_hash,
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': 'admin User',
             'email': 'admin@user.com',
             'lastUpdate': user['lastUpdate'],
@@ -600,6 +605,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'username': 'admin',
             'password': pass_hash,
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': 'admin User',
             'email': 'admin@user.com',
             'lastUpdate': user['lastUpdate'],
@@ -637,6 +643,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'username': 'admin',
             'password': pass_hash,
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': None,
             'email': None,
             'lastUpdate': user['lastUpdate'],
@@ -656,6 +663,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'username': 'admin',
             'password': pass_hash,
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': 'admin User',
             'email': 'admin@user.com',
             'lastUpdate': user['lastUpdate'],
@@ -711,6 +719,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'password':
                 "$2b$12$sd0Az7mm3FaJl8kN3b/xwOuztaN0sWUwC1SJqjM4wcDw/s5cmGbLK",
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': 'admin User',
             'email': 'admin@user.com',
             'roles': ['block-manager', 'test_role'],
@@ -726,6 +735,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
                         "password":
                 "$2b$12$sd0Az7mm3FaJl8kN3b/xwOuztaN0sWUwC1SJqjM4wcDw/s5cmGbLK",
                         "pwdExpirationDate": null,
+                        "pwdUpdateRequired": false,
                         "roles": ["block-manager", "test_role"],
                         "name": "admin User",
                         "email": "admin@user.com",
@@ -765,6 +775,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'password':
                 "$2b$12$sd0Az7mm3FaJl8kN3b/xwOuztaN0sWUwC1SJqjM4wcDw/s5cmGbLK",
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': 'admin User',
             'email': 'admin@user.com',
             'roles': ['block-manager', 'test_role'],
@@ -783,6 +794,7 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
             'password':
                 "$2b$12$sd0Az7mm3FaJl8kN3b/xwOuztaN0sWUwC1SJqjM4wcDw/s5cmGbLK",
             'pwdExpirationDate': None,
+            'pwdUpdateRequired': False,
             'name': None,
             'email': None,
             'roles': ['administrator'],
@@ -790,54 +802,73 @@ class AccessControlTest(unittest.TestCase, CLICommandTestMixin):
         })
 
     def test_password_policy_pw_length(self):
+        Settings.PWD_POLICY_CHECK_LENGTH_ENABLED = True
+        Settings.PWD_POLICY_MIN_LENGTH = 3
         pw_policy = PasswordPolicy('foo')
-        self.assertTrue(pw_policy.check_password_length(3))
+        self.assertTrue(pw_policy.check_password_length())
 
     def test_password_policy_pw_length_fail(self):
+        Settings.PWD_POLICY_CHECK_LENGTH_ENABLED = True
         pw_policy = PasswordPolicy('bar')
         self.assertFalse(pw_policy.check_password_length())
 
     def test_password_policy_credits_too_weak(self):
+        Settings.PWD_POLICY_CHECK_COMPLEXITY_ENABLED = True
         pw_policy = PasswordPolicy('foo')
-        pw_credits = pw_policy.check_password_characters()
+        pw_credits = pw_policy.check_password_complexity()
         self.assertEqual(pw_credits, 3)
 
     def test_password_policy_credits_weak(self):
+        Settings.PWD_POLICY_CHECK_COMPLEXITY_ENABLED = True
         pw_policy = PasswordPolicy('mypassword1')
-        pw_credits = pw_policy.check_password_characters()
+        pw_credits = pw_policy.check_password_complexity()
         self.assertEqual(pw_credits, 11)
 
     def test_password_policy_credits_ok(self):
+        Settings.PWD_POLICY_CHECK_COMPLEXITY_ENABLED = True
         pw_policy = PasswordPolicy('mypassword1!@')
-        pw_credits = pw_policy.check_password_characters()
+        pw_credits = pw_policy.check_password_complexity()
         self.assertEqual(pw_credits, 17)
 
     def test_password_policy_credits_strong(self):
+        Settings.PWD_POLICY_CHECK_COMPLEXITY_ENABLED = True
         pw_policy = PasswordPolicy('testpassword0047!@')
-        pw_credits = pw_policy.check_password_characters()
+        pw_credits = pw_policy.check_password_complexity()
         self.assertEqual(pw_credits, 22)
 
     def test_password_policy_credits_very_strong(self):
+        Settings.PWD_POLICY_CHECK_COMPLEXITY_ENABLED = True
         pw_policy = PasswordPolicy('testpassword#!$!@$')
-        pw_credits = pw_policy.check_password_characters()
+        pw_credits = pw_policy.check_password_complexity()
         self.assertEqual(pw_credits, 30)
 
     def test_password_policy_forbidden_words(self):
+        Settings.PWD_POLICY_CHECK_EXCLUSION_LIST_ENABLED = True
         pw_policy = PasswordPolicy('!@$testdashboard#!$')
         self.assertTrue(pw_policy.check_if_contains_forbidden_words())
 
+    def test_password_policy_forbidden_words_custom(self):
+        Settings.PWD_POLICY_CHECK_EXCLUSION_LIST_ENABLED = True
+        Settings.PWD_POLICY_EXCLUSION_LIST = 'foo,bar'
+        pw_policy = PasswordPolicy('foo123bar')
+        self.assertTrue(pw_policy.check_if_contains_forbidden_words())
+
     def test_password_policy_sequential_chars(self):
+        Settings.PWD_POLICY_CHECK_SEQUENTIAL_CHARS_ENABLED = True
         pw_policy = PasswordPolicy('!@$test123#!$')
         self.assertTrue(pw_policy.check_if_sequential_characters())
 
-    def test_password_policy_repetetive_chars(self):
+    def test_password_policy_repetitive_chars(self):
+        Settings.PWD_POLICY_CHECK_REPETITIVE_CHARS_ENABLED = True
         pw_policy = PasswordPolicy('!@$testfooo#!$')
-        self.assertTrue(pw_policy.check_if_repetetive_characters())
+        self.assertTrue(pw_policy.check_if_repetitive_characters())
 
     def test_password_policy_contain_username(self):
+        Settings.PWD_POLICY_CHECK_USERNAME_ENABLED = True
         pw_policy = PasswordPolicy('%admin135)', 'admin')
         self.assertTrue(pw_policy.check_if_contains_username())
 
     def test_password_policy_is_old_pwd(self):
+        Settings.PWD_POLICY_CHECK_OLDPWD_ENABLED = True
         pw_policy = PasswordPolicy('foo', old_password='foo')
         self.assertTrue(pw_policy.check_is_old_password())

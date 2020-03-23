@@ -27,6 +27,7 @@ set(librgw_common_srcs
   services/svc_bucket_sobj.cc
   services/svc_bucket_sync_sobj.cc
   services/svc_cls.cc
+  services/svc_config_key_rados.cc
   services/svc_datalog_rados.cc
   services/svc_mdlog.cc
   services/svc_meta.cc
@@ -109,6 +110,7 @@ set(librgw_common_srcs
   rgw_op.cc
   rgw_otp.cc
   rgw_policy_s3.cc
+  rgw_public_access.cc
   rgw_putobj.cc
   rgw_putobj_processor.cc
   rgw_quota.cc

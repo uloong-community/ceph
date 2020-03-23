@@ -4,7 +4,7 @@ Forwarded: no
 
 --- a/src/mds/PurgeQueue.cc
 +++ b/src/mds/PurgeQueue.cc
-@@ -477,7 +477,8 @@ void PurgeQueue::_execute_item(
+@@ -501,7 +501,8 @@ void PurgeQueue::_execute_item(
  
    in_flight[expire_to] = item;
    logger->set(l_pq_executing, in_flight.size());
@@ -14,7 +14,7 @@ Forwarded: no
    logger->set(l_pq_executing_high_water, files_high_water);
    auto ops = _calculate_ops(item);
    ops_in_flight += ops;
-@@ -555,7 +556,8 @@ void PurgeQueue::_execute_item(
+@@ -579,7 +580,8 @@ void PurgeQueue::_execute_item(
      logger->set(l_pq_executing_ops_high_water, ops_high_water);
      in_flight.erase(expire_to);
      logger->set(l_pq_executing, in_flight.size());
@@ -24,7 +24,7 @@ Forwarded: no
      logger->set(l_pq_executing_high_water, files_high_water);
      return;
    }
-@@ -627,7 +629,8 @@ void PurgeQueue::_execute_item_complete(
+@@ -651,7 +653,8 @@ void PurgeQueue::_execute_item_complete(
  
    in_flight.erase(iter);
    logger->set(l_pq_executing, in_flight.size());

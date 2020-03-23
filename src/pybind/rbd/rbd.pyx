@@ -72,6 +72,7 @@ cdef extern from "rbd/librbd.h" nogil:
         _RBD_FEATURE_DATA_POOL "RBD_FEATURE_DATA_POOL"
         _RBD_FEATURE_OPERATIONS "RBD_FEATURE_OPERATIONS"
         _RBD_FEATURE_MIGRATING "RBD_FEATURE_MIGRATING"
+        _RBD_FEATURE_NON_PRIMARY "RBD_FEATURE_NON_PRIMARY"
 
         _RBD_FEATURES_INCOMPATIBLE "RBD_FEATURES_INCOMPATIBLE"
         _RBD_FEATURES_RW_INCOMPATIBLE "RBD_FEATURES_RW_INCOMPATIBLE"
@@ -127,15 +128,19 @@ cdef extern from "rbd/librbd.h" nogil:
         char *group_name
         char *group_snap_name
 
-    ctypedef struct rbd_snap_mirror_primary_namespace_t:
-        bint demoted
+    ctypedef enum rbd_snap_mirror_state_t:
+        _RBD_SNAP_MIRROR_STATE_PRIMARY "RBD_SNAP_MIRROR_STATE_PRIMARY"
+        _RBD_SNAP_MIRROR_STATE_PRIMARY_DEMOTED "RBD_SNAP_MIRROR_STATE_PRIMARY_DEMOTED"
+        _RBD_SNAP_MIRROR_STATE_NON_PRIMARY "RBD_SNAP_MIRROR_STATE_NON_PRIMARY"
+        _RBD_SNAP_MIRROR_STATE_NON_PRIMARY_DEMOTED "RBD_SNAP_MIRROR_STATE_NON_PRIMARY_DEMOTED"
+
+    ctypedef struct rbd_snap_mirror_namespace_t:
+        rbd_snap_mirror_state_t state
         size_t mirror_peer_uuids_count
         char *mirror_peer_uuids
-
-    ctypedef struct rbd_snap_mirror_non_primary_namespace_t:
+        bint complete
         char *primary_mirror_uuid
         uint64_t primary_snap_id
-        bint copied
         uint64_t last_copied_object_number
 
     ctypedef struct rbd_group_info_t:
@@ -158,8 +163,7 @@ cdef extern from "rbd/librbd.h" nogil:
         _RBD_SNAP_NAMESPACE_TYPE_USER "RBD_SNAP_NAMESPACE_TYPE_USER"
         _RBD_SNAP_NAMESPACE_TYPE_GROUP "RBD_SNAP_NAMESPACE_TYPE_GROUP"
         _RBD_SNAP_NAMESPACE_TYPE_TRASH "RBD_SNAP_NAMESPACE_TYPE_TRASH"
-        _RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY "RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY"
-        _RBD_SNAP_NAMESPACE_TYPE_MIRROR_NON_PRIMARY "RBD_SNAP_NAMESPACE_TYPE_MIRROR_NON_PRIMARY"
+        _RBD_SNAP_NAMESPACE_TYPE_MIRROR "RBD_SNAP_NAMESPACE_TYPE_MIRROR"
 
     ctypedef struct rbd_snap_spec_t:
         uint64_t id
@@ -180,7 +184,7 @@ cdef extern from "rbd/librbd.h" nogil:
         char *uuid
         rbd_mirror_peer_direction_t direction
         char *site_name
-        char *fsid
+        char *mirror_uuid
         char *client_name
         time_t last_seen
 
@@ -211,7 +215,7 @@ cdef extern from "rbd/librbd.h" nogil:
         _MIRROR_IMAGE_STATUS_STATE_STOPPED "MIRROR_IMAGE_STATUS_STATE_STOPPED"
 
     ctypedef struct rbd_mirror_image_site_status_t:
-        char *fsid
+        char *mirror_uuid
         rbd_mirror_image_status_state_t state
         char *description
         time_t last_update
@@ -381,6 +385,9 @@ cdef extern from "rbd/librbd.h" nogil:
     int rbd_mirror_mode_get(rados_ioctx_t io, rbd_mirror_mode_t *mirror_mode)
     int rbd_mirror_mode_set(rados_ioctx_t io, rbd_mirror_mode_t mirror_mode)
 
+    int rbd_mirror_uuid_get(rados_ioctx_t io_ctx, char *mirror_uuid,
+                            size_t *max_len)
+
     int rbd_mirror_peer_bootstrap_create(rados_ioctx_t io_ctx, char *token,
                                          size_t *max_len)
     int rbd_mirror_peer_bootstrap_import(
@@ -532,20 +539,13 @@ cdef extern from "rbd/librbd.h" nogil:
                                           size_t snap_group_namespace_size)
     int rbd_snap_get_trash_namespace(rbd_image_t image, uint64_t snap_id,
                                      char *original_name, size_t max_length)
-    int rbd_snap_get_mirror_primary_namespace(
+    int rbd_snap_get_mirror_namespace(
         rbd_image_t image, uint64_t snap_id,
-        rbd_snap_mirror_primary_namespace_t *mirror_ns,
-        size_t snap_mirror_primary_namespace_size)
-    void rbd_snap_mirror_primary_namespace_cleanup(
-        rbd_snap_mirror_primary_namespace_t *mirror_ns,
-        size_t snap_mirror_primary_namespace_size)
-    int rbd_snap_get_mirror_non_primary_namespace(
-        rbd_image_t image, uint64_t snap_id,
-        rbd_snap_mirror_non_primary_namespace_t *mirror_ns,
-        size_t snap_mirror_non_primary_namespace_size)
-    void rbd_snap_mirror_non_primary_namespace_cleanup(
-        rbd_snap_mirror_non_primary_namespace_t *mirror_ns,
-        size_t snap_mirror_non_primary_namespace_size)
+        rbd_snap_mirror_namespace_t *mirror_ns,
+        size_t snap_mirror_namespace_size)
+    void rbd_snap_mirror_namespace_cleanup(
+        rbd_snap_mirror_namespace_t *mirror_ns,
+        size_t snap_mirror_namespace_size)
 
     int rbd_flatten_with_progress(rbd_image_t image, librbd_progress_fn_t cb,
                                   void *cbdata)
@@ -715,6 +715,7 @@ RBD_FEATURE_JOURNALING = _RBD_FEATURE_JOURNALING
 RBD_FEATURE_DATA_POOL = _RBD_FEATURE_DATA_POOL
 RBD_FEATURE_OPERATIONS = _RBD_FEATURE_OPERATIONS
 RBD_FEATURE_MIGRATING = _RBD_FEATURE_MIGRATING
+RBD_FEATURE_NON_PRIMARY = _RBD_FEATURE_NON_PRIMARY
 
 RBD_FEATURES_INCOMPATIBLE = _RBD_FEATURES_INCOMPATIBLE
 RBD_FEATURES_RW_INCOMPATIBLE = _RBD_FEATURES_RW_INCOMPATIBLE
@@ -766,8 +767,12 @@ RBD_IMAGE_OPTION_DATA_POOL = _RBD_IMAGE_OPTION_DATA_POOL
 RBD_SNAP_NAMESPACE_TYPE_USER = _RBD_SNAP_NAMESPACE_TYPE_USER
 RBD_SNAP_NAMESPACE_TYPE_GROUP = _RBD_SNAP_NAMESPACE_TYPE_GROUP
 RBD_SNAP_NAMESPACE_TYPE_TRASH = _RBD_SNAP_NAMESPACE_TYPE_TRASH
-RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY = _RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY
-RBD_SNAP_NAMESPACE_TYPE_MIRROR_NON_PRIMARY = _RBD_SNAP_NAMESPACE_TYPE_MIRROR_NON_PRIMARY
+RBD_SNAP_NAMESPACE_TYPE_MIRROR = _RBD_SNAP_NAMESPACE_TYPE_MIRROR
+
+RBD_SNAP_MIRROR_STATE_PRIMARY = _RBD_SNAP_MIRROR_STATE_PRIMARY
+RBD_SNAP_MIRROR_STATE_PRIMARY_DEMOTED = _RBD_SNAP_MIRROR_STATE_PRIMARY_DEMOTED
+RBD_SNAP_MIRROR_STATE_NON_PRIMARY = _RBD_SNAP_MIRROR_STATE_NON_PRIMARY
+RBD_SNAP_MIRROR_STATE_NON_PRIMARY_DEMOTED = _RBD_SNAP_MIRROR_STATE_NON_PRIMARY_DEMOTED
 
 RBD_GROUP_IMAGE_STATE_ATTACHED = _RBD_GROUP_IMAGE_STATE_ATTACHED
 RBD_GROUP_IMAGE_STATE_INCOMPLETE = _RBD_GROUP_IMAGE_STATE_INCOMPLETE
@@ -1863,6 +1868,31 @@ class RBD(object):
         if ret != 0:
             raise make_ex(ret, 'error setting mirror mode')
 
+    def mirror_uuid_get(self, ioctx):
+        """
+        Get pool mirror uuid
+
+        :param ioctx: determines which RADOS pool is read
+        :type ioctx: :class:`rados.Ioctx`
+        :returns: ste - pool mirror uuid
+        """
+        cdef:
+            rados_ioctx_t _ioctx = convert_ioctx(ioctx)
+            char *_uuid = NULL
+            size_t _max_size = 512
+        try:
+            while True:
+                _uuid = <char *>realloc_chk(_uuid, _max_size)
+                with nogil:
+                    ret = rbd_mirror_uuid_get(_ioctx, _uuid, &_max_size)
+                if ret >= 0:
+                    break
+                elif ret != -errno.ERANGE:
+                    raise make_ex(ret, 'error retrieving mirror uuid')
+            return decode_cstr(_uuid)
+        finally:
+            free(_uuid)
+
     def mirror_peer_bootstrap_create(self, ioctx):
         """
         Creates a new RBD mirroring bootstrap token for an
@@ -2655,7 +2685,7 @@ cdef class MirrorPeerIterator(object):
 
     * ``site_name`` (str) - cluster name of the peer
 
-    * ``fsid`` (str) - fsid of the peer
+    * ``mirror_uuid`` (str) - mirror uuid of the peer
 
     * ``client_name`` (str) - client name of the peer
     """
@@ -2689,7 +2719,7 @@ cdef class MirrorPeerIterator(object):
                 'direction'    : int(self.peers[i].direction),
                 'site_name'    : decode_cstr(self.peers[i].site_name),
                 'cluster_name' : decode_cstr(self.peers[i].site_name),
-                'fsid'         : decode_cstr(self.peers[i].fsid),
+                'mirror_uuid'  : decode_cstr(self.peers[i].mirror_uuid),
                 'client_name'  : decode_cstr(self.peers[i].client_name),
                 }
 
@@ -2722,7 +2752,7 @@ cdef class MirrorImageStatusIterator(object):
 
         * ``remote_statuses`` (array) -
 
-        *   ``fsid`` (str) - remote fsid
+        *   ``mirror uuid`` (str) - remote mirror uuid
 
         *   ``state`` (int) - status mirror state
 
@@ -2768,11 +2798,11 @@ cdef class MirrorImageStatusIterator(object):
                         'last_update' : datetime.utcfromtimestamp(s_status.last_update),
                         'up'          : s_status.up,
                         }
-                    fsid = decode_cstr(s_status.fsid)
-                    if fsid == '':
+                    mirror_uuid = decode_cstr(s_status.mirror_uuid)
+                    if mirror_uuid == '':
                         local_status = site_status
                     else:
-                        site_status['fsid'] = fsid
+                        site_status['mirror_uuid'] = mirror_uuid
                         site_statuses += site_status
 
                 status = {
@@ -4765,7 +4795,7 @@ written." % (self.name, ret, length))
 
             * ``remote_statuses`` (array) -
 
-            *   ``fsid`` (str) - remote fsid
+            *   ``mirror_uuid`` (str) - remote mirror uuid
 
             *   ``state`` (int) - status mirror state
 
@@ -4795,11 +4825,11 @@ written." % (self.name, ret, length))
                     'last_update' : datetime.utcfromtimestamp(s_status.last_update),
                     'up'          : s_status.up,
                     }
-                fsid = decode_cstr(s_status.fsid)
-                if fsid == '':
+                mirror_uuid = decode_cstr(s_status.mirror_uuid)
+                if mirror_uuid == '':
                     local_status = site_status
                 else:
-                    site_statuses['fsid'] = fsid
+                    site_statuses['mirror_uuid'] = mirror_uuid
                     site_statuses += site_status
             status = {
                 'name': decode_cstr(c_status.name),
@@ -5236,26 +5266,34 @@ written." % (self.name, ret, length))
         finally:
             free(_name)
 
-    def snap_get_mirror_primary_namespace(self, snap_id):
+    def snap_get_mirror_namespace(self, snap_id):
         """
-        get the mirror primary namespace details.
+        get the mirror namespace details.
         :param snap_id: the snapshot id of the mirror snapshot
         :type key: int
         :returns: dict - contains the following keys:
 
-            * ``demoted`` (bool) - True if snapshot is in demoted state
+            * ``state`` (int) - the snapshot state
 
             * ``mirror_peer_uuids`` (list) - mirror peer uuids
+
+            * ``complete`` (bool) - True if snapshot is complete
+
+            * ``primary_mirror_uuid`` (str) - primary mirror uuid
+
+            * ``primary_snap_id`` (int) - primary snapshot Id
+
+            *  ``last_copied_object_number`` (int) - last copied object number
         """
         cdef:
-            rbd_snap_mirror_primary_namespace_t sn
+            rbd_snap_mirror_namespace_t sn
             uint64_t _snap_id = snap_id
         with nogil:
-            ret = rbd_snap_get_mirror_primary_namespace(
+            ret = rbd_snap_get_mirror_namespace(
                 self.image, _snap_id, &sn,
-                sizeof(rbd_snap_mirror_primary_namespace_t))
+                sizeof(rbd_snap_mirror_namespace_t))
         if ret != 0:
-            raise make_ex(ret, 'error getting snapshot mirror primary '
+            raise make_ex(ret, 'error getting snapshot mirror '
                                'namespace for image: %s, snap_id: %d' %
                                (self.name, snap_id))
         uuids = []
@@ -5265,47 +5303,15 @@ written." % (self.name, ret, length))
             uuids.append(uuid)
             p += len(uuid) + 1
         info = {
-                'demoted' : sn.demoted,
+                'state' : sn.state,
                 'mirror_peer_uuids' : uuids,
-            }
-        rbd_snap_mirror_primary_namespace_cleanup(
-            &sn, sizeof(rbd_snap_mirror_primary_namespace_t))
-        return info
-
-    def snap_get_mirror_non_primary_namespace(self, snap_id):
-        """
-        get the mirror non-primary namespace details.
-        :param snap_id: the snapshot id of the mirror snapshot
-        :type key: int
-        :returns: dict - contains the following keys:
-
-            * ``primary_mirror_uuid`` (str) - primary mirror uuid
-
-            * ``primary_snap_id`` (int) - primary snapshot Id
-
-            * ``copied`` (bool) - True if snapsho is copied
-
-           *  ``last_copied_object_number`` (int) - last copied object number
-        """
-        cdef:
-            rbd_snap_mirror_non_primary_namespace_t sn
-            uint64_t _snap_id = snap_id
-        with nogil:
-            ret = rbd_snap_get_mirror_non_primary_namespace(
-                self.image, _snap_id, &sn,
-                sizeof(rbd_snap_mirror_non_primary_namespace_t))
-        if ret != 0:
-            raise make_ex(ret, 'error getting snapshot mirror non-primary '
-                               'namespace for image: %s, snap_id: %d' %
-                               (self.name, snap_id))
-        info = {
+                'complete' : sn.complete,
                 'primary_mirror_uuid' : decode_cstr(sn.primary_mirror_uuid),
                 'primary_snap_id' : sn.primary_snap_id,
-                'copied' : sn.copied,
                 'last_copied_object_number' : sn.last_copied_object_number,
             }
-        rbd_snap_mirror_non_primary_namespace_cleanup(
-            &sn, sizeof(rbd_snap_mirror_non_primary_namespace_t))
+        rbd_snap_mirror_namespace_cleanup(
+            &sn, sizeof(rbd_snap_mirror_namespace_t))
         return info
 
 
@@ -5490,9 +5496,7 @@ cdef class SnapIterator(object):
 
     * ``trash`` (dict) - optional for trash namespace snapshots
 
-    * ``mirror_primary`` (dict) - optional for mirror primary namespace snapshots
-
-    * ``mirror_non_primary`` (dict) - optional for mirror non-primary namespace snapshots
+    * ``mirror`` (dict) - optional for mirror namespace snapshots
     """
 
     cdef rbd_snap_info_t *snaps
@@ -5535,20 +5539,13 @@ cdef class SnapIterator(object):
                 except:
                     trash = None
                 s['trash'] = trash
-            elif s['namespace'] == RBD_SNAP_NAMESPACE_TYPE_MIRROR_PRIMARY:
+            elif s['namespace'] == RBD_SNAP_NAMESPACE_TYPE_MIRROR:
                 try:
-                    mirror = self.image.snap_get_mirror_primary_namespace(
+                    mirror = self.image.snap_get_mirror_namespace(
                         self.snaps[i].id)
                 except:
                     mirror = None
-                s['mirror_primary'] = mirror
-            elif s['namespace'] == RBD_SNAP_NAMESPACE_TYPE_MIRROR_NON_PRIMARY:
-                try:
-                    mirror = self.image.snap_get_mirror_non_primary_namespace(
-                        self.snaps[i].id)
-                except:
-                    mirror = None
-                    s['mirror_non_primary'] = mirror
+                s['mirror'] = mirror
             yield s
 
     def __dealloc__(self):

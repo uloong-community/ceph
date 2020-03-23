@@ -22,6 +22,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/net/api.hh>
 #include <seastar/net/inet_address.hh>
+#include <seastar/core/print.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/util/log.hh>
@@ -47,7 +48,7 @@ public:
 
     future<> run();
     ud_server_client(ud_server_client&&) = default;
-    ud_server_client(const ud_server_client&) = default;
+    ud_server_client(const ud_server_client&) = delete;
 
 private:
     const string test_message{"are you still the same?"s};
@@ -96,7 +97,7 @@ future<> ud_server_client::init_server() {
                     BOOST_REQUIRE_EQUAL(cn_addr, socket_address{unix_domain_addr{*client_path}});
                 }
 
-                return do_with(std::move(cn.input()), std::move(cn.output()), [](auto& inp, auto& out) {
+                return do_with(cn.input(), cn.output(), [](auto& inp, auto& out) {
 
                     return inp.read().then([&out](auto bb) {
                         string ans = "-"s;
@@ -128,16 +129,16 @@ future<> ud_server_client::client_round() {
         engine().net().connect(server_addr, socket_address{unix_domain_addr{*client_path}}).get0() :
         engine().net().connect(server_addr).get0();
 
-    return do_with(std::move(cc.input()), std::move(cc.output()), [this](auto& inp, auto& out) {
+    return do_with(cc.input(), cc.output(), [this](auto& inp, auto& out) {
 
         return out.write(test_message).then(
-            [this,&out,&inp](){ return out.flush(); }).then(
-            [this,&out,&inp](){ return inp.read(); }).then(
-            [this,&out,&inp](auto bb){
+            [&out](){ return out.flush(); }).then(
+            [&inp](){ return inp.read(); }).then(
+            [this,&inp](auto bb){
                 BOOST_REQUIRE_EQUAL(compat::string_view(bb.begin(), bb.size()), "+"s+test_message);
                 return inp.close();
             }).then([&out](){return out.close();}).then(
-            [&out,&inp]{ return make_ready_future<>(); });
+            []{ return make_ready_future<>(); });
     });
 
 }
@@ -188,6 +189,16 @@ SEASTAR_TEST_CASE(unixdomain_abs_bind_2) {
     return do_with(std::move(uds), [](auto& uds){
         return uds.run();
     });
+}
+
+SEASTAR_TEST_CASE(unixdomain_text) {
+    socket_address addr1{unix_domain_addr{"abc"}};
+    BOOST_REQUIRE_EQUAL(format("{}", addr1), "abc");
+    socket_address addr2{unix_domain_addr{""}};
+    BOOST_REQUIRE_EQUAL(format("{}", addr2), "{unnamed}");
+    socket_address addr3{unix_domain_addr{std::string("\0abc", 5)}};
+    BOOST_REQUIRE_EQUAL(format("{}", addr3), "@abc_");
+    return make_ready_future<>();
 }
 
 SEASTAR_TEST_CASE(unixdomain_bind) {
