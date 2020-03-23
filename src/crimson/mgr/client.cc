@@ -1,3 +1,6 @@
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// vim: ts=8 sw=2 smarttab
+
 #include "client.h"
 
 #include "crimson/common/log.h"
@@ -23,7 +26,7 @@ Client::Client(crimson::net::Messenger& msgr,
                  WithStats& with_stats)
   : msgr{msgr},
     with_stats{with_stats},
-    report_timer{[this] {report();}}
+    tick_timer{[this] {tick();}}
 {}
 
 seastar::future<> Client::start()
@@ -58,29 +61,28 @@ seastar::future<> Client::ms_dispatch(crimson::net::Connection* conn,
 seastar::future<> Client::ms_handle_reset(crimson::net::ConnectionRef c)
 {
   if (conn == c) {
-    return reconnect();
-  } else {
-    return seastar::now();
+    conn = nullptr;
+    tick_timer.cancel();
   }
+  return seastar::now();
 }
 
 seastar::future<> Client::reconnect()
 {
-  return (conn ? conn->close() : seastar::now()).then([this] {
-    if (!mgrmap.get_available()) {
-      logger().warn("No active mgr available yet");
-      return seastar::now();
-    }
-    auto peer = mgrmap.get_active_addrs().front();
-    return msgr.connect(peer, CEPH_ENTITY_TYPE_MGR).then(
-      [this](auto xconn) {
-        conn = xconn->release();
-        // ask for the mgrconfigure message
-        auto m = ceph::make_message<MMgrOpen>();
-        m->daemon_name = local_conf()->name.get_id();
-        return conn->send(std::move(m));
-      });
-  });
+  if (conn) {
+    // crimson::net::Protocol::close() is able to close() in background
+    (void)conn->close();
+  }
+  if (!mgrmap.get_available()) {
+    logger().warn("No active mgr available yet");
+    return seastar::now();
+  }
+  auto peer = mgrmap.get_active_addrs().front();
+  conn = msgr.connect(peer, CEPH_ENTITY_TYPE_MGR);
+  // ask for the mgrconfigure message
+  auto m = ceph::make_message<MMgrOpen>();
+  m->daemon_name = local_conf()->name.get_id();
+  return conn->send(std::move(m));
 }
 
 seastar::future<> Client::handle_mgr_map(crimson::net::Connection*,
@@ -101,22 +103,29 @@ seastar::future<> Client::handle_mgr_conf(crimson::net::Connection* conn,
                                           Ref<MMgrConfigure> m)
 {
   logger().info("{} {}", __func__, *m);
-  report_period = std::chrono::seconds{m->stats_period};
-  if (report_period.count() && !report_timer.armed() ) {
-    report();
+
+  auto tick_period = std::chrono::seconds{m->stats_period};
+  if (tick_period.count()) {
+    if (tick_timer.armed()) {
+      tick_timer.rearm(tick_timer.get_timeout(), tick_period);
+    } else {
+      tick_timer.arm_periodic(tick_period);
+    }
+  } else {
+    tick_timer.cancel();
   }
   return seastar::now();
 }
 
-void Client::report()
+void Client::tick()
 {
   (void) seastar::with_gate(gate, [this] {
-    auto pg_stats = with_stats.get_stats();
-    return conn->send(std::move(pg_stats)).finally([this] {
-      if (report_period.count()) {
-        report_timer.arm(report_period);
-      }
-    });
+    if (conn) {
+      auto pg_stats = with_stats.get_stats();
+      return conn->send(std::move(pg_stats));
+    } else {
+      return reconnect();
+    }
   });
 }
 

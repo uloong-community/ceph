@@ -13,7 +13,6 @@
 #include <boost/range/numeric.hpp>
 #include <fmt/format.h>
 #include <fmt/ostream.h>
-#include <seastar/core/sleep.hh>
 
 #include "messages/MOSDOp.h"
 #include "messages/MOSDOpReply.h"
@@ -107,7 +106,7 @@ PG::PG(
 	osdmap,
 	pgid.pool(),
 	pool,
-	osdmap->get_pool_name(pgid.pool())),
+	name),
       osdmap,
       this,
       this),
@@ -141,7 +140,8 @@ bool PG::try_flush_or_schedule_async() {
 void PG::queue_check_readable(epoch_t last_peering_reset, ceph::timespan delay)
 {
   // handle the peering event in the background
-  std::ignore = seastar::sleep(delay).then([last_peering_reset, this] {
+  check_readable_timer.cancel();
+  check_readable_timer.set_callback([last_peering_reset, this] {
     shard_services.start_operation<LocalPeeringEvent>(
       this,
       shard_services,
@@ -151,6 +151,8 @@ void PG::queue_check_readable(epoch_t last_peering_reset, ceph::timespan delay)
       last_peering_reset,
       PeeringState::CheckReadable{});
     });
+  check_readable_timer.arm(
+    std::chrono::duration_cast<seastar::lowres_clock::duration>(delay));
 }
 
 void PG::recheck_readable()
@@ -285,13 +287,13 @@ void PG::prepare_write(pg_info_t &info,
     ceph_assert(ret == 0);
   }
   pglog.write_log_and_missing(
-    t, &km, coll, pgmeta_oid,
+    t, &km, coll_ref->get_cid(), pgmeta_oid,
     peering_state.get_pool().info.require_rollback());
   if (!km.empty()) {
-    t.omap_setkeys(coll, pgmeta_oid, km);
+    t.omap_setkeys(coll_ref->get_cid(), pgmeta_oid, km);
   }
   if (!key_to_remove.empty()) {
-    t.omap_rmkey(coll, pgmeta_oid, key_to_remove);
+    t.omap_rmkey(coll_ref->get_cid(), pgmeta_oid, key_to_remove);
   }
 }
 
@@ -329,7 +331,8 @@ HeartbeatStampsRef PG::get_hb_stamps(int peer)
 void PG::schedule_renew_lease(epoch_t last_peering_reset, ceph::timespan delay)
 {
   // handle the peering event in the background
-  std::ignore = seastar::sleep(delay).then([last_peering_reset, this] {
+  renew_lease_timer.cancel();
+  renew_lease_timer.set_callback([last_peering_reset, this] {
     shard_services.start_operation<LocalPeeringEvent>(
       this,
       shard_services,
@@ -339,11 +342,12 @@ void PG::schedule_renew_lease(epoch_t last_peering_reset, ceph::timespan delay)
       last_peering_reset,
       RenewLease{});
     });
+  renew_lease_timer.arm(
+    std::chrono::duration_cast<seastar::lowres_clock::duration>(delay));
 }
 
 
 void PG::init(
-  crimson::os::CollectionRef coll,
   int role,
   const vector<int>& newup, int new_up_primary,
   const vector<int>& newacting, int new_acting_primary,
@@ -352,7 +356,6 @@ void PG::init(
   bool backfill,
   ObjectStore::Transaction &t)
 {
-  coll_ref = coll;
   peering_state.init(
     role, newup, new_up_primary, newacting,
     new_acting_primary, history, pi, backfill, t);
@@ -360,21 +363,19 @@ void PG::init(
 
 seastar::future<> PG::read_state(crimson::os::FuturizedStore* store)
 {
-  return store->open_collection(coll_t(pgid)).then([this, store](auto ch) {
-    coll_ref = ch;
-    return PGMeta{store, pgid}.load();
-  }).then([this, store](pg_info_t pg_info, PastIntervals past_intervals) {
+  return PGMeta{store, pgid}.load(
+  ).then([this, store](pg_info_t pg_info, PastIntervals past_intervals) {
     return peering_state.init_from_disk_state(
 	std::move(pg_info),
 	std::move(past_intervals),
-	[this, store, &pg_info] (PGLog &pglog) {
+	[this, store] (PGLog &pglog) {
 	  return pglog.read_log_and_missing_crimson(
 	    *store,
 	    coll_ref,
 	    peering_state.get_info(),
 	    pgmeta_oid);
       });
-  }).then([this, store]() {
+  }).then([this]() {
     int primary, up_primary;
     vector<int> acting, up;
     peering_state.get_osdmap()->pg_to_up_acting_osds(
@@ -518,14 +519,14 @@ seastar::future<Ref<MOSDOpReply>> PG::do_osd_ops(
   auto ox =
     std::make_unique<OpsExecuter>(obc, *this/* as const& */, m);
   return crimson::do_for_each(
-    m->ops, [this, obc, m, ox = ox.get()](OSDOp& osd_op) {
+    m->ops, [obc, m, ox = ox.get()](OSDOp& osd_op) {
     logger().debug(
       "do_osd_ops: {} - object {} - handling op {}",
       *m,
       obc->obs.oi.soid,
       ceph_osd_op_name(osd_op.op.op));
     return ox->execute_osd_op(osd_op);
-  }).safe_then([this, obc, m, ox = std::move(ox)] {
+  }).safe_then([this, obc, m, ox = ox.get()] {
     logger().debug(
       "do_osd_ops: {} - object {} all operations successful",
       *m,
@@ -547,7 +548,7 @@ seastar::future<Ref<MOSDOpReply>> PG::do_osd_ops(
           return submit_transaction(std::move(obc), std::move(txn), *m);
         }
       });
-  }).safe_then([m, obc, this] {
+  }).safe_then([m, obc, this, ox_deleter = std::move(ox)] {
     auto reply = make_message<MOSDOpReply>(m.get(), 0, get_osdmap_epoch(),
                                            0, false);
     reply->add_flags(CEPH_OSD_FLAG_ACK | CEPH_OSD_FLAG_ONDISK);
@@ -556,7 +557,7 @@ seastar::future<Ref<MOSDOpReply>> PG::do_osd_ops(
       *m,
       obc->obs.oi.soid);
     return seastar::make_ready_future<Ref<MOSDOpReply>>(std::move(reply));
-  }, OpsExecuter::osd_op_errorator::all_same_way([=,&oid] (const std::error_code& e) {
+  }, OpsExecuter::osd_op_errorator::all_same_way([=] (const std::error_code& e) {
     assert(e.value() > 0);
     logger().debug(
       "do_osd_ops: {} - object {} got error code {}, {}",
@@ -588,7 +589,7 @@ seastar::future<Ref<MOSDOpReply>> PG::do_osd_ops(
 seastar::future<Ref<MOSDOpReply>> PG::do_pg_ops(Ref<MOSDOp> m)
 {
   auto ox = std::make_unique<OpsExecuter>(*this/* as const& */, m);
-  return seastar::do_for_each(m->ops, [this, ox = ox.get()](OSDOp& osd_op) {
+  return seastar::do_for_each(m->ops, [ox = ox.get()](OSDOp& osd_op) {
     logger().debug("will be handling pg op {}", ceph_osd_op_name(osd_op.op.op));
     return ox->execute_pg_op(osd_op);
   }).then([m, this, ox = std::move(ox)] {
@@ -679,7 +680,7 @@ PG::get_or_load_clone_obc(hobject_t oid, ObjectContextRef head)
     bool got = obc->maybe_get_excl();
     ceph_assert(got);
     return backend->load_metadata(*coid).safe_then(
-      [oid, obc=std::move(obc), head, this](auto &&md) mutable {
+      [oid, obc=std::move(obc), head](auto &&md) mutable {
 	obc->set_clone_state(std::move(md->os), std::move(head));
 	return load_obc_ertr::make_ready_future<
 	  std::pair<crimson::osd::ObjectContextRef, bool>>(
@@ -712,7 +713,7 @@ PG::get_or_load_head_obc(hobject_t oid)
     bool got = obc->maybe_get_excl();
     ceph_assert(got);
     return backend->load_metadata(oid).safe_then(
-      [oid, obc=std::move(obc), this](auto md) ->
+      [oid, obc=std::move(obc)](auto md) ->
         load_obc_ertr::future<
           std::pair<crimson::osd::ObjectContextRef, bool>>
       {
@@ -761,10 +762,10 @@ PG::get_locked_obc(
 	}
       } else {
 	return head_obc->get_lock_type(op, RWState::RWREAD).then(
-	  [this, head_obc=head_obc, op, oid, type] {
+	  [this, head_obc=head_obc, oid] {
 	    ceph_assert(head_obc->loaded);
 	    return get_or_load_clone_obc(oid, head_obc);
-	  }).safe_then([this, head_obc=head_obc, op, oid, type](auto p) {
+	  }).safe_then([head_obc=head_obc, op, oid, type](auto p) {
 	      auto &[obc, existed] = p;
 	      if (existed) {
 		return load_obc_ertr::future<>(

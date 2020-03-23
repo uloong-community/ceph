@@ -92,8 +92,7 @@ about Ceph, see our `Architecture`_ section.
    :hidden:
 
    start/intro
-   bootstrap
-   start/index
+   cephadm/index
    install/index
    rados/index
    cephfs/index

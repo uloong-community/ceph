@@ -21,7 +21,6 @@
 
 #include <random>
 
-#include <sys/socket.h>
 #include <linux/if.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -100,10 +99,10 @@ public:
 
 class posix_sctp_connected_socket_operations : public posix_connected_socket_operations {
 public:
-    virtual void set_nodelay(file_desc& _fd, bool nodelay) const {
+    virtual void set_nodelay(file_desc& _fd, bool nodelay) const override {
         _fd.setsockopt(SOL_SCTP, SCTP_NODELAY, int(nodelay));
     }
-    virtual bool get_nodelay(file_desc& _fd) const {
+    virtual bool get_nodelay(file_desc& _fd) const override {
         return _fd.getsockopt<int>(SOL_SCTP, SCTP_NODELAY);
     }
     virtual void set_keepalive(file_desc& _fd, bool keepalive) const override {
@@ -471,7 +470,7 @@ future<accept_result> posix_ap_server_socket_impl::accept() {
         conn_q.erase(conni);
         try {
             std::unique_ptr<connected_socket_impl> csi(
-                    new posix_connected_socket_impl(_sa.family(), _protocol, make_lw_shared(std::move(c.fd)), std::move(c.connection_tracking_handle)));
+                    new posix_connected_socket_impl(_sa.family(), _protocol, make_lw_shared(std::move(c.fd)), std::move(c.connection_tracking_handle), _allocator));
             return make_ready_future<accept_result>(accept_result{connected_socket(std::move(csi)), std::move(c.addr)});
         } catch (...) {
             return make_exception_future<accept_result>(std::current_exception());
@@ -615,13 +614,13 @@ posix_ap_network_stack::listen(socket_address sa, listen_options opt) {
         sa = inet_address(inet_address::family::INET);
     }
     if (sa.is_af_unix()) {
-        return server_socket(std::make_unique<posix_ap_server_socket_impl>(0, sa));
+        return server_socket(std::make_unique<posix_ap_server_socket_impl>(0, sa, _allocator));
     }
     auto protocol = static_cast<int>(opt.proto);
     return _reuseport ?
-        server_socket(std::make_unique<posix_reuseport_server_socket_impl>(protocol, sa, engine().posix_listen(sa, opt)))
+        server_socket(std::make_unique<posix_reuseport_server_socket_impl>(protocol, sa, engine().posix_listen(sa, opt), _allocator))
         :
-        server_socket(std::make_unique<posix_ap_server_socket_impl>(protocol, sa));
+        server_socket(std::make_unique<posix_ap_server_socket_impl>(protocol, sa, _allocator));
 }
 
 struct cmsg_with_pktinfo {
@@ -800,7 +799,7 @@ void register_posix_stack() {
 // nw interface stuff
 
 std::vector<network_interface> posix_network_stack::network_interfaces() {
-    class posix_network_interface_impl : public network_interface_impl {
+    class posix_network_interface_impl final : public network_interface_impl {
     public:
         uint32_t _index = 0, _mtu = 0;
         sstring _name, _display_name;
@@ -870,7 +869,7 @@ std::vector<network_interface> posix_network_stack::network_interfaces() {
                     rtgenmsg gen;
                     ifaddrmsg addr; 
                 }; 
-            } req = { 0, };
+            } req = { {0}, };
 
             sockaddr_nl kernel = { 0, }; 
             msghdr rtnl_msg = { 0, };

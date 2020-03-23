@@ -27,6 +27,7 @@
 #include "include/ceph_features.h"
 #include "include/health.h"
 #include "include/CompatSet.h"
+#include "include/common_fwd.h"
 
 #include "common/Clock.h"
 #include "common/Formatter.h"
@@ -48,7 +49,6 @@
 
 #define MDS_FS_NAME_DEFAULT "cephfs"
 
-class CephContext;
 class health_check_map_t;
 
 class MDSMap {
@@ -147,6 +147,7 @@ public:
     entity_addrvec_t addrs;
     utime_t laggy_since;
     std::set<mds_rank_t> export_targets;
+    fs_cluster_id_t join_fscid = FS_CLUSTER_ID_NONE;
     uint64_t mds_features = 0;
     uint64_t flags = 0;
     enum mds_flags : uint64_t {

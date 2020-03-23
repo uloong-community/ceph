@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 from __future__ import absolute_import
-
 import logging
 
+from typing import List, Optional
+
 from orchestrator import InventoryFilter, DeviceLightLoc, Completion
+from orchestrator import ServiceDescription, DaemonDescription
 from orchestrator import OrchestratorClientMixin, raise_if_exception, OrchestratorError
 from .. import mgr
 from ..tools import wraps
-
 
 logger = logging.getLogger('orchestrator')
 
@@ -16,7 +17,7 @@ logger = logging.getLogger('orchestrator')
 class OrchestratorAPI(OrchestratorClientMixin):
     def __init__(self):
         super(OrchestratorAPI, self).__init__()
-        self.set_mgr(mgr)
+        self.set_mgr(mgr)  # type: ignore
 
     def status(self):
         try:
@@ -24,8 +25,9 @@ class OrchestratorAPI(OrchestratorClientMixin):
             logger.info("is orchestrator available: %s, %s", status, desc)
             return dict(available=status, description=desc)
         except (RuntimeError, OrchestratorError, ImportError):
-            return dict(available=False,
-                        description='Orchestrator is unavailable for unknown reason')
+            return dict(
+                available=False,
+                description='Orchestrator is unavailable for unknown reason')
 
     def orchestrator_wait(self, completions):
         return self._orchestrator_wait(completions)
@@ -38,6 +40,7 @@ def wait_api_result(method):
         self.api.orchestrator_wait([completion])
         raise_if_exception(completion)
         return completion.result
+
     return inner
 
 
@@ -47,7 +50,6 @@ class ResourceManager(object):
 
 
 class HostManger(ResourceManager):
-
     @wait_api_result
     def list(self):
         return self.api.get_hosts()
@@ -66,36 +68,53 @@ class HostManger(ResourceManager):
 
 
 class InventoryManager(ResourceManager):
-
     @wait_api_result
     def list(self, hosts=None, refresh=False):
-        node_filter = InventoryFilter(nodes=hosts) if hosts else None
-        return self.api.get_inventory(node_filter=node_filter, refresh=refresh)
+        host_filter = InventoryFilter(hosts=hosts) if hosts else None
+        return self.api.get_inventory(host_filter=host_filter, refresh=refresh)
 
 
 class ServiceManager(ResourceManager):
+    @wait_api_result
+    def list(self, service_name: Optional[str] = None) -> List[ServiceDescription]:
+        return self.api.describe_service(None, service_name)
 
     @wait_api_result
-    def list(self, service_type=None, service_id=None, node_name=None):
-        return self.api.describe_service(service_type, service_id, node_name)
+    def get(self, service_name: str) -> ServiceDescription:
+        return self.api.describe_service(None, service_name)
+
+    @wait_api_result
+    def list_daemons(self,
+                     service_name: Optional[str] = None,
+                     hostname: Optional[str] = None) -> List[DaemonDescription]:
+        return self.api.list_daemons(service_name, host=hostname)
 
     def reload(self, service_type, service_ids):
         if not isinstance(service_ids, list):
             service_ids = [service_ids]
 
-        completion_list = [self.api.service_action('reload', service_type,
-                                                   service_name, service_id)
-                           for service_name, service_id in service_ids]
+        completion_list = [
+            self.api.service_action('reload', service_type, service_name,
+                                    service_id)
+            for service_name, service_id in service_ids
+        ]
         self.api.orchestrator_wait(completion_list)
         for c in completion_list:
             raise_if_exception(c)
 
 
 class OsdManager(ResourceManager):
+    @wait_api_result
+    def create(self, drive_groups):
+        return self.api.create_osds(drive_groups)
 
     @wait_api_result
-    def create(self, drive_group):
-        return self.api.create_osds(drive_group)
+    def remove(self, osd_ids):
+        return self.api.remove_osds(osd_ids)
+
+    @wait_api_result
+    def removing_status(self):
+        return self.api.remove_osds_status()
 
 
 class OrchClient(object):
@@ -125,4 +144,5 @@ class OrchClient(object):
     @wait_api_result
     def blink_device_light(self, hostname, device, ident_fault, on):
         # type: (str, str, str, bool) -> Completion
-        return self.api.blink_device_light(ident_fault, on, [DeviceLightLoc(hostname, device)])
+        return self.api.blink_device_light(
+            ident_fault, on, [DeviceLightLoc(hostname, device, device)])

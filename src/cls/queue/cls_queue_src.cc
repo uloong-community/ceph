@@ -27,7 +27,7 @@ int queue_write_head(cls_method_context_t hctx, cls_queue_head& head)
 
   int ret = cls_cxx_write2(hctx, 0, bl.length(), &bl, CEPH_OSD_OP_FLAG_FADVISE_WILLNEED);
   if (ret < 0) {
-    CLS_LOG(5, "ERROR: queue_write_head: failed to write head \n");
+    CLS_LOG(5, "ERROR: queue_write_head: failed to write head\n");
     return ret;
   }
   return 0;
@@ -38,9 +38,9 @@ int queue_read_head(cls_method_context_t hctx, cls_queue_head& head)
   uint64_t chunk_size = 1024, start_offset = 0;
 
   bufferlist bl_head;
-  int ret = cls_cxx_read(hctx, start_offset, chunk_size, &bl_head);
+  const auto  ret = cls_cxx_read(hctx, start_offset, chunk_size, &bl_head);
   if (ret < 0) {
-    CLS_LOG(5, "ERROR: queue_read_head: failed to read head \n");
+    CLS_LOG(5, "ERROR: queue_read_head: failed to read head\n");
     return ret;
   }
 
@@ -51,11 +51,11 @@ int queue_read_head(cls_method_context_t hctx, cls_queue_head& head)
   try {
     decode(queue_head_start, it);
   } catch (buffer::error& err) {
-    CLS_LOG(0, "ERROR: queue_read_head: failed to decode queue start \n");
+    CLS_LOG(0, "ERROR: queue_read_head: failed to decode queue start: %s \n", err.what());
     return -EINVAL;
   }
   if (queue_head_start != QUEUE_HEAD_START) {
-    CLS_LOG(0, "ERROR: queue_read_head: invalid queue start \n");
+    CLS_LOG(0, "ERROR: queue_read_head: invalid queue start\n");
     return -EINVAL;
   }
 
@@ -63,18 +63,18 @@ int queue_read_head(cls_method_context_t hctx, cls_queue_head& head)
   try {
     decode(encoded_len, it);
   } catch (buffer::error& err) {
-    CLS_LOG(0, "ERROR: queue_read_head: failed to decode encoded head size \n");
+    CLS_LOG(0, "ERROR: queue_read_head: failed to decode encoded head size: %s\n", err.what());
     return -EINVAL;
   }
 
-  uint8_t decoded_head_size = sizeof(uint64_t) + sizeof(uint16_t);
+  constexpr auto decoded_head_size = sizeof(queue_head_start) + sizeof(encoded_len);
   if (encoded_len > (chunk_size - decoded_head_size)) {
+    start_offset = chunk_size;
     chunk_size = (encoded_len - (chunk_size - decoded_head_size));
-    start_offset += decoded_head_size;
     bufferlist bl_remaining_head;
-    int ret = cls_cxx_read2(hctx, start_offset, chunk_size, &bl_remaining_head, CEPH_OSD_OP_FLAG_FADVISE_SEQUENTIAL);
+    const auto ret = cls_cxx_read2(hctx, start_offset, chunk_size, &bl_remaining_head, CEPH_OSD_OP_FLAG_FADVISE_SEQUENTIAL);
     if (ret < 0) {
-      CLS_LOG(5, "ERROR: queue_read_head: failed to read remaining part of head \n");
+      CLS_LOG(5, "ERROR: queue_read_head: failed to read remaining part of head\n");
       return ret;
     }
     bl_head.claim_append(bl_remaining_head);
@@ -83,7 +83,7 @@ int queue_read_head(cls_method_context_t hctx, cls_queue_head& head)
   try {
     decode(head, it);
   } catch (buffer::error& err) {
-    CLS_LOG(0, "ERROR: queue_read_head: failed to decode head\n");
+    CLS_LOG(0, "ERROR: queue_read_head: failed to decode head: %s\n", err.what());
     return -EINVAL;
   }
 
@@ -154,7 +154,7 @@ int queue_enqueue(cls_method_context_t hctx, cls_queue_enqueue_op& op, cls_queue
     encode(data_size, bl);
     bl.claim_append(bl_data);
   
-    CLS_LOG(10, "INFO: queue_enqueue(): Total size to be written is %u and data size is %u\n", bl.length(), bl_data.length());
+    CLS_LOG(10, "INFO: queue_enqueue(): Total size to be written is %u and data size is %lu\n", bl.length(), data_size);
 
     if (head.tail.offset >= head.front.offset) {
       // check if data can fit in the remaining space in queue
@@ -291,6 +291,8 @@ int queue_list_entries(cls_method_context_t hctx, const cls_queue_list_op& op, c
     }
 
     //If there is leftover data from previous iteration, append new data to leftover data
+    uint64_t entry_start_offset = start_offset - bl.length();
+    CLS_LOG(20, "INFO: queue_list_entries(): Entry start offset accounting for leftover data is %lu\n", entry_start_offset);
     bl.claim_append(bl_chunk);
     bl_chunk = std::move(bl);
 
@@ -303,10 +305,10 @@ int queue_list_entries(cls_method_context_t hctx, const cls_queue_list_op& op, c
     do {
       CLS_LOG(10, "INFO: queue_list_entries(): index: %u, size_to_process: %lu\n", index, size_to_process);
       cls_queue_entry entry;
-      it.seek(index);
+      ceph_assert(it.get_off() == index);
       //Populate offset if not done in previous iteration
       if (! offset_populated) {
-        cls_queue_marker marker = {start_offset + index, gen};
+        cls_queue_marker marker = {entry_start_offset + index, gen};
         CLS_LOG(5, "INFO: queue_list_entries(): offset: %s\n", marker.to_str().c_str());
         entry.marker = marker.to_str();
       }
@@ -317,7 +319,7 @@ int queue_list_entries(cls_method_context_t hctx, const cls_queue_list_op& op, c
           try {
             decode(entry_start, it);
           } catch (buffer::error& err) {
-            CLS_LOG(10, "ERROR: queue_list_entries: failed to decode entry start \n");
+            CLS_LOG(10, "ERROR: queue_list_entries: failed to decode entry start: %s\n", err.what());
             return -EINVAL;
           }
           if (entry_start != QUEUE_ENTRY_START) {
@@ -330,7 +332,7 @@ int queue_list_entries(cls_method_context_t hctx, const cls_queue_list_op& op, c
           try {
             decode(data_size, it);
           } catch (buffer::error& err) {
-            CLS_LOG(10, "ERROR: queue_list_entries: failed to decode data size \n");
+            CLS_LOG(10, "ERROR: queue_list_entries: failed to decode data size: %s\n", err.what());
             return -EINVAL;
           }
         } else {
@@ -346,11 +348,11 @@ int queue_list_entries(cls_method_context_t hctx, const cls_queue_list_op& op, c
       }
       // Data
       if (data_size <= size_to_process) {
-        bl_chunk.copy(index, data_size, entry.data);
+        it.copy(data_size, entry.data);
         index += entry.data.length();
         size_to_process -= entry.data.length();
       } else {
-        bl_chunk.copy(index, size_to_process, bl);
+        it.copy(size_to_process, bl);
         offset_populated = true;
         entry_start_processed = true;
         CLS_LOG(10, "INFO: queue_list_entries(): not enough data to read data, breaking out!\n");
@@ -372,7 +374,7 @@ int queue_list_entries(cls_method_context_t hctx, const cls_queue_list_op& op, c
     CLS_LOG(10, "INFO: num_ops: %lu and op.max is %lu\n", num_ops, op.max);
 
     if (num_ops == op.max) {
-      next_marker = cls_queue_marker{(start_offset + index), gen};
+      next_marker = cls_queue_marker{(entry_start_offset + index), gen};
       CLS_LOG(10, "INFO: queue_list_entries(): num_ops is same as op.max, hence breaking out from outer loop with next offset: %lu\n", next_marker.offset);
       break;
     }

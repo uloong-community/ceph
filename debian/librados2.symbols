@@ -122,24 +122,8 @@ libceph-common.so.2 librados2 #MINVER#
  current_maxid@Base 12.0.3
  decode_utf8@Base 12.0.3
  encode_utf8@Base 12.0.3
- g_assert_condition@Base 14.2.0
- g_assert_file@Base 14.2.0
- g_assert_func@Base 14.2.0
- g_assert_line@Base 14.2.0
- g_assert_msg@Base 14.2.0
- g_assert_thread@Base 14.2.0
- g_assert_thread_name@Base 14.2.0
- g_ceph_context@Base 12.0.3
  g_code_env@Base 12.0.3
- g_eio@Base 14.2.0
- g_eio_devname@Base 14.2.0
- g_eio_error@Base 14.2.0
- g_eio_iotype@Base 14.2.0
- g_eio_length@Base 14.2.0
- g_eio_offset@Base 14.2.0
- g_eio_path@Base 14.2.0
  g_lockdep@Base 12.0.3
- g_process_name@Base 14.2.0
  get_linux_version@Base 12.0.3
  get_process_name@Base 12.0.3
  is_control_character@Base 12.0.3

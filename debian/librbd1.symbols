@@ -185,6 +185,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_mirror_peer_site_set_name@Base 15.1.0
  rbd_mirror_site_name_get@Base 14.2.5
  rbd_mirror_site_name_set@Base 14.2.5
+ rbd_mirror_uuid_get@Base 15.1.1
  rbd_namespace_create@Base 14.2.0
  rbd_namespace_exists@Base 14.2.0
  rbd_namespace_list@Base 14.2.0
@@ -220,8 +221,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_snap_get_group_namespace@Base 13.2.0
  rbd_snap_get_id@Base 15.1.0
  rbd_snap_get_limit@Base 12.0.3
- rbd_snap_get_mirror_non_primary_namespace@Base 15.1.0
- rbd_snap_get_mirror_primary_namespace@Base 15.1.0
+ rbd_snap_get_mirror_namespace@Base 15.1.1
  rbd_snap_get_name@Base 15.1.0
  rbd_snap_get_namespace_type@Base 13.2.0
  rbd_snap_get_timestamp@Base 12.0.3
@@ -230,8 +230,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_snap_is_protected@Base 0.72.2
  rbd_snap_list@Base 0.72.2
  rbd_snap_list_end@Base 0.72.2
- rbd_snap_mirror_non_primary_namespace_cleanup@Base 15.1.0
- rbd_snap_mirror_primary_namespace_cleanup@Base 15.1.0
+ rbd_snap_mirror_namespace_cleanup@Base 15.1.1
  rbd_snap_protect@Base 0.72.2
  rbd_snap_remove2@Base 12.0.3
  rbd_snap_remove@Base 0.72.2

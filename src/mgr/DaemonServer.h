@@ -145,6 +145,8 @@ private:
     }
   };
 
+  void update_task_status(DaemonKey key, const ref_t<MMgrReport>& m);
+
 public:
   int init(uint64_t gid, entity_addrvec_t client_addrs);
   void shutdown();
@@ -194,6 +196,7 @@ public:
 
   void log_access_denied(std::shared_ptr<CommandContext>& cmdctx,
                          MgrSession* session, std::stringstream& ss);
+  void dump_pg_ready(ceph::Formatter *f);
 };
 
 #endif

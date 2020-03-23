@@ -43,6 +43,7 @@
 
 
 using std::ostringstream;
+using namespace TOPNSPC::common;
 
 /*
  * UNIX domain sockets created by an application persist even after that
@@ -371,6 +372,7 @@ void AdminSocket::do_accept()
   if (rval < 0) {
     ostringstream ss;
     ss << "ERROR: " << cpp_strerror(rval) << "\n";
+    ss << err.str() << "\n";
     bufferlist o;
     o.append(ss.str());
     o.claim_append(out);
@@ -481,8 +483,8 @@ void AdminSocket::execute_command(
   }
   string prefix;
   try {
-    cmd_getval(m_cct, cmdmap, "format", format);
-    cmd_getval(m_cct, cmdmap, "prefix", prefix);
+    cmd_getval(cmdmap, "format", format);
+    cmd_getval(cmdmap, "prefix", prefix);
   } catch (const bad_cmd_get& e) {
     return on_finish(-EINVAL, "invalid json, missing format and/or prefix",
 		     empty);

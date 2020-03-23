@@ -21,7 +21,7 @@ import { AuthStorageService } from '../../../shared/services/auth-storage.servic
 export class ConfigurationComponent implements OnInit {
   permission: Permission;
   tableActions: CdTableAction[];
-  data = [];
+  data: any[] = [];
   icons = Icons;
   columns: CdTableColumn[];
   selection = new CdTableSelection();
@@ -60,6 +60,22 @@ export class ConfigurationComponent implements OnInit {
           return false;
         }
         return row.source.includes(value);
+      }
+    },
+    {
+      name: this.i18n('Modified'),
+      prop: 'modified',
+      filterOptions: ['yes', 'no'],
+      filterPredicate: (row, value) => {
+        if (value === 'yes' && row.hasOwnProperty('value')) {
+          return true;
+        }
+
+        if (value === 'no' && !row.hasOwnProperty('value')) {
+          return true;
+        }
+
+        return false;
       }
     }
   ];
