@@ -1,3 +1,19 @@
+ceph (14.2.8-0ubuntu0.19.10.1) eoan; urgency=medium
+
+  * New upstream point release (LP: #1861789):
+    - d/p/issue{37490,40114,40781}.patch: Drop, included in point release.
+    - d/control: Add libcap-ng-dev to BD's.
+    - d/control: Add libnl-genl-3-dev to BD's.
+    - d/p/bluefs-use-uint64_t-for-len.patch: Fix type mismatch issue on
+      32bit architectures.
+    - d/p/CVE-2020-1700.patch: Drop, included in release.
+    - d/p/32bit-fixes.patch: Misc 32 bit architecture fixes for
+      mismatched types.
+  * d/control: Add missing Depends on python3-{distutils,routes} to
+    ceph-mgr-dashboard package (LP: #1858304).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 25 Mar 2020 15:59:57 +0000
+
 ceph (14.2.4-0ubuntu0.19.10.2) eoan-security; urgency=medium
 
   * SECURITY UPDATE: DoS via RGW Beast front-end unexpected disconnects

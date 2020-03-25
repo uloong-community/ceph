@@ -7,10 +7,6 @@ boost-py37-compat.patch
 civetweb-755-1.8-somaxconn-configurable_conf.patch
 civetweb-755-1.8-somaxconn-configurable.patch
 civetweb-755-1.8-somaxconn-configurable_test.patch
-# Upstream: py3
-issue40781.patch
 # Upstream: 32bit
 bluefs-use-uint64_t-for-len.patch
-issue37490.patch
-issue40114.patch
-CVE-2020-1700.patch
+32bit-fixes.patch
