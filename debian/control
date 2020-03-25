@@ -216,12 +216,12 @@ Description: Ceph daemon for immutable object cache
 Package: ceph-mds
 Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc ppc64 ppc64el riscv64 s390x sh4 sparc64 x32
 Depends:
- ceph,
+ ceph-base (= ${binary:Version}),
+ librados2 (= ${binary:Version}),
  ${misc:Depends},
  ${shlibs:Depends},
 Recommends:
- ceph-common,
- libcephfs2,
+ libcephfs2 (= ${binary:Version}),
 Suggests:
  ceph-fuse,
 Breaks:
