@@ -1,3 +1,11 @@
+ceph (15.2.0-0ubuntu1) focal; urgency=medium
+
+  * New upstream release for Ceph Octopus.
+  * d/control: Fix dependencies for ceph-mds package to avoid issues
+    with missing C++ symbols (LP: #1862850).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 25 Mar 2020 08:29:08 +0000
+
 ceph (15.1.1-0ubuntu1) focal; urgency=medium
 
   * New upstream release candidate for Octopus.
