@@ -1,0 +1,61 @@
+From 33e804ce40305d13fc1bd384f002a74ba58c5923 Mon Sep 17 00:00:00 2001
+From: James Page <james.page@ubuntu.com>
+Date: Wed, 8 Apr 2020 09:23:11 +0100
+Subject: [PATCH] Revert "rgw: move frontends initial init to after
+ global_init()"
+
+This reverts commit e28718eaa18e49c770db45820b591088ea92846b.
+---
+ src/rgw/rgw_main.cc | 23 +++++++++++------------
+ 1 file changed, 11 insertions(+), 12 deletions(-)
+
+diff --git a/src/rgw/rgw_main.cc b/src/rgw/rgw_main.cc
+index a3ca40e2cd..5600099948 100644
+--- a/src/rgw/rgw_main.cc
++++ b/src/rgw/rgw_main.cc
+@@ -202,24 +202,15 @@ int radosgw_Main(int argc, const char **argv)
+     exit(0);
+   }
+ 
++  // First, let's determine which frontends are configured.
+   int flags = CINIT_FLAG_UNPRIVILEGED_DAEMON_DEFAULTS;
+   global_pre_init(
+     &defaults, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_DAEMON,
+     flags);
+ 
+-  // Now that we've determined which frontend(s) to use, continue with global
+-  // initialization. Passing false as the final argument ensures that
+-  // global_pre_init() is not invoked twice.
+-  // claim the reference and release it after subsequent destructors have fired
+-  auto cct = global_init(&defaults, args, CEPH_ENTITY_TYPE_CLIENT,
+-			 CODE_ENVIRONMENT_DAEMON,
+-			 flags, "rgw_data", false);
+-
+-  // First, let's determine which frontends are configured.
+   list<string> frontends;
+-  string rgw_frontends_str = g_conf().get_val<string>("rgw_frontends");
+-  g_conf().early_expand_meta(rgw_frontends_str, &cerr);
+-  get_str_list(rgw_frontends_str, ",", frontends);
++  g_conf().early_expand_meta(g_conf()->rgw_frontends, &cerr);
++  get_str_list(g_conf()->rgw_frontends, ",", frontends);
+   multimap<string, RGWFrontendConfig *> fe_map;
+   list<RGWFrontendConfig *> configs;
+   if (frontends.empty()) {
+@@ -257,6 +248,14 @@ int radosgw_Main(int argc, const char **argv)
+     fe_map.insert(pair<string, RGWFrontendConfig*>(framework, config));
+   }
+ 
++  // Now that we've determined which frontend(s) to use, continue with global
++  // initialization. Passing false as the final argument ensures that
++  // global_pre_init() is not invoked twice.
++  // claim the reference and release it after subsequent destructors have fired
++  auto cct = global_init(&defaults, args, CEPH_ENTITY_TYPE_CLIENT,
++			 CODE_ENVIRONMENT_DAEMON,
++			 flags, "rgw_data", false);
++
+   int numa_node = g_conf().get_val<int64_t>("rgw_numa_node");
+   size_t numa_cpu_set_size = 0;
+   cpu_set_t numa_cpu_set;
+-- 
+2.25.1
+

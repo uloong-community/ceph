@@ -8,3 +8,5 @@ civetweb-755-1.8-somaxconn-configurable_test.patch
 debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 32bit-fixes.patch
+# Upstream potential revert
+revert-rgw-move-frontends-initial-init-to-after-glob.patch
