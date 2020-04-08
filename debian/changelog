@@ -1,3 +1,13 @@
+ceph (15.2.0-0ubuntu2) focal; urgency=high
+
+  * d/p/revert-rgw-move-frontends-initial-init-to-after-glob.patch:
+    Revert change to initialize global ceph context before determination
+    of the frontend in use, ensuring that privs are not dropped before
+    any frontend port binding to ports < 1024 has been completed
+    (LP: #1869324).
+
+ -- James Page <james.page@ubuntu.com>  Wed, 08 Apr 2020 10:39:39 +0100
+
 ceph (15.2.0-0ubuntu1) focal; urgency=medium
 
   * New upstream release for Ceph Octopus.
