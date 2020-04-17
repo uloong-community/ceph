@@ -1,3 +1,12 @@
+ceph (15.2.1-0ubuntu1) focal; urgency=high
+
+  * New upstream point release for Octopus (LP: #1873193):
+    - CVE-2020-1759: Fixed nonce reuse in msgr V2 secure mode.
+    - CVE-2020-1760: Fixed XSS due to RGW GetObject header-splitting.
+  * d/copyright: Restore excluded files.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 17 Apr 2020 20:08:37 +0100
+
 ceph (15.2.0-0ubuntu2) focal; urgency=high
 
   * d/p/revert-rgw-move-frontends-initial-init-to-after-glob.patch:
