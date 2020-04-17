@@ -1,7 +1,22 @@
-Format-Specification: http://anonscm.debian.org/viewvc/dep/web/deps/dep5/copyright-format.xml?revision=279&view=markup
-Name: ceph
-Maintainer: Sage Weil <sage@newdream.net>
+Format: http://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ceph
+Upstream-Contact: Sage Weil <sage@newdream.net>
 Source: http://ceph.com/
+Files-Excluded:
+ debian
+ src/rapidjson/bin/jsonchecker/*
+ */DotZLib.chm
+ src/rocksdb/docs/*
+ qa/workunits/erasure-code/jquery.flot.js
+ */jquery.js
+ src/civetweb/src/third_party/duktape*
+ src/civetweb/examples/_obsolete/websocket_client/ssl/server.key.orig
+ src/civetweb/resources/cert/client.key.orig
+ src/civetweb/resources/cert/server.key.orig
+ src/civetweb/resources/cert/server_bkup.key.orig
+ src/erasure-code/jerasure/jerasure/Examples/makefile.orig
+ src/erasure-code/jerasure/jerasure/include/config.h.in~
+ src/erasure-code/jerasure/jerasure/makefile.orig
 
 Files: *
 Copyright: 2004-2014 Sage Weil <sage@newdream.net>
