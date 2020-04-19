@@ -1,3 +1,9 @@
+ceph (15.2.1-0ubuntu2) focal; urgency=medium
+
+  * Link with -pthread to fix FTBFS on riscv64.
+
+ -- William Grant <wgrant@ubuntu.com>  Sun, 19 Apr 2020 13:58:15 +1000
+
 ceph (15.2.1-0ubuntu1) focal; urgency=high
 
   * New upstream point release for Octopus (LP: #1873193):
