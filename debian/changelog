@@ -1,3 +1,12 @@
+ceph (14.2.9-1) unstable; urgency=high
+
+  * [dc4e7cf] Update upstream source from tag 'upstream/14.2.9'
+    Update to upstream version '14.2.9'
+    with Debian dir 544321a5823a0e5b826198888c79cb3ed4dd9b2e
+    Closing #956142 / CVE-2020-1760
+
+ -- Bernd Zeimetz <bzed@debian.org>  Fri, 24 Apr 2020 22:43:18 +0200
+
 ceph (14.2.8-2) unstable; urgency=medium
 
   * [eed9184] Fix 32bit issues in src/mds/PurgeQueue.cc
