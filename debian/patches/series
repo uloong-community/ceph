@@ -15,3 +15,5 @@ civetweb-755-1.8-somaxconn-configurable_conf.patch
 civetweb-755-1.8-somaxconn-configurable.patch
 bug1804261.patch
 CVE-2020-1700.patch
+# RocksDB concurrency revert
+bug1871820.patch
