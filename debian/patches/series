@@ -10,3 +10,5 @@ civetweb-755-1.8-somaxconn-configurable_test.patch
 # Upstream: 32bit
 bluefs-use-uint64_t-for-len.patch
 32bit-fixes.patch
+# Ubuntu: beast max connections
+bug1867386.patch
