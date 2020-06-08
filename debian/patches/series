@@ -9,5 +9,3 @@ debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 32bit-fixes.patch
 riscv64-link-pthread.patch
-# Upstream potential revert
-revert-rgw-move-frontends-initial-init-to-after-glob.patch

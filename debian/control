@@ -295,6 +295,7 @@ Depends:
  python3-openssl,
  python3-routes,
  python3-werkzeug,
+ python3-yaml,
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
