@@ -1,3 +1,14 @@
+ceph (15.2.3-0ubuntu0.20.04.1) focal; urgency=medium
+
+  * New upstream point release (LP: #1880084).
+  * d/p/32bit-fixes.patch: Misc fixes for 32 bit architecture build
+    failures.
+  * d/p/riscv64-link-pthread.patch: Refresh.
+  * d/p/revert-rgw-move-frontends-initial-init-to-after-glob.patch:
+    Drop, equivalent fix included in upstream release.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 17 Jun 2020 06:01:56 +0100
+
 ceph (15.2.1-0ubuntu2) focal; urgency=medium
 
   * Link with -pthread to fix FTBFS on riscv64.
