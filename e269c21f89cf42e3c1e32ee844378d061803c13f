@@ -1,0 +1,16 @@
+  * New upstream release, preview for next upstream LTS release
+    (LP: #1056462):
+    - d/librbd-dev.install: Pickup new features.h file.
+    - d/control: Suggest parted to support upstart integration.
+    - d/{control,obsync.install}: Drop obsync package inline with
+      upstream.
+    - d/control: Add xfsprogs to Depends for ceph to support XFS
+      as default filesystem (LP: #1028981).
+    - d/patches/*: Drop all patches; either included upstream or
+      no longer required.
+    - d/ceph.lintian-overrides: Added additional overrides for
+      new rados class libraries.
+  * d/watch: Switch back to using distributed tarball's rather than
+    pulling from github so that version resolution works correctly
+    (LP: #1079941). 
+  * Tidied up redundant packaging files from debian directory.
