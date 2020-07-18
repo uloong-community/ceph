@@ -1,0 +1,5 @@
+  [ James Page ]
+  * New upstream stable point release (LP: #1413917).
+  [ Dave Chiluk ]
+  * Increase file limit to prevent hitting the file limit on large
+    installations (LP: #1420647)
