@@ -1,0 +1,6 @@
+  * [eed9184] Fix 32bit issues in src/mds/PurgeQueue.cc
+    mips64el (as reported in the bug report) built fine.
+    s390x is a buildd issue, gets stuck sometimes for unknown (and not
+    reproducible) reasons.
+    Other build issues are fixed hopefully.
+    Thanks to Ivo De Decker (Closes: #953749)
