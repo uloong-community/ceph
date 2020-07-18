@@ -1,6 +1,7 @@
 import { Component, OnInit } from '@angular/core';
 
 import { PrometheusService } from '../../../shared/api/prometheus.service';
+import { Icons } from '../../../shared/enum/icons.enum';
 import { Permissions } from '../../../shared/models/permissions';
 import { AuthStorageService } from '../../../shared/services/auth-storage.service';
 import {
@@ -17,10 +18,20 @@ import { SummaryService } from '../../../shared/services/summary.service';
 export class NavigationComponent implements OnInit {
   permissions: Permissions;
   summaryData: any;
+  icons = Icons;
+
+  isAlertmanagerConfigured = false;
+  isPrometheusConfigured = false;
+  enabledFeature$: FeatureTogglesMap$;
 
   isCollapsed = true;
-  prometheusConfigured = false;
-  enabledFeature$: FeatureTogglesMap$;
+  showMenuSidebar = true;
+  displayedSubMenu = '';
+  isPwdDisplayed = false;
+
+  simplebar = {
+    autoHide: false
+  };
 
   constructor(
     private authStorageService: AuthStorageService,
@@ -29,17 +40,27 @@ export class NavigationComponent implements OnInit {
     private featureToggles: FeatureTogglesService
   ) {
     this.permissions = this.authStorageService.getPermissions();
-    this.enabledFeature$ = this.featureToggles.get();
   }
 
   ngOnInit() {
+    this.enabledFeature$ = this.featureToggles.get();
     this.summaryService.subscribe((data: any) => {
       if (!data) {
         return;
       }
       this.summaryData = data;
     });
-    this.prometheusService.ifAlertmanagerConfigured(() => (this.prometheusConfigured = true));
+    if (this.permissions.configOpt.read) {
+      this.prometheusService.ifAlertmanagerConfigured(() => {
+        this.isAlertmanagerConfigured = true;
+      });
+      this.prometheusService.ifPrometheusConfigured(() => {
+        this.isPrometheusConfigured = true;
+      });
+    }
+    this.authStorageService.isPwdDisplayed$.subscribe((isDisplayed) => {
+      this.isPwdDisplayed = isDisplayed;
+    });
   }
 
   blockHealthColor() {
@@ -49,6 +70,14 @@ export class NavigationComponent implements OnInit {
       } else if (this.summaryData.rbd_mirroring.warnings > 0) {
         return { color: '#f0ad4e' };
       }
+    }
+  }
+
+  toggleSubMenu(menu: string) {
+    if (this.displayedSubMenu === menu) {
+      this.displayedSubMenu = '';
+    } else {
+      this.displayedSubMenu = menu;
     }
   }
 }

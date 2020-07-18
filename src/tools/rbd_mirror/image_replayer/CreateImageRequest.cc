@@ -73,7 +73,7 @@ void CreateImageRequest<I>::create_image() {
   Context *ctx = create_context_callback<
     klass, &klass::handle_create_image>(this);
 
-  RWLock::RLocker snap_locker(m_remote_image_ctx->snap_lock);
+  std::shared_lock image_locker{m_remote_image_ctx->image_lock};
 
   auto& config{
     reinterpret_cast<CephContext*>(m_local_io_ctx.cct())->_conf};
@@ -157,7 +157,7 @@ void CreateImageRequest<I>::get_remote_parent_client_state() {
                                      &m_threads->timer_lock,
                                      m_remote_parent_io_ctx,
                                      m_remote_parent_spec.image_id,
-                                     m_local_parent_mirror_uuid, {});
+                                     m_local_parent_mirror_uuid, {}, nullptr);
 
   Context *ctx = create_async_context_callback(
     m_threads->work_queue, create_context_callback<
@@ -323,7 +323,7 @@ void CreateImageRequest<I>::clone_image() {
   std::string snap_name;
   cls::rbd::SnapshotNamespace snap_namespace;
   {
-    RWLock::RLocker remote_snap_locker(m_remote_parent_image_ctx->snap_lock);
+    std::shared_lock remote_image_locker(m_remote_parent_image_ctx->image_lock);
     auto it = m_remote_parent_image_ctx->snap_info.find(
       m_remote_parent_spec.snap_id);
     if (it != m_remote_parent_image_ctx->snap_info.end()) {
@@ -406,8 +406,8 @@ void CreateImageRequest<I>::finish(int r) {
 
 template <typename I>
 int CreateImageRequest<I>::validate_parent() {
-  RWLock::RLocker owner_locker(m_remote_image_ctx->owner_lock);
-  RWLock::RLocker snap_locker(m_remote_image_ctx->snap_lock);
+  std::shared_lock owner_locker{m_remote_image_ctx->owner_lock};
+  std::shared_lock image_locker{m_remote_image_ctx->image_lock};
 
   m_remote_parent_spec = m_remote_image_ctx->parent_md.spec;
 
@@ -488,6 +488,15 @@ void CreateImageRequest<I>::populate_image_options(
 
   if (data_pool != "") {
     image_options->set(RBD_IMAGE_OPTION_DATA_POOL, data_pool);
+  }
+
+  if (m_remote_parent_spec.pool_id != -1) {
+    uint64_t clone_format = 1;
+    if (m_remote_image_ctx->test_op_features(
+            RBD_OPERATION_FEATURE_CLONE_CHILD)) {
+      clone_format = 2;
+    }
+    image_options->set(RBD_IMAGE_OPTION_CLONE_FORMAT, clone_format);
   }
 }
 

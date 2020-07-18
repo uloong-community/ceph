@@ -71,6 +71,10 @@ For CentOS 7, perform the following steps:
      gpgkey=https://download.ceph.com/keys/release.asc
      EOM
 
+#. You may need to install python setuptools required by ceph-deploy:
+
+	sudo yum install python-setuptools
+	
 #. Update your repository and install ``ceph-deploy``::
 
 	sudo yum update
@@ -122,7 +126,11 @@ On CentOS / RHEL, execute::
 
 On Debian / Ubuntu, execute::
 
-	sudo apt install ntp
+	sudo apt install ntpsec 
+
+or::
+
+	sudo apt install chrony 
 
 Ensure that you enable the NTP service. Ensure that each Ceph Node uses the
 same NTP time server. See `NTP`_ for details.

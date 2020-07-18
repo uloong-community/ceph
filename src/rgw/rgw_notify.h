@@ -8,6 +8,10 @@
 #include "rgw_notify_event_type.h"
 
 // forward declarations
+class CephContext;
+namespace rgw::sal {
+    class RGWRadosStore;
+}
 class RGWRados;
 class req_state;
 
@@ -18,7 +22,7 @@ int publish(const req_state* s,
         const ceph::real_time& mtime, 
         const std::string& etag, 
         EventType event_type,
-        RGWRados* store);
+        rgw::sal::RGWRadosStore* store);
 
 }
 

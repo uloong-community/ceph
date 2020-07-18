@@ -14,6 +14,7 @@
 #include "librbd/Operations.h"
 #include "librbd/Utils.h"
 #include "librbd/journal/PromoteRequest.h"
+#include "librbd/mirror/GetInfoRequest.h"
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
@@ -28,82 +29,47 @@ template <typename I>
 DisableRequest<I>::DisableRequest(I *image_ctx, bool force, bool remove,
                                   Context *on_finish)
   : m_image_ctx(image_ctx), m_force(force), m_remove(remove),
-    m_on_finish(on_finish), m_lock("mirror::DisableRequest::m_lock") {
+    m_on_finish(on_finish) {
 }
 
 template <typename I>
 void DisableRequest<I>::send() {
-  send_get_mirror_image();
+  send_get_mirror_info();
 }
 
 template <typename I>
-void DisableRequest<I>::send_get_mirror_image() {
+void DisableRequest<I>::send_get_mirror_info() {
   CephContext *cct = m_image_ctx->cct;
   ldout(cct, 10) << this << " " << __func__ << dendl;
 
-  librados::ObjectReadOperation op;
-  cls_client::mirror_image_get_start(&op, m_image_ctx->id);
 
   using klass = DisableRequest<I>;
-  librados::AioCompletion *comp =
-    create_rados_callback<klass, &klass::handle_get_mirror_image>(this);
-  m_out_bl.clear();
-  int r = m_image_ctx->md_ctx.aio_operate(RBD_MIRRORING, comp, &op, &m_out_bl);
-  ceph_assert(r == 0);
-  comp->release();
+  Context *ctx = util::create_context_callback<
+      klass, &klass::handle_get_mirror_info>(this);
+
+  auto req = GetInfoRequest<I>::create(*m_image_ctx, &m_mirror_image,
+                                       &m_promotion_state, ctx);
+  req->send();
 }
 
 template <typename I>
-Context *DisableRequest<I>::handle_get_mirror_image(int *result) {
+Context *DisableRequest<I>::handle_get_mirror_info(int *result) {
   CephContext *cct = m_image_ctx->cct;
   ldout(cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
-
-  if (*result == 0) {
-    auto iter = m_out_bl.cbegin();
-    *result = cls_client::mirror_image_get_finish(&iter, &m_mirror_image);
-  }
 
   if (*result < 0) {
     if (*result == -ENOENT) {
       ldout(cct, 20) << this << " " << __func__
                      << ": mirroring is not enabled for this image" << dendl;
       *result = 0;
-    } else if (*result == -EOPNOTSUPP) {
-      ldout(cct, 5) << this << " " << __func__
-                    << ": mirroring is not supported by OSD" << dendl;
     } else {
-      lderr(cct) << "failed to retrieve mirror image: " << cpp_strerror(*result)
+      lderr(cct) << "failed to get mirroring info: " << cpp_strerror(*result)
                  << dendl;
     }
     return m_on_finish;
   }
 
-  send_get_tag_owner();
-  return nullptr;
-}
-
-template <typename I>
-void DisableRequest<I>::send_get_tag_owner() {
-  CephContext *cct = m_image_ctx->cct;
-  ldout(cct, 10) << this << " " << __func__ << dendl;
-
-  using klass = DisableRequest<I>;
-  Context *ctx = util::create_context_callback<
-      klass, &klass::handle_get_tag_owner>(this);
-
-  Journal<I>::is_tag_owner(m_image_ctx, &m_is_primary, ctx);
-}
-
-template <typename I>
-Context *DisableRequest<I>::handle_get_tag_owner(int *result) {
-  CephContext *cct = m_image_ctx->cct;
-  ldout(cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
-
-  if (*result < 0) {
-    lderr(cct) << "failed to check tag ownership: " << cpp_strerror(*result)
-               << dendl;
-    return m_on_finish;
-  }
+  m_is_primary = (m_promotion_state == PROMOTION_STATE_PRIMARY);
 
   if (!m_is_primary && !m_force) {
     lderr(cct) << "mirrored image is not primary, "
@@ -129,7 +95,6 @@ void DisableRequest<I>::send_set_mirror_image() {
   using klass = DisableRequest<I>;
   librados::AioCompletion *comp =
     create_rados_callback<klass, &klass::handle_set_mirror_image>(this);
-  m_out_bl.clear();
   int r = m_image_ctx->md_ctx.aio_operate(RBD_MIRRORING, comp, &op);
   ceph_assert(r == 0);
   comp->release();
@@ -173,6 +138,33 @@ Context *DisableRequest<I>::handle_notify_mirroring_watcher(int *result) {
     lderr(cct) << "failed to send update notification: "
                << cpp_strerror(*result) << dendl;
     *result = 0;
+  }
+
+  if (m_mirror_image.mode == cls::rbd::MIRROR_IMAGE_MODE_SNAPSHOT) {
+    // remove mirroring snapshots
+
+    bool removing_snapshots = false;
+    {
+      std::lock_guard locker{m_lock};
+      std::shared_lock image_locker{m_image_ctx->image_lock};
+
+      for (auto &it : m_image_ctx->snap_info) {
+        auto &snap_info = it.second;
+        auto type = cls::rbd::get_snap_namespace_type(
+          snap_info.snap_namespace);
+        if (type == cls::rbd::SNAPSHOT_NAMESPACE_TYPE_MIRROR_PRIMARY ||
+            type == cls::rbd::SNAPSHOT_NAMESPACE_TYPE_MIRROR_NON_PRIMARY) {
+          send_remove_snap("", snap_info.snap_namespace, snap_info.name);
+          removing_snapshots = true;
+        }
+      }
+    }
+
+    if (!removing_snapshots) {
+      send_remove_mirror_image();
+    }
+
+    return nullptr;
   }
 
   send_promote_image();
@@ -239,7 +231,7 @@ Context *DisableRequest<I>::handle_get_clients(int *result) {
     return m_on_finish;
   }
 
-  Mutex::Locker locker(m_lock);
+  std::lock_guard locker{m_lock};
 
   ceph_assert(m_current_ops.empty());
 
@@ -306,14 +298,14 @@ void DisableRequest<I>::send_remove_snap(const std::string &client_id,
   ldout(cct, 10) << this << " " << __func__ << ": client_id=" << client_id
                  << ", snap_name=" << snap_name << dendl;
 
-  ceph_assert(m_lock.is_locked());
+  ceph_assert(ceph_mutex_is_locked(m_lock));
 
   m_current_ops[client_id]++;
 
   Context *ctx = create_context_callback(
     &DisableRequest<I>::handle_remove_snap, client_id);
 
-  ctx = new FunctionContext([this, snap_namespace, snap_name, ctx](int r) {
+  ctx = new LambdaContext([this, snap_namespace, snap_name, ctx](int r) {
       m_image_ctx->operations->snap_remove(snap_namespace,
                                            snap_name.c_str(),
                                            ctx);
@@ -328,19 +320,28 @@ Context *DisableRequest<I>::handle_remove_snap(int *result,
   CephContext *cct = m_image_ctx->cct;
   ldout(cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
 
-  Mutex::Locker locker(m_lock);
+  std::lock_guard locker{m_lock};
 
   ceph_assert(m_current_ops[client_id] > 0);
   m_current_ops[client_id]--;
 
   if (*result < 0 && *result != -ENOENT) {
-    lderr(cct) <<
-      "failed to remove temporary snapshot created by remote peer: "
+    lderr(cct) << "failed to remove mirroring snapshot: "
                << cpp_strerror(*result) << dendl;
     m_ret[client_id] = *result;
   }
 
   if (m_current_ops[client_id] == 0) {
+    if (m_mirror_image.mode == cls::rbd::MIRROR_IMAGE_MODE_SNAPSHOT) {
+      ceph_assert(client_id.empty());
+      m_current_ops.erase(client_id);
+      if (m_ret[client_id] < 0) {
+        return m_on_finish;
+      }
+      send_remove_mirror_image();
+      return nullptr;
+    }
+
     send_unregister_client(client_id);
   }
 
@@ -353,7 +354,7 @@ void DisableRequest<I>::send_unregister_client(
   CephContext *cct = m_image_ctx->cct;
   ldout(cct, 10) << this << " " << __func__ << dendl;
 
-  ceph_assert(m_lock.is_locked());
+  ceph_assert(ceph_mutex_is_locked(m_lock));
   ceph_assert(m_current_ops[client_id] == 0);
 
   Context *ctx = create_context_callback(
@@ -381,7 +382,7 @@ Context *DisableRequest<I>::handle_unregister_client(
   CephContext *cct = m_image_ctx->cct;
   ldout(cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
 
-  Mutex::Locker locker(m_lock);
+  std::lock_guard locker{m_lock};
   ceph_assert(m_current_ops[client_id] == 0);
   m_current_ops.erase(client_id);
 
@@ -415,7 +416,6 @@ void DisableRequest<I>::send_remove_mirror_image() {
   using klass = DisableRequest<I>;
   librados::AioCompletion *comp =
     create_rados_callback<klass, &klass::handle_remove_mirror_image>(this);
-  m_out_bl.clear();
   int r = m_image_ctx->md_ctx.aio_operate(RBD_MIRRORING, comp, &op);
   ceph_assert(r == 0);
   comp->release();
@@ -477,7 +477,7 @@ Context *DisableRequest<I>::create_context_callback(
   Context*(DisableRequest<I>::*handle)(int*, const std::string &client_id),
   const std::string &client_id) {
 
-  return new FunctionContext([this, handle, client_id](int r) {
+  return new LambdaContext([this, handle, client_id](int r) {
       Context *on_finish = (this->*handle)(&r, client_id);
       if (on_finish != nullptr) {
         on_finish->complete(r);
