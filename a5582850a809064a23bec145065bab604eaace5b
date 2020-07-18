@@ -1,0 +1,2 @@
+  * d/control: Re-instate building radosgw and rest-bench now that 
+    libfcgi is approved for main.
