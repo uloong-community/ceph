@@ -1,0 +1,5 @@
+  * New upstream bugfix release:
+    - d/p/ocf-whitespace.patch: Dropped as included upstream.
+  * d/p/python_rados_cluster_stat.patch: Cherry pick commit from upstream
+    master branch to support cluster statistics reporting using the python
+    API.
