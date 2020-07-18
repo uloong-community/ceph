@@ -1,0 +1,8 @@
+  * [a68d12f] Update upstream source from tag 'upstream/14.2.7'
+    Update to upstream version '14.2.7'
+    with Debian dir 1125b03b88e8da85cf70f7cc540c1c30fa95d456
+    This also contains a fix for
+    [CVE-2020-1700]: Fixed a flaw in RGW beast frontend that
+    could lead to denial of service from an unauthenticated client.
+    CVE-2020-1699 was patched since 14.2.6-3.
+  * [1474595] Removing patches applied upstream
