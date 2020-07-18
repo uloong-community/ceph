@@ -1,0 +1,7 @@
+  * d/p/update-java-source-target-flags.patch: Use --release instead
+    of -source/-target and set release to 7 as that is the minimum
+    required for OpenJDK 11 (LP: #1766998).
+  * d/p/replace-javah-usage.patch: call -h during compilation time to
+    generate native header files and remove the javah call as the binary
+    is no longer part of openjdk-10 - javah has been deprecated since
+    openjdk-9 (LP: #1766995).
