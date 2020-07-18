@@ -1,8 +1,7 @@
 roles:
-- - mon.a
-  - mon.b
-  - mon.c
-  - mgr.x
+- - mon.0
+  - mon.1
+  - mon.2
   - osd.0
   - osd.1
   - osd.2

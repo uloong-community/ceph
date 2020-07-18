@@ -127,19 +127,19 @@ public:
   explicit TypedAction(const ActionType &action) : m_action(action) {
   }
 
-  action_id_t id() const override {
+  virtual action_id_t id() const {
     return m_action.id;
   }
 
-  thread_id_t thread_id() const override {
+  virtual thread_id_t thread_id() const {
     return m_action.thread_id;
   }
 
-  const action::Dependencies& predecessors() const override {
+  virtual const action::Dependencies& predecessors() const {
     return m_action.dependencies;
   }
 
-  std::ostream& dump(std::ostream& o) const override {
+  virtual std::ostream& dump(std::ostream& o) const {
     o << get_action_name() << ": ";
     ceph::JSONFormatter formatter(false);
     formatter.open_object_section("");
@@ -165,13 +165,13 @@ public:
     : TypedAction<action::StartThreadAction>(action) {
   }
 
-  bool is_start_thread() override {
+  virtual bool is_start_thread() {
     return true;
   }
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "StartThreadAction";
   }
 };
@@ -182,10 +182,10 @@ public:
     : TypedAction<action::StopThreadAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "StartThreadAction";
   }
 };
@@ -197,10 +197,10 @@ public:
     : TypedAction<action::AioReadAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "AioReadAction";
   }
 };
@@ -212,10 +212,10 @@ public:
     : TypedAction<action::ReadAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "ReadAction";
   }
 };
@@ -227,10 +227,10 @@ public:
     : TypedAction<action::AioWriteAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "AioWriteAction";
   }
 };
@@ -242,10 +242,10 @@ public:
     : TypedAction<action::WriteAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "WriteAction";
   }
 };
@@ -257,10 +257,10 @@ public:
     : TypedAction<action::AioDiscardAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "AioDiscardAction";
   }
 };
@@ -272,10 +272,10 @@ public:
     : TypedAction<action::DiscardAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "DiscardAction";
   }
 };
@@ -287,10 +287,10 @@ public:
     : TypedAction<action::OpenImageAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "OpenImageAction";
   }
 };
@@ -302,10 +302,10 @@ public:
     : TypedAction<action::CloseImageAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "CloseImageAction";
   }
 };
@@ -316,10 +316,10 @@ public:
     : TypedAction<action::AioOpenImageAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "AioOpenImageAction";
   }
 };
@@ -331,10 +331,10 @@ public:
     : TypedAction<action::AioCloseImageAction>(action) {
   }
 
-  void perform(ActionCtx &ctx) override;
+  virtual void perform(ActionCtx &ctx);
 
 protected:
-  const char *get_action_name() const override {
+  virtual const char *get_action_name() const {
     return "AioCloseImageAction";
   }
 };

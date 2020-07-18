@@ -50,10 +50,10 @@ public:
     assert(snap_id != CEPH_NOSNAP);
   }
 
-  void send() override;
+  virtual void send();
 
 protected:
-  bool should_complete(int r) override;
+  virtual bool should_complete(int r);
 
 private:
   State m_state;

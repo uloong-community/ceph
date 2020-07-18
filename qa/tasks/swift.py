@@ -31,7 +31,7 @@ def download(ctx, config):
                 'git',
                 'clone',
                 '--branch',
-                'ceph-luminous',
+                'ceph-jewel',
                 teuth_config.ceph_git_base_url + 'swift.git',
                 '{tdir}/swift'.format(tdir=testdir),
                 ],

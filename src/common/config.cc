@@ -12,17 +12,29 @@
  *
  */
 
+#include "auth/Auth.h"
+#include "common/ConfUtils.h"
 #include "common/ceph_argparse.h"
 #include "common/common_init.h"
 #include "common/config.h"
+#include "common/static_assert.h"
+#include "common/strtol.h"
+#include "common/version.h"
 #include "include/str_list.h"
+#include "include/types.h"
 #include "include/stringify.h"
+#include "msg/msg_types.h"
 #include "osd/osd_types.h"
 #include "common/errno.h"
-#include "common/hostname.h"
-#include "common/backport14.h"
 
-#include <boost/type_traits.hpp>
+#include "include/assert.h"
+
+#include <errno.h>
+#include <sstream>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 /* Don't use standard Ceph logging in this file.
  * We can't use logging until it's initialized, and a lot of the necessary
@@ -38,18 +50,42 @@
 
 using std::map;
 using std::list;
+using std::multimap;
 using std::ostringstream;
 using std::pair;
+using std::set;
 using std::string;
 
-const char *CEPH_CONF_FILE_DEFAULT = "$data_dir/config, /etc/ceph/$cluster.conf, ~/.ceph/$cluster.conf, $cluster.conf"
-#if defined(__FreeBSD__)
-    ", /usr/local/etc/ceph/$cluster.conf"
-#endif
-    ;
+const char *CEPH_CONF_FILE_DEFAULT = "$data_dir/config, /etc/ceph/$cluster.conf, ~/.ceph/$cluster.conf, $cluster.conf";
 
 #define _STR(x) #x
 #define STRINGIFY(x) _STR(x)
+
+
+void *config_option::conf_ptr(md_config_t *conf) const
+{
+  void *v = (void*)(((char*)conf) + md_conf_off);
+  return v;
+}
+
+const void *config_option::conf_ptr(const md_config_t *conf) const
+{
+  const void *v = (const void*)(((const char*)conf) + md_conf_off);
+  return v;
+}
+
+struct config_option config_optionsp[] = {
+#define OPTION(name, type, def_val) \
+       { STRINGIFY(name), type, offsetof(struct md_config_t, name) },
+#define SUBSYS(name, log, gather)
+#define DEFAULT_SUBSYS(log, gather)
+#include "common/config_opts.h"
+#undef OPTION
+#undef SUBSYS
+#undef DEFAULT_SUBSYS
+};
+
+const int NUM_CONFIG_OPTIONS = sizeof(config_optionsp) / sizeof(config_option);
 
 int ceph_resolve_file_search(const std::string& filename_list,
 			     std::string& result)
@@ -60,7 +96,7 @@ int ceph_resolve_file_search(const std::string& filename_list,
   int ret = -ENOENT;
   list<string>::iterator iter;
   for (iter = ls.begin(); iter != ls.end(); ++iter) {
-    int fd = ::open(iter->c_str(), O_RDONLY|O_CLOEXEC);
+    int fd = ::open(iter->c_str(), O_RDONLY);
     if (fd < 0) {
       ret = -errno;
       continue;
@@ -73,106 +109,39 @@ int ceph_resolve_file_search(const std::string& filename_list,
   return ret;
 }
 
-
-
-md_config_t::md_config_t(bool is_daemon)
+md_config_t::md_config_t()
   : cluster(""),
+
+#define OPTION_OPT_INT(name, def_val) name(def_val),
+#define OPTION_OPT_LONGLONG(name, def_val) name((1LL) * def_val),
+#define OPTION_OPT_STR(name, def_val) name(def_val),
+#define OPTION_OPT_DOUBLE(name, def_val) name(def_val),
+#define OPTION_OPT_FLOAT(name, def_val) name(def_val),
+#define OPTION_OPT_BOOL(name, def_val) name(def_val),
+#define OPTION_OPT_ADDR(name, def_val) name(def_val),
+#define OPTION_OPT_U32(name, def_val) name(def_val),
+#define OPTION_OPT_U64(name, def_val) name(((uint64_t)1) * def_val),
+#define OPTION_OPT_UUID(name, def_val) name(def_val),
+#define OPTION(name, type, def_val) OPTION_##type(name, def_val)
+#define SUBSYS(name, log, gather)
+#define DEFAULT_SUBSYS(log, gather)
+#include "common/config_opts.h"
+#undef OPTION_OPT_INT
+#undef OPTION_OPT_LONGLONG
+#undef OPTION_OPT_STR
+#undef OPTION_OPT_DOUBLE
+#undef OPTION_OPT_FLOAT
+#undef OPTION_OPT_BOOL
+#undef OPTION_OPT_ADDR
+#undef OPTION_OPT_U32
+#undef OPTION_OPT_U64
+#undef OPTION_OPT_UUID
+#undef OPTION
+#undef SUBSYS
+#undef DEFAULT_SUBSYS
   lock("md_config_t", true, false)
 {
   init_subsys();
-
-  // Load the compile-time list of Option into
-  // a map so that we can resolve keys quickly.
-  for (const auto &i : ceph_options) {
-    if (schema.count(i.name)) {
-      // We may be instantiated pre-logging so send 
-      std::cerr << "Duplicate config key in schema: '" << i.name << "'"
-                << std::endl;
-      assert(false);
-    }
-    schema.insert({i.name, i});
-  }
-
-  // Populate list of legacy_values according to the OPTION() definitions
-  // Note that this is just setting up our map of name->member ptr.  The
-  // default values etc will get loaded in along with new-style data,
-  // as all loads write to both the values map, and the legacy
-  // members if present.
-  legacy_values = {
-#define OPTION(name, type) \
-    {std::string(STRINGIFY(name)), &md_config_t::name},
-#define SAFE_OPTION(name, type) OPTION(name, type)
-#include "common/legacy_config_opts.h"
-#undef OPTION
-#undef SAFE_OPTION
-  };
-
-  validate_schema();
-
-  // Load default values from the schema
-  for (const auto &i : schema) {
-    const Option &opt = i.second;
-    bool has_daemon_default = !boost::get<boost::blank>(&opt.daemon_value);
-    Option::value_t default_val;
-    if (is_daemon && has_daemon_default) {
-      default_val = opt.daemon_value;
-    } else {
-      default_val = opt.value;
-    }
-
-    if (opt.type == Option::TYPE_STR) {
-      // We call pre_validate as a sanity check, but also to get any
-      // side effect (value modification) from the validator.
-      std::string *def_str = boost::get<std::string>(&default_val);
-      std::string err;
-      if (opt.pre_validate(def_str, &err) != 0) {
-        std::cerr << "Default value " << opt.name << "=" << *def_str << " is "
-                     "invalid: " << err << std::endl;
-
-        // This is the compiled-in default that is failing its own option's
-        // validation, so this is super-invalid and should never make it
-        // past a pull request: crash out.
-        assert(false);
-      }
-    }
-
-    values[i.first] = default_val;
-  }
-
-  // Copy out values (defaults) into any legacy (C struct member) fields
-  for (const auto &i : legacy_values) {
-    const auto &name = i.first;
-    const auto &option = schema.at(name);
-    auto ptr = i.second;
-
-    update_legacy_val(option, ptr);
-  }
-}
-
-/**
- * Sanity check schema.  Assert out on failures, to ensure any bad changes
- * cannot possibly pass any testing and make it into a release.
- */
-void md_config_t::validate_schema()
-{
-  for (const auto &i : schema) {
-    const auto &opt = i.second;
-    for (const auto &see_also_key : opt.see_also) {
-      if (schema.count(see_also_key) == 0) {
-        std::cerr << "Non-existent see-also key '" << see_also_key
-                  << "' on option '" << opt.name << "'" << std::endl;
-        assert(false);
-      }
-    }
-  }
-
-  for (const auto &i : legacy_values) {
-    if (schema.count(i.first) == 0) {
-      std::cerr << "Schema is missing legacy field '" << i.first << "'"
-                << std::endl;
-      assert(false);
-    }
-  }
 }
 
 void md_config_t::init_subsys()
@@ -181,7 +150,9 @@ void md_config_t::init_subsys()
   subsys.add(ceph_subsys_##name, STRINGIFY(name), log, gather);
 #define DEFAULT_SUBSYS(log, gather) \
   subsys.add(ceph_subsys_, "none", log, gather);
-#include "common/subsys.h"
+#define OPTION(a, b, c)
+#include "common/config_opts.h"
+#undef OPTION
 #undef SUBSYS
 #undef DEFAULT_SUBSYS
 }
@@ -198,16 +169,11 @@ void md_config_t::add_observer(md_config_obs_t* observer_)
     obs_map_t::value_type val(*k, observer_);
     observers.insert(val);
   }
-  obs_call_gate.emplace(observer_, ceph::make_unique<CallGate>());
 }
 
 void md_config_t::remove_observer(md_config_obs_t* observer_)
 {
   Mutex::Locker l(lock);
-
-  call_gate_close(observer_);
-  obs_call_gate.erase(observer_);
-
   bool found_obs = false;
   for (obs_map_t::iterator o = observers.begin(); o != observers.end(); ) {
     if (o->second == observer_) {
@@ -259,7 +225,7 @@ int md_config_t::parse_config_files(const char *conf_files,
     string &s = *p;
     if (s.find("$data_dir") != string::npos) {
       if (data_dir_option.length()) {
-	list<const Option *> stack;
+	list<config_option*> stack;
 	expand_meta(s, NULL, stack, warnings);
 	p++;
       } else {
@@ -289,51 +255,42 @@ int md_config_t::parse_config_files_impl(const std::list<std::string> &conf_file
     else if (ret != -ENOENT)
       return ret;
   }
-  // it must have been all ENOENTs, that's the only way we got here
   if (c == conf_files.end())
-    return -ENOENT;
+    return -EINVAL;
 
   if (cluster.size() == 0) {
     /*
      * If cluster name is not set yet, use the prefix of the
      * basename of configuration file as cluster name.
      */
-    auto start = c->rfind('/') + 1;
-    auto end = c->find(".conf", start);
-    if (end == c->npos) {
-        /*
-         * If the configuration file does not follow $cluster.conf
-         * convention, we do the last try and assign the cluster to
-         * 'ceph'.
-         */
-        cluster = "ceph";
+    const char *fn = c->c_str();
+    std::string name(basename(fn));
+    int pos = name.find(".conf");
+    if (pos < 0) {
+      /*
+       * If the configuration file does not follow $cluster.conf
+       * convention, we do the last try and assign the cluster to
+       * 'ceph'.
+       */
+      cluster = "ceph";
     } else {
-      cluster = c->substr(start, end - start);
+      cluster = name.substr(0, pos);      
     }
   }
 
   std::vector <std::string> my_sections;
   _get_my_sections(my_sections);
-  for (const auto &i : schema) {
-    const auto &opt = i.second;
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
+    config_option *opt = &config_optionsp[i];
     std::string val;
-    int ret = _get_val_from_conf_file(my_sections, opt.name, val, false);
+    int ret = _get_val_from_conf_file(my_sections, opt->name, val, false);
     if (ret == 0) {
-      std::string error_message;
-      int r = set_val_impl(val, opt, &error_message);
-      if (warnings != nullptr && (r != 0 || !error_message.empty())) {
-        *warnings << "parse error setting '" << opt.name << "' to '" << val
-                  << "'";
-        if (!error_message.empty()) {
-          *warnings << " (" << error_message << ")";
-        }
-        *warnings << std::endl;
-      }
+      set_val_impl(val.c_str(), opt);
     }
   }
-
+  
   // subsystems?
-  for (size_t o = 0; o < subsys.get_num(); o++) {
+  for (int o = 0; o < subsys.get_num(); o++) {
     std::string as_option("debug_");
     as_option += subsys.get_name(o);
     std::string val;
@@ -397,17 +354,6 @@ void md_config_t::show_config(Formatter *f)
   _show_config(NULL, f);
 }
 
-void md_config_t::config_options(Formatter *f)
-{
-  Mutex::Locker l(lock);
-  f->open_array_section("options");
-  for (const auto& i: schema) {
-    const Option &opt = i.second;
-    opt.dump(f);
-  }
-  f->close_section();
-}
-
 void md_config_t::_show_config(std::ostream *out, Formatter *f)
 {
   if (out) {
@@ -418,7 +364,7 @@ void md_config_t::_show_config(std::ostream *out, Formatter *f)
     f->dump_string("name", stringify(name));
     f->dump_string("cluster", cluster);
   }
-  for (size_t o = 0; o < subsys.get_num(); o++) {
+  for (int o = 0; o < subsys.get_num(); o++) {
     if (out)
       *out << "debug_" << subsys.get_name(o)
 	   << " = " << subsys.get_log_level(o)
@@ -432,14 +378,14 @@ void md_config_t::_show_config(std::ostream *out, Formatter *f)
       f->dump_string(debug_name.c_str(), ss.str());
     }
   }
-  for (const auto& i: schema) {
-    const Option &opt = i.second;
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
+    config_option *opt = config_optionsp + i;
     char *buf;
-    _get_val(opt.name, &buf, -1);
+    _get_val(opt->name, &buf, -1);
     if (out)
-      *out << opt.name << " = " << buf << std::endl;
+      *out << opt->name << " = " << buf << std::endl;
     if (f)
-      f->dump_string(opt.name.c_str(), buf);
+      f->dump_string(opt->name, buf);
     free(buf);
   }
 }
@@ -509,10 +455,7 @@ int md_config_t::parse_argv(std::vector<const char*>& args)
       set_val_or_die("client_mountpoint", val.c_str());
     }
     else {
-      int r = parse_option(args, i, NULL);
-      if (r < 0) {
-        return r;
-      }
+      parse_option(args, i, NULL);
     }
   }
 
@@ -548,7 +491,7 @@ int md_config_t::parse_option(std::vector<const char*>& args,
 			       ostream *oss)
 {
   int ret = 0;
-  size_t o = 0;
+  int o;
   std::string val;
 
   // subsystems?
@@ -556,16 +499,8 @@ int md_config_t::parse_option(std::vector<const char*>& args,
     std::string as_option("--");
     as_option += "debug_";
     as_option += subsys.get_name(o);
-    ostringstream err;
-    if (ceph_argparse_witharg(args, i, &val, err,
+    if (ceph_argparse_witharg(args, i, &val,
 			      as_option.c_str(), (char*)NULL)) {
-      if (err.tellp()) {
-        if (oss) {
-          *oss << err.str();
-        }
-        ret = -EINVAL;
-        break;
-      }
       int log, gather;
       int r = sscanf(val.c_str(), "%d/%d", &log, &gather);
       if (r >= 1) {
@@ -584,72 +519,62 @@ int md_config_t::parse_option(std::vector<const char*>& args,
     return ret;
   }
 
-  std::string option_name;
-  std::string error_message;
-  o = 0;
-  for (const auto& opt_iter: schema) {
-    const Option &opt = opt_iter.second;
+  for (o = 0; o < NUM_CONFIG_OPTIONS; ++o) {
     ostringstream err;
+    const config_option *opt = config_optionsp + o;
     std::string as_option("--");
-    as_option += opt.name;
-    option_name = opt.name;
-    if (opt.type == Option::TYPE_BOOL) {
+    as_option += opt->name;
+    if (opt->type == OPT_BOOL) {
       int res;
       if (ceph_argparse_binary_flag(args, i, &res, oss, as_option.c_str(),
 				    (char*)NULL)) {
 	if (res == 0)
-	  ret = set_val_impl("false", opt, &error_message);
+	  set_val_impl("false", opt);
 	else if (res == 1)
-	  ret = set_val_impl("true", opt, &error_message);
+	  set_val_impl("true", opt);
 	else
 	  ret = res;
 	break;
       } else {
 	std::string no("--no-");
-	no += opt.name;
+	no += opt->name;
 	if (ceph_argparse_flag(args, i, no.c_str(), (char*)NULL)) {
-	  ret = set_val_impl("false", opt, &error_message);
+	  set_val_impl("false", opt);
 	  break;
 	}
       }
-    } else if (ceph_argparse_witharg(args, i, &val, err,
-                                     as_option.c_str(), (char*)NULL)) {
+    }
+    else if (ceph_argparse_witharg(args, i, &val, err,
+				   as_option.c_str(), (char*)NULL)) {
       if (!err.str().empty()) {
-        error_message = err.str();
+	*oss << err.str();
 	ret = -EINVAL;
 	break;
       }
-      if (oss && ((!opt.is_safe()) &&
-		  (observers.find(opt.name) == observers.end()))) {
-	*oss << "You cannot change " << opt.name << " using injectargs.\n";
-        return -ENOSYS;
+      if (oss && (
+		  ((opt->type == OPT_STR) || (opt->type == OPT_ADDR) ||
+		   (opt->type == OPT_UUID)) &&
+		  (observers.find(opt->name) == observers.end()))) {
+	*oss << "You cannot change " << opt->name << " using injectargs.\n";
+	ret = -ENOSYS;
+	break;
       }
-      ret = set_val_impl(val, opt, &error_message);
+      int res = set_val_impl(val.c_str(), opt);
+      if (res) {
+	if (oss) {
+	  *oss << "Parse error setting " << opt->name << " to '"
+	       << val << "' using injectargs.\n";
+	  ret = res;
+	  break;
+	} else {
+	  cerr << "parse error setting '" << opt->name << "' to '"
+	       << val << "'\n" << std::endl;
+	}
+      }
       break;
     }
-    ++o;
   }
-
-  if (ret != 0 || !error_message.empty()) {
-    assert(!option_name.empty());
-    if (oss) {
-      *oss << "Parse error setting " << option_name << " to '"
-           << val << "' using injectargs";
-      if (!error_message.empty()) {
-        *oss << " (" << error_message << ")";
-      }
-      *oss << ".\n";
-    } else {
-      cerr << "parse error setting '" << option_name << "' to '"
-	   << val << "'";
-      if (!error_message.empty()) {
-        cerr << " (" << error_message << ")";
-      }
-      cerr << "\n" << std::endl;
-    }
-  }
-
-  if (o == schema.size()) {
+  if (o == NUM_CONFIG_OPTIONS) {
     // ignore
     ++i;
   }
@@ -671,21 +596,12 @@ int md_config_t::parse_injectargs(std::vector<const char*>& args,
 
 void md_config_t::apply_changes(std::ostream *oss)
 {
-  rev_obs_map_t rev_obs;
-  {
-    Mutex::Locker l(lock);
-    /*
-     * apply changes until the cluster name is assigned
-     */
-    if (cluster.size()) {
-      for_each_change(
-        oss, [this, &rev_obs](md_config_obs_t *obs, const std::string &key) {
-          map_observer_changes(obs, key, &rev_obs);
-        });
-    }
-  }
-
-  call_observers(rev_obs);
+  Mutex::Locker l(lock);
+  /*
+   * apply changes until the cluster name is assigned
+   */
+  if (cluster.size())
+    _apply_changes(oss);
 }
 
 bool md_config_t::_internal_field(const string& s)
@@ -695,19 +611,17 @@ bool md_config_t::_internal_field(const string& s)
   return false;
 }
 
-void md_config_t::for_each_change(std::ostream *oss, config_gather_cb callback)
+void md_config_t::_apply_changes(std::ostream *oss)
 {
+  /* Maps observers to the configuration options that they care about which
+   * have changed. */
+  typedef std::map < md_config_obs_t*, std::set <std::string> > rev_obs_map_t;
+
   expand_all_meta();
 
-  // expand_all_meta could have modified anything.  Copy it all out again.
-  for (const auto &i : legacy_values) {
-    const auto &name = i.first;
-    const auto &option = schema.at(name);
-    auto ptr = i.second;
-
-    update_legacy_val(option, ptr);
-  }
-
+  // create the reverse observer mapping, mapping observers to the set of
+  // changed keys that they'll get.
+  rev_obs_map_t robs;
   std::set <std::string> empty_set;
   char buf[128];
   char *bufptr = (char*)buf;
@@ -721,12 +635,21 @@ void md_config_t::for_each_change(std::ostream *oss, config_gather_cb callback)
 	!_internal_field(key)) {
       (*oss) << key << " = '" << buf << "' ";
       if (range.first == range.second) {
-	(*oss) << "(not observed, change may require restart) ";
+	(*oss) << "(unchangeable) ";
       }
     }
     for (obs_map_t::iterator r = range.first; r != range.second; ++r) {
-      callback(r->second, key);
+      rev_obs_map_t::value_type robs_val(r->second, empty_set);
+      pair < rev_obs_map_t::iterator, bool > robs_ret(robs.insert(robs_val));
+      std::set <std::string> &keys(robs_ret.first->second);
+      keys.insert(key);
     }
+  }
+
+  // Make any pending observer callbacks
+  for (rev_obs_map_t::const_iterator r = robs.begin(); r != robs.end(); ++r) {
+    md_config_obs_t *obs = r->first;
+    obs->handle_conf_change(this, r->second);
   }
 
   changed.clear();
@@ -734,85 +657,68 @@ void md_config_t::for_each_change(std::ostream *oss, config_gather_cb callback)
 
 void md_config_t::call_all_observers()
 {
-  rev_obs_map_t rev_obs;
+  std::map<md_config_obs_t*,std::set<std::string> > obs;
   {
     Mutex::Locker l(lock);
 
     expand_all_meta();
 
-    for (auto r = observers.begin(); r != observers.end(); ++r) {
-      map_observer_changes(r->second, r->first, &rev_obs);
+    for (obs_map_t::iterator r = observers.begin(); r != observers.end(); ++r) {
+      obs[r->second].insert(r->first);
     }
   }
-
-  call_observers(rev_obs);
+  for (std::map<md_config_obs_t*,std::set<std::string> >::iterator p = obs.begin();
+       p != obs.end();
+       ++p) {
+    p->first->handle_conf_change(this, p->second);
+  }
 }
 
 int md_config_t::injectargs(const std::string& s, std::ostream *oss)
 {
   int ret;
-  rev_obs_map_t rev_obs;
-  {
-    Mutex::Locker l(lock);
-
-    char b[s.length()+1];
-    strcpy(b, s.c_str());
-    std::vector<const char*> nargs;
-    char *p = b;
-    while (*p) {
-      nargs.push_back(p);
-      while (*p && *p != ' ') p++;
-      if (!*p)
-        break;
-      *p++ = 0;
-      while (*p && *p == ' ') p++;
-    }
-    ret = parse_injectargs(nargs, oss);
-    if (!nargs.empty()) {
-      *oss << " failed to parse arguments: ";
-      std::string prefix;
-      for (std::vector<const char*>::const_iterator i = nargs.begin();
-           i != nargs.end(); ++i) {
-        *oss << prefix << *i;
-        prefix = ",";
-      }
-      *oss << "\n";
-      ret = -EINVAL;
-    }
-
-    for_each_change(
-      oss, [this, &rev_obs](md_config_obs_t *obs, const std::string &key) {
-        map_observer_changes(obs, key, &rev_obs);
-      });
+  Mutex::Locker l(lock);
+  char b[s.length()+1];
+  strcpy(b, s.c_str());
+  std::vector<const char*> nargs;
+  char *p = b;
+  while (*p) {
+    nargs.push_back(p);
+    while (*p && *p != ' ') p++;
+    if (!*p)
+      break;
+    *p++ = 0;
+    while (*p && *p == ' ') p++;
   }
-
-  call_observers(rev_obs);
+  ret = parse_injectargs(nargs, oss);
+  if (!nargs.empty()) {
+    *oss << " failed to parse arguments: ";
+    std::string prefix;
+    for (std::vector<const char*>::const_iterator i = nargs.begin();
+	 i != nargs.end(); ++i) {
+      *oss << prefix << *i;
+      prefix = ",";
+    }
+    *oss << "\n";
+    ret = -EINVAL;
+  }
+  _apply_changes(oss);
   return ret;
 }
 
-void md_config_t::set_val_or_die(const std::string &key,
-                                 const std::string &val,
-                                 bool meta)
+void md_config_t::set_val_or_die(const char *key, const char *val)
 {
-  std::stringstream err;
-  int ret = set_val(key, val, meta, &err);
-  if (ret != 0) {
-    std::cerr << "set_val_or_die(" << key << "): " << err.str();
-  }
+  int ret = set_val(key, val);
   assert(ret == 0);
 }
 
-int md_config_t::set_val(const std::string &key, const char *val,
-    bool meta, std::stringstream *err_ss)
+int md_config_t::set_val(const char *key, const char *val, bool meta, bool safe)
 {
   Mutex::Locker l(lock);
-  if (key.empty()) {
-    if (err_ss) *err_ss << "No key specified";
+  if (!key)
     return -EINVAL;
-  }
-  if (!val) {
+  if (!val)
     return -EINVAL;
-  }
 
   std::string v(val);
   if (meta)
@@ -822,134 +728,119 @@ int md_config_t::set_val(const std::string &key, const char *val,
 
   // subsystems?
   if (strncmp(k.c_str(), "debug_", 6) == 0) {
-    for (size_t o = 0; o < subsys.get_num(); o++) {
+    for (int o = 0; o < subsys.get_num(); o++) {
       std::string as_option = "debug_" + subsys.get_name(o);
       if (k == as_option) {
 	int log, gather;
 	int r = sscanf(v.c_str(), "%d/%d", &log, &gather);
 	if (r >= 1) {
-	  if (r < 2) {
+	  if (r < 2)
 	    gather = log;
-          }
+	  //	  cout << "subsys " << subsys.get_name(o) << " log " << log << " gather " << gather << std::endl;
 	  subsys.set_log_level(o, log);
 	  subsys.set_gather_level(o, gather);
-          if (err_ss) *err_ss << "Set " << k << " to " << log << "/" << gather;
 	  return 0;
 	}
-        if (err_ss) {
-          *err_ss << "Invalid debug level, should be <int> or <int>/<int>";
-        }
 	return -EINVAL;
       }
     }	
   }
 
-  const auto &opt_iter = schema.find(k);
-  if (opt_iter != schema.end()) {
-    const Option &opt = opt_iter->second;
-    if ((!opt.is_safe()) && internal_safe_to_start_threads) {
-      // If threads have been started and the option is not thread safe
-      if (observers.find(opt.name) == observers.end()) {
-        // And there is no observer to safely change it...
-        // You lose.
-        if (err_ss) *err_ss << "Configuration option '" << key << "' may "
-                    "not be modified at runtime";
-        return -ENOSYS;
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; ++i) {
+    config_option *opt = &config_optionsp[i];
+    if (strcmp(opt->name, k.c_str()) == 0) {
+      if (safe && internal_safe_to_start_threads) {
+	// If threads have been started...
+	if ((opt->type == OPT_STR) || (opt->type == OPT_ADDR) ||
+	    (opt->type == OPT_UUID)) {
+	  // And this is NOT an integer valued variable....
+	  if (observers.find(opt->name) == observers.end()) {
+	    // And there is no observer to safely change it...
+	    // You lose.
+	    return -ENOSYS;
+	  }
+	}
       }
+      return set_val_impl(v.c_str(), opt);
     }
-
-    std::string error_message;
-    int r = set_val_impl(v, opt, &error_message);
-    if (r == 0) {
-      if (err_ss) *err_ss << "Set " << opt.name << " to " << v;
-    } else {
-      if (err_ss) *err_ss << error_message;
-    }
-    return r;
   }
 
-  if (err_ss) *err_ss << "Configuration option not found: '" << key << "'";
+  // couldn't find a configuration option with key 'key'
   return -ENOENT;
 }
 
 
-int md_config_t::get_val(const std::string &key, char **buf, int len) const
+int md_config_t::get_val(const char *key, char **buf, int len) const
 {
   Mutex::Locker l(lock);
   return _get_val(key, buf,len);
 }
 
-Option::value_t md_config_t::get_val_generic(const std::string &key) const
-{
-  Mutex::Locker l(lock);
-  return _get_val(key);
-}
-
-Option::value_t md_config_t::_get_val(const std::string &key) const
+int md_config_t::_get_val(const char *key, char **buf, int len) const
 {
   assert(lock.is_locked());
 
-  if (key.empty()) {
-    return Option::value_t(boost::blank());
-  }
+  if (!key)
+    return -EINVAL;
 
   // In key names, leading and trailing whitespace are not significant.
   string k(ConfFile::normalize_key_name(key));
 
-  const auto &opt_iter = schema.find(k);
-  if (opt_iter != schema.end()) {
-    // Using .at() is safe because all keys in the schema always have
-    // entries in ::values
-    return values.at(k);
-  } else {
-    return Option::value_t(boost::blank());
-  }
-}
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; ++i) {
+    const config_option *opt = &config_optionsp[i];
+    if (strcmp(opt->name, k.c_str()))
+      continue;
 
-int md_config_t::_get_val(const std::string &key, std::string *value) const {
-  assert(lock.is_locked());
-
-  std::string normalized_key(ConfFile::normalize_key_name(key));
-  Option::value_t config_value = _get_val(normalized_key.c_str());
-  if (!boost::get<boost::blank>(&config_value)) {
     ostringstream oss;
-    if (bool *flag = boost::get<bool>(&config_value)) {
-      oss << (*flag ? "true" : "false");
-    } else if (double *dp = boost::get<double>(&config_value)) {
-      oss << std::fixed << *dp;
-    } else {
-      oss << config_value;
+    switch (opt->type) {
+      case OPT_INT:
+        oss << *(int*)opt->conf_ptr(this);
+        break;
+      case OPT_LONGLONG:
+        oss << *(long long*)opt->conf_ptr(this);
+        break;
+      case OPT_STR:
+	oss << *((std::string*)opt->conf_ptr(this));
+	break;
+      case OPT_FLOAT:
+        oss << *(float*)opt->conf_ptr(this);
+        break;
+      case OPT_DOUBLE:
+        oss << *(double*)opt->conf_ptr(this);
+        break;
+      case OPT_BOOL: {
+	  bool b = *(bool*)opt->conf_ptr(this);
+	  oss << (b ? "true" : "false");
+	}
+        break;
+      case OPT_U32:
+        oss << *(uint32_t*)opt->conf_ptr(this);
+        break;
+      case OPT_U64:
+        oss << *(uint64_t*)opt->conf_ptr(this);
+        break;
+      case OPT_ADDR:
+        oss << *(entity_addr_t*)opt->conf_ptr(this);
+        break;
+      case OPT_UUID:
+	oss << *(uuid_d*)opt->conf_ptr(this);
+        break;
     }
-    *value = oss.str();
-    return 0;
-  }
-  return -ENOENT;
-}
-
-int md_config_t::_get_val(const std::string &key, char **buf, int len) const
-{
-  assert(lock.is_locked());
-
-  if (key.empty())
-    return -EINVAL;
-
-  string val ;
-  if (_get_val(key, &val) == 0) {
-    int l = val.length() + 1;
+    string str(oss.str());
+    int l = strlen(str.c_str()) + 1;
     if (len == -1) {
       *buf = (char*)malloc(l);
       if (!*buf)
         return -ENOMEM;
-      strncpy(*buf, val.c_str(), l);
+      strcpy(*buf, str.c_str());
       return 0;
     }
-    snprintf(*buf, len, "%s", val.c_str());
+    snprintf(*buf, len, "%s", str.c_str());
     return (l > len) ? -ENAMETOOLONG : 0;
   }
 
-  string k(ConfFile::normalize_key_name(key));
   // subsys?
-  for (size_t o = 0; o < subsys.get_num(); o++) {
+  for (int o = 0; o < subsys.get_num(); o++) {
     std::string as_option = "debug_" + subsys.get_name(o);
     if (k == as_option) {
       if (len == -1) {
@@ -969,15 +860,14 @@ void md_config_t::get_all_keys(std::vector<std::string> *keys) const {
   const std::string negative_flag_prefix("no_");
 
   keys->clear();
-  keys->reserve(schema.size());
-  for (const auto &i: schema) {
-    const Option &opt = i.second;
-    keys->push_back(opt.name);
-    if (opt.type == Option::TYPE_BOOL) {
-      keys->push_back(negative_flag_prefix + opt.name);
+  keys->reserve(NUM_CONFIG_OPTIONS);
+  for (size_t i = 0; i < NUM_CONFIG_OPTIONS; ++i) {
+    keys->push_back(config_optionsp[i].name);
+    if (config_optionsp[i].type == OPT_BOOL) {
+      keys->push_back(negative_flag_prefix + config_optionsp[i].name);
     }
   }
-  for (size_t i = 0; i < subsys.get_num(); ++i) {
+  for (int i = 0; i < subsys.get_num(); ++i) {
     keys->push_back("debug_" + subsys.get_name(i));
   }
 }
@@ -1015,14 +905,14 @@ int md_config_t::get_all_sections(std::vector <std::string> &sections) const
 }
 
 int md_config_t::get_val_from_conf_file(const std::vector <std::string> &sections,
-		    const std::string &key, std::string &out, bool emeta) const
+		    const char *key, std::string &out, bool emeta) const
 {
   Mutex::Locker l(lock);
   return _get_val_from_conf_file(sections, key, out, emeta);
 }
 
 int md_config_t::_get_val_from_conf_file(const std::vector <std::string> &sections,
-					 const std::string &key, std::string &out, bool emeta) const
+					 const char *key, std::string &out, bool emeta) const
 {
   assert(lock.is_locked());
   std::vector <std::string>::const_iterator s = sections.begin();
@@ -1040,121 +930,100 @@ int md_config_t::_get_val_from_conf_file(const std::vector <std::string> &sectio
   return -ENOENT;
 }
 
-int md_config_t::set_val_impl(const std::string &raw_val, const Option &opt,
-                              std::string *error_message)
+int md_config_t::set_val_impl(const char *val, const config_option *opt)
 {
   assert(lock.is_locked());
-
-  std::string val = raw_val;
-
-  int r = opt.pre_validate(&val, error_message);
-  if (r != 0) {
-    return r;
-  }
-
-  Option::value_t new_value;
-  if (opt.type == Option::TYPE_INT) {
-    int64_t f = strict_si_cast<int64_t>(val.c_str(), error_message);
-    if (!error_message->empty()) {
-      return -EINVAL;
-    }
-    new_value = f;
-  } else if (opt.type == Option::TYPE_UINT) {
-    uint64_t f = strict_si_cast<uint64_t>(val.c_str(), error_message);
-    if (!error_message->empty()) {
-      return -EINVAL;
-    }
-    new_value = f;
-  } else if (opt.type == Option::TYPE_STR) {
-    new_value = val;
-  } else if (opt.type == Option::TYPE_FLOAT) {
-    double f = strict_strtod(val.c_str(), error_message);
-    if (!error_message->empty()) {
-      return -EINVAL;
-    } else {
-      new_value = f;
-    }
-  } else if (opt.type == Option::TYPE_BOOL) {
-    if (strcasecmp(val.c_str(), "false") == 0) {
-      new_value = false;
-    } else if (strcasecmp(val.c_str(), "true") == 0) {
-      new_value = true;
-    } else {
-      int b = strict_strtol(val.c_str(), 10, error_message);
-      if (!error_message->empty()) {
-	return -EINVAL;
-      }
-      new_value = !!b;
-    }
-  } else if (opt.type == Option::TYPE_ADDR) {
-    entity_addr_t addr;
-    if (!addr.parse(val.c_str())){
-      return -EINVAL;
-    }
-    new_value = addr;
-  } else if (opt.type == Option::TYPE_UUID) {
-    uuid_d uuid;
-    if (!uuid.parse(val.c_str())) {
-      return -EINVAL;
-    }
-    new_value = uuid;
-  } else {
-    ceph_abort();
-  }
-
-  r = opt.validate(new_value, error_message);
-  if (r != 0) {
-    return r;
-  }
-
-
-  // Apply the value to its entry in the `values` map
-  values[opt.name] = new_value;
-
-  // Apply the value to its legacy field, if it has one
-  auto legacy_ptr_iter = legacy_values.find(std::string(opt.name));
-  if (legacy_ptr_iter != legacy_values.end()) {
-    update_legacy_val(opt, legacy_ptr_iter->second);
-  }
-
-  changed.insert(opt.name);
+  int ret = set_val_raw(val, opt);
+  if (ret)
+    return ret;
+  changed.insert(opt->name);
   return 0;
 }
 
-/**
- * Handles assigning from a variant-of-types to a variant-of-pointers-to-types
- */
-class assign_visitor : public boost::static_visitor<>
+int md_config_t::set_val_raw(const char *val, const config_option *opt)
 {
-  md_config_t *conf;
-  Option::value_t val;
-  public:
-
-  assign_visitor(md_config_t *conf_, Option::value_t val_)
-    : conf(conf_), val(val_)
-  {}
-
-  template <typename T>
-  void operator()( T md_config_t::* ptr) const
-  {
-    T *member = const_cast<T *>(&(conf->*(boost::get<const T md_config_t::*>(ptr))));
-
-    *member = boost::get<T>(val);
+  assert(lock.is_locked());
+  switch (opt->type) {
+    case OPT_INT: {
+      std::string err;
+      int f = strict_si_cast<int>(val, &err);
+      if (!err.empty())
+	return -EINVAL;
+      *(int*)opt->conf_ptr(this) = f;
+      return 0;
+    }
+    case OPT_LONGLONG: {
+      std::string err;
+      long long f = strict_si_cast<long long>(val, &err);
+      if (!err.empty())
+	return -EINVAL;
+      *(long long*)opt->conf_ptr(this) = f;
+      return 0;
+    }
+    case OPT_STR:
+      *(std::string*)opt->conf_ptr(this) = val ? val : "";
+      return 0;
+    case OPT_FLOAT: {
+      std::string err;
+      float f = strict_strtof(val, &err);
+      if (!err.empty())
+	return -EINVAL;
+      *(float*)opt->conf_ptr(this) = f;
+      return 0;
+    }
+    case OPT_DOUBLE: {
+      std::string err;
+      double f = strict_strtod(val, &err);
+      if (!err.empty())
+	return -EINVAL;
+      *(double*)opt->conf_ptr(this) = f;
+      return 0;
+    }
+    case OPT_BOOL:
+      if (strcasecmp(val, "false") == 0)
+	*(bool*)opt->conf_ptr(this) = false;
+      else if (strcasecmp(val, "true") == 0)
+	*(bool*)opt->conf_ptr(this) = true;
+      else {
+	std::string err;
+	int b = strict_strtol(val, 10, &err);
+	if (!err.empty())
+	  return -EINVAL;
+	*(bool*)opt->conf_ptr(this) = !!b;
+      }
+      return 0;
+    case OPT_U32: {
+      std::string err;
+      int f = strict_si_cast<uint32_t>(val, &err);
+      if (!err.empty())
+	return -EINVAL;
+      *(uint32_t*)opt->conf_ptr(this) = f;
+      return 0;
+    }
+    case OPT_U64: {
+      std::string err;
+      uint64_t f = strict_si_cast<uint64_t>(val, &err);
+      if (!err.empty())
+	return -EINVAL;
+      *(uint64_t*)opt->conf_ptr(this) = f;
+      return 0;
+    }
+    case OPT_ADDR: {
+      entity_addr_t *addr = (entity_addr_t*)opt->conf_ptr(this);
+      if (!addr->parse(val)) {
+	return -EINVAL;
+      }
+      return 0;
+    }
+    case OPT_UUID: {
+      uuid_d *u = (uuid_d*)opt->conf_ptr(this);
+      if (!u->parse(val))
+	return -EINVAL;
+      return 0;
+    }
   }
-};
-
-void md_config_t::update_legacy_val(const Option &opt,
-                                    md_config_t::member_ptr_t member_ptr)
-{
-  if (boost::get<boost::blank>(&values.at(opt.name))) {
-    // This shouldn't happen, but if it does then just don't even
-    // try to assign to the legacy field.
-    return;
-  }
-
-  boost::apply_visitor(assign_visitor(this, values.at(opt.name)), member_ptr);
+  return -ENOSYS;
 }
-
 
 static const char *CONF_METAVARIABLES[] = {
   "data_dir", // put this first: it may contain some of the others
@@ -1167,29 +1036,27 @@ void md_config_t::expand_all_meta()
 {
   // Expand all metavariables
   ostringstream oss;
-  for (const auto &i : schema) {
-    const Option &opt = i.second;
-
-    if (opt.type == Option::TYPE_STR) {
-      list<const Option*> stack;
-      std::string *str = boost::get<std::string>(&(values.at(opt.name)));
-      assert(str != nullptr);  // Non-string values should never get in
-      expand_meta(*str, &opt, stack, &oss);
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
+    config_option *opt = config_optionsp + i;
+    if (opt->type == OPT_STR) {
+      std::string *str = (std::string *)opt->conf_ptr(this);
+      list<config_option *> stack;
+      expand_meta(*str, opt, stack, &oss);
     }
   }
   cerr << oss.str();
 }
 
-bool md_config_t::expand_meta(std::string &val,
+bool md_config_t::expand_meta(std::string &origval,
 			      std::ostream *oss) const
 {
-  list<const Option*> stack;
-  return expand_meta(val, NULL, stack, oss);
+  list<config_option *> stack;
+  return expand_meta(origval, NULL, stack, oss);
 }
 
 bool md_config_t::expand_meta(std::string &origval,
-			      const Option *opt,
-			      std::list<const Option *> stack,
+			      config_option *opt,
+			      std::list<config_option *> stack,
 			      std::ostream *oss) const
 {
   assert(lock.is_locked());
@@ -1201,22 +1068,25 @@ bool md_config_t::expand_meta(std::string &origval,
   // ignore an expansion loop and create a human readable
   // message about it
   if (opt) {
-    for (const auto stack_ptr : stack) {
-      if (opt->name == stack_ptr->name) {
+    for (list<config_option *>::iterator i = stack.begin();
+	 i != stack.end();
+	 ++i) {
+      if (strcmp(opt->name, (*i)->name) == 0) {
 	*oss << "variable expansion loop at "
 	     << opt->name << "=" << origval << std::endl;
 	*oss << "expansion stack: " << std::endl;
-	for (const auto j : stack) {
-          std::string val;
-          _get_val(j->name, &val);
-	  *oss << j->name << "=" << val << std::endl;
+	for (list<config_option *>::iterator j = stack.begin();
+	     j != stack.end();
+	     ++j) {
+	  *oss << (*j)->name << "=" << *(string *)(*j)->conf_ptr(this) << std::endl;
 	}
 	return false;
       }
     }
-
-    stack.push_front(opt);
   }
+
+  if (opt)
+    stack.push_front(opt);
 
   bool found_meta = false;
   string out;
@@ -1261,14 +1131,9 @@ bool md_config_t::expand_meta(std::string &origval,
 	else if (var == "cluster")
 	  out += cluster;
 	else if (var == "name")
-          out += name.to_cstr();
+	  out += name.to_cstr();
 	else if (var == "host")
-        {
-          if (host == "")
-            out += ceph_get_short_hostname();
-          else
-	    out += host;
-        }
+	  out += host;
 	else if (var == "num")
 	  out += name.get_id().c_str();
 	else if (var == "id")
@@ -1291,31 +1156,28 @@ bool md_config_t::expand_meta(std::string &origval,
 	    out += "$data_dir";
 	  }
 	} else
-	  ceph_abort(); // unreachable
+	  assert(0); // unreachable
 	expanded = true;
       }
 
       if (!expanded) {
 	// config option?
-        const auto other_opt_iter = schema.find(var);
-        if (other_opt_iter != schema.end()) {
-          const Option &other_opt = other_opt_iter->second;
-          if (other_opt.type == Option::TYPE_STR) {
-            // The referenced option is a string, it may need substitution
-            // before inserting.
-            Option::value_t *other_val_ptr = const_cast<Option::value_t*>(&(values.at(other_opt.name)));
-            std::string *other_opt_val = boost::get<std::string>(other_val_ptr);
-            expand_meta(*other_opt_val, &other_opt, stack, oss);
-            out += *other_opt_val;
-          } else {
-            // The referenced option is not a string: retrieve and insert
-            // its stringized form.
-            char *vv = NULL;
-            _get_val(other_opt.name, &vv, -1);
-            out += vv;
-            free(vv);
-          }
-          expanded = true;
+	for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
+	  config_option *opt = &config_optionsp[i];
+	  if (var == opt->name) {
+	    if (opt->type == OPT_STR) {
+	      string *origval = (string *)opt->conf_ptr(this);
+	      expand_meta(*origval, opt, stack, oss);
+	      out += *origval;
+	    } else {
+	      char *vv = NULL;
+	      _get_val(opt->name, &vv, -1);
+	      out += vv;
+	      free(vv);
+	    }
+	    expanded = true;
+	    break;
+	  }
 	}
       }
     }
@@ -1333,87 +1195,39 @@ bool md_config_t::expand_meta(std::string &origval,
 }
 
 void md_config_t::diff(
-  const md_config_t *other,
-  map<string, pair<string, string> > *diff,
-  set<string> *unknown) 
-{
-  diff_helper(other, diff, unknown);
-}
-void md_config_t::diff(
-  const md_config_t *other,
-  map<string, pair<string, string> > *diff,
-  set<string> *unknown, const string& setting) 
-{
-  diff_helper(other, diff, unknown, setting);
-}
-
-void md_config_t::diff_helper(
     const md_config_t *other,
     map<string,pair<string,string> > *diff,
-    set<string> *unknown, const string& setting)
+    set<string> *unknown)
 {
   Mutex::Locker l(lock);
 
   char local_buf[4096];
   char other_buf[4096];
-  for (const auto &i : schema) {
-    const Option &opt = i.second;
-    if (!setting.empty()) {
-      if (setting != opt.name) {
-        continue;
-      }
-    }
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
+    config_option *opt = &config_optionsp[i];
     memset(local_buf, 0, sizeof(local_buf));
     memset(other_buf, 0, sizeof(other_buf));
 
     char *other_val = other_buf;
-    int err = other->get_val(opt.name, &other_val, sizeof(other_buf));
+    int err = other->get_val(opt->name, &other_val, sizeof(other_buf));
     if (err < 0) {
       if (err == -ENOENT) {
-        unknown->insert(opt.name);
+        unknown->insert(opt->name);
       }
       continue;
     }
 
     char *local_val = local_buf;
-    err = _get_val(opt.name, &local_val, sizeof(local_buf));
+    err = _get_val(opt->name, &local_val, sizeof(local_buf));
     if (err != 0)
       continue;
 
     if (strcmp(local_val, other_val))
-      diff->insert(make_pair(opt.name, make_pair(local_val, other_val)));
-    else if (!setting.empty()) {
-        diff->insert(make_pair(opt.name, make_pair(local_val, other_val)));
-        break;
-    }
+      diff->insert(make_pair(opt->name, make_pair(local_val, other_val)));
   }
 }
 
 void md_config_t::complain_about_parse_errors(CephContext *cct)
 {
   ::complain_about_parse_errors(cct, &parse_errors);
-}
-
-void md_config_t::call_observers(rev_obs_map_t &rev_obs) {
-  for (auto p : rev_obs) {
-    p.first->handle_conf_change(this, p.second);
-    // this can be done outside the lock as call_gate_enter()
-    // and remove_observer() are serialized via lock
-    call_gate_leave(p.first);
-  }
-}
-
-void md_config_t::map_observer_changes(md_config_obs_t *obs, const std::string &key,
-                                       rev_obs_map_t *rev_obs) {
-  ceph_assert(lock.is_locked());
-
-  auto p = rev_obs->emplace(obs, std::set<std::string>{});
-
-  p.first->second.emplace(key);
-  if (p.second) {
-    // this needs to be done under lock as once this lock is
-    // dropped (before calling observers) a remove_observer()
-    // can sneak in and cause havoc.
-    call_gate_enter(p.first->first);
-  }
 }

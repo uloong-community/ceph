@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef CEPH_CLS_LOCK_OPS_H
 #define CEPH_CLS_LOCK_OPS_H
 
@@ -130,9 +127,9 @@ struct cls_lock_get_info_reply
 
   cls_lock_get_info_reply() : lock_type(LOCK_NONE) {}
 
-  void encode(bufferlist &bl, uint64_t features) const {
+  void encode(bufferlist &bl) const {
     ENCODE_START(1, 1, bl);
-    ::encode(lockers, bl, features);
+    ::encode(lockers, bl);
     uint8_t t = (uint8_t)lock_type;
     ::encode(t, bl);
     ::encode(tag, bl);
@@ -150,7 +147,7 @@ struct cls_lock_get_info_reply
   void dump(Formatter *f) const;
   static void generate_test_instances(list<cls_lock_get_info_reply*>& o);
 };
-WRITE_CLASS_ENCODER_FEATURES(cls_lock_get_info_reply)
+WRITE_CLASS_ENCODER(cls_lock_get_info_reply)
 
 struct cls_lock_list_locks_reply
 {

@@ -20,7 +20,8 @@
 namespace librbd {
 
 using util::create_context_callback;
-using util::create_rados_callback;
+using util::create_rados_ack_callback;
+using util::create_rados_safe_callback;
 
 namespace object_map {
 
@@ -104,7 +105,7 @@ void RefreshRequest<I>::send_load() {
   using klass = RefreshRequest<I>;
   m_out_bl.clear();
   librados::AioCompletion *rados_completion =
-    create_rados_callback<klass, &klass::handle_load>(this);
+    create_rados_ack_callback<klass, &klass::handle_load>(this);
   int r = m_image_ctx.md_ctx.aio_operate(oid, rados_completion, &op, &m_out_bl);
   assert(r == 0);
   rados_completion->release();
@@ -169,7 +170,7 @@ void RefreshRequest<I>::send_invalidate() {
   Context *ctx = create_context_callback<
     klass, &klass::handle_invalidate>(this);
   InvalidateRequest<I> *req = InvalidateRequest<I>::create(
-    m_image_ctx, m_snap_id, true, ctx);
+    m_image_ctx, m_snap_id, false, ctx);
 
   RWLock::RLocker owner_locker(m_image_ctx.owner_lock);
   RWLock::WLocker snap_locker(m_image_ctx.snap_lock);
@@ -199,7 +200,7 @@ void RefreshRequest<I>::send_resize_invalidate() {
   Context *ctx = create_context_callback<
     klass, &klass::handle_resize_invalidate>(this);
   InvalidateRequest<I> *req = InvalidateRequest<I>::create(
-    m_image_ctx, m_snap_id, true, ctx);
+    m_image_ctx, m_snap_id, false, ctx);
 
   RWLock::RLocker owner_locker(m_image_ctx.owner_lock);
   RWLock::WLocker snap_locker(m_image_ctx.snap_lock);
@@ -233,7 +234,7 @@ void RefreshRequest<I>::send_resize() {
 
   using klass = RefreshRequest<I>;
   librados::AioCompletion *rados_completion =
-    create_rados_callback<klass, &klass::handle_resize>(this);
+    create_rados_safe_callback<klass, &klass::handle_resize>(this);
   int r = m_image_ctx.md_ctx.aio_operate(oid, rados_completion, &op);
   assert(r == 0);
   rados_completion->release();

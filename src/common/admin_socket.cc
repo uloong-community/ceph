@@ -12,20 +12,36 @@
  * 
  */
 
+#include "include/int_types.h"
+
+#include "common/Thread.h"
 #include "common/admin_socket.h"
 #include "common/admin_socket_client.h"
+#include "common/config.h"
+#include "common/cmdparse.h"
+#include "common/dout.h"
 #include "common/errno.h"
+#include "common/perf_counters.h"
+#include "common/pipe.h"
 #include "common/safe_io.h"
 #include "common/version.h"
-#include "include/compat.h"
+#include "common/Formatter.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <map>
 #include <poll.h>
+#include <set>
+#include <sstream>
+#include <stdint.h>
+#include <string.h>
+#include <string>
+#include <sys/socket.h>
+#include <sys/types.h>
 #include <sys/un.h>
+#include <unistd.h>
 
-// re-include our assert to clobber the system one; fix dout:
-#include "include/assert.h"
 #include "include/compat.h"
-#include "include/sock_compat.h"
 
 #define dout_subsys ceph_subsys_asok
 #undef dout_prefix
@@ -122,10 +138,10 @@ AdminSocket::~AdminSocket()
 std::string AdminSocket::create_shutdown_pipe(int *pipe_rd, int *pipe_wr)
 {
   int pipefd[2];
-  if (pipe_cloexec(pipefd) < 0) {
-    int e = errno;
+  int ret = pipe_cloexec(pipefd);
+  if (ret < 0) {
     ostringstream oss;
-    oss << "AdminSocket::create_shutdown_pipe error: " << cpp_strerror(e);
+    oss << "AdminSocket::create_shutdown_pipe error: " << cpp_strerror(ret);
     return oss.str();
   }
   
@@ -174,12 +190,20 @@ std::string AdminSocket::bind_and_listen(const std::string &sock_path, int *fd)
 	<< (sizeof(address.sun_path) - 1);
     return oss.str();
   }
-  int sock_fd = socket_cloexec(PF_UNIX, SOCK_STREAM, 0);
+  int sock_fd = socket(PF_UNIX, SOCK_STREAM, 0);
   if (sock_fd < 0) {
     int err = errno;
     ostringstream oss;
     oss << "AdminSocket::bind_and_listen: "
 	<< "failed to create socket: " << cpp_strerror(err);
+    return oss.str();
+  }
+  int r = fcntl(sock_fd, F_SETFD, FD_CLOEXEC);
+  if (r < 0) {
+    r = errno;
+    VOID_TEMP_FAILURE_RETRY(::close(sock_fd));
+    ostringstream oss;
+    oss << "AdminSocket::bind_and_listen: failed to fcntl on socket: " << cpp_strerror(r);
     return oss.str();
   }
   memset(&address, 0, sizeof(struct sockaddr_un));
@@ -275,44 +299,30 @@ void AdminSocket::chown(uid_t uid, gid_t gid)
   }
 }
 
-void AdminSocket::chmod(mode_t mode)
-{
-  if (m_sock_fd >= 0) {
-    int r = ::chmod(m_path.c_str(), mode);
-    if (r < 0) {
-      r = -errno;
-      lderr(m_cct) << "AdminSocket: failed to chmod socket: "
-                   << cpp_strerror(r) << dendl;
-    }
-  }
-}
-
 bool AdminSocket::do_accept()
 {
   struct sockaddr_un address;
   socklen_t address_length = sizeof(address);
   ldout(m_cct, 30) << "AdminSocket: calling accept" << dendl;
-  int connection_fd = accept_cloexec(m_sock_fd, (struct sockaddr*) &address,
+  int connection_fd = accept(m_sock_fd, (struct sockaddr*) &address,
 			     &address_length);
+  ldout(m_cct, 30) << "AdminSocket: finished accept" << dendl;
   if (connection_fd < 0) {
     int err = errno;
     lderr(m_cct) << "AdminSocket: do_accept error: '"
 			   << cpp_strerror(err) << dendl;
     return false;
   }
-  ldout(m_cct, 30) << "AdminSocket: finished accept" << dendl;
 
   char cmd[1024];
-  unsigned pos = 0;
+  int pos = 0;
   string c;
   while (1) {
     int ret = safe_read(connection_fd, &cmd[pos], 1);
     if (ret <= 0) {
-      if (ret < 0) {
-        lderr(m_cct) << "AdminSocket: error reading request code: "
-		     << cpp_strerror(ret) << dendl;
-      }
-      VOID_TEMP_FAILURE_RETRY(close(connection_fd));
+      lderr(m_cct) << "AdminSocket: error reading request code: "
+		   << cpp_strerror(ret) << dendl;
+      close(connection_fd);
       return false;
     }
     //ldout(m_cct, 0) << "AdminSocket read byte " << (int)cmd[pos] << " pos " << pos << dendl;
@@ -343,11 +353,7 @@ bool AdminSocket::do_accept()
 	break;
       }
     }
-    if (++pos >= sizeof(cmd)) {
-      lderr(m_cct) << "AdminSocket: error reading request too long" << dendl;
-      VOID_TEMP_FAILURE_RETRY(close(connection_fd));
-      return false;
-    }
+    pos++;
   }
 
   bool rval = false;
@@ -358,8 +364,7 @@ bool AdminSocket::do_accept()
   stringstream errss;
   cmdvec.push_back(cmd);
   if (!cmdmap_from_json(cmdvec, &cmdmap, errss)) {
-    ldout(m_cct, 0) << "AdminSocket: " << errss.str() << dendl;
-    VOID_TEMP_FAILURE_RETRY(close(connection_fd));
+    ldout(m_cct, 0) << "AdminSocket: " << errss.rdbuf() << dendl;
     return false;
   }
   cmd_getval(m_cct, cmdmap, "format", format);
@@ -478,20 +483,17 @@ int AdminSocket::unregister_command(std::string command)
 
 class VersionHook : public AdminSocketHook {
 public:
-  bool call(std::string command, cmdmap_t &cmdmap, std::string format,
-		    bufferlist& out) override {
+  virtual bool call(std::string command, cmdmap_t &cmdmap, std::string format,
+		    bufferlist& out) {
     if (command == "0") {
       out.append(CEPH_ADMIN_SOCK_VERSION);
     } else {
       JSONFormatter jf;
       jf.open_object_section("version");
-      if (command == "version") {
+      if (command == "version")
 	jf.dump_string("version", ceph_version_to_str());
-	jf.dump_string("release", ceph_release_name(ceph_release()));
-	jf.dump_string("release_type", ceph_release_type());
-      } else if (command == "git_version") {
+      else if (command == "git_version")
 	jf.dump_string("git_version", git_version_to_str());
-      }
       ostringstream ss;
       jf.close_section();
       jf.flush(ss);
@@ -505,7 +507,7 @@ class HelpHook : public AdminSocketHook {
   AdminSocket *m_as;
 public:
   explicit HelpHook(AdminSocket *as) : m_as(as) {}
-  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) override {
+  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) {
     Formatter *f = Formatter::create(format, "json-pretty", "json-pretty");
     f->open_object_section("help");
     for (map<string,string>::iterator p = m_as->m_help.begin();
@@ -527,9 +529,9 @@ class GetdescsHook : public AdminSocketHook {
   AdminSocket *m_as;
 public:
   explicit GetdescsHook(AdminSocket *as) : m_as(as) {}
-  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) override {
+  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) {
     int cmdnum = 0;
-    JSONFormatter jf;
+    JSONFormatter jf(false);
     jf.open_object_section("command_descriptions");
     for (map<string,string>::iterator p = m_as->m_descs.begin();
 	 p != m_as->m_descs.end();
@@ -543,7 +545,6 @@ public:
       cmdnum++;
     }
     jf.close_section(); // command_descriptions
-    jf.enable_line_break();
     ostringstream ss;
     jf.flush(ss);
     out.append(ss.str());

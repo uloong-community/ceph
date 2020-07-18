@@ -1,3 +1,5 @@
+#include "common/ceph_crypto.h"
+
 #include "gtest/gtest.h"
 #include "common/ceph_argparse.h"
 #include "common/ceph_crypto.h"
@@ -7,7 +9,7 @@
 
 class CryptoEnvironment: public ::testing::Environment {
 public:
-  void SetUp() override {
+  void SetUp() {
     ceph::crypto::init(g_ceph_context);
   }
 };
@@ -110,15 +112,12 @@ TEST(HMACSHA1, Restart) {
 
 class ForkDeathTest : public ::testing::Test {
  protected:
-  void SetUp() override {
+  virtual void SetUp() {
     // shutdown NSS so it can be reinitialized after the fork
-    // some data structures used by NSPR are only initialized once, and they
-    // will be cleaned up with ceph::crypto::shutdown(false), so we need to
-    // keep them around after fork.
-    ceph::crypto::shutdown(true);
+    ceph::crypto::shutdown();
   }
 
-  void TearDown() override {
+  virtual void TearDown() {
     // undo the NSS shutdown we did in the parent process, after the
     // test is done
     ceph::crypto::init(g_ceph_context);

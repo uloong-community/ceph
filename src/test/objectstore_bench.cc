@@ -15,7 +15,6 @@
 #include "common/strtol.h"
 #include "common/ceph_argparse.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_filestore
 
 static void usage()
@@ -47,7 +46,7 @@ struct byte_units {
 
 bool byte_units::parse(const std::string &val, std::string *err)
 {
-  v = strict_iecstrtoll(val.c_str(), err);
+  v = strict_sistrtoll(val.c_str(), err);
   return err->empty();
 }
 
@@ -87,7 +86,7 @@ class C_NotifyCond : public Context {
 public:
   C_NotifyCond(std::mutex *mutex, std::condition_variable *cond, bool *done)
     : mutex(mutex), cond(cond), done(done) {}
-  void finish(int r) override {
+  void finish(int r) {
     std::lock_guard<std::mutex> lock(*mutex);
     *done = true;
     cond->notify_one();
@@ -271,7 +270,7 @@ int main(int argc, const char *argv[])
     for (int i = 0; i < cfg.threads; i++) {
       std::stringstream oss;
       oss << "osbench-thread-" << i;
-      oids.emplace_back(hobject_t(sobject_t(oss.str(), CEPH_NOSNAP)));
+      oids.emplace_back(pg.make_temp_hobject(oss.str()));
 
       ObjectStore::Sequencer osr(__func__);
       ObjectStore::Transaction t;
@@ -280,7 +279,7 @@ int main(int argc, const char *argv[])
       assert(r == 0);
     }
   } else {
-    oids.emplace_back(hobject_t(sobject_t("osbench", CEPH_NOSNAP)));
+    oids.emplace_back(pg.make_temp_hobject("osbench"));
 
     ObjectStore::Sequencer osr(__func__);
     ObjectStore::Transaction t;

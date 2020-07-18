@@ -15,7 +15,6 @@
  */
 
 #include "common/errno.h"
-#include <fcntl.h>
 #include "EventEpoll.h"
 
 #define dout_subsys ceph_subsys_ms
@@ -23,7 +22,7 @@
 #undef dout_prefix
 #define dout_prefix *_dout << "EpollDriver."
 
-int EpollDriver::init(EventCenter *c, int nevent)
+int EpollDriver::init(int nevent)
 {
   events = (struct epoll_event*)malloc(sizeof(struct epoll_event)*nevent);
   if (!events) {
@@ -37,14 +36,6 @@ int EpollDriver::init(EventCenter *c, int nevent)
     lderr(cct) << __func__ << " unable to do epoll_create: "
                        << cpp_strerror(errno) << dendl;
     return -errno;
-  }
-  if (::fcntl(epfd, F_SETFD, FD_CLOEXEC) == -1) {
-    int e = errno;
-    ::close(epfd);
-    lderr(cct) << __func__ << " unable to set cloexec: "
-                       << cpp_strerror(e) << dendl;
-
-    return -e;
   }
 
   size = nevent;
@@ -132,8 +123,8 @@ int EpollDriver::event_wait(vector<FiredFileEvent> &fired_events, struct timeval
 
       if (e->events & EPOLLIN) mask |= EVENT_READABLE;
       if (e->events & EPOLLOUT) mask |= EVENT_WRITABLE;
-      if (e->events & EPOLLERR) mask |= EVENT_READABLE|EVENT_WRITABLE;
-      if (e->events & EPOLLHUP) mask |= EVENT_READABLE|EVENT_WRITABLE;
+      if (e->events & EPOLLERR) mask |= EVENT_WRITABLE;
+      if (e->events & EPOLLHUP) mask |= EVENT_WRITABLE;
       fired_events[j].fd = e->data.fd;
       fired_events[j].mask = mask;
     }

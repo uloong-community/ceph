@@ -12,22 +12,21 @@
 #ifndef CEPH_COMPACT_SET_H
 #define CEPH_COMPACT_SET_H
 
-#include "buffer.h"
-#include "encoding.h"
-
-#include <memory>
 #include <set>
 
 template <class T, class Set>
 class compact_set_base {
 protected:
-  std::unique_ptr<Set> set;
+  Set *set;
   void alloc_internal() {
     if (!set)
-      set.reset(new Set);
+      set = new Set;
   }
   void free_internal() {
-    set.reset();
+    if (set) {
+      delete set;
+      set = 0;
+    }
   }
   template <class It>
   class iterator_base {
@@ -115,14 +114,14 @@ public:
       }
   };
 
-  compact_set_base() {}
-  compact_set_base(const compact_set_base& o) {
+  compact_set_base() : set(0) {}
+  compact_set_base(const compact_set_base& o) : set(0) {
     if (o.set) {
       alloc_internal();
       *set = *o.set;
     }
   }
-  ~compact_set_base() {}
+  ~compact_set_base() { delete set; }
 
 
   bool empty() const {
@@ -140,18 +139,12 @@ public:
   size_t count(const T& t) const {
     return set ? set->count(t) : 0;
   }
-  iterator erase (iterator p) {
+  void erase (iterator p) {
     if (set) {
       assert(this == p.set);
-      auto it = set->erase(p.it);
-      if (set->empty()) {
-        free_internal();
-        return iterator(this);
-      } else {
-        return iterator(this, it);
-      }
-    } else {
-      return iterator(this);
+      set->erase(p.it);
+      if (set->empty())
+	free_internal();
     }
   }
   size_t erase (const T& t) {
@@ -159,14 +152,16 @@ public:
       return 0;
     size_t r = set->erase(t);
     if (set->empty())
-      free_internal();
+	free_internal();
     return r;
   }
   void clear() {
     free_internal();
   }
   void swap(compact_set_base& o) {
-    set.swap(o.set);
+    Set *tmp = set;
+    set = o.set;
+    o.set = tmp;
   }
   compact_set_base& operator=(const compact_set_base& o) {
     if (o.set) {
@@ -181,13 +176,6 @@ public:
     std::pair<typename Set::iterator,bool> r = set->insert(t);
     return std::make_pair(iterator(this, r.first), r.second);
   }
-  template <class... Args>
-  std::pair<iterator,bool> emplace ( Args&&... args ) {
-    alloc_internal();
-    auto em = set->emplace(std::forward<Args>(args)...);
-    return std::pair<iterator,bool>(iterator(this, em.first), em.second);
-  }
-
   iterator begin() {
    if (!set)
      return iterator(this);
@@ -284,19 +272,18 @@ inline void decode(compact_set_base<T, Set>& m, bufferlist::iterator& p) {
   m.decode(p);
 }
 
-template <class T, class Compare = std::less<T>, class Alloc = std::allocator<T> >
-class compact_set : public compact_set_base<T, std::set<T, Compare, Alloc> > {
+template <class T>
+class compact_set : public compact_set_base<T, std::set<T> > {
 };
 
-template <class T, class Compare = std::less<T>, class Alloc = std::allocator<T> >
-inline std::ostream& operator<<(std::ostream& out, const compact_set<T,Compare,Alloc>& s)
+template <class T>
+inline std::ostream& operator<<(std::ostream& out, const compact_set<T>& s)
 {
-  bool first = true;
-  for (auto &v : s) {
-    if (!first)
+  for (typename compact_set<T>::const_iterator it = s.begin();
+       it != s.end(); ++it) {
+    if (it != s.begin())
       out << ",";
-    out << v;
-    first = false;
+    out << it->first << "=" << it->second;
   }
   return out;
 }

@@ -573,7 +573,7 @@ public:
     string header;
     int r = get_header(*object, &header);
     if (r < 0) {
-      ceph_abort();
+      assert(0);
     }
     if (header.size() == 0) {
       if (hmap.count(*object)) {
@@ -635,10 +635,10 @@ class ObjectMapTest : public ::testing::Test {
 public:
   boost::scoped_ptr< ObjectMap > db;
   ObjectMapTester tester;
-  void SetUp() override {
+  virtual void SetUp() {
     char *path = getenv("OBJECT_MAP_PATH");
     if (!path) {
-      db.reset(new DBObjectMap(g_ceph_context, new KeyValueDBMemory()));
+      db.reset(new DBObjectMap(new KeyValueDBMemory()));
       tester.db = db.get();
       return;
     }
@@ -649,11 +649,11 @@ public:
     KeyValueDB *store = KeyValueDB::create(g_ceph_context, "leveldb", strpath);
     assert(!store->create_and_open(cerr));
 
-    db.reset(new DBObjectMap(g_ceph_context, store));
+    db.reset(new DBObjectMap(store));
     tester.db = db.get();
   }
 
-  void TearDown() override {
+  virtual void TearDown() {
     std::cerr << "Checking..." << std::endl;
     ASSERT_EQ(0, db->check(std::cerr));
   }
@@ -680,7 +680,7 @@ TEST_F(ObjectMapTest, CreateOneObject) {
   bufferlist bl;
   bl.append(bp);
   to_set.insert(make_pair(key, bl));
-  ASSERT_EQ(db->set_keys(hoid, to_set), 0);
+  ASSERT_FALSE(db->set_keys(hoid, to_set));
 
   map<string, bufferlist> got;
   set<string> to_get;

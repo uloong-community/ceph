@@ -19,15 +19,13 @@ verbose=
 
 test -d ../src && export PATH=$PATH:.
 
-if ! which jq ; then
-    echo "Missing jq binary!"
-    exit 1
-fi
-
-if [ `uname` = FreeBSD ]; then
-    GETOPT=/usr/local/bin/getopt
+if type xmlstarlet > /dev/null 2>&1; then
+    XMLSTARLET=xmlstarlet
+elif type xml > /dev/null 2>&1; then
+    XMLSTARLET=xml
 else
-    GETOPT=getopt
+    echo "Missing xmlstarlet binary!"
+    exit 1
 fi
 
 function osdmap_get() {
@@ -39,8 +37,8 @@ function osdmap_get() {
     $CEPH_BIN/ceph-monstore-tool $store_path get osdmap -- \
                        $epoch -o $osdmap > /dev/null || return
 
-    echo $($CEPH_BIN/osdmaptool --dump json $osdmap 2> /dev/null | \
-           jq "$query")
+    echo $($CEPH_BIN/osdmaptool --dump xml $osdmap 2> /dev/null | \
+           $XMLSTARLET sel -t -m "$query" -v .)
 
     rm -f $osdmap
 }
@@ -92,7 +90,7 @@ EOF
 
 function main() {
     local temp
-    temp=$($GETOPT -o h --long verbose,help,mon-store:,out:,rewrite -n $0 -- "$@") || return 1
+    temp=$(getopt -o h --long verbose,help,mon-store:,out:,rewrite -n $0 -- "$@") || return 1
 
     eval set -- "$temp"
     local rewrite
@@ -128,11 +126,11 @@ function main() {
     # try accessing the store; if it fails, likely means a mon is running
     local last_osdmap_epoch
     local max_osd
-    last_osdmap_epoch=$(osdmap_get $store_path ".epoch") || \
+    last_osdmap_epoch=$(osdmap_get $store_path "/osdmap/epoch") || \
         die "error accessing mon store at $store_path"
     # get the max_osd # in last osdmap epoch, crushtool will use it to check
     # the crush maps in previous osdmaps
-    max_osd=$(osdmap_get $store_path ".max_osd" $last_osdmap_epoch)
+    max_osd=$(osdmap_get $store_path "/osdmap/max_osd" $last_osdmap_epoch)
 
     local good_crush
     local good_epoch

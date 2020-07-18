@@ -1,1 +1,8 @@
-../../../../cephfs/tasks/cfuse_workunit_suites_dbench.yaml
+tasks:
+- install:
+- ceph:
+- ceph-fuse:
+- workunit:
+    clients:
+      all:
+        - suites/dbench.sh

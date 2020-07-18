@@ -9,20 +9,20 @@
  */
 
 #include <iostream>
-#include <memory>
 #include <gtest/gtest.h>
 
 #include "include/stringify.h"
 
 #include "crush/CrushWrapper.h"
 #include "osd/osd_types.h"
+#include "test/unit.h"
 
 #include <set>
 
-std::unique_ptr<CrushWrapper> build_indep_map(CephContext *cct, int num_rack,
-                              int num_host, int num_osd)
+CrushWrapper *build_indep_map(CephContext *cct, int num_rack, int num_host,
+			      int num_osd)
 {
-  std::unique_ptr<CrushWrapper> c(new CrushWrapper);
+  CrushWrapper *c = new CrushWrapper;
   c->create();
 
   c->set_type_name(5, "root");
@@ -52,7 +52,9 @@ std::unique_ptr<CrushWrapper> build_indep_map(CephContext *cct, int num_rack,
   }
   int ret;
   int ruleno = 0;
-  ret = c->add_rule(ruleno, 4, 123, 1, 20);
+  int ruleset = 0;
+  ruleno = ruleset;
+  ret = c->add_rule(4, ruleset, 123, 1, 20, ruleno);
   assert(ret == ruleno);
   ret = c->set_rule_step(ruleno, 0, CRUSH_RULE_SET_CHOOSELEAF_TRIES, 10, 0);
   assert(ret == 0);
@@ -63,8 +65,6 @@ std::unique_ptr<CrushWrapper> build_indep_map(CephContext *cct, int num_rack,
   ret = c->set_rule_step(ruleno, 3, CRUSH_RULE_EMIT, 0, 0);
   assert(ret == 0);
   c->set_rule_name(ruleno, "data");
-
-  c->finalize();
 
   if (false) {
     Formatter *f = Formatter::create("json-pretty");
@@ -92,13 +92,13 @@ int get_num_dups(const vector<int>& v)
 }
 
 TEST(CRUSH, indep_toosmall) {
-  std::unique_ptr<CrushWrapper> c(build_indep_map(g_ceph_context, 1, 3, 1));
+  CrushWrapper *c = build_indep_map(g_ceph_context, 1, 3, 1);
   vector<__u32> weight(c->get_max_devices(), 0x10000);
   c->dump_tree(&cout, NULL);
 
   for (int x = 0; x < 100; ++x) {
     vector<int> out;
-    c->do_rule(0, x, out, 5, weight, 0);
+    c->do_rule(0, x, out, 5, weight);
     cout << x << " -> " << out << std::endl;
     int num_none = 0;
     for (unsigned i=0; i<out.size(); ++i) {
@@ -108,16 +108,17 @@ TEST(CRUSH, indep_toosmall) {
     ASSERT_EQ(2, num_none);
     ASSERT_EQ(0, get_num_dups(out));
   }
+  delete c;
 }
 
 TEST(CRUSH, indep_basic) {
-  std::unique_ptr<CrushWrapper> c(build_indep_map(g_ceph_context, 3, 3, 3));
+  CrushWrapper *c = build_indep_map(g_ceph_context, 3, 3, 3);
   vector<__u32> weight(c->get_max_devices(), 0x10000);
   c->dump_tree(&cout, NULL);
 
   for (int x = 0; x < 100; ++x) {
     vector<int> out;
-    c->do_rule(0, x, out, 5, weight, 0);
+    c->do_rule(0, x, out, 5, weight);
     cout << x << " -> " << out << std::endl;
     int num_none = 0;
     for (unsigned i=0; i<out.size(); ++i) {
@@ -127,10 +128,11 @@ TEST(CRUSH, indep_basic) {
     ASSERT_EQ(0, num_none);
     ASSERT_EQ(0, get_num_dups(out));
   }
+  delete c;
 }
 
 TEST(CRUSH, indep_out_alt) {
-  std::unique_ptr<CrushWrapper> c(build_indep_map(g_ceph_context, 3, 3, 3));
+  CrushWrapper *c = build_indep_map(g_ceph_context, 3, 3, 3);
   vector<__u32> weight(c->get_max_devices(), 0x10000);
 
   // mark a bunch of osds out
@@ -143,7 +145,7 @@ TEST(CRUSH, indep_out_alt) {
   c->set_choose_total_tries(100);
   for (int x = 0; x < 100; ++x) {
     vector<int> out;
-    c->do_rule(0, x, out, 9, weight, 0);
+    c->do_rule(0, x, out, 9, weight);
     cout << x << " -> " << out << std::endl;
     int num_none = 0;
     for (unsigned i=0; i<out.size(); ++i) {
@@ -153,10 +155,11 @@ TEST(CRUSH, indep_out_alt) {
     ASSERT_EQ(0, num_none);
     ASSERT_EQ(0, get_num_dups(out));
   }
+  delete c;
 }
 
 TEST(CRUSH, indep_out_contig) {
-  std::unique_ptr<CrushWrapper> c(build_indep_map(g_ceph_context, 3, 3, 3));
+  CrushWrapper *c = build_indep_map(g_ceph_context, 3, 3, 3);
   vector<__u32> weight(c->get_max_devices(), 0x10000);
 
   // mark a bunch of osds out
@@ -168,7 +171,7 @@ TEST(CRUSH, indep_out_contig) {
   c->set_choose_total_tries(100);
   for (int x = 0; x < 100; ++x) {
     vector<int> out;
-    c->do_rule(0, x, out, 7, weight, 0);
+    c->do_rule(0, x, out, 7, weight);
     cout << x << " -> " << out << std::endl;
     int num_none = 0;
     for (unsigned i=0; i<out.size(); ++i) {
@@ -178,11 +181,12 @@ TEST(CRUSH, indep_out_contig) {
     ASSERT_EQ(1, num_none);
     ASSERT_EQ(0, get_num_dups(out));
   }
+  delete c;
 }
 
 
 TEST(CRUSH, indep_out_progressive) {
-  std::unique_ptr<CrushWrapper> c(build_indep_map(g_ceph_context, 3, 3, 3));
+  CrushWrapper *c = build_indep_map(g_ceph_context, 3, 3, 3);
   c->set_choose_total_tries(100);
   vector<__u32> tweight(c->get_max_devices(), 0x10000);
   c->dump_tree(&cout, NULL);
@@ -195,7 +199,7 @@ TEST(CRUSH, indep_out_progressive) {
     vector<int> prev;
     for (unsigned i=0; i<weight.size(); ++i) {
       vector<int> out;
-      c->do_rule(0, x, out, 7, weight, 0);
+      c->do_rule(0, x, out, 7, weight);
       cout << "(" << i << "/" << weight.size() << " out) "
 	   << x << " -> " << out << std::endl;
       int num_none = 0;
@@ -242,12 +246,13 @@ TEST(CRUSH, indep_out_progressive) {
   }
   cout << tchanged << " total changed" << std::endl;
 
+  delete c;
 }
 
 TEST(CRUSH, straw_zero) {
   // zero weight items should have no effect on placement.
 
-  std::unique_ptr<CrushWrapper> c(new CrushWrapper);
+  CrushWrapper *c = new CrushWrapper;
   const int ROOT_TYPE = 1;
   c->set_type_name(ROOT_TYPE, "root");
   const int OSD_TYPE = 0;
@@ -269,9 +274,9 @@ TEST(CRUSH, straw_zero) {
   EXPECT_EQ(0, c->set_item_name(root0, root_name0));
 
   string name0("rule0");
-  int rule0 = c->add_simple_rule(name0, root_name0, "osd", "",
+  int ruleset0 = c->add_simple_ruleset(name0, root_name0, "osd",
 				       "firstn", pg_pool_t::TYPE_REPLICATED);
-  EXPECT_EQ(0, rule0);
+  EXPECT_EQ(0, ruleset0);
 
   string root_name1("root1");
   int root1;
@@ -280,18 +285,16 @@ TEST(CRUSH, straw_zero) {
   EXPECT_EQ(0, c->set_item_name(root1, root_name1));
 
   string name1("rule1");
-  int rule1 = c->add_simple_rule(name1, root_name1, "osd", "",
+  int ruleset1 = c->add_simple_ruleset(name1, root_name1, "osd",
 				       "firstn", pg_pool_t::TYPE_REPLICATED);
-  EXPECT_EQ(1, rule1);
-
-  c->finalize();
+  EXPECT_EQ(1, ruleset1);
 
   vector<unsigned> reweight(n, 0x10000);
   for (int i=0; i<10000; ++i) {
     vector<int> out0, out1;
-    c->do_rule(rule0, i, out0, 1, reweight, 0);
+    c->do_rule(ruleset0, i, out0, 1, reweight);
     ASSERT_EQ(1u, out0.size());
-    c->do_rule(rule1, i, out1, 1, reweight, 0);
+    c->do_rule(ruleset1, i, out1, 1, reweight);
     ASSERT_EQ(1u, out1.size());
     ASSERT_EQ(out0[0], out1[0]);
     //cout << i << "\t" << out0 << "\t" << out1 << std::endl;
@@ -312,7 +315,7 @@ TEST(CRUSH, straw_same) {
   // compare the result and verify that the resulting mapping is
   // almost identical.
 
-  std::unique_ptr<CrushWrapper> c(new CrushWrapper);
+  CrushWrapper *c = new CrushWrapper;
   const int ROOT_TYPE = 1;
   c->set_type_name(ROOT_TYPE, "root");
   const int OSD_TYPE = 0;
@@ -334,9 +337,9 @@ TEST(CRUSH, straw_same) {
   EXPECT_EQ(0, c->set_item_name(root0, root_name0));
 
   string name0("rule0");
-  int rule0 = c->add_simple_rule(name0, root_name0, "osd", "",
+  int ruleset0 = c->add_simple_ruleset(name0, root_name0, "osd",
 				       "firstn", pg_pool_t::TYPE_REPLICATED);
-  EXPECT_EQ(0, rule0);
+  EXPECT_EQ(0, ruleset0);
 
   for (int i=0; i <n; ++i) {
     items[i] = i;
@@ -350,9 +353,9 @@ TEST(CRUSH, straw_same) {
   EXPECT_EQ(0, c->set_item_name(root1, root_name1));
 
   string name1("rule1");
-  int rule1 = c->add_simple_rule(name1, root_name1, "osd", "",
+  int ruleset1 = c->add_simple_ruleset(name1, root_name1, "osd",
 				       "firstn", pg_pool_t::TYPE_REPLICATED);
-  EXPECT_EQ(1, rule1);
+  EXPECT_EQ(1, ruleset1);
 
   if (0) {
     crush_bucket_straw *sb0 = reinterpret_cast<crush_bucket_straw*>(c->get_crush_map()->buckets[-1-root0]);
@@ -377,17 +380,15 @@ TEST(CRUSH, straw_same) {
     jf.flush(cout);
   }
 
-  c->finalize();
-
   vector<int> sum0(n, 0), sum1(n, 0);
   vector<unsigned> reweight(n, 0x10000);
   int different = 0;
   int max = 100000;
   for (int i=0; i<max; ++i) {
     vector<int> out0, out1;
-    c->do_rule(rule0, i, out0, 1, reweight, 0);
+    c->do_rule(ruleset0, i, out0, 1, reweight);
     ASSERT_EQ(1u, out0.size());
-    c->do_rule(rule1, i, out1, 1, reweight, 0);
+    c->do_rule(ruleset1, i, out1, 1, reweight);
     ASSERT_EQ(1u, out1.size());
     sum0[out0[0]]++;
     sum1[out1[0]]++;
@@ -410,7 +411,7 @@ TEST(CRUSH, straw_same) {
 
 double calc_straw2_stddev(int *weights, int n, bool verbose)
 {
-  std::unique_ptr<CrushWrapper> c(new CrushWrapper);
+  CrushWrapper *c = new CrushWrapper;
   const int ROOT_TYPE = 2;
   c->set_type_name(ROOT_TYPE, "root");
   const int HOST_TYPE = 1;
@@ -434,7 +435,7 @@ double calc_straw2_stddev(int *weights, int n, bool verbose)
   c->set_item_name(root0, root_name0);
 
   string name0("rule0");
-  int rule0 = c->add_simple_rule(name0, root_name0, "osd", "",
+  int ruleset0 = c->add_simple_ruleset(name0, root_name0, "osd",
 				       "firstn", pg_pool_t::TYPE_REPLICATED);
 
   int sum[n];
@@ -448,12 +449,10 @@ double calc_straw2_stddev(int *weights, int n, bool verbose)
   totalweight /= (double)0x10000;
   double avgweight = totalweight / n;
 
-  c->finalize();
-
   int total = 1000000;
   for (int i=0; i<total; ++i) {
     vector<int> out;
-    c->do_rule(rule0, i, out, 1, reweight, 0);
+    c->do_rule(ruleset0, i, out, 1, reweight);
     sum[out[0]]++;
   }
 
@@ -534,7 +533,7 @@ TEST(CRUSH, straw2_reweight) {
   };
   int n = 15;
 
-  std::unique_ptr<CrushWrapper> c(new CrushWrapper);
+  CrushWrapper *c = new CrushWrapper;
   const int ROOT_TYPE = 2;
   c->set_type_name(ROOT_TYPE, "root");
   const int HOST_TYPE = 1;
@@ -559,9 +558,9 @@ TEST(CRUSH, straw2_reweight) {
   EXPECT_EQ(0, c->set_item_name(root0, root_name0));
 
   string name0("rule0");
-  int rule0 = c->add_simple_rule(name0, root_name0, "osd", "",
+  int ruleset0 = c->add_simple_ruleset(name0, root_name0, "osd",
 				       "firstn", pg_pool_t::TYPE_REPLICATED);
-  EXPECT_EQ(0, rule0);
+  EXPECT_EQ(0, ruleset0);
 
   int changed = 1;
   weights[changed] = weights[changed] / 10 * (rand() % 10);
@@ -575,9 +574,9 @@ TEST(CRUSH, straw2_reweight) {
   EXPECT_EQ(0, c->set_item_name(root1, root_name1));
 
   string name1("rule1");
-  int rule1 = c->add_simple_rule(name1, root_name1, "osd", "",
+  int ruleset1 = c->add_simple_ruleset(name1, root_name1, "osd",
 				       "firstn", pg_pool_t::TYPE_REPLICATED);
-  EXPECT_EQ(1, rule1);
+  EXPECT_EQ(1, ruleset1);
 
   int sum[n];
   double totalweight = 0;
@@ -590,25 +589,22 @@ TEST(CRUSH, straw2_reweight) {
   totalweight /= (double)0x10000;
   double avgweight = totalweight / n;
 
-  c->finalize();
-
   int total = 1000000;
   for (int i=0; i<total; ++i) {
     vector<int> out0, out1;
-    c->do_rule(rule0, i, out0, 1, reweight, 0);
+    c->do_rule(ruleset0, i, out0, 1, reweight);
     ASSERT_EQ(1u, out0.size());
 
-    c->do_rule(rule1, i, out1, 1, reweight, 0);
+    c->do_rule(ruleset1, i, out1, 1, reweight);
     ASSERT_EQ(1u, out1.size());
 
     sum[out1[0]]++;
     //sum[rand()%n]++;
 
-    if (out1[0] == changed) {
+    if (out1[0] == changed)
       ASSERT_EQ(changed, out0[0]);
-    } else if (out0[0] != changed) {
+    else if (out0[0] != changed)
       ASSERT_EQ(out0[0], out1[0]);
-    }
   }
 
   double expected = (double)total / (double)n;

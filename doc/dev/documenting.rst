@@ -2,28 +2,6 @@
  Documenting Ceph
 ==================
 
-User documentation
-==================
-
-The documentation on docs.ceph.com is generated from the restructuredText
-sources in ``/doc/`` in the Ceph git repository.
-
-Please make sure that your changes are written in a way that is intended
-for end users of the software, unless you are making additions in
-``/doc/dev/``, which is the section for developers.
-
-All pull requests that modify user-facing functionality must
-include corresponding updates to documentation: see 
-`Submitting Patches`_ for more detail.
-
-Check your .rst syntax is working as expected by using the "View"
-button in the github user interface when looking at a diff on
-an .rst file, or build the docs locally using the ``admin/build-doc``
-script.
-
-For more information about the Ceph documentation, see 
-:doc:`/start/documenting-ceph`.
-
 Code Documentation
 ==================
 
@@ -52,7 +30,7 @@ API`_ provides a complete example. It is pulled into Sphinx by
 `librados.rst`_, which is rendered at :doc:`/rados/api/librados`.
 
 .. _`librados C API`: https://github.com/ceph/ceph/blob/master/src/include/rados/librados.h
-.. _`librados.rst`: https://github.com/ceph/ceph/raw/master/doc/rados/api/librados.rst
+.. _`librados.rst`: https://raw.github.com/ceph/ceph/master/doc/api/librados.rst
 
 Drawing diagrams
 ================
@@ -70,7 +48,7 @@ You can use Graphviz_, as explained in the `Graphviz extension documentation`_.
    digraph "example" {
      foo -> bar;
      bar -> baz;
-     bar -> th
+     bar -> thud;
    }
 
 Most of the time, you'll want to put the actual DOT source in a
@@ -128,5 +106,3 @@ By committing the SVG file, others will be able to update the
 SVG diagrams using Inkscape.
 
 HTML5 will support SVG inline.
-
-.. _Submitting Patches: /SubmittingPatches.rst

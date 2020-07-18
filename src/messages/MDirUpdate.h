@@ -19,35 +19,51 @@
 #include "msg/Message.h"
 
 class MDirUpdate : public Message {
-public:
-  MDirUpdate() : Message(MSG_MDS_DIRUPDATE) {}
-  MDirUpdate(mds_rank_t f,
-	     dirfrag_t dirfrag,
-             int dir_rep,
-             const std::set<int32_t>& dir_rep_by,
-             filepath& path,
-             bool discover = false) :
-    Message(MSG_MDS_DIRUPDATE), from_mds(f), dirfrag(dirfrag),
-    dir_rep(dir_rep), dir_rep_by(dir_rep_by), path(path) {
-    this->discover = discover ? 5 : 0;
-  }
+  mds_rank_t from_mds;
+  dirfrag_t dirfrag;
+  int32_t dir_rep;
+  int32_t discover;
+  compact_set<int32_t> dir_rep_by;
+  filepath path;
 
+ public:
   mds_rank_t get_source_mds() const { return from_mds; }
   dirfrag_t get_dirfrag() const { return dirfrag; }
   int get_dir_rep() const { return dir_rep; }
-  const std::set<int32_t>& get_dir_rep_by() const { return dir_rep_by; }
-  bool should_discover() const { return discover > tried_discover; }
+  const compact_set<int>& get_dir_rep_by() const { return dir_rep_by; }
+  bool should_discover() const { return discover > 0; }
   const filepath& get_path() const { return path; }
 
-  bool has_tried_discover() const { return tried_discover > 0; }
-  void inc_tried_discover() { ++tried_discover; }
+  void tried_discover() {
+    if (discover) discover--;
+  }
 
-  const char *get_type_name() const override { return "dir_update"; }
-  void print(ostream& out) const override {
+  MDirUpdate() : Message(MSG_MDS_DIRUPDATE) {}
+  MDirUpdate(mds_rank_t f, 
+	     dirfrag_t dirfrag,
+             int dir_rep,
+             compact_set<int>& dir_rep_by,
+             filepath& path,
+             bool discover = false) :
+    Message(MSG_MDS_DIRUPDATE) {
+    this->from_mds = f;
+    this->dirfrag = dirfrag;
+    this->dir_rep = dir_rep;
+    this->dir_rep_by = dir_rep_by;
+    if (discover) this->discover = 5;
+    else this->discover = 0;
+    this->path = path;
+  }
+private:
+  ~MDirUpdate() {}
+
+public:
+  const char *get_type_name() const { return "dir_update"; }
+  void print(ostream& out) const {
     out << "dir_update(" << get_dirfrag() << ")";
   }
 
-  void decode_payload() override {
+  virtual void decode_payload() {
     bufferlist::iterator p = payload.begin();
     ::decode(from_mds, p);
     ::decode(dirfrag, p);
@@ -57,7 +73,7 @@ public:
     ::decode(path, p);
   }
 
-  void encode_payload(uint64_t features) override {
+  virtual void encode_payload(uint64_t features) {
     ::encode(from_mds, payload);
     ::encode(dirfrag, payload);
     ::encode(dir_rep, payload);
@@ -65,17 +81,6 @@ public:
     ::encode(dir_rep_by, payload);
     ::encode(path, payload);
   }
-
-private:
-  ~MDirUpdate() override {}
-
-  mds_rank_t from_mds = -1;
-  dirfrag_t dirfrag;
-  int32_t dir_rep = 5;
-  int32_t discover = 5;
-  std::set<int32_t> dir_rep_by;
-  filepath path;
-  int tried_discover = 0;
 };
 
 #endif

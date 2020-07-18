@@ -41,11 +41,11 @@ public:
   SnapshotRenameRequest(ImageCtxT &image_ctx, Context *on_finish,
                         uint64_t snap_id, const std::string &snap_name);
 
-  journal::Event create_event(uint64_t op_tid) const override;
+  virtual journal::Event create_event(uint64_t op_tid) const;
 
 protected:
-  void send_op() override;
-  bool should_complete(int r) override;
+  virtual void send_op();
+  virtual bool should_complete(int r);
 
 private:
   uint64_t m_snap_id;

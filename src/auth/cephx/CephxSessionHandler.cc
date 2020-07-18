@@ -19,9 +19,9 @@
 #include <sstream>
 
 #include "common/config.h"
+#include "include/assert.h"
 #include "include/ceph_features.h"
-#include "msg/Message.h"
- 
+
 #define dout_subsys ceph_subsys_auth
 
 int CephxSessionHandler::_calc_signature(Message *m, uint64_t *psig)
@@ -29,7 +29,7 @@ int CephxSessionHandler::_calc_signature(Message *m, uint64_t *psig)
   const ceph_msg_header& header = m->get_header();
   const ceph_msg_footer& footer = m->get_footer();
 
-  if (!HAVE_FEATURE(features, CEPHX_V2)) {
+  if ((features & CEPH_FEATURE_CEPHX_V2) == 0) {
     // legacy pre-mimic behavior for compatibility
 
     // optimized signature calculation
@@ -44,9 +44,9 @@ int CephxSessionHandler::_calc_signature(Message *m, uint64_t *psig)
       __le32 middle_crc;
       __le32 data_crc;
     } __attribute__ ((packed)) sigblock = {
-      1, mswab(AUTH_ENC_MAGIC), mswab<uint32_t>(4*4),
-      mswab<uint32_t>(header.crc), mswab<uint32_t>(footer.front_crc),
-      mswab<uint32_t>(footer.middle_crc), mswab<uint32_t>(footer.data_crc)
+      1, mswab64(AUTH_ENC_MAGIC), mswab32(4*4),
+      mswab32(header.crc), mswab32(footer.front_crc),
+      mswab32(footer.middle_crc), mswab32(footer.data_crc)
     };
 
     bufferlist bl_plaintext;
@@ -73,14 +73,14 @@ int CephxSessionHandler::_calc_signature(Message *m, uint64_t *psig)
       __le32 data_len;
       __le32 seq_lower_word;
     } __attribute__ ((packed)) sigblock = {
-      mswab<uint32_t>(header.crc),
-      mswab<uint32_t>(footer.front_crc),
-      mswab<uint32_t>(header.front_len),
-      mswab<uint32_t>(footer.middle_crc),
-      mswab<uint32_t>(header.middle_len),
-      mswab<uint32_t>(footer.data_crc),
-      mswab<uint32_t>(header.data_len),
-      mswab<uint32_t>(header.seq)
+      mswab32(header.crc),
+      mswab32(footer.front_crc),
+      mswab32(header.front_len),
+      mswab32(footer.middle_crc),
+      mswab32(header.middle_len),
+      mswab32(footer.data_crc),
+      mswab32(header.data_len),
+      mswab32((uint32_t)header.seq)
     };
 
     bufferlist bl_plaintext;
@@ -123,6 +123,7 @@ int CephxSessionHandler::sign_message(Message *m)
   ceph_msg_footer& f = m->get_footer();
   f.sig = sig;
   f.flags = (unsigned)f.flags | CEPH_MSG_FOOTER_SIGNED;
+  messages_signed++;
   ldout(cct, 20) << "Putting signature in client message(seq # " << m->get_seq()
 		 << "): sig = " << sig << dendl;
   return 0;
@@ -144,6 +145,8 @@ int CephxSessionHandler::check_message_signature(Message *m)
   if (r < 0)
     return r;
 
+  signatures_checked++;
+
   if (sig != m->get_footer().sig) {
     // Should have been signed, but signature check failed.  PLR
     if (!(m->get_footer().flags & CEPH_MSG_FOOTER_SIGNED)) {
@@ -161,9 +164,13 @@ int CephxSessionHandler::check_message_signature(Message *m)
     // security failure, particularly when there are large numbers of
     // them, since the latter is a potential sign of an attack.  PLR
 
+    signatures_failed++;
     ldout(cct, 0) << "Signature failed." << dendl;
     return (SESSION_SIGNATURE_FAILURE);
   }
+
+  // If we get here, the signature checked.  PLR
+  signatures_matched++;
 
   return 0;
 }

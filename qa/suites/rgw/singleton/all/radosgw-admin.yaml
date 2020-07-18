@@ -1,9 +1,8 @@
 roles:
-- [mon.a, osd.0]
-- [mgr.x, client.0, osd.1, osd.2, osd.3]
+- [mon.a, osd.0, client.0, osd.1, osd.2, osd.3]
 openstack:
 - volumes: # attached to each instance
-    count: 3
+    count: 4
     size: 10 # GB
 tasks:
 - install:

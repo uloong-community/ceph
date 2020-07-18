@@ -1,8 +1,7 @@
 roles:
-- - mon.a
-  - mon.b
-  - mon.c
-  - mgr.x
+- - mon.0
+  - mon.1
+  - mon.2
   - osd.0
   - osd.1
   - osd.2
@@ -16,13 +15,8 @@ tasks:
 - install:
 - ceph:
     log-whitelist:
-      - but it is still running
-      - had wrong client addr
-      - overall HEALTH_
-      - \(OSDMAP_FLAGS\)
-      - \(OSD_
-      - \(PG_
-      - \(OBJECT_DEGRADED\)
+    - wrongly marked me down
+    - had wrong client addr
     conf:
       client.rest0:
         debug ms: 1

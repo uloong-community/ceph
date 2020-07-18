@@ -31,12 +31,6 @@ class CephContext;
 void pick_addresses(CephContext *cct, int needs);
 
 /**
- * Find a network interface whose address matches the address/netmask
- * in `network`.
- */
-std::string pick_iface(CephContext *cct, const struct sockaddr_storage &network);
-
-/**
  * check for a locally configured address
  *
  * check if any of the listed addresses is configured on the local host.
@@ -46,12 +40,5 @@ std::string pick_iface(CephContext *cct, const struct sockaddr_storage &network)
  * @param match [out] pointer to match, if an item in @a ls is found configured locally.
  */
 bool have_local_addr(CephContext *cct, const list<entity_addr_t>& ls, entity_addr_t *match);
-
-
-const struct sockaddr *find_ip_in_subnet_list(
-  CephContext *cct,
-  const struct ifaddrs *ifa,
-  const std::string &networks,
-  const std::string &interfaces);
 
 #endif

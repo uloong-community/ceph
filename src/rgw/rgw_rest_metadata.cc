@@ -20,10 +20,8 @@
 #include "rgw_client_io.h"
 #include "common/errno.h"
 #include "common/strtol.h"
-#include "rgw/rgw_b64.h"
 #include "include/assert.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
 
 const string RGWOp_Metadata_Get::name() {
@@ -69,40 +67,6 @@ const string RGWOp_Metadata_List::name() {
 }
 
 void RGWOp_Metadata_List::execute() {
-  string marker;
-  ldout(s->cct, 16) << __func__
-		    << " raw marker " << s->info.args.get("marker")
-		    << dendl;
-
-  try {
-    marker = s->info.args.get("marker");
-    if (!marker.empty()) {
-      marker = rgw::from_base64(marker);
-    }
-    ldout(s->cct, 16) << __func__
-	     << " marker " << marker << dendl;
-  } catch (...) {
-    marker = std::string("");
-  }
-
-  bool max_entries_specified;
-  string max_entries_str =
-    s->info.args.get("max-entries", &max_entries_specified);
-
-  bool extended_response = (max_entries_specified); /* for backward compatibility, if max-entries is not specified
-                                                    we will send the old response format */
-  uint64_t max_entries = 0;
-
-  if (max_entries_specified) {
-    string err;
-    max_entries = (unsigned)strict_strtol(max_entries_str.c_str(), 10, &err);
-    if (!err.empty()) {
-      dout(5) << "Error parsing max-entries " << max_entries_str << dendl;
-      http_ret = -EINVAL;
-      return;
-    }
-  }
-
   string metadata_key;
 
   frame_metadata_key(s, metadata_key);
@@ -110,32 +74,19 @@ void RGWOp_Metadata_List::execute() {
   void *handle;
   int max = 1000;
 
-  /* example markers:
-     marker = "3:b55a9110:root::bu_9:head";
-     marker = "3:b9a8b2a6:root::sorry_janefonda_890:head";
-     marker = "3:bf885d8f:root::sorry_janefonda_665:head";
-  */
-
-  http_ret = store->meta_mgr->list_keys_init(metadata_key, marker, &handle);
+  http_ret = store->meta_mgr->list_keys_init(metadata_key, &handle);
   if (http_ret < 0) {
     dout(5) << "ERROR: can't get key: " << cpp_strerror(http_ret) << dendl;
     return;
   }
 
   bool truncated;
-  uint64_t count = 0;
-
-  if (extended_response) {
-    s->formatter->open_object_section("result");
-  }
 
   s->formatter->open_array_section("keys");
 
-  uint64_t left;
   do {
     list<string> keys;
-    left = (max_entries_specified ? max_entries - count : max);
-    http_ret = store->meta_mgr->list_keys_next(handle, left, keys, &truncated);
+    http_ret = store->meta_mgr->list_keys_next(handle, max, keys, &truncated);
     if (http_ret < 0) {
       dout(5) << "ERROR: lists_keys_next(): " << cpp_strerror(http_ret)
 	      << dendl;
@@ -145,23 +96,12 @@ void RGWOp_Metadata_List::execute() {
     for (list<string>::iterator iter = keys.begin(); iter != keys.end();
 	 ++iter) {
       s->formatter->dump_string("key", *iter);
-      ++count;
     }
 
-  } while (truncated && left > 0);
+  } while (truncated);
 
   s->formatter->close_section();
 
-  if (extended_response) {
-    encode_json("truncated", truncated, s->formatter);
-    encode_json("count", count, s->formatter);
-    if (truncated) {
-      string esc_marker =
-	rgw::to_base64(store->meta_mgr->get_marker(handle));
-      encode_json("marker", esc_marker, s->formatter);
-    }
-    s->formatter->close_section();
-  }
   store->meta_mgr->list_keys_complete(handle);
 
   http_ret = 0;
@@ -179,13 +119,13 @@ int RGWOp_Metadata_Put::get_data(bufferlist& bl) {
     if (!data) {
        return -ENOMEM;
     }
-    read_len = recv_body(s, data, cl);
+    int r = STREAM_IO(s)->read(data, cl, &read_len);
     if (cl != (size_t)read_len) {
-      dout(10) << "recv_body incomplete" << dendl;
+      dout(10) << "cio->read incomplete" << dendl;
     }
-    if (read_len < 0) {
+    if (r < 0) {
       free(data);
-      return read_len;
+      return r;
     }
     bl.append(data, read_len);
   } else {
@@ -199,10 +139,10 @@ int RGWOp_Metadata_Put::get_data(bufferlist& bl) {
       return -ENOMEM;
     }
     do {
-      read_len = recv_body(s, data, chunk_size);
-      if (read_len < 0) {
+      int r = STREAM_IO(s)->read(data, chunk_size, &read_len);
+      if (r < 0) {
 	free(data);
-	return read_len;
+	return r;
       }
       bl.append(data, read_len);
     } while (read_len == chunk_size);
@@ -221,9 +161,11 @@ void RGWOp_Metadata_Put::execute() {
     return;
   }
 
-  http_ret = do_aws4_auth_completion();
-  if (http_ret < 0) {
-    return;
+  if (s->aws4_auth_needs_complete) {
+    http_ret = do_aws4_auth_completion();
+    if (http_ret < 0) {
+      return;
+    }
   }
   
   frame_metadata_key(s, metadata_key);
@@ -263,8 +205,8 @@ void RGWOp_Metadata_Put::send_response() {
   stringstream ver_stream;
   ver_stream << "ver:" << ondisk_version.ver
 	     <<",tag:" << ondisk_version.tag;
-  dump_header_if_nonempty(s, "RGWX_UPDATE_STATUS", update_status);
-  dump_header_if_nonempty(s, "RGWX_UPDATE_VERSION", ver_stream.str());
+  dump_pair(s, "RGWX_UPDATE_STATUS", update_status.c_str());
+  dump_pair(s, "RGWX_UPDATE_VERSION", ver_stream.str().c_str());
   end_header(s);
 }
 

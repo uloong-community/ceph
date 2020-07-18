@@ -55,8 +55,8 @@ public:
                    MirrorPeerSyncPoint *sync_point, Context *on_finish,
 		   ProgressContext *progress_ctx = nullptr);
 
-  void send() override;
-  void cancel() override;
+  void send();
+  void cancel();
 
 private:
   /**

@@ -9,7 +9,7 @@
 
 class TestJournalMetadata : public RadosTestFixture {
 public:
-  void TearDown() override {
+  virtual void TearDown() {
     for (MetadataList::iterator it = m_metadata_list.begin();
          it != m_metadata_list.end(); ++it) {
       (*it)->remove_listener(&m_listener);

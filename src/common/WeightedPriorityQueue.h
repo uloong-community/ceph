@@ -67,11 +67,8 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
         K key;		// klass
         ListPairs lp;
         Klass(K& k) :
-          key(k) {
-        }
-        ~Klass() {
-          lp.clear_and_dispose(DelItem<ListPair>());
-        }
+          key(k)
+          {}
       friend bool operator< (const Klass &a, const Klass &b)
         { return a.key < b.key; }
       friend bool operator> (const Klass &a, const Klass &b)
@@ -87,8 +84,7 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
       }
       //Get the cost of the next item to dequeue
       unsigned get_cost() const {
-        assert(!empty());
-        return lp.begin()->cost;
+	return lp.begin()->cost;
       }
       T pop() {
 	assert(!lp.empty());
@@ -101,6 +97,26 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
       }
       unsigned get_size() const {
 	return lp.size();
+      }
+      unsigned filter_list_pairs(std::function<bool (T)>& f,
+        std::list<T>* out) {
+        unsigned count = 0;
+        // intrusive containers can't erase with a reverse_iterator
+        // so we have to walk backwards on our own. Since there is
+        // no iterator before begin, we have to test at the end.
+        for (Lit i = --lp.end();; --i) {
+          if (f(i->item)) {
+            if (out) {
+	      out->push_front(i->item);
+            }
+            i = lp.erase_and_dispose(i, DelItem<ListPair>());
+            ++count;
+          }
+          if (i == lp.begin()) {
+            break;
+          }
+        }
+        return count;
       }
       unsigned filter_class(std::list<T>* out) {
         unsigned count = 0;
@@ -132,11 +148,8 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
 	Kit next;
 	SubQueue(unsigned& p) :
 	  key(p),
-	  next(klasses.begin()) {
-	}
-	~SubQueue() {
-	  klasses.clear_and_dispose(DelItem<Klass>());
-	}
+	  next(klasses.begin())
+	  {}
       friend bool operator< (const SubQueue &a, const SubQueue &b)
         { return a.key < b.key; }
       friend bool operator> (const SubQueue &a, const SubQueue &b)
@@ -157,8 +170,7 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
 	ret.first->insert(cost, item, front);
       }
       unsigned get_cost() const {
-        assert(!empty());
-        return next->get_cost();
+	return next->get_cost();
       }
       T pop() {
         T ret = next->pop();
@@ -169,6 +181,25 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
 	}
         check_end();
 	return ret;
+      }
+      unsigned filter_list_pairs(std::function<bool (T)>& f, std::list<T>* out) {
+	unsigned count = 0;
+        // intrusive containers can't erase with a reverse_iterator
+        // so we have to walk backwards on our own. Since there is
+        // no iterator before begin, we have to test at the end.
+        for (Kit i = klasses.begin(); i != klasses.end();) {
+          count += i->filter_list_pairs(f, out);
+          if (i->empty()) {
+	    if (next == i) {
+	      ++next;
+	    }
+            i = klasses.erase_and_dispose(i, DelItem<Klass>());
+          } else {
+            ++i;
+          }
+        }
+        check_end();
+	return count;
       }
       unsigned filter_class(K& cl, std::list<T>* out) {
 	unsigned count = 0;
@@ -184,10 +215,8 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
 	return count;
       }
       void dump(ceph::Formatter *f) const {
-        f->dump_int("num_keys", next->get_size());
-        if (!empty()) {
-          f->dump_int("first_item_cost", next->get_cost());
-        }
+	f->dump_int("num_keys", next->get_size());
+	f->dump_int("first_item_cost", next->get_cost());
       }
     };
     class Queue {
@@ -201,11 +230,8 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
 	Queue() :
 	  total_prio(0),
 	  max_cost(0),
-	  size(0) {
-	}
-	~Queue() {
-	  queues.clear_and_dispose(DelItem<SubQueue>());
-	}
+	  size(0)
+	  {}
 	bool empty() const {
 	  return !size;
 	}
@@ -265,6 +291,17 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
 	  }
 	  return ret;
 	}
+	void filter_list_pairs(std::function<bool (T)>& f, std::list<T>* out) {
+	  for (Sit i = queues.begin(); i != queues.end();) {
+      	    size -= i->filter_list_pairs(f, out);
+	    if (i->empty()) {
+	      total_prio -= i->key;
+	      i = queues.erase_and_dispose(i, DelItem<SubQueue>());
+	    } else {
+	      ++i;
+	    }
+      	  }
+	}
 	void filter_class(K& cl, std::list<T>* out) {
 	  for (Sit i = queues.begin(); i != queues.end();) {
 	    size -= i->filter_class(cl, out);
@@ -298,36 +335,40 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
       {
 	std::srand(time(0));
       }
-    unsigned length() const final {
+    unsigned length() const override final {
       return strict.size + normal.size;
     }
-    void remove_by_class(K cl, std::list<T>* removed = 0) final {
+    void remove_by_filter(std::function<bool (T)> f, std::list<T>* removed = 0) override final {
+      strict.filter_list_pairs(f, removed);
+      normal.filter_list_pairs(f, removed);
+    }
+    void remove_by_class(K cl, std::list<T>* removed = 0) override final {
       strict.filter_class(cl, removed);
       normal.filter_class(cl, removed);
     }
-    bool empty() const final {
+    bool empty() const override final {
       return !(strict.size + normal.size);
     }
-    void enqueue_strict(K cl, unsigned p, T item) final {
+    void enqueue_strict(K cl, unsigned p, T item) override final {
       strict.insert(p, cl, 0, item);
     }
-    void enqueue_strict_front(K cl, unsigned p, T item) final {
+    void enqueue_strict_front(K cl, unsigned p, T item) override final {
       strict.insert(p, cl, 0, item, true);
     }
-    void enqueue(K cl, unsigned p, unsigned cost, T item) final {
+    void enqueue(K cl, unsigned p, unsigned cost, T item) override final {
       normal.insert(p, cl, cost, item);
     }
-    void enqueue_front(K cl, unsigned p, unsigned cost, T item) final {
+    void enqueue_front(K cl, unsigned p, unsigned cost, T item) override final {
       normal.insert(p, cl, cost, item, true);
     }
-    T dequeue() override {
+    T dequeue() {
       assert(strict.size + normal.size > 0);
       if (!strict.empty()) {
 	return strict.pop(true);
       }
       return normal.pop();
     }
-    void dump(ceph::Formatter *f) const override {
+    void dump(ceph::Formatter *f) const {
       f->open_array_section("high_queues");
       strict.dump(f);
       f->close_section();

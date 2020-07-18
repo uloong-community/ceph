@@ -3,7 +3,7 @@ SHEC erasure code plugin
 ========================
 
 The *shec* plugin encapsulates the `multiple SHEC
-<http://tracker.ceph.com/projects/ceph/wiki/Shingled_Erasure_Code_(SHEC)>`_
+<https://wiki.ceph.com/Planning/Blueprints/Hammer/Shingled_Erasure_Code_(SHEC)>`_
 library. It allows ceph to recover data more efficiently than Reed Solomon codes.
 
 Create an SHEC profile
@@ -16,9 +16,8 @@ To create a new *shec* erasure code profile::
              [k={data-chunks}] \
              [m={coding-chunks}] \
              [c={durability-estimator}] \
-             [crush-root={root}] \
-             [crush-failure-domain={bucket-type}] \
-             [crush-device-class={device-class}] \
+             [ruleset-root={root}] \
+             [ruleset-failure-domain={bucket-type}] \
              [directory={directory}] \
              [--force]
 
@@ -53,36 +52,26 @@ Where:
 :Required: No.
 :Default: 2
 
-``crush-root={root}``
+``ruleset-root={root}``
 
 :Description: The name of the crush bucket used for the first step of
-              the CRUSH rule. For intance **step take default**.
+              the ruleset. For intance **step take default**.
 
 :Type: String
 :Required: No.
 :Default: default
 
-``crush-failure-domain={bucket-type}``
+``ruleset-failure-domain={bucket-type}``
 
 :Description: Ensure that no two chunks are in a bucket with the same
               failure domain. For instance, if the failure domain is
               **host** no two chunks will be stored on the same
-              host. It is used to create a CRUSH rule step such as **step
+              host. It is used to create a ruleset step such as **step
               chooseleaf host**.
 
 :Type: String
 :Required: No.
 :Default: host
-
-``crush-device-class={device-class}``
-
-:Description: Restrict placement to devices of a specific class (e.g.,
-              ``ssd`` or ``hdd``), using the crush device class names
-              in the CRUSH map.
-
-:Type: String
-:Required: No.
-:Default:
 
 ``directory={directory}``
 
@@ -140,5 +129,5 @@ Erasure code profile examples
         $ ceph osd erasure-code-profile set SHECprofile \
              plugin=shec \
              k=8 m=4 c=3 \
-             crush-failure-domain=host
+             ruleset-failure-domain=host
         $ ceph osd pool create shecpool 256 256 erasure SHECprofile

@@ -11,14 +11,13 @@ function cleanup() {
 }
 trap cleanup EXIT ERR HUP INT QUIT
 
-declare -A pids
-
+pids=""
 for f in \
     api_aio api_io api_list api_lock api_misc \
     api_tier api_pool api_snapshots api_stat api_watch_notify api_cmd \
-    api_service \
     api_c_write_operations \
     api_c_read_operations \
+    api_tmap_migrate \
     list_parallel \
     open_pools_parallel \
     delete_pools_parallel \
@@ -29,7 +28,7 @@ do
 	bash -o pipefail -exc "ceph_test_rados_$f $color 2>&1 | tee ceph_test_rados_$f.log | sed \"s/^/$r: /\"" &
 	pid=$!
 	echo "test $f on pid $pid"
-	pids[$f]=$pid
+	pids="$pids $pid"
     else
 	ceph_test_rados_$f
     fi
@@ -37,12 +36,11 @@ done
 
 ret=0
 if [ $parallel -eq 1 ]; then
-for t in "${!pids[@]}"
+for p in $pids
 do
-  pid=${pids[$t]}
-  if ! wait $pid
+  if ! wait $p
   then
-    echo "error in $t ($pid)"
+    echo "error in $p"
     ret=1
   fi
 done

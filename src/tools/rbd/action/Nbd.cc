@@ -99,8 +99,7 @@ void get_map_arguments(po::options_description *positional,
   at::add_image_or_snap_spec_options(positional, options,
                                      at::ARGUMENT_MODIFIER_NONE);
   options->add_options()
-    ("read-only", po::bool_switch(), "map read-only")
-    ("exclusive", po::bool_switch(), "forbid writes by other clients")
+    ("read-only", po::bool_switch(), "mount read-only")
     ("device", po::value<std::string>(), "specify nbd device")
     ("nbds_max", po::value<std::string>(), "override module param nbds_max")
     ("max_part", po::value<std::string>(), "override module param max_part");
@@ -135,9 +134,6 @@ int execute_map(const po::variables_map &vm)
 
   if (vm["read-only"].as<bool>())
     args.push_back("--read-only");
-
-  if (vm["exclusive"].as<bool>())
-    args.push_back("--exclusive");
 
   if (vm.count("device")) {
     args.push_back("--device");

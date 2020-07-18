@@ -20,9 +20,12 @@
 using namespace std;
 
 #include "include/types.h"
+#include "msg/Message.h"
+
 #include "include/Context.h"
+
+#include "common/Timer.h"
 #include "mon/MonOpRequest.h"
-#include "mon/mon_types.h"
 
 class Monitor;
 
@@ -37,26 +40,6 @@ class Elector {
    * @{
    */
  private:
-   /**
-   * @defgroup Elector_h_internal_types Internal Types
-   * @{
-   */
-  /**
-   * This struct will hold the features from a given peer.
-   * Features may both be the cluster's (in the form of a uint64_t), or
-   * mon-specific features. Instead of keeping maps to hold them both, or
-   * a pair, which would be weird, a struct to keep them seems appropriate.
-   */
-  struct elector_info_t {
-    uint64_t cluster_features;
-    mon_feature_t mon_features;
-    map<string,string> metadata;
-  };
-
-  /**
-   * @}
-   */
-
   /**
    * The Monitor instance associated with this class.
    */
@@ -131,7 +114,8 @@ class Elector {
    * If we are acked by everyone in the MonMap, we will declare
    * victory.  Also note each peer's feature set.
    */
-  map<int, elector_info_t> acked_me;
+  map<int, uint64_t> acked_me;
+  set<int> classic_mons;
   /**
    * @}
    */
@@ -415,7 +399,6 @@ class Elector {
    * @post  @p participating is true
    */
   void start_participating();
-
   /**
    * @}
    */

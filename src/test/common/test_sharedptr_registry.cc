@@ -21,10 +21,10 @@
 
 #include <stdio.h>
 #include <signal.h>
-#include "gtest/gtest.h"
 #include "common/Thread.h"
 #include "common/sharedptr_registry.hpp"
 #include "common/ceph_argparse.h"
+#include "test/unit.h"
 
 class SharedPtrRegistryTest : public SharedPtrRegistry<unsigned int, int> {
 public:
@@ -53,7 +53,7 @@ public:
     {
     }
     
-    void *entry() override {
+    virtual void *entry() {
       switch(in_method) {
       case LOOKUP_OR_CREATE:
 	if (value) 
@@ -303,7 +303,7 @@ public:
     int value;
   };
 
-  void SetUp() override {
+  virtual void SetUp() {
     died = UNDEFINED;
   }
 };

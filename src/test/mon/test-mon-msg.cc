@@ -42,7 +42,6 @@
 #include "messages/MGenericMessage.h"
 #include "messages/MMonJoin.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_
 #undef dout_prefix
 #define dout_prefix *_dout << "test-mon-msg "
@@ -63,7 +62,6 @@ public:
   explicit MonClientHelper(CephContext *cct_)
     : Dispatcher(cct_),
       cct(cct_),
-      msg(NULL),
       monc(cct_),
       lock("mon-msg-test::lock")
   { }
@@ -80,11 +78,10 @@ public:
   int init_messenger() {
     dout(1) << __func__ << dendl;
 
-    std::string public_msgr_type = cct->_conf->ms_public_type.empty() ? cct->_conf->get_val<std::string>("ms_type") : cct->_conf->ms_public_type;
-    msg = Messenger::create(cct, public_msgr_type, entity_name_t::CLIENT(-1),
-                            "test-mon-msg", 0, 0);
+    msg = Messenger::create(cct, cct->_conf->ms_type, entity_name_t::CLIENT(-1),
+                            "test-mon-msg", 0);
     assert(msg != NULL);
-    msg->set_default_policy(Messenger::Policy::lossy_client(0));
+    msg->set_default_policy(Messenger::Policy::lossy_client(0,0));
     dout(0) << __func__ << " starting messenger at "
             << msg->get_myaddr() << dendl;
     msg->start();
@@ -184,13 +181,12 @@ fail:
     return true;
   }
 
-  bool ms_dispatch(Message *m) override {
+  bool ms_dispatch(Message *m) {
     return handle_message(m);  
   }
-  void ms_handle_connect(Connection *con) override { }
-  void ms_handle_remote_reset(Connection *con) override { }
-  bool ms_handle_reset(Connection *con) override { return false; }
-  bool ms_handle_refused(Connection *con) override { return false; }
+  void ms_handle_connect(Connection *con) { }
+  void ms_handle_remote_reset(Connection *con) { }
+  bool ms_handle_reset(Connection *con) { return false; }
 
   bool is_wanted(Message *m) {
     dout(20) << __func__ << " " << *m << " type " << m->get_type() << dendl;
@@ -220,7 +216,7 @@ class MonMsgTest : public MonClientHelper,
 {
 protected:
   int reply_type;
-  Message *reply_msg = nullptr;
+  Message *reply_msg;
   Mutex lock;
   Cond cond;
 
@@ -229,24 +225,24 @@ protected:
     lock("lock") { }
 
 public:
-  void SetUp() override {
+  virtual void SetUp() {
     reply_type = -1;
     if (reply_msg) {
       reply_msg->put();
-      reply_msg = nullptr;
+      reply_msg = NULL;
     }
     ASSERT_EQ(init(), 0);
   }
 
-  void TearDown() override {
+  virtual void TearDown() {
     shutdown();
     if (reply_msg) {
       reply_msg->put();
-      reply_msg = nullptr;
+      reply_msg = NULL;
     }
   }
 
-  void handle_wanted(Message *m) override {
+  void handle_wanted(Message *m) {
     lock.Lock();
     // caller will put() after they call us, so hold on to a ref
     m->get();
@@ -265,9 +261,9 @@ public:
     if (timeout > 0) {
       utime_t cond_timeout;
       cond_timeout.set_from_double(timeout);
-      utime_t s = ceph_clock_now();
-      err = cond.WaitInterval(lock, cond_timeout);
-      utime_t e = ceph_clock_now();
+      utime_t s = ceph_clock_now(g_ceph_context);
+      err = cond.WaitInterval(g_ceph_context, lock, cond_timeout);
+      utime_t e = ceph_clock_now(g_ceph_context);
       dout(20) << __func__ << " took " << (e-s) << " seconds" << dendl;
     } else {
       err = cond.Wait(lock);
@@ -280,7 +276,7 @@ public:
     }
 
     if (!reply_msg)
-      dout(20) << __func__ << " reply_msg is nullptr" << dendl;
+      dout(20) << __func__ << " reply_msg is NULL" << dendl;
     else
       dout(20) << __func__ << " reply_msg " << *reply_msg << dendl;
     return reply_msg;

@@ -117,9 +117,9 @@ public:
     : IO(ionum, start_time, thread_id, io_set_t()) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 };
 
 class StopThreadIO : public IO {
@@ -131,9 +131,9 @@ public:
     : IO(ionum, start_time, thread_id, deps) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 };
 
 class ReadIO : public IO {
@@ -151,9 +151,9 @@ public:
       m_length(length) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -176,9 +176,9 @@ public:
       m_length(length) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -201,9 +201,9 @@ public:
       m_length(length) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -226,9 +226,9 @@ public:
       m_length(length) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -251,9 +251,9 @@ public:
       m_length(length) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -276,9 +276,9 @@ public:
       m_length(length) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -303,13 +303,13 @@ public:
       m_readonly(readonly) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
   imagectx_id_t imagectx() const {
     return m_imagectx;
   }
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -329,13 +329,13 @@ public:
       m_imagectx(imagectx) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
   imagectx_id_t imagectx() const {
     return m_imagectx;
   }
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -358,13 +358,13 @@ public:
       m_readonly(readonly) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
   imagectx_id_t imagectx() const {
     return m_imagectx;
   }
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;
@@ -384,13 +384,13 @@ public:
       m_imagectx(imagectx) {
   }
 
-  void encode(bufferlist &bl) const override;
+  virtual void encode(bufferlist &bl) const;
 
   imagectx_id_t imagectx() const {
     return m_imagectx;
   }
 
-  void write_debug(std::ostream& out) const override;
+  void write_debug(std::ostream& out) const;
 
 private:
   imagectx_id_t m_imagectx;

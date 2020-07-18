@@ -78,7 +78,7 @@ static int do_show_journal_info(librados::Rados& rados, librados::IoCtx& io_ctx,
     std::cout << "\theader_oid: " << header_oid << std::endl;
     std::cout << "\tobject_oid_prefix: " << object_oid_prefix << std::endl;
     std::cout << "\torder: " << static_cast<int>(order) << " ("
-	      << byte_u_t(1ull << order) << " objects)"<< std::endl;
+	      << prettybyte_t(1ull << order) << " objects)"<< std::endl;
     std::cout << "\tsplay_width: " << static_cast<int>(splay_width) << std::endl;
     if (!object_pool_name.empty()) {
       std::cout << "\tobject_pool: " << object_pool_name << std::endl;
@@ -317,13 +317,13 @@ protected:
     JournalPlayer *journal;
     explicit ReplayHandler(JournalPlayer *_journal) : journal(_journal) {}
 
-    void get() override {}
-    void put() override {}
+    virtual void get() {}
+    virtual void put() {}
 
-    void handle_entries_available() override {
+    virtual void handle_entries_available() {
       journal->handle_replay_ready();
     }
-    void handle_complete(int r) override {
+    virtual void handle_complete(int r) {
       journal->handle_replay_complete(r);
     }
   };
@@ -388,7 +388,7 @@ public:
     m_s() {
   }
 
-  int exec() override {
+  int exec() {
     int r = JournalPlayer::exec();
     m_s.print();
     return r;
@@ -409,7 +409,7 @@ private:
   };
 
   int process_entry(::journal::ReplayEntry replay_entry,
-		    uint64_t tag_id) override {
+		    uint64_t tag_id) {
     m_s.total++;
     if (m_verbose) {
       std::cout << "Entry: tag_id=" << tag_id << ", commit_tid="
@@ -486,7 +486,7 @@ public:
     m_s() {
   }
 
-  int exec() override {
+  int exec() {
     std::string header("# journal_id: " + m_journal_id + "\n");
     int r;
     r = safe_write(m_fd, header.c_str(), header.size());
@@ -514,7 +514,7 @@ private:
   };
 
   int process_entry(::journal::ReplayEntry replay_entry,
-		    uint64_t tag_id) override {
+		    uint64_t tag_id) {
     m_s.total++;
     int type = -1;
     bufferlist entry = replay_entry.get_data();
@@ -574,9 +574,7 @@ static int do_export_journal(librados::IoCtx& io_ctx,
       std::cerr << "rbd: error creating " << path << std::endl;
       return r;
     }
-#ifdef HAVE_POSIX_FADVISE
     posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-#endif
   }
 
   JournalExporter exporter(io_ctx, journal_id, fd, no_error, verbose);
@@ -784,9 +782,7 @@ static int do_import_journal(librados::IoCtx& io_ctx,
       std::cerr << "rbd: error opening " << path << std::endl;
       return r;
     }
-#ifdef HAVE_POSIX_FADVISE
     posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-#endif
   }
 
   JournalImporter importer(io_ctx, journal_id, fd, no_error, verbose);

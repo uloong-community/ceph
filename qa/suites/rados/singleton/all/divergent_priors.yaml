@@ -1,6 +1,5 @@
 roles:
-- - mon.a
-  - mgr.x
+- - mon.0
   - osd.0
   - osd.1
   - osd.2
@@ -12,13 +11,9 @@ openstack:
 
 overrides:
   ceph:
-    log-whitelist:
-      - overall HEALTH_
-      - \(OSDMAP_FLAGS\)
-      - \(OSD_
-      - \(PG_
-      - \(OBJECT_
-      - \(POOL_APP_NOT_ENABLED\)
+    conf:
+      osd:
+        debug osd: 5
 
 tasks:
 - install:

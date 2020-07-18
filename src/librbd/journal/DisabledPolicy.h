@@ -14,13 +14,14 @@ namespace journal {
 
 class DisabledPolicy : public Policy {
 public:
-  bool append_disabled() const override {
+  virtual bool append_disabled() const {
+    assert(false);
+    return false;
+  }
+  virtual bool journal_disabled() const {
     return true;
   }
-  bool journal_disabled() const override {
-    return true;
-  }
-  void allocate_tag_on_lock(Context *on_finish) override {
+  virtual void allocate_tag_on_lock(Context *on_finish) {
     assert(false);
   }
 };

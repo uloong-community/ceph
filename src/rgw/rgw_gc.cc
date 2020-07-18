@@ -10,7 +10,6 @@
 
 #include <list>
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
 
 using namespace std;
@@ -20,11 +19,15 @@ static string gc_oid_prefix = "gc";
 static string gc_index_lock_name = "gc_process";
 
 
+#define HASH_PRIME 7877
+
 void RGWGC::initialize(CephContext *_cct, RGWRados *_store) {
   cct = _cct;
   store = _store;
 
-  max_objs = min(static_cast<int>(cct->_conf->rgw_gc_max_objs), rgw_shards_max());
+  max_objs = cct->_conf->rgw_gc_max_objs;
+  if (max_objs > HASH_PRIME)
+    max_objs = HASH_PRIME;
 
   obj_names = new string[max_objs];
 
@@ -43,7 +46,7 @@ void RGWGC::finalize()
 
 int RGWGC::tag_index(const string& tag)
 {
-  return rgw_shard_id(tag, max_objs);
+  return ceph_str_hash_linux(tag.c_str(), tag.size()) % HASH_PRIME % max_objs;
 }
 
 void RGWGC::add_chain(ObjectWriteOperation& op, cls_rgw_obj_chain& chain, const string& tag)
@@ -131,7 +134,7 @@ int RGWGC::list(int *index, string& marker, uint32_t max, bool expired_only, std
 int RGWGC::process(int index, int max_secs)
 {
   rados::cls::lock::Lock l(gc_index_lock_name);
-  utime_t end = ceph_clock_now();
+  utime_t end = ceph_clock_now(g_ceph_context);
   std::list<string> remove_tags;
 
   /* max_secs should be greater than zero. We don't want a zero max_secs
@@ -147,7 +150,7 @@ int RGWGC::process(int index, int max_secs)
 
   int ret = l.lock_exclusive(&store->gc_pool_ctx, obj_names[index]);
   if (ret == -EBUSY) { /* already locked by another gc processor */
-    dout(10) << "RGWGC::process() failed to acquire lock on " << obj_names[index] << dendl;
+    dout(0) << "RGWGC::process() failed to acquire lock on " << obj_names[index] << dendl;
     return 0;
   }
   if (ret < 0)
@@ -176,7 +179,7 @@ int RGWGC::process(int index, int max_secs)
       std::list<cls_rgw_obj>::iterator liter;
       cls_rgw_obj_chain& chain = info.chain;
 
-      utime_t now = ceph_clock_now();
+      utime_t now = ceph_clock_now(g_ceph_context);
       if (now >= end)
         goto done;
 
@@ -187,7 +190,7 @@ int RGWGC::process(int index, int max_secs)
         if (obj.pool != last_pool) {
           delete ctx;
           ctx = new IoCtx;
-	  ret = rgw_init_ioctx(store->get_rados_handle(), obj.pool, *ctx);
+	  ret = store->get_rados_handle()->ioctx_create(obj.pool.c_str(), *ctx);
 	  if (ret < 0) {
 	    dout(0) << "ERROR: failed to create ioctx pool=" << obj.pool << dendl;
 	    continue;
@@ -196,18 +199,19 @@ int RGWGC::process(int index, int max_secs)
         }
 
         ctx->locator_set_key(obj.loc);
+        rgw_obj key_obj;
+        key_obj.set_obj(obj.key.name);
+        key_obj.set_instance(obj.key.instance);
 
-        const string& oid = obj.key.name; /* just stored raw oid there */
-
-	dout(5) << "gc::process: removing " << obj.pool << ":" << obj.key.name << dendl;
+	dout(0) << "gc::process: removing " << obj.pool << ":" << key_obj.get_object() << dendl;
 	ObjectWriteOperation op;
 	cls_refcount_put(op, info.tag, true);
-        ret = ctx->operate(oid, &op);
+        ret = ctx->operate(key_obj.get_object(), &op);
 	if (ret == -ENOENT)
 	  ret = 0;
         if (ret < 0) {
           remove_tag = false;
-          dout(0) << "failed to remove " << obj.pool << ":" << oid << "@" << obj.loc << dendl;
+          dout(0) << "failed to remove " << obj.pool << ":" << key_obj.get_object() << "@" << obj.loc << dendl;
         }
 
         if (going_down()) // leave early, even if tag isn't removed, it's ok
@@ -257,7 +261,7 @@ int RGWGC::process()
 
 bool RGWGC::going_down()
 {
-  return down_flag;
+  return (down_flag.read() != 0);
 }
 
 void RGWGC::start_processor()
@@ -268,7 +272,7 @@ void RGWGC::start_processor()
 
 void RGWGC::stop_processor()
 {
-  down_flag = true;
+  down_flag.set(1);
   if (worker) {
     worker->stop();
     worker->join();
@@ -279,7 +283,7 @@ void RGWGC::stop_processor()
 
 void *RGWGC::GCWorker::entry() {
   do {
-    utime_t start = ceph_clock_now();
+    utime_t start = ceph_clock_now(cct);
     dout(2) << "garbage collection: start" << dendl;
     int r = gc->process();
     if (r < 0) {
@@ -290,7 +294,7 @@ void *RGWGC::GCWorker::entry() {
     if (gc->going_down())
       break;
 
-    utime_t end = ceph_clock_now();
+    utime_t end = ceph_clock_now(cct);
     end -= start;
     int secs = cct->_conf->rgw_gc_processor_period;
 
@@ -300,7 +304,7 @@ void *RGWGC::GCWorker::entry() {
     secs -= end.sec();
 
     lock.Lock();
-    cond.WaitInterval(lock, utime_t(secs, 0));
+    cond.WaitInterval(cct, lock, utime_t(secs, 0));
     lock.Unlock();
   } while (!gc->going_down());
 

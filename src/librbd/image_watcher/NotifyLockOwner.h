@@ -5,7 +5,6 @@
 #define CEPH_LIBRBD_IMAGE_WATCHER_NOTIFY_LOCK_OWNER_H
 
 #include "include/buffer.h"
-#include "librbd/watcher/Types.h"
 
 class Context;
 
@@ -13,29 +12,28 @@ namespace librbd {
 
 struct ImageCtx;
 
-namespace watcher { class Notifier; }
-
 namespace image_watcher {
+
+class Notifier;
 
 class NotifyLockOwner {
 public:
-  static NotifyLockOwner *create(ImageCtx &image_ctx,
-                                 watcher::Notifier &notifier,
+  static NotifyLockOwner *create(ImageCtx &image_ctx, Notifier &notifier,
                                  bufferlist &&bl, Context *on_finish) {
     return new NotifyLockOwner(image_ctx, notifier, std::move(bl), on_finish);
   }
 
-  NotifyLockOwner(ImageCtx &image_ctx, watcher::Notifier &notifier,
-                  bufferlist &&bl, Context *on_finish);
+  NotifyLockOwner(ImageCtx &image_ctx, Notifier &notifier, bufferlist &&bl,
+                  Context *on_finish);
 
   void send();
 
 private:
   ImageCtx &m_image_ctx;
-  watcher::Notifier &m_notifier;
+  Notifier &m_notifier;
 
   bufferlist m_bl;
-  watcher::NotifyResponse m_notify_response;
+  bufferlist m_out_bl;
   Context *m_on_finish;
 
   void send_notify();

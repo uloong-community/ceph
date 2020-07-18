@@ -13,8 +13,9 @@
 
 class Context;
 class RWLock;
-namespace librados { class IoCtx; }
-namespace ZTracer { struct Trace; }
+namespace librados {
+  class IoCtx;
+}
 
 namespace librbd {
 
@@ -32,7 +33,7 @@ public:
   ObjectMap(ImageCtxT &image_ctx, uint64_t snap_id);
   ~ObjectMap();
 
-  static int aio_remove(librados::IoCtx &io_ctx, const std::string &image_id, librados::AioCompletion *c);
+  static int remove(librados::IoCtx &io_ctx, const std::string &image_id);
   static std::string object_map_name(const std::string &image_id,
 				     uint64_t snap_id);
 
@@ -56,18 +57,15 @@ public:
   template <typename T, void(T::*MF)(int) = &T::complete>
   bool aio_update(uint64_t snap_id, uint64_t start_object_no, uint8_t new_state,
                   const boost::optional<uint8_t> &current_state,
-                  const ZTracer::Trace &parent_trace, bool ignore_enoent,
                   T *callback_object) {
     return aio_update<T, MF>(snap_id, start_object_no, start_object_no + 1,
-                             new_state, current_state, parent_trace,
-                             ignore_enoent, callback_object);
+                             new_state, current_state, callback_object);
   }
 
   template <typename T, void(T::*MF)(int) = &T::complete>
   bool aio_update(uint64_t snap_id, uint64_t start_object_no,
                   uint64_t end_object_no, uint8_t new_state,
                   const boost::optional<uint8_t> &current_state,
-                  const ZTracer::Trace &parent_trace, bool ignore_enoent,
                   T *callback_object) {
     assert(start_object_no < end_object_no);
     if (snap_id == CEPH_NOSNAP) {
@@ -84,14 +82,13 @@ public:
       }
 
       UpdateOperation update_operation(start_object_no, end_object_no,
-                                       new_state, current_state, parent_trace,
-                                       ignore_enoent,
+                                       new_state, current_state,
                                        util::create_context_callback<T, MF>(
                                          callback_object));
       detained_aio_update(std::move(update_operation));
     } else {
       aio_update(snap_id, start_object_no, end_object_no, new_state,
-                 current_state, parent_trace, ignore_enoent,
+                 current_state,
                  util::create_context_callback<T, MF>(callback_object));
     }
     return true;
@@ -107,18 +104,14 @@ private:
     uint64_t end_object_no;
     uint8_t new_state;
     boost::optional<uint8_t> current_state;
-    ZTracer::Trace parent_trace;
-    bool ignore_enoent;
     Context *on_finish;
 
     UpdateOperation(uint64_t start_object_no, uint64_t end_object_no,
                     uint8_t new_state,
                     const boost::optional<uint8_t> &current_state,
-                    const ZTracer::Trace &parent_trace,
-                    bool ignore_enoent, Context *on_finish)
+                    Context *on_finish)
       : start_object_no(start_object_no), end_object_no(end_object_no),
         new_state(new_state), current_state(current_state),
-        parent_trace(parent_trace), ignore_enoent(ignore_enoent),
         on_finish(on_finish) {
     }
   };
@@ -138,7 +131,6 @@ private:
   void aio_update(uint64_t snap_id, uint64_t start_object_no,
                   uint64_t end_object_no, uint8_t new_state,
                   const boost::optional<uint8_t> &current_state,
-                  const ZTracer::Trace &parent_trace, bool ignore_enoent,
                   Context *on_finish);
   bool update_required(const ceph::BitVector<2>::Iterator &it,
                        uint8_t new_state);

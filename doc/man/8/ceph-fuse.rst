@@ -9,17 +9,16 @@
 Synopsis
 ========
 
-| **ceph-fuse** [-n *client.username*] [ -m *monaddr*:*port* ] *mountpoint* [ *fuse options* ]
+| **ceph-fuse** [ -m *monaddr*:*port* ] *mountpoint* [ *fuse options* ]
 
 
 Description
 ===========
 
 **ceph-fuse** is a FUSE (File system in USErspace) client for Ceph
-distributed file system. It will mount a ceph file system specified
-via the -m option or described by ceph.conf (see below) at the
-specific mount point. See `Mount CephFS using FUSE`_ for detailed
-information.
+distributed file system. It will mount a ceph file system (specified
+via the -m option for described by ceph.conf (see below) at the
+specific mount point.
 
 The file system can be unmounted with::
 
@@ -33,13 +32,9 @@ Options
 
 Any options not recognized by ceph-fuse will be passed on to libfuse.
 
-.. option:: -o opt,[opt...]
-
-   mount options.
-
 .. option:: -d
 
-   Run in foreground, send all log output to stderr and enable FUSE debugging (-o debug).
+   Detach from console and daemonize after startup.
 
 .. option:: -c ceph.conf, --conf=ceph.conf
 
@@ -50,17 +45,10 @@ Any options not recognized by ceph-fuse will be passed on to libfuse.
 
    Connect to specified monitor (instead of looking through ceph.conf).
 
-.. option:: --client_mountpoint/-r root_directory
+.. option:: -r root_directory
 
    Use root_directory as the mounted root, rather than the full Ceph tree.
 
-.. option:: -f
-
-   Foreground: do not daemonize after startup (run in foreground). Do not generate a pid file.
-
-.. option:: -s
-
-   Disable multi-threaded operation.
 
 Availability
 ============
@@ -74,5 +62,3 @@ See also
 
 fusermount(8),
 :doc:`ceph <ceph>`\(8)
-
-.. _Mount CephFS using FUSE: ../../../cephfs/fuse/

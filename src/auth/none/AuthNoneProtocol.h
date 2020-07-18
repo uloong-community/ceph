@@ -15,7 +15,7 @@
 #ifndef CEPH_AUTHNONEPROTOCOL_H
 #define CEPH_AUTHNONEPROTOCOL_H
 
-#include "auth/Auth.h"
+#include "../Auth.h"
 
 class CephContext;
 

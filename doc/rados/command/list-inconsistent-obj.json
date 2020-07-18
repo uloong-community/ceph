@@ -50,9 +50,7 @@
             ]
           },
           "selected_object_info": {
-              "type": "object",
-              "description": "Selected object information",
-              "additionalProperties": true
+              "type": "string"
           },
           "union_shard_errors": {
             "description": "Union of all shard errors",
@@ -62,18 +60,13 @@
                 "missing",
                 "stat_error",
                 "read_error",
-                "data_digest_mismatch_info",
-                "omap_digest_mismatch_info",
-                "size_mismatch_info",
+                "data_digest_mismatch_oi",
+                "omap_digest_mismatch_oi",
+                "size_mismatch_oi",
                 "ec_hash_error",
                 "ec_size_error",
-                "info_missing",
-                "info_corrupted",
-                "obj_size_info_mismatch",
-                "snapset_missing",
-                "snapset_corrupted",
-                "hinfo_missing",
-                "hinfo_corrupted"
+                "oi_attr_missing",
+                "oi_attr_corrupted"
               ]
             },
             "minItems": 0,
@@ -89,9 +82,7 @@
                 "omap_digest_mismatch",
                 "size_mismatch",
                 "attr_value_mismatch",
-                "attr_name_mismatch",
-                "snapset_inconsistency",
-                "hinfo_inconsistency"
+                "attr_name_mismatch"
               ]
             },
             "minItems": 0,
@@ -105,49 +96,13 @@
               "type": "object",
               "properties": {
                 "object_info": {
-                  "oneOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "object",
-                      "description": "Object information",
-                      "additionalProperties": true
-                    }
-                  ]
-                },
-                "snapset": {
-                  "oneOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "object",
-                      "description": "Snap set information",
-                      "additionalProperties": true
-                    }
-                  ]
-                },
-                "hashinfo": {
-                  "oneOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "object",
-                      "description": "Erasure code hash information",
-                      "additionalProperties": true
-                    }
-                  ]
+                  "type": "string"
                 },
                 "shard": {
                   "type": "integer"
                 },
                 "osd": {
                   "type": "integer"
-                },
-                "primary": {
-                  "type": "boolean"
                 },
                 "size": {
                   "type": "integer"
@@ -168,18 +123,13 @@
                       "missing",
                       "stat_error",
                       "read_error",
-                      "data_digest_mismatch_info",
-                      "omap_digest_mismatch_info",
-                      "size_mismatch_info",
+                      "data_digest_mismatch_oi",
+                      "omap_digest_mismatch_oi",
+                      "size_mismatch_oi",
                       "ec_hash_error",
                       "ec_size_error",
-                      "info_missing",
-                      "info_corrupted",
-                      "obj_size_info_mismatch",
-                      "snapset_missing",
-                      "snapset_corrupted",
-                      "hinfo_missing",
-                      "hinfo_corrupted"
+                      "oi_attr_missing",
+                      "oi_attr_corrupted"
                     ]
                   },
                   "minItems": 0,
@@ -207,14 +157,13 @@
                       "value",
                       "Base64"
                     ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minItems": 1
                   }
                 }
               },
-              "additionalProperties": false,
               "required": [
                 "osd",
-                "primary",
                 "errors"
               ]
             }

@@ -1,5 +1,6 @@
 
 #include "cls/rgw/cls_rgw_types.h"
+#include "common/Formatter.h"
 #include "common/ceph_json.h"
 #include "include/utime.h"
 
@@ -253,7 +254,6 @@ bool rgw_cls_bi_entry::get_info(cls_rgw_obj_key *key, uint8_t *category, rgw_buc
         accounted_stats->num_entries++;
         accounted_stats->total_size += entry.meta.accounted_size;
         accounted_stats->total_size_rounded += cls_rgw_get_rounded_size(entry.meta.accounted_size);
-        accounted_stats->actual_size += entry.meta.size;
         account = true;
       }
       break;
@@ -367,10 +367,6 @@ void rgw_bi_log_entry::decode_json(JSONObj *obj)
     op = CLS_RGW_OP_LINK_OLH_DM;
   } else if (op_str == "unlink_instance") {
     op = CLS_RGW_OP_UNLINK_INSTANCE;
-  } else if (op_str == "syncstop") {
-    op = CLS_RGW_OP_SYNCSTOP;
-  } else if (op_str == "resync") {
-    op = CLS_RGW_OP_RESYNC;
   } else {
     op = CLS_RGW_OP_UNKNOWN;
   }
@@ -395,7 +391,6 @@ void rgw_bi_log_entry::decode_json(JSONObj *obj)
   bilog_flags = (uint16_t)f;
   JSONDecoder::decode_json("owner", owner, obj);
   JSONDecoder::decode_json("owner_display_name", owner_display_name, obj);
-  JSONDecoder::decode_json("zones_trace", zones_trace, obj);
 }
 
 void rgw_bi_log_entry::dump(Formatter *f) const
@@ -423,12 +418,6 @@ void rgw_bi_log_entry::dump(Formatter *f) const
       break;
     case CLS_RGW_OP_UNLINK_INSTANCE:
       f->dump_string("op", "unlink_instance");
-      break;
-    case CLS_RGW_OP_SYNCSTOP:
-      f->dump_string("op", "syncstop");
-      break;
-    case CLS_RGW_OP_RESYNC:
-      f->dump_string("op", "resync");
       break;
     default:
       f->dump_string("op", "invalid");
@@ -460,7 +449,6 @@ void rgw_bi_log_entry::dump(Formatter *f) const
   f->dump_bool("versioned", (bilog_flags & RGW_BILOG_FLAG_VERSIONED_OP) != 0);
   f->dump_string("owner", owner);
   f->dump_string("owner_display_name", owner_display_name);
-  encode_json("zones_trace", zones_trace, f);
 }
 
 void rgw_bi_log_entry::generate_test_instances(list<rgw_bi_log_entry*>& ls)
@@ -482,7 +470,6 @@ void rgw_bucket_category_stats::generate_test_instances(list<rgw_bucket_category
   s->total_size = 1024;
   s->total_size_rounded = 4096;
   s->num_entries = 2;
-  s->actual_size = 1024;
   o.push_back(s);
   o.push_back(new rgw_bucket_category_stats);
 }
@@ -492,7 +479,6 @@ void rgw_bucket_category_stats::dump(Formatter *f) const
   f->dump_unsigned("total_size", total_size);
   f->dump_unsigned("total_size_rounded", total_size_rounded);
   f->dump_unsigned("num_entries", num_entries);
-  f->dump_unsigned("actual_size", actual_size);
 }
 
 void rgw_bucket_dir_header::generate_test_instances(list<rgw_bucket_dir_header*>& o)
@@ -527,7 +513,6 @@ void rgw_bucket_dir_header::dump(Formatter *f) const
     iter->second.dump(f);
     f->close_section();
   }
-  ::encode_json("new_instance", new_instance, f);
   f->close_section();
 }
 
@@ -576,116 +561,3 @@ void rgw_bucket_dir::dump(Formatter *f) const
   f->close_section();
 }
 
-void rgw_usage_log_entry::dump(Formatter *f) const
-{
-  f->dump_string("owner", owner.to_str());
-  f->dump_string("payer", payer.to_str());
-  f->dump_string("bucket", bucket);
-  f->dump_unsigned("epoch", epoch);
-
-  f->open_object_section("total_usage");
-  f->dump_unsigned("bytes_sent", total_usage.bytes_sent);
-  f->dump_unsigned("bytes_received", total_usage.bytes_received);
-  f->dump_unsigned("ops", total_usage.ops);
-  f->dump_unsigned("successful_ops", total_usage.successful_ops);
-  f->close_section();
-
-  f->open_array_section("categories");
-  if (usage_map.size() > 0) {
-    map<string, rgw_usage_data>::const_iterator it;
-    for (it = usage_map.begin(); it != usage_map.end(); it++) {
-      const rgw_usage_data& total_usage = it->second;
-      f->open_object_section("entry");
-      f->dump_string("category", it->first.c_str());
-      f->dump_unsigned("bytes_sent", total_usage.bytes_sent);
-      f->dump_unsigned("bytes_received", total_usage.bytes_received);
-      f->dump_unsigned("ops", total_usage.ops);
-      f->dump_unsigned("successful_ops", total_usage.successful_ops);
-      f->close_section();
-    }
-  }
-  f->close_section();
-}
-
-void rgw_usage_log_entry::generate_test_instances(list<rgw_usage_log_entry *> &o)
-{
-  rgw_usage_log_entry *entry = new rgw_usage_log_entry;
-  rgw_usage_data usage_data{1024, 2048};
-  entry->owner = rgw_user("owner");
-  entry->payer = rgw_user("payer");
-  entry->bucket = "bucket";
-  entry->epoch = 1234;
-  entry->total_usage.bytes_sent = usage_data.bytes_sent;
-  entry->total_usage.bytes_received = usage_data.bytes_received;
-  entry->total_usage.ops = usage_data.ops;
-  entry->total_usage.successful_ops = usage_data.successful_ops;
-  entry->usage_map["get_obj"] = usage_data;
-  o.push_back(entry);
-  o.push_back(new rgw_usage_log_entry);
-}
-
-void cls_rgw_reshard_entry::generate_key(const string& tenant, const string& bucket_name, string *key)
-{
-  *key = tenant + ":" + bucket_name;
-}
-
-void cls_rgw_reshard_entry::get_key(string *key) const
-{
-  generate_key(tenant, bucket_name, key);
-}
-
-void cls_rgw_reshard_entry::dump(Formatter *f) const
-{
-  utime_t ut(time);
-  encode_json("time",ut, f);
-  encode_json("tenant", tenant, f);
-  encode_json("bucket_name", bucket_name, f);
-  encode_json("bucket_id", bucket_id, f);
-  encode_json("new_instance_id", new_instance_id, f);
-  encode_json("old_num_shards", old_num_shards, f);
-  encode_json("new_num_shards", new_num_shards, f);
-
-}
-
-void cls_rgw_reshard_entry::generate_test_instances(list<cls_rgw_reshard_entry*>& ls)
-{
-  ls.push_back(new cls_rgw_reshard_entry);
-  ls.push_back(new cls_rgw_reshard_entry);
-  ls.back()->time = ceph::real_clock::from_ceph_timespec({2, 3});
-  ls.back()->tenant = "tenant";
-  ls.back()->bucket_name = "bucket1""";
-  ls.back()->bucket_id = "bucket_id";
-  ls.back()->new_instance_id = "new_instance_id";
-  ls.back()->old_num_shards = 8;
-  ls.back()->new_num_shards = 64;
-}
-
-void cls_rgw_bucket_instance_entry::dump(Formatter *f) const
-{
-  string status_str;
-  switch(reshard_status) {
-    case CLS_RGW_RESHARD_NONE:
-      status_str= "none";
-      break;
-    case CLS_RGW_RESHARD_IN_PROGRESS:
-      status_str = "in-progress";
-      break;
-    case CLS_RGW_RESHARD_DONE:
-      status_str = "done";
-      break;
-    default:
-      status_str = "invalid";
-  }
-  encode_json("reshard_status", status_str, f);
-  encode_json("new_bucket_instance_id", new_bucket_instance_id, f);
-  encode_json("num_shards", num_shards, f);
-
-}
-
-void cls_rgw_bucket_instance_entry::generate_test_instances(list<cls_rgw_bucket_instance_entry*>& ls)
-{
-  ls.push_back(new cls_rgw_bucket_instance_entry);
-  ls.push_back(new cls_rgw_bucket_instance_entry);
-  ls.back()->reshard_status = CLS_RGW_RESHARD_IN_PROGRESS;
-  ls.back()->new_bucket_instance_id = "new_instance_id";
-}

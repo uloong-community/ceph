@@ -12,19 +12,15 @@
  * 
  */
 
-#include "common/debug.h"
-#include "mon/health_check.h"
 
 #include "MDSMap.h"
 
 #include <sstream>
 using std::stringstream;
 
-#define dout_context g_ceph_context
-#define dout_subsys ceph_subsys_
 
 // features
-CompatSet MDSMap::get_compat_set_all() {
+CompatSet get_mdsmap_compat_set_all() {
   CompatSet::FeatureSet feature_compat;
   CompatSet::FeatureSet feature_ro_compat;
   CompatSet::FeatureSet feature_incompat;
@@ -41,7 +37,7 @@ CompatSet MDSMap::get_compat_set_all() {
   return CompatSet(feature_compat, feature_ro_compat, feature_incompat);
 }
 
-CompatSet MDSMap::get_compat_set_default() {
+CompatSet get_mdsmap_compat_set_default() {
   CompatSet::FeatureSet feature_compat;
   CompatSet::FeatureSet feature_ro_compat;
   CompatSet::FeatureSet feature_incompat;
@@ -58,7 +54,7 @@ CompatSet MDSMap::get_compat_set_default() {
 }
 
 // base (pre v0.20)
-CompatSet MDSMap::get_compat_set_base() {
+CompatSet get_mdsmap_compat_set_base() {
   CompatSet::FeatureSet feature_compat_base;
   CompatSet::FeatureSet feature_incompat_base;
   feature_incompat_base.insert(MDS_FEATURE_INCOMPAT_BASE);
@@ -182,24 +178,22 @@ void MDSMap::dump(Formatter *f) const
   }
   f->close_section();
   f->open_array_section("data_pools");
-  for (const auto p: data_pools)
-    f->dump_int("pool", p);
+  for (set<int64_t>::const_iterator p = data_pools.begin(); p != data_pools.end(); ++p)
+    f->dump_int("pool", *p);
   f->close_section();
   f->dump_int("metadata_pool", metadata_pool);
   f->dump_bool("enabled", enabled);
   f->dump_string("fs_name", fs_name);
-  f->dump_string("balancer", balancer);
-  f->dump_int("standby_count_wanted", std::max(0, standby_count_wanted));
 }
 
 void MDSMap::generate_test_instances(list<MDSMap*>& ls)
 {
   MDSMap *m = new MDSMap();
   m->max_mds = 1;
-  m->data_pools.push_back(0);
+  m->data_pools.insert(0);
   m->metadata_pool = 1;
   m->cas_pool = 2;
-  m->compat = get_compat_set_all();
+  m->compat = get_mdsmap_compat_set_all();
 
   // these aren't the defaults, just in case anybody gets confused
   m->session_timeout = 61;
@@ -232,8 +226,6 @@ void MDSMap::print(ostream& out) const
   out << "data_pools\t" << data_pools << "\n";
   out << "metadata_pool\t" << metadata_pool << "\n";
   out << "inline_data\t" << (inline_data_enabled ? "enabled" : "disabled") << "\n";
-  out << "balancer\t" << balancer << "\n";
-  out << "standby_count_wanted\t" << std::max(0, standby_count_wanted) << "\n";
 
   multimap< pair<mds_rank_t, unsigned>, mds_gid_t > foo;
   for (const auto &p : mds_info) {
@@ -380,12 +372,14 @@ void MDSMap::get_health(list<pair<health_status_t,string> >& summary,
     }
   }
 
+  map<mds_rank_t, mds_gid_t>::const_iterator u = up.begin();
+  map<mds_rank_t, mds_gid_t>::const_iterator u_end = up.end();
   map<mds_gid_t, mds_info_t>::const_iterator m_end = mds_info.end();
   set<string> laggy;
-  for (const auto &u : up) {
-    map<mds_gid_t, mds_info_t>::const_iterator m = mds_info.find(u.second);
+  for (; u != u_end; ++u) {
+    map<mds_gid_t, mds_info_t>::const_iterator m = mds_info.find(u->second);
     if (m == m_end) {
-      std::cerr << "Up rank " << u.first << " GID " << u.second << " not found!" << std::endl;
+      std::cerr << "Up rank " << u->first << " GID " << u->second << " not found!" << std::endl;
     }
     assert(m != m_end);
     const mds_info_t &mds_info(m->second);
@@ -408,51 +402,6 @@ void MDSMap::get_health(list<pair<health_status_t,string> >& summary,
   }
 }
 
-void MDSMap::get_health_checks(health_check_map_t *checks) const
-{
-  // MDS_DAMAGE
-  if (!damaged.empty()) {
-    health_check_t& check = checks->get_or_add("MDS_DAMAGE", HEALTH_ERR,
-					"%num% mds daemon%plurals% damaged");
-    for (auto p : damaged) {
-      std::ostringstream oss;
-      oss << "fs " << fs_name << " mds." << p << " is damaged";
-      check.detail.push_back(oss.str());
-    }
-  }
-
-  // FS_DEGRADED
-  if (is_degraded()) {
-    health_check_t& fscheck = checks->get_or_add(
-      "FS_DEGRADED", HEALTH_WARN,
-      "%num% filesystem%plurals% %isorare% degraded");
-    ostringstream ss;
-    ss << "fs " << fs_name << " is degraded";
-    fscheck.detail.push_back(ss.str());
-
-    list<string> detail;
-    for (mds_rank_t i = mds_rank_t(0); i< get_max_mds(); i++) {
-      if (!is_up(i))
-	continue;
-      mds_gid_t gid = up.find(i)->second;
-      map<mds_gid_t,mds_info_t>::const_iterator info = mds_info.find(gid);
-      stringstream ss;
-      ss << "fs " << fs_name << " mds." << info->second.name << " at "
-	 << info->second.addr << " rank " << i;
-      if (is_resolve(i))
-	ss << " is resolving";
-      if (is_replay(i))
-	ss << " is replaying journal";
-      if (is_rejoin(i))
-	ss << " is rejoining";
-      if (is_reconnect(i))
-	ss << " is reconnecting to clients";
-      if (ss.str().length())
-	detail.push_back(ss.str());
-    }
-  }
-}
-
 void MDSMap::mds_info_t::encode_versioned(bufferlist& bl, uint64_t features) const
 {
   ENCODE_START(7, 4, bl);
@@ -462,7 +411,7 @@ void MDSMap::mds_info_t::encode_versioned(bufferlist& bl, uint64_t features) con
   ::encode(inc, bl);
   ::encode((int32_t)state, bl);
   ::encode(state_seq, bl);
-  ::encode(addr, bl, features);
+  ::encode(addr, bl);
   ::encode(laggy_since, bl);
   ::encode(standby_for_rank, bl);
   ::encode(standby_for_name, bl);
@@ -483,7 +432,7 @@ void MDSMap::mds_info_t::encode_unversioned(bufferlist& bl) const
   ::encode(inc, bl);
   ::encode((int32_t)state, bl);
   ::encode(state_seq, bl);
-  ::encode(addr, bl, 0);
+  ::encode(addr, bl);
   ::encode(laggy_since, bl);
   ::encode(standby_for_rank, bl);
   ::encode(standby_for_name, bl);
@@ -516,13 +465,7 @@ void MDSMap::mds_info_t::decode(bufferlist::iterator& bl)
   DECODE_FINISH(bl);
 }
 
-std::string MDSMap::mds_info_t::human_name() const
-{
-  // Like "daemon mds.myhost restarted", "Activating daemon mds.myhost"
-  std::ostringstream out;
-  out << "daemon mds." << name;
-  return out.str();
-}
+
 
 void MDSMap::encode(bufferlist& bl, uint64_t features) const
 {
@@ -553,8 +496,8 @@ void MDSMap::encode(bufferlist& bl, uint64_t features) const
     }
     n = data_pools.size();
     ::encode(n, bl);
-    for (const auto p: data_pools) {
-      n = p;
+    for (set<int64_t>::const_iterator p = data_pools.begin(); p != data_pools.end(); ++p) {
+      n = *p;
       ::encode(n, bl);
     }
 
@@ -613,7 +556,7 @@ void MDSMap::encode(bufferlist& bl, uint64_t features) const
   ::encode(cas_pool, bl);
 
   // kclient ignores everything from here
-  __u16 ev = 12;
+  __u16 ev = 10;
   ::encode(ev, bl);
   ::encode(compat, bl);
   ::encode(metadata_pool, bl);
@@ -632,26 +575,7 @@ void MDSMap::encode(bufferlist& bl, uint64_t features) const
   ::encode(enabled, bl);
   ::encode(fs_name, bl);
   ::encode(damaged, bl);
-  ::encode(balancer, bl);
-  ::encode(standby_count_wanted, bl);
   ENCODE_FINISH(bl);
-}
-
-void MDSMap::sanitize(std::function<bool(int64_t pool)> pool_exists)
-{
-  /* Before we did stricter checking, it was possible to remove a data pool
-   * without also deleting it from the MDSMap. Check for that here after
-   * decoding the data pools.
-   */
-
-  for (auto it = data_pools.begin(); it != data_pools.end();) {
-    if (!pool_exists(*it)) {
-      dout(0) << "removed non-existant data pool " << *it << " from MDSMap" << dendl;
-      it = data_pools.erase(it);
-    } else {
-      it++;
-    }
-  }
 }
 
 void MDSMap::decode(bufferlist::iterator& p)
@@ -675,7 +599,7 @@ void MDSMap::decode(bufferlist::iterator& p)
     while (n--) {
       __u32 m;
       ::decode(m, p);
-      data_pools.push_back(m);
+      data_pools.insert(m);
     }
     __s32 s;
     ::decode(s, p);
@@ -692,7 +616,7 @@ void MDSMap::decode(bufferlist::iterator& p)
   if (ev >= 3)
     ::decode(compat, p);
   else
-    compat = get_compat_set_base();
+    compat = get_mdsmap_compat_set_base();
   if (ev < 5) {
     __u32 n;
     ::decode(n, p);
@@ -755,15 +679,6 @@ void MDSMap::decode(bufferlist::iterator& p)
   if (ev >= 9) {
     ::decode(damaged, p);
   }
-
-  if (ev >= 11) {
-    ::decode(balancer, p);
-  }
-
-  if (ev >= 12) {
-    ::decode(standby_count_wanted, p);
-  }
-
   DECODE_FINISH(p);
 }
 
@@ -811,51 +726,4 @@ MDSMap::availability_t MDSMap::is_cluster_available() const
     // that the client doesn't block.
     return STUCK_UNAVAILABLE;
   }
-}
-
-bool MDSMap::state_transition_valid(DaemonState prev, DaemonState next)
-{
-  bool state_valid = true;
-  if (next != prev) {
-    if (prev == MDSMap::STATE_REPLAY) {
-      if (next != MDSMap::STATE_RESOLVE && next != MDSMap::STATE_RECONNECT) {
-        state_valid = false;
-      }
-    } else if (prev == MDSMap::STATE_REJOIN) {
-      if (next != MDSMap::STATE_ACTIVE &&
-	  next != MDSMap::STATE_CLIENTREPLAY &&
-	  next != MDSMap::STATE_STOPPED) {
-        state_valid = false;
-      }
-    } else if (prev >= MDSMap::STATE_RESOLVE && prev < MDSMap::STATE_ACTIVE) {
-      // Once I have entered replay, the only allowable transitions are to
-      // the next next along in the sequence.
-      if (next != prev + 1) {
-        state_valid = false;
-      }
-    }
-  }
-
-  return state_valid;
-}
-
-bool MDSMap::check_health(mds_rank_t standby_daemon_count)
-{
-  std::set<mds_rank_t> standbys;
-  get_standby_replay_mds_set(standbys);
-  std::set<mds_rank_t> actives;
-  get_active_mds_set(actives);
-  mds_rank_t standbys_avail = (mds_rank_t)standbys.size()+standby_daemon_count;
-
-  /* If there are standby daemons available/replaying and
-   * standby_count_wanted is unset (default), then we set it to 1. This will
-   * happen during health checks by the mons. Also, during initial creation
-   * of the FS we will have no actives so we don't want to change the default
-   * yet.
-   */
-  if (standby_count_wanted == -1 && actives.size() > 0 && standbys_avail > 0) {
-    set_standby_count_wanted(1);
-    return true;
-  }
-  return false;
 }

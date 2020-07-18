@@ -1,8 +1,7 @@
 roles:
-- - mon.a
-  - mon.b
-  - mon.c
-  - mgr.x
+- - mon.0
+  - mon.1
+  - mon.2
   - osd.0
   - osd.1
   - osd.2
@@ -22,11 +21,6 @@ tasks:
         debug objecter: 20
         debug rados: 20
     log-whitelist:
-      - objects unfound and apparently lost
-      - overall HEALTH_
-      - \(OSDMAP_FLAGS\)
-      - \(OSD_
-      - \(PG_
-      - \(OBJECT_DEGRADED\)
+    - objects unfound and apparently lost
 - watch_notify_same_primary:
     clients: [client.0]

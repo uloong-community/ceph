@@ -106,7 +106,7 @@ bool RGWBucketWebsiteConf::should_redirect(const string& key, const int http_err
   return true;
 }
 
-void RGWBucketWebsiteConf::get_effective_key(const string& key, string *effective_key, bool is_file) const
+void RGWBucketWebsiteConf::get_effective_key(const string& key, string *effective_key, bool is_file)
 {
 
   if (key.empty()) {

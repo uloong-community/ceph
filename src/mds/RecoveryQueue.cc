@@ -20,7 +20,7 @@
 
 #include "RecoveryQueue.h"
 
-#define dout_context g_ceph_context
+
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << mds->get_nodeid() << " RecoveryQueue::" << __func__ << " "
@@ -29,11 +29,11 @@ class C_MDC_Recover : public MDSIOContextBase {
 protected:
   RecoveryQueue *rq;
   CInode *in;
-  void finish(int r) override {
+  void finish(int r) {
     rq->_recovered(in, r, size, mtime);
   }
 
-  MDSRank *get_mds() override {
+  MDSRank *get_mds() {
     return rq->mds;
   }
 
@@ -41,12 +41,8 @@ public:
   uint64_t size;
   utime_t mtime;
 
-  C_MDC_Recover(RecoveryQueue *rq_, CInode *i) :
-    MDSIOContextBase(false), rq(rq_), in(i), size(0) {
+  C_MDC_Recover(RecoveryQueue *rq_, CInode *i) : rq(rq_), in(i), size(0) {
     assert(rq != NULL);
-  }
-  void print(ostream& out) const override {
-    out << "file_recover(" << in->ino() << ")";
   }
 };
 
@@ -91,12 +87,12 @@ void RecoveryQueue::advance()
 
 void RecoveryQueue::_start(CInode *in)
 {
-  auto pi = in->get_projected_inode();
+  inode_t *pi = in->get_projected_inode();
 
   // blech
   if (pi->client_ranges.size() && !pi->get_max_size()) {
     mds->clog->warn() << "bad client_range " << pi->client_ranges
-		      << " on ino " << pi->ino;
+		      << " on ino " << pi->ino << "\n";
   }
 
   auto p = file_recovering.find(in);
@@ -192,16 +188,8 @@ void RecoveryQueue::_recovered(CInode *in, int r, uint64_t size, utime_t mtime)
     if (r == -EBLACKLISTED) {
       mds->respawn();
       return;
-    } else {
-      // Something wrong on the OSD side trying to recover the size
-      // of this inode.  In principle we could record this as a piece
-      // of per-inode damage, but it's actually more likely that
-      // this indicates something wrong with the MDS (like maybe
-      // it has the wrong auth caps?)
-      mds->clog->error() << " OSD read error while recovering size for inode 0x"
-                         << std::hex << in->ino() << std::dec;
-      mds->damaged();
     }
+    assert(0 == "unexpected error from osd during recovery");
   }
 
   auto p = file_recovering.find(in);
@@ -227,7 +215,7 @@ void RecoveryQueue::_recovered(CInode *in, int r, uint64_t size, utime_t mtime)
     _start(in);
   } else if (!_is_in_any_recover_queue(in)) {
     // journal
-    mds->locker->check_inode_max_size(in, true, 0,  size, mtime);
+    mds->locker->check_inode_max_size(in, true, true, size, false, 0, mtime);
     mds->locker->eval(in, CEPH_LOCK_IFILE);
     in->auth_unpin(this);
   }

@@ -4,26 +4,23 @@
 #ifndef CEPH_RBD_MIRROR_H
 #define CEPH_RBD_MIRROR_H
 
-#include "common/ceph_context.h"
-#include "common/Mutex.h"
-#include "include/rados/librados.hpp"
-#include "ClusterWatcher.h"
-#include "PoolReplayer.h"
-#include "ImageDeleter.h"
-#include "types.h"
-
-#include <set>
 #include <map>
 #include <memory>
-#include <atomic>
+#include <set>
 
-namespace librbd { struct ImageCtx; }
+#include "common/ceph_context.h"
+#include "common/Mutex.h"
+#include "include/atomic.h"
+#include "include/rados/librados.hpp"
+#include "ClusterWatcher.h"
+#include "Replayer.h"
+#include "ImageDeleter.h"
+#include "types.h"
 
 namespace rbd {
 namespace mirror {
 
-template <typename> struct ServiceDaemon;
-template <typename> struct Threads;
+struct Threads;
 class MirrorAdminSocketHook;
 
 /**
@@ -48,27 +45,26 @@ public:
   void stop();
   void restart();
   void flush();
-  void release_leader();
 
 private:
   typedef ClusterWatcher::PoolPeers PoolPeers;
   typedef std::pair<int64_t, peer_t> PoolPeer;
 
-  void update_pool_replayers(const PoolPeers &pool_peers);
+  void update_replayers(const PoolPeers &pool_peers);
 
   CephContext *m_cct;
   std::vector<const char*> m_args;
-  Threads<librbd::ImageCtx> *m_threads = nullptr;
+  Threads *m_threads = nullptr;
   Mutex m_lock;
   Cond m_cond;
   RadosRef m_local;
-  std::unique_ptr<ServiceDaemon<librbd::ImageCtx>> m_service_daemon;
 
   // monitor local cluster for config changes in peers
   std::unique_ptr<ClusterWatcher> m_local_cluster_watcher;
-  std::unique_ptr<ImageDeleter<>> m_image_deleter;
-  std::map<PoolPeer, std::unique_ptr<PoolReplayer> > m_pool_replayers;
-  std::atomic<bool> m_stopping = { false };
+  std::shared_ptr<ImageDeleter> m_image_deleter;
+  ImageSyncThrottlerRef<> m_image_sync_throttler;
+  std::map<PoolPeer, std::unique_ptr<Replayer> > m_replayers;
+  atomic_t m_stopping;
   bool m_manual_stop = false;
   MirrorAdminSocketHook *m_asok_hook;
 };

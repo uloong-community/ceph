@@ -12,9 +12,11 @@
  * 
  */
 
+#include "include/types.h"
 #include "msg/msg_types.h"
 #include "common/Formatter.h"
 
+#include "cls/lock/cls_lock_types.h"
 #include "cls/lock/cls_lock_ops.h"
 
 using namespace rados::cls::lock;
@@ -45,7 +47,7 @@ void cls_lock_lock_op::generate_test_instances(list<cls_lock_lock_op*>& o)
   i->tag = "tag";
   i->description = "description";
   i->duration = utime_t(5, 0);
-  i->flags = LOCK_FLAG_MAY_RENEW;
+  i->flags = LOCK_FLAG_RENEW;
   o.push_back(i);
   o.push_back(new cls_lock_lock_op);
 }
@@ -97,7 +99,6 @@ void cls_lock_get_info_op::generate_test_instances(list<cls_lock_get_info_op*>& 
 
 static void generate_test_addr(entity_addr_t& a, int nonce, int port)
 {
-  a.set_type(entity_addr_t::TYPE_LEGACY);
   a.set_nonce(nonce);
   a.set_family(AF_INET);
   a.set_in4_quad(0, 127);

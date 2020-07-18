@@ -49,17 +49,14 @@
 
     "OSDMapTool" -> "OSDMap"
 
-    "PG" -> "PrimaryLogPG"
+    "PG" -> "ReplicatedPG"
     "PG" -> "ObjectStore"
     "PG" -> "OSDMap"
 
-    "PrimaryLogPG" -> "ObjectStore"
-    "PrimaryLogPG" -> "OSDMap"
+    "ReplicatedPG" -> "ObjectStore"
+    "ReplicatedPG" -> "OSDMap"
 
     "ObjectStore" -> "FileStore"
-    "ObjectStore" -> "BlueStore"
-
-    "BlueStore" -> "rocksdb"
 
     "FileStore" -> "xfs"
     "FileStore" -> "btrfs"

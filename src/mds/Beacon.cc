@@ -15,7 +15,6 @@
 
 #include "common/dout.h"
 #include "common/HeartbeatMap.h"
-
 #include "include/stringify.h"
 #include "include/util.h"
 
@@ -28,40 +27,33 @@
 
 #include "Beacon.h"
 
-#include <chrono>
-
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds.beacon." << name << ' '
 
-Beacon::Beacon(CephContext *cct, MonClient *monc, boost::string_view name)
-  :
-    Dispatcher(cct),
-    beacon_interval(g_conf->mds_beacon_interval),
-    monc(monc),
-    name(name)
+
+Beacon::Beacon(CephContext *cct_, MonClient *monc_, std::string name_) :
+  Dispatcher(cct_), lock("Beacon"), monc(monc_), timer(g_ceph_context, lock),
+  name(name_), standby_for_rank(MDS_RANK_NONE),
+  standby_for_fscid(FS_CLUSTER_ID_NONE), want_state(MDSMap::STATE_BOOT),
+  awaiting_seq(-1)
 {
+  last_seq = 0;
+  sender = NULL;
+  was_laggy = false;
+
+  epoch = 0;
 }
+
 
 Beacon::~Beacon()
 {
-  shutdown();
 }
 
-void Beacon::shutdown()
-{
-  std::unique_lock<std::mutex> lock(mutex);
-  if (!finished) {
-    finished = true;
-    lock.unlock();
-    sender.join();
-  }
-}
 
-void Beacon::init(const MDSMap* mdsmap)
+void Beacon::init(MDSMap const *mdsmap)
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
   assert(mdsmap != NULL);
 
   _notify_mdsmap(mdsmap);
@@ -70,42 +62,28 @@ void Beacon::init(const MDSMap* mdsmap)
   standby_for_fscid = fs_cluster_id_t(g_conf->mds_standby_for_fscid);
   standby_replay = g_conf->mds_standby_replay;
 
-  sender = std::thread([this]() {
-    std::unique_lock<std::mutex> lock(mutex);
-    std::condition_variable c; // no one wakes us
-    while (!finished) {
-      auto now = clock::now();
-      auto since = std::chrono::duration<double>(now-last_send).count();
-      auto interval = beacon_interval;
-      if (since >= interval*.90) {
-        _send();
-      } else {
-        interval -= since;
-      }
-      dout(20) << "sender thread waiting interval " << interval << "s" << dendl;
-      c.wait_for(lock, interval*std::chrono::seconds(1));
-    }
-  });
+  // Spawn threads and start messaging
+  timer.init();
+  _send();
 }
 
-bool Beacon::ms_can_fast_dispatch(const Message *m) const
+
+void Beacon::shutdown()
 {
-  return m->get_type() == MSG_MDS_BEACON;
+  Mutex::Locker l(lock);
+  if (sender) {
+    timer.cancel_event(sender);
+    sender = NULL;
+  }
+  timer.shutdown();
 }
 
-void Beacon::ms_fast_dispatch(Message *m)
-{
-  bool handled = ms_dispatch(m);
-  assert(handled);
-}
 
 bool Beacon::ms_dispatch(Message *m)
 {
   if (m->get_type() == MSG_MDS_BEACON) {
     if (m->get_connection()->get_peer_type() == CEPH_ENTITY_TYPE_MON) {
       handle_mds_beacon(static_cast<MMDSBeacon*>(m));
-    } else {
-      m->put();
     }
     return true;
   }
@@ -121,62 +99,74 @@ bool Beacon::ms_dispatch(Message *m)
  */
 void Beacon::handle_mds_beacon(MMDSBeacon *m)
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
   assert(m != NULL);
 
   version_t seq = m->get_seq();
 
   // update lab
-  auto it = seq_stamp.find(seq);
-  if (it != seq_stamp.end()) {
-    auto now = clock::now();
+  if (seq_stamp.count(seq)) {
+    utime_t now = ceph_clock_now(g_ceph_context);
+    if (seq_stamp[seq] > last_acked_stamp) {
+      last_acked_stamp = seq_stamp[seq];
+      utime_t rtt = now - last_acked_stamp;
 
-    last_acked_stamp = it->second;
-    auto rtt = std::chrono::duration<double>(now - last_acked_stamp).count();
+      dout(10) << "handle_mds_beacon " << ceph_mds_state_name(m->get_state())
+	       << " seq " << m->get_seq() << " rtt " << rtt << dendl;
 
-    dout(5) << "received beacon reply " << ceph_mds_state_name(m->get_state()) << " seq " << m->get_seq() << " rtt " << rtt << dendl;
-
-    if (laggy && rtt < g_conf->mds_beacon_grace) {
-      dout(0) << " MDS is no longer laggy" << dendl;
-      laggy = false;
-      last_laggy = now;
+      if (was_laggy && rtt < g_conf->mds_beacon_grace) {
+	dout(0) << "handle_mds_beacon no longer laggy" << dendl;
+	was_laggy = false;
+	laggy_until = now;
+      }
+    } else {
+      // Mark myself laggy if system clock goes backwards. Hopping
+      // later beacons will clear it.
+      dout(1) << "handle_mds_beacon system clock goes backwards, "
+	      << "mark myself laggy" << dendl;
+      last_acked_stamp = now - utime_t(g_conf->mds_beacon_grace + 1, 0);
+      was_laggy = true;
     }
 
     // clean up seq_stamp map
-    seq_stamp.erase(seq_stamp.begin(), ++it);
+    while (!seq_stamp.empty() &&
+	   seq_stamp.begin()->first <= seq)
+      seq_stamp.erase(seq_stamp.begin());
 
     // Wake a waiter up if present
-    cvar.notify_all();
+    if (awaiting_seq == seq) {
+      waiting_cond.Signal();
+    }
   } else {
-    dout(1) << "discarding unexpected beacon reply " << ceph_mds_state_name(m->get_state())
-	    << " seq " << m->get_seq() << " dne" << dendl;
+    dout(10) << "handle_mds_beacon " << ceph_mds_state_name(m->get_state())
+	     << " seq " << m->get_seq() << " dne" << dendl;
   }
-  m->put();
 }
 
 
 void Beacon::send()
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
   _send();
 }
 
 
 void Beacon::send_and_wait(const double duration)
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
   _send();
-  auto awaiting_seq = last_seq;
+  awaiting_seq = last_seq;
   dout(20) << __func__ << ": awaiting " << awaiting_seq
            << " for up to " << duration << "s" << dendl;
 
-  auto start = clock::now();
-  while (!seq_stamp.empty() && seq_stamp.begin()->first <= awaiting_seq) {
-    auto now = clock::now();
-    auto s = duration*.95-std::chrono::duration<double>(now-start).count();
-    if (s < 0) break;
-    cvar.wait_for(lock, s*std::chrono::seconds(1));
+  utime_t timeout;
+  timeout.set_from_double(ceph_clock_now(cct) + duration);
+  while ((!seq_stamp.empty() && seq_stamp.begin()->first <= awaiting_seq)
+         && ceph_clock_now(cct) < timeout) {
+    waiting_cond.WaitUntil(lock, timeout);
   }
+
+  awaiting_seq = -1;
 }
 
 
@@ -185,20 +175,25 @@ void Beacon::send_and_wait(const double duration)
  */
 void Beacon::_send()
 {
-  auto now = clock::now();
-  auto since = std::chrono::duration<double>(now-last_acked_stamp).count();
+  if (sender) {
+    timer.cancel_event(sender);
+  }
+  sender = new C_MDS_BeaconSender(this);
+  timer.add_event_after(g_conf->mds_beacon_interval, sender);
 
   if (!cct->get_heartbeat_map()->is_healthy()) {
     /* If anything isn't progressing, let avoid sending a beacon so that
      * the MDS will consider us laggy */
-    dout(0) << "Skipping beacon heartbeat to monitors (last acked " << since << "s ago); MDS internal heartbeat is not healthy!" << dendl;
+    dout(1) << __func__ << " skipping beacon, heartbeat map not healthy" << dendl;
     return;
   }
 
   ++last_seq;
-  dout(5) << "Sending beacon " << ceph_mds_state_name(want_state) << " seq " << last_seq << dendl;
+  dout(10) << __func__ << " " << ceph_mds_state_name(want_state)
+	   << " seq " << last_seq
+	   << dendl;
 
-  seq_stamp[last_seq] = now;
+  seq_stamp[last_seq] = ceph_clock_now(g_ceph_context);
 
   assert(want_state != MDSMap::STATE_NULL);
   
@@ -220,11 +215,9 @@ void Beacon::_send()
   if (want_state == MDSMap::STATE_BOOT) {
     map<string, string> sys_info;
     collect_sys_info(&sys_info, cct);
-    sys_info["addr"] = stringify(monc->get_myaddr());
     beacon->set_sys_info(sys_info);
   }
   monc->send_mon_message(beacon);
-  last_send = now;
 }
 
 /**
@@ -232,7 +225,7 @@ void Beacon::_send()
  */
 void Beacon::notify_mdsmap(MDSMap const *mdsmap)
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
   assert(mdsmap != NULL);
 
   _notify_mdsmap(mdsmap);
@@ -245,7 +238,7 @@ void Beacon::_notify_mdsmap(MDSMap const *mdsmap)
 
   if (mdsmap->get_epoch() != epoch) {
     epoch = mdsmap->get_epoch();
-    compat = MDSMap::get_compat_set_default();
+    compat = get_mdsmap_compat_set_default();
     compat.merge(mdsmap->compat);
   }
 }
@@ -253,20 +246,21 @@ void Beacon::_notify_mdsmap(MDSMap const *mdsmap)
 
 bool Beacon::is_laggy()
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
 
-  auto now = clock::now();
-  auto since = std::chrono::duration<double>(now-last_acked_stamp).count();
+  if (last_acked_stamp == utime_t())
+    return false;
+
+  utime_t now = ceph_clock_now(g_ceph_context);
+  utime_t since = now - last_acked_stamp;
   if (since > g_conf->mds_beacon_grace) {
-    if (!laggy) {
-      dout(1) << "is_laggy " << since << " > " << g_conf->mds_beacon_grace
-	      << " since last acked beacon" << dendl;
-    }
-    laggy = true;
-    auto last_reconnect = std::chrono::duration<double>(now-last_mon_reconnect).count();
-    if (since > (g_conf->mds_beacon_grace*2) && last_reconnect > g_conf->mds_beacon_interval) {
+    dout(5) << "is_laggy " << since << " > " << g_conf->mds_beacon_grace
+	    << " since last acked beacon" << dendl;
+    was_laggy = true;
+    if (since > (g_conf->mds_beacon_grace*2) &&
+	now > last_mon_reconnect + g_conf->mds_beacon_interval) {
       // maybe it's not us?
-      dout(1) << "initiating monitor reconnect; maybe we're not the slow one"
+      dout(5) << "initiating monitor reconnect; maybe we're not the slow one"
               << dendl;
       last_mon_reconnect = now;
       monc->reopen_session();
@@ -276,9 +270,16 @@ bool Beacon::is_laggy()
   return false;
 }
 
-void Beacon::set_want_state(const MDSMap* mdsmap, MDSMap::DaemonState const newstate)
+utime_t Beacon::get_laggy_until() const
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
+
+  return laggy_until;
+}
+
+void Beacon::set_want_state(MDSMap const *mdsmap, MDSMap::DaemonState const newstate)
+{
+  Mutex::Locker l(lock);
 
   // Update mdsmap epoch atomically with updating want_state, so that when
   // we send a beacon with the new want state it has the latest epoch, and
@@ -288,7 +289,7 @@ void Beacon::set_want_state(const MDSMap* mdsmap, MDSMap::DaemonState const news
   _notify_mdsmap(mdsmap);
 
   if (want_state != newstate) {
-    dout(5) << __func__ << ": "
+    dout(10) << __func__ << ": "
       << ceph_mds_state_name(want_state) << " -> "
       << ceph_mds_state_name(newstate) << dendl;
     want_state = newstate;
@@ -303,7 +304,7 @@ void Beacon::set_want_state(const MDSMap* mdsmap, MDSMap::DaemonState const news
  */
 void Beacon::notify_health(MDSRank const *mds)
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
   if (!mds) {
     // No MDS rank held
     return;
@@ -340,8 +341,7 @@ void Beacon::notify_health(MDSRank const *mds)
   // CLIENT_CAPS messages.
   {
     std::list<client_t> late_clients;
-    mds->locker->get_late_revoking_clients(&late_clients,
-                                           mds->mdsmap->get_session_timeout());
+    mds->locker->get_late_revoking_clients(&late_clients);
     std::list<MDSHealthMetric> late_cap_metrics;
 
     for (std::list<client_t>::iterator i = late_clients.begin(); i != late_clients.end(); ++i) {
@@ -385,34 +385,30 @@ void Beacon::notify_health(MDSRank const *mds)
     set<Session*> sessions;
     mds->sessionmap.get_client_session_set(sessions);
 
-    auto mds_recall_state_timeout = g_conf->mds_recall_state_timeout;
-    auto last_recall = mds->mdcache->last_recall_state;
-    auto last_recall_span = std::chrono::duration<double>(clock::now()-last_recall).count();
-    bool recall_state_timedout = last_recall_span > mds_recall_state_timeout;
+    utime_t cutoff = ceph_clock_now(g_ceph_context);
+    cutoff -= g_conf->mds_recall_state_timeout;
+    utime_t last_recall = mds->mdcache->last_recall_state;
 
     std::list<MDSHealthMetric> late_recall_metrics;
     std::list<MDSHealthMetric> large_completed_requests_metrics;
-    for (auto& session : sessions) {
-      if (session->recalled_at != Session::time::min()) {
-        auto last_recall_sent = session->last_recall_sent;
-        auto recalled_at = session->recalled_at;
-        auto recalled_at_span = std::chrono::duration<double>(clock::now()-recalled_at).count();
-
+    for (set<Session*>::iterator i = sessions.begin(); i != sessions.end(); ++i) {
+      Session *session = *i;
+      if (!session->recalled_at.is_zero()) {
         dout(20) << "Session servicing RECALL " << session->info.inst
-          << ": " << recalled_at_span << "s ago " << session->recall_release_count
+          << ": " << session->recalled_at << " " << session->recall_release_count
           << "/" << session->recall_count << dendl;
-	if (recall_state_timedout || last_recall_sent < last_recall) {
+	if (last_recall < cutoff || session->last_recall_sent < last_recall) {
 	  dout(20) << "  no longer recall" << dendl;
 	  session->clear_recalled_at();
-	} else if (recalled_at_span > mds_recall_state_timeout) {
-          dout(20) << "  exceeded timeout " << recalled_at_span << " vs. " << mds_recall_state_timeout << dendl;
+	} else if (session->recalled_at < cutoff) {
+          dout(20) << "  exceeded timeout " << session->recalled_at << " vs. " << cutoff << dendl;
           std::ostringstream oss;
 	  oss << "Client " << session->get_human_name() << " failing to respond to cache pressure";
           MDSHealthMetric m(MDS_HEALTH_CLIENT_RECALL, HEALTH_WARN, oss.str());
           m.metadata["client_id"] = stringify(session->info.inst.name.num());
           late_recall_metrics.push_back(m);
         } else {
-          dout(20) << "  within timeout " << recalled_at_span << " vs. " << mds_recall_state_timeout << dendl;
+          dout(20) << "  within timeout " << session->recalled_at << " vs. " << cutoff << dendl;
         }
       }
       if ((session->get_num_trim_requests_warnings() > 0 &&
@@ -452,62 +448,17 @@ void Beacon::notify_health(MDSRank const *mds)
     }
   }
 
-  // Detect MDS_HEALTH_SLOW_REQUEST condition
-  {
-    int slow = mds->get_mds_slow_req_count();
-    if (slow) {
-      dout(20) << slow << " slow request found" << dendl;
-      std::ostringstream oss;
-      oss << slow << " slow requests are blocked > " << g_conf->mds_op_complaint_time << " sec";
-
-      MDSHealthMetric m(MDS_HEALTH_SLOW_REQUEST, HEALTH_WARN, oss.str());
-      health.metrics.push_back(m);
-    }
-  }
-
-  {
-    auto complaint_time = g_conf->osd_op_complaint_time;
-    auto now = clock::now();
-    auto cutoff = now - ceph::make_timespan(complaint_time);
-
-    std::string count;
-    ceph::coarse_mono_time oldest;
-    if (MDSIOContextBase::check_ios_in_flight(cutoff, count, oldest)) {
-      dout(20) << count << " slow metadata IOs found" << dendl;
-
-      auto oldest_secs = std::chrono::duration<double>(now - oldest).count();
-      std::ostringstream oss;
-      oss << count << " slow metadata IOs are blocked > " << complaint_time
-	  << " secs, oldest blocked for " << (int64_t)oldest_secs << " secs";
-
-      MDSHealthMetric m(MDS_HEALTH_SLOW_METADATA_IO, HEALTH_WARN, oss.str());
-      health.metrics.push_back(m);
-    }
-  }
-
   // Report a health warning if we are readonly
   if (mds->mdcache->is_readonly()) {
     MDSHealthMetric m(MDS_HEALTH_READ_ONLY, HEALTH_WARN,
                       "MDS in read-only mode");
     health.metrics.push_back(m);
   }
-
-  // Report if we have significantly exceeded our cache size limit
-  if (mds->mdcache->cache_overfull()) {
-    std::ostringstream oss;
-    oss << "MDS cache is too large (" << bytes2str(mds->mdcache->cache_size())
-        << "/" << bytes2str(mds->mdcache->cache_limit_memory()) << "); "
-        << mds->mdcache->num_inodes_with_caps << " inodes in use by clients, "
-        << mds->mdcache->get_num_strays() << " stray files";
-
-    MDSHealthMetric m(MDS_HEALTH_CACHE_OVERSIZED, HEALTH_WARN, oss.str());
-    health.metrics.push_back(m);
-  }
 }
 
 MDSMap::DaemonState Beacon::get_want_state() const
 {
-  std::unique_lock<std::mutex> lock(mutex);
+  Mutex::Locker l(lock);
   return want_state;
 }
 

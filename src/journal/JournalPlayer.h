@@ -65,10 +65,10 @@ private:
     C_Fetch(JournalPlayer *p, uint64_t o) : player(p), object_num(o) {
       player->m_async_op_tracker.start_op();
     }
-    ~C_Fetch() override {
+    virtual ~C_Fetch() {
       player->m_async_op_tracker.finish_op();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       player->handle_fetched(object_num, r);
     }
   };
@@ -80,11 +80,11 @@ private:
       : player(player), object_num(object_num) {
       player->m_async_op_tracker.start_op();
     }
-    ~C_Watch() override {
+    virtual ~C_Watch() {
       player->m_async_op_tracker.finish_op();
     }
 
-    void finish(int r) override {
+    virtual void finish(int r) override {
       player->handle_watch(object_num, r);
     }
   };

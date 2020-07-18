@@ -18,8 +18,7 @@
 #endif
 #include <boost/icl/interval_map.hpp>
 #include <boost/algorithm/string/join.hpp>
-#include "common/SubProcess.h"
-#include "common/fork_function.h"
+#include <common/SubProcess.h>
 
 void CrushTester::set_device_weight(int dev, float f)
 {
@@ -360,16 +359,47 @@ void CrushTester::write_integer_indexed_scalar_data_string(vector<string> &dst, 
   dst.push_back( data_buffer.str() );
 }
 
-int CrushTester::test_with_fork(int timeout)
+int CrushTester::test_with_crushtool(const char *crushtool_cmd,
+				     int max_id, int timeout,
+				     int ruleset)
 {
-  ostringstream sink;
-  int r = fork_function(timeout, sink, [&]() {
-      return test();
-    });
-  if (r == -ETIMEDOUT) {
-    err << "timed out during smoke test (" << timeout << " seconds)";
+  SubProcessTimed crushtool(crushtool_cmd, SubProcess::PIPE, SubProcess::CLOSE, SubProcess::PIPE, timeout);
+  string opt_max_id = boost::lexical_cast<string>(max_id);
+  crushtool.add_cmd_args(
+    "-i", "-",
+    "--test", "--check", opt_max_id.c_str(),
+    "--min-x", "1",
+    "--max-x", "50",
+    NULL);
+  if (ruleset >= 0) {
+    crushtool.add_cmd_args(
+      "--ruleset",
+      stringify(ruleset).c_str(),
+      NULL);
   }
-  return r;
+  int ret = crushtool.spawn();
+  if (ret != 0) {
+    err << "failed run crushtool: " << crushtool.err();
+    return ret;
+  }
+
+  bufferlist bl;
+  ::encode(crush, bl, CEPH_FEATURES_SUPPORTED_DEFAULT);
+  bl.write_fd(crushtool.get_stdin());
+  crushtool.close_stdin();
+  bl.clear();
+  ret = bl.read_fd(crushtool.get_stderr(), 100 * 1024);
+  if (ret < 0) {
+    err << "failed read from crushtool: " << cpp_strerror(-ret);
+    return ret;
+  }
+  bl.write_stream(err);
+  if (crushtool.join() != 0) {
+    err << crushtool.err();
+    return -EINVAL;
+  }
+
+  return 0;
 }
 
 namespace {
@@ -386,8 +416,8 @@ namespace {
     int max_id;
   public:
     CrushWalker(const CrushWrapper *crush, unsigned max_id)
-      : Parent(crush, CrushTreeDumper::name_map_t()), max_id(max_id) {}
-    void dump_item(const CrushTreeDumper::Item &qi, DumbFormatter *) override {
+      : Parent(crush), max_id(max_id) {}
+    void dump_item(const CrushTreeDumper::Item &qi, DumbFormatter *) {
       int type = -1;
       if (qi.is_bucket()) {
 	if (!crush->get_item_name(qi.id)) {
@@ -416,7 +446,7 @@ bool CrushTester::check_name_maps(unsigned max_id) const
     // and see if the maps is also able to handle straying OSDs, whose id >= 0.
     // "ceph osd tree" will try to print them, even they are not listed in the
     // crush map.
-    crush_walker.dump_item(CrushTreeDumper::Item(0, 0, 0, 0), NULL);
+    crush_walker.dump_item(CrushTreeDumper::Item(0, 0, 0), NULL);
   } catch (const BadCrushMap& e) {
     err << e.what() << ": item#" << e.item << std::endl;
     return false;
@@ -611,11 +641,7 @@ int CrushTester::test()
           if (use_crush) {
             if (output_mappings)
 	      err << "CRUSH"; // prepend CRUSH to placement output
-            uint32_t real_x = x;
-            if (pool_id != -1) {
-              real_x = crush_hash32_2(CRUSH_HASH_RJENKINS1, x, (uint32_t)pool_id);
-            }
-            crush.do_rule(r, real_x, out, nr, weight, 0);
+            crush.do_rule(r, x, out, nr, weight);
           } else {
             if (output_mappings)
 	      err << "RNG"; // prepend RNG to placement output to denote simulation
@@ -722,81 +748,4 @@ int CrushTester::test()
   }
 
   return 0;
-}
-
-int CrushTester::compare(CrushWrapper& crush2)
-{
-  if (min_rule < 0 || max_rule < 0) {
-    min_rule = 0;
-    max_rule = crush.get_max_rules() - 1;
-  }
-  if (min_x < 0 || max_x < 0) {
-    min_x = 0;
-    max_x = 1023;
-  }
-
-  // initial osd weights
-  vector<__u32> weight;
-
-  /*
-   * note device weight is set by crushtool
-   * (likely due to a given a command line option)
-   */
-  for (int o = 0; o < crush.get_max_devices(); o++) {
-    if (device_weight.count(o)) {
-      weight.push_back(device_weight[o]);
-    } else if (crush.check_item_present(o)) {
-      weight.push_back(0x10000);
-    } else {
-      weight.push_back(0);
-    }
-  }
-
-  // make adjustments
-  adjust_weights(weight);
-
-  map<int,int> bad_by_rule;
-
-  int ret = 0;
-  for (int r = min_rule; r < crush.get_max_rules() && r <= max_rule; r++) {
-    if (!crush.rule_exists(r)) {
-      if (output_statistics)
-        err << "rule " << r << " dne" << std::endl;
-      continue;
-    }
-    if (ruleset >= 0 &&
-	crush.get_rule_mask_ruleset(r) != ruleset) {
-      continue;
-    }
-    int minr = min_rep, maxr = max_rep;
-    if (min_rep < 0 || max_rep < 0) {
-      minr = crush.get_rule_mask_min_size(r);
-      maxr = crush.get_rule_mask_max_size(r);
-    }
-    int bad = 0;
-    for (int nr = minr; nr <= maxr; nr++) {
-      for (int x = min_x; x <= max_x; ++x) {
-	vector<int> out;
-	crush.do_rule(r, x, out, nr, weight, 0);
-	vector<int> out2;
-	crush2.do_rule(r, x, out2, nr, weight, 0);
-	if (out != out2) {
-	  ++bad;
-	}
-      }
-    }
-    if (bad) {
-      ret = -1;
-    }
-    int max = (maxr - minr + 1) * (max_x - min_x + 1);
-    double ratio = (double)bad / (double)max;
-    cout << "rule " << r << " had " << bad << "/" << max
-	 << " mismatched mappings (" << ratio << ")" << std::endl;
-  }
-  if (ret) {
-    cerr << "warning: maps are NOT equivalent" << std::endl;
-  } else {
-    cout << "maps appear equivalent" << std::endl;
-  }
-  return ret;
 }

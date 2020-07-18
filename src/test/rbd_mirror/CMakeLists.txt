@@ -4,57 +4,38 @@ set(rbd_mirror_test_srcs
   test_ImageReplayer.cc
   test_ImageDeleter.cc
   test_ImageSync.cc
-  test_InstanceWatcher.cc
-  test_Instances.cc
-  test_LeaderWatcher.cc
   test_fixture.cc
   )
-add_library(rbd_mirror_test STATIC ${rbd_mirror_test_srcs})
-set_target_properties(rbd_mirror_test PROPERTIES COMPILE_FLAGS
+add_library(rbd_mirror STATIC ${rbd_mirror_test_srcs})
+set_target_properties(rbd_mirror PROPERTIES COMPILE_FLAGS
   ${UNITTEST_CXX_FLAGS})
 
-add_executable(unittest_rbd_mirror
+add_executable(unittest_rbd_mirror EXCLUDE_FROM_ALL
   test_main.cc
   test_mock_fixture.cc
-  test_mock_ImageReplayer.cc
   test_mock_ImageSync.cc
   test_mock_ImageSyncThrottler.cc
-  test_mock_InstanceReplayer.cc
-  test_mock_InstanceWatcher.cc
-  test_mock_LeaderWatcher.cc
-  test_mock_PoolWatcher.cc
   image_replayer/test_mock_BootstrapRequest.cc
   image_replayer/test_mock_CreateImageRequest.cc
   image_replayer/test_mock_EventPreprocessor.cc
-  image_replayer/test_mock_GetMirrorImageIdRequest.cc
-  image_replayer/test_mock_PrepareLocalImageRequest.cc
-  image_replayer/test_mock_PrepareRemoteImageRequest.cc
   image_sync/test_mock_ImageCopyRequest.cc
-  image_sync/test_mock_MetadataCopyRequest.cc
   image_sync/test_mock_ObjectCopyRequest.cc
   image_sync/test_mock_SnapshotCopyRequest.cc
-  image_sync/test_mock_SnapshotCreateRequest.cc
   image_sync/test_mock_SyncPointCreateRequest.cc
   image_sync/test_mock_SyncPointPruneRequest.cc
-  pool_watcher/test_mock_RefreshImagesRequest.cc
+  ${CMAKE_SOURCE_DIR}/src/common/ContextCompletion.cc
   )
 add_ceph_unittest(unittest_rbd_mirror ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_rbd_mirror)
 set_target_properties(unittest_rbd_mirror PROPERTIES COMPILE_FLAGS
   ${UNITTEST_CXX_FLAGS})
-add_dependencies(unittest_rbd_mirror
-  cls_journal
-  cls_lock
-  cls_rbd)
 target_link_libraries(unittest_rbd_mirror
-  rbd_mirror_test
+  rbd_mirror
   rados_test_stub
   rbd_mirror_internal
-  rbd_mirror_types
-  rbd_api
   rbd_internal
-  rbd_test_mock
+  rbd_api
   journal
-  journal_test_mock
+  journal_test
   cls_rbd_client
   cls_lock_client
   cls_journal_client
@@ -67,32 +48,34 @@ target_link_libraries(unittest_rbd_mirror
 
 add_executable(ceph_test_rbd_mirror
   test_main.cc
+  ${CMAKE_SOURCE_DIR}/src/common/ContextCompletion.cc
   )
 set_target_properties(ceph_test_rbd_mirror PROPERTIES COMPILE_FLAGS
   ${UNITTEST_CXX_FLAGS})
 target_link_libraries(ceph_test_rbd_mirror
-  rbd_mirror_test
+  rbd_mirror
+  rados_test_stub
   rbd_mirror_internal
-  rbd_mirror_types
-  rbd_api
   rbd_internal
+  rbd_api
   journal
   cls_rbd_client
+  cls_lock_client
   cls_journal_client
   rbd_types
-  rados_a
+  librados
+  osdc
+  global
   radostest
   ${UNITTEST_LIBS}
   )
 
 add_executable(ceph_test_rbd_mirror_random_write
-  random_write.cc)
+  random_write.cc
+  $<TARGET_OBJECTS:parse_secret_objs>)
 set_target_properties(ceph_test_rbd_mirror_random_write PROPERTIES COMPILE_FLAGS
   ${UNITTEST_CXX_FLAGS})
 target_link_libraries(ceph_test_rbd_mirror_random_write
-  librbd librados global)
+  librbd librados global keyutils
+  )
 
-install(TARGETS
-  ceph_test_rbd_mirror
-  ceph_test_rbd_mirror_random_write
-  DESTINATION ${CMAKE_INSTALL_BINDIR})

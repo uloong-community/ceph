@@ -10,6 +10,9 @@
 #include <include/types.h>
 #include <common/Formatter.h>
 
+using namespace std;
+
+
 class XMLObj;
 
 class XMLObjIter {
@@ -72,10 +75,10 @@ protected:
   }
 public:
   RGWXMLParser();
-  ~RGWXMLParser() override;
+  virtual ~RGWXMLParser();
   bool init();
   bool xml_start(const char *el, const char **attr);
-  bool xml_end(const char *el) override;
+  bool xml_end(const char *el);
   void handle_data(const char *s, int len);
 
   bool parse(const char *buf, int len, int done);
@@ -97,7 +100,7 @@ public:
   class XMLParser : public RGWXMLParser {
   public:
     XMLParser() {}
-    ~XMLParser() override {}
+    virtual ~XMLParser() {}
   } parser;
 
   explicit RGWXMLDecoder(bufferlist& bl) {

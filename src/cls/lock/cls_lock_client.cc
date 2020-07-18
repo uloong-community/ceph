@@ -15,10 +15,16 @@
 #include "include/types.h"
 #include "msg/msg_types.h"
 #include "include/rados/librados.hpp"
-#include "include/utime.h"
- 
+
 using namespace librados;
 
+#include <iostream>
+
+#include <errno.h>
+#include <stdlib.h>
+#include <time.h>
+
+#include "cls/lock/cls_lock_types.h"
 #include "cls/lock/cls_lock_ops.h"
 #include "cls/lock/cls_lock_client.h"
 
@@ -75,15 +81,6 @@ namespace rados {
         ObjectWriteOperation op;
         unlock(&op, name, cookie);
         return ioctx->operate(oid, &op);
-      }
-
-      int aio_unlock(IoCtx *ioctx, const string& oid,
-		     const string& name, const string& cookie,
-		     librados::AioCompletion *completion)
-      {
-        ObjectWriteOperation op;
-        unlock(&op, name, cookie);
-        return ioctx->aio_operate(oid, completion, &op);
       }
 
       void break_lock(ObjectWriteOperation *rados_op,
@@ -208,19 +205,14 @@ namespace rados {
         rados_op->exec("lock", "set_cookie", in);
       }
 
-      void Lock::assert_locked_shared(ObjectOperation *op)
-      {
-        assert_locked(op, name, LOCK_SHARED, cookie, tag);
-      }
-
       void Lock::assert_locked_exclusive(ObjectOperation *op)
       {
         assert_locked(op, name, LOCK_EXCLUSIVE, cookie, tag);
       }
 
-      void Lock::assert_locked_exclusive_ephemeral(ObjectOperation *op)
+      void Lock::assert_locked_shared(ObjectOperation *op)
       {
-        assert_locked(op, name, LOCK_EXCLUSIVE_EPHEMERAL, cookie, tag);
+        assert_locked(op, name, LOCK_SHARED, cookie, tag);
       }
 
       void Lock::lock_shared(ObjectWriteOperation *op)
@@ -244,18 +236,6 @@ namespace rados {
       int Lock::lock_exclusive(IoCtx *ioctx, const string& oid)
       {
         return lock(ioctx, oid, name, LOCK_EXCLUSIVE,
-                    cookie, tag, description, duration, flags);
-      }
-
-      void Lock::lock_exclusive_ephemeral(ObjectWriteOperation *op)
-      {
-        lock(op, name, LOCK_EXCLUSIVE_EPHEMERAL,
-             cookie, tag, description, duration, flags);
-      }
-
-      int Lock::lock_exclusive_ephemeral(IoCtx *ioctx, const string& oid)
-      {
-        return lock(ioctx, oid, name, LOCK_EXCLUSIVE_EPHEMERAL,
                     cookie, tag, description, duration, flags);
       }
 

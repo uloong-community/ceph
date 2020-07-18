@@ -20,14 +20,14 @@ class RGWOp_ZoneGroupMap_Get : public RGWRESTOp {
   bool old_format;
 public:
   RGWOp_ZoneGroupMap_Get(bool _old_format):old_format(_old_format) {}
-  ~RGWOp_ZoneGroupMap_Get() override {}
+  ~RGWOp_ZoneGroupMap_Get() {}
 
-  int verify_permission() override {
+  int verify_permission() {
     return 0; 
   }
-  void execute() override;
-  void send_response() override;
-  const string name() override {
+  void execute();
+  virtual void send_response();
+  virtual const string name() {
     if (old_format) {
       return "get_region_map";
     } else {
@@ -56,26 +56,24 @@ public:
 
 class RGWHandler_Config : public RGWHandler_Auth_S3 {
 protected:
-  RGWOp *op_get() override;
+  RGWOp *op_get();
 
-  int read_permissions(RGWOp*) override {
+  int read_permissions(RGWOp*) {
     return 0;
   }
 public:
-  using RGWHandler_Auth_S3::RGWHandler_Auth_S3;
-  ~RGWHandler_Config() override = default;
+  RGWHandler_Config() : RGWHandler_Auth_S3() {}
+  virtual ~RGWHandler_Config() {}
 };
 
 
 class RGWRESTMgr_Config : public RGWRESTMgr {
 public:
-  RGWRESTMgr_Config() = default;
-  ~RGWRESTMgr_Config() override = default;
+  RGWRESTMgr_Config() {}
+  virtual ~RGWRESTMgr_Config() {}
 
-  RGWHandler_REST* get_handler(struct req_state*,
-                               const rgw::auth::StrategyRegistry& auth_registry,
-                               const std::string&) override {
-    return new RGWHandler_Config(auth_registry);
+  virtual RGWHandler_REST* get_handler(struct req_state *s){
+    return new RGWHandler_Config;
   }
 };
 

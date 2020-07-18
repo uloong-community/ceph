@@ -15,8 +15,6 @@
 #ifndef CEPH_MMDSBEACON_H
 #define CEPH_MMDSBEACON_H
 
-#include <boost/utility/string_view.hpp>
-
 #include "messages/PaxosServiceMessage.h"
 
 #include "include/types.h"
@@ -40,64 +38,8 @@ enum mds_metric_t {
   MDS_HEALTH_CLIENT_OLDEST_TID,
   MDS_HEALTH_CLIENT_OLDEST_TID_MANY,
   MDS_HEALTH_DAMAGE,
-  MDS_HEALTH_READ_ONLY,
-  MDS_HEALTH_SLOW_REQUEST,
-  MDS_HEALTH_CACHE_OVERSIZED,
-  MDS_HEALTH_SLOW_METADATA_IO,
+  MDS_HEALTH_READ_ONLY
 };
-
-static inline const char *mds_metric_name(mds_metric_t m)
-{
-  switch (m) {
-  case MDS_HEALTH_TRIM: return "MDS_TRIM";
-  case MDS_HEALTH_CLIENT_RECALL: return "MDS_CLIENT_RECALL";
-  case MDS_HEALTH_CLIENT_LATE_RELEASE: return "MDS_CLIENT_LATE_RELEASE";
-  case MDS_HEALTH_CLIENT_RECALL_MANY: return "MDS_CLIENT_RECALL_MANY";
-  case MDS_HEALTH_CLIENT_LATE_RELEASE_MANY: return "MDS_CLIENT_LATE_RELEASE_MANY";
-  case MDS_HEALTH_CLIENT_OLDEST_TID: return "MDS_CLIENT_OLDEST_TID";
-  case MDS_HEALTH_CLIENT_OLDEST_TID_MANY: return "MDS_CLIENT_OLDEST_TID_MANY";
-  case MDS_HEALTH_DAMAGE: return "MDS_DAMAGE";
-  case MDS_HEALTH_READ_ONLY: return "MDS_READ_ONLY";
-  case MDS_HEALTH_SLOW_REQUEST: return "MDS_SLOW_REQUEST";
-  case MDS_HEALTH_CACHE_OVERSIZED: return "MDS_CACHE_OVERSIZED";
-  case MDS_HEALTH_SLOW_METADATA_IO: return "MDS_SLOW_METADATA_IO";
-  default:
-    return "???";
-  }
-}
-
-static inline const char *mds_metric_summary(mds_metric_t m)
-{
-  switch (m) {
-  case MDS_HEALTH_TRIM:
-    return "%num% MDSs behind on trimming";
-  case MDS_HEALTH_CLIENT_RECALL:
-    return "%num% clients failing to respond to cache pressure";
-  case MDS_HEALTH_CLIENT_LATE_RELEASE:
-    return "%num% clients failing to respond to capability release";
-  case MDS_HEALTH_CLIENT_RECALL_MANY:
-    return "%num% MDSs have many clients failing to respond to cache pressure";
-  case MDS_HEALTH_CLIENT_LATE_RELEASE_MANY:
-    return "%num% MDSs have many clients failing to respond to capability "
-      "release";
-  case MDS_HEALTH_CLIENT_OLDEST_TID:
-    return "%num% clients failing to advance oldest client/flush tid";
-  case MDS_HEALTH_CLIENT_OLDEST_TID_MANY:
-    return "%num% MDSs have clients failing to advance oldest client/flush tid";
-  case MDS_HEALTH_DAMAGE:
-    return "%num% MDSs report damaged metadata";
-  case MDS_HEALTH_READ_ONLY:
-    return "%num% MDSs are read only";
-  case MDS_HEALTH_SLOW_REQUEST:
-    return "%num% MDSs report slow requests";
-  case MDS_HEALTH_CACHE_OVERSIZED:
-    return "%num% MDSs report oversized cache";
-  case MDS_HEALTH_SLOW_METADATA_IO:
-    return "%num% MDSs report slow metadata IOs";
-  default:
-    return "???";
-  }
-}
 
 /**
  * This structure is designed to allow some flexibility in how we emit health
@@ -144,7 +86,7 @@ struct MDSHealthMetric
   }
 
   MDSHealthMetric() : type(MDS_HEALTH_NULL), sev(HEALTH_OK) {}
-  MDSHealthMetric(mds_metric_t type_, health_status_t sev_, boost::string_view message_)
+  MDSHealthMetric(mds_metric_t type_, health_status_t sev_, std::string const &message_)
     : type(type_), sev(sev_), message(message_) {}
 };
 WRITE_CLASS_ENCODER(MDSHealthMetric)
@@ -181,7 +123,7 @@ WRITE_CLASS_ENCODER(MDSHealth)
 class MMDSBeacon : public PaxosServiceMessage {
 
   static const int HEAD_VERSION = 7;
-  static const int COMPAT_VERSION = 6;
+  static const int COMPAT_VERSION = 2;
 
   uuid_d fsid;
   mds_gid_t global_id;
@@ -208,18 +150,16 @@ class MMDSBeacon : public PaxosServiceMessage {
     : PaxosServiceMessage(MSG_MDS_BEACON, 0, HEAD_VERSION, COMPAT_VERSION),
     global_id(0), state(MDSMap::STATE_NULL), standby_for_rank(MDS_RANK_NONE),
     standby_for_fscid(FS_CLUSTER_ID_NONE), standby_replay(false),
-    mds_features(0) {
-    set_priority(CEPH_MSG_PRIO_HIGH);
-  }
+    mds_features(0)
+  { }
   MMDSBeacon(const uuid_d &f, mds_gid_t g, string& n, epoch_t les, MDSMap::DaemonState st, version_t se, uint64_t feat) :
     PaxosServiceMessage(MSG_MDS_BEACON, les, HEAD_VERSION, COMPAT_VERSION),
     fsid(f), global_id(g), name(n), state(st), seq(se),
     standby_for_rank(MDS_RANK_NONE), standby_for_fscid(FS_CLUSTER_ID_NONE),
     standby_replay(false), mds_features(feat) {
-    set_priority(CEPH_MSG_PRIO_HIGH);
   }
 private:
-  ~MMDSBeacon() override {}
+  ~MMDSBeacon() {}
 
 public:
   uuid_d& get_fsid() { return fsid; }
@@ -228,7 +168,7 @@ public:
   epoch_t get_last_epoch_seen() { return version; }
   MDSMap::DaemonState get_state() { return state; }
   version_t get_seq() { return seq; }
-  const char *get_type_name() const override { return "mdsbeacon"; }
+  const char *get_type_name() const { return "mdsbeacon"; }
   mds_rank_t get_standby_for_rank() { return standby_for_rank; }
   const string& get_standby_for_name() { return standby_for_name; }
   const fs_cluster_id_t& get_standby_for_fscid() { return standby_for_fscid; }
@@ -250,12 +190,12 @@ public:
   const map<string, string>& get_sys_info() const { return sys_info; }
   void set_sys_info(const map<string, string>& i) { sys_info = i; }
 
-  void print(ostream& out) const override {
+  void print(ostream& out) const {
     out << "mdsbeacon(" << global_id << "/" << name << " " << ceph_mds_state_name(state) 
 	<< " seq " << seq << " v" << version << ")";
   }
 
-  void encode_payload(uint64_t features) override {
+  void encode_payload(uint64_t features) {
     paxos_encode();
     ::encode(fsid, payload);
     ::encode(global_id, payload);
@@ -273,7 +213,7 @@ public:
     ::encode(standby_for_fscid, payload);
     ::encode(standby_replay, payload);
   }
-  void decode_payload() override {
+  void decode_payload() {
     bufferlist::iterator p = payload.begin();
     paxos_decode(p);
     ::decode(fsid, p);
@@ -283,13 +223,21 @@ public:
     ::decode(name, p);
     ::decode(standby_for_rank, p);
     ::decode(standby_for_name, p);
-    ::decode(compat, p);
-    ::decode(health, p);
-    if (state == MDSMap::STATE_BOOT) {
+    if (header.version >= 2)
+      ::decode(compat, p);
+    if (header.version >= 3) {
+      ::decode(health, p);
+    }
+    if (state == MDSMap::STATE_BOOT &&
+	header.version >= 4) {
       ::decode(sys_info, p);
     }
-    ::decode(mds_features, p);
-    ::decode(standby_for_fscid, p);
+    if (header.version >= 5) {
+      ::decode(mds_features, p);
+    }
+    if (header.version >= 6) {
+      ::decode(standby_for_fscid, p);
+    }
     if (header.version >= 7) {
       ::decode(standby_replay, p);
     }

@@ -57,24 +57,21 @@ public:
    */
 
   SnapshotRollbackRequest(ImageCtxT &image_ctx, Context *on_finish,
-			  const cls::rbd::SnapshotNamespace &snap_namespace,
-                          const std::string &snap_name,
-			  uint64_t snap_id,
+                          const std::string &snap_name, uint64_t snap_id,
                           uint64_t snap_size, ProgressContext &prog_ctx);
-  ~SnapshotRollbackRequest() override;
+  virtual ~SnapshotRollbackRequest();
 
 protected:
-  void send_op() override;
-  bool should_complete(int r) override {
+  virtual void send_op();
+  virtual bool should_complete(int r) {
     return true;
   }
 
-  journal::Event create_event(uint64_t op_tid) const override {
-    return journal::SnapRollbackEvent(op_tid, m_snap_namespace, m_snap_name);
+  virtual journal::Event create_event(uint64_t op_tid) const {
+    return journal::SnapRollbackEvent(op_tid, m_snap_name);
   }
 
 private:
-  cls::rbd::SnapshotNamespace m_snap_namespace;
   std::string m_snap_name;
   uint64_t m_snap_id;
   uint64_t m_snap_size;

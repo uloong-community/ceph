@@ -1,4 +1,1 @@
-tasks:
-- exec:
-    osd.0:
-      - ceph osd set require_kraken_osds
+#empty placeholder  for now

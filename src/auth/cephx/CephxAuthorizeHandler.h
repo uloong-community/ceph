@@ -15,7 +15,7 @@
 #ifndef CEPH_CEPHXAUTHORIZEHANDLER_H
 #define CEPH_CEPHXAUTHORIZEHANDLER_H
 
-#include "auth/AuthAuthorizeHandler.h"
+#include "../AuthAuthorizeHandler.h"
 
 class CephContext;
 

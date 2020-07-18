@@ -16,8 +16,6 @@
 #ifndef DAMAGE_TABLE_H_
 #define DAMAGE_TABLE_H_
 
-#include <boost/utility/string_view.hpp>
-
 #include "mdstypes.h"
 #include "auth/Crypto.h"
 
@@ -46,7 +44,7 @@ class DamageEntry
   DamageEntry()
   {
     id = get_random(0, 0xffffffff);
-    reported_at = ceph_clock_now();
+    reported_at = ceph_clock_now(g_ceph_context);
   }
 
   virtual damage_entry_type_t get_type() const = 0;
@@ -95,7 +93,7 @@ class DentryIdent
     }
   }
 
-  DentryIdent(boost::string_view dname_, snapid_t snap_id_)
+  DentryIdent(const std::string &dname_, snapid_t snap_id_)
     : dname(dname_), snap_id(snap_id_)
   {}
 };
@@ -163,7 +161,7 @@ public:
    *
    * @return true if fatal
    */
-  bool notify_dirfrag(inodeno_t ino, frag_t frag, boost::string_view path);
+  bool notify_dirfrag(inodeno_t ino, frag_t frag, const std::string &path);
 
   /**
    * Indicate that a particular dentry cannot be loaded.
@@ -172,17 +170,17 @@ public:
    */
   bool notify_dentry(
     inodeno_t ino, frag_t frag,
-    snapid_t snap_id, boost::string_view dname, boost::string_view path);
+    snapid_t snap_id, const std::string &dname, const std::string &path);
 
   /**
    * Indicate that a particular Inode could not be loaded by number
    */
   bool notify_remote_damaged(
-      inodeno_t ino, boost::string_view path);
+      inodeno_t ino, const std::string &path);
 
   bool is_dentry_damaged(
       const CDir *dir_frag,
-      boost::string_view dname,
+      const std::string &dname,
       const snapid_t snap_id) const;
 
   bool is_dirfrag_damaged(

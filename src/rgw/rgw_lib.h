@@ -20,13 +20,14 @@ class OpsLogSocket;
 
 namespace rgw {
 
+  class RGWLibFrontendConfig;
   class RGWLibFrontend;
 
   class RGWLib {
     RGWFrontendConfig* fec;
     RGWLibFrontend* fe;
     OpsLogSocket* olog;
-    rgw::LDAPHelper* ldh{nullptr};
+    rgw::LDAPHelper* ldh;
     RGWREST rest; // XXX needed for RGWProcessEnv
     RGWRados* store;
     boost::intrusive_ptr<CephContext> cct;
@@ -51,17 +52,16 @@ namespace rgw {
 
 /* request interface */
 
-  class RGWLibIO : public rgw::io::BasicClient,
-                   public rgw::io::Accounter
+  class RGWLibIO : public RGWClientIO
   {
     RGWUserInfo user_info;
-    RGWEnv env;
   public:
     RGWLibIO() {
       get_env().set("HTTP_HOST", "");
     }
     RGWLibIO(const RGWUserInfo &_user_info)
       : user_info(_user_info) {}
+
 
     int init_env(CephContext *cct) override {
       env.init(cct);
@@ -81,25 +81,9 @@ namespace rgw {
     int complete_header();
     int send_content_length(uint64_t len);
 
-    RGWEnv& get_env() noexcept override {
-      return env;
-    }
-
-    size_t complete_request() override { /* XXX */
+    int complete_request() { /* XXX */
       return 0;
     };
-
-    void set_account(bool) override {
-      return;
-    }
-
-    uint64_t get_bytes_sent() const override {
-      return 0;
-    }
-
-    uint64_t get_bytes_received() const override {
-      return 0;
-    }
 
   }; /* RGWLibIO */
 
@@ -107,7 +91,7 @@ namespace rgw {
   class RGWRESTMgr_Lib : public RGWRESTMgr {
   public:
     RGWRESTMgr_Lib() {}
-    ~RGWRESTMgr_Lib() override {}
+    virtual ~RGWRESTMgr_Lib() {}
   }; /* RGWRESTMgr_Lib */
 
 /* XXX */
@@ -115,10 +99,10 @@ namespace rgw {
     friend class RGWRESTMgr_Lib;
   public:
 
-    int authorize() override;
+    virtual int authorize();
 
     RGWHandler_Lib() {}
-    ~RGWHandler_Lib() override {}
+    virtual ~RGWHandler_Lib() {}
     static int init_from_header(struct req_state *s);
   }; /* RGWHandler_Lib */
 
@@ -137,7 +121,7 @@ namespace rgw {
 
     RGWUserInfo* get_user() { return user; }
 
-  int postauth_init() override { return 0; }
+  virtual int postauth_init() { return 0; }
 
     /* descendant equivalent of *REST*::init_from_header(...):
      * prepare request for execute()--should mean, fixup URI-alikes
@@ -178,7 +162,7 @@ namespace rgw {
 
     virtual bool only_bucket() = 0;
 
-    int read_permissions(RGWOp *op) override;
+    virtual int read_permissions(RGWOp *op);
 
   }; /* RGWLibRequest */
 

@@ -27,20 +27,20 @@ public:
 
   void shut_down(Context *on_finish);
 
-  void remove_objects(bool force, Context *on_finish);
+  int remove_objects(bool force);
   void committed(uint64_t commit_tid);
 
 private:
   typedef std::function<Context*()> CreateContext;
 
   struct MetadataListener : public JournalMetadataListener {
-    JournalTrimmer *journal_trimmer;
+    JournalTrimmer *journal_trimmmer;
 
-    MetadataListener(JournalTrimmer *journal_trimmer)
-      : journal_trimmer(journal_trimmer) {
+    MetadataListener(JournalTrimmer *journal_trimmmer)
+      : journal_trimmmer(journal_trimmmer) {
     }
-    void handle_update(JournalMetadata *) override {
-      journal_trimmer->handle_metadata_updated();
+    void handle_update(JournalMetadata *) {
+      journal_trimmmer->handle_metadata_updated();
     }
   };
 
@@ -51,15 +51,28 @@ private:
       : journal_trimmer(_journal_trimmer) {
       journal_trimmer->m_async_op_tracker.start_op();
     }
-    ~C_CommitPositionSafe() override {
+    virtual ~C_CommitPositionSafe() {
       journal_trimmer->m_async_op_tracker.finish_op();
     }
 
-    void finish(int r) override {
+    virtual void finish(int r) {
     }
   };
+  struct C_RemoveSet : public Context {
+    JournalTrimmer *journal_trimmer;
+    uint64_t object_set;
+    Mutex lock;
+    uint32_t refs;
+    int return_value;
 
-  struct C_RemoveSet;
+    C_RemoveSet(JournalTrimmer *_journal_trimmer, uint64_t _object_set,
+                uint8_t _splay_width);
+    virtual void complete(int r);
+    virtual void finish(int r) {
+      journal_trimmer->handle_set_removed(r, object_set);
+      journal_trimmer->m_async_op_tracker.finish_op();
+    }
+  };
 
   librados::IoCtx m_ioctx;
   CephContext *m_cct;

@@ -1,9 +1,6 @@
 overrides:
   ceph:
-    crush_tunables: jewel
-    conf:
-      mon:
-        mon osd initial require min compat client: jewel
+    crush_tunables: legacy
 tasks:
 - rados:
     clients: [client.0]

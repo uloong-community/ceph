@@ -13,6 +13,19 @@
 #include <climits>
 
 
+cls_handle_t h_class;
+cls_method_handle_t h_get_idata_from_key;
+cls_method_handle_t h_get_next_idata;
+cls_method_handle_t h_get_prev_idata;
+cls_method_handle_t h_read_many;
+cls_method_handle_t h_check_writable;
+cls_method_handle_t h_assert_size_in_bound;
+cls_method_handle_t h_omap_insert;
+cls_method_handle_t h_create_with_omap;
+cls_method_handle_t h_omap_remove;
+cls_method_handle_t h_maybe_read_for_balance;
+
+
 /**
  * finds the index_data where a key belongs.
  *
@@ -30,9 +43,7 @@ static int get_idata_from_key(cls_method_context_t hctx, const string &key,
   int r = 0;
   std::map<std::string, bufferlist> kvmap;
 
-  bool more;
-
-  r = cls_cxx_map_get_vals(hctx, key_data(key).encoded(), "", 2, &kvmap, &more);
+  r = cls_cxx_map_get_vals(hctx, key_data(key).encoded(), "", 2, &kvmap);
   if (r < 0) {
     CLS_LOG(20, "error reading index for range %s: %d", key.c_str(), r);
     return r;
@@ -101,8 +112,7 @@ static int get_next_idata(cls_method_context_t hctx, const index_data &idata,
     index_data &out_data) {
   int r = 0;
   std::map<std::string, bufferlist> kvs;
-  bool more;
-  r = cls_cxx_map_get_vals(hctx, idata.kdata.encoded(), "", 1, &kvs, &more);
+  r = cls_cxx_map_get_vals(hctx, idata.kdata.encoded(), "", 1, &kvs);
   if (r < 0){
     CLS_LOG(20, "getting kvs failed with error %d", r);
     return r;
@@ -153,8 +163,7 @@ static int get_prev_idata(cls_method_context_t hctx, const index_data &idata,
     index_data &out_data) {
   int r = 0;
   std::map<std::string, bufferlist> kvs;
-  bool more;
-  r = cls_cxx_map_get_vals(hctx, "", "", LONG_MAX, &kvs, &more);
+  r = cls_cxx_map_get_vals(hctx, "", "", LONG_MAX, &kvs);
   if (r < 0){
     CLS_LOG(20, "getting kvs failed with error %d", r);
     return r;
@@ -206,11 +215,10 @@ static int get_prev_idata_op(cls_method_context_t hctx,
 static int read_many(cls_method_context_t hctx, const set<string> &keys,
     map<string, bufferlist> * out) {
   int r = 0;
-  bool more;
   CLS_ERR("reading from a map of size %d, first key encoded is %s",
       (int)keys.size(), key_data(*keys.begin()).encoded().c_str());
   r = cls_cxx_map_get_vals(hctx, key_data(*keys.begin()).encoded().c_str(),
-      "", LONG_MAX, out, &more);
+      "", LONG_MAX, out);
   if (r < 0) {
     CLS_ERR("getting omap vals failed with error %d", r);
   }
@@ -604,8 +612,7 @@ static int maybe_read_for_balance(cls_method_context_t hctx,
   }
 
   //if the assert succeeded, it needs to be balanced
-  bool more;
-  r = cls_cxx_map_get_vals(hctx, "", "", LONG_MAX, &odata.omap, &more);
+  r = cls_cxx_map_get_vals(hctx, "", "", LONG_MAX, &odata.omap);
   if (r < 0){
     CLS_LOG(20, "rebalance read: getting kvs failed with error %d", r);
     return r;
@@ -637,21 +644,9 @@ static int maybe_read_for_balance_op(cls_method_context_t hctx,
 }
 
 
-CLS_INIT(kvs)
+void __cls_init()
 {
   CLS_LOG(20, "Loaded assert condition class!");
-
-  cls_handle_t h_class;
-  cls_method_handle_t h_get_idata_from_key;
-  cls_method_handle_t h_get_next_idata;
-  cls_method_handle_t h_get_prev_idata;
-  cls_method_handle_t h_read_many;
-  cls_method_handle_t h_check_writable;
-  cls_method_handle_t h_assert_size_in_bound;
-  cls_method_handle_t h_omap_insert;
-  cls_method_handle_t h_create_with_omap;
-  cls_method_handle_t h_omap_remove;
-  cls_method_handle_t h_maybe_read_for_balance;
 
   cls_register("kvs", &h_class);
   cls_register_cxx_method(h_class, "get_idata_from_key",

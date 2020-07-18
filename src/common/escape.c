@@ -30,10 +30,10 @@
 #define SGL_QUOTE_XESCAPE		"&apos;"
 #define DBL_QUOTE_XESCAPE		"&quot;"
 
-size_t escape_xml_attr_len(const char *buf)
+int escape_xml_attr_len(const char *buf)
 {
 	const char *b;
-	size_t ret = 0;
+	int ret = 0;
 	for (b = buf; *b; ++b) {
 		unsigned char c = *b;
 		switch (c) {
@@ -76,22 +76,27 @@ void escape_xml_attr(const char *buf, char *out)
 		unsigned char c = *b;
 		switch (c) {
 		case '<':
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, LESS_THAN_XESCAPE, SSTRL(LESS_THAN_XESCAPE));
 			o += SSTRL(LESS_THAN_XESCAPE);
 			break;
 		case '&':
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, AMPERSAND_XESCAPE, SSTRL(AMPERSAND_XESCAPE));
 			o += SSTRL(AMPERSAND_XESCAPE);
 			break;
 		case '>':
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, GREATER_THAN_XESCAPE, SSTRL(GREATER_THAN_XESCAPE));
 			o += SSTRL(GREATER_THAN_XESCAPE);
 			break;
 		case '\'':
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, SGL_QUOTE_XESCAPE, SSTRL(SGL_QUOTE_XESCAPE));
 			o += SSTRL(SGL_QUOTE_XESCAPE);
 			break;
 		case '"':
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, DBL_QUOTE_XESCAPE, SSTRL(DBL_QUOTE_XESCAPE));
 			o += SSTRL(DBL_QUOTE_XESCAPE);
 			break;
@@ -114,13 +119,15 @@ void escape_xml_attr(const char *buf, char *out)
 
 #define DBL_QUOTE_JESCAPE "\\\""
 #define BACKSLASH_JESCAPE "\\\\"
+#define SLASH_JESCAPE "\\/"
 #define TAB_JESCAPE "\\t"
 #define NEWLINE_JESCAPE "\\n"
 
-size_t escape_json_attr_len(const char *buf, size_t src_len)
+int escape_json_attr_len(const char *buf, int src_len)
 {
 	const char *b;
-	size_t i, ret = 0;
+	int ret = 0;
+	int i;
 	for (i = 0, b = buf; i < src_len; ++i, ++b) {
 		unsigned char c = *b;
 		switch (c) {
@@ -129,6 +136,9 @@ size_t escape_json_attr_len(const char *buf, size_t src_len)
 			break;
 		case '\\':
 			ret += SSTRL(BACKSLASH_JESCAPE);
+			break;
+		case '/':
+			ret += SSTRL(SLASH_JESCAPE);
 			break;
 		case '\t':
 			ret += SSTRL(TAB_JESCAPE);
@@ -151,31 +161,36 @@ size_t escape_json_attr_len(const char *buf, size_t src_len)
 	return ret;
 }
 
-void escape_json_attr(const char *buf, size_t src_len, char *out)
+void escape_json_attr(const char *buf, int src_len, char *out)
 {
 	char *o = out;
 	const char *b;
-	size_t i;
+	int i;
 	for (i = 0, b = buf; i < src_len; ++i, ++b) {
 		unsigned char c = *b;
 		switch (c) {
 		case '"':
-			// cppcheck-suppress invalidFunctionArg
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, DBL_QUOTE_JESCAPE, SSTRL(DBL_QUOTE_JESCAPE));
 			o += SSTRL(DBL_QUOTE_JESCAPE);
 			break;
 		case '\\':
-			// cppcheck-suppress invalidFunctionArg
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, BACKSLASH_JESCAPE, SSTRL(BACKSLASH_JESCAPE));
 			o += SSTRL(BACKSLASH_JESCAPE);
 			break;
+		case '/':
+			// cppcheck-suppress sizeofDivisionMemfunc
+			memcpy(o, SLASH_JESCAPE, SSTRL(SLASH_JESCAPE));
+			o += SSTRL(SLASH_JESCAPE);
+			break;
 		case '\t':
-			// cppcheck-suppress invalidFunctionArg
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, TAB_JESCAPE, SSTRL(TAB_JESCAPE));
 			o += SSTRL(TAB_JESCAPE);
 			break;
 		case '\n':
-			// cppcheck-suppress invalidFunctionArg
+			// cppcheck-suppress sizeofDivisionMemfunc
 			memcpy(o, NEWLINE_JESCAPE, SSTRL(NEWLINE_JESCAPE));
 			o += SSTRL(NEWLINE_JESCAPE);
 			break;
