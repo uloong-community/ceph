@@ -1,0 +1,1 @@
+  * [97dfb6] Fix detection of armel for NEON instructions (Closes: #913599)
