@@ -1,0 +1,5 @@
+  * Remove manual calls to ldconfig (LP: #1017978):
+    - d/lib{rados2|rbd1|cephfs1}.post*: Dropped - all these do is call
+      ldconfig which will automatically be done. 
+    - d/rules: Let dh_makeshlibs do its magic with postinst/postrm
+      scripts but ensure that the .so's in ceph package are excluded.
