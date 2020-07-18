@@ -1,0 +1,4 @@
+  * New upstream point release (LP: #1813807).
+  * d/p/lp1813582.patch: Dropped, included in upstream release.
+  * d/p/misc-32-bit-fixes.patch: Misc fixes for 32bit FTBFS.
+  * d/p/s390x-link.patch: Fix linking in s390x.
