@@ -1,0 +1,2 @@
+  * New upstream version (LP: #1582189).
+  * d/copyright,gbp.conf: Exclude debian folder using uscan.
