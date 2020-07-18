@@ -1,0 +1,6 @@
+  * Drop use of in-tree dependencies, re-align with Debian:
+    - d/patches/{intree_leveldb|add-powerpc-support}.patch: Dropped.
+    - d/patches/series: Use patches to support lib{leveldb|s3}-dev usage.
+    - d/control: BD on libsnappy-dev, liblevedb-dev, libs3-dev.
+    - d/rules: Use system provided leveldb and libs3.
+    - d/rules: Enable hardening.
