@@ -1,4 +1,4 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2014, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
@@ -27,7 +27,8 @@ public class WriteBatch extends AbstractWriteBatch {
    * Constructs a WriteBatch instance.
    */
   public WriteBatch() {
-    this(0);
+    super();
+    newWriteBatch(0);
   }
 
   /**
@@ -36,7 +37,8 @@ public class WriteBatch extends AbstractWriteBatch {
    * @param reserved_bytes reserved size for WriteBatch
    */
   public WriteBatch(final int reserved_bytes) {
-    super(newWriteBatch(reserved_bytes));
+    nativeHandle_ = 0;
+    newWriteBatch(reserved_bytes);
   }
 
   /**
@@ -48,7 +50,7 @@ public class WriteBatch extends AbstractWriteBatch {
    * @throws RocksDBException If we cannot iterate over the batch
    */
   public void iterate(final Handler handler) throws RocksDBException {
-    iterate(nativeHandle_, handler.nativeHandle_);
+    iterate(handler.nativeHandle_);
   }
 
   /**
@@ -59,70 +61,40 @@ public class WriteBatch extends AbstractWriteBatch {
    * @param nativeHandle address of native instance.
    */
   WriteBatch(final long nativeHandle) {
-    this(nativeHandle, false);
+    super();
+    disOwnNativeHandle();
+    nativeHandle_ = nativeHandle;
   }
 
-  /**
-   * <p>Private WriteBatch constructor which is used to construct
-   * WriteBatch instances. </p>
-   *
-   * @param nativeHandle address of native instance.
-   * @param owningNativeHandle whether to own this reference from the C++ side or not
-   */
-  WriteBatch(final long nativeHandle, final boolean owningNativeHandle) {
-    super(nativeHandle);
-    if(!owningNativeHandle)
-      disOwnNativeHandle();
-  }
+  @Override final native void disposeInternal(long handle);
+  @Override final native int count0();
+  @Override final native void put(byte[] key, int keyLen, byte[] value, int valueLen);
+  @Override final native void put(byte[] key, int keyLen, byte[] value, int valueLen,
+      long cfHandle);
+  @Override final native void merge(byte[] key, int keyLen, byte[] value, int valueLen);
+  @Override final native void merge(byte[] key, int keyLen, byte[] value, int valueLen,
+      long cfHandle);
+  @Override final native void remove(byte[] key, int keyLen);
+  @Override final native void remove(byte[] key, int keyLen, long cfHandle);
+  @Override final native void putLogData(byte[] blob, int blobLen);
+  @Override final native void clear0();
 
-  @Override protected final native void disposeInternal(final long handle);
-  @Override final native int count0(final long handle);
-  @Override final native void put(final long handle, final byte[] key,
-      final int keyLen, final byte[] value, final int valueLen);
-  @Override final native void put(final long handle, final byte[] key,
-      final int keyLen, final byte[] value, final int valueLen,
-      final long cfHandle);
-  @Override final native void merge(final long handle, final byte[] key,
-      final int keyLen, final byte[] value, final int valueLen);
-  @Override final native void merge(final long handle, final byte[] key,
-      final int keyLen, final byte[] value, final int valueLen,
-      final long cfHandle);
-  @Override final native void remove(final long handle, final byte[] key,
-      final int keyLen);
-  @Override final native void remove(final long handle, final byte[] key,
-      final int keyLen, final long cfHandle);
-  @Override
-  final native void deleteRange(final long handle, final byte[] beginKey, final int beginKeyLen,
-      final byte[] endKey, final int endKeyLen);
-  @Override
-  final native void deleteRange(final long handle, final byte[] beginKey, final int beginKeyLen,
-      final byte[] endKey, final int endKeyLen, final long cfHandle);
-  @Override final native void putLogData(final long handle,
-      final byte[] blob, final int blobLen);
-  @Override final native void clear0(final long handle);
-  @Override final native void setSavePoint0(final long handle);
-  @Override final native void rollbackToSavePoint0(final long handle);
-
-  private native static long newWriteBatch(final int reserved_bytes);
-  private native void iterate(final long handle, final long handlerHandle)
-      throws RocksDBException;
+  private native void newWriteBatch(int reserved_bytes);
+  private native void iterate(long handlerHandle) throws RocksDBException;
 
 
   /**
    * Handler callback for iterating over the contents of a batch.
    */
-  public static abstract class Handler
-      extends AbstractImmutableNativeReference {
-    private final long nativeHandle_;
+  public static abstract class Handler extends RocksObject {
     public Handler() {
-      super(true);
-      this.nativeHandle_ = createNewHandler0();
+      super();
+      createNewHandler0();
     }
 
     public abstract void put(byte[] key, byte[] value);
     public abstract void merge(byte[] key, byte[] value);
     public abstract void delete(byte[] key);
-    public abstract void deleteRange(byte[] beginKey, byte[] endKey);
     public abstract void logData(byte[] blob);
 
     /**
@@ -144,10 +116,11 @@ public class WriteBatch extends AbstractWriteBatch {
      */
     @Override
     protected void disposeInternal() {
+      assert(isInitialized());
       disposeInternal(nativeHandle_);
     }
 
-    private native long createNewHandler0();
-    private native void disposeInternal(final long handle);
+    private native void createNewHandler0();
+    private native void disposeInternal(long handle);
   }
 }

@@ -11,7 +11,7 @@
 class TestJournalRecorder : public RadosTestFixture {
 public:
 
-  void TearDown() override {
+  virtual void TearDown() {
     for (std::list<journal::JournalRecorder*>::iterator it = m_recorders.begin();
          it != m_recorders.end(); ++it) {
       delete *it;

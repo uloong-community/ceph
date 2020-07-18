@@ -7,7 +7,6 @@
 #include "rgw_common.h"
 #include "rgw_rados.h"
 #include "rgw_acl.h"
-#include "rgw_auth_registry.h"
 #include "rgw_user.h"
 #include "rgw_op.h"
 #include "rgw_rest.h"
@@ -17,14 +16,11 @@
 #include "common/WorkQueue.h"
 #include "common/Throttle.h"
 
-#include <atomic>
-
 #if !defined(dout_subsys)
 #define dout_subsys ceph_subsys_rgw
 #define def_dout_subsys
 #endif
 
-#define dout_context g_ceph_context
 
 extern void signal_shutdown();
 
@@ -33,8 +29,6 @@ struct RGWProcessEnv {
   RGWREST *rest;
   OpsLogSocket *olog;
   int port;
-  std::string uri_prefix;
-  std::shared_ptr<rgw::auth::StrategyRegistry> auth_registry;
 };
 
 class RGWFrontendConfig;
@@ -44,14 +38,12 @@ class RGWProcess {
 protected:
   CephContext *cct;
   RGWRados* store;
-  rgw_auth_registry_ptr_t auth_registry;
   OpsLogSocket* olog;
   ThreadPool m_tp;
   Throttle req_throttle;
   RGWREST* rest;
   RGWFrontendConfig* conf;
   int sock_fd;
-  std::string uri_prefix;
 
   struct RGWWQ : public ThreadPool::WorkQueue<RGWRequest> {
     RGWProcess* process;
@@ -59,7 +51,7 @@ protected:
       : ThreadPool::WorkQueue<RGWRequest>("RGWWQ", timeout, suicide_timeout,
 					  tp), process(p) {}
 
-    bool _enqueue(RGWRequest* req) override {
+    bool _enqueue(RGWRequest* req) {
       process->m_req_queue.push_back(req);
       perfcounter->inc(l_rgw_qlen);
       dout(20) << "enqueued request req=" << hex << req << dec << dendl;
@@ -67,15 +59,15 @@ protected:
       return true;
     }
 
-    void _dequeue(RGWRequest* req) override {
-      ceph_abort();
+    void _dequeue(RGWRequest* req) {
+      assert(0);
     }
 
-    bool _empty() override {
+    bool _empty() {
       return process->m_req_queue.empty();
     }
 
-    RGWRequest* _dequeue() override {
+    RGWRequest* _dequeue() {
       if (process->m_req_queue.empty())
 	return NULL;
       RGWRequest *req = process->m_req_queue.front();
@@ -97,31 +89,22 @@ protected:
 
     void _dump_queue();
 
-    void _clear() override {
+    void _clear() {
       assert(process->m_req_queue.empty());
     }
   } req_wq;
 
 public:
-  RGWProcess(CephContext* const cct,
-             RGWProcessEnv* const pe,
-             const int num_threads,
-             RGWFrontendConfig* const conf)
-    : cct(cct),
-      store(pe->store),
-      auth_registry(pe->auth_registry),
-      olog(pe->olog),
+  RGWProcess(CephContext* cct, RGWProcessEnv* pe, int num_threads,
+	    RGWFrontendConfig* _conf)
+    : cct(cct), store(pe->store), olog(pe->olog),
       m_tp(cct, "RGWProcess::m_tp", "tp_rgw_process", num_threads),
       req_throttle(cct, "rgw_ops", num_threads * 2),
-      rest(pe->rest),
-      conf(conf),
-      sock_fd(-1),
-      uri_prefix(pe->uri_prefix),
+      rest(pe->rest), conf(_conf), sock_fd(-1),
       req_wq(this, g_conf->rgw_op_thread_timeout,
-	     g_conf->rgw_op_thread_suicide_timeout, &m_tp) {
-  }
+	     g_conf->rgw_op_thread_suicide_timeout, &m_tp) {}
   
-  virtual ~RGWProcess() = default;
+  virtual ~RGWProcess() {}
 
   virtual void run() = 0;
   virtual void handle_request(RGWRequest *req) = 0;
@@ -130,10 +113,8 @@ public:
     m_tp.pause();
   }
 
-  void unpause_with_new_config(RGWRados* const store,
-                               rgw_auth_registry_ptr_t auth_registry) {
+  void unpause_with_new_config(RGWRados *store) {
     this->store = store;
-    this->auth_registry = std::move(auth_registry);
     m_tp.unpause();
   }
 
@@ -146,21 +127,19 @@ public:
 }; /* RGWProcess */
 
 class RGWFCGXProcess : public RGWProcess {
-  int max_connections;
+	int max_connections;
 public:
 
   /* have a bit more connections than threads so that requests are
    * still accepted even if we're still processing older requests */
-  RGWFCGXProcess(CephContext* const cct,
-                 RGWProcessEnv* const pe,
-                 const int num_threads,
-                 RGWFrontendConfig* const conf)
-    : RGWProcess(cct, pe, num_threads, conf),
-      max_connections(num_threads + (num_threads >> 3)) {
-  }
+  RGWFCGXProcess(CephContext* cct, RGWProcessEnv* pe, int num_threads,
+		 RGWFrontendConfig* _conf)
+    : RGWProcess(cct, pe, num_threads, _conf),
+      max_connections(num_threads + (num_threads >> 3))
+    {}
 
-  void run() override;
-  void handle_request(RGWRequest* req) override;
+  void run();
+  void handle_request(RGWRequest* req);
 };
 
 class RGWProcessControlThread : public Thread {
@@ -168,7 +147,7 @@ class RGWProcessControlThread : public Thread {
 public:
   RGWProcessControlThread(RGWProcess *_pprocess) : pprocess(_pprocess) {}
 
-  void *entry() override {
+  void *entry() {
     pprocess->run();
     return NULL;
   }
@@ -180,34 +159,22 @@ public:
   RGWLoadGenProcess(CephContext* cct, RGWProcessEnv* pe, int num_threads,
 		  RGWFrontendConfig* _conf) :
   RGWProcess(cct, pe, num_threads, _conf) {}
-  void run() override;
+  void run();
   void checkpoint();
-  void handle_request(RGWRequest* req) override;
+  void handle_request(RGWRequest* req);
   void gen_request(const string& method, const string& resource,
-		  int content_length, std::atomic<bool>* fail_flag);
+		  int content_length, atomic_t* fail_flag);
 
   void set_access_key(RGWAccessKey& key) { access_key = key; }
 };
 
 /* process stream request */
-extern int process_request(RGWRados* store,
-                           RGWREST* rest,
-                           RGWRequest* req,
-                           const std::string& frontend_prefix,
-                           const rgw_auth_registry_t& auth_registry,
-                           RGWRestfulIO* client_io,
-                           OpsLogSocket* olog);
-
-extern int rgw_process_authenticated(RGWHandler_REST* handler,
-                                     RGWOp*& op,
-                                     RGWRequest* req,
-                                     req_state* s,
-                                     bool skip_retarget = false);
+int process_request(RGWRados* store, RGWREST* rest, RGWRequest* req,
+		    RGWStreamIO* client_io, OpsLogSocket* olog);
 
 #if defined(def_dout_subsys)
 #undef def_dout_subsys
 #undef dout_subsys
 #endif
-#undef dout_context
 
 #endif /* RGW_PROCESS_H */

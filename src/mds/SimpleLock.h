@@ -16,9 +16,7 @@
 #ifndef CEPH_SIMPLELOCK_H
 #define CEPH_SIMPLELOCK_H
 
-#include <boost/intrusive_ptr.hpp>
-
-#include "MDSCacheObject.h"
+#include "mdstypes.h"
 #include "MDSContext.h"
 
 // -- lock types --
@@ -39,14 +37,13 @@ inline const char *get_lock_type_name(int t) {
   case CEPH_LOCK_INO: return "ino";
   case CEPH_LOCK_IFLOCK: return "iflock";
   case CEPH_LOCK_IPOLICY: return "ipolicy";
-  default: ceph_abort(); return 0;
+  default: assert(0); return 0;
   }
 }
 
 #include "include/memory.h"
-
 struct MutationImpl;
-typedef boost::intrusive_ptr<MutationImpl> MutationRef;
+typedef ceph::shared_ptr<MutationImpl> MutationRef;
 
 extern "C" {
 #include "locks.h"
@@ -144,7 +141,7 @@ public:
 
     case LOCK_SNAP_SYNC: return "snap->sync";
 
-    default: ceph_abort(); return 0;
+    default: assert(0); return 0;
     }
   }
 
@@ -196,17 +193,18 @@ private:
 			excl_client(-1) {}
   };
 
-  mutable std::unique_ptr<unstable_bits_t> _unstable;
+  mutable unstable_bits_t *_unstable;
 
   bool have_more() const { return _unstable ? true : false; }
   unstable_bits_t *more() const {
     if (!_unstable)
-      _unstable.reset(new unstable_bits_t);
-    return _unstable.get();
+      _unstable = new unstable_bits_t;
+    return _unstable;
   }
   void try_clear_more() {
     if (_unstable && _unstable->empty()) {
-      _unstable.reset();
+      delete _unstable;
+      _unstable = NULL;
     }
   }
 
@@ -226,9 +224,12 @@ public:
     parent(o), 
     state(LOCK_SYNC),
     num_rdlock(0),
-    num_client_lease(0)
+    num_client_lease(0),
+    _unstable(NULL)
   {}
-  virtual ~SimpleLock() {}
+  virtual ~SimpleLock() {
+    delete _unstable;
+  }
 
   virtual bool is_scatterlock() const {
     return false;
@@ -257,7 +258,7 @@ public:
     case CEPH_LOCK_IFLOCK:   return 8 +10*SimpleLock::WAIT_BITS;
     case CEPH_LOCK_IPOLICY:  return 8 +11*SimpleLock::WAIT_BITS;
     default:
-      ceph_abort();
+      assert(0);
     }
   }
 
@@ -334,11 +335,6 @@ public:
 
   bool is_stable() const {
     return get_sm()->states[state].next == 0;
-  }
-  bool is_unstable_and_locked() const {
-    if (is_stable())
-      return false;
-    return is_rdlocked() || is_wrlocked() || is_xlocked();
   }
   int get_next_state() {
     return get_sm()->states[state].next;

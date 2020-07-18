@@ -6,14 +6,16 @@
 
 #include "common/Thread.h"
 
+#include <pthread.h>
+
+#include "Entry.h"
 #include "EntryQueue.h"
+#include "SubsystemMap.h"
 
 namespace ceph {
-namespace logging {
+namespace log {
 
 class Graylog;
-class SubsystemMap;
-class Entry;
 
 class Log : private Thread
 {
@@ -51,7 +53,7 @@ class Log : private Thread
 
   bool m_inject_segv;
 
-  void *entry() override;
+  void *entry();
 
   void _flush(EntryQueue *q, EntryQueue *requeue, bool crash);
 
@@ -59,7 +61,7 @@ class Log : private Thread
 
 public:
   explicit Log(SubsystemMap *s);
-  ~Log() override;
+  virtual ~Log();
 
   void set_flush_on_exit();
 

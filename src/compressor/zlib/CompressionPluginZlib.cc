@@ -14,11 +14,32 @@
 
 
 // -----------------------------------------------------------------------------
-#include "acconfig.h"
 #include "ceph_ver.h"
-#include "CompressionPluginZlib.h"
+#include "compressor/CompressionPlugin.h"
+#include "CompressionZlib.h"
+#include "common/debug.h"
 
-#ifndef BUILDING_FOR_EMBEDDED
+#define dout_subsys ceph_subsys_mon
+// -----------------------------------------------------------------------------
+
+class CompressionPluginZlib : public CompressionPlugin {
+public:
+
+  explicit CompressionPluginZlib(CephContext *cct) : CompressionPlugin(cct)
+  {}
+
+  virtual int factory(CompressorRef *cs,
+                      ostream *ss)
+  {
+    if (compressor == 0) {
+      CompressionZlib *interface = new CompressionZlib();
+      compressor = CompressorRef(interface);
+    }
+    *cs = compressor;
+    return 0;
+  }
+};
+
 // -----------------------------------------------------------------------------
 
 const char *__ceph_plugin_version()
@@ -36,5 +57,3 @@ int __ceph_plugin_init(CephContext *cct,
 
   return instance->add(type, name, new CompressionPluginZlib(cct));
 }
-
-#endif // !BUILDING_FOR_EMBEDDED

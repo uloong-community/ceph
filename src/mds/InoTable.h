@@ -41,19 +41,17 @@ class InoTable : public MDSTable {
   void replay_alloc_ids(interval_set<inodeno_t>& inos);
   void replay_release_ids(interval_set<inodeno_t>& inos);
   void replay_reset();
-  bool repair(inodeno_t id);
-  bool is_marked_free(inodeno_t id) const;
   bool intersects_free(
       const interval_set<inodeno_t> &other,
       interval_set<inodeno_t> *intersection);
 
-  void reset_state() override;
-  void encode_state(bufferlist& bl) const override {
+  void reset_state();
+  void encode_state(bufferlist& bl) const {
     ENCODE_START(2, 2, bl);
     ::encode(free, bl);
     ENCODE_FINISH(bl);
   }
-  void decode_state(bufferlist::iterator& bl) override {
+  void decode_state(bufferlist::iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
     ::decode(free, bl);
     projected_free = free;
@@ -110,6 +108,5 @@ class InoTable : public MDSTable {
     }
   }
 };
-WRITE_CLASS_ENCODER(InoTable)
 
 #endif

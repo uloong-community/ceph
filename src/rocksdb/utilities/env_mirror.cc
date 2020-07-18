@@ -18,7 +18,7 @@ class SequentialFileMirror : public SequentialFile {
  public:
   unique_ptr<SequentialFile> a_, b_;
   std::string fname;
-  explicit SequentialFileMirror(std::string f) : fname(f) {}
+  SequentialFileMirror(std::string f) : fname(f) {}
 
   Status Read(size_t n, Slice* result, char* scratch) {
     Slice aslice;
@@ -62,7 +62,7 @@ class RandomAccessFileMirror : public RandomAccessFile {
  public:
   unique_ptr<RandomAccessFile> a_, b_;
   std::string fname;
-  explicit RandomAccessFileMirror(std::string f) : fname(f) {}
+  RandomAccessFileMirror(std::string f) : fname(f) {}
 
   Status Read(uint64_t offset, size_t n, Slice* result, char* scratch) const {
     Status as = a_->Read(offset, n, result, scratch);
@@ -101,7 +101,7 @@ class WritableFileMirror : public WritableFile {
  public:
   unique_ptr<WritableFile> a_, b_;
   std::string fname;
-  explicit WritableFileMirror(std::string f) : fname(f) {}
+  WritableFileMirror(std::string f) : fname(f) {}
 
   Status Append(const Slice& data) override {
     Status as = a_->Append(data);
@@ -147,7 +147,8 @@ class WritableFileMirror : public WritableFile {
   }
   bool IsSyncThreadSafe() const override {
     bool as = a_->IsSyncThreadSafe();
-    assert(as == b_->IsSyncThreadSafe());
+    bool bs = b_->IsSyncThreadSafe();
+    assert(as == bs);
     return as;
   }
   void SetIOPriority(Env::IOPriority pri) override {
@@ -160,7 +161,8 @@ class WritableFileMirror : public WritableFile {
   }
   uint64_t GetFileSize() override {
     uint64_t as = a_->GetFileSize();
-    assert(as == b_->GetFileSize());
+    uint64_t bs = b_->GetFileSize();
+    assert(as == bs);
     return as;
   }
   void GetPreallocationStatus(size_t* block_size,

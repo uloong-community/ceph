@@ -11,7 +11,7 @@ Synopsis
 
 | **ceph-authtool** *keyringfile*
   [ -l | --list ]
-  [ -p | --print-key ]
+  [ -p | --print ]
   [ -C | --create-keyring ]
   [ -g | --gen-key ]
   [ --gen-print-key ]
@@ -45,7 +45,7 @@ Options
 
    will list all keys and capabilities present in the keyring
 
-.. option:: -p, --print-key
+.. option:: -p, --print
 
    will print an encoded key for the specified entityname. This is
    suitable for the ``mount -o secret=`` argument

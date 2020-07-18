@@ -1,10 +1,7 @@
 overrides:
   ceph:
     log-whitelist:
-    - but it is still running
-    - overall HEALTH_
-    - \(PG_
-    - \(MON_DOWN\)
+    - wrongly marked me down
 tasks:
 - workunit:
     clients:

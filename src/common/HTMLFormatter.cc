@@ -14,15 +14,22 @@
 
 #define LARGE_SIZE 1024
 
-#include "HTMLFormatter.h"
-#include "Formatter.h"
+#include "include/int_types.h"
 
+#include "assert.h"
+#include "Formatter.h"
+#include "HTMLFormatter.h"
+#include "common/escape.h"
+
+#include <iostream>
 #include <sstream>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <vector>
 #include <string>
-#include <string.h>     // for strdup
+#include <set>
+#include <boost/format.hpp>
 
 // -----------------------
 namespace ceph {

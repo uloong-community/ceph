@@ -16,87 +16,66 @@
 #ifndef CEPH_MOSDPGUPDATELOGMISSING_H
 #define CEPH_MOSDPGUPDATELOGMISSING_H
 
-#include "MOSDFastDispatchOp.h"
+#include "msg/Message.h"
 
-class MOSDPGUpdateLogMissing : public MOSDFastDispatchOp {
+class MOSDPGUpdateLogMissing : public Message {
 
-  static const int HEAD_VERSION = 2;
+  static const int HEAD_VERSION = 1;
   static const int COMPAT_VERSION = 1;
 
 
 public:
-  epoch_t map_epoch, min_epoch;
+  epoch_t map_epoch;
   spg_t pgid;
   shard_id_t from;
   ceph_tid_t rep_tid;
-  mempool::osd_pglog::list<pg_log_entry_t> entries;
+  list<pg_log_entry_t> entries;
 
   epoch_t get_epoch() const { return map_epoch; }
   spg_t get_pgid() const { return pgid; }
   epoch_t get_query_epoch() const { return map_epoch; }
   ceph_tid_t get_tid() const { return rep_tid; }
 
-  epoch_t get_map_epoch() const override {
-    return map_epoch;
-  }
-  epoch_t get_min_epoch() const override {
-    return min_epoch;
-  }
-  spg_t get_spg() const override {
-    return pgid;
-  }
-
-  MOSDPGUpdateLogMissing()
-    : MOSDFastDispatchOp(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION,
-			 COMPAT_VERSION) { }
+  MOSDPGUpdateLogMissing() :
+    Message(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION, COMPAT_VERSION) { }
   MOSDPGUpdateLogMissing(
-    const mempool::osd_pglog::list<pg_log_entry_t> &entries,
+    const list<pg_log_entry_t> &entries,
     spg_t pgid,
     shard_id_t from,
     epoch_t epoch,
-    epoch_t min_epoch,
     ceph_tid_t rep_tid)
-    : MOSDFastDispatchOp(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION,
-			 COMPAT_VERSION),
+    : Message(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION, COMPAT_VERSION),
       map_epoch(epoch),
-      min_epoch(min_epoch),
       pgid(pgid),
       from(from),
       rep_tid(rep_tid),
       entries(entries) {}
 
 private:
-  ~MOSDPGUpdateLogMissing() override {}
+  ~MOSDPGUpdateLogMissing() {}
 
 public:
-  const char *get_type_name() const override { return "PGUpdateLogMissing"; }
-  void print(ostream& out) const override {
+  const char *get_type_name() const { return "PGUpdateLogMissing"; }
+  void print(ostream& out) const {
     out << "pg_update_log_missing(" << pgid << " epoch " << map_epoch
-	<< "/" << min_epoch
 	<< " rep_tid " << rep_tid
 	<< " entries " << entries << ")";
   }
 
-  void encode_payload(uint64_t features) override {
+  void encode_payload(uint64_t features) {
     ::encode(map_epoch, payload);
     ::encode(pgid, payload);
     ::encode(from, payload);
     ::encode(rep_tid, payload);
     ::encode(entries, payload);
-    ::encode(min_epoch, payload);
   }
-  void decode_payload() override {
+  void decode_payload() {
     bufferlist::iterator p = payload.begin();
     ::decode(map_epoch, p);
     ::decode(pgid, p);
     ::decode(from, p);
     ::decode(rep_tid, p);
     ::decode(entries, p);
-    if (header.version >= 2) {
-      ::decode(min_epoch, p);
-    } else {
-      min_epoch = map_epoch;
-    }
   }
 };
 

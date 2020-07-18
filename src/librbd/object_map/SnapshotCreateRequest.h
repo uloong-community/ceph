@@ -50,10 +50,10 @@ public:
       m_object_map(*object_map), m_ret_val(0) {
   }
 
-  void send() override;
+  virtual void send();
 
 protected:
-  bool should_complete(int r) override;
+  virtual bool should_complete(int r);
 
 private:
   State m_state;

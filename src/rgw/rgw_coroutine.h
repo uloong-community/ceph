@@ -20,9 +20,7 @@
 #include "common/admin_socket.h"
 
 #include "rgw_common.h"
-#include <boost/asio/coroutine.hpp>
-
-#include <atomic>
+#include "rgw_boost_asio_coroutine.h"
 
 #define RGW_ASYNC_OPS_MGR_WINDOW 100
 
@@ -41,18 +39,28 @@ class RGWCompletionManager : public RefCountedObject {
 
   SafeTimer timer;
 
-  std::atomic<bool> going_down = { false };
+  atomic_t going_down;
 
   map<void *, void *> waiters;
 
-  class WaitContext;
+  class WaitContext : public Context {
+    RGWCompletionManager *manager;
+    void *opaque;
+  public:
+    WaitContext(RGWCompletionManager *_cm, void *_opaque) : manager(_cm), opaque(_opaque) {}
+    void finish(int r) {
+      manager->_wakeup(opaque);
+    }
+  };
+
+  friend class WaitContext;
 
 protected:
   void _wakeup(void *opaque);
   void _complete(RGWAioCompletionNotifier *cn, void *user_info);
 public:
   RGWCompletionManager(CephContext *_cct);
-  ~RGWCompletionManager() override;
+  ~RGWCompletionManager();
 
   void complete(RGWAioCompletionNotifier *cn, void *user_info);
   int get_next(void **user_info);
@@ -80,7 +88,7 @@ class RGWAioCompletionNotifier : public RefCountedObject {
 
 public:
   RGWAioCompletionNotifier(RGWCompletionManager *_mgr, void *_user_data);
-  ~RGWAioCompletionNotifier() override {
+  ~RGWAioCompletionNotifier() {
     c->release();
     lock.Lock();
     bool need_unregister = registered;
@@ -237,7 +245,7 @@ protected:
 
 public:
   RGWCoroutine(CephContext *_cct) : status(_cct), _yield_ret(false), cct(_cct), stack(NULL), retcode(0), state(RGWCoroutine_Run) {}
-  ~RGWCoroutine() override;
+  virtual ~RGWCoroutine();
 
   virtual int operate() = 0;
 
@@ -373,7 +381,7 @@ protected:
   bool collect_next(RGWCoroutine *op, int *ret, RGWCoroutinesStack **collected_stack); /* returns true if found a stack to collect */
 public:
   RGWCoroutinesStack(CephContext *_cct, RGWCoroutinesManager *_ops_mgr, RGWCoroutine *start = NULL);
-  ~RGWCoroutinesStack() override;
+  ~RGWCoroutinesStack();
 
   int operate(RGWCoroutinesEnv *env);
 
@@ -494,23 +502,23 @@ class RGWCoroutinesManagerRegistry : public RefCountedObject, public AdminSocket
 
 public:
   RGWCoroutinesManagerRegistry(CephContext *_cct) : cct(_cct), lock("RGWCoroutinesRegistry::lock") {}
-  ~RGWCoroutinesManagerRegistry() override;
+  ~RGWCoroutinesManagerRegistry();
 
   void add(RGWCoroutinesManager *mgr);
   void remove(RGWCoroutinesManager *mgr);
 
   int hook_to_admin_command(const string& command);
   bool call(std::string command, cmdmap_t& cmdmap, std::string format,
-	    bufferlist& out) override;
+	    bufferlist& out);
     
   void dump(Formatter *f) const;
 };
 
 class RGWCoroutinesManager {
   CephContext *cct;
-  std::atomic<bool> going_down = { false };
+  atomic_t going_down;
 
-  std::atomic<int64_t> run_context_count = { 0 };
+  atomic64_t run_context_count;
   map<uint64_t, set<RGWCoroutinesStack *> > run_contexts;
 
   RWLock lock;
@@ -544,8 +552,7 @@ public:
   int run(list<RGWCoroutinesStack *>& ops);
   int run(RGWCoroutine *op);
   void stop() {
-    bool expected = false;
-    if (going_down.compare_exchange_strong(expected, true)) {
+    if (going_down.inc() == 1) {
       completion_mgr->go_down();
     }
   }
@@ -565,7 +572,7 @@ public:
 class RGWSimpleCoroutine : public RGWCoroutine {
   bool called_cleanup;
 
-  int operate() override;
+  int operate();
 
   int state_init();
   int state_send_request();
@@ -576,7 +583,7 @@ class RGWSimpleCoroutine : public RGWCoroutine {
 
 public:
   RGWSimpleCoroutine(CephContext *_cct) : RGWCoroutine(_cct), called_cleanup(false) {}
-  ~RGWSimpleCoroutine() override;
+  ~RGWSimpleCoroutine();
 
   virtual int init() { return 0; }
   virtual int send_request() = 0;

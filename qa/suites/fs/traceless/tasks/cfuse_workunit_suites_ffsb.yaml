@@ -1,1 +1,11 @@
-../../../../cephfs/tasks/cfuse_workunit_suites_ffsb.yaml
+tasks:
+- install:
+- ceph:
+    conf:
+      osd:
+        filestore flush min: 0
+- ceph-fuse:
+- workunit:
+    clients:
+      all:
+        - suites/ffsb.sh

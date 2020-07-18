@@ -27,7 +27,7 @@ observed.::
         $ ceph osd erasure-code-profile set LRCprofile \
              plugin=lrc \
              k=4 m=2 l=3 \
-             crush-failure-domain=host
+             ruleset-failure-domain=host
         $ ceph osd pool create lrcpool 12 12 erasure LRCprofile
 
 
@@ -40,8 +40,8 @@ OSD is in the same rack as the lost chunk.::
         $ ceph osd erasure-code-profile set LRCprofile \
              plugin=lrc \
              k=4 m=2 l=3 \
-             crush-locality=rack \
-             crush-failure-domain=host
+             ruleset-locality=rack \
+             ruleset-failure-domain=host
         $ ceph osd pool create lrcpool 12 12 erasure LRCprofile
 
 
@@ -55,10 +55,9 @@ To create a new lrc erasure code profile::
              k={data-chunks} \
              m={coding-chunks} \
              l={locality} \
-             [crush-root={root}] \
-             [crush-locality={bucket-type}] \
-             [crush-failure-domain={bucket-type}] \
-             [crush-device-class={device-class}] \
+             [ruleset-root={root}] \
+             [ruleset-locality={bucket-type}] \
+             [ruleset-failure-domain={bucket-type}] \
              [directory={directory}] \
              [--force]
 
@@ -95,7 +94,7 @@ Where:
 :Required: Yes.
 :Example: 3
 
-``crush-root={root}``
+``ruleset-root={root}``
 
 :Description: The name of the crush bucket used for the first step of
               the ruleset. For intance **step take default**.
@@ -104,7 +103,7 @@ Where:
 :Required: No.
 :Default: default
 
-``crush-locality={bucket-type}``
+``ruleset-locality={bucket-type}``
 
 :Description: The type of the crush bucket in which each set of chunks
               defined by **l** will be stored. For instance, if it is
@@ -116,7 +115,7 @@ Where:
 :Type: String
 :Required: No.
 
-``crush-failure-domain={bucket-type}``
+``ruleset-failure-domain={bucket-type}``
 
 :Description: Ensure that no two chunks are in a bucket with the same
               failure domain. For instance, if the failure domain is
@@ -127,16 +126,6 @@ Where:
 :Type: String
 :Required: No.
 :Default: host
-
-``crush-device-class={device-class}``
-
-:Description: Restrict placement to devices of a specific class (e.g.,
-              ``ssd`` or ``hdd``), using the crush device class names
-              in the CRUSH map.
-
-:Type: String
-:Required: No.
-:Default:
 
 ``directory={directory}``
 
@@ -231,7 +220,7 @@ OSD is in the same rack as the lost chunk.::
                        [ "cDDD____", "" ],
                        [ "____cDDD", "" ],
                      ]' \
-             crush-steps='[
+             ruleset-steps='[
                              [ "choose", "rack", 2 ],
                              [ "chooseleaf", "host", 4 ],
                             ]'
@@ -362,7 +351,7 @@ racks.
 
 For instance::
 
-   crush-steps='[ [ "choose", "rack", 2 ], [ "chooseleaf", "host", 4 ] ]'
+   ruleset-steps='[ [ "choose", "rack", 2 ], [ "chooseleaf", "host", 4 ] ]'
 
 will create a ruleset that will select two crush buckets of type
 *rack* and for each of them choose four OSDs, each of them located in

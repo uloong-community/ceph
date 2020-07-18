@@ -36,13 +36,6 @@ Ceph clusters.
    configuration file of the same name (e.g. /etc/ceph/remote.conf).  See the
    `ceph-conf`_ documentation for how to configure multiple clusters.
 
-.. note:: Images in a given pool will be mirrored to a pool with the same name
-   on the remote cluster. Images using a separate data-pool will use a data-pool
-   with the same name on the remote cluster. E.g., if an image being mirrored is
-   in the ``rbd`` pool on the local cluster and using a data-pool called
-   ``rbd-ec``, pools called ``rbd`` and ``rbd-ec`` must exist on the remote
-   cluster and will be used for mirroring the image.
-
 Enable Mirroring
 ----------------
 
@@ -189,7 +182,7 @@ image on the alternate cluster.
    failover of an image. An external mechanism is required to coordinate the
    full failover process (e.g. closing the image before demotion).
 
-To demote a specific image to non-primary with ``rbd``, specify the
+To demote an image to non-primary with ``rbd``, specify the
 ``mirror image demote`` command along with the pool and image name::
 
         rbd mirror image demote {pool-name}/{image-name}
@@ -198,32 +191,14 @@ For example::
 
         rbd --cluster local mirror image demote image-pool/image-1
 
-To demote all primary images within a pool to non-primary with ``rbd``, specify
-the ``mirror pool demote`` command along with the pool name::
+To promote an image to primary with ``rbd``, specify the ``mirror image promote``
+command along with the pool and image name::
 
-        rbd mirror pool demote {pool-name}
-
-For example::
-
-        rbd --cluster local mirror pool demote image-pool
-
-To promote a specific image to primary with ``rbd``, specify the
-``mirror image promote`` command along with the pool and image name::
-
-        rbd mirror image promote [--force] {pool-name}/{image-name}
+        rbd mirror image promote {pool-name}/{image-name}
 
 For example::
 
         rbd --cluster remote mirror image promote image-pool/image-1
-
-To promote all non-primary images within a pool to primary with ``rbd``, specify
-the ``mirror pool promote`` command along with the pool name::
-
-        rbd mirror pool promote [--force] {pool-name}
-
-For example::
-
-        rbd --cluster local mirror pool promote image-pool
 
 .. tip:: Since the primary / non-primary status is per-image, it is possible to
    have two clusters split the IO load and stage failover / failback.
@@ -276,7 +251,7 @@ To request the mirror pool summary status with ``rbd``, specify the
 
 For example::
 
-        rbd mirror pool status image-pool
+        rbd mirror image status image-pool
 
 .. note:: Adding ``--verbose`` option to the ``mirror pool status`` command will
    additionally output status details for every mirroring image in the pool.
@@ -295,24 +270,13 @@ distribution package.
 
 .. important:: Each ``rbd-mirror`` daemon requires the ability to connect
    to both clusters simultaneously.
-.. warning:: Pre-Luminous releases: only run a single ``rbd-mirror`` daemon per
-   Ceph cluster.
-
-Each ``rbd-mirror`` daemon should use a unique Ceph user ID. To
-`create a Ceph user`_, with ``ceph`` specify the ``auth get-or-create``
-command, user name, monitor caps, and OSD caps::
-
-  ceph auth get-or-create client.rbd-mirror.{unique id} mon 'profile rbd' osd 'profile rbd'
-
-The ``rbd-mirror`` daemon can be managed by ``systemd`` by specifying the user
-ID as the daemon instance::
-
-  systemctl enable ceph-rbd-mirror@rbd-mirror.{unique id}
+.. warning:: Only run a single ``rbd-mirror`` daemon per Ceph cluster. A
+   future Ceph release will add support for horizontal scale-out of the
+   ``rbd-mirror`` daemon.
 
 .. _rbd: ../../man/8/rbd
 .. _ceph-conf: ../../rados/configuration/ceph-conf/#running-multiple-clusters
 .. _explicitly enabled: #enable-image-mirroring
 .. _force resync command: #force-image-resync
 .. _demote the image: #image-promotion-and-demotion
-.. _create a Ceph user: ../../rados/operations/user-management#add-a-user
 

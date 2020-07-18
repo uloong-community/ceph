@@ -6,5 +6,5 @@ rados -p rbd load-gen \
     --max-object-size 1048576 \
     --max-ops 128 \
     --max-backlog 128 \
-    --read-percent 50 \
+    --percent 50 \
     --run-length 1800

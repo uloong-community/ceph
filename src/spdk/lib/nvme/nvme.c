@@ -31,28 +31,78 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/nvmf_spec.h"
 #include "nvme_internal.h"
 
-#define SPDK_NVME_DRIVER_NAME "spdk_nvme_driver"
+/** \file
+ *
+ */
 
-struct nvme_driver	*g_spdk_nvme_driver;
+struct nvme_driver g_nvme_driver = {
+	.lock = NVME_MUTEX_INITIALIZER,
+	.max_io_queues = DEFAULT_MAX_IO_QUEUES,
+	.init_ctrlrs = TAILQ_HEAD_INITIALIZER(g_nvme_driver.init_ctrlrs),
+	.attached_ctrlrs = TAILQ_HEAD_INITIALIZER(g_nvme_driver.attached_ctrlrs),
+};
 
-int32_t			spdk_nvme_retry_count;
+int32_t		spdk_nvme_retry_count;
+__thread int	nvme_thread_ioq_index = -1;
+
+
+/**
+ * \page nvme_initialization NVMe Initialization
+
+\msc
+
+	app [label="Application"], nvme [label="NVMe Driver"];
+	app=>nvme [label="nvme_probe()"];
+	app<<nvme [label="probe_cb(pci_dev)"];
+	nvme=>nvme [label="nvme_attach(devhandle)"];
+	nvme=>nvme [label="nvme_ctrlr_start(nvme_controller ptr)"];
+	nvme=>nvme [label="identify controller"];
+	nvme=>nvme [label="create queue pairs"];
+	nvme=>nvme [label="identify namespace(s)"];
+	app<<nvme [label="attach_cb(pci_dev, nvme_controller)"];
+	app=>app [label="create block devices based on controller's namespaces"];
+
+\endmsc
+
+ */
+
+static struct spdk_nvme_ctrlr *
+nvme_attach(void *devhandle)
+{
+	struct spdk_nvme_ctrlr	*ctrlr;
+	int			status;
+	uint64_t		phys_addr = 0;
+
+	ctrlr = nvme_malloc("nvme_ctrlr", sizeof(struct spdk_nvme_ctrlr),
+			    64, &phys_addr);
+	if (ctrlr == NULL) {
+		nvme_printf(NULL, "could not allocate ctrlr\n");
+		return NULL;
+	}
+
+	status = nvme_ctrlr_construct(ctrlr, devhandle);
+	if (status != 0) {
+		nvme_free(ctrlr);
+		return NULL;
+	}
+
+	return ctrlr;
+}
 
 int
 spdk_nvme_detach(struct spdk_nvme_ctrlr *ctrlr)
 {
-	nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
+	struct nvme_driver	*driver = &g_nvme_driver;
 
-	nvme_ctrlr_proc_put_ref(ctrlr);
+	nvme_mutex_lock(&driver->lock);
 
-	if (nvme_ctrlr_get_ref_count(ctrlr) == 0) {
-		TAILQ_REMOVE(&g_spdk_nvme_driver->attached_ctrlrs, ctrlr, tailq);
-		nvme_ctrlr_destruct(ctrlr);
-	}
+	nvme_ctrlr_destruct(ctrlr);
+	TAILQ_REMOVE(&g_nvme_driver.attached_ctrlrs, ctrlr, tailq);
+	nvme_free(ctrlr);
 
-	nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
+	nvme_mutex_unlock(&driver->lock);
 	return 0;
 }
 
@@ -70,19 +120,23 @@ nvme_completion_poll_cb(void *arg, const struct spdk_nvme_cpl *cpl)
 	status->done = true;
 }
 
+size_t
+spdk_nvme_request_size(void)
+{
+	return sizeof(struct nvme_request);
+}
+
 struct nvme_request *
-nvme_allocate_request(struct spdk_nvme_qpair *qpair,
-		      const struct nvme_payload *payload, uint32_t payload_size,
+nvme_allocate_request(const struct nvme_payload *payload, uint32_t payload_size,
 		      spdk_nvme_cmd_cb cb_fn, void *cb_arg)
 {
-	struct nvme_request *req;
+	struct nvme_request *req = NULL;
 
-	req = STAILQ_FIRST(&qpair->free_req);
+	nvme_alloc_request(&req);
+
 	if (req == NULL) {
 		return req;
 	}
-
-	STAILQ_REMOVE_HEAD(&qpair->free_req, stailq);
 
 	/*
 	 * Only memset up to (but not including) the children
@@ -95,514 +149,198 @@ nvme_allocate_request(struct spdk_nvme_qpair *qpair,
 	memset(req, 0, offsetof(struct nvme_request, children));
 	req->cb_fn = cb_fn;
 	req->cb_arg = cb_arg;
+	req->timeout = true;
+	req->parent = NULL;
 	req->payload = *payload;
 	req->payload_size = payload_size;
-	req->qpair = qpair;
-	req->pid = getpid();
 
 	return req;
 }
 
 struct nvme_request *
-nvme_allocate_request_contig(struct spdk_nvme_qpair *qpair,
-			     void *buffer, uint32_t payload_size,
-			     spdk_nvme_cmd_cb cb_fn, void *cb_arg)
+nvme_allocate_request_contig(void *buffer, uint32_t payload_size, spdk_nvme_cmd_cb cb_fn,
+			     void *cb_arg)
 {
 	struct nvme_payload payload;
 
 	payload.type = NVME_PAYLOAD_TYPE_CONTIG;
 	payload.u.contig = buffer;
-	payload.md = NULL;
 
-	return nvme_allocate_request(qpair, &payload, payload_size, cb_fn, cb_arg);
+	return nvme_allocate_request(&payload, payload_size, cb_fn, cb_arg);
 }
 
 struct nvme_request *
-nvme_allocate_request_null(struct spdk_nvme_qpair *qpair, spdk_nvme_cmd_cb cb_fn, void *cb_arg)
+nvme_allocate_request_null(spdk_nvme_cmd_cb cb_fn, void *cb_arg)
 {
-	return nvme_allocate_request_contig(qpair, NULL, 0, cb_fn, cb_arg);
-}
-
-static void
-nvme_user_copy_cmd_complete(void *arg, const struct spdk_nvme_cpl *cpl)
-{
-	struct nvme_request *req = arg;
-	enum spdk_nvme_data_transfer xfer;
-
-	if (req->user_buffer && req->payload_size) {
-		/* Copy back to the user buffer and free the contig buffer */
-		assert(req->payload.type == NVME_PAYLOAD_TYPE_CONTIG);
-		xfer = spdk_nvme_opc_get_data_transfer(req->cmd.opc);
-		if (xfer == SPDK_NVME_DATA_CONTROLLER_TO_HOST ||
-		    xfer == SPDK_NVME_DATA_BIDIRECTIONAL) {
-			assert(req->pid == getpid());
-			memcpy(req->user_buffer, req->payload.u.contig, req->payload_size);
-		}
-
-		spdk_free(req->payload.u.contig);
-	}
-
-	/* Call the user's original callback now that the buffer has been copied */
-	req->user_cb_fn(req->user_cb_arg, cpl);
-}
-
-/**
- * Allocate a request as well as a physically contiguous buffer to copy to/from the user's buffer.
- *
- * This is intended for use in non-fast-path functions (admin commands, reservations, etc.)
- * where the overhead of a copy is not a problem.
- */
-struct nvme_request *
-nvme_allocate_request_user_copy(struct spdk_nvme_qpair *qpair,
-				void *buffer, uint32_t payload_size, spdk_nvme_cmd_cb cb_fn,
-				void *cb_arg, bool host_to_controller)
-{
-	struct nvme_request *req;
-	void *contig_buffer = NULL;
-	uint64_t phys_addr;
-
-	if (buffer && payload_size) {
-		contig_buffer = spdk_zmalloc(payload_size, 4096, &phys_addr);
-		if (!contig_buffer) {
-			return NULL;
-		}
-
-		if (host_to_controller) {
-			memcpy(contig_buffer, buffer, payload_size);
-		}
-	}
-
-	req = nvme_allocate_request_contig(qpair, contig_buffer, payload_size, nvme_user_copy_cmd_complete,
-					   NULL);
-	if (!req) {
-		spdk_free(contig_buffer);
-		return NULL;
-	}
-
-	req->user_cb_fn = cb_fn;
-	req->user_cb_arg = cb_arg;
-	req->user_buffer = buffer;
-	req->cb_arg = req;
-
-	return req;
+	return nvme_allocate_request_contig(NULL, 0, cb_fn, cb_arg);
 }
 
 void
 nvme_free_request(struct nvme_request *req)
 {
-	assert(req != NULL);
-	assert(req->num_children == 0);
-	assert(req->qpair != NULL);
+	nvme_assert(req != NULL, ("nvme_free_request(NULL)\n"));
+	nvme_dealloc_request(req);
+}
 
-	STAILQ_INSERT_HEAD(&req->qpair->free_req, req, stailq);
+static int
+nvme_allocate_ioq_index(void)
+{
+	struct nvme_driver	*driver = &g_nvme_driver;
+	uint32_t		i;
+
+	nvme_mutex_lock(&driver->lock);
+	if (driver->ioq_index_pool == NULL) {
+		driver->ioq_index_pool =
+			calloc(driver->max_io_queues, sizeof(*driver->ioq_index_pool));
+		if (driver->ioq_index_pool) {
+			for (i = 0; i < driver->max_io_queues; i++) {
+				driver->ioq_index_pool[i] = i;
+			}
+		} else {
+			nvme_mutex_unlock(&driver->lock);
+			return -1;
+		}
+		driver->ioq_index_pool_next = 0;
+	}
+
+	if (driver->ioq_index_pool_next < driver->max_io_queues) {
+		nvme_thread_ioq_index = driver->ioq_index_pool[driver->ioq_index_pool_next];
+		driver->ioq_index_pool[driver->ioq_index_pool_next] = -1;
+		driver->ioq_index_pool_next++;
+	} else {
+		nvme_thread_ioq_index = -1;
+	}
+
+	nvme_mutex_unlock(&driver->lock);
+	return 0;
+}
+
+static void
+nvme_free_ioq_index(void)
+{
+	struct nvme_driver	*driver = &g_nvme_driver;
+
+	nvme_mutex_lock(&driver->lock);
+	if (nvme_thread_ioq_index >= 0) {
+		driver->ioq_index_pool_next--;
+		driver->ioq_index_pool[driver->ioq_index_pool_next] = nvme_thread_ioq_index;
+		nvme_thread_ioq_index = -1;
+	}
+	nvme_mutex_unlock(&driver->lock);
 }
 
 int
-nvme_robust_mutex_init_shared(pthread_mutex_t *mtx)
+spdk_nvme_register_io_thread(void)
 {
 	int rc = 0;
 
-#ifdef __FreeBSD__
-	pthread_mutex_init(mtx, NULL);
-#else
-	pthread_mutexattr_t attr;
-
-	if (pthread_mutexattr_init(&attr)) {
+	if (nvme_thread_ioq_index >= 0) {
+		nvme_printf(NULL, "thread already registered\n");
 		return -1;
 	}
-	if (pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED) ||
-	    pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST) ||
-	    pthread_mutex_init(mtx, &attr)) {
-		rc = -1;
-	}
-	pthread_mutexattr_destroy(&attr);
-#endif
 
-	return rc;
-}
-
-static int
-nvme_driver_init(void)
-{
-	int ret = 0;
-	/* Any socket ID */
-	int socket_id = -1;
-
-	/*
-	 * Only one thread from one process will do this driver init work.
-	 * The primary process will reserve the shared memory and do the
-	 *  initialization.
-	 * The secondary process will lookup the existing reserved memory.
-	 */
-	if (spdk_process_is_primary()) {
-		/* The unique named memzone already reserved. */
-		if (g_spdk_nvme_driver != NULL) {
-			assert(g_spdk_nvme_driver->initialized == true);
-
-			return 0;
-		} else {
-			g_spdk_nvme_driver = spdk_memzone_reserve(SPDK_NVME_DRIVER_NAME,
-					     sizeof(struct nvme_driver), socket_id, 0);
-		}
-
-		if (g_spdk_nvme_driver == NULL) {
-			SPDK_ERRLOG("primary process failed to reserve memory\n");
-
-			return -1;
-		}
-	} else {
-		g_spdk_nvme_driver = spdk_memzone_lookup(SPDK_NVME_DRIVER_NAME);
-
-		/* The unique named memzone already reserved by the primary process. */
-		if (g_spdk_nvme_driver != NULL) {
-			/* Wait the nvme driver to get initialized. */
-			while (g_spdk_nvme_driver->initialized == false) {
-				nvme_delay(1000);
-			}
-		} else {
-			SPDK_ERRLOG("primary process is not started yet\n");
-
-			return -1;
-		}
-
-		return 0;
-	}
-
-	/*
-	 * At this moment, only one thread from the primary process will do
-	 * the g_spdk_nvme_driver initialization
-	 */
-	assert(spdk_process_is_primary());
-
-	ret = nvme_robust_mutex_init_shared(&g_spdk_nvme_driver->lock);
-	if (ret != 0) {
-		SPDK_ERRLOG("failed to initialize mutex\n");
-		spdk_memzone_free(SPDK_NVME_DRIVER_NAME);
-		return ret;
-	}
-
-	nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
-
-	g_spdk_nvme_driver->initialized = false;
-
-	TAILQ_INIT(&g_spdk_nvme_driver->init_ctrlrs);
-	TAILQ_INIT(&g_spdk_nvme_driver->attached_ctrlrs);
-
-	nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
-
-	return ret;
-}
-
-int
-nvme_ctrlr_probe(const struct spdk_nvme_transport_id *trid, void *devhandle,
-		 spdk_nvme_probe_cb probe_cb, void *cb_ctx)
-{
-	struct spdk_nvme_ctrlr *ctrlr;
-	struct spdk_nvme_ctrlr_opts opts;
-
-	spdk_nvme_ctrlr_opts_set_defaults(&opts);
-
-	if (probe_cb(cb_ctx, trid, &opts)) {
-		ctrlr = nvme_transport_ctrlr_construct(trid, &opts, devhandle);
-		if (ctrlr == NULL) {
-			SPDK_ERRLOG("Failed to construct NVMe controller\n");
-			return -1;
-		}
-
-		TAILQ_INSERT_TAIL(&g_spdk_nvme_driver->init_ctrlrs, ctrlr, tailq);
-		return 0;
-	}
-
-	return 1;
-}
-
-static int
-nvme_init_controllers(void *cb_ctx, spdk_nvme_attach_cb attach_cb)
-{
-	int rc = 0;
-	int start_rc;
-	struct spdk_nvme_ctrlr *ctrlr, *ctrlr_tmp;
-
-	nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
-
-	/* Initialize all new controllers in the init_ctrlrs list in parallel. */
-	while (!TAILQ_EMPTY(&g_spdk_nvme_driver->init_ctrlrs)) {
-		TAILQ_FOREACH_SAFE(ctrlr, &g_spdk_nvme_driver->init_ctrlrs, tailq, ctrlr_tmp) {
-			/* Drop the driver lock while calling nvme_ctrlr_process_init()
-			 *  since it needs to acquire the driver lock internally when calling
-			 *  nvme_ctrlr_start().
-			 *
-			 * TODO: Rethink the locking - maybe reset should take the lock so that start() and
-			 *  the functions it calls (in particular nvme_ctrlr_set_num_qpairs())
-			 *  can assume it is held.
-			 */
-			nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
-			start_rc = nvme_ctrlr_process_init(ctrlr);
-			nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
-
-			if (start_rc) {
-				/* Controller failed to initialize. */
-				TAILQ_REMOVE(&g_spdk_nvme_driver->init_ctrlrs, ctrlr, tailq);
-				nvme_ctrlr_destruct(ctrlr);
-				rc = -1;
-				break;
-			}
-
-			if (ctrlr->state == NVME_CTRLR_STATE_READY) {
-				/*
-				 * Controller has been initialized.
-				 *  Move it to the attached_ctrlrs list.
-				 */
-				TAILQ_REMOVE(&g_spdk_nvme_driver->init_ctrlrs, ctrlr, tailq);
-				TAILQ_INSERT_TAIL(&g_spdk_nvme_driver->attached_ctrlrs, ctrlr, tailq);
-
-				/*
-				 * Increase the ref count before calling attach_cb() as the user may
-				 * call nvme_detach() immediately.
-				 */
-				nvme_ctrlr_proc_get_ref(ctrlr);
-
-				/*
-				 * Unlock while calling attach_cb() so the user can call other functions
-				 *  that may take the driver lock, like nvme_detach().
-				 */
-				nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
-				attach_cb(cb_ctx, &ctrlr->trid, ctrlr, &ctrlr->opts);
-				nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
-
-				break;
-			}
-		}
-	}
-
-	g_spdk_nvme_driver->initialized = true;
-
-	nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
-	return rc;
-}
-
-int
-spdk_nvme_probe(const struct spdk_nvme_transport_id *trid, void *cb_ctx,
-		spdk_nvme_probe_cb probe_cb, spdk_nvme_attach_cb attach_cb,
-		spdk_nvme_remove_cb remove_cb)
-{
-	int rc;
-	struct spdk_nvme_ctrlr *ctrlr;
-	struct spdk_nvme_transport_id trid_pcie;
-
-	rc = nvme_driver_init();
-	if (rc != 0) {
+	rc = nvme_allocate_ioq_index();
+	if (rc) {
+		nvme_printf(NULL, "ioq_index_pool alloc failed\n");
 		return rc;
 	}
+	return (nvme_thread_ioq_index >= 0) ? 0 : -1;
+}
 
-	if (trid == NULL) {
-		memset(&trid_pcie, 0, sizeof(trid_pcie));
-		trid_pcie.trtype = SPDK_NVME_TRANSPORT_PCIE;
-		trid = &trid_pcie;
+void
+spdk_nvme_unregister_io_thread(void)
+{
+	nvme_free_ioq_index();
+}
+
+struct nvme_enum_ctx {
+	spdk_nvme_probe_cb probe_cb;
+	void *cb_ctx;
+};
+
+/* This function must only be called while holding g_nvme_driver.lock */
+static int
+nvme_enum_cb(void *ctx, struct spdk_pci_device *pci_dev)
+{
+	struct nvme_enum_ctx *enum_ctx = ctx;
+	struct spdk_nvme_ctrlr *ctrlr;
+
+	/* Verify that this controller is not already attached */
+	TAILQ_FOREACH(ctrlr, &g_nvme_driver.attached_ctrlrs, tailq) {
+		/* NOTE: This assumes that the PCI abstraction layer will use the same device handle
+		 *  across enumerations; we could compare by BDF instead if this is not true.
+		 */
+		if (pci_dev == ctrlr->devhandle) {
+			return 0;
+		}
 	}
 
-	if (!spdk_nvme_transport_available(trid->trtype)) {
-		SPDK_ERRLOG("NVMe trtype %u not available\n", trid->trtype);
-		return -1;
-	}
-
-	nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
-
-	nvme_transport_ctrlr_scan(trid, cb_ctx, probe_cb, remove_cb);
-
-	if (!spdk_process_is_primary()) {
-		TAILQ_FOREACH(ctrlr, &g_spdk_nvme_driver->attached_ctrlrs, tailq) {
-			nvme_ctrlr_proc_get_ref(ctrlr);
-
-			/*
-			 * Unlock while calling attach_cb() so the user can call other functions
-			 *  that may take the driver lock, like nvme_detach().
-			 */
-			nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
-			attach_cb(cb_ctx, &ctrlr->trid, ctrlr, &ctrlr->opts);
-			nvme_robust_mutex_lock(&g_spdk_nvme_driver->lock);
+	if (enum_ctx->probe_cb(enum_ctx->cb_ctx, pci_dev)) {
+		ctrlr = nvme_attach(pci_dev);
+		if (ctrlr == NULL) {
+			nvme_printf(NULL, "nvme_attach() failed\n");
+			return -1;
 		}
 
-		nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
-		return 0;
+		TAILQ_INSERT_TAIL(&g_nvme_driver.init_ctrlrs, ctrlr, tailq);
 	}
 
-	nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
+	return 0;
+}
+
+int
+spdk_nvme_probe(void *cb_ctx, spdk_nvme_probe_cb probe_cb, spdk_nvme_attach_cb attach_cb)
+{
+	int rc, start_rc;
+	struct nvme_enum_ctx enum_ctx;
+	struct spdk_nvme_ctrlr *ctrlr;
+
+	nvme_mutex_lock(&g_nvme_driver.lock);
+
+	enum_ctx.probe_cb = probe_cb;
+	enum_ctx.cb_ctx = cb_ctx;
+
+	rc = nvme_pci_enumerate(nvme_enum_cb, &enum_ctx);
 	/*
 	 * Keep going even if one or more nvme_attach() calls failed,
 	 *  but maintain the value of rc to signal errors when we return.
 	 */
 
-	rc = nvme_init_controllers(cb_ctx, attach_cb);
+	/* TODO: This could be reworked to start all the controllers in parallel. */
+	while (!TAILQ_EMPTY(&g_nvme_driver.init_ctrlrs)) {
+		/* Remove ctrlr from init_ctrlrs and attempt to start it */
+		ctrlr = TAILQ_FIRST(&g_nvme_driver.init_ctrlrs);
+		TAILQ_REMOVE(&g_nvme_driver.init_ctrlrs, ctrlr, tailq);
 
+		/*
+		 * Drop the driver lock while calling nvme_ctrlr_start() since it needs to acquire
+		 *  the driver lock internally.
+		 *
+		 * TODO: Rethink the locking - maybe reset should take the lock so that start() and
+		 *  the functions it calls (in particular nvme_ctrlr_set_num_qpairs())
+		 *  can assume it is held.
+		 */
+		nvme_mutex_unlock(&g_nvme_driver.lock);
+		start_rc = nvme_ctrlr_start(ctrlr);
+		nvme_mutex_lock(&g_nvme_driver.lock);
+
+		if (start_rc == 0) {
+			TAILQ_INSERT_TAIL(&g_nvme_driver.attached_ctrlrs, ctrlr, tailq);
+
+			/*
+			 * Unlock while calling attach_cb() so the user can call other functions
+			 *  that may take the driver lock, like nvme_detach().
+			 */
+			nvme_mutex_unlock(&g_nvme_driver.lock);
+			attach_cb(cb_ctx, ctrlr->devhandle, ctrlr);
+			nvme_mutex_lock(&g_nvme_driver.lock);
+		} else {
+			nvme_ctrlr_destruct(ctrlr);
+			nvme_free(ctrlr);
+			rc = -1;
+		}
+	}
+
+	nvme_mutex_unlock(&g_nvme_driver.lock);
 	return rc;
 }
-
-int
-spdk_nvme_transport_id_parse_trtype(enum spdk_nvme_transport_type *trtype, const char *str)
-{
-	if (trtype == NULL || str == NULL) {
-		return -EINVAL;
-	}
-
-	if (strcasecmp(str, "PCIe") == 0) {
-		*trtype = SPDK_NVME_TRANSPORT_PCIE;
-	} else if (strcasecmp(str, "RDMA") == 0) {
-		*trtype = SPDK_NVME_TRANSPORT_RDMA;
-	} else {
-		return -ENOENT;
-	}
-	return 0;
-}
-
-int
-spdk_nvme_transport_id_parse_adrfam(enum spdk_nvmf_adrfam *adrfam, const char *str)
-{
-	if (adrfam == NULL || str == NULL) {
-		return -EINVAL;
-	}
-
-	if (strcasecmp(str, "IPv4") == 0) {
-		*adrfam = SPDK_NVMF_ADRFAM_IPV4;
-	} else if (strcasecmp(str, "IPv6") == 0) {
-		*adrfam = SPDK_NVMF_ADRFAM_IPV6;
-	} else if (strcasecmp(str, "IB") == 0) {
-		*adrfam = SPDK_NVMF_ADRFAM_IB;
-	} else if (strcasecmp(str, "FC") == 0) {
-		*adrfam = SPDK_NVMF_ADRFAM_FC;
-	} else {
-		return -ENOENT;
-	}
-	return 0;
-}
-
-int
-spdk_nvme_transport_id_parse(struct spdk_nvme_transport_id *trid, const char *str)
-{
-	const char *sep;
-	const char *whitespace = " \t\n";
-	size_t key_len, val_len;
-	char key[32];
-	char val[1024];
-
-	if (trid == NULL || str == NULL) {
-		return -EINVAL;
-	}
-
-	while (*str != '\0') {
-		str += strspn(str, whitespace);
-
-		sep = strchr(str, ':');
-		if (!sep) {
-			SPDK_ERRLOG("Key without : separator\n");
-			return -EINVAL;
-		}
-
-		key_len = sep - str;
-		if (key_len >= sizeof(key)) {
-			SPDK_ERRLOG("Transport key length %zu greater than maximum allowed %zu\n",
-				    key_len, sizeof(key) - 1);
-			return -EINVAL;
-		}
-
-		memcpy(key, str, key_len);
-		key[key_len] = '\0';
-
-		str += key_len + 1; /* Skip key: */
-		val_len = strcspn(str, whitespace);
-		if (val_len == 0) {
-			SPDK_ERRLOG("Key without value\n");
-			return -EINVAL;
-		}
-
-		if (val_len >= sizeof(val)) {
-			SPDK_ERRLOG("Transport value length %zu greater than maximum allowed %zu\n",
-				    val_len, sizeof(val) - 1);
-			return -EINVAL;
-		}
-
-		memcpy(val, str, val_len);
-		val[val_len] = '\0';
-
-		str += val_len;
-
-		if (strcasecmp(key, "trtype") == 0) {
-			if (spdk_nvme_transport_id_parse_trtype(&trid->trtype, val) != 0) {
-				SPDK_ERRLOG("Unknown trtype '%s'\n", val);
-				return -EINVAL;
-			}
-		} else if (strcasecmp(key, "adrfam") == 0) {
-			if (spdk_nvme_transport_id_parse_adrfam(&trid->adrfam, val) != 0) {
-				SPDK_ERRLOG("Unknown adrfam '%s'\n", val);
-				return -EINVAL;
-			}
-		} else if (strcasecmp(key, "traddr") == 0) {
-			if (val_len > SPDK_NVMF_TRADDR_MAX_LEN) {
-				SPDK_ERRLOG("traddr length %zu greater than maximum allowed %u\n",
-					    val_len, SPDK_NVMF_TRADDR_MAX_LEN);
-				return -EINVAL;
-			}
-			memcpy(trid->traddr, val, val_len + 1);
-		} else if (strcasecmp(key, "trsvcid") == 0) {
-			if (val_len > SPDK_NVMF_TRSVCID_MAX_LEN) {
-				SPDK_ERRLOG("trsvcid length %zu greater than maximum allowed %u\n",
-					    val_len, SPDK_NVMF_TRSVCID_MAX_LEN);
-				return -EINVAL;
-			}
-			memcpy(trid->trsvcid, val, val_len + 1);
-		} else if (strcasecmp(key, "subnqn") == 0) {
-			if (val_len > SPDK_NVMF_NQN_MAX_LEN) {
-				SPDK_ERRLOG("subnqn length %zu greater than maximum allowed %u\n",
-					    val_len, SPDK_NVMF_NQN_MAX_LEN);
-				return -EINVAL;
-			}
-			memcpy(trid->subnqn, val, val_len + 1);
-		} else {
-			SPDK_ERRLOG("Unknown transport ID key '%s'\n", key);
-		}
-	}
-
-	return 0;
-}
-
-static int
-cmp_int(int a, int b)
-{
-	return a - b;
-}
-
-int
-spdk_nvme_transport_id_compare(const struct spdk_nvme_transport_id *trid1,
-			       const struct spdk_nvme_transport_id *trid2)
-{
-	int cmp;
-
-	cmp = cmp_int(trid1->trtype, trid2->trtype);
-	if (cmp) {
-		return cmp;
-	}
-
-	cmp = cmp_int(trid1->adrfam, trid2->adrfam);
-	if (cmp) {
-		return cmp;
-	}
-
-	cmp = strcasecmp(trid1->traddr, trid2->traddr);
-	if (cmp) {
-		return cmp;
-	}
-
-	cmp = strcasecmp(trid1->trsvcid, trid2->trsvcid);
-	if (cmp) {
-		return cmp;
-	}
-
-	cmp = strcasecmp(trid1->subnqn, trid2->subnqn);
-	if (cmp) {
-		return cmp;
-	}
-
-	return 0;
-}
-
-SPDK_LOG_REGISTER_TRACE_FLAG("nvme", SPDK_TRACE_NVME)

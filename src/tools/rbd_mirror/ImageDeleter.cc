@@ -11,7 +11,6 @@
  * Foundation.  See file COPYING.
  *
  */
-
 #include <boost/bind.hpp>
 #include <map>
 #include <set>
@@ -35,7 +34,6 @@
 #include "librbd/Utils.h"
 #include "ImageDeleter.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rbd_mirror
 #undef dout_prefix
 #define dout_prefix *_dout << "rbd::mirror::ImageDeleter: " << this << " " \
@@ -62,39 +60,37 @@ public:
   virtual bool call(Formatter *f, stringstream *ss) = 0;
 };
 
-template <typename I>
 class StatusCommand : public ImageDeleterAdminSocketCommand {
 public:
-  explicit StatusCommand(ImageDeleter<I> *image_del) : image_del(image_del) {}
+  explicit StatusCommand(ImageDeleter *image_del) : image_del(image_del) {}
 
-  bool call(Formatter *f, stringstream *ss) override {
+  bool call(Formatter *f, stringstream *ss) {
     image_del->print_status(f, ss);
     return true;
   }
 
 private:
-  ImageDeleter<I> *image_del;
+  ImageDeleter *image_del;
 };
 
 struct DeleteJournalPolicy : public librbd::journal::Policy {
-  bool append_disabled() const override {
+  virtual bool append_disabled() const {
     return true;
   }
-  bool journal_disabled() const override {
+  virtual bool journal_disabled() const {
     return false;
   }
 
-  void allocate_tag_on_lock(Context *on_finish) override {
+  virtual void allocate_tag_on_lock(Context *on_finish) {
     on_finish->complete(0);
   }
 };
 
 } // anonymous namespace
 
-template <typename I>
 class ImageDeleterAdminSocketHook : public AdminSocketHook {
 public:
-  ImageDeleterAdminSocketHook(CephContext *cct, ImageDeleter<I> *image_del) :
+  ImageDeleterAdminSocketHook(CephContext *cct, ImageDeleter *image_del) :
     admin_socket(cct->get_admin_socket()) {
 
     std::string command;
@@ -104,12 +100,12 @@ public:
     r = admin_socket->register_command(command, command, this,
 				       "get status for image deleter");
     if (r == 0) {
-      commands[command] = new StatusCommand<I>(image_del);
+      commands[command] = new StatusCommand(image_del);
     }
 
   }
 
-  ~ImageDeleterAdminSocketHook() override {
+  ~ImageDeleterAdminSocketHook() {
     for (Commands::const_iterator i = commands.begin(); i != commands.end();
 	 ++i) {
       (void)admin_socket->unregister_command(i->first);
@@ -118,7 +114,7 @@ public:
   }
 
   bool call(std::string command, cmdmap_t& cmdmap, std::string format,
-	    bufferlist& out) override {
+	    bufferlist& out) {
     Commands::const_iterator i = commands.find(command);
     assert(i != commands.end());
     Formatter *f = Formatter::create(format);
@@ -135,27 +131,23 @@ private:
   Commands commands;
 };
 
-template <typename I>
-ImageDeleter<I>::ImageDeleter(ContextWQ *work_queue, SafeTimer *timer,
-                              Mutex *timer_lock,
-                              ServiceDaemon<librbd::ImageCtx>* service_daemon)
-  : m_work_queue(work_queue),
-    m_service_daemon(service_daemon),
+ImageDeleter::ImageDeleter(ContextWQ *work_queue, SafeTimer *timer,
+                           Mutex *timer_lock)
+  : m_running(1),
+    m_work_queue(work_queue),
     m_delete_lock("rbd::mirror::ImageDeleter::Delete"),
     m_image_deleter_thread(this),
     m_failed_timer(timer),
     m_failed_timer_lock(timer_lock),
-    m_asok_hook(new ImageDeleterAdminSocketHook<I>(g_ceph_context, this))
+    m_asok_hook(new ImageDeleterAdminSocketHook(g_ceph_context, this))
 {
-  set_failed_timer_interval(g_ceph_context->_conf->rbd_mirror_delete_retry_interval);
   m_image_deleter_thread.create("image_deleter");
 }
 
-template <typename I>
-ImageDeleter<I>::~ImageDeleter() {
+ImageDeleter::~ImageDeleter() {
   dout(20) << "enter" << dendl;
 
-  m_running = false;
+  m_running.set(0);
   {
     Mutex::Locker l (m_delete_lock);
     m_delete_queue_cond.Signal();
@@ -168,16 +160,15 @@ ImageDeleter<I>::~ImageDeleter() {
   dout(20) << "return" << dendl;
 }
 
-template <typename I>
-void ImageDeleter<I>::run() {
+void ImageDeleter::run() {
   dout(20) << "enter" << dendl;
-  while(m_running) {
+  while(m_running.read()) {
     m_delete_lock.Lock();
     while (m_delete_queue.empty()) {
       dout(20) << "waiting for delete requests" << dendl;
       m_delete_queue_cond.Wait(m_delete_lock);
 
-      if (!m_running) {
+      if (!m_running.read()) {
         m_delete_lock.Unlock();
         dout(20) << "return" << dendl;
         return;
@@ -190,7 +181,7 @@ void ImageDeleter<I>::run() {
 
     bool move_to_next = process_image_delete();
     if (!move_to_next) {
-      if (!m_running) {
+      if (!m_running.read()) {
        dout(20) << "return" << dendl;
        return;
       }
@@ -203,36 +194,32 @@ void ImageDeleter<I>::run() {
   }
 }
 
-template <typename I>
-void ImageDeleter<I>::schedule_image_delete(RadosRef local_rados,
-                                            int64_t local_pool_id,
-                                            const std::string& global_image_id,
-                                            bool ignore_orphaned) {
+void ImageDeleter::schedule_image_delete(RadosRef local_rados,
+                                         int64_t local_pool_id,
+                                         const std::string& local_image_id,
+                                         const std::string& local_image_name,
+                                         const std::string& global_image_id) {
   dout(20) << "enter" << dendl;
 
   Mutex::Locker locker(m_delete_lock);
 
   auto del_info = find_delete_info(local_pool_id, global_image_id);
   if (del_info != nullptr) {
-    dout(20) << "image " << global_image_id << " "
+    dout(20) << "image " << local_image_name << " (" << global_image_id << ") "
              << "was already scheduled for deletion" << dendl;
-    if (ignore_orphaned) {
-      (*del_info)->ignore_orphaned = true;
-    }
     return;
   }
 
-  m_delete_queue.push_front(
-    unique_ptr<DeleteInfo>(new DeleteInfo(local_rados, local_pool_id,
-                                          global_image_id, ignore_orphaned)));
+  m_delete_queue.push_front(unique_ptr<DeleteInfo>(
+        new DeleteInfo(local_rados, local_pool_id, local_image_id,
+                       local_image_name, global_image_id)));
   m_delete_queue_cond.Signal();
 }
 
-template <typename I>
-void ImageDeleter<I>::wait_for_scheduled_deletion(int64_t local_pool_id,
-                                                  const std::string &global_image_id,
-                                                  Context *ctx,
-                                                  bool notify_on_failed_retry) {
+void ImageDeleter::wait_for_scheduled_deletion(int64_t local_pool_id,
+                                               const std::string &global_image_id,
+                                               Context *ctx,
+                                               bool notify_on_failed_retry) {
 
   ctx = new FunctionContext([this, ctx](int r) {
       m_work_queue->queue(ctx, r);
@@ -246,9 +233,6 @@ void ImageDeleter<I>::wait_for_scheduled_deletion(int64_t local_pool_id,
     return;
   }
 
-  dout(20) << "local_pool_id=" << local_pool_id << ", "
-           << "global_image_id=" << global_image_id << dendl;
-
   if ((*del_info)->on_delete != nullptr) {
     (*del_info)->on_delete->complete(-ESTALE);
   }
@@ -256,9 +240,8 @@ void ImageDeleter<I>::wait_for_scheduled_deletion(int64_t local_pool_id,
   (*del_info)->notify_on_failed_retry = notify_on_failed_retry;
 }
 
-template <typename I>
-void ImageDeleter<I>::cancel_waiter(int64_t local_pool_id,
-                                    const std::string &global_image_id) {
+void ImageDeleter::cancel_waiter(int64_t local_pool_id,
+                                 const std::string &global_image_id) {
   Mutex::Locker locker(m_delete_lock);
   auto del_info = find_delete_info(local_pool_id, global_image_id);
   if (!del_info) {
@@ -271,8 +254,8 @@ void ImageDeleter<I>::cancel_waiter(int64_t local_pool_id,
   }
 }
 
-template <typename I>
-bool ImageDeleter<I>::process_image_delete() {
+bool ImageDeleter::process_image_delete() {
+
   stringstream ss;
   m_active_delete->to_string(ss);
   std::string del_info_str = ss.str();
@@ -285,76 +268,57 @@ bool ImageDeleter<I>::process_image_delete() {
   r = m_active_delete->local_rados->ioctx_create2(
     m_active_delete->local_pool_id, ioctx);
   if (r < 0) {
-    derr << "error accessing local pool " << m_active_delete->local_pool_id
-         << ": " << cpp_strerror(r) << dendl;
+    derr << "error accessing local pool: " << cpp_strerror(r) << dendl;
     enqueue_failed_delete(r);
     return true;
   }
 
   dout(20) << "connected to local pool: " << ioctx.get_pool_name() << dendl;
 
-  auto &global_image_id = m_active_delete->global_image_id;
-  std::string local_image_id;
-  r = librbd::cls_client::mirror_image_get_image_id(
-    &ioctx, global_image_id, &local_image_id);
-  if (r == -ENOENT) {
-    dout(10) << "image " << global_image_id << " is not mirrored" << dendl;
-    complete_active_delete(r);
-    return true;
-  } else if (r < 0) {
-    derr << "error retrieving local id for image " << global_image_id
-         << ": " << cpp_strerror(r) << dendl;
+  bool is_primary = false;
+  r = Journal<>::is_tag_owner(ioctx, m_active_delete->local_image_id,
+                              &is_primary);
+  if (r < 0 && r != -ENOENT) {
+    derr << "error retrieving image primary info: " << cpp_strerror(r)
+         << dendl;
     enqueue_failed_delete(r);
     return true;
   }
-
-  std::string mirror_uuid;
-  C_SaferCond tag_owner_ctx;
-  Journal<>::get_tag_owner(ioctx, local_image_id, &mirror_uuid, m_work_queue,
-                           &tag_owner_ctx);
-  r = tag_owner_ctx.wait();
-  if (r < 0 && r != -ENOENT) {
-    derr << "error retrieving image primary info for image " << global_image_id
-         << ": " << cpp_strerror(r) << dendl;
-    enqueue_failed_delete(r);
+  if (is_primary) {
+    dout(10) << "local image is the primary image, aborting deletion..."
+             << dendl;
+    complete_active_delete(-EISPRM);
     return true;
-  } else if (r != -ENOENT) {
-    if (mirror_uuid == Journal<>::LOCAL_MIRROR_UUID) {
-      dout(10) << "image " << global_image_id << " is local primary" << dendl;
-      complete_active_delete(-EISPRM);
-      return true;
-    } else if (mirror_uuid == Journal<>::ORPHAN_MIRROR_UUID &&
-               !m_active_delete->ignore_orphaned) {
-      dout(10) << "image " << global_image_id << " is orphaned" << dendl;
-      complete_active_delete(-EISPRM);
-      return true;
-    }
   }
 
   dout(20) << "local image is not the primary" << dendl;
+
   bool has_snapshots;
-  r = image_has_snapshots_and_children(&ioctx, local_image_id, &has_snapshots);
+  r = image_has_snapshots_and_children(&ioctx, m_active_delete->local_image_id,
+                                       &has_snapshots);
   if (r < 0) {
     enqueue_failed_delete(r);
     return true;
   }
 
-  mirror_image.global_image_id = global_image_id;
+  mirror_image.global_image_id = m_active_delete->global_image_id;
   mirror_image.state = cls::rbd::MIRROR_IMAGE_STATE_DISABLING;
-  r = cls_client::mirror_image_set(&ioctx, local_image_id, mirror_image);
+  r = cls_client::mirror_image_set(&ioctx, m_active_delete->local_image_id,
+                                   mirror_image);
   if (r == -ENOENT) {
     dout(10) << "local image is not mirrored, aborting deletion..." << dendl;
     complete_active_delete(r);
     return true;
   } else if (r == -EEXIST || r == -EINVAL) {
-    derr << "cannot disable mirroring for image " << global_image_id
-         << ": global_image_id has changed/reused: "
+    derr << "cannot disable mirroring for image id "
+         << m_active_delete->local_image_id
+         << ": global_image_id has changed/reused, aborting deletion: "
          << cpp_strerror(r) << dendl;
     complete_active_delete(r);
     return true;
   } else if (r < 0) {
-    derr << "cannot disable mirroring for image " << global_image_id
-         << ": " << cpp_strerror(r) << dendl;
+    derr << "cannot disable mirroring for image id "
+         << m_active_delete->local_image_id << ": " << cpp_strerror(r) << dendl;
     enqueue_failed_delete(r);
     return true;
   }
@@ -364,12 +328,14 @@ bool ImageDeleter<I>::process_image_delete() {
   if (has_snapshots) {
     dout(20) << "local image has snapshots" << dendl;
 
-    ImageCtx *imgctx = new ImageCtx("", local_image_id, nullptr, ioctx, false);
+    ImageCtx *imgctx = new ImageCtx("", m_active_delete->local_image_id,
+                                    nullptr, ioctx, false);
     r = imgctx->state->open(false);
     if (r < 0) {
-      derr << "error opening image " << global_image_id << " ("
-           << local_image_id << "): " << cpp_strerror(r) << dendl;
+      derr << "error opening image id " << m_active_delete->local_image_id
+           << ": " << cpp_strerror(r) << dendl;
       enqueue_failed_delete(r);
+      delete imgctx;
       return true;
     }
 
@@ -406,12 +372,11 @@ bool ImageDeleter<I>::process_image_delete() {
         dout(20) << "snapshot " << imgctx->name << "@" << snap.name
                  << " is protected, issuing unprotect command" << dendl;
 
-        r = imgctx->operations->snap_unprotect(
-          cls::rbd::UserSnapshotNamespace(), snap.name.c_str());
+        r = imgctx->operations->snap_unprotect(snap.name.c_str());
         if (r == -EBUSY) {
           // there are still clones of snapshots of this image, therefore send
           // the delete request to the end of the queue
-          dout(10) << "local image id " << local_image_id << " has "
+          dout(10) << "local image id " << m_active_delete->local_image_id << " has "
                    << "snapshots with cloned children, postponing deletion..."
                    << dendl;
           imgctx->state->close();
@@ -428,8 +393,7 @@ bool ImageDeleter<I>::process_image_delete() {
         }
       }
 
-      r = imgctx->operations->snap_remove(cls::rbd::UserSnapshotNamespace(),
-					  snap.name.c_str());
+      r = imgctx->operations->snap_remove(snap.name.c_str());
       if (r < 0) {
         derr << "error removing snapshot " << imgctx->name << "@"
              << snap.name << ": " << cpp_strerror(r) << dendl;
@@ -446,11 +410,10 @@ bool ImageDeleter<I>::process_image_delete() {
   }
 
   librbd::NoOpProgressContext ctx;
-  r = librbd::remove(ioctx, "", local_image_id, ctx, true);
+  r = librbd::remove(ioctx, "", m_active_delete->local_image_id, ctx, true);
   if (r < 0 && r != -ENOENT) {
-    derr << "error removing image " << global_image_id << " "
-         << "(" << local_image_id << ") from local pool: "
-         << cpp_strerror(r) << dendl;
+    derr << "error removing image " << m_active_delete->local_image_name
+         << " from local pool: " << cpp_strerror(r) << dendl;
     enqueue_failed_delete(r);
     return true;
   }
@@ -462,7 +425,7 @@ bool ImageDeleter<I>::process_image_delete() {
              << dendl;
   }
 
-  r = cls_client::mirror_image_remove(&ioctx, local_image_id);
+  r = cls_client::mirror_image_remove(&ioctx, m_active_delete->local_image_id);
   if (r < 0 && r != -ENOENT) {
     derr << "error removing image from mirroring directory: "
          << cpp_strerror(r) << dendl;
@@ -470,17 +433,17 @@ bool ImageDeleter<I>::process_image_delete() {
     return true;
   }
 
-  dout(10) << "Successfully deleted image "
-           << global_image_id << " " << "(" << local_image_id << ")" << dendl;
+  dout(10) << "Successfully deleted image: "
+           << m_active_delete->local_image_name << dendl;
 
   complete_active_delete(0);
   return true;
 }
 
-template <typename I>
-int ImageDeleter<I>::image_has_snapshots_and_children(IoCtx *ioctx,
-                                                      string& image_id,
-                                                      bool *has_snapshots) {
+int ImageDeleter::image_has_snapshots_and_children(IoCtx *ioctx,
+                                                   string& image_id,
+                                                   bool *has_snapshots) {
+
   string header_oid = librbd::util::header_name(image_id);
   ::SnapContext snapc;
   int r = cls_client::get_snapcontext(ioctx, header_oid, &snapc);
@@ -495,17 +458,17 @@ int ImageDeleter<I>::image_has_snapshots_and_children(IoCtx *ioctx,
   return 0;
 }
 
-template <typename I>
-void ImageDeleter<I>::complete_active_delete(int r) {
+void ImageDeleter::complete_active_delete(int r) {
   dout(20) << dendl;
 
-  Mutex::Locker delete_locker(m_delete_lock);
-  m_active_delete->notify(r);
-  m_active_delete.reset();
+  m_delete_lock.Lock();
+  DeleteInfo *del_info = m_active_delete.release();
+  assert(del_info != nullptr);
+  m_delete_lock.Unlock();
+  del_info->notify(r);
 }
 
-template <typename I>
-void ImageDeleter<I>::enqueue_failed_delete(int error_code) {
+void ImageDeleter::enqueue_failed_delete(int error_code) {
   dout(20) << "enter" << dendl;
 
   if (error_code == -EBLACKLISTED) {
@@ -524,14 +487,13 @@ void ImageDeleter<I>::enqueue_failed_delete(int error_code) {
   m_delete_lock.Unlock();
   if (was_empty) {
     FunctionContext *ctx = new FunctionContext(
-      boost::bind(&ImageDeleter<I>::retry_failed_deletions, this));
+      boost::bind(&ImageDeleter::retry_failed_deletions, this));
     Mutex::Locker l(*m_failed_timer_lock);
     m_failed_timer->add_event_after(m_failed_interval, ctx);
   }
 }
 
-template <typename I>
-void ImageDeleter<I>::retry_failed_deletions() {
+void ImageDeleter::retry_failed_deletions() {
   dout(20) << "enter" << dendl;
 
   Mutex::Locker l(m_delete_lock);
@@ -547,10 +509,8 @@ void ImageDeleter<I>::retry_failed_deletions() {
   }
 }
 
-template <typename I>
-unique_ptr<typename ImageDeleter<I>::DeleteInfo> const*
-ImageDeleter<I>::find_delete_info(int64_t local_pool_id,
-                                  const std::string &global_image_id) {
+unique_ptr<ImageDeleter::DeleteInfo> const* ImageDeleter::find_delete_info(
+    int64_t local_pool_id, const std::string &global_image_id) {
   assert(m_delete_lock.is_locked());
 
   if (m_active_delete && m_active_delete->match(local_pool_id,
@@ -573,8 +533,7 @@ ImageDeleter<I>::find_delete_info(int64_t local_pool_id,
   return nullptr;
 }
 
-template <typename I>
-void ImageDeleter<I>::print_status(Formatter *f, stringstream *ss) {
+void ImageDeleter::print_status(Formatter *f, stringstream *ss) {
   dout(20) << "enter" << dendl;
 
   if (f) {
@@ -603,8 +562,7 @@ void ImageDeleter<I>::print_status(Formatter *f, stringstream *ss) {
   }
 }
 
-template <typename I>
-void ImageDeleter<I>::DeleteInfo::notify(int r) {
+void ImageDeleter::DeleteInfo::notify(int r) {
   if (on_delete) {
     dout(20) << "executing image deletion handler r=" << r << dendl;
 
@@ -614,18 +572,18 @@ void ImageDeleter<I>::DeleteInfo::notify(int r) {
   }
 }
 
-template <typename I>
-void ImageDeleter<I>::DeleteInfo::to_string(stringstream& ss) {
+void ImageDeleter::DeleteInfo::to_string(stringstream& ss) {
   ss << "[" << "local_pool_id=" << local_pool_id << ", ";
+  ss << "local_image_id=" << local_image_id << ", ";
   ss << "global_image_id=" << global_image_id << "]";
 }
 
-template <typename I>
-void ImageDeleter<I>::DeleteInfo::print_status(Formatter *f, stringstream *ss,
-                                               bool print_failure_info) {
+void ImageDeleter::DeleteInfo::print_status(Formatter *f, stringstream *ss,
+                                            bool print_failure_info) {
   if (f) {
     f->open_object_section("delete_info");
     f->dump_int("local_pool_id", local_pool_id);
+    f->dump_string("local_image_id", local_image_id);
     f->dump_string("global_image_id", global_image_id);
     if (print_failure_info) {
       f->dump_string("error_code", cpp_strerror(error_code));
@@ -638,37 +596,32 @@ void ImageDeleter<I>::DeleteInfo::print_status(Formatter *f, stringstream *ss,
   }
 }
 
-template <typename I>
-vector<string> ImageDeleter<I>::get_delete_queue_items() {
+vector<string> ImageDeleter::get_delete_queue_items() {
   vector<string> items;
 
   Mutex::Locker l(m_delete_lock);
   for (const auto& del_info : m_delete_queue) {
-    items.push_back(del_info->global_image_id);
+    items.push_back(del_info->local_image_name);
   }
 
   return items;
 }
 
-template <typename I>
-vector<pair<string, int> > ImageDeleter<I>::get_failed_queue_items() {
+vector<pair<string, int> > ImageDeleter::get_failed_queue_items() {
   vector<pair<string, int> > items;
 
   Mutex::Locker l(m_delete_lock);
   for (const auto& del_info : m_failed_queue) {
-    items.push_back(make_pair(del_info->global_image_id,
+    items.push_back(make_pair(del_info->local_image_name,
                               del_info->error_code));
   }
 
   return items;
 }
 
-template <typename I>
-void ImageDeleter<I>::set_failed_timer_interval(double interval) {
+void ImageDeleter::set_failed_timer_interval(double interval) {
   this->m_failed_interval = interval;
 }
 
 } // namespace mirror
 } // namespace rbd
-
-template class rbd::mirror::ImageDeleter<librbd::ImageCtx>;

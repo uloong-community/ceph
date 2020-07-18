@@ -17,11 +17,11 @@ public:
   AutomaticPolicy(ImageCtx *image_ctx) : m_image_ctx(image_ctx) {
   }
 
-  bool may_auto_request_lock() override {
+  virtual bool may_auto_request_lock() {
     return true;
   }
 
-  int lock_requested(bool force) override;
+  virtual int lock_requested(bool force);
 
 private:
   ImageCtx *m_image_ctx;

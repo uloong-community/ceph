@@ -17,8 +17,10 @@
 
 #include "include/stringify.h"
 #include "ErasureCodeExample.h"
+#include "common/ceph_argparse.h"
 #include "global/global_context.h"
 #include "gtest/gtest.h"
+#include "test/unit.h"
 
 TEST(ErasureCodeExample, chunk_size)
 {
@@ -201,7 +203,7 @@ TEST(ErasureCodeExample, decode)
   EXPECT_EQ(-ERANGE, example.decode_concat(degraded, &out));
 }
 
-TEST(ErasureCodeExample, create_rule)
+TEST(ErasureCodeExample, create_ruleset)
 {
   CrushWrapper *c = new CrushWrapper;
   c->create();
@@ -229,7 +231,7 @@ TEST(ErasureCodeExample, create_rule)
 
   stringstream ss;
   ErasureCodeExample example;
-  EXPECT_EQ(0, example.create_rule("myrule", *c, &ss));
+  EXPECT_EQ(0, example.create_ruleset("myrule", *c, &ss));
 }
 
 /*

@@ -1,16 +1,29 @@
 // -*- mode:C; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
+#include <iostream>
+
+#include <string.h>
+#include <stdlib.h>
 #include <errno.h>
 
+#include "include/types.h"
+#include "include/utime.h"
 #include "objclass/objclass.h"
 
+#include "cls_timeindex_types.h"
 #include "cls_timeindex_ops.h"
 
+#include "global/global_context.h"
 #include "include/compat.h"
 
 CLS_VER(1,0)
 CLS_NAME(timeindex)
+
+cls_handle_t h_class;
+cls_method_handle_t h_timeindex_add;
+cls_method_handle_t h_timeindex_list;
+cls_method_handle_t h_timeindex_trim;
 
 static const size_t MAX_LIST_ENTRIES = 1000;
 static const size_t MAX_TRIM_ENTRIES = 1000;
@@ -120,20 +133,21 @@ static int cls_timeindex_list(cls_method_context_t hctx,
     max_entries = MAX_LIST_ENTRIES;
   }
 
-  cls_timeindex_list_ret ret;
-
   int rc = cls_cxx_map_get_vals(hctx, from_index, TIMEINDEX_PREFIX,
-          max_entries, &keys, &ret.truncated);
+          max_entries + 1, &keys);
   if (rc < 0) {
     return rc;
   }
 
+  cls_timeindex_list_ret ret;
+
   list<cls_timeindex_entry>& entries = ret.entries;
   map<string, bufferlist>::iterator iter = keys.begin();
 
+  bool done = false;
   string marker;
 
-  for (; iter != keys.end(); ++iter) {
+  for (size_t i = 0; i < max_entries && iter != keys.end(); ++i, ++iter) {
     const string& index = iter->first;
     bufferlist& bl = iter->second;
 
@@ -141,7 +155,7 @@ static int cls_timeindex_list(cls_method_context_t hctx,
     if (use_time_boundary && index.compare(0, to_index.size(), to_index) >= 0) {
       CLS_LOG(20, "DEBUG: cls_timeindex_list: finishing on to_index=%s",
               to_index.c_str());
-      ret.truncated = false;
+      done = true;
       break;
     }
 
@@ -158,7 +172,12 @@ static int cls_timeindex_list(cls_method_context_t hctx,
     }
   }
 
+  if (iter == keys.end()) {
+    done = true;
+  }
+
   ret.marker = marker;
+  ret.truncated = !done;
 
   ::encode(ret, *out);
 
@@ -197,10 +216,8 @@ static int cls_timeindex_trim(cls_method_context_t hctx,
     to_index = op.to_marker;
   }
 
-  bool more;
-
   int rc = cls_cxx_map_get_vals(hctx, from_index, TIMEINDEX_PREFIX,
-          MAX_TRIM_ENTRIES, &keys, &more);
+          MAX_TRIM_ENTRIES, &keys);
   if (rc < 0) {
     return rc;
   }
@@ -208,7 +225,7 @@ static int cls_timeindex_trim(cls_method_context_t hctx,
   map<string, bufferlist>::iterator iter = keys.begin();
 
   bool removed = false;
-  for (; iter != keys.end(); ++iter) {
+  for (size_t i = 0; i < MAX_TRIM_ENTRIES && iter != keys.end(); ++i, ++iter) {
     const string& index = iter->first;
 
     CLS_LOG(20, "index=%s to_index=%s", index.c_str(), to_index.c_str());
@@ -237,14 +254,9 @@ static int cls_timeindex_trim(cls_method_context_t hctx,
   return 0;
 }
 
-CLS_INIT(timeindex)
+void __cls_init()
 {
   CLS_LOG(1, "Loaded timeindex class!");
-
-  cls_handle_t h_class;
-  cls_method_handle_t h_timeindex_add;
-  cls_method_handle_t h_timeindex_list;
-  cls_method_handle_t h_timeindex_trim;
 
   cls_register("timeindex", &h_class);
 

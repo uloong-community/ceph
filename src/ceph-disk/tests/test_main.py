@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/bin/bash
 #
 # Copyright (C) 2015, 2016 Red Hat <contact@redhat.com>
 #
@@ -14,7 +14,6 @@
 #
 from mock import patch, DEFAULT
 import os
-import platform
 import io
 import shutil
 import subprocess
@@ -38,9 +37,6 @@ class TestCephDisk(object):
         main.setup_logging(verbose=True, log_stdout=False)
 
     def test_main_list_json(self, capsys):
-        if platform.system() == "FreeBSD":
-            return
-
         data = tempfile.mkdtemp()
         main.setup_statedir(data)
         args = main.parse_args(['list', '--format', 'json'])
@@ -53,9 +49,6 @@ class TestCephDisk(object):
         shutil.rmtree(data)
 
     def test_main_list_plain(self, capsys):
-        if platform.system() == "FreeBSD":
-            return
-
         data = tempfile.mkdtemp()
         main.setup_statedir(data)
         args = main.parse_args(['list'])
@@ -273,9 +266,6 @@ class TestCephDisk(object):
                     'state': 'prepared'} == desc
 
     def test_list_all_partitions(self):
-        if platform.system() == "FreeBSD":
-            return
-
         disk = "Xda"
         partition = "Xda1"
 
@@ -293,9 +283,6 @@ class TestCephDisk(object):
         # a data partition that fails to mount is silently
         # ignored
         #
-        if platform.system() == "FreeBSD":
-            return
-
         partition_uuid = "56244cf5-83ef-4984-888a-2d8b8e0e04b2"
         disk = "Xda"
         partition = "Xda1"
@@ -328,9 +315,6 @@ class TestCephDisk(object):
             assert expect == main.list_devices()
 
     def test_list_dmcrypt_data(self):
-        if platform.system() == "FreeBSD":
-            return
-
         partition_type2type = {
             main.PTYPE['plain']['osd']['ready']: 'plain',
             main.PTYPE['luks']['osd']['ready']: 'LUKS',
@@ -400,9 +384,6 @@ class TestCephDisk(object):
         #
         # multipath data partition
         #
-        if platform.system() == "FreeBSD":
-            return
-
         partition_uuid = "56244cf5-83ef-4984-888a-2d8b8e0e04b2"
         disk = "Xda"
         partition = "Xda1"
@@ -465,9 +446,6 @@ class TestCephDisk(object):
                   main.PTYPE['regular']['journal']['ready'])
 
     def test_list_bluestore(self):
-        if platform.system() == "FreeBSD":
-            return
-
         self.list(main.PTYPE['plain']['osd']['ready'],
                   main.PTYPE['plain']['block']['ready'])
         self.list(main.PTYPE['luks']['osd']['ready'],
@@ -611,9 +589,6 @@ class TestCephDisk(object):
         #
         # not swap, unknown fs type, not mounted, with uuid
         #
-        if platform.system() == "FreeBSD":
-            return
-
         partition_uuid = "56244cf5-83ef-4984-888a-2d8b8e0e04b2"
         partition_type = "e51adfb9-e9fd-4718-9fc1-7a0cb03ea3f4"
         disk = "Xda"
@@ -812,7 +787,7 @@ class TestCephDiskDeactivateAndDestroy(unittest.TestCase):
                 stop_daemon=lambda cluster, osd_id: True,
                 _remove_osd_directory_files=lambda path, cluster: True,
                 path_set_context=lambda path: True,
-                unmount=lambda path, do_rm: True,
+                unmount=lambda path: True,
                 dmcrypt_unmap=lambda part_uuid: True,
         ):
             main.main_deactivate(args)
@@ -846,7 +821,7 @@ class TestCephDiskDeactivateAndDestroy(unittest.TestCase):
                 stop_daemon=lambda cluster, osd_id: True,
                 _remove_osd_directory_files=lambda path, cluster: True,
                 path_set_context=lambda path: True,
-                unmount=lambda path, do_rm: True,
+                unmount=lambda path: True,
                 dmcrypt_unmap=lambda part_uuid: True,
         ):
             main.main_deactivate(args)
@@ -1264,6 +1239,9 @@ class TestCephDiskDeactivateAndDestroy(unittest.TestCase):
                 list_devices=list_devices_return,
                 get_partition_base=lambda dev_path: '/dev/sdY',
                 _check_osd_status=lambda cluster, osd_id: 0,
+                _remove_from_crush_map=lambda cluster, osd_id: True,
+                _delete_osd_auth_key=lambda cluster, osd_id: True,
+                _deallocate_osd_id=lambda cluster, osd_id: True,
                 zap=lambda dev: True
         ):
             main.main_destroy(args)
@@ -1284,37 +1262,35 @@ class TestCephDiskDeactivateAndDestroy(unittest.TestCase):
             self.assertRaises(Exception, main.main_destroy, args)
         shutil.rmtree(data)
 
-    def test_main_fix(self):
-        if platform.system() == "FreeBSD":
-            return
-
-        args = main.parse_args(['fix', '--all', '--selinux', '--permissions'])
-        commands = []
-
-        def _command(x):
-            commands.append(" ".join(x))
-            return ("", "", None)
-
-        class Os(object):
-            F_OK = 0
-
-            @staticmethod
-            def access(x, y):
-                return True
-
+    def test_remove_from_crush_map_fail(self):
+        cluster = 'ceph'
+        osd_id = '5566'
         with patch.multiple(
-            main,
-            command=_command,
-            command_init=lambda x: commands.append(x),
-            command_wait=lambda x: None,
-            os=Os,
+                main,
+                command=raise_command_error
         ):
-            main.main_fix(args)
-            commands = " ".join(commands)
-            assert '/var/lib/ceph' in commands
-            assert 'restorecon' in commands
-            assert 'chown' in commands
-            assert 'find' in commands
+            self.assertRaises(Exception, main._remove_from_crush_map,
+                              cluster, osd_id)
+
+    def test_delete_osd_auth_key_fail(self):
+        cluster = 'ceph'
+        osd_id = '5566'
+        with patch.multiple(
+                main,
+                command=raise_command_error
+        ):
+            self.assertRaises(Exception, main._delete_osd_auth_key,
+                              cluster, osd_id)
+
+    def test_deallocate_osd_id_fail(self):
+        cluster = 'ceph'
+        osd_id = '5566'
+        with patch.multiple(
+                main,
+                command=raise_command_error
+        ):
+            self.assertRaises(Exception, main._deallocate_osd_id,
+                              cluster, osd_id)
 
 
 def raise_command_error(*args):

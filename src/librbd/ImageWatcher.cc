@@ -2,6 +2,7 @@
 // vim: ts=8 sw=2 smarttab
 
 #include "librbd/ImageWatcher.h"
+#include "librbd/AioCompletion.h"
 #include "librbd/ExclusiveLock.h"
 #include "librbd/ImageCtx.h"
 #include "librbd/ImageState.h"
@@ -10,9 +11,9 @@
 #include "librbd/TaskFinisher.h"
 #include "librbd/Utils.h"
 #include "librbd/exclusive_lock/Policy.h"
+#include "librbd/image_watcher/Notifier.h"
 #include "librbd/image_watcher/NotifyLockOwner.h"
-#include "librbd/io/AioCompletion.h"
-#include "librbd/watcher/Utils.h"
+#include "librbd/image_watcher/RewatchRequest.h"
 #include "include/encoding.h"
 #include "common/errno.h"
 #include "common/WorkQueue.h"
@@ -28,44 +29,63 @@ using namespace image_watcher;
 using namespace watch_notify;
 using util::create_async_context_callback;
 using util::create_context_callback;
-using util::create_rados_callback;
-using librbd::watcher::util::HandlePayloadVisitor;
+using util::create_rados_safe_callback;
+
+namespace {
+
+struct C_UnwatchAndFlush : public Context {
+  librados::Rados rados;
+  Context *on_finish;
+  bool flushing = false;
+  int ret_val = 0;
+
+  C_UnwatchAndFlush(librados::IoCtx &io_ctx, Context *on_finish)
+    : rados(io_ctx), on_finish(on_finish) {
+  }
+
+  virtual void complete(int r) override {
+    if (ret_val == 0 && r < 0) {
+      ret_val = r;
+    }
+
+    if (!flushing) {
+      flushing = true;
+
+      librados::AioCompletion *aio_comp = create_rados_safe_callback(this);
+      r = rados.aio_watch_flush(aio_comp);
+      assert(r == 0);
+      aio_comp->release();
+      return;
+    }
+
+    // ensure our reference to the RadosClient is released prior
+    // to completing the callback to avoid racing an explicit
+    // librados shutdown
+    Context *ctx = on_finish;
+    r = ret_val;
+    delete this;
+
+    ctx->complete(r);
+  }
+
+  virtual void finish(int r) override {
+  }
+};
+
+} // anonymous namespace
 
 static const double	RETRY_DELAY_SECONDS = 1.0;
 
 template <typename I>
-struct ImageWatcher<I>::C_ProcessPayload : public Context {
-  ImageWatcher *image_watcher;
-  uint64_t notify_id;
-  uint64_t handle;
-  watch_notify::Payload payload;
-
-  C_ProcessPayload(ImageWatcher *image_watcher_, uint64_t notify_id_,
-                   uint64_t handle_, const watch_notify::Payload &payload)
-    : image_watcher(image_watcher_), notify_id(notify_id_), handle(handle_),
-      payload(payload) {
-  }
-
-  void finish(int r) override {
-    image_watcher->m_async_op_tracker.start_op();
-    if (image_watcher->notifications_blocked()) {
-      // requests are blocked -- just ack the notification
-      bufferlist bl;
-      image_watcher->acknowledge_notify(notify_id, handle, bl);
-    } else {
-      image_watcher->process_payload(notify_id, handle, payload);
-    }
-    image_watcher->m_async_op_tracker.finish_op();
-  }
-};
-
-template <typename I>
 ImageWatcher<I>::ImageWatcher(I &image_ctx)
-  : Watcher(image_ctx.md_ctx, image_ctx.op_work_queue, image_ctx.header_oid),
-    m_image_ctx(image_ctx),
+  : m_image_ctx(image_ctx),
+    m_watch_lock(util::unique_lock_name("librbd::ImageWatcher::m_watch_lock", this)),
+    m_watch_ctx(*this), m_watch_handle(0),
+    m_watch_state(WATCH_STATE_UNREGISTERED),
     m_task_finisher(new TaskFinisher<Task>(*m_image_ctx.cct)),
     m_async_request_lock(util::unique_lock_name("librbd::ImageWatcher::m_async_request_lock", this)),
-    m_owner_client_id_lock(util::unique_lock_name("librbd::ImageWatcher::m_owner_client_id_lock", this))
+    m_owner_client_id_lock(util::unique_lock_name("librbd::ImageWatcher::m_owner_client_id_lock", this)),
+    m_notifier(image_ctx)
 {
 }
 
@@ -73,6 +93,35 @@ template <typename I>
 ImageWatcher<I>::~ImageWatcher()
 {
   delete m_task_finisher;
+  {
+    RWLock::RLocker l(m_watch_lock);
+    assert(m_watch_state != WATCH_STATE_REGISTERED);
+  }
+}
+
+template <typename I>
+void ImageWatcher<I>::register_watch(Context *on_finish) {
+  ldout(m_image_ctx.cct, 10) << this << " registering image watcher" << dendl;
+
+  RWLock::RLocker watch_locker(m_watch_lock);
+  assert(m_watch_state == WATCH_STATE_UNREGISTERED);
+  librados::AioCompletion *aio_comp = create_rados_safe_callback(
+    new C_RegisterWatch(this, on_finish));
+  int r = m_image_ctx.md_ctx.aio_watch(m_image_ctx.header_oid, aio_comp,
+                                       &m_watch_handle, &m_watch_ctx);
+  assert(r == 0);
+  aio_comp->release();
+}
+
+template <typename I>
+void ImageWatcher<I>::handle_register_watch(int r) {
+  RWLock::WLocker watch_locker(m_watch_lock);
+  assert(m_watch_state == WATCH_STATE_UNREGISTERED);
+  if (r < 0) {
+    m_watch_handle = 0;
+  } else if (r >= 0) {
+    m_watch_state = WATCH_STATE_REGISTERED;
+  }
 }
 
 template <typename I>
@@ -82,22 +131,42 @@ void ImageWatcher<I>::unregister_watch(Context *on_finish) {
 
   cancel_async_requests();
 
-  FunctionContext *ctx = new FunctionContext([this, on_finish](int r) {
-    m_task_finisher->cancel_all(on_finish);
-  });
-  Watcher::unregister_watch(ctx);
+  C_Gather *gather_ctx = nullptr;
+  {
+    RWLock::WLocker watch_locker(m_watch_lock);
+    if (m_watch_state == WATCH_STATE_REWATCHING) {
+      ldout(cct, 10) << this << " delaying unregister until rewatch completed"
+                     << dendl;
+
+      assert(m_unregister_watch_ctx == nullptr);
+      m_unregister_watch_ctx = new FunctionContext([this, on_finish](int r) {
+          unregister_watch(on_finish);
+        });
+      return;
+    }
+
+    gather_ctx = new C_Gather(m_image_ctx.cct, create_async_context_callback(
+      m_image_ctx, on_finish));
+    if (m_watch_state == WATCH_STATE_REGISTERED ||
+        m_watch_state == WATCH_STATE_ERROR) {
+      m_watch_state = WATCH_STATE_UNREGISTERED;
+
+      librados::AioCompletion *aio_comp = create_rados_safe_callback(
+        new C_UnwatchAndFlush(m_image_ctx.md_ctx, gather_ctx->new_sub()));
+      int r = m_image_ctx.md_ctx.aio_unwatch(m_watch_handle, aio_comp);
+      assert(r == 0);
+      aio_comp->release();
+    }
+  }
+
+  assert(gather_ctx != nullptr);
+  m_task_finisher->cancel_all(gather_ctx->new_sub());
+  gather_ctx->activate();
 }
 
 template <typename I>
-void ImageWatcher<I>::block_notifies(Context *on_finish) {
-  CephContext *cct = m_image_ctx.cct;
-  ldout(cct, 10) << this << " "  << __func__ << dendl;
-
-  on_finish = new FunctionContext([this, on_finish](int r) {
-      cancel_async_requests();
-      on_finish->complete(r);
-    });
-  Watcher::block_notifies(on_finish);
+void ImageWatcher<I>::flush(Context *on_finish) {
+  m_notifier.flush(on_finish);
 }
 
 template <typename I>
@@ -116,7 +185,9 @@ int ImageWatcher<I>::notify_async_progress(const AsyncRequestId &request,
 			     << request << " @ " << offset
 			     << "/" << total << dendl;
 
-  send_notify(AsyncProgressPayload(request, offset, total));
+  bufferlist bl;
+  ::encode(NotifyMessage(AsyncProgressPayload(request, offset, total)), bl);
+  m_notifier.notify(bl, nullptr, nullptr);
   return 0;
 }
 
@@ -134,9 +205,11 @@ void ImageWatcher<I>::notify_async_complete(const AsyncRequestId &request,
   ldout(m_image_ctx.cct, 20) << this << " remote async request finished: "
 			     << request << " = " << r << dendl;
 
-  send_notify(AsyncCompletePayload(request, r),
-    new FunctionContext(boost::bind(&ImageWatcher<I>::handle_async_complete,
-                        this, request, r, _1)));
+  bufferlist bl;
+  ::encode(NotifyMessage(AsyncCompletePayload(request, r)), bl);
+  m_notifier.notify(bl, nullptr, new FunctionContext(
+    boost::bind(&ImageWatcher<I>::handle_async_complete, this, request, r,
+                _1)));
 }
 
 template <typename I>
@@ -167,13 +240,13 @@ void ImageWatcher<I>::notify_flatten(uint64_t request_id,
 
   AsyncRequestId async_request_id(get_client_id(), request_id);
 
-  notify_async_request(async_request_id, FlattenPayload(async_request_id),
-                       prog_ctx, on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(FlattenPayload(async_request_id)), bl);
+  notify_async_request(async_request_id, std::move(bl), prog_ctx, on_finish);
 }
 
 template <typename I>
 void ImageWatcher<I>::notify_resize(uint64_t request_id, uint64_t size,
-			            bool allow_shrink,
                                     ProgressContext &prog_ctx,
                                     Context *on_finish) {
   assert(m_image_ctx.owner_lock.is_locked());
@@ -182,64 +255,70 @@ void ImageWatcher<I>::notify_resize(uint64_t request_id, uint64_t size,
 
   AsyncRequestId async_request_id(get_client_id(), request_id);
 
-  notify_async_request(async_request_id,
-                       ResizePayload(size, allow_shrink, async_request_id),
-                       prog_ctx, on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(ResizePayload(size, async_request_id)), bl);
+  notify_async_request(async_request_id, std::move(bl), prog_ctx, on_finish);
 }
 
 template <typename I>
-void ImageWatcher<I>::notify_snap_create(const cls::rbd::SnapshotNamespace &snap_namespace,
-					 const std::string &snap_name,
+void ImageWatcher<I>::notify_snap_create(const std::string &snap_name,
                                          Context *on_finish) {
   assert(m_image_ctx.owner_lock.is_locked());
   assert(m_image_ctx.exclusive_lock &&
          !m_image_ctx.exclusive_lock->is_lock_owner());
 
-  notify_lock_owner(SnapCreatePayload(snap_namespace, snap_name), on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(SnapCreatePayload(snap_name)), bl);
+  notify_lock_owner(std::move(bl), on_finish);
 }
 
 template <typename I>
 void ImageWatcher<I>::notify_snap_rename(const snapid_t &src_snap_id,
 				         const std::string &dst_snap_name,
-					 Context *on_finish) {
+                                      Context *on_finish) {
   assert(m_image_ctx.owner_lock.is_locked());
   assert(m_image_ctx.exclusive_lock &&
          !m_image_ctx.exclusive_lock->is_lock_owner());
 
-  notify_lock_owner(SnapRenamePayload(src_snap_id, dst_snap_name), on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(SnapRenamePayload(src_snap_id, dst_snap_name)), bl);
+  notify_lock_owner(std::move(bl), on_finish);
 }
 
 template <typename I>
-void ImageWatcher<I>::notify_snap_remove(const cls::rbd::SnapshotNamespace &snap_namespace,
-					 const std::string &snap_name,
+void ImageWatcher<I>::notify_snap_remove(const std::string &snap_name,
                                          Context *on_finish) {
   assert(m_image_ctx.owner_lock.is_locked());
   assert(m_image_ctx.exclusive_lock &&
          !m_image_ctx.exclusive_lock->is_lock_owner());
 
-  notify_lock_owner(SnapRemovePayload(snap_namespace, snap_name), on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(SnapRemovePayload(snap_name)), bl);
+  notify_lock_owner(std::move(bl), on_finish);
 }
 
 template <typename I>
-void ImageWatcher<I>::notify_snap_protect(const cls::rbd::SnapshotNamespace &snap_namespace,
-					  const std::string &snap_name,
+void ImageWatcher<I>::notify_snap_protect(const std::string &snap_name,
                                           Context *on_finish) {
   assert(m_image_ctx.owner_lock.is_locked());
   assert(m_image_ctx.exclusive_lock &&
          !m_image_ctx.exclusive_lock->is_lock_owner());
 
-  notify_lock_owner(SnapProtectPayload(snap_namespace, snap_name), on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(SnapProtectPayload(snap_name)), bl);
+  notify_lock_owner(std::move(bl), on_finish);
 }
 
 template <typename I>
-void ImageWatcher<I>::notify_snap_unprotect(const cls::rbd::SnapshotNamespace &snap_namespace,
-					    const std::string &snap_name,
+void ImageWatcher<I>::notify_snap_unprotect(const std::string &snap_name,
                                             Context *on_finish) {
   assert(m_image_ctx.owner_lock.is_locked());
   assert(m_image_ctx.exclusive_lock &&
          !m_image_ctx.exclusive_lock->is_lock_owner());
 
-  notify_lock_owner(SnapUnprotectPayload(snap_namespace, snap_name), on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(SnapUnprotectPayload(snap_name)), bl);
+  notify_lock_owner(std::move(bl), on_finish);
 }
 
 template <typename I>
@@ -252,9 +331,9 @@ void ImageWatcher<I>::notify_rebuild_object_map(uint64_t request_id,
 
   AsyncRequestId async_request_id(get_client_id(), request_id);
 
-  notify_async_request(async_request_id,
-                       RebuildObjectMapPayload(async_request_id),
-                       prog_ctx, on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(RebuildObjectMapPayload(async_request_id)), bl);
+  notify_async_request(async_request_id, std::move(bl), prog_ctx, on_finish);
 }
 
 template <typename I>
@@ -264,17 +343,9 @@ void ImageWatcher<I>::notify_rename(const std::string &image_name,
   assert(m_image_ctx.exclusive_lock &&
          !m_image_ctx.exclusive_lock->is_lock_owner());
 
-  notify_lock_owner(RenamePayload(image_name), on_finish);
-}
-
-template <typename I>
-void ImageWatcher<I>::notify_update_features(uint64_t features, bool enabled,
-                                             Context *on_finish) {
-  assert(m_image_ctx.owner_lock.is_locked());
-  assert(m_image_ctx.exclusive_lock &&
-         !m_image_ctx.exclusive_lock->is_lock_owner());
-
-  notify_lock_owner(UpdateFeaturesPayload(features, enabled), on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(RenamePayload(image_name)), bl);
+  notify_lock_owner(std::move(bl), on_finish);
 }
 
 template <typename I>
@@ -282,7 +353,9 @@ void ImageWatcher<I>::notify_header_update(Context *on_finish) {
   ldout(m_image_ctx.cct, 10) << this << ": " << __func__ << dendl;
 
   // supports legacy (empty buffer) clients
-  send_notify(HeaderUpdatePayload(), on_finish);
+  bufferlist bl;
+  ::encode(NotifyMessage(HeaderUpdatePayload()), bl);
+  m_notifier.notify(bl, nullptr, on_finish);
 }
 
 template <typename I>
@@ -291,7 +364,7 @@ void ImageWatcher<I>::notify_header_update(librados::IoCtx &io_ctx,
   // supports legacy (empty buffer) clients
   bufferlist bl;
   ::encode(NotifyMessage(HeaderUpdatePayload()), bl);
-  io_ctx.notify2(oid, bl, watcher::Notifier::NOTIFY_TIMEOUT, nullptr);
+  io_ctx.notify2(oid, bl, image_watcher::Notifier::NOTIFY_TIMEOUT, nullptr);
 }
 
 template <typename I>
@@ -322,8 +395,8 @@ void ImageWatcher<I>::set_owner_client_id(const ClientId& client_id) {
 
 template <typename I>
 ClientId ImageWatcher<I>::get_client_id() {
-  RWLock::RLocker l(this->m_watch_lock);
-  return ClientId(m_image_ctx.md_ctx.get_instance_id(), this->m_watch_handle);
+  RWLock::RLocker l(m_watch_lock);
+  return ClientId(m_image_ctx.md_ctx.get_instance_id(), m_watch_handle);
 }
 
 template <typename I>
@@ -336,7 +409,9 @@ void ImageWatcher<I>::notify_acquired_lock() {
     set_owner_client_id(client_id);
   }
 
-  send_notify(AcquiredLockPayload(client_id));
+  bufferlist bl;
+  ::encode(NotifyMessage(AcquiredLockPayload(client_id)), bl);
+  m_notifier.notify(bl, nullptr, nullptr);
 }
 
 template <typename I>
@@ -348,7 +423,9 @@ void ImageWatcher<I>::notify_released_lock() {
     set_owner_client_id(ClientId());
   }
 
-  send_notify(ReleasedLockPayload(get_client_id()));
+  bufferlist bl;
+  ::encode(NotifyMessage(ReleasedLockPayload(get_client_id())), bl);
+  m_notifier.notify(bl, nullptr, nullptr);
 }
 
 template <typename I>
@@ -362,8 +439,8 @@ void ImageWatcher<I>::schedule_request_lock(bool use_timer, int timer_delay) {
   assert(m_image_ctx.exclusive_lock &&
          !m_image_ctx.exclusive_lock->is_lock_owner());
 
-  RWLock::RLocker watch_locker(this->m_watch_lock);
-  if (this->m_watch_state == Watcher::WATCH_STATE_REGISTERED) {
+  RWLock::RLocker watch_locker(m_watch_lock);
+  if (m_watch_state == WATCH_STATE_REGISTERED) {
     ldout(m_image_ctx.cct, 15) << this << " requesting exclusive lock" << dendl;
 
     FunctionContext *ctx = new FunctionContext(
@@ -372,8 +449,8 @@ void ImageWatcher<I>::schedule_request_lock(bool use_timer, int timer_delay) {
       if (timer_delay < 0) {
         timer_delay = RETRY_DELAY_SECONDS;
       }
-      m_task_finisher->add_event_after(TASK_CODE_REQUEST_LOCK,
-                                       timer_delay, ctx);
+      m_task_finisher->add_event_after(TASK_CODE_REQUEST_LOCK, timer_delay,
+                                       ctx);
     } else {
       m_task_finisher->queue(TASK_CODE_REQUEST_LOCK, ctx);
     }
@@ -394,9 +471,10 @@ void ImageWatcher<I>::notify_request_lock() {
 
   ldout(m_image_ctx.cct, 10) << this << " notify request lock" << dendl;
 
-  notify_lock_owner(RequestLockPayload(get_client_id(), false),
-      create_context_callback<
-        ImageWatcher, &ImageWatcher<I>::handle_request_lock>(this));
+  bufferlist bl;
+  ::encode(NotifyMessage(RequestLockPayload(get_client_id(), false)), bl);
+  notify_lock_owner(std::move(bl), create_context_callback<
+    ImageWatcher, &ImageWatcher<I>::handle_request_lock>(this));
 }
 
 template <typename I>
@@ -433,16 +511,11 @@ void ImageWatcher<I>::handle_request_lock(int r) {
 }
 
 template <typename I>
-void ImageWatcher<I>::notify_lock_owner(const Payload& payload,
-                                        Context *on_finish) {
+void ImageWatcher<I>::notify_lock_owner(bufferlist &&bl, Context *on_finish) {
   assert(on_finish != nullptr);
   assert(m_image_ctx.owner_lock.is_locked());
-
-  bufferlist bl;
-  ::encode(NotifyMessage(payload), bl);
-
   NotifyLockOwner *notify_lock_owner = NotifyLockOwner::create(
-    m_image_ctx, this->m_notifier, std::move(bl), on_finish);
+    m_image_ctx, m_notifier, std::move(bl), on_finish);
   notify_lock_owner->send();
 }
 
@@ -469,8 +542,7 @@ void ImageWatcher<I>::schedule_async_request_timed_out(const AsyncRequestId &id)
   Task task(TASK_CODE_ASYNC_REQUEST, id);
   m_task_finisher->cancel(task);
 
-  m_task_finisher->add_event_after(task, m_image_ctx.request_timed_out_seconds,
-                                   ctx);
+  m_task_finisher->add_event_after(task, m_image_ctx.request_timed_out_seconds, ctx);
 }
 
 template <typename I>
@@ -484,9 +556,9 @@ void ImageWatcher<I>::async_request_timed_out(const AsyncRequestId &id) {
 
 template <typename I>
 void ImageWatcher<I>::notify_async_request(const AsyncRequestId &async_request_id,
-                                           const Payload& payload,
-                                           ProgressContext& prog_ctx,
-                                           Context *on_finish) {
+				           bufferlist &&in,
+				        ProgressContext& prog_ctx,
+                                        Context *on_finish) {
   assert(on_finish != nullptr);
   assert(m_image_ctx.owner_lock.is_locked());
 
@@ -502,7 +574,6 @@ void ImageWatcher<I>::notify_async_request(const AsyncRequestId &async_request_i
       }
     }
   });
-
   Context *on_complete = new FunctionContext(
     [this, async_request_id, on_finish](int r) {
       m_task_finisher->cancel(Task(TASK_CODE_ASYNC_REQUEST, async_request_id));
@@ -515,7 +586,7 @@ void ImageWatcher<I>::notify_async_request(const AsyncRequestId &async_request_i
   }
 
   schedule_async_request_timed_out(async_request_id);
-  notify_lock_owner(payload, on_notify);
+  notify_lock_owner(std::move(in), on_notify);
 }
 
 template <typename I>
@@ -689,7 +760,7 @@ bool ImageWatcher<I>::handle_payload(const FlattenPayload &payload,
       ProgressContext *prog_ctx;
       r = prepare_async_request(payload.async_request_id, &new_request,
                                 &ctx, &prog_ctx);
-      if (r == 0 && new_request) {
+      if (new_request) {
         ldout(m_image_ctx.cct, 10) << this << " remote flatten request: "
 				   << payload.async_request_id << dendl;
         m_image_ctx.operations->execute_flatten(*prog_ctx, ctx);
@@ -715,12 +786,11 @@ bool ImageWatcher<I>::handle_payload(const ResizePayload &payload,
       ProgressContext *prog_ctx;
       r = prepare_async_request(payload.async_request_id, &new_request,
                                 &ctx, &prog_ctx);
-      if (r == 0 && new_request) {
+      if (new_request) {
         ldout(m_image_ctx.cct, 10) << this << " remote resize request: "
 				   << payload.async_request_id << " "
-				   << payload.size << " "
-				   << payload.allow_shrink << dendl;
-        m_image_ctx.operations->execute_resize(payload.size, payload.allow_shrink, *prog_ctx, ctx, 0);
+				   << payload.size << dendl;
+        m_image_ctx.operations->execute_resize(payload.size, *prog_ctx, ctx, 0);
       }
 
       ::encode(ResponseMessage(r), ack_ctx->out);
@@ -741,8 +811,7 @@ bool ImageWatcher<I>::handle_payload(const SnapCreatePayload &payload,
       ldout(m_image_ctx.cct, 10) << this << " remote snap_create request: "
 			         << payload.snap_name << dendl;
 
-      m_image_ctx.operations->execute_snap_create(payload.snap_namespace,
-						  payload.snap_name,
+      m_image_ctx.operations->execute_snap_create(payload.snap_name,
                                                   new C_ResponseMessage(ack_ctx),
                                                   0, false);
       return false;
@@ -785,8 +854,7 @@ bool ImageWatcher<I>::handle_payload(const SnapRemovePayload &payload,
       ldout(m_image_ctx.cct, 10) << this << " remote snap_remove request: "
 			         << payload.snap_name << dendl;
 
-      m_image_ctx.operations->execute_snap_remove(payload.snap_namespace,
-						  payload.snap_name,
+      m_image_ctx.operations->execute_snap_remove(payload.snap_name,
                                                   new C_ResponseMessage(ack_ctx));
       return false;
     } else if (r < 0) {
@@ -806,8 +874,7 @@ bool ImageWatcher<I>::handle_payload(const SnapProtectPayload& payload,
       ldout(m_image_ctx.cct, 10) << this << " remote snap_protect request: "
                                  << payload.snap_name << dendl;
 
-      m_image_ctx.operations->execute_snap_protect(payload.snap_namespace,
-						   payload.snap_name,
+      m_image_ctx.operations->execute_snap_protect(payload.snap_name,
                                                    new C_ResponseMessage(ack_ctx));
       return false;
     } else if (r < 0) {
@@ -827,8 +894,7 @@ bool ImageWatcher<I>::handle_payload(const SnapUnprotectPayload& payload,
       ldout(m_image_ctx.cct, 10) << this << " remote snap_unprotect request: "
                                  << payload.snap_name << dendl;
 
-      m_image_ctx.operations->execute_snap_unprotect(payload.snap_namespace,
-						     payload.snap_name,
+      m_image_ctx.operations->execute_snap_unprotect(payload.snap_name,
                                                      new C_ResponseMessage(ack_ctx));
       return false;
     } else if (r < 0) {
@@ -850,7 +916,7 @@ bool ImageWatcher<I>::handle_payload(const RebuildObjectMapPayload& payload,
       ProgressContext *prog_ctx;
       r = prepare_async_request(payload.async_request_id, &new_request,
                                 &ctx, &prog_ctx);
-      if (r == 0 && new_request) {
+      if (new_request) {
         ldout(m_image_ctx.cct, 10) << this
                                    << " remote rebuild object map request: "
                                    << payload.async_request_id << dendl;
@@ -886,28 +952,6 @@ bool ImageWatcher<I>::handle_payload(const RenamePayload& payload,
 }
 
 template <typename I>
-bool ImageWatcher<I>::handle_payload(const UpdateFeaturesPayload& payload,
-                                     C_NotifyAck *ack_ctx) {
-  RWLock::RLocker owner_locker(m_image_ctx.owner_lock);
-  if (m_image_ctx.exclusive_lock != nullptr) {
-    int r;
-    if (m_image_ctx.exclusive_lock->accept_requests(&r)) {
-      ldout(m_image_ctx.cct, 10) << this << " remote update_features request: "
-                                 << payload.features << " "
-                                 << (payload.enabled ? "enabled" : "disabled")
-                                 << dendl;
-
-      m_image_ctx.operations->execute_update_features(
-        payload.features, payload.enabled, new C_ResponseMessage(ack_ctx), 0);
-      return false;
-    } else if (r < 0) {
-      ::encode(ResponseMessage(r), ack_ctx->out);
-    }
-  }
-  return true;
-}
-
-template <typename I>
 bool ImageWatcher<I>::handle_payload(const UnknownPayload &payload,
 			             C_NotifyAck *ack_ctx) {
   RWLock::RLocker l(m_image_ctx.owner_lock);
@@ -922,14 +966,18 @@ bool ImageWatcher<I>::handle_payload(const UnknownPayload &payload,
 
 template <typename I>
 void ImageWatcher<I>::process_payload(uint64_t notify_id, uint64_t handle,
-                                      const Payload &payload) {
-  apply_visitor(HandlePayloadVisitor<ImageWatcher<I>>(this, notify_id, handle),
-                payload);
+                                      const Payload &payload, int r) {
+  if (r < 0) {
+    bufferlist out_bl;
+    acknowledge_notify(notify_id, handle, out_bl);
+  } else {
+    apply_visitor(HandlePayloadVisitor(this, notify_id, handle), payload);
+  }
 }
 
 template <typename I>
 void ImageWatcher<I>::handle_notify(uint64_t notify_id, uint64_t handle,
-			            uint64_t notifier_id, bufferlist &bl) {
+			            bufferlist &bl) {
   NotifyMessage notify_message;
   if (bl.length() == 0) {
     // legacy notification for header updates
@@ -951,7 +999,7 @@ void ImageWatcher<I>::handle_notify(uint64_t notify_id, uint64_t handle,
     m_image_ctx.state->refresh(new C_ProcessPayload(this, notify_id, handle,
                                                     notify_message.payload));
   } else {
-    process_payload(notify_id, handle, notify_message.payload);
+    process_payload(notify_id, handle, notify_message.payload, 0);
   }
 }
 
@@ -965,32 +1013,81 @@ void ImageWatcher<I>::handle_error(uint64_t handle, int err) {
     set_owner_client_id(ClientId());
   }
 
-  Watcher::handle_error(handle, err);
+  RWLock::WLocker l(m_watch_lock);
+  if (m_watch_state == WATCH_STATE_REGISTERED) {
+    m_watch_state = WATCH_STATE_ERROR;
+
+    FunctionContext *ctx = new FunctionContext(
+      boost::bind(&ImageWatcher<I>::rewatch, this));
+    m_task_finisher->queue(TASK_CODE_REREGISTER_WATCH, ctx);
+  }
 }
 
 template <typename I>
-void ImageWatcher<I>::handle_rewatch_complete(int r) {
+void ImageWatcher<I>::acknowledge_notify(uint64_t notify_id, uint64_t handle,
+				         bufferlist &out) {
+  m_image_ctx.md_ctx.notify_ack(m_image_ctx.header_oid, notify_id, handle, out);
+}
+
+template <typename I>
+void ImageWatcher<I>::rewatch() {
+  ldout(m_image_ctx.cct, 10) << this << " re-registering image watch" << dendl;
+
+  RWLock::WLocker l(m_watch_lock);
+  if (m_watch_state != WATCH_STATE_ERROR) {
+    return;
+  }
+  m_watch_state = WATCH_STATE_REWATCHING;
+
+  Context *ctx = create_context_callback<
+    ImageWatcher<I>, &ImageWatcher<I>::handle_rewatch>(this);
+  RewatchRequest<I> *req = RewatchRequest<I>::create(m_image_ctx, m_watch_lock,
+                                                     &m_watch_ctx,
+                                                     &m_watch_handle, ctx);
+  req->send();
+}
+
+template <typename I>
+void ImageWatcher<I>::handle_rewatch(int r) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 10) << this << " " << __func__ << ": r=" << r << dendl;
 
-  {
-    RWLock::RLocker owner_locker(m_image_ctx.owner_lock);
-    if (m_image_ctx.exclusive_lock != nullptr) {
-      // update the lock cookie with the new watch handle
-      m_image_ctx.exclusive_lock->reacquire_lock();
-    }
+  WatchState next_watch_state = WATCH_STATE_REGISTERED;
+  if (r < 0) {
+    // only EBLACKLISTED or ENOENT can be returned
+    assert(r == -EBLACKLISTED || r == -ENOENT);
+    next_watch_state = WATCH_STATE_UNREGISTERED;
   }
 
-  // image might have been updated while we didn't have active watch
-  handle_payload(HeaderUpdatePayload(), nullptr);
+  Context *unregister_watch_ctx = nullptr;
+  {
+    RWLock::WLocker watch_locker(m_watch_lock);
+    assert(m_watch_state == WATCH_STATE_REWATCHING);
+    m_watch_state = next_watch_state;
+
+    std::swap(unregister_watch_ctx, m_unregister_watch_ctx);
+
+    // image might have been updated while we didn't have active watch
+    handle_payload(HeaderUpdatePayload(), nullptr);
+  }
+
+  // wake up pending unregister request
+  if (unregister_watch_ctx != nullptr) {
+    unregister_watch_ctx->complete(0);
+  }
 }
 
 template <typename I>
-void ImageWatcher<I>::send_notify(const Payload &payload, Context *ctx) {
-  bufferlist bl;
+void ImageWatcher<I>::WatchCtx::handle_notify(uint64_t notify_id,
+                                              uint64_t handle,
+                                              uint64_t notifier_id,
+                                              bufferlist& bl) {
+  image_watcher.handle_notify(notify_id, handle, bl);
+}
 
-  ::encode(NotifyMessage(payload), bl);
-  Watcher::send_notify(bl, nullptr, ctx);
+template <typename I>
+void ImageWatcher<I>::WatchCtx::handle_error(uint64_t handle, int err) {
+  image_watcher.handle_error(handle, err);
 }
 
 template <typename I>
@@ -999,8 +1096,27 @@ void ImageWatcher<I>::RemoteContext::finish(int r) {
 }
 
 template <typename I>
+ImageWatcher<I>::C_NotifyAck::C_NotifyAck(ImageWatcher *image_watcher,
+                                          uint64_t notify_id, uint64_t handle)
+  : image_watcher(image_watcher), notify_id(notify_id), handle(handle) {
+  CephContext *cct = image_watcher->m_image_ctx.cct;
+  ldout(cct, 10) << this << " C_NotifyAck start: id=" << notify_id << ", "
+                 << "handle=" << handle << dendl;
+}
+
+template <typename I>
+void ImageWatcher<I>::C_NotifyAck::finish(int r) {
+  assert(r == 0);
+  CephContext *cct = image_watcher->m_image_ctx.cct;
+  ldout(cct, 10) << this << " C_NotifyAck finish: id=" << notify_id << ", "
+                 << "handle=" << handle << dendl;
+
+  image_watcher->acknowledge_notify(notify_id, handle, out);
+}
+
+template <typename I>
 void ImageWatcher<I>::C_ResponseMessage::finish(int r) {
-  CephContext *cct = notify_ack->cct;
+  CephContext *cct = notify_ack->image_watcher->m_image_ctx.cct;
   ldout(cct, 10) << this << " C_ResponseMessage: r=" << r << dendl;
 
   ::encode(ResponseMessage(r), notify_ack->out);

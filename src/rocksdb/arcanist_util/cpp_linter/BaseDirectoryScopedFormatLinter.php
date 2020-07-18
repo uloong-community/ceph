@@ -44,7 +44,7 @@ abstract class BaseDirectoryScopedFormatLinter extends ArcanistLinter {
       $futures[$path] = $this->getFormatFuture($path, $changed);
     }
 
-    foreach (id(new FutureIterator($futures))->limit(8) as $p => $f) {
+    foreach (Futures($futures)->limit(8) as $p => $f) {
       $this->rawLintOutput[$p] = $f->resolvex();
     }
   }

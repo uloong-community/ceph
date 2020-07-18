@@ -4,13 +4,11 @@
 #include "tools/rbd_mirror/Threads.h"
 #include "common/Timer.h"
 #include "common/WorkQueue.h"
-#include "librbd/ImageCtx.h"
 
 namespace rbd {
 namespace mirror {
 
-template <typename I>
-Threads<I>::Threads(CephContext *cct) : timer_lock("Threads::timer_lock") {
+Threads::Threads(CephContext *cct) : timer_lock("Threads::timer_lock") {
   thread_pool = new ThreadPool(cct, "Journaler::thread_pool", "tp_journal",
                                cct->_conf->rbd_op_threads, "rbd_op_threads");
   thread_pool->start();
@@ -22,8 +20,7 @@ Threads<I>::Threads(CephContext *cct) : timer_lock("Threads::timer_lock") {
   timer->init();
 }
 
-template <typename I>
-Threads<I>::~Threads() {
+Threads::~Threads() {
   {
     Mutex::Locker timer_locker(timer_lock);
     timer->shutdown();
@@ -39,5 +36,3 @@ Threads<I>::~Threads() {
 
 } // namespace mirror
 } // namespace rbd
-
-template class rbd::mirror::Threads<librbd::ImageCtx>;

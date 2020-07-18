@@ -1,6 +1,12 @@
 // -*- mode:C; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
+#include <iostream>
+
+#include <string.h>
+#include <stdlib.h>
+#include <errno.h>
+
 #include "include/types.h"
 #include "include/utime.h"
 #include "objclass/objclass.h"
@@ -13,6 +19,12 @@
 
 CLS_VER(1,0)
 CLS_NAME(log)
+
+cls_handle_t h_class;
+cls_method_handle_t h_log_add;
+cls_method_handle_t h_log_list;
+cls_method_handle_t h_log_trim;
+cls_method_handle_t h_log_info;
 
 static string log_index_prefix = "1_";
 
@@ -120,7 +132,7 @@ static int cls_log_add(cls_method_context_t hctx, bufferlist *in, bufferlist *ou
       index = entry.id;
     }
 
-    CLS_LOG(20, "storing entry at %s", index.c_str());
+    CLS_LOG(0, "storing entry at %s", index.c_str());
 
 
     if (index > header.max_marker)
@@ -170,22 +182,24 @@ static int cls_log_list(cls_method_context_t hctx, bufferlist *in, bufferlist *o
   if (!max_entries || max_entries > MAX_ENTRIES)
     max_entries = MAX_ENTRIES;
 
-  cls_log_list_ret ret;
-
-  int rc = cls_cxx_map_get_vals(hctx, from_index, log_index_prefix, max_entries, &keys, &ret.truncated);
+  int rc = cls_cxx_map_get_vals(hctx, from_index, log_index_prefix, max_entries + 1, &keys);
   if (rc < 0)
     return rc;
+
+  cls_log_list_ret ret;
 
   list<cls_log_entry>& entries = ret.entries;
   map<string, bufferlist>::iterator iter = keys.begin();
 
+  bool done = false;
   string marker;
 
-  for (; iter != keys.end(); ++iter) {
+  size_t i;
+  for (i = 0; i < max_entries && iter != keys.end(); ++i, ++iter) {
     const string& index = iter->first;
     marker = index;
     if (use_time_boundary && index.compare(0, to_index.size(), to_index) >= 0) {
-      ret.truncated = false;
+      done = true;
       break;
     }
 
@@ -200,7 +214,11 @@ static int cls_log_list(cls_method_context_t hctx, bufferlist *in, bufferlist *o
     }
   }
 
+  if (iter == keys.end())
+    done = true;
+
   ret.marker = marker;
+  ret.truncated = !done;
 
   ::encode(ret, *out);
 
@@ -238,16 +256,16 @@ static int cls_log_trim(cls_method_context_t hctx, bufferlist *in, bufferlist *o
 
 #define MAX_TRIM_ENTRIES 1000
   size_t max_entries = MAX_TRIM_ENTRIES;
-  bool more;
 
-  int rc = cls_cxx_map_get_vals(hctx, from_index, log_index_prefix, max_entries, &keys, &more);
+  int rc = cls_cxx_map_get_vals(hctx, from_index, log_index_prefix, max_entries, &keys);
   if (rc < 0)
     return rc;
 
   map<string, bufferlist>::iterator iter = keys.begin();
 
+  size_t i;
   bool removed = false;
-  for (; iter != keys.end(); ++iter) {
+  for (i = 0; i < max_entries && iter != keys.end(); ++i, ++iter) {
     const string& index = iter->first;
 
     CLS_LOG(20, "index=%s to_index=%s", index.c_str(), to_index.c_str());
@@ -294,15 +312,9 @@ static int cls_log_info(cls_method_context_t hctx, bufferlist *in, bufferlist *o
   return 0;
 }
 
-CLS_INIT(log)
+void __cls_init()
 {
   CLS_LOG(1, "Loaded log class!");
-
-  cls_handle_t h_class;
-  cls_method_handle_t h_log_add;
-  cls_method_handle_t h_log_list;
-  cls_method_handle_t h_log_trim;
-  cls_method_handle_t h_log_info;
 
   cls_register("log", &h_class);
 

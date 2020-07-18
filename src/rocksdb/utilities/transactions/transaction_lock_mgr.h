@@ -1,4 +1,4 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2015, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
@@ -9,13 +9,10 @@
 #include <chrono>
 #include <string>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
-#include "monitoring/instrumented_mutex.h"
 #include "rocksdb/utilities/transaction.h"
-#include "util/autovector.h"
-#include "util/hash_map.h"
+#include "util/instrumented_mutex.h"
 #include "util/thread_local.h"
 #include "utilities/transactions/transaction_impl.h"
 
@@ -27,12 +24,10 @@ struct LockMap;
 struct LockMapStripe;
 
 class Slice;
-class TransactionDBImpl;
 
 class TransactionLockMgr {
  public:
-  TransactionLockMgr(TransactionDB* txn_db, size_t default_num_stripes,
-                     int64_t max_num_locks,
+  TransactionLockMgr(size_t default_num_stripes, int64_t max_num_locks,
                      std::shared_ptr<TransactionDBMutexFactory> factory);
 
   ~TransactionLockMgr();
@@ -47,8 +42,8 @@ class TransactionLockMgr {
 
   // Attempt to lock key.  If OK status is returned, the caller is responsible
   // for calling UnLock() on this key.
-  Status TryLock(TransactionImpl* txn, uint32_t column_family_id,
-                 const std::string& key, Env* env, bool exclusive);
+  Status TryLock(const TransactionImpl* txn, uint32_t column_family_id,
+                 const std::string& key, Env* env);
 
   // Unlock a key locked by TryLock().  txn must be the same Transaction that
   // locked this key.
@@ -57,25 +52,17 @@ class TransactionLockMgr {
   void UnLock(TransactionImpl* txn, uint32_t column_family_id,
               const std::string& key, Env* env);
 
-  using LockStatusData = std::unordered_multimap<uint32_t, KeyLockInfo>;
-  LockStatusData GetLockStatusData();
-
  private:
-  TransactionDBImpl* txn_db_impl_;
-
   // Default number of lock map stripes per column family
   const size_t default_num_stripes_;
 
   // Limit on number of keys locked per column family
   const int64_t max_num_locks_;
 
-  // The following lock order must be satisfied in order to avoid deadlocking
-  // ourselves.
-  //   - lock_map_mutex_
-  //   - stripe mutexes in ascending cf id, ascending stripe order
-  //   - wait_txn_map_mutex_
-  //
-  // Must be held when accessing/modifying lock_maps_.
+  // Used to allocate mutexes/condvars to use when locking keys
+  std::shared_ptr<TransactionDBMutexFactory> mutex_factory_;
+
+  // Must be held when accessing/modifying lock_maps_
   InstrumentedMutex lock_map_mutex_;
 
   // Map of ColumnFamilyId to locked key info
@@ -86,41 +73,17 @@ class TransactionLockMgr {
   // to avoid acquiring a mutex in order to look up a LockMap
   std::unique_ptr<ThreadLocalPtr> lock_maps_cache_;
 
-  // Must be held when modifying wait_txn_map_ and rev_wait_txn_map_.
-  std::mutex wait_txn_map_mutex_;
-
-  // Maps from waitee -> number of waiters.
-  HashMap<TransactionID, int> rev_wait_txn_map_;
-  // Maps from waiter -> waitee.
-  HashMap<TransactionID, autovector<TransactionID>> wait_txn_map_;
-
-  // Used to allocate mutexes/condvars to use when locking keys
-  std::shared_ptr<TransactionDBMutexFactory> mutex_factory_;
-
-  bool IsLockExpired(TransactionID txn_id, const LockInfo& lock_info, Env* env,
-                     uint64_t* wait_time);
+  bool IsLockExpired(const LockInfo& lock_info, Env* env, uint64_t* wait_time);
 
   std::shared_ptr<LockMap> GetLockMap(uint32_t column_family_id);
 
-  Status AcquireWithTimeout(TransactionImpl* txn, LockMap* lock_map,
-                            LockMapStripe* stripe, uint32_t column_family_id,
+  Status AcquireWithTimeout(LockMap* lock_map, LockMapStripe* stripe,
                             const std::string& key, Env* env, int64_t timeout,
                             const LockInfo& lock_info);
 
   Status AcquireLocked(LockMap* lock_map, LockMapStripe* stripe,
                        const std::string& key, Env* env,
-                       const LockInfo& lock_info, uint64_t* wait_time,
-                       autovector<TransactionID>* txn_ids);
-
-  void UnLockKey(const TransactionImpl* txn, const std::string& key,
-                 LockMapStripe* stripe, LockMap* lock_map, Env* env);
-
-  bool IncrementWaiters(const TransactionImpl* txn,
-                        const autovector<TransactionID>& wait_ids);
-  void DecrementWaiters(const TransactionImpl* txn,
-                        const autovector<TransactionID>& wait_ids);
-  void DecrementWaitersImpl(const TransactionImpl* txn,
-                            const autovector<TransactionID>& wait_ids);
+                       const LockInfo& lock_info, uint64_t* wait_time);
 
   // No copying allowed
   TransactionLockMgr(const TransactionLockMgr&);

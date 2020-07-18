@@ -14,21 +14,22 @@
 #ifndef XIO_POOL_H
 #define XIO_POOL_H
 
-#include <atomic>
-#include <vector>
-#include <cstdlib>
-#include <cstring>
-#include <cstdint>
-
 extern "C" {
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
 #include "libxio.h"
 }
-
+#include <vector>
+#include "include/atomic.h"
 #include "common/likely.h"
+
 
 static inline int xpool_alloc(struct xio_mempool *pool, uint64_t size,
 			      struct xio_reg_mem* mp);
 static inline void xpool_free(uint64_t size, struct xio_reg_mem* mp);
+
+using ceph::atomic_t;
 
 class XioPool
 {
@@ -94,77 +95,84 @@ private:
     NUM_SLABS,
   };
 
-  std::atomic<unsigned> ctr_set[NUM_SLABS] = {};
-  std::atomic<unsigned> msg_cnt = { 0 };  // send msgs
-  std::atomic<unsigned> hook_cnt = { 0 }; // recv msgs
+  atomic_t ctr_set[NUM_SLABS];
+
+  atomic_t msg_cnt;  // send msgs
+  atomic_t hook_cnt; // recv msgs
 
 public:
+  XioPoolStats() : msg_cnt(0), hook_cnt(0) {
+    for (int ix = 0; ix < NUM_SLABS; ++ix) {
+      ctr_set[ix].set(0);
+    }
+  }
+
   void dump(const char* tag, uint64_t serial);
 
   void inc(uint64_t size) {
     if (size <= 64) {
-      (ctr_set[SLAB_64])++;
+      (ctr_set[SLAB_64]).inc();
       return;
     }
     if (size <= 256) {
-      (ctr_set[SLAB_256])++;
+      (ctr_set[SLAB_256]).inc();
       return;
     }
     if (size <= 1024) {
-      (ctr_set[SLAB_1024])++;
+      (ctr_set[SLAB_1024]).inc();
       return;
     }
     if (size <= 8192) {
-      (ctr_set[SLAB_PAGE])++;
+      (ctr_set[SLAB_PAGE]).inc();
       return;
     }
-    (ctr_set[SLAB_MAX])++;
+    (ctr_set[SLAB_MAX]).inc();
   }
 
   void dec(uint64_t size) {
     if (size <= 64) {
-      (ctr_set[SLAB_64])--;
+      (ctr_set[SLAB_64]).dec();
       return;
     }
     if (size <= 256) {
-      (ctr_set[SLAB_256])--;
+      (ctr_set[SLAB_256]).dec();
       return;
     }
     if (size <= 1024) {
-      (ctr_set[SLAB_1024])--;
+      (ctr_set[SLAB_1024]).dec();
       return;
     }
     if (size <= 8192) {
-      (ctr_set[SLAB_PAGE])--;
+      (ctr_set[SLAB_PAGE]).dec();
       return;
     }
-    (ctr_set[SLAB_MAX])--;
+    (ctr_set[SLAB_MAX]).dec();
   }
 
-  void inc_overflow() { ctr_set[SLAB_OVERFLOW]++; }
-  void dec_overflow() { ctr_set[SLAB_OVERFLOW]--; }
+  void inc_overflow() { ctr_set[SLAB_OVERFLOW].inc(); }
+  void dec_overflow() { ctr_set[SLAB_OVERFLOW].dec(); }
 
   void inc_msgcnt() {
     if (unlikely(XioPool::trace_msgcnt)) {
-      msg_cnt++;
+      msg_cnt.inc();
     }
   }
 
   void dec_msgcnt() {
     if (unlikely(XioPool::trace_msgcnt)) {
-      msg_cnt--;
+      msg_cnt.dec();
     }
   }
 
   void inc_hookcnt() {
     if (unlikely(XioPool::trace_msgcnt)) {
-      hook_cnt++;
+      hook_cnt.inc();
     }
   }
 
   void dec_hookcnt() {
     if (unlikely(XioPool::trace_msgcnt)) {
-      hook_cnt--;
+      hook_cnt.dec();
     }
   }
 };
@@ -178,7 +186,7 @@ static inline int xpool_alloc(struct xio_mempool *pool, uint64_t size,
   int r = xio_mempool_alloc(pool, size, mp);
   if (r == 0) {
     if (unlikely(XioPool::trace_mempool))
-      xp_stats += size;
+      xp_stats.inc(size);
     return 0;
   }
   // fall back to malloc on errors
@@ -194,7 +202,7 @@ static inline void xpool_free(uint64_t size, struct xio_reg_mem* mp)
 {
   if (mp->length) {
     if (unlikely(XioPool::trace_mempool))
-      xp_stats -= size;
+      xp_stats.dec(size);
     xio_mempool_free(mp);
   } else { // from malloc
     if (unlikely(XioPool::trace_mempool))

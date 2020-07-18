@@ -1,1 +1,7 @@
-../../../config/rados.yaml
+overrides:
+  ceph:
+    conf:
+      osd:
+        osd op queue: debug_random
+        osd op queue cut off: debug_random
+        osd debug verify cached snaps: true

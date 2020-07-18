@@ -1,6 +1,5 @@
 roles:
 - - mon.a
-  - mgr.x
   - mds.a
   - osd.0
   - osd.1
@@ -20,7 +19,7 @@ tasks:
 - ceph:
     fs: xfs
     log-whitelist:
-    - but it is still running
+    - wrongly marked me down
     conf:
       client.rest0:
         debug ms: 1

@@ -24,6 +24,7 @@
 #include "global/global_context.h"
 #include "common/config.h"
 #include "gtest/gtest.h"
+#include "test/unit.h"
 
 
 template <typename T>
@@ -277,7 +278,7 @@ TEST(ErasureCodeTest, encode)
   }
 }
 
-TEST(ErasureCodeTest, create_rule)
+TEST(ErasureCodeTest, create_ruleset)
 {
   CrushWrapper *c = new CrushWrapper;
   c->create();
@@ -306,8 +307,6 @@ TEST(ErasureCodeTest, create_rule)
     }
   }
 
-  c->finalize();
-
   {
     stringstream ss;
     ErasureCodeJerasureReedSolomonVandermonde jerasure;
@@ -316,9 +315,9 @@ TEST(ErasureCodeTest, create_rule)
     profile["m"] = "2";
     profile["w"] = "8";
     jerasure.init(profile, &cerr);
-    int ruleset = jerasure.create_rule("myrule", *c, &ss);
+    int ruleset = jerasure.create_ruleset("myrule", *c, &ss);
     EXPECT_EQ(0, ruleset);
-    EXPECT_EQ(-EEXIST, jerasure.create_rule("myrule", *c, &ss));
+    EXPECT_EQ(-EEXIST, jerasure.create_ruleset("myrule", *c, &ss));
     //
     // the minimum that is expected from the created ruleset is to
     // successfully map get_chunk_count() devices from the crushmap,
@@ -327,7 +326,7 @@ TEST(ErasureCodeTest, create_rule)
     vector<__u32> weight(c->get_max_devices(), 0x10000);
     vector<int> out;
     int x = 0;
-    c->do_rule(ruleset, x, out, jerasure.get_chunk_count(), weight, 0);
+    c->do_rule(ruleset, x, out, jerasure.get_chunk_count(), weight);
     ASSERT_EQ(out.size(), jerasure.get_chunk_count());
     for (unsigned i=0; i<out.size(); ++i)
       ASSERT_NE(CRUSH_ITEM_NONE, out[i]);
@@ -339,9 +338,9 @@ TEST(ErasureCodeTest, create_rule)
     profile["k"] = "2";
     profile["m"] = "2";
     profile["w"] = "8";
-    profile["crush-root"] = "BAD";
+    profile["ruleset-root"] = "BAD";
     jerasure.init(profile, &cerr);
-    EXPECT_EQ(-ENOENT, jerasure.create_rule("otherrule", *c, &ss));
+    EXPECT_EQ(-ENOENT, jerasure.create_ruleset("otherrule", *c, &ss));
     EXPECT_EQ("root item BAD does not exist", ss.str());
   }
   {
@@ -351,9 +350,9 @@ TEST(ErasureCodeTest, create_rule)
     profile["k"] = "2";
     profile["m"] = "2";
     profile["w"] = "8";
-    profile["crush-failure-domain"] = "WORSE";
+    profile["ruleset-failure-domain"] = "WORSE";
     jerasure.init(profile, &cerr);
-    EXPECT_EQ(-EINVAL, jerasure.create_rule("otherrule", *c, &ss));
+    EXPECT_EQ(-EINVAL, jerasure.create_ruleset("otherrule", *c, &ss));
     EXPECT_EQ("unknown type WORSE", ss.str());
   }
 }

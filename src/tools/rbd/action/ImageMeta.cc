@@ -97,12 +97,9 @@ static int do_metadata_set(librbd::Image& image, const char *key,
 static int do_metadata_remove(librbd::Image& image, const char *key)
 {
   int r = image.metadata_remove(key);
-  if (r == -ENOENT) {
-      std::cerr << "rbd: no existing metadata key " << key << " of image : "
-                << cpp_strerror(r) << std::endl;
-  } else if(r < 0) {
-      std::cerr << "failed to remove metadata " << key << " of image : "
-                << cpp_strerror(r) << std::endl;
+  if (r < 0) {
+    std::cerr << "failed to remove metadata " << key << " of image : "
+              << cpp_strerror(r) << std::endl;
   }
   return r;
 }
@@ -147,7 +144,7 @@ int execute_list(const po::variables_map &vm) {
   librados::Rados rados;
   librados::IoCtx io_ctx;
   librbd::Image image;
-  r = utils::init_and_open_image(pool_name, image_name, "", "", false,
+  r = utils::init_and_open_image(pool_name, image_name, "", false,
                                  &rados, &io_ctx, &image);
   if (r < 0) {
     return r;
@@ -189,7 +186,7 @@ int execute_get(const po::variables_map &vm) {
   librados::Rados rados;
   librados::IoCtx io_ctx;
   librbd::Image image;
-  r = utils::init_and_open_image(pool_name, image_name, "", "", false,
+  r = utils::init_and_open_image(pool_name, image_name, "", false,
                                  &rados, &io_ctx, &image);
   if (r < 0) {
     return r;
@@ -239,7 +236,7 @@ int execute_set(const po::variables_map &vm) {
   librados::Rados rados;
   librados::IoCtx io_ctx;
   librbd::Image image;
-  r = utils::init_and_open_image(pool_name, image_name, "", "", false,
+  r = utils::init_and_open_image(pool_name, image_name, "", false,
                                  &rados, &io_ctx, &image);
   if (r < 0) {
     return r;
@@ -281,7 +278,7 @@ int execute_remove(const po::variables_map &vm) {
   librados::Rados rados;
   librados::IoCtx io_ctx;
   librbd::Image image;
-  r = utils::init_and_open_image(pool_name, image_name, "", "", false,
+  r = utils::init_and_open_image(pool_name, image_name, "", false,
                                  &rados, &io_ctx, &image);
   if (r < 0) {
     return r;

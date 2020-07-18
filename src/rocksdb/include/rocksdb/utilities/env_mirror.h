@@ -15,9 +15,10 @@
 // semantics and behavior are correct (in that they match that of an
 // existing, stable Env, like the default POSIX one).
 
-#pragma once
-
 #ifndef ROCKSDB_LITE
+
+#ifndef STORAGE_ROCKSDB_INCLUDE_UTILITIES_ENVMIRROR_H_
+#define STORAGE_ROCKSDB_INCLUDE_UTLIITIES_ENVMIRROR_H_
 
 #include <iostream>
 #include <algorithm>
@@ -32,21 +33,9 @@ class WritableFileMirror;
 
 class EnvMirror : public EnvWrapper {
   Env* a_, *b_;
-  bool free_a_, free_b_;
 
  public:
-  EnvMirror(Env* a, Env* b, bool free_a=false, bool free_b=false)
-    : EnvWrapper(a),
-      a_(a),
-      b_(b),
-      free_a_(free_a),
-      free_b_(free_b) {}
-  ~EnvMirror() {
-    if (free_a_)
-      delete a_;
-    if (free_b_)
-      delete b_;
-  }
+  EnvMirror(Env* a, Env* b) : EnvWrapper(a), a_(a), b_(b) {}
 
   Status NewSequentialFile(const std::string& f, unique_ptr<SequentialFile>* r,
                            const EnvOptions& options) override;
@@ -166,11 +155,12 @@ class EnvMirror : public EnvWrapper {
     Status as = a_->UnlockFile(ml->a_);
     Status bs = b_->UnlockFile(ml->b_);
     assert(as == bs);
-    delete ml;
     return as;
   }
 };
 
 }  // namespace rocksdb
+
+#endif  // STORAGE_ROCKSDB_INCLUDE_UTILITIES_ENVMIRROR_H_
 
 #endif  // ROCKSDB_LITE

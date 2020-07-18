@@ -13,7 +13,9 @@
 #include <string>
 
 class Context;
+class ContextWQ;
 class Mutex;
+class SafeTimer;
 
 namespace journal {
 
@@ -106,8 +108,6 @@ struct MockJournaler {
   MOCK_METHOD2(get_cached_client, int(const std::string&, cls::journal::Client*));
   MOCK_METHOD2(update_client, void(const bufferlist &, Context *));
 
-  MOCK_METHOD4(allocate_tag, void(uint64_t, const bufferlist &,
-                                  cls::journal::Tag*, Context *));
   MOCK_METHOD3(get_tag, void(uint64_t, cls::journal::Tag *, Context *));
   MOCK_METHOD3(get_tags, void(uint64_t, journal::Journaler::Tags*, Context*));
   MOCK_METHOD4(get_tags, void(uint64_t, uint64_t, journal::Journaler::Tags*,
@@ -144,31 +144,28 @@ struct MockJournalerProxy {
     MockJournaler::get_instance().construct();
   }
 
-  template <typename WorkQueue, typename Timer>
-  MockJournalerProxy(WorkQueue *work_queue, Timer *timer, Mutex *timer_lock,
-                     librados::IoCtx &header_ioctx,
-                     const std::string &journal_id,
+  MockJournalerProxy(ContextWQ *work_queue, SafeTimer *timer, Mutex *timer_lock,
+                     librados::IoCtx &header_ioctx, const std::string &journal_id,
                      const std::string &client_id, const Settings&) {
     MockJournaler::get_instance().construct();
   }
 
-  void exists(Context *on_finish) const {
-    on_finish->complete(-EINVAL);
+  int exists(bool *header_exists) const {
+    return -EINVAL;
   }
-  void create(uint8_t order, uint8_t splay_width, int64_t pool_id, Context *on_finish) {
-    on_finish->complete(-EINVAL);
+  int create(uint8_t order, uint8_t splay_width, int64_t pool_id) {
+    return -EINVAL;
   }
-  void remove(bool force, Context *on_finish) {
-    on_finish->complete(-EINVAL);
+  int remove(bool force) {
+    return -EINVAL;
   }
   int register_client(const bufferlist &data) {
     return -EINVAL;
   }
 
-  void allocate_tag(uint64_t tag_class, const bufferlist &tag_data,
-                    cls::journal::Tag* tag, Context *on_finish) {
-    MockJournaler::get_instance().allocate_tag(tag_class, tag_data, tag,
-                                               on_finish);
+  void allocate_tag(uint64_t, const bufferlist &,
+                    cls::journal::Tag*, Context *on_finish) {
+    on_finish->complete(-EINVAL);
   }
 
   void init(Context *on_finish) {
@@ -254,7 +251,7 @@ struct MockJournalerProxy {
     MockJournaler::get_instance().stop_replay(on_finish);
   }
 
-  void start_append(int flush_interval, uint64_t flush_bytes, double flush_age) {
+  void start_append(int flush_interval, uint64_t flush_bytes, double flush_age) { 
     MockJournaler::get_instance().start_append(flush_interval, flush_bytes,
                                                flush_age);
   }

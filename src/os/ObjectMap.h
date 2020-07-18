@@ -30,7 +30,6 @@ class SequencerPosition;
  */
 class ObjectMap {
 public:
-  CephContext* cct;
   /// Set keys and values from specified map
   virtual int set_keys(
     const ghobject_t &oid,              ///< [in] object containing map
@@ -154,8 +153,6 @@ public:
 
   virtual int check(std::ostream &out, bool repair = false) { return 0; }
 
-  virtual void compact() {}
-
   typedef KeyValueDB::GenericIteratorImpl ObjectMapIteratorImpl;
   typedef ceph::shared_ptr<ObjectMapIteratorImpl> ObjectMapIterator;
   virtual ObjectMapIterator get_iterator(const ghobject_t &oid) {
@@ -163,7 +160,6 @@ public:
   }
 
 
-  ObjectMap(CephContext* cct) : cct(cct) {}
   virtual ~ObjectMap() {}
 };
 

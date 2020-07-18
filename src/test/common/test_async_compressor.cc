@@ -27,12 +27,12 @@ typedef boost::mt11213b gen_type;
 class AsyncCompressorTest : public ::testing::Test {
  public:
   AsyncCompressor *async_compressor;
-  void SetUp() override {
+  virtual void SetUp() {
     cerr << __func__ << " start set up " << std::endl;
     async_compressor = new AsyncCompressor(g_ceph_context);
     async_compressor->init();
   }
-  void TearDown() override {
+  virtual void TearDown() {
     async_compressor->terminate();
     delete async_compressor;
   }
@@ -211,8 +211,8 @@ int main(int argc, char **argv) {
   common_init_finish(g_ceph_context);
 
   const char* env = getenv("CEPH_LIB");
-  string directory(env ? env : ".libs");
-  g_conf->set_val("plugin_dir", directory, false);
+  string directory(env ? env : "lib");
+  g_conf->set_val("plugin_dir", directory, false, false);
 
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

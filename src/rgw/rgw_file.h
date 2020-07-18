@@ -34,7 +34,6 @@
 #include "rgw_lib.h"
 #include "rgw_ldap.h"
 #include "rgw_token.h"
-#include "rgw_compression.h"
 
 
 /* XXX
@@ -92,50 +91,42 @@ namespace rgw {
   struct fh_key
   {
     rgw_fh_hk fh_hk;
-    uint32_t version;
 
     static constexpr uint64_t seed = 8675309;
 
-    fh_key() : version(0) {}
+    fh_key() {}
 
     fh_key(const rgw_fh_hk& _hk)
-      : fh_hk(_hk), version(0) {
+      : fh_hk(_hk) {
       // nothing
     }
 
-    fh_key(const uint64_t bk, const uint64_t ok)
-      : version(0) {
+    fh_key(const uint64_t bk, const uint64_t ok) {
       fh_hk.bucket = bk;
       fh_hk.object = ok;
     }
 
-    fh_key(const uint64_t bk, const char *_o)
-      : version(0) {
+    fh_key(const uint64_t bk, const char *_o) {
       fh_hk.bucket = bk;
       fh_hk.object = XXH64(_o, ::strlen(_o), seed);
     }
     
-    fh_key(const std::string& _b, const std::string& _o)
-      : version(0) {
+    fh_key(const std::string& _b, const std::string& _o) {
       fh_hk.bucket = XXH64(_b.c_str(), _o.length(), seed);
       fh_hk.object = XXH64(_o.c_str(), _o.length(), seed);
     }
 
     void encode(buffer::list& bl) const {
-      ENCODE_START(2, 1, bl);
+      ENCODE_START(1, 1, bl);
       ::encode(fh_hk.bucket, bl);
       ::encode(fh_hk.object, bl);
-      ::encode((uint32_t)2, bl);
       ENCODE_FINISH(bl);
     }
 
     void decode(bufferlist::iterator& bl) {
-      DECODE_START(2, bl);
+      DECODE_START(1, bl);
       ::decode(fh_hk.bucket, bl);
       ::decode(fh_hk.object, bl);
-      if (struct_v >= 2) {
-	::decode(version, bl);
-      }
       DECODE_FINISH(bl);
     }
   }; /* fh_key */
@@ -196,7 +187,7 @@ namespace rgw {
 
     struct State {
       uint64_t dev;
-      uint64_t size;
+      size_t size;
       uint64_t nlink;
       uint32_t owner_uid; /* XXX need Unix attr */
       uint32_t owner_gid; /* XXX need Unix attr */
@@ -291,7 +282,7 @@ namespace rgw {
 	variant_type = directory();
 	flags |= FLAG_BUCKET;
       } else {
-	bucket = parent->is_bucket() ? parent
+	bucket = (parent->flags & FLAG_BUCKET) ? parent
 	  : parent->bucket;
 	if (flags & FLAG_DIRECTORY) {
 	  fh.fh_type = RGW_FS_TYPE_DIRECTORY;
@@ -349,7 +340,6 @@ namespace rgw {
     uint32_t get_owner_uid() const { return state.owner_uid; }
     uint32_t get_owner_gid() const { return state.owner_gid; }
 
-    struct timespec get_ctime() const { return state.ctime; }
     struct timespec get_mtime() const { return state.mtime; }
 
     void create_stat(struct stat* st, uint32_t mask) {
@@ -390,15 +380,9 @@ namespace rgw {
 
       st->st_mode = state.unix_mode;
 
-#ifdef HAVE_STAT_ST_MTIMESPEC_TV_NSEC
-      st->st_atimespec = state.atime;
-      st->st_mtimespec = state.mtime;
-      st->st_ctimespec = state.ctime;
-#else
       st->st_atim = state.atime;
       st->st_mtim = state.mtime;
       st->st_ctim = state.ctime;
-#endif
 
       switch (fh.fh_type) {
       case RGW_FS_TYPE_DIRECTORY:
@@ -419,7 +403,7 @@ namespace rgw {
     const std::string& bucket_name() const {
       if (is_root())
 	return root_name;
-      if (is_bucket())
+      if (flags & FLAG_BUCKET)
 	return name;
       return bucket->object_name();
     }
@@ -455,15 +439,12 @@ namespace rgw {
       return full_object_name(true /* omit_bucket */);
     }
 
-    inline std::string format_child_name(const std::string& cbasename,
-                                         bool is_dir) const {
+    inline std::string format_child_name(const std::string& cbasename) const {
       std::string child_name{relative_object_name()};
       if ((child_name.size() > 0) &&
 	  (child_name.back() != '/'))
 	child_name += "/";
       child_name += cbasename;
-      if (is_dir)
-	child_name += "/";
       return child_name;
     }
 
@@ -505,14 +486,6 @@ namespace rgw {
       return nullptr;
     }
 
-    int offset_of(const std::string& name, int64_t *offset, uint32_t flags) {
-      if (unlikely(! is_dir())) {
-	return -EINVAL;
-      }
-      *offset = XXH64(name.c_str(), name.length(), fh_key::seed);
-      return 0;
-    }
-
     bool is_open() const { return flags & FLAG_OPEN; }
     bool is_root() const { return flags & FLAG_ROOT; }
     bool is_bucket() const { return flags & FLAG_BUCKET; }
@@ -526,7 +499,7 @@ namespace rgw {
 
     int open(uint32_t gsh_flags) {
       lock_guard guard(mtx);
-      if (! is_open()) {
+      if (! (flags & FLAG_OPEN)) {
 	if (gsh_flags & RGW_OPEN_FLAG_V3) {
 	  flags |= FLAG_STATELESS_OPEN;
 	}
@@ -630,12 +603,12 @@ namespace rgw {
     void encode_attrs(ceph::buffer::list& ux_key1,
 		      ceph::buffer::list& ux_attrs1);
 
-    bool decode_attrs(const ceph::buffer::list* ux_key1,
+    void decode_attrs(const ceph::buffer::list* ux_key1,
 		      const ceph::buffer::list* ux_attrs1);
 
     void invalidate();
 
-    bool reclaim() override;
+    virtual bool reclaim();
 
     typedef cohort::lru::LRU<std::mutex> FhLRU;
 
@@ -685,7 +658,7 @@ namespace rgw {
     typedef cohort::lru::TreeX<RGWFileHandle, FhTree, FhLT, FhEQ, fh_key,
 			       std::mutex> FHCache;
 
-    ~RGWFileHandle() override;
+    virtual ~RGWFileHandle();
 
     friend std::ostream& operator<<(std::ostream &os,
 				    RGWFileHandle const &rgw_fh);
@@ -707,14 +680,14 @@ namespace rgw {
 	: fs(fs), fs_inst(fs_inst), parent(parent), fhk(fhk), name(name),
 	  flags(flags) {}
 
-      void recycle (cohort::lru::Object* o) override {
+      void recycle (cohort::lru::Object* o) {
 	/* re-use an existing object */
 	o->~Object(); // call lru::Object virtual dtor
 	// placement new!
 	new (o) RGWFileHandle(fs, fs_inst, parent, fhk, name, flags);
       }
 
-      cohort::lru::Object* alloc() override {
+      cohort::lru::Object* alloc() {
 	return new RGWFileHandle(fs, fs_inst, parent, fhk, name, flags);
       }
     }; /* Factory */
@@ -749,7 +722,7 @@ namespace rgw {
   class RGWLibFS
   {
     CephContext* cct;
-    struct rgw_fs fs{};
+    struct rgw_fs fs;
     RGWFileHandle root_fh;
     rgw_fh_callback_t invalidate_cb;
     void *invalidate_arg;
@@ -765,8 +738,7 @@ namespace rgw {
     RGWUserInfo user;
     RGWAccessKey key; // XXXX acc_key
 
-    static std::atomic<uint32_t> fs_inst_counter;
-
+    static atomic<uint32_t> fs_inst;
     static uint32_t write_completion_interval_s;
     std::string fsid;
 
@@ -798,7 +770,7 @@ namespace rgw {
       }
 
       void operator()() {
-	rgw_fh.close(); /* will finish in-progress write */
+	rgw_fh.write_finish();
 	rgw_fh.get_fs()->unref(&rgw_fh);
       }
     };
@@ -817,10 +789,6 @@ namespace rgw {
       }
     } state;
 
-    uint32_t new_inst() {
-      return ++fs_inst_counter;
-    }
-
     friend class RGWFileHandle;
     friend class RGWLibProcess;
 
@@ -829,16 +797,9 @@ namespace rgw {
     static constexpr uint32_t FLAG_NONE =      0x0000;
     static constexpr uint32_t FLAG_CLOSED =    0x0001;
 
-    struct BucketStats {
-      size_t size;
-      size_t size_rounded;
-      real_time creation_time;
-      uint64_t num_entries;
-    };
-
     RGWLibFS(CephContext* _cct, const char *_uid, const char *_user_id,
 	    const char* _key)
-      : cct(_cct), root_fh(this, new_inst()), invalidate_cb(nullptr),
+      : cct(_cct), root_fh(this, get_inst()), invalidate_cb(nullptr),
 	invalidate_arg(nullptr), shutdown(false), refcnt(1),
 	fh_cache(cct->_conf->rgw_nfs_fhcache_partitions,
 		 cct->_conf->rgw_nfs_fhcache_size),
@@ -846,9 +807,12 @@ namespace rgw {
 	       cct->_conf->rgw_nfs_lru_lane_hiwat),
 	uid(_uid), key(_user_id, _key) {
 
+      /* fixup fs_inst */
+      root_fh.state.dev = ++fs_inst;
+
       /* no bucket may be named rgw_fs_inst-(.*) */
       fsid = RGWFileHandle::root_name + "rgw_fs_inst-" +
-	std::to_string(get_inst());
+	std::to_string(fs_inst);
 
       root_fh.init_rootfs(fsid /* bucket */, RGWFileHandle::root_name);
 
@@ -941,7 +905,6 @@ namespace rgw {
       LookupFHResult fhr { nullptr, uint32_t(RGWFileHandle::FLAG_NONE) };
 
       RGWFileHandle::FHCache::Latch lat;
-      bool fh_locked = flags & RGWFileHandle::FLAG_LOCKED;
 
     retry:
       RGWFileHandle* fh =
@@ -950,13 +913,11 @@ namespace rgw {
 			    RGWFileHandle::FHCache::FLAG_LOCK);
       /* LATCHED */
       if (fh) {
-	if (likely(! fh_locked))
-	    fh->mtx.lock(); // XXX !RAII because may-return-LOCKED
+	fh->mtx.lock(); // XXX !RAII because may-return-LOCKED
 	/* need initial ref from LRU (fast path) */
 	if (! fh_lru.ref(fh, cohort::lru::FLAG_INITIAL)) {
 	  lat.lock->unlock();
-	  if (likely(! fh_locked))
-	    fh->mtx.unlock();
+	  fh->mtx.unlock();
 	  goto retry; /* !LATCHED */
 	}
 	/* LATCHED, LOCKED */
@@ -978,17 +939,13 @@ namespace rgw {
 			     const uint32_t flags = RGWFileHandle::FLAG_NONE) {
       using std::get;
 
-      // cast int32_t(RGWFileHandle::FLAG_NONE) due to strictness of Clang 
-      // the cast transfers a lvalue into a rvalue  in the ctor
-      // check the commit message for the full details
-      LookupFHResult fhr { nullptr, uint32_t(RGWFileHandle::FLAG_NONE) };
+      LookupFHResult fhr { nullptr, RGWFileHandle::FLAG_NONE };
 
       /* mount is stale? */
       if (state.flags & FLAG_CLOSED)
 	return fhr;
 
       RGWFileHandle::FHCache::Latch lat;
-      bool fh_locked = flags & RGWFileHandle::FLAG_LOCKED;
 
       std::string obj_name{name};
       std::string key_name{parent->make_key_name(name)};
@@ -999,7 +956,7 @@ namespace rgw {
 	<< " (" << obj_name << ")"
 	<< dendl;
 
-      fh_key fhk = parent->make_fhk(obj_name);
+      fh_key fhk = parent->make_fhk(key_name);
 
     retry:
       RGWFileHandle* fh =
@@ -1008,27 +965,23 @@ namespace rgw {
 			    RGWFileHandle::FHCache::FLAG_LOCK);
       /* LATCHED */
       if (fh) {
-	if (likely(! fh_locked))
-	  fh->mtx.lock(); // XXX !RAII because may-return-LOCKED
+	fh->mtx.lock(); // XXX !RAII because may-return-LOCKED
 	if (fh->flags & RGWFileHandle::FLAG_DELETED) {
 	  /* for now, delay briefly and retry */
 	  lat.lock->unlock();
-	  if (likely(! fh_locked))
-	    fh->mtx.unlock();
+	  fh->mtx.unlock();
 	  std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	  goto retry; /* !LATCHED */
 	}
 	/* need initial ref from LRU (fast path) */
 	if (! fh_lru.ref(fh, cohort::lru::FLAG_INITIAL)) {
 	  lat.lock->unlock();
-	  if (likely(! fh_locked))
-	    fh->mtx.unlock();
+	  fh->mtx.unlock();
 	  goto retry; /* !LATCHED */
 	}
 	/* LATCHED, LOCKED */
 	if (! (flags & RGWFileHandle::FLAG_LOCK))
-	  if (likely(! fh_locked))
-	    fh->mtx.unlock(); /* ! LOCKED */
+	  fh->mtx.unlock(); /* ! LOCKED */
       } else {
 	/* make or re-use handle */
 	RGWFileHandle::Factory prototype(this, get_inst(), parent, fhk,
@@ -1083,12 +1036,8 @@ namespace rgw {
     int setattr(RGWFileHandle* rgw_fh, struct stat* st, uint32_t mask,
 		uint32_t flags);
 
-    void update_fhk(RGWFileHandle *rgw_fh);
-
-
-    LookupFHResult stat_bucket(RGWFileHandle* parent, const char *path,
-			       RGWLibFS::BucketStats& bs,
-			       uint32_t flags);
+    LookupFHResult stat_bucket(RGWFileHandle* parent,
+			       const char *path, uint32_t flags);
 
     LookupFHResult stat_leaf(RGWFileHandle* parent, const char *path,
 			     enum rgw_fh_type type = RGW_FS_TYPE_NIL,
@@ -1104,6 +1053,8 @@ namespace rgw {
 		      uint32_t mask, uint32_t flags);
 
     MkObjResult mkdir(RGWFileHandle* parent, const char *name, struct stat *st,
+		      uint32_t mask, uint32_t flags);
+    MkObjResult mkdir2(RGWFileHandle* parent, const char *name, struct stat *st,
 		      uint32_t mask, uint32_t flags);
 
     int unlink(RGWFileHandle* rgw_fh, const char *name,
@@ -1154,6 +1105,7 @@ namespace rgw {
       if (! fh) {
 	if (unlikely(fh_hk == root_fh.fh.fh_hk)) {
 	  fh = &root_fh;
+	  ref(fh);
 	}
       }
 
@@ -1166,7 +1118,7 @@ namespace rgw {
 
     struct rgw_fs* get_fs() { return &fs; }
 
-    uint32_t get_inst() { return root_fh.state.dev; }
+    uint32_t get_inst() { return fs_inst; }
 
     RGWUserInfo* get_user() { return &user; }
 
@@ -1211,9 +1163,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return false; }
+  virtual bool only_bucket() { return false; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1224,7 +1176,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
     struct req_state* s = get_state();
     s->info.method = "GET";
     s->op = OP_GET;
@@ -1242,16 +1194,16 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  int get_params() {
     limit = -1; /* no limit */
     return 0;
   }
 
-  void send_response_begin(bool has_buckets) override {
+  virtual void send_response_begin(bool has_buckets) {
     sent_data = true;
   }
 
-  void send_response_data(RGWUserBuckets& buckets) override {
+  virtual void send_response_data(RGWUserBuckets& buckets) {
     if (!sent_data)
       return;
     map<string, RGWBucketEnt>& m = buckets.get_buckets();
@@ -1270,7 +1222,7 @@ public:
     }
   } /* send_response_data */
 
-  void send_response_end() override {
+  virtual void send_response_end() {
     // do nothing
   }
 
@@ -1322,9 +1274,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() { return false; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1335,7 +1287,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
     struct req_state* s = get_state();
     s->info.method = "GET";
     s->op = OP_GET;
@@ -1376,12 +1328,12 @@ public:
 	       RGW_LOOKUP_FLAG_FILE);
   }
 
-  int get_params() override {
+  virtual int get_params() {
     max = default_max;
     return 0;
   }
 
-  void send_response() override {
+  virtual void send_response() {
     struct req_state* s = get_state();
     for (const auto& iter : objs) {
 
@@ -1485,9 +1437,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() override { return false; }
 
-  int op_init() override {
+  virtual int op_init() override {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1498,7 +1450,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() override {
     struct req_state* s = get_state();
     s->info.method = "GET";
     s->op = OP_GET;
@@ -1520,12 +1472,12 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() override {
     max = default_max;
     return 0;
   }
 
-  void send_response() override {
+  virtual void send_response() override {
     valid = true;
     if ((objs.size() > 1) ||
 	(! objs.empty() &&
@@ -1556,22 +1508,22 @@ class RGWCreateBucketRequest : public RGWLibRequest,
 			       public RGWCreateBucket /* RGWOp */
 {
 public:
-  const std::string& bucket_name;
+  std::string& uri;
 
   RGWCreateBucketRequest(CephContext* _cct, RGWUserInfo *_user,
-			std::string& _bname)
-    : RGWLibRequest(_cct, _user), bucket_name(_bname) {
+			std::string& _uri)
+    : RGWLibRequest(_cct, _user), uri(_uri) {
     op = this;
   }
 
-  bool only_bucket() override { return false; }
+  virtual bool only_bucket() { return false; }
 
-  int read_permissions(RGWOp* op_obj) override {
+  virtual int read_permissions(RGWOp* op_obj) {
     /* we ARE a 'create bucket' request (cf. rgw_rest.cc, ll. 1305-6) */
     return 0;
   }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1582,13 +1534,12 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "PUT";
     s->op = OP_PUT;
 
-    string uri = "/" + bucket_name;
     /* XXX derp derp derp */
     s->relative_uri = uri;
     s->info.request_uri = uri; // XXX
@@ -1602,7 +1553,7 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     struct req_state* s = get_state();
     RGWAccessControlPolicy_S3 s3policy(s->cct);
     /* we don't have (any) headers, so just create canned ACLs */
@@ -1611,7 +1562,7 @@ public:
     return ret;
   }
 
-  void send_response() override {
+  virtual void send_response() {
     /* TODO: something (maybe) */
   }
 }; /* RGWCreateBucketRequest */
@@ -1624,17 +1575,17 @@ class RGWDeleteBucketRequest : public RGWLibRequest,
 			       public RGWDeleteBucket /* RGWOp */
 {
 public:
-  const std::string& bucket_name;
+  std::string& uri;
 
   RGWDeleteBucketRequest(CephContext* _cct, RGWUserInfo *_user,
-			std::string& _bname)
-    : RGWLibRequest(_cct, _user), bucket_name(_bname) {
+			std::string& _uri)
+    : RGWLibRequest(_cct, _user), uri(_uri) {
     op = this;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() { return true; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1645,13 +1596,12 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "DELETE";
     s->op = OP_DELETE;
 
-    string uri = "/" + bucket_name;
     /* XXX derp derp derp */
     s->relative_uri = uri;
     s->info.request_uri = uri; // XXX
@@ -1665,7 +1615,7 @@ public:
     return 0;
   }
 
-  void send_response() override {}
+  virtual void send_response() {}
 
 }; /* RGWDeleteBucketRequest */
 
@@ -1689,9 +1639,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() { return true; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1700,14 +1650,13 @@ public:
     RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
 
-    int rc = valid_s3_object_name(obj_name);
-    if (rc != 0)
-      return rc;
+    if (! valid_s3_object_name(obj_name))
+      return -ERR_INVALID_OBJECT_NAME;
 
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "PUT";
@@ -1730,7 +1679,7 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     struct req_state* s = get_state();
     RGWAccessControlPolicy_S3 s3policy(s->cct);
     /* we don't have (any) headers, so just create canned ACLs */
@@ -1739,7 +1688,7 @@ public:
     return ret;
   }
 
-  int get_data(buffer::list& _bl) override {
+  virtual int get_data(buffer::list& _bl) {
     /* XXX for now, use sharing semantics */
     _bl.claim(bl);
     uint32_t len = _bl.length();
@@ -1747,9 +1696,9 @@ public:
     return len;
   }
 
-  void send_response() override {}
+  virtual void send_response() {}
 
-  int verify_params() override {
+  virtual int verify_params() {
     if (bl.length() > cct->_conf->rgw_max_put_size)
       return -ERR_TOO_LARGE;
     return 0;
@@ -1786,9 +1735,9 @@ public:
     RGWGetObj::end = off + len;
   }
 
-  bool only_bucket() override { return false; }
+  virtual bool only_bucket() { return false; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1799,7 +1748,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "GET";
@@ -1819,12 +1768,12 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     return 0;
   }
 
-  int send_response_data(ceph::buffer::list& bl, off_t bl_off,
-                         off_t bl_len) override {
+  virtual int send_response_data(ceph::buffer::list& bl, off_t bl_off,
+				off_t bl_len) {
     size_t bytes;
     for (auto& bp : bl.buffers()) {
       /* if for some reason bl_off indicates the start-of-data is not at
@@ -1846,7 +1795,7 @@ public:
     return 0;
   }
 
-  int send_response_data_error() override {
+  virtual int send_response_data_error() {
     /* S3 implementation just sends nothing--there is no side effect
      * to simulate here */
     return 0;
@@ -1871,9 +1820,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() { return true; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1884,7 +1833,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "DELETE";
@@ -1904,7 +1853,7 @@ public:
     return 0;
   }
 
-  void send_response() override {}
+  virtual void send_response() {}
 
 }; /* RGWDeleteObjRequest */
 
@@ -1934,8 +1883,8 @@ public:
     RGWGetObj::end = UINT64_MAX;
   }
 
-  const string name() override { return "stat_obj"; }
-  RGWOpType get_type() override { return RGW_OP_STAT_OBJ; }
+  virtual const string name() { return "stat_obj"; }
+  virtual RGWOpType get_type() { return RGW_OP_STAT_OBJ; }
 
   real_time get_mtime() const {
     return lastmod;
@@ -1952,9 +1901,9 @@ public:
     return (iter != attrs.end()) ? &(iter->second) : nullptr;
   }
 
-  bool only_bucket() override { return false; }
+  virtual bool only_bucket() { return false; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -1965,7 +1914,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "GET";
@@ -1984,23 +1933,23 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     return 0;
   }
 
-  int send_response_data(ceph::buffer::list& _bl, off_t s_off,
-                         off_t e_off) override {
+  virtual int send_response_data(ceph::buffer::list& _bl, off_t s_off,
+				off_t e_off) {
     /* NOP */
     /* XXX save attrs? */
     return 0;
   }
 
-  int send_response_data_error() override {
+  virtual int send_response_data_error() {
     /* NOP */
     return 0;
   }
 
-  void execute() override {
+  virtual void execute() {
     RGWGetObj::execute();
     _size = get_state()->obj_size;
   }
@@ -2013,12 +1962,10 @@ class RGWStatBucketRequest : public RGWLibRequest,
 public:
   std::string uri;
   std::map<std::string, buffer::list> attrs;
-  RGWLibFS::BucketStats& bs;
 
   RGWStatBucketRequest(CephContext* _cct, RGWUserInfo *_user,
-		       const std::string& _path,
-		       RGWLibFS::BucketStats& _stats)
-    : RGWLibRequest(_cct, _user), bs(_stats) {
+		       const std::string& _path)
+    : RGWLibRequest(_cct, _user) {
     uri = "/" + _path;
     op = this;
   }
@@ -2032,9 +1979,9 @@ public:
     return bucket.creation_time;
   }
 
-  bool only_bucket() override { return false; }
+  virtual bool only_bucket() { return false; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -2045,7 +1992,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "GET";
@@ -2068,12 +2015,8 @@ public:
     return 0;
   }
 
-  void send_response() override {
+  virtual void send_response() {
     bucket.creation_time = get_state()->bucket_info.creation_time;
-    bs.size = bucket.size;
-    bs.size_rounded = bucket.size_rounded;
-    bs.creation_time = bucket.creation_time;
-    bs.num_entries = bucket.count;
     std::swap(attrs, get_state()->bucket_attrs);
   }
 
@@ -2101,9 +2044,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() { return false; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -2114,7 +2057,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "GET";
@@ -2140,12 +2083,12 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     max = default_max;
     return 0;
   }
 
-  void send_response() override {
+  virtual void send_response() {
     struct req_state* s = get_state();
     // try objects
     for (const auto& iter : objs) {
@@ -2195,10 +2138,7 @@ public:
   const std::string& bucket_name;
   const std::string& obj_name;
   RGWFileHandle* rgw_fh;
-  RGWPutObjProcessor* processor;
-  RGWPutObjDataProcessor* filter;
-  boost::optional<RGWPutObj_Compress> compressor;
-  CompressorRef plugin;
+  RGWPutObjProcessor *processor;
   buffer::list data;
   uint64_t timer_id;
   MD5 hash;
@@ -2210,8 +2150,8 @@ public:
   RGWWriteRequest(CephContext* _cct, RGWUserInfo *_user, RGWFileHandle* _fh,
 		  const std::string& _bname, const std::string& _oname)
     : RGWLibContinuedReq(_cct, _user), bucket_name(_bname), obj_name(_oname),
-      rgw_fh(_fh), processor(nullptr), filter(nullptr), real_ofs(0),
-      bytes_written(0), multipart(false), eio(false) {
+      rgw_fh(_fh), processor(nullptr), real_ofs(0), bytes_written(0),
+      multipart(false), eio(false) {
 
     int ret = header_init();
     if (ret == 0) {
@@ -2220,9 +2160,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() { return true; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -2233,7 +2173,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "PUT";
@@ -2253,8 +2193,8 @@ public:
     return 0;
   }
 
-  RGWPutObjProcessor *select_processor(RGWObjectCtx& obj_ctx,
-                                       bool *is_multipart) override {
+  virtual RGWPutObjProcessor *select_processor(RGWObjectCtx& obj_ctx,
+					       bool *is_multipart) {
     struct req_state* s = get_state();
     uint64_t part_size = s->cct->_conf->rgw_obj_stripe_size;
     RGWPutObjProcessor_Atomic *processor =
@@ -2266,7 +2206,7 @@ public:
     return processor;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     struct req_state* s = get_state();
     RGWAccessControlPolicy_S3 s3policy(s->cct);
     /* we don't have (any) headers, so just create canned ACLs */
@@ -2275,7 +2215,7 @@ public:
     return ret;
   }
 
-  int get_data(buffer::list& _bl) override {
+  virtual int get_data(buffer::list& _bl) {
     /* XXX for now, use sharing semantics */
     uint32_t len = data.length();
     _bl.claim(data);
@@ -2292,13 +2232,13 @@ public:
     ofs = off; /* consumed in exec_continue() */
   }
 
-  int exec_start() override;
-  int exec_continue() override;
-  int exec_finish() override;
+  virtual int exec_start();
+  virtual int exec_continue();
+  virtual int exec_finish();
 
-  void send_response() override {}
+  virtual void send_response() {}
 
-  int verify_params() override {
+  virtual int verify_params() {
     return 0;
   }
 }; /* RGWWriteRequest */
@@ -2327,9 +2267,9 @@ public:
     attrs_mod = RGWRados::ATTRSMOD_MERGE;
   }
 
-  bool only_bucket() override { return true; }
+  virtual bool only_bucket() { return true; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -2341,7 +2281,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "PUT"; // XXX check
@@ -2349,22 +2289,22 @@ public:
 
     src_bucket_name = src_parent->bucket_name();
     // need s->src_bucket_name?
-    src_object.name = src_parent->format_child_name(src_name, false);
+    src_object.name = src_parent->format_child_name(src_name);
     // need s->src_object?
 
     dest_bucket_name = dst_parent->bucket_name();
     // need s->bucket.name?
-    dest_object = dst_parent->format_child_name(dst_name, false);
+    dest_object = dst_parent->format_child_name(dst_name);
     // need s->object_name?
 
-    int rc = valid_s3_object_name(dest_object);
-    if (rc != 0)
-      return rc;
+    if (! valid_s3_object_name(dest_object))
+      return -ERR_INVALID_OBJECT_NAME;
 
     /* XXX and fixup key attr (could optimize w/string ref and
      * dest_object) */
     buffer::list ux_key;
-    fh_key fhk = dst_parent->make_fhk(dst_name);
+    std::string key_name{dst_parent->make_key_name(dst_name.c_str())};
+    fh_key fhk = dst_parent->make_fhk(key_name);
     rgw::encode(fhk, ux_key);
     emplace_attr(RGW_ATTR_UNIX_KEY1, std::move(ux_key));
 
@@ -2382,7 +2322,7 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     struct req_state* s = get_state();
     RGWAccessControlPolicy_S3 s3policy(s->cct);
     /* we don't have (any) headers, so just create canned ACLs */
@@ -2391,8 +2331,8 @@ public:
     return ret;
   }
 
-  void send_response() override {}
-  void send_partial_response(off_t ofs) override {}
+  virtual void send_response() {}
+  virtual void send_partial_response(off_t ofs) {}
 
 }; /* RGWCopyObjRequest */
 
@@ -2409,9 +2349,9 @@ public:
     op = this;
   }
 
-  bool only_bucket() override { return false; }
+  virtual bool only_bucket() { return false; }
 
-  int op_init() override {
+  virtual int op_init() {
     // assign store, s, and dialect_handler
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
@@ -2422,7 +2362,7 @@ public:
     return 0;
   }
 
-  int header_init() override {
+  virtual int header_init() {
 
     struct req_state* s = get_state();
     s->info.method = "PUT";
@@ -2442,11 +2382,11 @@ public:
     return 0;
   }
 
-  int get_params() override {
+  virtual int get_params() {
     return 0;
   }
 
-  void send_response() override {}
+  virtual void send_response() {}
 
 }; /* RGWSetAttrsRequest */
 

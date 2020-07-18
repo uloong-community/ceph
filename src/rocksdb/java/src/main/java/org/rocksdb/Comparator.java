@@ -1,4 +1,4 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2014, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
@@ -15,18 +15,10 @@ package org.rocksdb;
  * using @see org.rocksdb.DirectComparator
  */
 public abstract class Comparator extends AbstractComparator<Slice> {
-
-  private final long nativeHandle_;
-
   public Comparator(final ComparatorOptions copt) {
     super();
-    this.nativeHandle_ = createNewComparator0(copt.nativeHandle_);
+    createNewComparator0(copt.nativeHandle_);
   }
 
-  @Override
-  protected final long getNativeHandle() {
-    return nativeHandle_;
-  }
-
-  private native long createNewComparator0(final long comparatorOptionsHandle);
+  private native void createNewComparator0(final long comparatorOptionsHandle);
 }

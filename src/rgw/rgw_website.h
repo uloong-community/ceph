@@ -15,16 +15,13 @@
 #ifndef RGW_WEBSITE_H
 #define RGW_WEBSITE_H
 
-#include <list>
-#include <string>
-
 #include "rgw_xml.h"
 
 struct RGWRedirectInfo
 {
-  std::string protocol;
-  std::string hostname;
-  uint16_t http_redirect_code = 0;
+  string protocol;
+  string hostname;
+  uint16_t http_redirect_code;
 
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
@@ -50,8 +47,8 @@ WRITE_CLASS_ENCODER(RGWRedirectInfo)
 struct RGWBWRedirectInfo
 {
   RGWRedirectInfo redirect;
-  std::string replace_key_prefix_with;
-  std::string replace_key_with;
+  string replace_key_prefix_with;
+  string replace_key_with;
 
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
@@ -77,7 +74,7 @@ WRITE_CLASS_ENCODER(RGWBWRedirectInfo)
 
 struct RGWBWRoutingRuleCondition
 {
-  std::string key_prefix_equals;
+  string key_prefix_equals;
   uint16_t http_error_code_returned_equals;
 
   void encode(bufferlist& bl) const {
@@ -98,7 +95,7 @@ struct RGWBWRoutingRuleCondition
   void decode_json(JSONObj *obj);
   void decode_xml(XMLObj *obj);
 
-  bool check_key_condition(const std::string& key);
+  bool check_key_condition(const string& key);
   bool check_error_code_condition(const int error_code) {
     return (uint16_t)error_code == http_error_code_returned_equals;
   }
@@ -128,24 +125,20 @@ struct RGWBWRoutingRule
   void decode_json(JSONObj *obj);
   void decode_xml(XMLObj *obj);
 
-  bool check_key_condition(const std::string& key) {
+  bool check_key_condition(const string& key) {
     return condition.check_key_condition(key);
   }
   bool check_error_code_condition(int error_code) {
     return condition.check_error_code_condition(error_code);
   }
 
-  void apply_rule(const std::string& default_protocol,
-                  const std::string& default_hostname,
-                  const std::string& key,
-                  std::string *redirect,
-                  int *redirect_code);
+  void apply_rule(const string& default_protocol, const string& default_hostname, const string& key, string *redirect, int *redirect_code);
 };
 WRITE_CLASS_ENCODER(RGWBWRoutingRule)
 
 struct RGWBWRoutingRules
 {
-  std::list<RGWBWRoutingRule> rules;
+  list<RGWBWRoutingRule> rules;
 
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
@@ -162,50 +155,35 @@ struct RGWBWRoutingRules
   void dump_xml(Formatter *f) const;
   void decode_json(JSONObj *obj);
 
-  bool check_key_condition(const std::string& key, RGWBWRoutingRule **rule);
+  bool check_key_condition(const string& key, RGWBWRoutingRule **rule);
   bool check_error_code_condition(int error_code, RGWBWRoutingRule **rule);
-  bool check_key_and_error_code_condition(const std::string& key,
-                                          const int error_code,
-                                          RGWBWRoutingRule **rule);
+  bool check_key_and_error_code_condition(const string& key, const int error_code, RGWBWRoutingRule **rule);
 };
 WRITE_CLASS_ENCODER(RGWBWRoutingRules)
 
 struct RGWBucketWebsiteConf
 {
   RGWRedirectInfo redirect_all;
-  std::string index_doc_suffix;
-  std::string error_doc;
-  std::string subdir_marker;
-  std::string listing_css_doc;
-  bool listing_enabled;
+  string index_doc_suffix;
+  string error_doc;
   RGWBWRoutingRules routing_rules;
 
-  RGWBucketWebsiteConf()
-    : listing_enabled(false) {
-  }
+  RGWBucketWebsiteConf() {}
 
   void encode(bufferlist& bl) const {
-    ENCODE_START(2, 1, bl);
+    ENCODE_START(1, 1, bl);
     ::encode(index_doc_suffix, bl);
     ::encode(error_doc, bl);
     ::encode(routing_rules, bl);
     ::encode(redirect_all, bl);
-    ::encode(subdir_marker, bl);
-    ::encode(listing_css_doc, bl);
-    ::encode(listing_enabled, bl);
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    DECODE_START(2, bl);
+    DECODE_START(1, bl);
     ::decode(index_doc_suffix, bl);
     ::decode(error_doc, bl);
     ::decode(routing_rules, bl);
     ::decode(redirect_all, bl);
-    if (struct_v >= 2) {
-      ::decode(subdir_marker, bl);
-      ::decode(listing_css_doc, bl);
-      ::decode(listing_enabled, bl);
-    }
     DECODE_FINISH(bl);
   }
 
@@ -214,24 +192,8 @@ struct RGWBucketWebsiteConf
   void decode_xml(XMLObj *obj);
   void dump_xml(Formatter *f) const;
 
-  bool should_redirect(const std::string& key,
-                       const int http_error_code,
-                       RGWBWRoutingRule *redirect);
-
-  void get_effective_key(const std::string& key,
-                         std::string *effective_key, bool is_file) const;
-
-  const std::string& get_index_doc() const {
-    return index_doc_suffix;
-  }
-
-  bool is_empty() const {
-    return index_doc_suffix.empty() &&
-           error_doc.empty() &&
-           subdir_marker.empty() &&
-           listing_css_doc.empty() &&
-           ! listing_enabled;
-  }
+  bool should_redirect(const string& key, const int http_error_code, RGWBWRoutingRule *redirect);
+  void get_effective_key(const string& key, string *effective_key);
 };
 WRITE_CLASS_ENCODER(RGWBucketWebsiteConf)
 

@@ -176,13 +176,11 @@ class TestClientRecovery(CephFSTestCase):
     def test_reconnect_eviction(self):
         # Eviction during reconnect
         # =========================
-        mount_a_client_id = self.mount_a.get_global_id()
-
         self.fs.mds_stop()
         self.fs.mds_fail()
 
-        # The mount goes away while the MDS is offline
-        self.mount_a.kill()
+        mount_a_client_id = self.mount_a.get_global_id()
+        self.mount_a.umount_wait(force=True)
 
         self.fs.mds_restart()
 
@@ -202,9 +200,6 @@ class TestClientRecovery(CephFSTestCase):
                         "reconnect did not complete soon enough after eviction, took {0}".format(
                             evict_til_active
                         ))
-
-        # We killed earlier so must clean up before trying to use again
-        self.mount_a.kill_cleanup()
 
         # Bring the client back
         self.mount_a.mount()
@@ -315,7 +310,7 @@ class TestClientRecovery(CephFSTestCase):
             self.mount_a.run_shell(["touch", "f{0}".format(i)])
 
         # Populate mount_b's cache
-        self.mount_b.run_shell(["ls", "-l"])
+        self.mount_b.run_shell(["ls"])
 
         client_id = self.mount_b.get_global_id()
         num_caps = self._session_num_caps(client_id)
@@ -331,7 +326,10 @@ class TestClientRecovery(CephFSTestCase):
                             count, num_caps
                         ))
 
-    def _is_flockable(self):
+    def test_filelock(self):
+        """
+        Check that file lock doesn't get lost after an MDS restart
+        """
         a_version_str = get_package_version(self.mount_a.client_remote, "fuse")
         b_version_str = get_package_version(self.mount_b.client_remote, "fuse")
         flock_version_str = "2.9"
@@ -345,20 +343,14 @@ class TestClientRecovery(CephFSTestCase):
         b_version = version.StrictVersion(b_result.group())
         flock_version=version.StrictVersion(flock_version_str)
 
+        flockable = False
         if (a_version >= flock_version and b_version >= flock_version):
-            log.info("flock locks are available")
-            return True
+            log.info("testing flock locks")
+            flockable = True
         else:
             log.info("not testing flock locks, machines have versions {av} and {bv}".format(
                 av=a_version_str,bv=b_version_str))
-            return False
 
-    def test_filelock(self):
-        """
-        Check that file lock doesn't get lost after an MDS restart
-        """
-
-        flockable = self._is_flockable()
         lock_holder = self.mount_a.lock_background(do_flock=flockable)
 
         self.mount_b.wait_for_visible("background_file-2")
@@ -376,33 +368,6 @@ class TestClientRecovery(CephFSTestCase):
         except (CommandFailedError, ConnectionLostError):
             # We killed it, so it raises an error
             pass
-
-    def test_filelock_eviction(self):
-        """
-        Check that file lock held by evicted client is given to
-        waiting client.
-        """
-        if not self._is_flockable():
-            self.skipTest("flock is not available")
-
-        lock_holder = self.mount_a.lock_background()
-        self.mount_b.wait_for_visible("background_file-2")
-        self.mount_b.check_filelock()
-
-        lock_taker = self.mount_b.lock_and_release()
-        # Check the taker is waiting (doesn't get it immediately)
-        time.sleep(2)
-        self.assertFalse(lock_holder.finished)
-        self.assertFalse(lock_taker.finished)
-
-        mount_a_client_id = self.mount_a.get_global_id()
-        self.fs.mds_asok(['session', 'evict', "%s" % mount_a_client_id])
-
-        # Evicting mount_a should let mount_b's attepmt to take the lock
-        # suceed
-        self.wait_until_true(
-            lambda: lock_taker.finished,
-            timeout=10)
 
     def test_dir_fsync(self):
 	self._test_fsync(True);

@@ -1,30 +1,25 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2014, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
 
 package org.rocksdb;
 
-import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 
 /**
  * Options to control the behavior of a database.  It will be used
  * during the creation of a {@link org.rocksdb.RocksDB} (i.e., RocksDB.open()).
  *
- * If {@link #dispose()} function is not called, then it will be GC'd
- * automaticallyand native resources will be released as part of the process.
+ * If {@link #dispose()} function is not called, then it will be GC'd automatically
+ * and native resources will be released as part of the process.
  */
 public class Options extends RocksObject
-    implements DBOptionsInterface<Options>, ColumnFamilyOptionsInterface<Options>,
-    MutableColumnFamilyOptionsInterface<Options> {
+    implements DBOptionsInterface, ColumnFamilyOptionsInterface {
   static {
     RocksDB.loadLibrary();
   }
-
   /**
    * Construct options for opening a RocksDB.
    *
@@ -32,7 +27,8 @@ public class Options extends RocksObject
    * an {@code rocksdb::Options} in the c++ side.
    */
   public Options() {
-    super(newOptions());
+    super();
+    newOptions();
     env_ = Env.getDefault();
   }
 
@@ -46,41 +42,52 @@ public class Options extends RocksObject
    */
   public Options(final DBOptions dbOptions,
       final ColumnFamilyOptions columnFamilyOptions) {
-    super(newOptions(dbOptions.nativeHandle_,
-        columnFamilyOptions.nativeHandle_));
+    super();
+    newOptions(dbOptions.nativeHandle_, columnFamilyOptions.nativeHandle_);
     env_ = Env.getDefault();
   }
 
   @Override
   public Options setIncreaseParallelism(final int totalThreads) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setIncreaseParallelism(nativeHandle_, totalThreads);
     return this;
   }
 
   @Override
   public Options setCreateIfMissing(final boolean flag) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setCreateIfMissing(nativeHandle_, flag);
     return this;
   }
 
   @Override
   public Options setCreateMissingColumnFamilies(final boolean flag) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setCreateMissingColumnFamilies(nativeHandle_, flag);
     return this;
   }
 
-  @Override
+  /**
+   * Use the specified object to interact with the environment,
+   * e.g. to read/write files, schedule background work, etc.
+   * Default: {@link Env#getDefault()}
+   *
+   * @param env {@link Env} instance.
+   * @return the instance of the current Options.
+   */
   public Options setEnv(final Env env) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setEnv(nativeHandle_, env.nativeHandle_);
     env_ = env;
     return this;
   }
 
-  @Override
+  /**
+   * Returns the set RocksEnv instance.
+   *
+   * @return {@link RocksEnv} instance set in the Options.
+   */
   public Env getEnv() {
     return env_;
   }
@@ -104,20 +111,14 @@ public class Options extends RocksObject
 
   @Override
   public boolean createIfMissing() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return createIfMissing(nativeHandle_);
   }
 
   @Override
   public boolean createMissingColumnFamilies() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return createMissingColumnFamilies(nativeHandle_);
-  }
-
-  @Override
-  public Options optimizeForSmallDb() {
-    optimizeForSmallDb(nativeHandle_);
-    return this;
   }
 
   @Override
@@ -160,7 +161,7 @@ public class Options extends RocksObject
 
   @Override
   public Options setComparator(final BuiltinComparator builtinComparator) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setComparatorHandle(nativeHandle_, builtinComparator.ordinal());
     return this;
   }
@@ -168,15 +169,15 @@ public class Options extends RocksObject
   @Override
   public Options setComparator(
       final AbstractComparator<? extends AbstractSlice<?>> comparator) {
-    assert(isOwningHandle());
-    setComparatorHandle(nativeHandle_, comparator.getNativeHandle());
+    assert (isInitialized());
+    setComparatorHandle(nativeHandle_, comparator.nativeHandle_);
     comparator_ = comparator;
     return this;
   }
 
   @Override
   public Options setMergeOperatorName(final String name) {
-    assert(isOwningHandle());
+    assert (isInitialized());
     if (name == null) {
       throw new IllegalArgumentException(
           "Merge operator name must not be null.");
@@ -187,207 +188,170 @@ public class Options extends RocksObject
 
   @Override
   public Options setMergeOperator(final MergeOperator mergeOperator) {
-    setMergeOperator(nativeHandle_, mergeOperator.nativeHandle_);
+    setMergeOperator(nativeHandle_, mergeOperator.newMergeOperatorHandle());
     return this;
   }
 
   @Override
   public Options setWriteBufferSize(final long writeBufferSize) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setWriteBufferSize(nativeHandle_, writeBufferSize);
     return this;
   }
 
   @Override
   public long writeBufferSize()  {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return writeBufferSize(nativeHandle_);
   }
 
   @Override
   public Options setMaxWriteBufferNumber(final int maxWriteBufferNumber) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxWriteBufferNumber(nativeHandle_, maxWriteBufferNumber);
     return this;
   }
 
   @Override
   public int maxWriteBufferNumber() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return maxWriteBufferNumber(nativeHandle_);
   }
 
   @Override
   public boolean errorIfExists() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return errorIfExists(nativeHandle_);
   }
 
   @Override
   public Options setErrorIfExists(final boolean errorIfExists) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setErrorIfExists(nativeHandle_, errorIfExists);
     return this;
   }
 
   @Override
   public boolean paranoidChecks() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return paranoidChecks(nativeHandle_);
   }
 
   @Override
   public Options setParanoidChecks(final boolean paranoidChecks) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setParanoidChecks(nativeHandle_, paranoidChecks);
     return this;
   }
 
   @Override
   public int maxOpenFiles() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return maxOpenFiles(nativeHandle_);
   }
 
   @Override
-  public Options setMaxFileOpeningThreads(final int maxFileOpeningThreads) {
-    assert(isOwningHandle());
-    setMaxFileOpeningThreads(nativeHandle_, maxFileOpeningThreads);
-    return this;
-  }
-
-  @Override
-  public int maxFileOpeningThreads() {
-    assert(isOwningHandle());
-    return maxFileOpeningThreads(nativeHandle_);
-  }
-
-  @Override
   public Options setMaxTotalWalSize(final long maxTotalWalSize) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxTotalWalSize(nativeHandle_, maxTotalWalSize);
     return this;
   }
 
   @Override
   public long maxTotalWalSize() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return maxTotalWalSize(nativeHandle_);
   }
 
   @Override
   public Options setMaxOpenFiles(final int maxOpenFiles) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxOpenFiles(nativeHandle_, maxOpenFiles);
     return this;
   }
 
   @Override
+  public boolean disableDataSync() {
+    assert(isInitialized());
+    return disableDataSync(nativeHandle_);
+  }
+
+  @Override
+  public Options setDisableDataSync(final boolean disableDataSync) {
+    assert(isInitialized());
+    setDisableDataSync(nativeHandle_, disableDataSync);
+    return this;
+  }
+
+  @Override
   public boolean useFsync() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return useFsync(nativeHandle_);
   }
 
   @Override
   public Options setUseFsync(final boolean useFsync) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setUseFsync(nativeHandle_, useFsync);
     return this;
   }
 
   @Override
-  public Options setDbPaths(final Collection<DbPath> dbPaths) {
-    assert(isOwningHandle());
-
-    final int len = dbPaths.size();
-    final String paths[] = new String[len];
-    final long targetSizes[] = new long[len];
-
-    int i = 0;
-    for(final DbPath dbPath : dbPaths) {
-      paths[i] = dbPath.path.toString();
-      targetSizes[i] = dbPath.targetSize;
-      i++;
-    }
-    setDbPaths(nativeHandle_, paths, targetSizes);
-    return this;
-  }
-
-  @Override
-  public List<DbPath> dbPaths() {
-    final int len = (int)dbPathsLen(nativeHandle_);
-    if(len == 0) {
-      return Collections.emptyList();
-    } else {
-      final String paths[] = new String[len];
-      final long targetSizes[] = new long[len];
-
-      dbPaths(nativeHandle_, paths, targetSizes);
-
-      final List<DbPath> dbPaths = new ArrayList<>();
-      for(int i = 0; i < len; i++) {
-        dbPaths.add(new DbPath(Paths.get(paths[i]), targetSizes[i]));
-      }
-      return dbPaths;
-    }
-  }
-
-  @Override
   public String dbLogDir() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return dbLogDir(nativeHandle_);
   }
 
   @Override
   public Options setDbLogDir(final String dbLogDir) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setDbLogDir(nativeHandle_, dbLogDir);
     return this;
   }
 
   @Override
   public String walDir() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return walDir(nativeHandle_);
   }
 
   @Override
   public Options setWalDir(final String walDir) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setWalDir(nativeHandle_, walDir);
     return this;
   }
 
   @Override
   public long deleteObsoleteFilesPeriodMicros() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return deleteObsoleteFilesPeriodMicros(nativeHandle_);
   }
 
   @Override
   public Options setDeleteObsoleteFilesPeriodMicros(
       final long micros) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setDeleteObsoleteFilesPeriodMicros(nativeHandle_, micros);
     return this;
   }
 
   @Override
   public int maxBackgroundCompactions() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return maxBackgroundCompactions(nativeHandle_);
   }
 
   @Override
   public Options createStatistics() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     createStatistics(nativeHandle_);
     return this;
   }
 
   @Override
   public Statistics statisticsPtr() {
-    assert(isOwningHandle());
+    assert(isInitialized());
 
     long statsPtr = statisticsPtr(nativeHandle_);
     if(statsPtr == 0) {
@@ -399,115 +363,76 @@ public class Options extends RocksObject
   }
 
   @Override
-  public void setBaseBackgroundCompactions(
-      final int baseBackgroundCompactions) {
-    assert(isOwningHandle());
-    setBaseBackgroundCompactions(nativeHandle_, baseBackgroundCompactions);
-  }
-
-  @Override
-  public int baseBackgroundCompactions() {
-    assert(isOwningHandle());
-    return baseBackgroundCompactions(nativeHandle_);
-  }
-
-  @Override
   public Options setMaxBackgroundCompactions(
       final int maxBackgroundCompactions) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxBackgroundCompactions(nativeHandle_, maxBackgroundCompactions);
     return this;
   }
 
   @Override
-  public void setMaxSubcompactions(final int maxSubcompactions) {
-    assert(isOwningHandle());
-    setMaxSubcompactions(nativeHandle_, maxSubcompactions);
-  }
-
-  @Override
-  public int maxSubcompactions() {
-    assert(isOwningHandle());
-    return maxSubcompactions(nativeHandle_);
-  }
-
-  @Override
   public int maxBackgroundFlushes() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return maxBackgroundFlushes(nativeHandle_);
   }
 
   @Override
   public Options setMaxBackgroundFlushes(
       final int maxBackgroundFlushes) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxBackgroundFlushes(nativeHandle_, maxBackgroundFlushes);
     return this;
   }
 
   @Override
   public long maxLogFileSize() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return maxLogFileSize(nativeHandle_);
   }
 
   @Override
   public Options setMaxLogFileSize(final long maxLogFileSize) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxLogFileSize(nativeHandle_, maxLogFileSize);
     return this;
   }
 
   @Override
   public long logFileTimeToRoll() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return logFileTimeToRoll(nativeHandle_);
   }
 
   @Override
   public Options setLogFileTimeToRoll(final long logFileTimeToRoll) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setLogFileTimeToRoll(nativeHandle_, logFileTimeToRoll);
     return this;
   }
 
   @Override
   public long keepLogFileNum() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return keepLogFileNum(nativeHandle_);
   }
 
   @Override
   public Options setKeepLogFileNum(final long keepLogFileNum) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setKeepLogFileNum(nativeHandle_, keepLogFileNum);
     return this;
   }
 
-
-  @Override
-  public Options setRecycleLogFileNum(final long recycleLogFileNum) {
-    assert(isOwningHandle());
-    setRecycleLogFileNum(nativeHandle_, recycleLogFileNum);
-    return this;
-  }
-
-  @Override
-  public long recycleLogFileNum() {
-    assert(isOwningHandle());
-    return recycleLogFileNum(nativeHandle_);
-  }
-
   @Override
   public long maxManifestFileSize() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return maxManifestFileSize(nativeHandle_);
   }
 
   @Override
   public Options setMaxManifestFileSize(
       final long maxManifestFileSize) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxManifestFileSize(nativeHandle_, maxManifestFileSize);
     return this;
   }
@@ -516,7 +441,7 @@ public class Options extends RocksObject
   public Options setMaxTableFilesSizeFIFO(
     final long maxTableFilesSize) {
     assert(maxTableFilesSize > 0); // unsigned native type
-    assert(isOwningHandle());
+    assert(isInitialized());
     setMaxTableFilesSizeFIFO(nativeHandle_, maxTableFilesSize);
     return this;
   }
@@ -528,145 +453,118 @@ public class Options extends RocksObject
 
   @Override
   public int tableCacheNumshardbits() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return tableCacheNumshardbits(nativeHandle_);
   }
 
   @Override
   public Options setTableCacheNumshardbits(
       final int tableCacheNumshardbits) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setTableCacheNumshardbits(nativeHandle_, tableCacheNumshardbits);
     return this;
   }
 
   @Override
   public long walTtlSeconds() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return walTtlSeconds(nativeHandle_);
   }
 
   @Override
   public Options setWalTtlSeconds(final long walTtlSeconds) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setWalTtlSeconds(nativeHandle_, walTtlSeconds);
     return this;
   }
 
   @Override
   public long walSizeLimitMB() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return walSizeLimitMB(nativeHandle_);
   }
 
   @Override
   public Options setWalSizeLimitMB(final long sizeLimitMB) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setWalSizeLimitMB(nativeHandle_, sizeLimitMB);
     return this;
   }
 
   @Override
   public long manifestPreallocationSize() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return manifestPreallocationSize(nativeHandle_);
   }
 
   @Override
   public Options setManifestPreallocationSize(final long size) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setManifestPreallocationSize(nativeHandle_, size);
     return this;
   }
 
   @Override
-  public Options setUseDirectReads(final boolean useDirectReads) {
-    assert(isOwningHandle());
-    setUseDirectReads(nativeHandle_, useDirectReads);
+  public boolean allowOsBuffer() {
+    assert(isInitialized());
+    return allowOsBuffer(nativeHandle_);
+  }
+
+  @Override
+  public Options setAllowOsBuffer(final boolean allowOsBuffer) {
+    assert(isInitialized());
+    setAllowOsBuffer(nativeHandle_, allowOsBuffer);
     return this;
-  }
-
-  @Override
-  public boolean useDirectReads() {
-    assert(isOwningHandle());
-    return useDirectReads(nativeHandle_);
-  }
-
-  @Override
-  public Options setUseDirectIoForFlushAndCompaction(
-      final boolean useDirectIoForFlushAndCompaction) {
-    assert(isOwningHandle());
-    setUseDirectIoForFlushAndCompaction(nativeHandle_, useDirectIoForFlushAndCompaction);
-    return this;
-  }
-
-  @Override
-  public boolean useDirectIoForFlushAndCompaction() {
-    assert(isOwningHandle());
-    return useDirectIoForFlushAndCompaction(nativeHandle_);
-  }
-
-  @Override
-  public Options setAllowFAllocate(final boolean allowFAllocate) {
-    assert(isOwningHandle());
-    setAllowFAllocate(nativeHandle_, allowFAllocate);
-    return this;
-  }
-
-  @Override
-  public boolean allowFAllocate() {
-    assert(isOwningHandle());
-    return allowFAllocate(nativeHandle_);
   }
 
   @Override
   public boolean allowMmapReads() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return allowMmapReads(nativeHandle_);
   }
 
   @Override
   public Options setAllowMmapReads(final boolean allowMmapReads) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setAllowMmapReads(nativeHandle_, allowMmapReads);
     return this;
   }
 
   @Override
   public boolean allowMmapWrites() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return allowMmapWrites(nativeHandle_);
   }
 
   @Override
   public Options setAllowMmapWrites(final boolean allowMmapWrites) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setAllowMmapWrites(nativeHandle_, allowMmapWrites);
     return this;
   }
 
   @Override
   public boolean isFdCloseOnExec() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return isFdCloseOnExec(nativeHandle_);
   }
 
   @Override
   public Options setIsFdCloseOnExec(final boolean isFdCloseOnExec) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setIsFdCloseOnExec(nativeHandle_, isFdCloseOnExec);
     return this;
   }
 
   @Override
   public int statsDumpPeriodSec() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return statsDumpPeriodSec(nativeHandle_);
   }
 
   @Override
   public Options setStatsDumpPeriodSec(final int statsDumpPeriodSec) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setStatsDumpPeriodSec(nativeHandle_, statsDumpPeriodSec);
     return this;
   }
@@ -678,100 +576,20 @@ public class Options extends RocksObject
 
   @Override
   public Options setAdviseRandomOnOpen(final boolean adviseRandomOnOpen) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setAdviseRandomOnOpen(nativeHandle_, adviseRandomOnOpen);
     return this;
   }
 
   @Override
-  public Options setDbWriteBufferSize(final long dbWriteBufferSize) {
-    assert(isOwningHandle());
-    setDbWriteBufferSize(nativeHandle_, dbWriteBufferSize);
-    return this;
-  }
-
-  @Override
-  public long dbWriteBufferSize() {
-    assert(isOwningHandle());
-    return dbWriteBufferSize(nativeHandle_);
-  }
-
-  @Override
-  public Options setAccessHintOnCompactionStart(final AccessHint accessHint) {
-    assert(isOwningHandle());
-    setAccessHintOnCompactionStart(nativeHandle_, accessHint.getValue());
-    return this;
-  }
-
-  @Override
-  public AccessHint accessHintOnCompactionStart() {
-    assert(isOwningHandle());
-    return AccessHint.getAccessHint(accessHintOnCompactionStart(nativeHandle_));
-  }
-
-  @Override
-  public Options setNewTableReaderForCompactionInputs(
-      final boolean newTableReaderForCompactionInputs) {
-    assert(isOwningHandle());
-    setNewTableReaderForCompactionInputs(nativeHandle_,
-        newTableReaderForCompactionInputs);
-    return this;
-  }
-
-  @Override
-  public boolean newTableReaderForCompactionInputs() {
-    assert(isOwningHandle());
-    return newTableReaderForCompactionInputs(nativeHandle_);
-  }
-
-  @Override
-  public Options setCompactionReadaheadSize(final long compactionReadaheadSize) {
-    assert(isOwningHandle());
-    setCompactionReadaheadSize(nativeHandle_, compactionReadaheadSize);
-    return this;
-  }
-
-  @Override
-  public long compactionReadaheadSize() {
-    assert(isOwningHandle());
-    return compactionReadaheadSize(nativeHandle_);
-  }
-
-  @Override
-  public Options setRandomAccessMaxBufferSize(final long randomAccessMaxBufferSize) {
-    assert(isOwningHandle());
-    setRandomAccessMaxBufferSize(nativeHandle_, randomAccessMaxBufferSize);
-    return this;
-  }
-
-  @Override
-  public long randomAccessMaxBufferSize() {
-    assert(isOwningHandle());
-    return randomAccessMaxBufferSize(nativeHandle_);
-  }
-
-  @Override
-  public Options setWritableFileMaxBufferSize(final long writableFileMaxBufferSize) {
-    assert(isOwningHandle());
-    setWritableFileMaxBufferSize(nativeHandle_, writableFileMaxBufferSize);
-    return this;
-  }
-
-  @Override
-  public long writableFileMaxBufferSize() {
-    assert(isOwningHandle());
-    return writableFileMaxBufferSize(nativeHandle_);
-  }
-
-  @Override
   public boolean useAdaptiveMutex() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return useAdaptiveMutex(nativeHandle_);
   }
 
   @Override
   public Options setUseAdaptiveMutex(final boolean useAdaptiveMutex) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setUseAdaptiveMutex(nativeHandle_, useAdaptiveMutex);
     return this;
   }
@@ -783,205 +601,9 @@ public class Options extends RocksObject
 
   @Override
   public Options setBytesPerSync(final long bytesPerSync) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setBytesPerSync(nativeHandle_, bytesPerSync);
     return this;
-  }
-
-  @Override
-  public Options setWalBytesPerSync(final long walBytesPerSync) {
-    assert(isOwningHandle());
-    setWalBytesPerSync(nativeHandle_, walBytesPerSync);
-    return this;
-  }
-
-  @Override
-  public long walBytesPerSync() {
-    assert(isOwningHandle());
-    return walBytesPerSync(nativeHandle_);
-  }
-
-  @Override
-  public Options setEnableThreadTracking(final boolean enableThreadTracking) {
-    assert(isOwningHandle());
-    setEnableThreadTracking(nativeHandle_, enableThreadTracking);
-    return this;
-  }
-
-  @Override
-  public boolean enableThreadTracking() {
-    assert(isOwningHandle());
-    return enableThreadTracking(nativeHandle_);
-  }
-
-  @Override
-  public Options setDelayedWriteRate(final long delayedWriteRate) {
-    assert(isOwningHandle());
-    setDelayedWriteRate(nativeHandle_, delayedWriteRate);
-    return this;
-  }
-
-  @Override
-  public long delayedWriteRate(){
-    return delayedWriteRate(nativeHandle_);
-  }
-
-  @Override
-  public Options setAllowConcurrentMemtableWrite(
-      final boolean allowConcurrentMemtableWrite) {
-    setAllowConcurrentMemtableWrite(nativeHandle_,
-        allowConcurrentMemtableWrite);
-    return this;
-  }
-
-  @Override
-  public boolean allowConcurrentMemtableWrite() {
-    return allowConcurrentMemtableWrite(nativeHandle_);
-  }
-
-  @Override
-  public Options setEnableWriteThreadAdaptiveYield(
-      final boolean enableWriteThreadAdaptiveYield) {
-    setEnableWriteThreadAdaptiveYield(nativeHandle_,
-        enableWriteThreadAdaptiveYield);
-    return this;
-  }
-
-  @Override
-  public boolean enableWriteThreadAdaptiveYield() {
-    return enableWriteThreadAdaptiveYield(nativeHandle_);
-  }
-
-  @Override
-  public Options setWriteThreadMaxYieldUsec(final long writeThreadMaxYieldUsec) {
-    setWriteThreadMaxYieldUsec(nativeHandle_, writeThreadMaxYieldUsec);
-    return this;
-  }
-
-  @Override
-  public long writeThreadMaxYieldUsec() {
-    return writeThreadMaxYieldUsec(nativeHandle_);
-  }
-
-  @Override
-  public Options setWriteThreadSlowYieldUsec(final long writeThreadSlowYieldUsec) {
-    setWriteThreadSlowYieldUsec(nativeHandle_, writeThreadSlowYieldUsec);
-    return this;
-  }
-
-  @Override
-  public long writeThreadSlowYieldUsec() {
-    return writeThreadSlowYieldUsec(nativeHandle_);
-  }
-
-  @Override
-  public Options setSkipStatsUpdateOnDbOpen(final boolean skipStatsUpdateOnDbOpen) {
-    assert(isOwningHandle());
-    setSkipStatsUpdateOnDbOpen(nativeHandle_, skipStatsUpdateOnDbOpen);
-    return this;
-  }
-
-  @Override
-  public boolean skipStatsUpdateOnDbOpen() {
-    assert(isOwningHandle());
-    return skipStatsUpdateOnDbOpen(nativeHandle_);
-  }
-
-  @Override
-  public Options setWalRecoveryMode(final WALRecoveryMode walRecoveryMode) {
-    assert(isOwningHandle());
-    setWalRecoveryMode(nativeHandle_, walRecoveryMode.getValue());
-    return this;
-  }
-
-  @Override
-  public WALRecoveryMode walRecoveryMode() {
-    assert(isOwningHandle());
-    return WALRecoveryMode.getWALRecoveryMode(walRecoveryMode(nativeHandle_));
-  }
-
-  @Override
-  public Options setAllow2pc(final boolean allow2pc) {
-    assert(isOwningHandle());
-    setAllow2pc(nativeHandle_, allow2pc);
-    return this;
-  }
-
-  @Override
-  public boolean allow2pc() {
-    assert(isOwningHandle());
-    return allow2pc(nativeHandle_);
-  }
-
-  @Override
-  public Options setRowCache(final Cache rowCache) {
-    assert(isOwningHandle());
-    setRowCache(nativeHandle_, rowCache.nativeHandle_);
-    this.rowCache_ = rowCache;
-    return this;
-  }
-
-  @Override
-  public Cache rowCache() {
-    assert(isOwningHandle());
-    return this.rowCache_;
-  }
-
-  @Override
-  public Options setFailIfOptionsFileError(final boolean failIfOptionsFileError) {
-    assert(isOwningHandle());
-    setFailIfOptionsFileError(nativeHandle_, failIfOptionsFileError);
-    return this;
-  }
-
-  @Override
-  public boolean failIfOptionsFileError() {
-    assert(isOwningHandle());
-    return failIfOptionsFileError(nativeHandle_);
-  }
-
-  @Override
-  public Options setDumpMallocStats(final boolean dumpMallocStats) {
-    assert(isOwningHandle());
-    setDumpMallocStats(nativeHandle_, dumpMallocStats);
-    return this;
-  }
-
-  @Override
-  public boolean dumpMallocStats() {
-    assert(isOwningHandle());
-    return dumpMallocStats(nativeHandle_);
-  }
-
-  @Override
-  public Options setAvoidFlushDuringRecovery(final boolean avoidFlushDuringRecovery) {
-    assert(isOwningHandle());
-    setAvoidFlushDuringRecovery(nativeHandle_, avoidFlushDuringRecovery);
-    return this;
-  }
-
-  @Override
-  public boolean avoidFlushDuringRecovery() {
-    assert(isOwningHandle());
-    return avoidFlushDuringRecovery(nativeHandle_);
-  }
-
-  @Override
-  public Options setAvoidFlushDuringShutdown(final boolean avoidFlushDuringShutdown) {
-    assert(isOwningHandle());
-    setAvoidFlushDuringShutdown(nativeHandle_, avoidFlushDuringShutdown);
-    return this;
-  }
-
-  @Override
-  public boolean avoidFlushDuringShutdown() {
-    assert(isOwningHandle());
-    return avoidFlushDuringShutdown(nativeHandle_);
-  }
-
-  @Override
-  public MemTableConfig memTableConfig() {
-    return this.memTableConfig_;
   }
 
   @Override
@@ -992,43 +614,37 @@ public class Options extends RocksObject
   }
 
   @Override
-  public Options setRateLimiter(final RateLimiter rateLimiter) {
-    assert(isOwningHandle());
-    rateLimiter_ = rateLimiter;
-    setRateLimiter(nativeHandle_, rateLimiter.nativeHandle_);
+  public Options setRateLimiterConfig(final RateLimiterConfig config) {
+    rateLimiterConfig_ = config;
+    setRateLimiter(nativeHandle_, config.newRateLimiterHandle());
     return this;
   }
 
   @Override
   public Options setLogger(final Logger logger) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setLogger(nativeHandle_, logger.nativeHandle_);
     return this;
   }
 
   @Override
   public Options setInfoLogLevel(final InfoLogLevel infoLogLevel) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setInfoLogLevel(nativeHandle_, infoLogLevel.getValue());
     return this;
   }
 
   @Override
   public InfoLogLevel infoLogLevel() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return InfoLogLevel.getInfoLogLevel(
         infoLogLevel(nativeHandle_));
   }
 
   @Override
   public String memTableFactoryName() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return memTableFactoryName(nativeHandle_);
-  }
-
-  @Override
-  public TableFormatConfig tableFormatConfig() {
-    return this.tableFormatConfig_;
   }
 
   @Override
@@ -1040,36 +656,35 @@ public class Options extends RocksObject
 
   @Override
   public String tableFactoryName() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return tableFactoryName(nativeHandle_);
   }
 
   @Override
   public Options useFixedLengthPrefixExtractor(final int n) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     useFixedLengthPrefixExtractor(nativeHandle_, n);
     return this;
   }
 
   @Override
   public Options useCappedPrefixExtractor(final int n) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     useCappedPrefixExtractor(nativeHandle_, n);
     return this;
   }
 
   @Override
   public CompressionType compressionType() {
-    return CompressionType.getCompressionType(compressionType(nativeHandle_));
+    return CompressionType.values()[compressionType(nativeHandle_)];
   }
 
   @Override
-  public Options setCompressionPerLevel(
-      final List<CompressionType> compressionLevels) {
-    final byte[] byteCompressionTypes = new byte[
-        compressionLevels.size()];
-    for (int i = 0; i < compressionLevels.size(); i++) {
-      byteCompressionTypes[i] = compressionLevels.get(i).getValue();
+  public Options setCompressionPerLevel(final List<CompressionType> compressionLevels) {
+    final List<Byte> byteCompressionTypes = new ArrayList<>(
+        compressionLevels.size());
+    for (final CompressionType compressionLevel : compressionLevels) {
+      byteCompressionTypes.add(compressionLevel.getValue());
     }
     setCompressionPerLevel(nativeHandle_, byteCompressionTypes);
     return this;
@@ -1077,7 +692,7 @@ public class Options extends RocksObject
 
   @Override
   public List<CompressionType> compressionPerLevel() {
-    final byte[] byteCompressionTypes =
+    final List<Byte> byteCompressionTypes =
         compressionPerLevel(nativeHandle_);
     final List<CompressionType> compressionLevels = new ArrayList<>();
     for (final Byte byteCompressionType : byteCompressionTypes) {
@@ -1091,34 +706,6 @@ public class Options extends RocksObject
   public Options setCompressionType(CompressionType compressionType) {
     setCompressionType(nativeHandle_, compressionType.getValue());
     return this;
-  }
-
-
-  @Override
-  public Options setBottommostCompressionType(
-      final CompressionType bottommostCompressionType) {
-    setBottommostCompressionType(nativeHandle_,
-        bottommostCompressionType.getValue());
-    return this;
-  }
-
-  @Override
-  public CompressionType bottommostCompressionType() {
-    return CompressionType.getCompressionType(
-        bottommostCompressionType(nativeHandle_));
-  }
-
-  @Override
-  public Options setCompressionOptions(
-      final CompressionOptions compressionOptions) {
-    setCompressionOptions(nativeHandle_, compressionOptions.nativeHandle_);
-    this.compressionOptions_ = compressionOptions;
-    return this;
-  }
-
-  @Override
-  public CompressionOptions compressionOptions() {
-    return this.compressionOptions_;
   }
 
   @Override
@@ -1182,6 +769,17 @@ public class Options extends RocksObject
   }
 
   @Override
+  public int maxMemCompactionLevel() {
+    return 0;
+  }
+
+  @Override
+  public Options setMaxMemCompactionLevel(
+      final int maxMemCompactionLevel) {
+    return this;
+  }
+
+  @Override
   public long targetFileSizeBase() {
     return targetFileSizeBase(nativeHandle_);
   }
@@ -1228,24 +826,83 @@ public class Options extends RocksObject
   }
 
   @Override
-  public double maxBytesForLevelMultiplier() {
+  public int maxBytesForLevelMultiplier() {
     return maxBytesForLevelMultiplier(nativeHandle_);
   }
 
   @Override
-  public Options setMaxBytesForLevelMultiplier(final double multiplier) {
+  public Options setMaxBytesForLevelMultiplier(final int multiplier) {
     setMaxBytesForLevelMultiplier(nativeHandle_, multiplier);
     return this;
   }
 
   @Override
-  public long maxCompactionBytes() {
-    return maxCompactionBytes(nativeHandle_);
+  public int expandedCompactionFactor() {
+    return expandedCompactionFactor(nativeHandle_);
   }
 
   @Override
-  public Options setMaxCompactionBytes(final long maxCompactionBytes) {
-    setMaxCompactionBytes(nativeHandle_, maxCompactionBytes);
+  public Options setExpandedCompactionFactor(
+      final int expandedCompactionFactor) {
+    setExpandedCompactionFactor(nativeHandle_, expandedCompactionFactor);
+    return this;
+  }
+
+  @Override
+  public int sourceCompactionFactor() {
+    return sourceCompactionFactor(nativeHandle_);
+  }
+
+  @Override
+  public Options setSourceCompactionFactor(int sourceCompactionFactor) {
+    setSourceCompactionFactor(nativeHandle_, sourceCompactionFactor);
+    return this;
+  }
+
+  @Override
+  public int maxGrandparentOverlapFactor() {
+    return maxGrandparentOverlapFactor(nativeHandle_);
+  }
+
+  @Override
+  public Options setMaxGrandparentOverlapFactor(
+      final int maxGrandparentOverlapFactor) {
+    setMaxGrandparentOverlapFactor(nativeHandle_, maxGrandparentOverlapFactor);
+    return this;
+  }
+
+  @Override
+  public double softRateLimit() {
+    return softRateLimit(nativeHandle_);
+  }
+
+  @Override
+  public Options setSoftRateLimit(final double softRateLimit) {
+    setSoftRateLimit(nativeHandle_, softRateLimit);
+    return this;
+  }
+
+  @Override
+  public double hardRateLimit() {
+    return hardRateLimit(nativeHandle_);
+  }
+
+  @Override
+  public Options setHardRateLimit(double hardRateLimit) {
+    setHardRateLimit(nativeHandle_, hardRateLimit);
+    return this;
+  }
+
+  @Override
+  public int rateLimitDelayMaxMilliseconds() {
+    return rateLimitDelayMaxMilliseconds(nativeHandle_);
+  }
+
+  @Override
+  public Options setRateLimitDelayMaxMilliseconds(
+      final int rateLimitDelayMaxMilliseconds) {
+    setRateLimitDelayMaxMilliseconds(
+        nativeHandle_, rateLimitDelayMaxMilliseconds);
     return this;
   }
 
@@ -1273,6 +930,44 @@ public class Options extends RocksObject
   }
 
   @Override
+  public boolean purgeRedundantKvsWhileFlush() {
+    return purgeRedundantKvsWhileFlush(nativeHandle_);
+  }
+
+  @Override
+  public Options setPurgeRedundantKvsWhileFlush(
+      final boolean purgeRedundantKvsWhileFlush) {
+    setPurgeRedundantKvsWhileFlush(
+        nativeHandle_, purgeRedundantKvsWhileFlush);
+    return this;
+  }
+
+  @Override
+  public boolean verifyChecksumsInCompaction() {
+    return verifyChecksumsInCompaction(nativeHandle_);
+  }
+
+  @Override
+  public Options setVerifyChecksumsInCompaction(
+      final boolean verifyChecksumsInCompaction) {
+    setVerifyChecksumsInCompaction(
+        nativeHandle_, verifyChecksumsInCompaction);
+    return this;
+  }
+
+  @Override
+  public boolean filterDeletes() {
+    return filterDeletes(nativeHandle_);
+  }
+
+  @Override
+  public Options setFilterDeletes(
+      final boolean filterDeletes) {
+    setFilterDeletes(nativeHandle_, filterDeletes);
+    return this;
+  }
+
+  @Override
   public long maxSequentialSkipInIterations() {
     return maxSequentialSkipInIterations(nativeHandle_);
   }
@@ -1280,8 +975,7 @@ public class Options extends RocksObject
   @Override
   public Options setMaxSequentialSkipInIterations(
       final long maxSequentialSkipInIterations) {
-    setMaxSequentialSkipInIterations(nativeHandle_,
-        maxSequentialSkipInIterations);
+    setMaxSequentialSkipInIterations(nativeHandle_, maxSequentialSkipInIterations);
     return this;
   }
 
@@ -1310,13 +1004,26 @@ public class Options extends RocksObject
   }
 
   @Override
-  public double memtablePrefixBloomSizeRatio() {
-    return memtablePrefixBloomSizeRatio(nativeHandle_);
+  public int memtablePrefixBloomBits() {
+    return memtablePrefixBloomBits(nativeHandle_);
   }
 
   @Override
-  public Options setMemtablePrefixBloomSizeRatio(final double memtablePrefixBloomSizeRatio) {
-    setMemtablePrefixBloomSizeRatio(nativeHandle_, memtablePrefixBloomSizeRatio);
+  public Options setMemtablePrefixBloomBits(
+      final int memtablePrefixBloomBits) {
+    setMemtablePrefixBloomBits(nativeHandle_, memtablePrefixBloomBits);
+    return this;
+  }
+
+  @Override
+  public int memtablePrefixBloomProbes() {
+    return memtablePrefixBloomProbes(nativeHandle_);
+  }
+
+  @Override
+  public Options setMemtablePrefixBloomProbes(
+      final int memtablePrefixBloomProbes) {
+    setMemtablePrefixBloomProbes(nativeHandle_, memtablePrefixBloomProbes);
     return this;
   }
 
@@ -1355,6 +1062,18 @@ public class Options extends RocksObject
   }
 
   @Override
+  public int minPartialMergeOperands() {
+    return minPartialMergeOperands(nativeHandle_);
+  }
+
+  @Override
+  public Options setMinPartialMergeOperands(
+      final int minPartialMergeOperands) {
+    setMinPartialMergeOperands(nativeHandle_, minPartialMergeOperands);
+    return this;
+  }
+
+  @Override
   public Options setOptimizeFiltersForHits(
       final boolean optimizeFiltersForHits) {
     setOptimizeFiltersForHits(nativeHandle_, optimizeFiltersForHits);
@@ -1366,177 +1085,19 @@ public class Options extends RocksObject
     return optimizeFiltersForHits(nativeHandle_);
   }
 
-  @Override
-  public Options
-  setMemtableHugePageSize(
-      long memtableHugePageSize) {
-    setMemtableHugePageSize(nativeHandle_,
-        memtableHugePageSize);
-    return this;
+  /**
+   * Release the memory allocated for the current instance
+   * in the c++ side.
+   */
+  @Override protected void disposeInternal() {
+    assert(isInitialized());
+    disposeInternal(nativeHandle_);
   }
 
-  @Override
-  public long memtableHugePageSize() {
-    return memtableHugePageSize(nativeHandle_);
-  }
-
-  @Override
-  public Options setSoftPendingCompactionBytesLimit(long softPendingCompactionBytesLimit) {
-    setSoftPendingCompactionBytesLimit(nativeHandle_,
-        softPendingCompactionBytesLimit);
-    return this;
-  }
-
-  @Override
-  public long softPendingCompactionBytesLimit() {
-    return softPendingCompactionBytesLimit(nativeHandle_);
-  }
-
-  @Override
-  public Options setHardPendingCompactionBytesLimit(long hardPendingCompactionBytesLimit) {
-    setHardPendingCompactionBytesLimit(nativeHandle_, hardPendingCompactionBytesLimit);
-    return this;
-  }
-
-  @Override
-  public long hardPendingCompactionBytesLimit() {
-    return hardPendingCompactionBytesLimit(nativeHandle_);
-  }
-
-  @Override
-  public Options setLevel0FileNumCompactionTrigger(int level0FileNumCompactionTrigger) {
-    setLevel0FileNumCompactionTrigger(nativeHandle_, level0FileNumCompactionTrigger);
-    return this;
-  }
-
-  @Override
-  public int level0FileNumCompactionTrigger() {
-    return level0FileNumCompactionTrigger(nativeHandle_);
-  }
-
-  @Override
-  public Options setLevel0SlowdownWritesTrigger(int level0SlowdownWritesTrigger) {
-    setLevel0SlowdownWritesTrigger(nativeHandle_, level0SlowdownWritesTrigger);
-    return this;
-  }
-
-  @Override
-  public int level0SlowdownWritesTrigger() {
-    return level0SlowdownWritesTrigger(nativeHandle_);
-  }
-
-  @Override
-  public Options setLevel0StopWritesTrigger(int level0StopWritesTrigger) {
-    setLevel0StopWritesTrigger(nativeHandle_, level0StopWritesTrigger);
-    return this;
-  }
-
-  @Override
-  public int level0StopWritesTrigger() {
-    return level0StopWritesTrigger(nativeHandle_);
-  }
-
-  @Override
-  public Options setMaxBytesForLevelMultiplierAdditional(int[] maxBytesForLevelMultiplierAdditional) {
-    setMaxBytesForLevelMultiplierAdditional(nativeHandle_, maxBytesForLevelMultiplierAdditional);
-    return this;
-  }
-
-  @Override
-  public int[] maxBytesForLevelMultiplierAdditional() {
-    return maxBytesForLevelMultiplierAdditional(nativeHandle_);
-  }
-
-  @Override
-  public Options setParanoidFileChecks(boolean paranoidFileChecks) {
-    setParanoidFileChecks(nativeHandle_, paranoidFileChecks);
-    return this;
-  }
-
-  @Override
-  public boolean paranoidFileChecks() {
-    return paranoidFileChecks(nativeHandle_);
-  }
-
-  @Override
-  public Options setMaxWriteBufferNumberToMaintain(
-      final int maxWriteBufferNumberToMaintain) {
-    setMaxWriteBufferNumberToMaintain(
-        nativeHandle_, maxWriteBufferNumberToMaintain);
-    return this;
-  }
-
-  @Override
-  public int maxWriteBufferNumberToMaintain() {
-    return maxWriteBufferNumberToMaintain(nativeHandle_);
-  }
-
-  @Override
-  public Options setCompactionPriority(
-      final CompactionPriority compactionPriority) {
-    setCompactionPriority(nativeHandle_, compactionPriority.getValue());
-    return this;
-  }
-
-  @Override
-  public CompactionPriority compactionPriority() {
-    return CompactionPriority.getCompactionPriority(
-        compactionPriority(nativeHandle_));
-  }
-
-  @Override
-  public Options setReportBgIoStats(final boolean reportBgIoStats) {
-    setReportBgIoStats(nativeHandle_, reportBgIoStats);
-    return this;
-  }
-
-  @Override
-  public boolean reportBgIoStats() {
-    return reportBgIoStats(nativeHandle_);
-  }
-
-  @Override
-  public Options setCompactionOptionsUniversal(
-      final CompactionOptionsUniversal compactionOptionsUniversal) {
-    setCompactionOptionsUniversal(nativeHandle_,
-        compactionOptionsUniversal.nativeHandle_);
-    this.compactionOptionsUniversal_ = compactionOptionsUniversal;
-    return this;
-  }
-
-  @Override
-  public CompactionOptionsUniversal compactionOptionsUniversal() {
-    return this.compactionOptionsUniversal_;
-  }
-
-  @Override
-  public Options setCompactionOptionsFIFO(final CompactionOptionsFIFO compactionOptionsFIFO) {
-    setCompactionOptionsFIFO(nativeHandle_,
-        compactionOptionsFIFO.nativeHandle_);
-    this.compactionOptionsFIFO_ = compactionOptionsFIFO;
-    return this;
-  }
-
-  @Override
-  public CompactionOptionsFIFO compactionOptionsFIFO() {
-    return this.compactionOptionsFIFO_;
-  }
-
-  @Override
-  public Options setForceConsistencyChecks(final boolean forceConsistencyChecks) {
-    setForceConsistencyChecks(nativeHandle_, forceConsistencyChecks);
-    return this;
-  }
-
-  @Override
-  public boolean forceConsistencyChecks() {
-    return forceConsistencyChecks(nativeHandle_);
-  }
-
-  private native static long newOptions();
-  private native static long newOptions(long dbOptHandle,
+  private native void newOptions();
+  private native void newOptions(long dbOptHandle,
       long cfOptHandle);
-  @Override protected final native void disposeInternal(final long handle);
+  private native void disposeInternal(long handle);
   private native void setEnv(long optHandle, long envHandle);
   private native void prepareForBulkLoad(long handle);
 
@@ -1562,19 +1123,13 @@ public class Options extends RocksObject
   private native int maxOpenFiles(long handle);
   private native void setMaxTotalWalSize(long handle,
       long maxTotalWalSize);
-  private native void setMaxFileOpeningThreads(final long handle,
-      final int maxFileOpeningThreads);
-  private native int maxFileOpeningThreads(final long handle);
   private native long maxTotalWalSize(long handle);
   private native void createStatistics(long optHandle);
   private native long statisticsPtr(long optHandle);
+  private native void setDisableDataSync(long handle, boolean disableDataSync);
+  private native boolean disableDataSync(long handle);
   private native boolean useFsync(long handle);
   private native void setUseFsync(long handle, boolean useFsync);
-  private native void setDbPaths(final long handle, final String[] paths,
-      final long[] targetSizes);
-  private native long dbPathsLen(final long handle);
-  private native void dbPaths(final long handle, final String[] paths,
-      final long[] targetSizes);
   private native void setDbLogDir(long handle, String dbLogDir);
   private native String dbLogDir(long handle);
   private native void setWalDir(long handle, String walDir);
@@ -1582,14 +1137,9 @@ public class Options extends RocksObject
   private native void setDeleteObsoleteFilesPeriodMicros(
       long handle, long micros);
   private native long deleteObsoleteFilesPeriodMicros(long handle);
-  private native void setBaseBackgroundCompactions(long handle,
-      int baseBackgroundCompactions);
-  private native int baseBackgroundCompactions(long handle);
   private native void setMaxBackgroundCompactions(
       long handle, int maxBackgroundCompactions);
   private native int maxBackgroundCompactions(long handle);
-  private native void setMaxSubcompactions(long handle, int maxSubcompactions);
-  private native int maxSubcompactions(long handle);
   private native void setMaxBackgroundFlushes(
       long handle, int maxBackgroundFlushes);
   private native int maxBackgroundFlushes(long handle);
@@ -1602,8 +1152,6 @@ public class Options extends RocksObject
   private native void setKeepLogFileNum(long handle, long keepLogFileNum)
       throws IllegalArgumentException;
   private native long keepLogFileNum(long handle);
-  private native void setRecycleLogFileNum(long handle, long recycleLogFileNum);
-  private native long recycleLogFileNum(long handle);
   private native void setMaxManifestFileSize(
       long handle, long maxManifestFileSize);
   private native long maxManifestFileSize(long handle);
@@ -1620,14 +1168,9 @@ public class Options extends RocksObject
   private native void setManifestPreallocationSize(
       long handle, long size) throws IllegalArgumentException;
   private native long manifestPreallocationSize(long handle);
-  private native void setUseDirectReads(long handle, boolean useDirectReads);
-  private native boolean useDirectReads(long handle);
-  private native void setUseDirectIoForFlushAndCompaction(
-      long handle, boolean useDirectIoForFlushAndCompaction);
-  private native boolean useDirectIoForFlushAndCompaction(long handle);
-  private native void setAllowFAllocate(final long handle,
-      final boolean allowFAllocate);
-  private native boolean allowFAllocate(final long handle);
+  private native void setAllowOsBuffer(
+      long handle, boolean allowOsBuffer);
+  private native boolean allowOsBuffer(long handle);
   private native void setAllowMmapReads(
       long handle, boolean allowMmapReads);
   private native boolean allowMmapReads(long handle);
@@ -1643,75 +1186,13 @@ public class Options extends RocksObject
   private native void setAdviseRandomOnOpen(
       long handle, boolean adviseRandomOnOpen);
   private native boolean adviseRandomOnOpen(long handle);
-  private native void setDbWriteBufferSize(final long handle,
-      final long dbWriteBufferSize);
-  private native long dbWriteBufferSize(final long handle);
-  private native void setAccessHintOnCompactionStart(final long handle,
-      final byte accessHintOnCompactionStart);
-  private native byte accessHintOnCompactionStart(final long handle);
-  private native void setNewTableReaderForCompactionInputs(final long handle,
-      final boolean newTableReaderForCompactionInputs);
-  private native boolean newTableReaderForCompactionInputs(final long handle);
-  private native void setCompactionReadaheadSize(final long handle,
-      final long compactionReadaheadSize);
-  private native long compactionReadaheadSize(final long handle);
-  private native void setRandomAccessMaxBufferSize(final long handle,
-      final long randomAccessMaxBufferSize);
-  private native long randomAccessMaxBufferSize(final long handle);
-  private native void setWritableFileMaxBufferSize(final long handle,
-      final long writableFileMaxBufferSize);
-  private native long writableFileMaxBufferSize(final long handle);
   private native void setUseAdaptiveMutex(
       long handle, boolean useAdaptiveMutex);
   private native boolean useAdaptiveMutex(long handle);
   private native void setBytesPerSync(
       long handle, long bytesPerSync);
   private native long bytesPerSync(long handle);
-  private native void setWalBytesPerSync(long handle, long walBytesPerSync);
-  private native long walBytesPerSync(long handle);
-  private native void setEnableThreadTracking(long handle,
-      boolean enableThreadTracking);
-  private native boolean enableThreadTracking(long handle);
-  private native void setDelayedWriteRate(long handle, long delayedWriteRate);
-  private native long delayedWriteRate(long handle);
-  private native void setAllowConcurrentMemtableWrite(long handle,
-      boolean allowConcurrentMemtableWrite);
-  private native boolean allowConcurrentMemtableWrite(long handle);
-  private native void setEnableWriteThreadAdaptiveYield(long handle,
-      boolean enableWriteThreadAdaptiveYield);
-  private native boolean enableWriteThreadAdaptiveYield(long handle);
-  private native void setWriteThreadMaxYieldUsec(long handle,
-      long writeThreadMaxYieldUsec);
-  private native long writeThreadMaxYieldUsec(long handle);
-  private native void setWriteThreadSlowYieldUsec(long handle,
-      long writeThreadSlowYieldUsec);
-  private native long writeThreadSlowYieldUsec(long handle);
-  private native void setSkipStatsUpdateOnDbOpen(final long handle,
-      final boolean skipStatsUpdateOnDbOpen);
-  private native boolean skipStatsUpdateOnDbOpen(final long handle);
-  private native void setWalRecoveryMode(final long handle,
-      final byte walRecoveryMode);
-  private native byte walRecoveryMode(final long handle);
-  private native void setAllow2pc(final long handle,
-      final boolean allow2pc);
-  private native boolean allow2pc(final long handle);
-  private native void setRowCache(final long handle,
-      final long row_cache_handle);
-  private native void setFailIfOptionsFileError(final long handle,
-      final boolean failIfOptionsFileError);
-  private native boolean failIfOptionsFileError(final long handle);
-  private native void setDumpMallocStats(final long handle,
-      final boolean dumpMallocStats);
-  private native boolean dumpMallocStats(final long handle);
-  private native void setAvoidFlushDuringRecovery(final long handle,
-      final boolean avoidFlushDuringRecovery);
-  private native boolean avoidFlushDuringRecovery(final long handle);
-  private native void setAvoidFlushDuringShutdown(final long handle,
-      final boolean avoidFlushDuringShutdown);
-  private native boolean avoidFlushDuringShutdown(final long handle);
-
   // CF native handles
-  private native void optimizeForSmallDb(final long handle);
   private native void optimizeForPointLookup(long handle,
       long blockCacheSizeMb);
   private native void optimizeLevelStyleCompaction(long handle,
@@ -1719,8 +1200,7 @@ public class Options extends RocksObject
   private native void optimizeUniversalStyleCompaction(long handle,
       long memtableMemoryBudget);
   private native void setComparatorHandle(long handle, int builtinComparator);
-  private native void setComparatorHandle(long optHandle,
-      long comparatorHandle);
+  private native void setComparatorHandle(long optHandle, long comparatorHandle);
   private native void setMergeOperatorName(
       long handle, String name);
   private native void setMergeOperator(
@@ -1737,13 +1217,8 @@ public class Options extends RocksObject
   private native void setCompressionType(long handle, byte compressionType);
   private native byte compressionType(long handle);
   private native void setCompressionPerLevel(long handle,
-      byte[] compressionLevels);
-  private native byte[] compressionPerLevel(long handle);
-  private native void setBottommostCompressionType(long handle,
-      byte bottommostCompressionType);
-  private native byte bottommostCompressionType(long handle);
-  private native void setCompressionOptions(long handle,
-      long compressionOptionsHandle);
+      List<Byte> compressionLevels);
+  private native List<Byte> compressionPerLevel(long handle);
   private native void useFixedLengthPrefixExtractor(
       long handle, int prefixLength);
   private native void useCappedPrefixExtractor(
@@ -1773,10 +1248,27 @@ public class Options extends RocksObject
       long handle, boolean enableLevelCompactionDynamicLevelBytes);
   private native boolean levelCompactionDynamicLevelBytes(
       long handle);
-  private native void setMaxBytesForLevelMultiplier(long handle, double multiplier);
-  private native double maxBytesForLevelMultiplier(long handle);
-  private native void setMaxCompactionBytes(long handle, long maxCompactionBytes);
-  private native long maxCompactionBytes(long handle);
+  private native void setMaxBytesForLevelMultiplier(
+      long handle, int multiplier);
+  private native int maxBytesForLevelMultiplier(long handle);
+  private native void setExpandedCompactionFactor(
+      long handle, int expandedCompactionFactor);
+  private native int expandedCompactionFactor(long handle);
+  private native void setSourceCompactionFactor(
+      long handle, int sourceCompactionFactor);
+  private native int sourceCompactionFactor(long handle);
+  private native void setMaxGrandparentOverlapFactor(
+      long handle, int maxGrandparentOverlapFactor);
+  private native int maxGrandparentOverlapFactor(long handle);
+  private native void setSoftRateLimit(
+      long handle, double softRateLimit);
+  private native double softRateLimit(long handle);
+  private native void setHardRateLimit(
+      long handle, double hardRateLimit);
+  private native double hardRateLimit(long handle);
+  private native void setRateLimitDelayMaxMilliseconds(
+      long handle, int rateLimitDelayMaxMilliseconds);
+  private native int rateLimitDelayMaxMilliseconds(long handle);
   private native void setArenaBlockSize(
       long handle, long arenaBlockSize) throws IllegalArgumentException;
   private native long arenaBlockSize(long handle);
@@ -1785,6 +1277,15 @@ public class Options extends RocksObject
   private native boolean disableAutoCompactions(long handle);
   private native void setCompactionStyle(long handle, byte compactionStyle);
   private native byte compactionStyle(long handle);
+  private native void setPurgeRedundantKvsWhileFlush(
+      long handle, boolean purgeRedundantKvsWhileFlush);
+  private native boolean purgeRedundantKvsWhileFlush(long handle);
+  private native void setVerifyChecksumsInCompaction(
+      long handle, boolean verifyChecksumsInCompaction);
+  private native boolean verifyChecksumsInCompaction(long handle);
+  private native void setFilterDeletes(
+      long handle, boolean filterDeletes);
+  private native boolean filterDeletes(long handle);
   private native void setMaxSequentialSkipInIterations(
       long handle, long maxSequentialSkipInIterations);
   private native long maxSequentialSkipInIterations(long handle);
@@ -1799,9 +1300,12 @@ public class Options extends RocksObject
       long handle, long inplaceUpdateNumLocks)
       throws IllegalArgumentException;
   private native long inplaceUpdateNumLocks(long handle);
-  private native void setMemtablePrefixBloomSizeRatio(
-      long handle, double memtablePrefixBloomSizeRatio);
-  private native double memtablePrefixBloomSizeRatio(long handle);
+  private native void setMemtablePrefixBloomBits(
+      long handle, int memtablePrefixBloomBits);
+  private native int memtablePrefixBloomBits(long handle);
+  private native void setMemtablePrefixBloomProbes(
+      long handle, int memtablePrefixBloomProbes);
+  private native int memtablePrefixBloomProbes(long handle);
   private native void setBloomLocality(
       long handle, int bloomLocality);
   private native int bloomLocality(long handle);
@@ -1809,58 +1313,16 @@ public class Options extends RocksObject
       long handle, long maxSuccessiveMerges)
       throws IllegalArgumentException;
   private native long maxSuccessiveMerges(long handle);
+  private native void setMinPartialMergeOperands(
+      long handle, int minPartialMergeOperands);
+  private native int minPartialMergeOperands(long handle);
   private native void setOptimizeFiltersForHits(long handle,
       boolean optimizeFiltersForHits);
   private native boolean optimizeFiltersForHits(long handle);
-  private native void setMemtableHugePageSize(long handle,
-      long memtableHugePageSize);
-  private native long memtableHugePageSize(long handle);
-  private native void setSoftPendingCompactionBytesLimit(long handle,
-      long softPendingCompactionBytesLimit);
-  private native long softPendingCompactionBytesLimit(long handle);
-  private native void setHardPendingCompactionBytesLimit(long handle,
-      long hardPendingCompactionBytesLimit);
-  private native long hardPendingCompactionBytesLimit(long handle);
-  private native void setLevel0FileNumCompactionTrigger(long handle,
-      int level0FileNumCompactionTrigger);
-  private native int level0FileNumCompactionTrigger(long handle);
-  private native void setLevel0SlowdownWritesTrigger(long handle,
-      int level0SlowdownWritesTrigger);
-  private native int level0SlowdownWritesTrigger(long handle);
-  private native void setLevel0StopWritesTrigger(long handle,
-      int level0StopWritesTrigger);
-  private native int level0StopWritesTrigger(long handle);
-  private native void setMaxBytesForLevelMultiplierAdditional(long handle,
-      int[] maxBytesForLevelMultiplierAdditional);
-  private native int[] maxBytesForLevelMultiplierAdditional(long handle);
-  private native void setParanoidFileChecks(long handle,
-      boolean paranoidFileChecks);
-  private native boolean paranoidFileChecks(long handle);
-  private native void setMaxWriteBufferNumberToMaintain(final long handle,
-      final int maxWriteBufferNumberToMaintain);
-  private native int maxWriteBufferNumberToMaintain(final long handle);
-  private native void setCompactionPriority(final long handle,
-      final byte compactionPriority);
-  private native byte compactionPriority(final long handle);
-  private native void setReportBgIoStats(final long handle,
-      final boolean reportBgIoStats);
-  private native boolean reportBgIoStats(final long handle);
-  private native void setCompactionOptionsUniversal(final long handle,
-      final long compactionOptionsUniversalHandle);
-  private native void setCompactionOptionsFIFO(final long handle,
-      final long compactionOptionsFIFOHandle);
-  private native void setForceConsistencyChecks(final long handle,
-      final boolean forceConsistencyChecks);
-  private native boolean forceConsistencyChecks(final long handle);
-
   // instance variables
-  private Env env_;
-  private MemTableConfig memTableConfig_;
-  private TableFormatConfig tableFormatConfig_;
-  private RateLimiter rateLimiter_;
-  private AbstractComparator<? extends AbstractSlice<?>> comparator_;
-  private CompactionOptionsUniversal compactionOptionsUniversal_;
-  private CompactionOptionsFIFO compactionOptionsFIFO_;
-  private CompressionOptions compressionOptions_;
-  private Cache rowCache_;
+  Env env_;
+  MemTableConfig memTableConfig_;
+  TableFormatConfig tableFormatConfig_;
+  RateLimiterConfig rateLimiterConfig_;
+  AbstractComparator<? extends AbstractSlice<?>> comparator_;
 }

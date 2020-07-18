@@ -119,7 +119,7 @@ private:
     {
     }
   protected:
-    void finish(int r) override {
+    virtual void finish(int r) {
       m_task_finisher->complete(m_task);
     }
   private:

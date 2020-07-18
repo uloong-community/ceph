@@ -13,7 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
-#include "gf_cpu.h"
 
 #define AB2(ip, am1 ,am2, b, t1, t2) {\
   t1 = (b << 1) & am1;\
@@ -128,13 +127,14 @@ uint32_t gf_w8_matrix (gf_t *gf, uint32_t b)
 }
 
 
-#if defined(INTEL_SSE4_PCLMUL)
 static
 inline
 gf_val_32_t
 gf_w8_clm_multiply_2 (gf_t *gf, gf_val_32_t a8, gf_val_32_t b8)
 {
   gf_val_32_t rv = 0;
+
+#if defined(INTEL_SSE4_PCLMUL)
 
   __m128i         a, b;
   __m128i         result;
@@ -169,11 +169,10 @@ gf_w8_clm_multiply_2 (gf_t *gf, gf_val_32_t a8, gf_val_32_t b8)
   
   rv = ((gf_val_32_t)_mm_extract_epi32(result, 0));
 
+#endif
   return rv;
 }
-#endif
 
-#if defined(INTEL_SSE4_PCLMUL)
 static
 inline
 gf_val_32_t
@@ -181,6 +180,8 @@ gf_w8_clm_multiply_3 (gf_t *gf, gf_val_32_t a8, gf_val_32_t b8)
 {
   gf_val_32_t rv = 0;
 
+#if defined(INTEL_SSE4_PCLMUL)
+
   __m128i         a, b;
   __m128i         result;
   __m128i         prim_poly;
@@ -207,11 +208,10 @@ gf_w8_clm_multiply_3 (gf_t *gf, gf_val_32_t a8, gf_val_32_t b8)
   
   rv = ((gf_val_32_t)_mm_extract_epi32(result, 0));
 
+#endif
   return rv;
 }
-#endif
 
-#if defined(INTEL_SSE4_PCLMUL)
 static
 inline
 gf_val_32_t
@@ -219,6 +219,8 @@ gf_w8_clm_multiply_4 (gf_t *gf, gf_val_32_t a8, gf_val_32_t b8)
 {
   gf_val_32_t rv = 0;
 
+#if defined(INTEL_SSE4_PCLMUL)
+
   __m128i         a, b;
   __m128i         result;
   __m128i         prim_poly;
@@ -246,9 +248,9 @@ gf_w8_clm_multiply_4 (gf_t *gf, gf_val_32_t a8, gf_val_32_t b8)
   /* Extracts 32 bit value from result. */
   rv = ((gf_val_32_t)_mm_extract_epi32(result, 0));
 
+#endif
   return rv;
 }
-#endif
 
 
 static
@@ -507,29 +509,25 @@ static
 int gf_w8_cfm_init(gf_t *gf)
 { 
 #if defined(INTEL_SSE4_PCLMUL)
-  if (gf_cpu_supports_intel_pclmul) {
-    gf_internal_t *h;
+  gf_internal_t *h;
 
-    h = (gf_internal_t *) gf->scratch;
+  h = (gf_internal_t *) gf->scratch;
 
-      if ((0xe0 & h->prim_poly) == 0){
-        SET_FUNCTION(gf,multiply,w32,gf_w8_clm_multiply_2)
-        SET_FUNCTION(gf,multiply_region,w32,gf_w8_clm_multiply_region_from_single_2)
-      }else if ((0xc0 & h->prim_poly) == 0){
-        SET_FUNCTION(gf,multiply,w32,gf_w8_clm_multiply_3)
-        SET_FUNCTION(gf,multiply_region,w32,gf_w8_clm_multiply_region_from_single_3)
-      }else if ((0x80 & h->prim_poly) == 0){ 
-        SET_FUNCTION(gf,multiply,w32,gf_w8_clm_multiply_4)
-        SET_FUNCTION(gf,multiply_region,w32,gf_w8_clm_multiply_region_from_single_4)
-      }else{
-        return 0;
-      }
-    return 1;
-  }
+    if ((0xe0 & h->prim_poly) == 0){
+      gf->multiply.w32 = gf_w8_clm_multiply_2;
+      gf->multiply_region.w32 = gf_w8_clm_multiply_region_from_single_2;
+    }else if ((0xc0 & h->prim_poly) == 0){
+      gf->multiply.w32 = gf_w8_clm_multiply_3;
+      gf->multiply_region.w32 = gf_w8_clm_multiply_region_from_single_3;
+    }else if ((0x80 & h->prim_poly) == 0){ 
+      gf->multiply.w32 = gf_w8_clm_multiply_4;
+      gf->multiply_region.w32 = gf_w8_clm_multiply_region_from_single_4;
+    }else{
+      return 0;
+    }
+  return 1;
 #elif defined(ARM_NEON)
-  if (gf_cpu_supports_arm_neon) {
-    return gf_w8_neon_cfm_init(gf);
-  }
+  return gf_w8_neon_cfm_init(gf);
 #endif
 
   return 0;
@@ -539,7 +537,7 @@ int gf_w8_cfm_init(gf_t *gf)
 static 
 int gf_w8_shift_init(gf_t *gf)
 { 
-  SET_FUNCTION(gf,multiply,w32,gf_w8_shift_multiply)  /* The others will be set automatically */
+  gf->multiply.w32 = gf_w8_shift_multiply;  /* The others will be set automatically */
   return 1;
 }
 
@@ -811,20 +809,20 @@ int gf_w8_log_init(gf_t *gf)
   } while (i != 1);
 
   if (h->mult_type == GF_MULT_LOG_TABLE) {
-    SET_FUNCTION(gf,inverse,w32,gf_w8_log_inverse)
-    SET_FUNCTION(gf,divide,w32,gf_w8_log_divide)
-    SET_FUNCTION(gf,multiply,w32,gf_w8_log_multiply)
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_log_multiply_region)
+    gf->inverse.w32 = gf_w8_log_inverse;
+    gf->divide.w32 = gf_w8_log_divide;
+    gf->multiply.w32 = gf_w8_log_multiply;
+    gf->multiply_region.w32 = gf_w8_log_multiply_region;
   } else if (h->mult_type == GF_MULT_LOG_ZERO) {
-    SET_FUNCTION(gf,inverse,w32,gf_w8_logzero_small_inverse)
-    SET_FUNCTION(gf,divide,w32,gf_w8_logzero_small_divide)
-    SET_FUNCTION(gf,multiply,w32,gf_w8_logzero_small_multiply)
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_logzero_multiply_region)
+    gf->inverse.w32 = gf_w8_logzero_small_inverse;
+    gf->divide.w32 = gf_w8_logzero_small_divide;
+    gf->multiply.w32 = gf_w8_logzero_small_multiply;
+    gf->multiply_region.w32 = gf_w8_logzero_multiply_region;
   } else {
-    SET_FUNCTION(gf,inverse,w32,gf_w8_logzero_inverse)
-    SET_FUNCTION(gf,divide,w32,gf_w8_logzero_divide)
-    SET_FUNCTION(gf,multiply,w32,gf_w8_logzero_multiply)
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_logzero_multiply_region)
+    gf->inverse.w32 = gf_w8_logzero_inverse;
+    gf->divide.w32 = gf_w8_logzero_divide;
+    gf->multiply.w32 = gf_w8_logzero_multiply;
+    gf->multiply_region.w32 = gf_w8_logzero_multiply_region;
   }
   return 1;
 }
@@ -1104,22 +1102,21 @@ int gf_w8_split_init(gf_t *gf)
     }
   }
 
-  SET_FUNCTION(gf,multiply,w32,gf_w8_split_multiply)
-
-  #if defined(INTEL_SSSE3)
-    if (gf_cpu_supports_intel_ssse3 && !(h->region_type & GF_REGION_NOSIMD)) {
-      SET_FUNCTION(gf,multiply_region,w32,gf_w8_split_multiply_region_sse)
-    } else {
-  #elif defined(ARM_NEON)
-    if (gf_cpu_supports_arm_neon && !(h->region_type & GF_REGION_NOSIMD)) {
+  gf->multiply.w32 = gf_w8_split_multiply;
+  
+  #if defined(INTEL_SSSE3) || defined(ARM_NEON)
+    if (h->region_type & GF_REGION_NOSIMD)
+      gf->multiply_region.w32 = gf_w8_split_multiply_region;
+    else
+    #if defined(INTEL_SSSE3)
+      gf->multiply_region.w32 = gf_w8_split_multiply_region_sse;
+    #elif defined(ARM_NEON)
       gf_w8_neon_split_init(gf);
-    } else {
-  #endif
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_split_multiply_region)
+    #endif
+  #else
+    gf->multiply_region.w32 = gf_w8_split_multiply_region;
     if(h->region_type & GF_REGION_SIMD)
       return 0;
-  #if defined(INTEL_SSSE3) || defined(ARM_NEON)
-    }
   #endif
 
   return 1;
@@ -1137,12 +1134,17 @@ int gf_w8_table_init(gf_t *gf)
   struct gf_w8_double_table_data *dtd = NULL;
   struct gf_w8_double_table_lazy_data *ltd = NULL;
   struct gf_w8_default_data *dd = NULL;
-  int a, b, c, prod, scase;
+  int a, b, c, prod, scase, use_simd;
 
   h = (gf_internal_t *) gf->scratch;
 
-  if (h->mult_type == GF_MULT_DEFAULT &&
-      (gf_cpu_supports_intel_ssse3 || gf_cpu_supports_arm_neon)) {
+#if defined(INTEL_SSSE3) || defined(ARM_NEON)
+  use_simd = 1;
+#else
+  use_simd = 0;
+#endif
+
+  if (h->mult_type == GF_MULT_DEFAULT && use_simd) {
     dd = (struct gf_w8_default_data *)h->private;
     scase = 3;
     bzero(dd->high, sizeof(uint8_t) * GF_FIELD_SIZE * GF_HALF_SIZE);
@@ -1199,38 +1201,32 @@ int gf_w8_table_init(gf_t *gf)
     }
   }
 
-  SET_FUNCTION(gf,inverse,w32,NULL) /* Will set from divide */
+  gf->inverse.w32 = NULL; /* Will set from divide */
   switch (scase) {
     case 0: 
-      SET_FUNCTION(gf,divide,w32,gf_w8_table_divide)
-      SET_FUNCTION(gf,multiply,w32,gf_w8_table_multiply)
-      SET_FUNCTION(gf,multiply_region,w32,gf_w8_table_multiply_region)
+      gf->divide.w32 = gf_w8_table_divide;
+      gf->multiply.w32 = gf_w8_table_multiply;
+      gf->multiply_region.w32 = gf_w8_table_multiply_region;
       break;
     case 1:
-      SET_FUNCTION(gf,divide,w32,gf_w8_double_table_divide)
-      SET_FUNCTION(gf,multiply,w32,gf_w8_double_table_multiply)
-      SET_FUNCTION(gf,multiply_region,w32,gf_w8_double_table_multiply_region)
+      gf->divide.w32 = gf_w8_double_table_divide;
+      gf->multiply.w32 = gf_w8_double_table_multiply;
+      gf->multiply_region.w32 = gf_w8_double_table_multiply_region;
       break;
     case 2:
-      SET_FUNCTION(gf,divide,w32,gf_w8_double_table_lazy_divide)
-      SET_FUNCTION(gf,multiply,w32,gf_w8_double_table_lazy_multiply)
-      SET_FUNCTION(gf,multiply_region,w32,gf_w8_double_table_multiply_region)
+      gf->divide.w32 = gf_w8_double_table_lazy_divide;
+      gf->multiply.w32 = gf_w8_double_table_lazy_multiply;
+      gf->multiply_region.w32 = gf_w8_double_table_multiply_region;
       break;
     case 3:
 #if defined(INTEL_SSSE3) || defined(ARM_NEON)
-      if (gf_cpu_supports_intel_ssse3 || gf_cpu_supports_arm_neon) {
-        SET_FUNCTION(gf,divide,w32,gf_w8_default_divide)
-        SET_FUNCTION(gf,multiply,w32,gf_w8_default_multiply)
+      gf->divide.w32 = gf_w8_default_divide;
+      gf->multiply.w32 = gf_w8_default_multiply;
 #if defined(INTEL_SSSE3)
-        if (gf_cpu_supports_intel_ssse3) {
-          SET_FUNCTION(gf,multiply_region,w32,gf_w8_split_multiply_region_sse)
-        }
+      gf->multiply_region.w32 = gf_w8_split_multiply_region_sse;
 #elif defined(ARM_NEON)
-        if (gf_cpu_supports_arm_neon) {
-          gf_w8_neon_split_init(gf);
-        }
+      gf_w8_neon_split_init(gf);
 #endif
-      }
 #endif
       break;
   }
@@ -1476,18 +1472,18 @@ int gf_w8_composite_init(gf_t *gf)
   cd->mult_table = gf_w4_get_mult_table(h->base_gf);
 
   if (h->region_type & GF_REGION_ALTMAP) {
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_composite_multiply_region_alt)
+    gf->multiply_region.w32 = gf_w8_composite_multiply_region_alt;
   } else {
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_composite_multiply_region)
+    gf->multiply_region.w32 = gf_w8_composite_multiply_region;
   }
 
   if (cd->mult_table == NULL) {
-    SET_FUNCTION(gf,multiply,w32,gf_w8_composite_multiply_recursive)
+    gf->multiply.w32 = gf_w8_composite_multiply_recursive;
   } else {
-    SET_FUNCTION(gf,multiply,w32,gf_w8_composite_multiply_inline)
+    gf->multiply.w32 = gf_w8_composite_multiply_inline;
   }
-  SET_FUNCTION(gf,divide,w32,NULL)
-  SET_FUNCTION(gf,inverse,w32,gf_w8_composite_inverse)
+  gf->divide.w32 = NULL;
+  gf->inverse.w32 = gf_w8_composite_inverse;
 
   return 1;
 }
@@ -2194,30 +2190,28 @@ int gf_w8_bytwo_init(gf_t *gf)
   }
 
   if (h->mult_type == GF_MULT_BYTWO_p) {
-    SET_FUNCTION(gf,multiply,w32,gf_w8_bytwo_p_multiply)
+    gf->multiply.w32 = gf_w8_bytwo_p_multiply;
 #ifdef INTEL_SSE2
-    if (gf_cpu_supports_intel_sse2 && !(h->region_type & GF_REGION_NOSIMD)) {
-      SET_FUNCTION(gf,multiply_region,w32,gf_w8_bytwo_p_sse_multiply_region)
-    } else {
-#endif
-      SET_FUNCTION(gf,multiply_region,w32,gf_w8_bytwo_p_nosse_multiply_region)
-      if(h->region_type & GF_REGION_SIMD)
-        return 0;
-#ifdef INTEL_SSE2
-    }
-#endif
-  } else {
-    SET_FUNCTION(gf,multiply,w32,gf_w8_bytwo_b_multiply)
-#ifdef INTEL_SSE2
-    if (gf_cpu_supports_intel_sse2 && !(h->region_type & GF_REGION_NOSIMD)) {
-      SET_FUNCTION(gf,multiply_region,w32,gf_w8_bytwo_b_sse_multiply_region)
-    } else {
-#endif
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_bytwo_b_nosse_multiply_region)
+    if (h->region_type & GF_REGION_NOSIMD)
+      gf->multiply_region.w32 = gf_w8_bytwo_p_nosse_multiply_region;
+    else
+      gf->multiply_region.w32 = gf_w8_bytwo_p_sse_multiply_region;
+#else
+    gf->multiply_region.w32 = gf_w8_bytwo_p_nosse_multiply_region;
     if(h->region_type & GF_REGION_SIMD)
       return 0;
+#endif
+  } else {
+    gf->multiply.w32 = gf_w8_bytwo_b_multiply;
 #ifdef INTEL_SSE2
-    }
+    if (h->region_type & GF_REGION_NOSIMD)
+      gf->multiply_region.w32 = gf_w8_bytwo_b_nosse_multiply_region;
+    else
+      gf->multiply_region.w32 = gf_w8_bytwo_b_sse_multiply_region;
+#else
+    gf->multiply_region.w32 = gf_w8_bytwo_b_nosse_multiply_region;
+    if(h->region_type & GF_REGION_SIMD)
+      return 0;
 #endif
   }
   return 1;
@@ -2235,9 +2229,9 @@ int gf_w8_scratch_size(int mult_type, int region_type, int divide_type, int arg1
   switch(mult_type)
   {
     case GF_MULT_DEFAULT:
-      if (gf_cpu_supports_intel_ssse3 || gf_cpu_supports_arm_neon) {
-        return sizeof(gf_internal_t) + sizeof(struct gf_w8_default_data) + 64;
-      }
+#if defined(INTEL_SSSE3) || defined(ARM_NEON)
+      return sizeof(gf_internal_t) + sizeof(struct gf_w8_default_data) + 64;
+#endif
       return sizeof(gf_internal_t) + sizeof(struct gf_w8_single_table_data) + 64;
     case GF_MULT_TABLE:
       if (region_type == GF_REGION_CAUCHY) {
@@ -2310,11 +2304,11 @@ int gf_w8_init(gf_t *gf)
     h->prim_poly |= 0x100;
   }
 
-  SET_FUNCTION(gf,multiply,w32,NULL)
-  SET_FUNCTION(gf,divide,w32,NULL)
-  SET_FUNCTION(gf,inverse,w32,NULL)
-  SET_FUNCTION(gf,multiply_region,w32,NULL)
-  SET_FUNCTION(gf,extract_word,w32,gf_w8_extract_word)
+  gf->multiply.w32 = NULL;
+  gf->divide.w32 = NULL;
+  gf->inverse.w32 = NULL;
+  gf->multiply_region.w32 = NULL;
+  gf->extract_word.w32 = gf_w8_extract_word;
 
   switch(h->mult_type) {
     case GF_MULT_DEFAULT:      
@@ -2332,31 +2326,31 @@ int gf_w8_init(gf_t *gf)
   }
 
   if (h->divide_type == GF_DIVIDE_EUCLID) {
-    SET_FUNCTION(gf,divide,w32,gf_w8_divide_from_inverse)
-    SET_FUNCTION(gf,inverse,w32,gf_w8_euclid)
+    gf->divide.w32 = gf_w8_divide_from_inverse;
+    gf->inverse.w32 = gf_w8_euclid;
   } else if (h->divide_type == GF_DIVIDE_MATRIX) {
-    SET_FUNCTION(gf,divide,w32,gf_w8_divide_from_inverse)
-    SET_FUNCTION(gf,inverse,w32,gf_w8_matrix)
+    gf->divide.w32 = gf_w8_divide_from_inverse;
+    gf->inverse.w32 = gf_w8_matrix;
   }
 
   if (gf->divide.w32 == NULL) {
-    SET_FUNCTION(gf,divide,w32,gf_w8_divide_from_inverse)
-    if (gf->inverse.w32 == NULL) SET_FUNCTION(gf,inverse,w32,gf_w8_euclid)
+    gf->divide.w32 = gf_w8_divide_from_inverse;
+    if (gf->inverse.w32 == NULL) gf->inverse.w32 = gf_w8_euclid;
   }
 
-  if (gf->inverse.w32 == NULL)  SET_FUNCTION(gf,inverse,w32,gf_w8_inverse_from_divide)
+  if (gf->inverse.w32 == NULL)  gf->inverse.w32 = gf_w8_inverse_from_divide;
 
   if (h->mult_type == GF_MULT_COMPOSITE && (h->region_type & GF_REGION_ALTMAP)) {
-    SET_FUNCTION(gf,extract_word,w32,gf_w8_composite_extract_word)
+    gf->extract_word.w32 = gf_w8_composite_extract_word;
   }
 
   if (h->region_type == GF_REGION_CAUCHY) {
-    SET_FUNCTION(gf,multiply_region,w32,gf_wgen_cauchy_region)
-    SET_FUNCTION(gf,extract_word,w32,gf_wgen_extract_word)
+    gf->multiply_region.w32 = gf_wgen_cauchy_region;
+    gf->extract_word.w32 = gf_wgen_extract_word;
   }
 
   if (gf->multiply_region.w32 == NULL) {
-    SET_FUNCTION(gf,multiply_region,w32,gf_w8_multiply_region_from_single)
+    gf->multiply_region.w32 = gf_w8_multiply_region_from_single;
   }
 
   return 1;

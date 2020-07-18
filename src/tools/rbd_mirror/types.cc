@@ -3,19 +3,9 @@
 
 #include "types.h"
 
-namespace rbd {
-namespace mirror {
-
-std::ostream &operator<<(std::ostream &os, const ImageId &image_id) {
-  return os << "global id=" << image_id.global_id << ", "
-            << "id=" << image_id.id;
-}
-
-std::ostream& operator<<(std::ostream& lhs, const peer_t &peer) {
+std::ostream& operator<<(std::ostream& lhs, const rbd::mirror::peer_t &peer)
+{
   return lhs << "uuid: " << peer.uuid
 	     << " cluster: " << peer.cluster_name
 	     << " client: " << peer.client_name;
 }
-
-} // namespace mirror
-} // namespace rbd

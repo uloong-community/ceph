@@ -7,7 +7,8 @@
 #include "rgw_period_pusher.h"
 #include "rgw_cr_rest.h"
 #include "common/errno.h"
-#include <boost/asio/yield.hpp>
+
+#include "rgw_boost_asio_yield.h"
 
 #define dout_subsys ceph_subsys_rgw
 
@@ -134,11 +135,10 @@ class RGWPeriodPusher::CRThread {
            std::map<std::string, RGWRESTConn>&& conns)
     : coroutines(cct, NULL),
       http(cct, coroutines.get_completion_mgr()),
-      push_all(new PushAllCR(cct, &http, std::move(period), std::move(conns)))
+      push_all(new PushAllCR(cct, &http, std::move(period), std::move(conns))),
+      thread([this] { coroutines.run(push_all.get()); })
   {
     http.set_threaded();
-    // must spawn the CR thread after set_threaded
-    thread = std::thread([this] { coroutines.run(push_all.get()); });
   }
   ~CRThread()
   {

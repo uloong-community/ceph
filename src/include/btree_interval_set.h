@@ -239,7 +239,7 @@ class btree_interval_set {
     return _size == other._size && m == other.m;
   }
 
-  int64_t size() const {
+  int size() const {
     return _size;
   }
 
@@ -357,7 +357,7 @@ class btree_interval_set {
 
         if (p->first + p->second != start) {
           //cout << "p is " << p->first << "~" << p->second << ", start is " << start << ", len is " << len << endl;
-          ceph_abort();
+          assert(0);
         }
 
         p->second += len;               // append to end

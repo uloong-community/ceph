@@ -17,16 +17,13 @@
 #define XIO_MESSENGER_H
 
 #include "msg/SimplePolicyMessenger.h"
-
-#include <atomic>
-
 extern "C" {
 #include "libxio.h"
 }
-
 #include "XioConnection.h"
 #include "XioPortal.h"
 #include "QueueStrategy.h"
+#include "include/atomic.h"
 #include "common/Thread.h"
 #include "common/Mutex.h"
 #include "include/Spinlock.h"
@@ -44,9 +41,9 @@ protected:
 class XioMessenger : public SimplePolicyMessenger, XioInit
 {
 private:
-  static std::atomic<uint64_t> nInstances = { 0 };
-  std::atomic<uint64_t> nsessions = { 0 };
-  std::atomic<bool> shutdown_called = { false };
+  static atomic_t nInstances;
+  atomic_t nsessions;
+  atomic_t shutdown_called;
   Spinlock conns_sp;
   XioConnection::ConnList conns_list;
   XioConnection::EntitySet conns_entity_map;
@@ -66,13 +63,12 @@ private:
 
 public:
   XioMessenger(CephContext *cct, entity_name_t name,
-	       string mname, uint64_t nonce,
-	       uint64_t cflags = 0,
+	       string mname, uint64_t nonce, uint64_t features,
 	       DispatchStrategy* ds = new QueueStrategy(1));
 
   virtual ~XioMessenger();
 
-  XioPortal* get_portal() { return portals.get_next_portal(); }
+  XioPortal* default_portal() { return portals.get_portal0(); }
 
   virtual void set_myaddr(const entity_addr_t& a) {
     Messenger::set_myaddr(a);
@@ -98,9 +94,7 @@ public:
 		    void *cb_user_context);
 
   /* Messenger interface */
-  virtual void set_addr_unknowns(const entity_addr_t &addr) override
-    { } /* XXX applicable? */
-  virtual void set_addr(const entity_addr_t &addr) override
+  virtual void set_addr_unknowns(entity_addr_t &addr)
     { } /* XXX applicable? */
 
   virtual int get_dispatch_queue_len()
@@ -136,7 +130,12 @@ public:
 
   virtual ConnectionRef get_loopback_connection();
 
-  void unregister_xcon(XioConnection *xcon);
+  virtual int send_keepalive(const entity_inst_t& dest)
+    { return EINVAL; }
+
+  virtual int send_keepalive(Connection *con)
+    { return EINVAL; }
+
   virtual void mark_down(const entity_addr_t& a);
   virtual void mark_down(Connection *con);
   virtual void mark_down_all();
@@ -154,16 +153,13 @@ public:
    */
   void learned_addr(const entity_addr_t& peer_addr_for_me);
 
-private:
-  int get_nconns_per_portal(uint64_t cflags);
-  int get_nportals(uint64_t cflags);
 
 protected:
   virtual void ready()
     { }
+
+public:
+  uint64_t local_features;
 };
-
-XioCommand* pool_alloc_xio_command(XioConnection *xcon);
-
 
 #endif /* XIO_MESSENGER_H */

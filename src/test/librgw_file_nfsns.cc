@@ -24,7 +24,6 @@
 #include "rgw/rgw_lib_frontend.h" // direct requests
 
 #include "gtest/gtest.h"
-#include "common/backport14.h"
 #include "common/ceph_argparse.h"
 #include "common/debug.h"
 #include "global/global_init.h"
@@ -738,21 +737,22 @@ TEST(LibRGW, READF_DIRS1) {
       ofstream of;
       of.open(readf_out_name, ios::out|ios::app|ios::binary);
       int bufsz = 1024 * 1024 * sizeof(char);
-      auto buffer = ceph::make_unique<char[]>(bufsz);
+      char *buffer = (char*) malloc(bufsz);
 
       uint64_t offset = 0;
       uint64_t length = bufsz;
       for (int ix = 0; ix < 6; ++ix) {
 	size_t nread = 0;
-	memset(buffer.get(), 0, length); // XXX
-	rc = rgw_read(fs, fobj.fh, offset, length, &nread, buffer.get(),
+	memset(buffer, 0, length); // XXX
+	rc = rgw_read(fs, fobj.fh, offset, length, &nread, buffer,
 		      RGW_READ_FLAG_NONE);
 	ASSERT_EQ(rc, 0);
 	ASSERT_EQ(nread, length);
-	of.write(buffer.get(), length);
+	of.write(buffer, length);
 	offset += nread;
       }
       of.close();
+      free(buffer);
       rgw_fh_rele(fs, fobj.fh, 0 /* flags */);
     }
   }

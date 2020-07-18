@@ -1,4 +1,4 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
@@ -9,29 +9,24 @@
 
 #include "util/arena.h"
 #ifdef ROCKSDB_MALLOC_USABLE_SIZE
-#ifdef OS_FREEBSD
-#include <malloc_np.h>
-#else
 #include <malloc.h>
-#endif
 #endif
 #ifndef OS_WIN
 #include <sys/mman.h>
 #endif
-#include <algorithm>
 #include "port/port.h"
+#include <algorithm>
 #include "rocksdb/env.h"
-#include "util/logging.h"
 
 namespace rocksdb {
 
 // MSVC complains that it is already defined since it is static in the header.
-#ifndef _MSC_VER
+#ifndef OS_WIN
 const size_t Arena::kInlineSize;
 #endif
 
 const size_t Arena::kMinBlockSize = 4096;
-const size_t Arena::kMaxBlockSize = 2u << 30;
+const size_t Arena::kMaxBlockSize = 2 << 30;
 static const int kAlignUnit = sizeof(void*);
 
 size_t OptimizeBlockSize(size_t block_size) {
@@ -124,7 +119,7 @@ char* Arena::AllocateFromHugePage(size_t bytes) {
   huge_blocks_.reserve(huge_blocks_.size() + 1);
 
   void* addr = mmap(nullptr, bytes, (PROT_READ | PROT_WRITE),
-                    (MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB), -1, 0);
+                    (MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB), 0, 0);
 
   if (addr == MAP_FAILED) {
     return nullptr;
@@ -153,9 +148,8 @@ char* Arena::AllocateAligned(size_t bytes, size_t huge_page_size,
 
     char* addr = AllocateFromHugePage(reserved_size);
     if (addr == nullptr) {
-      ROCKS_LOG_WARN(logger,
-                     "AllocateAligned fail to allocate huge TLB pages: %s",
-                     strerror(errno));
+      Warn(logger, "AllocateAligned fail to allocate huge TLB pages: %s",
+           strerror(errno));
       // fail back to malloc
     } else {
       return addr;
@@ -173,7 +167,7 @@ char* Arena::AllocateAligned(size_t bytes, size_t huge_page_size,
     aligned_alloc_ptr_ += needed;
     alloc_bytes_remaining_ -= needed;
   } else {
-    // AllocateFallback always returns aligned memory
+    // AllocateFallback always returned aligned memory
     result = AllocateFallback(bytes, true /* aligned */);
   }
   assert((reinterpret_cast<uintptr_t>(result) & (kAlignUnit - 1)) == 0);

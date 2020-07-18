@@ -13,9 +13,7 @@ import os
 import json
 import time
 import gevent
-import socket
 
-from paramiko import SSHException
 from ceph_manager import CephManager, write_conf
 from tasks.cephfs.filesystem import Filesystem
 from teuthology import misc as teuthology
@@ -25,7 +23,7 @@ from teuthology.orchestra import run
 import ceph_client as cclient
 from teuthology.orchestra.daemon import DaemonGroup
 
-CEPH_ROLE_TYPES = ['mon', 'mgr', 'osd', 'mds', 'rgw']
+CEPH_ROLE_TYPES = ['mon', 'osd', 'mds', 'rgw']
 
 log = logging.getLogger(__name__)
 
@@ -39,21 +37,15 @@ def generate_caps(type_):
     defaults = dict(
         osd=dict(
             mon='allow *',
-            mgr='allow *',
             osd='allow *',
-        ),
-        mgr=dict(
-            mon='allow *',
         ),
         mds=dict(
             mon='allow *',
-            mgr='allow *',
             osd='allow *',
             mds='allow',
         ),
         client=dict(
             mon='allow rw',
-            mgr='allow r',
             osd='allow rwx',
             mds='allow',
         ),
@@ -117,32 +109,13 @@ def ceph_log(ctx, config):
             # 2) continuously loop over logrotate invocation with ceph-test.conf
             while not self.stop_event.is_set():
                 self.stop_event.wait(timeout=30)
-                try:
-                    run.wait(
-                        ctx.cluster.run(
-                            args=['sudo', 'logrotate', '/etc/logrotate.d/ceph-test.conf'
-                                  ],
-                            wait=False,
-                        )
+                run.wait(
+                    ctx.cluster.run(
+                        args=['sudo', 'logrotate', '/etc/logrotate.d/ceph-test.conf'
+                              ],
+                        wait=False,
                     )
-                except exceptions.ConnectionLostError as e:
-                    # Some tests may power off nodes during test, in which
-                    # case we will see connection errors that we should ignore.
-                    log.debug("Missed logrotate, node '{0}' is offline".format(
-                        e.node))
-                except EOFError as e:
-                    # Paramiko sometimes raises this when it fails to
-                    # connect to a node during open_session.  As with
-                    # ConnectionLostError, we ignore this because nodes
-                    # are allowed to get power cycled during tests.
-                    log.debug("Missed logrotate, EOFError")
-                except SSHException as e:
-                    log.debug("Missed logrotate, SSHException")
-                except socket.error as e:
-                    if e.errno == errno.EHOSTUNREACH:
-                        log.debug("Missed logrotate, host unreachable")
-                    else:
-                        raise
+                )
 
         def begin(self):
             self.thread = gevent.spawn(self.invoke_logrotate)
@@ -327,31 +300,6 @@ def crush_setup(ctx, config):
 
 
 @contextlib.contextmanager
-def create_rbd_pool(ctx, config):
-    cluster_name = config['cluster']
-    first_mon = teuthology.get_first_mon(ctx, config, cluster_name)
-    (mon_remote,) = ctx.cluster.only(first_mon).remotes.iterkeys()
-    log.info('Waiting for OSDs to come up')
-    teuthology.wait_until_osds_up(
-        ctx,
-        cluster=ctx.cluster,
-        remote=mon_remote,
-        ceph_cluster=cluster_name,
-    )
-    log.info('Creating RBD pool')
-    mon_remote.run(
-        args=['sudo', 'ceph', '--cluster', cluster_name,
-              'osd', 'pool', 'create', 'rbd', '8'])
-    mon_remote.run(
-        args=[
-            'sudo', 'ceph', '--cluster', cluster_name,
-            'osd', 'pool', 'application', 'enable',
-            'rbd', 'rbd', '--yes-i-really-mean-it'
-        ],
-        check_status=False)
-    yield
-
-@contextlib.contextmanager
 def cephfs_setup(ctx, config):
     cluster_name = config['cluster']
     testdir = teuthology.get_testdir(ctx)
@@ -365,14 +313,31 @@ def cephfs_setup(ctx, config):
     if mdss.remotes:
         log.info('Setting up CephFS filesystem...')
 
-        fs = Filesystem(ctx, create='cephfs')
+        ceph_fs = Filesystem(ctx) # TODO: make Filesystem cluster-aware
+        if not ceph_fs.legacy_configured():
+            ceph_fs.create()
 
         is_active_mds = lambda role: 'mds.' in role and not role.endswith('-s') and '-s-' not in role
         all_roles = [item for remote_roles in mdss.remotes.values() for item in remote_roles]
         num_active = len([r for r in all_roles if is_active_mds(r)])
-
-        fs.set_max_mds(num_active)
-        fs.set_allow_dirfrags(True)
+        mon_remote.run(
+            args=[
+                'sudo',
+                'adjust-ulimits',
+                'ceph-coverage',
+                coverage_dir,
+                'ceph', 'mds', 'set', 'allow_multimds', 'true',
+                '--yes-i-really-mean-it'],
+	    check_status=False,  # probably old version, upgrade test
+        )
+        mon_remote.run(args=[
+            'sudo',
+            'adjust-ulimits',
+            'ceph-coverage',
+            coverage_dir,
+            'ceph',
+            '--cluster', cluster_name,
+            'mds', 'set_max_mds', str(num_active)])
 
     yield
 
@@ -569,7 +534,6 @@ def cluster(ctx, config):
             '--cap', 'mon', 'allow *',
             '--cap', 'osd', 'allow *',
             '--cap', 'mds', 'allow *',
-            '--cap', 'mgr', 'allow *',
             keyring_path,
         ],
     )
@@ -601,36 +565,28 @@ def cluster(ctx, config):
 
     log.info('Setting up mon nodes...')
     mons = ctx.cluster.only(teuthology.is_type('mon', cluster_name))
-
-    if not config.get('skip_mgr_daemons', False):
-        log.info('Setting up mgr nodes...')
-        mgrs = ctx.cluster.only(teuthology.is_type('mgr', cluster_name))
-        for remote, roles_for_host in mgrs.remotes.iteritems():
-            for role in teuthology.cluster_roles_of_type(roles_for_host, 'mgr',
-                                                         cluster_name):
-                _, _, id_ = teuthology.split_role(role)
-                mgr_dir = '/var/lib/ceph/mgr/{cluster}-{id}'.format(
-                    cluster=cluster_name,
-                    id=id_,
-                )
-                remote.run(
-                    args=[
-                        'sudo',
-                        'mkdir',
-                        '-p',
-                        mgr_dir,
-                        run.Raw('&&'),
-                        'sudo',
-                        'adjust-ulimits',
-                        'ceph-coverage',
-                        coverage_dir,
-                        'ceph-authtool',
-                        '--create-keyring',
-                        '--gen-key',
-                        '--name=mgr.{id}'.format(id=id_),
-                        mgr_dir + '/keyring',
-                    ],
-                )
+    osdmap_path = '{tdir}/{cluster}.osdmap'.format(tdir=testdir,
+                                                   cluster=cluster_name)
+    run.wait(
+        mons.run(
+            args=[
+                'adjust-ulimits',
+                'ceph-coverage',
+                coverage_dir,
+                'osdmaptool',
+                '-c', conf_path,
+                '--clobber',
+                '--createsimple', '{num:d}'.format(
+                    num=teuthology.num_instances_of_type(ctx.cluster, 'osd',
+                                                         cluster_name),
+                ),
+                osdmap_path,
+                '--pg_bits', '2',
+                '--pgp_bits', '4',
+            ],
+            wait=False,
+        ),
+    )
 
     log.info('Setting up mds nodes...')
     mdss = ctx.cluster.only(teuthology.is_type('mds', cluster_name))
@@ -693,7 +649,6 @@ def cluster(ctx, config):
                     '-p',
                     mnt_point,
                 ])
-            log.info(str(roles_to_devs))
             log.info(str(roles_to_journals))
             log.info(role)
             if roles_to_devs.get(role):
@@ -794,9 +749,7 @@ def cluster(ctx, config):
     keys_fp = StringIO()
     keys = []
     for remote, roles_for_host in ctx.cluster.remotes.iteritems():
-        for type_ in ['mgr',  'mds', 'osd']:
-            if type_ == 'mgr' and config.get('skip_mgr_daemons', False):
-                continue
+        for type_ in ['mds', 'osd']:
             for role in teuthology.cluster_roles_of_type(roles_for_host, type_, cluster_name):
                 _, _, id_ = teuthology.split_role(role)
                 data = teuthology.get_file(
@@ -875,6 +828,7 @@ def cluster(ctx, config):
                     '--mkfs',
                     '-i', id_,
                     '--monmap', monmap_path,
+                    '--osdmap', osdmap_path,
                     '--keyring', keyring_path,
                 ],
             )
@@ -885,6 +839,7 @@ def cluster(ctx, config):
                 'rm',
                 '--',
                 monmap_path,
+                osdmap_path,
             ],
             wait=False,
         ),
@@ -1013,6 +968,7 @@ def cluster(ctx, config):
                     keyring_path,
                     data_dir,
                     monmap_path,
+                    osdmap_path,
                     run.Raw('{tdir}/../*.pid'.format(tdir=testdir)),
                 ],
                 wait=False,
@@ -1030,63 +986,51 @@ def osd_scrub_pgs(ctx, config):
     indicate the last scrub completed.  Time out if no progess is made
     here after two minutes.
     """
-    retries = 40
-    delays = 20
+    retries = 12
+    delays = 10
     cluster_name = config['cluster']
     manager = ctx.managers[cluster_name]
     all_clean = False
     for _ in range(0, retries):
         stats = manager.get_pg_stats()
-        bad = [stat['pgid'] for stat in stats if 'active+clean' not in stat['state']]
-        if not bad:
+        states = [stat['state'] for stat in stats]
+        if len(set(states)) == 1 and states[0] == 'active+clean':
             all_clean = True
             break
-        log.info(
-            "Waiting for all PGs to be active and clean, waiting on %s" % bad)
+        log.info("Waiting for all osds to be active and clean.")
         time.sleep(delays)
     if not all_clean:
-        raise RuntimeError("Scrubbing terminated -- not all pgs were active and clean.")
+        log.info("Scrubbing terminated -- not all pgs were active and clean.")
+        return
     check_time_now = time.localtime()
     time.sleep(1)
     all_roles = teuthology.all_roles(ctx.cluster)
     for role in teuthology.cluster_roles_of_type(all_roles, 'osd', cluster_name):
         log.info("Scrubbing {osd}".format(osd=role))
         _, _, id_ = teuthology.split_role(role)
-        # allow this to fail; in certain cases the OSD might not be up
-        # at this point.  we will catch all pgs below.
-        try:
-            manager.raw_cluster_cmd('osd', 'deep-scrub', id_)
-        except run.CommandFailedError:
-            pass
+        manager.raw_cluster_cmd('osd', 'deep-scrub', id_)
     prev_good = 0
     gap_cnt = 0
     loop = True
     while loop:
         stats = manager.get_pg_stats()
-        timez = [(stat['pgid'],stat['last_scrub_stamp']) for stat in stats]
+        timez = [stat['last_scrub_stamp'] for stat in stats]
         loop = False
         thiscnt = 0
-        for (pgid, tmval) in timez:
+        for tmval in timez:
             pgtm = time.strptime(tmval[0:tmval.find('.')], '%Y-%m-%d %H:%M:%S')
             if pgtm > check_time_now:
                 thiscnt += 1
             else:
-                log.info('pgid %s last_scrub_stamp %s %s <= %s', pgid, tmval, pgtm, check_time_now)
                 loop = True
         if thiscnt > prev_good:
             prev_good = thiscnt
             gap_cnt = 0
         else:
             gap_cnt += 1
-            if gap_cnt % 6 == 0:
-                for (pgid, tmval) in timez:
-                    # re-request scrub every so often in case the earlier
-                    # request was missed.  do not do it everytime because
-                    # the scrub may be in progress or not reported yet and
-                    # we will starve progress.
-                    manager.raw_cluster_cmd('pg', 'deep-scrub', pgid)
             if gap_cnt > retries:
-                raise RuntimeError('Exiting scrub checking -- not all pgs scrubbed.')
+                log.info('Exiting scrub checking -- not all pgs scrubbed.')
+                return
         if loop:
             log.info('Still waiting for all pgs to be scrubbed.')
             time.sleep(delays)
@@ -1117,53 +1061,6 @@ def run_daemon(ctx, config, type_):
     daemon_signal = 'kill'
     if config.get('coverage') or config.get('valgrind') is not None:
         daemon_signal = 'term'
-
-    # create osds in order.  (this only matters for pre-luminous, which might
-    # be hammer, which doesn't take an id_ argument to legacy 'osd create').
-    osd_uuids  = {}
-    for remote, roles_for_host in daemons.remotes.iteritems():
-        is_type_ = teuthology.is_type(type_, cluster_name)
-        for role in roles_for_host:
-            if not is_type_(role):
-                continue
-            _, _, id_ = teuthology.split_role(role)
-
-
-            if type_ == 'osd':
-                datadir='/var/lib/ceph/osd/{cluster}-{id}'.format(
-                    cluster=cluster_name, id=id_)
-                osd_uuid = teuthology.get_file(
-                    remote=remote,
-                    path=datadir + '/fsid',
-                    sudo=True,
-                ).strip()
-                osd_uuids[id_] = osd_uuid
-    for osd_id in range(len(osd_uuids)):
-        id_ = str(osd_id)
-        osd_uuid = osd_uuids.get(id_)
-        try:
-            remote.run(
-                args=[
-                'sudo', 'ceph', '--cluster', cluster_name,
-                    'osd', 'new', osd_uuid, id_,
-                ]
-            )
-        except:
-            # fallback to pre-luminous (hammer or jewel)
-            remote.run(
-                args=[
-                'sudo', 'ceph', '--cluster', cluster_name,
-                    'osd', 'create', osd_uuid,
-                ]
-            )
-            if config.get('add_osds_to_crush'):
-                remote.run(
-                args=[
-                    'sudo', 'ceph', '--cluster', cluster_name,
-                    'osd', 'crush', 'create-or-move', 'osd.' + id_,
-                    '1.0', 'host=localhost', 'root=default',
-                ]
-            )
 
     for remote, roles_for_host in daemons.remotes.iteritems():
         is_type_ = teuthology.is_type(type_, cluster_name)
@@ -1202,18 +1099,13 @@ def run_daemon(ctx, config, type_):
 
             run_cmd.extend(run_cmd_tail)
 
-            # always register mgr; don't necessarily start
-            ctx.daemons.register_daemon(
-                remote, type_, id_,
-                cluster=cluster_name,
-                args=run_cmd,
-                logger=log.getChild(role),
-                stdin=run.PIPE,
-                wait=False
-            )
-            if type_ != 'mgr' or not config.get('skip_mgr_daemons', False):
-                role = cluster_name + '.' + type_
-                ctx.daemons.get_daemon(type_, id_, cluster_name).restart()
+            ctx.daemons.add_daemon(remote, type_, id_,
+                                   cluster=cluster_name,
+                                   args=run_cmd,
+                                   logger=log.getChild(role),
+                                   stdin=run.PIPE,
+                                   wait=False,
+                                   )
 
     try:
         yield
@@ -1230,13 +1122,7 @@ def healthy(ctx, config):
     """
     config = config if isinstance(config, dict) else dict()
     cluster_name = config.get('cluster', 'ceph')
-    log.info('Waiting until %s daemons up and pgs clean...', cluster_name)
-    manager = ctx.managers[cluster_name]
-    try:
-        manager.wait_for_mgr_available(timeout=30)
-    except (run.CommandFailedError, AssertionError) as e:
-        log.info('ignoring mgr wait error, probably testing upgrade: %s', e)
-
+    log.info('Waiting until ceph cluster %s is healthy...', cluster_name)
     firstmon = teuthology.get_first_mon(ctx, config, cluster_name)
     (mon0_remote,) = ctx.cluster.only(firstmon).remotes.keys()
     teuthology.wait_until_osds_up(
@@ -1245,14 +1131,6 @@ def healthy(ctx, config):
         remote=mon0_remote,
         ceph_cluster=cluster_name,
     )
-
-    try:
-        manager.flush_all_pg_stats()
-    except (run.CommandFailedError, Exception) as e:
-        log.info('ignoring flush pg stats error, probably testing upgrade: %s', e)
-    manager.wait_for_clean()
-
-    log.info('Waiting until ceph cluster %s is healthy...', cluster_name)
     teuthology.wait_until_healthy(
         ctx,
         remote=mon0_remote,
@@ -1299,23 +1177,22 @@ def wait_for_mon_quorum(ctx, config):
         cluster_name = 'ceph'
     firstmon = teuthology.get_first_mon(ctx, config, cluster_name)
     (remote,) = ctx.cluster.only(firstmon).remotes.keys()
-    with contextutil.safe_while(sleep=10, tries=60,
-                                action='wait for monitor quorum') as proceed:
-        while proceed():
-            r = remote.run(
-                args=[
-                    'sudo',
-                    'ceph',
-                    'quorum_status',
-                ],
-                stdout=StringIO(),
-                logger=log.getChild('quorum_status'),
-            )
-            j = json.loads(r.stdout.getvalue())
-            q = j.get('quorum_names', [])
-            log.debug('Quorum: %s', q)
-            if sorted(q) == sorted(mons):
-                break
+    while True:
+        r = remote.run(
+            args=[
+                'sudo',
+                'ceph',
+                'quorum_status',
+            ],
+            stdout=StringIO(),
+            logger=log.getChild('quorum_status'),
+        )
+        j = json.loads(r.stdout.getvalue())
+        q = j.get('quorum_names', [])
+        log.debug('Quorum: %s', q)
+        if sorted(q) == sorted(mons):
+            break
+        time.sleep(1)
 
 
 def created_pool(ctx, config):
@@ -1364,14 +1241,6 @@ def restart(ctx, config):
         cluster, type_, id_ = teuthology.split_role(role)
         ctx.daemons.get_daemon(type_, id_, cluster).restart()
         clusters.add(cluster)
-
-    manager = ctx.managers['ceph']
-    for dmon in daemons:
-        if '.' in dmon:
-            dm_parts = dmon.split('.')
-            if dm_parts[1].isdigit():
-                if dm_parts[0] == 'osd':
-                    manager.mark_down_osd(int(dm_parts[1]))
 
     if config.get('wait-for-healthy', True):
         for cluster in clusters:
@@ -1626,59 +1495,37 @@ def task(ctx, config):
     subtasks += [
         lambda: cluster(ctx=ctx, config=dict(
             conf=config.get('conf', {}),
-            fs=config.get('fs', 'xfs'),
+            fs=config.get('fs', None),
             mkfs_options=config.get('mkfs_options', None),
             mount_options=config.get('mount_options', None),
             block_journal=config.get('block_journal', None),
             tmpfs_journal=config.get('tmpfs_journal', None),
-            skip_mgr_daemons=config.get('skip_mgr_daemons', False),
             log_whitelist=config.get('log-whitelist', []),
             cpu_profile=set(config.get('cpu_profile', []),),
             cluster=config['cluster'],
         )),
         lambda: run_daemon(ctx=ctx, config=config, type_='mon'),
-        lambda: run_daemon(ctx=ctx, config=config, type_='mgr'),
         lambda: crush_setup(ctx=ctx, config=config),
         lambda: run_daemon(ctx=ctx, config=config, type_='osd'),
-        lambda: create_rbd_pool(ctx=ctx, config=config),
         lambda: cephfs_setup(ctx=ctx, config=config),
         lambda: run_daemon(ctx=ctx, config=config, type_='mds'),
     ]
 
     with contextutil.nested(*subtasks):
-        first_mon = teuthology.get_first_mon(ctx, config, config['cluster'])
-        (mon,) = ctx.cluster.only(first_mon).remotes.iterkeys()
-        if not hasattr(ctx, 'managers'):
-            ctx.managers = {}
-        ctx.managers[config['cluster']] = CephManager(
-            mon,
-            ctx=ctx,
-            logger=log.getChild('ceph_manager.' + config['cluster']),
-            cluster=config['cluster'],
-        )
-
         try:
             if config.get('wait-for-healthy', True):
                 healthy(ctx=ctx, config=dict(cluster=config['cluster']))
-
+            first_mon = teuthology.get_first_mon(ctx, config, config['cluster'])
+            (mon,) = ctx.cluster.only(first_mon).remotes.iterkeys()
+            if not hasattr(ctx, 'managers'):
+                ctx.managers = {}
+            ctx.managers[config['cluster']] = CephManager(
+                mon,
+                ctx=ctx,
+                logger=log.getChild('ceph_manager.' + config['cluster']),
+                cluster=config['cluster'],
+            )
             yield
         finally:
             if config.get('wait-for-scrub', True):
                 osd_scrub_pgs(ctx, config)
-
-            # stop logging health to clog during shutdown, or else we generate
-            # a bunch of scary messages unrelated to our actual run.
-            firstmon = teuthology.get_first_mon(ctx, config, config['cluster'])
-            (mon0_remote,) = ctx.cluster.only(firstmon).remotes.keys()
-            mon0_remote.run(
-                args=[
-                    'sudo',
-                    'ceph',
-                    '--cluster', config['cluster'],
-                    'tell',
-                    'mon.*',
-                    'injectargs',
-                    '--',
-                    '--no-mon-health-to-clog',
-                ]
-            )

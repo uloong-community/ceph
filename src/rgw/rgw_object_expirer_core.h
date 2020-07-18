@@ -4,11 +4,10 @@
 #ifndef CEPH_OBJEXP_H
 #define CEPH_OBJEXP_H
 
-#include <atomic>
-#include <string>
-#include <cerrno>
-#include <sstream>
+#include <errno.h>
 #include <iostream>
+#include <sstream>
+#include <string>
 
 #include "auth/Crypto.h"
 
@@ -61,19 +60,16 @@ protected:
         lock("OEWorker") {
     }
 
-    void *entry() override;
+    void *entry();
     void stop();
   };
 
-  OEWorker *worker{nullptr};
-  std::atomic<bool> down_flag = { false };
+  OEWorker *worker;
+  atomic_t down_flag;
 
 public:
   explicit RGWObjectExpirer(RGWRados *_store)
-    : store(_store), worker(NULL) {
-  }
-  ~RGWObjectExpirer() {
-    stop_processor();
+    : store(_store) {
   }
 
   int garbage_single_object(objexp_hint_entry& hint);

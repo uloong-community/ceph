@@ -16,7 +16,8 @@
 #ifndef CEPH_MOSDSUBOP_H
 #define CEPH_MOSDSUBOP_H
 
-#include "MOSDFastDispatchOp.h"
+#include "msg/Message.h"
+#include "osd/osd_types.h"
 
 #include "include/ceph_features.h"
 
@@ -24,13 +25,13 @@
  * OSD sub op - for internal ops on pobjects between primary and replicas(/stripes/whatever)
  */
 
-class MOSDSubOp : public MOSDFastDispatchOp {
+class MOSDSubOp : public Message {
 
   static const int HEAD_VERSION = 12;
   static const int COMPAT_VERSION = 7;
 
 public:
-  epoch_t map_epoch = 0;
+  epoch_t map_epoch;
   
   // metadata from original request
   osd_reqid_t reqid;
@@ -41,14 +42,14 @@ public:
   hobject_t poid;
   object_locator_t oloc;
   
-  __u8 acks_wanted = 0;
+  __u8 acks_wanted;
 
   // op to exec
   vector<OSDOp> ops;
   utime_t mtime;
 
-  bool old_exists = false;
-  uint64_t old_size = 0;
+  bool old_exists;
+  uint64_t old_size;
   eversion_t old_version;
 
   SnapSet snapset;
@@ -62,16 +63,16 @@ public:
 
   // piggybacked osd/og state
   eversion_t pg_trim_to;   // primary->replica: trim to here
-  eversion_t pg_roll_forward_to;   // primary->replica: trim rollback
+  eversion_t pg_trim_rollback_to;   // primary->replica: trim rollback
                                     // info to here
   osd_peer_stat_t peer_stat;
 
   map<string,bufferlist> attrset;
 
   interval_set<uint64_t> data_subset;
-  map<hobject_t, interval_set<uint64_t>> clone_subsets;
+  map<hobject_t, interval_set<uint64_t>, hobject_t::BitwiseComparator> clone_subsets;
 
-  bool first = false, complete = false;
+  bool first, complete;
 
   interval_set<uint64_t> data_included;
   ObjectRecoveryInfo recovery_info;
@@ -92,20 +93,13 @@ public:
   /// non-empty if this transaction involves a hit_set history update
   boost::optional<pg_hit_set_history_t> updated_hit_set_history;
 
-  epoch_t get_map_epoch() const override {
-    return map_epoch;
-  }
-  spg_t get_spg() const override {
-    return pgid;
-  }
-
-  int get_cost() const override {
+  int get_cost() const {
     if (ops.size() == 1 && ops[0].op.op == CEPH_OSD_OP_PULL)
       return ops[0].op.extent.length;
     return data.length();
   }
 
-  void decode_payload() override {
+  virtual void decode_payload() {
     //since we drop incorrect_pools flag, now we only support
     //version >=7
     assert (header.version >= 7);
@@ -178,16 +172,15 @@ public:
       ::decode(updated_hit_set_history, p);
     }
     if (header.version >= 11) {
-      ::decode(pg_roll_forward_to, p);
+      ::decode(pg_trim_rollback_to, p);
     } else {
-      pg_roll_forward_to = pg_trim_to;
+      pg_trim_rollback_to = pg_trim_to;
     }
   }
 
   void finish_decode() { }
 
-  void encode_payload(uint64_t features) override {
-    header.version = HEAD_VERSION;
+  virtual void encode_payload(uint64_t features) {
     ::encode(map_epoch, payload);
     ::encode(reqid, payload);
     ::encode(pgid.pgid, payload);
@@ -231,7 +224,7 @@ public:
     ::encode(complete, payload);
     ::encode(oloc, payload);
     ::encode(data_included, payload);
-    ::encode(recovery_info, payload, features);
+    ::encode(recovery_info, payload);
     ::encode(recovery_progress, payload);
     ::encode(current_progress, payload);
     ::encode(omap_entries, payload);
@@ -241,15 +234,15 @@ public:
     ::encode(from, payload);
     ::encode(pgid.shard, payload);
     ::encode(updated_hit_set_history, payload);
-    ::encode(pg_roll_forward_to, payload);
+    ::encode(pg_trim_rollback_to, payload);
   }
 
   MOSDSubOp()
-    : MOSDFastDispatchOp(MSG_OSD_SUBOP, HEAD_VERSION, COMPAT_VERSION) { }
+    : Message(MSG_OSD_SUBOP, HEAD_VERSION, COMPAT_VERSION) { }
   MOSDSubOp(osd_reqid_t r, pg_shard_t from,
 	    spg_t p, const hobject_t& po,  int aw,
 	    epoch_t mape, ceph_tid_t rtid, eversion_t v)
-    : MOSDFastDispatchOp(MSG_OSD_SUBOP, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_OSD_SUBOP, HEAD_VERSION, COMPAT_VERSION),
       map_epoch(mape),
       reqid(r),
       from(from),
@@ -263,11 +256,11 @@ public:
     set_tid(rtid);
   }
 private:
-  ~MOSDSubOp() override {}
+  ~MOSDSubOp() {}
 
 public:
-  const char *get_type_name() const override { return "osd_sub_op"; }
-  void print(ostream& out) const override {
+  const char *get_type_name() const { return "osd_sub_op"; }
+  void print(ostream& out) const {
     out << "osd_sub_op(" << reqid
 	<< " " << pgid
 	<< " " << poid

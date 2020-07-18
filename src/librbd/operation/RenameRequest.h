@@ -55,10 +55,10 @@ public:
                 const std::string &dest_name);
 
 protected:
-  void send_op() override;
-  bool should_complete(int r) override;
+  virtual void send_op();
+  virtual bool should_complete(int r);
 
-  journal::Event create_event(uint64_t op_tid) const override {
+  virtual journal::Event create_event(uint64_t op_tid) const {
     return journal::RenameEvent(op_tid, m_dest_name);
   }
 

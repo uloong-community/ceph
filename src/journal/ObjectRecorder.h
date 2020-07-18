@@ -42,7 +42,7 @@ public:
                  ContextWQ *work_queue, SafeTimer &timer, Mutex &timer_lock,
                  Handler *handler, uint8_t order, uint32_t flush_interval,
                  uint64_t flush_bytes, double flush_age);
-  ~ObjectRecorder() override;
+  ~ObjectRecorder();
 
   inline uint64_t get_object_number() const {
     return m_object_number;
@@ -79,13 +79,13 @@ private:
   struct FlushHandler : public FutureImpl::FlushHandler {
     ObjectRecorder *object_recorder;
     FlushHandler(ObjectRecorder *o) : object_recorder(o) {}
-    void get() override {
+    virtual void get() {
       object_recorder->get();
     }
-    void put() override {
+    virtual void put() {
       object_recorder->put();
     }
-    void flush(const FutureImplPtr &future) override {
+    virtual void flush(const FutureImplPtr &future) {
       Mutex::Locker locker(*(object_recorder->m_lock));
       object_recorder->flush(future);
     }
@@ -94,7 +94,7 @@ private:
     ObjectRecorder *object_recorder;
     C_AppendTask(ObjectRecorder *o) : object_recorder(o) {
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       object_recorder->handle_append_task();
     }
   };
@@ -105,7 +105,7 @@ private:
         : object_recorder(o), tid(_tid) {
       object_recorder->get();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       object_recorder->handle_append_flushed(tid, r);
       object_recorder->put();
     }

@@ -10,7 +10,7 @@
 #include "include/assert.h"
 
 namespace ceph {
-namespace logging {
+namespace log {
 
 struct Subsystem {
   int log_level, gather_level;
@@ -28,7 +28,7 @@ class SubsystemMap {
 public:
   SubsystemMap() : m_max_name_len(0) {}
 
-  size_t get_num() const {
+  int get_num() const {
     return m_subsys.size();
   }
 

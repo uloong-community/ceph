@@ -107,12 +107,14 @@ TEST(LibRGW, LOOKUP_BUCKETS) {
   if (! fs)
     return;
 
+  int ret = 0;
   for (auto& fid_row : bucket_matrix) {
     auto& fid = get<0>(fid_row);
     // auto& obj_vector = get<1>(fid_row);
     struct rgw_file_handle *rgw_fh = nullptr;
-    ASSERT_EQ(0, rgw_lookup(fs, fs->root_fh, get<0>(fid).c_str(), &rgw_fh,
-			    0 /* flags */));
+    ret = rgw_lookup(fs, fs->root_fh, get<0>(fid).c_str(), &rgw_fh,
+		    0 /* flags */);
+    ASSERT_EQ(ret, 0);
     get<2>(fid) = rgw_fh;
     ASSERT_NE(get<2>(fid), nullptr);
   }
@@ -125,12 +127,14 @@ TEST(LibRGW, GETATTR_BUCKETS) {
     if (! fs)
       return;
 
+    int ret = 0;
     struct stat st;
 
     for (auto& fid_row : bucket_matrix) {
       auto& fid = get<0>(fid_row);
       struct rgw_file_handle *rgw_fh = get<2>(fid);
-      ASSERT_EQ(0, rgw_getattr(fs, rgw_fh, &st, RGW_GETATTR_FLAG_NONE));
+      ret = rgw_getattr(fs, rgw_fh, &st, RGW_GETATTR_FLAG_NONE);
+      ASSERT_EQ(ret, 0);
     }
   }
 }

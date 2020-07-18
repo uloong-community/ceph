@@ -1,1 +1,2 @@
-../all/ubuntu_14.04.yaml
+os_type: ubuntu
+os_version: "14.04"

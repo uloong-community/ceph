@@ -13,31 +13,8 @@ RGWRESTConn::RGWRESTConn(CephContext *_cct, RGWRados *store,
     endpoints(remote_endpoints.begin(), remote_endpoints.end()),
     remote_id(_remote_id)
 {
-  if (store) {
-    key = store->get_zone_params().system_key;
-    self_zone_group = store->get_zonegroup().get_id();
-  }
-}
-
-RGWRESTConn::RGWRESTConn(RGWRESTConn&& other)
-  : cct(other.cct),
-    endpoints(std::move(other.endpoints)),
-    key(std::move(other.key)),
-    self_zone_group(std::move(other.self_zone_group)),
-    remote_id(std::move(other.remote_id)),
-    counter(other.counter.load())
-{
-}
-
-RGWRESTConn& RGWRESTConn::operator=(RGWRESTConn&& other)
-{
-  cct = other.cct;
-  endpoints = std::move(other.endpoints);
-  key = std::move(other.key);
-  self_zone_group = std::move(other.self_zone_group);
-  remote_id = std::move(other.remote_id);
-  counter = other.counter.load();
-  return *this;
+  key = store->get_zone_params().system_key;
+  self_zone_group = store->get_zonegroup().get_id();
 }
 
 int RGWRESTConn::get_url(string& endpoint)
@@ -47,7 +24,7 @@ int RGWRESTConn::get_url(string& endpoint)
     return -EIO;
   }
 
-  int i = ++counter;
+  int i = counter.inc();
   endpoint = endpoints[i % endpoints.size()];
 
   return 0;
@@ -61,7 +38,7 @@ string RGWRESTConn::get_url()
     return endpoint;
   }
 
-  int i = ++counter;
+  int i = counter.inc();
   endpoint = endpoints[i % endpoints.size()];
 
   return endpoint;
@@ -114,14 +91,8 @@ int RGWRESTConn::put_obj_init(const rgw_user& uid, rgw_obj& obj, uint64_t obj_si
 
   param_vec_t params;
   populate_params(params, &uid, self_zone_group);
-  RGWRESTStreamWriteRequest *wr = new RGWRESTStreamWriteRequest(cct, url, NULL, &params);
-  ret = wr->put_obj_init(key, obj, obj_size, attrs);
-  if (ret < 0) {
-    delete wr;
-    return ret;
-  }
-  *req = wr;
-  return 0;
+  *req = new RGWRESTStreamWriteRequest(cct, url, NULL, &params);
+  return (*req)->put_obj_init(key, obj, obj_size, attrs);
 }
 
 int RGWRESTConn::complete_request(RGWRESTStreamWriteRequest *req, string& etag, real_time *mtime)
@@ -155,9 +126,8 @@ static void set_header(T val, map<string, string>& headers, const string& header
 int RGWRESTConn::get_obj(const rgw_user& uid, req_info *info /* optional */, rgw_obj& obj,
                          const real_time *mod_ptr, const real_time *unmod_ptr,
                          uint32_t mod_zone_id, uint64_t mod_pg_ver,
-                         bool prepend_metadata, bool get_op, bool rgwx_stat,
-                         bool sync_manifest, RGWGetDataCB *cb,
-                         RGWRESTStreamRWRequest **req)
+                         bool prepend_metadata, bool sync_manifest,
+                         RGWGetDataCB *cb, RGWRESTStreamReadRequest **req)
 {
   string url;
   int ret = get_url(url);
@@ -169,32 +139,25 @@ int RGWRESTConn::get_obj(const rgw_user& uid, req_info *info /* optional */, rgw
   if (prepend_metadata) {
     params.push_back(param_pair_t(RGW_SYS_PARAM_PREFIX "prepend-metadata", self_zone_group));
   }
-  if (rgwx_stat) {
-    params.push_back(param_pair_t(RGW_SYS_PARAM_PREFIX "stat", "true"));
-  }
   if (sync_manifest) {
     params.push_back(param_pair_t(RGW_SYS_PARAM_PREFIX "sync-manifest", ""));
   }
-  if (!obj.key.instance.empty()) {
-    const string& instance = obj.key.instance;
+  if (!obj.get_instance().empty()) {
+    const string& instance = obj.get_instance();
     params.push_back(param_pair_t("versionId", instance));
   }
-  if (get_op) {
-    *req = new RGWRESTStreamReadRequest(cct, url, cb, NULL, &params);
-  } else {
-    *req = new RGWRESTStreamHeadRequest(cct, url, cb, NULL, &params);
-  }
+  *req = new RGWRESTStreamReadRequest(cct, url, cb, NULL, &params);
   map<string, string> extra_headers;
   if (info) {
-    const auto& orig_map = info->env->get_map();
+    map<string, string, ltstr_nocase>& orig_map = info->env->get_map();
 
     /* add original headers that start with HTTP_X_AMZ_ */
-    static constexpr char SEARCH_AMZ_PREFIX[] = "HTTP_X_AMZ_";
-    for (auto iter= orig_map.lower_bound(SEARCH_AMZ_PREFIX); iter != orig_map.end(); ++iter) {
+#define SEARCH_AMZ_PREFIX "HTTP_X_AMZ_"
+    for (map<string, string>::iterator iter = orig_map.lower_bound(SEARCH_AMZ_PREFIX); iter != orig_map.end(); ++iter) {
       const string& name = iter->first;
       if (name == "HTTP_X_AMZ_DATE") /* dont forward date from original request */
         continue;
-      if (name.compare(0, strlen(SEARCH_AMZ_PREFIX), SEARCH_AMZ_PREFIX) != 0)
+      if (name.compare(0, sizeof(SEARCH_AMZ_PREFIX) - 1, "HTTP_X_AMZ_") != 0)
         break;
       extra_headers[iter->first] = iter->second;
     }
@@ -209,19 +172,12 @@ int RGWRESTConn::get_obj(const rgw_user& uid, req_info *info /* optional */, rgw
     set_header(mod_pg_ver, extra_headers, "HTTP_DEST_PG_VER");
   }
 
-  int r = (*req)->send_request(key, extra_headers, obj);
-  if (r < 0) {
-    delete *req;
-    *req = nullptr;
-  }
-  
-  return r;
+  return (*req)->get_obj(key, extra_headers, obj);
 }
 
-int RGWRESTConn::complete_request(RGWRESTStreamRWRequest *req, string& etag, real_time *mtime,
-                                  uint64_t *psize, map<string, string>& attrs)
+int RGWRESTConn::complete_request(RGWRESTStreamReadRequest *req, string& etag, real_time *mtime, map<string, string>& attrs)
 {
-  int ret = req->complete_request(etag, mtime, psize, attrs);
+  int ret = req->complete(etag, mtime, attrs);
   delete req;
 
   return ret;
@@ -231,7 +187,6 @@ int RGWRESTConn::get_resource(const string& resource,
 		     param_vec_t *extra_params,
 		     map<string, string> *extra_headers,
 		     bufferlist& bl,
-                     bufferlist *send_data,
 		     RGWHTTPManager *mgr)
 {
   string url;
@@ -256,15 +211,15 @@ int RGWRESTConn::get_resource(const string& resource,
     headers.insert(extra_headers->begin(), extra_headers->end());
   }
 
-  ret = req.send_request(&key, headers, resource, send_data, mgr);
+  ret = req.get_resource(key, headers, resource, mgr);
   if (ret < 0) {
-    ldout(cct, 5) << __func__ << ": send_request() resource=" << resource << " returned ret=" << ret << dendl;
+    ldout(cct, 5) << __func__ << ": get_resource() resource=" << resource << " returned ret=" << ret << dendl;
     return ret;
   }
 
   string etag;
   map<string, string> attrs;
-  return req.complete_request(etag, NULL, NULL, attrs);
+  return req.complete(etag, NULL, attrs);
 }
 
 RGWRESTReadResource::RGWRESTReadResource(RGWRESTConn *_conn,
@@ -303,54 +258,52 @@ void RGWRESTReadResource::init_common(param_vec_t *extra_headers)
 
 int RGWRESTReadResource::read()
 {
-  int ret = req.send_request(&conn->get_key(), headers, resource, nullptr, mgr);
+  int ret = req.get_resource(conn->get_key(), headers, resource, mgr);
   if (ret < 0) {
-    ldout(cct, 5) << __func__ << ": send_request() resource=" << resource << " returned ret=" << ret << dendl;
+    ldout(cct, 5) << __func__ << ": get_resource() resource=" << resource << " returned ret=" << ret << dendl;
     return ret;
   }
 
   string etag;
   map<string, string> attrs;
-  return req.complete_request(etag, NULL, NULL, attrs);
+  return req.complete(etag, NULL, attrs);
 }
 
 int RGWRESTReadResource::aio_read()
 {
-  int ret = req.send_request(&conn->get_key(), headers, resource, nullptr, mgr);
+  int ret = req.get_resource(conn->get_key(), headers, resource, mgr);
   if (ret < 0) {
-    ldout(cct, 5) << __func__ << ": send_request() resource=" << resource << " returned ret=" << ret << dendl;
+    ldout(cct, 5) << __func__ << ": get_resource() resource=" << resource << " returned ret=" << ret << dendl;
     return ret;
   }
 
   return 0;
 }
 
-RGWRESTSendResource::RGWRESTSendResource(RGWRESTConn *_conn,
-                                         const string& _method,
+RGWRESTPostResource::RGWRESTPostResource(RGWRESTConn *_conn,
                                          const string& _resource,
 		                         const rgw_http_param_pair *pp,
 					 param_vec_t *extra_headers,
                                          RGWHTTPManager *_mgr)
-  : cct(_conn->get_ctx()), conn(_conn), method(_method), resource(_resource),
+  : cct(_conn->get_ctx()), conn(_conn), resource(_resource),
     params(make_param_list(pp)), cb(bl), mgr(_mgr),
-    req(cct, method.c_str(), conn->get_url(), &cb, NULL, NULL)
+    req(cct, "POST", conn->get_url(), &cb, NULL, NULL)
 {
   init_common(extra_headers);
 }
 
-RGWRESTSendResource::RGWRESTSendResource(RGWRESTConn *_conn,
-                                         const string& _method,
+RGWRESTPostResource::RGWRESTPostResource(RGWRESTConn *_conn,
                                          const string& _resource,
 					 param_vec_t& params,
 					 param_vec_t *extra_headers,
                                          RGWHTTPManager *_mgr)
-  : cct(_conn->get_ctx()), conn(_conn), method(_method), resource(_resource), params(params),
-    cb(bl), mgr(_mgr), req(cct, method.c_str(), conn->get_url(), &cb, NULL, NULL)
+  : cct(_conn->get_ctx()), conn(_conn), resource(_resource), params(params),
+    cb(bl), mgr(_mgr), req(cct, "POST", conn->get_url(), &cb, NULL, NULL)
 {
   init_common(extra_headers);
 }
 
-void RGWRESTSendResource::init_common(param_vec_t *extra_headers)
+void RGWRESTPostResource::init_common(param_vec_t *extra_headers)
 {
   populate_params(params, nullptr, conn->get_self_zonegroup());
 
@@ -361,26 +314,26 @@ void RGWRESTSendResource::init_common(param_vec_t *extra_headers)
   req.set_params(&params);
 }
 
-int RGWRESTSendResource::send(bufferlist& outbl)
+int RGWRESTPostResource::send(bufferlist& outbl)
 {
   req.set_outbl(outbl);
-  int ret = req.send_request(&conn->get_key(), headers, resource, nullptr, mgr);
+  int ret = req.get_resource(conn->get_key(), headers, resource, mgr);
   if (ret < 0) {
-    ldout(cct, 5) << __func__ << ": send_request() resource=" << resource << " returned ret=" << ret << dendl;
+    ldout(cct, 5) << __func__ << ": get_resource() resource=" << resource << " returned ret=" << ret << dendl;
     return ret;
   }
 
   string etag;
   map<string, string> attrs;
-  return req.complete_request(etag, NULL, NULL, attrs);
+  return req.complete(etag, NULL, attrs);
 }
 
-int RGWRESTSendResource::aio_send(bufferlist& outbl)
+int RGWRESTPostResource::aio_send(bufferlist& outbl)
 {
   req.set_outbl(outbl);
-  int ret = req.send_request(&conn->get_key(), headers, resource, nullptr, mgr);
+  int ret = req.get_resource(conn->get_key(), headers, resource, mgr);
   if (ret < 0) {
-    ldout(cct, 5) << __func__ << ": send_request() resource=" << resource << " returned ret=" << ret << dendl;
+    ldout(cct, 5) << __func__ << ": get_resource() resource=" << resource << " returned ret=" << ret << dendl;
     return ret;
   }
 

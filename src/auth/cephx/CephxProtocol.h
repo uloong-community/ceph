@@ -83,7 +83,10 @@
 #define CEPHX_REQUEST_TYPE_MASK            0x0F00
 #define CEPHX_CRYPT_ERR			1
 
-#include "auth/Auth.h"
+#include "../Auth.h"
+#include "../RotatingKeyRing.h"
+#include "common/debug.h"
+
 #include <errno.h>
 #include <sstream>
 
@@ -278,7 +281,7 @@ public:
     : AuthAuthorizer(CEPH_AUTH_CEPHX), cct(cct_), nonce(0) {}
 
   bool build_authorizer();
-  bool verify_reply(bufferlist::iterator& reply) override;
+  bool verify_reply(bufferlist::iterator& reply);
 };
 
 
@@ -421,7 +424,7 @@ extern bool cephx_verify_authorizer(CephContext *cct, KeyStore *keys,
 /*
  * encode+encrypt macros
  */
-static constexpr uint64_t AUTH_ENC_MAGIC = 0xff009cad8826aa55ull;
+#define AUTH_ENC_MAGIC 0xff009cad8826aa55ull
 
 template <typename T>
 void decode_decrypt_enc_bl(CephContext *cct, T& t, CryptoKey key, bufferlist& bl_enc, 

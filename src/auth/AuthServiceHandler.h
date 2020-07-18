@@ -15,14 +15,12 @@
 #ifndef CEPH_AUTHSERVICEHANDLER_H
 #define CEPH_AUTHSERVICEHANDLER_H
 
-#include <stddef.h>              // for NULL
-#include <stdint.h>              // for uint64_t
-#include "common/entity_name.h"  // for EntityName
-#include "include/buffer_fwd.h"  // for bufferlist
+#include "include/types.h"
+#include "common/config.h"
+#include "Auth.h"
 
 class CephContext;
 class KeyServer;
-struct AuthCapsInfo;
 
 struct AuthServiceHandler {
 protected:

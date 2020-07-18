@@ -1,8 +1,5 @@
 overrides:
   ceph:
-    log-whitelist:
-      - overall HEALTH_
-      - \(MON_DOWN\)
     conf:
       mon:
         paxos min: 10

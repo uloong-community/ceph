@@ -23,11 +23,7 @@ namespace ceph {
   namespace crypto {
     void assert_init();
     void init(CephContext *cct);
-    // @param shared true if the the underlying crypto library could be shared
-    //               with the application linked against the Ceph library.
-    // @note we do extra global cleanup specific to the underlying crypto
-    //       library, if @c shared is @c false.
-    void shutdown(bool shared=true);
+    void shutdown();
 
     using CryptoPP::Weak::MD5;
     using CryptoPP::SHA1;
@@ -53,7 +49,7 @@ namespace ceph {
   }
 }
 #elif defined(USE_NSS)
-// you *must* use CRYPTO_CXXFLAGS in CMakeLists.txt for including this include
+// you *must* use CRYPTO_CXXFLAGS in Makefile.am for including this include
 # include <nss.h>
 # include <pk11pub.h>
 
@@ -71,7 +67,7 @@ namespace ceph {
   namespace crypto {
     void assert_init();
     void init(CephContext *cct);
-    void shutdown(bool shared=true);
+    void shutdown();
     class Digest {
     private:
       PK11Context *ctx;
@@ -181,7 +177,6 @@ namespace ceph {
 }
 
 #else
-// cppcheck-suppress preprocessorErrorDirective
 # error "No supported crypto implementation found."
 #endif
 

@@ -7,7 +7,6 @@ meta:
 roles:
 - - mon.a
   - mds.a
-  - mgr.x
   - osd.0
   - osd.1
 - - mon.b
@@ -23,9 +22,7 @@ overrides:
     log-whitelist:
     - scrub mismatch
     - ScrubResult
+    - failed to encode map
     - wrongly marked
-    - \(MDS_FAILED\)
-    - \(OBJECT_
-    - is unresponsive
     conf:
     fs: xfs

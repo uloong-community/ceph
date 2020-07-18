@@ -6,20 +6,33 @@
 
 #include <string>
 #include <map>
-#include "include/assert.h"
-#include "rgw_crypt_sanitize.h"
 
-#define dout_context g_ceph_context
+#include "include/assert.h"
+
 #define dout_subsys ceph_subsys_rgw
+
+RGWEnv::RGWEnv()
+{
+  conf = new RGWConf;
+}
+
+RGWEnv::~RGWEnv()
+{
+  delete conf;
+}
 
 void RGWEnv::init(CephContext *cct)
 {
-  conf.init(cct, this);
+  conf->init(cct, this);
 }
 
-void RGWEnv::set(const boost::string_ref& name, const boost::string_ref& val)
+void RGWEnv::set(const char *name, const char *val)
 {
-  env_map[std::string{name}] = std::string{val};
+  if (!val)
+    val = "";
+  env_map[name] = val;
+
+  dout(20) << "RGWEnv::set(): " << name << ": " << val << dendl;
 }
 
 void RGWEnv::init(CephContext *cct, char **envp)
@@ -41,79 +54,57 @@ void RGWEnv::init(CephContext *cct, char **envp)
   init(cct);
 }
 
-const char *rgw_conf_get(const map<string, string, ltstr_nocase>& conf_map, const char *name, const char *def_val)
+const char *RGWEnv::get(const char *name, const char *def_val)
 {
-  auto iter = conf_map.find(name);
-  if (iter == conf_map.end())
+  map<string, string, ltstr_nocase>::iterator iter = env_map.find(name);
+  if (iter == env_map.end())
     return def_val;
 
   return iter->second.c_str();
 }
 
-const char *RGWEnv::get(const char *name, const char *def_val) const
+int RGWEnv::get_int(const char *name, int def_val)
 {
-  return rgw_conf_get(env_map, name, def_val);
-}
-
-int rgw_conf_get_int(const map<string, string, ltstr_nocase>& conf_map, const char *name, int def_val)
-{
-  auto iter = conf_map.find(name);
-  if (iter == conf_map.end())
+  map<string, string, ltstr_nocase>::iterator iter = env_map.find(name);
+  if (iter == env_map.end())
     return def_val;
 
   const char *s = iter->second.c_str();
   return atoi(s);  
 }
 
-int RGWEnv::get_int(const char *name, int def_val) const
+bool RGWEnv::get_bool(const char *name, bool def_val)
 {
-  return rgw_conf_get_int(env_map, name, def_val);
-}
-
-bool rgw_conf_get_bool(const map<string, string, ltstr_nocase>& conf_map, const char *name, bool def_val)
-{
-  auto iter = conf_map.find(name);
-  if (iter == conf_map.end())
+  map<string, string, ltstr_nocase>::iterator iter = env_map.find(name);
+  if (iter == env_map.end())
     return def_val;
 
   const char *s = iter->second.c_str();
   return rgw_str_to_bool(s, def_val);
 }
 
-bool RGWEnv::get_bool(const char *name, bool def_val)
+size_t RGWEnv::get_size(const char *name, size_t def_val)
 {
-  return rgw_conf_get_bool(env_map, name, def_val);
-}
-
-size_t RGWEnv::get_size(const char *name, size_t def_val) const
-{
-  const auto iter = env_map.find(name);
+  map<string, string, ltstr_nocase>::iterator iter = env_map.find(name);
   if (iter == env_map.end())
     return def_val;
 
-  size_t sz;
-  try{
-    sz = stoull(iter->second);
-  } catch(...){
-    /* it is very unlikely that we'll ever encounter out_of_range, but let's
-       return the default eitherway */
-    sz = def_val;
-  }
-
-  return sz;
+  const char *s = iter->second.c_str();
+  return atoll(s);  
 }
 
-bool RGWEnv::exists(const char *name) const
+bool RGWEnv::exists(const char *name)
 {
-  return env_map.find(name)!= env_map.end();
+  map<string, string, ltstr_nocase>::iterator iter = env_map.find(name);
+  return (iter != env_map.end());
 }
 
-bool RGWEnv::exists_prefix(const char *prefix) const
+bool RGWEnv::exists_prefix(const char *prefix)
 {
   if (env_map.empty() || prefix == NULL)
     return false;
 
-  const auto iter = env_map.lower_bound(prefix);
+  map<string, string, ltstr_nocase>::iterator iter = env_map.lower_bound(prefix);
   if (iter == env_map.end())
     return false;
 

@@ -91,7 +91,7 @@ class RBDMirror(Task):
             )
 
         args.extend([
-            'rbd-mirror', '--foreground',
+            'rbd-mirror',
             '--cluster',
             self.cluster_name,
             '--id',

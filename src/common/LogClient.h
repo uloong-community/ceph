@@ -15,9 +15,11 @@
 #ifndef CEPH_LOGCLIENT_H
 #define CEPH_LOGCLIENT_H
 
-#include <atomic>
 #include "common/LogEntry.h"
 #include "common/Mutex.h"
+
+#include <iosfwd>
+#include <sstream>
 
 class LogClient;
 class MLog;
@@ -31,7 +33,7 @@ struct Connection;
 class LogChannel;
 
 namespace ceph {
-namespace logging {
+namespace log {
   class Graylog;
 }
 }
@@ -180,7 +182,7 @@ private:
   std::string syslog_facility;
   bool log_to_syslog;
   bool log_to_monitors;
-  shared_ptr<ceph::logging::Graylog> graylog;
+  shared_ptr<ceph::log::Graylog> graylog;
 
 
   friend class LogClientTemp;
@@ -215,7 +217,7 @@ public:
     if (channels.count(name))
       c = channels[name];
     else {
-      c = std::make_shared<LogChannel>(cct, this, name);
+      c = LogChannelRef(new LogChannel(cct, this, name));
       channels[name] = c;
     }
     return c;
@@ -230,9 +232,6 @@ public:
     channels.clear();
   }
 
-  uint64_t get_next_seq();
-  const entity_inst_t& get_myinst();
-  const EntityName& get_myname();
   version_t queue(LogEntry &entry);
 
 private:

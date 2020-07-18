@@ -1,4 +1,4 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2013, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
@@ -104,7 +104,6 @@ TEST_F(MemoryTest, SharedBlockCacheTotal) {
   opt.write_buffer_size = kKeySize + kValueSize;
   opt.max_write_buffer_number = 10;
   opt.min_write_buffer_number_to_merge = 10;
-  opt.disable_auto_compactions = true;
   BlockBasedTableOptions bbt_opts;
   bbt_opts.block_cache = NewLRUCache(4096 * 1000 * 10);
   for (int i = 0; i < kNumDBs; ++i) {
@@ -158,7 +157,6 @@ TEST_F(MemoryTest, MemTableAndTableReadersTotal) {
   opt.write_buffer_size = kKeySize + kValueSize;
   opt.max_write_buffer_number = 10;
   opt.min_write_buffer_number_to_merge = 10;
-  opt.disable_auto_compactions = true;
 
   std::vector<ColumnFamilyDescriptor> cf_descs = {
       {kDefaultColumnFamilyName, ColumnFamilyOptions(opt)},

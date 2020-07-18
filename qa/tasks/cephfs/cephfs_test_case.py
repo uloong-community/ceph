@@ -1,7 +1,8 @@
 import json
 import logging
+import unittest
 from unittest import case
-from tasks.ceph_test_case import CephTestCase
+import time
 import os
 import re
 from StringIO import StringIO
@@ -15,11 +16,11 @@ from teuthology.orchestra.run import CommandFailedError
 log = logging.getLogger(__name__)
 
 
-def for_teuthology(f):
+def long_running(f):
     """
-    Decorator that adds an "is_for_teuthology" attribute to the wrapped function
+    Decorator that adds an "is_long_running" attribute to the wrapped function
     """
-    f.is_for_teuthology = True
+    f.is_long_running = True
     return f
 
 
@@ -32,13 +33,18 @@ def needs_trimming(f):
     return f
 
 
-class CephFSTestCase(CephTestCase):
+class CephFSTestCase(unittest.TestCase):
     """
     Test case for Ceph FS, requires caller to populate Filesystem and Mounts,
     into the fs, mount_a, mount_b class attributes (setting mount_b is optional)
 
     Handles resetting the cluster under test between tests.
     """
+    # Environment references
+    mounts = None
+    fs = None
+    mds_cluster = None
+    ctx = None
 
     # FIXME weird explicit naming
     mount_a = None
@@ -58,11 +64,9 @@ class CephFSTestCase(CephTestCase):
     LOAD_SETTINGS = []
 
     def setUp(self):
-        super(CephFSTestCase, self).setUp()
-
-        if len(self.mds_cluster.mds_ids) < self.MDSS_REQUIRED:
+        if len(self.fs.mds_ids) < self.MDSS_REQUIRED:
             raise case.SkipTest("Only have {0} MDSs, require {1}".format(
-                len(self.mds_cluster.mds_ids), self.MDSS_REQUIRED
+                len(self.fs.mds_ids), self.MDSS_REQUIRED
             ))
 
         if len(self.mounts) < self.CLIENTS_REQUIRED:
@@ -78,97 +82,101 @@ class CephFSTestCase(CephTestCase):
                     raise case.SkipTest("kclient clients must be on separate nodes")
 
         if self.REQUIRE_ONE_CLIENT_REMOTE:
-            if self.mounts[0].client_remote.hostname in self.mds_cluster.get_mds_hostnames():
+            if self.mounts[0].client_remote.hostname in self.fs.get_mds_hostnames():
                 raise case.SkipTest("Require first client to be on separate server from MDSs")
 
         if self.REQUIRE_MEMSTORE:
-            objectstore = self.mds_cluster.get_config("osd_objectstore", "osd")
+            objectstore = self.fs.get_config("osd_objectstore", "osd")
             if objectstore != "memstore":
                 # You certainly *could* run this on a real OSD, but you don't want to sit
                 # here for hours waiting for the test to fill up a 1TB drive!
                 raise case.SkipTest("Require `memstore` OSD backend to simulate full drives")
 
+        # Unmount all surplus clients
+        for i in range(self.CLIENTS_REQUIRED, len(self.mounts)):
+            mount = self.mounts[i]
+            log.info("Unmounting unneeded client {0}".format(mount.client_id))
+            mount.umount_wait()
+
         # Create friendly mount_a, mount_b attrs
         for i in range(0, self.CLIENTS_REQUIRED):
             setattr(self, "mount_{0}".format(chr(ord('a') + i)), self.mounts[i])
 
-        self.mds_cluster.clear_firewall()
+        self.fs.clear_firewall()
 
-        # Unmount all clients, we are about to blow away the filesystem
-        for mount in self.mounts:
-            if mount.is_mounted():
-                mount.umount_wait(force=True)
+        # Unmount in order to start each test on a fresh mount, such
+        # that test_barrier can have a firm expectation of what OSD
+        # epoch the clients start with.
+        if self.mount_a.is_mounted():
+            self.mount_a.umount_wait()
+
+        if self.mount_b:
+            if self.mount_b.is_mounted():
+                self.mount_b.umount_wait()
 
         # To avoid any issues with e.g. unlink bugs, we destroy and recreate
         # the filesystem rather than just doing a rm -rf of files
         self.mds_cluster.mds_stop()
-        self.mds_cluster.mds_fail()
         self.mds_cluster.delete_all_filesystems()
-        self.fs = None # is now invalid!
 
         # In case the previous filesystem had filled up the RADOS cluster, wait for that
         # flag to pass.
-        osd_mon_report_interval_max = int(self.mds_cluster.get_config("osd_mon_report_interval_max", service_type='osd'))
-        self.wait_until_true(lambda: not self.mds_cluster.is_full(),
+        osd_mon_report_interval_max = int(self.fs.get_config("osd_mon_report_interval_max", service_type='osd'))
+        self.wait_until_true(lambda: not self.fs.is_full(),
                              timeout=osd_mon_report_interval_max * 5)
 
         # In case anything is in the OSD blacklist list, clear it out.  This is to avoid
         # the OSD map changing in the background (due to blacklist expiry) while tests run.
-        try:
-            self.mds_cluster.mon_manager.raw_cluster_cmd("osd", "blacklist", "clear")
-        except CommandFailedError:
-            # Fallback for older Ceph cluster
-            blacklist = json.loads(self.mds_cluster.mon_manager.raw_cluster_cmd("osd",
-                                  "dump", "--format=json-pretty"))['blacklist']
-            log.info("Removing {0} blacklist entries".format(len(blacklist)))
-            for addr, blacklisted_at in blacklist.items():
-                self.mds_cluster.mon_manager.raw_cluster_cmd("osd", "blacklist", "rm", addr)
+        blacklist = json.loads(self.fs.mon_manager.raw_cluster_cmd("osd", "dump", "--format=json-pretty"))['blacklist']
+        log.info("Removing {0} blacklist entries".format(len(blacklist)))
+        for addr, blacklisted_at in blacklist.items():
+            self.fs.mon_manager.raw_cluster_cmd("osd", "blacklist", "rm", addr)
 
+        # In case some test messed with auth caps, reset them
         client_mount_ids = [m.client_id for m in self.mounts]
+        for client_id in client_mount_ids:
+            self.fs.mon_manager.raw_cluster_cmd_result(
+                'auth', 'caps', "client.{0}".format(client_id),
+                'mds', 'allow',
+                'mon', 'allow r',
+                'osd', 'allow rw pool={0}'.format(self.fs.get_data_pool_name()))
+
+        log.info(client_mount_ids)
+
         # In case the test changes the IDs of clients, stash them so that we can
         # reset in tearDown
         self._original_client_ids = client_mount_ids
-        log.info(client_mount_ids)
 
         # In case there were any extra auth identities around from a previous
         # test, delete them
         for entry in self.auth_list():
             ent_type, ent_id = entry['entity'].split(".")
             if ent_type == "client" and ent_id not in client_mount_ids and ent_id != "admin":
-                self.mds_cluster.mon_manager.raw_cluster_cmd("auth", "del", entry['entity'])
+                self.fs.mon_manager.raw_cluster_cmd("auth", "del", entry['entity'])
 
         if self.REQUIRE_FILESYSTEM:
-            self.fs = self.mds_cluster.newfs(True)
+            self.fs.create()
             self.fs.mds_restart()
-
-            # In case some test messed with auth caps, reset them
-            for client_id in client_mount_ids:
-                self.mds_cluster.mon_manager.raw_cluster_cmd_result(
-                    'auth', 'caps', "client.{0}".format(client_id),
-                    'mds', 'allow',
-                    'mon', 'allow r',
-                    'osd', 'allow rw pool={0}'.format(self.fs.get_data_pool_name()))
-
-            # wait for mds restart to complete...
             self.fs.wait_for_daemons()
+            if not self.mount_a.is_mounted():
+                self.mount_a.mount()
+                self.mount_a.wait_until_mounted()
 
-            # Mount the requested number of clients
-            for i in range(0, self.CLIENTS_REQUIRED):
-                self.mounts[i].mount()
-                self.mounts[i].wait_until_mounted()
+            if self.mount_b:
+                if not self.mount_b.is_mounted():
+                    self.mount_b.mount()
+                    self.mount_b.wait_until_mounted()
 
         # Load an config settings of interest
         for setting in self.LOAD_SETTINGS:
-            setattr(self, setting, float(self.fs.mds_asok(
-                ['config', 'get', setting], self.mds_cluster.mds_ids[0]
+            setattr(self, setting, int(self.fs.mds_asok(
+                ['config', 'get', setting], self.fs.mds_ids[0]
             )[setting]))
 
         self.configs_set = set()
 
     def tearDown(self):
-        super(CephFSTestCase, self).tearDown()
-
-        self.mds_cluster.clear_firewall()
+        self.fs.clear_firewall()
         for m in self.mounts:
             m.teardown()
 
@@ -184,20 +192,18 @@ class CephFSTestCase(CephTestCase):
 
     def auth_list(self):
         """
-        Convenience wrapper on "ceph auth ls"
+        Convenience wrapper on "ceph auth list"
         """
-        return json.loads(self.mds_cluster.mon_manager.raw_cluster_cmd(
-            "auth", "ls", "--format=json-pretty"
+        return json.loads(self.fs.mon_manager.raw_cluster_cmd(
+            "auth", "list", "--format=json-pretty"
         ))['auth_dump']
 
     def assert_session_count(self, expected, ls_data=None, mds_id=None):
         if ls_data is None:
             ls_data = self.fs.mds_asok(['session', 'ls'], mds_id=mds_id)
 
-        alive_count = len([s for s in ls_data if s['state'] != 'killing'])
-
-        self.assertEqual(expected, alive_count, "Expected {0} sessions, found {1}".format(
-            expected, alive_count
+        self.assertEqual(expected, len(ls_data), "Expected {0} sessions, found {1}".format(
+            expected, len(ls_data)
         ))
 
     def assert_session_state(self, client_id,  expected_state):
@@ -223,13 +229,55 @@ class CephFSTestCase(CephTestCase):
     def _session_by_id(self, session_ls):
         return dict([(s['id'], s) for s in session_ls])
 
+    def wait_until_equal(self, get_fn, expect_val, timeout, reject_fn=None):
+        period = 5
+        elapsed = 0
+        while True:
+            val = get_fn()
+            if val == expect_val:
+                return
+            elif reject_fn and reject_fn(val):
+                raise RuntimeError("wait_until_equal: forbidden value {0} seen".format(val))
+            else:
+                if elapsed >= timeout:
+                    raise RuntimeError("Timed out after {0} seconds waiting for {1} (currently {2})".format(
+                        elapsed, expect_val, val
+                    ))
+                else:
+                    log.debug("wait_until_equal: {0} != {1}, waiting...".format(val, expect_val))
+                time.sleep(period)
+                elapsed += period
+
+        log.debug("wait_until_equal: success")
+
+    def wait_until_true(self, condition, timeout):
+        period = 5
+        elapsed = 0
+        while True:
+            if condition():
+                return
+            else:
+                if elapsed >= timeout:
+                    raise RuntimeError("Timed out after {0} seconds".format(elapsed))
+                else:
+                    log.debug("wait_until_true: waiting...")
+                time.sleep(period)
+                elapsed += period
+
+        log.debug("wait_until_true: success")
+
     def wait_for_daemon_start(self, daemon_ids=None):
         """
         Wait until all the daemons appear in the FSMap, either assigned
         MDS ranks or in the list of standbys
         """
         def get_daemon_names():
-            return [info['name'] for info in self.mds_cluster.status().get_all()]
+            fs_map = self.mds_cluster.get_fs_map()
+            names = [m['name'] for m in fs_map['standbys']]
+            for fs in fs_map['filesystems']:
+                names.extend([info['name'] for info in fs['mdsmap']['info'].values()])
+
+            return names
 
         if daemon_ids is None:
             daemon_ids = self.mds_cluster.mds_ids
@@ -251,14 +299,14 @@ class CephFSTestCase(CephTestCase):
         it does)
         """
         try:
-            self.mds_cluster.mds_daemons[daemon_id].proc.wait()
+            self.fs.mds_daemons[daemon_id].proc.wait()
         except CommandFailedError as e:
             log.info("MDS '{0}' crashed with status {1} as expected".format(daemon_id, e.exitstatus))
-            self.mds_cluster.mds_daemons[daemon_id].proc = None
+            self.fs.mds_daemons[daemon_id].proc = None
 
             # Go remove the coredump from the crash, otherwise teuthology.internal.coredump will
             # catch it later and treat it as a failure.
-            p = self.mds_cluster.mds_daemons[daemon_id].remote.run(args=[
+            p = self.fs.mds_daemons[daemon_id].remote.run(args=[
                 "sudo", "sysctl", "-n", "kernel.core_pattern"], stdout=StringIO())
             core_pattern = p.stdout.getvalue().strip()
             if os.path.dirname(core_pattern):  # Non-default core_pattern with a directory in it
@@ -268,7 +316,7 @@ class CephFSTestCase(CephTestCase):
 
                 # Determine the PID of the crashed MDS by inspecting the MDSMap, it had
                 # to talk to the mons to get assigned a rank to reach the point of crashing
-                addr = self.mds_cluster.mon_manager.get_mds_status(daemon_id)['addr']
+                addr = self.fs.mon_manager.get_mds_status(daemon_id)['addr']
                 pid_str = addr.split("/")[1]
                 log.info("Determined crasher PID was {0}".format(pid_str))
 
@@ -277,7 +325,7 @@ class CephFSTestCase(CephTestCase):
                 core_glob = re.sub("%[a-z]", "*", core_glob)  # Match all for all other % tokens
 
                 # Verify that we see the expected single coredump matching the expected pattern
-                ls_proc = self.mds_cluster.mds_daemons[daemon_id].remote.run(args=[
+                ls_proc = self.fs.mds_daemons[daemon_id].remote.run(args=[
                     "sudo", "ls", run.Raw(core_glob)
                 ], stdout=StringIO())
                 cores = [f for f in ls_proc.stdout.getvalue().strip().split("\n") if f]
@@ -286,7 +334,7 @@ class CephFSTestCase(CephTestCase):
 
                 log.info("Found core file {0}, deleting it".format(cores[0]))
 
-                self.mds_cluster.mds_daemons[daemon_id].remote.run(args=[
+                self.fs.mds_daemons[daemon_id].remote.run(args=[
                     "sudo", "rm", "-f", cores[0]
                 ])
             else:
@@ -294,3 +342,70 @@ class CephFSTestCase(CephTestCase):
 
         else:
             raise AssertionError("MDS daemon '{0}' did not crash as expected".format(daemon_id))
+
+    def assert_cluster_log(self, expected_pattern):
+        """
+        Context manager.  Assert that during execution, or up to 5 seconds later,
+        the Ceph cluster log emits a message matching the expected pattern.
+
+        :param expected_pattern: a string that you expect to see in the log output
+        """
+
+        ceph_manager = self.fs.mon_manager
+
+        class ContextManager(object):
+            def match(self):
+                return expected_pattern in self.watcher_process.stdout.getvalue()
+
+            def __enter__(self):
+                self.watcher_process = ceph_manager.run_ceph_w()
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                if not self.watcher_process.finished:
+                    # Check if we got an early match, wait a bit if we didn't
+                    if self.match():
+                        return
+                    else:
+                        log.debug("No log hits yet, waiting...")
+                        # Default monc tick interval is 10s, so wait that long and
+                        # then some grace
+                        time.sleep(15)
+
+                self.watcher_process.stdin.close()
+                try:
+                    self.watcher_process.wait()
+                except CommandFailedError:
+                    pass
+
+                if not self.match():
+                    log.error("Log output: \n{0}\n".format(self.watcher_process.stdout.getvalue()))
+                    raise AssertionError("Expected log message not found: '{0}'".format(expected_pattern))
+
+        return ContextManager()
+
+    def wait_for_health(self, pattern, timeout):
+        """
+        Wait until 'ceph health' contains a single message matching the pattern
+        """
+        def seen_health_warning():
+            health = self.fs.mon_manager.get_mon_health()
+            summary_strings = [s['summary'] for s in health['summary']]
+            if len(summary_strings) == 0:
+                log.debug("Not expected number of summary strings ({0})".format(summary_strings))
+                return False
+            elif len(summary_strings) == 1 and pattern in summary_strings[0]:
+                return True
+            else:
+                raise RuntimeError("Unexpected health messages: {0}".format(summary_strings))
+
+        self.wait_until_true(seen_health_warning, timeout)
+
+    def wait_for_health_clear(self, timeout):
+        """
+        Wait until `ceph health` returns no messages
+        """
+        def is_clear():
+            health = self.fs.mon_manager.get_mon_health()
+            return len(health['summary']) == 0
+
+        self.wait_until_true(is_clear, timeout)

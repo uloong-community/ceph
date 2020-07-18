@@ -5,6 +5,7 @@
 #define CEPH_LIBRBD_JOURNAL_H
 
 #include "include/int_types.h"
+#include "include/atomic.h"
 #include "include/Context.h"
 #include "include/interval_set.h"
 #include "common/Cond.h"
@@ -18,11 +19,9 @@
 #include "librbd/Utils.h"
 #include "librbd/journal/Types.h"
 #include "librbd/journal/TypeTraits.h"
-
 #include <algorithm>
 #include <list>
 #include <string>
-#include <atomic>
 #include <unordered_map>
 
 class SafeTimer;
@@ -35,9 +34,9 @@ namespace librados {
 
 namespace librbd {
 
+struct AioObjectRequestHandle;
 class ImageCtx;
 
-namespace io { struct ObjectRequestHandle; }
 namespace journal { template <typename> class Replay; }
 
 template <typename ImageCtxT = ImageCtx>
@@ -91,29 +90,29 @@ public:
   static const std::string LOCAL_MIRROR_UUID;
   static const std::string ORPHAN_MIRROR_UUID;
 
-  typedef std::list<io::ObjectRequestHandle *> IOObjectRequests;
+  typedef std::list<AioObjectRequestHandle *> AioObjectRequests;
 
   Journal(ImageCtxT &image_ctx);
   ~Journal();
 
   static bool is_journal_supported(ImageCtxT &image_ctx);
   static int create(librados::IoCtx &io_ctx, const std::string &image_id,
-                    uint8_t order, uint8_t splay_width,
-                    const std::string &object_pool);
+		    uint8_t order, uint8_t splay_width,
+		    const std::string &object_pool, bool non_primary,
+                    const std::string &primary_mirror_uuid);
   static int remove(librados::IoCtx &io_ctx, const std::string &image_id);
   static int reset(librados::IoCtx &io_ctx, const std::string &image_id);
 
+  static int is_tag_owner(ImageCtxT *image_ctx, bool *is_tag_owner);
+  static int is_tag_owner(librados::IoCtx& io_ctx, std::string& image_id,
+                          bool *is_tag_owner);
   static void is_tag_owner(ImageCtxT *image_ctx, bool *is_tag_owner,
                            Context *on_finish);
-  static void is_tag_owner(librados::IoCtx& io_ctx, std::string& image_id,
-                           bool *is_tag_owner, ContextWQ *op_work_queue,
-                           Context *on_finish);
-  static void get_tag_owner(librados::IoCtx& io_ctx, std::string& image_id,
-                            std::string *mirror_uuid,
-                            ContextWQ *op_work_queue, Context *on_finish);
+  static int get_tag_owner(ImageCtxT *image_ctx, std::string *mirror_uuid);
+  static int get_tag_owner(librados::IoCtx& io_ctx, std::string& image_id,
+                           std::string *mirror_uuid);
   static int request_resync(ImageCtxT *image_ctx);
-  static void promote(ImageCtxT *image_ctx, Context *on_finish);
-  static void demote(ImageCtxT *image_ctx, Context *on_finish);
+  static int promote(ImageCtxT *image_ctx);
 
   bool is_journal_ready() const;
   bool is_journal_replaying() const;
@@ -127,6 +126,7 @@ public:
   bool is_tag_owner() const;
   uint64_t get_tag_tid() const;
   journal::TagData get_tag_data() const;
+  int demote();
 
   void allocate_local_tag(Context *on_finish);
   void allocate_tag(const std::string &mirror_uuid,
@@ -137,10 +137,10 @@ public:
 
   uint64_t append_write_event(uint64_t offset, size_t length,
                               const bufferlist &bl,
-                              const IOObjectRequests &requests,
+                              const AioObjectRequests &requests,
                               bool flush_entry);
   uint64_t append_io_event(journal::EventEntry &&event_entry,
-                           const IOObjectRequests &requests,
+                           const AioObjectRequests &requests,
                            uint64_t offset, size_t length,
                            bool flush_entry);
   void commit_io_event(uint64_t tid, int r);
@@ -156,7 +156,7 @@ public:
   void wait_event(uint64_t tid, Context *on_safe);
 
   uint64_t allocate_op_tid() {
-    uint64_t op_tid = ++m_op_tid;
+    uint64_t op_tid = m_op_tid.inc();
     assert(op_tid != 0);
     return op_tid;
   }
@@ -190,7 +190,7 @@ private:
 
   struct Event {
     Futures futures;
-    IOObjectRequests aio_object_requests;
+    AioObjectRequests aio_object_requests;
     Contexts on_safe_contexts;
     ExtentInterval pending_extents;
     bool committed_io = false;
@@ -199,7 +199,7 @@ private:
 
     Event() {
     }
-    Event(const Futures &_futures, const IOObjectRequests &_requests,
+    Event(const Futures &_futures, const AioObjectRequests &_requests,
           uint64_t offset, size_t length)
       : futures(_futures), aio_object_requests(_requests) {
       if (length > 0) {
@@ -219,7 +219,7 @@ private:
       : journal(_journal), tid(_tid) {
     }
 
-    void finish(int r) override {
+    virtual void finish(int r) {
       journal->handle_io_event_safe(r, tid);
     }
   };
@@ -237,7 +237,7 @@ private:
         op_finish_future(op_finish_future), on_safe(on_safe) {
     }
 
-    void finish(int r) override {
+    virtual void finish(int r) {
       journal->handle_op_event_safe(r, tid, op_start_future, op_finish_future,
                                     on_safe);
     }
@@ -250,7 +250,7 @@ private:
     C_ReplayProcessSafe(Journal *journal, ReplayEntry &&replay_entry) :
       journal(journal), replay_entry(std::move(replay_entry)) {
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       journal->handle_replay_process_safe(replay_entry, r);
     }
   };
@@ -260,17 +260,17 @@ private:
     ReplayHandler(Journal *_journal) : journal(_journal) {
     }
 
-    void get() override {
+    virtual void get() {
       // TODO
     }
-    void put() override {
+    virtual void put() {
       // TODO
     }
 
-    void handle_entries_available() override {
+    virtual void handle_entries_available() {
       journal->handle_replay_ready();
     }
-    void handle_complete(int r) override {
+    virtual void handle_complete(int r) {
       journal->handle_replay_complete(r);
     }
   };
@@ -285,7 +285,6 @@ private:
   uint64_t m_max_append_size = 0;
   uint64_t m_tag_class = 0;
   uint64_t m_tag_tid = 0;
-  journal::ImageClientMeta m_client_meta;
   journal::TagData m_tag_data;
 
   int m_error_result;
@@ -298,7 +297,7 @@ private:
   uint64_t m_event_tid;
   Events m_events;
 
-  std::atomic<uint64_t> m_op_tid = { 0 };
+  atomic_t m_op_tid;
   TidToFutures m_op_futures;
 
   bool m_processing_entry = false;
@@ -313,7 +312,7 @@ private:
 
     MetadataListener(Journal<ImageCtxT> *journal) : journal(journal) { }
 
-    void handle_update(::journal::JournalMetadata *) override {
+    void handle_update(::journal::JournalMetadata *) {
       FunctionContext *ctx = new FunctionContext([this](int r) {
         journal->handle_metadata_updated();
       });
@@ -333,7 +332,7 @@ private:
 
   uint64_t append_io_events(journal::EventType event_type,
                             const Bufferlists &bufferlists,
-                            const IOObjectRequests &requests,
+                            const AioObjectRequests &requests,
                             uint64_t offset, size_t length, bool flush_entry);
   Future wait_event(Mutex &lock, uint64_t tid, Context *on_safe);
 
@@ -345,7 +344,8 @@ private:
 
   void start_append();
 
-  void handle_open(int r);
+  void handle_initialized(int r);
+  void handle_get_tags(int r);
 
   void handle_replay_ready();
   void handle_replay_complete(int r);

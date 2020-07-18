@@ -3,7 +3,7 @@ add_executable(simple_server
   simple_dispatcher.cc
   )
 target_link_libraries(simple_server
-  global ceph-common
+  os global common ${Boost_REGEX_LIBRARY}
   ${EXTRALIBS}
   ${CMAKE_DL_LIBS}
   )
@@ -13,7 +13,7 @@ add_executable(simple_client
   simple_dispatcher.cc
   )
 target_link_libraries(simple_client
-  global ceph-common
+  os global common ${Boost_REGEX_LIBRARY}
   ${EXTRALIBS}
   ${CMAKE_DL_LIBS}
   )
@@ -24,8 +24,8 @@ if(HAVE_XIO)
     xio_dispatcher.cc
     )
   target_link_libraries(xio_server
-    global ceph-common
-    ${XIO_LIBRARY} pthread rt
+    os global common ${Boost_REGEX_LIBRARY}
+    ${Xio_LIBRARY} ibverbs rdmacm pthread rt
     ${EXTRALIBS}
     ${CMAKE_DL_LIBS}
     )
@@ -35,9 +35,10 @@ if(HAVE_XIO)
     xio_dispatcher.cc
     )
   target_link_libraries(xio_client
-    global ceph-common
-    ${XIO_LIBRARY} pthread rt
+    os global common ${Boost_REGEX_LIBRARY}
+    ${Xio_LIBRARY} ibverbs rdmacm pthread rt
     ${EXTRALIBS}
     ${CMAKE_DL_LIBS}
     )
 endif(HAVE_XIO)
+

@@ -35,7 +35,7 @@ class JournalScanner
   librados::IoCtx &io;
 
   // Input constraints
-  const int rank;
+  int const rank;
   JournalFilter const filter;
 
   void gap_advance();
