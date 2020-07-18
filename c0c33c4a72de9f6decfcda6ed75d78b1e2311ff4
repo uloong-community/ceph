@@ -1,0 +1,8 @@
+  * New upstream release, in preparation for Ceph Jewel stable release:
+    - d/control: Add python-dev to BD's.
+    - d/p/pybind-flags.patch: Ensure that python flags are correct
+      set for cython rbd build.
+    - d/python-rbd.install: Switch rbd python binding to cython.
+    - d/p/modules.patch: Dropped, no longer required as upstream.
+    - d/control,rbd-nbd.*,rules: Add rbd-nbd package.
+    - d/p/*: Tidy old redundant patches.
