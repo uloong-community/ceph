@@ -1,0 +1,4 @@
+  * SECURITY UPDATE: DoS via RGW Beast front-end unexpected disconnects
+    - debian/patches/CVE-2020-1700.patch: avoid leaking connections in
+      src/rgw/rgw_asio_frontend.cc.
+    - CVE-2020-1700
