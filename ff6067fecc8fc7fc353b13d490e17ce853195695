@@ -1,0 +1,3 @@
+  * Switch to two step 'zapping' of disks, ensuring that disks with invalid
+    metadata don't cause hangs are fully cleaned and initialized prior
+    to use (LP: #1475247).
