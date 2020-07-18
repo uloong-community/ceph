@@ -1,0 +1,2 @@
+  * d/p/ceph-osd-prestart-path.patch: Fixup path for ceph-osd upstart
+    configuration pre-start script.
