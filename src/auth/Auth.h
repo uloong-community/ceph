@@ -134,6 +134,7 @@ WRITE_CLASS_ENCODER(AuthTicket)
 struct AuthAuthorizer {
   __u32 protocol;
   bufferlist bl;
+  CryptoKey session_key;
 
   AuthAuthorizer(__u32 p) : protocol(p) {}
   virtual ~AuthAuthorizer() {}
@@ -208,12 +209,12 @@ struct RotatingSecrets {
   }
   ExpiringCryptoKey& current() {
     map<uint64_t, ExpiringCryptoKey>::iterator p = secrets.begin();
-    p++;
+    ++p;
     return p->second;
   }
   const ExpiringCryptoKey& current() const {
     map<uint64_t, ExpiringCryptoKey>::const_iterator p = secrets.begin();
-    p++;
+    ++p;
     return p->second;
   }
   ExpiringCryptoKey& next() {

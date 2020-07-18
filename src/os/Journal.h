@@ -42,9 +42,10 @@ public:
     wait_on_full(false) { }
   virtual ~Journal() { }
 
-  virtual int create() = 0;
-  virtual int open(uint64_t fs_op_seq) = 0;
-  virtual void close() = 0;
+  virtual int check() = 0;   ///< check if journal appears valid
+  virtual int create() = 0;  ///< create a fresh journal
+  virtual int open(uint64_t fs_op_seq) = 0;  ///< open an existing journal
+  virtual void close() = 0;  ///< close an open journal
 
   virtual void flush() = 0;
   virtual void throttle() = 0;
@@ -59,9 +60,14 @@ public:
   virtual void submit_entry(uint64_t seq, bufferlist& e, int alignment,
 			    Context *oncommit,
 			    TrackedOpRef osd_op = TrackedOpRef()) = 0;
-  virtual void commit_start() = 0;
+  virtual void commit_start(uint64_t seq) = 0;
   virtual void committed_thru(uint64_t seq) = 0;
-  virtual bool read_entry(bufferlist& bl, uint64_t &seq) = 0;
+
+  /// Read next journal entry - asserts on invalid journal
+  virtual bool read_entry(
+    bufferlist &bl, ///< [out] payload on successful read
+    uint64_t &seq   ///< [in,out] sequence number on last successful read
+    ) = 0; ///< @return true on successful read, false on journal end
 
   virtual bool should_commit_now() = 0;
 

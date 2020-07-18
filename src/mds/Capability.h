@@ -21,6 +21,8 @@
 
 #include "common/config.h"
 
+#include "mdstypes.h"
+
 /*
 
   Capability protocol notes.
@@ -57,6 +59,10 @@
 
 class CInode;
 
+namespace ceph {
+  class Formatter;
+}
+
 class Capability {
 private:
   static boost::pool<> pool;
@@ -81,26 +87,10 @@ public:
     Export() {}
     Export(int w, int i, int p, snapid_t cf, ceph_seq_t s, utime_t lis) : 
       wanted(w), issued(i), pending(p), client_follows(cf), mseq(s), last_issue_stamp(lis) {}
-    void encode(bufferlist &bl) const {
-      __u8 struct_v = 1;
-      ::encode(struct_v, bl);
-      ::encode(wanted, bl);
-      ::encode(issued, bl);
-      ::encode(pending, bl);
-      ::encode(client_follows, bl);
-      ::encode(mseq, bl);
-      ::encode(last_issue_stamp, bl);
-    }
-    void decode(bufferlist::iterator &p) {
-      __u8 struct_v;
-      ::decode(struct_v, p);
-      ::decode(wanted, p);
-      ::decode(issued, p);
-      ::decode(pending, p);
-      ::decode(client_follows, p);
-      ::decode(mseq, p);
-      ::decode(last_issue_stamp, p);
-    }
+    void encode(bufferlist &bl) const;
+    void decode(bufferlist::iterator &p);
+    void dump(Formatter *f) const;
+    static void generate_test_instances(list<Export*>& ls);
   };
 
 private:
@@ -123,20 +113,10 @@ public:
     ceph_seq_t seq, last_issue;
     revoke_info() {}
     revoke_info(__u32 b, ceph_seq_t s, ceph_seq_t li) : before(b), seq(s), last_issue(li) {}
-    void encode(bufferlist& bl) const {
-      __u8 struct_v = 1;
-      ::encode(struct_v, bl);
-      ::encode(before, bl);
-      ::encode(seq, bl);
-      ::encode(last_issue, bl);
-    }
-    void decode(bufferlist::iterator& bl) {
-      __u8 struct_v;
-      ::decode(struct_v, bl);
-      ::decode(before, bl);
-      ::decode(seq, bl);
-      ::decode(last_issue, bl);
-    }
+    void encode(bufferlist& bl) const;
+    void decode(bufferlist::iterator& bl);
+    void dump(Formatter *f) const;
+    static void generate_test_instances(list<revoke_info*>& ls);
   };
 private:
   __u32 _pending, _issued;
@@ -231,12 +211,13 @@ public:
   xlist<Capability*>::item item_session_caps;
   xlist<Capability*>::item item_snaprealm_caps;
 
-  Capability(CInode *i, uint64_t id, client_t c) : 
+  Capability(CInode *i = NULL, uint64_t id = 0, client_t c = 0) : 
     inode(i), client(c),
     cap_id(id),
     _wanted(0),
     _pending(0), _issued(0),
     last_sent(0),
+    last_issue(0),
     mseq(0),
     suppress(0), stale(false),
     client_follows(0), client_xattr_version(0),
@@ -291,26 +272,30 @@ public:
   Export make_export() {
     return Export(_wanted, issued(), pending(), client_follows, mseq+1, last_issue_stamp);
   }
-  void merge(Export& other) {
+  void rejoin_import() { mseq++; }
+  void merge(Export& other, bool auth_cap) {
     // issued + pending
     int newpending = other.pending | pending();
     if (other.issued & ~newpending)
       issue(other.issued | newpending);
-    issue(newpending);
+    else
+      issue(newpending);
     last_issue_stamp = other.last_issue_stamp;
 
     client_follows = other.client_follows;
 
     // wanted
     _wanted = _wanted | other.wanted;
-    mseq = other.mseq;
+    if (auth_cap)
+      mseq = other.mseq;
   }
   void merge(int otherwanted, int otherissued) {
     // issued + pending
     int newpending = pending();
     if (otherissued & ~newpending)
       issue(otherissued | newpending);
-    issue(newpending);
+    else
+      issue(newpending);
 
     // wanted
     _wanted = _wanted | otherwanted;
@@ -323,28 +308,10 @@ public:
   }
 
   // serializers
-  void encode(bufferlist &bl) const {
-    __u8 struct_v = 1;
-    ::encode(struct_v, bl);
-    ::encode(last_sent, bl);
-    ::encode(last_issue_stamp, bl);
-
-    ::encode(_wanted, bl);
-    ::encode(_pending, bl);
-    ::encode(_revokes, bl);
-  }
-  void decode(bufferlist::iterator &bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
-    ::decode(last_sent, bl);
-    ::decode(last_issue_stamp, bl);
-
-    ::decode(_wanted, bl);
-    ::decode(_pending, bl);
-    ::decode(_revokes, bl);
-
-    _calc_issued();
-  }
+  void encode(bufferlist &bl) const;
+  void decode(bufferlist::iterator &bl);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<Capability*>& ls);
   
 };
 

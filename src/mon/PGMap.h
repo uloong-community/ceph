@@ -26,6 +26,8 @@
 #include "common/config.h"
 #include <sstream>
 
+#include "MonitorDBStore.h"
+
 namespace ceph { class Formatter; }
 
 class PGMap {
@@ -35,9 +37,9 @@ public:
   epoch_t last_osdmap_epoch;   // last osdmap epoch i applied to the pgmap
   epoch_t last_pg_scan;  // osdmap epoch
   hash_map<pg_t,pg_stat_t> pg_stat;
-  hash_map<int,osd_stat_t> osd_stat;
-  set<int> full_osds;
-  set<int> nearfull_osds;
+  hash_map<int32_t,osd_stat_t> osd_stat;
+  set<int32_t> full_osds;
+  set<int32_t> nearfull_osds;
   float full_ratio;
   float nearfull_ratio;
 
@@ -45,15 +47,16 @@ public:
   public:
     version_t version;
     map<pg_t,pg_stat_t> pg_stat_updates;
-    map<int,osd_stat_t> osd_stat_updates;
-    set<int> osd_stat_rm;
+    map<int32_t,osd_stat_t> osd_stat_updates;
+    set<int32_t> osd_stat_rm;
     epoch_t osdmap_epoch;
     epoch_t pg_scan;  // osdmap epoch
     set<pg_t> pg_remove;
     float full_ratio;
     float nearfull_ratio;
+    utime_t stamp;
 
-    void encode(bufferlist &bl) const;
+    void encode(bufferlist &bl, uint64_t features=-1) const;
     void decode(bufferlist::iterator &bl);
     void dump(Formatter *f) const;
     static void generate_test_instances(list<Incremental*>& o);
@@ -70,7 +73,18 @@ public:
   pool_stat_t pg_sum;
   osd_stat_t osd_sum;
 
+  utime_t stamp;
+
+  // recent deltas, and summation
+  list< pair<pool_stat_t, utime_t> > pg_sum_deltas;
+  pool_stat_t pg_sum_delta;
+  utime_t stamp_delta;
+
+  void update_delta(CephContext *cct, utime_t inc_stamp, pool_stat_t& pg_sum_old);
+  void clear_delta();
+
   set<pg_t> creating_pgs;   // lru: front = new additions, back = recently pinged
+  map<int,set<pg_t> > creating_pgs_by_osd;
 
   enum StuckPG {
     STUCK_INACTIVE,
@@ -87,20 +101,61 @@ public:
       num_osd(0)
   {}
 
-  void apply_incremental(const Incremental& inc);
+  void set_full_ratios(float full, float nearfull) {
+    if (full_ratio == full && nearfull_ratio == nearfull)
+      return;
+    full_ratio = full;
+    nearfull_ratio = nearfull;
+    redo_full_sets();
+  }
+
+  version_t get_version() const {
+    return version;
+  }
+  void set_version(version_t v) {
+    version = v;
+  }
+  epoch_t get_last_osdmap_epoch() const {
+    return last_osdmap_epoch;
+  }
+  void set_last_osdmap_epoch(epoch_t e) {
+    last_osdmap_epoch = e;
+  }
+  epoch_t get_last_pg_scan() const {
+    return last_pg_scan;
+  }
+  void set_last_pg_scan(epoch_t e) {
+    last_pg_scan = e;
+  }
+  utime_t get_stamp() const {
+    return stamp;
+  }
+  void set_stamp(utime_t s) {
+    stamp = s;
+  }
+
+  void update_pg(pg_t pgid, bufferlist& bl);
+  void remove_pg(pg_t pgid);
+  void update_osd(int osd, bufferlist& bl);
+  void remove_osd(int osd);
+
+  void apply_incremental(CephContext *cct, const Incremental& inc);
   void redo_full_sets();
+  void register_nearfull_status(int osd, const osd_stat_t& s);
   void calc_stats();
   void stat_pg_add(const pg_t &pgid, const pg_stat_t &s);
   void stat_pg_sub(const pg_t &pgid, const pg_stat_t &s);
   void stat_osd_add(const osd_stat_t &s);
   void stat_osd_sub(const osd_stat_t &s);
   
-  void encode(bufferlist &bl) const;
+  void encode(bufferlist &bl, uint64_t features=-1) const;
   void decode(bufferlist::iterator &bl);
+
+  void dirty_all(Incremental& inc);
 
   void dump(Formatter *f) const; 
   void dump_basic(Formatter *f) const;
-  void dump_pg_stats(Formatter *f) const;
+  void dump_pg_stats(Formatter *f, bool brief) const;
   void dump_pool_stats(Formatter *f) const;
   void dump_osd_stats(Formatter *f) const;
 
@@ -113,19 +168,18 @@ public:
 
   void dump(ostream& ss) const;
 
-  void state_summary(ostream& ss) const;
-  void recovery_summary(ostream& out) const;
-  void print_summary(ostream& out) const;
+  void recovery_summary(Formatter *f, ostream *out) const;
+  void print_summary(Formatter *f, ostream *out) const;
 
   epoch_t calc_min_last_epoch_clean() const;
 
   static void generate_test_instances(list<PGMap*>& o);
 };
-WRITE_CLASS_ENCODER(PGMap::Incremental)
-WRITE_CLASS_ENCODER(PGMap)
+WRITE_CLASS_ENCODER_FEATURES(PGMap::Incremental)
+WRITE_CLASS_ENCODER_FEATURES(PGMap)
 
 inline ostream& operator<<(ostream& out, const PGMap& m) {
-  m.print_summary(out);
+  m.print_summary(NULL, &out);
   return out;
 }
 

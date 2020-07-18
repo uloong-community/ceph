@@ -90,7 +90,8 @@ clear()
  * loading the whole configuration into memory shouldn't be a problem.
  */
 int ConfFile::
-parse_file(const std::string &fname, std::deque<std::string> *errors)
+parse_file(const std::string &fname, std::deque<std::string> *errors,
+	   std::ostream *warnings)
 {
   clear();
 
@@ -100,9 +101,6 @@ parse_file(const std::string &fname, std::deque<std::string> *errors)
   FILE *fp = fopen(fname.c_str(), "r");
   if (!fp) {
     ret = -errno;
-    ostringstream oss;
-    oss << "read_conf: failed to open '" << fname << "': " << cpp_strerror(ret);
-    errors->push_back(oss.str());
     return ret;
   }
 
@@ -126,6 +124,10 @@ parse_file(const std::string &fname, std::deque<std::string> *errors)
 
   sz = (size_t)st_buf.st_size;
   buf = (char*)malloc(sz);
+  if (!buf) {
+    ret = -ENOMEM;
+    goto done;
+  }
 
   if (fread(buf, 1, sz, fp) != sz) {
     if (ferror(fp)) {
@@ -146,7 +148,7 @@ parse_file(const std::string &fname, std::deque<std::string> *errors)
     }
   }
 
-  load_from_buffer(buf, sz, errors);
+  load_from_buffer(buf, sz, errors, warnings);
   ret = 0;
 
 done:
@@ -156,11 +158,12 @@ done:
 }
 
 int ConfFile::
-parse_bufferlist(ceph::bufferlist *bl, std::deque<std::string> *errors)
+parse_bufferlist(ceph::bufferlist *bl, std::deque<std::string> *errors,
+		 std::ostream *warnings)
 {
   clear();
 
-  load_from_buffer(bl->c_str(), bl->length(), errors);
+  load_from_buffer(bl->c_str(), bl->length(), errors, warnings);
   return 0;
 }
 
@@ -276,7 +279,8 @@ std::ostream &operator<<(std::ostream &oss, const ConfFile &cf)
 }
 
 void ConfFile::
-load_from_buffer(const char *buf, size_t sz, std::deque<std::string> *errors)
+load_from_buffer(const char *buf, size_t sz, std::deque<std::string> *errors,
+		 std::ostream *warnings)
 {
   errors->clear();
 
@@ -356,7 +360,18 @@ load_from_buffer(const char *buf, size_t sz, std::deque<std::string> *errors)
       pair < section_iter_t, bool > nr(sections.insert(nt));
       cur_section = nr.first;
     }
-    else if (!cline->key.empty()) {
+    else {
+      if (cur_section->second.lines.count(*cline)) {
+	// replace an existing key/line in this section, so that
+	//  [mysection]
+	//    foo = 1
+	//    foo = 2
+	// will result in foo = 2.
+	cur_section->second.lines.erase(*cline);
+	if (cline->key.length() && warnings)
+	  *warnings << "warning: line " << line_no << ": '" << cline->key << "' in section '"
+		    << cur_section->first << "' redefined " << std::endl;
+      }
       // add line to current section
       //std::cerr << "cur_section = " << cur_section->first << ", " << *cline << std::endl;
       cur_section->second.lines.insert(*cline);
@@ -456,8 +471,13 @@ process_line(int line_no, const char *line, std::deque<std::string> *errors)
       case ACCEPT_KEY:
 	if ((((c == '#') || (c == ';')) && (!escaping)) || (c == '\0')) {
 	  ostringstream oss;
-	  oss << "unexpected character while parsing putative key value, "
-	      << "at char " << (l - line) << ", line " << line_no;
+	  if (c == '\0') {
+	    oss << "end of key=val line " << line_no
+	        << " reached, no \"=val\" found...missing =?";
+	  } else {
+	    oss << "unexpected character while parsing putative key value, "
+		<< "at char " << (l - line) << ", line " << line_no;
+	  }
 	  errors->push_back(oss.str());
 	  return NULL;
 	}

@@ -24,6 +24,7 @@
 #include "buffer.h"
 
 #include "ceph_frag.h"
+#include "include/assert.h"
 
 /*
  * 
@@ -509,7 +510,7 @@ inline bool operator!=(const fragtree_t& l, const fragtree_t& r) {
   return l._splits != r._splits;
 }
 
-inline std::ostream& operator<<(std::ostream& out, fragtree_t& ft)
+inline std::ostream& operator<<(std::ostream& out, const fragtree_t& ft)
 {
   out << "fragtree_t(";
   

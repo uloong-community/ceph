@@ -4,18 +4,23 @@
   where the options are:
     -l, --list                    will list all keys and capabilities present in
                                   the keyring
-    -p, --print                   will print an encoded key for the specified
+    -p, --print-key               will print an encoded key for the specified
                                   entityname. This is suitable for the
                                   'mount -o secret=..' argument
     -C, --create-keyring          will create a new keyring, overwriting any
                                   existing keyringfile
-    --gen-key                     will generate a new secret key for the
+    -g, --gen-key                 will generate a new secret key for the
                                   specified entityname
-    --add-key                     will add an encoded key to the keyring
+    --gen-print-key               will generate a new secret key without set it
+                                  to the keyringfile, prints the secret to stdout
+    --import-keyring              will import the content of a given keyring
+                                  into the keyringfile
+    -u, --set-uid                 sets the auid (authenticated user id) for the
+                                  specified entityname
+    -a, --add-key                 will add an encoded key to the keyring
     --cap subsystem capability    will set the capability for given subsystem
     --caps capsfile               will set all of capabilities associated with a
                                   given key, for all subsystems
-    -b, --bin                     will create a binary formatted keyring
   [1]
 
 # demonstrate that manpage examples fail without config
@@ -28,19 +33,19 @@
 
 To create a new keyring containing a key for client.foo:
 
-  $ ceph-authtool --create-keyring --id foo --gen-key keyring.bin
-  creating keyring.bin
+  $ ceph-authtool --create-keyring --id foo --gen-key keyring
+  creating keyring
 
-  $ ceph-authtool --create-keyring --name client.foo --gen-key keyring.bin
-  creating keyring.bin
+  $ ceph-authtool --create-keyring --name client.foo --gen-key keyring
+  creating keyring
 
 To associate some capabilities with the key (namely, the ability to mount a Ceph filesystem):
 
-  $ ceph-authtool -n client.foo --cap mds 'allow' --cap osd 'allow rw pool=data' --cap mon 'allow r' keyring.bin
+  $ ceph-authtool -n client.foo --cap mds 'allow' --cap osd 'allow rw pool=data' --cap mon 'allow r' keyring
 
 To display the contents of the keyring:
 
-  $ ceph-authtool -l keyring.bin
+  $ ceph-authtool -l keyring
   [client.foo]
   \\tkey = [a-zA-Z0-9+/]+=* \(esc\) (re)
   \tcaps mds = "allow" (esc)

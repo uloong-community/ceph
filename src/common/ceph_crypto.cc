@@ -12,26 +12,22 @@
  *
  */
 
+#include "common/config.h"
+#include "common/ceph_context.h"
 #include "ceph_crypto.h"
 #include "auth/Crypto.h"
 
 #include <pthread.h>
+#include <stdlib.h>
 
-static bool crypto_init = false;
-
-void ceph::crypto::assert_init() {
-  assert(crypto_init == true);
-}
 
 #ifdef USE_CRYPTOPP
-void ceph::crypto::init() {
-  crypto_init = true;
-  crypto_init_handlers();
+void ceph::crypto::init(CephContext *cct)
+{
 }
 
-void ceph::crypto::shutdown() {
-  crypto_init = false;
-  crypto_shutdown_handlers();
+void ceph::crypto::shutdown()
+{
 }
 
 // nothing
@@ -41,24 +37,22 @@ ceph::crypto::HMACSHA1::~HMACSHA1()
 
 #elif USE_NSS
 
-void ceph::crypto::init() {
-  if (crypto_init)
-    return;
-  crypto_init = true;
+void ceph::crypto::init(CephContext *cct)
+{
   SECStatus s;
-  s = NSS_NoDB_Init(NULL);
+  if (cct->_conf->nss_db_path.empty()) {
+    s = NSS_NoDB_Init(NULL);
+  } else {
+    s = NSS_Init(cct->_conf->nss_db_path.c_str());
+  }
   assert(s == SECSuccess);
-  crypto_init_handlers();
 }
 
-void ceph::crypto::shutdown() {
-  if (!crypto_init)
-    return;
-  crypto_init = false;
+void ceph::crypto::shutdown()
+{
   SECStatus s;
   s = NSS_Shutdown();
   assert(s == SECSuccess);
-  crypto_shutdown_handlers();
 }
 
 ceph::crypto::HMACSHA1::~HMACSHA1()

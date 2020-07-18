@@ -12,8 +12,6 @@
  * 
  */
 
-using namespace std;
-
 #include "common/config.h"
 #include "common/strtol.h"
 
@@ -33,18 +31,24 @@ void usage()
        << "where the options are:\n"
        << "  -l, --list                    will list all keys and capabilities present in\n"
        << "                                the keyring\n"
-       << "  -p, --print                   will print an encoded key for the specified\n"
+       << "  -p, --print-key               will print an encoded key for the specified\n"
        << "                                entityname. This is suitable for the\n"
        << "                                'mount -o secret=..' argument\n"
        << "  -C, --create-keyring          will create a new keyring, overwriting any\n"
        << "                                existing keyringfile\n"
-       << "  --gen-key                     will generate a new secret key for the\n"
+       << "  -g, --gen-key                 will generate a new secret key for the\n"
        << "                                specified entityname\n"
-       << "  --add-key                     will add an encoded key to the keyring\n"
+       << "  --gen-print-key               will generate a new secret key without set it\n"
+       << "                                to the keyringfile, prints the secret to stdout\n"
+       << "  --import-keyring              will import the content of a given keyring\n"
+       << "                                into the keyringfile\n"
+       << "  -u, --set-uid                 sets the auid (authenticated user id) for the\n"
+       << "                                specified entityname\n"
+       << "  -a, --add-key                 will add an encoded key to the keyring\n"
        << "  --cap subsystem capability    will set the capability for given subsystem\n"
        << "  --caps capsfile               will set all of capabilities associated with a\n"
-       << "                                given key, for all subsystems\n"
-       << "  -b, --bin                     will create a binary formatted keyring" << std::endl;
+       << "                                given key, for all subsystems"
+       << std::endl;
   exit(1);
 }
 
@@ -65,7 +69,6 @@ int main(int argc, const char **argv)
   bool set_auid = false;
   uint64_t auid = CEPH_AUTH_UID_DEFAULT;
   map<string,bufferlist> caps;
-  bool bin_keyring = false;
   std::string fn;
 
   global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
@@ -108,8 +111,6 @@ int main(int argc, const char **argv)
 	exit(1);
       }
       set_auid = true;
-    } else if (ceph_argparse_flag(args, i, "-b", "--bin", (char*)NULL)) {
-      bin_keyring = true;
     } else if (fn.empty()) {
       fn = *i++;
     } else {
@@ -126,7 +127,7 @@ int main(int argc, const char **argv)
 	!add_key.empty() ||
 	list ||
 	!caps_fn.empty() ||
-	caps.size() ||
+	!caps.empty() ||
 	set_auid ||
 	print_key ||
 	create_keyring ||
@@ -220,7 +221,7 @@ int main(int argc, const char **argv)
   if (!caps_fn.empty()) {
     ConfFile cf;
     std::deque<std::string> parse_errors;
-    if (cf.parse_file(caps_fn, &parse_errors) != 0) {
+    if (cf.parse_file(caps_fn, &parse_errors, &cerr) != 0) {
       cerr << "could not parse caps file " << caps_fn << std::endl;
       exit(1);
     }
@@ -239,7 +240,7 @@ int main(int argc, const char **argv)
     keyring.set_caps(ename, caps);
     modified = true;
   }
-  if (caps.size()) {
+  if (!caps.empty()) {
     keyring.set_caps(ename, caps);
     modified = true;
   }
@@ -264,11 +265,7 @@ int main(int argc, const char **argv)
   // write result?
   if (modified) {
     bufferlist bl;
-    if (bin_keyring) {
-      ::encode(keyring, bl);
-    } else {
-      keyring.encode_plaintext(bl);
-    }
+    keyring.encode_plaintext(bl);
     r = bl.write_file(fn.c_str(), 0600);
     if (r < 0) {
       cerr << "could not write " << fn << std::endl;

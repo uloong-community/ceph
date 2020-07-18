@@ -30,15 +30,15 @@ class ESession : public LogEvent {
   version_t inotablev;
 
  public:
-  ESession() : LogEvent(EVENT_SESSION) { }
-  ESession(entity_inst_t inst, bool o, version_t v) :
+  ESession() : LogEvent(EVENT_SESSION), open(false) { }
+  ESession(const entity_inst_t& inst, bool o, version_t v) :
     LogEvent(EVENT_SESSION),
     client_inst(inst),
     open(o),
     cmapv(v),
     inotablev(0) {
   }
-  ESession(entity_inst_t inst, bool o, version_t v,
+  ESession(const entity_inst_t& inst, bool o, version_t v,
 	   const interval_set<inodeno_t>& i, version_t iv) :
     LogEvent(EVENT_SESSION),
     client_inst(inst),
@@ -46,30 +46,12 @@ class ESession : public LogEvent {
     cmapv(v),
     inos(i), inotablev(iv) { }
 
-  void encode(bufferlist &bl) const {
-    __u8 struct_v = 2;
-    ::encode(struct_v, bl);
-    ::encode(stamp, bl);
-    ::encode(client_inst, bl);
-    ::encode(open, bl);
-    ::encode(cmapv, bl);
-    ::encode(inos, bl);
-    ::encode(inotablev, bl);
-  }
-  void decode(bufferlist::iterator &bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
-    if (struct_v >= 2)
-      ::decode(stamp, bl);
-    ::decode(client_inst, bl);
-    ::decode(open, bl);
-    ::decode(cmapv, bl);
-    ::decode(inos, bl);
-    ::decode(inotablev, bl);
-  }
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::iterator& bl);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<ESession*>& ls);
 
-
-  void print(ostream& out) {
+  void print(ostream& out) const {
     if (open)
       out << "ESession " << client_inst << " open cmapv " << cmapv;
     else

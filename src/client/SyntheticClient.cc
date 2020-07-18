@@ -29,12 +29,11 @@ using namespace std;
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-#include <sys/types.h>
 #include <utime.h>
 #include <math.h>
 #include <sys/statvfs.h>
 
-#include "common/config.h"
+#include "include/assert.h"
 
 #define dout_subsys ceph_subsys_client
 #undef dout_prefix
@@ -293,7 +292,7 @@ SyntheticClient::SyntheticClient(Client *client, int w)
 
 void *synthetic_client_thread_entry(void *ptr)
 {
-  SyntheticClient *sc = (SyntheticClient*)ptr;
+  SyntheticClient *sc = static_cast<SyntheticClient*>(ptr);
   //int r = 
   sc->run();
   return 0;//(void*)r;
@@ -317,9 +316,15 @@ string SyntheticClient::get_sarg(int seq)
 int SyntheticClient::run()
 { 
   dout(15) << "initing" << dendl;
-  client->init();
+  int err = client->init();
+  if (err < 0) {
+    char buf[80];
+    dout(0) << "failed to initialize: " << strerror_r(-err, buf, sizeof(buf)) << dendl;
+    return -1;
+  }
+
   dout(15) << "mounting" << dendl;
-  int err = client->mount("");
+  err = client->mount("");
   if (err < 0) {
     char buf[80];
     dout(0) << "failed to mount: " << strerror_r(-err, buf, sizeof(buf)) << dendl;
@@ -335,7 +340,7 @@ int SyntheticClient::run()
 
   for (list<int>::iterator it = modes.begin();
        it != modes.end();
-       it++) {
+       ++it) {
     int mode = *it;
     dout(3) << "mode " << mode << dendl;
 
@@ -696,6 +701,7 @@ int SyntheticClient::run()
 	}
 	did_run_me();
       }
+      break;
 
     case SYNCLIENT_MODE_WRSHARED:
       {
@@ -822,7 +828,7 @@ int SyntheticClient::run()
         int count = iargs.front();  iargs.pop_front();
         if (run_me()) {
           for (int i=0; i<count; i++) {
-            int fd = client->open("test", rand()%2 ? (O_WRONLY|O_CREAT):O_RDONLY);
+            int fd = client->open("test", (rand()%2) ? (O_WRONLY|O_CREAT) : O_RDONLY);
             if (fd > 0) client->close(fd);
           }
         }
@@ -1026,7 +1032,7 @@ int SyntheticClient::play_trace(Trace& t, string& prefix, bool metadata_only)
       ll_inos[1] = attr.st_ino;
       dout(5) << "'root' ino is " << inodeno_t(attr.st_ino) << dendl;
     } else {
-      dout(0) << "warning: play_trace coudln't lookup up my per-client directory" << dendl;
+      dout(0) << "warning: play_trace couldn't lookup up my per-client directory" << dendl;
     }
   }
 
@@ -1476,27 +1482,27 @@ int SyntheticClient::play_trace(Trace& t, string& prefix, bool metadata_only)
   // close open files
   for (hash_map<int64_t, int64_t>::iterator fi = open_files.begin();
        fi != open_files.end();
-       fi++) {
+       ++fi) {
     dout(1) << "leftover close " << fi->second << dendl;
     if (fi->second > 0) client->close(fi->second);
   }
   for (hash_map<int64_t, dir_result_t*>::iterator fi = open_dirs.begin();
        fi != open_dirs.end();
-       fi++) {
+       ++fi) {
     dout(1) << "leftover closedir " << fi->second << dendl;
     if (fi->second != 0) client->closedir(fi->second);
   }
   for (hash_map<int64_t,Fh*>::iterator fi = ll_files.begin();
        fi != ll_files.end();
-       fi++) {
+       ++fi) {
     dout(1) << "leftover ll_release " << fi->second << dendl;
-    if (fi->second > 0) client->ll_release(fi->second);
+    if (fi->second) client->ll_release(fi->second);
   }
   for (hash_map<int64_t,void*>::iterator fi = ll_dirs.begin();
        fi != ll_dirs.end();
-       fi++) {
+       ++fi) {
     dout(1) << "leftover ll_releasedir " << fi->second << dendl;
-    if (fi->second > 0) client->ll_releasedir(fi->second);
+    if (fi->second) client->ll_releasedir(fi->second);
   }
   
   return 0;
@@ -1516,7 +1522,7 @@ int SyntheticClient::clean_dir(string& basedir)
 
   for (list<string>::iterator it = contents.begin();
        it != contents.end();
-       it++) {
+       ++it) {
     if (*it == ".") continue;
     if (*it == "..") continue;
     string file = basedir + "/" + *it;
@@ -1575,7 +1581,7 @@ int SyntheticClient::full_walk(string& basedir)
     
     for (list<string>::iterator it = contents.begin();
 	 it != contents.end();
-	 it++) {
+	 ++it) {
       if (*it == "." ||
 	  *it == "..") 
 	continue;
@@ -1633,7 +1639,7 @@ int SyntheticClient::full_walk(string& basedir)
     }
   }
 
-  for (hash_map<inodeno_t,int>::iterator p = nlink.begin(); p != nlink.end(); p++) {
+  for (hash_map<inodeno_t,int>::iterator p = nlink.begin(); p != nlink.end(); ++p) {
     if (nlink_seen[p->first] != p->second)
       dout(0) << p->first << " nlink " << p->second << " != " << nlink_seen[p->first] << "seen" << dendl;
   }
@@ -1677,11 +1683,10 @@ int SyntheticClient::dump_placement(string& fn) {
     int osd = client->osdmap->get_pg_primary(client->osdmap->object_locator_to_pg(i->oid, i->oloc));
 
     // run through all the buffer extents
-    for (map<uint64_t, uint64_t>::iterator j = i ->buffer_extents.begin();
+    for (vector<pair<uint64_t, uint64_t> >::iterator j = i->buffer_extents.begin();
 	 j != i->buffer_extents.end(); ++j) {
-      
-      dout(0) << "OSD " << osd << ", offset " << (*j).first <<
-	", length " << (*j).second << dendl;    
+      dout(0) << "OSD " << osd << ", offset " << (*j).first
+	      << ", length " << (*j).second << dendl;    
     }
   }
   return 0;
@@ -1973,7 +1978,10 @@ int SyntheticClient::write_file(string& fn, int size, loff_t wrsize)   // size i
 
   int fd = client->open(fn.c_str(), O_RDWR|O_CREAT);
   dout(5) << "writing to " << fn << " fd " << fd << dendl;
-  if (fd < 0) return fd;
+  if (fd < 0) {
+    delete[] buf;
+    return fd;
+  }
   
   utime_t from = ceph_clock_now(g_ceph_context);
   utime_t start = from;
@@ -2033,7 +2041,10 @@ int SyntheticClient::write_fd(int fd, int size, int wrsize)   // size is in MB, 
   uint64_t chunks = (uint64_t)size * (uint64_t)(1024*1024) / (uint64_t)wrsize;
 
   //dout(5) << "SyntheticClient::write_fd: writing to fd " << fd << dendl;
-  if (fd < 0) return fd;
+  if (fd < 0) {
+    delete[] buf;
+    return fd;
+  }
 
   for (unsigned i=0; i<chunks; i++) {
     if (time_to_stop()) {
@@ -2083,7 +2094,10 @@ int SyntheticClient::read_file(const std::string& fn, int size,
 
   int fd = client->open(fn.c_str(), O_RDONLY);
   dout(5) << "reading from " << fn << " fd " << fd << dendl;
-  if (fd < 0) return fd;
+  if (fd < 0) {
+    delete[] buf;
+    return fd;
+  }
 
   utime_t from = ceph_clock_now(g_ceph_context);
   utime_t start = from;
@@ -2350,9 +2364,9 @@ int SyntheticClient::object_rw(int nobj, int osize, int wrpc,
     lat -= start;
     if (client->logger) {
       if (write) 
-	client->logger->fset(l_c_owrlat, lat);
+	client->logger->tset(l_c_owrlat, lat);
       else 
-	client->logger->fset(l_c_ordlat, lat);
+	client->logger->tset(l_c_ordlat, lat);
     }
   }
 
@@ -2399,6 +2413,11 @@ int SyntheticClient::read_random(string& fn, int size, int rdsize)   // size is 
 
     //dout(0) << "RANDOM NUMBER RETURN |" << x << "|" << dendl;
 
+    // cleanup before call 'new'
+    if (buf != NULL) {
+	delete[] buf;
+	buf = NULL;
+    }
     if ( x < 0.5) 
     {
         //dout(0) << "DECIDED TO READ " << x << dendl;
@@ -2567,6 +2586,11 @@ int SyntheticClient::read_random_ex(string& fn, int size, int rdsize)   // size 
     
     //dout(0) << "RANDOM NUMBER RETURN |" << x << "|" << dendl;
     
+    // cleanup before call 'new'
+    if (buf != NULL) {
+	delete[] buf;
+	buf = NULL;
+    }
     if ( x < 0.5) 
       {
         //dout(0) << "DECIDED TO READ " << x << dendl;
@@ -2690,7 +2714,7 @@ int SyntheticClient::random_walk(int num_req)
     }
 
     // descend?
-    if (.9*roll_die(::pow((double).9,(double)cwd.depth())) && subdirs.size()) {
+    if (.9*roll_die(::pow((double).9,(double)cwd.depth())) && !subdirs.empty()) {
       string s = get_random_subdir();
       cwd.push_dentry( s );
       dout(DBL) << "cd " << s << " -> " << cwd << dendl;
@@ -2820,7 +2844,7 @@ int SyntheticClient::random_walk(int num_req)
       
       for (list<string>::iterator it = c.begin();
            it != c.end();
-           it++) {
+           ++it) {
         //dout(DBL) << " got " << *it << dendl;
 	assert(0);
 	/*contents[*it] = it->second;
@@ -3366,6 +3390,7 @@ int SyntheticClient::lookup_ino(inodeno_t ino)
 int SyntheticClient::chunk_file(string &filename)
 {
   int fd = client->open(filename.c_str(), O_RDONLY);
+  int ret;
 
   struct stat st;
   client->fstat(fd, &st);
@@ -3377,7 +3402,9 @@ int SyntheticClient::chunk_file(string &filename)
   inode_t inode;
   memset(&inode, 0, sizeof(inode));
   inode.ino = st.st_ino;
-  client->describe_layout(fd, &inode.layout);
+  ret = client->fdescribe_layout(fd, &inode.layout);
+  if (ret < 0)
+    return ret;
 
   uint64_t pos = 0;
   bufferlist from_before;

@@ -17,7 +17,7 @@
 #include <memory>
 #include <sstream>
 
-#include "auth/AuthSupported.h"
+#include "auth/AuthMethodList.h"
 #include "auth/Crypto.h"
 #include "auth/KeyRing.h"
 #include "common/ConfUtils.h"
@@ -25,6 +25,7 @@
 #include "common/debug.h"
 #include "common/errno.h"
 #include "include/str_list.h"
+#include "common/Formatter.h"
 
 #define dout_subsys ceph_subsys_auth
 
@@ -34,38 +35,26 @@
 using std::auto_ptr;
 using namespace std;
 
-int KeyRing::from_ceph_context(CephContext *cct, KeyRing **pkeyring)
+int KeyRing::from_ceph_context(CephContext *cct)
 {
   const md_config_t *conf = cct->_conf;
-  bool found_key = false;
-  auto_ptr < KeyRing > keyring(new KeyRing());
 
-  AuthSupported supported(cct);
-
-  if (!supported.is_supported_auth(CEPH_AUTH_CEPHX)) {
-    ldout(cct, 2) << "CephX auth is not supported." << dendl;
-    *pkeyring = keyring.release();
-    return 0;
-  }
-
-  int ret = 0;
+  int ret = -ENOENT;
   string filename;
+
   if (ceph_resolve_file_search(conf->keyring, filename)) {
-    ret = keyring->load(cct, filename);
-    if (ret) {
+    ret = load(cct, filename);
+    if (ret < 0)
       lderr(cct) << "failed to load " << filename
 		 << ": " << cpp_strerror(ret) << dendl;
-    } else {
-      found_key = true;
-    }
   }
 
   if (!conf->key.empty()) {
     EntityAuth ea;
     try {
       ea.key.decode_base64(conf->key);
-      keyring->add(conf->name, ea);
-      found_key = true;
+      add(conf->name, ea);
+      return 0;
     }
     catch (buffer::error& e) {
       lderr(cct) << "failed to decode key '" << conf->key << "'" << dendl;
@@ -74,43 +63,27 @@ int KeyRing::from_ceph_context(CephContext *cct, KeyRing **pkeyring)
   }
 
   if (!conf->keyfile.empty()) {
-    FILE *fp = fopen(conf->keyfile.c_str(), "r");
-    if (fp) {
-      char buf[100];
-      int res = fread(buf, 1, sizeof(buf) - 1, fp);
-      if (res < 0) {
-	res = ferror(fp);
-	lderr(cct) << "failed to read '" << conf->keyfile << "'" << dendl;
-      }
-      else {
-	string k = buf;
-	EntityAuth ea;
-	try {
-	  ea.key.decode_base64(k);
-	  keyring->add(conf->name, ea);
-	  found_key = true;
-	}
-	catch (buffer::error& e) {
-	  lderr(cct) << "failed to decode key '" << k << "'" << dendl;
-	  return -EINVAL;
-	}
-      }
-      fclose(fp);
-    } else {
-      ret = errno;
-      lderr(cct) << "failed to open " << conf->keyfile
-		 << ": " << cpp_strerror(ret) << dendl;
+    bufferlist bl;
+    string err;
+    int r = bl.read_file(conf->keyfile.c_str(), &err);
+    if (r < 0) {
+      lderr(cct) << err << dendl;
+      return r;
     }
+    string k(bl.c_str(), bl.length());
+    EntityAuth ea;
+    try {
+      ea.key.decode_base64(k);
+      add(conf->name, ea);
+    }
+    catch (buffer::error& e) {
+      lderr(cct) << "failed to decode key '" << k << "'" << dendl;
+      return -EINVAL;
+    }
+    return 0;
   }
 
-  if (!found_key) {
-    if (conf->keyring.length())
-      lderr(cct) << "failed to open keyring from " << conf->keyring << dendl;
-    return -ENOENT;
-  }
-
-  *pkeyring = keyring.release();
-  return 0;
+  return ret;
 }
 
 KeyRing *KeyRing::create_empty()
@@ -158,6 +131,35 @@ void KeyRing::encode_plaintext(bufferlist& bl)
   bl.append(str);
 }
 
+void KeyRing::encode_formatted(string label, Formatter *f, bufferlist& bl)
+{
+  std::ostringstream(os);
+  f->open_array_section(label.c_str());
+  for (map<EntityName, EntityAuth>::iterator p = keys.begin();
+       p != keys.end();
+       ++p) {
+
+    f->open_object_section("auth_entities");
+    f->dump_string("entity", p->first.to_str().c_str());
+    std::ostringstream keyss;
+    keyss << p->second.key;
+    f->dump_string("key", keyss.str());
+    f->open_object_section("caps");
+    for (map<string, bufferlist>::iterator q = p->second.caps.begin();
+ 	 q != p->second.caps.end();
+	 ++q) {
+      bufferlist::iterator dataiter = q->second.begin();
+      string caps;
+      ::decode(caps, dataiter);
+      f->dump_string(q->first.c_str(), caps);
+    }
+    f->close_section();	/* caps */
+    f->close_section();	/* auth_entities */
+  }
+  f->close_section();	/* auth_dump */
+  f->flush(bl);
+}
+
 void KeyRing::decode_plaintext(bufferlist::iterator& bli)
 {
   int ret;
@@ -165,7 +167,8 @@ void KeyRing::decode_plaintext(bufferlist::iterator& bli)
   bli.copy_all(bl);
   ConfFile cf;
   std::deque<std::string> parse_errors;
-  if (cf.parse_bufferlist(&bl, &parse_errors) != 0) {
+
+  if (cf.parse_bufferlist(&bl, &parse_errors, NULL) != 0) {
     throw buffer::malformed_input("cannot parse buffer");
   }
 
@@ -179,7 +182,7 @@ void KeyRing::decode_plaintext(bufferlist::iterator& bli)
     map<string, bufferlist> caps;
     if (!ename.from_str(name)) {
       ostringstream oss;
-      oss << "bad entity name n keyring: " << name;
+      oss << "bad entity name in keyring: " << name;
       throw buffer::malformed_input(oss.str().c_str());
     }
 
@@ -263,7 +266,8 @@ void KeyRing::import(CephContext *cct, KeyRing& other)
   for (map<EntityName, EntityAuth>::iterator p = other.keys.begin();
        p != other.keys.end();
        ++p) {
-    ldout(cct, 10) << " importing " << p->first << " " << p->second << dendl;
+    ldout(cct, 10) << " importing " << p->first << dendl;
+    ldout(cct, 30) << "    " << p->second << dendl;
     keys[p->first] = p->second;
   }
 }

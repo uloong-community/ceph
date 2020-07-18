@@ -26,7 +26,66 @@
 #define dout_prefix *_dout << name << " "
 
 
-void ThreadPool::worker()
+ThreadPool::ThreadPool(CephContext *cct_, string nm, int n, const char *option)
+  : cct(cct_), name(nm),
+    lockname(nm + "::lock"),
+    _lock(lockname.c_str()),  // this should be safe due to declaration order
+    _stop(false),
+    _pause(0),
+    _draining(0),
+    _num_threads(n),
+    last_work_queue(0),
+    processing(0)
+{
+  if (option) {
+    _thread_num_option = option;
+    // set up conf_keys
+    _conf_keys = new const char*[2];
+    _conf_keys[0] = _thread_num_option.c_str();
+    _conf_keys[1] = NULL;
+  } else {
+    _conf_keys = new const char*[1];
+    _conf_keys[0] = NULL;
+  }
+}
+
+void ThreadPool::TPHandle::suspend_tp_timeout()
+{
+  cct->get_heartbeat_map()->clear_timeout(hb);
+}
+
+void ThreadPool::TPHandle::reset_tp_timeout()
+{
+  cct->get_heartbeat_map()->reset_timeout(
+    hb, grace, suicide_grace);
+}
+
+ThreadPool::~ThreadPool()
+{
+  assert(_threads.empty());
+  delete[] _conf_keys;
+}
+
+void ThreadPool::handle_conf_change(const struct md_config_t *conf,
+				    const std::set <std::string> &changed)
+{
+  if (changed.count(_thread_num_option)) {
+    char *buf;
+    int r = conf->get_val(_thread_num_option.c_str(), &buf, -1);
+    assert(r >= 0);
+    int v = atoi(buf);
+    free(buf);
+    if (v > 0) {
+      _lock.Lock();
+      _num_threads = v;
+      start_threads();
+      _cond.SignalAll();
+      _lock.Unlock();
+    }
+  }
+}
+
+void ThreadPool::worker(WorkThread *wt)
 {
   _lock.Lock();
   ldout(cct,10) << "worker start" << dendl;
@@ -36,7 +95,17 @@ void ThreadPool::worker()
   heartbeat_handle_d *hb = cct->get_heartbeat_map()->add_worker(ss.str());
 
   while (!_stop) {
-    if (!_pause && work_queues.size()) {
+
+    // manage dynamic thread pool
+    join_old_threads();
+    if (_threads.size() > _num_threads) {
+      ldout(cct,1) << " worker shutting down; too many threads (" << _threads.size() << " > " << _num_threads << ")" << dendl;
+      _threads.erase(wt);
+      _old_threads.push_back(wt);
+      break;
+    }
+
+    if (!_pause && !work_queues.empty()) {
       WorkQueue_* wq;
       int tries = work_queues.size();
       bool did = false;
@@ -48,14 +117,17 @@ void ThreadPool::worker()
 	void *item = wq->_void_dequeue();
 	if (item) {
 	  processing++;
-	  ldout(cct,12) << "worker wq " << wq->name << " start processing " << item << dendl;
+	  ldout(cct,12) << "worker wq " << wq->name << " start processing " << item
+			<< " (" << processing << " active)" << dendl;
+	  TPHandle tp_handle(cct, hb, wq->timeout_interval, wq->suicide_interval);
+	  tp_handle.reset_tp_timeout();
 	  _lock.Unlock();
-	  cct->get_heartbeat_map()->reset_timeout(hb, wq->timeout_interval, wq->suicide_interval);
-	  wq->_void_process(item);
+	  wq->_void_process(item, tp_handle);
 	  _lock.Lock();
 	  wq->_void_process_finish(item);
-	  ldout(cct,15) << "worker wq " << wq->name << " done processing " << item << dendl;
 	  processing--;
+	  ldout(cct,15) << "worker wq " << wq->name << " done processing " << item
+			<< " (" << processing << " active)" << dendl;
 	  if (_pause || _draining)
 	    _wait_cond.Signal();
 	  did = true;
@@ -66,7 +138,7 @@ void ThreadPool::worker()
 	continue;
     }
 
-    ldout(cct,15) << "worker waiting" << dendl;
+    ldout(cct,20) << "worker waiting" << dendl;
     cct->get_heartbeat_map()->reset_timeout(hb, 4, 0);
     _cond.WaitInterval(cct, _lock, utime_t(2, 0));
   }
@@ -77,26 +149,64 @@ void ThreadPool::worker()
   _lock.Unlock();
 }
 
+void ThreadPool::start_threads()
+{
+  assert(_lock.is_locked());
+  while (_threads.size() < _num_threads) {
+    WorkThread *wt = new WorkThread(this);
+    ldout(cct, 10) << "start_threads creating and starting " << wt << dendl;
+    _threads.insert(wt);
+    wt->create();
+  }
+}
+
+void ThreadPool::join_old_threads()
+{
+  assert(_lock.is_locked());
+  while (!_old_threads.empty()) {
+    ldout(cct, 10) << "join_old_threads joining and deleting " << _old_threads.front() << dendl;
+    _old_threads.front()->join();
+    delete _old_threads.front();
+    _old_threads.pop_front();
+  }
+}
+
 void ThreadPool::start()
 {
   ldout(cct,10) << "start" << dendl;
-  for (set<WorkThread*>::iterator p = _threads.begin();
-       p != _threads.end();
-       p++)
-    (*p)->create();
+
+  if (_thread_num_option.length()) {
+    ldout(cct, 10) << " registering config observer on " << _thread_num_option << dendl;
+    cct->_conf->add_observer(this);
+  }
+
+  _lock.Lock();
+  start_threads();
+  _lock.Unlock();
   ldout(cct,15) << "started" << dendl;
 }
+
 void ThreadPool::stop(bool clear_after)
 {
   ldout(cct,10) << "stop" << dendl;
+
+  if (_thread_num_option.length()) {
+    ldout(cct, 10) << " unregistering config observer on " << _thread_num_option << dendl;
+    cct->_conf->remove_observer(this);
+  }
+
   _lock.Lock();
   _stop = true;
   _cond.Signal();
+  join_old_threads();
   _lock.Unlock();
   for (set<WorkThread*>::iterator p = _threads.begin();
        p != _threads.end();
-       p++)
+       ++p) {
     (*p)->join();
+    delete *p;
+  }
+  _threads.clear();
   _lock.Lock();
   for (unsigned i=0; i<work_queues.size(); i++)
     work_queues[i]->_clear();

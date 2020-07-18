@@ -16,11 +16,12 @@
 #include "Monitor.h"
 
 #include "common/Timer.h"
-#include "MonitorStore.h"
+#include "MonitorDBStore.h"
 #include "MonmapMonitor.h"
 #include "messages/MMonElection.h"
 
 #include "common/config.h"
+#include "include/assert.h"
 
 #define dout_subsys ceph_subsys_mon
 #undef dout_prefix
@@ -34,7 +35,7 @@ static ostream& _prefix(std::ostream *_dout, Monitor *mon, epoch_t epoch) {
 
 void Elector::init()
 {
-  epoch = mon->store->get_int("election_epoch");
+  epoch = mon->store->get(Monitor::MONITOR_NAME, "election_epoch");
   if (!epoch)
     epoch = 1;
   dout(1) << "init, last seen epoch " << epoch << dendl;
@@ -51,7 +52,11 @@ void Elector::bump_epoch(epoch_t e)
   dout(10) << "bump_epoch " << epoch << " to " << e << dendl;
   assert(epoch <= e);
   epoch = e;
-  mon->store->put_int(epoch, "election_epoch");
+  MonitorDBStore::Transaction t;
+  t.put(Monitor::MONITOR_NAME, "election_epoch", epoch);
+  mon->store->apply_transaction(t);
+
+  mon->join_election();
 
   // clear up some state
   electing_me = false;
@@ -66,20 +71,23 @@ void Elector::start()
     return;
   }
   dout(5) << "start -- can i be leader?" << dendl;
+
+  acked_me.clear();
+  init();
   
   // start by trying to elect me
   if (epoch % 2 == 0) 
     bump_epoch(epoch+1);  // odd == election cycle
   start_stamp = ceph_clock_now(g_ceph_context);
   electing_me = true;
-  acked_me.insert(mon->rank);
+  acked_me[mon->rank] = CEPH_FEATURES_ALL;
   leader_acked = -1;
 
   // bcast to everyone else
   for (unsigned i=0; i<mon->monmap->size(); ++i) {
     if ((int)i == mon->rank) continue;
-    mon->messenger->send_message(new MMonElection(MMonElection::OP_PROPOSE, epoch, mon->monmap),
-				 mon->monmap->get_inst(i));
+    Message *m = new MMonElection(MMonElection::OP_PROPOSE, epoch, mon->monmap);
+    mon->messenger->send_message(m, mon->monmap->get_inst(i));
   }
   
   reset_timer();
@@ -144,7 +152,14 @@ void Elector::victory()
 {
   leader_acked = -1;
   electing_me = false;
-  set<int> quorum = acked_me;
+
+  uint64_t features = CEPH_FEATURES_ALL;
+  set<int> quorum;
+  for (map<int, uint64_t>::iterator p = acked_me.begin(); p != acked_me.end();
+       ++p) {
+    quorum.insert(p->first);
+    features &= p->second;
+  }    
   
   cancel_timer();
   
@@ -158,11 +173,12 @@ void Elector::victory()
     if (*p == mon->rank) continue;
     MMonElection *m = new MMonElection(MMonElection::OP_VICTORY, epoch, mon->monmap);
     m->quorum = quorum;
+    m->quorum_features = features;
     mon->messenger->send_message(m, mon->monmap->get_inst(*p));
   }
     
   // tell monitor
-  mon->win_election(epoch, quorum);
+  mon->win_election(epoch, quorum, features);
 }
 
 
@@ -183,7 +199,6 @@ void Elector::handle_propose(MMonElection *m)
       dout(5) << " got propose from old epoch, quorum is " << mon->quorum 
 	      << ", " << m->get_source() << " must have just started" << dendl;
       // we may be active; make sure we reset things in the monitor appropriately.
-      mon->reset();
       mon->start_election();
     } else {
       dout(5) << " ignoring old propose" << dendl;
@@ -200,7 +215,6 @@ void Elector::handle_propose(MMonElection *m)
     } else {
       // wait, i should win!
       if (!electing_me) {
-	mon->reset();
 	mon->start_election();
       }
     }
@@ -236,7 +250,7 @@ void Elector::handle_ack(MMonElection *m)
   
   if (electing_me) {
     // thanks
-    acked_me.insert(from);
+    acked_me[from] = m->get_connection()->get_features();
     dout(5) << " so far i have " << acked_me << dendl;
     
     // is that _everyone_?
@@ -255,11 +269,13 @@ void Elector::handle_ack(MMonElection *m)
 
 void Elector::handle_victory(MMonElection *m)
 {
-  dout(5) << "handle_victory from " << m->get_source() << dendl;
+  dout(5) << "handle_victory from " << m->get_source() << " quorum_features " << m->quorum_features << dendl;
   int from = m->get_source().num();
 
   assert(from < mon->rank);
   assert(m->epoch % 2 == 0);  
+
+  leader_acked = -1;
 
   // i should have seen this election if i'm getting the victory.
   if (m->epoch != epoch + 1) { 
@@ -273,7 +289,7 @@ void Elector::handle_victory(MMonElection *m)
   bump_epoch(m->epoch);
   
   // they win
-  mon->lose_election(epoch, m->quorum, from);
+  mon->lose_election(epoch, m->quorum, from, m->quorum_features);
   
   // cancel my timer
   cancel_timer();	
@@ -294,16 +310,25 @@ void Elector::dispatch(Message *m)
         return;
       }
       if (m->get_source().num() >= mon->monmap->size()) {
-	dout(5) << " ignoring bogus election message with bad mon rank " << m->get_source() << dendl;
+	dout(5) << " ignoring bogus election message with bad mon rank " 
+		<< m->get_source() << dendl;
 	m->put();
 	return;
       }
 
-      MMonElection *em = (MMonElection*)m;
+      MMonElection *em = static_cast<MMonElection*>(m);
 
       // assume an old message encoding would have matched
       if (em->fsid != mon->monmap->fsid) {
-	dout(0) << " ignoring election msg fsid " << em->fsid << " != " << mon->monmap->fsid << dendl;
+	dout(0) << " ignoring election msg fsid " 
+		<< em->fsid << " != " << mon->monmap->fsid << dendl;
+	m->put();
+	return;
+      }
+
+      if (!mon->monmap->contains(m->get_source_addr())) {
+	dout(1) << "discarding election message: " << m->get_source_addr()
+		<< " not in my monmap " << *mon->monmap << dendl;
 	m->put();
 	return;
       }
@@ -316,9 +341,18 @@ void Elector::dispatch(Message *m)
 		<< ", taking it"
 		<< dendl;
 	mon->monmap->decode(em->monmap_bl);
-	mon->store->put_bl_sn(em->monmap_bl, "monmap", mon->monmap->epoch);
-	mon->monmon()->paxos->stash_latest(mon->monmap->epoch, em->monmap_bl);
-      } else if (peermap->epoch < mon->monmap->epoch) {
+        MonitorDBStore::Transaction t;
+        t.put("monmap", mon->monmap->epoch, em->monmap_bl);
+        t.put("monmap", "last_committed", mon->monmap->epoch);
+        mon->store->apply_transaction(t);
+	//mon->monmon()->paxos->stash_latest(mon->monmap->epoch, em->monmap_bl);
+	cancel_timer();
+	mon->bootstrap();
+	m->put();
+	delete peermap;
+	return;
+      }
+      if (peermap->epoch < mon->monmap->epoch) {
 	dout(0) << m->get_source_inst() << " has older monmap epoch " << peermap->epoch
 		<< " < my epoch " << mon->monmap->epoch 
 		<< dendl;

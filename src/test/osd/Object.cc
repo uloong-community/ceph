@@ -71,7 +71,7 @@ bool VarLenGenerator::read_header(bufferlist::iterator &p, ContDesc &out) {
     unsigned test;
     p.copy(sizeof(test), (char *)&test);
     if (test != 0xDEADBEEF) return false;
-  } catch (ceph::buffer::end_of_buffer e) {
+  } catch (ceph::buffer::end_of_buffer &e) {
     std::cerr << "end_of_buffer" << endl;
     return false;
   }
@@ -90,7 +90,7 @@ ObjectDesc::iterator &ObjectDesc::iterator::advance(bool init) {
   while (pos == limit) {
     limit = *stack.begin();
     stack.pop_front();
-    cur_cont--;
+    --cur_cont;
   }
 
   if (cur_cont == obj.layers.end()) {
@@ -110,7 +110,7 @@ ObjectDesc::iterator &ObjectDesc::iterator::advance(bool init) {
     if (next < limit) {
       limit = next;
     }
-    cur_cont++;
+    ++cur_cont;
     if (cur_cont == obj.layers.end()) {
       break;
     }
@@ -140,6 +140,7 @@ const ContDesc &ObjectDesc::most_recent() {
 void ObjectDesc::update(const ContDesc &next) {
   layers.push_front(next);
   return;
+  /*
   interval_set<uint64_t> fall_through;
   fall_through.insert(0, cont_gen->get_length(next));
   for (list<ContDesc>::iterator i = layers.begin();
@@ -155,6 +156,7 @@ void ObjectDesc::update(const ContDesc &next) {
     fall_through.subtract(valid);
     ++i;
   }
+  */
 }
 
 bool ObjectDesc::check(bufferlist &to_check) {

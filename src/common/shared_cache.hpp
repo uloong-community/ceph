@@ -78,14 +78,37 @@ class SharedLRU {
 
 public:
   SharedLRU(size_t max_size = 20) : lock("SharedLRU::lock"), max_size(max_size) {}
+  
+  ~SharedLRU() {
+    contents.clear();
+    lru.clear();
+    assert(weak_refs.empty());
+  }
+
+  void clear(K key) {
+    VPtr val; // release any ref we have after we drop the lock
+    {
+      Mutex::Locker l(lock);
+      if (weak_refs.count(key)) {
+	val = weak_refs[key].lock();
+      }
+      lru_remove(key);
+    }
+  }
 
   void set_size(size_t new_size) {
     list<VPtr> to_release;
     {
       Mutex::Locker l(lock);
       max_size = new_size;
-      trim_cache(to_release);
+      trim_cache(&to_release);
     }
+  }
+
+  // Returns K key s.t. key <= k for all currently cached k,v
+  K cached_key_lower_bound() {
+    Mutex::Locker l(lock);
+    return weak_refs.begin()->first;
   }
 
   VPtr lower_bound(K key) {

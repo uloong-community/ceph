@@ -32,13 +32,22 @@ typedef enum {
   CLOG_ERROR = 4,
 } clog_type;
 
+/*
+ * Given a clog log_type, return the equivalent syslog priority
+ */
+int clog_type_to_syslog_level(clog_type t);
+
+int string_to_syslog_level(string s);
+int string_to_syslog_facility(string s);
+
+
 struct LogEntryKey {
   entity_inst_t who;
   utime_t stamp;
   uint64_t seq;
 
-  LogEntryKey() {}
-  LogEntryKey(entity_inst_t w, utime_t t, uint64_t s) : who(w), stamp(t), seq(s) {}
+  LogEntryKey() : seq(0) {}
+  LogEntryKey(const entity_inst_t& w, utime_t t, uint64_t s) : who(w), stamp(t), seq(s) {}
 
   void encode(bufferlist& bl) const;
   void decode(bufferlist::iterator& bl);
@@ -60,6 +69,8 @@ struct LogEntry {
 
   LogEntryKey key() const { return LogEntryKey(who, stamp, seq); }
 
+  void log_to_syslog(string level, string facility);
+
   void encode(bufferlist& bl) const;
   void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
@@ -78,11 +89,12 @@ struct LogSummary {
     while (tail.size() > 50)
       tail.pop_front();
   }
-  bool contains(LogEntryKey k) const {
+  bool contains(const LogEntryKey& k) const {
     for (list<LogEntry>::const_iterator p = tail.begin();
 	 p != tail.end();
-	 p++)
-      if (p->key() == k) return true;
+	 ++p)
+      if (p->key() == k)
+	return true;
     return false;
   }
 

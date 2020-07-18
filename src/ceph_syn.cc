@@ -36,7 +36,6 @@ using namespace std;
 #endif // DARWIN || __FreeBSD__
 
 #include <sys/types.h>
-#include <sys/stat.h>
 #include <fcntl.h>
 
 extern int syn_filer_flags;
@@ -52,9 +51,7 @@ int main(int argc, const char **argv, char *envp[])
 
   parse_syn_options(args);   // for SyntheticClient
 
-  pick_addresses(g_ceph_context);
-
-  vec_to_argv(args, argc, argv);
+  pick_addresses(g_ceph_context, CEPH_PICK_ADDRESS_PUBLIC);
 
   // get monmap
   MonClient mc(g_ceph_context);
@@ -84,7 +81,7 @@ int main(int argc, const char **argv, char *envp[])
 
   for (list<SyntheticClient*>::iterator p = synclients.begin(); 
        p != synclients.end();
-       p++)
+       ++p)
     (*p)->start_thread();
 
   //cout << "waiting for client(s) to finish" << std::endl;
@@ -101,6 +98,7 @@ int main(int argc, const char **argv, char *envp[])
   for (int i = 0; i < g_conf->num_client; ++i) {
     // wait for messenger to finish
     delete mclients[i];
+    messengers[i]->shutdown();
     messengers[i]->wait();
     delete messengers[i];
   }

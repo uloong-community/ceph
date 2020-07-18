@@ -29,12 +29,16 @@ struct KeyServerData {
 
   /* for each entity */
   map<EntityName, EntityAuth> secrets;
+  KeyRing *extra_secrets;
 
   /* for each service type */
   version_t rotating_ver;
   map<uint32_t, RotatingSecrets> rotating_secrets;
 
-  KeyServerData() : version(0), rotating_ver(0) {}
+  KeyServerData(KeyRing *extra)
+    : version(0),
+      extra_secrets(extra),
+      rotating_ver(0) {}
 
   void encode(bufferlist& bl) const {
      __u8 struct_v = 1;
@@ -153,10 +157,6 @@ struct KeyServerData {
     }
   };
 
-  void bootstrap_keyring(KeyRing& keyring) {
-    secrets = keyring.get_keys();
-  }
-
   void apply_incremental(Incremental& inc) {
     switch (inc.op) {
     case AUTH_INC_ADD:
@@ -199,7 +199,7 @@ class KeyServer : public KeyStore {
   bool _get_service_caps(const EntityName& name, uint32_t service_id,
 	AuthCapsInfo& caps) const;
 public:
-  KeyServer(CephContext *cct_);
+  KeyServer(CephContext *cct_, KeyRing *extra_secrets);
   bool generate_secret(CryptoKey& secret);
 
   bool get_secret(const EntityName& name, CryptoKey& secret) const;
@@ -231,7 +231,12 @@ public:
     ::decode(data, bl);
   }
   bool contains(const EntityName& name) const;
-  void list_secrets(stringstream& ss) const;
+  int encode_secrets(Formatter *f, stringstream *ds) const;
+  void encode_formatted(string label, Formatter *f, bufferlist &bl);
+  void encode_plaintext(bufferlist &bl);
+  int list_secrets(stringstream& ds) const {
+    return encode_secrets(NULL, &ds);
+  }
   version_t get_ver() const {
     Mutex::Locker l(lock);
     return data.version;    
@@ -259,6 +264,14 @@ public:
     data.remove_secret(name);
   }
 
+  bool has_secrets() {
+    map<EntityName, EntityAuth>::const_iterator b = data.secrets_begin();
+    return (b != data.secrets_end());
+  }
+  int get_num_secrets() {
+    return data.secrets.size();
+  }
+
   /*void add_rotating_secret(uint32_t service_id, ExpiringCryptoKey& key) {
     Mutex::Locker l(lock);
     data.add_rotating_secret(service_id, key);
@@ -271,7 +284,7 @@ public:
   void export_keyring(KeyRing& keyring) {
     for (map<EntityName, EntityAuth>::iterator p = data.secrets.begin();
 	 p != data.secrets.end();
-	 p++) {
+	 ++p) {
       keyring.add(p->first, p->second);
     }
   }
@@ -284,15 +297,12 @@ public:
   bool get_service_caps(const EntityName& name, uint32_t service_id,
 			AuthCapsInfo& caps) const;
 
-  void bootstrap_keyring(KeyRing& keyring) {
-    data.bootstrap_keyring(keyring);
-  }
-
+  map<EntityName, EntityAuth>::iterator secrets_begin()
+  { return data.secrets_begin(); }
+  map<EntityName, EntityAuth>::iterator secrets_end()
+  { return data.secrets_end(); }
 };
 WRITE_CLASS_ENCODER(KeyServer);
-
-
-
 
 
 #endif

@@ -26,7 +26,6 @@ extern struct ceph_file_layout g_default_file_layout;
 #include "common/entity_name.h"
 #include "common/Mutex.h"
 #include "log/SubsystemMap.h"
-#include "include/assert.h" // TODO: remove
 #include "common/config_obs.h"
 #include "msg/msg_types.h"
 
@@ -34,7 +33,7 @@ extern struct ceph_file_layout g_default_file_layout;
 #define OSD_REP_SPLAY   1
 #define OSD_REP_CHAIN   2
 
-class config_option;
+struct config_option;
 class CephContext;
 
 extern const char *CEPH_CONF_FILE_DEFAULT;
@@ -68,7 +67,7 @@ extern const char *CEPH_CONF_FILE_DEFAULT;
  * FIXME: really we shouldn't allow changing integer or floating point values
  * while another thread is reading them, either.
  */
-class md_config_t {
+struct md_config_t {
 public:
   /* Maps configuration options to the observer listening for them. */
   typedef std::multimap <std::string, md_config_obs_t*> obs_map_t;
@@ -100,7 +99,8 @@ public:
 
   // Parse a config file
   int parse_config_files(const char *conf_files,
-			 std::deque<std::string> *parse_errors, int flags);
+			 std::deque<std::string> *parse_errors,
+			 std::ostream *warnings, int flags);
 
   // Absorb config settings from the environment
   void parse_env();
@@ -111,6 +111,7 @@ public:
   // Expand all metavariables. Make any pending observer callbacks.
   void apply_changes(std::ostream *oss);
   void _apply_changes(std::ostream *oss);
+  bool _internal_field(const string& k);
   void call_all_observers();
 
   // Called by the Ceph daemons to make configuration changes at runtime
@@ -122,7 +123,7 @@ public:
 
   // Set a configuration value.
   // Metavariables will be expanded.
-  int set_val(const char *key, const char *val);
+  int set_val(const char *key, const char *val, bool meta=true);
 
   // Get a configuration value.
   // No metavariables will be returned (they will have already been expanded)
@@ -140,16 +141,27 @@ public:
   int get_val_from_conf_file(const std::vector <std::string> &sections,
 		   const char *key, std::string &out, bool emeta) const;
 
+  /// dump all config values to a stream
   void show_config(std::ostream& out);
+  /// dump all config values to a formatter
+  void show_config(Formatter *f);
 
 private:
+  void _show_config(std::ostream *out, Formatter *f);
+
+  void _get_my_sections(std::vector <std::string> &sections) const;
+
+  int _get_val_from_conf_file(const std::vector <std::string> &sections,
+			      const char *key, std::string &out, bool emeta) const;
+
   int parse_option(std::vector<const char*>& args,
 		   std::vector<const char*>::iterator& i,
 		   std::ostream *oss);
   int parse_injectargs(std::vector<const char*>& args,
 		      std::ostream *oss);
   int parse_config_files_impl(const std::list<std::string> &conf_files,
-		   std::deque<std::string> *parse_errors);
+			      std::deque<std::string> *parse_errors,
+			      std::ostream *warnings);
 
   int set_val_impl(const char *val, const config_option *opt);
   int set_val_raw(const char *val, const config_option *opt);
@@ -204,6 +216,12 @@ public:
 #undef OPTION
 #undef SUBSYS
 #undef DEFAULT_SUBSYS
+
+  unsigned get_osd_pool_default_min_size() const {
+    return osd_pool_default_min_size ?
+      MIN(osd_pool_default_min_size, osd_pool_default_size) :
+      osd_pool_default_size - osd_pool_default_size / 2;
+  }
 
   /** A lock that protects the md_config_t internals. It is
    * recursive, for simplicity.

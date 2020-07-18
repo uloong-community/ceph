@@ -36,20 +36,21 @@ class MonMap {
   map<entity_addr_t,string> addr_name;
   vector<string> rank_name;
   vector<entity_addr_t> rank_addr;
-  
+
   void calc_ranks() {
     rank_name.resize(mon_addr.size());
     rank_addr.resize(mon_addr.size());
     addr_name.clear();
     for (map<string,entity_addr_t>::iterator p = mon_addr.begin();
 	 p != mon_addr.end();
-	 p++) {
+	 ++p) {
+      assert(addr_name.count(p->second) == 0);
       addr_name[p->second] = p->first;
     }
     unsigned i = 0;
     for (map<entity_addr_t,string>::iterator p = addr_name.begin();
 	 p != addr_name.end();
-	 p++, i++) {
+	 ++p, i++) {
       rank_name[i] = p->second;
       rank_addr[i] = p->first;
     }
@@ -66,21 +67,6 @@ class MonMap {
     return mon_addr.size();
   }
 
-  const string& pick_random_mon() {
-    unsigned n = rand() % rank_name.size();
-    return rank_name[n];
-  }
-  const string& pick_random_mon_not(const string& butnot) {
-    unsigned n = rand() % rank_name.size();
-    if (rank_name[n] == butnot && rank_name.size() > 1) {
-      if (n)
-	n--;
-      else
-	n++;
-    }
-    return rank_name[n];
-  }
-
   epoch_t get_epoch() { return epoch; }
   void set_epoch(epoch_t e) { epoch = e; }
 
@@ -93,6 +79,7 @@ class MonMap {
 
   void add(const string &name, const entity_addr_t &addr) {
     assert(mon_addr.count(name) == 0);
+    assert(addr_name.count(addr) == 0);
     mon_addr[name] = addr;
     calc_ranks();
   }
@@ -103,6 +90,14 @@ class MonMap {
     calc_ranks();
   }
 
+  void rename(string oldname, string newname) {
+    assert(contains(oldname));
+    assert(!contains(newname));
+    mon_addr[newname] = mon_addr[oldname];
+    mon_addr.erase(oldname);
+    calc_ranks();
+  }
+
   bool contains(const string& name) {
     return mon_addr.count(name);
   }
@@ -110,15 +105,23 @@ class MonMap {
   bool contains(const entity_addr_t &a) {
     for (map<string,entity_addr_t>::iterator p = mon_addr.begin();
 	 p != mon_addr.end();
-	 p++)
+	 ++p) {
       if (p->second == a)
 	return true;
+    }
     return false;
   }
 
   string get_name(unsigned n) const {
     assert(n < rank_name.size());
     return rank_name[n];
+  }
+  string get_name(const entity_addr_t& a) const {
+    map<entity_addr_t,string>::const_iterator p = addr_name.find(a);
+    if (p == addr_name.end())
+      return string();
+    else
+      return p->second;
   }
 
   int get_rank(const string& n) {
@@ -127,24 +130,17 @@ class MonMap {
 	return i;
     return -1;
   }
-  int get_rank(entity_addr_t a) {
+  int get_rank(const entity_addr_t& a) {
     for (unsigned i=0; i<rank_addr.size(); i++)
       if (rank_addr[i] == a)
 	return i;
     return -1;
   }
-  bool get_addr_name(entity_addr_t a, string& name) {
+  bool get_addr_name(const entity_addr_t& a, string& name) {
     if (addr_name.count(a) == 0)
       return false;
     name = addr_name[a];
     return true;
-  }
-
-  void rename(string oldname, string newname) {
-    assert(contains(oldname));
-    assert(!contains(newname));
-    mon_addr[newname] = mon_addr[oldname];
-    mon_addr.erase(oldname);
   }
 
   const entity_addr_t& get_addr(const string& n) {
@@ -154,6 +150,11 @@ class MonMap {
   const entity_addr_t& get_addr(unsigned m) {
     assert(m < rank_addr.size());
     return rank_addr[m];
+  }
+  void set_addr(const string& n, const entity_addr_t& a) {
+    assert(mon_addr.count(n));
+    mon_addr[n] = a;
+    calc_ranks();
   }
   entity_inst_t get_inst(const string& n) {
     assert(mon_addr.count(n));
@@ -171,9 +172,7 @@ class MonMap {
     return i;
   }
 
-  void encode(bufferlist& blist) const;
-  void encode_v1(bufferlist& blist) const;
-
+  void encode(bufferlist& blist, uint64_t features) const;
   void decode(bufferlist& blist) {
     bufferlist::iterator p = blist.begin();
     decode(p);
@@ -188,13 +187,57 @@ class MonMap {
   int write(const char *fn);
   int read(const char *fn);
 
+  /**
+   * build an initial bootstrap monmap from conf
+   *
+   * Build an initial bootstrap monmap from the config.  This will
+   * try, in this order:
+   *
+   *   1 monmap   -- an explicitly provided monmap
+   *   2 mon_host -- list of monitors
+   *   3 config [mon.*] sections, and 'mon addr' fields in those sections
+   *
+   * @param cct context (and associated config)
+   * @param errout ostream to send error messages too
+   */
+  int build_initial(CephContext *cct, ostream& errout);
+
+  /**
+   * build a monmap from a list of hosts or ips
+   *
+   * Resolve dns as needed.  Give mons dummy names.
+   *
+   * @param hosts  list of hosts, space or comma separated
+   * @param prefix prefix to prepend to generated mon names
+   * @return 0 for success, -errno on error
+   */
+  int build_from_host_list(std::string hosts, std::string prefix);
+
+  /**
+   * filter monmap given a set of initial members.
+   *
+   * Remove mons that aren't in the initial_members list.  Add missing
+   * mons and give them dummy IPs (blank IPv4, with a non-zero
+   * nonce). If the name matches my_name, then my_addr will be used in
+   * place of a dummy addr.
+   *
+   * @param initial_members list of initial member names
+   * @param my_name name of self, can be blank
+   * @param my_addr my addr
+   * @param removed optional pointer to set to insert removed mon addrs to
+   */
+  void set_initial_members(CephContext *cct,
+			   list<std::string>& initial_members,
+			   string my_name, const entity_addr_t& my_addr,
+			   set<entity_addr_t> *removed);
+
   void print(ostream& out) const;
   void print_summary(ostream& out) const;
   void dump(ceph::Formatter *f) const;
 
   static void generate_test_instances(list<MonMap*>& o);
 };
-WRITE_CLASS_ENCODER(MonMap)
+WRITE_CLASS_ENCODER_FEATURES(MonMap)
 
 inline ostream& operator<<(ostream& out, MonMap& m) {
   m.print_summary(out);

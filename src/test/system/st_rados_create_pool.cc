@@ -72,6 +72,7 @@ run()
   std::string log_name = SysTestSettings::inst().get_log_name(get_id_str());
   if (!log_name.empty())
     rados_conf_set(cl, "log_file", log_name.c_str());
+  rados_conf_parse_env(cl, NULL);
 
   if (m_setup_sem) {
     m_setup_sem->wait();
@@ -79,13 +80,9 @@ run()
   }
 
   RETURN1_IF_NONZERO(rados_connect(cl));
-  int ret = rados_pool_delete(cl, m_pool_name.c_str());
-  if (!((ret == 0) || (ret == -ENOENT))) {
-    printf("%s: rados_pool_delete error %d\n", get_id_str(), ret);
-    return ret;
-  }
+
   printf("%s: creating pool %s\n", get_id_str(), m_pool_name.c_str());
-  RETURN1_IF_NONZERO(rados_pool_create(cl, m_pool_name.c_str()));
+  rados_pool_create(cl, m_pool_name.c_str());
   rados_ioctx_t io_ctx;
   RETURN1_IF_NONZERO(rados_ioctx_create(cl, m_pool_name.c_str(), &io_ctx));
 
@@ -93,7 +90,7 @@ run()
     char oid[128];
     snprintf(oid, sizeof(oid), "%d%s", i, m_suffix.c_str());
     std::string buf(get_random_buf(256));
-    ret = rados_write(io_ctx, oid, buf.c_str(), buf.size(), 0);
+    int ret = rados_write(io_ctx, oid, buf.c_str(), buf.size(), 0);
     if (ret < static_cast<int>(buf.size())) {
       printf("%s: rados_write error %d\n", get_id_str(), ret);
       return ret;

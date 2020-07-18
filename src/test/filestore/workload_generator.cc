@@ -27,7 +27,7 @@
 #include <boost/scoped_ptr.hpp>
 #include <boost/lexical_cast.hpp>
 #include "workload_generator.h"
-#include "common/debug.h"
+#include "include/assert.h"
 
 #include "TestFileStoreState.h"
 
@@ -51,8 +51,10 @@ WorkloadGenerator::WorkloadGenerator(vector<const char*> args)
     m_suppress_write_xattr_coll(false), m_suppress_write_log(false),
     m_do_stats(false),
     m_stats_finished_txs(0),
-    m_stats_written_data(0), m_stats_duration(), m_stats_lock("WorldloadGenerator::m_stats_lock"),
-    m_stats_show_secs(5)
+    m_stats_lock("WorldloadGenerator::m_stats_lock"),
+    m_stats_show_secs(5),
+    m_stats_total_written(0),
+    m_stats_begin()
 {
   int err = 0;
 
@@ -192,13 +194,15 @@ int WorkloadGenerator::get_uniform_random_value(int min, int max)
 
 TestFileStoreState::coll_entry_t *WorkloadGenerator::get_rnd_coll_entry(bool erase = false)
 {
-  int index = get_uniform_random_value(0, m_collections.size()-1);
+  int index = get_uniform_random_value(0, m_collections_ids.size()-1);
   coll_entry_t *entry = get_coll_at(index, erase);
   return entry;
 }
 
 hobject_t *WorkloadGenerator::get_rnd_obj(coll_entry_t *entry)
 {
+  assert(entry != NULL);
+
   bool create =
       (get_uniform_random_value(0,100) < 50 || !entry->m_objects.size());
 
@@ -227,10 +231,14 @@ void WorkloadGenerator::get_filled_byte_array(bufferlist& bl, size_t size)
     "abcdefghijklmnopqrstuvwxyz";
 
   bufferptr bp(size);
-  for (unsigned int i = 0; i < size - 1; i++) {
-    bp[i] = alphanum[rand() % sizeof(alphanum)];
+  if (false) {
+    for (unsigned int i = 0; i < size - 1; i++) {
+      bp[i] = alphanum[rand() % sizeof(alphanum)];
+    }
+    bp[size - 1] = '\0';
+  } else {
+    bp.zero();
   }
-  bp[size - 1] = '\0';
   bl.append(bp);
 }
 
@@ -239,7 +247,7 @@ void WorkloadGenerator::do_write_object(ObjectStore::Transaction *t,
 					C_StatState *stat)
 {
   if (m_suppress_write_data) {
-    dout(0) << __func__ << " suppressed" << dendl;
+    dout(5) << __func__ << " suppressed" << dendl;
     return;
   }
 
@@ -250,8 +258,8 @@ void WorkloadGenerator::do_write_object(ObjectStore::Transaction *t,
   bufferlist bl;
   get_filled_byte_array(bl, size);
 
-  dout(0) << __func__ << " " << coll << "/" << obj
-      << " size " << bl.length() << dendl;
+  dout(2) << __func__ << " " << coll << "/" << obj
+	  << " size " << bl.length() << dendl;
 
   if (m_do_stats && (stat != NULL))
     stat->written_data += bl.length();
@@ -264,7 +272,7 @@ void WorkloadGenerator::do_setattr_object(ObjectStore::Transaction *t,
 					  C_StatState *stat)
 {
   if (m_suppress_write_xattr_obj) {
-    dout(0) << __func__ << " suppressed" << dendl;
+    dout(5) << __func__ << " suppressed" << dendl;
     return;
   }
 
@@ -275,7 +283,7 @@ void WorkloadGenerator::do_setattr_object(ObjectStore::Transaction *t,
   bufferlist bl;
   get_filled_byte_array(bl, size);
 
-  dout(0) << __func__ << " " << coll << "/" << obj << " size " << size << dendl;
+  dout(2) << __func__ << " " << coll << "/" << obj << " size " << size << dendl;
 
   if (m_do_stats && (stat != NULL))
       stat->written_data += bl.length();
@@ -287,7 +295,7 @@ void WorkloadGenerator::do_setattr_collection(ObjectStore::Transaction *t,
 					      coll_t coll, C_StatState *stat)
 {
   if (m_suppress_write_xattr_coll) {
-    dout(0) << __func__ << " suppressed" << dendl;
+    dout(5) << __func__ << " suppressed" << dendl;
     return;
   }
 
@@ -297,7 +305,7 @@ void WorkloadGenerator::do_setattr_collection(ObjectStore::Transaction *t,
 
   bufferlist bl;
   get_filled_byte_array(bl, size);
-  dout(0) << __func__ << " coll " << coll << " size " << size << dendl;
+  dout(2) << __func__ << " coll " << coll << " size " << size << dendl;
 
   if (m_do_stats && (stat != NULL))
       stat->written_data += bl.length();
@@ -309,7 +317,7 @@ void WorkloadGenerator::do_append_log(ObjectStore::Transaction *t,
                                       coll_entry_t *entry, C_StatState *stat)
 {
   if (m_suppress_write_log) {
-    dout(0) << __func__ << " suppressed" << dendl;
+    dout(5) << __func__ << " suppressed" << dendl;
     return;
   }
 
@@ -319,7 +327,7 @@ void WorkloadGenerator::do_append_log(ObjectStore::Transaction *t,
   get_filled_byte_array(bl, size);
   hobject_t log_obj = entry->m_meta_obj;
 
-  dout(0) << __func__ << " coll " << entry->m_coll << " "
+  dout(2) << __func__ << " coll " << entry->m_coll << " "
       << META_COLL << " /" << log_obj << " (" << bl.length() << ")" << dendl;
 
   if (m_do_stats && (stat != NULL))
@@ -338,11 +346,10 @@ void WorkloadGenerator::do_destroy_collection(ObjectStore::Transaction *t,
   entry->m_osr.flush();
   vector<hobject_t> ls;
   m_store->collection_list(entry->m_coll, ls);
-  dout(0) << __func__ << " coll " << entry->m_coll
+  dout(2) << __func__ << " coll " << entry->m_coll
       << " (" << ls.size() << " objects)" << dendl;
 
-  vector<hobject_t>::iterator it;
-  for (it = ls.begin(); it < ls.end(); it++) {
+  for (vector<hobject_t>::iterator it = ls.begin(); it < ls.end(); ++it) {
     t->remove(entry->m_coll, *it);
   }
 
@@ -362,11 +369,32 @@ TestFileStoreState::coll_entry_t
   }
   m_collections.insert(make_pair(entry->m_id, entry));
 
-  dout(0) << __func__ << " id " << entry->m_id << " coll " << entry->m_coll << dendl;
+  dout(2) << __func__ << " id " << entry->m_id << " coll " << entry->m_coll << dendl;
   t->create_collection(entry->m_coll);
-  dout(0) << __func__ << " meta " << META_COLL << "/" << entry->m_meta_obj << dendl;
+  dout(2) << __func__ << " meta " << META_COLL << "/" << entry->m_meta_obj << dendl;
   t->touch(META_COLL, entry->m_meta_obj);
   return entry;
+}
+
+void WorkloadGenerator::do_stats()
+{
+  utime_t now = ceph_clock_now(NULL);
+  m_stats_lock.Lock();
+
+  utime_t duration = (now - m_stats_begin);
+
+  // when cast to double, a utime_t behaves properly
+  double throughput = (m_stats_total_written / ((double) duration));
+  double tx_throughput (m_stats_finished_txs / ((double) duration));
+
+  dout(0) << __func__
+	  << " written: " << m_stats_total_written
+	  << " duration: " << duration << " sec"
+	  << " bandwidth: " << prettybyte_t(throughput) << "/s"
+	  << " iops: " << tx_throughput << "/s"
+	  << dendl;
+
+  m_stats_lock.Unlock();
 }
 
 void WorkloadGenerator::run()
@@ -375,7 +403,9 @@ void WorkloadGenerator::run()
   int ops_run = 0;
 
   utime_t stats_interval(m_stats_show_secs, 0);
-  utime_t stats_time = ceph_clock_now(NULL);
+  utime_t now = ceph_clock_now(NULL);
+  utime_t stats_time = now;
+  m_stats_begin = now;
 
   do {
     C_StatState *stat_state = NULL;
@@ -405,26 +435,9 @@ void WorkloadGenerator::run()
       utime_t now = ceph_clock_now(NULL);
       utime_t elapsed = now - stats_time;
       if (elapsed >= stats_interval) {
-        m_stats_lock.Lock();
-
-        // when cast to double, a utime_t behaves properly
-        double throughput = (m_stats_written_data / ((double) m_stats_duration));
-        double tx_throughput (m_stats_finished_txs / ((double) m_stats_duration));
-
-        dout(0) << __func__ << " written data: " << m_stats_written_data
-            << " duration: " << m_stats_duration << dendl;
-        dout(0) << "Throughput bandwidth " << prettybyte_t(throughput) << "/s"
-            << " transactions " << tx_throughput << "/s" << dendl;
-
-        m_stats_finished_txs = 0;
-        m_stats_written_data = 0;
-        m_stats_duration = utime_t();
-
-        m_stats_lock.Unlock();
-
-        stats_time = now;
+	do_stats();
+	stats_time = now;
       }
-
       stat_state = new C_StatState(this, now);
     }
 
@@ -443,6 +456,7 @@ void WorkloadGenerator::run()
 
     destroy_collection = should_destroy_collection();
     entry = get_rnd_coll_entry(destroy_collection);
+    assert(entry != NULL);
 
     if (destroy_collection) {
       do_destroy_collection(t, entry, stat_state);
@@ -475,17 +489,14 @@ queue_tx:
 
   } while (true);
 
-  dout(0) << __func__ << " waiting for "
-      << m_in_flight.read() << " in-flight transactions" << dendl;
+  dout(2) << __func__ << " waiting for "
+	  << m_in_flight.read() << " in-flight transactions" << dendl;
 
   wait_for_done();
 
+  do_stats();
+
   dout(0) << __func__ << " finishing" << dendl;
-}
-
-void WorkloadGenerator::print_results()
-{
-
 }
 
 void usage()
@@ -555,6 +566,5 @@ int main(int argc, const char *argv[])
   WorkloadGenerator *wrkldgen_ptr = new WorkloadGenerator(args);
   wrkldgen.reset(wrkldgen_ptr);
   wrkldgen->run();
-  wrkldgen->print_results();
   return 0;
 }

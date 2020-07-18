@@ -22,7 +22,6 @@
 #include "messages/MLog.h"
 #include "messages/MLogAck.h"
 #include "mon/MonMap.h"
-#include "mon/MonClient.h"
 
 #include <iostream>
 #include <errno.h>
@@ -40,32 +39,9 @@
 
 #define dout_subsys ceph_subsys_monc
 
-/*
- * Given a clog log_type, return the equivalent syslog priority
- */
-static inline int clog_type_to_syslog_prio(clog_type t)
-{
-  switch (t) {
-    case CLOG_DEBUG:
-      return LOG_DEBUG;
-    case CLOG_INFO:
-      return LOG_INFO;
-    case CLOG_WARN:
-      return LOG_WARNING;
-    case CLOG_ERROR:
-      return LOG_ERR;
-    case CLOG_SEC:
-      return LOG_CRIT;
-    default:
-      assert(0);
-      return 0;
-  }
-}
-
 LogClient::LogClient(CephContext *cct, Messenger *m, MonMap *mm,
-		     MonClient *mc, enum logclient_flag_t flags) :
-    Dispatcher(cct),
-    messenger(m), monmap(mm), monc(mc), is_mon(flags & FLAG_MON),
+		     enum logclient_flag_t flags)
+  : cct(cct), messenger(m), monmap(mm), is_mon(flags & FLAG_MON),
     log_lock("LogClient::log_lock"), last_log_sent(0), last_log(0)
 {
 }
@@ -110,10 +86,8 @@ void LogClient::do_log(clog_type type, const std::string& s)
 
   // log to syslog?
   if (cct->_conf->clog_to_syslog) {
-    ostringstream oss;
-    oss << e;
-    string str(oss.str());
-    syslog(clog_type_to_syslog_prio(e.type) | LOG_USER, "%s", str.c_str());
+    e.log_to_syslog(cct->_conf->clog_to_syslog_level,
+		    cct->_conf->clog_to_syslog_facility);
   }
 
   // log to monitor?
@@ -142,6 +116,12 @@ Message *LogClient::get_mon_log_message()
   return _get_mon_log_message();
 }
 
+bool LogClient::are_pending()
+{
+  Mutex::Locker l(log_lock);
+  return last_log > last_log_sent;
+}
+
 Message *LogClient::_get_mon_log_message()
 {
    if (log_queue.empty())
@@ -154,18 +134,32 @@ Message *LogClient::_get_mon_log_message()
   if (last_log_sent == last_log)
     return NULL;
 
-  unsigned i = last_log - last_log_sent;
-  ldout(cct,10) << " log_queue is " << log_queue.size() << " last_log " << last_log << " sent " << last_log_sent
-	   << " i " << i << dendl;
-  std::deque<LogEntry> o(i);
-  std::deque<LogEntry>::reverse_iterator p = log_queue.rbegin();
-  while (i > 0) {
-    i--;
-    o[i] = *p++;
-    ldout(cct,10) << " will send " << o[i] << dendl;
-  }
+  // limit entries per message
+  unsigned num_unsent = last_log - last_log_sent;
+  unsigned num_send;
+  if (cct->_conf->mon_client_max_log_entries_per_message > 0)
+    num_send = MIN(num_unsent, (unsigned)cct->_conf->mon_client_max_log_entries_per_message);
+  else
+    num_send = num_unsent;
 
-  last_log_sent = last_log;
+  ldout(cct,10) << " log_queue is " << log_queue.size() << " last_log " << last_log << " sent " << last_log_sent
+		<< " num " << log_queue.size()
+		<< " unsent " << num_unsent
+		<< " sending " << num_send << dendl;
+  assert(num_unsent <= log_queue.size());
+  std::deque<LogEntry>::iterator p = log_queue.begin();
+  std::deque<LogEntry> o;
+  while (p->seq < last_log_sent) {
+    ++p;
+    assert(p != log_queue.end());
+  }
+  while (num_send--) {
+    assert(p != log_queue.end());
+    o.push_back(*p);
+    last_log_sent = p->seq;
+    ldout(cct,10) << " will send " << *p << dendl;
+    ++p;
+  }
   
   MLog *log = new MLog(monmap->get_fsid());
   log->entries.swap(o);
@@ -191,14 +185,3 @@ void LogClient::handle_log_ack(MLogAck *m)
   m->put();
 }
 
-bool LogClient::ms_dispatch(Message *m)
-{
-  ldout(cct,20) << "dispatch " << m << dendl;
-
-  switch (m->get_type()) {
-  case MSG_LOGACK:
-    handle_log_ack((MLogAck*)m);
-    return true;
-  }
-  return false;
-}

@@ -28,6 +28,9 @@
 
 #include "messages/MMonSubscribe.h"
 
+#include "common/SimpleRNG.h"
+#include "osd/osd_types.h"
+
 #include <memory>
 
 class MonMap;
@@ -35,10 +38,14 @@ class MMonMap;
 class MMonGetVersion;
 class MMonGetVersionReply;
 class MMonSubscribeAck;
+class MMonCommandAck;
+class MCommandReply;
 class MAuthReply;
 class MAuthRotating;
 class LogClient;
 class AuthSupported;
+class AuthAuthorizeHandlerRegistry;
+class AuthMethodList;
 
 enum MonClientState {
   MC_STATE_NONE,
@@ -56,7 +63,9 @@ private:
   Messenger *messenger;
 
   string cur_mon;
-  Connection *cur_con;
+  ConnectionRef cur_con;
+
+  SimpleRNG rng;
 
   EntityName entity_name;
 
@@ -65,11 +74,20 @@ private:
   Mutex monc_lock;
   SafeTimer timer;
   Finisher finisher;
+
+  // Added to support session signatures.  PLR
+
+  AuthAuthorizeHandlerRegistry *authorize_handler_registry;
+
   bool initialized;
+  bool no_keyring_disabled_cephx;
 
   LogClient *log_client;
+  bool more_log_pending;
 
-  AuthSupported *auth_supported;
+  void send_log();
+
+  AuthMethodList *auth_supported;
 
   bool ms_dispatch(Message *m);
   bool ms_handle_reset(Connection *con);
@@ -78,7 +96,6 @@ private:
   void handle_monmap(MMonMap *m);
 
   void handle_auth(MAuthReply *m);
-
 
   // monitor session
   bool hunting;
@@ -110,9 +127,12 @@ private:
 
   list<Message*> waiting_for_session;
 
+  string _pick_random_mon();
   void _finish_hunting();
-  void _reopen_session();
-  void _pick_new_mon();
+  void _reopen_session(int rank, string name);
+  void _reopen_session() {
+    _reopen_session(-1, string());
+  }
   void _send_mon_message(Message *m, bool force=false);
 
 public:
@@ -149,6 +169,9 @@ private:
 	sub_have[what].start = got + 1;
     }
   }
+  void _sub_unwant(string what) {
+    sub_have.erase(what);
+  }
 
   // auth tickets
 public:
@@ -166,6 +189,10 @@ public:
     Mutex::Locker l(monc_lock);
     _sub_got(what, have);
   }
+  void sub_unwant(string what) {
+    Mutex::Locker l(monc_lock);
+    _sub_unwant(what);
+  }
   
   KeyRing *keyring;
   RotatingKeyRing *rotating_secrets;
@@ -180,8 +207,6 @@ public:
   void set_log_client(LogClient *clog) {
     log_client = clog;
   }
-
-  static int build_initial_monmap(CephContext *cct, MonMap &monmap);
 
   int build_initial_monmap();
   int get_monmap();
@@ -243,9 +268,57 @@ public:
       auth->add_want_keys(want);
   }
 
+  // admin commands
+private:
+  uint64_t last_mon_command_tid;
+  struct MonCommand {
+    string target_name;
+    int target_rank;
+    uint64_t tid;
+    vector<string> cmd;
+    bufferlist inbl;
+    bufferlist *poutbl;
+    string *prs;
+    int *prval;
+    Context *onfinish;
+
+    MonCommand(uint64_t t)
+      : target_rank(-1),
+	tid(t),
+	poutbl(NULL), prs(NULL), prval(NULL), onfinish(NULL)
+    {}
+  };
+  map<uint64_t,MonCommand*> mon_commands;
+
+  void _send_command(MonCommand *r);
+  void _resend_mon_commands();
+  void _finish_command(MonCommand *r, int ret, string rs);
+  void handle_mon_command_ack(MMonCommandAck *ack);
+
+public:
+  int start_mon_command(const vector<string>& cmd, bufferlist& inbl,
+			bufferlist *outbl, string *outs,
+			Context *onfinish);
+  int start_mon_command(int mon_rank,
+			const vector<string>& cmd, bufferlist& inbl,
+			bufferlist *outbl, string *outs,
+			Context *onfinish);
+  int start_mon_command(const string mon_name,  ///< mon name, with mon. prefix
+			const vector<string>& cmd, bufferlist& inbl,
+			bufferlist *outbl, string *outs,
+			Context *onfinish);
+
   // version requests
 public:
-  void is_latest_map(string map, version_t cur_ver, Context *onfinish);
+  /**
+   * get latest known version(s) of cluster map
+   *
+   * @param map string name of map (e.g., 'osdmap')
+   * @param newest pointer where newest map version will be stored
+   * @param oldest pointer where oldest map version will be stored
+   * @param onfinish context that will be triggered on completion
+   * @return (via context) 0 on success, -EAGAIN if we need to resubmit our request
+   */
   void get_version(string map, version_t *newest, version_t *oldest, Context *onfinish);
 
 private:

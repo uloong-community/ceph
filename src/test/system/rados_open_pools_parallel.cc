@@ -68,12 +68,13 @@ public:
     if (!log_name.empty())
       rados_conf_set(cl, "log_file", log_name.c_str());
     RETURN1_IF_NONZERO(rados_conf_read_file(cl, NULL));
+    rados_conf_parse_env(cl, NULL);
     RETURN1_IF_NONZERO(rados_connect(cl));
     if (m_pool_setup_sem)
       m_pool_setup_sem->wait();
 
     printf("%s: rados_pool_create.\n", get_id_str());
-    RETURN1_IF_NOT_VAL(-EEXIST, rados_pool_create(cl, "foo"));
+    rados_pool_create(cl, "foo");
     rados_ioctx_t io_ctx;
     printf("%s: rados_ioctx_create.\n", get_id_str());
     RETURN1_IF_NOT_VAL(0, rados_ioctx_create(cl, "foo", &io_ctx));

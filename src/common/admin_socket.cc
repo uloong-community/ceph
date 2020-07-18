@@ -15,12 +15,14 @@
 #include "common/Thread.h"
 #include "common/admin_socket.h"
 #include "common/config.h"
-#include "common/config_obs.h"
+#include "common/cmdparse.h"
 #include "common/dout.h"
 #include "common/errno.h"
 #include "common/perf_counters.h"
 #include "common/pipe.h"
 #include "common/safe_io.h"
+#include "common/version.h"
+#include "common/Formatter.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -42,6 +44,7 @@
 #define dout_subsys ceph_subsys_asok
 #undef dout_prefix
 #define dout_prefix *_dout << "asok(" << (void*)m_cct << ") "
+
 
 using std::ostringstream;
 
@@ -104,7 +107,9 @@ AdminSocket::AdminSocket(CephContext *cct)
     m_sock_fd(-1),
     m_shutdown_rd_fd(-1),
     m_shutdown_wr_fd(-1),
-    m_lock("AdminSocket::m_lock")
+    m_lock("AdminSocket::m_lock"),
+    m_version_hook(NULL),
+    m_help_hook(NULL)
 {
 }
 
@@ -162,7 +167,14 @@ std::string AdminSocket::bind_and_listen(const std::string &sock_path, int *fd)
 	<< "failed to create socket: " << cpp_strerror(err);
     return oss.str();
   }
-  fcntl(sock_fd, F_SETFD, FD_CLOEXEC);
+  int r = fcntl(sock_fd, F_SETFD, FD_CLOEXEC);
+  if (r < 0) {
+    r = errno;
+    TEMP_FAILURE_RETRY(::close(sock_fd));
+    ostringstream oss;
+    oss << "AdminSocket::bind_and_listen: failed to fcntl on socket: " << cpp_strerror(r);
+    return oss.str();
+  }
   memset(&address, 0, sizeof(struct sockaddr_un));
   address.sun_family = AF_UNIX;
   snprintf(address.sun_path, sizeof(address.sun_path),
@@ -241,7 +253,6 @@ void* AdminSocket::entry()
 
 bool AdminSocket::do_accept()
 {
-  int ret;
   struct sockaddr_un address;
   socklen_t address_length = sizeof(address);
   ldout(m_cct, 30) << "AdminSocket: calling accept" << dendl;
@@ -255,11 +266,11 @@ bool AdminSocket::do_accept()
     return false;
   }
 
-  char cmd[80];
+  char cmd[1024];
   int pos = 0;
   string c;
   while (1) {
-    ret = safe_read(connection_fd, &cmd[pos], 1);
+    int ret = safe_read(connection_fd, &cmd[pos], 1);
     if (ret <= 0) {
       lderr(m_cct) << "AdminSocket: error reading request code: "
 		   << cpp_strerror(ret) << dendl;
@@ -272,7 +283,7 @@ bool AdminSocket::do_accept()
       if (pos == 3 && cmd[0] == '\0') {
 	switch (cmd[3]) {
 	case 0:
-	  c = "version";
+	  c = "0";
 	  break;
 	case 1:
 	  c = "perfcounters_dump";
@@ -299,18 +310,57 @@ bool AdminSocket::do_accept()
 
   bool rval = false;
 
+  map<string, cmd_vartype> cmdmap;
+  string format;
+  vector<string> cmdvec;
+  stringstream errss;
+  cmdvec.push_back(cmd);
+  if (!cmdmap_from_json(cmdvec, &cmdmap, errss)) {
+    ldout(m_cct, 0) << "AdminSocket: " << errss << dendl;
+    return false;
+  }
+  cmd_getval(m_cct, cmdmap, "format", format);
+  cmd_getval(m_cct, cmdmap, "prefix", c);
+
+  string firstword;
+  if (c.find(" ") == string::npos)
+    firstword = c;
+  else
+    firstword = c.substr(0, c.find(" "));
+
   m_lock.Lock();
-  map<string,AdminSocketHook*>::iterator p = m_hooks.find(c);
+  map<string,AdminSocketHook*>::iterator p;
+  string match = c;
+  while (match.size()) {
+    p = m_hooks.find(match);
+    if (p != m_hooks.end())
+      break;
+    
+    // drop right-most word
+    size_t pos = match.rfind(' ');
+    if (pos == std::string::npos) {
+      match.clear();  // we fail
+      break;
+    } else {
+      match.resize(pos);
+    }
+  }
+
   bufferlist out;
   if (p == m_hooks.end()) {
     lderr(m_cct) << "AdminSocket: request '" << c << "' not defined" << dendl;
   } else {
-    bool success = p->second->call(c, out);
+    string args;
+    if (match != c)
+      args = c.substr(match.length() + 1);
+    bool success = p->second->call(match, cmdmap, format, out);
     if (!success) {
-      ldout(m_cct, 0) << "AdminSocket: request '" << c << "' to " << p->second << " failed" << dendl;
+      ldout(m_cct, 0) << "AdminSocket: request '" << match << "' args '" << args
+		      << "' to " << p->second << " failed" << dendl;
       out.append("failed");
     } else {
-      ldout(m_cct, 20) << "AdminSocket: request '" << c << "' to " << p->second
+      ldout(m_cct, 5) << "AdminSocket: request '" << match << "' '" << args
+		       << "' to " << p->second
 		       << " returned " << out.length() << " bytes" << dendl;
     }
     uint32_t len = htonl(out.length());
@@ -319,8 +369,7 @@ bool AdminSocket::do_accept()
       lderr(m_cct) << "AdminSocket: error writing response length "
 		   << cpp_strerror(ret) << dendl;
     } else {
-      ret = out.write_fd(connection_fd);
-      if (ret >= 0)
+      if (out.write_fd(connection_fd) >= 0)
 	rval = true;
     }
   }
@@ -330,7 +379,7 @@ bool AdminSocket::do_accept()
   return rval;
 }
 
-int AdminSocket::register_command(std::string command, AdminSocketHook *hook, std::string help)
+int AdminSocket::register_command(std::string command, std::string cmddesc, AdminSocketHook *hook, std::string help)
 {
   int ret;
   m_lock.Lock();
@@ -340,8 +389,8 @@ int AdminSocket::register_command(std::string command, AdminSocketHook *hook, st
   } else {
     ldout(m_cct, 5) << "register_command " << command << " hook " << hook << dendl;
     m_hooks[command] = hook;
-    if (help.length())
-      m_help[command] = help;
+    m_descs[command] = cmddesc;
+    m_help[command] = help;
     ret = 0;
   }  
   m_lock.Unlock();
@@ -355,6 +404,7 @@ int AdminSocket::unregister_command(std::string command)
   if (m_hooks.count(command)) {
     ldout(m_cct, 5) << "unregister_command " << command << dendl;
     m_hooks.erase(command);
+    m_descs.erase(command);
     m_help.erase(command);
     ret = 0;
   } else {
@@ -365,37 +415,24 @@ int AdminSocket::unregister_command(std::string command)
   return ret;
 }
 
-const char** AdminSocket::get_tracked_conf_keys() const
-{
-  static const char *KEYS[] = {
-    "admin_socket",
-    "internal_safe_to_start_threads",
-    NULL
-  };
-  return KEYS;
-}
-
-void AdminSocket::handle_conf_change(const md_config_t *conf,
-				     const std::set <std::string> &changed)
-{
-  if (!conf->internal_safe_to_start_threads) {
-    // We can't do anything until it's safe to start threads.
-    return;
-  }
-  shutdown();
-  if (conf->admin_socket.empty()) {
-    // The admin socket is disabled.
-    return;
-  }
-  if (!init(conf->admin_socket)) {
-    lderr(m_cct) << "AdminSocketConfigObs: failed to start AdminSocket" << dendl;
-  }
-}
-
 class VersionHook : public AdminSocketHook {
 public:
-  virtual bool call(std::string command, bufferlist& out) {
-    out.append(CEPH_ADMIN_SOCK_VERSION);
+  virtual bool call(std::string command, cmdmap_t &cmdmap, std::string format,
+		    bufferlist& out) {
+    if (command == "0") {
+      out.append(CEPH_ADMIN_SOCK_VERSION);
+    } else {
+      JSONFormatter jf;
+      jf.open_object_section("version");
+      if (command == "version")
+	jf.dump_string("version", ceph_version_to_str());
+      else if (command == "git_version")
+	jf.dump_string("git_version", git_version_to_str());
+      ostringstream ss;
+      jf.close_section();
+      jf.flush(ss);
+      out.append(ss.str());
+    }
     return true;
   }
 };
@@ -404,26 +441,47 @@ class HelpHook : public AdminSocketHook {
   AdminSocket *m_as;
 public:
   HelpHook(AdminSocket *as) : m_as(as) {}
-  bool call(string command, bufferlist& out) {
-    unsigned max = 0;
+  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) {
+    Formatter *f = new_formatter(format);
+    f->open_object_section("help");
     for (map<string,string>::iterator p = m_as->m_help.begin();
 	 p != m_as->m_help.end();
 	 ++p) {
-      if (p->first.length() > max)
-	max = p->first.length();
+      if (p->second.length())
+	f->dump_string(p->first.c_str(), p->second);
     }
-    max += 1;
-    char spaces[max];
-    for (unsigned i=0; i<max; ++i)
-      spaces[i] = ' ';
-    for (map<string,string>::iterator p = m_as->m_help.begin();
-	 p != m_as->m_help.end();
+    f->close_section();
+    ostringstream ss;
+    f->flush(ss);
+    out.append(ss.str());
+    delete f;
+    return true;
+  }
+};
+
+class GetdescsHook : public AdminSocketHook {
+  AdminSocket *m_as;
+public:
+  GetdescsHook(AdminSocket *as) : m_as(as) {}
+  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) {
+    int cmdnum = 0;
+    JSONFormatter jf(false);
+    jf.open_object_section("command_descriptions");
+    for (map<string,string>::iterator p = m_as->m_descs.begin();
+	 p != m_as->m_descs.end();
 	 ++p) {
-      out.append(p->first);
-      out.append(spaces, max - p->first.length());
-      out.append(p->second);
-      out.append("\n");
+      ostringstream secname;
+      secname << "cmd" << setfill('0') << std::setw(3) << cmdnum;
+      dump_cmd_and_help_to_json(&jf,
+				secname.str().c_str(),
+				p->second.c_str(),
+				m_as->m_help[p->first]);
+      cmdnum++;
     }
+    jf.close_section(); // command_descriptions
+    ostringstream ss;
+    jf.flush(ss);
+    out.append(ss.str());
     return true;
   }
 };
@@ -456,10 +514,14 @@ bool AdminSocket::init(const std::string &path)
   m_path = path;
 
   m_version_hook = new VersionHook;
-  register_command("version", m_version_hook, "get protocol version");
-  register_command("0", m_version_hook, "");
+  register_command("0", "0", m_version_hook, "");
+  register_command("version", "version", m_version_hook, "get ceph version");
+  register_command("git_version", "git_version", m_version_hook, "get git sha1");
   m_help_hook = new HelpHook(this);
-  register_command("help", m_help_hook, "list available commands");
+  register_command("help", "help", m_help_hook, "list available commands");
+  m_getdescs_hook = new GetdescsHook(this);
+  register_command("get_command_descriptions", "get_command_descriptions",
+		   m_getdescs_hook, "list available commands");
 
   create();
   add_cleanup_file(m_path.c_str());
@@ -487,10 +549,13 @@ void AdminSocket::shutdown()
   }
 
   unregister_command("version");
+  unregister_command("git_version");
   unregister_command("0");
   delete m_version_hook;
   unregister_command("help");
   delete m_help_hook;
+  unregister_command("get_command_descriptions");
+  delete m_getdescs_hook;
 
   remove_cleanup_file(m_path.c_str());
   m_path.clear();

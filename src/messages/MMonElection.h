@@ -21,7 +21,8 @@
 
 class MMonElection : public Message {
 
-  static const int HEAD_VERSION = 2;
+  static const int HEAD_VERSION = 4;
+  static const int COMPAT_VERSION = 2;
 
 public:
   static const int OP_PROPOSE = 1;
@@ -43,12 +44,25 @@ public:
   epoch_t epoch;
   bufferlist monmap_bl;
   set<int> quorum;
+  uint64_t quorum_features;
+  /* the following were both used in the next branch for a while
+   * on user cluster, so we've left them in for compatibility. */
+  version_t defunct_one;
+  version_t defunct_two;
   
-  MMonElection() : Message(MSG_MON_ELECTION, HEAD_VERSION) { }
-  MMonElection(int o, epoch_t e, MonMap *m) : 
-    Message(MSG_MON_ELECTION, HEAD_VERSION), 
-    fsid(m->fsid), op(o), epoch(e) {
-    m->encode(monmap_bl);
+  MMonElection() : Message(MSG_MON_ELECTION, HEAD_VERSION, COMPAT_VERSION),
+    op(0), epoch(0), quorum_features(0), defunct_one(0),
+    defunct_two(0)
+  { }
+
+  MMonElection(int o, epoch_t e, MonMap *m)
+    : Message(MSG_MON_ELECTION, HEAD_VERSION, COMPAT_VERSION),
+      fsid(m->fsid), op(o), epoch(e), quorum_features(0),
+      defunct_one(0), defunct_two(0)
+  {
+    // encode using full feature set; we will reencode for dest later,
+    // if necessary
+    m->encode(monmap_bl, CEPH_FEATURES_ALL);
   }
 private:
   ~MMonElection() {}
@@ -60,11 +74,22 @@ public:
   }
   
   void encode_payload(uint64_t features) {
+    if (monmap_bl.length() && (features & CEPH_FEATURE_MONENC) == 0) {
+      // reencode old-format monmap
+      MonMap t;
+      t.decode(monmap_bl);
+      monmap_bl.clear();
+      t.encode(monmap_bl, features);
+    }
+
     ::encode(fsid, payload);
     ::encode(op, payload);
     ::encode(epoch, payload);
     ::encode(monmap_bl, payload);
     ::encode(quorum, payload);
+    ::encode(quorum_features, payload);
+    ::encode(defunct_one, payload);
+    ::encode(defunct_two, payload);
   }
   void decode_payload() {
     bufferlist::iterator p = payload.begin();
@@ -76,6 +101,14 @@ public:
     ::decode(epoch, p);
     ::decode(monmap_bl, p);
     ::decode(quorum, p);
+    if (header.version >= 3)
+      ::decode(quorum_features, p);
+    else
+      quorum_features = 0;
+    if (header.version >= 4) {
+      ::decode(defunct_one, p);
+      ::decode(defunct_two, p);
+    }
   }
   
 };

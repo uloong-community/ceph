@@ -53,6 +53,14 @@ CephContext *common_preinit(const CephInitParameters &iparams,
     conf->set_val_or_die("daemonize", "true");
     conf->set_val_or_die("log_to_stderr", "false");
     conf->set_val_or_die("err_to_stderr", "true");
+
+    // different default keyring locations for osd and mds.  this is
+    // for backward compatibility.  moving forward, we want all keyrings
+    // in these locations.  the mon already forces $mon_data/keyring.
+    if (conf->name.is_mds())
+      conf->set_val("keyring", "$mds_data/keyring", false);
+    else if (conf->name.is_osd())
+      conf->set_val("keyring", "$osd_data/keyring", false);
     break;
 
   case CODE_ENVIRONMENT_LIBRARY:
@@ -71,6 +79,8 @@ CephContext *common_preinit(const CephInitParameters &iparams,
     conf->set_val_or_die("pid_file", "");
     conf->set_val_or_die("admin_socket", "");
     conf->set_val_or_die("log_file", "");
+    // use less memory for logs
+    conf->set_val_or_die("log_max_recent", "500");
   }
 
   return cct;
@@ -101,19 +111,12 @@ void complain_about_parse_errors(CephContext *cct,
  * same application. */
 void common_init_finish(CephContext *cct)
 {
-  ceph::crypto::init();
+  ceph::crypto::init(cct);
   cct->start_service_thread();
 
-  if (cct->_conf->log_flush_on_exit)
-    cct->_log->set_flush_on_exit();
-
-  // Trigger callbacks on any config observers that were waiting for
-  // it to become safe to start threads.
-  cct->_conf->set_val("internal_safe_to_start_threads", "true");
-  cct->_conf->call_all_observers();
-}
-
-void common_destroy_context(CephContext *cct)
-{
-  //delete cct;        // TODO: fix #845
+  if (cct->_conf->lockdep) {
+    g_lockdep = true;
+    ldout(cct,0) << "lockdep is enabled" << dendl;
+    lockdep_register_ceph_context(cct);
+  }
 }

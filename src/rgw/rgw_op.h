@@ -9,19 +9,22 @@
 #ifndef CEPH_RGW_OP_H
 #define CEPH_RGW_OP_H
 
+#include <limits.h>
+
 #include <string>
+#include <map>
 
 #include "rgw_common.h"
 #include "rgw_rados.h"
 #include "rgw_user.h"
+#include "rgw_bucket.h"
 #include "rgw_acl.h"
+#include "rgw_cors.h"
 
 using namespace std;
 
 struct req_state;
 class RGWHandler;
-
-void rgw_get_request_metadata(struct req_state *s, map<string, bufferlist>& attrs);
 
 /**
  * Provide the base class for all ops.
@@ -30,19 +33,26 @@ class RGWOp {
 protected:
   struct req_state *s;
   RGWHandler *dialect_handler;
+  RGWRados *store;
 public:
-  RGWOp() {}
+  RGWOp() : s(NULL), dialect_handler(NULL), store(NULL) {}
   virtual ~RGWOp() {}
 
-  virtual void init(struct req_state *s, RGWHandler *dialect_handler) {
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *dialect_handler) {
+    this->store = store;
     this->s = s;
     this->dialect_handler = dialect_handler;
   }
   virtual int verify_params() { return 0; }
   virtual bool prefetch_data() { return false; }
   virtual int verify_permission() = 0;
+  virtual int verify_op_mask();
   virtual void execute() = 0;
-  virtual const char *name() = 0;
+  virtual void send_response() {}
+  virtual void complete() { send_response(); }
+  virtual const string name() = 0;
+
+  virtual uint32_t op_mask() { return 0; }
 };
 
 class RGWGetObj : public RGWOp {
@@ -53,7 +63,6 @@ protected:
   const char *if_match;
   const char *if_nomatch;
   off_t ofs;
-  uint64_t len;
   uint64_t total_len;
   off_t start;
   off_t end;
@@ -67,15 +76,11 @@ protected:
   bool get_data;
   bool partial_content;
   rgw_obj obj;
+  utime_t gc_invalidate_time;
 
   int init_common();
 public:
-  RGWGetObj() {}
-
-  virtual bool prefetch_data() { return true; }
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWGetObj() {
     range_str = NULL;
     if_mod = NULL;
     if_unmod = NULL;
@@ -83,7 +88,6 @@ public:
     if_nomatch = NULL;
     start = 0;
     ofs = 0;
-    len = 0;
     total_len = 0;
     end = -1;
     mod_time = 0;
@@ -91,43 +95,60 @@ public:
     unmod_time = 0;
     mod_ptr = NULL;
     unmod_ptr = NULL;
-    attrs.clear();
+    get_data = false;
     partial_content = false;
     ret = 0;
+ }
 
-    /* get_data should not be initialized here! */
-  }
+  virtual bool prefetch_data() { return true; }
+
   void set_get_data(bool get_data) {
     this->get_data = get_data;
   }
   int verify_permission();
   void execute();
+  int read_user_manifest_part(rgw_bucket& bucket, RGWObjEnt& ent, RGWAccessControlPolicy *bucket_policy, off_t start_ofs, off_t end_ofs);
+  int iterate_user_manifest_parts(rgw_bucket& bucket, string& obj_prefix, RGWAccessControlPolicy *bucket_policy,
+                                  uint64_t *ptotal_len, bool read_data);
+  int handle_user_manifest(const char *prefix);
+
+  int get_data_cb(bufferlist& bl, off_t ofs, off_t len);
 
   virtual int get_params() = 0;
-  virtual int send_response(bufferlist& bl) = 0;
+  virtual int send_response_data(bufferlist& bl, off_t ofs, off_t len) = 0;
 
-  virtual const char *name() { return "get_obj"; }
+  virtual const string name() { return "get_obj"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
+
+#define RGW_LIST_BUCKETS_LIMIT_MAX 10000
 
 class RGWListBuckets : public RGWOp {
 protected:
   int ret;
-  RGWUserBuckets buckets;
+  bool sent_data;
+  string marker;
+  uint64_t limit;
+  uint64_t limit_max;
 
 public:
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    buckets.clear();
+  RGWListBuckets() : ret(0), sent_data(false) {
+    limit = limit_max = RGW_LIST_BUCKETS_LIMIT_MAX;
   }
-  RGWListBuckets() {}
 
   int verify_permission();
   void execute();
 
-  virtual int get_params()= 0;
-  virtual void send_response() = 0;
+  virtual int get_params() = 0;
+  virtual void send_response_begin(bool has_buckets) = 0;
+  virtual void send_response_data(RGWUserBuckets& buckets) = 0;
+  virtual void send_response_end() = 0;
+  virtual void send_response() {}
 
-  virtual const char *name() { return "list_buckets"; }
+  virtual bool should_get_stats() { return false; }
+
+  virtual const string name() { return "list_buckets"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 class RGWStatAccount : public RGWOp {
@@ -139,21 +160,20 @@ protected:
   uint64_t buckets_size_rounded;
 
 public:
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWStatAccount() {
     ret = 0;
     buckets_count = 0;
     buckets_objcount = 0;
     buckets_size = 0;
     buckets_size_rounded = 0;
   }
-  RGWStatAccount() {}
 
   int verify_permission();
   void execute();
 
   virtual void send_response() = 0;
-  virtual const char *name() { return "stat_account"; }
+  virtual const string name() { return "stat_account"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 class RGWListBucket : public RGWOp {
@@ -173,18 +193,10 @@ protected:
   int parse_max_keys();
 
 public:
-  RGWListBucket() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    prefix.clear();
-    marker.clear();
-    max_keys.clear();
-    delimiter.clear();
+  RGWListBucket() {
     max = 0;
     ret = 0;
-    objs.clear();
-    common_prefixes.clear();
+    default_max = 0;
     is_truncated = false;
   }
   int verify_permission();
@@ -192,7 +204,19 @@ public:
 
   virtual int get_params() = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "list_bucket"; }
+  virtual const string name() { return "list_bucket"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
+};
+
+class RGWGetBucketLogging : public RGWOp {
+public:
+  RGWGetBucketLogging() {}
+  int verify_permission();
+  void execute() {}
+
+  virtual void send_response() = 0;
+  virtual const string name() { return "get_bucket_logging"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 class RGWStatBucket : public RGWOp {
@@ -201,72 +225,58 @@ protected:
   RGWBucketEnt bucket;
 
 public:
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    ret = 0;
-    bucket.clear();
-  }
-  RGWStatBucket() {}
+  RGWStatBucket() : ret(0) {}
   ~RGWStatBucket() {}
 
   int verify_permission();
   void execute();
 
   virtual void send_response() = 0;
-  virtual const char *name() { return "stat_bucket"; }
+  virtual const string name() { return "stat_bucket"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 class RGWCreateBucket : public RGWOp {
 protected:
   int ret;
   RGWAccessControlPolicy policy;
+  string location_constraint;
+  string placement_rule;
+  RGWBucketInfo info;
+  obj_version ep_objv;
+
+  bufferlist in_data;
 
 public:
-  RGWCreateBucket() {}
+  RGWCreateBucket() : ret(0) {}
 
   int verify_permission();
   void execute();
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
-    ret = 0;
   }
   virtual int get_params() { return 0; }
   virtual void send_response() = 0;
-  virtual const char *name() { return "create_bucket"; }
+  virtual const string name() { return "create_bucket"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
 };
 
 class RGWDeleteBucket : public RGWOp {
 protected:
   int ret;
 
-public:
-  RGWDeleteBucket() {}
+  RGWObjVersionTracker objv_tracker;
 
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    ret = 0;
-  }
+public:
+  RGWDeleteBucket() : ret(0) {}
+
   int verify_permission();
   void execute();
 
   virtual void send_response() = 0;
-  virtual const char *name() { return "delete_bucket"; }
-};
-
-class RGWPutObjProcessor
-{
-protected:
-  struct req_state *s;
-public:
-  virtual ~RGWPutObjProcessor() {}
-  virtual int prepare(struct req_state *_s) {
-    s = _s;
-    return 0;
-  };
-  virtual int handle_data(bufferlist& bl, off_t ofs, void **phandle) = 0;
-  virtual int throttle_data(void *handle) = 0;
-  virtual int complete(string& etag, map<string, bufferlist>& attrs) = 0;
+  virtual const string name() { return "delete_bucket"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_DELETE; }
 };
 
 class RGWPutObj : public RGWOp {
@@ -281,18 +291,22 @@ protected:
   string etag;
   bool chunked_upload;
   RGWAccessControlPolicy policy;
+  const char *obj_manifest;
+  time_t mtime;
 
 public:
-  RGWPutObj() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWPutObj() {
     ret = 0;
     ofs = 0;
     supplied_md5_b64 = NULL;
     supplied_etag = NULL;
-    etag = "";
     chunked_upload = false;
+    obj_manifest = NULL;
+    mtime = 0;
+  }
+
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
 
@@ -305,23 +319,69 @@ public:
   virtual int get_params() = 0;
   virtual int get_data(bufferlist& bl) = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "put_obj"; }
+  virtual const string name() { return "put_obj"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
+};
+
+class RGWPostObj : public RGWOp {
+
+  friend class RGWPutObjProcessor;
+
+protected:
+  off_t min_len;
+  off_t max_len;
+  int ret;
+  int len;
+  off_t ofs;
+  const char *supplied_md5_b64;
+  const char *supplied_etag;
+  string etag;
+  string boundary;
+  bool data_pending;
+  string content_type;
+  RGWAccessControlPolicy policy;
+  map<string, bufferlist> attrs;
+
+public:
+  RGWPostObj() : min_len(0), max_len(LLONG_MAX), ret(0), len(0), ofs(0),
+		 supplied_md5_b64(NULL), supplied_etag(NULL),
+		 data_pending(false) {}
+
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
+    policy.set_ctx(s->cct);
+  }
+
+  int verify_permission();
+  void execute();
+
+  RGWPutObjProcessor *select_processor();
+  void dispose_processor(RGWPutObjProcessor *processor);
+
+  virtual int get_params() = 0;
+  virtual int get_data(bufferlist& bl) = 0;
+  virtual void send_response() = 0;
+  virtual const string name() { return "post_obj"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
 };
 
 class RGWPutMetadata : public RGWOp {
 protected:
   int ret;
   map<string, bufferlist> attrs;
-  bool has_policy;
+  bool has_policy, has_cors;
   RGWAccessControlPolicy policy;
+  RGWCORSConfiguration cors_config;
 
 public:
-  RGWPutMetadata() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWPutMetadata() {
+    has_cors = false;
     has_policy = false;
     ret = 0;
+  }
+
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
   int verify_permission();
@@ -329,7 +389,8 @@ public:
 
   virtual int get_params() = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "put_obj_metadata"; }
+  virtual const string name() { return "put_obj_metadata"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
 };
 
 class RGWDeleteObj : public RGWOp {
@@ -337,17 +398,14 @@ protected:
   int ret;
 
 public:
-  RGWDeleteObj() {}
+  RGWDeleteObj() : ret(0) {}
 
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    ret = 0;
-  }
   int verify_permission();
   void execute();
 
   virtual void send_response() = 0;
-  virtual const char *name() { return "delete_obj"; }
+  virtual const string name() { return "delete_obj"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_DELETE; }
 };
 
 class RGWCopyObj : public RGWOp {
@@ -373,6 +431,15 @@ protected:
   rgw_bucket dest_bucket;
   string dest_object;
   time_t mtime;
+  bool replace_attrs;
+  RGWBucketInfo src_bucket_info;
+  RGWBucketInfo dest_bucket_info;
+  string source_zone;
+  string client_id;
+  string op_id;
+
+  off_t last_ofs;
+
 
   int init_common();
 
@@ -380,10 +447,7 @@ protected:
   bool parse_copy_location(const char *src, string& bucket_name, string& object);
 
 public:
-  RGWCopyObj() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWCopyObj() {
     if_mod = NULL;
     if_unmod = NULL;
     if_match = NULL;
@@ -391,22 +455,30 @@ public:
     ofs = 0;
     len = 0;
     end = -1;
+    mod_time = 0;
+    unmod_time = 0;
     mod_ptr = NULL;
     unmod_ptr = NULL;
     ret = 0;
-    attrs.clear();
-    src_bucket.clear();
-    src_object.clear();
     mtime = 0;
+    replace_attrs = false;
+    last_ofs = 0;
+  }
+
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
     dest_policy.set_ctx(s->cct);
   }
   int verify_permission();
   void execute();
+  void progress_cb(off_t ofs);
 
   virtual int init_dest_policy() { return 0; }
   virtual int get_params() = 0;
+  virtual void send_partial_response(off_t ofs) {}
   virtual void send_response() = 0;
-  virtual const char *name() { return "copy_obj"; }
+  virtual const string name() { return "copy_obj"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
 };
 
 class RGWGetACLs : public RGWOp {
@@ -415,18 +487,14 @@ protected:
   string acls;
 
 public:
-  RGWGetACLs() {}
+  RGWGetACLs() : ret(0) {}
 
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    ret = 0;
-    acls.clear();
-  }
   int verify_permission();
   void execute();
 
   virtual void send_response() = 0;
-  virtual const char *name() { return "get_acls"; }
+  virtual const string name() { return "get_acls"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 class RGWPutACLs : public RGWOp {
@@ -436,21 +504,94 @@ protected:
   char *data;
 
 public:
-  RGWPutACLs() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWPutACLs() {
     ret = 0;
     len = 0;
     data = NULL;
   }
+  virtual ~RGWPutACLs() {
+    free(data);
+  }
+
   int verify_permission();
   void execute();
 
-  virtual int get_canned_policy(ACLOwner& owner, stringstream& ss) { return 0; }
+  virtual int get_policy_from_state(RGWRados *store, struct req_state *s, stringstream& ss) { return 0; }
   virtual int get_params() = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "put_acls"; }
+  virtual const string name() { return "put_acls"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
+};
+
+class RGWGetCORS : public RGWOp {
+protected:
+  int ret;
+  RGWCORSConfiguration bucket_cors;
+
+public:
+  RGWGetCORS() : ret(0) {}
+
+  int verify_permission();
+  void execute();
+
+  virtual void send_response() = 0;
+  virtual const string name() { return "get_cors"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
+};
+
+class RGWPutCORS : public RGWOp {
+protected:
+  int ret;
+  bufferlist cors_bl;
+
+public:
+  RGWPutCORS() {
+    ret = 0;
+  }
+  virtual ~RGWPutCORS() { }
+
+  int verify_permission();
+  void execute();
+
+  virtual int get_params() = 0;
+  virtual void send_response() = 0;
+  virtual const string name() { return "put_cors"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
+};
+
+class RGWDeleteCORS : public RGWOp {
+protected:
+  int ret;
+
+public:
+  RGWDeleteCORS() : ret(0) {}
+
+  int verify_permission();
+  void execute();
+
+  virtual void send_response() = 0;
+  virtual const string name() { return "delete_cors"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
+};
+
+class RGWOptionsCORS : public RGWOp {
+protected:
+  int ret;
+  RGWCORSRule *rule;
+  const char *origin, *req_hdrs, *req_meth;
+
+public:
+  RGWOptionsCORS() : ret(0), rule(NULL), origin(NULL),
+                     req_hdrs(NULL), req_meth(NULL) {
+  }
+
+  int verify_permission() {return 0;}
+  int validate_cors_request();
+  void execute();
+  void get_response_params(string& allowed_hdrs, string& exp_hdrs, unsigned *max_age);
+  virtual void send_response() = 0;
+  virtual const string name() { return "options_cors"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 class RGWInitMultipart : public RGWOp {
@@ -460,12 +601,12 @@ protected:
   RGWAccessControlPolicy policy;
 
 public:
-  RGWInitMultipart() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWInitMultipart() {
     ret = 0;
-    upload_id = "";
+  }
+
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
   int verify_permission();
@@ -473,7 +614,8 @@ public:
 
   virtual int get_params() = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "init_multipart"; }
+  virtual const string name() { return "init_multipart"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
 };
 
 class RGWCompleteMultipart : public RGWOp {
@@ -483,24 +625,26 @@ protected:
   string etag;
   char *data;
   int len;
+  uint64_t min_part_size;
 
 public:
-  RGWCompleteMultipart() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWCompleteMultipart() {
     ret = 0;
-    upload_id = "";
-    etag="";
     data = NULL;
     len = 0;
+    min_part_size = RGW_MIN_MULTIPART_SIZE;
   }
+  virtual ~RGWCompleteMultipart() {
+    free(data);
+  }
+
   int verify_permission();
   void execute();
 
   virtual int get_params() = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "complete_multipart"; }
+  virtual const string name() { return "complete_multipart"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_WRITE; }
 };
 
 class RGWAbortMultipart : public RGWOp {
@@ -508,17 +652,14 @@ protected:
   int ret;
 
 public:
-  RGWAbortMultipart() {}
+  RGWAbortMultipart() : ret(0) {}
 
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    ret = 0;
-  }
   int verify_permission();
   void execute();
 
   virtual void send_response() = 0;
-  virtual const char *name() { return "abort_multipart"; }
+  virtual const string name() { return "abort_multipart"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_DELETE; }
 };
 
 class RGWListMultipart : public RGWOp {
@@ -531,15 +672,14 @@ protected:
   RGWAccessControlPolicy policy;
 
 public:
-  RGWListMultipart() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
+  RGWListMultipart() {
     ret = 0;
-    upload_id = "";
-    parts.clear();
     max_parts = 1000;
     marker = 0;
+  }
+
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
     policy = RGWAccessControlPolicy(s->cct);
   }
   int verify_permission();
@@ -547,7 +687,8 @@ public:
 
   virtual int get_params() = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "list_multipart"; }
+  virtual const string name() { return "list_multipart"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 #define MP_META_SUFFIX ".meta"
@@ -618,12 +759,6 @@ public:
 struct RGWMultipartUploadEntry {
   RGWObjEnt obj;
   RGWMPObj mp;
-
-  void clear() {
-    obj.clear();
-    string empty;
-    mp.init(empty, empty);
-  }
 };
 
 class RGWListBucketMultiparts : public RGWOp {
@@ -640,41 +775,80 @@ protected:
   int default_max;
 
 public:
-  RGWListBucketMultiparts() {}
-
-  virtual void init(struct req_state *s, RGWHandler *h) {
-    RGWOp::init(s, h);
-    prefix.clear();
-    marker.clear();
-    next_marker.clear();
-    max_uploads = default_max;
-    delimiter.clear();
-    max_uploads = default_max;
+  RGWListBucketMultiparts() {
     ret = 0;
-    uploads.clear();
     is_truncated = false;
-    common_prefixes.clear();
   }
+
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *h) {
+    RGWOp::init(store, s, h);
+    max_uploads = default_max;
+  }
+
   int verify_permission();
   void execute();
 
   virtual int get_params() = 0;
   virtual void send_response() = 0;
-  virtual const char *name() { return "list_bucket_multiparts"; }
+  virtual const string name() { return "list_bucket_multiparts"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
+
+class RGWDeleteMultiObj : public RGWOp {
+protected:
+  int ret;
+  int max_to_delete;
+  size_t len;
+  char *data;
+  string bucket_name;
+  rgw_bucket bucket;
+  bool quiet;
+  bool status_dumped;
+
+
+public:
+  RGWDeleteMultiObj() {
+    ret = 0;
+    max_to_delete = 1000;
+    len = 0;
+    data = NULL;
+    quiet = false;
+    status_dumped = false;
+  }
+  int verify_permission();
+  void execute();
+
+  virtual int get_params() = 0;
+  virtual void send_status() = 0;
+  virtual void begin_response() = 0;
+  virtual void send_partial_response(pair<string,int>& result) = 0;
+  virtual void end_response() = 0;
+  virtual const string name() { return "multi_object_delete"; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_DELETE; }
+};
+
 
 class RGWHandler {
 protected:
+  RGWRados *store;
   struct req_state *s;
 
   int do_read_permissions(RGWOp *op, bool only_bucket);
-public:
-  RGWHandler() {}
-  virtual ~RGWHandler() {}
-  virtual int init(struct req_state *_s, FCGX_Request *fcgx);
 
-  virtual RGWOp *get_op() = 0;
-  virtual void put_op(RGWOp *op) = 0;
+  virtual RGWOp *op_get() { return NULL; }
+  virtual RGWOp *op_put() { return NULL; }
+  virtual RGWOp *op_delete() { return NULL; }
+  virtual RGWOp *op_head() { return NULL; }
+  virtual RGWOp *op_post() { return NULL; }
+  virtual RGWOp *op_copy() { return NULL; }
+  virtual RGWOp *op_options() { return NULL; }
+public:
+  RGWHandler() : store(NULL), s(NULL) {}
+  virtual ~RGWHandler();
+  virtual int init(RGWRados *store, struct req_state *_s, RGWClientIO *cio);
+
+  virtual RGWOp *get_op(RGWRados *store);
+  virtual void put_op(RGWOp *op);
   virtual int read_permissions(RGWOp *op) = 0;
   virtual int authorize() = 0;
 };

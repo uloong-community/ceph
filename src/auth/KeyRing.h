@@ -20,9 +20,8 @@
 #include "auth/Crypto.h"
 #include "auth/Auth.h"
 
-class md_config_t;
 
-class KeyRing {
+class KeyRing : public KeyStore {
   map<EntityName, EntityAuth> keys;
 
   int set_modifier(const char *type, const char *val, EntityName& name, map<string, bufferlist>& caps);
@@ -30,7 +29,8 @@ class KeyRing {
 public:
   /* Create a KeyRing from a Ceph context.
    * We will use the configuration stored inside the context. */
-  static int from_ceph_context(CephContext *cct, KeyRing **pkeyring);
+  int from_ceph_context(CephContext *cct);
+
   /* Create an empty KeyRing */
   static KeyRing *create_empty();
 
@@ -54,10 +54,33 @@ public:
     secret = k->second.key;
     return true;
   }
+  bool get_service_secret(uint32_t service_id, uint64_t secret_id,
+			  CryptoKey& secret) const {
+    return false;
+  }
+  bool get_caps(const EntityName& name,
+		const std::string& type, AuthCapsInfo& caps) const {
+    map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
+    if (k == keys.end())
+      return false;
+    map<string,bufferlist>::const_iterator i = k->second.caps.find(type);
+    if (i != k->second.caps.end()) {
+      caps.caps = i->second;
+    }
+    return true;
+  }
 
   // modifiers
   void add(const EntityName& name, EntityAuth &a) {
     keys[name] = a;
+  }
+  void add(const EntityName& name, CryptoKey &k) {
+    EntityAuth a;
+    a.key = k;
+    keys[name] = a;
+  }
+  void remove(const EntityName& name) {
+    keys.erase(name);
   }
   void set_caps(EntityName& name, map<string, bufferlist>& caps) {
     keys[name].caps = caps;
@@ -71,15 +94,17 @@ public:
   void import(CephContext *cct, KeyRing& other);
 
   // encoders
-  void encode(bufferlist& bl) const {
-    __u8 struct_v = 1;
-    ::encode(struct_v, bl);
-    ::encode(keys, bl);
-  }
   void decode(bufferlist::iterator& bl);
 
   void encode_plaintext(bufferlist& bl);
+  void encode_formatted(string label, Formatter *f, bufferlist& bl);
 };
-WRITE_CLASS_ENCODER(KeyRing)
+
+// don't use WRITE_CLASS_ENCODER macro because we don't have an encode
+// macro.  don't juse encode_plaintext in that case because it is not
+// wrappable; it assumes it gets the entire bufferlist.
+static inline void decode(KeyRing& kr, bufferlist::iterator& p) {
+  kr.decode(p);
+}
 
 #endif

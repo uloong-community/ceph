@@ -1,83 +1,198 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
+#include <errno.h>
+
 #include "common/ceph_context.h"
 #include "common/dout.h"
 #include "common/Mutex.h"
-#include "include/rados/librados.h"
+#include "include/Context.h"
+#include "include/rados/librados.hpp"
+#include "include/rbd/librbd.hpp"
 
-#include "LibrbdWriteback.h"
+#include "librbd/AioRequest.h"
+#include "librbd/ImageCtx.h"
+#include "librbd/internal.h"
+#include "librbd/LibrbdWriteback.h"
+
+#include "include/assert.h"
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
 #define dout_prefix *_dout << "librbdwriteback: "
 
-// If we change the librados api to use an overrideable class for callbacks
-// (like it does with watch/notify) this will be much nicer
-struct CallbackArgs {
-  CephContext *cct;
-  Context *ctx;
-  Mutex *lock;
-  CallbackArgs(CephContext *cct, Context *c, Mutex *l) :
-    cct(cct), ctx(c), lock(l) {}
-};
+namespace librbd {
 
-static void librbd_writeback_librados_aio_cb(rados_completion_t c, void *arg)
-{
-  CallbackArgs *args = reinterpret_cast<CallbackArgs *>(arg);
-  ldout(args->cct, 20) << "aio_cb completing " << dendl;
+  /**
+   * callback to finish a rados completion as a Context
+   *
+   * @param c completion
+   * @param arg Context* recast as void*
+   */
+  void context_cb(rados_completion_t c, void *arg)
   {
-    Mutex::Locker l(*args->lock);
-    args->ctx->complete(rados_aio_get_return_value(c));
+    Context *con = reinterpret_cast<Context *>(arg);
+    con->finish(rados_aio_get_return_value(c));
+    delete con;
   }
-  rados_aio_release(c);
-  ldout(args->cct, 20) << "aio_cb finished" << dendl;
-  delete args;
-}
 
-LibrbdWriteback::LibrbdWriteback(const librados::IoCtx& io, Mutex& lock)
-  : m_tid(0), m_lock(lock)
-{
-  m_ioctx.dup(io);
-}
+  /**
+   * context to wrap another context in a Mutex
+   *
+   * @param cct cct
+   * @param c context to finish
+   * @param l mutex to lock
+   */
+  class C_Request : public Context {
+  public:
+    C_Request(CephContext *cct, Context *c, Mutex *l)
+      : m_cct(cct), m_ctx(c), m_lock(l) {}
+    virtual ~C_Request() {}
+    virtual void finish(int r) {
+      ldout(m_cct, 20) << "aio_cb completing " << dendl;
+      {
+	Mutex::Locker l(*m_lock);
+	m_ctx->complete(r);
+      }
+      ldout(m_cct, 20) << "aio_cb finished" << dendl;
+    }
+  private:
+    CephContext *m_cct;
+    Context *m_ctx;
+    Mutex *m_lock;
+  };
 
-tid_t LibrbdWriteback::read(const object_t& oid,
-			    const object_locator_t& oloc,
-			    uint64_t off, uint64_t len, snapid_t snapid,
-			    bufferlist *pbl, uint64_t trunc_size,
-			    __u32 trunc_seq, Context *onfinish)
-{
-  CallbackArgs *args = new CallbackArgs((CephContext *)m_ioctx.cct(),
-					onfinish, &m_lock);
-  librados::AioCompletion *rados_cb =
-    librados::Rados::aio_create_completion(args, librbd_writeback_librados_aio_cb, NULL);
+  class C_OrderedWrite : public Context {
+  public:
+    C_OrderedWrite(CephContext *cct, LibrbdWriteback::write_result_d *result,
+		   LibrbdWriteback *wb)
+      : m_cct(cct), m_result(result), m_wb_handler(wb) {}
+    virtual ~C_OrderedWrite() {}
+    virtual void finish(int r) {
+      ldout(m_cct, 20) << "C_OrderedWrite completing " << m_result << dendl;
+      {
+	Mutex::Locker l(m_wb_handler->m_lock);
+	assert(!m_result->done);
+	m_result->done = true;
+	m_result->ret = r;
+	m_wb_handler->complete_writes(m_result->oid);
+      }
+      ldout(m_cct, 20) << "C_OrderedWrite finished " << m_result << dendl;
+    }
+  private:
+    CephContext *m_cct;
+    LibrbdWriteback::write_result_d *m_result;
+    LibrbdWriteback *m_wb_handler;
+  };
 
-  m_ioctx.snap_set_read(snapid.val);
-  m_ioctx.aio_read(oid.name, rados_cb, pbl, len, off);
-  return ++m_tid;
-}
+  LibrbdWriteback::LibrbdWriteback(ImageCtx *ictx, Mutex& lock)
+    : m_tid(0), m_lock(lock), m_ictx(ictx)
+  {
+  }
 
-tid_t LibrbdWriteback::write(const object_t& oid,
+  void LibrbdWriteback::read(const object_t& oid,
 			     const object_locator_t& oloc,
-			     uint64_t off, uint64_t len,
-			     const SnapContext& snapc,
-			     const bufferlist &bl, utime_t mtime,
-			     uint64_t trunc_size, __u32 trunc_seq,
-			     Context *oncommit)
-{
-  CallbackArgs *args = new CallbackArgs((CephContext *)m_ioctx.cct(),
-					oncommit, &m_lock);
-  librados::AioCompletion *rados_cb =
-    librados::Rados::aio_create_completion(args, NULL, librbd_writeback_librados_aio_cb);
-  // TODO: find a way to make this less stupid
-  vector<librados::snap_t> snaps;
-  for (vector<snapid_t>::const_iterator it = snapc.snaps.begin();
-       it != snapc.snaps.end(); ++it) {
-    snaps.push_back(it->val);
+			     uint64_t off, uint64_t len, snapid_t snapid,
+			     bufferlist *pbl, uint64_t trunc_size,
+			     __u32 trunc_seq, Context *onfinish)
+  {
+    // on completion, take the mutex and then call onfinish.
+    Context *req = new C_Request(m_ictx->cct, onfinish, &m_lock);
+    librados::AioCompletion *rados_completion =
+      librados::Rados::aio_create_completion(req, context_cb, NULL);
+    librados::ObjectReadOperation op;
+    op.read(off, len, pbl, NULL);
+    int flags = m_ictx->get_read_flags(snapid);
+    int r = m_ictx->data_ctx.aio_operate(oid.name, rados_completion, &op,
+					 snapid, flags, NULL);
+    rados_completion->release();
+    assert(r >= 0);
   }
 
-  m_ioctx.snap_set_read(CEPH_NOSNAP);
-  m_ioctx.selfmanaged_snap_set_write_ctx(snapc.seq.val, snaps);
-  m_ioctx.aio_write(oid.name, rados_cb, bl, len, off);
-  return ++m_tid;
+  bool LibrbdWriteback::may_copy_on_write(const object_t& oid, uint64_t read_off, uint64_t read_len, snapid_t snapid)
+  {
+    m_ictx->snap_lock.get_read();
+    librados::snap_t snap_id = m_ictx->snap_id;
+    m_ictx->parent_lock.get_read();
+    uint64_t overlap = 0;
+    m_ictx->get_parent_overlap(snap_id, &overlap);
+    m_ictx->parent_lock.put_read();
+    m_ictx->snap_lock.put_read();
+
+    uint64_t object_no = oid_to_object_no(oid.name, m_ictx->object_prefix);
+
+    // reverse map this object extent onto the parent
+    vector<pair<uint64_t,uint64_t> > objectx;
+    Striper::extent_to_file(m_ictx->cct, &m_ictx->layout,
+			  object_no, 0, m_ictx->layout.fl_object_size,
+			  objectx);
+    uint64_t object_overlap = m_ictx->prune_parent_extents(objectx, overlap);
+    bool may = object_overlap > 0;
+    ldout(m_ictx->cct, 10) << "may_copy_on_write " << oid << " " << read_off << "~" << read_len << " = " << may << dendl;
+    return may;
+  }
+
+  tid_t LibrbdWriteback::write(const object_t& oid,
+			       const object_locator_t& oloc,
+			       uint64_t off, uint64_t len,
+			       const SnapContext& snapc,
+			       const bufferlist &bl, utime_t mtime,
+			       uint64_t trunc_size, __u32 trunc_seq,
+			       Context *oncommit)
+  {
+    m_ictx->snap_lock.get_read();
+    librados::snap_t snap_id = m_ictx->snap_id;
+    m_ictx->parent_lock.get_read();
+    uint64_t overlap = 0;
+    m_ictx->get_parent_overlap(snap_id, &overlap);
+    m_ictx->parent_lock.put_read();
+    m_ictx->snap_lock.put_read();
+
+    uint64_t object_no = oid_to_object_no(oid.name, m_ictx->object_prefix);
+    
+    // reverse map this object extent onto the parent
+    vector<pair<uint64_t,uint64_t> > objectx;
+    Striper::extent_to_file(m_ictx->cct, &m_ictx->layout,
+			  object_no, 0, m_ictx->layout.fl_object_size,
+			  objectx);
+    uint64_t object_overlap = m_ictx->prune_parent_extents(objectx, overlap);
+    write_result_d *result = new write_result_d(oid.name, oncommit);
+    m_writes[oid.name].push(result);
+    ldout(m_ictx->cct, 20) << "write will wait for result " << result << dendl;
+    C_OrderedWrite *req_comp = new C_OrderedWrite(m_ictx->cct, result, this);
+    AioWrite *req = new AioWrite(m_ictx, oid.name,
+				 object_no, off, objectx, object_overlap,
+				 bl, snapc, snap_id,
+				 req_comp);
+    req->send();
+    return ++m_tid;
+  }
+
+  void LibrbdWriteback::complete_writes(const std::string& oid)
+  {
+    assert(m_lock.is_locked());
+    std::queue<write_result_d*>& results = m_writes[oid];
+    ldout(m_ictx->cct, 20) << "complete_writes() oid " << oid << dendl;
+    std::list<write_result_d*> finished;
+
+    while (!results.empty()) {
+      write_result_d *result = results.front();
+      if (!result->done)
+	break;
+      finished.push_back(result);
+      results.pop();
+    }
+
+    if (results.empty())
+      m_writes.erase(oid);
+
+    for (std::list<write_result_d*>::iterator it = finished.begin();
+	 it != finished.end(); ++it) {
+      write_result_d *result = *it;
+      ldout(m_ictx->cct, 20) << "complete_writes() completing " << result
+			     << dendl;
+      result->oncommit->complete(result->ret);
+      delete result;
+    }
+  }
 }

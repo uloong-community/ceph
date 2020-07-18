@@ -15,9 +15,13 @@
 #ifndef __CEPH_OS_HOBJECT_H
 #define __CEPH_OS_HOBJECT_H
 
+#include <string.h>
+#include "include/types.h"
 #include "include/object.h"
 #include "include/cmp.h"
+
 #include "json_spirit/json_spirit_value.h"
+#include "include/assert.h"   // spirit clobbers it!
 
 typedef uint64_t filestore_hobject_key_t;
 
@@ -29,7 +33,11 @@ struct hobject_t {
   object_t oid;
   snapid_t snap;
   uint32_t hash;
+private:
   bool max;
+public:
+  int64_t pool;
+  string nspace;
 
 private:
   string key;
@@ -38,20 +46,42 @@ public:
   const string &get_key() const {
     return key;
   }
-  
-  hobject_t() : snap(0), hash(0), max(false) {}
 
-  hobject_t(object_t oid, const string& key, snapid_t snap, uint64_t hash) : 
+  string to_str() const;
+
+  static bool match_hash(uint32_t to_check, uint32_t bits, uint32_t match) {
+    return (match & ~((~0)<<bits)) == (to_check & ~((~0)<<bits));
+  }
+  bool match(uint32_t bits, uint32_t match) const {
+    return match_hash(hash, bits, match);
+  }
+  
+  hobject_t() : snap(0), hash(0), max(false), pool(-1) {}
+
+  hobject_t(object_t oid, const string& key, snapid_t snap, uint64_t hash,
+	    int64_t pool, string nspace) :
     oid(oid), snap(snap), hash(hash), max(false),
+    pool(pool), nspace(nspace),
     key(oid.name == key ? string() : key) {}
 
-  hobject_t(const sobject_t &soid, const string &key, uint32_t hash) : 
+  hobject_t(const sobject_t &soid, const string &key, uint32_t hash,
+	    int64_t pool, string nspace) :
     oid(soid.oid), snap(soid.snap), hash(hash), max(false),
+    pool(pool), nspace(nspace),
     key(soid.oid.name == key ? string() : key) {}
+
+  /// @return min hobject_t ret s.t. ret.hash == this->hash
+  hobject_t get_boundary() const {
+    if (is_max())
+      return *this;
+    hobject_t ret;
+    ret.hash = hash;
+    return ret;
+  }
 
   /* Do not use when a particular hash function is needed */
   explicit hobject_t(const sobject_t &o) :
-    oid(o.oid), snap(o.snap), max(false) {
+    oid(o.oid), snap(o.snap), max(false), pool(-1) {
     hash = __gnu_cxx::hash<sobject_t>()(o);
   }
 
@@ -73,14 +103,27 @@ public:
     return retval;
   }
 
+  /**
+   * Returns set S of strings such that for any object
+   * h where h.match(bits, mask), there is some string
+   * s \in S such that s is a prefix of h.to_str().
+   * Furthermore, for any s \in S, s is a prefix of
+   * h.str() implies that h.match(bits, mask).
+   */
+  static set<string> get_prefixes(
+    uint32_t bits,
+    uint32_t mask,
+    int64_t pool);
+
+  filestore_hobject_key_t get_filestore_key_u32() const {
+    assert(!max);
+    return _reverse_nibbles(hash);
+  }
   filestore_hobject_key_t get_filestore_key() const {
     if (max)
       return 0x100000000ull;
     else
-      return _reverse_nibbles(hash);
-  }
-  void set_filestore_key(uint32_t v) {
-    hash = _reverse_nibbles(v);
+      return get_filestore_key_u32();
   }
 
   const string& get_effective_key() const {
@@ -91,14 +134,12 @@ public:
 
   void swap(hobject_t &o) {
     hobject_t temp(o);
-    o.oid = oid;
-    o.key = key;
-    o.snap = snap;
-    o.hash = hash;
-    oid = temp.oid;
-    key = temp.key;
-    snap = temp.snap;
-    hash = temp.hash;
+    o = (*this);
+    (*this) = temp;
+  }
+
+  string get_namespace() const {
+    return nspace;
   }
 
   void encode(bufferlist& bl) const;
@@ -106,6 +147,12 @@ public:
   void decode(json_spirit::Value& v);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<hobject_t*>& o);
+  friend bool operator<(const hobject_t&, const hobject_t&);
+  friend bool operator>(const hobject_t&, const hobject_t&);
+  friend bool operator<=(const hobject_t&, const hobject_t&);
+  friend bool operator>=(const hobject_t&, const hobject_t&);
+  friend bool operator==(const hobject_t&, const hobject_t&);
+  friend bool operator!=(const hobject_t&, const hobject_t&);
 };
 WRITE_CLASS_ENCODER(hobject_t)
 
@@ -121,9 +168,15 @@ namespace __gnu_cxx {
 
 ostream& operator<<(ostream& out, const hobject_t& o);
 
-WRITE_EQ_OPERATORS_5(hobject_t, oid, get_key(), snap, hash, max)
+WRITE_EQ_OPERATORS_7(hobject_t, oid, get_key(), snap, hash, max, pool, nspace)
 // sort hobject_t's by <max, get_filestore_key(hash), key, oid, snapid>
-WRITE_CMP_OPERATORS_5(hobject_t, max, get_filestore_key(), get_effective_key(), oid, snap)
-
+WRITE_CMP_OPERATORS_7(hobject_t,
+		      max,
+		      get_filestore_key(),
+		      nspace,
+		      pool,
+		      get_effective_key(),
+		      oid,
+		      snap)
 
 #endif

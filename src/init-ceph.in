@@ -12,16 +12,16 @@
 # Description:       Enable Ceph distributed file system services.
 ### END INIT INFO
 
-RUN_DIR=/var/run/ceph
-
 # if we start up as ./mkcephfs, assume everything else is in the
 # current directory too.
 if [ `dirname $0` = "." ] && [ $PWD != "/etc/init.d" ]; then
     BINDIR=.
+    SBINDIR=.
     LIBDIR=.
     ETCDIR=.
 else
     BINDIR=@bindir@
+    SBINDIR=@prefix@/sbin
     LIBDIR=@libdir@/ceph
     ETCDIR=@sysconfdir@/ceph
 fi
@@ -100,8 +100,8 @@ docrun=
 allhosts=0
 debug=0
 monaddr=
-dobtrfs=1
-dobtrfsumount=0
+dofsmount=1
+dofsumount=0
 verbose=0
 
 while echo $1 | grep -q '^-'; do     # FIXME: why not '^-'?
@@ -130,14 +130,14 @@ case $1 in
 	    shift
 	    MON_ADDR=$1
 	    ;;
-    --btrfs)
-	    dobtrfs=1
+    --btrfs | --fsmount)
+	    dofsmount=1
 	    ;;
-    --nobtrfs)
-	    dobtrfs=0
+    --nobtrfs | --nofsmount)
+	    dofsmount=0
 	    ;;
-    --btrfsumount)
-	    dobtrfsumount=1
+    --btrfsumount | --fsumount)
+	    dofsumount=1
 	    ;;
     --conf | -c)
 	    [ -z "$2" ] && usage_exit
@@ -165,6 +165,7 @@ verify_conf
 command=$1
 [ -n "$*" ] && shift
 
+get_local_name_list
 get_name_list "$@"
 
 for name in $what; do
@@ -178,16 +179,19 @@ for name in $what; do
     binary="$BINDIR/ceph-$type"
     cmd="$binary -i $id"
 
-    get_conf pid_file "$RUN_DIR/$type.$id.pid" "pid file"
-    if [ -n "$pid_file" ]; then
-	do_cmd "mkdir -p "`dirname $pid_file`
-	cmd="$cmd --pid-file $pid_file"
-    fi
+    get_conf run_dir "/var/run/ceph" "run dir"
 
-    get_conf log_dir "" "log dir"
-    [ -n "$log_dir" ] && do_cmd "mkdir -p $log_dir"
+    get_conf pid_file "$run_dir/$type.$id.pid" "pid file"
 
     if [ "$command" = "start" ]; then
+	if [ -n "$pid_file" ]; then
+	    do_cmd "mkdir -p "`dirname $pid_file`
+	    cmd="$cmd --pid-file $pid_file"
+	fi
+
+	get_conf log_dir "" "log dir"
+	[ -n "$log_dir" ] && do_cmd "mkdir -p $log_dir"
+
         get_conf auto_start "" "auto start"
         if [ "$auto_start" = "no" ] || [ "$auto_start" = "false" ] || [ "$auto_start" = "0" ]; then
             if [ -z "$@" ]; then
@@ -209,22 +213,20 @@ for name in $what; do
     fi
 
     # conf file
-    if [ "$host" = "$hostname" ]; then
-	cur_conf=$conf
-    else
-	if echo $pushed_to | grep -v -q " $host "; then
-	    scp -q $conf $host:/tmp/ceph.conf.$$
-	    pushed_to="$pushed_to $host "
-	fi
-	cur_conf="/tmp/ceph.conf.$$"
-    fi
-    cmd="$cmd -c $cur_conf"
+    cmd="$cmd -c $conf"
 
     if echo $name | grep -q ^osd; then
-	get_conf osd_data "" "osd data"
-	get_conf btrfs_path "$osd_data" "btrfs path"  # mount point defaults so osd data
-	get_conf btrfs_devs "" "btrfs devs"
-	first_dev=`echo $btrfs_devs | cut '-d ' -f 1`
+	get_conf osd_data "/var/lib/ceph/osd/ceph-$id" "osd data"
+	get_conf fs_path "$osd_data" "fs path"  # mount point defaults so osd data
+        get_conf fs_devs "" "devs"
+	if [ -z "$fs_devs" ]; then
+	    # try to fallback to old keys
+	    get_conf tmp_btrfs_devs "" "btrfs devs"
+	    if [ -n "$tmp_btrfs_devs" ]; then
+		fs_devs="$tmp_btrfs_devs"
+	    fi
+	fi
+        first_dev=`echo $fs_devs | cut '-d ' -f 1`
     fi
 
     # do lockfile, if RH
@@ -234,50 +236,124 @@ for name in $what; do
 	lockfile=""
     fi
 
+    get_conf asok "$run_dir/ceph-$type.$id.asok" "admin socket"
+
     case "$command" in
 	start)
             # Increase max_open_files, if the configuration calls for it.
-            get_conf max_open_files "0" "max open files"
-            if [ $max_open_files != "0" ]; then
-                # Note: Don't try to do math with these numbers, because POSIX shells
-                # can't do 64-bit math (natively). Just treat them as strings.
-                cur=`ulimit -n`
-                if [ "x$max_open_files" != "x$cur" ]; then
-                    ulimit -n $max_open_files
-                fi
-            fi
+            get_conf max_open_files "32768" "max open files"
 
             # build final command
 	    wrap=""
 	    runmode=""
 	    runarg=""
 	    
-	    [ -z "$crun" ] && get_conf_bool crun "0" "restart on core dump"
-	    [ "$crun" -eq 1 ] && wrap="$BINDIR/ceph-run"
+	    [ -z "$docrun" ] && get_conf_bool docrun "0" "restart on core dump"
+	    [ "$docrun" -eq 1 ] && wrap="$BINDIR/ceph-run"
 	    
 	    [ -z "$dovalgrind" ] && get_conf_bool valgrind "" "valgrind"
 	    [ -n "$valgrind" ] && wrap="$wrap valgrind $valgrind"
 	    
 	    [ -n "$wrap" ] && runmode="-f &" && runarg="-f"
+	    [ -n "$max_open_files" ] && files="ulimit -n $max_open_files;"
 
-	    cmd="$wrap $cmd $runmode"
+	    cmd="$files $wrap $cmd $runmode"
 	    
-	    if [ $dobtrfs -eq 1 ] && [ -n "$btrfs_devs" ]; then
+	    if [ $dofsmount -eq 1 ] && [ -n "$fs_devs" ]; then
 		get_conf pre_mount "true" "pre mount command"
-		get_conf btrfs_opt "noatime" "btrfs options"
-		[ -n "$btrfs_opt" ] && btrfs_opt="-o $btrfs_opt"
+		get_conf fs_type "" "osd mkfs type"
+
+		if [ -z "$fs_type" ]; then
+		    # try to fallback to to old keys
+		    get_conf tmp_devs "" "btrfs devs"
+		    if [ -n "$tmp_devs" ]; then
+			fs_type="btrfs"
+		    else
+		        echo No filesystem type defined!
+		        exit 0
+                    fi
+		fi
+
+		get_conf fs_opt "" "osd mount options $fs_type"
+		if [ -z "$fs_opt" ]; then
+		    if [ "$fs_type" = "btrfs" ]; then
+		        #try to fallback to old keys
+			get_conf fs_opt "" "btrfs options"
+		    fi
+
+		    if [ -z "$fs_opt" ]; then
+			if [ "$fs_type" = "xfs" ]; then
+			    fs_opt="rw,noatime,inode64"
+			else
+		            #fallback to use at least noatime
+		            fs_opt="rw,noatime"
+			fi
+		    fi
+		fi
+
+		[ -n "$fs_opt" ] && fs_opt="-o $fs_opt"
 		[ -n "$pre_mount" ] && do_cmd "$pre_mount"
-		echo Mounting Btrfs on $host:$btrfs_path
-		do_root_cmd "modprobe btrfs ; btrfs device scan || btrfsctl -a ; egrep -q '^[^ ]+ $btrfs_path' /proc/mounts || mount -t btrfs $btrfs_opt $first_dev $btrfs_path"
+
+		if [ "$fs_type" = "btrfs" ]; then
+		    echo Mounting Btrfs on $host:$fs_path
+		    do_root_cmd "modprobe btrfs ; btrfs device scan || btrfsctl -a ; egrep -q '^[^ ]+ $fs_path' /proc/mounts || mount -t btrfs $fs_opt $first_dev $fs_path"
+		else
+		    echo Mounting $fs_type on $host:$fs_path
+		    do_root_cmd "modprobe $fs_type ; egrep -q '^[^ ]+ $fs_path' /proc/mounts || mount -t $fs_type $fs_opt $first_dev $fs_path"
+		fi
 	    fi
+
+	    if [ "$type" = "osd" ]; then
+		get_conf update_crush "" "osd crush update on start"
+		if [ "${update_crush:-1}" = "1" -o "{$update_crush:-1}" = "true" ]; then
+		    # update location in crush; put in some suitable defaults on the
+                    # command line, ceph.conf can override what it wants
+		    get_conf osd_location "" "osd crush location"
+		    get_conf osd_weight "" "osd crush initial weight"
+		    defaultweight="$(do_cmd "df $osd_data/. | tail -1 | awk '{ d= \$2/1073741824 ; r = sprintf(\"%.2f\", d); print r }'")"
+		    get_conf osd_keyring "$osd_data/keyring" "keyring"
+		    do_cmd "$BINDIR/ceph \
+			--name=osd.$id \
+			--keyring=$osd_keyring \
+			osd crush create-or-move \
+			-- \
+			$id \
+			${osd_weight:-${defaultweight:-1}} \
+			root=default \
+			host=$host \
+			$osd_location \
+			|| :"
+		fi
+	    fi
+
 	    echo Starting Ceph $name on $host...
-	    mkdir -p $RUN_DIR
+	    mkdir -p $run_dir
 	    get_conf pre_start_eval "" "pre start eval"
 	    [ -n "$pre_start_eval" ] && $pre_start_eval
 	    get_conf pre_start "" "pre start command"
 	    get_conf post_start "" "post start command"
 	    [ -n "$pre_start" ] && do_cmd "$pre_start"
-	    do_cmd "$cmd" $runarg
+	    do_cmd_okfail "$cmd" $runarg
+	    if [ "$ERR" != "0" ]; then
+		EXIT_STATUS=$ERR
+	    fi
+
+	    if [ "$type" = "mon" ]; then
+		# this will only work if we are using default paths
+		# for the mon data and admin socket.  if so, run
+		# ceph-create-keys.  this is the case for (normal)
+		# chef and ceph-deploy clusters, which is who needs
+		# these keys.  it's also true for default installs
+		# via mkcephfs, which is fine too; there is no harm
+		# in creating these keys.
+		get_conf mon_data "/var/lib/ceph/mon/ceph-$id" "mon data"
+		if [ "$mon_data" = "/var/lib/ceph/mon/ceph-$id" -a "$asok" = "/var/run/ceph/ceph-mon.$id.asok" ]; then
+		    echo Starting ceph-create-keys on $host...
+		    cmd2="$SBINDIR/ceph-create-keys -i $id 2> /dev/null &"
+		    do_cmd "$cmd2"
+		fi
+	    fi
+
 	    [ -n "$post_start" ] && do_cmd "$post_start"
 	    [ -n "$lockfile" ] && [ "$?" -eq 0 ] && touch $lockfile
 	    ;;
@@ -289,15 +365,16 @@ for name in $what; do
 	    stop_daemon $name ceph-$type $pid_file
 	    [ -n "$post_stop" ] && do_cmd "$post_stop"
 	    [ -n "$lockfile" ] && [ "$?" -eq 0 ] && rm -f $lockfile
-	    if [ $dobtrfsumount -eq 1 ] && [ -n "$btrfs_devs" ]; then
-		echo Unmounting Btrfs on $host:$btrfs_path
-		do_root_cmd "umount $btrfs_path || true"
+	    if [ $dofsumount -eq 1 ] && [ -n "$fs_devs" ]; then
+		echo Unmounting OSD volume on $host:$fs_path
+		do_root_cmd "umount $fs_path || true"
 	    fi
 	    ;;
 
 	status)
 	    if daemon_is_running $name ceph-$type $id $pid_file; then
-                echo "$name: running..."
+		echo -n "$name: running "
+		do_cmd "$BINDIR/ceph --admin-daemon $asok version 2>/dev/null" || echo unknown
             elif [ -e "$pid_file" ]; then
                 # daemon is dead, but pid file still exists
                 echo "$name: dead."
@@ -352,5 +429,12 @@ for name in $what; do
 	    ;;
     esac
 done
+
+# activate latent osds?
+if [ "$command" = "start" -a "$BINDIR" != "." ]; then
+    if [ "$*" = "" ] || echo $* | grep -q ^osd\$ ; then
+	ceph-disk activate-all
+    fi
+fi
 
 exit $EXIT_STATUS
