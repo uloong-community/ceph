@@ -40,7 +40,7 @@
 #include "common/config.h"
 
 
-#define DOUT_SUBSYS monc
+#define dout_subsys ceph_subsys_monc
 #undef dout_prefix
 #define dout_prefix *_dout << "monclient" << (hunting ? "(hunting)":"") << ": "
 
@@ -97,10 +97,8 @@ int MonClient::build_initial_monmap(CephContext *cct, MonMap &monmap)
   }
 
   // fsid from conf?
-  if (cct->_conf->fsid.length()) {
-    if (!monmap.fsid.parse(cct->_conf->fsid.c_str())) {
-      cerr << " failed to parse fsid '" << cct->_conf->fsid << "'" << std::endl;
-    }
+  if (!cct->_conf->fsid.is_zero()) {
+    monmap.fsid = cct->_conf->fsid;
   }
 
   // -m foo?
@@ -223,10 +221,12 @@ int MonClient::get_monmap_privately()
   bool temp_msgr = false;
   SimpleMessenger* smessenger = NULL;
   if (!messenger) {
-    messenger = smessenger = new SimpleMessenger(cct);
-    smessenger->register_entity(entity_name_t::CLIENT(-1));
+    messenger = smessenger = new SimpleMessenger(cct,
+                                                 entity_name_t::CLIENT(-1),
+						 "temp_mon_client",
+                                                 getpid());
     messenger->add_dispatcher_head(this);
-    smessenger->start_with_nonce(getpid());
+    smessenger->start();
     temp_msgr = true; 
   }
   
@@ -257,7 +257,7 @@ int MonClient::get_monmap_privately()
     messenger->shutdown();
     if (smessenger)
       smessenger->wait();
-    messenger->destroy();
+    delete messenger;
     messenger = 0;
     monc_lock.Lock();
   }

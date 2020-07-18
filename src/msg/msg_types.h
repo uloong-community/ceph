@@ -20,9 +20,11 @@
 #include "tcp.h"
 #include "include/encoding.h"
 
+namespace ceph {
+  class Formatter;
+}
 
 extern ostream& operator<<(ostream& out, const sockaddr_storage &ss);
-
 
 class entity_name_t {
 public:
@@ -105,6 +107,9 @@ public:
     ::decode(_type, bl);
     ::decode(_num, bl);
   }
+  void dump(Formatter *f) const;
+
+  static void generate_test_instances(list<entity_name_t*>& o);
 };
 WRITE_CLASS_ENCODER(entity_name_t)
 
@@ -305,6 +310,16 @@ struct entity_addr_t {
     }
   }
 
+  bool is_ip() const {
+    switch (addr.ss_family) {
+    case AF_INET:
+    case AF_INET6:
+      return true;
+    default:
+      return false;
+    }
+  }
+
   bool parse(const char *s, const char **end = 0);
 
   void encode(bufferlist& bl) const {
@@ -317,6 +332,10 @@ struct entity_addr_t {
     ::decode(nonce, bl);
     ::decode(addr, bl);
   }
+
+  void dump(Formatter *f) const;
+
+  static void generate_test_instances(list<entity_addr_t*>& o);
 };
 WRITE_CLASS_ENCODER(entity_addr_t)
 

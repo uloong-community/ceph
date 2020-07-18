@@ -36,53 +36,26 @@
 #include "common/perf_counters.h"
 
 #include "osd/osd_types.h"
-#include "osd/PG.h"  // yuck
 
 #include "common/config.h"
+#include "common/errno.h"
 #include <sstream>
 
-#define DOUT_SUBSYS mon
+#define dout_subsys ceph_subsys_mon
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, mon, pg_map)
-static ostream& _prefix(std::ostream *_dout, Monitor *mon, PGMap& pg_map) {
+static ostream& _prefix(std::ostream *_dout, const Monitor *mon, const PGMap& pg_map) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< "(" << mon->get_state_name()
 		<< ").pg v" << pg_map.version << " ";
 }
 
-class RatioMonitor : public md_config_obs_t {
-  PGMonitor *mon;
-public:
-  RatioMonitor(PGMonitor *pgmon) : mon(pgmon) {}
-  virtual ~RatioMonitor() {}
-  virtual const char **get_tracked_conf_keys() const {
-    static const char *KEYS[] = { "mon_osd_full_ratio",
-				  "mon_osd_nearfull_ratio",
-				  NULL };
-    return KEYS;
-  }
-  virtual void handle_conf_change(const md_config_t *conf,
-				  const std::set<std::string>& changed) {
-    mon->update_full_ratios(((float)conf->mon_osd_full_ratio) / 100,
-			    ((float)conf->mon_osd_nearfull_ratio) / 100);
-  }
-};
-
 PGMonitor::PGMonitor(Monitor *mn, Paxos *p)
   : PaxosService(mn, p),
-    ratio_lock("PGMonitor::ratio_lock"),
-    need_full_ratio_update(false),
-    need_nearfull_ratio_update(false)
-{
-  ratio_monitor = new RatioMonitor(this);
-  g_conf->add_observer(ratio_monitor);
-}
+    need_check_down_pgs(false)
+{ }
 
-PGMonitor::~PGMonitor()
-{
-  g_conf->remove_observer(ratio_monitor);
-  delete ratio_monitor;
-}
+PGMonitor::~PGMonitor() {}
 
 /*
  Tick function to update the map based on performance every N seconds
@@ -99,6 +72,7 @@ void PGMonitor::on_active()
 {
   if (mon->is_leader()) {
     check_osd_map(mon->osdmon()->osdmap.epoch);
+    need_check_down_pgs = true;
   }
 
   update_logger();
@@ -137,20 +111,6 @@ void PGMonitor::update_logger()
   mon->cluster_logger->set(l_cluster_num_bytes, pg_map.pg_sum.stats.sum.num_bytes);
 }
 
-void PGMonitor::update_full_ratios(float full_ratio, float nearfull_ratio)
-{
-  Mutex::Locker l(ratio_lock);
-  dout(10) << "update_full_ratios full " << full_ratio << " nearfull " << nearfull_ratio << dendl;
-  if (full_ratio != 0) {
-    new_full_ratio = full_ratio;
-    need_full_ratio_update = true;
-  }
-  if (nearfull_ratio != 0) {
-    new_nearfull_ratio = nearfull_ratio;
-    need_nearfull_ratio_update = true;
-  }
-}
-
 void PGMonitor::tick() 
 {
   if (!paxos->is_active()) return;
@@ -159,25 +119,11 @@ void PGMonitor::tick()
   handle_osd_timeouts();
 
   if (mon->is_leader()) {
-    ratio_lock.Lock();
     bool propose = false;
-    if (need_full_ratio_update) {
-      dout(10) << "tick need full ratio update " << new_full_ratio << dendl;
-      need_full_ratio_update = false;
-      if (pg_map.full_ratio != new_full_ratio) {
-	pending_inc.full_ratio = new_full_ratio;
-	propose = true;
-      }
-    }
-    if (need_nearfull_ratio_update) {
-      dout(10) << "tick need nearfull ratio update " << new_nearfull_ratio << dendl;
-      need_nearfull_ratio_update = false;
-      if (pg_map.nearfull_ratio != new_nearfull_ratio) {
-	pending_inc.nearfull_ratio = new_nearfull_ratio;
-	propose = true;
-      }
-    }
-    ratio_lock.Unlock();
+    
+    if (need_check_down_pgs && check_down_pgs())
+      propose = true;
+    
     if (propose) {
       propose_pending();
     }
@@ -191,11 +137,11 @@ void PGMonitor::create_initial()
   dout(10) << "create_initial -- creating initial map" << dendl;
 }
 
-bool PGMonitor::update_from_paxos()
+void PGMonitor::update_from_paxos()
 {
   version_t paxosv = paxos->get_version();
   if (paxosv == pg_map.version)
-    return true;
+    return;
   assert(paxosv >= pg_map.version);
 
   if (pg_map.version != paxos->get_stashed_version()) {
@@ -211,7 +157,8 @@ bool PGMonitor::update_from_paxos()
     catch (const std::exception &e) {
       dout(0) << "update_from_paxos: error parsing update: "
 	      << e.what() << dendl;
-      return false;
+      assert(0 == "update_from_paxos: error parsing update");
+      return;
     }
   } 
 
@@ -231,7 +178,8 @@ bool PGMonitor::update_from_paxos()
     catch (const std::exception &e) {
       dout(0) << "update_from_paxos: error parsing "
 	      << "incremental update: " << e.what() << dendl;
-      return false;
+      assert(0 == "update_from_paxos: error parsing incremental update");
+      return;
     }
 
     pg_map.apply_incremental(inc);
@@ -266,8 +214,6 @@ bool PGMonitor::update_from_paxos()
   send_pg_creates();
 
   update_logger();
-
-  return true;
 }
 
 void PGMonitor::handle_osd_timeouts()
@@ -289,6 +235,18 @@ void PGMonitor::create_pending()
 {
   pending_inc = PGMap::Incremental();
   pending_inc.version = pg_map.version + 1;
+  if (pg_map.version == 0) {
+    // pull initial values from first leader mon's config
+    pending_inc.full_ratio = g_conf->mon_osd_full_ratio;
+    if (pending_inc.full_ratio > 1.0)
+      pending_inc.full_ratio /= 100.0;
+    pending_inc.nearfull_ratio = g_conf->mon_osd_nearfull_ratio;
+    if (pending_inc.nearfull_ratio > 1.0)
+      pending_inc.nearfull_ratio /= 100.0;
+  } else {
+    pending_inc.full_ratio = pg_map.full_ratio;
+    pending_inc.nearfull_ratio = pg_map.nearfull_ratio;
+  }
   dout(10) << "create_pending v " << pending_inc.version << dendl;
 }
 
@@ -629,6 +587,20 @@ void PGMonitor::check_osd_map(epoch_t epoch)
 	pending_inc.osd_stat_rm.erase(p->first);
 	pending_inc.osd_stat_updates[p->first]; 
       }
+
+    // this is conservative: we want to know if any osds (maybe) got marked down.
+    for (map<int32_t,uint8_t>::iterator p = inc.new_state.begin();
+	 p != inc.new_state.end();
+	 ++p) {
+      if (p->second & CEPH_OSD_UP) {   // true if marked up OR down, but we're too lazy to check which
+	need_check_down_pgs = true;
+	// clear out the last_osd_report for this OSD
+        map<int, utime_t>::iterator report = last_osd_report.find(p->first);
+        if (report != last_osd_report.end()) {
+          last_osd_report.erase(report);
+        }
+      }
+    }
   }
 
   bool propose = false;
@@ -639,6 +611,9 @@ void PGMonitor::check_osd_map(epoch_t epoch)
 
   // scan pg space?
   if (register_new_pgs())
+    propose = true;
+
+  if (need_check_down_pgs && check_down_pgs())
     propose = true;
   
   if (propose)
@@ -700,7 +675,7 @@ bool PGMonitor::register_new_pgs()
     int64_t poolid = p->first;
     pg_pool_t &pool = p->second;
     int ruleno = pool.get_crush_ruleset();
-    if (!osdmap->crush.rule_exists(ruleno)) 
+    if (!osdmap->crush->rule_exists(ruleno)) 
       continue;
 
     if (pool.get_last_change() <= pg_map.last_pg_scan ||
@@ -722,27 +697,14 @@ bool PGMonitor::register_new_pgs()
       created++;
       register_pg(pool, pgid, pool.get_last_change(), new_pool);
     }
-
-    for (ps_t ps = 0; ps < pool.get_lpg_num(); ps++) {
-      for (int osd = 0; osd < osdmap->get_max_osd(); osd++) {
-	pg_t pgid(ps, poolid, osd);
-	if (pg_map.pg_stat.count(pgid)) {
-	  dout(20) << "register_new_pgs  have " << pgid << dendl;
-	  continue;
-	}
-	created++;
-	register_pg(pool, pgid, pool.get_last_change(), new_pool);
-      }
-    }
   }
 
-  int max = MIN(osdmap->get_max_osd(), osdmap->crush.get_max_devices());
   int removed = 0;
   for (set<pg_t>::iterator p = pg_map.creating_pgs.begin();
        p != pg_map.creating_pgs.end();
        p++) {
-    if (p->preferred() >= max) {
-      dout(20) << " removing creating_pg " << *p << " because preferred >= max osd or crush device" << dendl;
+    if (p->preferred() >= 0) {
+      dout(20) << " removing creating_pg " << *p << " because it is localized and obsolete" << dendl;
       pending_inc.pg_remove.insert(*p);
       removed++;
     }
@@ -757,8 +719,13 @@ bool PGMonitor::register_new_pgs()
   for (hash_map<pg_t,pg_stat_t>::const_iterator p = pg_map.pg_stat.begin();
        p != pg_map.pg_stat.end(); ++p) {
     if (!osdmap->have_pg_pool(p->first.pool())) {
-      dout(20) << " removing creating_pg " << p->first << " because "
+      dout(20) << " removing pg_stat " << p->first << " because "
 	       << "containing pool deleted" << dendl;
+      pending_inc.pg_remove.insert(p->first);
+      ++removed;
+    }
+    if (p->first.preferred() >= 0) {
+      dout(20) << " removing localized pg " << p->first << dendl;
       pending_inc.pg_remove.insert(p->first);
       ++removed;
     }
@@ -780,9 +747,6 @@ void PGMonitor::send_pg_creates()
   map<int, MOSDPGCreate*> msg;
   utime_t now = ceph_clock_now(g_ceph_context);
   
-  OSDMap *osdmap = &mon->osdmon()->osdmap;
-  int max = MIN(osdmap->get_max_osd(), osdmap->crush.get_max_devices());
-
   for (set<pg_t>::iterator p = pg_map.creating_pgs.begin();
        p != pg_map.creating_pgs.end();
        p++) {
@@ -799,8 +763,8 @@ void PGMonitor::send_pg_creates()
     }
     int osd = acting[0];
 
-    // don't send creates for non-existant preferred osds!
-    if (pgid.preferred() >= max)
+    // don't send creates for localized pgs
+    if (pgid.preferred() >= 0)
       continue;
 
     // throttle?
@@ -812,9 +776,9 @@ void PGMonitor::send_pg_creates()
 	     << " in epoch " << pg_map.pg_stat[pgid].created << dendl;
     if (msg.count(osd) == 0)
       msg[osd] = new MOSDPGCreate(mon->osdmon()->osdmap.get_epoch());
-    msg[osd]->mkpg[pgid].created = pg_map.pg_stat[pgid].created;
-    msg[osd]->mkpg[pgid].parent = pg_map.pg_stat[pgid].parent;
-    msg[osd]->mkpg[pgid].split_bits = pg_map.pg_stat[pgid].parent_split_bits;
+    msg[osd]->mkpg[pgid] = pg_create_t(pg_map.pg_stat[pgid].created,
+				       pg_map.pg_stat[pgid].parent,
+				       pg_map.pg_stat[pgid].parent_split_bits);
   }
 
   for (map<int, MOSDPGCreate*>::iterator p = msg.begin();
@@ -825,6 +789,39 @@ void PGMonitor::send_pg_creates()
     last_sent_pg_create[p->first] = ceph_clock_now(g_ceph_context);
   }
 }
+
+bool PGMonitor::check_down_pgs()
+{
+  dout(10) << "check_down_pgs" << dendl;
+
+  OSDMap *osdmap = &mon->osdmon()->osdmap;
+  bool ret = false;
+
+  for (hash_map<pg_t,pg_stat_t>::iterator p = pg_map.pg_stat.begin();
+       p != pg_map.pg_stat.end();
+       ++p) {
+    if ((p->second.state & PG_STATE_STALE) == 0 &&
+	p->second.acting.size() &&
+	osdmap->is_down(p->second.acting[0])) {
+      dout(10) << " marking pg " << p->first << " stale with acting " << p->second.acting << dendl;
+
+      map<pg_t,pg_stat_t>::iterator q = pending_inc.pg_stat_updates.find(p->first);
+      pg_stat_t *stat;
+      if (q == pending_inc.pg_stat_updates.end()) {
+	stat = &pending_inc.pg_stat_updates[p->first];
+	*stat = p->second;
+      } else {
+	stat = &q->second;
+      }
+      stat->state |= PG_STATE_STALE;
+      stat->last_unstale = ceph_clock_now(g_ceph_context);
+      ret = true;
+    }
+  }
+  need_check_down_pgs = false;
+  return ret;
+}
+
 
 bool PGMonitor::preprocess_command(MMonCommand *m)
 {
@@ -919,6 +916,9 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
       stringstream ds;
       jsf.flush(ds);
       rdata.append(ds);
+    }
+    else if (m->cmd[1] == "dump_stuck") {
+      r = dump_stuck_pg_stats(ss, rdata, args);
     }
     else if (m->cmd[1] == "dump_pools_json") {
       ss << "ok";
@@ -1024,51 +1024,87 @@ bool PGMonitor::prepare_command(MMonCommand *m)
   stringstream ss;
   pg_t pgid;
   epoch_t epoch = mon->osdmon()->osdmap.get_epoch();
+  int r = -EINVAL;
   string rs;
 
-  if (m->cmd.size() <= 1 || m->cmd[1] != "force_create_pg") {
-    // nothing here yet
-    ss << "unrecognized command";
-    goto out;
+  if (m->cmd.size() >= 1 && m->cmd[1] == "force_create_pg") {
+    if (m->cmd.size() <= 2) {
+      ss << "usage: pg force_create_pg <pg>";
+      goto out;
+    }
+    if (!pgid.parse(m->cmd[2].c_str())) {
+      ss << "pg " << m->cmd[2] << " invalid";
+      goto out;
+    }
+    if (!pg_map.pg_stat.count(pgid)) {
+      ss << "pg " << pgid << " dne";
+      goto out;
+    }
+    if (pg_map.creating_pgs.count(pgid)) {
+      ss << "pg " << pgid << " already creating";
+      goto out;
+    }
+    {
+      pg_stat_t& s = pending_inc.pg_stat_updates[pgid];
+      s.state = PG_STATE_CREATING;
+      s.created = epoch;
+      s.last_change = ceph_clock_now(g_ceph_context);
+    }
+    ss << "pg " << m->cmd[2] << " now creating, ok";
+    getline(ss, rs);
+    paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+    return true;
   }
-  if (m->cmd.size() <= 2) {
-    ss << "usage: pg force_create_pg <pg>";
-    goto out;
+  else if (m->cmd.size() > 1 && m->cmd[1] == "set_full_ratio") {
+    if (m->cmd.size() != 3) {
+      ss << "set_full_ratio takes exactly one argument: the new full ratio";
+      goto out;
+    }
+    const char *start = m->cmd[2].c_str();
+    char *end = (char *)start;
+    float n = strtof(start, &end);
+    if (*end != '\0') { // conversion didn't work
+      ss << "could not convert " << m->cmd[2] << " to a float";
+      goto out;
+    }
+    pending_inc.full_ratio = n;
+    paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+    return true;
   }
-  if (!pgid.parse(m->cmd[2].c_str())) {
-    ss << "pg " << m->cmd[2] << " invalid";
-    goto out;
+  else if (m->cmd.size() > 1 && m->cmd[1] == "set_nearfull_ratio") {
+    if (m->cmd.size() != 3) {
+      ss << "set_nearfull_ratio takes exactly one argument: the new nearfull ratio";
+      goto out;
+    }
+    const char *start = m->cmd[2].c_str();
+    char *end = (char *)start;
+    float n = strtof(start, &end);
+    if (*end != '\0') { // conversion didn't work
+      ss << "could not convert " << m->cmd[2] << " to a float";
+      goto out;
+    }
+    pending_inc.nearfull_ratio = n;
+    paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+    return true;
   }
-  if (!pg_map.pg_stat.count(pgid)) {
-    ss << "pg " << pgid << " dne";
-    goto out;
-  }
-  if (pg_map.creating_pgs.count(pgid)) {
-    ss << "pg " << pgid << " already creating";
-    goto out;
-  }
-  pending_inc.pg_stat_updates[pgid].state = PG_STATE_CREATING;
-  pending_inc.pg_stat_updates[pgid].created = epoch;
-  ss << "pg " << m->cmd[2] << " now creating, ok";
-  getline(ss, rs);
-  paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
-  return true;
 
  out:
-  int err = -EINVAL;
   getline(ss, rs);
-  mon->reply_command(m, err, rs, paxos->get_version());
+  if (r < 0 && rs.length() == 0)
+    rs = cpp_strerror(r);
+  mon->reply_command(m, r, rs, paxos->get_version());
   return false;
 }
 
-enum health_status_t PGMonitor::get_health(std::ostream &ss) const
+void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
+			   list<pair<health_status_t,string> > *detail) const
 {
-  enum health_status_t ret(HEALTH_OK);
   map<string,int> note;
-
   hash_map<int,int>::const_iterator p = pg_map.num_pg_by_state.begin();
   hash_map<int,int>::const_iterator p_end = pg_map.num_pg_by_state.end();
   for (; p != p_end; ++p) {
+    if (p->first & PG_STATE_STALE)
+      note["stale"] += p->second;
     if (p->first & PG_STATE_DOWN)
       note["down"] += p->second;
     if (p->first & PG_STATE_DEGRADED)
@@ -1081,24 +1117,187 @@ enum health_status_t PGMonitor::get_health(std::ostream &ss) const
       note["repair"] += p->second;
     if (p->first & PG_STATE_SPLITTING)
       note["splitting"] += p->second;
+    if (p->first & PG_STATE_RECOVERING)
+      note["recovering"] += p->second;
+    if (p->first & PG_STATE_INCOMPLETE)
+      note["incomplete"] += p->second;
+    if (p->first & PG_STATE_BACKFILL)
+      note["backfill"] += p->second;
   }
+
+  hash_map<pg_t, pg_stat_t> stuck_pgs;
+  utime_t now(ceph_clock_now(g_ceph_context));
+  utime_t cutoff = now - utime_t(g_conf->mon_pg_stuck_threshold, 0);
+
+  pg_map.get_stuck_stats(PGMap::STUCK_INACTIVE, cutoff, stuck_pgs);
+  if (!stuck_pgs.empty()) {
+    note["stuck inactive"] = stuck_pgs.size();
+  }
+  stuck_pgs.clear();
+
+  pg_map.get_stuck_stats(PGMap::STUCK_UNCLEAN, cutoff, stuck_pgs);
+  if (!stuck_pgs.empty()) {
+    note["stuck unclean"] = stuck_pgs.size();
+  }
+  stuck_pgs.clear();
+
+  pg_map.get_stuck_stats(PGMap::STUCK_STALE, cutoff, stuck_pgs);
+  if (!stuck_pgs.empty()) {
+    note["stuck stale"] = stuck_pgs.size();
+  }
+
+  if (detail) {
+    for (hash_map<pg_t,pg_stat_t>::iterator p = stuck_pgs.begin();
+	 p != stuck_pgs.end();
+	 ++p) {
+      ostringstream ss;
+      ss << "pg " << p->first << " is stuck " << pg_state_string(p->second.state)
+	 << ", last acting " << p->second.acting;
+      detail->push_back(make_pair(HEALTH_WARN, ss.str()));
+    }
+  }
+
   if (!note.empty()) {
-    ret = HEALTH_WARN;
     for (map<string,int>::iterator p = note.begin(); p != note.end(); p++) {
-      if (p != note.begin())
-	ss << ", ";
+      ostringstream ss;
       ss << p->second << " pgs " << p->first;
+      summary.push_back(make_pair(HEALTH_WARN, ss.str()));
+    }
+    if (detail) {
+      for (hash_map<pg_t,pg_stat_t>::const_iterator p = pg_map.pg_stat.begin();
+	   p != pg_map.pg_stat.end();
+	   ++p) {
+	if (p->second.state & (PG_STATE_STALE |
+			       PG_STATE_DOWN |
+			       PG_STATE_DEGRADED |
+			       PG_STATE_INCONSISTENT |
+			       PG_STATE_PEERING |
+			       PG_STATE_REPAIR |
+			       PG_STATE_SPLITTING |
+			       PG_STATE_RECOVERING |
+			       PG_STATE_INCOMPLETE |
+			       PG_STATE_BACKFILL) &&
+	    stuck_pgs.count(p->first) == 0) {
+	  ostringstream ss;
+	  ss << "pg " << p->first << " is " << pg_state_string(p->second.state);
+	  if (p->second.stats.sum.num_objects_unfound)
+	    ss << ", " << p->second.stats.sum.num_objects_unfound << " unfound";
+	  detail->push_back(make_pair(HEALTH_WARN, ss.str()));
+	}
+      }
     }
   }
 
   stringstream rss;
   pg_map.recovery_summary(rss);
   if (!rss.str().empty()) {
-    if (ret != HEALTH_OK)
-      ss << ", ";
-    ret = HEALTH_WARN;
-    ss << rss.str();
+    summary.push_back(make_pair(HEALTH_WARN, "recovery " + rss.str()));
+    if (detail)
+      detail->push_back(make_pair(HEALTH_WARN, "recovery " + rss.str()));
+  }
+  
+  check_full_osd_health(summary, detail, pg_map.full_osds, "full", HEALTH_ERR);
+  check_full_osd_health(summary, detail, pg_map.nearfull_osds, "near full", HEALTH_WARN);
+}
+
+void PGMonitor::check_full_osd_health(list<pair<health_status_t,string> >& summary,
+				      list<pair<health_status_t,string> > *detail,
+				      const set<int>& s, const char *desc,
+				      health_status_t sev) const
+{
+  if (s.size() > 0) {
+    ostringstream ss;
+    ss << s.size() << " " << desc << " osd(s)";
+    summary.push_back(make_pair(sev, ss.str()));
+    if (detail) {
+      for (set<int>::const_iterator p = s.begin(); p != s.end(); ++p) {
+	ostringstream ss;
+	const osd_stat_t& os = pg_map.osd_stat.find(*p)->second;
+	int ratio = (int)(((float)os.kb_used) / (float) os.kb * 100.0);
+	ss << "osd." << *p << " is " << desc << " at " << ratio << "%";
+	detail->push_back(make_pair(sev, ss.str()));
+      }
+    }
+  }
+}
+
+int PGMonitor::dump_stuck_pg_stats(ostream& ss,
+				   bufferlist& rdata,
+				   vector<const char*>& args) const
+{
+  string format = "plain";
+  string val;
+  int threshold = g_conf->mon_pg_stuck_threshold;
+  int seconds;
+  ostringstream err;
+
+  if (args.size() < 2) {
+    ss << "Must specify inactive or unclean or stale.";
+    return -EINVAL;
   }
 
-  return ret;
+  PGMap::StuckPG stuck_type = PGMap::STUCK_NONE;
+  string type = args[1];
+  if (type == "inactive")
+    stuck_type = PGMap::STUCK_INACTIVE;
+  if (type == "unclean")
+    stuck_type = PGMap::STUCK_UNCLEAN;
+  if (type == "stale")
+    stuck_type = PGMap::STUCK_STALE;
+  if (stuck_type == PGMap::STUCK_NONE) {
+    ss << "Invalid stuck type '" << type
+       << "'. Valid types are: inactive, unclean, or stale";
+    return -EINVAL;
+  }
+
+  for (std::vector<const char*>::iterator i = args.begin() + 2;
+       i != args.end(); ) {
+    if (ceph_argparse_double_dash(args, i)) {
+      break;
+    } else if (ceph_argparse_witharg(args, i, &val,
+				     "-f", "--format", (char*)NULL)) {
+      if (val != "json" && val != "plain") {
+	ss << "format must be json or plain";
+	return -EINVAL;
+      }
+      format = val;
+    } else if (ceph_argparse_withint(args, i, &seconds, &err,
+				     "-t", "--threshold", (char*)NULL)) {
+      if (!err.str().empty()) {
+	ss << err.str();
+	return -EINVAL;
+      }
+      threshold = seconds;
+    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
+      stringstream ds;
+      ds << "Usage: ceph pg dump_stuck inactive|unclean|stale [options]" << std::endl
+	 << std::endl
+	 << "Get stats for pgs that have not been active, clean, or refreshed in some number of seconds." << std::endl
+	 << std::endl
+	 << "Options: " << std::endl
+	 << "  -h, --help                   display usage info" << std::endl
+	 << "  -f, --format [plain|json]    output format (default: plain)" << std::endl
+	 << "  -t, --threshold [seconds]    how many seconds 'stuck' is (default: 300)" << std::endl;
+      rdata.append(ds);
+      return 0;
+    } else {
+      ss << "invalid argument '" << *i << "'";
+      return -EINVAL;
+    }
+  }
+
+  utime_t now(ceph_clock_now(g_ceph_context));
+  utime_t cutoff = now - utime_t(threshold, 0);
+
+  stringstream ds;
+  if (format == "json") {
+    JSONFormatter jsf(true);
+    pg_map.dump_stuck(&jsf, stuck_type, cutoff);
+    jsf.flush(ds);
+  } else {
+    pg_map.dump_stuck_plain(ds, stuck_type, cutoff);
+  }
+  rdata.append(ds);
+  ss << "ok";
+  return 0;
 }

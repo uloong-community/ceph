@@ -35,6 +35,7 @@
 
 #include "auth/KeyRing.h"
 #include "messages/MOSDRepScrub.h"
+#include "OpRequest.h"
 
 #include <map>
 #include <memory>
@@ -45,8 +46,11 @@ using namespace std;
 #include <ext/hash_set>
 using namespace __gnu_cxx;
 
+#include "OpRequest.h"
+#include "common/shared_cache.hpp"
+#include "common/simple_cache.hpp"
 
-#define CEPH_OSD_PROTOCOL     9 /* cluster internal */
+#define CEPH_OSD_PROTOCOL    10 /* cluster internal */
 
 
 enum {
@@ -120,6 +124,8 @@ class ReplicatedPG;
 
 class AuthAuthorizeHandlerRegistry;
 
+class OpsFlightSocketHook;
+
 extern const coll_t meta_coll;
 
 class OSD : public Dispatcher {
@@ -160,6 +166,7 @@ protected:
   void create_logger();
   void tick();
   void _dispatch(Message *m);
+  void dispatch_op(OpRequestRef op);
 
 public:
   ClassHandler  *class_handler;
@@ -250,23 +257,30 @@ public:
 
 private:
   // -- heartbeat --
+  /// information about a heartbeat peer
+  struct HeartbeatInfo {
+    Connection *con;    ///< peer connection
+    utime_t first_tx;   ///< time we sent our first ping request
+    utime_t last_tx;    ///< last time we sent a ping request
+    utime_t last_rx;    ///< last time we got a ping reply
+    epoch_t epoch;      ///< most recent epoch we wanted this peer
+  };
   Mutex heartbeat_lock;
   Cond heartbeat_cond;
   bool heartbeat_stop;
-  epoch_t heartbeat_epoch;
-  map<int, epoch_t> heartbeat_to, heartbeat_from;
-  map<int, utime_t> heartbeat_from_stamp;
-  map<int, Connection*> heartbeat_to_con, heartbeat_from_con;
+  bool heartbeat_need_update;   ///< true if we need to refresh our heartbeat peers
+  epoch_t heartbeat_epoch;      ///< last epoch we updated our heartbeat peers
+  map<int,HeartbeatInfo> heartbeat_peers;  ///< map of osd id to HeartbeatInfo
   utime_t last_mon_heartbeat;
-  Messenger *hbin_messenger, *hbout_messenger;
+  Messenger *hbclient_messenger, *hbserver_messenger;
   
-  void _add_heartbeat_source(int p, map<int, epoch_t>& old_from, map<int, utime_t>& old_from_stamp,
-			     map<int,Connection*>& old_con);
-  void update_heartbeat_peers();
+  void _add_heartbeat_peer(int p);
+  void maybe_update_heartbeat_peers();
   void reset_heartbeat_peers();
   void heartbeat();
   void heartbeat_check();
   void heartbeat_entry();
+  void need_heartbeat_peer_update();
 
   struct T_Heartbeat : public Thread {
     OSD *osd;
@@ -304,20 +318,20 @@ private:
   void update_osd_stat();
   
   // -- waiters --
-  list<class Message*> finished;
+  list<OpRequestRef> finished;
   Mutex finished_lock;
   
-  void take_waiters(list<class Message*>& ls) {
+  void take_waiters(list<OpRequestRef>& ls) {
     finished_lock.Lock();
     finished.splice(finished.end(), ls);
     finished_lock.Unlock();
   }
-  void take_waiter(Message *o) {
+  void take_waiter(OpRequestRef op) {
     finished_lock.Lock();
-    finished.push_back(o);
+    finished.push_back(op);
     finished_lock.Unlock();
   }
-  void push_waiters(list<class Message*>& ls) {
+  void push_waiters(list<OpRequestRef>& ls) {
     assert(osd_lock.is_locked());   // currently, at least.  be careful if we change this (see #743)
     finished_lock.Lock();
     finished.splice(finished.begin(), ls);
@@ -325,6 +339,13 @@ private:
   }
   void do_waiters();
   
+  // -- op tracking --
+  OpTracker op_tracker;
+  void check_ops_in_flight();
+  void dump_ops_in_flight(ostream& ss);
+  friend class OpsFlightSocketHook;
+  OpsFlightSocketHook *admin_ops_hook;
+
   // -- op queue --
   deque<PG*> op_queue;
   int op_queue_len;
@@ -350,8 +371,8 @@ private:
     }
   } op_wq;
 
-  void enqueue_op(PG *pg, Message *op);
-  void requeue_ops(PG *pg, list<Message*>& ls);
+  void enqueue_op(PG *pg, OpRequestRef op);
+  void requeue_ops(PG *pg, list<OpRequestRef>& ls);
   void dequeue_op(PG *pg);
   static void static_dequeueop(OSD *o, PG *pg) {
     o->dequeue_op(pg);
@@ -368,7 +389,7 @@ private:
   OSDMapRef       osdmap;
   utime_t         had_map_since;
   RWLock          map_lock;
-  list<Message*>  waiting_for_osdmap;
+  list<OpRequestRef>  waiting_for_osdmap;
 
   Mutex peer_map_epoch_lock;
   map<int, epoch_t> peer_map_epoch;
@@ -381,31 +402,49 @@ private:
 			   Session *session = 0);
   void _share_map_outgoing(const entity_inst_t& inst);
 
-  void wait_for_new_map(Message *m);
+  void wait_for_new_map(OpRequestRef op);
   void handle_osd_map(class MOSDMap *m);
   void note_down_osd(int osd);
   void note_up_osd(int osd);
   
-  void advance_map(ObjectStore::Transaction& t);
+  void advance_map(ObjectStore::Transaction& t, C_Contexts *tfin);
   void activate_map(ObjectStore::Transaction& t, list<Context*>& tfin);
 
   // osd map cache (past osd maps)
-  map<epoch_t,OSDMapRef > map_cache;
-  map<epoch_t,bufferlist> map_inc_bl;
-  map<epoch_t,bufferlist> map_bl;
   Mutex map_cache_lock;
+  SharedLRU<epoch_t, OSDMap> map_cache;
+  SimpleLRU<epoch_t, bufferlist> map_bl_cache;
+  SimpleLRU<epoch_t, bufferlist> map_bl_inc_cache;
+
 
   OSDMapRef get_map(epoch_t e);
-  OSDMapRef add_map(OSDMap *o);
-  void add_map_bl(epoch_t e, bufferlist& bl);
-  void add_map_inc_bl(epoch_t e, bufferlist& bl);
-  void trim_map_cache(epoch_t oldest);
-  void trim_map_bl_cache(epoch_t oldest);
-  void clear_map_cache();
+  OSDMapRef add_map(OSDMap *o) {
+    Mutex::Locker l(map_cache_lock);
+    return _add_map(o);
+  }
+  OSDMapRef _add_map(OSDMap *o);
 
-  bool get_map_bl(epoch_t e, bufferlist& bl);
+  void add_map_bl(epoch_t e, bufferlist& bl) {
+    Mutex::Locker l(map_cache_lock);
+    return _add_map_bl(e, bl);
+  }
+  void pin_map_bl(epoch_t e, bufferlist &bl);
+  void _add_map_bl(epoch_t e, bufferlist& bl);
+  bool get_map_bl(epoch_t e, bufferlist& bl) {
+    Mutex::Locker l(map_cache_lock);
+    return _get_map_bl(e, bl);
+  }
+  bool _get_map_bl(epoch_t e, bufferlist& bl);
+
+  void add_map_inc_bl(epoch_t e, bufferlist& bl) {
+    Mutex::Locker l(map_cache_lock);
+    return _add_map_inc_bl(e, bl);
+  }
+  void pin_map_inc_bl(epoch_t e, bufferlist &bl);
+  void _add_map_inc_bl(epoch_t e, bufferlist& bl);
   bool get_inc_map_bl(epoch_t e, bufferlist& bl);
-  bool get_inc_map(epoch_t e, OSDMap::Incremental &inc);
+
+  void clear_map_bl_cache_pins();
   
   MOSDMap *build_incremental_map_msg(epoch_t from, epoch_t to);
   void send_incremental_map(epoch_t since, const entity_inst_t& inst, bool lazy=false);
@@ -420,7 +459,7 @@ protected:
   // -- placement groups --
   map<int, PGPool*> pool_map;
   hash_map<pg_t, PG*> pg_map;
-  map<pg_t, list<Message*> > waiting_for_pg;
+  map<pg_t, list<OpRequestRef> > waiting_for_pg;
   PGRecoveryStats pg_recovery_stats;
 
   PGPool *_get_pool(int id);
@@ -428,21 +467,22 @@ protected:
 
   bool  _have_pg(pg_t pgid);
   PG   *_lookup_lock_pg(pg_t pgid);
-  PG   *_open_lock_pg(pg_t pg, bool no_lockdep_check=false);  // create new PG (in memory)
-  PG   *_create_lock_pg(pg_t pg, ObjectStore::Transaction& t); // create new PG
-  PG   *_create_lock_new_pg(pg_t pgid, vector<int>& acting, ObjectStore::Transaction& t,
-                            PG::Info::History history);
-  //void  _remove_unlock_pg(PG *pg);         // remove from store and memory
+  PG   *_lookup_lock_pg_with_map_lock_held(pg_t pgid);
+  PG   *_open_lock_pg(pg_t pg, bool no_lockdep_check=false, bool hold_map_lock=false);
+  PG   *_create_lock_pg(pg_t pgid, bool newly_created, bool hold_map_lock,
+			int role, vector<int>& up, vector<int>& acting, pg_history_t history,
+			pg_interval_map_t& pi, ObjectStore::Transaction& t);
 
   PG *lookup_lock_raw_pg(pg_t pgid);
 
-  PG *get_or_create_pg(const PG::Info& info, epoch_t epoch, int from, int& pcreated, bool primary,
+  PG *get_or_create_pg(const pg_info_t& info, pg_interval_map_t& pi,
+		       epoch_t epoch, int from, int& pcreated, bool primary,
 		       ObjectStore::Transaction **pt,
 		       C_Contexts **pfin);
   
   void load_pgs();
   void calc_priors_during(pg_t pgid, epoch_t start, epoch_t end, set<int>& pset);
-  void project_pg_history(pg_t pgid, PG::Info::History& h, epoch_t from,
+  void project_pg_history(pg_t pgid, pg_history_t& h, epoch_t from,
 			  vector<int>& lastup, vector<int>& lastacting);
 
   void wake_pg_waiters(pg_t pgid) {
@@ -452,7 +492,7 @@ protected:
     }
   }
   void wake_all_pg_waiters() {
-    for (map<pg_t, list<Message*> >::iterator p = waiting_for_pg.begin();
+    for (map<pg_t, list<OpRequestRef> >::iterator p = waiting_for_pg.begin();
 	 p != waiting_for_pg.end();
 	 p++)
       take_waiters(p->second);
@@ -462,19 +502,18 @@ protected:
 
   // -- pg creation --
   struct create_pg_info {
-    PG::Info::History history;
+    pg_history_t history;
     vector<int> acting;
     set<int> prior;
     pg_t parent;
     int split_bits;
   };
   hash_map<pg_t, create_pg_info> creating_pgs;
-  map<pg_t, set<pg_t> > pg_split_ready;  // children ready to be split to, by parent
 
   bool can_create_pg(pg_t pgid);
-  void handle_pg_create(class MOSDPGCreate *m);
+  void handle_pg_create(OpRequestRef op);
 
-  void kick_pg_split_queue();
+  void do_split(PG *parent, set<pg_t>& children, ObjectStore::Transaction &t, C_Contexts *tfin);
   void split_pg(PG *parent, map<pg_t,PG*>& children, ObjectStore::Transaction &t);
 
 
@@ -500,7 +539,7 @@ protected:
   
   friend class C_OSD_GetVersion;
 
-  void clear_temp();
+  void clear_temp(coll_t tmp);
 
   // -- alive --
   epoch_t up_thru_wanted;
@@ -579,32 +618,31 @@ protected:
 
 
   // -- generic pg peering --
-  void do_notifies(map< int, vector<PG::Info> >& notify_list,
+  void do_notifies(map< int, vector<pair<pg_info_t,pg_interval_map_t> > >& notify_list,
 		   epoch_t query_epoch);
-  void do_queries(map< int, map<pg_t,PG::Query> >& query_map);
+  void do_queries(map< int, map<pg_t,pg_query_t> >& query_map);
   void do_infos(map<int, MOSDPGInfo*>& info_map);
-  void repeer(PG *pg, map< int, map<pg_t,PG::Query> >& query_map);
+  void repeer(PG *pg, map< int, map<pg_t,pg_query_t> >& query_map);
 
   bool require_mon_peer(Message *m);
-  bool require_osd_peer(Message *m);
+  bool require_osd_peer(OpRequestRef op);
 
-  bool require_current_map(Message *m, epoch_t v);
-  bool require_same_or_newer_map(Message *m, epoch_t e);
+  bool require_same_or_newer_map(OpRequestRef op, epoch_t e);
 
-  void handle_pg_query(class MOSDPGQuery *m);
-  void handle_pg_missing(class MOSDPGMissing *m);
-  void handle_pg_notify(class MOSDPGNotify *m);
-  void handle_pg_log(class MOSDPGLog *m);
-  void handle_pg_info(class MOSDPGInfo *m);
-  void handle_pg_trim(class MOSDPGTrim *m);
+  void handle_pg_query(OpRequestRef op);
+  void handle_pg_missing(OpRequestRef op);
+  void handle_pg_notify(OpRequestRef op);
+  void handle_pg_log(OpRequestRef op);
+  void handle_pg_info(OpRequestRef op);
+  void handle_pg_trim(OpRequestRef op);
 
-  void handle_pg_scan(class MOSDPGScan *m);
-  bool scan_is_queueable(PG *pg, MOSDPGScan *m);
+  void handle_pg_scan(OpRequestRef op);
+  bool scan_is_queueable(PG *pg, OpRequestRef op);
 
-  void handle_pg_backfill(class MOSDPGBackfill *m);
-  bool backfill_is_queueable(PG *pg, MOSDPGBackfill *m);
+  void handle_pg_backfill(OpRequestRef op);
+  bool backfill_is_queueable(PG *pg, OpRequestRef op);
 
-  void handle_pg_remove(class MOSDPGRemove *m);
+  void handle_pg_remove(OpRequestRef op);
   void queue_pg_for_deletion(PG *pg);
   void _remove_pg(PG *pg);
 
@@ -733,9 +771,9 @@ protected:
   Mutex remove_list_lock;
   map<epoch_t, map<int, vector<pg_t> > > remove_list;
 
-  void queue_for_removal(int osd, pg_t pgid) {
+  void queue_for_removal(epoch_t epoch, int osd, pg_t pgid) {
     remove_list_lock.Lock();
-    remove_list[osdmap->get_epoch()][osd].push_back(pgid);
+    remove_list[epoch][osd].push_back(pgid);
     remove_list_lock.Unlock();
   }
 
@@ -744,7 +782,6 @@ protected:
   list< pair<pg_t, utime_t > > replay_queue;
   
   void check_replay_queue();
-  void activate_pg(pg_t pgid, utime_t activate_at);
 
 
   // -- snap trimming --
@@ -1039,18 +1076,22 @@ public:
   // startup/shutdown
   int pre_init();
   int init();
+
+  void suicide(int exitcode);
   int shutdown();
 
-  void reply_op_error(MOSDOp *op, int r);
-  void reply_op_error(MOSDOp *op, int r, eversion_t v);
-  void handle_misdirected_op(PG *pg, MOSDOp *op);
+  void handle_signal(int signum);
+
+  void reply_op_error(OpRequestRef op, int r);
+  void reply_op_error(OpRequestRef op, int r, eversion_t v);
+  void handle_misdirected_op(PG *pg, OpRequestRef op);
 
   void handle_rep_scrub(MOSDRepScrub *m);
   void handle_scrub(class MOSDScrub *m);
   void handle_osd_ping(class MOSDPing *m);
-  void handle_op(class MOSDOp *m);
-  void handle_sub_op(class MOSDSubOp *m);
-  void handle_sub_op_reply(class MOSDSubOpReply *m);
+  void handle_op(OpRequestRef op);
+  void handle_sub_op(OpRequestRef op);
+  void handle_sub_op_reply(OpRequestRef op);
 
 private:
   /// check if we can throw out op from a disconnected client
@@ -1058,9 +1099,9 @@ private:
   /// check if op has sufficient caps
   bool op_has_sufficient_caps(PG *pg, class MOSDOp *m);
   /// check if op should be (re)queued for processing
-  bool op_is_queueable(PG *pg, class MOSDOp *m);
+  bool op_is_queueable(PG *pg, OpRequestRef op);
   /// check if subop should be (re)queued for processing
-  bool subop_is_queueable(PG *pg, class MOSDSubOp *m);
+  bool subop_is_queueable(PG *pg, OpRequestRef op);
 
 public:
   void force_remount();
@@ -1086,6 +1127,5 @@ public:
 extern const CompatSet::Feature ceph_osd_feature_compat[];
 extern const CompatSet::Feature ceph_osd_feature_ro_compat[];
 extern const CompatSet::Feature ceph_osd_feature_incompat[];
-
 
 #endif

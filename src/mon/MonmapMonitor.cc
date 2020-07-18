@@ -28,7 +28,7 @@
 #include <sstream>
 #include "common/config.h"
 
-#define DOUT_SUBSYS mon
+#define dout_subsys ceph_subsys_mon
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, mon)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon) {
@@ -47,12 +47,12 @@ void MonmapMonitor::create_initial()
   pending_map.epoch = 1;
 }
 
-bool MonmapMonitor::update_from_paxos()
+void MonmapMonitor::update_from_paxos()
 {
   version_t paxosv = paxos->get_version();
   if (paxosv <= paxos->get_stashed_version() &&
       paxosv <= mon->monmap->get_epoch())
-    return true;
+    return;
 
   dout(10) << "update_from_paxos paxosv " << paxosv
 	   << ", my v " << mon->monmap->epoch << dendl;
@@ -86,7 +86,6 @@ bool MonmapMonitor::update_from_paxos()
 
   if (need_restart)
     mon->bootstrap();
-  return true;
 }
 
 void MonmapMonitor::create_pending()
@@ -358,16 +357,26 @@ void MonmapMonitor::tick()
   update_from_paxos();
 }
 
-enum health_status_t MonmapMonitor::get_health(std::ostream &ss) const
+void MonmapMonitor::get_health(list<pair<health_status_t, string> >& summary,
+			       list<pair<health_status_t, string> > *detail) const
 {
-  enum health_status_t ret(HEALTH_OK);
-  
   int max = mon->monmap->size();
   int actual = mon->get_quorum().size();
   if (actual < max) {
-    ret = HEALTH_WARN;
+    ostringstream ss;
     ss << (max-actual) << " mons down, quorum " << mon->get_quorum();
+    summary.push_back(make_pair(HEALTH_WARN, ss.str()));
+    if (detail) {
+      set<int> q = mon->get_quorum();
+      for (int i=0; i<max; i++) {
+	if (q.count(i) == 0) {
+	  ostringstream ss;
+	  ss << "mon." << mon->monmap->get_name(i) << " (rank " << i
+	     << ") addr " << mon->monmap->get_addr(i)
+	     << " is down (out of quorum)";
+	  detail->push_back(make_pair(HEALTH_WARN, ss.str()));
+	}
+      }
+    }
   }
-
-  return ret;
 }

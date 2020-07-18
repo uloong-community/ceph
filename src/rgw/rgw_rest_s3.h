@@ -3,6 +3,7 @@
 #define TIME_BUF_SIZE 128
 
 #include "rgw_op.h"
+#include "rgw_acl_s3.h"
 
 #define RGW_AUTH_GRACE_MINS 15
 
@@ -12,7 +13,7 @@ public:
   RGWGetObj_REST_S3() {}
   ~RGWGetObj_REST_S3() {}
 
-  int send_response(void *handle);
+  int send_response(bufferlist& bl);
 };
 
 class RGWListBuckets_REST_S3 : public RGWListBuckets_REST {
@@ -35,11 +36,20 @@ public:
   void send_response();
 };
 
+class RGWStatBucket_REST_S3 : public RGWStatBucket_REST {
+public:
+  RGWStatBucket_REST_S3() {}
+  ~RGWStatBucket_REST_S3() {}
+
+  void send_response();
+};
+
 class RGWCreateBucket_REST_S3 : public RGWCreateBucket_REST {
 public:
   RGWCreateBucket_REST_S3() {}
   ~RGWCreateBucket_REST_S3() {}
 
+  int get_params();
   void send_response();
 };
 
@@ -73,6 +83,7 @@ public:
   RGWCopyObj_REST_S3() {}
   ~RGWCopyObj_REST_S3() {}
 
+  int init_dest_policy();
   int get_params();
   void send_response();
 };
@@ -90,6 +101,7 @@ public:
   RGWPutACLs_REST_S3() {}
   ~RGWPutACLs_REST_S3() {}
 
+  int get_canned_policy(ACLOwner& owner, stringstream& ss);
   void send_response();
 };
 
@@ -99,6 +111,7 @@ public:
   RGWInitMultipart_REST_S3() {}
   ~RGWInitMultipart_REST_S3() {}
 
+  int get_params();
   void send_response();
 };
 
@@ -138,6 +151,12 @@ public:
 
 class RGWHandler_REST_S3 : public RGWHandler_REST {
 protected:
+  bool is_acl_op() {
+    return s->args.exists("acl");
+  }
+  bool is_obj_update_op() {
+    return is_acl_op();
+  }
   RGWOp *get_retrieve_obj_op(bool get_data);
   RGWOp *get_retrieve_op(bool get_data);
   RGWOp *get_create_op();

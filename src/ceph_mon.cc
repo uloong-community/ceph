@@ -22,13 +22,14 @@
 using namespace std;
 
 #include "common/config.h"
+#include "include/ceph_features.h"
 
 #include "mon/MonMap.h"
 #include "mon/Monitor.h"
 #include "mon/MonitorStore.h"
 #include "mon/MonClient.h"
 
-#include "msg/SimpleMessenger.h"
+#include "msg/Messenger.h"
 
 #include "include/CompatSet.h"
 
@@ -38,8 +39,19 @@ using namespace std;
 #include "common/errno.h"
 
 #include "global/global_init.h"
+#include "global/signal_handler.h"
+
+#define dout_subsys ceph_subsys_mon
 
 extern CompatSet get_ceph_mon_feature_compat_set();
+
+Monitor *mon = NULL;
+
+void handle_mon_signal(int signum)
+{
+  if (mon)
+    mon->handle_signal(signum);
+}
 
 void usage()
 {
@@ -62,7 +74,7 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  global_init(args, CEPH_ENTITY_TYPE_MON, CODE_ENVIRONMENT_DAEMON, 0);
+  global_init(NULL, args, CEPH_ENTITY_TYPE_MON, CODE_ENVIRONMENT_DAEMON, 0);
 
   uuid_d fsid;
   std::string val;
@@ -78,11 +90,6 @@ int main(int argc, const char **argv)
       osdmapfn = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--inject_monmap", (char*)NULL)) {
       inject_monmap = val;
-    } else if (ceph_argparse_witharg(args, i, &val, "--fsid", (char*)NULL)) {
-      if (!fsid.parse(val.c_str())) {
-	cerr << "unable to parse fsid '" << val << "'" << std::endl;
-	exit(1);
-      }
     } else {
       ++i;
     }
@@ -167,9 +174,9 @@ int main(int argc, const char **argv)
       }
     }
 
-    if (!fsid.is_zero()) {
-      cout << argv[0] << ": setting fsid to " << fsid << std::endl;
-      monmap.fsid = fsid;
+    if (!g_conf->fsid.is_zero()) {
+      monmap.fsid = g_conf->fsid;
+      cout << argv[0] << ": set fsid to " << g_conf->fsid << std::endl;
     }
     
     if (monmap.fsid.is_zero()) {
@@ -192,7 +199,11 @@ int main(int argc, const char **argv)
     // go
     MonitorStore store(g_conf->mon_data);
     Monitor mon(g_ceph_context, g_conf->name.get_id(), &store, 0, &monmap);
-    mon.mkfs(osdmapbl);
+    int r = mon.mkfs(osdmapbl);
+    if (r < 0) {
+      cerr << argv[0] << ": error creating monfs: " << cpp_strerror(r) << std::endl;
+      exit(1);
+    }
     cout << argv[0] << ": created monfs at " << g_conf->mon_data 
 	 << " for " << g_conf->name << std::endl;
     return 0;
@@ -352,10 +363,28 @@ int main(int argc, const char **argv)
   }
 
   // bind
-  SimpleMessenger *messenger = new SimpleMessenger(g_ceph_context);
-  messenger->set_cluster_protocol(CEPH_MON_PROTOCOL);
-
   int rank = monmap.get_rank(g_conf->name.get_id());
+  Messenger *messenger = Messenger::create(g_ceph_context,
+					   entity_name_t::MON(rank),
+					   "mon",
+					   0);
+  messenger->set_cluster_protocol(CEPH_MON_PROTOCOL);
+  messenger->set_default_send_priority(CEPH_MSG_PRIO_HIGH);
+
+  uint64_t supported =
+    CEPH_FEATURE_UID |
+    CEPH_FEATURE_NOSRCADDR |
+    CEPH_FEATURE_MONCLOCKCHECK |
+    CEPH_FEATURE_PGID64;
+  messenger->set_default_policy(Messenger::Policy::stateless_server(supported, 0));
+  messenger->set_policy(entity_name_t::TYPE_MON,
+                        Messenger::Policy::lossless_peer(supported,
+                                                         CEPH_FEATURE_UID |
+                                                         CEPH_FEATURE_PGID64));
+  messenger->set_policy(entity_name_t::TYPE_OSD,
+                        Messenger::Policy::stateless_server(supported,
+                                                            CEPH_FEATURE_PGID64 |
+                                                            CEPH_FEATURE_OSDENC));
 
   global_print_banner();
 
@@ -365,39 +394,34 @@ int main(int argc, const char **argv)
        << " fsid " << monmap.get_fsid()
        << std::endl;
 
-  err = messenger->bind(ipaddr, 0);
+  err = messenger->bind(ipaddr);
   if (err < 0)
     return 1;
 
   // start monitor
-  messenger->register_entity(entity_name_t::MON(rank));
-  messenger->set_default_send_priority(CEPH_MSG_PRIO_HIGH);
-  Monitor *mon = new Monitor(g_ceph_context, g_conf->name.get_id(), &store, messenger, &monmap);
+  mon = new Monitor(g_ceph_context, g_conf->name.get_id(), &store, messenger, &monmap);
 
   global_init_daemonize(g_ceph_context, 0);
   common_init_finish(g_ceph_context);
   global_init_chdir(g_ceph_context);
   messenger->start();
 
-  uint64_t supported =
-    CEPH_FEATURE_UID |
-    CEPH_FEATURE_NOSRCADDR |
-    CEPH_FEATURE_MONCLOCKCHECK |
-    CEPH_FEATURE_PGID64;
-  messenger->set_default_policy(SimpleMessenger::Policy::stateless_server(supported, 0));
-  messenger->set_policy(entity_name_t::TYPE_MON,
-			SimpleMessenger::Policy::lossless_peer(supported,
-							       CEPH_FEATURE_UID |
-							       CEPH_FEATURE_PGID64));
-  messenger->set_policy(entity_name_t::TYPE_OSD,
-			SimpleMessenger::Policy::stateless_server(supported,
-								  CEPH_FEATURE_PGID64));
+  // set up signal handlers, now that we've daemonized/forked.
+  init_async_signal_handler();
+  register_async_signal_handler(SIGHUP, sighup_handler);
+  register_async_signal_handler_oneshot(SIGINT, handle_mon_signal);
+  register_async_signal_handler_oneshot(SIGTERM, handle_mon_signal);
+
   mon->init();
   messenger->wait();
 
+  unregister_async_signal_handler(SIGHUP, sighup_handler);
+  unregister_async_signal_handler(SIGINT, handle_mon_signal);
+  unregister_async_signal_handler(SIGTERM, handle_mon_signal);
+
   store.umount();
   delete mon;
-  messenger->destroy();
+  delete messenger;
 
   // cd on exit, so that gmon.out (if any) goes into a separate directory for each node.
   char s[20];

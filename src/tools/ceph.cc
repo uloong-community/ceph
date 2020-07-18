@@ -42,8 +42,7 @@ static void usage()
   cout << "usage: ceph [options] [commands]\n";
   cout << "If no commands are specified, enter interactive mode.\n";
   cout << "Commands:\n";
-  cout << "   stop              -- cleanly shut down file system\n"
-       << "   (osd|pg|mds) stat -- get monitor subsystem status\n"
+  cout << "   (osd|pg|mds) stat -- get monitor subsystem status\n"
        << "   ...\n";
   cout << "Options:\n";
   cout << "   -i infile\n"
@@ -81,6 +80,8 @@ static void parse_cmd_args(vector<const char*> &args,
       *mode = CEPH_TOOL_MODE_OBSERVER;
     } else if (ceph_argparse_flag(args, i, "--concise", (char*)NULL)) {
       *concise = true;
+    } else if (ceph_argparse_flag(args, i, "--verbose", (char*)NULL)) {
+      *concise = false;
     } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
       usage();
     } else {
@@ -187,11 +188,11 @@ int main(int argc, const char **argv)
   env_to_vec(args);
 
   // initialize globals
-  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
   // parse user input
-  bool concise = false;
+  bool concise = true;
   string admin_socket;
   string admin_socket_cmd;
   parse_cmd_args(args, &in_file, &out_file, &mode, &concise, &admin_socket, &admin_socket_cmd);

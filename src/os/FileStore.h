@@ -25,28 +25,34 @@
 #include "common/Mutex.h"
 #include "HashIndex.h"
 #include "IndexManager.h"
-
-#include "Fake.h"
+#include "ObjectMap.h"
+#include "SequencerPosition.h"
 
 #include "include/uuid.h"
 
 #include <map>
 #include <deque>
+#include <boost/scoped_ptr.hpp>
+#include <fstream>
 using namespace std;
 
 #include <ext/hash_map>
 using namespace __gnu_cxx;
 
-
-// fake attributes in memory, if we need to.
+// from include/linux/falloc.h:
+#ifndef FALLOC_FL_PUNCH_HOLE
+# define FALLOC_FL_PUNCH_HOLE 0x2
+#endif
 
 class FileStore : public JournalingObjectStore,
                   public md_config_obs_t
 {
   static const uint32_t on_disk_version = 2;
+  string internal_name;         ///< internal name, used to name the perfcounter instance
   string basedir, journalpath;
   std::string current_fn;
   std::string current_op_seq_fn;
+  std::string omap_dir;
   uuid_d fsid;
   
   bool btrfs;                   ///< fs is btrfs
@@ -64,18 +70,13 @@ class FileStore : public JournalingObjectStore,
   int basedir_fd, current_fd;
   deque<uint64_t> snaps;
 
-  // fake attrs?
-  FakeAttrs attrs;
-  bool fake_attrs;
-
-  // fake collections?
-  FakeCollections collections;
-  bool fake_collections;
-
   // Indexed Collections
   IndexManager index_manager;
   int get_index(coll_t c, Index *index);
   int init_index(coll_t c);
+
+  // ObjectMap
+  boost::scoped_ptr<ObjectMap> object_map;
   
   Finisher ondisk_finisher;
 
@@ -117,6 +118,7 @@ class FileStore : public JournalingObjectStore,
     list<Transaction*> tls;
     Context *onreadable, *onreadable_sync;
     uint64_t ops, bytes;
+    TrackedOpRef osd_op;
   };
   class OpSequencer : public Sequencer_impl {
     Mutex qlock; // to protect q, for benefit of flush (peek/dequeue also protected by lock)
@@ -155,6 +157,9 @@ class FileStore : public JournalingObjectStore,
     void flush() {
       Mutex::Locker l(qlock);
 
+      while (g_conf->filestore_blackhole)
+	cond.Wait(qlock);  // wait forever
+
       // get max for journal _or_ op queues
       uint64_t seq = 0;
       if (!q.empty())
@@ -170,12 +175,20 @@ class FileStore : public JournalingObjectStore,
       }
     }
 
-    OpSequencer() : qlock("FileStore::OpSequencer::qlock", false, false),
-		    apply_lock("FileStore::OpSequencer::apply_lock", false, false) {}
+    OpSequencer()
+      : qlock("FileStore::OpSequencer::qlock", false, false),
+	apply_lock("FileStore::OpSequencer::apply_lock", false, false) {}
     ~OpSequencer() {
       assert(q.empty());
     }
+
+    const string& get_name() const {
+      return parent->get_name();
+    }
   };
+
+  friend ostream& operator<<(ostream& out, const OpSequencer& s);
+
   Sequencer default_osr;
   deque<OpSequencer*> op_queue;
   uint64_t op_queue_len, op_queue_bytes;
@@ -220,7 +233,8 @@ class FileStore : public JournalingObjectStore,
   void _do_op(OpSequencer *o);
   void _finish_op(OpSequencer *o);
   Op *build_op(list<Transaction*>& tls,
-	       Context *onreadable, Context *onreadable_sync);
+	       Context *onreadable, Context *onreadable_sync,
+	       TrackedOpRef osd_op);
   void queue_op(OpSequencer *osr, Op *o);
   void op_queue_reserve_throttle(Op *o);
   void _op_queue_reserve_throttle(Op *o, const char *caller = 0);
@@ -256,15 +270,20 @@ public:
   int lfn_listxattr(coll_t cid, const hobject_t& oid, char *names, size_t len);
   int lfn_truncate(coll_t cid, const hobject_t& oid, off_t length);
   int lfn_stat(coll_t cid, const hobject_t& oid, struct stat *buf);
+  int lfn_open(coll_t cid, const hobject_t& oid, int flags, mode_t mode,
+	       IndexedPath *path);
+  int lfn_open(coll_t cid, const hobject_t& oid, int flags, mode_t mode,
+	       IndexedPath *path, Index *index);
   int lfn_open(coll_t cid, const hobject_t& oid, int flags, mode_t mode);
   int lfn_open(coll_t cid, const hobject_t& oid, int flags);
   int lfn_link(coll_t c, coll_t cid, const hobject_t& o) ;
   int lfn_unlink(coll_t cid, const hobject_t& o);
 
  public:
-  FileStore(const std::string &base, const std::string &jdev);
+  FileStore(const std::string &base, const std::string &jdev, const char *internal_name = "filestore");
   ~FileStore();
 
+  int _test_fiemap();
   int _detect_fs();
   int _sanity_check_fs();
   
@@ -272,7 +291,7 @@ public:
   int write_version_stamp();
   int version_stamp_is_valid(uint32_t *version);
   int update_version_stamp();
-  int read_op_seq(const char *fn, uint64_t *seq);
+  int read_op_seq(uint64_t *seq);
   int write_op_seq(int, uint64_t seq);
   int mount();
   int umount();
@@ -288,11 +307,47 @@ public:
   unsigned apply_transactions(list<Transaction*>& tls, Context *ondisk=0);
   int _transaction_start(uint64_t bytes, uint64_t ops);
   void _transaction_finish(int id);
-  unsigned _do_transaction(Transaction& t, uint64_t op_seq);
+  unsigned _do_transaction(Transaction& t, uint64_t op_seq, int trans_num);
 
   int queue_transaction(Sequencer *osr, Transaction* t);
-  int queue_transactions(Sequencer *osr, list<Transaction*>& tls, Context *onreadable, Context *ondisk=0,
-			 Context *onreadable_sync=0);
+  int queue_transactions(Sequencer *osr, list<Transaction*>& tls,
+			 Context *onreadable, Context *ondisk=0,
+			 Context *onreadable_sync=0,
+			 TrackedOpRef op = TrackedOpRef());
+
+  /**
+   * set replay guard xattr on given file
+   *
+   * This will ensure that we will not replay this (or any previous) operation
+   * against this particular inode/object.
+   *
+   * @param fd open file descriptor for the file/object
+   * @param spos sequencer position of the last operation we should not replay
+   */
+  void _set_replay_guard(int fd, const SequencerPosition& spos, bool in_progress=false);
+
+  /// close a replay guard opened with in_progress=true
+  void _close_replay_guard(int fd, const SequencerPosition& spos);
+
+  /**
+   * check replay guard xattr on given file
+   *
+   * Check the current position against any marker on the file that
+   * indicates which operations have already been applied.  If the
+   * current or a newer operation has been marked as applied, we
+   * should not replay the current operation again.
+   *
+   * If we are not replaying the journal, we already return true.  It
+   * is only on replay that we might return false, indicated that the
+   * operation should not be performed (again).
+   *
+   * @param fd open fd on the file/object in question
+   * @param spos sequencerposition for an operation we could apply/replay
+   * @return 1 if we can apply (maybe replay) this operation, -1 if spos has already been applied, 0 if it was in progress
+   */
+  int _check_replay_guard(int fd, const SequencerPosition& spos);
+  int _check_replay_guard(coll_t cid, const SequencerPosition& spos);
+  int _check_replay_guard(coll_t cid, hobject_t oid, const SequencerPosition& pos);
 
   // ------------------
   // objects
@@ -308,8 +363,11 @@ public:
   int _write(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len, const bufferlist& bl);
   int _zero(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len);
   int _truncate(coll_t cid, const hobject_t& oid, uint64_t size);
-  int _clone(coll_t cid, const hobject_t& oldoid, const hobject_t& newoid);
-  int _clone_range(coll_t cid, const hobject_t& oldoid, const hobject_t& newoid, uint64_t srcoff, uint64_t len, uint64_t dstoff);
+  int _clone(coll_t cid, const hobject_t& oldoid, const hobject_t& newoid,
+	     const SequencerPosition& spos);
+  int _clone_range(coll_t cid, const hobject_t& oldoid, const hobject_t& newoid,
+		   uint64_t srcoff, uint64_t len, uint64_t dstoff,
+		   const SequencerPosition& spos);
   int _do_clone_range(int from, int to, uint64_t srcoff, uint64_t len, uint64_t dstoff);
   int _do_copy_range(int from, int to, uint64_t srcoff, uint64_t len, uint64_t dstoff);
   int _remove(coll_t cid, const hobject_t& oid);
@@ -325,12 +383,14 @@ public:
 
   int dump_journal(ostream& out);
 
+  void set_fsid(uuid_d u) {
+    fsid = u;
+  }
   uuid_d get_fsid() { return fsid; }
 
   int snapshot(const string& name);
 
   // attrs
-  int getattr(coll_t cid, const hobject_t& oid, const char *name, void *value, size_t size);
   int getattr(coll_t cid, const hobject_t& oid, const char *name, bufferptr &bp);
   int getattrs(coll_t cid, const hobject_t& oid, map<string,bufferptr>& aset, bool user_only = false);
 
@@ -339,7 +399,6 @@ public:
   int _getattr(const char *fn, const char *name, bufferptr& bp);
   int _getattrs(const char *fn, map<string,bufferptr>& aset, bool user_only = false);
 
-  int _setattr(coll_t cid, const hobject_t& oid, const char *name, const void *value, size_t size);
   int _setattrs(coll_t cid, const hobject_t& oid, map<string,bufferptr>& aset);
   int _rmattr(coll_t cid, const hobject_t& oid, const char *name);
   int _rmattrs(coll_t cid, const hobject_t& oid);
@@ -351,7 +410,8 @@ public:
   int _collection_setattr(coll_t c, const char *name, const void *value, size_t size);
   int _collection_rmattr(coll_t c, const char *name);
   int _collection_setattrs(coll_t cid, map<string,bufferptr> &aset);
-  int _collection_rename(const coll_t &cid, const coll_t &ncid);
+  int _collection_rename(const coll_t &cid, const coll_t &ncid,
+			 const SequencerPosition& spos);
 
   // collections
   int list_collections(vector<coll_t>& ls);
@@ -364,23 +424,43 @@ public:
 			      int min, int max, snapid_t snap,
 			      vector<hobject_t> *ls, hobject_t *next);
 
+  // omap (see ObjectStore.h for documentation)
+  int omap_get(coll_t c, const hobject_t &hoid, bufferlist *header,
+	       map<string, bufferlist> *out);
+  int omap_get_header(coll_t c, const hobject_t &hoid, bufferlist *out);
+  int omap_get_keys(coll_t c, const hobject_t &hoid, set<string> *keys);
+  int omap_get_values(coll_t c, const hobject_t &hoid, const set<string> &keys,
+		      map<string, bufferlist> *out);
+  int omap_check_keys(coll_t c, const hobject_t &hoid, const set<string> &keys,
+		      set<string> *out);
+  ObjectMap::ObjectMapIterator get_omap_iterator(coll_t c, const hobject_t &hoid);
+
   int _create_collection(coll_t c);
   int _destroy_collection(coll_t c);
-  int _collection_add(coll_t c, coll_t ocid, const hobject_t& o);
+  int _collection_add(coll_t c, coll_t ocid, const hobject_t& o,
+		      const SequencerPosition& spos);
   int _collection_remove(coll_t c, const hobject_t& o);
 
-  void trim_from_cache(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len) {}
-  int is_cached(coll_t cid, const hobject_t& oid, uint64_t offset, size_t len) { return -1; }
+  void dump_start(const std::string& file);
+  void dump_stop();
+  void dump_transactions(list<ObjectStore::Transaction*>& ls, uint64_t seq, OpSequencer *osr);
+
+private:
+  void _inject_failure();
+
+  // omap
+  int _omap_clear(coll_t cid, const hobject_t &hoid);
+  int _omap_setkeys(coll_t cid, const hobject_t &hoid,
+		    const map<string, bufferlist> &aset);
+  int _omap_rmkeys(coll_t cid, const hobject_t &hoid, const set<string> &keys);
+  int _omap_setheader(coll_t cid, const hobject_t &hoid, const bufferlist &bl);
 
   virtual const char** get_tracked_conf_keys() const;
   virtual void handle_conf_change(const struct md_config_t *conf,
 			  const std::set <std::string> &changed);
-private:
   bool m_filestore_btrfs_clone_range;
   bool m_filestore_btrfs_snap;
   bool m_filestore_btrfs_trans;
-  bool m_filestore_fake_attrs;
-  bool m_filestore_fake_collections;
   float m_filestore_commit_timeout;
   bool m_filestore_fiemap;
   bool m_filestore_flusher;
@@ -395,13 +475,19 @@ private:
   double m_filestore_max_sync_interval;
   double m_filestore_min_sync_interval;
   bool m_filestore_update_collections;
-  bool m_journal_dio;
+  bool m_journal_dio, m_journal_aio;
   std::string m_osd_rollback_to_cluster_snap;
   bool m_osd_use_stale_snap;
   int m_filestore_queue_max_ops;
   int m_filestore_queue_max_bytes;
   int m_filestore_queue_committing_max_ops;
   int m_filestore_queue_committing_max_bytes;
+  bool m_filestore_do_dump;
+  std::ofstream m_filestore_dump;
+  JSONFormatter m_filestore_dump_fmt;
+  atomic_t m_filestore_kill_at;
 };
+
+ostream& operator<<(ostream& out, const FileStore::OpSequencer& s);
 
 #endif

@@ -22,7 +22,7 @@
 #include "mon/MonClient.h"
 #include "include/str_list.h"
 #include "messages/MMonMap.h"
-#include "msg/SimpleMessenger.h"
+#include "msg/Messenger.h"
 
 #include <fcntl.h>
 #include <iostream>
@@ -77,13 +77,7 @@ public:
       goto fail;
 
     //network connection
-    messenger = new SimpleMessenger(cct);
-    if (!messenger->register_entity(entity_name_t::CLIENT())) {
-      messenger->destroy();
-      messenger = NULL;
-      ret = -1001;
-      goto fail;
-    }
+    messenger = Messenger::create(cct, entity_name_t::CLIENT(), "client", msgr_nonce);
 
     //at last the client
     ret = -1002;
@@ -92,7 +86,7 @@ public:
       goto fail;
 
     ret = -1003;
-    if (messenger->start_with_nonce(msgr_nonce) != 0)
+    if (messenger->start() != 0)
       goto fail;
 
     ret = client->init();
@@ -124,7 +118,7 @@ public:
     }
     if (messenger) {
       messenger->wait();
-      messenger->destroy();
+      delete messenger;
       messenger = NULL;
     }
     if (monclient) {
@@ -191,7 +185,7 @@ private:
   bool mounted;
   Client *client;
   MonClient *monclient;
-  SimpleMessenger *messenger;
+  Messenger *messenger;
   CephContext *cct;
   std::string cwd;
 };
@@ -582,8 +576,8 @@ extern "C" int ceph_set_default_file_replication(struct ceph_mount_info *cmount,
 
 extern "C" int ceph_set_default_preferred_pg(struct ceph_mount_info *cmount, int osd)
 {
-  cmount->get_client()->set_default_preferred_pg(osd);
-  return 0;
+  // this option no longer exists
+  return -EOPNOTSUPP;
 }
 
 extern "C" int ceph_get_file_stripe_address(struct ceph_mount_info *cmount, int fh,

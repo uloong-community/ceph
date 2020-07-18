@@ -25,18 +25,70 @@ using std::deque;
 #include "common/Thread.h"
 #include "common/Throttle.h"
 
+#ifdef HAVE_LIBAIO
+# include <libaio.h>
+#endif
+
+/**
+ * Implements journaling on top of block device or file.
+ *
+ * Lock ordering is write_lock > aio_lock > queue_lock
+ */
 class FileJournal : public Journal {
 public:
+  /// Protected by queue_lock
+  struct completion_item {
+    uint64_t seq;
+    Context *finish;
+    utime_t start;
+    TrackedOpRef tracked_op;
+    completion_item(uint64_t o, Context *c, utime_t s,
+		    TrackedOpRef opref)
+      : seq(o), finish(c), start(s), tracked_op(opref) {}
+    completion_item() : seq(0), finish(0), start(0) {}
+  };
+  struct write_item {
+    uint64_t seq;
+    bufferlist bl;
+    int alignment;
+    TrackedOpRef tracked_op;
+    write_item(uint64_t s, bufferlist& b, int al, TrackedOpRef opref) :
+      seq(s), alignment(al), tracked_op(opref) {
+      bl.claim(b);
+    }
+    write_item() : seq(0), alignment(0) {}
+  };
+  Mutex queue_lock;
+  Cond queue_cond;
+  uint64_t journaled_seq;
+  bool plug_journal_completions;
+  deque<write_item> writeq;
+  deque<completion_item> completions;
+  bool writeq_empty();
+  write_item &peek_write();
+  void pop_write();
+  void submit_entry(uint64_t seq, bufferlist& bl, int alignment,
+		    Context *oncommit,
+		    TrackedOpRef osd_op = TrackedOpRef());
+  /// End protected by queue_lock
+
   /*
    * journal header
    */
   struct header_t {
+    enum {
+      FLAG_CRC = (1<<0),
+      // NOTE: remove kludgey weirdness in read_header() next time a flag is added.
+    };
+
     uint64_t flags;
     uuid_d fsid;
     __u32 block_size;
     __u32 alignment;
     int64_t max_size;   // max size of journal ring buffer
     int64_t start;      // offset of first entry
+
+    header_t() : flags(0), block_size(0), alignment(0), max_size(0), start(0) {}
 
     void clear() {
       start = block_size;
@@ -90,8 +142,8 @@ public:
   } header;
 
   struct entry_header_t {
-    uint64_t seq;  // fs op seq #
-    uint32_t flags;
+    uint64_t seq;     // fs op seq #
+    uint32_t crc32c;  // payload only.  not header, pre_pad, post_pad, or footer.
     uint32_t len;
     uint32_t pre_pad, post_pad;
     uint64_t magic1;
@@ -116,10 +168,38 @@ private:
   off64_t max_size;
   size_t block_size;
   bool is_bdev;
-  bool directio;
-  bool writing, must_write_header;
+  bool directio, aio;
+  bool must_write_header;
   off64_t write_pos;      // byte where the next entry to be written will go
   off64_t read_pos;       // 
+
+#ifdef HAVE_LIBAIO
+  /// state associated with an in-flight aio request
+  /// Protected by aio_lock
+  struct aio_info {
+    struct iocb iocb;
+    bufferlist bl;
+    struct iovec *iov;
+    bool done;
+    uint64_t off, len;    ///< these are for debug only
+    uint64_t seq;         ///< seq number to complete on aio completion, if non-zero
+
+    aio_info(bufferlist& b, uint64_t o, uint64_t s)
+      : iov(NULL), done(false), off(o), len(b.length()), seq(s) {
+      bl.claim(b);
+    }
+    ~aio_info() {
+      delete[] iov;
+    }
+  };
+  Mutex aio_lock;
+  Cond aio_cond;
+  Cond write_finish_cond;
+  io_context_t aio_ctx;
+  list<aio_info> aio_queue;
+  int aio_num, aio_bytes;
+  /// End protected by aio_lock
+#endif
 
   uint64_t last_committed_seq;
 
@@ -141,30 +221,8 @@ private:
 
   // in journal
   deque<pair<uint64_t, off64_t> > journalq;  // track seq offsets, so we can trim later.
+  uint64_t writing_seq;
 
-  struct completion_item {
-    uint64_t seq;
-    Context *finish;
-    utime_t start;
-    completion_item(uint64_t o, Context *c, utime_t s)
-      : seq(o), finish(c), start(s) {}
-  };
-  deque<completion_item> completions;  // queued, writing, waiting for commit.
-
-  uint64_t writing_seq, journaled_seq;
-  bool plug_journal_completions;
-
-  // waiting to be journaled
-  struct write_item {
-    uint64_t seq;
-    bufferlist bl;
-    int alignment;
-    write_item(uint64_t s, bufferlist& b, int al) :
-      seq(s), alignment(al) { 
-      bl.claim(b);
-    }
-  };
-  deque<write_item> writeq;
   
   // throttle
   Throttle throttle_ops, throttle_bytes;
@@ -173,7 +231,7 @@ private:
 
   // write thread
   Mutex write_lock;
-  Cond write_cond, write_empty_cond;
+  Cond write_cond;
   bool write_stop;
 
   Cond commit_cond;
@@ -196,6 +254,13 @@ private:
   int prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64_t& orig_ops, uint64_t& orig_bytes);
   void do_write(bufferlist& bl);
 
+  void write_finish_thread_entry();
+  void check_aio_completion();
+  void do_aio_write(bufferlist& bl);
+  int write_aio_bl(off64_t& pos, bufferlist& bl, uint64_t seq);
+
+
+  void align_bl(off64_t pos, bufferlist& bl);
   int write_bl(off64_t& pos, bufferlist& bl);
   void wrap_read_bl(off64_t& pos, int64_t len, bufferlist& bl);
 
@@ -209,26 +274,46 @@ private:
     }
   } write_thread;
 
+  class WriteFinisher : public Thread {
+    FileJournal *journal;
+  public:
+    WriteFinisher(FileJournal *fj) : journal(fj) {}
+    void *entry() {
+      journal->write_finish_thread_entry();
+      return 0;
+    }
+  } write_finish_thread;
+
   off64_t get_top() {
     return ROUND_UP_TO(sizeof(header), block_size);
   }
 
  public:
-  FileJournal(uuid_d fsid, Finisher *fin, Cond *sync_cond, const char *f, bool dio=false) : 
-    Journal(fsid, fin, sync_cond), fn(f),
+  FileJournal(uuid_d fsid, Finisher *fin, Cond *sync_cond, const char *f, bool dio=false, bool ai=true) : 
+    Journal(fsid, fin, sync_cond),
+    queue_lock("FileJournal::queue_lock"),
+    journaled_seq(0),
+    plug_journal_completions(false),
+    fn(f),
     zero_buf(NULL),
     max_size(0), block_size(0),
-    is_bdev(false),directio(dio),
-    writing(false), must_write_header(false),
+    is_bdev(false), directio(dio), aio(ai),
+    must_write_header(false),
     write_pos(0), read_pos(0),
+#ifdef HAVE_LIBAIO
+    aio_lock("FileJournal::aio_lock"),
+    aio_num(0), aio_bytes(0),
+#endif
     last_committed_seq(0), 
     full_state(FULL_NOTFULL),
     fd(-1),
-    writing_seq(0), journaled_seq(0),
-    plug_journal_completions(false),
+    writing_seq(0),
+    throttle_ops(g_ceph_context, "filestore_ops"),
+    throttle_bytes(g_ceph_context, "filestore_bytes"),
     write_lock("FileJournal::write_lock"),
     write_stop(false),
-    write_thread(this) { }
+    write_thread(this),
+    write_finish_thread(this) { }
   ~FileJournal() {
     delete[] zero_buf;
   }
@@ -250,7 +335,6 @@ private:
   void make_writeable();
 
   // writes
-  void submit_entry(uint64_t seq, bufferlist& bl, int alignment, Context *oncommit);  // submit an item
   void commit_start();
   void committed_thru(uint64_t seq);
   bool should_commit_now() {

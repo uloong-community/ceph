@@ -51,49 +51,85 @@ using namespace __gnu_cxx;
  * the destructor will lead to badness.
  */
 
-// default feature(s) everyone gets
-#define MSGR_FEATURES_SUPPORTED  \
-  CEPH_FEATURE_NOSRCADDR |	 \
-  CEPH_FEATURE_SUBSCRIBE2 |	 \
-  CEPH_FEATURE_MONNAMES |        \
-  CEPH_FEATURE_FLOCK |           \
-  CEPH_FEATURE_RECONNECT_SEQ |   \
-  CEPH_FEATURE_DIRLAYOUTHASH |   \
-  CEPH_FEATURE_OBJECTLOCATOR |	 \
-  CEPH_FEATURE_PGID64 |		 \
-  CEPH_FEATURE_INCSUBOSDMAP |	 \
-  CEPH_FEATURE_PGPOOL3 |	 \
-  CEPH_FEATURE_OSDREPLYMUX
-
 class SimpleMessenger : public Messenger {
 public:
-  struct Policy {
-    bool lossy;
-    bool server;
-    Throttle *throttler;
+  /** @defgroup Accessors
+   * @{
+   */
+  /**
+   * Set the IP this SimpleMessenger is using. This is useful if it's unset
+   * but another SimpleMessenger on the same interface has already learned its
+   * IP. Of course, this function does not change the port, since the
+   * SimpleMessenger always knows the correct setting for that.
+   * If the SimpleMesssenger's IP is already set, this function is a no-op.
+   *
+   * @param addr The IP address to set internally.
+   */
+  void set_addr_unknowns(entity_addr_t& addr);
+  /**
+   * Retrieve the Connection for an endpoint.
+   *
+   * @param dest The endpoint you want to get a Connection for.
+   * @return The requested Connection, as a pointer whose reference you own.
+   */
+  virtual Connection *get_connection(const entity_inst_t& dest);
+  /** @} Accessors */
 
-    uint64_t features_supported;
-    uint64_t features_required;
-
-    Policy() :
-      lossy(false), server(false), throttler(NULL),
-      features_supported(MSGR_FEATURES_SUPPORTED),
-      features_required(0) {}
-    Policy(bool l, bool s, uint64_t sup, uint64_t req) :
-      lossy(l), server(s), throttler(NULL),
-      features_supported(sup | MSGR_FEATURES_SUPPORTED),
-      features_required(req) {}
-
-    static Policy stateful_server(uint64_t sup, uint64_t req) { return Policy(false, true, sup, req); }
-    static Policy stateless_server(uint64_t sup, uint64_t req) { return Policy(true, true, sup, req); }
-    static Policy lossless_peer(uint64_t sup, uint64_t req) { return Policy(false, false, sup, req); }
-    static Policy client(uint64_t sup, uint64_t req) { return Policy(false, false, sup, req); }
-  };
-
-
-public:
-  void sigint();
-
+  /**
+   * @defgroup Configuration functions
+   * @{
+   */
+  /**
+   * Set a policy which is applied to all peers who do not have a type-specific
+   * Policy.
+   * This is an init-time function and cannot be called after calling
+   * start() or bind().
+   *
+   * @param p The Policy to apply.
+   */
+  void set_default_policy(Policy p) {
+    assert(!started && !did_bind);
+    default_policy = p;
+  }
+  /**
+   * Set a policy which is applied to all peers of the given type.
+   * This is an init-time function and cannot be called after calling
+   * start() or bind().
+   *
+   * @param type The peer type this policy applies to.
+   * @param p The policy to apply.
+   */
+  void set_policy(int type, Policy p) {
+    assert(!started && !did_bind);
+    policy_map[type] = p;
+  }
+  /**
+   * Set a Throttler which is applied to all Messages from the given
+   * type of peer.
+   * This is an init-time function and cannot be called after calling
+   * start() or bind().
+   *
+   * @param type The peer type this Throttler will apply to.
+   * @param t The Throttler to apply. SimpleMessenger does not take
+   * ownership of this pointer, but you must not destroy it before
+   * you destroy SimpleMessenger.
+   */
+  void set_policy_throttler(int type, Throttle *t) {
+    assert (!started && !did_bind);
+    get_policy(type).throttler = t;
+  }
+  /**
+   * Set the cluster protocol in use by this daemon.
+   * This is an init-time function and cannot be called after calling
+   * start() or bind().
+   *
+   * @param p The cluster protocol to use. Defined externally.
+   */
+  void set_cluster_protocol(int p) {
+    assert(!started && !did_bind);
+    cluster_protocol = p;
+  }
+  /** @} Configuration functions */
 private:
   class Pipe;
 
@@ -108,12 +144,10 @@ private:
     
     void *entry();
     void stop();
-    int bind(uint64_t nonce, entity_addr_t &bind_addr, int avoid_port1=0, int avoid_port2=0);
+    int bind(entity_addr_t &bind_addr, int avoid_port1=0, int avoid_port2=0);
     int rebind(int avoid_port);
     int start();
   } accepter;
-
-  void sigint(int r);
 
   // pipe
   class Pipe : public RefCountedObject {
@@ -171,7 +205,18 @@ private:
 
     int read_message(Message **pm);
     int write_message(Message *m);
-    int do_sendmsg(int sd, struct msghdr *msg, int len, bool more=false);
+    /**
+     * Write the given data (of length len) to the Pipe's socket. This function
+     * will loop until all passed data has been written out.
+     * If more is set, the function will optimize socket writes
+     * for additional data (by passing the MSG_MORE flag, aka TCP_CORK).
+     *
+     * @param msg The msghdr to write out
+     * @param len The length of the data in msg
+     * @param more Should be set true if this is one part of a larger message
+     * @return 0, or -1 on failure (unrecoverable -- close the socket).
+     */
+    int do_sendmsg(struct msghdr *msg, int len, bool more=false);
     int write_ack(uint64_t s);
     int write_keepalive();
 
@@ -182,20 +227,20 @@ private:
 
     /* Clean up sent list */
     void handle_ack(uint64_t seq) {
-      ldout(msgr->cct, 15) << "reader got ack seq " << seq << dendl;
+      lsubdout(msgr->cct, ms, 15) << "reader got ack seq " << seq << dendl;
       // trim sent list
       while (!sent.empty() &&
           sent.front()->get_seq() <= seq) {
         Message *m = sent.front();
         sent.pop_front();
-        ldout(msgr->cct, 10) << "reader got ack seq "
+        lsubdout(msgr->cct, ms, 10) << "reader got ack seq "
             << seq << " >= " << m->get_seq() << " on " << m << " " << *m << dendl;
         m->put();
       }
 
       if (sent.empty() && close_on_empty) {
 	// this is slightly hacky
-	ldout(msgr->cct, 10) << "reader got last ack, queue empty, closing" << dendl;
+	lsubdout(msgr->cct, ms, 10) << "reader got last ack, queue empty, closing" << dendl;
 	policy.lossy = true;
 	fault();
       }
@@ -288,8 +333,6 @@ private:
     void queue_received(Message *m, int priority);
     
     void queue_received(Message *m) {
-      m->set_recv_stamp(ceph_clock_now(msgr->cct));
-
       // this is just to make sure that a changeset is working
       // properly; if you start using the refcounting more and have
       // multiple people hanging on to a message, ditch the assert!
@@ -372,7 +415,7 @@ private:
     map<int, xlist<Pipe *>::iterator> queued_pipe_iters;
     atomic_t qlen;
     
-    enum { D_CONNECT, D_BAD_REMOTE_RESET, D_BAD_RESET };
+    enum { D_CONNECT = 0, D_BAD_REMOTE_RESET, D_BAD_RESET, D_NUM_CODES };
     list<Connection*> connect_q;
     list<Connection*> remote_reset_q;
     list<Connection*> reset_q;
@@ -408,7 +451,7 @@ private:
       lock.Unlock();
       local_delivery((Message*)D_BAD_RESET, CEPH_MSG_PRIO_HIGHEST);
     }
-    
+
     DispatchQueue() :
       lock("SimpleMessenger::DispatchQeueu::lock"), 
       stop(false),
@@ -428,16 +471,14 @@ private:
   void dispatch_throttle_release(uint64_t msize);
 
   // SimpleMessenger stuff
- public:
   Mutex lock;
   Cond  wait_cond;  // for wait()
-  bool started;
   bool did_bind;
   Throttle dispatch_throttler;
 
   // where i listen
   bool need_addr;
-  entity_addr_t ms_addr;
+  uint64_t nonce;
   
   // local
   bool destination_stopped;
@@ -452,39 +493,26 @@ private:
   Policy default_policy;
   map<int, Policy> policy_map; // entity_name_t::type -> Policy
 
+  // --- pipes ---
+  set<Pipe*>      pipes;
+  list<Pipe*>     pipe_reap_queue;
+
+  Mutex global_seq_lock;
+  __u32 global_seq;
+public:
   Policy& get_policy(int t) {
     if (policy_map.count(t))
       return policy_map[t];
     else
       return default_policy;
   }
-  void set_default_policy(Policy p) {
-    default_policy = p;
-  }
-  void set_policy(int type, Policy p) {
-    policy_map[type] = p;
-  }
-  void set_policy_throttler(int type, Throttle *t) {
-    get_policy(type).throttler = t;
-  }
 
-  // --- pipes ---
-  set<Pipe*>      pipes;
-  list<Pipe*>     pipe_reap_queue;
-  
-  Mutex global_seq_lock;
-  __u32 global_seq;
-      
   Pipe *connect_rank(const entity_addr_t& addr, int type);
-
-  const entity_addr_t &get_ms_addr() { return ms_addr; }
-
-  void mark_down(const entity_addr_t& addr);
-  void mark_down(Connection *con);
-  void mark_down_on_empty(Connection *con);
-  void mark_disposable(Connection *con);
-
-  void mark_down_all();
+  virtual void mark_down(const entity_addr_t& addr);
+  virtual void mark_down(Connection *con);
+  virtual void mark_down_on_empty(Connection *con);
+  virtual void mark_disposable(Connection *con);
+  virtual void mark_down_all();
 
   // reaper
   class ReaperThread : public Thread {
@@ -492,9 +520,7 @@ private:
   public:
     ReaperThread(SimpleMessenger *m) : msgr(m) {}
     void *entry() {
-      msgr->get();
       msgr->reaper_entry();
-      msgr->put();
       return 0;
     }
   } reaper_thread;
@@ -508,28 +534,18 @@ private:
 
 
   /***** Messenger-required functions  **********/
-  void destroy() {
-    if (dispatch_thread.is_started())
-      dispatch_thread.join();
-    Messenger::destroy();
-  }
-
-  entity_addr_t get_myaddr();
-  void set_ip(entity_addr_t &addr);
-
   int get_dispatch_queue_len() {
     return dispatch_queue.get_queue_len();
   }
 
-  void ready();
-  int shutdown();
-  void suicide();
+  virtual void ready();
+  virtual int shutdown();
+  virtual void suicide();
   void prepare_dest(const entity_inst_t& inst);
-  int send_message(Message *m, const entity_inst_t& dest);
-  int send_message(Message *m, Connection *con);
-  Connection *get_connection(const entity_inst_t& dest);
-  int lazy_send_message(Message *m, const entity_inst_t& dest);
-  int lazy_send_message(Message *m, Connection *con) {
+  virtual int send_message(Message *m, const entity_inst_t& dest);
+  virtual int send_message(Message *m, Connection *con);
+  virtual int lazy_send_message(Message *m, const entity_inst_t& dest);
+  virtual int lazy_send_message(Message *m, Connection *con) {
     return send_message(m, con);
   }
 
@@ -541,9 +557,7 @@ private:
   public:
     DispatchThread(SimpleMessenger *_messenger) : msgr(_messenger) {}
     void *entry() {
-      msgr->get();
       msgr->dispatch_entry();
-      msgr->put();
       return 0;
     }
   } dispatch_thread;
@@ -559,12 +573,13 @@ private:
   int get_proto_version(int peer_type, bool connect);
 
 public:
-  SimpleMessenger(CephContext *cct) :
-    Messenger(cct, entity_name_t()),
+  SimpleMessenger(CephContext *cct, entity_name_t name, string mname, uint64_t _nonce) :
+    Messenger(cct, name, mname),
     accepter(this),
-    lock("SimpleMessenger::lock"), started(false), did_bind(false),
-    dispatch_throttler(cct->_conf->ms_dispatch_throttle_bytes), need_addr(true),
-    destination_stopped(true), my_type(-1),
+    lock("SimpleMessenger::lock"), did_bind(false),
+    dispatch_throttler(cct, string("msgr_dispatch_throttler-") + mname, cct->_conf->ms_dispatch_throttle_bytes),
+    need_addr(true),
+    nonce(_nonce), destination_stopped(false), my_type(name.type()),
     global_seq_lock("SimpleMessenger::global_seq_lock"), global_seq(0),
     reaper_thread(this), reaper_started(false), reaper_stop(false), 
     dispatch_thread(this), msgr(this),
@@ -573,26 +588,15 @@ public:
   {
     // for local dmsg delivery
     dispatch_queue.local_pipe = new Pipe(this, Pipe::STATE_OPEN);
+    init_local_pipe();
   }
-  ~SimpleMessenger() {
+  virtual ~SimpleMessenger() {
     delete dispatch_queue.local_pipe;
   }
 
-  //void set_listen_addr(tcpaddr_t& a);
-
-  int bind(entity_addr_t bind_addr, int64_t nonce);
-  int start_with_nonce(uint64_t nonce);  // if we didn't bind
-  int start() {                 // if we did
-    assert(did_bind);
-    return start_with_nonce(0);
-  }
-  void wait();
-
-  void set_cluster_protocol(int p) {
-    cluster_protocol = p;
-  }
-
-  int write_pid_file(int pid);
+  int bind(entity_addr_t bind_addr);
+  virtual int start();
+  virtual void wait();
 
   int rebind(int avoid_port);
 
@@ -607,13 +611,11 @@ public:
   bool verify_authorizer(Connection *con, int peer_type, int protocol, bufferlist& auth, bufferlist& auth_reply,
 			 bool& isvalid);
 
-  bool register_entity(entity_name_t addr);
-
   void submit_message(Message *m, const entity_addr_t& addr, int dest_type, bool lazy);
   void submit_message(Message *m, Pipe *pipe);
 		      
-  int send_keepalive(const entity_inst_t& addr);
-  int send_keepalive(Connection *con);
+  virtual int send_keepalive(const entity_inst_t& addr);
+  virtual int send_keepalive(Connection *con);
 
   void learned_addr(const entity_addr_t& peer_addr_for_me);
   void init_local_pipe();

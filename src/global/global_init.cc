@@ -12,7 +12,6 @@
  *
  */
 
-#include "common/DoutStreambuf.h"
 #include "common/Thread.h"
 #include "common/ceph_argparse.h"
 #include "common/code_environment.h"
@@ -33,11 +32,12 @@
 #include <errno.h>
 #include <deque>
 
+#define dout_subsys ceph_subsys_
+
 static void global_init_set_globals(CephContext *cct)
 {
   g_ceph_context = cct;
   g_conf = cct->_conf;
-  _doss = g_ceph_context->_doss;
 }
 
 static void output_ceph_version()
@@ -56,17 +56,22 @@ static const char* c_str_or_null(const std::string &str)
   return str.c_str();
 }
 
-void global_init(std::vector < const char* >& args,
+void global_init(std::vector < const char * > *alt_def_args, std::vector < const char* >& args,
 	       uint32_t module_type, code_environment_t code_env, int flags)
 {
   // You can only call global_init once.
   assert(!g_ceph_context);
   std::string conf_file_list;
+  std::string cluster = "ceph";
   CephInitParameters iparams = ceph_argparse_early_args(args, module_type, flags,
-							&conf_file_list);
+							&cluster, &conf_file_list);
   CephContext *cct = common_preinit(iparams, code_env, flags);
+  cct->_conf->cluster = cluster;
   global_init_set_globals(cct);
   md_config_t *conf = cct->_conf;
+
+  if (alt_def_args)
+    conf->parse_argv(*alt_def_args);  // alternative default args
 
   std::deque<std::string> parse_errors;
   int ret = conf->parse_config_files(c_str_or_null(conf_file_list), &parse_errors, flags);
@@ -76,8 +81,12 @@ void global_init(std::vector < const char* >& args,
   }
   else if (ret == -EINVAL) {
     if (!(flags & CINIT_FLAG_NO_DEFAULT_CONFIG_FILE)) {
-      dout_emergency("global_init: unable to open config file.\n");
-      _exit(1);
+      if (conf_file_list.length()) {
+        dout_emergency("global_init: unable to open config file.\n");
+        _exit(1);
+      } else {
+        derr <<"did not load config file, using default settings." << dendl;
+      }
     }
   }
   else if (ret) {
@@ -92,17 +101,23 @@ void global_init(std::vector < const char* >& args,
   // Expand metavariables. Invoke configuration observers.
   conf->apply_changes(NULL);
 
+  g_lockdep = cct->_conf->lockdep;
+
   // Now we're ready to complain about config file parse errors
-  complain_about_parse_errors(cct, &parse_errors);
+  if (conf_file_list.length()) {
+    complain_about_parse_errors(cct, &parse_errors);
+  }
 
   // signal stuff
   int siglist[] = { SIGPIPE, 0 };
   block_signals(siglist, NULL);
   install_standard_sighandlers();
 
+  if (g_conf->log_flush_on_exit)
+    g_ceph_context->_log->set_flush_on_exit();
+
   if (g_lockdep) {
-    cout << TEXT_YELLOW << "*** lockdep is enabled (" << g_lockdep
-	 << ") ***" << TEXT_NORMAL << std::endl;
+    dout(1) << "lockdep is enabled" << dendl;
     lockdep_register_ceph_context(cct);
   }
   register_assert_context(cct);
@@ -110,11 +125,6 @@ void global_init(std::vector < const char* >& args,
 
 void global_print_banner(void)
 {
-  cout << TEXT_YELLOW
-       << " ** WARNING: Ceph is still under development.  Any feedback can be directed  **"
-       << TEXT_NORMAL << "\n" << TEXT_YELLOW
-       << " **          at ceph-devel@vger.kernel.org or http://ceph.newdream.net/.     **"
-       << TEXT_NORMAL << std::endl;
   output_ceph_version();
 }
 
@@ -130,12 +140,9 @@ void global_init_daemonize(CephContext *cct, int flags)
   const md_config_t *conf = cct->_conf;
   if (!conf->daemonize)
     return;
-  int num_threads = Thread::get_num_threads();
-  if (num_threads > 1) {
-    derr << "global_init_daemonize: BUG: there are " << num_threads - 1
-	 << " child threads already started that will now die!" << dendl;
-    exit(1);
-  }
+
+  // stop log thread
+  g_ceph_context->_log->stop();
 
   int ret = daemon(1, 1);
   if (ret) {
@@ -144,6 +151,9 @@ void global_init_daemonize(CephContext *cct, int flags)
 	 << cpp_strerror(ret) << dendl;
     exit(1);
   }
+
+  // restart log thread
+  g_ceph_context->_log->start();
 
   if (atexit(pidfile_remove_void)) {
     derr << "global_init_daemonize: failed to set pidfile_remove function "
@@ -172,7 +182,7 @@ void global_init_daemonize(CephContext *cct, int flags)
 	 << err << dendl;
     exit(1);
   }
-  if (!(flags & CINIT_FLAG_NO_DEFAULT_CONFIG_FILE)) {
+  if (!(flags & CINIT_FLAG_NO_CLOSE_STDERR)) {
     ret = global_init_shutdown_stderr(cct);
     if (ret) {
       derr << "global_init_daemonize: global_init_shutdown_stderr failed with "
@@ -181,12 +191,6 @@ void global_init_daemonize(CephContext *cct, int flags)
     }
   }
   pidfile_write(g_conf);
-  ret = cct->_doss->handle_pid_change(g_conf);
-  if (ret) {
-    derr << "global_init_daemonize: _doss->handle_pid_change failed with "
-	 << "error code " << ret << dendl;
-    exit(1);
-  }
   ldout(cct, 1) << "finished global_init_daemonize" << dendl;
 }
 
@@ -215,7 +219,7 @@ int global_init_shutdown_stderr(CephContext *cct)
 	 << err << dendl;
     return 1;
   }
-  cct->_doss->handle_stderr_shutdown();
+  cct->_log->set_stderr_level(-1, -1);
   return 0;
 }
 

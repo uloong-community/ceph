@@ -4,13 +4,15 @@
 
 ### BEGIN INIT INFO
 # Provides:          ceph
-# Default-Start:     2 3 5
+# Default-Start:     2 3 4 5
 # Default-Stop:      0 1 6
 # Required-Start:    $remote_fs $named $network $time
 # Required-Stop:     $remote_fs $named $network $time
 # Short-Description: Start Ceph distributed file system daemons at boot time
 # Description:       Enable Ceph distributed file system services.
 ### END INIT INFO
+
+RUN_DIR=/var/run/ceph
 
 # if we start up as ./mkcephfs, assume everything else is in the
 # current directory too.
@@ -171,42 +173,40 @@ for name in $what; do
     num=$id
     name="$type.$id"
 
-    get_conf auto_start "" "auto start"
-    if [ -z "$@" ] || [ "$@" = "mds" ]; then
-	if [ "$auto_start" = "no" ] || [ "$auto_start" = "false" ] || [ "$auto_start" = "0" ]; then
-	    continue
-	fi
-    fi
-
     check_host || continue
 
-    get_conf pid_file "/var/run/ceph/$type.$id.pid" "pid file"
-    [ -n "$pid_file" ] && do_cmd "mkdir -p "`dirname $pid_file`
+    binary="$BINDIR/ceph-$type"
+    cmd="$binary -i $id"
+
+    get_conf pid_file "$RUN_DIR/$type.$id.pid" "pid file"
+    if [ -n "$pid_file" ]; then
+	do_cmd "mkdir -p "`dirname $pid_file`
+	cmd="$cmd --pid-file $pid_file"
+    fi
 
     get_conf log_dir "" "log dir"
-    get_conf log_sym_dir "" "log sym dir"
     [ -n "$log_dir" ] && do_cmd "mkdir -p $log_dir"
-    [ -n "$log_sym_dir" ] && do_cmd "mkdir -p $log_sym_dir"
 
-    # start, and already running?  (do this check early to avoid unnecessary work!)
     if [ "$command" = "start" ]; then
+        get_conf auto_start "" "auto start"
+        if [ "$auto_start" = "no" ] || [ "$auto_start" = "false" ] || [ "$auto_start" = "0" ]; then
+            if [ -z "$@" ]; then
+                echo "Skipping Ceph $name on $host... auto start is disabled"
+                continue
+            fi
+        fi
+
 	if daemon_is_running $name ceph-$type $id $pid_file; then
 	    echo "Starting Ceph $name on $host...already running"
 	    continue
 	fi
-    fi
 
-    # binary?
-    binary="$BINDIR/ceph-$type"
-    if [ "$command" = "start" ]; then
 	get_conf copy_executable_to "" "copy executable to"
 	if [ -n "$copy_executable_to" ]; then
 	    scp $binary "$host:$copy_executable_to"
 	    binary="$copy_executable_to"
 	fi
     fi
-
-    cmd="$binary -i $id"
 
     # conf file
     if [ "$host" = "$hostname" ]; then
@@ -268,9 +268,10 @@ for name in $what; do
 		[ -n "$btrfs_opt" ] && btrfs_opt="-o $btrfs_opt"
 		[ -n "$pre_mount" ] && do_cmd "$pre_mount"
 		echo Mounting Btrfs on $host:$btrfs_path
-		do_root_cmd "modprobe btrfs ; btrfsctl -a ; egrep -q '^[^ ]+ $btrfs_path' /proc/mounts || mount -t btrfs $btrfs_opt $first_dev $btrfs_path"
+		do_root_cmd "modprobe btrfs ; btrfs device scan || btrfsctl -a ; egrep -q '^[^ ]+ $btrfs_path' /proc/mounts || mount -t btrfs $btrfs_opt $first_dev $btrfs_path"
 	    fi
 	    echo Starting Ceph $name on $host...
+	    mkdir -p $RUN_DIR
 	    get_conf pre_start_eval "" "pre start eval"
 	    [ -n "$pre_start_eval" ] && $pre_start_eval
 	    get_conf pre_start "" "pre start command"
@@ -338,15 +339,11 @@ for name in $what; do
 
 	cleanlogs)
 	    echo removing logs
-	    if [ -n "$log_sym_dir" ]; then
-		do_cmd "for f in $log_sym_dir/$type.$id.*; do rm -f \`readlink \$f\` ; rm -f \$f ; done ; rm -f $log_dir/$type.$id.*"
-	    fi
 	    [ -n "$log_dir" ] && do_cmd "rm -f $log_dir/$type.$id.*"
 	    ;;
 
 	cleanalllogs)
 	    echo removing all logs
-	    [ -n "$log_sym_dir" ] && do_cmd "rm -f $log_sym_dir/* || true"
 	    [ -n "$log_dir" ] && do_cmd "rm -f $log_dir/* || true"
 	    ;;
 

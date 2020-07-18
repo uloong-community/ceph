@@ -45,7 +45,7 @@ class MonmapMonitor : public PaxosService {
 
   void create_initial();
 
-  bool update_from_paxos();
+  void update_from_paxos();
 
   void create_pending();
 
@@ -61,7 +61,8 @@ class MonmapMonitor : public PaxosService {
   bool preprocess_command(MMonCommand *m);
   bool prepare_command(MMonCommand *m);
 
-  enum health_status_t get_health(std::ostream &ss) const;
+  void get_health(list<pair<health_status_t,string> >& summary,
+		  list<pair<health_status_t,string> > *detail) const;
 
   /*
    * Since monitors are pretty

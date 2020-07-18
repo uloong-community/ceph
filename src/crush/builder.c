@@ -37,15 +37,6 @@ void crush_finalize(struct crush_map *map)
 			if (map->buckets[b]->items[i] >= map->max_devices)
 				map->max_devices = map->buckets[b]->items[i] + 1;
 	}
-
-	/* allocate arrays */
-	map->device_parents = malloc(sizeof(map->device_parents[0]) * map->max_devices);
-	memset(map->device_parents, 0, sizeof(map->device_parents[0]) * map->max_devices);
-	map->bucket_parents = malloc(sizeof(map->bucket_parents[0]) * map->max_buckets);
-	memset(map->bucket_parents, 0, sizeof(map->bucket_parents[0]) * map->max_buckets);
-
-	/* build parent maps */
-	crush_calc_parents(map);
 }
 
 
@@ -727,7 +718,7 @@ int crush_adjust_list_bucket_item_weight(struct crush_bucket_list *bucket, int i
 	if (i == bucket->h.size)
 		return 0;
 
-	diff = weight = bucket->item_weights[i];
+	diff = weight - bucket->item_weights[i];
 	bucket->item_weights[i] = weight;
 	bucket->h.weight += diff;
 
@@ -752,7 +743,7 @@ int crush_adjust_tree_bucket_item_weight(struct crush_bucket_tree *bucket, int i
 		return 0;
 	
 	node = crush_calc_tree_node(i);
-	diff = weight = bucket->node_weights[node];
+	diff = weight - bucket->node_weights[node];
 	bucket->node_weights[node] = weight;
 	bucket->h.weight += diff;
 

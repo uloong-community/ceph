@@ -18,6 +18,7 @@
 #include "PG.h"
 #include "OSD.h"
 #include "Watch.h"
+#include "OpRequest.h"
 
 #include "messages/MOSDOp.h"
 #include "messages/MOSDOpReply.h"
@@ -132,7 +133,7 @@ public:
     }
     state_t state;
     int num_wr;
-    list<Message*> waiting;
+    list<OpRequestRef> waiting;
     list<Cond*> waiting_cond;
     bool wake;
 
@@ -267,7 +268,9 @@ public:
 
     SnapSetContext *ssc;  // may be null
 
+  private:
     Mutex lock;
+  public:
     Cond cond;
     int unstable_writes, readers, writers_waiting, readers_waiting;
 
@@ -277,7 +280,7 @@ public:
 
     // any entity in obs.oi.watchers MUST be in either watchers or unconnected_watchers.
     map<entity_name_t, OSD::Session *> watchers;
-    map<entity_name_t, Context *> unconnected_watchers;
+    map<entity_name_t, Watch::C_WatchTimeout *> unconnected_watchers;
     map<Watch::Notification *, bool> notifs;
 
     ObjectContext(const object_info_t &oi_, bool exists_, SnapSetContext *ssc_)
@@ -330,7 +333,7 @@ public:
    * Capture all object state associated with an in-progress read or write.
    */
   struct OpContext {
-    Message *op;
+    OpRequestRef op;
     osd_reqid_t reqid;
     vector<OSDOp>& ops;
 
@@ -359,7 +362,7 @@ public:
     eversion_t reply_version;    // the version that we report the client (depends on the op)
 
     ObjectStore::Transaction op_t, local_t;
-    vector<PG::Log::Entry> log;
+    vector<pg_log_entry_t> log;
 
     interval_set<uint64_t> modified_ranges;
     ObjectContext *obc;          // For ref counting purposes
@@ -377,7 +380,7 @@ public:
     OpContext(const OpContext& other);
     const OpContext& operator=(const OpContext& other);
 
-    OpContext(Message *_op, osd_reqid_t _reqid, vector<OSDOp>& _ops,
+    OpContext(OpRequestRef _op, osd_reqid_t _reqid, vector<OSDOp>& _ops,
 	      ObjectState *_obs, SnapSetContext *_ssc,
 	      ReplicatedPG *_pg) :
       op(_op), reqid(_reqid), ops(_ops), obs(_obs),
@@ -414,7 +417,7 @@ public:
 
     tid_t rep_tid;
 
-    bool applying, applied, aborted;
+    bool applying, applied, aborted, done;
 
     set<int>  waitfor_ack;
     //set<int>  waitfor_nvram;
@@ -436,7 +439,7 @@ public:
       nref(1),
       ctx(c), obc(pi),
       rep_tid(rt), 
-      applying(false), applied(false), aborted(false),
+      applying(false), applied(false), aborted(false), done(false),
       sent_ack(false),
       //sent_nvram(false),
       sent_disk(false),
@@ -451,8 +454,6 @@ public:
       if (--nref == 0) {
 	assert(!obc);
 	assert(src_obc.empty());
-	if (ctx->op)
-	  ctx->op->put();
 	delete ctx;
 	delete this;
 	//generic_dout(0) << "deleting " << this << dendl;
@@ -509,10 +510,12 @@ protected:
     return NULL;
   }
   ObjectContext *_lookup_object_context(const hobject_t& oid);
+  ObjectContext *create_object_context(const object_info_t& oi, SnapSetContext *ssc);
   ObjectContext *get_object_context(const hobject_t& soid, const object_locator_t& oloc,
 				    bool can_create);
   void register_object_context(ObjectContext *obc) {
     if (!obc->registered) {
+      assert(object_contexts.count(obc->obs.oi.soid) == 0);
       obc->registered = true;
       object_contexts[obc->obs.oi.soid] = obc;
     }
@@ -532,27 +535,61 @@ protected:
 
   void get_src_oloc(const object_t& oid, const object_locator_t& oloc, object_locator_t& src_oloc);
 
+  SnapSetContext *create_snapset_context(const object_t& oid);
   SnapSetContext *get_snapset_context(const object_t& oid, const string &key,
 				      ps_t seed, bool can_create);
   void register_snapset_context(SnapSetContext *ssc) {
     if (!ssc->registered) {
+      assert(snapset_contexts.count(ssc->oid) == 0);
       ssc->registered = true;
       snapset_contexts[ssc->oid] = ssc;
     }
   }
   void put_snapset_context(SnapSetContext *ssc);
 
-
-
-  
-  // pull
-  struct pull_info_t {
-    eversion_t version;
-    int from;
-    bool need_size;
-    interval_set<uint64_t> data_subset, data_subset_pulling;
+  // push
+  struct PushInfo {
+    ObjectRecoveryProgress recovery_progress;
+    ObjectRecoveryInfo recovery_info;
   };
-  map<hobject_t, pull_info_t> pulling;
+  map<hobject_t, map<int, PushInfo> > pushing;
+
+  // pull
+  struct PullInfo {
+    ObjectRecoveryProgress recovery_progress;
+    ObjectRecoveryInfo recovery_info;
+
+    bool is_complete() const {
+      return recovery_progress.is_complete(recovery_info);
+    }
+  };
+  map<hobject_t, PullInfo> pulling;
+
+  ObjectRecoveryInfo recalc_subsets(ObjectRecoveryInfo recovery_info);
+  static void trim_pushed_data(const interval_set<uint64_t> &copy_subset,
+			       const interval_set<uint64_t> &intervals_received,
+			       bufferlist data_received,
+			       interval_set<uint64_t> *intervals_usable,
+			       bufferlist *data_usable);
+  void handle_pull_response(OpRequestRef op);
+  void handle_push(OpRequestRef op);
+  int send_push(int peer,
+		ObjectRecoveryInfo recovery_info,
+		ObjectRecoveryProgress progress,
+		ObjectRecoveryProgress *out_progress = 0);
+  int send_pull(int peer,
+		ObjectRecoveryInfo recovery_info,
+		ObjectRecoveryProgress progress);
+  void submit_push_data(const ObjectRecoveryInfo &recovery_info,
+			bool first,
+			const interval_set<uint64_t> &intervals_included,
+			bufferlist data_included,
+			bufferlist omap_header,
+			map<string, bufferptr> &attrs,
+			map<string, bufferlist> &omap_entries,
+			ObjectStore::Transaction *t);
+  void submit_push_complete(ObjectRecoveryInfo &recovery_info,
+			    ObjectStore::Transaction *t);
 
   /*
    * Backfill
@@ -577,44 +614,31 @@ protected:
   // Reverse mapping from osd peer to objects beging pulled from that peer
   map<int, set<hobject_t> > pull_from_peer;
 
-  // push
-  struct push_info_t {
-    uint64_t size;
-    eversion_t version;
-    interval_set<uint64_t> data_subset, data_subset_pushing;
-    map<hobject_t, interval_set<uint64_t> > clone_subsets;
-  };
-  map<hobject_t, map<int, push_info_t> > pushing;
-
   int recover_object_replicas(const hobject_t& soid, eversion_t v);
-  void calc_head_subsets(SnapSet& snapset, const hobject_t& head,
-			 Missing& missing,
+  void calc_head_subsets(ObjectContext *obc, SnapSet& snapset, const hobject_t& head,
+			 pg_missing_t& missing,
 			 const hobject_t &last_backfill,
 			 interval_set<uint64_t>& data_subset,
 			 map<hobject_t, interval_set<uint64_t> >& clone_subsets);
-  void calc_clone_subsets(SnapSet& snapset, const hobject_t& poid, Missing& missing,
+  void calc_clone_subsets(SnapSet& snapset, const hobject_t& poid, pg_missing_t& missing,
 			  const hobject_t &last_backfill,
 			  interval_set<uint64_t>& data_subset,
 			  map<hobject_t, interval_set<uint64_t> >& clone_subsets);
   void push_to_replica(ObjectContext *obc, const hobject_t& oid, int dest);
-  void push_start(const hobject_t& oid, int dest);
-  void push_start(const hobject_t& soid, int peer,
-		  uint64_t size, eversion_t version,
+  void push_start(ObjectContext *obc,
+		  const hobject_t& oid, int dest);
+  void push_start(ObjectContext *obc,
+		  const hobject_t& soid, int peer,
+		  eversion_t version,
 		  interval_set<uint64_t> &data_subset,
 		  map<hobject_t, interval_set<uint64_t> >& clone_subsets);
-  int send_push_op(const hobject_t& oid, eversion_t version, int dest,
-		   uint64_t size, bool first, bool complete,
-		   interval_set<uint64_t>& data_subset, 
-		   map<hobject_t, interval_set<uint64_t> >& clone_subsets);
   void send_push_op_blank(const hobject_t& soid, int peer);
 
   void finish_degraded_object(const hobject_t& oid);
 
   // Cancels/resets pulls from peer
-  void check_recovery_op_pulls(const OSDMapRef map);
+  bool check_recovery_sources(const OSDMapRef map);
   int pull(const hobject_t& oid, eversion_t v);
-  void send_pull_op(const hobject_t& soid, eversion_t v, bool first, const interval_set<uint64_t>& data_subset, int fromosd);
-
 
   // low level ops
 
@@ -638,7 +662,7 @@ protected:
   void _clear_recovery_state();
 
   void queue_for_recovery();
-  int start_recovery_ops(int max);
+  int start_recovery_ops(int max, RecoveryCtx *prctx);
   int recover_primary(int max);
   int recover_replicas(int max);
   int recover_backfill(int max);
@@ -664,7 +688,7 @@ protected:
 
   struct RepModify {
     ReplicatedPG *pg;
-    MOSDSubOp *op;
+    OpRequestRef op;
     OpContext *ctx;
     bool applied, committed;
     int ackerosd;
@@ -675,7 +699,7 @@ protected:
     ObjectStore::Transaction opt, localt;
     list<ObjectStore::Transaction*> tls;
     
-    RepModify() : pg(NULL), op(NULL), ctx(NULL), applied(false), committed(false), ackerosd(-1),
+    RepModify() : pg(NULL), ctx(NULL), applied(false), committed(false), ackerosd(-1),
 		  bytes_written(0) {}
   };
 
@@ -722,37 +746,33 @@ protected:
   };
   struct C_OSD_CommittedPushedObject : public Context {
     ReplicatedPG *pg;
-    MOSDSubOp *op;
+    OpRequestRef op;
     epoch_t same_since;
     eversion_t last_complete;
-    C_OSD_CommittedPushedObject(ReplicatedPG *p, MOSDSubOp *o, epoch_t ss, eversion_t lc) : pg(p), op(o), same_since(ss), last_complete(lc) {
-      if (op)
-	op->get();
+    C_OSD_CommittedPushedObject(ReplicatedPG *p, OpRequestRef o, epoch_t ss, eversion_t lc) : pg(p), op(o), same_since(ss), last_complete(lc) {
       pg->get();
     }
     void finish(int r) {
       pg->_committed_pushed_object(op, same_since, last_complete);
-      if (op)
-	op->put();
     }
   };
 
-  void sub_op_remove(MOSDSubOp *op);
+  void sub_op_remove(OpRequestRef op);
 
-  void sub_op_modify(MOSDSubOp *op);
+  void sub_op_modify(OpRequestRef op);
   void sub_op_modify_applied(RepModify *rm);
   void sub_op_modify_commit(RepModify *rm);
 
-  void sub_op_modify_reply(MOSDSubOpReply *reply);
+  void sub_op_modify_reply(OpRequestRef op);
   void _applied_recovered_object(ObjectStore::Transaction *t, ObjectContext *obc);
-  void _committed_pushed_object(MOSDSubOp *op, epoch_t same_since, eversion_t lc);
+  void _committed_pushed_object(OpRequestRef op, epoch_t same_since, eversion_t lc);
   void recover_got(hobject_t oid, eversion_t v);
-  void sub_op_push(MOSDSubOp *op);
-  void _failed_push(MOSDSubOp *op);
-  void sub_op_push_reply(MOSDSubOpReply *reply);
-  void sub_op_pull(MOSDSubOp *op);
+  void sub_op_push(OpRequestRef op);
+  void _failed_push(OpRequestRef op);
+  void sub_op_push_reply(OpRequestRef op);
+  void sub_op_pull(OpRequestRef op);
 
-  void log_subop_stats(MOSDSubOp *ctx, int tag_inb, int tag_lat);
+  void log_subop_stats(OpRequestRef op, int tag_inb, int tag_lat);
 
 
   // -- scrub --
@@ -771,14 +791,15 @@ public:
   ReplicatedPG(OSD *o, PGPool *_pool, pg_t p, const hobject_t& oid, const hobject_t& ioid);
   ~ReplicatedPG() {}
 
+  int do_command(vector<string>& cmd, ostream& ss, bufferlist& idata, bufferlist& odata);
 
-  void do_op(MOSDOp *op);
+  void do_op(OpRequestRef op);
   bool pg_op_must_wait(MOSDOp *op);
-  void do_pg_op(MOSDOp *op);
-  void do_sub_op(MOSDSubOp *op);
-  void do_sub_op_reply(MOSDSubOpReply *op);
-  void do_scan(MOSDPGScan *op);
-  void do_backfill(MOSDPGBackfill *op);
+  void do_pg_op(OpRequestRef op);
+  void do_sub_op(OpRequestRef op);
+  void do_sub_op_reply(OpRequestRef op);
+  void do_scan(OpRequestRef op);
+  void do_backfill(OpRequestRef op);
   bool get_obs_to_trim(snapid_t &snap_to_trim,
 		       coll_t &col_to_trim,
 		       vector<hobject_t> &obs_to_trim);
@@ -787,6 +808,9 @@ public:
   int do_osd_ops(OpContext *ctx, vector<OSDOp>& ops);
   void do_osd_op_effects(OpContext *ctx);
 private:
+  bool temp_created;
+  coll_t temp_coll;
+  coll_t get_temp_coll(ObjectStore::Transaction *t);
   struct NotTrimming;
   struct SnapTrim : boost::statechart::event< SnapTrim > {
     SnapTrim() : boost::statechart::event < SnapTrim >() {}
@@ -850,6 +874,9 @@ private:
     boost::statechart::result react(const SnapTrim&);
   };
 
+  int _get_tmap(OpContext *ctx, map<string, bufferlist> *out,
+		bufferlist *header);
+  int _copy_up_tmap(OpContext *ctx);
   int _delete_head(OpContext *ctx);
   int _rollback_to(OpContext *ctx, ceph_osd_op& op);
 public:
@@ -858,11 +885,11 @@ public:
   bool same_for_rep_modify_since(epoch_t e);
 
   bool is_missing_object(const hobject_t& oid);
-  void wait_for_missing_object(const hobject_t& oid, Message *op);
-  void wait_for_all_missing(Message *op);
+  void wait_for_missing_object(const hobject_t& oid, OpRequestRef op);
+  void wait_for_all_missing(OpRequestRef op);
 
   bool is_degraded_object(const hobject_t& oid);
-  void wait_for_degraded_object(const hobject_t& oid, Message *op);
+  void wait_for_degraded_object(const hobject_t& oid, OpRequestRef op);
 
   void mark_all_unfound_lost(int what);
   eversion_t pick_newest_available(const hobject_t& oid);
@@ -902,7 +929,7 @@ inline ostream& operator<<(ostream& out, ReplicatedPG::RepGather& repop)
     //<< " wfnvram=" << repop.waitfor_nvram
       << " wfdisk=" << repop.waitfor_disk;
   if (repop.ctx->op)
-    out << " op=" << *(repop.ctx->op);
+    out << " op=" << *(repop.ctx->op->request);
   out << ")";
   return out;
 }

@@ -3,7 +3,7 @@
 #include "common/Formatter.h"
 #include "common/utf8.h"
 #include "rgw_common.h"
-#include "rgw_access.h"
+#include "rgw_rados.h"
 #include "rgw_formats.h"
 #include "rgw_op.h"
 #include "rgw_rest.h"
@@ -13,7 +13,13 @@
 
 #include "rgw_formats.h"
 
-#define DOUT_SUBSYS rgw
+#ifdef FASTCGI_INCLUDE_DIR
+# include "fastcgi/fcgiapp.h"
+#else
+# include "fcgiapp.h"
+#endif
+
+#define dout_subsys ceph_subsys_rgw
 
 static void dump_status(struct req_state *s, const char *status)
 {
@@ -78,6 +84,17 @@ static const struct rgw_html_errors *search_err(int err_no, const struct rgw_htm
       return errs;
   }
   return NULL;
+}
+
+void flush_formatter_to_req_state(struct req_state *s, Formatter *formatter)
+{
+  std::ostringstream oss;
+  formatter->flush(oss);
+  std::string outs(oss.str());
+  if (!outs.empty()) {
+    CGI_PutStr(s, outs.c_str(), outs.size());
+  }
+  s->formatter->reset();
 }
 
 void set_req_state_err(struct req_state *s, int err_no)
@@ -376,8 +393,8 @@ int RGWListMultipart_REST::get_params()
 
 int RGWListBucketMultiparts_REST::get_params()
 {
-  url_decode(s->args.get("delimiter"), delimiter);
-  url_decode(s->args.get("prefix"), prefix);
+  delimiter = s->args.get("delimiter");
+  prefix = s->args.get("prefix");
   string str = s->args.get("max-parts");
   if (!str.empty())
     max_uploads = atoi(str.c_str());
@@ -436,7 +453,7 @@ static int init_entities_from_header(struct req_state *s)
 
     if (pos > 0 && h[pos - 1] == '.') {
       string encoded_bucket = h.substr(0, pos-1);
-      url_decode(encoded_bucket, s->bucket_name_str);
+      s->bucket_name_str = encoded_bucket;
       s->bucket_name = strdup(s->bucket_name_str.c_str());
       s->host_bucket = s->bucket_name;
     } else {
@@ -445,13 +462,13 @@ static int init_entities_from_header(struct req_state *s)
   } else
     s->host_bucket = NULL;
 
-  const char *req_name = s->path_name;
+  const char *req_name = s->decoded_uri.c_str();
   const char *p;
 
   if (*req_name == '?') {
     p = req_name;
   } else {
-    p = s->query;
+    p = s->request_params.c_str();
   }
 
   s->args.set(p);
@@ -492,8 +509,8 @@ static int init_entities_from_header(struct req_state *s)
     /* verify that the request_uri conforms with what's expected */
     char buf[g_conf->rgw_swift_url_prefix.length() + 16];
     int blen = sprintf(buf, "/%s/v1", g_conf->rgw_swift_url_prefix.c_str());
-    if (s->path_name_url[0] != '/' ||
-        s->path_name_url.compare(0, blen, buf) !=  0) {
+    if (s->decoded_uri[0] != '/' ||
+        s->decoded_uri.compare(0, blen, buf) !=  0) {
       return -ENOENT;
     }
 
@@ -534,12 +551,11 @@ static int init_entities_from_header(struct req_state *s)
 
     goto done;
   }
-
   if (!s->bucket_name) {
     s->bucket_name_str = first;
     s->bucket_name = strdup(s->bucket_name_str.c_str());
   } else {
-    s->object_str = first;
+    s->object_str = req_name;
     s->object = strdup(s->object_str.c_str());
     goto done;
   }
@@ -602,7 +618,9 @@ struct str_len {
 struct str_len meta_prefixes[] = { STR_LEN_ENTRY("HTTP_X_AMZ"),
                                    STR_LEN_ENTRY("HTTP_X_GOOG"),
                                    STR_LEN_ENTRY("HTTP_X_DHO"),
+                                   STR_LEN_ENTRY("HTTP_X_RGW"),
                                    STR_LEN_ENTRY("HTTP_X_OBJECT"),
+                                   STR_LEN_ENTRY("HTTP_X_CONTAINER"),
                                    {NULL, 0} };
 
 static int init_auth_info(struct req_state *s)
@@ -764,16 +782,15 @@ int RGWHandler_REST::preprocess(struct req_state *s, FCGX_Request *fcgx)
   int ret = 0;
 
   s->fcgx = fcgx;
-  s->path_name = s->env->get("SCRIPT_NAME");
   s->request_uri = s->env->get("REQUEST_URI");
   int pos = s->request_uri.find('?');
   if (pos >= 0) {
+    s->request_params = s->request_uri.substr(pos + 1);
     s->request_uri = s->request_uri.substr(0, pos);
   }
-  url_decode(s->request_uri, s->path_name_url);
+  url_decode(s->request_uri, s->decoded_uri);
   s->method = s->env->get("REQUEST_METHOD");
   s->host = s->env->get("HTTP_HOST");
-  s->query = s->env->get("QUERY_STRING");
   s->length = s->env->get("CONTENT_LENGTH");
   s->content_type = s->env->get("CONTENT_TYPE");
   s->prot_flags = 0;
@@ -847,7 +864,7 @@ int RGWHandler_REST::read_permissions(RGWOp *op_obj)
     break;
   case OP_PUT:
   case OP_POST:
-    if (is_acl_op()) {
+    if (is_obj_update_op()) {
       only_bucket = false;
       break;
     }
@@ -893,7 +910,7 @@ RGWOp *RGWHandler_REST::get_op()
   }
 
   if (op) {
-    op->init(s);
+    op->init(s, this);
   }
   return op;
 }

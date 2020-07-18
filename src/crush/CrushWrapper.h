@@ -24,6 +24,10 @@ extern "C" {
 
 #include <iostream> //for testing, remove
 
+namespace ceph {
+  class Formatter;
+}
+
 WRITE_RAW_ENCODER(crush_rule_mask)   // it's all u8's
 
 inline static void encode(const crush_rule_step &s, bufferlist &bl)
@@ -85,7 +89,7 @@ public:
   }
 
   // bucket types
-  int get_num_type_names() {
+  int get_num_type_names() const {
     return type_map.size();
   }
   int get_type_id(const char *s) {
@@ -145,9 +149,10 @@ public:
       return rule_name_rmap[name];
     return 0;  /* hrm */
   }
-  const char *get_rule_name(int t) {
-    if (rule_name_map.count(t))
-      return rule_name_map[t].c_str();
+  const char *get_rule_name(int t) const {
+    std::map<int,string>::const_iterator p = rule_name_map.find(t);
+    if (p != rule_name_map.end())
+      return p->second.c_str();
     return 0;
   }
   void set_rule_name(int i, const char *n) {
@@ -159,14 +164,93 @@ public:
 
 
   void find_roots(set<int>& roots) const;
+
+  /**
+   * see if item is located where we think it is
+   *
+   * This verifies that the given item is located at a particular
+   * location in the hierarchy.  However, that check is imprecise; we
+   * are actually verifying that the most specific location key/value
+   * is correct.  For example, if loc specifies that rack=foo and
+   * host=bar, it will verify that host=bar is correct; any placement
+   * above that level in the hierarchy is ignored.  This matches the
+   * semantics for insert_item().
+   *
+   * @param cct cct
+   * @param item item id
+   * @param loc location to check (map of type to bucket names)
+   * @param weight optional pointer to weight of item at that location
+   * @return true if item is at specified location
+   */
+  bool check_item_loc(CephContext *cct, int item, map<string,string>& loc, int *iweight);
+  bool check_item_loc(CephContext *cct, int item, map<string,string>& loc, float *weight) {
+    int iweight;
+    bool ret = check_item_loc(cct, item, loc, &iweight);
+    if (weight)
+      *weight = (float)iweight / (float)0x10000;
+    return ret;
+  }
+
+  /**
+   * insert an item into the map at a specific position
+   *
+   * Add an item as a specific location of the hierarchy.
+   * Specifically, we look for the most specific location constriant
+   * for which a bucket already exists, and then create intervening
+   * buckets beneath that in order to place the item.
+   *
+   * Note that any location specifiers *above* the most specific match
+   * are ignored.  For example, if we specify that osd.12 goes in
+   * host=foo, rack=bar, and row=baz, and rack=bar is the most
+   * specific match, we will create host=foo beneath that point and
+   * put osd.12 inside it.  However, we will not verify that rack=bar
+   * is beneath row=baz or move it.
+   *
+   * In short, we will build out a hierarchy, and move leaves around,
+   * but not adjust the hierarchy's internal structure.  Yet.
+   *
+   * If the item is already present in the map, we will return EEXIST.
+   * If the location key/value pairs are nonsensical
+   * (rack=nameofdevice), or location specifies that do not attach us
+   * to any existing part of the hierarchy, we will return EINVAL.
+   *
+   * @param cct cct
+   * @param id item id
+   * @param weight item weight
+   * @param name item name
+   * @param loc location (map of type to bucket names)
+   * @return 0 for success, negative on error
+   */
   int insert_item(CephContext *cct, int id, float weight, string name, map<string,string>& loc);
+
+  /**
+   * add or update an item's position in the map
+   *
+   * This is analogous to insert_item, except we will move an item if
+   * it is already present.
+   *
+   * @param cct cct
+   * @param id item id
+   * @param weight item weight
+   * @param name item name
+   * @param loc location (map of type to bucket names)
+   * @return 0 for no change, 1 for successful change, negative on error
+   */
+  int update_item(CephContext *cct, int id, float weight, string name, map<string,string>& loc);
+
+  /**
+   * remove an item from the map
+   *
+   * @param cct cct
+   * @param id item id to remove
+   * @return 0 on success, negative on error
+   */
   int remove_item(CephContext *cct, int id);
   int adjust_item_weight(CephContext *cct, int id, int weight);
   int adjust_item_weightf(CephContext *cct, int id, float weight) {
     return adjust_item_weight(cct, id, (int)(weight * (float)0x10000));
   }
   void reweight(CephContext *cct);
-
 
   /*** devices ***/
   int get_max_devices() const {
@@ -177,13 +261,13 @@ public:
 
   /*** rules ***/
 private:
-  crush_rule *get_rule(unsigned ruleno) {
+  crush_rule *get_rule(unsigned ruleno) const {
     if (!crush) return (crush_rule *)(-ENOENT);
     if (ruleno >= crush->max_rules)
       return 0;
     return crush->rules[ruleno];
   }
-  crush_rule_step *get_rule_step(unsigned ruleno, unsigned step) {
+  crush_rule_step *get_rule_step(unsigned ruleno, unsigned step) const {
     crush_rule *n = get_rule(ruleno);
     if (!n) return (crush_rule_step *)(-EINVAL);
     if (step >= n->len) return (crush_rule_step *)(-EINVAL);
@@ -192,53 +276,53 @@ private:
 
 public:
   /* accessors */
-  int get_max_rules() {
+  int get_max_rules() const {
     if (!crush) return 0;
     return crush->max_rules;
   }
-  bool rule_exists(unsigned ruleno) {
+  bool rule_exists(unsigned ruleno) const {
     if (!crush) return false;
     if (ruleno < crush->max_rules &&
 	crush->rules[ruleno] != NULL)
       return true;
     return false;
   }
-  int get_rule_len(unsigned ruleno) {
+  int get_rule_len(unsigned ruleno) const {
     crush_rule *r = get_rule(ruleno);
     if (IS_ERR(r)) return PTR_ERR(r);
     return r->len;
   }
-  int get_rule_mask_ruleset(unsigned ruleno) {
+  int get_rule_mask_ruleset(unsigned ruleno) const {
     crush_rule *r = get_rule(ruleno);
     if (IS_ERR(r)) return -1;
     return r->mask.ruleset;
   }
-  int get_rule_mask_type(unsigned ruleno) {
+  int get_rule_mask_type(unsigned ruleno) const {
     crush_rule *r = get_rule(ruleno);
     if (IS_ERR(r)) return -1;
     return r->mask.type;
   }
-  int get_rule_mask_min_size(unsigned ruleno) {
+  int get_rule_mask_min_size(unsigned ruleno) const {
     crush_rule *r = get_rule(ruleno);
     if (IS_ERR(r)) return -1;
     return r->mask.min_size;
   }
-  int get_rule_mask_max_size(unsigned ruleno) {
+  int get_rule_mask_max_size(unsigned ruleno) const {
     crush_rule *r = get_rule(ruleno);
     if (IS_ERR(r)) return -1;
     return r->mask.max_size;
   }
-  int get_rule_op(unsigned ruleno, unsigned step) {
+  int get_rule_op(unsigned ruleno, unsigned step) const {
     crush_rule_step *s = get_rule_step(ruleno, step);
     if (IS_ERR(s)) return PTR_ERR(s);
     return s->op;
   }
-  int get_rule_arg1(unsigned ruleno, unsigned step) {
+  int get_rule_arg1(unsigned ruleno, unsigned step) const {
     crush_rule_step *s = get_rule_step(ruleno, step);
     if (IS_ERR(s)) return PTR_ERR(s);
     return s->arg1;
   }
-  int get_rule_arg2(unsigned ruleno, unsigned step) {
+  int get_rule_arg2(unsigned ruleno, unsigned step) const {
     crush_rule_step *s = get_rule_step(ruleno, step);
     if (IS_ERR(s)) return PTR_ERR(s);
     return s->arg2;
@@ -384,13 +468,12 @@ public:
     if (!crush) return -1;
     return crush_find_rule(crush, ruleset, type, size);
   }
-  void do_rule(int rule, int x, vector<int>& out, int maxout, int forcefeed,
+  void do_rule(int rule, int x, vector<int>& out, int maxout,
 	       const vector<__u32>& weight) const {
     int rawout[maxout];
-    int numrep = crush_do_rule(crush, rule, x, rawout, maxout,
-			       forcefeed, &weight[0]);
+    int numrep = crush_do_rule(crush, rule, x, rawout, maxout, &weight[0], weight.size());
     if (numrep < 0)
-      numrep = 0;   // e.g., when forcefed device dne.
+      numrep = 0;
     out.resize(numrep);
     for (int i=0; i<numrep; i++)
       out[i] = rawout[i];
@@ -411,225 +494,11 @@ public:
     return bl.write_file(fn);
   }
 
-  void encode(bufferlist &bl, bool lean=false) const {
-    assert(crush);
-
-    __u32 magic = CRUSH_MAGIC;
-    ::encode(magic, bl);
-
-    ::encode(crush->max_buckets, bl);
-    ::encode(crush->max_rules, bl);
-    ::encode(crush->max_devices, bl);
-
-    // buckets
-    for (int i=0; i<crush->max_buckets; i++) {
-      __u32 alg = 0;
-      if (crush->buckets[i]) alg = crush->buckets[i]->alg;
-      ::encode(alg, bl);
-      if (!alg) continue;
-
-      ::encode(crush->buckets[i]->id, bl);
-      ::encode(crush->buckets[i]->type, bl);
-      ::encode(crush->buckets[i]->alg, bl);
-      ::encode(crush->buckets[i]->hash, bl);
-      ::encode(crush->buckets[i]->weight, bl);
-      ::encode(crush->buckets[i]->size, bl);
-      for (unsigned j=0; j<crush->buckets[i]->size; j++)
-	::encode(crush->buckets[i]->items[j], bl);
-
-      switch (crush->buckets[i]->alg) {
-      case CRUSH_BUCKET_UNIFORM:
-	::encode(((crush_bucket_uniform*)crush->buckets[i])->item_weight, bl);
-	break;
-
-      case CRUSH_BUCKET_LIST:
-	for (unsigned j=0; j<crush->buckets[i]->size; j++) {
-	  ::encode(((crush_bucket_list*)crush->buckets[i])->item_weights[j], bl);
-	  ::encode(((crush_bucket_list*)crush->buckets[i])->sum_weights[j], bl);
-	}
-	break;
-
-      case CRUSH_BUCKET_TREE:
-	::encode(((crush_bucket_tree*)crush->buckets[i])->num_nodes, bl);
-	for (unsigned j=0; j<((crush_bucket_tree*)crush->buckets[i])->num_nodes; j++)
-	  ::encode(((crush_bucket_tree*)crush->buckets[i])->node_weights[j], bl);
-	break;
-
-      case CRUSH_BUCKET_STRAW:
-	for (unsigned j=0; j<crush->buckets[i]->size; j++) {
-	  ::encode(((crush_bucket_straw*)crush->buckets[i])->item_weights[j], bl);
-	  ::encode(((crush_bucket_straw*)crush->buckets[i])->straws[j], bl);
-	}
-	break;
-      default:
-	assert(0);
-	break;
-      }
-    }
-
-    // rules
-    for (unsigned i=0; i<crush->max_rules; i++) {
-      __u32 yes = crush->rules[i] ? 1:0;
-      ::encode(yes, bl);
-      if (!yes) continue;
-
-      ::encode(crush->rules[i]->len, bl);
-      ::encode(crush->rules[i]->mask, bl);
-      for (unsigned j=0; j<crush->rules[i]->len; j++)
-	::encode(crush->rules[i]->steps[j], bl);
-    }
-
-    // name info
-    ::encode(type_map, bl);
-    ::encode(name_map, bl);
-    ::encode(rule_name_map, bl);
-  }
-
-  void decode(bufferlist::iterator &blp)
-  {
-    create();
-
-    __u32 magic;
-    ::decode(magic, blp);
-    if (magic != CRUSH_MAGIC)
-      throw buffer::malformed_input("bad magic number");
-
-    ::decode(crush->max_buckets, blp);
-    ::decode(crush->max_rules, blp);
-    ::decode(crush->max_devices, blp);
-
-    try {
-      // buckets
-      crush->buckets = (crush_bucket**)calloc(1, crush->max_buckets * sizeof(crush_bucket*));
-      for (int i=0; i<crush->max_buckets; i++) {
-	decode_crush_bucket(&crush->buckets[i], blp);
-      }
-
-      // rules
-      crush->rules = (crush_rule**)calloc(1, crush->max_rules * sizeof(crush_rule*));
-      for (unsigned i = 0; i < crush->max_rules; ++i) {
-	__u32 yes;
-	::decode(yes, blp);
-	if (!yes) {
-	  crush->rules[i] = NULL;
-	  continue;
-	}
-
-	__u32 len;
-	::decode(len, blp);
-	crush->rules[i] = (crush_rule*)calloc(1, crush_rule_size(len));
-	crush->rules[i]->len = len;
-	::decode(crush->rules[i]->mask, blp);
-	for (unsigned j=0; j<crush->rules[i]->len; j++)
-	  ::decode(crush->rules[i]->steps[j], blp);
-      }
-
-      // name info
-      ::decode(type_map, blp);
-      ::decode(name_map, blp);
-      ::decode(rule_name_map, blp);
-      build_rmaps();
-
-      finalize();
-    }
-    catch (...) {
-      crush_destroy(crush);
-      throw;
-    }
-  }
-
-  void decode_crush_bucket(crush_bucket** bptr, bufferlist::iterator &blp)
-  {
-    __u32 alg;
-    ::decode(alg, blp);
-    if (!alg) {
-      *bptr = NULL;
-      return;
-    }
-
-    int size = 0;
-    switch (alg) {
-      case CRUSH_BUCKET_UNIFORM:
-	size = sizeof(crush_bucket_uniform);
-	break;
-      case CRUSH_BUCKET_LIST:
-	size = sizeof(crush_bucket_list);
-	break;
-      case CRUSH_BUCKET_TREE:
-	size = sizeof(crush_bucket_tree);
-	break;
-      case CRUSH_BUCKET_STRAW:
-	size = sizeof(crush_bucket_straw);
-	break;
-      default: {
-	char str[128];
-	snprintf(str, sizeof(str), "unsupported bucket algorithm: %d", alg);
-	throw buffer::malformed_input(str);
-      }
-    }
-    crush_bucket *bucket = (crush_bucket*)calloc(1, size);
-    *bptr = bucket;
-
-    ::decode(bucket->id, blp);
-    ::decode(bucket->type, blp);
-    ::decode(bucket->alg, blp);
-    ::decode(bucket->hash, blp);
-    ::decode(bucket->weight, blp);
-    ::decode(bucket->size, blp);
-
-    bucket->items = (__s32*)calloc(1, bucket->size * sizeof(__s32));
-    for (unsigned j = 0; j < bucket->size; ++j) {
-      ::decode(bucket->items[j], blp);
-    }
-
-    bucket->perm = (__u32*)calloc(1, bucket->size * sizeof(__s32));
-    bucket->perm_n = 0;
-
-    switch (bucket->alg) {
-      case CRUSH_BUCKET_UNIFORM: {
-	::decode(((crush_bucket_uniform*)bucket)->item_weight, blp);
-	break;
-      }
-
-      case CRUSH_BUCKET_LIST: {
-	crush_bucket_list* cbl = (crush_bucket_list*)bucket;
-	cbl->item_weights = (__u32*)calloc(1, bucket->size * sizeof(__u32));
-	cbl->sum_weights = (__u32*)calloc(1, bucket->size * sizeof(__u32));
-
-	for (unsigned j = 0; j < bucket->size; ++j) {
-	  ::decode(cbl->item_weights[j], blp);
-	  ::decode(cbl->sum_weights[j], blp);
-	}
-	break;
-      }
-
-      case CRUSH_BUCKET_TREE: {
-	crush_bucket_tree* cbt = (crush_bucket_tree*)bucket;
-	::decode(cbt->num_nodes, blp);
-	cbt->node_weights = (__u32*)calloc(1, cbt->num_nodes * sizeof(__u32));
-	for (unsigned j=0; j<cbt->num_nodes; j++) {
-	  ::decode(cbt->node_weights[j], blp);
-	}
-	break;
-      }
-
-      case CRUSH_BUCKET_STRAW: {
-	crush_bucket_straw* cbs = (crush_bucket_straw*)bucket;
-	cbs->straws = (__u32*)calloc(1, bucket->size * sizeof(__u32));
-	cbs->item_weights = (__u32*)calloc(1, bucket->size * sizeof(__u32));
-	for (unsigned j = 0; j < bucket->size; ++j) {
-	  ::decode(cbs->item_weights[j], blp);
-	  ::decode(cbs->straws[j], blp);
-	}
-	break;
-      }
-
-      default:
-	// We should have handled this case in the first switch statement
-	assert(0);
-	break;
-    }
-  }
+  void encode(bufferlist &bl, bool lean=false) const;
+  void decode(bufferlist::iterator &blp);
+  void decode_crush_bucket(crush_bucket** bptr, bufferlist::iterator &blp);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<CrushWrapper*>& o);
 };
 WRITE_CLASS_ENCODER(CrushWrapper)
 

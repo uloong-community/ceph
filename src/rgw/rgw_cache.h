@@ -1,7 +1,7 @@
 #ifndef CEPH_RGWCACHE_H
 #define CEPH_RGWCACHE_H
 
-#include "rgw_access.h"
+#include "rgw_rados.h"
 #include <string>
 #include <map>
 #include "include/types.h"
@@ -15,7 +15,9 @@ enum {
 #define CACHE_FLAG_DATA           0x1
 #define CACHE_FLAG_XATTRS         0x2
 #define CACHE_FLAG_META           0x4
-#define CACHE_FLAG_APPEND_XATTRS  0x8
+#define CACHE_FLAG_MODIFY_XATTRS  0x8
+
+#define mydout(v) lsubdout(T::cct, rgw, v)
 
 struct ObjectMetaInfo {
   uint64_t size;
@@ -24,20 +26,22 @@ struct ObjectMetaInfo {
   ObjectMetaInfo() : size(0), mtime(0) {}
 
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 1;
-    ::encode(struct_v, bl);
+    ENCODE_START(2, 2, bl);
     ::encode(size, bl);
     utime_t t(mtime, 0);
     ::encode(t, bl);
+    ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
+    DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
     ::decode(size, bl);
     utime_t t;
     ::decode(t, bl);
     mtime = t.sec();
+    DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<ObjectMetaInfo*>& o);
 };
 WRITE_CLASS_ENCODER(ObjectMetaInfo)
 
@@ -46,28 +50,34 @@ struct ObjectCacheInfo {
   uint32_t flags;
   bufferlist data;
   map<string, bufferlist> xattrs;
+  map<string, bufferlist> rm_xattrs;
   ObjectMetaInfo meta;
 
   ObjectCacheInfo() : status(0), flags(0) {}
 
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 1;
-    ::encode(struct_v, bl);
+    ENCODE_START(3, 3, bl);
     ::encode(status, bl);
     ::encode(flags, bl);
     ::encode(data, bl);
     ::encode(xattrs, bl);
     ::encode(meta, bl);
+    ::encode(rm_xattrs, bl);
+    ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-    __u8 struct_v;
-    ::decode(struct_v, bl);
+    DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
     ::decode(status, bl);
     ::decode(flags, bl);
     ::decode(data, bl);
     ::decode(xattrs, bl);
     ::decode(meta, bl);
+    if (struct_v >= 2)
+      ::decode(rm_xattrs, bl);
+    DECODE_FINISH(bl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<ObjectCacheInfo*>& o);
 };
 WRITE_CLASS_ENCODER(ObjectCacheInfo)
 
@@ -81,23 +91,25 @@ struct RGWCacheNotifyInfo {
   RGWCacheNotifyInfo() : op(0), ofs(0) {}
 
   void encode(bufferlist& obl) const {
-    __u8 struct_v = 1;
-    ::encode(struct_v, obl);
+    ENCODE_START(2, 2, obl);
     ::encode(op, obl);
     ::encode(obj, obl);
     ::encode(obj_info, obl);
     ::encode(ofs, obl);
     ::encode(ns, obl);
+    ENCODE_FINISH(obl);
   }
   void decode(bufferlist::iterator& ibl) {
-    __u8 struct_v;
-    ::decode(struct_v, ibl);
+    DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, ibl);
     ::decode(op, ibl);
     ::decode(obj, ibl);
     ::decode(obj_info, ibl);
     ::decode(ofs, ibl);
     ::decode(ns, ibl);
+    DECODE_FINISH(ibl);
   }
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<RGWCacheNotifyInfo*>& o);
 };
 WRITE_CLASS_ENCODER(RGWCacheNotifyInfo)
 
@@ -110,14 +122,16 @@ class ObjectCache {
   std::map<string, ObjectCacheEntry> cache_map;
   std::list<string> lru;
   Mutex lock;
+  CephContext *cct;
 
   void touch_lru(string& name, std::list<string>::iterator& lru_iter);
   void remove_lru(string& name, std::list<string>::iterator& lru_iter);
 public:
-  ObjectCache() : lock("ObjectCache") { }
+  ObjectCache() : lock("ObjectCache"), cct(NULL) { }
   int get(std::string& name, ObjectCacheInfo& bl, uint32_t mask);
   void put(std::string& name, ObjectCacheInfo& bl);
   void remove(std::string& name);
+  void set_ctx(CephContext *_cct) { cct = _cct; }
 };
 
 static inline void normalize_bucket_and_obj(rgw_bucket& src_bucket, string& src_obj, rgw_bucket& dst_bucket, string& dst_obj)
@@ -156,9 +170,10 @@ class RGWCache  : public T
     return normal_name(obj.bucket, obj.object);
   }
 
-  int initialize(CephContext *cct) {
+  int initialize() {
     int ret;
-    ret = T::initialize(cct);
+    cache.set_ctx(T::cct);
+    ret = T::initialize();
     if (ret < 0)
       return ret;
 
@@ -175,14 +190,18 @@ public:
   RGWCache() {}
 
   int set_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& bl);
+  int set_attrs(void *ctx, rgw_obj& obj, 
+                map<string, bufferlist>& attrs,
+                map<string, bufferlist>* rmattrs);
   int put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mtime,
                    map<std::string, bufferlist>& attrs, RGWObjCategory category, bool exclusive,
-                   map<std::string, bufferlist>* rmattrs, const bufferlist *data);
+                   map<std::string, bufferlist>* rmattrs, const bufferlist *data,
+                   RGWObjManifest *manifest);
 
   int put_obj_data(void *ctx, rgw_obj& obj, const char *data,
               off_t ofs, size_t len, bool exclusive);
 
-  int get_obj(void *ctx, void **handle, rgw_obj& obj, char **data, off_t ofs, off_t end);
+  int get_obj(void *ctx, void **handle, rgw_obj& obj, bufferlist& bl, off_t ofs, off_t end);
 
   int obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime, map<string, bufferlist> *attrs, bufferlist *first_chunk);
 
@@ -209,13 +228,13 @@ int RGWCache<T>::delete_obj(void *ctx, rgw_obj& obj, bool sync)
 }
 
 template <class T>
-int RGWCache<T>::get_obj(void *ctx, void **handle, rgw_obj& obj, char **data, off_t ofs, off_t end)
+int RGWCache<T>::get_obj(void *ctx, void **handle, rgw_obj& obj, bufferlist& obl, off_t ofs, off_t end)
 {
   rgw_bucket bucket;
   string oid;
   normalize_bucket_and_obj(obj.bucket, obj.object, bucket, oid);
   if (bucket.name[0] != '.' || ofs != 0)
-    return T::get_obj(ctx, handle, obj, data, ofs, end);
+    return T::get_obj(ctx, handle, obj, obl, ofs, end);
 
   string name = normal_name(obj.bucket, oid);
 
@@ -226,11 +245,14 @@ int RGWCache<T>::get_obj(void *ctx, void **handle, rgw_obj& obj, char **data, of
 
     bufferlist& bl = info.data;
 
-    *data = (char *)malloc(bl.length());
-    memcpy(*data, bl.c_str(), bl.length());
+    bufferlist::iterator i = bl.begin();
+
+    obl.clear();
+
+    i.copy_all(obl);
     return bl.length();
   }
-  int r = T::get_obj(ctx, handle, obj, data, ofs, end);
+  int r = T::get_obj(ctx, handle, obj, obl, ofs, end);
   if (r < 0) {
     if (r == -ENOENT) { // only update ENOENT, we'd rather retry other errors
       info.status = r;
@@ -241,9 +263,9 @@ int RGWCache<T>::get_obj(void *ctx, void **handle, rgw_obj& obj, char **data, of
 
   bufferptr p(r);
   bufferlist& bl = info.data;
-  memcpy(p.c_str(), *data, r);
   bl.clear();
-  bl.append(p);
+  bufferlist::iterator o = obl.begin();
+  o.copy_all(bl);
   info.status = 0;
   info.flags = CACHE_FLAG_DATA;
   cache.put(name, info);
@@ -262,7 +284,7 @@ int RGWCache<T>::set_attr(void *ctx, rgw_obj& obj, const char *attr_name, buffer
     cacheable = true;
     info.xattrs[attr_name] = bl;
     info.status = 0;
-    info.flags = CACHE_FLAG_APPEND_XATTRS;
+    info.flags = CACHE_FLAG_MODIFY_XATTRS;
   }
   int ret = T::set_attr(ctx, obj, attr_name, bl);
   if (cacheable) {
@@ -271,7 +293,41 @@ int RGWCache<T>::set_attr(void *ctx, rgw_obj& obj, const char *attr_name, buffer
       cache.put(name, info);
       int r = distribute(obj, info, UPDATE_OBJ);
       if (r < 0)
-        dout(0) << "ERROR: failed to distribute cache for " << obj << dendl;
+        mydout(0) << "ERROR: failed to distribute cache for " << obj << dendl;
+    } else {
+     cache.remove(name);
+    }
+  }
+
+  return ret;
+}
+
+template <class T>
+int RGWCache<T>::set_attrs(void *ctx, rgw_obj& obj, 
+                           map<string, bufferlist>& attrs,
+                           map<string, bufferlist>* rmattrs) 
+{
+  rgw_bucket bucket;
+  string oid;
+  normalize_bucket_and_obj(obj.bucket, obj.object, bucket, oid);
+  ObjectCacheInfo info;
+  bool cacheable = false;
+  if (bucket.name[0] == '.') {
+    cacheable = true;
+    info.xattrs = attrs;
+    if (rmattrs)
+      info.rm_xattrs = *rmattrs;
+    info.status = 0;
+    info.flags = CACHE_FLAG_MODIFY_XATTRS;
+  }
+  int ret = T::set_attrs(ctx, obj, attrs, rmattrs);
+  if (cacheable) {
+    string name = normal_name(bucket, oid);
+    if (ret >= 0) {
+      cache.put(name, info);
+      int r = distribute(obj, info, UPDATE_OBJ);
+      if (r < 0)
+        mydout(0) << "ERROR: failed to distribute cache for " << obj << dendl;
     } else {
      cache.remove(name);
     }
@@ -283,7 +339,7 @@ int RGWCache<T>::set_attr(void *ctx, rgw_obj& obj, const char *attr_name, buffer
 template <class T>
 int RGWCache<T>::put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mtime,
                               map<std::string, bufferlist>& attrs, RGWObjCategory category, bool exclusive,
-                              map<std::string, bufferlist>* rmattrs, const bufferlist *data)
+                              map<std::string, bufferlist>* rmattrs, const bufferlist *data, RGWObjManifest *manifest)
 {
   rgw_bucket bucket;
   string oid;
@@ -300,14 +356,14 @@ int RGWCache<T>::put_obj_meta(void *ctx, rgw_obj& obj, uint64_t size, time_t *mt
       info.flags |= CACHE_FLAG_DATA;
     }
   }
-  int ret = T::put_obj_meta(ctx, obj, size, mtime, attrs, category, exclusive, rmattrs, data);
+  int ret = T::put_obj_meta(ctx, obj, size, mtime, attrs, category, exclusive, rmattrs, data, manifest);
   if (cacheable) {
     string name = normal_name(bucket, oid);
     if (ret >= 0) {
       cache.put(name, info);
       int r = distribute(obj, info, UPDATE_OBJ);
       if (r < 0)
-        dout(0) << "ERROR: failed to distribute cache for " << obj << dendl;
+        mydout(0) << "ERROR: failed to distribute cache for " << obj << dendl;
     } else {
      cache.remove(name);
     }
@@ -342,7 +398,7 @@ int RGWCache<T>::put_obj_data(void *ctx, rgw_obj& obj, const char *data,
       cache.put(name, info);
       int r = distribute(obj, info, UPDATE_OBJ);
       if (r < 0)
-        dout(0) << "ERROR: failed to distribute cache for " << obj << dendl;
+        mydout(0) << "ERROR: failed to distribute cache for " << obj << dendl;
     } else {
      cache.remove(name);
     }
@@ -422,14 +478,17 @@ int RGWCache<T>::watch_cb(int opcode, uint64_t ver, bufferlist& bl)
     bufferlist::iterator iter = bl.begin();
     ::decode(info, iter);
   } catch (buffer::end_of_buffer& err) {
-    dout(0) << "ERROR: got bad notification" << dendl;
+    mydout(0) << "ERROR: got bad notification" << dendl;
     return -EIO;
   } catch (buffer::error& err) {
-    dout(0) << "ERROR: buffer::error" << dendl;
+    mydout(0) << "ERROR: buffer::error" << dendl;
     return -EIO;
   }
 
-  string name = normal_name(info.obj);
+  rgw_bucket bucket;
+  string oid;
+  normalize_bucket_and_obj(info.obj.bucket, info.obj.object, bucket, oid);
+  string name = normal_name(bucket, oid);
 
   switch (info.op) {
   case UPDATE_OBJ:
@@ -439,7 +498,7 @@ int RGWCache<T>::watch_cb(int opcode, uint64_t ver, bufferlist& bl)
     cache.remove(name);
     break;
   default:
-    dout(0) << "WARNING: got unknown notification op: " << info.op << dendl;
+    mydout(0) << "WARNING: got unknown notification op: " << info.op << dendl;
     return -EINVAL;
   }
 

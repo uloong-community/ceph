@@ -19,12 +19,14 @@
 
 #include "common/ceph_argparse.h"
 #include "global/global_init.h"
+#include "global/signal_handler.h"
 #include "common/config.h"
 #include "common/errno.h"
 #include "common/WorkQueue.h"
 #include "common/Timer.h"
+#include "common/Throttle.h"
 #include "rgw_common.h"
-#include "rgw_access.h"
+#include "rgw_rados.h"
 #include "rgw_acl.h"
 #include "rgw_user.h"
 #include "rgw_op.h"
@@ -42,15 +44,16 @@
 #include "include/types.h"
 #include "common/BackTrace.h"
 
-#define DOUT_SUBSYS rgw
+#define dout_subsys ceph_subsys_rgw
 
 using namespace std;
 
 static sighandler_t sighandler_usr1;
 static sighandler_t sighandler_alrm;
+static sighandler_t sighandler_term;
 
 
-#define SOCKET_BACKLOG 20
+#define SOCKET_BACKLOG 1024
 
 static void godown_handler(int signum)
 {
@@ -80,8 +83,8 @@ struct RGWRequest
     delete s;
   }
  
-  req_state *init_state(RGWEnv *env) { 
-    s = new req_state(env);
+  req_state *init_state(CephContext *cct, RGWEnv *env) { 
+    s = new req_state(cct, env);
     return s;
   }
 
@@ -120,6 +123,7 @@ struct RGWRequest
 class RGWProcess {
   deque<RGWRequest *> m_req_queue;
   ThreadPool m_tp;
+  Throttle req_throttle;
 
   struct RGWWQ : public ThreadPool::WorkQueue<RGWRequest> {
     RGWProcess *process;
@@ -152,6 +156,7 @@ class RGWProcess {
     void _process(RGWRequest *req) {
       perfcounter->inc(l_rgw_qactive);
       process->handle_request(req);
+      process->req_throttle.put(1);
       perfcounter->inc(l_rgw_qactive, -1);
     }
     void _dump_queue() {
@@ -175,6 +180,7 @@ class RGWProcess {
 public:
   RGWProcess(CephContext *cct, int num_threads)
     : m_tp(cct, "RGWProcess::m_tp", num_threads),
+      req_throttle(cct, "rgw_ops", num_threads * 2),
       req_wq(this, g_conf->rgw_op_thread_timeout,
 	     g_conf->rgw_op_thread_suicide_timeout, &m_tp),
       max_req_id(0) {}
@@ -205,6 +211,7 @@ void RGWProcess::run()
     req->id = ++max_req_id;
     dout(10) << "allocated request req=" << hex << req << dec << dendl;
     FCGX_InitRequest(&req->fcgx, s, 0);
+    req_throttle.get(1);
     int ret = FCGX_Accept_r(&req->fcgx);
     if (ret < 0)
       break;
@@ -230,12 +237,12 @@ void RGWProcess::handle_request(RGWRequest *req)
 
   req->log_init();
 
-  dout(0) << "====== starting new request req=" << hex << req << dec << " =====" << dendl;
+  dout(1) << "====== starting new request req=" << hex << req << dec << " =====" << dendl;
   perfcounter->inc(l_rgw_req);
 
-  rgw_env.init(fcgx->envp);
+  rgw_env.init(g_ceph_context, fcgx->envp);
 
-  struct req_state *s = req->init_state(&rgw_env);
+  struct req_state *s = req->init_state(g_ceph_context, &rgw_env);
   s->obj_ctx = rgwstore->create_context(s);
   rgwstore->set_intent_cb(s->obj_ctx, call_log_intent);
 
@@ -308,7 +315,7 @@ done:
   FCGX_Finish_r(fcgx);
   delete req;
 
-  dout(0) << "====== req done req=" << hex << req << dec << " http_status=" << http_ret << " ======" << dendl;
+  dout(1) << "====== req done req=" << hex << req << dec << " http_status=" << http_ret << " ======" << dendl;
 }
 
 class C_InitTimeout : public Context {
@@ -335,10 +342,14 @@ int main(int argc, const char **argv)
     return ENOSYS;
   }
 
+  /* alternative default for module */
+  vector<const char *> def_args;
+  def_args.push_back("--debug-rgw=20");
+
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
-  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_DAEMON,
+  global_init(&def_args, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_DAEMON,
 	      CINIT_FLAG_UNPRIVILEGED_DAEMON_DEFAULTS);
 
   pid_t childpid = 0;
@@ -347,6 +358,9 @@ int main(int argc, const char **argv)
       cerr << "radosgw: must specify 'rgw socket path' to run as a daemon" << std::endl;
       exit(1);
     }
+
+    g_ceph_context->_log->stop();
+
     childpid = fork();
     if (childpid) {
       // i am the parent
@@ -362,6 +376,8 @@ int main(int argc, const char **argv)
     if (r < 0) {
       dout(0) << "weird, i couldn't chdir to '" << g_conf->chdir << "'" << dendl;
     }
+
+    g_ceph_context->_log->start();
   }
   Mutex mutex("main");
   SafeTimer init_timer(g_ceph_context, mutex);
@@ -379,11 +395,16 @@ int main(int argc, const char **argv)
   sighandler_usr1 = signal(SIGUSR1, godown_handler);
   sighandler_alrm = signal(SIGALRM, godown_alarm);
   
+  init_async_signal_handler();
+  register_async_signal_handler(SIGHUP, sighup_handler);
+
   FCGX_Init();
+
+  sighandler_term = signal(SIGTERM, godown_alarm);
   
   RGWStoreManager store_manager;
   
-  if (!store_manager.init("rados", g_ceph_context)) {
+  if (!store_manager.init(g_ceph_context)) {
     derr << "Couldn't init storage provider (RADOS)" << dendl;
     return EIO;
   }
@@ -400,6 +421,8 @@ int main(int argc, const char **argv)
   process.run();
 
   rgw_perf_stop(g_ceph_context);
+
+  unregister_async_signal_handler(SIGHUP, sighup_handler);
 
   return 0;
 }

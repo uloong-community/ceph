@@ -258,14 +258,19 @@ public:
 	return *this;
       }
 
+      /// get current iterator offset in buffer::list
       unsigned get_off() { return off; }
+      
+      /// get number of bytes remaining from iterator position to the end of the buffer::list
+      unsigned get_remaining() { return bl->length() - off; }
 
+      /// true if iterator is at the end of the buffer::list
       bool end() {
 	return p == ls->end();
 	//return off == bl->length();
       }
 
-      void advance(unsigned o);
+      void advance(int o);
       void seek(unsigned o);
       char operator*();
       iterator& operator++();
@@ -320,6 +325,7 @@ public:
 #endif
       return _len;
     }
+    bool contents_equal(buffer::list& other);
 
     bool is_page_aligned() const;
     bool is_n_page_sized() const;
@@ -440,6 +446,16 @@ inline bool operator>=(bufferlist& l, bufferlist& r) {
     if (l[p] < r[p]) return false;
     p++;
   }
+}
+
+inline bool operator==(bufferlist &l, bufferlist &r) {
+  if (l.length() != r.length())
+    return false;
+  for (unsigned p = 0; p < l.length(); p++) {
+    if (l[p] != r[p])
+      return false;
+  }
+  return true;
 }
 inline bool operator<(bufferlist& l, bufferlist& r) {
   return r > l;

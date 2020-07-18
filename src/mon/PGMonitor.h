@@ -43,15 +43,13 @@ class PGMonitor : public PaxosService {
 public:
   PGMap pg_map;
 
-  Mutex ratio_lock;
-  bool need_full_ratio_update, need_nearfull_ratio_update;
-  float new_full_ratio, new_nearfull_ratio;
+  bool need_check_down_pgs;
 
 private:
   PGMap::Incremental pending_inc;
 
   void create_initial();
-  bool update_from_paxos();
+  void update_from_paxos();
   void handle_osd_timeouts();
   void create_pending();  // prepare a new pending
   void encode_pending(bufferlist &bl);  // propose pending update to peers
@@ -65,8 +63,6 @@ private:
   bool pg_stats_have_changed(int from, const MPGStats *stats) const;
   bool prepare_pg_stats(MPGStats *stats);
   void _updated_stats(MPGStats *req, MPGStatsAck *ack);
-
-  void update_full_ratios(float full_ratio, float nearfull_ratio);
 
   struct C_Stats : public Context {
     PGMonitor *pgmon;
@@ -91,8 +87,33 @@ private:
   map<int,utime_t> last_osd_report;
 
   void register_pg(pg_pool_t& pool, pg_t pgid, epoch_t epoch, bool new_pool);
+
+  /**
+   * check latest osdmap for new pgs to register
+   *
+   * @return true if we updated pending_inc (and should propose)
+   */
   bool register_new_pgs();
+
   void send_pg_creates();
+
+  /**
+   * check pgs for down primary osds
+   *
+   * clears need_check_down_pgs
+   *
+   * @return true if we updated pending_inc (and should propose)
+   */
+  bool check_down_pgs();
+
+  /**
+   * Dump stats from pgs stuck in specified states.
+   *
+   * @return 0 on success, negative error code on failure
+   */
+  int dump_stuck_pg_stats(ostream& ss,
+			  bufferlist& rdata,
+			  vector<const char*>& args) const;
 
 public:
   PGMonitor(Monitor *mn, Paxos *p);
@@ -109,15 +130,16 @@ public:
 
   void check_osd_map(epoch_t epoch);
 
-  enum health_status_t get_health(std::ostream &ss) const;
+  void get_health(list<pair<health_status_t,string> >& summary,
+		  list<pair<health_status_t,string> > *detail) const;
+  void check_full_osd_health(list<pair<health_status_t,string> >& summary,
+			     list<pair<health_status_t,string> > *detail,
+			     const set<int>& s, const char *desc, health_status_t sev) const;
 
 private:
   // no copying allowed
   PGMonitor(const PGMonitor &rhs);
   PGMonitor &operator=(const PGMonitor &rhs);
-
-  RatioMonitor *ratio_monitor;
-  friend class RatioMonitor;
 };
 
 #endif

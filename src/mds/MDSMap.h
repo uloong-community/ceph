@@ -202,14 +202,9 @@ public:
   friend class MDSMonitor;
 
 public:
-  MDSMap(CephContext *cct_) 
+  MDSMap() 
     : epoch(0), flags(0), last_failure(0), last_failure_osd_epoch(0), tableserver(0), root(0),
       cas_pg_pool(-1), metadata_pg_pool(0) {
-    // hack.. this doesn't really belong here
-    const md_config_t *conf = cct_->_conf;
-    session_timeout = (int)conf->mds_session_timeout;
-    session_autoclose = (int)conf->mds_session_autoclose;
-    max_file_size = conf->mds_max_file_size;
   }
 
   utime_t get_session_timeout() {
@@ -390,7 +385,8 @@ public:
       return find_unused_for(mds, name);
   }
 
-  enum health_status_t get_health(std::ostream &ss) const;
+  void get_health(list<pair<health_status_t,string> >& summary,
+		  list<pair<health_status_t,string> > *detail) const;
 
   // mds states
   bool is_down(int m) { return up.count(m) == 0; }

@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 #define LIBRADOS_VER_MAJOR 0
-#define LIBRADOS_VER_MINOR 30
+#define LIBRADOS_VER_MINOR 44
 #define LIBRADOS_VER_EXTRA 0
 
 #define LIBRADOS_VERSION(maj, min, extra) ((maj << 16) + (min << 8) + extra)
@@ -50,8 +50,6 @@ enum {
 /** @endcond */
 /** @} */
 
-struct CephContext;
-
 /**
  * @typedef rados_t
  *
@@ -64,6 +62,19 @@ struct CephContext;
 typedef void *rados_t;
 
 /**
+ * @tyepdef rados_config_t
+ *
+ * A handle for the ceph configuration context for the rados_t cluster
+ * instance.  This can be used to share configuration context/state
+ * (e.g., logging configuration) between librados instance.
+ *
+ * @warning The config context does not have independent reference
+ * counting.  As such, a rados_config_t handle retrieved from a given
+ * rados_t is only valid as long as that rados_t.
+ */
+typedef void *rados_config_t;
+
+/**
  * @typedef rados_ioctx_t
  *
  * An io context encapsulates a few settings for all I/O operations
@@ -72,7 +83,7 @@ typedef void *rados_t;
  * - snapshot context for writes (see
  *   rados_ioctx_selfmanaged_snap_set_write_ctx())
  * - snapshot id to read from (see rados_ioctx_snap_set_read())
- * - object locator for all single-object operations (see
+ * - object locator for all single-object operation28e61811dc3dccd922bd0b30cf614c2768e7d6d0s (see
  *   rados_ioctx_locator_set_key())
  *
  * @warning changing any of these settings is not thread-safe -
@@ -182,15 +193,13 @@ int rados_create(rados_t *cluster, const char * const id);
 /**
  * Initialize a cluster handle from an existing configuration.
  *
- * Copies all configuration, as retrieved by the C++ API.
- *
- * @note BUG: Since CephContext isn't accessible from the C API, this function is useless
+ * Share configuration state with another rados_t instance.
  *
  * @param cluster where to store the handle
  * @param cct_ the existing configuration to use
  * @returns 0 on success, negative error code on failure
  */
-int rados_create_with_context(rados_t *cluster, struct CephContext *cct_);
+int rados_create_with_context(rados_t *cluster, rados_config_t cct);
 
 /**
  * Connect to the cluster.
@@ -371,6 +380,26 @@ int rados_cluster_stat(rados_t cluster, struct rados_cluster_stat_t *result);
 int rados_pool_list(rados_t cluster, char *buf, size_t len);
 
 /**
+ * Get a configuration handle for a rados cluster handle
+ *
+ * This handle is valid only as long as the cluster handle is valid.
+ *
+ * @param cluster cluster handle
+ * @returns config handle for this cluster
+ */
+rados_config_t rados_cct(rados_t cluster);
+
+/**
+ * Get a global id for current instance
+ *
+ * This id is a unique representation of current connection to the cluster
+ *
+ * @param cluster cluster handle
+ * @returns instance global id
+ */
+uint64_t rados_get_instance_id(rados_t cluster);
+
+/**
  * Create an io context
  *
  * The io context allows you to perform operations within a particular
@@ -398,6 +427,14 @@ int rados_ioctx_create(rados_t cluster, const char *pool_name, rados_ioctx_t *io
  * @param io the io context to dispose of
  */
 void rados_ioctx_destroy(rados_ioctx_t io);
+
+/**
+ * Get configuration hadnle for a pool handle
+ *
+ * @param io pool handle
+ * @returns rados_config_t for this cluster
+ */
+rados_config_t rados_ioctx_cct(rados_ioctx_t io);
 
 /**
  * Get pool usage statistics
@@ -511,6 +548,16 @@ int rados_ioctx_pool_get_auid(rados_ioctx_t io, uint64_t *auid);
  * @returns the id of the pool the io context uses
  */
 int64_t rados_ioctx_get_id(rados_ioctx_t io);
+
+/**
+ * Get the pool name of the io context
+ *
+ * @param io the io context to query
+ * @param buf pointer to buffer where name will be stored
+ * @param maxlen size of buffer where name will be stored
+ * @returns length of string stored, or -ERANGE if buffer to small
+ */
+int rados_ioctx_get_pool_name(rados_ioctx_t io, char *buf, unsigned maxlen);
 
 /** @} pools */
 
@@ -1178,6 +1225,46 @@ int rados_aio_is_complete(rados_completion_t c);
  * @returns whether c is safe
  */
 int rados_aio_is_safe(rados_completion_t c);
+
+/**
+ * Block until an operation completes and callback completes
+ *
+ * This means it is in memory on all replicas and can be read.
+ *
+ * @note BUG: this should be void
+ *
+ * @param c operation to wait for
+ * @returns 0
+ */
+int rados_aio_wait_for_complete_and_cb(rados_completion_t c);
+
+/**
+ * Block until an operation is safe and callback has completed
+ *
+ * This means it is on stable storage on all replicas.
+ *
+ * @note BUG: this should be void
+ *
+ * @param c operation to wait for
+ * @returns 0
+ */
+int rados_aio_wait_for_safe_and_cb(rados_completion_t c);
+
+/**
+ * Has an asynchronous operation and callback completed
+ *
+ * @param c async operation to inspect
+ * @returns whether c is complete
+ */
+int rados_aio_is_complete_and_cb(rados_completion_t c);
+
+/**
+ * Is an asynchronous operation safe and has the callback completed
+ *
+ * @param c async operation to inspect
+ * @returns whether c is safe
+ */
+int rados_aio_is_safe_and_cb(rados_completion_t c);
 
 /**
  * Get the return value of an asychronous operation

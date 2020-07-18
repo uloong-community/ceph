@@ -3,9 +3,9 @@
 
 #include "rgw_log.h"
 #include "rgw_acl.h"
-#include "rgw_access.h"
+#include "rgw_rados.h"
 
-#define DOUT_SUBSYS rgw
+#define dout_subsys ceph_subsys_rgw
 
 static rgw_bucket log_bucket(RGW_LOG_POOL_NAME);
 
@@ -17,7 +17,7 @@ static void set_param_str(struct req_state *s, const char *name, string& str)
 }
 
 string render_log_object_name(const string& format,
-			      struct tm *dt, int64_t bucket_id, const string& bucket_name)
+			      struct tm *dt, string& bucket_id, const string& bucket_name)
 {
   string o;
   for (unsigned i=0; i<format.size(); i++) {
@@ -57,8 +57,8 @@ string render_log_object_name(const string& format,
 	break;
 
       case 'i':
-	sprintf(buf, "%lld", (long long)bucket_id);
-	break;
+	o += bucket_id;
+	continue;
       case 'n':
 	o += bucket_name;
 	continue;
@@ -78,28 +78,28 @@ string render_log_object_name(const string& format,
 int rgw_log_op(struct req_state *s)
 {
   struct rgw_log_entry entry;
-  uint64_t bucket_id;
+  string bucket_id;
 
   if (!s->should_log)
     return 0;
 
   if (!s->bucket_name) {
-    dout(5) << "nothing to log for operation" << dendl;
+    ldout(s->cct, 5) << "nothing to log for operation" << dendl;
     return -EINVAL;
   }
   if (s->err.ret == -ERR_NO_SUCH_BUCKET) {
-    if (!g_conf->rgw_log_nonexistent_bucket) {
-      dout(5) << "bucket " << s->bucket << " doesn't exist, not logging" << dendl;
+    if (!s->cct->_conf->rgw_log_nonexistent_bucket) {
+      ldout(s->cct, 5) << "bucket " << s->bucket << " doesn't exist, not logging" << dendl;
       return 0;
     }
-    bucket_id = 0;
+    bucket_id = "";
   } else {
     bucket_id = s->bucket.bucket_id;
   }
   entry.bucket = s->bucket_name;
 
   if (check_utf8(s->bucket_name, entry.bucket.size()) != 0) {
-    dout(5) << "not logging op on bucket with non-utf8 name" << dendl;
+    ldout(s->cct, 5) << "not logging op on bucket with non-utf8 name" << dendl;
     return 0;
   }
 
@@ -110,8 +110,8 @@ int rgw_log_op(struct req_state *s)
 
   entry.obj_size = s->obj_size;
 
-  if (g_conf->rgw_remote_addr_param.length())
-    set_param_str(s, g_conf->rgw_remote_addr_param.c_str(), entry.remote_addr);
+  if (s->cct->_conf->rgw_remote_addr_param.length())
+    set_param_str(s, s->cct->_conf->rgw_remote_addr_param.c_str(), entry.remote_addr);
   else
     set_param_str(s, "REMOTE_ADDR", entry.remote_addr);    
   set_param_str(s, "HTTP_USER_AGENT", entry.user_agent);
@@ -120,12 +120,12 @@ int rgw_log_op(struct req_state *s)
   set_param_str(s, "REQUEST_METHOD", entry.op);
 
   entry.user = s->user.user_id;
-  if (s->acl)
-    entry.object_owner = s->acl->get_owner().get_id();
+  if (s->object_acl)
+    entry.object_owner = s->object_acl->get_owner().get_id();
   entry.bucket_owner = s->bucket_owner;
 
   entry.time = s->time;
-  entry.total_time = ceph_clock_now(g_ceph_context) - s->time;
+  entry.total_time = ceph_clock_now(s->cct) - s->time;
   entry.bytes_sent = s->bytes_sent;
   entry.bytes_received = s->bytes_received;
   if (s->err.http_ret) {
@@ -143,12 +143,12 @@ int rgw_log_op(struct req_state *s)
 
   struct tm bdt;
   time_t t = entry.time.sec();
-  if (g_conf->rgw_log_object_name_utc)
+  if (s->cct->_conf->rgw_log_object_name_utc)
     gmtime_r(&t, &bdt);
   else
     localtime_r(&t, &bdt);
   
-  string oid = render_log_object_name(g_conf->rgw_log_object_name, &bdt,
+  string oid = render_log_object_name(s->cct->_conf->rgw_log_object_name, &bdt,
 				      s->bucket.bucket_id, entry.bucket.c_str());
 
   rgw_obj obj(log_bucket, oid);
@@ -165,7 +165,7 @@ int rgw_log_op(struct req_state *s)
   }
 done:
   if (ret < 0)
-    dout(0) << "ERROR: failed to log entry" << dendl;
+    ldout(s->cct, 0) << "ERROR: failed to log entry" << dendl;
 
   return ret;
 }
@@ -181,14 +181,14 @@ int rgw_log_intent(struct req_state *s, rgw_obj& obj, RGWIntentEvent intent)
 
   struct tm bdt;
   time_t t = entry.op_time.sec();
-  if (g_conf->rgw_intent_log_object_name_utc)
+  if (s->cct->_conf->rgw_intent_log_object_name_utc)
     gmtime_r(&t, &bdt);
   else
     localtime_r(&t, &bdt);
 
-  char buf[obj.bucket.name.size() + 16];
-  sprintf(buf, "%.4d-%.2d-%.2d-%lld-%s", (bdt.tm_year+1900), (bdt.tm_mon+1), bdt.tm_mday,
-	  (long long)s->bucket.bucket_id, obj.bucket.name.c_str());
+  char buf[obj.bucket.name.size() + s->bucket.bucket_id.size() + 16];
+  sprintf(buf, "%.4d-%.2d-%.2d-%s-%s", (bdt.tm_year+1900), (bdt.tm_mon+1), bdt.tm_mday,
+	  s->bucket.bucket_id.c_str(), obj.bucket.name.c_str());
   string oid(buf);
   rgw_obj log_obj(intent_log_bucket, oid);
 

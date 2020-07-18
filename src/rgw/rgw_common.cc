@@ -13,7 +13,7 @@
 
 #include <sstream>
 
-#define DOUT_SUBSYS rgw
+#define dout_subsys ceph_subsys_rgw
 
 PerfCounters *perfcounter = NULL;
 
@@ -48,7 +48,6 @@ void rgw_perf_stop(CephContext *cct)
   cct->get_perfcounters_collection()->remove(perfcounter);
   delete perfcounter;
 }
-
 
 using namespace ceph::crypto;
 
@@ -85,18 +84,19 @@ is_err() const
 }
 
 
-req_state::req_state(struct RGWEnv *e) : acl(NULL), os_auth_token(NULL), os_user(NULL), os_groups(NULL), env(e)
+req_state::req_state(CephContext *_cct, struct RGWEnv *e) : cct(_cct), os_auth_token(NULL), os_user(NULL), os_groups(NULL), env(e)
 {
   should_log = env->conf->should_log;
   content_started = false;
   format = 0;
-  acl = new RGWAccessControlPolicy;
+  bucket_acl = NULL;
+  object_acl = NULL;
   expect_cont = false;
 
   os_auth_token = NULL;
   os_user = NULL;
   os_groups = NULL;
-  time = ceph_clock_now(g_ceph_context);
+  time = ceph_clock_now(cct);
   perm_mask = 0;
   content_length = 0;
   object = NULL;
@@ -108,22 +108,12 @@ req_state::req_state(struct RGWEnv *e) : acl(NULL), os_auth_token(NULL), os_user
 
 req_state::~req_state() {
   delete formatter;
-  delete acl;
+  delete bucket_acl;
+  delete object_acl;
   free(os_user);
   free(os_groups);
   free((void *)object);
   free((void *)bucket_name);
-}
-
-void flush_formatter_to_req_state(struct req_state *s, Formatter *formatter)
-{
-  std::ostringstream oss;
-  formatter->flush(oss);
-  std::string outs(oss.str());
-  if (!outs.empty()) {
-    CGI_PutStr(s, outs.c_str(), outs.size());
-  }
-  s->formatter->reset();
 }
 
 std::ostream& operator<<(std::ostream& oss, const rgw_err &err)
@@ -199,11 +189,9 @@ void calc_hmac_sha1(const char *key, int key_len,
   
   char hex_str[(CEPH_CRYPTO_HMACSHA1_DIGESTSIZE * 2) + 1];
   buf_to_hex((unsigned char *)dest, CEPH_CRYPTO_HMACSHA1_DIGESTSIZE, hex_str);
-
-  dout(15) << "hmac=" << hex_str << dendl;
 }
 
-int gen_rand_base64(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_base64(CephContext *cct, char *dest, int size) /* size should be the required string size + 1 */
 {
   char buf[size];
   char tmp_dest[size + 4]; /* so that there's space for the extra '=' characters, and some */
@@ -211,14 +199,14 @@ int gen_rand_base64(char *dest, int size) /* size should be the required string 
 
   ret = get_random_bytes(buf, sizeof(buf));
   if (ret < 0) {
-    derr << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
+    lderr(cct) << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
     return -1;
   }
 
   ret = ceph_armor(tmp_dest, &tmp_dest[sizeof(tmp_dest)],
 		   (const char *)buf, ((const char *)buf) + ((size - 1) * 3 + 4 - 1) / 4);
   if (ret < 0) {
-    derr << "ceph_armor failed" << dendl;
+    lderr(cct) << "ceph_armor failed" << dendl;
     return -1;
   }
   tmp_dest[ret] = '\0';
@@ -230,11 +218,11 @@ int gen_rand_base64(char *dest, int size) /* size should be the required string 
 
 static const char alphanum_upper_table[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-int gen_rand_alphanumeric_upper(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_alphanumeric_upper(CephContext *cct, char *dest, int size) /* size should be the required string size + 1 */
 {
   int ret = get_random_bytes(dest, size);
   if (ret < 0) {
-    derr << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
+    lderr(cct) << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
     return -1;
   }
 
@@ -252,11 +240,11 @@ int gen_rand_alphanumeric_upper(char *dest, int size) /* size should be the requ
 // this is basically a modified base64 charset, url friendly
 static const char alphanum_table[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-int gen_rand_alphanumeric(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_alphanumeric(CephContext *cct, char *dest, int size) /* size should be the required string size + 1 */
 {
   int ret = get_random_bytes(dest, size);
   if (ret < 0) {
-    derr << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
+    lderr(cct) << "cannot get random bytes: " << cpp_strerror(-ret) << dendl;
     return -1;
   }
 
@@ -284,7 +272,6 @@ int NameVal::parse()
     val = str.substr(delim_pos + 1);
   }
 
-  dout(10) << "parsed: name=" << name << " val=" << val << dendl;
   return ret; 
 }
 
@@ -300,7 +287,10 @@ int XMLArgs::parse()
        end = true;
        fpos = str.size(); 
     }
-    NameVal nv(str.substr(pos, fpos - pos));
+    string substr, nameval;
+    substr = str.substr(pos, fpos - pos);
+    url_decode(substr, nameval);
+    NameVal nv(nameval);
     int ret = nv.parse();
     if (ret >= 0) {
       val_map[nv.get_name()] = nv.get_val();
@@ -337,22 +327,51 @@ string& XMLArgs::get(const char *name)
   return get(s);
 }
 
-bool verify_permission(RGWAccessControlPolicy *policy, string& uid, int user_perm_mask, int perm)
+bool verify_bucket_permission(struct req_state *s, int perm)
 {
-   if (!policy)
-     return false;
+  if (!s->bucket_acl)
+    return false;
 
-   int policy_perm = policy->get_perm(g_ceph_context, uid, perm);
-   int acl_perm = policy_perm & user_perm_mask;
+  if ((perm & (int)s->perm_mask) != perm)
+    return false;
 
-   dout(10) << " uid=" << uid << " requested perm (type)=" << perm << ", policy perm=" << policy_perm << ", user_perm_mask=" << user_perm_mask << ", acl perm=" << acl_perm << dendl;
+  if (s->bucket_acl->verify_permission(s->user.user_id, perm, perm))
+    return true;
 
-   return (perm == acl_perm);
+  if (perm & (RGW_PERM_READ | RGW_PERM_READ_ACP))
+    perm |= RGW_PERM_READ_OBJS;
+  if (perm & RGW_PERM_WRITE)
+    perm |= RGW_PERM_WRITE_OBJS;
+
+  return s->bucket_acl->verify_permission(s->user.user_id, perm, perm);
 }
 
-bool verify_permission(struct req_state *s, int perm)
+bool verify_object_permission(struct req_state *s, int perm)
 {
-  return verify_permission(s->acl, s->user.user_id, s->perm_mask, perm);
+  if (!s->object_acl)
+    return false;
+
+  bool ret = s->object_acl->verify_permission(s->user.user_id, s->perm_mask, perm);
+  if (ret)
+    return true;
+
+  if (!s->cct->_conf->rgw_enforce_swift_acls)
+    return ret;
+
+  if ((perm & (int)s->perm_mask) != perm)
+    return false;
+
+  int swift_perm = 0;
+  if (perm & (RGW_PERM_READ | RGW_PERM_READ_ACP))
+    swift_perm |= RGW_PERM_READ_OBJS;
+  if (perm & RGW_PERM_WRITE)
+    swift_perm |= RGW_PERM_WRITE_OBJS;
+
+  if (!swift_perm)
+    return false;
+  /* we already verified the user mask above, so we pass swift_perm as the mask here,
+     otherwise the mask might not cover the swift permissions bits */
+  return s->bucket_acl->verify_permission(s->user.user_id, swift_perm, swift_perm);
 }
 
 static char hex_to_num(char c)
@@ -376,13 +395,10 @@ static char hex_to_num(char c)
 
 bool url_decode(string& src_str, string& dest_str)
 {
-  dout(10) << "in url_decode with " << src_str << dendl;
   const char *src = src_str.c_str();
   char dest[src_str.size()];
   int pos = 0;
   char c;
-
-  dout(10) << "src=" << src << dendl;
 
   while (*src) {
     if (*src != '%') {
@@ -411,8 +427,6 @@ bool url_decode(string& src_str, string& dest_str)
   }
   dest[pos] = 0;
   dest_str = dest;
-
-  dout(10) << "dest=" << dest << dendl;
 
   return true;
 }

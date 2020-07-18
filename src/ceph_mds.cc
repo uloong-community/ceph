@@ -21,6 +21,8 @@
 #include <string>
 using namespace std;
 
+#include "include/ceph_features.h"
+
 #include "common/config.h"
 #include "common/strtol.h"
 
@@ -29,16 +31,21 @@ using namespace std;
 #include "mds/Dumper.h"
 #include "mds/Resetter.h"
 
-#include "msg/SimpleMessenger.h"
+#include "msg/Messenger.h"
 
 #include "common/Timer.h"
-#include "global/global_init.h"
 #include "common/ceph_argparse.h"
 #include "common/pick_address.h"
+
+#include "global/global_init.h"
+#include "global/signal_handler.h"
+#include "global/pidfile.h"
 
 #include "mon/MonClient.h"
 
 #include "auth/KeyRing.h"
+
+#define dout_subsys ceph_subsys_mds
 
 void usage()
 {
@@ -63,8 +70,11 @@ void usage()
 static int do_cmds_special_action(const std::string &action,
 				  const std::string &dump_file, int rank)
 {
-  SimpleMessenger *messenger = new SimpleMessenger(g_ceph_context);
-  int r = messenger->bind(g_conf->public_addr, getpid());
+  common_init_finish(g_ceph_context);
+  Messenger *messenger = Messenger::create(g_ceph_context,
+					   entity_name_t::CLIENT(), "mds",
+					   getpid());
+  int r = messenger->bind(g_conf->public_addr);
   if (r < 0)
     return r;
   MonClient mc(g_ceph_context);
@@ -121,13 +131,24 @@ static int parse_rank(const char *opt_name, const std::string &val)
   return ret;
 }
 
+
+
+MDS *mds = NULL;
+
+
+static void handle_mds_signal(int signum)
+{
+  if (mds)
+    mds->handle_signal(signum);
+}
+
 int main(int argc, const char **argv) 
 {
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  global_init(args, CEPH_ENTITY_TYPE_MDS, CODE_ENVIRONMENT_DAEMON, 0);
+  global_init(NULL, args, CEPH_ENTITY_TYPE_MDS, CODE_ENVIRONMENT_DAEMON, 0);
 
   // mds specific args
   int shadow = 0;
@@ -212,16 +233,13 @@ int main(int argc, const char **argv)
 
   global_print_banner();
 
-  SimpleMessenger *messenger = new SimpleMessenger(g_ceph_context);
+  Messenger *messenger = Messenger::create(g_ceph_context,
+					   entity_name_t::MDS(-1), "mds",
+					   getpid());
   messenger->set_cluster_protocol(CEPH_MDS_PROTOCOL);
 
-  int r = messenger->bind(g_conf->public_addr, getpid());
-  if (r < 0)
-    exit(1);
-
-  cout << "starting " << g_conf->name << " at " << messenger->get_ms_addr()
+  cout << "starting " << g_conf->name << " at " << messenger->get_myaddr()
        << std::endl;
-  messenger->register_entity(entity_name_t::MDS(-1));
   uint64_t supported =
     CEPH_FEATURE_UID |
     CEPH_FEATURE_NOSRCADDR |
@@ -229,16 +247,20 @@ int main(int argc, const char **argv)
     CEPH_FEATURE_PGID64;
   uint64_t required =
     CEPH_FEATURE_OSDREPLYMUX;
-  messenger->set_default_policy(SimpleMessenger::Policy::client(supported, required));
+  messenger->set_default_policy(Messenger::Policy::client(supported, required));
   messenger->set_policy(entity_name_t::TYPE_MON,
-			SimpleMessenger::Policy::client(supported,
-							CEPH_FEATURE_UID |
-							CEPH_FEATURE_PGID64));
+			Messenger::Policy::client(supported,
+						  CEPH_FEATURE_UID |
+						  CEPH_FEATURE_PGID64));
   messenger->set_policy(entity_name_t::TYPE_MDS,
-			SimpleMessenger::Policy::lossless_peer(supported,
-							       CEPH_FEATURE_UID));
+			Messenger::Policy::lossless_peer(supported,
+							 CEPH_FEATURE_UID));
   messenger->set_policy(entity_name_t::TYPE_CLIENT,
-			SimpleMessenger::Policy::stateful_server(supported, 0));
+			Messenger::Policy::stateful_server(supported, 0));
+
+  int r = messenger->bind(g_conf->public_addr);
+  if (r < 0)
+    exit(1);
 
   if (shadow != MDSMap::STATE_ONESHOT_REPLAY)
     global_init_daemonize(g_ceph_context, 0);
@@ -252,8 +274,14 @@ int main(int argc, const char **argv)
 
   messenger->start();
 
+  // set up signal handlers, now that we've daemonized/forked.
+  init_async_signal_handler();
+  register_async_signal_handler(SIGHUP, sighup_handler);
+  register_async_signal_handler_oneshot(SIGINT, handle_mds_signal);
+  register_async_signal_handler_oneshot(SIGTERM, handle_mds_signal);
+
   // start mds
-  MDS *mds = new MDS(g_conf->name.get_id().c_str(), messenger, &mc);
+  mds = new MDS(g_conf->name.get_id().c_str(), messenger, &mc);
 
   // in case we have to respawn...
   mds->orig_argc = argc;
@@ -266,10 +294,16 @@ int main(int argc, const char **argv)
 
   messenger->wait();
 
+  unregister_async_signal_handler(SIGHUP, sighup_handler);
+  unregister_async_signal_handler(SIGINT, handle_mds_signal);
+  unregister_async_signal_handler(SIGTERM, handle_mds_signal);
+
   // yuck: grab the mds lock, so we can be sure that whoever in *mds
   // called shutdown finishes what they were doing.
   mds->mds_lock.Lock();
   mds->mds_lock.Unlock();
+
+  pidfile_remove();
 
   // only delete if it was a clean shutdown (to aid memory leak
   // detection, etc.).  don't bother if it was a suicide.

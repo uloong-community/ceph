@@ -80,6 +80,7 @@ class MonitorStore;
 class PaxosService;
 
 class PerfCounters;
+class AdminSocketHook;
 
 class MMonGetMap;
 class MMonGetVersion;
@@ -114,6 +115,8 @@ public:
 
   AuthSupported auth_supported;
 
+  CompatSet features;
+
 private:
   void new_tick();
   friend class C_Mon_Tick;
@@ -129,7 +132,8 @@ private:
     STATE_SLURPING,
     STATE_ELECTING,
     STATE_LEADER,
-    STATE_PEON
+    STATE_PEON,
+    STATE_SHUTDOWN
   };
   int state;
 
@@ -144,7 +148,7 @@ public:
     default: return "???";
     }
   }
-  const char *get_state_name() {
+  const char *get_state_name() const {
     return get_state_name(state);
   }
 
@@ -171,6 +175,7 @@ private:
   map<string,version_t> slurp_versions;
 
   list<Context*> waitfor_quorum;
+  list<Context*> maybe_wait_for_quorum;
 
   Context *probe_timeout_event;  // for probing and slurping states
 
@@ -187,7 +192,8 @@ private:
   void probe_timeout(int r);
 
   void slurp();
-  
+
+ 
 public:
   epoch_t get_epoch();
   int get_leader() { return leader; }
@@ -203,12 +209,13 @@ public:
 
   void update_logger();
 
-  // -- paxos --
+  // -- paxos -- These vector indices are matched
   vector<Paxos*> paxos;
   vector<PaxosService*> paxos_service;
 
   Paxos *add_paxos(int type);
   Paxos *get_paxos_by_name(const string& name);
+  PaxosService *get_paxos_service_by_name(const string& name);
 
   class PGMonitor *pgmon() { return (class PGMonitor *)paxos_service[PAXOS_PGMAP]; }
   class MDSMonitor *mdsmon() { return (class MDSMonitor *)paxos_service[PAXOS_MDSMAP]; }
@@ -226,18 +233,20 @@ public:
 
   // -- sessions --
   MonSessionMap session_map;
+  AdminSocketHook *admin_hook;
 
   void check_subs();
   void check_sub(Subscription *sub);
 
   void send_latest_monmap(Connection *con);
-  
 
   // messages
   void handle_get_version(MMonGetVersion *m);
   void handle_subscribe(MMonSubscribe *m);
   void handle_mon_get_map(MMonGetMap *m);
   bool _allowed_command(MonSession *s, const vector<std::string>& cmd);
+  void _mon_status(ostream& ss);
+  void _quorum_status(ostream& ss);
   void handle_command(class MMonCommand *m);
   void handle_observe(MMonObserve *m);
   void handle_route(MRoute *m);
@@ -251,6 +260,16 @@ public:
   void handle_probe_slurp(MMonProbe *m);
   void handle_probe_slurp_latest(MMonProbe *m);
   void handle_probe_data(MMonProbe *m);
+  /* Given an MMonProbe and associated Paxos machine, create a reply,
+   * fill it with the missing Paxos states and current commit pointers
+   *
+   * @param m The incoming MMonProbe. We use this to determine the range
+   * of paxos states to include in the reply.
+   * @param pax The Paxos state machine which m is associated with.
+   *
+   * @returns A new MMonProbe message, initialized as OP_DATA, and filled
+   * with the necessary Paxos states. */
+  MMonProbe *fill_probe_data(MMonProbe *m, Paxos *pax);
 
   // request routing
   struct RoutedRequest {
@@ -284,7 +303,7 @@ public:
     int rc;
     string rs;
     version_t version;
-    C_Command(Monitor *_mm, MMonCommand *_m, int r, string& s, version_t v) :
+    C_Command(Monitor *_mm, MMonCommand *_m, int r, string s, version_t v) :
       mon(_mm), m(_m), rc(r), rs(s), version(v){}
     void finish(int r) {
       mon->reply_command(m, rc, rs, version);
@@ -328,9 +347,13 @@ public:
   void shutdown();
   void tick();
 
+  void handle_signal(int sig);
+
   void stop_cluster();
 
   int mkfs(bufferlist& osdmapbl);
+
+  void do_admin_command(std::string command, ostream& ss);
 
 private:
   // don't allow copying

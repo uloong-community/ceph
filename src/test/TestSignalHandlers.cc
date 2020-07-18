@@ -17,7 +17,6 @@
  *
  * Test the Ceph signal handlers
  */
-#include "common/DoutStreambuf.h"
 #include "common/ceph_argparse.h"
 #include "global/global_init.h"
 #include "common/errno.h"
@@ -39,7 +38,7 @@ static int* get_null()
 
 static void simple_segv_test()
 {
-  dout(-1) << "triggering SIGSEGV..." << dendl;
+  generic_dout(-1) << "triggering SIGSEGV..." << dendl;
   int i = *get_null();
   std::cout << "i = " << i << std::endl;
 }
@@ -51,7 +50,7 @@ static void infinite_recursion_test_impl()
 
 static void infinite_recursion_test()
 {
-  dout(0) << "triggering SIGSEGV with infinite recursion..." << dendl;
+  generic_dout(0) << "triggering SIGSEGV with infinite recursion..." << dendl;
   infinite_recursion_test_impl();
 }
 
@@ -71,7 +70,7 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
   test_fn_t fn = NULL;

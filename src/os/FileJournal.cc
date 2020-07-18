@@ -29,12 +29,10 @@
 #include <sys/stat.h>
 #include <sys/mount.h>
 
-#if defined(__FreeBSD__)
-#include <sys/disk.h>
-#endif
+#include "common/blkdev.h"
 
 
-#define DOUT_SUBSYS journal
+#define dout_subsys ceph_subsys_journal
 #undef dout_prefix
 #define dout_prefix *_dout << "journal "
 
@@ -44,10 +42,21 @@ int FileJournal::_open(bool forwrite, bool create)
 {
   int flags, ret;
 
+  if (aio && !directio) {
+    derr << "FileJournal::_open: aio not supported without directio; disabling aio" << dendl;
+    aio = false;
+  }
+#ifndef HAVE_LIBAIO
+  if (aio) {
+    derr << "FileJournal::_open: libaio not compiled in; disabling aio" << dendl;
+    aio = false;
+  }
+#endif
+
   if (forwrite) {
     flags = O_RDWR;
     if (directio)
-      flags |= O_DIRECT | O_SYNC;
+      flags |= O_DIRECT | O_DSYNC;
   } else {
     flags = O_RDONLY;
   }
@@ -64,18 +73,17 @@ int FileJournal::_open(bool forwrite, bool create)
   fd = TEMP_FAILURE_RETRY(::open(fn.c_str(), flags, 0644));
   if (fd < 0) {
     int err = errno;
-    derr << "FileJournal::_open : unable to open journal: open() "
-	 << "failed: " << cpp_strerror(err) << dendl;
+    derr << "FileJournal::_open: unable to open journal: open() failed: "
+	 << cpp_strerror(err) << dendl;
     return -err;
   }
 
   struct stat st;
   ret = ::fstat(fd, &st);
   if (ret) {
-    int err = errno;
-    derr << "FileJournal::_open: unable to fstat journal: "
-         << cpp_strerror(err) << dendl;
-    return -err;
+    ret = errno;
+    derr << "FileJournal::_open: unable to fstat journal: " << cpp_strerror(ret) << dendl;
+    goto out_fd;
   }
 
   if (S_ISBLK(st.st_mode))
@@ -84,42 +92,38 @@ int FileJournal::_open(bool forwrite, bool create)
     ret = _open_file(st.st_size, st.st_blksize, create);
 
   if (ret)
-    return ret;
+    goto out_fd;
+
+#ifdef HAVE_LIBAIO
+  aio_ctx = 0;
+  ret = io_setup(128, &aio_ctx);
+  if (ret < 0) {
+    ret = errno;
+    derr << "FileJournal::_open: unable to setup io_context " << cpp_strerror(ret) << dendl;
+    goto out_fd;
+  }
+#endif
 
   /* We really want max_size to be a multiple of block_size. */
   max_size -= max_size % block_size;
 
-  // static zeroed buffer for alignment padding
-  delete [] zero_buf;
-  zero_buf = new char[header.alignment];
-  memset(zero_buf, 0, header.alignment);
-
   dout(1) << "_open " << fn << " fd " << fd
 	  << ": " << max_size 
 	  << " bytes, block size " << block_size
-	  << " bytes, directio = " << directio << dendl;
+	  << " bytes, directio = " << directio
+	  << ", aio = " << aio
+	  << dendl;
   return 0;
+
+ out_fd:
+  TEMP_FAILURE_RETRY(::close(fd));
+  return ret;
 }
 
 int FileJournal::_open_block_device()
 {
-  int ret = 0;
   int64_t bdev_sz = 0;
-#if defined(__FreeBSD__)
-  ret = ::ioctl(fd, DIOCGMEDIASIZE, &bdev_sz);
-#elif defined(__linux__)
-#ifdef BLKGETSIZE64
-  // ioctl block device
-  ret = ::ioctl(fd, BLKGETSIZE64, &bdev_sz);
-#elif BLKGETSIZE
-  // hrm, try the 32 bit ioctl?
-  unsigned long sectors = 0;
-  ret = ::ioctl(fd, BLKGETSIZE, &sectors);
-  bdev_sz = sectors * 512ULL;
-#endif
-#else
-#error "Compile error: we don't know how to get the size of a raw block device."
-#endif /* !__FreeBSD__ */
+  int ret = get_block_device_size(fd, &bdev_sz);
   if (ret) {
     dout(0) << __func__ << ": failed to read block device size." << dendl;
     return -EIO;
@@ -313,6 +317,26 @@ int FileJournal::_open_file(int64_t oldsize, blksize_t blksize,
   }
   block_size = MAX(blksize, (blksize_t)CEPH_PAGE_SIZE);
 
+  if (create && g_conf->journal_zero_on_create) {
+    derr << "FileJournal::_open_file : zeroing journal" << dendl;
+    uint64_t write_size = 1 << 20;
+    char *buf = new char[write_size];
+    memset(static_cast<void*>(buf), 0, write_size);
+    uint64_t i = 0;
+    for (; (i + write_size) <= (unsigned)max_size; i += write_size) {
+      ret = ::pwrite(fd, static_cast<void*>(buf), write_size, i);
+      if (ret < 0)
+	return -errno;
+    }
+    if (i < (unsigned)max_size) {
+      ret = ::pwrite(fd, static_cast<void*>(buf), max_size - i, i);
+      if (ret < 0)
+	return -errno;
+    }
+    delete [] buf;
+  }
+      
+
   dout(10) << "_open journal is not a block device, NOT checking disk "
            << "write cache on '" << fn << "'" << dendl;
 
@@ -333,7 +357,7 @@ int FileJournal::create()
 
   // write empty header
   header = header_t();
-  header.clear();
+  header.flags = header_t::FLAG_CRC;  // enable crcs on any new journal.
   header.fsid = fsid;
   header.max_size = max_size;
   header.block_size = block_size;
@@ -343,6 +367,11 @@ int FileJournal::create()
     header.alignment = 16;  // at least stay word aligned on 64bit machines...
   header.start = get_top();
   print_header();
+
+  // static zeroed buffer for alignment padding
+  delete [] zero_buf;
+  zero_buf = new char[header.alignment];
+  memset(zero_buf, 0, header.alignment);
 
   bp = prepare_header();
   if (TEMP_FAILURE_RETRY(::pwrite(fd, bp.c_str(), bp.length(), 0)) < 0) {
@@ -425,6 +454,12 @@ int FileJournal::open(uint64_t fs_op_seq)
   err = read_header();
   if (err < 0)
     return err;
+
+  // static zeroed buffer for alignment padding
+  delete [] zero_buf;
+  zero_buf = new char[header.alignment];
+  memset(zero_buf, 0, header.alignment);
+
   dout(10) << "open header.fsid = " << header.fsid 
     //<< " vs expected fsid = " << fsid 
 	   << dendl;
@@ -498,7 +533,7 @@ void FileJournal::close()
   stop_writer();
 
   // close
-  assert(writeq.empty());
+  assert(writeq_empty());
   assert(fd >= 0);
   TEMP_FAILURE_RETRY(::close(fd));
   fd = -1;
@@ -516,6 +551,9 @@ int FileJournal::dump(ostream& out)
 
   read_pos = header.start;
 
+  JSONFormatter f(true);
+
+  f.open_array_section("journal");
   while (1) {
     bufferlist bl;
     uint64_t seq = 0;
@@ -525,16 +563,27 @@ int FileJournal::dump(ostream& out)
       break;
     }
 
-    out << "offset " << pos << " seq " << seq << "\n";
-   
+    f.open_object_section("entry");
+    f.dump_unsigned("offset", pos);
+    f.dump_unsigned("seq", seq);
+    f.open_array_section("transactions");
     bufferlist::iterator p = bl.begin();
+    int trans_num = 0;
     while (!p.end()) {
       ObjectStore::Transaction *t = new ObjectStore::Transaction(p);
-      t->dump(out);
+      f.open_object_section("transaction");
+      f.dump_unsigned("trans_num", trans_num);
+      t->dump(&f);
+      f.close_section();
       delete t;
+      trans_num++;
     }
+    f.close_section();
+    f.close_section();
+    f.flush(cout);
   }
-  out << std::endl;
+
+  f.close_section();
   dout(10) << "dump finish" << dendl;
   return 0;
 }
@@ -544,17 +593,31 @@ void FileJournal::start_writer()
 {
   write_stop = false;
   write_thread.create();
+#ifdef HAVE_LIBAIO
+  write_finish_thread.create();
+#endif
 }
 
 void FileJournal::stop_writer()
 {
-  write_lock.Lock();
   {
+    Mutex::Locker l(write_lock);
+#ifdef HAVE_LIBAIO
+    Mutex::Locker q(aio_lock);
+#endif
+    Mutex::Locker p(queue_lock);
     write_stop = true;
     write_cond.Signal();
+    queue_cond.Signal();
+#ifdef HAVE_LIBAIO
+    aio_cond.Signal();
+    write_finish_cond.Signal();
+#endif
   } 
-  write_lock.Unlock();
   write_thread.join();
+#ifdef HAVE_LIBAIO
+  write_finish_thread.join();
+#endif
 }
 
 
@@ -589,10 +652,23 @@ int FileJournal::read_header()
   }
 
   if (r < 0) {
-    char buf[80];
-    dout(0) << "read_header error " << errno << " " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-    return -errno;
+    int err = errno;
+    dout(0) << "read_header got " << cpp_strerror(err) << dendl;
+    return -err;
   }
+  
+  /*
+   * Unfortunately we weren't initializing the flags field for new
+   * journals!  Aie.  This is safe(ish) now that we have only one
+   * flag.  Probably around when we add the next flag we need to
+   * remove this or else this (eventually old) code will clobber newer
+   * code's flags.
+   */
+  if (header.flags > 3) {
+    derr << "read_header appears to have gibberish flags; assuming 0" << dendl;
+    header.flags = 0;
+  }
+
   print_header();
 
   return 0;
@@ -664,7 +740,7 @@ int FileJournal::prepare_multi_write(bufferlist& bl, uint64_t& orig_ops, uint64_
   if (full_state != FULL_NOTFULL)
     return -ENOSPC;
   
-  while (!writeq.empty()) {
+  while (!writeq_empty()) {
     int r = prepare_single_write(bl, queue_pos, orig_ops, orig_bytes);
     if (r == -ENOSPC) {
       if (orig_ops)
@@ -680,9 +756,9 @@ int FileJournal::prepare_multi_write(bufferlist& bl, uint64_t& orig_ops, uint64_
 
 	// throw out what we have so far
 	full_state = FULL_FULL;
-	while (!writeq.empty()) {
-	  put_throttle(1, writeq.front().bl.length());
-	  writeq.pop_front();
+	while (!writeq_empty()) {
+	  put_throttle(1, peek_write().bl.length());
+	  pop_write();
 	}  
 	print_header();
       }
@@ -730,6 +806,7 @@ void FileJournal::queue_write_fin(uint64_t seq, Context *fin)
 
 void FileJournal::queue_completions_thru(uint64_t seq)
 {
+  assert(queue_lock.is_locked());
   utime_t now = ceph_clock_now(g_ceph_context);
   while (!completions.empty() &&
 	 completions.front().seq <= seq) {
@@ -744,19 +821,23 @@ void FileJournal::queue_completions_thru(uint64_t seq)
     }
     if (completions.front().finish)
       finisher->queue(completions.front().finish);
+    if (completions.front().tracked_op)
+      completions.front().tracked_op->mark_event("journaled_completion_queued");
     completions.pop_front();
   }
+  queue_cond.Signal();
 }
 
 int FileJournal::prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64_t& orig_ops, uint64_t& orig_bytes)
 {
   // grab next item
-  uint64_t seq = writeq.front().seq;
-  bufferlist &ebl = writeq.front().bl;
+  write_item &next_write = peek_write();
+  uint64_t seq = next_write.seq;
+  bufferlist &ebl = next_write.bl;
   unsigned head_size = sizeof(entry_header_t);
   off64_t base_size = 2*head_size + ebl.length();
 
-  int alignment = writeq.front().alignment; // we want to start ebl with this alignment
+  int alignment = next_write.alignment; // we want to start ebl with this alignment
   unsigned pre_pad = 0;
   if (alignment >= 0)
     pre_pad = ((unsigned int)alignment - (unsigned int)head_size) & ~CEPH_PAGE_MASK;
@@ -780,11 +861,13 @@ int FileJournal::prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64
     
   // add it this entry
   entry_header_t h;
+  memset(&h, 0, sizeof(h));
   h.seq = seq;
   h.pre_pad = pre_pad;
   h.len = ebl.length();
   h.post_pad = post_pad;
   h.make_magic(queue_pos, header.get_fsid64());
+  h.crc32c = ebl.crc32c(0);
 
   bl.append((const char*)&h, sizeof(h));
   if (pre_pad) {
@@ -792,14 +875,18 @@ int FileJournal::prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64
     bl.push_back(bp);
   }
   bl.claim_append(ebl);
+
   if (h.post_pad) {
     bufferptr bp = buffer::create_static(post_pad, zero_buf);
     bl.push_back(bp);
   }
   bl.append((const char*)&h, sizeof(h));
 
+  if (next_write.tracked_op)
+    next_write.tracked_op->mark_event("write_thread_in_journal_buffer");
+
   // pop from writeq
-  writeq.pop_front();
+  pop_write();
   journalq.push_back(pair<uint64_t,off64_t>(seq, queue_pos));
   writing_seq = seq;
 
@@ -810,7 +897,7 @@ int FileJournal::prepare_single_write(bufferlist& bl, off64_t& queue_pos, uint64
   return 0;
 }
 
-int FileJournal::write_bl(off64_t& pos, bufferlist& bl)
+void FileJournal::align_bl(off64_t pos, bufferlist& bl)
 {
   // make sure list segments are page aligned
   if (directio && (!bl.is_page_aligned() ||
@@ -822,12 +909,16 @@ int FileJournal::write_bl(off64_t& pos, bufferlist& bl)
     assert((bl.length() & ~CEPH_PAGE_MASK) == 0);
     assert((pos & ~CEPH_PAGE_MASK) == 0);
   }
+}
+
+int FileJournal::write_bl(off64_t& pos, bufferlist& bl)
+{
+  align_bl(pos, bl);
 
   ::lseek64(fd, pos, SEEK_SET);
   int ret = bl.write_fd(fd);
   if (ret) {
-    derr << "FileJournal::write_bl : write_fd failed: "
-	 << cpp_strerror(ret) << dendl;
+    derr << "FileJournal::write_bl : write_fd failed: " << cpp_strerror(ret) << dendl;
     return ret;
   }
   pos += bl.length();
@@ -845,8 +936,6 @@ void FileJournal::do_write(bufferlist& bl)
     must_write_header = false;
     hbp = prepare_header();
   }
-
-  writing = true;
 
   write_lock.Unlock();
 
@@ -936,40 +1025,41 @@ void FileJournal::do_write(bufferlist& bl)
 
   write_lock.Lock();    
 
-  writing = false;
-
   // wrap if we hit the end of the journal
   if (pos == header.max_size)
     pos = get_top();
   write_pos = pos;
   assert(write_pos % header.alignment == 0);
 
-  journaled_seq = writing_seq;
+  {
+    Mutex::Locker locker(queue_lock);
+    journaled_seq = writing_seq;
 
-  // kick finisher?  
-  //  only if we haven't filled up recently!
-  if (full_state != FULL_NOTFULL) {
-    dout(10) << "do_write NOT queueing finisher seq " << journaled_seq
-	     << ", full_commit_seq|full_restart_seq" << dendl;
-  } else {
-    if (plug_journal_completions) {
-      dout(20) << "do_write NOT queueing finishers through seq " << journaled_seq
-	       << " due to completion plug" << dendl;
+    // kick finisher?
+    //  only if we haven't filled up recently!
+    if (full_state != FULL_NOTFULL) {
+      dout(10) << "do_write NOT queueing finisher seq " << journaled_seq
+	       << ", full_commit_seq|full_restart_seq" << dendl;
     } else {
-      dout(20) << "do_write queueing finishers through seq " << journaled_seq << dendl;
-      queue_completions_thru(journaled_seq);
+      if (plug_journal_completions) {
+	dout(20) << "do_write NOT queueing finishers through seq " << journaled_seq
+		 << " due to completion plug" << dendl;
+      } else {
+	dout(20) << "do_write queueing finishers through seq " << journaled_seq << dendl;
+	queue_completions_thru(journaled_seq);
+      }
     }
   }
 }
 
 void FileJournal::flush()
 {
-  write_lock.Lock();
-  while ((!writeq.empty() || writing) && !write_stop) {
-    dout(5) << "flush waiting for writeq to empty and writes to complete" << dendl;
-    write_empty_cond.Wait(write_lock);
+  dout(5) << "waiting for completions to empty" << dendl;
+  {
+    Mutex::Locker l(queue_lock);
+    while (!completions.empty())
+      queue_cond.Wait(queue_lock);
   }
-  write_lock.Unlock();
   dout(5) << "flush waiting for finisher" << dendl;
   finisher->wait_for_empty();
   dout(5) << "flush done" << dendl;
@@ -979,19 +1069,47 @@ void FileJournal::flush()
 void FileJournal::write_thread_entry()
 {
   dout(10) << "write_thread_entry start" << dendl;
-  write_lock.Lock();
-  
-  while (!write_stop || 
-	 !writeq.empty()) {  // ensure we fully flush the writeq before stopping
-    if (writeq.empty()) {
-      // sleep
-      dout(20) << "write_thread_entry going to sleep" << dendl;
-      write_empty_cond.Signal();
-      write_cond.Wait(write_lock);
-      dout(20) << "write_thread_entry woke up" << dendl;
-      continue;
+  while (1) {
+    {
+      Mutex::Locker locker(queue_lock);
+      if (writeq.empty()) {
+	if (write_stop)
+	  break;
+	dout(20) << "write_thread_entry going to sleep" << dendl;
+	{
+	  if (writeq.empty()) {
+	    queue_cond.Wait(queue_lock);
+	  }
+	}
+	dout(20) << "write_thread_entry woke up" << dendl;
+	continue;
+      }
     }
     
+#ifdef HAVE_LIBAIO
+    if (aio) {
+      Mutex::Locker locker(aio_lock);
+      // should we back off to limit aios in flight?  try to do this
+      // adaptively so that we submit larger aios once we have lots of
+      // them in flight.
+      int exp = MIN(aio_num * 2, 24);
+      long unsigned min_new = 1ull << exp;
+      long unsigned cur = throttle_bytes.get_current();
+      dout(20) << "write_thread_entry aio throttle: aio num " << aio_num << " bytes " << aio_bytes
+	      << " ... exp " << exp << " min_new " << min_new
+	       << " ... pending " << cur << dendl;
+      if (cur < min_new) {
+	dout(20) << "write_thread_entry deferring until more aios complete: "
+		 << aio_num << " aios with " << aio_bytes << " bytes needs " << min_new
+		 << " bytes to start a new aio (currently " << cur << " pending)" << dendl;
+	aio_cond.Wait(aio_lock);
+	dout(20) << "write_thread_entry woke up" << dendl;
+	continue;
+      }
+    }
+#endif
+
+    Mutex::Locker locker(write_lock);
     uint64_t orig_ops = 0;
     uint64_t orig_bytes = 0;
 
@@ -1004,28 +1122,260 @@ void FileJournal::write_thread_entry()
       continue;
     }
     assert(r == 0);
+
+#ifdef HAVE_LIBAIO
+    if (aio)
+      do_aio_write(bl);
+    else
+      do_write(bl);
+#else
     do_write(bl);
-    
+#endif
     put_throttle(orig_ops, orig_bytes);
   }
-  write_empty_cond.Signal();
-  write_lock.Unlock();
+
   dout(10) << "write_thread_entry finish" << dendl;
 }
 
-
-void FileJournal::submit_entry(uint64_t seq, bufferlist& e, int alignment, Context *oncommit)
+#ifdef HAVE_LIBAIO
+void FileJournal::do_aio_write(bufferlist& bl)
 {
-  Mutex::Locker locker(write_lock);  // ** lock **
+  // nothing to do?
+  if (bl.length() == 0 && !must_write_header) 
+    return;
+
+  buffer::ptr hbp;
+  if (must_write_header) {
+    must_write_header = false;
+    hbp = prepare_header();
+  }
+
+  // entry
+  off64_t pos = write_pos;
+
+  dout(15) << "do_aio_write writing " << pos << "~" << bl.length() 
+	   << (hbp.length() ? " + header":"")
+	   << dendl;
+  
+  // split?
+  off64_t split = 0;
+  if (pos + bl.length() > header.max_size) {
+    bufferlist first, second;
+    split = header.max_size - pos;
+    first.substr_of(bl, 0, split);
+    second.substr_of(bl, split, bl.length() - split);
+    assert(first.length() + second.length() == bl.length());
+    dout(10) << "do_aio_write wrapping, first bit at " << pos << "~" << first.length() << dendl;
+
+    if (write_aio_bl(pos, first, 0)) {
+      derr << "FileJournal::do_aio_write: write_aio_bl(pos=" << pos
+	   << ") failed" << dendl;
+      ceph_abort();
+    }
+    assert(pos == header.max_size);
+    if (hbp.length()) {
+      // be sneaky: include the header in the second fragment
+      second.push_front(hbp);
+      pos = 0;          // we included the header
+    } else
+      pos = get_top();  // no header, start after that
+    if (write_aio_bl(pos, second, writing_seq)) {
+      derr << "FileJournal::do_aio_write: write_aio_bl(pos=" << pos
+	   << ") failed" << dendl;
+      ceph_abort();
+    }
+  } else {
+    // header too?
+    if (hbp.length()) {
+      bufferlist hbl;
+      hbl.push_back(hbp);
+      loff_t pos = 0;
+      if (write_aio_bl(pos, hbl, 0)) {
+	derr << "FileJournal::do_aio_write: write_aio_bl(header) failed" << dendl;
+	ceph_abort();
+      }
+    }
+
+    if (write_aio_bl(pos, bl, writing_seq)) {
+      derr << "FileJournal::do_aio_write: write_aio_bl(pos=" << pos
+	   << ") failed" << dendl;
+      ceph_abort();
+    }
+  }
+
+  write_pos = pos;
+  if (write_pos == header.max_size)
+    write_pos = get_top();
+  assert(write_pos % header.alignment == 0);
+}
+
+/**
+ * write a buffer using aio
+ *
+ * @param seq seq to trigger when this aio completes.  if 0, do not update any state
+ * on completion.
+ */
+int FileJournal::write_aio_bl(off64_t& pos, bufferlist& bl, uint64_t seq)
+{
+  Mutex::Locker locker(aio_lock);
+  align_bl(pos, bl);
+
+  dout(20) << "write_aio_bl " << pos << "~" << bl.length() << " seq " << seq << dendl;
+  
+  aio_queue.push_back(aio_info(bl, pos, seq));
+  aio_info& aio = aio_queue.back();
+
+  aio.iov = new iovec[aio.bl.buffers().size()];
+  int n = 0;
+  for (std::list<buffer::ptr>::const_iterator p = aio.bl.buffers().begin(); 
+       p != aio.bl.buffers().end();
+       ++p, ++n) {
+    aio.iov[n].iov_base = (void *)p->c_str();
+    aio.iov[n].iov_len = p->length();
+  }
+  io_prep_pwritev(&aio.iocb, fd, aio.iov, n, pos);
+
+  dout(20) << "write_aio_bl .. " << aio.off << "~" << aio.len
+	   << " in " << n << dendl;
+
+  aio_num++;
+  aio_bytes += aio.len;
+
+  iocb *piocb = &aio.iocb;
+  int attempts = 10;
+  do {
+    int r = io_submit(aio_ctx, 1, &piocb);
+    if (r < 0) {
+      derr << "io_submit to " << aio.off << "~" << aio.len
+	   << " got " << cpp_strerror(r) << dendl;
+      if (r == -EAGAIN && attempts-- > 0) {
+	usleep(500);
+	continue;
+      }
+      assert(0 == "io_submit got unexpected error");
+    }
+  } while (false);
+  pos += aio.len;
+  write_finish_cond.Signal();
+  return 0;
+}
+#endif
+
+void FileJournal::write_finish_thread_entry()
+{
+#ifdef HAVE_LIBAIO
+  dout(10) << "write_finish_thread_entry enter" << dendl;
+  while (true) {
+    {
+      Mutex::Locker locker(aio_lock);
+      if (aio_queue.empty()) {
+	if (write_stop)
+	  break;
+	dout(20) << "write_finish_thread_entry sleeping" << dendl;
+	write_finish_cond.Wait(aio_lock);
+	continue;
+      }
+    }
+    
+    dout(20) << "write_finish_thread_entry waiting for aio(s)" << dendl;
+    io_event event[16];
+    int r = io_getevents(aio_ctx, 1, 16, event, NULL);
+    if (r < 0) {
+      if (r == -EINTR) {
+	dout(0) << "io_getevents got " << cpp_strerror(r) << dendl;
+	continue;
+      }
+      derr << "io_getevents got " << cpp_strerror(r) << dendl;
+      assert(0 == "got unexpected error from io_getevents");
+    }
+    
+    {
+      Mutex::Locker locker(aio_lock);
+      for (int i=0; i<r; i++) {
+	aio_info *ai = (aio_info *)event[i].obj;
+	if (event[i].res != ai->len) {
+	  derr << "aio to " << ai->off << "~" << ai->len
+	       << " got " << cpp_strerror(event[i].res) << dendl;
+	  assert(0 == "unexpected aio error");
+	}
+	dout(10) << "write_finish_thread_entry aio " << ai->off
+		 << "~" << ai->len << " done" << dendl;
+	ai->done = true;
+      }
+      check_aio_completion();
+    }
+  }
+  dout(10) << "write_finish_thread_entry exit" << dendl;
+#endif
+}
+
+#ifdef HAVE_LIBAIO
+/**
+ * check aio_wait for completed aio, and update state appropriately.
+ */
+void FileJournal::check_aio_completion()
+{
+  assert(aio_lock.is_locked());
+  dout(20) << "check_aio_completion" << dendl;
+
+  bool completed_something = false;
+  uint64_t new_journaled_seq = 0;
+
+  list<aio_info>::iterator p = aio_queue.begin();
+  while (p != aio_queue.end() && p->done) {
+    dout(20) << "check_aio_completion completed seq " << p->seq << " "
+	     << p->off << "~" << p->len << dendl;
+    if (p->seq) {
+      new_journaled_seq = p->seq;
+      completed_something = true;
+    }
+    aio_num--;
+    aio_bytes -= p->len;
+    aio_queue.erase(p++);
+  }
+
+  if (completed_something) {
+    // kick finisher?  
+    //  only if we haven't filled up recently!
+    Mutex::Locker locker(queue_lock);
+    journaled_seq = new_journaled_seq;
+    if (full_state != FULL_NOTFULL) {
+      dout(10) << "check_aio_completion NOT queueing finisher seq " << journaled_seq
+	       << ", full_commit_seq|full_restart_seq" << dendl;
+    } else {
+      if (plug_journal_completions) {
+	dout(20) << "check_aio_completion NOT queueing finishers through seq " << journaled_seq
+		 << " due to completion plug" << dendl;
+      } else {
+	dout(20) << "check_aio_completion queueing finishers through seq " << journaled_seq << dendl;
+	queue_completions_thru(journaled_seq);
+      }
+    }
+
+    // maybe write queue was waiting for aio count to drop?
+    aio_cond.Signal();
+  }
+}
+#endif
+
+void FileJournal::submit_entry(uint64_t seq, bufferlist& e, int alignment,
+			       Context *oncommit, TrackedOpRef osd_op)
+{
+  Mutex::Locker locker(queue_lock);  // ** lock **
 
   // dump on queue
   dout(5) << "submit_entry seq " << seq
 	   << " len " << e.length()
 	   << " (" << oncommit << ")" << dendl;
+  assert(e.length() > 0);
 
-  completions.push_back(completion_item(seq, oncommit, ceph_clock_now(g_ceph_context)));
+  completions.push_back(
+    completion_item(
+      seq, oncommit, ceph_clock_now(g_ceph_context), osd_op));
 
   if (full_state == FULL_NOTFULL) {
+    if (osd_op)
+      osd_op->mark_event("commit_queued_for_journal_write");
     // queue and kick writer thread
     dout(30) << "XXX throttle take " << e.length() << dendl;
     throttle_ops.take(1);
@@ -1038,12 +1388,34 @@ void FileJournal::submit_entry(uint64_t seq, bufferlist& e, int alignment, Conte
       logger->set(l_os_jq_bytes, throttle_bytes.get_current());
     }
 
-    writeq.push_back(write_item(seq, e, alignment));
-    write_cond.Signal();
+    writeq.push_back(write_item(seq, e, alignment, osd_op));
+    queue_cond.Signal();
   } else {
+    if (osd_op)
+      osd_op->mark_event("commit_blocked_by_journal_full");
     // not journaling this.  restart writing no sooner than seq + 1.
     dout(10) << " journal is/was full" << dendl;
   }
+}
+
+bool FileJournal::writeq_empty()
+{
+  Mutex::Locker locker(queue_lock);
+  return writeq.empty();
+}
+
+FileJournal::write_item &FileJournal::peek_write()
+{
+  assert(write_lock.is_locked());
+  Mutex::Locker locker(queue_lock);
+  return writeq.front();
+}
+
+void FileJournal::pop_write()
+{
+  assert(write_lock.is_locked());
+  Mutex::Locker locker(queue_lock);
+  writeq.pop_front();
 }
 
 void FileJournal::commit_start()
@@ -1097,21 +1469,24 @@ void FileJournal::committed_thru(uint64_t seq)
   must_write_header = true;
   print_header();
 
-  // completions!
-  queue_completions_thru(seq);
-  if (plug_journal_completions) {
-    dout(10) << " removing completion plug, queuing completions thru journaled_seq " << journaled_seq << dendl;
-    plug_journal_completions = false;
-    queue_completions_thru(journaled_seq);
+  {
+    Mutex::Locker locker(queue_lock);
+    // completions!
+    queue_completions_thru(seq);
+    if (plug_journal_completions) {
+      dout(10) << " removing completion plug, queuing completions thru journaled_seq " << journaled_seq << dendl;
+      plug_journal_completions = false;
+      queue_completions_thru(journaled_seq);
+    }
   }
 
   // committed but unjournaled items
-  while (!writeq.empty() && writeq.front().seq <= seq) {
-    dout(15) << " dropping committed but unwritten seq " << writeq.front().seq 
-	     << " len " << writeq.front().bl.length()
+  while (!writeq_empty() && peek_write().seq <= seq) {
+    dout(15) << " dropping committed but unwritten seq " << peek_write().seq 
+	     << " len " << peek_write().bl.length()
 	     << dendl;
-    put_throttle(1, writeq.front().bl.length());
-    writeq.pop_front();  
+    put_throttle(1, peek_write().bl.length());
+    pop_write();
   }
   
   commit_cond.Signal();
@@ -1192,7 +1567,6 @@ bool FileJournal::read_entry(bufferlist& bl, uint64_t& seq)
   }
 
   off64_t pos = read_pos;
-  bl.clear();
 
   // header
   entry_header_t *h;
@@ -1208,7 +1582,10 @@ bool FileJournal::read_entry(bufferlist& bl, uint64_t& seq)
   // pad + body + pad
   if (h->pre_pad)
     pos += h->pre_pad;
+
+  bl.clear();
   wrap_read_bl(pos, h->len, bl);
+
   if (h->post_pad)
     pos += h->post_pad;
 
@@ -1222,8 +1599,18 @@ bool FileJournal::read_entry(bufferlist& bl, uint64_t& seq)
     return false;
   }
 
+  if ((header.flags & header_t::FLAG_CRC) ||   // if explicitly enabled (new journal)
+      h->crc32c != 0) {                        // newer entry in old journal
+    uint32_t actual_crc = bl.crc32c(0);
+    if (actual_crc != h->crc32c) {
+      dout(2) << "read_entry " << read_pos << " : header crc (" << h->crc32c
+	      << ") doesn't match body crc (" << actual_crc << ")" << dendl;
+      return false;
+    }
+  }
+
   // yay!
-  dout(1) << "read_entry " << read_pos << " : seq " << h->seq
+  dout(2) << "read_entry " << read_pos << " : seq " << h->seq
 	  << " " << h->len << " bytes"
 	  << dendl;
 
@@ -1245,7 +1632,7 @@ bool FileJournal::read_entry(bufferlist& bl, uint64_t& seq)
 void FileJournal::throttle()
 {
   if (throttle_ops.wait(g_conf->journal_queue_max_ops))
-    dout(1) << "throttle: waited for ops" << dendl;
+    dout(2) << "throttle: waited for ops" << dendl;
   if (throttle_bytes.wait(g_conf->journal_queue_max_bytes))
-    dout(1) << "throttle: waited for bytes" << dendl;
+    dout(2) << "throttle: waited for bytes" << dendl;
 }

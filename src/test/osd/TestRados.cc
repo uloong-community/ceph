@@ -1,6 +1,7 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 #include "common/Mutex.h"
 #include "common/Cond.h"
+#include "common/errno.h"
 
 #include <iostream>
 #include <sstream>
@@ -82,6 +83,8 @@ private:
   TestOp *gen_op(RadosTestContext &context, TestOpType type)
   {
     string oid;
+    cout << "oids not in use " << context.oid_not_in_use.size() << std::endl;
+    assert(context.oid_not_in_use.size());
     switch (type) {
     case TEST_OP_READ:
       oid = *(rand_choose(context.oid_not_in_use));
@@ -120,9 +123,32 @@ private:
 	int snap = rand_choose(context.snaps)->first;
 	string oid = *(rand_choose(context.oid_not_in_use));
 	cout << "RollingBack " << oid << " to " << snap << std::endl;
-	m_nextop = new ReadOp(&context, oid, m_stats);
         return new RollbackOp(&context, oid, snap);
       }
+
+    case TEST_OP_SETATTR:
+      oid = *(rand_choose(context.oid_not_in_use));
+      cout << "Setting attrs on " << oid
+	   << " current snap is " << context.current_snap << std::endl;
+      return new SetAttrsOp(&context, oid, m_stats);
+
+    case TEST_OP_RMATTR:
+      oid = *(rand_choose(context.oid_not_in_use));
+      cout << "Removing attrs on " << oid
+	   << " current snap is " << context.current_snap << std::endl;
+      return new RemoveAttrsOp(&context, oid, m_stats);
+
+    case TEST_OP_TMAPPUT:
+      oid = *(rand_choose(context.oid_not_in_use));
+      cout << "Setting tmap on " << oid
+	   << " current snap is " << context.current_snap << std::endl;
+      return new TmapPutOp(&context, oid, m_stats);
+
+    case TEST_OP_WATCH:
+      oid = *(rand_choose(context.oid_not_in_use));
+      cout << "Watching " << oid
+	   << " current snap is " << context.current_snap << std::endl;
+      return new WatchOp(&context, oid, m_stats);
 
     default:
       cerr << "Invalid op type " << type << std::endl;
@@ -160,6 +186,10 @@ int main(int argc, char **argv)
     { TEST_OP_SNAP_CREATE, "snap_create" },
     { TEST_OP_SNAP_REMOVE, "snap_remove" },
     { TEST_OP_ROLLBACK, "rollback" },
+    { TEST_OP_SETATTR, "setattr" },
+    { TEST_OP_RMATTR, "rmattr" },
+    { TEST_OP_TMAPPUT, "tmapput" },
+    { TEST_OP_WATCH, "watch" },
     { TEST_OP_READ /* grr */, NULL },
   };
 
@@ -245,6 +275,12 @@ int main(int argc, char **argv)
   TestOpStat stats;
   WeightedTestGenerator gen = WeightedTestGenerator(ops, objects,
 						    op_weights, &stats, max_seconds);
+  int r = context.init();
+  if (r < 0) {
+    cerr << "Error initializing rados test context: "
+	 << cpp_strerror(r) << std::endl;
+    exit(1);
+  }
   context.loop(&gen);
 
   context.shutdown();

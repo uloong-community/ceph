@@ -8,9 +8,10 @@ AC_PREREQ(2.59)
 # NOTE: This version is _only_ used for naming the tarball.  The
 # VERSION define is not used by the code.  It gets a version string
 # from 'git describe'; see src/ceph_ver.[ch]
-AC_INIT([ceph], [0.41], [ceph-devel@vger.kernel.org])
+AC_INIT([ceph], [0.47.2], [ceph-devel@vger.kernel.org])
 
 AC_CONFIG_SUBDIRS([src/gtest])
+AC_CONFIG_SUBDIRS([src/leveldb])
 
 # Environment
 AC_CANONICAL_HOST
@@ -57,7 +58,7 @@ AC_DEFUN([AC_CHECK_CC_FLAG],
 	my_cflags_save="$CFLAGS"
 	CFLAGS="$my_cflags_save $1"
 	AC_MSG_CHECKING([whether $CC accepts $1])
-	AC_COMPILE_IFELSE(AC_LANG_PROGRAM(),
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[ ]], [[ ]])],
 			  [AC_MSG_RESULT([yes]); AC_SUBST([$2], ["$1"])],
 			  [AC_MSG_RESULT([no])]
 			 )
@@ -206,6 +207,8 @@ AS_IF([test "x$with_radosgw" != xno],
 	     fi])])
 AM_CONDITIONAL(WITH_RADOSGW, test "$RADOSGW" = "1")
 
+AS_IF([test "$RADOSGW" = "1"], [AC_DEFINE([WITH_RADOSGW], [1], [define if radosgw enabled])])
+
 # fuse?
 AC_ARG_WITH([fuse],
             [AS_HELP_STRING([--without-fuse], [disable FUSE userspace client])],
@@ -294,10 +297,53 @@ AC_ARG_WITH([ocf],
             [with_ocf=no])
 AM_CONDITIONAL(WITH_OCF, [ test "$with_ocf" = "yes" ])
 
+# use system leveldb?
+AC_ARG_WITH([system-leveldb],
+	[AS_HELP_STRING([--with-system-leveldb], [use system leveldb])],
+	,
+	[with_system_leveldb=no])
+AS_IF([test "x$with_system_leveldb" = xyes],
+	    [AC_CHECK_LIB([leveldb], [leveldb_open], [], [AC_MSG_FAILURE([libleveldb not found])], [-lsnappy -lpthread])])
+AS_IF([test "x$with_system_leveldb" = xcheck],
+	    [AC_CHECK_LIB([leveldb], [leveldb_open], [with_system_leveldb=yes], [], [-lsnappy -lpthread])])
+AM_CONDITIONAL(WITH_SYSTEM_LEVELDB, [ test "$with_system_leveldb" = "yes" ])
+
+# use system libs3?
+AC_ARG_WITH([system-libs3],
+	[AS_HELP_STRING([--with-system-libs3], [use system libs3])],
+	,
+	[with_system_libs3=no])
+AS_IF([test "x$with_system_libs3" = xyes],
+            [AC_CHECK_LIB([s3], [S3_initialize], [true], [AC_MSG_FAILURE([libs3 not found])], [-lpthread])])
+AS_IF([test "x$with_system_libs3" = xcheck],
+            [AC_SEARCH_LIBS([S3_initialize], [s3], [with_system_libs3=yes], [true], [-lpthread])])
+AM_CONDITIONAL(WITH_SYSTEM_LIBS3, [ test "$with_system_libs3" = "yes" ])
+
+# rest-bench?
+AC_ARG_WITH([rest-bench],
+	    [AS_HELP_STRING([--with-rest-bench], [enables rest-bench])],
+	    [],
+	    [with_rest_bench=no])
+AM_CONDITIONAL(WITH_REST_BENCH, [ test "$with_rest_bench" = "yes" ])
+
+# use libaio?
+AC_ARG_WITH([libaio],
+            [AS_HELP_STRING([--without-libaio], [disable libaio use by journal])],
+            ,
+            [with_libaio=yes])
+AS_IF([test "x$with_libaio" != xno],
+	    [AC_CHECK_LIB([aio], [io_submit], [true], AC_MSG_FAILURE([libaio not found]))])
+AS_IF([test "x$with_libaio" != xno],
+	    [AC_CHECK_HEADER([libaio.h])])	
+AS_IF([test "$with_libaio" = "yes"],
+	    [AC_DEFINE([HAVE_LIBAIO], [1], [Defined if you don't have atomic_ops])])
+AM_CONDITIONAL(WITH_LIBAIO, [ test "$with_libaio" = "yes" ])
+
 # Checks for header files.
 AC_HEADER_DIRENT
 AC_HEADER_STDC
 AC_HEADER_SYS_WAIT
+
 
 # spirit?
 AC_LANG([C++])
@@ -322,6 +368,11 @@ AC_CHECK_HEADERS([sys/xattr.h arpa/inet.h netdb.h netinet/in.h sys/file.h sys/io
 # sync_file_range
 AC_CHECK_FUNC([sync_file_range],
 	[AC_DEFINE([HAVE_SYNC_FILE_RANGE], [], [sync_file_range(2) is supported])],
+	[])
+
+# fallocate
+AC_CHECK_FUNC([fallocate],
+	[AC_DEFINE([CEPH_HAVE_FALLOCATE], [], [fallocate(2) is supported])],
 	[])
 
 
@@ -394,6 +445,7 @@ AC_CONFIG_FILES([Makefile
 	src/Makefile
 	src/ocf/Makefile
 	src/ocf/ceph
+	src/ocf/rbd
 	man/Makefile
 	ceph.spec])
 AC_OUTPUT

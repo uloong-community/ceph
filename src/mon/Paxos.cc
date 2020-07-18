@@ -21,7 +21,7 @@
 
 #include "common/config.h"
 
-#define DOUT_SUBSYS paxos
+#define dout_subsys ceph_subsys_paxos
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, mon, mon->name, mon->rank, machine_name, state, first_committed, last_committed)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, const string& name, int rank,
@@ -43,7 +43,9 @@ void Paxos::init()
   accepted_pn = mon->store->get_int(machine_name, "accepted_pn");
   last_committed = mon->store->get_int(machine_name, "last_committed");
   first_committed = mon->store->get_int(machine_name, "first_committed");
-  latest_stashed = mon->store->get_int(machine_name, "last_consumed");
+  bufferlist temp;
+  latest_stashed = get_stashed(temp);
+  slurping = mon->store->get_int(machine_name, "slurping");
 
   dout(10) << "init" << dendl;
 }
@@ -88,7 +90,8 @@ void Paxos::collect(version_t oldpn)
        ++p) {
     if (*p == mon->rank) continue;
     
-    MMonPaxos *collect = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COLLECT, machine_id);
+    MMonPaxos *collect = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COLLECT, machine_id,
+				       ceph_clock_now(g_ceph_context));
     collect->last_committed = last_committed;
     collect->first_committed = first_committed;
     collect->pn = accepted_pn;
@@ -112,7 +115,8 @@ void Paxos::handle_collect(MMonPaxos *collect)
   state = STATE_RECOVERING;
 
   // reply
-  MMonPaxos *last = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_LAST, machine_id);
+  MMonPaxos *last = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_LAST, machine_id,
+				  ceph_clock_now(g_ceph_context));
   last->last_committed = last_committed;
   last->first_committed = first_committed;
   
@@ -158,7 +162,7 @@ void Paxos::share_state(MMonPaxos *m, version_t peer_first_committed, version_t 
   assert(peer_last_committed < last_committed);
 
   dout(10) << "share_state peer has fc " << peer_first_committed << " lc " << peer_last_committed << dendl;
-  version_t v = peer_last_committed;
+  version_t v = peer_last_committed + 1;
 
   // start with a stashed full copy?
   if (peer_last_committed + 1 < first_committed) {
@@ -171,8 +175,8 @@ void Paxos::share_state(MMonPaxos *m, version_t peer_first_committed, version_t 
     v = l;
   }
 
-  // include (remaining) incrementals
-  for (v++;
+  // include incrementals
+  for ( ;
        v <= last_committed;
        v++) {
     if (mon->store->exists_bl_sn(machine_name, v)) {
@@ -187,9 +191,13 @@ void Paxos::share_state(MMonPaxos *m, version_t peer_first_committed, version_t 
 
 void Paxos::store_state(MMonPaxos *m)
 {
+  map<version_t,bufferlist>::iterator start = m->values.begin();
+
   // stash?
   if (m->latest_version && m->latest_version > last_committed) {
     dout(10) << "store_state got stash version " << m->latest_version << ", zapping old states" << dendl;
+
+    assert(start != m->values.end() && start->first == m->latest_version);
 
     // wipe out everything we had previously
     trim_to(last_committed + 1);
@@ -198,14 +206,13 @@ void Paxos::store_state(MMonPaxos *m)
 
     first_committed = m->latest_version;
     last_committed = m->latest_version;
+    mon->store->put_bl_sn(start->second, machine_name, m->latest_version);
     mon->store->put_int(first_committed, machine_name, "first_committed");
     mon->store->put_int(last_committed, machine_name, "last_committed");
   }
 
   // build map of values to store
   // we want to write the range [last_committed, m->last_committed] only.
-  map<version_t,bufferlist>::iterator start = m->values.begin();
-
   if (start != m->values.end() &&
       start->first > last_committed + 1) {
     // ignore everything if values start in the future.
@@ -297,7 +304,8 @@ void Paxos::handle_last(MMonPaxos *last)
 	if (p->second < last_committed) {
 	  // share committed values
 	  dout(10) << " sending commit to mon." << p->first << dendl;
-	  MMonPaxos *commit = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COMMIT, machine_id);
+	  MMonPaxos *commit = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COMMIT, machine_id,
+					    ceph_clock_now(g_ceph_context));
 	  share_state(commit, peer_first_committed[p->first], p->second);
 	  mon->messenger->send_message(commit, mon->monmap->get_inst(p->first));
 	}
@@ -384,7 +392,8 @@ void Paxos::begin(bufferlist& v)
     if (*p == mon->rank) continue;
     
     dout(10) << " sending begin to mon." << *p << dendl;
-    MMonPaxos *begin = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_BEGIN, machine_id);
+    MMonPaxos *begin = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_BEGIN, machine_id,
+				     ceph_clock_now(g_ceph_context));
     begin->values[last_committed+1] = new_value;
     begin->last_committed = last_committed;
     begin->pn = accepted_pn;
@@ -421,7 +430,8 @@ void Paxos::handle_begin(MMonPaxos *begin)
   mon->store->put_bl_sn(begin->values[v], machine_name, v);
   
   // reply
-  MMonPaxos *accept = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_ACCEPT, machine_id);
+  MMonPaxos *accept = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_ACCEPT, machine_id,
+				    ceph_clock_now(g_ceph_context));
   accept->pn = accepted_pn;
   accept->last_committed = last_committed;
   mon->messenger->send_message(accept, begin->get_source_inst());
@@ -517,7 +527,8 @@ void Paxos::commit()
     if (*p == mon->rank) continue;
 
     dout(10) << " sending commit to mon." << *p << dendl;
-    MMonPaxos *commit = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COMMIT, machine_id);
+    MMonPaxos *commit = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_COMMIT, machine_id,
+				      ceph_clock_now(g_ceph_context));
     commit->values[last_committed] = new_value;
     commit->pn = accepted_pn;
     commit->last_committed = last_committed;
@@ -567,7 +578,8 @@ void Paxos::extend_lease()
        p != mon->get_quorum().end();
        ++p) {
     if (*p == mon->rank) continue;
-    MMonPaxos *lease = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_LEASE, machine_id);
+    MMonPaxos *lease = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_LEASE, machine_id,
+				     ceph_clock_now(g_ceph_context));
     lease->last_committed = last_committed;
     lease->lease_timestamp = lease_expire;
     lease->first_committed = first_committed;
@@ -632,7 +644,8 @@ void Paxos::handle_lease(MMonPaxos *lease)
 	   << " now " << lease_expire << dendl;
 
   // ack
-  MMonPaxos *ack = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_LEASE_ACK, machine_id);
+  MMonPaxos *ack = new MMonPaxos(mon->get_epoch(), MMonPaxos::OP_LEASE_ACK, machine_id,
+				 ceph_clock_now(g_ceph_context));
   ack->last_committed = last_committed;
   ack->first_committed = first_committed;
   ack->lease_timestamp = ceph_clock_now(g_ceph_context);
@@ -1034,7 +1047,6 @@ void Paxos::stash_latest(version_t v, bufferlist& bl)
   
   dout(10) << "stash_latest v" << v << " len " << bl.length() << dendl;
   mon->store->put_bl_ss(final, machine_name, "latest");
-  mon->store->put_int(v, machine_name, "last_consumed");
 
   latest_stashed = v;
 }
@@ -1054,4 +1066,38 @@ version_t Paxos::get_stashed(bufferlist& bl)
   latest_stashed = v;
   dout(10) << "get_stashed v" << latest_stashed << " len " << bl.length() << dendl;
   return latest_stashed;  
+}
+
+
+bool Paxos::is_consistent()
+{
+  bool consistent = true;
+  if (first_committed > 1 && first_committed > latest_stashed)
+    consistent = false;
+  if (first_committed > last_committed)
+    consistent = false;
+  if (latest_stashed > last_committed)
+    consistent = false;
+  if (slurping != 0)
+    consistent = false;
+
+  assert(consistent || (slurping == 1));
+  return consistent;
+}
+
+void Paxos::start_slurping()
+{
+  if (slurping != 1) {
+    slurping = 1;
+    mon->store->put_int(1, machine_name, "slurping");
+  }
+}
+
+void Paxos::end_slurping()
+{
+  if (slurping == 1) {
+    slurping = 0;
+    mon->store->put_int(slurping, machine_name, "slurping");
+  }
+  assert(is_consistent());
 }

@@ -14,7 +14,6 @@
 
 #include "Objecter.h"
 #include "osd/OSDMap.h"
-#include "osd/PGLS.h"
 
 #include "mon/MonClient.h"
 
@@ -42,7 +41,7 @@
 #include "common/perf_counters.h"
 
 
-#define DOUT_SUBSYS objecter
+#define dout_subsys ceph_subsys_objecter
 #undef dout_prefix
 #define dout_prefix *_dout << messenger->get_myname() << ".objecter "
 
@@ -124,6 +123,7 @@ enum {
 void Objecter::init()
 {
   assert(client_lock.is_locked());
+  assert(!initialized);
 
   if (!logger) {
     PerfCountersBuilder pcb(cct, "objecter", l_osdc_first, l_osdc_last);
@@ -199,12 +199,28 @@ void Objecter::init()
     cct->get_perfcounters_collection()->add(logger);
   }
 
+  m_request_state_hook = new RequestStateHook(this);
+  AdminSocket* admin_socket = cct->get_admin_socket();
+  int ret = admin_socket->register_command("objecter_requests",
+					   m_request_state_hook,
+					   "show in-progress osd requests");
+  if (ret < 0) {
+    lderr(cct) << "error registering admin socket command: "
+	       << cpp_strerror(-ret) << dendl;
+  }
+
   schedule_tick();
   maybe_request_map();
+
+  initialized = true;
 }
 
 void Objecter::shutdown() 
 {
+  assert(client_lock.is_locked());
+  assert(initialized);
+  initialized = false;
+
   map<int,OSDSession*>::iterator p;
   while (!osd_sessions.empty()) {
     p = osd_sessions.begin();
@@ -216,6 +232,13 @@ void Objecter::shutdown()
     tick_event = NULL;
   }
 
+  if (m_request_state_hook) {
+    AdminSocket* admin_socket = cct->get_admin_socket();
+    admin_socket->unregister_command("objecter_requests");
+    delete m_request_state_hook;
+    m_request_state_hook = NULL;
+  }
+
   if (logger) {
     cct->get_perfcounters_collection()->remove(logger);
     delete logger;
@@ -223,7 +246,7 @@ void Objecter::shutdown()
   }
 }
 
-void Objecter::send_linger(LingerOp *info)
+void Objecter::send_linger(LingerOp *info, bool first_send)
 {
   if (!info->registering) {
     ldout(cct, 15) << "send_linger " << info->linger_id << dendl;
@@ -241,7 +264,20 @@ void Objecter::send_linger(LingerOp *info)
 	linger_check_for_latest_map(info);
       }
     }
-    op_submit(o, info->session);
+
+    if (first_send) {
+      op_submit(o, info->session);
+    } else {
+      _op_submit(o, info->session);
+    }
+
+    OSDSession *s = o->session;
+    if (info->session != s) {
+      info->session_item.remove_myself();
+      info->session = s;
+      if (info->session)
+	s->linger_ops.push_back(&info->session_item);
+    }
     info->registering = true;
 
     logger->inc(l_osdc_linger_send);
@@ -282,7 +318,7 @@ void Objecter::unregister_linger(uint64_t linger_id)
     LingerOp *info = iter->second;
     info->session_item.remove_myself();
     linger_ops.erase(iter);
-    delete info;
+    info->put();
     logger->set(l_osdc_linger_active, linger_ops.size());
   }
 }
@@ -312,7 +348,7 @@ tid_t Objecter::linger(const object_t& oid, const object_locator_t& oloc,
 
   logger->set(l_osdc_linger_active, linger_ops.size());
 
-  send_linger(info);
+  send_linger(info, true);
 
   return info->linger_id;
 }
@@ -349,6 +385,7 @@ void Objecter::dispatch(Message *m)
 void Objecter::handle_osd_map(MOSDMap *m)
 {
   assert(client_lock.is_locked());
+  assert(initialized);
   assert(osdmap); 
 
   if (m->fsid != monc->get_fsid()) {
@@ -513,7 +550,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
     LingerOp *op = *p;
     if (op->session) {
       logger->inc(l_osdc_linger_resend);
-      send_linger(op);
+      send_linger(op, false);
     }
   }
 
@@ -592,6 +629,7 @@ void Objecter::C_Linger_Map_Latest::finish(int r)
     }
     objecter->unregister_linger(op->linger_id);
   }
+  op->put();
 }
 
 void Objecter::op_check_for_latest_map(Op *op)
@@ -603,6 +641,7 @@ void Objecter::op_check_for_latest_map(Op *op)
 
 void Objecter::linger_check_for_latest_map(LingerOp *op)
 {
+  op->get();
   check_latest_map_lingers[op->linger_id] = op;
   monc->is_latest_map("osdmap", osdmap->get_epoch(),
 		      new C_Linger_Map_Latest(this, op->linger_id));
@@ -622,6 +661,8 @@ void Objecter::linger_cancel_map_check(LingerOp *op)
   map<uint64_t, LingerOp*>::iterator iter =
     check_latest_map_lingers.find(op->linger_id);
   if (iter != check_latest_map_lingers.end()) {
+    LingerOp *op = iter->second;
+    op->put();
     check_latest_map_lingers.erase(iter);
   }
 }
@@ -714,7 +755,7 @@ void Objecter::kick_requests(OSDSession *session)
   // resend lingers
   for (xlist<LingerOp*>::iterator j = session->linger_ops.begin(); !j.end(); ++j) {
     logger->inc(l_osdc_linger_resend);
-    send_linger(*j);
+    send_linger(*j, false);
   }
 }
 
@@ -729,6 +770,7 @@ void Objecter::tick()
 {
   ldout(cct, 10) << "tick" << dendl;
   assert(client_lock.is_locked());
+  assert(initialized);
 
   // we are only called by C_Tick
   assert(tick_event);
@@ -751,6 +793,17 @@ void Objecter::tick()
       ++laggy_ops;
     }
   }
+  for (map<uint64_t,LingerOp*>::iterator p = linger_ops.begin();
+       p != linger_ops.end();
+       p++) {
+    LingerOp *op = p->second;
+    if (op->session) {
+      ldout(cct, 0) << " pinging osd that serves lingering tid " << p->first << " (osd." << op->session->osd << ")" << dendl;
+      toping.insert(op->session);
+    } else {
+      ldout(cct, 0) << " lingering tid " << p->first << " does not have session" << dendl;
+    }
+  }
   logger->set(l_osdc_op_laggy, laggy_ops);
   logger->set(l_osdc_osd_laggy, toping.size());
 
@@ -762,8 +815,9 @@ void Objecter::tick()
     // (osd reply message policy is lossy)
     for (set<OSDSession*>::iterator i = toping.begin();
 	 i != toping.end();
-	 i++)
+	 i++) {
       messenger->send_message(new MPing, (*i)->con);
+    }
   }
     
   // reschedule
@@ -805,6 +859,7 @@ void Objecter::resend_mon_ops()
 tid_t Objecter::op_submit(Op *op, OSDSession *s)
 {
   assert(client_lock.is_locked());
+  assert(initialized);
 
   assert(op->ops.size() == op->out_bl.size());
   assert(op->ops.size() == op->out_rval.size());
@@ -814,6 +869,11 @@ tid_t Objecter::op_submit(Op *op, OSDSession *s)
   // take_op_budget() may drop our lock while it blocks.
   take_op_budget(op);
 
+  return _op_submit(op, s);
+}
+
+tid_t Objecter::_op_submit(Op *op, OSDSession *s)
+{
   // pick tid
   tid_t mytid = ++last_tid;
   op->tid = mytid;
@@ -944,7 +1004,7 @@ int Objecter::recalc_op_target(Op *op)
 {
   vector<int> acting;
   pg_t pgid = op->pgid;
-  if (op->oid.name.length()) {
+  if (!op->precalc_pgid) {
     int ret = osdmap->object_locator_to_pg(op->oid, op->oloc, pgid);
     if (ret == -ENOENT)
       return RECALC_OP_TARGET_POOL_DNE;
@@ -1013,7 +1073,7 @@ bool Objecter::recalc_linger_op_target(LingerOp *linger_op)
   }
   osdmap->pg_to_acting_osds(pgid, acting);
 
-  if (pgid != linger_op->pgid || is_pg_changed(linger_op->acting, acting)) {
+  if (pgid != linger_op->pgid || is_pg_changed(linger_op->acting, acting, true)) {
     linger_op->pgid = pgid;
     linger_op->acting = acting;
     ldout(cct, 10) << "recalc_linger_op_target tid " << linger_op->linger_id
@@ -1065,7 +1125,7 @@ void Objecter::send_op(Op *op)
 
   m->set_snapid(op->snapid);
   m->set_snap_seq(op->snapc.seq);
-  m->get_snaps() = op->snapc.snaps;
+  m->set_snaps(op->snapc.snaps);
 
   m->ops = op->ops;
   m->set_mtime(op->mtime);
@@ -1107,9 +1167,14 @@ void Objecter::throttle_op(Op *op, int op_budget)
 {
   if (!op_budget)
     op_budget = calc_op_budget(op);
-  if (!op_throttler.get_or_fail(op_budget)) { //couldn't take right now
+  if (!op_throttle_bytes.get_or_fail(op_budget)) { //couldn't take right now
     client_lock.Unlock();
-    op_throttler.get(op_budget);
+    op_throttle_bytes.get(op_budget);
+    client_lock.Lock();
+  }
+  if (!op_throttle_ops.get_or_fail(1)) { //couldn't take right now
+    client_lock.Unlock();
+    op_throttle_ops.get(1);
     client_lock.Lock();
   }
 }
@@ -1118,6 +1183,7 @@ void Objecter::throttle_op(Op *op, int op_budget)
 void Objecter::handle_osd_op_reply(MOSDOpReply *m)
 {
   assert(client_lock.is_locked());
+  assert(initialized);
   ldout(cct, 10) << "in handle_osd_op_reply" << dendl;
 
   // get pio
@@ -1233,7 +1299,8 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
   if (!op->onack && !op->oncommit) {
     op->session_item.remove_myself();
     ldout(cct, 15) << "handle_osd_op_reply completed tid " << tid << dendl;
-    put_op_budget(op);
+    if (op->budgeted)
+      put_op_budget(op);
     ops.erase(tid);
     logger->set(l_osdc_op_active, ops.size());
     if (op->con)
@@ -1313,6 +1380,7 @@ void Objecter::list_objects(ListContext *list_context, Context *onfinish) {
   o->reply_epoch = &onack->epoch;
 
   o->pgid = pg_t(list_context->current_pg, list_context->pool_id, -1);
+  o->precalc_pgid = true;
 
   op_submit(o);
 }
@@ -1322,7 +1390,7 @@ void Objecter::_list_reply(ListContext *list_context, bufferlist *bl, Context *f
   ldout(cct, 10) << "_list_reply" << dendl;
 
   bufferlist::iterator iter = bl->begin();
-  PGLSResponse response;
+  pg_ls_response_t response;
   bufferlist extra_info;
   ::decode(response, iter);
   if (!iter.end()) {
@@ -1549,6 +1617,7 @@ void Objecter::pool_op_submit(PoolOp *op)
 void Objecter::handle_pool_op_reply(MPoolOpReply *m)
 {
   assert(client_lock.is_locked());
+  assert(initialized);
   ldout(cct, 10) << "handle_pool_op_reply " << *m << dendl;
   tid_t tid = m->get_tid();
   if (pool_ops.count(tid)) {
@@ -1611,6 +1680,7 @@ void Objecter::poolstat_submit(PoolStatOp *op)
 void Objecter::handle_get_pool_stats_reply(MGetPoolStatsReply *m)
 {
   assert(client_lock.is_locked());
+  assert(initialized);
   ldout(cct, 10) << "handle_get_pool_stats_reply " << *m << dendl;
   tid_t tid = m->get_tid();
 
@@ -1662,6 +1732,7 @@ void Objecter::fs_stats_submit(StatfsOp *op)
 void Objecter::handle_fs_stats_reply(MStatfsReply *m)
 {
   assert(client_lock.is_locked());
+  assert(initialized);
   ldout(cct, 10) << "handle_fs_stats_reply " << *m << dendl;
   tid_t tid = m->get_tid();
 
@@ -1719,7 +1790,7 @@ void Objecter::_sg_read_finish(vector<ObjectExtent>& extents, vector<bufferlist>
       assert(ox_len <= eit->length);           
       
       // for each buffer extent we're mapping into...
-      for (map<__u32,__u32>::iterator bit = eit->buffer_extents.begin();
+      for (map<uint64_t, uint64_t>::iterator bit = eit->buffer_extents.begin();
 	   bit != eit->buffer_extents.end();
 	   bit++) {
 	ldout(cct, 21) << " object " << eit->oid
@@ -1845,3 +1916,145 @@ void Objecter::dump_active()
   }
 }
 
+void Objecter::dump_requests(Formatter& fmt) const
+{
+  assert(client_lock.is_locked());
+
+  fmt.open_object_section("requests");
+  dump_ops(fmt);
+  dump_linger_ops(fmt);
+  dump_pool_ops(fmt);
+  dump_pool_stat_ops(fmt);
+  dump_statfs_ops(fmt);
+  fmt.close_section(); // requests object
+}
+
+void Objecter::dump_ops(Formatter& fmt) const
+{
+  fmt.open_array_section("ops");
+  for (hash_map<tid_t,Op*>::const_iterator p = ops.begin();
+       p != ops.end();
+       ++p) {
+    Op *op = p->second;
+    fmt.open_object_section("op");
+    fmt.dump_unsigned("tid", op->tid);
+    fmt.dump_stream("pg") << op->pgid;
+    fmt.dump_int("osd", op->session ? op->session->osd : -1);
+    fmt.dump_stream("last_sent") << op->stamp;
+    fmt.dump_int("attempts", op->attempts);
+    fmt.dump_stream("object_id") << op->oid;
+    fmt.dump_stream("object_locator") << op->oloc;
+    fmt.dump_stream("snapid") << op->snapid;
+    fmt.dump_stream("snap_context") << op->snapc;
+    fmt.dump_stream("mtime") << op->mtime;
+
+    fmt.open_array_section("osd_ops");
+    for (vector<OSDOp>::const_iterator it = op->ops.begin();
+	 it != op->ops.end();
+	 ++it) {
+      fmt.dump_stream("osd_op") << *it;
+    }
+    fmt.close_section(); // osd_ops array
+
+    fmt.close_section(); // op object
+  }
+  fmt.close_section(); // ops array
+}
+
+void Objecter::dump_linger_ops(Formatter& fmt) const
+{
+  fmt.open_array_section("linger_ops");
+  for (map<uint64_t, LingerOp*>::const_iterator p = linger_ops.begin();
+       p != linger_ops.end();
+       ++p) {
+    LingerOp *op = p->second;
+    fmt.open_object_section("linger_op");
+    fmt.dump_unsigned("linger_id", op->linger_id);
+    fmt.dump_stream("pg") << op->pgid;
+    fmt.dump_int("osd", op->session ? op->session->osd : -1);
+    fmt.dump_stream("object_id") << op->oid;
+    fmt.dump_stream("object_locator") << op->oloc;
+    fmt.dump_stream("snapid") << op->snap;
+    fmt.dump_stream("registering") << op->snap;
+    fmt.dump_stream("registered") << op->snap;
+    fmt.close_section(); // linger_op object
+  }
+  fmt.close_section(); // linger_ops array
+}
+
+void Objecter::dump_pool_ops(Formatter& fmt) const
+{
+  fmt.open_array_section("pool_ops");
+  for (map<tid_t, PoolOp*>::const_iterator p = pool_ops.begin();
+       p != pool_ops.end();
+       ++p) {
+    PoolOp *op = p->second;
+    fmt.open_object_section("pool_op");
+    fmt.dump_unsigned("tid", op->tid);
+    fmt.dump_int("pool", op->pool);
+    fmt.dump_string("name", op->name);
+    fmt.dump_int("operation_type", op->pool_op);
+    fmt.dump_unsigned("auid", op->auid);
+    fmt.dump_unsigned("crush_rule", op->crush_rule);
+    fmt.dump_stream("snapid") << op->snapid;
+    fmt.dump_stream("last_sent") << op->last_submit;
+    fmt.close_section(); // pool_op object
+  }
+  fmt.close_section(); // pool_ops array
+}
+
+void Objecter::dump_pool_stat_ops(Formatter& fmt) const
+{
+  fmt.open_array_section("pool_stat_ops");
+  for (map<tid_t, PoolStatOp*>::const_iterator p = poolstat_ops.begin();
+       p != poolstat_ops.end();
+       ++p) {
+    PoolStatOp *op = p->second;
+    fmt.open_object_section("pool_stat_op");
+    fmt.dump_unsigned("tid", op->tid);
+    fmt.dump_stream("last_sent") << op->last_submit;
+
+    fmt.open_array_section("pools");
+    for (list<string>::const_iterator it = op->pools.begin();
+	 it != op->pools.end();
+	 ++it) {
+      fmt.dump_string("pool", *it);
+    }
+    fmt.close_section(); // pool_op object
+
+    fmt.close_section(); // pool_stat_op object
+  }
+  fmt.close_section(); // pool_stat_ops array
+}
+
+void Objecter::dump_statfs_ops(Formatter& fmt) const
+{
+  fmt.open_array_section("statfs_ops");
+  for (map<tid_t, StatfsOp*>::const_iterator p = statfs_ops.begin();
+       p != statfs_ops.end();
+       ++p) {
+    StatfsOp *op = p->second;
+    fmt.open_object_section("statfs_op");
+    fmt.dump_unsigned("tid", op->tid);
+    fmt.dump_stream("last_sent") << op->last_submit;
+    fmt.close_section(); // pool_stat_op object
+  }
+  fmt.close_section(); // pool_stat_ops array
+}
+
+Objecter::RequestStateHook::RequestStateHook(Objecter *objecter) :
+  m_objecter(objecter)
+{
+}
+
+bool Objecter::RequestStateHook::call(std::string command, bufferlist& out)
+{
+  stringstream ss;
+  JSONFormatter formatter(true);
+  m_objecter->client_lock.Lock();
+  m_objecter->dump_requests(formatter);
+  m_objecter->client_lock.Unlock();
+  formatter.flush(ss);
+  out.append(ss);
+  return true;
+}

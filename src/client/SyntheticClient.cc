@@ -36,7 +36,7 @@ using namespace std;
 
 #include "common/config.h"
 
-#define DOUT_SUBSYS client
+#define dout_subsys ceph_subsys_client
 #undef dout_prefix
 #define dout_prefix *_dout << "client." << (whoami >= 0 ? whoami:client->get_nodeid()) << " "
 
@@ -1677,7 +1677,7 @@ int SyntheticClient::dump_placement(string& fn) {
     int osd = client->osdmap->get_pg_primary(client->osdmap->object_locator_to_pg(i->oid, i->oloc));
 
     // run through all the buffer extents
-    for (map<__u32,__u32>::iterator j = i ->buffer_extents.begin();
+    for (map<uint64_t, uint64_t>::iterator j = i ->buffer_extents.begin();
 	 j != i->buffer_extents.end(); ++j) {
       
       dout(0) << "OSD " << osd << ", offset " << (*j).first <<

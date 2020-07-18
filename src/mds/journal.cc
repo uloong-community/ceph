@@ -54,7 +54,7 @@
 
 #include "common/config.h"
 
-#define DOUT_SUBSYS mds
+#define dout_subsys ceph_subsys_mds
 #undef DOUT_COND
 #define DOUT_COND(cct, l) (l<=cct->_conf->debug_mds || l <= cct->_conf->debug_mds_log \
 			      || l <= cct->_conf->debug_mds_log_expire)
@@ -416,6 +416,7 @@ void EMetaBlob::fullbit::update_inode(MDS *mds, CInode *in)
   } else if (in->inode.is_symlink()) {
     in->symlink = symlink;
   }
+  in->old_inodes = old_inodes;
 }
 
 void EMetaBlob::replay(MDS *mds, LogSegment *logseg)

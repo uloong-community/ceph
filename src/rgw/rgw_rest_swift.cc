@@ -2,16 +2,23 @@
 #include "common/Formatter.h"
 #include "rgw_swift.h"
 #include "rgw_rest_swift.h"
+#include "rgw_acl_swift.h"
+
+#ifdef FASTCGI_INCLUDE_DIR
+# include "fastcgi/fcgiapp.h"
+#else
+# include "fcgiapp.h"
+#endif
 
 #include <sstream>
 
-#define DOUT_SUBSYS rgw
+#define dout_subsys ceph_subsys_rgw
 
 int RGWListBuckets_REST_SWIFT::get_params()
 {
-  url_decode(s->args.get("marker"), marker);
+  marker = s->args.get("marker");
   string limit_str;
-  url_decode(s->args.get("limit"), limit_str);
+  limit_str = s->args.get("limit");
   limit = strtol(limit_str.c_str(), NULL, 10);
   if (limit > limit_max || limit < 0)
     return -ERR_PRECONDITION_FAILED;
@@ -65,9 +72,9 @@ done:
 
 int RGWListBucket_REST_SWIFT::get_params()
 {
-  url_decode(s->args.get("prefix"), prefix);
-  url_decode(s->args.get("marker"), marker);
-  url_decode(s->args.get("limit"), max_keys);
+  prefix = s->args.get("prefix");
+  marker = s->args.get("marker");
+  max_keys = s->args.get("limit");
   ret = parse_max_keys();
   if (ret < 0) {
     return ret;
@@ -75,11 +82,11 @@ int RGWListBucket_REST_SWIFT::get_params()
   if (max > default_max)
     return -ERR_PRECONDITION_FAILED;
 
-  url_decode(s->args.get("delimiter"), delimiter);
+  delimiter = s->args.get("delimiter");
 
   string path_args;
   if (s->args.exists("path")) { // should handle empty path
-    url_decode(s->args.get("path"), path_args);
+    path_args = s->args.get("path");
     if (!delimiter.empty() || !prefix.empty()) {
       return -EINVAL;
     }
@@ -191,6 +198,18 @@ static void dump_container_metadata(struct req_state *s, RGWBucketEnt& bucket)
   CGI_PRINTF(s,"X-Container-Bytes-Used: %s\n", buf);
   snprintf(buf, sizeof(buf), "%lld", (long long)bucket.size_rounded);
   CGI_PRINTF(s,"X-Container-Bytes-Used-Actual: %s\n", buf);
+
+  if (!s->object) {
+    RGWAccessControlPolicy_SWIFT *swift_policy = static_cast<RGWAccessControlPolicy_SWIFT *>(s->bucket_acl);
+    string read_acl, write_acl;
+    swift_policy->to_str(read_acl, write_acl);
+    if (read_acl.size()) {
+      CGI_PRINTF(s, "X-Container-Read: %s\r\n", read_acl.c_str());
+    }
+    if (write_acl.size()) {
+      CGI_PRINTF(s, "X-Container-Write: %s\r\n", write_acl.c_str());
+    }
+  }
 }
 
 static void dump_account_metadata(struct req_state *s, uint32_t buckets_count,
@@ -233,6 +252,13 @@ void RGWStatBucket_REST_SWIFT::send_response()
 
   end_header(s);
   dump_start(s);
+}
+
+int RGWCreateBucket_REST_SWIFT::get_params()
+{
+  policy.create_default(s->user.user_id, s->user.display_name);
+
+  return 0;
 }
 
 void RGWCreateBucket_REST_SWIFT::send_response()
@@ -285,6 +311,9 @@ int RGWPutObj_REST_SWIFT::get_params()
       }
     }
   }
+
+  policy.create_default(s->user.user_id, s->user.display_name);
+
   return RGWPutObj_REST::get_params();
 }
 
@@ -299,14 +328,38 @@ void RGWPutObj_REST_SWIFT::send_response()
   flush_formatter_to_req_state(s, s->formatter);
 }
 
-int RGWPutObjMetadata_REST_SWIFT::get_params()
+int RGWPutMetadata_REST_SWIFT::get_params()
 {
   if (s->has_bad_meta)
     return -EINVAL;
+
+  if (!s->object) {
+    string read_list, write_list;
+
+    const char *read_attr = s->env->get("HTTP_X_CONTAINER_READ");
+    if (read_attr) {
+      read_list = read_attr;
+    }
+    const char *write_attr = s->env->get("HTTP_X_CONTAINER_WRITE");
+    if (write_attr) {
+      write_list = write_attr;
+    }
+
+    if (read_attr || write_attr) {
+      RGWAccessControlPolicy_SWIFT swift_policy(s->cct);
+      int r = swift_policy.create(s->user.user_id, s->user.display_name, read_list, write_list);
+      if (r < 0)
+        return r;
+
+      policy = swift_policy;
+      has_policy = true;
+    }
+  }
+
   return 0;
 }
 
-void RGWPutObjMetadata_REST_SWIFT::send_response()
+void RGWPutMetadata_REST_SWIFT::send_response()
 {
   if (!ret)
     ret = STATUS_ACCEPTED;
@@ -326,6 +379,13 @@ void RGWDeleteObj_REST_SWIFT::send_response()
   dump_errno(s);
   end_header(s);
   flush_formatter_to_req_state(s, s->formatter);
+}
+
+int RGWCopyObj_REST_SWIFT::init_dest_policy()
+{
+  dest_policy.create_default(s->user.user_id, s->user.display_name);
+
+  return 0;
 }
 
 int RGWCopyObj_REST_SWIFT::get_params()
@@ -370,7 +430,7 @@ void RGWCopyObj_REST_SWIFT::send_response()
   end_header(s);
 }
 
-int RGWGetObj_REST_SWIFT::send_response(void *handle)
+int RGWGetObj_REST_SWIFT::send_response(bufferlist& bl)
 {
   const char *content_type = NULL;
   int orig_ret = ret;
@@ -398,7 +458,7 @@ int RGWGetObj_REST_SWIFT::send_response(void *handle)
        const char *name = iter->first.c_str();
        if (strncmp(name, RGW_ATTR_META_PREFIX, sizeof(RGW_ATTR_META_PREFIX)-1) == 0) {
          name += sizeof(RGW_ATTR_META_PREFIX) - 1;
-         CGI_PRINTF(s,"X-Object-Meta-%s: %s\r\n", name, iter->second.c_str());
+         CGI_PRINTF(s, "X-%s-Meta-%s: %s\r\n", (s->object ? "Object" : "Container"), name, iter->second.c_str());
        } else if (!content_type && strcmp(name, RGW_ATTR_CONTENT_TYPE) == 0) {
          content_type = iter->second.c_str();
        }
@@ -419,7 +479,7 @@ int RGWGetObj_REST_SWIFT::send_response(void *handle)
 
 send_data:
   if (get_data && !orig_ret) {
-    CGI_PutStr(s, data, len);
+    CGI_PutStr(s, bl.c_str(), len);
   }
   flush_formatter_to_req_state(s, s->formatter);
 
@@ -489,10 +549,7 @@ RGWOp *RGWHandler_REST_SWIFT::get_delete_op()
 
 RGWOp *RGWHandler_REST_SWIFT::get_post_op()
 {
-  if (s->object)
-    return new RGWPutObjMetadata_REST_SWIFT;
-
-  return NULL;
+  return new RGWPutMetadata_REST_SWIFT;
 }
 
 RGWOp *RGWHandler_REST_SWIFT::get_copy_op()

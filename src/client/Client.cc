@@ -58,8 +58,7 @@ using namespace std;
 #include "mon/MonMap.h"
 
 #include "osdc/Filer.h"
-#include "osdc/Objecter.h"
-#include "osdc/ObjectCacher.h"
+#include "osdc/WritebackHandler.h"
 
 #include "common/Cond.h"
 #include "common/Mutex.h"
@@ -67,7 +66,7 @@ using namespace std;
 
 #include "common/config.h"
 
-#define DOUT_SUBSYS client
+#define dout_subsys ceph_subsys_client
 
 #include "include/lru.h"
 
@@ -81,6 +80,7 @@ using namespace std;
 #include "Fh.h"
 #include "MetaSession.h"
 #include "MetaRequest.h"
+#include "ObjecterWriteback.h"
 
 #undef dout_prefix
 #define dout_prefix *_dout << "client." << whoami << " "
@@ -112,34 +112,23 @@ dir_result_t::dir_result_t(Inode *in)
 Client::Client(Messenger *m, MonClient *mc)
   : Dispatcher(m->cct), cct(m->cct), logger(NULL), timer(m->cct, client_lock), 
     ino_invalidate_cb(NULL),
+    tick_event(NULL),
+    monclient(mc), messenger(m), whoami(m->get_myname().num()),
+    initialized(false), mounted(false), unmounting(false),
+    local_osd(-1), local_osd_epoch(0),
+    unsafe_sync_write(0),
+    file_stripe_unit(0),
+    file_stripe_count(0),
+    object_size(0),
+    file_replication(0),
     client_lock("Client::client_lock")
 {
-  // which client am i?
-  whoami = m->get_myname().num();
-
-  monclient = mc;
   monclient->set_messenger(m);
-  
-  tick_event = 0;
-
-  mounted = false;
-  unmounting = false;
 
   last_tid = 0;
   last_flush_seq = 0;
 
-  local_osd = -1;
-  local_osd_epoch = 0;
-
-  unsafe_sync_write = 0;
-
   cwd = NULL;
-
-  file_stripe_unit = 0;
-  file_stripe_count = 0;
-  object_size = 0;
-  file_replication = 0;
-  preferred_pg = -1;
 
   // 
   root = 0;
@@ -157,12 +146,17 @@ Client::Client(Messenger *m, MonClient *mc)
 
   // osd interfaces
   osdmap = new OSDMap;     // initially blank.. see mount()
-  mdsmap = new MDSMap(m->cct);
+  mdsmap = new MDSMap;
   objecter = new Objecter(cct, messenger, monclient, osdmap, client_lock, timer);
   objecter->set_client_incarnation(0);  // client always 0, for now.
-  objectcacher = new ObjectCacher(cct, objecter, client_lock, 
+  writeback_handler = new ObjecterWriteback(objecter);
+  objectcacher = new ObjectCacher(cct, "libcephfs", *writeback_handler, client_lock,
 				  client_flush_set_callback,    // all commit callback
-				  (void*)this);
+				  (void*)this,
+				  cct->_conf->client_oc_size,
+				  cct->_conf->client_oc_max_dirty,
+				  cct->_conf->client_oc_target_dirty,
+				  cct->_conf->client_oc_max_dirty_age);
   filer = new Filer(objecter);
 }
 
@@ -176,6 +170,11 @@ Client::~Client()
   if (objectcacher) { 
     delete objectcacher; 
     objectcacher = 0; 
+  }
+
+  if (writeback_handler) {
+    delete writeback_handler;
+    writeback_handler = NULL;
   }
 
   if (filer) { delete filer; filer = 0; }
@@ -272,6 +271,8 @@ void Client::dump_cache()
 int Client::init() 
 {
   Mutex::Locker lock(client_lock);
+  assert(!initialized);
+
   timer.init();
 
   objectcacher->start();
@@ -282,6 +283,8 @@ int Client::init()
   int r = monclient->init();
   if (r < 0)
     return r;
+
+  objecter->init();
 
   monclient->set_want_keys(CEPH_ENTITY_TYPE_MDS | CEPH_ENTITY_TYPE_OSD);
   monclient->sub_want("mdsmap", 0, 0);
@@ -297,6 +300,7 @@ int Client::init()
   logger = plb.create_perf_counters();
   cct->get_perfcounters_collection()->add(logger);
 
+  initialized = true;
   return r;
 }
 
@@ -307,6 +311,8 @@ void Client::shutdown()
   objectcacher->stop();  // outside of client_lock! this does a join.
 
   client_lock.Lock();
+  assert(initialized);
+  initialized = false;
   timer.shutdown();
   objecter->shutdown();
   client_lock.Unlock();
@@ -1463,6 +1469,11 @@ void Client::handle_client_reply(MClientReply *reply)
 bool Client::ms_dispatch(Message *m)
 {
   client_lock.Lock();
+  if (!initialized) {
+    ldout(cct, 10) << "inactive, discarding " << *m << dendl;
+    m->put();
+    return true;
+  }
 
   switch (m->get_type()) {
     // osd
@@ -1540,7 +1551,7 @@ void Client::handle_mds_map(MMDSMap* m)
   ldout(cct, 1) << "handle_mds_map epoch " << m->get_epoch() << dendl;
 
   MDSMap *oldmap = mdsmap;
-  mdsmap = new MDSMap(cct);
+  mdsmap = new MDSMap;
   mdsmap->decode(m->get_encoded());
 
   // reset session
@@ -2310,8 +2321,8 @@ void Client::_invalidate_inode_cache(Inode *in, int64_t off, int64_t len)
 
   if (cct->_conf->client_oc) {
     vector<ObjectExtent> ls;
-    filer->file_to_extents(in->ino, &in->layout, off, len, ls);
-    objectcacher->truncate_set(&in->oset, ls);
+    Filer::file_to_extents(cct, in->ino, &in->layout, off, len, ls);
+    objectcacher->discard_set(&in->oset, ls);
   }
   
   if (ino_invalidate_cb)
@@ -3168,7 +3179,7 @@ void Client::handle_cap_grant(Inode *in, int mds, Cap *cap, MClientCaps *m)
     ldout(cct, 10) << "  revocation of " << ccap_string(~new_caps & old_caps) << dendl;
     cap->issued = new_caps;
 
-    if ((cap->issued & ~old_caps) & CEPH_CAP_FILE_CACHE)
+    if ((~cap->issued & old_caps) & CEPH_CAP_FILE_CACHE)
       _release(in, false);
     
     if (((used & ~new_caps) & CEPH_CAP_FILE_BUFFER) &&
@@ -3215,8 +3226,6 @@ int Client::mount(const std::string &mount_root)
   
   whoami = monclient->get_global_id();
   messenger->set_myname(entity_name_t::CLIENT(whoami.v));
-
-  objecter->init();
 
   mounted = true;
 
@@ -3375,8 +3384,6 @@ void Client::unmount()
   mounted = false;
 
   ldout(cct, 2) << "unmounted." << dendl;
-
-  objecter->shutdown();
 }
 
 
@@ -3396,7 +3403,7 @@ void Client::flush_cap_releases()
   for (map<int,MetaSession*>::iterator p = mds_sessions.begin();
        p != mds_sessions.end();
        p++) {
-    if (p->second->release) {
+    if (p->second->release && mdsmap->is_up(p->first)) {
       messenger->send_message(p->second->release, mdsmap->get_inst(p->first));
       p->second->release = 0;
     }
@@ -5262,6 +5269,10 @@ int Client::_write(Fh *f, int64_t offset, uint64_t size, const char *buf)
 
   assert(in->snapid == CEPH_NOSNAP);
 
+  // was Fh opened as writeable?
+  if ((f->mode & CEPH_FILE_MODE_WR) == 0)
+    return -EINVAL;
+
   // use/adjust fd pos?
   if (offset < 0) {
     lock_fh_pos(f);
@@ -5304,20 +5315,13 @@ int Client::_write(Fh *f, int64_t offset, uint64_t size, const char *buf)
 
     get_cap_ref(in, CEPH_CAP_FILE_BUFFER);
 
-    // wait? (this may block!)
-    objectcacher->wait_for_write(size, client_lock);
-    
     // async, caching, non-blocking.
     objectcacher->file_write(&in->oset, &in->layout, in->snaprealm->get_snap_context(),
-			     offset, size, bl, ceph_clock_now(cct), 0);
+			     offset, size, bl, ceph_clock_now(cct), 0,
+			     client_lock);
 
     put_cap_ref(in, CEPH_CAP_FILE_BUFFER);
   } else {
-    /*
-      // atomic, synchronous, blocking.
-      objectcacher->file_atomic_sync_write(in->ino, &in->layout, in->snaprealm->get_snap_context(),
-					   offset, size, bl, ceph_clock_now(cct), 0, client_lock);
-    */
     // simple, non-atomic sync write
     Mutex flock("Client::_write flock");
     Cond cond;
@@ -6193,7 +6197,6 @@ int Client::_create(Inode *dir, const char *name, int flags, mode_t mode, Inode 
   req->head.args.open.stripe_count = file_stripe_count;
   req->head.args.open.object_size = object_size;
   req->head.args.open.file_replication = file_replication;
-  req->head.args.open.preferred = preferred_pg;
   req->dentry_drop = CEPH_CAP_FILE_SHARED;
   req->dentry_unless = CEPH_CAP_FILE_EXCL;
 
@@ -6218,7 +6221,6 @@ int Client::_create(Inode *dir, const char *name, int flags, mode_t mode, Inode 
 	  << ' ' << file_stripe_count
 	  << ' ' << object_size
 	  << ' ' << file_replication
-	  << ' ' << preferred_pg
 	  <<") = " << res << dendl;
   return res;
 
@@ -6773,14 +6775,6 @@ void Client::set_default_file_replication(int replication)
     file_replication = replication;
 }
 
-void Client::set_default_preferred_pg(int pg)
-{
-  if (pg >= -1)
-    preferred_pg = pg;
-  else
-    ldout(cct, 5) << "Attempt to set preferred_pg " << pg << " < -1!" << dendl;
-}
-
 
 // expose file layouts
 
@@ -6819,7 +6813,7 @@ int Client::get_file_stripe_address(int fd, loff_t offset, vector<entity_addr_t>
 
   // which object?
   vector<ObjectExtent> extents;
-  filer->file_to_extents(in->ino, &in->layout, offset, 1, extents);
+  Filer::file_to_extents(cct, in->ino, &in->layout, offset, 1, extents);
   assert(extents.size() == 1);
 
   // now we have the object and its 'layout'
@@ -6847,7 +6841,7 @@ int Client::enumerate_layout(int fd, vector<ObjectExtent>& result,
   Inode *in = f->inode;
 
   // map to a list of extents
-  filer->file_to_extents(in->ino, &in->layout, offset, length, result);
+  Filer::file_to_extents(cct, in->ino, &in->layout, offset, length, result);
 
   ldout(cct, 3) << "enumerate_layout(" << fd << ", " << length << ", " << offset << ") = 0" << dendl;
   return 0;
@@ -6908,7 +6902,8 @@ bool Client::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool 
 void Client::set_filer_flags(int flags)
 {
   Mutex::Locker l(client_lock);
-  assert(flags == CEPH_OSD_FLAG_LOCALIZE_READS);
+  assert(flags == 0 ||
+	 flags == CEPH_OSD_FLAG_LOCALIZE_READS);
   objecter->add_global_op_flags(flags);
 }
 
