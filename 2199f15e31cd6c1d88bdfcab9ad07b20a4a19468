@@ -1,0 +1,4 @@
+  * New upstream stable point release (LP: #1671117):
+    - d/p/osd-limit-omap-data-in-push-op.patch,rgw_rados-creation_time.patch:
+      Dropped, included upstream.
+    - d/p/*: Refresh.
