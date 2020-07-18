@@ -19,7 +19,7 @@
 #include <vector>
 #include <map>
 #include <boost/intrusive_ptr.hpp>
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "common/code_environment.h"
 #include "common/common_init.h"
 

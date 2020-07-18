@@ -162,7 +162,7 @@ enum {
 
 // i am one state machine.
 /**
- * This library is based on the Paxos algorithm, but varies in a few key ways:
+ * This libary is based on the Paxos algorithm, but varies in a few key ways:
  *  1- Only a single new value is generated at a time, simplifying the recovery logic.
  *  2- Nodes track "committed" values, and share them generously (and trustingly)
  *  3- A 'leasing' mechanism is built-in, allowing nodes to determine when it is 
@@ -1149,7 +1149,7 @@ public:
   static void decode_append_transaction(MonitorDBStore::TransactionRef t,
 					bufferlist& bl) {
     auto vt(std::make_shared<MonitorDBStore::Transaction>());
-    auto it = bl.cbegin();
+    bufferlist::iterator it = bl.begin();
     vt->decode(it);
     t->append(vt);
   }
@@ -1194,7 +1194,7 @@ public:
    */
   bool should_trim() {
     int available_versions = get_version() - get_first_committed();
-    int maximum_versions = g_conf()->paxos_min + g_conf()->paxos_trim_min;
+    int maximum_versions = g_conf->paxos_min + g_conf->paxos_trim_min;
 
     if (trimming || (available_versions <= maximum_versions))
       return false;
@@ -1206,11 +1206,11 @@ public:
     return plugged;
   }
   void plug() {
-    ceph_assert(plugged == false);
+    assert(plugged == false);
     plugged = true;
   }
   void unplug() {
-    ceph_assert(plugged == true);
+    assert(plugged == true);
     plugged = false;
   }
 
@@ -1266,7 +1266,7 @@ public:
    * @param onreadable A callback
    */
   void wait_for_readable(MonOpRequestRef op, Context *onreadable) {
-    ceph_assert(!is_readable());
+    assert(!is_readable());
     if (op)
       op->mark_event("paxos:wait_for_readable");
     waiting_for_readable.push_back(onreadable);
@@ -1308,7 +1308,7 @@ public:
    * @param c A callback
    */
   void wait_for_writeable(MonOpRequestRef op, Context *c) {
-    ceph_assert(!is_writeable());
+    assert(!is_writeable());
     if (op)
       op->mark_event("paxos:wait_for_writeable");
     waiting_for_writeable.push_back(c);
@@ -1360,7 +1360,7 @@ inline ostream& operator<<(ostream& out, Paxos::C_Proposal& p)
       << " queued " << (ceph_clock_now() - p.proposal_time)
       << " tx dump:\n";
   auto t(std::make_shared<MonitorDBStore::Transaction>());
-  auto p_it = p.bl.cbegin();
+  bufferlist::iterator p_it = p.bl.begin();
   t->decode(p_it);
   JSONFormatter f(true);
   t->dump(&f);

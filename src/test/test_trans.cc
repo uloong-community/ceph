@@ -17,7 +17,7 @@
 #include "common/debug.h"
 #include "os/filestore/FileStore.h"
 #include "global/global_init.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_filestore

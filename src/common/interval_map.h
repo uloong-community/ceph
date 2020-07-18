@@ -77,7 +77,7 @@ class interval_map {
 	  std::make_pair(
 	    off,
 	    std::make_pair(len, std::move(n))));
-	ceph_assert(p.second);
+	assert(p.second);
 	niter = p.first;
       }
     }
@@ -97,7 +97,7 @@ class interval_map {
 	std::make_pair(
 	  off,
 	  std::make_pair(len, std::move(n))));
-      ceph_assert(p.second);
+      assert(p.second);
     }
   }
 public:
@@ -158,11 +158,11 @@ public:
     m.insert(to_insert.begin(), to_insert.end());
   }
   void insert(K off, K len, V &&v) {
-    ceph_assert(len > 0);
-    ceph_assert(len == s.length(v));
+    assert(len > 0);
+    assert(len == s.length(v));
     erase(off, len);
     auto p = m.insert(make_pair(off, std::make_pair(len, std::forward<V>(v))));
-    ceph_assert(p.second);
+    assert(p.second);
     try_merge(p.first);
   }
   void insert(interval_map &&other) {
@@ -173,11 +173,11 @@ public:
     }
   }
   void insert(K off, K len, const V &v) {
-    ceph_assert(len > 0);
-    ceph_assert(len == s.length(v));
+    assert(len > 0);
+    assert(len == s.length(v));
     erase(off, len);
     auto p = m.insert(make_pair(off, std::make_pair(len, v)));
-    ceph_assert(p.second);
+    assert(p.second);
     try_merge(p.first);
   }
   void insert(const interval_map &other) {

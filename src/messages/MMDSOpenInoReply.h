@@ -17,25 +17,19 @@
 
 #include "msg/Message.h"
 
-class MMDSOpenInoReply : public MessageInstance<MMDSOpenInoReply> {
-public:
-  friend factory;
-
+struct MMDSOpenInoReply : public Message {
   inodeno_t ino;
   vector<inode_backpointer_t> ancestors;
   mds_rank_t hint;
   int32_t error;
 
-protected:
-  MMDSOpenInoReply() : MessageInstance(MSG_MDS_OPENINOREPLY), error(0) {}
+  MMDSOpenInoReply() : Message(MSG_MDS_OPENINOREPLY), error(0) {}
   MMDSOpenInoReply(ceph_tid_t t, inodeno_t i, mds_rank_t h=MDS_RANK_NONE, int e=0) :
-    MessageInstance(MSG_MDS_OPENINOREPLY), ino(i), hint(h), error(e) {
+    Message(MSG_MDS_OPENINOREPLY), ino(i), hint(h), error(e) {
     header.tid = t;
   }
 
-
-public:
-  std::string_view get_type_name() const override { return "openinoreply"; }
+  const char *get_type_name() const override { return "openinoreply"; }
   void print(ostream &out) const override {
     out << "openinoreply(" << header.tid << " "
 	<< ino << " " << hint << " " << ancestors << ")";
@@ -49,7 +43,7 @@ public:
     encode(error, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(ino, p);
     decode(ancestors, p);
     decode(hint, p);

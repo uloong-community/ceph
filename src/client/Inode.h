@@ -6,7 +6,7 @@
 
 #include <numeric>
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "include/types.h"
 #include "include/xlist.h"
 
@@ -32,11 +32,10 @@ class Fh;
 class Cap {
 public:
   Cap() = delete;
-  Cap(Inode &i, MetaSession *s) : inode(i),
-                                  session(s),
-                                  gen(s->cap_gen),
-                                  cap_item(this)
-  {
+  Cap(Inode *i, MetaSession *s) :
+      session(s), inode(i), cap_id(0), issued(0),
+      implemented(0), wanted(0), seq(0), issue_seq(0), mseq(0), gen(s->cap_gen),
+      latest_perms(), cap_item(this) {
     s->caps.push_back(&cap_item);
   }
   ~Cap() {
@@ -50,15 +49,14 @@ public:
 
   void dump(Formatter *f) const;
 
-  Inode &inode;
   MetaSession *session;
-  uint64_t cap_id = 0;
-  unsigned issued = 0;
-  unsigned implemented = 0;
-  unsigned wanted = 0;   // as known to mds.
-  uint64_t seq = 0;
-  uint64_t issue_seq = 0;
-  __u32 mseq = 0;  // migration seq
+  Inode *inode;
+  uint64_t cap_id;
+  unsigned issued;
+  unsigned implemented;
+  unsigned wanted;   // as known to mds.
+  uint64_t seq, issue_seq;
+  __u32 mseq;  // migration seq
   __u32 gen;
   UserPerm latest_perms;
 
@@ -174,7 +172,7 @@ struct Inode {
     int which = dir_layout.dl_dir_hash;
     if (!which)
       which = CEPH_STR_HASH_LINUX;
-    ceph_assert(ceph_str_hash_valid(which));
+    assert(ceph_str_hash_valid(which));
     return ceph_str_hash(which, dn.data(), dn.length());
   }
 
@@ -231,7 +229,7 @@ struct Inode {
   list<Cond*>	    waitfor_deleg;
 
   Dentry *get_first_parent() {
-    ceph_assert(!dentries.empty());
+    assert(!dentries.empty());
     return *dentries.begin();
   }
 
@@ -249,7 +247,7 @@ struct Inode {
     ll_ref++;
   }
   void ll_put(int n=1) {
-    ceph_assert(ll_ref >= n);
+    assert(ll_ref >= n);
     ll_ref -= n;
   }
 
@@ -262,8 +260,6 @@ struct Inode {
   xlist<MetaRequest*> unsafe_ops;
 
   std::set<Fh*> fhs;
-
-  mds_rank_t dir_pin;
 
   Inode(Client *c, vinodeno_t vino, file_layout_t *newlayout)
     : client(c), ino(vino.ino), snapid(vino.snapid), faked_ino(0),
@@ -280,7 +276,7 @@ struct Inode {
       snaprealm(0), snaprealm_item(this),
       oset((void *)this, newlayout->pool_id, this->ino),
       reported_size(0), wanted_max_size(0), requested_max_size(0),
-      _ref(0), ll_ref(0), dir_pin(MDS_RANK_NONE)
+      _ref(0), ll_ref(0)
   {
     memset(&dir_layout, 0, sizeof(dir_layout));
   }

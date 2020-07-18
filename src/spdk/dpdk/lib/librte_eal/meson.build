@@ -18,13 +18,12 @@ elif host_machine.system() == 'freebsd'
 	subdir('bsdapp/eal')
 
 else
-	error('unsupported system type "@0@"'.format(host_machine.system()))
+	error('unsupported system type @0@'.format(hostmachine.system()))
 endif
 
-version = 8  # the version of the EAL API
+version = 7  # the version of the EAL API
 allow_experimental_apis = true
 deps += 'compat'
-deps += 'kvargs'
 cflags += '-D_GNU_SOURCE'
 sources = common_sources + env_sources
 objs = common_objs + env_objs

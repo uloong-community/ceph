@@ -20,19 +20,17 @@
 #include "include/types.h"
 
 
-class MMDSResolveAck : public MessageInstance<MMDSResolveAck> {
-public:
-  friend factory;
-
+class MMDSResolveAck : public Message {
+ public:
   map<metareqid_t, bufferlist> commit;
   vector<metareqid_t> abort;
 
-protected:
-  MMDSResolveAck() : MessageInstance(MSG_MDS_RESOLVEACK) {}
+  MMDSResolveAck() : Message(MSG_MDS_RESOLVEACK) {}
+private:
   ~MMDSResolveAck() override {}
 
 public:
-  std::string_view get_type_name() const override { return "resolve_ack"; }
+  const char *get_type_name() const override { return "resolve_ack"; }
   /*void print(ostream& out) const {
     out << "resolve_ack.size()
 	<< "+" << ambiguous_imap.size()
@@ -54,7 +52,7 @@ public:
   }
   void decode_payload() override {
     using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(commit, p);
     decode(abort, p);
   }

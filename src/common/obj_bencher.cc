@@ -22,8 +22,6 @@
 
 const std::string BENCH_LASTRUN_METADATA = "benchmark_last_metadata";
 const std::string BENCH_PREFIX = "benchmark_data";
-const std::string BENCH_OBJ_NAME = BENCH_PREFIX + "_%s_%d_object%d";
-
 static char cached_hostname[30] = {0};
 int cached_pid = 0;
 
@@ -49,23 +47,11 @@ static std::string generate_object_prefix(int pid = 0) {
   return oss.str();
 }
 
-// this is 8x faster than previous impl based on chained, deduped functions call
-static std::string generate_object_name_fast(int objnum, int pid = 0)
+static std::string generate_object_name(int objnum, int pid = 0)
 {
-  if (cached_hostname[0] == 0) {
-	gethostname(cached_hostname, sizeof(cached_hostname)-1);
-	cached_hostname[sizeof(cached_hostname)-1] = 0;
-  }
-
-  if (pid)
-	cached_pid = pid;
-  else if (!cached_pid)
-	cached_pid = getpid();
-
-  char name[512];
-  int n = snprintf(&name[0], sizeof(name),  BENCH_OBJ_NAME.c_str(), cached_hostname, cached_pid, objnum);
-  ceph_assert(n > 0 && n < (int)sizeof(name));
-  return std::string(&name[0], (size_t)n);
+  std::ostringstream oss;
+  oss << generate_object_prefix(pid) << "_object" << objnum;
+  return oss.str();
 }
 
 static void sanitize_object_contents (bench_data *data, size_t length) {
@@ -98,7 +84,7 @@ void *ObjBencher::status_printer(void *_bencher) {
   double bandwidth;
   int iops = 0;
   mono_clock::duration ONE_SECOND = std::chrono::seconds(1);
-  bencher->lock.lock();
+  bencher->lock.Lock();
   if (formatter)
     formatter->open_array_section("datas");
   while(!data.done) {
@@ -136,10 +122,7 @@ void *ObjBencher::status_printer(void *_bencher) {
       if (bandwidth < data.idata.min_bandwidth)
         data.idata.min_bandwidth = bandwidth;
 
-      ++data.idata.bandwidth_cycles;
-      double delta = bandwidth - data.idata.avg_bandwidth;
-      data.idata.avg_bandwidth += delta / data.idata.bandwidth_cycles;
-      data.idata.bandwidth_diff_sum += delta * (bandwidth - data.idata.avg_bandwidth);
+      data.history.bandwidth.push_back(bandwidth);
     }
 
     if (cycleSinceChange)
@@ -154,10 +137,7 @@ void *ObjBencher::status_printer(void *_bencher) {
       if (iops < data.idata.min_iops)
         data.idata.min_iops = iops;
 
-      ++data.idata.iops_cycles;
-      double delta = iops - data.idata.avg_iops;
-      data.idata.avg_iops += delta / data.idata.iops_cycles;
-      data.idata.iops_diff_sum += delta * (iops - data.idata.avg_iops);
+      data.history.iops.push_back(iops);
     }
     
     if (formatter)
@@ -229,7 +209,7 @@ void *ObjBencher::status_printer(void *_bencher) {
     std::chrono::duration<double> runtime = mono_clock::now() - data.start_time;
     data.idata.min_iops = data.idata.max_iops = data.finished / runtime.count();
   }
-  bencher->lock.unlock();
+  bencher->lock.Unlock();
   return NULL;
 }
 
@@ -239,31 +219,27 @@ int ObjBencher::aio_bench(
   uint64_t op_size, uint64_t object_size,
   unsigned max_objects,
   bool cleanup, bool hints,
-  const std::string& run_name, bool reuse_bench, bool no_verify) {
+  const std::string& run_name, bool no_verify) {
 
   if (concurrentios <= 0)
     return -EINVAL;
 
   int num_objects = 0;
   int r = 0;
-  int prev_pid = 0;
+  int prevPid = 0;
   std::chrono::duration<double> timePassed;
 
   // default metadata object is used if user does not specify one
   const std::string run_name_meta = (run_name.empty() ? BENCH_LASTRUN_METADATA : run_name);
 
   //get data from previous write run, if available
-  if (operation != OP_WRITE || reuse_bench) {
+  if (operation != OP_WRITE) {
     uint64_t prev_op_size, prev_object_size;
     r = fetch_bench_metadata(run_name_meta, &prev_op_size, &prev_object_size,
-			     &num_objects, &prev_pid);
+			     &num_objects, &prevPid);
     if (r < 0) {
-      if (r == -ENOENT) {
-        if (reuse_bench)
-          cerr << "Must write data before using reuse_bench for a write benchmark!" << std::endl;
-        else
-          cerr << "Must write data before running a read benchmark!" << std::endl;
-      }
+      if (r == -ENOENT)
+        cerr << "Must write data before running a read benchmark!" << std::endl;
       return r;
     }
     object_size = prev_object_size;   
@@ -271,7 +247,7 @@ int ObjBencher::aio_bench(
   }
 
   char* contentsChars = new char[op_size];
-  lock.lock();
+  lock.Lock();
   data.done = false;
   data.hints = hints;
   data.object_size = object_size;
@@ -282,9 +258,8 @@ int ObjBencher::aio_bench(
   data.min_latency = 9999.0; // this better be higher than initial latency!
   data.max_latency = 0;
   data.avg_latency = 0;
-  data.latency_diff_sum = 0;
   data.object_contents = contentsChars;
-  lock.unlock();
+  lock.Unlock();
 
   //fill in contentsChars deterministically so we can check returns
   sanitize_object_contents(&data, data.op_size);
@@ -293,21 +268,21 @@ int ObjBencher::aio_bench(
     formatter->open_object_section("bench");
 
   if (OP_WRITE == operation) {
-    r = write_bench(secondsToRun, concurrentios, run_name_meta, max_objects, prev_pid);
+    r = write_bench(secondsToRun, concurrentios, run_name_meta, max_objects);
     if (r != 0) goto out;
   }
   else if (OP_SEQ_READ == operation) {
-    r = seq_read_bench(secondsToRun, num_objects, concurrentios, prev_pid, no_verify);
+    r = seq_read_bench(secondsToRun, num_objects, concurrentios, prevPid, no_verify);
     if (r != 0) goto out;
   }
   else if (OP_RAND_READ == operation) {
-    r = rand_read_bench(secondsToRun, num_objects, concurrentios, prev_pid, no_verify);
+    r = rand_read_bench(secondsToRun, num_objects, concurrentios, prevPid, no_verify);
     if (r != 0) goto out;
   }
 
   if (OP_WRITE == operation && cleanup) {
     r = fetch_bench_metadata(run_name_meta, &op_size, &object_size,
-                            &num_objects, &prev_pid);
+			     &num_objects, &prevPid);
     if (r < 0) {
       if (r == -ENOENT)
         cerr << "Should never happen: bench metadata missing for current run!" << std::endl;
@@ -317,7 +292,7 @@ int ObjBencher::aio_bench(
     data.start_time = mono_clock::now();
     out(cout) << "Cleaning up (deleting benchmark objects)" << std::endl;
 
-    r = clean_up(num_objects, prev_pid, concurrentios);
+    r = clean_up(num_objects, prevPid, concurrentios);
     if (r != 0) goto out;
 
     timePassed = mono_clock::now() - data.start_time;
@@ -346,9 +321,34 @@ struct lock_cond {
 
 void _aio_cb(void *cb, void *arg) {
   struct lock_cond *lc = (struct lock_cond *)arg;
-  lc->lock->lock();
+  lc->lock->Lock();
   lc->cond.Signal();
-  lc->lock->unlock();
+  lc->lock->Unlock();
+}
+
+template<class T>
+static T vec_stddev(vector<T>& v)
+{
+  T mean = 0;
+
+  if (v.size() < 2)
+    return 0;
+
+  typename vector<T>::iterator iter;
+  for (iter = v.begin(); iter != v.end(); ++iter) {
+    mean += *iter;
+  }
+
+  mean /= v.size();
+
+  T stddev = 0;
+  for (iter = v.begin(); iter != v.end(); ++iter) {
+    T dev = *iter - mean;
+    dev *= dev;
+    stddev += dev;
+  }
+  stddev /= (v.size() - 1);
+  return sqrt(stddev);
 }
 
 int ObjBencher::fetch_bench_metadata(const std::string& metadata_file,
@@ -366,7 +366,7 @@ int ObjBencher::fetch_bench_metadata(const std::string& metadata_file,
     }
     return r;
   }
-  auto p = object_data.cbegin();
+  bufferlist::iterator p = object_data.begin();
   decode(*object_size, p);
   decode(*num_objects, p);
   decode(*prevPid, p);
@@ -381,7 +381,7 @@ int ObjBencher::fetch_bench_metadata(const std::string& metadata_file,
 
 int ObjBencher::write_bench(int secondsToRun,
 			    int concurrentios, const string& run_name_meta,
-			    unsigned max_objects, int prev_pid) {
+			    unsigned max_objects) {
   if (concurrentios <= 0) 
     return -EINVAL;
   
@@ -401,7 +401,7 @@ int ObjBencher::write_bench(int secondsToRun,
   }
   bufferlist* newContents = 0;
 
-  std::string prefix = prev_pid ? generate_object_prefix(prev_pid) : generate_object_prefix();
+  std::string prefix = generate_object_prefix();
   if (!formatter)
     out(cout) << "Object prefix: " << prefix << std::endl;
   else
@@ -409,7 +409,7 @@ int ObjBencher::write_bench(int secondsToRun,
 
   std::vector<string> name(concurrentios);
   std::string newName;
-  unique_ptr<bufferlist> contents[concurrentios];
+  bufferlist* contents[concurrentios];
   int r = 0;
   bufferlist b_write;
   lock_cond lc(&lock);
@@ -426,8 +426,8 @@ int ObjBencher::write_bench(int secondsToRun,
 
   //set up writes so I can start them together
   for (int i = 0; i<concurrentios; ++i) {
-    name[i] = generate_object_name_fast(i / writes_per_object);
-    contents[i] = std::make_unique<bufferlist>();
+    name[i] = generate_object_name(i / writes_per_object);
+    contents[i] = new bufferlist();
     snprintf(data.object_contents, data.op_size, "I'm the %16dth op!", i);
     contents[i]->append(data.object_contents, data.op_size);
   }
@@ -436,10 +436,10 @@ int ObjBencher::write_bench(int secondsToRun,
 
   pthread_create(&print_thread, NULL, ObjBencher::status_printer, (void *)this);
   ceph_pthread_setname(print_thread, "write_stat");
-  lock.lock();
+  lock.Lock();
   data.finished = 0;
   data.start_time = mono_clock::now();
-  lock.unlock();
+  lock.Unlock();
   for (int i = 0; i<concurrentios; ++i) {
     start_times[i] = mono_clock::now();
     r = create_completion(i, _aio_cb, (void *)&lc);
@@ -447,13 +447,13 @@ int ObjBencher::write_bench(int secondsToRun,
       goto ERR;
     r = aio_write(name[i], i, *contents[i], data.op_size,
 		  data.op_size * (i % writes_per_object));
-    if (r < 0) {
+    if (r < 0) { //naughty, doesn't clean up heap
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
   }
 
   //keep on adding new writes as old ones complete until we've passed minimum time
@@ -464,7 +464,7 @@ int ObjBencher::write_bench(int secondsToRun,
 
   stopTime = data.start_time + std::chrono::seconds(secondsToRun);
   slot = 0;
-  lock.lock();
+  lock.Lock();
   while (secondsToRun && mono_clock::now() < stopTime) {
     bool found = false;
     while (1) {
@@ -483,33 +483,32 @@ int ObjBencher::write_bench(int secondsToRun,
         break;
       lc.cond.Wait(lock);
     }
-    lock.unlock();
+    lock.Unlock();
     //create new contents and name on the heap, and fill them
-    newName = generate_object_name_fast(data.started / writes_per_object);
-    newContents = contents[slot].get();
+    newName = generate_object_name(data.started / writes_per_object);
+    newContents = contents[slot];
     snprintf(newContents->c_str(), data.op_size, "I'm the %16dth op!", data.started);
     // we wrote to buffer, going around internal crc cache, so invalidate it now.
     newContents->invalidate_crc();
 
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r != 0) {
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     data.cur_latency = mono_clock::now() - start_times[slot];
+    data.history.latency.push_back(data.cur_latency.count());
     total_latency += data.cur_latency.count();
     if( data.cur_latency.count() > data.max_latency)
       data.max_latency = data.cur_latency.count();
     if (data.cur_latency.count() < data.min_latency)
       data.min_latency = data.cur_latency.count();
     ++data.finished;
-    double delta = data.cur_latency.count() - data.avg_latency;
     data.avg_latency = total_latency / data.finished;
-    data.latency_diff_sum += delta * (data.cur_latency.count() - data.avg_latency);
     --data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     release_completion(slot);
 
     //write new stuff to backend
@@ -519,11 +518,11 @@ int ObjBencher::write_bench(int secondsToRun,
       goto ERR;
     r = aio_write(newName, slot, *newContents, data.op_size,
 		  data.op_size * (data.started % writes_per_object));
-    if (r < 0) {
+    if (r < 0) {//naughty; doesn't clean up heap space.
       goto ERR;
     }
     name[slot] = newName;
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
     if (data.op_size) {
@@ -533,36 +532,37 @@ int ObjBencher::write_bench(int secondsToRun,
         break;
     }
   }
-  lock.unlock();
+  lock.Unlock();
 
   while (data.finished < data.started) {
     slot = data.finished % concurrentios;
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r != 0) {
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     data.cur_latency = mono_clock::now() - start_times[slot];
+    data.history.latency.push_back(data.cur_latency.count());
     total_latency += data.cur_latency.count();
     if (data.cur_latency.count() > data.max_latency)
       data.max_latency = data.cur_latency.count();
     if (data.cur_latency.count() < data.min_latency)
       data.min_latency = data.cur_latency.count();
     ++data.finished;
-    double delta = data.cur_latency.count() - data.avg_latency;
     data.avg_latency = total_latency / data.finished;
-    data.latency_diff_sum += delta * (data.cur_latency.count() - data.avg_latency);
     --data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     release_completion(slot);
+    delete contents[slot];
+    contents[slot] = 0;
   }
 
   timePassed = mono_clock::now() - data.start_time;
-  lock.lock();
+  lock.Lock();
   data.done = true;
-  lock.unlock();
+  lock.Unlock();
 
   pthread_join(print_thread, NULL);
 
@@ -571,40 +571,21 @@ int ObjBencher::write_bench(int secondsToRun,
        timePassed.count();
   bandwidth = bandwidth/(1024*1024); // we want it in MB/sec
 
-  double bandwidth_stddev;
-  double iops_stddev;
-  double latency_stddev;
-  if (data.idata.bandwidth_cycles > 1) {
-    bandwidth_stddev = std::sqrt(data.idata.bandwidth_diff_sum / (data.idata.bandwidth_cycles - 1));
-  } else {
-    bandwidth_stddev = 0;
-  }
-  if (data.idata.iops_cycles > 1) {
-    iops_stddev = std::sqrt(data.idata.iops_diff_sum / (data.idata.iops_cycles - 1));
-  } else {
-    iops_stddev = 0;
-  }
-  if (data.finished > 1) {
-    latency_stddev = std::sqrt(data.latency_diff_sum / (data.finished - 1));
-  } else {
-    latency_stddev = 0;
-  }
-
   if (!formatter) {
     out(cout) << "Total time run:         " << timePassed.count() << std::endl
        << "Total writes made:      " << data.finished << std::endl
        << "Write size:             " << data.op_size << std::endl
        << "Object size:            " << data.object_size << std::endl      
        << "Bandwidth (MB/sec):     " << setprecision(6) << bandwidth << std::endl
-       << "Stddev Bandwidth:       " << bandwidth_stddev << std::endl
+       << "Stddev Bandwidth:       " << vec_stddev(data.history.bandwidth) << std::endl
        << "Max bandwidth (MB/sec): " << data.idata.max_bandwidth << std::endl
        << "Min bandwidth (MB/sec): " << data.idata.min_bandwidth << std::endl
        << "Average IOPS:           " << (int)(data.finished/timePassed.count()) << std::endl
-       << "Stddev IOPS:            " << iops_stddev << std::endl
+       << "Stddev IOPS:            " << vec_stddev(data.history.iops) << std::endl
        << "Max IOPS:               " << data.idata.max_iops << std::endl
        << "Min IOPS:               " << data.idata.min_iops << std::endl
        << "Average Latency(s):     " << data.avg_latency << std::endl
-       << "Stddev Latency(s):      " << latency_stddev << std::endl
+       << "Stddev Latency(s):      " << vec_stddev(data.history.latency) << std::endl
        << "Max latency(s):         " << data.max_latency << std::endl
        << "Min latency(s):         " << data.min_latency << std::endl;
   } else {
@@ -613,15 +594,15 @@ int ObjBencher::write_bench(int secondsToRun,
     formatter->dump_format("write_size", "%d", data.op_size);
     formatter->dump_format("object_size", "%d", data.object_size);
     formatter->dump_format("bandwidth", "%f", bandwidth);
-    formatter->dump_format("stddev_bandwidth", "%f", bandwidth_stddev);
+    formatter->dump_format("stddev_bandwidth", "%f", vec_stddev(data.history.bandwidth));
     formatter->dump_format("max_bandwidth", "%f", data.idata.max_bandwidth);
     formatter->dump_format("min_bandwidth", "%f", data.idata.min_bandwidth);
     formatter->dump_format("average_iops", "%d", (int)(data.finished/timePassed.count()));
-    formatter->dump_format("stddev_iops", "%d", iops_stddev);
+    formatter->dump_format("stddev_iops", "%d", vec_stddev(data.history.iops));
     formatter->dump_format("max_iops", "%d", data.idata.max_iops);
     formatter->dump_format("min_iops", "%d", data.idata.min_iops);
     formatter->dump_format("average_latency", "%f", data.avg_latency);
-    formatter->dump_format("stddev_latency", "%f", latency_stddev);
+    formatter->dump_format("stddev_latency", "%f", vec_stddev(data.history.latency));
     formatter->dump_format("max_latency", "%f", data.max_latency);
     formatter->dump_format("min_latency", "%f", data.min_latency);
   }
@@ -629,21 +610,27 @@ int ObjBencher::write_bench(int secondsToRun,
   encode(data.object_size, b_write);
   num_objects = (data.finished + writes_per_object - 1) / writes_per_object;
   encode(num_objects, b_write);
-  encode(prev_pid ? prev_pid : getpid(),  b_write);
+  encode(getpid(), b_write);
   encode(data.op_size, b_write);
 
   // persist meta-data for further cleanup or read
   sync_write(run_name_meta, b_write, sizeof(int)*3);
 
   completions_done();
+  for (int i = 0; i < concurrentios; i++)
+      if (contents[i])
+          delete contents[i];
 
   return 0;
 
  ERR:
-  lock.lock();
+  lock.Lock();
   data.done = 1;
-  lock.unlock();
+  lock.Unlock();
   pthread_join(print_thread, NULL);
+  for (int i = 0; i < concurrentios; i++)
+      if (contents[i])
+          delete contents[i];
   return r;
 }
 
@@ -655,7 +642,7 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
 
   std::vector<string> name(concurrentios);
   std::string newName;
-  unique_ptr<bufferlist> contents[concurrentios];
+  bufferlist* contents[concurrentios];
   int index[concurrentios];
   int errors = 0;
   double total_latency = 0;
@@ -666,9 +653,9 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
   sanitize_object_contents(&data, data.op_size); //clean it up once; subsequent
   //changes will be safe because string length should remain the same
 
-  unsigned reads_per_object = 1;
+  unsigned writes_per_object = 1;
   if (data.op_size)
-    reads_per_object = data.object_size / data.op_size;
+    writes_per_object = data.object_size / data.op_size;
 
   r = completions_init(concurrentios);
   if (r < 0)
@@ -676,14 +663,14 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
 
   //set up initial reads
   for (int i = 0; i < concurrentios; ++i) {
-    name[i] = generate_object_name_fast(i / reads_per_object, pid);
-    contents[i] = std::make_unique<bufferlist>();
+    name[i] = generate_object_name(i / writes_per_object, pid);
+    contents[i] = new bufferlist();
   }
 
-  lock.lock();
+  lock.Lock();
   data.finished = 0;
   data.start_time = mono_clock::now();
-  lock.unlock();
+  lock.Unlock();
 
   pthread_t print_thread;
   pthread_create(&print_thread, NULL, status_printer, (void *)this);
@@ -695,16 +682,16 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
     index[i] = i;
     start_times[i] = mono_clock::now();
     create_completion(i, _aio_cb, (void *)&lc);
-    r = aio_read(name[i], i, contents[i].get(), data.op_size,
-		 data.op_size * (i % reads_per_object));
-    if (r < 0) {
+    r = aio_read(name[i], i, contents[i], data.op_size,
+		 data.op_size * (i % writes_per_object));
+    if (r < 0) { //naughty, doesn't clean up heap -- oh, or handle the print thread!
       cerr << "r = " << r << std::endl;
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
   }
 
   //keep on adding new reads as old ones complete
@@ -714,7 +701,7 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
   slot = 0;
   while ((seconds_to_run && mono_clock::now() < finish_time) &&
 	 num_objects > data.started) {
-    lock.lock();
+    lock.Lock();
     int old_slot = slot;
     bool found = false;
     while (1) {
@@ -737,7 +724,7 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
     // calculate latency here, so memcmp doesn't inflate it
     data.cur_latency = mono_clock::now() - start_times[slot];
 
-    cur_contents = contents[slot].get();
+    cur_contents = contents[slot];
     int current_index = index[slot];
     
     // invalidate internal crc cache
@@ -752,15 +739,15 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
       }
     }
 
-    newName = generate_object_name_fast(data.started / reads_per_object, pid);
+    newName = generate_object_name(data.started / writes_per_object, pid);
     index[slot] = data.started;
-    lock.unlock();
+    lock.Unlock();
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r < 0) {
       cerr << "read got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     total_latency += data.cur_latency.count();
@@ -771,21 +758,21 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
     ++data.finished;
     data.avg_latency = total_latency / data.finished;
     --data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     release_completion(slot);
 
     //start new read and check data if requested
     start_times[slot] = mono_clock::now();
     create_completion(slot, _aio_cb, (void *)&lc);
-    r = aio_read(newName, slot, contents[slot].get(), data.op_size,
-		 data.op_size * (data.started % reads_per_object));
+    r = aio_read(newName, slot, contents[slot], data.op_size,
+		 data.op_size * (data.started % writes_per_object));
     if (r < 0) {
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     name[slot] = newName;
   }
 
@@ -793,11 +780,11 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
   while (data.finished < data.started) {
     slot = data.finished % concurrentios;
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r < 0) {
       cerr << "read got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     data.cur_latency = mono_clock::now() - start_times[slot];
@@ -812,34 +799,28 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
     release_completion(slot);
     if (!no_verify) {
       snprintf(data.object_contents, data.op_size, "I'm the %16dth op!", index[slot]);
-      lock.unlock();
+      lock.Unlock();
       if ((contents[slot]->length() != data.op_size) || 
          (memcmp(data.object_contents, contents[slot]->c_str(), data.op_size) != 0)) {
         cerr << name[slot] << " is not correct!" << std::endl;
         ++errors;
       }
     } else {
-        lock.unlock();
+        lock.Unlock();
     }
+    delete contents[slot];
   }
 
   timePassed = mono_clock::now() - data.start_time;
-  lock.lock();
+  lock.Lock();
   data.done = true;
-  lock.unlock();
+  lock.Unlock();
 
   pthread_join(print_thread, NULL);
 
   double bandwidth;
   bandwidth = ((double)data.finished)*((double)data.op_size)/timePassed.count();
   bandwidth = bandwidth/(1024*1024); // we want it in MB/sec
-  
-  double iops_stddev;
-  if (data.idata.iops_cycles > 1) {
-    iops_stddev = std::sqrt(data.idata.iops_diff_sum / (data.idata.iops_cycles - 1));
-  } else {
-    iops_stddev = 0;
-  }
 
   if (!formatter) {
     out(cout) << "Total time run:       " << timePassed.count() << std::endl
@@ -848,7 +829,7 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
        << "Object size:          " << data.object_size << std::endl
        << "Bandwidth (MB/sec):   " << setprecision(6) << bandwidth << std::endl
        << "Average IOPS:         " << (int)(data.finished/timePassed.count()) << std::endl
-       << "Stddev IOPS:          " << iops_stddev << std::endl
+       << "Stddev IOPS:          " << vec_stddev(data.history.iops) << std::endl
        << "Max IOPS:             " << data.idata.max_iops << std::endl
        << "Min IOPS:             " << data.idata.min_iops << std::endl
        << "Average Latency(s):   " << data.avg_latency << std::endl
@@ -861,7 +842,7 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
     formatter->dump_format("object_size", "%d", data.object_size);
     formatter->dump_format("bandwidth", "%f", bandwidth);
     formatter->dump_format("average_iops", "%d", (int)(data.finished/timePassed.count()));
-    formatter->dump_format("stddev_iops", "%f", iops_stddev);
+    formatter->dump_format("stddev_iops", "%d", vec_stddev(data.history.iops));
     formatter->dump_format("max_iops", "%d", data.idata.max_iops);
     formatter->dump_format("min_iops", "%d", data.idata.min_iops);
     formatter->dump_format("average_latency", "%f", data.avg_latency);
@@ -874,9 +855,9 @@ int ObjBencher::seq_read_bench(int seconds_to_run, int num_objects, int concurre
   return (errors > 0 ? -EIO : 0);
 
  ERR:
-  lock.lock();
+  lock.Lock();
   data.done = 1;
-  lock.unlock();
+  lock.Unlock();
   pthread_join(print_thread, NULL);
   return r;
 }
@@ -890,7 +871,7 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
 
   std::vector<string> name(concurrentios);
   std::string newName;
-  unique_ptr<bufferlist> contents[concurrentios];
+  bufferlist* contents[concurrentios];
   int index[concurrentios];
   int errors = 0;
   int r = 0;
@@ -901,9 +882,9 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
   sanitize_object_contents(&data, data.op_size); //clean it up once; subsequent
   //changes will be safe because string length should remain the same
 
-  unsigned reads_per_object = 1;
+  unsigned writes_per_object = 1;
   if (data.op_size)
-    reads_per_object = data.object_size / data.op_size;
+    writes_per_object = data.object_size / data.op_size;
 
   srand (time(NULL));
 
@@ -913,14 +894,14 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
 
   //set up initial reads
   for (int i = 0; i < concurrentios; ++i) {
-    name[i] = generate_object_name_fast(i / reads_per_object, pid);
-    contents[i] = std::make_unique<bufferlist>();
+    name[i] = generate_object_name(i / writes_per_object, pid);
+    contents[i] = new bufferlist();
   }
 
-  lock.lock();
+  lock.Lock();
   data.finished = 0;
   data.start_time = mono_clock::now();
-  lock.unlock();
+  lock.Unlock();
 
   pthread_t print_thread;
   pthread_create(&print_thread, NULL, status_printer, (void *)this);
@@ -932,16 +913,16 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
     index[i] = i;
     start_times[i] = mono_clock::now();
     create_completion(i, _aio_cb, (void *)&lc);
-    r = aio_read(name[i], i, contents[i].get(), data.op_size,
-		 data.op_size * (i % reads_per_object));
-    if (r < 0) {
+    r = aio_read(name[i], i, contents[i], data.op_size,
+		 data.op_size * (i % writes_per_object));
+    if (r < 0) { //naughty, doesn't clean up heap -- oh, or handle the print thread!
       cerr << "r = " << r << std::endl;
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
   }
 
   //keep on adding new reads as old ones complete
@@ -951,7 +932,7 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
 
   slot = 0;
   while ((seconds_to_run && mono_clock::now() < finish_time)) {
-    lock.lock();
+    lock.Lock();
     int old_slot = slot;
     bool found = false;
     while (1) {
@@ -974,16 +955,16 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
     // calculate latency here, so memcmp doesn't inflate it
     data.cur_latency = mono_clock::now() - start_times[slot];
 
-    lock.unlock();
+    lock.Unlock();
 
     int current_index = index[slot];
-    cur_contents = contents[slot].get();
+    cur_contents = contents[slot];
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r < 0) {
       cerr << "read got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
 
@@ -995,7 +976,7 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
     ++data.finished;
     data.avg_latency = total_latency / data.finished;
     --data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     
     if (!no_verify) {
       snprintf(data.object_contents, data.op_size, "I'm the %16dth op!", current_index);
@@ -1007,7 +988,7 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
     } 
 
     rand_id = rand() % num_objects;
-    newName = generate_object_name_fast(rand_id / reads_per_object, pid);
+    newName = generate_object_name(rand_id / writes_per_object, pid);
     index[slot] = rand_id;
     release_completion(slot);
 
@@ -1017,15 +998,15 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
     //start new read and check data if requested
     start_times[slot] = mono_clock::now();
     create_completion(slot, _aio_cb, (void *)&lc);
-    r = aio_read(newName, slot, contents[slot].get(), data.op_size,
-		 data.op_size * (rand_id % reads_per_object));
+    r = aio_read(newName, slot, contents[slot], data.op_size,
+		 data.op_size * (rand_id % writes_per_object));
     if (r < 0) {
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     name[slot] = newName;
   }
 
@@ -1034,11 +1015,11 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
   while (data.finished < data.started) {
     slot = data.finished % concurrentios;
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r < 0) {
       cerr << "read got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     data.cur_latency = mono_clock::now() - start_times[slot];
@@ -1053,34 +1034,28 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
     release_completion(slot);
     if (!no_verify) {
       snprintf(data.object_contents, data.op_size, "I'm the %16dth op!", index[slot]);
-      lock.unlock();
+      lock.Unlock();
       if ((contents[slot]->length() != data.op_size) || 
           (memcmp(data.object_contents, contents[slot]->c_str(), data.op_size) != 0)) {
         cerr << name[slot] << " is not correct!" << std::endl;
         ++errors;
       }
     } else {
-        lock.unlock();
+        lock.Unlock();
     }
+    delete contents[slot];
   }
 
   timePassed = mono_clock::now() - data.start_time;
-  lock.lock();
+  lock.Lock();
   data.done = true;
-  lock.unlock();
+  lock.Unlock();
 
   pthread_join(print_thread, NULL);
 
   double bandwidth;
   bandwidth = ((double)data.finished)*((double)data.op_size)/timePassed.count();
   bandwidth = bandwidth/(1024*1024); // we want it in MB/sec
-  
-  double iops_stddev;
-  if (data.idata.iops_cycles > 1) {
-    iops_stddev = std::sqrt(data.idata.iops_diff_sum / (data.idata.iops_cycles - 1));
-  } else {
-    iops_stddev = 0;
-  }
 
   if (!formatter) {
     out(cout) << "Total time run:       " << timePassed.count() << std::endl
@@ -1089,7 +1064,7 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
        << "Object size:          " << data.object_size << std::endl
        << "Bandwidth (MB/sec):   " << setprecision(6) << bandwidth << std::endl
        << "Average IOPS:         " << (int)(data.finished/timePassed.count()) << std::endl
-       << "Stddev IOPS:          " << iops_stddev << std::endl
+       << "Stddev IOPS:          " << vec_stddev(data.history.iops) << std::endl
        << "Max IOPS:             " << data.idata.max_iops << std::endl
        << "Min IOPS:             " << data.idata.min_iops << std::endl
        << "Average Latency(s):   " << data.avg_latency << std::endl
@@ -1102,7 +1077,7 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
     formatter->dump_format("object_size", "%d", data.object_size);
     formatter->dump_format("bandwidth", "%f", bandwidth);
     formatter->dump_format("average_iops", "%d", (int)(data.finished/timePassed.count()));
-    formatter->dump_format("stddev_iops", "%f", iops_stddev);
+    formatter->dump_format("stddev_iops", "%d", vec_stddev(data.history.iops));
     formatter->dump_format("max_iops", "%d", data.idata.max_iops);
     formatter->dump_format("min_iops", "%d", data.idata.min_iops);
     formatter->dump_format("average_latency", "%f", data.avg_latency);
@@ -1114,9 +1089,9 @@ int ObjBencher::rand_read_bench(int seconds_to_run, int num_objects, int concurr
   return (errors > 0 ? -EIO : 0);
 
  ERR:
-  lock.lock();
+  lock.Lock();
   data.done = 1;
-  lock.unlock();
+  lock.Unlock();
   pthread_join(print_thread, NULL);
   return r;
 }
@@ -1197,12 +1172,12 @@ int ObjBencher::clean_up(int num_objects, int prevPid, int concurrentios) {
   int r = 0;
   int slot = 0;
 
-  lock.lock();
+  lock.Lock();
   data.done = false;
   data.in_flight = 0;
   data.started = 0;
   data.finished = 0;
-  lock.unlock();
+  lock.Unlock();
 
   // don't start more completions than files
   if (num_objects == 0) {
@@ -1217,7 +1192,7 @@ int ObjBencher::clean_up(int num_objects, int prevPid, int concurrentios) {
 
   //set up initial removes
   for (int i = 0; i < concurrentios; ++i) {
-    name[i] = generate_object_name_fast(i, prevPid);
+    name[i] = generate_object_name(i, prevPid);
   }
 
   //start initial removes
@@ -1228,15 +1203,15 @@ int ObjBencher::clean_up(int num_objects, int prevPid, int concurrentios) {
       cerr << "r = " << r << std::endl;
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
   }
 
   //keep on adding new removes as old ones complete
   while (data.started < num_objects) {
-    lock.lock();
+    lock.Lock();
     int old_slot = slot;
     bool found = false;
     while (1) {
@@ -1255,19 +1230,19 @@ int ObjBencher::clean_up(int num_objects, int prevPid, int concurrentios) {
       }
       lc.cond.Wait(lock);
     }
-    lock.unlock();
-    newName = generate_object_name_fast(data.started, prevPid);
+    lock.Unlock();
+    newName = generate_object_name(data.started, prevPid);
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r != 0 && r != -ENOENT) { // file does not exist
       cerr << "remove got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     ++data.finished;
     --data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     release_completion(slot);
 
     //start new remove and check data if requested
@@ -1276,10 +1251,10 @@ int ObjBencher::clean_up(int num_objects, int prevPid, int concurrentios) {
     if (r < 0) {
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     name[slot] = newName;
   }
 
@@ -1287,22 +1262,22 @@ int ObjBencher::clean_up(int num_objects, int prevPid, int concurrentios) {
   while (data.finished < data.started) {
     slot = data.finished % concurrentios;
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r != 0 && r != -ENOENT) { // file does not exist
       cerr << "remove got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     ++data.finished;
     --data.in_flight;
     release_completion(slot);
-    lock.unlock();
+    lock.Unlock();
   }
 
-  lock.lock();
+  lock.Lock();
   data.done = true;
-  lock.unlock();
+  lock.Unlock();
 
   completions_done();
 
@@ -1311,9 +1286,9 @@ int ObjBencher::clean_up(int num_objects, int prevPid, int concurrentios) {
   return 0;
 
  ERR:
-  lock.lock();
+  lock.Lock();
   data.done = 1;
-  lock.unlock();
+  lock.Unlock();
   return r;
 }
 
@@ -1363,12 +1338,12 @@ int ObjBencher::clean_up_slow(const std::string& prefix, int concurrentios) {
   std::list<Object> objects;
   bool objects_remain = true;
 
-  lock.lock();
+  lock.Lock();
   data.done = false;
   data.in_flight = 0;
   data.started = 0;
   data.finished = 0;
-  lock.unlock();
+  lock.Unlock();
 
   out(cout) << "Warning: using slow linear search" << std::endl;
 
@@ -1401,15 +1376,15 @@ int ObjBencher::clean_up_slow(const std::string& prefix, int concurrentios) {
       cerr << "r = " << r << std::endl;
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
   }
 
   //keep on adding new removes as old ones complete
   while (objects_remain) {
-    lock.lock();
+    lock.Lock();
     int old_slot = slot;
     bool found = false;
     while (1) {
@@ -1428,7 +1403,7 @@ int ObjBencher::clean_up_slow(const std::string& prefix, int concurrentios) {
       }
       lc.cond.Wait(lock);
     }
-    lock.unlock();
+    lock.Unlock();
 
     // get more objects if necessary
     if (objects.empty()) {
@@ -1444,16 +1419,16 @@ int ObjBencher::clean_up_slow(const std::string& prefix, int concurrentios) {
     objects.pop_front();
 
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r != 0 && r != -ENOENT) { // file does not exist
       cerr << "remove got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     ++data.finished;
     --data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     release_completion(slot);
 
     //start new remove and check data if requested
@@ -1463,10 +1438,10 @@ int ObjBencher::clean_up_slow(const std::string& prefix, int concurrentios) {
     if (r < 0) {
       goto ERR;
     }
-    lock.lock();
+    lock.Lock();
     ++data.started;
     ++data.in_flight;
-    lock.unlock();
+    lock.Unlock();
     name[slot] = newName;
   }
 
@@ -1474,22 +1449,22 @@ int ObjBencher::clean_up_slow(const std::string& prefix, int concurrentios) {
   while (data.finished < data.started) {
     slot = data.finished % concurrentios;
     completion_wait(slot);
-    lock.lock();
+    lock.Lock();
     r = completion_ret(slot);
     if (r != 0 && r != -ENOENT) { // file does not exist
       cerr << "remove got " << r << std::endl;
-      lock.unlock();
+      lock.Unlock();
       goto ERR;
     }
     ++data.finished;
     --data.in_flight;
     release_completion(slot);
-    lock.unlock();
+    lock.Unlock();
   }
 
-  lock.lock();
+  lock.Lock();
   data.done = true;
-  lock.unlock();
+  lock.Unlock();
 
   completions_done();
 
@@ -1498,8 +1473,8 @@ int ObjBencher::clean_up_slow(const std::string& prefix, int concurrentios) {
   return 0;
 
  ERR:
-  lock.lock();
+  lock.Lock();
   data.done = 1;
-  lock.unlock();
+  lock.Unlock();
   return -EIO;
 }

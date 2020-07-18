@@ -730,7 +730,7 @@ WARNINGS               = YES
 # will automatically be disabled.
 # The default value is: YES.
 
-WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_UNDOCUMENTED   = YES
 
 # If the WARN_IF_DOC_ERROR tag is set to YES, doxygen will generate warnings for
 # potential errors in the documentation, such as not documenting some parameters
@@ -782,54 +782,33 @@ WARN_LOGFILE           =
 
 INPUT                  = ../include/spdk \
                          index.md \
-
-# This list contains the top level pages listed in index.md.  This list should
-# remain in the same order as the contents of index.md.  The order here also
-# determines the order of these sections in the left-side navigation bar.
-INPUT                  += \
-                         intro.md \
-                         concepts.md \
-                         user_guides.md \
-                         prog_guides.md \
-                         general.md \
-                         misc.md \
-                         driver_modules.md \
-                         tools.md \
-                         experimental_tools.md \
-                         performance_reports.md \
-
-# All remaining pages are listed here in alphabetical order by filename.
-INPUT                  += \
                          about.md \
-                         applications.md \
+                         changelog.md \
+                         concurrency.md \
+                         directory_structure.md \
+                         getting_started.md \
+                         memory.md \
+                         porting.md \
                          bdev.md \
                          bdev_module.md \
                          bdev_pg.md \
                          blob.md \
                          blobfs.md \
-                         changelog.md \
-                         concurrency.md \
-                         directory_structure.md \
                          event.md \
-                         getting_started.md \
                          ioat.md \
                          iscsi.md \
                          jsonrpc.md \
                          lvol.md \
-                         memory.md \
                          nvme.md \
                          nvme-cli.md \
                          nvmf.md \
                          nvmf_tgt_pg.md \
-			 nvmf_tracing.md \
                          peer_2_peer.md \
-                         porting.md \
                          spdkcli.md \
                          ssd_internals.md \
                          userspace.md \
                          vagrant.md \
                          vhost.md \
-                         vhost_processing.md \
                          virtio.md
 
 # This tag can be used to specify the character encoding of the source files
@@ -927,7 +906,7 @@ EXAMPLE_RECURSIVE      = NO
 # that contain images that are to be included in the documentation (see the
 # \image command).
 
-IMAGE_PATH             = img
+IMAGE_PATH             =
 
 # The INPUT_FILTER tag can be used to specify a program that doxygen should
 # invoke to filter for each input file. Doxygen will invoke the filter program
@@ -1184,7 +1163,7 @@ HTML_EXTRA_STYLESHEET  = stylesheet.css
 # files will be copied as-is; there are no commands or markers available.
 # This tag requires that the tag GENERATE_HTML is set to YES.
 
-HTML_EXTRA_FILES       = two.min.js
+HTML_EXTRA_FILES       =
 
 # The HTML_COLORSTYLE_HUE tag controls the color of the HTML output. Doxygen
 # will adjust the colors in the style sheet and background images according to

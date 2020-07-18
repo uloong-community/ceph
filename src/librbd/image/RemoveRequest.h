@@ -8,8 +8,6 @@
 #include "librbd/ImageCtx.h"
 #include "librbd/image/TypeTraits.h"
 
-#include <list>
-
 class Context;
 class ContextWQ;
 class SafeTimer;
@@ -39,15 +37,6 @@ public:
                              on_finish);
   }
 
-  static RemoveRequest *create(librados::IoCtx &ioctx, ImageCtxT *image_ctx,
-                               bool force, bool from_trash_remove,
-                               ProgressContext &prog_ctx,
-                               ContextWQ *op_work_queue,
-                               Context *on_finish) {
-    return new RemoveRequest(ioctx, image_ctx, force, from_trash_remove,
-                             prog_ctx, op_work_queue, on_finish);
-  }
-
   void send();
 
 private:
@@ -57,44 +46,56 @@ private:
    *                                  <start>
    *                                     |
    *                                     v
-   *       (skip if already opened) OPEN IMAGE------------------\
+   *                                OPEN IMAGE------------------\
    *                                     |                      |
    *                                     v                      |
-   *                              PRE REMOVE IMAGE * * *        |
-   *                                     |             *        |
-   *                                     v             *        |
-   *                                TRIM IMAGE * * * * *        |
-   *                                     |             *        |
-   *                                     v             *        |
-   *                                DETACH CHILD       *        |
-   *                                     |             *        |
-   *                                     v             *        v
-   *                               CLOSE IMAGE < * * * *        |
+   *	   error		   CHECK EXCLUSIVE LOCK---\     |
+   * /-------<-------\                   |                |     |
+   * |               |                   |            (acquired)|
+   * |               |                   v                |     |
+   * |               |            AQUIRE EXCLUSIVE LOCK   |     |
+   * |               |               /   |                |     |
+   * |               |------<-------/    |                |     |
+   * |               |                   v                |     |
+   * |               |            VALIDATE IMAGE REMOVAL<-/     |
+   * |               |                /  |                      v
+   * |               \------<--------/   |   /------\ 		|
+   * |                                   v   v      |           |
+   * |                             REMOVE SNAPS ----/           |
+   * |                                   |                      |
+   * |                                   v                      |
+   * |                              TRIM IMAGE                  |
+   * |                                   |                      |
+   * v                                   v                      |
+   * |                              DETACH CHILD                |
+   * |                                   |                      |
+   * |                                   v                      v
+   * \--------->------------------>CLOSE IMAGE                  |
    *                                     |                      |
-   *                               error v                      |
+   * 	   error			 v			|
    * /------<--------\              REMOVE HEADER<--------------/
-   * |               |                /  |
-   * |               |-------<-------/   |
+   * | 		     |  	      /  |
+   * |  	     |-------<-------/   |
    * |               |                   v
    * |               |              REMOVE JOURNAL
-   * |               |                /  |
-   * |               |-------<-------/   |
+   * | 		     |  	      /  |
+   * |  	     |-------<-------/   |
    * |               |                   v
-   * v               ^          REMOVE OBJECTMAP
-   * |               |                /  |
-   * |               |-------<-------/   |
+   * v		     ^          REMOVE OBJECTMAP
+   * | 		     |  	      /  |
+   * |  	     |-------<-------/   |
    * |               |                   v
-   * |               |    REMOVE MIRROR IMAGE
-   * |               |                /  |
-   * |               |-------<-------/   |
+   * |		     |  	  REMOVE MIRROR IMAGE
+   * | 		     |  	      /  |
+   * |  	     |-------<-------/   |
    * |               |                   v
    * |               |            REMOVE ID OBJECT
-   * |               |                /  |
-   * |               |-------<-------/   |
+   * | 		     |  	      /  |
+   * |  	     |-------<-------/   |
    * |               |                   v
    * |               |              REMOVE IMAGE
-   * |               |                /  |
-   * |               \-------<-------/   |
+   * | 		     |  	      /  |
+   * |  	     \-------<-------/   |
    * |                                   v
    * \------------------>------------<finish>
    *
@@ -106,14 +107,9 @@ private:
                 ProgressContext &prog_ctx, ContextWQ *op_work_queue,
                 Context *on_finish);
 
-  RemoveRequest(librados::IoCtx &ioctx, ImageCtxT *image_ctx, bool force,
-                bool from_trash_remove, ProgressContext &prog_ctx,
-                ContextWQ *op_work_queue, Context *on_finish);
-
   librados::IoCtx &m_ioctx;
   std::string m_image_name;
   std::string m_image_id;
-  ImageCtxT *m_image_ctx = nullptr;
   bool m_force;
   bool m_from_trash_remove;
   ProgressContext &m_prog_ctx;
@@ -124,6 +120,7 @@ private:
   std::string m_header_oid;
   bool m_old_format = false;
   bool m_unknown_format = true;
+  ImageCtxT *m_image_ctx;
 
   librados::IoCtx m_parent_io_ctx;
 
@@ -132,6 +129,7 @@ private:
   int m_ret_val = 0;
   bufferlist m_out_bl;
   std::list<obj_watch_t> m_watchers;
+  std::list<obj_watch_t> m_mirror_watchers;
 
   std::map<uint64_t, SnapInfo> m_snap_infos;
 
@@ -147,8 +145,31 @@ private:
   void mirror_image_remove();
   void handle_mirror_image_remove(int r);
 
-  void pre_remove_image();
-  void handle_pre_remove_image(int r);
+  void check_exclusive_lock();
+
+  void acquire_exclusive_lock();
+  void handle_exclusive_lock(int r);
+  void handle_exclusive_lock_force(int r);
+
+  void validate_image_removal();
+  void check_image_snaps();
+
+  void list_image_watchers();
+  void handle_list_image_watchers(int r);
+
+  void get_mirror_image();
+  void handle_get_mirror_image(int r);
+
+  void list_mirror_watchers();
+  void handle_list_mirror_watchers(int r);
+
+  void check_image_watchers();
+
+  void check_group();
+  void handle_check_group(int r);
+
+  void remove_snapshot();
+  void handle_remove_snapshot(int r);
 
   void trim_image();
   void handle_trim_image(int r);

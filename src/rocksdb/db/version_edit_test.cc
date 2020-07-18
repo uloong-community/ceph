@@ -181,19 +181,13 @@ TEST_F(VersionEditTest, ColumnFamilyTest) {
   TestEncodeDecode(edit);
 }
 
-TEST_F(VersionEditTest, MinLogNumberToKeep) {
+TEST_F(VersionEditTest, DeletedLogNumber) {
   VersionEdit edit;
-  edit.SetMinLogNumberToKeep(13);
+  edit.SetDeletedLogNumber(13);
   TestEncodeDecode(edit);
 
   edit.Clear();
-  edit.SetMinLogNumberToKeep(23);
-  TestEncodeDecode(edit);
-}
-
-TEST_F(VersionEditTest, AtomicGroupTest) {
-  VersionEdit edit;
-  edit.MarkAtomicGroup(1);
+  edit.SetDeletedLogNumber(23);
   TestEncodeDecode(edit);
 }
 

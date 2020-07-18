@@ -48,10 +48,6 @@ int Fadvise(int fd, off_t offset, size_t len, int advice) {
 #ifdef OS_LINUX
   return posix_fadvise(fd, offset, len, advice);
 #else
-  (void)fd;
-  (void)offset;
-  (void)len;
-  (void)advice;
   return 0;  // simply do nothing.
 #endif
 }
@@ -184,15 +180,16 @@ Status PosixSequentialFile::Read(size_t n, Slice* result, char* scratch) {
 
 Status PosixSequentialFile::PositionedRead(uint64_t offset, size_t n,
                                            Slice* result, char* scratch) {
-  assert(use_direct_io());
-  assert(IsSectorAligned(offset, GetRequiredBufferAlignment()));
-  assert(IsSectorAligned(n, GetRequiredBufferAlignment()));
-  assert(IsSectorAligned(scratch, GetRequiredBufferAlignment()));
-
+  if (use_direct_io()) {
+    assert(IsSectorAligned(offset, GetRequiredBufferAlignment()));
+    assert(IsSectorAligned(n, GetRequiredBufferAlignment()));
+    assert(IsSectorAligned(scratch, GetRequiredBufferAlignment()));
+  }
   Status s;
   ssize_t r = -1;
   size_t left = n;
   char* ptr = scratch;
+  assert(use_direct_io());
   while (left > 0) {
     r = pread(fd_, ptr, left, static_cast<off_t>(offset));
     if (r <= 0) {
@@ -230,8 +227,6 @@ Status PosixSequentialFile::Skip(uint64_t n) {
 
 Status PosixSequentialFile::InvalidateCache(size_t offset, size_t length) {
 #ifndef OS_LINUX
-  (void)offset;
-  (void)length;
   return Status::OK();
 #else
   if (!use_direct_io()) {
@@ -415,8 +410,6 @@ Status PosixRandomAccessFile::InvalidateCache(size_t offset, size_t length) {
     return Status::OK();
   }
 #ifndef OS_LINUX
-  (void)offset;
-  (void)length;
   return Status::OK();
 #else
   // free OS pages
@@ -441,9 +434,6 @@ PosixMmapReadableFile::PosixMmapReadableFile(const int fd,
                                              void* base, size_t length,
                                              const EnvOptions& options)
     : fd_(fd), filename_(fname), mmapped_region_(base), length_(length) {
-#ifdef NDEBUG
-  (void)options;
-#endif
   fd_ = fd_ + 0;  // suppress the warning for used variables
   assert(options.use_mmap_reads);
   assert(!options.use_direct_reads);
@@ -455,7 +445,6 @@ PosixMmapReadableFile::~PosixMmapReadableFile() {
     fprintf(stdout, "failed to munmap %p length %" ROCKSDB_PRIszt " \n",
             mmapped_region_, length_);
   }
-  close(fd_);
 }
 
 Status PosixMmapReadableFile::Read(uint64_t offset, size_t n, Slice* result,
@@ -475,8 +464,6 @@ Status PosixMmapReadableFile::Read(uint64_t offset, size_t n, Slice* result,
 
 Status PosixMmapReadableFile::InvalidateCache(size_t offset, size_t length) {
 #ifndef OS_LINUX
-  (void)offset;
-  (void)length;
   return Status::OK();
 #else
   // free OS pages
@@ -585,8 +572,6 @@ PosixMmapFile::PosixMmapFile(const std::string& fname, int fd, size_t page_size,
 #ifdef ROCKSDB_FALLOCATE_PRESENT
   allow_fallocate_ = options.allow_fallocate;
   fallocate_with_keep_size_ = options.fallocate_with_keep_size;
-#else
-  (void)options;
 #endif
   assert((page_size & (page_size - 1)) == 0);
   assert(options.use_mmap_writes);
@@ -687,8 +672,6 @@ uint64_t PosixMmapFile::GetFileSize() {
 
 Status PosixMmapFile::InvalidateCache(size_t offset, size_t length) {
 #ifndef OS_LINUX
-  (void)offset;
-  (void)length;
   return Status::OK();
 #else
   // free OS pages
@@ -890,12 +873,8 @@ void PosixWritableFile::SetWriteLifeTimeHint(Env::WriteLifeTimeHint hint) {
   if (fcntl(fd_, F_SET_RW_HINT, &hint) == 0) {
     write_hint_ = hint;
   }
-#else
-  (void)hint;
-#endif // ROCKSDB_VALGRIND_RUN
-#else
-  (void)hint;
-#endif // OS_LINUX
+#endif
+#endif
 }
 
 Status PosixWritableFile::InvalidateCache(size_t offset, size_t length) {
@@ -903,8 +882,6 @@ Status PosixWritableFile::InvalidateCache(size_t offset, size_t length) {
     return Status::OK();
   }
 #ifndef OS_LINUX
-  (void)offset;
-  (void)length;
   return Status::OK();
 #else
   // free OS pages
@@ -1050,11 +1027,6 @@ Status PosixRandomRWFile::Close() {
   }
   fd_ = -1;
   return Status::OK();
-}
-
-PosixMemoryMappedFileBuffer::~PosixMemoryMappedFileBuffer() {
-  // TODO should have error handling though not much we can do...
-  munmap(this->base_, length_);
 }
 
 /*

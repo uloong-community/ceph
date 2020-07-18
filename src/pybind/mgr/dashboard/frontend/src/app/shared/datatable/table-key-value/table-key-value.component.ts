@@ -14,11 +14,6 @@ import { CellTemplate } from '../../enum/cell-template.enum';
 import { CdTableColumn } from '../../models/cd-table-column';
 import { TableComponent } from '../table/table.component';
 
-class Item {
-  key: string;
-  value: any;
-}
-
 /**
  * Display the given data in a 2 column data table. The left column
  * shows the 'key' attribute, the right column the 'value' attribute.
@@ -33,35 +28,28 @@ class Item {
   styleUrls: ['./table-key-value.component.scss']
 })
 export class TableKeyValueComponent implements OnInit, OnChanges {
+
   @ViewChild(TableComponent)
   table: TableComponent;
 
-  @Input()
-  data: any;
-  @Input()
-  autoReload: any = 5000;
-  @Input()
-  renderObjects = false;
+  @Input() data: any;
+  @Input() autoReload: any = 5000;
+  @Input() renderObjects = false;
   // Only used if objects are rendered
-  @Input()
-  appendParentKey = true;
-  @Input()
-  hideEmpty = false;
-
-  // If set, the classAddingTpl is used to enable different css for different values
-  @Input()
-  customCss?: { [css: string]: number | string | ((any) => boolean) };
+  @Input() appendParentKey = true;
 
   columns: Array<CdTableColumn> = [];
-  tableData: Item[];
+  tableData: {
+    key: string,
+    value: any
+  }[];
 
   /**
    * The function that will be called to update the input data.
    */
-  @Output()
-  fetchData = new EventEmitter();
+  @Output() fetchData = new EventEmitter();
 
-  constructor() {}
+  constructor() { }
 
   ngOnInit() {
     this.columns = [
@@ -75,9 +63,6 @@ export class TableKeyValueComponent implements OnInit, OnChanges {
         flexGrow: 3
       }
     ];
-    if (this.customCss) {
-      this.columns[1].cellTransformation = CellTemplate.classAdding;
-    }
     // We need to subscribe the 'fetchData' event here and not in the
     // HTML template, otherwise the data table will display the loading
     // indicator infinitely if data is only bound via '[data]="xyz"'.
@@ -91,7 +76,7 @@ export class TableKeyValueComponent implements OnInit, OnChanges {
     this.useData();
   }
 
-  ngOnChanges() {
+  ngOnChanges(changes) {
     this.useData();
   }
 
@@ -102,91 +87,73 @@ export class TableKeyValueComponent implements OnInit, OnChanges {
     this.tableData = this._makePairs(this.data);
   }
 
-  _makePairs(data: any): Item[] {
+  _makePairs(data: any) {
     let temp = [];
     if (!data) {
       return; // Wait for data
     } else if (_.isArray(data)) {
       temp = this._makePairsFromArray(data);
-    } else if (_.isObject(data)) {
+    } else if (_.isPlainObject(data)) {
       temp = this._makePairsFromObject(data);
     } else {
       throw new Error('Wrong data format');
     }
-    temp = temp.map((v) => this._convertValue(v)).filter((o) => o); // Filters out undefined
-    return _.sortBy(this.renderObjects ? this.insertFlattenObjects(temp) : temp, 'key');
+    temp = temp.map((v) => this._convertValue(v)).filter(o => o); // Filters out undefined
+    return this.renderObjects ? this._insertFlattenObjects(temp) : temp;
   }
 
-  _makePairsFromArray(data: any[]): Item[] {
+  _makePairsFromArray(data: any[]) {
     let temp = [];
     const first = data[0];
-    if (_.isArray(first)) {
-      if (first.length === 2) {
-        temp = data.map((a) => ({
-          key: a[0],
-          value: a[1]
-        }));
-      } else {
-        throw new Error('Wrong array format: [string, any][]');
-      }
-    } else if (_.isObject(first)) {
+    if (_.isPlainObject(first)) {
       if (_.has(first, 'key') && _.has(first, 'value')) {
         temp = [...data];
       } else {
-        temp = data.reduce(
-          (previous: any[], item) => previous.concat(this._makePairsFromObject(item)),
-          temp
-        );
+        throw new Error('Wrong object array format: {key: string, value: any}[]');
+      }
+    } else {
+      if (_.isArray(first)) {
+        if (first.length === 2) {
+          temp = data.map(a => ({
+            key: a[0],
+            value: a[1]
+          }));
+        } else {
+          throw new Error('Wrong array format: [string, any][]');
+        }
       }
     }
     return temp;
   }
 
-  _makePairsFromObject(data: object): Item[] {
-    return Object.keys(data).map((k) => ({
+  _makePairsFromObject(data: object) {
+    return Object.keys(data).map(k => ({
       key: k,
       value: data[k]
     }));
   }
 
-  private insertFlattenObjects(temp: Item[]): any[] {
-    return _.flattenDeep(
-      temp.map((item) => {
-        const value = item.value;
-        const isObject = _.isObject(value);
-        if (!isObject || _.isEmpty(value)) {
-          if (isObject) {
-            item.value = '';
+  _insertFlattenObjects(temp: any[]) {
+    temp.forEach((v, i) => {
+      if (_.isPlainObject(v.value)) {
+        temp.splice(i, 1);
+        this._makePairs(v.value).forEach(item => {
+          if (this.appendParentKey) {
+            item.key = v.key + ' ' + item.key;
           }
-          return item;
-        }
-        return this.splitItemIntoItems(item);
-      })
-    );
-  }
-
-  /**
-   * Split item into items will call _makePairs inside _makePairs (recursion), in oder to split
-   * the object item up into items as planned.
-   */
-  private splitItemIntoItems(v: { key: string; value: object }): Item[] {
-    return this._makePairs(v.value).map((item) => {
-      if (this.appendParentKey) {
-        item.key = v.key + ' ' + item.key;
+          temp.splice(i, 0, item);
+          i++;
+        });
       }
-      return item;
     });
+    return temp;
   }
 
-  _convertValue(v: Item): Item {
+  _convertValue(v: any) {
     if (_.isArray(v.value)) {
-      v.value = v.value.map((item) => (_.isObject(item) ? JSON.stringify(item) : item)).join(', ');
-    }
-    const isEmpty = _.isEmpty(v.value) && !_.isNumber(v.value);
-    if ((this.hideEmpty && isEmpty) || (_.isObject(v.value) && !this.renderObjects)) {
+      v.value = v.value.join(', ');
+    } else if (_.isPlainObject(v.value) && !this.renderObjects) {
       return;
-    } else if (isEmpty && !this.hideEmpty && v.value !== '') {
-      v.value = '';
     }
     return v;
   }

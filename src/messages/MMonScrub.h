@@ -16,12 +16,10 @@
 #include "msg/Message.h"
 #include "mon/mon_types.h"
 
-class MMonScrub : public MessageInstance<MMonScrub> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 2;
+class MMonScrub : public Message
+{
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 2;
 
 public:
   typedef enum {
@@ -33,7 +31,7 @@ public:
     switch (op) {
     case OP_SCRUB: return "scrub";
     case OP_RESULT: return "result";
-    default: ceph_abort_msg("unknown op type"); return NULL;
+    default: assert(0 == "unknown op type"); return NULL;
     }
   }
 
@@ -44,16 +42,16 @@ public:
   pair<string,string> key;
 
   MMonScrub()
-    : MessageInstance(MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION),
       num_keys(-1)
   { }
 
   MMonScrub(op_type_t op, version_t v, int32_t num_keys)
-    : MessageInstance(MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION),
       op(op), version(v), num_keys(num_keys)
   { }
 
-  std::string_view get_type_name() const override { return "mon_scrub"; }
+  const char *get_type_name() const override { return "mon_scrub"; }
 
   void print(ostream& out) const override {
     out << "mon_scrub(" << get_opname((op_type_t)op);
@@ -76,7 +74,7 @@ public:
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     uint8_t o;
     decode(o, p);
     op = (op_type_t)o;

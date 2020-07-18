@@ -6,6 +6,7 @@
 #include <set>
 #include <map>
 #include <string>
+#include "include/memory.h"
 #include <errno.h>
 using std::string;
 #include "common/perf_counters.h"
@@ -47,7 +48,7 @@ int KineticStore::_test_init(CephContext *c)
 int KineticStore::open(ostream &out, const vector<ColumnFamily>& cfs)
 {
   if (!cfs.empty()) {
-    ceph_abort_msg("Not implemented");
+    assert(0 == "Not implemented");
   }
   return do_open(out, false);
 }
@@ -55,7 +56,7 @@ int KineticStore::open(ostream &out, const vector<ColumnFamily>& cfs)
 int KineticStore::create_and_open(ostream &out, const vector<ColumnFamily>& cfs)
 {
   if (!cfs.empty()) {
-    ceph_abort_msg("Not implemented");
+    assert(0 == "Not implemented");
   }
   return do_open(out, true);
 }
@@ -128,7 +129,7 @@ int KineticStore::submit_transaction(KeyValueDB::Transaction t)
 				 record);
       dout(30) << "kinetic after put of " << it->key << dendl;
     } else {
-      ceph_assert(it->type == KINETIC_OP_DELETE);
+      assert(it->type == KINETIC_OP_DELETE);
       dout(30) << "kinetic before delete" << dendl;
       status = kinetic_conn->Delete(it->key, "",
 				    kinetic::WriteMode::IGNORE_VERSION);

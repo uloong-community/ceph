@@ -23,7 +23,7 @@ void ObjectDispatchSpec::C_Dispatcher::complete(int r) {
     finish(r);
     break;
   case DISPATCH_RESULT_INVALID:
-    ceph_abort();
+    assert(false);
     break;
   }
 }
@@ -38,7 +38,7 @@ void ObjectDispatchSpec::send() {
 }
 
 void ObjectDispatchSpec::fail(int r) {
-  ceph_assert(r < 0);
+  assert(r < 0);
   dispatcher_ctx.complete(r);
 }
 

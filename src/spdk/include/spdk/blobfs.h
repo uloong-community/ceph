@@ -62,60 +62,16 @@ struct spdk_file_stat {
 	uint64_t	size;
 };
 
-/**
- * Filesystem operation completion callback with handle.
- *
- * \param ctx Context for the operation.
- * \param fs Handle to a blobfs.
- * \param fserrno 0 if it completed successfully, or negative errno if it failed.
- */
 typedef void (*spdk_fs_op_with_handle_complete)(void *ctx, struct spdk_filesystem *fs,
 		int fserrno);
-
-/**
- * File operation completion callback with handle.
- *
- * \param ctx Context for the operation.
- * \param f Handle to a file.
- * \param fserrno 0 if it completed successfully, or negative errno if it failed.
- */
 typedef void (*spdk_file_op_with_handle_complete)(void *ctx, struct spdk_file *f, int fserrno);
 typedef spdk_bs_op_complete spdk_fs_op_complete;
 
-/**
- * File operation completion callback.
- *
- * \param ctx Context for the operation.
- * \param fserrno 0 if it completed successfully, or negative errno if it failed.
- */
 typedef void (*spdk_file_op_complete)(void *ctx, int fserrno);
-
-/**
- * File stat operation completion callback.
- *
- * \param ctx Context for the operation.
- * \param stat Handle to the stat about the file.
- * \param fserrno 0 if it completed successfully, or negative errno if it failed.
- */
 typedef void (*spdk_file_stat_op_complete)(void *ctx, struct spdk_file_stat *stat, int fserrno);
 
-/**
- * Function for a request of file system.
- *
- * \param arg Argument to the request function.
- */
-typedef void (*fs_request_fn)(void *arg);
-
-/**
- * Function for sending request.
- *
- * This function will be invoked any time when the filesystem wants to pass a
- * message to the main dispatch thread.
- *
- * \param fs_request_fn A pointer to the request function.
- * \param arg Argument to the request function.
- */
-typedef void (*fs_send_request_fn)(fs_request_fn, void *arg);
+typedef void (*fs_request_fn)(void *);
+typedef void (*fs_send_request_fn)(fs_request_fn, void *);
 
 /**
  * Initialize a spdk_blobfs_opts structure to the default option values.
@@ -301,11 +257,9 @@ spdk_fs_iter spdk_fs_iter_next(spdk_fs_iter iter);
  * \param file File to truncate.
  * \param channel The I/O channel used to allocate file request.
  * \param length New size in bytes of the file.
- *
- * \return 0 on success, negative errno on failure.
  */
-int spdk_file_truncate(struct spdk_file *file, struct spdk_io_channel *channel,
-		       uint64_t length);
+void spdk_file_truncate(struct spdk_file *file, struct spdk_io_channel *channel,
+			uint64_t length);
 
 /**
  * Get file name.
@@ -387,17 +341,6 @@ void spdk_file_set_priority(struct spdk_file *file, uint32_t priority);
  * \return 0 on success.
  */
 int spdk_file_sync(struct spdk_file *file, struct spdk_io_channel *channel);
-
-/**
- * Get the unique ID for the file.
- *
- * \param file File to get the ID.
- * \param id ID buffer.
- * \param size Size of the ID buffer.
- *
- * \return the length of ID on success.
- */
-int spdk_file_get_id(struct spdk_file *file, void *id, size_t size);
 
 #ifdef __cplusplus
 }

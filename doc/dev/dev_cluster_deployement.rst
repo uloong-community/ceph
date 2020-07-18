@@ -21,30 +21,6 @@ In order to stop the cluster, you can type::
 Options
 =======
 
-.. option:: -b, --bluestore
-
-    Use bluestore as the objectstore backend for osds.
-
-.. option:: --cache <pool>
-
-    Set a cache-tier for the specified pool.
-
-.. option:: -d, --debug
-
-    Launch in debug mode.
-
-.. option:: -e
-
-    Create an erasure pool.
-
-.. option:: -f, --filestore
-
-    Use filestore as the osd objectstore backend.
-
-.. option:: --hitset <pool> <hit_set_type>
-
-    Enable hitset tracking.
-
 .. option:: -i ip_address
 
     Bind to the specified *ip_address* instead of guessing and resolve from hostname.
@@ -52,10 +28,6 @@ Options
 .. option:: -k
 
     Keep old configuration files instead of overwritting theses.
-
-.. option:: -K, --kstore
-
-    Use kstore as the osd objectstore backend.
 
 .. option:: -l, --localhost
 
@@ -65,69 +37,49 @@ Options
 
     Specifies monitor *ip* address and *port*.
 
-.. option:: --memstore
-
-    Use memstore as the objectstore backend for osds
-
-.. option:: --multimds <count>
-
-    Allow multimds with maximum active count.
-
 .. option:: -n, --new
 
     Create a new cluster.
 
-.. option:: -N, --not-new
+.. option:: -o config
 
-    Reuse existing cluster config (default).
+    Add *config* to all sections in the ceph configuration.
 
 .. option:: --nodaemon
 
     Use ceph-run as wrapper for mon/osd/mds.
 
-.. option:: --nolockdep
-
-    Disable lockdep
-
-.. option:: -o <config>
-
-    Add *config* to all sections in the ceph configuration.
-
-.. option:: --rgw_port <port>
-
-    Specify ceph rgw http listen port.
-
-.. option:: --rgw_frontend <frontend>
-
-    Specify the rgw frontend configuration (default is civetweb).
-
-.. option:: --rgw_compression <compression_type>
-
-    Specify the rgw compression plugin (default is disabled).
-
 .. option:: --smallmds
 
     Configure mds with small limit cache size.
 
-.. option:: --short
+.. option:: -x
 
-    Short object names only; necessary for ext4 dev
+    Enable Cephx (on by default).
+
+.. option:: -X
+
+    Disable Cephx.
+
+.. option:: -d, --debug
+
+    Launch in debug mode
 
 .. option:: --valgrind[_{osd,mds,mon}] 'valgrind_toolname [args...]'
 
     Launch the osd/mds/mon/all the ceph binaries using valgrind with the specified tool and arguments.
 
-.. option:: --without-dashboard
+.. option:: --bluestore
 
-    Do not run using mgr dashboard.
+    Use bluestore as the objectstore backend for osds
 
-.. option:: -x
+.. option:: --memstore
 
-    Enable cephx (on by default).
+    Use memstore as the objectstore backend for osds
 
-.. option:: -X
+.. option:: --cache <pool>
 
-    Disable cephx.
+    Set a cache-tier for the specified pool
 
 
 Environment variables
@@ -161,7 +113,7 @@ the following way::
 
 For eg::
 
-  ./mstart.sh cluster1 -n
+  ./mstart.sh cluster1 -n -r
 
 
 For stopping the cluster, you do::

@@ -19,10 +19,7 @@
 #include "msg/Message.h"
 #include "mon/MgrMap.h"
 
-class MMgrMap : public MessageInstance<MMgrMap> {
-public:
-  friend factory;
-
+class MMgrMap : public Message {
 protected:
   MgrMap map;
 
@@ -30,9 +27,9 @@ public:
   const MgrMap & get_map() {return map;}
 
   MMgrMap() : 
-    MessageInstance(MSG_MGR_MAP) {}
+    Message(MSG_MGR_MAP) {}
   MMgrMap(const MgrMap &map_) :
-    MessageInstance(MSG_MGR_MAP), map(map_)
+    Message(MSG_MGR_MAP), map(map_)
   {
   }
 
@@ -40,13 +37,13 @@ private:
   ~MMgrMap() override {}
 
 public:
-  std::string_view get_type_name() const override { return "mgrmap"; }
+  const char *get_type_name() const override { return "mgrmap"; }
   void print(ostream& out) const override {
     out << get_type_name() << "(e " << map.epoch << ")";
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(map, p);
   }
   void encode_payload(uint64_t features) override {

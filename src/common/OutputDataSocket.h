@@ -15,9 +15,7 @@
 #ifndef CEPH_COMMON_OUTPUTDATASOCKET_H
 #define CEPH_COMMON_OUTPUTDATASOCKET_H
 
-#include "common/ceph_mutex.h"
-#include "common/Thread.h"
-#include "include/buffer.h"
+#include "common/Cond.h"
 
 class CephContext;
 
@@ -58,8 +56,8 @@ protected:
 
   std::list<bufferlist> data;
 
-  ceph::mutex m_lock = ceph::make_mutex("OutputDataSocket::m_lock");
-  ceph::condition_variable cond;
+  Mutex m_lock;
+  Cond cond;
 
   bufferlist delim;
 };

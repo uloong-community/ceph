@@ -20,26 +20,33 @@
 #include "msg/Message.h"
 #include "include/encoding.h"
 
-class MRoute : public MessageInstance<MRoute> {
-public:
-  friend factory;
+struct MRoute : public Message {
 
-  static constexpr int HEAD_VERSION = 3;
-  static constexpr int COMPAT_VERSION = 3;
+  static const int HEAD_VERSION = 3;
+  static const int COMPAT_VERSION = 3;
 
   uint64_t session_mon_tid;
   Message *msg;
+  entity_inst_t dest;
   epoch_t send_osdmap_first;
   
-  MRoute() : MessageInstance(MSG_ROUTE, HEAD_VERSION, COMPAT_VERSION),
+  MRoute() : Message(MSG_ROUTE, HEAD_VERSION, COMPAT_VERSION),
 	     session_mon_tid(0),
 	     msg(NULL),
 	     send_osdmap_first(0) {}
   MRoute(uint64_t t, Message *m)
-    : MessageInstance(MSG_ROUTE, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_ROUTE, HEAD_VERSION, COMPAT_VERSION),
       session_mon_tid(t),
       msg(m),
       send_osdmap_first(0) {}
+  MRoute(bufferlist bl, const entity_inst_t& i)
+    : Message(MSG_ROUTE, HEAD_VERSION, COMPAT_VERSION),
+      session_mon_tid(0),
+      dest(i),
+      send_osdmap_first(0) {
+    bufferlist::iterator p = bl.begin();
+    msg = decode_message(NULL, 0, p);
+  }
 private:
   ~MRoute() override {
     if (msg)
@@ -48,10 +55,9 @@ private:
 
 public:
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(session_mon_tid, p);
-    entity_inst_t dest_unused;
-    decode(dest_unused, p);
+    decode(dest, p);
     bool m;
     decode(m, p);
     if (m)
@@ -61,8 +67,7 @@ public:
   void encode_payload(uint64_t features) override {
     using ceph::encode;
     encode(session_mon_tid, payload);
-    entity_inst_t dest_unused;
-    encode(dest_unused, payload, features);
+    encode(dest, payload, features);
     bool m = msg ? true : false;
     encode(m, payload);
     if (msg)
@@ -70,7 +75,7 @@ public:
     encode(send_osdmap_first, payload);
   }
 
-  std::string_view get_type_name() const override { return "route"; }
+  const char *get_type_name() const override { return "route"; }
   void print(ostream& o) const override {
     if (msg)
       o << "route(" << *msg;
@@ -81,7 +86,7 @@ public:
     if (session_mon_tid)
       o << " tid " << session_mon_tid << ")";
     else
-      o << " tid (none)";
+      o << " to " << dest << ")";
   }
 };
 

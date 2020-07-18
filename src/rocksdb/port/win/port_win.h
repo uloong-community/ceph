@@ -9,7 +9,8 @@
 //
 // See port_example.h for documentation for the following types/functions.
 
-#pragma once
+#ifndef STORAGE_LEVELDB_PORT_PORT_WIN_H_
+#define STORAGE_LEVELDB_PORT_PORT_WIN_H_
 
 // Always want minimum headers
 #ifndef WIN32_LEAN_AND_MEAN
@@ -243,9 +244,14 @@ extern void InitOnce(OnceType* once, void (*initializer)());
 #endif
 
 #ifdef ROCKSDB_JEMALLOC
+#include "jemalloc/jemalloc.h"
 // Separate inlines so they can be replaced if needed
-void* jemalloc_aligned_alloc(size_t size, size_t alignment) ROCKSDB_NOEXCEPT;
-void jemalloc_aligned_free(void* p) ROCKSDB_NOEXCEPT;
+inline void* jemalloc_aligned_alloc( size_t size, size_t alignment) {
+  return je_aligned_alloc(alignment, size);
+}
+inline void jemalloc_aligned_free(void* p) {
+  je_free(p);
+}
 #endif
 
 inline void *cacheline_aligned_alloc(size_t size) {
@@ -340,3 +346,5 @@ using port::pthread_getspecific;
 using port::truncate;
 
 }  // namespace rocksdb
+
+#endif  // STORAGE_LEVELDB_PORT_PORT_WIN_H_

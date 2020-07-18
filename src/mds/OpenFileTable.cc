@@ -36,8 +36,8 @@ void OpenFileTable::get_ref(CInode *in)
   do {
     auto p = anchor_map.find(in->ino());
     if (p != anchor_map.end()) {
-      ceph_assert(in->state_test(CInode::STATE_TRACKEDBYOFT));
-      ceph_assert(p->second.nref > 0);
+      assert(in->state_test(CInode::STATE_TRACKEDBYOFT));
+      assert(p->second.nref > 0);
       p->second.nref++;
       break;
     }
@@ -48,13 +48,13 @@ void OpenFileTable::get_ref(CInode *in)
     auto ret = anchor_map.emplace(std::piecewise_construct, std::forward_as_tuple(in->ino()),
 				  std::forward_as_tuple(in->ino(), (pin ? pin->ino() : inodeno_t(0)),
 				  (dn ? dn->get_name() : string()), in->d_type(), 1));
-    ceph_assert(ret.second == true);
+    assert(ret.second == true);
     in->state_set(CInode::STATE_TRACKEDBYOFT);
 
     auto ret1 = dirty_items.emplace(in->ino(), (int)DIRTY_NEW);
     if (!ret1.second) {
       int omap_idx = ret1.first->second;
-      ceph_assert(omap_idx >= 0);
+      assert(omap_idx >= 0);
       ret.first->second.omap_idx = omap_idx;
     }
 
@@ -65,10 +65,10 @@ void OpenFileTable::get_ref(CInode *in)
 void OpenFileTable::put_ref(CInode *in)
 {
   do {
-    ceph_assert(in->state_test(CInode::STATE_TRACKEDBYOFT));
+    assert(in->state_test(CInode::STATE_TRACKEDBYOFT));
     auto p = anchor_map.find(in->ino());
-    ceph_assert(p != anchor_map.end());
-    ceph_assert(p->second.nref > 0);
+    assert(p != anchor_map.end());
+    assert(p->second.nref > 0);
 
     if (p->second.nref > 1) {
       p->second.nref--;
@@ -78,11 +78,11 @@ void OpenFileTable::put_ref(CInode *in)
     CDentry *dn = in->get_parent_dn();
     CInode *pin = dn ? dn->get_dir()->get_inode() : nullptr;
     if (dn) {
-      ceph_assert(p->second.dirino == pin->ino());
-      ceph_assert(p->second.d_name == dn->get_name());
+      assert(p->second.dirino == pin->ino());
+      assert(p->second.d_name == dn->get_name());
     } else {
-      ceph_assert(p->second.dirino == inodeno_t(0));
-      ceph_assert(p->second.d_name == "");
+      assert(p->second.dirino == inodeno_t(0));
+      assert(p->second.d_name == "");
     }
 
     int omap_idx = p->second.omap_idx;
@@ -92,10 +92,10 @@ void OpenFileTable::put_ref(CInode *in)
     auto ret = dirty_items.emplace(in->ino(), omap_idx);
     if (!ret.second) {
       if (ret.first->second == DIRTY_NEW) {
-	ceph_assert(omap_idx < 0);
+	assert(omap_idx < 0);
 	dirty_items.erase(ret.first);
       } else {
-	ceph_assert(omap_idx >= 0);
+	assert(omap_idx >= 0);
 	ret.first->second = omap_idx;
       }
     }
@@ -109,7 +109,7 @@ void OpenFileTable::add_inode(CInode *in)
   dout(10) << __func__ << " " << *in << dendl;
   if (!in->is_dir()) {
     auto p = anchor_map.find(in->ino());
-    ceph_assert(p == anchor_map.end());
+    assert(p == anchor_map.end());
   }
   get_ref(in);
 }
@@ -119,8 +119,8 @@ void OpenFileTable::remove_inode(CInode *in)
   dout(10) << __func__ << " " << *in << dendl;
   if (!in->is_dir()) {
     auto p = anchor_map.find(in->ino());
-    ceph_assert(p != anchor_map.end());
-    ceph_assert(p->second.nref == 1);
+    assert(p != anchor_map.end());
+    assert(p->second.nref == 1);
   }
   put_ref(in);
 }
@@ -128,10 +128,10 @@ void OpenFileTable::remove_inode(CInode *in)
 void OpenFileTable::add_dirfrag(CDir *dir)
 {
   dout(10) << __func__ << " " << *dir << dendl;
-  ceph_assert(!dir->state_test(CDir::STATE_TRACKEDBYOFT));
+  assert(!dir->state_test(CDir::STATE_TRACKEDBYOFT));
   dir->state_set(CDir::STATE_TRACKEDBYOFT);
   auto ret = dirfrags.insert(dir->dirfrag());
-  ceph_assert(ret.second);
+  assert(ret.second);
   get_ref(dir->get_inode());
   dirty_items.emplace(dir->ino(), (int)DIRTY_UNDEF);
 }
@@ -139,10 +139,10 @@ void OpenFileTable::add_dirfrag(CDir *dir)
 void OpenFileTable::remove_dirfrag(CDir *dir)
 {
   dout(10) << __func__ << " " << *dir << dendl;
-  ceph_assert(dir->state_test(CDir::STATE_TRACKEDBYOFT));
+  assert(dir->state_test(CDir::STATE_TRACKEDBYOFT));
   dir->state_clear(CDir::STATE_TRACKEDBYOFT);
   auto p = dirfrags.find(dir->dirfrag());
-  ceph_assert(p != dirfrags.end());
+  assert(p != dirfrags.end());
   dirfrags.erase(p);
   dirty_items.emplace(dir->ino(), (int)DIRTY_UNDEF);
   put_ref(dir->get_inode());
@@ -152,10 +152,10 @@ void OpenFileTable::notify_link(CInode *in)
 {
   dout(10) << __func__ << " " << *in << dendl;
   auto p = anchor_map.find(in->ino());
-  ceph_assert(p != anchor_map.end());
-  ceph_assert(p->second.nref > 0);
-  ceph_assert(p->second.dirino == inodeno_t(0));
-  ceph_assert(p->second.d_name == "");
+  assert(p != anchor_map.end());
+  assert(p->second.nref > 0);
+  assert(p->second.dirino == inodeno_t(0));
+  assert(p->second.d_name == "");
 
   CDentry *dn = in->get_parent_dn();
   CInode *pin = dn->get_dir()->get_inode();
@@ -171,13 +171,13 @@ void OpenFileTable::notify_unlink(CInode *in)
 {
   dout(10) << __func__ << " " << *in << dendl;
   auto p = anchor_map.find(in->ino());
-  ceph_assert(p != anchor_map.end());
-  ceph_assert(p->second.nref > 0);
+  assert(p != anchor_map.end());
+  assert(p->second.nref > 0);
 
   CDentry *dn = in->get_parent_dn();
   CInode *pin = dn->get_dir()->get_inode();
-  ceph_assert(p->second.dirino == pin->ino());
-  ceph_assert(p->second.d_name == dn->get_name());
+  assert(p->second.dirino == pin->ino());
+  assert(p->second.d_name == dn->get_name());
 
   p->second.dirino = inodeno_t(0);
   p->second.d_name = "";
@@ -208,10 +208,10 @@ class C_IO_OFT_Save : public MDSIOContextBase {
 protected:
   OpenFileTable *oft;
   uint64_t log_seq;
-  MDSContext *fin;
+  MDSInternalContextBase *fin;
   MDSRank *get_mds() override { return oft->mds; }
 public:
-  C_IO_OFT_Save(OpenFileTable *t, uint64_t s, MDSContext *c) :
+  C_IO_OFT_Save(OpenFileTable *t, uint64_t s, MDSInternalContextBase *c) :
     oft(t), log_seq(s), fin(c) {}
   void finish(int r) {
     oft->_commit_finish(r, log_seq, fin);
@@ -221,7 +221,7 @@ public:
   }
 };
 
-void OpenFileTable::_commit_finish(int r, uint64_t log_seq, MDSContext *fin)
+void OpenFileTable::_commit_finish(int r, uint64_t log_seq, MDSInternalContextBase *fin)
 {
   dout(10) << __func__ << " log_seq " << log_seq << dendl;
   if (r < 0) {
@@ -229,8 +229,8 @@ void OpenFileTable::_commit_finish(int r, uint64_t log_seq, MDSContext *fin)
     return;
   }
 
-  ceph_assert(log_seq <= committing_log_seq);
-  ceph_assert(log_seq >= committed_log_seq);
+  assert(log_seq <= committing_log_seq);
+  assert(log_seq >= committed_log_seq);
   committed_log_seq = log_seq;
   num_pending_commit--;
 
@@ -242,11 +242,11 @@ class C_IO_OFT_Journal : public MDSIOContextBase {
 protected:
   OpenFileTable *oft;
   uint64_t log_seq;
-  MDSContext *fin;
+  MDSInternalContextBase *fin;
   std::map<unsigned, std::vector<ObjectOperation> > ops_map;
   MDSRank *get_mds() override { return oft->mds; }
 public:
-  C_IO_OFT_Journal(OpenFileTable *t, uint64_t s, MDSContext *c,
+  C_IO_OFT_Journal(OpenFileTable *t, uint64_t s, MDSInternalContextBase *c,
 		   std::map<unsigned, std::vector<ObjectOperation> >& ops) :
     oft(t), log_seq(s), fin(c) {
     ops_map.swap(ops);
@@ -259,7 +259,7 @@ public:
   }
 };
 
-void OpenFileTable::_journal_finish(int r, uint64_t log_seq, MDSContext *c,
+void OpenFileTable::_journal_finish(int r, uint64_t log_seq, MDSInternalContextBase *c,
 				    std::map<unsigned, std::vector<ObjectOperation> >& ops_map)
 {
   dout(10) << __func__ << " log_seq " << log_seq << dendl;
@@ -286,13 +286,13 @@ void OpenFileTable::_journal_finish(int r, uint64_t log_seq, MDSContext *c,
   return;
 }
 
-void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
+void OpenFileTable::commit(MDSInternalContextBase *c, uint64_t log_seq, int op_prio)
 {
   dout(10) << __func__ << " log_seq " << log_seq << dendl;
 
-  ceph_assert(num_pending_commit == 0);
+  assert(num_pending_commit == 0);
   num_pending_commit++;
-  ceph_assert(log_seq >= committing_log_seq);
+  assert(log_seq >= committing_log_seq);
   committing_log_seq = log_seq;
 
   omap_version++;
@@ -330,7 +330,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
       if (journal_state == JOURNAL_NONE)
 	journal_state = JOURNAL_START;
       else
-	ceph_assert(journal_state == JOURNAL_START);
+	assert(journal_state == JOURNAL_START);
 
       bufferlist header;
       _encode_header(header, journal_state);
@@ -422,24 +422,24 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
   }
 
   for (auto& it : dirty_items) {
-    frag_vec_t frags;
+    list<frag_t> fgls;
     auto p = anchor_map.find(it.first);
     if (p != anchor_map.end()) {
       for (auto q = dirfrags.lower_bound(dirfrag_t(it.first, 0));
 	   q != dirfrags.end() && q->ino == it.first;
 	   ++q)
-	frags.push_back(q->frag);
+	fgls.push_back(q->frag);
     }
 
     if (first_commit) {
       auto q = loaded_anchor_map.find(it.first);
       if (q != loaded_anchor_map.end()) {
-	ceph_assert(p != anchor_map.end());
+	assert(p != anchor_map.end());
 	p->second.omap_idx = q->second.omap_idx;
 	bool same = p->second == q->second;
 	if (same) {
 	  auto r = loaded_dirfrags.lower_bound(dirfrag_t(it.first, 0));
-	  for (const auto& fg : frags) {
+	  for (auto fg : fgls) {
 	    if (r == loaded_dirfrags.end() || !(*r == dirfrag_t(it.first, fg))) {
 	      same = false;
 	      break;
@@ -462,7 +462,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
     if (p != anchor_map.end()) {
       omap_idx = p->second.omap_idx;
       if (omap_idx < 0) {
-	ceph_assert(it.second == DIRTY_NEW);
+	assert(it.second == DIRTY_NEW);
 	// find omap object to store the key
 	for (unsigned i = first_free_idx; i < omap_num_objs; i++) {
 	  if (omap_num_items[i] < MAX_ITEMS_PER_OBJ)
@@ -470,7 +470,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
 	}
 	if (omap_idx < 0) {
 	  ++omap_num_objs;
-	  ceph_assert(omap_num_objs <= MAX_OBJECTS);
+	  assert(omap_num_objs <= MAX_OBJECTS);
 	  omap_num_items.resize(omap_num_objs);
 	  omap_updates.resize(omap_num_objs);
 	  omap_updates.back().clear = true;
@@ -484,7 +484,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
     } else {
       omap_idx = it.second;
       unsigned& count = omap_num_items.at(omap_idx);
-      ceph_assert(count > 0);
+      assert(count > 0);
       --count;
       if ((unsigned)omap_idx < first_free_idx && count < MAX_ITEMS_PER_OBJ)
 	first_free_idx = omap_idx;
@@ -494,7 +494,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
     if (p != anchor_map.end()) {
       bufferlist bl;
       encode(p->second, bl);
-      encode(frags, bl);
+      encode(fgls, bl);
 
       ctl.write_size += bl.length() + len + 2 * sizeof(__u32);
       ctl.to_update[key].swap(bl);
@@ -518,7 +518,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
 
       int omap_idx = it.second.omap_idx;
       unsigned& count = omap_num_items.at(omap_idx);
-      ceph_assert(count > 0);
+      assert(count > 0);
       --count;
 
       auto& ctl = omap_updates.at(omap_idx);
@@ -549,7 +549,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
       if (omap_num_items[i] > 0)
 	used_objs = i + 1;
     }
-    ceph_assert(total_items == anchor_map.size());
+    assert(total_items == anchor_map.size());
     // adjust omap object count
     if (used_objs < omap_num_objs) {
       omap_num_objs = used_objs;
@@ -559,8 +559,8 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
     // does not change.
     if (!journaled && old_num_objs == omap_num_objs &&
 	objs_to_write.size() <= 1) {
-      ceph_assert(journal_state == JOURNAL_NONE);
-      ceph_assert(!gather.has_subs());
+      assert(journal_state == JOURNAL_NONE);
+      assert(!gather.has_subs());
 
       unsigned omap_idx = objs_to_write.empty() ? 0 : objs_to_write.front();
       create_op_func(omap_idx, true);
@@ -578,19 +578,19 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
   }
 
   if (journal_state == JOURNAL_START) {
-    ceph_assert(gather.has_subs());
+    assert(gather.has_subs());
     journal_state = JOURNAL_FINISH;
   } else {
     // only object count changes
-    ceph_assert(journal_state == JOURNAL_NONE);
-    ceph_assert(!gather.has_subs());
+    assert(journal_state == JOURNAL_NONE);
+    assert(!gather.has_subs());
   }
 
   for (unsigned omap_idx = 0; omap_idx < omap_updates.size(); omap_idx++) {
     auto& ctl = omap_updates[omap_idx];
-    ceph_assert(ctl.to_update.empty() && ctl.to_remove.empty());
+    assert(ctl.to_update.empty() && ctl.to_remove.empty());
     if (ctl.journal_idx == 0)
-      ceph_assert(ctl.journaled_update.empty() && ctl.journaled_remove.empty());
+      assert(ctl.journaled_update.empty() && ctl.journaled_remove.empty());
 
     bool first = true;
     for (auto& it : ctl.journaled_update) {
@@ -626,7 +626,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
       create_op_func(omap_idx, first);
   }
 
-  ceph_assert(!ops_map.empty());
+  assert(!ops_map.empty());
   if (journal_state == JOURNAL_FINISH) {
     gather.set_finisher(new C_OnFinisher(new C_IO_OFT_Journal(this, log_seq, c, ops_map),
 					 mds->finisher));
@@ -698,7 +698,7 @@ void OpenFileTable::_load_finish(int op_r, int header_r, int values_r,
   int err = -EINVAL;
 
   auto decode_func = [this](unsigned idx, inodeno_t ino, bufferlist &bl) {
-    auto p = bl.cbegin();
+    bufferlist::iterator p = bl.begin();
 
     size_t count = loaded_anchor_map.size();
     auto it = loaded_anchor_map.emplace_hint(loaded_anchor_map.end(),
@@ -707,13 +707,13 @@ void OpenFileTable::_load_finish(int op_r, int header_r, int values_r,
 					    std::make_tuple());
     RecoveredAnchor& anchor = it->second;
     decode(anchor, p);
-    ceph_assert(ino == anchor.ino);
+    assert(ino == anchor.ino);
     anchor.omap_idx = idx;
     anchor.auth = MDS_RANK_NONE;
 
-    frag_vec_t frags;
-    decode(frags, p);
-    for (const auto& fg : frags)
+    list<frag_t> fgls;
+    decode(fgls, p);
+    for (auto fg : fgls)
       loaded_dirfrags.insert(loaded_dirfrags.end(), dirfrag_t(anchor.ino, fg));
 
     if (loaded_anchor_map.size() > count)
@@ -728,7 +728,7 @@ void OpenFileTable::_load_finish(int op_r, int header_r, int values_r,
 
   try {
     if (first) {
-      auto p = header_bl.cbegin();
+      bufferlist::iterator p = header_bl.begin();
 
       string magic;
       version_t version;
@@ -772,7 +772,7 @@ void OpenFileTable::_load_finish(int op_r, int header_r, int values_r,
 	omap_num_items.resize(omap_num_objs);
 	journal_state = jstate;
       } else if (version == omap_version) {
-	ceph_assert(omap_num_objs == num_objs);
+	assert(omap_num_objs == num_objs);
 	if (jstate > journal_state)
 	  journal_state = jstate;
       }
@@ -839,7 +839,7 @@ void OpenFileTable::_load_finish(int op_r, int header_r, int values_r,
 	for (auto& it : loaded_journal) {
 	  if (journal_state != JOURNAL_FINISH)
 	    continue;
-	  auto p = it.second.cbegin();
+	  bufferlist::iterator p = it.second.begin();
 	  version_t version;
 	  std::map<string, bufferlist> to_update;
 	  std::set<string> to_remove;
@@ -858,10 +858,10 @@ void OpenFileTable::_load_finish(int op_r, int header_r, int values_r,
 	  for (auto& q : to_remove) {
 	    inodeno_t ino;
 	    sscanf(q.c_str(), "%llx",(unsigned long long*)&ino.val);
-	    ceph_assert(ino.val > 0);
+	    assert(ino.val > 0);
 	    if (loaded_anchor_map.erase(ino)) {
 	      unsigned& count = omap_num_items[omap_idx];
-	      ceph_assert(count > 0);
+	      assert(count > 0);
 	      --count;
 	    }
 	    auto r = loaded_dirfrags.lower_bound(dirfrag_t(ino, 0));
@@ -924,10 +924,10 @@ out:
   waiting_for_load.clear();
 }
 
-void OpenFileTable::load(MDSContext *onload)
+void OpenFileTable::load(MDSInternalContextBase *onload)
 {
   dout(10) << __func__ << dendl;
-  ceph_assert(!load_done);
+  assert(!load_done);
   if (onload)
     waiting_for_load.push_back(onload);
 
@@ -976,7 +976,7 @@ bool OpenFileTable::get_ancestors(inodeno_t ino, vector<inode_backpointer_t>& an
   return true;
 }
 
-class C_OFT_OpenInoFinish: public MDSContext {
+class C_OFT_OpenInoFinish: public MDSInternalContextBase {
   OpenFileTable *oft;
   inodeno_t ino;
   MDSRank *get_mds() override { return oft->mds; }
@@ -991,7 +991,7 @@ void OpenFileTable::_open_ino_finish(inodeno_t ino, int r)
 {
   if (prefetch_state == DIR_INODES && r >= 0 && ino != inodeno_t(0)) {
     auto p = loaded_anchor_map.find(ino);
-    ceph_assert(p != loaded_anchor_map.end());
+    assert(p != loaded_anchor_map.end());
     p->second.auth = mds_rank_t(r);
   }
 
@@ -1010,7 +1010,7 @@ void OpenFileTable::_open_ino_finish(inodeno_t ino, int r)
       finish_contexts(g_ceph_context, waiting_for_prefetch);
       waiting_for_prefetch.clear();
     } else {
-      ceph_abort();
+      assert(0);
     }
   }
 }
@@ -1018,7 +1018,7 @@ void OpenFileTable::_open_ino_finish(inodeno_t ino, int r)
 void OpenFileTable::_prefetch_dirfrags()
 {
   dout(10) << __func__ << dendl;
-  ceph_assert(prefetch_state == DIRFRAGS);
+  assert(prefetch_state == DIRFRAGS);
 
   MDCache *mdcache = mds->mdcache;
   list<CDir*> fetch_queue;
@@ -1042,13 +1042,13 @@ void OpenFileTable::_prefetch_dirfrags()
       if (dir->is_auth() && !dir->is_complete())
 	fetch_queue.push_back(dir);
     } else {
-      frag_vec_t leaves;
-      diri->dirfragtree.get_leaves_under(df.frag, leaves);
-      for (const auto& leaf : leaves) {
+      list<frag_t> fgls;
+      diri->dirfragtree.get_leaves_under(df.frag, fgls);
+      for (auto fg : fgls) {
 	if (diri->is_auth()) {
-	  dir = diri->get_or_open_dirfrag(mdcache, leaf);
+	  dir = diri->get_or_open_dirfrag(mdcache, fg);
 	} else {
-	  dir = diri->get_dirfrag(leaf);
+	  dir = diri->get_dirfrag(fg);
 	}
 	if (dir && dir->is_auth() && !dir->is_complete())
 	  fetch_queue.push_back(dir);
@@ -1060,7 +1060,7 @@ void OpenFileTable::_prefetch_dirfrags()
   int num_opening_dirfrags = 0;
   for (auto dir : fetch_queue) {
     if (dir->state_test(CDir::STATE_REJOINUNDEF))
-      ceph_assert(dir->get_inode()->dirfragtree.is_leaf(dir->get_frag()));
+      assert(dir->get_inode()->dirfragtree.is_leaf(dir->get_frag()));
     dir->fetch(gather.new_sub());
 
     if (!(++num_opening_dirfrags % 1000))
@@ -1084,7 +1084,7 @@ void OpenFileTable::_prefetch_dirfrags()
 void OpenFileTable::_prefetch_inodes()
 {
   dout(10) << __func__ << " state " << prefetch_state << dendl;
-  ceph_assert(!num_opening_inodes);
+  assert(!num_opening_inodes);
   num_opening_inodes = 1;
 
   int64_t pool;
@@ -1093,7 +1093,7 @@ void OpenFileTable::_prefetch_inodes()
   else if (prefetch_state == FILE_INODES)
     pool = mds->mdsmap->get_first_data_pool();
   else
-    ceph_abort();
+    assert(0);
 
   MDCache *mdcache = mds->mdcache;
 
@@ -1138,7 +1138,7 @@ void OpenFileTable::_prefetch_inodes()
 bool OpenFileTable::prefetch_inodes()
 {
   dout(10) << __func__ << dendl;
-  ceph_assert(!prefetch_state);
+  assert(!prefetch_state);
   prefetch_state = DIR_INODES;
 
   if (!load_done) {

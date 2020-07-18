@@ -19,6 +19,7 @@
 #include "include/stringify.h"
 #include "include/util.h"
 
+#include "messages/MMDSBeacon.h"
 #include "mon/MonClient.h"
 #include "mds/MDLog.h"
 #include "mds/MDSRank.h"
@@ -39,7 +40,7 @@ using namespace std::chrono_literals;
 Beacon::Beacon(CephContext *cct, MonClient *monc, std::string_view name)
   :
     Dispatcher(cct),
-    beacon_interval(g_conf()->mds_beacon_interval),
+    beacon_interval(g_conf->mds_beacon_interval),
     monc(monc),
     name(name)
 {
@@ -60,11 +61,16 @@ void Beacon::shutdown()
   }
 }
 
-void Beacon::init(const MDSMap &mdsmap)
+void Beacon::init(MDSMap const *mdsmap)
 {
   std::unique_lock lock(mutex);
+  assert(mdsmap != NULL);
 
   _notify_mdsmap(mdsmap);
+  standby_for_rank = mds_rank_t(g_conf->mds_standby_for_rank);
+  standby_for_name = g_conf->mds_standby_for_name;
+  standby_for_fscid = fs_cluster_id_t(g_conf->mds_standby_for_fscid);
+  standby_replay = g_conf->mds_standby_replay;
 
   sender = std::thread([this]() {
     std::unique_lock<std::mutex> lock(mutex);
@@ -86,22 +92,24 @@ void Beacon::init(const MDSMap &mdsmap)
   });
 }
 
-bool Beacon::ms_can_fast_dispatch2(const Message::const_ref& m) const
+bool Beacon::ms_can_fast_dispatch(const Message *m) const
 {
   return m->get_type() == MSG_MDS_BEACON;
 }
 
-void Beacon::ms_fast_dispatch2(const Message::ref& m)
+void Beacon::ms_fast_dispatch(Message *m)
 {
-  bool handled = ms_dispatch2(m);
-  ceph_assert(handled);
+  bool handled = ms_dispatch(m);
+  assert(handled);
 }
 
-bool Beacon::ms_dispatch2(const Message::ref& m)
+bool Beacon::ms_dispatch(Message *m)
 {
   if (m->get_type() == MSG_MDS_BEACON) {
     if (m->get_connection()->get_peer_type() == CEPH_ENTITY_TYPE_MON) {
-      handle_mds_beacon(MMDSBeacon::msgref_cast(m));
+      handle_mds_beacon(static_cast<MMDSBeacon*>(m));
+    } else {
+      m->put();
     }
     return true;
   }
@@ -115,9 +123,10 @@ bool Beacon::ms_dispatch2(const Message::ref& m)
  *
  * This function puts the passed message before returning
  */
-void Beacon::handle_mds_beacon(const MMDSBeacon::const_ref &m)
+void Beacon::handle_mds_beacon(MMDSBeacon *m)
 {
   std::unique_lock lock(mutex);
+  assert(m != NULL);
 
   version_t seq = m->get_seq();
 
@@ -131,7 +140,7 @@ void Beacon::handle_mds_beacon(const MMDSBeacon::const_ref &m)
 
     dout(5) << "received beacon reply " << ceph_mds_state_name(m->get_state()) << " seq " << m->get_seq() << " rtt " << rtt << dendl;
 
-    if (laggy && rtt < g_conf()->mds_beacon_grace) {
+    if (laggy && rtt < g_conf->mds_beacon_grace) {
       dout(0) << " MDS is no longer laggy" << dendl;
       laggy = false;
       last_laggy = now;
@@ -146,6 +155,7 @@ void Beacon::handle_mds_beacon(const MMDSBeacon::const_ref &m)
     dout(1) << "discarding unexpected beacon reply " << ceph_mds_state_name(m->get_state())
 	    << " seq " << m->get_seq() << " dne" << dendl;
   }
+  m->put();
 }
 
 
@@ -194,9 +204,9 @@ bool Beacon::_send()
 
   seq_stamp[last_seq] = now;
 
-  ceph_assert(want_state != MDSMap::STATE_NULL);
+  assert(want_state != MDSMap::STATE_NULL);
   
-  auto beacon = MMDSBeacon::create(
+  MMDSBeacon *beacon = new MMDSBeacon(
       monc->get_fsid(), mds_gid_t(monc->get_global_id()),
       name,
       epoch,
@@ -204,16 +214,20 @@ bool Beacon::_send()
       last_seq,
       CEPH_FEATURES_SUPPORTED_DEFAULT);
 
+  beacon->set_standby_for_rank(standby_for_rank);
+  beacon->set_standby_for_name(standby_for_name);
+  beacon->set_standby_for_fscid(standby_for_fscid);
+  beacon->set_standby_replay(standby_replay);
   beacon->set_health(health);
   beacon->set_compat(compat);
   // piggyback the sys info on beacon msg
   if (want_state == MDSMap::STATE_BOOT) {
     map<string, string> sys_info;
     collect_sys_info(&sys_info, cct);
-    sys_info["addr"] = stringify(monc->get_myaddrs());
+    sys_info["addr"] = stringify(monc->get_myaddr());
     beacon->set_sys_info(sys_info);
   }
-  monc->send_mon_message(beacon.detach());
+  monc->send_mon_message(beacon);
   last_send = now;
   return true;
 }
@@ -221,21 +235,23 @@ bool Beacon::_send()
 /**
  * Call this when there is a new MDSMap available
  */
-void Beacon::notify_mdsmap(const MDSMap &mdsmap)
+void Beacon::notify_mdsmap(MDSMap const *mdsmap)
 {
   std::unique_lock lock(mutex);
+  assert(mdsmap != NULL);
 
   _notify_mdsmap(mdsmap);
 }
 
-void Beacon::_notify_mdsmap(const MDSMap &mdsmap)
+void Beacon::_notify_mdsmap(MDSMap const *mdsmap)
 {
-  ceph_assert(mdsmap.get_epoch() >= epoch);
+  assert(mdsmap != NULL);
+  assert(mdsmap->get_epoch() >= epoch);
 
-  if (mdsmap.get_epoch() != epoch) {
-    epoch = mdsmap.get_epoch();
+  if (mdsmap->get_epoch() != epoch) {
+    epoch = mdsmap->get_epoch();
     compat = MDSMap::get_compat_set_default();
-    compat.merge(mdsmap.compat);
+    compat.merge(mdsmap->compat);
   }
 }
 
@@ -246,18 +262,26 @@ bool Beacon::is_laggy()
 
   auto now = clock::now();
   auto since = std::chrono::duration<double>(now-last_acked_stamp).count();
-  if (since > g_conf()->mds_beacon_grace) {
+  if (since > g_conf->mds_beacon_grace) {
     if (!laggy) {
-      dout(1) << "MDS connection to Monitors appears to be laggy; " << since
-	      << "s since last acked beacon" << dendl;
+      dout(1) << "is_laggy " << since << " > " << g_conf->mds_beacon_grace
+              << " since last acked beacon" << dendl;
     }
     laggy = true;
+    auto last_reconnect = std::chrono::duration<double>(now-last_mon_reconnect).count();
+    if (since > (g_conf->mds_beacon_grace*2) && last_reconnect > g_conf->mds_beacon_interval) {
+      // maybe it's not us?
+      dout(1) << "initiating monitor reconnect; maybe we're not the slow one"
+              << dendl;
+      last_mon_reconnect = now;
+      monc->reopen_session();
+    }
     return true;
   }
   return false;
 }
 
-void Beacon::set_want_state(const MDSMap &mdsmap, MDSMap::DaemonState const newstate)
+void Beacon::set_want_state(MDSMap const *mdsmap, MDSMap::DaemonState const newstate)
 {
   std::unique_lock lock(mutex);
 
@@ -291,7 +315,7 @@ void Beacon::notify_health(MDSRank const *mds)
   }
 
   // I'm going to touch this MDS, so it must be locked
-  ceph_assert(mds->mds_lock.is_locked_by_me());
+  assert(mds->mds_lock.is_locked_by_me());
 
   health.metrics.clear();
 
@@ -305,14 +329,14 @@ void Beacon::notify_health(MDSRank const *mds)
   // Detect MDS_HEALTH_TRIM condition
   // Arbitrary factor of 2, indicates MDS is not trimming promptly
   {
-    if (mds->mdlog->get_num_segments() > (size_t)(g_conf()->mds_log_max_segments * 2)) {
+    if (mds->mdlog->get_num_segments() > (size_t)(g_conf->mds_log_max_segments * 2)) {
       std::ostringstream oss;
       oss << "Behind on trimming (" << mds->mdlog->get_num_segments()
-        << "/" << g_conf()->mds_log_max_segments << ")";
+        << "/" << g_conf->mds_log_max_segments << ")";
 
       MDSHealthMetric m(MDS_HEALTH_TRIM, HEALTH_WARN, oss.str());
       m.metadata["num_segments"] = stringify(mds->mdlog->get_num_segments());
-      m.metadata["max_segments"] = stringify(g_conf()->mds_log_max_segments);
+      m.metadata["max_segments"] = stringify(g_conf->mds_log_max_segments);
       health.metrics.push_back(m);
     }
   }
@@ -345,7 +369,7 @@ void Beacon::notify_health(MDSRank const *mds)
       late_cap_metrics.push_back(m);
     }
 
-    if (late_cap_metrics.size() <= (size_t)g_conf()->mds_health_summarize_threshold) {
+    if (late_cap_metrics.size() <= (size_t)g_conf->mds_health_summarize_threshold) {
       health.metrics.splice(health.metrics.end(), late_cap_metrics);
     } else {
       std::ostringstream oss;
@@ -366,36 +390,49 @@ void Beacon::notify_health(MDSRank const *mds)
     set<Session*> sessions;
     mds->sessionmap.get_client_session_set(sessions);
 
-    const auto recall_warning_threshold = g_conf().get_val<Option::size_t>("mds_recall_warning_threshold");
-    const auto max_completed_requests = g_conf()->mds_max_completed_requests;
-    const auto max_completed_flushes = g_conf()->mds_max_completed_flushes;
+    auto mds_recall_state_timeout = g_conf->mds_recall_state_timeout;
+    auto last_recall = mds->mdcache->last_recall_state;
+    auto last_recall_span = std::chrono::duration<double>(clock::now()-last_recall).count();
+    bool recall_state_timedout = last_recall_span > mds_recall_state_timeout;
+
     std::list<MDSHealthMetric> late_recall_metrics;
     std::list<MDSHealthMetric> large_completed_requests_metrics;
     for (auto& session : sessions) {
-      const uint64_t recall_caps = session->get_recall_caps();
-      if (recall_caps > recall_warning_threshold) {
-        dout(2) << "Session " << *session <<
-             " is not releasing caps fast enough. Recalled caps at " << recall_caps
-          << " > " << recall_warning_threshold << " (mds_recall_warning_threshold)." << dendl;
-        std::ostringstream oss;
-        oss << "Client " << session->get_human_name() << " failing to respond to cache pressure";
-        MDSHealthMetric m(MDS_HEALTH_CLIENT_RECALL, HEALTH_WARN, oss.str());
-        m.metadata["client_id"] = stringify(session->get_client());
-        late_recall_metrics.push_back(m);
+      if (session->recalled_at != Session::time::min()) {
+        auto last_recall_sent = session->last_recall_sent;
+        auto recalled_at = session->recalled_at;
+        auto recalled_at_span = std::chrono::duration<double>(clock::now()-recalled_at).count();
+
+        dout(20) << "Session servicing RECALL " << session->info.inst
+          << ": " << recalled_at_span << "s ago " << session->recall_release_count
+          << "/" << session->recall_count << dendl;
+	if (recall_state_timedout || last_recall_sent < last_recall) {
+	  dout(20) << "  no longer recall" << dendl;
+	  session->clear_recalled_at();
+	} else if (recalled_at_span > mds_recall_state_timeout) {
+          dout(20) << "  exceeded timeout " << recalled_at_span << " vs. " << mds_recall_state_timeout << dendl;
+          std::ostringstream oss;
+	  oss << "Client " << session->get_human_name() << " failing to respond to cache pressure";
+          MDSHealthMetric m(MDS_HEALTH_CLIENT_RECALL, HEALTH_WARN, oss.str());
+          m.metadata["client_id"] = stringify(session->get_client());
+          late_recall_metrics.push_back(m);
+        } else {
+          dout(20) << "  within timeout " << recalled_at_span << " vs. " << mds_recall_state_timeout << dendl;
+        }
       }
       if ((session->get_num_trim_requests_warnings() > 0 &&
-	   session->get_num_completed_requests() >= max_completed_requests) ||
+	   session->get_num_completed_requests() >= g_conf->mds_max_completed_requests) ||
 	  (session->get_num_trim_flushes_warnings() > 0 &&
-	   session->get_num_completed_flushes() >= max_completed_flushes)) {
+	   session->get_num_completed_flushes() >= g_conf->mds_max_completed_flushes)) {
 	std::ostringstream oss;
-	oss << "Client " << session->get_human_name() << " failing to advance its oldest client/flush tid";
+	oss << "Client " << session->get_human_name() << " failing to advance its oldest client/flush tid. ";
 	MDSHealthMetric m(MDS_HEALTH_CLIENT_OLDEST_TID, HEALTH_WARN, oss.str());
 	m.metadata["client_id"] = stringify(session->get_client());
 	large_completed_requests_metrics.push_back(m);
       }
     }
 
-    if (late_recall_metrics.size() <= (size_t)g_conf()->mds_health_summarize_threshold) {
+    if (late_recall_metrics.size() <= (size_t)g_conf->mds_health_summarize_threshold) {
       health.metrics.splice(health.metrics.end(), late_recall_metrics);
     } else {
       std::ostringstream oss;
@@ -407,7 +444,7 @@ void Beacon::notify_health(MDSRank const *mds)
       late_recall_metrics.clear();
     }
 
-    if (large_completed_requests_metrics.size() <= (size_t)g_conf()->mds_health_summarize_threshold) {
+    if (large_completed_requests_metrics.size() <= (size_t)g_conf->mds_health_summarize_threshold) {
       health.metrics.splice(health.metrics.end(), large_completed_requests_metrics);
     } else {
       std::ostringstream oss;
@@ -426,7 +463,7 @@ void Beacon::notify_health(MDSRank const *mds)
     if (slow) {
       dout(20) << slow << " slow request found" << dendl;
       std::ostringstream oss;
-      oss << slow << " slow requests are blocked > " << g_conf()->mds_op_complaint_time << " secs";
+      oss << slow << " slow requests are blocked > " << g_conf->mds_op_complaint_time << " secs";
 
       MDSHealthMetric m(MDS_HEALTH_SLOW_REQUEST, HEALTH_WARN, oss.str());
       health.metrics.push_back(m);
@@ -434,7 +471,7 @@ void Beacon::notify_health(MDSRank const *mds)
   }
 
   {
-    auto complaint_time = g_conf()->osd_op_complaint_time;
+    auto complaint_time = g_conf->osd_op_complaint_time;
     auto now = clock::now();
     auto cutoff = now - ceph::make_timespan(complaint_time);
 

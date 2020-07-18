@@ -1,13 +1,9 @@
 import { Component, EventEmitter, Output } from '@angular/core';
-import { Validators } from '@angular/forms';
+import { FormBuilder, FormGroup, Validators } from '@angular/forms';
 
 import * as _ from 'lodash';
-import { BsModalRef } from 'ngx-bootstrap/modal';
+import { BsModalRef } from 'ngx-bootstrap/modal/bs-modal-ref.service';
 
-import { I18n } from '@ngx-translate/i18n-polyfill';
-import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
-import { CdFormBuilder } from '../../../shared/forms/cd-form-builder';
-import { CdFormGroup } from '../../../shared/forms/cd-form-group';
 import { RgwUserCapability } from '../models/rgw-user-capability';
 
 @Component({
@@ -16,33 +12,32 @@ import { RgwUserCapability } from '../models/rgw-user-capability';
   styleUrls: ['./rgw-user-capability-modal.component.scss']
 })
 export class RgwUserCapabilityModalComponent {
+
   /**
    * The event that is triggered when the 'Add' or 'Update' button
    * has been pressed.
    */
-  @Output()
-  submitAction = new EventEmitter();
+  @Output() submitAction = new EventEmitter();
 
-  formGroup: CdFormGroup;
+  formGroup: FormGroup;
   editing = true;
   types: string[] = [];
-  resource: string;
-  action: string;
 
-  constructor(
-    private formBuilder: CdFormBuilder,
-    public bsModalRef: BsModalRef,
-    private i18n: I18n,
-    public actionLabels: ActionLabelsI18n
-  ) {
-    this.resource = this.i18n('capability');
+  constructor(private formBuilder: FormBuilder,
+              public bsModalRef: BsModalRef) {
     this.createForm();
   }
 
   createForm() {
     this.formGroup = this.formBuilder.group({
-      type: [null, [Validators.required]],
-      perm: [null, [Validators.required]]
+      'type': [
+        null,
+        [Validators.required]
+      ],
+      'perm': [
+        null,
+        [Validators.required]
+      ]
     });
   }
 
@@ -54,7 +49,6 @@ export class RgwUserCapabilityModalComponent {
    */
   setEditing(editing: boolean = true) {
     this.editing = editing;
-    this.action = this.editing ? this.actionLabels.EDIT : this.actionLabels.ADD;
   }
 
   /**
@@ -62,8 +56,8 @@ export class RgwUserCapabilityModalComponent {
    */
   setValues(type: string, perm: string) {
     this.formGroup.setValue({
-      type: type,
-      perm: perm
+      'type': type,
+      'perm': perm
     });
   }
 

@@ -8,29 +8,32 @@ Devices
 BlueStore manages either one, two, or (in certain cases) three storage
 devices.
 
-In the simplest case, BlueStore consumes a single (primary) storage device.
-The storage device is normally used as a whole, occupying the full device that
-is managed directly by BlueStore. This *primary device* is normally identified
-by a ``block`` symlink in the data directory.
+In the simplest case, BlueStore consumes a single (primary) storage
+device.  The storage device is normally partitioned into two parts:
 
-The data directory is a ``tmpfs`` mount which gets populated (at boot time, or
-when ``ceph-volume`` activates it) with all the common OSD files that hold
-information about the OSD, like: its identifier, which cluster it belongs to,
-and its private keyring.
+#. A small partition is formatted with XFS and contains basic metadata
+   for the OSD.  This *data directory* includes information about the
+   OSD (its identifier, which cluster it belongs to, and its private
+   keyring).
+
+#. The rest of the device is normally a large partition occupying the
+   rest of the device that is managed directly by BlueStore contains
+   all of the actual data.  This *primary device* is normally identifed
+   by a ``block`` symlink in data directory.
 
 It is also possible to deploy BlueStore across two additional devices:
 
-* A *WAL device* (identified as ``block.wal`` in the data directory) can be
-  used for BlueStore's internal journal or write-ahead log. It is only useful
-  to use a WAL device if the device is faster than the primary device (e.g.,
-  when it is on an SSD and the primary device is an HDD).
-* A *DB device* (identified as ``block.db`` in the data directory) can be used
-  for storing BlueStore's internal metadata.  BlueStore (or rather, the
-  embedded RocksDB) will put as much metadata as it can on the DB device to
-  improve performance.  If the DB device fills up, metadata will spill back
-  onto the primary device (where it would have been otherwise).  Again, it is
-  only helpful to provision a DB device if it is faster than the primary
-  device.
+* A *WAL device* can be used for BlueStore's internal journal or
+  write-ahead log.  It is identified by the ``block.wal`` symlink in
+  the data directory.  It is only useful to use a WAL device if the
+  device is faster than the primary device (e.g., when it is on an SSD
+  and the primary device is an HDD).
+* A *DB device* can be used for storing BlueStore's internal metadata.
+  BlueStore (or rather, the embedded RocksDB) will put as much
+  metadata as it can on the DB device to improve performance.  If the
+  DB device fills up, metadata will spill back onto the primary device
+  (where it would have been otherwise).  Again, it is only helpful to
+  provision a DB device if it is faster than the primary device.
 
 If there is only a small amount of fast storage available (e.g., less
 than a gigabyte), we recommend using it as a WAL device.  If there is
@@ -38,7 +41,7 @@ more, provisioning a DB device makes more sense.  The BlueStore
 journal will always be placed on the fastest device available, so
 using a DB device will provide the same benefit that the WAL device
 would while *also* allowing additional metadata to be stored there (if
-it will fit).
+it will fix).
 
 A single-device BlueStore OSD can be provisioned with::
 
@@ -154,28 +157,28 @@ used as fallbacks.
 
 :Description: Automatically tune the ratios assigned to different bluestore caches while respecting minimum values.
 :Type: Boolean
-:Required: Yes
+:Requered: Yes
 :Default: ``True``
 
 ``osd_memory_target``
 
 :Description: When tcmalloc is available and cache autotuning is enabled, try to keep this many bytes mapped in memory. Note: This may not exactly match the RSS memory usage of the process.  While the total amount of heap memory mapped by the process should generally stay close to this target, there is no guarantee that the kernel will actually reclaim  memory that has been unmapped.  During initial developement, it was found that some kernels result in the OSD's RSS Memory exceeding the mapped memory by up to 20%.  It is hypothesised however, that the kernel generally may be more aggressive about reclaiming unmapped memory when there is a high amount of memory pressure.  Your mileage may vary.
 :Type: Unsigned Integer
-:Required: Yes
+:Requered: Yes
 :Default: ``4294967296``
 
 ``bluestore_cache_autotune_chunk_size``
 
 :Description: The chunk size in bytes to allocate to caches when cache autotune is enabled.  When the autotuner assigns memory to different caches, it will allocate memory in chunks.  This is done to avoid evictions when there are minor fluctuations in the heap size or autotuned cache ratios.
 :Type: Unsigned Integer
-:Required: No
+:Requered: No
 :Default: ``33554432``
 
 ``bluestore_cache_autotune_interval``
 
 :Description: The number of seconds to wait between rebalances when cache autotune is enabled.  This setting changes how quickly the ratios of the difference caches are recomputed.  Note:  Setting the interval too small can result in high CPU usage and lower performance.
 :Type: Float
-:Required: No
+:Requered: No
 :Default: ``5``
 
 ``osd_memory_base``
@@ -454,31 +457,16 @@ set with::
 SPDK Usage
 ==================
 
-If you want to use SPDK driver for NVME SSD, you need to ready your system.
-Please refer to `SPDK document`__ for more details.
+If you want to use SPDK driver for NVME SSD, you need to specify NVMe serial
+number here with "spdk:" prefix for ``bluestore_block_path``.
 
-.. __: http://www.spdk.io/doc/getting_started.html#getting_started_examples
+For example, users can find the serial number with::
 
-SPDK offers a script to configure the device automatically. Users can run the
-script as root::
-
-  $ sudo src/spdk/scripts/setup.sh
-
-Then you need to specify NVMe device's device selector here with "spdk:" prefix for
-``bluestore_block_path``.
-
-For example, users can find the device selector of an Intel PCIe SSD with::
-
-  $ lspci -mm -n -D -d 8086:0953
-
-The device selector always has the form of ``DDDD:BB:DD.FF`` or ``DDDD.BB.DD.FF``.
+  $ lspci -vvv -d 8086:0953 | grep "Device Serial Number"
 
 and then set::
 
-  bluestore block path = spdk:0000:01:00.0
-
-Where ``0000:01:00.0`` is the device selector found in the output of ``lspci``
-command above.
+  bluestore block path = spdk:...
 
 If you want to run multiple SPDK instances per node, you must specify the
 amount of dpdk memory size in MB each instance will use, to make sure each

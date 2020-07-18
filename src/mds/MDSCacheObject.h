@@ -2,18 +2,17 @@
 #define CEPH_MDSCACHEOBJECT_H
 
 #include <ostream>
-#include <string_view>
 
 #include "common/config.h"
 
 #include "include/Context.h"
-#include "include/ceph_assert.h"
+#include "include/alloc_ptr.h"
+#include "include/assert.h"
 #include "include/mempool.h"
 #include "include/types.h"
 #include "include/xlist.h"
 
 #include "mdstypes.h"
-#include "MDSContext.h"
 
 #define MDS_REF_SET      // define me for improved debug output, sanity checking
 //#define MDS_AUTHPIN_SET  // define me for debugging auth pin leaks
@@ -23,7 +22,7 @@
 class MLock;
 class SimpleLock;
 class MDSCacheObject;
-class MDSContext;
+class MDSInternalContextBase;
 
 /*
  * for metadata leases to clients
@@ -70,7 +69,7 @@ class MDSCacheObject {
   static const int PIN_CLIENTLEASE = 1009;
   static const int PIN_DISCOVERBASE = 1010;
 
-  std::string_view generic_pin_name(int p) const {
+  const char *generic_pin_name(int p) const {
     switch (p) {
     case PIN_REPLICATED: return "replicated";
     case PIN_DIRTY: return "dirty";
@@ -83,7 +82,7 @@ class MDSCacheObject {
     case PIN_TEMPEXPORTING: return "tempexporting";
     case PIN_CLIENTLEASE: return "clientlease";
     case PIN_DISCOVERBASE: return "discoverbase";
-    default: ceph_abort(); return std::string_view();
+    default: ceph_abort(); return 0;
     }
   }
 
@@ -142,7 +141,7 @@ class MDSCacheObject {
 protected:
   __s32      ref = 0;       // reference count
 #ifdef MDS_REF_SET
-  mempool::mds_co::flat_map<int,int> ref_map;
+  mempool::mds_co::map<int,int> ref_map;
 #endif
 
  public:
@@ -158,16 +157,16 @@ protected:
 #endif
     return ref;
   }
-  virtual std::string_view pin_name(int by) const = 0;
+  virtual const char *pin_name(int by) const = 0;
   //bool is_pinned_by(int by) { return ref_set.count(by); }
   //multiset<int>& get_ref_set() { return ref_set; }
 
   virtual void last_put() {}
   virtual void bad_put(int by) {
 #ifdef MDS_REF_SET
-    ceph_assert(ref_map[by] > 0);
+    assert(ref_map[by] > 0);
 #endif
-    ceph_assert(ref > 0);
+    assert(ref > 0);
   }
   virtual void _put() {}
   void put(int by) {
@@ -192,7 +191,7 @@ protected:
   virtual void first_get() {}
   virtual void bad_get(int by) {
 #ifdef MDS_REF_SET
-    ceph_assert(by < 0 || ref_map[by] == 0);
+    assert(by < 0 || ref_map[by] == 0);
 #endif
     ceph_abort();
   }
@@ -209,27 +208,27 @@ protected:
 
   void print_pin_set(std::ostream& out) const {
 #ifdef MDS_REF_SET
-    for(auto const &p : ref_map) {
-      out << " " << pin_name(p.first) << "=" << p.second;
+    std::map<int, int>::const_iterator it = ref_map.begin();
+    while (it != ref_map.end()) {
+      out << " " << pin_name(it->first) << "=" << it->second;
+      ++it;
     }
 #else
     out << " nref=" << ref;
 #endif
   }
 
-protected:
+  protected:
   int auth_pins = 0;
+  int nested_auth_pins = 0;
 #ifdef MDS_AUTHPIN_SET
   mempool::mds_co::multiset<void*> auth_pin_set;
 #endif
 
-public:
+  public:
+  bool is_auth_pinned() const { return auth_pins || nested_auth_pins; }
   int get_num_auth_pins() const { return auth_pins; }
-#ifdef MDS_AUTHPIN_SET
-  void print_authpin_set(std::ostream& out) const {
-    out << " (" << auth_pin_set << ")";
-  }
-#endif
+  int get_num_nested_auth_pins() const { return nested_auth_pins; }
 
   void dump_states(Formatter *f) const;
   void dump(Formatter *f) const;
@@ -277,11 +276,11 @@ public:
     get_replicas()[mds] = nonce;
   }
   unsigned get_replica_nonce(mds_rank_t mds) {
-    ceph_assert(get_replicas().count(mds));
+    assert(get_replicas().count(mds));
     return get_replicas()[mds];
   }
   void remove_replica(mds_rank_t mds) {
-    ceph_assert(get_replicas().count(mds));
+    assert(get_replicas().count(mds));
     get_replicas().erase(mds);
     if (get_replicas().empty()) {
       put(PIN_REPLICATED);
@@ -307,7 +306,7 @@ public:
   // ---------------------------------------------
   // waiting
  private:
-  mempool::mds_co::compact_multimap<uint64_t, std::pair<uint64_t, MDSContext*>> waiting;
+  alloc_ptr<mempool::mds_co::multimap<uint64_t, std::pair<uint64_t, MDSInternalContextBase*>>> waiting;
   static uint64_t last_wait_seq;
 
  public:
@@ -317,14 +316,16 @@ public:
       while (min & (min-1))  // if more than one bit is set
         min &= min-1;        //  clear LSB
     }
-    for (auto p = waiting.lower_bound(min); p != waiting.end(); ++p) {
-      if (p->first & mask) return true;
-      if (p->first > mask) return false;
+    if (waiting) {
+      for (auto p = waiting->lower_bound(min); p != waiting->end(); ++p) {
+        if (p->first & mask) return true;
+        if (p->first > mask) return false;
+      }
     }
     return false;
   }
-  virtual void add_waiter(uint64_t mask, MDSContext *c) {
-    if (waiting.empty())
+  virtual void add_waiter(uint64_t mask, MDSInternalContextBase *c) {
+    if (waiting->empty())
       get(PIN_WAITER);
 
     uint64_t seq = 0;
@@ -332,36 +333,36 @@ public:
       seq = ++last_wait_seq;
       mask &= ~WAIT_ORDERED;
     }
-    waiting.insert(pair<uint64_t, pair<uint64_t, MDSContext*> >(
+    waiting->insert(pair<uint64_t, pair<uint64_t, MDSInternalContextBase*> >(
 			    mask,
-			    pair<uint64_t, MDSContext*>(seq, c)));
-//    pdout(10,g_conf()->debug_mds) << (mdsco_db_line_prefix(this)) 
+			    pair<uint64_t, MDSInternalContextBase*>(seq, c)));
+//    pdout(10,g_conf->debug_mds) << (mdsco_db_line_prefix(this)) 
 //			       << "add_waiter " << hex << mask << dec << " " << c
 //			       << " on " << *this
 //			       << dendl;
     
   }
-  virtual void take_waiting(uint64_t mask, MDSContext::vec& ls) {
-    if (waiting.empty()) return;
+  virtual void take_waiting(uint64_t mask, std::list<MDSInternalContextBase*>& ls) {
+    if (!waiting || waiting->empty()) return;
 
     // process ordered waiters in the same order that they were added.
-    std::map<uint64_t, MDSContext*> ordered_waiters;
+    std::map<uint64_t, MDSInternalContextBase*> ordered_waiters;
 
-    for (auto it = waiting.begin(); it != waiting.end(); ) {
+    for (auto it = waiting->begin(); it != waiting->end(); ) {
       if (it->first & mask) {
 	    if (it->second.first > 0) {
 	      ordered_waiters.insert(it->second);
 	    } else {
 	      ls.push_back(it->second.second);
         }
-//	pdout(10,g_conf()->debug_mds) << (mdsco_db_line_prefix(this))
+//	pdout(10,g_conf->debug_mds) << (mdsco_db_line_prefix(this))
 //				   << "take_waiting mask " << hex << mask << dec << " took " << it->second
 //				   << " tag " << hex << it->first << dec
 //				   << " on " << *this
 //				   << dendl;
-        waiting.erase(it++);
+        waiting->erase(it++);
       } else {
-//	pdout(10,g_conf()->debug_mds) << "take_waiting mask " << hex << mask << dec << " SKIPPING " << it->second
+//	pdout(10,g_conf->debug_mds) << "take_waiting mask " << hex << mask << dec << " SKIPPING " << it->second
 //				   << " tag " << hex << it->first << dec
 //				   << " on " << *this 
 //				   << dendl;
@@ -371,9 +372,9 @@ public:
     for (auto it = ordered_waiters.begin(); it != ordered_waiters.end(); ++it) {
       ls.push_back(it->second);
     }
-    if (waiting.empty()) {
+    if (waiting->empty()) {
       put(PIN_WAITER);
-      waiting.clear();
+      waiting.reset();
     }
   }
   void finish_waiting(uint64_t mask, int result = 0);
@@ -384,9 +385,9 @@ public:
   virtual SimpleLock* get_lock(int type) { ceph_abort(); return 0; }
   virtual void set_object_info(MDSCacheObjectInfo &info) { ceph_abort(); }
   virtual void encode_lock_state(int type, bufferlist& bl) { ceph_abort(); }
-  virtual void decode_lock_state(int type, const bufferlist& bl) { ceph_abort(); }
+  virtual void decode_lock_state(int type, bufferlist& bl) { ceph_abort(); }
   virtual void finish_lock_waiters(int type, uint64_t mask, int r=0) { ceph_abort(); }
-  virtual void add_lock_waiter(int type, uint64_t mask, MDSContext *c) { ceph_abort(); }
+  virtual void add_lock_waiter(int type, uint64_t mask, MDSInternalContextBase *c) { ceph_abort(); }
   virtual bool is_lock_waiting(int type, uint64_t mask) { ceph_abort(); return false; }
 
   virtual void clear_dirty_scattered(int type) { ceph_abort(); }

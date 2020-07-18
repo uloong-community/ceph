@@ -18,9 +18,19 @@
 
 #include "msg/Message.h"
 
-class MDirUpdate : public MessageInstance<MDirUpdate> {
+class MDirUpdate : public Message {
 public:
-  friend factory;
+  MDirUpdate() : Message(MSG_MDS_DIRUPDATE) {}
+  MDirUpdate(mds_rank_t f,
+	     dirfrag_t dirfrag,
+             int dir_rep,
+             const std::set<int32_t>& dir_rep_by,
+             filepath& path,
+             bool discover = false) :
+    Message(MSG_MDS_DIRUPDATE), from_mds(f), dirfrag(dirfrag),
+    dir_rep(dir_rep), dir_rep_by(dir_rep_by), path(path) {
+    this->discover = discover ? 5 : 0;
+  }
 
   mds_rank_t get_source_mds() const { return from_mds; }
   dirfrag_t get_dirfrag() const { return dirfrag; }
@@ -30,15 +40,15 @@ public:
   const filepath& get_path() const { return path; }
 
   bool has_tried_discover() const { return tried_discover > 0; }
-  void inc_tried_discover() const { ++tried_discover; }
+  void inc_tried_discover() { ++tried_discover; }
 
-  std::string_view get_type_name() const override { return "dir_update"; }
+  const char *get_type_name() const override { return "dir_update"; }
   void print(ostream& out) const override {
     out << "dir_update(" << get_dirfrag() << ")";
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(from_mds, p);
     decode(dirfrag, p);
     decode(dir_rep, p);
@@ -57,29 +67,8 @@ public:
     encode(path, payload);
   }
 
-protected:
-  ~MDirUpdate() {}
-  MDirUpdate() : MessageInstance(MSG_MDS_DIRUPDATE) {}
-  MDirUpdate(mds_rank_t f,
-	     dirfrag_t dirfrag,
-             int dir_rep,
-             const std::set<int32_t>& dir_rep_by,
-             filepath& path,
-             bool discover = false) :
-    MessageInstance(MSG_MDS_DIRUPDATE), from_mds(f), dirfrag(dirfrag),
-    dir_rep(dir_rep), dir_rep_by(dir_rep_by), path(path) {
-    this->discover = discover ? 5 : 0;
-  }
-  MDirUpdate(const MDirUpdate& m)
-  : MessageInstance(MSG_MDS_DIRUPDATE),
-    from_mds(m.from_mds),
-    dirfrag(m.dirfrag),
-    dir_rep(m.dir_rep),
-    discover(m.discover),
-    dir_rep_by(m.dir_rep_by),
-    path(m.path),
-    tried_discover(m.tried_discover)
-  {}
+private:
+  ~MDirUpdate() override {}
 
   mds_rank_t from_mds = -1;
   dirfrag_t dirfrag;
@@ -87,7 +76,7 @@ protected:
   int32_t discover = 5;
   std::set<int32_t> dir_rep_by;
   filepath path;
-  mutable int tried_discover = 0; // XXX HACK
+  int tried_discover = 0;
 };
 
 #endif

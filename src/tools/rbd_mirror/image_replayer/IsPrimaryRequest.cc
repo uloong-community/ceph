@@ -46,7 +46,7 @@ void IsPrimaryRequest<I>::send_get_mirror_state() {
     IsPrimaryRequest<I>, &IsPrimaryRequest<I>::handle_get_mirror_state>(this);
   int r = m_image_ctx->md_ctx.aio_operate(RBD_MIRRORING, aio_comp, &op,
                                           &m_out_bl);
-  ceph_assert(r == 0);
+  assert(r == 0);
   aio_comp->release();
 }
 
@@ -56,7 +56,7 @@ void IsPrimaryRequest<I>::handle_get_mirror_state(int r) {
 
   cls::rbd::MirrorImage mirror_image;
   if (r == 0) {
-    auto iter = m_out_bl.cbegin();
+    bufferlist::iterator iter = m_out_bl.begin();
     r = librbd::cls_client::mirror_image_get_finish(&iter, &mirror_image);
     if (r == 0) {
       if (mirror_image.state == cls::rbd::MIRROR_IMAGE_STATE_ENABLED) {

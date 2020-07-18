@@ -53,7 +53,7 @@ public:
     return env;
   }
 
-  explicit RGWCivetWeb(mg_connection *_conn);
+  RGWCivetWeb(mg_connection *_conn);
 };
 
 #endif

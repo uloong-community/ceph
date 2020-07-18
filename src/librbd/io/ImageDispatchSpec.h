@@ -30,10 +30,10 @@ public:
   };
 
   struct Discard {
-    uint32_t discard_granularity_bytes;
+    bool skip_partial_discard;
 
-    Discard(uint32_t discard_granularity_bytes)
-      : discard_granularity_bytes(discard_granularity_bytes) {
+    Discard(bool skip_partial_discard)
+      : skip_partial_discard(skip_partial_discard) {
     }
   };
 
@@ -82,10 +82,10 @@ public:
 
   static ImageDispatchSpec* create_discard_request(
       ImageCtxT &image_ctx, AioCompletion *aio_comp, uint64_t off, uint64_t len,
-      uint32_t discard_granularity_bytes, const ZTracer::Trace &parent_trace) {
+      bool skip_partial_discard, const ZTracer::Trace &parent_trace) {
     return new ImageDispatchSpec(image_ctx, aio_comp, {{off, len}},
-                                 Discard{discard_granularity_bytes},
-                                 0, parent_trace);
+                                 Discard{skip_partial_discard}, 0,
+                                 parent_trace);
   }
 
   static ImageDispatchSpec* create_write_request(
@@ -129,18 +129,11 @@ public:
 
   void start_op();
 
-  uint64_t tokens_requested(uint64_t flag);
-
-  bool was_throttled(uint64_t flag) {
-    return m_throttled_flag & flag;
+  bool was_throttled() {
+    return m_throttled;
   }
-
-  void set_throttled(uint64_t flag) {
-    m_throttled_flag |= flag;
-  }
-
-  bool were_all_throttled() {
-    return (m_throttled_flag & RBD_QOS_MASK) == RBD_QOS_MASK;
+  void set_throttled() {
+    m_throttled = true;
   }
 
 private:
@@ -153,7 +146,6 @@ private:
 
   struct SendVisitor;
   struct IsWriteOpVisitor;
-  struct TokenRequestedVisitor;
 
   ImageDispatchSpec(ImageCtxT& image_ctx, AioCompletion* aio_comp,
                      Extents&& image_extents, Request&& request,
@@ -169,9 +161,9 @@ private:
   Request m_request;
   int m_op_flags;
   ZTracer::Trace m_parent_trace;
-  std::atomic<uint64_t> m_throttled_flag = 0;
 
-  uint64_t extents_length();
+  bool m_throttled = false;
+
 };
 
 } // namespace io

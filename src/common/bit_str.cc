@@ -13,7 +13,7 @@
  */
 #include "common/bit_str.h"
 #include "common/Formatter.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 static void _dump_bit_str(
     uint64_t bits,
@@ -37,7 +37,7 @@ static void _dump_bit_str(
           *out << "(" << r << ")";
         }
       } else {
-        ceph_assert(f != NULL);
+        assert(f != NULL);
         if (dump_bit_val) {
           f->dump_stream("bit_flag") << func(r)
                                      << "(" << r << ")";

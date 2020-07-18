@@ -1,6 +1,6 @@
 language: cpp
 cache: ccache
-dist: xenial
+dist: trusty
 sudo: false
 branches:
   only:

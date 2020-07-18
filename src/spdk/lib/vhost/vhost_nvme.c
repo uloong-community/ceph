@@ -38,7 +38,7 @@
 #include "spdk/conf.h"
 #include "spdk/util.h"
 #include "spdk/string.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk/barrier.h"
 #include "spdk/vhost.h"
 #include "spdk/bdev.h"
@@ -71,9 +71,7 @@ struct spdk_vhost_nvme_cq {
 	bool valid;
 	volatile struct spdk_nvme_cpl *cq_cqe;
 	uint16_t cq_head;
-	uint16_t guest_signaled_cq_head;
-	uint32_t need_signaled_cnt;
-	STAILQ_HEAD(, spdk_vhost_nvme_task) cq_full_waited_tasks;
+	uint16_t last_signaled_cq_head;
 	bool irq_enabled;
 	int virq;
 };
@@ -107,16 +105,9 @@ struct spdk_vhost_nvme_task {
 	/** Offset in current iovec. */
 	uint32_t iov_offset;
 
-	/* for bdev_io_wait */
-	struct spdk_bdev_io_wait_entry bdev_io_wait;
-	struct spdk_vhost_nvme_sq *sq;
-	struct spdk_vhost_nvme_ns *ns;
-
 	/* parent pointer. */
 	struct spdk_vhost_nvme_task *parent;
-	uint8_t dnr;
-	uint8_t sct;
-	uint8_t sc;
+	bool success;
 	uint32_t num_children;
 	STAILQ_ENTRY(spdk_vhost_nvme_task) stailq;
 };
@@ -144,7 +135,6 @@ struct spdk_vhost_nvme_dev {
 	TAILQ_ENTRY(spdk_vhost_nvme_dev) tailq;
 	STAILQ_HEAD(, spdk_vhost_nvme_task) free_tasks;
 	struct spdk_poller *requestq_poller;
-	struct spdk_vhost_dev_destroy_ctx destroy_ctx;
 };
 
 static const struct spdk_vhost_dev_backend spdk_vhost_nvme_device_backend;
@@ -154,10 +144,6 @@ static const struct spdk_vhost_dev_backend spdk_vhost_nvme_device_backend;
  * SPDK_VERSION_STRING won't fit into FR (only 8 bytes), so try to fit the most important parts.
  */
 #define FW_VERSION SPDK_VERSION_MAJOR_STRING SPDK_VERSION_MINOR_STRING SPDK_VERSION_PATCH_STRING
-
-static int
-spdk_nvme_process_sq(struct spdk_vhost_nvme_dev *nvme, struct spdk_vhost_nvme_sq *sq,
-		     struct spdk_vhost_nvme_task *task);
 
 static struct spdk_vhost_nvme_dev *
 to_nvme_dev(struct spdk_vhost_dev *vdev)
@@ -190,12 +176,6 @@ nvme_inc_cq_head(struct spdk_vhost_nvme_cq *cq)
 		cq->cq_head = 0;
 		cq->phase = !cq->phase;
 	}
-}
-
-static bool
-nvme_cq_is_full(struct spdk_vhost_nvme_cq *cq)
-{
-	return ((cq->cq_head + 1) % cq->size == cq->guest_signaled_cq_head);
 }
 
 static void
@@ -296,91 +276,62 @@ spdk_nvme_map_prps(struct spdk_vhost_nvme_dev *nvme, struct spdk_nvme_cmd *cmd,
 }
 
 static void
-spdk_nvme_cq_signal_fd(struct spdk_vhost_nvme_dev *nvme)
+blk_request_complete_cb(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
 {
-	struct spdk_vhost_nvme_cq *cq;
-	uint32_t qid, cq_head;
-
-	assert(nvme != NULL);
-
-	for (qid = 1; qid <= MAX_IO_QUEUES; qid++) {
-		cq = spdk_vhost_nvme_get_cq_from_qid(nvme, qid);
-		if (!cq || !cq->valid) {
-			continue;
-		}
-
-		cq_head = nvme->dbbuf_dbs[cq_offset(qid, 1)];
-		if (cq->irq_enabled && cq->need_signaled_cnt && (cq->cq_head != cq_head)) {
-			eventfd_write(cq->virq, (eventfd_t)1);
-			cq->need_signaled_cnt = 0;
-		}
-	}
-}
-
-static void
-spdk_vhost_nvme_task_complete(struct spdk_vhost_nvme_task *task)
-{
+	struct spdk_vhost_nvme_task *task = cb_arg;
 	struct spdk_vhost_nvme_dev *nvme = task->nvme;
+	uint16_t cqid;
 	struct spdk_nvme_cpl cqe = {0};
 	struct spdk_vhost_nvme_cq *cq;
 	struct spdk_vhost_nvme_sq *sq;
 	struct spdk_nvme_cmd *cmd = &task->cmd;
-	uint16_t cqid = task->cqid;
-	uint16_t sqid = task->sqid;
+	uint32_t cq_head;
+	int sc, sct;
 
+	if (spdk_likely(bdev_io)) {
+		spdk_bdev_free_io(bdev_io);
+	}
+
+	cqid = task->cqid;
 	cq = spdk_vhost_nvme_get_cq_from_qid(nvme, cqid);
-	sq = spdk_vhost_nvme_get_sq_from_qid(nvme, sqid);
+	sq = spdk_vhost_nvme_get_sq_from_qid(nvme, task->sqid);
 	if (spdk_unlikely(!cq || !sq)) {
+		spdk_bdev_free_io(bdev_io);
 		return;
 	}
 
-	cq->guest_signaled_cq_head = nvme->dbbuf_dbs[cq_offset(cqid, 1)];
-	if (spdk_unlikely(nvme_cq_is_full(cq))) {
-		STAILQ_INSERT_TAIL(&cq->cq_full_waited_tasks, task, stailq);
-		return;
-	}
-
-	cqe.sqid = sqid;
+	cqe.sqid = task->sqid;
 	cqe.sqhd = sq->sq_head;
 	cqe.cid = cmd->cid;
-	cqe.status.dnr = task->dnr;
-	cqe.status.sct = task->sct;
-	cqe.status.sc = task->sc;
+	cqe.status.sct = 0;
+	cqe.status.sc = 0;
+	if (spdk_unlikely(!success)) {
+		spdk_bdev_io_get_nvme_status(bdev_io, &sct, &sc);
+		cqe.status.sct = sct;
+		cqe.status.sc = sc;
+		cqe.status.dnr = 1;
+		SPDK_ERRLOG("I/O error, sector %u\n", cmd->cdw10);
+	}
 	cqe.status.p = !cq->phase;
 	cq->cq_cqe[cq->cq_head] = cqe;
 	spdk_smp_wmb();
 	cq->cq_cqe[cq->cq_head].status.p = cq->phase;
 
 	nvme_inc_cq_head(cq);
-	cq->need_signaled_cnt++;
 
-	/* MMIO Controll */
-	nvme->dbbuf_eis[cq_offset(cqid, 1)] = (uint32_t)(cq->guest_signaled_cq_head - 1);
-
-	STAILQ_INSERT_TAIL(&nvme->free_tasks, task, stailq);
-}
-
-static void
-blk_request_complete_cb(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
-{
-	struct spdk_vhost_nvme_task *task = cb_arg;
-	struct spdk_nvme_cmd *cmd = &task->cmd;
-	int sc, sct;
-
-	assert(bdev_io != NULL);
-
-	spdk_bdev_io_get_nvme_status(bdev_io, &sct, &sc);
-	spdk_bdev_free_io(bdev_io);
-
-	task->dnr = !success;
-	task->sct = sct;
-	task->sc = sc;
-
-	if (spdk_unlikely(!success)) {
-		SPDK_ERRLOG("I/O error, sector %u\n", cmd->cdw10);
+	/* completion */
+	cq_head = nvme->dbbuf_dbs[cq_offset(cqid, 1)];
+	if (cq_head != cq->last_signaled_cq_head) {
+		cq->last_signaled_cq_head = (uint16_t)cq_head;
+		/* MMIO Controll */
+		nvme->dbbuf_eis[cq_offset(cqid, 1)] = (uint32_t)(cq_head - 1);
 	}
 
-	spdk_vhost_nvme_task_complete(task);
+	if (cq->irq_enabled && (cq->cq_head != cq_head)) {
+		eventfd_write(cq->virq, (eventfd_t)1);
+	}
+
+	STAILQ_INSERT_TAIL(&nvme->free_tasks, task, stailq);
 }
 
 static void
@@ -389,22 +340,17 @@ blk_unmap_complete_cb(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
 	struct spdk_vhost_nvme_task *child = cb_arg;
 	struct spdk_vhost_nvme_task *task = child->parent;
 	struct spdk_vhost_nvme_dev *nvme = task->nvme;
-	int sct, sc;
 
-	assert(bdev_io != NULL);
+	if (bdev_io) {
+		spdk_bdev_free_io(bdev_io);
+	}
 
 	task->num_children--;
 	if (!success) {
-		task->dnr = 1;
-		spdk_bdev_io_get_nvme_status(bdev_io, &sct, &sc);
-		task->sct = sct;
-		task->sc = sc;
+		task->success = false;
 	}
-
-	spdk_bdev_free_io(bdev_io);
-
 	if (!task->num_children) {
-		spdk_vhost_nvme_task_complete(task);
+		blk_request_complete_cb(NULL, task->success, task);
 	}
 
 	STAILQ_INSERT_TAIL(&nvme->free_tasks, child, stailq);
@@ -418,39 +364,6 @@ spdk_vhost_nvme_get_ns_from_nsid(struct spdk_vhost_nvme_dev *dev, uint32_t nsid)
 	}
 
 	return &dev->ns[nsid - 1];
-}
-
-static void
-vhost_nvme_resubmit_task(void *arg)
-{
-	struct spdk_vhost_nvme_task *task = (struct spdk_vhost_nvme_task *)arg;
-	int rc;
-
-	rc = spdk_nvme_process_sq(task->nvme, task->sq, task);
-	if (rc) {
-		SPDK_DEBUGLOG(SPDK_LOG_VHOST_NVME, "vhost_nvme: task resubmit failed, rc = %d.\n", rc);
-	}
-}
-
-static int
-vhost_nvme_queue_task(struct spdk_vhost_nvme_task *task)
-{
-	int rc;
-
-	task->bdev_io_wait.bdev = task->ns->bdev;
-	task->bdev_io_wait.cb_fn = vhost_nvme_resubmit_task;
-	task->bdev_io_wait.cb_arg = task;
-
-	rc = spdk_bdev_queue_io_wait(task->ns->bdev, task->ns->bdev_io_channel, &task->bdev_io_wait);
-	if (rc != 0) {
-		SPDK_ERRLOG("Queue io failed in vhost_nvme_queue_task, rc=%d.\n", rc);
-		task->dnr = 1;
-		task->sct = SPDK_NVME_SCT_GENERIC;
-		task->sc = SPDK_NVME_SC_INTERNAL_DEVICE_ERROR;
-		spdk_vhost_nvme_task_complete(task);
-	}
-
-	return rc;
 }
 
 static int
@@ -467,31 +380,21 @@ spdk_nvme_process_sq(struct spdk_vhost_nvme_dev *nvme, struct spdk_vhost_nvme_sq
 	uint16_t i, num_ranges = 0;
 
 	task->nvme = nvme;
-	task->dnr = 0;
-	task->sct = 0;
-	task->sc = 0;
 
 	ns = spdk_vhost_nvme_get_ns_from_nsid(nvme, cmd->nsid);
 	if (spdk_unlikely(!ns)) {
-		task->dnr = 1;
-		task->sct = SPDK_NVME_SCT_GENERIC;
-		task->sc = SPDK_NVME_SC_INVALID_NAMESPACE_OR_FORMAT;
-		spdk_vhost_nvme_task_complete(task);
+		blk_request_complete_cb(NULL, false, task);
 		return -1;
 	}
 
 	block_size = ns->block_size;
+	task->success = true;
 	task->num_children = 0;
 	task->cqid = sq->cqid;
 	task->sqid = sq->sqid;
 
-	task->ns = ns;
-
 	if (spdk_unlikely(!ns->active_ns)) {
-		task->dnr = 1;
-		task->sct = SPDK_NVME_SCT_GENERIC;
-		task->sc = SPDK_NVME_SC_INVALID_NAMESPACE_OR_FORMAT;
-		spdk_vhost_nvme_task_complete(task);
+		blk_request_complete_cb(NULL, false, task);
 		return -1;
 	}
 
@@ -505,10 +408,7 @@ spdk_nvme_process_sq(struct spdk_vhost_nvme_dev *nvme, struct spdk_vhost_nvme_sq
 		if (cmd->psdt != SPDK_NVME_PSDT_PRP) {
 			SPDK_DEBUGLOG(SPDK_LOG_VHOST_NVME, "Invalid PSDT %u%ub in command\n",
 				      cmd->psdt >> 1, cmd->psdt & 1u);
-			task->dnr = 1;
-			task->sct = SPDK_NVME_SCT_GENERIC;
-			task->sc = SPDK_NVME_SC_INVALID_FIELD;
-			spdk_vhost_nvme_task_complete(task);
+			blk_request_complete_cb(NULL, false, task);
 			return -1;
 		}
 
@@ -522,10 +422,7 @@ spdk_nvme_process_sq(struct spdk_vhost_nvme_dev *nvme, struct spdk_vhost_nvme_sq
 		ret = spdk_nvme_map_prps(nvme, cmd, task, len);
 		if (spdk_unlikely(ret != 0)) {
 			SPDK_ERRLOG("nvme command map prps failed\n");
-			task->dnr = 1;
-			task->sct = SPDK_NVME_SCT_GENERIC;
-			task->sc = SPDK_NVME_SC_INVALID_FIELD;
-			spdk_vhost_nvme_task_complete(task);
+			blk_request_complete_cb(NULL, false, task);
 			return -1;
 		}
 	}
@@ -575,18 +472,9 @@ spdk_nvme_process_sq(struct spdk_vhost_nvme_dev *nvme, struct spdk_vhost_nvme_sq
 	}
 
 	if (spdk_unlikely(ret)) {
-		if (ret == -ENOMEM) {
-			SPDK_DEBUGLOG(SPDK_LOG_VHOST_NVME, "No memory, start to queue io.\n");
-			task->sq = sq;
-			ret = vhost_nvme_queue_task(task);
-		} else {
-			/* post error status to cqe */
-			SPDK_ERRLOG("Error Submission For Command %u, ret %d\n", cmd->opc, ret);
-			task->dnr = 1;
-			task->sct = SPDK_NVME_SCT_GENERIC;
-			task->sc = SPDK_NVME_SC_INTERNAL_DEVICE_ERROR;
-			spdk_vhost_nvme_task_complete(task);
-		}
+		/* post error status to cqe */
+		SPDK_ERRLOG("Error Submission For Command %u, ret %d\n", cmd->opc, ret);
+		blk_request_complete_cb(NULL, false, task);
 	}
 
 	return ret;
@@ -597,7 +485,6 @@ nvme_worker(void *arg)
 {
 	struct spdk_vhost_nvme_dev *nvme = (struct spdk_vhost_nvme_dev *)arg;
 	struct spdk_vhost_nvme_sq *sq;
-	struct spdk_vhost_nvme_cq *cq;
 	struct spdk_vhost_nvme_task *task;
 	uint32_t qid, dbbuf_sq;
 	int ret;
@@ -614,22 +501,12 @@ nvme_worker(void *arg)
 		return -1;
 	}
 
+	/* Submission Queue */
 	for (qid = 1; qid <= MAX_IO_QUEUES; qid++) {
 
 		sq = spdk_vhost_nvme_get_sq_from_qid(nvme, qid);
 		if (!sq->valid) {
 			continue;
-		}
-		cq = spdk_vhost_nvme_get_cq_from_qid(nvme, sq->cqid);
-		if (spdk_unlikely(!cq)) {
-			return -1;
-		}
-		cq->guest_signaled_cq_head = nvme->dbbuf_dbs[cq_offset(sq->cqid, 1)];
-		if (spdk_unlikely(!STAILQ_EMPTY(&cq->cq_full_waited_tasks) &&
-				  !nvme_cq_is_full(cq))) {
-			task = STAILQ_FIRST(&cq->cq_full_waited_tasks);
-			STAILQ_REMOVE_HEAD(&cq->cq_full_waited_tasks, stailq);
-			spdk_vhost_nvme_task_complete(task);
 		}
 
 		dbbuf_sq = nvme->dbbuf_dbs[sq_offset(qid, 1)];
@@ -666,9 +543,6 @@ nvme_worker(void *arg)
 			}
 		}
 	}
-
-	/* Completion Queue */
-	spdk_nvme_cq_signal_fd(nvme);
 
 	return count;
 }
@@ -815,8 +689,7 @@ vhost_nvme_create_io_cq(struct spdk_vhost_nvme_dev *nvme,
 	/* Setup virq through vhost messages */
 	cq->virq = -1;
 	cq->cq_head = 0;
-	cq->guest_signaled_cq_head = 0;
-	cq->need_signaled_cnt = 0;
+	cq->last_signaled_cq_head = 0;
 	requested_len = sizeof(struct spdk_nvme_cpl) * cq->size;
 	cq->cq_cqe = spdk_vhost_gpa_to_vva(&nvme->vdev, dma_addr, requested_len);
 	if (!cq->cq_cqe) {
@@ -824,7 +697,6 @@ vhost_nvme_create_io_cq(struct spdk_vhost_nvme_dev *nvme,
 	}
 	nvme->num_cqs++;
 	cq->valid = true;
-	STAILQ_INIT(&cq->cq_full_waited_tasks);
 
 	cpl->status.sc = 0;
 	cpl->status.sct = 0;
@@ -891,6 +763,7 @@ spdk_vhost_nvme_admin_passthrough(int vid, void *cmd, void *cqe, void *buf)
 	int ret = 0;
 	struct spdk_vhost_nvme_dev *nvme;
 	uint32_t cq_head, sq_tail;
+	uint32_t dw0;
 
 	nvme = spdk_vhost_nvme_get_by_name(vid);
 	if (!nvme) {
@@ -933,7 +806,8 @@ spdk_vhost_nvme_admin_passthrough(int vid, void *cmd, void *cqe, void *buf)
 		if (req->cdw10 == SPDK_NVME_FEAT_NUMBER_OF_QUEUES) {
 			cpl->status.sc = 0;
 			cpl->status.sct = 0;
-			cpl->cdw0 = (nvme->num_io_queues - 1) | ((nvme->num_io_queues - 1) << 16);
+			dw0 = (nvme->num_io_queues - 1) | ((nvme->num_io_queues - 1) << 16);
+			memcpy(buf, &dw0, 4);
 		} else {
 			cpl->status.sc = SPDK_NVME_SC_INVALID_FIELD;
 			cpl->status.sct = SPDK_NVME_SCT_GENERIC;
@@ -1076,10 +950,17 @@ bdev_remove_cb(void *remove_ctx)
 	spdk_vhost_nvme_deactive_ns(ns);
 }
 
+struct spdk_vhost_dev_destroy_ctx {
+	struct spdk_vhost_nvme_dev *bvdev;
+	struct spdk_poller *poller;
+	void *event_ctx;
+};
+
 static int
 destroy_device_poller_cb(void *arg)
 {
-	struct spdk_vhost_nvme_dev *nvme = arg;
+	struct spdk_vhost_dev_destroy_ctx *ctx = arg;
+	struct spdk_vhost_nvme_dev *nvme = ctx->bvdev;
 	struct spdk_vhost_nvme_dev *dev, *tmp;
 	struct spdk_vhost_nvme_ns *ns_dev;
 	uint32_t i;
@@ -1102,8 +983,9 @@ destroy_device_poller_cb(void *arg)
 		}
 	}
 
-	spdk_poller_unregister(&nvme->destroy_ctx.poller);
-	spdk_vhost_dev_backend_event_done(nvme->destroy_ctx.event_ctx, 0);
+	spdk_poller_unregister(&ctx->poller);
+	spdk_vhost_dev_backend_event_done(ctx->event_ctx, 0);
+	free(ctx);
 
 	return -1;
 }
@@ -1114,6 +996,7 @@ static int
 spdk_vhost_nvme_stop_device(struct spdk_vhost_dev *vdev, void *event_ctx)
 {
 	struct spdk_vhost_nvme_dev *nvme = to_nvme_dev(vdev);
+	struct spdk_vhost_dev_destroy_ctx *destroy_ctx;
 
 	if (nvme == NULL) {
 		return -1;
@@ -1122,11 +1005,23 @@ spdk_vhost_nvme_stop_device(struct spdk_vhost_dev *vdev, void *event_ctx)
 	free_task_pool(nvme);
 	SPDK_NOTICELOG("Stopping Device %u, Path %s\n", vdev->vid, vdev->path);
 
-	nvme->destroy_ctx.event_ctx = event_ctx;
+	destroy_ctx = malloc(sizeof(*destroy_ctx));
+	if (destroy_ctx == NULL) {
+		SPDK_ERRLOG("Failed to alloc memory for destroying device.\n");
+		goto err;
+	}
+
+	destroy_ctx->bvdev = nvme;
+	destroy_ctx->event_ctx = event_ctx;
+
 	spdk_poller_unregister(&nvme->requestq_poller);
-	nvme->destroy_ctx.poller = spdk_poller_register(destroy_device_poller_cb, nvme, 1000);
+	destroy_ctx->poller = spdk_poller_register(destroy_device_poller_cb, destroy_ctx, 1000);
 
 	return 0;
+
+err:
+	spdk_vhost_dev_backend_event_done(event_ctx, -1);
+	return -1;
 }
 
 static void
@@ -1134,74 +1029,41 @@ spdk_vhost_nvme_dump_info_json(struct spdk_vhost_dev *vdev, struct spdk_json_wri
 {
 	struct spdk_vhost_nvme_dev *nvme = to_nvme_dev(vdev);
 	struct spdk_vhost_nvme_ns *ns_dev;
+	struct spdk_bdev *bdev;
 	uint32_t i;
 
 	if (nvme == NULL) {
 		return;
 	}
 
-	spdk_json_write_named_array_begin(w, "namespaces");
-
-	for (i = 0; i < nvme->num_ns; i++) {
-		ns_dev = &nvme->ns[i];
-		if (!ns_dev->active_ns) {
-			continue;
-		}
-
-		spdk_json_write_object_begin(w);
-		spdk_json_write_named_uint32(w, "nsid", ns_dev->nsid);
-		spdk_json_write_named_string(w, "bdev",  spdk_bdev_get_name(ns_dev->bdev));
-		spdk_json_write_object_end(w);
-	}
-
-	spdk_json_write_array_end(w);
-}
-
-static void
-spdk_vhost_nvme_write_config_json(struct spdk_vhost_dev *vdev, struct spdk_json_write_ctx *w)
-{
-	struct spdk_vhost_nvme_dev *nvme = to_nvme_dev(vdev);
-	struct spdk_vhost_nvme_ns *ns_dev;
-	uint32_t i;
-
-	if (nvme == NULL) {
-		return;
-	}
-
+	spdk_json_write_name(w, "namespaces");
 	spdk_json_write_object_begin(w);
-	spdk_json_write_named_string(w, "method", "construct_vhost_nvme_controller");
-
-	spdk_json_write_named_object_begin(w, "params");
-	spdk_json_write_named_string(w, "ctrlr", nvme->vdev.name);
-	spdk_json_write_named_uint32(w, "io_queues", nvme->num_io_queues);
-	spdk_json_write_named_string(w, "cpumask", spdk_cpuset_fmt(nvme->vdev.cpumask));
-	spdk_json_write_object_end(w);
-
-	spdk_json_write_object_end(w);
 
 	for (i = 0; i < nvme->num_ns; i++) {
 		ns_dev = &nvme->ns[i];
 		if (!ns_dev->active_ns) {
 			continue;
 		}
+		bdev = ns_dev->bdev;
 
-		spdk_json_write_object_begin(w);
-		spdk_json_write_named_string(w, "method", "add_vhost_nvme_ns");
+		spdk_json_write_name(w, "nsid");
+		spdk_json_write_uint32(w, ns_dev->nsid);
 
-		spdk_json_write_named_object_begin(w, "params");
-		spdk_json_write_named_string(w, "ctrlr", nvme->vdev.name);
-		spdk_json_write_named_string(w, "bdev_name", spdk_bdev_get_name(ns_dev->bdev));
-		spdk_json_write_object_end(w);
-
-		spdk_json_write_object_end(w);
+		spdk_json_write_name(w, "bdev");
+		if (bdev) {
+			spdk_json_write_string(w, spdk_bdev_get_name(bdev));
+		} else {
+			spdk_json_write_null(w);
+		}
 	}
+
+	spdk_json_write_object_end(w);
 }
 
 static const struct spdk_vhost_dev_backend spdk_vhost_nvme_device_backend = {
 	.start_device = spdk_vhost_nvme_start_device,
 	.stop_device = spdk_vhost_nvme_stop_device,
 	.dump_info_json = spdk_vhost_nvme_dump_info_json,
-	.write_config_json = spdk_vhost_nvme_write_config_json,
 	.remove_device = spdk_vhost_nvme_dev_remove,
 };
 
@@ -1246,7 +1108,7 @@ spdk_vhost_nvme_ctrlr_identify_update(struct spdk_vhost_nvme_dev *dev)
 	dev->cap.bits.cqr = 1;
 	dev->cap.bits.to = 1;
 	dev->cap.bits.dstrd = 0;
-	dev->cap.bits.css = SPDK_NVME_CAP_CSS_NVM;
+	dev->cap.bits.css_nvm = 1;
 	dev->cap.bits.mpsmin = 0;
 	dev->cap.bits.mpsmax = 0;
 	/* MQES is 0 based value */
@@ -1297,7 +1159,6 @@ spdk_vhost_nvme_dev_construct(const char *name, const char *cpumask, uint32_t nu
 	}
 
 	if (num_io_queues < 1 || num_io_queues > MAX_IO_QUEUES) {
-		spdk_dma_free(dev);
 		return -EINVAL;
 	}
 

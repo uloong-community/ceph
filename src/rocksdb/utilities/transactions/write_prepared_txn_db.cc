@@ -37,13 +37,9 @@ Status WritePreparedTxnDB::Initialize(
   assert(dbimpl != nullptr);
   auto rtxns = dbimpl->recovered_transactions();
   for (auto rtxn : rtxns) {
-    // There should only one batch for WritePrepared policy.
-    assert(rtxn.second->batches_.size() == 1);
-    const auto& seq = rtxn.second->batches_.begin()->first;
-    const auto& batch_info = rtxn.second->batches_.begin()->second;
-    auto cnt = batch_info.batch_cnt_ ? batch_info.batch_cnt_ : 1;
+    auto cnt = rtxn.second->batch_cnt_ ? rtxn.second->batch_cnt_ : 1;
     for (size_t i = 0; i < cnt; i++) {
-      AddPrepared(seq + i);
+      AddPrepared(rtxn.second->seq_ + i);
     }
   }
   SequenceNumber prev_max = max_evicted_seq_;
@@ -58,11 +54,9 @@ Status WritePreparedTxnDB::Initialize(
         : db_(db) {}
     virtual Status Callback(SequenceNumber commit_seq,
                             bool is_mem_disabled) override {
-#ifdef NDEBUG
-      (void)is_mem_disabled;
-#endif
       assert(!is_mem_disabled);
-      db_->AddCommitted(commit_seq, commit_seq);
+      const bool PREPARE_SKIPPED = true;
+      db_->AddCommitted(commit_seq, commit_seq, PREPARE_SKIPPED);
       return Status::OK();
     }
 
@@ -173,7 +167,7 @@ Status WritePreparedTxnDB::WriteInternal(const WriteOptions& write_options_orig,
                                no_log_ref, !DISABLE_MEMTABLE, &seq_used,
                                batch_cnt, pre_release_callback);
   assert(!s.ok() || seq_used != kMaxSequenceNumber);
-  uint64_t prepare_seq = seq_used;
+  uint64_t& prepare_seq = seq_used;
   if (txn != nullptr) {
     txn->SetId(prepare_seq);
   }
@@ -191,8 +185,9 @@ Status WritePreparedTxnDB::WriteInternal(const WriteOptions& write_options_orig,
   // Commit the batch by writing an empty batch to the 2nd queue that will
   // release the commit sequence number to readers.
   const size_t ZERO_COMMITS = 0;
+  const bool PREP_HEAP_SKIPPED = true;
   WritePreparedCommitEntryPreReleaseCallback update_commit_map_with_prepare(
-      this, db_impl_, prepare_seq, batch_cnt, ZERO_COMMITS);
+      this, db_impl_, prepare_seq, batch_cnt, ZERO_COMMITS, !PREP_HEAP_SKIPPED);
   WriteBatch empty_batch;
   empty_batch.PutLogData(Slice());
   const size_t ONE_BATCH = 1;
@@ -202,9 +197,6 @@ Status WritePreparedTxnDB::WriteInternal(const WriteOptions& write_options_orig,
                           no_log_ref, DISABLE_MEMTABLE, &seq_used, ONE_BATCH,
                           &update_commit_map_with_prepare);
   assert(!s.ok() || seq_used != kMaxSequenceNumber);
-  // Note RemovePrepared should be called after WriteImpl that publishsed the
-  // seq. Otherwise SmallestUnCommittedSeq optimization breaks.
-  RemovePrepared(prepare_seq, batch_cnt);
   return s;
 }
 
@@ -234,37 +226,25 @@ Status WritePreparedTxnDB::Get(const ReadOptions& options,
 void WritePreparedTxnDB::UpdateCFComparatorMap(
     const std::vector<ColumnFamilyHandle*>& handles) {
   auto cf_map = new std::map<uint32_t, const Comparator*>();
-  auto handle_map = new std::map<uint32_t, ColumnFamilyHandle*>();
   for (auto h : handles) {
     auto id = h->GetID();
     const Comparator* comparator = h->GetComparator();
     (*cf_map)[id] = comparator;
-    if (id != 0) {
-      (*handle_map)[id] = h;
-    } else {
-      // The pointer to the default cf handle in the handles will be deleted.
-      // Use the pointer maintained by the db instead.
-      (*handle_map)[id] = DefaultColumnFamily();
-    }
   }
-  cf_map_.reset(cf_map);
-  handle_map_.reset(handle_map);
+  cf_map_.store(cf_map);
+  cf_map_gc_.reset(cf_map);
 }
 
-void WritePreparedTxnDB::UpdateCFComparatorMap(ColumnFamilyHandle* h) {
-  auto old_cf_map_ptr = cf_map_.get();
+void WritePreparedTxnDB::UpdateCFComparatorMap(
+    const ColumnFamilyHandle* h) {
+  auto old_cf_map_ptr = cf_map_.load();
   assert(old_cf_map_ptr);
   auto cf_map = new std::map<uint32_t, const Comparator*>(*old_cf_map_ptr);
-  auto old_handle_map_ptr = handle_map_.get();
-  assert(old_handle_map_ptr);
-  auto handle_map =
-      new std::map<uint32_t, ColumnFamilyHandle*>(*old_handle_map_ptr);
   auto id = h->GetID();
   const Comparator* comparator = h->GetComparator();
   (*cf_map)[id] = comparator;
-  (*handle_map)[id] = h;
-  cf_map_.reset(cf_map);
-  handle_map_.reset(handle_map);
+  cf_map_.store(cf_map);
+  cf_map_gc_.reset(cf_map);
 }
 
 
@@ -310,10 +290,9 @@ Iterator* WritePreparedTxnDB::NewIterator(const ReadOptions& options,
   SequenceNumber min_uncommitted = 0;
   if (options.snapshot != nullptr) {
     snapshot_seq = options.snapshot->GetSequenceNumber();
-    min_uncommitted =
-        static_cast_with_check<const SnapshotImpl, const Snapshot>(
-            options.snapshot)
-            ->min_uncommitted_;
+    min_uncommitted = static_cast_with_check<const SnapshotImpl, const Snapshot>(
+                        options.snapshot)
+                        ->min_uncommitted_;
   } else {
     auto* snapshot = GetSnapshot();
     // We take a snapshot to make sure that the related data in the commit map
@@ -397,10 +376,40 @@ void WritePreparedTxnDB::AddPrepared(uint64_t seq) {
   prepared_txns_.push(seq);
 }
 
+void WritePreparedTxnDB::RollbackPrepared(uint64_t prep_seq,
+                                          uint64_t /*rollback_seq*/) {
+  ROCKS_LOG_DETAILS(
+      info_log_, "Txn %" PRIu64 " rolling back with rollback seq of " PRIu64 "",
+      prep_seq, rollback_seq);
+  std::vector<SequenceNumber> snapshots =
+      GetSnapshotListFromDB(kMaxSequenceNumber);
+  // TODO(myabandeh): currently we are assuming that there is no snapshot taken
+  // when a transaciton is rolled back. This is the case the way MySQL does
+  // rollback which is after recovery. We should extend it to be able to
+  // rollback txns that overlap with exsiting snapshots.
+  assert(snapshots.size() == 0);
+  if (snapshots.size()) {
+    throw std::runtime_error(
+        "Rollback reqeust while there are live snapshots.");
+  }
+  WriteLock wl(&prepared_mutex_);
+  prepared_txns_.erase(prep_seq);
+  bool was_empty = delayed_prepared_.empty();
+  if (!was_empty) {
+    delayed_prepared_.erase(prep_seq);
+    bool is_empty = delayed_prepared_.empty();
+    if (was_empty != is_empty) {
+      delayed_prepared_empty_.store(is_empty, std::memory_order_release);
+    }
+  }
+}
+
 void WritePreparedTxnDB::AddCommitted(uint64_t prepare_seq, uint64_t commit_seq,
-                                      uint8_t loop_cnt) {
-  ROCKS_LOG_DETAILS(info_log_, "Txn %" PRIu64 " Committing with %" PRIu64,
-                    prepare_seq, commit_seq);
+                                      bool prepare_skipped, uint8_t loop_cnt) {
+  ROCKS_LOG_DETAILS(info_log_,
+                    "Txn %" PRIu64 " Committing with %" PRIu64
+                    "(prepare_skipped=%d)",
+                    prepare_seq, commit_seq, prepare_skipped);
   TEST_SYNC_POINT("WritePreparedTxnDB::AddCommitted:start");
   TEST_SYNC_POINT("WritePreparedTxnDB::AddCommitted:start:pause");
   auto indexed_seq = prepare_seq % COMMIT_CACHE_SIZE;
@@ -434,33 +443,29 @@ void WritePreparedTxnDB::AddCommitted(uint64_t prepare_seq, uint64_t commit_seq,
     if (loop_cnt > 100) {
       throw std::runtime_error("Infinite loop in AddCommitted!");
     }
-    AddCommitted(prepare_seq, commit_seq, ++loop_cnt);
+    AddCommitted(prepare_seq, commit_seq, prepare_skipped, ++loop_cnt);
     return;
   }
-  TEST_SYNC_POINT("WritePreparedTxnDB::AddCommitted:end");
-  TEST_SYNC_POINT("WritePreparedTxnDB::AddCommitted:end:pause");
-}
-
-void WritePreparedTxnDB::RemovePrepared(const uint64_t prepare_seq,
-                                        const size_t batch_cnt) {
-  WriteLock wl(&prepared_mutex_);
-  for (size_t i = 0; i < batch_cnt; i++) {
-    prepared_txns_.erase(prepare_seq + i);
+  if (!prepare_skipped) {
+    WriteLock wl(&prepared_mutex_);
+    prepared_txns_.erase(prepare_seq);
     bool was_empty = delayed_prepared_.empty();
     if (!was_empty) {
-      delayed_prepared_.erase(prepare_seq + i);
+      delayed_prepared_.erase(prepare_seq);
       bool is_empty = delayed_prepared_.empty();
       if (was_empty != is_empty) {
         delayed_prepared_empty_.store(is_empty, std::memory_order_release);
       }
     }
   }
+  TEST_SYNC_POINT("WritePreparedTxnDB::AddCommitted:end");
+  TEST_SYNC_POINT("WritePreparedTxnDB::AddCommitted:end:pause");
 }
 
 bool WritePreparedTxnDB::GetCommitEntry(const uint64_t indexed_seq,
                                         CommitEntry64b* entry_64b,
                                         CommitEntry* entry) const {
-  *entry_64b = commit_cache_[static_cast<size_t>(indexed_seq)].load(std::memory_order_acquire);
+  *entry_64b = commit_cache_[indexed_seq].load(std::memory_order_acquire);
   bool valid = entry_64b->Parse(indexed_seq, entry, FORMAT);
   return valid;
 }
@@ -469,7 +474,7 @@ bool WritePreparedTxnDB::AddCommitEntry(const uint64_t indexed_seq,
                                         const CommitEntry& new_entry,
                                         CommitEntry* evicted_entry) {
   CommitEntry64b new_entry_64b(new_entry, FORMAT);
-  CommitEntry64b evicted_entry_64b = commit_cache_[static_cast<size_t>(indexed_seq)].exchange(
+  CommitEntry64b evicted_entry_64b = commit_cache_[indexed_seq].exchange(
       new_entry_64b, std::memory_order_acq_rel);
   bool valid = evicted_entry_64b.Parse(indexed_seq, evicted_entry, FORMAT);
   return valid;
@@ -478,7 +483,7 @@ bool WritePreparedTxnDB::AddCommitEntry(const uint64_t indexed_seq,
 bool WritePreparedTxnDB::ExchangeCommitEntry(const uint64_t indexed_seq,
                                              CommitEntry64b& expected_entry_64b,
                                              const CommitEntry& new_entry) {
-  auto& atomic_entry = commit_cache_[static_cast<size_t>(indexed_seq)];
+  auto& atomic_entry = commit_cache_[indexed_seq];
   CommitEntry64b new_entry_64b(new_entry, FORMAT);
   bool succ = atomic_entry.compare_exchange_strong(
       expected_entry_64b, new_entry_64b, std::memory_order_acq_rel,
@@ -537,13 +542,10 @@ void WritePreparedTxnDB::AdvanceMaxEvictedSeq(const SequenceNumber& prev_max,
 }
 
 const Snapshot* WritePreparedTxnDB::GetSnapshot() {
-  // Note: SmallestUnCommittedSeq must be called before GetSnapshotImpl. Refer
-  // to WritePreparedTxn::SetSnapshot for more explanation.
-  auto min_uncommitted = WritePreparedTxnDB::SmallestUnCommittedSeq();
   const bool FOR_WW_CONFLICT_CHECK = true;
   SnapshotImpl* snap_impl = db_impl_->GetSnapshotImpl(!FOR_WW_CONFLICT_CHECK);
   assert(snap_impl);
-  EnhanceSnapshot(snap_impl, min_uncommitted);
+  EnhanceSnapshot(snap_impl);
   return snap_impl;
 }
 

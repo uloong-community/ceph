@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "common/TrackedOp.h"
+#include "include/memory.h"
 #include "mon/Session.h"
 #include "msg/Message.h"
 
@@ -41,7 +42,7 @@ struct MonOpRequest : public TrackedOp {
   void mark_svc_event(const string &service, const string &event) {
     string s = service;
     s.append(":").append(event);
-    mark_event(s);
+    mark_event_string(s);
   }
 
   void mark_logmon_event(const string &event) {
@@ -104,7 +105,7 @@ private:
   void _dump(Formatter *f) const override {
     {
       f->open_array_section("events");
-      std::lock_guard l(lock);
+      Mutex::Locker l(lock);
       for (auto& i : events) {
 	f->dump_object("event", i);
       }
@@ -217,7 +218,7 @@ struct C_MonOp : public Context
 
   void mark_op_event(const string &event) {
     if (op)
-      op->mark_event(event);
+      op->mark_event_string(event);
   }
 
   virtual void _finish(int r) = 0;

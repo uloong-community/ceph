@@ -65,20 +65,9 @@ function(do_build_boost version)
   set(BOOST_CXXFLAGS "-fPIC -w") # check on arm, etc <---XXX
   list(APPEND boost_features "cxxflags=${BOOST_CXXFLAGS}")
 
-  set(boost_with_libs)
-  foreach(c ${Boost_BUILD_COMPONENTS})
-    if(c MATCHES "^python([0-9])\$")
-      set(with_python_version "${CMAKE_MATCH_1}")
-      list(APPEND boost_with_libs "python")
-    elseif(c MATCHES "^python([0-9])\\.?([0-9])\$")
-      set(with_python_version "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
-      list(APPEND boost_with_libs "python")
-    else()
-      list(APPEND boost_with_libs ${c})
-    endif()
-  endforeach()
-  list_replace(boost_with_libs "unit_test_framework" "test")
-  string(REPLACE ";" "," boost_with_libs "${boost_with_libs}")
+  list(FIND Boost_BUILD_COMPONENTS "python" with_python)
+  list_replace(Boost_BUILD_COMPONENTS "unit_test_framework" "test")
+  string(REPLACE ";" "," boost_with_libs "${Boost_BUILD_COMPONENTS}")
   # build b2 and prepare the project-config.jam for boost
   set(configure_command
     ./bootstrap.sh --prefix=<INSTALL_DIR>
@@ -89,8 +78,11 @@ function(do_build_boost version)
     message(STATUS "BUILDING Boost Libraries at j ${BOOST_J}")
     list(APPEND b2 -j${BOOST_J})
   endif()
-  # suppress all debugging levels for b2
-  list(APPEND b2 -d0)
+  if(CMAKE_VERBOSE_MAKEFILE)
+    list(APPEND b2 -d1)
+  else()
+    list(APPEND b2 -d0)
+  endif()
 
   if(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
     set(toolset gcc)
@@ -108,12 +100,12 @@ function(do_build_boost version)
     " : "
     " : ${CMAKE_CXX_COMPILER}"
     " ;\n")
-  if(with_python_version)
-    find_package(PythonLibs ${with_python_version} QUIET REQUIRED)
+  if(with_python GREATER -1)
+    set(python_ver ${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR})
     string(REPLACE ";" " " python_includes "${PYTHON_INCLUDE_DIRS}")
     file(APPEND ${user_config}
       "using python"
-      " : ${with_python_version}"
+      " : ${python_ver}"
       " : ${PYTHON_EXECUTABLE}"
       " : ${python_includes}"
       " : ${PYTHON_LIBRARIES}"
@@ -122,8 +114,12 @@ function(do_build_boost version)
   list(APPEND b2 --user-config=${user_config})
 
   list(APPEND b2 toolset=${toolset})
-  if(with_python_version)
-    list(APPEND b2 python=${with_python_version})
+  if(with_python GREATER -1)
+    if(NOT PYTHONLIBS_FOUND)
+      message(FATAL_ERROR "Please call find_package(PythonLibs) first for building "
+        "Boost.Python")
+    endif()
+    list(APPEND b2 python=${python_ver})
   endif()
 
   set(build_command
@@ -156,8 +152,10 @@ function(do_build_boost version)
     endif()
     set(source_dir
       URL ${boost_url}
-      URL_HASH SHA256=${boost_sha256}
-      DOWNLOAD_NO_PROGRESS 1)
+      URL_HASH SHA256=${boost_sha256})
+    if(CMAKE_VERSION VERSION_GREATER 3.1)
+      list(APPEND source_dir DOWNLOAD_NO_PROGRESS 1)
+    endif()
   endif()
   # build all components in a single shot
   include(ExternalProject)
@@ -204,15 +202,17 @@ macro(build_boost version)
       add_library(Boost::${c} SHARED IMPORTED)
     endif()
     add_dependencies(Boost::${c} Boost)
-    if(c MATCHES "^python")
-      set(c "python${PYTHON_VERSION_MAJOR}${PYTHON_VERSION_MINOR}")
+    if(c STREQUAL python)
+      set(buildid "${PYTHON_VERSION_MAJOR}${PYTHON_VERSION_MINOR}")
+    else()
+      set(buildid "")
     endif()
     if(Boost_USE_STATIC_LIBS)
       set(Boost_${upper_c}_LIBRARY
-        ${install_dir}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}boost_${c}${CMAKE_STATIC_LIBRARY_SUFFIX})
+        ${install_dir}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}boost_${c}${buildid}${CMAKE_STATIC_LIBRARY_SUFFIX})
     else()
       set(Boost_${upper_c}_LIBRARY
-        ${install_dir}/lib/${CMAKE_SHARED_LIBRARY_PREFIX}boost_${c}${CMAKE_SHARED_LIBRARY_SUFFIX})
+        ${install_dir}/lib/${CMAKE_SHARED_LIBRARY_PREFIX}boost_${c}${buildid}${CMAKE_SHARED_LIBRARY_SUFFIX})
     endif()
     unset(buildid)
     set_target_properties(Boost::${c} PROPERTIES
@@ -233,10 +233,16 @@ macro(build_boost version)
   endforeach()
 
   # for header-only libraries
-  add_library(Boost::boost INTERFACE IMPORTED)
-  set_target_properties(Boost::boost PROPERTIES
-    INTERFACE_INCLUDE_DIRECTORIES "${Boost_INCLUDE_DIRS}")
-  add_dependencies(Boost::boost Boost)
+  if(CMAKE_VERSION VERSION_LESS 3.3)
+    # only ALIAS and INTERFACE target names allow ":" in it, but
+    # INTERFACE library is not allowed until cmake 3.1
+    add_custom_target(Boost.boost DEPENDS Boost)
+  else()
+    add_library(Boost::boost INTERFACE IMPORTED)
+    set_target_properties(Boost::boost PROPERTIES
+      INTERFACE_INCLUDE_DIRECTORIES "${Boost_INCLUDE_DIRS}")
+    add_dependencies(Boost::boost Boost)
+  endif()
   find_package_handle_standard_args(Boost DEFAULT_MSG
     Boost_INCLUDE_DIRS Boost_LIBRARIES)
   mark_as_advanced(Boost_LIBRARIES BOOST_INCLUDE_DIRS)
@@ -248,12 +254,18 @@ function(maybe_add_boost_dep target)
     return()
   endif()
   get_target_property(sources ${target} SOURCES)
-  string(GENEX_STRIP "${sources}" sources)
+  if(NOT CMAKE_VERSION VERSION_LESS 3.1)
+    string(GENEX_STRIP "${sources}" sources)
+  endif()
   foreach(src ${sources})
     get_filename_component(ext ${src} EXT)
     # assuming all cxx source files include boost header(s)
     if(ext MATCHES ".cc|.cpp|.cxx")
-      add_dependencies(${target} Boost::boost)
+      if(CMAKE_VERSION VERSION_LESS 3.3)
+        add_dependencies(${target} Boost.boost)
+      else()
+        add_dependencies(${target} Boost::boost)
+      endif()
       return()
     endif()
   endforeach()

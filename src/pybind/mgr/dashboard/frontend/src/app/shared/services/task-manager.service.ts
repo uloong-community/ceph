@@ -5,7 +5,6 @@ import * as _ from 'lodash';
 import { ExecutingTask } from '../models/executing-task';
 import { FinishedTask } from '../models/finished-task';
 import { Task } from '../models/task';
-import { ServicesModule } from './services.module';
 import { SummaryService } from './summary.service';
 
 class TaskSubscription {
@@ -20,17 +19,13 @@ class TaskSubscription {
   }
 }
 
-@Injectable({
-  providedIn: ServicesModule
-})
+@Injectable()
 export class TaskManagerService {
+
   subscriptions: Array<TaskSubscription> = [];
 
-  constructor(summaryService: SummaryService) {
-    summaryService.subscribe((data: any) => {
-      if (!data) {
-        return;
-      }
+  constructor(private summaryService: SummaryService) {
+    summaryService.summaryData$.subscribe((data: any) => {
       const executingTasks = data.executing_tasks;
       const finishedTasks = data.finished_tasks;
       const newSubscriptions: Array<TaskSubscription> = [];
@@ -54,7 +49,8 @@ export class TaskManagerService {
 
   _getTask(subscription: TaskSubscription, tasks: Array<Task>): Task {
     for (const task of tasks) {
-      if (task.name === subscription.name && _.isEqual(task.metadata, subscription.metadata)) {
+      if (task.name === subscription.name &&
+        _.isEqual(task.metadata, subscription.metadata)) {
         return task;
       }
     }

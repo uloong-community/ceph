@@ -764,7 +764,10 @@ rte_compressdev_name_get(uint8_t dev_id)
 	return dev->data->name;
 }
 
-RTE_INIT(rte_compressdev_log)
+RTE_INIT(rte_compressdev_log);
+
+static void
+rte_compressdev_log(void)
 {
 	compressdev_logtype = rte_log_register("lib.compressdev");
 	if (compressdev_logtype >= 0)

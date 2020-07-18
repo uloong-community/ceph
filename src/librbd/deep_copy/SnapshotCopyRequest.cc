@@ -33,7 +33,7 @@ const std::string &get_snapshot_name(I *image_ctx, librados::snap_t snap_id) {
 					  librados::snap_t> &pair) {
     return pair.second == snap_id;
   });
-  ceph_assert(snap_it != image_ctx->snap_ids.end());
+  assert(snap_it != image_ctx->snap_ids.end());
   return snap_it->first.second;
 }
 
@@ -67,7 +67,7 @@ SnapshotCopyRequest<I>::SnapshotCopyRequest(I *src_image_ctx,
 
 template <typename I>
 void SnapshotCopyRequest<I>::send() {
-  cls::rbd::ParentImageSpec src_parent_spec;
+  librbd::ParentSpec src_parent_spec;
   int r = validate_parent(m_src_image_ctx, &src_parent_spec);
   if (r < 0) {
     lderr(m_cct) << "source image parent spec mismatch" << dendl;
@@ -355,7 +355,7 @@ void SnapshotCopyRequest<I>::send_snap_create() {
 
   uint64_t size = snap_info_it->second.size;
   m_snap_namespace = snap_info_it->second.snap_namespace;
-  cls::rbd::ParentImageSpec parent_spec;
+  librbd::ParentSpec parent_spec;
   uint64_t parent_overlap = 0;
   if (!m_flatten && snap_info_it->second.parent.spec.pool_id != -1) {
     parent_spec = m_dst_parent_spec;
@@ -404,11 +404,11 @@ void SnapshotCopyRequest<I>::handle_snap_create(int r) {
     return;
   }
 
-  ceph_assert(m_prev_snap_id != CEPH_NOSNAP);
+  assert(m_prev_snap_id != CEPH_NOSNAP);
 
   auto snap_it = m_dst_image_ctx->snap_ids.find(
       {cls::rbd::UserSnapshotNamespace(), m_snap_name});
-  ceph_assert(snap_it != m_dst_image_ctx->snap_ids.end());
+  assert(snap_it != m_dst_image_ctx->snap_ids.end());
   librados::snap_t dst_snap_id = snap_it->second;
 
   ldout(m_cct, 20) << "mapping source snap id " << m_prev_snap_id << " to "
@@ -448,7 +448,7 @@ void SnapshotCopyRequest<I>::send_snap_protect() {
 
     // if destination snapshot is not protected, protect it
     auto snap_seq_it = m_snap_seqs.find(src_snap_id);
-    ceph_assert(snap_seq_it != m_snap_seqs.end());
+    assert(snap_seq_it != m_snap_seqs.end());
 
     m_dst_image_ctx->snap_lock.get_read();
     bool dst_protected;
@@ -524,7 +524,7 @@ void SnapshotCopyRequest<I>::send_set_head() {
   ldout(m_cct, 20) << dendl;
 
   uint64_t size;
-  cls::rbd::ParentImageSpec parent_spec;
+  ParentSpec parent_spec;
   uint64_t parent_overlap = 0;
   {
     RWLock::RLocker src_locker(m_src_image_ctx->snap_lock);
@@ -598,13 +598,7 @@ template <typename I>
 void SnapshotCopyRequest<I>::handle_resize_object_map(int r) {
   ldout(m_cct, 20) << "r=" << r << dendl;
 
-  if (r < 0) {
-    lderr(m_cct) << "failed to resize object map: " << cpp_strerror(r)
-                 << dendl;
-    finish(r);
-    return;
-  }
-
+  assert(r == 0);
   finish(0);
 }
 
@@ -630,7 +624,7 @@ void SnapshotCopyRequest<I>::error(int r) {
 
 template <typename I>
 int SnapshotCopyRequest<I>::validate_parent(I *image_ctx,
-                                            cls::rbd::ParentImageSpec *spec) {
+                                            librbd::ParentSpec *spec) {
   RWLock::RLocker owner_locker(image_ctx->owner_lock);
   RWLock::RLocker snap_locker(image_ctx->snap_lock);
 
@@ -660,7 +654,7 @@ Context *SnapshotCopyRequest<I>::start_lock_op(int* r) {
 
 template <typename I>
 Context *SnapshotCopyRequest<I>::start_lock_op(RWLock &owner_lock, int* r) {
-  ceph_assert(m_dst_image_ctx->owner_lock.is_locked());
+  assert(m_dst_image_ctx->owner_lock.is_locked());
   if (m_dst_image_ctx->exclusive_lock == nullptr) {
     return new FunctionContext([](int r) {});
   }

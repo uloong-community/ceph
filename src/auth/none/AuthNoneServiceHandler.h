@@ -26,28 +26,15 @@ public:
     : AuthServiceHandler(cct_) {}
   ~AuthNoneServiceHandler() override {}
   
-  int start_session(const EntityName& name,
-		    size_t connection_secret_required_length,
-		    bufferlist *result_bl,
-		    AuthCapsInfo *caps,
-		    CryptoKey *session_key,
-		    std::string *connection_secret) override {
+  int start_session(EntityName& name, bufferlist::iterator& indata, bufferlist& result_bl, AuthCapsInfo& caps) override {
     entity_name = name;
-    caps->allow_all = true;
-    return 1;
+    caps.allow_all = true;
+    return CEPH_AUTH_NONE;
   }
-  int handle_request(bufferlist::const_iterator& indata,
-		     size_t connection_secret_required_length,
-		     bufferlist *result_bl,
-		     uint64_t *global_id,
-		     AuthCapsInfo *caps,
-		     CryptoKey *session_key,
-		     std::string *connection_secret) override {
+  int handle_request(bufferlist::iterator& indata, bufferlist& result_bl, uint64_t& global_id, AuthCapsInfo& caps, uint64_t *auid = NULL) override {
     return 0;
   }
-  void build_cephx_response_header(int request_type, int status,
-				   bufferlist& bl) {
-  }
+  void build_cephx_response_header(int request_type, int status, bufferlist& bl) { }
 };
 
 #endif

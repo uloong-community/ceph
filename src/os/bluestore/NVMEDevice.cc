@@ -24,7 +24,6 @@
 #include <unistd.h>
 
 #include <chrono>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <thread>
@@ -38,6 +37,7 @@
 #include "common/errno.h"
 #include "common/debug.h"
 #include "common/perf_counters.h"
+#include "common/io_priority.h"
 
 #include "NVMEDevice.h"
 
@@ -82,28 +82,28 @@ struct Task;
 
 class SharedDriverData {
   unsigned id;
-  spdk_nvme_transport_id trid;
+  std::string sn;
   spdk_nvme_ctrlr *ctrlr;
   spdk_nvme_ns *ns;
-  uint32_t block_size = 0;
+  uint64_t block_size = 0;
+  uint32_t sector_size = 0;
   uint64_t size = 0;
 
   public:
   std::vector<NVMEDevice*> registered_devices;
   friend class SharedDriverQueueData;
-  SharedDriverData(unsigned id_, const spdk_nvme_transport_id& trid_,
-                   spdk_nvme_ctrlr *c, spdk_nvme_ns *ns_)
-      : id(id_),
-        trid(trid_),
+  SharedDriverData(unsigned _id, const std::string &sn_tag,
+                   spdk_nvme_ctrlr *c, spdk_nvme_ns *ns)
+      : id(_id),
+        sn(sn_tag),
         ctrlr(c),
-        ns(ns_) {
-    block_size = spdk_nvme_ns_get_extended_sector_size(ns);
-    size = spdk_nvme_ns_get_size(ns);
+        ns(ns) {
+    sector_size = spdk_nvme_ns_get_sector_size(ns);
+    block_size = std::max(CEPH_PAGE_SIZE, sector_size);
+    size = ((uint64_t)sector_size) * spdk_nvme_ns_get_num_sectors(ns);
   }
 
-  bool is_equal(const spdk_nvme_transport_id& trid2) const {
-    return spdk_nvme_transport_id_compare(&trid, &trid2) == 0;
-  }
+  bool is_equal(const string &tag) const { return sn == tag; }
   ~SharedDriverData() {
   }
 
@@ -120,7 +120,7 @@ class SharedDriverData {
     registered_devices.swap(new_devices);
   }
 
-  uint32_t get_block_size() {
+  uint64_t get_block_size() {
     return block_size;
   }
   uint64_t get_size() {
@@ -134,7 +134,8 @@ class SharedDriverQueueData {
   spdk_nvme_ctrlr *ctrlr;
   spdk_nvme_ns *ns;
   std::string sn;
-  uint32_t block_size;
+  uint64_t block_size;
+  uint32_t sector_size;
   uint32_t max_queue_depth;
   struct spdk_nvme_qpair *qpair;
   bool reap_io = false;
@@ -153,6 +154,7 @@ class SharedDriverQueueData {
     ctrlr = driver->ctrlr;
     ns = driver->ns;
     block_size = driver->block_size;
+    sector_size = driver->sector_size;
 
     struct spdk_nvme_io_qpair_opts opts = {};
     spdk_nvme_ctrlr_get_default_io_qpair_opts(ctrlr, &opts, sizeof(opts));
@@ -223,8 +225,8 @@ struct Task {
   int64_t return_code;
   ceph::coarse_real_clock::time_point start;
   IORequest io_request;
-  ceph::mutex lock = ceph::make_mutex("Task::lock");
-  ceph::condition_variable cond;
+  std::mutex lock;
+  std::condition_variable cond;
   SharedDriverQueueData *queue = nullptr;
   Task(NVMEDevice *dev, IOCommand c, uint64_t off, uint64_t l, int64_t rc = 0)
     : device(dev), command(c), offset(off), len(l),
@@ -357,8 +359,8 @@ void SharedDriverQueueData::_aio_handle(Task *t, IOContext *ioc)
 
   int r = 0;
   uint64_t lba_off, lba_count;
-  uint32_t max_io_completion = (uint32_t)g_conf().get_val<uint64_t>("bluestore_spdk_max_io_completion");
-  uint64_t io_sleep_in_us = g_conf().get_val<uint64_t>("bluestore_spdk_io_sleep");
+  uint32_t max_io_completion = (uint32_t)g_conf->get_val<uint64_t>("bluestore_spdk_max_io_completion");
+  uint64_t io_sleep_in_us = g_conf->get_val<uint64_t>("bluestore_spdk_io_sleep");
 
   ceph::coarse_real_clock::time_point cur, start
     = ceph::coarse_real_clock::now();
@@ -381,8 +383,8 @@ void SharedDriverQueueData::_aio_handle(Task *t, IOContext *ioc)
       }
 
       t->queue = this;
-      lba_off = t->offset / block_size;
-      lba_count = t->len / block_size;
+      lba_off = t->offset / sector_size;
+      lba_count = t->len / sector_size;
       switch (t->command) {
         case IOCommand::WRITE_COMMAND:
         {
@@ -469,37 +471,28 @@ void SharedDriverQueueData::_aio_handle(Task *t, IOContext *ioc)
 class NVMEManager {
  public:
   struct ProbeContext {
-    spdk_nvme_transport_id trid;
+    string sn_tag;
     NVMEManager *manager;
     SharedDriverData *driver;
     bool done;
   };
 
  private:
-  ceph::mutex lock = ceph::make_mutex("NVMEManager::lock");
-  bool stopping = false;
+  Mutex lock;
+  bool init = false;
   std::vector<SharedDriverData*> shared_driver_datas;
   std::thread dpdk_thread;
-  ceph::mutex probe_queue_lock = ceph::make_mutex("NVMEManager::probe_queue_lock");
-  ceph::condition_variable probe_queue_cond;
+  std::mutex probe_queue_lock;
+  std::condition_variable probe_queue_cond;
   std::list<ProbeContext*> probe_queue;
 
  public:
-  NVMEManager() {}
-  ~NVMEManager() {
-    if (!dpdk_thread.joinable())
-      return;
-    {
-      std::lock_guard guard(probe_queue_lock);
-      stopping = true;
-      probe_queue_cond.notify_all();
-    }
-    dpdk_thread.join();
-  }
-
-  int try_get(const spdk_nvme_transport_id& trid, SharedDriverData **driver);
-  void register_ctrlr(const spdk_nvme_transport_id& trid, spdk_nvme_ctrlr *c, SharedDriverData **driver) {
-    ceph_assert(ceph_mutex_is_locked(lock));
+  NVMEManager()
+      : lock("NVMEDevice::NVMEManager::lock") {}
+  int try_get(const string &sn_tag, SharedDriverData **driver);
+  void register_ctrlr(const string &sn_tag, spdk_nvme_ctrlr *c, struct spdk_pci_device *pci_dev,
+                      SharedDriverData **driver) {
+    ceph_assert(lock.is_locked());
     spdk_nvme_ns *ns;
     int num_ns = spdk_nvme_ctrlr_get_num_ns(c);
     ceph_assert(num_ns >= 1);
@@ -511,12 +504,13 @@ class NVMEManager {
       derr << __func__ << " failed to get namespace at 1" << dendl;
       ceph_abort();
     }
-    dout(1) << __func__ << " successfully attach nvme device at" << trid.traddr << dendl;
+    dout(1) << __func__ << " successfully attach nvme device at" << spdk_pci_device_get_bus(pci_dev)
+            << ":" << spdk_pci_device_get_dev(pci_dev) << ":" << spdk_pci_device_get_func(pci_dev) << dendl;
 
     // only support one device per osd now!
     ceph_assert(shared_driver_datas.empty());
     // index 0 is occurred by master thread
-    shared_driver_datas.push_back(new SharedDriverData(shared_driver_datas.size()+1, trid, c, ns));
+    shared_driver_datas.push_back(new SharedDriverData(shared_driver_datas.size()+1, sn_tag, c, ns));
     *driver = shared_driver_datas.back();
   }
 };
@@ -526,17 +520,40 @@ static NVMEManager manager;
 static bool probe_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid, struct spdk_nvme_ctrlr_opts *opts)
 {
   NVMEManager::ProbeContext *ctx = static_cast<NVMEManager::ProbeContext*>(cb_ctx);
+  char serial_number[128];
+  struct spdk_pci_addr pci_addr;
+  struct spdk_pci_device *pci_dev = NULL;
+  int result = 0;
 
   if (trid->trtype != SPDK_NVME_TRANSPORT_PCIE) {
     dout(0) << __func__ << " only probe local nvme device" << dendl;
     return false;
   }
 
-  dout(0) << __func__ << " found device at: "
-	  << "trtype=" << spdk_nvme_transport_id_trtype_str(trid->trtype) << ", "
-          << "traddr=" << trid->traddr << dendl;
-  if (spdk_nvme_transport_id_compare(&ctx->trid, trid)) {
-    dout(0) << __func__ << " device traddr (" << ctx->trid.traddr << ") not match " << trid->traddr << dendl;
+  result = spdk_pci_addr_parse(&pci_addr, trid->traddr);
+  if (result) {
+    dout(0) << __func__ << " failed to get pci address from %s, " << trid->traddr << " return value is: %d" << result << dendl;
+    return false;
+  }
+
+  pci_dev = spdk_pci_get_device(&pci_addr);
+  if (!pci_dev) {
+    dout(0) << __func__ << " failed to get pci device" << dendl; 
+    return false;
+  }
+
+  dout(0) << __func__ << " found device at bus: " << spdk_pci_device_get_bus(pci_dev)
+          << ":" << spdk_pci_device_get_dev(pci_dev) << ":"
+          << spdk_pci_device_get_func(pci_dev) << " vendor:0x" << spdk_pci_device_get_vendor_id(pci_dev) << " device:0x" << spdk_pci_device_get_device_id(pci_dev)
+          << dendl;
+  result = spdk_pci_device_get_serial_number(pci_dev, serial_number, 128);
+  if (result < 0) {
+    dout(10) << __func__ << " failed to get serial number from %p" << pci_dev << dendl;
+    return false;
+  }
+
+  if (ctx->sn_tag.compare(string(serial_number, 16))) {
+    dout(0) << __func__ << " device serial number (" << ctx->sn_tag << ") not match " << serial_number << dendl;
     return false;
   }
 
@@ -546,21 +563,37 @@ static bool probe_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid, st
 static void attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
                       struct spdk_nvme_ctrlr *ctrlr, const struct spdk_nvme_ctrlr_opts *opts)
 {
-  auto ctx = static_cast<NVMEManager::ProbeContext*>(cb_ctx);
-  ctx->manager->register_ctrlr(ctx->trid, ctrlr, &ctx->driver);
+  struct spdk_pci_addr pci_addr;
+  struct spdk_pci_device *pci_dev = NULL;
+
+  spdk_pci_addr_parse(&pci_addr, trid->traddr);
+
+  pci_dev = spdk_pci_get_device(&pci_addr);
+  if (!pci_dev) {
+    dout(0) << __func__ << " failed to get pci device" << dendl; 
+    ceph_assert(pci_dev);
+  }
+
+  NVMEManager::ProbeContext *ctx = static_cast<NVMEManager::ProbeContext*>(cb_ctx);
+  ctx->manager->register_ctrlr(ctx->sn_tag, ctrlr, pci_dev, &ctx->driver);
 }
 
-int NVMEManager::try_get(const spdk_nvme_transport_id& trid, SharedDriverData **driver)
+int NVMEManager::try_get(const string &sn_tag, SharedDriverData **driver)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
+  if (sn_tag.empty()) {
+    derr << __func__ << " empty serial number" << dendl;
+    return -ENOENT;
+  }
+
   for (auto &&it : shared_driver_datas) {
-    if (it->is_equal(trid)) {
+    if (it->is_equal(sn_tag)) {
       *driver = it;
       return 0;
     }
   }
 
-  auto coremask_arg = g_conf().get_val<std::string>("bluestore_spdk_coremask");
+  auto coremask_arg = g_conf->get_val<std::string>("bluestore_spdk_coremask");
   int m_core_arg = -1;
   try {
     auto core_value = stoull(coremask_arg, nullptr, 16);
@@ -578,9 +611,11 @@ int NVMEManager::try_get(const spdk_nvme_transport_id& trid, SharedDriverData **
   }
   m_core_arg -= 1;
 
-  uint32_t mem_size_arg = (uint32_t)g_conf().get_val<Option::size_t>("bluestore_spdk_mem");
+  uint32_t mem_size_arg = (uint32_t)g_conf->get_val<uint64_t>("bluestore_spdk_mem");
 
-  if (!dpdk_thread.joinable()) {
+
+  if (!init) {
+    init = true;
     dpdk_thread = std::thread(
       [this, coremask_arg, m_core_arg, mem_size_arg]() {
         static struct spdk_env_opts opts;
@@ -598,8 +633,8 @@ int NVMEManager::try_get(const spdk_nvme_transport_id& trid, SharedDriverData **
         if (spdk_nvme_retry_count < 0)
           spdk_nvme_retry_count = SPDK_NVME_DEFAULT_RETRY_COUNT;
 
-        std::unique_lock l(probe_queue_lock);
-        while (!stopping) {
+        std::unique_lock<std::mutex> l(probe_queue_lock);
+        while (true) {
           if (!probe_queue.empty()) {
             ProbeContext* ctxt = probe_queue.front();
             probe_queue.pop_front();
@@ -614,16 +649,14 @@ int NVMEManager::try_get(const spdk_nvme_transport_id& trid, SharedDriverData **
             probe_queue_cond.wait(l);
           }
         }
-        for (auto p : probe_queue)
-          p->done = true;
-        probe_queue_cond.notify_all();
       }
     );
+    dpdk_thread.detach();
   }
 
-  ProbeContext ctx{trid, this, nullptr, false};
+  ProbeContext ctx = {sn_tag, this, nullptr, false};
   {
-    std::unique_lock l(probe_queue_lock);
+    std::unique_lock<std::mutex> l(probe_queue_lock);
     probe_queue.push_back(&ctx);
     while (!ctx.done)
       probe_queue_cond.wait(l);
@@ -703,30 +736,46 @@ NVMEDevice::NVMEDevice(CephContext* cct, aio_callback_t cb, void *cbpriv)
 
 int NVMEDevice::open(const string& p)
 {
+  int r = 0;
   dout(1) << __func__ << " path " << p << dendl;
 
-  std::ifstream ifs(p);
-  if (!ifs) {
-    derr << __func__ << " unable to open " << p << dendl;
-    return -1;
-  }
-  string val;
-  std::getline(ifs, val);
-  spdk_nvme_transport_id trid;
-  if (int r = spdk_nvme_transport_id_parse(&trid, val.c_str()); r) {
-    derr << __func__ << " unable to read " << p << ": " << cpp_strerror(r)
+  string serial_number;
+  int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    r = -errno;
+    derr << __func__ << " unable to open " << p << ": " << cpp_strerror(r)
 	 << dendl;
     return r;
   }
-  if (int r = manager.try_get(trid, &driver); r < 0) {
-    derr << __func__ << " failed to get nvme device with transport address " << trid.traddr << dendl;
+  char buf[100];
+  r = ::read(fd, buf, sizeof(buf));
+  VOID_TEMP_FAILURE_RETRY(::close(fd));
+  fd = -1; // defensive
+  if (r <= 0) {
+    if (r == 0) {
+      r = -EINVAL;
+    } else {
+      r = -errno;
+    }
+    derr << __func__ << " unable to read " << p << ": " << cpp_strerror(r) << dendl;
+    return r;
+  }
+  /* scan buf from the beginning with isxdigit. */
+  int i = 0;
+  while (i < r && isxdigit(buf[i])) {
+    i++;
+  }
+  serial_number = string(buf, i);
+  r = manager.try_get(serial_number, &driver);
+  if (r < 0) {
+    derr << __func__ << " failed to get nvme device with sn " << serial_number << dendl;
     return r;
   }
 
   driver->register_device(this);
   block_size = driver->get_block_size();
   size = driver->get_size();
-  name = trid.traddr;
+  name = serial_number;
 
   //nvme is non-rotational device.
   rotational = false;
@@ -826,8 +875,7 @@ int NVMEDevice::aio_write(
     uint64_t off,
     bufferlist &bl,
     IOContext *ioc,
-    bool buffered,
-    int write_hint)
+    bool buffered)
 {
   uint64_t len = bl.length();
   dout(20) << __func__ << " " << off << "~" << len << " ioc " << ioc
@@ -840,7 +888,7 @@ int NVMEDevice::aio_write(
   return 0;
 }
 
-int NVMEDevice::write(uint64_t off, bufferlist &bl, bool buffered, int write_hint)
+int NVMEDevice::write(uint64_t off, bufferlist &bl, bool buffered)
 {
   uint64_t len = bl.length();
   dout(20) << __func__ << " " << off << "~" << len << " buffered "
@@ -867,7 +915,7 @@ int NVMEDevice::read(uint64_t off, uint64_t len, bufferlist *pbl,
   ceph_assert(is_valid_io(off, len));
 
   Task *t = new Task(this, IOCommand::READ_COMMAND, off, len, 1);
-  bufferptr p = buffer::create_small_page_aligned(len);
+  bufferptr p = buffer::create_page_aligned(len);
   int r = 0;
   t->ctx = ioc;
   char *buf = p.c_str();
@@ -897,7 +945,7 @@ int NVMEDevice::aio_read(
 
   Task *t = new Task(this, IOCommand::READ_COMMAND, off, len);
 
-  bufferptr p = buffer::create_small_page_aligned(len);
+  bufferptr p = buffer::create_page_aligned(len);
   pbl->append(p);
   t->ctx = ioc;
   char* buf = p.c_str();

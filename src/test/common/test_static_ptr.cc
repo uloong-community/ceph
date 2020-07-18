@@ -40,12 +40,12 @@ protected:
   int val;
 public:
   explicit grandchild(int val) : val(val) {}
-  virtual int call(int n) override { return n * val; }
+  virtual int call(int n) { return n * val; }
 };
 
 class great_grandchild : public grandchild {
 public:
-  explicit great_grandchild(int val) : grandchild(val) {}
+  great_grandchild(int val) : grandchild(val) {}
   int call(int n) override { return n + val; }
 };
 

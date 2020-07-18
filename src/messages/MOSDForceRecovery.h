@@ -31,29 +31,27 @@ static const int OFR_BACKFILL = 2;
 // cancel priority boost, requeue if necessary
 static const int OFR_CANCEL = 4;
 
-class MOSDForceRecovery : public MessageInstance<MOSDForceRecovery> {
-public:
-  friend factory;
+struct MOSDForceRecovery : public Message {
 
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 2;
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 2;
 
   uuid_d fsid;
   vector<spg_t> forced_pgs;
   uint8_t options = 0;
 
-  MOSDForceRecovery() : MessageInstance(MSG_OSD_FORCE_RECOVERY, HEAD_VERSION, COMPAT_VERSION) {}
+  MOSDForceRecovery() : Message(MSG_OSD_FORCE_RECOVERY, HEAD_VERSION, COMPAT_VERSION) {}
   MOSDForceRecovery(const uuid_d& f, char opts) :
-    MessageInstance(MSG_OSD_FORCE_RECOVERY, HEAD_VERSION, COMPAT_VERSION),
+    Message(MSG_OSD_FORCE_RECOVERY, HEAD_VERSION, COMPAT_VERSION),
     fsid(f), options(opts) {}
   MOSDForceRecovery(const uuid_d& f, vector<spg_t>& pgs, char opts) :
-    MessageInstance(MSG_OSD_FORCE_RECOVERY, HEAD_VERSION, COMPAT_VERSION),
+    Message(MSG_OSD_FORCE_RECOVERY, HEAD_VERSION, COMPAT_VERSION),
     fsid(f), forced_pgs(pgs), options(opts) {}
 private:
   ~MOSDForceRecovery() {}
 
 public:
-  std::string_view get_type_name() const { return "force_recovery"; }
+  const char *get_type_name() const { return "force_recovery"; }
   void print(ostream& out) const {
     out << "force_recovery(";
     if (forced_pgs.empty())
@@ -90,7 +88,7 @@ public:
     encode(options, payload);
   }
   void decode_payload() {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     if (header.version == 1) {
       vector<pg_t> pgs;
       decode(fsid, p);

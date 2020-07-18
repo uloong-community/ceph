@@ -467,69 +467,61 @@ test_memzone_reserve_flags(void)
 
 /* Find the heap with the greatest free block size */
 static size_t
-find_max_block_free_size(unsigned int align, unsigned int socket_id)
+find_max_block_free_size(const unsigned _align)
 {
 	struct rte_malloc_socket_stats stats;
-	size_t len, overhead;
+	unsigned i, align = _align;
+	size_t len = 0;
 
-	rte_malloc_get_socket_stats(socket_id, &stats);
+	for (i = 0; i < RTE_MAX_NUMA_NODES; i++) {
+		rte_malloc_get_socket_stats(i, &stats);
+		if (stats.greatest_free_size > len)
+			len = stats.greatest_free_size;
+	}
 
-	len = stats.greatest_free_size;
-	overhead = MALLOC_ELEM_OVERHEAD;
+	if (align < RTE_CACHE_LINE_SIZE)
+		align = RTE_CACHE_LINE_ROUNDUP(align+1);
 
-	if (len == 0)
+	if (len <= MALLOC_ELEM_OVERHEAD + align)
 		return 0;
 
-	align = RTE_CACHE_LINE_ROUNDUP(align);
-	overhead += align;
-
-	if (len < overhead)
-		return 0;
-
-	return len - overhead;
+	return len - MALLOC_ELEM_OVERHEAD - align;
 }
 
 static int
 test_memzone_reserve_max(void)
 {
-	unsigned int i;
+	const struct rte_memzone *mz;
+	size_t maxlen;
 
-	for (i = 0; i < rte_socket_count(); i++) {
-		const struct rte_memzone *mz;
-		size_t maxlen;
-		int socket;
+	maxlen = find_max_block_free_size(0);
 
-		socket = rte_socket_id_by_idx(i);
-		maxlen = find_max_block_free_size(0, socket);
+	if (maxlen == 0) {
+		printf("There is no space left!\n");
+		return 0;
+	}
 
-		if (maxlen == 0) {
-			printf("There is no space left!\n");
-			return 0;
-		}
+	mz = rte_memzone_reserve(TEST_MEMZONE_NAME("max_zone"), 0,
+			SOCKET_ID_ANY, 0);
+	if (mz == NULL){
+		printf("Failed to reserve a big chunk of memory - %s\n",
+				rte_strerror(rte_errno));
+		rte_dump_physmem_layout(stdout);
+		rte_memzone_dump(stdout);
+		return -1;
+	}
 
-		mz = rte_memzone_reserve(TEST_MEMZONE_NAME("max_zone"), 0,
-				socket, 0);
-		if (mz == NULL) {
-			printf("Failed to reserve a big chunk of memory - %s\n",
-					rte_strerror(rte_errno));
-			rte_dump_physmem_layout(stdout);
-			rte_memzone_dump(stdout);
-			return -1;
-		}
+	if (mz->len != maxlen) {
+		printf("Memzone reserve with 0 size did not return bigest block\n");
+		printf("Expected size = %zu, actual size = %zu\n", maxlen, mz->len);
+		rte_dump_physmem_layout(stdout);
+		rte_memzone_dump(stdout);
+		return -1;
+	}
 
-		if (mz->len != maxlen) {
-			printf("Memzone reserve with 0 size did not return bigest block\n");
-			printf("Expected size = %zu, actual size = %zu\n",
-					maxlen, mz->len);
-			rte_dump_physmem_layout(stdout);
-			rte_memzone_dump(stdout);
-			return -1;
-		}
-
-		if (rte_memzone_free(mz)) {
-			printf("Fail memzone free\n");
-			return -1;
-		}
+	if (rte_memzone_free(mz)) {
+		printf("Fail memzone free\n");
+		return -1;
 	}
 
 	return 0;
@@ -538,62 +530,45 @@ test_memzone_reserve_max(void)
 static int
 test_memzone_reserve_max_aligned(void)
 {
-	unsigned int i;
+	const struct rte_memzone *mz;
+	size_t maxlen = 0;
 
-	for (i = 0; i < rte_socket_count(); i++) {
-		const struct rte_memzone *mz;
-		size_t maxlen, minlen = 0;
-		int socket;
+	/* random alignment */
+	rte_srand((unsigned)rte_rdtsc());
+	const unsigned align = 1 << ((rte_rand() % 8) + 5); /* from 128 up to 4k alignment */
 
-		socket = rte_socket_id_by_idx(i);
+	maxlen = find_max_block_free_size(align);
 
-		/* random alignment */
-		rte_srand((unsigned int)rte_rdtsc());
-		const unsigned int align = 1 << ((rte_rand() % 8) + 5); /* from 128 up to 4k alignment */
-
-		/* memzone size may be between size and size - align */
-		minlen = find_max_block_free_size(align, socket);
-		maxlen = find_max_block_free_size(0, socket);
-
-		if (minlen == 0 || maxlen == 0) {
-			printf("There is no space left for biggest %u-aligned memzone!\n",
-					align);
-			return 0;
-		}
-
-		mz = rte_memzone_reserve_aligned(
-				TEST_MEMZONE_NAME("max_zone_aligned"),
-				0, socket, 0, align);
-		if (mz == NULL) {
-			printf("Failed to reserve a big chunk of memory - %s\n",
-					rte_strerror(rte_errno));
-			rte_dump_physmem_layout(stdout);
-			rte_memzone_dump(stdout);
-			return -1;
-		}
-		if (mz->addr != RTE_PTR_ALIGN(mz->addr, align)) {
-			printf("Memzone reserve with 0 size and alignment %u did not return aligned block\n",
-					align);
-			rte_dump_physmem_layout(stdout);
-			rte_memzone_dump(stdout);
-			return -1;
-		}
-
-		if (mz->len < minlen || mz->len > maxlen) {
-			printf("Memzone reserve with 0 size and alignment %u did not return"
-					" bigest block\n", align);
-			printf("Expected size = %zu-%zu, actual size = %zu\n",
-					minlen, maxlen, mz->len);
-			rte_dump_physmem_layout(stdout);
-			rte_memzone_dump(stdout);
-			return -1;
-		}
-
-		if (rte_memzone_free(mz)) {
-			printf("Fail memzone free\n");
-			return -1;
-		}
+	if (maxlen == 0) {
+		printf("There is no space left for biggest %u-aligned memzone!\n", align);
+		return 0;
 	}
+
+	mz = rte_memzone_reserve_aligned(TEST_MEMZONE_NAME("max_zone_aligned"),
+			0, SOCKET_ID_ANY, 0, align);
+	if (mz == NULL){
+		printf("Failed to reserve a big chunk of memory - %s\n",
+				rte_strerror(rte_errno));
+		rte_dump_physmem_layout(stdout);
+		rte_memzone_dump(stdout);
+		return -1;
+	}
+
+	if (mz->len != maxlen) {
+		printf("Memzone reserve with 0 size and alignment %u did not return"
+				" bigest block\n", align);
+		printf("Expected size = %zu, actual size = %zu\n",
+				maxlen, mz->len);
+		rte_dump_physmem_layout(stdout);
+		rte_memzone_dump(stdout);
+		return -1;
+	}
+
+	if (rte_memzone_free(mz)) {
+		printf("Fail memzone free\n");
+		return -1;
+	}
+
 	return 0;
 }
 

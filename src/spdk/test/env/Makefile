@@ -34,13 +34,7 @@
 SPDK_ROOT_DIR := $(abspath $(CURDIR)/../..)
 include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
 
-ENV_NAME := $(notdir $(CONFIG_ENV))
-
-DIRS-y = vtophys
-
-ifeq ($(ENV_NAME),env_dpdk)
-DIRS-y += memory pci
-endif
+DIRS-y = memory pci vtophys
 
 .PHONY: all clean $(DIRS-y)
 

@@ -1,9 +1,6 @@
 import { Component } from '@angular/core';
 
-import { I18n } from '@ngx-translate/i18n-polyfill';
-import { BsModalRef } from 'ngx-bootstrap/modal';
-
-import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
+import { BsModalRef } from 'ngx-bootstrap/modal/bs-modal-ref.service';
 
 @Component({
   selector: 'cd-rgw-user-swift-key-modal',
@@ -11,19 +8,11 @@ import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
   styleUrls: ['./rgw-user-swift-key-modal.component.scss']
 })
 export class RgwUserSwiftKeyModalComponent {
+
   user: string;
   secret_key: string;
-  resource: string;
-  action: string;
 
-  constructor(
-    public bsModalRef: BsModalRef,
-    private i18n: I18n,
-    public actionLabels: ActionLabelsI18n
-  ) {
-    this.resource = this.i18n('Swift Key');
-    this.action = this.actionLabels.SHOW;
-  }
+  constructor(public bsModalRef: BsModalRef) {}
 
   /**
    * Set the values displayed in the dialog.

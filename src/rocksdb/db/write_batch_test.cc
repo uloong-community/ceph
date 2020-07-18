@@ -290,9 +290,8 @@ namespace {
     virtual void LogData(const Slice& blob) override {
       seen += "LogData(" + blob.ToString() + ")";
     }
-    virtual Status MarkBeginPrepare(bool unprepare) override {
-      seen +=
-          "MarkBeginPrepare(" + std::string(unprepare ? "true" : "false") + ")";
+    virtual Status MarkBeginPrepare() override {
+      seen += "MarkBeginPrepare()";
       return Status::OK();
     }
     virtual Status MarkEndPrepare(const Slice& xid) override {
@@ -404,7 +403,7 @@ TEST_F(WriteBatchTest, PrepareCommit) {
   TestHandler handler;
   batch.Iterate(&handler);
   ASSERT_EQ(
-      "MarkBeginPrepare(false)"
+      "MarkBeginPrepare()"
       "Put(k1, v1)"
       "Put(k2, v2)"
       "MarkEndPrepare(xid1)"

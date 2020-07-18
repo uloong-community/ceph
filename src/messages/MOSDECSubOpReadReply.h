@@ -18,12 +18,9 @@
 #include "MOSDFastDispatchOp.h"
 #include "osd/ECMsgTypes.h"
 
-class MOSDECSubOpReadReply : public MessageInstance<MOSDECSubOpReadReply, MOSDFastDispatchOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 1;
+class MOSDECSubOpReadReply : public MOSDFastDispatchOp {
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 1;
 
 public:
   spg_t pgid;
@@ -44,11 +41,11 @@ public:
   }
 
   MOSDECSubOpReadReply()
-    : MessageInstance(MSG_OSD_EC_READ_REPLY, HEAD_VERSION, COMPAT_VERSION)
+    : MOSDFastDispatchOp(MSG_OSD_EC_READ_REPLY, HEAD_VERSION, COMPAT_VERSION)
     {}
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(pgid, p);
     decode(map_epoch, p);
     decode(op, p);
@@ -69,7 +66,7 @@ public:
     encode_trace(payload, features);
   }
 
-  std::string_view get_type_name() const override { return "MOSDECSubOpReadReply"; }
+  const char *get_type_name() const override { return "MOSDECSubOpReadReply"; }
 
   void print(ostream& out) const override {
     out << "MOSDECSubOpReadReply(" << pgid

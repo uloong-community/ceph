@@ -7,6 +7,7 @@
 #include <set>
 #include <map>
 #include <string>
+#include "include/memory.h"
 #include <vector>
 
 #include "os/ObjectMap.h"
@@ -16,7 +17,7 @@
 
 #include "common/debug.h"
 #include "common/config.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #define dout_context cct
 #define dout_subsys ceph_subsys_filestore
@@ -65,7 +66,7 @@ int DBObjectMap::check(std::ostream &out, bool repair, bool force)
     _Header header;
     bufferlist bl = iter->value();
     while (true) {
-      auto bliter = bl.cbegin();
+      bufferlist::iterator bliter = bl.begin();
       header.decode(bliter);
       if (header.seq != 0)
 	parent_to_actual_num_children[header.seq] = header.num_children;
@@ -402,7 +403,7 @@ bool DBObjectMap::DBObjectMapIteratorImpl::valid_parent()
   return false;
 }
 
-int DBObjectMap::DBObjectMapIteratorImpl::next()
+int DBObjectMap::DBObjectMapIteratorImpl::next(bool validate)
 {
   ceph_assert(cur_iter->valid());
   ceph_assert(valid());
@@ -1012,7 +1013,7 @@ int DBObjectMap::upgrade_to_v2()
       // decode header to get oid
       _Header hdr;
       bufferlist bl = iter->value();
-      auto bliter = bl.cbegin();
+      bufferlist::iterator bliter = bl.begin();
       hdr.decode(bliter);
 
       string newkey(ghobject_key(hdr.oid));
@@ -1058,7 +1059,7 @@ int DBObjectMap::get_state()
   if (r < 0)
     return r;
   if (!result.empty()) {
-    auto bliter = result.begin()->second.cbegin();
+    bufferlist::iterator bliter = result.begin()->second.begin();
     state.decode(bliter);
   } else {
     // New store
@@ -1169,7 +1170,8 @@ DBObjectMap::Header DBObjectMap::_lookup_map_header(
   }
 
   Header ret(header, RemoveOnDelete(this));
-  auto iter = out.cbegin();
+  bufferlist::iterator iter = out.begin();
+
   ret->decode(iter);
   {
     Mutex::Locker l(cache_lock);
@@ -1221,7 +1223,7 @@ DBObjectMap::Header DBObjectMap::lookup_parent(Header input)
   }
 
   Header header = Header(new _Header(), RemoveOnDelete(this));
-  auto iter = out.begin()->second.cbegin();
+  bufferlist::iterator iter = out.begin()->second.begin();
   header->decode(iter);
   ceph_assert(header->seq == input->parent);
   dout(20) << "lookup_parent: parent seq is " << header->seq << " with parent "
@@ -1327,7 +1329,7 @@ int DBObjectMap::list_objects(vector<ghobject_t> *out)
   KeyValueDB::Iterator iter = db->get_iterator(HOBJECT_TO_SEQ);
   for (iter->seek_to_first(); iter->valid(); iter->next()) {
     bufferlist bl = iter->value();
-    auto bliter = bl.cbegin();
+    bufferlist::iterator bliter = bl.begin();
     _Header header;
     header.decode(bliter);
     out->push_back(header.oid);
@@ -1341,7 +1343,7 @@ int DBObjectMap::list_object_headers(vector<_Header> *out)
   KeyValueDB::Iterator iter = db->get_iterator(HOBJECT_TO_SEQ);
   for (iter->seek_to_first(); iter->valid(); iter->next()) {
     bufferlist bl = iter->value();
-    auto bliter = bl.cbegin();
+    bufferlist::iterator bliter = bl.begin();
     _Header header;
     header.decode(bliter);
     out->push_back(header);
@@ -1356,7 +1358,7 @@ int DBObjectMap::list_object_headers(vector<_Header> *out)
 	break;
       } else {
 	bl = got.begin()->second;
-        auto bliter = bl.cbegin();
+        bufferlist::iterator bliter = bl.begin();
         header.decode(bliter);
         out->push_back(header);
       }

@@ -63,7 +63,7 @@ struct Mapping {
     encode(hoid, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator &bl) {
+  void decode(bufferlist::iterator &bl) {
     DECODE_START(1, bl);
     decode(snap, bl);
     decode(hoid, bl);
@@ -103,7 +103,7 @@ pair<snapid_t, hobject_t> SnapMapper::from_raw(
 {
   Mapping map;
   bufferlist bl(image.second);
-  auto bp = bl.cbegin();
+  bufferlist::iterator bp(bl.begin());
   decode(map, bp);
   return make_pair(map.snap, map.hoid);
 }
@@ -126,7 +126,7 @@ void SnapMapper::object_snaps::encode(bufferlist &bl) const
   ENCODE_FINISH(bl);
 }
 
-void SnapMapper::object_snaps::decode(bufferlist::const_iterator &bl)
+void SnapMapper::object_snaps::decode(bufferlist::iterator &bl)
 {
   DECODE_START(1, bl);
   decode(oid, bl);
@@ -149,7 +149,7 @@ int SnapMapper::get_snaps(
   const hobject_t &oid,
   object_snaps *out)
 {
-  ceph_assert(check(oid));
+  assert(check(oid));
   set<string> keys;
   map<string, bufferlist> got;
   keys.insert(to_object_key(oid));
@@ -163,12 +163,12 @@ int SnapMapper::get_snaps(
     return -ENOENT;
   }
   if (out) {
-    auto bp = got.begin()->second.cbegin();
+    bufferlist::iterator bp = got.begin()->second.begin();
     decode(*out, bp);
     dout(20) << __func__ << " " << oid << " " << out->snaps << dendl;
     if (out->snaps.empty()) {
       dout(1) << __func__ << " " << oid << " empty snapset" << dendl;
-      ceph_assert(!cct->_conf->osd_debug_verify_snaps);
+      assert(!cct->_conf->osd_debug_verify_snaps);
     }
   } else {
     dout(20) << __func__ << " " << oid << " (out == NULL)" << dendl;
@@ -181,10 +181,10 @@ void SnapMapper::clear_snaps(
   MapCacher::Transaction<std::string, bufferlist> *t)
 {
   dout(20) << __func__ << " " << oid << dendl;
-  ceph_assert(check(oid));
+  assert(check(oid));
   set<string> to_remove;
   to_remove.insert(to_object_key(oid));
-  if (g_conf()->subsys.should_gather<ceph_subsys_osd, 20>()) {
+  if (g_conf->subsys.should_gather<ceph_subsys_osd, 20>()) {
     for (auto& i : to_remove) {
       dout(20) << __func__ << " rm " << i << dendl;
     }
@@ -197,13 +197,13 @@ void SnapMapper::set_snaps(
   const object_snaps &in,
   MapCacher::Transaction<std::string, bufferlist> *t)
 {
-  ceph_assert(check(oid));
+  assert(check(oid));
   map<string, bufferlist> to_set;
   bufferlist bl;
   encode(in, bl);
   to_set[to_object_key(oid)] = bl;
   dout(20) << __func__ << " " << oid << " " << in.snaps << dendl;
-  if (g_conf()->subsys.should_gather<ceph_subsys_osd, 20>()) {
+  if (g_conf->subsys.should_gather<ceph_subsys_osd, 20>()) {
     for (auto& i : to_set) {
       dout(20) << __func__ << " set " << i.first << dendl;
     }
@@ -220,17 +220,16 @@ int SnapMapper::update_snaps(
   dout(20) << __func__ << " " << oid << " " << new_snaps
 	   << " was " << (old_snaps_check ? *old_snaps_check : set<snapid_t>())
 	   << dendl;
-  ceph_assert(check(oid));
+  assert(check(oid));
   if (new_snaps.empty())
     return remove_oid(oid, t);
 
   object_snaps out;
   int r = get_snaps(oid, &out);
-  // Tolerate missing keys but not disk errors
-  if (r < 0 && r != -ENOENT)
+  if (r < 0)
     return r;
   if (old_snaps_check)
-    ceph_assert(out.snaps == *old_snaps_check);
+    assert(out.snaps == *old_snaps_check);
 
   object_snaps in(oid, new_snaps);
   set_snaps(oid, in, t);
@@ -243,7 +242,7 @@ int SnapMapper::update_snaps(
       to_remove.insert(to_raw_key(make_pair(*i, oid)));
     }
   }
-  if (g_conf()->subsys.should_gather<ceph_subsys_osd, 20>()) {
+  if (g_conf->subsys.should_gather<ceph_subsys_osd, 20>()) {
     for (auto& i : to_remove) {
       dout(20) << __func__ << " rm " << i << dendl;
     }
@@ -258,15 +257,15 @@ void SnapMapper::add_oid(
   MapCacher::Transaction<std::string, bufferlist> *t)
 {
   dout(20) << __func__ << " " << oid << " " << snaps << dendl;
-  ceph_assert(!snaps.empty());
-  ceph_assert(check(oid));
+  assert(!snaps.empty());
+  assert(check(oid));
   {
     object_snaps out;
     int r = get_snaps(oid, &out);
     if (r != -ENOENT) {
       derr << __func__ << " found existing snaps mapped on " << oid
 	   << ", removing" << dendl;
-      ceph_assert(!cct->_conf->osd_debug_verify_snaps);
+      assert(!cct->_conf->osd_debug_verify_snaps);
       remove_oid(oid, t);
     }
   }
@@ -280,7 +279,7 @@ void SnapMapper::add_oid(
        ++i) {
     to_add.insert(to_raw(make_pair(*i, oid)));
   }
-  if (g_conf()->subsys.should_gather<ceph_subsys_osd, 20>()) {
+  if (g_conf->subsys.should_gather<ceph_subsys_osd, 20>()) {
     for (auto& i : to_add) {
       dout(20) << __func__ << " set " << i.first << dendl;
     }
@@ -293,8 +292,8 @@ int SnapMapper::get_next_objects_to_trim(
   unsigned max,
   vector<hobject_t> *out)
 {
-  ceph_assert(out);
-  ceph_assert(out->empty());
+  assert(out);
+  assert(out->empty());
   int r = 0;
   for (set<string>::iterator i = prefixes.begin();
        i != prefixes.end() && out->size() < max && r == 0;
@@ -315,12 +314,12 @@ int SnapMapper::get_next_objects_to_trim(
 	break; // Done with this prefix
       }
 
-      ceph_assert(is_mapping(next.first));
+      assert(is_mapping(next.first));
 
       dout(20) << __func__ << " " << next.first << dendl;
       pair<snapid_t, hobject_t> next_decoded(from_raw(next));
-      ceph_assert(next_decoded.first == snap);
-      ceph_assert(check(next_decoded.second));
+      assert(next_decoded.first == snap);
+      assert(check(next_decoded.second));
 
       out->push_back(next_decoded.second);
       pos = next.first;
@@ -339,7 +338,7 @@ int SnapMapper::remove_oid(
   MapCacher::Transaction<std::string, bufferlist> *t)
 {
   dout(20) << __func__ << " " << oid << dendl;
-  ceph_assert(check(oid));
+  assert(check(oid));
   return _remove_oid(oid, t);
 }
 
@@ -361,7 +360,7 @@ int SnapMapper::_remove_oid(
        ++i) {
     to_remove.insert(to_raw_key(make_pair(*i, oid)));
   }
-  if (g_conf()->subsys.should_gather<ceph_subsys_osd, 20>()) {
+  if (g_conf->subsys.should_gather<ceph_subsys_osd, 20>()) {
     for (auto& i : to_remove) {
       dout(20) << __func__ << " rm " << i << dendl;
     }
@@ -374,7 +373,7 @@ int SnapMapper::get_snaps(
   const hobject_t &oid,
   std::set<snapid_t> *snaps)
 {
-  ceph_assert(check(oid));
+  assert(check(oid));
   object_snaps out;
   int r = get_snaps(oid, &out);
   if (r < 0)

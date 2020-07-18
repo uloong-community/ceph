@@ -17,19 +17,17 @@
 
 #include "common/errno.h"
 
-class MPoolOpReply : public MessageInstance<MPoolOpReply, PaxosServiceMessage> {
+class MPoolOpReply : public PaxosServiceMessage {
 public:
-  friend factory;
-
   uuid_d fsid;
   __u32 replyCode = 0;
   epoch_t epoch = 0;
   bufferlist response_data;
 
-  MPoolOpReply() : MessageInstance(CEPH_MSG_POOLOP_REPLY, 0)
+  MPoolOpReply() : PaxosServiceMessage(CEPH_MSG_POOLOP_REPLY, 0)
   {}
   MPoolOpReply( uuid_d& f, ceph_tid_t t, int rc, int e, version_t v) :
-    MessageInstance(CEPH_MSG_POOLOP_REPLY, v),
+    PaxosServiceMessage(CEPH_MSG_POOLOP_REPLY, v),
     fsid(f),
     replyCode(rc),
     epoch(e) {
@@ -37,7 +35,7 @@ public:
   }
   MPoolOpReply( uuid_d& f, ceph_tid_t t, int rc, int e, version_t v,
 		bufferlist *blp) :
-    MessageInstance(CEPH_MSG_POOLOP_REPLY, v),
+    PaxosServiceMessage(CEPH_MSG_POOLOP_REPLY, v),
     fsid(f),
     replyCode(rc),
     epoch(e) {
@@ -46,7 +44,7 @@ public:
       response_data.claim(*blp);
   }
 
-  std::string_view get_type_name() const override { return "poolopreply"; }
+  const char *get_type_name() const override { return "poolopreply"; }
 
   void print(ostream& out) const override {
     out << "pool_op_reply(tid " << get_tid()
@@ -67,7 +65,7 @@ public:
       encode(false, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     paxos_decode(p);
     decode(fsid, p);
     decode(replyCode, p);

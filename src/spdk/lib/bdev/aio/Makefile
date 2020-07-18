@@ -36,6 +36,5 @@ include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
 
 C_SRCS = bdev_aio.c bdev_aio_rpc.c
 LIBNAME = bdev_aio
-LOCAL_SYS_LIBS = -laio
 
 include $(SPDK_ROOT_DIR)/mk/spdk.lib.mk

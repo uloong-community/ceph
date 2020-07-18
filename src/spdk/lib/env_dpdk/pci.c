@@ -59,6 +59,14 @@ spdk_pci_device_init(struct rte_pci_driver *driver,
 		return 1;
 	}
 
+	if (device->kdrv == RTE_KDRV_VFIO) {
+		/*
+		 * TODO: This is a workaround for an issue where the device is not ready after VFIO reset.
+		 * Figure out what is actually going wrong and remove this sleep.
+		 */
+		usleep(500 * 1000);
+	}
+
 	rc = ctx->cb_fn(ctx->cb_arg, (struct spdk_pci_device *)device);
 	if (rc != 0) {
 		return rc;
@@ -197,6 +205,12 @@ spdk_pci_enumerate(struct spdk_pci_enum_ctx *ctx,
 	pthread_mutex_unlock(&ctx->mtx);
 
 	return 0;
+}
+
+struct spdk_pci_device *
+spdk_pci_get_device(struct spdk_pci_addr *pci_addr)
+{
+	return NULL;
 }
 
 int

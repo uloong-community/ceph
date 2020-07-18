@@ -5,21 +5,18 @@
 
 #include "msg/Message.h"
 
-class MConfig : public MessageInstance<MConfig> {
-public:
-  friend factory;
-
-  static constexpr int HEAD_VERSION = 1;
-  static constexpr int COMPAT_VERSION = 1;
+struct MConfig : public Message {
+  static const int HEAD_VERSION = 1;
+  static const int COMPAT_VERSION = 1;
 
   map<string,string> config;
 
-  MConfig() : MessageInstance(MSG_CONFIG, HEAD_VERSION, COMPAT_VERSION) { }
+  MConfig() : Message(MSG_CONFIG, HEAD_VERSION, COMPAT_VERSION) { }
   MConfig(const map<string,string>& c)
-    : MessageInstance(MSG_CONFIG, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_CONFIG, HEAD_VERSION, COMPAT_VERSION),
       config(c) {}
 
-  std::string_view get_type_name() const override {
+  const char *get_type_name() const override {
     return "config";
   }
   void print(ostream& o) const override {
@@ -28,7 +25,7 @@ public:
 
   void decode_payload() override {
     using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(config, p);
   }
 

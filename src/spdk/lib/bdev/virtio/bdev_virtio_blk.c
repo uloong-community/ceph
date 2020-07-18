@@ -37,13 +37,13 @@
 #include "spdk/conf.h"
 #include "spdk/endian.h"
 #include "spdk/env.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk/string.h"
 #include "spdk/util.h"
 #include "spdk/json.h"
 
 #include "spdk_internal/assert.h"
-#include "spdk/bdev_module.h"
+#include "spdk_internal/bdev.h"
 #include "spdk_internal/log.h"
 #include "spdk_internal/virtio.h"
 
@@ -79,9 +79,7 @@ struct bdev_virtio_blk_io_channel {
 	(1ULL << VIRTIO_BLK_F_BLK_SIZE		|	\
 	 1ULL << VIRTIO_BLK_F_TOPOLOGY		|	\
 	 1ULL << VIRTIO_BLK_F_MQ		|	\
-	 1ULL << VIRTIO_BLK_F_RO		|	\
-	 1ULL << VIRTIO_RING_F_EVENT_IDX	|	\
-	 1ULL << VHOST_USER_F_PROTOCOL_FEATURES)
+	 1ULL << VIRTIO_BLK_F_RO)
 
 static int bdev_virtio_initialize(void);
 static int bdev_virtio_blk_get_ctx_size(void);
@@ -229,7 +227,6 @@ virtio_blk_dev_unregister_cb(void *io_device)
 
 	virtio_dev_stop(vdev);
 	virtio_dev_destruct(vdev);
-	spdk_bdev_destruct_done(&bvdev->bdev, 0);
 	free(bvdev);
 }
 
@@ -239,25 +236,6 @@ bdev_virtio_disk_destruct(void *ctx)
 	struct virtio_blk_dev *bvdev = ctx;
 
 	spdk_io_device_unregister(bvdev, virtio_blk_dev_unregister_cb);
-	return 1;
-}
-
-int
-bdev_virtio_blk_dev_remove(const char *name, bdev_virtio_remove_cb cb_fn, void *cb_arg)
-{
-	struct spdk_bdev *bdev;
-
-	bdev = spdk_bdev_get_by_name(name);
-	if (bdev == NULL) {
-		return -ENODEV;
-	}
-
-	if (bdev->module != &virtio_blk_if) {
-		return -ENODEV;
-	}
-
-	spdk_bdev_unregister(bdev, cb_fn, cb_arg);
-
 	return 0;
 }
 
@@ -372,13 +350,8 @@ virtio_blk_dev_init(struct virtio_blk_dev *bvdev, uint16_t max_queues)
 	int rc;
 
 	if (virtio_dev_has_feature(vdev, VIRTIO_BLK_F_BLK_SIZE)) {
-		rc = virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, blk_size),
-						&block_size, sizeof(block_size));
-		if (rc) {
-			SPDK_ERRLOG("%s: config read failed: %s\n", vdev->name, spdk_strerror(-rc));
-			return rc;
-		}
-
+		virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, blk_size),
+					   &block_size, sizeof(block_size));
 		if (block_size == 0 || block_size % 512 != 0) {
 			SPDK_ERRLOG("%s: invalid block size (%"PRIu32"). Must be "
 				    "a multiple of 512.\n", vdev->name, block_size);
@@ -388,12 +361,8 @@ virtio_blk_dev_init(struct virtio_blk_dev *bvdev, uint16_t max_queues)
 		block_size = 512;
 	}
 
-	rc = virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, capacity),
-					&capacity, sizeof(capacity));
-	if (rc) {
-		SPDK_ERRLOG("%s: config read failed: %s\n", vdev->name, spdk_strerror(-rc));
-		return rc;
-	}
+	virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, capacity),
+				   &capacity, sizeof(capacity));
 
 	/* `capacity` is a number of 512-byte sectors. */
 	num_blocks = capacity * 512 / block_size;
@@ -410,12 +379,8 @@ virtio_blk_dev_init(struct virtio_blk_dev *bvdev, uint16_t max_queues)
 	}
 
 	if (virtio_dev_has_feature(vdev, VIRTIO_BLK_F_MQ)) {
-		rc = virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, num_queues),
-						&host_max_queues, sizeof(host_max_queues));
-		if (rc) {
-			SPDK_ERRLOG("%s: config read failed: %s\n", vdev->name, spdk_strerror(-rc));
-			return rc;
-		}
+		virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, num_queues),
+					   &host_max_queues, sizeof(host_max_queues));
 	} else {
 		host_max_queues = 1;
 	}
@@ -439,8 +404,14 @@ virtio_blk_dev_init(struct virtio_blk_dev *bvdev, uint16_t max_queues)
 
 	/* bdev is tied with the virtio device; we can reuse the name */
 	bdev->name = vdev->name;
+	if (bdev->name == NULL) {
+		SPDK_ERRLOG("Couldn't alloc memory for the bdev name.\n");
+		return -ENOMEM;
+	}
+
 	rc = virtio_dev_start(vdev, max_queues, 0);
 	if (rc != 0) {
+		free(bdev->name);
 		return rc;
 	}
 
@@ -455,14 +426,14 @@ virtio_blk_dev_init(struct virtio_blk_dev *bvdev, uint16_t max_queues)
 
 	spdk_io_device_register(bvdev, bdev_virtio_blk_ch_create_cb,
 				bdev_virtio_blk_ch_destroy_cb,
-				sizeof(struct bdev_virtio_blk_io_channel),
-				vdev->name);
+				sizeof(struct bdev_virtio_blk_io_channel));
 
 	rc = spdk_bdev_register(bdev);
 	if (rc) {
 		SPDK_ERRLOG("Failed to register bdev name=%s\n", bdev->name);
 		spdk_io_device_unregister(bvdev, NULL);
 		virtio_dev_stop(vdev);
+		free(bdev->name);
 		return rc;
 	}
 
@@ -512,14 +483,8 @@ virtio_pci_blk_dev_create(const char *name, struct virtio_pci_ctx *pci_ctx)
 
 	/* TODO: add a way to limit usable virtqueues */
 	if (virtio_dev_has_feature(vdev, VIRTIO_BLK_F_MQ)) {
-		rc = virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, num_queues),
-						&num_queues, sizeof(num_queues));
-		if (rc) {
-			SPDK_ERRLOG("%s: config read failed: %s\n", vdev->name, spdk_strerror(-rc));
-			virtio_dev_destruct(vdev);
-			free(bvdev);
-			return NULL;
-		}
+		virtio_dev_read_dev_config(vdev, offsetof(struct virtio_blk_config, num_queues),
+					   &num_queues, sizeof(num_queues));
 	} else {
 		num_queues = 1;
 	}

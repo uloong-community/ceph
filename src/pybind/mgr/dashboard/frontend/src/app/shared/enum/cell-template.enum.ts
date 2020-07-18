@@ -4,6 +4,5 @@ export enum CellTemplate {
   perSecond = 'perSecond',
   checkIcon = 'checkIcon',
   routerLink = 'routerLink',
-  executing = 'executing',
-  classAdding = 'classAdding'
+  executing = 'executing'
 }

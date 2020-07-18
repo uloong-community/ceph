@@ -3,13 +3,15 @@
 
 from __future__ import absolute_import
 
-import time
-
 from .helper import DashboardTestCase, JObj, JLeaf, JList
 
 
 class RbdTest(DashboardTestCase):
-    AUTH_ROLES = ['pool-manager', 'block-manager']
+
+    @classmethod
+    def authenticate(cls):
+        cls._ceph_cmd(['dashboard', 'set-login-credentials', 'admin', 'admin'])
+        cls._post('/api/auth', {'username': 'admin', 'password': 'admin'})
 
     @classmethod
     def create_pool(cls, name, pg_num, pool_type, application='rbd'):
@@ -17,47 +19,11 @@ class RbdTest(DashboardTestCase):
             'pool': name,
             'pg_num': pg_num,
             'pool_type': pool_type,
-            'application_metadata': [application]
+            'application_metadata': application
         }
         if pool_type == 'erasure':
             data['flags'] = ['ec_overwrites']
-        cls._task_post("/api/pool", data)
-
-    @DashboardTestCase.RunAs('test', 'test', [{'rbd-image': ['create', 'update', 'delete']}])
-    def test_read_access_permissions(self):
-        self._get('/api/block/image')
-        self.assertStatus(403)
-        self._get('/api/block/image/pool/image')
-        self.assertStatus(403)
-
-    @DashboardTestCase.RunAs('test', 'test', [{'rbd-image': ['read', 'update', 'delete']}])
-    def test_create_access_permissions(self):
-        self.create_image('pool', 'name', 0)
-        self.assertStatus(403)
-        self.create_snapshot('pool', 'image', 'snapshot')
-        self.assertStatus(403)
-        self.copy_image('src_pool', 'src_image', 'dest_pool', 'dest_image')
-        self.assertStatus(403)
-        self.clone_image('parent_pool', 'parent_image', 'parent_snap', 'pool', 'name')
-        self.assertStatus(403)
-
-    @DashboardTestCase.RunAs('test', 'test', [{'rbd-image': ['read', 'create', 'delete']}])
-    def test_update_access_permissions(self):
-        self.edit_image('pool', 'image')
-        self.assertStatus(403)
-        self.update_snapshot('pool', 'image', 'snapshot', None, None)
-        self.assertStatus(403)
-        self._task_post('/api/block/image/rbd/rollback_img/snap/snap1/rollback')
-        self.assertStatus(403)
-        self.flatten_image('pool', 'image')
-        self.assertStatus(403)
-
-    @DashboardTestCase.RunAs('test', 'test', [{'rbd-image': ['read', 'create', 'update']}])
-    def test_delete_access_permissions(self):
-        self.remove_image('pool', 'image')
-        self.assertStatus(403)
-        self.remove_snapshot('pool', 'image', 'snapshot')
-        self.assertStatus(403)
+        cls._post("/api/pool", data)
 
     @classmethod
     def create_image(cls, pool, name, size, **kwargs):
@@ -89,9 +55,9 @@ class RbdTest(DashboardTestCase):
 
     # pylint: disable=too-many-arguments
     @classmethod
-    def edit_image(cls, pool, image, name=None, size=None, features=None, **kwargs):
-        kwargs.update({'name': name, 'size': size, 'features': features})
-        return cls._task_put('/api/block/image/{}/{}'.format(pool, image), kwargs)
+    def edit_image(cls, pool, image, name=None, size=None, features=None):
+        return cls._task_put('/api/block/image/{}/{}'.format(pool, image),
+                             {'name': name, 'size': size, 'features': features})
 
     @classmethod
     def flatten_image(cls, pool, image):
@@ -114,6 +80,7 @@ class RbdTest(DashboardTestCase):
     @classmethod
     def setUpClass(cls):
         super(RbdTest, cls).setUpClass()
+        cls.authenticate()
         cls.create_pool('rbd', 10, 'replicated')
         cls.create_pool('rbd_iscsi', 10, 'replicated')
 
@@ -137,31 +104,6 @@ class RbdTest(DashboardTestCase):
                        '--yes-i-really-really-mean-it'])
         cls._ceph_cmd(['osd', 'pool', 'delete', 'rbd_data', 'rbd_data',
                        '--yes-i-really-really-mean-it'])
-
-    @classmethod
-    def create_image_in_trash(cls, pool, name, delay=0):
-        cls.create_image(pool, name, 10240)
-        img = cls._get('/api/block/image/{}/{}'.format(pool, name))
-
-        cls._task_post("/api/block/image/{}/{}/move_trash".format(pool, name),
-                        {'delay': delay})
-
-        return img['id']
-
-    @classmethod
-    def remove_trash(cls, pool, image_id, image_name, force=False):
-        return cls._task_delete('/api/block/image/trash/{}/{}/?image_name={}&force={}'.format('rbd', image_id, image_name, force))
-
-    @classmethod
-    def get_trash(cls, pool, image_id):
-        trash = cls._get('/api/block/image/trash/?pool_name={}'.format(pool))
-        if isinstance(trash, list):
-            for pool in trash:
-                for image in pool['value']:
-                    if image['id'] == image_id:
-                        return image
-
-        return None
 
     def _validate_image(self, img, **kwargs):
         """
@@ -201,11 +143,6 @@ class RbdTest(DashboardTestCase):
             'timestamp': JLeaf(str, none=True),
             'disk_usage': JLeaf(int, none=True),
             'total_disk_usage': JLeaf(int, none=True),
-            'configuration': JList(JObj(sub_elems={
-                'name': JLeaf(str),
-                'source': JLeaf(int),
-                'value': JLeaf(str),
-            })),
         })
         self.assertSchema(img, schema)
 
@@ -293,33 +230,6 @@ class RbdTest(DashboardTestCase):
 
         self.remove_image('rbd', rbd_name)
 
-    def test_create_with_configuration(self):
-        pool = 'rbd'
-        image_name = 'image_with_config'
-        size = 10240
-        configuration = {
-            'rbd_qos_bps_limit': 10240,
-            'rbd_qos_bps_burst': 10240 * 2,
-        }
-        expected = [{
-            'name': 'rbd_qos_bps_limit',
-            'source': 2,
-            'value': str(10240),
-        }, {
-            'name': 'rbd_qos_bps_burst',
-            'source': 2,
-            'value': str(10240 * 2),
-        }]
-
-        self.create_image(pool, image_name, size, configuration=configuration)
-        self.assertStatus(201)
-        img = self._get('/api/block/image/rbd/{}'.format(image_name))
-        self.assertStatus(200)
-        for conf in expected:
-            self.assertIn(conf, img['configuration'])
-
-        self.remove_image(pool, image_name)
-
     def test_create_rbd_in_data_pool(self):
         if not self.bluestore_support:
             self.skipTest('requires bluestore cluster')
@@ -350,12 +260,9 @@ class RbdTest(DashboardTestCase):
         res = self.create_image('rbd', 'test_rbd_twice', 10240)
 
         res = self.create_image('rbd', 'test_rbd_twice', 10240)
-        self.assertStatus(400)
-        self.assertEqual(res, {"code": '17', 'status': 400, "component": "rbd",
-                               "detail": "[errno 17] error creating image",
-                               'task': {'name': 'rbd/create',
-                                        'metadata': {'pool_name': 'rbd',
-                                                     'image_name': 'test_rbd_twice'}}})
+        self.assertStatus(409)
+        self.assertEqual(res, {"errno": 17, "status": 409, "component": "rbd",
+                               "detail": "[errno 17] error creating image"})
         self.remove_image('rbd', 'test_rbd_twice')
         self.assertStatus(204)
 
@@ -409,12 +316,9 @@ class RbdTest(DashboardTestCase):
 
     def test_delete_non_existent_image(self):
         res = self.remove_image('rbd', 'i_dont_exist')
-        self.assertStatus(400)
-        self.assertEqual(res, {u'code': u'2', "status": 400, "component": "rbd",
-                               "detail": "[errno 2] error removing image",
-                               'task': {'name': 'rbd/delete',
-                                        'metadata': {'pool_name': 'rbd',
-                                                     'image_name': 'i_dont_exist'}}})
+        self.assertStatus(409)
+        self.assertEqual(res, {"errno": 2, "status": 409, "component": "rbd",
+                               "detail": "[errno 2] error removing image"})
 
     def test_image_delete(self):
         self.create_image('rbd', 'delete_me', 2**30)
@@ -490,57 +394,6 @@ class RbdTest(DashboardTestCase):
         self._validate_image(img, features_name=['exclusive-lock',
                                                  'journaling', 'layering'])
         self.remove_image('rbd', 'edit_img')
-        self.assertStatus(204)
-
-    def test_image_change_config(self):
-        pool = 'rbd'
-        image = 'image_with_config'
-        initial_conf = {
-            'rbd_qos_bps_limit': 10240,
-            'rbd_qos_write_iops_limit': None
-        }
-        initial_expect = [{
-            'name': 'rbd_qos_bps_limit',
-            'source': 2,
-            'value': '10240',
-        }, {
-            'name': 'rbd_qos_write_iops_limit',
-            'source': 0,
-            'value': '0',
-        }]
-        new_conf = {
-            'rbd_qos_bps_limit': 0,
-            'rbd_qos_bps_burst': 20480,
-            'rbd_qos_write_iops_limit': None
-        }
-        new_expect = [{
-            'name': 'rbd_qos_bps_limit',
-            'source': 2,
-            'value': '0',
-        }, {
-            'name': 'rbd_qos_bps_burst',
-            'source': 2,
-            'value': '20480',
-        }, {
-            'name': 'rbd_qos_write_iops_limit',
-            'source': 0,
-            'value': '0',
-        }]
-
-        self.create_image(pool, image, 2**30, configuration=initial_conf)
-        self.assertStatus(201)
-        img = self._get('/api/block/image/{}/{}'.format(pool, image))
-        self.assertStatus(200)
-        for conf in initial_expect:
-            self.assertIn(conf, img['configuration'])
-
-        self.edit_image(pool, image, configuration=new_conf)
-        img = self._get('/api/block/image/{}/{}'.format(pool, image))
-        self.assertStatus(200)
-        for conf in new_expect:
-            self.assertIn(conf, img['configuration'])
-
-        self.remove_image(pool, image)
         self.assertStatus(204)
 
     def test_update_snapshot(self):
@@ -619,9 +472,9 @@ class RbdTest(DashboardTestCase):
                                      'snap_name': 'snap1'})
 
         res = self.remove_image('rbd', 'cimg')
-        self.assertStatus(400)
-        self.assertIn('code', res)
-        self.assertEqual(res['code'], '39')
+        self.assertStatus(409)
+        self.assertIn('errno', res)
+        self.assertEqual(res['errno'], 39)
 
         self.remove_image('rbd', 'cimg-clone')
         self.assertStatus(204)
@@ -672,7 +525,7 @@ class RbdTest(DashboardTestCase):
         self.assertIsNotNone(img['parent'])
 
         self.flatten_image('rbd_iscsi', 'img1_snapf_clone')
-        self.assertStatus([200, 201])
+        self.assertStatus(200)
 
         img = self._get('/api/block/image/rbd_iscsi/img1_snapf_clone')
         self.assertStatus(200)
@@ -709,85 +562,3 @@ class RbdTest(DashboardTestCase):
                                             'object-map'])
 
         self.remove_image('rbd', rbd_name_encoded)
-
-    def test_move_image_to_trash(self):
-        id = self.create_image_in_trash('rbd', 'test_rbd')
-        self.assertStatus(200)
-
-        self._get('/api/block/image/rbd/test_rbd')
-        self.assertStatus(404)
-
-        time.sleep(1)
-
-        image = self.get_trash('rbd', id)
-        self.assertIsNotNone(image)
-
-        self.remove_trash('rbd', id, 'test_rbd')
-
-    def test_list_trash(self):
-        id = self.create_image_in_trash('rbd', 'test_rbd', 0)
-        data = self._get('/api/block/image/trash/?pool_name={}'.format('rbd'))
-        self.assertStatus(200)
-        self.assertIsInstance(data, list)
-        self.assertIsNotNone(data)
-
-        self.remove_trash('rbd', id, 'test_rbd')
-        self.assertStatus(204)
-
-    def test_restore_trash(self):
-        id = self.create_image_in_trash('rbd', 'test_rbd')
-
-        self._task_post('/api/block/image/trash/{}/{}/restore'.format('rbd', id), {'new_image_name': 'test_rbd'})
-
-        self._get('/api/block/image/rbd/test_rbd')
-        self.assertStatus(200)
-
-        image = self.get_trash('rbd', id)
-        self.assertIsNone(image)
-
-        self.remove_image('rbd', 'test_rbd')
-
-    def test_remove_expired_trash(self):
-        id = self.create_image_in_trash('rbd', 'test_rbd', 0)
-        self.remove_trash('rbd', id, 'test_rbd', False)
-        self.assertStatus(204)
-
-        image = self.get_trash('rbd', id)
-        self.assertIsNone(image)
-
-    def test_remove_not_expired_trash(self):
-        id = self.create_image_in_trash('rbd', 'test_rbd', 9999)
-        self.remove_trash('rbd', id, 'test_rbd', False)
-        self.assertStatus(400)
-
-        time.sleep(1)
-
-        image = self.get_trash('rbd', id)
-        self.assertIsNotNone(image)
-
-        self.remove_trash('rbd', id, 'test_rbd', True)
-
-    def test_remove_not_expired_trash_with_force(self):
-        id = self.create_image_in_trash('rbd', 'test_rbd', 9999)
-        self.remove_trash('rbd', id, 'test_rbd', True)
-        self.assertStatus(204)
-
-        image = self.get_trash('rbd', id)
-        self.assertIsNone(image)
-
-    def test_purge_trash(self):
-        id_expired = self.create_image_in_trash('rbd', 'test_rbd_expired', 0)
-        id_not_expired = self.create_image_in_trash('rbd', 'test_rbd', 9999)
-
-        time.sleep(1)
-
-        self._task_post('/api/block/image/trash/purge?pool_name={}'.format('rbd'))
-        self.assertStatus(200)
-
-        time.sleep(1)
-
-        trash_not_expired = self.get_trash('rbd', id_not_expired)
-        self.assertIsNotNone(trash_not_expired)
-
-        trash_expired = self.get_trash('rbd', id_expired)
-        self.assertIsNone(trash_expired)

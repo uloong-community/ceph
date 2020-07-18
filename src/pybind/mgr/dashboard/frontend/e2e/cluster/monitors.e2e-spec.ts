@@ -12,7 +12,7 @@ describe('Monitors page', () => {
     Helper.checkConsole();
   });
 
-  it('should open and show breadcrumb', () => {
+  it('should open and show breadcrumnb', () => {
     page.navigateTo();
     expect(Helper.getBreadcrumbText()).toEqual('Monitors');
   });

@@ -2,4 +2,3 @@
 *.dSYM
 *.o
 build*
-cscope.*

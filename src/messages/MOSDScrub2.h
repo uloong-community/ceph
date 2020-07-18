@@ -9,12 +9,10 @@
  * instruct an OSD to scrub some or all pg(s)
  */
 
-class MOSDScrub2 : public MessageInstance<MOSDScrub2> {
-public:
-  friend factory;
+struct MOSDScrub2 : public Message {
 
-  static constexpr int HEAD_VERSION = 1;
-  static constexpr int COMPAT_VERSION = 1;
+  static const int HEAD_VERSION = 1;
+  static const int COMPAT_VERSION = 1;
 
   uuid_d fsid;
   epoch_t epoch;
@@ -22,15 +20,15 @@ public:
   bool repair = false;
   bool deep = false;
 
-  MOSDScrub2() : MessageInstance(MSG_OSD_SCRUB2, HEAD_VERSION, COMPAT_VERSION) {}
+  MOSDScrub2() : Message(MSG_OSD_SCRUB2, HEAD_VERSION, COMPAT_VERSION) {}
   MOSDScrub2(const uuid_d& f, epoch_t e, vector<spg_t>& pgs, bool r, bool d) :
-    MessageInstance(MSG_OSD_SCRUB2, HEAD_VERSION, COMPAT_VERSION),
+    Message(MSG_OSD_SCRUB2, HEAD_VERSION, COMPAT_VERSION),
     fsid(f), epoch(e), scrub_pgs(pgs), repair(r), deep(d) {}
 private:
   ~MOSDScrub2() override {}
 
 public:
-  std::string_view get_type_name() const override { return "scrub2"; }
+  const char *get_type_name() const override { return "scrub2"; }
   void print(ostream& out) const override {
     out << "scrub2(" << scrub_pgs;
     if (repair)
@@ -49,7 +47,7 @@ public:
     encode(deep, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(fsid, p);
     decode(epoch, p);
     decode(scrub_pgs, p);

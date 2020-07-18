@@ -43,7 +43,7 @@
 #include "spdk/nvme_spec.h"
 #include "spdk/string.h"
 
-#include "spdk/bdev_module.h"
+#include "spdk_internal/bdev.h"
 #include "spdk_internal/log.h"
 
 #include "vbdev_error.h"
@@ -89,12 +89,18 @@ static struct spdk_bdev_module error_if = {
 	.name = "error",
 	.module_init = vbdev_error_init,
 	.module_fini = vbdev_error_fini,
-	.examine_config = vbdev_error_examine,
+	.examine = vbdev_error_examine,
 	.config_json = vbdev_error_config_json,
 
 };
 
 SPDK_BDEV_MODULE_REGISTER(&error_if)
+
+static void
+spdk_error_free_base(struct spdk_bdev_part_base *base)
+{
+	free(base);
+}
 
 int
 spdk_vbdev_inject_error(char *name, uint32_t io_type, uint32_t error_type, uint32_t error_num)
@@ -113,7 +119,7 @@ spdk_vbdev_inject_error(char *name, uint32_t io_type, uint32_t error_type, uint3
 	}
 
 	TAILQ_FOREACH(part, &g_error_disks, tailq) {
-		if (bdev == spdk_bdev_part_get_bdev(part)) {
+		if (bdev == &part->bdev) {
 			error_disk = (struct error_disk *)part;
 			break;
 		}
@@ -191,12 +197,7 @@ vbdev_error_submit_request(struct spdk_io_channel *_ch, struct spdk_bdev_io *bde
 
 	error_type = vbdev_error_get_error_type(error_disk, bdev_io->type);
 	if (error_type == 0) {
-		int rc = spdk_bdev_part_submit_request(&ch->part_ch, bdev_io);
-
-		if (rc) {
-			SPDK_ERRLOG("bdev_error: submit request failed, rc=%d\n", rc);
-			spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_FAILED);
-		}
+		spdk_bdev_part_submit_request(&ch->part_ch, bdev_io);
 		return;
 	} else if (error_type == VBDEV_IO_FAILURE) {
 		error_disk->error_vector[bdev_io->type].error_num--;
@@ -211,7 +212,7 @@ static int
 vbdev_error_destruct(void *ctx)
 {
 	struct error_disk *error_disk = ctx;
-	struct spdk_bdev *base_bdev = spdk_bdev_part_get_base_bdev(&error_disk->part);
+	struct spdk_bdev *base_bdev = error_disk->part.base->bdev;
 	int rc;
 
 	rc = vbdev_error_config_remove(base_bdev->name);
@@ -226,13 +227,12 @@ static int
 vbdev_error_dump_info_json(void *ctx, struct spdk_json_write_ctx *w)
 {
 	struct error_disk *error_disk = ctx;
-	struct spdk_bdev *base_bdev = spdk_bdev_part_get_base_bdev(&error_disk->part);
 
 	spdk_json_write_name(w, "error_disk");
 	spdk_json_write_object_begin(w);
 
 	spdk_json_write_name(w, "base_bdev");
-	spdk_json_write_string(w, base_bdev->name);
+	spdk_json_write_string(w, error_disk->part.base->bdev->name);
 
 	spdk_json_write_object_end(w);
 
@@ -267,38 +267,43 @@ _spdk_vbdev_error_create(struct spdk_bdev *base_bdev)
 	char *name;
 	int rc;
 
-	base = spdk_bdev_part_base_construct(base_bdev,
-					     spdk_vbdev_error_base_bdev_hotremove_cb,
-					     &error_if, &vbdev_error_fn_table, &g_error_disks,
-					     NULL, NULL, sizeof(struct error_channel),
-					     NULL, NULL);
+	base = calloc(1, sizeof(*base));
 	if (!base) {
+		SPDK_ERRLOG("Memory allocation failure\n");
+		return -1;
+	}
+
+	rc = spdk_bdev_part_base_construct(base, base_bdev,
+					   spdk_vbdev_error_base_bdev_hotremove_cb,
+					   &error_if, &vbdev_error_fn_table,
+					   &g_error_disks, spdk_error_free_base,
+					   sizeof(struct error_channel), NULL, NULL);
+	if (rc) {
 		SPDK_ERRLOG("could not construct part base for bdev %s\n", spdk_bdev_get_name(base_bdev));
-		return -ENOMEM;
+		return rc;
 	}
 
 	disk = calloc(1, sizeof(*disk));
 	if (!disk) {
 		SPDK_ERRLOG("Memory allocation failure\n");
-		spdk_bdev_part_base_free(base);
+		spdk_error_free_base(base);
 		return -ENOMEM;
 	}
 
 	name = spdk_sprintf_alloc("EE_%s", spdk_bdev_get_name(base_bdev));
 	if (!name) {
 		SPDK_ERRLOG("name allocation failure\n");
-		spdk_bdev_part_base_free(base);
+		spdk_error_free_base(base);
 		free(disk);
 		return -ENOMEM;
 	}
 
 	rc = spdk_bdev_part_construct(&disk->part, base, name, 0, base_bdev->blockcnt,
 				      "Error Injection Disk");
-	free(name);
 	if (rc) {
 		SPDK_ERRLOG("could not construct part for bdev %s\n", spdk_bdev_get_name(base_bdev));
 		/* spdk_bdev_part_construct will free name on failure */
-		spdk_bdev_part_base_free(base);
+		spdk_error_free_base(base);
 		free(disk);
 		return rc;
 	}
@@ -334,17 +339,6 @@ spdk_vbdev_error_create(const char *base_bdev_name)
 	}
 
 	return rc;
-}
-
-void
-spdk_vbdev_error_delete(struct spdk_bdev *vbdev, spdk_delete_error_complete cb_fn, void *cb_arg)
-{
-	if (!vbdev || vbdev->module != &error_if) {
-		cb_fn(cb_arg, -ENODEV);
-		return;
-	}
-
-	spdk_bdev_unregister(vbdev, cb_fn, cb_arg);
 }
 
 static void

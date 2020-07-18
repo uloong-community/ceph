@@ -43,28 +43,19 @@ private:
   /**
    * @verbatim
    *
-   * <start> < * * * * * * * * * * * * * * * * * * * * * * * * * * (ENOENT)
-   *  ^ |                                                        *
-   *  * | (v1)                                                   *
-   *  * |-----> V1_READ_HEADER -------------> GET_MIGRATION_HEADER (skip if not
-   *  * |                                                     |     migrating)
-   *  * | (v2)                                                v
-   *  * \-----> V2_GET_MUTABLE_METADATA                   V1_GET_SNAPSHOTS
-   *  *             |                                         |
-   *  *             |     -EOPNOTSUPP                         v
-   *  *             |  * * *                              V1_GET_LOCKS
-   *  *             |  *   *                                  |
-   *  *             v  v   *                                  v
-   *  *         V2_GET_PARENT                              <apply>
-   *  *             |                                         |
-   *  *             v                                         |
-   *  * * * * * GET_MIGRATION_HEADER (skip if not             |
-   *  (ENOENT)      |                 migrating)              |
+   * <start>
+   *    |
+   *    | (v1)
+   *    |-----> V1_READ_HEADER ---> V1_GET_SNAPSHOTS ---> V1_GET_LOCKS
+   *    |                                                     |
+   *    | (v2)                                                v
+   *    \-----> V2_GET_MUTABLE_METADATA                    <apply>
+   *                |                                         |
    *                v                                         |
    *            V2_GET_METADATA                               |
    *                |                                         |
    *                v                                         |
-   *            V2_GET_POOL_METADATA                          |
+   *            V2_GET_FLAGS                                  |
    *                |                                         |
    *                v (skip if not enabled)                   |
    *            V2_GET_OP_FEATURES                            |
@@ -72,13 +63,16 @@ private:
    *                v                                         |
    *            V2_GET_GROUP                                  |
    *                |                                         |
-   *                |     -EOPNOTSUPP                         |
-   *                |   * * * *                               |
-   *                |   *     *                               |
-   *                v   v     *                               |
-   *            V2_GET_SNAPSHOTS (skip if no snaps)           |
-   *                |                                         |
    *                v                                         |
+   *            V2_GET_SNAPSHOTS (skip if no snaps)           |
+   *                |       .                                 |
+   *                |       v (pre-mimic OSD)                 |
+   *                |   V2_GET_SNAPSHOTS_LEGACY               |
+   *                |       |                                 |
+   *                |       v                                 |
+   *                |   V2_GET_SNAP_TIMESTAMPS                |
+   *                |       |                                 |
+   *                v       v                                 |
    *            V2_REFRESH_PARENT (skip if no parent or       |
    *                |              refresh not needed)        |
    *                v                                         |
@@ -125,7 +119,6 @@ private:
   bool m_skip_open_parent_image;
   Context *m_on_finish;
 
-  cls::rbd::MigrationSpec m_migration_spec;
   int m_error_result;
   bool m_flush_aio;
   decltype(m_image_ctx.exclusive_lock) m_exclusive_lock;
@@ -135,9 +128,6 @@ private:
 
   bufferlist m_out_bl;
 
-  bool m_legacy_parent = false;
-  bool m_legacy_snapshot = false;
-
   uint8_t m_order = 0;
   uint64_t m_size = 0;
   uint64_t m_features = 0;
@@ -145,18 +135,16 @@ private:
   uint64_t m_flags = 0;
   uint64_t m_op_features = 0;
 
-  librados::IoCtx m_pool_metadata_io_ctx;
   std::string m_last_metadata_key;
   std::map<std::string, bufferlist> m_metadata;
 
   std::string m_object_prefix;
-  ParentImageInfo m_parent_md;
-  bool m_head_parent_overlap = false;
+  ParentInfo m_parent_md;
   cls::rbd::GroupSpec m_group_spec;
 
   ::SnapContext m_snapc;
   std::vector<cls::rbd::SnapshotInfo> m_snap_infos;
-  std::vector<ParentImageInfo> m_snap_parents;
+  std::vector<ParentInfo> m_snap_parents;
   std::vector<uint8_t> m_snap_protection;
   std::vector<uint64_t> m_snap_flags;
 
@@ -167,9 +155,6 @@ private:
 
   bool m_blocked_writes = false;
   bool m_incomplete_update = false;
-
-  void send_get_migration_header();
-  Context *handle_get_migration_header(int *result);
 
   void send_v1_read_header();
   Context *handle_v1_read_header(int *result);
@@ -186,14 +171,11 @@ private:
   void send_v2_get_mutable_metadata();
   Context *handle_v2_get_mutable_metadata(int *result);
 
-  void send_v2_get_parent();
-  Context *handle_v2_get_parent(int *result);
-
   void send_v2_get_metadata();
   Context *handle_v2_get_metadata(int *result);
 
-  void send_v2_get_pool_metadata();
-  Context *handle_v2_get_pool_metadata(int *result);
+  void send_v2_get_flags();
+  Context *handle_v2_get_flags(int *result);
 
   void send_v2_get_op_features();
   Context *handle_v2_get_op_features(int *result);
@@ -206,6 +188,9 @@ private:
 
   void send_v2_get_snapshots_legacy();
   Context *handle_v2_get_snapshots_legacy(int *result);
+
+  void send_v2_get_snap_timestamps();
+  Context *handle_v2_get_snap_timestamps(int *result);
 
   void send_v2_refresh_parent();
   Context *handle_v2_refresh_parent(int *result);
@@ -249,10 +234,7 @@ private:
   }
 
   void apply();
-  int get_parent_info(uint64_t snap_id, ParentImageInfo *parent_md,
-                      MigrationInfo *migration_info);
-  bool get_migration_info(ParentImageInfo *parent_md,
-                          MigrationInfo *migration_info);
+  int get_parent_info(uint64_t snap_id, ParentInfo *parent_md);
 };
 
 } // namespace image

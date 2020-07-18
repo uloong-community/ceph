@@ -40,7 +40,7 @@ def _output_parser(output, fields):
         if not line:
             continue
 
-        # splitting on ';' because that is what the lvm call uses as
+        # spliting on ';' because that is what the lvm call uses as
         # '--separator'
         output_items = [i.strip() for i in line.split(';')]
         # map the output to the fiels
@@ -428,8 +428,6 @@ def create_vg(devices, name=None, name_prefix=None):
         name = "ceph-%s" % str(uuid.uuid4())
     process.run([
         'vgcreate',
-        '-s',
-        '1G',
         '--force',
         '--yes',
         name] + devices
@@ -917,7 +915,7 @@ class PVolumes(list):
                 if matches:
                     tag_filtered.append(pvolume)
             # return the tag_filtered pvolumes here, the `filtered` list is no
-            # longer usable
+            # longer useable
             return tag_filtered
 
         return filtered

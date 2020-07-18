@@ -20,6 +20,7 @@
 #include <map>
 #include <set>
 #include <vector>
+#include "include/memory.h"
 #include <exception>
 
 #include "osd/osd_types.h"
@@ -41,11 +42,11 @@
  *
  * User must call created when an object is created.
  *
- * Synchronization: Calling code must ensure that there are no object
+ * Syncronization: Calling code must ensure that there are no object
  * creations or deletions during the lifetime of a Path object (except
  * of an object at that path).
  *
- * Unless otherwise noted, methods which return an int return 0 on success
+ * Unless otherwise noted, methods which return an int return 0 on sucess
  * and a negative error code on failure.
  */
 #define WRAP_RETRY(x) {				\
@@ -198,10 +199,6 @@ public:
     uint32_t bits,                              //< [in] bits to check
     CollectionIndex* dest                       //< [in] destination index
     ) = 0;
-  virtual int _merge(
-    uint32_t bits,                              //< [in] bits for target
-    CollectionIndex* dest                       //< [in] destination index
-    ) = 0;
 
   /// @see CollectionIndex
   int split(
@@ -211,17 +208,6 @@ public:
     ) override {
     WRAP_RETRY(
       r = _split(match, bits, dest);
-      goto out;
-      );
-  }
-
-  /// @see CollectionIndex
-  int merge(
-    uint32_t bits,
-    CollectionIndex* dest
-    ) override {
-    WRAP_RETRY(
-      r = _merge(bits, dest);
       goto out;
       );
   }
@@ -312,7 +298,7 @@ protected:
   /**
    * Moves contents of from into to.
    *
-   * Invalidates mangled names in to.  If interrupted, all objects will be
+   * Invalidates mangled names in to.  If interupted, all objects will be
    * present in to before objects are removed from from.  Ignores EEXIST
    * while linking into to.
    * @return Error Code, 0 on success
@@ -409,7 +395,7 @@ protected:
     bufferlist &attr_value	///< [in] Value to save.
     );
 
-  /// Read into attr_value attribute attr_name on path.
+  /// Read into attr_value atribute attr_name on path.
   int get_attr_path(
     const vector<string> &path, ///< [in] Path to read.
     const string &attr_name, 	///< [in] Attribute to read.
@@ -436,7 +422,7 @@ private:
   }
 
   /**
-   * Gets the filename corresponding to oid in path.
+   * Gets the filename corresponsing to oid in path.
    *
    * @param [in] path Path in which to get filename for oid.
    * @param [in] oid Object for which to get filename.
@@ -518,19 +504,19 @@ private:
   int lfn_parse_object_name_keyless(
     const string &long_name, ///< [in] Name to parse
     ghobject_t *out	     ///< [out] Resulting Object
-    ); ///< @return True if successful, False otherwise.
+    ); ///< @return True if successfull, False otherwise.
 
   /// Parse object name
   int lfn_parse_object_name_poolless(
     const string &long_name, ///< [in] Name to parse
     ghobject_t *out	     ///< [out] Resulting Object
-    ); ///< @return True if successful, False otherwise.
+    ); ///< @return True if successfull, False otherwise.
 
   /// Parse object name
   int lfn_parse_object_name(
     const string &long_name, ///< [in] Name to parse
     ghobject_t *out	     ///< [out] Resulting Object
-    ); ///< @return True if successful, False otherwise.
+    ); ///< @return True if successfull, False otherwise.
 
   /// Checks whether short_name is a hashed filename.
   bool lfn_is_hashed_filename(

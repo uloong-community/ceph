@@ -183,7 +183,7 @@ struct GetTagsRequest {
     }
 
     librbd::journal::ClientData client_data;
-    auto bl_it = client->data.cbegin();
+    bufferlist::iterator bl_it = client->data.begin();
     try {
       decode(client_data, bl_it);
     } catch (const buffer::error &err) {
@@ -340,7 +340,7 @@ Journal<I>::Journal(I &image_ctx)
     &cct->lookup_or_create_singleton_object<ThreadPoolSingleton>(
       "librbd::journal::thread_pool", false, cct);
   m_work_queue = new ContextWQ("librbd::journal::work_queue",
-                               cct->_conf.get_val<uint64_t>("rbd_op_thread_timeout"),
+                               cct->_conf->get_val<int64_t>("rbd_op_thread_timeout"),
                                thread_pool_singleton);
   ImageCtx::get_timer_instance(cct, &m_timer, &m_timer_lock);
 }
@@ -352,15 +352,15 @@ Journal<I>::~Journal() {
     delete m_work_queue;
   }
 
-  ceph_assert(m_state == STATE_UNINITIALIZED || m_state == STATE_CLOSED);
-  ceph_assert(m_journaler == NULL);
-  ceph_assert(m_journal_replay == NULL);
-  ceph_assert(m_wait_for_state_contexts.empty());
+  assert(m_state == STATE_UNINITIALIZED || m_state == STATE_CLOSED);
+  assert(m_journaler == NULL);
+  assert(m_journal_replay == NULL);
+  assert(m_wait_for_state_contexts.empty());
 }
 
 template <typename I>
 bool Journal<I>::is_journal_supported(I &image_ctx) {
-  ceph_assert(image_ctx.snap_lock.is_locked());
+  assert(image_ctx.snap_lock.is_locked());
   return ((image_ctx.features & RBD_FEATURE_JOURNALING) &&
           !image_ctx.read_only && image_ctx.snap_id == CEPH_NOSNAP);
 }
@@ -532,7 +532,7 @@ bool Journal<I>::is_journal_replaying() const {
 
 template <typename I>
 bool Journal<I>::is_journal_replaying(const Mutex &) const {
-  ceph_assert(m_lock.is_locked());
+  assert(m_lock.is_locked());
   return (m_state == STATE_REPLAYING ||
           m_state == STATE_FLUSHING_REPLAY ||
           m_state == STATE_FLUSHING_RESTART ||
@@ -541,7 +541,7 @@ bool Journal<I>::is_journal_replaying(const Mutex &) const {
 
 template <typename I>
 bool Journal<I>::is_journal_appending() const {
-  ceph_assert(m_image_ctx.snap_lock.is_locked());
+  assert(m_image_ctx.snap_lock.is_locked());
   Mutex::Locker locker(m_lock);
   return (m_state == STATE_READY &&
           !m_image_ctx.get_journal_policy()->append_disabled());
@@ -571,7 +571,7 @@ void Journal<I>::open(Context *on_finish) {
     journal::ObjectDispatch<I>::create(&m_image_ctx, this));
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_state == STATE_UNINITIALIZED);
+  assert(m_state == STATE_UNINITIALIZED);
   wait_for_steady_state(on_finish);
   create_journaler();
 }
@@ -607,7 +607,7 @@ void Journal<I>::close(Context *on_finish) {
   m_listener_notify = false;
   m_listener_cond.Signal();
 
-  ceph_assert(m_state != STATE_UNINITIALIZED);
+  assert(m_state != STATE_UNINITIALIZED);
   if (m_state == STATE_CLOSED) {
     on_finish->complete(m_error_result);
     return;
@@ -629,7 +629,7 @@ bool Journal<I>::is_tag_owner() const {
 
 template <typename I>
 bool Journal<I>::is_tag_owner(const Mutex &) const {
-  ceph_assert(m_lock.is_locked());
+  assert(m_lock.is_locked());
   return (m_tag_data.mirror_uuid == LOCAL_MIRROR_UUID);
 }
 
@@ -654,7 +654,7 @@ void Journal<I>::allocate_local_tag(Context *on_finish) {
   predecessor.mirror_uuid = LOCAL_MIRROR_UUID;
   {
     Mutex::Locker locker(m_lock);
-    ceph_assert(m_journaler != nullptr && is_tag_owner(m_lock));
+    assert(m_journaler != nullptr && is_tag_owner(m_lock));
 
     cls::journal::Client client;
     int r = m_journaler->get_cached_client(IMAGE_CLIENT_ID, &client);
@@ -667,7 +667,7 @@ void Journal<I>::allocate_local_tag(Context *on_finish) {
 
     // since we are primary, populate the predecessor with our known commit
     // position
-    ceph_assert(m_tag_data.mirror_uuid == LOCAL_MIRROR_UUID);
+    assert(m_tag_data.mirror_uuid == LOCAL_MIRROR_UUID);
     if (!client.commit_position.object_positions.empty()) {
       auto position = client.commit_position.object_positions.front();
       predecessor.commit_valid = true;
@@ -688,7 +688,7 @@ void Journal<I>::allocate_tag(const std::string &mirror_uuid,
                  << dendl;
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_journaler != nullptr);
+  assert(m_journaler != nullptr);
 
   journal::TagData tag_data;
   tag_data.mirror_uuid = mirror_uuid;
@@ -709,7 +709,7 @@ void Journal<I>::flush_commit_position(Context *on_finish) {
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_journaler != nullptr);
+  assert(m_journaler != nullptr);
   m_journaler->flush_commit_position(on_finish);
 }
 
@@ -717,7 +717,7 @@ template <typename I>
 uint64_t Journal<I>::append_write_event(uint64_t offset, size_t length,
                                         const bufferlist &bl,
                                         bool flush_entry) {
-  ceph_assert(m_max_append_size > journal::AioWriteEvent::get_fixed_size());
+  assert(m_max_append_size > journal::AioWriteEvent::get_fixed_size());
   uint64_t max_write_data_size =
     m_max_append_size - journal::AioWriteEvent::get_fixed_size();
 
@@ -762,20 +762,20 @@ uint64_t Journal<I>::append_io_events(journal::EventType event_type,
                                       const Bufferlists &bufferlists,
                                       uint64_t offset, size_t length,
                                       bool flush_entry, int filter_ret_val) {
-  ceph_assert(!bufferlists.empty());
+  assert(!bufferlists.empty());
 
   uint64_t tid;
   {
     Mutex::Locker locker(m_lock);
-    ceph_assert(m_state == STATE_READY);
+    assert(m_state == STATE_READY);
 
     tid = ++m_event_tid;
-    ceph_assert(tid != 0);
+    assert(tid != 0);
   }
 
   Futures futures;
   for (auto &bl : bufferlists) {
-    ceph_assert(bl.length() <= m_max_append_size);
+    assert(bl.length() <= m_max_append_size);
     futures.push_back(m_journaler->append(m_tag_tid, bl));
   }
 
@@ -819,7 +819,7 @@ void Journal<I>::commit_io_event(uint64_t tid, int r) {
 template <typename I>
 void Journal<I>::commit_io_event_extent(uint64_t tid, uint64_t offset,
                                         uint64_t length, int r) {
-  ceph_assert(length > 0);
+  assert(length > 0);
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << ": tid=" << tid << ", "
@@ -857,7 +857,7 @@ template <typename I>
 void Journal<I>::append_op_event(uint64_t op_tid,
                                  journal::EventEntry &&event_entry,
                                  Context *on_safe) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
 
   bufferlist bl;
   event_entry.timestamp = ceph_clock_now();
@@ -866,12 +866,12 @@ void Journal<I>::append_op_event(uint64_t op_tid,
   Future future;
   {
     Mutex::Locker locker(m_lock);
-    ceph_assert(m_state == STATE_READY);
+    assert(m_state == STATE_READY);
 
     future = m_journaler->append(m_tag_tid, bl);
 
     // delay committing op event to ensure consistent replay
-    ceph_assert(m_op_futures.count(op_tid) == 0);
+    assert(m_op_futures.count(op_tid) == 0);
     m_op_futures[op_tid] = future;
   }
 
@@ -904,11 +904,11 @@ void Journal<I>::commit_op_event(uint64_t op_tid, int r, Context *on_safe) {
   Future op_finish_future;
   {
     Mutex::Locker locker(m_lock);
-    ceph_assert(m_state == STATE_READY);
+    assert(m_state == STATE_READY);
 
     // ready to commit op event
     auto it = m_op_futures.find(op_tid);
-    ceph_assert(it != m_op_futures.end());
+    assert(it != m_op_futures.end());
     op_start_future = it->second;
     m_op_futures.erase(it);
 
@@ -927,7 +927,7 @@ void Journal<I>::replay_op_ready(uint64_t op_tid, Context *on_resume) {
 
   {
     Mutex::Locker locker(m_lock);
-    ceph_assert(m_journal_replay != nullptr);
+    assert(m_journal_replay != nullptr);
     m_journal_replay->replay_op_ready(op_tid, on_resume);
   }
 }
@@ -962,11 +962,11 @@ void Journal<I>::wait_event(uint64_t tid, Context *on_safe) {
 template <typename I>
 typename Journal<I>::Future Journal<I>::wait_event(Mutex &lock, uint64_t tid,
                                                    Context *on_safe) {
-  ceph_assert(m_event_lock.is_locked());
+  assert(m_event_lock.is_locked());
   CephContext *cct = m_image_ctx.cct;
 
   typename Events::iterator it = m_events.find(tid);
-  ceph_assert(it != m_events.end());
+  assert(it != m_events.end());
 
   Event &event = it->second;
   if (event.safe) {
@@ -989,8 +989,8 @@ void Journal<I>::start_external_replay(journal::Replay<I> **journal_replay,
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_state == STATE_READY);
-  ceph_assert(m_journal_replay == nullptr);
+  assert(m_state == STATE_READY);
+  assert(m_journal_replay == nullptr);
 
   on_start = util::create_async_context_callback(m_image_ctx, on_start);
   on_start = new FunctionContext(
@@ -1011,8 +1011,8 @@ void Journal<I>::handle_start_external_replay(int r,
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_state == STATE_READY);
-  ceph_assert(m_journal_replay == nullptr);
+  assert(m_state == STATE_READY);
+  assert(m_journal_replay == nullptr);
 
   if (r < 0) {
     lderr(cct) << this << " " << __func__ << ": "
@@ -1037,8 +1037,8 @@ void Journal<I>::stop_external_replay() {
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_journal_replay != nullptr);
-  ceph_assert(m_state == STATE_REPLAYING);
+  assert(m_journal_replay != nullptr);
+  assert(m_state == STATE_REPLAYING);
 
   delete m_journal_replay;
   m_journal_replay = nullptr;
@@ -1056,18 +1056,16 @@ void Journal<I>::create_journaler() {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
-  ceph_assert(m_lock.is_locked());
-  ceph_assert(m_state == STATE_UNINITIALIZED || m_state == STATE_RESTARTING_REPLAY);
-  ceph_assert(m_journaler == NULL);
+  assert(m_lock.is_locked());
+  assert(m_state == STATE_UNINITIALIZED || m_state == STATE_RESTARTING_REPLAY);
+  assert(m_journaler == NULL);
 
   transition_state(STATE_INITIALIZING, 0);
   ::journal::Settings settings;
-  settings.commit_interval =
-    m_image_ctx.config.template get_val<double>("rbd_journal_commit_age");
-  settings.max_payload_bytes =
-    m_image_ctx.config.template get_val<Option::size_t>("rbd_journal_max_payload_bytes");
+  settings.commit_interval = m_image_ctx.journal_commit_age;
+  settings.max_payload_bytes = m_image_ctx.journal_max_payload_bytes;
   settings.max_concurrent_object_sets =
-    m_image_ctx.config.template get_val<uint64_t>("rbd_journal_max_concurrent_object_sets");
+    m_image_ctx.journal_max_concurrent_object_sets;
   // TODO: a configurable filter to exclude certain peers from being
   // disconnected.
   settings.whitelisted_laggy_clients = {IMAGE_CLIENT_ID};
@@ -1091,7 +1089,7 @@ void Journal<I>::destroy_journaler(int r) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << ": r=" << r << dendl;
 
-  ceph_assert(m_lock.is_locked());
+  assert(m_lock.is_locked());
 
   delete m_journal_replay;
   m_journal_replay = NULL;
@@ -1116,9 +1114,9 @@ void Journal<I>::recreate_journaler(int r) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << ": r=" << r << dendl;
 
-  ceph_assert(m_lock.is_locked());
-  ceph_assert(m_state == STATE_FLUSHING_RESTART ||
-              m_state == STATE_FLUSHING_REPLAY);
+  assert(m_lock.is_locked());
+  assert(m_state == STATE_FLUSHING_RESTART ||
+         m_state == STATE_FLUSHING_REPLAY);
 
   delete m_journal_replay;
   m_journal_replay = NULL;
@@ -1133,8 +1131,8 @@ void Journal<I>::recreate_journaler(int r) {
 
 template <typename I>
 void Journal<I>::complete_event(typename Events::iterator it, int r) {
-  ceph_assert(m_event_lock.is_locked());
-  ceph_assert(m_state == STATE_READY);
+  assert(m_event_lock.is_locked());
+  assert(m_state == STATE_READY);
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << ": tid=" << it->first << " "
@@ -1148,7 +1146,7 @@ void Journal<I>::complete_event(typename Events::iterator it, int r) {
   if (r < 0) {
     // event recorded to journal but failed to update disk, we cannot
     // commit this IO event. this event must be replayed.
-    ceph_assert(event.safe);
+    assert(event.safe);
     lderr(cct) << this << " " << __func__ << ": "
                << "failed to commit IO to disk, replay required: "
                << cpp_strerror(r) << dendl;
@@ -1167,12 +1165,10 @@ void Journal<I>::complete_event(typename Events::iterator it, int r) {
 
 template <typename I>
 void Journal<I>::start_append() {
-  ceph_assert(m_lock.is_locked());
-  m_journaler->start_append(
-    m_image_ctx.config.template get_val<uint64_t>("rbd_journal_object_flush_interval"),
-    m_image_ctx.config.template get_val<Option::size_t>("rbd_journal_object_flush_bytes"),
-    m_image_ctx.config.template get_val<double>("rbd_journal_object_flush_age"),
-    m_image_ctx.config.template get_val<uint64_t>("rbd_journal_object_max_in_flight_appends"));
+  assert(m_lock.is_locked());
+  m_journaler->start_append(m_image_ctx.journal_object_flush_interval,
+			    m_image_ctx.journal_object_flush_bytes,
+			    m_image_ctx.journal_object_flush_age);
   transition_state(STATE_READY, 0);
 }
 
@@ -1182,7 +1178,7 @@ void Journal<I>::handle_open(int r) {
   ldout(cct, 20) << this << " " << __func__ << ": r=" << r << dendl;
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_state == STATE_INITIALIZING);
+  assert(m_state == STATE_INITIALIZING);
 
   if (r < 0) {
     lderr(cct) << this << " " << __func__ << ": "
@@ -1219,12 +1215,12 @@ void Journal<I>::handle_replay_ready() {
     }
 
     // only one entry should be in-flight at a time
-    ceph_assert(!m_processing_entry);
+    assert(!m_processing_entry);
     m_processing_entry = true;
   }
 
   bufferlist data = replay_entry.get_data();
-  auto it = data.cbegin();
+  bufferlist::iterator it = data.begin();
 
   journal::EventEntry event_entry;
   int r = m_journal_replay->decode(&it, &event_entry);
@@ -1269,8 +1265,8 @@ void Journal<I>::handle_replay_complete(int r) {
       State state;
       {
         Mutex::Locker locker(m_lock);
-        ceph_assert(m_state == STATE_FLUSHING_RESTART ||
-                    m_state == STATE_FLUSHING_REPLAY);
+        assert(m_state == STATE_FLUSHING_RESTART ||
+               m_state == STATE_FLUSHING_REPLAY);
         state = m_state;
       }
 
@@ -1298,10 +1294,10 @@ void Journal<I>::handle_replay_process_ready(int r) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
-  ceph_assert(r == 0);
+  assert(r == 0);
   {
     Mutex::Locker locker(m_lock);
-    ceph_assert(m_processing_entry);
+    assert(m_processing_entry);
     m_processing_entry = false;
   }
   handle_replay_ready();
@@ -1312,9 +1308,9 @@ void Journal<I>::handle_replay_process_safe(ReplayEntry replay_entry, int r) {
   CephContext *cct = m_image_ctx.cct;
 
   m_lock.Lock();
-  ceph_assert(m_state == STATE_REPLAYING ||
-              m_state == STATE_FLUSHING_RESTART ||
-              m_state == STATE_FLUSHING_REPLAY);
+  assert(m_state == STATE_REPLAYING ||
+         m_state == STATE_FLUSHING_RESTART ||
+         m_state == STATE_FLUSHING_REPLAY);
 
   ldout(cct, 20) << this << " " << __func__ << ": r=" << r << dendl;
   if (r < 0) {
@@ -1341,7 +1337,7 @@ void Journal<I>::handle_replay_process_safe(ReplayEntry replay_entry, int r) {
                          << "shut down replay" << dendl;
           {
             Mutex::Locker locker(m_lock);
-            ceph_assert(m_state == STATE_FLUSHING_RESTART);
+            assert(m_state == STATE_FLUSHING_RESTART);
           }
 
           m_journal_replay->shut_down(true, ctx);
@@ -1368,8 +1364,8 @@ void Journal<I>::handle_flushing_restart(int r) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
-  ceph_assert(r == 0);
-  ceph_assert(m_state == STATE_FLUSHING_RESTART);
+  assert(r == 0);
+  assert(m_state == STATE_FLUSHING_RESTART);
   if (m_close_pending) {
     destroy_journaler(r);
     return;
@@ -1385,8 +1381,7 @@ void Journal<I>::handle_flushing_replay() {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
-  ceph_assert(m_state == STATE_FLUSHING_REPLAY ||
-              m_state == STATE_FLUSHING_RESTART);
+  assert(m_state == STATE_FLUSHING_REPLAY || m_state == STATE_FLUSHING_RESTART);
   if (m_close_pending) {
     destroy_journaler(0);
     return;
@@ -1409,7 +1404,7 @@ void Journal<I>::handle_recording_stopped(int r) {
   ldout(cct, 20) << this << " " << __func__ << ": r=" << r << dendl;
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_state == STATE_STOPPING);
+  assert(m_state == STATE_STOPPING);
 
   destroy_journaler(r);
 }
@@ -1429,7 +1424,7 @@ void Journal<I>::handle_journal_destroyed(int r) {
   delete m_journaler;
   m_journaler = nullptr;
 
-  ceph_assert(m_state == STATE_CLOSING || m_state == STATE_RESTARTING_REPLAY);
+  assert(m_state == STATE_CLOSING || m_state == STATE_RESTARTING_REPLAY);
   if (m_state == STATE_RESTARTING_REPLAY) {
     create_journaler();
     return;
@@ -1445,7 +1440,7 @@ void Journal<I>::handle_io_event_safe(int r, uint64_t tid) {
                  << "tid=" << tid << dendl;
 
   // journal will be flushed before closing
-  ceph_assert(m_state == STATE_READY || m_state == STATE_STOPPING);
+  assert(m_state == STATE_READY || m_state == STATE_STOPPING);
   if (r < 0) {
     lderr(cct) << this << " " << __func__ << ": "
                << "failed to commit IO event: "  << cpp_strerror(r) << dendl;
@@ -1455,7 +1450,7 @@ void Journal<I>::handle_io_event_safe(int r, uint64_t tid) {
   {
     Mutex::Locker event_locker(m_event_lock);
     typename Events::iterator it = m_events.find(tid);
-    ceph_assert(it != m_events.end());
+    assert(it != m_events.end());
 
     Event &event = it->second;
     on_safe_contexts.swap(event.on_safe_contexts);
@@ -1496,7 +1491,7 @@ void Journal<I>::handle_op_event_safe(int r, uint64_t tid,
                  << "tid=" << tid << dendl;
 
   // journal will be flushed before closing
-  ceph_assert(m_state == STATE_READY || m_state == STATE_STOPPING);
+  assert(m_state == STATE_READY || m_state == STATE_STOPPING);
   if (r < 0) {
     lderr(cct) << this << " " << __func__ << ": "
                << "failed to commit op event: "  << cpp_strerror(r) << dendl;
@@ -1511,10 +1506,10 @@ void Journal<I>::handle_op_event_safe(int r, uint64_t tid,
 
 template <typename I>
 void Journal<I>::stop_recording() {
-  ceph_assert(m_lock.is_locked());
-  ceph_assert(m_journaler != NULL);
+  assert(m_lock.is_locked());
+  assert(m_journaler != NULL);
 
-  ceph_assert(m_state == STATE_READY);
+  assert(m_state == STATE_READY);
   transition_state(STATE_STOPPING, 0);
 
   m_journaler->stop_append(util::create_async_context_callback(
@@ -1526,7 +1521,7 @@ template <typename I>
 void Journal<I>::transition_state(State state, int r) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << ": new state=" << state << dendl;
-  ceph_assert(m_lock.is_locked());
+  assert(m_lock.is_locked());
   m_state = state;
 
   if (m_error_result == 0 && r < 0) {
@@ -1543,7 +1538,7 @@ void Journal<I>::transition_state(State state, int r) {
 
 template <typename I>
 bool Journal<I>::is_steady_state() const {
-  ceph_assert(m_lock.is_locked());
+  assert(m_lock.is_locked());
   switch (m_state) {
   case STATE_READY:
   case STATE_CLOSED:
@@ -1563,8 +1558,8 @@ bool Journal<I>::is_steady_state() const {
 
 template <typename I>
 void Journal<I>::wait_for_steady_state(Context *on_state) {
-  ceph_assert(m_lock.is_locked());
-  ceph_assert(!is_steady_state());
+  assert(m_lock.is_locked());
+  assert(!is_steady_state());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << ": on_state=" << on_state
@@ -1583,8 +1578,8 @@ int Journal<I>::check_resync_requested(bool *do_resync) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << this << " " << __func__ << dendl;
 
-  ceph_assert(m_lock.is_locked());
-  ceph_assert(do_resync != nullptr);
+  assert(m_lock.is_locked());
+  assert(do_resync != nullptr);
 
   cls::journal::Client client;
   int r = m_journaler->get_cached_client(IMAGE_CLIENT_ID, &client);
@@ -1595,7 +1590,7 @@ int Journal<I>::check_resync_requested(bool *do_resync) {
   }
 
   librbd::journal::ClientData client_data;
-  auto bl_it = client.data.cbegin();
+  bufferlist::iterator bl_it = client.data.begin();
   try {
     decode(client_data, bl_it);
   } catch (const buffer::error &err) {
@@ -1625,7 +1620,7 @@ struct C_RefreshTags : public Context {
   uint64_t tag_tid = 0;
   journal::TagData tag_data;
 
-  explicit C_RefreshTags(util::AsyncOpTracker &async_op_tracker)
+  C_RefreshTags(util::AsyncOpTracker &async_op_tracker)
     : async_op_tracker(async_op_tracker),
       lock("librbd::Journal::C_RefreshTags::lock") {
     async_op_tracker.start_op();

@@ -23,7 +23,7 @@
 #include "common/config.h"
 #include "common/cmdparse.h"
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "include/stringify.h"
 
 #define dout_subsys ceph_subsys_mon
@@ -41,13 +41,12 @@ void MonmapMonitor::create_initial()
   pending_map = *mon->monmap;
   pending_map.epoch = 1;
 
-  if (g_conf()->mon_debug_no_initial_persistent_features) {
+  if (g_conf->mon_debug_no_initial_persistent_features) {
     derr << __func__ << " mon_debug_no_initial_persistent_features=true"
 	 << dendl;
   } else {
     // initialize with default persistent features for new clusters
     pending_map.persistent_features = ceph::features::mon::get_persistent();
-    pending_map.min_mon_release = ceph_release();
   }
 }
 
@@ -68,8 +67,8 @@ void MonmapMonitor::update_from_paxos(bool *need_bootstrap)
   // read and decode
   monmap_bl.clear();
   int ret = get_version(version, monmap_bl);
-  ceph_assert(ret == 0);
-  ceph_assert(monmap_bl.length());
+  assert(ret == 0);
+  assert(monmap_bl.length());
 
   dout(10) << __func__ << " got " << version << dendl;
   mon->monmap->decode(monmap_bl);
@@ -81,16 +80,6 @@ void MonmapMonitor::update_from_paxos(bool *need_bootstrap)
   }
 
   check_subs();
-
-  // make sure we've recorded min_mon_release
-  string val;
-  if (mon->store->read_meta("min_mon_release", &val) < 0 ||
-      val.size() == 0 ||
-      atoi(val.c_str()) != (int)ceph_release()) {
-    dout(10) << __func__ << " updating min_mon_release meta" << dendl;
-    mon->store->write_meta("min_mon_release",
-			   stringify(ceph_release()));
-  }
 }
 
 void MonmapMonitor::create_pending()
@@ -105,7 +94,7 @@ void MonmapMonitor::encode_pending(MonitorDBStore::TransactionRef t)
 {
   dout(10) << __func__ << " epoch " << pending_map.epoch << dendl;
 
-  ceph_assert(mon->monmap->epoch + 1 == pending_map.epoch ||
+  assert(mon->monmap->epoch + 1 == pending_map.epoch ||
 	 pending_map.epoch == 1);  // special case mkfs!
   bufferlist bl;
   pending_map.encode(bl, mon->get_quorum_con_features());
@@ -122,69 +111,62 @@ void MonmapMonitor::encode_pending(MonitorDBStore::TransactionRef t)
 class C_ApplyFeatures : public Context {
   MonmapMonitor *svc;
   mon_feature_t features;
-  int min_mon_release;
-public:
-  C_ApplyFeatures(MonmapMonitor *s, const mon_feature_t& f, int mmr) :
-    svc(s), features(f), min_mon_release(mmr) { }
+  public:
+  C_ApplyFeatures(MonmapMonitor *s, const mon_feature_t& f) :
+    svc(s), features(f) { }
   void finish(int r) override {
     if (r >= 0) {
-      svc->apply_mon_features(features, min_mon_release);
+      svc->apply_mon_features(features);
     } else if (r == -EAGAIN || r == -ECANCELED) {
       // discard features if we're no longer on the quorum that
       // established them in the first place.
       return;
     } else {
-      ceph_abort_msg("bad C_ApplyFeatures return value");
+      assert(0 == "bad C_ApplyFeatures return value");
     }
   }
 };
 
-void MonmapMonitor::apply_mon_features(const mon_feature_t& features,
-				       int min_mon_release)
+void MonmapMonitor::apply_mon_features(const mon_feature_t& features)
 {
   if (!is_writeable()) {
     dout(5) << __func__ << " wait for service to be writeable" << dendl;
-    wait_for_writeable_ctx(new C_ApplyFeatures(this, features, min_mon_release));
+    wait_for_writeable_ctx(new C_ApplyFeatures(this, features));
     return;
   }
 
-  // do nothing here unless we have a full quorum
-  if (mon->get_quorum().size() < mon->monmap->size()) {
-    return;
-  }
-
-  ceph_assert(is_writeable());
-  ceph_assert(features.contains_all(pending_map.persistent_features));
+  assert(is_writeable());
+  assert(features.contains_all(pending_map.persistent_features));
   // we should never hit this because `features` should be the result
   // of the quorum's supported features. But if it happens, die.
-  ceph_assert(ceph::features::mon::get_supported().contains_all(features));
+  assert(ceph::features::mon::get_supported().contains_all(features));
 
   mon_feature_t new_features =
     (pending_map.persistent_features ^
      (features & ceph::features::mon::get_persistent()));
 
-  if (new_features.empty() &&
-      pending_map.min_mon_release == min_mon_release) {
-    dout(10) << __func__ << " min_mon_release (" << min_mon_release
-	     << ") and features (" << features << ") match" << dendl;
+  if (new_features.empty()) {
+    dout(10) << __func__ << " features match current pending: "
+             << features << dendl;
     return;
   }
 
-  if (!new_features.empty()) {
-    dout(1) << __func__ << " applying new features "
-	    << new_features << ", had " << pending_map.persistent_features
-	    << ", will have "
-	    << (new_features | pending_map.persistent_features)
-	    << dendl;
-    pending_map.persistent_features |= new_features;
-  }
-  if (min_mon_release > pending_map.min_mon_release) {
-    dout(1) << __func__ << " increasing min_mon_release to "
-	    << min_mon_release << " (" << ceph_release_name(min_mon_release)
-	    << ")" << dendl;
-    pending_map.min_mon_release = min_mon_release;
+  if (mon->get_quorum().size() < mon->monmap->size()) {
+    dout(1) << __func__ << " new features " << new_features
+      << " contains features that require a full quorum"
+      << " (quorum size is " << mon->get_quorum().size()
+      << ", requires " << mon->monmap->size() << "): "
+      << new_features
+      << " -- do not enable them!" << dendl;
+    return;
   }
 
+  new_features |= pending_map.persistent_features;
+
+  dout(5) << __func__ << " applying new features to monmap;"
+          << " had " << pending_map.persistent_features
+          << ", will have " << new_features << dendl;
+  pending_map.persistent_features = new_features;
   propose_pending();
 }
 
@@ -210,8 +192,7 @@ void MonmapMonitor::on_active()
     mon->clog->debug() << "monmap " << *mon->monmap;
   }
 
-  apply_mon_features(mon->get_quorum_mon_features(),
-		     mon->quorum_min_mon_release);
+  apply_mon_features(mon->get_quorum_mon_features());
 }
 
 bool MonmapMonitor::preprocess_query(MonOpRequestRef op)
@@ -220,14 +201,7 @@ bool MonmapMonitor::preprocess_query(MonOpRequestRef op)
   switch (m->get_type()) {
     // READs
   case MSG_MON_COMMAND:
-    try {
-      return preprocess_command(op);
-    }
-    catch (const bad_cmd_get& e) {
-      bufferlist bl;
-      mon->reply_command(op, -EINVAL, e.what(), bl, get_last_committed());
-      return true;
-    }
+    return preprocess_command(op);
   case MSG_MON_JOIN:
     return preprocess_join(op);
   default:
@@ -266,7 +240,7 @@ bool MonmapMonitor::preprocess_command(MonOpRequestRef op)
   string prefix;
   cmd_getval(g_ceph_context, cmdmap, "prefix", prefix);
 
-  MonSession *session = op->get_session();
+  MonSession *session = m->get_session();
   if (!session) {
     mon->reply_command(op, -EACCES, "access denied", get_last_committed());
     return true;
@@ -301,13 +275,13 @@ bool MonmapMonitor::preprocess_command(MonOpRequestRef op)
         ss << "there is no map for epoch " << epoch;
         goto reply;
       }
-      ceph_assert(r == 0);
-      ceph_assert(bl.length() > 0);
+      assert(r == 0);
+      assert(bl.length() > 0);
       p = new MonMap;
       p->decode(bl);
     }
 
-    ceph_assert(p);
+    assert(p);
 
     if (prefix == "mon getmap") {
       p->encode(rdata, m->get_connection()->get_features());
@@ -431,13 +405,7 @@ bool MonmapMonitor::prepare_update(MonOpRequestRef op)
   
   switch (m->get_type()) {
   case MSG_MON_COMMAND:
-    try {
-      return prepare_command(op);
-    } catch (const bad_cmd_get& e) {
-      bufferlist bl;
-      mon->reply_command(op, -EINVAL, e.what(), bl, get_last_committed());
-      return true;
-    }
+    return prepare_command(op);
   case MSG_MON_JOIN:
     return prepare_join(op);
   default:
@@ -464,7 +432,7 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
   string prefix;
   cmd_getval(g_ceph_context, cmdmap, "prefix", prefix);
 
-  MonSession *session = op->get_session();
+  MonSession *session = m->get_session();
   if (!session) {
     mon->reply_command(op, -EACCES, "access denied", get_last_committed());
     return true;
@@ -498,7 +466,7 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
    * state, thus we are not bound by it.
    */
 
-  ceph_assert(mon->monmap);
+  assert(mon->monmap);
   MonMap &monmap = *mon->monmap;
 
 
@@ -535,34 +503,10 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
       goto reply;
     }
 
-    entity_addrvec_t addrs;
-    if (monmap.persistent_features.contains_all(
-	  ceph::features::mon::FEATURE_NAUTILUS)) {
-      if (addr.get_port() == CEPH_MON_PORT_IANA) {
-	addr.set_type(entity_addr_t::TYPE_MSGR2);
-      }
-      if (addr.get_port() == CEPH_MON_PORT_LEGACY) {
-	// if they specified the *old* default they probably don't care
-	addr.set_port(0);
-      }
-      if (addr.get_port()) {
-	addrs.v.push_back(addr);
-      } else {
-	addr.set_type(entity_addr_t::TYPE_MSGR2);
-	addr.set_port(CEPH_MON_PORT_IANA);
-	addrs.v.push_back(addr);
-	addr.set_type(entity_addr_t::TYPE_LEGACY);
-	addr.set_port(CEPH_MON_PORT_LEGACY);
-	addrs.v.push_back(addr);
-      }
-    } else {
-      if (addr.get_port() == 0) {
-	addr.set_port(CEPH_MON_PORT_LEGACY);
-      }
-      addr.set_type(entity_addr_t::TYPE_LEGACY);
-      addrs.v.push_back(addr);
+    if (addr.get_port() == 0) {
+      ss << "port defaulted to " << CEPH_MON_PORT;
+      addr.set_port(CEPH_MON_PORT);
     }
-    dout(20) << __func__ << " addr " << addr << " -> addrs " << addrs << dendl;
 
     /**
      * If we have a monitor with the same name and different addr, then EEXIST
@@ -578,19 +522,19 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
 
     do {
       if (monmap.contains(name)) {
-        if (monmap.get_addrs(name) == addrs) {
+        if (monmap.get_addr(name) == addr) {
           // stable map contains monitor with the same name at the same address.
           // serialize before current pending map.
           err = 0; // for clarity; this has already been set above.
-          ss << "mon." << name << " at " << addrs << " already exists";
+          ss << "mon." << name << " at " << addr << " already exists";
           goto reply;
         } else {
           ss << "mon." << name
-             << " already exists at address " << monmap.get_addrs(name);
+             << " already exists at address " << monmap.get_addr(name);
         }
-      } else if (monmap.contains(addrs)) {
+      } else if (monmap.contains(addr)) {
         // we established on the previous branch that name is different
-        ss << "mon." << monmap.get_name(addrs)
+        ss << "mon." << monmap.get_name(addr)
            << " already exists at address " << addr;
       } else {
         // go ahead and add
@@ -608,9 +552,9 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
      * we can simply go ahead and add the monitor.
      */
 
-    pending_map.add(name, addrs);
+    pending_map.add(name, addr);
     pending_map.last_changed = ceph_clock_now();
-    ss << "adding mon." << name << " at " << addrs;
+    ss << "adding mon." << name << " at " << addr;
     propose = true;
     dout(0) << __func__ << " proposing new mon." << name << dendl;
 
@@ -659,10 +603,10 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
      * introduced.
      */
 
-    entity_addrvec_t addrs = pending_map.get_addrs(name);
+    entity_addr_t addr = pending_map.get_addr(name);
     pending_map.remove(name);
     pending_map.last_changed = ceph_clock_now();
-    ss << "removing mon." << name << " at " << addrs
+    ss << "removing mon." << name << " at " << addr
        << ", there will be " << pending_map.size() << " monitors" ;
     propose = true;
     err = 0;
@@ -697,9 +641,9 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
       goto reply;
     }
 
-    bool sure = false;
-    cmd_getval(g_ceph_context, cmdmap, "yes_i_really_mean_it", sure);
-    if (!sure) {
+    string sure;
+    if (!cmd_getval(g_ceph_context, cmdmap, "sure", sure) ||
+        sure != "--yes-i-really-mean-it") {
       ss << "please specify '--yes-i-really-mean-it' if you "
          << "really, **really** want to set feature '"
          << feature << "' in the monmap.";
@@ -732,82 +676,7 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
             << "persistent = " << pending_map.persistent_features
             // output optional nevertheless, for auditing purposes.
             << ", optional = " << pending_map.optional_features << dendl;
-
-  } else if (prefix == "mon set-rank") {
-    string name;
-    int64_t rank;
-    if (!cmd_getval(g_ceph_context, cmdmap, "name", name) ||
-	!cmd_getval(g_ceph_context, cmdmap, "rank", rank)) {
-      err = -EINVAL;
-      goto reply;
-    }
-    int oldrank = pending_map.get_rank(name);
-    if (oldrank < 0) {
-      ss << "mon." << name << " does not exist in monmap";
-      err = -ENOENT;
-      goto reply;
-    }
-    err = 0;
-    pending_map.set_rank(name, rank);
-    pending_map.last_changed = ceph_clock_now();
-    propose = true;
-  } else if (prefix == "mon set-addrs") {
-    string name;
-    string addrs;
-    if (!cmd_getval(g_ceph_context, cmdmap, "name", name) ||
-	!cmd_getval(g_ceph_context, cmdmap, "addrs", addrs)) {
-      err = -EINVAL;
-      goto reply;
-    }
-    if (!pending_map.contains(name)) {
-      ss << "mon." << name << " does not exist";
-      err = -ENOENT;
-      goto reply;
-    }
-    entity_addrvec_t av;
-    if (!av.parse(addrs.c_str(), nullptr)) {
-      ss << "failed to parse addrs '" << addrs << "'";
-      err = -EINVAL;
-      goto reply;
-    }
-    for (auto& a : av.v) {
-      a.set_nonce(0);
-      if (!a.get_port()) {
-	ss << "monitor must bind to a non-zero port, not " << a;
-	err = -EINVAL;
-	goto reply;
-      }
-    }
-    err = 0;
-    pending_map.set_addrvec(name, av);
-    pending_map.last_changed = ceph_clock_now();
-    propose = true;
-  } else if (prefix == "mon enable-msgr2") {
-    if (!monmap.get_required_features().contains_all(
-	  ceph::features::mon::FEATURE_NAUTILUS)) {
-      err = -EACCES;
-      ss << "all monitors must be running nautilus to enable v2";
-      goto reply;
-    }
-    for (auto& i : pending_map.mon_info) {
-      if (i.second.public_addrs.v.size() == 1 &&
-	  i.second.public_addrs.front().is_legacy() &&
-	  i.second.public_addrs.front().get_port() == CEPH_MON_PORT_LEGACY) {
-	entity_addrvec_t av;
-	entity_addr_t a = i.second.public_addrs.front();
-	a.set_type(entity_addr_t::TYPE_MSGR2);
-	a.set_port(CEPH_MON_PORT_IANA);
-	av.v.push_back(a);
-	av.v.push_back(i.second.public_addrs.front());
-	dout(10) << " setting mon." << i.first
-		 << " addrs " << i.second.public_addrs
-		 << " -> " << av << dendl;
-	pending_map.set_addrvec(i.first, av);
-	propose = true;
-	pending_map.last_changed = ceph_clock_now();
-      }
-    }
-    err = 0;
+    
   } else {
     ss << "unknown command " << prefix;
     err = -EINVAL;
@@ -823,23 +692,21 @@ reply:
 bool MonmapMonitor::preprocess_join(MonOpRequestRef op)
 {
   MMonJoin *join = static_cast<MMonJoin*>(op->get_req());
-  dout(10) << __func__ << " " << join->name << " at " << join->addrs << dendl;
+  dout(10) << __func__ << " " << join->name << " at " << join->addr << dendl;
 
-  MonSession *session = op->get_session();
+  MonSession *session = join->get_session();
   if (!session ||
       !session->is_capable("mon", MON_CAP_W | MON_CAP_X)) {
     dout(10) << " insufficient caps" << dendl;
     return true;
   }
 
-  if (pending_map.contains(join->name) &&
-      !pending_map.get_addrs(join->name).front().is_blank_ip()) {
+  if (pending_map.contains(join->name) && !pending_map.get_addr(join->name).is_blank_ip()) {
     dout(10) << " already have " << join->name << dendl;
     return true;
   }
-  if (pending_map.contains(join->addrs) &&
-      pending_map.get_name(join->addrs) == join->name) {
-    dout(10) << " already have " << join->addrs << dendl;
+  if (pending_map.contains(join->addr) && pending_map.get_name(join->addr) == join->name) {
+    dout(10) << " already have " << join->addr << dendl;
     return true;
   }
   return false;
@@ -847,13 +714,12 @@ bool MonmapMonitor::preprocess_join(MonOpRequestRef op)
 bool MonmapMonitor::prepare_join(MonOpRequestRef op)
 {
   MMonJoin *join = static_cast<MMonJoin*>(op->get_req());
-  dout(0) << "adding/updating " << join->name
-	  << " at " << join->addrs << " to monitor cluster" << dendl;
+  dout(0) << "adding/updating " << join->name << " at " << join->addr << " to monitor cluster" << dendl;
   if (pending_map.contains(join->name))
     pending_map.remove(join->name);
-  if (pending_map.contains(join->addrs))
-    pending_map.remove(pending_map.get_name(join->addrs));
-  pending_map.add(join->name, join->addrs);
+  if (pending_map.contains(join->addr))
+    pending_map.remove(pending_map.get_name(join->addr));
+  pending_map.add(join->name, join->addr);
   pending_map.last_changed = ceph_clock_now();
   return true;
 }
@@ -909,40 +775,5 @@ void MonmapMonitor::check_sub(Subscription *sub)
     } else {
       sub->next = epoch + 1;
     }
-  }
-}
-
-void MonmapMonitor::tick()
-{
-  if (!is_active() ||
-      !mon->is_leader()) {
-    return;
-  }
-
-  if (mon->monmap->created.is_zero()) {
-    dout(10) << __func__ << " detected empty created stamp" << dendl;
-    utime_t ctime;
-    for (version_t v = 1; v <= get_last_committed(); v++) {
-      bufferlist bl;
-      int r = get_version(v, bl);
-      if (r < 0) {
-	continue;
-      }
-      MonMap m;
-      auto p = bl.cbegin();
-      decode(m, p);
-      if (!m.last_changed.is_zero()) {
-	dout(10) << __func__ << " first monmap with last_changed is "
-		 << v << " with " << m.last_changed << dendl;
-	ctime = m.last_changed;
-	break;
-      }
-    }
-    if (ctime.is_zero()) {
-      ctime = ceph_clock_now();
-    }
-    dout(10) << __func__ << " updating created stamp to " << ctime << dendl;
-    pending_map.created = ctime;
-    propose_pending();
   }
 }

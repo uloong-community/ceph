@@ -1,12 +1,9 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef CEPH_RGW_CR_REST_H
 #define CEPH_RGW_CR_REST_H
 
 #include <boost/intrusive_ptr.hpp>
 #include <mutex>
-#include "include/ceph_assert.h" // boost header clobbers our assert.h
+#include "include/assert.h" // boost header clobbers our assert.h
 
 #include "rgw_coroutine.h"
 #include "rgw_rest_conn.h"
@@ -491,7 +488,7 @@ public:
   int read(bufferlist *data, uint64_t max, bool *need_retry) override; /* reentrant */
   int decode_rest_obj(map<string, string>& headers, bufferlist& extra_data) override;
   bool has_attrs() override;
-  void get_attrs(std::map<string, string> *attrs) override;
+  void get_attrs(std::map<string, string> *attrs);
   bool is_done();
   virtual bool need_extra_data() { return false; }
 
@@ -533,7 +530,7 @@ protected:
   class WriteDrainNotify : public RGWWriteDrainCB {
     RGWStreamWriteHTTPResourceCRF *crf;
   public:
-    explicit WriteDrainNotify(RGWStreamWriteHTTPResourceCRF *_crf) : crf(_crf) {}
+    WriteDrainNotify(RGWStreamWriteHTTPResourceCRF *_crf) : crf(_crf) {}
     void notify(uint64_t pending_size) override;
   } write_drain_notify_cb;
 
@@ -587,7 +584,7 @@ public:
                     std::shared_ptr<RGWStreamWriteHTTPResourceCRF>& _out_crf);
   ~RGWStreamSpliceCR();
 
-  int operate() override;
+  int operate();
 };
 
 #endif

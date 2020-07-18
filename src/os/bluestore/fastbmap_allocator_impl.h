@@ -31,11 +31,10 @@ struct interval_t
 typedef std::vector<interval_t> interval_vector_t;
 typedef std::vector<slot_t> slot_vector_t;
 #else
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "common/likely.h"
 #include "os/bluestore/bluestore_types.h"
 #include "include/mempool.h"
-#include "common/ceph_mutex.h"
 
 typedef bluestore_interval_t<uint64_t, uint64_t> interval_t;
 typedef PExtentVector interval_vector_t;
@@ -195,11 +194,11 @@ class AllocatorLevel01Loose : public AllocatorLevel01
 
     ++l0_dives;
 
-    ceph_assert(l0_pos0 < l0_pos1);
-    ceph_assert(length > *allocated);
-    ceph_assert(0 == (l0_pos0 % (slotset_width * d0)));
-    ceph_assert(0 == (l0_pos1 % (slotset_width * d0)));
-    ceph_assert(((length - *allocated) % l0_granularity) == 0);
+    assert(l0_pos0 < l0_pos1);
+    assert(length > *allocated);
+    assert(0 == (l0_pos0 % (slotset_width * d0)));
+    assert(0 == (l0_pos1 % (slotset_width * d0)));
+    assert(((length - *allocated) % l0_granularity) == 0);
 
     uint64_t need_entries = (length - *allocated) / l0_granularity;
 
@@ -228,7 +227,7 @@ class AllocatorLevel01Loose : public AllocatorLevel01
       }
 
       auto free_pos = find_next_set_bit(slot_val, 0);
-      ceph_assert(free_pos < bits_per_slot);
+      assert(free_pos < bits_per_slot);
       auto next_pos = free_pos + 1;
       while (next_pos < bits_per_slot &&
         (next_pos - free_pos) < need_entries) {
@@ -337,24 +336,23 @@ protected:
 
     auto pos = l0_pos_start;
     slot_t bits = (slot_t)1 << (l0_pos_start % d0);
-    slot_t& val_s = l0[pos / d0];
+    slot_t* val_s = &l0[pos / d0];
     int64_t pos_e = std::min(l0_pos_end,
                              p2roundup<int64_t>(l0_pos_start + 1, d0));
     while (pos < pos_e) {
-      val_s |= bits;
+      *val_s |=  bits;
       bits <<= 1;
       pos++;
     }
     pos_e = std::min(l0_pos_end, p2align<int64_t>(l0_pos_end, d0));
-    auto idx = pos / d0;
     while (pos < pos_e) {
-      l0[idx++] = all_slot_set;
+      *(++val_s) = all_slot_set;
       pos += d0;
     }
     bits = 1;
-    uint64_t& val_e = l0[pos / d0];
+    ++val_s;
     while (pos < l0_pos_end) {
-      val_e |= bits;
+      *val_s |= bits;
       bits <<= 1;
       pos++;
     }
@@ -372,8 +370,8 @@ protected:
   {
     bool no_free = true;
     uint64_t d = slotset_width * CHILD_PER_SLOT_L0;
-    ceph_assert(0 == (l0_pos % d));
-    ceph_assert(0 == (l0_pos_end % d));
+    assert(0 == (l0_pos % d));
+    assert(0 == (l0_pos_end % d));
 
     auto idx = l0_pos / CHILD_PER_SLOT_L0;
     auto idx_end = l0_pos_end / CHILD_PER_SLOT_L0;
@@ -387,8 +385,8 @@ protected:
   {
     bool no_free = true;
     uint64_t d = slotset_width * _children_per_slot();
-    ceph_assert(0 == (l1_pos % d));
-    ceph_assert(0 == (l1_pos_end % d));
+    assert(0 == (l1_pos % d));
+    assert(0 == (l1_pos_end % d));
 
     auto idx = l1_pos / CHILD_PER_SLOT;
     auto idx_end = l1_pos_end / CHILD_PER_SLOT;
@@ -437,8 +435,8 @@ public:
 
   uint64_t debug_get_free(uint64_t l1_pos0 = 0, uint64_t l1_pos1 = 0)
   {
-    ceph_assert(0 == (l1_pos0 % CHILD_PER_SLOT));
-    ceph_assert(0 == (l1_pos1 % CHILD_PER_SLOT));
+    assert(0 == (l1_pos0 % CHILD_PER_SLOT));
+    assert(0 == (l1_pos1 % CHILD_PER_SLOT));
 
     auto idx0 = l1_pos0 * slotset_width;
     auto idx1 = l1_pos1 * slotset_width;
@@ -492,20 +490,20 @@ class AllocatorLevel02 : public AllocatorLevel
 public:
   uint64_t debug_get_free(uint64_t pos0 = 0, uint64_t pos1 = 0)
   {
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     return l1.debug_get_free(pos0 * l1._children_per_slot() * bits_per_slot,
       pos1 * l1._children_per_slot() * bits_per_slot);
   }
   uint64_t debug_get_allocated(uint64_t pos0 = 0, uint64_t pos1 = 0)
   {
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     return l1.debug_get_allocated(pos0 * l1._children_per_slot() * bits_per_slot,
       pos1 * l1._children_per_slot() * bits_per_slot);
   }
 
   uint64_t get_available()
   {
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     return available;
   }
   inline uint64_t get_min_alloc_size() const
@@ -520,7 +518,7 @@ public:
   }
 
 protected:
-  ceph::mutex lock = ceph::make_mutex("AllocatorLevel02::lock");
+  std::mutex lock;
   L1 l1;
   slot_vector_t l2;
   uint64_t l2_granularity = 0; // space per entry
@@ -542,7 +540,7 @@ protected:
 
   void _init(uint64_t capacity, uint64_t _alloc_unit, bool mark_as_free = true)
   {
-    ceph_assert(isp2(_alloc_unit));
+    assert(isp2(_alloc_unit));
     l1._init(capacity, _alloc_unit, mark_as_free);
 
     l2_granularity =
@@ -569,8 +567,8 @@ protected:
   void _mark_l2_allocated(int64_t l2_pos, int64_t l2_pos_end)
   {
     auto d = CHILD_PER_SLOT;
-    ceph_assert(0 <= l2_pos_end);
-    ceph_assert((int64_t)l2.size() >= (l2_pos_end / d));
+    assert(0 <= l2_pos_end);
+    assert((int64_t)l2.size() >= (l2_pos_end / d));
 
     while (l2_pos < l2_pos_end) {
       l2[l2_pos / d] &= ~(slot_t(1) << (l2_pos % d));
@@ -581,8 +579,8 @@ protected:
   void _mark_l2_free(int64_t l2_pos, int64_t l2_pos_end)
   {
     auto d = CHILD_PER_SLOT;
-    ceph_assert(0 <= l2_pos_end);
-    ceph_assert((int64_t)l2.size() >= (l2_pos_end / d));
+    assert(0 <= l2_pos_end);
+    assert((int64_t)l2.size() >= (l2_pos_end / d));
 
     while (l2_pos < l2_pos_end) {
         l2[l2_pos / d] |= (slot_t(1) << (l2_pos % d));
@@ -593,8 +591,8 @@ protected:
   void _mark_l2_on_l1(int64_t l2_pos, int64_t l2_pos_end)
   {
     auto d = CHILD_PER_SLOT;
-    ceph_assert(0 <= l2_pos_end);
-    ceph_assert((int64_t)l2.size() >= (l2_pos_end / d));
+    assert(0 <= l2_pos_end);
+    assert((int64_t)l2.size() >= (l2_pos_end / d));
 
     auto idx = l2_pos * slotset_width;
     auto idx_end = l2_pos_end * slotset_width;
@@ -630,12 +628,12 @@ protected:
   {
     uint64_t prev_allocated = *allocated;
     uint64_t d = CHILD_PER_SLOT;
-    ceph_assert(isp2(min_length));
-    ceph_assert(min_length <= l2_granularity);
-    ceph_assert(max_length == 0 || max_length >= min_length);
-    ceph_assert(max_length == 0 || (max_length % min_length) == 0);
-    ceph_assert(length >= min_length);
-    ceph_assert((length % min_length) == 0);
+    assert(isp2(min_length));
+    assert(min_length <= l2_granularity);
+    assert(max_length == 0 || max_length >= min_length);
+    assert(max_length == 0 || (max_length % min_length) == 0);
+    assert(length >= min_length);
+    assert((length % min_length) == 0);
 
     uint64_t cap = 1ull << 31;
     if (max_length == 0 || max_length >= cap) {
@@ -644,7 +642,7 @@ protected:
 
     uint64_t l1_w = slotset_width * l1._children_per_slot();
 
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
 
     if (available < min_length) {
       return;
@@ -673,10 +671,10 @@ protected:
 	  all_set = true;
 	} else {
 	  free_pos = find_next_set_bit(slot_val, 0);
-	  ceph_assert(free_pos < bits_per_slot);
+	  assert(free_pos < bits_per_slot);
 	}
 	do {
-	  ceph_assert(length > *allocated);
+	  assert(length > *allocated);
 	  bool empty = l1._allocate_l1(length,
 	    min_length,
 	    max_length,
@@ -705,7 +703,7 @@ protected:
 
     ++l2_allocs;
     auto allocated_here = *allocated - prev_allocated;
-    ceph_assert(available >= allocated_here);
+    assert(available >= allocated_here);
     available -= allocated_here;
   }
 
@@ -714,7 +712,7 @@ protected:
   void _free_l2(const interval_set<uint64_t> & rr)
   {
     uint64_t released = 0;
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     for (auto r : rr) {
       released += l1._free_l1(r.first, r.second);
       uint64_t l2_pos = r.first / l2_granularity;
@@ -730,7 +728,7 @@ protected:
   void _free_l2(const T& rr)
   {
     uint64_t released = 0;
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     for (auto r : rr) {
       released += l1._free_l1(r.offset, r.length);
       uint64_t l2_pos = r.offset / l2_granularity;
@@ -746,9 +744,9 @@ protected:
     uint64_t l2_pos = o / l2_granularity;
     uint64_t l2_pos_end = p2roundup(int64_t(o + len), int64_t(l2_granularity)) / l2_granularity;
 
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     auto allocated = l1._mark_alloc_l1(o, len);
-    ceph_assert(available >= allocated);
+    assert(available >= allocated);
     available -= allocated;
     _mark_l2_on_l1(l2_pos, l2_pos_end);
   }
@@ -758,7 +756,7 @@ protected:
     uint64_t l2_pos = o / l2_granularity;
     uint64_t l2_pos_end = p2roundup(int64_t(o + len), int64_t(l2_granularity)) / l2_granularity;
 
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     available += l1._free_l1(o, len);
     _mark_l2_free(l2_pos, l2_pos_end);
   }
@@ -767,7 +765,7 @@ protected:
     last_pos = 0;
   }
   double _get_fragmentation() {
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     return l1.get_fragmentation();
   }
 };

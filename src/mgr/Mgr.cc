@@ -24,6 +24,7 @@
 #include "mgr/MgrContext.h"
 
 #include "DaemonServer.h"
+#include "messages/MMgrBeacon.h"
 #include "messages/MMgrDigest.h"
 #include "messages/MCommand.h"
 #include "messages/MCommandReply.h"
@@ -47,6 +48,7 @@ Mgr::Mgr(MonClient *monc_, const MgrMap& mgrmap,
   client(client_),
   client_messenger(clientm_),
   lock("Mgr::lock"),
+  timer(g_ceph_context, lock),
   finisher(g_ceph_context, "Mgr", "mgr-fin"),
   digest_received(false),
   py_module_registry(py_module_registry_),
@@ -80,12 +82,6 @@ void MetadataUpdate::finish(int r)
                 << key.first << "." << key.second << dendl;
         return;
       }
-      if (json_result.type() != json_spirit::obj_type) {
-        dout(1) << "mon returned valid JSON "
-                << key.first << "." << key.second
-		<< " but not an object: '" << outbl.to_str() << "'" << dendl;
-        return;
-      }
       dout(4) << "mon returned valid metadata JSON for "
               << key.first << "." << key.second << dendl;
 
@@ -108,18 +104,17 @@ void MetadataUpdate::finish(int r)
       DaemonStatePtr state;
       if (daemon_state.exists(key)) {
         state = daemon_state.get(key);
+	Mutex::Locker l(state->lock);
         if (key.first == "mds" || key.first == "mgr" || key.first == "mon") {
           daemon_meta.erase("name");
         } else if (key.first == "osd") {
           daemon_meta.erase("id");
         }
         daemon_meta.erase("hostname");
-	map<string,string> m;
+        state->metadata.clear();
         for (const auto &i : daemon_meta) {
-          m[i.first] = i.second.get_str();
-	}
-
-	daemon_state.update_metadata(state, m);
+          state->metadata[i.first] = i.second.get_str();
+        }
       } else {
         state = std::make_shared<DaemonState>(daemon_state.types);
         state->key = key;
@@ -132,11 +127,9 @@ void MetadataUpdate::finish(int r)
         }
         daemon_meta.erase("hostname");
 
-	map<string,string> m;
         for (const auto &i : daemon_meta) {
-          m[i.first] = i.second.get_str();
+          state->metadata[i.first] = i.second.get_str();
         }
-	state->set_metadata(m);
 
         daemon_state.insert(state);
       }
@@ -152,9 +145,9 @@ void MetadataUpdate::finish(int r)
 
 void Mgr::background_init(Context *completion)
 {
-  std::lock_guard l(lock);
-  ceph_assert(!initializing);
-  ceph_assert(!initialized);
+  Mutex::Locker l(lock);
+  assert(!initializing);
+  assert(!initialized);
   initializing = true;
 
   finisher.start();
@@ -167,7 +160,7 @@ void Mgr::background_init(Context *completion)
 
 std::map<std::string, std::string> Mgr::load_store()
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   dout(10) << "listing keys" << dendl;
   JSONCommand cmd;
@@ -175,7 +168,7 @@ std::map<std::string, std::string> Mgr::load_store()
   lock.Unlock();
   cmd.wait();
   lock.Lock();
-  ceph_assert(cmd.r == 0);
+  assert(cmd.r == 0);
 
   std::map<std::string, std::string> loaded;
   
@@ -185,10 +178,8 @@ std::map<std::string, std::string> Mgr::load_store()
     dout(20) << "saw key '" << key << "'" << dendl;
 
     const std::string config_prefix = PyModule::config_prefix;
-    const std::string device_prefix = "device/";
 
-    if (key.substr(0, config_prefix.size()) == config_prefix ||
-	key.substr(0, device_prefix.size()) == device_prefix) {
+    if (key.substr(0, config_prefix.size()) == config_prefix) {
       dout(20) << "fetching '" << key << "'" << dendl;
       Command get_cmd;
       std::ostringstream cmd_json;
@@ -197,28 +188,8 @@ std::map<std::string, std::string> Mgr::load_store()
       lock.Unlock();
       get_cmd.wait();
       lock.Lock();
-      if (get_cmd.r == 0) { // tolerate racing config-key change
-	if (key.substr(0, device_prefix.size()) == device_prefix) {
-	  // device/
-	  string devid = key.substr(device_prefix.size());
-	  map<string,string> meta;
-	  ostringstream ss;
-	  string val = get_cmd.outbl.to_str();
-	  int r = get_json_str_map(val, ss, &meta, false);
-	  if (r < 0) {
-	    derr << __func__ << " failed to parse " << val << ": " << ss.str()
-		 << dendl;
-	  } else {
-	    daemon_state.with_device_create(
-	      devid, [&meta] (DeviceState& dev) {
-		dev.set_metadata(std::move(meta));
-	      });
-	  }
-	} else {
-	  // config/
-	  loaded[key] = get_cmd.outbl.to_str();
-	}
-      }
+      assert(get_cmd.r == 0);
+      loaded[key] = get_cmd.outbl.to_str();
     }
   }
 
@@ -227,19 +198,19 @@ std::map<std::string, std::string> Mgr::load_store()
 
 void Mgr::init()
 {
-  std::lock_guard l(lock);
-  ceph_assert(initializing);
-  ceph_assert(!initialized);
+  Mutex::Locker l(lock);
+  assert(initializing);
+  assert(!initialized);
 
   // Start communicating with daemons to learn statistics etc
-  int r = server.init(monc->get_global_id(), client_messenger->get_myaddrs());
+  int r = server.init(monc->get_global_id(), client_messenger->get_myaddr());
   if (r < 0) {
     derr << "Initialize server fail: " << cpp_strerror(r) << dendl;
     // This is typically due to a bind() failure, so let's let
     // systemd restart us.
     exit(1);
   }
-  dout(4) << "Initialized server at " << server.get_myaddrs() << dendl;
+  dout(4) << "Initialized server at " << server.get_myaddr() << dendl;
 
   // Preload all daemon metadata (will subsequently keep this
   // up to date by watching maps, so do the initial load before
@@ -268,8 +239,7 @@ void Mgr::init()
   lock.Lock();
 
   // Populate PGs in ClusterState
-  cluster_state.with_osdmap_and_pgmap([this](const OSDMap &osd_map,
-					     const PGMap& pg_map) {
+  objecter->with_osdmap([this](const OSDMap &osd_map) {
     cluster_state.notify_osdmap(osd_map);
   });
 
@@ -299,8 +269,7 @@ void Mgr::init()
   // assume finisher already initialized in background_init
   dout(4) << "starting python modules..." << dendl;
   py_module_registry->active_start(daemon_state, cluster_state,
-      kv_store, *monc, clog, audit_clog, *objecter, *client,
-      finisher, server);
+      kv_store, *monc, clog, *objecter, *client, finisher);
 
   dout(4) << "Complete." << dendl;
   initializing = false;
@@ -309,7 +278,7 @@ void Mgr::init()
 
 void Mgr::load_all_metadata()
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   JSONCommand mds_cmd;
   mds_cmd.run(monc, "{\"prefix\": \"mds metadata\"}");
@@ -324,9 +293,9 @@ void Mgr::load_all_metadata()
   mon_cmd.wait();
   lock.Lock();
 
-  ceph_assert(mds_cmd.r == 0);
-  ceph_assert(mon_cmd.r == 0);
-  ceph_assert(osd_cmd.r == 0);
+  assert(mds_cmd.r == 0);
+  assert(mon_cmd.r == 0);
+  assert(osd_cmd.r == 0);
 
   for (auto &metadata_val : mds_cmd.json_result.get_array()) {
     json_spirit::mObject daemon_meta = metadata_val.get_obj();
@@ -365,11 +334,9 @@ void Mgr::load_all_metadata()
     daemon_meta.erase("name");
     daemon_meta.erase("hostname");
 
-    map<string,string> m;
     for (const auto &i : daemon_meta) {
-      m[i.first] = i.second.get_str();
+      dm->metadata[i.first] = i.second.get_str();
     }
-    dm->set_metadata(m);
 
     daemon_state.insert(dm);
   }
@@ -390,11 +357,9 @@ void Mgr::load_all_metadata()
     osd_metadata.erase("id");
     osd_metadata.erase("hostname");
 
-    map<string,string> m;
     for (const auto &i : osd_metadata) {
-      m[i.first] = i.second.get_str();
+      dm->metadata[i.first] = i.second.get_str();
     }
-    dm->set_metadata(m);
 
     daemon_state.insert(dm);
   }
@@ -405,7 +370,7 @@ void Mgr::shutdown()
 {
   finisher.queue(new FunctionContext([&](int) {
     {
-      std::lock_guard l(lock);
+      Mutex::Locker l(lock);
       monc->sub_unwant("log-info");
       monc->sub_unwant("mgrdigest");
       monc->sub_unwant("fsmap");
@@ -425,7 +390,7 @@ void Mgr::shutdown()
 
 void Mgr::handle_osd_map()
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   std::set<std::string> names_exist;
 
@@ -434,8 +399,7 @@ void Mgr::handle_osd_map()
    * see if they have changed (service restart), and if so
    * reload the metadata.
    */
-  cluster_state.with_osdmap_and_pgmap([this, &names_exist](const OSDMap &osd_map,
-							   const PGMap &pg_map) {
+  objecter->with_osdmap([this, &names_exist](const OSDMap &osd_map) {
     for (int osd_id = 0; osd_id < osd_map.get_max_osd(); ++osd_id) {
       if (!osd_map.exists(osd_id)) {
         continue;
@@ -453,15 +417,15 @@ void Mgr::handle_osd_map()
 
       if (daemon_state.exists(k)) {
         auto metadata = daemon_state.get(k);
-	std::lock_guard l(metadata->lock);
+	Mutex::Locker l(metadata->lock);
         auto addr_iter = metadata->metadata.find("front_addr");
         if (addr_iter != metadata->metadata.end()) {
           const std::string &metadata_addr = addr_iter->second;
-          const auto &map_addrs = osd_map.get_addrs(osd_id);
+          const auto &map_addr = osd_map.get_addr(osd_id);
 
-          if (metadata_addr != stringify(map_addrs)) {
+          if (metadata_addr != stringify(map_addr)) {
             dout(4) << "OSD[" << osd_id << "] addr change " << metadata_addr
-                    << " != " << stringify(map_addrs) << dendl;
+                    << " != " << stringify(map_addr) << dendl;
             update_meta = true;
           } else {
             dout(20) << "OSD[" << osd_id << "] addr unchanged: "
@@ -526,7 +490,7 @@ void Mgr::handle_mon_map()
 bool Mgr::ms_dispatch(Message *m)
 {
   dout(4) << *m << dendl;
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
 
   switch (m->get_type()) {
     case MSG_MGR_DIGEST:
@@ -553,7 +517,7 @@ bool Mgr::ms_dispatch(Message *m)
       m->put();
       break;
     case MSG_SERVICE_MAP:
-      handle_service_map(static_cast<MServiceMap*>(m));
+      handle_service_map((MServiceMap*)m);
       py_module_registry->notify_all("service_map", "");
       m->put();
       break;
@@ -570,7 +534,7 @@ bool Mgr::ms_dispatch(Message *m)
 
 void Mgr::handle_fs_map(MFSMap* m)
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   std::set<std::string> names_exist;
   
@@ -604,17 +568,17 @@ void Mgr::handle_fs_map(MFSMap* m)
     bool update = false;
     if (daemon_state.exists(k)) {
       auto metadata = daemon_state.get(k);
-      std::lock_guard l(metadata->lock);
+      Mutex::Locker l(metadata->lock);
       if (metadata->metadata.empty() ||
 	  metadata->metadata.count("addr") == 0) {
         update = true;
       } else {
-        auto metadata_addrs = metadata->metadata.at("addr");
-        const auto map_addrs = info.addrs;
-        update = metadata_addrs != stringify(map_addrs);
+        auto metadata_addr = metadata->metadata.at("addr");
+        const auto map_addr = info.addr;
+        update = metadata_addr != stringify(map_addr);
         if (update) {
-          dout(4) << "MDS[" << info.name << "] addr change " << metadata_addrs
-                  << " != " << stringify(map_addrs) << dendl;
+          dout(4) << "MDS[" << info.name << "] addr change " << metadata_addr
+                  << " != " << stringify(map_addr) << dendl;
         }
       }
     } else {
@@ -626,7 +590,7 @@ void Mgr::handle_fs_map(MFSMap* m)
 
       // Older MDS daemons don't have addr in the metadata, so
       // fake it if the returned metadata doesn't have the field.
-      c->set_default("addr", stringify(info.addrs));
+      c->set_default("addr", stringify(info.addr));
 
       std::ostringstream cmd;
       cmd << "{\"prefix\": \"mds metadata\", \"who\": \""
@@ -641,7 +605,7 @@ void Mgr::handle_fs_map(MFSMap* m)
 
 bool Mgr::got_mgr_map(const MgrMap& m)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   dout(10) << m << dendl;
 
   set<string> old_modules;
@@ -681,9 +645,15 @@ void Mgr::handle_mgr_digest(MMgrDigest* m)
   }
 }
 
+void Mgr::tick()
+{
+  dout(10) << dendl;
+  server.send_report();
+}
+
 std::map<std::string, std::string> Mgr::get_services() const
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
 
   return py_module_registry->get_services();
 }

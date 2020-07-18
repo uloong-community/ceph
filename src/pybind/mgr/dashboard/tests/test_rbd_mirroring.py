@@ -3,10 +3,10 @@ from __future__ import absolute_import
 import json
 import mock
 
-from . import ControllerTestCase
 from .. import mgr
 from ..controllers.summary import Summary
-from ..controllers.rbd_mirroring import RbdMirroringSummary
+from ..controllers.rbd_mirroring import RbdMirror
+from .helper import ControllerTestCase
 
 
 mock_list_servers = [{
@@ -43,7 +43,7 @@ mock_osd_map = {
 }
 
 
-class RbdMirroringSummaryControllerTest(ControllerTestCase):
+class RbdMirroringControllerTest(ControllerTestCase):
 
     @classmethod
     def setup_server(cls):
@@ -54,41 +54,31 @@ class RbdMirroringSummaryControllerTest(ControllerTestCase):
             'osd_map': mock_osd_map,
             'health': {'json': '{"status": 1}'},
             'fs_map': {'filesystems': []},
-            'mgr_map': {
-                'services': {
-                    'dashboard': 'https://ceph.dev:11000/'
-                    },
-            }
+
         }[key]
         mgr.url_prefix = ''
         mgr.get_mgr_id.return_value = 0
         mgr.have_mon_connection.return_value = True
-        mgr.version = 'ceph version 13.1.0-534-g23d3751b89 ' \
-                      '(23d3751b897b31d2bda57aeaf01acb5ff3c4a9cd) ' \
-                      'nautilus (dev)'
 
-        # pylint: disable=protected-access
-        RbdMirroringSummary._cp_config['tools.authenticate.on'] = False
-        Summary._cp_config['tools.authenticate.on'] = False
-        # pylint: enable=protected-access
+        RbdMirror._cp_config['tools.authenticate.on'] = False  # pylint: disable=protected-access
 
-        cls.setup_controllers([RbdMirroringSummary, Summary], '/test')
+        Summary._cp_config['tools.authenticate.on'] = False  # pylint: disable=protected-access
+
+        cls.setup_controllers([RbdMirror, Summary], '/api/test')
 
     @mock.patch('dashboard.controllers.rbd_mirroring.rbd')
     def test_default(self, rbd_mock):  # pylint: disable=W0613
-        self._get('/test/api/block/mirroring/summary')
+        self._get('/api/test/rbdmirror')
         result = self.jsonBody()
         self.assertStatus(200)
         self.assertEqual(result['status'], 0)
         for k in ['daemons', 'pools', 'image_error', 'image_syncing', 'image_ready']:
             self.assertIn(k, result['content_data'])
 
-    @mock.patch('dashboard.controllers.BaseController._has_permissions')
     @mock.patch('dashboard.controllers.rbd_mirroring.rbd')
-    def test_summary(self, rbd_mock, has_perms_mock):  # pylint: disable=W0613
+    def test_summary(self, rbd_mock):  # pylint: disable=W0613
         """We're also testing `summary`, as it also uses code from `rbd_mirroring.py`"""
-        has_perms_mock.return_value = True
-        self._get('/test/api/summary')
+        self._get('/api/test/summary')
         self.assertStatus(200)
 
         summary = self.jsonBody()['rbd_mirroring']

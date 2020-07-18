@@ -131,10 +131,9 @@ void ObjectRequest<I>::add_write_hint(I& image_ctx,
 }
 
 template <typename I>
-bool ObjectRequest<I>::compute_parent_extents(Extents *parent_extents,
-                                              bool read_request) {
-  ceph_assert(m_ictx->snap_lock.is_locked());
-  ceph_assert(m_ictx->parent_lock.is_locked());
+bool ObjectRequest<I>::compute_parent_extents(Extents *parent_extents) {
+  assert(m_ictx->snap_lock.is_locked());
+  assert(m_ictx->parent_lock.is_locked());
 
   m_has_parent = false;
   parent_extents->clear();
@@ -147,13 +146,7 @@ bool ObjectRequest<I>::compute_parent_extents(Extents *parent_extents,
     lderr(m_ictx->cct) << "failed to retrieve parent overlap: "
                        << cpp_strerror(r) << dendl;
     return false;
-  }
-
-  if (!read_request && !m_ictx->migration_info.empty()) {
-    parent_overlap = m_ictx->migration_info.overlap;
-  }
-
-  if (parent_overlap == 0) {
+  } else if (parent_overlap == 0) {
     return false;
   }
 
@@ -239,7 +232,7 @@ void ObjectReadRequest<I>::read_object() {
   int r = image_ctx->data_ctx.aio_operate(
     this->m_oid, rados_completion, &op, flags, nullptr,
     (this->m_trace.valid() ? this->m_trace.get_info() : nullptr));
-  ceph_assert(r == 0);
+  assert(r == 0);
 
   rados_completion->release();
 }
@@ -330,7 +323,7 @@ void ObjectReadRequest<I>::copyup() {
   image_ctx->snap_lock.get_read();
   image_ctx->parent_lock.get_read();
   Extents parent_extents;
-  if (!this->compute_parent_extents(&parent_extents, true) ||
+  if (!this->compute_parent_extents(&parent_extents) ||
       (image_ctx->exclusive_lock != nullptr &&
        !image_ctx->exclusive_lock->is_lock_owner())) {
     image_ctx->parent_lock.put_read();
@@ -352,15 +345,13 @@ void ObjectReadRequest<I>::copyup() {
 
     image_ctx->copyup_list[this->m_object_no] = new_req;
     image_ctx->copyup_list_lock.Unlock();
-    image_ctx->parent_lock.put_read();
-    image_ctx->snap_lock.put_read();
     new_req->send();
   } else {
     image_ctx->copyup_list_lock.Unlock();
-    image_ctx->parent_lock.put_read();
-    image_ctx->snap_lock.put_read();
   }
 
+  image_ctx->parent_lock.put_read();
+  image_ctx->snap_lock.put_read();
   image_ctx->owner_lock.put_read();
   this->finish(0);
 }
@@ -378,25 +369,20 @@ AbstractObjectWriteRequest<I>::AbstractObjectWriteRequest(
 {
   m_snaps.insert(m_snaps.end(), snapc.snaps.begin(), snapc.snaps.end());
 
+  {
+    RWLock::RLocker snap_locker(ictx->snap_lock);
+    RWLock::RLocker parent_locker(ictx->parent_lock);
+    this->compute_parent_extents(&m_parent_extents);
+  }
+
   if (this->m_object_off == 0 &&
       this->m_object_len == ictx->get_object_size()) {
     m_full_object = true;
   }
 
-  compute_parent_info();
-}
-
-template <typename I>
-void AbstractObjectWriteRequest<I>::compute_parent_info() {
-  I *image_ctx = this->m_ictx;
-  RWLock::RLocker snap_locker(image_ctx->snap_lock);
-  RWLock::RLocker parent_locker(image_ctx->parent_lock);
-
-  this->compute_parent_extents(&m_parent_extents, false);
-
   if (!this->has_parent() ||
       (m_full_object && m_snaps.empty() && !is_post_copyup_write_required())) {
-    m_copyup_enabled = false;
+    this->m_copyup_enabled = false;
   }
 }
 
@@ -422,7 +408,7 @@ void AbstractObjectWriteRequest<I>::send() {
       m_object_may_exist = true;
     } else {
       // should have been flushed prior to releasing lock
-      ceph_assert(image_ctx->exclusive_lock->is_lock_owner());
+      assert(image_ctx->exclusive_lock->is_lock_owner());
       m_object_may_exist = image_ctx->object_map->object_may_exist(
         this->m_object_no);
     }
@@ -480,13 +466,8 @@ template <typename I>
 void AbstractObjectWriteRequest<I>::handle_pre_write_object_map_update(int r) {
   I *image_ctx = this->m_ictx;
   ldout(image_ctx->cct, 20) << "r=" << r << dendl;
-  if (r < 0) {
-    lderr(image_ctx->cct) << "failed to update object map: "
-                          << cpp_strerror(r) << dendl;
-    this->finish(r);
-    return;
-  }
 
+  assert(r == 0);
   write_object();
 }
 
@@ -498,18 +479,12 @@ void AbstractObjectWriteRequest<I>::write_object() {
   librados::ObjectWriteOperation write;
   if (m_copyup_enabled) {
     ldout(image_ctx->cct, 20) << "guarding write" << dendl;
-    if (!image_ctx->migration_info.empty()) {
-      m_guarding_migration_write = true;
-      cls_client::assert_snapc_seq(
-        &write, m_snap_seq, cls::rbd::ASSERT_SNAPC_SEQ_LE_SNAPSET_SEQ);
-    } else {
-      write.assert_exists();
-    }
+    write.assert_exists();
   }
 
   add_write_hint(&write);
   add_write_ops(&write);
-  ceph_assert(write.size() != 0);
+  assert(write.size() != 0);
 
   librados::AioCompletion *rados_completion = util::create_rados_callback<
     AbstractObjectWriteRequest<I>,
@@ -517,7 +492,7 @@ void AbstractObjectWriteRequest<I>::write_object() {
   int r = image_ctx->data_ctx.aio_operate(
     this->m_oid, rados_completion, &write, m_snap_seq, m_snaps,
     (this->m_trace.valid() ? this->m_trace.get_info() : nullptr));
-  ceph_assert(r == 0);
+  assert(r == 0);
   rados_completion->release();
 }
 
@@ -532,16 +507,6 @@ void AbstractObjectWriteRequest<I>::handle_write_object(int r) {
       copyup();
       return;
     }
-  } else if (r == -ERANGE && m_guarding_migration_write) {
-    if (!image_ctx->migration_info.empty()) {
-      copyup();
-    } else {
-      ldout(image_ctx->cct, 10) << "migration parent gone, restart io" << dendl;
-      m_guarding_migration_write = false;
-      compute_parent_info();
-      write_object();
-    }
-    return;
   } else if (r == -EILSEQ) {
     ldout(image_ctx->cct, 10) << "failed to write object" << dendl;
     this->finish(r);
@@ -561,7 +526,7 @@ void AbstractObjectWriteRequest<I>::copyup() {
   I *image_ctx = this->m_ictx;
   ldout(image_ctx->cct, 20) << dendl;
 
-  ceph_assert(!m_copyup_in_progress);
+  assert(!m_copyup_in_progress);
   m_copyup_in_progress = true;
 
   image_ctx->copyup_list_lock.Lock();
@@ -589,7 +554,7 @@ void AbstractObjectWriteRequest<I>::handle_copyup(int r) {
   I *image_ctx = this->m_ictx;
   ldout(image_ctx->cct, 20) << "r=" << r << dendl;
 
-  ceph_assert(m_copyup_in_progress);
+  assert(m_copyup_in_progress);
   m_copyup_in_progress = false;
 
   if (r < 0) {
@@ -622,7 +587,7 @@ void AbstractObjectWriteRequest<I>::post_write_object_map_update() {
   ldout(image_ctx->cct, 20) << dendl;
 
   // should have been flushed prior to releasing lock
-  ceph_assert(image_ctx->exclusive_lock->is_lock_owner());
+  assert(image_ctx->exclusive_lock->is_lock_owner());
   image_ctx->object_map_lock.get_write();
   if (image_ctx->object_map->template aio_update<
         AbstractObjectWriteRequest<I>,
@@ -643,13 +608,8 @@ template <typename I>
 void AbstractObjectWriteRequest<I>::handle_post_write_object_map_update(int r) {
   I *image_ctx = this->m_ictx;
   ldout(image_ctx->cct, 20) << "r=" << r << dendl;
-  if (r < 0) {
-    lderr(image_ctx->cct) << "failed to update object map: "
-                          << cpp_strerror(r) << dendl;
-    this->finish(r);
-    return;
-  }
 
+  assert(r == 0);
   this->finish(0);
 }
 
@@ -661,6 +621,21 @@ void ObjectWriteRequest<I>::add_write_ops(librados::ObjectWriteOperation *wr) {
     wr->write(this->m_object_off, m_write_data);
   }
   wr->set_op_flags2(m_op_flags);
+}
+
+template <typename I>
+void ObjectDiscardRequest<I>::send() {
+  I *image_ctx = this->m_ictx;
+  auto cct = image_ctx->cct;
+  if ((m_discard_flags & OBJECT_DISCARD_FLAG_SKIP_PARTIAL) != 0 &&
+      this->m_object_off + this->m_object_len < image_ctx->layout.object_size) {
+    ldout(cct, 20) << "oid " << this->m_oid << " " << this->m_object_off << "~"
+		   << this->m_object_len << ": skip partial discard" << dendl;
+    this->async_finish(0);
+    return;
+  }
+
+  AbstractObjectWriteRequest<I>::send();
 }
 
 template <typename I>
@@ -694,7 +669,7 @@ int ObjectCompareAndWriteRequest<I>::filter_write_result(int r) const {
     Striper::extent_to_file(image_ctx->cct, &image_ctx->layout,
                             this->m_object_no, offset, this->m_object_len,
                             image_extents);
-    ceph_assert(image_extents.size() == 1);
+    assert(image_extents.size() == 1);
 
     if (m_mismatch_offset) {
       *m_mismatch_offset = image_extents[0].first;

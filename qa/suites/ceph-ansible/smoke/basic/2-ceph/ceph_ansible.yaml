@@ -3,7 +3,8 @@ meta:
 
 overrides:
    ceph_ansible:
-     ansible-version: "2.7"
+     ansible-version: "2.6"
+     branch: stable-3.2
      vars:
         ceph_conf_overrides:
           global:

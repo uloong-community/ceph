@@ -52,8 +52,8 @@ namespace ceph {
     const crimson::dmclock::ClientInfo*
     op_class_client_info_f(const osd_op_type_t& op_type);
 
-    inline unsigned get_size_slow() const {
-      return queue.get_size_slow();
+    inline unsigned length() const override final {
+      return queue.length();
     }
 
     // Ops of this priority should be deleted immediately
@@ -94,7 +94,7 @@ namespace ceph {
 			Request&& item) override final {
       queue.enqueue(client_info_mgr.osd_op_type(item),
 		    priority,
-		    1u,
+		    0u,
 		    std::move(item));
     }
 
@@ -105,7 +105,7 @@ namespace ceph {
 			      Request&& item) override final {
       queue.enqueue_front(client_info_mgr.osd_op_type(item),
 			  priority,
-			  1u,
+			  0u,
 			  std::move(item));
     }
 

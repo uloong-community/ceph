@@ -48,8 +48,7 @@ enum workload {HIGH, MEDIUM, LOW};
 enum policy_to_use {
 	TRAFFIC,
 	TIME,
-	WORKLOAD,
-	BRANCH_RATIO
+	WORKLOAD
 };
 
 struct traffic {

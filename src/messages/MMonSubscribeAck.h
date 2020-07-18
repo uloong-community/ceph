@@ -17,29 +17,26 @@
 
 #include "msg/Message.h"
 
-class MMonSubscribeAck : public MessageInstance<MMonSubscribeAck> {
-public:
-  friend factory;
-
+struct MMonSubscribeAck : public Message {
   __u32 interval;
   uuid_d fsid;
   
-  MMonSubscribeAck() : MessageInstance(CEPH_MSG_MON_SUBSCRIBE_ACK),
+  MMonSubscribeAck() : Message(CEPH_MSG_MON_SUBSCRIBE_ACK),
 		       interval(0) {
   }
-  MMonSubscribeAck(uuid_d& f, int i) : MessageInstance(CEPH_MSG_MON_SUBSCRIBE_ACK),
+  MMonSubscribeAck(uuid_d& f, int i) : Message(CEPH_MSG_MON_SUBSCRIBE_ACK),
 				       interval(i), fsid(f) { }
 private:
   ~MMonSubscribeAck() override {}
 
 public:
-  std::string_view get_type_name() const override { return "mon_subscribe_ack"; }
+  const char *get_type_name() const override { return "mon_subscribe_ack"; }
   void print(ostream& o) const override {
     o << "mon_subscribe_ack(" << interval << "s)";
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(interval, p);
     decode(fsid, p);
   }

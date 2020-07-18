@@ -15,42 +15,27 @@
 #ifndef CEPH_WORKQUEUE_H
 #define CEPH_WORKQUEUE_H
 
-#ifdef WITH_SEASTAR
-// for ObjectStore.h
-struct ThreadPool {
-  struct TPHandle {
-  };
-};
-
-#else
+#include "Cond.h"
+#include "include/unordered_map.h"
+#include "common/HeartbeatMap.h"
 
 #include <atomic>
-#include <list>
-#include <set>
-#include <string>
-#include <vector>
-
-#include "common/ceph_mutex.h"
-#include "include/unordered_map.h"
-#include "common/config_obs.h"
-#include "common/HeartbeatMap.h"
-#include "common/Thread.h"
-#include "include/Context.h"
 
 class CephContext;
 
 /// Pool of threads that share work submitted to multiple work queues.
 class ThreadPool : public md_config_obs_t {
   CephContext *cct;
-  std::string name;
-  std::string thread_name;
-  std::string lockname;
-  ceph::mutex _lock;
-  ceph::condition_variable _cond;
+  string name;
+  string thread_name;
+  string lockname;
+  Mutex _lock;
+  Cond _cond;
   bool _stop;
   int _pause;
   int _draining;
-  ceph::condition_variable _wait_cond;
+  Cond _wait_cond;
+  int ioprio_class, ioprio_priority;
 
 public:
   class TPHandle {
@@ -73,9 +58,9 @@ private:
 
   /// Basic interface to a work queue used by the worker threads.
   struct WorkQueue_ {
-    std::string name;
+    string name;
     time_t timeout_interval, suicide_interval;
-    WorkQueue_(std::string n, time_t ti, time_t sti)
+    WorkQueue_(string n, time_t ti, time_t sti)
       : name(std::move(n)), timeout_interval(ti), suicide_interval(sti)
     { }
     virtual ~WorkQueue_() {}
@@ -98,13 +83,13 @@ private:
 
   // track thread pool size changes
   unsigned _num_threads;
-  std::string _thread_num_option;
+  string _thread_num_option;
   const char **_conf_keys;
 
   const char **get_tracked_conf_keys() const override {
     return _conf_keys;
   }
-  void handle_conf_change(const ConfigProxy& conf,
+  void handle_conf_change(const struct md_config_t *conf,
 			  const std::set <std::string> &changed) override;
 
 public:
@@ -117,12 +102,12 @@ public:
 
     virtual bool _enqueue(T *) = 0;
     virtual void _dequeue(T *) = 0;
-    virtual void _dequeue(std::list<T*> *) = 0;
-    virtual void _process_finish(const std::list<T*> &) {}
+    virtual void _dequeue(list<T*> *) = 0;
+    virtual void _process_finish(const list<T*> &) {}
 
     // virtual methods from WorkQueue_ below
     void *_void_dequeue() override {
-      std::list<T*> *out(new std::list<T*>);
+      list<T*> *out(new list<T*>);
       _dequeue(out);
       if (!out->empty()) {
 	return (void *)out;
@@ -132,18 +117,18 @@ public:
       }
     }
     void _void_process(void *p, TPHandle &handle) override {
-      _process(*((std::list<T*>*)p), handle);
+      _process(*((list<T*>*)p), handle);
     }
     void _void_process_finish(void *p) override {
-      _process_finish(*(std::list<T*>*)p);
-      delete (std::list<T*> *)p;
+      _process_finish(*(list<T*>*)p);
+      delete (list<T*> *)p;
     }
 
   protected:
-    virtual void _process(const std::list<T*> &items, TPHandle &handle) = 0;
+    virtual void _process(const list<T*> &items, TPHandle &handle) = 0;
 
   public:
-    BatchWorkQueue(std::string n, time_t ti, time_t sti, ThreadPool* p)
+    BatchWorkQueue(string n, time_t ti, time_t sti, ThreadPool* p)
       : WorkQueue_(std::move(n), ti, sti), pool(p) {
       pool->add_work_queue(this);
     }
@@ -152,21 +137,21 @@ public:
     }
 
     bool queue(T *item) {
-      pool->_lock.lock();
+      pool->_lock.Lock();
       bool r = _enqueue(item);
-      pool->_cond.notify_one();
-      pool->_lock.unlock();
+      pool->_cond.SignalOne();
+      pool->_lock.Unlock();
       return r;
     }
     void dequeue(T *item) {
-      pool->_lock.lock();
+      pool->_lock.Lock();
       _dequeue(item);
-      pool->_lock.unlock();
+      pool->_lock.Unlock();
     }
     void clear() {
-      pool->_lock.lock();
+      pool->_lock.Lock();
       _clear();
-      pool->_lock.unlock();
+      pool->_lock.Unlock();
     }
 
     void lock() {
@@ -194,10 +179,10 @@ public:
    * construction and remove itself on destruction. */
   template<typename T, typename U = T>
   class WorkQueueVal : public WorkQueue_ {
-    ceph::mutex _lock = ceph::make_mutex("WorkQueueVal::_lock");
+    Mutex _lock;
     ThreadPool *pool;
-    std::list<U> to_process;
-    std::list<U> to_finish;
+    list<U> to_process;
+    list<U> to_finish;
     virtual void _enqueue(T) = 0;
     virtual void _enqueue_front(T) = 0;
     bool _empty() override = 0;
@@ -206,7 +191,7 @@ public:
 
     void *_void_dequeue() override {
       {
-	std::lock_guard l(_lock);
+	Mutex::Locker l(_lock);
 	if (_empty())
 	  return 0;
 	U u = _dequeue();
@@ -215,25 +200,25 @@ public:
       return ((void*)1); // Not used
     }
     void _void_process(void *, TPHandle &handle) override {
-      _lock.lock();
-      ceph_assert(!to_process.empty());
+      _lock.Lock();
+      assert(!to_process.empty());
       U u = to_process.front();
       to_process.pop_front();
-      _lock.unlock();
+      _lock.Unlock();
 
       _process(u, handle);
 
-      _lock.lock();
+      _lock.Lock();
       to_finish.push_back(u);
-      _lock.unlock();
+      _lock.Unlock();
     }
 
     void _void_process_finish(void *) override {
-      _lock.lock();
-      ceph_assert(!to_finish.empty());
+      _lock.Lock();
+      assert(!to_finish.empty());
       U u = to_finish.front();
       to_finish.pop_front();
-      _lock.unlock();
+      _lock.Unlock();
 
       _process_finish(u);
     }
@@ -241,22 +226,22 @@ public:
     void _clear() override {}
 
   public:
-    WorkQueueVal(std::string n, time_t ti, time_t sti, ThreadPool *p)
-      : WorkQueue_(std::move(n), ti, sti), pool(p) {
+    WorkQueueVal(string n, time_t ti, time_t sti, ThreadPool *p)
+      : WorkQueue_(std::move(n), ti, sti), _lock("WorkQueueVal::lock"), pool(p) {
       pool->add_work_queue(this);
     }
     ~WorkQueueVal() override {
       pool->remove_work_queue(this);
     }
     void queue(T item) {
-      std::lock_guard l(pool->_lock);
+      Mutex::Locker l(pool->_lock);
       _enqueue(item);
-      pool->_cond.notify_one();
+      pool->_cond.SignalOne();
     }
     void queue_front(T item) {
-      std::lock_guard l(pool->_lock);
+      Mutex::Locker l(pool->_lock);
       _enqueue_front(item);
-      pool->_cond.notify_one();
+      pool->_cond.SignalOne();
     }
     void drain() {
       pool->drain(this);
@@ -304,7 +289,7 @@ public:
     virtual void _process(T *t, TPHandle &) = 0;
 
   public:
-    WorkQueue(std::string n, time_t ti, time_t sti, ThreadPool* p)
+    WorkQueue(string n, time_t ti, time_t sti, ThreadPool* p)
       : WorkQueue_(std::move(n), ti, sti), pool(p) {
       pool->add_work_queue(this);
     }
@@ -313,21 +298,25 @@ public:
     }
     
     bool queue(T *item) {
-      pool->_lock.lock();
+      pool->_lock.Lock();
       bool r = _enqueue(item);
-      pool->_cond.notify_one();
-      pool->_lock.unlock();
+      pool->_cond.SignalOne();
+      pool->_lock.Unlock();
       return r;
     }
     void dequeue(T *item) {
-      pool->_lock.lock();
+      pool->_lock.Lock();
       _dequeue(item);
-      pool->_lock.unlock();
+      pool->_lock.Unlock();
     }
     void clear() {
-      pool->_lock.lock();
+      pool->_lock.Lock();
       _clear();
-      pool->_lock.unlock();
+      pool->_lock.Unlock();
+    }
+
+    Mutex &get_lock() {
+      return pool->_lock;
     }
 
     void lock() {
@@ -358,13 +347,13 @@ public:
   public:
     ~PointerWQ() override {
       m_pool->remove_work_queue(this);
-      ceph_assert(m_processing == 0);
+      assert(m_processing == 0);
     }
     void drain() {
       {
         // if this queue is empty and not processing, don't wait for other
         // queues to finish processing
-        std::lock_guard l(m_pool->_lock);
+        Mutex::Locker l(m_pool->_lock);
         if (m_processing == 0 && m_items.empty()) {
           return;
         }
@@ -372,31 +361,31 @@ public:
       m_pool->drain(this);
     }
     void queue(T *item) {
-      std::lock_guard l(m_pool->_lock);
+      Mutex::Locker l(m_pool->_lock);
       m_items.push_back(item);
-      m_pool->_cond.notify_one();
+      m_pool->_cond.SignalOne();
     }
     bool empty() {
-      std::lock_guard l(m_pool->_lock);
+      Mutex::Locker l(m_pool->_lock);
       return _empty();
     }
   protected:
-    PointerWQ(std::string n, time_t ti, time_t sti, ThreadPool* p)
+    PointerWQ(string n, time_t ti, time_t sti, ThreadPool* p)
       : WorkQueue_(std::move(n), ti, sti), m_pool(p), m_processing(0) {
     }
     void register_work_queue() {
       m_pool->add_work_queue(this);
     }
     void _clear() override {
-      ceph_assert(ceph_mutex_is_locked(m_pool->_lock));
+      assert(m_pool->_lock.is_locked());
       m_items.clear();
     }
     bool _empty() override {
-      ceph_assert(ceph_mutex_is_locked(m_pool->_lock));
+      assert(m_pool->_lock.is_locked());
       return m_items.empty();
     }
     void *_void_dequeue() override {
-      ceph_assert(ceph_mutex_is_locked(m_pool->_lock));
+      assert(m_pool->_lock.is_locked());
       if (m_items.empty()) {
         return NULL;
       }
@@ -410,34 +399,34 @@ public:
       process(reinterpret_cast<T *>(item));
     }
     void _void_process_finish(void *item) override {
-      ceph_assert(ceph_mutex_is_locked(m_pool->_lock));
-      ceph_assert(m_processing > 0);
+      assert(m_pool->_lock.is_locked());
+      assert(m_processing > 0);
       --m_processing;
     }
 
     virtual void process(T *item) = 0;
     void process_finish() {
-      std::lock_guard locker(m_pool->_lock);
+      Mutex::Locker locker(m_pool->_lock);
       _void_process_finish(nullptr);
     }
 
     T *front() {
-      ceph_assert(ceph_mutex_is_locked(m_pool->_lock));
+      assert(m_pool->_lock.is_locked());
       if (m_items.empty()) {
         return NULL;
       }
       return m_items.front();
     }
     void requeue(T *item) {
-      std::lock_guard pool_locker(m_pool->_lock);
+      Mutex::Locker pool_locker(m_pool->_lock);
       _void_process_finish(nullptr);
       m_items.push_front(item);
     }
     void signal() {
-      std::lock_guard pool_locker(m_pool->_lock);
-      m_pool->_cond.notify_one();
+      Mutex::Locker pool_locker(m_pool->_lock);
+      m_pool->_cond.SignalOne();
     }
-    ceph::mutex &get_pool_lock() {
+    Mutex &get_pool_lock() {
       return m_pool->_lock;
     }
   private:
@@ -446,7 +435,7 @@ public:
     uint32_t m_processing;
   };
 private:
-  std::vector<WorkQueue_*> work_queues;
+  vector<WorkQueue_*> work_queues;
   int next_work_queue = 0;
  
 
@@ -461,8 +450,8 @@ private:
     }
   };
   
-  std::set<WorkThread*> _threads;
-  std::list<WorkThread*> _old_threads;  ///< need to be joined
+  set<WorkThread*> _threads;
+  list<WorkThread*> _old_threads;  ///< need to be joined
   int processing;
 
   void start_threads();
@@ -470,59 +459,57 @@ private:
   void worker(WorkThread *wt);
 
 public:
-  ThreadPool(CephContext *cct_, std::string nm, std::string tn, int n, const char *option = NULL);
+  ThreadPool(CephContext *cct_, string nm, string tn, int n, const char *option = NULL);
   ~ThreadPool() override;
 
   /// return number of threads currently running
   int get_num_threads() {
-    std::lock_guard l(_lock);
+    Mutex::Locker l(_lock);
     return _num_threads;
   }
   
   /// assign a work queue to this thread pool
   void add_work_queue(WorkQueue_* wq) {
-    std::lock_guard l(_lock);
+    Mutex::Locker l(_lock);
     work_queues.push_back(wq);
   }
   /// remove a work queue from this thread pool
   void remove_work_queue(WorkQueue_* wq) {
-    std::lock_guard l(_lock);
+    Mutex::Locker l(_lock);
     unsigned i = 0;
     while (work_queues[i] != wq)
       i++;
     for (i++; i < work_queues.size(); i++) 
       work_queues[i-1] = work_queues[i];
-    ceph_assert(i == work_queues.size());
+    assert(i == work_queues.size());
     work_queues.resize(i-1);
   }
 
   /// take thread pool lock
   void lock() {
-    _lock.lock();
+    _lock.Lock();
   }
   /// release thread pool lock
   void unlock() {
-    _lock.unlock();
+    _lock.Unlock();
   }
 
   /// wait for a kick on this thread pool
-  void wait(ceph::condition_variable &c) {
-    std::unique_lock l(_lock, std::adopt_lock);
-    c.wait(l);
+  void wait(Cond &c) {
+    c.Wait(_lock);
   }
 
   /// wake up a waiter (with lock already held)
   void _wake() {
-    _cond.notify_all();
+    _cond.Signal();
   }
   /// wake up a waiter (without lock held)
   void wake() {
-    std::lock_guard l(_lock);
-    _cond.notify_all();
+    Mutex::Locker l(_lock);
+    _cond.Signal();
   }
   void _wait() {
-    std::unique_lock l(_lock, std::adopt_lock);
-    _cond.wait(l);
+    _cond.Wait(_lock);
   }
 
   /// start thread pool thread
@@ -540,13 +527,16 @@ public:
    * If it is not NULL, blocks until the given work queue does not have
    * any items left to process. */
   void drain(WorkQueue_* wq = 0);
+
+  /// set io priority
+  void set_ioprio(int cls, int priority);
 };
 
 class GenContextWQ :
   public ThreadPool::WorkQueueVal<GenContext<ThreadPool::TPHandle&>*> {
-  std::list<GenContext<ThreadPool::TPHandle&>*> _queue;
+  list<GenContext<ThreadPool::TPHandle&>*> _queue;
 public:
-  GenContextWQ(const std::string &name, time_t ti, ThreadPool *tp)
+  GenContextWQ(const string &name, time_t ti, ThreadPool *tp)
     : ThreadPool::WorkQueueVal<
       GenContext<ThreadPool::TPHandle&>*>(name, ti, ti*10, tp) {}
   
@@ -560,7 +550,7 @@ public:
     return _queue.empty();
   }
   GenContext<ThreadPool::TPHandle&> *_dequeue() override {
-    ceph_assert(!_queue.empty());
+    assert(!_queue.empty());
     GenContext<ThreadPool::TPHandle&> *c = _queue.front();
     _queue.pop_front();
     return c;
@@ -586,14 +576,15 @@ public:
 /// @see Finisher
 class ContextWQ : public ThreadPool::PointerWQ<Context> {
 public:
-  ContextWQ(const std::string &name, time_t ti, ThreadPool *tp)
-    : ThreadPool::PointerWQ<Context>(name, ti, 0, tp) {
+  ContextWQ(const string &name, time_t ti, ThreadPool *tp)
+    : ThreadPool::PointerWQ<Context>(name, ti, 0, tp),
+      m_lock("ContextWQ::m_lock") {
     this->register_work_queue();
   }
 
   void queue(Context *ctx, int result = 0) {
     if (result != 0) {
-      std::lock_guard locker(m_lock);
+      Mutex::Locker locker(m_lock);
       m_context_results[ctx] = result;
     }
     ThreadPool::PointerWQ<Context>::queue(ctx);
@@ -602,14 +593,14 @@ protected:
   void _clear() override {
     ThreadPool::PointerWQ<Context>::_clear();
 
-    std::lock_guard locker(m_lock);
+    Mutex::Locker locker(m_lock);
     m_context_results.clear();
   }
 
   void process(Context *ctx) override {
     int result = 0;
     {
-      std::lock_guard locker(m_lock);
+      Mutex::Locker locker(m_lock);
       ceph::unordered_map<Context *, int>::iterator it =
         m_context_results.find(ctx);
       if (it != m_context_results.end()) {
@@ -620,19 +611,19 @@ protected:
     ctx->complete(result);
   }
 private:
-  ceph::mutex m_lock = ceph::make_mutex("ContextWQ::m_lock");
+  Mutex m_lock;
   ceph::unordered_map<Context*, int> m_context_results;
 };
 
 class ShardedThreadPool {
 
   CephContext *cct;
-  std::string name;
-  std::string thread_name;
-  std::string lockname;
-  ceph::mutex shardedpool_lock;
-  ceph::condition_variable shardedpool_cond;
-  ceph::condition_variable wait_cond;
+  string name;
+  string thread_name;
+  string lockname;
+  Mutex shardedpool_lock;
+  Cond shardedpool_cond;
+  Cond wait_cond;
   uint32_t num_threads;
 
   std::atomic<bool> stop_threads = { false };
@@ -701,7 +692,7 @@ private:
     }
   };
 
-  std::vector<WorkThreadSharded*> threads_shardedpool;
+  vector<WorkThreadSharded*> threads_shardedpool;
   void start_threads();
   void shardedthreadpool_worker(uint32_t thread_index);
   void set_wq(BaseShardedWQ* swq) {
@@ -712,7 +703,7 @@ private:
 
 public:
 
-  ShardedThreadPool(CephContext *cct_, std::string nm, std::string tn, uint32_t pnum_threads);
+  ShardedThreadPool(CephContext *cct_, string nm, string tn, uint32_t pnum_threads);
 
   ~ShardedThreadPool(){};
 
@@ -731,6 +722,5 @@ public:
 
 };
 
-#endif
 
 #endif

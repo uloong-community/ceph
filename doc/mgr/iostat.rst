@@ -3,7 +3,7 @@
 iostat
 ======
 
-This module shows the current throughput and IOPS done on the Ceph cluster.
+This plugin shows the current throughput and IOPS done on the Ceph cluster.
 
 Enabling
 --------

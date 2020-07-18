@@ -8,7 +8,6 @@
 // found in the LICENSE file. See the AUTHORS file for names of contributors.
 #include "util/crc32c.h"
 #include "util/testharness.h"
-#include "util/coding.h"
 
 namespace rocksdb {
 namespace crc32c {
@@ -167,8 +166,7 @@ int main(int argc, char** argv) {
   const uint64_t* end = (const uint64_t*)(rocksdb::crc32c::buffer + rocksdb::crc32c::BUFFER_SIZE);
   *dst++ = 0;
   while (dst < end) {
-    rocksdb::EncodeFixed64(reinterpret_cast<char*>(dst), fnv64_buf((const char*)src, sizeof(uint64_t)));
-    dst++;
+    *dst++ = fnv64_buf((const char*)src, sizeof(uint64_t));
     src += sizeof(uint64_t);
   }
 

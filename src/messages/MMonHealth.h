@@ -18,11 +18,9 @@
 #include "messages/MMonQuorumService.h"
 #include "mon/mon_types.h"
 
-class MMonHealth : public MessageInstance<MMonHealth, MMonQuorumService> {
-public:
-  friend factory;
-
-  static constexpr int HEAD_VERSION = 1;
+struct MMonHealth : public MMonQuorumService
+{
+  static const int HEAD_VERSION = 1;
 
   int service_type = 0;
   int service_op = 0;
@@ -30,13 +28,13 @@ public:
   // service specific data
   DataStats data_stats;
 
-  MMonHealth() : MessageInstance(MSG_MON_HEALTH, HEAD_VERSION) { }
+  MMonHealth() : MMonQuorumService(MSG_MON_HEALTH, HEAD_VERSION) { }
 
 private:
   ~MMonHealth() override { }
 
 public:
-  std::string_view get_type_name() const override { return "mon_health"; }
+  const char *get_type_name() const override { return "mon_health"; }
   void print(ostream &o) const override {
     o << "mon_health("
       << " e " << get_epoch()
@@ -45,7 +43,7 @@ public:
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     service_decode(p);
     decode(service_type, p);
     decode(service_op, p);

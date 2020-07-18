@@ -1,19 +1,8 @@
 import { Component, OnDestroy, OnInit } from '@angular/core';
 
-import { I18n } from '@ngx-translate/i18n-polyfill';
 import * as _ from 'lodash';
-import { Subscription } from 'rxjs/Subscription';
 
-import { HealthService } from '../../../shared/api/health.service';
-import { Permissions } from '../../../shared/models/permissions';
-import { AuthStorageService } from '../../../shared/services/auth-storage.service';
-import {
-  FeatureTogglesMap$,
-  FeatureTogglesService
-} from '../../../shared/services/feature-toggles.service';
-import { RefreshIntervalService } from '../../../shared/services/refresh-interval.service';
-import { PgCategoryService } from '../../shared/pg-category.service';
-import { HealthPieColor } from '../health-pie/health-pie-color.enum';
+import { DashboardService } from '../../../shared/api/dashboard.service';
 
 @Component({
   selector: 'cd-health',
@@ -21,111 +10,90 @@ import { HealthPieColor } from '../health-pie/health-pie-color.enum';
   styleUrls: ['./health.component.scss']
 })
 export class HealthComponent implements OnInit, OnDestroy {
-  healthData: any;
-  interval = new Subscription();
-  permissions: Permissions;
-  enabledFeature$: FeatureTogglesMap$;
+  contentData: any;
+  interval: number;
 
-  constructor(
-    private healthService: HealthService,
-    private i18n: I18n,
-    private authStorageService: AuthStorageService,
-    private pgCategoryService: PgCategoryService,
-    private featureToggles: FeatureTogglesService,
-    private refreshIntervalService: RefreshIntervalService
-  ) {
-    this.permissions = this.authStorageService.getPermissions();
-    this.enabledFeature$ = this.featureToggles.get();
-  }
+  constructor(private dashboardService: DashboardService) {}
 
   ngOnInit() {
-    this.getHealth();
-    this.interval = this.refreshIntervalService.intervalData$.subscribe(() => {
-      this.getHealth();
-    });
+    this.getInfo();
+    this.interval = window.setInterval(() => {
+      this.getInfo();
+    }, 5000);
   }
 
   ngOnDestroy() {
-    this.interval.unsubscribe();
+    clearInterval(this.interval);
   }
 
-  getHealth() {
-    this.healthService.getMinimalHealth().subscribe((data: any) => {
-      this.healthData = data;
+  getInfo() {
+    this.dashboardService.getHealth().subscribe((data: any) => {
+      this.contentData = data;
     });
-  }
-
-  prepareReadWriteRatio(chart) {
-    const ratioLabels = [];
-    const ratioData = [];
-
-    ratioLabels.push(this.i18n('Writes'));
-    ratioData.push(this.healthData.client_perf.write_op_per_sec);
-    ratioLabels.push(this.i18n('Reads'));
-    ratioData.push(this.healthData.client_perf.read_op_per_sec);
-
-    chart.dataset[0].data = ratioData;
-    chart.labels = ratioLabels;
   }
 
   prepareRawUsage(chart, data) {
-    const percentAvailable = Math.round(
-      100 *
-        ((data.df.stats.total_bytes - data.df.stats.total_used_raw_bytes) /
-          data.df.stats.total_bytes)
-    );
+    let rawUsageChartColor;
 
-    const percentUsed = Math.round(
-      100 * (data.df.stats.total_used_raw_bytes / data.df.stats.total_bytes)
-    );
+    const rawUsageText =
+      Math.round(100 * (data.df.stats.total_used_bytes / data.df.stats.total_bytes)) + '%';
 
-    chart.dataset[0].data = [data.df.stats.total_used_raw_bytes, data.df.stats.total_avail_bytes];
-    if (chart === 'doughnut') {
-      chart.options.cutoutPercentage = 65;
+    if (data.df.stats.total_used_bytes / data.df.stats.total_bytes >= data.osd_map.full_ratio) {
+      rawUsageChartColor = '#ff0000';
+    } else if (
+      data.df.stats.total_used_bytes / data.df.stats.total_bytes >=
+      data.osd_map.backfillfull_ratio
+    ) {
+      rawUsageChartColor = '#ff6600';
+    } else if (
+      data.df.stats.total_used_bytes / data.df.stats.total_bytes >=
+      data.osd_map.nearfull_ratio
+    ) {
+      rawUsageChartColor = '#ffc200';
+    } else {
+      rawUsageChartColor = '#00bb00';
     }
-    chart.labels = [
-      `${this.i18n('Used')} (${percentUsed}%)`,
-      `${this.i18n('Avail.')} (${percentAvailable}%)`
-    ];
+
+    chart.dataset[0].data = [data.df.stats.total_used_bytes, data.df.stats.total_avail_bytes];
+    chart.options.center_text = rawUsageText;
+    chart.colors = [{ backgroundColor: [rawUsageChartColor, '#424d52'] }];
+    chart.labels = ['Raw Used', 'Raw Available'];
   }
 
-  preparePgStatus(chart, data) {
-    const categoryPgAmount = {};
-    chart.labels = [
-      this.i18n('Clean'),
-      this.i18n('Working'),
-      this.i18n('Warning'),
-      this.i18n('Unknown')
-    ];
-    chart.colors = [
-      {
-        backgroundColor: [
-          HealthPieColor.DEFAULT_GREEN,
-          HealthPieColor.DEFAULT_BLUE,
-          HealthPieColor.DEFAULT_ORANGE,
-          HealthPieColor.DEFAULT_RED
-        ]
-      }
+  preparePoolUsage(chart, data) {
+    const colors = [
+      '#3366CC',
+      '#109618',
+      '#990099',
+      '#3B3EAC',
+      '#0099C6',
+      '#DD4477',
+      '#66AA00',
+      '#B82E2E',
+      '#316395',
+      '#994499',
+      '#22AA99',
+      '#AAAA11',
+      '#6633CC',
+      '#E67300',
+      '#8B0707',
+      '#329262',
+      '#5574A6',
+      '#FF9900',
+      '#DC3912',
+      '#3B3EAC'
     ];
 
-    _.forEach(data.pg_info.statuses, (pgAmount, pgStatesText) => {
-      const categoryType = this.pgCategoryService.getTypeByStates(pgStatesText);
+    const poolLabels = [];
+    const poolData = [];
 
-      if (_.isUndefined(categoryPgAmount[categoryType])) {
-        categoryPgAmount[categoryType] = 0;
-      }
-      categoryPgAmount[categoryType] += pgAmount;
+    _.each(data.df.pools, (pool, i) => {
+      poolLabels.push(pool['name']);
+      poolData.push(pool['stats']['bytes_used']);
     });
 
-    chart.dataset[0].data = this.pgCategoryService
-      .getAllTypes()
-      .map((categoryType) => categoryPgAmount[categoryType]);
-  }
-
-  isClientReadWriteChartShowable() {
-    const readOps = this.healthData.client_perf.read_op_per_sec || 0;
-    const writeOps = this.healthData.client_perf.write_op_per_sec || 0;
-
-    return readOps + writeOps > 0;
+    chart.dataset[0].data = poolData;
+    chart.colors = [{ backgroundColor: colors }];
+    chart.labels = poolLabels;
   }
 }

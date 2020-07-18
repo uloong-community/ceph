@@ -23,13 +23,12 @@
 #include <fstream>
 #include "kv/KeyValueDB.h"
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "common/Formatter.h"
 #include "common/Finisher.h"
 #include "common/errno.h"
 #include "common/debug.h"
 #include "common/safe_io.h"
-#include "common/blkdev.h"
 
 #define dout_context g_ceph_context
 
@@ -48,13 +47,6 @@ class MonitorDBStore
   bool is_open;
 
  public:
-
-  string get_devname() {
-    char devname[4096] = {0}, partition[4096];
-    get_device_by_path(path.c_str(), partition, devname,
-		       sizeof(devname));
-    return devname;
-  }
 
   struct Op {
     uint8_t type;
@@ -81,7 +73,7 @@ class MonitorDBStore
       ENCODE_FINISH(encode_bl);
     }
 
-    void decode(bufferlist::const_iterator& decode_bl) {
+    void decode(bufferlist::iterator& decode_bl) {
       DECODE_START(2, decode_bl);
       decode(type, decode_bl);
       decode(prefix, decode_bl);
@@ -107,7 +99,7 @@ class MonitorDBStore
   };
 
   struct Transaction;
-  typedef std::shared_ptr<Transaction> TransactionRef;
+  typedef ceph::shared_ptr<Transaction> TransactionRef;
   struct Transaction {
     list<Op> ops;
     uint64_t bytes, keys;
@@ -167,7 +159,7 @@ class MonitorDBStore
       ENCODE_FINISH(bl);
     }
 
-    void decode(bufferlist::const_iterator& bl) {
+    void decode(bufferlist::iterator& bl) {
       DECODE_START(2, bl);
       decode(ops, bl);
       if (struct_v >= 2) {
@@ -196,7 +188,7 @@ class MonitorDBStore
 
     void append_from_encoded(bufferlist& bl) {
       auto other(std::make_shared<Transaction>());
-      auto it = bl.cbegin();
+      bufferlist::iterator it = bl.begin();
       other->decode(it);
       append(other);
     }
@@ -273,7 +265,7 @@ class MonitorDBStore
     KeyValueDB::Transaction dbt = db->get_transaction();
 
     if (do_dump) {
-      if (!g_conf()->mon_debug_dump_json) {
+      if (!g_conf->mon_debug_dump_json) {
         bufferlist bl;
         t->encode(bl);
         bl.write_fd(dump_fd_binary);
@@ -316,7 +308,7 @@ class MonitorDBStore
 	compact.pop_front();
       }
     } else {
-      ceph_abort_msg("failed to write to db");
+      assert(0 == "failed to write to db");
     }
     return r;
   }
@@ -338,10 +330,10 @@ class MonitorDBStore
        * We will now randomly inject random delays.  We can safely sleep prior
        * to applying the transaction as it won't break the model.
        */
-      double delay_prob = g_conf()->mon_inject_transaction_delay_probability;
+      double delay_prob = g_conf->mon_inject_transaction_delay_probability;
       if (delay_prob && (rand() % 10000 < delay_prob * 10000.0)) {
         utime_t delay;
-        double delay_max = g_conf()->mon_inject_transaction_delay_max;
+        double delay_max = g_conf->mon_inject_transaction_delay_max;
         delay.set_from_double(delay_max * (double)(rand() % 10000) / 10000.0);
         lsubdout(g_ceph_context, mon, 1)
           << "apply_transaction will be delayed for " << delay
@@ -403,7 +395,7 @@ class MonitorDBStore
       last_key.first = prefix;
       last_key.second = key;
 
-      if (g_conf()->mon_sync_debug) {
+      if (g_conf->mon_sync_debug) {
 	encode(prefix, crc_bl);
 	encode(key, crc_bl);
 	encode(value, crc_bl);
@@ -416,7 +408,7 @@ class MonitorDBStore
 
   public:
     __u32 crc() {
-      if (g_conf()->mon_sync_debug)
+      if (g_conf->mon_sync_debug)
 	return crc_bl.crc32c(0);
       return 0;
     }
@@ -429,7 +421,7 @@ class MonitorDBStore
     virtual void get_chunk_tx(TransactionRef tx, uint64_t max) = 0;
     virtual pair<string,string> get_next_key() = 0;
   };
-  typedef std::shared_ptr<StoreIteratorImpl> Synchronizer;
+  typedef ceph::shared_ptr<StoreIteratorImpl> Synchronizer;
 
   class WholeStoreIteratorImpl : public StoreIteratorImpl {
     KeyValueDB::WholeSpaceIterator iter;
@@ -455,8 +447,8 @@ class MonitorDBStore
      * @param last_key[out] Last key in the chunk
      */
     void get_chunk_tx(TransactionRef tx, uint64_t max) override {
-      ceph_assert(done == false);
-      ceph_assert(iter->valid() == true);
+      assert(done == false);
+      assert(iter->valid() == true);
 
       while (iter->valid()) {
 	string prefix(iter->raw_key().first);
@@ -468,12 +460,12 @@ class MonitorDBStore
 	}
 	iter->next();
       }
-      ceph_assert(iter->valid() == false);
+      assert(iter->valid() == false);
       done = true;
     }
 
     pair<string,string> get_next_key() override {
-      ceph_assert(iter->valid());
+      assert(iter->valid());
 
       for (; iter->valid(); iter->next()) {
         pair<string,string> r = iter->raw_key();
@@ -500,13 +492,13 @@ class MonitorDBStore
     else
       iter->seek_to_first();
 
-    return std::shared_ptr<StoreIteratorImpl>(
+    return ceph::shared_ptr<StoreIteratorImpl>(
 	new WholeStoreIteratorImpl(iter, prefixes)
     );
   }
 
   KeyValueDB::Iterator get_iterator(const string &prefix) {
-    ceph_assert(!prefix.empty());
+    assert(!prefix.empty());
     KeyValueDB::Iterator iter = db->get_iterator(prefix);
     iter->seek_to_first();
     return iter;
@@ -520,7 +512,7 @@ class MonitorDBStore
   }
 
   int get(const string& prefix, const string& key, bufferlist& bl) {
-    ceph_assert(bl.length() == 0);
+    assert(bl.length() == 0);
     return db->get(prefix, key, &bl);
   }
 
@@ -541,12 +533,12 @@ class MonitorDBStore
       generic_dout(0) << "MonitorDBStore::get() error obtaining"
                       << " (" << prefix << ":" << key << "): "
                       << cpp_strerror(err) << dendl;
-      ceph_abort_msg("error obtaining key");
+      assert(0 == "error obtaining key");
     }
 
-    ceph_assert(bl.length());
+    assert(bl.length());
     version_t ver;
-    auto p = bl.cbegin();
+    bufferlist::iterator p = bl.begin();
     decode(ver, p);
     return ver;
   }
@@ -587,7 +579,7 @@ class MonitorDBStore
       dbt->rmkeys_by_prefix((*iter));
     }
     int r = db->submit_transaction_sync(dbt);
-    ceph_assert(r >= 0);
+    assert(r >= 0);
   }
 
   void _open(string kv_type) {
@@ -608,14 +600,14 @@ class MonitorDBStore
       derr << __func__ << " error initializing "
 	   << kv_type << " db back storage in "
 	   << full_path << dendl;
-      ceph_abort_msg("MonitorDBStore: error initializing keyvaluedb back storage");
+      assert(0 == "MonitorDBStore: error initializing keyvaluedb back storage");
     }
     db.reset(db_ptr);
 
-    if (g_conf()->mon_debug_dump_transactions) {
-      if (!g_conf()->mon_debug_dump_json) {
+    if (g_conf->mon_debug_dump_transactions) {
+      if (!g_conf->mon_debug_dump_json) {
         dump_fd_binary = ::open(
-          g_conf()->mon_debug_dump_location.c_str(),
+          g_conf->mon_debug_dump_location.c_str(),
           O_CREAT|O_APPEND|O_WRONLY|O_CLOEXEC, 0644);
         if (dump_fd_binary < 0) {
           dump_fd_binary = -errno;
@@ -625,12 +617,12 @@ class MonitorDBStore
       } else {
         dump_fmt.reset();
         dump_fmt.open_array_section("dump");
-        dump_fd_json.open(g_conf()->mon_debug_dump_location.c_str());
+        dump_fd_json.open(g_conf->mon_debug_dump_location.c_str());
       }
       do_dump = true;
     }
     if (kv_type == "rocksdb")
-      db->init(g_conf()->mon_rocksdb_options);
+      db->init(g_conf->mon_rocksdb_options);
     else
       db->init();
 
@@ -671,7 +663,7 @@ class MonitorDBStore
     string kv_type;
     int r = read_meta("kv_backend", &kv_type);
     if (r < 0) {
-      kv_type = g_conf()->mon_keyvaluedb;
+      kv_type = g_conf->mon_keyvaluedb;
       r = write_meta("kv_backend", kv_type);
       if (r < 0)
 	return r;
@@ -694,10 +686,6 @@ class MonitorDBStore
 
   void compact() {
     db->compact();
-  }
-
-  void compact_async() {
-    db->compact_async();
   }
 
   void compact_prefix(const string& prefix) {
@@ -769,9 +757,9 @@ class MonitorDBStore
       is_open(false) {
   }
   ~MonitorDBStore() {
-    ceph_assert(!is_open);
+    assert(!is_open);
     if (do_dump) {
-      if (!g_conf()->mon_debug_dump_json) {
+      if (!g_conf->mon_debug_dump_json) {
         ::close(dump_fd_binary);
       } else {
         dump_fmt.close_section();

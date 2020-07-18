@@ -7,8 +7,6 @@
 
 #include "include/str_list.h"
 
-#include "services/svc_sys_obj.h"
-
 #define dout_subsys ceph_subsys_rgw
 
 class RGWOp_Bucket_Info : public RGWRESTOp {
@@ -22,7 +20,7 @@ public:
 
   void execute() override;
 
-  const char* name() const override { return "get_bucket_info"; }
+  const string name() override { return "get_bucket_info"; }
 };
 
 void RGWOp_Bucket_Info::execute()
@@ -59,7 +57,7 @@ public:
 
   void execute() override;
 
-  const char* name() const override { return "get_policy"; }
+  const string name() override { return "get_policy"; }
 };
 
 void RGWOp_Get_Policy::execute()
@@ -89,7 +87,7 @@ public:
 
   void execute() override;
 
-  const char* name() const override { return "check_bucket_index"; }
+  const string name() override { return "check_bucket_index"; }
 };
 
 void RGWOp_Check_Bucket_Index::execute()
@@ -123,7 +121,7 @@ public:
 
   void execute() override;
 
-  const char* name() const override { return "link_bucket"; }
+  const string name() override { return "link_bucket"; }
 };
 
 void RGWOp_Bucket_Link::execute()
@@ -157,7 +155,7 @@ public:
 
   void execute() override;
 
-  const char* name() const override { return "unlink_bucket"; }
+  const string name() override { return "unlink_bucket"; }
 };
 
 void RGWOp_Bucket_Unlink::execute()
@@ -189,7 +187,7 @@ public:
 
   void execute() override;
 
-  const char* name() const override { return "remove_bucket"; }
+  const string name() override { return "remove_bucket"; }
 };
 
 void RGWOp_Bucket_Remove::execute()
@@ -213,13 +211,13 @@ class RGWOp_Set_Bucket_Quota : public RGWRESTOp {
 public:
   RGWOp_Set_Bucket_Quota() {}
 
-  int check_caps(RGWUserCaps& caps) override {
+  int check_caps(RGWUserCaps& caps) {
     return caps.check_cap("buckets", RGW_CAP_WRITE);
   }
 
-  void execute() override;
+  void execute();
 
-  const char* name() const override { return "set_bucket_quota"; }
+  virtual const string name() { return "set_bucket_quota"; }
 };
 
 #define QUOTA_INPUT_MAX_LEN 1024
@@ -264,7 +262,7 @@ void RGWOp_Set_Bucket_Quota::execute()
   if (use_http_params) {
     RGWBucketInfo bucket_info;
     map<string, bufferlist> attrs;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
     http_ret = store->get_bucket_info(obj_ctx, uid.tenant, bucket, bucket_info, NULL, &attrs);
     if (http_ret < 0) {
       return;
@@ -297,7 +295,7 @@ public:
 
   void execute() override;
 
-  const char* name() const override { return "remove_object"; }
+  const string name() override { return "remove_object"; }
 };
 
 void RGWOp_Object_Remove::execute()

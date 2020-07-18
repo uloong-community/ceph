@@ -16,7 +16,6 @@
 #include "librbd/ObjectMap.h"
 #include "librbd/Types.h"
 #include "librbd/Utils.h"
-#include "librbd/api/Config.h"
 #include "librbd/journal/DisabledPolicy.h"
 #include "librbd/journal/StandardPolicy.h"
 #include "librbd/operation/DisableFeaturesRequest.h"
@@ -24,7 +23,6 @@
 #include "librbd/operation/FlattenRequest.h"
 #include "librbd/operation/MetadataRemoveRequest.h"
 #include "librbd/operation/MetadataSetRequest.h"
-#include "librbd/operation/MigrateRequest.h"
 #include "librbd/operation/ObjectMapIterate.h"
 #include "librbd/operation/RebuildObjectMapRequest.h"
 #include "librbd/operation/RenameRequest.h"
@@ -36,7 +34,6 @@
 #include "librbd/operation/SnapshotRollbackRequest.h"
 #include "librbd/operation/SnapshotUnprotectRequest.h"
 #include "librbd/operation/SnapshotLimitRequest.h"
-#include "librbd/operation/SparsifyRequest.h"
 #include <set>
 #include <boost/bind.hpp>
 #include <boost/scope_exit.hpp>
@@ -248,15 +245,14 @@ struct C_InvokeAsyncRequest : public Context {
   }
 
   void send_remote_request() {
-    ceph_assert(image_ctx.owner_lock.is_locked());
+    assert(image_ctx.owner_lock.is_locked());
 
     CephContext *cct = image_ctx.cct;
     ldout(cct, 20) << __func__ << dendl;
 
-    Context *ctx = util::create_async_context_callback(
-      image_ctx, util::create_context_callback<
-        C_InvokeAsyncRequest<I>,
-        &C_InvokeAsyncRequest<I>::handle_remote_request>(this));
+    Context *ctx = util::create_context_callback<
+      C_InvokeAsyncRequest<I>, &C_InvokeAsyncRequest<I>::handle_remote_request>(
+        this);
     remote(ctx);
   }
 
@@ -283,7 +279,7 @@ struct C_InvokeAsyncRequest : public Context {
   }
 
   void send_local_request() {
-    ceph_assert(image_ctx.owner_lock.is_locked());
+    assert(image_ctx.owner_lock.is_locked());
 
     CephContext *cct = image_ctx.cct;
     ldout(cct, 20) << __func__ << dendl;
@@ -373,9 +369,9 @@ int Operations<I>::flatten(ProgressContext &prog_ctx) {
 template <typename I>
 void Operations<I>::execute_flatten(ProgressContext &prog_ctx,
                                     Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
+  assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.exclusive_lock == nullptr ||
+         m_image_ctx.exclusive_lock->is_lock_owner());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << "flatten" << dendl;
@@ -408,8 +404,8 @@ void Operations<I>::execute_flatten(ProgressContext &prog_ctx,
 
   uint64_t overlap;
   int r = m_image_ctx.get_parent_overlap(CEPH_NOSNAP, &overlap);
-  ceph_assert(r == 0);
-  ceph_assert(overlap <= m_image_ctx.size);
+  assert(r == 0);
+  assert(overlap <= m_image_ctx.size);
 
   uint64_t overlap_objects = Striper::get_num_objects(m_image_ctx.layout,
                                                       overlap);
@@ -451,9 +447,9 @@ int Operations<I>::rebuild_object_map(ProgressContext &prog_ctx) {
 template <typename I>
 void Operations<I>::execute_rebuild_object_map(ProgressContext &prog_ctx,
                                                Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
+  assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.exclusive_lock == nullptr ||
+         m_image_ctx.exclusive_lock->is_lock_owner());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " " << __func__ << dendl;
@@ -498,9 +494,9 @@ template <typename I>
 void Operations<I>::object_map_iterate(ProgressContext &prog_ctx,
 				       operation::ObjectIterateWork<I> handle_mismatch,
 				       Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
+  assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.exclusive_lock == nullptr ||
+         m_image_ctx.exclusive_lock->is_lock_owner());
 
   if (!m_image_ctx.test_features(RBD_FEATURE_OBJECT_MAP)) {
     on_finish->complete(-EINVAL);
@@ -566,10 +562,10 @@ int Operations<I>::rename(const char *dstname) {
 template <typename I>
 void Operations<I>::execute_rename(const std::string &dest_name,
                                    Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   if (m_image_ctx.test_features(RBD_FEATURE_JOURNALING)) {
-    ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-                m_image_ctx.exclusive_lock->is_lock_owner());
+    assert(m_image_ctx.exclusive_lock == nullptr ||
+           m_image_ctx.exclusive_lock->is_lock_owner());
   }
 
   if (m_image_ctx.operations_disabled) {
@@ -650,9 +646,9 @@ template <typename I>
 void Operations<I>::execute_resize(uint64_t size, bool allow_shrink, ProgressContext &prog_ctx,
                                    Context *on_finish,
                                    uint64_t journal_op_tid) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
+  assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.exclusive_lock == nullptr ||
+         m_image_ctx.exclusive_lock->is_lock_owner());
 
   CephContext *cct = m_image_ctx.cct;
   m_image_ctx.snap_lock.get_read();
@@ -741,9 +737,9 @@ void Operations<I>::execute_snap_create(const cls::rbd::SnapshotNamespace &snap_
                                         Context *on_finish,
                                         uint64_t journal_op_tid,
                                         bool skip_object_map) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
+  assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.exclusive_lock == nullptr ||
+         m_image_ctx.exclusive_lock->is_lock_owner());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " " << __func__ << ": snap_name=" << snap_name
@@ -824,7 +820,7 @@ void Operations<I>::execute_snap_rollback(const cls::rbd::SnapshotNamespace& sna
 					  const std::string &snap_name,
                                           ProgressContext& prog_ctx,
                                           Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " " << __func__ << ": snap_name=" << snap_name
                 << dendl;
@@ -921,11 +917,11 @@ template <typename I>
 void Operations<I>::execute_snap_remove(const cls::rbd::SnapshotNamespace& snap_namespace,
 					const std::string &snap_name,
                                         Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   {
     if ((m_image_ctx.features & RBD_FEATURE_FAST_DIFF) != 0) {
-      ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-                  m_image_ctx.exclusive_lock->is_lock_owner());
+      assert(m_image_ctx.exclusive_lock == nullptr ||
+             m_image_ctx.exclusive_lock->is_lock_owner());
     }
   }
 
@@ -1026,10 +1022,10 @@ template <typename I>
 void Operations<I>::execute_snap_rename(const uint64_t src_snap_id,
                                         const std::string &dest_snap_name,
                                         Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   if ((m_image_ctx.features & RBD_FEATURE_JOURNALING) != 0) {
-    ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-                m_image_ctx.exclusive_lock->is_lock_owner());
+    assert(m_image_ctx.exclusive_lock == nullptr ||
+           m_image_ctx.exclusive_lock->is_lock_owner());
   }
 
   if (m_image_ctx.operations_disabled) {
@@ -1123,10 +1119,10 @@ template <typename I>
 void Operations<I>::execute_snap_protect(const cls::rbd::SnapshotNamespace& snap_namespace,
 					 const std::string &snap_name,
                                          Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   if (m_image_ctx.test_features(RBD_FEATURE_JOURNALING)) {
-    ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-                m_image_ctx.exclusive_lock->is_lock_owner());
+    assert(m_image_ctx.exclusive_lock == nullptr ||
+           m_image_ctx.exclusive_lock->is_lock_owner());
   }
 
   if (m_image_ctx.operations_disabled) {
@@ -1218,10 +1214,10 @@ template <typename I>
 void Operations<I>::execute_snap_unprotect(const cls::rbd::SnapshotNamespace& snap_namespace,
 					   const std::string &snap_name,
                                            Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   if (m_image_ctx.test_features(RBD_FEATURE_JOURNALING)) {
-    ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-                m_image_ctx.exclusive_lock->is_lock_owner());
+    assert(m_image_ctx.exclusive_lock == nullptr ||
+           m_image_ctx.exclusive_lock->is_lock_owner());
   }
 
   if (m_image_ctx.operations_disabled) {
@@ -1286,7 +1282,7 @@ int Operations<I>::snap_set_limit(uint64_t limit) {
 template <typename I>
 void Operations<I>::execute_snap_set_limit(const uint64_t limit,
 					   Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " " << __func__ << ": limit=" << limit
@@ -1322,17 +1318,6 @@ int Operations<I>::update_features(uint64_t features, bool enabled) {
     lderr(cct) << "cannot update immutable features" << dendl;
     return -EINVAL;
   }
-
-  bool set_object_map = (features & RBD_FEATURE_OBJECT_MAP) == RBD_FEATURE_OBJECT_MAP;
-  bool set_fast_diff = (features & RBD_FEATURE_FAST_DIFF) == RBD_FEATURE_FAST_DIFF;
-  bool exist_fast_diff = (m_image_ctx.features & RBD_FEATURE_FAST_DIFF) != 0;
-  bool exist_object_map = (m_image_ctx.features & RBD_FEATURE_OBJECT_MAP) != 0;
-
-  if ((enabled && ((set_object_map && !exist_fast_diff) || (set_fast_diff && !exist_object_map)))
-      || (!enabled && (set_object_map && exist_fast_diff))) {
-    features |= (RBD_FEATURE_OBJECT_MAP | RBD_FEATURE_FAST_DIFF);
-  }
-
   if (features == 0) {
     lderr(cct) << "update requires at least one feature" << dendl;
     return -EINVAL;
@@ -1400,9 +1385,9 @@ template <typename I>
 void Operations<I>::execute_update_features(uint64_t features, bool enabled,
                                             Context *on_finish,
                                             uint64_t journal_op_tid) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
+  assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.exclusive_lock == nullptr ||
+         m_image_ctx.exclusive_lock->is_lock_owner());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " " << __func__ << ": features=" << features
@@ -1437,12 +1422,7 @@ int Operations<I>::metadata_set(const std::string &key,
   bool config_override = util::is_metadata_config_override(key, &config_key);
   if (config_override) {
     // validate config setting
-    if (!librbd::api::Config<I>::is_option_name(&m_image_ctx, config_key)) {
-      lderr(cct) << "validation for " << key
-                 << " failed: not allowed image level override" << dendl;
-      return -EINVAL;
-    }
-    int r = ConfigProxy{false}.set_val(config_key.c_str(), value);
+    int r = md_config_t().set_val(config_key.c_str(), value);
     if (r < 0) {
       return r;
     }
@@ -1481,7 +1461,7 @@ template <typename I>
 void Operations<I>::execute_metadata_set(const std::string &key,
 					const std::string &value,
 					Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " " << __func__ << ": key=" << key << ", value="
@@ -1543,7 +1523,7 @@ int Operations<I>::metadata_remove(const std::string &key) {
 template <typename I>
 void Operations<I>::execute_metadata_remove(const std::string &key,
                                            Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " " << __func__ << ": key=" << key << dendl;
@@ -1561,137 +1541,9 @@ void Operations<I>::execute_metadata_remove(const std::string &key,
 }
 
 template <typename I>
-int Operations<I>::migrate(ProgressContext &prog_ctx) {
-  CephContext *cct = m_image_ctx.cct;
-  ldout(cct, 20) << "migrate" << dendl;
-
-  int r = m_image_ctx.state->refresh_if_required();
-  if (r < 0) {
-    return r;
-  }
-
-  if (m_image_ctx.read_only) {
-    return -EROFS;
-  }
-
-  {
-    RWLock::RLocker parent_locker(m_image_ctx.parent_lock);
-    if (m_image_ctx.migration_info.empty()) {
-      lderr(cct) << "image has no migrating parent" << dendl;
-      return -EINVAL;
-    }
-  }
-
-  uint64_t request_id = ++m_async_request_seq;
-  r = invoke_async_request("migrate", false,
-                           boost::bind(&Operations<I>::execute_migrate, this,
-                                       boost::ref(prog_ctx), _1),
-                           boost::bind(&ImageWatcher<I>::notify_migrate,
-                                       m_image_ctx.image_watcher, request_id,
-                                       boost::ref(prog_ctx), _1));
-
-  if (r < 0 && r != -EINVAL) {
-    return r;
-  }
-  ldout(cct, 20) << "migrate finished" << dendl;
-  return 0;
-}
-
-template <typename I>
-void Operations<I>::execute_migrate(ProgressContext &prog_ctx,
-                                    Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
-
-  CephContext *cct = m_image_ctx.cct;
-  ldout(cct, 20) << "migrate" << dendl;
-
-  if (m_image_ctx.read_only || m_image_ctx.operations_disabled) {
-    on_finish->complete(-EROFS);
-    return;
-  }
-
-  m_image_ctx.snap_lock.get_read();
-  m_image_ctx.parent_lock.get_read();
-
-  if (m_image_ctx.migration_info.empty()) {
-    lderr(cct) << "image has no migrating parent" << dendl;
-    m_image_ctx.parent_lock.put_read();
-    m_image_ctx.snap_lock.put_read();
-    on_finish->complete(-EINVAL);
-    return;
-  }
-  if (m_image_ctx.snap_id != CEPH_NOSNAP) {
-    lderr(cct) << "snapshots cannot be migrated" << dendl;
-    m_image_ctx.parent_lock.put_read();
-    m_image_ctx.snap_lock.put_read();
-    on_finish->complete(-EROFS);
-    return;
-  }
-
-  m_image_ctx.parent_lock.put_read();
-  m_image_ctx.snap_lock.put_read();
-
-  operation::MigrateRequest<I> *req = new operation::MigrateRequest<I>(
-    m_image_ctx, new C_NotifyUpdate<I>(m_image_ctx, on_finish), prog_ctx);
-  req->send();
-}
-
-template <typename I>
-int Operations<I>::sparsify(size_t sparse_size, ProgressContext &prog_ctx) {
-  CephContext *cct = m_image_ctx.cct;
-  ldout(cct, 20) << "sparsify" << dendl;
-  
-  if (sparse_size < 4096 || sparse_size > m_image_ctx.get_object_size() ||
-      (sparse_size & (sparse_size - 1)) != 0) {
-    lderr(cct) << "sparse size should be power of two not less than 4096"
-               << " and not larger image object size" << dendl;
-    return -EINVAL;
-  }
-
-  uint64_t request_id = ++m_async_request_seq;
-  int r = invoke_async_request("sparsify", false,
-                               boost::bind(&Operations<I>::execute_sparsify,
-                                           this, sparse_size,
-                                           boost::ref(prog_ctx), _1),
-                               boost::bind(&ImageWatcher<I>::notify_sparsify,
-                                           m_image_ctx.image_watcher,
-                                           request_id, sparse_size,
-                                           boost::ref(prog_ctx), _1));
-  if (r < 0 && r != -EINVAL) {
-    return r;
-  }
-  ldout(cct, 20) << "resparsify finished" << dendl;
-  return 0;
-}
-
-template <typename I>
-void Operations<I>::execute_sparsify(size_t sparse_size,
-                                     ProgressContext &prog_ctx,
-                                     Context *on_finish) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
-              m_image_ctx.exclusive_lock->is_lock_owner());
-
-  CephContext *cct = m_image_ctx.cct;
-  ldout(cct, 20) << "sparsify" << dendl;
-
-  if (m_image_ctx.operations_disabled) {
-    on_finish->complete(-EROFS);
-    return;
-  }
-
-  auto req = new operation::SparsifyRequest<I>(
-    m_image_ctx, sparse_size, new C_NotifyUpdate<I>(m_image_ctx, on_finish),
-    prog_ctx);
-  req->send();
-}
-
-template <typename I>
 int Operations<I>::prepare_image_update(bool request_lock) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked() &&
-              !m_image_ctx.owner_lock.is_wlocked());
+  assert(m_image_ctx.owner_lock.is_locked() &&
+         !m_image_ctx.owner_lock.is_wlocked());
   if (m_image_ctx.image_watcher == nullptr) {
     return -EROFS;
   }

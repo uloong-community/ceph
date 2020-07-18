@@ -44,7 +44,7 @@ describe('FilterPipe', () => {
     const filters = [
       {
         value: '',
-        applyFilter: () => {
+        applyFilter: (row, val) => {
           return false;
         }
       }

@@ -33,7 +33,6 @@ class ConnectedSocketImpl {
   virtual void shutdown() = 0;
   virtual void close() = 0;
   virtual int fd() const = 0;
-  virtual int socket_fd() const = 0;
 };
 
 class ConnectedSocket;
@@ -48,10 +47,6 @@ struct SocketOptions {
 /// \cond internal
 class ServerSocketImpl {
  public:
-  unsigned addr_type; ///< entity_addr_t::TYPE_*
-  unsigned addr_slot; ///< position of our addr in myaddrs().v
-  ServerSocketImpl(unsigned type, unsigned slot)
-    : addr_type(type), addr_slot(slot) {}
   virtual ~ServerSocketImpl() {}
   virtual int accept(ConnectedSocket *sock, const SocketOptions &opt, entity_addr_t *out, Worker *w) = 0;
   virtual void abort_accept() = 0;
@@ -130,9 +125,6 @@ class ConnectedSocket {
   int fd() const {
     return _csi->fd();
   }
-  int socket_fd() const {
-    return _csi->socket_fd();
-  }
 
   explicit operator bool() const {
     return _csi.get();
@@ -182,11 +174,6 @@ class ServerSocket {
   /// Get file descriptor
   int fd() const {
     return _ssi->fd();
-  }
-
-  /// get listen/bind addr
-  unsigned get_addr_slot() {
-    return _ssi->addr_slot;
   }
 
   explicit operator bool() const {
@@ -241,8 +228,8 @@ class Worker {
 
     plb.add_u64_counter(l_msgr_recv_messages, "msgr_recv_messages", "Network received messages");
     plb.add_u64_counter(l_msgr_send_messages, "msgr_send_messages", "Network sent messages");
-    plb.add_u64_counter(l_msgr_recv_bytes, "msgr_recv_bytes", "Network received bytes", NULL, 0, unit_t(UNIT_BYTES));
-    plb.add_u64_counter(l_msgr_send_bytes, "msgr_send_bytes", "Network sent bytes", NULL, 0, unit_t(UNIT_BYTES));
+    plb.add_u64_counter(l_msgr_recv_bytes, "msgr_recv_bytes", "Network received bytes", NULL, 0, unit_t(BYTES));
+    plb.add_u64_counter(l_msgr_send_bytes, "msgr_send_bytes", "Network sent bytes", NULL, 0, unit_t(BYTES));
     plb.add_u64_counter(l_msgr_active_connections, "msgr_active_connections", "Active connection number");
     plb.add_u64_counter(l_msgr_created_connections, "msgr_created_connections", "Created connection number");
 
@@ -261,7 +248,7 @@ class Worker {
     }
   }
 
-  virtual int listen(entity_addr_t &addr, unsigned addr_slot,
+  virtual int listen(entity_addr_t &addr,
                      const SocketOptions &opts, ServerSocket *) = 0;
   virtual int connect(const entity_addr_t &addr,
                       const SocketOptions &opts, ConnectedSocket *socket) = 0;
@@ -271,7 +258,7 @@ class Worker {
   PerfCounters *get_perf_counter() { return perf_logger; }
   void release_worker() {
     int oldref = references.fetch_sub(1);
-    ceph_assert(oldref > 0);
+    assert(oldref > 0);
   }
   void init_done() {
     init_lock.lock();

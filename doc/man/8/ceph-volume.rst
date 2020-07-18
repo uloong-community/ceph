@@ -111,7 +111,7 @@ Usage::
 Optional Arguments:
 
 * [-h, --help]  show the help message and exit
-* [--auto-detect-objectstore] Automatically detect the objectstore by inspecting
+* [--auto-detect-objectstore] Automatically detect the objecstore by inspecting
   the OSD
 * [--bluestore] bluestore objectstore (default)
 * [--filestore] filestore objectstore
@@ -280,10 +280,6 @@ directory as well.
 
 Optionally, the JSON blob can be sent to stdout for further inspection.
 
-Usage on all running OSDs::
-
-    ceph-voume simple scan
-
 Usage on data devices::
 
     ceph-volume simple scan <data device>
@@ -299,7 +295,7 @@ Optional arguments:
 * [--stdout]            Send the JSON blob to stdout
 * [--force]             If the JSON file exists at destination, overwrite it
 
-Optional Positional arguments:
+Required Positional arguments:
 
 * <DATA DEVICE or OSD DIR>  Actual data partition or a path to the running OSD
 
@@ -335,3 +331,4 @@ See also
 ========
 
 :doc:`ceph-osd <ceph-osd>`\(8),
+:doc:`ceph-disk <ceph-disk>`\(8),

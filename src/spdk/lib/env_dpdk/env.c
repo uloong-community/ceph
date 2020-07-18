@@ -65,10 +65,6 @@ virt_to_phys(void *vaddr)
 void *
 spdk_malloc(size_t size, size_t align, uint64_t *phys_addr, int socket_id, uint32_t flags)
 {
-	if (flags == 0) {
-		return NULL;
-	}
-
 	void *buf = rte_malloc_socket(NULL, size, align, socket_id);
 	if (buf && phys_addr) {
 		*phys_addr = virt_to_phys(buf);
@@ -133,26 +129,15 @@ spdk_dma_free(void *buf)
 }
 
 void *
-spdk_memzone_reserve_aligned(const char *name, size_t len, int socket_id,
-			     unsigned flags, unsigned align)
+spdk_memzone_reserve(const char *name, size_t len, int socket_id, unsigned flags)
 {
 	const struct rte_memzone *mz;
-	unsigned dpdk_flags = 0;
-
-#if RTE_VERSION >= RTE_VERSION_NUM(18, 05, 0, 0)
-	/* Older DPDKs do not offer such flag since their
-	 * memzones are iova-contiguous by default.
-	 */
-	if ((flags & SPDK_MEMZONE_NO_IOVA_CONTIG) == 0) {
-		dpdk_flags |= RTE_MEMZONE_IOVA_CONTIG;
-	}
-#endif
 
 	if (socket_id == SPDK_ENV_SOCKET_ID_ANY) {
 		socket_id = SOCKET_ID_ANY;
 	}
 
-	mz = rte_memzone_reserve_aligned(name, len, socket_id, dpdk_flags, align);
+	mz = rte_memzone_reserve(name, len, socket_id, flags);
 
 	if (mz != NULL) {
 		memset(mz->addr, 0, len);
@@ -160,13 +145,6 @@ spdk_memzone_reserve_aligned(const char *name, size_t len, int socket_id,
 	} else {
 		return NULL;
 	}
-}
-
-void *
-spdk_memzone_reserve(const char *name, size_t len, int socket_id, unsigned flags)
-{
-	return spdk_memzone_reserve_aligned(name, len, socket_id, flags,
-					    RTE_CACHE_LINE_SIZE);
 }
 
 void *
@@ -277,7 +255,7 @@ spdk_mempool_put(struct spdk_mempool *mp, void *ele)
 }
 
 void
-spdk_mempool_put_bulk(struct spdk_mempool *mp, void **ele_arr, size_t count)
+spdk_mempool_put_bulk(struct spdk_mempool *mp, void *const *ele_arr, size_t count)
 {
 	rte_mempool_put_bulk((struct rte_mempool *)mp, ele_arr, count);
 }
@@ -366,9 +344,6 @@ spdk_ring_create(enum spdk_ring_type type, size_t count, int socket_id)
 	case SPDK_RING_TYPE_MP_SC:
 		flags = RING_F_SC_DEQ;
 		break;
-	case SPDK_RING_TYPE_MP_MC:
-		flags = 0;
-		break;
 	default:
 		return NULL;
 	}
@@ -396,14 +371,14 @@ spdk_ring_enqueue(struct spdk_ring *ring, void **objs, size_t count)
 {
 	int rc;
 #if RTE_VERSION < RTE_VERSION_NUM(17, 5, 0, 0)
-	rc = rte_ring_enqueue_bulk((struct rte_ring *)ring, objs, count);
+	rc = rte_ring_mp_enqueue_bulk((struct rte_ring *)ring, objs, count);
 	if (rc == 0) {
 		return count;
 	}
 
 	return 0;
 #else
-	rc = rte_ring_enqueue_bulk((struct rte_ring *)ring, objs, count, NULL);
+	rc = rte_ring_mp_enqueue_bulk((struct rte_ring *)ring, objs, count, NULL);
 	return rc;
 #endif
 }
@@ -412,8 +387,8 @@ size_t
 spdk_ring_dequeue(struct spdk_ring *ring, void **objs, size_t count)
 {
 #if RTE_VERSION < RTE_VERSION_NUM(17, 5, 0, 0)
-	return rte_ring_dequeue_burst((struct rte_ring *)ring, objs, count);
+	return rte_ring_sc_dequeue_burst((struct rte_ring *)ring, objs, count);
 #else
-	return rte_ring_dequeue_burst((struct rte_ring *)ring, objs, count, NULL);
+	return rte_ring_sc_dequeue_burst((struct rte_ring *)ring, objs, count, NULL);
 #endif
 }

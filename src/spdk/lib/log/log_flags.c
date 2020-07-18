@@ -39,7 +39,6 @@ static TAILQ_HEAD(, spdk_trace_flag) g_trace_flags = TAILQ_HEAD_INITIALIZER(g_tr
 
 enum spdk_log_level g_spdk_log_level = SPDK_LOG_NOTICE;
 enum spdk_log_level g_spdk_log_print_level = SPDK_LOG_NOTICE;
-enum spdk_log_level g_spdk_log_backtrace_level = SPDK_LOG_DISABLED;
 
 SPDK_LOG_REGISTER_COMPONENT("log", SPDK_LOG_LOG)
 
@@ -67,17 +66,6 @@ spdk_log_get_print_level(void) {
 	return g_spdk_log_print_level;
 }
 
-void
-spdk_log_set_backtrace_level(enum spdk_log_level level)
-{
-	g_spdk_log_backtrace_level = level;
-}
-
-enum spdk_log_level
-spdk_log_get_backtrace_level(void) {
-	return g_spdk_log_backtrace_level;
-}
-
 static struct spdk_trace_flag *
 get_trace_flag(const char *name)
 {
@@ -99,14 +87,12 @@ spdk_log_register_trace_flag(const char *name, struct spdk_trace_flag *flag)
 
 	if (name == NULL || flag == NULL) {
 		SPDK_ERRLOG("missing spdk_trace_flag parameters\n");
-		assert(false);
-		return;
+		abort();
 	}
 
 	if (get_trace_flag(name)) {
 		SPDK_ERRLOG("duplicate spdk_trace_flag '%s'\n", name);
-		assert(false);
-		return;
+		abort();
 	}
 
 	TAILQ_FOREACH(iter, &g_trace_flags, tailq) {
@@ -182,7 +168,8 @@ spdk_tracelog_usage(FILE *f, const char *trace_arg)
 {
 #ifdef DEBUG
 	struct spdk_trace_flag *flag;
-	fprintf(f, " %s, --traceflag <flag>    enable debug log flag (all", trace_arg);
+
+	fprintf(f, " %s flag    enable trace flag (all", trace_arg);
 
 	TAILQ_FOREACH(flag, &g_trace_flags, tailq) {
 		fprintf(f, ", %s", flag->name);
@@ -190,7 +177,7 @@ spdk_tracelog_usage(FILE *f, const char *trace_arg)
 
 	fprintf(f, ")\n");
 #else
-	fprintf(f, " %s, --traceflag <flag>    enable debug log flag (not supported"
-		" - must rebuild with --enable-debug)\n", trace_arg);
+	fprintf(f, " %s flag    enable trace flag (not supported - must rebuild with CONFIG_DEBUG=y)\n",
+		trace_arg);
 #endif
 }

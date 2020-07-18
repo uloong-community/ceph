@@ -1,7 +1,5 @@
-.filter {
-  padding-right: 8px;
-}
+@import '../../../shared/datatable/table/table.component.scss';
 
-::ng-deep datatable-body-cell.wrap {
+td.wrap {
   word-break: break-all;
 }

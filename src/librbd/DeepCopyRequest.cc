@@ -44,8 +44,8 @@ DeepCopyRequest<I>::DeepCopyRequest(I *src_image_ctx, I *dst_image_ctx,
 
 template <typename I>
 DeepCopyRequest<I>::~DeepCopyRequest() {
-  ceph_assert(m_snapshot_copy_request == nullptr);
-  ceph_assert(m_image_copy_request == nullptr);
+  assert(m_snapshot_copy_request == nullptr);
+  assert(m_image_copy_request == nullptr);
 }
 
 template <typename I>
@@ -122,10 +122,6 @@ void DeepCopyRequest<I>::handle_copy_snapshots(int r) {
     return;
   }
 
-  if (m_snap_id_end == CEPH_NOSNAP) {
-    (*m_snap_seqs)[CEPH_NOSNAP] = CEPH_NOSNAP;
-  }
-
   send_copy_image();
 }
 
@@ -196,7 +192,7 @@ void DeepCopyRequest<I>::send_copy_object_map() {
     return;
   }
 
-  ceph_assert(m_dst_image_ctx->object_map != nullptr);
+  assert(m_dst_image_ctx->object_map != nullptr);
 
   ldout(m_cct, 20) << dendl;
 
@@ -219,7 +215,7 @@ void DeepCopyRequest<I>::send_copy_object_map() {
       handle_copy_object_map(r);
       finish_op_ctx->complete(0);
     });
-  ceph_assert(m_snap_seqs->count(m_snap_id_end) > 0);
+  assert(m_snap_seqs->count(m_snap_id_end) > 0);
   librados::snap_t copy_snap_id = (*m_snap_seqs)[m_snap_id_end];
   m_dst_image_ctx->object_map->rollback(copy_snap_id, ctx);
   m_dst_image_ctx->snap_lock.put_read();
@@ -230,13 +226,7 @@ template <typename I>
 void DeepCopyRequest<I>::handle_copy_object_map(int r) {
   ldout(m_cct, 20) << dendl;
 
-  if (r < 0) {
-    lderr(m_cct) << "failed to roll back object map: " << cpp_strerror(r)
-                 << dendl;
-    finish(r);
-    return;
-  }
-
+  assert(r == 0);
   send_refresh_object_map();
 }
 
@@ -270,18 +260,9 @@ template <typename I>
 void DeepCopyRequest<I>::handle_refresh_object_map(int r) {
   ldout(m_cct, 20) << "r=" << r << dendl;
 
-  if (r < 0) {
-    lderr(m_cct) << "failed to open object map: " << cpp_strerror(r)
-                 << dendl;
-    delete m_object_map;
-
-    finish(r);
-    return;
-  }
-
+  assert(r == 0);
   {
     RWLock::WLocker snap_locker(m_dst_image_ctx->snap_lock);
-    RWLock::WLocker object_map_locker(m_dst_image_ctx->object_map_lock);
     std::swap(m_dst_image_ctx->object_map, m_object_map);
   }
   delete m_object_map;

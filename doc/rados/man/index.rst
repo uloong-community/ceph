@@ -5,6 +5,7 @@
 .. toctree:: 
    :maxdepth: 1
 
+   ../../man/8/ceph-disk.rst
    ../../man/8/ceph-volume.rst
    ../../man/8/ceph-volume-systemd.rst
    ../../man/8/ceph.rst

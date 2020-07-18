@@ -103,11 +103,8 @@ User-visible PG States
 *backfill_unfound*
   backfill could not finish because object(s) are unfound.
 
-*premerge*
-  the PG is in a quiesced-IO state due to an impending PG merge.  That
-  happens when pg_num_pending < pg_num, and applies to the PGs with
-  pg_num_pending <= ps < pg_num as well as the corresponding peer PG
-  that it is merging with.
+*splitting*
+  the PG is being split into multiple PGs (not functional as of 2012-02)
 
 *scrubbing*
   the PG is being checked for inconsistencies
@@ -185,26 +182,3 @@ User-visible PG States
 
 *forced_backfill*
   the PG has been marked for highest priority backfill
-
-*failed_repair*
-  an attempt to repair the PG has failed.  Manual intervention is required.
-
-
-OMAP STATISTICS
-===============
-
-Omap statistics are gathered during deep scrub and displayed in the output of
-the following commands::
-
-  ceph pg dump
-  ceph pg dump all
-  ceph pg dump summary
-  ceph pg dump pgs
-  ceph pg dump pools
-  ceph pg ls
-
-As these statistics are not updated continuously they may be quite inaccurate in
-an environment where deep scrubs are run infrequently and/or there is a lot of
-omap activity. As such they should not be relied on for exact accuracy but
-rather used as a guide. Running a deep scrub and checking these statistics
-immediately afterwards should give a good indication of current omap usage.

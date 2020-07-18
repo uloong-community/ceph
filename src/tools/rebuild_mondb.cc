@@ -94,7 +94,7 @@ static int get_auth_inc(const string& keyring_path,
       cout << "ignoring empty keyring: " << keyring_path << std::endl;
       return 0;
     }
-    auto bp = bl.cbegin();
+    auto bp = bl.begin();
     try {
       decode(keyring, bp);
     } catch (const buffer::error& e) {
@@ -255,7 +255,7 @@ int update_osdmap(ObjectStore& fs, OSDSuperblock& sb, MonitorDBStore& ms)
       t->put(prefix, e, bl);
 
       OSDMap::Incremental inc;
-      auto p = bl.cbegin();
+      auto p = bl.begin();
       inc.decode(p);
       features = inc.encode_features | CEPH_FEATURE_RESERVED;
       if (osdmap.get_epoch() && e > 1) {
@@ -289,7 +289,7 @@ int update_osdmap(ObjectStore& fs, OSDSuperblock& sb, MonitorDBStore& ms)
       }
       t->put(prefix, ms.combine_strings("full", e), bl);
 
-      auto p = bl.cbegin();
+      auto p = bl.begin();
       osdmap.decode(p);
       if (osdmap.have_crc()) {
         if (have_crc && osdmap.get_crc() != crc) {
@@ -336,4 +336,3 @@ int update_osdmap(ObjectStore& fs, OSDSuperblock& sb, MonitorDBStore& ms)
        << nadded << " osdmaps added." << std::endl;
   return 0;
 }
-

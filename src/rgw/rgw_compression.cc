@@ -1,3 +1,4 @@
+
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
@@ -7,17 +8,20 @@
 
 //------------RGWPutObj_Compress---------------
 
-int RGWPutObj_Compress::process(bufferlist&& in, uint64_t logical_offset)
+int RGWPutObj_Compress::handle_data(bufferlist& bl, off_t ofs, void **phandle, rgw_raw_obj *pobj, bool *again)
 {
-  bufferlist out;
-  if (in.length() > 0) {
+  bufferlist in_bl;
+  if (*again) {
+    return next->handle_data(in_bl, ofs, phandle, pobj, again);
+  }
+  if (bl.length() > 0) {
     // compression stuff
-    if ((logical_offset > 0 && compressed) || // if previous part was compressed
-        (logical_offset == 0)) {              // or it's the first part
-      ldout(cct, 10) << "Compression for rgw is enabled, compress part " << in.length() << dendl;
-      int cr = compressor->compress(in, out);
+    if ((ofs > 0 && compressed) ||                                // if previous part was compressed
+        (ofs == 0)) {                                             // or it's the first part
+      ldout(cct, 10) << "Compression for rgw is enabled, compress part " << bl.length() << dendl;
+      int cr = compressor->compress(bl, in_bl);
       if (cr < 0) {
-        if (logical_offset > 0) {
+        if (ofs > 0) {
           lderr(cct) << "Compression failed with exit code " << cr
               << " for next part, compression process failed" << dendl;
           return -EIO;
@@ -25,24 +29,24 @@ int RGWPutObj_Compress::process(bufferlist&& in, uint64_t logical_offset)
         compressed = false;
         ldout(cct, 5) << "Compression failed with exit code " << cr
             << " for first part, storing uncompressed" << dendl;
-        out.claim(in);
+        in_bl.claim(bl);
       } else {
         compressed = true;
     
         compression_block newbl;
         size_t bs = blocks.size();
-        newbl.old_ofs = logical_offset;
+        newbl.old_ofs = ofs;
         newbl.new_ofs = bs > 0 ? blocks[bs-1].len + blocks[bs-1].new_ofs : 0;
-        newbl.len = out.length();
+        newbl.len = in_bl.length();
         blocks.push_back(newbl);
       }
     } else {
       compressed = false;
-      out.claim(in);
+      in_bl.claim(bl);
     }
     // end of compression stuff
   }
-  return Pipe::process(std::move(out), logical_offset);
+  return next->handle_data(in_bl, ofs, phandle, pobj, again);
 }
 
 //----------------RGWGetObj_Decompress---------------------

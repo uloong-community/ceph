@@ -22,12 +22,10 @@
  * OSD sub op - for internal ops on pobjects between primary and replicas(/stripes/whatever)
  */
 
-class MOSDRepOp : public MessageInstance<MOSDRepOp, MOSDFastDispatchOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 1;
+class MOSDRepOp : public MOSDFastDispatchOp {
+
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 1;
 
 public:
   epoch_t map_epoch, min_epoch;
@@ -37,8 +35,8 @@ public:
 
   spg_t pgid;
 
-  bufferlist::const_iterator p;
-  // Decoding flags. Decoding is only needed for messages caught by pipe reader.
+  bufferlist::iterator p;
+  // Decoding flags. Decoding is only needed for messages catched by pipe reader.
   bool final_decode_needed;
 
   // subop
@@ -80,8 +78,8 @@ public:
   }
 
   void decode_payload() override {
-    p = payload.cbegin();
-    // split to partial and final
+    p = payload.begin();
+    // splitted to partial and final
     decode(map_epoch, p);
     if (header.version >= 2) {
       decode(min_epoch, p);
@@ -141,13 +139,13 @@ public:
   }
 
   MOSDRepOp()
-    : MessageInstance(MSG_OSD_REPOP, HEAD_VERSION, COMPAT_VERSION),
+    : MOSDFastDispatchOp(MSG_OSD_REPOP, HEAD_VERSION, COMPAT_VERSION),
       map_epoch(0),
       final_decode_needed(true), acks_wanted (0) {}
   MOSDRepOp(osd_reqid_t r, pg_shard_t from,
 	    spg_t p, const hobject_t& po, int aw,
 	    epoch_t mape, epoch_t min_epoch, ceph_tid_t rtid, eversion_t v)
-    : MessageInstance(MSG_OSD_REPOP, HEAD_VERSION, COMPAT_VERSION),
+    : MOSDFastDispatchOp(MSG_OSD_REPOP, HEAD_VERSION, COMPAT_VERSION),
       map_epoch(mape),
       min_epoch(min_epoch),
       reqid(r),
@@ -163,7 +161,7 @@ private:
   ~MOSDRepOp() override {}
 
 public:
-  std::string_view get_type_name() const override { return "osd_repop"; }
+  const char *get_type_name() const override { return "osd_repop"; }
   void print(ostream& out) const override {
     out << "osd_repop(" << reqid
 	<< " " << pgid << " e" << map_epoch << "/" << min_epoch;

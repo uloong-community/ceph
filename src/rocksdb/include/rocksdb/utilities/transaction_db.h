@@ -85,14 +85,6 @@ struct TransactionDBOptions {
   // before the commit phase. The DB then needs to provide the mechanisms to
   // tell apart committed from uncommitted data.
   TxnDBWritePolicy write_policy = TxnDBWritePolicy::WRITE_COMMITTED;
-
-  // TODO(myabandeh): remove this option
-  // Note: this is a temporary option as a hot fix in rollback of writeprepared
-  // txns in myrocks. MyRocks uses merge operands for autoinc column id without
-  // however obtaining locks. This breaks the assumption behind the rollback
-  // logic in myrocks. This hack of simply not rolling back merge operands works
-  // for the special way that myrocks uses this operands.
-  bool rollback_merge_operands = false;
 };
 
 struct TransactionOptions {
@@ -137,15 +129,6 @@ struct TransactionOptions {
 
   // The maximum number of bytes used for the write batch. 0 means no limit.
   size_t max_write_batch_size = 0;
-
-  // Skip Concurrency Control. This could be as an optimization if the
-  // application knows that the transaction would not have any conflict with
-  // concurrent transactions. It could also be used during recovery if (i)
-  // application guarantees no conflict between prepared transactions in the WAL
-  // (ii) application guarantees that recovered transactions will be rolled
-  // back/commit before new transactions start.
-  // Default: false
-  bool skip_concurrency_control = false;
 };
 
 // The per-write optimizations that do not involve transactions. TransactionDB
@@ -178,15 +161,12 @@ struct DeadlockInfo {
 struct DeadlockPath {
   std::vector<DeadlockInfo> path;
   bool limit_exceeded;
-  int64_t deadlock_time;
 
-  explicit DeadlockPath(std::vector<DeadlockInfo> path_entry,
-                        const int64_t& dl_time)
-      : path(path_entry), limit_exceeded(false), deadlock_time(dl_time) {}
+  explicit DeadlockPath(std::vector<DeadlockInfo> path_entry)
+      : path(path_entry), limit_exceeded(false) {}
 
   // empty path, limit exceeded constructor and default constructor
-  explicit DeadlockPath(const int64_t& dl_time = 0, bool limit = false)
-      : path(0), limit_exceeded(limit), deadlock_time(dl_time) {}
+  explicit DeadlockPath(bool limit = false) : path(0), limit_exceeded(limit) {}
 
   bool empty() { return path.empty() && !limit_exceeded; }
 };
@@ -205,7 +185,6 @@ class TransactionDB : public StackableDB {
   }
   // Open a TransactionDB similar to DB::Open().
   // Internally call PrepareWrap() and WrapDB()
-  // If the return status is not ok, then dbptr is set to nullptr.
   static Status Open(const Options& options,
                      const TransactionDBOptions& txn_db_options,
                      const std::string& dbname, TransactionDB** dbptr);
@@ -216,29 +195,27 @@ class TransactionDB : public StackableDB {
                      const std::vector<ColumnFamilyDescriptor>& column_families,
                      std::vector<ColumnFamilyHandle*>* handles,
                      TransactionDB** dbptr);
+  // The following functions are used to open a TransactionDB internally using
+  // an opened DB or StackableDB.
+  // 1. Call prepareWrap(), passing an empty std::vector<size_t> to
+  // compaction_enabled_cf_indices.
+  // 2. Open DB or Stackable DB with db_options and column_families passed to
+  // prepareWrap()
   // Note: PrepareWrap() may change parameters, make copies before the
   // invocation if needed.
+  // 3. Call Wrap*DB() with compaction_enabled_cf_indices in step 1 and handles
+  // of the opened DB/StackableDB in step 2
   static void PrepareWrap(DBOptions* db_options,
                           std::vector<ColumnFamilyDescriptor>* column_families,
                           std::vector<size_t>* compaction_enabled_cf_indices);
-  // If the return status is not ok, then dbptr will bet set to nullptr. The
-  // input db parameter might or might not be deleted as a result of the
-  // failure. If it is properly deleted it will be set to nullptr. If the return
-  // status is ok, the ownership of db is transferred to dbptr.
   static Status WrapDB(DB* db, const TransactionDBOptions& txn_db_options,
                        const std::vector<size_t>& compaction_enabled_cf_indices,
                        const std::vector<ColumnFamilyHandle*>& handles,
                        TransactionDB** dbptr);
-  // If the return status is not ok, then dbptr will bet set to nullptr. The
-  // input db parameter might or might not be deleted as a result of the
-  // failure. If it is properly deleted it will be set to nullptr. If the return
-  // status is ok, the ownership of db is transferred to dbptr.
   static Status WrapStackableDB(
       StackableDB* db, const TransactionDBOptions& txn_db_options,
       const std::vector<size_t>& compaction_enabled_cf_indices,
       const std::vector<ColumnFamilyHandle*>& handles, TransactionDB** dbptr);
-  // Since the destructor in StackableDB is virtual, this destructor is virtual
-  // too. The root db will be deleted by the base's destructor.
   ~TransactionDB() override {}
 
   // Starts a new Transaction.
@@ -267,7 +244,6 @@ class TransactionDB : public StackableDB {
 
  protected:
   // To Create an TransactionDB, call Open()
-  // The ownership of db is transferred to the base StackableDB
   explicit TransactionDB(DB* db) : StackableDB(db) {}
 
  private:

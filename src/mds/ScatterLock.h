@@ -18,8 +18,6 @@
 
 #include "SimpleLock.h"
 
-#include "MDSContext.h"
-
 class ScatterLock : public SimpleLock {
 
   struct more_bits_t {
@@ -51,7 +49,7 @@ public:
   ScatterLock(MDSCacheObject *o, LockType *lt) :
     SimpleLock(o, lt) {}
   ~ScatterLock() override {
-    ceph_assert(!_more);
+    assert(!_more);
   }
 
   bool is_scatterlock() const override {
@@ -79,10 +77,10 @@ public:
       get_state() == LOCK_MIX;
   }
 
-  void set_xlock_snap_sync(MDSContext *c)
+  void set_xlock_snap_sync(MDSInternalContextBase *c)
   {
-    ceph_assert(get_type() == CEPH_LOCK_IFILE);
-    ceph_assert(state == LOCK_XLOCK || state == LOCK_XLOCKDONE);
+    assert(get_type() == CEPH_LOCK_IFILE);
+    assert(state == LOCK_XLOCK || state == LOCK_XLOCKDONE);
     state = LOCK_XLOCKSNAP;
     add_waiter(WAIT_STABLE, c);
   }
@@ -187,7 +185,7 @@ public:
     //
     // For example:
     // The recovering mds is auth mds of a dirfrag, this mds is auth mds
-    // of corresponding inode. when 'rm -rf' the direcotry, this mds should
+    // of correspinding inode. when 'rm -rf' the direcotry, this mds should
     // delay the rmdir request until the recovering mds has replayed unlink
     // requests.
     if (s == LOCK_MIX || s == LOCK_MIX_LOCK || s == LOCK_MIX_SYNC)
@@ -197,7 +195,7 @@ public:
     encode(s, bl);
   }
 
-  void decode_state_rejoin(bufferlist::const_iterator& p, MDSContext::vec& waiters, bool survivor) {
+  void decode_state_rejoin(bufferlist::iterator& p, list<MDSInternalContextBase*>& waiters, bool survivor) {
     SimpleLock::decode_state_rejoin(p, waiters, survivor);
     if (is_flushing()) {
       set_dirty();

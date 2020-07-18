@@ -30,11 +30,8 @@ protected:
 
   bool should_complete(int r) override;
   int filter_return_code(int r) const override {
-    if (m_state == STATE_REQUEST) {
-      // never propagate an error back to the caller
-      return 0;
-    }
-    return r;
+    // never propagate an error back to the caller
+    return 0;
   }
   virtual void finish_request() {
   }

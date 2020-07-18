@@ -150,12 +150,6 @@ struct spdk_vhost_dev {
 
 	const struct spdk_vhost_dev_backend *backend;
 
-	/* Saved orginal values used to setup coalescing to avoid integer
-	 * rounding issues during save/load config.
-	 */
-	uint32_t coalescing_delay_us;
-	uint32_t coalescing_iops_threshold;
-
 	uint32_t coalescing_delay_time_base;
 
 	/* Threshold when event coalescing for virtqueue will be turned on. */
@@ -174,11 +168,6 @@ struct spdk_vhost_dev {
 	struct spdk_vhost_virtqueue virtqueue[SPDK_VHOST_MAX_VQUEUES];
 
 	TAILQ_ENTRY(spdk_vhost_dev) tailq;
-};
-
-struct spdk_vhost_dev_destroy_ctx {
-	struct spdk_poller *poller;
-	void *event_ctx;
 };
 
 struct spdk_vhost_dev *spdk_vhost_dev_find(const char *ctrlr_name);

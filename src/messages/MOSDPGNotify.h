@@ -23,12 +23,10 @@
  * PGNotify - notify primary of my PGs and versions.
  */
 
-class MOSDPGNotify : public MessageInstance<MOSDPGNotify> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 6;
-  static constexpr int COMPAT_VERSION = 6;
+class MOSDPGNotify : public Message {
+
+  static const int HEAD_VERSION = 6;
+  static const int COMPAT_VERSION = 6;
 
   epoch_t epoch = 0;
   /// query_epoch is the epoch of the query being responded to, or
@@ -44,11 +42,11 @@ private:
   }
 
   MOSDPGNotify()
-    : MessageInstance(MSG_OSD_PG_NOTIFY, HEAD_VERSION, COMPAT_VERSION) { 
+    : Message(MSG_OSD_PG_NOTIFY, HEAD_VERSION, COMPAT_VERSION) { 
     set_priority(CEPH_MSG_PRIO_HIGH);
   }
   MOSDPGNotify(epoch_t e, vector<pair<pg_notify_t,PastIntervals> >& l)
-    : MessageInstance(MSG_OSD_PG_NOTIFY, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_OSD_PG_NOTIFY, HEAD_VERSION, COMPAT_VERSION),
       epoch(e) {
     pg_list.swap(l);
     set_priority(CEPH_MSG_PRIO_HIGH);
@@ -57,7 +55,7 @@ private:
   ~MOSDPGNotify() override {}
 
 public:  
-  std::string_view get_type_name() const override { return "PGnot"; }
+  const char *get_type_name() const override { return "PGnot"; }
 
   void encode_payload(uint64_t features) override {
     using ceph::encode;
@@ -66,7 +64,7 @@ public:
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(epoch, p);
     decode(pg_list, p);
   }

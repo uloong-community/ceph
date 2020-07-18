@@ -5,8 +5,8 @@
  * Copyright 2013 Facebook
  */
 
-#pragma once
 #ifndef ROCKSDB_LITE
+#pragma once
 #include <exception>
 
 namespace rocksdb {

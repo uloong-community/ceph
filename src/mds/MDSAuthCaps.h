@@ -52,8 +52,7 @@ struct MDSCapSpec {
   static const unsigned RWS		= (READ|WRITE|SNAPSHOT);
   static const unsigned RWPS		= (READ|WRITE|SET_VXATTR|SNAPSHOT);
 
-  MDSCapSpec() = default;
-  MDSCapSpec(unsigned _caps) : caps(_caps) {
+  MDSCapSpec(unsigned _caps=0) : caps(_caps) {
     if (caps & ALL)
       caps |= RWPS;
   }
@@ -85,7 +84,7 @@ struct MDSCapSpec {
     return (caps & SET_VXATTR);
   }
 private:
-  unsigned caps = 0;
+  unsigned caps;
 };
 
 // conditions before we are allowed to do it
@@ -133,40 +132,23 @@ struct MDSCapGrant {
   MDSCapSpec spec;
   MDSCapMatch match;
 
-  std::string network;
-
-  entity_addr_t network_parsed;
-  unsigned network_prefix = 0;
-  bool network_valid = true;
-
-  MDSCapGrant(const MDSCapSpec &spec_, const MDSCapMatch &match_,
-	      boost::optional<std::string> n)
-    : spec(spec_), match(match_) {
-    if (n) {
-      network = *n;
-      parse_network();
-    }
-  }
+  MDSCapGrant(const MDSCapSpec &spec_, const MDSCapMatch &match_)
+    : spec(spec_), match(match_) {}
   MDSCapGrant() {}
-
-  void parse_network();
 };
 
 class MDSAuthCaps
 {
-  CephContext *cct = nullptr;
+  CephContext *cct;
   std::vector<MDSCapGrant> grants;
 
 public:
-  MDSAuthCaps() = default;
-  explicit MDSAuthCaps(CephContext *cct_) : cct(cct_) {}
+  explicit MDSAuthCaps(CephContext *cct_=NULL)
+    : cct(cct_) { }
 
   // this ctor is used by spirit/phoenix; doesn't need cct.
-  explicit MDSAuthCaps(const std::vector<MDSCapGrant>& grants_) : grants(grants_) {}
-
-  void clear() {
-    grants.clear();
-  }
+  explicit MDSAuthCaps(const std::vector<MDSCapGrant> &grants_)
+    : cct(NULL), grants(grants_) { }
 
   void set_allow_all();
   bool parse(CephContext *cct, std::string_view str, std::ostream *err);
@@ -175,8 +157,7 @@ public:
   bool is_capable(std::string_view inode_path,
 		  uid_t inode_uid, gid_t inode_gid, unsigned inode_mode,
 		  uid_t uid, gid_t gid, const vector<uint64_t> *caller_gid_list,
-		  unsigned mask, uid_t new_uid, gid_t new_gid,
-		  const entity_addr_t& addr) const;
+		  unsigned mask, uid_t new_uid, gid_t new_gid) const;
   bool path_capable(std::string_view inode_path) const;
 
   friend std::ostream &operator<<(std::ostream &out, const MDSAuthCaps &cap);

@@ -13,7 +13,6 @@
 #include "common/Mutex.h"
 #include "common/config_obs.h"
 
-class CephContext;
 class Context;
 
 namespace ceph { class Formatter; }
@@ -25,14 +24,14 @@ namespace mirror {
 template <typename ImageCtxT = librbd::ImageCtx>
 class ImageSyncThrottler : public md_config_obs_t {
 public:
-  static ImageSyncThrottler *create(CephContext *cct) {
-    return new ImageSyncThrottler(cct);
+  static ImageSyncThrottler *create() {
+    return new ImageSyncThrottler();
   }
   void destroy() {
     delete this;
   }
 
-  ImageSyncThrottler(CephContext *cct);
+  ImageSyncThrottler();
   ~ImageSyncThrottler() override;
 
   void set_max_concurrent_syncs(uint32_t max);
@@ -44,14 +43,13 @@ public:
   void print_status(Formatter *f, std::stringstream *ss);
 
 private:
-  CephContext *m_cct;
   Mutex m_lock;
   uint32_t m_max_concurrent_syncs;
   std::list<std::pair<std::string, Context *>> m_queue;
   std::set<std::string> m_inflight_ops;
 
   const char **get_tracked_conf_keys() const override;
-  void handle_conf_change(const ConfigProxy& conf,
+  void handle_conf_change(const struct md_config_t *conf,
                           const std::set<std::string> &changed) override;
 };
 

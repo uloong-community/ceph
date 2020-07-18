@@ -6,17 +6,16 @@
     "module": "commonjs",
     "target": "es5",
     "types": [
-      "jest",
+      "jasmine",
       "node"
-    ],
-    "noEmit": true
+    ]
   },
   "files": [
+    "test.ts",
     "polyfills.ts"
   ],
   "include": [
     "**/*.spec.ts",
-    "**/*.d.ts",
-    "testing/*.ts"
+    "**/*.d.ts"
   ]
 }

@@ -19,6 +19,7 @@
 #include "Object.h"
 #include "TestOpStat.h"
 #include "test/librados/test.h"
+#include "include/memory.h"
 #include "common/sharedptr_registry.hpp"
 #include "common/errno.h"
 #include "osd/HitSet.h"
@@ -271,7 +272,7 @@ public:
     stringstream hostpid;
     hostpid << hostname_cstr << getpid() << "-";
     prefix = hostpid.str();
-    ceph_assert(!initialized);
+    assert(!initialized);
     initialized = true;
     return 0;
   }
@@ -285,7 +286,7 @@ public:
 
   void loop(TestOpGenerator *gen)
   {
-    ceph_assert(initialized);
+    assert(initialized);
     list<TestOp*> inflight;
     state_lock.Lock();
 
@@ -349,12 +350,12 @@ public:
   }
 
   TestWatchContext *watch(const string &oid) {
-    ceph_assert(!watches.count(oid));
+    assert(!watches.count(oid));
     return (watches[oid] = new TestWatchContext);
   }
 
   void unwatch(const string &oid) {
-    ceph_assert(watches.count(oid));
+    assert(watches.count(oid));
     delete watches[oid];
     watches.erase(oid);
   }
@@ -473,7 +474,7 @@ public:
 
   void remove_object(const string &oid)
   {
-    ceph_assert(!get_watch_context(oid));
+    assert(!get_watch_context(oid));
     ObjectDesc new_obj;
     pool_obj_cont[current_snap].erase(oid);
     pool_obj_cont[current_snap].insert(pair<string,ObjectDesc>(oid, new_obj));
@@ -525,9 +526,9 @@ public:
   void remove_snap(int snap)
   {
     map<int, map<string,ObjectDesc> >::iterator next_iter = pool_obj_cont.find(snap);
-    ceph_assert(next_iter != pool_obj_cont.end());
+    assert(next_iter != pool_obj_cont.end());
     map<int, map<string,ObjectDesc> >::iterator current_iter = next_iter++;
-    ceph_assert(current_iter != pool_obj_cont.end());
+    assert(current_iter != pool_obj_cont.end());
     map<string,ObjectDesc> &current = current_iter->second;
     map<string,ObjectDesc> &next = next_iter->second;
     for (map<string,ObjectDesc>::iterator i = current.begin();
@@ -551,7 +552,7 @@ public:
 
   void roll_back(const string &oid, int snap)
   {
-    ceph_assert(!get_watch_context(oid));
+    assert(!get_watch_context(oid));
     ObjectDesc contents;
     find_object(oid, &contents, snap);
     contents.dirty = true;
@@ -797,12 +798,12 @@ public:
 	0;
       bool requires;
       int r = context->io_ctx.pool_requires_alignment2(&requires);
-      ceph_assert(r == 0);
+      assert(r == 0);
       uint64_t alignment = 0;
       if (requires) {
         r = context->io_ctx.pool_required_alignment2(&alignment);
-        ceph_assert(r == 0);
-        ceph_assert(alignment != 0);
+        assert(r == 0);
+        assert(alignment != 0);
       }
       cont_gen = new AppendGenerator(
 	prev_length,
@@ -833,8 +834,8 @@ public:
 	 ++i, ++tid) {
       gen_pos.seek(i->first);
       bufferlist to_write = gen_pos.gen_bl_advance(i->second);
-      ceph_assert(to_write.length() == i->second);
-      ceph_assert(to_write.length() > 0);
+      assert(to_write.length() == i->second);
+      assert(to_write.length() > 0);
       std::cout << num << ":  writing " << context->prefix+oid
 		<< " from " << i->first
 		<< " to " << i->first + i->second << " tid " << tid << std::endl;
@@ -893,7 +894,7 @@ public:
 
   void _finish(CallbackInfo *info) override
   {
-    ceph_assert(info);
+    assert(info);
     context->state_lock.Lock();
     uint64_t tid = info->id;
 
@@ -906,14 +907,14 @@ public:
     }
     last_acked_tid = tid;
 
-    ceph_assert(!done);
+    assert(!done);
     waiting_on--;
     if (waiting_on == 0) {
       uint64_t version = 0;
       for (set<librados::AioCompletion *>::iterator i = waiting.begin();
 	   i != waiting.end();
 	   ) {
-	ceph_assert((*i)->is_complete());
+	assert((*i)->is_complete());
 	if (int err = (*i)->get_return_value()) {
 	  cerr << "Error: oid " << oid << " write returned error code "
 	       << err << std::endl;
@@ -929,12 +930,12 @@ public:
 	cerr << "Error: racing read on " << oid << " returned version "
 	     << rcompletion->get_version64() << " rather than version "
 	     << version << std::endl;
-	ceph_abort_msg("racing read got wrong version");
+	assert(0 == "racing read got wrong version");
       }
 
       {
 	ObjectDesc old_value;
-	ceph_assert(context->find_object(oid, &old_value, -1));
+	assert(context->find_object(oid, &old_value, -1));
 	if (old_value.deleted())
 	  std::cout << num << ":  left oid " << oid << " deleted" << std::endl;
 	else
@@ -1016,8 +1017,8 @@ public:
 	 ++i, ++tid) {
       gen_pos.seek(i->first);
       bufferlist to_write = gen_pos.gen_bl_advance(i->second);
-      ceph_assert(to_write.length() == i->second);
-      ceph_assert(to_write.length() > 0);
+      assert(to_write.length() == i->second);
+      assert(to_write.length() > 0);
       std::cout << num << ":  writing " << context->prefix+oid
 		<< " from " << i->first
 		<< " to " << i->first + i->second << " tid " << tid << std::endl;
@@ -1070,7 +1071,7 @@ public:
 
   void _finish(CallbackInfo *info) override
   {
-    ceph_assert(info);
+    assert(info);
     context->state_lock.Lock();
     uint64_t tid = info->id;
 
@@ -1083,14 +1084,14 @@ public:
     }
     last_acked_tid = tid;
 
-    ceph_assert(!done);
+    assert(!done);
     waiting_on--;
     if (waiting_on == 0) {
       uint64_t version = 0;
       for (set<librados::AioCompletion *>::iterator i = waiting.begin();
 	   i != waiting.end();
 	   ) {
-	ceph_assert((*i)->is_complete());
+	assert((*i)->is_complete());
 	if (int err = (*i)->get_return_value()) {
 	  cerr << "Error: oid " << oid << " writesame returned error code "
 	       << err << std::endl;
@@ -1106,12 +1107,12 @@ public:
 	cerr << "Error: racing read on " << oid << " returned version "
 	     << rcompletion->get_version64() << " rather than version "
 	     << version << std::endl;
-	ceph_abort_msg("racing read got wrong version");
+	assert(0 == "racing read got wrong version");
       }
 
       {
 	ObjectDesc old_value;
-	ceph_assert(context->find_object(oid, &old_value, -1));
+	assert(context->find_object(oid, &old_value, -1));
 	if (old_value.deleted())
 	  std::cout << num << ":  left oid " << oid << " deleted" << std::endl;
 	else
@@ -1208,7 +1209,7 @@ public:
   int snap;
   bool balance_reads;
 
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
 
   vector<bufferlist> results;
   vector<int> retvals;
@@ -1290,7 +1291,7 @@ public:
 
     context->oid_in_use.insert(oid);
     context->oid_not_in_use.erase(oid);
-    ceph_assert(context->find_object(oid, &old_value, snap));
+    assert(context->find_object(oid, &old_value, snap));
     if (old_value.deleted())
       std::cout << num << ":  expect deleted" << std::endl;
     else
@@ -1299,7 +1300,7 @@ public:
     TestWatchContext *ctx = context->get_watch_context(oid);
     context->state_lock.Unlock();
     if (ctx) {
-      ceph_assert(old_value.exists);
+      assert(old_value.exists);
       TestAlarm alarm;
       std::cerr << num << ":  about to start" << std::endl;
       ctx->start();
@@ -1343,7 +1344,7 @@ public:
     if (balance_reads)
       flags |= librados::OPERATION_BALANCE_READS;
 
-    ceph_assert(!context->io_ctx.aio_operate(context->prefix+oid, completions[0], &op,
+    assert(!context->io_ctx.aio_operate(context->prefix+oid, completions[0], &op,
 					flags, NULL));
     waiting_on++;
  
@@ -1352,7 +1353,7 @@ public:
     for (uint32_t i = 1; i < 3; ++i) {
       librados::ObjectReadOperation pipeline_op;
       _do_read(pipeline_op, i);
-      ceph_assert(!context->io_ctx.aio_operate(context->prefix+oid, completions[i], &pipeline_op, 0));
+      assert(!context->io_ctx.aio_operate(context->prefix+oid, completions[i], &pipeline_op, 0));
       waiting_on++;
     }
 
@@ -1365,8 +1366,8 @@ public:
   void _finish(CallbackInfo *info) override
   {
     Mutex::Locker l(context->state_lock);
-    ceph_assert(!done);
-    ceph_assert(waiting_on > 0);
+    assert(!done);
+    assert(waiting_on > 0);
     if (--waiting_on) {
       return;
     }
@@ -1376,7 +1377,7 @@ public:
     int retval = completions[0]->get_return_value();
     for (vector<librados::AioCompletion *>::iterator it = completions.begin();
          it != completions.end(); ++it) {
-      ceph_assert((*it)->is_complete());
+      assert((*it)->is_complete());
       uint64_t version = (*it)->get_version64();
       int err = (*it)->get_return_value();
       if (err != retval) {
@@ -1393,7 +1394,7 @@ public:
       } else if (version != old_value.version) {
 	cerr << num << ": oid " << oid << " version is " << version
 	     << " and expected " << old_value.version << std::endl;
-	ceph_assert(version == old_value.version);
+	assert(version == old_value.version);
       }
     }
     if (!retval) {
@@ -1404,7 +1405,7 @@ public:
 	  cerr << num << ": Error: did not find header attr, has_contents: "
 	       << old_value.has_contents()
 	       << std::endl;
-	  ceph_assert(!old_value.has_contents());
+	  assert(!old_value.has_contents());
 	}
       } else {
 	headerbl = iter->second;
@@ -1412,13 +1413,13 @@ public:
       }
       if (old_value.deleted()) {
 	std::cout << num << ":  expect deleted" << std::endl;
-	ceph_abort_msg("expected deleted");
+	assert(0 == "expected deleted");
       } else {
 	std::cout << num << ":  expect " << old_value.most_recent() << std::endl;
       }
       if (old_value.has_contents()) {
 	ContDesc to_check;
-	auto p = headerbl.cbegin();
+	bufferlist::iterator p = headerbl.begin();
 	decode(to_check, p);
 	if (to_check != old_value.most_recent()) {
 	  cerr << num << ": oid " << oid << " found incorrect object contents " << to_check
@@ -1440,7 +1441,7 @@ public:
 	    uint32_t checksum = 0;
 	    if (checksum_retvals[i] == 0) {
 	      try {
-	        auto bl_it = checksums[i].cbegin();
+	        auto bl_it = checksums[i].begin();
 	        uint32_t csum_count;
 	        decode(csum_count, bl_it);
 	        decode(checksum, bl_it);
@@ -1465,23 +1466,23 @@ public:
 	  cerr << num << ": oid " << oid << " header does not match, old size: "
 	       << old_value.header.length() << " new size " << header.length()
 	       << std::endl;
-	  ceph_assert(old_value.header == header);
+	  assert(old_value.header == header);
 	}
 	if (omap.size() != old_value.attrs.size()) {
 	  cerr << num << ": oid " << oid << " omap.size() is " << omap.size()
 	       << " and old is " << old_value.attrs.size() << std::endl;
-	  ceph_assert(omap.size() == old_value.attrs.size());
+	  assert(omap.size() == old_value.attrs.size());
 	}
 	if (omap_keys.size() != old_value.attrs.size()) {
 	  cerr << num << ": oid " << oid << " omap.size() is " << omap_keys.size()
 	       << " and old is " << old_value.attrs.size() << std::endl;
-	  ceph_assert(omap_keys.size() == old_value.attrs.size());
+	  assert(omap_keys.size() == old_value.attrs.size());
 	}
       }
       if (xattrs.size() != old_value.attrs.size()) {
 	cerr << num << ": oid " << oid << " xattrs.size() is " << xattrs.size()
 	     << " and old is " << old_value.attrs.size() << std::endl;
-	ceph_assert(xattrs.size() == old_value.attrs.size());
+	assert(xattrs.size() == old_value.attrs.size());
       }
       for (map<string, ContDesc>::iterator iter = old_value.attrs.begin();
 	   iter != old_value.attrs.end();
@@ -1490,23 +1491,23 @@ public:
 	  iter->second);
 	if (!context->no_omap) {
 	  map<string, bufferlist>::iterator omap_iter = omap.find(iter->first);
-	  ceph_assert(omap_iter != omap.end());
-	  ceph_assert(bl.length() == omap_iter->second.length());
+	  assert(omap_iter != omap.end());
+	  assert(bl.length() == omap_iter->second.length());
 	  bufferlist::iterator k = bl.begin();
 	  for(bufferlist::iterator l = omap_iter->second.begin();
 	      !k.end() && !l.end();
 	      ++k, ++l) {
-	    ceph_assert(*l == *k);
+	    assert(*l == *k);
 	  }
 	}
 	map<string, bufferlist>::iterator xattr_iter = xattrs.find(iter->first);
-	ceph_assert(xattr_iter != xattrs.end());
-	ceph_assert(bl.length() == xattr_iter->second.length());
+	assert(xattr_iter != xattrs.end());
+	assert(bl.length() == xattr_iter->second.length());
 	bufferlist::iterator k = bl.begin();
 	for (bufferlist::iterator j = xattr_iter->second.begin();
 	     !k.end() && !j.end();
 	     ++j, ++k) {
-	  ceph_assert(*j == *k);
+	  assert(*j == *k);
 	}
       }
       if (!context->no_omap) {
@@ -1514,17 +1515,17 @@ public:
 	     i != omap_requested_keys.end();
 	     ++i) {
 	  if (!omap_returned_values.count(*i))
-	    ceph_assert(!old_value.attrs.count(*i));
+	    assert(!old_value.attrs.count(*i));
 	  if (!old_value.attrs.count(*i))
-	    ceph_assert(!omap_returned_values.count(*i));
+	    assert(!omap_returned_values.count(*i));
 	}
 	for (map<string, bufferlist>::iterator i = omap_returned_values.begin();
 	     i != omap_returned_values.end();
 	     ++i) {
-	  ceph_assert(omap_requested_keys.count(i->first));
-	  ceph_assert(omap.count(i->first));
-	  ceph_assert(old_value.attrs.count(i->first));
-	  ceph_assert(i->second == omap[i->first]);
+	  assert(omap_requested_keys.count(i->first));
+	  assert(omap.count(i->first));
+	  assert(old_value.attrs.count(i->first));
+	  assert(i->second == omap[i->first]);
 	}
       }
     }
@@ -1571,10 +1572,10 @@ public:
 	cerr << "snap_create returned " << ret << std::endl;
 	ceph_abort();
       }
-      ceph_assert(!context->io_ctx.snap_lookup(snapname.c_str(), &snap));
+      assert(!context->io_ctx.snap_lookup(snapname.c_str(), &snap));
 
     } else {
-      ceph_assert(!context->io_ctx.selfmanaged_snap_create(&snap));
+      assert(!context->io_ctx.selfmanaged_snap_create(&snap));
     }
 
     context->state_lock.Lock();
@@ -1628,10 +1629,10 @@ public:
     if (context->pool_snaps) {
       string snapname;
 
-      ceph_assert(!context->io_ctx.snap_get_name(snap, &snapname));
-      ceph_assert(!context->io_ctx.snap_remove(snapname.c_str()));
+      assert(!context->io_ctx.snap_get_name(snap, &snapname));
+      assert(!context->io_ctx.snap_remove(snapname.c_str()));
      } else {
-      ceph_assert(!context->io_ctx.selfmanaged_snap_remove(snap));
+      assert(!context->io_ctx.selfmanaged_snap_remove(snap));
 
       vector<uint64_t> snapset(context->snaps.size());
       int j = 0;
@@ -1726,7 +1727,7 @@ public:
   librados::ObjectWriteOperation zero_write_op2;
   librados::ObjectWriteOperation op;
   vector<librados::AioCompletion *> comps;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
   int last_finished;
   int outstanding;
 
@@ -1825,7 +1826,7 @@ public:
     uint64_t tid = info->id;
     cout << num << ":  finishing rollback tid " << tid
 	 << " to " << context->prefix + oid << std::endl;
-    ceph_assert((int)(info->id) > last_finished);
+    assert((int)(info->id) > last_finished);
     last_finished = info->id;
 
     int r;
@@ -1838,7 +1839,7 @@ public:
       context->update_object_version(oid, comps[tid]->get_version64());
       context->oid_in_use.erase(oid);
       context->oid_not_in_use.insert(oid);
-      in_use = std::shared_ptr<int>();
+      in_use = ceph::shared_ptr<int>();
       context->kick();
     }
   }
@@ -1862,7 +1863,7 @@ public:
   librados::ObjectReadOperation rd_op;
   librados::AioCompletion *comp;
   librados::AioCompletion *comp_racing_read = nullptr;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
   int snap;
   int done;
   uint64_t version;
@@ -1903,7 +1904,7 @@ public:
     }
 
     string src = context->prefix+oid_src;
-    op.copy_from(src.c_str(), context->io_ctx, src_value.version, 0);
+    op.copy_from(src.c_str(), context->io_ctx, src_value.version);
 
     pair<TestOp*, TestOp::CallbackInfo*> *cb_arg =
       new pair<TestOp*, TestOp::CallbackInfo*>(this,
@@ -1934,7 +1935,7 @@ public:
 
     if (info->id == 0) {
       // copy_from
-      ceph_assert(comp->is_complete());
+      assert(comp->is_complete());
       cout << num << ":  finishing copy_from to " << context->prefix + oid << std::endl;
       if ((r = comp->get_return_value())) {
 	if (r == -ENOENT && src_value.deleted()) {
@@ -1945,13 +1946,13 @@ public:
 	  ceph_abort();
 	}
       } else {
-	ceph_assert(!version || comp->get_version64() == version);
+	assert(!version || comp->get_version64() == version);
 	version = comp->get_version64();
 	context->update_object_version(oid, comp->get_version64());
       }
     } else if (info->id == 1) {
       // racing read
-      ceph_assert(comp_racing_read->is_complete());
+      assert(comp_racing_read->is_complete());
       cout << num << ":  finishing copy_from racing read to " << context->prefix + oid << std::endl;
       if ((r = comp_racing_read->get_return_value())) {
 	if (!(r == -ENOENT && src_value.deleted())) {
@@ -1959,8 +1960,8 @@ public:
 	       << r << std::endl;
 	}
       } else {
-	ceph_assert(comp_racing_read->get_return_value() == 0);
-	ceph_assert(!version || comp_racing_read->get_version64() == version);
+	assert(comp_racing_read->get_return_value() == 0);
+	assert(!version || comp_racing_read->get_version64() == version);
 	version = comp_racing_read->get_version64();
       }
     }
@@ -1994,7 +1995,7 @@ public:
   int snap;
   bool balance_reads;
 
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
 
   vector<bufferlist> results;
   vector<int> retvals;
@@ -2092,7 +2093,7 @@ public:
     TestWatchContext *ctx = context->get_watch_context(oid);
     context->state_lock.Unlock();
     if (ctx) {
-      ceph_assert(old_value.exists);
+      assert(old_value.exists);
       TestAlarm alarm;
       std::cerr << num << ":  about to start" << std::endl;
       ctx->start();
@@ -2115,12 +2116,12 @@ public:
     if (balance_reads)
       flags |= librados::OPERATION_BALANCE_READS;
 
-    ceph_assert(!context->io_ctx.aio_operate(context->prefix+oid, completions[0], &op,
+    assert(!context->io_ctx.aio_operate(context->prefix+oid, completions[0], &op,
 					flags, NULL));
     waiting_on++;
 
     _do_read(op, tgt_offset, length, 1);
-    ceph_assert(!context->io_ctx.aio_operate(context->prefix+tgt_oid, completions[1], &op,
+    assert(!context->io_ctx.aio_operate(context->prefix+tgt_oid, completions[1], &op,
 					flags, NULL));
 
     waiting_on++;
@@ -2130,8 +2131,8 @@ public:
   void _finish(CallbackInfo *info) override
   {
     Mutex::Locker l(context->state_lock);
-    ceph_assert(!done);
-    ceph_assert(waiting_on > 0);
+    assert(!done);
+    assert(waiting_on > 0);
     if (--waiting_on) {
       return;
     }
@@ -2143,7 +2144,7 @@ public:
     context->find_object(tgt_oid, &tgt_value);
 
     for (int i = 0; i < 2; i++) {
-      ceph_assert(completions[i]->is_complete()); 
+      assert(completions[i]->is_complete()); 
       int err = completions[i]->get_return_value();
       if (err != retval) {
         cerr << num << ": Error: oid " << oid << " read returned different error codes: "
@@ -2162,7 +2163,7 @@ public:
     if (!retval) {
       if (old_value.deleted()) {
 	std::cout << num << ":  expect deleted" << std::endl;
-	ceph_abort_msg("expected deleted");
+	assert(0 == "expected deleted");
       } else {
 	std::cout << num << ":  expect " << old_value.most_recent() << std::endl;
       }
@@ -2170,7 +2171,7 @@ public:
 	uint32_t checksum[2] = {0};
 	if (checksum_retvals[1] == 0) {
 	  try {
-	    auto bl_it = checksums[1].cbegin();
+	    auto bl_it = checksums[1].begin();
 	    uint32_t csum_count;
 	    decode(csum_count, bl_it);
 	    decode(checksum[1], bl_it);
@@ -2244,7 +2245,7 @@ public:
 
     string src = context->prefix+oid_src;
     context->find_object(oid_src, &src_value); 
-    op.copy_from(src.c_str(), context->io_ctx, src_value.version, 0);
+    op.copy_from(src.c_str(), context->io_ctx, src_value.version);
 
     cout << "copy op oid " << oid_src << " to " << oid << " tgt_pool_name " << tgt_pool_name <<  std::endl;
 
@@ -2265,7 +2266,7 @@ public:
     Mutex::Locker l(context->state_lock);
 
     if (info->id == 0) {
-      ceph_assert(comp->is_complete());
+      assert(comp->is_complete());
       cout << num << ":  finishing copy op to oid " << oid << std::endl;
       if ((r = comp->get_return_value())) {
 	cerr << "Error: oid " << oid << " write returned error code "
@@ -2299,7 +2300,7 @@ public:
   librados::ObjectWriteOperation op;
   librados::ObjectReadOperation rd_op;
   librados::AioCompletion *comp;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
   int done;
   int r;
   uint64_t offset;
@@ -2351,7 +2352,7 @@ public:
     Mutex::Locker l(context->state_lock);
 
     if (info->id == 0) {
-      ceph_assert(comp->is_complete());
+      assert(comp->is_complete());
       cout << num << ":  finishing set_chunk to oid " << oid << std::endl;
       if ((r = comp->get_return_value())) {
 	if (r == -ENOENT && src_value.deleted()) {
@@ -2413,7 +2414,7 @@ public:
   librados::ObjectWriteOperation op;
   librados::ObjectReadOperation rd_op;
   librados::AioCompletion *comp;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
   int done;
   int r;
   SetRedirectOp(int n,
@@ -2443,7 +2444,7 @@ public:
       /* copy_from oid --> oid_tgt */
       comp = context->rados.aio_create_completion();
       string src = context->prefix+oid;
-      op.copy_from(src.c_str(), context->io_ctx, src_value.version, 0);
+      op.copy_from(src.c_str(), context->io_ctx, src_value.version);
       context->low_tier_io_ctx.aio_operate(context->prefix+oid_tgt, comp, &op,
 					   librados::OPERATION_ORDER_READS_WRITES);
       comp->wait_for_safe();
@@ -2526,7 +2527,7 @@ public:
     Mutex::Locker l(context->state_lock);
 
     if (info->id == 0) {
-      ceph_assert(comp->is_complete());
+      assert(comp->is_complete());
       cout << num << ":  finishing set_redirect to oid " << oid << std::endl;
       if ((r = comp->get_return_value())) {
 	if (r == -ENOENT && src_value.deleted()) {
@@ -2629,7 +2630,7 @@ public:
   librados::AioCompletion *completion;
   librados::ObjectWriteOperation op;
   string oid;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
 
   TierPromoteOp(int n,
 	       RadosTestContext *context,
@@ -2657,14 +2658,14 @@ public:
     op.tier_promote();
     int r = context->io_ctx.aio_operate(context->prefix+oid, completion,
 					&op);
-    ceph_assert(!r);
+    assert(!r);
   }
 
   void _finish(CallbackInfo *info) override
   {
     context->state_lock.Lock();
-    ceph_assert(!done);
-    ceph_assert(completion->is_complete());
+    assert(!done);
+    assert(completion->is_complete());
 
     ObjectDesc oid_value;
     context->find_object(oid, &oid_value);
@@ -2673,7 +2674,7 @@ public:
     if (r == 0) {
       // sucess
     } else {
-      ceph_abort_msg("shouldn't happen");
+      assert(0 == "shouldn't happen");
     }
     context->update_object_version(oid, completion->get_version64());
     context->find_object(oid, &oid_value);
@@ -2719,7 +2720,7 @@ public:
     comp1 = context->rados.aio_create_completion((void*) cb_arg, NULL,
 						 &write_callback);
     int r = context->io_ctx.hit_set_list(hash, comp1, &ls);
-    ceph_assert(r == 0);
+    assert(r == 0);
   }
 
   void _finish(CallbackInfo *info) override {
@@ -2740,20 +2741,20 @@ public:
 	comp2 = context->rados.aio_create_completion((void*) cb_arg, NULL,
 						     &write_callback);
 	r = context->io_ctx.hit_set_get(hash, comp2, p->second, &bl);
-	ceph_assert(r == 0);
+	assert(r == 0);
       }
     } else {
       int r = comp2->get_return_value();
       if (r == 0) {
 	HitSet hitset;
-	auto p = bl.cbegin();
+	bufferlist::iterator p = bl.begin();
 	decode(hitset, p);
 	cout << num << ": got hitset of type " << hitset.get_type_name()
 	     << " size " << bl.length()
 	     << std::endl;
       } else {
 	// FIXME: we could verify that we did in fact race with a trim...
-	ceph_assert(r == -ENOENT);
+	assert(r == -ENOENT);
       }
       done = true;
     }
@@ -2802,14 +2803,14 @@ public:
     op.undirty();
     int r = context->io_ctx.aio_operate(context->prefix+oid, completion,
 					&op, 0);
-    ceph_assert(!r);
+    assert(!r);
   }
 
   void _finish(CallbackInfo *info) override
   {
     context->state_lock.Lock();
-    ceph_assert(!done);
-    ceph_assert(completion->is_complete());
+    assert(!done);
+    assert(completion->is_complete());
     context->oid_in_use.erase(oid);
     context->oid_not_in_use.insert(oid);
     context->update_object_version(oid, completion->get_version64());
@@ -2837,7 +2838,7 @@ public:
   bool dirty;
   ObjectDesc old_value;
   int snap = 0;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
 
   IsDirtyOp(int n,
 	    RadosTestContext *context,
@@ -2879,7 +2880,7 @@ public:
     op.is_dirty(&dirty, NULL);
     int r = context->io_ctx.aio_operate(context->prefix+oid, completion,
 					&op, 0);
-    ceph_assert(!r);
+    assert(!r);
 
     if (snap >= 0) {
       context->io_ctx.snap_set_read(0);
@@ -2889,22 +2890,22 @@ public:
   void _finish(CallbackInfo *info) override
   {
     context->state_lock.Lock();
-    ceph_assert(!done);
-    ceph_assert(completion->is_complete());
+    assert(!done);
+    assert(completion->is_complete());
     context->oid_in_use.erase(oid);
     context->oid_not_in_use.insert(oid);
 
-    ceph_assert(context->find_object(oid, &old_value, snap));
+    assert(context->find_object(oid, &old_value, snap));
 
     int r = completion->get_return_value();
     if (r == 0) {
       cout << num << ":  " << (dirty ? "dirty" : "clean") << std::endl;
-      ceph_assert(!old_value.deleted());
-      ceph_assert(dirty == old_value.dirty);
+      assert(!old_value.deleted());
+      assert(dirty == old_value.dirty);
     } else {
       cout << num << ":  got " << r << std::endl;
-      ceph_assert(r == -ENOENT);
-      ceph_assert(old_value.deleted());
+      assert(r == -ENOENT);
+      assert(old_value.deleted());
     }
     context->kick();
     done = true;
@@ -2932,7 +2933,7 @@ public:
   bool blocking;
   int snap;
   bool can_fail;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
 
   CacheFlushOp(int n,
 	       RadosTestContext *context,
@@ -2988,7 +2989,7 @@ public:
     }
     int r = context->io_ctx.aio_operate(context->prefix+oid, completion,
 					&op, flags, NULL);
-    ceph_assert(!r);
+    assert(!r);
 
     if (snap >= 0) {
       context->io_ctx.snap_set_read(0);
@@ -2998,8 +2999,8 @@ public:
   void _finish(CallbackInfo *info) override
   {
     context->state_lock.Lock();
-    ceph_assert(!done);
-    ceph_assert(completion->is_complete());
+    assert(!done);
+    assert(completion->is_complete());
     context->oid_flushing.erase(oid);
     context->oid_not_flushing.insert(oid);
     int r = completion->get_return_value();
@@ -3007,13 +3008,13 @@ public:
     if (r == 0) {
       context->update_object_version(oid, 0, snap);
     } else if (r == -EBUSY) {
-      ceph_assert(can_fail);
+      assert(can_fail);
     } else if (r == -EINVAL) {
       // caching not enabled?
     } else if (r == -ENOENT) {
       // may have raced with a remove?
     } else {
-      ceph_abort_msg("shouldn't happen");
+      assert(0 == "shouldn't happen");
     }
     context->kick();
     done = true;
@@ -3036,7 +3037,7 @@ public:
   librados::AioCompletion *completion;
   librados::ObjectReadOperation op;
   string oid;
-  std::shared_ptr<int> in_use;
+  ceph::shared_ptr<int> in_use;
 
   CacheEvictOp(int n,
 	       RadosTestContext *context,
@@ -3075,7 +3076,7 @@ public:
     int r = context->io_ctx.aio_operate(context->prefix+oid, completion,
 					&op, librados::OPERATION_IGNORE_CACHE,
 					NULL);
-    ceph_assert(!r);
+    assert(!r);
 
     if (snap >= 0) {
       context->io_ctx.snap_set_read(0);
@@ -3085,8 +3086,8 @@ public:
   void _finish(CallbackInfo *info) override
   {
     context->state_lock.Lock();
-    ceph_assert(!done);
-    ceph_assert(completion->is_complete());
+    assert(!done);
+    assert(completion->is_complete());
 
     int r = completion->get_return_value();
     cout << num << ":  got " << cpp_strerror(r) << std::endl;
@@ -3099,7 +3100,7 @@ public:
     } else if (r == -ENOENT) {
       // may have raced with a remove?
     } else {
-      ceph_abort_msg("shouldn't happen");
+      assert(0 == "shouldn't happen");
     }
     context->kick();
     done = true;

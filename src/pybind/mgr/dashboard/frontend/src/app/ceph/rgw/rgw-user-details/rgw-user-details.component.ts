@@ -1,16 +1,19 @@
 import { Component, Input, OnChanges, OnInit, TemplateRef, ViewChild } from '@angular/core';
 
-import { I18n } from '@ngx-translate/i18n-polyfill';
 import * as _ from 'lodash';
-import { BsModalService } from 'ngx-bootstrap/modal';
+import { BsModalService } from 'ngx-bootstrap';
 
 import { RgwUserService } from '../../../shared/api/rgw-user.service';
 import { CdTableColumn } from '../../../shared/models/cd-table-column';
 import { CdTableSelection } from '../../../shared/models/cd-table-selection';
 import { RgwUserS3Key } from '../models/rgw-user-s3-key';
 import { RgwUserSwiftKey } from '../models/rgw-user-swift-key';
-import { RgwUserS3KeyModalComponent } from '../rgw-user-s3-key-modal/rgw-user-s3-key-modal.component';
-import { RgwUserSwiftKeyModalComponent } from '../rgw-user-swift-key-modal/rgw-user-swift-key-modal.component';
+import {
+  RgwUserS3KeyModalComponent
+} from '../rgw-user-s3-key-modal/rgw-user-s3-key-modal.component';
+import {
+  RgwUserSwiftKeyModalComponent
+} from '../rgw-user-swift-key-modal/rgw-user-swift-key-modal.component';
 
 @Component({
   selector: 'cd-rgw-user-details',
@@ -18,13 +21,11 @@ import { RgwUserSwiftKeyModalComponent } from '../rgw-user-swift-key-modal/rgw-u
   styleUrls: ['./rgw-user-details.component.scss']
 })
 export class RgwUserDetailsComponent implements OnChanges, OnInit {
-  @ViewChild('accessKeyTpl')
-  public accessKeyTpl: TemplateRef<any>;
-  @ViewChild('secretKeyTpl')
-  public secretKeyTpl: TemplateRef<any>;
 
-  @Input()
-  selection: CdTableSelection;
+  @ViewChild('accessKeyTpl') public accessKeyTpl: TemplateRef<any>;
+  @ViewChild('secretKeyTpl') public secretKeyTpl: TemplateRef<any>;
+
+  @Input() selection: CdTableSelection;
 
   // Details tab
   user: any;
@@ -34,21 +35,18 @@ export class RgwUserDetailsComponent implements OnChanges, OnInit {
   keysColumns: CdTableColumn[] = [];
   keysSelection: CdTableSelection = new CdTableSelection();
 
-  constructor(
-    private rgwUserService: RgwUserService,
-    private bsModalService: BsModalService,
-    private i18n: I18n
-  ) {}
+  constructor(private rgwUserService: RgwUserService,
+              private bsModalService: BsModalService) {}
 
   ngOnInit() {
     this.keysColumns = [
       {
-        name: this.i18n('Username'),
+        name: 'Username',
         prop: 'username',
         flexGrow: 1
       },
       {
-        name: this.i18n('Type'),
+        name: 'Type',
         prop: 'type',
         flexGrow: 1
       }
@@ -64,9 +62,12 @@ export class RgwUserDetailsComponent implements OnChanges, OnInit {
       this.user.caps = _.sortBy(this.user.caps, 'type');
 
       // Load the user/bucket quota of the selected user.
-      this.rgwUserService.getQuota(this.user.uid).subscribe((resp: object) => {
-        _.extend(this.user, resp);
-      });
+      if (this.user.tenant === '') {
+        this.rgwUserService.getQuota(this.user.user_id)
+          .subscribe((resp: object) => {
+            _.extend(this.user, resp);
+          });
+      }
 
       // Process the keys.
       this.keys = [];
@@ -96,13 +97,13 @@ export class RgwUserDetailsComponent implements OnChanges, OnInit {
 
   showKeyModal() {
     const key = this.keysSelection.first();
-    const modalRef = this.bsModalService.show(
-      key.type === 'S3' ? RgwUserS3KeyModalComponent : RgwUserSwiftKeyModalComponent
-    );
+    const modalRef = this.bsModalService.show(key.type === 'S3' ?
+      RgwUserS3KeyModalComponent : RgwUserSwiftKeyModalComponent);
     switch (key.type) {
       case 'S3':
         modalRef.content.setViewing();
-        modalRef.content.setValues(key.ref.user, key.ref.access_key, key.ref.secret_key);
+        modalRef.content.setValues(key.ref.user, key.ref.access_key,
+          key.ref.secret_key);
         break;
       case 'Swift':
         modalRef.content.setValues(key.ref.user, key.ref.secret_key);

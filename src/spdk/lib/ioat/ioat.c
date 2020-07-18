@@ -151,6 +151,13 @@ ioat_get_ring_entry(struct spdk_ioat_chan *ioat, uint32_t index,
 	*hw_desc = &ioat->hw_ring[i];
 }
 
+static uint64_t
+ioat_get_desc_phys_addr(struct spdk_ioat_chan *ioat, uint32_t index)
+{
+	return ioat->hw_ring_phys_addr +
+	       ioat_get_ring_index(ioat, index) * sizeof(union spdk_ioat_hw_desc);
+}
+
 static void
 ioat_submit_single(struct spdk_ioat_chan *ioat)
 {
@@ -259,7 +266,6 @@ static int ioat_reset_hw(struct spdk_ioat_chan *ioat)
 	int timeout;
 	uint64_t status;
 	uint32_t chanerr;
-	int rc;
 
 	status = ioat_get_chansts(ioat);
 	if (is_ioat_active(status) || is_ioat_idle(status)) {
@@ -283,18 +289,6 @@ static int ioat_reset_hw(struct spdk_ioat_chan *ioat)
 	 */
 	chanerr = ioat->regs->chanerr;
 	ioat->regs->chanerr = chanerr;
-
-	if (ioat->regs->cbver < SPDK_IOAT_VER_3_3) {
-		rc = spdk_pci_device_cfg_read32(ioat->device, &chanerr,
-						SPDK_IOAT_PCI_CHANERR_INT_OFFSET);
-		if (rc) {
-			SPDK_ERRLOG("failed to read the internal channel error register\n");
-			return -1;
-		}
-
-		spdk_pci_device_cfg_write32(ioat->device, chanerr,
-					    SPDK_IOAT_PCI_CHANERR_INT_OFFSET);
-	}
 
 	ioat_reset(ioat);
 
@@ -342,7 +336,7 @@ ioat_process_channel_events(struct spdk_ioat_chan *ioat)
 			desc->callback_fn(desc->callback_arg);
 		}
 
-		hw_desc_phys_addr = desc->phys_addr;
+		hw_desc_phys_addr = ioat_get_desc_phys_addr(ioat, ioat->tail);
 		ioat->tail++;
 	} while (hw_desc_phys_addr != completed_descriptor);
 
@@ -350,7 +344,7 @@ ioat_process_channel_events(struct spdk_ioat_chan *ioat)
 	return 0;
 }
 
-static void
+static int
 ioat_channel_destruct(struct spdk_ioat_chan *ioat)
 {
 	ioat_unmap_pci_bar(ioat);
@@ -367,6 +361,8 @@ ioat_channel_destruct(struct spdk_ioat_chan *ioat)
 		spdk_dma_free((void *)ioat->comp_update);
 		ioat->comp_update = NULL;
 	}
+
+	return 0;
 }
 
 static int
@@ -376,7 +372,6 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 	uint64_t status;
 	int i, num_descriptors;
 	uint64_t comp_update_bus_addr = 0;
-	uint64_t phys_addr;
 
 	if (ioat_map_pci_bar(ioat) != 0) {
 		SPDK_ERRLOG("ioat_map_pci_bar() failed\n");
@@ -403,7 +398,7 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 		/* 0 means 4 GB max transfer size. */
 		ioat->max_xfer_size = 1ULL << 32;
 	} else if (xfercap < 12) {
-		/* XFERCAP must be at least 12 (4 KB) according to the spec. */
+		/* XFCERCAP must be at least 12 (4 KB) according to the spec. */
 		SPDK_ERRLOG("invalid XFERCAP value %u\n", xfercap);
 		return -1;
 	} else {
@@ -426,20 +421,13 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 	}
 
 	ioat->hw_ring = spdk_dma_zmalloc(num_descriptors * sizeof(union spdk_ioat_hw_desc), 64,
-					 NULL);
+					 &ioat->hw_ring_phys_addr);
 	if (!ioat->hw_ring) {
 		return -1;
 	}
 
 	for (i = 0; i < num_descriptors; i++) {
-		phys_addr = spdk_vtophys(&ioat->hw_ring[i]);
-		if (phys_addr == SPDK_VTOPHYS_ERROR) {
-			SPDK_ERRLOG("Failed to translate descriptor %u to physical address\n", i);
-			return -1;
-		}
-
-		ioat->ring[i].phys_addr = phys_addr;
-		ioat->hw_ring[ioat_get_ring_index(ioat, i - 1)].generic.next = phys_addr;
+		ioat->hw_ring[i].generic.next = ioat_get_desc_phys_addr(ioat, i + 1);
 	}
 
 	ioat->head = 0;
@@ -450,7 +438,7 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 
 	ioat->regs->chanctrl = SPDK_IOAT_CHANCTRL_ANY_ERR_ABORT_EN;
 	ioat_write_chancmp(ioat, comp_update_bus_addr);
-	ioat_write_chainaddr(ioat, ioat->ring[0].phys_addr);
+	ioat_write_chainaddr(ioat, ioat->hw_ring_phys_addr);
 
 	ioat_prep_null(ioat);
 	ioat_flush(ioat);
@@ -477,7 +465,7 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 
 /* Caller must hold g_ioat_driver.lock */
 static struct spdk_ioat_chan *
-ioat_attach(struct spdk_pci_device *device)
+ioat_attach(void *device)
 {
 	struct spdk_ioat_chan *ioat;
 	uint32_t cmd_reg;
@@ -566,7 +554,7 @@ spdk_ioat_probe(void *cb_ctx, spdk_ioat_probe_cb probe_cb, spdk_ioat_attach_cb a
 	return rc;
 }
 
-void
+int
 spdk_ioat_detach(struct spdk_ioat_chan *ioat)
 {
 	struct ioat_driver	*driver = &g_ioat_driver;
@@ -580,6 +568,8 @@ spdk_ioat_detach(struct spdk_ioat_chan *ioat)
 
 	ioat_channel_destruct(ioat);
 	free(ioat);
+
+	return 0;
 }
 
 #define _2MB_PAGE(ptr)		((ptr) & ~(0x200000 - 1))
@@ -683,7 +673,6 @@ spdk_ioat_submit_fill(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_c
 
 	while (remaining) {
 		op_size = remaining;
-		op_size = spdk_min(op_size, (0x200000 - _2MB_OFFSET(vdst)));
 		op_size = spdk_min(op_size, ioat->max_xfer_size);
 		remaining -= op_size;
 

@@ -155,9 +155,9 @@ public:
       const hobject_t &hoid,
       int err,
       extent_map &&buffers) {
-      ceph_assert(objects_to_read);
+      assert(objects_to_read);
       --objects_to_read;
-      ceph_assert(!results.count(hoid));
+      assert(!results.count(hoid));
       results.emplace(hoid, make_pair(err, std::move(buffers)));
     }
     bool is_complete() const {
@@ -306,8 +306,7 @@ private:
     RecoveryMessages *m);
   void handle_recovery_push(
     const PushOp &op,
-    RecoveryMessages *m,
-    bool is_repair);
+    RecoveryMessages *m);
   void handle_recovery_push_reply(
     const PushReplyOp &op,
     pg_shard_t from,
@@ -479,7 +478,7 @@ public:
     bool invalidates_cache() const { return plan.invalidates_cache; }
 
     // must be true if requires_rmw(), must be false if invalidates_cache()
-    bool using_cache = true;
+    bool using_cache = false;
 
     /// In progress read state;
     map<hobject_t,extent_set> pending_read; // subset already being read
@@ -600,13 +599,6 @@ public:
   };
   IsPGRecoverablePredicate *get_is_recoverable_predicate() const override {
     return new ECRecPred(ec_impl);
-  }
-
-  int get_ec_data_chunk_count() const override {
-    return ec_impl->get_data_chunk_count();
-  }
-  int get_ec_stripe_chunk_size() const override {
-    return sinfo.get_chunk_size();
   }
 
   /**

@@ -172,7 +172,7 @@ protected:
     return pgid;
   }
 public:
-  explicit PGOpQueueable(spg_t pg) : pgid(pg) {}
+  PGOpQueueable(spg_t pg) : pgid(pg) {}
   uint32_t get_queue_token() const override final {
     return get_pgid().ps();
   }
@@ -185,7 +185,7 @@ public:
     class Locker : public OpQueueItem::OrderLocker {
       PGRef pg;
     public:
-      explicit Locker(PGRef pg) : pg(pg) {}
+      Locker(PGRef pg) : pg(pg) {}
       void lock() override final {
 	pg->lock();
       }
@@ -201,7 +201,7 @@ public:
 class PGOpItem : public PGOpQueueable {
   OpRequestRef op;
 public:
-  PGOpItem(spg_t pg, OpRequestRef op) : PGOpQueueable(pg), op(std::move(op)) {}
+  PGOpItem(spg_t pg, OpRequestRef op) : PGOpQueueable(pg), op(op) {}
   op_type_t get_op_type() const override final {
     return op_type_t::client_op;
   }

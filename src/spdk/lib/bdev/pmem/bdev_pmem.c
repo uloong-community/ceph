@@ -36,7 +36,7 @@
 #include "spdk/likely.h"
 #include "spdk/util.h"
 #include "spdk/rpc.h"
-#include "spdk/bdev_module.h"
+#include "spdk_internal/bdev.h"
 #include "spdk_internal/log.h"
 
 #include "bdev_pmem.h"
@@ -385,17 +385,6 @@ spdk_create_pmem_disk(const char *pmem_file, const char *name, struct spdk_bdev 
 	return 0;
 }
 
-void
-spdk_delete_pmem_disk(struct spdk_bdev *bdev, spdk_delete_pmem_complete cb_fn, void *cb_arg)
-{
-	if (!bdev || bdev->module != &pmem_if) {
-		cb_fn(cb_arg, -ENODEV);
-		return;
-	}
-
-	spdk_bdev_unregister(bdev, cb_fn, cb_arg);
-}
-
 static void
 bdev_pmem_read_conf(void)
 {
@@ -442,7 +431,7 @@ bdev_pmem_initialize(void)
 		return -1;
 	}
 
-	spdk_io_device_register(&g_pmem_disks, bdev_pmem_create_cb, bdev_pmem_destroy_cb, 0, "pmem_bdev");
+	spdk_io_device_register(&g_pmem_disks, bdev_pmem_create_cb, bdev_pmem_destroy_cb, 0);
 
 	bdev_pmem_read_conf();
 

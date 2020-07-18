@@ -2,38 +2,35 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable } from '@angular/core';
 
 import * as _ from 'lodash';
-import { forkJoin as observableForkJoin, of as observableOf } from 'rxjs';
-import { mergeMap } from 'rxjs/operators';
+import 'rxjs/add/observable/forkJoin';
+import 'rxjs/add/observable/of';
+import { Observable } from 'rxjs/Observable';
 
 import { cdEncode } from '../decorators/cd-encode';
-import { ApiModule } from './api.module';
 
 @cdEncode
-@Injectable({
-  providedIn: ApiModule
-})
+@Injectable()
 export class RgwBucketService {
-  private url = 'api/rgw/bucket';
 
-  constructor(private http: HttpClient) {}
+  private url = 'api/rgw/proxy/bucket';
+
+  constructor(private http: HttpClient) { }
 
   /**
    * Get the list of buckets.
    * @return {Observable<Object[]>}
    */
   list() {
-    return this.enumerate().pipe(
-      mergeMap((buckets: string[]) => {
+    return this.enumerate()
+      .flatMap((buckets: string[]) => {
         if (buckets.length > 0) {
-          return observableForkJoin(
+          return Observable.forkJoin(
             buckets.map((bucket: string) => {
               return this.get(bucket);
-            })
-          );
+            }));
         }
-        return observableOf([]);
-      })
-    );
+        return Observable.of([]);
+      });
   }
 
   /**
@@ -45,27 +42,32 @@ export class RgwBucketService {
   }
 
   get(bucket: string) {
-    return this.http.get(`${this.url}/${bucket}`);
+    let params = new HttpParams();
+    params = params.append('bucket', bucket);
+    return this.http.get(this.url, {params: params});
   }
 
   create(bucket: string, uid: string) {
-    let params = new HttpParams();
-    params = params.append('bucket', bucket);
-    params = params.append('uid', uid);
-    return this.http.post(this.url, null, { params: params });
+    const body = {
+      'bucket': bucket,
+      'uid': uid
+    };
+    return this.http.post('api/rgw/bucket', body);
   }
 
-  update(bucket: string, bucketId: string, uid: string) {
+  update(bucketId: string, bucket: string, uid: string) {
     let params = new HttpParams();
-    params = params.append('bucket_id', bucketId);
+    params = params.append('bucket', bucket);
+    params = params.append('bucket-id', bucketId as string);
     params = params.append('uid', uid);
-    return this.http.put(`${this.url}/${bucket}`, null, { params: params });
+    return this.http.put(this.url, null, { params: params });
   }
 
   delete(bucket: string, purgeObjects = true) {
     let params = new HttpParams();
-    params = params.append('purge_objects', purgeObjects ? 'true' : 'false');
-    return this.http.delete(`${this.url}/${bucket}`, { params: params });
+    params = params.append('bucket', bucket);
+    params = params.append('purge-objects', purgeObjects ? 'true' : 'false');
+    return this.http.delete(this.url, {params: params});
   }
 
   /**
@@ -74,11 +76,10 @@ export class RgwBucketService {
    * @return {Observable<boolean>}
    */
   exists(bucket: string) {
-    return this.enumerate().pipe(
-      mergeMap((resp: string[]) => {
+    return this.enumerate()
+      .flatMap((resp: string[]) => {
         const index = _.indexOf(resp, bucket);
-        return observableOf(-1 !== index);
-      })
-    );
+        return Observable.of(-1 !== index);
+      });
   }
 }

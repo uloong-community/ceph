@@ -48,14 +48,15 @@
  * and use index to retrieve from array. Array index is 0-based.
  *
  * ** External dictionary **
- * During query processing, you can also pass a callback function, so the
+ * During query processing, you can also pass a call-back function, so the
  * search will first try to check if the key string exists in the dictionary.
  * If so, search will be based on the id instead of the key string.
  *
  * @author Tian Xia <tianx@fb.com>
  */
 
-#pragma once
+#ifndef FBSON_FBSONDOCUMENT_H
+#define FBSON_FBSONDOCUMENT_H
 
 #include <stdlib.h>
 #include <string.h>
@@ -888,3 +889,5 @@ inline FbsonValue* FbsonValue::findPath(const char* key_path,
 #pragma pack(pop)
 
 } // namespace fbson
+
+#endif // FBSON_FBSONDOCUMENT_H

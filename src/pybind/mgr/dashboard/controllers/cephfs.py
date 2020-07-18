@@ -5,16 +5,15 @@ from collections import defaultdict
 
 import cherrypy
 
-from . import ApiController, RESTController
+from . import ApiController, AuthRequired, BaseController
 from .. import mgr
-from ..exceptions import DashboardException
-from ..security import Scope
 from ..services.ceph_service import CephService
 from ..tools import ViewCache
 
 
-@ApiController('/cephfs', Scope.CEPHFS)
-class CephFS(RESTController):
+@ApiController('cephfs')
+@AuthRequired()
+class CephFS(BaseController):
     def __init__(self):
         super(CephFS, self).__init__()
 
@@ -22,22 +21,22 @@ class CephFS(RESTController):
         # dict is FSCID
         self.cephfs_clients = {}
 
-    def list(self):
-        fsmap = mgr.get("fs_map")
-        return fsmap['filesystems']
-
-    def get(self, fs_id):
-        fs_id = self.fs_id_to_int(fs_id)
-
-        return self.fs_status(fs_id)
-
-    @RESTController.Resource('GET')
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
     def clients(self, fs_id):
         fs_id = self.fs_id_to_int(fs_id)
 
         return self._clients(fs_id)
 
-    @RESTController.Resource('GET')
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def data(self, fs_id):
+        fs_id = self.fs_id_to_int(fs_id)
+
+        return self.fs_status(fs_id)
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
     def mds_counters(self, fs_id):
         """
         Result format: map of daemon name to map of counter to list of datapoints
@@ -81,9 +80,7 @@ class CephFS(RESTController):
         try:
             return int(fs_id)
         except ValueError:
-            raise DashboardException(code='invalid_cephfs_id',
-                                     msg="Invalid cephfs ID {}".format(fs_id),
-                                     component='cephfs')
+            raise cherrypy.HTTPError(400, "Invalid cephfs id {}".format(fs_id))
 
     def _get_mds_names(self, filesystem_id=None):
         names = []
@@ -204,9 +201,9 @@ class CephFS(RESTController):
             )
 
         df = mgr.get("df")
-        pool_stats = {p['id']: p['stats'] for p in df['pools']}
+        pool_stats = dict([(p['id'], p['stats']) for p in df['pools']])
         osdmap = mgr.get("osd_map")
-        pools = {p['pool']: p for p in osdmap['pools']}
+        pools = dict([(p['pool'], p) for p in osdmap['pools']])
         metadata_pool_id = mdsmap['metadata_pool']
         data_pool_ids = mdsmap['data_pools']
 

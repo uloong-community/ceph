@@ -2,28 +2,28 @@
 #include <stack>
 #include <boost/scoped_ptr.hpp>
 #include <gtest/gtest.h>
-#include "common/config_fwd.h"
 
 class ObjectStore;
+struct md_config_t;
 
 class StoreTestFixture : virtual public ::testing::Test {
   const std::string type;
   const std::string data_dir;
 
   std::stack<std::pair<std::string, std::string>> saved_settings;
-  ConfigProxy* conf = nullptr;
+  md_config_t* conf = nullptr;
 
 public:
   boost::scoped_ptr<ObjectStore> store;
   ObjectStore::CollectionHandle ch;
 
-  explicit StoreTestFixture(const std::string& type)
+  StoreTestFixture(const std::string& type)
     : type(type), data_dir(type + ".test_temp_dir")
   {}
 
   void SetUp() override;
   void TearDown() override;
-  void SetVal(ConfigProxy& conf, const char* key, const char* val);
+  void SetVal(md_config_t* conf, const char* key, const char* val);
   struct SettingsBookmark {
     StoreTestFixture& s;
     size_t pos;

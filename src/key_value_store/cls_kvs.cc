@@ -5,7 +5,6 @@
  *      Author: Eleanor Cawthon
  */
 
-#include "include/compat.h"
 #include "objclass/objclass.h"
 #include <errno.h>
 #include "key_value_store/kvs_arg_types.h"
@@ -42,18 +41,18 @@ static int get_idata_from_key(cls_method_context_t hctx, const string &key,
   r = cls_cxx_map_get_val(hctx, key_data(key).encoded(), &raw_val);
   if (r == 0){
     CLS_LOG(20, "%s is already in the index: %d", key.c_str(), r);
-    auto b = raw_val.cbegin();
+    bufferlist::iterator b = raw_val.begin();
     idata.decode(b);
     if (!kvmap.empty()) {
-      auto b = kvmap.begin()->second.cbegin();
+      bufferlist::iterator b = kvmap.begin()->second.begin();
       next_idata.decode(b);
     }
     return r;
   } else if (r == -ENOENT || r == -ENODATA) {
-    auto b = kvmap.begin()->second.cbegin();
+    bufferlist::iterator b = kvmap.begin()->second.begin();
     idata.decode(b);
     if (idata.kdata.prefix != "1") {
-      auto nb = (++kvmap.begin())->second.cbegin();
+      bufferlist::iterator nb = (++kvmap.begin())->second.begin();
       next_idata.decode(nb);
     }
     r = 0;
@@ -71,7 +70,7 @@ static int get_idata_from_key_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "get_idata_from_key_op");
   idata_from_key_args op;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error& err) {
@@ -111,7 +110,7 @@ static int get_next_idata(cls_method_context_t hctx, const index_data &idata,
 
   if (!kvs.empty()) {
     out_data.kdata.parse(kvs.begin()->first);
-    auto b = kvs.begin()->second.cbegin();
+    bufferlist::iterator b = kvs.begin()->second.begin();
     out_data.decode(b);
   } else {
     r = -EOVERFLOW;
@@ -124,7 +123,7 @@ static int get_next_idata_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "get_next_idata_op");
   idata_from_idata_args op;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error& err) {
@@ -176,7 +175,7 @@ static int get_prev_idata(cls_method_context_t hctx, const index_data &idata,
     --it;
   }
   out_data.kdata.parse(it->first);
-  auto b = it->second.cbegin();
+  bufferlist::iterator b = it->second.begin();
   out_data.decode(b);
 
   return 0;
@@ -186,7 +185,7 @@ static int get_prev_idata_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "get_next_idata_op");
   idata_from_idata_args op;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error& err) {
@@ -230,7 +229,7 @@ static int read_many_op(cls_method_context_t hctx, bufferlist *in,
   CLS_LOG(20, "read_many_op");
   set<string> op;
   map<string, bufferlist> outmap;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error & err) {
@@ -317,7 +316,7 @@ static int assert_size_in_bound_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "assert_size_in_bound_op");
   assert_size_args op;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error& err) {
@@ -413,7 +412,7 @@ static int omap_insert_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "omap_insert");
   omap_set_args op;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error& err) {
@@ -467,7 +466,7 @@ static int create_with_omap_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "omap_insert");
   map<string, bufferlist> omap;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(omap, it);
   } catch (buffer::error& err) {
@@ -558,7 +557,7 @@ static int omap_remove_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "omap_remove");
   omap_rm_args op;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error& err) {
@@ -622,7 +621,7 @@ static int maybe_read_for_balance_op(cls_method_context_t hctx,
                    bufferlist *in, bufferlist *out) {
   CLS_LOG(20, "maybe_read_for_balance");
   rebalance_args op;
-  auto it = in->cbegin();
+  bufferlist::iterator it = in->begin();
   try {
     decode(op, it);
   } catch (buffer::error& err) {

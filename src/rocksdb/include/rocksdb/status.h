@@ -14,7 +14,8 @@
 // non-const method, all threads accessing the same Status must use
 // external synchronization.
 
-#pragma once
+#ifndef STORAGE_ROCKSDB_INCLUDE_STATUS_H_
+#define STORAGE_ROCKSDB_INCLUDE_STATUS_H_
 
 #include <string>
 #include "rocksdb/slice.h"
@@ -24,7 +25,7 @@ namespace rocksdb {
 class Status {
  public:
   // Create a success status.
-  Status() : code_(kOk), subcode_(kNone), sev_(kNoError), state_(nullptr) {}
+  Status() : code_(kOk), subcode_(kNone), state_(nullptr) {}
   ~Status() { delete[] state_; }
 
   // Copy the specified status.
@@ -43,7 +44,7 @@ class Status {
   bool operator==(const Status& rhs) const;
   bool operator!=(const Status& rhs) const;
 
-  enum Code : unsigned char {
+  enum Code {
     kOk = 0,
     kNotFound = 1,
     kCorruption = 2,
@@ -63,7 +64,7 @@ class Status {
 
   Code code() const { return code_; }
 
-  enum SubCode : unsigned char {
+  enum SubCode {
     kNone = 0,
     kMutexTimeout = 1,
     kLockTimeout = 2,
@@ -72,23 +73,10 @@ class Status {
     kDeadlock = 5,
     kStaleFile = 6,
     kMemoryLimit = 7,
-    kSpaceLimit = 8,
     kMaxSubCode
   };
 
   SubCode subcode() const { return subcode_; }
-
-  enum Severity : unsigned char {
-    kNoError = 0,
-    kSoftError = 1,
-    kHardError = 2,
-    kFatalError = 3,
-    kUnrecoverableError = 4,
-    kMaxSeverity
-  };
-
-  Status(const Status& s, Severity sev);
-  Severity severity() const { return sev_; }
 
   // Returns a C style string indicating the message of the Status
   const char* getState() const { return state_; }
@@ -193,11 +181,6 @@ class Status {
     return Status(kAborted, kMemoryLimit, msg, msg2);
   }
 
-  static Status SpaceLimit() { return Status(kIOError, kSpaceLimit); }
-  static Status SpaceLimit(const Slice& msg, const Slice& msg2 = Slice()) {
-    return Status(kIOError, kSpaceLimit, msg, msg2);
-  }
-
   // Returns true iff the status indicates success.
   bool ok() const { return code() == kOk; }
 
@@ -278,11 +261,12 @@ class Status {
   //    state_[4..]  == message
   Code code_;
   SubCode subcode_;
-  Severity sev_;
   const char* state_;
 
+  static const char* msgs[static_cast<int>(kMaxSubCode)];
+
   explicit Status(Code _code, SubCode _subcode = kNone)
-      : code_(_code), subcode_(_subcode), sev_(kNoError), state_(nullptr) {}
+      : code_(_code), subcode_(_subcode), state_(nullptr) {}
 
   Status(Code _code, SubCode _subcode, const Slice& msg, const Slice& msg2);
   Status(Code _code, const Slice& msg, const Slice& msg2)
@@ -291,11 +275,7 @@ class Status {
   static const char* CopyState(const char* s);
 };
 
-inline Status::Status(const Status& s) : code_(s.code_), subcode_(s.subcode_), sev_(s.sev_) {
-  state_ = (s.state_ == nullptr) ? nullptr : CopyState(s.state_);
-}
-inline Status::Status(const Status& s, Severity sev)
-  : code_(s.code_), subcode_(s.subcode_), sev_(sev) {
+inline Status::Status(const Status& s) : code_(s.code_), subcode_(s.subcode_) {
   state_ = (s.state_ == nullptr) ? nullptr : CopyState(s.state_);
 }
 inline Status& Status::operator=(const Status& s) {
@@ -304,7 +284,6 @@ inline Status& Status::operator=(const Status& s) {
   if (this != &s) {
     code_ = s.code_;
     subcode_ = s.subcode_;
-    sev_ = s.sev_;
     delete[] state_;
     state_ = (s.state_ == nullptr) ? nullptr : CopyState(s.state_);
   }
@@ -329,8 +308,6 @@ inline Status& Status::operator=(Status&& s)
     s.code_ = kOk;
     subcode_ = std::move(s.subcode_);
     s.subcode_ = kNone;
-    sev_ = std::move(s.sev_);
-    s.sev_ = kNoError;
     delete[] state_;
     state_ = nullptr;
     std::swap(state_, s.state_);
@@ -347,3 +324,5 @@ inline bool Status::operator!=(const Status& rhs) const {
 }
 
 }  // namespace rocksdb
+
+#endif  // STORAGE_ROCKSDB_INCLUDE_STATUS_H_

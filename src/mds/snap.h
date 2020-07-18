@@ -32,19 +32,13 @@ struct SnapInfo {
   mutable string long_name; ///< cached _$ino_$name
   
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<SnapInfo*>& ls);
 
   std::string_view get_long_name() const;
 };
 WRITE_CLASS_ENCODER(SnapInfo)
-
-inline bool operator==(const SnapInfo &l, const SnapInfo &r)
-{
-  return l.snapid == r.snapid && l.ino == r.ino &&
-	 l.stamp == r.stamp && l.name == r.name;
-}
 
 ostream& operator<<(ostream& out, const SnapInfo &sn);
 
@@ -65,7 +59,7 @@ struct snaplink_t {
   snapid_t first;
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<snaplink_t*>& ls);
 };
@@ -101,7 +95,7 @@ struct sr_t {
   {}
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<sr_t*>& ls);
 };

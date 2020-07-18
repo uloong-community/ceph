@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <atomic>
 #include <iostream>
-#include <list>
 #include <random>
 #include <string>
 #include <set>
@@ -25,38 +24,13 @@
 #include <gtest/gtest.h>
 
 #include "acconfig.h"
-#include "common/config_obs.h"
 #include "include/Context.h"
+
 #include "msg/async/Event.h"
 #include "msg/async/Stack.h"
 
 
 #if GTEST_HAS_PARAM_TEST
-
-class NoopConfigObserver : public md_config_obs_t {
-  std::list<std::string> options;
-  const char **ptrs = 0;
-
-public:
-  NoopConfigObserver(std::list<std::string> l) : options(l) {
-    ptrs = new const char*[options.size() + 1];
-    unsigned j = 0;
-    for (auto& i : options) {
-      ptrs[j++] = i.c_str();
-    }
-    ptrs[j] = 0;
-  }
-  ~NoopConfigObserver() {
-    delete[] ptrs;
-  }
-
-  const char** get_tracked_conf_keys() const override {
-    return ptrs;
-  }
-  void handle_conf_change(const ConfigProxy& conf,
-			  const std::set <std::string> &changed) override {
-  }
-};
 
 class NetworkWorkerTest : public ::testing::TestWithParam<const char*> {
  public:
@@ -73,17 +47,17 @@ class NetworkWorkerTest : public ::testing::TestWithParam<const char*> {
   void SetUp() override {
     cerr << __func__ << " start set up " << GetParam() << std::endl;
     if (strncmp(GetParam(), "dpdk", 4)) {
-      g_ceph_context->_conf.set_val("ms_type", "async+posix");
+      g_ceph_context->_conf->set_val("ms_type", "async+posix");
       addr = "127.0.0.1:15000";
       port_addr = "127.0.0.1:15001";
     } else {
-      g_ceph_context->_conf.set_val_or_die("ms_type", "async+dpdk");
-      g_ceph_context->_conf.set_val_or_die("ms_dpdk_debug_allow_loopback", "true");
-      g_ceph_context->_conf.set_val_or_die("ms_async_op_threads", "2");
-      g_ceph_context->_conf.set_val_or_die("ms_dpdk_coremask", "0x7");
-      g_ceph_context->_conf.set_val_or_die("ms_dpdk_host_ipv4_addr", "172.16.218.3");
-      g_ceph_context->_conf.set_val_or_die("ms_dpdk_gateway_ipv4_addr", "172.16.218.2");
-      g_ceph_context->_conf.set_val_or_die("ms_dpdk_netmask_ipv4_addr", "255.255.255.0");
+      g_ceph_context->_conf->set_val_or_die("ms_type", "async+dpdk");
+      g_ceph_context->_conf->set_val_or_die("ms_dpdk_debug_allow_loopback", "true");
+      g_ceph_context->_conf->set_val_or_die("ms_async_op_threads", "2");
+      g_ceph_context->_conf->set_val_or_die("ms_dpdk_coremask", "0x7");
+      g_ceph_context->_conf->set_val_or_die("ms_dpdk_host_ipv4_addr", "172.16.218.3");
+      g_ceph_context->_conf->set_val_or_die("ms_dpdk_gateway_ipv4_addr", "172.16.218.2");
+      g_ceph_context->_conf->set_val_or_die("ms_dpdk_netmask_ipv4_addr", "255.255.255.0");
       addr = "172.16.218.3:15000";
       port_addr = "172.16.218.3:15001";
     }
@@ -151,7 +125,7 @@ class C_poll : public EventCallback {
   static const int sleepus = 500;
 
  public:
-  explicit C_poll(EventCenter *c): center(c), woken(false) {}
+  C_poll(EventCenter *c): center(c), woken(false) {}
   void do_request(uint64_t r) override {
     woken = true;
   }
@@ -185,7 +159,7 @@ TEST_P(NetworkWorkerTest, SimpleTest) {
     EventCenter *center = &worker->center;
     ssize_t r = 0;
     if (stack->support_local_listen_table() || worker->id == 0)
-      r = worker->listen(bind_addr, 0, options, &bind_socket);
+      r = worker->listen(bind_addr, options, &bind_socket);
     ASSERT_EQ(0, r);
 
     ConnectedSocket cli_socket, srv_socket;
@@ -287,7 +261,7 @@ TEST_P(NetworkWorkerTest, ConnectFailedTest) {
     ServerSocket bind_socket;
     int r = 0;
     if (stack->support_local_listen_table() || worker->id == 0)
-      r = worker->listen(bind_addr, 0, options, &bind_socket);
+      r = worker->listen(bind_addr, options, &bind_socket);
     ASSERT_EQ(0, r);
 
     ConnectedSocket cli_socket1, cli_socket2;
@@ -328,10 +302,10 @@ TEST_P(NetworkWorkerTest, ListenTest) {
   ASSERT_TRUE(bind_addr.parse(get_addr().c_str()));
   SocketOptions options;
   ServerSocket bind_socket1, bind_socket2;
-  int r = worker->listen(bind_addr, 0, options, &bind_socket1);
+  int r = worker->listen(bind_addr, options, &bind_socket1);
   ASSERT_EQ(0, r);
 
-  r = worker->listen(bind_addr, 0, options, &bind_socket2);
+  r = worker->listen(bind_addr, options, &bind_socket2);
   ASSERT_EQ(-EADDRINUSE, r);
 }
 
@@ -350,7 +324,7 @@ TEST_P(NetworkWorkerTest, AcceptAndCloseTest) {
     {
       ServerSocket bind_socket;
       if (stack->support_local_listen_table() || worker->id == 0)
-        r = worker->listen(bind_addr, 0, options, &bind_socket);
+        r = worker->listen(bind_addr, options, &bind_socket);
       ASSERT_EQ(0, r);
 
       ConnectedSocket srv_socket, cli_socket;
@@ -457,7 +431,7 @@ TEST_P(NetworkWorkerTest, ComplexTest) {
     ServerSocket bind_socket;
     int r = 0;
     if (stack->support_local_listen_table() || worker->id == 0) {
-      r = worker->listen(bind_addr, 0, options, &bind_socket);
+      r = worker->listen(bind_addr, options, &bind_socket);
       ASSERT_EQ(0, r);
       *listen_p = true;
     }
@@ -599,7 +573,7 @@ class StressFactory {
     std::random_device rd;
     std::default_random_engine rng;
 
-    explicit RandomString(size_t s): slen(s), rng(rd()) {}
+    RandomString(size_t s): slen(s), rng(rd()) {}
     void prepare(size_t n) {
       static const char alphabet[] =
           "abcdefghijklmnopqrstuvwxyz"
@@ -657,7 +631,7 @@ class StressFactory {
   class C_delete : public EventCallback {
     T *ctxt;
    public:
-    explicit C_delete(T *c): ctxt(c) {}
+    C_delete(T *c): ctxt(c) {}
     void do_request(uint64_t id) override {
       delete ctxt;
       delete this;
@@ -682,7 +656,7 @@ class StressFactory {
     class Client_read_handle : public EventCallback {
       Client *c;
      public:
-      explicit Client_read_handle(Client *_c): c(_c) {}
+      Client_read_handle(Client *_c): c(_c) {}
       void do_request(uint64_t id) override {
         c->do_read_request();
       }
@@ -691,7 +665,7 @@ class StressFactory {
     class Client_write_handle : public EventCallback {
       Client *c;
      public:
-      explicit Client_write_handle(Client *_c): c(_c) {}
+      Client_write_handle(Client *_c): c(_c) {}
       void do_request(uint64_t id) override {
         c->do_write_request();
       }
@@ -821,7 +795,7 @@ class StressFactory {
     class Server_read_handle : public EventCallback {
       Server *s;
      public:
-      explicit Server_read_handle(Server *_s): s(_s) {}
+      Server_read_handle(Server *_s): s(_s) {}
       void do_request(uint64_t id) override {
         s->do_read_request();
       }
@@ -830,7 +804,7 @@ class StressFactory {
     class Server_write_handle : public EventCallback {
       Server *s;
      public:
-      explicit Server_write_handle(Server *_s): s(_s) {}
+      Server_write_handle(Server *_s): s(_s) {}
       void do_request(uint64_t id) override {
         s->do_write_request();
       }
@@ -1010,7 +984,7 @@ class StressFactory {
     t_data.worker = worker;
     ServerSocket bind_socket;
     if (stack->support_local_listen_table() || worker->id == 0) {
-      r = worker->listen(bind_addr, 0, options, &bind_socket);
+      r = worker->listen(bind_addr, options, &bind_socket);
       ASSERT_EQ(0, r);
       already_bind = true;
     }

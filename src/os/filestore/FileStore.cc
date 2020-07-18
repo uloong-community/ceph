@@ -76,7 +76,7 @@
 #include "common/ceph_crypto.h"
 using ceph::crypto::SHA1;
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #include "common/config.h"
 #include "common/blkdev.h"
@@ -166,20 +166,10 @@ int FileStore::get_cdir(const coll_t& cid, char *s, int len)
   return snprintf(s, len, "%s/current/%s", basedir.c_str(), cid_str.c_str());
 }
 
-void FileStore::handle_eio()
-{
-  // don't try to map this back to an offset; too hard since there is
-  // a file system in between.  we also don't really know whether this
-  // was a read or a write, since we have so many layers beneath us.
-  // don't even try.
-  note_io_error_event(devname.c_str(), basedir.c_str(), -EIO, 0, 0, 0);
-  ceph_abort_msg("unexpected eio error");
-}
-
 int FileStore::get_index(const coll_t& cid, Index *index)
 {
   int r = index_manager.get_index(cid, basedir, index);
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   return r;
 }
 
@@ -188,7 +178,7 @@ int FileStore::init_index(const coll_t& cid)
   char path[PATH_MAX];
   get_cdir(cid, path, sizeof(path));
   int r = index_manager.init_index(cid, path, target_version);
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   return r;
 }
 
@@ -201,7 +191,7 @@ int FileStore::lfn_find(const ghobject_t& oid, const Index& index, IndexedPath *
   ceph_assert(index.index);
   r = (index.index)->lookup(oid, path, &exist);
   if (r < 0) {
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
   if (!exist)
@@ -223,7 +213,7 @@ int FileStore::lfn_truncate(const coll_t& cid, const ghobject_t& oid, off_t leng
     ceph_assert(rc >= 0);
   }
   lfn_close(fd);
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   return r;
 }
 
@@ -353,7 +343,7 @@ int FileStore::lfn_open(const coll_t& cid,
     ((*index).index)->access_lock.put_write();
   }
 
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   return r;
 }
 
@@ -399,7 +389,7 @@ int FileStore::lfn_link(const coll_t& c, const coll_t& newcid, const ghobject_t&
 
     r = index_old->lookup(o, &path_old, &exist);
     if (r < 0) {
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       return r;
     }
     if (!exist)
@@ -409,7 +399,7 @@ int FileStore::lfn_link(const coll_t& c, const coll_t& newcid, const ghobject_t&
 
     r = index_new->lookup(newoid, &path_new, &exist);
     if (r < 0) {
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       return r;
     }
     if (exist)
@@ -423,7 +413,7 @@ int FileStore::lfn_link(const coll_t& c, const coll_t& newcid, const ghobject_t&
 
     r = index_new->created(newoid, path_new->path());
     if (r < 0) {
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       return r;
     }
   } else {
@@ -431,7 +421,7 @@ int FileStore::lfn_link(const coll_t& c, const coll_t& newcid, const ghobject_t&
 
     r = index_old->lookup(o, &path_old, &exist);
     if (r < 0) {
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       return r;
     }
     if (!exist)
@@ -439,7 +429,7 @@ int FileStore::lfn_link(const coll_t& c, const coll_t& newcid, const ghobject_t&
 
     r = index_new->lookup(newoid, &path_new, &exist);
     if (r < 0) {
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       return r;
     }
     if (exist)
@@ -456,7 +446,7 @@ int FileStore::lfn_link(const coll_t& c, const coll_t& newcid, const ghobject_t&
 
     r = index_new->created(newoid, path_new->path());
     if (r < 0) {
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       return r;
     }
   }
@@ -482,7 +472,7 @@ int FileStore::lfn_unlink(const coll_t& cid, const ghobject_t& o,
     int hardlink;
     r = index->lookup(o, &path, &hardlink);
     if (r < 0) {
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       return r;
     }
 
@@ -497,7 +487,7 @@ int FileStore::lfn_unlink(const coll_t& cid, const ghobject_t& o,
       r = object_map->clear(o, &spos);
       if (r < 0 && r != -ENOENT) {
 	dout(25) << __FUNC__ << ": omap clear failed " << cpp_strerror(r) << dendl;
-	if (r == -EIO && m_filestore_fail_eio) handle_eio();
+	ceph_assert(!m_filestore_fail_eio || r != -EIO);
 	return r;
       }
       if (cct->_conf->filestore_debug_inject_read_err) {
@@ -648,7 +638,7 @@ FileStore::FileStore(CephContext* cct, const std::string &base,
   logger = plb.create_perf_counters();
 
   cct->get_perfcounters_collection()->add(logger);
-  cct->_conf.add_observer(this);
+  cct->_conf->add_observer(this);
 
   superblock.compat_features = get_fs_initial_compat_set();
 }
@@ -663,7 +653,7 @@ FileStore::~FileStore()
     delete *it;
     *it = nullptr;
   }
-  cct->_conf.remove_observer(this);
+  cct->_conf->remove_observer(this);
   cct->get_perfcounters_collection()->remove(logger);
 
   if (journal)
@@ -694,6 +684,7 @@ void FileStore::collect_metadata(map<string,string> *pm)
 {
   char partition_path[PATH_MAX];
   char dev_node[PATH_MAX];
+  int rc = 0;
 
   (*pm)["filestore_backend"] = backend->get_name();
   ostringstream ss;
@@ -701,99 +692,79 @@ void FileStore::collect_metadata(map<string,string> *pm)
   (*pm)["filestore_f_type"] = ss.str();
 
   if (cct->_conf->filestore_collect_device_partition_information) {
-    int rc = 0;
-    BlkDev blkdev(fsid_fd);
-    if (rc = blkdev.partition(partition_path, PATH_MAX); rc) {
+    rc = get_device_by_fd(fsid_fd, partition_path, dev_node, PATH_MAX);
+  } else {
+    rc = -EINVAL;
+  }
+
+  switch (rc) {
+    case -EOPNOTSUPP:
+    case -EINVAL:
       (*pm)["backend_filestore_partition_path"] = "unknown";
-    } else {
-      (*pm)["backend_filestore_partition_path"] = string(partition_path);
-    }
-    if (rc = blkdev.wholedisk(dev_node, PATH_MAX); rc) {
       (*pm)["backend_filestore_dev_node"] = "unknown";
-    } else {
+      break;
+    case -ENODEV:
+      (*pm)["backend_filestore_partition_path"] = string(partition_path);
+      (*pm)["backend_filestore_dev_node"] = "unknown";
+      break;
+    default:
+      (*pm)["backend_filestore_partition_path"] = string(partition_path);
       (*pm)["backend_filestore_dev_node"] = string(dev_node);
-      devname = dev_node;
-    }
-    if (rc == 0 && vdo_fd >= 0) {
-      (*pm)["vdo"] = "true";
-      (*pm)["vdo_physical_size"] =
-	stringify(4096 * get_vdo_stat(vdo_fd, "physical_blocks"));
-    }
-    if (journal) {
-      journal->collect_metadata(pm);
-    }
+      if (vdo_fd >= 0) {
+	(*pm)["vdo"] = "true";
+	(*pm)["vdo_physical_size"] =
+	  stringify(4096 * get_vdo_stat(vdo_fd, "physical_blocks"));
+      }
   }
 }
 
 int FileStore::get_devices(set<string> *ls)
 {
-  string dev_node;
-  BlkDev blkdev(fsid_fd);
-  if (int rc = blkdev.wholedisk(&dev_node); rc) {
-    return rc;
-  }
-  get_raw_devices(dev_node, ls);
-  if (journal) {
-    journal->get_devices(ls);
+  char partition_path[PATH_MAX];
+  char dev_node[PATH_MAX];
+  int rc = 0;
+  rc = get_device_by_fd(fsid_fd, partition_path, dev_node, PATH_MAX);
+  if (rc == 0) {
+    ls->insert(dev_node);
+    if (strncmp(dev_node, "dm-", 3) == 0) {
+      get_dm_parents(dev_node, ls);
+    }
   }
   return 0;
 }
 
-int FileStore::statfs(struct store_statfs_t *buf0, osd_alert_list_t* alerts)
+int FileStore::statfs(struct store_statfs_t *buf0)
 {
   struct statfs buf;
   buf0->reset();
-  if (alerts) {
-    alerts->clear(); // returns nothing for now
-  }
   if (::statfs(basedir.c_str(), &buf) < 0) {
     int r = -errno;
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     ceph_assert(r != -ENOENT);
     return r;
   }
 
   uint64_t bfree = buf.f_bavail * buf.f_bsize;
-
-  // assume all of leveldb/rocksdb is omap.
-  {
-    map<string,uint64_t> kv_usage;
-    buf0->omap_allocated += object_map->get_db()->get_estimated_size(kv_usage);
-  }
-
   uint64_t thin_total, thin_avail;
   if (get_vdo_utilization(vdo_fd, &thin_total, &thin_avail)) {
     buf0->total = thin_total;
     bfree = std::min(bfree, thin_avail);
-    buf0->allocated = thin_total - thin_avail;
-    buf0->data_stored = bfree;
   } else {
     buf0->total = buf.f_blocks * buf.f_bsize;
-    buf0->allocated = bfree;
-    buf0->data_stored = bfree;
   }
   buf0->available = bfree;
-
-  // FIXME: we don't know how to populate buf->internal_metadata; XFS doesn't
-  // tell us what its internal overhead is.
 
   // Adjust for writes pending in the journal
   if (journal) {
     uint64_t estimate = journal->get_journal_size_estimate();
-    buf0->internally_reserved = estimate;
     if (buf0->available > estimate)
       buf0->available -= estimate;
     else
       buf0->available = 0;
   }
-
   return 0;
 }
 
-int FileStore::pool_statfs(uint64_t pool_id, struct store_statfs_t *buf)
-{
-  return -ENOTSUP;
-}
 
 void FileStore::new_journal()
 {
@@ -1271,8 +1242,10 @@ int FileStore::_detect_fs()
 
   // vdo
   {
+    char partition_path[PATH_MAX];
     char dev_node[PATH_MAX];
-    if (int rc = BlkDev{fsid_fd}.wholedisk(dev_node, PATH_MAX); rc == 0) {
+    int rc = get_device_by_fd(fsid_fd, partition_path, dev_node, PATH_MAX);
+    if (rc == 0) {
       vdo_fd = get_vdo_stats_handle(dev_node, &vdo_name);
       if (vdo_fd >= 0) {
 	dout(0) << __func__ << " VDO volume " << vdo_name << " for " << dev_node
@@ -1395,7 +1368,7 @@ int FileStore::read_superblock()
 
   bufferlist bl;
   bl.push_back(std::move(bp));
-  auto i = bl.cbegin();
+  bufferlist::iterator i = bl.begin();
   decode(superblock, i);
   return 0;
 }
@@ -1415,7 +1388,7 @@ int FileStore::version_stamp_is_valid(uint32_t *version)
   }
   bufferlist bl;
   bl.push_back(std::move(bp));
-  auto i = bl.cbegin();
+  bufferlist::iterator i = bl.begin();
   decode(*version, i);
   dout(10) << __FUNC__ << ": was " << *version << " vs target "
 	   << target_version << dendl;
@@ -1423,36 +1396,6 @@ int FileStore::version_stamp_is_valid(uint32_t *version)
     return 1;
   else
     return 0;
-}
-
-int FileStore::flush_cache(ostream *os)
-{
-  string drop_caches_file = "/proc/sys/vm/drop_caches";
-  int drop_caches_fd = ::open(drop_caches_file.c_str(), O_WRONLY|O_CLOEXEC), ret = 0;
-  char buf[2] = "3";
-  size_t len = strlen(buf);
-
-  if (drop_caches_fd < 0) {
-    ret = -errno;
-    derr << __FUNC__ << ": failed to open " << drop_caches_file << ": " << cpp_strerror(ret) << dendl;
-    if (os) {
-      *os << "FileStore flush_cache: failed to open " << drop_caches_file << ": " << cpp_strerror(ret);
-    }
-    return ret;
-  }
-
-  if (::write(drop_caches_fd, buf, len) < 0) {
-    ret = -errno;
-    derr << __FUNC__ << ": failed to write to " << drop_caches_file << ": " << cpp_strerror(ret) << dendl;
-    if (os) {
-      *os << "FileStore flush_cache: failed to write to " << drop_caches_file << ": " << cpp_strerror(ret);
-    }
-    goto out;
-  }
-
-out:
-  ::close(drop_caches_fd);
-  return ret;
 }
 
 int FileStore::write_version_stamp()
@@ -1496,7 +1439,7 @@ int FileStore::read_op_seq(uint64_t *seq)
   int op_fd = ::open(current_op_seq_fn.c_str(), O_CREAT|O_RDWR|O_CLOEXEC, 0644);
   if (op_fd < 0) {
     int r = -errno;
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
   char s[40];
@@ -2215,7 +2158,7 @@ void FileStore::_do_op(OpSequencer *osr, ThreadPool::TPHandle &handle)
     int orig = cct->_conf->filestore_inject_stall;
     dout(5) << __FUNC__ << ": filestore_inject_stall " << orig << ", sleeping" << dendl;
     sleep(orig);
-    cct->_conf.set_val("filestore_inject_stall", "0");
+    cct->_conf->set_val("filestore_inject_stall", "0");
     dout(5) << __FUNC__ << ": done stalling" << dendl;
   }
 
@@ -2489,12 +2432,12 @@ void FileStore::_set_global_replay_guard(const coll_t& cid,
   int ret = object_map->sync();
   if (ret < 0) {
     derr << __FUNC__ << ": omap sync error " << cpp_strerror(ret) << dendl;
-    ceph_abort_msg("_set_global_replay_guard failed");
+    ceph_assert(0 == "_set_global_replay_guard failed");
   }
   ret = sync_filesystem(basedir_fd);
   if (ret < 0) {
     derr << __FUNC__ << ": sync_filesystem error " << cpp_strerror(ret) << dendl;
-    ceph_abort_msg("_set_global_replay_guard failed");
+    ceph_assert(0 == "_set_global_replay_guard failed");
   }
 
   char fn[PATH_MAX];
@@ -2503,7 +2446,7 @@ void FileStore::_set_global_replay_guard(const coll_t& cid,
   if (fd < 0) {
     int err = errno;
     derr << __FUNC__ << ": " << cid << " error " << cpp_strerror(err) << dendl;
-    ceph_abort_msg("_set_global_replay_guard failed");
+    ceph_assert(0 == "_set_global_replay_guard failed");
   }
 
   _inject_failure();
@@ -2516,7 +2459,7 @@ void FileStore::_set_global_replay_guard(const coll_t& cid,
   if (r < 0) {
     derr << __FUNC__ << ": fsetxattr " << GLOBAL_REPLAY_GUARD_XATTR
 	 << " got " << cpp_strerror(r) << dendl;
-    ceph_abort_msg("fsetxattr failed");
+    ceph_assert(0 == "fsetxattr failed");
   }
 
   // and make sure our xattr is durable.
@@ -2547,7 +2490,7 @@ int FileStore::_check_global_replay_guard(const coll_t& cid,
   int r = chain_fgetxattr(fd, GLOBAL_REPLAY_GUARD_XATTR, buf, sizeof(buf));
   if (r < 0) {
     dout(20) << __FUNC__ << ": no xattr" << dendl;
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     VOID_TEMP_FAILURE_RETRY(::close(fd));
     return 1;  // no xattr
   }
@@ -2555,7 +2498,7 @@ int FileStore::_check_global_replay_guard(const coll_t& cid,
   bl.append(buf, r);
 
   SequencerPosition opos;
-  auto p = bl.cbegin();
+  bufferlist::iterator p = bl.begin();
   decode(opos, p);
 
   VOID_TEMP_FAILURE_RETRY(::close(fd));
@@ -2573,7 +2516,7 @@ void FileStore::_set_replay_guard(const coll_t& cid,
   if (fd < 0) {
     int err = errno;
     derr << __FUNC__ << ": " << cid << " error " << cpp_strerror(err) << dendl;
-    ceph_abort_msg("_set_replay_guard failed");
+    ceph_assert(0 == "_set_replay_guard failed");
   }
   _set_replay_guard(fd, spos, 0, in_progress);
   VOID_TEMP_FAILURE_RETRY(::close(fd));
@@ -2616,7 +2559,7 @@ void FileStore::_set_replay_guard(int fd,
     fd, REPLAY_GUARD_XATTR, v.c_str(), v.length());
   if (r < 0) {
     derr << "fsetxattr " << REPLAY_GUARD_XATTR << " got " << cpp_strerror(r) << dendl;
-    ceph_abort_msg("fsetxattr failed");
+    ceph_assert(0 == "fsetxattr failed");
   }
 
   // and make sure our xattr is durable.
@@ -2640,7 +2583,7 @@ void FileStore::_close_replay_guard(const coll_t& cid,
   if (fd < 0) {
     int err = errno;
     derr << __FUNC__ << ": " << cid << " error " << cpp_strerror(err) << dendl;
-    ceph_abort_msg("_close_replay_guard failed");
+    ceph_assert(0 == "_close_replay_guard failed");
   }
   _close_replay_guard(fd, spos);
   VOID_TEMP_FAILURE_RETRY(::close(fd));
@@ -2670,7 +2613,7 @@ void FileStore::_close_replay_guard(int fd, const SequencerPosition& spos,
     fd, REPLAY_GUARD_XATTR, v.c_str(), v.length());
   if (r < 0) {
     derr << "fsetxattr " << REPLAY_GUARD_XATTR << " got " << cpp_strerror(r) << dendl;
-    ceph_abort_msg("fsetxattr failed");
+    ceph_assert(0 == "fsetxattr failed");
   }
 
   // and make sure our xattr is durable.
@@ -2732,14 +2675,14 @@ int FileStore::_check_replay_guard(int fd, const SequencerPosition& spos)
   int r = chain_fgetxattr(fd, REPLAY_GUARD_XATTR, buf, sizeof(buf));
   if (r < 0) {
     dout(20) << __FUNC__ << ": no xattr" << dendl;
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return 1;  // no xattr
   }
   bufferlist bl;
   bl.append(buf, r);
 
   SequencerPosition opos;
-  auto p = bl.cbegin();
+  bufferlist::iterator p = bl.begin();
   decode(opos, p);
   bool in_progress = false;
   if (!p.end())   // older journals don't have this
@@ -3004,7 +2947,7 @@ void FileStore::_do_transaction(
         uint32_t type = op->hint_type;
         bufferlist hint;
         i.decode_bl(hint);
-        auto hiter = hint.cbegin();
+        bufferlist::iterator hiter = hint.begin();
         if (type == Transaction::COLL_HINT_EXPECTED_NUM_OBJECTS) {
           uint32_t pg_num;
           uint64_t num_objs;
@@ -3107,7 +3050,7 @@ void FileStore::_do_transaction(
 
     case Transaction::OP_COLL_SETATTR:
     case Transaction::OP_COLL_RMATTR:
-      ceph_abort_msg("collection attr methods no longer implemented");
+      ceph_assert(0 == "collection attr methods no longer implemented");
       break;
 
     case Transaction::OP_COLL_RENAME:
@@ -3187,7 +3130,7 @@ void FileStore::_do_transaction(
       break;
     case Transaction::OP_SPLIT_COLLECTION:
       {
-	ceph_abort_msg("not legacy journal; upgrade to firefly first");
+	ceph_assert(0 == "not legacy journal; upgrade to firefly first");
       }
       break;
     case Transaction::OP_SPLIT_COLLECTION2:
@@ -3199,17 +3142,6 @@ void FileStore::_do_transaction(
         tracepoint(objectstore, split_coll2_enter, osr_name);
         r = _split_collection(cid, bits, rem, dest, spos);
         tracepoint(objectstore, split_coll2_exit, r);
-      }
-      break;
-
-    case Transaction::OP_MERGE_COLLECTION:
-      {
-        coll_t cid = i.get_cid(op->cid);
-        uint32_t bits = op->split_bits;
-        coll_t dest = i.get_cid(op->dest_cid);
-        tracepoint(objectstore, merge_coll_enter, osr_name);
-        r = _merge_collection(cid, bits, dest, spos);
-        tracepoint(objectstore, merge_coll_exit, r);
       }
       break;
 
@@ -3317,7 +3249,7 @@ void FileStore::_do_transaction(
 	  dump_open_fds(cct);
 	}
 
-	ceph_abort_msg("unexpected error");
+	ceph_assert(0 == "unexpected error");
       }
     }
 
@@ -3442,7 +3374,7 @@ int FileStore::read(
     if (errors != 0) {
       dout(0) << __FUNC__ << ": " << cid << "/" << oid << " " << offset << "~"
 	      << got << " ... BAD CRC:\n" << ss.str() << dendl;
-      ceph_abort_msg("bad crc on read");
+      ceph_assert(0 == "bad crc on read");
     }
   }
 
@@ -3630,7 +3562,7 @@ int FileStore::fiemap(CollectionHandle& ch, const ghobject_t& oid,
 done:
 
   dout(10) << __FUNC__ << ": " << cid << "/" << oid << " " << offset << "~" << len << " = " << r << " num_extents=" << destmap.size() << " " << destmap << dendl;
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   tracepoint(objectstore, fiemap_exit, r);
   return r;
 }
@@ -3871,7 +3803,7 @@ int FileStore::_clone(const coll_t& cid, const ghobject_t& oldoid, const ghobjec
   lfn_close(o);
  out2:
   dout(10) << __FUNC__ << ": " << cid << "/" << oldoid << " -> " << cid << "/" << newoid << " = " << r << dendl;
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   return r;
 }
 
@@ -4196,7 +4128,7 @@ void FileStore::sync_entry()
 	int err = write_op_seq(op_fd, cp);
 	if (err < 0) {
 	  derr << "Error during write_op_seq: " << cpp_strerror(err) << dendl;
-	  ceph_abort_msg("error during write_op_seq");
+	  ceph_assert(0 == "error during write_op_seq");
 	}
 
 	char s[NAME_MAX];
@@ -4218,7 +4150,7 @@ void FileStore::sync_entry()
 	  err = backend->sync_checkpoint(cid);
 	  if (err < 0) {
 	    derr << "ioctl WAIT_SYNC got " << cpp_strerror(err) << dendl;
-	    ceph_abort_msg("wait_sync got error");
+	    ceph_assert(0 == "wait_sync got error");
 	  }
 	  dout(20) << " done waiting for checkpoint " << cid << " to complete" << dendl;
 	}
@@ -4229,24 +4161,24 @@ void FileStore::sync_entry()
 	int err = object_map->sync();
 	if (err < 0) {
 	  derr << "object_map sync got " << cpp_strerror(err) << dendl;
-	  ceph_abort_msg("object_map sync returned error");
+	  ceph_assert(0 == "object_map sync returned error");
 	}
 
 	err = backend->syncfs();
 	if (err < 0) {
 	  derr << "syncfs got " << cpp_strerror(err) << dendl;
-	  ceph_abort_msg("syncfs returned error");
+	  ceph_assert(0 == "syncfs returned error");
 	}
 
 	err = write_op_seq(op_fd, cp);
 	if (err < 0) {
 	  derr << "Error during write_op_seq: " << cpp_strerror(err) << dendl;
-	  ceph_abort_msg("error during write_op_seq");
+	  ceph_assert(0 == "error during write_op_seq");
 	}
 	err = ::fsync(op_fd);
 	if (err < 0) {
 	  derr << "Error during fsync of op_seq: " << cpp_strerror(err) << dendl;
-	  ceph_abort_msg("error during fsync of op_seq");
+	  ceph_assert(0 == "error during fsync of op_seq");
 	}
       }
 
@@ -4611,7 +4543,7 @@ int FileStore::getattr(CollectionHandle& ch, const ghobject_t& oid, const char *
   }
  out:
   dout(10) << __FUNC__ << ": " << cid << "/" << oid << " '" << name << "' = " << r << dendl;
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   if (cct->_conf->filestore_debug_inject_read_err &&
       debug_mdata_eio(oid)) {
     return -EIO;
@@ -4688,7 +4620,7 @@ int FileStore::getattrs(CollectionHandle& ch, const ghobject_t& oid, map<string,
   }
  out:
   dout(10) << __FUNC__ << ": " << cid << "/" << oid << " = " << r << dendl;
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
 
   if (cct->_conf->filestore_debug_inject_read_err &&
       debug_mdata_eio(oid)) {
@@ -4724,7 +4656,7 @@ int FileStore::_setattrs(const coll_t& cid, const ghobject_t& oid, map<string,bu
 
   r = _fgetattrs(**fd, inline_set);
   incomplete_inline = (r == -E2BIG);
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   dout(15) << __FUNC__ << ": " << cid << "/" << oid
 	   << (incomplete_inline ? " (incomplete_inline, forcing omap)" : "")
 	   << dendl;
@@ -4776,7 +4708,7 @@ int FileStore::_setattrs(const coll_t& cid, const ghobject_t& oid, map<string,bu
     r = object_map->remove_xattrs(oid, omap_remove, &spos);
     if (r < 0 && r != -ENOENT) {
       dout(10) << __FUNC__ << ": could not remove_xattrs r = " << r << dendl;
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       goto out_close;
     } else {
       r = 0; // don't confuse the debug output
@@ -4787,7 +4719,7 @@ int FileStore::_setattrs(const coll_t& cid, const ghobject_t& oid, map<string,bu
     r = object_map->set_xattrs(oid, omap_set, &spos);
     if (r < 0) {
       dout(10) << __FUNC__ << ": could not set_xattrs r = " << r << dendl;
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       goto out_close;
     }
   }
@@ -4832,7 +4764,7 @@ int FileStore::_rmattr(const coll_t& cid, const ghobject_t& oid, const char *nam
     r = object_map->remove_xattrs(oid, to_remove, &spos);
     if (r < 0 && r != -ENOENT) {
       dout(10) << __FUNC__ << ": could not remove_xattrs index r = " << r << dendl;
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       goto out_close;
     }
   }
@@ -4892,7 +4824,7 @@ int FileStore::_rmattrs(const coll_t& cid, const ghobject_t& oid,
     r = object_map->get_all_xattrs(oid, &omap_attrs);
     if (r < 0 && r != -ENOENT) {
       dout(10) << __FUNC__ << ": could not get omap_attrs r = " << r << dendl;
-      if (r == -EIO && m_filestore_fail_eio) handle_eio();
+      ceph_assert(!m_filestore_fail_eio || r != -EIO);
       goto out_close;
     }
     r = object_map->remove_xattrs(oid, omap_attrs, &spos);
@@ -4968,7 +4900,7 @@ int FileStore::list_collections(vector<coll_t>& ls, bool include_temp)
   if (!dir) {
     r = -errno;
     derr << "tried opening directory " << fn << ": " << cpp_strerror(-r) << dendl;
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
 
@@ -4981,14 +4913,14 @@ int FileStore::list_collections(vector<coll_t>& ls, bool include_temp)
       if (int n = snprintf(filename, sizeof(filename), "%s/%s", fn, de->d_name);
 	  n >= static_cast<int>(sizeof(filename))) {
 	derr << __func__ << " path length overrun: " << n << dendl;
-	ceph_abort();
+	ceph_assert(false);
       }
 
       r = ::stat(filename, &sb);
       if (r < 0) {
 	r = -errno;
 	derr << "stat on " << filename << ": " << cpp_strerror(-r) << dendl;
-	if (r == -EIO && m_filestore_fail_eio) handle_eio();
+	ceph_assert(!m_filestore_fail_eio || r != -EIO);
 	break;
       }
       if (!S_ISDIR(sb.st_mode)) {
@@ -5020,7 +4952,7 @@ int FileStore::list_collections(vector<coll_t>& ls, bool include_temp)
   }
 
   ::closedir(dir);
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   tracepoint(objectstore, list_collections_exit, r);
   return r;
 }
@@ -5035,7 +4967,7 @@ int FileStore::collection_stat(const coll_t& c, struct stat *st)
   if (r < 0)
     r = -errno;
   dout(10) << __FUNC__ << ": " << fn << " = " << r << dendl;
-  if (r == -EIO && m_filestore_fail_eio) handle_eio();
+  ceph_assert(!m_filestore_fail_eio || r != -EIO);
   tracepoint(objectstore, collection_stat_exit, r);
   return r;
 }
@@ -5070,7 +5002,7 @@ int FileStore::collection_empty(const coll_t& cid, bool *empty)
   if (r < 0) {
     derr << __FUNC__ << ": collection_list_partial returned: "
          << cpp_strerror(r) << dendl;
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
   *empty = ls.empty();
@@ -5192,7 +5124,7 @@ int FileStore::collection_list(const coll_t& c,
   r = index->collection_list_partial(start, end, max, ls, next);
 
   if (r < 0) {
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
   dout(20) << "objects: " << *ls << dendl;
@@ -5231,7 +5163,7 @@ int FileStore::omap_get(CollectionHandle& ch, const ghobject_t &hoid,
   }
   r = object_map->get(hoid, header, out);
   if (r < 0 && r != -ENOENT) {
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
   tracepoint(objectstore, omap_get_exit, 0);
@@ -5293,7 +5225,7 @@ int FileStore::omap_get_keys(CollectionHandle& ch, const ghobject_t &hoid, set<s
   }
   r = object_map->get_keys(hoid, keys);
   if (r < 0 && r != -ENOENT) {
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
   tracepoint(objectstore, omap_get_keys_exit, 0);
@@ -5329,7 +5261,7 @@ int FileStore::omap_get_values(CollectionHandle& ch, const ghobject_t &hoid,
   }
   r = object_map->get_values(hoid, keys, out);
   if (r < 0 && r != -ENOENT) {
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     where = " (get_values)";
     goto out;
   }
@@ -5365,7 +5297,7 @@ int FileStore::omap_check_keys(CollectionHandle& ch, const ghobject_t &hoid,
   }
   r = object_map->check_keys(hoid, keys, out);
   if (r < 0 && r != -ENOENT) {
-    if (r == -EIO && m_filestore_fail_eio) handle_eio();
+    ceph_assert(!m_filestore_fail_eio || r != -EIO);
     return r;
   }
   tracepoint(objectstore, omap_check_keys_exit, 0);
@@ -5605,7 +5537,7 @@ int FileStore::_collection_move_rename(const coll_t& oldcid, const ghobject_t& o
 		 << oldcid << "/" << oldoid << " (dne, ignoring enoent)"
 		 << dendl;
       } else {
-	ceph_abort_msg("ERROR: source must exist");
+	ceph_assert(0 == "ERROR: source must exist");
       }
 
       if (!replaying) {
@@ -5727,7 +5659,7 @@ int FileStore::_omap_setkeys(const coll_t& cid, const ghobject_t &hoid,
     }
   }
 skip:
-  if (g_conf()->subsys.should_gather<ceph_subsys_filestore, 20>()) {
+  if (g_conf->subsys.should_gather<ceph_subsys_filestore, 20>()) {
     for (auto& p : aset) {
       dout(20) << __FUNC__ << ":  set " << p.first << dendl;
     }
@@ -5798,123 +5730,6 @@ int FileStore::_omap_setheader(const coll_t& cid, const ghobject_t &hoid,
       return r;
   }
   return object_map->set_header(hoid, bl, &spos);
-}
-
-int FileStore::_merge_collection(const coll_t& cid,
-				 uint32_t bits,
-				 coll_t dest,
-				 const SequencerPosition &spos)
-{
-  dout(15) << __FUNC__ << ": " << cid << " " << dest
-	   << " bits " << bits << dendl;
-  int r = 0;
-
-  if (!collection_exists(cid)) {
-    dout(2) << __FUNC__ << ": " << cid << " DNE" << dendl;
-    ceph_assert(replaying);
-    return 0;
-  }
-  if (!collection_exists(dest)) {
-    dout(2) << __FUNC__ << ": " << dest << " DNE" << dendl;
-    ceph_assert(replaying);
-    return 0;
-  }
-
-  // set bits
-  if (_check_replay_guard(cid, spos) > 0)
-    _collection_set_bits(dest, bits);
-
-  spg_t pgid;
-  bool is_pg = dest.is_pg(&pgid);
-  ceph_assert(is_pg);
-
-  int dstcmp = _check_replay_guard(dest, spos);
-  if (dstcmp < 0)
-    return 0;
-
-  int srccmp = _check_replay_guard(cid, spos);
-  if (srccmp < 0)
-    return 0;
-
-  _set_global_replay_guard(cid, spos);
-  _set_replay_guard(cid, spos, true);
-  _set_replay_guard(dest, spos, true);
-
-  // main collection
-  {
-    Index from;
-    r = get_index(cid, &from);
-
-    Index to;
-    if (!r)
-      r = get_index(dest, &to);
-
-    if (!r) {
-      ceph_assert(from.index);
-      RWLock::WLocker l1((from.index)->access_lock);
-
-      ceph_assert(to.index);
-      RWLock::WLocker l2((to.index)->access_lock);
-
-      r = from->merge(bits, to.index);
-    }
-  }
-
-  // temp too
-  {
-    Index from;
-    r = get_index(cid.get_temp(), &from);
-
-    Index to;
-    if (!r)
-      r = get_index(dest.get_temp(), &to);
-
-    if (!r) {
-      ceph_assert(from.index);
-      RWLock::WLocker l1((from.index)->access_lock);
-
-      ceph_assert(to.index);
-      RWLock::WLocker l2((to.index)->access_lock);
-
-      r = from->merge(bits, to.index);
-    }
-  }
-
-  // remove source
-  _destroy_collection(cid);
-
-  _close_replay_guard(dest, spos);
-  _close_replay_guard(dest.get_temp(), spos);
-  // no need to close guards on cid... it's removed.
-
-  if (!r && cct->_conf->filestore_debug_verify_split) {
-    vector<ghobject_t> objects;
-    ghobject_t next;
-    while (1) {
-      collection_list(
-	dest,
-	next, ghobject_t::get_max(),
-	get_ideal_list_max(),
-	&objects,
-	&next);
-      if (objects.empty())
-	break;
-      for (vector<ghobject_t>::iterator i = objects.begin();
-	   i != objects.end();
-	   ++i) {
-	if (!i->match(bits, pgid.pgid.ps())) {
-	  dout(20) << __FUNC__ << ": " << *i << " does not belong in "
-		   << cid << dendl;
-	  ceph_assert(i->match(bits, pgid.pgid.ps()));
-	}
-      }
-      objects.clear();
-    }
-  }
-
-  dout(15) << __FUNC__ << ": " << cid << " " << dest << " bits " << bits
-	   << " = " << r << dendl;
-  return r;
 }
 
 int FileStore::_split_collection(const coll_t& cid,
@@ -6083,7 +5898,7 @@ const char** FileStore::get_tracked_conf_keys() const
   return KEYS;
 }
 
-void FileStore::handle_conf_change(const ConfigProxy& conf,
+void FileStore::handle_conf_change(const struct md_config_t *conf,
 			  const std::set <std::string> &changed)
 {
   if (changed.count("filestore_max_inline_xattr_size") ||
@@ -6155,12 +5970,8 @@ int FileStore::set_throttle_params()
     cct->_conf->filestore_queue_low_threshhold,
     cct->_conf->filestore_queue_high_threshhold,
     cct->_conf->filestore_expected_throughput_bytes,
-    cct->_conf->filestore_queue_high_delay_multiple?
-    cct->_conf->filestore_queue_high_delay_multiple:
-    cct->_conf->filestore_queue_high_delay_multiple_bytes,
-    cct->_conf->filestore_queue_max_delay_multiple?
-    cct->_conf->filestore_queue_max_delay_multiple:
-    cct->_conf->filestore_queue_max_delay_multiple_bytes,
+    cct->_conf->filestore_queue_high_delay_multiple,
+    cct->_conf->filestore_queue_max_delay_multiple,
     cct->_conf->filestore_queue_max_bytes,
     &ss);
 
@@ -6168,12 +5979,8 @@ int FileStore::set_throttle_params()
     cct->_conf->filestore_queue_low_threshhold,
     cct->_conf->filestore_queue_high_threshhold,
     cct->_conf->filestore_expected_throughput_ops,
-    cct->_conf->filestore_queue_high_delay_multiple?
-    cct->_conf->filestore_queue_high_delay_multiple:
-    cct->_conf->filestore_queue_high_delay_multiple_ops,
-    cct->_conf->filestore_queue_max_delay_multiple?
-    cct->_conf->filestore_queue_max_delay_multiple:
-    cct->_conf->filestore_queue_max_delay_multiple_ops,
+    cct->_conf->filestore_queue_high_delay_multiple,
+    cct->_conf->filestore_queue_max_delay_multiple,
     cct->_conf->filestore_queue_max_ops,
     &ss);
 
@@ -6227,11 +6034,6 @@ void FileStore::dump_transactions(vector<ObjectStore::Transaction>& ls, uint64_t
   m_filestore_dump_fmt.close_section();
   m_filestore_dump_fmt.flush(m_filestore_dump);
   m_filestore_dump.flush();
-}
-
-void FileStore::get_db_statistics(Formatter* f)
-{
-  object_map->db->get_statistics(f);
 }
 
 void FileStore::set_xattr_limits_via_conf()
@@ -6323,7 +6125,7 @@ void FSSuperblock::encode(bufferlist &bl) const
   ENCODE_FINISH(bl);
 }
 
-void FSSuperblock::decode(bufferlist::const_iterator &bl)
+void FSSuperblock::decode(bufferlist::iterator &bl)
 {
   DECODE_START(2, bl);
   compat_features.decode(bl);

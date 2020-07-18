@@ -1,16 +1,14 @@
 // -*- mode:C; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
-
 /**
  * Crypto filters for Put/Post/Get operations.
  */
-
 #include <rgw/rgw_op.h>
 #include <rgw/rgw_crypt.h>
 #include <auth/Crypto.h>
 #include <rgw/rgw_b64.h>
 #include <rgw/rgw_rest_s3.h>
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include <boost/utility/string_view.hpp>
 #include <rgw/rgw_keystone.h>
 #include "include/str_map.h"
@@ -39,7 +37,7 @@ private:
   CephContext* cct;
   uint8_t key[AES_256_KEYSIZE];
 public:
-  explicit AES_256_CTR(CephContext* cct): cct(cct) {
+  AES_256_CTR(CephContext* cct): cct(cct) {
   }
   ~AES_256_CTR() {
     memset(key, 0, AES_256_KEYSIZE);
@@ -202,7 +200,7 @@ private:
   CephContext* cct;
   uint8_t key[AES_256_KEYSIZE];
 public:
-  explicit AES_256_CBC(CephContext* cct): cct(cct) {
+  AES_256_CBC(CephContext* cct): cct(cct) {
   }
   ~AES_256_CBC() {
     memset(key, 0, AES_256_KEYSIZE);
@@ -538,7 +536,7 @@ int RGWGetObj_BlockDecrypt::read_manifest(bufferlist& manifest_bl) {
   parts_len.clear();
   RGWObjManifest manifest;
   if (manifest_bl.length()) {
-    auto miter = manifest_bl.cbegin();
+    bufferlist::iterator miter = manifest_bl.begin();
     try {
       decode(manifest, miter);
     } catch (buffer::error& err) {
@@ -679,49 +677,69 @@ int RGWGetObj_BlockDecrypt::flush() {
 }
 
 RGWPutObj_BlockEncrypt::RGWPutObj_BlockEncrypt(CephContext* cct,
-                                               rgw::putobj::DataProcessor *next,
-                                               std::unique_ptr<BlockCrypt> crypt)
-  : Pipe(next),
+                                               RGWPutObjDataProcessor* next,
+                                               std::unique_ptr<BlockCrypt> crypt):
+    RGWPutObj_Filter(next),
     cct(cct),
     crypt(std::move(crypt)),
-    block_size(this->crypt->get_block_size())
+    ofs(0),
+    cache()
 {
+  block_size = this->crypt->get_block_size();
 }
 
-int RGWPutObj_BlockEncrypt::process(bufferlist&& data, uint64_t logical_offset)
-{
-  ldout(cct, 25) << "Encrypt " << data.length() << " bytes" << dendl;
+RGWPutObj_BlockEncrypt::~RGWPutObj_BlockEncrypt() {
+}
 
-  // adjust logical offset to beginning of cached data
-  ceph_assert(logical_offset >= cache.length());
-  logical_offset -= cache.length();
+int RGWPutObj_BlockEncrypt::handle_data(bufferlist& bl,
+                                        off_t in_ofs,
+                                        void **phandle,
+                                        rgw_raw_obj *pobj,
+                                        bool *again) {
+  int res = 0;
+  ldout(cct, 25) << "Encrypt " << bl.length() << " bytes" << dendl;
 
-  const bool flush = (data.length() == 0);
-  cache.claim_append(data);
+  if (*again) {
+    bufferlist no_data;
+    res = next->handle_data(no_data, in_ofs, phandle, pobj, again);
+    //if *again is not set to false, we will have endless loop
+    //drop info on log
+    if (*again) {
+      ldout(cct, 20) << "*again==true" << dendl;
+    }
+    return res;
+  }
 
-  uint64_t proc_size = cache.length() & ~(block_size - 1);
-  if (flush) {
+  cache.append(bl);
+  off_t proc_size = cache.length() & ~(block_size - 1);
+  if (bl.length() == 0) {
     proc_size = cache.length();
   }
   if (proc_size > 0) {
-    bufferlist in, out;
-    cache.splice(0, proc_size, &in);
-    if (!crypt->encrypt(in, 0, proc_size, out, logical_offset)) {
+    bufferlist data;
+    if (! crypt->encrypt(cache, 0, proc_size, data, ofs) ) {
       return -ERR_INTERNAL_ERROR;
     }
-    int r = Pipe::process(std::move(out), logical_offset);
-    logical_offset += proc_size;
-    if (r < 0)
-      return r;
+    res = next->handle_data(data, ofs, phandle, pobj, again);
+    ofs += proc_size;
+    cache.splice(0, proc_size);
+    if (res < 0)
+      return res;
   }
 
-  if (flush) {
+  if (bl.length() == 0) {
     /*replicate 0-sized handle_data*/
-    return Pipe::process({}, logical_offset);
+    res = next->handle_data(bl, ofs, phandle, pobj, again);
   }
-  return 0;
+  return res;
 }
 
+int RGWPutObj_BlockEncrypt::throttle_data(void *handle,
+                                          const rgw_raw_obj& obj,
+                                          uint64_t size,
+                                          bool need_to_wait) {
+  return next->throttle_data(handle, obj, size, need_to_wait);
+}
 
 std::string create_random_key_selector(CephContext * const cct) {
   char random[AES_256_KEYSIZE];

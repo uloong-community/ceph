@@ -14,7 +14,6 @@
 #include "rocksdb/slice.h"
 #include "rocksdb/statistics.h"
 #include "rocksdb/status.h"
-#include "util/file_reader_writer.h"
 #include "utilities/blob_db/blob_log_format.h"
 
 namespace rocksdb {
@@ -40,7 +39,7 @@ class Reader {
 
   // Create a reader that will return log records from "*file".
   // "*file" must remain live while this Reader is in use.
-  Reader(std::unique_ptr<RandomAccessFileReader>&& file_reader, Env* env,
+  Reader(std::unique_ptr<SequentialFileReader>&& file_reader, Env* env,
          Statistics* statistics);
 
   ~Reader() = default;
@@ -67,7 +66,7 @@ class Reader {
   uint64_t GetNextByte() const { return next_byte_; }
 
  private:
-  const std::unique_ptr<RandomAccessFileReader> file_;
+  const std::unique_ptr<SequentialFileReader> file_;
   Env* env_;
   Statistics* statistics_;
 

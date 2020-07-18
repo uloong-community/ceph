@@ -23,12 +23,9 @@
  * PGQuery - query another OSD as to the contents of their PGs
  */
 
-class MOSDPGQuery : public MessageInstance<MOSDPGQuery> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 4;
-  static constexpr int COMPAT_VERSION = 4;
+class MOSDPGQuery : public Message {
+  static const int HEAD_VERSION = 4;
+  static const int COMPAT_VERSION = 4;
 
   version_t epoch = 0;
 
@@ -36,13 +33,13 @@ private:
   version_t get_epoch() const { return epoch; }
   map<spg_t, pg_query_t>  pg_list;
 
-  MOSDPGQuery() : MessageInstance(MSG_OSD_PG_QUERY,
+  MOSDPGQuery() : Message(MSG_OSD_PG_QUERY,
 			  HEAD_VERSION,
 			  COMPAT_VERSION) {
     set_priority(CEPH_MSG_PRIO_HIGH);
   }
   MOSDPGQuery(epoch_t e, map<spg_t,pg_query_t>& ls) :
-    MessageInstance(MSG_OSD_PG_QUERY,
+    Message(MSG_OSD_PG_QUERY,
 	    HEAD_VERSION,
 	    COMPAT_VERSION),
     epoch(e) {
@@ -53,7 +50,7 @@ private:
   ~MOSDPGQuery() override {}
 
 public:  
-  std::string_view get_type_name() const override { return "pg_query"; }
+  const char *get_type_name() const override { return "pg_query"; }
   void print(ostream& out) const override {
     out << "pg_query(";
     for (map<spg_t,pg_query_t>::const_iterator p = pg_list.begin();
@@ -71,7 +68,7 @@ public:
     encode(pg_list, payload, features);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(epoch, p);
     decode(pg_list, p);
   }

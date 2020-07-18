@@ -3,13 +3,14 @@ from nose import SkipTest
 from nose.tools import eq_ as eq, ok_ as ok, assert_raises
 from rados import (Rados, Error, RadosStateError, Object, ObjectExists,
                    ObjectNotFound, ObjectBusy, requires, opt,
-                   LIBRADOS_ALL_NSPACES, WriteOpCtx, ReadOpCtx,
+                   ANONYMOUS_AUID, ADMIN_AUID, LIBRADOS_ALL_NSPACES, WriteOpCtx, ReadOpCtx,
                    LIBRADOS_SNAP_HEAD, LIBRADOS_OPERATION_BALANCE_READS, LIBRADOS_OPERATION_SKIPRWLOCKS, MonitorLog)
 import time
 import threading
 import json
 import errno
 import os
+import re
 import sys
 
 # Are we running Python 2.x
@@ -179,6 +180,11 @@ class TestRados(object):
         finally:
             self.rados.delete_pool(poolname)
 
+    def test_create_auid(self):
+        self.rados.create_pool('foo', 100)
+        assert self.rados.pool_exists('foo')
+        self.rados.delete_pool('foo')
+
     def test_eexist(self):
         self.rados.create_pool('foo')
         assert_raises(ObjectExists, self.rados.create_pool, 'foo')
@@ -221,7 +227,7 @@ class TestRados(object):
                 eq(ret, 0)
 
                 try:
-                    cmd = {"prefix":"osd tier cache-mode", "pool":"foo-cache", "tierpool":"foo-cache", "mode":"readonly", "yes_i_really_mean_it": True}
+                    cmd = {"prefix":"osd tier cache-mode", "pool":"foo-cache", "tierpool":"foo-cache", "mode":"readonly", "sure":"--yes-i-really-mean-it"}
                     ret, buf, errs = self.rados.mon_command(json.dumps(cmd), b'', timeout=30)
                     eq(ret, 0)
 
@@ -240,7 +246,7 @@ class TestRados(object):
 
     def test_get_fsid(self):
         fsid = self.rados.get_fsid()
-        eq(len(fsid), 36)
+        assert re.match('[0-9a-f\-]{36}', fsid, re.I)
 
     def test_blacklist_add(self):
         self.rados.blacklist_add("1.2.3.4/123", 1)
@@ -304,6 +310,10 @@ class TestIoctx(object):
                    'num_wr': 0,
                    'num_objects_degraded': 0,
                    'num_rd': 0})
+
+    def test_change_auid(self):
+        self.ioctx.change_auid(ANONYMOUS_AUID)
+        self.ioctx.change_auid(ADMIN_AUID)
 
     def test_write(self):
         self.ioctx.write('abc', b'abc')
@@ -961,6 +971,10 @@ class TestIoctx2(object):
                    'num_wr': 0,
                    'num_objects_degraded': 0,
                    'num_rd': 0})
+
+    def test_change_auid(self):
+        self.ioctx2.change_auid(ANONYMOUS_AUID)
+        self.ioctx2.change_auid(ADMIN_AUID)
 
 
 class TestObject(object):

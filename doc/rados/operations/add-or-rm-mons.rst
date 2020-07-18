@@ -106,7 +106,7 @@ on ``mon.a``).
 
 #. Retrieve the monitor map, where ``{tmp}`` is the path to 
    the retrieved monitor map, and ``{map-filename}`` is the name of the file 
-   containing the retrieved monitor map. :: 
+   containing the retrieved monitor monitor map. :: 
 
 	ceph mon getmap -o {tmp}/{map-filename}
 
@@ -119,9 +119,9 @@ on ``mon.a``).
 	
 
 #. Start the new monitor and it will automatically join the cluster.
-   The daemon needs to know which address to bind to, via either the
-   ``--public-addr {ip}`` or ``--public-network {network}`` argument.
-   For example::
+   The daemon needs to know which address to bind to, either via
+   ``--public-addr {ip:port}`` or by setting ``mon addr`` in the
+   appropriate section of ``ceph.conf``.  For example::
 
 	ceph-mon -i {mon-id} --public-addr {ip:port}
 
@@ -306,7 +306,7 @@ networks  are unable to communicate.  Use the following procedure:
 
 #. Retrieve the monitor map, where ``{tmp}`` is the path to 
    the retrieved monitor map, and ``{filename}`` is the name of the file 
-   containing the retrieved monitor map. :: 
+   containing the retrieved monitor monitor map. :: 
 
 	ceph mon getmap -o {tmp}/{filename}
 

@@ -53,7 +53,7 @@ class InoTable : public MDSTable {
     encode(free, bl);
     ENCODE_FINISH(bl);
   }
-  void decode_state(bufferlist::const_iterator& bl) override {
+  void decode_state(bufferlist::iterator& bl) override {
     DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
     decode(free, bl);
     projected_free = free;
@@ -65,7 +65,7 @@ class InoTable : public MDSTable {
   void encode(bufferlist& bl) const {
     encode_state(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     decode_state(bl);
   }
   void dump(Formatter *f) const;
@@ -96,7 +96,19 @@ class InoTable : public MDSTable {
    *
    * @return true if the table was modified
    */
-  bool force_consume_to(inodeno_t ino);
+  bool force_consume_to(inodeno_t ino)
+  {
+    if (free.contains(ino)) {
+      inodeno_t min = free.begin().get_start();
+      std::cerr << "Erasing " << min << " to " << ino << std::endl;
+      free.erase(min, ino - min + 1);
+      projected_free = free;
+      projected_version = ++version;
+      return true;
+    } else {
+      return false;
+    }
+  }
 };
 WRITE_CLASS_ENCODER(InoTable)
 

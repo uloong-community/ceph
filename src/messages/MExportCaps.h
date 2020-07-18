@@ -19,25 +19,22 @@
 #include "msg/Message.h"
 
 
-class MExportCaps : public MessageInstance<MExportCaps> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 1;
-public:
+class MExportCaps : public Message {
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 1;
+ public:  
   inodeno_t ino;
   bufferlist cap_bl;
   map<client_t,entity_inst_t> client_map;
   map<client_t,client_metadata_t> client_metadata_map;
 
-protected:
   MExportCaps() :
-    MessageInstance(MSG_MDS_EXPORTCAPS, HEAD_VERSION, COMPAT_VERSION) {}
+    Message(MSG_MDS_EXPORTCAPS, HEAD_VERSION, COMPAT_VERSION) {}
+private:
   ~MExportCaps() override {}
 
 public:
-  std::string_view get_type_name() const override { return "export_caps"; }
+  const char *get_type_name() const override { return "export_caps"; }
   void print(ostream& o) const override {
     o << "export_caps(" << ino << ")";
   }
@@ -50,7 +47,7 @@ public:
     encode(client_metadata_map, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(ino, p);
     decode(cap_bl, p);
     decode(client_map, p);

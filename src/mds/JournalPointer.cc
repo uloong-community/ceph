@@ -18,7 +18,6 @@
 #include "common/Cond.h"
 #include "osdc/Objecter.h"
 #include "mds/mdstypes.h"
-#include "msg/Messenger.h"
 
 #include "mds/JournalPointer.h"
 
@@ -44,7 +43,7 @@ std::string JournalPointer::get_object_id() const
  */
 int JournalPointer::load(Objecter *objecter)
 {
-  ceph_assert(objecter != NULL);
+  assert(objecter != NULL);
 
   // Blocking read of data
   std::string const object_id = get_object_id();
@@ -57,7 +56,7 @@ int JournalPointer::load(Objecter *objecter)
 
   // Construct JournalPointer result, null or decoded data
   if (r == 0) {
-    auto q = data.cbegin();
+    bufferlist::iterator q = data.begin();
     try {
       decode(q);
     } catch (const buffer::error &e) {
@@ -77,9 +76,9 @@ int JournalPointer::load(Objecter *objecter)
  */
 int JournalPointer::save(Objecter *objecter) const
 {
-  ceph_assert(objecter != NULL);
+  assert(objecter != NULL);
   // It is not valid to persist a null pointer
-  ceph_assert(!is_null());
+  assert(!is_null());
 
   // Serialize JournalPointer object
   bufferlist data;
@@ -109,7 +108,7 @@ int JournalPointer::save(Objecter *objecter) const
  */
 void JournalPointer::save(Objecter *objecter, Context *completion) const
 {
-  ceph_assert(objecter != NULL);
+  assert(objecter != NULL);
 
   bufferlist data;
   encode(data);

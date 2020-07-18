@@ -41,11 +41,10 @@
 #include "spdk/queue.h"
 #include "spdk/mmio.h"
 
-/* Allocate 1 << 15 (32K) descriptors per channel by default. */
+/* Allocate 2 << 15 (32K) descriptors per channel by default. */
 #define IOAT_DEFAULT_ORDER			15
 
 struct ioat_descriptor {
-	uint64_t		phys_addr;
 	spdk_ioat_req_cb	callback_fn;
 	void			*callback_arg;
 };
@@ -53,7 +52,7 @@ struct ioat_descriptor {
 /* One of these per allocated PCI device. */
 struct spdk_ioat_chan {
 	/* Opaque handle to upper layer */
-	struct spdk_pci_device		*device;
+	void                *device;
 	uint64_t            max_xfer_size;
 	volatile struct spdk_ioat_registers *regs;
 
@@ -67,6 +66,7 @@ struct spdk_ioat_chan {
 
 	struct ioat_descriptor		*ring;
 	union spdk_ioat_hw_desc		*hw_ring;
+	uint64_t			hw_ring_phys_addr;
 	uint32_t			dma_capabilities;
 
 	/* tailq entry for attached_chans */

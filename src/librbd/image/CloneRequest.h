@@ -4,11 +4,10 @@
 #ifndef CEPH_LIBRBD_IMAGE_CLONE_REQUEST_H
 #define CEPH_LIBRBD_IMAGE_CLONE_REQUEST_H
 
-#include "include/rbd/librbd.hpp"
 #include "cls/rbd/cls_rbd_types.h"
+#include "include/rbd/librbd.hpp"
 #include "librbd/internal.h"
 
-class ConfigProxy;
 class Context;
 
 using librados::IoCtx;
@@ -19,33 +18,24 @@ namespace image {
 template <typename ImageCtxT = ImageCtx>
 class CloneRequest {
 public:
-  static CloneRequest *create(ConfigProxy& config, IoCtx& parent_io_ctx,
-                              const std::string& parent_image_id,
-                              const std::string& parent_snap_name,
-                              uint64_t parent_snap_id,
-                              IoCtx &c_ioctx, const std::string &c_name,
+  static CloneRequest *create(ImageCtxT *p_imctx, IoCtx &c_ioctx,
+                              const std::string &c_name,
                               const std::string &c_id, ImageOptions c_options,
 			      const std::string &non_primary_global_image_id,
 			      const std::string &primary_mirror_uuid,
 			      ContextWQ *op_work_queue, Context *on_finish) {
-    return new CloneRequest(config, parent_io_ctx, parent_image_id,
-                            parent_snap_name, parent_snap_id, c_ioctx, c_name,
-                            c_id, c_options, non_primary_global_image_id,
-                            primary_mirror_uuid, op_work_queue, on_finish);
+    return new CloneRequest(p_imctx, c_ioctx, c_name, c_id, c_options,
+                            non_primary_global_image_id, primary_mirror_uuid,
+                            op_work_queue, on_finish);
   }
 
-  CloneRequest(ConfigProxy& config, IoCtx& parent_io_ctx,
-               const std::string& parent_image_id,
-               const std::string& parent_snap_name,
-               uint64_t parent_snap_id,
-               IoCtx &c_ioctx, const std::string &c_name,
+  CloneRequest(ImageCtxT *p_imctx, IoCtx &c_ioctx, const std::string &c_name,
                const std::string &c_id, ImageOptions c_options,
                const std::string &non_primary_global_image_id,
                const std::string &primary_mirror_uuid,
                ContextWQ *op_work_queue, Context *on_finish);
 
   void send();
-
 private:
   /**
    * @verbatim
@@ -53,24 +43,32 @@ private:
    * <start>
    *    |
    *    v
-   * OPEN PARENT
+   * VALIDATE CHILD
    *    |
    *    v
-   * VALIDATE CHILD                    <finish>
-   *    |                                 ^
-   *    v                                 |
-   * CREATE CHILD * * * * * * * * * > CLOSE PARENT
+   * CREATE CHILD                     <finish>
    *    |                                 ^
    *    v                                 |
    * OPEN CHILD * * * * * * * * * * > REMOVE CHILD
    *    |                                 ^
    *    v                                 |
-   * ATTACH PARENT  * * * * * * * * > CLOSE CHILD
+   * SET PARENT * * * * * * * * * * > CLOSE IMAGE
    *    |                               ^
-   *    v                               *
-   * ATTACH CHILD * * * * * * * * * * * *
-   *    |                               *
-   *    v                               *
+   *    |\--------\                     *
+   *    |         |                     *
+   *    |         v (clone v2 disabled) *
+   *    |     V1 ADD CHILD  * * * * * * ^
+   *    |         |                     *
+   *    |         v                     *
+   *    |     V1 VALIDATE PROTECTED * * ^
+   *    |         |                     *
+   *    v         |                     *
+   * V2 SET CLONE * * * * * * * * * * * ^
+   *    |         |                     *
+   *    v         |                     *
+   * V2 ATTACH CHILD  * * * * * * * * * *
+   *    |         |                     *
+   *    v         v                     *
    * GET PARENT META  * * * * * * * * * ^
    *    |                               *
    *    v (skip if not needed)          *
@@ -83,10 +81,7 @@ private:
    * SET MIRROR ENABLED * * * * * * * * *
    *    |
    *    v
-   * CLOSE CHILD
-   *    |
-   *    v
-   * CLOSE PARENT
+   * CLOSE IMAGE
    *    |
    *    v
    * <finish>
@@ -94,18 +89,12 @@ private:
    * @endverbatim
    */
 
-  ConfigProxy& m_config;
-  IoCtx &m_parent_io_ctx;
-  std::string m_parent_image_id;
-  std::string m_parent_snap_name;
-  uint64_t m_parent_snap_id;
-  ImageCtxT *m_parent_image_ctx;
-
+  ImageCtxT *m_p_imctx;
   IoCtx &m_ioctx;
   std::string m_name;
   std::string m_id;
   ImageOptions m_opts;
-  cls::rbd::ParentImageSpec m_pspec;
+  ParentSpec m_pspec;
   ImageCtxT *m_imctx;
   cls::rbd::MirrorMode m_mirror_mode = cls::rbd::MIRROR_MODE_DISABLED;
   const std::string m_non_primary_global_image_id;
@@ -117,6 +106,7 @@ private:
   CephContext *m_cct;
   uint32_t m_clone_format = 2;
   bool m_use_p_features;
+  uint64_t m_p_features;
   uint64_t m_features;
   map<string, bufferlist> m_pairs;
   std::string m_last_metadata_key;
@@ -125,47 +115,49 @@ private:
   int m_r_saved = 0;
 
   void validate_options();
-
-  void open_parent();
-  void handle_open_parent(int r);
-
   void validate_parent();
 
-  void validate_child();
+  void send_validate_child();
   void handle_validate_child(int r);
 
-  void create_child();
-  void handle_create_child(int r);
+  void send_create();
+  void handle_create(int r);
 
-  void open_child();
-  void handle_open_child(int r);
+  void send_open();
+  void handle_open(int r);
 
-  void attach_parent();
-  void handle_attach_parent(int r);
+  void send_set_parent();
+  void handle_set_parent(int r);
 
-  void attach_child();
-  void handle_attach_child(int r);
+  void send_v2_set_op_feature();
+  void handle_v2_set_op_feature(int r);
 
-  void metadata_list();
+  void send_v2_child_attach();
+  void handle_v2_child_attach(int r);
+
+  void send_v1_add_child();
+  void handle_v1_add_child(int r);
+
+  void send_v1_refresh();
+  void handle_v1_refresh(int r);
+
+  void send_metadata_list();
   void handle_metadata_list(int r);
 
-  void metadata_set();
+  void send_metadata_set();
   void handle_metadata_set(int r);
 
   void get_mirror_mode();
   void handle_get_mirror_mode(int r);
 
-  void enable_mirror();
+  void send_enable_mirror();
   void handle_enable_mirror(int r);
 
-  void close_child();
-  void handle_close_child(int r);
+  void send_close();
+  void handle_close(int r);
 
-  void remove_child();
-  void handle_remove_child(int r);
-
-  void close_parent();
-  void handle_close_parent(int r);
+  void send_remove();
+  void handle_remove(int r);
 
   void complete(int r);
 };

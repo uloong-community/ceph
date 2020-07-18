@@ -18,9 +18,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include "gtest/gtest.h"
-#include "common/ceph_context.h"
 #include "common/config.h"
-#include "common/Mutex.h"
 #include "compressor/Compressor.h"
 #include "compressor/CompressionPlugin.h"
 #include "global/global_context.h"
@@ -34,7 +32,7 @@ public:
 
   CompressorTest() {
     // note for later
-    old_zlib_isal = g_conf()->compressor_zlib_isal;
+    old_zlib_isal = g_conf->compressor_zlib_isal;
 
     plugin = GetParam();
     size_t pos = plugin.find('/');
@@ -42,20 +40,20 @@ public:
       string isal = plugin.substr(pos + 1);
       plugin = plugin.substr(0, pos);
       if (isal == "isal") {
-	g_conf().set_val("compressor_zlib_isal", "true");
-	g_ceph_context->_conf.apply_changes(nullptr);
+	g_conf->set_val("compressor_zlib_isal", "true");
+	g_ceph_context->_conf->apply_changes(NULL);
       } else if (isal == "noisal") {
-	g_conf().set_val("compressor_zlib_isal", "false");
-	g_ceph_context->_conf.apply_changes(nullptr);
+	g_conf->set_val("compressor_zlib_isal", "false");
+	g_ceph_context->_conf->apply_changes(NULL);
       } else {
-	ceph_abort_msg("bad option");
+	assert(0 == "bad option");
       }
     }
     cout << "[plugin " << plugin << " (" << GetParam() << ")]" << std::endl;
   }
   ~CompressorTest() override {
-    g_conf().set_val("compressor_zlib_isal", old_zlib_isal ? "true" : "false");
-    g_ceph_context->_conf.apply_changes(nullptr);
+    g_conf->set_val("compressor_zlib_isal", old_zlib_isal ? "true" : "false");
+    g_ceph_context->_conf->apply_changes(NULL);
   }
 
   void SetUp() override {
@@ -176,7 +174,7 @@ TEST_P(CompressorTest, compress_decompress)
   after.clear();
   size_t compressed_len = out.length();
   out.append_zero(12);
-  auto it = out.cbegin();
+  auto it = out.begin();
   res = compressor->decompress(it, compressed_len, after);
   EXPECT_EQ(res, 0);
   EXPECT_TRUE(exp.contents_equal(after));
@@ -201,7 +199,7 @@ TEST_P(CompressorTest, compress_decompress)
   size_t prefix_len = prefix.length();
   prefix.claim_append(out);
   out.swap(prefix);
-  it = out.cbegin();
+  it = out.begin();
   it.advance(prefix_len);
   res = compressor->decompress(it, compressed_len, after);
   EXPECT_EQ(res, 0);
@@ -344,15 +342,15 @@ INSTANTIATE_TEST_CASE_P(
 
 TEST(ZlibCompressor, zlib_isal_compatibility)
 {
-  g_conf().set_val("compressor_zlib_isal", "true");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_conf->set_val("compressor_zlib_isal", "true");
+  g_ceph_context->_conf->apply_changes(NULL);
   CompressorRef isal = Compressor::create(g_ceph_context, "zlib");
   if (!isal) {
     // skip the test if the plugin is not ready
     return;
   }
-  g_conf().set_val("compressor_zlib_isal", "false");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_conf->set_val("compressor_zlib_isal", "false");
+  g_ceph_context->_conf->apply_changes(NULL);
   CompressorRef zlib = Compressor::create(g_ceph_context, "zlib");
   char test[101];
   srand(time(0));
@@ -397,7 +395,7 @@ TEST(CompressionPlugin, all)
   EXPECT_EQ(0, factory->factory(&compressor, &ss));
   EXPECT_TRUE(compressor.get());
   {
-    std::lock_guard l(reg->lock);
+    Mutex::Locker l(reg->lock);
     EXPECT_EQ(-ENOENT, reg->remove("compressor", "does not exist"));
     EXPECT_EQ(0, reg->remove("compressor", "example"));
     EXPECT_EQ(0, reg->load("compressor", "example"));
@@ -408,15 +406,15 @@ TEST(CompressionPlugin, all)
 
 TEST(ZlibCompressor, isal_compress_zlib_decompress_random)
 {
-  g_conf().set_val("compressor_zlib_isal", "true");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_conf->set_val("compressor_zlib_isal", "true");
+  g_ceph_context->_conf->apply_changes(NULL);
   CompressorRef isal = Compressor::create(g_ceph_context, "zlib");
   if (!isal) {
     // skip the test if the plugin is not ready
     return;
   }
-  g_conf().set_val("compressor_zlib_isal", "false");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_conf->set_val("compressor_zlib_isal", "false");
+  g_ceph_context->_conf->apply_changes(NULL);
   CompressorRef zlib = Compressor::create(g_ceph_context, "zlib");
 
   for (int cnt=0; cnt<100; cnt++)
@@ -444,15 +442,15 @@ TEST(ZlibCompressor, isal_compress_zlib_decompress_random)
 
 TEST(ZlibCompressor, isal_compress_zlib_decompress_walk)
 {
-  g_conf().set_val("compressor_zlib_isal", "true");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_conf->set_val("compressor_zlib_isal", "true");
+  g_ceph_context->_conf->apply_changes(NULL);
   CompressorRef isal = Compressor::create(g_ceph_context, "zlib");
   if (!isal) {
     // skip the test if the plugin is not ready
     return;
   }
-  g_conf().set_val("compressor_zlib_isal", "false");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_conf->set_val("compressor_zlib_isal", "false");
+  g_ceph_context->_conf->apply_changes(NULL);
   CompressorRef zlib = Compressor::create(g_ceph_context, "zlib");
 
   for (int cnt=0; cnt<100; cnt++)
@@ -482,78 +480,3 @@ TEST(ZlibCompressor, isal_compress_zlib_decompress_walk)
 }
 
 #endif	// __x86_64__
-
-#ifdef HAVE_QATZIP
-TEST(QAT, enc_qat_dec_noqat) {
-#ifdef HAVE_LZ4
-  const char* alg_collection[] = {"zlib", "lz4", "snappy"}; 
-#else
-  const char* alg_collection[] = {"zlib", "snappy"}; 
-#endif
-  for (auto alg : alg_collection) {
-    g_conf().set_val("qat_compressor_enabled", "true");
-    CompressorRef q = Compressor::create(g_ceph_context, alg);
-    g_conf().set_val("qat_compressor_enabled", "false");
-    CompressorRef noq = Compressor::create(g_ceph_context, alg);
-
-    // generate random buffer
-    for (int cnt=0; cnt<100; cnt++) {
-      srand(cnt + 1000);
-      int log2 = (rand()%18) + 1;
-      int size = (rand() % (1 << log2)) + 1;
-  
-      char test[size];
-      for (int i=0; i<size; ++i)
-        test[i] = rand()%256;
-      bufferlist in, out;
-      in.append(test, size);
-  
-      int res = q->compress(in, out);
-      EXPECT_EQ(res, 0);
-      bufferlist after;
-      res = noq->decompress(out, after);
-      EXPECT_EQ(res, 0);
-      bufferlist exp;
-      exp.append(test, size);
-      EXPECT_TRUE(exp.contents_equal(after));
-    }
-  }
-}
-
-TEST(QAT, enc_noqat_dec_qat) {
-#ifdef HAVE_LZ4
-  const char* alg_collection[] = {"zlib", "lz4", "snappy"}; 
-#else
-  const char* alg_collection[] = {"zlib", "snappy"}; 
-#endif
-  for (auto alg : alg_collection) {
-    g_conf().set_val("qat_compressor_enabled", "true");
-    CompressorRef q = Compressor::create(g_ceph_context, alg);
-    g_conf().set_val("qat_compressor_enabled", "false");
-    CompressorRef noq = Compressor::create(g_ceph_context, alg);
-
-    // generate random buffer
-    for (int cnt=0; cnt<100; cnt++) {
-      srand(cnt + 1000);
-      int log2 = (rand()%18) + 1;
-      int size = (rand() % (1 << log2)) + 1;
-  
-      char test[size];
-      for (int i=0; i<size; ++i)
-        test[i] = rand()%256;
-      bufferlist in, out;
-      in.append(test, size);
-  
-      int res = noq->compress(in, out);
-      EXPECT_EQ(res, 0);
-      bufferlist after;
-      res = q->decompress(out, after);
-      EXPECT_EQ(res, 0);
-      bufferlist exp;
-      exp.append(test, size);
-      EXPECT_TRUE(exp.contents_equal(after));
-    }
-  }
-}
-
-#endif	// HAVE_QATZIP

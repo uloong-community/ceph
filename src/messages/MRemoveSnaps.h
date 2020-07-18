@@ -17,23 +17,20 @@
 
 #include "messages/PaxosServiceMessage.h"
 
-class MRemoveSnaps : public MessageInstance<MRemoveSnaps, PaxosServiceMessage> {
-public:
-  friend factory;
-
+struct MRemoveSnaps : public PaxosServiceMessage {
   map<int, vector<snapid_t> > snaps;
   
-protected:
   MRemoveSnaps() : 
-    MessageInstance(MSG_REMOVE_SNAPS, 0) { }
+    PaxosServiceMessage(MSG_REMOVE_SNAPS, 0) { }
   MRemoveSnaps(map<int, vector<snapid_t> >& s) : 
-    MessageInstance(MSG_REMOVE_SNAPS, 0) {
+    PaxosServiceMessage(MSG_REMOVE_SNAPS, 0) {
     snaps.swap(s);
   }
+private:
   ~MRemoveSnaps() override {}
 
 public:
-  std::string_view get_type_name() const override { return "remove_snaps"; }
+  const char *get_type_name() const override { return "remove_snaps"; }
   void print(ostream& out) const override {
     out << "remove_snaps(" << snaps << " v" << version << ")";
   }
@@ -44,10 +41,10 @@ public:
     encode(snaps, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     paxos_decode(p);
     decode(snaps, p);
-    ceph_assert(p.end());
+    assert(p.end());
   }
 
 };

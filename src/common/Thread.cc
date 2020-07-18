@@ -13,29 +13,16 @@
  */
 
 #include <signal.h>
-#include <unistd.h>
-#ifdef __linux__
-#include <sys/syscall.h>   /* For SYS_xxx definitions */
-#endif
 
 #include "common/Thread.h"
 #include "common/code_environment.h"
 #include "common/debug.h"
 #include "common/signal.h"
+#include "common/io_priority.h"
 
 #ifdef HAVE_SCHED
 #include <sched.h>
 #endif
-
-
-pid_t ceph_gettid(void)
-{
-#ifdef __linux__
-  return syscall(SYS_gettid);
-#else
-  return -ENOSYS;
-#endif
-}
 
 static int _set_affinity(int id)
 {
@@ -58,6 +45,8 @@ static int _set_affinity(int id)
 Thread::Thread()
   : thread_id(0),
     pid(0),
+    ioprio_class(-1),
+    ioprio_priority(-1),
     cpuid(-1),
     thread_name(NULL)
 {
@@ -77,6 +66,13 @@ void *Thread::entry_wrapper()
   int p = ceph_gettid(); // may return -ENOSYS on other platforms
   if (p > 0)
     pid = p;
+  if (pid &&
+      ioprio_class >= 0 &&
+      ioprio_priority >= 0) {
+    ceph_ioprio_set(IOPRIO_WHO_PROCESS,
+		    pid,
+		    IOPRIO_PRIO_VALUE(ioprio_class, ioprio_priority));
+  }
   if (pid && cpuid >= 0)
     _set_affinity(cpuid);
 
@@ -145,7 +141,7 @@ int Thread::try_create(size_t stacksize)
 
 void Thread::create(const char *name, size_t stacksize)
 {
-  ceph_assert(strlen(name) < 16);
+  assert(strlen(name) < 16);
   thread_name = name;
 
   int ret = try_create(stacksize);
@@ -154,14 +150,14 @@ void Thread::create(const char *name, size_t stacksize)
     snprintf(buf, sizeof(buf), "Thread::try_create(): pthread_create "
 	     "failed with error %d", ret);
     dout_emergency(buf);
-    ceph_assert(ret == 0);
+    assert(ret == 0);
   }
 }
 
 int Thread::join(void **prval)
 {
   if (thread_id == 0) {
-    ceph_abort_msg("join on thread that was never started");
+    assert("join on thread that was never started" == 0);
     return -EINVAL;
   }
 
@@ -171,7 +167,7 @@ int Thread::join(void **prval)
     snprintf(buf, sizeof(buf), "Thread::join(): pthread_join "
              "failed with error %d\n", status);
     dout_emergency(buf);
-    ceph_assert(status == 0);
+    assert(status == 0);
   }
 
   thread_id = 0;
@@ -181,6 +177,18 @@ int Thread::join(void **prval)
 int Thread::detach()
 {
   return pthread_detach(thread_id);
+}
+
+int Thread::set_ioprio(int cls, int prio)
+{
+  // fixme, maybe: this can race with create()
+  ioprio_class = cls;
+  ioprio_priority = prio;
+  if (pid && cls >= 0 && prio >= 0)
+    return ceph_ioprio_set(IOPRIO_WHO_PROCESS,
+			   pid,
+			   IOPRIO_PRIO_VALUE(cls, prio));
+  return 0;
 }
 
 int Thread::set_affinity(int id)

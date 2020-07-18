@@ -7,7 +7,6 @@ set(lib_mon_srcs
   PaxosService.cc
   OSDMonitor.cc
   MDSMonitor.cc
-  CommandHandler.cc
   FSCommands.cc
   MgrMonitor.cc
   MgrStatMonitor.cc
@@ -23,13 +22,8 @@ set(lib_mon_srcs
   ../mds/MDSAuthCaps.cc
   ../mgr/mgr_commands.cc
   ../osd/OSDCap.cc)
-
-if(HAVE_GSSAPI)
-  list(APPEND lib_mon_srcs
-    ${CMAKE_SOURCE_DIR}/src/auth/krb/KrbServiceHandler.cpp)
-endif()
-
 add_library(mon STATIC
   ${lib_mon_srcs}
-  $<TARGET_OBJECTS:kv_objs>)
-target_link_libraries(mon heap_profiler)
+  $<TARGET_OBJECTS:kv_objs>
+  $<TARGET_OBJECTS:heap_profiler_objs>)
+target_link_libraries(mon ${ALLOC_LIBS})

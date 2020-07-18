@@ -2,7 +2,7 @@
 // vim: ts=8 sw=2 smarttab
 
 #include "librbd/journal/Types.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "include/stringify.h"
 #include "include/types.h"
 #include "common/Formatter.h"
@@ -40,7 +40,7 @@ private:
 
 class DecodeVisitor : public boost::static_visitor<void> {
 public:
-  DecodeVisitor(__u8 version, bufferlist::const_iterator &iter)
+  DecodeVisitor(__u8 version, bufferlist::iterator &iter)
     : m_version(version), m_iter(iter) {
   }
 
@@ -50,7 +50,7 @@ public:
   }
 private:
   __u8 m_version;
-  bufferlist::const_iterator &m_iter;
+  bufferlist::iterator &m_iter;
 };
 
 class DumpVisitor : public boost::static_visitor<void> {
@@ -75,38 +75,22 @@ void AioDiscardEvent::encode(bufferlist& bl) const {
   using ceph::encode;
   encode(offset, bl);
   encode(length, bl);
-  bool skip_partial_discard = (discard_granularity_bytes > 0);
   encode(skip_partial_discard, bl);
-  encode(discard_granularity_bytes, bl);
 }
 
-void AioDiscardEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void AioDiscardEvent::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(offset, it);
   decode(length, it);
-
-  bool skip_partial_discard = false;
   if (version >= 4) {
     decode(skip_partial_discard, it);
-  }
-
-  if (version >= 5) {
-    decode(discard_granularity_bytes, it);
-  } else {
-    if (skip_partial_discard) {
-      // use a size larger than the maximum object size which will
-      // truncated down to object size during IO processing
-      discard_granularity_bytes = std::numeric_limits<uint32_t>::max();
-    } else {
-      discard_granularity_bytes = 0;
-    }
   }
 }
 
 void AioDiscardEvent::dump(Formatter *f) const {
   f->dump_unsigned("offset", offset);
   f->dump_unsigned("length", length);
-  f->dump_unsigned("discard_granularity_bytes", discard_granularity_bytes);
+  f->dump_bool("skip_partial_discard", skip_partial_discard);
 }
 
 uint32_t AioWriteEvent::get_fixed_size() {
@@ -120,7 +104,7 @@ void AioWriteEvent::encode(bufferlist& bl) const {
   encode(data, bl);
 }
 
-void AioWriteEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void AioWriteEvent::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(offset, it);
   decode(length, it);
@@ -139,7 +123,7 @@ void AioWriteSameEvent::encode(bufferlist& bl) const {
   encode(data, bl);
 }
 
-void AioWriteSameEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void AioWriteSameEvent::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(offset, it);
   decode(length, it);
@@ -163,7 +147,7 @@ void AioCompareAndWriteEvent::encode(bufferlist& bl) const {
   encode(write_data, bl);
 }
 
-void AioCompareAndWriteEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void AioCompareAndWriteEvent::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(offset, it);
   decode(length, it);
@@ -179,7 +163,7 @@ void AioCompareAndWriteEvent::dump(Formatter *f) const {
 void AioFlushEvent::encode(bufferlist& bl) const {
 }
 
-void AioFlushEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void AioFlushEvent::decode(__u8 version, bufferlist::iterator& it) {
 }
 
 void AioFlushEvent::dump(Formatter *f) const {
@@ -190,7 +174,7 @@ void OpEventBase::encode(bufferlist& bl) const {
   encode(op_tid, bl);
 }
 
-void OpEventBase::decode(__u8 version, bufferlist::const_iterator& it) {
+void OpEventBase::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(op_tid, it);
 }
@@ -206,7 +190,7 @@ void OpFinishEvent::encode(bufferlist& bl) const {
   encode(r, bl);
 }
 
-void OpFinishEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void OpFinishEvent::decode(__u8 version, bufferlist::iterator& it) {
   OpEventBase::decode(version, it);
   using ceph::decode;
   decode(op_tid, it);
@@ -226,7 +210,7 @@ void SnapEventBase::encode(bufferlist& bl) const {
   encode(snap_namespace, bl);
 }
 
-void SnapEventBase::decode(__u8 version, bufferlist::const_iterator& it) {
+void SnapEventBase::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   OpEventBase::decode(version, it);
   using ceph::decode;
@@ -246,7 +230,7 @@ void SnapCreateEvent::encode(bufferlist &bl) const {
   SnapEventBase::encode(bl);
 }
 
-void SnapCreateEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void SnapCreateEvent::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   SnapEventBase::decode(version, it);
   if (version == 3) {
@@ -264,7 +248,7 @@ void SnapLimitEvent::encode(bufferlist &bl) const {
   encode(limit, bl);
 }
 
-void SnapLimitEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void SnapLimitEvent::decode(__u8 version, bufferlist::iterator& it) {
   OpEventBase::decode(version, it);
   using ceph::decode;
   decode(limit, it);
@@ -283,7 +267,7 @@ void SnapRenameEvent::encode(bufferlist& bl) const {
   encode(src_snap_name, bl);
 }
 
-void SnapRenameEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void SnapRenameEvent::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   OpEventBase::decode(version, it);
   decode(dst_snap_name, it);
@@ -306,7 +290,7 @@ void RenameEvent::encode(bufferlist& bl) const {
   encode(image_name, bl);
 }
 
-void RenameEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void RenameEvent::decode(__u8 version, bufferlist::iterator& it) {
   OpEventBase::decode(version, it);
   using ceph::decode;
   decode(image_name, it);
@@ -323,7 +307,7 @@ void ResizeEvent::encode(bufferlist& bl) const {
   encode(size, bl);
 }
 
-void ResizeEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void ResizeEvent::decode(__u8 version, bufferlist::iterator& it) {
   OpEventBase::decode(version, it);
   using ceph::decode;
   decode(size, it);
@@ -337,7 +321,7 @@ void ResizeEvent::dump(Formatter *f) const {
 void DemotePromoteEvent::encode(bufferlist& bl) const {
 }
 
-void DemotePromoteEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void DemotePromoteEvent::decode(__u8 version, bufferlist::iterator& it) {
 }
 
 void DemotePromoteEvent::dump(Formatter *f) const {
@@ -350,7 +334,7 @@ void UpdateFeaturesEvent::encode(bufferlist& bl) const {
   encode(enabled, bl);
 }
 
-void UpdateFeaturesEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void UpdateFeaturesEvent::decode(__u8 version, bufferlist::iterator& it) {
   OpEventBase::decode(version, it);
   using ceph::decode;
   decode(features, it);
@@ -370,7 +354,7 @@ void MetadataSetEvent::encode(bufferlist& bl) const {
   encode(value, bl);
 }
 
-void MetadataSetEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void MetadataSetEvent::decode(__u8 version, bufferlist::iterator& it) {
   OpEventBase::decode(version, it);
   using ceph::decode;
   decode(key, it);
@@ -389,7 +373,7 @@ void MetadataRemoveEvent::encode(bufferlist& bl) const {
   encode(key, bl);
 }
 
-void MetadataRemoveEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void MetadataRemoveEvent::decode(__u8 version, bufferlist::iterator& it) {
   OpEventBase::decode(version, it);
   using ceph::decode;
   decode(key, it);
@@ -404,7 +388,7 @@ void UnknownEvent::encode(bufferlist& bl) const {
   ceph_abort();
 }
 
-void UnknownEvent::decode(__u8 version, bufferlist::const_iterator& it) {
+void UnknownEvent::decode(__u8 version, bufferlist::iterator& it) {
 }
 
 void UnknownEvent::dump(Formatter *f) const {
@@ -415,13 +399,13 @@ EventType EventEntry::get_event_type() const {
 }
 
 void EventEntry::encode(bufferlist& bl) const {
-  ENCODE_START(5, 1, bl);
+  ENCODE_START(4, 1, bl);
   boost::apply_visitor(EncodeVisitor(bl), event);
   ENCODE_FINISH(bl);
   encode_metadata(bl);
 }
 
-void EventEntry::decode(bufferlist::const_iterator& it) {
+void EventEntry::decode(bufferlist::iterator& it) {
   DECODE_START(1, it);
 
   uint32_t event_type;
@@ -509,7 +493,7 @@ void EventEntry::encode_metadata(bufferlist& bl) const {
   ENCODE_FINISH(bl);
 }
 
-void EventEntry::decode_metadata(bufferlist::const_iterator& it) {
+void EventEntry::decode_metadata(bufferlist::iterator& it) {
   DECODE_START(1, it);
   decode(timestamp, it);
   DECODE_FINISH(it);
@@ -517,7 +501,7 @@ void EventEntry::decode_metadata(bufferlist::const_iterator& it) {
 
 void EventEntry::generate_test_instances(std::list<EventEntry *> &o) {
   o.push_back(new EventEntry(AioDiscardEvent()));
-  o.push_back(new EventEntry(AioDiscardEvent(123, 345, 4096), utime_t(1, 1)));
+  o.push_back(new EventEntry(AioDiscardEvent(123, 345, false), utime_t(1, 1)));
 
   bufferlist bl;
   bl.append(std::string(32, '1'));
@@ -575,7 +559,7 @@ void ImageClientMeta::encode(bufferlist& bl) const {
   encode(resync_requested, bl);
 }
 
-void ImageClientMeta::decode(__u8 version, bufferlist::const_iterator& it) {
+void ImageClientMeta::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(tag_class, it);
   decode(resync_requested, it);
@@ -594,7 +578,7 @@ void MirrorPeerSyncPoint::encode(bufferlist& bl) const {
   encode(snap_namespace, bl);
 }
 
-void MirrorPeerSyncPoint::decode(__u8 version, bufferlist::const_iterator& it) {
+void MirrorPeerSyncPoint::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(snap_name, it);
   decode(from_snap_name, it);
@@ -625,7 +609,7 @@ void MirrorPeerClientMeta::encode(bufferlist& bl) const {
   encode(snap_seqs, bl);
 }
 
-void MirrorPeerClientMeta::decode(__u8 version, bufferlist::const_iterator& it) {
+void MirrorPeerClientMeta::decode(__u8 version, bufferlist::iterator& it) {
   using ceph::decode;
   decode(image_id, it);
 
@@ -669,7 +653,7 @@ void MirrorPeerClientMeta::dump(Formatter *f) const {
 void CliClientMeta::encode(bufferlist& bl) const {
 }
 
-void CliClientMeta::decode(__u8 version, bufferlist::const_iterator& it) {
+void CliClientMeta::decode(__u8 version, bufferlist::iterator& it) {
 }
 
 void CliClientMeta::dump(Formatter *f) const {
@@ -679,7 +663,7 @@ void UnknownClientMeta::encode(bufferlist& bl) const {
   ceph_abort();
 }
 
-void UnknownClientMeta::decode(__u8 version, bufferlist::const_iterator& it) {
+void UnknownClientMeta::decode(__u8 version, bufferlist::iterator& it) {
 }
 
 void UnknownClientMeta::dump(Formatter *f) const {
@@ -695,7 +679,7 @@ void ClientData::encode(bufferlist& bl) const {
   ENCODE_FINISH(bl);
 }
 
-void ClientData::decode(bufferlist::const_iterator& it) {
+void ClientData::decode(bufferlist::iterator& it) {
   DECODE_START(1, it);
 
   uint32_t client_meta_type;
@@ -745,7 +729,7 @@ void TagPredecessor::encode(bufferlist& bl) const {
   encode(entry_tid, bl);
 }
 
-void TagPredecessor::decode(bufferlist::const_iterator& it) {
+void TagPredecessor::decode(bufferlist::iterator& it) {
   using ceph::decode;
   decode(mirror_uuid, it);
   decode(commit_valid, it);
@@ -766,7 +750,7 @@ void TagData::encode(bufferlist& bl) const {
   predecessor.encode(bl);
 }
 
-void TagData::decode(bufferlist::const_iterator& it) {
+void TagData::decode(bufferlist::iterator& it) {
   using ceph::decode;
   decode(mirror_uuid, it);
   predecessor.decode(it);

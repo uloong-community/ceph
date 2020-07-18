@@ -334,7 +334,7 @@ class RGWHTTPManager {
     RGWHTTPManager *manager;
 
   public:
-    explicit ReqsThread(RGWHTTPManager *_m) : manager(_m) {}
+    ReqsThread(RGWHTTPManager *_m) : manager(_m) {}
     void *entry() override;
   };
 

@@ -28,12 +28,12 @@ struct xio_reg_mem {};
 
 typedef void (*mdata_hook_func)(struct xio_reg_mem *mp);
 
-class MDataPing : public MessageInstance<MDataPing> {
-public:
-  friend factory;
+class MDataPing : public Message {
 
-  static constexpr int HEAD_VERSION = 1;
-  static constexpr int COMPAT_VERSION = 1;
+ public:
+
+  static const int HEAD_VERSION = 1;
+  static const int COMPAT_VERSION = 1;
 
   std::string tag;
   uint32_t counter = 0;
@@ -42,7 +42,7 @@ public:
   bool free_data;
 
   MDataPing()
-    : MessageInstance(MSG_DATA_PING, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_DATA_PING, HEAD_VERSION, COMPAT_VERSION),
       mdata_hook(NULL),
       free_data(false)
   {}
@@ -64,15 +64,17 @@ private:
 	mdata_hook(&mp);
 
       if (free_data)  {
-	for (const auto& node : data.buffers()) {
-	  free(const_cast<void*>(static_cast<const void*>(node.c_str())));
+	const std::list<buffer::ptr>& buffers = data.buffers();
+	list<bufferptr>::const_iterator pb;
+	for (pb = buffers.begin(); pb != buffers.end(); ++pb) {
+	  free((void*) pb->c_str());
 	}
       }
     }
 
 public:
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(tag, p);
     decode(counter, p);
   }
@@ -82,7 +84,7 @@ public:
     encode(counter, payload);
   }
 
-  std::string_view get_type_name() const override { return "data_ping"; }
+  const char *get_type_name() const override { return "data_ping"; }
 
   void print(ostream& out) const override {
     out << get_type_name() << " " << tag << " " << counter;

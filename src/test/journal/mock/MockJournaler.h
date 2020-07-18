@@ -23,7 +23,7 @@ struct Settings;
 struct MockFuture {
   static MockFuture *s_instance;
   static MockFuture &get_instance() {
-    ceph_assert(s_instance != nullptr);
+    assert(s_instance != nullptr);
     return *s_instance;
   }
 
@@ -53,7 +53,7 @@ struct MockFutureProxy {
 struct MockReplayEntry {
   static MockReplayEntry *s_instance;
   static MockReplayEntry &get_instance() {
-    ceph_assert(s_instance != nullptr);
+    assert(s_instance != nullptr);
     return *s_instance;
   }
 
@@ -62,7 +62,7 @@ struct MockReplayEntry {
   }
 
   MOCK_CONST_METHOD0(get_commit_tid, uint64_t());
-  MOCK_CONST_METHOD0(get_data, bufferlist());
+  MOCK_METHOD0(get_data, bufferlist());
 };
 
 struct MockReplayEntryProxy {
@@ -70,7 +70,7 @@ struct MockReplayEntryProxy {
     return MockReplayEntry::get_instance().get_commit_tid();
   }
 
-  bufferlist get_data() const {
+  bufferlist get_data() {
     return MockReplayEntry::get_instance().get_data();
   }
 };
@@ -78,7 +78,7 @@ struct MockReplayEntryProxy {
 struct MockJournaler {
   static MockJournaler *s_instance;
   static MockJournaler &get_instance() {
-    ceph_assert(s_instance != nullptr);
+    assert(s_instance != nullptr);
     return *s_instance;
   }
 
@@ -120,7 +120,8 @@ struct MockJournaler {
   MOCK_METHOD0(stop_replay, void());
   MOCK_METHOD1(stop_replay, void(Context *on_finish));
 
-  MOCK_METHOD4(start_append, void(int, uint64_t, double, uint64_t));
+  MOCK_METHOD3(start_append, void(int flush_interval, uint64_t flush_bytes,
+                                  double flush_age));
   MOCK_CONST_METHOD0(get_max_append_size, uint64_t());
   MOCK_METHOD2(append, MockFutureProxy(uint64_t tag_id,
                                        const bufferlist &bl));
@@ -257,11 +258,9 @@ struct MockJournalerProxy {
     MockJournaler::get_instance().stop_replay(on_finish);
   }
 
-  void start_append(int flush_interval, uint64_t flush_bytes, double flush_age,
-                    uint64_t max_in_flight_appends) {
+  void start_append(int flush_interval, uint64_t flush_bytes, double flush_age) {
     MockJournaler::get_instance().start_append(flush_interval, flush_bytes,
-                                               flush_age,
-                                               max_in_flight_appends);
+                                               flush_age);
   }
 
   uint64_t get_max_append_size() const {

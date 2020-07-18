@@ -32,7 +32,7 @@
  */
 
 #include "spdk_cunit.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk_internal/mock.h"
 
 static uint32_t g_ut_num_threads;
@@ -110,19 +110,13 @@ __stop_poller(struct spdk_poller *poller, void *thread_ctx)
 	free(poller);
 }
 
-#define INVALID_THREAD 0x1000
-
-static uintptr_t g_thread_id = INVALID_THREAD;
+static uintptr_t g_thread_id = MOCK_PASS_THRU;
 
 static void
 set_thread(uintptr_t thread_id)
 {
 	g_thread_id = thread_id;
-	if (thread_id == INVALID_THREAD) {
-		MOCK_CLEAR(pthread_self);
-	} else {
-		MOCK_SET(pthread_self, (pthread_t)thread_id);
-	}
+	MOCK_SET(pthread_self, pthread_t, (pthread_t)thread_id);
 }
 
 int
@@ -147,7 +141,7 @@ allocate_threads(int num_threads)
 		TAILQ_INIT(&g_ut_threads[i].pollers);
 	}
 
-	set_thread(INVALID_THREAD);
+	set_thread(MOCK_PASS_THRU);
 	return 0;
 }
 
@@ -170,7 +164,6 @@ void
 increment_time(uint64_t time_in_us)
 {
 	g_current_time_in_us += time_in_us;
-	spdk_delay_us(time_in_us);
 }
 
 static void
@@ -212,7 +205,7 @@ poll_thread(uintptr_t thread_id)
 	uintptr_t original_thread_id;
 	TAILQ_HEAD(, ut_poller)	tmp_pollers;
 
-	CU_ASSERT(thread_id != (uintptr_t)INVALID_THREAD);
+	CU_ASSERT(thread_id != (uintptr_t)MOCK_PASS_THRU);
 	CU_ASSERT(thread_id < g_ut_num_threads);
 
 	original_thread_id = g_thread_id;
@@ -233,7 +226,7 @@ poll_thread(uintptr_t thread_id)
 		poller = TAILQ_FIRST(&thread->pollers);
 		TAILQ_REMOVE(&thread->pollers, poller, tailq);
 
-		if (g_current_time_in_us >= poller->next_expiration_in_us) {
+		while (g_current_time_in_us >= poller->next_expiration_in_us) {
 			if (poller->fn) {
 				poller->fn(poller->arg);
 			}

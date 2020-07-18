@@ -74,7 +74,6 @@ struct Config {
   bool set_max_part = false;
 
   std::string poolname;
-  std::string nsname;
   std::string imgname;
   std::string snapname;
   std::string devpath;
@@ -133,7 +132,7 @@ static int parse_args(vector<const char*>& args, std::ostream *err_msg,
 
 static void handle_signal(int signum)
 {
-  ceph_assert(signum == SIGINT || signum == SIGTERM);
+  assert(signum == SIGINT || signum == SIGTERM);
   derr << "*** Got signal " << sig_str(signum) << " ***" << dendl;
   dout(20) << __func__ << ": " << "sending NBD_DISCONNECT" << dendl;
   if (ioctl(nbd, NBD_DISCONNECT) < 0) {
@@ -203,7 +202,7 @@ private:
   void io_finish(IOContext *ctx)
   {
     Mutex::Locker l(lock);
-    ceph_assert(ctx->item.is_on_list());
+    assert(ctx->item.is_on_list());
     ctx->item.remove_myself();
     io_finished.push_back(&ctx->item);
     cond.Signal();
@@ -226,13 +225,13 @@ private:
 
   void wait_clean()
   {
-    ceph_assert(!reader_thread.is_started());
+    assert(!reader_thread.is_started());
     Mutex::Locker l(lock);
     while(!io_pending.empty())
       cond.Wait(lock);
 
     while(!io_finished.empty()) {
-      std::unique_ptr<IOContext> free_ctx(io_finished.front());
+      ceph::unique_ptr<IOContext> free_ctx(io_finished.front());
       io_finished.pop_front();
     }
   }
@@ -275,7 +274,7 @@ private:
   void reader_entry()
   {
     while (!terminated) {
-      std::unique_ptr<IOContext> ctx(new IOContext());
+      ceph::unique_ptr<IOContext> ctx(new IOContext());
       ctx->server = this;
 
       dout(20) << __func__ << ": waiting for nbd request" << dendl;
@@ -351,7 +350,7 @@ private:
   {
     while (!terminated) {
       dout(20) << __func__ << ": waiting for io request" << dendl;
-      std::unique_ptr<IOContext> ctx(wait_io_finish());
+      ceph::unique_ptr<IOContext> ctx(wait_io_finish());
       if (!ctx) {
 	dout(20) << __func__ << ": no io requests, terminating" << dendl;
         return;
@@ -454,7 +453,7 @@ std::ostream &operator<<(std::ostream &os, const NBDServer::IOContext &ctx) {
   }
 
   os << ctx.request.from << "~" << ctx.request.len << " "
-     << std::dec << ntohl(ctx.reply.error) << "]";
+     << ntohl(ctx.reply.error) << "]";
 
   return os;
 }
@@ -678,7 +677,7 @@ static int do_map(int argc, const char *argv[], Config *cfg)
   auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
                          CODE_ENVIRONMENT_DAEMON,
                          CINIT_FLAG_UNPRIVILEGED_DAEMON_DEFAULTS);
-  g_ceph_context->_conf.set_val_or_die("pid_file", "");
+  g_ceph_context->_conf->set_val_or_die("pid_file", "");
 
   if (global_init_prefork(g_ceph_context) >= 0) {
     std::string err;
@@ -715,8 +714,6 @@ static int do_map(int argc, const char *argv[], Config *cfg)
   r = rados.ioctx_create(cfg->poolname.c_str(), io_ctx);
   if (r < 0)
     goto close_fd;
-
-  io_ctx.set_namespace(cfg->nsname);
 
   r = rbd.open(io_ctx, image, cfg->imgname.c_str());
   if (r < 0)
@@ -863,7 +860,7 @@ static int do_map(int argc, const char *argv[], Config *cfg)
 
     cout << cfg->devpath << std::endl;
 
-    if (g_conf()->daemonize) {
+    if (g_conf->daemonize) {
       global_init_postfork_finish(g_ceph_context);
       forker.daemonize();
     }
@@ -887,7 +884,7 @@ static int do_map(int argc, const char *argv[], Config *cfg)
     }
 
     r = image.update_unwatch(handle);
-    ceph_assert(r == 0);
+    assert(r == 0);
   }
 
 close_nbd:
@@ -931,7 +928,7 @@ static int do_unmap(const std::string &devpath)
 
 static int parse_imgpath(const std::string &imgpath, Config *cfg,
                          std::ostream *err_msg) {
-  std::regex pattern("^(?:([^/]+)/(?:([^/@]+)/)?)?([^@]+)(?:@([^/@]+))?$");
+  std::regex pattern("^(?:([^/@]+)/)?([^/@]+)(?:@([^/@]+))?$");
   std::smatch match;
   if (!std::regex_match(imgpath, match, pattern)) {
     std::cerr << "rbd-nbd: invalid spec '" << imgpath << "'" << std::endl;
@@ -942,14 +939,10 @@ static int parse_imgpath(const std::string &imgpath, Config *cfg,
     cfg->poolname = match[1];
   }
 
-  if (match[2].matched) {
-    cfg->nsname = match[2];
-  }
+  cfg->imgname = match[2];
 
-  cfg->imgname = match[3];
-
-  if (match[4].matched)
-    cfg->snapname = match[4];
+  if (match[3].matched)
+    cfg->snapname = match[3];
 
   return 0;
 }
@@ -974,7 +967,6 @@ static int do_list_mapped_devices(const std::string &format, bool pretty_format)
   } else {
     tbl.define_column("id", TextTable::LEFT, TextTable::LEFT);
     tbl.define_column("pool", TextTable::LEFT, TextTable::LEFT);
-    tbl.define_column("namespace", TextTable::LEFT, TextTable::LEFT);
     tbl.define_column("image", TextTable::LEFT, TextTable::LEFT);
     tbl.define_column("snap", TextTable::LEFT, TextTable::LEFT);
     tbl.define_column("device", TextTable::LEFT, TextTable::LEFT);
@@ -988,7 +980,6 @@ static int do_list_mapped_devices(const std::string &format, bool pretty_format)
       f->open_object_section("device");
       f->dump_int("id", pid);
       f->dump_string("pool", cfg.poolname);
-      f->dump_string("namespace", cfg.nsname);
       f->dump_string("image", cfg.imgname);
       f->dump_string("snap", cfg.snapname);
       f->dump_string("device", cfg.devpath);
@@ -998,8 +989,8 @@ static int do_list_mapped_devices(const std::string &format, bool pretty_format)
       if (cfg.snapname.empty()) {
         cfg.snapname = "-";
       }
-      tbl << pid << cfg.poolname << cfg.nsname << cfg.imgname << cfg.snapname
-          << cfg.devpath << TextTable::endrow;
+      tbl << pid << cfg.poolname << cfg.imgname << cfg.snapname << cfg.devpath
+          << TextTable::endrow;
     }
   }
 
@@ -1035,16 +1026,16 @@ static int parse_args(vector<const char*>& args, std::ostream *err_msg,
   CephInitParameters iparams = ceph_argparse_early_args(
           args, CEPH_ENTITY_TYPE_CLIENT, &cluster, &conf_file_list);
 
-  ConfigProxy config{false};
-  config->name = iparams.name;
-  config->cluster = cluster;
+  md_config_t config;
+  config.name = iparams.name;
+  config.cluster = cluster;
 
   if (!conf_file_list.empty()) {
     config.parse_config_files(conf_file_list.c_str(), nullptr, 0);
   } else {
     config.parse_config_files(nullptr, nullptr, 0);
   }
-  config.parse_env(CEPH_ENTITY_TYPE_CLIENT);
+  config.parse_env();
   config.parse_argv(args);
   cfg->poolname = config.get_val<std::string>("rbd_default_pool");
 

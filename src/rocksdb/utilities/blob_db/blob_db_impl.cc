@@ -52,15 +52,8 @@ WalFilter::WalProcessingOption BlobReconcileWalFilter::LogRecordFound(
   return WalFilter::WalProcessingOption::kContinueProcessing;
 }
 
-bool BlobFileComparator::operator()(
-    const std::shared_ptr<BlobFile>& lhs,
-    const std::shared_ptr<BlobFile>& rhs) const {
-  return lhs->BlobFileNumber() > rhs->BlobFileNumber();
-}
-
-bool BlobFileComparatorTTL::operator()(
-    const std::shared_ptr<BlobFile>& lhs,
-    const std::shared_ptr<BlobFile>& rhs) const {
+bool blobf_compare_ttl::operator()(const std::shared_ptr<BlobFile>& lhs,
+                                   const std::shared_ptr<BlobFile>& rhs) const {
   assert(lhs->HasTTL() && rhs->HasTTL());
   if (lhs->expiration_range_.first < rhs->expiration_range_.first) {
     return true;
@@ -79,6 +72,7 @@ BlobDBImpl::BlobDBImpl(const std::string& dbname,
       dbname_(dbname),
       db_impl_(nullptr),
       env_(db_options.env),
+      ttl_extractor_(blob_db_options.ttl_extractor.get()),
       bdb_options_(blob_db_options),
       db_options_(db_options),
       cf_options_(cf_options),
@@ -212,8 +206,8 @@ void BlobDBImpl::StartBackgroundTasks() {
   tqueue_.add(kSanityCheckPeriodMillisecs,
               std::bind(&BlobDBImpl::SanityCheck, this, std::placeholders::_1));
   tqueue_.add(
-      kEvictExpiredFilesPeriodMillisecs,
-      std::bind(&BlobDBImpl::EvictExpiredFiles, this, std::placeholders::_1));
+      kCheckSeqFilesPeriodMillisecs,
+      std::bind(&BlobDBImpl::CheckSeqFiles, this, std::placeholders::_1));
 }
 
 Status BlobDBImpl::GetAllBlobFiles(std::set<uint64_t>* file_numbers) {
@@ -304,17 +298,13 @@ void BlobDBImpl::CloseRandomAccessLocked(
   open_file_count_--;
 }
 
-Status BlobDBImpl::GetBlobFileReader(
-    const std::shared_ptr<BlobFile>& blob_file,
-    std::shared_ptr<RandomAccessFileReader>* reader) {
-  assert(reader != nullptr);
+std::shared_ptr<RandomAccessFileReader> BlobDBImpl::GetOrOpenRandomAccessReader(
+    const std::shared_ptr<BlobFile>& bfile, Env* env,
+    const EnvOptions& env_options) {
   bool fresh_open = false;
-  Status s = blob_file->GetReader(env_, env_options_, reader, &fresh_open);
-  if (s.ok() && fresh_open) {
-    assert(*reader != nullptr);
-    open_file_count_++;
-  }
-  return s;
+  auto rar = bfile->GetOrOpenRandomAccessReader(env, env_options, &fresh_open);
+  if (fresh_open) open_file_count_++;
+  return rar;
 }
 
 std::shared_ptr<BlobFile> BlobDBImpl::NewBlobFile(const std::string& reason) {
@@ -342,7 +332,7 @@ Status BlobDBImpl::CreateWriterLocked(const std::shared_ptr<BlobFile>& bfile) {
   }
 
   std::unique_ptr<WritableFileWriter> fwriter;
-  fwriter.reset(new WritableFileWriter(std::move(wfile), fpath, env_options_));
+  fwriter.reset(new WritableFileWriter(std::move(wfile), env_options_));
 
   uint64_t boffset = bfile->GetFileSize();
   if (debug_level_ >= 2 && boffset) {
@@ -566,8 +556,12 @@ class BlobDBImpl::BlobInserter : public WriteBatch::Handler {
       return Status::NotSupported(
           "Blob DB doesn't support non-default column family.");
     }
-    Status s = blob_db_impl_->PutBlobValue(options_, key, value, kNoExpiration,
-                                           &batch_);
+    std::string new_value;
+    Slice value_slice;
+    uint64_t expiration =
+        blob_db_impl_->ExtractExpiration(key, value, &value_slice, &new_value);
+    Status s = blob_db_impl_->PutBlobValue(options_, key, value_slice,
+                                           expiration, &batch_);
     return s;
   }
 
@@ -625,9 +619,45 @@ Status BlobDBImpl::Write(const WriteOptions& options, WriteBatch* updates) {
   return db_->Write(options, blob_inserter.batch());
 }
 
+Status BlobDBImpl::GetLiveFiles(std::vector<std::string>& ret,
+                                uint64_t* manifest_file_size,
+                                bool flush_memtable) {
+  // Hold a lock in the beginning to avoid updates to base DB during the call
+  ReadLock rl(&mutex_);
+  Status s = db_->GetLiveFiles(ret, manifest_file_size, flush_memtable);
+  if (!s.ok()) {
+    return s;
+  }
+  ret.reserve(ret.size() + blob_files_.size());
+  for (auto bfile_pair : blob_files_) {
+    auto blob_file = bfile_pair.second;
+    ret.emplace_back(blob_file->PathName());
+  }
+  return Status::OK();
+}
+
+void BlobDBImpl::GetLiveFilesMetaData(std::vector<LiveFileMetaData>* metadata) {
+  // Hold a lock in the beginning to avoid updates to base DB during the call
+  ReadLock rl(&mutex_);
+  db_->GetLiveFilesMetaData(metadata);
+  for (auto bfile_pair : blob_files_) {
+    auto blob_file = bfile_pair.second;
+    LiveFileMetaData filemetadata;
+    filemetadata.size = blob_file->GetFileSize();
+    filemetadata.name = blob_file->PathName();
+    auto cfh =
+        reinterpret_cast<ColumnFamilyHandleImpl*>(DefaultColumnFamily());
+    filemetadata.column_family_name = cfh->GetName();
+    metadata->emplace_back(filemetadata);
+  }
+}
+
 Status BlobDBImpl::Put(const WriteOptions& options, const Slice& key,
                        const Slice& value) {
-  return PutUntil(options, key, value, kNoExpiration);
+  std::string new_value;
+  Slice value_slice;
+  uint64_t expiration = ExtractExpiration(key, value, &value_slice, &new_value);
+  return PutUntil(options, key, value_slice, expiration);
 }
 
 Status BlobDBImpl::PutWithTTL(const WriteOptions& options,
@@ -743,10 +773,24 @@ Slice BlobDBImpl::GetCompressedSlice(const Slice& raw,
   }
   StopWatch compression_sw(env_, statistics_, BLOB_DB_COMPRESSION_MICROS);
   CompressionType ct = bdb_options_.compression;
-  CompressionContext compression_ctx(ct);
-  CompressBlock(raw, compression_ctx, &ct, kBlockBasedTableVersionFormat,
-                compression_output);
+  CompressionOptions compression_opts;
+  CompressBlock(raw, compression_opts, &ct, kBlockBasedTableVersionFormat,
+                Slice(), compression_output);
   return *compression_output;
+}
+
+uint64_t BlobDBImpl::ExtractExpiration(const Slice& key, const Slice& value,
+                                       Slice* value_slice,
+                                       std::string* new_value) {
+  uint64_t expiration = kNoExpiration;
+  bool has_expiration = false;
+  bool value_changed = false;
+  if (ttl_extractor_ != nullptr) {
+    has_expiration = ttl_extractor_->ExtractExpiration(
+        key, value, EpochNow(), &expiration, new_value, &value_changed);
+  }
+  *value_slice = value_changed ? Slice(*new_value) : value;
+  return has_expiration ? expiration : kNoExpiration;
 }
 
 void BlobDBImpl::GetCompactionContext(BlobCompactionContext* context) {
@@ -808,9 +852,14 @@ Status BlobDBImpl::CheckSizeAndEvictBlobFiles(uint64_t blob_size,
   }
 
   std::vector<std::shared_ptr<BlobFile>> candidate_files;
-  CopyBlobFiles(&candidate_files);
+  CopyBlobFiles(&candidate_files,
+                [&](const std::shared_ptr<BlobFile>& blob_file) {
+                  // Only evict TTL files
+                  return blob_file->HasTTL();
+                });
   std::sort(candidate_files.begin(), candidate_files.end(),
-            BlobFileComparator());
+            blobf_compare_ttl());
+  std::reverse(candidate_files.begin(), candidate_files.end());
   fifo_eviction_seq_ = GetLatestSequenceNumber();
 
   WriteLock l(&mutex_);
@@ -838,9 +887,10 @@ Status BlobDBImpl::CheckSizeAndEvictBlobFiles(uint64_t blob_size,
                    "Evict oldest blob file since DB out of space. Current "
                    "live SST file size: %" PRIu64 ", total blob size: %" PRIu64
                    ", max db size: %" PRIu64 ", evicted blob file #%" PRIu64
-                   ".",
+                   " with expiration range (%" PRIu64 ", %" PRIu64 ").",
                    live_sst_size, total_blob_size_.load(),
-                   bdb_options_.max_db_size, blob_file->BlobFileNumber());
+                   bdb_options_.max_db_size, blob_file->BlobFileNumber(),
+                   expiration_range.first, expiration_range.second);
     ObsoleteBlobFile(blob_file, fifo_eviction_seq_, true /*update_size*/);
     evict_expiration_up_to_ = expiration_range.first;
     RecordTick(statistics_, BLOB_DB_FIFO_NUM_FILES_EVICTED);
@@ -939,7 +989,7 @@ bool BlobDBImpl::SetSnapshotIfNeeded(ReadOptions* read_options) {
 }
 
 Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
-                                PinnableSlice* value, uint64_t* expiration) {
+                                PinnableSlice* value) {
   assert(value != nullptr);
   BlobIndex blob_index;
   Status s = blob_index.DecodeFrom(index_entry);
@@ -948,13 +998,6 @@ Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
   }
   if (blob_index.HasTTL() && blob_index.expiration() <= EpochNow()) {
     return Status::NotFound("Key expired");
-  }
-  if (expiration != nullptr) {
-    if (blob_index.HasTTL()) {
-      *expiration = blob_index.expiration();
-    } else {
-      *expiration = kNoExpiration;
-    }
   }
   if (blob_index.IsInlined()) {
     // TODO(yiwu): If index_entry is a PinnableSlice, we can also pin the same
@@ -1002,25 +1045,22 @@ Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
   }
 
   // takes locks when called
-  std::shared_ptr<RandomAccessFileReader> reader;
-  s = GetBlobFileReader(bfile, &reader);
-  if (!s.ok()) {
-    return s;
-  }
+  std::shared_ptr<RandomAccessFileReader> reader =
+      GetOrOpenRandomAccessReader(bfile, env_, env_options_);
 
   assert(blob_index.offset() > key.size() + sizeof(uint32_t));
   uint64_t record_offset = blob_index.offset() - key.size() - sizeof(uint32_t);
   uint64_t record_size = sizeof(uint32_t) + key.size() + blob_index.size();
 
   // Allocate the buffer. This is safe in C++11
-  std::string buffer_str(static_cast<size_t>(record_size), static_cast<char>(0));
+  std::string buffer_str(record_size, static_cast<char>(0));
   char* buffer = &buffer_str[0];
 
   // A partial blob record contain checksum, key and value.
   Slice blob_record;
   {
     StopWatch read_sw(env_, statistics_, BLOB_DB_BLOB_FILE_READ_MICROS);
-    s = reader->Read(record_offset, static_cast<size_t>(record_size), &blob_record, buffer);
+    s = reader->Read(record_offset, record_size, &blob_record, buffer);
     RecordTick(statistics_, BLOB_DB_BLOB_FILE_BYTES_READ, blob_record.size());
   }
   if (!s.ok()) {
@@ -1028,7 +1068,7 @@ Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
                     "Failed to read blob from blob file %" PRIu64
                     ", blob_offset: %" PRIu64 ", blob_size: %" PRIu64
                     ", key_size: " PRIu64 ", read " PRIu64
-                    " bytes, status: '%s'",
+                    "bytes, status: '%s'",
                     bfile->BlobFileNumber(), blob_index.offset(),
                     blob_index.size(), key.size(), s.ToString().c_str());
     return s;
@@ -1038,7 +1078,7 @@ Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
                     "Failed to read blob from blob file %" PRIu64
                     ", blob_offset: %" PRIu64 ", blob_size: %" PRIu64
                     ", key_size: " PRIu64 ", read " PRIu64
-                    " bytes, status: '%s'",
+                    "bytes, status: '%s'",
                     bfile->BlobFileNumber(), blob_index.offset(),
                     blob_index.size(), key.size(), s.ToString().c_str());
 
@@ -1046,7 +1086,7 @@ Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
   }
   Slice crc_slice(blob_record.data(), sizeof(uint32_t));
   Slice blob_value(blob_record.data() + sizeof(uint32_t) + key.size(),
-                   static_cast<size_t>(blob_index.size()));
+                   blob_index.size());
   uint32_t crc_exp;
   if (!GetFixed32(&crc_slice, &crc_exp)) {
     ROCKS_LOG_DEBUG(db_options_.info_log,
@@ -1080,10 +1120,10 @@ Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
     {
       StopWatch decompression_sw(env_, statistics_,
                                  BLOB_DB_DECOMPRESSION_MICROS);
-      UncompressionContext uncompression_ctx(bfile->compression());
       s = UncompressBlockContentsForCompressionType(
-          uncompression_ctx, blob_value.data(), blob_value.size(), &contents,
-          kBlockBasedTableVersionFormat, *(cfh->cfd()->ioptions()));
+          blob_value.data(), blob_value.size(), &contents,
+          kBlockBasedTableVersionFormat, Slice(), bfile->compression(),
+          *(cfh->cfd()->ioptions()));
     }
     value->PinSelf(contents.data);
   }
@@ -1094,20 +1134,14 @@ Status BlobDBImpl::GetBlobValue(const Slice& key, const Slice& index_entry,
 Status BlobDBImpl::Get(const ReadOptions& read_options,
                        ColumnFamilyHandle* column_family, const Slice& key,
                        PinnableSlice* value) {
-  return Get(read_options, column_family, key, value, nullptr /*expiration*/);
-}
-
-Status BlobDBImpl::Get(const ReadOptions& read_options,
-                       ColumnFamilyHandle* column_family, const Slice& key,
-                       PinnableSlice* value, uint64_t* expiration) {
   StopWatch get_sw(env_, statistics_, BLOB_DB_GET_MICROS);
   RecordTick(statistics_, BLOB_DB_NUM_GET);
-  return GetImpl(read_options, column_family, key, value, expiration);
+  return GetImpl(read_options, column_family, key, value);
 }
 
 Status BlobDBImpl::GetImpl(const ReadOptions& read_options,
                            ColumnFamilyHandle* column_family, const Slice& key,
-                           PinnableSlice* value, uint64_t* expiration) {
+                           PinnableSlice* value) {
   if (column_family != DefaultColumnFamily()) {
     return Status::NotSupported(
         "Blob DB doesn't support non-default column family.");
@@ -1118,41 +1152,34 @@ Status BlobDBImpl::GetImpl(const ReadOptions& read_options,
   ReadOptions ro(read_options);
   bool snapshot_created = SetSnapshotIfNeeded(&ro);
 
-  PinnableSlice index_entry;
   Status s;
   bool is_blob_index = false;
-  s = db_impl_->GetImpl(ro, column_family, key, &index_entry,
+  s = db_impl_->GetImpl(ro, column_family, key, value,
                         nullptr /*value_found*/, nullptr /*read_callback*/,
                         &is_blob_index);
   TEST_SYNC_POINT("BlobDBImpl::Get:AfterIndexEntryGet:1");
   TEST_SYNC_POINT("BlobDBImpl::Get:AfterIndexEntryGet:2");
-  if (expiration != nullptr) {
-    *expiration = kNoExpiration;
-  }
-  RecordTick(statistics_, BLOB_DB_NUM_KEYS_READ);
-  if (s.ok()) {
-    if (is_blob_index) {
-      s = GetBlobValue(key, index_entry, value, expiration);
-    } else {
-      // The index entry is the value itself in this case.
-      value->PinSelf(index_entry);
-    }
-    RecordTick(statistics_, BLOB_DB_BYTES_READ, value->size());
+  if (s.ok() && is_blob_index) {
+    std::string index_entry = value->ToString();
+    value->Reset();
+    s = GetBlobValue(key, index_entry, value);
   }
   if (snapshot_created) {
     db_->ReleaseSnapshot(ro.snapshot);
   }
+  RecordTick(statistics_, BLOB_DB_NUM_KEYS_READ);
+  RecordTick(statistics_, BLOB_DB_BYTES_READ, value->size());
   return s;
 }
 
 std::pair<bool, int64_t> BlobDBImpl::SanityCheck(bool aborted) {
-  if (aborted) {
-    return std::make_pair(false, -1);
-  }
+  if (aborted) return std::make_pair(false, -1);
 
   ROCKS_LOG_INFO(db_options_.info_log, "Starting Sanity Check");
+
   ROCKS_LOG_INFO(db_options_.info_log, "Number of files %" PRIu64,
                  blob_files_.size());
+
   ROCKS_LOG_INFO(db_options_.info_log, "Number of open files %" PRIu64,
                  open_ttl_files_.size());
 
@@ -1160,33 +1187,14 @@ std::pair<bool, int64_t> BlobDBImpl::SanityCheck(bool aborted) {
     assert(!bfile->Immutable());
   }
 
-  uint64_t now = EpochNow();
+  uint64_t epoch_now = EpochNow();
 
-  for (auto blob_file_pair : blob_files_) {
-    auto blob_file = blob_file_pair.second;
-    char buf[1000];
-    int pos = snprintf(buf, sizeof(buf),
-                       "Blob file %" PRIu64 ", size %" PRIu64
-                       ", blob count %" PRIu64 ", immutable %d",
-                       blob_file->BlobFileNumber(), blob_file->GetFileSize(),
-                       blob_file->BlobCount(), blob_file->Immutable());
-    if (blob_file->HasTTL()) {
-      auto expiration_range = blob_file->GetExpirationRange();
-      pos += snprintf(buf + pos, sizeof(buf) - pos,
-                      ", expiration range (%" PRIu64 ", %" PRIu64 ")",
-                      expiration_range.first, expiration_range.second);
-      if (!blob_file->Obsolete()) {
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
-                        ", expire in %" PRIu64 " seconds",
-                        expiration_range.second - now);
-      }
-    }
-    if (blob_file->Obsolete()) {
-      pos += snprintf(buf + pos, sizeof(buf) - pos, ", obsolete at %" PRIu64,
-                      blob_file->GetObsoleteSequence());
-    }
-    snprintf(buf + pos, sizeof(buf) - pos, ".");
-    ROCKS_LOG_INFO(db_options_.info_log, "%s", buf);
+  for (auto bfile_pair : blob_files_) {
+    auto bfile = bfile_pair.second;
+    ROCKS_LOG_INFO(
+        db_options_.info_log, "Blob File %s %" PRIu64 " %" PRIu64 " %" PRIu64,
+        bfile->PathName().c_str(), bfile->GetFileSize(), bfile->BlobCount(),
+        (bfile->expiration_range_.second - epoch_now));
   }
 
   // reschedule
@@ -1267,57 +1275,41 @@ bool BlobDBImpl::VisibleToActiveSnapshot(
   // [earliest_sequence, obsolete_sequence). But doing so will make the
   // implementation more complicated.
   SequenceNumber obsolete_sequence = bfile->GetObsoleteSequence();
-  SequenceNumber oldest_snapshot = kMaxSequenceNumber;
+  SequenceNumber oldest_snapshot = 0;
   {
     // Need to lock DBImpl mutex before access snapshot list.
     InstrumentedMutexLock l(db_impl_->mutex());
-    auto& snapshots = db_impl_->snapshots();
+    auto snapshots = db_impl_->snapshots();
     if (!snapshots.empty()) {
       oldest_snapshot = snapshots.oldest()->GetSequenceNumber();
     }
   }
-  bool visible = oldest_snapshot < obsolete_sequence;
-  if (visible) {
-    ROCKS_LOG_INFO(db_options_.info_log,
-                   "Obsolete blob file %" PRIu64 " (obsolete at %" PRIu64
-                   ") visible to oldest snapshot %" PRIu64 ".",
-                   bfile->BlobFileNumber(), obsolete_sequence, oldest_snapshot);
-  }
-  return visible;
+  return oldest_snapshot < obsolete_sequence;
 }
 
-std::pair<bool, int64_t> BlobDBImpl::EvictExpiredFiles(bool aborted) {
-  if (aborted) {
-    return std::make_pair(false, -1);
-  }
+std::pair<bool, int64_t> BlobDBImpl::CheckSeqFiles(bool aborted) {
+  if (aborted) return std::make_pair(false, -1);
 
   std::vector<std::shared_ptr<BlobFile>> process_files;
-  uint64_t now = EpochNow();
   {
+    uint64_t epoch_now = EpochNow();
+
     ReadLock rl(&mutex_);
-    for (auto p : blob_files_) {
-      auto& blob_file = p.second;
-      ReadLock file_lock(&blob_file->mutex_);
-      if (blob_file->HasTTL() && !blob_file->Obsolete() &&
-          blob_file->GetExpirationRange().second <= now) {
-        process_files.push_back(blob_file);
+    for (auto bfile : open_ttl_files_) {
+      {
+        ReadLock lockbfile_r(&bfile->mutex_);
+
+        if (bfile->expiration_range_.second > epoch_now) {
+          continue;
+        }
+        process_files.push_back(bfile);
       }
     }
   }
 
-  SequenceNumber seq = GetLatestSequenceNumber();
-  {
-    MutexLock l(&write_mutex_);
-    for (auto& blob_file : process_files) {
-      WriteLock file_lock(&blob_file->mutex_);
-      if (!blob_file->Immutable()) {
-        CloseBlobFile(blob_file, false /*need_lock*/);
-      }
-      // Need to double check if the file is obsolete.
-      if (!blob_file->Obsolete()) {
-        ObsoleteBlobFile(blob_file, seq, true /*update_size*/);
-      }
-    }
+  MutexLock l(&write_mutex_);
+  for (auto bfile : process_files) {
+    CloseBlobFile(bfile);
   }
 
   return std::make_pair(true, -1);
@@ -1442,7 +1434,7 @@ Status BlobDBImpl::GCFileAndUpdateLSM(const std::shared_ptr<BlobFile>& bfptr,
   uint64_t now = EpochNow();
 
   std::shared_ptr<Reader> reader =
-      bfptr->OpenRandomAccessReader(env_, db_options_, env_options_);
+      bfptr->OpenSequentialReader(env_, db_options_, env_options_);
   if (!reader) {
     ROCKS_LOG_ERROR(db_options_.info_log,
                     "File sequential reader could not be opened",
@@ -1594,8 +1586,8 @@ Status BlobDBImpl::GCFileAndUpdateLSM(const std::shared_ptr<BlobFile>& bfptr,
       }
 
       // We don't add the file to open_ttl_files_ or open_non_ttl_files_, to
-      // avoid user writes writing to the file, and avoid
-      // EvictExpiredFiles close the file by mistake.
+      // avoid user writes writing to the file, and avoid CheckSeqFiles close
+      // the file by mistake.
       WriteLock wl(&mutex_);
       blob_files_.insert(std::make_pair(newfile->BlobFileNumber(), newfile));
     }
@@ -1684,21 +1676,16 @@ Status BlobDBImpl::GCFileAndUpdateLSM(const std::shared_ptr<BlobFile>& bfptr,
 }
 
 std::pair<bool, int64_t> BlobDBImpl::DeleteObsoleteFiles(bool aborted) {
-  if (aborted) {
-    return std::make_pair(false, -1);
-  }
+  if (aborted) return std::make_pair(false, -1);
 
-  MutexLock delete_file_lock(&delete_file_mutex_);
-  if (disable_file_deletions_ > 0) {
-    return std::make_pair(true, -1);
+  {
+    ReadLock rl(&mutex_);
+    if (obsolete_files_.empty()) return std::make_pair(true, -1);
   }
 
   std::list<std::shared_ptr<BlobFile>> tobsolete;
   {
     WriteLock wl(&mutex_);
-    if (obsolete_files_.empty()) {
-      return std::make_pair(true, -1);
-    }
     tobsolete.swap(obsolete_files_);
   }
 
@@ -1739,11 +1726,7 @@ std::pair<bool, int64_t> BlobDBImpl::DeleteObsoleteFiles(bool aborted) {
 
   // directory change. Fsync
   if (file_deleted) {
-    Status s = dir_ent_->Fsync();
-    if (!s.ok()) {
-      ROCKS_LOG_ERROR(db_options_.info_log, "Failed to sync dir %s: %s",
-                      blob_dir_.c_str(), s.ToString().c_str());
-    }
+    dir_ent_->Fsync();
   }
 
   // put files back into obsolete if for some reason, delete failed
@@ -1758,10 +1741,18 @@ std::pair<bool, int64_t> BlobDBImpl::DeleteObsoleteFiles(bool aborted) {
 }
 
 void BlobDBImpl::CopyBlobFiles(
-    std::vector<std::shared_ptr<BlobFile>>* bfiles_copy) {
+    std::vector<std::shared_ptr<BlobFile>>* bfiles_copy,
+    std::function<bool(const std::shared_ptr<BlobFile>&)> predicate) {
   ReadLock rl(&mutex_);
+
   for (auto const& p : blob_files_) {
-    bfiles_copy->push_back(p.second);
+    bool pred_value = true;
+    if (predicate) {
+      pred_value = predicate(p.second);
+    }
+    if (pred_value) {
+      bfiles_copy->push_back(p.second);
+    }
   }
 }
 
@@ -1872,10 +1863,6 @@ Status BlobDBImpl::TEST_GCFileAndUpdateLSM(std::shared_ptr<BlobFile>& bfile,
 }
 
 void BlobDBImpl::TEST_RunGC() { RunGC(false /*abort*/); }
-
-void BlobDBImpl::TEST_EvictExpiredFiles() {
-  EvictExpiredFiles(false /*abort*/);
-}
 
 uint64_t BlobDBImpl::TEST_live_sst_size() { return live_sst_size_.load(); }
 #endif  //  !NDEBUG

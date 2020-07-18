@@ -34,9 +34,9 @@ void bluestore_bdev_label_t::encode(bufferlist& bl) const
   ENCODE_FINISH(bl);
 }
 
-void bluestore_bdev_label_t::decode(bufferlist::const_iterator& p)
+void bluestore_bdev_label_t::decode(bufferlist::iterator& p)
 {
-  p.advance(60u); // see above
+  p.advance(60); // see above
   DECODE_START(2, p);
   decode(osd_uuid, p);
   decode(size, p);
@@ -107,9 +107,9 @@ void bluestore_extent_ref_map_t::_check() const
   unsigned refs = 0;
   for (const auto &p : ref_map) {
     if (p.first < pos)
-      ceph_abort_msg("overlap");
+      ceph_assert(0 == "overlap");
     if (p.first == pos && p.second.refs == refs)
-      ceph_abort_msg("unmerged");
+      ceph_assert(0 == "unmerged");
     pos = p.first + p.second.length;
     refs = p.second.refs;
   }
@@ -197,11 +197,11 @@ void bluestore_extent_ref_map_t::put(
   auto p = ref_map.lower_bound(offset);
   if (p == ref_map.end() || p->first > offset) {
     if (p == ref_map.begin()) {
-      ceph_abort_msg("put on missing extent (nothing before)");
+      ceph_assert(0 == "put on missing extent (nothing before)");
     }
     --p;
     if (p->first + p->second.length <= offset) {
-      ceph_abort_msg("put on missing extent (gap)");
+      ceph_assert(0 == "put on missing extent (gap)");
     }
   }
   if (p->first < offset) {

@@ -40,31 +40,22 @@
 #include "spdk/env.h"
 #include "spdk/log.h"
 #include "spdk/string.h"
-#include "spdk/util.h"
 
 #define RPC_DEFAULT_PORT	"5260"
 
 static struct sockaddr_un g_rpc_listen_addr_unix = {};
-static char g_rpc_lock_path[sizeof(g_rpc_listen_addr_unix.sun_path) + sizeof(".lock")];
+static char g_rpc_lock_path[sizeof(g_rpc_listen_addr_unix.sun_path) + sizeof(".lock") + 1];
 static int g_rpc_lock_fd = -1;
 
 static struct spdk_jsonrpc_server *g_jsonrpc_server = NULL;
-static uint32_t g_rpc_state;
 
 struct spdk_rpc_method {
 	const char *name;
 	spdk_rpc_method_handler func;
 	SLIST_ENTRY(spdk_rpc_method) slist;
-	uint32_t state_mask;
 };
 
 static SLIST_HEAD(, spdk_rpc_method) g_rpc_methods = SLIST_HEAD_INITIALIZER(g_rpc_methods);
-
-void
-spdk_rpc_set_state(uint32_t state)
-{
-	g_rpc_state = state;
-}
 
 static void
 spdk_jsonrpc_handler(struct spdk_jsonrpc_request *request,
@@ -77,14 +68,7 @@ spdk_jsonrpc_handler(struct spdk_jsonrpc_request *request,
 
 	SLIST_FOREACH(m, &g_rpc_methods, slist) {
 		if (spdk_json_strequal(method, m->name)) {
-			if ((m->state_mask & g_rpc_state) == g_rpc_state) {
-				m->func(request, params);
-			} else {
-				spdk_jsonrpc_send_error_response_fmt(request, SPDK_JSONRPC_ERROR_INVALID_STATE,
-								     "Method is allowed in any state in the mask (%"PRIx32"),"
-								     " but current state is (%"PRIx32")",
-								     m->state_mask, g_rpc_state);
-			}
+			m->func(request, params);
 			return;
 		}
 	}
@@ -200,7 +184,7 @@ spdk_rpc_accept(void)
 }
 
 void
-spdk_rpc_register_method(const char *method, spdk_rpc_method_handler func, uint32_t state_mask)
+spdk_rpc_register_method(const char *method, spdk_rpc_method_handler func)
 {
 	struct spdk_rpc_method *m;
 
@@ -211,7 +195,6 @@ spdk_rpc_register_method(const char *method, spdk_rpc_method_handler func, uint3
 	assert(m->name != NULL);
 
 	m->func = func;
-	m->state_mask = state_mask;
 
 	/* TODO: use a hash table or sorted list */
 	SLIST_INSERT_HEAD(&g_rpc_methods, m, slist);
@@ -241,30 +224,18 @@ spdk_rpc_close(void)
 	}
 }
 
-struct rpc_get_rpc_methods {
-	bool current;
-};
-
-static const struct spdk_json_object_decoder rpc_get_rpc_methods_decoders[] = {
-	{"current", offsetof(struct rpc_get_rpc_methods, current), spdk_json_decode_bool, true},
-};
 
 static void
 spdk_rpc_get_rpc_methods(struct spdk_jsonrpc_request *request,
 			 const struct spdk_json_val *params)
 {
-	struct rpc_get_rpc_methods req = {};
 	struct spdk_json_write_ctx *w;
 	struct spdk_rpc_method *m;
 
 	if (params != NULL) {
-		if (spdk_json_decode_object(params, rpc_get_rpc_methods_decoders,
-					    SPDK_COUNTOF(rpc_get_rpc_methods_decoders), &req)) {
-			SPDK_ERRLOG("spdk_json_decode_object failed\n");
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
-							 "Invalid parameters");
-			return;
-		}
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "get_rpc_methods requires no parameters");
+		return;
 	}
 
 	w = spdk_jsonrpc_begin_result(request);
@@ -274,12 +245,9 @@ spdk_rpc_get_rpc_methods(struct spdk_jsonrpc_request *request,
 
 	spdk_json_write_array_begin(w);
 	SLIST_FOREACH(m, &g_rpc_methods, slist) {
-		if (req.current && ((m->state_mask & g_rpc_state) != g_rpc_state)) {
-			continue;
-		}
 		spdk_json_write_string(w, m->name);
 	}
 	spdk_json_write_array_end(w);
 	spdk_jsonrpc_end_result(request, w);
 }
-SPDK_RPC_REGISTER("get_rpc_methods", spdk_rpc_get_rpc_methods, SPDK_RPC_STARTUP | SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("get_rpc_methods", spdk_rpc_get_rpc_methods)

@@ -45,14 +45,13 @@ class Module(MgrModule):
         :param f: f(time) return true to keep crash report
         :returns: crash reports for which f(time) returns true
         """
-        def inner(pair):
-            _, meta = pair
+        def inner((_, meta)):
             meta = json.loads(meta)
             time = self.time_from_string(meta["timestamp"])
             return f(time)
         matches = filter(inner, six.iteritems(
             self.get_store_prefix("crash/")))
-        return [(k, json.loads(m)) for k, m in matches]
+        return map(lambda (k, m): (k, json.loads(m)), matches)
 
     # command handlers
 
@@ -79,10 +78,8 @@ class Module(MgrModule):
 
     def do_ls(self, cmd, inbuf):
         keys = []
-        for k, meta in self.timestamp_filter(lambda ts: True):
-            entity_name = meta.get('entity_name', 'unknown')
-            keys.append("%s %s" % (k.replace('crash/', ''), entity_name))
-        keys.sort()
+        for key in self.get_store_prefix('crash/').iterkeys():
+            keys.append(key.replace('crash/', ''))
         return 0, '\n'.join(keys), ''
 
     def do_rm(self, cmd, inbuf):
@@ -133,7 +130,7 @@ class Module(MgrModule):
                 'idlist': list()
             }
 
-        for key, meta in six.iteritems(self.get_store_prefix('crash/')):
+        for key, meta in self.get_store_prefix('crash/').iteritems():
             total += 1
             meta = json.loads(meta)
             stamp = self.time_from_string(meta['timestamp'])
@@ -162,19 +159,27 @@ class Module(MgrModule):
         report = defaultdict(lambda: 0)
         cutoff = datetime.datetime.utcnow() - datetime.timedelta(hours=hours)
         for _, meta in self.timestamp_filter(lambda ts: ts >= cutoff):
-            pname = meta.get("process_name", "unknown")
-            if not pname:
-                pname = "unknown"
-            report[pname] += 1
+            try:
+                etype = meta["entity_name"]
+                etype, _ = etype.split(".")
+                etype = "unknown" if not etype else etype
+            except KeyError:
+                etype = "unknown"
+            except (ValueError, AttributeError):
+                etype = str(etype)
+                pass
+            report[etype] += 1
 
         return 0, '', json.dumps(report)
 
-    def self_test(self):
+    def do_self_test(self, cmd, inbuf):
         # test time conversion
         timestr = '2018-06-22 20:35:38.058818Z'
         dt = self.time_from_string(timestr)
         if dt != datetime.datetime(2018, 6, 22, 20, 35, 38, 58818):
-            raise RuntimeError('time_from_string() failed')
+            return errno.EINVAL, '', 'time_from_string() failed'
+
+        return 0, '', 'self-test succeeded'
 
     COMMANDS = [
         {
@@ -206,6 +211,12 @@ class Module(MgrModule):
             'desc': 'Remove a saved crash <id>',
             'perm': 'rw',
             'handler': do_rm,
+        },
+        {
+            'cmd': 'crash self-test',
+            'desc': 'Run a self test of the crash module',
+            'perm': 'r',
+            'handler': do_self_test,
         },
         {
             'cmd': 'crash stat',

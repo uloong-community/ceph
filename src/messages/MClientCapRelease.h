@@ -18,15 +18,10 @@
 #include "msg/Message.h"
 
 
-class MClientCapRelease : public MessageInstance<MClientCapRelease> {
-public:
-  friend factory;
-
-private:
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 1;
+class MClientCapRelease : public Message {
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 1;
  public:
-
   struct ceph_mds_cap_release head;
   vector<ceph_mds_cap_item> caps;
 
@@ -35,7 +30,7 @@ private:
   epoch_t osd_epoch_barrier;
 
   MClientCapRelease() : 
-    MessageInstance(CEPH_MSG_CLIENT_CAPRELEASE, HEAD_VERSION, COMPAT_VERSION),
+    Message(CEPH_MSG_CLIENT_CAPRELEASE, HEAD_VERSION, COMPAT_VERSION),
     osd_epoch_barrier(0)
   {
     memset(&head, 0, sizeof(head));
@@ -44,13 +39,13 @@ private:
   ~MClientCapRelease() override {}
 
 public:
-  std::string_view get_type_name() const override { return "client_cap_release";}
+  const char *get_type_name() const override { return "client_cap_release";}
   void print(ostream& out) const override {
     out << "client_cap_release(" << caps.size() << ")";
   }
   
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(head, p);
     decode_nohead(head.num, caps, p);
     if (header.version >= 2) {

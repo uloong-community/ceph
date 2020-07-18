@@ -42,7 +42,6 @@
 struct spdk_nvmf_transport {
 	struct spdk_nvmf_tgt			*tgt;
 	const struct spdk_nvmf_transport_ops	*ops;
-	struct spdk_nvmf_transport_opts		opts;
 
 	TAILQ_ENTRY(spdk_nvmf_transport)	link;
 };
@@ -54,14 +53,9 @@ struct spdk_nvmf_transport_ops {
 	enum spdk_nvme_transport_type type;
 
 	/**
-	 * Initialize transport options to default value
+	 * Create a transport for the given target
 	 */
-	void (*opts_init)(struct spdk_nvmf_transport_opts *opts);
-
-	/**
-	 * Create a transport for the given transport opts
-	 */
-	struct spdk_nvmf_transport *(*create)(struct spdk_nvmf_transport_opts *opts);
+	struct spdk_nvmf_transport *(*create)(struct spdk_nvmf_tgt *tgt);
 
 	/**
 	 * Destroy the transport
@@ -110,15 +104,15 @@ struct spdk_nvmf_transport_ops {
 			      struct spdk_nvmf_qpair *qpair);
 
 	/**
+	 * Remove a qpair from a poll group
+	 */
+	int (*poll_group_remove)(struct spdk_nvmf_transport_poll_group *group,
+				 struct spdk_nvmf_qpair *qpair);
+
+	/**
 	 * Poll the group to process I/O
 	 */
 	int (*poll_group_poll)(struct spdk_nvmf_transport_poll_group *group);
-
-	/*
-	 * Free the request without sending a response
-	 * to the originator. Release memory tied to this request.
-	 */
-	int (*req_free)(struct spdk_nvmf_request *req);
 
 	/*
 	 * Signal request completion, which sends a response
@@ -135,26 +129,14 @@ struct spdk_nvmf_transport_ops {
 	 * True if the qpair has no pending IO.
 	 */
 	bool (*qpair_is_idle)(struct spdk_nvmf_qpair *qpair);
-
-	/*
-	 * Get the peer transport ID for the queue pair.
-	 */
-	int (*qpair_get_peer_trid)(struct spdk_nvmf_qpair *qpair,
-				   struct spdk_nvme_transport_id *trid);
-
-	/*
-	 * Get the local transport ID for the queue pair.
-	 */
-	int (*qpair_get_local_trid)(struct spdk_nvmf_qpair *qpair,
-				    struct spdk_nvme_transport_id *trid);
-
-	/*
-	 * Get the listener transport ID that accepted this qpair originally.
-	 */
-	int (*qpair_get_listen_trid)(struct spdk_nvmf_qpair *qpair,
-				     struct spdk_nvme_transport_id *trid);
 };
 
+struct spdk_nvmf_transport *spdk_nvmf_transport_create(struct spdk_nvmf_tgt *tgt,
+		enum spdk_nvme_transport_type type);
+int spdk_nvmf_transport_destroy(struct spdk_nvmf_transport *transport);
+
+int spdk_nvmf_transport_listen(struct spdk_nvmf_transport *transport,
+			       const struct spdk_nvme_transport_id *trid);
 
 int spdk_nvmf_transport_stop_listen(struct spdk_nvmf_transport *transport,
 				    const struct spdk_nvme_transport_id *trid);
@@ -173,27 +155,16 @@ void spdk_nvmf_transport_poll_group_destroy(struct spdk_nvmf_transport_poll_grou
 int spdk_nvmf_transport_poll_group_add(struct spdk_nvmf_transport_poll_group *group,
 				       struct spdk_nvmf_qpair *qpair);
 
-int spdk_nvmf_transport_poll_group_poll(struct spdk_nvmf_transport_poll_group *group);
+int spdk_nvmf_transport_poll_group_remove(struct spdk_nvmf_transport_poll_group *group,
+		struct spdk_nvmf_qpair *qpair);
 
-int spdk_nvmf_transport_req_free(struct spdk_nvmf_request *req);
+int spdk_nvmf_transport_poll_group_poll(struct spdk_nvmf_transport_poll_group *group);
 
 int spdk_nvmf_transport_req_complete(struct spdk_nvmf_request *req);
 
 void spdk_nvmf_transport_qpair_fini(struct spdk_nvmf_qpair *qpair);
 
 bool spdk_nvmf_transport_qpair_is_idle(struct spdk_nvmf_qpair *qpair);
-
-int spdk_nvmf_transport_qpair_get_peer_trid(struct spdk_nvmf_qpair *qpair,
-		struct spdk_nvme_transport_id *trid);
-
-int spdk_nvmf_transport_qpair_get_local_trid(struct spdk_nvmf_qpair *qpair,
-		struct spdk_nvme_transport_id *trid);
-
-int spdk_nvmf_transport_qpair_get_listen_trid(struct spdk_nvmf_qpair *qpair,
-		struct spdk_nvme_transport_id *trid);
-
-bool spdk_nvmf_transport_opts_init(enum spdk_nvme_transport_type type,
-				   struct spdk_nvmf_transport_opts *opts);
 
 extern const struct spdk_nvmf_transport_ops spdk_nvmf_transport_rdma;
 

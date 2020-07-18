@@ -1,7 +1,7 @@
-import { NO_ERRORS_SCHEMA, SimpleChange } from '@angular/core';
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { SimpleChange } from '@angular/core';
+import { async, ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { configureTestBed } from '../../../../testing/unit-test-helper';
+import { AppModule } from '../../../app.module';
 import { DimlessBinaryPipe } from '../../pipes/dimless-binary.pipe';
 import { FormatterService } from '../../services/formatter.service';
 import { SparklineComponent } from './sparkline.component';
@@ -10,12 +10,12 @@ describe('SparklineComponent', () => {
   let component: SparklineComponent;
   let fixture: ComponentFixture<SparklineComponent>;
 
-  configureTestBed({
-    declarations: [SparklineComponent],
-    schemas: [NO_ERRORS_SCHEMA],
-    imports: [],
-    providers: [DimlessBinaryPipe, FormatterService]
-  });
+  beforeEach(async(() => {
+    TestBed.configureTestingModule({
+      imports: [AppModule],
+      providers: [DimlessBinaryPipe, FormatterService]
+    }).compileComponents();
+  }));
 
   beforeEach(() => {
     fixture = TestBed.createComponent(SparklineComponent);
@@ -48,6 +48,6 @@ describe('SparklineComponent', () => {
   it('should transform the label, if isBinary', () => {
     component.isBinary = true;
     const result = component.options.tooltips.callbacks.label({ yLabel: 1024 });
-    expect(result).toBe('1 KiB');
+    expect(result).toBe('1KiB');
   });
 });

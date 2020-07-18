@@ -17,19 +17,15 @@
 
 #include "MOSDFastDispatchOp.h"
 
-class MOSDPGPush : public MessageInstance<MOSDPGPush, MOSDFastDispatchOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 4;
-  static constexpr int COMPAT_VERSION = 2;
+class MOSDPGPush : public MOSDFastDispatchOp {
+  static const int HEAD_VERSION = 3;
+  static const int COMPAT_VERSION = 2;
 
 public:
   pg_shard_t from;
   spg_t pgid;
   epoch_t map_epoch = 0, min_epoch = 0;
   vector<PushOp> pushes;
-  bool is_repair = false;
 
 private:
   uint64_t cost;
@@ -63,12 +59,12 @@ public:
   }
 
   MOSDPGPush()
-    : MessageInstance(MSG_OSD_PG_PUSH, HEAD_VERSION, COMPAT_VERSION),
+    : MOSDFastDispatchOp(MSG_OSD_PG_PUSH, HEAD_VERSION, COMPAT_VERSION),
       cost(0)
     {}
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(pgid.pgid, p);
     decode(map_epoch, p);
     decode(pushes, p);
@@ -79,11 +75,6 @@ public:
       decode(min_epoch, p);
     } else {
       min_epoch = map_epoch;
-    }
-    if (header.version >= 4) {
-      decode(is_repair, p);
-    } else {
-      is_repair = false;
     }
   }
 
@@ -96,10 +87,9 @@ public:
     encode(pgid.shard, payload);
     encode(from, payload);
     encode(min_epoch, payload);
-    encode(is_repair, payload);
   }
 
-  std::string_view get_type_name() const override { return "MOSDPGPush"; }
+  const char *get_type_name() const override { return "MOSDPGPush"; }
 
   void print(ostream& out) const override {
     out << "MOSDPGPush(" << pgid

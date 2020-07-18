@@ -40,7 +40,7 @@ struct bluestore_bdev_label_t {
   map<string,string> meta; ///< {read,write}_meta() content from ObjectStore
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& p);
+  void decode(bufferlist::iterator& p);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<bluestore_bdev_label_t*>& o);
 };
@@ -134,7 +134,7 @@ struct denc_traits<PExtentVector> {
       denc(i, p);
     }
   }
-  static void decode(PExtentVector& v, bufferptr::const_iterator& p) {
+  static void decode(PExtentVector& v, bufferptr::iterator& p) {
     unsigned num;
     denc_varint(num, p);
     v.clear();
@@ -187,21 +187,22 @@ struct bluestore_extent_ref_map_t {
     }
   }
   void encode(bufferlist::contiguous_appender& p) const {
-    const uint32_t n = ref_map.size();
+    uint32_t n = ref_map.size();
     denc_varint(n, p);
     if (n) {
       auto i = ref_map.begin();
       denc_varint_lowz(i->first, p);
       i->second.encode(p);
       int64_t pos = i->first;
-      while (++i != ref_map.end()) {
+      while (--n) {
+	++i;
 	denc_varint_lowz((int64_t)i->first - pos, p);
 	i->second.encode(p);
 	pos = i->first;
       }
     }
   }
-  void decode(bufferptr::const_iterator& p) {
+  void decode(bufferptr::iterator& p) {
     uint32_t n;
     denc_varint(n, p);
     if (n) {
@@ -398,7 +399,7 @@ struct bluestore_blob_use_tracker_t {
       }
     }
   }
-  void decode(bufferptr::const_iterator& p) {
+  void decode(bufferptr::iterator& p) {
     clear();
     denc_varint(au_size, p);
     if (au_size) {
@@ -492,7 +493,7 @@ public:
     }
   }
 
-  void decode(bufferptr::const_iterator& p, uint64_t struct_v) {
+  void decode(bufferptr::iterator& p, uint64_t struct_v) {
     ceph_assert(struct_v == 1 || struct_v == 2);
     denc(extents, p);
     denc_varint(flags, p);
@@ -610,7 +611,7 @@ public:
       b_len -= p->length;
       ++p;
     }
-    ceph_abort_msg("we should not get here");
+    ceph_assert(0 == "we should not get here");
     return false;
   }
 
@@ -752,7 +753,7 @@ public:
     const char *p = csum_data.c_str();
     switch (cs) {
     case 0:
-      ceph_abort_msg("no csum data, bad index");
+      ceph_assert(0 == "no csum data, bad index");
     case 1:
       return reinterpret_cast<const uint8_t*>(p)[i];
     case 2:
@@ -762,7 +763,7 @@ public:
     case 8:
       return reinterpret_cast<const __le64*>(p)[i];
     default:
-      ceph_abort_msg("unrecognized csum word size");
+      ceph_assert(0 == "unrecognized csum word size");
     }
   }
   const char *get_csum_item_ptr(unsigned i) const {

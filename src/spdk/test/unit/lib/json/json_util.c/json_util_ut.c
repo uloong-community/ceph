@@ -37,23 +37,11 @@
 
 #include "json/json_util.c"
 
-/* For spdk_json_parse() */
-#include "json/json_parse.c"
-
 #define NUM_SETUP(x) \
 	snprintf(buf, sizeof(buf), "%s", x); \
 	v.type = SPDK_JSON_VAL_NUMBER; \
 	v.start = buf; \
 	v.len = sizeof(x) - 1
-
-#define NUM_UINT16_PASS(s, i) \
-	NUM_SETUP(s); \
-	CU_ASSERT(spdk_json_number_to_uint16(&v, &u16) == 0); \
-	CU_ASSERT(u16 == i)
-
-#define NUM_UINT16_FAIL(s) \
-	NUM_SETUP(s); \
-	CU_ASSERT(spdk_json_number_to_uint16(&v, &u16) != 0)
 
 #define NUM_INT32_PASS(s, i) \
 	NUM_SETUP(s); \
@@ -96,30 +84,6 @@ test_strequal(void)
 	v.start = "test\0hello";
 	v.len = sizeof("test\0hello") - 1;
 	CU_ASSERT(spdk_json_strequal(&v, "test") == false);
-}
-
-static void
-test_num_to_uint16(void)
-{
-	struct spdk_json_val v;
-	char buf[100];
-	uint16_t u16 = 0;
-
-	NUM_SETUP("1234");
-	CU_ASSERT(spdk_json_number_to_uint16(&v, &u16) == 0);
-	CU_ASSERT(u16 == 1234);
-
-	NUM_UINT16_PASS("0", 0);
-	NUM_UINT16_PASS("1234", 1234);
-	NUM_UINT16_PASS("1234.00000", 1234);
-	NUM_UINT16_PASS("1.2e1", 12);
-	NUM_UINT16_PASS("12340e-1", 1234);
-
-	NUM_UINT16_FAIL("1.2");
-	NUM_UINT16_FAIL("-1234");
-	NUM_UINT16_FAIL("1.2E0");
-	NUM_UINT16_FAIL("1.234e1");
-	NUM_UINT16_FAIL("12341e-1");
 }
 
 static void
@@ -446,95 +410,6 @@ test_decode_int32(void)
 }
 
 static void
-test_decode_uint16(void)
-{
-	struct spdk_json_val v;
-	uint32_t i;
-
-	/* incorrect type */
-	v.type = SPDK_JSON_VAL_STRING;
-	v.start = "Strin";
-	v.len = 5;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* invalid value (float) */
-	v.type = SPDK_JSON_VAL_NUMBER;
-	v.start = "123.4";
-	v.len = 5;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* edge case (0) */
-	v.start = "0";
-	v.len = 1;
-	i = 456;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) == 0);
-	CU_ASSERT(i == 0);
-
-	/* invalid value (negative) */
-	v.start = "-1";
-	v.len = 2;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* edge case (maximum) */
-	v.start = "65535";
-	v.len = 5;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) == 0);
-	CU_ASSERT(i == 65535);
-
-	/* invalid value (overflow) */
-	v.start = "65536";
-	v.len = 5;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* valid exponent */
-	v.start = "66E2";
-	v.len = 4;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) == 0);
-	CU_ASSERT(i == 6600);
-
-	/* invalid exponent (overflow) */
-	v.start = "66E3";
-	v.len = 4;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* invalid exponent (decimal) */
-	v.start = "65.535E2";
-	v.len = 7;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* valid exponent with decimal */
-	v.start = "65.53E2";
-	v.len = 7;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) == 0);
-	CU_ASSERT(i == 6553);
-
-	/* invalid negative exponent */
-	v.start = "40e-2";
-	v.len = 5;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* invalid negative exponent */
-	v.start = "-40e-1";
-	v.len = 6;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) != 0);
-
-	/* valid negative exponent */
-	v.start = "40e-1";
-	v.len = 5;
-	i = 0;
-	CU_ASSERT(spdk_json_decode_uint16(&v, &i) == 0);
-	CU_ASSERT(i == 4);
-}
-
-static void
 test_decode_uint32(void)
 {
 	struct spdk_json_val v;
@@ -766,158 +641,6 @@ test_decode_string(void)
 	free(value);
 }
 
-char ut_json_text[] =
-	"{"
-	"	\"string\": \"Some string data\","
-	"	\"object\": { "
-	"		\"another_string\": \"Yet anoter string data\","
-	"		\"array name with space\": [1, [], {} ]"
-	"	},"
-	"	\"array\": [ \"Text\", 2, {} ]"
-	"}"
-	;
-
-static void
-test_find(void)
-{
-	struct spdk_json_val *values, *key, *val, *key2, *val2;
-	ssize_t values_cnt;
-	ssize_t rc;
-
-	values_cnt = spdk_json_parse(ut_json_text, strlen(ut_json_text), NULL, 0, NULL, 0);
-	SPDK_CU_ASSERT_FATAL(values_cnt > 0);
-
-	values = calloc(values_cnt, sizeof(struct spdk_json_val));
-	SPDK_CU_ASSERT_FATAL(values != NULL);
-
-	rc = spdk_json_parse(ut_json_text, strlen(ut_json_text), values, values_cnt, NULL, 0);
-	SPDK_CU_ASSERT_FATAL(values_cnt == rc);
-
-	key = val = NULL;
-	rc = spdk_json_find(values, "string", &key, &val, SPDK_JSON_VAL_STRING);
-	CU_ASSERT(rc == 0);
-
-	CU_ASSERT(key != NULL && spdk_json_strequal(key, "string") == true);
-	CU_ASSERT(val != NULL && spdk_json_strequal(val, "Some string data") == true)
-
-	key = val = NULL;
-	rc = spdk_json_find(values, "object", &key, &val, SPDK_JSON_VAL_OBJECT_BEGIN);
-	CU_ASSERT(rc == 0);
-
-	CU_ASSERT(key != NULL && spdk_json_strequal(key, "object") == true);
-
-	/* Find key in "object" by passing SPDK_JSON_VAL_ANY to match any type */
-	key2 = val2 = NULL;
-	rc = spdk_json_find(val, "array name with space", &key2, &val2, SPDK_JSON_VAL_ANY);
-	CU_ASSERT(rc == 0);
-	CU_ASSERT(key2 != NULL && spdk_json_strequal(key2, "array name with space") == true);
-	CU_ASSERT(val2 != NULL && val2->type == SPDK_JSON_VAL_ARRAY_BEGIN);
-
-	/* Find the "array" key in "object" by passing SPDK_JSON_VAL_ARRAY_BEGIN to match only array */
-	key2 = val2 = NULL;
-	rc = spdk_json_find(val, "array name with space", &key2, &val2, SPDK_JSON_VAL_ARRAY_BEGIN);
-	CU_ASSERT(rc == 0);
-	CU_ASSERT(key2 != NULL && spdk_json_strequal(key2, "array name with space") == true);
-	CU_ASSERT(val2 != NULL && val2->type == SPDK_JSON_VAL_ARRAY_BEGIN);
-
-	/* Negative test - key doesn't exist */
-	key2 = val2 = NULL;
-	rc = spdk_json_find(val, "this_key_does_not_exist", &key2, &val2, SPDK_JSON_VAL_ANY);
-	CU_ASSERT(rc == -ENOENT);
-
-	/* Negative test - key type doesn't match */
-	key2 = val2 = NULL;
-	rc = spdk_json_find(val, "another_string", &key2, &val2, SPDK_JSON_VAL_ARRAY_BEGIN);
-	CU_ASSERT(rc == -EDOM);
-
-	free(values);
-}
-
-static void
-test_iterating(void)
-{
-	struct spdk_json_val *values;
-	struct spdk_json_val *string_key;
-	struct spdk_json_val *object_key, *object_val;
-	struct spdk_json_val *array_key, *array_val;
-	struct spdk_json_val *another_string_key;
-	struct spdk_json_val *array_name_with_space_key, *array_name_with_space_val;
-	struct spdk_json_val *it;
-	ssize_t values_cnt;
-	ssize_t rc;
-
-	values_cnt = spdk_json_parse(ut_json_text, strlen(ut_json_text), NULL, 0, NULL, 0);
-	SPDK_CU_ASSERT_FATAL(values_cnt > 0);
-
-	values = calloc(values_cnt, sizeof(struct spdk_json_val));
-	SPDK_CU_ASSERT_FATAL(values != NULL);
-
-	rc = spdk_json_parse(ut_json_text, strlen(ut_json_text), values, values_cnt, NULL, 0);
-	SPDK_CU_ASSERT_FATAL(values_cnt == rc);
-
-	/* Iterate over object keys. JSON spec doesn't guarantee order of keys in object but
-	 * SPDK implementation implicitly does.
-	 */
-	string_key = spdk_json_object_first(values);
-	CU_ASSERT(spdk_json_strequal(string_key, "string") == true);
-
-	object_key = spdk_json_next(string_key);
-	object_val = spdk_json_value(object_key);
-	CU_ASSERT(spdk_json_strequal(object_key, "object") == true);
-
-	array_key = spdk_json_next(object_key);
-	array_val = spdk_json_value(array_key);
-	CU_ASSERT(spdk_json_strequal(array_key, "array") == true);
-
-	/* NULL '}' */
-	CU_ASSERT(spdk_json_next(array_key) == NULL);
-
-	/* Iterate over subobjects */
-	another_string_key = spdk_json_object_first(object_val);
-	CU_ASSERT(spdk_json_strequal(another_string_key, "another_string") == true);
-
-	array_name_with_space_key = spdk_json_next(another_string_key);
-	array_name_with_space_val = spdk_json_value(array_name_with_space_key);
-	CU_ASSERT(spdk_json_strequal(array_name_with_space_key, "array name with space") == true);
-
-	CU_ASSERT(spdk_json_next(array_name_with_space_key) == NULL);
-
-	/* Iterate over array in subobject */
-	it = spdk_json_array_first(array_name_with_space_val);
-	SPDK_CU_ASSERT_FATAL(it != NULL);
-	CU_ASSERT(it->type == SPDK_JSON_VAL_NUMBER);
-
-	it = spdk_json_next(it);
-	SPDK_CU_ASSERT_FATAL(it != NULL);
-	CU_ASSERT(it->type == SPDK_JSON_VAL_ARRAY_BEGIN);
-
-	it = spdk_json_next(it);
-	SPDK_CU_ASSERT_FATAL(it != NULL);
-	CU_ASSERT(it->type == SPDK_JSON_VAL_OBJECT_BEGIN);
-
-	it = spdk_json_next(it);
-	CU_ASSERT(it == NULL);
-
-	/* Iterate over array in root object */
-	it = spdk_json_array_first(array_val);
-	SPDK_CU_ASSERT_FATAL(it != NULL);
-	CU_ASSERT(it->type == SPDK_JSON_VAL_STRING);
-
-	it = spdk_json_next(it);
-	SPDK_CU_ASSERT_FATAL(it != NULL);
-	CU_ASSERT(it->type == SPDK_JSON_VAL_NUMBER);
-
-	it = spdk_json_next(it);
-	SPDK_CU_ASSERT_FATAL(it != NULL);
-	CU_ASSERT(it->type == SPDK_JSON_VAL_OBJECT_BEGIN);
-
-	/* Array end */
-	it = spdk_json_next(it);
-	CU_ASSERT(it == NULL);
-
-	free(values);
-}
-
 int main(int argc, char **argv)
 {
 	CU_pSuite	suite = NULL;
@@ -935,19 +658,15 @@ int main(int argc, char **argv)
 
 	if (
 		CU_add_test(suite, "strequal", test_strequal) == NULL ||
-		CU_add_test(suite, "num_to_uint16", test_num_to_uint16) == NULL ||
 		CU_add_test(suite, "num_to_int32", test_num_to_int32) == NULL ||
 		CU_add_test(suite, "num_to_uint64", test_num_to_uint64) == NULL ||
 		CU_add_test(suite, "decode_object", test_decode_object) == NULL ||
 		CU_add_test(suite, "decode_array", test_decode_array) == NULL ||
 		CU_add_test(suite, "decode_bool", test_decode_bool) == NULL ||
-		CU_add_test(suite, "decode_uint16", test_decode_uint16) == NULL ||
 		CU_add_test(suite, "decode_int32", test_decode_int32) == NULL ||
 		CU_add_test(suite, "decode_uint32", test_decode_uint32) == NULL ||
 		CU_add_test(suite, "decode_uint64", test_decode_uint64) == NULL ||
-		CU_add_test(suite, "decode_string", test_decode_string) == NULL ||
-		CU_add_test(suite, "find_object", test_find) == NULL ||
-		CU_add_test(suite, "iterating", test_iterating) == NULL) {
+		CU_add_test(suite, "decode_string", test_decode_string) == NULL) {
 		CU_cleanup_registry();
 		return CU_get_error();
 	}

@@ -1,11 +1,11 @@
 @import '../../../../defaults';
 
-::ng-deep .login {
+.login {
   height: 100%;
 
   .row {
-    color: $color-login-row-text;
-    background-color: $color-login-row-bg;
+    color: #ececec;
+    background-color: #474544;
   }
 
   h1 {
@@ -15,17 +15,17 @@
 
   .btn-password,
   .form-control {
-    color: $color-password-toggle-text;
-    background-color: $color-password-toggle-bg;
+    color: #ececec;
+    background-color: #555555;
   }
 
   .btn-password:focus {
-    outline-color: $color-password-toggle-focus;
+    outline-color: #66afe9;
   }
 
-  .checkbox-primary input[type='checkbox']:checked + label::before,
-  .checkbox-primary input[type='radio']:checked + label::before {
-    background-color: $color-login-checkbox-bg;
-    border-color: $color-login-checkbox-border;
+  .checkbox-primary input[type="checkbox"]:checked + label::before,
+  .checkbox-primary input[type="radio"]:checked + label::before {
+    background-color: $oa-color-blue;
+    border-color: $oa-color-blue;
   }
 }

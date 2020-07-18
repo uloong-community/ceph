@@ -9,7 +9,6 @@
 
 #include "common/armor.h"
 #include "common/utf8.h"
-#include "rgw_rest_s3.h"
 #include "rgw_auth_s3.h"
 #include "rgw_common.h"
 #include "rgw_client_io.h"
@@ -260,8 +259,7 @@ static inline int parse_v4_query_string(const req_info& info,              /* in
                                         boost::string_view& credential,    /* out */
                                         boost::string_view& signedheaders, /* out */
                                         boost::string_view& signature,     /* out */
-                                        boost::string_view& date,          /* out */
-                                        boost::string_view& sessiontoken)  /* out */
+                                        boost::string_view& date)          /* out */
 {
   /* auth ships with req params ... */
 
@@ -305,13 +303,6 @@ static inline int parse_v4_query_string(const req_info& info,              /* in
   signature = info.args.get("X-Amz-Signature");
   if (signature.size() == 0) {
     return -EPERM;
-  }
-
-  if (info.args.exists("X-Amz-Security-Token")) {
-    sessiontoken = info.args.get("X-Amz-Security-Token");
-    if (sessiontoken.size() == 0) {
-      return -EPERM;
-    }
   }
 
   return 0;
@@ -370,8 +361,7 @@ static inline int parse_v4_auth_header(const req_info& info,               /* in
                                        boost::string_view& credential,     /* out */
                                        boost::string_view& signedheaders,  /* out */
                                        boost::string_view& signature,      /* out */
-                                       boost::string_view& date,           /* out */
-                                       boost::string_view& sessiontoken)   /* out */
+                                       boost::string_view& date)           /* out */
 {
   boost::string_view input(info.env->get("HTTP_AUTHORIZATION", ""));
   try {
@@ -432,10 +422,6 @@ static inline int parse_v4_auth_header(const req_info& info,               /* in
     return -ERR_REQUEST_TIME_SKEWED;
   }
 
-  if (info.env->exists("HTTP_X_AMZ_SECURITY_TOKEN")) {
-    sessiontoken = info.env->get("HTTP_X_AMZ_SECURITY_TOKEN");
-  }
-
   return 0;
 }
 
@@ -445,17 +431,16 @@ int parse_v4_credentials(const req_info& info,                     /* in */
 			 boost::string_view& signedheaders,        /* out */
 			 boost::string_view& signature,            /* out */
 			 boost::string_view& date,                 /* out */
-			 boost::string_view& session_token,        /* out */
 			 const bool using_qs)                      /* in */
 {
   boost::string_view credential;
   int ret;
   if (using_qs) {
     ret = parse_v4_query_string(info, credential, signedheaders,
-                                signature, date, session_token);
+                                signature, date);
   } else {
     ret = parse_v4_auth_header(info, credential, signedheaders,
-                               signature, date, session_token);
+                               signature, date);
   }
 
   if (ret < 0) {
@@ -644,7 +629,7 @@ get_v4_canon_req_hash(CephContext* cct,
   using sanitize = rgw::crypt_sanitize::log_content;
   ldout(cct, 10) << "canonical request = " << sanitize{canonical_req} << dendl;
   ldout(cct, 10) << "canonical request hash = "
-                 << canonical_req_hash << dendl;
+                 << buf_to_hex(canonical_req_hash).data() << dendl;
 
   return canonical_req_hash;
 }
@@ -661,8 +646,9 @@ get_v4_string_to_sign(CephContext* const cct,
                       const boost::string_view& credential_scope,
                       const sha256_digest_t& canonreq_hash)
 {
-  const auto hexed_cr_hash = canonreq_hash.to_str();
-  const boost::string_view hexed_cr_hash_str(hexed_cr_hash);
+  const auto hexed_cr_hash = buf_to_hex(canonreq_hash);
+  const boost::string_view hexed_cr_hash_str(hexed_cr_hash.data(),
+                                             hexed_cr_hash.size() - 1);
 
   const auto string_to_sign = string_join_reserve("\n",
     algorithm,
@@ -742,10 +728,10 @@ get_v4_signing_key(CephContext* const cct,
   const auto signing_key = calc_hmac_sha256(service_k,
                                             boost::string_view("aws4_request"));
 
-  ldout(cct, 10) << "date_k    = " << date_k << dendl;
-  ldout(cct, 10) << "region_k  = " << region_k << dendl;
-  ldout(cct, 10) << "service_k = " << service_k << dendl;
-  ldout(cct, 10) << "signing_k = " << signing_key << dendl;
+  ldout(cct, 10) << "date_k    = " << buf_to_hex(date_k).data() << dendl;
+  ldout(cct, 10) << "region_k  = " << buf_to_hex(region_k).data() << dendl;
+  ldout(cct, 10) << "service_k = " << buf_to_hex(service_k).data() << dendl;
+  ldout(cct, 10) << "signing_k = " << buf_to_hex(signing_key).data() << dendl;
 
   return signing_key;
 }
@@ -774,8 +760,8 @@ get_v4_signature(const boost::string_view& credential_scope,
    * the non-const data() variant like C++17's std::string. */
   using srv_signature_t = AWSEngine::VersionAbstractor::server_signature_t;
   srv_signature_t signature(srv_signature_t::initialized_later(),
-                            digest.SIZE * 2);
-  buf_to_hex(digest.v, digest.SIZE, signature.begin());
+                            digest.size() * 2);
+  buf_to_hex(digest.data(), digest.size(), signature.begin());
 
   ldout(cct, 10) << "generated signature = " << signature << dendl;
 
@@ -797,8 +783,8 @@ get_v2_signature(CephContext* const cct,
   char buf[64];
   const int ret = ceph_armor(std::begin(buf),
                              std::begin(buf) + 64,
-                             reinterpret_cast<const char *>(digest.v),
-                             reinterpret_cast<const char *>(digest.v + digest.SIZE));
+                             std::begin(digest),
+                             std::begin(digest) + digest.size());
   if (ret < 0) {
     ldout(cct, 10) << "ceph_armor failed" << dendl;
     throw ret;
@@ -905,9 +891,10 @@ AWSv4ComplMulti::calc_chunk_signature(const std::string& payload_hash) const
                  << dendl;
 
   /* new chunk signature */
-  const auto sig = calc_hmac_sha256(signing_key, string_to_sign);
+  const auto sighex = buf_to_hex(calc_hmac_sha256(signing_key,
+                                                  string_to_sign));
   /* FIXME(rzarzynski): std::string here is really unnecessary. */
-  return sig.to_str();
+  return std::string(sighex.data(), sighex.size() - 1);
 }
 
 
@@ -1021,7 +1008,7 @@ size_t AWSv4ComplMulti::recv_body(char* const buf, const size_t buf_max)
   return buf_pos;
 }
 
-void AWSv4ComplMulti::modify_request_state(const DoutPrefixProvider* dpp, req_state* const s_rw)
+void AWSv4ComplMulti::modify_request_state(req_state* const s_rw)
 {
   const char* const decoded_length = \
     s_rw->info.env->get("HTTP_X_AMZ_DECODED_CONTENT_LENGTH");
@@ -1033,7 +1020,7 @@ void AWSv4ComplMulti::modify_request_state(const DoutPrefixProvider* dpp, req_st
     s_rw->content_length = parse_content_length(decoded_length);
 
     if (s_rw->content_length < 0) {
-      ldpp_dout(dpp, 10) << "negative AWSv4's content length, aborting" << dendl;
+      ldout(cct, 10) << "negative AWSv4's content length, aborting" << dendl;
       throw -EINVAL;
     }
   }
@@ -1087,7 +1074,7 @@ size_t AWSv4ComplSingle::recv_body(char* const buf, const size_t max)
   return received;
 }
 
-void AWSv4ComplSingle::modify_request_state(const DoutPrefixProvider* dpp, req_state* const s_rw)
+void AWSv4ComplSingle::modify_request_state(req_state* const s_rw)
 {
   /* Install the filter over rgw::io::RestfulClient. */
   AWS_AUTHv4_IO(s_rw)->add_filter(

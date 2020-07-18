@@ -63,8 +63,6 @@ uint32_t spdk_bit_array_capacity(const struct spdk_bit_array *ba);
  *
  * \param num_bits Number of bits that the bit array is sized to hold.
  *
- * All bits in the array will be cleared.
- *
  * \return a pointer to the new bit array.
  */
 struct spdk_bit_array *spdk_bit_array_create(uint32_t num_bits);
@@ -151,27 +149,11 @@ uint32_t spdk_bit_array_find_first_set(const struct spdk_bit_array *ba, uint32_t
  * \param start_bit_index The bit index from which to start searching (0 to start
  * from the beginning of the array).
  *
- * \return the index of the first cleared bit. If no bits are cleared, returns UINT32_MAX.
+ * \return the index of the first cleared bit. Bits beyond the current size of
+ * the array are implicitly cleared, so if all bits within the current size are
+ * set, this function will return the current number of bits + 1.
  */
 uint32_t spdk_bit_array_find_first_clear(const struct spdk_bit_array *ba, uint32_t start_bit_index);
-
-/**
- * Count the number of set bits in the array.
- *
- * \param ba The bit array to search.
- *
- * \return the number of bits set in the array.
- */
-uint32_t spdk_bit_array_count_set(const struct spdk_bit_array *ba);
-
-/**
- * Count the number of cleared bits in the array.
- *
- * \param ba The bit array to search.
- *
- * \return the number of bits cleared in the array.
- */
-uint32_t spdk_bit_array_count_clear(const struct spdk_bit_array *ba);
 
 #ifdef __cplusplus
 }

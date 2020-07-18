@@ -21,7 +21,6 @@
 #include "OSDCap.h"
 #include "common/config.h"
 #include "common/debug.h"
-#include "include/ipaddr.h"
 
 using std::ostream;
 using std::vector;
@@ -85,6 +84,10 @@ ostream& operator<<(ostream &out, const OSDCapPoolTag &pt)
 
 ostream& operator<<(ostream& out, const OSDCapMatch& m)
 {
+  if (m.auid != -1LL) {
+    out << "auid " << m.auid << " ";
+  }
+
   if (!m.pool_namespace.pool_name.empty() || m.pool_namespace.nspace) {
     out << m.pool_namespace;
   }
@@ -171,10 +174,14 @@ bool OSDCapPoolTag::is_match_all() const {
 }
 
 bool OSDCapMatch::is_match(const string& pn, const string& ns,
+                           int64_t pool_auid,
 			   const OSDCapPoolTag::app_map_t& app_map,
 			   const string& object) const
 {
-  if (!pool_namespace.is_match(pn, ns)) {
+  if (auid >= 0) {
+    if (auid != pool_auid)
+      return false;
+  } else if (!pool_namespace.is_match(pn, ns)) {
     return false;
   } else if (!pool_tag.is_match(app_map)) {
     return false;
@@ -189,7 +196,9 @@ bool OSDCapMatch::is_match(const string& pn, const string& ns,
 
 bool OSDCapMatch::is_match_all() const
 {
-if (!pool_namespace.is_match_all()) {
+  if (auid >= 0) {
+    return false;
+  } else if (!pool_namespace.is_match_all()) {
     return false;
   } else if (!pool_tag.is_match_all()) {
     return false;
@@ -217,17 +226,8 @@ ostream& operator<<(ostream& out, const OSDCapGrant& g)
   } else {
     out << g.match << g.spec;
   }
-  if (g.network.size()) {
-    out << " network " << g.network;
-  }
   out << ")";
   return out;
-}
-
-void OSDCapGrant::set_network(const string& n)
-{
-  network = n;
-  network_valid = ::parse_network(n.c_str(), &network_parsed, &network_prefix);
 }
 
 bool OSDCapGrant::allow_all() const
@@ -242,38 +242,26 @@ bool OSDCapGrant::allow_all() const
   return (match.is_match_all() && spec.allow_all());
 }
 
-bool OSDCapGrant::is_capable(
-  const string& pool_name,
-  const string& ns,
-  const OSDCapPoolTag::app_map_t& application_metadata,
-  const string& object,
-  bool op_may_read,
-  bool op_may_write,
-  const std::vector<OpRequest::ClassInfo>& classes,
-  const entity_addr_t& addr,
-  std::vector<bool>* class_allowed) const
+bool OSDCapGrant::is_capable(const string& pool_name, const string& ns,
+                             int64_t pool_auid,
+			     const OSDCapPoolTag::app_map_t& application_metadata,
+			     const string& object,
+                             bool op_may_read, bool op_may_write,
+                             const std::vector<OpRequest::ClassInfo>& classes,
+                             std::vector<bool>* class_allowed) const
 {
   osd_rwxa_t allow = 0;
-
-  if (network.size() &&
-      (!network_valid ||
-       !network_contains(network_parsed,
-			 network_prefix,
-			 addr))) {
-    return false;
-  }
-
   if (profile.is_valid()) {
     return std::any_of(profile_grants.cbegin(), profile_grants.cend(),
                        [&](const OSDCapGrant& grant) {
-			   return grant.is_capable(pool_name, ns,
+			   return grant.is_capable(pool_name, ns, pool_auid,
 						   application_metadata,
 						   object, op_may_read,
-						   op_may_write, classes, addr,
+						   op_may_write, classes,
 						   class_allowed);
 		       });
   } else {
-    if (match.is_match(pool_name, ns, application_metadata, object)) {
+    if (match.is_match(pool_name, ns, pool_auid, application_metadata, object)) {
       allow = allow | spec.allow;
       if ((op_may_read && !(allow & OSD_CAP_R)) ||
           (op_may_write && !(allow & OSD_CAP_W))) {
@@ -332,9 +320,9 @@ void OSDCapGrant::expand_profile()
 
   if (profile.name == "rbd") {
     // RBD read-write grant
-    profile_grants.emplace_back(OSDCapMatch(string(), "rbd_children"),
+    profile_grants.emplace_back(OSDCapMatch({}, "rbd_children"),
                                 OSDCapSpec(osd_rwxa_t(OSD_CAP_CLS_R)));
-    profile_grants.emplace_back(OSDCapMatch(string(), "rbd_mirroring"),
+    profile_grants.emplace_back(OSDCapMatch({}, "rbd_mirroring"),
                                 OSDCapSpec(osd_rwxa_t(OSD_CAP_CLS_R)));
     profile_grants.emplace_back(OSDCapMatch(profile.pool_namespace),
                                 OSDCapSpec(osd_rwxa_t(OSD_CAP_R |
@@ -372,16 +360,16 @@ void OSDCap::set_allow_all()
 }
 
 bool OSDCap::is_capable(const string& pool_name, const string& ns,
+                        int64_t pool_auid,
 			const OSDCapPoolTag::app_map_t& application_metadata,
 			const string& object,
                         bool op_may_read, bool op_may_write,
-			const std::vector<OpRequest::ClassInfo>& classes,
-			const entity_addr_t& addr) const
+			const std::vector<OpRequest::ClassInfo>& classes) const
 {
   std::vector<bool> class_allowed(classes.size(), false);
   for (auto &grant : grants) {
-    if (grant.is_capable(pool_name, ns, application_metadata,
-			 object, op_may_read, op_may_write, classes, addr,
+    if (grant.is_capable(pool_name, ns, pool_auid, application_metadata,
+			 object, op_may_read, op_may_write, classes,
 			 &class_allowed)) {
       return true;
     }
@@ -417,10 +405,9 @@ struct OSDCapParser : qi::grammar<Iterator, OSDCap()>
     equoted_string %=
       lexeme['"' >> *(char_ - '"') >> '"'] |
       lexeme['\'' >> *(char_ - '\'') >> '\''];
-    unquoted_word %= +char_("a-zA-Z0-9_./-");
+    unquoted_word %= +char_("a-zA-Z0-9_.-");
     str %= quoted_string | unquoted_word;
     estr %= equoted_string | unquoted_word;
-    network_str %= +char_("/.:a-fA-F0-9][");
 
     spaces = +ascii::space;
 
@@ -431,7 +418,8 @@ struct OSDCapParser : qi::grammar<Iterator, OSDCap()>
 	       >> (lit('=') | spaces)
 	       >> estr >> -char_('*'));
 
-    // match := [pool[=]<poolname> [namespace[=]<namespace>]] [object_prefix <prefix>]
+    // match := [pool[=]<poolname> [namespace[=]<namespace>] | auid <123>] [object_prefix <prefix>]
+    auid %= (spaces >> lit("auid") >> spaces >> int_);
     object_prefix %= -(spaces >> lit("object_prefix") >> spaces >> str);
     pooltag %= (spaces >> lit("tag")
 		>> spaces >> str // application
@@ -441,6 +429,7 @@ struct OSDCapParser : qi::grammar<Iterator, OSDCap()>
     match = (
       pooltag                                 [_val = phoenix::construct<OSDCapMatch>(_1)] |
       (nspace >> pooltag)                     [_val = phoenix::construct<OSDCapMatch>(_1, _2)] |
+      (auid >> object_prefix)                 [_val = phoenix::construct<OSDCapMatch>(_1, _2)] |
       (pool_name >> nspace >> object_prefix)  [_val = phoenix::construct<OSDCapMatch>(_1, _2, _3)] |
       (pool_name >> object_prefix)            [_val = phoenix::construct<OSDCapMatch>(_1, _2)]
     );
@@ -472,14 +461,9 @@ struct OSDCapParser : qi::grammar<Iterator, OSDCap()>
 
     // grant := allow match capspec
     grant = (*ascii::blank >>
-	     ((lit("allow") >> capspec >> match >>
-	       -(spaces >> lit("network") >> spaces >> network_str))
-	       [_val = phoenix::construct<OSDCapGrant>(_2, _1, _3)] |
-	      (lit("allow") >> match >> capspec >>
-	       -(spaces >> lit("network") >> spaces >> network_str))
-	       [_val = phoenix::construct<OSDCapGrant>(_1, _2, _3)] |
-              (profile >> -(spaces >> lit("network") >> spaces >> network_str))
-	       [_val = phoenix::construct<OSDCapGrant>(_1, _2)]
+	     ((lit("allow") >> capspec >> match)  [_val = phoenix::construct<OSDCapGrant>(_2, _1)] |
+	      (lit("allow") >> match >> capspec)  [_val = phoenix::construct<OSDCapGrant>(_1, _2)] |
+              (profile)                           [_val = phoenix::construct<OSDCapGrant>(_1)]
              ) >> *ascii::blank);
     // osdcap := grant [grant ...]
     grants %= (grant % (lit(';') | lit(',')));
@@ -489,8 +473,9 @@ struct OSDCapParser : qi::grammar<Iterator, OSDCap()>
   qi::rule<Iterator, unsigned()> rwxa;
   qi::rule<Iterator, string()> quoted_string, equoted_string;
   qi::rule<Iterator, string()> unquoted_word;
-  qi::rule<Iterator, string()> str, estr, network_str;
+  qi::rule<Iterator, string()> str, estr;
   qi::rule<Iterator, string()> wildcard;
+  qi::rule<Iterator, int()> auid;
   qi::rule<Iterator, string()> class_name;
   qi::rule<Iterator, string()> method_name;
   qi::rule<Iterator, OSDCapSpec()> capspec;
@@ -520,8 +505,8 @@ bool OSDCap::parse(const string& str, ostream *err)
   grants.clear();
 
   if (err)
-    *err << "osd capability parse failed, stopped at '" << std::string(iter, end)
-	 << "' of '" << str << "'";
+    *err << "osdcap parse failed, stopped at '" << std::string(iter, end)
+	 << "' of '" << str << "'\n";
 
   return false; 
 }

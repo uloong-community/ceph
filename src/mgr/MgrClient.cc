@@ -34,21 +34,21 @@ MgrClient::MgrClient(CephContext *cct_, Messenger *msgr_)
     : Dispatcher(cct_), cct(cct_), msgr(msgr_),
       timer(cct_, lock)
 {
-  ceph_assert(cct != nullptr);
+  assert(cct != nullptr);
 }
 
 void MgrClient::init()
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
 
-  ceph_assert(msgr != nullptr);
+  assert(msgr != nullptr);
 
   timer.init();
 }
 
 void MgrClient::shutdown()
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   ldout(cct, 10) << dendl;
 
   if (connect_retry_callback) {
@@ -69,7 +69,7 @@ void MgrClient::shutdown()
     m->service_name = service_name;
     session->con->send_message(m);
     utime_t timeout;
-    timeout.set_from_double(cct->_conf.get_val<double>(
+    timeout.set_from_double(cct->_conf->get_val<double>(
 			      "mgr_client_service_daemon_unregister_timeout"));
     shutdown_cond.WaitInterval(lock, timeout);
   }
@@ -83,7 +83,7 @@ void MgrClient::shutdown()
 
 bool MgrClient::ms_dispatch(Message *m)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
 
   switch(m->get_type()) {
   case MSG_MGR_MAP:
@@ -107,7 +107,7 @@ bool MgrClient::ms_dispatch(Message *m)
 
 void MgrClient::reconnect()
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   if (session) {
     ldout(cct, 4) << "Terminating session with "
@@ -129,7 +129,7 @@ void MgrClient::reconnect()
   if (last_connect_attempt != utime_t()) {
     utime_t now = ceph_clock_now();
     utime_t when = last_connect_attempt;
-    when += cct->_conf.get_val<double>("mgr_connect_retry_interval");
+    when += cct->_conf->get_val<double>("mgr_connect_retry_interval");
     if (now < when) {
       if (!connect_retry_callback) {
 	connect_retry_callback = timer.add_event_at(
@@ -149,13 +149,15 @@ void MgrClient::reconnect()
     connect_retry_callback = nullptr;
   }
 
-  ldout(cct, 4) << "Starting new session with " << map.get_active_addrs()
+  ldout(cct, 4) << "Starting new session with " << map.get_active_addr()
 		<< dendl;
+  entity_inst_t inst;
+  inst.addr = map.get_active_addr();
+  inst.name = entity_name_t::MGR(map.get_active_gid());
   last_connect_attempt = ceph_clock_now();
 
   session.reset(new MgrSessionState());
-  session->con = msgr->connect_to(CEPH_ENTITY_TYPE_MGR,
-				  map.get_active_addrs());
+  session->con = msgr->get_connection(inst);
 
   if (service_daemon) {
     daemon_dirty_status = true;
@@ -169,10 +171,10 @@ void MgrClient::reconnect()
 
   // resend any pending commands
   for (const auto &p : command_table.get_commands()) {
-    auto m = p.second.get_message({});
-    ceph_assert(session);
-    ceph_assert(session->con);
-    session->con->send_message2(std::move(m));
+    MCommand *m = p.second.get_message({});
+    assert(session);
+    assert(session->con);
+    session->con->send_message(m);
   }
 }
 
@@ -190,15 +192,15 @@ void MgrClient::_send_open()
       open->service_daemon = service_daemon;
       open->daemon_metadata = daemon_metadata;
     }
-    cct->_conf.get_config_bl(0, &open->config_bl, &last_config_bl_version);
-    cct->_conf.get_defaults_bl(&open->config_defaults_bl);
+    cct->_conf->get_config_bl(0, &open->config_bl, &last_config_bl_version);
+    cct->_conf->get_defaults_bl(&open->config_defaults_bl);
     session->con->send_message(open);
   }
 }
 
 bool MgrClient::handle_mgr_map(MMgrMap *m)
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   ldout(cct, 20) << *m << dendl;
 
@@ -206,11 +208,11 @@ bool MgrClient::handle_mgr_map(MMgrMap *m)
   ldout(cct, 4) << "Got map version " << map.epoch << dendl;
   m->put();
 
-  ldout(cct, 4) << "Active mgr is now " << map.get_active_addrs() << dendl;
+  ldout(cct, 4) << "Active mgr is now " << map.get_active_addr() << dendl;
 
   // Reset session?
   if (!session ||
-      session->con->get_peer_addrs() != map.get_active_addrs()) {
+      session->con->get_peer_addr() != map.get_active_addr()) {
     reconnect();
   }
 
@@ -219,7 +221,7 @@ bool MgrClient::handle_mgr_map(MMgrMap *m)
 
 bool MgrClient::ms_handle_reset(Connection *con)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   if (session && con == session->con) {
     ldout(cct, 4) << __func__ << " con " << con << dendl;
     reconnect();
@@ -249,15 +251,15 @@ void MgrClient::_send_stats()
 
 void MgrClient::_send_report()
 {
-  ceph_assert(lock.is_locked_by_me());
-  ceph_assert(session);
+  assert(lock.is_locked_by_me());
+  assert(session);
   report_callback = nullptr;
 
   auto report = new MMgrReport();
   auto pcc = cct->get_perfcounters_collection();
 
   pcc->with_counters([this, report](
-        const PerfCountersCollectionImpl::CounterMap &by_path)
+        const PerfCountersCollection::CounterMap &by_path)
   {
     // Helper for checking whether a counter should be included
     auto include_counter = [this](
@@ -347,19 +349,15 @@ void MgrClient::_send_report()
 
   report->daemon_health_metrics = std::move(daemon_health_metrics);
 
-  cct->_conf.get_config_bl(last_config_bl_version, &report->config_bl,
+  cct->_conf->get_config_bl(last_config_bl_version, &report->config_bl,
 			    &last_config_bl_version);
-
-  if (get_perf_report_cb) {
-    get_perf_report_cb(&report->osd_perf_metric_reports);
-  }
 
   session->con->send_message(report);
 }
 
 void MgrClient::send_pgstats()
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   _send_pgstats();
 }
 
@@ -372,7 +370,7 @@ void MgrClient::_send_pgstats()
 
 bool MgrClient::handle_mgr_configure(MMgrConfigure *m)
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   ldout(cct, 20) << *m << dendl;
 
@@ -387,10 +385,6 @@ bool MgrClient::handle_mgr_configure(MMgrConfigure *m)
   if (stats_threshold != m->stats_threshold) {
     ldout(cct, 4) << "updated stats threshold: " << m->stats_threshold << dendl;
     stats_threshold = m->stats_threshold;
-  }
-
-  if (set_perf_queries_cb) {
-    set_perf_queries_cb(m->osd_perf_metric_queries);
   }
 
   bool starting = (stats_period == 0) && (m->stats_period != 0);
@@ -415,7 +409,7 @@ int MgrClient::start_command(const vector<string>& cmd, const bufferlist& inbl,
                   bufferlist *outbl, string *outs,
                   Context *onfinish)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
 
   ldout(cct, 20) << "cmd: " << cmd << dendl;
 
@@ -433,17 +427,17 @@ int MgrClient::start_command(const vector<string>& cmd, const bufferlist& inbl,
 
   if (session && session->con) {
     // Leaving fsid argument null because it isn't used.
-    auto m = op.get_message({});
-    session->con->send_message2(std::move(m));
+    MCommand *m = op.get_message({});
+    session->con->send_message(m);
   } else {
-    ldout(cct, 5) << "no mgr session (no running mgr daemon?), waiting" << dendl;
+    ldout(cct, 4) << "start_command: no mgr session, waiting" << dendl;
   }
   return 0;
 }
 
 bool MgrClient::handle_command_reply(MCommandReply *m)
 {
-  ceph_assert(lock.is_locked_by_me());
+  assert(lock.is_locked_by_me());
 
   ldout(cct, 20) << *m << dendl;
 
@@ -479,7 +473,7 @@ int MgrClient::service_daemon_register(
   const std::string& name,
   const std::map<std::string,std::string>& metadata)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   if (service == "osd" ||
       service == "mds" ||
       service == "client" ||
@@ -509,7 +503,7 @@ int MgrClient::service_daemon_register(
 int MgrClient::service_daemon_update_status(
   std::map<std::string,std::string>&& status)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   ldout(cct,10) << status << dendl;
   daemon_status = std::move(status);
   daemon_dirty_status = true;
@@ -518,7 +512,7 @@ int MgrClient::service_daemon_update_status(
 
 void MgrClient::update_daemon_health(std::vector<DaemonHealthMetric>&& metrics)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   daemon_health_metrics = std::move(metrics);
 }
 

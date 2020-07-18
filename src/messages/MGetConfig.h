@@ -5,24 +5,21 @@
 
 #include "msg/Message.h"
 
-class MGetConfig : public MessageInstance<MGetConfig> {
-public:
-  friend factory;
-
-  static constexpr int HEAD_VERSION = 1;
-  static constexpr int COMPAT_VERSION = 1;
+struct MGetConfig : public Message {
+  static const int HEAD_VERSION = 1;
+  static const int COMPAT_VERSION = 1;
 
   EntityName name;  ///< e.g., mon.a, client.foo
   string host;      ///< our hostname
   string device_class;
 
-  MGetConfig() : MessageInstance(MSG_GET_CONFIG, HEAD_VERSION, COMPAT_VERSION) { }
+  MGetConfig() : Message(MSG_GET_CONFIG, HEAD_VERSION, COMPAT_VERSION) { }
   MGetConfig(const EntityName& n, const string& h)
-    : MessageInstance(MSG_GET_CONFIG, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_GET_CONFIG, HEAD_VERSION, COMPAT_VERSION),
       name(n),
       host(h) {}
 
-  std::string_view get_type_name() const override {
+  const char *get_type_name() const override {
     return "get_config";
   }
   void print(ostream& o) const override {
@@ -35,7 +32,7 @@ public:
 
   void decode_payload() override {
     using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(name, p);
     decode(host, p);
     decode(device_class, p);

@@ -15,18 +15,11 @@
 
 #include "FSMap.h"
 
-#include "common/StackStringStream.h"
-
 #include <sstream>
-#ifdef WITH_SEASTAR
-#include "crimson/common/config_proxy.h"
-#else
-#include "common/config_proxy.h"
-#endif
-#include "global/global_context.h"
+using std::stringstream;
+
 #include "mon/health_check.h"
 
-using std::stringstream;
 
 void Filesystem::dump(Formatter *f) const
 {
@@ -78,7 +71,7 @@ void FSMap::generate_test_instances(list<FSMap*>& ls)
 
   int k = 20;
   for (auto i : mds_map_instances) {
-    auto fs = Filesystem::create();
+    auto fs = std::make_shared<Filesystem>();
     fs->fscid = k++;
     fs->mds_map = *i;
     delete i;
@@ -102,8 +95,8 @@ void FSMap::print(ostream& out) const
     out << "No filesystems configured" << std::endl;
   }
 
-  for (const auto& p : filesystems) {
-    p.second->print(out);
+  for (const auto &fs : filesystems) {
+    fs.second->print(out);
     out << " " << std::endl << " " << std::endl;  // Space out a bit
   }
 
@@ -121,53 +114,23 @@ void FSMap::print(ostream& out) const
 
 void FSMap::print_summary(Formatter *f, ostream *out) const
 {
+  map<mds_role_t,string> by_rank;
+  map<string,int> by_state;
+
   if (f) {
     f->dump_unsigned("epoch", get_epoch());
-    for (const auto &p : filesystems) {
-      auto& fs = p.second;
+    for (auto i : filesystems) {
+      auto fs = i.second;
       f->dump_unsigned("id", fs->fscid);
       f->dump_unsigned("up", fs->mds_map.up.size());
       f->dump_unsigned("in", fs->mds_map.in.size());
       f->dump_unsigned("max", fs->mds_map.max_mds);
     }
   } else {
-    auto count = filesystems.size();
-    if (count <= 3) {
-      bool first = true;
-      for (const auto& p : filesystems) {
-        const auto& fs = p.second;
-        if (!first) {
-          *out << " ";
-        }
-        if (fs->mds_map.is_degraded()) {
-          *out << fs->mds_map.fs_name << ":" << fs->mds_map.up.size() << "/" << fs->mds_map.in.size();
-        } else {
-          *out << fs->mds_map.fs_name << ":" << fs->mds_map.in.size();
-        }
-        first = false;
-      }
-    } else {
-      *out << count << " fs";
-      unsigned degraded = 0;
-      CachedStackStringStream css;
-      *css << " (degraded: ";
-      for (const auto& p : filesystems) {
-        const auto& fs = p.second;
-        if (fs->mds_map.is_degraded()) {
-          degraded++;
-          if (degraded <= 3) {
-            *css << fs->mds_map.fs_name << ":" << fs->mds_map.up.size() << "/" << fs->mds_map.in.size();
-          }
-        }
-      }
-      if (degraded > 0) {
-        if (degraded <= 3) {
-          *css << ")";
-          *out << css->strv();
-        } else {
-          *out << " (degraded: " << degraded << " fs)";
-        }
-      }
+    for (auto i : filesystems) {
+      auto fs = i.second;
+      *out << fs->mds_map.fs_name << "-" << fs->mds_map.up.size() << "/"
+	   << fs->mds_map.in.size() << "/" << fs->mds_map.max_mds << " up ";
     }
   }
 
@@ -175,77 +138,70 @@ void FSMap::print_summary(Formatter *f, ostream *out) const
     f->open_array_section("by_rank");
   }
 
-  std::map<MDSMap::DaemonState,unsigned> by_state;
-  std::map<mds_role_t, std::pair<MDSMap::DaemonState, std::string>> by_rank;
-  by_state[MDSMap::DaemonState::STATE_STANDBY] = standby_daemons.size();
-  for (const auto& [gid, fscid] : mds_roles) {
-    if (fscid == FS_CLUSTER_ID_NONE)
-      continue;
-
-    const auto& info = filesystems.at(fscid)->mds_map.get_info_gid(gid);
-    auto s = std::string(ceph_mds_state_name(info.state));
+  const auto all_info = get_mds_info();
+  for (const auto &p : all_info) {
+    const auto &info = p.second;
+    string s = ceph_mds_state_name(info.state);
     if (info.laggy()) {
       s += "(laggy or crashed)";
     }
 
-    if (f) {
-      f->open_object_section("mds");
-      f->dump_unsigned("filesystem_id", fscid);
-      f->dump_unsigned("rank", info.rank);
-      f->dump_string("name", info.name);
-      f->dump_string("status", s);
-      f->dump_unsigned("gid", gid);
-      f->close_section();
-    } else if (info.state != MDSMap::DaemonState::STATE_STANDBY_REPLAY) {
-      by_rank[mds_role_t(fscid, info.rank)] = std::make_pair(info.state, info.name + "=" + s);
+    const fs_cluster_id_t fscid = mds_roles.at(info.global_id);
+
+    if (info.rank != MDS_RANK_NONE &&
+        info.state != MDSMap::STATE_STANDBY_REPLAY) {
+      if (f) {
+        f->open_object_section("mds");
+        f->dump_unsigned("filesystem_id", fscid);
+        f->dump_unsigned("rank", info.rank);
+        f->dump_string("name", info.name);
+        f->dump_string("status", s);
+        f->close_section();
+      } else {
+        by_rank[mds_role_t(fscid, info.rank)] = info.name + "=" + s;
+      }
+    } else {
+      by_state[s]++;
     }
-    by_state[info.state]++;
   }
 
   if (f) {
     f->close_section();
   } else {
-    if (0 < by_rank.size() && by_rank.size() < 5) {
+    if (!by_rank.empty()) {
       if (filesystems.size() > 1) {
         // Disambiguate filesystems
         std::map<std::string, std::string> pretty;
-        for (const auto& [role,status] : by_rank) {
-          const auto &fs_name = filesystems.at(role.fscid)->mds_map.fs_name;
-          CachedStackStringStream css;
-          *css << fs_name << ":" << role.rank;
-          pretty.emplace(std::piecewise_construct, std::forward_as_tuple(css->strv()), std::forward_as_tuple(status.second));
-          --by_state[status.first]; /* already printed! */
+        for (auto i : by_rank) {
+          const auto &fs_name = filesystems.at(i.first.fscid)->mds_map.fs_name;
+          std::ostringstream o;
+          o << "[" << fs_name << ":" << i.first.rank << "]";
+          pretty[o.str()] = i.second;
         }
         *out << " " << pretty;
       } else {
         // Omit FSCID in output when only one filesystem exists
         std::map<mds_rank_t, std::string> shortened;
-        for (const auto& [role,status] : by_rank) {
-          shortened[role.rank] = status.second;
-          --by_state[status.first]; /* already printed! */
+        for (auto i : by_rank) {
+          shortened[i.first.rank] = i.second;
         }
         *out << " " << shortened;
       }
     }
-    for (const auto& [state, count] : by_state) {
-      if (count > 0) {
-        auto s = std::string_view(ceph_mds_state_name(state));
-        *out << " " << count << " " << s;
-      }
-    }
   }
 
-  if (f) {
-    const auto state = MDSMap::DaemonState::STATE_STANDBY;
-    auto&& name = ceph_mds_state_name(state);
-    auto count = standby_daemons.size();
-    f->dump_unsigned(name, count);
+  for (map<string,int>::reverse_iterator p = by_state.rbegin(); p != by_state.rend(); ++p) {
+    if (f) {
+      f->dump_unsigned(p->first.c_str(), p->second);
+    } else {
+      *out << ", " << p->second << " " << p->first;
+    }
   }
 
   size_t failed = 0;
   size_t damaged = 0;
-  for (const auto& p : filesystems) {
-    auto& fs = p.second;
+  for (auto i : filesystems) {
+    auto fs = i.second;
     failed += fs->mds_map.failed.size();
     damaged += fs->mds_map.damaged.size();
   }
@@ -270,10 +226,10 @@ void FSMap::print_summary(Formatter *f, ostream *out) const
 }
 
 
-Filesystem::ref FSMap::create_filesystem(std::string_view name,
+std::shared_ptr<Filesystem> FSMap::create_filesystem(std::string_view name,
     int64_t metadata_pool, int64_t data_pool, uint64_t features)
 {
-  auto fs = Filesystem::create();
+  auto fs = std::make_shared<Filesystem>();
   fs->mds_map.epoch = epoch;
   fs->mds_map.fs_name = name;
   fs->mds_map.data_pools.push_back(data_pool);
@@ -287,11 +243,11 @@ Filesystem::ref FSMap::create_filesystem(std::string_view name,
     fs->fscid = next_filesystem_id++;
     // ANONYMOUS is only for upgrades from legacy mdsmaps, we should
     // have initialized next_filesystem_id such that it's never used here.
-    ceph_assert(fs->fscid != FS_CLUSTER_ID_ANONYMOUS);
+    assert(fs->fscid != FS_CLUSTER_ID_ANONYMOUS);
   } else {
     // Use anon fscid because this will get thrown away when encoding
     // as legacy MDSMap for legacy mons.
-    ceph_assert(filesystems.empty());
+    assert(filesystems.empty());
     fs->fscid = FS_CLUSTER_ID_ANONYMOUS;
   }
   filesystems[fs->fscid] = fs;
@@ -308,7 +264,7 @@ Filesystem::ref FSMap::create_filesystem(std::string_view name,
 void FSMap::reset_filesystem(fs_cluster_id_t fscid)
 {
   auto fs = get_filesystem(fscid);
-  auto new_fs = Filesystem::create();
+  auto new_fs = std::make_shared<Filesystem>();
 
   // Populate rank 0 as existing (so don't go into CREATING)
   // but failed (so that next available MDS is assigned the rank)
@@ -383,7 +339,8 @@ void FSMap::get_health_checks(health_check_map_t *checks) const
     std::set<mds_rank_t> stuck_failed;
 
     for (const auto &rank : fs->mds_map.failed) {
-      auto&& replacement = find_replacement_for({fs->fscid, rank}, {});
+      const mds_gid_t replacement = find_replacement_for(
+          {fs->fscid, rank}, {}, g_conf->mon_force_standby_active);
       if (replacement == MDS_GID_NONE) {
         stuck_failed.insert(rank);
       }
@@ -425,12 +382,11 @@ void FSMap::encode(bufferlist& bl, uint64_t features) const
     encode(legacy_client_fscid, bl);
     encode(compat, bl);
     encode(enable_multiple, bl);
-    {
-      std::vector<Filesystem::ref> v;
-      v.reserve(filesystems.size());
-      for (auto& p : filesystems) v.emplace_back(p.second);
-      encode(v, bl, features);
+    std::vector<Filesystem> fs_list;
+    for (auto i : filesystems) {
+      fs_list.push_back(*(i.second));
     }
+    encode(fs_list, bl, features);
     encode(mds_roles, bl);
     encode(standby_daemons, bl, features);
     encode(standby_epochs, bl);
@@ -444,7 +400,7 @@ void FSMap::encode(bufferlist& bl, uint64_t features) const
     } else {
       // MDSMonitor should never have created multiple filesystems
       // until the quorum features indicated Jewel
-      ceph_assert(filesystems.size() == 1);
+      assert(filesystems.size() == 1);
       auto fs = filesystems.begin()->second;
 
       // Take the MDSMap for the enabled filesystem, and populated its
@@ -468,7 +424,7 @@ void FSMap::encode(bufferlist& bl, uint64_t features) const
   }
 }
 
-void FSMap::decode(bufferlist::const_iterator& p)
+void FSMap::decode(bufferlist::iterator& p)
 {
   // The highest MDSMap encoding version before we changed the
   // MDSMonitor to store an FSMap instead of an MDSMap was
@@ -555,7 +511,7 @@ void FSMap::decode(bufferlist::const_iterator& p)
       decode(legacy_mds_map.inline_data_enabled, p);
 
     if (ev >= 8) {
-      ceph_assert(struct_v >= 5);
+      assert(struct_v >= 5);
       decode(legacy_mds_map.enabled, p);
       decode(legacy_mds_map.fs_name, p);
     } else {
@@ -586,7 +542,7 @@ void FSMap::decode(bufferlist::const_iterator& p)
     // Synthesise a Filesystem from legacy_mds_map, if enabled
     if (legacy_mds_map.enabled) {
       // Construct a Filesystem from the legacy MDSMap
-      auto migrate_fs = Filesystem::create();
+      auto migrate_fs = std::make_shared<Filesystem>(); 
       migrate_fs->fscid = FS_CLUSTER_ID_ANONYMOUS;
       migrate_fs->mds_map = legacy_mds_map;
       migrate_fs->mds_map.epoch = epoch;
@@ -597,20 +553,22 @@ void FSMap::decode(bufferlist::const_iterator& p)
 
       // Construct mds_roles, standby_daemons, and remove
       // standbys from the MDSMap in the Filesystem.
-      for (const auto& [gid, info] : migrate_fs->mds_map.mds_info) {
-        if (info.state == MDSMap::STATE_STANDBY_REPLAY) {
-          /* drop any legacy standby-replay daemons */
-          drop_gids.insert(gid);
-        } else if (info.rank == MDS_RANK_NONE) {
-          if (info.state != MDSMap::STATE_STANDBY) {
+      for (auto &p : migrate_fs->mds_map.mds_info) {
+        if (p.second.state == MDSMap::STATE_STANDBY_REPLAY) {
+          // In legacy MDSMap, standby replay daemons don't have
+          // rank set, but since FSMap they do.
+          p.second.rank = p.second.standby_for_rank;
+        }
+        if (p.second.rank == MDS_RANK_NONE) {
+          if (p.second.state != MDSMap::STATE_STANDBY) {
             // Old MDSMaps can have down:dne here, which
             // is invalid in an FSMap (#17837)
-            drop_gids.insert(gid);
+            drop_gids.insert(p.first);
           } else {
-            insert(info); // into standby_daemons
+            insert(p.second); // into standby_daemons
           }
         } else {
-          mds_roles[gid] = migrate_fs->fscid;
+          mds_roles[p.first] = migrate_fs->fscid;
         }
       }
       for (const auto &p : standby_daemons) {
@@ -634,15 +592,13 @@ void FSMap::decode(bufferlist::const_iterator& p)
     decode(legacy_client_fscid, p);
     decode(compat, p);
     decode(enable_multiple, p);
-    {
-      std::vector<Filesystem::ref> v;
-      decode(v, p);
-      filesystems.clear();
-      for (auto& ref : v) {
-        auto em = filesystems.emplace(std::piecewise_construct, std::forward_as_tuple(ref->fscid), std::forward_as_tuple(std::move(ref)));
-        ceph_assert(em.second);
-      }
+    std::vector<Filesystem> fs_list;
+    decode(fs_list, p);
+    filesystems.clear();
+    for (std::vector<Filesystem>::const_iterator fs = fs_list.begin(); fs != fs_list.end(); ++fs) {
+      filesystems[fs->fscid] = std::make_shared<Filesystem>(*fs);
     }
+
     decode(mds_roles, p);
     decode(standby_daemons, p);
     decode(standby_epochs, p);
@@ -671,20 +627,20 @@ void Filesystem::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void Filesystem::decode(bufferlist::const_iterator& p)
+void Filesystem::decode(bufferlist::iterator& p)
 {
   DECODE_START(1, p);
   decode(fscid, p);
   bufferlist mdsmap_bl;
   decode(mdsmap_bl, p);
-  auto mdsmap_bl_iter = mdsmap_bl.cbegin();
+  bufferlist::iterator mdsmap_bl_iter = mdsmap_bl.begin();
   mds_map.decode(mdsmap_bl_iter);
   DECODE_FINISH(p);
 }
 
 int FSMap::parse_filesystem(
       std::string_view ns_str,
-      Filesystem::const_ref* result
+      std::shared_ptr<const Filesystem> *result
       ) const
 {
   std::string ns_err;
@@ -711,115 +667,165 @@ void Filesystem::print(std::ostream &out) const
   mds_map.print(out);
 }
 
-mds_gid_t FSMap::get_available_standby() const
+mds_gid_t FSMap::find_standby_for(mds_role_t role, std::string_view name) const
 {
-  for (const auto& [gid, info] : standby_daemons) {
-    ceph_assert(info.rank == MDS_RANK_NONE);
-    ceph_assert(info.state == MDSMap::STATE_STANDBY);
+  mds_gid_t result = MDS_GID_NONE;
 
-    if (info.laggy() || info.is_frozen()) {
+  // First see if we have a STANDBY_REPLAY
+  auto fs = get_filesystem(role.fscid);
+  for (const auto &i : fs->mds_map.mds_info) {
+    const auto &info = i.second;
+    if (info.rank == role.rank && info.state == MDSMap::STATE_STANDBY_REPLAY) {
+      return info.global_id;
+    }
+  }
+
+  // See if there are any STANDBY daemons available
+  for (const auto &i : standby_daemons) {
+    const auto &gid = i.first;
+    const auto &info = i.second;
+    assert(info.state == MDSMap::STATE_STANDBY);
+    assert(info.rank == MDS_RANK_NONE);
+
+    if (info.laggy()) {
       continue;
     }
 
-    return gid;
+    // The mds_info_t may or may not tell us exactly which filesystem
+    // the standby_for_rank refers to: lookup via legacy_client_fscid
+    mds_role_t target_role = {
+      info.standby_for_fscid == FS_CLUSTER_ID_NONE ?
+        legacy_client_fscid : info.standby_for_fscid,
+      info.standby_for_rank};
+
+    if ((target_role.rank == role.rank && target_role.fscid == role.fscid)
+        || (name.length() && info.standby_for_name == name)) {
+      // It's a named standby for *me*, use it.
+      return gid;
+    } else if (
+        info.standby_for_rank < 0 && info.standby_for_name.length() == 0 &&
+        (info.standby_for_fscid == FS_CLUSTER_ID_NONE ||
+         info.standby_for_fscid == role.fscid)) {
+        // It's not a named standby for anyone, use it if we don't find
+        // a named standby for me later, unless it targets another FSCID.
+        result = gid;
+      }
+  }
+
+  return result;
+}
+
+mds_gid_t FSMap::find_unused_for(mds_role_t role,
+				 bool force_standby_active) const {
+  for (const auto &i : standby_daemons) {
+    const auto &gid = i.first;
+    const auto &info = i.second;
+    assert(info.state == MDSMap::STATE_STANDBY);
+
+    if (info.laggy() || info.rank >= 0)
+      continue;
+
+    if (info.standby_for_fscid != FS_CLUSTER_ID_NONE &&
+        info.standby_for_fscid != role.fscid)
+      continue;
+    if (info.standby_for_rank != MDS_RANK_NONE &&
+        info.standby_for_rank != role.rank)
+      continue;
+
+    // To be considered 'unused' a daemon must either not
+    // be selected for standby-replay or the force_standby_active
+    // setting must be enabled to use replay daemons anyway.
+    if (!info.standby_replay || force_standby_active) {
+      return gid;
+    }
   }
   return MDS_GID_NONE;
 }
 
-mds_gid_t FSMap::find_replacement_for(mds_role_t role, std::string_view name) const
-{
-  auto&& fs = get_filesystem(role.fscid);
-
-  // First see if we have a STANDBY_REPLAY
-  for (const auto& [gid, info] : fs->mds_map.mds_info) {
-    if (info.rank == role.rank && info.state == MDSMap::STATE_STANDBY_REPLAY) {
-      if (info.is_frozen()) {
-        /* the standby-replay is frozen, do nothing! */
-        return MDS_GID_NONE;
-      } else {
-        return gid;
-      }
-    }
-  }
-
-  return get_available_standby();
+mds_gid_t FSMap::find_replacement_for(mds_role_t role, std::string_view name,
+                               bool force_standby_active) const {
+  const mds_gid_t standby = find_standby_for(role, name);
+  if (standby)
+    return standby;
+  else
+    return find_unused_for(role, force_standby_active);
 }
 
 void FSMap::sanity() const
 {
   if (legacy_client_fscid != FS_CLUSTER_ID_NONE) {
-    ceph_assert(filesystems.count(legacy_client_fscid) == 1);
+    assert(filesystems.count(legacy_client_fscid) == 1);
   }
 
   for (const auto &i : filesystems) {
     auto fs = i.second;
-    ceph_assert(fs->mds_map.compat.compare(compat) == 0);
-    ceph_assert(fs->fscid == i.first);
+    assert(fs->mds_map.compat.compare(compat) == 0);
+    assert(fs->fscid == i.first);
     for (const auto &j : fs->mds_map.mds_info) {
-      ceph_assert(j.second.rank != MDS_RANK_NONE);
-      ceph_assert(mds_roles.count(j.first) == 1);
-      ceph_assert(standby_daemons.count(j.first) == 0);
-      ceph_assert(standby_epochs.count(j.first) == 0);
-      ceph_assert(mds_roles.at(j.first) == i.first);
+      assert(j.second.rank != MDS_RANK_NONE);
+      assert(mds_roles.count(j.first) == 1);
+      assert(standby_daemons.count(j.first) == 0);
+      assert(standby_epochs.count(j.first) == 0);
+      assert(mds_roles.at(j.first) == i.first);
       if (j.second.state != MDSMap::STATE_STANDBY_REPLAY) {
-        ceph_assert(fs->mds_map.up.at(j.second.rank) == j.first);
-        ceph_assert(fs->mds_map.failed.count(j.second.rank) == 0);
-        ceph_assert(fs->mds_map.damaged.count(j.second.rank) == 0);
+        assert(fs->mds_map.up.at(j.second.rank) == j.first);
+        assert(fs->mds_map.failed.count(j.second.rank) == 0);
+        assert(fs->mds_map.damaged.count(j.second.rank) == 0);
       }
     }
 
     for (const auto &j : fs->mds_map.up) {
       mds_rank_t rank = j.first;
-      ceph_assert(fs->mds_map.in.count(rank) == 1);
+      assert(fs->mds_map.in.count(rank) == 1);
       mds_gid_t gid = j.second;
-      ceph_assert(fs->mds_map.mds_info.count(gid) == 1);
+      assert(fs->mds_map.mds_info.count(gid) == 1);
     }
   }
 
   for (const auto &i : standby_daemons) {
-    ceph_assert(i.second.state == MDSMap::STATE_STANDBY);
-    ceph_assert(i.second.rank == MDS_RANK_NONE);
-    ceph_assert(i.second.global_id == i.first);
-    ceph_assert(standby_epochs.count(i.first) == 1);
-    ceph_assert(mds_roles.count(i.first) == 1);
-    ceph_assert(mds_roles.at(i.first) == FS_CLUSTER_ID_NONE);
+    assert(i.second.state == MDSMap::STATE_STANDBY);
+    assert(i.second.rank == MDS_RANK_NONE);
+    assert(i.second.global_id == i.first);
+    assert(standby_epochs.count(i.first) == 1);
+    assert(mds_roles.count(i.first) == 1);
+    assert(mds_roles.at(i.first) == FS_CLUSTER_ID_NONE);
   }
 
   for (const auto &i : standby_epochs) {
-    ceph_assert(standby_daemons.count(i.first) == 1);
+    assert(standby_daemons.count(i.first) == 1);
   }
 
   for (const auto &i : mds_roles) {
     if (i.second == FS_CLUSTER_ID_NONE) {
-      ceph_assert(standby_daemons.count(i.first) == 1);
+      assert(standby_daemons.count(i.first) == 1);
     } else {
-      ceph_assert(filesystems.count(i.second) == 1);
-      ceph_assert(filesystems.at(i.second)->mds_map.mds_info.count(i.first) == 1);
+      assert(filesystems.count(i.second) == 1);
+      assert(filesystems.at(i.second)->mds_map.mds_info.count(i.first) == 1);
     }
   }
 }
 
 void FSMap::promote(
     mds_gid_t standby_gid,
-    Filesystem& filesystem,
+    const std::shared_ptr<Filesystem> &filesystem,
     mds_rank_t assigned_rank)
 {
-  ceph_assert(gid_exists(standby_gid));
+  assert(gid_exists(standby_gid));
   bool is_standby_replay = mds_roles.at(standby_gid) != FS_CLUSTER_ID_NONE;
   if (!is_standby_replay) {
-    ceph_assert(standby_daemons.count(standby_gid));
-    ceph_assert(standby_daemons.at(standby_gid).state == MDSMap::STATE_STANDBY);
+    assert(standby_daemons.count(standby_gid));
+    assert(standby_daemons.at(standby_gid).state == MDSMap::STATE_STANDBY);
   }
 
-  MDSMap &mds_map = filesystem.mds_map;
+  MDSMap &mds_map = filesystem->mds_map;
 
   // Insert daemon state to Filesystem
   if (!is_standby_replay) {
     mds_map.mds_info[standby_gid] = standby_daemons.at(standby_gid);
   } else {
-    ceph_assert(mds_map.mds_info.count(standby_gid));
-    ceph_assert(mds_map.mds_info.at(standby_gid).state == MDSMap::STATE_STANDBY_REPLAY);
-    ceph_assert(mds_map.mds_info.at(standby_gid).rank == assigned_rank);
+    assert(mds_map.mds_info.count(standby_gid));
+    assert(mds_map.mds_info.at(standby_gid).state == MDSMap::STATE_STANDBY_REPLAY);
+    assert(mds_map.mds_info.at(standby_gid).rank == assigned_rank);
   }
   MDSMap::mds_info_t &info = mds_map.mds_info[standby_gid];
 
@@ -836,7 +842,7 @@ void FSMap::promote(
   }
   info.rank = assigned_rank;
   info.inc = epoch;
-  mds_roles[standby_gid] = filesystem.fscid;
+  mds_roles[standby_gid] = filesystem->fscid;
 
   // Update the rank state in Filesystem
   mds_map.in.insert(assigned_rank);
@@ -857,10 +863,10 @@ void FSMap::assign_standby_replay(
     const fs_cluster_id_t leader_ns,
     const mds_rank_t leader_rank)
 {
-  ceph_assert(mds_roles.at(standby_gid) == FS_CLUSTER_ID_NONE);
-  ceph_assert(gid_exists(standby_gid));
-  ceph_assert(!gid_has_rank(standby_gid));
-  ceph_assert(standby_daemons.count(standby_gid));
+  assert(mds_roles.at(standby_gid) == FS_CLUSTER_ID_NONE);
+  assert(gid_exists(standby_gid));
+  assert(!gid_has_rank(standby_gid));
+  assert(standby_daemons.count(standby_gid));
 
   // Insert to the filesystem
   auto fs = filesystems.at(leader_ns);
@@ -896,7 +902,7 @@ void FSMap::erase(mds_gid_t who, epoch_t blacklist_epoch)
         // STANDBY will pick it up.
         fs->mds_map.failed.insert(info.rank);
       }
-      ceph_assert(fs->mds_map.up.at(info.rank) == info.global_id);
+      assert(fs->mds_map.up.at(info.rank) == info.global_id);
       fs->mds_map.up.erase(info.rank);
     }
     fs->mds_map.mds_info.erase(who);
@@ -909,7 +915,7 @@ void FSMap::erase(mds_gid_t who, epoch_t blacklist_epoch)
 
 void FSMap::damaged(mds_gid_t who, epoch_t blacklist_epoch)
 {
-  ceph_assert(mds_roles.at(who) != FS_CLUSTER_ID_NONE);
+  assert(mds_roles.at(who) != FS_CLUSTER_ID_NONE);
   auto fs = filesystems.at(mds_roles.at(who));
   mds_rank_t rank = fs->mds_map.mds_info[who].rank;
 
@@ -917,7 +923,7 @@ void FSMap::damaged(mds_gid_t who, epoch_t blacklist_epoch)
   fs->mds_map.failed.erase(rank);
   fs->mds_map.damaged.insert(rank);
 
-  ceph_assert(fs->mds_map.epoch == epoch);
+  assert(fs->mds_map.epoch == epoch);
 }
 
 /**
@@ -939,8 +945,8 @@ bool FSMap::undamaged(const fs_cluster_id_t fscid, const mds_rank_t rank)
 
 void FSMap::insert(const MDSMap::mds_info_t &new_info)
 {
-  ceph_assert(new_info.state == MDSMap::STATE_STANDBY);
-  ceph_assert(new_info.rank == MDS_RANK_NONE);
+  assert(new_info.state == MDSMap::STATE_STANDBY);
+  assert(new_info.rank == MDS_RANK_NONE);
   mds_roles[new_info.global_id] = FS_CLUSTER_ID_NONE;
   standby_daemons[new_info.global_id] = new_info;
   standby_epochs[new_info.global_id] = epoch;
@@ -948,7 +954,7 @@ void FSMap::insert(const MDSMap::mds_info_t &new_info)
 
 std::list<mds_gid_t> FSMap::stop(mds_gid_t who)
 {
-  ceph_assert(mds_roles.at(who) != FS_CLUSTER_ID_NONE);
+  assert(mds_roles.at(who) != FS_CLUSTER_ID_NONE);
   auto fs = filesystems.at(mds_roles.at(who));
   const auto &info = fs->mds_map.mds_info.at(who);
   fs->mds_map.up.erase(info.rank);
@@ -992,7 +998,7 @@ int FSMap::parse_role(
 {
   size_t colon_pos = role_str.find(":");
   size_t rank_pos;
-  Filesystem::const_ref fs;
+  std::shared_ptr<const Filesystem> fs;
   if (colon_pos == std::string::npos) {
     if (legacy_client_fscid == FS_CLUSTER_ID_NONE) {
       ss << "No filesystem selected";

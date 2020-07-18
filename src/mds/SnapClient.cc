@@ -19,7 +19,7 @@
 #include "SnapClient.h"
 
 #include "common/config.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
@@ -40,18 +40,18 @@ void SnapClient::resend_queries()
   }
 }
 
-void SnapClient::handle_query_result(const MMDSTableRequest::const_ref &m)
+void SnapClient::handle_query_result(MMDSTableRequest *m)
 {
   dout(10) << __func__ << " " << *m << dendl;
 
   char type;
   using ceph::decode;
-  auto p = m->bl.cbegin();
+  bufferlist::iterator p = m->bl.begin();
   decode(type, p);
 
   switch (type) {
   case 'U': // uptodate
-    ceph_assert(cached_version == m->get_tid());
+    assert(cached_version == m->get_tid());
     break;
   case 'F': // full
     {
@@ -97,25 +97,24 @@ void SnapClient::handle_query_result(const MMDSTableRequest::const_ref &m)
     synced = true;
 
   if (synced && !waiting_for_version.empty()) {
-    MDSContext::vec finished;
-    while (!waiting_for_version.empty()) {
-      auto it = waiting_for_version.begin();
-      if (it->first > cached_version)
+    std::list<MDSInternalContextBase*> finished;
+    for (auto p = waiting_for_version.begin();
+	p != waiting_for_version.end(); ) {
+      if (p->first > cached_version)
 	break;
-      auto& v = it->second;
-      finished.insert(finished.end(), v.begin(), v.end());
-      waiting_for_version.erase(it);
+      finished.splice(finished.end(), p->second);
+      waiting_for_version.erase(p++);
     }
     if (!finished.empty())
       mds->queue_waiters(finished);
   }
 }
 
-void SnapClient::handle_notify_prep(const MMDSTableRequest::const_ref &m)
+void SnapClient::handle_notify_prep(MMDSTableRequest *m)
 {
   dout(10) << __func__ << " " << *m << dendl;
   handle_query_result(m);
-  auto ack = MMDSTableRequest::create(table, TABLESERVER_OP_NOTIFY_ACK, 0, m->get_tid());
+  MMDSTableRequest *ack = new MMDSTableRequest(table, TABLESERVER_OP_NOTIFY_ACK, 0, m->get_tid());
   mds->send_message(ack, m->get_connection());
 }
 
@@ -123,7 +122,7 @@ void SnapClient::notify_commit(version_t tid)
 {
   dout(10) << __func__ << " tid " << tid << dendl;
 
-  ceph_assert(cached_version == 0 || cached_version >= tid);
+  assert(cached_version == 0 || cached_version >= tid);
   if (cached_version == 0) {
     committing_tids.insert(tid);
   } else if (cached_pending_update.count(tid)) {
@@ -141,11 +140,11 @@ void SnapClient::notify_commit(version_t tid)
   }
 }
 
-void SnapClient::refresh(version_t want, MDSContext *onfinish)
+void SnapClient::refresh(version_t want, MDSInternalContextBase *onfinish)
 {
   dout(10) << __func__ << " want " << want << dendl;
 
-  ceph_assert(want >= cached_version);
+  assert(want >= cached_version);
   if (onfinish)
     waiting_for_version[want].push_back(onfinish);
 
@@ -153,7 +152,7 @@ void SnapClient::refresh(version_t want, MDSContext *onfinish)
     return;
 
   mds_rank_t ts = mds->mdsmap->get_tableserver();
-  auto req = MMDSTableRequest::create(table, TABLESERVER_OP_QUERY, ++last_reqid, 0);
+  MMDSTableRequest *req = new MMDSTableRequest(table, TABLESERVER_OP_QUERY, ++last_reqid, 0);
   using ceph::encode;
   char op = 'F';
   encode(op, req->bl);
@@ -161,7 +160,7 @@ void SnapClient::refresh(version_t want, MDSContext *onfinish)
   mds->send_message_mds(req, ts);
 }
 
-void SnapClient::sync(MDSContext *onfinish)
+void SnapClient::sync(MDSInternalContextBase *onfinish)
 {
   dout(10) << __func__ << dendl;
 
@@ -175,7 +174,7 @@ void SnapClient::sync(MDSContext *onfinish)
 
 void SnapClient::get_snaps(set<snapid_t>& result) const
 {
-  ceph_assert(cached_version > 0);
+  assert(cached_version > 0);
   for (auto& p : cached_snaps)
     result.insert(p.first);
 
@@ -192,7 +191,7 @@ void SnapClient::get_snaps(set<snapid_t>& result) const
 
 set<snapid_t> SnapClient::filter(const set<snapid_t>& snaps) const
 {
-  ceph_assert(cached_version > 0);
+  assert(cached_version > 0);
   if (snaps.empty())
     return snaps;
 
@@ -221,7 +220,7 @@ set<snapid_t> SnapClient::filter(const set<snapid_t>& snaps) const
 
 const SnapInfo* SnapClient::get_snap_info(snapid_t snapid) const
 {
-  ceph_assert(cached_version > 0);
+  assert(cached_version > 0);
 
   const SnapInfo* result = NULL;
   auto it = cached_snaps.find(snapid);
@@ -249,7 +248,7 @@ const SnapInfo* SnapClient::get_snap_info(snapid_t snapid) const
 void SnapClient::get_snap_infos(map<snapid_t, const SnapInfo*>& infomap,
 			        const set<snapid_t>& snaps) const
 {
-  ceph_assert(cached_version > 0);
+  assert(cached_version > 0);
 
   if (snaps.empty())
     return;
