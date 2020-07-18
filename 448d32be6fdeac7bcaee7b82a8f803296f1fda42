@@ -1,0 +1,4 @@
+  * d/control: Use openssl1.0 at build and runtime as
+    civetweb v1.8 is incompatible with 1.1 abi. It is
+    only compatible starting with civetweb v1.10 and late.
+    (LP: #1822872)
