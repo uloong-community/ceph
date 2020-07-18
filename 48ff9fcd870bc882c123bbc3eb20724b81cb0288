@@ -1,0 +1,6 @@
+  * Fix crash in radosgw on armhf architecture (LP: #1049582):
+    - debian/patches/extra-byte-for-null.patch: Cherry picked patch
+      from upstream VCS. Thanks to Yehuda Sadeh for pointing to this
+      fix.
+  * d/ceph.lintian-overrides: Added libcls_rgw.so.1.0.0 to binaries
+    which are not stripped.
