@@ -26,6 +26,11 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+#if defined(_AIX)
+extern char *sys_siglist[]; 
+#endif 
+
+
 void install_sighandler(int signum, signal_handler_t handler, int flags)
 {
   int ret;
@@ -40,9 +45,17 @@ void install_sighandler(int signum, signal_handler_t handler, int flags)
   ret = sigaction(signum, &act, &oldact);
   if (ret != 0) {
     char buf[1024];
+#if defined(__sun)
+    char message[SIG2STR_MAX];
+    sig2str(signum,message);
+    snprintf(buf, sizeof(buf), "install_sighandler: sigaction returned "
+	    "%d when trying to install a signal handler for %s\n",
+	     ret, message);
+#else
     snprintf(buf, sizeof(buf), "install_sighandler: sigaction returned "
 	    "%d when trying to install a signal handler for %s\n",
 	     ret, sys_siglist[signum]);
+#endif
     dout_emergency(buf);
     exit(1);
   }
@@ -79,28 +92,39 @@ static void handle_fatal_signal(int signum)
   // case, SA_RESETHAND specifies that the default signal handler--
   // presumably dump core-- will handle it.
   char buf[1024];
+#if defined(__sun)
+  char message[SIG2STR_MAX];
+  sig2str(signum,message);
+  snprintf(buf, sizeof(buf), "*** Caught signal (%s) **\n "
+	    "in thread %llx\n", message, (unsigned long long)pthread_self());
+#else
   snprintf(buf, sizeof(buf), "*** Caught signal (%s) **\n "
 	    "in thread %llx\n", sys_siglist[signum], (unsigned long long)pthread_self());
+#endif
   dout_emergency(buf);
   pidfile_remove();
 
-  // TODO: don't use an ostringstream here. It could call malloc(), which we
-  // don't want inside a signal handler.
-  // Also fix the backtrace code not to allocate memory.
-  BackTrace bt(0);
-  ostringstream oss;
-  bt.print(oss);
-  dout_emergency(oss.str());
+  // avoid recursion back into logging code if that is where
+  // we got the SEGV.
+  if (!g_ceph_context->_log->is_inside_log_lock()) {
+    // TODO: don't use an ostringstream here. It could call malloc(), which we
+    // don't want inside a signal handler.
+    // Also fix the backtrace code not to allocate memory.
+    BackTrace bt(0);
+    ostringstream oss;
+    bt.print(oss);
+    dout_emergency(oss.str());
 
-  // dump to log.  this uses the heap extensively, but we're better
-  // off trying than not.
-  derr << buf << std::endl;
-  bt.print(*_dout);
-  *_dout << " NOTE: a copy of the executable, or `objdump -rdS <executable>` "
-	 << "is needed to interpret this.\n"
-	 << dendl;
+    // dump to log.  this uses the heap extensively, but we're better
+    // off trying than not.
+    derr << buf << std::endl;
+    bt.print(*_dout);
+    *_dout << " NOTE: a copy of the executable, or `objdump -rdS <executable>` "
+	   << "is needed to interpret this.\n"
+	   << dendl;
 
-  g_ceph_context->_log->dump_recent();
+    g_ceph_context->_log->dump_recent();
+  }
 
   reraise_fatal(signum);
 }

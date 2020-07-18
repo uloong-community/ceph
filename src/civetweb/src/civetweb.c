@@ -92,7 +92,7 @@
 #include <stdio.h>
 
 #ifndef MAX_WORKER_THREADS
-#define MAX_WORKER_THREADS 1024
+#define MAX_WORKER_THREADS (1024*64)
 #endif
 
 #if defined(_WIN32) && !defined(__SYMBIAN32__) /* Windows specific */
@@ -1143,6 +1143,11 @@ void mg_cry(struct mg_connection *conn, const char *fmt, ...)
             fclose(fp);
         }
     }
+}
+
+void mg_set_http_status(struct mg_connection *conn, int status)
+{
+    conn->status_code = status;
 }
 
 /* Return fake connection structure. Used for logging, if connection

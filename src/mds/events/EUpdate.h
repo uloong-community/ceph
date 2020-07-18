@@ -38,13 +38,16 @@ public:
     out << metablob;
   }
 
+  EMetaBlob *get_metablob() { return &metablob; }
+
   void encode(bufferlist& bl) const;
   void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<EUpdate*>& ls);
 
   void update_segment();
-  void replay(MDS *mds);
+  void replay(MDSRank *mds);
+  EMetaBlob const *get_metablob() const {return &metablob;}
 };
 
 #endif

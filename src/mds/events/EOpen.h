@@ -31,6 +31,8 @@ public:
     out << "EOpen " << metablob << ", " << inos.size() << " open files";
   }
 
+  EMetaBlob *get_metablob() { return &metablob; }
+
   void add_clean_inode(CInode *in) {
     if (!in->is_base()) {
       metablob.add_dir_context(in->get_projected_parent_dn()->get_dir());
@@ -48,7 +50,7 @@ public:
   static void generate_test_instances(list<EOpen*>& ls);
 
   void update_segment();
-  void replay(MDS *mds);
+  void replay(MDSRank *mds);
 };
 
 #endif

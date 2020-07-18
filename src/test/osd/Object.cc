@@ -4,6 +4,7 @@
 #include <list>
 #include <map>
 #include <set>
+#include <iostream>
 
 #include "Object.h"
 
@@ -53,7 +54,7 @@ void AppendGenerator::get_ranges_map(
     }
     if (alignment)
       assert(segment_length % alignment == 0);
-    out.insert(make_pair(pos, segment_length));
+    out.insert(pair<uint64_t, uint64_t>(pos, segment_length));
     pos += segment_length;
   }
 }
@@ -72,18 +73,13 @@ void VarLenGenerator::get_ranges_map(
       segment_length = limit - pos;
     }
     if (include) {
-      out.insert(make_pair(pos, segment_length));
+      out.insert(pair<uint64_t, uint64_t>(pos, segment_length));
       include = false;
     } else {
       include = true;
     }
     pos += segment_length;
   }
-  // make sure we write up to the limit
-  if (limit > 0 && (
-	out.empty() ||
-	(out.rbegin()->first + out.rbegin()->second < limit)))
-    out[limit-1] = 1;
 }
 
 ObjectDesc::iterator &ObjectDesc::iterator::advance(bool init) {
@@ -108,7 +104,9 @@ ObjectDesc::iterator &ObjectDesc::iterator::advance(bool init) {
   interval_set<uint64_t> ranges;
   cur_cont->first->get_ranges(cur_cont->second, ranges);
   while (!ranges.contains(pos)) {
-    stack.push_front(make_pair(cur_cont, limit));
+    stack.push_front(pair<list<pair<ceph::shared_ptr<ContentsGenerator>,
+				    ContDesc> >::iterator,
+		     uint64_t>(cur_cont, limit));
     uint64_t length = cur_cont->first->get_length(cur_cont->second);
     uint64_t next;
     if (pos >= length) {
@@ -153,7 +151,7 @@ const ContDesc &ObjectDesc::most_recent() {
 }
 
 void ObjectDesc::update(ContentsGenerator *gen, const ContDesc &next) {
-  layers.push_front(make_pair(gen, next));
+  layers.push_front(pair<ceph::shared_ptr<ContentsGenerator>, ContDesc>(ceph::shared_ptr<ContentsGenerator>(gen), next));
   return;
 }
 
@@ -173,6 +171,44 @@ bool ObjectDesc::check(bufferlist &to_check) {
     }
   }
   uint64_t size = layers.empty() ? 0 : 
+    most_recent_gen()->get_length(most_recent());
+  if (pos != size) {
+    std::cout << "only read " << pos << " out of size " << size << std::endl;
+    return false;
+  }
+  return true;
+}
+
+bool ObjectDesc::check_sparse(const std::map<uint64_t, uint64_t>& extents,
+			      bufferlist &to_check) {
+  auto i = begin();
+  auto p = to_check.begin();
+  uint64_t pos = 0;
+  for (auto extent : extents) {
+    const uint64_t start = extent.first;
+    const uint64_t end = start + extent.second;
+    for (; pos < end; ++i, ++pos) {
+      if (i.end()) {
+	std::cout << "reached end of iterator first" << std::endl;
+	return false;
+      }
+      if (pos < start) {
+	// check the hole
+	if (*i != '\0') {
+	  std::cout << "incorrect buffer at pos " << pos << std::endl;
+	  return false;
+	}
+      } else {
+	// then the extent
+	if (*i != *p) {
+	  std::cout << "incorrect buffer at pos " << pos << std::endl;
+	  return false;
+	}
+	++p;
+      }
+    }
+  }
+  uint64_t size = layers.empty() ? 0 :
     most_recent_gen()->get_length(most_recent());
   if (pos != size) {
     std::cout << "only read " << pos << " out of size " << size << std::endl;

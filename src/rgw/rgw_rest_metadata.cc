@@ -32,8 +32,8 @@ static inline void frame_metadata_key(req_state *s, string& out) {
   string key = s->info.args.get("key", &exists);
 
   string section;
-  if (!s->bucket_name_str.empty()) {
-    section = s->bucket_name_str;
+  if (!s->bucket_name.empty()) {
+    section = s->bucket_name;
   } else {
     section = key;
     key.clear();
@@ -142,7 +142,7 @@ int RGWOp_Metadata_Put::get_data(bufferlist& bl) {
         return r;
       }
       bl.append(data, read_len);
-    } while ((read_len == chunk_size));
+    } while (read_len == chunk_size);
   }
 
   free(data);

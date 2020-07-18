@@ -1,3 +1,6 @@
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// vim: ts=8 sw=2 smarttab
+
 
 #ifndef CEPH_RGW_SWIFT_H
 #define CEPH_RGW_SWIFT_H
@@ -11,7 +14,7 @@ class KeystoneToken;
 struct rgw_swift_auth_info {
   int status;
   string auth_groups;
-  string user;
+  rgw_user user;
   string display_name;
   long long ttl;
 

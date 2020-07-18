@@ -1,35 +1,8 @@
 .\" Man page generated from reStructuredText.
 .
-.TH "CEPH-DISK" "8" "November 26, 2014" "dev" "Ceph"
+.TH "CEPH-DISK" "8" "January 13, 2016" "dev" "Ceph"
 .SH NAME
-ceph-disk \- Ceph disk preparation and activation utility for OSD
-.
-.nr rst2man-indent-level 0
-.
-.de1 rstReportMargin
-\\$1 \\n[an-margin]
-level \\n[rst2man-indent-level]
-level margin: \\n[rst2man-indent\\n[rst2man-indent-level]]
--
-\\n[rst2man-indent0]
-\\n[rst2man-indent1]
-\\n[rst2man-indent2]
-..
-.de1 INDENT
-.\" .rstReportMargin pre:
-. RS \\$1
-. nr rst2man-indent\\n[rst2man-indent-level] \\n[an-margin]
-. nr rst2man-indent-level +1
-.\" .rstReportMargin post:
-..
-.de UNINDENT
-. RE
-.\" indent \\n[an-margin]
-.\" old: \\n[rst2man-indent\\n[rst2man-indent-level]]
-.nr rst2man-indent-level -1
-.\" new: \\n[rst2man-indent\\n[rst2man-indent-level]]
-.in \\n[rst2man-indent\\n[rst2man-indent-level]]u
-..
+ceph-disk \- Ceph disk utility for OSD
 .
 .nr rst2man-indent-level 0
 .
@@ -65,6 +38,8 @@ level margin: \\n[rst2man-indent\\n[rst2man-indent-level]]
 .sp
 .nf
 \fBceph\-disk\fP \fBactivate\fP [\fIdata\-path\fP] [\-\-activate\-key \fIpath\fP]
+[\-\-mark\-init \fIsysvinit|upstart|systemd|auto|none\fP]
+[\-\-no\-start\-daemon] [\-\-reactivate]
 .fi
 .sp
 .nf
@@ -75,121 +50,386 @@ level margin: \\n[rst2man-indent\\n[rst2man-indent-level]]
 \fBceph\-disk\fP \fBlist\fP
 .fi
 .sp
+.nf
+\fBceph\-disk\fP \fBdeactivate\fP [\-\-cluster \fIclustername\fP] [\fIdevice\-path\fP]
+[\-\-deactivate\-by\-id \fIid\fP] [\-\-mark\-out]
+.fi
+.sp
+.nf
+\fBceph\-disk\fP \fBdestroy\fP [\-\-cluster \fIclustername\fP] [\fIdevice\-path\fP]
+[\-\-destroy\-by\-id \fIid\fP] [\-\-dmcrypt\-key\-dir \fIKEYDIR\fP] [\-\-zap]
+.fi
+.sp
 .SH DESCRIPTION
 .sp
 \fBceph\-disk\fP is a utility that can prepare and activate a disk, partition or
-directory as a ceph OSD. It is run directly or triggered by \fBceph\-deploy\fP
-or udev.
+directory as a Ceph OSD. It is run directly or triggered by \fBceph\-deploy\fP
+or \fBudev\fP\&. It can also be triggered by other deployment utilities like \fBChef\fP,
+\fBJuju\fP, \fBPuppet\fP etc.
 .sp
 It actually automates the multiple steps involved in manual creation and start
-of an OSD into 2 steps of preparing and activating the OSD by using the
+of an OSD into two steps of preparing and activating the OSD by using the
 subcommands \fBprepare\fP and \fBactivate\fP\&.
-.SH SUBCOMMANDS
 .sp
-\fBprepare\fP: Prepare a directory, disk or drive for a ceph OSD. It creates a GPT
-partition, marks the partition with ceph type uuid, creates a file system, marks
-the file system as ready for ceph consumption, uses entire partition and adds a
-new partition to the journal disk. It is run directly or triggered by
+\fBceph\-disk\fP also automates the multiple steps involved to manually stop
+and destroy an OSD into two steps of deactivating and destroying the OSD by using
+the subcommands \fBdeactivate\fP and \fBdestroy\fP\&.
+.SH SUBCOMMANDS
+.SS prepare
+.sp
+Prepare a directory, disk for a Ceph OSD. It creates a GPT partition,
+marks the partition with Ceph type \fBuuid\fP, creates a file system, marks the
+file system as ready for Ceph consumption, uses entire partition and adds a new
+partition to the journal disk. It is run directly or triggered by
 \fBceph\-deploy\fP\&.
 .sp
-Usage: ceph\-disk prepare \-\-cluster [cluster\-name] \-\-cluster\-uuid [uuid] \-\-fs\-type
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk prepare \-\-cluster [cluster\-name] \-\-cluster\-uuid [uuid] \-\-fs\-type
 [ext4|xfs|btrfs] [data\-path] [journal\-path]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
 .sp
-Other options like \-\-osd\-uuid, \-\-journal\-uuid, \-\-zap\-disk, \-\-data\-dir, \-\-data\-dev,
-\-\-journal\-file, \-\-journal\-dev, \-\-dmcrypt and \-\-dmcrypt\-key\-dir can also be used
-with the subcommand.
+Other options like \fI\%\-\-osd\-uuid\fP, \fI\%\-\-journal\-uuid\fP,
+\fI\%\-\-zap\-disk\fP, \fI\%\-\-data\-dir\fP, \fI\%\-\-data\-dev\fP,
+\fI\%\-\-journal\-file\fP, \fI\%\-\-journal\-dev\fP, \fI\%\-\-dmcrypt\fP
+and \fI\%\-\-dmcrypt\-key\-dir\fP can also be used with the subcommand.
+.SS activate
 .sp
-\fBactivate\fP: Activate the ceph OSD. It mounts the volume in a temporary
-location, allocates an OSD id (if needed), remounts in the correct location
-/var/lib/ceph/osd/$cluster\-$id and starts ceph\-osd. It is triggered by udev
-when it sees the OSD GPT partition type or on ceph service start with
-\(aqceph disk activate\-all\(aq. It is also run directly or triggered by \fBceph\-deploy\fP\&.
+Activate the Ceph OSD. It mounts the volume in a temporary location, allocates
+an OSD id (if needed), remounts in the correct location
+\fB/var/lib/ceph/osd/$cluster\-$id\fP and starts ceph\-osd. It is triggered by
+\fBudev\fP when it sees the OSD GPT partition type or on ceph service start with
+\fBceph disk activate\-all\fP\&. It is also run directly or triggered by
+\fBceph\-deploy\fP\&.
 .sp
-Usage: ceph\-disk activate [PATH]
+Usage:
+.INDENT 0.0
+.INDENT 3.5
 .sp
-Here, [PATH] is path to block device or directory.
+.nf
+.ft C
+ceph\-disk activate [PATH]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
 .sp
-An additional option [\-\-activate\-key PATH] has to be used with this subcommand
-when a copy of /var/lib/ceph/bootstrap\-osd/{cluster}.keyring isn\(aqt present in the
-OSD node.
+Here, [PATH] is path to a block device or a directory.
 .sp
-Usage: ceph\-disk activate [PATH] [\-\-activate\-key PATH]
+An additional option \fI\-\-activate\-key\fP has to be used with this
+subcommand when a copy of \fB/var/lib/ceph/bootstrap\-osd/{cluster}.keyring\fP
+isn\(aqt present in the OSD node.
 .sp
-Another option \-\-mark\-init can also be used with this subcommand.
+Usage:
+.INDENT 0.0
+.INDENT 3.5
 .sp
-\fBactivate\-journal\fP: Activate an OSD via it\(aqs journal device. udev triggers
-\(aqceph\-disk activate\-journal <dev>\(aq based on the partition type.
+.nf
+.ft C
+ceph\-disk activate [PATH] [\-\-activate\-key PATH]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
 .sp
-Usage: ceph\-disk activate\-journal [DEV]
+Another option \fI\-\-mark\-init\fP can also be used with this
+subcommand.  \fB\-\-mark\-init\fP provides init system to manage the OSD
+directory. It defaults to \fBauto\fP which detects the init system
+suitable for ceph (either \fBsysvinit\fP, \fBsystemd\fP or
+\fBupstart\fP). The argument can be used to override the init system. It
+may be convenient when an operating system supports multiple init
+systems, such as Debian GNU/Linux jessie with \fBsystemd\fP and
+\fBsysvinit\fP\&. If the argument is \fBnone\fP, the OSD is not marked with
+any init system and \fBceph\-disk activate\fP needs to be called
+explicitely after each reboot.
 .sp
-Here, [DEV] is the path to journal block device.
+Usage:
+.INDENT 0.0
+.INDENT 3.5
 .sp
-Others options can also be used with this subcommand like \-\-activate\-key and
-\-\-mark\-init.
+.nf
+.ft C
+ceph\-disk activate [PATH] [\-\-mark\-init *sysvinit|upstart|systemd|auto|none*]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
 .sp
-Usage: ceph\-disk activate\-journal [\-\-activate\-key PATH] [\-\-mark\-init INITSYSTEM]
-[DEV]
+If the option \fI\-\-no\-start\-daemon\fP is given, the activation
+steps are performed but the OSD daemon is not started.
 .sp
-\fBactivate\-all\fP: Activate all tagged OSD partitions. activate\-all relies on
-/dev/disk/by\-parttype\-uuid/$typeuuid.$uuid to find all partitions. Special udev
-rules are installed to create these links. It is triggered on ceph service start
-or run directly.
+The latest option \fI\-\-reactivate\fP can re\-activate the OSD which has been
+deactivated with the \fBdeactivate\fP subcommand.
 .sp
-Usage: ceph\-disk activate\-all
+Usage:
+.INDENT 0.0
+.INDENT 3.5
 .sp
-Others options can also be used with this subcommand like \-\-activate\-key and
-\-\-mark\-init.
+.nf
+.ft C
+ceph\-disk activate [PATH] [\-\-reactivate]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.SS activate\-journal
 .sp
-Usage: ceph\-disk activate\-all [\-\-activate\-key PATH] [\-\-mark\-init INITSYSTEM]
+Activate an OSD via it\(aqs journal device. \fBudev\fP triggers
+\fBceph\-disk activate\-journal <dev>\fP based on the partition type.
 .sp
-\fBlist\fP: List disk partitions and ceph OSDs. It is run directly or triggered
-by \fBceph\-deploy\fP\&.
+Usage:
+.INDENT 0.0
+.INDENT 3.5
 .sp
-Usage: ceph\-disk list
+.nf
+.ft C
+ceph\-disk activate\-journal [DEV]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
 .sp
-\fBsuppress\-activate\fP: Suppress activate on a device (prefix).
-Mark devices that you want to suppress activate with a file like
-/var/lib/ceph/tmp/suppress\-activate.sdb where the last bit is
-the sanitized device name (/dev/X without the /dev/ prefix). A
-function is_suppressed() checks for and  matches a prefix (/dev/).
-It means suppressing sdb will stop activate on sdb1, sdb2, etc.
+Here, [DEV] is the path to a journal block device.
 .sp
-Usage: ceph\-disk suppress\-activate [PATH]
+Others options like \fI\-\-activate\-key\fP and \fI\-\-mark\-init\fP can also
+be used with this subcommand.
 .sp
-Here, [PATH] is path to block device or directory.
+\fB\-\-mark\-init\fP provides init system to manage the OSD directory.
 .sp
-\fBunsuppress\-activate\fP: Stop suppressing activate on a device (prefix).
+Usage:
+.INDENT 0.0
+.INDENT 3.5
 .sp
-Usage: ceph\-disk unsuppress\-activate [PATH]
+.nf
+.ft C
+ceph\-disk activate\-journal [\-\-activate\-key PATH] [\-\-mark\-init INITSYSTEM] [DEV]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.SS activate\-all
 .sp
-Here, [PATH] is path to block device or directory.
+Activate all tagged OSD partitions. \fBactivate\-all\fP relies on
+\fB/dev/disk/by\-parttype\-uuid/$typeuuid.$uuid\fP to find all partitions. Special
+\fBudev\fP rules are installed to create these links. It is triggered on ceph
+service start or run directly.
 .sp
-\fBzap\fP: Zap/erase/destroy a device\(aqs partition table and contents.
-It actually uses \(aqsgdisk\(aq and it\(aqs option \(aq\-\-zap\-all\(aq to destroy both
-GPT and MBR data structures so that the disk becomes suitable for
-repartitioning. \(aqsgdisk\(aq then uses \(aq\-\-mbrtogpt\(aq to convert the MBR or
-BSD disklabel disk to a GPT disk. The \fBprepare\fP subcommand can now be
-executed which will create a new GPT partition. It is also run directly
-or triggered by \fBceph\-deploy\fP\&.
+Usage:
+.INDENT 0.0
+.INDENT 3.5
 .sp
-Usage: ceph\-disk zap [DEV]
+.nf
+.ft C
+ceph\-disk activate\-all
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
 .sp
-Here, [DEV] is path to block device.
+Others options like \fI\-\-activate\-key\fP and \fI\-\-mark\-init\fP can
+also be used with this subcommand.
+.sp
+\fB\-\-mark\-init\fP provides init system to manage the OSD directory.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk activate\-all [\-\-activate\-key PATH] [\-\-mark\-init INITSYSTEM]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.SS list
+.sp
+List disk partitions and Ceph OSDs. It is run directly or triggered by
+\fBceph\-deploy\fP\&.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk list
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.SS suppress\-activate
+.sp
+Suppress activate on a device (prefix). Mark devices that you don\(aqt want to
+activate with a file like \fB/var/lib/ceph/tmp/suppress\-activate.sdb\fP where the
+last bit is the sanitized device name (/dev/X without the /dev/ prefix). A
+function \fBis_suppressed()\fP checks for and  matches a prefix (/dev/). It means
+suppressing sdb will stop activate on sdb1, sdb2, etc.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk suppress\-activate [PATH]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.sp
+Here, [PATH] is path to a block device or a directory.
+.SS unsuppress\-activate
+.sp
+Stop suppressing activate on a device (prefix). It is used to activate a device
+that was earlier kept deactivated using \fBsuppress\-activate\fP\&.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk unsuppress\-activate [PATH]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.sp
+Here, [PATH] is path to a block device or a directory.
+.SS deactivate
+.sp
+Deactivate the Ceph OSD. It stops OSD daemon and optionally marks it out. The
+content of the OSD is left untouched but the \fIready\fP, \fIactive\fP, \fIINIT\-specific\fP
+files are removed (so that it is not automatically re\-activated by the \fBudev\fP
+rules) and the file deactive is created to remember the OSD is deactivated.
+If the OSD is dmcrypt, remove the data dmcrypt map. When deactivate finishes,
+the OSD is \fBdown\fP\&. A deactivated OSD can later be re\-activated using the
+\fI\-\-reactivate\fP option of the \fBactivate\fP subcommand.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk deactivate [PATH]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.sp
+Here, [PATH] is a path to a block device or a directory.
+.sp
+Another option \fI\-\-mark\-out\fP can also be used with this subcommand.
+\fB\-\-mark\-out\fP marks the OSD out. The objects it contains will be remapped.
+If you are not sure you will destroy OSD, do not use this option.
+.sp
+You can also use \fBosd\-id\fP to deactivate an OSD with the option \fI\-\-deactivate\-by\-id\fP\&.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk deactivate \-\-deactivate\-by\-id [OSD\-ID]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.SS destroy
+.sp
+Destroy the Ceph OSD. It removes the OSD from the cluster, the crushmap and
+deallocates OSD ID. It can only destroy an OSD which is \fIdown\fP\&.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk destroy [PATH]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.sp
+Here, [PATH] is a path to a block device or a directory.
+.sp
+Another option \fI\-\-zap\fP can also be used with this subcommand.
+\fB\-\-zap\fP will destroy the partition table and content of the disk.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk destroy [PATH] [\-\-zap]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.sp
+You can also use the id of an OSD instead of the path with the option
+\fI\-\-destroy\-by\-id\fP\&.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk destroy \-\-destroy\-by\-id [OSD\-ID]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.SS zap
+.sp
+Zap/erase/destroy a device\(aqs partition table and contents. It actually uses
+\fBsgdisk\fP and it\(aqs option \fB\-\-zap\-all\fP to destroy both GPT and MBR data
+structures so that the disk becomes suitable for repartitioning. \fBsgdisk\fP
+then uses \fB\-\-mbrtogpt\fP to convert the MBR or BSD disklabel disk to a GPT
+disk. The \fBprepare\fP subcommand can now be executed which will create a new
+GPT partition. It is also run directly or triggered by \fBceph\-deploy\fP\&.
+.sp
+Usage:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+ceph\-disk zap [DEV]
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.sp
+Here, [DEV] is path to a block device.
 .SH OPTIONS
 .INDENT 0.0
 .TP
 .B \-\-prepend\-to\-path PATH
-Prepend PATH to $PATH for backward compatibility (default /usr/bin).
+Prepend PATH to $PATH for backward compatibility (default \fB/usr/bin\fP).
 .UNINDENT
 .INDENT 0.0
 .TP
 .B \-\-statedir PATH
-Directory in which ceph configuration is preserved (default /usr/lib/ceph).
+Directory in which ceph configuration is preserved (default \fB/usr/lib/ceph\fP).
 .UNINDENT
 .INDENT 0.0
 .TP
 .B \-\-sysconfdir PATH
-Directory in which ceph configuration files are found (default /etc/ceph).
+Directory in which ceph configuration files are found (default \fB/etc/ceph\fP).
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -204,7 +444,7 @@ Provide uuid of the ceph cluster in which the OSD is being prepared.
 .INDENT 0.0
 .TP
 .B \-\-fs\-type
-Provide the filesytem type for the OSD. e.g. \(aqxfs/ext4/btrfs\(aq.
+Provide the filesytem type for the OSD. e.g. \fBxfs/ext4/btrfs\fP\&.
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -224,12 +464,12 @@ Destroy the partition table and content of a disk.
 .INDENT 0.0
 .TP
 .B \-\-data\-dir
-Verify that [data\-path] is of a directory.
+Verify that \fB[data\-path]\fP is of a directory.
 .UNINDENT
 .INDENT 0.0
 .TP
 .B \-\-data\-dev
-Verify that [data\-path] is of a block device.
+Verify that \fB[data\-path]\fP is of a block device.
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -244,28 +484,21 @@ Verify that journal is a block device.
 .INDENT 0.0
 .TP
 .B \-\-dmcrypt
-Encrypt [data\-path] and/or journal devices with dm\-crypt.
+Encrypt \fB[data\-path]\fP and/or journal devices with \fBdm\-crypt\fP\&.
 .UNINDENT
 .INDENT 0.0
 .TP
 .B \-\-dmcrypt\-key\-dir
-Directory where dm\-crypt keys are stored.
-.UNINDENT
-.INDENT 0.0
-.TP
-.B \-\-activate\-key
-Use when a copy of /var/lib/ceph/bootstrap\-osd/{cluster}.keyring isn\(aqt
-present in the OSD node. Suffix the option by the path to the keyring.
-.UNINDENT
-.INDENT 0.0
-.TP
-.B \-\-mark\-init
-Provide init system to manage the OSD directory.
+Directory where \fBdm\-crypt\fP keys are stored.
 .UNINDENT
 .SH AVAILABILITY
 .sp
-\fBceph\-disk\fP is a part of the Ceph distributed storage system. Please refer to
+\fBceph\-disk\fP is part of Ceph, a massively scalable, open\-source, distributed storage system. Please refer to
 the Ceph documentation at \fI\%http://ceph.com/docs\fP for more information.
+.SH SEE ALSO
+.sp
+\fBceph\-osd\fP(8),
+\fBceph\-deploy\fP(8)
 .SH COPYRIGHT
 2010-2014, Inktank Storage, Inc. and contributors. Licensed under Creative Commons BY-SA
 .\" Generated by docutils manpage writer.
