@@ -1,0 +1,4 @@
+  * [a12798] Add fix-init-system-detection.patch.
+    This replaces the static init system detection by more appropriate
+    runtime detection which also works if a Debian system is running with
+    sysvinit. (Closes: #862075)
