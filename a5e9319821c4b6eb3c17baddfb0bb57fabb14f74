@@ -1,0 +1,8 @@
+  * Non-maintainer upload, fixing two RC bugs:
+    - Clean up .symbols files (Closes: #679686)
+    - Add patch to link librados-config against pthreads, fixing FTBFS
+      (Closes: #713541); make sure that the resulting binary is stripped.
+  * fuse-utils is obsolete (Closes: #698178)
+  * Fix bashism in ceph-debugpack (Closes: #690654)
+  * Update watch file
+  * Do not install .la files
