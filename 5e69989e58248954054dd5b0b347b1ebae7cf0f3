@@ -1,0 +1,6 @@
+  * New upstream patch release
+  * d/control: Add gdisk as suggests for package ceph per upstream
+    changes.
+  * d/control: add /var/lib/ceph subdirs from upstream packaging.
+  * d/ceph.install: install ceph-create-keys tool which was missing
+    before.
