@@ -1,0 +1,2 @@
+  * d/radosgw.postinst,postrm,preinst: Handle renaming of radosgw upstart
+    configuration@0.67.4-0ubuntu2.1.
