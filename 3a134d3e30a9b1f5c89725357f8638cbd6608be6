@@ -1,0 +1,2 @@
+  * d/control: Re-order Recommends to prefer chrony over time-daemon
+    (chrony/openntp) and ntp for Ubuntu (LP: #1744072).
