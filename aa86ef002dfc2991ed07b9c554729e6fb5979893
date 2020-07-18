@@ -1,0 +1,82 @@
+  [ James Page ]
+  * [9c55f6] Ensure that systemd targets are enabled and started
+  * [17ca38] Support optional runtime loading of openssl in radosgw
+  * [8927f6] Fix build on i386
+  * [774281] Ensure all ceph modules are included in the binary package.
+  * [00ca38] Cherry pick upstream fix to resolve FTBFS on armhf
+  * [5d118c] Add ceph-volume tools to ceph-osd package
+  [ Gaudenz Steinlin ]
+  * [ba768b] New upstream version 12.2.8+dfsg1
+    (Closes: #852999, #864535, #893149)
+  * [96eba0] Exclude jsonchecker from upstream source
+  * [7dd73b] Exclude Windows help file from orig tarball
+  * [9d1740] Move ceph initscript and systemd target to ceph-base
+  * [8ae049] Drop obsolete patches (either upstreamed or because of switch to
+    cmake)
+  * [cfd095] Create directory for Ceph Manager bootstrap keys
+  * [858194] Shell scripts moved out of architecture specific directory
+  * [f3f387] Merge ceph-fs-common package into ceph-common
+  * [1789fe] Move radosgw-admin to ceph-common
+  * [6f51fc] Add compressor plugins to ceph-common
+  * [5bd0d1] Add crypto plugins to ceph-common on amd64
+  * [7724f7] New binary package ceph-mgr
+  * [804be6] Remove librgw_file* from ceph-test. These are unit tests for rgw.
+  * [fef87a] Upstream changed the build system to cmake
+  * [134e34] Build Python 3 versions of Python modules (Closes: #883148)
+  * [52a969] Package RADOS gateway Python bindings (python-rgw)
+  * [a48700] Add rados-objclass-dev binary package
+  * [30306f] Update dependencies for new upstream release
+  * [4d07af] libcephfs1 -> libcephfs2 soname bumped upstream
+  * [c4022d] Remove ceph-disk-udev no longer shipped upstream
+  * [9aad82] Remove sample.fetch_config no longer shipped upstream
+  * [fc163d] Update copyright for new upstream release
+  * [21c408] Add /usr/bin/radosgw-es to radosgw package
+  * [f63b2a] ceph-osd: sysctl config to increase the maximum number of AIO
+    requests
+  * [5f1f30] Remove static libraries from -dev packages (removed upstream)
+  * [1db168] Install ceph-detect-init into /usr/bin instead of /usr/sbin
+  * [1fb625] Move ceph-*-tool from ceph-test into daemon packages
+  * [6a5628] Remove obsolete X-Python-Version
+  * [c6fc4d] Update to Debian Policy version 4.2.1
+  * [5821f2] Set multiarch triplet in debian/rules
+  * [9bdce0] Remove override of dh_auto_install
+  * [b71c87] Add libceph-common to librados2 and librados-dev pkgs
+  * [c746ce] Override JSON license lintian warning (false positive, code
+    removed)
+  * [17d65c] Use dh_missing instead of dh_install --list-missing
+  * [cba40a] Remove obsolete ceph-create-keys@.service from ceph-base
+  * [252d62] Update watch file for https and repacking
+  * [ef84cf] Install ceph SysV init script with dh_install
+  * [0c2c84] Add missing source for jquery.flot.js (actually
+    jquery.colorhelpers.js)
+  * [0f1e2e] Add missing sources for JQuery in civetweb
+  * [8010cc] Add missing sources from AdminLTE
+  * [7c425a] Add lintian overrides for source-is-missing false positives
+  * [75f7d2] Update symbols files
+  * [aa7295] Patch to fix build failures with Boost 1.67
+  * [872887] Build with Debian packaged Boost 1.67 instead of bundled Boost 1.66
+  * [abf215] Use google-perftools on all supported architectures
+  * [44dd74] Add missing sources for the mgr dashboard plugin
+  * [39f9d6] Depend on ceph-common for pythonX-cephfs (Closes: #896400)
+  * [7a10f0] Improve autopkgtests
+  * [7515ca] Add Python dependency for ceph-fuse
+  * [d91a92] Make the ceph binary package a pure metapackage
+  * [df1dc8] Add Lintian overrides for systemd targets
+  * [bc7cd4] Install upstream rbdmap systemd service file
+  * [dd44ea] Remove RUNPATH from JNI libraries
+  * [7e9bce] Add dependency on junit4 and libcephfs-java for ceph-test
+  * [dfbe7c] Remove unnecessary ceph-base postrm script (Closes: #867465)
+  * [bad29d] Fix permissions on /var/run/ceph in SysV init script
+    (Closes: #869142)
+  * [6edc7a] Mark libraries as Multi-Arch compatible (Closes: #822740)
+  [ Thomas Goirand ]
+  * [46be6f] Change VCS links to point to Salsa
+  [ Shengjing Zhu ]
+  * [bfcf95] Don't treat rados-classes and ceph/compressor as shared libraries
+  * [0ef4f9] Add missing interpreter in ceph-{osd,mon}.postinst
+    (Closes: #862684, #862685)
+  * [f75bfc] Change section of libcephfs-jni from libs to java
+  * [f4b5d4] Add patch to fix various spelling errors
+  * [f60d21] Patch to remove link to ceph.com for dashboard favicon
+  * [116028] Backport test build fix from upstream
+  * [b83166] Change architecture of ceph-fuse to linux-any (from amd64)
