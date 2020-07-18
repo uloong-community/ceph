@@ -1,0 +1,3 @@
+  * New upstream release (LP: #1549778):
+    - d/p/rbdmap3-lazyumount.patch: Refresh.
+  * d/watch: Tweak to scan for *.gz files.
