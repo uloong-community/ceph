@@ -1,0 +1,6 @@
+  * Configure --without-tcmalloc on AArch64.
+  * Do not build depend on libgoogle-perftools-dev on AArch64.
+  * No, it's not specific enough ...
+    /* this probably isn't specific enough for x86_64?  fix me someday */
+    #ifdef __LP64__
+    Fix it.
