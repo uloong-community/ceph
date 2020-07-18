@@ -1,0 +1,3 @@
+  * New upstream point release (LP: #1739002).
+    - d/p/armhf-ftbfs.patch: Cherry pick upstream fix to resolve
+      FTBFS on armhf.
