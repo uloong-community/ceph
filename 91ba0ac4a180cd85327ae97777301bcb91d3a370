@@ -1,0 +1,4 @@
+  * add-powerpc-support.patch: Fixes build failure on powerpc caused by
+    the addition of an in-tree leveldb source build. Strongly suggest
+    getting leveldb in main and using it to build against (using the
+    --with-system-leveldb configure option).
