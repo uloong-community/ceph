@@ -216,22 +216,28 @@ public:
       stat_osd_add(p->second);
   }
 
-  void dump(ostream& ss)
+  void dump(ostream& ss) const
   {
     ss << "version " << version << std::endl;
     ss << "last_osdmap_epoch " << last_osdmap_epoch << std::endl;
     ss << "last_pg_scan " << last_pg_scan << std::endl;
     ss << "full_ratio " << full_ratio << std::endl;
     ss << "nearfull_ratio " << nearfull_ratio << std::endl;
-    ss << "pg_stat\tobjects\tmip\tdegr\tkb\tbytes\tlog\tdisklog\tstate\tv\treported\tup\tacting\tlast_scrub" << std::endl;
-    for (set<pg_t>::iterator p = pg_set.begin();
+    ss << "pg_stat\tobjects\tmip\tunf\tdegr\tkb\tbytes\tlog\tdisklog\tstate\tv\treported\tup\tacting\tlast_scrub" << std::endl;
+    for (set<pg_t>::const_iterator p = pg_set.begin();
 	 p != pg_set.end();
 	 p++) {
-      pg_stat_t &st = pg_stat[*p];
+      hash_map<pg_t,pg_stat_t>::const_iterator i = pg_stat.find(*p);
+      if (i == pg_stat.end()) {
+	ss << *p << ": ERROR: no pg_stat information found" << std::endl;
+	continue;
+      }
+      const pg_stat_t &st(i->second);
       ss << *p 
 	 << "\t" << st.num_objects
 	//<< "\t" << st.num_object_copies
 	 << "\t" << st.num_objects_missing_on_primary
+	 << "\t" << st.num_objects_unfound
 	 << "\t" << st.num_objects_degraded
 	 << "\t" << st.num_kb
 	 << "\t" << st.num_bytes
@@ -245,13 +251,14 @@ public:
 	 << "\t" << st.last_scrub << "\t" << st.last_scrub_stamp
 	 << std::endl;
     }
-    for (hash_map<int,pool_stat_t>::iterator p = pg_pool_sum.begin();
+    for (hash_map<int,pool_stat_t>::const_iterator p = pg_pool_sum.begin();
 	 p != pg_pool_sum.end();
 	 p++)
       ss << "pool " << p->first
 	 << "\t" << p->second.num_objects
 	//<< "\t" << p->second.num_object_copies
 	 << "\t" << p->second.num_objects_missing_on_primary
+	 << "\t" << p->second.num_objects_unfound
 	 << "\t" << p->second.num_objects_degraded
 	 << "\t" << p->second.num_kb
 	 << "\t" << p->second.num_bytes
@@ -261,6 +268,7 @@ public:
     ss << " sum\t" << pg_sum.num_objects
       //<< "\t" << pg_sum.num_object_copies
        << "\t" << pg_sum.num_objects_missing_on_primary
+       << "\t" << pg_sum.num_objects_unfound
        << "\t" << pg_sum.num_objects_degraded
        << "\t" << pg_sum.num_kb
        << "\t" << pg_sum.num_bytes
@@ -268,7 +276,7 @@ public:
        << "\t" << pg_sum.ondisk_log_size
        << std::endl;
     ss << "osdstat\tkbused\tkbavail\tkb\thb in\thb out" << std::endl;
-    for (hash_map<int,osd_stat_t>::iterator p = osd_stat.begin();
+    for (hash_map<int,osd_stat_t>::const_iterator p = osd_stat.begin();
 	 p != osd_stat.end();
 	 p++)
       ss << p->first
@@ -284,9 +292,9 @@ public:
 	 << std::endl;
   }
 
-  void print_summary(ostream& out) {
+  void print_summary(ostream& out) const {
     std::stringstream ss;
-    for (hash_map<int,int>::iterator p = num_pg_by_state.begin();
+    for (hash_map<int,int>::const_iterator p = num_pg_by_state.begin();
 	 p != num_pg_by_state.end();
 	 ++p) {
       if (p != num_pg_by_state.begin())
@@ -305,7 +313,7 @@ public:
     if (pg_sum.num_objects_degraded) {
       double pc = (double)pg_sum.num_objects_degraded / (double)pg_sum.num_object_copies * (double)100.0;
       char b[20];
-      sprintf(b, "%.3lf", pc);
+      snprintf(b, sizeof(b), "%.3lf", pc);
       out << "; " //<< pg_sum.num_objects_missing_on_primary << "/"
 	  << pg_sum.num_objects_degraded 
 	  << "/" << pg_sum.num_object_copies << " degraded (" << b << "%)";
@@ -314,7 +322,7 @@ public:
 
 };
 
-inline ostream& operator<<(ostream& out, PGMap& m) {
+inline ostream& operator<<(ostream& out, const PGMap& m) {
   m.print_summary(out);
   return out;
 }

@@ -149,7 +149,7 @@ Client::Client(Messenger *m, MonClient *mc) : timer(client_lock), client_lock("C
   // osd interfaces
   osdmap = new OSDMap;     // initially blank.. see mount()
   mdsmap = new MDSMap;
-  objecter = new Objecter(messenger, monclient, osdmap, client_lock);
+  objecter = new Objecter(messenger, monclient, osdmap, client_lock, timer);
   objecter->set_client_incarnation(0);  // client always 0, for now.
   objectcacher = new ObjectCacher(objecter, client_lock, 
 				  0,                            // all ack callback
@@ -256,6 +256,7 @@ void Client::dump_cache()
 void Client::init() 
 {
   Mutex::Locker lock(client_lock);
+  timer.init();
 
   objectcacher->start();
 
@@ -298,6 +299,7 @@ void Client::shutdown()
   objectcacher->stop();  // outside of client_lock! this does a join.
 
   client_lock.Lock();
+  timer.shutdown();
   objecter->shutdown();
   client_lock.Unlock();
   monclient->shutdown();
@@ -357,6 +359,8 @@ void Client::update_inode_file_bits(Inode *in,
   dout(25) << "truncate_seq: mds " << truncate_seq <<  " local "
 	   << in->truncate_seq << " time_warp_seq: mds " << time_warp_seq
 	   << " local " << in->time_warp_seq << dendl;
+  uint64_t prior_size = in->size;
+
   if (truncate_seq > in->truncate_seq ||
       (truncate_seq == in->truncate_seq && size > in->size)) {
     dout(10) << "size " << in->size << " -> " << size << dendl;
@@ -371,10 +375,21 @@ void Client::update_inode_file_bits(Inode *in,
   }
   if (truncate_seq >= in->truncate_seq &&
       in->truncate_size != truncate_size) {
-    dout(10) << "truncate_size " << in->truncate_size << " -> "
-	     << truncate_size << dendl;
-    in->truncate_size = truncate_size;
-    in->oset.truncate_size = truncate_size;
+    if (in->is_file()) {
+      dout(10) << "truncate_size " << in->truncate_size << " -> "
+	       << truncate_size << dendl;
+      in->truncate_size = truncate_size;
+      in->oset.truncate_size = truncate_size;
+      if (g_conf.client_oc && prior_size) { //do actual truncation
+	vector<ObjectExtent> ls;
+	filer->file_to_extents(in->ino, &in->layout,
+			       truncate_size, prior_size - truncate_size,
+			       ls);
+	objectcacher->truncate_set(&in->oset, ls);
+      }
+    } else {
+      dout(0) << "Hmmm, truncate_seq && truncate_size changed on non-file inode!" << dendl;
+    }
   }
   
   // be careful with size, mtime, atime
@@ -421,9 +436,10 @@ void Client::update_inode_file_bits(Inode *in,
 Inode * Client::add_update_inode(InodeStat *st, utime_t from, int mds)
 {
   Inode *in;
-  if (inode_map.count(st->vino))
+  if (inode_map.count(st->vino)) {
     in = inode_map[st->vino];
-  else {
+    dout(12) << "add_update_inode had " << *in << " caps " << ccap_string(st->cap.caps) << dendl;
+  } else {
     in = new Inode(st->vino, &st->layout);
     inode_map[st->vino] = in;
     bool new_root = false;
@@ -442,59 +458,81 @@ Inode * Client::add_update_inode(InodeStat *st, utime_t from, int mds)
     if (new_root) dout(10) << "setting this inode as root! " << *in << "; ino: " << root->ino << "; snapid" << root->snapid << dendl;
     if (in->is_symlink())
       in->symlink = st->symlink;
+
+    dout(12) << "add_update_inode adding " << *in << " caps " << ccap_string(st->cap.caps) << dendl;
   }
 
-  dout(12) << "add_update_inode " << *in << " caps " << ccap_string(st->cap.caps) << dendl;
   if (!st->cap.caps)
     return in;   // as with readdir returning indoes in different snaprealms (no caps!)
 
-  int implemented = 0;
-  int issued = in->caps_issued(&implemented) | in->caps_dirty();
-  issued |= implemented;
+  // only update inode if mds info is strictly newer, or it is the same and projected (odd).
+  if (st->version == 0 ||
+      (in->version & ~1) < st->version) {
+
+    int implemented = 0;
+    int issued = in->caps_issued(&implemented) | in->caps_dirty();
+    issued |= implemented;
+
+    in->version = st->version;
+
+    if ((issued & CEPH_CAP_AUTH_EXCL) == 0) {
+      in->mode = st->mode;
+      in->uid = st->uid;
+      in->gid = st->gid;
+    }
+
+    if ((issued & CEPH_CAP_LINK_EXCL) == 0) {
+      in->nlink = st->nlink;
+    }
+
+    if ((issued & CEPH_CAP_XATTR_EXCL) == 0 &&
+	st->xattrbl.length() &&
+	st->xattr_version > in->xattr_version) {
+      bufferlist::iterator p = st->xattrbl.begin();
+      ::decode(in->xattrs, p);
+      in->xattr_version = st->xattr_version;
+    }
+
+    in->dirstat = st->dirstat;
+    in->rstat = st->rstat;
+
+    if (in->is_dir()) {
+      in->dir_layout = st->dir_layout;
+      dout(20) << " dir hash is " << (int)in->dir_layout.dl_dir_hash << dendl;
+    }
+
+    in->layout = st->layout;
+    in->ctime = st->ctime;
+    in->max_size = st->max_size;  // right?
+  
+    update_inode_file_bits(in, st->truncate_seq, st->truncate_size, st->size,
+			   st->time_warp_seq, st->ctime, st->mtime, st->atime,
+			   issued);
+
+    if (in->is_dir() &&
+	(st->cap.caps & CEPH_CAP_FILE_SHARED) &&
+	(issued & CEPH_CAP_FILE_EXCL) == 0 &&
+	in->dirstat.nfiles == 0 &&
+	in->dirstat.nsubdirs == 0) {
+      dout(10) << " marking I_COMPLETE on empty dir " << *in << dendl;
+      in->flags |= I_COMPLETE;
+      if (in->dir) {
+	dout(0) << "WARNING: dir is open on empty dir " << in->ino << " with "
+		<< in->dir->dentry_map.size() << " entries" << dendl;
+	in->dir->max_offset = 2;
+	
+	// FIXME: tear down dir?
+      }
+    }  
+  }
+
+  // move me if/when version reflects fragtree changes.
+  in->dirfragtree = st->dirfragtree;
 
   if (in->snapid == CEPH_NOSNAP)
     add_update_cap(in, mds, st->cap.cap_id, st->cap.caps, st->cap.seq, st->cap.mseq, inodeno_t(st->cap.realm), st->cap.flags);
   else
     in->snap_caps |= st->cap.caps;
-
-  in->dirfragtree = st->dirfragtree;  // FIXME look at the mask!
-
-  if ((issued & CEPH_CAP_AUTH_EXCL) == 0) {
-    in->mode = st->mode;
-    in->uid = st->uid;
-    in->gid = st->gid;
-  }
-
-  if ((issued & CEPH_CAP_LINK_EXCL) == 0) {
-    in->nlink = st->nlink;
-  }
-
-  if ((issued & CEPH_CAP_XATTR_EXCL) == 0 &&
-      st->xattrbl.length() &&
-      st->xattr_version > in->xattr_version) {
-    bufferlist::iterator p = st->xattrbl.begin();
-    ::decode(in->xattrs, p);
-    in->xattr_version = st->xattr_version;
-  }
-
-  in->dirstat = st->dirstat;
-  in->rstat = st->rstat;
-
-  in->layout = st->layout;
-  in->ctime = st->ctime;
-  in->max_size = st->max_size;  // right?
-  
-  update_inode_file_bits(in, st->truncate_seq, st->truncate_size, st->size,
-			 st->time_warp_seq, st->ctime, st->mtime, st->atime,
-			 issued);
-  
-  if (in->is_dir() &&
-      (st->cap.caps & CEPH_CAP_FILE_SHARED) &&
-      in->dirstat.nfiles == 0 &&
-      in->dirstat.nsubdirs == 0) {
-    dout(10) << " marking I_COMPLETE on empty dir " << *in << dendl;
-    in->flags |= I_COMPLETE;
-  }
 
   return in;
 }
@@ -503,8 +541,8 @@ Inode * Client::add_update_inode(InodeStat *st, utime_t from, int mds)
 /*
  * insert_dentry_inode - insert + link a single dentry + inode into the metadata cache.
  */
-void Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dlease, 
-				 Inode *in, utime_t from, int mds)
+Dentry *Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dlease, 
+				    Inode *in, utime_t from, int mds, bool set_offset)
 {
   utime_t dttl = from;
   dttl += (float)dlease->duration_ms / 1000.0;
@@ -514,7 +552,7 @@ void Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dleas
     dn = dir->dentries[dname];
   
   dout(12) << "insert_dentry_inode " << dname << " vino " << in->vino()
-	   << " in dir " << dir->parent_inode->ino
+	   << " in dir " << dir->parent_inode->vino()
            << dendl;
   
   if (dn && dn->inode) {
@@ -545,6 +583,10 @@ void Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dleas
 	       << " unlinked, linking" << dendl;
       dn = link(dir, dname, in, dn);
     }
+    if (set_offset) {
+      dout(15) << " setting dn offset to " << dir->max_offset << dendl;
+      dn->offset = dir->max_offset++;
+    }
   }
 
   assert(dn && dn->inode);
@@ -560,6 +602,7 @@ void Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dleas
     }
   }
   dn->cap_shared_gen = dir->parent_inode->shared_gen;
+  return dn;
 }
 
 
@@ -615,6 +658,10 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
     return NULL;
   }
 
+  Connection *con = request->reply->get_connection();
+  int features = con->get_features();
+  dout(10) << " features 0x" << hex << features << dec << dendl;
+
   // snap trace
   if (reply->snapbl.length())
     update_snap_trace(reply->snapbl);
@@ -631,7 +678,7 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
   InodeStat ist;
 
   if (reply->head.is_dentry) {
-    dirst.decode(p);
+    dirst.decode(p, features);
     dst.decode(p);
     ::decode(dname, p);
     ::decode(dlease, p);
@@ -639,7 +686,7 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
 
   Inode *in = 0;
   if (reply->head.is_target) {
-    ist.decode(p);
+    ist.decode(p, features);
     in = add_update_inode(&ist, from, mds);
   }
 
@@ -649,7 +696,7 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
 
     if (in) {
       Dir *dir = diri->open_dir();
-      insert_dentry_inode(dir, dname, &dlease, in, from, mds);
+      insert_dentry_inode(dir, dname, &dlease, in, from, mds, true);
     } else {
       Dentry *dn = NULL;
       if (diri->dir && diri->dir->dentries.count(dname)) {
@@ -674,7 +721,7 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
 
     if (in) {
       Dir *dir = diri->open_dir();
-      insert_dentry_inode(dir, dname, &dlease, in, from, mds);
+      insert_dentry_inode(dir, dname, &dlease, in, from, mds, true);
     } else {
       Dentry *dn = NULL;
       if (diri->dir && diri->dir->dentries.count(dname)) {
@@ -686,10 +733,15 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
   }
 
   // insert readdir results too
+  assert(request->readdir_result.empty());
 
   // the rest?
-  p = reply->get_dir_bl().begin();
+  p = reply->get_extra_bl().begin();
   if (!p.end()) {
+    // snapdir?
+    if (request->head.op == CEPH_MDS_OP_LSSNAP)
+      in = open_snapdir(in);
+
     // only open dir if we're actually adding stuff to it!
     Dir *dir = in->open_dir();
     assert(dir);
@@ -702,19 +754,63 @@ Inode* Client::insert_trace(MetaRequest *request, utime_t from, int mds)
     ::decode(end, p);
     ::decode(complete, p);
     
+    dout(10) << "insert_trace " << numdn << " readdir items, end=" << (int)end
+	     << ", offset " << request->readdir_offset << dendl;
+
+    request->readdir_end = end;
+    request->readdir_num = numdn;
+
+    map<string,Dentry*>::iterator pd = dir->dentry_map.upper_bound(request->readdir_start);
+
+    frag_t fg = request->readdir_frag;
+    Inode *diri = in;
+
     string dname;
     LeaseStat dlease;
-    while (numdn) {
+    for (unsigned i=0; i<numdn; i++) {
       ::decode(dname, p);
       ::decode(dlease, p);
-      InodeStat ist(p);
+      InodeStat ist(p, features);
       
       Inode *in = add_update_inode(&ist, from, mds);
-      insert_dentry_inode(dir, dname, &dlease, in, from, mds);
+      Dentry *dn = insert_dentry_inode(dir, dname, &dlease, in, from, mds, false);
+      dn->offset = DirResult::make_fpos(request->readdir_frag, i + request->readdir_offset);
+
+      // remove any extra names
+      while (pd != dir->dentry_map.end() && pd->first <= dname) {
+	if (pd->first < dname &&
+	    diri->dirfragtree[ceph_str_hash_linux(pd->first.c_str(),
+						  pd->first.length())] == fg) {  // do not remove items in earlier frags
+	  dout(15) << "insert_trace  unlink '" << pd->first << "'" << dendl;
+	  Dentry *dn = pd->second;
+	  pd++;
+	  unlink(dn, true);
+	} else
+	  pd++;
+      }
       
-      numdn--;
+      // add to cached result list
+      in->get();
+      request->readdir_result.push_back(pair<string,Inode*>(dname, in));
+
+      dout(15) << "insert_trace  " << hex << dn->offset << dec << ": '" << dname << "' -> " << in->ino << dendl;
     }
+    request->readdir_last_name = dname;
     
+    // remove trailing names
+    if (end) {
+      while (pd != dir->dentry_map.end()) {
+	if (diri->dirfragtree[ceph_str_hash_linux(pd->first.c_str(),
+						  pd->first.length())] == fg) {
+	  dout(15) << "insert_trace  unlink '" << pd->first << "'" << dendl;
+	  Dentry *dn = pd->second;
+	  pd++;
+	  unlink(dn, true);
+	} else 
+	  pd++;
+      }
+    }
+
     if (dir->is_empty())
       close_dir(dir);
   }
@@ -731,7 +827,7 @@ int Client::choose_target_mds(MetaRequest *req)
   __u32 hash = 0;
   bool is_hash = false;
 
-  Inode *dir_inode = NULL;
+  Inode *in = NULL;
   InodeCap *cap = NULL;
 
   if (req->resend_mds >= 0) {
@@ -744,35 +840,61 @@ int Client::choose_target_mds(MetaRequest *req)
   if (g_conf.client_use_random_mds) goto random_mds;
 
   if (req->inode) {
-    dir_inode = req->inode;
+    in = req->inode;
+    if (req->path.depth()) {
+      hash = ceph_str_hash(in->dir_layout.dl_dir_hash,
+			   req->path[0].data(),
+			   req->path[0].length());
+      dout(20) << " dir hash is " << (int)in->dir_layout.dl_dir_hash << " on " << req->path[0]
+	       << " => " << hash << dendl;
+      is_hash = true;
+
+    }
   } else if (req->dentry) {
     if (req->dentry->inode) {
-      dir_inode = req->dentry->inode;
+      in = req->dentry->inode;
     } else {
-      dir_inode = req->dentry->dir->parent_inode;
-      hash = ceph_str_hash_linux(req->dentry->name.data(),
-                                 req->dentry->name.length());
+      in = req->dentry->dir->parent_inode;
+      hash = ceph_str_hash(in->dir_layout.dl_dir_hash,
+			   req->dentry->name.data(),
+			   req->dentry->name.length());
+      dout(20) << " dir hash is " << (int)in->dir_layout.dl_dir_hash << " on " << req->dentry->name
+	       << " => " << hash << dendl;
       is_hash = true;
     }
   }
+  if (in && in->snapid != CEPH_NOSNAP) {
+    dout(10) << "choose_target_mds " << *in << " is snapped, using nonsnap parent" << dendl;
+    while (in->snapid != CEPH_NOSNAP) {
+      if (in->snapid == CEPH_SNAPDIR)
+	in = in->snapdir_parent;
+      else if (in->dn)
+	in = in->dn->dir->parent_inode;
+      else {
+        dout(10) << "got unlinked inode, can't look at parent" << dendl;
+        break;
+      }
+    }
+    is_hash = false;
+  }
   
-  dout(20) << "choose_target_mds dir_inode" << dir_inode << " is_hash=" << is_hash
+  dout(20) << "choose_target_mds " << in << " is_hash=" << is_hash
            << " hash=" << hash << dendl;
 
-  if (!dir_inode) goto random_mds;
+  if (!in) goto random_mds;
 
-  if (is_hash && S_ISDIR(dir_inode->mode) && !dir_inode->dirfragtree.empty()) {
-    if (dir_inode->dirfragtree.contains(hash)) {
-      mds = dir_inode->fragmap[dir_inode->dirfragtree[hash].value()];
+  if (is_hash && S_ISDIR(in->mode) && !in->dirfragtree.empty()) {
+    if (in->dirfragtree.contains(hash)) {
+      mds = in->fragmap[in->dirfragtree[hash].value()];
       dout(10) << "choose_target_mds from dirfragtree hash" << dendl;
       goto out;
     }
   }
 
   if (req->auth_is_best())
-    cap = dir_inode->auth_cap;
-  if (!cap && !dir_inode->caps.empty())
-    cap = dir_inode->caps.begin()->second;
+    cap = in->auth_cap;
+  if (!cap && !in->caps.empty())
+    cap = in->caps.begin()->second;
   if (!cap)
     goto random_mds;
   mds = cap->session->mds_num;
@@ -796,20 +918,18 @@ out:
 void Client::connect_mds_targets(int mds)
 {
   //this function shouldn't be called unless we lost a connection
-  assert (mds_sessions.count(mds));
-  MDSSession *s = mds_sessions[mds];
-  if (!s->requests.empty()) {
-    const MDSMap::mds_info_t& info = mdsmap->get_mds_info(mds);
-    for (set<int>::const_iterator q = info.export_targets.begin();
-	 q != info.export_targets.end();
-	 q++) {
-      if (mds_sessions.count(*q) == 0 && waiting_for_session.count(mds) == 0) {
-	dout(10) << "check_mds_sessions opening mds" << mds
-		 << " export target mds" << *q << dendl;
-	messenger->send_message(new MClientSession(CEPH_SESSION_REQUEST_OPEN),
-				mdsmap->get_inst(*q));
-	waiting_for_session[*q].size();
-      }
+  dout(10) << "connect_mds_targets for mds" << mds << dendl;
+  assert(mds_sessions.count(mds));
+  const MDSMap::mds_info_t& info = mdsmap->get_mds_info(mds);
+  for (set<int>::const_iterator q = info.export_targets.begin();
+       q != info.export_targets.end();
+       q++) {
+    if (mds_sessions.count(*q) == 0 && waiting_for_session.count(mds) == 0) {
+      dout(10) << "check_mds_sessions opening mds" << mds
+	       << " export target mds" << *q << dendl;
+      messenger->send_message(new MClientSession(CEPH_SESSION_REQUEST_OPEN),
+			      mdsmap->get_inst(*q));
+      waiting_for_session[*q].size();
     }
   }
 }
@@ -932,12 +1052,12 @@ int Client::make_request(MetaRequest *request,
 
   int r = reply->get_result();
   if (pdirbl)
-    pdirbl->claim(reply->get_dir_bl());
+    pdirbl->claim(reply->get_extra_bl());
   reply->put();
   return r;
 }
 
-int Client::encode_inode_release(Inode *in, MClientRequest *req,
+int Client::encode_inode_release(Inode *in, MetaRequest *req,
 			 int mds, int drop,
 			 int unless, int force)
 {
@@ -969,14 +1089,14 @@ int Client::encode_inode_release(Inode *in, MClientRequest *req,
     rel.wanted = caps->wanted;
     rel.dname_len = 0;
     rel.dname_seq = 0;
-    req->releases.push_back(MClientRequest::Release(rel,""));
+    req->cap_releases.push_back(MClientRequest::Release(rel,""));
   }
   dout(25) << "encode_inode_release exit(in:" << *in << ") released:"
 	   << released << dendl;
   return released;
 }
 
-void Client::encode_dentry_release(Dentry *dn, MClientRequest *req,
+void Client::encode_dentry_release(Dentry *dn, MetaRequest *req,
 			   int mds, int drop, int unless)
 {
   dout(20) << "encode_dentry_release enter(dn:"
@@ -985,7 +1105,7 @@ void Client::encode_dentry_release(Dentry *dn, MClientRequest *req,
 				      mds, drop, unless, 1);
   if (released && dn->lease_mds == mds) {
     dout(25) << "preemptively releasing dn to mds" << dendl;
-    MClientRequest::Release& rel = req->releases.back();
+    MClientRequest::Release& rel = req->cap_releases.back();
     rel.item.dname_len = dn->name.length();
     rel.item.dname_seq = dn->lease_seq;
     rel.dname = dn->name;
@@ -1001,26 +1121,26 @@ void Client::encode_dentry_release(Dentry *dn, MClientRequest *req,
  * Additionally, if you set any *drop member, you'd better have
  * set the corresponding dentry!
  */
-void Client::encode_cap_releases(MetaRequest *req, MClientRequest *m, int mds) {
+void Client::encode_cap_releases(MetaRequest *req, int mds) {
   dout(20) << "encode_cap_releases enter (req: "
 	   << req << ", mds: " << mds << ")" << dendl;
   if (req->inode_drop && req->inode)
-    encode_inode_release(req->inode, m,
+    encode_inode_release(req->inode, req,
 			 mds, req->inode_drop,
 			 req->inode_unless);
   
   if (req->old_inode_drop && req->old_inode)
-    encode_inode_release(req->old_inode, m,
+    encode_inode_release(req->old_inode, req,
 			 mds, req->old_inode_drop,
 			 req->old_inode_unless);
   
   if (req->dentry_drop && req->dentry)
-    encode_dentry_release(req->dentry, m,
+    encode_dentry_release(req->dentry, req,
 			  mds, req->dentry_drop,
 			  req->dentry_unless);
   
   if (req->old_dentry_drop && req->old_dentry)
-    encode_dentry_release(req->old_dentry, m,
+    encode_dentry_release(req->old_dentry, req,
 			  mds, req->old_dentry_drop,
 			  req->old_dentry_unless);
   dout(25) << "encode_cap_releases exit (req: "
@@ -1095,7 +1215,9 @@ void Client::send_request(MetaRequest *request, int mds)
     r->set_replayed_op();
   r->set_mdsmap_epoch(mdsmap->get_epoch());
 
-  encode_cap_releases(request, r, mds);
+  if (request->cap_releases.empty())
+    encode_cap_releases(request, mds);
+  r->releases = request->cap_releases;
 
   if (request->mds == -1) {
     request->sent_stamp = g_clock.now();
@@ -1140,6 +1262,7 @@ MClientRequest* Client::build_client_request(MetaRequest *request)
   req->set_filepath2(request->get_filepath2());
   req->set_data(request->data);
   req->set_retry_attempt(request->retry_attempt);
+  req->head.num_fwd = request->num_fwd;
   return req;
 }
 
@@ -1420,7 +1543,7 @@ void Client::send_reconnect(int mds)
 		 path.get_ino(), path.get_path(),   // ino
 		 in->caps_wanted(), // wanted
 		 in->caps[mds]->issued,     // issued
-		 in->size, in->mtime, in->atime, in->snaprealm->ino);
+		 in->snaprealm->ino);
 
       if (did_snaprealm.count(in->snaprealm->ino) == 0) {
 	dout(10) << " snaprealm " << *in->snaprealm << dendl;
@@ -1659,7 +1782,7 @@ int Client::get_caps(Inode *in, int need, int want, int *got, loff_t endoff)
     }
     
     if (endoff >= 0 && endoff > (loff_t)in->max_size) {
-      dout(10) << "waiting on max_size" << dendl;
+      dout(10) << "waiting on max_size, endoff " << endoff << " max_size " << in->max_size << dendl;
     } else if (!in->cap_snaps.empty() && in->cap_snaps.rbegin()->second.writing) {
       dout(10) << "waiting on cap_snap write to complete" << dendl;
     } else {
@@ -1738,7 +1861,10 @@ void Client::send_cap(Inode *in, int mds, InodeCap *cap, int used, int want, int
   
   m->head.nlink = in->nlink;
   
-  m->head.xattr_len = 0; // FIXME
+  if (flush & CEPH_CAP_XATTR_EXCL) {
+    ::encode(in->xattrs, m->xattrbl);
+    m->head.xattr_version = in->xattr_version;
+  }
   
   m->head.layout = in->layout;
   m->head.size = in->size;
@@ -1876,6 +2002,7 @@ struct C_SnapFlush : public Context {
 void Client::queue_cap_snap(Inode *in, snapid_t seq)
 {
   int used = in->caps_used();
+  int dirty = in->caps_dirty();
   dout(10) << "queue_cap_snap " << *in << " seq " << seq << " used " << ccap_string(used) << dendl;
 
   if (in->cap_snaps.size() &&
@@ -1883,7 +2010,8 @@ void Client::queue_cap_snap(Inode *in, snapid_t seq)
     dout(10) << "queue_cap_snap already have pending cap_snap on " << *in << dendl;
     return;
   } else if (in->caps_dirty() ||
-            (used & CEPH_CAP_FILE_WR)) {
+            (used & CEPH_CAP_FILE_WR) ||
+	     (dirty & CEPH_CAP_ANY_WR)) {
     in->get();
     CapSnap *capsnap = &in->cap_snaps[seq];
     capsnap->context = in->snaprealm->cached_snap_context;
@@ -1892,6 +2020,12 @@ void Client::queue_cap_snap(Inode *in, snapid_t seq)
     
     capsnap->dirty_data = (used & CEPH_CAP_FILE_BUFFER);
     
+    capsnap->uid = in->uid;
+    capsnap->gid = in->gid;
+    capsnap->mode = in->mode;
+    capsnap->xattrs = in->xattrs;
+    capsnap->xattr_version = in->xattr_version;
+ 
     if (used & CEPH_CAP_FILE_WR) {
       dout(10) << "queue_cap_snap WR used on " << *in << dendl;
       capsnap->writing = 1;
@@ -1911,6 +2045,7 @@ void Client::finish_cap_snap(Inode *in, CapSnap *capsnap, int used)
   capsnap->atime = in->atime;
   capsnap->ctime = in->ctime;
   capsnap->time_warp_seq = in->time_warp_seq;
+
   if (used & CEPH_CAP_FILE_BUFFER) {
     dout(10) << "finish_cap_snap " << *in << " cap_snap " << capsnap << " used " << used
 	     << " WRBUFFER, delaying" << dendl;
@@ -1954,12 +2089,24 @@ void Client::flush_snaps(Inode *in)
     MClientCaps *m = new MClientCaps(CEPH_CAP_OP_FLUSHSNAP, in->ino, in->snaprealm->ino, 0, mseq);
     m->set_client_tid(p->second.flush_tid);
     m->head.snap_follows = p->first;
-    m->head.size = p->second.size;
+
     m->head.caps = p->second.issued;
     m->head.dirty = p->second.dirty;
+
+    m->head.uid = p->second.uid;
+    m->head.gid = p->second.gid;
+    m->head.mode = p->second.mode;
+
+    m->head.size = p->second.size;
+
+    m->head.xattr_version = p->second.xattr_version;
+    ::encode(p->second.xattrs, m->xattrbl);
+
     p->second.ctime.encode_timeval(&m->head.ctime);
     p->second.mtime.encode_timeval(&m->head.mtime);
     p->second.atime.encode_timeval(&m->head.atime);
+    m->head.time_warp_seq = p->second.time_warp_seq;
+
     messenger->send_message(m, mdsmap->get_inst(mds));
   }
 }
@@ -2092,8 +2239,15 @@ void Client::add_update_cap(Inode *in, int mds, uint64_t cap_id,
 
   check_cap_issue(in, cap, issued);
 
-  if (flags & CEPH_CAP_FLAG_AUTH)
-    in->auth_cap = cap;
+  if (flags & CEPH_CAP_FLAG_AUTH) {
+    if (in->auth_cap != cap) {
+      if (in->auth_cap && in->flushing_cap_item.is_on_list()) {
+	dout(10) << "add_update_cap changing auth cap: removing myself from flush_caps list" << dendl;
+	in->flushing_cap_item.remove_myself();
+      }
+      in->auth_cap = cap;
+    }
+  }
 
   unsigned old_caps = cap->issued;
   cap->cap_id = cap_id;
@@ -2133,8 +2287,13 @@ void Client::remove_cap(Inode *in, int mds)
   
   cap->cap_item.remove_myself();
 
-  if (in->auth_cap == cap)
+  if (in->auth_cap == cap) {
+    if (in->flushing_cap_item.is_on_list()) {
+      dout(10) << " removing myself from flushing_cap list" << dendl;
+      in->flushing_cap_item.remove_myself();
+    }
     in->auth_cap = NULL;
+  }
   assert(in->caps.count(mds));
   in->caps.erase(mds);
 
@@ -2495,7 +2654,8 @@ void Client::handle_caps(MClientCaps *m)
 
   Inode *in = 0;
   vinodeno_t vino(m->get_ino(), CEPH_NOSNAP);
-  if (inode_map.count(vino)) in = inode_map[vino];
+  if (inode_map.count(vino))
+    in = inode_map[vino];
   if (!in) {
     dout(5) << "handle_caps don't have vino " << vino << dendl;
     m->put();
@@ -2556,36 +2716,42 @@ void Client::handle_cap_import(Inode *in, MClientCaps *m)
 void Client::handle_cap_export(Inode *in, MClientCaps *m)
 {
   int mds = m->get_source().num();
-  assert(in->caps[mds]);
-  InodeCap *cap = in->caps[mds];
+  InodeCap *cap = NULL;
 
   // note?
   bool found_higher_mseq = false;
   for (map<int,InodeCap*>::iterator p = in->caps.begin();
        p != in->caps.end();
        p++) {
+    if (p->first == mds)
+      cap = p->second;
     if (p->second->mseq > m->get_mseq()) {
       found_higher_mseq = true;
       dout(5) << "handle_cap_export ino " << m->get_ino() << " mseq " << m->get_mseq() 
 	      << " EXPORT from mds" << mds
 	      << ", but mds" << p->first << " has higher mseq " << p->second->mseq << dendl;
-      break;
     }
   }
 
-  if (!found_higher_mseq) {
-    dout(5) << "handle_cap_export ino " << m->get_ino() << " mseq " << m->get_mseq() 
-	    << " EXPORT from mds" << mds
-	    << ", setting exporting_issued " << ccap_string(cap->issued) << dendl;
-    in->exporting_issued = cap->issued;
-    in->exporting_mseq = m->get_mseq();
-    in->exporting_mds = mds;
-  } else 
-    dout(5) << "handle_cap_export ino " << m->get_ino() << " mseq " << m->get_mseq() 
-	    << " EXPORT from mds" << mds
-	    << ", just removing old cap" << dendl;
+  if (cap) {
+    if (!found_higher_mseq) {
+      dout(5) << "handle_cap_export ino " << m->get_ino() << " mseq " << m->get_mseq() 
+	      << " EXPORT from mds" << mds
+	      << ", setting exporting_issued " << ccap_string(cap->issued) << dendl;
+      in->exporting_issued = cap->issued;
+      in->exporting_mseq = m->get_mseq();
+      in->exporting_mds = mds;
 
-  remove_cap(in, mds);
+      // open export targets, so we'll get the matching IMPORT
+      connect_mds_targets(mds);
+    } else 
+      dout(5) << "handle_cap_export ino " << m->get_ino() << " mseq " << m->get_mseq() 
+	      << " EXPORT from mds" << mds
+	      << ", just removing old cap" << dendl;
+
+    remove_cap(in, mds);
+  }
+  // else we already released it
 
   m->put();
 }
@@ -2598,18 +2764,13 @@ void Client::handle_cap_trunc(Inode *in, MClientCaps *m)
   dout(10) << "handle_cap_trunc on ino " << *in
 	   << " size " << in->size << " -> " << m->get_size()
 	   << dendl;
-  // trim filecache?
-  if (g_conf.client_oc &&
-      m->get_size() < in->size) {
-    // map range to objects
-    vector<ObjectExtent> ls;
-    filer->file_to_extents(in->ino, &in->layout, 
-			   m->get_size(), in->size - m->get_size(),
-			   ls);
-    objectcacher->truncate_set(&in->oset, ls);
-  }
   
-  in->reported_size = in->size = m->get_size(); 
+  int implemented = 0;
+  int issued = in->caps_issued(&implemented) | in->caps_dirty();
+  issued |= implemented;
+  update_inode_file_bits(in, m->get_truncate_seq(), m->get_truncate_size(),
+                         m->get_size(), m->get_time_warp_seq(), m->get_ctime(),
+                         m->get_mtime(), m->get_atime(), issued);
   m->put();
 }
 
@@ -3723,30 +3884,6 @@ int Client::utime(const char *relpath, struct utimbuf *buf)
 }
 
 
-int Client::getdir(const char *relpath, list<string>& contents)
-{
-  dout(3) << "getdir(" << relpath << ")" << dendl;
-  {
-    Mutex::Locker lock(client_lock);
-    tout << "getdir" << std::endl;
-    tout << relpath << std::endl;
-  }
-
-  DIR *d;
-  int r = opendir(relpath, &d);
-  if (r < 0) return r;
-
-  struct dirent de;
-  int n = 0;
-  while (readdir_r(d, &de) > 0) {
-    contents.push_back(de.d_name);
-    n++;
-  }
-  closedir(d);
-
-  return n;
-}
-
 int Client::opendir(const char *relpath, DIR **dirpp) 
 {
   Mutex::Locker lock(client_lock);
@@ -3775,15 +3912,66 @@ int Client::_opendir(Inode *in, DirResult **dirpp, int uid, int gid)
   return 0;
 }
 
-void Client::_readdir_add_dirent(DirResult *dirp, const string& name, Inode *in)
+
+int Client::closedir(DIR *dir) 
 {
-  struct stat st;
-  int stmask = fill_stat(in, &st);  
-  frag_t fg = dirp->frag();
-  dirp->buffer[fg].push_back(DirEntry(name, st, stmask));
-  dout(10) << "_readdir_add_dirent " << dirp << " added '" << name << "' -> " << in->ino
-	   << ", size now " << dirp->buffer[fg].size() << dendl;
+  Mutex::Locker lock(client_lock);
+  tout << "closedir" << std::endl;
+  tout << (unsigned long)dir << std::endl;
+
+  dout(3) << "closedir(" << dir << ") = 0" << dendl;
+  _closedir((DirResult*)dir);
+  return 0;
 }
+
+void Client::_closedir(DirResult *dirp)
+{
+  dout(10) << "_closedir(" << dirp << ")" << dendl;
+  if (dirp->inode) {
+    dout(10) << "_closedir detaching inode " << dirp->inode << dendl;
+    put_inode(dirp->inode);
+    dirp->inode = 0;
+  }
+  _readdir_drop_dirp_buffer(dirp);
+  delete dirp;
+}
+
+void Client::rewinddir(DIR *dirp)
+{
+  dout(3) << "rewinddir(" << dirp << ")" << dendl;
+  DirResult *d = (DirResult*)dirp;
+  d->reset();
+}
+ 
+loff_t Client::telldir(DIR *dirp)
+{
+  DirResult *d = (DirResult*)dirp;
+  dout(3) << "telldir(" << dirp << ") = " << d->offset << dendl;
+  return d->offset;
+}
+
+void Client::seekdir(DIR *dirp, loff_t offset)
+{
+  dout(3) << "seekdir(" << dirp << ", " << offset << ")" << dendl;
+  DirResult *d = (DirResult*)dirp;
+
+  if (offset == 0 ||
+      DirResult::fpos_frag(offset) != d->frag() ||
+      DirResult::fpos_off(offset) < d->fragpos()) {
+    d->reset();
+  }
+
+  if (offset > d->offset)
+    d->release_count--;   // bump if we do a forward seek
+
+  d->offset = offset;
+  if (!d->frag().is_leftmost() && d->next_offset == 2)
+    d->next_offset = 0;  // not 2 on non-leftmost frags!
+}
+
+
+
+
 
 //struct dirent {
 //  ino_t          d_ino;       /* inode number */
@@ -3792,28 +3980,24 @@ void Client::_readdir_add_dirent(DirResult *dirp, const string& name, Inode *in)
 //  unsigned char  d_type;      /* type of file */
 //  char           d_name[256]; /* filename */
 //};
-void Client::_readdir_fill_dirent(struct dirent *de, DirEntry *entry, loff_t off)
+void Client::fill_dirent(struct dirent *de, const char *name, int type, uint64_t ino, loff_t next_off)
 {
-  strncpy(de->d_name, entry->d_name.c_str(), 256);
+  strncpy(de->d_name, name, 256);
 #ifndef __CYGWIN__
-  de->d_ino = entry->st.st_ino;
+  de->d_ino = ino;
 #ifndef DARWIN
-  de->d_off = off + 1;
+  de->d_off = next_off;
 #endif
   de->d_reclen = 1;
-  de->d_type = MODE_TO_DT(entry->st.st_mode);
-  dout(10) << "_readdir_fill_dirent '" << de->d_name << "' -> " << de->d_ino
-	   << " type " << (int)de->d_type << " at off " << off << dendl;
+  de->d_type = MODE_TO_DT(type);
+  dout(10) << "fill_dirent '" << de->d_name << "' -> " << inodeno_t(de->d_ino)
+	   << " type " << (int)de->d_type << " w/ next_off " << hex << next_off << dec << dendl;
 #endif
 }
 
 void Client::_readdir_next_frag(DirResult *dirp)
 {
   frag_t fg = dirp->frag();
-
-  // hose old data
-  assert(dirp->buffer.count(fg));
-  dirp->buffer.erase(fg);
 
   // advance
   dirp->next_frag();
@@ -3836,13 +4020,25 @@ void Client::_readdir_rechoose_frag(DirResult *dirp)
   }
 }
 
+void Client::_readdir_drop_dirp_buffer(DirResult *dirp)
+{
+  dout(10) << "_readdir_drop_dirp_buffer " << dirp << dendl;
+  if (dirp->buffer) {
+    for (unsigned i = 0; i < dirp->buffer->size(); i++)
+      put_inode((*dirp->buffer)[i].second);
+    delete dirp->buffer;
+    dirp->buffer = NULL;
+  }
+}
+
 int Client::_readdir_get_frag(DirResult *dirp)
 {
   // get the current frag.
   frag_t fg = dirp->frag();
-  assert(dirp->buffer.count(fg) == 0);
   
-  dout(10) << "_readdir_get_frag " << dirp << " on " << dirp->inode->ino << " fg " << fg << dendl;
+  dout(10) << "_readdir_get_frag " << dirp << " on " << dirp->inode->ino << " fg " << fg
+	   << " next_offset " << dirp->next_offset
+	   << dendl;
 
   int op = CEPH_MDS_OP_READDIR;
   if (dirp->inode && dirp->inode->snapid == CEPH_SNAPDIR)
@@ -3856,6 +4052,13 @@ int Client::_readdir_get_frag(DirResult *dirp)
   req->set_filepath(path); 
   req->inode = diri;
   req->head.args.readdir.frag = fg;
+  if (dirp->last_name.length()) {
+    req->path2.set_path(dirp->last_name.c_str());
+    req->readdir_start = dirp->last_name;
+  }
+  req->readdir_offset = dirp->next_offset;
+  req->readdir_frag = fg;
+  
   
   bufferlist dirbl;
   int res = make_request(req, -1, -1, 0, -1, &dirbl);
@@ -3870,49 +4073,26 @@ int Client::_readdir_get_frag(DirResult *dirp)
     // stuff dir contents to cache, DirResult
     assert(diri);
 
-    // create empty result vector
-    dirp->buffer[fg].clear();
+    _readdir_drop_dirp_buffer(dirp);
 
-    if (fg.is_leftmost()) {
-      // add . and ..?
-      string dot(".");
-      _readdir_add_dirent(dirp, dot, diri);
-      string dotdot("..");
-      if (diri->dn)
-	_readdir_add_dirent(dirp, dotdot, diri->dn->dir->parent_inode);
-      //else
-      //_readdir_add_dirent(dirp, dotdot, DT_DIR);
-    }
-    
-    // the rest?
-    bufferlist::iterator p = dirbl.begin();
-    if (!p.end()) {
-      // dirstat
-      DirStat dst(p);
-      __u32 numdn;
-      __u8 complete, end;
-      ::decode(numdn, p);
-      ::decode(end, p);
-      ::decode(complete, p);
+    dirp->buffer = new vector<pair<string,Inode*> >;
+    dirp->buffer->swap(req->readdir_result);
+    dirp->buffer_frag = fg;
 
-      string dname;
-      LeaseStat dlease;
-      while (numdn) {
-	::decode(dname, p);
-	::decode(dlease, p);
-	InodeStat ist(p);
+    dirp->this_offset = dirp->next_offset;
+    dout(10) << "_readdir_get_frag " << dirp << " got frag " << dirp->buffer_frag
+	     << " this_offset " << dirp->this_offset
+	     << " size " << dirp->buffer->size() << dendl;
 
-	Inode *in = _ll_get_inode(ist.vino);
-	dout(15) << "_readdir_get_frag got " << dname << " to " << in->ino << dendl;
-	_readdir_add_dirent(dirp, dname, in);
-
-	numdn--;
-      }
-    }
-
-    if (diri->dir && diri->dir->release_count == dirp->release_count) {
-      dout(10) << " marking I_COMPLETE on " << *diri << dendl;
-      diri->flags |= I_COMPLETE;
+    if (req->readdir_end) {
+      dirp->last_name.clear();
+      if (fg.is_rightmost())
+	dirp->next_offset = 2;
+      else
+	dirp->next_offset = 0;
+    } else {
+      dirp->last_name = req->readdir_last_name;
+      dirp->next_offset += req->readdir_num;
     }
   } else {
     dout(10) << "_readdir_get_frag got error " << res << ", setting end flag" << dendl;
@@ -3922,165 +4102,343 @@ int Client::_readdir_get_frag(DirResult *dirp)
   return res;
 }
 
+int Client::_readdir_cache_cb(DirResult *dirp, add_dirent_cb_t cb, void *p)
+{
+  dout(10) << "_readdir_cache_cb " << dirp << " on " << dirp->inode->ino
+	   << " at_cache_name " << dirp->at_cache_name << " offset " << hex << dirp->offset << dec
+	   << dendl;
+  Dir *dir = dirp->inode->dir;
+
+  if (!dir) {
+    dout(10) << " dir is empty" << dendl;
+    dirp->set_end();
+    return 1;
+  }
+
+  map<string,Dentry*>::iterator pd;
+  if (dirp->at_cache_name.length()) {
+    pd = dir->dentry_map.find(dirp->at_cache_name);
+    if (pd == dir->dentry_map.end())
+      return -EAGAIN;  // weird, i give up
+    pd++;
+  } else {
+    pd = dir->dentry_map.begin();
+  }
+
+  string prev_name;
+  while (pd != dir->dentry_map.end()) {
+    Dentry *dn = pd->second;
+    if (dn->inode == NULL) {
+      dout(15) << " skipping null '" << pd->first << "'" << dendl;
+      pd++;
+      continue;
+    }
+
+    struct stat st;
+    struct dirent de;
+    int stmask = fill_stat(dn->inode, &st);  
+    fill_dirent(&de, pd->first.c_str(), st.st_mode, st.st_ino, dirp->offset + 1);
+      
+    uint64_t next_off = dn->offset + 1;
+    pd++;
+    if (pd == dir->dentry_map.end())
+      next_off = DirResult::END;
+
+    int r = cb(p, &de, &st, stmask, next_off);  // _next_ offset
+    dout(15) << " de " << de.d_name << " off " << hex << dn->offset << dec
+	     << " = " << r
+	     << dendl;
+    if (r < 0) {
+      dirp->next_offset = dn->offset;
+      dirp->at_cache_name = prev_name;
+      return r;
+    }
+
+    prev_name = dn->name;
+    dirp->offset = next_off;
+  }
+
+  dout(10) << "_readdir_cache_cb " << dirp << " on " << dirp->inode->ino << " at end" << dendl;
+  dirp->set_end();
+  return 1;
+}
+
+int Client::readdir_r_cb(DIR *d, add_dirent_cb_t cb, void *p)
+{
+  DirResult *dirp = (DirResult*)d;
+
+  dout(10) << "readdir_r_cb " << *dirp->inode << " offset " << hex << dirp->offset << dec
+	   << " frag " << dirp->frag() << " fragpos " << hex << dirp->fragpos() << dec
+	   << " at_end=" << dirp->at_end()
+	   << dendl;
+
+  struct dirent de;
+  struct stat st;
+  memset(&de, 0, sizeof(de));
+  memset(&st, 0, sizeof(st));
+
+  frag_t fg = dirp->frag();
+  uint32_t off = dirp->fragpos();
+
+  Inode *diri = dirp->inode;
+
+  if (dirp->at_end())
+    return 0;
+
+  if (dirp->offset == 0) {
+    dout(15) << " including ." << dendl;
+    uint64_t next_off = diri->dn ? 1 : 2;
+
+    fill_dirent(&de, ".", S_IFDIR, diri->ino, next_off);
+
+    fill_stat(diri, &st);
+
+    int r = cb(p, &de, &st, -1, next_off);
+    if (r < 0)
+      return r;
+
+    dirp->offset = next_off;
+    off = next_off;
+  }
+  if (dirp->offset == 1) {
+    dout(15) << " including .." << dendl;
+    assert(diri->dn);
+    Inode *in = diri->dn->inode;
+    fill_dirent(&de, "..", S_IFDIR, in->ino, 2);
+
+    fill_stat(in, &st);
+
+    int r = cb(p, &de, &st, -1, 2);
+    if (r < 0)
+      return r;
+
+    dirp->offset = 2;
+    off = 2;
+  }
+
+  // can we read from our cache?
+  dout(10) << "offset " << hex << dirp->offset << dec << " at_cache_name " << dirp->at_cache_name
+	   << " snapid " << dirp->inode->snapid << " complete " << (bool)(dirp->inode->flags & I_COMPLETE)
+	   << " issued " << ccap_string(dirp->inode->caps_issued())
+	   << dendl;
+  if ((dirp->offset == 2 || dirp->at_cache_name.length()) &&
+      dirp->inode->snapid != CEPH_SNAPDIR &&
+      (dirp->inode->flags & I_COMPLETE) &&
+      dirp->inode->caps_issued_mask(CEPH_CAP_FILE_SHARED)) {
+    int err = _readdir_cache_cb(dirp, cb, p);
+    if (err != -EAGAIN)
+      return err;
+  }					    
+  if (dirp->at_cache_name.length()) {
+    dirp->last_name = dirp->at_cache_name;
+    dirp->at_cache_name.clear();
+  }
+
+  while (1) {
+    if (dirp->at_end())
+      return 0;
+
+    if (dirp->buffer_frag != dirp->frag() || dirp->buffer == NULL) {
+      Mutex::Locker lock(client_lock);
+      int r = _readdir_get_frag(dirp);
+      if (r)
+	return r;
+      fg = dirp->buffer_frag;
+    }
+
+    dout(10) << "off " << off << " this_offset " << hex << dirp->this_offset << dec << " size " << dirp->buffer->size()
+	     << " frag " << fg << dendl;
+    while (off - dirp->this_offset >= 0 &&
+	   off - dirp->this_offset < dirp->buffer->size()) {
+      uint64_t pos = DirResult::make_fpos(fg, off);
+      pair<string,Inode*>& ent = (*dirp->buffer)[off - dirp->this_offset];
+
+      int stmask = fill_stat(ent.second, &st);  
+      fill_dirent(&de, ent.first.c_str(), st.st_mode, st.st_ino, dirp->offset + 1);
+      
+      int r = cb(p, &de, &st, stmask, dirp->offset + 1);  // _next_ offset
+      dout(15) << " de " << de.d_name << " off " << hex << dirp->offset << dec
+	       << " = " << r
+	       << dendl;
+      if (r < 0)
+	return r;
+      
+      off++;
+      dirp->offset = pos + 1;
+    }
+
+    if (dirp->last_name.length()) {
+      dout(10) << " fetching next chunk of this frag" << dendl;
+      _readdir_drop_dirp_buffer(dirp);
+      continue;  // more!
+    }
+
+    if (!fg.is_rightmost()) {
+      // next frag!
+      dirp->next_frag();
+      off = 0;
+      dout(10) << " advancing to next frag: " << fg << " -> " << dirp->frag() << dendl;
+      fg = dirp->frag();
+      continue;
+    }
+
+    if (diri->dir && diri->dir->release_count == dirp->release_count) {
+      dout(10) << " marking I_COMPLETE on " << *diri << dendl;
+      diri->flags |= I_COMPLETE;
+      if (diri->dir)
+	diri->dir->max_offset = dirp->offset;
+    }
+
+    dirp->set_end();
+    return 1;
+  }
+  assert(0);
+  return 0;
+}
+
+
+
+
 int Client::readdir_r(DIR *d, struct dirent *de)
 {  
   return readdirplus_r(d, de, 0, 0);
 }
 
 /*
+ * readdirplus_r
+ *
  * returns
  *  1 if we got a dirent
  *  0 for end of directory
  * <0 on error
  */
+
+struct single_readdir {
+  struct dirent *de;
+  struct stat *st;
+  int *stmask;
+  bool full;
+};
+
+static int _readdir_single_dirent_cb(void *p, struct dirent *de, struct stat *st, int stmask, off_t off)
+{
+  single_readdir *c = (single_readdir *)p;
+
+  if (c->full)
+    return -1;
+
+  *c->de = *de;
+  *c->st = *st;
+  *c->stmask = stmask;
+  c->full = true;
+  return 0;  
+}
+
 int Client::readdirplus_r(DIR *d, struct dirent *de, struct stat *st, int *stmask)
 {  
-  DirResult *dirp = (DirResult*)d;
-  
-  dout(10) << "readdirplus_r " << *dirp->inode << " offset " << dirp->offset
-	   << " frag " << dirp->frag() << " fragpos " << dirp->fragpos()
-	   << " at_end=" << dirp->at_end()
-	   << dendl;
+  single_readdir sr;
+  sr.de = de;
+  sr.st = st;
+  sr.stmask = stmask;
+  sr.full = false;
 
-  while (1) {
-    if (dirp->at_end())
-      return 0;
-
-    if (dirp->buffer.count(dirp->frag()) == 0) {
-      Mutex::Locker lock(client_lock);
-      _readdir_get_frag(dirp);
-      if (dirp->at_end())
-	return 0;
-    }
-
-    frag_t fg = dirp->frag();
-    uint32_t pos = dirp->fragpos();
-    assert(dirp->buffer.count(fg));   
-    vector<DirEntry> &ent = dirp->buffer[fg];
-
-    if (ent.empty() ||
-	pos >= ent.size()) {
-      dout(10) << "empty frag " << fg << ", moving on to next" << dendl;
-      _readdir_next_frag(dirp);
-      continue;
-    }
-
-    assert(pos < ent.size());
-    _readdir_fill_dirent(de, &ent[pos], dirp->offset);
-    if (st)
-      *st = ent[pos].st;
-    if (stmask)
-      *stmask = ent[pos].stmask;
-    pos++;
-    dirp->offset++;
-
-    if (pos == ent.size()) 
-      _readdir_next_frag(dirp);
-
+  int r = readdir_r_cb(d, _readdir_single_dirent_cb, (void *)&sr);
+  if (r < 0)
+    return r;
+  if (sr.full)
     return 1;
+  return 0;
+}
+
+
+/* getdents */
+struct getdents_result {
+  char *buf;
+  int buflen;
+  int pos;
+  bool fullent;
+};
+
+static int _readdir_getdent_cb(void *p, struct dirent *de, struct stat *st, int stmask, off_t off)
+{
+  struct getdents_result *c = (getdents_result *)p;
+
+  int dlen;
+  if (c->fullent)
+    dlen = sizeof(*de);
+  else
+    dlen = strlen(de->d_name) + 1;
+
+  if (c->pos + dlen > c->buflen)
+    return -1;  // doesn't fit
+
+  if (c->fullent) {
+    memcpy(c->buf + c->pos, de, sizeof(*de));
+  } else {
+    memcpy(c->buf + c->pos, de->d_name, dlen);
   }
-  assert(0);
+  c->pos += dlen;
+  return 0;
 }
 
 int Client::_getdents(DIR *dir, char *buf, int buflen, bool fullent)
 {
-  DirResult *dirp = (DirResult *)dir;
-  int ret = 0;
-  
-  while (1) {
-    if (dirp->at_end())
-      return ret;
+  getdents_result gr;
+  gr.buf = buf;
+  gr.buflen = buflen;
+  gr.fullent = fullent;
+  gr.pos = 0;
 
-    if (dirp->buffer.count(dirp->frag()) == 0) {
-      Mutex::Locker lock(client_lock);
-      _readdir_get_frag(dirp);
-      if (dirp->at_end())
-	return ret;
-    }
+  int r = readdir_r_cb(dir, _readdir_getdent_cb, (void *)&gr);
+  if (r < 0) 
+    return r;
 
-    frag_t fg = dirp->frag();
-    uint32_t pos = dirp->fragpos();
-    assert(dirp->buffer.count(fg));   
-    vector<DirEntry> &ent = dirp->buffer[fg];
+  if (gr.pos == 0)
+    return -ERANGE;
 
-    if (ent.empty()) {
-      dout(10) << "empty frag " << fg << ", moving on to next" << dendl;
-      _readdir_next_frag(dirp);
-      continue;
-    }
-
-    assert(pos < ent.size());
-
-    // is there room?
-    int dlen = ent[pos].d_name.length();
-    if (fullent)
-      dlen += sizeof(struct dirent);
-    else
-      dlen += 1; // null terminator
-    if (ret + dlen > buflen) {
-      if (!ret)
-	return -ERANGE;  // the buffer is too small for the first name!
-      return ret;
-    }
-    if (fullent)
-      _readdir_fill_dirent((struct dirent *)(buf + ret), &ent[pos], dirp->offset);
-    else
-      memcpy(buf + ret, ent[pos].d_name.c_str(), dlen);
-    ret += dlen;
-
-    pos++;
-    dirp->offset++;
-
-    if (pos == ent.size()) 
-      _readdir_next_frag(dirp);
-  }
-  assert(0);
+  return gr.pos;
 }
 
 
+/* getdir */
+struct getdir_result {
+  list<string> *contents;
+  int num;
+};
 
-int Client::closedir(DIR *dir) 
+static int _getdir_cb(void *p, struct dirent *de, struct stat *st, int stmask, off_t off)
 {
-  Mutex::Locker lock(client_lock);
-  tout << "closedir" << std::endl;
-  tout << (unsigned long)dir << std::endl;
+  getdir_result *r = (getdir_result *)p;
 
-  dout(3) << "closedir(" << dir << ") = 0" << dendl;
-  _closedir((DirResult*)dir);
+  r->contents->push_back(de->d_name);
+  r->num++;
   return 0;
 }
 
-void Client::_closedir(DirResult *dirp)
+int Client::getdir(const char *relpath, list<string>& contents)
 {
-  dout(10) << "_closedir(" << dirp << ")" << dendl;
-  if (dirp->inode) {
-    dout(10) << "_closedir detaching inode " << dirp->inode << dendl;
-    put_inode(dirp->inode);
-    dirp->inode = 0;
+  dout(3) << "getdir(" << relpath << ")" << dendl;
+  {
+    Mutex::Locker lock(client_lock);
+    tout << "getdir" << std::endl;
+    tout << relpath << std::endl;
   }
-  delete dirp;
-}
 
-void Client::rewinddir(DIR *dirp)
-{
-  dout(3) << "rewinddir(" << dirp << ")" << dendl;
-  DirResult *d = (DirResult*)dirp;
-  d->offset = 0;
-  d->buffer.clear();
-}
- 
-loff_t Client::telldir(DIR *dirp)
-{
-  DirResult *d = (DirResult*)dirp;
-  dout(3) << "telldir(" << dirp << ") = " << d->offset << dendl;
-  return d->offset;
-}
+  DIR *d;
+  int r = opendir(relpath, &d);
+  if (r < 0)
+    return r;
 
-void Client::seekdir(DIR *dirp, loff_t offset)
-{
-  dout(3) << "seekdir(" << dirp << ", " << offset << ")" << dendl;
-  DirResult *d = (DirResult*)dirp;
-  d->offset = offset;
+  getdir_result gr;
+  gr.contents = &contents;
+  gr.num = 0;
+  r = readdir_r_cb(d, _getdir_cb, (void *)&gr);
+
+  closedir(d);
+
+  if (r < 0)
+    return r;
+  return gr.num;
 }
 
 
@@ -6065,7 +6423,7 @@ int Client::get_file_stripe_address(int fd, loff_t offset, string& address)
   assert(extents.size() == 1);
 
   // now we have the object and its 'layout'
-  pg_t pg = (pg_t)extents[0].layout.ol_pgid;
+  pg_t pg = osdmap->object_locator_to_pg(extents[0].oid, extents[0].oloc);
   vector<int> osds;
   osdmap->pg_to_osds(pg, osds);
   if (!osds.size())

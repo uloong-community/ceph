@@ -146,11 +146,8 @@ class MDS : public Dispatcher {
   int whoami;
   int incarnation;
 
-  CompatSet mds_features;
-  
   int standby_for_rank;
   string standby_for_name;
-  int standby_replay_for;
 
   Messenger    *messenger;
   MonClient    *monc;
@@ -180,6 +177,8 @@ class MDS : public Dispatcher {
 
   Logger       *logger, *mlogger;
 
+  int orig_argc;
+  const char **orig_argv;
 
  protected:
   // -- MDS state --
@@ -339,7 +338,7 @@ class MDS : public Dispatcher {
   void send_message(Message *m, Connection *c);
 
   // start up, shutdown
-  int init();
+  int init(int wanted_state=MDSMap::STATE_BOOT);
 
   void open_logger();
 
@@ -347,6 +346,8 @@ class MDS : public Dispatcher {
 
   void boot_create();             // i am new mds.
   void boot_start(int step=0, int r=0);    // starting|replay
+
+  void calc_recovery_set();
 
   void replay_start();
   void creating_done();
@@ -366,7 +367,9 @@ class MDS : public Dispatcher {
   void active_start();
   void stopping_start();
   void stopping_done();
+
   void suicide();
+  void respawn();
 
   void tick();
   
@@ -389,7 +392,9 @@ class MDS : public Dispatcher {
 };
 
 
-
+/* This expects to be given a reference which it is responsible for.
+ * The finish function calls functions which
+ * will put the Message exactly once.*/
 class C_MDS_RetryMessage : public Context {
   Message *m;
   MDS *mds;

@@ -8,6 +8,8 @@
 #include <vector>
 #include "buffer.h"
 
+class RadosClient;
+
 namespace librados {
 
   using ceph::bufferlist;
@@ -29,6 +31,7 @@ namespace librados {
     uint64_t num_object_clones;
     uint64_t num_object_copies;  // num_objects * num_replicas
     uint64_t num_objects_missing_on_primary;
+    uint64_t num_objects_unfound;
     uint64_t num_objects_degraded;
     uint64_t num_rd, num_rd_kb, num_wr, num_wr_kb;
   };
@@ -38,17 +41,22 @@ namespace librados {
 
   struct SnapContext {
     snap_t seq;
-    vector<snap_t> snaps;
+    std::vector<snap_t> snaps;
   };
 
 
 
 class Rados
 {
-  void *client;
+  RadosClient *client;
 public:
   Rados();
   ~Rados();
+
+  /* We don't allow assignment or copying */
+  Rados(const Rados& rhs);
+  const Rados& operator=(const Rados& rhs);
+
   int initialize(int argc, const char *argv[]);
   void shutdown();
 
@@ -57,7 +65,7 @@ public:
   int lookup_pool(const char *name);
 
   void set_snap(pool_t pool, snap_t seq);
-  int set_snap_context(pool_t pool, snap_t seq, vector<snap_t>& snaps);
+  int set_snap_context(pool_t pool, snap_t seq, std::vector<snap_t>& snaps);
 
 
   int create(pool_t pool, const std::string& oid, bool exclusive);
@@ -67,9 +75,11 @@ public:
   int read(pool_t pool, const std::string& oid, off_t off, bufferlist& bl, size_t len);
   int remove(pool_t pool, const std::string& oid);
   int trunc(pool_t pool, const std::string& oid, size_t size);
-
+  int mapext(pool_t pool, const string& o, off_t off, size_t len, std::map<off_t, size_t>& m);
+  int sparse_read(pool_t pool, const string& o, off_t off, size_t len, std::map<off_t, size_t>& m, bufferlist& bl);
   int getxattr(pool_t pool, const std::string& oid, const char *name, bufferlist& bl);
   int setxattr(pool_t pool, const std::string& oid, const char *name, bufferlist& bl);
+  int rmxattr(pool_t pool, const std::string& oid, const char *name);
   int getxattrs(pool_t pool, const std::string& oid, std::map<std::string, bufferlist>& attrset);
   int stat(pool_t pool, const std::string& oid, uint64_t *psize, time_t *pmtime);
 

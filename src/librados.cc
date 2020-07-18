@@ -72,15 +72,16 @@ class RadosClient : public Dispatcher
 
   Mutex lock;
   Cond cond;
+  SafeTimer timer;
 
  
 public:
-  RadosClient() : messenger(NULL), lock("radosclient") {
+  RadosClient() : messenger(NULL), lock("radosclient"), timer(lock) {
     messenger = new SimpleMessenger();
   }
 
   ~RadosClient();
-  bool init();
+  int init();
   void shutdown();
 
   struct PoolCtx {
@@ -134,6 +135,8 @@ public:
   int write(PoolCtx& pool, const object_t& oid, off_t off, bufferlist& bl, size_t len);
   int write_full(PoolCtx& pool, const object_t& oid, bufferlist& bl);
   int read(PoolCtx& pool, const object_t& oid, off_t off, bufferlist& bl, size_t len);
+  int mapext(PoolCtx& pool, const object_t& oid, off_t off, size_t len, std::map<off_t,size_t>& m);
+  int sparse_read(PoolCtx& pool, const object_t& oid, off_t off, size_t len, std::map<off_t,size_t>& m, bufferlist& bl);
   int remove(PoolCtx& pool, const object_t& oid);
   int stat(PoolCtx& pool, const object_t& oid, uint64_t *psize, time_t *pmtime);
   int trunc(PoolCtx& pool, const object_t& oid, size_t size);
@@ -144,6 +147,7 @@ public:
   int getxattr(PoolCtx& pool, const object_t& oid, const char *name, bufferlist& bl);
   int setxattr(PoolCtx& pool, const object_t& oid, const char *name, bufferlist& bl);
   int getxattrs(PoolCtx& pool, const object_t& oid, map<string, bufferlist>& attrset);
+  int rmxattr(PoolCtx& pool, const object_t& oid, const char *name);
 
   int list_pools(std::list<string>& ls);
   int get_pool_stats(std::list<string>& ls, map<string,pool_stat_t>& result);
@@ -330,23 +334,26 @@ public:
   }
 };
 
-bool RadosClient::init()
+int RadosClient::init()
 {
   // get monmap
-  if (monclient.build_initial_monmap() < 0)
-    return false;
+  int ret = monclient.build_initial_monmap();
+  if (ret < 0)
+    return ret;
+
+  assert_warn(messenger);
+  if (!messenger)
+    return -ENOMEM;
 
   dout(1) << "starting msgr at " << messenger->get_ms_addr() << dendl;
 
   messenger->register_entity(entity_name_t::CLIENT(-1));
-  assert_warn(messenger);
-  if (!messenger)
-    return false;
   dout(1) << "starting objecter" << dendl;
 
-  objecter = new Objecter(messenger, &monclient, &osdmap, lock);
+  objecter = new Objecter(messenger, &monclient, &osdmap, lock, timer);
   if (!objecter)
-    return false;
+    return -ENOMEM;
+  objecter->set_balanced_budget();
 
   monclient.set_messenger(messenger);
   
@@ -357,17 +364,19 @@ bool RadosClient::init()
 
   dout(1) << "setting wanted keys" << dendl;
   monclient.set_want_keys(CEPH_ENTITY_TYPE_MON | CEPH_ENTITY_TYPE_OSD);
-  dout(1) << "iit" << dendl;
+  dout(1) << "calling monclient init" << dendl;
   monclient.init();
 
   int err = monclient.authenticate(g_conf.client_mount_timeout);
   if (err) {
     dout(0) << *g_conf.entity_name << " authentication error " << strerror(-err) << dendl;
-    return false;
+    return err;
   }
   messenger->set_myname(entity_name_t::CLIENT(monclient.get_global_id()));
 
   lock.Lock();
+
+  timer.init();
 
   objecter->set_client_incarnation(0);
   objecter->init();
@@ -381,13 +390,15 @@ bool RadosClient::init()
 
   dout(1) << "init done" << dendl;
 
-  return true;
+  return 0;
 }
 
 void RadosClient::shutdown()
 {
   lock.Lock();
+  monclient.shutdown();
   objecter->shutdown();
+  timer.shutdown();
   lock.Unlock();
   messenger->shutdown();
   messenger->wait();
@@ -578,8 +589,8 @@ int RadosClient::selfmanaged_snap_rollback_object(const rados_pool_t pool,
 {
   int reply;
   PoolCtx* ctx = (PoolCtx *) pool;
-  ceph_object_layout layout = objecter->osdmap
-    ->make_object_layout(oid, ctx->poolid);
+
+  object_locator_t oloc(ctx->poolid);
 
   Mutex mylock("RadosClient::snap_rollback::mylock");
   Cond cond;
@@ -587,7 +598,7 @@ int RadosClient::selfmanaged_snap_rollback_object(const rados_pool_t pool,
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &reply);
 
   lock.Lock();
-  objecter->rollback_object(oid, layout, snapc, snapid,
+  objecter->rollback_object(oid, oloc, snapc, snapid,
 		     g_clock.now(), onack, NULL);
   lock.Unlock();
 
@@ -799,8 +810,8 @@ int RadosClient::create(PoolCtx& pool, const object_t& oid, bool exclusive)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->create(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->create(oid, oloc,
 		  pool.snapc, ut, 0, (exclusive ? CEPH_OSD_OP_FLAG_EXCL : 0),
 		  onack, NULL);
   lock.Unlock();
@@ -852,8 +863,8 @@ int RadosClient::write(PoolCtx& pool, const object_t& oid, off_t off, bufferlist
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->write(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->write(oid, oloc,
 		  off, len, pool.snapc, bl, ut, 0,
 		  onack, NULL);
   lock.Unlock();
@@ -885,8 +896,8 @@ int RadosClient::write_full(PoolCtx& pool, const object_t& oid, bufferlist& bl)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->write_full(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->write_full(oid, oloc,
 		  pool.snapc, bl, ut, 0,
 		  onack, NULL);
   lock.Unlock();
@@ -908,8 +919,8 @@ int RadosClient::aio_read(PoolCtx& pool, const object_t oid, off_t off, bufferli
   c->pbl = pbl;
 
   Mutex::Locker l(lock);
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->read(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->read(oid, oloc,
 		 off, len, pool.snap_seq, &c->bl, 0,
 		  onack);
 
@@ -924,8 +935,8 @@ int RadosClient::aio_read(PoolCtx& pool, const object_t oid, off_t off, char *bu
   c->maxlen = len;
 
   Mutex::Locker l(lock);
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->read(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->read(oid, oloc,
 		 off, len, pool.snap_seq, &c->bl, 0,
 		  onack);
 
@@ -942,8 +953,8 @@ int RadosClient::aio_write(PoolCtx& pool, const object_t oid, off_t off, const b
   Context *onsafe = new C_aio_Safe(c);
 
   Mutex::Locker l(lock);
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->write(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->write(oid, oloc,
 		  off, len, pool.snapc, bl, ut, 0,
 		  onack, onsafe);
 
@@ -960,8 +971,8 @@ int RadosClient::aio_write_full(PoolCtx& pool, const object_t oid, const bufferl
   Context *onsafe = new C_aio_Safe(c);
 
   Mutex::Locker l(lock);
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->write_full(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->write_full(oid, oloc,
 		  pool.snapc, bl, ut, 0,
 		  onack, onsafe);
 
@@ -980,8 +991,8 @@ int RadosClient::remove(PoolCtx& pool, const object_t& oid)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->remove(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->remove(oid, oloc,
 		  snapc, ut, 0,
 		  onack, NULL);
   lock.Unlock();
@@ -1010,8 +1021,8 @@ int RadosClient::trunc(PoolCtx& pool, const object_t& oid, size_t size)
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->trunc(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->trunc(oid, oloc,
 		  pool.snapc, ut, 0,
 		  size, 0,
 		  onack, NULL);
@@ -1039,10 +1050,10 @@ int RadosClient::tmap_update(PoolCtx& pool, const object_t& oid, bufferlist& cmd
 
   lock.Lock();
   SnapContext snapc;
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
+  object_locator_t oloc(pool.poolid);
   ObjectOperation wr;
   wr.tmap_update(cmdbl);
-  objecter->mutate(oid, layout, wr, snapc, ut, 0, onack, NULL);
+  objecter->mutate(oid, oloc, wr, snapc, ut, 0, onack, NULL);
   lock.Unlock();
 
   mylock.Lock();
@@ -1067,10 +1078,10 @@ int RadosClient::exec(PoolCtx& pool, const object_t& oid, const char *cls, const
 
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
+  object_locator_t oloc(pool.poolid);
   ObjectOperation rd;
   rd.call(cls, method, inbl);
-  objecter->read(oid, layout, rd, pool.snap_seq, &outbl, 0, onack);
+  objecter->read(oid, oloc, rd, pool.snap_seq, &outbl, 0, onack);
   lock.Unlock();
 
   mylock.Lock();
@@ -1092,8 +1103,8 @@ int RadosClient::read(PoolCtx& pool, const object_t& oid, off_t off, bufferlist&
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->read(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->read(oid, oloc,
 	      off, len, pool.snap_seq, &bl, 0,
               onack);
   lock.Unlock();
@@ -1115,6 +1126,74 @@ int RadosClient::read(PoolCtx& pool, const object_t& oid, off_t off, bufferlist&
   return bl.length();
 }
 
+int RadosClient::mapext(PoolCtx& pool, const object_t& oid, off_t off, size_t len, std::map<off_t,size_t>& m)
+{
+  SnapContext snapc;
+  bufferlist bl;
+
+  Mutex mylock("RadosClient::read::mylock");
+  Cond cond;
+  bool done;
+  int r;
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+
+  lock.Lock();
+  object_locator_t oloc(pool.poolid);
+  objecter->mapext(oid, oloc,
+	      off, len, pool.snap_seq, &bl, 0,
+              onack);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+  dout(10) << "Objecter returned from read r=" << r << dendl;
+
+  if (r < 0)
+    return r;
+
+  bufferlist::iterator iter = bl.begin();
+  ::decode(m, iter);
+
+  return m.size();
+}
+
+int RadosClient::sparse_read(PoolCtx& pool, const object_t& oid, off_t off, size_t len,
+                             std::map<off_t,size_t>& m, bufferlist& data_bl)
+{
+  SnapContext snapc;
+  bufferlist bl;
+
+  Mutex mylock("RadosClient::read::mylock");
+  Cond cond;
+  bool done;
+  int r;
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+
+  lock.Lock();
+  object_locator_t oloc(pool.poolid);
+  objecter->sparse_read(oid, oloc,
+	      off, len, pool.snap_seq, &bl, 0,
+              onack);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+  dout(10) << "Objecter returned from read r=" << r << dendl;
+
+  if (r < 0)
+    return r;
+
+  bufferlist::iterator iter = bl.begin();
+  ::decode(m, iter);
+  ::decode(data_bl, iter);
+
+  return m.size();
+}
+
 int RadosClient::stat(PoolCtx& pool, const object_t& oid, uint64_t *psize, time_t *pmtime)
 {
   SnapContext snapc;
@@ -1131,8 +1210,8 @@ int RadosClient::stat(PoolCtx& pool, const object_t& oid, uint64_t *psize, time_
     psize = &size;
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->stat(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->stat(oid, oloc,
 	      pool.snap_seq, psize, &mtime, 0,
               onack);
   lock.Unlock();
@@ -1161,8 +1240,8 @@ int RadosClient::getxattr(PoolCtx& pool, const object_t& oid, const char *name, 
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->getxattr(oid, layout,
+  object_locator_t oloc(pool.poolid);
+  objecter->getxattr(oid, oloc,
 	      name, pool.snap_seq, &bl, 0,
               onack);
   lock.Unlock();
@@ -1177,6 +1256,40 @@ int RadosClient::getxattr(PoolCtx& pool, const object_t& oid, const char *name, 
     return r;
 
   return bl.length();
+}
+
+int RadosClient::rmxattr(PoolCtx& pool, const object_t& oid, const char *name)
+{
+  utime_t ut = g_clock.now();
+
+  /* can't write to a snapshot */
+  if (pool.snap_seq != CEPH_NOSNAP)
+    return -EINVAL;
+
+  Mutex mylock("RadosClient::rmxattr::mylock");
+  Cond cond;
+  bool done;
+  int r;
+
+  Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
+
+  object_locator_t oloc(pool.poolid);
+
+  lock.Lock();
+  objecter->removexattr(oid, oloc, name,
+		  pool.snapc, ut, 0,
+		  onack, NULL);
+  lock.Unlock();
+
+  mylock.Lock();
+  while (!done)
+    cond.Wait(mylock);
+  mylock.Unlock();
+
+  if (r < 0)
+    return r;
+
+  return 0;
 }
 
 int RadosClient::setxattr(PoolCtx& pool, const object_t& oid, const char *name, bufferlist& bl)
@@ -1195,8 +1308,8 @@ int RadosClient::setxattr(PoolCtx& pool, const object_t& oid, const char *name, 
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
-  objecter->setxattr(oid, layout, name,
+  object_locator_t oloc(pool.poolid);
+  objecter->setxattr(oid, oloc, name,
 		  pool.snapc, bl, ut, 0,
 		  onack, NULL);
   lock.Unlock();
@@ -1228,9 +1341,9 @@ int RadosClient::getxattrs(PoolCtx& pool, const object_t& oid, map<std::string, 
   Context *onack = new C_SafeCond(&mylock, &cond, &done, &r);
 
   lock.Lock();
-  ceph_object_layout layout = objecter->osdmap->make_object_layout(oid, pool.poolid);
+  object_locator_t oloc(pool.poolid);
   map<string, bufferlist> aset;
-  objecter->getxattrs(oid, layout, pool.snap_seq,
+  objecter->getxattrs(oid, oloc, pool.snap_seq,
 		      aset,
 		      0, onack);
   lock.Unlock();
@@ -1261,7 +1374,7 @@ Rados::Rados() : client(NULL)
 Rados::~Rados()
 {
   if (client)
-    delete (RadosClient *)client;
+    delete client;
   client = NULL;
 }
 
@@ -1279,19 +1392,19 @@ int Rados::initialize(int argc, const char *argv[])
   if (g_conf.clock_tare) g_clock.tare();
 
   client = new RadosClient();
-  return ((RadosClient *)client)->init() ? 0 : -1;
+  return client->init();
 }
 
 void Rados::shutdown()
 {
-  ((RadosClient *)client)->shutdown();
+  client->shutdown();
 }
 
 int Rados::list_pools(std::list<string>& v)
 {
   if (!client)
     return -EINVAL;
-  return ((RadosClient *)client)->list_pools(v);
+  return client->list_pools(v);
 }
 
 int Rados::get_pool_stats(std::list<string>& v, std::map<string,pool_stat_t>& result)
@@ -1299,7 +1412,7 @@ int Rados::get_pool_stats(std::list<string>& v, std::map<string,pool_stat_t>& re
   if (!client)
     return -EINVAL;
   map<string,::pool_stat_t> rawresult;
-  int r = ((RadosClient *)client)->get_pool_stats(v, rawresult);
+  int r = client->get_pool_stats(v, rawresult);
   for (map<string,::pool_stat_t>::iterator p = rawresult.begin();
        p != rawresult.end();
        p++) {
@@ -1310,6 +1423,7 @@ int Rados::get_pool_stats(std::list<string>& v, std::map<string,pool_stat_t>& re
     v.num_object_clones = p->second.num_object_clones;
     v.num_object_copies = p->second.num_object_copies;
     v.num_objects_missing_on_primary = p->second.num_objects_missing_on_primary;
+    v.num_objects_unfound = p->second.num_objects_unfound;
     v.num_objects_degraded = p->second.num_objects_degraded;
     v.num_rd = p->second.num_rd;
     v.num_rd_kb = p->second.num_rd_kb;
@@ -1324,19 +1438,19 @@ int Rados::create_pool(const char *name, uint64_t auid, __u8 crush_rule)
   string str(name);
   if (!client)
     return -EINVAL;
-  return ((RadosClient *)client)->create_pool(str, auid, crush_rule);
+  return client->create_pool(str, auid, crush_rule);
 }
 
 int Rados::delete_pool(const rados_pool_t& pool)
 {
   if (!client) return -EINVAL;
-  return ((RadosClient *)client)->delete_pool(pool);
+  return client->delete_pool(pool);
 }
 
 int Rados::change_pool_auid(const rados_pool_t& pool, uint64_t auid)
 {
   if (!client) return -EINVAL;
-  return ((RadosClient *)client)->change_pool_auid(pool, auid);
+  return client->change_pool_auid(pool, auid);
 }
 
 int Rados::get_fs_stats(statfs_t& result)
@@ -1344,7 +1458,7 @@ int Rados::get_fs_stats(statfs_t& result)
   if (!client)
     return -EINVAL;
   ceph_statfs stats;
-  int r = ((RadosClient *)client)->get_fs_stats(stats);
+  int r = client->get_fs_stats(stats);
   result.kb = stats.kb;
   result.kb_used = stats.kb_used;
   result.kb_avail = stats.kb_avail;
@@ -1369,7 +1483,7 @@ int Rados::list_objects_more(Rados::ListCtx ctx, int max, std::list<string>& ent
 
   Objecter::ListContext *h = (Objecter::ListContext *)ctx.ctx;
   h->list.clear();
-  int r = ((RadosClient *)client)->list(h, max);
+  int r = client->list(h, max);
   while (!h->list.empty()) {
     entries.push_back(h->list.front().name.c_str());
     h->list.pop_front();
@@ -1389,7 +1503,7 @@ int Rados::create(rados_pool_t pool, const string& o, bool exclusive)
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->create(*(RadosClient::PoolCtx *)pool, oid, exclusive);
+  return client->create(*(RadosClient::PoolCtx *)pool, oid, exclusive);
 }
 
 int Rados::write(rados_pool_t pool, const string& o, off_t off, bufferlist& bl, size_t len)
@@ -1397,7 +1511,7 @@ int Rados::write(rados_pool_t pool, const string& o, off_t off, bufferlist& bl, 
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->write(*(RadosClient::PoolCtx *)pool, oid, off, bl, len);
+  return client->write(*(RadosClient::PoolCtx *)pool, oid, off, bl, len);
 }
 
 int Rados::write_full(rados_pool_t pool, const string& o, bufferlist& bl)
@@ -1405,7 +1519,7 @@ int Rados::write_full(rados_pool_t pool, const string& o, bufferlist& bl)
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->write_full(*(RadosClient::PoolCtx *)pool, oid, bl);
+  return client->write_full(*(RadosClient::PoolCtx *)pool, oid, bl);
 }
 
 int Rados::trunc(rados_pool_t pool, const string& o, size_t size)
@@ -1413,7 +1527,7 @@ int Rados::trunc(rados_pool_t pool, const string& o, size_t size)
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->trunc(*(RadosClient::PoolCtx *)pool, oid, size);
+  return client->trunc(*(RadosClient::PoolCtx *)pool, oid, size);
 }
 
 int Rados::remove(rados_pool_t pool, const string& o)
@@ -1421,7 +1535,7 @@ int Rados::remove(rados_pool_t pool, const string& o)
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->remove(*(RadosClient::PoolCtx *)pool, oid);
+  return client->remove(*(RadosClient::PoolCtx *)pool, oid);
 }
 
 int Rados::read(rados_pool_t pool, const string& o, off_t off, bufferlist& bl, size_t len)
@@ -1429,7 +1543,23 @@ int Rados::read(rados_pool_t pool, const string& o, off_t off, bufferlist& bl, s
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->read(*(RadosClient::PoolCtx *)pool, oid, off, bl, len);
+  return client->read(*(RadosClient::PoolCtx *)pool, oid, off, bl, len);
+}
+
+int Rados::mapext(rados_pool_t pool, const string& o, off_t off, size_t len, std::map<off_t, size_t>& m)
+{
+  if (!client)
+    return -EINVAL;
+  object_t oid(o);
+  return ((RadosClient *)client)->mapext(*(RadosClient::PoolCtx *)pool, oid, off, len, m);
+}
+
+int Rados::sparse_read(rados_pool_t pool, const string& o, off_t off, size_t len, std::map<off_t, size_t>& m, bufferlist& bl)
+{
+  if (!client)
+    return -EINVAL;
+  object_t oid(o);
+  return ((RadosClient *)client)->sparse_read(*(RadosClient::PoolCtx *)pool, oid, off, len, m, bl);
 }
 
 int Rados::getxattr(rados_pool_t pool, const string& o, const char *name, bufferlist& bl)
@@ -1437,7 +1567,7 @@ int Rados::getxattr(rados_pool_t pool, const string& o, const char *name, buffer
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->getxattr(*(RadosClient::PoolCtx *)pool, oid, name, bl);
+  return client->getxattr(*(RadosClient::PoolCtx *)pool, oid, name, bl);
 }
 
 int Rados::getxattrs(rados_pool_t pool, const string& o, map<std::string, bufferlist>& attrset)
@@ -1445,7 +1575,7 @@ int Rados::getxattrs(rados_pool_t pool, const string& o, map<std::string, buffer
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->getxattrs(*(RadosClient::PoolCtx *)pool, oid, attrset);
+  return client->getxattrs(*(RadosClient::PoolCtx *)pool, oid, attrset);
 }
 
 int Rados::setxattr(rados_pool_t pool, const string& o, const char *name, bufferlist& bl)
@@ -1453,7 +1583,15 @@ int Rados::setxattr(rados_pool_t pool, const string& o, const char *name, buffer
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->setxattr(*(RadosClient::PoolCtx *)pool, oid, name, bl);
+  return client->setxattr(*(RadosClient::PoolCtx *)pool, oid, name, bl);
+}
+
+int Rados::rmxattr(rados_pool_t pool, const string& o, const char *name)
+{
+  if (!client)
+    return -EINVAL;
+  object_t oid(o);
+  return client->rmxattr(*(RadosClient::PoolCtx *)pool, oid, name);
 }
 
 int Rados::stat(rados_pool_t pool, const string& o, uint64_t *psize, time_t *pmtime)
@@ -1461,7 +1599,7 @@ int Rados::stat(rados_pool_t pool, const string& o, uint64_t *psize, time_t *pmt
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->stat(*(RadosClient::PoolCtx *)pool, oid, psize, pmtime);
+  return client->stat(*(RadosClient::PoolCtx *)pool, oid, psize, pmtime);
 }
 
 int Rados::tmap_update(rados_pool_t pool, const string& o, bufferlist& cmdbl)
@@ -1469,7 +1607,7 @@ int Rados::tmap_update(rados_pool_t pool, const string& o, bufferlist& cmdbl)
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->tmap_update(*(RadosClient::PoolCtx *)pool, oid, cmdbl);
+  return client->tmap_update(*(RadosClient::PoolCtx *)pool, oid, cmdbl);
 }
 int Rados::exec(rados_pool_t pool, const string& o, const char *cls, const char *method,
 		bufferlist& inbl, bufferlist& outbl)
@@ -1477,17 +1615,17 @@ int Rados::exec(rados_pool_t pool, const string& o, const char *cls, const char 
   if (!client)
     return -EINVAL;
   object_t oid(o);
-  return ((RadosClient *)client)->exec(*(RadosClient::PoolCtx *)pool, oid, cls, method, inbl, outbl);
+  return client->exec(*(RadosClient::PoolCtx *)pool, oid, cls, method, inbl, outbl);
 }
 
 int Rados::lookup_pool(const char *name)
 {
-  return ((RadosClient *)client)->lookup_pool(name);
+  return client->lookup_pool(name);
 }
 
 int Rados::open_pool(const char *name, rados_pool_t *pool)
 {
-  int poolid = ((RadosClient *)client)->lookup_pool(name);
+  int poolid = client->lookup_pool(name);
   if (poolid >= 0) {
     RadosClient::PoolCtx *ctx = new RadosClient::PoolCtx(poolid, name, CEPH_NOSNAP);
     if (!ctx)
@@ -1510,31 +1648,31 @@ int Rados::close_pool(rados_pool_t pool)
 
 int Rados::snap_create(const rados_pool_t pool, const char *snapname) {
   if (!client) return -EINVAL;
-  return ((RadosClient *)client)->snap_create(pool, snapname);
+  return client->snap_create(pool, snapname);
 }
 
 int Rados::snap_remove(const rados_pool_t pool, const char *snapname) {
   if (!client) return -EINVAL;
-  return ((RadosClient *)client)->snap_remove(pool, snapname);
+  return client->snap_remove(pool, snapname);
 }
 
 int Rados::snap_rollback_object(const rados_pool_t pool, const std::string& oid,
 				const char *snapname) {
   if (!client) return -EINVAL;
-  return ((RadosClient *)client)->snap_rollback_object(pool, oid, snapname);
+  return client->snap_rollback_object(pool, oid, snapname);
 }
 
 int Rados::selfmanaged_snap_create(const rados_pool_t pool, uint64_t *snapid)
 {
   if (!client) return -EINVAL;
-  return ((RadosClient *)client)->selfmanaged_snap_create(pool, snapid);
+  return client->selfmanaged_snap_create(pool, snapid);
 }
 
 int Rados::selfmanaged_snap_remove(const rados_pool_t pool,
 				   uint64_t snapid)
 {
   if (!client) return -EINVAL;
-  return ((RadosClient *)client)->selfmanaged_snap_remove(pool, snapid);
+  return client->selfmanaged_snap_remove(pool, snapid);
 }
 
 int Rados::selfmanaged_snap_rollback_object(const rados_pool_t pool,
@@ -1549,7 +1687,7 @@ int Rados::selfmanaged_snap_rollback_object(const rados_pool_t pool,
   for (; iter != snapc.snaps.end(); ++iter) {
     sn.snaps.push_back(*iter);
   }
-  return ((RadosClient *)client)->selfmanaged_snap_rollback_object(pool, oid, sn, snapid);
+  return client->selfmanaged_snap_rollback_object(pool, oid, sn, snapid);
 }
 
 void Rados::set_snap(rados_pool_t pool, snap_t seq)
@@ -1577,7 +1715,7 @@ int Rados::snap_list(rados_pool_t pool, vector<snap_t> *snaps)
   if (!client)
     return -EINVAL;
   RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
-  return ((RadosClient *)client)->snap_list(ctx, snaps);
+  return client->snap_list(ctx, snaps);
 }
 
 int Rados::snap_lookup(rados_pool_t pool, const char *name, snap_t *snapid)
@@ -1585,7 +1723,7 @@ int Rados::snap_lookup(rados_pool_t pool, const char *name, snap_t *snapid)
   if (!client)
     return -EINVAL;
   RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
-  return ((RadosClient *)client)->snap_lookup(ctx, name, snapid);
+  return client->snap_lookup(ctx, name, snapid);
 }
 
 int Rados::snap_get_name(rados_pool_t pool, snap_t snapid, std::string *s)
@@ -1593,14 +1731,14 @@ int Rados::snap_get_name(rados_pool_t pool, snap_t snapid, std::string *s)
   if (!client)
     return -EINVAL;
   RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
-  return ((RadosClient *)client)->snap_get_name(ctx, snapid, s);
+  return client->snap_get_name(ctx, snapid, s);
 }
 int Rados::snap_get_stamp(rados_pool_t pool, snap_t snapid, time_t *t)
 {
   if (!client)
     return -EINVAL;
   RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
-  return ((RadosClient *)client)->snap_get_stamp(ctx, snapid, t);
+  return client->snap_get_stamp(ctx, snapid, t);
 }
 
 // AIO
@@ -1609,7 +1747,7 @@ int Rados::aio_read(rados_pool_t pool, const string& oid, off_t off, bufferlist 
 {
   RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
   RadosClient::AioCompletion *pc = (RadosClient::AioCompletion *)c->pc;
-  int r = ((RadosClient *)client)->aio_read(*ctx, oid, off, pbl, len, pc);
+  int r = client->aio_read(*ctx, oid, off, pbl, len, pc);
   return r;
 }
 
@@ -1618,19 +1756,19 @@ int Rados::aio_write(rados_pool_t pool, const string& oid, off_t off, const buff
 {
   RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
   RadosClient::AioCompletion *pc = (RadosClient::AioCompletion *)c->pc;
-  int r = ((RadosClient *)client)->aio_write(*ctx, oid, off, bl, len, pc);
+  int r = client->aio_write(*ctx, oid, off, bl, len, pc);
   return r;
 }
 
 Rados::AioCompletion *Rados::aio_create_completion()
 {
-  RadosClient::AioCompletion *c = ((RadosClient *)client)->aio_create_completion();
+  RadosClient::AioCompletion *c = client->aio_create_completion();
   return new AioCompletion(c);
 }
 
 Rados::AioCompletion *Rados::aio_create_completion(void *cb_arg, callback_t cb_complete, callback_t cb_safe)
 {
-  RadosClient::AioCompletion *c = ((RadosClient *)client)->aio_create_completion(cb_arg, cb_complete, cb_safe);
+  RadosClient::AioCompletion *c = client->aio_create_completion(cb_arg, cb_complete, cb_safe);
   return new AioCompletion(c);
 }
 
@@ -1706,10 +1844,16 @@ extern "C" int rados_initialize(int argc, const char **argv)
   if (!rados_initialized) {
     __rados_init(argc, argv);
     radosp = new RadosClient;
-    radosp->init();
+    if (!radosp) {
+      ret = -ENOMEM;
+      goto done;
+    }
+    ret = radosp->init();
+    if (ret < 0)
+      goto done;
   }
   ++rados_initialized;
-
+done:
   rados_init_mutex.Unlock();
   return ret;
 }
@@ -1719,6 +1863,7 @@ extern "C" void rados_deinitialize()
   rados_init_mutex.Lock();
   if (!rados_initialized) {
     dout(0) << "rados_deinitialize() called without rados_initialize()" << dendl;
+    rados_init_mutex.Unlock();
     return;
   }
   --rados_initialized;
@@ -1774,6 +1919,7 @@ extern "C" int rados_stat_pool(rados_pool_t pool, struct rados_pool_stat_t *stat
   stats->num_object_clones = r.num_object_clones;
   stats->num_object_copies = r.num_object_copies;
   stats->num_objects_missing_on_primary = r.num_objects_missing_on_primary;
+  stats->num_objects_unfound = r.num_objects_unfound;
   stats->num_objects_degraded = r.num_objects_degraded;
   stats->num_rd = r.num_rd;
   stats->num_rd_kb = r.num_rd_kb;
@@ -1837,12 +1983,17 @@ extern "C" int rados_read(rados_pool_t pool, const char *o, off_t off, char *buf
   RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
   int ret;
   object_t oid(o);
+
   bufferlist bl;
+  bufferptr bp = buffer::create_static(len, buf);
+  bl.push_back(bp);
+  
   ret = radosp->read(*ctx, oid, off, bl, len);
   if (ret >= 0) {
     if (bl.length() > len)
       return -ERANGE;
-    bl.copy(0, bl.length(), buf);
+    if (bl.c_str() != buf)
+      bl.copy(0, bl.length(), buf);
     ret = bl.length();    // hrm :/
   }
 
@@ -1980,6 +2131,13 @@ extern "C" int rados_setxattr(rados_pool_t pool, const char *o, const char *name
   bufferlist bl;
   bl.append(buf, len);
   return radosp->setxattr(*ctx, oid, name, bl);
+}
+
+extern "C" int rados_rmxattr(rados_pool_t pool, const char *o, const char *name)
+{
+  RadosClient::PoolCtx *ctx = (RadosClient::PoolCtx *)pool;
+  object_t oid(o);
+  return radosp->rmxattr(*ctx, oid, name);
 }
 
 extern "C" int rados_stat(rados_pool_t pool, const char *o, uint64_t *psize, time_t *pmtime)

@@ -40,14 +40,14 @@ bool OSDCaps::get_next_token(string s, size_t& pos, string& token)
   int start = s.find_first_not_of(" \t", pos);
   int end;
 
+  if (start < 0) {
+    return false; 
+  }
+
   if (s[start] == '=' || s[start] == ',' || s[start] == ';') {
     end = start + 1;
   } else {
     end = s.find_first_of(";,= \t", start+1);
-  }
-
-  if (start < 0) {
-    return false; 
   }
 
   if (end < 0) {
@@ -94,7 +94,7 @@ bool OSDCaps::parse(bufferlist::iterator& iter)
   try {
     ::decode(s, iter);
 
-    generic_dout(0) << "decoded caps: " << s << dendl;
+    generic_dout(10) << "decoded caps: " << s << dendl;
 
     size_t pos = 0;
     string token;
@@ -192,11 +192,11 @@ do { \
         
       }
     }
-  } catch (buffer::error *err) {
+  } catch (const buffer::error &err) {
     return false;
   }
 
-  generic_dout(0) << "default allow=" << (int)default_allow << " default_deny=" << (int) default_deny << dendl;
+  generic_dout(10) << "default allow=" << (int)default_allow << " default_deny=" << (int) default_deny << dendl;
   pools_map.dump();
   return true;
 }
