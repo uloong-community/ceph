@@ -1,0 +1,2 @@
+  * [66e03b] Fix linking on archs which require libatomic
+  * [5236f3] Fix Python 3 autopkgtest
