@@ -93,15 +93,13 @@ private:
   void on_active();
   void election_finished();
   bool should_propose(double& delay);
-  void create_initial(bufferlist& bl);
+  void create_initial();
   bool update_from_paxos();
   void create_pending();  // prepare a new pending
   bool prepare_global_id(MMonGlobalID *m);
   void increase_max_global_id();
   uint64_t assign_global_id(MAuth *m, bool should_increase_max);
   void encode_pending(bufferlist &bl);  // propose pending update to peers
-
-  void committed();
 
   bool preprocess_query(PaxosServiceMessage *m);  // true if processed.
   bool prepare_update(PaxosServiceMessage *m);

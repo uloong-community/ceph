@@ -109,8 +109,7 @@ bool ceph_resolve_file_search(const std::string& filename_list,
   return false;
 }
 
-md_config_t::
-md_config_t()
+md_config_t::md_config_t()
   : 
 #define OPTION(name, type, def_val) name(def_val),
 #include "common/config_opts.h"
@@ -119,13 +118,11 @@ md_config_t()
 {
 }
 
-md_config_t::
-~md_config_t()
+md_config_t::~md_config_t()
 {
 }
 
-void md_config_t::
-add_observer(md_config_obs_t* observer_)
+void md_config_t::add_observer(md_config_obs_t* observer_)
 {
   Mutex::Locker l(lock);
   const char **keys = observer_->get_tracked_conf_keys();
@@ -135,8 +132,7 @@ add_observer(md_config_obs_t* observer_)
   }
 }
 
-void md_config_t::
-remove_observer(md_config_obs_t* observer_)
+void md_config_t::remove_observer(md_config_obs_t* observer_)
 {
   Mutex::Locker l(lock);
   bool found_obs = false;
@@ -152,9 +148,8 @@ remove_observer(md_config_obs_t* observer_)
   assert(found_obs);
 }
 
-int md_config_t::
-parse_config_files(const char *conf_files,
-		   std::deque<std::string> *parse_errors, int flags)
+int md_config_t::parse_config_files(const char *conf_files,
+				    std::deque<std::string> *parse_errors, int flags)
 {
   Mutex::Locker l(lock);
   if (internal_safe_to_start_threads)
@@ -175,9 +170,8 @@ parse_config_files(const char *conf_files,
   return parse_config_files_impl(cfl, parse_errors);
 }
 
-int md_config_t::
-parse_config_files_impl(const std::list<std::string> &conf_files,
-		   std::deque<std::string> *parse_errors)
+int md_config_t::parse_config_files_impl(const std::list<std::string> &conf_files,
+					 std::deque<std::string> *parse_errors)
 {
   Mutex::Locker l(lock);
   // open new conf
@@ -239,8 +233,7 @@ void md_config_t::parse_env()
   }
 }
 
-int md_config_t::
-parse_argv(std::vector<const char*>& args)
+int md_config_t::parse_argv(std::vector<const char*>& args)
 {
   Mutex::Locker l(lock);
   if (internal_safe_to_start_threads) {
@@ -304,10 +297,18 @@ parse_argv(std::vector<const char*>& args)
 	const config_option *opt = config_optionsp + o;
 	std::string as_option("--");
 	as_option += opt->name;
-	if ((opt->type == OPT_BOOL) &&
-	    ceph_argparse_flag(args, i, as_option.c_str(), (char*)NULL)) {
-	  set_val_impl("true", opt);
-	  break;
+
+	if (opt->type == OPT_BOOL) {
+	  if (ceph_argparse_flag(args, i, as_option.c_str(), (char*)NULL)) {
+	    set_val_impl("true", opt);
+	    break;
+	  }
+	  std::string no_option("--no-");
+	  no_option += opt->name;
+	  if (ceph_argparse_flag(args, i, no_option.c_str(), (char*)NULL)) {
+	    set_val_impl("false", opt);
+	    break;
+	  }
 	}
 	else if (ceph_argparse_witharg(args, i, &val,
 				       as_option.c_str(), (char*)NULL)) {
@@ -325,7 +326,7 @@ parse_argv(std::vector<const char*>& args)
 }
 
 int md_config_t::parse_injectargs(std::vector<const char*>& args,
-      std::ostringstream *oss)
+				  std::ostringstream *oss)
 {
   assert(lock.is_locked());
   std::string val;
@@ -375,8 +376,7 @@ int md_config_t::parse_injectargs(std::vector<const char*>& args,
   return ret;
 }
 
-void md_config_t::
-apply_changes(std::ostringstream *oss)
+void md_config_t::apply_changes(std::ostringstream *oss)
 {
   Mutex::Locker l(lock);
   /* Maps observers to the configuration options that they care about which
@@ -424,8 +424,29 @@ apply_changes(std::ostringstream *oss)
   changed.clear();
 }
 
-int md_config_t::
-injectargs(const std::string& s, std::ostringstream *oss)
+void md_config_t::call_all_observers()
+{
+  Mutex::Locker l(lock);
+
+  // Expand all metavariables
+  for (int i = 0; i < NUM_CONFIG_OPTIONS; i++) {
+    config_option *opt = config_optionsp + i;
+    if (opt->type == OPT_STR) {
+      std::string *str = (std::string *)opt->conf_ptr(this);
+      expand_meta(*str);
+    }
+  }
+
+  std::map<md_config_obs_t*,std::set<std::string> > obs;
+  for (obs_map_t::iterator r = observers.begin(); r != observers.end(); ++r)
+    obs[r->second].insert(r->first);
+  for (std::map<md_config_obs_t*,std::set<std::string> >::iterator p = obs.begin();
+       p != obs.end();
+       ++p)
+    p->first->handle_conf_change(this, p->second);
+}
+
+int md_config_t::injectargs(const std::string& s, std::ostringstream *oss)
 {
   int ret;
   Mutex::Locker l(lock);
@@ -457,15 +478,13 @@ injectargs(const std::string& s, std::ostringstream *oss)
   return ret;
 }
 
-void md_config_t::
-set_val_or_die(const char *key, const char *val)
+void md_config_t::set_val_or_die(const char *key, const char *val)
 {
   int ret = set_val(key, val);
   assert(ret == 0);
 }
 
-int md_config_t::
-set_val(const char *key, const char *val)
+int md_config_t::set_val(const char *key, const char *val)
 {
   Mutex::Locker l(lock);
   if (!key)
@@ -501,8 +520,7 @@ set_val(const char *key, const char *val)
 }
 
 
-int md_config_t::
-get_val(const char *key, char **buf, int len) const
+int md_config_t::get_val(const char *key, char **buf, int len) const
 {
   Mutex::Locker l(lock);
   if (!key)
@@ -568,8 +586,7 @@ get_val(const char *key, char **buf, int len) const
  * looking. The lowest priority section is the one we look in only if all
  * others had nothing.  This should always be the global section.
  */
-void md_config_t::
-get_my_sections(std::vector <std::string> &sections) const
+void md_config_t::get_my_sections(std::vector <std::string> &sections) const
 {
   Mutex::Locker l(lock);
   sections.push_back(name.to_str());
@@ -580,8 +597,7 @@ get_my_sections(std::vector <std::string> &sections) const
 }
 
 // Return a list of all sections
-int md_config_t::
-get_all_sections(std::vector <std::string> &sections) const
+int md_config_t::get_all_sections(std::vector <std::string> &sections) const
 {
   Mutex::Locker l(lock);
   for (ConfFile::const_section_iter_t s = cf.sections_begin();
@@ -591,8 +607,7 @@ get_all_sections(std::vector <std::string> &sections) const
   return 0;
 }
 
-int md_config_t::
-get_val_from_conf_file(const std::vector <std::string> &sections,
+int md_config_t::get_val_from_conf_file(const std::vector <std::string> &sections,
 		    const char *key, std::string &out, bool emeta) const
 {
   Mutex::Locker l(lock);
@@ -611,8 +626,7 @@ get_val_from_conf_file(const std::vector <std::string> &sections,
   return -ENOENT;
 }
 
-int md_config_t::
-set_val_impl(const char *val, const config_option *opt)
+int md_config_t::set_val_impl(const char *val, const config_option *opt)
 {
   assert(lock.is_locked());
   int ret = set_val_raw(val, opt);
@@ -622,8 +636,7 @@ set_val_impl(const char *val, const config_option *opt)
   return 0;
 }
 
-int md_config_t::
-set_val_raw(const char *val, const config_option *opt)
+int md_config_t::set_val_raw(const char *val, const config_option *opt)
 {
   assert(lock.is_locked());
   switch (opt->type) {
@@ -697,8 +710,7 @@ static const char *CONF_METAVARIABLES[] =
 static const int NUM_CONF_METAVARIABLES =
       (sizeof(CONF_METAVARIABLES) / sizeof(CONF_METAVARIABLES[0]));
 
-bool md_config_t::
-expand_meta(std::string &val) const
+bool md_config_t::expand_meta(std::string &val) const
 {
   assert(lock.is_locked());
   bool found_meta = false;

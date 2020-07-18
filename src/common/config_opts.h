@@ -14,8 +14,11 @@
 
 /* note: no header guard */
 OPTION(host, OPT_STR, "localhost")
+OPTION(fsid, OPT_STR, "")              // used for mkfs
 OPTION(public_addr, OPT_ADDR, entity_addr_t())
 OPTION(cluster_addr, OPT_ADDR, entity_addr_t())
+OPTION(public_network, OPT_STR, "")
+OPTION(cluster_network, OPT_STR, "")
 OPTION(num_client, OPT_INT, 1)
 OPTION(monmap, OPT_STR, "")
 OPTION(mon_host, OPT_STR, "")
@@ -36,6 +39,7 @@ OPTION(max_open_files, OPT_LONGLONG, 0)
 OPTION(debug, OPT_INT, 0)
 OPTION(debug_lockdep, OPT_INT, 0)
 OPTION(debug_context, OPT_INT, 0)
+OPTION(debug_crush, OPT_INT, 1)
 OPTION(debug_mds, OPT_INT, 1)
 OPTION(debug_mds_balancer, OPT_INT, 1)
 OPTION(debug_mds_locker, OPT_INT, 1)
@@ -100,6 +104,10 @@ OPTION(mon_force_standby_active, OPT_BOOL, true) // should mons force standby-re
 OPTION(mon_min_osdmap_epochs, OPT_INT, 500)
 OPTION(mon_max_pgmap_epochs, OPT_INT, 500)
 OPTION(mon_max_log_epochs, OPT_INT, 500)
+OPTION(mon_probe_timeout, OPT_DOUBLE, 2.0)
+OPTION(mon_slurp_timeout, OPT_DOUBLE, 10.0)
+OPTION(mon_slurp_bytes, OPT_INT, 256*1024)    // limit size of slurp messages
+OPTION(paxos_max_join_drift, OPT_INT, 10)       // max paxos iterations before we must first slurp
 OPTION(paxos_propose_interval, OPT_DOUBLE, 1.0)  // gather updates for this long before proposing a map update
 OPTION(paxos_min_wait, OPT_DOUBLE, 0.05)  // min time to gather updates for after period of inactivity
 OPTION(paxos_observer_timeout, OPT_DOUBLE, 5*60) // gather updates for this long before proposing a map update
@@ -242,7 +250,6 @@ OPTION(osd_pool_default_pgp_num, OPT_INT, 8)
 OPTION(osd_map_cache_max, OPT_INT, 250)
 OPTION(osd_map_message_max, OPT_INT, 100)  // max maps per MOSDMap message
 OPTION(osd_op_threads, OPT_INT, 2)    // 0 == no threading
-OPTION(osd_max_opq, OPT_INT, 10)
 OPTION(osd_disk_threads, OPT_INT, 1)
 OPTION(osd_recovery_threads, OPT_INT, 1)
 OPTION(osd_op_thread_timeout, OPT_INT, 30)
@@ -260,6 +267,7 @@ OPTION(osd_mon_heartbeat_interval, OPT_INT, 30)  // if no peers, ping monitor
 OPTION(osd_heartbeat_grace, OPT_INT, 20)
 OPTION(osd_mon_report_interval_max, OPT_INT, 120)
 OPTION(osd_mon_report_interval_min, OPT_INT, 5)  // pg stats, failures, up_thru, boot.
+OPTION(osd_mon_ack_timeout, OPT_INT, 30) // time out a mon if it doesn't ack stats
 OPTION(osd_min_down_reporters, OPT_INT, 1)   // number of OSDs who need to report a down OSD for it to count
 OPTION(osd_min_down_reports, OPT_INT, 3)     // number of times a down OSD must be reported for it to count
 OPTION(osd_default_data_pool_replay_window, OPT_INT, 45)
@@ -276,7 +284,7 @@ OPTION(osd_scrub_max_interval, OPT_FLOAT, 60*60*24)   // once a day
 OPTION(osd_auto_weight, OPT_BOOL, false)
 OPTION(osd_class_error_timeout, OPT_DOUBLE, 60.0)  // seconds
 OPTION(osd_class_timeout, OPT_DOUBLE, 60*60.0) // seconds
-OPTION(osd_class_dir, OPT_STR, "/usr/lib/rados-classes")
+OPTION(osd_class_dir, OPT_STR, CEPH_LIBDIR "/rados-classes")
 OPTION(osd_check_for_log_corruption, OPT_BOOL, false)
 OPTION(osd_use_stale_snap, OPT_BOOL, false)
 OPTION(osd_rollback_to_cluster_snap, OPT_STR, "")
@@ -329,7 +337,7 @@ OPTION(bdev_debug_check_io_overlap, OPT_BOOL, true)  // [DEBUG] check for any pe
 OPTION(bdev_fake_mb, OPT_INT, 0)
 OPTION(bdev_fake_max_mb, OPT_INT, 0)
 OPTION(debug_rgw, OPT_INT, 20)                 // log level for the Rados gateway
-OPTION(rgw_cache_enabled, OPT_BOOL, false)   // rgw cache enabled
+OPTION(rgw_cache_enabled, OPT_BOOL, true)   // rgw cache enabled
 OPTION(rgw_cache_lru_size, OPT_INT, 10000)   // num of entries in rgw cache
 OPTION(rgw_socket_path, OPT_STR, "")   // path to unix domain socket, if not specified, rgw will not run as external fcgi
 OPTION(rgw_dns_name, OPT_STR, "")
@@ -348,7 +356,9 @@ OPTION(rgw_log_object_name, OPT_STR, "%Y-%m-%d-%H-%i-%n")      // man date to se
 OPTION(rgw_log_object_name_utc, OPT_BOOL, false)
 OPTION(rgw_intent_log_object_name, OPT_STR, "%Y-%m-%d-%i-%n")  // man date to see codes (a subset are supported)
 OPTION(rgw_intent_log_object_name_utc, OPT_BOOL, false)
+OPTION(rgw_init_timeout, OPT_INT, 30) // time in seconds
 OPTION(rbd_writeback_window, OPT_INT, 0 /*8 << 20*/) // rbd writeback window size, bytes
+OPTION(rgw_mime_types_file, OPT_STR, "/etc/mime.types")
 
 // This will be set to true when it is safe to start threads.
 // Once it is true, it will never change.

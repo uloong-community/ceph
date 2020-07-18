@@ -22,18 +22,24 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/ioctl.h>
+
+#if defined(__linux__)
 #include <linux/fs.h>
+#endif
 
 #include <iostream>
 #include <map>
 
-#include "include/fiemap.h"
-
-#ifndef __CYGWIN__
-# include <sys/xattr.h>
+#if defined(__FreeBSD__)
+#include "include/inttypes.h"
 #endif
 
-#ifdef DARWIN
+#include "include/compat.h"
+#include "include/fiemap.h"
+
+#include "common/xattr.h"
+
+#if defined(DARWIN) || defined(__FreeBSD__)
 #include <sys/param.h>
 #include <sys/mount.h>
 #endif // DARWIN
@@ -63,9 +69,7 @@
 using ceph::crypto::SHA1;
 
 #ifndef __CYGWIN__
-# ifndef DARWIN
 #  include "btrfs_ioctl.h"
-# endif
 #endif
 
 #include "common/config.h"
@@ -114,56 +118,29 @@ int do_setxattr(const char *fn, const char *name, const void *val, size_t size);
 int do_listxattr(const char *fn, char *names, size_t len);
 int do_removexattr(const char *fn, const char *name);
 
-#ifdef DARWIN
 static int sys_getxattr(const char *fn, const char *name, void *val, size_t size)
 {
-  int r = ::getxattr(fn, name, val, size, 0, 0);
+  int r = ::ceph_os_getxattr(fn, name, val, size);
   return (r < 0 ? -errno : r);
 }
 
 static int sys_setxattr(const char *fn, const char *name, const void *val, size_t size)
 {
-  int r = ::setxattr(fn, name, val, size, 0, 0);
+  int r = ::ceph_os_setxattr(fn, name, val, size);
   return (r < 0 ? -errno : r);
 }
 
 static int sys_removexattr(const char *fn, const char *name)
 {
-  int r = ::removexattr(fn, name, 0);
-  return (r < 0 ? -errno : r);
-}
-
-static int sys_listxattr(const char *fn, char *names, size_t len)
-{
-  int r = ::listxattr(fn, names, len, 0);
-  return (r < 0 ? -errno : r);
-}
-#else
-
-static int sys_getxattr(const char *fn, const char *name, void *val, size_t size)
-{
-  int r = ::getxattr(fn, name, val, size);
-  return (r < 0 ? -errno : r);
-}
-
-static int sys_setxattr(const char *fn, const char *name, const void *val, size_t size)
-{
-  int r = ::setxattr(fn, name, val, size, 0);
-  return (r < 0 ? -errno : r);
-}
-
-static int sys_removexattr(const char *fn, const char *name)
-{
-  int r = ::removexattr(fn, name);
+  int r = ::ceph_os_removexattr(fn, name);
   return (r < 0 ? -errno : r);
 }
 
 int sys_listxattr(const char *fn, char *names, size_t len)
 {
-  int r = ::listxattr(fn, names, len);
+  int r = ::ceph_os_listxattr(fn, names, len);
   return (r < 0 ? -errno : r);
 }
-#endif
 
 int FileStore::get_cdir(coll_t cid, char *s, int len) 
 {
@@ -523,7 +500,7 @@ int do_fsetxattr(int fd, const char *name, const void *val, size_t size)
     get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
     size -= chunk_size;
 
-    int r = ::fsetxattr(fd, raw_name, (char *)val + pos, chunk_size, 0);
+    int r = ::ceph_os_fsetxattr(fd, raw_name, (char *)val + pos, chunk_size);
     if (r < 0) {
       ret = r;
       break;
@@ -537,7 +514,7 @@ int do_fsetxattr(int fd, const char *name, const void *val, size_t size)
      before) */
   if (ret >= 0 && chunk_size == ATTR_MAX_BLOCK_LEN) {
     get_raw_xattr_name(name, i, raw_name, sizeof(raw_name));
-    ::fremovexattr(fd, raw_name);
+    ::ceph_os_fremovexattr(fd, raw_name);
   }
   
   return ret;
@@ -607,8 +584,9 @@ done:
 
 FileStore::FileStore(const std::string &base, const std::string &jdev) :
   basedir(base), journalpath(jdev),
-  fsid(0),
-  btrfs(false), blk_size(0),
+  btrfs(false),
+  btrfs_stable_commits(false),
+  blk_size(0),
   btrfs_trans_start_end(false), btrfs_clone_range(false),
   btrfs_snap_create(false),
   btrfs_snap_destroy(false),
@@ -783,6 +761,7 @@ int FileStore::open_journal()
 
 int FileStore::wipe_subvol(const char *s)
 {
+#if defined(__linux__)
   struct btrfs_ioctl_vol_args volargs;
   memset(&volargs, 0, sizeof(volargs));
   strncpy(volargs.name, s, sizeof(volargs.name)-1);
@@ -799,6 +778,7 @@ int FileStore::wipe_subvol(const char *s)
     dout(0) << "mkfs  removed old subvol " << s << dendl;
     return 0;
   }
+#endif
 
   dout(0) << "mkfs  removing old directory " << s << dendl;
   ostringstream old_dir;
@@ -838,8 +818,10 @@ int FileStore::mkfs()
   char buf[PATH_MAX];
   DIR *dir;
   struct dirent *de;
+#if defined(__linux__)
   int basedir_fd;
   struct btrfs_ioctl_vol_args volargs;
+#endif
 
   if (!m_filestore_dev.empty()) {
     dout(0) << "mounting" << dendl;
@@ -909,10 +891,13 @@ int FileStore::mkfs()
   }
 
   // fsid
-  srand(time(0) + getpid());
-  fsid = rand();
-  ret = safe_write(fsid_fd, &fsid, sizeof(fsid));
-  if (ret) {
+  fsid.generate_random();
+
+  char fsid_str[40];
+  fsid.print(fsid_str);
+  strcat(fsid_str, "\n");
+  ret = safe_write(fsid_fd, fsid_str, strlen(fsid_str));
+  if (ret < 0) {
     derr << "FileStore::mkfs: failed to write fsid: "
 	 << cpp_strerror(ret) << dendl;
     goto close_fsid_fd;
@@ -935,6 +920,7 @@ int FileStore::mkfs()
   }
 
   // current
+#if defined(__linux__)
   memset(&volargs, 0, sizeof(volargs));
   basedir_fd = ::open(basedir.c_str(), O_RDONLY);
   volargs.fd = 0;
@@ -948,6 +934,7 @@ int FileStore::mkfs()
     else if (ret == EOPNOTSUPP || ret == ENOTTY) {
       dout(2) << " BTRFS_IOC_SUBVOL_CREATE ioctl failed, trying mkdir "
 	      << current_fn << dendl;
+#endif
       if (::mkdir(current_fn.c_str(), 0755)) {
 	ret = errno;
 	if (ret != EEXIST) {
@@ -956,6 +943,7 @@ int FileStore::mkfs()
 	  goto close_basedir_fd;
 	}
       }
+#if defined(__linux__)
     }
     else {
       derr << "FileStore::mkfs: BTRFS_IOC_SUBVOL_CREATE failed with error "
@@ -973,6 +961,7 @@ int FileStore::mkfs()
       goto close_basedir_fd;
     }
   }
+#endif
 
   // journal?
   ret = mkjournal();
@@ -989,7 +978,9 @@ int FileStore::mkfs()
   ret = 0;
 
 close_basedir_fd:
+#if defined(__linux__)
   TEMP_FAILURE_RETRY(::close(basedir_fd));
+#endif
 close_dir:
   ::closedir(dir);
 close_fsid_fd:
@@ -1013,7 +1004,7 @@ int FileStore::mkjournal()
     derr << "FileStore::mkjournal: open error: " << cpp_strerror(err) << dendl;
     return -err;
   }
-  ret = safe_read(fd, &fsid, sizeof(fsid));
+  ret = read_fsid(fd);
   if (ret < 0) {
     derr << "FileStore::mkjournal: read error: " << cpp_strerror(ret) << dendl;
     TEMP_FAILURE_RETRY(::close(fd));
@@ -1038,6 +1029,26 @@ int FileStore::mkjournal()
     journal = 0;
   }
   return ret;
+}
+
+int FileStore::read_fsid(int fd)
+{
+  char fsid_str[40];
+  int ret = safe_read(fd, fsid_str, sizeof(fsid_str));
+  if (ret < 0)
+    return ret;
+  if (ret == 8) {
+    // old 64-bit fsid... mirror it.
+    *(uint64_t*)&fsid.uuid[0] = *(uint64_t*)fsid_str;
+    *(uint64_t*)&fsid.uuid[8] = *(uint64_t*)fsid_str;
+    return 0;
+  }
+
+  if (ret > 36)
+    fsid_str[36] = 0;
+  if (!fsid.parse(fsid_str))
+    return -EINVAL;
+  return 0;
 }
 
 int FileStore::lock_fsid()
@@ -1077,8 +1088,6 @@ bool FileStore::test_mount_in_use()
 
 int FileStore::_detect_fs()
 {
-  char buf[80];
-  
   // fake collections?
   if (m_filestore_fake_collections) {
     dout(0) << "faking collections (in memory)" << dendl;
@@ -1133,10 +1142,14 @@ int FileStore::_detect_fs()
     return -errno;
   blk_size = st.f_bsize;
 
+#if defined(__linux__)
+  char buf[80];
   static const __SWORD_TYPE BTRFS_F_TYPE(0x9123683E);
   if (st.f_type == BTRFS_F_TYPE) {
     dout(0) << "mount detected btrfs" << dendl;      
     btrfs = true;
+
+    btrfs_stable_commits = btrfs && m_filestore_btrfs_snap;
 
     // clone_range?
     if (m_filestore_btrfs_clone_range) {
@@ -1173,13 +1186,13 @@ int FileStore::_detect_fs()
     }
 
     if (m_filestore_btrfs_snap && !btrfs_snap_destroy) {
-      dout(0) << "mount btrfs snaps enabled, but no SNAP_DESTROY ioctl (from kernel 2.6.32+)" << dendl;
+      dout(0) << "mount btrfs snaps enabled, but no SNAP_DESTROY ioctl (from kernel 2.6.32+); DISABLING" << dendl;
       cerr << TEXT_YELLOW
 	   << " ** WARNING: 'filestore btrfs snap' was enabled (for safe transactions, rollback),\n"
 	   << "             but btrfs does not support the SNAP_DESTROY ioctl (added in\n"
 	   << "             Linux 2.6.32).  Disabling.\n"
 	   << TEXT_NORMAL;
-      m_filestore_btrfs_snap = false;
+      btrfs_stable_commits = false;
     }
 
     // start_sync?
@@ -1248,10 +1261,13 @@ int FileStore::_detect_fs()
 	   << TEXT_NORMAL;
     }
 
-  } else {
+  } else
+#endif /* __linux__ */
+  {
     dout(0) << "mount did NOT detect btrfs" << dendl;
     btrfs = false;
   }
+
   ::close(fd);
   return 0;
 }
@@ -1439,7 +1455,7 @@ int FileStore::mount()
 
   // get fsid
   snprintf(buf, sizeof(buf), "%s/fsid", basedir.c_str());
-  fsid_fd = ::open(buf, O_RDWR|O_CREAT, 0644);
+  fsid_fd = ::open(buf, O_RDWR, 0644);
   if (fsid_fd < 0) {
     ret = -errno;
     derr << "FileStore::mount: error opening '" << buf << "': "
@@ -1447,9 +1463,8 @@ int FileStore::mount()
     goto done;
   }
 
-  fsid = 0;
-  ret = safe_read_exact(fsid_fd, &fsid, sizeof(fsid));
-  if (ret) {
+  ret = read_fsid(fsid_fd);
+  if (ret < 0) {
     derr << "FileStore::mount: error reading fsid_fd: " << cpp_strerror(ret)
 	 << dendl;
     goto close_fsid_fd;
@@ -1514,7 +1529,7 @@ int FileStore::mount()
     goto close_basedir_fd;
   }
 
-  if (btrfs && m_filestore_btrfs_snap) {
+  if (btrfs_stable_commits) {
     if (snaps.empty()) {
       dout(0) << "mount WARNING: no consistent snaps found, store may be in inconsistent state" << dendl;
     } else if (!btrfs) {
@@ -1638,7 +1653,7 @@ int FileStore::mount()
       if (!btrfs) {
 	m_filestore_journal_writeahead = true;
 	dout(0) << "mount: enabling WRITEAHEAD journal mode: btrfs not detected" << dendl;
-      } else if (!m_filestore_btrfs_snap) {
+      } else if (!btrfs_stable_commits) {
 	m_filestore_journal_writeahead = true;
 	dout(0) << "mount: enabling WRITEAHEAD journal mode: 'filestore btrfs snap' mode is not enabled" << dendl;
       } else if (!btrfs_snap_create_v2) {
@@ -1689,6 +1704,8 @@ int FileStore::mount()
     }
   }
 
+  sync_thread.create();
+
   ret = journal_replay(initial_op_seq);
   if (ret < 0) {
     derr << "mount failed to open journal " << journalpath << ": "
@@ -1697,12 +1714,19 @@ int FileStore::mount()
       derr << "maybe journal is not pointing to a block device and its size "
 	   << "wasn't configured?" << dendl;
     }
+
+    // stop sync thread
+    lock.Lock();
+    stop = true;
+    sync_cond.Signal();
+    lock.Unlock();
+    sync_thread.join();
+
     goto close_current_fd;
   }
 
   journal_start();
 
-  sync_thread.create();
   op_tp.start();
   flusher_thread.create();
   op_finisher.start();
@@ -1711,6 +1735,8 @@ int FileStore::mount()
   timer.init();
 
   g_ceph_context->get_perfcounters_collection()->add(logger);
+
+  g_ceph_context->_conf->add_observer(this);
 
   // all okay.
   return 0;
@@ -1722,7 +1748,6 @@ close_basedir_fd:
   TEMP_FAILURE_RETRY(::close(basedir_fd));
   basedir_fd = -1;
 close_fsid_fd:
-  fsid = 0;
   TEMP_FAILURE_RETRY(::close(fsid_fd));
   fsid_fd = -1;
 done:
@@ -1733,6 +1758,8 @@ int FileStore::umount()
 {
   dout(5) << "umount " << basedir << dendl;
   
+  g_ceph_context->_conf->remove_observer(this);
+
   start_sync();
 
   lock.Lock();
@@ -1925,35 +1952,11 @@ void FileStore::_finish_op(OpSequencer *osr)
   lat -= o->start;
   logger->finc(l_os_apply_lat, lat);
 
-  if (next_finish == o->op) {
-    dout(10) << "_finish_op " << o->op << " next_finish " << next_finish
-	     << " queueing " << o->onreadable << " doing " << o->onreadable_sync << dendl;
-    next_finish++;
-    if (o->onreadable_sync) {
-      o->onreadable_sync->finish(0);
-      delete o->onreadable_sync;
-    }
-    op_finisher.queue(o->onreadable);
-
-    while (finish_queue.begin()->first == next_finish) {
-      Context *c = finish_queue.begin()->second.first;
-      Context *s = finish_queue.begin()->second.second;
-      finish_queue.erase(finish_queue.begin());
-      dout(10) << "_finish_op " << o->op << " next_finish " << next_finish
-	       << " queueing delayed " << c << " doing " << s << dendl;
-      if (s) {
-	s->finish(0);
-	delete s;
-      }
-      op_finisher.queue(c);
-      next_finish++;
-    }
-  } else {
-    dout(10) << "_finish_op " << o->op << " next_finish " << next_finish
-	     << ", delaying " << o->onreadable << dendl;
-    finish_queue[o->op] = pair<Context*,Context*>(o->onreadable, o->onreadable_sync);
+  if (o->onreadable_sync) {
+    o->onreadable_sync->finish(0);
+    delete o->onreadable_sync;
   }
-
+  op_finisher.queue(o->onreadable);
   delete o;
 }
 
@@ -2086,7 +2089,7 @@ int FileStore::do_transactions(list<Transaction*> &tls, uint64_t op_seq)
   for (list<Transaction*>::iterator p = tls.begin();
        p != tls.end();
        p++) {
-    r = _do_transaction(**p);
+    r = _do_transaction(**p, op_seq);
     if (r < 0)
       break;
   }
@@ -2129,9 +2132,6 @@ unsigned FileStore::apply_transactions(list<Transaction*> &tls,
 
 int FileStore::_transaction_start(uint64_t bytes, uint64_t ops)
 {
-#ifdef DARWIN
-  return 0;
-#else
   if (!btrfs || !btrfs_trans_start_end ||
       !m_filestore_btrfs_trans)
     return 0;
@@ -2158,14 +2158,10 @@ int FileStore::_transaction_start(uint64_t bytes, uint64_t ops)
   ::mknod(fn, 0644, 0);
 
   return fd;
-#endif /* DARWIN */
 }
 
 void FileStore::_transaction_finish(int fd)
 {
-#ifdef DARWIN
-  return;
-#else
   if (!btrfs || !btrfs_trans_start_end ||
       !m_filestore_btrfs_trans)
     return;
@@ -2177,83 +2173,88 @@ void FileStore::_transaction_finish(int fd)
   dout(10) << "transaction_finish " << fd << dendl;
   ::ioctl(fd, BTRFS_IOC_TRANS_END);
   ::close(fd);
-#endif /* DARWIN */
 }
 
-unsigned FileStore::_do_transaction(Transaction& t)
+unsigned FileStore::_do_transaction(Transaction& t, uint64_t op_seq)
 {
   dout(10) << "_do_transaction on " << &t << dendl;
 
-  while (t.have_op()) {
-    int op = t.get_op();
+  bool idempotent = true;
+
+  Transaction::iterator i = t.begin();
+
+  int op_num = 0;
+  while (i.have_op()) {
+    int op = i.get_op();
+    op_num++;
     int r = 0;
     switch (op) {
     case Transaction::OP_NOP:
       break;
     case Transaction::OP_TOUCH:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
 	r = _touch(cid, oid);
       }
       break;
       
     case Transaction::OP_WRITE:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	uint64_t off = t.get_length();
-	uint64_t len = t.get_length();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	uint64_t off = i.get_length();
+	uint64_t len = i.get_length();
 	bufferlist bl;
-	t.get_bl(bl);
+	i.get_bl(bl);
 	r = _write(cid, oid, off, len, bl);
       }
       break;
       
     case Transaction::OP_ZERO:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	uint64_t off = t.get_length();
-	uint64_t len = t.get_length();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	uint64_t off = i.get_length();
+	uint64_t len = i.get_length();
 	r = _zero(cid, oid, off, len);
       }
       break;
       
     case Transaction::OP_TRIMCACHE:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	uint64_t off = t.get_length();
-	uint64_t len = t.get_length();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	uint64_t off = i.get_length();
+	uint64_t len = i.get_length();
 	trim_from_cache(cid, oid, off, len);
       }
       break;
       
     case Transaction::OP_TRUNCATE:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	uint64_t off = t.get_length();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	uint64_t off = i.get_length();
 	r = _truncate(cid, oid, off);
       }
       break;
       
     case Transaction::OP_REMOVE:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
 	r = _remove(cid, oid);
       }
       break;
       
     case Transaction::OP_SETATTR:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	string name = t.get_attrname();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	string name = i.get_attrname();
 	bufferlist bl;
-	t.get_bl(bl);
+	i.get_bl(bl);
 	r = _setattr(cid, oid, name.c_str(), bl.c_str(), bl.length());
 	if (r == -ENOSPC)
 	  dout(0) << " ENOSPC on setxattr on " << cid << "/" << oid
@@ -2263,110 +2264,120 @@ unsigned FileStore::_do_transaction(Transaction& t)
       
     case Transaction::OP_SETATTRS:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
 	map<string, bufferptr> aset;
-	t.get_attrset(aset);
+	i.get_attrset(aset);
 	r = _setattrs(cid, oid, aset);
   	if (r == -ENOSPC)
 	  dout(0) << " ENOSPC on setxattrs on " << cid << "/" << oid << dendl;
-    }
+      }
       break;
 
     case Transaction::OP_RMATTR:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	string name = t.get_attrname();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	string name = i.get_attrname();
 	r = _rmattr(cid, oid, name.c_str());
       }
       break;
 
     case Transaction::OP_RMATTRS:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
 	r = _rmattrs(cid, oid);
       }
       break;
       
     case Transaction::OP_CLONE:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	hobject_t noid = t.get_oid();
+	idempotent = false;   // this operation is non-idempotent
+
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	hobject_t noid = i.get_oid();
 	r = _clone(cid, oid, noid);
       }
       break;
 
     case Transaction::OP_CLONERANGE:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	hobject_t noid = t.get_oid();
- 	uint64_t off = t.get_length();
-	uint64_t len = t.get_length();
+	idempotent = false;   // this operation is non-idempotent
+
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	hobject_t noid = i.get_oid();
+ 	uint64_t off = i.get_length();
+	uint64_t len = i.get_length();
 	r = _clone_range(cid, oid, noid, off, len, off);
       }
       break;
 
     case Transaction::OP_CLONERANGE2:
       {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
-	hobject_t noid = t.get_oid();
- 	uint64_t srcoff = t.get_length();
-	uint64_t len = t.get_length();
- 	uint64_t dstoff = t.get_length();
+	idempotent = false;   // this operation is non-idempotent
+
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
+	hobject_t noid = i.get_oid();
+ 	uint64_t srcoff = i.get_length();
+	uint64_t len = i.get_length();
+ 	uint64_t dstoff = i.get_length();
 	r = _clone_range(cid, oid, noid, srcoff, len, dstoff);
       }
       break;
 
     case Transaction::OP_MKCOLL:
       {
-	coll_t cid = t.get_cid();
+	// this operation is non-idempotent, but we tolerate replay below.
+
+	coll_t cid = i.get_cid();
 	r = _create_collection(cid);
       }
       break;
 
     case Transaction::OP_RMCOLL:
       {
-	coll_t cid = t.get_cid();
+	// this operation is non-idempotent, but we tolerate replay below.
+
+	coll_t cid = i.get_cid();
 	r = _destroy_collection(cid);
       }
       break;
 
     case Transaction::OP_COLL_ADD:
       {
-	coll_t ocid = t.get_cid();
-	coll_t ncid = t.get_cid();
-	hobject_t oid = t.get_oid();
+	coll_t ocid = i.get_cid();
+	coll_t ncid = i.get_cid();
+	hobject_t oid = i.get_oid();
 	r = _collection_add(ocid, ncid, oid);
       }
       break;
 
     case Transaction::OP_COLL_REMOVE:
        {
-	coll_t cid = t.get_cid();
-	hobject_t oid = t.get_oid();
+	coll_t cid = i.get_cid();
+	hobject_t oid = i.get_oid();
 	r = _collection_remove(cid, oid);
        }
       break;
 
     case Transaction::OP_COLL_SETATTR:
       {
-	coll_t cid = t.get_cid();
-	string name = t.get_attrname();
+	coll_t cid = i.get_cid();
+	string name = i.get_attrname();
 	bufferlist bl;
-	t.get_bl(bl);
+	i.get_bl(bl);
 	r = _collection_setattr(cid, name.c_str(), bl.c_str(), bl.length());
       }
       break;
 
     case Transaction::OP_COLL_RMATTR:
       {
-	coll_t cid = t.get_cid();
-	string name = t.get_attrname();
+	coll_t cid = i.get_cid();
+	string name = i.get_attrname();
 	r = _collection_rmattr(cid, name.c_str());
       }
       break;
@@ -2377,14 +2388,16 @@ unsigned FileStore::_do_transaction(Transaction& t)
 
     case Transaction::OP_COLL_RENAME:
       {
-	coll_t cid(t.get_cid());
-	coll_t ncid(t.get_cid());
+	idempotent = false;   // this operation is non-idempotent
+	
+	coll_t cid(i.get_cid());
+	coll_t ncid(i.get_cid());
 	r = _collection_rename(cid, ncid);
       }
       break;
 
     default:
-      cerr << "bad op " << op << std::endl;
+      derr << "bad op " << op << dendl;
       assert(0);
     }
 
@@ -2396,6 +2409,7 @@ unsigned FileStore::_do_transaction(Transaction& t)
 	assert(0 == "ENOENT on clone suggests osd bug");
       } else {
 	// -ENOENT is normally okay
+	// ...including on a replayed OP_RMCOLL with !stable_commits
       }
     }
     else if (r == -ENODATA) {
@@ -2404,28 +2418,32 @@ unsigned FileStore::_do_transaction(Transaction& t)
     else if (r == -ENOSPC) {
       // For now, if we hit _any_ ENOSPC, crash, before we do any damage
       // by partially applying transactions.
-
-      // XXX HACK: if it was an setxattr op, silently fail, until we have a better workaround XXX
-      if (op == Transaction::OP_SETATTR || op == Transaction::OP_SETATTRS)
-	dout(0) << "WARNING: ignoring setattr ENOSPC failure, until we implement a workaround for extN"
-		<< " xattr limitations" << dendl;
-      else
-	assert(0 == "ENOSPC handling not implemented");
+      assert(0 == "ENOSPC handling not implemented");
     }
     else if (r == -ENOTEMPTY) {
       assert(0 == "ENOTEMPTY suggests garbage data in osd data dir");
     }
-    else if (r == -EEXIST && op == Transaction::OP_MKCOLL && replaying && !m_filestore_btrfs_snap) {
+    else if (r == -EEXIST && op == Transaction::OP_MKCOLL && replaying && !btrfs_stable_commits) {
       dout(10) << "tolerating EEXIST during journal replay on non-btrfs" << dendl;
     }
-    else if (r == -EEXIST && op == Transaction::OP_COLL_ADD && replaying && !m_filestore_btrfs_snap) {
+    else if (r == -EEXIST && op == Transaction::OP_COLL_ADD && replaying && !btrfs_stable_commits) {
       dout(10) << "tolerating EEXIST during journal replay since btrfs_snap is not enabled" << dendl;
     }
     else if (r < 0) {
-      dout(0) << " error " << cpp_strerror(r) << " not handled" << dendl;
+      dout(0) << " error " << cpp_strerror(r) << " not handled on operation " << op
+	      << " (op num " << op_num << ", counting from 1)" << dendl;
+      dout(0) << " transaction dump:\n";
+      t.dump(*_dout);
+      *_dout << dendl;
       assert(0 == "unexpected error");
     }
   }
+
+  if (!idempotent && !btrfs_stable_commits) {
+    dout(10) << "performed non-idempotent operation and not using btrfs snaps, triggering a commit" << dendl;
+    trigger_commit(op_seq);
+  }
+
   return 0;  // FIXME count errors
 }
 
@@ -2681,11 +2699,7 @@ int FileStore::_clone(coll_t cid, const hobject_t& oldoid, const hobject_t& newo
     goto out;
   }
   if (btrfs)
-#ifndef DARWIN
     r = ::ioctl(n, BTRFS_IOC_CLONE, o);
-#else 
-  ;
-#endif /* DARWIN */
   else {
     struct stat st;
     ::fstat(o, &st);
@@ -3013,9 +3027,7 @@ void FileStore::sync_entry()
 	assert(0);
       }
 
-      bool do_snap = btrfs && m_filestore_btrfs_snap;
-
-      if (do_snap) {
+      if (btrfs_stable_commits) {
 
 	if (btrfs_snap_create_v2) {
 	  // be smart!
@@ -3061,20 +3073,22 @@ void FileStore::sync_entry()
 	  
 	  commit_started();
 	}
-      } else {
+      } else
+      {
 	commit_started();
 
 	if (btrfs) {
 	  dout(15) << "sync_entry doing btrfs SYNC" << dendl;
 	  // do a full btrfs commit
 	  ::ioctl(op_fd, BTRFS_IOC_SYNC);
-	} else if (m_filestore_fsync_flushes_journal_data) {
+	} else
+        if (m_filestore_fsync_flushes_journal_data) {
 	  dout(15) << "sync_entry doing fsync on " << current_op_seq_fn << dendl;
 	  // make the file system's journal commit.
 	  //  this works with ext3, but NOT ext4
 	  ::fsync(op_fd);  
 	} else {
-	  dout(15) << "sync_entry doing a full sync (!)" << dendl;
+	  dout(15) << "sync_entry doing a full sync (syncfs(2) if possible)" << dendl;
 	  sync_filesystem(basedir_fd);
 	}
       }
@@ -3093,7 +3107,7 @@ void FileStore::sync_entry()
       logger->set(l_os_committing, 0);
 
       // remove old snaps?
-      if (do_snap) {
+      if (btrfs_stable_commits) {
 	while (snaps.size() > 2) {
 	  btrfs_ioctl_vol_args vol_args;
 	  vol_args.fd = 0;
@@ -3156,6 +3170,23 @@ void FileStore::start_sync(Context *onsafe)
   sync_waiters.push_back(onsafe);
   sync_cond.Signal();
   dout(10) << "start_sync" << dendl;
+}
+
+void FileStore::trigger_commit(uint64_t seq)
+{
+  /*
+   * crib the lock -> journal_lock.  we need to start the sync under lock,
+   * but once we release lock it will block because journal_lock is held.
+   * _trigger_commit() expects journal_lock to be held by the caller.
+   */
+  lock.Lock();
+  dout(10) << "trigger_commit seq" << dendl;
+  force_sync = true;
+  sync_cond.Signal();
+  journal_lock.Lock();
+  lock.Unlock();
+  _trigger_commit(seq);
+  journal_lock.Unlock();
 }
 
 void FileStore::sync()
@@ -3227,7 +3258,7 @@ int FileStore::snapshot(const string& name)
 {
   dout(10) << "snapshot " << name << dendl;
   sync_and_flush();
-  
+
   if (!btrfs) {
     dout(0) << "snapshot " << name << " failed, no btrfs" << dendl;
     return -EOPNOTSUPP;
@@ -3257,7 +3288,7 @@ int FileStore::_getattr(coll_t cid, const hobject_t& oid, const char *name, buff
     memcpy(bp.c_str(), val, l);
   } else if (l == -ERANGE) {
     l = lfn_getxattr(cid, oid, name, 0, 0);
-    if (l) {
+    if (l > 0) {
       bp = buffer::create(l);
       l = lfn_getxattr(cid, oid, name, bp.c_str(), l);
     }
@@ -3274,7 +3305,7 @@ int FileStore::_getattr(const char *fn, const char *name, bufferptr& bp)
     memcpy(bp.c_str(), val, l);
   } else if (l == -ERANGE) {
     l = do_getxattr(fn, name, 0, 0);
-    if (l) {
+    if (l > 0) {
       bp = buffer::create(l);
       l = do_getxattr(fn, name, bp.c_str(), l);
     }
@@ -3715,21 +3746,24 @@ bool FileStore::collection_empty(coll_t c)
     return false;
   vector<hobject_t> ls;
   collection_list_handle_t handle;
-  r = index->collection_list_partial(0, 1, &ls, &handle);
+  r = index->collection_list_partial(hobject_t(), 1, 1, 0, &ls, NULL);
   if (r < 0)
     return false;
   return ls.size() > 0;
 }
 
-int FileStore::collection_list_partial(coll_t c, snapid_t seq, vector<hobject_t>& ls, int max_count,
-				       collection_list_handle_t *handle)
-{  
-  if (fake_collections) return collections.collection_list(c, ls);
+int FileStore::collection_list_partial(coll_t c, hobject_t start,
+				       int min, int max, snapid_t seq,
+				       vector<hobject_t> *ls, hobject_t *next)
+{
+  if (fake_collections) return -1;
   Index index;
   int r = get_index(c, &index);
   if (r < 0)
     return r;
-  r = index->collection_list_partial(seq, max_count, &ls, handle);
+  r = index->collection_list_partial(start,
+				     min, max, seq,
+				     ls, next);
   if (r < 0)
     return r;
   return 0;

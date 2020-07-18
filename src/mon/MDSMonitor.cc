@@ -28,7 +28,7 @@
 
 #include "messages/MGenericMessage.h"
 
-
+#include "common/perf_counters.h"
 #include "common/Timer.h"
 
 #include <sstream>
@@ -40,8 +40,8 @@
 #define dout_prefix _prefix(_dout, mon, mdsmap)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, MDSMap& mdsmap) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
-		<< ".mds e" << mdsmap.get_epoch() << " ";
+		<< "(" << mon->get_state_name()
+		<< ").mds e" << mdsmap.get_epoch() << " ";
 }
 
 
@@ -68,7 +68,7 @@ void MDSMonitor::create_new_fs(MDSMap &m, int metadata_pool, int data_pool)
 
 
 // service methods
-void MDSMonitor::create_initial(bufferlist& bl)
+void MDSMonitor::create_initial()
 {
   dout(10) << "create_initial" << dendl;
   create_new_fs(pending_mdsmap, CEPH_METADATA_RULE, CEPH_DATA_RULE);
@@ -78,7 +78,8 @@ void MDSMonitor::create_initial(bufferlist& bl)
 bool MDSMonitor::update_from_paxos()
 {
   version_t paxosv = paxos->get_version();
-  if (paxosv == mdsmap.epoch) return true;
+  if (paxosv == mdsmap.epoch)
+    return true;
   assert(paxosv >= mdsmap.epoch);
 
   dout(10) << "update_from_paxos paxosv " << paxosv 
@@ -99,6 +100,7 @@ bool MDSMonitor::update_from_paxos()
   print_map(mdsmap, 0);
 
   check_subs();
+  update_logger();
 
   return true;
 }
@@ -123,6 +125,15 @@ void MDSMonitor::encode_pending(bufferlist &bl)
   pending_mdsmap.encode(bl);
 }
 
+void MDSMonitor::update_logger()
+{
+  dout(10) << "update_logger" << dendl;
+
+  mon->cluster_logger->set(l_cluster_num_mds_up, mdsmap.get_num_up_mds());
+  mon->cluster_logger->set(l_cluster_num_mds_in, mdsmap.get_num_in_mds());
+  mon->cluster_logger->set(l_cluster_num_mds_failed, mdsmap.get_num_failed_mds());
+  mon->cluster_logger->set(l_cluster_mds_epoch, mdsmap.get_epoch());
+}
 
 bool MDSMonitor::preprocess_query(PaxosServiceMessage *m)
 {
@@ -173,7 +184,7 @@ bool MDSMonitor::preprocess_beacon(MMDSBeacon *m)
     goto out;
   }
 
-  if (ceph_fsid_compare(&m->get_fsid(), &mon->monmap->fsid)) {
+  if (m->get_fsid() != mon->monmap->fsid) {
     dout(0) << "preprocess_beacon on fsid " << m->get_fsid() << " != " << mon->monmap->fsid << dendl;
     goto out;
   }
@@ -471,10 +482,10 @@ void MDSMonitor::_updated(MMDSBeacon *m)
   m->put();
 }
 
-
-void MDSMonitor::committed()
+void MDSMonitor::on_active()
 {
   tick();
+  update_logger();
 }
 
 enum health_status_t MDSMonitor::get_health(ostream &oss) const
@@ -710,7 +721,7 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
 	   << ceph_mds_state_name(mdsmap.get_state(who)) << ")";
       } else if ((mdsmap.get_root() == who ||
 		  mdsmap.get_tableserver() == who) &&
-		 mdsmap.get_num_mds() > 1) {
+		 mdsmap.get_num_in_mds() > 1) {
 	r = -EBUSY;
 	ss << "can't tell the root (" << mdsmap.get_root() << ") or tableserver (" << mdsmap.get_tableserver()
 	   << " to stop unless it is the last mds in the cluster";
@@ -903,7 +914,7 @@ void MDSMonitor::tick()
   if (!mon->is_leader()) return;
 
   // expand mds cluster (add new nodes to @in)?
-  while (pending_mdsmap.get_num_mds() < pending_mdsmap.get_max_mds() &&
+  while (pending_mdsmap.get_num_in_mds() < pending_mdsmap.get_max_mds() &&
 	 !pending_mdsmap.is_degraded()) {
     int mds = 0;
     string name;

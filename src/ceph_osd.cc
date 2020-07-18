@@ -15,6 +15,7 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <uuid/uuid.h>
 
 #include <sys/stat.h>
 #include <iostream>
@@ -37,6 +38,7 @@ using namespace std;
 
 #include "include/color.h"
 #include "common/errno.h"
+#include "common/pick_address.h"
 
 #include "perfglue/heap_profiler.h"
 
@@ -53,7 +55,6 @@ int main(int argc, const char **argv)
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
-  vector<const char *>::iterator args_iter;
 
   global_init(args, CEPH_ENTITY_TYPE_OSD, CODE_ENVIRONMENT_DAEMON, 0);
   ceph_heap_profiler_init();
@@ -64,6 +65,9 @@ int main(int argc, const char **argv)
   bool mkkey = false;
   bool flushjournal = false;
   bool convertfilestore = false;
+  bool get_journal_fsid = false;
+  bool get_osd_fsid = false;
+  bool get_cluster_fsid = false;
   std::string dump_pg_log;
 
   std::string val;
@@ -85,6 +89,12 @@ int main(int argc, const char **argv)
       convertfilestore = true;
     } else if (ceph_argparse_witharg(args, i, &val, "--dump-pg-log", (char*)NULL)) {
       dump_pg_log = val;
+    } else if (ceph_argparse_flag(args, i, "--get-cluster-fsid", (char*)NULL)) {
+      get_cluster_fsid = true;
+    } else if (ceph_argparse_flag(args, i, "--get-osd-fsid", (char*)NULL)) {
+      get_osd_fsid = true;
+    } else if (ceph_argparse_flag(args, i, "--get-journal-fsid", (char*)NULL)) {
+      get_journal_fsid = true;
     } else {
       ++i;
     }
@@ -212,9 +222,9 @@ int main(int argc, const char **argv)
   }
   
   string magic;
-  ceph_fsid_t fsid;
+  uuid_d cluster_fsid, osd_fsid;
   int w;
-  int r = OSD::peek_meta(g_conf->osd_data, magic, fsid, w);
+  int r = OSD::peek_meta(g_conf->osd_data, magic, cluster_fsid, osd_fsid, w);
   if (r < 0) {
     derr << TEXT_RED << " ** ERROR: unable to open OSD superblock on "
 	 << g_conf->osd_data << ": " << cpp_strerror(-r)
@@ -234,6 +244,24 @@ int main(int argc, const char **argv)
 	 << dendl;
     exit(1);
   }
+
+  if (get_cluster_fsid) {
+    cout << cluster_fsid << std::endl;
+    exit(0);
+  }
+  if (get_osd_fsid) {
+    cout << osd_fsid << std::endl;
+    exit(0);
+  }
+  if (get_journal_fsid) {
+    uuid_d fsid;
+    int r = OSD::peek_journal_fsid(g_conf->osd_journal, fsid);
+    if (r == 0)
+      cout << fsid << std::endl;
+    exit(r);
+  }
+
+  pick_addresses(g_ceph_context);
 
   if (g_conf->public_addr.is_blank_ip() && !g_conf->cluster_addr.is_blank_ip()) {
     derr << TEXT_YELLOW
@@ -256,8 +284,10 @@ int main(int argc, const char **argv)
     hb_addr.set_port(0);
   messenger_hbout->bind(hb_addr, getpid());
 
+  global_print_banner();
+
   cout << "starting osd." << whoami
-       << " at " << client_messenger->get_ms_addr() 
+       << " at " << client_messenger->get_ms_addr()
        << " osd_data " << g_conf->osd_data
        << " " << ((g_conf->osd_journal.empty()) ?
 		    "(no journal)" : g_conf->osd_journal)

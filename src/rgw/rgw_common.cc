@@ -8,11 +8,47 @@
 #include "common/errno.h"
 #include "common/Clock.h"
 #include "common/Formatter.h"
+#include "common/perf_counters.h"
 #include "auth/Crypto.h"
 
 #include <sstream>
 
 #define DOUT_SUBSYS rgw
+
+PerfCounters *perfcounter = NULL;
+
+int rgw_perf_start(CephContext *cct)
+{
+  PerfCountersBuilder plb(cct, cct->_conf->name.to_str(), l_rgw_first, l_rgw_last);
+
+  plb.add_u64_counter(l_rgw_req, "req");
+  plb.add_u64_counter(l_rgw_failed_req, "failed_req");
+
+  plb.add_u64_counter(l_rgw_get, "get");
+  plb.add_u64_counter(l_rgw_get_b, "get_b");
+  plb.add_fl_avg(l_rgw_get_lat, "get_initial_lat");
+  plb.add_u64_counter(l_rgw_put, "put");
+  plb.add_u64_counter(l_rgw_put_b, "put_b");
+  plb.add_fl_avg(l_rgw_put_lat, "put_initial_lat");
+
+  plb.add_u64(l_rgw_qlen, "qlen");
+  plb.add_u64(l_rgw_qactive, "qactive");
+
+  plb.add_u64_counter(l_rgw_cache_hit, "cache_hit");
+  plb.add_u64_counter(l_rgw_cache_miss, "cache_miss");
+
+  perfcounter = plb.create_perf_counters();
+  cct->get_perfcounters_collection()->add(perfcounter);
+  return 0;
+}
+
+void rgw_perf_stop(CephContext *cct)
+{
+  assert(perfcounter);
+  cct->get_perfcounters_collection()->remove(perfcounter);
+  delete perfcounter;
+}
+
 
 using namespace ceph::crypto;
 
@@ -70,6 +106,7 @@ req_state::req_state(struct RGWEnv *e) : acl(NULL), os_auth_token(NULL), os_user
 
 req_state::~req_state() {
   delete formatter;
+  delete acl;
   free(os_user);
   free(os_groups);
   free((void *)object);
@@ -121,9 +158,14 @@ static bool parse_rfc1123(const char *s, struct tm *t)
   return check_str_end(strptime(s, "%a, %d %b %Y %H:%M:%S GMT", t));
 }
 
+static bool parse_rfc1123_alt(const char *s, struct tm *t)
+{
+  return check_str_end(strptime(s, "%a, %d %b %Y %H:%M:%S %z", t));
+}
+
 bool parse_rfc2616(const char *s, struct tm *t)
 {
-  return parse_rfc850(s, t) || parse_asctime(s, t) || parse_rfc1123(s, t);
+  return parse_rfc850(s, t) || parse_asctime(s, t) || parse_rfc1123(s, t) || parse_rfc1123_alt(s,t);
 }
 
 int parse_time(const char *time_str, time_t *time)

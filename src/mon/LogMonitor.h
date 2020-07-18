@@ -33,12 +33,10 @@ private:
   multimap<utime_t,LogEntry> pending_log;
   LogSummary pending_summary, summary;
 
-  void create_initial(bufferlist& bl);
+  void create_initial();
   bool update_from_paxos();
   void create_pending();  // prepare a new pending
   void encode_pending(bufferlist &bl);  // propose pending update to peers
-
-  void committed();
 
   bool preprocess_query(PaxosServiceMessage *m);  // true if processed.
   bool prepare_update(PaxosServiceMessage *m);

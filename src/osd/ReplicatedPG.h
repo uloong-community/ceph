@@ -580,7 +580,7 @@ protected:
   void send_push_op_blank(const hobject_t& soid, int peer);
 
   // Cancels/resets pulls from peer
-  void check_recovery_op_pulls(const OSDMap *map);
+  void check_recovery_op_pulls(const OSDMapRef map);
   int pull(const hobject_t& oid, eversion_t v);
   void send_pull_op(const hobject_t& soid, eversion_t v, bool first, const interval_set<uint64_t>& data_subset, int fromosd);
 
@@ -725,6 +725,7 @@ public:
 
 
   void do_op(MOSDOp *op);
+  bool pg_op_must_wait(MOSDOp *op);
   void do_pg_op(MOSDOp *op);
   void do_sub_op(MOSDSubOp *op);
   void do_sub_op_reply(MOSDSubOpReply *op);
@@ -800,7 +801,7 @@ private:
     boost::statechart::result react(const SnapTrim&);
   };
 
-  void _delete_head(OpContext *ctx);
+  int _delete_head(OpContext *ctx);
   int _rollback_to(OpContext *ctx, ceph_osd_op& op);
 public:
   bool same_for_read_since(epoch_t e);
@@ -809,6 +810,7 @@ public:
 
   bool is_missing_object(const hobject_t& oid);
   void wait_for_missing_object(const hobject_t& oid, Message *op);
+  void wait_for_all_missing(Message *op);
 
   bool is_degraded_object(const hobject_t& oid);
   void wait_for_degraded_object(const hobject_t& oid, Message *op);

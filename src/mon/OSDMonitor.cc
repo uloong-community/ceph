@@ -21,7 +21,6 @@
 
 #include "crush/CrushWrapper.h"
 
-#include "common/strtol.h"
 #include "messages/MOSDFailure.h"
 #include "messages/MOSDMap.h"
 #include "messages/MOSDBoot.h"
@@ -35,9 +34,13 @@
 
 #include "common/Timer.h"
 #include "common/ceph_argparse.h"
+#include "common/perf_counters.h"
+#include "common/strtol.h"
 
 #include "common/config.h"
 #include "common/errno.h"
+
+#include "include/compat.h"
 
 #include <sstream>
 
@@ -46,8 +49,8 @@
 #define dout_prefix _prefix(_dout, mon, osdmap)
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, OSDMap& osdmap) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
-		<< ".osd e" << osdmap.get_epoch() << " ";
+		<< "(" << mon->get_state_name()
+		<< ").osd e" << osdmap.get_epoch() << " ";
 }
 
 
@@ -61,14 +64,22 @@ OSDMonitor::OSDMonitor(Monitor *mn, Paxos *p)
 }
 
 
-void OSDMonitor::create_initial(bufferlist& bl)
+void OSDMonitor::create_initial()
 {
   dout(10) << "create_initial for " << mon->monmap->fsid << dendl;
 
   OSDMap newmap;
-  newmap.decode(bl);
+
+  bufferlist bl;
+  mon->store->get_bl_ss(bl, "mkfs", "osdmap");
+  if (bl.length()) {
+    newmap.decode(bl);
+    newmap.set_fsid(mon->monmap->fsid);
+  } else {
+    newmap.build_simple(g_ceph_context, 0, mon->monmap->fsid, 0,
+			g_conf->osd_pg_bits, g_conf->osd_pgp_bits, g_conf->osd_lpg_bits);
+  }
   newmap.set_epoch(1);
-  newmap.set_fsid(mon->monmap->fsid);
   newmap.created = newmap.modified = ceph_clock_now(g_ceph_context);
 
   // encode into pending incremental
@@ -78,20 +89,18 @@ void OSDMonitor::create_initial(bufferlist& bl)
 bool OSDMonitor::update_from_paxos()
 {
   version_t paxosv = paxos->get_version();
-  if (paxosv == osdmap.epoch) return true;
+  if (paxosv == osdmap.epoch)
+    return true;
   assert(paxosv >= osdmap.epoch);
 
   dout(15) << "update_from_paxos paxos e " << paxosv 
 	   << ", my e " << osdmap.epoch << dendl;
 
-  if (osdmap.epoch == 0 && paxosv > 1) {
-    // startup: just load latest full map
+  if (osdmap.epoch != paxos->get_stashed_version()) {
     bufferlist latest;
-    version_t v = paxos->get_latest(latest);
-    if (v) {
-      dout(7) << "update_from_paxos startup: loading latest full map e" << v << dendl;
-      osdmap.decode(latest);
-    }
+    version_t v = paxos->get_stashed(latest);
+    dout(7) << "update_from_paxos loading latest full map e" << v << dendl;
+    osdmap.decode(latest);
   } 
   
   // walk through incrementals
@@ -111,6 +120,9 @@ bool OSDMonitor::update_from_paxos()
 
     // share
     dout(1) << osdmap << dendl;
+
+    if (osdmap.epoch == 1)
+      mon->store->erase_ss("mkfs", "osdmap");
   }
 
   // save latest
@@ -131,8 +143,26 @@ bool OSDMonitor::update_from_paxos()
 
   send_to_waiting();
   check_subs();
-   
+
+  share_map_with_random_osd();
+  update_logger();
+
   return true;
+}
+
+void OSDMonitor::on_active()
+{
+  update_logger();
+}
+
+void OSDMonitor::update_logger()
+{
+  dout(10) << "update_logger" << dendl;
+  
+  mon->cluster_logger->set(l_cluster_num_osd, osdmap.get_num_osds());
+  mon->cluster_logger->set(l_cluster_num_osd_up, osdmap.get_num_up_osds());
+  mon->cluster_logger->set(l_cluster_num_osd_in, osdmap.get_num_in_osds());
+  mon->cluster_logger->set(l_cluster_osd_epoch, osdmap.get_epoch());
 }
 
 void OSDMonitor::remove_redundant_pg_temp()
@@ -283,17 +313,14 @@ void OSDMonitor::encode_pending(bufferlist &bl)
 }
 
 
-void OSDMonitor::committed()
+void OSDMonitor::share_map_with_random_osd()
 {
   // tell any osd
-  int r = osdmap.get_any_up_osd();
-  if (r >= 0) {
-    MonSession *s = mon->session_map.get_random_osd_session();
-    if (s) {
-      dout(10) << "committed, telling random " << s->inst << " all about it" << dendl;
-      MOSDMap *m = build_incremental(osdmap.get_epoch() - 1, osdmap.get_epoch());  // whatev, they'll request more if they need it
-      mon->messenger->send_message(m, s->inst);
-    }
+  MonSession *s = mon->session_map.get_random_osd_session();
+  if (s) {
+    dout(10) << "committed, telling random " << s->inst << " all about it" << dendl;
+    MOSDMap *m = build_incremental(osdmap.get_epoch() - 1, osdmap.get_epoch());  // whatev, they'll request more if they need it
+    mon->messenger->send_message(m, s->inst);
   }
 }
 
@@ -410,7 +437,7 @@ bool OSDMonitor::preprocess_failure(MOSDFailure *m)
     goto didit;
   }
 
-  if (ceph_fsid_compare(&m->fsid, &mon->monmap->fsid)) {
+  if (m->fsid != mon->monmap->fsid) {
     dout(0) << "preprocess_failure on fsid " << m->fsid << " != " << mon->monmap->fsid << dendl;
     goto didit;
   }
@@ -545,8 +572,9 @@ bool OSDMonitor::preprocess_boot(MOSDBoot *m)
     goto ignore;
   }
 
-  if (ceph_fsid_compare(&m->sb.fsid, &mon->monmap->fsid)) {
-    dout(0) << "preprocess_boot on fsid " << m->sb.fsid << " != " << mon->monmap->fsid << dendl;
+  if (m->sb.cluster_fsid != mon->monmap->fsid) {
+    dout(0) << "preprocess_boot on fsid " << m->sb.cluster_fsid
+	    << " != " << mon->monmap->fsid << dendl;
     goto ignore;
   }
 
@@ -1129,7 +1157,13 @@ void OSDMonitor::tick()
     epoch_t floor = mon->pgmon()->pg_map.calc_min_last_epoch_clean();
     dout(10) << " min_last_epoch_clean " << floor << dendl;
     unsigned min = g_conf->mon_min_osdmap_epochs;
-    if (floor + min < paxos->get_version())
+    if (floor + min > paxos->get_version()) {
+      if (min < paxos->get_version())
+	floor = paxos->get_version() - min;
+      else
+	floor = 0;
+    }
+    if (floor > paxos->get_first_committed())
       paxos->trim_to(floor);
   }    
 }
@@ -1403,12 +1437,22 @@ int OSDMonitor::prepare_new_pool(MPoolOp *m)
   if (!session)
     return -EPERM;
   if (m->auid)
-    return prepare_new_pool(m->name, m->auid, m->crush_rule);
+    return prepare_new_pool(m->name, m->auid, m->crush_rule, 0, 0);
   else
-    return prepare_new_pool(m->name, session->caps.auid, m->crush_rule);
+    return prepare_new_pool(m->name, session->caps.auid, m->crush_rule, 0, 0);
 }
 
-int OSDMonitor::prepare_new_pool(string& name, uint64_t auid, int crush_rule)
+/**
+ * @param name The name of the new pool
+ * @param auid The auid of the pool owner. Can be -1
+ * @param crush_rule The crush rule to use. If <0, will use the system default
+ * @param pg_num The pg_num to use. If set to 0, will use the system default
+ * @param pgp_num The pgp_num to use. If set to 0, will use the system default
+ *
+ * @return 0 in all cases. That's silly.
+ */
+int OSDMonitor::prepare_new_pool(string& name, uint64_t auid, int crush_rule,
+                                 unsigned pg_num, unsigned pgp_num)
 {
   if (osdmap.name_pool.count(name)) {
     return -EEXIST;
@@ -1431,8 +1475,10 @@ int OSDMonitor::prepare_new_pool(string& name, uint64_t auid, int crush_rule)
   else
     pending_inc.new_pools[pool].crush_ruleset = g_conf->osd_pool_default_crush_rule;
   pending_inc.new_pools[pool].object_hash = CEPH_STR_HASH_RJENKINS;
-  pending_inc.new_pools[pool].pg_num = g_conf->osd_pool_default_pg_num;
-  pending_inc.new_pools[pool].pgp_num = g_conf->osd_pool_default_pgp_num;
+  pending_inc.new_pools[pool].pg_num = (pg_num ? pg_num :
+                                        g_conf->osd_pool_default_pg_num);
+  pending_inc.new_pools[pool].pgp_num = (pgp_num ? pgp_num :
+                                         g_conf->osd_pool_default_pgp_num);
   pending_inc.new_pools[pool].lpg_num = 0;
   pending_inc.new_pools[pool].lpgp_num = 0;
   pending_inc.new_pools[pool].last_change = pending_inc.epoch;
@@ -1503,9 +1549,7 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	bufferlist::iterator p = bl.begin();
 	newcrush.decode(p);
 
-	if (id >= newcrush.get_max_devices())
-	  newcrush.set_max_devices(id + 1);
-	err = newcrush.insert_item(id, (int)(weight * (float)0x10000), name, loc);
+	err = newcrush.insert_item(g_ceph_context, id, weight, name, loc);
 	if (err == 0) {
 	  if (newcrush.get_max_devices() > osdmap.get_max_osd()) {
 	    err = -ERANGE;
@@ -1541,7 +1585,7 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	  ss << "device '" << m->cmd[3] << "' does not appear in the crush map";
 	  break;
 	}
-	err = newcrush.remove_item(id);
+	err = newcrush.remove_item(g_ceph_context, id);
 	if (err == 0) {
 	  pending_inc.crush.clear();
 	  newcrush.encode(pending_inc.crush);
@@ -1572,7 +1616,7 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	}
 	float w = atof(m->cmd[4].c_str());
 
-	err = newcrush.adjust_item_weightf(id, w);
+	err = newcrush.adjust_item_weightf(g_ceph_context, id, w);
 	if (err == 0) {
 	  pending_inc.crush.clear();
 	  newcrush.encode(pending_inc.crush);
@@ -1730,7 +1774,7 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
       int i;
       if (m->cmd.size() > 2) {
 	i = atoi(m->cmd[2].c_str());
-	if (i < 0 || i >= osdmap.get_max_osd()) {
+	if (i < 0) {
 	  ss << i << " is not a valid osd id";
 	  err = -ERANGE;
 	  goto out;
@@ -1739,6 +1783,10 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	  ss << i << " already exists";
 	  err = -EEXIST;
 	  goto out;
+	}
+	if (i >= osdmap.get_max_osd()) {
+	  if (i >= pending_inc.new_max_osd)
+	    pending_inc.new_max_osd = i + 1;
 	}
 	if (pending_inc.new_up_client.count(i) ||
 	    (pending_inc.new_state.count(i) &&
@@ -1891,12 +1939,33 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	}
       }
       else if (m->cmd[2] == "create" && m->cmd.size() >= 4) {
-        int ret = prepare_new_pool(m->cmd[3], CEPH_AUTH_UID_DEFAULT, -1);
+        int pg_num = 0;
+        int pgp_num = 0;
+        if (m->cmd.size() > 4) { // try to parse out pg_num and pgp_num
+          const char *start = m->cmd[4].c_str();
+          char *end = (char*)start;
+          pg_num = strtol(start, &end, 10);
+          if (*end != '\0') { // failed to parse
+            err = -EINVAL;
+            ss << "usage: osd pool create <poolname> [pg_num [pgp_num]]";
+            goto out;
+          } else if (m->cmd.size() > 5) { // check for pgp_num too
+            start = m->cmd[5].c_str();
+            end = (char *)start;
+            pgp_num = strtol(start, &end, 10);
+            if (*end != '\0') { // failed to parse
+              err = -EINVAL;
+              ss << "usage: osd pool create <poolname> [pg_num [pgp_num]]";
+              goto out;
+            }
+          }
+        }
+        err = prepare_new_pool(m->cmd[3], CEPH_AUTH_UID_DEFAULT,
+                               -1, pg_num, pgp_num);
         // that's the default auid owner (ie, none) and the default crush rule
-        if (ret < 0) {
-          if (ret == -EEXIST)
+        if (err < 0) {
+          if (err == -EEXIST)
             ss << "pool '" << m->cmd[3] << "' exists";
-          err = ret;
           goto out;
         }
 	ss << "pool '" << m->cmd[3] << "' created";
@@ -2125,10 +2194,9 @@ bool OSDMonitor::preprocess_pool_op_create(MPoolOp *m)
   }
   if ((m->auid && !session->caps.check_privileges(PAXOS_OSDMAP, MON_CAP_W, m->auid)) &&
       !session->caps.check_privileges(PAXOS_OSDMAP, MON_CAP_W)) {
-    if (session)
-      dout(5) << "attempt to create new pool without sufficient auid privileges!"
-	      << "message: " << *m  << std::endl
-	      << "caps: " << m->get_session()->caps << dendl;
+    dout(5) << "attempt to create new pool without sufficient auid privileges!"
+	    << "message: " << *m  << std::endl
+	    << "caps: " << session->caps << dendl;
     _pool_op_reply(m, -EPERM, osdmap.get_epoch());
     return true;
   }

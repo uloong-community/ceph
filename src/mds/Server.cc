@@ -49,10 +49,10 @@
 #include "include/filepath.h"
 #include "common/Timer.h"
 #include "common/perf_counters.h"
+#include "include/compat.h"
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sys/xattr.h>
 
 #include <list>
 #include <iostream>
@@ -289,6 +289,7 @@ void Server::_session_logged(Session *session, uint64_t state_seq, bool open, ve
       // reset session
       mds->send_message_client(new MClientSession(CEPH_SESSION_CLOSE), session);
       mds->sessionmap.set_state(session, Session::STATE_CLOSED);
+      mds->messenger->mark_disposable(session->connection);
       session->clear();
     } else if (session->is_killing()) {
       // destroy session, close connection
@@ -822,7 +823,7 @@ void Server::early_reply(MDRequest *mdr, CInode *tracei, CDentry *tracedn)
 
   mds->logger->inc(l_mds_reply);
   double lat = ceph_clock_now(g_ceph_context) - mdr->client_request->get_recv_stamp();
-  mds->logger->fset(l_mds_replyl, lat);
+  mds->logger->finc(l_mds_replyl, lat);
   dout(20) << "lat " << lat << dendl;
 }
 
@@ -864,7 +865,7 @@ void Server::reply_request(MDRequest *mdr, MClientReply *reply, CInode *tracei, 
 
     mds->logger->inc(l_mds_reply);
     double lat = ceph_clock_now(g_ceph_context) - mdr->client_request->get_recv_stamp();
-    mds->logger->fset(l_mds_replyl, lat);
+    mds->logger->finc(l_mds_replyl, lat);
     dout(20) << "lat " << lat << dendl;
     
     if (tracei)
@@ -2040,10 +2041,10 @@ CDentry* Server::rdlock_path_xlock_dentry(MDRequest *mdr, int n,
 /**
  * try_open_auth_dirfrag -- open dirfrag, or forward to dirfrag auth
  *
- * @diri base indoe
- * @fg the exact frag we want
- * @mdr request
- * Returns: the pointer, or NULL if it had to be delayed (but mdr is taken care of)
+ * @param diri base inode
+ * @param fg the exact frag we want
+ * @param mdr request
+ * @returns the pointer, or NULL if it had to be delayed (but mdr is taken care of)
  */
 CDir* Server::try_open_auth_dirfrag(CInode *diri, frag_t fg, MDRequest *mdr)
 {
@@ -3384,12 +3385,12 @@ void Server::handle_client_setxattr(MDRequest *mdr)
   string name(req->get_path2());
   int flags = req->head.args.setxattr.flags;
 
-  if ((flags & XATTR_CREATE) && cur->xattrs.count(name)) {
+  if ((flags & CEPH_XATTR_CREATE) && cur->xattrs.count(name)) {
     dout(10) << "setxattr '" << name << "' XATTR_CREATE and EEXIST on " << *cur << dendl;
     reply_request(mdr, -EEXIST);
     return;
   }
-  if ((flags & XATTR_REPLACE) && !cur->xattrs.count(name)) {
+  if ((flags & CEPH_XATTR_REPLACE) && !cur->xattrs.count(name)) {
     dout(10) << "setxattr '" << name << "' XATTR_REPLACE and ENODATA on " << *cur << dendl;
     reply_request(mdr, -ENODATA);
     return;

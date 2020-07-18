@@ -39,8 +39,8 @@
 #define dout_prefix _prefix(_dout, mon, paxos->get_version())
 static ostream& _prefix(std::ostream *_dout, Monitor *mon, version_t v) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
-		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
-		<< ".auth v" << v << " ";
+		<< "(" << mon->get_state_name()
+		<< ").auth v" << v << " ";
 }
 
 ostream& operator<<(ostream& out, AuthMonitor& pm)
@@ -89,14 +89,17 @@ void AuthMonitor::on_active()
 */
 }
 
-void AuthMonitor::create_initial(bufferlist& bl)
+void AuthMonitor::create_initial()
 {
   dout(10) << "create_initial -- creating initial map" << dendl;
 
   KeyRing keyring;
-  if (keyring.load(g_ceph_context, g_conf->keyring) == 0) {
-    import_keyring(keyring);
-  }
+  bufferlist bl;
+  mon->store->get_bl_ss(bl, "mkfs", "keyring");
+  bufferlist::iterator p = bl.begin();
+  ::decode(keyring, p);
+
+  import_keyring(keyring);
 
   max_global_id = MIN_GLOBAL_ID;
 
@@ -108,24 +111,23 @@ void AuthMonitor::create_initial(bufferlist& bl)
 
 bool AuthMonitor::update_from_paxos()
 {
-  dout(10) << "AuthMonitor::update_from_paxos()" << dendl;
+  dout(10) << "update_from_paxos()" << dendl;
   version_t paxosv = paxos->get_version();
   version_t keys_ver = mon->key_server.get_ver();
-  if (paxosv == keys_ver) return true;
+  if (paxosv == keys_ver)
+    return true;
   assert(paxosv >= keys_ver);
 
-  if (keys_ver == 0 && paxosv > 1) {
-    // startup: just load latest full map
+  if (keys_ver != paxos->get_stashed_version()) {
     bufferlist latest;
-    version_t v = paxos->get_latest(latest);
-    if (v) {
-      dout(7) << "update_from_paxos startup: loading summary e" << v << dendl;
-      bufferlist::iterator p = latest.begin();
-      __u8 v;
-      ::decode(v, p);
-      ::decode(max_global_id, p);
-      ::decode(mon->key_server, p);
-    }
+    keys_ver = paxos->get_stashed(latest);
+    dout(7) << "update_from_paxos loading summary e" << keys_ver << dendl;
+    bufferlist::iterator p = latest.begin();
+    __u8 struct_v;
+    ::decode(struct_v, p);
+    ::decode(max_global_id, p);
+    ::decode(mon->key_server, p);
+    mon->key_server.set_ver(keys_ver);
   } 
 
   // walk through incrementals
@@ -133,6 +135,12 @@ bool AuthMonitor::update_from_paxos()
     bufferlist bl;
     bool success = paxos->read(keys_ver+1, bl);
     assert(success);
+
+    // reset if we are moving to initial state.  we will normally have
+    // keys in here temporarily for bootstrapping that we need to
+    // clear out.
+    if (keys_ver == 0) 
+      mon->key_server.clear_secrets();
 
     bufferlist::iterator p = bl.begin();
     __u8 v;
@@ -158,6 +166,10 @@ bool AuthMonitor::update_from_paxos()
 
     keys_ver++;
     mon->key_server.set_ver(keys_ver);
+
+    if (keys_ver == 1) {
+      mon->store->erase_ss("mkfs", "keyring");
+    }
   }
 
   if (last_allocated_id == 0)
@@ -192,36 +204,6 @@ void AuthMonitor::increase_max_global_id()
 bool AuthMonitor::should_propose(double& delay)
 {
   return (pending_auth.size() > 0);
-}
-
-void AuthMonitor::init()
-{
-  version_t paxosv = paxos->get_version();
-  version_t keys_ver = mon->key_server.get_ver();
-
-  dout(10) << "AuthMonitor::init() paxosv=" << paxosv << dendl;
-
-  if (paxosv == keys_ver) return;
-  assert(paxosv >= keys_ver);
-
-  if (keys_ver == 0 && paxosv > 1) {
-    // startup: just load latest full map
-    bufferlist latest;
-    version_t v = paxos->get_latest(latest);
-    if (v) {
-      dout(10) << "AuthMonitor::init() startup: loading summary e" << v << dendl;
-      bufferlist::iterator p = latest.begin();
-      __u8 v;
-      ::decode(v, p);
-      ::decode(max_global_id, p);
-      ::decode(mon->key_server, p);
-    }
-  }
-
-  last_allocated_id = max_global_id;
-
-  /* should only happen on the first time */
-  update_from_paxos();
 }
 
 void AuthMonitor::create_pending()
@@ -276,11 +258,6 @@ bool AuthMonitor::prepare_update(PaxosServiceMessage *m)
     m->put();
     return false;
   }
-}
-
-void AuthMonitor::committed()
-{
-
 }
 
 void AuthMonitor::election_finished()
@@ -400,6 +377,11 @@ bool AuthMonitor::prep_auth(MAuth *m, bool paxos_writable)
     uint64_t auid;
     if (start) {
       // new session
+
+      // always send the latest monmap.
+      if (m->monmap_epoch < mon->monmap->get_epoch())
+	mon->send_latest_monmap(m->get_connection());
+
       proto = s->auth_handler->start_session(entity_name, indata, response_bl, caps_info);
       ret = 0;
       s->caps.set_allow_all(caps_info.allow_all);

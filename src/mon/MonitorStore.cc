@@ -22,6 +22,12 @@
 #include "common/config.h"
 #include "common/sync_filesystem.h"
 
+#if defined(__FreeBSD__)
+#include <sys/param.h>
+#endif
+
+#include "include/compat.h"
+
 #define DOUT_SUBSYS mon
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, dir)
@@ -220,14 +226,18 @@ bool MonitorStore::exists_bl_ss(const char *a, const char *b)
 int MonitorStore::erase_ss(const char *a, const char *b)
 {
   char fn[1024];
+  char dr[1024];
+  snprintf(dr, sizeof(dr), "%s/%s", dir.c_str(), a);
   if (b) {
     dout(15) << "erase_ss " << a << "/" << b << dendl;
     snprintf(fn, sizeof(fn), "%s/%s/%s", dir.c_str(), a, b);
   } else {
     dout(15) << "erase_ss " << a << dendl;
-    snprintf(fn, sizeof(fn), "%s/%s", dir.c_str(), a);
+    strcpy(fn, dr);
   }
-  return ::unlink(fn);
+  int r = ::unlink(fn);
+  ::rmdir(dr);  // sloppy attempt to clean up empty dirs
+  return r;
 }
 
 int MonitorStore::get_bl_ss(bufferlist& bl, const char *a, const char *b)
@@ -307,7 +317,7 @@ int MonitorStore::write_bl_ss_impl(bufferlist& bl, const char *a, const char *b,
     }
   } else {
     snprintf(tfn, sizeof(tfn), "%s.new", fn);
-    fd = ::open(tfn, O_WRONLY|O_CREAT, 0644);
+    fd = ::open(tfn, O_WRONLY|O_CREAT|O_TRUNC, 0644);
     if (fd < 0) {
       err = -errno;
       derr << "failed to open " << tfn << ": " << cpp_strerror(err) << dendl;

@@ -24,6 +24,9 @@
 
 #include <sys/statvfs.h>
 
+#if defined(__FreeBSD__)
+#include <sys/param.h>
+#endif
 
 #include <iostream>
 using namespace std;
@@ -68,6 +71,8 @@ using namespace std;
 
 #include "include/lru.h"
 
+#include "include/compat.h"
+
 #include "Client.h"
 #include "Inode.h"
 #include "Dentry.h"
@@ -82,11 +87,6 @@ using namespace std;
 
 #define  tout(cct)       if (!cct->_conf->client_trace.empty()) traceout
 
-
-
-// static logger
-Mutex client_logger_lock("client_logger_lock");
-PerfCounters  *client_counters = 0;
 
 
 void client_flush_set_callback(void *p, ObjectCacher::ObjectSet *oset)
@@ -110,10 +110,9 @@ dir_result_t::dir_result_t(Inode *in)
 // cons/des
 
 Client::Client(Messenger *m, MonClient *mc)
-  : Dispatcher(m->cct), cct(m->cct), timer(m->cct, client_lock), 
+  : Dispatcher(m->cct), cct(m->cct), logger(NULL), timer(m->cct, client_lock), 
     ino_invalidate_cb(NULL),
-    client_lock("Client::client_lock"),
-  filer_flags(0)
+    client_lock("Client::client_lock")
 {
   // which client am i?
   whoami = m->get_myname().num();
@@ -184,6 +183,7 @@ Client::~Client()
   if (osdmap) { delete osdmap; osdmap = 0; }
   if (mdsmap) { delete mdsmap; mdsmap = 0; }
 
+  delete logger;
 }
 
 
@@ -269,7 +269,7 @@ void Client::dump_cache()
  
 }
 
-void Client::init() 
+int Client::init() 
 {
   Mutex::Locker lock(client_lock);
   timer.init();
@@ -279,29 +279,25 @@ void Client::init()
   // ok!
   messenger->add_dispatcher_head(this);
 
-  monclient->init();
+  int r = monclient->init();
+  if (r < 0)
+    return r;
+
   monclient->set_want_keys(CEPH_ENTITY_TYPE_MDS | CEPH_ENTITY_TYPE_OSD);
   monclient->sub_want("mdsmap", 0, 0);
   monclient->sub_want("osdmap", 0, CEPH_SUBSCRIBE_ONETIME);
 
-  // do logger crap only once per process.
-  static bool did_init = false;
-  if (did_init) return;
-  did_init = true;
-  
-  // logger?
-  client_logger_lock.Lock();
+  // logger
   PerfCountersBuilder plb(cct, "client", l_c_first, l_c_last);
-  if (client_counters == 0) {
-    plb.add_fl_avg(l_c_reply, "reply");
-    plb.add_fl_avg(l_c_lat, "lat");
-    plb.add_fl_avg(l_c_wrlat, "wrlat");
-    plb.add_fl_avg(l_c_owrlat, "owrlat");
-    plb.add_fl_avg(l_c_ordlat, "ordlat");
-    
-    client_counters = plb.create_perf_counters();
-  }
-  client_logger_lock.Unlock();
+  plb.add_fl_avg(l_c_reply, "reply");
+  plb.add_fl_avg(l_c_lat, "lat");
+  plb.add_fl_avg(l_c_wrlat, "wrlat");
+  plb.add_fl_avg(l_c_owrlat, "owrlat");
+  plb.add_fl_avg(l_c_ordlat, "ordlat");
+  logger = plb.create_perf_counters();
+  cct->get_perfcounters_collection()->add(logger);
+
+  return r;
 }
 
 void Client::shutdown() 
@@ -316,6 +312,12 @@ void Client::shutdown()
   client_lock.Unlock();
   monclient->shutdown();
   messenger->shutdown();
+
+  if (logger) {
+    cct->get_perfcounters_collection()->remove(logger);
+    delete logger;
+    logger = NULL;
+  }
 }
 
 
@@ -787,7 +789,7 @@ Inode* Client::insert_trace(MetaRequest *request, int mds)
     request->readdir_end = end;
     request->readdir_num = numdn;
 
-    map<string,Dentry*>::iterator pd = dir->dentry_map.lower_bound(request->readdir_start);
+    map<string,Dentry*>::iterator pd = dir->dentry_map.upper_bound(request->readdir_start);
 
     frag_t fg = request->readdir_frag;
     Inode *diri = in;
@@ -1100,8 +1102,8 @@ int Client::make_request(MetaRequest *request,
   utime_t lat = ceph_clock_now(cct);
   lat -= request->sent_stamp;
   ldout(cct, 20) << "lat " << lat << dendl;
-  client_counters->fset(l_c_lat,(double)lat);
-  client_counters->fset(l_c_reply,(double)lat);
+  logger->finc(l_c_lat,(double)lat);
+  logger->finc(l_c_reply,(double)lat);
 
   request->put();
 
@@ -3288,26 +3290,20 @@ void Client::unmount()
     put_inode(cwd);
   cwd = NULL;
 
-  // NOTE: i'm assuming all caches are already flushing (because all files are closed).
-
   // clean up any unclosed files
-  if (!fd_map.empty())
-    std::cerr << "Warning: Some files were not closed prior to unmounting;\n"
-	      << "Ceph is closing them now.\n";
   while (!fd_map.empty()) {
-    int fd = fd_map.begin()->first;
-    assert(fd_map.count(fd));
-    Fh *fh = fd_map[fd];
-    lderr(cct) << " destroying lost open file " << fh << " on " << *fh->inode << dendl;
+    Fh *fh = fd_map.begin()->second;
+    fd_map.erase(fd_map.begin());
+    ldout(cct, 0) << " destroying lost open file " << fh << " on " << *fh->inode << dendl;
     _release_fh(fh);
-    fd_map.erase(fd);
   }
 
   _ll_drop_pins();
 
-  // empty lru cache
-  lru.lru_set_max(0);
-  trim_cache();
+  while (unsafe_sync_write > 0) {
+    ldout(cct, 0) << unsafe_sync_write << " unsafe_sync_writes, waiting"  << dendl;
+    mount_cond.Wait(client_lock);
+  }
 
   if (cct->_conf->client_oc) {
     // flush/release all buffered data
@@ -3334,7 +3330,10 @@ void Client::unmount()
   flush_caps();
   wait_sync_caps(last_flush_seq);
 
-  //if (0) {// hack
+  // empty lru cache
+  lru.lru_set_max(0);
+  trim_cache();
+
   while (lru.lru_get_size() > 0 || 
          !inode_map.empty()) {
     ldout(cct, 2) << "cache still has " << lru.lru_get_size() 
@@ -3346,16 +3345,6 @@ void Client::unmount()
   }
   assert(lru.lru_get_size() == 0);
   assert(inode_map.empty());
-  //}
-
-  // unsafe writes
-  if (!cct->_conf->client_oc) {
-    while (unsafe_sync_write > 0) {
-      ldout(cct, 0) << unsafe_sync_write << " unsafe_sync_writes, waiting" 
-              << dendl;
-      mount_cond.Wait(client_lock);
-    }
-  }
 
   // stop tracing
   if (!cct->_conf->client_trace.empty()) {
@@ -4151,9 +4140,9 @@ int Client::opendir(const char *relpath, dir_result_t **dirpp)
 
 int Client::_opendir(Inode *in, dir_result_t **dirpp, int uid, int gid) 
 {
-  *dirpp = new dir_result_t(in);
   if (!in->is_dir())
     return -ENOTDIR;
+  *dirpp = new dir_result_t(in);
   (*dirpp)->set_frag(in->dirfragtree[0]);
   if (in->dir)
     (*dirpp)->release_count = in->dir->release_count;
@@ -4239,7 +4228,7 @@ void Client::fill_dirent(struct dirent *de, const char *name, int type, uint64_t
   de->d_name[255] = '\0';
 #ifndef __CYGWIN__
   de->d_ino = ino;
-#ifndef DARWIN
+#if !defined(DARWIN) && !defined(__FreeBSD__)
   de->d_off = next_off;
 #endif
   de->d_reclen = 1;
@@ -4366,7 +4355,7 @@ int Client::_readdir_cache_cb(dir_result_t *dirp, add_dirent_cb_t cb, void *p)
   if (!dir) {
     ldout(cct, 10) << " dir is empty" << dendl;
     dirp->set_end();
-    return 1;
+    return 0;
   }
 
   map<string,Dentry*>::iterator pd;
@@ -4414,7 +4403,7 @@ int Client::_readdir_cache_cb(dir_result_t *dirp, add_dirent_cb_t cb, void *p)
 
   ldout(cct, 10) << "_readdir_cache_cb " << dirp << " on " << dirp->inode->ino << " at end" << dendl;
   dirp->set_end();
-  return 1;
+  return 0;
 }
 
 int Client::readdir_r_cb(dir_result_t *d, add_dirent_cb_t cb, void *p)
@@ -4547,7 +4536,7 @@ int Client::readdir_r_cb(dir_result_t *d, add_dirent_cb_t cb, void *p)
     }
 
     dirp->set_end();
-    return 1;
+    return 0;
   }
   assert(0);
   return 0;
@@ -4575,12 +4564,13 @@ struct single_readdir {
   bool full;
 };
 
-static int _readdir_single_dirent_cb(void *p, struct dirent *de, struct stat *st, int stmask, off_t off)
+static int _readdir_single_dirent_cb(void *p, struct dirent *de, struct stat *st,
+				     int stmask, off_t off)
 {
   single_readdir *c = (single_readdir *)p;
 
   if (c->full)
-    return -1;
+    return -1;  // already filled this dirent
 
   *c->de = *de;
   if (c->st)
@@ -4591,7 +4581,7 @@ static int _readdir_single_dirent_cb(void *p, struct dirent *de, struct stat *st
   return 0;  
 }
 
-struct dirent * Client::readdir(dir_result_t *d)
+struct dirent *Client::readdir(dir_result_t *d)
 {
   int ret;
   static int stmask;
@@ -4603,19 +4593,11 @@ struct dirent * Client::readdir(dir_result_t *d)
   sr.stmask = &stmask;
   sr.full = false;
 
-  /*
-   * Return mechanisms are non-obvious (callback appears intended for multi-read mechanism like ceph-fuse)
-   * readdir_r_cb=0 end of directory reached on prior call
-   * readdir_r_cb=0 entry filled and offset now at end of the directory
-   * readdir_r_cb=-1 entry is filled successfully, not end of dir
-   * readdir_r_cb=-(other) on error
-   * callback leaves sr.full=false when 'offset is at end of directory'
-   * callback may leave sr.full=false on error
-   * callback sets sr.full=true on 'successfully read dirent'
-   */
+  // our callback fills the dirent and sets sr.full=true on first
+  // call, and returns -1 the second time around.
   ret = readdir_r_cb(d, _readdir_single_dirent_cb, (void *)&sr);
   if (ret < -1) {
-    errno = -ret;
+    errno = -ret;  // this sucks.
     return (dirent *) NULL;
   }
   if (sr.full) {
@@ -4632,8 +4614,10 @@ int Client::readdirplus_r(dir_result_t *d, struct dirent *de, struct stat *st, i
   sr.stmask = stmask;
   sr.full = false;
 
+  // our callback fills the dirent and sets sr.full=true on first
+  // call, and returns -1 the second time around.
   int r = readdir_r_cb(d, _readdir_single_dirent_cb, (void *)&sr);
-  if (r < 0)
+  if (r < -1)
     return r;
   if (sr.full)
     return 1;
@@ -4680,12 +4664,17 @@ int Client::_getdents(dir_result_t *dir, char *buf, int buflen, bool fullent)
   gr.pos = 0;
 
   int r = readdir_r_cb(dir, _readdir_getdent_cb, (void *)&gr);
-  if (r < 0) 
-    return r;
 
-  if (gr.pos == 0)
-    return -ERANGE;
-
+  if (r < 0) { // some error
+    if (r == -1) { // buffer ran out of space
+      if (gr.pos) { // but we got some entries already!
+        return gr.pos;
+      } // or we need a larger buffer
+      return -ERANGE;
+    } else { // actual error, return it
+      return r;
+    }
+  }
   return gr.pos;
 }
 
@@ -4799,7 +4788,7 @@ int Client::lookup_hash(inodeno_t ino, inodeno_t dirino, const char *name)
   path2.push_dentry(string(f));
   req->set_filepath2(path2);
 
-  int r = make_request(req, -1, -1, NULL, rand() % mdsmap->get_num_mds());
+  int r = make_request(req, -1, -1, NULL, rand() % mdsmap->get_num_in_mds());
   ldout(cct, 3) << "lookup_hash exit(" << ino << ", #" << dirino << "/" << name << ") = " << r << dendl;
   return r;
 }
@@ -4813,7 +4802,7 @@ int Client::lookup_ino(inodeno_t ino)
   filepath path(ino);
   req->set_filepath(path);
 
-  int r = make_request(req, -1, -1, NULL, rand() % mdsmap->get_num_mds());
+  int r = make_request(req, -1, -1, NULL, rand() % mdsmap->get_num_in_mds());
   ldout(cct, 3) << "lookup_ino exit(" << ino << ") = " << r << dendl;
   return r;
 }
@@ -5139,12 +5128,8 @@ int Client::_read_async(Fh *f, uint64_t off, uint64_t len, bufferlist *bl)
   Cond cond;
   bool done = false;
   Context *onfinish = new C_SafeCond(&flock, &cond, &done, &rvalue);
-  if (in->snapid == CEPH_NOSNAP)
-    r = objectcacher->file_read(&in->oset, &in->layout, in->snapid,
-				off, len, bl, 0, onfinish);
-  else
-    r = objectcacher->file_read(&in->oset, &in->layout, in->snapid,
-				off, len, bl, 0, onfinish);
+  r = objectcacher->file_read(&in->oset, &in->layout, in->snapid,
+                              off, len, bl, 0, onfinish);
   if (r == 0) {
     while (!done) 
       cond.Wait(client_lock);
@@ -5175,7 +5160,7 @@ int Client::_read_sync(Fh *f, uint64_t off, uint64_t len, bufferlist *bl)
     
     int wanted = left;
     filer->read_trunc(in->ino, &in->layout, in->snapid,
-		      pos, left, &tbl, filer_flags,
+		      pos, left, &tbl, 0,
 		      in->truncate_size, in->truncate_seq,
 		      onfinish);
     while (!done)
@@ -5344,7 +5329,7 @@ int Client::_write(Fh *f, int64_t offset, uint64_t size, const char *buf)
     get_cap_ref(in, CEPH_CAP_FILE_BUFFER);  // released by onsafe callback
     
     filer->write_trunc(in->ino, &in->layout, in->snaprealm->get_snap_context(),
-		       offset, size, bl, ceph_clock_now(cct), filer_flags,
+		       offset, size, bl, ceph_clock_now(cct), 0,
 		       in->truncate_size, in->truncate_seq,
 		       onfinish, onsafe);
     
@@ -5355,7 +5340,7 @@ int Client::_write(Fh *f, int64_t offset, uint64_t size, const char *buf)
   // time
   utime_t lat = ceph_clock_now(cct);
   lat -= start;
-  client_counters->fset(l_c_wrlat,(double)lat);
+  logger->finc(l_c_wrlat,(double)lat);
     
   // assume success for now.  FIXME.
   uint64_t totalwritten = size;
@@ -5566,7 +5551,7 @@ int Client::statfs(const char *path, struct statvfs *stbuf)
   stbuf->f_bfree = stats.kb_avail >> (CEPH_BLOCK_SHIFT - 10);
   stbuf->f_bavail = stats.kb_avail >> (CEPH_BLOCK_SHIFT - 10);
   stbuf->f_files = stats.num_objects;
-  stbuf->f_frsize = PAGE_SIZE;
+  stbuf->f_frsize = CEPH_PAGE_SIZE;
   stbuf->f_ffree = -1;
   stbuf->f_favail = -1;
   stbuf->f_fsid = -1;       // ??
@@ -6824,7 +6809,7 @@ int Client::get_pool_replication(int64_t pool)
   return osdmap->get_pg_pool(pool)->get_size();
 }
 
-int Client::get_file_stripe_address(int fd, loff_t offset, string& address)
+int Client::get_file_stripe_address(int fd, loff_t offset, vector<entity_addr_t>& address)
 {
   Mutex::Locker lock(client_lock);
 
@@ -6843,15 +6828,12 @@ int Client::get_file_stripe_address(int fd, loff_t offset, string& address)
   osdmap->pg_to_acting_osds(pg, osds);
   if (!osds.size())
     return -EINVAL;
-  
-  // now we have the osd(s)
-  entity_addr_t addr = osdmap->get_addr(osds[0]);
-  
-  // now we need to turn it into a string
-  char foo[30];
-  __u8 *quad = (__u8*) &addr.in4_addr().sin_addr;
-  snprintf(foo, sizeof(foo), "%d.%d.%d.%d", (int)quad[0], (int)quad[1], (int)quad[2], (int)quad[3]);
-  address = foo;
+
+  for (unsigned i = 0; i < osds.size(); i++) {
+    entity_addr_t addr = osdmap->get_addr(osds[i]);
+    address.push_back(addr);
+  }
+
   return 0;
 }
 
@@ -6926,11 +6908,13 @@ bool Client::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool 
 void Client::set_filer_flags(int flags)
 {
   Mutex::Locker l(client_lock);
-  filer_flags |= flags;
+  assert(flags == CEPH_OSD_FLAG_LOCALIZE_READS);
+  objecter->add_global_op_flags(flags);
 }
 
 void Client::clear_filer_flags(int flags)
 {
   Mutex::Locker l(client_lock);
-  filer_flags &= ~flags;
+  assert(flags == CEPH_OSD_FLAG_LOCALIZE_READS);
+  objecter->clear_global_op_flag(flags);
 }

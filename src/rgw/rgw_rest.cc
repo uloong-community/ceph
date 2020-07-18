@@ -100,7 +100,7 @@ void set_req_state_err(struct req_state *s, int err_no)
     s->err.s3_code = r->s3_code;
     return;
   }
-  dout(0) << "set_req_state_err err_no=" << err_no << " resorting to 500" << dendl;
+  dout(0) << "WARNING: set_req_state_err err_no=" << err_no << " resorting to 500" << dendl;
 
   s->err.http_ret = 500;
   s->err.s3_code = "UnknownError";
@@ -224,6 +224,7 @@ void abort_early(struct req_state *s, int err_no)
   dump_errno(s);
   end_header(s);
   flush_formatter_to_req_state(s, s->formatter);
+  perfcounter->inc(l_rgw_failed_req);
 }
 
 void dump_continue(struct req_state *s)
@@ -256,7 +257,7 @@ int RGWPutObj_REST::get_params()
   return 0;
 }
 
-int RGWPutObj_REST::get_data()
+int RGWPutObj_REST::get_data(bufferlist& bl)
 {
   size_t cl;
   if (s->length) {
@@ -269,27 +270,16 @@ int RGWPutObj_REST::get_data()
 
   int len = 0;
   if (cl) {
-    data = (char *)malloc(cl);
-    if (!data)
-       return -ENOMEM;
+    bufferptr bp(cl);
 
-    CGI_GetStr(s, data, cl, len);
+    CGI_GetStr(s, bp.c_str(), cl, len);
+    bl.append(bp);
   }
 
   if (!ofs)
     supplied_md5_b64 = s->env->get("HTTP_CONTENT_MD5");
 
   return len;
-}
-
-int RGWCopyObj_REST::get_params()
-{
-  if_mod = s->env->get("HTTP_X_AMZ_COPY_IF_MODIFIED_SINCE");
-  if_unmod = s->env->get("HTTP_X_AMZ_COPY_IF_UNMODIFIED_SINCE");
-  if_match = s->env->get("HTTP_X_AMZ_COPY_IF_MATCH");
-  if_nomatch = s->env->get("HTTP_X_AMZ_COPY_IF_NONE_MATCH");
-
-  return 0;
 }
 
 int RGWPutACLs_REST::get_params()
@@ -783,6 +773,8 @@ int RGWHandler_REST::preprocess(struct req_state *s, FCGX_Request *fcgx)
     s->op = OP_HEAD;
   else if (strcmp(s->method, "POST") == 0)
     s->op = OP_POST;
+  else if (strcmp(s->method, "COPY") == 0)
+    s->op = OP_COPY;
   else
     s->op = OP_UNKNOWN;
 
@@ -793,9 +785,7 @@ int RGWHandler_REST::preprocess(struct req_state *s, FCGX_Request *fcgx)
   switch (s->op) {
   case OP_PUT:
     if (s->object && !s->args.sub_resource_exists("acl")) {
-      if (!s->length)
-        ret = -ERR_LENGTH_REQUIRED;
-      else if (*s->length == '\0')
+      if (s->length && *s->length == '\0')
         ret = -EINVAL;
     }
     if (s->length)
@@ -820,11 +810,6 @@ int RGWHandler_REST::preprocess(struct req_state *s, FCGX_Request *fcgx)
 
   init_auth_info(s);
 
-  const char *cacl = s->env->get("HTTP_X_AMZ_ACL");
-  if (cacl)
-    s->canned_acl = cacl;
-
-  s->copy_source = s->env->get("HTTP_X_AMZ_COPY_SOURCE");
   s->http_auth = s->env->get("HTTP_AUTHORIZATION");
 
   if (g_conf->rgw_print_continue) {
@@ -834,7 +819,7 @@ int RGWHandler_REST::preprocess(struct req_state *s, FCGX_Request *fcgx)
   return ret;
 }
 
-int RGWHandler_REST::read_permissions()
+int RGWHandler_REST::read_permissions(RGWOp *op_obj)
 {
   bool only_bucket;
 
@@ -855,11 +840,13 @@ int RGWHandler_REST::read_permissions()
   case OP_DELETE:
     only_bucket = true;
     break;
+  case OP_COPY: // op itself will read and verify the permissions
+    return 0;
   default:
     return -EINVAL;
   }
 
-  return do_read_permissions(only_bucket);
+  return do_read_permissions(op_obj, only_bucket);
 }
 
 RGWOp *RGWHandler_REST::get_op()
@@ -880,6 +867,9 @@ RGWOp *RGWHandler_REST::get_op()
      break;
    case OP_POST:
      op = get_post_op();
+     break;
+   case OP_COPY:
+     op = get_copy_op();
      break;
    default:
      return NULL;

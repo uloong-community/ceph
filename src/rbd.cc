@@ -27,6 +27,8 @@
 
 #include "include/intarith.h"
 
+#include "include/compat.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -41,7 +43,13 @@
 
 #include "include/rbd_types.h"
 
+#if defined(__linux__)
 #include <linux/fs.h>
+#endif
+
+#if defined(__FreeBSD__)
+#include <sys/param.h>
+#endif
 
 #include "include/fiemap.h"
 
@@ -58,10 +66,8 @@ void usage()
        << "  <ls | list> [pool-name]                   list rbd images\n"
        << "  info <--snap=name> [image-name]           show information about image size,\n"
        << "                                            striping, etc.\n"
-       << "  create [image-name]                       create an empty image (requires size\n"
-       << "                                            param)\n"
-       << "  resize [image-name]                       resize (expand or contract) image\n"
-       << "                                            (requires size param)\n"
+       << "  create <--order=bits> [--size MB] [name]  create an empty image\n"
+       << "  resize [--size MB] [image-name]           resize (expand or contract) image\n"
        << "  rm [image-name]                           delete an image\n"
        << "  export <--snap=name> [image-name] [path]  export image to file\n"
        << "  import [path] [dst-image]                 import image from file (dest defaults\n"
@@ -72,11 +78,14 @@ void usage()
        << "  snap create <--snap=name> [image-name]    create a snapshot\n"
        << "  snap rollback <--snap=name> [image-name]  rollback image head to snapshot\n"
        << "  snap rm <--snap=name> [image-name]        deletes a snapshot\n"
+       << "  snap purge [image-name]                   deletes all snapshots\n"
        << "  watch [image-name]                        watch events on image\n"
        << "  map [image-name]                          map the image to a block device\n"
        << "                                            using the kernel\n"
        << "  unmap [device]                            unmap a rbd device that was\n"
        << "                                            mapped by the kernel\n"
+       << "  showmapped                                show the rbd images mapped\n"
+       << "                                            by the kernel\n"
        << "\n"
        << "Other input options:\n"
        << "  -p, --pool <pool>            source pool name\n"
@@ -86,10 +95,12 @@ void usage()
        << "  --dest-pool <name>           destination pool name\n"
        << "  --path <path-name>           path name for import/export (if not specified)\n"
        << "  --size <size in MB>          size parameter for create and resize commands\n"
+       << "  --order <bits>               the object size in bits, such that the objects\n"
+       << "                               are (1 << order) bytes. Default is 22 (4 MB).\n"
        << "\n"
        << "For the map command:\n"
        << "  --user <username>            rados user to authenticate as\n"
-       << "  --secret <path>              file containing secret key for use with authx\n";
+       << "  --secret <path>              file containing secret key for use with cephx\n";
 }
 
 void usage_exit()
@@ -245,6 +256,25 @@ static int do_rollback_snap(librbd::Image& image, const char *snapname)
     pc.fail();
     return r;
   }
+  pc.finish();
+  return 0;
+}
+
+static int do_purge_snaps(librbd::Image& image)
+{
+  MyProgressContext pc("Removing all snapshots");
+  std::vector<librbd::snap_info_t> snaps;
+  int r = image.snap_list(snaps);
+  if (r < 0) {
+    pc.fail();
+    return r;
+  }
+
+  for (size_t i = 0; i < snaps.size(); ++i) {
+    image.snap_remove(snaps[i].name.c_str());
+    pc.update_progress(i + 1, snaps.size());
+  }
+
   pc.finish();
   return 0;
 }
@@ -557,9 +587,11 @@ static int do_watch(librados::IoCtx& pp, const char *imgname)
   return 0;
 }
 
-static int do_kernel_add(const char *poolname, const char *imgname, const char *secretfile, const char *user)
+static int do_kernel_add(const char *poolname, const char *imgname,
+			 const char *snapname, const char *secretfile,
+			 const char *user)
 {
-  MonMap monmap(ceph_clock_now(g_ceph_context));
+  MonMap monmap;
   int r = MonClient::build_initial_monmap(g_ceph_context, monmap);
   if (r < 0)
     return r;
@@ -574,23 +606,31 @@ static int do_kernel_add(const char *poolname, const char *imgname, const char *
 
   oss << " name=" << user;
 
+  char key_name[strlen(user) + strlen("client.")];
+  snprintf(key_name, sizeof(key_name), "client.%s", user);
+  char secret_buf[MAX_SECRET_LEN];
+  char *secret = NULL;
   if (secretfile) {
-    char secret[MAX_SECRET_LEN];
-    r = read_secret_from_file(secretfile, secret, sizeof(secret));
+    r = read_secret_from_file(secretfile, secret_buf, sizeof(secret_buf));
     if (r < 0)
       return r;
+    secret = secret_buf;
+  }
 
+  if (secret || is_kernel_secret(key_name)) {
     char option[MAX_SECRET_LEN + 7];
-    char key_name[strlen(user) + strlen("client.")];
-    snprintf(key_name, sizeof(key_name), "client.%s", user);
     r = get_secret_option(secret, key_name, option, sizeof(option));
-    if (r < 0)
+    if (r < 0) {
       return r;
-
+    }
     oss << "," << option;
   }
 
   oss << " " << poolname << " " << imgname;
+
+  if (snapname) {
+    oss << " " << snapname;
+  }
 
   // write to /sys/bus/rbd/add
   int fd = open("/sys/bus/rbd/add", O_WRONLY);
@@ -795,6 +835,7 @@ enum {
   OPT_SNAP_ROLLBACK,
   OPT_SNAP_REMOVE,
   OPT_SNAP_LIST,
+  OPT_SNAP_PURGE,
   OPT_WATCH,
   OPT_MAP,
   OPT_UNMAP,
@@ -846,6 +887,8 @@ static int get_cmd(const char *cmd, bool snapcmd)
     if (strcmp(cmd, "ls") == 0||
         strcmp(cmd, "list") == 0)
       return OPT_SNAP_LIST;
+    if (strcmp(cmd, "purge") == 0)
+      return OPT_SNAP_PURGE;
   }
 
   return OPT_NO_CMD;
@@ -959,6 +1002,7 @@ int main(int argc, const char **argv)
       case OPT_SNAP_ROLLBACK:
       case OPT_SNAP_REMOVE:
       case OPT_SNAP_LIST:
+      case OPT_SNAP_PURGE:
       case OPT_WATCH:
       case OPT_MAP:
 	set_conf_param(v, &imgname, NULL);
@@ -975,6 +1019,9 @@ int main(int argc, const char **argv)
       case OPT_COPY:
       case OPT_RENAME:
 	set_conf_param(v, &imgname, &destname);
+	break;
+      case OPT_SHOWMAPPED:
+	usage_exit();
 	break;
       default:
 	assert(0);
@@ -1009,7 +1056,8 @@ int main(int argc, const char **argv)
 		      (char **)&imgname, (char **)&snapname);
   if (snapname && opt_cmd != OPT_SNAP_CREATE && opt_cmd != OPT_SNAP_ROLLBACK &&
       opt_cmd != OPT_SNAP_REMOVE && opt_cmd != OPT_INFO &&
-      opt_cmd != OPT_EXPORT && opt_cmd != OPT_COPY) {
+      opt_cmd != OPT_EXPORT && opt_cmd != OPT_COPY &&
+      opt_cmd != OPT_MAP) {
     cerr << "error: snapname specified for a command that doesn't use it" << std::endl;
     usage_exit();
   }
@@ -1034,7 +1082,9 @@ int main(int argc, const char **argv)
     usage_exit();
   }
 
-  bool talk_to_cluster = (opt_cmd != OPT_MAP && opt_cmd != OPT_UNMAP);
+  bool talk_to_cluster = (opt_cmd != OPT_MAP &&
+			  opt_cmd != OPT_UNMAP &&
+			  opt_cmd != OPT_SHOWMAPPED);
   if (talk_to_cluster && rados.init_with_context(g_ceph_context) < 0) {
     cerr << "error: couldn't initialize rados!" << std::endl;
     exit(1);
@@ -1057,8 +1107,8 @@ int main(int argc, const char **argv)
   if (imgname && talk_to_cluster &&
       (opt_cmd == OPT_RESIZE || opt_cmd == OPT_INFO || opt_cmd == OPT_SNAP_LIST ||
        opt_cmd == OPT_SNAP_CREATE || opt_cmd == OPT_SNAP_ROLLBACK ||
-       opt_cmd == OPT_SNAP_REMOVE || opt_cmd == OPT_EXPORT || opt_cmd == OPT_WATCH ||
-       opt_cmd == OPT_COPY)) {
+       opt_cmd == OPT_SNAP_REMOVE || opt_cmd == OPT_SNAP_PURGE ||
+       opt_cmd == OPT_EXPORT || opt_cmd == OPT_WATCH || opt_cmd == OPT_COPY)) {
     r = rbd.open(io_ctx, image, imgname);
     if (r < 0) {
       cerr << "error opening image " << imgname << ": " << cpp_strerror(-r) << std::endl;
@@ -1135,7 +1185,13 @@ int main(int argc, const char **argv)
   case OPT_RM:
     r = do_delete(rbd, io_ctx, imgname);
     if (r < 0) {
-      cerr << "delete error: " << cpp_strerror(-r) << std::endl;
+      if (r == -EBUSY) {
+	cerr << "delete error: image has snapshots - these must be deleted"
+	     << " with 'rbd snap purge' before the image can be removed."
+	     << std::endl;
+      } else {
+	cerr << "delete error: " << cpp_strerror(-r) << std::endl;
+      }
       exit(1);
     }
     break;
@@ -1196,6 +1252,18 @@ int main(int argc, const char **argv)
     }
     break;
 
+  case OPT_SNAP_PURGE:
+    if (!imgname) {
+      usage();
+      exit(1);
+    }
+    r = do_purge_snaps(image);
+    if (r < 0) {
+      cerr << "removing snaps failed: " << cpp_strerror(-r) << std::endl;
+      exit(1);
+    }
+    break;
+
   case OPT_EXPORT:
     if (!path) {
       cerr << "pathname should be specified" << std::endl;
@@ -1237,7 +1305,7 @@ int main(int argc, const char **argv)
     break;
 
   case OPT_MAP:
-    r = do_kernel_add(poolname, imgname, secretfile, user);
+    r = do_kernel_add(poolname, imgname, snapname, secretfile, user);
     if (r < 0) {
       cerr << "add failed: " << cpp_strerror(-r) << std::endl;
       exit(1);

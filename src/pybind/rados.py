@@ -1,11 +1,14 @@
 """librados Python ctypes wrapper
 Copyright 2011, Hannu Valtonen <hannu.valtonen@ormod.com>
 """
-from ctypes import CDLL, c_char_p, c_size_t, c_void_p, c_int, \
-    create_string_buffer, byref, Structure, c_uint64, c_ubyte, pointer
+from ctypes import CDLL, c_char_p, c_size_t, c_void_p, c_int, c_long, \
+    create_string_buffer, byref, Structure, c_uint64, c_ubyte, pointer, \
+    CFUNCTYPE
+import threading
 import ctypes
 import errno
 import time
+from datetime import datetime
 
 ANONYMOUS_AUID = 0xffffffffffffffff
 ADMIN_AUID = 0
@@ -207,11 +210,11 @@ Rados object in state %s." % (self.state))
                             self.cluster, c_char_p(pool_name))
             else:
                 ret = self.librados.rados_pool_create_with_all(
-                            self.cluster, c_char_p(pool_name), c_ubyte(auid),
+                            self.cluster, c_char_p(pool_name), c_uint64(auid),
                             c_ubyte(crush_rule))
         elif (crush_rule == None):
             ret = self.librados.rados_pool_create_with_auid(
-                        self.cluster, c_char_p(pool_name), c_ubyte(auid))
+                        self.cluster, c_char_p(pool_name), c_uint64(auid))
         else:
             ret = self.librados.rados_pool_create_with_crush_rule(
                         self.cluster, c_char_p(pool_name), c_ubyte(crush_rule))
@@ -225,6 +228,19 @@ Rados object in state %s." % (self.state))
         ret = self.librados.rados_pool_delete(self.cluster, c_char_p(pool_name))
         if ret < 0:
             raise make_ex(ret, "error deleting pool '%s'" % pool_name)
+
+    def list_pools(self):
+        self.require_state("connected")
+        size = c_size_t(512)
+        while True:
+            c_names = create_string_buffer(size.value)
+            ret = self.librados.rados_pool_list(self.cluster,
+                                                byref(c_names), size)
+            if ret > size.value:
+                size = c_size_t(ret)
+            else:
+                break
+        return filter(lambda name: name != '', c_names.raw.split('\0'))
 
     def open_ioctx(self, ioctx_name):
         self.require_state("connected")
@@ -252,10 +268,12 @@ class ObjectIterator(object):
 
     def next(self):
         key = c_char_p()
-        ret = self.ioctx.librados.rados_objects_list_next(self.ctx, byref(key))
+        locator = c_char_p()
+        ret = self.ioctx.librados.rados_objects_list_next(self.ctx, byref(key),
+                                                          byref(locator))
         if ret < 0:
             raise StopIteration()
-        return Object(self.ioctx, key.value)
+        return Object(self.ioctx, key.value, locator.value)
 
     def __del__(self):
         self.ioctx.librados.rados_objects_list_close(self.ctx)
@@ -340,11 +358,39 @@ class Snap(object):
 
     def get_timestamp(self):
         snap_time = c_long(0)
-        ret = rados_ioctx_snap_get_stamp(self.ioctx.io, self.snap_id,
-                                        byref(snap_time))
+        ret = self.ioctx.librados.rados_ioctx_snap_get_stamp(
+            self.ioctx.io, self.snap_id,
+            byref(snap_time))
         if (ret != 0):
             raise make_ex(ret, "rados_ioctx_snap_get_stamp error")
-        return date.fromtimestamp(snap_time)
+        return datetime.fromtimestamp(snap_time.value)
+
+class Completion(object):
+    """completion object"""
+    def __init__(self, ioctx, rados_comp, oncomplete, onsafe):
+        self.rados_comp = rados_comp
+        self.oncomplete = oncomplete
+        self.onsafe = onsafe
+        self.ioctx = ioctx
+
+    def wait_for_safe(self):
+        return self.ioctx.librados.rados_aio_is_safe(
+            self.rados_comp
+            )
+
+    def wait_for_complete(self):
+        return self.ioctx.librados.rados_aio_is_complete(
+            self.rados_comp
+            )
+
+    def get_return_value(self):
+        return self.ioctx.librados.rados_aio_get_return_value(
+            self.rados_comp)
+
+    def __del__(self):
+        self.ioctx.librados.rados_aio_release(
+            self.rados_comp
+            )
 
 class Ioctx(object):
     """rados.Ioctx object"""
@@ -353,6 +399,13 @@ class Ioctx(object):
         self.librados = librados
         self.io = io
         self.state = "open"
+        self.locator_key = ""
+        self.safe_cbs = {}
+        self.complete_cbs = {}
+        RADOS_CB = CFUNCTYPE(c_int, c_void_p, c_void_p)
+        self.__aio_safe_cb_c = RADOS_CB(self.__aio_safe_cb)
+        self.__aio_complete_cb_c = RADOS_CB(self.__aio_complete_cb)
+        self.lock = threading.Lock()
 
     def __enter__(self):
         return self
@@ -364,6 +417,113 @@ class Ioctx(object):
     def __del__(self):
         self.close()
 
+    def __aio_safe_cb(self, completion, _):
+        cb = None
+        with self.lock:
+            cb = self.safe_cbs[completion]
+            del self.safe_cbs[completion]
+        cb.onsafe(cb)
+        return 0
+
+    def __aio_complete_cb(self, completion, _):
+        cb = None
+        with self.lock:
+            cb = self.complete_cbs[completion]
+            del self.complete_cbs[completion]
+        cb.oncomplete(cb)
+        return 0
+
+    def __get_completion(self, oncomplete, onsafe):
+        completion = c_void_p(0)
+        complete_cb = None
+        safe_cb = None
+        if oncomplete:
+            complete_cb = self.__aio_complete_cb_c
+        if onsafe:
+            safe_cb = self.__aio_safe_cb_c
+        ret = self.librados.rados_aio_create_completion(
+            c_void_p(0),
+            complete_cb,
+            safe_cb,
+            byref(completion)
+            )
+        if ret < 0:
+            raise make_ex(ret, "error getting a completion")
+        with self.lock:
+            completion_obj = Completion(self, completion, oncomplete, onsafe)
+            if oncomplete:
+                self.complete_cbs[completion.value] = completion_obj
+            if onsafe:
+                self.safe_cbs[completion.value] = completion_obj
+        return completion_obj
+
+    def aio_write(self, object_name, to_write, offset=0,
+                  oncomplete=None, onsafe=None):
+        completion = self.__get_completion(oncomplete, onsafe)
+        ret = self.librados.rados_aio_write(
+            self.io,
+            c_char_p(object_name),
+            completion.rados_comp,
+            c_char_p(to_write),
+            c_size_t(len(to_write)),
+            c_uint64(offset))
+        if ret < 0:
+            raise make_ex(ret, "error writing object %s" % object_name)
+        return completion
+
+    def aio_write_full(self, object_name, to_write,
+                       oncomplete=None, onsafe=None):
+        completion = self.__get_completion(oncomplete, onsafe)
+        ret = self.librados.rados_aio_write_full(
+            self.io,
+            c_char_p(object_name),
+            completion.rados_comp,
+            c_char_p(to_write),
+            c_size_t(len(to_write)))
+        if ret < 0:
+            raise make_ex(ret, "error writing object %s" % object_name)
+        return completion
+
+    def aio_append(self, object_name, to_append, oncomplete=None, onsafe=None):
+        completion = self.__get_completion(oncomplete, onsafe)
+        ret = self.librados.rados_aio_append(
+            self.io,
+            c_char_p(object_name),
+            completion.rados_comp,
+            c_char_p(to_append),
+            c_size_t(len(to_append)))
+        if ret < 0:
+            raise make_ex(ret, "error appending to object %s" % object_name)
+        return completion
+
+    def aio_flush(self):
+        ret = self.librados.rados_aio_flush(
+            self.io)
+        if ret < 0:
+            raise make_ex(ret, "error flushing")
+
+    def aio_read(self, object_name, length, offset, oncomplete):
+        """
+        oncomplete will be called with the returned read value as
+        well as the completion:
+
+        oncomplete(completion, data_read)
+        """
+        buf = create_string_buffer(length)
+        def oncomplete_(completion):
+            return oncomplete(completion, buf.value)
+        completion = self.__get_completion(oncomplete_, None)
+        ret = self.librados.rados_aio_read(
+            self.io,
+            c_char_p(object_name),
+            completion.rados_comp,
+            buf,
+            c_size_t(length),
+            c_uint64(offset))
+        if ret < 0:
+            raise make_ex(ret, "error reading %s" % object_name)
+        return completion
+
     def require_ioctx_open(self):
         if self.state != "open":
             raise IoctxStateError("The pool is %s" % self.state)
@@ -371,7 +531,7 @@ class Ioctx(object):
     def change_auid(self, auid):
         self.require_ioctx_open()
         ret = self.librados.rados_ioctx_pool_set_auid(self.io,\
-                ctypes.c_int64(auid))
+                ctypes.c_uint64(auid))
         if ret < 0:
             raise make_ex(ret, "error changing auid of '%s' to %lld" %\
                 (self.name, auid))
@@ -380,11 +540,12 @@ class Ioctx(object):
         self.require_ioctx_open()
         if not isinstance(loc_key, str):
             raise TypeError('loc_key must be a string')
-        ret = self.librados.rados_ioctx_locator_set_key(self.io,\
+        self.librados.rados_ioctx_locator_set_key(self.io,\
                 c_char_p(loc_key))
-        if ret < 0:
-            raise make_ex(ret, "error changing locator key of '%s' to '%s'" %\
-                (self.name, loc_key))
+        self.locator_key = loc_key
+
+    def get_locator_key(self):
+        return self.locator_key
 
     def close(self):
         if self.state == "open":
@@ -435,7 +596,7 @@ written." % (self.name, ret, length))
         ret = self.librados.rados_read(self.io, c_char_p(key), ret_buf,
                 c_size_t(length), c_uint64(offset))
         if ret < 0:
-            raise make_ex("Ioctx.read(%s): failed to read %s" % (self.name, key))
+            raise make_ex(ret, "Ioctx.read(%s): failed to read %s" % (self.name, key))
         return ctypes.string_at(ret_buf, ret)
 
     def get_stats(self):
@@ -570,13 +731,26 @@ written." % (self.name, ret, length))
         self.require_ioctx_open()
         return self.librados.rados_get_last_version(self.io)
 
+def set_object_locator(func):
+    def retfunc(self, *args, **kwargs):
+        if self.locator_key is not None:
+            old_locator = self.ioctx.get_locator_key()
+            self.ioctx.set_locator_key(self.locator_key)
+            retval = func(self, *args, **kwargs)
+            self.ioctx.set_locator_key(old_locator)
+            return retval
+        else:
+            return func(self, *args, **kwargs)
+    return retfunc
+
 class Object(object):
     """Rados object wrapper, makes the object look like a file"""
-    def __init__(self, ioctx, key):
+    def __init__(self, ioctx, key, locator_key=None):
         self.key = key
         self.ioctx = ioctx
         self.offset = 0
         self.state = "exists"
+        self.locator_key = locator_key
 
     def __str__(self):
         return "rados.Object(ioctx=%s,key=%s)" % (str(self.ioctx), self.key)
@@ -585,23 +759,27 @@ class Object(object):
         if self.state != "exists":
             raise ObjectStateError("The object is %s" % self.state)
 
+    @set_object_locator
     def read(self, length = 1024*1024):
         self.require_object_exists()
         ret = self.ioctx.read(self.key, self.offset, length)
         self.offset += len(ret)
         return ret
 
+    @set_object_locator
     def write(self, string_to_write):
         self.require_object_exists()
         ret = self.ioctx.write(self.key, string_to_write, self.offset)
         self.offset += ret
         return ret
 
+    @set_object_locator
     def remove(self):
         self.require_object_exists()
         self.ioctx.remove_object(self.key)
         self.state = "removed"
 
+    @set_object_locator
     def stat(self):
         self.require_object_exists()
         return self.ioctx.stat(self.key)
@@ -610,18 +788,22 @@ class Object(object):
         self.require_object_exists()
         self.offset = position
 
+    @set_object_locator
     def get_xattr(self, xattr_name):
         self.require_object_exists()
         return self.ioctx.get_xattr(self.key, xattr_name)
 
+    @set_object_locator
     def get_xattrs(self, xattr_name):
         self.require_object_exists()
         return self.ioctx.get_xattrs(self.key, xattr_name)
 
+    @set_object_locator
     def set_xattr(self, xattr_name, xattr_value):
         self.require_object_exists()
         return self.ioctx.set_xattr(self.key, xattr_name, xattr_value)
 
+    @set_object_locator
     def rm_xattr(self, xattr_name):
         self.require_object_exists()
         return self.ioctx.rm_xattr(self.key, xattr_name)

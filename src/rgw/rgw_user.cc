@@ -40,7 +40,7 @@ bool rgw_user_is_authenticated(RGWUserInfo& info)
  * Save the given user information to storage.
  * Returns: 0 on success, -ERR# on failure.
  */
-int rgw_store_user_info(RGWUserInfo& info)
+int rgw_store_user_info(RGWUserInfo& info, bool exclusive)
 {
   bufferlist bl;
   info.encode(bl);
@@ -55,7 +55,7 @@ int rgw_store_user_info(RGWUserInfo& info)
     RGWUserInfo inf;
     int r = rgw_get_user_info_by_swift(k.id, inf);
     if (r >= 0 && inf.user_id.compare(info.user_id) != 0) {
-      dout(0) << "can't store user info, swift id already mapped to another user" << dendl;
+      dout(0) << "WARNING: can't store user info, swift id already mapped to another user" << dendl;
       return -EEXIST;
     }
   }
@@ -68,7 +68,7 @@ int rgw_store_user_info(RGWUserInfo& info)
       RGWAccessKey& k = iter->second;
       int r = rgw_get_user_info_by_access_key(k.id, inf);
       if (r >= 0 && inf.user_id.compare(info.user_id) != 0) {
-        dout(0) << "can't store user info, access key already mapped to another user" << dendl;
+        dout(0) << "WARNING: can't store user info, access key already mapped to another user" << dendl;
         return -EEXIST;
       }
     }
@@ -80,12 +80,12 @@ int rgw_store_user_info(RGWUserInfo& info)
   ::encode(ui, uid_bl);
   ::encode(info, uid_bl);
 
-  ret = rgw_put_obj(info.user_id, ui_uid_bucket, info.user_id, uid_bl.c_str(), uid_bl.length());
+  ret = rgw_put_obj(info.user_id, ui_uid_bucket, info.user_id, uid_bl.c_str(), uid_bl.length(), exclusive);
   if (ret < 0)
     return ret;
 
   if (info.user_email.size()) {
-    ret = rgw_put_obj(info.user_id, ui_email_bucket, info.user_email, uid_bl.c_str(), uid_bl.length());
+    ret = rgw_put_obj(info.user_id, ui_email_bucket, info.user_email, uid_bl.c_str(), uid_bl.length(), exclusive);
     if (ret < 0)
       return ret;
   }
@@ -94,7 +94,7 @@ int rgw_store_user_info(RGWUserInfo& info)
     map<string, RGWAccessKey>::iterator iter = info.access_keys.begin();
     for (; iter != info.access_keys.end(); ++iter) {
       RGWAccessKey& k = iter->second;
-      ret = rgw_put_obj(k.id, ui_key_bucket, k.id, uid_bl.c_str(), uid_bl.length());
+      ret = rgw_put_obj(k.id, ui_key_bucket, k.id, uid_bl.c_str(), uid_bl.length(), exclusive);
       if (ret < 0)
         return ret;
     }
@@ -103,7 +103,7 @@ int rgw_store_user_info(RGWUserInfo& info)
   map<string, RGWAccessKey>::iterator siter;
   for (siter = info.swift_keys.begin(); siter != info.swift_keys.end(); ++siter) {
     RGWAccessKey& k = siter->second;
-    ret = rgw_put_obj(info.user_id, ui_swift_bucket, k.id, uid_bl.c_str(), uid_bl.length());
+    ret = rgw_put_obj(info.user_id, ui_swift_bucket, k.id, uid_bl.c_str(), uid_bl.length(), exclusive);
     if (ret < 0)
       return ret;
   }
@@ -201,7 +201,7 @@ static void store_buckets(string& user_id, RGWUserBuckets& buckets)
     RGWBucketEnt& entry = iter->second;
     int r = rgw_add_bucket(user_id, entry.bucket);
     if (r < 0)
-      dout(0) << "failed to store bucket information for user " << user_id << " bucket=" << entry.bucket << dendl;
+      dout(0) << "ERROR: failed to store bucket information for user " << user_id << " bucket=" << entry.bucket << dendl;
   }
 }
 
@@ -279,7 +279,7 @@ done:
    map<string, RGWBucketEnt>& m = buckets.get_buckets();
    int r = rgwstore->update_containers_stats(m);
    if (r < 0)
-     dout(0) << "could not get stats for buckets" << dendl;
+     dout(0) << "ERROR: could not get stats for buckets" << dendl;
 
   }
   return 0;
@@ -323,7 +323,7 @@ int rgw_add_bucket(string user_id, rgw_bucket& bucket)
     rgw_obj obj(ui_uid_bucket, buckets_obj_id);
     ret = rgwstore->tmap_create(obj, bucket_name, bl);
     if (ret < 0) {
-      dout(0) << "error adding bucket to directory: "
+      dout(0) << "ERROR: error adding bucket to directory: "
 		 << cpp_strerror(-ret)<< dendl;
     }
   } else {
@@ -351,7 +351,7 @@ int rgw_add_bucket(string user_id, rgw_bucket& bucket)
   return ret;
 }
 
-int rgw_remove_user_bucket_info(string user_id, rgw_bucket& bucket, bool purge_data)
+int rgw_remove_user_bucket_info(string user_id, rgw_bucket& bucket)
 {
   int ret;
 
@@ -364,7 +364,7 @@ int rgw_remove_user_bucket_info(string user_id, rgw_bucket& bucket, bool purge_d
     rgw_obj obj(ui_uid_bucket, buckets_obj_id);
     ret = rgwstore->tmap_del(obj, bucket.name);
     if (ret < 0) {
-      dout(0) << "error removing bucket from directory: "
+      dout(0) << "ERROR: error removing bucket from directory: "
 		 << cpp_strerror(-ret)<< dendl;
     }
   } else {
@@ -377,13 +377,6 @@ int rgw_remove_user_bucket_info(string user_id, rgw_bucket& bucket, bool purge_d
       ret = rgw_write_buckets_attr(user_id, buckets);
     }
   }
-
-  if (ret == 0 && purge_data) {
-    vector<rgw_bucket> buckets_vec;
-    buckets_vec.push_back(bucket);
-    ret = rgwstore->purge_buckets(buckets_vec);
-  }
-
 
   return ret;
 }
@@ -422,7 +415,7 @@ int rgw_remove_swift_name_index(string& swift_name)
  * from the user and user email pools. This leaves the pools
  * themselves alone, as well as any ACLs embedded in object xattrs.
  */
-int rgw_delete_user(RGWUserInfo& info, bool purge_data) {
+int rgw_delete_user(RGWUserInfo& info) {
   RGWUserBuckets user_buckets;
   int ret = rgw_read_user_buckets(info.user_id, user_buckets, false);
   if (ret < 0)
@@ -438,7 +431,7 @@ int rgw_delete_user(RGWUserInfo& info, bool purge_data) {
   }
   map<string, RGWAccessKey>::iterator kiter = info.access_keys.begin();
   for (; kiter != info.access_keys.end(); ++kiter) {
-    dout(0) << "removing key index: " << kiter->first << dendl;
+    dout(10) << "removing key index: " << kiter->first << dendl;
     ret = rgw_remove_key_index(kiter->second);
     if (ret < 0 && ret != -ENOENT) {
       dout(0) << "ERROR: could not remove " << kiter->first << " (access key object), should be fixed (err=" << ret << ")" << dendl;
@@ -446,27 +439,30 @@ int rgw_delete_user(RGWUserInfo& info, bool purge_data) {
     }
   }
 
+  map<string, RGWAccessKey>::iterator siter = info.swift_keys.begin();
+  for (; siter != info.swift_keys.end(); ++siter) {
+    RGWAccessKey& k = siter->second;
+    dout(10) << "removing swift subuser index: " << k.id << dendl;
+    /* check if swift mapping exists */
+    ret = rgw_remove_swift_name_index(k.id);
+    if (ret < 0 && ret != -ENOENT) {
+      dout(0) << "ERROR: could not remove " << k.id << " (swift name object), should be fixed (err=" << ret << ")" << dendl;
+      return ret;
+    }
+  }
+
   rgw_obj email_obj(ui_email_bucket, info.user_email);
-  dout(0) << "removing email index: " << info.user_email << dendl;
+  dout(10) << "removing email index: " << info.user_email << dendl;
   ret = rgwstore->delete_obj(NULL, email_obj);
   if (ret < 0 && ret != -ENOENT) {
     dout(0) << "ERROR: could not remove " << info.user_id << ":" << email_obj << ", should be fixed (err=" << ret << ")" << dendl;
     return ret;
   }
 
-  if (purge_data) {
-    dout(0) << "purging user buckets" << dendl;
-    ret = rgwstore->purge_buckets(buckets_vec);
-    if (ret < 0 && ret != -ENOENT) {
-      dout(0) << "ERROR: delete_buckets returned " << ret << dendl;
-      return ret;
-    }
-  }
-
   string buckets_obj_id;
   get_buckets_obj(info.user_id, buckets_obj_id);
   rgw_obj uid_bucks(ui_uid_bucket, buckets_obj_id);
-  dout(0) << "removing user buckets index" << dendl;
+  dout(10) << "removing user buckets index" << dendl;
   ret = rgwstore->delete_obj(NULL, uid_bucks);
   if (ret < 0 && ret != -ENOENT) {
     dout(0) << "ERROR: could not remove " << info.user_id << ":" << uid_bucks << ", should be fixed (err=" << ret << ")" << dendl;
@@ -474,7 +470,7 @@ int rgw_delete_user(RGWUserInfo& info, bool purge_data) {
   }
   
   rgw_obj uid_obj(ui_uid_bucket, info.user_id);
-  dout(0) << "removing user index: " << info.user_id << dendl;
+  dout(10) << "removing user index: " << info.user_id << dendl;
   ret = rgwstore->delete_obj(NULL, uid_obj);
   if (ret < 0 && ret != -ENOENT) {
     dout(0) << "ERROR: could not remove " << info.user_id << ":" << uid_obj << ", should be fixed (err=" << ret << ")" << dendl;
