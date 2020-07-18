@@ -1,0 +1,5 @@
+  * d/p/revert-rgw-move-frontends-initial-init-to-after-glob.patch:
+    Revert change to initialize global ceph context before determination
+    of the frontend in use, ensuring that privs are not dropped before
+    any frontend port binding to ports < 1024 has been completed
+    (LP: #1869324).
