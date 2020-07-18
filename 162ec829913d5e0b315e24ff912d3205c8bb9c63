@@ -1,0 +1,6 @@
+  * d/lib-systemd/system/ceph-create-keys.service: Automatically create
+    admin and bootstrap keys after ceph mon startup (LP: #1435450). 
+  * d/p/vivid-does-systemd.patch: Ensure that disks prepared on vivid
+    or later use systemd for init (LP: #1435464).
+  * d/lib-systemd/system/*.service: Align nofile limits and restart config
+    with equivalent upstart configurations.
