@@ -1,0 +1,5 @@
+  * d/rules: Install upstream provided systemd targets and ensure they
+    are enabled and started on install to ensure that integrations aligned
+    to upstream packaging work with Ubuntu packages (LP: #1646583).
+  * d/rules,d/p/powerpc_libatomic.patch: Ensure linking with -latomic,
+    resolving FTBFS on powerpc architecture.
