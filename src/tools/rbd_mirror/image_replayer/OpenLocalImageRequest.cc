@@ -118,7 +118,7 @@ void OpenLocalImageRequest<I>::send_open_image() {
   Context *ctx = create_context_callback<
     OpenLocalImageRequest<I>, &OpenLocalImageRequest<I>::handle_open_image>(
       this);
-  (*m_local_image_ctx)->state->open(0, ctx);
+  (*m_local_image_ctx)->state->open(false, ctx);
 }
 
 template <typename I>
@@ -244,7 +244,7 @@ template <typename I>
 void OpenLocalImageRequest<I>::handle_close_image(int r) {
   dout(20) << dendl;
 
-  ceph_assert(r == 0);
+  assert(r == 0);
   finish(m_ret_val);
 }
 

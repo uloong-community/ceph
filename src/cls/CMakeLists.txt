@@ -70,23 +70,21 @@ add_library(cls_lock_client STATIC ${cls_lock_client_srcs})
 
 
 # cls_otp
-if (WITH_RADOSGW)
-  set(cls_otp_srcs otp/cls_otp.cc)
-  add_library(cls_otp SHARED ${cls_otp_srcs})
-  target_link_libraries(cls_otp OATH::OATH)
-  set_target_properties(cls_otp PROPERTIES
-    VERSION "1.0.0"
-    SOVERSION "1"
-    INSTALL_RPATH ""
-    CXX_VISIBILITY_PRESET hidden)
-  install(TARGETS cls_otp DESTINATION ${cls_dir})
+set(cls_otp_srcs otp/cls_otp.cc)
+add_library(cls_otp SHARED ${cls_otp_srcs})
+target_link_libraries(cls_otp oath)
+set_target_properties(cls_otp PROPERTIES
+  VERSION "1.0.0"
+  SOVERSION "1"
+  INSTALL_RPATH ""
+  CXX_VISIBILITY_PRESET hidden)
+install(TARGETS cls_otp DESTINATION ${cls_dir})
 
-  set(cls_otp_client_srcs
-    otp/cls_otp_client.cc
-    otp/cls_otp_types.cc
-    )
-  add_library(cls_otp_client STATIC ${cls_otp_client_srcs})
-endif (WITH_RADOSGW)
+set(cls_otp_client_srcs
+  otp/cls_otp_client.cc
+  otp/cls_otp_types.cc
+  )
+add_library(cls_otp_client STATIC ${cls_otp_client_srcs})
 
 # cls_refcount
 set(cls_refcount_srcs
@@ -138,6 +136,20 @@ set(cls_log_client_srcs log/cls_log_client.cc)
 add_library(cls_log_client STATIC ${cls_log_client_srcs})
 
 
+# cls_statelog
+set(cls_statelog_srcs statelog/cls_statelog.cc)
+add_library(cls_statelog SHARED ${cls_statelog_srcs})
+set_target_properties(cls_statelog PROPERTIES
+  VERSION "1.0.0"
+  SOVERSION "1"
+  INSTALL_RPATH ""
+  CXX_VISIBILITY_PRESET hidden)
+install(TARGETS cls_statelog DESTINATION ${cls_dir})
+
+set(cls_statelog_client_srcs statelog/cls_statelog_client.cc)
+add_library(cls_statelog_client STATIC ${cls_statelog_client_srcs})
+
+
 # cls_timeindex
 set(cls_timeindex_srcs timeindex/cls_timeindex.cc)
 add_library(cls_timeindex SHARED ${cls_timeindex_srcs})
@@ -151,6 +163,24 @@ install(TARGETS cls_timeindex DESTINATION ${cls_dir})
 set(cls_timeindex_client_srcs timeindex/cls_timeindex_client.cc)
 add_library(cls_timeindex_client STATIC ${cls_timeindex_client_srcs})
 
+
+# cls_replica_log
+set(cls_replica_log_srcs replica_log/cls_replica_log.cc)
+add_library(cls_replica_log SHARED ${cls_replica_log_srcs})
+set_target_properties(cls_replica_log PROPERTIES
+  VERSION "1.0.0"
+  SOVERSION "1"
+  INSTALL_RPATH ""
+  CXX_VISIBILITY_PRESET hidden)
+install(TARGETS cls_replica_log DESTINATION ${cls_dir})
+
+set(cls_replica_log_client_srcs
+  replica_log/cls_replica_log_types.cc
+  replica_log/cls_replica_log_ops.cc
+  replica_log/cls_replica_log_client.cc)
+add_library(cls_replica_log_client STATIC ${cls_replica_log_client_srcs})
+
+list(APPEND cls_embedded_srcs ${cls_replica_log_srcs} ${cls_replica_log_client_srcs})
 
 # cls_user
 set(cls_user_srcs user/cls_user.cc)
@@ -248,17 +278,3 @@ set(cls_lua_client_srcs
     lua/cls_lua_client.cc)
 add_library(cls_lua_client STATIC ${cls_lua_client_srcs})
 
-# cls_cas
-set(cls_cas_srcs 
-  cas/cls_cas.cc)
-add_library(cls_cas SHARED ${cls_cas_srcs})
-set_target_properties(cls_cas PROPERTIES
-  VERSION "1.0.0"
-  SOVERSION "1"
-  INSTALL_RPATH ""
-  CXX_VISIBILITY_PRESET hidden)
-install(TARGETS cls_cas DESTINATION ${cls_dir})
-
-set(cls_cas_client_srcs
-  cas/cls_cas_client.cc)
-add_library(cls_cas_client STATIC ${cls_cas_client_srcs})

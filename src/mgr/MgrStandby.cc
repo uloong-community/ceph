@@ -41,7 +41,7 @@ MgrStandby::MgrStandby(int argc, const char **argv) :
   monc{g_ceph_context},
   client_messenger(Messenger::create(
 		     g_ceph_context,
-		     cct->_conf.get_val<std::string>("ms_type"),
+		     cct->_conf->get_val<std::string>("ms_type"),
 		     entity_name_t::MGR(),
 		     "mgr",
 		     getpid(),
@@ -53,7 +53,6 @@ MgrStandby::MgrStandby(int argc, const char **argv) :
   clog(log_client.create_channel(CLOG_CHANNEL_CLUSTER)),
   audit_clog(log_client.create_channel(CLOG_CHANNEL_AUDIT)),
   lock("MgrStandby::lock"),
-  finisher(g_ceph_context, "MgrStandby", "mgrsb-fin"),
   timer(g_ceph_context, lock),
   py_module_registry(clog),
   active_mgr(nullptr),
@@ -85,7 +84,7 @@ const char** MgrStandby::get_tracked_conf_keys() const
 }
 
 void MgrStandby::handle_conf_change(
-  const ConfigProxy& conf,
+  const struct md_config_t *conf,
   const std::set <std::string> &changed)
 {
   if (changed.count("clog_to_monitors") ||
@@ -106,10 +105,7 @@ int MgrStandby::init()
   init_async_signal_handler();
   register_async_signal_handler(SIGHUP, sighup_handler);
 
-  std::lock_guard l(lock);
-
-  // Start finisher
-  finisher.start();
+  Mutex::Locker l(lock);
 
   // Initialize Messenger
   client_messenger->add_dispatcher_tail(this);
@@ -141,9 +137,6 @@ int MgrStandby::init()
 	return true;
       }
       return false;
-    });
-  monc.register_config_notify_callback([this]() {
-      py_module_registry.handle_config_notify();
     });
   dout(4) << "Registered monc callback" << dendl;
 
@@ -191,8 +184,8 @@ int MgrStandby::init()
 
 void MgrStandby::send_beacon()
 {
-  ceph_assert(lock.is_locked_by_me());
-  dout(4) << state_str() << dendl;
+  assert(lock.is_locked_by_me());
+  dout(1) << state_str() << dendl;
 
   std::list<PyModuleRef> modules = py_module_registry.get_modules();
 
@@ -204,7 +197,6 @@ void MgrStandby::send_beacon()
     info.name = module->get_name();
     info.error_string = module->get_error_string();
     info.can_run = module->get_can_run();
-    info.module_options = module->get_options();
     module_info.push_back(std::move(info));
   }
 
@@ -212,18 +204,17 @@ void MgrStandby::send_beacon()
   // as available in the map)
   bool available = active_mgr != nullptr && active_mgr->is_initialized();
 
-  auto addrs = available ? active_mgr->get_server_addrs() : entity_addrvec_t();
+  auto addr = available ? active_mgr->get_server_addr() : entity_addr_t();
   dout(10) << "sending beacon as gid " << monc.get_global_id() << dendl;
 
   map<string,string> metadata;
-  metadata["addr"] = client_messenger->get_myaddr_legacy().ip_only_to_str();
-  metadata["addrs"] = stringify(client_messenger->get_myaddrs());
+  metadata["addr"] = monc.get_my_addr().ip_only_to_str();
   collect_sys_info(&metadata, g_ceph_context);
 
   MMgrBeacon *m = new MMgrBeacon(monc.get_fsid(),
 				 monc.get_global_id(),
-                                 g_conf()->name.get_id(),
-                                 addrs,
+                                 g_conf->name.get_id(),
+                                 addr,
                                  available,
 				 std::move(module_info),
 				 std::move(metadata));
@@ -252,8 +243,12 @@ void MgrStandby::tick()
   dout(10) << __func__ << dendl;
   send_beacon();
 
+  if (active_mgr && active_mgr->is_initialized()) {
+    active_mgr->tick();
+  }
+
   timer.add_event_after(
-      g_conf().get_val<std::chrono::seconds>("mgr_tick_period").count(),
+      g_conf->get_val<std::chrono::seconds>("mgr_tick_period").count(),
       new FunctionContext([this](int r){
           tick();
       }
@@ -262,55 +257,41 @@ void MgrStandby::tick()
 
 void MgrStandby::handle_signal(int signum)
 {
-  ceph_assert(signum == SIGINT || signum == SIGTERM);
+  Mutex::Locker l(lock);
+  assert(signum == SIGINT || signum == SIGTERM);
   derr << "*** Got signal " << sig_str(signum) << " ***" << dendl;
-  _exit(0);  // exit with 0 result code, as if we had done an orderly shutdown
-  //shutdown();
+  shutdown();
 }
 
 void MgrStandby::shutdown()
 {
-  finisher.queue(new FunctionContext([&](int) {
-    std::lock_guard l(lock);
+  // Expect already to be locked as we're called from signal handler
+  assert(lock.is_locked_by_me());
 
-    dout(4) << "Shutting down" << dendl;
+  dout(4) << "Shutting down" << dendl;
 
-    // stop sending beacon first, i use monc to talk with monitors
-    timer.shutdown();
-    // client uses monc and objecter
-    client.shutdown();
-    mgrc.shutdown();
-    // stop monc, so mon won't be able to instruct me to shutdown/activate after
-    // the active_mgr is stopped
-    monc.shutdown();
-    if (active_mgr) {
-      active_mgr->shutdown();
-    }
+  // stop sending beacon first, i use monc to talk with monitors
+  timer.shutdown();
+  // client uses monc and objecter
+  client.shutdown();
+  mgrc.shutdown();
+  // stop monc, so mon won't be able to instruct me to shutdown/activate after
+  // the active_mgr is stopped
+  monc.shutdown();
+  if (active_mgr) {
+    active_mgr->shutdown();
+  }
 
-    py_module_registry.shutdown();
+  py_module_registry.shutdown();
 
-    // objecter is used by monc and active_mgr
-    objecter.shutdown();
-    // client_messenger is used by all of them, so stop it in the end
-    client_messenger->shutdown();
-  }));
-
-  // Then stop the finisher to ensure its enqueued contexts aren't going
-  // to touch references to the things we're about to tear down
-  finisher.wait_for_empty();
-  finisher.stop();
+  // objecter is used by monc and active_mgr
+  objecter.shutdown();
+  // client_messenger is used by all of them, so stop it in the end
+  client_messenger->shutdown();
 }
 
 void MgrStandby::respawn()
 {
-  // --- WARNING TO FUTURE COPY/PASTERS ---
-  // You must also add a call like
-  //
-  //   ceph_pthread_setname(pthread_self(), "ceph-mgr");
-  //
-  // to main() so that /proc/$pid/stat field 2 contains "(ceph-mgr)"
-  // instead of "(exe)", so that killall (and log rotation) will work.
-
   char *new_argv[orig_argc+1];
   dout(1) << " e: '" << orig_argv[0] << "'" << dendl;
   for (int i=0; i<orig_argc; i++) {
@@ -328,7 +309,7 @@ void MgrStandby::respawn()
     /* Print CWD for the user's interest */
     char buf[PATH_MAX];
     char *cwd = getcwd(buf, sizeof(buf));
-    ceph_assert(cwd);
+    assert(cwd);
     dout(1) << " cwd " << cwd << dendl;
 
     /* Fall back to a best-effort: just running in our CWD */
@@ -400,7 +381,7 @@ void MgrStandby::handle_mgr_map(MMgrMap* mmap)
             [this](int r){
               // Advertise our active-ness ASAP instead of waiting for
               // next tick.
-              std::lock_guard l(lock);
+              Mutex::Locker l(lock);
               send_beacon();
             }));
       dout(1) << "I am now activating" << dendl;
@@ -420,11 +401,11 @@ void MgrStandby::handle_mgr_map(MMgrMap* mmap)
     derr << "I was active but no longer am" << dendl;
     respawn();
   } else {
-    if (map.active_gid != 0 && map.active_name != g_conf()->name.get_id()) {
+    if (map.active_gid != 0 && map.active_name != g_conf->name.get_id()) {
       // I am the standby and someone else is active, start modules
       // in standby mode to do redirects if needed
       if (!py_module_registry.is_standby_running()) {
-        py_module_registry.standby_start(monc, finisher);
+        py_module_registry.standby_start(monc);
       }
     }
   }
@@ -432,7 +413,7 @@ void MgrStandby::handle_mgr_map(MMgrMap* mmap)
 
 bool MgrStandby::ms_dispatch(Message *m)
 {
-  std::lock_guard l(lock);
+  Mutex::Locker l(lock);
   dout(4) << state_str() << " " << *m << dendl;
 
   if (m->get_type() == MSG_MGR_MAP) {
@@ -453,10 +434,16 @@ bool MgrStandby::ms_dispatch(Message *m)
 }
 
 
-bool MgrStandby::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer)
+bool MgrStandby::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer,
+                         bool force_new)
 {
   if (dest_type == CEPH_ENTITY_TYPE_MON)
     return true;
+
+  if (force_new) {
+    if (monc.wait_auth_rotating(10) < 0)
+      return false;
+  }
 
   *authorizer = monc.build_authorizer(dest_type);
   return *authorizer != NULL;

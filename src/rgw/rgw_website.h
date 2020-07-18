@@ -1,6 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*- 
 // vim: ts=8 sw=2 smarttab
-
 /*
  * Ceph - scalable distributed file system
  *
@@ -13,7 +12,6 @@
  * Foundation.  See file COPYING.
  * 
  */
-
 #ifndef RGW_WEBSITE_H
 #define RGW_WEBSITE_H
 
@@ -37,7 +35,7 @@ struct RGWRedirectInfo
     encode(http_redirect_code, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(protocol, bl);
     decode(hostname, bl);
@@ -64,7 +62,7 @@ struct RGWBWRedirectInfo
     encode(replace_key_with, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(redirect, bl);
     decode(replace_key_prefix_with, bl);
@@ -90,7 +88,7 @@ struct RGWBWRoutingRuleCondition
     encode(http_error_code_returned_equals, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(key_prefix_equals, bl);
     decode(http_error_code_returned_equals, bl);
@@ -120,7 +118,7 @@ struct RGWBWRoutingRule
     encode(redirect_info, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(condition, bl);
     decode(redirect_info, bl);
@@ -156,7 +154,7 @@ struct RGWBWRoutingRules
     encode(rules, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(rules, bl);
     DECODE_FINISH(bl);
@@ -182,10 +180,14 @@ struct RGWBucketWebsiteConf
   std::string subdir_marker;
   std::string listing_css_doc;
   bool listing_enabled;
+  bool is_redirect_all;
+  bool is_set_index_doc;
   RGWBWRoutingRules routing_rules;
 
   RGWBucketWebsiteConf()
     : listing_enabled(false) {
+    is_redirect_all = false;
+    is_set_index_doc = false;
   }
 
   void encode(bufferlist& bl) const {
@@ -199,7 +201,7 @@ struct RGWBucketWebsiteConf
     encode(listing_enabled, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(2, bl);
     decode(index_doc_suffix, bl);
     decode(error_doc, bl);
@@ -222,7 +224,7 @@ struct RGWBucketWebsiteConf
                        const int http_error_code,
                        RGWBWRoutingRule *redirect);
 
-  void get_effective_key(const std::string& key,
+  bool get_effective_key(const std::string& key,
                          std::string *effective_key, bool is_file) const;
 
   const std::string& get_index_doc() const {

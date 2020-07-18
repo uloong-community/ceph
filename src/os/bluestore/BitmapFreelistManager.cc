@@ -42,16 +42,18 @@ struct XorMergeOperator : public KeyValueDB::MergeOperator {
 
 void BitmapFreelistManager::setup_merge_operator(KeyValueDB *db, string prefix)
 {
-  std::shared_ptr<XorMergeOperator> merge_op(new XorMergeOperator);
+  ceph::shared_ptr<XorMergeOperator> merge_op(new XorMergeOperator);
   db->set_merge_operator(prefix, merge_op);
 }
 
 BitmapFreelistManager::BitmapFreelistManager(CephContext* cct,
+					     KeyValueDB *db,
 					     string meta_prefix,
 					     string bitmap_prefix)
   : FreelistManager(cct),
     meta_prefix(meta_prefix),
     bitmap_prefix(bitmap_prefix),
+    kvdb(db),
     enumerate_bl_pos(0)
 {
 }
@@ -104,53 +106,7 @@ int BitmapFreelistManager::create(uint64_t new_size, uint64_t granularity,
   return 0;
 }
 
-int BitmapFreelistManager::expand(uint64_t new_size, KeyValueDB::Transaction txn)
-{
-  assert(new_size > size);
-  ceph_assert(isp2(bytes_per_block));
-
-  uint64_t blocks0 = size / bytes_per_block;
-  if (blocks0 / blocks_per_key * blocks_per_key != blocks0) {
-    blocks0 = (blocks / blocks_per_key + 1) * blocks_per_key;
-    dout(10) << __func__ << " rounding blocks up from 0x" << std::hex << size
-	     << " to 0x" << (blocks0 * bytes_per_block)
-	     << " (0x" << blocks0 << " blocks)" << std::dec << dendl;
-    // reset past-eof blocks to unallocated
-    _xor(size, blocks0 * bytes_per_block - size, txn);
-  }
-
-  size = p2align(new_size, bytes_per_block);
-  blocks = size / bytes_per_block;
-
-  if (blocks / blocks_per_key * blocks_per_key != blocks) {
-    blocks = (blocks / blocks_per_key + 1) * blocks_per_key;
-    dout(10) << __func__ << " rounding blocks up from 0x" << std::hex << size
-	     << " to 0x" << (blocks * bytes_per_block)
-	     << " (0x" << blocks << " blocks)" << std::dec << dendl;
-    // set past-eof blocks as allocated
-    _xor(size, blocks * bytes_per_block - size, txn);
-  }
-
-  dout(10) << __func__
-	   << " size 0x" << std::hex << size
-	   << " bytes_per_block 0x" << bytes_per_block
-	   << " blocks 0x" << blocks
-	   << " blocks_per_key 0x" << blocks_per_key
-	   << std::dec << dendl;
-  {
-    bufferlist bl;
-    encode(blocks, bl);
-    txn->set(meta_prefix, "blocks", bl);
-  }
-  {
-    bufferlist bl;
-    encode(size, bl);
-    txn->set(meta_prefix, "size", bl);
-  }
-  return 0;
-}
-
-int BitmapFreelistManager::init(KeyValueDB *kvdb)
+int BitmapFreelistManager::init()
 {
   dout(1) << __func__ << dendl;
 
@@ -162,25 +118,25 @@ int BitmapFreelistManager::init(KeyValueDB *kvdb)
     string k = it->key();
     if (k == "bytes_per_block") {
       bufferlist bl = it->value();
-      auto p = bl.cbegin();
+      bufferlist::iterator p = bl.begin();
       decode(bytes_per_block, p);
       dout(10) << __func__ << " bytes_per_block 0x" << std::hex
 	       << bytes_per_block << std::dec << dendl;
     } else if (k == "blocks") {
       bufferlist bl = it->value();
-      auto p = bl.cbegin();
+      bufferlist::iterator p = bl.begin();
       decode(blocks, p);
       dout(10) << __func__ << " blocks 0x" << std::hex << blocks << std::dec
 	       << dendl;
     } else if (k == "size") {
       bufferlist bl = it->value();
-      auto p = bl.cbegin();
+      bufferlist::iterator p = bl.begin();
       decode(size, p);
       dout(10) << __func__ << " size 0x" << std::hex << size << std::dec
 	       << dendl;
     } else if (k == "blocks_per_key") {
       bufferlist bl = it->value();
-      auto p = bl.cbegin();
+      bufferlist::iterator p = bl.begin();
       decode(blocks_per_key, p);
       dout(10) << __func__ << " blocks_per_key 0x" << std::hex << blocks_per_key
 	       << std::dec << dendl;
@@ -224,7 +180,7 @@ void BitmapFreelistManager::shutdown()
 
 void BitmapFreelistManager::enumerate_reset()
 {
-  std::lock_guard l(lock);
+  std::lock_guard<std::mutex> l(lock);
   enumerate_offset = 0;
   enumerate_bl_pos = 0;
   enumerate_bl.clear();
@@ -263,9 +219,9 @@ int get_next_set_bit(bufferlist& bl, int start)
   return -1; // not found
 }
 
-bool BitmapFreelistManager::enumerate_next(KeyValueDB *kvdb, uint64_t *offset, uint64_t *length)
+bool BitmapFreelistManager::enumerate_next(uint64_t *offset, uint64_t *length)
 {
-  std::lock_guard l(lock);
+  std::lock_guard<std::mutex> l(lock);
 
   // initial base case is a bit awkward
   if (enumerate_offset == 0 && enumerate_bl_pos == 0) {
@@ -369,18 +325,17 @@ bool BitmapFreelistManager::enumerate_next(KeyValueDB *kvdb, uint64_t *offset, u
   return false;
 }
 
-void BitmapFreelistManager::dump(KeyValueDB *kvdb)
+void BitmapFreelistManager::dump()
 {
   enumerate_reset();
   uint64_t offset, length;
-  while (enumerate_next(kvdb, &offset, &length)) {
+  while (enumerate_next(&offset, &length)) {
     dout(20) << __func__ << " 0x" << std::hex << offset << "~" << length
 	     << std::dec << dendl;
   }
 }
 
-void BitmapFreelistManager::_verify_range(KeyValueDB *kvdb,
-					  uint64_t offset, uint64_t length,
+void BitmapFreelistManager::_verify_range(uint64_t offset, uint64_t length,
 					  int val)
 {
   unsigned errors = 0;
@@ -497,7 +452,7 @@ void BitmapFreelistManager::_verify_range(KeyValueDB *kvdb,
   }
   if (errors) {
     derr << __func__ << " saw " << errors << " errors" << dendl;
-    ceph_abort_msg("bitmap freelist errors");
+    ceph_assert(0 == "bitmap freelist errors");
   }
 }
 

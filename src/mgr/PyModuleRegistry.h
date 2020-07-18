@@ -19,7 +19,6 @@
 
 #include <string>
 #include <map>
-#include <set>
 #include <memory>
 
 #include "common/LogClient.h"
@@ -55,13 +54,12 @@ private:
   /**
    * Discover python modules from local disk
    */
-  std::set<std::string> probe_modules(const std::string &path) const;
+  std::set<std::string> probe_modules() const;
 
   PyModuleConfig module_config;
 
 public:
   void handle_config(const std::string &k, const std::string &v);
-  void handle_config_notify();
 
   /**
    * Get references to all modules (whether they have loaded and/or
@@ -69,7 +67,7 @@ public:
    */
   std::list<PyModuleRef> get_modules() const
   {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
     std::list<PyModuleRef> modules_out;
     for (const auto &i : modules) {
       modules_out.push_back(i.second);
@@ -78,7 +76,7 @@ public:
     return modules_out;
   }
 
-  explicit PyModuleRegistry(LogChannelRef clog_)
+  PyModuleRegistry(LogChannelRef clog_)
     : clog(clog_)
   {}
 
@@ -96,10 +94,9 @@ public:
   void active_start(
                 DaemonStateIndex &ds, ClusterState &cs,
                 const std::map<std::string, std::string> &kv_store,
-                MonClient &mc, LogChannelRef clog_, LogChannelRef audit_clog_,
-                Objecter &objecter_, Client &client_, Finisher &f,
-                DaemonServer &server);
-  void standby_start(MonClient &mc, Finisher &f);
+                MonClient &mc, LogChannelRef clog_, Objecter &objecter_,
+                Client &client_, Finisher &f);
+  void standby_start(MonClient &mc);
 
   bool is_standby_running() const
   {
@@ -109,23 +106,26 @@ public:
   void active_shutdown();
   void shutdown();
 
+  template<typename Callback, typename...Args>
+  void with_active_modules(Callback&& cb, Args&&...args) const
+  {
+    Mutex::Locker l(lock);
+    assert(active_modules != nullptr);
+
+    std::forward<Callback>(cb)(*active_modules, std::forward<Args>(args)...);
+  }
+
   std::vector<MonCommand> get_commands() const;
   std::vector<ModuleCommand> get_py_commands() const;
 
   /**
-   * Get the specified module. The module does not have to be
-   * loaded or runnable.
-   *
-   * Returns an empty reference if it does not exist.
+   * module_name **must** exist, but does not have to be loaded
+   * or runnable.
    */
   PyModuleRef get_module(const std::string &module_name)
   {
-    std::lock_guard l(lock);
-    auto module_iter = modules.find(module_name);
-    if (module_iter == modules.end()) {
-        return {};
-    }
-    return module_iter->second;
+    Mutex::Locker l(lock);
+    return modules.at(module_name);
   }
 
   /**
@@ -150,12 +150,6 @@ public:
    */
   void get_health_checks(health_check_map_t *checks);
 
-  void get_progress_events(map<std::string,ProgressEvent> *events) {
-    if (active_modules) {
-      active_modules->get_progress_events(events);
-    }
-  }
-
   // FIXME: breaking interface so that I don't have to go rewrite all
   // the places that call into these (for now)
   // >>>
@@ -176,7 +170,7 @@ public:
 
   std::map<std::string, std::string> get_services() const
   {
-    ceph_assert(active_modules);
+    assert(active_modules);
     return active_modules->get_services();
   }
   // <<< (end of ActivePyModules cheeky call-throughs)

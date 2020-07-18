@@ -18,9 +18,6 @@
 
 #include <sys/uio.h>
 
-#include "include/ceph_assert.h"
-#include "include/types.h"
-#include "include/buffer_raw.h"
 #include "include/compat.h"
 #include "include/mempool.h"
 #include "armor.h"
@@ -32,6 +29,7 @@
 #include "common/valgrind.h"
 #include "common/deleter.h"
 #include "common/RWLock.h"
+#include "include/types.h"
 #include "include/spinlock.h"
 #include "include/scope_guard.h"
 
@@ -41,17 +39,51 @@
 
 using namespace ceph;
 
-#define CEPH_BUFFER_ALLOC_UNIT  4096u
+#define CEPH_BUFFER_ALLOC_UNIT  (std::min(CEPH_PAGE_SIZE, 4096u))
 #define CEPH_BUFFER_APPEND_SIZE (CEPH_BUFFER_ALLOC_UNIT - sizeof(raw_combined))
 
 #ifdef BUFFER_DEBUG
-static ceph::spinlock debug_lock;
-# define bdout { std::lock_guard<ceph::spinlock> lg(debug_lock); std::cout
+# define bdout { std::lock_guard<ceph::spinlock> lg(ceph::spinlock()); std::cout
 # define bendl std::endl; }
 #else
 # define bdout if (0) { std::cout
 # define bendl std::endl; }
 #endif
+
+  static std::atomic<uint64_t> buffer_total_alloc { 0 };
+  static std::atomic<uint64_t> buffer_history_alloc_bytes { 0 };
+  static std::atomic<uint64_t> buffer_history_alloc_num { 0 };
+
+  const bool buffer_track_alloc = get_env_bool("CEPH_BUFFER_TRACK");
+
+  namespace {
+  void inc_total_alloc(unsigned len) {
+    if (buffer_track_alloc)
+      buffer_total_alloc += len;
+  }
+
+  void dec_total_alloc(unsigned len) {
+    if (buffer_track_alloc)
+      buffer_total_alloc -= len;
+  }
+
+  void inc_history_alloc(uint64_t len) {
+    if (buffer_track_alloc) {
+      buffer_history_alloc_bytes += len;
+      buffer_history_alloc_num++;
+    }
+  }
+  } // namespace
+
+  int buffer::get_total_alloc() {
+    return buffer_total_alloc;
+  }
+  uint64_t buffer::get_history_alloc_bytes() {
+    return buffer_history_alloc_bytes;
+  }
+  uint64_t buffer::get_history_alloc_num() {
+    return buffer_history_alloc_num;
+  }
 
   static std::atomic<unsigned> buffer_cached_crc { 0 };
   static std::atomic<unsigned> buffer_cached_crc_adjusted { 0 };
@@ -73,6 +105,52 @@ static ceph::spinlock debug_lock;
     return buffer_missed_crc;
   }
 
+  static std::atomic<unsigned> buffer_c_str_accesses { 0 };
+
+  static bool buffer_track_c_str = get_env_bool("CEPH_BUFFER_TRACK");
+
+  void buffer::track_c_str(bool b) {
+    buffer_track_c_str = b;
+  }
+  int buffer::get_c_str_accesses() {
+    return buffer_c_str_accesses;
+  }
+
+#ifdef CEPH_HAVE_SETPIPE_SZ
+  static std::atomic<unsigned> buffer_max_pipe_size { 0 };
+  int update_max_pipe_size() {
+    char buf[32];
+    int r;
+    std::string err;
+    struct stat stat_result;
+    if (::stat(PROCPREFIX "/proc/sys/fs/pipe-max-size", &stat_result) == -1)
+      return -errno;
+    r = safe_read_file(PROCPREFIX "/proc/sys/fs/", "pipe-max-size",
+		       buf, sizeof(buf) - 1);
+    if (r < 0)
+      return r;
+    buf[r] = '\0';
+    size_t size = strict_strtol(buf, 10, &err);
+    if (!err.empty())
+      return -EIO;
+    buffer_max_pipe_size = size;
+    return 0;
+  }
+
+  size_t get_max_pipe_size() {
+    size_t size = buffer_max_pipe_size;
+    if (size)
+      return size;
+    if (update_max_pipe_size() == 0)
+      return buffer_max_pipe_size;
+    // this is the max size hardcoded in linux before 2.6.35
+    return 65536;
+  }
+#else
+  size_t get_max_pipe_size() { return 65536; }
+#endif
+
+
   const char * buffer::error::what() const throw () {
     return "buffer::exception";
   }
@@ -88,6 +166,109 @@ static ceph::spinlock debug_lock;
   buffer::error_code::error_code(int error) :
     buffer::malformed_input(cpp_strerror(error).c_str()), code(error) {}
 
+  class buffer::raw {
+  public:
+    char *data;
+    unsigned len;
+    std::atomic<unsigned> nref { 0 };
+    int mempool;
+
+    std::pair<size_t, size_t> last_crc_offset {std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max()};
+    std::pair<uint32_t, uint32_t> last_crc_val;
+
+    mutable ceph::spinlock crc_spinlock;
+
+    explicit raw(unsigned l, int mempool=mempool::mempool_buffer_anon)
+      : data(NULL), len(l), nref(0), mempool(mempool) {
+      mempool::get_pool(mempool::pool_index_t(mempool)).adjust_count(1, len);
+    }
+    raw(char *c, unsigned l, int mempool=mempool::mempool_buffer_anon)
+      : data(c), len(l), nref(0), mempool(mempool) {
+      mempool::get_pool(mempool::pool_index_t(mempool)).adjust_count(1, len);
+    }
+    virtual ~raw() {
+      mempool::get_pool(mempool::pool_index_t(mempool)).adjust_count(
+	-1, -(int)len);
+    }
+
+    void _set_len(unsigned l) {
+      mempool::get_pool(mempool::pool_index_t(mempool)).adjust_count(
+	-1, -(int)len);
+      len = l;
+      mempool::get_pool(mempool::pool_index_t(mempool)).adjust_count(1, len);
+    }
+
+    void reassign_to_mempool(int pool) {
+      if (pool == mempool) {
+	return;
+      }
+      mempool::get_pool(mempool::pool_index_t(mempool)).adjust_count(
+	-1, -(int)len);
+      mempool = pool;
+      mempool::get_pool(mempool::pool_index_t(pool)).adjust_count(1, len);
+    }
+
+    void try_assign_to_mempool(int pool) {
+      if (mempool == mempool::mempool_buffer_anon) {
+	reassign_to_mempool(pool);
+      }
+    }
+
+private:
+    // no copying.
+    // cppcheck-suppress noExplicitConstructor
+    raw(const raw &other) = delete;
+    const raw& operator=(const raw &other) = delete;
+public:
+    virtual char *get_data() {
+      return data;
+    }
+    virtual raw* clone_empty() = 0;
+    raw *clone() {
+      raw *c = clone_empty();
+      memcpy(c->data, data, len);
+      return c;
+    }
+    virtual bool can_zero_copy() const {
+      return false;
+    }
+    virtual int zero_copy_to_fd(int fd, loff_t *offset) {
+      return -ENOTSUP;
+    }
+    virtual bool is_page_aligned() {
+      return ((long)data & ~CEPH_PAGE_MASK) == 0;
+    }
+    bool is_n_page_sized() {
+      return (len & ~CEPH_PAGE_MASK) == 0;
+    }
+    virtual bool is_shareable() {
+      // true if safe to reference/share the existing buffer copy
+      // false if it is not safe to share the buffer, e.g., due to special
+      // and/or registered memory that is scarce
+      return true;
+    }
+    bool get_crc(const pair<size_t, size_t> &fromto,
+         pair<uint32_t, uint32_t> *crc) const {
+      std::lock_guard<decltype(crc_spinlock)> lg(crc_spinlock);
+      if (last_crc_offset == fromto) {
+        *crc = last_crc_val;
+        return true;
+      }
+      return false;
+    }
+    void set_crc(const pair<size_t, size_t> &fromto,
+         const pair<uint32_t, uint32_t> &crc) {
+      std::lock_guard<decltype(crc_spinlock)> lg(crc_spinlock);
+      last_crc_offset = fromto;
+      last_crc_val = crc;
+    }
+    void invalidate_crc() {
+      std::lock_guard<decltype(crc_spinlock)> lg(crc_spinlock);
+      last_crc_offset.first = std::numeric_limits<size_t>::max();
+      last_crc_offset.second = std::numeric_limits<size_t>::max();
+    }
+  };
+
   /*
    * raw_combined is always placed within a single allocation along
    * with the data buffer.  the data goes at the beginning, and
@@ -100,6 +281,11 @@ static ceph::spinlock debug_lock;
 		 int mempool)
       : raw(dataptr, l, mempool),
 	alignment(align) {
+      inc_total_alloc(len);
+      inc_history_alloc(len);
+    }
+    ~raw_combined() override {
+      dec_total_alloc(len);
     }
     raw* clone_empty() override {
       return create(len, alignment);
@@ -148,14 +334,18 @@ static ceph::spinlock debug_lock;
       } else {
 	data = 0;
       }
-      bdout << "raw_malloc " << this << " alloc " << (void *)data << " " << l << bendl;
+      inc_total_alloc(len);
+      inc_history_alloc(len);
+      bdout << "raw_malloc " << this << " alloc " << (void *)data << " " << l << " " << buffer::get_total_alloc() << bendl;
     }
     raw_malloc(unsigned l, char *b) : raw(b, l) {
-      bdout << "raw_malloc " << this << " alloc " << (void *)data << " " << l << bendl;
+      inc_total_alloc(len);
+      bdout << "raw_malloc " << this << " alloc " << (void *)data << " " << l << " " << buffer::get_total_alloc() << bendl;
     }
     ~raw_malloc() override {
       free(data);
-      bdout << "raw_malloc " << this << " free " << (void *)data << " " << bendl;
+      dec_total_alloc(len);
+      bdout << "raw_malloc " << this << " free " << (void *)data << " " << buffer::get_total_alloc() << bendl;
     }
     raw* clone_empty() override {
       return new raw_malloc(len);
@@ -163,6 +353,28 @@ static ceph::spinlock debug_lock;
   };
 
 #ifndef __CYGWIN__
+  class buffer::raw_mmap_pages : public buffer::raw {
+  public:
+    MEMPOOL_CLASS_HELPERS();
+
+    explicit raw_mmap_pages(unsigned l) : raw(l) {
+      data = (char*)::mmap(NULL, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
+      if (!data)
+	throw bad_alloc();
+      inc_total_alloc(len);
+      inc_history_alloc(len);
+      bdout << "raw_mmap " << this << " alloc " << (void *)data << " " << l << " " << buffer::get_total_alloc() << bendl;
+    }
+    ~raw_mmap_pages() override {
+      ::munmap(data, len);
+      dec_total_alloc(len);
+      bdout << "raw_mmap " << this << " free " << (void *)data << " " << buffer::get_total_alloc() << bendl;
+    }
+    raw* clone_empty() override {
+      return new raw_mmap_pages(len);
+    }
+  };
+
   class buffer::raw_posix_aligned : public buffer::raw {
     unsigned align;
   public:
@@ -170,7 +382,7 @@ static ceph::spinlock debug_lock;
 
     raw_posix_aligned(unsigned l, unsigned _align) : raw(l) {
       align = _align;
-      ceph_assert((align >= sizeof(void *)) && (align & (align - 1)) == 0);
+      assert((align >= sizeof(void *)) && (align & (align - 1)) == 0);
 #ifdef DARWIN
       data = (char *) valloc(len);
 #else
@@ -180,12 +392,14 @@ static ceph::spinlock debug_lock;
 #endif /* DARWIN */
       if (!data)
 	throw bad_alloc();
-      bdout << "raw_posix_aligned " << this << " alloc " << (void *)data
-	    << " l=" << l << ", align=" << align << bendl;
+      inc_total_alloc(len);
+      inc_history_alloc(len);
+      bdout << "raw_posix_aligned " << this << " alloc " << (void *)data << " l=" << l << ", align=" << align << " total_alloc=" << buffer::get_total_alloc() << bendl;
     }
     ~raw_posix_aligned() override {
       ::free(data);
-      bdout << "raw_posix_aligned " << this << " free " << (void *)data << bendl;
+      dec_total_alloc(len);
+      bdout << "raw_posix_aligned " << this << " free " << (void *)data << " " << buffer::get_total_alloc() << bendl;
     }
     raw* clone_empty() override {
       return new raw_posix_aligned(len, align);
@@ -206,19 +420,199 @@ static ceph::spinlock debug_lock;
 	data = realdata + align - off;
       else
 	data = realdata;
+      inc_total_alloc(len+align-1);
+      inc_history_alloc(len+align-1);
       //cout << "hack aligned " << (unsigned)data
       //<< " in raw " << (unsigned)realdata
       //<< " off " << off << std::endl;
-      ceph_assert(((unsigned)data & (align-1)) == 0);
+      assert(((unsigned)data & (align-1)) == 0);
     }
     ~raw_hack_aligned() {
       delete[] realdata;
+      dec_total_alloc(len+align-1);
     }
     raw* clone_empty() {
       return new raw_hack_aligned(len, align);
     }
   };
 #endif
+
+#ifdef CEPH_HAVE_SPLICE
+  class buffer::raw_pipe : public buffer::raw {
+  public:
+    MEMPOOL_CLASS_HELPERS();
+
+    explicit raw_pipe(unsigned len) : raw(len), source_consumed(false) {
+      size_t max = get_max_pipe_size();
+      if (len > max) {
+	bdout << "raw_pipe: requested length " << len
+	      << " > max length " << max << bendl;
+	throw malformed_input("length larger than max pipe size");
+      }
+      pipefds[0] = -1;
+      pipefds[1] = -1;
+
+      int r;
+      if (::pipe(pipefds) == -1) {
+	r = -errno;
+	bdout << "raw_pipe: error creating pipe: " << cpp_strerror(r) << bendl;
+	throw error_code(r);
+      }
+
+      r = set_nonblocking(pipefds);
+      if (r < 0) {
+	bdout << "raw_pipe: error setting nonblocking flag on temp pipe: "
+	      << cpp_strerror(r) << bendl;
+	throw error_code(r);
+      }
+
+      r = set_pipe_size(pipefds, len);
+      if (r < 0) {
+	bdout << "raw_pipe: could not set pipe size" << bendl;
+	// continue, since the pipe should become large enough as needed
+      }
+
+      inc_total_alloc(len);
+      inc_history_alloc(len);
+      bdout << "raw_pipe " << this << " alloc " << len << " "
+	    << buffer::get_total_alloc() << bendl;
+    }
+
+    ~raw_pipe() override {
+      if (data)
+	free(data);
+      close_pipe(pipefds);
+      dec_total_alloc(len);
+      bdout << "raw_pipe " << this << " free " << (void *)data << " "
+	    << buffer::get_total_alloc() << bendl;
+    }
+
+    bool can_zero_copy() const override {
+      return true;
+    }
+
+    int set_source(int fd, loff_t *off) {
+      int flags = SPLICE_F_NONBLOCK;
+      ssize_t r = safe_splice(fd, off, pipefds[1], NULL, len, flags);
+      if (r < 0) {
+	bdout << "raw_pipe: error splicing into pipe: " << cpp_strerror(r)
+	      << bendl;
+	return r;
+      }
+      // update length with actual amount read
+      _set_len(r);
+      return 0;
+    }
+
+    int zero_copy_to_fd(int fd, loff_t *offset) override {
+      assert(!source_consumed);
+      int flags = SPLICE_F_NONBLOCK;
+      ssize_t r = safe_splice_exact(pipefds[0], NULL, fd, offset, len, flags);
+      if (r < 0) {
+	bdout << "raw_pipe: error splicing from pipe to fd: "
+	      << cpp_strerror(r) << bendl;
+	return r;
+      }
+      source_consumed = true;
+      return 0;
+    }
+
+    buffer::raw* clone_empty() override {
+      // cloning doesn't make sense for pipe-based buffers,
+      // and is only used by unit tests for other types of buffers
+      return NULL;
+    }
+
+    char *get_data() override {
+      if (data)
+	return data;
+      return copy_pipe(pipefds);
+    }
+
+  private:
+    int set_pipe_size(int *fds, long length) {
+#ifdef CEPH_HAVE_SETPIPE_SZ
+      if (::fcntl(fds[1], F_SETPIPE_SZ, length) == -1) {
+	int r = -errno;
+	if (r == -EPERM) {
+	  // pipe limit must have changed - EPERM means we requested
+	  // more than the maximum size as an unprivileged user
+	  update_max_pipe_size();
+	  throw malformed_input("length larger than new max pipe size");
+	}
+	return r;
+      }
+#endif
+      return 0;
+    }
+
+    int set_nonblocking(int *fds) {
+      if (::fcntl(fds[0], F_SETFL, O_NONBLOCK) == -1)
+	return -errno;
+      if (::fcntl(fds[1], F_SETFL, O_NONBLOCK) == -1)
+	return -errno;
+      return 0;
+    }
+
+    static void close_pipe(const int fds[2]) {
+      if (fds[0] >= 0)
+	VOID_TEMP_FAILURE_RETRY(::close(fds[0]));
+      if (fds[1] >= 0)
+	VOID_TEMP_FAILURE_RETRY(::close(fds[1]));
+    }
+    char *copy_pipe(int *fds) {
+      /* preserve original pipe contents by copying into a temporary
+       * pipe before reading.
+       */
+      int tmpfd[2];
+      int r;
+
+      assert(!source_consumed);
+      assert(fds[0] >= 0);
+
+      if (::pipe(tmpfd) == -1) {
+	r = -errno;
+	bdout << "raw_pipe: error creating temp pipe: " << cpp_strerror(r)
+	      << bendl;
+	throw error_code(r);
+      }
+      auto sg = make_scope_guard([=] { close_pipe(tmpfd); });	  
+      r = set_nonblocking(tmpfd);
+      if (r < 0) {
+	bdout << "raw_pipe: error setting nonblocking flag on temp pipe: "
+	      << cpp_strerror(r) << bendl;
+	throw error_code(r);
+      }
+      r = set_pipe_size(tmpfd, len);
+      if (r < 0) {
+	bdout << "raw_pipe: error setting pipe size on temp pipe: "
+	      << cpp_strerror(r) << bendl;
+      }
+      int flags = SPLICE_F_NONBLOCK;
+      if (::tee(fds[0], tmpfd[1], len, flags) == -1) {
+	r = errno;
+	bdout << "raw_pipe: error tee'ing into temp pipe: " << cpp_strerror(r)
+	      << bendl;
+	throw error_code(r);
+      }
+      data = (char *)malloc(len);
+      if (!data) {
+	throw bad_alloc();
+      }
+      r = safe_read(tmpfd[0], data, len);
+      if (r < (ssize_t)len) {
+	bdout << "raw_pipe: error reading from temp pipe:" << cpp_strerror(r)
+	      << bendl;
+	free(data);
+	data = NULL;
+	throw error_code(r);
+      }
+      return data;
+    }
+    bool source_consumed;
+    int pipefds[2];
+  };
+#endif // CEPH_HAVE_SPLICE
 
   /*
    * primitive buffer types
@@ -232,14 +626,18 @@ static ceph::spinlock debug_lock;
 	data = new char[len];
       else
 	data = 0;
-      bdout << "raw_char " << this << " alloc " << (void *)data << " " << l << bendl;
+      inc_total_alloc(len);
+      inc_history_alloc(len);
+      bdout << "raw_char " << this << " alloc " << (void *)data << " " << l << " " << buffer::get_total_alloc() << bendl;
     }
     raw_char(unsigned l, char *b) : raw(b, l) {
-      bdout << "raw_char " << this << " alloc " << (void *)data << " " << l << bendl;
+      inc_total_alloc(len);
+      bdout << "raw_char " << this << " alloc " << (void *)data << " " << l << " " << buffer::get_total_alloc() << bendl;
     }
     ~raw_char() override {
       delete[] data;
-      bdout << "raw_char " << this << " free " << (void *)data << bendl;
+      dec_total_alloc(len);
+      bdout << "raw_char " << this << " free " << (void *)data << " " << buffer::get_total_alloc() << bendl;
     }
     raw* clone_empty() override {
       return new raw_char(len);
@@ -251,12 +649,14 @@ static ceph::spinlock debug_lock;
     MEMPOOL_CLASS_HELPERS();
 
     explicit raw_claimed_char(unsigned l, char *b) : raw(b, l) {
+      inc_total_alloc(len);
       bdout << "raw_claimed_char " << this << " alloc " << (void *)data
-	    << " " << l << bendl;
+	    << " " << l << " " << buffer::get_total_alloc() << bendl;
     }
     ~raw_claimed_char() override {
+      dec_total_alloc(len);
       bdout << "raw_claimed_char " << this << " free " << (void *)data
-	    << bendl;
+	    << " " << buffer::get_total_alloc() << bendl;
     }
     raw* clone_empty() override {
       return new raw_char(len);
@@ -278,7 +678,7 @@ static ceph::spinlock debug_lock;
     raw* clone_empty() override {
       return new raw_char(len);
     }
-    bool is_shareable() const override {
+    bool is_shareable() override {
       return false; // !shareable, will force make_shareable()
     }
     ~raw_unshareable() override {
@@ -317,7 +717,7 @@ static ceph::spinlock debug_lock;
 	unsigned l) :
       raw((char*)d, l), m_hook(_m_hook->get()) {}
 
-    bool is_shareable() const override { return false; }
+    bool is_shareable() { return false; }
     static void operator delete(void *p)
     {
       xio_msg_buffer *buf = static_cast<xio_msg_buffer*>(p);
@@ -361,16 +761,16 @@ static ceph::spinlock debug_lock;
   }
 #endif /* HAVE_XIO */
 
-  ceph::unique_leakable_ptr<buffer::raw> buffer::copy(const char *c, unsigned len) {
-    auto r = buffer::create_aligned(len, sizeof(size_t));
+  buffer::raw* buffer::copy(const char *c, unsigned len) {
+    raw* r = buffer::create_aligned(len, sizeof(size_t));
     memcpy(r->data, c, len);
     return r;
   }
 
-  ceph::unique_leakable_ptr<buffer::raw> buffer::create(unsigned len) {
+  buffer::raw* buffer::create(unsigned len) {
     return buffer::create_aligned(len, sizeof(size_t));
   }
-  ceph::unique_leakable_ptr<buffer::raw> buffer::create_in_mempool(unsigned len, int mempool) {
+  buffer::raw* buffer::create_in_mempool(unsigned len, int mempool) {
     return buffer::create_aligned_in_mempool(len, sizeof(size_t), mempool);
   }
   buffer::raw* buffer::claim_char(unsigned len, char *buf) {
@@ -389,7 +789,7 @@ static ceph::spinlock debug_lock;
     return new raw_claim_buffer(buf, len, std::move(del));
   }
 
-  ceph::unique_leakable_ptr<buffer::raw> buffer::create_aligned_in_mempool(
+  buffer::raw* buffer::create_aligned_in_mempool(
     unsigned len, unsigned align, int mempool) {
     // If alignment is a page multiple, use a separate buffer::raw to
     // avoid fragmenting the heap.
@@ -403,57 +803,56 @@ static ceph::spinlock debug_lock;
     if ((align & ~CEPH_PAGE_MASK) == 0 ||
 	len >= CEPH_PAGE_SIZE * 2) {
 #ifndef __CYGWIN__
-      return ceph::unique_leakable_ptr<buffer::raw>(new raw_posix_aligned(len, align));
+      return new raw_posix_aligned(len, align);
 #else
-      return ceph::unique_leakable_ptr<buffer::raw>(new raw_hack_aligned(len, align));
+      return new raw_hack_aligned(len, align);
 #endif
     }
-    return ceph::unique_leakable_ptr<buffer::raw>(
-      raw_combined::create(len, align, mempool));
+    return raw_combined::create(len, align, mempool);
   }
-  ceph::unique_leakable_ptr<buffer::raw> buffer::create_aligned(
+  buffer::raw* buffer::create_aligned(
     unsigned len, unsigned align) {
     return create_aligned_in_mempool(len, align,
 				     mempool::mempool_buffer_anon);
   }
 
-  ceph::unique_leakable_ptr<buffer::raw> buffer::create_page_aligned(unsigned len) {
+  buffer::raw* buffer::create_page_aligned(unsigned len) {
     return create_aligned(len, CEPH_PAGE_SIZE);
   }
-  ceph::unique_leakable_ptr<buffer::raw> buffer::create_small_page_aligned(unsigned len) {
-    if (len < CEPH_PAGE_SIZE) {
-      return create_aligned(len, CEPH_BUFFER_ALLOC_UNIT);
-    } else
-      return create_aligned(len, CEPH_PAGE_SIZE);
+
+  buffer::raw* buffer::create_zero_copy(unsigned len, int fd, int64_t *offset) {
+#ifdef CEPH_HAVE_SPLICE
+    buffer::raw_pipe* buf = new raw_pipe(len);
+    int r = buf->set_source(fd, (loff_t*)offset);
+    if (r < 0) {
+      delete buf;
+      throw error_code(r);
+    }
+    return buf;
+#else
+    throw error_code(-ENOTSUP);
+#endif
   }
 
   buffer::raw* buffer::create_unshareable(unsigned len) {
     return new raw_unshareable(len);
   }
 
-  buffer::ptr::ptr(raw* r) : _raw(r), _off(0), _len(r->len)   // no lock needed; this is an unref raw.
+  buffer::ptr::ptr(raw *r) : _raw(r), _off(0), _len(r->len)   // no lock needed; this is an unref raw.
   {
     r->nref++;
     bdout << "ptr " << this << " get " << _raw << bendl;
   }
-  buffer::ptr::ptr(ceph::unique_leakable_ptr<raw> r)
-    : _raw(r.release()),
-      _off(0),
-      _len(_raw->len)
-  {
-    _raw->nref.store(1, std::memory_order_release);
-    bdout << "ptr " << this << " get " << _raw << bendl;
-  }
   buffer::ptr::ptr(unsigned l) : _off(0), _len(l)
   {
-    _raw = buffer::create(l).release();
-    _raw->nref.store(1, std::memory_order_release);
+    _raw = create(l);
+    _raw->nref++;
     bdout << "ptr " << this << " get " << _raw << bendl;
   }
   buffer::ptr::ptr(const char *d, unsigned l) : _off(0), _len(l)    // ditto.
   {
-    _raw = buffer::copy(d, l).release();
-    _raw->nref.store(1, std::memory_order_release);
+    _raw = copy(d, l);
+    _raw->nref++;
     bdout << "ptr " << this << " get " << _raw << bendl;
   }
   buffer::ptr::ptr(const ptr& p) : _raw(p._raw), _off(p._off), _len(p._len)
@@ -471,17 +870,9 @@ static ceph::spinlock debug_lock;
   buffer::ptr::ptr(const ptr& p, unsigned o, unsigned l)
     : _raw(p._raw), _off(p._off + o), _len(l)
   {
-    ceph_assert(o+l <= p._len);
-    ceph_assert(_raw);
+    assert(o+l <= p._len);
+    assert(_raw);
     _raw->nref++;
-    bdout << "ptr " << this << " get " << _raw << bendl;
-  }
-  buffer::ptr::ptr(const ptr& p, ceph::unique_leakable_ptr<raw> r)
-    : _raw(r.release()),
-      _off(p._off),
-      _len(p._len)
-  {
-    _raw->nref.store(1, std::memory_order_release);
     bdout << "ptr " << this << " get " << _raw << bendl;
   }
   buffer::ptr& buffer::ptr::operator= (const ptr& p)
@@ -517,12 +908,28 @@ static ceph::spinlock debug_lock;
     return *this;
   }
 
-  ceph::unique_leakable_ptr<buffer::raw> buffer::ptr::clone()
+  buffer::raw *buffer::ptr::clone()
   {
     return _raw->clone();
   }
 
-  void buffer::ptr::swap(ptr& other) noexcept
+  buffer::ptr& buffer::ptr::make_shareable() {
+    if (_raw && !_raw->is_shareable()) {
+      buffer::raw *tr = _raw;
+      _raw = tr->clone();
+      _raw->nref = 1;
+      if (unlikely(--tr->nref == 0)) {
+        ANNOTATE_HAPPENS_AFTER(&tr->nref);
+        ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(&tr->nref);
+        delete tr;
+      } else {
+        ANNOTATE_HAPPENS_BEFORE(&tr->nref);
+      }
+    }
+    return *this;
+  }
+
+  void buffer::ptr::swap(ptr& other)
   {
     raw *r = _raw;
     unsigned o = _off;
@@ -539,22 +946,19 @@ static ceph::spinlock debug_lock;
   {
     if (_raw) {
       bdout << "ptr " << this << " release " << _raw << bendl;
-      const bool last_one = (1 == _raw->nref.load(std::memory_order_acquire));
-      if (likely(last_one) || --_raw->nref == 0) {
-        // BE CAREFUL: this is called also for hypercombined ptr_node. After
-        // freeing underlying raw, `*this` can become inaccessible as well!
-        const auto* delete_raw = _raw;
-        _raw = nullptr;
+      if (--_raw->nref == 0) {
 	//cout << "hosing raw " << (void*)_raw << " len " << _raw->len << std::endl;
         ANNOTATE_HAPPENS_AFTER(&_raw->nref);
         ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(&_raw->nref);
-	delete delete_raw;  // dealloc old (if any)
+	delete _raw;  // dealloc old (if any)
       } else {
         ANNOTATE_HAPPENS_BEFORE(&_raw->nref);
-        _raw = nullptr;
       }
+      _raw = 0;
     }
   }
+
+  bool buffer::ptr::at_buffer_tail() const { return _off + _len == _raw->len; }
 
   int buffer::ptr::get_mempool() const {
     if (_raw) {
@@ -575,19 +979,27 @@ static ceph::spinlock debug_lock;
   }
 
   const char *buffer::ptr::c_str() const {
-    ceph_assert(_raw);
+    assert(_raw);
+    if (buffer_track_c_str)
+      buffer_c_str_accesses++;
     return _raw->get_data() + _off;
   }
   char *buffer::ptr::c_str() {
-    ceph_assert(_raw);
+    assert(_raw);
+    if (buffer_track_c_str)
+      buffer_c_str_accesses++;
     return _raw->get_data() + _off;
   }
   const char *buffer::ptr::end_c_str() const {
-    ceph_assert(_raw);
+    assert(_raw);
+    if (buffer_track_c_str)
+      buffer_c_str_accesses++;
     return _raw->get_data() + _off + _len;
   }
   char *buffer::ptr::end_c_str() {
-    ceph_assert(_raw);
+    assert(_raw);
+    if (buffer_track_c_str)
+      buffer_c_str_accesses++;
     return _raw->get_data() + _off + _len;
   }
 
@@ -600,23 +1012,23 @@ static ceph::spinlock debug_lock;
   }
   const char& buffer::ptr::operator[](unsigned n) const
   {
-    ceph_assert(_raw);
-    ceph_assert(n < _len);
+    assert(_raw);
+    assert(n < _len);
     return _raw->get_data()[_off + n];
   }
   char& buffer::ptr::operator[](unsigned n)
   {
-    ceph_assert(_raw);
-    ceph_assert(n < _len);
+    assert(_raw);
+    assert(n < _len);
     return _raw->get_data()[_off + n];
   }
 
-  const char *buffer::ptr::raw_c_str() const { ceph_assert(_raw); return _raw->data; }
-  unsigned buffer::ptr::raw_length() const { ceph_assert(_raw); return _raw->len; }
-  int buffer::ptr::raw_nref() const { ceph_assert(_raw); return _raw->nref; }
+  const char *buffer::ptr::raw_c_str() const { assert(_raw); return _raw->data; }
+  unsigned buffer::ptr::raw_length() const { assert(_raw); return _raw->len; }
+  int buffer::ptr::raw_nref() const { assert(_raw); return _raw->nref; }
 
   void buffer::ptr::copy_out(unsigned o, unsigned l, char *dest) const {
-    ceph_assert(_raw);
+    assert(_raw);
     if (o+l > _len)
         throw end_of_buffer();
     char* src =  _raw->data + _off + o;
@@ -650,8 +1062,8 @@ static ceph::spinlock debug_lock;
 
   unsigned buffer::ptr::append(char c)
   {
-    ceph_assert(_raw);
-    ceph_assert(1 <= unused_tail_length());
+    assert(_raw);
+    assert(1 <= unused_tail_length());
     char* ptr = _raw->data + _off + _len;
     *ptr = c;
     _len++;
@@ -660,33 +1072,33 @@ static ceph::spinlock debug_lock;
 
   unsigned buffer::ptr::append(const char *p, unsigned l)
   {
-    ceph_assert(_raw);
-    ceph_assert(l <= unused_tail_length());
+    assert(_raw);
+    assert(l <= unused_tail_length());
     char* c = _raw->data + _off + _len;
     maybe_inline_memcpy(c, p, l, 32);
     _len += l;
     return _len + _off;
   }
 
-  unsigned buffer::ptr::append_zeros(unsigned l)
+  void buffer::ptr::copy_in(unsigned o, unsigned l, const char *src)
   {
-    ceph_assert(_raw);
-    ceph_assert(l <= unused_tail_length());
-    char* c = _raw->data + _off + _len;
-    memset(c, 0, l);
-    _len += l;
-    return _len + _off;
+    copy_in(o, l, src, true);
   }
 
   void buffer::ptr::copy_in(unsigned o, unsigned l, const char *src, bool crc_reset)
   {
-    ceph_assert(_raw);
-    ceph_assert(o <= _len);
-    ceph_assert(o+l <= _len);
+    assert(_raw);
+    assert(o <= _len);
+    assert(o+l <= _len);
     char* dest = _raw->data + _off + o;
     if (crc_reset)
         _raw->invalidate_crc();
     maybe_inline_memcpy(dest, src, l, 64);
+  }
+
+  void buffer::ptr::zero()
+  {
+    zero(true);
   }
 
   void buffer::ptr::zero(bool crc_reset)
@@ -696,12 +1108,26 @@ static ceph::spinlock debug_lock;
     memset(c_str(), 0, _len);
   }
 
+  void buffer::ptr::zero(unsigned o, unsigned l)
+  {
+    zero(o, l, true);
+  }
+
   void buffer::ptr::zero(unsigned o, unsigned l, bool crc_reset)
   {
-    ceph_assert(o+l <= _len);
+    assert(o+l <= _len);
     if (crc_reset)
         _raw->invalidate_crc();
     memset(c_str()+o, 0, l);
+  }
+  bool buffer::ptr::can_zero_copy() const
+  {
+    return _raw->can_zero_copy();
+  }
+
+  int buffer::ptr::zero_copy_to_fd(int fd, int64_t *offset) const
+  {
+    return _raw->zero_copy_to_fd(fd, (loff_t*)offset);
   }
 
   // -- buffer::list::iterator --
@@ -720,7 +1146,7 @@ static ceph::spinlock debug_lock;
 
   template<bool is_const>
   buffer::list::iterator_impl<is_const>::iterator_impl(bl_t *l, unsigned o)
-    : bl(l), ls(&bl->_buffers), p(ls->begin()), off(0), p_off(0)
+    : bl(l), ls(&bl->_buffers), off(0), p(ls->begin()), p_off(0)
   {
     advance(o);
   }
@@ -730,27 +1156,42 @@ static ceph::spinlock debug_lock;
     : iterator_impl<is_const>(i.bl, i.off, i.p, i.p_off) {}
 
   template<bool is_const>
-  void buffer::list::iterator_impl<is_const>::advance(unsigned o)
+  void buffer::list::iterator_impl<is_const>::advance(int o)
   {
-    //cout << this << " advance " << o << " from " << off
-    //     << " (p_off " << p_off << " in " << p->length() << ")"
-    //     << std::endl;
-
-    p_off +=o;
-    while (p != ls->end()) {
-      if (p_off >= p->length()) {
-        // skip this buffer
-        p_off -= p->length();
-        p++;
+    //cout << this << " advance " << o << " from " << off << " (p_off " << p_off << " in " << p->length() << ")" << std::endl;
+    if (o > 0) {
+      p_off += o;
+      while (p_off > 0) {
+	if (p == ls->end())
+	  throw end_of_buffer();
+	if (p_off >= p->length()) {
+	  // skip this buffer
+	  p_off -= p->length();
+	  p++;
+	} else {
+	  // somewhere in this buffer!
+	  break;
+	}
+      }
+      off += o;
+      return;
+    }
+    while (o < 0) {
+      if (p_off) {
+	unsigned d = -o;
+	if (d > p_off)
+	  d = p_off;
+	p_off -= d;
+	off -= d;
+	o += d;
+      } else if (off > 0) {
+	assert(p != ls->begin());
+	p--;
+	p_off = p->length();
       } else {
-        // somewhere in this buffer!
-        break;
+	throw end_of_buffer();
       }
     }
-    if (p == ls->end() && p_off) {
-      throw end_of_buffer();
-    }
-    off += o;
   }
 
   template<bool is_const>
@@ -775,7 +1216,7 @@ static ceph::spinlock debug_lock;
   {
     if (p == ls->end())
       throw end_of_buffer();
-    advance(1u);
+    advance(1);
     return *this;
   }
 
@@ -787,15 +1228,6 @@ static ceph::spinlock debug_lock;
     return ptr(*p, p_off, p->length() - p_off);
   }
 
-  template<bool is_const>
-  bool buffer::list::iterator_impl<is_const>::is_pointing_same_raw(
-    const ptr& other) const
-  {
-    if (p == ls->end())
-      throw end_of_buffer();
-    return p->get_raw() == other.get_raw();
-  }
-
   // copy data out.
   // note that these all _append_ to dest!
   template<bool is_const>
@@ -805,6 +1237,7 @@ static ceph::spinlock debug_lock;
     while (len > 0) {
       if (p == ls->end())
 	throw end_of_buffer();
+      assert(p->length() > 0);
 
       unsigned howmuch = p->length() - p_off;
       if (len < howmuch) howmuch = len;
@@ -830,6 +1263,7 @@ static ceph::spinlock debug_lock;
     }
     if (p == ls->end())
       throw end_of_buffer();
+    assert(p->length() > 0);
     dest = create(len);
     copy(len, dest.c_str());
   }
@@ -842,6 +1276,7 @@ static ceph::spinlock debug_lock;
     }
     if (p == ls->end())
       throw end_of_buffer();
+    assert(p->length() > 0);
     unsigned howmuch = p->length() - p_off;
     if (howmuch < len) {
       dest = create(len);
@@ -899,6 +1334,7 @@ static ceph::spinlock debug_lock;
     while (1) {
       if (p == ls->end())
 	return;
+      assert(p->length() > 0);
 
       unsigned howmuch = p->length() - p_off;
       const char *c_str = p->c_str();
@@ -957,6 +1393,78 @@ static ceph::spinlock debug_lock;
     : iterator_impl(l, o, ip, po)
   {}
 
+  void buffer::list::iterator::advance(int o)
+  {
+    buffer::list::iterator_impl<false>::advance(o);
+  }
+
+  void buffer::list::iterator::seek(unsigned o)
+  {
+    buffer::list::iterator_impl<false>::seek(o);
+  }
+
+  char buffer::list::iterator::operator*()
+  {
+    if (p == ls->end()) {
+      throw end_of_buffer();
+    }
+    return (*p)[p_off];
+  }
+
+  buffer::list::iterator& buffer::list::iterator::operator++()
+  {
+    buffer::list::iterator_impl<false>::operator++();
+    return *this;
+  }
+
+  buffer::ptr buffer::list::iterator::get_current_ptr()
+  {
+    if (p == ls->end()) {
+      throw end_of_buffer();
+    }
+    return ptr(*p, p_off, p->length() - p_off);
+  }
+
+  void buffer::list::iterator::copy(unsigned len, char *dest)
+  {
+    return buffer::list::iterator_impl<false>::copy(len, dest);
+  }
+
+  void buffer::list::iterator::copy(unsigned len, ptr &dest)
+  {
+    return buffer::list::iterator_impl<false>::copy_deep(len, dest);
+  }
+
+  void buffer::list::iterator::copy_deep(unsigned len, ptr &dest)
+  {
+    buffer::list::iterator_impl<false>::copy_deep(len, dest);
+  }
+
+  void buffer::list::iterator::copy_shallow(unsigned len, ptr &dest)
+  {
+    buffer::list::iterator_impl<false>::copy_shallow(len, dest);
+  }
+
+  void buffer::list::iterator::copy(unsigned len, list &dest)
+  {
+    buffer::list::iterator_impl<false>::copy(len, dest);
+  }
+
+  void buffer::list::iterator::copy(unsigned len, std::string &dest)
+  {
+    buffer::list::iterator_impl<false>::copy(len, dest);
+  }
+
+  void buffer::list::iterator::copy_all(list &dest)
+  {
+    buffer::list::iterator_impl<false>::copy_all(dest);
+  }
+
+  void buffer::list::iterator::copy_in(unsigned len, const char *src)
+  {
+    copy_in(len, src, true);
+  }
+
   // copy data in
   void buffer::list::iterator::copy_in(unsigned len, const char *src, bool crc_reset)
   {
@@ -983,11 +1491,13 @@ static ceph::spinlock debug_lock;
     if (p == ls->end())
       seek(off);
     unsigned left = len;
-    for (const auto& node : otherl._buffers) {
-      unsigned l = node.length();
+    for (std::list<ptr>::const_iterator i = otherl._buffers.begin();
+	 i != otherl._buffers.end();
+	 ++i) {
+      unsigned l = (*i).length();
       if (left < l)
 	l = left;
-      copy_in(l, node.c_str());
+      copy_in(l, i->c_str());
       left -= l;
       if (left == 0)
 	break;
@@ -996,24 +1506,29 @@ static ceph::spinlock debug_lock;
 
   // -- buffer::list --
 
-  buffer::list::list(list&& other) noexcept
+  buffer::list::list(list&& other)
     : _buffers(std::move(other._buffers)),
-      _carriage(&always_empty_bptr),
       _len(other._len),
       _memcopy_count(other._memcopy_count),
       last_p(this) {
+    append_buffer.swap(other.append_buffer);
     other.clear();
   }
 
-  void buffer::list::swap(list& other) noexcept
+  void buffer::list::swap(list& other)
   {
     std::swap(_len, other._len);
     std::swap(_memcopy_count, other._memcopy_count);
-    std::swap(_carriage, other._carriage);
     _buffers.swap(other._buffers);
+    append_buffer.swap(other.append_buffer);
     //last_p.swap(other.last_p);
     last_p = begin();
     other.last_p = other.begin();
+  }
+
+  bool buffer::list::contents_equal(buffer::list& other)
+  {
+    return static_cast<const buffer::list*>(this)->contents_equal(other);
   }
 
   bool buffer::list::contents_equal(const ceph::buffer::list& other) const
@@ -1023,10 +1538,10 @@ static ceph::spinlock debug_lock;
 
     // buffer-wise comparison
     if (true) {
-      auto a = std::cbegin(_buffers);
-      auto b = std::cbegin(other._buffers);
+      std::list<ptr>::const_iterator a = _buffers.begin();
+      std::list<ptr>::const_iterator b = other._buffers.begin();
       unsigned aoff = 0, boff = 0;
-      while (a != std::cend(_buffers)) {
+      while (a != _buffers.end()) {
 	unsigned len = a->length() - aoff;
 	if (len > b->length() - boff)
 	  len = b->length() - boff;
@@ -1043,6 +1558,7 @@ static ceph::spinlock debug_lock;
 	  ++b;
 	}
       }
+      assert(b == other._buffers.end());
       return true;
     }
 
@@ -1060,49 +1576,60 @@ static ceph::spinlock debug_lock;
     }
   }
 
-  bool buffer::list::is_provided_buffer(const char* const dst) const
+  bool buffer::list::can_zero_copy() const
   {
-    if (_buffers.empty()) {
+    for (std::list<ptr>::const_iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it)
+      if (!it->can_zero_copy())
+	return false;
+    return true;
+  }
+
+  bool buffer::list::is_provided_buffer(const char *dst) const
+  {
+    if (_buffers.empty())
       return false;
-    }
     return (is_contiguous() && (_buffers.front().c_str() == dst));
   }
 
-  bool buffer::list::is_aligned(const unsigned align) const
+  bool buffer::list::is_aligned(unsigned align) const
   {
-    for (const auto& node : _buffers) {
-      if (!node.is_aligned(align)) {
+    for (std::list<ptr>::const_iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it) 
+      if (!it->is_aligned(align))
 	return false;
-      }
-    }
     return true;
   }
 
-  bool buffer::list::is_n_align_sized(const unsigned align) const
+  bool buffer::list::is_n_align_sized(unsigned align) const
   {
-    for (const auto& node : _buffers) {
-      if (!node.is_n_align_sized(align)) {
+    for (std::list<ptr>::const_iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it) 
+      if (!it->is_n_align_sized(align))
 	return false;
-      }
-    }
     return true;
   }
 
-  bool buffer::list::is_aligned_size_and_memory(
-    const unsigned align_size,
-    const unsigned align_memory) const
+  bool buffer::list::is_aligned_size_and_memory(unsigned align_size,
+						  unsigned align_memory) const
   {
-    for (const auto& node : _buffers) {
-      if (!node.is_aligned(align_memory) || !node.is_n_align_sized(align_size)) {
+    for (std::list<ptr>::const_iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it) {
+      if (!it->is_aligned(align_memory) || !it->is_n_align_sized(align_size))
 	return false;
-      }
     }
     return true;
   }
 
   bool buffer::list::is_zero() const {
-    for (const auto& node : _buffers) {
-      if (!node.is_zero()) {
+    for (std::list<ptr>::const_iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it) {
+      if (!it->is_zero()) {
 	return false;
       }
     }
@@ -1111,45 +1638,47 @@ static ceph::spinlock debug_lock;
 
   void buffer::list::zero()
   {
-    for (auto& node : _buffers) {
-      node.zero();
-    }
+    for (std::list<ptr>::iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it)
+      it->zero();
   }
 
-  void buffer::list::zero(const unsigned o, const unsigned l)
+  void buffer::list::zero(unsigned o, unsigned l)
   {
-    ceph_assert(o+l <= _len);
+    assert(o+l <= _len);
     unsigned p = 0;
-    for (auto& node : _buffers) {
-      if (p + node.length() > o) {
-        if (p >= o && p+node.length() <= o+l) {
+    for (std::list<ptr>::iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it) {
+      if (p + it->length() > o) {
+        if (p >= o && p+it->length() <= o+l) {
           // 'o'------------- l -----------|
-          //      'p'-- node.length() --|
-	  node.zero();
+          //      'p'-- it->length() --|
+	  it->zero();
         } else if (p >= o) {
           // 'o'------------- l -----------|
-          //    'p'------- node.length() -------|
-	  node.zero(0, o+l-p);
-        } else if (p + node.length() <= o+l) {
+          //    'p'------- it->length() -------|
+	  it->zero(0, o+l-p);
+        } else if (p + it->length() <= o+l) {
           //     'o'------------- l -----------|
-          // 'p'------- node.length() -------|
-	  node.zero(o-p, node.length()-(o-p));
+          // 'p'------- it->length() -------|
+	  it->zero(o-p, it->length()-(o-p));
         } else {
           //       'o'----------- l -----------|
-          // 'p'---------- node.length() ----------|
-          node.zero(o-p, l);
+          // 'p'---------- it->length() ----------|
+          it->zero(o-p, l);
         }
       }
-      p += node.length();
-      if (o+l <= p) {
+      p += it->length();
+      if (o+l <= p)
 	break;  // done
-      }
     }
   }
 
   bool buffer::list::is_contiguous() const
   {
-    return _buffers.size() <= 1;
+    return &(*_buffers.begin()) == &(*_buffers.rbegin());
   }
 
   bool buffer::list::is_n_page_sized() const
@@ -1172,6 +1701,9 @@ static ceph::spinlock debug_lock;
 
   void buffer::list::reassign_to_mempool(int pool)
   {
+    if (append_buffer.get_raw()) {
+      append_buffer.get_raw()->reassign_to_mempool(pool);
+    }
     for (auto& p : _buffers) {
       p.get_raw()->reassign_to_mempool(pool);
     }
@@ -1179,6 +1711,9 @@ static ceph::spinlock debug_lock;
 
   void buffer::list::try_assign_to_mempool(int pool)
   {
+    if (append_buffer.get_raw()) {
+      append_buffer.get_raw()->try_assign_to_mempool(pool);
+    }
     for (auto& p : _buffers) {
       p.get_raw()->try_assign_to_mempool(pool);
     }
@@ -1213,31 +1748,30 @@ static ceph::spinlock debug_lock;
   void buffer::list::rebuild()
   {
     if (_len == 0) {
-      _carriage = &always_empty_bptr;
-      _buffers.clear_and_dispose();
+      _buffers.clear();
       return;
     }
+    ptr nb;
     if ((_len & ~CEPH_PAGE_MASK) == 0)
-      rebuild(ptr_node::create(buffer::create_page_aligned(_len)));
+      nb = buffer::create_page_aligned(_len);
     else
-      rebuild(ptr_node::create(buffer::create(_len)));
+      nb = buffer::create(_len);
+    rebuild(nb);
   }
 
-  void buffer::list::rebuild(
-    std::unique_ptr<buffer::ptr_node, buffer::ptr_node::disposer> nb)
+  void buffer::list::rebuild(ptr& nb)
   {
     unsigned pos = 0;
-    for (auto& node : _buffers) {
-      nb->copy_in(pos, node.length(), node.c_str(), false);
-      pos += node.length();
+    for (std::list<ptr>::iterator it = _buffers.begin();
+	 it != _buffers.end();
+	 ++it) {
+      nb.copy_in(pos, it->length(), it->c_str(), false);
+      pos += it->length();
     }
     _memcopy_count += pos;
-    _carriage = &always_empty_bptr;
-    _buffers.clear_and_dispose();
-    if (likely(nb->length())) {
-      _carriage = nb.get();
-      _buffers.push_back(*nb.release());
-    }
+    _buffers.clear();
+    if (nb.length())
+      _buffers.push_back(nb);
     invalidate_crc();
     last_p = begin();
   }
@@ -1257,9 +1791,8 @@ static ceph::spinlock debug_lock;
 	&& _len > (max_buffers * align_size)) {
       align_size = round_up_to(round_up_to(_len, max_buffers) / max_buffers, align_size);
     }
-    auto p = std::begin(_buffers);
-    auto p_prev = _buffers.before_begin();
-    while (p != std::end(_buffers)) {
+    std::list<ptr>::iterator p = _buffers.begin();
+    while (p != _buffers.end()) {
       // keep anything that's already align and sized aligned
       if (p->is_aligned(align_memory) && p->is_n_align_sized(align_size)) {
         /*cout << " segment " << (void*)p->c_str()
@@ -1267,7 +1800,7 @@ static ceph::spinlock debug_lock;
   	     << " length " << p->length()
   	     << " " << (p->length() & (align - 1)) << " ok" << std::endl;
         */
-        p_prev = p++;
+        ++p;
         continue;
       }
       
@@ -1282,23 +1815,18 @@ static ceph::spinlock debug_lock;
   	     << " not ok" << std::endl;
         */
         offset += p->length();
-        // no need to reallocate, relinking is enough thankfully to bi::list.
-        auto p_after = _buffers.erase_after(p_prev);
-        unaligned._buffers.push_back(*p);
-        unaligned._len += p->length();
-        p = p_after;
-      } while (p != std::end(_buffers) &&
+        unaligned.push_back(*p);
+        _buffers.erase(p++);
+      } while (p != _buffers.end() &&
   	     (!p->is_aligned(align_memory) ||
   	      !p->is_n_align_sized(align_size) ||
   	      (offset % align_size)));
       if (!(unaligned.is_contiguous() && unaligned._buffers.front().is_aligned(align_memory))) {
-        unaligned.rebuild(
-          ptr_node::create(
-            buffer::create_aligned(unaligned._len, align_memory)));
+        ptr nb(buffer::create_aligned(unaligned._len, align_memory));
+        unaligned.rebuild(nb);
         _memcopy_count += unaligned._len;
       }
-      _buffers.insert_after(p_prev, *ptr_node::create(unaligned._buffers.front()).release());
-      ++p_prev;
+      _buffers.insert(p, unaligned._buffers.front());
     }
     last_p = begin();
 
@@ -1312,11 +1840,9 @@ static ceph::spinlock debug_lock;
 
   void buffer::list::reserve(size_t prealloc)
   {
-    if (get_append_buffer_unused_tail_length() < prealloc) {
-      auto ptr = ptr_node::create(buffer::create_page_aligned(prealloc));
-      ptr->set_length(0);   // unused, so far.
-      _carriage = ptr.get();
-      _buffers.push_back(*ptr.release());
+    if (append_buffer.unused_tail_length() < prealloc) {
+      append_buffer = buffer::create_in_mempool(prealloc, get_mempool());
+      append_buffer.set_length(0);   // unused, so far.
     }
   }
 
@@ -1332,24 +1858,9 @@ static ceph::spinlock debug_lock;
   {
     // steal the other guy's buffers
     _len += bl._len;
-    if (!(flags & CLAIM_ALLOW_NONSHAREABLE)) {
-      auto curbuf = bl._buffers.begin();
-      auto curbuf_prev = bl._buffers.before_begin();
-
-      while (curbuf != bl._buffers.end()) {
-	const auto* const raw = curbuf->get_raw();
-	if (unlikely(raw && !raw->is_shareable())) {
-	  auto* clone = ptr_node::copy_hypercombined(*curbuf);
-	  curbuf = bl._buffers.erase_after_and_dispose(curbuf_prev);
-	  bl._buffers.insert_after(curbuf_prev++, *clone);
-	} else {
-	  curbuf_prev = curbuf++;
-	}
-      }
-    }
-    _buffers.splice_back(bl._buffers);
-    bl._carriage = &always_empty_bptr;
-    bl._buffers.clear_and_dispose();
+    if (!(flags & CLAIM_ALLOW_NONSHAREABLE))
+      bl.make_shareable();
+    _buffers.splice(_buffers.end(), bl._buffers );
     bl._len = 0;
     bl.last_p = bl.begin();
   }
@@ -1357,8 +1868,9 @@ static ceph::spinlock debug_lock;
   void buffer::list::claim_append_piecewise(list& bl)
   {
     // steal the other guy's buffers
-    for (const auto& node : bl.buffers()) {
-      append(node, 0, node.length());
+    for (std::list<buffer::ptr>::const_iterator i = bl.buffers().begin();
+        i != bl.buffers().end(); ++i) {
+      append(*i, 0, i->length());
     }
     bl.clear();
   }
@@ -1388,6 +1900,11 @@ static ceph::spinlock debug_lock;
     return last_p.copy(len, dest);
   }
     
+  void buffer::list::copy_in(unsigned off, unsigned len, const char *src)
+  {
+    copy_in(off, len, src, true);
+  }
+
   void buffer::list::copy_in(unsigned off, unsigned len, const char *src, bool crc_reset)
   {
     if (off + len > length())
@@ -1408,107 +1925,57 @@ static ceph::spinlock debug_lock;
   void buffer::list::append(char c)
   {
     // put what we can into the existing append_buffer.
-    unsigned gap = get_append_buffer_unused_tail_length();
+    unsigned gap = append_buffer.unused_tail_length();
     if (!gap) {
-      // make a new buffer!
-      auto buf = ptr_node::create(
-	raw_combined::create(CEPH_BUFFER_APPEND_SIZE, 0, get_mempool()));
-      buf->set_length(0);   // unused, so far.
-      _carriage = buf.get();
-      _buffers.push_back(*buf.release());
-    } else if (unlikely(_carriage != &_buffers.back())) {
-      auto bptr = ptr_node::create(*_carriage, _carriage->length(), 0);
-      _carriage = bptr.get();
-      _buffers.push_back(*bptr.release());
+      // make a new append_buffer!
+      append_buffer = raw_combined::create(CEPH_BUFFER_APPEND_SIZE, 0,
+					   get_mempool());
+      append_buffer.set_length(0);   // unused, so far.
     }
-    _carriage->append(c);
-    _len++;
-  }
-
-  buffer::ptr buffer::list::always_empty_bptr;
-
-  buffer::ptr_node& buffer::list::refill_append_space(const unsigned len)
-  {
-    // make a new buffer.  fill out a complete page, factoring in the
-    // raw_combined overhead.
-    size_t need = round_up_to(len, sizeof(size_t)) + sizeof(raw_combined);
-    size_t alen = round_up_to(need, CEPH_BUFFER_ALLOC_UNIT) -
-      sizeof(raw_combined);
-    auto new_back = \
-      ptr_node::create(raw_combined::create(alen, 0, get_mempool()));
-    new_back->set_length(0);   // unused, so far.
-    _carriage = new_back.get();
-    _buffers.push_back(*new_back.release());
-    return _buffers.back();
+    append(append_buffer, append_buffer.append(c) - 1, 1);	// add segment to the list
   }
 
   void buffer::list::append(const char *data, unsigned len)
   {
-    _len += len;
-
-    const unsigned free_in_last = get_append_buffer_unused_tail_length();
-    const unsigned first_round = std::min(len, free_in_last);
-    if (first_round) {
-      // _buffers and carriage can desynchronize when 1) a new ptr
-      // we don't own has been added into the _buffers 2) _buffers
-      // has been emptied as as a result of std::move or stolen by
-      // claim_append.
-      if (unlikely(_carriage != &_buffers.back())) {
-        auto bptr = ptr_node::create(*_carriage, _carriage->length(), 0);
-	_carriage = bptr.get();
-	_buffers.push_back(*bptr.release());
+    while (len > 0) {
+      // put what we can into the existing append_buffer.
+      unsigned gap = append_buffer.unused_tail_length();
+      if (gap > 0) {
+        if (gap > len) gap = len;
+    //cout << "append first char is " << data[0] << ", last char is " << data[len-1] << std::endl;
+        append_buffer.append(data, gap);
+        append(append_buffer, append_buffer.length() - gap, gap);	// add segment to the list
+        len -= gap;
+        data += gap;
       }
-      _carriage->append(data, first_round);
-    }
-
-    const unsigned second_round = len - first_round;
-    if (second_round) {
-      auto& new_back = refill_append_space(second_round);
-      new_back.append(data + first_round, second_round);
-    }
-  }
-
-  buffer::list::reserve_t buffer::list::obtain_contiguous_space(
-    const unsigned len)
-  {
-    // note: if len < the normal append_buffer size it *might*
-    // be better to allocate a normal-sized append_buffer and
-    // use part of it.  however, that optimizes for the case of
-    // old-style types including new-style types.  and in most
-    // such cases, this won't be the very first thing encoded to
-    // the list, so append_buffer will already be allocated.
-    // OTOH if everything is new-style, we *should* allocate
-    // only what we need and conserve memory.
-    if (unlikely(get_append_buffer_unused_tail_length() < len)) {
-      auto new_back = \
-	buffer::ptr_node::create(buffer::create(len)).release();
-      new_back->set_length(0);   // unused, so far.
-      _buffers.push_back(*new_back);
-      _carriage = new_back;
-      return { new_back->c_str(), &new_back->_len, &_len };
-    } else {
-      if (unlikely(_carriage != &_buffers.back())) {
-        auto bptr = ptr_node::create(*_carriage, _carriage->length(), 0);
-	_carriage = bptr.get();
-	_buffers.push_back(*bptr.release());
-      }
-      return { _carriage->end_c_str(), &_carriage->_len, &_len };
+      if (len == 0)
+        break;  // done!
+      
+      // make a new append_buffer.  fill out a complete page, factoring in the
+      // raw_combined overhead.
+      size_t need = round_up_to(len, sizeof(size_t)) + sizeof(raw_combined);
+      size_t alen = round_up_to(need, CEPH_BUFFER_ALLOC_UNIT) -
+	sizeof(raw_combined);
+      append_buffer = raw_combined::create(alen, 0, get_mempool());
+      append_buffer.set_length(0);   // unused, so far.
     }
   }
 
   void buffer::list::append(const ptr& bp)
   {
+    if (bp.length())
       push_back(bp);
   }
 
   void buffer::list::append(ptr&& bp)
   {
+    if (bp.length())
       push_back(std::move(bp));
   }
 
   void buffer::list::append(const ptr& bp, unsigned off, unsigned len)
   {
-    ceph_assert(len+off <= bp.length());
+    assert(len+off <= bp.length());
     if (!_buffers.empty()) {
       ptr &l = _buffers.back();
       if (l.get_raw() == bp.get_raw() &&
@@ -1520,16 +1987,16 @@ static ceph::spinlock debug_lock;
       }
     }
     // add new item to list
-    _buffers.push_back(*ptr_node::create(bp, off, len).release());
-    _len += len;
+    push_back(ptr(bp, off, len));
   }
 
   void buffer::list::append(const list& bl)
   {
     _len += bl._len;
-    for (const auto& node : bl._buffers) {
-      _buffers.push_back(*ptr_node::create(node).release());
-    }
+    for (std::list<ptr>::const_iterator p = bl._buffers.begin();
+	 p != bl._buffers.end();
+	 ++p) 
+      _buffers.push_back(*p);
   }
 
   void buffer::list::append(std::istream& in)
@@ -1543,54 +2010,19 @@ static ceph::spinlock debug_lock;
     }
   }
 
-  buffer::list::contiguous_filler buffer::list::append_hole(const unsigned len)
-  {
-    _len += len;
-
-    if (unlikely(get_append_buffer_unused_tail_length() < len)) {
-      // make a new append_buffer.  fill out a complete page, factoring in
-      // the raw_combined overhead.
-      auto& new_back = refill_append_space(len);
-      new_back.set_length(len);
-      return { new_back.c_str() };
-    } else if (unlikely(_carriage != &_buffers.back())) {
-      auto bptr = ptr_node::create(*_carriage, _carriage->length(), 0);
-      _carriage = bptr.get();
-      _buffers.push_back(*bptr.release());
-    }
-    _carriage->set_length(_carriage->length() + len);
-    return { _carriage->end_c_str() - len };
-  }
-
   void buffer::list::prepend_zero(unsigned len)
   {
-    auto bp = ptr_node::create(len);
-    bp->zero(false);
+    ptr bp(len);
+    bp.zero(false);
     _len += len;
-    _buffers.push_front(*bp.release());
+    _buffers.emplace_front(std::move(bp));
   }
   
   void buffer::list::append_zero(unsigned len)
   {
-    _len += len;
-
-    const unsigned free_in_last = get_append_buffer_unused_tail_length();
-    const unsigned first_round = std::min(len, free_in_last);
-    if (first_round) {
-      if (unlikely(_carriage != &_buffers.back())) {
-        auto bptr = ptr_node::create(*_carriage, _carriage->length(), 0);
-	_carriage = bptr.get();
-	_buffers.push_back(*bptr.release());
-      }
-      _carriage->append_zeros(first_round);
-    }
-
-    const unsigned second_round = len - first_round;
-    if (second_round) {
-      auto& new_back = refill_append_space(second_round);
-      new_back.set_length(second_round);
-      new_back.zero(false);
-    }
+    ptr bp(len);
+    bp.zero(false);
+    append(std::move(bp));
   }
 
   
@@ -1602,12 +2034,14 @@ static ceph::spinlock debug_lock;
     if (n >= _len)
       throw end_of_buffer();
     
-    for (const auto& node : _buffers) {
-      if (n >= node.length()) {
-	n -= node.length();
+    for (std::list<ptr>::const_iterator p = _buffers.begin();
+	 p != _buffers.end();
+	 ++p) {
+      if (n >= p->length()) {
+	n -= p->length();
 	continue;
       }
-      return node[n];
+      return (*p)[n];
     }
     ceph_abort();
   }
@@ -1620,24 +2054,67 @@ static ceph::spinlock debug_lock;
     if (_buffers.empty())
       return 0;                         // no buffers
 
-    auto iter = std::cbegin(_buffers);
+    std::list<ptr>::const_iterator iter = _buffers.begin();
     ++iter;
 
-    if (iter != std::cend(_buffers)) {
+    if (iter != _buffers.end())
       rebuild();
-    }
     return _buffers.front().c_str();  // good, we're already contiguous.
   }
 
   string buffer::list::to_str() const {
     string s;
     s.reserve(length());
-    for (const auto& node : _buffers) {
-      if (node.length()) {
-	s.append(node.c_str(), node.length());
+    for (std::list<ptr>::const_iterator p = _buffers.begin();
+	 p != _buffers.end();
+	 ++p) {
+      if (p->length()) {
+	s.append(p->c_str(), p->length());
       }
     }
     return s;
+  }
+
+  char *buffer::list::get_contiguous(unsigned orig_off, unsigned len)
+  {
+    if (orig_off + len > length())
+      throw end_of_buffer();
+
+    if (len == 0) {
+      return 0;
+    }
+
+    unsigned off = orig_off;
+    std::list<ptr>::iterator curbuf = _buffers.begin();
+    while (off > 0 && off >= curbuf->length()) {
+      off -= curbuf->length();
+      ++curbuf;
+    }
+
+    if (off + len > curbuf->length()) {
+      bufferlist tmp;
+      unsigned l = off + len;
+
+      do {
+	if (l >= curbuf->length())
+	  l -= curbuf->length();
+	else
+	  l = 0;
+	tmp.append(*curbuf);
+	curbuf = _buffers.erase(curbuf);
+
+      } while (curbuf != _buffers.end() && l > 0);
+
+      assert(l == 0);
+
+      tmp.rebuild();
+      _buffers.insert(curbuf, tmp._buffers.front());
+      return tmp.c_str() + off;
+    }
+
+    last_p = begin();  // we modified _buffers
+
+    return curbuf->c_str() + off;
   }
 
   void buffer::list::substr_of(const list& other, unsigned off, unsigned len)
@@ -1648,20 +2125,21 @@ static ceph::spinlock debug_lock;
     clear();
 
     // skip off
-    auto curbuf = std::cbegin(other._buffers);
-    while (off > 0 && off >= curbuf->length()) {
+    std::list<ptr>::const_iterator curbuf = other._buffers.begin();
+    while (off > 0 &&
+	   off >= curbuf->length()) {
       // skip this buffer
       //cout << "skipping over " << *curbuf << std::endl;
       off -= (*curbuf).length();
       ++curbuf;
     }
-    ceph_assert(len == 0 || curbuf != std::cend(other._buffers));
+    assert(len == 0 || curbuf != other._buffers.end());
     
     while (len > 0) {
       // partial?
       if (off + len < curbuf->length()) {
 	//cout << "copying partial of " << *curbuf << std::endl;
-	_buffers.push_back(*ptr_node::create( *curbuf, off, len ).release());
+	_buffers.push_back( ptr( *curbuf, off, len ) );
 	_len += len;
 	break;
       }
@@ -1669,7 +2147,7 @@ static ceph::spinlock debug_lock;
       // through end
       //cout << "copying end (all?) of " << *curbuf << std::endl;
       unsigned howmuch = curbuf->length() - off;
-      _buffers.push_back(*ptr_node::create( *curbuf, off, howmuch ).release());
+      _buffers.push_back( ptr( *curbuf, off, howmuch ) );
       _len += howmuch;
       len -= howmuch;
       off = 0;
@@ -1686,19 +2164,18 @@ static ceph::spinlock debug_lock;
     if (off >= length())
       throw end_of_buffer();
 
-    ceph_assert(len > 0);
+    assert(len > 0);
     //cout << "splice off " << off << " len " << len << " ... mylen = " << length() << std::endl;
       
     // skip off
-    auto curbuf = std::begin(_buffers);
-    auto curbuf_prev = _buffers.before_begin();
+    std::list<ptr>::iterator curbuf = _buffers.begin();
     while (off > 0) {
-      ceph_assert(curbuf != std::end(_buffers));
+      assert(curbuf != _buffers.end());
       if (off >= (*curbuf).length()) {
 	// skip this buffer
 	//cout << "off = " << off << " skipping over " << *curbuf << std::endl;
 	off -= (*curbuf).length();
-	curbuf_prev = curbuf++;
+	++curbuf;
       } else {
 	// somewhere in this buffer!
 	//cout << "off = " << off << " somewhere in " << *curbuf << std::endl;
@@ -1710,14 +2187,10 @@ static ceph::spinlock debug_lock;
       // add a reference to the front bit
       //  insert it before curbuf (which we'll hose)
       //cout << "keeping front " << off << " of " << *curbuf << std::endl;
-      _buffers.insert_after(curbuf_prev,
-			    *ptr_node::create(*curbuf, 0, off).release());
+      _buffers.insert( curbuf, ptr( *curbuf, 0, off ) );
       _len += off;
-      ++curbuf_prev;
     }
     
-    _carriage = &always_empty_bptr;
-
     while (len > 0) {
       // partial?
       if (off + len < (*curbuf).length()) {
@@ -1737,7 +2210,7 @@ static ceph::spinlock debug_lock;
       if (claim_by) 
 	claim_by->append( *curbuf, off, howmuch );
       _len -= (*curbuf).length();
-      curbuf = _buffers.erase_after_and_dispose(curbuf_prev);
+      _buffers.erase( curbuf++ );
       len -= howmuch;
       off = 0;
     }
@@ -1751,11 +2224,19 @@ static ceph::spinlock debug_lock;
   {
     list s;
     s.substr_of(*this, off, len);
-    for (const auto& node : s._buffers) {
-      if (node.length()) {
-	out.write(node.c_str(), node.length());
-      }
-    }
+    for (std::list<ptr>::const_iterator it = s._buffers.begin(); 
+	 it != s._buffers.end(); 
+	 ++it)
+      if (it->length())
+	out.write(it->c_str(), it->length());
+    /*iterator p(this, off);
+      while (len > 0 && !p.end()) {
+      int l = p.left_in_this_buf();
+      if (l > len)
+      l = len;
+      out.write(p.c_str(), l);
+      len -= l;
+      }*/
   }
   
 void buffer::list::encode_base64(buffer::list& o)
@@ -1776,7 +2257,7 @@ void buffer::list::decode_base64(buffer::list& e)
     hexdump(oss);
     throw buffer::malformed_input(oss.str().c_str());
   }
-  ceph_assert(l <= (int)bp.length());
+  assert(l <= (int)bp.length());
   bp.set_length(l);
   push_back(std::move(bp));
 }
@@ -1829,13 +2310,35 @@ int buffer::list::read_file(const char *fn, std::string *error)
 
 ssize_t buffer::list::read_fd(int fd, size_t len)
 {
-  auto bp = ptr_node::create(buffer::create(len));
-  ssize_t ret = safe_read(fd, (void*)bp->c_str(), len);
+  // try zero copy first
+  if (false && read_fd_zero_copy(fd, len) == 0) {
+    // TODO fix callers to not require correct read size, which is not
+    // available for raw_pipe until we actually inspect the data
+    return 0;
+  }
+  bufferptr bp = buffer::create(len);
+  ssize_t ret = safe_read(fd, (void*)bp.c_str(), len);
   if (ret >= 0) {
-    bp->set_length(ret);
-    push_back(std::move(bp));
+    bp.set_length(ret);
+    append(std::move(bp));
   }
   return ret;
+}
+
+int buffer::list::read_fd_zero_copy(int fd, size_t len)
+{
+#ifdef CEPH_HAVE_SPLICE
+  try {
+    append(buffer::create_zero_copy(len, fd, NULL));
+  } catch (buffer::error_code &e) {
+    return e.code;
+  } catch (buffer::malformed_input &e) {
+    return -EIO;
+  }
+  return 0;
+#else
+  return -ENOTSUP;
+#endif
 }
 
 int buffer::list::write_file(const char *fn, int mode)
@@ -1865,8 +2368,8 @@ int buffer::list::write_file(const char *fn, int mode)
 
 static int do_writev(int fd, struct iovec *vec, uint64_t offset, unsigned veclen, unsigned bytes)
 {
+  ssize_t r = 0;
   while (bytes > 0) {
-    ssize_t r = 0;
 #ifdef HAVE_PWRITEV
     r = ::pwritev(fd, vec, veclen, offset);
 #else
@@ -1904,13 +2407,16 @@ static int do_writev(int fd, struct iovec *vec, uint64_t offset, unsigned veclen
 
 int buffer::list::write_fd(int fd) const
 {
+  if (can_zero_copy())
+    return write_fd_zero_copy(fd);
+
   // use writev!
   iovec iov[IOV_MAX];
   int iovlen = 0;
   ssize_t bytes = 0;
 
-  auto p = std::cbegin(_buffers);
-  while (p != std::cend(_buffers)) {
+  std::list<ptr>::const_iterator p = _buffers.begin();
+  while (p != _buffers.end()) {
     if (p->length() > 0) {
       iov[iovlen].iov_base = (void *)p->c_str();
       iov[iovlen].iov_len = p->length();
@@ -1958,8 +2464,8 @@ int buffer::list::write_fd(int fd, uint64_t offset) const
 {
   iovec iov[IOV_MAX];
 
-  auto p = std::cbegin(_buffers);
-  uint64_t left_pbrs = std::size(_buffers);
+  std::list<ptr>::const_iterator p = _buffers.begin();
+  uint64_t left_pbrs = _buffers.size();
   while (left_pbrs) {
     ssize_t bytes = 0;
     unsigned iovlen = 0;
@@ -1982,16 +2488,42 @@ int buffer::list::write_fd(int fd, uint64_t offset) const
   return 0;
 }
 
+int buffer::list::write_fd_zero_copy(int fd) const
+{
+  if (!can_zero_copy())
+    return -ENOTSUP;
+  /* pass offset to each call to avoid races updating the fd seek
+   * position, since the I/O may be non-blocking
+   */
+  int64_t offset = ::lseek(fd, 0, SEEK_CUR);
+  int64_t *off_p = &offset;
+  if (offset < 0 && errno != ESPIPE)
+    return -errno;
+  if (errno == ESPIPE)
+    off_p = NULL;
+  for (std::list<ptr>::const_iterator it = _buffers.begin();
+       it != _buffers.end(); ++it) {
+    int r = it->zero_copy_to_fd(fd, off_p);
+    if (r < 0)
+      return r;
+    if (off_p)
+      offset += it->length();
+  }
+  return 0;
+}
+
 __u32 buffer::list::crc32c(__u32 crc) const
 {
   int cache_misses = 0;
   int cache_hits = 0;
   int cache_adjusts = 0;
 
-  for (const auto& node : _buffers) {
-    if (node.length()) {
-      raw* const r = node.get_raw();
-      pair<size_t, size_t> ofs(node.offset(), node.offset() + node.length());
+  for (std::list<ptr>::const_iterator it = _buffers.begin();
+       it != _buffers.end();
+       ++it) {
+    if (it->length()) {
+      raw *r = it->get_raw();
+      pair<size_t, size_t> ofs(it->offset(), it->offset() + it->length());
       pair<uint32_t, uint32_t> ccrc;
       if (r->get_crc(ofs, &ccrc)) {
 	if (ccrc.first == crc) {
@@ -2007,13 +2539,13 @@ __u32 buffer::list::crc32c(__u32 crc) const
 	   * http://crcutil.googlecode.com/files/crc-doc.1.0.pdf
 	   * note, u for our crc32c implementation is 0
 	   */
-	  crc = ccrc.second ^ ceph_crc32c(ccrc.first ^ crc, NULL, node.length());
+	  crc = ccrc.second ^ ceph_crc32c(ccrc.first ^ crc, NULL, it->length());
 	  cache_adjusts++;
 	}
       } else {
 	cache_misses++;
 	uint32_t base = crc;
-	crc = ceph_crc32c(crc, (unsigned char*)node.c_str(), node.length());
+	crc = ceph_crc32c(crc, (unsigned char*)it->c_str(), it->length());
 	r->set_crc(ofs, make_pair(base, crc));
       }
     }
@@ -2033,26 +2565,12 @@ __u32 buffer::list::crc32c(__u32 crc) const
 
 void buffer::list::invalidate_crc()
 {
-  for (const auto& node : _buffers) {
-    raw* const r = node.get_raw();
+  for (std::list<ptr>::const_iterator p = _buffers.begin(); p != _buffers.end(); ++p) {
+    raw *r = p->get_raw();
     if (r) {
       r->invalidate_crc();
     }
   }
-}
-
-#include "common/ceph_crypto.h"
-using ceph::crypto::SHA1;
-
-sha1_digest_t buffer::list::sha1()
-{
-  unsigned char fingerprint[CEPH_CRYPTO_SHA1_DIGESTSIZE];
-  SHA1 sha1_gen;
-  for (auto& p : _buffers) {
-    sha1_gen.Update((const unsigned char *)p.c_str(), p.length());
-  }
-  sha1_gen.Final(fingerprint);
-  return sha1_digest_t(fingerprint);
 }
 
 /**
@@ -2060,9 +2578,9 @@ sha1_digest_t buffer::list::sha1()
  */
 void buffer::list::write_stream(std::ostream &out) const
 {
-  for (const auto& node : _buffers) {
-    if (node.length() > 0) {
-      out.write(node.c_str(), node.length());
+  for (std::list<ptr>::const_iterator p = _buffers.begin(); p != _buffers.end(); ++p) {
+    if (p->length() > 0) {
+      out.write(p->c_str(), p->length());
     }
   }
 }
@@ -2084,8 +2602,9 @@ void buffer::list::hexdump(std::ostream &out, bool trailing_newline) const
   unsigned per = 16;
   bool was_zeros = false, did_star = false;
   for (unsigned o=0; o<length(); o += per) {
+    bool row_is_zeros = false;
     if (o + per < length()) {
-      bool row_is_zeros = true;
+      row_is_zeros = true;
       for (unsigned i=0; i<per && o+i<length(); i++) {
 	if ((*this)[o+i]) {
 	  row_is_zeros = false;
@@ -2142,7 +2661,7 @@ void buffer::list::hexdump(std::ostream &out, bool trailing_newline) const
 
 buffer::list buffer::list::static_from_mem(char* c, size_t l) {
   list bl;
-  bl.push_back(ptr_node::create(create_static(l, c)));
+  bl.push_back(ptr(create_static(l, c)));
   return bl;
 }
 
@@ -2156,65 +2675,6 @@ buffer::list buffer::list::static_from_string(string& s) {
   return static_from_mem(const_cast<char*>(s.data()), s.length());
   // But the way buffer::list mostly doesn't work in a sane way with
   // const makes me generally sad.
-}
-
-bool buffer::ptr_node::dispose_if_hypercombined(
-  buffer::ptr_node* const delete_this)
-{
-  const bool is_hypercombined = static_cast<void*>(delete_this) == \
-    static_cast<void*>(&delete_this->get_raw()->bptr_storage);
-  if (is_hypercombined) {
-    ceph_assert_always("hypercombining is currently disabled" == nullptr);
-    delete_this->~ptr_node();
-  }
-  return is_hypercombined;
-}
-
-std::unique_ptr<buffer::ptr_node, buffer::ptr_node::disposer>
-buffer::ptr_node::create_hypercombined(ceph::unique_leakable_ptr<buffer::raw> r)
-{
-  // FIXME: we don't currently hypercombine buffers due to crashes
-  // observed in the rados suite. After fixing we'll use placement
-  // new to create ptr_node on buffer::raw::bptr_storage.
-  return std::unique_ptr<buffer::ptr_node, buffer::ptr_node::disposer>(
-    new ptr_node(std::move(r)));
-}
-
-std::unique_ptr<buffer::ptr_node, buffer::ptr_node::disposer>
-buffer::ptr_node::create_hypercombined(buffer::raw* const r)
-{
-  if (likely(r->nref == 0)) {
-    // FIXME: we don't currently hypercombine buffers due to crashes
-    // observed in the rados suite. After fixing we'll use placement
-    // new to create ptr_node on buffer::raw::bptr_storage.
-    return std::unique_ptr<buffer::ptr_node, buffer::ptr_node::disposer>(
-      new ptr_node(r));
-  } else {
-    return std::unique_ptr<buffer::ptr_node, buffer::ptr_node::disposer>(
-      new ptr_node(r));
-  }
-}
-
-buffer::ptr_node* buffer::ptr_node::copy_hypercombined(
-  const buffer::ptr_node& copy_this)
-{
-  // FIXME: we don't currently hypercombine buffers due to crashes
-  // observed in the rados suite. After fixing we'll use placement
-  // new to create ptr_node on buffer::raw::bptr_storage.
-  auto raw_new = copy_this.get_raw()->clone();
-  return new ptr_node(copy_this, std::move(raw_new));
-}
-
-buffer::ptr_node* buffer::ptr_node::cloner::operator()(
-  const buffer::ptr_node& clone_this)
-{
-  const raw* const raw_this = clone_this.get_raw();
-  if (likely(!raw_this || raw_this->is_shareable())) {
-    return new ptr_node(clone_this);
-  } else {
-    // clone non-shareable buffers (make shareable)
-   return copy_hypercombined(clone_this);
-  }
 }
 
 std::ostream& buffer::operator<<(std::ostream& out, const buffer::raw &r) {
@@ -2236,11 +2696,11 @@ std::ostream& buffer::operator<<(std::ostream& out, const buffer::ptr& bp) {
 std::ostream& buffer::operator<<(std::ostream& out, const buffer::list& bl) {
   out << "buffer::list(len=" << bl.length() << "," << std::endl;
 
-  for (const auto& node : bl.buffers()) {
-    out << "\t" << node;
-    if (&node != &bl.buffers().back()) {
-      out << "," << std::endl;
-    }
+  std::list<buffer::ptr>::const_iterator it = bl.buffers().begin();
+  while (it != bl.buffers().end()) {
+    out << "\t" << *it;
+    if (++it == bl.buffers().end()) break;
+    out << "," << std::endl;
   }
   out << std::endl << ")";
   return out;
@@ -2253,8 +2713,13 @@ std::ostream& buffer::operator<<(std::ostream& out, const buffer::error& e)
 
 MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::raw_malloc, buffer_raw_malloc,
 			      buffer_meta);
+MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::raw_mmap_pages, buffer_raw_mmap_pagse,
+			      buffer_meta);
 MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::raw_posix_aligned,
 			      buffer_raw_posix_aligned, buffer_meta);
+#ifdef CEPH_HAVE_SPLICE
+MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::raw_pipe, buffer_raw_pipe, buffer_meta);
+#endif
 MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::raw_char, buffer_raw_char, buffer_meta);
 MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::raw_claimed_char, buffer_raw_claimed_char,
 			      buffer_meta);

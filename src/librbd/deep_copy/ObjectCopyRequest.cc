@@ -8,7 +8,6 @@
 #include "librbd/ObjectMap.h"
 #include "librbd/Utils.h"
 #include "librbd/io/AioCompletion.h"
-#include "librbd/io/AsyncOperation.h"
 #include "librbd/io/ImageRequest.h"
 #include "librbd/io/ReadResult.h"
 #include "osdc/Striper.h"
@@ -42,18 +41,17 @@ using librbd::util::create_rados_callback;
 
 template <typename I>
 ObjectCopyRequest<I>::ObjectCopyRequest(I *src_image_ctx,
+                                        I *src_parent_image_ctx,
                                         I *dst_image_ctx,
                                         const SnapMap &snap_map,
                                         uint64_t dst_object_number,
                                         bool flatten, Context *on_finish)
   : m_src_image_ctx(src_image_ctx),
+    m_src_parent_image_ctx(src_parent_image_ctx),
     m_dst_image_ctx(dst_image_ctx), m_cct(dst_image_ctx->cct),
     m_snap_map(snap_map), m_dst_object_number(dst_object_number),
     m_flatten(flatten), m_on_finish(on_finish) {
-  ceph_assert(!m_snap_map.empty());
-
-  m_src_async_op = new io::AsyncOperation();
-  m_src_async_op->start_op(*util::get_image_ctx(m_src_image_ctx));
+  assert(!m_snap_map.empty());
 
   m_src_io_ctx.dup(m_src_image_ctx->data_ctx);
   m_dst_io_ctx.dup(m_dst_image_ctx->data_ctx);
@@ -63,6 +61,7 @@ ObjectCopyRequest<I>::ObjectCopyRequest(I *src_image_ctx,
   ldout(m_cct, 20) << "dst_oid=" << m_dst_oid << dendl;
 
   compute_src_object_extents();
+  compute_dst_object_may_exist();
 }
 
 template <typename I>
@@ -72,7 +71,7 @@ void ObjectCopyRequest<I>::send() {
 
 template <typename I>
 void ObjectCopyRequest<I>::send_list_snaps() {
-  ceph_assert(!m_src_objects.empty());
+  assert(!m_src_objects.empty());
   m_src_ono = *m_src_objects.begin();
   m_src_oid = m_src_image_ctx->get_object_name(m_src_ono);
 
@@ -89,7 +88,7 @@ void ObjectCopyRequest<I>::send_list_snaps() {
   m_src_io_ctx.snap_set_read(CEPH_SNAPDIR);
   int r = m_src_io_ctx.aio_operate(m_src_oid, rados_completion, &op,
                                    nullptr);
-  ceph_assert(r == 0);
+  assert(r == 0);
   rados_completion->release();
 }
 
@@ -143,7 +142,7 @@ void ObjectCopyRequest<I>::send_read_object() {
     // all snapshots have been read
     merge_write_ops();
 
-    ceph_assert(!m_src_objects.empty());
+    assert(!m_src_objects.empty());
     m_src_objects.erase(m_src_objects.begin());
 
     if (!m_src_objects.empty()) {
@@ -191,13 +190,19 @@ void ObjectCopyRequest<I>::send_read_object() {
   ldout(m_cct, 20) << "read " << m_src_oid << dendl;
 
   int r = m_src_io_ctx.aio_operate(m_src_oid, comp, &op, nullptr);
-  ceph_assert(r == 0);
+  assert(r == 0);
   comp->release();
 }
 
 template <typename I>
 void ObjectCopyRequest<I>::handle_read_object(int r) {
   ldout(m_cct, 20) << "r=" << r << dendl;
+
+  if (r == -ENOENT && m_read_whole_object) {
+    ldout(m_cct, 5) << "object missing when forced to read whole object"
+                    << dendl;
+    r = 0;
+  }
 
   if (r == -ENOENT) {
     m_retry_snap_set = m_snap_set;
@@ -216,7 +221,7 @@ void ObjectCopyRequest<I>::handle_read_object(int r) {
     return;
   }
 
-  ceph_assert(!m_read_snaps.empty());
+  assert(!m_read_snaps.empty());
   m_read_snaps.erase(m_read_snaps.begin());
 
   send_read_object();
@@ -224,35 +229,27 @@ void ObjectCopyRequest<I>::handle_read_object(int r) {
 
 template <typename I>
 void ObjectCopyRequest<I>::send_read_from_parent() {
-  m_src_image_ctx->snap_lock.get_read();
-  m_src_image_ctx->parent_lock.get_read();
   io::Extents image_extents;
   compute_read_from_parent_ops(&image_extents);
-  m_src_image_ctx->snap_lock.put_read();
-
   if (image_extents.empty()) {
-    m_src_image_ctx->parent_lock.put_read();
     handle_read_from_parent(0);
     return;
   }
 
   ldout(m_cct, 20) << dendl;
 
-  ceph_assert(m_src_image_ctx->parent != nullptr);
+  assert(m_src_parent_image_ctx != nullptr);
 
   auto ctx = create_context_callback<
     ObjectCopyRequest<I>, &ObjectCopyRequest<I>::handle_read_from_parent>(this);
   auto comp = io::AioCompletion::create_and_start(
-    ctx, util::get_image_ctx(m_src_image_ctx->parent), io::AIO_TYPE_READ);
+    ctx, util::get_image_ctx(m_src_image_ctx), io::AIO_TYPE_READ);
   ldout(m_cct, 20) << "completion " << comp << ", extents " << image_extents
                    << dendl;
-
-  auto src_image_ctx = m_src_image_ctx;
-  io::ImageRequest<I>::aio_read(src_image_ctx->parent, comp,
+  io::ImageRequest<I>::aio_read(m_src_parent_image_ctx, comp,
                                 std::move(image_extents),
                                 io::ReadResult{&m_read_from_parent_data}, 0,
                                 ZTracer::Trace());
-  src_image_ctx->parent_lock.put_read();
 }
 
 template <typename I>
@@ -266,7 +263,7 @@ void ObjectCopyRequest<I>::handle_read_from_parent(int r) {
   }
 
   if (!m_read_ops.empty()) {
-    ceph_assert(m_read_ops.size() == 1);
+    assert(m_read_ops.size() == 1);
     auto src_snap_seq = m_read_ops.begin()->first.first;
     auto &copy_ops = m_read_ops.begin()->second;
     uint64_t offset = 0;
@@ -283,12 +280,11 @@ void ObjectCopyRequest<I>::handle_read_from_parent(int r) {
     merge_write_ops();
   }
 
-  compute_dst_object_may_exist();
   compute_zero_ops();
 
   if (m_write_ops.empty()) {
     // nothing to copy
-    finish(-ENOENT);
+    finish(0);
     return;
   }
 
@@ -298,7 +294,7 @@ void ObjectCopyRequest<I>::handle_read_from_parent(int r) {
 
 template <typename I>
 void ObjectCopyRequest<I>::send_write_object() {
-  ceph_assert(!m_write_ops.empty());
+  assert(!m_write_ops.empty());
   auto& copy_ops = m_write_ops.begin()->second;
 
   // retrieve the destination snap context for the op
@@ -307,21 +303,21 @@ void ObjectCopyRequest<I>::send_write_object() {
   librados::snap_t src_snap_seq = m_write_ops.begin()->first;
   if (src_snap_seq != 0) {
     auto snap_map_it = m_snap_map.find(src_snap_seq);
-    ceph_assert(snap_map_it != m_snap_map.end());
+    assert(snap_map_it != m_snap_map.end());
 
     auto dst_snap_id = snap_map_it->second.front();
     auto dst_may_exist_it = m_dst_object_may_exist.find(dst_snap_id);
-    ceph_assert(dst_may_exist_it != m_dst_object_may_exist.end());
+    assert(dst_may_exist_it != m_dst_object_may_exist.end());
     if (!dst_may_exist_it->second && !copy_ops.empty()) {
       // if the object cannot exist, the only valid op is to remove it
-      ceph_assert(copy_ops.size() == 1U);
-      ceph_assert(copy_ops.begin()->type == COPY_OP_TYPE_REMOVE);
+      assert(copy_ops.size() == 1U);
+      assert(copy_ops.begin()->type == COPY_OP_TYPE_REMOVE);
     }
 
     // write snapshot context should be before actual snapshot
     if (snap_map_it != m_snap_map.begin()) {
       --snap_map_it;
-      ceph_assert(!snap_map_it->second.empty());
+      assert(!snap_map_it->second.empty());
       dst_snap_seq = snap_map_it->second.front();
       dst_snap_ids = snap_map_it->second;
     }
@@ -332,11 +328,6 @@ void ObjectCopyRequest<I>::send_write_object() {
 
   librados::ObjectWriteOperation op;
   uint64_t buffer_offset;
-
-  if (!m_dst_image_ctx->migration_info.empty()) {
-    cls_client::assert_snapc_seq(&op, dst_snap_seq,
-                                 cls::rbd::ASSERT_SNAPC_SEQ_GT_SNAPSET_SEQ);
-  }
 
   for (auto &copy_op : copy_ops) {
     switch (copy_op.type) {
@@ -375,7 +366,7 @@ void ObjectCopyRequest<I>::send_write_object() {
     }
   }
 
-  if (op.size() == (m_dst_image_ctx->migration_info.empty() ? 0 : 1)) {
+  if (op.size() == 0) {
     handle_write_object(0);
     return;
   }
@@ -397,9 +388,9 @@ void ObjectCopyRequest<I>::send_write_object() {
       finish_op_ctx->complete(0);
     });
   librados::AioCompletion *comp = create_rados_callback(ctx);
-  r = m_dst_io_ctx.aio_operate(m_dst_oid, comp, &op, dst_snap_seq, dst_snap_ids,
-                               nullptr);
-  ceph_assert(r == 0);
+  r = m_dst_io_ctx.aio_operate(m_dst_oid, comp, &op, dst_snap_seq,
+                               dst_snap_ids);
+  assert(r == 0);
   comp->release();
 }
 
@@ -408,9 +399,6 @@ void ObjectCopyRequest<I>::handle_write_object(int r) {
   ldout(m_cct, 20) << "r=" << r << dendl;
 
   if (r == -ENOENT) {
-    r = 0;
-  } else if (r == -ERANGE) {
-    ldout(m_cct, 10) << "concurrent deep copy" << dendl;
     r = 0;
   }
   if (r < 0) {
@@ -451,7 +439,7 @@ void ObjectCopyRequest<I>::send_update_object_map() {
 
   auto &dst_object_state = *m_dst_object_state.begin();
   auto it = m_snap_map.find(dst_object_state.first);
-  ceph_assert(it != m_snap_map.end());
+  assert(it != m_snap_map.end());
   auto dst_snap_id = it->second.front();
   auto object_state = dst_object_state.second;
   m_dst_object_state.erase(m_dst_object_state.begin());
@@ -485,7 +473,7 @@ void ObjectCopyRequest<I>::send_update_object_map() {
   dst_image_ctx->snap_lock.put_read();
   dst_image_ctx->owner_lock.put_read();
   if (!sent) {
-    ceph_assert(dst_snap_id == CEPH_NOSNAP);
+    assert(dst_snap_id == CEPH_NOSNAP);
     ctx->complete(0);
   }
 }
@@ -509,7 +497,7 @@ void ObjectCopyRequest<I>::handle_update_object_map(int r) {
 
 template <typename I>
 Context *ObjectCopyRequest<I>::start_lock_op(RWLock &owner_lock, int* r) {
-  ceph_assert(m_dst_image_ctx->owner_lock.is_locked());
+  assert(m_dst_image_ctx->owner_lock.is_locked());
   if (m_dst_image_ctx->exclusive_lock == nullptr) {
     return new FunctionContext([](int r) {});
   }
@@ -522,17 +510,17 @@ uint64_t ObjectCopyRequest<I>::src_to_dst_object_offset(uint64_t objectno,
   std::vector<std::pair<uint64_t, uint64_t>> image_extents;
   Striper::extent_to_file(m_cct, &m_src_image_ctx->layout, objectno, offset, 1,
                           image_extents);
-  ceph_assert(image_extents.size() == 1);
+  assert(image_extents.size() == 1);
   auto dst_object_offset = image_extents.begin()->first;
 
   std::map<object_t, std::vector<ObjectExtent>> dst_object_extents;
   Striper::file_to_extents(m_cct, m_dst_image_ctx->format_string,
                            &m_dst_image_ctx->layout, dst_object_offset, 1, 0,
                            dst_object_extents);
-  ceph_assert(dst_object_extents.size() == 1);
-  ceph_assert(dst_object_extents.begin()->second.size() == 1);
+  assert(dst_object_extents.size() == 1);
+  assert(dst_object_extents.begin()->second.size() == 1);
   auto &e = *dst_object_extents.begin()->second.begin();
-  ceph_assert(e.objectno == m_dst_object_number);
+  assert(e.objectno == m_dst_object_number);
 
   return e.offset;
 }
@@ -556,7 +544,7 @@ void ObjectCopyRequest<I>::compute_src_object_extents() {
         m_src_objects.insert(s.objectno);
         total += s.length;
         while (s.length > 0) {
-          ceph_assert(s.length >= stripe_unit);
+          assert(s.length >= stripe_unit);
           auto dst_object_offset = src_to_dst_object_offset(s.objectno, s.offset);
           m_src_object_extents[dst_object_offset] = {s.objectno, s.offset,
                                                      stripe_unit};
@@ -567,7 +555,7 @@ void ObjectCopyRequest<I>::compute_src_object_extents() {
     }
   }
 
-  ceph_assert(total == m_dst_image_ctx->layout.object_size);
+  assert(total == m_dst_image_ctx->layout.object_size);
 
   ldout(m_cct, 20) << m_src_object_extents.size() << " src extents" << dendl;
 }
@@ -578,18 +566,14 @@ void ObjectCopyRequest<I>::compute_read_ops() {
   m_read_snaps = {};
   m_zero_interval = {};
 
-  m_src_image_ctx->parent_lock.get_read();
-  bool hide_parent = (m_src_image_ctx->parent != nullptr);
-  m_src_image_ctx->parent_lock.put_read();
-
   librados::snap_t src_copy_point_snap_id = m_snap_map.rbegin()->first;
-  bool prev_exists = hide_parent;
+  bool prev_exists = m_src_parent_image_ctx != nullptr;
   uint64_t prev_end_size = prev_exists ?
       m_src_image_ctx->layout.object_size : 0;
   librados::snap_t start_src_snap_id = 0;
 
   for (auto &pair : m_snap_map) {
-    ceph_assert(!pair.second.empty());
+    assert(!pair.second.empty());
     librados::snap_t end_src_snap_id = pair.first;
     librados::snap_t end_dst_snap_id = pair.second.front();
 
@@ -607,10 +591,12 @@ void ObjectCopyRequest<I>::compute_read_ops() {
       exists = true;
       end_size = m_src_image_ctx->layout.object_size;
       clone_end_snap_id = end_src_snap_id;
-    } else if (!exists) {
+    }
+
+    if (!exists) {
       end_size = 0;
-      if (hide_parent && end_src_snap_id == m_snap_map.begin()->first &&
-          m_snap_set.clones.empty()) {
+      if (end_src_snap_id == m_snap_map.begin()->first &&
+          m_src_parent_image_ctx != nullptr && m_snap_set.clones.empty()) {
         ldout(m_cct, 20) << "no clones for existing object" << dendl;
         exists = true;
         diff.insert(0, m_src_image_ctx->layout.object_size);
@@ -642,7 +628,7 @@ void ObjectCopyRequest<I>::compute_read_ops() {
         // reads should be issued against the newest (existing) snapshot within
         // the associated snapshot object clone. writes should be issued
         // against the oldest snapshot in the snap_map.
-        ceph_assert(clone_end_snap_id >= end_src_snap_id);
+        assert(clone_end_snap_id >= end_src_snap_id);
         if (clone_end_snap_id > src_copy_point_snap_id) {
           // do not read past the copy point snapshot
           clone_end_snap_id = src_copy_point_snap_id;
@@ -684,11 +670,11 @@ void ObjectCopyRequest<I>::compute_read_ops() {
                          << ", dst_object_offset=" << dst_object_offset
                          << ", read: " << read_interval << dendl;
 
-        ceph_assert(exists || read_interval.empty());
+        assert(exists || read_interval.empty());
 
         for (auto it = read_interval.begin(); it != read_interval.end();
              it++) {
-            ceph_assert(it.get_start() >= e.offset);
+            assert(it.get_start() >= e.offset);
             auto offset = it.get_start() - e.offset;
             ldout(m_cct, 20) << "read/write op: " << it.get_start() << "~"
                              << it.get_len() << " dst: "
@@ -702,7 +688,8 @@ void ObjectCopyRequest<I>::compute_read_ops() {
 
     prev_end_size = end_size;
     prev_exists = exists;
-    if (hide_parent && prev_exists && prev_end_size == 0) {
+    if (prev_exists && prev_end_size == 0 &&
+        m_src_parent_image_ctx != nullptr) {
       // hide parent
       prev_end_size = m_src_image_ctx->layout.object_size;
     }
@@ -717,14 +704,11 @@ void ObjectCopyRequest<I>::compute_read_ops() {
 template <typename I>
 void ObjectCopyRequest<I>::compute_read_from_parent_ops(
     io::Extents *parent_image_extents) {
-  assert(m_src_image_ctx->snap_lock.is_locked());
-  assert(m_src_image_ctx->parent_lock.is_locked());
-
   m_read_ops = {};
   m_zero_interval = {};
   parent_image_extents->clear();
 
-  if (m_src_image_ctx->parent == nullptr) {
+  if (m_src_parent_image_ctx == nullptr) {
     ldout(m_cct, 20) << "no parent" << dendl;
     return;
   }
@@ -750,6 +734,9 @@ void ObjectCopyRequest<I>::compute_read_from_parent_ops(
   ldout(m_cct, 20) << dendl;
 
   auto src_snap_seq = m_snap_map.begin()->first;
+
+  RWLock::RLocker snap_locker(m_src_image_ctx->snap_lock);
+  RWLock::RLocker parent_locker(m_src_image_ctx->parent_lock);
 
   uint64_t parent_overlap;
   int r = m_src_image_ctx->get_parent_overlap(src_snap_seq, &parent_overlap);
@@ -787,7 +774,7 @@ void ObjectCopyRequest<I>::compute_read_from_parent_ops(
                      << "~" << e.length << " overlap " << parent_overlap
                      << " parent extents " << image_extents << dendl;
 
-    ceph_assert(image_extents.size() == 1);
+    assert(image_extents.size() == 1);
 
     auto src_image_offset = image_extents.begin()->first;
     auto length = image_extents.begin()->second;
@@ -837,7 +824,7 @@ void ObjectCopyRequest<I>::merge_write_ops() {
                          << zero_len << dendl;
         m_dst_zero_interval[src_snap_seq].insert(dst_offset, zero_len);
       } else {
-        ceph_assert(dst_offset == copy_op.dst_offset + copy_op.length);
+        assert(dst_offset == copy_op.dst_offset + copy_op.length);
       }
       m_write_ops[src_snap_seq].emplace_back(std::move(copy_op));
     }
@@ -850,21 +837,18 @@ void ObjectCopyRequest<I>::compute_zero_ops() {
 
   bool fast_diff = m_dst_image_ctx->test_features(RBD_FEATURE_FAST_DIFF);
   uint64_t prev_end_size = 0;
-
-  m_src_image_ctx->parent_lock.get_read();
-  bool hide_parent = (m_src_image_ctx->parent != nullptr);
-  m_src_image_ctx->parent_lock.put_read();
+  bool hide_parent = m_src_parent_image_ctx != nullptr;
 
   for (auto &it : m_dst_zero_interval) {
     auto src_snap_seq = it.first;
     auto &zero_interval = it.second;
 
     auto snap_map_it = m_snap_map.find(src_snap_seq);
-    ceph_assert(snap_map_it != m_snap_map.end());
+    assert(snap_map_it != m_snap_map.end());
     auto dst_snap_seq = snap_map_it->second.front();
 
     auto dst_may_exist_it = m_dst_object_may_exist.find(dst_snap_seq);
-    ceph_assert(dst_may_exist_it != m_dst_object_may_exist.end());
+    assert(dst_may_exist_it != m_dst_object_may_exist.end());
     if (!dst_may_exist_it->second && prev_end_size > 0) {
       ldout(m_cct, 5) << "object DNE for snap_id: " << dst_snap_seq << dendl;
       m_write_ops[src_snap_seq].emplace_back(COPY_OP_TYPE_REMOVE, 0, 0, 0);
@@ -899,7 +883,7 @@ void ObjectCopyRequest<I>::compute_zero_ops() {
           for (auto e : image_extents) {
             prev_end_size += e.second;
           }
-          ceph_assert(prev_end_size <= m_dst_image_ctx->layout.object_size);
+          assert(prev_end_size <= m_dst_image_ctx->layout.object_size);
         }
       }
     }
@@ -962,9 +946,6 @@ void ObjectCopyRequest<I>::finish(int r) {
 
   // ensure IoCtxs are closed prior to proceeding
   auto on_finish = m_on_finish;
-
-  m_src_async_op->finish_op();
-  delete m_src_async_op;
   delete this;
 
   on_finish->complete(r);

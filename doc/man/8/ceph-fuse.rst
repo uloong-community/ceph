@@ -39,7 +39,7 @@ Any options not recognized by ceph-fuse will be passed on to libfuse.
 
 .. option:: -d
 
-   Run in foreground, send all log output to stderr and enable FUSE debugging (-o debug).
+   Run in foreground, send all log otuput to stderr and enable FUSE debugging (-o debug).
 
 .. option:: -c ceph.conf, --conf=ceph.conf
 
@@ -49,6 +49,10 @@ Any options not recognized by ceph-fuse will be passed on to libfuse.
 .. option:: -m monaddress[:port]
 
    Connect to specified monitor (instead of looking through ceph.conf).
+
+.. option:: -k <path-to-keyring>
+
+   Provide path to keyring; useful when it's absent in standard locations.
 
 .. option:: --client_mountpoint/-r root_directory
 

@@ -23,8 +23,7 @@ struct MetaSession {
   uint64_t cap_gen;
   utime_t cap_ttl, last_cap_renew_request;
   uint64_t cap_renew_seq;
-  entity_addrvec_t addrs;
-  feature_bitset_t mds_features;
+  entity_inst_t inst;
 
   enum {
     STATE_NEW, // Unused
@@ -34,13 +33,6 @@ struct MetaSession {
     STATE_CLOSED,
     STATE_STALE,
   } state;
-
-  enum {
-    RECLAIM_NULL,
-    RECLAIMING,
-    RECLAIM_OK,
-    RECLAIM_FAIL,
-  } reclaim_state;
 
   int mds_state;
   bool readonly;
@@ -54,14 +46,12 @@ struct MetaSession {
   std::set<ceph_tid_t> flushing_caps_tids;
   std::set<Inode*> early_flushing_caps;
 
-  MClientCapRelease::ref release;
+  boost::intrusive_ptr<MClientCapRelease> release;
 
-  MetaSession(mds_rank_t mds_num, ConnectionRef con,
-	      const entity_addrvec_t& addrs)
+  MetaSession(mds_rank_t mds_num, ConnectionRef con, entity_inst_t inst)
     : mds_num(mds_num), con(con),
-      seq(0), cap_gen(0), cap_renew_seq(0), addrs(addrs),
-      state(STATE_OPENING), reclaim_state(RECLAIM_NULL),
-      mds_state(MDSMap::STATE_NULL), readonly(false)
+      seq(0), cap_gen(0), cap_renew_seq(0), inst(inst),
+      state(STATE_OPENING), mds_state(MDSMap::STATE_NULL), readonly(false)
   {}
 
   const char *get_state_name() const;

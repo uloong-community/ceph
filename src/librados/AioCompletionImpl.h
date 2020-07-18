@@ -19,6 +19,8 @@
 #include "common/Mutex.h"
 
 #include "include/buffer.h"
+#include "include/rados/librados.h"
+#include "include/rados/librados.hpp"
 #include "include/xlist.h"
 #include "osd/osd_types.h"
 
@@ -129,13 +131,13 @@ struct librados::AioCompletionImpl {
     lock.Unlock();
   }
   void _get() {
-    ceph_assert(lock.is_locked());
-    ceph_assert(ref > 0);
+    assert(lock.is_locked());
+    assert(ref > 0);
     ++ref;
   }
   void release() {
     lock.Lock();
-    ceph_assert(!released);
+    assert(!released);
     released = true;
     put_unlock();
   }
@@ -144,7 +146,7 @@ struct librados::AioCompletionImpl {
     put_unlock();
   }
   void put_unlock() {
-    ceph_assert(ref > 0);
+    assert(ref > 0);
     int n = --ref;
     lock.Unlock();
     if (!n)

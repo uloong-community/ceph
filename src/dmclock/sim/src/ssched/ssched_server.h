@@ -45,7 +45,7 @@ namespace crimson {
       // a function to submit a request to the server; the second
       // parameter is a callback when it's completed
       using HandleRequestFunc =
-	std::function<void(const C&,RequestRef,NullData,uint64_t)>;
+	std::function<void(const C&,RequestRef,NullData)>;
 
       struct PullReq {
 	enum class Type { returning, none };
@@ -111,16 +111,14 @@ namespace crimson {
 
       void add_request(R&& request,
 		       const C& client_id,
-		       const ReqParams& req_params,
-		       uint64_t request_cost) {
+		       const ReqParams& req_params) {
 	add_request(RequestRef(new R(std::move(request))),
-		    client_id, req_params, request_cost);
+		    client_id, req_params);
       }
 
       void add_request(RequestRef&& request,
 		       const C& client_id,
-		       const ReqParams& req_params,
-		       uint64_t request_cost) {
+		       const ReqParams& req_params) {
 	DataGuard g(queue_mtx);
 
 #ifdef PROFILE
@@ -185,7 +183,7 @@ namespace crimson {
 	if (!queue.empty() && can_handle_f()) {
 	  auto& front = queue.front();
 	  static NullData null_data;
-	  handle_f(front.client, std::move(front.request), null_data, 1u);
+	  handle_f(front.client, std::move(front.request), null_data);
 	  queue.pop_front();
 	}
       }

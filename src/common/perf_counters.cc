@@ -19,17 +19,21 @@
 
 using std::ostringstream;
 
-PerfCountersCollectionImpl::PerfCountersCollectionImpl()
+PerfCountersCollection::PerfCountersCollection(CephContext *cct)
+  : m_cct(cct),
+    m_lock("PerfCountersCollection")
 {
 }
 
-PerfCountersCollectionImpl::~PerfCountersCollectionImpl()
+PerfCountersCollection::~PerfCountersCollection()
 {
   clear();
 }
 
-void PerfCountersCollectionImpl::add(PerfCounters *l)
+void PerfCountersCollection::add(class PerfCounters *l)
 {
+  Mutex::Locker lck(m_lock);
+
   // make sure the name is unique
   perf_counters_set_t::iterator i;
   i = m_loggers.find(l);
@@ -53,8 +57,10 @@ void PerfCountersCollectionImpl::add(PerfCounters *l)
   }
 }
 
-void PerfCountersCollectionImpl::remove(PerfCounters *l)
+void PerfCountersCollection::remove(class PerfCounters *l)
 {
+  Mutex::Locker lck(m_lock);
+
   for (unsigned int i = 0; i < l->m_data.size(); ++i) {
     PerfCounters::perf_counter_data_any_d &data = l->m_data[i];
 
@@ -66,25 +72,26 @@ void PerfCountersCollectionImpl::remove(PerfCounters *l)
   }
 
   perf_counters_set_t::iterator i = m_loggers.find(l);
-  ceph_assert(i != m_loggers.end());
+  assert(i != m_loggers.end());
   m_loggers.erase(i);
 }
 
-void PerfCountersCollectionImpl::clear()
+void PerfCountersCollection::clear()
 {
+  Mutex::Locker lck(m_lock);
   perf_counters_set_t::iterator i = m_loggers.begin();
   perf_counters_set_t::iterator i_end = m_loggers.end();
   for (; i != i_end; ) {
-    delete *i;
     m_loggers.erase(i++);
   }
 
   by_path.clear();
 }
 
-bool PerfCountersCollectionImpl::reset(const std::string &name)
+bool PerfCountersCollection::reset(const std::string &name)
 {
   bool result = false;
+  Mutex::Locker lck(m_lock);
   perf_counters_set_t::iterator i = m_loggers.begin();
   perf_counters_set_t::iterator i_end = m_loggers.end();
 
@@ -121,13 +128,14 @@ bool PerfCountersCollectionImpl::reset(const std::string &name)
  * @param histograms if true, dump histogram values,
  *                   if false dump all non-histogram counters
  */
-void PerfCountersCollectionImpl::dump_formatted_generic(
+void PerfCountersCollection::dump_formatted_generic(
     Formatter *f,
     bool schema,
     bool histograms,
     const std::string &logger,
     const std::string &counter)
 {
+  Mutex::Locker lck(m_lock);
   f->open_object_section("perfcounter_collection");
   
   for (perf_counters_set_t::iterator l = m_loggers.begin();
@@ -140,9 +148,11 @@ void PerfCountersCollectionImpl::dump_formatted_generic(
   f->close_section();
 }
 
-void PerfCountersCollectionImpl::with_counters(std::function<void(
-      const PerfCountersCollectionImpl::CounterMap &)> fn) const
+void PerfCountersCollection::with_counters(std::function<void(
+      const PerfCountersCollection::CounterMap &)> fn) const
 {
+  Mutex::Locker lck(m_lock);
+
   fn(by_path);
 }
 
@@ -154,13 +164,11 @@ PerfCounters::~PerfCounters()
 
 void PerfCounters::inc(int idx, uint64_t amt)
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_U64))
     return;
@@ -175,15 +183,13 @@ void PerfCounters::inc(int idx, uint64_t amt)
 
 void PerfCounters::dec(int idx, uint64_t amt)
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
-  ceph_assert(!(data.type & PERFCOUNTER_LONGRUNAVG));
+  assert(!(data.type & PERFCOUNTER_LONGRUNAVG));
   if (!(data.type & PERFCOUNTER_U64))
     return;
   data.u64 -= amt;
@@ -191,13 +197,11 @@ void PerfCounters::dec(int idx, uint64_t amt)
 
 void PerfCounters::set(int idx, uint64_t amt)
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_U64))
     return;
@@ -215,13 +219,11 @@ void PerfCounters::set(int idx, uint64_t amt)
 
 uint64_t PerfCounters::get(int idx) const
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return 0;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   const perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_U64))
     return 0;
@@ -230,13 +232,11 @@ uint64_t PerfCounters::get(int idx) const
 
 void PerfCounters::tinc(int idx, utime_t amt)
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return;
@@ -251,13 +251,11 @@ void PerfCounters::tinc(int idx, utime_t amt)
 
 void PerfCounters::tinc(int idx, ceph::timespan amt)
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return;
@@ -272,13 +270,11 @@ void PerfCounters::tinc(int idx, ceph::timespan amt)
 
 void PerfCounters::tset(int idx, utime_t amt)
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return;
@@ -289,13 +285,11 @@ void PerfCounters::tset(int idx, utime_t amt)
 
 utime_t PerfCounters::tget(int idx) const
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return utime_t();
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   const perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return utime_t();
@@ -305,30 +299,26 @@ utime_t PerfCounters::tget(int idx) const
 
 void PerfCounters::hinc(int idx, int64_t x, int64_t y)
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return;
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
 
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
-  ceph_assert(data.type == (PERFCOUNTER_HISTOGRAM | PERFCOUNTER_COUNTER | PERFCOUNTER_U64));
-  ceph_assert(data.histogram);
+  assert(data.type == (PERFCOUNTER_HISTOGRAM | PERFCOUNTER_COUNTER | PERFCOUNTER_U64));
+  assert(data.histogram);
 
   data.histogram->inc(x, y);
 }
 
 pair<uint64_t, uint64_t> PerfCounters::get_tavg_ns(int idx) const
 {
-#ifndef WITH_SEASTAR
   if (!m_cct->_conf->perf)
     return make_pair(0, 0);
-#endif
 
-  ceph_assert(idx > m_lower_bound);
-  ceph_assert(idx < m_upper_bound);
+  assert(idx > m_lower_bound);
+  assert(idx < m_upper_bound);
   const perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return make_pair(0, 0);
@@ -408,9 +398,9 @@ void PerfCounters::dump_formatted_generic(Formatter *f, bool schema,
       }
       f->dump_int("priority", get_adjusted_priority(d->prio));
       
-      if (d->unit == UNIT_NONE) {
+      if (d->unit == NONE) {
 	f->dump_string("units", "none"); 
-      } else if (d->unit == UNIT_BYTES) {
+      } else if (d->unit == BYTES) {
 	f->dump_string("units", "bytes");
       }
       f->close_section();
@@ -441,8 +431,8 @@ void PerfCounters::dump_formatted_generic(Formatter *f, bool schema,
 	}
 	f->close_section();
       } else if (d->type & PERFCOUNTER_HISTOGRAM) {
-        ceph_assert(d->type == (PERFCOUNTER_HISTOGRAM | PERFCOUNTER_COUNTER | PERFCOUNTER_U64));
-        ceph_assert(d->histogram);
+        assert(d->type == (PERFCOUNTER_HISTOGRAM | PERFCOUNTER_COUNTER | PERFCOUNTER_U64));
+        assert(d->histogram);
         f->open_object_section(d->name);
         d->histogram->dump_formatted(f);
         f->close_section();
@@ -473,12 +463,9 @@ PerfCounters::PerfCounters(CephContext *cct, const std::string &name,
   : m_cct(cct),
     m_lower_bound(lower_bound),
     m_upper_bound(upper_bound),
-    m_name(name)
-#ifndef WITH_SEASTAR
-    ,
+    m_name(name.c_str()),
     m_lock_name(std::string("PerfCounters::") + name.c_str()),
-    m_lock(ceph::make_mutex(m_lock_name))
-#endif
+    m_lock(m_lock_name.c_str())
 {
   m_data.resize(upper_bound - lower_bound - 1);
 }
@@ -550,17 +537,17 @@ void PerfCountersBuilder::add_impl(
   const char *description, const char *nick, int prio, int ty, int unit,
   unique_ptr<PerfHistogram<>> histogram)
 {
-  ceph_assert(idx > m_perf_counters->m_lower_bound);
-  ceph_assert(idx < m_perf_counters->m_upper_bound);
+  assert(idx > m_perf_counters->m_lower_bound);
+  assert(idx < m_perf_counters->m_upper_bound);
   PerfCounters::perf_counter_data_vec_t &vec(m_perf_counters->m_data);
   PerfCounters::perf_counter_data_any_d
     &data(vec[idx - m_perf_counters->m_lower_bound - 1]);
-  ceph_assert(data.type == PERFCOUNTER_NONE);
+  assert(data.type == PERFCOUNTER_NONE);
   data.name = name;
   data.description = description;
   // nick must be <= 4 chars
   if (nick) {
-    ceph_assert(strlen(nick) <= 4);
+    assert(strlen(nick) <= 4);
   }
   data.nick = nick;
   data.prio = prio ? prio : prio_default;
@@ -574,8 +561,8 @@ PerfCounters *PerfCountersBuilder::create_perf_counters()
   PerfCounters::perf_counter_data_vec_t::const_iterator d = m_perf_counters->m_data.begin();
   PerfCounters::perf_counter_data_vec_t::const_iterator d_end = m_perf_counters->m_data.end();
   for (; d != d_end; ++d) {
-    ceph_assert(d->type != PERFCOUNTER_NONE);
-    ceph_assert(d->type & (PERFCOUNTER_U64 | PERFCOUNTER_TIME));
+    assert(d->type != PERFCOUNTER_NONE);
+    assert(d->type & (PERFCOUNTER_U64 | PERFCOUNTER_TIME));
   }
 
   PerfCounters *ret = m_perf_counters;

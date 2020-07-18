@@ -23,7 +23,7 @@ Total OSDs: {total_osds}
 def filtered_devices(devices):
     string = """
 Filtered Devices:"""
-    for device, info in devices.items():
+    for device, info in devices.iteritems():
         string += """
   %s""" % device
 

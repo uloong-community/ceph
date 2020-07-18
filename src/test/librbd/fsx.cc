@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <getopt.h>
 #include <limits.h>
+#include <time.h>
 #include <strings.h>
 #if defined(__FreeBSD__)
 #include <sys/disk.h>
@@ -431,7 +432,7 @@ int replay_journal(rados_ioctx_t ioctx, const char *image_name,
                 return r;
         }
 
-        replay_journaler.start_append(0);
+        replay_journaler.start_append(0, 0, 0);
 
         C_SaferCond replay_ctx;
         ReplayHandler replay_handler(&journaler, &replay_journaler,
@@ -574,7 +575,7 @@ __librbd_open(const char *name, struct rbd_ctx *ctx)
 	rbd_image_t image;
 	int ret;
 
-	ceph_assert(!ctx->name && !ctx->image &&
+	assert(!ctx->name && !ctx->image &&
 	       !ctx->krbd_name && ctx->krbd_fd < 0);
 
 	ret = rbd_open(ioctx, name, &image, NULL);
@@ -602,7 +603,7 @@ __librbd_close(struct rbd_ctx *ctx)
 {
 	int ret;
 
-	ceph_assert(ctx->name && ctx->image);
+	assert(ctx->name && ctx->image);
 
 	ret = rbd_close(ctx->image);
 	if (ret < 0) {
@@ -749,13 +750,16 @@ librbd_compare_and_write(struct rbd_ctx *ctx, uint64_t off, size_t len,
 int
 librbd_get_size(struct rbd_ctx *ctx, uint64_t *size)
 {
+	rbd_image_info_t info;
 	int ret;
 
-	ret = rbd_get_size(ctx->image, size);
+	ret = rbd_stat(ctx->image, &info, sizeof(info));
 	if (ret < 0) {
-		prt("rbd_get_size failed\n");
+		prt("rbd_stat failed\n");
 		return ret;
 	}
+
+	*size = info.size;
 
 	return 0;
 }
@@ -793,16 +797,16 @@ __librbd_deep_copy(struct rbd_ctx *ctx, const char *src_snapname,
         };
 	ret = rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_FEATURES,
                                            features);
-	ceph_assert(ret == 0);
+	assert(ret == 0);
 	ret = rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
                                            *order);
-	ceph_assert(ret == 0);
+	assert(ret == 0);
 	ret = rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
                                            stripe_unit);
-	ceph_assert(ret == 0);
+	assert(ret == 0);
 	ret = rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_COUNT,
                                            stripe_count);
-	ceph_assert(ret == 0);
+	assert(ret == 0);
 
 	ret = rbd_snap_set(ctx->image, src_snapname);
 	if (ret < 0) {
@@ -964,7 +968,7 @@ krbd_open(const char *name, struct rbd_ctx *ctx)
 	if (ret < 0)
 		return ret;
 
-	ret = krbd_map(krbd, pool, "", name, "", "", &devnode);
+	ret = krbd_map(krbd, pool, name, "", "", &devnode);
 	if (ret < 0) {
 		prt("krbd_map(%s) failed\n", name);
 		return ret;
@@ -988,7 +992,7 @@ krbd_close(struct rbd_ctx *ctx)
 {
 	int ret;
 
-	ceph_assert(ctx->krbd_name && ctx->krbd_fd >= 0);
+	assert(ctx->krbd_name && ctx->krbd_fd >= 0);
 
 	if (close(ctx->krbd_fd) < 0) {
 		ret = -errno;
@@ -1147,7 +1151,7 @@ krbd_resize(struct rbd_ctx *ctx, uint64_t size)
 {
 	int ret;
 
-	ceph_assert(size % truncbdy == 0);
+	assert(size % truncbdy == 0);
 
 	/*
 	 * When krbd detects a size change, it calls revalidate_disk(),
@@ -1226,6 +1230,7 @@ nbd_open(const char *name, struct rbd_ctx *ctx)
 	SubProcess process("rbd-nbd", SubProcess::KEEP, SubProcess::PIPE,
 			   SubProcess::KEEP);
 	process.add_cmd_arg("map");
+	process.add_cmd_arg("--timeout=600");
 	std::string img;
 	img.append(pool);
 	img.append("/");
@@ -1278,7 +1283,7 @@ nbd_close(struct rbd_ctx *ctx)
 {
 	int r;
 
-	ceph_assert(ctx->krbd_name && ctx->krbd_fd >= 0);
+	assert(ctx->krbd_name && ctx->krbd_fd >= 0);
 
 	if (close(ctx->krbd_fd) < 0) {
 		r = -errno;
@@ -1414,7 +1419,7 @@ ggate_close(struct rbd_ctx *ctx)
 {
 	int r;
 
-	ceph_assert(ctx->krbd_name && ctx->krbd_fd >= 0);
+	assert(ctx->krbd_name && ctx->krbd_fd >= 0);
 
 	if (close(ctx->krbd_fd) < 0) {
 		r = -errno;
@@ -1546,7 +1551,7 @@ ggate_resize(struct rbd_ctx *ctx, uint64_t size)
 {
 	int ret;
 
-	ceph_assert(size % truncbdy == 0);
+	assert(size % truncbdy == 0);
 
 	ret = __ggate_flush(ctx, false);
 	if (ret < 0) {
@@ -1606,16 +1611,12 @@ const struct rbd_operations *ops = &librbd_operations;
 static bool rbd_image_has_parent(struct rbd_ctx *ctx)
 {
 	int ret;
-	rbd_linked_image_spec_t parent_image;
-	rbd_snap_spec_t parent_snap;
 
-	ret = rbd_get_parent(ctx->image, &parent_image, &parent_snap);
-        if (ret < 0 && ret != -ENOENT) {
+	ret = rbd_get_parent_info(ctx->image, NULL, 0, NULL, 0, NULL, 0);
+	if (ret < 0 && ret != -ENOENT) {
 		prterrcode("rbd_get_parent_info", ret);
 		exit(1);
 	}
-	rbd_linked_image_spec_cleanup(&parent_image);
-	rbd_snap_spec_cleanup(&parent_snap);
 
 	return !ret;
 }
@@ -2484,7 +2485,7 @@ do_clone()
 	clone_imagename(imagename, sizeof(imagename), num_clones);
 	clone_imagename(lastimagename, sizeof(lastimagename),
 			num_clones - 1);
-	ceph_assert(strcmp(lastimagename, ctx.name) == 0);
+	assert(strcmp(lastimagename, ctx.name) == 0);
 
 	ret = ops->clone(&ctx, "snap", imagename, &order, stripe_unit,
 			 stripe_count);
@@ -2512,7 +2513,7 @@ do_clone()
 				newsize = 0;
 			}
 
-			ceph_assert(newsize != (uint64_t)file_size);
+			assert(newsize != (uint64_t)file_size);
 			prt("truncating image %s from 0x%llx (overlap 0x%llx) to 0x%llx\n",
 			    ctx.name, file_size, overlap, newsize);
 
@@ -3253,7 +3254,7 @@ main(int argc, char **argv)
 		case 'S':
                         seed = getnum(optarg, &endp);
 			if (seed == 0)
-				seed = std::random_device()() % 10000;
+				seed = time(0) % 10000;
 			if (!quiet)
 				fprintf(stdout, "Seed set to %d\n", seed);
 			if (seed < 0)

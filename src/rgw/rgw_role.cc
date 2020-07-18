@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #include <errno.h>
 #include <ctime>
 #include <regex>
@@ -10,7 +7,6 @@
 #include "common/ceph_json.h"
 #include "common/ceph_time.h"
 #include "rgw_rados.h"
-#include "rgw_zone.h"
 
 #include "include/types.h"
 #include "rgw_string.h"
@@ -18,9 +14,6 @@
 #include "rgw_common.h"
 #include "rgw_tools.h"
 #include "rgw_role.h"
-
-#include "services/svc_zone.h"
-#include "services/svc_sys_obj.h"
 
 #define dout_subsys ceph_subsys_rgw
 
@@ -37,7 +30,7 @@ int RGWRole::store_info(bool exclusive)
 
   bufferlist bl;
   encode(*this, bl);
-  return rgw_put_system_obj(store, store->svc.zone->get_zone_params().roles_pool, oid,
+  return rgw_put_system_obj(store, store->get_zone_params().roles_pool, oid,
                 bl, exclusive, NULL, real_time(), NULL);
 }
 
@@ -51,7 +44,7 @@ int RGWRole::store_name(bool exclusive)
   bufferlist bl;
   using ceph::encode;
   encode(nameToId, bl);
-  return rgw_put_system_obj(store, store->svc.zone->get_zone_params().roles_pool, oid,
+  return rgw_put_system_obj(store, store->get_zone_params().roles_pool, oid,
               bl, exclusive, NULL, real_time(), NULL);
 }
 
@@ -60,7 +53,7 @@ int RGWRole::store_path(bool exclusive)
   string oid = tenant + get_path_oid_prefix() + path + get_info_oid_prefix() + id;
 
   bufferlist bl;
-  return rgw_put_system_obj(store, store->svc.zone->get_zone_params().roles_pool, oid,
+  return rgw_put_system_obj(store, store->get_zone_params().roles_pool, oid,
               bl, exclusive, NULL, real_time(), NULL);
 }
 
@@ -107,7 +100,7 @@ int RGWRole::create(bool exclusive)
   sprintf(buf + strlen(buf),".%dZ",(int)tv.tv_usec/1000);
   creation_date.assign(buf, strlen(buf));
 
-  auto& pool = store->svc.zone->get_zone_params().roles_pool;
+  auto& pool = store->get_zone_params().roles_pool;
   ret = store_info(exclusive);
   if (ret < 0) {
     ldout(cct, 0) << "ERROR:  storing role info in pool: " << pool.name << ": "
@@ -155,7 +148,7 @@ int RGWRole::create(bool exclusive)
 
 int RGWRole::delete_obj()
 {
-  auto& pool = store->svc.zone->get_zone_params().roles_pool;
+  auto& pool = store->get_zone_params().roles_pool;
 
   int ret = read_name();
   if (ret < 0) {
@@ -224,7 +217,7 @@ int RGWRole::get_by_id()
 
 int RGWRole::update()
 {
-  auto& pool = store->svc.zone->get_zone_params().roles_pool;
+  auto& pool = store->get_zone_params().roles_pool;
 
   int ret = store_info(false);
   if (ret < 0) {
@@ -283,7 +276,6 @@ void RGWRole::dump(Formatter *f) const
   encode_json("path", path, f);
   encode_json("arn", arn, f);
   encode_json("create_date", creation_date, f);
-  encode_json("max_session_duration", max_session_duration, f);
   encode_json("assume_role_policy_document", trust_policy, f);
 }
 
@@ -294,16 +286,15 @@ void RGWRole::decode_json(JSONObj *obj)
   JSONDecoder::decode_json("path", path, obj);
   JSONDecoder::decode_json("arn", arn, obj);
   JSONDecoder::decode_json("create_date", creation_date, obj);
-  JSONDecoder::decode_json("max_session_duration", max_session_duration, obj);
   JSONDecoder::decode_json("assume_role_policy_document", trust_policy, obj);
 }
 
 int RGWRole::read_id(const string& role_name, const string& tenant, string& role_id)
 {
-  auto& pool = store->svc.zone->get_zone_params().roles_pool;
+  auto& pool = store->get_zone_params().roles_pool;
   string oid = tenant + get_names_oid_prefix() + role_name;
   bufferlist bl;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   int ret = rgw_get_system_obj(store, obj_ctx, pool, oid, bl, NULL, NULL);
   if (ret < 0) {
@@ -312,7 +303,7 @@ int RGWRole::read_id(const string& role_name, const string& tenant, string& role
 
   RGWNameToId nameToId;
   try {
-    auto iter = bl.cbegin();
+    bufferlist::iterator iter = bl.begin();
     using ceph::decode;
     decode(nameToId, iter);
   } catch (buffer::error& err) {
@@ -326,10 +317,10 @@ int RGWRole::read_id(const string& role_name, const string& tenant, string& role
 
 int RGWRole::read_info()
 {
-  auto& pool = store->svc.zone->get_zone_params().roles_pool;
+  auto& pool = store->get_zone_params().roles_pool;
   string oid = get_info_oid_prefix() + id;
   bufferlist bl;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   int ret = rgw_get_system_obj(store, obj_ctx, pool, oid, bl, NULL, NULL);
   if (ret < 0) {
@@ -340,7 +331,7 @@ int RGWRole::read_info()
 
   try {
     using ceph::decode;
-    auto iter = bl.cbegin();
+    bufferlist::iterator iter = bl.begin();
     decode(*this, iter);
   } catch (buffer::error& err) {
     ldout(cct, 0) << "ERROR: failed to decode role info from pool: " << pool.name <<
@@ -353,10 +344,10 @@ int RGWRole::read_info()
 
 int RGWRole::read_name()
 {
-  auto& pool = store->svc.zone->get_zone_params().roles_pool;
+  auto& pool = store->get_zone_params().roles_pool;
   string oid = tenant + get_names_oid_prefix() + name;
   bufferlist bl;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   int ret = rgw_get_system_obj(store, obj_ctx, pool, oid, bl, NULL, NULL);
   if (ret < 0) {
@@ -368,7 +359,7 @@ int RGWRole::read_name()
   RGWNameToId nameToId;
   try {
     using ceph::decode;
-    auto iter = bl.cbegin();
+    bufferlist::iterator iter = bl.begin();
     decode(nameToId, iter);
   } catch (buffer::error& err) {
     ldout(cct, 0) << "ERROR: failed to decode role name from pool: " << pool.name << ": "
@@ -403,11 +394,6 @@ bool RGWRole::validate_input()
     return false;
   }
 
-  if (max_session_duration < SESSION_DURATION_MIN ||
-          max_session_duration > SESSION_DURATION_MAX) {
-    ldout(cct, 0) << "ERROR: Invalid session duration, should be between 3600 and 43200 seconds " << dendl;
-    return false;
-  }
   return true;
 }
 
@@ -431,7 +417,7 @@ int RGWRole::get_roles_by_path_prefix(RGWRados *store,
                                       const string& tenant,
                                       vector<RGWRole>& roles)
 {
-  auto pool = store->svc.zone->get_zone_params().roles_pool;
+  auto pool = store->get_zone_params().roles_pool;
   string prefix;
 
   // List all roles if path prefix is empty

@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #include "rgw_sync_module_es.h"
 #include "rgw_sync_module_es_rest.h"
 #include "rgw_es_query.h"
@@ -140,16 +137,17 @@ public:
     es_module = static_cast<RGWElasticSyncModuleInstance *>(sync_module_ref.get());
   }
 
-  int verify_permission() override {
+  int verify_permission() {
     return 0;
   }
   virtual int get_params() = 0;
-  void pre_exec() override;
-  void execute() override;
+  void pre_exec();
+  void execute();
 
-  const char* name() const override { return "metadata_search"; }
-  virtual RGWOpType get_type() override { return RGW_OP_METADATA_SEARCH; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
+  virtual void send_response() = 0;
+  virtual const string name() { return "metadata_search"; }
+  virtual RGWOpType get_type() { return RGW_OP_METADATA_SEARCH; }
+  virtual uint32_t op_mask() { return RGW_OP_TYPE_READ; }
 };
 
 void RGWMetadataSearchOp::pre_exec()
@@ -273,7 +271,7 @@ void RGWMetadataSearchOp::execute()
 
 class RGWMetadataSearch_ObjStore_S3 : public RGWMetadataSearchOp {
 public:
-  explicit RGWMetadataSearch_ObjStore_S3(const RGWSyncModuleInstanceRef& _sync_module) : RGWMetadataSearchOp(_sync_module) {
+  RGWMetadataSearch_ObjStore_S3(const RGWSyncModuleInstanceRef& _sync_module) : RGWMetadataSearchOp(_sync_module) {
     custom_prefix = "x-amz-meta-";
   }
 
@@ -377,7 +375,7 @@ public:
 
 class RGWHandler_REST_MDSearch_S3 : public RGWHandler_REST_S3 {
 protected:
-  RGWOp *op_get() override {
+  RGWOp *op_get() {
     if (s->info.args.exists("query")) {
       return new RGWMetadataSearch_ObjStore_S3(store->get_sync_module());
     }
@@ -387,14 +385,14 @@ protected:
     }
     return nullptr;
   }
-  RGWOp *op_head() override {
+  RGWOp *op_head() {
     return nullptr;
   }
-  RGWOp *op_post() override {
+  RGWOp *op_post() {
     return nullptr;
   }
 public:
-  explicit RGWHandler_REST_MDSearch_S3(const rgw::auth::StrategyRegistry& auth_registry) : RGWHandler_REST_S3(auth_registry) {}
+  RGWHandler_REST_MDSearch_S3(const rgw::auth::StrategyRegistry& auth_registry) : RGWHandler_REST_S3(auth_registry) {}
   virtual ~RGWHandler_REST_MDSearch_S3() {}
 };
 

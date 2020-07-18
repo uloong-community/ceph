@@ -1,19 +1,17 @@
 import { Directive, ElementRef, HostListener, Input, OnInit, Renderer2 } from '@angular/core';
 
-import { ToastrService } from 'ngx-toastr';
+import { ToastsManager } from 'ng2-toastr';
 
 @Directive({
   selector: '[cdCopy2ClipboardButton]'
 })
 export class Copy2ClipboardButtonDirective implements OnInit {
-  @Input()
-  private cdCopy2ClipboardButton: string;
 
-  constructor(
-    private elementRef: ElementRef,
-    private renderer: Renderer2,
-    private toastr: ToastrService
-  ) {}
+  @Input() cdCopy2ClipboardButton: string;
+
+  constructor(private elementRef: ElementRef,
+              private renderer: Renderer2,
+              private toastr: ToastsManager) {}
 
   ngOnInit() {
     const iElement = this.renderer.createElement('i');

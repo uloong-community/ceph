@@ -21,7 +21,6 @@
 #include <sstream>
 #include <stdio.h>
 #include <memory>
-#include <string_view>
 #include <boost/scoped_ptr.hpp>
 #include <boost/optional/optional_io.hpp>
 #include <boost/variant.hpp>
@@ -67,10 +66,6 @@
 #define CEPH_OSD_FEATURE_INCOMPAT_RECOVERY_DELETES CompatSet::Feature(16, "deletes in missing set")
 
 
-/// pool priority range set by user
-#define OSD_POOL_PRIORITY_MAX 10
-#define OSD_POOL_PRIORITY_MIN -OSD_POOL_PRIORITY_MAX
-
 /// min recovery priority for MBackfillReserve
 #define OSD_RECOVERY_PRIORITY_MIN 0
 
@@ -85,9 +80,6 @@
 
 /// base backfill priority for MBackfillReserve (inactive PG)
 #define OSD_BACKFILL_INACTIVE_PRIORITY_BASE 220
-
-/// base recovery priority for MRecoveryReserve (inactive PG)
-#define OSD_RECOVERY_INACTIVE_PRIORITY_BASE 220
 
 /// max manually/automatically set recovery priority for MBackfillReserve
 #define OSD_RECOVERY_PRIORITY_MAX 253
@@ -107,13 +99,6 @@
 /// priority when more full
 #define OSD_DELETE_PRIORITY_FULL 255
 
-static std::map<int, int> max_prio_map = {
-	{OSD_BACKFILL_PRIORITY_BASE, OSD_BACKFILL_DEGRADED_PRIORITY_BASE - 1},
-	{OSD_BACKFILL_DEGRADED_PRIORITY_BASE, OSD_RECOVERY_PRIORITY_BASE - 1},
-	{OSD_RECOVERY_PRIORITY_BASE, OSD_BACKFILL_INACTIVE_PRIORITY_BASE - 1},
-	{OSD_RECOVERY_INACTIVE_PRIORITY_BASE, OSD_RECOVERY_PRIORITY_MAX},
-	{OSD_BACKFILL_INACTIVE_PRIORITY_BASE, OSD_RECOVERY_PRIORITY_MAX}
-};
 
 typedef hobject_t collection_list_handle_t;
 
@@ -129,10 +114,6 @@ string ceph_osd_op_flag_string(unsigned flags);
 /// conver CEPH_OSD_ALLOC_HINT_FLAG_* op flags to a string
 string ceph_osd_alloc_hint_flag_string(unsigned flags);
 
-typedef map<string,string> osd_alert_list_t;
-/// map osd id -> alert_list_t
-typedef map<int, osd_alert_list_t> osd_alerts_t;
-void dump(Formatter* f, const osd_alerts_t& alerts);
 
 /**
  * osd request identifier
@@ -180,7 +161,7 @@ struct pg_shard_t {
   }
   string get_osd() const { return (osd == NO_OSD ? "NONE" : to_string(osd)); }
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const {
     f->dump_unsigned("osd", osd);
     if (shard != shard_id_t::NO_SHARD) {
@@ -284,7 +265,7 @@ struct object_locator_t {
   }
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& p);
+  void decode(bufferlist::iterator& p);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<object_locator_t*>& o);
 };
@@ -311,6 +292,7 @@ struct request_redirect_t {
 private:
   object_locator_t redirect_locator; ///< this is authoritative
   string redirect_object; ///< If non-empty, the request goes to this object name
+  bufferlist osd_instructions; ///< a bufferlist for the OSDs, passed but not interpreted by clients
 
   friend ostream& operator<<(ostream& out, const request_redirect_t& redir);
 public:
@@ -324,6 +306,9 @@ public:
                               const string& robj) :
       redirect_locator(orig), redirect_object(robj) {}
 
+  void set_instructions(const bufferlist& bl) { osd_instructions = bl; }
+  const bufferlist& get_instructions() { return osd_instructions; }
+
   bool empty() const { return redirect_locator.empty() &&
 			      redirect_object.empty(); }
 
@@ -334,7 +319,7 @@ public:
   }
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<request_redirect_t*>& o);
 };
@@ -373,7 +358,7 @@ struct old_pg_t {
   void encode(bufferlist& bl) const {
     ::encode_raw(v, bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     ::decode_raw(v, bl);
   }
 };
@@ -398,7 +383,7 @@ struct pg_t {
 
   old_pg_t get_old_pg() const {
     old_pg_t o;
-    ceph_assert(m_pool < 0xffffffffull);
+    assert(m_pool < 0xffffffffull);
     o.v.pool = m_pool;
     o.v.ps = m_seed;
     o.v.preferred = (__s16)-1;
@@ -430,11 +415,6 @@ struct pg_t {
 
   bool is_split(unsigned old_pg_num, unsigned new_pg_num, set<pg_t> *pchildren) const;
 
-  bool is_merge_source(unsigned old_pg_num, unsigned new_pg_num, pg_t *parent) const;
-  bool is_merge_target(unsigned old_pg_num, unsigned new_pg_num) const {
-    return ps() < new_pg_num && is_split(new_pg_num, old_pg_num, nullptr);
-  }
-
   /**
    * Returns b such that for all object o:
    *   ~((~0)<<b) & o.hash) == 0 iff o is in the pg for *this
@@ -463,7 +443,7 @@ struct pg_t {
     encode(m_seed, bl);
     encode((int32_t)-1, bl); // was preferred
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     using ceph::decode;
     __u8 v;
     decode(v, bl);
@@ -471,7 +451,7 @@ struct pg_t {
     decode(m_seed, bl);
     bl.advance(sizeof(int32_t)); // was preferred
   }
-  void decode_old(bufferlist::const_iterator& bl) {
+  void decode_old(bufferlist::iterator& bl) {
     using ceph::decode;
     old_pg_t opg;
     decode(opg, bl);
@@ -566,19 +546,6 @@ struct spg_t {
     }
     return is_split;
   }
-  bool is_merge_target(unsigned old_pg_num, unsigned new_pg_num) const {
-    return pgid.is_merge_target(old_pg_num, new_pg_num);
-  }
-  bool is_merge_source(unsigned old_pg_num, unsigned new_pg_num,
-		       spg_t *parent) const {
-    spg_t out = *this;
-    bool r = pgid.is_merge_source(old_pg_num, new_pg_num, &out.pgid);
-    if (r && parent) {
-      *parent = out;
-    }
-    return r;
-  }
-
   bool is_no_shard() const {
     return shard == shard_id_t::NO_SHARD;
   }
@@ -593,7 +560,7 @@ struct spg_t {
     encode(shard, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator &bl) {
     DECODE_START(1, bl);
     decode(pgid, bl);
     decode(shard, bl);
@@ -734,7 +701,7 @@ public:
   }
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   size_t encoded_size() const;
 
   inline bool operator==(const coll_t& rhs) const {
@@ -752,7 +719,7 @@ public:
   // get a TEMP collection that corresponds to the current collection,
   // which we presume is a pg collection.
   coll_t get_temp() const {
-    ceph_assert(type == TYPE_PG);
+    assert(type == TYPE_PG);
     return coll_t(TYPE_PG_TEMP, pgid, 0);
   }
 
@@ -872,7 +839,7 @@ public:
     encode(epoch, bl);
 #endif
   }
-  void decode(bufferlist::const_iterator &bl) {
+  void decode(bufferlist::iterator &bl) {
 #if defined(CEPH_LITTLE_ENDIAN)
     bl.copy(sizeof(version_t) + sizeof(epoch_t), (char *)this);
 #else
@@ -882,7 +849,7 @@ public:
 #endif
   }
   void decode(bufferlist& bl) {
-    auto p = std::cbegin(bl);
+    bufferlist::iterator p = bl.begin();
     decode(p);
   }
 };
@@ -938,10 +905,112 @@ struct objectstore_perf_stat_t {
   }
   void dump(Formatter *f) const;
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   static void generate_test_instances(std::list<objectstore_perf_stat_t*>& o);
 };
 WRITE_CLASS_ENCODER_FEATURES(objectstore_perf_stat_t)
+
+/** osd_stat
+ * aggregate stats for an osd
+ */
+struct osd_stat_t {
+  int64_t kb = 0;            ///< total device size
+  int64_t kb_used = 0;       ///< total used
+  int64_t kb_used_data = 0;  ///< total used by object data
+  int64_t kb_used_omap = 0;  ///< total used by omap data
+  int64_t kb_used_meta = 0;  ///< total used by internal metadata
+  int64_t kb_avail = 0;      ///< total available/free
+
+  vector<int> hb_peers;
+  int32_t snap_trim_queue_len = 0, num_snap_trimming = 0;
+
+  pow2_hist_t op_queue_age_hist;
+
+  objectstore_perf_stat_t os_perf_stat;
+
+  epoch_t up_from = 0;
+  uint64_t seq = 0;
+
+  uint32_t num_pgs = 0;
+
+  struct Interfaces {
+    uint32_t last_update;  // in seconds
+    uint32_t back_pingtime[3];
+    uint32_t back_min[3];
+    uint32_t back_max[3];
+    uint32_t back_last;
+    uint32_t front_pingtime[3];
+    uint32_t front_min[3];
+    uint32_t front_max[3];
+    uint32_t front_last;
+  };
+  map<int, Interfaces> hb_pingtime;  ///< map of osd id to Interfaces
+
+  void add(const osd_stat_t& o) {
+    kb += o.kb;
+    kb_used += o.kb_used;
+    kb_used_data += o.kb_used_data;
+    kb_used_omap += o.kb_used_omap;
+    kb_used_meta += o.kb_used_meta;
+    kb_avail += o.kb_avail;
+    snap_trim_queue_len += o.snap_trim_queue_len;
+    num_snap_trimming += o.num_snap_trimming;
+    op_queue_age_hist.add(o.op_queue_age_hist);
+    os_perf_stat.add(o.os_perf_stat);
+    num_pgs += o.num_pgs;
+  }
+  void sub(const osd_stat_t& o) {
+    kb -= o.kb;
+    kb_used -= o.kb_used;
+    kb_used_data -= o.kb_used_data;
+    kb_used_omap -= o.kb_used_omap;
+    kb_used_meta -= o.kb_used_meta;
+    kb_avail -= o.kb_avail;
+    snap_trim_queue_len -= o.snap_trim_queue_len;
+    num_snap_trimming -= o.num_snap_trimming;
+    op_queue_age_hist.sub(o.op_queue_age_hist);
+    os_perf_stat.sub(o.os_perf_stat);
+    num_pgs -= o.num_pgs;
+  }
+
+  void dump(Formatter *f) const;
+  void encode(bufferlist &bl, uint64_t features) const;
+  void decode(bufferlist::iterator &bl);
+  static void generate_test_instances(std::list<osd_stat_t*>& o);
+};
+WRITE_CLASS_ENCODER_FEATURES(osd_stat_t)
+
+inline bool operator==(const osd_stat_t& l, const osd_stat_t& r) {
+  return l.kb == r.kb &&
+    l.kb_used == r.kb_used &&
+    l.kb_used_data == r.kb_used_data &&
+    l.kb_used_omap == r.kb_used_omap &&
+    l.kb_used_meta == r.kb_used_meta &&
+    l.kb_avail == r.kb_avail &&
+    l.snap_trim_queue_len == r.snap_trim_queue_len &&
+    l.num_snap_trimming == r.num_snap_trimming &&
+    l.hb_peers == r.hb_peers &&
+    l.op_queue_age_hist == r.op_queue_age_hist &&
+    l.os_perf_stat == r.os_perf_stat &&
+    l.num_pgs == r.num_pgs;
+}
+inline bool operator!=(const osd_stat_t& l, const osd_stat_t& r) {
+  return !(l == r);
+}
+
+inline ostream& operator<<(ostream& out, const osd_stat_t& s) {
+  return out << "osd_stat("
+	     << byte_u_t(s.kb_used << 10) << " used ("
+	     << byte_u_t(s.kb_used_data << 10) << " data, "
+	     << byte_u_t(s.kb_used_omap << 10) << " omap, "
+	     << byte_u_t(s.kb_used_meta << 10) << " meta), "
+	     << byte_u_t(s.kb_avail << 10) << " avail, "
+	     << byte_u_t(s.kb << 10) << " total, "
+	     << "peers " << s.hb_peers
+	     << " op hist " << s.op_queue_age_hist.h
+	     << ")";
+}
+
 
 /*
  * pg states
@@ -952,7 +1021,7 @@ WRITE_CLASS_ENCODER_FEATURES(objectstore_perf_stat_t)
 #define PG_STATE_DOWN               (1ULL << 4)  // a needed replica is down, PG offline
 #define PG_STATE_RECOVERY_UNFOUND   (1ULL << 5)  // recovery stopped due to unfound
 #define PG_STATE_BACKFILL_UNFOUND   (1ULL << 6)  // backfill stopped due to unfound
-#define PG_STATE_PREMERGE           (1ULL << 7)  // i am prepare to merging
+//#define PG_STATE_SPLITTING        (1ULL << 7)  // i am splitting
 #define PG_STATE_SCRUBBING          (1ULL << 8)  // scrubbing
 //#define PG_STATE_SCRUBQ           (1ULL << 9)  // queued for scrub
 #define PG_STATE_DEGRADED           (1ULL << 10) // pg contains objects with reduced redundancy
@@ -977,7 +1046,6 @@ WRITE_CLASS_ENCODER_FEATURES(objectstore_perf_stat_t)
 #define PG_STATE_SNAPTRIM_ERROR     (1ULL << 29) // error stopped trimming snaps
 #define PG_STATE_FORCED_RECOVERY    (1ULL << 30) // force recovery of this pg before any other
 #define PG_STATE_FORCED_BACKFILL    (1ULL << 31) // force backfill of this pg before any other
-#define PG_STATE_FAILED_REPAIR      (1ULL << 32) // A repair failed to fix all errors
 
 std::string pg_state_string(uint64_t state);
 std::string pg_vector_string(const vector<int32_t> &a);
@@ -996,7 +1064,7 @@ struct pool_snap_info_t {
 
   void dump(Formatter *f) const;
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   static void generate_test_instances(list<pool_snap_info_t*>& o);
 };
 WRITE_CLASS_ENCODER_FEATURES(pool_snap_info_t)
@@ -1029,11 +1097,6 @@ public:
     CSUM_TYPE,
     CSUM_MAX_BLOCK,
     CSUM_MIN_BLOCK,
-    FINGERPRINT_ALGORITHM,
-    PG_NUM_MIN,         // min pg_num
-    TARGET_SIZE_BYTES,  // total bytes in pool
-    TARGET_SIZE_RATIO,  // fraction of total cluster
-    PG_AUTOSCALE_BIAS,
   };
 
   enum type_t {
@@ -1053,7 +1116,7 @@ public:
     }
   };
 
-  typedef boost::variant<std::string,int64_t,double> value_t;
+  typedef boost::variant<std::string,int,double> value_t;
 
   static bool is_opt_name(const std::string& name);
   static opt_desc_t get_opt_desc(const std::string& name);
@@ -1085,8 +1148,8 @@ public:
   void dump(const std::string& name, Formatter *f) const;
 
   void dump(Formatter *f) const;
-  void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl);
+  void encode(bufferlist &bl) const;
+  void decode(bufferlist::iterator &bl);
 
 private:
   typedef std::map<key_t, value_t> opts_t;
@@ -1094,46 +1157,7 @@ private:
 
   friend ostream& operator<<(ostream& out, const pool_opts_t& opts);
 };
-WRITE_CLASS_ENCODER_FEATURES(pool_opts_t)
-
-struct pg_merge_meta_t {
-  pg_t source_pgid;
-  epoch_t ready_epoch = 0;
-  epoch_t last_epoch_started = 0;
-  epoch_t last_epoch_clean = 0;
-  eversion_t source_version;
-  eversion_t target_version;
-
-  void encode(bufferlist& bl) const {
-    ENCODE_START(1, 1, bl);
-    encode(source_pgid, bl);
-    encode(ready_epoch, bl);
-    encode(last_epoch_started, bl);
-    encode(last_epoch_clean, bl);
-    encode(source_version, bl);
-    encode(target_version, bl);
-    ENCODE_FINISH(bl);
-  }
-  void decode(bufferlist::const_iterator& p) {
-    DECODE_START(1, p);
-    decode(source_pgid, p);
-    decode(ready_epoch, p);
-    decode(last_epoch_started, p);
-    decode(last_epoch_clean, p);
-    decode(source_version, p);
-    decode(target_version, p);
-    DECODE_FINISH(p);
-  }
-  void dump(Formatter *f) const {
-    f->dump_stream("source_pgid") << source_pgid;
-    f->dump_unsigned("ready_epoch", ready_epoch);
-    f->dump_unsigned("last_epoch_started", last_epoch_started);
-    f->dump_unsigned("last_epoch_clean", last_epoch_clean);
-    f->dump_stream("source_version") << source_version;
-    f->dump_stream("target_version") << target_version;
-  }
-};
-WRITE_CLASS_ENCODER(pg_merge_meta_t)
+WRITE_CLASS_ENCODER(pool_opts_t)
 
 /*
  * pg_pool
@@ -1148,7 +1172,7 @@ struct pg_pool_t {
     //TYPE_RAID4 = 2,   // raid4 (never implemented)
     TYPE_ERASURE = 3,      // erasure-coded
   };
-  static std::string_view get_type_name(int t) {
+  static const char *get_type_name(int t) {
     switch (t) {
     case TYPE_REPLICATED: return "replicated";
       //case TYPE_RAID4: return "raid4";
@@ -1156,7 +1180,7 @@ struct pg_pool_t {
     default: return "???";
     }
   }
-  std::string_view get_type_name() const {
+  const char *get_type_name() const {
     return get_type_name(type);
   }
 
@@ -1176,7 +1200,6 @@ struct pg_pool_t {
     FLAG_BACKFILLFULL = 1<<12, // pool is backfillfull
     FLAG_SELFMANAGED_SNAPS = 1<<13, // pool uses selfmanaged snaps
     FLAG_POOL_SNAPS = 1<<14,        // pool has pool snaps
-    FLAG_CREATING = 1<<15,          // initial pool PGs are being created
   };
 
   static const char *get_flag_name(int f) {
@@ -1196,7 +1219,6 @@ struct pg_pool_t {
     case FLAG_BACKFILLFULL: return "backfillfull";
     case FLAG_SELFMANAGED_SNAPS: return "selfmanaged_snaps";
     case FLAG_POOL_SNAPS: return "pool_snaps";
-    case FLAG_CREATING: return "creating";
     default: return "???";
     }
   }
@@ -1245,8 +1267,6 @@ struct pg_pool_t {
       return FLAG_SELFMANAGED_SNAPS;
     if (name == "pool_snaps")
       return FLAG_POOL_SNAPS;
-    if (name == "creating")
-      return FLAG_CREATING;
     return 0;
   }
 
@@ -1306,34 +1326,8 @@ struct pg_pool_t {
     case CACHEMODE_READPROXY:
       return true;
     default:
-      ceph_abort_msg("implement me");
+      assert(0 == "implement me");
     }
-  }
-
-  enum {
-    PG_AUTOSCALE_MODE_OFF = 0,
-    PG_AUTOSCALE_MODE_WARN = 1,
-    PG_AUTOSCALE_MODE_ON = 2,
-  };
-  static const char *get_pg_autoscale_mode_name(int m) {
-    switch (m) {
-    case PG_AUTOSCALE_MODE_OFF: return "off";
-    case PG_AUTOSCALE_MODE_ON: return "on";
-    case PG_AUTOSCALE_MODE_WARN: return "warn";
-    default: return "???";
-    }
-  }
-  static int get_pg_autoscale_mode_by_name(const string& m) {
-    if (m == "off") {
-      return PG_AUTOSCALE_MODE_OFF;
-    }
-    if (m == "warn") {
-      return PG_AUTOSCALE_MODE_WARN;
-    }
-    if (m == "on") {
-      return PG_AUTOSCALE_MODE_ON;
-    }
-    return -1;
   }
 
   utime_t create_time;
@@ -1342,28 +1336,17 @@ struct pg_pool_t {
   __u8 size, min_size;      ///< number of osds in each pg
   __u8 crush_rule;          ///< crush placement rule
   __u8 object_hash;         ///< hash mapping object name to ps
-  __u8 pg_autoscale_mode;   ///< PG_AUTOSCALE_MODE_
 private:
-  __u32 pg_num = 0, pgp_num = 0;  ///< number of pgs
-  __u32 pg_num_pending = 0;       ///< pg_num we are about to merge down to
-  __u32 pg_num_target = 0;        ///< pg_num we should converge toward
-  __u32 pgp_num_target = 0;       ///< pgp_num we should converge toward
+  __u32 pg_num, pgp_num;    ///< number of pgs
+
 
 public:
   map<string,string> properties;  ///< OBSOLETE
   string erasure_code_profile; ///< name of the erasure code profile in OSDMap
   epoch_t last_change;      ///< most recent epoch changed, exclusing snapshot changes
-
-  /// last epoch that forced clients to resend
-  epoch_t last_force_op_resend = 0;
-  /// last epoch that forced clients to resend (pre-nautilus clients only)
-  epoch_t last_force_op_resend_prenautilus = 0;
+  epoch_t last_force_op_resend; ///< last epoch that forced clients to resend
   /// last epoch that forced clients to resend (pre-luminous clients only)
-  epoch_t last_force_op_resend_preluminous = 0;
-
-  /// metadata for the most recent PG merge
-  pg_merge_meta_t last_pg_merge_meta;
-  
+  epoch_t last_force_op_resend_preluminous;
   snapid_t snap_seq;        ///< seq for per-pool snapshot
   epoch_t snap_epoch;       ///< osdmap epoch of last snap
   uint64_t auid;            ///< who owns the pg
@@ -1428,7 +1411,7 @@ public:
   uint64_t target_max_objects; ///< tiering: target max pool size
 
   uint32_t cache_target_dirty_ratio_micro; ///< cache: fraction of target to leave dirty
-  uint32_t cache_target_dirty_high_ratio_micro; ///< cache: fraction of  target to flush with high speed
+  uint32_t cache_target_dirty_high_ratio_micro; ///<cache: fraction of  target to flush with high speed
   uint32_t cache_target_full_ratio_micro;  ///< cache: fraction of target to fill before we evict in earnest
 
   uint32_t cache_min_flush_age;  ///< minimum age (seconds) before we can flush
@@ -1441,9 +1424,9 @@ public:
   uint32_t min_read_recency_for_promote;   ///< minimum number of HitSet to check before promote on read
   uint32_t min_write_recency_for_promote;  ///< minimum number of HitSet to check before promote on write
   uint32_t hit_set_grade_decay_rate;   ///< current hit_set has highest priority on objects
-                                       ///< temperature count,the follow hit_set's priority decay 
-                                       ///< by this params than pre hit_set
-  uint32_t hit_set_search_last_n;   ///< accumulate atmost N hit_sets for temperature
+                                       ///temperature count,the follow hit_set's priority decay 
+                                       ///by this params than pre hit_set
+  uint32_t hit_set_search_last_n;   ///<accumulate atmost N hit_sets for temperature
 
   uint32_t stripe_width;        ///< erasure coded stripe size in bytes
 
@@ -1452,37 +1435,6 @@ public:
   bool fast_read;            ///< whether turn on fast read on the pool or not
 
   pool_opts_t opts; ///< options
-
-  typedef enum {
-    TYPE_FINGERPRINT_NONE = 0,
-    TYPE_FINGERPRINT_SHA1 = 1,     
-  } fingerprint_t;
-  static fingerprint_t get_fingerprint_from_str(const string& s) {
-    if (s == "none")
-      return TYPE_FINGERPRINT_NONE;
-    if (s == "sha1")
-      return TYPE_FINGERPRINT_SHA1;
-    return (fingerprint_t)-1;
-  }
-  const fingerprint_t get_fingerprint_type() const {
-    string fp_str;
-    opts.get(pool_opts_t::FINGERPRINT_ALGORITHM, &fp_str);
-    return get_fingerprint_from_str(fp_str);
-  }
-  const char *get_fingerprint_name() const {
-    string fp_str;
-    fingerprint_t fp_t;
-    opts.get(pool_opts_t::FINGERPRINT_ALGORITHM, &fp_str);
-    fp_t = get_fingerprint_from_str(fp_str);
-    return get_fingerprint_name(fp_t);
-  }
-  static const char *get_fingerprint_name(fingerprint_t m) {
-    switch (m) {
-    case TYPE_FINGERPRINT_NONE: return "none";
-    case TYPE_FINGERPRINT_SHA1: return "sha1";
-    default: return "unknown";
-    }
-  }
 
   /// application -> key/value metadata
   map<string, std::map<string, string>> application_metadata;
@@ -1508,7 +1460,10 @@ public:
   pg_pool_t()
     : flags(0), type(0), size(0), min_size(0),
       crush_rule(0), object_hash(0),
+      pg_num(0), pgp_num(0),
       last_change(0),
+      last_force_op_resend(0),
+      last_force_op_resend_preluminous(0),
       snap_seq(0), snap_epoch(0),
       auid(0),
       quota_max_bytes(0), quota_max_objects(0),
@@ -1562,9 +1517,6 @@ public:
   }
   epoch_t get_last_change() const { return last_change; }
   epoch_t get_last_force_op_resend() const { return last_force_op_resend; }
-  epoch_t get_last_force_op_resend_prenautilus() const {
-    return last_force_op_resend_prenautilus;
-  }
   epoch_t get_last_force_op_resend_preluminous() const {
     return last_force_op_resend_preluminous;
   }
@@ -1601,15 +1553,12 @@ public:
     case TYPE_ERASURE:
       return false;
     default:
-      ceph_abort_msg("unhandled pool type");
+      assert(0 == "unhandled pool type");
     }
   }
 
   unsigned get_pg_num() const { return pg_num; }
   unsigned get_pgp_num() const { return pgp_num; }
-  unsigned get_pg_num_target() const { return pg_num_target; }
-  unsigned get_pgp_num_target() const { return pgp_num_target; }
-  unsigned get_pg_num_pending() const { return pg_num_pending; }
 
   unsigned get_pg_num_mask() const { return pg_num_mask; }
   unsigned get_pgp_num_mask() const { return pgp_num_mask; }
@@ -1619,40 +1568,12 @@ public:
   // pool size that it represents.
   unsigned get_pg_num_divisor(pg_t pgid) const;
 
-  bool is_pending_merge(pg_t pgid, bool *target) const;
-
   void set_pg_num(int p) {
     pg_num = p;
-    pg_num_pending = p;
     calc_pg_masks();
   }
   void set_pgp_num(int p) {
     pgp_num = p;
-    calc_pg_masks();
-  }
-  void set_pg_num_pending(int p) {
-    pg_num_pending = p;
-    calc_pg_masks();
-  }
-  void set_pg_num_target(int p) {
-    pg_num_target = p;
-  }
-  void set_pgp_num_target(int p) {
-    pgp_num_target = p;
-  }
-  void dec_pg_num(pg_t source_pgid,
-		  epoch_t ready_epoch,
-		  eversion_t source_version,
-		  eversion_t target_version,
-		  epoch_t last_epoch_started,
-		  epoch_t last_epoch_clean) {
-    --pg_num;
-    last_pg_merge_meta.source_pgid = source_pgid;
-    last_pg_merge_meta.ready_epoch = ready_epoch;
-    last_pg_merge_meta.source_version = source_version;
-    last_pg_merge_meta.target_version = target_version;
-    last_pg_merge_meta.last_epoch_started = last_epoch_started;
-    last_pg_merge_meta.last_epoch_clean = last_epoch_clean;
     calc_pg_masks();
   }
 
@@ -1672,7 +1593,6 @@ public:
 
   void set_last_force_op_resend(uint64_t t) {
     last_force_op_resend = t;
-    last_force_op_resend_prenautilus = t;
     last_force_op_resend_preluminous = t;
   }
 
@@ -1728,7 +1648,7 @@ public:
   uint32_t get_random_pg_position(pg_t pgid, uint32_t seed) const;
 
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
 
   static void generate_test_instances(list<pg_pool_t*>& o);
 };
@@ -1791,7 +1711,6 @@ struct object_stat_sum_t {
   int64_t num_objects_manifest = 0;
   int64_t num_omap_bytes = 0;
   int64_t num_omap_keys = 0;
-  int64_t num_objects_repaired = 0;
 
   object_stat_sum_t()
     : num_bytes(0),
@@ -1864,7 +1783,6 @@ struct object_stat_sum_t {
     FLOOR(num_evict_mode_full);
     FLOOR(num_objects_pinned);
     FLOOR(num_legacy_snapsets);
-    FLOOR(num_objects_repaired);
 #undef FLOOR
   }
 
@@ -1901,7 +1819,6 @@ struct object_stat_sum_t {
     SPLIT(num_objects_manifest);
     SPLIT(num_omap_bytes);
     SPLIT(num_omap_keys);
-    SPLIT(num_objects_repaired);
     SPLIT_PRESERVE_NONZERO(num_shallow_scrub_errors);
     SPLIT_PRESERVE_NONZERO(num_deep_scrub_errors);
     for (unsigned i = 0; i < out.size(); ++i) {
@@ -1966,7 +1883,6 @@ struct object_stat_sum_t {
         sizeof(num_objects_manifest) +
         sizeof(num_omap_bytes) +
         sizeof(num_omap_keys) +
-        sizeof(num_objects_repaired) +
         sizeof(num_objects_recovered) +
         sizeof(num_bytes_recovered) +
         sizeof(num_keys_recovered) +
@@ -1994,7 +1910,7 @@ struct object_stat_sum_t {
       "object_stat_sum_t have padding");
   }
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   static void generate_test_instances(list<object_stat_sum_t*>& o);
 };
 WRITE_CLASS_ENCODER(object_stat_sum_t)
@@ -2018,7 +1934,7 @@ struct object_stat_collection_t {
 
   void dump(Formatter *f) const;
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   static void generate_test_instances(list<object_stat_collection_t*>& o);
 
   bool is_zero() const {
@@ -2092,8 +2008,6 @@ struct pg_stat_t {
   int64_t ondisk_log_size;    // >= active_log_size
 
   vector<int32_t> up, acting;
-  vector<pg_shard_t> avail_no_missing;
-  map< std::set<pg_shard_t>, int32_t > object_location_counts;
   epoch_t mapping_epoch;
 
   vector<int32_t> blocked_by;  ///< osds on which the pg is blocked
@@ -2165,21 +2079,12 @@ struct pg_stat_t {
       snaptrimq_len = f;
   }
 
-  void add_sub_invalid_flags(const pg_stat_t& o) {
-    // adding (or subtracting!) invalid stats render our stats invalid too
-    stats_invalid |= o.stats_invalid;
-    dirty_stats_invalid |= o.dirty_stats_invalid;
-    hitset_stats_invalid |= o.hitset_stats_invalid;
-    pin_stats_invalid |= o.pin_stats_invalid;
-    manifest_stats_invalid |= o.manifest_stats_invalid;
-  }
   void add(const pg_stat_t& o) {
     stats.add(o.stats);
     log_size += o.log_size;
     ondisk_log_size += o.ondisk_log_size;
     snaptrimq_len = std::min((uint64_t)snaptrimq_len + o.snaptrimq_len,
                              (uint64_t)(1ull << 31));
-    add_sub_invalid_flags(o);
   }
   void sub(const pg_stat_t& o) {
     stats.sub(o.stats);
@@ -2190,261 +2095,34 @@ struct pg_stat_t {
     } else {
       snaptrimq_len = 0;
     }
-    add_sub_invalid_flags(o);
   }
 
   bool is_acting_osd(int32_t osd, bool primary) const;
   void dump(Formatter *f) const;
   void dump_brief(Formatter *f) const;
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   static void generate_test_instances(list<pg_stat_t*>& o);
 };
 WRITE_CLASS_ENCODER(pg_stat_t)
 
 bool operator==(const pg_stat_t& l, const pg_stat_t& r);
 
-/** store_statfs_t
- * ObjectStore full statfs information
- */
-struct store_statfs_t
-{
-  uint64_t total = 0;                  ///< Total bytes
-  uint64_t available = 0;              ///< Free bytes available
-  uint64_t internally_reserved = 0;    ///< Bytes reserved for internal purposes
-
-  int64_t allocated = 0;               ///< Bytes allocated by the store
-
-  int64_t data_stored = 0;                ///< Bytes actually stored by the user
-  int64_t data_compressed = 0;            ///< Bytes stored after compression
-  int64_t data_compressed_allocated = 0;  ///< Bytes allocated for compressed data
-  int64_t data_compressed_original = 0;   ///< Bytes that were compressed
-
-  int64_t omap_allocated = 0;         ///< approx usage of omap data
-  int64_t internal_metadata = 0;      ///< approx usage of internal metadata
-
-  void reset() {
-    *this = store_statfs_t();
-  }
-  void floor(int64_t f) {
-#define FLOOR(x) if (int64_t(x) < f) x = f
-    FLOOR(total);
-    FLOOR(available);
-    FLOOR(internally_reserved);
-    FLOOR(allocated);
-    FLOOR(data_stored);
-    FLOOR(data_compressed);
-    FLOOR(data_compressed_allocated);
-    FLOOR(data_compressed_original);
-
-    FLOOR(omap_allocated);
-    FLOOR(internal_metadata);
-#undef FLOOR
-  }
-
-  bool operator ==(const store_statfs_t& other) const;
-  bool is_zero() const {
-    return *this == store_statfs_t();
-  }
-
-  uint64_t get_used() const {
-    return total - available - internally_reserved;
-  }
-
-  // this accumulates both actually used and statfs's internally_reserved
-  uint64_t get_used_raw() const {
-    return total - available;
-  }
-
-  float get_used_raw_ratio() const {
-    if (total) {
-      return (float)get_used_raw() / (float)total;
-    } else {
-      return 0.0;
-    }
-  }
-
-  // helpers to ease legacy code porting
-  uint64_t kb_avail() const {
-    return available >> 10;
-  }
-  uint64_t kb() const {
-    return total >> 10;
-  }
-  uint64_t kb_used() const {
-    return (total - available - internally_reserved) >> 10;
-  }
-  uint64_t kb_used_raw() const {
-    return get_used_raw() >> 10;
-  }
-
-  uint64_t kb_used_data() const {
-    return allocated >> 10;
-  }
-  uint64_t kb_used_omap() const {
-    return omap_allocated >> 10;
-  }
-
-  uint64_t kb_used_internal_metadata() const {
-    return internal_metadata >> 10;
-  }
-
-  void add(const store_statfs_t& o) {
-    total += o.total;
-    available += o.available;
-    internally_reserved += o.internally_reserved;
-    allocated += o.allocated;
-    data_stored += o.data_stored;
-    data_compressed += o.data_compressed;
-    data_compressed_allocated += o.data_compressed_allocated;
-    data_compressed_original += o.data_compressed_original;
-    omap_allocated += o.omap_allocated;
-    internal_metadata += o.internal_metadata;
-  }
-  void sub(const store_statfs_t& o) {
-    total -= o.total;
-    available -= o.available;
-    internally_reserved -= o.internally_reserved;
-    allocated -= o.allocated;
-    data_stored -= o.data_stored;
-    data_compressed -= o.data_compressed;
-    data_compressed_allocated -= o.data_compressed_allocated;
-    data_compressed_original -= o.data_compressed_original;
-    omap_allocated -= o.omap_allocated;
-    internal_metadata -= o.internal_metadata;
-  }
-  void dump(Formatter *f) const;
-  DENC(store_statfs_t, v, p) {
-    DENC_START(1, 1, p);
-    denc(v.total, p);
-    denc(v.available, p);
-    denc(v.internally_reserved, p);
-    denc(v.allocated, p);
-    denc(v.data_stored, p);
-    denc(v.data_compressed, p);
-    denc(v.data_compressed_allocated, p);
-    denc(v.data_compressed_original, p);
-    denc(v.omap_allocated, p);
-    denc(v.internal_metadata, p);
-    DENC_FINISH(p);
-  }
-  static void generate_test_instances(list<store_statfs_t*>& o);
-};
-WRITE_CLASS_DENC(store_statfs_t)
-
-ostream &operator<<(ostream &lhs, const store_statfs_t &rhs);
-
-/** osd_stat
- * aggregate stats for an osd
- */
-struct osd_stat_t {
-  store_statfs_t statfs;
-  vector<int> hb_peers;
-  int32_t snap_trim_queue_len, num_snap_trimming;
-  uint64_t num_shards_repaired;
-
-  pow2_hist_t op_queue_age_hist;
-
-  objectstore_perf_stat_t os_perf_stat;
-  osd_alerts_t os_alerts;
-
-  epoch_t up_from = 0;
-  uint64_t seq = 0;
-
-  uint32_t num_pgs = 0;
-
-  uint32_t num_osds = 0;
-  uint32_t num_per_pool_osds = 0;
-
-  osd_stat_t() : snap_trim_queue_len(0), num_snap_trimming(0),
-       num_shards_repaired(0)	{}
-
- void add(const osd_stat_t& o) {
-    statfs.add(o.statfs);
-    snap_trim_queue_len += o.snap_trim_queue_len;
-    num_snap_trimming += o.num_snap_trimming;
-    num_shards_repaired += o.num_shards_repaired;
-    op_queue_age_hist.add(o.op_queue_age_hist);
-    os_perf_stat.add(o.os_perf_stat);
-    num_pgs += o.num_pgs;
-    num_osds += o.num_osds;
-    num_per_pool_osds += o.num_per_pool_osds;
-    for (const auto& a : o.os_alerts) {
-      auto& target = os_alerts[a.first];
-      for (auto& i : a.second) {
-	target.emplace(i.first, i.second);
-      }
-    }
-  }
-  void sub(const osd_stat_t& o) {
-    statfs.sub(o.statfs);
-    snap_trim_queue_len -= o.snap_trim_queue_len;
-    num_snap_trimming -= o.num_snap_trimming;
-    num_shards_repaired -= o.num_shards_repaired;
-    op_queue_age_hist.sub(o.op_queue_age_hist);
-    os_perf_stat.sub(o.os_perf_stat);
-    num_pgs -= o.num_pgs;
-    num_osds -= o.num_osds;
-    num_per_pool_osds -= o.num_per_pool_osds;
-    for (const auto& a : o.os_alerts) {
-      auto& target = os_alerts[a.first];
-      for (auto& i : a.second) {
-        target.erase(i.first);
-      }
-      if (target.empty()) {
-	os_alerts.erase(a.first);
-      }
-    }
-  }
-  void dump(Formatter *f) const;
-  void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl);
-  static void generate_test_instances(std::list<osd_stat_t*>& o);
-};
-WRITE_CLASS_ENCODER_FEATURES(osd_stat_t)
-
-inline bool operator==(const osd_stat_t& l, const osd_stat_t& r) {
-  return l.statfs == r.statfs &&
-    l.snap_trim_queue_len == r.snap_trim_queue_len &&
-    l.num_snap_trimming == r.num_snap_trimming &&
-    l.num_shards_repaired == r.num_shards_repaired &&
-    l.hb_peers == r.hb_peers &&
-    l.op_queue_age_hist == r.op_queue_age_hist &&
-    l.os_perf_stat == r.os_perf_stat &&
-    l.num_pgs == r.num_pgs &&
-    l.num_osds == r.num_osds &&
-    l.num_per_pool_osds == r.num_per_pool_osds;
-}
-inline bool operator!=(const osd_stat_t& l, const osd_stat_t& r) {
-  return !(l == r);
-}
-
-inline ostream& operator<<(ostream& out, const osd_stat_t& s) {
-  return out << "osd_stat(" << s.statfs << ", "
-	     << "peers " << s.hb_peers
-	     << " op hist " << s.op_queue_age_hist.h
-	     << ")";
-}
-
 /*
  * summation over an entire pool
  */
 struct pool_stat_t {
   object_stat_collection_t stats;
-  store_statfs_t store_stats;
   int64_t log_size;
   int64_t ondisk_log_size;    // >= active_log_size
   int32_t up;       ///< number of up replicas or shards
   int32_t acting;   ///< number of acting replicas or shards
-  int32_t num_store_stats; ///< amount of store_stats accumulated
 
-  pool_stat_t() : log_size(0), ondisk_log_size(0), up(0), acting(0),
-    num_store_stats(0)
+  pool_stat_t() : log_size(0), ondisk_log_size(0), up(0), acting(0)
   { }
 
   void floor(int64_t f) {
     stats.floor(f);
-    store_stats.floor(f);
     if (log_size < f)
       log_size = f;
     if (ondisk_log_size < f)
@@ -2453,17 +2131,6 @@ struct pool_stat_t {
       up = f;
     if (acting < f)
       acting = f;
-    if (num_store_stats < f)
-      num_store_stats = f;
-  }
-
-  void add(const store_statfs_t& o) {
-    store_stats.add(o);
-    ++num_store_stats;
-  }
-  void sub(const store_statfs_t& o) {
-    store_stats.sub(o);
-    --num_store_stats;
   }
 
   void add(const pg_stat_t& o) {
@@ -2483,50 +2150,15 @@ struct pool_stat_t {
 
   bool is_zero() const {
     return (stats.is_zero() &&
-            store_stats.is_zero() &&
 	    log_size == 0 &&
 	    ondisk_log_size == 0 &&
 	    up == 0 &&
-	    acting == 0 &&
-	    num_store_stats == 0);
-  }
-
-  // helper accessors to retrieve used/netto bytes depending on the
-  // collection method: new per-pool objectstore report or legacy PG
-  // summation at OSD.
-  // In legacy mode used and netto values are the same. But for new per-pool
-  // collection 'used' provides amount of space ALLOCATED at all related OSDs 
-  // and 'netto' is amount of stored user data.
-  uint64_t get_allocated_bytes(bool per_pool) const {
-    uint64_t allocated_bytes;
-    if (per_pool) {
-      allocated_bytes = store_stats.allocated;
-    } else {
-      // legacy mode, use numbers from 'stats'
-      allocated_bytes = stats.sum.num_bytes +
-	stats.sum.num_bytes_hit_set_archive;
-    }
-    // omap is not broken out by pool by nautilus bluestore
-    allocated_bytes += stats.sum.num_omap_bytes;
-    return allocated_bytes;
-  }
-  uint64_t get_user_bytes(float raw_used_rate, bool per_pool) const {
-    uint64_t user_bytes;
-    if (per_pool) {
-      user_bytes = raw_used_rate ? store_stats.data_stored / raw_used_rate : 0;
-    } else {
-      // legacy mode, use numbers from 'stats'
-      user_bytes = stats.sum.num_bytes +
-	stats.sum.num_bytes_hit_set_archive;
-    }
-    // omap is not broken out by pool by nautilus bluestore
-    user_bytes += stats.sum.num_omap_bytes;
-    return user_bytes;
+	    acting == 0);
   }
 
   void dump(Formatter *f) const;
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   static void generate_test_instances(list<pool_stat_t*>& o);
 };
 WRITE_CLASS_ENCODER_FEATURES(pool_stat_t)
@@ -2558,7 +2190,7 @@ struct pg_hit_set_info_t {
     : using_gmt(using_gmt) {}
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_hit_set_info_t*>& o);
 };
@@ -2582,7 +2214,7 @@ struct pg_hit_set_history_t {
   }
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_hit_set_history_t*>& o);
 };
@@ -2718,7 +2350,7 @@ struct pg_history_t {
   }
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& p);
+  void decode(bufferlist::iterator& p);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_history_t*>& o);
 };
@@ -2808,12 +2440,16 @@ struct pg_info_t {
   bool is_empty() const { return last_update.version == 0; }
   bool dne() const { return history.epoch_created == 0; }
 
-  bool has_missing() const { return last_complete != last_update; }
   bool is_incomplete() const { return !last_backfill.is_max(); }
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& p);
+  void decode(bufferlist::iterator& p);
   void dump(Formatter *f) const;
+  bool overlaps_with(const pg_info_t &oinfo) const {
+    return last_update > oinfo.log_tail ?
+      oinfo.last_update >= log_tail :
+      last_update >= oinfo.log_tail;
+  }
   static void generate_test_instances(list<pg_info_t*>& o);
 };
 WRITE_CLASS_ENCODER(pg_info_t)
@@ -2960,7 +2596,7 @@ struct pg_fast_info_t {
     encode(stats.stats.sum.num_objects_dirty, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& p) {
+  void decode(bufferlist::iterator& p) {
     DECODE_START(1, p);
     decode(last_update, p);
     decode(last_complete, p);
@@ -3007,10 +2643,10 @@ struct pg_notify_t {
     : query_epoch(query_epoch),
       epoch_sent(epoch_sent),
       info(info), to(to), from(from) {
-    ceph_assert(from == info.pgid.shard);
+    assert(from == info.pgid.shard);
   }
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &p);
+  void decode(bufferlist::iterator &p);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_notify_t*> &o);
 };
@@ -3052,7 +2688,7 @@ public:
       {}
 
     void encode(bufferlist& bl) const;
-    void decode(bufferlist::const_iterator& bl);
+    void decode(bufferlist::iterator& bl);
     void dump(Formatter *f) const;
     static void generate_test_instances(list<pg_interval_t*>& o);
   };
@@ -3076,19 +2712,19 @@ public:
     virtual unique_ptr<interval_rep> clone() const = 0;
     virtual ostream &print(ostream &out) const = 0;
     virtual void encode(bufferlist &bl) const = 0;
-    virtual void decode(bufferlist::const_iterator &bl) = 0;
+    virtual void decode(bufferlist::iterator &bl) = 0;
     virtual void dump(Formatter *f) const = 0;
     virtual void iterate_mayberw_back_to(
+      bool ec_pool,
       epoch_t les,
       std::function<void(epoch_t, const set<pg_shard_t> &)> &&f) const = 0;
 
     virtual bool has_full_intervals() const { return false; }
     virtual void iterate_all_intervals(
       std::function<void(const pg_interval_t &)> &&f) const {
-      ceph_assert(!has_full_intervals());
-      ceph_abort_msg("not valid for this implementation");
+      assert(!has_full_intervals());
+      assert(0 == "not valid for this implementation");
     }
-    virtual void adjust_start_backwards(epoch_t last_epoch_clean) = 0;
 
     virtual ~interval_rep() {}
   };
@@ -3097,11 +2733,11 @@ private:
 
   unique_ptr<interval_rep> past_intervals;
 
-  explicit PastIntervals(interval_rep *rep) : past_intervals(rep) {}
+  PastIntervals(interval_rep *rep) : past_intervals(rep) {}
 
 public:
   void add_interval(bool ec_pool, const pg_interval_t &interval) {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     return past_intervals->add_interval(ec_pool, interval);
   }
 
@@ -3117,10 +2753,10 @@ public:
     ENCODE_FINISH(bl);
   }
 
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
 
   void dump(Formatter *f) const {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     past_intervals->dump(f);
   }
   static void generate_test_instances(list<PastIntervals *> & o);
@@ -3143,8 +2779,6 @@ public:
     int new_min_size,
     unsigned old_pg_num,
     unsigned new_pg_num,
-    unsigned old_pg_num_pending,
-    unsigned new_pg_num_pending,
     bool old_sort_bitwise,
     bool new_sort_bitwise,
     bool old_recovery_deletes,
@@ -3164,8 +2798,8 @@ public:
     int new_up_primary,                         ///< [in] up primary of osdmap
     const vector<int> &old_up,                  ///< [in] up as of lastmap
     const vector<int> &new_up,                  ///< [in] up as of osdmap
-    std::shared_ptr<const OSDMap> osdmap,  ///< [in] current map
-    std::shared_ptr<const OSDMap> lastmap, ///< [in] last map
+    ceph::shared_ptr<const OSDMap> osdmap,  ///< [in] current map
+    ceph::shared_ptr<const OSDMap> lastmap, ///< [in] last map
     pg_t pgid                                   ///< [in] pgid for pg
     );
 
@@ -3184,10 +2818,10 @@ public:
     const vector<int> &new_up,                  ///< [in] up as of osdmap
     epoch_t same_interval_since,                ///< [in] as of osdmap
     epoch_t last_epoch_clean,                   ///< [in] current
-    std::shared_ptr<const OSDMap> osdmap,      ///< [in] current map
-    std::shared_ptr<const OSDMap> lastmap,     ///< [in] last map
+    ceph::shared_ptr<const OSDMap> osdmap,      ///< [in] current map
+    ceph::shared_ptr<const OSDMap> lastmap,     ///< [in] last map
     pg_t pgid,                                  ///< [in] pgid for pg
-    IsPGRecoverablePredicate *could_have_gone_active, ///< [in] predicate whether the pg can be active
+    IsPGRecoverablePredicate *could_have_gone_active, /// [in] predicate whether the pg can be active
     PastIntervals *past_intervals,              ///< [out] intervals
     ostream *out = 0                            ///< [out] debug ostream
     );
@@ -3196,13 +2830,14 @@ public:
 
   template <typename F>
   void iterate_mayberw_back_to(
+    bool ec_pool,
     epoch_t les,
     F &&f) const {
-    ceph_assert(past_intervals);
-    past_intervals->iterate_mayberw_back_to(les, std::forward<F>(f));
+    assert(past_intervals);
+    past_intervals->iterate_mayberw_back_to(ec_pool, les, std::forward<F>(f));
   }
   void clear() {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     past_intervals->clear();
   }
 
@@ -3211,12 +2846,12 @@ public:
    * of state contained
    */
   size_t size() const {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     return past_intervals->size();
   }
 
   bool empty() const {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     return past_intervals->empty();
   }
 
@@ -3232,7 +2867,7 @@ public:
   set<pg_shard_t> get_might_have_unfound(
     pg_shard_t pg_whoami,
     bool ec_pool) const {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     auto ret = past_intervals->get_all_participants(ec_pool);
     ret.erase(pg_whoami);
     return ret;
@@ -3243,7 +2878,7 @@ public:
    */
   set<pg_shard_t> get_all_probe(
     bool ec_pool) const {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     return past_intervals->get_all_participants(ec_pool);
   }
 
@@ -3251,13 +2886,8 @@ public:
    * past_interval set.
    */
   pair<epoch_t, epoch_t> get_bounds() const {
-    ceph_assert(past_intervals);
+    assert(past_intervals);
     return past_intervals->get_bounds();
-  }
-
-  void adjust_start_backwards(epoch_t last_epoch_clean) {
-    ceph_assert(past_intervals);
-    past_intervals->adjust_start_backwards(last_epoch_clean);
   }
 
   enum osd_state_t {
@@ -3268,11 +2898,11 @@ public:
   };
   struct PriorSet {
     bool ec_pool = false;
-    set<pg_shard_t> probe; ///< current+prior OSDs we need to probe.
-    set<int> down;  ///< down osds that would normally be in @a probe and might be interesting.
-    map<int, epoch_t> blocked_by;  ///< current lost_at values for any OSDs in cur set for which (re)marking them lost would affect cur set
+    set<pg_shard_t> probe; /// current+prior OSDs we need to probe.
+    set<int> down;  /// down osds that would normally be in @a probe and might be interesting.
+    map<int, epoch_t> blocked_by;  /// current lost_at values for any OSDs in cur set for which (re)marking them lost would affect cur set
 
-    bool pg_down = false;   ///< some down osds are included in @a cur; the DOWN pg state bit should be set.
+    bool pg_down = false;   /// some down osds are included in @a cur; the DOWN pg state bit should be set.
     unique_ptr<IsPGRecoverablePredicate> pcontdec;
 
     PriorSet() = default;
@@ -3419,6 +3049,7 @@ PastIntervals::PriorSet::PriorSet(
   }
 
   past_intervals.iterate_mayberw_back_to(
+    ec_pool,
     last_epoch_started,
     [&](epoch_t start, const set<pg_shard_t> &acting) {
       ldpp_dout(dpp, 10) << "build_prior maybe_rw interval:" << start
@@ -3469,7 +3100,7 @@ PastIntervals::PriorSet::PriorSet(
 	// fixme: how do we identify a "clean" shutdown anyway?
 	ldpp_dout(dpp, 10) << "build_prior  possibly went active+rw,"
 			   << " insufficient up; including down osds" << dendl;
-	ceph_assert(!candidate_blocked_by.empty());
+	assert(!candidate_blocked_by.empty());
 	pg_down = true;
 	blocked_by.insert(
 	  candidate_blocked_by.begin(),
@@ -3496,7 +3127,7 @@ struct pg_query_t {
     MISSING = 4,
     FULLLOG = 5,
   };
-  std::string_view get_type_name() const {
+  const char *get_type_name() const {
     switch (type) {
     case INFO: return "info";
     case LOG: return "log";
@@ -3525,7 +3156,7 @@ struct pg_query_t {
       history(h),
       epoch_sent(epoch_sent),
       to(to), from(from) {
-    ceph_assert(t != LOG);
+    assert(t != LOG);
   }
   pg_query_t(
     int t,
@@ -3536,11 +3167,11 @@ struct pg_query_t {
     epoch_t epoch_sent)
     : type(t), since(s), history(h),
       epoch_sent(epoch_sent), to(to), from(from) {
-    ceph_assert(t == LOG);
+    assert(t == LOG);
   }
   
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
 
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_query_t*>& o);
@@ -3682,8 +3313,8 @@ public:
   }
   void rollback_extents(
     version_t gen, const vector<pair<uint64_t, uint64_t> > &extents) {
-    ceph_assert(can_local_rollback);
-    ceph_assert(!rollback_info_completed);
+    assert(can_local_rollback);
+    assert(!rollback_info_completed);
     if (max_required_version < 2)
       max_required_version = 2;
     ENCODE_START(2, 2, bl);
@@ -3719,7 +3350,7 @@ public:
       bl.rebuild();
   }
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<ObjectModDesc*>& o);
 };
@@ -3777,10 +3408,6 @@ struct pg_log_entry_t {
   hobject_t  soid;
   osd_reqid_t reqid;  // caller+tid to uniquely identify request
   mempool::osd_pglog::vector<pair<osd_reqid_t, version_t> > extra_reqids;
-
-  /// map extra_reqids by index to error return code (if any)
-  mempool::osd_pglog::map<uint32_t, int> extra_reqid_return_codes;
-
   eversion_t version, prior_version, reverting_to;
   version_t user_version; // the user version for this entry
   utime_t     mtime;  // this is the _user_ mtime, mind you
@@ -3851,10 +3478,10 @@ struct pg_log_entry_t {
 
   string get_key_name() const;
   void encode_with_checksum(bufferlist& bl) const;
-  void decode_with_checksum(bufferlist::const_iterator& p);
+  void decode_with_checksum(bufferlist::iterator& p);
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_log_entry_t*>& o);
 
@@ -3884,7 +3511,7 @@ struct pg_log_dup_t {
 
   string get_key_name() const;
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_log_dup_t*>& o);
 
@@ -4007,7 +3634,7 @@ public:
     }
 
   mempool::osd_pglog::list<pg_log_entry_t> rewind_from_head(eversion_t newhead) {
-    ceph_assert(newhead >= tail);
+    assert(newhead >= tail);
 
     mempool::osd_pglog::list<pg_log_entry_t>::iterator p = log.end();
     mempool::osd_pglog::list<pg_log_entry_t> divergent;
@@ -4032,7 +3659,7 @@ public:
 	divergent.splice(divergent.begin(), log, p, log.end());
 	break;
       }
-      ceph_assert(p->version > newhead);
+      assert(p->version > newhead);
     }
     head = newhead;
 
@@ -4043,30 +3670,6 @@ public:
       rollback_info_trimmed_to = newhead;
 
     return divergent;
-  }
-
-  void merge_from(const vector<pg_log_t*>& slogs, eversion_t last_update) {
-    log.clear();
-
-    // sort and merge dups
-    multimap<eversion_t,pg_log_dup_t> sorted;
-    for (auto& d : dups) {
-      sorted.emplace(d.version, d);
-    }
-    for (auto l : slogs) {
-      for (auto& d : l->dups) {
-	sorted.emplace(d.version, d);
-      }
-    }
-    dups.clear();
-    for (auto& i : sorted) {
-      dups.push_back(i.second);
-    }
-
-    head = last_update;
-    tail = last_update;
-    can_rollback_to = last_update;
-    rollback_info_trimmed_to = last_update;
   }
 
   bool empty() const {
@@ -4104,7 +3707,7 @@ public:
   ostream& print(ostream& out) const;
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl, int64_t pool = -1);
+  void decode(bufferlist::iterator &bl, int64_t pool = -1);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_log_t*>& o);
 };
@@ -4154,7 +3757,7 @@ struct pg_missing_item {
       encode(have, bl);
     }
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     using ceph::decode;
     eversion_t e;
     decode(e, bl);
@@ -4317,7 +3920,7 @@ public:
       return eversion_t();
     }
     auto it = missing.find(rmissing.begin()->second);
-    ceph_assert(it != missing.end());
+    assert(it != missing.end());
     return it->second.need;
   }
 
@@ -4349,7 +3952,7 @@ public:
       missing_it->second.set_delete(e.is_delete());
     } else {
       // not missing, we must have prior_version (if any)
-      ceph_assert(!is_missing_divergent_item);
+      assert(!is_missing_divergent_item);
       missing[e.soid] = item(e.version, e.prior_version, e.is_delete());
     }
     rmissing[e.version.version] = e.soid;
@@ -4397,8 +4000,8 @@ public:
 
   void got(const hobject_t& oid, eversion_t v) {
     std::map<hobject_t, item>::iterator p = missing.find(oid);
-    ceph_assert(p != missing.end());
-    ceph_assert(p->second.need <= v || p->second.is_delete());
+    assert(p != missing.end());
+    assert(p->second.need <= v || p->second.is_delete());
     got(p);
   }
 
@@ -4440,7 +4043,7 @@ public:
     encode(may_include_deletes, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator &bl, int64_t pool = -1) {
+  void decode(bufferlist::iterator &bl, int64_t pool = -1) {
     for (auto const &i: missing)
       tracker.changed(i.first);
     DECODE_START_LEGACY_COMPAT_LEN(4, 2, 2, bl);
@@ -4572,7 +4175,7 @@ void encode(
   ENCODE_DUMP_POST(cl);
 }
 template <bool TrackChanges>
-void decode(pg_missing_set<TrackChanges> &c, bufferlist::const_iterator &p) {
+void decode(pg_missing_set<TrackChanges> &c, bufferlist::iterator &p) {
   c.decode(p);
 }
 template <bool TrackChanges>
@@ -4609,7 +4212,7 @@ struct pg_nls_response_t {
     }
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(handle, bl);
     __u32 n;
@@ -4673,11 +4276,11 @@ struct pg_ls_response_t {
     encode(handle, bl);
     encode(entries, bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     using ceph::decode;
     __u8 v;
     decode(v, bl);
-    ceph_assert(v == 1);
+    assert(v == 1);
     decode(handle, bl);
     decode(entries, bl);
   }
@@ -4729,7 +4332,7 @@ struct object_copy_cursor_t {
 
   static void generate_test_instances(list<object_copy_cursor_t*>& o);
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
 };
 WRITE_CLASS_ENCODER(object_copy_cursor_t)
@@ -4765,14 +4368,11 @@ struct object_copy_data_t {
 
   /// which snaps we are defined for (if a snap and not the head)
   vector<snapid_t> snaps;
-  /// latest snap seq for the object (if head)
+  ///< latest snap seq for the object (if head)
   snapid_t snap_seq;
 
-  /// recent reqids on this object
+  ///< recent reqids on this object
   mempool::osd_pglog::vector<pair<osd_reqid_t, version_t> > reqids;
-
-  /// map reqids by index to error return code (if any)
-  mempool::osd_pglog::map<uint32_t, int> reqid_return_codes;
 
   uint64_t truncate_seq;
   uint64_t truncate_size;
@@ -4786,7 +4386,7 @@ public:
 
   static void generate_test_instances(list<object_copy_data_t*>& o);
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
 };
 WRITE_CLASS_ENCODER_FEATURES(object_copy_data_t)
@@ -4805,7 +4405,7 @@ struct pg_create_t {
     : created(c), parent(p), split_bits(s) {}
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<pg_create_t*>& o);
 };
@@ -4882,7 +4482,7 @@ public:
   }
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<OSDSuperblock*>& o);
 };
@@ -4921,7 +4521,7 @@ struct SnapSet {
 
   SnapSet() : seq(0) {}
   explicit SnapSet(bufferlist& bl) {
-    auto p = std::cbegin(bl);
+    bufferlist::iterator p = bl.begin();
     decode(p);
   }
 
@@ -4932,7 +4532,7 @@ struct SnapSet {
   uint64_t get_clone_bytes(snapid_t clone) const;
     
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<SnapSet*>& o);  
 
@@ -4970,7 +4570,7 @@ struct watch_info_t {
   watch_info_t(uint64_t c, uint32_t t, const entity_addr_t& a) : cookie(c), timeout_seconds(t), addr(a) {}
 
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<watch_info_t*>& o);
 };
@@ -5000,18 +4600,17 @@ static inline ostream& operator<<(ostream& out, const notify_info_t& n) {
 }
 
 struct chunk_info_t {
-  typedef enum {
+  enum {
     FLAG_DIRTY = 1, 
     FLAG_MISSING = 2,
     FLAG_HAS_REFERENCE = 4,
-    FLAG_HAS_FINGERPRINT = 8,
-  } cflag_t;
+  };
   uint32_t offset;
   uint32_t length;
   hobject_t oid;
-  cflag_t flags;   // FLAG_*
+  uint32_t flags;   // FLAG_*
 
-  chunk_info_t() : offset(0), length(0), flags((cflag_t)0) { }
+  chunk_info_t() : offset(0), length(0), flags(0) { }
 
   static string get_flag_string(uint64_t flags) {
     string r;
@@ -5024,42 +4623,12 @@ struct chunk_info_t {
     if (flags & FLAG_HAS_REFERENCE) {
       r += "|has_reference";
     }
-    if (flags & FLAG_HAS_FINGERPRINT) {
-      r += "|has_fingerprint";
-    }
     if (r.length())
       return r.substr(1);
     return r;
   }
-  bool test_flag(cflag_t f) const {
-    return (flags & f) == f;
-  }
-  void set_flag(cflag_t f) {
-    flags = (cflag_t)(flags | f);
-  }
-  void set_flags(cflag_t f) {
-    flags = f;
-  }
-  void clear_flag(cflag_t f) {
-    flags = (cflag_t)(flags & ~f);
-  }
-  void clear_flags() {
-    flags = (cflag_t)0;
-  }
-  bool is_dirty() const {
-    return test_flag(FLAG_DIRTY);
-  }
-  bool is_missing() const {
-    return test_flag(FLAG_MISSING);
-  }
-  bool has_reference() const {
-    return test_flag(FLAG_HAS_REFERENCE);
-  }
-  bool has_fingerprint() const {
-    return test_flag(FLAG_HAS_FINGERPRINT);
-  }
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   friend ostream& operator<<(ostream& out, const chunk_info_t& ci);
 };
@@ -5090,7 +4659,7 @@ struct object_manifest_t {
   bool is_chunked() const {
     return type == TYPE_CHUNKED;
   }
-  static std::string_view get_type_name(uint8_t m) {
+  static const char *get_type_name(uint8_t m) {
     switch (m) {
     case TYPE_NONE: return "none";
     case TYPE_REDIRECT: return "redirect";
@@ -5098,7 +4667,7 @@ struct object_manifest_t {
     default: return "unknown";
     }
   }
-  std::string_view get_type_name() const {
+  const char *get_type_name() const {
     return get_type_name(type);
   }
   void clear() {
@@ -5108,7 +4677,7 @@ struct object_manifest_t {
   }
   static void generate_test_instances(list<object_manifest_t*>& o);
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   friend ostream& operator<<(ostream& out, const object_info_t& oi);
 };
@@ -5251,9 +4820,9 @@ struct object_info_t {
   }
 
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void decode(bufferlist& bl) {
-    auto p = std::cbegin(bl);
+    bufferlist::iterator p = bl.begin();
     decode(p);
   }
   void dump(Formatter *f) const;
@@ -5300,7 +4869,7 @@ struct ObjectRecoveryInfo {
 
   static void generate_test_instances(list<ObjectRecoveryInfo*>& o);
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl, int64_t pool = -1);
+  void decode(bufferlist::iterator &bl, int64_t pool = -1);
   ostream &print(ostream &out) const;
   void dump(Formatter *f) const;
 };
@@ -5329,7 +4898,7 @@ struct ObjectRecoveryProgress {
 
   static void generate_test_instances(list<ObjectRecoveryProgress*>& o);
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   ostream &print(ostream &out) const;
   void dump(Formatter *f) const;
 };
@@ -5341,7 +4910,7 @@ struct PushReplyOp {
 
   static void generate_test_instances(list<PushReplyOp*>& o);
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   ostream &print(ostream &out) const;
   void dump(Formatter *f) const;
 
@@ -5358,7 +4927,7 @@ struct PullOp {
 
   static void generate_test_instances(list<PullOp*>& o);
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   ostream &print(ostream &out) const;
   void dump(Formatter *f) const;
 
@@ -5382,7 +4951,7 @@ struct PushOp {
 
   static void generate_test_instances(list<PushOp*>& o);
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &bl);
+  void decode(bufferlist::iterator &bl);
   ostream &print(ostream &out) const;
   void dump(Formatter *f) const;
 
@@ -5422,7 +4991,7 @@ struct ScrubMap {
       ec_size_mismatch(false), large_omap_object_found(false) {}
 
     void encode(bufferlist& bl) const;
-    void decode(bufferlist::const_iterator& bl);
+    void decode(bufferlist::iterator& bl);
     void dump(Formatter *f) const;
     static void generate_test_instances(list<object*>& o);
   };
@@ -5432,6 +5001,7 @@ struct ScrubMap {
   eversion_t valid_through;
   eversion_t incr_since;
   bool has_large_omap_object_errors:1;
+  boost::optional<bool> has_builtin_csum;
   bool has_omap_keys:1;
 
   void merge_incr(const ScrubMap &l);
@@ -5449,7 +5019,7 @@ struct ScrubMap {
   }
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl, int64_t pool=-1);
+  void decode(bufferlist::iterator& bl, int64_t pool=-1);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<ScrubMap*>& o);
 };
@@ -5586,7 +5156,7 @@ struct watch_item_t {
     encode(addr, bl, features);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator &bl) {
+  void decode(bufferlist::iterator &bl) {
     DECODE_START(2, bl);
     decode(name, bl);
     decode(cookie, bl);
@@ -5616,7 +5186,7 @@ struct obj_list_watch_response_t {
     encode(entries, bl, features);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(entries, bl);
     DECODE_FINISH(bl);
@@ -5672,7 +5242,7 @@ struct clone_info {
     encode(size, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(cloneid, bl);
     decode(snaps, bl);
@@ -5732,7 +5302,7 @@ struct obj_list_snap_response_t {
     encode(seq, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(2, bl);
     decode(clones, bl);
     if (struct_v >= 2)
@@ -5798,92 +5368,51 @@ struct PromoteCounter {
   }
 };
 
-struct pool_pg_num_history_t {
-  /// last epoch updated
-  epoch_t epoch = 0;
-  /// poolid -> epoch -> pg_num
-  map<int64_t,map<epoch_t,uint32_t>> pg_nums;
-  /// pair(epoch, poolid)
-  set<pair<epoch_t,int64_t>> deleted_pools;
+typedef std::map<std::string,std::string> osd_alert_list_t;
+typedef std::map<int, osd_alert_list_t> os_alerts_t;
 
-  void log_pg_num_change(epoch_t epoch, int64_t pool, uint32_t pg_num) {
-    pg_nums[pool][epoch] = pg_num;
-  }
-  void log_pool_delete(epoch_t epoch, int64_t pool) {
-    deleted_pools.insert(make_pair(epoch, pool));
-  }
+/** store_statfs_t
+ * ObjectStore full statfs information
+ */
+struct store_statfs_t
+{
+  uint64_t total = 0;                  ///< Total bytes
+  uint64_t available = 0;              ///< Free bytes available
+  uint64_t internally_reserved = 0;    ///< Bytes reserved for internal purposes
 
-  /// prune history based on oldest osdmap epoch in the cluster
-  void prune(epoch_t oldest_epoch) {
-    auto i = deleted_pools.begin();
-    while (i != deleted_pools.end()) {
-      if (i->first >= oldest_epoch) {
-	break;
-      }
-      pg_nums.erase(i->second);
-      i = deleted_pools.erase(i);
-    }
-    for (auto& j : pg_nums) {
-      auto k = j.second.lower_bound(oldest_epoch);
-      // keep this and the entry before it (just to be paranoid)
-      if (k != j.second.begin()) {
-	--k;
-	j.second.erase(j.second.begin(), k);
-      }
-    }
-  }
+  int64_t allocated = 0;               ///< Bytes allocated by the store
 
-  void encode(bufferlist& bl) const {
-    ENCODE_START(1, 1, bl);
-    encode(epoch, bl);
-    encode(pg_nums, bl);
-    encode(deleted_pools, bl);
-    ENCODE_FINISH(bl);
+  int64_t data_stored = 0;                ///< Bytes actually stored by the user
+  int64_t data_compressed = 0;            ///< Bytes stored after compression
+  int64_t data_compressed_allocated = 0;  ///< Bytes allocated for compressed data
+  int64_t data_compressed_original = 0;   ///< Bytes that were compressed
+
+  int64_t omap_allocated = 0;         ///< approx usage of omap data
+  int64_t internal_metadata = 0;      ///< approx usage of internal metadata
+
+  void reset() {
+    *this = store_statfs_t();
   }
-  void decode(bufferlist::const_iterator& p) {
-    DECODE_START(1, p);
-    decode(epoch, p);
-    decode(pg_nums, p);
-    decode(deleted_pools, p);
-    DECODE_FINISH(p);
-  }
-  void dump(Formatter *f) const {
-    f->dump_unsigned("epoch", epoch);
-    f->open_object_section("pools");
-    for (auto& i : pg_nums) {
-      f->open_object_section("pool");
-      f->dump_unsigned("pool_id", i.first);
-      f->open_array_section("changes");
-      for (auto& j : i.second) {
-	f->open_object_section("change");
-	f->dump_unsigned("epoch", j.first);
-	f->dump_unsigned("pg_num", j.second);
-	f->close_section();
-      }
-      f->close_section();
-      f->close_section();
-    }
-    f->close_section();
-    f->open_array_section("deleted_pools");
-    for (auto& i : deleted_pools) {
-      f->open_object_section("deletion");
-      f->dump_unsigned("pool_id", i.second);
-      f->dump_unsigned("epoch", i.first);
-      f->close_section();
-    }
-    f->close_section();
-  }
-  static void generate_test_instances(list<pool_pg_num_history_t*>& ls) {
-    ls.push_back(new pool_pg_num_history_t);
-  }
-  friend ostream& operator<<(ostream& out, const pool_pg_num_history_t& h) {
-    return out << "pg_num_history(e" << h.epoch
-	       << " pg_nums " << h.pg_nums
-	       << " deleted_pools " << h.deleted_pools
-	       << ")";
+  bool operator ==(const store_statfs_t& other) const;
+  void dump(Formatter *f) const;
+  DENC(store_statfs_t, v, p) {
+    DENC_START(1, 1, p);
+    denc(v.total, p);
+    denc(v.available, p);
+    denc(v.internally_reserved, p);
+    denc(v.allocated, p);
+    denc(v.data_stored, p);
+    denc(v.data_compressed, p);
+    denc(v.data_compressed_allocated, p);
+    denc(v.data_compressed_original, p);
+    denc(v.omap_allocated, p);
+    denc(v.internal_metadata, p);
+    DENC_FINISH(p);
   }
 };
-WRITE_CLASS_ENCODER(pool_pg_num_history_t)
+WRITE_CLASS_DENC(store_statfs_t)
+
+ostream &operator<<(ostream &lhs, const store_statfs_t &rhs);
 
 // omap specific stats
 struct omap_stat_t {

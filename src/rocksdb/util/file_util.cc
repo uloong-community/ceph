@@ -19,16 +19,16 @@ Status CopyFile(Env* env, const std::string& source,
                 const std::string& destination, uint64_t size, bool use_fsync) {
   const EnvOptions soptions;
   Status s;
-  std::unique_ptr<SequentialFileReader> src_reader;
-  std::unique_ptr<WritableFileWriter> dest_writer;
+  unique_ptr<SequentialFileReader> src_reader;
+  unique_ptr<WritableFileWriter> dest_writer;
 
   {
-    std::unique_ptr<SequentialFile> srcfile;
+    unique_ptr<SequentialFile> srcfile;
     s = env->NewSequentialFile(source, &srcfile, soptions);
     if (!s.ok()) {
       return s;
     }
-    std::unique_ptr<WritableFile> destfile;
+    unique_ptr<WritableFile> destfile;
     s = env->NewWritableFile(destination, &destfile, soptions);
     if (!s.ok()) {
       return s;
@@ -41,9 +41,8 @@ Status CopyFile(Env* env, const std::string& source,
         return s;
       }
     }
-    src_reader.reset(new SequentialFileReader(std::move(srcfile), source));
-    dest_writer.reset(
-        new WritableFileWriter(std::move(destfile), destination, soptions));
+    src_reader.reset(new SequentialFileReader(std::move(srcfile)));
+    dest_writer.reset(new WritableFileWriter(std::move(destfile), soptions));
   }
 
   char buffer[4096];
@@ -63,46 +62,38 @@ Status CopyFile(Env* env, const std::string& source,
     }
     size -= slice.size();
   }
-  return dest_writer->Sync(use_fsync);
+  dest_writer->Sync(use_fsync);
+  return Status::OK();
 }
 
 // Utility function to create a file with the provided contents
 Status CreateFile(Env* env, const std::string& destination,
-                  const std::string& contents, bool use_fsync) {
+                  const std::string& contents) {
   const EnvOptions soptions;
   Status s;
-  std::unique_ptr<WritableFileWriter> dest_writer;
+  unique_ptr<WritableFileWriter> dest_writer;
 
-  std::unique_ptr<WritableFile> destfile;
+  unique_ptr<WritableFile> destfile;
   s = env->NewWritableFile(destination, &destfile, soptions);
   if (!s.ok()) {
     return s;
   }
-  dest_writer.reset(
-      new WritableFileWriter(std::move(destfile), destination, soptions));
-  s = dest_writer->Append(Slice(contents));
-  if (!s.ok()) {
-    return s;
-  }
-  return dest_writer->Sync(use_fsync);
+  dest_writer.reset(new WritableFileWriter(std::move(destfile), soptions));
+  return dest_writer->Append(Slice(contents));
 }
 
-Status DeleteDBFile(const ImmutableDBOptions* db_options,
-                     const std::string& fname, const std::string& dir_to_sync,
-                     const bool force_bg) {
+Status DeleteSSTFile(const ImmutableDBOptions* db_options,
+                     const std::string& fname) {
 #ifndef ROCKSDB_LITE
-  SstFileManagerImpl* sfm =
+  auto sfm =
       static_cast<SstFileManagerImpl*>(db_options->sst_file_manager.get());
   if (sfm) {
-    return sfm->ScheduleFileDeletion(fname, dir_to_sync, force_bg);
+    return sfm->ScheduleFileDeletion(fname);
   } else {
     return db_options->env->DeleteFile(fname);
   }
 #else
-  (void)dir_to_sync;
-  (void)force_bg;
   // SstFileManager is not supported in ROCKSDB_LITE
-  // Delete file immediately
   return db_options->env->DeleteFile(fname);
 #endif
 }

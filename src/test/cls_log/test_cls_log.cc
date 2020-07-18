@@ -10,7 +10,7 @@
 #include "global/global_context.h"
 
 #include "gtest/gtest.h"
-#include "test/librados/test_cxx.h"
+#include "test/librados/test.h"
 
 #include <errno.h>
 #include <string>
@@ -31,7 +31,7 @@ static void reset_rop(librados::ObjectReadOperation **pop) {
 
 static int read_bl(bufferlist& bl, int *i)
 {
-  auto iter = bl.cbegin();
+  bufferlist::iterator iter = bl.begin();
 
   try {
     decode(*i, iter);

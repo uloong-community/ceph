@@ -57,7 +57,7 @@ void MetadataCopyRequest<I>::handle_list_src_metadata(int r) {
 
   Metadata metadata;
   if (r == 0) {
-    auto it = m_out_bl.cbegin();
+    bufferlist::iterator it = m_out_bl.begin();
     r = librbd::cls_client::metadata_list_finish(&it, &metadata);
   }
 

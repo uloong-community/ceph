@@ -17,10 +17,7 @@
 
 #include "msg/Message.h"
 
-class MClientSnap : public MessageInstance<MClientSnap> {
-public:
-  friend factory;
-
+struct MClientSnap : public Message {
   ceph_mds_snap_head head;
   bufferlist bl;
   
@@ -28,16 +25,16 @@ public:
   vector<inodeno_t> split_inos;
   vector<inodeno_t> split_realms;
 
-protected:
   MClientSnap(int o=0) : 
-    MessageInstance(CEPH_MSG_CLIENT_SNAP) {
+    Message(CEPH_MSG_CLIENT_SNAP) {
     memset(&head, 0, sizeof(head));
     head.op = o;
   }
+private:
   ~MClientSnap() override {}
 
 public:  
-  std::string_view get_type_name() const override { return "client_snap"; }
+  const char *get_type_name() const override { return "client_snap"; }
   void print(ostream& out) const override {
     out << "client_snap(" << ceph_snap_op_name(head.op);
     if (head.split)
@@ -57,12 +54,12 @@ public:
     encode_nohead(bl, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(head, p);
     decode_nohead(head.num_split_inos, split_inos, p);
     decode_nohead(head.num_split_realms, split_realms, p);
     decode_nohead(head.trace_len, bl, p);
-    ceph_assert(p.end());
+    assert(p.end());
   }
 
 };

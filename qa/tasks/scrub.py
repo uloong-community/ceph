@@ -63,7 +63,7 @@ def task(ctx, config):
 
 class Scrubber:
     """
-    Scrubbing is actually performed during initialization
+    Scrubbing is actually performed during initialzation
     """
     def __init__(self, manager, config):
         """

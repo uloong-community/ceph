@@ -22,12 +22,13 @@
 // non-const method, all threads accessing the same WriteBatch must use
 // external synchronization.
 
-#pragma once
+#ifndef STORAGE_ROCKSDB_INCLUDE_WRITE_BATCH_H_
+#define STORAGE_ROCKSDB_INCLUDE_WRITE_BATCH_H_
 
-#include <stdint.h>
 #include <atomic>
 #include <stack>
 #include <string>
+#include <stdint.h>
 #include "rocksdb/status.h"
 #include "rocksdb/write_batch_base.h"
 
@@ -242,7 +243,7 @@ class WriteBatch : public WriteBatchBase {
     // The default implementation of LogData does nothing.
     virtual void LogData(const Slice& blob);
 
-    virtual Status MarkBeginPrepare(bool = false) {
+    virtual Status MarkBeginPrepare() {
       return Status::InvalidArgument("MarkBeginPrepare() handler not defined.");
     }
 
@@ -271,7 +272,6 @@ class WriteBatch : public WriteBatchBase {
    protected:
     friend class WriteBatch;
     virtual bool WriteAfterCommit() const { return true; }
-    virtual bool WriteBeforePrepare() const { return false; }
   };
   Status Iterate(Handler* handler) const;
 
@@ -366,3 +366,5 @@ class WriteBatch : public WriteBatchBase {
 };
 
 }  // namespace rocksdb
+
+#endif  // STORAGE_ROCKSDB_INCLUDE_WRITE_BATCH_H_

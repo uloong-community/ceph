@@ -99,7 +99,7 @@ void PgFiles::hit_dir(std::string const &path)
 
 void PgFiles::hit_file(std::string const &path, const struct ceph_statx &stx)
 {
-  ceph_assert(S_ISREG(stx.stx_mode));
+  assert(S_ISREG(stx.stx_mode));
 
   dout(20) << "Hitting file '" << path << "'" << dendl;
 

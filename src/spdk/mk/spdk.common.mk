@@ -32,13 +32,8 @@
 #  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
 
-ifneq ($(MAKECMDGOALS),clean)
-ifeq ($(wildcard $(SPDK_ROOT_DIR)/mk/config.mk),)
-$(error mk/config.mk: file not found. Please run configure before 'make $(filter-out clean,$(MAKECMDGOALS))')
-endif
-endif
-
-include $(SPDK_ROOT_DIR)/mk/config.mk
+-include $(SPDK_ROOT_DIR)/CONFIG.local
+include $(SPDK_ROOT_DIR)/CONFIG
 
 -include $(SPDK_ROOT_DIR)/mk/cc.mk
 
@@ -79,8 +74,10 @@ ifneq ($(filter powerpc%,$(TARGET_MACHINE)),)
 COMMON_CFLAGS += -mcpu=native
 endif
 ifeq ($(TARGET_MACHINE),x86_64)
-COMMON_CFLAGS += -march=core2
+COMMON_CFLAGS += -march=native
 endif
+
+COMMON_CFLAGS += -include $(SPDK_ROOT_DIR)/config.h
 
 ifeq ($(CONFIG_WERROR), y)
 COMMON_CFLAGS += -Werror
@@ -113,7 +110,7 @@ LDFLAGS += -Wl,-z,relro,-z,now
 LDFLAGS += -Wl,-z,noexecstack
 
 ifeq ($(OS),FreeBSD)
-SYS_LIBS += -L/usr/local/lib
+LIBS += -L/usr/local/lib
 COMMON_CFLAGS += -I/usr/local/include
 endif
 
@@ -126,28 +123,6 @@ endif
 ifneq ($(CONFIG_VPP_DIR),)
 LIBS += -L$(CONFIG_VPP_DIR)/lib64
 COMMON_CFLAGS += -I$(CONFIG_VPP_DIR)/include
-endif
-
-ifeq ($(CONFIG_RDMA),y)
-SYS_LIBS += -libverbs -lrdmacm
-endif
-
-#Attach only if FreeBSD and RDMA is specified with configure
-ifeq ($(OS),FreeBSD)
-ifeq ($(CONFIG_RDMA),y)
-# Mellanox - MLX4 HBA Userspace Library
-ifneq ("$(wildcard /usr/lib/libmlx4.*)","")
-SYS_LIBS += -lmlx4
-endif
-# Mellanox - MLX5 HBA Userspace Library
-ifneq ("$(wildcard /usr/lib/libmlx5.*)","")
-SYS_LIBS += -lmlx5
-endif
-# Chelsio HBA Userspace Library
-ifneq ("$(wildcard /usr/lib/libcxgb4.*)","")
-SYS_LIBS += -lcxgb4
-endif
-endif
 endif
 
 ifeq ($(CONFIG_DEBUG), y)
@@ -191,10 +166,6 @@ CXXFLAGS += $(COMMON_CFLAGS) -std=c++0x
 
 SYS_LIBS += -lrt
 SYS_LIBS += -luuid
-SYS_LIBS += -lcrypto
-ifeq ($(CONFIG_LOG_BACKTRACE),y)
-SYS_LIBS += -lunwind
-endif
 
 MAKEFLAGS += --no-print-directory
 
@@ -225,25 +196,6 @@ LINK_CXX=\
 	$(Q)echo "  LINK $S/$@"; \
 	$(CXX) -o $@ $(CPPFLAGS) $(LDFLAGS) $(OBJS) $(LIBS) $(SYS_LIBS)
 
-#
-# Variables to use for versioning shared libs
-#
-SO_VER := 1
-SO_MINOR := 0
-SO_SUFFIX_ALL := $(SO_VER).$(SO_MINOR)
-
-# Provide function to ease build of a shared lib
-define spdk_build_realname_shared_lib
-	$(CC) -o $@ -shared $(CPPFLAGS) $(LDFLAGS) \
-	    -Wl,--soname,$(patsubst %.so.$(SO_SUFFIX_ALL),%.so.$(SO_VER),$(notdir $@)) \
-	    -Wl,--whole-archive $(1) -Wl,--no-whole-archive \
-	    -Wl,--version-script=$(2) \
-	    $(3)
-endef
-
-BUILD_LINKERNAME_LIB=\
-	ln -sf $(notdir $<) $@
-
 # Archive $(OBJS) into $@ (.a)
 LIB_C=\
 	$(Q)echo "  LIB $(notdir $@)"; \
@@ -259,22 +211,6 @@ INSTALL_LIB=\
 	$(Q)echo "  INSTALL $(DESTDIR)$(libdir)/$(notdir $(LIB))"; \
 	install -d -m 755 "$(DESTDIR)$(libdir)"; \
 	install -m 644 "$(LIB)" "$(DESTDIR)$(libdir)/"
-
-ifeq ($(OS),FreeBSD)
-INSTALL_REL_SYMLINK := install -l rs
-else
-INSTALL_REL_SYMLINK := ln -sf -r
-endif
-
-define spdk_install_lib_symlink
-	$(INSTALL_REL_SYMLINK) $(DESTDIR)$(libdir)/$(1) $(DESTDIR)$(libdir)/$(2)
-endef
-
-INSTALL_SHARED_LIB=\
-	$(Q)echo "  INSTALL $(DESTDIR)$(libdir)/$(notdir $(SHARED_LINKED_LIB))"; \
-	install -d -m 755 "$(DESTDIR)$(libdir)"; \
-	install -m 755 "$(SHARED_REALNAME_LIB)" "$(DESTDIR)$(libdir)/"; \
-	$(call spdk_install_lib_symlink,$(notdir $(SHARED_REALNAME_LIB)),$(notdir $(SHARED_LINKED_LIB)));
 
 # Install an app binary
 INSTALL_APP=\
@@ -296,10 +232,6 @@ INSTALL_HEADER=\
 
 %.d: ;
 
-define spdk_lib_list_to_static_libs
+define spdk_lib_list_to_files
 $(1:%=$(SPDK_ROOT_DIR)/build/lib/libspdk_%.a)
-endef
-
-define spdk_lib_list_to_shared_libs
-$(1:%=$(SPDK_ROOT_DIR)/build/lib/libspdk_%.so)
 endef

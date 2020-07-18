@@ -2,38 +2,35 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable } from '@angular/core';
 
 import * as _ from 'lodash';
-import { forkJoin as observableForkJoin, Observable, of as observableOf } from 'rxjs';
-import { mergeMap } from 'rxjs/operators';
+import 'rxjs/add/observable/forkJoin';
+import 'rxjs/add/observable/of';
+import { Observable } from 'rxjs/Observable';
 
 import { cdEncode } from '../decorators/cd-encode';
-import { ApiModule } from './api.module';
 
 @cdEncode
-@Injectable({
-  providedIn: ApiModule
-})
+@Injectable()
 export class RgwUserService {
-  private url = 'api/rgw/user';
 
-  constructor(private http: HttpClient) {}
+  private url = 'api/rgw/proxy/user';
+
+  constructor(private http: HttpClient) { }
 
   /**
    * Get the list of users.
    * @return {Observable<Object[]>}
    */
   list() {
-    return this.enumerate().pipe(
-      mergeMap((uids: string[]) => {
+    return this.enumerate()
+      .flatMap((uids: string[]) => {
         if (uids.length > 0) {
-          return observableForkJoin(
+          return Observable.forkJoin(
             uids.map((uid: string) => {
               return this.get(uid);
-            })
-          );
+            }));
         }
-        return observableOf([]);
-      })
-    );
+        return Observable.of([]);
+      });
   }
 
   /**
@@ -41,89 +38,111 @@ export class RgwUserService {
    * @return {Observable<string[]>}
    */
   enumerate() {
-    return this.http.get(this.url);
-  }
-
-  enumerateEmail() {
-    return this.http.get(`${this.url}/get_emails`);
+    return this.http.get('api/rgw/proxy/metadata/user');
   }
 
   get(uid: string) {
-    return this.http.get(`${this.url}/${uid}`);
+    return this.http.get(`api/rgw/user/${uid}`);
   }
 
   getQuota(uid: string) {
-    return this.http.get(`${this.url}/${uid}/quota`);
+    let params = new HttpParams();
+    params = params.append('uid', uid);
+    return this.http.get(`${this.url}?quota`, {params: params});
   }
 
-  create(args: object) {
+  put(args: object) {
     let params = new HttpParams();
     _.keys(args).forEach((key) => {
       params = params.append(key, args[key]);
     });
-    return this.http.post(this.url, null, { params: params });
+    return this.http.put(this.url, null, {params: params});
   }
 
-  update(uid: string, args: object) {
+  putQuota(args: object) {
     let params = new HttpParams();
     _.keys(args).forEach((key) => {
       params = params.append(key, args[key]);
     });
-    return this.http.put(`${this.url}/${uid}`, null, { params: params });
+    return this.http.put(`${this.url}?quota`, null, {params: params});
   }
 
-  updateQuota(uid: string, args: object) {
+  post(args: object) {
     let params = new HttpParams();
     _.keys(args).forEach((key) => {
       params = params.append(key, args[key]);
     });
-    return this.http.put(`${this.url}/${uid}/quota`, null, { params: params });
+    return this.http.post(this.url, null, {params: params});
   }
 
   delete(uid: string) {
-    return this.http.delete(`${this.url}/${uid}`);
+    return this.http.delete(`api/rgw/user/${uid}`);
   }
 
-  createSubuser(uid: string, args: object) {
+  addSubuser(uid: string, subuser: string, permissions: string,
+             secretKey: string, generateSecret: boolean) {
+    const mapPermissions = {
+      'full-control': 'full',
+      'read-write': 'readwrite'
+    };
     let params = new HttpParams();
-    _.keys(args).forEach((key) => {
-      params = params.append(key, args[key]);
-    });
-    return this.http.post(`${this.url}/${uid}/subuser`, null, { params: params });
+    params = params.append('uid', uid);
+    params = params.append('subuser', subuser);
+    params = params.append('key-type', 'swift');
+    params = params.append('access', (permissions in mapPermissions) ?
+      mapPermissions[permissions] : permissions);
+    if (generateSecret) {
+      params = params.append('generate-secret', 'true');
+    } else {
+      params = params.append('secret-key', secretKey);
+    }
+    return this.http.put(this.url, null, {params: params});
   }
 
   deleteSubuser(uid: string, subuser: string) {
-    return this.http.delete(`${this.url}/${uid}/subuser/${subuser}`);
+    let params = new HttpParams();
+    params = params.append('uid', uid);
+    params = params.append('subuser', subuser);
+    params = params.append('purge-keys', 'true');
+    return this.http.delete(this.url, {params: params});
   }
 
   addCapability(uid: string, type: string, perm: string) {
     let params = new HttpParams();
-    params = params.append('type', type);
-    params = params.append('perm', perm);
-    return this.http.post(`${this.url}/${uid}/capability`, null, { params: params });
+    params = params.append('uid', uid);
+    params = params.append('user-caps', `${type}=${perm}`);
+    return this.http.put(`${this.url}?caps`, null, {params: params});
   }
 
   deleteCapability(uid: string, type: string, perm: string) {
     let params = new HttpParams();
-    params = params.append('type', type);
-    params = params.append('perm', perm);
-    return this.http.delete(`${this.url}/${uid}/capability`, { params: params });
+    params = params.append('uid', uid);
+    params = params.append('user-caps', `${type}=${perm}`);
+    return this.http.delete(`${this.url}?caps`, {params: params});
   }
 
-  addS3Key(uid: string, args: object) {
+  addS3Key(uid: string, subuser: string, accessKey: string,
+           secretKey: string, generateKey: boolean) {
     let params = new HttpParams();
-    params = params.append('key_type', 's3');
-    _.keys(args).forEach((key) => {
-      params = params.append(key, args[key]);
-    });
-    return this.http.post(`${this.url}/${uid}/key`, null, { params: params });
+    params = params.append('uid', uid);
+    params = params.append('key-type', 's3');
+    params = params.append('generate-key', generateKey ? 'true' : 'false');
+    if (!generateKey) {
+      params = params.append('access-key', accessKey);
+      params = params.append('secret-key', secretKey);
+    }
+    if (!_.isEmpty(subuser)) {
+      params = params.append('subuser', subuser);
+    }
+    return this.http.put(`${this.url}?key`, null, {params: params});
   }
 
   deleteS3Key(uid: string, accessKey: string) {
     let params = new HttpParams();
-    params = params.append('key_type', 's3');
-    params = params.append('access_key', accessKey);
-    return this.http.delete(`${this.url}/${uid}/key`, { params: params });
+    params = params.append('uid', uid);
+    params = params.append('key-type', 's3');
+    params = params.append('access-key', accessKey);
+    return this.http.delete(`${this.url}?key`, {params: params});
   }
 
   /**
@@ -131,26 +150,11 @@ export class RgwUserService {
    * @param {string} uid The user ID to check.
    * @return {Observable<boolean>}
    */
-  exists(uid: string): Observable<boolean> {
-    return this.enumerate().pipe(
-      mergeMap((resp: string[]) => {
+  exists(uid: string) {
+    return this.enumerate()
+      .flatMap((resp: string[]) => {
         const index = _.indexOf(resp, uid);
-        return observableOf(-1 !== index);
-      })
-    );
-  }
-
-  // Using @cdEncodeNot would be the preferred way here, but this
-  // causes an error: https://tracker.ceph.com/issues/37505
-  // Use decodeURIComponent as workaround.
-  // emailExists(@cdEncodeNot email: string): Observable<boolean> {
-  emailExists(email: string): Observable<boolean> {
-    email = decodeURIComponent(email);
-    return this.enumerateEmail().pipe(
-      mergeMap((resp: any[]) => {
-        const index = _.indexOf(resp, email);
-        return observableOf(-1 !== index);
-      })
-    );
+        return Observable.of(-1 !== index);
+      });
   }
 }

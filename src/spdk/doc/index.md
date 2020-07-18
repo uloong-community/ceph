@@ -1,31 +1,62 @@
 # Storage Performance Development Kit {#index}
 
-# Introduction
-@copydoc intro
+# Introduction {#intro}
 
-# Concepts
-@copydoc concepts
+- @ref about
+- @ref getting_started
+- @ref vagrant
+- @ref changelog
+- [Source Code (GitHub)](https://github.com/spdk/spdk/)
 
-# User Guides
-@copydoc user_guides
+# Concepts {#concepts}
 
-# Programmer Guides
-@copydoc prog_guides
+- @ref userspace
+- @ref memory
+- @ref concurrency
+- @ref ssd_internals
+- @ref porting
 
-# General Information
-@copydoc general
+# User Guides {#user_guides}
 
-# Miscellaneous
-@copydoc misc
+- @ref iscsi
+- @ref nvmf
+- @ref vhost
+- @ref bdev
+- @ref blobfs
+- @ref jsonrpc
 
-# Driver Modules
-@copydoc driver_modules
+# Programmer Guides {#prog_guides}
 
-# Tools
-@copydoc tools
+- @ref blob
 
-# Experimental Tools
-@copydoc experimental_tools
+# General Information {#general}
 
-# Performance Reports
-@copydoc performance_reports
+- @ref bdev_pg
+- @ref bdev_module
+- @ref directory_structure
+- [Public API header files](files.html)
+- @ref nvmf_tgt_pg
+- @ref event
+- @ref blob
+
+# Miscellaneous {#misc}
+
+- @ref peer_2_peer
+
+# Modules {#modules}
+
+- @ref nvme
+- @ref ioat
+- @ref virtio
+
+# Tools {#tools}
+
+- @ref nvme-cli
+
+# Experimental Tools {#experimental_tools}
+
+- @ref spdkcli
+
+# Performance Reports {#performancereports}
+
+- [SPDK 17.07 vhost-scsi Performance Report](https://ci.spdk.io/download/performance-reports/SPDK17_07_vhost_scsi_performance_report.pdf)

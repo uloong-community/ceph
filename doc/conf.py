@@ -9,14 +9,13 @@ release = 'dev'
 templates_path = ['_templates']
 source_suffix = '.rst'
 master_doc = 'index'
-exclude_patterns = ['**/.#*', '**/*~', 'start/quick-common.rst', '**/*.inc.rst']
+exclude_patterns = ['**/.#*', '**/*~', 'start/quick-common.rst']
 if tags.has('man'):
     master_doc = 'man_index'
     exclude_patterns += ['index.rst', 'architecture.rst', 'glossary.rst', 'release*.rst',
                          'api/*',
                          'cephfs/*',
                          'dev/*',
-                         'governance.rst',
                          'install/*',
                          'mon/*',
                          'rados/*',
@@ -51,7 +50,6 @@ extensions = [
     'sphinxcontrib.ditaa',
     'breathe',
     'edit_on_github',
-    'ceph_releases',
     ]
 ditaa = 'ditaa'
 todo_include_todos = True

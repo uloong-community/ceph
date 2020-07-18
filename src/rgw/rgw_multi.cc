@@ -12,35 +12,8 @@
 #include "rgw_multi.h"
 #include "rgw_op.h"
 
-#include "services/svc_sys_obj.h"
-
 #define dout_subsys ceph_subsys_rgw
 
-
-
-bool MultipartMetaFilter::filter(const string& name, string& key) {
-  // the length of the suffix so we can skip past it
-  static const size_t MP_META_SUFFIX_LEN = MP_META_SUFFIX.length();
-
-  size_t len = name.size();
-
-  // make sure there's room for suffix plus at least one more
-  // character
-  if (len <= MP_META_SUFFIX_LEN)
-    return false;
-
-  size_t pos = name.find(MP_META_SUFFIX, len - MP_META_SUFFIX_LEN);
-  if (pos == string::npos)
-    return false;
-
-  pos = name.rfind('.', pos - 1);
-  if (pos == string::npos)
-    return false;
-
-  key = name.substr(0, pos);
-
-  return true;
-}
 
 
 bool RGWMultiPart::xml_end(const char *el)
@@ -100,16 +73,16 @@ bool is_v2_upload_id(const string& upload_id)
          (strncmp(uid, MULTIPART_UPLOAD_ID_PREFIX_LEGACY, sizeof(MULTIPART_UPLOAD_ID_PREFIX_LEGACY) - 1) == 0);
 }
 
-int list_multipart_parts(RGWRados *store, RGWBucketInfo& bucket_info,
-			 CephContext *cct,
-			 const string& upload_id,
-			 const string& meta_oid, int num_parts,
-			 int marker, map<uint32_t, RGWUploadPartInfo>& parts,
-			 int *next_marker, bool *truncated,
-			 bool assume_unsorted)
+int list_multipart_parts(RGWRados *store, RGWBucketInfo& bucket_info, CephContext *cct,
+                                const string& upload_id,
+                                string& meta_oid, int num_parts,
+                                int marker, map<uint32_t, RGWUploadPartInfo>& parts,
+                                int *next_marker, bool *truncated,
+                                bool assume_unsorted)
 {
   map<string, bufferlist> parts_map;
   map<string, bufferlist>::iterator iter;
+  bufferlist header;
 
   rgw_obj obj;
   obj.init_ns(bucket_info.bucket, meta_oid, RGW_OBJ_NS_MULTIPART);
@@ -122,8 +95,6 @@ int list_multipart_parts(RGWRados *store, RGWBucketInfo& bucket_info,
 
   parts.clear();
 
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  auto sysobj = obj_ctx.get_obj(raw_obj);
   int ret;
   if (sorted_omap) {
     string p;
@@ -133,9 +104,9 @@ int list_multipart_parts(RGWRados *store, RGWBucketInfo& bucket_info,
     snprintf(buf, sizeof(buf), "%08d", marker);
     p.append(buf);
 
-    ret = sysobj.omap().get_vals(p, num_parts + 1, &parts_map, nullptr);
+    ret = store->omap_get_vals(raw_obj, header, p, num_parts + 1, parts_map);
   } else {
-    ret = sysobj.omap().get_all(&parts_map);
+    ret = store->omap_get_all(raw_obj, header, parts_map);
   }
   if (ret < 0) {
     return ret;
@@ -150,7 +121,7 @@ int list_multipart_parts(RGWRados *store, RGWBucketInfo& bucket_info,
        (i < num_parts || !sorted_omap) && iter != parts_map.end();
        ++iter, ++i) {
     bufferlist& bl = iter->second;
-    auto bli = bl.cbegin();
+    bufferlist::iterator bli = bl.begin();
     RGWUploadPartInfo info;
     try {
       decode(info, bli);
@@ -210,11 +181,11 @@ int list_multipart_parts(RGWRados *store, RGWBucketInfo& bucket_info,
 }
 
 int list_multipart_parts(RGWRados *store, struct req_state *s,
-			 const string& upload_id,
-			 const string& meta_oid, int num_parts,
-			 int marker, map<uint32_t, RGWUploadPartInfo>& parts,
-			 int *next_marker, bool *truncated,
-			 bool assume_unsorted)
+                                const string& upload_id,
+                                string& meta_oid, int num_parts,
+                                int marker, map<uint32_t, RGWUploadPartInfo>& parts,
+                                int *next_marker, bool *truncated,
+                                bool assume_unsorted)
 {
   return list_multipart_parts(store, s->bucket_info, s->cct, upload_id,
 			      meta_oid, num_parts, marker, parts,

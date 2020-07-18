@@ -67,27 +67,27 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
 
   dout(6) << "LogSegment(" << seq << "/" << offset << ").try_to_expire" << dendl;
 
-  ceph_assert(g_conf()->mds_kill_journal_expire_at != 1);
+  assert(g_conf->mds_kill_journal_expire_at != 1);
 
   // commit dirs
   for (elist<CDir*>::iterator p = new_dirfrags.begin(); !p.end(); ++p) {
     dout(20) << " new_dirfrag " << **p << dendl;
-    ceph_assert((*p)->is_auth());
+    assert((*p)->is_auth());
     commit.insert(*p);
   }
   for (elist<CDir*>::iterator p = dirty_dirfrags.begin(); !p.end(); ++p) {
     dout(20) << " dirty_dirfrag " << **p << dendl;
-    ceph_assert((*p)->is_auth());
+    assert((*p)->is_auth());
     commit.insert(*p);
   }
   for (elist<CDentry*>::iterator p = dirty_dentries.begin(); !p.end(); ++p) {
     dout(20) << " dirty_dentry " << **p << dendl;
-    ceph_assert((*p)->is_auth());
+    assert((*p)->is_auth());
     commit.insert((*p)->get_dir());
   }
   for (elist<CInode*>::iterator p = dirty_inodes.begin(); !p.end(); ++p) {
     dout(20) << " dirty_inode " << **p << dendl;
-    ceph_assert((*p)->is_auth());
+    assert((*p)->is_auth());
     if ((*p)->is_base()) {
       (*p)->store(gather_bld.new_sub());
     } else
@@ -99,7 +99,7 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
 	 p != commit.end();
 	 ++p) {
       CDir *dir = *p;
-      ceph_assert(dir->is_auth());
+      assert(dir->is_auth());
       if (dir->can_auth_pin()) {
 	dout(15) << "try_to_expire committing " << *dir << dendl;
 	dir->commit(0, gather_bld.new_sub(), false, op_prio);
@@ -143,14 +143,14 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
     mds->locker->scatter_nudge(&in->nestlock, gather_bld.new_sub());
   }
 
-  ceph_assert(g_conf()->mds_kill_journal_expire_at != 2);
+  assert(g_conf->mds_kill_journal_expire_at != 2);
 
   // open files and snap inodes 
   if (!open_files.empty()) {
-    ceph_assert(!mds->mdlog->is_capped()); // hmm FIXME
+    assert(!mds->mdlog->is_capped()); // hmm FIXME
     EOpen *le = 0;
     LogSegment *ls = mds->mdlog->get_current_segment();
-    ceph_assert(ls != this);
+    assert(ls != this);
     elist<CInode*>::iterator p = open_files.begin(member_offset(CInode, item_open_file));
     while (!p.end()) {
       CInode *in = *p;
@@ -176,12 +176,12 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
     }
   }
 
-  ceph_assert(g_conf()->mds_kill_journal_expire_at != 3);
+  assert(g_conf->mds_kill_journal_expire_at != 3);
 
   // backtraces to be stored/updated
   for (elist<CInode*>::iterator p = dirty_parent_inodes.begin(); !p.end(); ++p) {
     CInode *in = *p;
-    ceph_assert(in->is_auth());
+    assert(in->is_auth());
     if (in->can_auth_pin()) {
       dout(15) << "try_to_expire waiting for storing backtrace on " << *in << dendl;
       in->store_backtrace(gather_bld.new_sub(), op_prio);
@@ -191,7 +191,7 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
     }
   }
 
-  ceph_assert(g_conf()->mds_kill_journal_expire_at != 4);
+  assert(g_conf->mds_kill_journal_expire_at != 4);
 
   // slave updates
   for (elist<MDSlaveUpdate*>::iterator p = slave_updates.begin(member_offset(MDSlaveUpdate,
@@ -199,7 +199,7 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
        !p.end(); ++p) {
     MDSlaveUpdate *su = *p;
     dout(10) << "try_to_expire waiting on slave update " << su << dendl;
-    ceph_assert(su->waiter == 0);
+    assert(su->waiter == 0);
     su->waiter = gather_bld.new_sub();
   }
 
@@ -230,13 +230,13 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
        p != pending_commit_tids.end();
        ++p) {
     MDSTableClient *client = mds->get_table_client(p->first);
-    ceph_assert(client);
+    assert(client);
     for (ceph::unordered_set<version_t>::iterator q = p->second.begin();
 	 q != p->second.end();
 	 ++q) {
       dout(10) << "try_to_expire " << get_mdstable_name(p->first) << " transaction " << *q 
 	       << " pending commit (not yet acked), waiting" << dendl;
-      ceph_assert(!client->has_committed(*q));
+      assert(!client->has_committed(*q));
       client->wait_for_ack(*q, gather_bld.new_sub());
     }
   }
@@ -246,7 +246,7 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
        p != tablev.end();
        ++p) {
     MDSTableServer *server = mds->get_table_server(p->first);
-    ceph_assert(server);
+    assert(server);
     if (p->second > server->get_committed_version()) {
       dout(10) << "try_to_expire waiting for " << get_mdstable_name(p->first) 
 	       << " to save, need " << p->second << dendl;
@@ -266,7 +266,7 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
     dout(6) << "LogSegment(" << seq << "/" << offset << ").try_to_expire waiting" << dendl;
     mds->mdlog->flush();
   } else {
-    ceph_assert(g_conf()->mds_kill_journal_expire_at != 5);
+    assert(g_conf->mds_kill_journal_expire_at != 5);
     dout(6) << "LogSegment(" << seq << "/" << offset << ").try_to_expire success" << dendl;
   }
 }
@@ -311,7 +311,7 @@ void EMetaBlob::add_dir_context(CDir *dir, int mode)
 		!dir->state_test(CDir::STATE_AUXSUBTREE) &&
 		!diri->state_test(CInode::STATE_AMBIGUOUSAUTH)) {
 	      dout(0) << "EMetaBlob::add_dir_context unexpected subtree " << *dir << dendl;
-	      ceph_abort();
+	      assert(0);
 	    }
 	    dout(20) << "EMetaBlob::add_dir_context(" << dir << ") ambiguous or transient subtree " << dendl;
 	  } else {
@@ -363,7 +363,7 @@ void EMetaBlob::add_dir_context(CDir *dir, int mode)
 
   dout(20) << "EMetaBlob::add_dir_context final: " << parents << dendl;
   for (list<CDentry*>::iterator p = parents.begin(); p != parents.end(); ++p) {
-    ceph_assert((*p)->get_projected_linkage()->is_primary());
+    assert((*p)->get_projected_linkage()->is_primary());
     add_dentry(*p, false);
   }
 }
@@ -417,7 +417,7 @@ void EMetaBlob::fullbit::encode(bufferlist& bl, uint64_t features) const {
   ENCODE_FINISH(bl);
 }
 
-void EMetaBlob::fullbit::decode(bufferlist::const_iterator &bl) {
+void EMetaBlob::fullbit::decode(bufferlist::iterator &bl) {
   DECODE_START_LEGACY_COMPAT_LEN(7, 5, 5, bl);
   decode(dn, bl);
   decode(dnfirst, bl);
@@ -596,7 +596,7 @@ void EMetaBlob::remotebit::encode(bufferlist& bl) const
   ENCODE_FINISH(bl);
 }
 
-void EMetaBlob::remotebit::decode(bufferlist::const_iterator &bl)
+void EMetaBlob::remotebit::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
   decode(dn, bl);
@@ -660,7 +660,7 @@ void EMetaBlob::nullbit::encode(bufferlist& bl) const
   ENCODE_FINISH(bl);
 }
 
-void EMetaBlob::nullbit::decode(bufferlist::const_iterator &bl)
+void EMetaBlob::nullbit::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
   decode(dn, bl);
@@ -703,7 +703,7 @@ void EMetaBlob::dirlump::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void EMetaBlob::dirlump::decode(bufferlist::const_iterator &bl)
+void EMetaBlob::dirlump::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl)
   decode(fnode, bl);
@@ -731,23 +731,26 @@ void EMetaBlob::dirlump::dump(Formatter *f) const
   f->dump_int("nnull", nnull);
 
   f->open_array_section("full bits");
-  for (const auto& iter : dfull) {
+  for (list<ceph::shared_ptr<fullbit> >::const_iterator
+      iter = dfull.begin(); iter != dfull.end(); ++iter) {
     f->open_object_section("fullbit");
-    iter.dump(f);
+    (*iter)->dump(f);
     f->close_section(); // fullbit
   }
   f->close_section(); // full bits
   f->open_array_section("remote bits");
-  for (const auto& iter : dremote) {
+  for (list<remotebit>::const_iterator
+      iter = dremote.begin(); iter != dremote.end(); ++iter) {
     f->open_object_section("remotebit");
-    iter.dump(f);
+    (*iter).dump(f);
     f->close_section(); // remotebit
   }
   f->close_section(); // remote bits
   f->open_array_section("null bits");
-  for (const auto& iter : dnull) {
+  for (list<nullbit>::const_iterator
+      iter = dnull.begin(); iter != dnull.end(); ++iter) {
     f->open_object_section("null bit");
-    iter.dump(f);
+    (*iter).dump(f);
     f->close_section(); // null bit
   }
   f->close_section(); // null bits
@@ -791,7 +794,7 @@ void EMetaBlob::encode(bufferlist& bl, uint64_t features) const
   encode(client_flushes, bl);
   ENCODE_FINISH(bl);
 }
-void EMetaBlob::decode(bufferlist::const_iterator &bl)
+void EMetaBlob::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(7, 5, 5, bl);
   decode(lump_order, bl);
@@ -802,8 +805,8 @@ void EMetaBlob::decode(bufferlist::const_iterator &bl)
     bufferlist rootbl;
     decode(rootbl, bl);
     if (rootbl.length()) {
-      auto p = rootbl.cbegin();
-      roots.emplace_back(p);
+      bufferlist::iterator p = rootbl.begin();
+      roots.push_back(ceph::shared_ptr<fullbit>(new fullbit(p)));
     }
   }
   decode(table_tids, bl);
@@ -863,13 +866,17 @@ void EMetaBlob::get_inodes(
     dl._decode_bits();
 
     // Record inodes of fullbits
-    for (const auto& iter : dl.get_dfull()) {
-      inodes.insert(iter.inode.ino);
+    list<ceph::shared_ptr<fullbit> > const &fb_list = dl.get_dfull();
+    for (list<ceph::shared_ptr<fullbit> >::const_iterator
+        iter = fb_list.begin(); iter != fb_list.end(); ++iter) {
+      inodes.insert((*iter)->inode.ino);
     }
 
     // Record inodes of remotebits
-    for (const auto& iter : dl.get_dremote()) {
-      inodes.insert(iter.ino);
+    list<remotebit> const &rb_list = dl.get_dremote();
+    for (list<remotebit>::const_iterator
+	iter = rb_list.begin(); iter != rb_list.end(); ++iter) {
+      inodes.insert(iter->ino);
     }
   }
 }
@@ -887,16 +894,23 @@ void EMetaBlob::get_dentries(std::map<dirfrag_t, std::set<std::string> > &dentri
 
     // Get all bits
     dl._decode_bits();
+    list<ceph::shared_ptr<fullbit> > const &fb_list = dl.get_dfull();
+    list<nullbit> const &nb_list = dl.get_dnull();
+    list<remotebit> const &rb_list = dl.get_dremote();
 
     // For all bits, store dentry
-    for (const auto& iter : dl.get_dfull()) {
-      dentries[df].insert(iter.dn);
+    for (list<ceph::shared_ptr<fullbit> >::const_iterator
+        iter = fb_list.begin(); iter != fb_list.end(); ++iter) {
+      dentries[df].insert((*iter)->dn);
+
     }
-    for (const auto& iter : dl.get_dremote()) {
-      dentries[df].insert(iter.dn);
+    for (list<nullbit>::const_iterator
+	iter = nb_list.begin(); iter != nb_list.end(); ++iter) {
+      dentries[df].insert(iter->dn);
     }
-    for (const auto& iter : dl.get_dnull()) {
-      dentries[df].insert(iter.dn);
+    for (list<remotebit>::const_iterator
+	iter = rb_list.begin(); iter != rb_list.end(); ++iter) {
+      dentries[df].insert(iter->dn);
     }
   }
 }
@@ -936,19 +950,26 @@ void EMetaBlob::get_paths(
     dirlump const &dl = i->second;
     dl._decode_bits();
 
-    for (const auto& iter : dl.get_dfull()) {
-      std::string_view dentry = iter.dn;
+    list<ceph::shared_ptr<fullbit> > const &fb_list = dl.get_dfull();
+    list<nullbit> const &nb_list = dl.get_dnull();
+    list<remotebit> const &rb_list = dl.get_dremote();
+
+    for (list<ceph::shared_ptr<fullbit> >::const_iterator
+        iter = fb_list.begin(); iter != fb_list.end(); ++iter) {
+      std::string_view dentry = (*iter)->dn;
       children[dir_ino].emplace_back(dentry);
-      ino_locations[iter.inode.ino] = Location(dir_ino, dentry);
+      ino_locations[(*iter)->inode.ino] = Location(dir_ino, dentry);
     }
 
-    for (const auto& iter : dl.get_dremote()) {
-      std::string_view dentry = iter.dn;
+    for (list<nullbit>::const_iterator
+	iter = nb_list.begin(); iter != nb_list.end(); ++iter) {
+      std::string_view dentry = iter->dn;
       children[dir_ino].emplace_back(dentry);
     }
 
-    for (const auto& iter : dl.get_dnull()) {
-      std::string_view dentry = iter.dn;
+    for (list<remotebit>::const_iterator
+	iter = rb_list.begin(); iter != rb_list.end(); ++iter) {
+      std::string_view dentry = iter->dn;
       children[dir_ino].emplace_back(dentry);
     }
   }
@@ -963,20 +984,26 @@ void EMetaBlob::get_paths(
     dirlump const &dl = i->second;
     dl._decode_bits();
 
-    for (const auto& iter : dl.get_dfull()) {
-      std::string_view dentry = iter.dn;
-      if (children.find(iter.inode.ino) == children.end()) {
+    list<ceph::shared_ptr<fullbit> > const &fb_list = dl.get_dfull();
+    for (list<ceph::shared_ptr<fullbit> >::const_iterator
+        iter = fb_list.begin(); iter != fb_list.end(); ++iter) {
+      std::string_view dentry = (*iter)->dn;
+      if (children.find((*iter)->inode.ino) == children.end()) {
         leaf_locations.push_back(Location(dir_ino, dentry));
       }
     }
 
-    for (const auto& iter : dl.get_dremote()) {
-      std::string_view dentry = iter.dn;
+    list<nullbit> const &nb_list = dl.get_dnull();
+    for (list<nullbit>::const_iterator
+	iter = nb_list.begin(); iter != nb_list.end(); ++iter) {
+      std::string_view dentry = iter->dn;
       leaf_locations.push_back(Location(dir_ino, dentry));
     }
 
-    for (const auto& iter : dl.get_dnull()) {
-      std::string_view dentry = iter.dn;
+    list<remotebit> const &rb_list = dl.get_dremote();
+    for (list<remotebit>::const_iterator
+	iter = rb_list.begin(); iter != rb_list.end(); ++iter) {
+      std::string_view dentry = iter->dn;
       leaf_locations.push_back(Location(dir_ino, dentry));
     }
   }
@@ -1005,31 +1032,34 @@ void EMetaBlob::get_paths(
 void EMetaBlob::dump(Formatter *f) const
 {
   f->open_array_section("lumps");
-  for (const auto& d : lump_order) {
+  for (list<dirfrag_t>::const_iterator i = lump_order.begin();
+       i != lump_order.end(); ++i) {
     f->open_object_section("lump");
     f->open_object_section("dirfrag");
-    f->dump_stream("dirfrag") << d;
+    f->dump_stream("dirfrag") << *i;
     f->close_section(); // dirfrag
     f->open_object_section("dirlump");
-    lump_map.at(d).dump(f);
+    lump_map.at(*i).dump(f);
     f->close_section(); // dirlump
     f->close_section(); // lump
   }
   f->close_section(); // lumps
   
   f->open_array_section("roots");
-  for (const auto& iter : roots) {
+  for (list<ceph::shared_ptr<fullbit> >::const_iterator i = roots.begin();
+       i != roots.end(); ++i) {
     f->open_object_section("root");
-    iter.dump(f);
+    (*i)->dump(f);
     f->close_section(); // root
   }
   f->close_section(); // roots
 
   f->open_array_section("tableclient tranactions");
-  for (const auto& p : table_tids) {
+  for (list<pair<__u8,version_t> >::const_iterator i = table_tids.begin();
+       i != table_tids.end(); ++i) {
     f->open_object_section("transaction");
-    f->dump_int("tid", p.first);
-    f->dump_int("version", p.second);
+    f->dump_int("tid", i->first);
+    f->dump_int("version", i->second);
     f->close_section(); // transaction
   }
   f->close_section(); // tableclient transactions
@@ -1037,8 +1067,9 @@ void EMetaBlob::dump(Formatter *f) const
   f->dump_int("renamed directory inodeno", renamed_dirino);
   
   f->open_array_section("renamed directory fragments");
-  for (const auto& p : renamed_dir_frags) {
-    f->dump_int("frag", p);
+  for (list<frag_t>::const_iterator i = renamed_dir_frags.begin();
+       i != renamed_dir_frags.end(); ++i) {
+    f->dump_int("frag", *i);
   }
   f->close_section(); // renamed directory fragments
 
@@ -1054,15 +1085,17 @@ void EMetaBlob::dump(Formatter *f) const
   f->close_section(); // client name
 
   f->open_array_section("inodes starting a truncate");
-  for(const auto& ino : truncate_start) {
-    f->dump_int("inodeno", ino);
+  for(list<inodeno_t>::const_iterator i = truncate_start.begin();
+      i != truncate_start.end(); ++i) {
+    f->dump_int("inodeno", *i);
   }
   f->close_section(); // truncate inodes
   f->open_array_section("inodes finishing a truncated");
-  for(const auto& p : truncate_finish) {
+  for(map<inodeno_t,uint64_t>::const_iterator i = truncate_finish.begin();
+      i != truncate_finish.end(); ++i) {
     f->open_object_section("inode+segment");
-    f->dump_int("inodeno", p.first);
-    f->dump_int("truncate starting segment", p.second);
+    f->dump_int("inodeno", i->first);
+    f->dump_int("truncate starting segment", i->second);
     f->close_section(); // truncated inode
   }
   f->close_section(); // truncate finish inodes
@@ -1075,10 +1108,11 @@ void EMetaBlob::dump(Formatter *f) const
   f->close_section(); // destroyed inodes
 
   f->open_array_section("client requests");
-  for(const auto& p : client_reqs) {
+  for(list<pair<metareqid_t,uint64_t> >::const_iterator i = client_reqs.begin();
+      i != client_reqs.end(); ++i) {
     f->open_object_section("Client request");
-    f->dump_stream("request ID") << p.first;
-    f->dump_int("oldest request on client", p.second);
+    f->dump_stream("request ID") << i->first;
+    f->dump_int("oldest request on client", i->second);
     f->close_section(); // request
   }
   f->close_section(); // client requests
@@ -1093,20 +1127,20 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 {
   dout(10) << "EMetaBlob.replay " << lump_map.size() << " dirlumps by " << client_name << dendl;
 
-  ceph_assert(logseg);
+  assert(logseg);
 
-  ceph_assert(g_conf()->mds_kill_journal_replay_at != 1);
+  assert(g_conf->mds_kill_journal_replay_at != 1);
 
-  for (auto& p : roots) {
-    CInode *in = mds->mdcache->get_inode(p.inode.ino);
+  for (list<ceph::shared_ptr<fullbit> >::iterator p = roots.begin(); p != roots.end(); ++p) {
+    CInode *in = mds->mdcache->get_inode((*p)->inode.ino);
     bool isnew = in ? false:true;
     if (!in)
-      in = new CInode(mds->mdcache, false, 2, CEPH_NOSNAP);
-    p.update_inode(mds, in);
+      in = new CInode(mds->mdcache, false);
+    (*p)->update_inode(mds, in);
 
     if (isnew)
       mds->mdcache->add_inode(in);
-    if (p.is_dirty()) in->_mark_dirty(logseg);
+    if ((*p)->is_dirty()) in->_mark_dirty(logseg);
     dout(10) << "EMetaBlob.replay " << (isnew ? " added root ":" updated root ") << *in << dendl;    
   }
 
@@ -1120,14 +1154,14 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
       dout(10) << "EMetaBlob.replay don't have renamed ino " << renamed_dirino << dendl;
 
     int nnull = 0;
-    for (const auto& lp : lump_order) {
-      dirlump &lump = lump_map[lp];
+    for (list<dirfrag_t>::iterator lp = lump_order.begin(); lp != lump_order.end(); ++lp) {
+      dirlump &lump = lump_map[*lp];
       if (lump.nnull) {
-	dout(10) << "EMetaBlob.replay found null dentry in dir " << lp << dendl;
+	dout(10) << "EMetaBlob.replay found null dentry in dir " << *lp << dendl;
 	nnull += lump.nnull;
       }
     }
-    ceph_assert(nnull <= 1);
+    assert(nnull <= 1);
   }
 
   // keep track of any inodes we unlink and don't relink elsewhere
@@ -1135,23 +1169,25 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
   set<CInode*> linked;
 
   // walk through my dirs (in order!)
-  for (const auto& lp : lump_order) {
-    dout(10) << "EMetaBlob.replay dir " << lp << dendl;
-    dirlump &lump = lump_map[lp];
+  for (list<dirfrag_t>::iterator lp = lump_order.begin();
+       lp != lump_order.end();
+       ++lp) {
+    dout(10) << "EMetaBlob.replay dir " << *lp << dendl;
+    dirlump &lump = lump_map[*lp];
 
     // the dir 
-    CDir *dir = mds->mdcache->get_force_dirfrag(lp, true);
+    CDir *dir = mds->mdcache->get_force_dirfrag(*lp, true);
     if (!dir) {
       // hmm.  do i have the inode?
-      CInode *diri = mds->mdcache->get_inode((lp).ino);
+      CInode *diri = mds->mdcache->get_inode((*lp).ino);
       if (!diri) {
-	if (MDS_INO_IS_MDSDIR(lp.ino)) {
-	  ceph_assert(MDS_INO_MDSDIR(mds->get_nodeid()) != lp.ino);
-	  diri = mds->mdcache->create_system_inode(lp.ino, S_IFDIR|0755);
+	if (MDS_INO_IS_MDSDIR(lp->ino)) {
+	  assert(MDS_INO_MDSDIR(mds->get_nodeid()) != lp->ino);
+	  diri = mds->mdcache->create_system_inode(lp->ino, S_IFDIR|0755);
 	  diri->state_clear(CInode::STATE_AUTH);
 	  dout(10) << "EMetaBlob.replay created base " << *diri << dendl;
 	} else {
-	  dout(0) << "EMetaBlob.replay missing dir ino  " << lp.ino << dendl;
+	  dout(0) << "EMetaBlob.replay missing dir ino  " << (*lp).ino << dendl;
           mds->clog->error() << "failure replaying journal (EMetaBlob)";
           mds->damaged();
           ceph_abort();  // Should be unreachable because damaged() calls respawn()
@@ -1159,9 +1195,9 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
       }
 
       // create the dirfrag
-      dir = diri->get_or_open_dirfrag(mds->mdcache, lp.frag);
+      dir = diri->get_or_open_dirfrag(mds->mdcache, (*lp).frag);
 
-      if (MDS_INO_IS_BASE(lp.ino))
+      if (MDS_INO_IS_BASE(lp->ino))
 	mds->mdcache->adjust_subtree_auth(dir, CDIR_AUTH_UNDEF);
 
       dout(10) << "EMetaBlob.replay added dir " << *dir << dendl;  
@@ -1208,34 +1244,37 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
     lump._decode_bits();
 
     // full dentry+inode pairs
-    for (auto& fb : lump._get_dfull()) {
-      CDentry *dn = dir->lookup_exact_snap(fb.dn, fb.dnlast);
+    for (list<ceph::shared_ptr<fullbit> >::const_iterator pp = lump.get_dfull().begin();
+	 pp != lump.get_dfull().end();
+	 ++pp) {
+      ceph::shared_ptr<fullbit> p = *pp;
+      CDentry *dn = dir->lookup_exact_snap(p->dn, p->dnlast);
       if (!dn) {
-	dn = dir->add_null_dentry(fb.dn, fb.dnfirst, fb.dnlast);
-	dn->set_version(fb.dnv);
-	if (fb.is_dirty()) dn->_mark_dirty(logseg);
+	dn = dir->add_null_dentry(p->dn, p->dnfirst, p->dnlast);
+	dn->set_version(p->dnv);
+	if (p->is_dirty()) dn->_mark_dirty(logseg);
 	dout(10) << "EMetaBlob.replay added (full) " << *dn << dendl;
       } else {
-	dn->set_version(fb.dnv);
-	if (fb.is_dirty()) dn->_mark_dirty(logseg);
-	dout(10) << "EMetaBlob.replay for [" << fb.dnfirst << "," << fb.dnlast << "] had " << *dn << dendl;
-	dn->first = fb.dnfirst;
-	ceph_assert(dn->last == fb.dnlast);
+	dn->set_version(p->dnv);
+	if (p->is_dirty()) dn->_mark_dirty(logseg);
+	dout(10) << "EMetaBlob.replay for [" << p->dnfirst << "," << p->dnlast << "] had " << *dn << dendl;
+	dn->first = p->dnfirst;
+	assert(dn->last == p->dnlast);
       }
       if (lump.is_importing())
 	dn->state_set(CDentry::STATE_AUTH);
 
-      CInode *in = mds->mdcache->get_inode(fb.inode.ino, fb.dnlast);
+      CInode *in = mds->mdcache->get_inode(p->inode.ino, p->dnlast);
       if (!in) {
-	in = new CInode(mds->mdcache, dn->is_auth(), fb.dnfirst, fb.dnlast);
-	fb.update_inode(mds, in);
+	in = new CInode(mds->mdcache, dn->is_auth(), p->dnfirst, p->dnlast);
+	p->update_inode(mds, in);
 	mds->mdcache->add_inode(in);
 	if (!dn->get_linkage()->is_null()) {
 	  if (dn->get_linkage()->is_primary()) {
 	    unlinked[dn->get_linkage()->get_inode()] = dir;
 	    stringstream ss;
 	    ss << "EMetaBlob.replay FIXME had dentry linked to wrong inode " << *dn
-	       << " " << *dn->get_linkage()->get_inode() << " should be " << fb.inode.ino;
+	       << " " << *dn->get_linkage()->get_inode() << " should be " << p->inode.ino;
 	    dout(0) << ss.str() << dendl;
 	    mds->clog->warn(ss);
 	  }
@@ -1246,8 +1285,8 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	dir->link_primary_inode(dn, in);
 	dout(10) << "EMetaBlob.replay added " << *in << dendl;
       } else {
-	in->first = fb.dnfirst;
-	fb.update_inode(mds, in);
+	in->first = p->dnfirst;
+	p->update_inode(mds, in);
 	if (dn->get_linkage()->get_inode() != in && in->get_parent_dn()) {
 	  dout(10) << "EMetaBlob.replay unlinking " << *in << dendl;
 	  unlinked[in] = in->get_parent_dir();
@@ -1259,7 +1298,7 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	      unlinked[dn->get_linkage()->get_inode()] = dir;
 	      stringstream ss;
 	      ss << "EMetaBlob.replay FIXME had dentry linked to wrong inode " << *dn
-		 << " " << *dn->get_linkage()->get_inode() << " should be " << fb.inode.ino;
+		 << " " << *dn->get_linkage()->get_inode() << " should be " << p->inode.ino;
 	      dout(0) << ss.str() << dendl;
 	      mds->clog->warn(ss);
 	    }
@@ -1270,31 +1309,33 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	  dir->link_primary_inode(dn, in);
 	  dout(10) << "EMetaBlob.replay linked " << *in << dendl;
 	} else {
-	  dout(10) << "EMetaBlob.replay for [" << fb.dnfirst << "," << fb.dnlast << "] had " << *in << dendl;
+	  dout(10) << "EMetaBlob.replay for [" << p->dnfirst << "," << p->dnlast << "] had " << *in << dendl;
 	}
-	ceph_assert(in->first == fb.dnfirst ||
-	       (in->is_multiversion() && in->first > fb.dnfirst));
+	assert(in->first == p->dnfirst ||
+	       (in->is_multiversion() && in->first > p->dnfirst));
       }
-      if (fb.is_dirty())
+      if (p->is_dirty())
 	in->_mark_dirty(logseg);
-      if (fb.is_dirty_parent())
-	in->mark_dirty_parent(logseg, fb.is_dirty_pool());
-      if (fb.need_snapflush())
+      if (p->is_dirty_parent())
+	in->mark_dirty_parent(logseg, p->is_dirty_pool());
+      if (p->need_snapflush())
 	logseg->open_files.push_back(&in->item_open_file);
       if (dn->is_auth())
 	in->state_set(CInode::STATE_AUTH);
       else
 	in->state_clear(CInode::STATE_AUTH);
-      ceph_assert(g_conf()->mds_kill_journal_replay_at != 2);
+      assert(g_conf->mds_kill_journal_replay_at != 2);
     }
 
     // remote dentries
-    for (const auto& rb : lump.get_dremote()) {
-      CDentry *dn = dir->lookup_exact_snap(rb.dn, rb.dnlast);
+    for (list<remotebit>::const_iterator p = lump.get_dremote().begin();
+	 p != lump.get_dremote().end();
+	 ++p) {
+      CDentry *dn = dir->lookup_exact_snap(p->dn, p->dnlast);
       if (!dn) {
-	dn = dir->add_remote_dentry(rb.dn, rb.ino, rb.d_type, rb.dnfirst, rb.dnlast);
-	dn->set_version(rb.dnv);
-	if (rb.dirty) dn->_mark_dirty(logseg);
+	dn = dir->add_remote_dentry(p->dn, p->ino, p->d_type, p->dnfirst, p->dnlast);
+	dn->set_version(p->dnv);
+	if (p->dirty) dn->_mark_dirty(logseg);
 	dout(10) << "EMetaBlob.replay added " << *dn << dendl;
       } else {
 	if (!dn->get_linkage()->is_null()) {
@@ -1303,32 +1344,34 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	    unlinked[dn->get_linkage()->get_inode()] = dir;
 	    stringstream ss;
 	    ss << "EMetaBlob.replay FIXME had dentry linked to wrong inode " << *dn
-	       << " " << *dn->get_linkage()->get_inode() << " should be remote " << rb.ino;
+	       << " " << *dn->get_linkage()->get_inode() << " should be remote " << p->ino;
 	    dout(0) << ss.str() << dendl;
 	  }
 	  dir->unlink_inode(dn, false);
 	}
-	dir->link_remote_inode(dn, rb.ino, rb.d_type);
-	dn->set_version(rb.dnv);
-	if (rb.dirty) dn->_mark_dirty(logseg);
-	dout(10) << "EMetaBlob.replay for [" << rb.dnfirst << "," << rb.dnlast << "] had " << *dn << dendl;
-	dn->first = rb.dnfirst;
-	ceph_assert(dn->last == rb.dnlast);
+	dir->link_remote_inode(dn, p->ino, p->d_type);
+	dn->set_version(p->dnv);
+	if (p->dirty) dn->_mark_dirty(logseg);
+	dout(10) << "EMetaBlob.replay for [" << p->dnfirst << "," << p->dnlast << "] had " << *dn << dendl;
+	dn->first = p->dnfirst;
+	assert(dn->last == p->dnlast);
       }
       if (lump.is_importing())
 	dn->state_set(CDentry::STATE_AUTH);
     }
 
     // null dentries
-    for (const auto& nb : lump.get_dnull()) {
-      CDentry *dn = dir->lookup_exact_snap(nb.dn, nb.dnlast);
+    for (list<nullbit>::const_iterator p = lump.get_dnull().begin();
+	 p != lump.get_dnull().end();
+	 ++p) {
+      CDentry *dn = dir->lookup_exact_snap(p->dn, p->dnlast);
       if (!dn) {
-	dn = dir->add_null_dentry(nb.dn, nb.dnfirst, nb.dnlast);
-	dn->set_version(nb.dnv);
-	if (nb.dirty) dn->_mark_dirty(logseg);
+	dn = dir->add_null_dentry(p->dn, p->dnfirst, p->dnlast);
+	dn->set_version(p->dnv);
+	if (p->dirty) dn->_mark_dirty(logseg);
 	dout(10) << "EMetaBlob.replay added (nullbit) " << *dn << dendl;
       } else {
-	dn->first = nb.dnfirst;
+	dn->first = p->dnfirst;
 	if (!dn->get_linkage()->is_null()) {
 	  dout(10) << "EMetaBlob.replay unlinking " << *dn << dendl;
 	  CInode *in = dn->get_linkage()->get_inode();
@@ -1341,10 +1384,10 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	    dir->unlink_inode(dn);
 	  }
 	}
-	dn->set_version(nb.dnv);
-	if (nb.dirty) dn->_mark_dirty(logseg);
+	dn->set_version(p->dnv);
+	if (p->dirty) dn->_mark_dirty(logseg);
 	dout(10) << "EMetaBlob.replay had " << *dn << dendl;
-	ceph_assert(dn->last == nb.dnlast);
+	assert(dn->last == p->dnlast);
       }
       olddir = dir;
       if (lump.is_importing())
@@ -1355,28 +1398,28 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
     }
   }
 
-  ceph_assert(g_conf()->mds_kill_journal_replay_at != 3);
+  assert(g_conf->mds_kill_journal_replay_at != 3);
 
   if (renamed_dirino) {
     if (renamed_diri) {
-      ceph_assert(unlinked.count(renamed_diri));
-      ceph_assert(linked.count(renamed_diri));
+      assert(unlinked.count(renamed_diri));
+      assert(linked.count(renamed_diri));
       olddir = unlinked[renamed_diri];
     } else {
       // we imported a diri we haven't seen before
       renamed_diri = mds->mdcache->get_inode(renamed_dirino);
-      ceph_assert(renamed_diri);  // it was in the metablob
+      assert(renamed_diri);  // it was in the metablob
     }
 
     if (olddir) {
       if (olddir->authority() != CDIR_AUTH_UNDEF &&
 	  renamed_diri->authority() == CDIR_AUTH_UNDEF) {
-	ceph_assert(slaveup); // auth to non-auth, must be slave prepare
-        frag_vec_t leaves;
+	assert(slaveup); // auth to non-auth, must be slave prepare
+	list<frag_t> leaves;
 	renamed_diri->dirfragtree.get_leaves(leaves);
-	for (const auto& leaf : leaves) {
-	  CDir *dir = renamed_diri->get_dirfrag(leaf);
-	  ceph_assert(dir);
+	for (list<frag_t>::iterator p = leaves.begin(); p != leaves.end(); ++p) {
+	  CDir *dir = renamed_diri->get_dirfrag(*p);
+	  assert(dir);
 	  if (dir->get_dir_auth() == CDIR_AUTH_UNDEF)
 	    // preserve subtree bound until slave commit
 	    slaveup->olddirs.insert(dir->inode);
@@ -1399,15 +1442,15 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 
     // if we are the srci importer, we'll also have some dirfrags we have to open up...
     if (renamed_diri->authority() != CDIR_AUTH_UNDEF) {
-      for (const auto& p : renamed_dir_frags) {
-	CDir *dir = renamed_diri->get_dirfrag(p);
+      for (list<frag_t>::iterator p = renamed_dir_frags.begin(); p != renamed_dir_frags.end(); ++p) {
+	CDir *dir = renamed_diri->get_dirfrag(*p);
 	if (dir) {
 	  // we already had the inode before, and we already adjusted this subtree accordingly.
 	  dout(10) << " already had+adjusted rename import bound " << *dir << dendl;
-	  ceph_assert(olddir); 
+	  assert(olddir); 
 	  continue;
 	}
-	dir = renamed_diri->get_or_open_dirfrag(mds->mdcache, p);
+	dir = renamed_diri->get_or_open_dirfrag(mds->mdcache, *p);
 	dout(10) << " creating new rename import bound " << *dir << dendl;
 	dir->state_clear(CDir::STATE_AUTH);
 	mds->mdcache->adjust_subtree_auth(dir, CDIR_AUTH_UNDEF);
@@ -1419,7 +1462,7 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
     for (map<CInode*, CDir*>::iterator p = unlinked.begin(); p != unlinked.end(); ++p) {
       if (!linked.count(p->first))
 	continue;
-      ceph_assert(p->first->is_dir());
+      assert(p->first->is_dir());
       mds->mdcache->adjust_subtree_after_rename(p->first, p->second, false);
     }
   }
@@ -1440,18 +1483,20 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
   }
 
   // table client transactions
-  for (const auto& p : table_tids) {
-    dout(10) << "EMetaBlob.replay noting " << get_mdstable_name(p.first)
-	     << " transaction " << p.second << dendl;
-    MDSTableClient *client = mds->get_table_client(p.first);
+  for (list<pair<__u8,version_t> >::iterator p = table_tids.begin();
+       p != table_tids.end();
+       ++p) {
+    dout(10) << "EMetaBlob.replay noting " << get_mdstable_name(p->first)
+	     << " transaction " << p->second << dendl;
+    MDSTableClient *client = mds->get_table_client(p->first);
     if (client)
-      client->got_journaled_agree(p.second, logseg);
+      client->got_journaled_agree(p->second, logseg);
   }
 
   // opened ino?
   if (opened_ino) {
     CInode *in = mds->mdcache->get_inode(opened_ino);
-    ceph_assert(in);
+    assert(in);
     dout(10) << "EMetaBlob.replay noting opened inode " << *in << dendl;
     logseg->open_files.push_back(&in->item_open_file);
   }
@@ -1479,7 +1524,7 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	mds->inotable->force_replay_version(inotablev);
       }
 
-      ceph_assert(inotablev == mds->inotable->get_version());
+      assert(inotablev == mds->inotable->get_version());
     }
   }
   if (sessionmapv) {
@@ -1503,7 +1548,7 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	    if (next != i)
 	      mds->clog->warn() << " replayed op " << client_reqs << " used ino " << i
 			       << " but session next is " << next;
-	    ceph_assert(i == used_preallocated_ino);
+	    assert(i == used_preallocated_ino);
 	    session->info.used_inos.clear();
 	  }
           mds->sessionmap.replay_dirty_session(session);
@@ -1521,27 +1566,31 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	if (!preallocated_inos.empty())
 	  mds->sessionmap.replay_advance_version();
       }
-      ceph_assert(sessionmapv == mds->sessionmap.get_version());
+      assert(sessionmapv == mds->sessionmap.get_version());
     } else {
       mds->clog->error() << "EMetaBlob.replay sessionmap v " << sessionmapv
 			 << " - " << diff << " > table " << mds->sessionmap.get_version();
-      ceph_assert(g_conf()->mds_wipe_sessions);
+      ceph_assert(g_conf->mds_wipe_sessions);
       mds->sessionmap.wipe();
       mds->sessionmap.set_version(sessionmapv);
     }
   }
 
   // truncating inodes
-  for (const auto& ino : truncate_start) {
-    CInode *in = mds->mdcache->get_inode(ino);
-    ceph_assert(in);
+  for (list<inodeno_t>::iterator p = truncate_start.begin();
+       p != truncate_start.end();
+       ++p) {
+    CInode *in = mds->mdcache->get_inode(*p);
+    assert(in);
     mds->mdcache->add_recovered_truncate(in, logseg);
   }
-  for (const auto& p : truncate_finish) {
-    LogSegment *ls = mds->mdlog->get_segment(p.second);
+  for (map<inodeno_t,uint64_t>::iterator p = truncate_finish.begin();
+       p != truncate_finish.end();
+       ++p) {
+    LogSegment *ls = mds->mdlog->get_segment(p->second);
     if (ls) {
-      CInode *in = mds->mdcache->get_inode(p.first);
-      ceph_assert(in);
+      CInode *in = mds->mdcache->get_inode(p->first);
+      assert(in);
       mds->mdcache->remove_recovered_truncate(in, ls);
     }
   }
@@ -1558,7 +1607,7 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	mds->mdcache->remove_inode(in);
 	if (parent) {
 	  dout(10) << "EMetaBlob.replay unlinked from dentry " << *parent << dendl;
-	  ceph_assert(parent->get_linkage()->is_null());
+	  assert(parent->get_linkage()->is_null());
 	}
       } else {
 	dout(10) << "EMetaBlob.replay destroyed " << *p << ", not in cache" << dendl;
@@ -1568,31 +1617,35 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
   }
 
   // client requests
-  for (const auto& p : client_reqs) {
-    if (p.first.name.is_client()) {
-      dout(10) << "EMetaBlob.replay request " << p.first << " trim_to " << p.second << dendl;
+  for (list<pair<metareqid_t, uint64_t> >::iterator p = client_reqs.begin();
+       p != client_reqs.end();
+       ++p) {
+    if (p->first.name.is_client()) {
+      dout(10) << "EMetaBlob.replay request " << p->first << " trim_to " << p->second << dendl;
       inodeno_t created = allocated_ino ? allocated_ino : used_preallocated_ino;
       // if we allocated an inode, there should be exactly one client request id.
-      ceph_assert(created == inodeno_t() || client_reqs.size() == 1);
+      assert(created == inodeno_t() || client_reqs.size() == 1);
 
-      Session *session = mds->sessionmap.get_session(p.first.name);
+      Session *session = mds->sessionmap.get_session(p->first.name);
       if (session) {
-	session->add_completed_request(p.first.tid, created);
-	if (p.second)
-	  session->trim_completed_requests(p.second);
+	session->add_completed_request(p->first.tid, created);
+	if (p->second)
+	  session->trim_completed_requests(p->second);
       }
     }
   }
 
   // client flushes
-  for (const auto& p : client_flushes) {
-    if (p.first.name.is_client()) {
-      dout(10) << "EMetaBlob.replay flush " << p.first << " trim_to " << p.second << dendl;
-      Session *session = mds->sessionmap.get_session(p.first.name);
+  for (list<pair<metareqid_t, uint64_t> >::iterator p = client_flushes.begin();
+       p != client_flushes.end();
+       ++p) {
+    if (p->first.name.is_client()) {
+      dout(10) << "EMetaBlob.replay flush " << p->first << " trim_to " << p->second << dendl;
+      Session *session = mds->sessionmap.get_session(p->first.name);
       if (session) {
-	session->add_completed_flush(p.first.tid);
-	if (p.second)
-	  session->trim_completed_flushes(p.second);
+	session->add_completed_flush(p->first.tid);
+	if (p->second)
+	  session->trim_completed_flushes(p->second);
       }
     }
   }
@@ -1600,7 +1653,7 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
   // update segment
   update_segment(logseg);
 
-  ceph_assert(g_conf()->mds_kill_journal_replay_at != 4);
+  assert(g_conf->mds_kill_journal_replay_at != 4);
 }
 
 // -----------------------
@@ -1608,9 +1661,9 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 
 void ESession::update_segment()
 {
-  get_segment()->sessionmapv = cmapv;
+  _segment->sessionmapv = cmapv;
   if (inos.size() && inotablev)
-    get_segment()->inotablev = inotablev;
+    _segment->inotablev = inotablev;
 }
 
 void ESession::replay(MDSRank *mds)
@@ -1630,7 +1683,7 @@ void ESession::replay(MDSRank *mds)
     } else {
       session = mds->sessionmap.get_session(client_inst.name);
       if (session) { // there always should be a session, but there's a bug
-	if (session->get_connection() == NULL) {
+	if (session->connection == NULL) {
 	  dout(10) << " removed session " << session->info.inst << dendl;
 	  mds->sessionmap.remove_session(session);
           session = NULL;
@@ -1652,7 +1705,7 @@ void ESession::replay(MDSRank *mds)
   } else {
     mds->clog->error() << "ESession.replay sessionmap v " << cmapv
 		       << " - 1 > table " << mds->sessionmap.get_version();
-    ceph_assert(g_conf()->mds_wipe_sessions);
+    ceph_assert(g_conf->mds_wipe_sessions);
     mds->sessionmap.wipe();
     mds->sessionmap.set_version(cmapv);
   }
@@ -1664,9 +1717,9 @@ void ESession::replay(MDSRank *mds)
     } else {
       dout(10) << "ESession.replay inotable " << mds->inotable->get_version()
 	       << " < " << inotablev << " " << (open ? "add":"remove") << dendl;
-      ceph_assert(!open);  // for now
+      assert(!open);  // for now
       mds->inotable->replay_release_ids(inos);
-      ceph_assert(mds->inotable->get_version() == inotablev);
+      assert(mds->inotable->get_version() == inotablev);
     }
   }
 
@@ -1686,7 +1739,7 @@ void ESession::encode(bufferlist &bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void ESession::decode(bufferlist::const_iterator &bl)
+void ESession::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(5, 3, 3, bl);
   if (struct_v >= 2)
@@ -1734,7 +1787,7 @@ void ESessions::encode(bufferlist &bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void ESessions::decode_old(bufferlist::const_iterator &bl)
+void ESessions::decode_old(bufferlist::iterator &bl)
 {
   using ceph::decode;
   decode(client_map, bl);
@@ -1743,7 +1796,7 @@ void ESessions::decode_old(bufferlist::const_iterator &bl)
     decode(stamp, bl);
 }
 
-void ESessions::decode_new(bufferlist::const_iterator &bl)
+void ESessions::decode_new(bufferlist::iterator &bl)
 {
   DECODE_START(2, bl);
   decode(client_map, bl);
@@ -1776,7 +1829,7 @@ void ESessions::generate_test_instances(list<ESessions*>& ls)
 
 void ESessions::update_segment()
 {
-  get_segment()->sessionmapv = cmapv;
+  _segment->sessionmapv = cmapv;
 }
 
 void ESessions::replay(MDSRank *mds)
@@ -1810,7 +1863,7 @@ void ETableServer::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void ETableServer::decode(bufferlist::const_iterator &bl)
+void ETableServer::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
@@ -1843,7 +1896,7 @@ void ETableServer::generate_test_instances(list<ETableServer*>& ls)
 
 void ETableServer::update_segment()
 {
-  get_segment()->tablev[table] = version;
+  _segment->tablev[table] = version;
 }
 
 void ETableServer::replay(MDSRank *mds)
@@ -1863,18 +1916,15 @@ void ETableServer::replay(MDSRank *mds)
   dout(10) << " ETableServer.replay " << get_mdstable_name(table)
 	   << " " << get_mdstableserver_opname(op)
 	   << " event " << version << " - 1 == table " << server->get_version() << dendl;
-  ceph_assert(version-1 == server->get_version());
+  assert(version-1 == server->get_version());
 
   switch (op) {
-  case TABLESERVER_OP_PREPARE: {
+  case TABLESERVER_OP_PREPARE:
     server->_note_prepare(bymds, reqid, true);
-    bufferlist out;
-    server->_prepare(mutation, reqid, bymds, out);
-    mutation = std::move(out);
+    server->_prepare(mutation, reqid, bymds);
     break;
-  }
   case TABLESERVER_OP_COMMIT:
-    server->_commit(tid, MMDSTableRequest::ref());
+    server->_commit(tid);
     server->_note_commit(tid, true);
     break;
   case TABLESERVER_OP_ROLLBACK:
@@ -1891,7 +1941,7 @@ void ETableServer::replay(MDSRank *mds)
     ceph_abort();  // Should be unreachable because damaged() calls respawn()
   }
   
-  ceph_assert(version == server->get_version());
+  assert(version == server->get_version());
   update_segment();
 }
 
@@ -1909,7 +1959,7 @@ void ETableClient::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void ETableClient::decode(bufferlist::const_iterator &bl)
+void ETableClient::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
@@ -1942,7 +1992,7 @@ void ETableClient::replay(MDSRank *mds)
   if (!client)
     return;
 
-  ceph_assert(op == TABLESERVER_OP_ACK);
+  assert(op == TABLESERVER_OP_ACK);
   client->got_journaled_ack(tid);
 }
 
@@ -1952,7 +2002,7 @@ void ETableClient::replay(MDSRank *mds)
 /*
 void ESnap::update_segment()
 {
-  get_segment()->tablev[TABLE_SNAP] = version;
+  _segment->tablev[TABLE_SNAP] = version;
 }
 
 void ESnap::replay(MDSRank *mds)
@@ -1965,17 +2015,17 @@ void ESnap::replay(MDSRank *mds)
   
   dout(10) << " ESnap.replay event " << version
 	   << " - 1 == table " << mds->snaptable->get_version() << dendl;
-  ceph_assert(version-1 == mds->snaptable->get_version());
+  assert(version-1 == mds->snaptable->get_version());
 
   if (create) {
     version_t v;
     snapid_t s = mds->snaptable->create(snap.dirino, snap.name, snap.stamp, &v);
-    ceph_assert(s == snap.snapid);
+    assert(s == snap.snapid);
   } else {
     mds->snaptable->remove(snap.snapid);
   }
 
-  ceph_assert(version == mds->snaptable->get_version());
+  assert(version == mds->snaptable->get_version());
 }
 */
 
@@ -1997,7 +2047,7 @@ void EUpdate::encode(bufferlist &bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
  
-void EUpdate::decode(bufferlist::const_iterator &bl)
+void EUpdate::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(4, 4, 4, bl);
   if (struct_v >= 2)
@@ -2033,26 +2083,24 @@ void EUpdate::generate_test_instances(list<EUpdate*>& ls)
 
 void EUpdate::update_segment()
 {
-  auto&& segment = get_segment();
-  metablob.update_segment(segment);
+  metablob.update_segment(_segment);
 
   if (client_map.length())
-    segment->sessionmapv = cmapv;
+    _segment->sessionmapv = cmapv;
 
   if (had_slaves)
-    segment->uncommitted_masters.insert(reqid);
+    _segment->uncommitted_masters.insert(reqid);
 }
 
 void EUpdate::replay(MDSRank *mds)
 {
-  auto&& segment = get_segment();
-  metablob.replay(mds, segment);
+  metablob.replay(mds, _segment);
   
   if (had_slaves) {
     dout(10) << "EUpdate.replay " << reqid << " had slaves, expecting a matching ECommitted" << dendl;
-    segment->uncommitted_masters.insert(reqid);
+    _segment->uncommitted_masters.insert(reqid);
     set<mds_rank_t> slaves;
-    mds->mdcache->add_uncommitted_master(reqid, segment, slaves, true);
+    mds->mdcache->add_uncommitted_master(reqid, _segment, slaves, true);
   }
   
   if (client_map.length()) {
@@ -2065,7 +2113,7 @@ void EUpdate::replay(MDSRank *mds)
       // open client sessions?
       map<client_t,entity_inst_t> cm;
       map<client_t,client_metadata_t> cmm;
-      auto blp = client_map.cbegin();
+      auto blp = client_map.begin();
       using ceph::decode;
       decode(cm, blp);
       if (!blp.end())
@@ -2089,7 +2137,7 @@ void EOpen::encode(bufferlist &bl, uint64_t features) const {
   ENCODE_FINISH(bl);
 } 
 
-void EOpen::decode(bufferlist::const_iterator &bl) {
+void EOpen::decode(bufferlist::iterator &bl) {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
     decode(stamp, bl);
@@ -2128,25 +2176,24 @@ void EOpen::update_segment()
 void EOpen::replay(MDSRank *mds)
 {
   dout(10) << "EOpen.replay " << dendl;
-  auto&& segment = get_segment();
-  metablob.replay(mds, segment);
+  metablob.replay(mds, _segment);
 
   // note which segments inodes belong to, so we don't have to start rejournaling them
   for (const auto &ino : inos) {
     CInode *in = mds->mdcache->get_inode(ino);
     if (!in) {
       dout(0) << "EOpen.replay ino " << ino << " not in metablob" << dendl;
-      ceph_assert(in);
+      assert(in);
     }
-    segment->open_files.push_back(&in->item_open_file);
+    _segment->open_files.push_back(&in->item_open_file);
   }
   for (const auto &vino : snap_inos) {
     CInode *in = mds->mdcache->get_inode(vino);
     if (!in) {
       dout(0) << "EOpen.replay ino " << vino << " not in metablob" << dendl;
-      ceph_assert(in);
+      assert(in);
     }
-    segment->open_files.push_back(&in->item_open_file);
+    _segment->open_files.push_back(&in->item_open_file);
   }
 }
 
@@ -2173,7 +2220,7 @@ void ECommitted::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 } 
 
-void ECommitted::decode(bufferlist::const_iterator& bl)
+void ECommitted::decode(bufferlist::iterator& bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
@@ -2211,7 +2258,7 @@ void link_rollback::encode(bufferlist &bl) const
   ENCODE_FINISH(bl);
 }
 
-void link_rollback::decode(bufferlist::const_iterator &bl)
+void link_rollback::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 2, 2, bl);
   decode(reqid, bl);
@@ -2252,7 +2299,7 @@ void rmdir_rollback::encode(bufferlist& bl) const
   ENCODE_FINISH(bl);
 }
 
-void rmdir_rollback::decode(bufferlist::const_iterator& bl)
+void rmdir_rollback::decode(bufferlist::iterator& bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 2, 2, bl);
   decode(reqid, bl);
@@ -2293,7 +2340,7 @@ void rename_rollback::drec::encode(bufferlist &bl) const
   ENCODE_FINISH(bl);
 }
 
-void rename_rollback::drec::decode(bufferlist::const_iterator &bl)
+void rename_rollback::drec::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
   decode(dirfrag, bl);
@@ -2350,7 +2397,7 @@ void rename_rollback::encode(bufferlist &bl) const
   ENCODE_FINISH(bl);
 }
 
-void rename_rollback::decode(bufferlist::const_iterator &bl)
+void rename_rollback::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 2, 2, bl);
   decode(reqid, bl);
@@ -2402,7 +2449,7 @@ void ESlaveUpdate::encode(bufferlist &bl, uint64_t features) const
   ENCODE_FINISH(bl);
 } 
 
-void ESlaveUpdate::decode(bufferlist::const_iterator &bl)
+void ESlaveUpdate::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
@@ -2440,13 +2487,12 @@ void ESlaveUpdate::generate_test_instances(list<ESlaveUpdate*>& ls)
 void ESlaveUpdate::replay(MDSRank *mds)
 {
   MDSlaveUpdate *su;
-  auto&& segment = get_segment();
   switch (op) {
   case ESlaveUpdate::OP_PREPARE:
     dout(10) << "ESlaveUpdate.replay prepare " << reqid << " for mds." << master 
 	     << ": applying commit, saving rollback info" << dendl;
-    su = new MDSlaveUpdate(origop, rollback, segment->slave_updates);
-    commit.replay(mds, segment, su);
+    su = new MDSlaveUpdate(origop, rollback, _segment->slave_updates);
+    commit.replay(mds, _segment, su);
     mds->mdcache->add_uncommitted_slave_update(reqid, master, su);
     break;
 
@@ -2464,7 +2510,7 @@ void ESlaveUpdate::replay(MDSRank *mds)
   case ESlaveUpdate::OP_ROLLBACK:
     dout(10) << "ESlaveUpdate.replay abort " << reqid << " for mds." << master
 	     << ": applying rollback commit blob" << dendl;
-    commit.replay(mds, segment);
+    commit.replay(mds, _segment);
     su = mds->mdcache->get_uncommitted_slave_update(reqid, master);
     if (su)
       mds->mdcache->finish_uncommitted_slave_update(reqid, master);
@@ -2493,7 +2539,7 @@ void ESubtreeMap::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
  
-void ESubtreeMap::decode(bufferlist::const_iterator &bl)
+void ESubtreeMap::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(6, 5, 5, bl);
   if (struct_v >= 2)
@@ -2620,9 +2666,10 @@ void ESubtreeMap::replay(MDSRank *mds)
       }
     }
     
-    std::vector<CDir*> dirs;
-    mds->mdcache->get_subtrees(dirs);
-    for (const auto& dir : dirs) {
+    list<CDir*> subs;
+    mds->mdcache->list_subtrees(subs);
+    for (list<CDir*>::iterator p = subs.begin(); p != subs.end(); ++p) {
+      CDir *dir = *p;
       if (dir->get_dir_auth().first != mds->get_nodeid())
 	continue;
       if (subtrees.count(dir->dirfrag()) == 0) {
@@ -2636,7 +2683,7 @@ void ESubtreeMap::replay(MDSRank *mds)
       dout(0) << "journal subtrees: " << subtrees << dendl;
       dout(0) << "journal ambig_subtrees: " << ambiguous_subtrees << dendl;
       mds->mdcache->show_subtrees();
-      ceph_assert(!g_conf()->mds_debug_subtrees || errors == 0);
+      assert(!g_conf->mds_debug_subtrees || errors == 0);
     }
     return;
   }
@@ -2645,14 +2692,14 @@ void ESubtreeMap::replay(MDSRank *mds)
   
   // first, stick the spanning tree in my cache
   //metablob.print(*_dout);
-  metablob.replay(mds, get_segment());
+  metablob.replay(mds, _segment);
   
   // restore import/export maps
   for (map<dirfrag_t, vector<dirfrag_t> >::iterator p = subtrees.begin();
        p != subtrees.end();
        ++p) {
     CDir *dir = mds->mdcache->get_dirfrag(p->first);
-    ceph_assert(dir);
+    assert(dir);
     if (ambiguous_subtrees.count(p->first)) {
       // ambiguous!
       mds->mdcache->add_ambiguous_import(p->first, p->second);
@@ -2679,37 +2726,35 @@ void EFragment::replay(MDSRank *mds)
   dout(10) << "EFragment.replay " << op_name(op) << " " << ino << " " << basefrag << " by " << bits << dendl;
 
   list<CDir*> resultfrags;
-  MDSContext::vec waiters;
+  list<MDSInternalContextBase*> waiters;
+  list<frag_t> old_frags;
 
   // in may be NULL if it wasn't in our cache yet.  if it's a prepare
   // it will be once we replay the metablob , but first we need to
   // refragment anything we already have in the cache.
   CInode *in = mds->mdcache->get_inode(ino);
 
-  auto&& segment = get_segment();
   switch (op) {
   case OP_PREPARE:
-    mds->mdcache->add_uncommitted_fragment(dirfrag_t(ino, basefrag), bits, orig_frags, segment, &rollback);
+    mds->mdcache->add_uncommitted_fragment(dirfrag_t(ino, basefrag), bits, orig_frags, _segment, &rollback);
 
     if (in)
       mds->mdcache->adjust_dir_fragments(in, basefrag, bits, resultfrags, waiters, true);
     break;
 
-  case OP_ROLLBACK: {
-    frag_vec_t old_frags;
+  case OP_ROLLBACK:
     if (in) {
       in->dirfragtree.get_leaves_under(basefrag, old_frags);
       if (orig_frags.empty()) {
 	// old format EFragment
 	mds->mdcache->adjust_dir_fragments(in, basefrag, -bits, resultfrags, waiters, true);
       } else {
-	for (const auto& fg : orig_frags)
-	  mds->mdcache->force_dir_fragment(in, fg);
+	for (list<frag_t>::iterator p = orig_frags.begin(); p != orig_frags.end(); ++p)
+	  mds->mdcache->force_dir_fragment(in, *p);
       }
     }
-    mds->mdcache->rollback_uncommitted_fragment(dirfrag_t(ino, basefrag), std::move(old_frags));
+    mds->mdcache->rollback_uncommitted_fragment(dirfrag_t(ino, basefrag), old_frags);
     break;
-  }
 
   case OP_COMMIT:
   case OP_FINISH:
@@ -2720,8 +2765,8 @@ void EFragment::replay(MDSRank *mds)
     ceph_abort();
   }
 
-  metablob.replay(mds, segment);
-  if (in && g_conf()->mds_debug_frag)
+  metablob.replay(mds, _segment);
+  if (in && g_conf->mds_debug_frag)
     in->verify_dirfrags();
 }
 
@@ -2738,7 +2783,7 @@ void EFragment::encode(bufferlist &bl, uint64_t features) const {
   ENCODE_FINISH(bl);
 }
 
-void EFragment::decode(bufferlist::const_iterator &bl) {
+void EFragment::decode(bufferlist::iterator &bl) {
   DECODE_START_LEGACY_COMPAT_LEN(5, 4, 4, bl);
   if (struct_v >= 2)
     decode(stamp, bl);
@@ -2782,7 +2827,7 @@ void dirfrag_rollback::encode(bufferlist &bl) const
   ENCODE_FINISH(bl);
 }
 
-void dirfrag_rollback::decode(bufferlist::const_iterator &bl)
+void dirfrag_rollback::decode(bufferlist::iterator &bl)
 {
   DECODE_START(1, bl);
   decode(fnode, bl);
@@ -2799,18 +2844,17 @@ void dirfrag_rollback::decode(bufferlist::const_iterator &bl)
 void EExport::replay(MDSRank *mds)
 {
   dout(10) << "EExport.replay " << base << dendl;
-  auto&& segment = get_segment();
-  metablob.replay(mds, segment);
+  metablob.replay(mds, _segment);
   
   CDir *dir = mds->mdcache->get_dirfrag(base);
-  ceph_assert(dir);
+  assert(dir);
   
   set<CDir*> realbounds;
   for (set<dirfrag_t>::iterator p = bounds.begin();
        p != bounds.end();
        ++p) {
     CDir *bd = mds->mdcache->get_dirfrag(*p);
-    ceph_assert(bd);
+    assert(bd);
     realbounds.insert(bd);
   }
 
@@ -2831,7 +2875,7 @@ void EExport::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void EExport::decode(bufferlist::const_iterator &bl)
+void EExport::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
@@ -2871,29 +2915,28 @@ void EExport::generate_test_instances(list<EExport*>& ls)
 
 void EImportStart::update_segment()
 {
-  get_segment()->sessionmapv = cmapv;
+  _segment->sessionmapv = cmapv;
 }
 
 void EImportStart::replay(MDSRank *mds)
 {
   dout(10) << "EImportStart.replay " << base << " bounds " << bounds << dendl;
   //metablob.print(*_dout);
-  auto&& segment = get_segment();
-  metablob.replay(mds, segment);
+  metablob.replay(mds, _segment);
 
   // put in ambiguous import list
   mds->mdcache->add_ambiguous_import(base, bounds);
 
   // set auth partially to us so we don't trim it
   CDir *dir = mds->mdcache->get_dirfrag(base);
-  ceph_assert(dir);
+  assert(dir);
 
   set<CDir*> realbounds;
   for (vector<dirfrag_t>::iterator p = bounds.begin();
        p != bounds.end();
        ++p) {
     CDir *bd = mds->mdcache->get_dirfrag(*p);
-    ceph_assert(bd);
+    assert(bd);
     if (!bd->is_subtree_root())
       bd->state_clear(CDir::STATE_AUTH);
     realbounds.insert(bd);
@@ -2911,7 +2954,7 @@ void EImportStart::replay(MDSRank *mds)
 	     << " < " << cmapv << dendl;
     map<client_t,entity_inst_t> cm;
     map<client_t,client_metadata_t> cmm;
-    auto blp = client_map.cbegin();
+    auto blp = client_map.begin();
     using ceph::decode;
     decode(cm, blp);
     if (!blp.end())
@@ -2933,7 +2976,7 @@ void EImportStart::encode(bufferlist &bl, uint64_t features) const {
   ENCODE_FINISH(bl);
 }
 
-void EImportStart::decode(bufferlist::const_iterator &bl) {
+void EImportStart::decode(bufferlist::iterator &bl) {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
     decode(stamp, bl);
@@ -2974,7 +3017,7 @@ void EImportFinish::replay(MDSRank *mds)
       mds->mdcache->finish_ambiguous_import(base);
     } else {
       CDir *dir = mds->mdcache->get_dirfrag(base);
-      ceph_assert(dir);
+      assert(dir);
       vector<dirfrag_t> bounds;
       mds->mdcache->get_ambiguous_import_bounds(base, bounds);
       mds->mdcache->adjust_bounded_subtree_auth(dir, bounds, CDIR_AUTH_UNDEF);
@@ -3001,7 +3044,7 @@ void EImportFinish::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
 
-void EImportFinish::decode(bufferlist::const_iterator &bl)
+void EImportFinish::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(3, 3, 3, bl);
   if (struct_v >= 2)
@@ -3034,7 +3077,7 @@ void EResetJournal::encode(bufferlist& bl, uint64_t features) const
   ENCODE_FINISH(bl);
 }
  
-void EResetJournal::decode(bufferlist::const_iterator &bl)
+void EResetJournal::decode(bufferlist::iterator &bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
   decode(stamp, bl);
@@ -3084,7 +3127,7 @@ void ENoOp::encode(bufferlist &bl, uint64_t features) const
 }
 
 
-void ENoOp::decode(bufferlist::const_iterator &bl)
+void ENoOp::decode(bufferlist::iterator &bl)
 {
   DECODE_START(2, bl);
   decode(pad_size, bl);
@@ -3122,20 +3165,20 @@ bool EMetaBlob::rewrite_truncate_finish(MDSRank const *mds,
 {
   bool modified = false;
   map<inodeno_t, log_segment_seq_t> new_trunc_finish;
-  for (const auto& p : truncate_finish) {
-    auto q = old_to_new.find(p.second);
-    if (q != old_to_new.end()) {
+  for (std::map<inodeno_t, log_segment_seq_t>::iterator i = truncate_finish.begin();
+      i != truncate_finish.end(); ++i) {
+    if (old_to_new.count(i->second)) {
       dout(20) << __func__ << " applying segment seq mapping "
-        << p.second << " -> " << q->second << dendl;
-      new_trunc_finish.emplace(p.first, q->second);
+        << i->second << " -> " << old_to_new.find(i->second)->second << dendl;
+      new_trunc_finish[i->first] = old_to_new.find(i->second)->second;
       modified = true;
     } else {
       dout(20) << __func__ << " no segment seq mapping found for "
-        << p.second << dendl;
-      new_trunc_finish.insert(p);
+        << i->second << dendl;
+      new_trunc_finish[i->first] = i->second;
     }
   }
-  truncate_finish.swap(new_trunc_finish);
+  truncate_finish = new_trunc_finish;
 
   return modified;
 }

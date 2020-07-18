@@ -1,15 +1,6 @@
 import { Component, OnInit, TemplateRef, ViewChild } from '@angular/core';
 
-import { I18n } from '@ngx-translate/i18n-polyfill';
-
 import { ConfigurationService } from '../../../shared/api/configuration.service';
-import { CellTemplate } from '../../../shared/enum/cell-template.enum';
-import { CdTableAction } from '../../../shared/models/cd-table-action';
-import { CdTableColumn } from '../../../shared/models/cd-table-column';
-import { CdTableFetchDataContext } from '../../../shared/models/cd-table-fetch-data-context';
-import { CdTableSelection } from '../../../shared/models/cd-table-selection';
-import { Permission } from '../../../shared/models/permissions';
-import { AuthStorageService } from '../../../shared/services/auth-storage.service';
 
 @Component({
   selector: 'cd-configuration',
@@ -17,16 +8,15 @@ import { AuthStorageService } from '../../../shared/services/auth-storage.servic
   styleUrls: ['./configuration.component.scss']
 })
 export class ConfigurationComponent implements OnInit {
-  permission: Permission;
-  tableActions: CdTableAction[];
+  @ViewChild('arrayTmpl') arrayTmpl: TemplateRef<any>;
+
   data = [];
-  columns: CdTableColumn[];
-  selection = new CdTableSelection();
+  columns: any;
+
   filters = [
     {
-      label: this.i18n('Level'),
+      label: 'Level',
       prop: 'level',
-      initValue: 'basic',
       value: 'basic',
       options: ['basic', 'advanced', 'dev'],
       applyFilter: (row, value) => {
@@ -42,11 +32,10 @@ export class ConfigurationComponent implements OnInit {
       }
     },
     {
-      label: this.i18n('Service'),
+      label: 'Service',
       prop: 'services',
-      initValue: 'any',
       value: 'any',
-      options: ['any', 'mon', 'mgr', 'osd', 'mds', 'common', 'mds_client', 'rgw'],
+      options: ['mon', 'mgr', 'osd', 'mds', 'common', 'mds_client', 'rgw', 'any'],
       applyFilter: (row, value) => {
         if (value === 'any') {
           return true;
@@ -54,102 +43,37 @@ export class ConfigurationComponent implements OnInit {
 
         return row.services.includes(value);
       }
-    },
-    {
-      label: this.i18n('Source'),
-      prop: 'source',
-      initValue: 'any',
-      value: 'any',
-      options: ['any', 'mon'],
-      applyFilter: (row, value) => {
-        if (value === 'any') {
-          return true;
-        }
-
-        if (!row.hasOwnProperty('source')) {
-          return false;
-        }
-
-        return row.source.includes(value);
-      }
     }
   ];
 
-  @ViewChild('confValTpl')
-  public confValTpl: TemplateRef<any>;
-  @ViewChild('confFlagTpl')
-  public confFlagTpl: TemplateRef<any>;
-
-  constructor(
-    private authStorageService: AuthStorageService,
-    private configurationService: ConfigurationService,
-    private i18n: I18n
-  ) {
-    this.permission = this.authStorageService.getPermissions().configOpt;
-    const getConfigOptUri = () =>
-      this.selection.first() && `${encodeURIComponent(this.selection.first().name)}`;
-    const editAction: CdTableAction = {
-      permission: 'update',
-      icon: 'fa-pencil',
-      routerLink: () => `/configuration/edit/${getConfigOptUri()}`,
-      name: this.i18n('Edit'),
-      disable: () => !this.isEditable(this.selection)
-    };
-    this.tableActions = [editAction];
-  }
+  constructor(private configurationService: ConfigurationService) {}
 
   ngOnInit() {
     this.columns = [
-      { canAutoResize: true, prop: 'name', name: this.i18n('Name') },
-      { prop: 'desc', name: this.i18n('Description'), cellClass: 'wrap' },
-      {
-        prop: 'value',
-        name: this.i18n('Current value'),
-        cellClass: 'wrap',
-        cellTemplate: this.confValTpl
-      },
-      { prop: 'default', name: this.i18n('Default'), cellClass: 'wrap' },
-      {
-        prop: 'can_update_at_runtime',
-        name: this.i18n('Editable'),
-        cellTransformation: CellTemplate.checkIcon,
-        flexGrow: 0.4,
-        cellClass: 'text-center'
-      }
+      { flexGrow: 2, canAutoResize: true, prop: 'name' },
+      { flexGrow: 2, prop: 'desc', name: 'Description' },
+      { flexGrow: 2, prop: 'long_desc', name: 'Long description' },
+      { flexGrow: 1, prop: 'type' },
+      { flexGrow: 1, prop: 'level' },
+      { flexGrow: 1, prop: 'default' },
+      { flexGrow: 2, prop: 'daemon_default', name: 'Daemon default' },
+      { flexGrow: 1, prop: 'tags', name: 'Tags', cellTemplate: this.arrayTmpl },
+      { flexGrow: 1, prop: 'services', name: 'Services', cellTemplate: this.arrayTmpl },
+      { flexGrow: 1, prop: 'see_also', name: 'See_also', cellTemplate: this.arrayTmpl },
+      { flexGrow: 1, prop: 'max', name: 'Max' },
+      { flexGrow: 1, prop: 'min', name: 'Min' }
     ];
+
+    this.fetchData();
   }
 
-  updateSelection(selection: CdTableSelection) {
-    this.selection = selection;
-  }
-
-  getConfigurationList(context: CdTableFetchDataContext) {
-    this.configurationService.getConfigData().subscribe(
-      (data: any) => {
-        this.data = data;
-      },
-      () => {
-        context.error();
-      }
-    );
+  fetchData() {
+    this.configurationService.getConfigData().subscribe((data: any) => {
+      this.data = data;
+    });
   }
 
   updateFilter() {
     this.data = [...this.data];
-  }
-
-  resetFilter() {
-    this.filters.forEach((item) => {
-      item.value = item.initValue;
-    });
-    this.data = [...this.data];
-  }
-
-  isEditable(selection: CdTableSelection): boolean {
-    if (selection.selected.length !== 1) {
-      return false;
-    }
-
-    return selection.selected[0].can_update_at_runtime;
   }
 }

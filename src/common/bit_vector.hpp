@@ -12,7 +12,7 @@
 #define BIT_VECTOR_HPP
 
 #include "common/Formatter.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "include/encoding.h"
 #include <memory>
 #include <utility>
@@ -109,7 +109,7 @@ public:
       uint64_t index;
       compute_index(m_offset, &index, &m_shift);
 
-      ceph_assert(index == m_index || index == m_index + 1);
+      assert(index == m_index || index == m_index + 1);
       if (index > m_index) {
         m_index = index;
         ++m_data_iterator;
@@ -189,34 +189,34 @@ public:
   ConstReference operator[](uint64_t offset) const;
 
   void encode_header(bufferlist& bl) const;
-  void decode_header(bufferlist::const_iterator& it);
+  void decode_header(bufferlist::iterator& it);
   uint64_t get_header_length() const;
 
   void encode_data(bufferlist& bl, uint64_t data_byte_offset,
 		   uint64_t byte_length) const;
-  void decode_data(bufferlist::const_iterator& it, uint64_t data_byte_offset);
+  void decode_data(bufferlist::iterator& it, uint64_t byte_offset);
   void get_data_extents(uint64_t offset, uint64_t length,
                         uint64_t *data_byte_offset,
                         uint64_t *object_byte_offset,
                         uint64_t *byte_length) const;
 
   void encode_footer(bufferlist& bl) const;
-  void decode_footer(bufferlist::const_iterator& it);
+  void decode_footer(bufferlist::iterator& it);
   uint64_t get_footer_offset() const;
 
-  void decode_header_crc(bufferlist::const_iterator& it);
+  void decode_header_crc(bufferlist::iterator& it);
   void get_header_crc_extents(uint64_t *byte_offset,
                               uint64_t *byte_length) const;
 
   void encode_data_crcs(bufferlist& bl, uint64_t offset,
                         uint64_t length) const;
-  void decode_data_crcs(bufferlist::const_iterator& it, uint64_t offset);
+  void decode_data_crcs(bufferlist::iterator& it, uint64_t offset);
   void get_data_crcs_extents(uint64_t offset, uint64_t length,
                              uint64_t *byte_offset,
                              uint64_t *byte_length) const;
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& it);
+  void decode(bufferlist::iterator& it);
   void dump(Formatter *f) const;
 
   bool operator==(const BitVector &b) const;
@@ -224,7 +224,6 @@ public:
   static void generate_test_instances(std::list<BitVector *> &o);
 private:
   struct NoInitAllocator : public std::allocator<__u32> {
-    NoInitAllocator() {}
     NoInitAllocator(const std::allocator<__u32>& alloc)
       : std::allocator<__u32>(alloc) {
     }
@@ -316,12 +315,12 @@ void BitVector<_b>::encode_header(bufferlist& bl) const {
 }
 
 template <uint8_t _b>
-void BitVector<_b>::decode_header(bufferlist::const_iterator& it) {
+void BitVector<_b>::decode_header(bufferlist::iterator& it) {
   using ceph::decode;
   bufferlist header_bl;
   decode(header_bl, it);
 
-  auto header_it = header_bl.cbegin();
+  bufferlist::iterator header_it = header_bl.begin();
   uint64_t size;
   DECODE_START(1, header_it);
   decode(size, header_it);
@@ -340,9 +339,9 @@ uint64_t BitVector<_b>::get_header_length() const {
 template <uint8_t _b>
 void BitVector<_b>::encode_data(bufferlist& bl, uint64_t data_byte_offset,
 				uint64_t byte_length) const {
-  ceph_assert(data_byte_offset % BLOCK_SIZE == 0);
-  ceph_assert(data_byte_offset + byte_length == m_data.length() ||
-              byte_length % BLOCK_SIZE == 0);
+  assert(data_byte_offset % BLOCK_SIZE == 0);
+  assert(data_byte_offset + byte_length == m_data.length() ||
+         byte_length % BLOCK_SIZE == 0);
 
   uint64_t end_offset = data_byte_offset + byte_length;
   while (data_byte_offset < end_offset) {
@@ -359,9 +358,9 @@ void BitVector<_b>::encode_data(bufferlist& bl, uint64_t data_byte_offset,
 }
 
 template <uint8_t _b>
-void BitVector<_b>::decode_data(bufferlist::const_iterator& it,
+void BitVector<_b>::decode_data(bufferlist::iterator& it,
                                 uint64_t data_byte_offset) {
-  ceph_assert(data_byte_offset % BLOCK_SIZE == 0);
+  assert(data_byte_offset % BLOCK_SIZE == 0);
   if (it.end()) {
     return;
   }
@@ -397,7 +396,7 @@ void BitVector<_b>::decode_data(bufferlist::const_iterator& it,
     tail.substr_of(m_data, end_offset, m_data.length() - end_offset);
     data.append(tail);
   }
-  ceph_assert(data.length() == m_data.length());
+  assert(data.length() == m_data.length());
   data.swap(m_data);
 }
 
@@ -407,7 +406,7 @@ void BitVector<_b>::get_data_extents(uint64_t offset, uint64_t length,
                                      uint64_t *object_byte_offset,
                                      uint64_t *byte_length) const {
   // read BLOCK_SIZE-aligned chunks
-  ceph_assert(length > 0 && offset + length <= m_size);
+  assert(length > 0 && offset + length <= m_size);
   uint64_t shift;
   compute_index(offset, data_byte_offset, &shift);
   *data_byte_offset -= (*data_byte_offset % BLOCK_SIZE);
@@ -415,7 +414,7 @@ void BitVector<_b>::get_data_extents(uint64_t offset, uint64_t length,
   uint64_t end_offset;
   compute_index(offset + length - 1, &end_offset, &shift);
   end_offset += (BLOCK_SIZE - (end_offset % BLOCK_SIZE));
-  ceph_assert(*data_byte_offset <= end_offset);
+  assert(*data_byte_offset <= end_offset);
 
   *object_byte_offset = get_header_length() + *data_byte_offset;
   *byte_length = end_offset - *data_byte_offset;
@@ -439,14 +438,14 @@ void BitVector<_b>::encode_footer(bufferlist& bl) const {
 }
 
 template <uint8_t _b>
-void BitVector<_b>::decode_footer(bufferlist::const_iterator& it) {
+void BitVector<_b>::decode_footer(bufferlist::iterator& it) {
   using ceph::decode;
   bufferlist footer_bl;
   decode(footer_bl, it);
 
   m_crc_enabled = (footer_bl.length() > 0);
   if (m_crc_enabled) {
-    auto footer_it = footer_bl.cbegin();
+    bufferlist::iterator footer_it = footer_bl.begin();
     decode_header_crc(footer_it);
 
     __u32 data_src_size;
@@ -466,7 +465,7 @@ uint64_t BitVector<_b>::get_footer_offset() const {
 }
 
 template <uint8_t _b>
-void BitVector<_b>::decode_header_crc(bufferlist::const_iterator& it) {
+void BitVector<_b>::decode_header_crc(bufferlist::iterator& it) {
   if (it.get_remaining() > 0) {
     __u32 header_crc;
     ceph::decode(header_crc, it);
@@ -505,7 +504,7 @@ void BitVector<_b>::encode_data_crcs(bufferlist& bl, uint64_t offset,
 }
 
 template <uint8_t _b>
-void BitVector<_b>::decode_data_crcs(bufferlist::const_iterator& it,
+void BitVector<_b>::decode_data_crcs(bufferlist::iterator& it,
                                      uint64_t offset) {
   if (it.end()) {
     return;
@@ -561,7 +560,7 @@ void BitVector<_b>::encode(bufferlist& bl) const {
 }
 
 template <uint8_t _b>
-void BitVector<_b>::decode(bufferlist::const_iterator& it) {
+void BitVector<_b>::decode(bufferlist::iterator& it) {
   decode_header(it);
 
   bufferlist data_bl;
@@ -571,7 +570,7 @@ void BitVector<_b>::decode(bufferlist::const_iterator& it) {
 
   decode_footer(it);
 
-  auto data_it = data_bl.cbegin();
+  bufferlist::iterator data_it = data_bl.begin();
   decode_data(data_it, 0);
 }
 

@@ -43,11 +43,7 @@ static struct rte_pci_id virtio_pci_driver_id[] = {
 
 static struct spdk_pci_enum_ctx g_virtio_pci_drv = {
 	.driver = {
-		.drv_flags	= RTE_PCI_DRV_NEED_MAPPING
-#if RTE_VERSION >= RTE_VERSION_NUM(18, 8, 0, 0)
-		| RTE_PCI_DRV_WC_ACTIVATE
-#endif
-		,
+		.drv_flags	= RTE_PCI_DRV_NEED_MAPPING,
 		.id_table	= virtio_pci_driver_id,
 #if RTE_VERSION >= RTE_VERSION_NUM(16, 11, 0, 0)
 		.probe		= spdk_pci_device_init,

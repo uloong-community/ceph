@@ -44,7 +44,7 @@ class MOSDMap;
 #include "mon/MonOpRequest.h"
 #include <boost/functional/hash.hpp>
 // re-include our assert to clobber the system one; fix dout:
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 /// information about a particular peer's failure reports for one osd
 struct failure_reporter_t {
@@ -184,7 +184,7 @@ struct osdmap_manifest_t {
     ENCODE_FINISH(bl);
   }
 
-  void decode(bufferlist::const_iterator& bl)
+  void decode(bufferlist::iterator& bl)
   {
     DECODE_START(1, bl);
     decode(pinned, bl);
@@ -192,7 +192,7 @@ struct osdmap_manifest_t {
   }
 
   void decode(bufferlist& bl) {
-    auto p = bl.cbegin();
+    bufferlist::iterator p = bl.begin();
     decode(p);
   }
 
@@ -220,7 +220,6 @@ public:
   set<int>             pending_metadata_rm;
   map<int, failure_info_t> failure_info;
   map<int,utime_t>    down_pending_out;  // osd down -> out
-  bool priority_convert = false;
 
   map<int,double> osd_weight;
 
@@ -269,7 +268,7 @@ public:
       osdmap.check_pg_upmaps(cct, to_check, &to_cancel, &to_remap);
       // don't bother taking lock if nothing changes
       if (!to_cancel.empty() || !to_remap.empty()) {
-        std::lock_guard l(pending_inc_lock);
+        Mutex::Locker l(pending_inc_lock);
         osdmap.clean_pg_upmaps(cct, &pending_inc, to_cancel, to_remap);
       }
     }
@@ -389,7 +388,7 @@ public:
 private:
   void print_utilization(ostream &out, Formatter *f, bool tree) const;
 
-  bool check_source(MonOpRequestRef op, uuid_d fsid);
+  bool check_source(PaxosServiceMessage *m, uuid_d fsid);
  
   bool preprocess_get_osdmap(MonOpRequestRef op);
 
@@ -419,9 +418,6 @@ private:
 
   bool preprocess_pg_created(MonOpRequestRef op);
   bool prepare_pg_created(MonOpRequestRef op);
-
-  bool preprocess_pg_ready_to_merge(MonOpRequestRef op);
-  bool prepare_pg_ready_to_merge(MonOpRequestRef op);
 
   int _check_remove_pool(int64_t pool_id, const pg_pool_t &pool, ostream *ss);
   bool _check_become_tier(
@@ -474,7 +470,6 @@ private:
 				 ostream *ss);
   int prepare_pool_size(const unsigned pool_type,
 			const string &erasure_code_profile,
-                        uint8_t repl_size,
 			unsigned *size, unsigned *min_size,
 			ostream *ss);
   int prepare_pool_stripe_width(const unsigned pool_type,
@@ -482,14 +477,10 @@ private:
 				unsigned *stripe_width,
 				ostream *ss);
   int check_pg_num(int64_t pool, int pg_num, int size, ostream* ss);
-  int prepare_new_pool(string& name,
+  int prepare_new_pool(string& name, uint64_t auid,
 		       int crush_rule,
 		       const string &crush_rule_name,
                        unsigned pg_num, unsigned pgp_num,
-		       unsigned pg_num_min,
-                       uint64_t repl_size,
-		       const uint64_t target_size_bytes,
-		       const float target_size_ratio,
 		       const string &erasure_code_profile,
                        const unsigned pool_type,
                        const uint64_t expected_num_objects,
@@ -531,7 +522,7 @@ private:
       else if (r == -EAGAIN)
         cmon->dispatch(op);
       else
-	ceph_abort_msg("bad C_Booted return value");
+	assert(0 == "bad C_Booted return value");
     }
   };
 
@@ -548,7 +539,7 @@ private:
       else if (r == -EAGAIN)
 	osdmon->dispatch(op);
       else
-	ceph_abort_msg("bad C_ReplyMap return value");
+	assert(0 == "bad C_ReplyMap return value");
     }    
   };
   struct C_PoolOp : public C_MonOp {
@@ -569,7 +560,7 @@ private:
       else if (r == -EAGAIN)
 	osdmon->dispatch(op);
       else
-	ceph_abort_msg("bad C_PoolOp return value");
+	assert(0 == "bad C_PoolOp return value");
     }
   };
 
@@ -668,19 +659,9 @@ public:
 
   int prepare_command_pool_set(const cmdmap_t& cmdmap,
                                stringstream& ss);
-
   int prepare_command_pool_application(const string &prefix,
                                        const cmdmap_t& cmdmap,
                                        stringstream& ss);
-  int preprocess_command_pool_application(const string &prefix,
-                                          const cmdmap_t& cmdmap,
-                                          stringstream& ss,
-                                          bool *modified);
-  int _command_pool_application(const string &prefix,
-                                       const cmdmap_t& cmdmap,
-                                       stringstream& ss,
-                                       bool *modified,
-                                       bool preparing);
 
   bool handle_osd_timeouts(const utime_t &now,
 			   std::map<int,utime_t> &last_osd_report);
@@ -703,8 +684,7 @@ public:
   int get_inc(version_t ver, OSDMap::Incremental& inc);
   int get_full_from_pinned_map(version_t ver, bufferlist& bl);
 
-  epoch_t blacklist(const entity_addrvec_t& av, utime_t until);
-  epoch_t blacklist(entity_addr_t a, utime_t until);
+  epoch_t blacklist(const entity_addr_t& a, utime_t until);
 
   void dump_info(Formatter *f);
   int dump_osd_metadata(int osd, Formatter *f, ostream *err);
@@ -716,8 +696,6 @@ public:
   void do_application_enable(int64_t pool_id, const std::string &app_name,
 			     const std::string &app_key="",
 			     const std::string &app_value="");
-  void do_set_pool_opt(int64_t pool_id, pool_opts_t::key_t opt,
-		       pool_opts_t::value_t);
 
   void add_flag(int flag) {
     if (!(osdmap.flags & flag)) {
@@ -734,7 +712,6 @@ public:
       pending_inc.new_flags &= ~flag;
     }
   }
-  void convert_pool_priorities(void);
 };
 
 #endif

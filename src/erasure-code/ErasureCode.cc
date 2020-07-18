@@ -25,10 +25,11 @@
 #include "crush/CrushWrapper.h"
 #include "osd/osd_types.h"
 
-#define DEFAULT_RULE_ROOT "default"
-#define DEFAULT_RULE_FAILURE_DOMAIN "host"
 
 const unsigned ErasureCode::SIMD_ALIGN = 32;
+
+#define DEFAULT_RULE_ROOT "default"
+#define DEFAULT_RULE_FAILURE_DOMAIN "host"
 
 int ErasureCode::init(
   ErasureCodeProfile &profile,
@@ -150,7 +151,7 @@ int ErasureCode::encode_prepare(const bufferlist &raw,
     bufferlist &chunk = encoded[chunk_index(i)];
     chunk.substr_of(prepared, i * blocksize, blocksize);
     chunk.rebuild_aligned_size_and_memory(blocksize, SIMD_ALIGN);
-    ceph_assert(chunk.is_contiguous());
+    assert(chunk.is_contiguous());
   }
   if (padded_chunks) {
     unsigned remainder = raw.length() - (k - padded_chunks) * blocksize;
@@ -195,7 +196,7 @@ int ErasureCode::encode(const set<int> &want_to_encode,
 int ErasureCode::encode_chunks(const set<int> &want_to_encode,
                                map<int, bufferlist> *encoded)
 {
-  ceph_abort_msg("ErasureCode::encode_chunks not implemented");
+  assert("ErasureCode::encode_chunks not implemented" == 0);
 }
  
 int ErasureCode::_decode(const set<int> &want_to_read,
@@ -247,7 +248,7 @@ int ErasureCode::decode_chunks(const set<int> &want_to_read,
                                const map<int, bufferlist> &chunks,
                                map<int, bufferlist> *decoded)
 {
-  ceph_abort_msg("ErasureCode::decode_chunks not implemented");
+  assert("ErasureCode::decode_chunks not implemented" == 0);
 }
 
 int ErasureCode::parse(const ErasureCodeProfile &profile,

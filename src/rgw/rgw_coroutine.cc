@@ -1,11 +1,9 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
 
 #include "common/ceph_json.h"
 #include "rgw_coroutine.h"
 
 // re-include our assert to clobber the system one; fix dout:
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #include <boost/asio/yield.hpp>
 
@@ -112,7 +110,7 @@ void RGWCompletionManager::go_down()
 void RGWCompletionManager::wait_interval(void *opaque, const utime_t& interval, void *user_info)
 {
   Mutex::Locker l(lock);
-  ceph_assert(waiters.find(opaque) == waiters.end());
+  assert(waiters.find(opaque) == waiters.end());
   waiters[opaque] = user_info;
   timer.add_event_after(interval, new WaitContext(this, opaque));
 }
@@ -224,7 +222,7 @@ int RGWCoroutinesStack::operate(RGWCoroutinesEnv *_env)
   RGWCoroutine *op = *pos;
   op->stack = this;
   ldout(cct, 20) << *op << ": operate()" << dendl;
-  int r = op->operate_wrapper();
+  int r = op->operate();
   if (r < 0) {
     ldout(cct, 20) << *op << ": operate() returned r=" << r << dendl;
   }
@@ -244,7 +242,7 @@ int RGWCoroutinesStack::operate(RGWCoroutinesEnv *_env)
   }
 
   /* should r ever be negative at this point? */
-  ceph_assert(r >= 0);
+  assert(r >= 0);
 
   return 0;
 }
@@ -432,7 +430,7 @@ bool RGWCoroutinesStack::collect(int *ret, RGWCoroutinesStack *skip_stack) /* re
 
 static void _aio_completion_notifier_cb(librados::completion_t cb, void *arg)
 {
-  (static_cast<RGWAioCompletionNotifier *>(arg))->cb();
+  ((RGWAioCompletionNotifier *)arg)->cb();
 }
 
 RGWAioCompletionNotifier::RGWAioCompletionNotifier(RGWCompletionManager *_mgr, const rgw_io_id& _io_id, void *_user_data) : completion_mgr(_mgr),
@@ -532,8 +530,8 @@ bool RGWCoroutinesStack::consume_io_finish(const rgw_io_id& io_id)
 void RGWCoroutinesManager::handle_unblocked_stack(set<RGWCoroutinesStack *>& context_stacks, list<RGWCoroutinesStack *>& scheduled_stacks,
                                                   RGWCompletionManager::io_completion& io, int *blocked_count)
 {
-  ceph_assert(lock.is_wlocked());
-  RGWCoroutinesStack *stack = static_cast<RGWCoroutinesStack *>(io.user_info);
+  assert(lock.is_wlocked());
+  RGWCoroutinesStack *stack = (RGWCoroutinesStack *)io.user_info;
   if (context_stacks.find(stack) == context_stacks.end()) {
     return;
   }
@@ -564,7 +562,7 @@ void RGWCoroutinesManager::schedule(RGWCoroutinesEnv *env, RGWCoroutinesStack *s
 
 void RGWCoroutinesManager::_schedule(RGWCoroutinesEnv *env, RGWCoroutinesStack *stack)
 {
-  ceph_assert(lock.is_wlocked());
+  assert(lock.is_wlocked());
   if (!stack->is_scheduled) {
     env->scheduled_stacks->push_back(stack);
     stack->set_is_scheduled(true);
@@ -734,7 +732,7 @@ next:
     lderr(cct) << __func__ << "(): ERROR: deadlock detected, dumping remaining coroutines:\n";
     formatter.flush(*_dout);
     *_dout << dendl;
-    ceph_assert(context_stacks.empty() || going_down); // assert on deadlock
+    assert(context_stacks.empty() || going_down); // assert on deadlock
   }
 
   for (auto stack : context_stacks) {
@@ -874,7 +872,12 @@ void RGWCoroutinesManagerRegistry::dump(Formatter *f) const {
 
 void RGWCoroutine::call(RGWCoroutine *op)
 {
-  stack->call(op);
+  if (op) {
+    stack->call(op);
+  } else {
+    // the call()er expects this to set a retcode
+    retcode = 0;
+  }
 }
 
 RGWCoroutinesStack *RGWCoroutine::spawn(RGWCoroutine *op, bool wait)
@@ -925,7 +928,7 @@ ostream& operator<<(ostream& out, const RGWCoroutine& cr)
 bool RGWCoroutine::drain_children(int num_cr_left, RGWCoroutinesStack *skip_stack)
 {
   bool done = false;
-  ceph_assert(num_cr_left >= 0);
+  assert(num_cr_left >= 0);
   if (num_cr_left == 0 && skip_stack) {
     num_cr_left = 1;
   }

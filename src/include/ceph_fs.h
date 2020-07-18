@@ -73,23 +73,6 @@ struct ceph_dir_layout {
 #define CEPH_AUTH_NONE	 	0x1
 #define CEPH_AUTH_CEPHX	 	0x2
 
-/* msgr2 protocol modes */
-#define CEPH_CON_MODE_UNKNOWN 0x0
-#define CEPH_CON_MODE_CRC     0x1
-#define CEPH_CON_MODE_SECURE  0x2
-
-extern const char *ceph_con_mode_name(int con_mode);
-
-/*  For options with "_", like: GSS_GSS
-    which means: Mode/Protocol to validate "authentication_authorization",
-    where:
-      - Authentication: Verifying the identity of an entity.
-      - Authorization:  Verifying that an authenticated entity has
-                        the right to access a particular resource.
-*/ 
-#define CEPH_AUTH_GSS     0x4
-#define CEPH_AUTH_GSS_GSS CEPH_AUTH_GSS
-
 #define CEPH_AUTH_UID_DEFAULT ((__u64) -1)
 
 
@@ -128,8 +111,6 @@ extern const char *ceph_con_mode_name(int con_mode);
 #define CEPH_MSG_CLIENT_REQUEST         24
 #define CEPH_MSG_CLIENT_REQUEST_FORWARD 25
 #define CEPH_MSG_CLIENT_REPLY           26
-#define CEPH_MSG_CLIENT_RECLAIM		27
-#define CEPH_MSG_CLIENT_RECLAIM_REPLY   28
 #define CEPH_MSG_CLIENT_CAPS            0x310
 #define CEPH_MSG_CLIENT_LEASE           0x311
 #define CEPH_MSG_CLIENT_SNAP            0x312
@@ -202,7 +183,7 @@ struct ceph_mon_poolop {
 	struct ceph_fsid fsid;
 	__le32 pool;
 	__le32 op;
-	__le64 __old_auid;  // obsolete
+	__le64 auid;
 	__le64 snapid;
 	__le32 name_len;
 } __attribute__ ((packed));
@@ -255,9 +236,8 @@ struct ceph_mon_subscribe_ack {
 #define CEPH_MDSMAP_ALLOW_SNAPS                  (1<<1)  /* cluster allowed to create snapshots */
 /* deprecated #define CEPH_MDSMAP_ALLOW_MULTIMDS (1<<2) cluster allowed to have >1 active MDS */
 /* deprecated #define CEPH_MDSMAP_ALLOW_DIRFRAGS (1<<3) cluster allowed to fragment directories */
-#define CEPH_MDSMAP_ALLOW_MULTIMDS_SNAPS	     (1<<4)  /* cluster alllowed to enable MULTIMDS
-                                                            and SNAPS at the same time */
-#define CEPH_MDSMAP_ALLOW_STANDBY_REPLAY         (1<<5)  /* cluster alllowed to enable MULTIMDS */
+#define CEPH_MDSMAP_ALLOW_MULTIMDS_SNAPS	 (1<<4)  /* cluster alllowed to enable MULTIMDS
+							    and SNAPS at the same time */
 
 #define CEPH_MDSMAP_DEFAULTS (CEPH_MDSMAP_ALLOW_SNAPS | \
 			      CEPH_MDSMAP_ALLOW_MULTIMDS_SNAPS)
@@ -329,9 +309,6 @@ enum {
 	CEPH_SESSION_REJECT,
         CEPH_SESSION_REQUEST_FLUSH_MDLOG
 };
-
-// flags for state reclaim
-#define CEPH_RECLAIM_RESET	1
 
 extern const char *ceph_session_op_name(int op);
 
@@ -419,7 +396,6 @@ extern const char *ceph_mds_op_name(int op);
 #define CEPH_O_CREAT           00000100
 #define CEPH_O_EXCL            00000200
 #define CEPH_O_TRUNC           00001000
-#define CEPH_O_LAZY            00020000
 #define CEPH_O_DIRECTORY       00200000
 #define CEPH_O_NOFOLLOW        00400000
 
@@ -518,7 +494,7 @@ struct ceph_mds_request_head_legacy {
 } __attribute__ ((packed));
 
 /*
- * Note that this is embedded wthin ceph_mds_request_head. Also, compatibility
+ * Note that this is embedded wthin ceph_mds_request_head. Also, compatability
  * with the ceph_mds_request_args_legacy must be maintained!
  */
 union ceph_mds_request_args {

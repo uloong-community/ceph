@@ -1,9 +1,9 @@
 set -e
 
 : ${SPDK_VHOST_VERBOSE=false}
-: ${QEMU_PREFIX="/usr/local/qemu/spdk-2.12"}
+: ${QEMU_PREFIX="/usr/local/qemu/spdk-2.12-pre"}
 
-BASE_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
+BASE_DIR=$(readlink -f $(dirname $0))
 
 # Default running dir -> spdk/..
 [[ -z "$TEST_DIR" ]] && TEST_DIR=$BASE_DIR/../../../../
@@ -121,9 +121,7 @@ function spdk_vhost_run()
 				assert_number "$vhost_num"
 				;;
 			--conf-path=*) local vhost_conf_path="${param#*=}" ;;
-			--json-path=*) local vhost_json_path="${param#*=}" ;;
 			--memory=*) local memory=${param#*=} ;;
-			--no-pci*) local no_pci="-u" ;;
 			*)
 				error "Invalid parameter '$param'"
 				return 1
@@ -132,6 +130,10 @@ function spdk_vhost_run()
 	done
 
 	local vhost_dir="$(get_vhost_dir $vhost_num)"
+	if [[ -z "$vhost_conf_path" ]]; then
+		error "Missing mandatory parameter '--conf-path'"
+		return 1
+	fi
 	local vhost_app="$SPDK_BUILD_DIR/app/vhost/vhost"
 	local vhost_log_file="$vhost_dir/vhost.log"
 	local vhost_pid_file="$vhost_dir/vhost.pid"
@@ -159,14 +161,13 @@ function spdk_vhost_run()
 		return 1
 	fi
 
-	local cmd="$vhost_app -m $reactor_mask -p $master_core -s $memory -r $vhost_dir/rpc.sock $no_pci"
-	if [[ -n "$vhost_conf_path" ]]; then
-		cp $vhost_conf_template $vhost_conf_file
-		$SPDK_BUILD_DIR/scripts/gen_nvme.sh >> $vhost_conf_file
-		cmd="$vhost_app -m $reactor_mask -p $master_core -c $vhost_conf_file -s $memory -r $vhost_dir/rpc.sock $no_pci"
-	fi
+	cp $vhost_conf_template $vhost_conf_file
+	$SPDK_BUILD_DIR/scripts/gen_nvme.sh >> $vhost_conf_file
+
+	local cmd="$vhost_app -m $reactor_mask -p $master_core -c $vhost_conf_file -s $memory -r $vhost_dir/rpc.sock"
 
 	notice "Loging to:   $vhost_log_file"
+	notice "Config file: $vhost_conf_file"
 	notice "Socket:      $vhost_socket"
 	notice "Command:     $cmd"
 
@@ -177,20 +178,10 @@ function spdk_vhost_run()
 
 	notice "waiting for app to run..."
 	waitforlisten "$vhost_pid" "$vhost_dir/rpc.sock"
-	#do not generate nvmes if pci access is disabled
-	if [[ -z "$vhost_conf_path" ]] && [[ -z "$no_pci" ]]; then
-		$SPDK_BUILD_DIR/scripts/gen_nvme.sh "--json" | $SPDK_BUILD_DIR/scripts/rpc.py\
-		 -s $vhost_dir/rpc.sock load_subsystem_config
-	fi
-
-	if [[ -n "$vhost_json_path" ]]; then
-		$SPDK_BUILD_DIR/scripts/rpc.py -s $vhost_dir/rpc.sock load_config < "$vhost_json_path/conf.json"
-	fi
-
 	notice "vhost started - pid=$vhost_pid"
 	timing_exit vhost_start
 
-	rm -f $vhost_conf_file
+	rm $vhost_conf_file
 }
 
 function spdk_vhost_kill()
@@ -323,7 +314,7 @@ function vm_ssh()
 	local ssh_config="$VM_BASE_DIR/ssh_config"
 
 	local ssh_cmd="ssh -i $SPDK_VHOST_SSH_KEY_FILE -F $ssh_config \
-		-p $(vm_ssh_socket $1) $VM_SSH_OPTIONS 127.0.0.1"
+		-p $(vm_ssh_socket $1) 127.0.0.1"
 
 	shift
 	$ssh_cmd "$@"
@@ -385,9 +376,10 @@ function vm_os_booted()
 		return 1
 	fi
 
-	if ! VM_SSH_OPTIONS="-o ControlMaster=no" vm_ssh $1 "true" 2>/dev/null; then
-		# Shutdown existing master. Ignore errors as it might not exist.
-		VM_SSH_OPTIONS="-O exit" vm_ssh $1 "true" 2>/dev/null
+	# Shutdown existing master. Ignore errors as it might not exist.
+	ssh -O exit -F $VM_BASE_DIR/ssh_config -p $(vm_ssh_socket $1) 127.0.0.1 2> /dev/null || true
+
+	if ! vm_ssh $1 "true" 2>/dev/null; then
 		return 1
 	fi
 
@@ -542,7 +534,6 @@ function vm_setup()
 				incoming=*) local vm_incoming="${OPTARG#*=}" ;;
 				migrate-to=*) local vm_migrate_to="${OPTARG#*=}" ;;
 				vhost-num=*) local vhost_dir="$(get_vhost_dir ${OPTARG#*=})" ;;
-				spdk-boot=*) local boot_from="${OPTARG#*=}" ;;
 				*)
 					error "unknown argument $OPTARG"
 					return 1
@@ -634,7 +625,7 @@ function vm_setup()
 	local task_mask=${!qemu_mask_param}
 
 	notice "TASK MASK: $task_mask"
-	local cmd="taskset -a -c $task_mask $QEMU_PREFIX/bin/qemu-system-x86_64 ${eol}"
+	local cmd="taskset -a $task_mask $QEMU_PREFIX/bin/qemu-system-x86_64 ${eol}"
 	local vm_socket_offset=$(( 10000 + 100 * vm_num ))
 
 	local ssh_socket=$(( vm_socket_offset + 0 ))
@@ -647,20 +638,9 @@ function vm_setup()
 	local cpu_num=0
 
 	set +x
-	# cpu list for taskset can be comma separated or range
-	# or both at the same time, so first split on commas
-	cpu_list=$(echo $task_mask | tr "," "\n")
-	queue_number=0
-	for c in $cpu_list; do
-		# if range is detected - count how many cpus
-		if [[ $c =~ [0-9]+-[0-9]+ ]]; then
-			val=$(($c-1))
-			val=${val#-}
-		else
-			val=1
-		fi
-		cpu_num=$((cpu_num+val))
-		queue_number=$((queue_number+val))
+	for ((cpu=0; cpu<$(nproc --all); cpu++))
+	do
+		(($task_mask&1<<$cpu)) && ((cpu_num++)) || :
 	done
 
 	if [ -z $queue_number ]; then
@@ -670,7 +650,6 @@ function vm_setup()
 	$shell_restore_x
 
 	local node_num=${!qemu_numa_node_param}
-	local boot_disk_present=false
 	notice "NUMA NODE: $node_num"
 	cmd+="-m $guest_memory --enable-kvm -cpu host -smp $cpu_num -vga std -vnc :$vnc_socket -daemonize ${eol}"
 	cmd+="-object memory-backend-file,id=mem,size=${guest_memory}M,mem-path=/dev/hugepages,share=on,prealloc=yes,host-nodes=$node_num,policy=bind ${eol}"
@@ -683,10 +662,8 @@ function vm_setup()
 	cmd+="-D $vm_dir/qemu.log ${eol}"
 	cmd+="-net user,hostfwd=tcp::$ssh_socket-:22,hostfwd=tcp::$fio_socket-:8765 ${eol}"
 	cmd+="-net nic ${eol}"
-	if [[ -z "$boot_from" ]]; then
-		cmd+="-drive file=$os,if=none,id=os_disk ${eol}"
-		cmd+="-device ide-hd,drive=os_disk,bootindex=0 ${eol}"
-	fi
+	cmd+="-drive file=$os,if=none,id=os_disk ${eol}"
+	cmd+="-device ide-hd,drive=os_disk,bootindex=0 ${eol}"
 
 	if ( [[ $disks == '' ]] && [[ $disk_type_g == virtio* ]] ); then
 		disks=1
@@ -710,8 +687,8 @@ function vm_setup()
 					local raw_disk=$(readlink -f $disk)
 				fi
 
-				# Create disk file if it not exist or it is smaller than 1G
-				if ( [[ -f $raw_disk ]] && [[ $(stat --printf="%s" $raw_disk) -lt $((1024 * 1024 * 1024)) ]] ) || \
+				# Create disk file if it not exist or it is smaller than 10G
+				if ( [[ -f $raw_disk ]] && [[ $(stat --printf="%s" $raw_disk) -lt $((1024 * 1024 * 1024 * 10)) ]] ) || \
 					[[ ! -e $raw_disk ]]; then
 					if [[ $raw_disk =~ /dev/.* ]]; then
 						error \
@@ -721,7 +698,7 @@ function vm_setup()
 					fi
 
 					notice "Creating Virtio disc $raw_disk"
-					dd if=/dev/zero of=$raw_disk bs=1024k count=1024
+					dd if=/dev/zero of=$raw_disk bs=1024k count=10240
 				else
 					notice "Using existing image $raw_disk"
 				fi
@@ -733,22 +710,12 @@ function vm_setup()
 			spdk_vhost_scsi)
 				notice "using socket $vhost_dir/naa.$disk.$vm_num"
 				cmd+="-chardev socket,id=char_$disk,path=$vhost_dir/naa.$disk.$vm_num ${eol}"
-				cmd+="-device vhost-user-scsi-pci,id=scsi_$disk,num_queues=$queue_number,chardev=char_$disk"
-				if [[ "$disk" == "$boot_from" ]]; then
-					cmd+=",bootindex=0"
-					boot_disk_present=true
-				fi
-				cmd+=" ${eol}"
+				cmd+="-device vhost-user-scsi-pci,id=scsi_$disk,num_queues=$queue_number,chardev=char_$disk ${eol}"
 				;;
 			spdk_vhost_blk)
 				notice "using socket $vhost_dir/naa.$disk.$vm_num"
 				cmd+="-chardev socket,id=char_$disk,path=$vhost_dir/naa.$disk.$vm_num ${eol}"
-				cmd+="-device vhost-user-blk-pci,num-queues=$queue_number,chardev=char_$disk"
-				if [[ "$disk" == "$boot_from" ]]; then
-					cmd+=",bootindex=0"
-					boot_disk_present=true
-				fi
-				cmd+=" ${eol}"
+				cmd+="-device vhost-user-blk-pci,num-queues=$queue_number,chardev=char_$disk,config-ro=$read_only ${eol}"
 				;;
 			kernel_vhost)
 				if [[ -z $disk ]]; then
@@ -759,18 +726,13 @@ function vm_setup()
 					return 1
 				fi
 				notice "Using kernel vhost disk wwn=$disk"
-				cmd+=" -device vhost-scsi-pci,wwpn=$disk,num_queues=$queue_number ${eol}"
+				cmd+=" -device vhost-scsi-pci,wwpn=$disk ${eol}"
 				;;
 			*)
 				error "unknown mode '$disk_type', use: virtio, spdk_vhost_scsi, spdk_vhost_blk or kernel_vhost"
 				return 1
 		esac
 	done
-
-	if [[ -n $boot_from ]] && [[ $boot_disk_present == false ]]; then
-		error "Boot from $boot_from is selected but device is not present"
-		return 1
-	fi
 
 	[[ ! -z $qemu_args ]] && cmd+=" $qemu_args ${eol}"
 	# remove last $eol
@@ -928,8 +890,6 @@ function vm_wait_for_boot()
 		done
 		echo ""
 		notice "VM$vm_num ready"
-		#Change Timeout for stopping services to prevent lengthy powerdowns
-		vm_ssh $vm_num "echo 'DefaultTimeoutStopSec=10' >> /etc/systemd/system.conf; systemctl daemon-reexec"
 	done
 
 	notice "all VMs ready"
@@ -1029,7 +989,6 @@ function run_fio()
 				mkdir -p $out
 				;;
 			--local) run_server_mode=false ;;
-			--json) json="--json" ;;
 		*)
 			error "Invalid argument '$arg'"
 			return 1
@@ -1073,9 +1032,9 @@ function run_fio()
 		return 0
 	fi
 
-	$SPDK_BUILD_DIR/test/vhost/common/run_fio.py --job-file=/root/$job_fname \
+	python $SPDK_BUILD_DIR/test/vhost/common/run_fio.py --job-file=/root/$job_fname \
 		$([[ ! -z "$fio_bin" ]] && echo "--fio-bin=$fio_bin") \
-		--out=$out $json ${fio_disks%,}
+		--out=$out ${fio_disks%,}
 }
 
 # Shutdown or kill any running VM and SPDK APP.

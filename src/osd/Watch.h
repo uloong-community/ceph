@@ -14,8 +14,10 @@
 #ifndef CEPH_WATCH_H
 #define CEPH_WATCH_H
 
+#include "include/memory.h"
 #include <set>
-#include "msg/Connection.h"
+
+#include "msg/Messenger.h"
 #include "include/Context.h"
 
 enum WatcherState {
@@ -31,12 +33,12 @@ struct ObjectContext;
 class MWatchNotify;
 
 class Watch;
-typedef std::shared_ptr<Watch> WatchRef;
-typedef std::weak_ptr<Watch> WWatchRef;
+typedef ceph::shared_ptr<Watch> WatchRef;
+typedef ceph::weak_ptr<Watch> WWatchRef;
 
 class Notify;
-typedef std::shared_ptr<Notify> NotifyRef;
-typedef std::weak_ptr<Notify> WNotifyRef;
+typedef ceph::shared_ptr<Notify> NotifyRef;
+typedef ceph::weak_ptr<Notify> WNotifyRef;
 
 struct CancelableContext;
 
@@ -153,7 +155,7 @@ class Watch {
 
   OSDService *osd;
   boost::intrusive_ptr<PrimaryLogPG> pg;
-  std::shared_ptr<ObjectContext> obc;
+  ceph::shared_ptr<ObjectContext> obc;
 
   std::map<uint64_t, NotifyRef> in_progress_notifies;
 
@@ -170,7 +172,7 @@ class Watch {
 
   Watch(
     PrimaryLogPG *pg, OSDService *osd,
-    std::shared_ptr<ObjectContext> obc, uint32_t timeout,
+    ceph::shared_ptr<ObjectContext> obc, uint32_t timeout,
     uint64_t cookie, entity_name_t entity,
     const entity_addr_t& addr);
 
@@ -209,7 +211,7 @@ public:
   std::ostream& gen_dbg_prefix(std::ostream& out);
   static WatchRef makeWatchRef(
     PrimaryLogPG *pg, OSDService *osd,
-    std::shared_ptr<ObjectContext> obc, uint32_t timeout, uint64_t cookie, entity_name_t entity, const entity_addr_t &addr);
+    ceph::shared_ptr<ObjectContext> obc, uint32_t timeout, uint64_t cookie, entity_name_t entity, const entity_addr_t &addr);
   void set_self(WatchRef _self) {
     self = _self;
   }
@@ -217,7 +219,7 @@ public:
   /// Does not grant a ref count!
   boost::intrusive_ptr<PrimaryLogPG> get_pg() { return pg; }
 
-  std::shared_ptr<ObjectContext> get_obc() { return obc; }
+  ceph::shared_ptr<ObjectContext> get_obc() { return obc; }
 
   uint64_t get_cookie() const { return cookie; }
   entity_name_t get_entity() const { return entity; }
@@ -274,7 +276,7 @@ class WatchConState {
   std::set<WatchRef> watches;
 public:
   CephContext* cct;
-  explicit WatchConState(CephContext* cct) : lock("WatchConState"), cct(cct) {}
+  WatchConState(CephContext* cct) : lock("WatchConState"), cct(cct) {}
 
   /// Add a watch
   void addWatch(

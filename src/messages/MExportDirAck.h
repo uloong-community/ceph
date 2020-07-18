@@ -16,33 +16,30 @@
 #define CEPH_MEXPORTDIRACK_H
 
 #include "MExportDir.h"
-#include "msg/Message.h"
 
-class MExportDirAck : public MessageInstance<MExportDirAck> {
+class MExportDirAck : public Message {
 public:
-  friend factory;
-
   dirfrag_t dirfrag;
   bufferlist imported_caps;
 
-  dirfrag_t get_dirfrag() const { return dirfrag; }
+  dirfrag_t get_dirfrag() { return dirfrag; }
   
-protected:
-  MExportDirAck() : MessageInstance(MSG_MDS_EXPORTDIRACK) {}
+  MExportDirAck() : Message(MSG_MDS_EXPORTDIRACK) {}
   MExportDirAck(dirfrag_t df, uint64_t tid) :
-    MessageInstance(MSG_MDS_EXPORTDIRACK), dirfrag(df) {
+    Message(MSG_MDS_EXPORTDIRACK), dirfrag(df) {
     set_tid(tid);
   }
+private:
   ~MExportDirAck() override {}
 
 public:
-  std::string_view get_type_name() const override { return "ExAck"; }
+  const char *get_type_name() const override { return "ExAck"; }
     void print(ostream& o) const override {
     o << "export_ack(" << dirfrag << ")";
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(dirfrag, p);
     decode(imported_caps, p);
   }

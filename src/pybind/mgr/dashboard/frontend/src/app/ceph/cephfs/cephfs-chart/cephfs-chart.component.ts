@@ -11,15 +11,12 @@ import { ChartTooltip } from '../../../shared/models/chart-tooltip';
   styleUrls: ['./cephfs-chart.component.scss']
 })
 export class CephfsChartComponent implements OnChanges, OnInit {
-  @ViewChild('chartCanvas')
-  chartCanvas: ElementRef;
-  @ViewChild('chartTooltip')
-  chartTooltip: ElementRef;
+  @ViewChild('chartCanvas') chartCanvas: ElementRef;
+  @ViewChild('chartTooltip') chartTooltip: ElementRef;
 
-  @Input()
-  mdsCounter: any;
+  @Input() mdsCounter: any;
 
-  lhsCounter = 'mds_mem.ino';
+  lhsCounter = 'mds.inodes';
   rhsCounter = 'mds_server.handle_client_request';
 
   chart: any;
@@ -89,9 +86,6 @@ export class CephfsChartComponent implements OnChanges, OnInit {
                 displayFormats: {
                   quarter: 'MMM YYYY'
                 }
-              },
-              ticks: {
-                maxRotation: 0
               }
             }
           ],

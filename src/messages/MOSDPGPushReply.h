@@ -17,12 +17,9 @@
 
 #include "MOSDFastDispatchOp.h"
 
-class MOSDPGPushReply : public MessageInstance<MOSDPGPushReply, MOSDFastDispatchOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 3;
-  static constexpr int COMPAT_VERSION = 2;
+class MOSDPGPushReply : public MOSDFastDispatchOp {
+  static const int HEAD_VERSION = 3;
+  static const int COMPAT_VERSION = 2;
 
 public:
   pg_shard_t from;
@@ -42,7 +39,7 @@ public:
   }
 
   MOSDPGPushReply()
-    : MessageInstance(MSG_OSD_PG_PUSH_REPLY, HEAD_VERSION, COMPAT_VERSION),
+    : MOSDFastDispatchOp(MSG_OSD_PG_PUSH_REPLY, HEAD_VERSION, COMPAT_VERSION),
       cost(0)
     {}
 
@@ -60,7 +57,7 @@ public:
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(pgid.pgid, p);
     decode(map_epoch, p);
     decode(replies, p);
@@ -92,7 +89,7 @@ public:
     out << ")";
   }
 
-  std::string_view get_type_name() const override { return "MOSDPGPushReply"; }
+  const char *get_type_name() const override { return "MOSDPGPushReply"; }
 };
 
 #endif

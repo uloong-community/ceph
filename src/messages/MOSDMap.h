@@ -20,12 +20,10 @@
 #include "osd/OSDMap.h"
 #include "include/ceph_features.h"
 
-class MOSDMap : public MessageInstance<MOSDMap> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 4;
-  static constexpr int COMPAT_VERSION = 3;
+class MOSDMap : public Message {
+
+  static const int HEAD_VERSION = 4;
+  static const int COMPAT_VERSION = 3;
 
  public:
   uuid_d fsid;
@@ -65,9 +63,9 @@ private:
   }
 
 
-  MOSDMap() : MessageInstance(CEPH_MSG_OSD_MAP, HEAD_VERSION, COMPAT_VERSION) { }
+  MOSDMap() : Message(CEPH_MSG_OSD_MAP, HEAD_VERSION, COMPAT_VERSION) { }
   MOSDMap(const uuid_d &f, const uint64_t features)
-    : MessageInstance(CEPH_MSG_OSD_MAP, HEAD_VERSION, COMPAT_VERSION),
+    : Message(CEPH_MSG_OSD_MAP, HEAD_VERSION, COMPAT_VERSION),
       fsid(f), encode_features(features),
       oldest_map(0), newest_map(0) { }
 private:
@@ -75,7 +73,7 @@ private:
 public:
   // marshalling
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(fsid, p);
     decode(incremental_maps, p);
     decode(maps, p);
@@ -115,7 +113,7 @@ public:
 	   p != incremental_maps.end();
 	   ++p) {
 	OSDMap::Incremental inc;
-	auto q = p->second.cbegin();
+	bufferlist::iterator q = p->second.begin();
 	inc.decode(q);
 	// always encode with subset of osdmaps canonical features
 	uint64_t f = inc.encode_features & features;
@@ -130,7 +128,7 @@ public:
 	if (inc.crush.length()) {
 	  // embedded crush map
 	  CrushWrapper c;
-	  auto p = inc.crush.cbegin();
+	  auto p = inc.crush.begin();
 	  c.decode(p);
 	  inc.crush.clear();
 	  c.encode(inc.crush, f);
@@ -159,7 +157,7 @@ public:
     }
   }
 
-  std::string_view get_type_name() const override { return "osdmap"; }
+  const char *get_type_name() const override { return "osdmap"; }
   void print(ostream& out) const override {
     out << "osd_map(" << get_first() << ".." << get_last();
     if (oldest_map || newest_map)

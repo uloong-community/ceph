@@ -52,7 +52,7 @@ namespace crimson {
 
     template<typename D>
     RunEvery(D                     _wait_period,
-	     const std::function<void()>& _body) :
+	     std::function<void()> _body) :
       wait_period(duration_cast<milliseconds>(_wait_period)),
       body(_body)
     {
@@ -71,8 +71,6 @@ namespace crimson {
     ~RunEvery();
 
     void join();
-    // update wait period in milliseconds
-    void try_update(milliseconds _wait_period);
 
   protected:
 

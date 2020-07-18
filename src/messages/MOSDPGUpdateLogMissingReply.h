@@ -18,12 +18,10 @@
 
 #include "MOSDFastDispatchOp.h"
 
-class MOSDPGUpdateLogMissingReply : public MessageInstance<MOSDPGUpdateLogMissingReply, MOSDFastDispatchOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 3;
-  static constexpr int COMPAT_VERSION = 1;
+class MOSDPGUpdateLogMissingReply : public MOSDFastDispatchOp {
+
+  static const int HEAD_VERSION = 3;
+  static const int COMPAT_VERSION = 1;
 
 
 public:
@@ -52,7 +50,7 @@ public:
   }
 
   MOSDPGUpdateLogMissingReply()
-    : MessageInstance(
+    : MOSDFastDispatchOp(
       MSG_OSD_PG_UPDATE_LOG_MISSING_REPLY,
       HEAD_VERSION,
       COMPAT_VERSION)
@@ -64,7 +62,7 @@ public:
     epoch_t min_epoch,
     ceph_tid_t rep_tid,
     eversion_t last_complete_ondisk)
-    : MessageInstance(
+    : MOSDFastDispatchOp(
         MSG_OSD_PG_UPDATE_LOG_MISSING_REPLY,
         HEAD_VERSION,
         COMPAT_VERSION),
@@ -80,7 +78,7 @@ private:
   ~MOSDPGUpdateLogMissingReply() override {}
 
 public:
-  std::string_view get_type_name() const override { return "PGUpdateLogMissingReply"; }
+  const char *get_type_name() const override { return "PGUpdateLogMissingReply"; }
   void print(ostream& out) const override {
     out << "pg_update_log_missing_reply(" << pgid << " epoch " << map_epoch
 	<< "/" << min_epoch
@@ -98,7 +96,7 @@ public:
     encode(last_complete_ondisk, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(map_epoch, p);
     decode(pgid, p);
     decode(from, p);

@@ -17,30 +17,26 @@
 
 #include "msg/Message.h"
 
-class MMDSSnapUpdate : public MessageInstance<MMDSSnapUpdate> {
-public:
-  friend factory;
-private:
-
+class MMDSSnapUpdate : public Message {
   inodeno_t ino;
   __s16 snap_op;
 
 public:
-  inodeno_t get_ino() const { return ino; }
-  int get_snap_op() const { return snap_op; }
+  inodeno_t get_ino() { return ino; }
+  int get_snap_op() { return snap_op; }
 
   bufferlist snap_blob;
 
-protected:
-  MMDSSnapUpdate() : MessageInstance(MSG_MDS_SNAPUPDATE) {}
+  MMDSSnapUpdate() : Message(MSG_MDS_SNAPUPDATE) {}
   MMDSSnapUpdate(inodeno_t i, version_t tid, int op) :
-    MessageInstance(MSG_MDS_SNAPUPDATE), ino(i), snap_op(op) {
+    Message(MSG_MDS_SNAPUPDATE), ino(i), snap_op(op) {
       set_tid(tid);
     }
+private:
   ~MMDSSnapUpdate() override {}
 
 public:
-  std::string_view get_type_name() const override { return "snap_update"; }
+  const char *get_type_name() const override { return "snap_update"; }
   void print(ostream& o) const override {
     o << "snap_update(" << ino << " table_tid " << get_tid() << ")";
   }
@@ -53,7 +49,7 @@ public:
   }
   void decode_payload() override {
     using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(ino, p);
     decode(snap_op, p);
     decode(snap_blob, p);

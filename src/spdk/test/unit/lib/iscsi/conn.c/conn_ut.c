@@ -33,8 +33,8 @@
 
 #include "spdk/stdinc.h"
 
-#include "common/lib/test_env.c"
 #include "spdk_cunit.h"
+#include "CUnit/Basic.h"
 
 #include "iscsi/conn.c"
 
@@ -75,6 +75,16 @@ spdk_env_get_next_core(uint32_t prev_core)
 	return 0;
 }
 
+uint64_t spdk_get_ticks(void)
+{
+	return 0;
+}
+
+uint64_t spdk_get_ticks_hz(void)
+{
+	return 0;
+}
+
 struct spdk_event *
 spdk_event_allocate(uint32_t lcore, spdk_event_fn fn, void *arg1, void *arg2)
 {
@@ -87,8 +97,7 @@ spdk_event_call(struct spdk_event *event)
 }
 
 int
-spdk_sock_getaddr(struct spdk_sock *sock, char *saddr, int slen, uint16_t *sport,
-		  char *caddr, int clen, uint16_t *cport)
+spdk_sock_getaddr(struct spdk_sock *sock, char *saddr, int slen, char *caddr, int clen)
 {
 	return 0;
 }
@@ -148,41 +157,13 @@ spdk_scsi_task_put(struct spdk_scsi_task *task)
 {
 }
 
-struct spdk_scsi_lun *
-spdk_scsi_dev_get_lun(struct spdk_scsi_dev *dev, int lun_id)
-{
-	return NULL;
-}
-
-bool
-spdk_scsi_dev_has_pending_tasks(const struct spdk_scsi_dev *dev)
-{
-	return true;
-}
-
-int
-spdk_scsi_lun_open(struct spdk_scsi_lun *lun, spdk_scsi_remove_cb_t hotremove_cb,
-		   void *hotremove_ctx, struct spdk_scsi_desc **desc)
-{
-	return 0;
-}
-
 void
-spdk_scsi_lun_close(struct spdk_scsi_desc *desc)
-{
-}
-
-int spdk_scsi_lun_allocate_io_channel(struct spdk_scsi_desc *desc)
-{
-	return 0;
-}
-
-void spdk_scsi_lun_free_io_channel(struct spdk_scsi_desc *desc)
+spdk_scsi_dev_free_io_channels(struct spdk_scsi_dev *dev)
 {
 }
 
 int
-spdk_scsi_lun_get_id(const struct spdk_scsi_lun *lun)
+spdk_scsi_dev_allocate_io_channels(struct spdk_scsi_dev *dev)
 {
 	return 0;
 }
@@ -191,12 +172,6 @@ const char *
 spdk_scsi_port_get_name(const struct spdk_scsi_port *port)
 {
 	return NULL;
-}
-
-void
-spdk_scsi_task_copy_status(struct spdk_scsi_task *dst,
-			   struct spdk_scsi_task *src)
-{
 }
 
 void

@@ -98,8 +98,7 @@ invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 					 spdk_strerror(-rc));
 }
-SPDK_RPC_REGISTER("construct_vhost_scsi_controller", spdk_rpc_construct_vhost_scsi_controller,
-		  SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("construct_vhost_scsi_controller", spdk_rpc_construct_vhost_scsi_controller)
 
 struct rpc_add_vhost_scsi_ctrlr_lun {
 	char *ctrlr;
@@ -198,7 +197,7 @@ invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 					 spdk_strerror(-rc));
 }
-SPDK_RPC_REGISTER("add_vhost_scsi_lun", spdk_rpc_add_vhost_scsi_lun, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("add_vhost_scsi_lun", spdk_rpc_add_vhost_scsi_lun)
 
 struct rpc_remove_vhost_scsi_ctrlr_target {
 	char *ctrlr;
@@ -298,7 +297,7 @@ invalid:
 					 spdk_strerror(-rc));
 }
 
-SPDK_RPC_REGISTER("remove_vhost_scsi_target", spdk_rpc_remove_vhost_scsi_target, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("remove_vhost_scsi_target", spdk_rpc_remove_vhost_scsi_target)
 
 struct rpc_vhost_blk_ctrlr {
 	char *ctrlr;
@@ -360,8 +359,7 @@ invalid:
 					 spdk_strerror(-rc));
 
 }
-SPDK_RPC_REGISTER("construct_vhost_blk_controller", spdk_rpc_construct_vhost_blk_controller,
-		  SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("construct_vhost_blk_controller", spdk_rpc_construct_vhost_blk_controller)
 
 struct rpc_remove_vhost_ctrlr {
 	char *ctrlr;
@@ -448,42 +446,17 @@ invalid:
 					 spdk_strerror(-rc));
 
 }
-SPDK_RPC_REGISTER("remove_vhost_controller", spdk_rpc_remove_vhost_controller, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("remove_vhost_controller", spdk_rpc_remove_vhost_controller)
 
 struct rpc_get_vhost_ctrlrs {
-	char *name;
 	struct spdk_json_write_ctx *w;
 	struct spdk_jsonrpc_request *request;
 };
-
-static void
-_spdk_rpc_get_vhost_controller(struct spdk_json_write_ctx *w, struct spdk_vhost_dev *vdev)
-{
-	uint32_t delay_base_us, iops_threshold;
-
-	spdk_vhost_get_coalescing(vdev, &delay_base_us, &iops_threshold);
-
-	spdk_json_write_object_begin(w);
-
-	spdk_json_write_named_string(w, "ctrlr", spdk_vhost_dev_get_name(vdev));
-	spdk_json_write_named_string_fmt(w, "cpumask", "0x%s", spdk_cpuset_fmt(vdev->cpumask));
-	spdk_json_write_named_uint32(w, "delay_base_us", delay_base_us);
-	spdk_json_write_named_uint32(w, "iops_threshold", iops_threshold);
-	spdk_json_write_named_string(w, "socket", vdev->path);
-
-	spdk_json_write_named_object_begin(w, "backend_specific");
-	spdk_vhost_dump_info_json(vdev, w);
-	spdk_json_write_object_end(w);
-
-	spdk_json_write_object_end(w);
-}
 
 static int
 spdk_rpc_get_vhost_controllers_cb(struct spdk_vhost_dev *vdev, void *arg)
 {
 	struct rpc_get_vhost_ctrlrs *ctx = arg;
-
-	assert(ctx->name == NULL);
 
 	if (vdev == NULL) {
 		spdk_json_write_array_end(ctx->w);
@@ -492,43 +465,25 @@ spdk_rpc_get_vhost_controllers_cb(struct spdk_vhost_dev *vdev, void *arg)
 		return 0;
 	}
 
-	_spdk_rpc_get_vhost_controller(ctx->w, vdev);
+	spdk_json_write_object_begin(ctx->w);
+
+	spdk_json_write_name(ctx->w, "ctrlr");
+	spdk_json_write_string(ctx->w, spdk_vhost_dev_get_name(vdev));
+
+	spdk_json_write_name(ctx->w, "cpumask");
+	spdk_json_write_string_fmt(ctx->w, "0x%s", spdk_cpuset_fmt(vdev->cpumask));
+
+	spdk_json_write_name(ctx->w, "backend_specific");
+
+	spdk_json_write_object_begin(ctx->w);
+	spdk_vhost_dump_info_json(vdev, ctx->w);
+	spdk_json_write_object_end(ctx->w);
+
+	spdk_json_write_object_end(ctx->w); // ctrl
+
 	return 0;
 }
 
-static int
-spdk_rpc_get_vhost_controller_cb(struct spdk_vhost_dev *vdev, void *arg)
-{
-	struct rpc_get_vhost_ctrlrs *ctx = arg;
-
-	assert(ctx->name != NULL);
-
-	if (vdev == NULL) {
-		spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
-						 spdk_strerror(ENODEV));
-		goto free_name_ctx;
-	}
-
-	ctx->w = spdk_jsonrpc_begin_result(ctx->request);
-	if (ctx->w == NULL) {
-		goto free_name_ctx;
-	}
-
-	spdk_json_write_array_begin(ctx->w);
-	_spdk_rpc_get_vhost_controller(ctx->w, vdev);
-	spdk_json_write_array_end(ctx->w);
-
-	spdk_jsonrpc_end_result(ctx->request, ctx->w);
-
-free_name_ctx:
-	free(ctx->name);
-	free(ctx);
-	return 0;
-}
-
-static const struct spdk_json_object_decoder rpc_get_vhost_ctrlrs_decoders[] = {
-	{"name", offsetof(struct rpc_get_vhost_ctrlrs, name), spdk_json_decode_string, true},
-};
 
 static void
 spdk_rpc_get_vhost_controllers(struct spdk_jsonrpc_request *request,
@@ -537,6 +492,19 @@ spdk_rpc_get_vhost_controllers(struct spdk_jsonrpc_request *request,
 	struct rpc_get_vhost_ctrlrs *ctx;
 	struct spdk_json_write_ctx *w;
 
+	if (params != NULL) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "get_vhost_controllers requires no parameters");
+		return;
+	}
+
+	w = spdk_jsonrpc_begin_result(request);
+	if (w == NULL) {
+		return;
+	}
+
+	spdk_json_write_array_begin(w);
+
 	ctx = calloc(1, sizeof(*ctx));
 	if (ctx == NULL) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
@@ -544,34 +512,11 @@ spdk_rpc_get_vhost_controllers(struct spdk_jsonrpc_request *request,
 		return;
 	}
 
-	if (params && spdk_json_decode_object(params, rpc_get_vhost_ctrlrs_decoders,
-					      SPDK_COUNTOF(rpc_get_vhost_ctrlrs_decoders), ctx)) {
-		SPDK_ERRLOG("spdk_json_decode_object failed\n");
-		free(ctx);
-		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
-						 "Invalid parameters");
-		return;
-	}
-
-	if (ctx->name) {
-		ctx->request = request;
-		spdk_vhost_call_external_event(ctx->name, spdk_rpc_get_vhost_controller_cb, ctx);
-		return;
-	}
-
-	w = spdk_jsonrpc_begin_result(request);
-	if (w == NULL) {
-		free(ctx);
-		return;
-	}
-
-	spdk_json_write_array_begin(w);
-
 	ctx->w = w;
 	ctx->request = request;
 	spdk_vhost_call_external_event_foreach(spdk_rpc_get_vhost_controllers_cb, ctx);
 }
-SPDK_RPC_REGISTER("get_vhost_controllers", spdk_rpc_get_vhost_controllers, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("get_vhost_controllers", spdk_rpc_get_vhost_controllers)
 
 
 struct rpc_vhost_ctrlr_coalescing {
@@ -660,8 +605,7 @@ invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 					 spdk_strerror(-rc));
 }
-SPDK_RPC_REGISTER("set_vhost_controller_coalescing", spdk_rpc_set_vhost_controller_coalescing,
-		  SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("set_vhost_controller_coalescing", spdk_rpc_set_vhost_controller_coalescing)
 
 struct rpc_vhost_nvme_ctrlr {
 	char *ctrlr;
@@ -719,8 +663,7 @@ invalid:
 					 spdk_strerror(-rc));
 
 }
-SPDK_RPC_REGISTER("construct_vhost_nvme_controller", spdk_rpc_construct_vhost_nvme_controller,
-		  SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("construct_vhost_nvme_controller", spdk_rpc_construct_vhost_nvme_controller)
 
 struct rpc_add_vhost_nvme_ctrlr_ns {
 	char *ctrlr;
@@ -808,7 +751,7 @@ invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 					 spdk_strerror(-rc));
 }
-SPDK_RPC_REGISTER("add_vhost_nvme_ns", spdk_rpc_add_vhost_nvme_ns, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("add_vhost_nvme_ns", spdk_rpc_add_vhost_nvme_ns)
 
 
 SPDK_LOG_REGISTER_COMPONENT("vhost_rpc", SPDK_LOG_VHOST_RPC)

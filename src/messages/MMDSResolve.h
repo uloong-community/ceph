@@ -19,10 +19,8 @@
 
 #include "include/types.h"
 
-class MMDSResolve : public MessageInstance<MMDSResolve> {
+class MMDSResolve : public Message {
 public:
-  friend factory;
-
   map<dirfrag_t, vector<dirfrag_t> > subtrees;
   map<dirfrag_t, vector<dirfrag_t> > ambiguous_imports;
 
@@ -35,7 +33,7 @@ public:
       encode(inode_caps, bl);
       encode(committing, bl);
     }
-    void decode(bufferlist::const_iterator &bl) {
+    void decode(bufferlist::iterator &bl) {
       using ceph::decode;
       decode(inode_caps, bl);
       decode(committing, bl);
@@ -58,7 +56,7 @@ public:
       encode(type, bl);
       encode(pending_commits, bl);
     }
-    void decode(bufferlist::const_iterator& bl) {
+    void decode(bufferlist::iterator& bl) {
       using ceph::decode;
       decode(type, bl);
       decode(pending_commits, bl);
@@ -67,12 +65,12 @@ public:
 
   list<table_client> table_clients;
 
-protected:
-  MMDSResolve() : MessageInstance(MSG_MDS_RESOLVE) {}
+  MMDSResolve() : Message(MSG_MDS_RESOLVE) {}
+private:
   ~MMDSResolve() override {}
 
 public:
-  std::string_view get_type_name() const override { return "mds_resolve"; }
+  const char *get_type_name() const override { return "mds_resolve"; }
 
   void print(ostream& out) const override {
     out << "mds_resolve(" << subtrees.size()
@@ -112,7 +110,7 @@ public:
   }
   void decode_payload() override {
     using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(subtrees, p);
     decode(ambiguous_imports, p);
     decode(slave_requests, p);

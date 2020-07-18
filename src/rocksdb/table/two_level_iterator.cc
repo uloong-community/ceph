@@ -19,37 +19,32 @@ namespace rocksdb {
 
 namespace {
 
-class TwoLevelIndexIterator : public InternalIteratorBase<BlockHandle> {
+class TwoLevelIterator : public InternalIterator {
  public:
-  explicit TwoLevelIndexIterator(
-      TwoLevelIteratorState* state,
-      InternalIteratorBase<BlockHandle>* first_level_iter);
+  explicit TwoLevelIterator(TwoLevelIteratorState* state,
+                            InternalIterator* first_level_iter);
 
-  ~TwoLevelIndexIterator() override {
-    first_level_iter_.DeleteIter(false /* is_arena_mode */);
-    second_level_iter_.DeleteIter(false /* is_arena_mode */);
-    delete state_;
-  }
+  virtual ~TwoLevelIterator() { delete state_; }
 
-  void Seek(const Slice& target) override;
-  void SeekForPrev(const Slice& target) override;
-  void SeekToFirst() override;
-  void SeekToLast() override;
-  void Next() override;
-  void Prev() override;
+  virtual void Seek(const Slice& target) override;
+  virtual void SeekForPrev(const Slice& target) override;
+  virtual void SeekToFirst() override;
+  virtual void SeekToLast() override;
+  virtual void Next() override;
+  virtual void Prev() override;
 
-  bool Valid() const override { return second_level_iter_.Valid(); }
-  Slice key() const override {
+  virtual bool Valid() const override { return second_level_iter_.Valid(); }
+  virtual Slice key() const override {
     assert(Valid());
     return second_level_iter_.key();
   }
-  BlockHandle value() const override {
+  virtual Slice value() const override {
     assert(Valid());
     return second_level_iter_.value();
   }
-  Status status() const override {
+  virtual Status status() const override {
+    // It'd be nice if status() returned a const Status& instead of a Status
     if (!first_level_iter_.status().ok()) {
-      assert(second_level_iter_.iter() == nullptr);
       return first_level_iter_.status();
     } else if (second_level_iter_.iter() != nullptr &&
                !second_level_iter_.status().ok()) {
@@ -58,10 +53,10 @@ class TwoLevelIndexIterator : public InternalIteratorBase<BlockHandle> {
       return status_;
     }
   }
-  void SetPinnedItersMgr(
+  virtual void SetPinnedItersMgr(
       PinnedIteratorsManager* /*pinned_iters_mgr*/) override {}
-  bool IsKeyPinned() const override { return false; }
-  bool IsValuePinned() const override { return false; }
+  virtual bool IsKeyPinned() const override { return false; }
+  virtual bool IsValuePinned() const override { return false; }
 
  private:
   void SaveError(const Status& s) {
@@ -69,24 +64,23 @@ class TwoLevelIndexIterator : public InternalIteratorBase<BlockHandle> {
   }
   void SkipEmptyDataBlocksForward();
   void SkipEmptyDataBlocksBackward();
-  void SetSecondLevelIterator(InternalIteratorBase<BlockHandle>* iter);
+  void SetSecondLevelIterator(InternalIterator* iter);
   void InitDataBlock();
 
   TwoLevelIteratorState* state_;
-  IteratorWrapperBase<BlockHandle> first_level_iter_;
-  IteratorWrapperBase<BlockHandle> second_level_iter_;  // May be nullptr
+  IteratorWrapper first_level_iter_;
+  IteratorWrapper second_level_iter_;  // May be nullptr
   Status status_;
   // If second_level_iter is non-nullptr, then "data_block_handle_" holds the
   // "index_value" passed to block_function_ to create the second_level_iter.
-  BlockHandle data_block_handle_;
+  std::string data_block_handle_;
 };
 
-TwoLevelIndexIterator::TwoLevelIndexIterator(
-    TwoLevelIteratorState* state,
-    InternalIteratorBase<BlockHandle>* first_level_iter)
+TwoLevelIterator::TwoLevelIterator(TwoLevelIteratorState* state,
+                                   InternalIterator* first_level_iter)
     : state_(state), first_level_iter_(first_level_iter) {}
 
-void TwoLevelIndexIterator::Seek(const Slice& target) {
+void TwoLevelIterator::Seek(const Slice& target) {
   first_level_iter_.Seek(target);
 
   InitDataBlock();
@@ -96,14 +90,14 @@ void TwoLevelIndexIterator::Seek(const Slice& target) {
   SkipEmptyDataBlocksForward();
 }
 
-void TwoLevelIndexIterator::SeekForPrev(const Slice& target) {
+void TwoLevelIterator::SeekForPrev(const Slice& target) {
   first_level_iter_.Seek(target);
   InitDataBlock();
   if (second_level_iter_.iter() != nullptr) {
     second_level_iter_.SeekForPrev(target);
   }
   if (!Valid()) {
-    if (!first_level_iter_.Valid() && first_level_iter_.status().ok()) {
+    if (!first_level_iter_.Valid()) {
       first_level_iter_.SeekToLast();
       InitDataBlock();
       if (second_level_iter_.iter() != nullptr) {
@@ -114,7 +108,7 @@ void TwoLevelIndexIterator::SeekForPrev(const Slice& target) {
   }
 }
 
-void TwoLevelIndexIterator::SeekToFirst() {
+void TwoLevelIterator::SeekToFirst() {
   first_level_iter_.SeekToFirst();
   InitDataBlock();
   if (second_level_iter_.iter() != nullptr) {
@@ -123,7 +117,7 @@ void TwoLevelIndexIterator::SeekToFirst() {
   SkipEmptyDataBlocksForward();
 }
 
-void TwoLevelIndexIterator::SeekToLast() {
+void TwoLevelIterator::SeekToLast() {
   first_level_iter_.SeekToLast();
   InitDataBlock();
   if (second_level_iter_.iter() != nullptr) {
@@ -132,21 +126,22 @@ void TwoLevelIndexIterator::SeekToLast() {
   SkipEmptyDataBlocksBackward();
 }
 
-void TwoLevelIndexIterator::Next() {
+void TwoLevelIterator::Next() {
   assert(Valid());
   second_level_iter_.Next();
   SkipEmptyDataBlocksForward();
 }
 
-void TwoLevelIndexIterator::Prev() {
+void TwoLevelIterator::Prev() {
   assert(Valid());
   second_level_iter_.Prev();
   SkipEmptyDataBlocksBackward();
 }
 
-void TwoLevelIndexIterator::SkipEmptyDataBlocksForward() {
+void TwoLevelIterator::SkipEmptyDataBlocksForward() {
   while (second_level_iter_.iter() == nullptr ||
-         (!second_level_iter_.Valid() && second_level_iter_.status().ok())) {
+         (!second_level_iter_.Valid() &&
+          !second_level_iter_.status().IsIncomplete())) {
     // Move to next block
     if (!first_level_iter_.Valid()) {
       SetSecondLevelIterator(nullptr);
@@ -160,9 +155,10 @@ void TwoLevelIndexIterator::SkipEmptyDataBlocksForward() {
   }
 }
 
-void TwoLevelIndexIterator::SkipEmptyDataBlocksBackward() {
+void TwoLevelIterator::SkipEmptyDataBlocksBackward() {
   while (second_level_iter_.iter() == nullptr ||
-         (!second_level_iter_.Valid() && second_level_iter_.status().ok())) {
+         (!second_level_iter_.Valid() &&
+          !second_level_iter_.status().IsIncomplete())) {
     // Move to next block
     if (!first_level_iter_.Valid()) {
       SetSecondLevelIterator(nullptr);
@@ -176,26 +172,27 @@ void TwoLevelIndexIterator::SkipEmptyDataBlocksBackward() {
   }
 }
 
-void TwoLevelIndexIterator::SetSecondLevelIterator(
-    InternalIteratorBase<BlockHandle>* iter) {
-  InternalIteratorBase<BlockHandle>* old_iter = second_level_iter_.Set(iter);
+void TwoLevelIterator::SetSecondLevelIterator(InternalIterator* iter) {
+  if (second_level_iter_.iter() != nullptr) {
+    SaveError(second_level_iter_.status());
+  }
+  InternalIterator* old_iter = second_level_iter_.Set(iter);
   delete old_iter;
 }
 
-void TwoLevelIndexIterator::InitDataBlock() {
+void TwoLevelIterator::InitDataBlock() {
   if (!first_level_iter_.Valid()) {
     SetSecondLevelIterator(nullptr);
   } else {
-    BlockHandle handle = first_level_iter_.value();
+    Slice handle = first_level_iter_.value();
     if (second_level_iter_.iter() != nullptr &&
         !second_level_iter_.status().IsIncomplete() &&
-        handle.offset() == data_block_handle_.offset()) {
+        handle.compare(data_block_handle_) == 0) {
       // second_level_iter is already constructed with this iterator, so
       // no need to change anything
     } else {
-      InternalIteratorBase<BlockHandle>* iter =
-          state_->NewSecondaryIterator(handle);
-      data_block_handle_ = handle;
+      InternalIterator* iter = state_->NewSecondaryIterator(handle);
+      data_block_handle_.assign(handle.data(), handle.size());
       SetSecondLevelIterator(iter);
     }
   }
@@ -203,9 +200,8 @@ void TwoLevelIndexIterator::InitDataBlock() {
 
 }  // namespace
 
-InternalIteratorBase<BlockHandle>* NewTwoLevelIterator(
-    TwoLevelIteratorState* state,
-    InternalIteratorBase<BlockHandle>* first_level_iter) {
-  return new TwoLevelIndexIterator(state, first_level_iter);
+InternalIterator* NewTwoLevelIterator(TwoLevelIteratorState* state,
+                                      InternalIterator* first_level_iter) {
+  return new TwoLevelIterator(state, first_level_iter);
 }
 }  // namespace rocksdb

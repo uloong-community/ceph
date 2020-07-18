@@ -15,12 +15,10 @@
 
 #include "msg/Message.h"
 
-class MMonSync : public MessageInstance<MMonSync> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 2;
+class MMonSync : public Message
+{
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 2;
 
 public:
   /**
@@ -51,7 +49,7 @@ public:
     case OP_CHUNK: return "chunk";
     case OP_LAST_CHUNK: return "last_chunk";
     case OP_NO_COOKIE: return "no_cookie";
-    default: ceph_abort_msg("unknown op type"); return NULL;
+    default: assert(0 == "unknown op type"); return NULL;
     }
   }
 
@@ -63,17 +61,17 @@ public:
   entity_inst_t reply_to;
 
   MMonSync()
-    : MessageInstance(MSG_MON_SYNC, HEAD_VERSION, COMPAT_VERSION)
+    : Message(MSG_MON_SYNC, HEAD_VERSION, COMPAT_VERSION)
   { }
 
   MMonSync(uint32_t op, uint64_t c = 0)
-    : MessageInstance(MSG_MON_SYNC, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_MON_SYNC, HEAD_VERSION, COMPAT_VERSION),
       op(op),
       cookie(c),
       last_committed(0)
   { }
 
-  std::string_view get_type_name() const override { return "mon_sync"; }
+  const char *get_type_name() const override { return "mon_sync"; }
 
   void print(ostream& out) const override {
     out << "mon_sync(" << get_opname(op);
@@ -100,7 +98,7 @@ public:
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(op, p);
     decode(cookie, p);
     decode(last_committed, p);

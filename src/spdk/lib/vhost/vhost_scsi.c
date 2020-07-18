@@ -36,7 +36,7 @@
 #include <linux/virtio_scsi.h>
 
 #include "spdk/env.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk/scsi.h"
 #include "spdk/scsi_spec.h"
 #include "spdk/conf.h"
@@ -80,7 +80,6 @@ struct spdk_vhost_scsi_dev {
 
 	struct spdk_poller *requestq_poller;
 	struct spdk_poller *mgmt_poller;
-	struct spdk_vhost_dev_destroy_ctx destroy_ctx;
 } __rte_cache_aligned;
 
 struct spdk_vhost_scsi_task {
@@ -249,8 +248,6 @@ spdk_vhost_scsi_task_cpl(struct spdk_scsi_task *scsi_task)
 	if (task->scsi.status != SPDK_SCSI_STATUS_GOOD) {
 		memcpy(task->resp->sense, task->scsi.sense_data, task->scsi.sense_data_len);
 		task->resp->sense_len = task->scsi.sense_data_len;
-		SPDK_DEBUGLOG(SPDK_LOG_VHOST_SCSI, "Task (%p) req_idx=%d failed - status=%u\n", task, task->req_idx,
-			      task->scsi.status);
 	}
 	assert(task->scsi.transfer_len == task->scsi.length);
 	task->resp->resid = task->scsi.length - task->scsi.data_transferred;
@@ -826,6 +823,11 @@ spdk_vhost_scsi_dev_add_tgt(struct spdk_vhost_dev *vdev, unsigned scsi_tgt_num,
 		return -EINVAL;
 	}
 
+	if (vdev->lcore != -1 && !spdk_vhost_dev_has_feature(vdev, VIRTIO_SCSI_F_HOTPLUG)) {
+		SPDK_ERRLOG("Controller %s is in use and hotplug is not supported\n", vdev->name);
+		return -ENOTSUP;
+	}
+
 	if (svdev->scsi_dev[scsi_tgt_num] != NULL) {
 		SPDK_ERRLOG("Controller %s target %u already occupied\n", vdev->name, scsi_tgt_num);
 		return -EEXIST;
@@ -850,25 +852,13 @@ spdk_vhost_scsi_dev_add_tgt(struct spdk_vhost_dev *vdev, unsigned scsi_tgt_num,
 	}
 	spdk_scsi_dev_add_port(svdev->scsi_dev[scsi_tgt_num], 0, "vhost");
 
+	if (vdev->lcore != -1) {
+		spdk_scsi_dev_allocate_io_channels(svdev->scsi_dev[scsi_tgt_num]);
+		eventq_enqueue(svdev, scsi_tgt_num, VIRTIO_SCSI_T_TRANSPORT_RESET, VIRTIO_SCSI_EVT_RESET_RESCAN);
+	}
+
 	SPDK_INFOLOG(SPDK_LOG_VHOST, "Controller %s: defined target '%s' using bdev '%s'\n",
 		     vdev->name, target_name, bdev_name);
-
-	if (vdev->lcore == -1) {
-		/* All done. */
-		return 0;
-	}
-
-	spdk_scsi_dev_allocate_io_channels(svdev->scsi_dev[scsi_tgt_num]);
-
-	if (spdk_vhost_dev_has_feature(vdev, VIRTIO_SCSI_F_HOTPLUG)) {
-		eventq_enqueue(svdev, scsi_tgt_num, VIRTIO_SCSI_T_TRANSPORT_RESET,
-			       VIRTIO_SCSI_EVT_RESET_RESCAN);
-	} else {
-		SPDK_NOTICELOG("Device %s does not support hotplug. "
-			       "Please restart the driver or perform a rescan.\n",
-			       vdev->name);
-	}
-
 	return 0;
 }
 
@@ -941,7 +931,8 @@ spdk_vhost_scsi_controller_construct(void)
 	char *bdev_name, *tgt_num_str;
 	char *cpumask;
 	char *name;
-	char *tgt = NULL;
+	char *keyword;
+	char *dev = NULL, *tgt = NULL;
 
 	while (sp != NULL) {
 		if (!spdk_conf_section_match_prefix(sp, "VhostScsi")) {
@@ -965,25 +956,40 @@ spdk_vhost_scsi_controller_construct(void)
 		vdev = spdk_vhost_dev_find(name);
 		assert(vdev);
 
+		dev = spdk_conf_section_get_nval(sp, "Dev", 0);
+		tgt = spdk_conf_section_get_nval(sp, "Target", 0);
+
+		if (dev && tgt) {
+			SPDK_ERRLOG("Used both 'Dev' and 'Target' keywords in section [VhostScsi%u]\n"
+				    "Please use one.\n", ctrlr_num);
+			return -1;
+		} else if (dev) {
+			SPDK_NOTICELOG("'Dev' mnemonic is deprecated, and will be removed shortly.\n"
+				       "Please, use 'Target' instead\n");
+			keyword = "Dev";
+		} else {
+			keyword = "Target";
+		}
+
 		for (i = 0; ; i++) {
 
-			tgt = spdk_conf_section_get_nval(sp, "Target", i);
+			tgt = spdk_conf_section_get_nval(sp, keyword, i);
 			if (tgt == NULL) {
 				break;
 			}
 
-			tgt_num_str = spdk_conf_section_get_nmval(sp, "Target", i, 0);
+			tgt_num_str = spdk_conf_section_get_nmval(sp, keyword, i, 0);
 			if (tgt_num_str == NULL) {
 				SPDK_ERRLOG("%s: Invalid or missing target number\n", name);
 				return -1;
 			}
 
 			dev_num = (int)strtol(tgt_num_str, NULL, 10);
-			bdev_name = spdk_conf_section_get_nmval(sp, "Target", i, 1);
+			bdev_name = spdk_conf_section_get_nmval(sp, keyword, i, 1);
 			if (bdev_name == NULL) {
 				SPDK_ERRLOG("%s: Invalid or missing bdev name for target %d\n", name, dev_num);
 				return -1;
-			} else if (spdk_conf_section_get_nmval(sp, "Target", i, 2)) {
+			} else if (spdk_conf_section_get_nmval(sp, keyword, i, 2)) {
 				SPDK_ERRLOG("%s: Only one LUN per vhost SCSI device supported\n", name);
 				return -1;
 			}
@@ -1112,10 +1118,17 @@ out:
 	return rc;
 }
 
+struct spdk_vhost_dev_destroy_ctx {
+	struct spdk_vhost_scsi_dev *svdev;
+	struct spdk_poller *poller;
+	void *event_ctx;
+};
+
 static int
 destroy_device_poller_cb(void *arg)
 {
-	struct spdk_vhost_scsi_dev *svdev = arg;
+	struct spdk_vhost_dev_destroy_ctx *ctx = arg;
+	struct spdk_vhost_scsi_dev *svdev = ctx->svdev;
 	uint32_t i;
 
 	if (svdev->vdev.task_cnt > 0) {
@@ -1138,8 +1151,9 @@ destroy_device_poller_cb(void *arg)
 
 	free_task_pool(svdev);
 
-	spdk_poller_unregister(&svdev->destroy_ctx.poller);
-	spdk_vhost_dev_backend_event_done(svdev->destroy_ctx.event_ctx, 0);
+	spdk_poller_unregister(&ctx->poller);
+	spdk_vhost_dev_backend_event_done(ctx->event_ctx, 0);
+	spdk_dma_free(ctx);
 
 	return -1;
 }
@@ -1148,6 +1162,7 @@ static int
 spdk_vhost_scsi_stop(struct spdk_vhost_dev *vdev, void *event_ctx)
 {
 	struct spdk_vhost_scsi_dev *svdev;
+	struct spdk_vhost_dev_destroy_ctx *destroy_ctx;
 
 	svdev = to_scsi_dev(vdev);
 	if (svdev == NULL) {
@@ -1155,11 +1170,19 @@ spdk_vhost_scsi_stop(struct spdk_vhost_dev *vdev, void *event_ctx)
 		goto err;
 	}
 
-	svdev->destroy_ctx.event_ctx = event_ctx;
+	destroy_ctx = spdk_dma_zmalloc(sizeof(*destroy_ctx), SPDK_CACHE_LINE_SIZE, NULL);
+	if (destroy_ctx == NULL) {
+		SPDK_ERRLOG("Failed to alloc memory for destroying device.\n");
+		goto err;
+	}
+
+	destroy_ctx->svdev = svdev;
+	destroy_ctx->event_ctx = event_ctx;
+
 	spdk_poller_unregister(&svdev->requestq_poller);
 	spdk_poller_unregister(&svdev->mgmt_poller);
-	svdev->destroy_ctx.poller = spdk_poller_register(destroy_device_poller_cb, svdev,
-				    1000);
+	destroy_ctx->poller = spdk_poller_register(destroy_device_poller_cb, destroy_ctx,
+			      1000);
 
 	return 0;
 

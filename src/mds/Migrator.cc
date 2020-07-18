@@ -38,6 +38,22 @@
 
 #include "messages/MClientCaps.h"
 
+#include "messages/MExportDirDiscover.h"
+#include "messages/MExportDirDiscoverAck.h"
+#include "messages/MExportDirCancel.h"
+#include "messages/MExportDirPrep.h"
+#include "messages/MExportDirPrepAck.h"
+#include "messages/MExportDir.h"
+#include "messages/MExportDirAck.h"
+#include "messages/MExportDirNotify.h"
+#include "messages/MExportDirNotifyAck.h"
+#include "messages/MExportDirFinish.h"
+
+#include "messages/MExportCaps.h"
+#include "messages/MExportCapsAck.h"
+#include "messages/MGatherCaps.h"
+
+
 /*
  * this is what the dir->dir_auth values look like
  *
@@ -67,7 +83,7 @@
 #define dout_prefix *_dout << "mds." << mds->get_nodeid() << ".migrator "
 
 
-class MigratorContext : public MDSContext {
+class MigratorContext : public MDSInternalContextBase {
 protected:
   Migrator *mig;
   MDSRank *get_mds() override {
@@ -75,7 +91,7 @@ protected:
   }
 public:
   explicit MigratorContext(Migrator *mig_) : mig(mig_) {
-    ceph_assert(mig != NULL);
+    assert(mig != NULL);
   }
 };
 
@@ -87,68 +103,69 @@ protected:
   }
 public:
   explicit MigratorLogContext(Migrator *mig_) : mig(mig_) {
-    ceph_assert(mig != NULL);
+    assert(mig != NULL);
   }
 };
 
-void Migrator::dispatch(const Message::const_ref &m)
+/* This function DOES put the passed message before returning*/
+void Migrator::dispatch(Message *m)
 {
   switch (m->get_type()) {
     // import
   case MSG_MDS_EXPORTDIRDISCOVER:
-    handle_export_discover(MExportDirDiscover::msgref_cast(m));
+    handle_export_discover(static_cast<MExportDirDiscover*>(m));
     break;
   case MSG_MDS_EXPORTDIRPREP:
-    handle_export_prep(MExportDirPrep::msgref_cast(m));
+    handle_export_prep(static_cast<MExportDirPrep*>(m));
     break;
   case MSG_MDS_EXPORTDIR:
     if (unlikely(inject_session_race)) {
       dout(0) << "waiting for inject_session_race" << dendl;
       mds->wait_for_any_client_connection(new C_MDS_RetryMessage(mds, m));
     } else {
-      handle_export_dir(MExportDir::msgref_cast(m));
+      handle_export_dir(static_cast<MExportDir*>(m));
     }
     break;
   case MSG_MDS_EXPORTDIRFINISH:
-    handle_export_finish(MExportDirFinish::msgref_cast(m));
+    handle_export_finish(static_cast<MExportDirFinish*>(m));
     break;
   case MSG_MDS_EXPORTDIRCANCEL:
-    handle_export_cancel(MExportDirCancel::msgref_cast(m));
+    handle_export_cancel(static_cast<MExportDirCancel*>(m));
     break;
 
     // export 
   case MSG_MDS_EXPORTDIRDISCOVERACK:
-    handle_export_discover_ack(MExportDirDiscoverAck::msgref_cast(m));
+    handle_export_discover_ack(static_cast<MExportDirDiscoverAck*>(m));
     break;
   case MSG_MDS_EXPORTDIRPREPACK:
-    handle_export_prep_ack(MExportDirPrepAck::msgref_cast(m));
+    handle_export_prep_ack(static_cast<MExportDirPrepAck*>(m));
     break;
   case MSG_MDS_EXPORTDIRACK:
-    handle_export_ack(MExportDirAck::msgref_cast(m));
+    handle_export_ack(static_cast<MExportDirAck*>(m));
     break;
   case MSG_MDS_EXPORTDIRNOTIFYACK:
-    handle_export_notify_ack(MExportDirNotifyAck::msgref_cast(m));
-    break;
+    handle_export_notify_ack(static_cast<MExportDirNotifyAck*>(m));
+    break;    
 
     // export 3rd party (dir_auth adjustments)
   case MSG_MDS_EXPORTDIRNOTIFY:
-    handle_export_notify(MExportDirNotify::msgref_cast(m));
+    handle_export_notify(static_cast<MExportDirNotify*>(m));
     break;
 
     // caps
   case MSG_MDS_EXPORTCAPS:
-    handle_export_caps(MExportCaps::msgref_cast(m));
+    handle_export_caps(static_cast<MExportCaps*>(m));
     break;
   case MSG_MDS_EXPORTCAPSACK:
-    handle_export_caps_ack(MExportCapsAck::msgref_cast(m));
+    handle_export_caps_ack(static_cast<MExportCapsAck*>(m));
     break;
   case MSG_MDS_GATHERCAPS:
-    handle_gather_caps(MGatherCaps::msgref_cast(m));
+    handle_gather_caps(static_cast<MGatherCaps*>(m));
     break;
 
   default:
     derr << "migrator unknown message " << m->get_type() << dendl;
-    ceph_abort_msg("migrator unknown message");
+    assert(0 == "migrator unknown message");
   }
 }
 
@@ -166,7 +183,7 @@ public:
 void Migrator::export_empty_import(CDir *dir)
 {
   dout(7) << "export_empty_import " << *dir << dendl;
-  ceph_assert(dir->is_subtree_root());
+  assert(dir->is_subtree_root());
 
   if (dir->inode->is_auth()) {
     dout(7) << " inode is auth" << dendl;
@@ -204,7 +221,7 @@ void Migrator::find_stale_export_freeze()
 {
   utime_t now = ceph_clock_now();
   utime_t cutoff = now;
-  cutoff -= g_conf()->mds_freeze_tree_timeout;
+  cutoff -= g_conf->mds_freeze_tree_timeout;
 
 
   /*
@@ -237,9 +254,8 @@ void Migrator::find_stale_export_freeze()
     ++p;
     if (stat.state != EXPORT_DISCOVERING && stat.state != EXPORT_FREEZING)
       continue;
-    ceph_assert(dir->freeze_tree_state);
-    if (stat.last_cum_auth_pins != dir->freeze_tree_state->auth_pins) {
-      stat.last_cum_auth_pins = dir->freeze_tree_state->auth_pins;
+    if (stat.last_cum_auth_pins != dir->get_cum_auth_pins()) {
+      stat.last_cum_auth_pins = dir->get_cum_auth_pins();
       stat.last_cum_auth_pins_change = now;
       continue;
     }
@@ -257,7 +273,7 @@ void Migrator::export_try_cancel(CDir *dir, bool notify_peer)
   dout(10) << "export_try_cancel " << *dir << dendl;
 
   map<CDir*,export_state_t>::iterator it = export_state.find(dir);
-  ceph_assert(it != export_state.end());
+  assert(it != export_state.end());
 
   int state = it->second.state;
   switch (state) {
@@ -275,7 +291,7 @@ void Migrator::export_try_cancel(CDir *dir, bool notify_peer)
     if (notify_peer &&
 	(!mds->is_cluster_degraded() ||
 	 mds->mdsmap->is_clientreplay_or_active_or_stopping(it->second.peer))) // tell them.
-      mds->send_message_mds(MExportDirCancel::create(dir->dirfrag(), it->second.tid), it->second.peer);
+      mds->send_message_mds(new MExportDirCancel(dir->dirfrag(), it->second.tid), it->second.peer);
     break;
 
   case EXPORT_FREEZING:
@@ -287,7 +303,7 @@ void Migrator::export_try_cancel(CDir *dir, bool notify_peer)
     if (notify_peer &&
 	(!mds->is_cluster_degraded() ||
 	 mds->mdsmap->is_clientreplay_or_active_or_stopping(it->second.peer))) // tell them.
-      mds->send_message_mds(MExportDirCancel::create(dir->dirfrag(), it->second.tid), it->second.peer);
+      mds->send_message_mds(new MExportDirCancel(dir->dirfrag(), it->second.tid), it->second.peer);
     break;
 
     // NOTE: state order reversal, warning comes after prepping
@@ -325,7 +341,7 @@ void Migrator::export_try_cancel(CDir *dir, bool notify_peer)
     if (notify_peer &&
 	(!mds->is_cluster_degraded() ||
 	 mds->mdsmap->is_clientreplay_or_active_or_stopping(it->second.peer))) // tell them.
-      mds->send_message_mds(MExportDirCancel::create(dir->dirfrag(), it->second.tid), it->second.peer);
+      mds->send_message_mds(new MExportDirCancel(dir->dirfrag(), it->second.tid), it->second.peer);
     break;
 
   case EXPORT_EXPORTING:
@@ -359,7 +375,7 @@ void Migrator::export_try_cancel(CDir *dir, bool notify_peer)
     // drop locks
     if (state == EXPORT_LOCKING || state == EXPORT_DISCOVERING) {
       MDRequestRef mdr = static_cast<MDRequestImpl*>(mut.get());
-      ceph_assert(mdr);
+      assert(mdr);
       mds->mdcache->request_kill(mdr);
     } else if (mut) {
       mds->locker->drop_locks(mut.get());
@@ -381,7 +397,7 @@ void Migrator::export_cancel_finish(export_state_iterator& it)
   total_exporting_size -= it->second.approx_size;
   export_state.erase(it);
 
-  ceph_assert(dir->state_test(CDir::STATE_EXPORTING));
+  assert(dir->state_test(CDir::STATE_EXPORTING));
   dir->clear_exporting();
 
   if (unpin) {
@@ -499,19 +515,19 @@ void Migrator::handle_mds_failure_or_stop(mds_rank_t who)
 	break;
 
       case IMPORT_DISCOVERED:
-	ceph_assert(diri);
+	assert(diri);
 	dout(10) << "import state=discovered : unpinning inode " << *diri << dendl;
 	import_reverse_discovered(df, diri);
 	break;
 
       case IMPORT_PREPPING:
-	ceph_assert(dir);
+	assert(dir);
 	dout(10) << "import state=prepping : unpinning base+bounds " << *dir << dendl;
 	import_reverse_prepping(dir, q->second);
 	break;
 
       case IMPORT_PREPPED:
-	ceph_assert(dir);
+	assert(dir);
 	dout(10) << "import state=prepped : unpinning base+bounds, unfreezing " << *dir << dendl;
 	{
 	  set<CDir*> bounds;
@@ -524,18 +540,18 @@ void Migrator::handle_mds_failure_or_stop(mds_rank_t who)
 	  // notify bystanders ; wait in aborting state
 	  q->second.state = IMPORT_ABORTING;
 	  import_notify_abort(dir, bounds);
-	  ceph_assert(g_conf()->mds_kill_import_at != 10);
+	  assert(g_conf->mds_kill_import_at != 10);
 	}
 	break;
 
       case IMPORT_LOGGINGSTART:
-	ceph_assert(dir);
+	assert(dir);
 	dout(10) << "import state=loggingstart : reversing import on " << *dir << dendl;
 	import_reverse(dir);
 	break;
 
       case IMPORT_ACKING:
-	ceph_assert(dir);
+	assert(dir);
 	// hrm.  make this an ambiguous import, and wait for exporter recovery to disambiguate
 	dout(10) << "import state=acking : noting ambiguous import " << *dir << dendl;
 	{
@@ -546,13 +562,13 @@ void Migrator::handle_mds_failure_or_stop(mds_rank_t who)
 	break;
 	
       case IMPORT_FINISHING:
-	ceph_assert(dir);
+	assert(dir);
 	dout(10) << "import state=finishing : finishing import on " << *dir << dendl;
 	import_finish(dir, true);
 	break;
 
       case IMPORT_ABORTING:
-	ceph_assert(dir);
+	assert(dir);
 	dout(10) << "import state=aborting : ignoring repeat failure " << *dir << dendl;
 	break;
       }
@@ -561,7 +577,7 @@ void Migrator::handle_mds_failure_or_stop(mds_rank_t who)
       if (bystanders_entry != q->second.bystanders.end()) {
 	q->second.bystanders.erase(bystanders_entry);
 	if (q->second.state == IMPORT_ABORTING) {
-	  ceph_assert(dir);
+	  assert(dir);
 	  dout(10) << "faking export_notify_ack from mds." << who
 		   << " on aborting import " << *dir << " from mds." << q->second.peer
 		   << dendl;
@@ -619,7 +635,7 @@ void Migrator::show_exporting()
 
 void Migrator::audit()
 {
-  if (!g_conf()->subsys.should_gather<ceph_subsys_mds, 5>())
+  if (!g_conf->subsys.should_gather<ceph_subsys_mds, 5>())
     return;  // hrm.
 
   // import_state
@@ -631,20 +647,20 @@ void Migrator::audit()
       continue;
     if (p->second.state == IMPORT_DISCOVERED) {
       CInode *in = cache->get_inode(p->first.ino);
-      ceph_assert(in);
+      assert(in);
       continue;
     }
     CDir *dir = cache->get_dirfrag(p->first);
-    ceph_assert(dir);
+    assert(dir);
     if (p->second.state == IMPORT_PREPPING)
       continue;
     if (p->second.state == IMPORT_ABORTING) {
-      ceph_assert(!dir->is_ambiguous_dir_auth());
-      ceph_assert(dir->get_dir_auth().first != mds->get_nodeid());
+      assert(!dir->is_ambiguous_dir_auth());
+      assert(dir->get_dir_auth().first != mds->get_nodeid());
       continue;
     }
-    ceph_assert(dir->is_ambiguous_dir_auth());
-    ceph_assert(dir->authority().first  == mds->get_nodeid() ||
+    assert(dir->is_ambiguous_dir_auth());
+    assert(dir->authority().first  == mds->get_nodeid() ||
 	   dir->authority().second == mds->get_nodeid());
   }
 
@@ -659,8 +675,8 @@ void Migrator::audit()
 	p->second.state == EXPORT_FREEZING ||
 	p->second.state == EXPORT_CANCELLING)
       continue;
-    ceph_assert(dir->is_ambiguous_dir_auth());
-    ceph_assert(dir->authority().first  == mds->get_nodeid() ||
+    assert(dir->is_ambiguous_dir_auth());
+    assert(dir->authority().first  == mds->get_nodeid() ||
 	   dir->authority().second == mds->get_nodeid());
   }
 
@@ -724,7 +740,7 @@ class C_MDC_ExportFreeze : public MigratorContext {
 public:
   C_MDC_ExportFreeze(Migrator *m, CDir *e, uint64_t t) :
 	MigratorContext(m), ex(e), tid(t) {
-          ceph_assert(ex != NULL);
+          assert(ex != NULL);
         }
   void finish(int r) override {
     if (r >= 0)
@@ -733,22 +749,18 @@ public:
 };
 
 
-void Migrator::get_export_lock_set(CDir *dir, MutationImpl::LockOpVec& lov)
+void Migrator::get_export_lock_set(CDir *dir, set<SimpleLock*>& locks)
 {
   // path
   vector<CDentry*> trace;
   cache->make_trace(trace, dir->inode);
-
-  set<CDir*> wouldbe_bounds;
-  cache->get_wouldbe_subtree_bounds(dir, wouldbe_bounds);
-
-  lov.reserve(trace.size() + wouldbe_bounds.size() + 8);
-
-  for (auto& dn : trace)
-    lov.add_rdlock(&dn->lock);
+  for (vector<CDentry*>::iterator it = trace.begin();
+       it != trace.end();
+       ++it)
+    locks.insert(&(*it)->lock);
 
   // prevent scatter gather race
-  lov.add_rdlock(&dir->get_inode()->dirfragtreelock);
+  locks.insert(&dir->get_inode()->dirfragtreelock);
 
   // bound dftlocks:
   // NOTE: We need to take an rdlock on bounding dirfrags during
@@ -759,11 +771,10 @@ void Migrator::get_export_lock_set(CDir *dir, MutationImpl::LockOpVec& lov)
   //  redivvy it up.  And it's needed for the scatterlocks to work
   //  properly: when the auth is in a sync/lock state it keeps each
   //  dirfrag's portion in the local (auth OR replica) dirfrag.
-  for (auto& dir : wouldbe_bounds)
-    lov.add_rdlock(&dir->get_inode()->dirfragtreelock);
-
-  // above code may add duplicated locks
-  lov.sort_and_merge();
+  set<CDir*> wouldbe_bounds;
+  cache->get_wouldbe_subtree_bounds(dir, wouldbe_bounds);
+  for (set<CDir*>::iterator p = wouldbe_bounds.begin(); p != wouldbe_bounds.end(); ++p)
+    locks.insert(&(*p)->get_inode()->dirfragtreelock);
 }
 
 
@@ -774,8 +785,8 @@ void Migrator::get_export_lock_set(CDir *dir, MutationImpl::LockOpVec& lov)
 void Migrator::export_dir(CDir *dir, mds_rank_t dest)
 {
   dout(7) << "export_dir " << *dir << " to " << dest << dendl;
-  ceph_assert(dir->is_auth());
-  ceph_assert(dest != mds->get_nodeid());
+  assert(dir->is_auth());
+  assert(dest != mds->get_nodeid());
    
   if (!mds->is_stopping() && !dir->inode->is_exportable(dest)) {
     dout(25) << "dir is export pinned" << dendl;
@@ -822,7 +833,7 @@ void Migrator::export_dir(CDir *dir, mds_rank_t dest)
     return;
   }
 
-  if (g_conf()->mds_thrash_exports) {
+  if (g_conf->mds_thrash_exports) {
     // create random subtree bound (which will not be exported)
     list<CDir*> ls;
     for (auto p = dir->begin(); p != dir->end(); ++p) {
@@ -840,7 +851,7 @@ void Migrator::export_dir(CDir *dir, mds_rank_t dest)
       while (n--) ++p;
       CDir *bd = *p;
       if (!(bd->is_frozen() || bd->is_freezing())) {
-	ceph_assert(bd->is_auth());
+	assert(bd->is_auth());
 	dir->state_set(CDir::STATE_AUXSUBTREE);
 	mds->mdcache->adjust_subtree_auth(dir, mds->get_nodeid());
 	dout(0) << "export_dir: create aux subtree " << *bd << " under " << *dir << dendl;
@@ -848,7 +859,7 @@ void Migrator::export_dir(CDir *dir, mds_rank_t dest)
     }
   }
 
-  mds->hit_export_target(dest, -1);
+  mds->hit_export_target(ceph_clock_now(), dest, -1);
 
   dir->auth_pin(this);
   dir->mark_exporting();
@@ -856,7 +867,7 @@ void Migrator::export_dir(CDir *dir, mds_rank_t dest)
   MDRequestRef mdr = mds->mdcache->request_start_internal(CEPH_MDS_OP_EXPORTDIR);
   mdr->more()->export_dir = dir;
 
-  ceph_assert(export_state.count(dir) == 0);
+  assert(export_state.count(dir) == 0);
   export_state_t& stat = export_state[dir];
   num_locking_exports++;
   stat.state = EXPORT_LOCKING;
@@ -1024,14 +1035,14 @@ void Migrator::dispatch_export_dir(MDRequestRef& mdr, int count)
   if (it == export_state.end() || it->second.tid != mdr->reqid.tid) {
     // export must have aborted.
     dout(7) << "export must have aborted " << *mdr << dendl;
-    ceph_assert(mdr->killed || mdr->aborted);
+    assert(mdr->killed || mdr->aborted);
     if (mdr->aborted) {
       mdr->aborted = false;
       mds->mdcache->request_kill(mdr);
     }
     return;
   }
-  ceph_assert(it->second.state == EXPORT_LOCKING);
+  assert(it->second.state == EXPORT_LOCKING);
 
   mds_rank_t dest = it->second.peer;
 
@@ -1063,8 +1074,10 @@ void Migrator::dispatch_export_dir(MDRequestRef& mdr, int count)
   }
 
   // locks?
-  MutationImpl::LockOpVec lov;
-  get_export_lock_set(dir, lov);
+  set<SimpleLock*> rdlocks;
+  set<SimpleLock*> xlocks;
+  set<SimpleLock*> wrlocks;
+  get_export_lock_set(dir, rdlocks);
   // If auth MDS of the subtree root inode is neither the exporter MDS
   // nor the importer MDS and it gathers subtree root's fragstat/neststat
   // while the subtree is exporting. It's possible that the exporter MDS
@@ -1072,20 +1085,20 @@ void Migrator::dispatch_export_dir(MDRequestRef& mdr, int count)
   // are not auth MDS of the subtree root at the time they receive the
   // lock messages. So the auth MDS of the subtree root inode may get no
   // or duplicated fragstat/neststat for the subtree root dirfrag.
-  lov.add_wrlock(&dir->get_inode()->filelock);
-  lov.add_wrlock(&dir->get_inode()->nestlock);
+  wrlocks.insert(&dir->get_inode()->filelock);
+  wrlocks.insert(&dir->get_inode()->nestlock);
   if (dir->get_inode()->is_auth()) {
     dir->get_inode()->filelock.set_scatter_wanted();
     dir->get_inode()->nestlock.set_scatter_wanted();
   }
 
-  if (!mds->locker->acquire_locks(mdr, lov, NULL, true)) {
+  if (!mds->locker->acquire_locks(mdr, rdlocks, wrlocks, xlocks, NULL, NULL, true)) {
     if (mdr->aborted)
       export_try_cancel(dir);
     return;
   }
 
-  ceph_assert(g_conf()->mds_kill_export_at != 1);
+  assert(g_conf->mds_kill_export_at != 1);
 
   auto parent = it->second.parent;
 
@@ -1098,18 +1111,20 @@ void Migrator::dispatch_export_dir(MDRequestRef& mdr, int count)
     // send ExportDirDiscover (ask target)
     filepath path;
     dir->inode->make_path(path);
-    auto discover = MExportDirDiscover::create(dir->dirfrag(), path,
-					       mds->get_nodeid(), it->second.tid);
+    MExportDirDiscover *discover = new MExportDirDiscover(dir->dirfrag(), path,
+							  mds->get_nodeid(),
+							  it->second.tid);
     mds->send_message_mds(discover, dest);
-    ceph_assert(g_conf()->mds_kill_export_at != 2);
+    assert(g_conf->mds_kill_export_at != 2);
 
     it->second.last_cum_auth_pins_change = ceph_clock_now();
     it->second.approx_size = results.front().second;
+    it->second.orig_size = it->second.approx_size;
     total_exporting_size += it->second.approx_size;
 
     // start the freeze, but hold it up with an auth_pin.
     dir->freeze_tree();
-    ceph_assert(dir->is_freezing_tree());
+    assert(dir->is_freezing_tree());
     dir->add_waiter(CDir::WAIT_FROZEN, new C_MDC_ExportFreeze(this, dir, it->second.tid));
     return;
   }
@@ -1131,7 +1146,7 @@ void Migrator::dispatch_export_dir(MDRequestRef& mdr, int count)
 
   for (auto& p : results) {
     CDir *sub = p.first;
-    ceph_assert(sub != dir);
+    assert(sub != dir);
     dout(7) << " sub " << *sub << dendl;
 
     sub->auth_pin(this);
@@ -1140,7 +1155,7 @@ void Migrator::dispatch_export_dir(MDRequestRef& mdr, int count)
     MDRequestRef _mdr = mds->mdcache->request_start_internal(CEPH_MDS_OP_EXPORTDIR);
     _mdr->more()->export_dir = sub;
 
-    ceph_assert(export_state.count(sub) == 0);
+    assert(export_state.count(sub) == 0);
     auto& stat = export_state[sub];
     num_locking_exports++;
     stat.state = EXPORT_LOCKING;
@@ -1153,6 +1168,95 @@ void Migrator::dispatch_export_dir(MDRequestRef& mdr, int count)
 
   // cancel the original one
   export_try_cancel(dir);
+}
+
+void Migrator::restart_export_dir(CDir *dir, uint64_t tid)
+{
+  auto it = export_state.find(dir);
+  if (it == export_state.end() || it->second.tid != tid)
+    return;
+  if (it->second.state != EXPORT_DISCOVERING &&
+      it->second.state != EXPORT_FREEZING)
+    return;
+
+  dout(7) << "restart_export_dir " << *dir << dendl;
+
+  std::shared_ptr<export_base_t> parent;
+  parent.swap(it->second.parent);
+  if (!parent)
+     export_queue.emplace_front(dir->dirfrag(), it->second.peer);
+
+  export_try_cancel(dir);
+
+  if (parent)
+    child_export_finish(parent, true);
+}
+
+class C_MDC_RestartExportDir : public MigratorContext {
+  CDir *dir;
+  uint64_t tid;
+public:
+  C_MDC_RestartExportDir(Migrator *m, CDir *d, uint64_t t) :
+    MigratorContext(m), dir(d), tid(t) {}
+  void finish(int r) override {
+    mig->restart_export_dir(dir, tid);
+  }
+};
+
+bool Migrator::adjust_export_size(export_state_t &stat, CDir *dir)
+{
+  if (dir->state_test(CDir::STATE_EXPORTING) ||
+      dir->is_freezing_dir() || dir->is_frozen_dir())
+    return false;
+
+  if (stat.approx_size >= max_export_size &&
+      stat.approx_size >= stat.orig_size * 2)
+    return false;
+
+  vector<pair<CDir*, size_t> > results;
+  maybe_split_export(dir, max_export_size, true, results);
+  if (results.size() == 1 && results.front().first == dir) {
+    auto size = results.front().second;
+    stat.approx_size += size;
+    total_exporting_size += size;
+    return true;
+  }
+
+  return false;
+}
+
+void Migrator::adjust_export_after_rename(CInode* diri, CDir *olddir)
+{
+  CDir *newdir = diri->get_parent_dir();
+  if (newdir == olddir)
+    return;
+
+  CDir *freezing_dir = newdir->get_freezing_tree_root();
+  CDir *old_freezing_dir = olddir->get_freezing_tree_root();
+  if (!freezing_dir || freezing_dir == old_freezing_dir)
+    return;
+
+  dout(7) << "adjust_export_after_rename " << *diri << dendl;
+
+  auto &stat = export_state.at(freezing_dir);
+  assert(stat.state == EXPORT_DISCOVERING ||
+         stat.state == EXPORT_FREEZING);
+
+  if (g_conf->mds_thrash_exports) {
+    if (rand() % 3 == 0) {
+      mds->queue_waiter_front(new C_MDC_RestartExportDir(this, freezing_dir, stat.tid));
+      return;
+    }
+  }
+
+  vector<CDir*> ls;
+  diri->get_nested_dirfrags(ls);
+  for (auto d : ls) {
+    if (!adjust_export_size(stat, d)) {
+      mds->queue_waiter_front(new C_MDC_RestartExportDir(this, freezing_dir, stat.tid));
+      return;
+    }
+  }
 }
 
 void Migrator::child_export_finish(std::shared_ptr<export_base_t>& parent, bool success)
@@ -1174,17 +1278,20 @@ void Migrator::child_export_finish(std::shared_ptr<export_base_t>& parent, bool 
 /*
  * called on receipt of MExportDirDiscoverAck
  * the importer now has the directory's _inode_ in memory, and pinned.
+ *
+ * This function DOES put the passed message before returning
  */
-void Migrator::handle_export_discover_ack(const MExportDirDiscoverAck::const_ref &m)
+void Migrator::handle_export_discover_ack(MExportDirDiscoverAck *m)
 {
   CDir *dir = cache->get_dirfrag(m->get_dirfrag());
   mds_rank_t dest(m->get_source().num());
-  ceph_assert(dir);
+  utime_t now = ceph_clock_now();
+  assert(dir);
   
   dout(7) << "export_discover_ack from " << m->get_source()
 	  << " on " << *dir << dendl;
 
-  mds->hit_export_target(dest, -1);
+  mds->hit_export_target(now, dest, -1);
 
   map<CDir*,export_state_t>::iterator it = export_state.find(dir);
   if (it == export_state.end() ||
@@ -1192,24 +1299,26 @@ void Migrator::handle_export_discover_ack(const MExportDirDiscoverAck::const_ref
       it->second.peer != dest) {
     dout(7) << "must have aborted" << dendl;
   } else {
-    ceph_assert(it->second.state == EXPORT_DISCOVERING);
+    assert(it->second.state == EXPORT_DISCOVERING);
 
     if (m->is_success()) {
       // release locks to avoid deadlock
       MDRequestRef mdr = static_cast<MDRequestImpl*>(it->second.mut.get());
-      ceph_assert(mdr);
+      assert(mdr);
       mds->mdcache->request_finish(mdr);
       it->second.mut.reset();
       // freeze the subtree
       it->second.state = EXPORT_FREEZING;
       dir->auth_unpin(this);
-      ceph_assert(g_conf()->mds_kill_export_at != 3);
+      assert(g_conf->mds_kill_export_at != 3);
 
     } else {
       dout(7) << "peer failed to discover (not active?), canceling" << dendl;
       export_try_cancel(dir, false);
     }
   }
+  
+  m->put();  // done
 }
 
 class C_M_ExportSessionsFlushed : public MigratorContext {
@@ -1218,7 +1327,7 @@ class C_M_ExportSessionsFlushed : public MigratorContext {
 public:
   C_M_ExportSessionsFlushed(Migrator *m, CDir *d, uint64_t t)
    : MigratorContext(m), dir(d), tid(t) {
-    ceph_assert(dir != NULL);
+    assert(dir != NULL);
   }
   void finish(int r) override {
     mig->export_sessions_flushed(dir, tid);
@@ -1238,8 +1347,8 @@ void Migrator::export_sessions_flushed(CDir *dir, uint64_t tid)
     return;
   }
 
-  ceph_assert(it->second.state == EXPORT_PREPPING || it->second.state == EXPORT_WARNING);
-  ceph_assert(it->second.warning_ack_waiting.count(MDS_RANK_NONE) > 0);
+  assert(it->second.state == EXPORT_PREPPING || it->second.state == EXPORT_WARNING);
+  assert(it->second.warning_ack_waiting.count(MDS_RANK_NONE) > 0);
   it->second.warning_ack_waiting.erase(MDS_RANK_NONE);
   if (it->second.state == EXPORT_WARNING && it->second.warning_ack_waiting.empty())
     export_go(dir);     // start export.
@@ -1255,16 +1364,17 @@ void Migrator::export_frozen(CDir *dir, uint64_t tid)
     return;
   }
 
-  ceph_assert(it->second.state == EXPORT_FREEZING);
-  ceph_assert(dir->is_frozen_tree_root());
+  assert(it->second.state == EXPORT_FREEZING);
+  assert(dir->is_frozen_tree_root());
+  assert(dir->get_cum_auth_pins() == 0);
 
   CInode *diri = dir->get_inode();
 
   // ok, try to grab all my locks.
-  MutationImpl::LockOpVec lov;
-  get_export_lock_set(dir, lov);
+  set<SimpleLock*> rdlocks;
+  get_export_lock_set(dir, rdlocks);
   if ((diri->is_auth() && diri->is_frozen()) ||
-      !mds->locker->can_rdlock_set(lov) ||
+      !mds->locker->can_rdlock_set(rdlocks) ||
       !diri->filelock.can_wrlock(-1) ||
       !diri->nestlock.can_wrlock(-1)) {
     dout(7) << "export_dir couldn't acquire all needed locks, failing. "
@@ -1276,20 +1386,20 @@ void Migrator::export_frozen(CDir *dir, uint64_t tid)
   it->second.mut = new MutationImpl();
   if (diri->is_auth())
     it->second.mut->auth_pin(diri);
-  mds->locker->rdlock_take_set(lov, it->second.mut);
+  mds->locker->rdlock_take_set(rdlocks, it->second.mut);
   mds->locker->wrlock_force(&diri->filelock, it->second.mut);
   mds->locker->wrlock_force(&diri->nestlock, it->second.mut);
 
   cache->show_subtrees();
 
   // CDir::_freeze_tree() should have forced it into subtree.
-  ceph_assert(dir->get_dir_auth() == mds_authority_t(mds->get_nodeid(), mds->get_nodeid()));
+  assert(dir->get_dir_auth() == mds_authority_t(mds->get_nodeid(), mds->get_nodeid()));
   // note the bounds.
   set<CDir*> bounds;
   cache->get_subtree_bounds(dir, bounds);
 
   // generate prep message, log entry.
-  auto prep = MExportDirPrep::create(dir->dirfrag(), it->second.tid);
+  MExportDirPrep *prep = new MExportDirPrep(dir->dirfrag(), it->second.tid);
 
   // include list of bystanders
   for (const auto &p : dir->get_replicas()) {
@@ -1339,7 +1449,7 @@ void Migrator::export_frozen(CDir *dir, uint64_t tid)
       inodes_added.insert(cur->inode->ino());
 
       // prepend dentry + inode
-      ceph_assert(cur->inode->is_auth());
+      assert(cur->inode->is_auth());
       bufferlist bl;
       cache->replicate_dentry(cur->inode->parent, it->second.peer, bl);
       dout(7) << "  added " << *cur->inode->parent << dendl;
@@ -1378,10 +1488,10 @@ void Migrator::export_frozen(CDir *dir, uint64_t tid)
   // send.
   it->second.state = EXPORT_PREPPING;
   mds->send_message_mds(prep, it->second.peer);
-  assert (g_conf()->mds_kill_export_at != 4);
+  assert (g_conf->mds_kill_export_at != 4);
 
   // make sure any new instantiations of caps are flushed out
-  ceph_assert(it->second.warning_ack_waiting.empty());
+  assert(it->second.warning_ack_waiting.empty());
 
   set<client_t> export_client_set;
   get_export_client_set(dir, export_client_set);
@@ -1414,7 +1524,7 @@ void Migrator::get_export_client_set(CDir *dir, set<client_t>& client_set)
 	for (auto& q : ls) {
 	  if (!q->state_test(CDir::STATE_EXPORTBOUND)) {
 	    // include nested dirfrag
-	    ceph_assert(q->get_dir_auth().first == CDIR_AUTH_PARENT);
+	    assert(q->get_dir_auth().first == CDIR_AUTH_PARENT);
 	    dfs.push_back(q); // it's ours, recurse (later)
 	  }
 	}
@@ -1428,20 +1538,23 @@ void Migrator::get_export_client_set(CDir *dir, set<client_t>& client_set)
 
 void Migrator::get_export_client_set(CInode *in, set<client_t>& client_set)
 {
-  for (const auto &p : in->get_client_caps()) {
-    client_set.insert(p.first);
-  }
+  for (map<client_t, Capability*>::iterator q = in->client_caps.begin();
+      q != in->client_caps.end();
+      ++q)
+    client_set.insert(q->first);
 }
 
-void Migrator::handle_export_prep_ack(const MExportDirPrepAck::const_ref &m)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_prep_ack(MExportDirPrepAck *m)
 {
   CDir *dir = cache->get_dirfrag(m->get_dirfrag());
   mds_rank_t dest(m->get_source().num());
-  ceph_assert(dir);
+  utime_t now = ceph_clock_now();
+  assert(dir);
 
   dout(7) << "export_prep_ack " << *dir << dendl;
 
-  mds->hit_export_target(dest, -1);
+  mds->hit_export_target(now, dest, -1);
 
   map<CDir*,export_state_t>::iterator it = export_state.find(dir);
   if (it == export_state.end() ||
@@ -1449,25 +1562,27 @@ void Migrator::handle_export_prep_ack(const MExportDirPrepAck::const_ref &m)
       it->second.peer != mds_rank_t(m->get_source().num())) {
     // export must have aborted.  
     dout(7) << "export must have aborted" << dendl;
+    m->put();
     return;
   }
-  ceph_assert(it->second.state == EXPORT_PREPPING);
+  assert(it->second.state == EXPORT_PREPPING);
 
   if (!m->is_success()) {
     dout(7) << "peer couldn't acquire all needed locks or wasn't active, canceling" << dendl;
     export_try_cancel(dir, false);
+    m->put();
     return;
   }
 
-  assert (g_conf()->mds_kill_export_at != 5);
+  assert (g_conf->mds_kill_export_at != 5);
   // send warnings
   set<CDir*> bounds;
   cache->get_subtree_bounds(dir, bounds);
 
-  ceph_assert(it->second.warning_ack_waiting.empty() ||
+  assert(it->second.warning_ack_waiting.empty() ||
          (it->second.warning_ack_waiting.size() == 1 &&
 	  it->second.warning_ack_waiting.count(MDS_RANK_NONE) > 0));
-  ceph_assert(it->second.notify_ack_waiting.empty());
+  assert(it->second.notify_ack_waiting.empty());
 
   for (const auto &p : dir->get_replicas()) {
     if (p.first == it->second.peer) continue;
@@ -1477,22 +1592,24 @@ void Migrator::handle_export_prep_ack(const MExportDirPrepAck::const_ref &m)
     it->second.warning_ack_waiting.insert(p.first);
     it->second.notify_ack_waiting.insert(p.first);  // we'll eventually get a notifyack, too!
 
-    auto notify = MExportDirNotify::create(dir->dirfrag(), it->second.tid, true,
-        mds_authority_t(mds->get_nodeid(),CDIR_AUTH_UNKNOWN),
-        mds_authority_t(mds->get_nodeid(),it->second.peer));
-    for (auto &cdir : bounds) {
-      notify->get_bounds().push_back(cdir->dirfrag());
-    }
+    MExportDirNotify *notify = new MExportDirNotify(dir->dirfrag(), it->second.tid, true,
+						    mds_authority_t(mds->get_nodeid(),CDIR_AUTH_UNKNOWN),
+						    mds_authority_t(mds->get_nodeid(),it->second.peer));
+    for (set<CDir*>::iterator q = bounds.begin(); q != bounds.end(); ++q)
+      notify->get_bounds().push_back((*q)->dirfrag());
     mds->send_message_mds(notify, p.first);
     
   }
 
   it->second.state = EXPORT_WARNING;
 
-  ceph_assert(g_conf()->mds_kill_export_at != 6);
+  assert(g_conf->mds_kill_export_at != 6);
   // nobody to warn?
   if (it->second.warning_ack_waiting.empty())
     export_go(dir);  // start export.
+    
+  // done.
+  m->put();
 }
 
 
@@ -1502,7 +1619,7 @@ class C_M_ExportGo : public MigratorContext {
 public:
   C_M_ExportGo(Migrator *m, CDir *d, uint64_t t) :
     MigratorContext(m), dir(d), tid(t) {
-      ceph_assert(dir != NULL);
+      assert(dir != NULL);
     }
   void finish(int r) override {
     mig->export_go_synced(dir, tid);
@@ -1512,7 +1629,7 @@ public:
 void Migrator::export_go(CDir *dir)
 {
   auto it = export_state.find(dir);
-  ceph_assert(it != export_state.end());
+  assert(it != export_state.end());
   dout(7) << "export_go " << *dir << " to " << it->second.peer << dendl;
 
   // first sync log to flush out e.g. any cap imports
@@ -1530,7 +1647,7 @@ void Migrator::export_go_synced(CDir *dir, uint64_t tid)
     dout(7) << "export must have aborted on " << dir << dendl;
     return;
   }
-  ceph_assert(it->second.state == EXPORT_WARNING);
+  assert(it->second.state == EXPORT_WARNING);
   mds_rank_t dest = it->second.peer;
 
   dout(7) << "export_go_synced " << *dir << " to " << dest << dendl;
@@ -1538,24 +1655,27 @@ void Migrator::export_go_synced(CDir *dir, uint64_t tid)
   cache->show_subtrees();
   
   it->second.state = EXPORT_EXPORTING;
-  ceph_assert(g_conf()->mds_kill_export_at != 7);
+  assert(g_conf->mds_kill_export_at != 7);
 
-  ceph_assert(dir->is_frozen_tree_root());
+  assert(dir->is_frozen_tree_root());
+  assert(dir->get_cum_auth_pins() == 0);
 
   // set ambiguous auth
   cache->adjust_subtree_auth(dir, mds->get_nodeid(), dest);
 
   // take away the popularity we're sending.
-  mds->balancer->subtract_export(dir);
+  utime_t now = ceph_clock_now();
+  mds->balancer->subtract_export(dir, now);
   
   // fill export message with cache data
-  auto req = MExportDir::create(dir->dirfrag(), it->second.tid);
+  MExportDir *req = new MExportDir(dir->dirfrag(), it->second.tid);
   map<client_t,entity_inst_t> exported_client_map;
   map<client_t,client_metadata_t> exported_client_metadata_map;
   uint64_t num_exported_inodes = encode_export_dir(req->export_data,
 					      dir,   // recur start point
 					      exported_client_map,
-					      exported_client_metadata_map);
+					      exported_client_metadata_map,
+					      now);
   encode(exported_client_map, req->client_map, mds->mdsmap->get_up_features());
   encode(exported_client_metadata_map, req->client_map);
 
@@ -1569,9 +1689,9 @@ void Migrator::export_go_synced(CDir *dir, uint64_t tid)
 
   // send
   mds->send_message_mds(req, dest);
-  ceph_assert(g_conf()->mds_kill_export_at != 8);
+  assert(g_conf->mds_kill_export_at != 8);
 
-  mds->hit_export_target(dest, num_exported_inodes+1);
+  mds->hit_export_target(now, dest, num_exported_inodes+1);
 
   // stats
   if (mds->logger) mds->logger->inc(l_mds_exported);
@@ -1594,7 +1714,13 @@ void Migrator::encode_export_inode(CInode *in, bufferlist& enc_state,
 				   map<client_t,client_metadata_t>& exported_client_metadata_map)
 {
   dout(7) << "encode_export_inode " << *in << dendl;
-  ceph_assert(!in->is_replica(mds->get_nodeid()));
+  assert(!in->is_replica(mds->get_nodeid()));
+
+  // relax locks?
+  if (!in->is_replicated()) {
+    in->replicate_relax_locks();
+    dout(20) << " did replicate_relax_locks, now " << *in << dendl;
+  }
 
   encode(in->inode.ino, enc_state);
   encode(in->last, enc_state);
@@ -1640,26 +1766,28 @@ void Migrator::finish_export_inode_caps(CInode *in, mds_rank_t peer,
   in->put(CInode::PIN_EXPORTINGCAPS);
 
   // tell (all) clients about migrating caps.. 
-  for (const auto &p : in->get_client_caps()) {
-    const Capability *cap = &p.second;
-    dout(7) << "finish_export_inode_caps telling client." << p.first
+  for (map<client_t, Capability*>::iterator it = in->client_caps.begin();
+       it != in->client_caps.end();
+       ++it) {
+    Capability *cap = it->second;
+    dout(7) << "finish_export_inode_caps telling client." << it->first
 	    << " exported caps on " << *in << dendl;
-    auto m = MClientCaps::create(CEPH_CAP_OP_EXPORT, in->ino(), 0,
+    MClientCaps *m = new MClientCaps(CEPH_CAP_OP_EXPORT, in->ino(), 0,
 				     cap->get_cap_id(), cap->get_mseq(), mds->get_osd_epoch_barrier());
 
-    map<client_t,Capability::Import>::iterator q = peer_imported.find(p.first);
-    ceph_assert(q != peer_imported.end());
+    map<client_t,Capability::Import>::iterator q = peer_imported.find(it->first);
+    assert(q != peer_imported.end());
     m->set_cap_peer(q->second.cap_id, q->second.issue_seq, q->second.mseq,
 		    (q->second.cap_id > 0 ? peer : -1), 0);
-    mds->send_message_client_counted(m, p.first);
+    mds->send_message_client_counted(m, it->first);
   }
   in->clear_client_caps_after_export();
   mds->locker->eval(in, CEPH_CAP_LOCKS);
 }
 
-void Migrator::finish_export_inode(CInode *in, mds_rank_t peer,
+void Migrator::finish_export_inode(CInode *in, utime_t now, mds_rank_t peer,
 				   map<client_t,Capability::Import>& peer_imported,
-				   MDSContext::vec& finished)
+				   list<MDSInternalContextBase*>& finished)
 {
   dout(12) << "finish_export_inode " << *in << dendl;
 
@@ -1682,7 +1810,7 @@ void Migrator::finish_export_inode(CInode *in, mds_rank_t peer,
   in->policylock.export_twiddle();
   
   // mark auth
-  ceph_assert(in->is_auth());
+  assert(in->is_auth());
   in->state_clear(CInode::STATE_AUTH);
   in->replica_nonce = CInode::EXPORT_NONCE;
   
@@ -1699,7 +1827,7 @@ void Migrator::finish_export_inode(CInode *in, mds_rank_t peer,
   // waiters
   in->take_waiting(CInode::WAIT_ANY_MASK, finished);
 
-  in->finish_export();
+  in->finish_export(now);
   
   finish_export_inode_caps(in, peer, peer_imported);
 }
@@ -1707,13 +1835,14 @@ void Migrator::finish_export_inode(CInode *in, mds_rank_t peer,
 uint64_t Migrator::encode_export_dir(bufferlist& exportbl,
 				CDir *dir,
 				map<client_t,entity_inst_t>& exported_client_map,
-				map<client_t,client_metadata_t>& exported_client_metadata_map)
+				map<client_t,client_metadata_t>& exported_client_metadata_map,
+				utime_t now)
 {
   uint64_t num_exported = 0;
 
   dout(7) << "encode_export_dir " << *dir << " " << dir->get_num_head_items() << " head items" << dendl;
   
-  ceph_assert(dir->get_projected_version() == dir->get_version());
+  assert(dir->get_projected_version() == dir->get_version());
 
 #ifdef MDS_VERIFY_FRAGSTAT
   if (dir->is_complete())
@@ -1733,6 +1862,9 @@ uint64_t Migrator::encode_export_dir(bufferlist& exportbl,
   for (auto &p : *dir) {
     CDentry *dn = p.second;
     CInode *in = dn->get_linkage()->get_inode();
+    
+    if (!dn->is_replicated())
+      dn->lock.replicate_relax();
 
     num_exported++;
     
@@ -1778,7 +1910,7 @@ uint64_t Migrator::encode_export_dir(bufferlist& exportbl,
       CDir *t = *p;
       if (!t->state_test(CDir::STATE_EXPORTBOUND)) {
 	// include nested dirfrag
-	ceph_assert(t->get_dir_auth().first == CDIR_AUTH_PARENT);
+	assert(t->get_dir_auth().first == CDIR_AUTH_PARENT);
 	subdirs.push_front(t);  // it's ours, recurse (later)
       }
     }
@@ -1786,14 +1918,14 @@ uint64_t Migrator::encode_export_dir(bufferlist& exportbl,
 
   // subdirs
   for (auto &dir : subdirs)
-    num_exported += encode_export_dir(exportbl, dir, exported_client_map, exported_client_metadata_map);
+    num_exported += encode_export_dir(exportbl, dir, exported_client_map, exported_client_metadata_map, now);
 
   return num_exported;
 }
 
-void Migrator::finish_export_dir(CDir *dir, mds_rank_t peer,
+void Migrator::finish_export_dir(CDir *dir, utime_t now, mds_rank_t peer,
 				 map<inodeno_t,map<client_t,Capability::Import> >& peer_imported,
-				 MDSContext::vec& finished, int *num_dentries)
+				 list<MDSInternalContextBase*>& finished, int *num_dentries)
 {
   dout(10) << "finish_export_dir " << *dir << dendl;
 
@@ -1801,7 +1933,7 @@ void Migrator::finish_export_dir(CDir *dir, mds_rank_t peer,
   dir->clear_replica_map();
 
   // mark
-  ceph_assert(dir->is_auth());
+  assert(dir->is_auth());
   dir->state_clear(CDir::STATE_AUTH);
   dir->remove_bloom();
   dir->replica_nonce = CDir::EXPORT_NONCE;
@@ -1813,7 +1945,7 @@ void Migrator::finish_export_dir(CDir *dir, mds_rank_t peer,
   dir->take_waiting(CDir::WAIT_ANY_MASK, finished);    // all dir waiters
   
   // pop
-  dir->finish_export();
+  dir->finish_export(now);
 
   // dentries
   list<CDir*> subdirs;
@@ -1826,7 +1958,7 @@ void Migrator::finish_export_dir(CDir *dir, mds_rank_t peer,
 
     // inode?
     if (dn->get_linkage()->is_primary()) {
-      finish_export_inode(in, peer, peer_imported[in->ino()], finished);
+      finish_export_inode(in, now, peer, peer_imported[in->ino()], finished);
 
       // subdirs?
       in->get_nested_dirfrags(subdirs);
@@ -1838,7 +1970,7 @@ void Migrator::finish_export_dir(CDir *dir, mds_rank_t peer,
 
   // subdirs
   for (list<CDir*>::iterator it = subdirs.begin(); it != subdirs.end(); ++it) 
-    finish_export_dir(*it, peer, peer_imported, finished, num_dentries);
+    finish_export_dir(*it, now, peer, peer_imported, finished, num_dentries);
 }
 
 class C_MDS_ExportFinishLogged : public MigratorLogContext {
@@ -1853,29 +1985,32 @@ public:
 
 /*
  * i should get an export_ack from the export target.
+ *
+ * This function DOES put the passed message before returning
  */
-void Migrator::handle_export_ack(const MExportDirAck::const_ref &m)
+void Migrator::handle_export_ack(MExportDirAck *m)
 {
   CDir *dir = cache->get_dirfrag(m->get_dirfrag());
   mds_rank_t dest(m->get_source().num());
-  ceph_assert(dir);
-  ceph_assert(dir->is_frozen_tree_root());  // i'm exporting!
+  utime_t now = ceph_clock_now();
+  assert(dir);
+  assert(dir->is_frozen_tree_root());  // i'm exporting!
 
   // yay!
   dout(7) << "handle_export_ack " << *dir << dendl;
 
-  mds->hit_export_target(dest, -1);
+  mds->hit_export_target(now, dest, -1);
 
   map<CDir*,export_state_t>::iterator it = export_state.find(dir);
-  ceph_assert(it != export_state.end());
-  ceph_assert(it->second.state == EXPORT_EXPORTING);
-  ceph_assert(it->second.tid == m->get_tid());
+  assert(it != export_state.end());
+  assert(it->second.state == EXPORT_EXPORTING);
+  assert(it->second.tid == m->get_tid());
 
-  auto bp = m->imported_caps.cbegin();
+  bufferlist::iterator bp = m->imported_caps.begin();
   decode(it->second.peer_imported, bp);
 
   it->second.state = EXPORT_LOGGINGFINISH;
-  assert (g_conf()->mds_kill_export_at != 9);
+  assert (g_conf->mds_kill_export_at != 9);
   set<CDir*> bounds;
   cache->get_subtree_bounds(dir, bounds);
 
@@ -1902,14 +2037,16 @@ void Migrator::handle_export_ack(const MExportDirAck::const_ref &m)
   // log export completion, then finish (unfreeze, trigger finish context, etc.)
   mds->mdlog->submit_entry(le, new C_MDS_ExportFinishLogged(this, dir));
   mds->mdlog->flush();
-  assert (g_conf()->mds_kill_export_at != 10);
+  assert (g_conf->mds_kill_export_at != 10);
+  
+  m->put();
 }
 
 void Migrator::export_notify_abort(CDir *dir, export_state_t& stat, set<CDir*>& bounds)
 {
   dout(7) << "export_notify_abort " << *dir << dendl;
 
-  ceph_assert(stat.state == EXPORT_CANCELLING);
+  assert(stat.state == EXPORT_CANCELLING);
 
   if (stat.notify_ack_waiting.empty()) {
     stat.state = EXPORT_CANCELLED;
@@ -1921,9 +2058,9 @@ void Migrator::export_notify_abort(CDir *dir, export_state_t& stat, set<CDir*>& 
   for (set<mds_rank_t>::iterator p = stat.notify_ack_waiting.begin();
        p != stat.notify_ack_waiting.end();
        ++p) {
-    auto notify = MExportDirNotify::create(dir->dirfrag(), stat.tid, true,
-        pair<int,int>(mds->get_nodeid(), stat.peer),
-        pair<int,int>(mds->get_nodeid(), CDIR_AUTH_UNKNOWN));
+    MExportDirNotify *notify = new MExportDirNotify(dir->dirfrag(), stat.tid, true,
+						    pair<int,int>(mds->get_nodeid(), stat.peer),
+						    pair<int,int>(mds->get_nodeid(), CDIR_AUTH_UNKNOWN));
     for (set<CDir*>::iterator i = bounds.begin(); i != bounds.end(); ++i)
       notify->get_bounds().push_back((*i)->dirfrag());
     mds->send_message_mds(notify, *p);
@@ -1988,8 +2125,8 @@ void Migrator::export_reverse(CDir *dir, export_state_t& stat)
   // revoke/resume stale caps
   for (auto in : to_eval) {
     bool need_issue = false;
-    for (auto &p : in->client_caps) {
-      Capability *cap = &p.second;
+    for (auto& p : in->get_client_caps()) {
+      Capability *cap = p.second;
       if (!cap->is_stale()) {
 	need_issue = true;
 	break;
@@ -2022,9 +2159,9 @@ void Migrator::export_logged_finish(CDir *dir)
   for (set<mds_rank_t>::iterator p = stat.notify_ack_waiting.begin();
        p != stat.notify_ack_waiting.end();
        ++p) {
-    auto notify = MExportDirNotify::create(dir->dirfrag(), stat.tid, true,
-        pair<int,int>(mds->get_nodeid(), stat.peer),
-        pair<int,int>(stat.peer, CDIR_AUTH_UNKNOWN));
+    MExportDirNotify *notify = new MExportDirNotify(dir->dirfrag(), stat.tid, true,
+						    pair<int,int>(mds->get_nodeid(), stat.peer),
+						    pair<int,int>(stat.peer, CDIR_AUTH_UNKNOWN));
 
     for (set<CDir*>::iterator i = bounds.begin(); i != bounds.end(); ++i)
       notify->get_bounds().push_back((*i)->dirfrag());
@@ -2034,7 +2171,7 @@ void Migrator::export_logged_finish(CDir *dir)
 
   // wait for notifyacks
   stat.state = EXPORT_NOTIFYING;
-  assert (g_conf()->mds_kill_export_at != 11);
+  assert (g_conf->mds_kill_export_at != 11);
   
   // no notifies to wait for?
   if (stat.notify_ack_waiting.empty()) {
@@ -2043,7 +2180,7 @@ void Migrator::export_logged_finish(CDir *dir)
     // notify peer to send cap import messages to clients
     if (!mds->is_cluster_degraded() ||
 	mds->mdsmap->is_clientreplay_or_active_or_stopping(stat.peer)) {
-      mds->send_message_mds(MExportDirFinish::create(dir->dirfrag(), false, stat.tid), stat.peer);
+      mds->send_message_mds(new MExportDirFinish(dir->dirfrag(), false, stat.tid), stat.peer);
     } else {
       dout(7) << "not sending MExportDirFinish, dest has failed" << dendl;
     }
@@ -2057,15 +2194,18 @@ void Migrator::export_logged_finish(CDir *dir)
  * notify:
  *  i'll get an ack from each bystander.
  *  when i get them all, unfreeze and send the finish.
+ *
+ * This function DOES put the passed message before returning
  */
-void Migrator::handle_export_notify_ack(const MExportDirNotifyAck::const_ref &m)
+void Migrator::handle_export_notify_ack(MExportDirNotifyAck *m)
 {
   CDir *dir = cache->get_dirfrag(m->get_dirfrag());
   mds_rank_t dest(m->get_source().num());
-  ceph_assert(dir);
+  utime_t now = ceph_clock_now();
+  assert(dir);
   mds_rank_t from = mds_rank_t(m->get_source().num());
 
-  mds->hit_export_target(dest, -1);
+  mds->hit_export_target(now, dest, -1);
 
   auto export_state_entry = export_state.find(dir);
   if (export_state_entry != export_state.end()) {
@@ -2102,20 +2242,22 @@ void Migrator::handle_export_notify_ack(const MExportDirNotifyAck::const_ref &m)
 	// reversing import
 	dout(7) << "handle_export_notify_ack from " << m->get_source()
 	  << ": aborting import on " << *dir << dendl;
-	ceph_assert(stat.bystanders.count(from));
+	assert(stat.bystanders.count(from));
 	stat.bystanders.erase(from);
 	if (stat.bystanders.empty())
 	  import_reverse_unfreeze(dir);
       }
     }
   }
+
+  m->put();
 }
 
 void Migrator::export_finish(CDir *dir)
 {
   dout(5) << "export_finish " << *dir << dendl;
 
-  assert (g_conf()->mds_kill_export_at != 12);
+  assert (g_conf->mds_kill_export_at != 12);
   map<CDir*,export_state_t>::iterator it = export_state.find(dir);
   if (it == export_state.end()) {
     dout(7) << "target must have failed, not sending final commit message.  export succeeded anyway." << dendl;
@@ -2125,19 +2267,19 @@ void Migrator::export_finish(CDir *dir)
   // send finish/commit to new auth
   if (!mds->is_cluster_degraded() ||
       mds->mdsmap->is_clientreplay_or_active_or_stopping(it->second.peer)) {
-    mds->send_message_mds(MExportDirFinish::create(dir->dirfrag(), true, it->second.tid), it->second.peer);
+    mds->send_message_mds(new MExportDirFinish(dir->dirfrag(), true, it->second.tid), it->second.peer);
   } else {
     dout(7) << "not sending MExportDirFinish last, dest has failed" << dendl;
   }
-  ceph_assert(g_conf()->mds_kill_export_at != 13);
+  assert(g_conf->mds_kill_export_at != 13);
   
   // finish export (adjust local cache state)
   int num_dentries = 0;
-  MDSContext::vec finished;
-  finish_export_dir(dir, it->second.peer,
+  list<MDSInternalContextBase*> finished;
+  finish_export_dir(dir, ceph_clock_now(), it->second.peer,
 		    it->second.peer_imported, finished, &num_dentries);
 
-  ceph_assert(!dir->is_auth());
+  assert(!dir->is_auth());
   cache->adjust_subtree_auth(dir, it->second.peer);
 
   // unpin bounds
@@ -2181,7 +2323,7 @@ void Migrator::export_finish(CDir *dir)
   total_exporting_size -= it->second.approx_size;
   export_state.erase(it);
 
-  ceph_assert(dir->state_test(CDir::STATE_EXPORTING));
+  assert(dir->state_test(CDir::STATE_EXPORTING));
   dir->clear_exporting();
 
   cache->show_subtrees();
@@ -2206,34 +2348,18 @@ void Migrator::export_finish(CDir *dir)
 
 
 
-class C_MDS_ExportDiscover : public MigratorContext {
-public:
-  C_MDS_ExportDiscover(Migrator *mig, const MExportDirDiscover::const_ref& m) : MigratorContext(mig), m(m) {}
-  void finish(int r) override {
-    mig->handle_export_discover(m, true);
-  }
-private:
-  MExportDirDiscover::const_ref m;
-};
 
-class C_MDS_ExportDiscoverFactory : public MDSContextFactory {
-public:
-  C_MDS_ExportDiscoverFactory(Migrator *mig, MExportDirDiscover::const_ref m) : mig(mig), m(m) {}
-  MDSContext *build() {
-    return new C_MDS_ExportDiscover(mig, m);
-  }
-private:
-  Migrator *mig;
-  MExportDirDiscover::const_ref m;
-};
+
+
+
 
 // ==========================================================
 // IMPORT
 
-void Migrator::handle_export_discover(const MExportDirDiscover::const_ref &m, bool started)
+void Migrator::handle_export_discover(MExportDirDiscover *m)
 {
   mds_rank_t from = m->get_source_mds();
-  ceph_assert(from != mds->get_nodeid());
+  assert(from != mds->get_nodeid());
 
   dout(7) << "handle_export_discover on " << m->get_path() << dendl;
 
@@ -2242,15 +2368,17 @@ void Migrator::handle_export_discover(const MExportDirDiscover::const_ref &m, bo
 
   if (!mds->is_active()) {
     dout(7) << " not active, send NACK " << dendl;
-    mds->send_message_mds(MExportDirDiscoverAck::create(df, m->get_tid(), false), from);
+    mds->send_message_mds(new MExportDirDiscoverAck(df, m->get_tid(), false), from);
+    m->put();
     return;
   }
 
   // only start discovering on this message once.
   import_state_t *p_state;
   map<dirfrag_t,import_state_t>::iterator it = import_state.find(df);
-  if (!started) {
-    ceph_assert(it == import_state.end());
+  if (!m->started) {
+    assert(it == import_state.end());
+    m->started = true;
     p_state = &import_state[df];
     p_state->state = IMPORT_DISCOVERING;
     p_state->peer = from;
@@ -2261,20 +2389,20 @@ void Migrator::handle_export_discover(const MExportDirDiscover::const_ref &m, bo
 	it->second.peer != from ||
 	it->second.tid != m->get_tid()) {
       dout(7) << " dropping obsolete message" << dendl;
+      m->put();
       return;
     }
-    ceph_assert(it->second.state == IMPORT_DISCOVERING);
+    assert(it->second.state == IMPORT_DISCOVERING);
     p_state = &it->second;
   }
 
-  C_MDS_ExportDiscoverFactory cf(this, m);
   if (!mds->mdcache->is_open()) {
     dout(5) << " waiting for root" << dendl;
-    mds->mdcache->wait_for_open(cf.build());
+    mds->mdcache->wait_for_open(new C_MDS_RetryMessage(mds, m));
     return;
   }
 
-  assert (g_conf()->mds_kill_import_at != 1);
+  assert (g_conf->mds_kill_import_at != 1);
 
   // do we have it?
   CInode *in = cache->get_inode(m->get_dirfrag().ino);
@@ -2283,7 +2411,7 @@ void Migrator::handle_export_discover(const MExportDirDiscover::const_ref &m, bo
     filepath fpath(m->get_path());
     vector<CDentry*> trace;
     MDRequestRef null_ref;
-    int r = cache->path_traverse(null_ref, cf, fpath, &trace, NULL, MDS_TRAVERSE_DISCOVER);
+    int r = cache->path_traverse(null_ref, m, NULL, fpath, &trace, NULL, MDS_TRAVERSE_DISCOVER);
     if (r > 0) return;
     if (r < 0) {
       dout(7) << "handle_export_discover failed to discover or not dir " << m->get_path() << ", NAK" << dendl;
@@ -2299,13 +2427,14 @@ void Migrator::handle_export_discover(const MExportDirDiscover::const_ref &m, bo
   p_state->state = IMPORT_DISCOVERED;
 
   // pin inode in the cache (for now)
-  ceph_assert(in->is_dir());
+  assert(in->is_dir());
   in->get(CInode::PIN_IMPORTING);
 
   // reply
   dout(7) << " sending export_discover_ack on " << *in << dendl;
-  mds->send_message_mds(MExportDirDiscoverAck::create(df, m->get_tid()), p_state->peer);
-  assert (g_conf()->mds_kill_import_at != 2);
+  mds->send_message_mds(new MExportDirDiscoverAck(df, m->get_tid()), p_state->peer);
+  m->put();
+  assert (g_conf->mds_kill_import_at != 2);  
 }
 
 void Migrator::import_reverse_discovering(dirfrag_t df)
@@ -2328,26 +2457,27 @@ void Migrator::import_reverse_prepping(CDir *dir, import_state_t& stat)
   import_reverse_final(dir);
 }
 
-void Migrator::handle_export_cancel(const MExportDirCancel::const_ref &m)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_cancel(MExportDirCancel *m)
 {
   dout(7) << "handle_export_cancel on " << m->get_dirfrag() << dendl;
   dirfrag_t df = m->get_dirfrag();
   map<dirfrag_t,import_state_t>::iterator it = import_state.find(df);
   if (it == import_state.end()) {
-    ceph_abort_msg("got export_cancel in weird state");
+    assert(0 == "got export_cancel in weird state");
   } else if (it->second.state == IMPORT_DISCOVERING) {
     import_reverse_discovering(df);
   } else if (it->second.state == IMPORT_DISCOVERED) {
     CInode *in = cache->get_inode(df.ino);
-    ceph_assert(in);
+    assert(in);
     import_reverse_discovered(df, in);
   } else if (it->second.state == IMPORT_PREPPING) {
     CDir *dir = mds->mdcache->get_dirfrag(df);
-    ceph_assert(dir);
+    assert(dir);
     import_reverse_prepping(dir, it->second);
   } else if (it->second.state == IMPORT_PREPPED) {
     CDir *dir = mds->mdcache->get_dirfrag(df);
-    ceph_assert(dir);
+    assert(dir);
     set<CDir*> bounds;
     cache->get_subtree_bounds(dir, bounds);
     import_remove_pins(dir, bounds);
@@ -2355,49 +2485,30 @@ void Migrator::handle_export_cancel(const MExportDirCancel::const_ref &m)
     cache->adjust_subtree_auth(dir, it->second.peer);
     import_reverse_unfreeze(dir);
   } else {
-    ceph_abort_msg("got export_cancel in weird state");
+    assert(0 == "got export_cancel in weird state");
   }
+  m->put();
 }
 
-class C_MDS_ExportPrep : public MigratorContext {
-public:
-  C_MDS_ExportPrep(Migrator *mig, const MExportDirPrep::const_ref& m) : MigratorContext(mig), m(m) {}
-  void finish(int r) override {
-    mig->handle_export_prep(m, true);
-  }
-private:
-  MExportDirPrep::const_ref m;
-};
-
-class C_MDS_ExportPrepFactory : public MDSContextFactory {
-public:
-  C_MDS_ExportPrepFactory(Migrator *mig, MExportDirPrep::const_ref m) : mig(mig), m(m) {}
-  MDSContext *build() {
-    return new C_MDS_ExportPrep(mig, m);
-  }
-private:
-  Migrator *mig;
-  MExportDirPrep::const_ref m;
-};
-
-void Migrator::handle_export_prep(const MExportDirPrep::const_ref &m, bool did_assim)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_prep(MExportDirPrep *m)
 {
   mds_rank_t oldauth = mds_rank_t(m->get_source().num());
-  ceph_assert(oldauth != mds->get_nodeid());
+  assert(oldauth != mds->get_nodeid());
 
   CDir *dir;
   CInode *diri;
-  MDSContext::vec finished;
+  list<MDSInternalContextBase*> finished;
 
   // assimilate root dir.
   map<dirfrag_t,import_state_t>::iterator it = import_state.find(m->get_dirfrag());
-  if (!did_assim) {
-    ceph_assert(it != import_state.end());
-    ceph_assert(it->second.state == IMPORT_DISCOVERED);
-    ceph_assert(it->second.peer == oldauth);
+  if (!m->did_assim()) {
+    assert(it != import_state.end());
+    assert(it->second.state == IMPORT_DISCOVERED);
+    assert(it->second.peer == oldauth);
     diri = cache->get_inode(m->get_dirfrag().ino);
-    ceph_assert(diri);
-    auto p = m->basedir.cbegin();
+    assert(diri);
+    bufferlist::iterator p = m->basedir.begin();
     dir = cache->add_replica_dir(p, diri, oldauth, finished);
     dout(7) << "handle_export_prep on " << *dir << " (first pass)" << dendl;
   } else {
@@ -2405,36 +2516,40 @@ void Migrator::handle_export_prep(const MExportDirPrep::const_ref &m, bool did_a
 	it->second.peer != oldauth ||
 	it->second.tid != m->get_tid()) {
       dout(7) << "handle_export_prep obsolete message, dropping" << dendl;
+      m->put();
       return;
     }
-    ceph_assert(it->second.state == IMPORT_PREPPING);
-    ceph_assert(it->second.peer == oldauth);
+    assert(it->second.state == IMPORT_PREPPING);
+    assert(it->second.peer == oldauth);
 
     dir = cache->get_dirfrag(m->get_dirfrag());
-    ceph_assert(dir);
+    assert(dir);
     dout(7) << "handle_export_prep on " << *dir << " (subsequent pass)" << dendl;
     diri = dir->get_inode();
   }
-  ceph_assert(dir->is_auth() == false);
+  assert(dir->is_auth() == false);
 
   cache->show_subtrees();
 
   // build import bound map
   map<inodeno_t, fragset_t> import_bound_fragset;
-  for (const auto &bound : m->get_bounds()) {
-    dout(10) << " bound " << bound << dendl;
-    import_bound_fragset[bound.ino].insert(bound.frag);
+  for (list<dirfrag_t>::iterator p = m->get_bounds().begin();
+       p != m->get_bounds().end();
+       ++p) {
+    dout(10) << " bound " << *p << dendl;
+    import_bound_fragset[p->ino].insert(p->frag);
   }
 
   // assimilate contents?
-  if (!did_assim) {
+  if (!m->did_assim()) {
     dout(7) << "doing assim on " << *dir << dendl;
+    m->mark_assim();  // only do this the first time!
 
     // change import state
     it->second.state = IMPORT_PREPPING;
     it->second.bound_ls = m->get_bounds();
     it->second.bystanders = m->get_bystanders();
-    ceph_assert(g_conf()->mds_kill_import_at != 3);
+    assert(g_conf->mds_kill_import_at != 3);
 
     // bystander list
     dout(7) << "bystanders are " << it->second.bystanders << dendl;
@@ -2446,29 +2561,31 @@ void Migrator::handle_export_prep(const MExportDirPrep::const_ref &m, bool did_a
 
     // assimilate traces to exports
     // each trace is: df ('-' | ('f' dir | 'd') dentry inode (dir dentry inode)*)
-    for (const auto &bl : m->traces) {
-      auto q = bl.cbegin();
+    for (list<bufferlist>::iterator p = m->traces.begin();
+	 p != m->traces.end();
+	 ++p) {
+      bufferlist::iterator q = p->begin();
       dirfrag_t df;
       decode(df, q);
       char start;
       decode(start, q);
-      dout(10) << " trace from " << df << " start " << start << " len " << bl.length() << dendl;
+      dout(10) << " trace from " << df << " start " << start << " len " << p->length() << dendl;
 
       CDir *cur = 0;
       if (start == 'd') {
 	cur = cache->get_dirfrag(df);
-	ceph_assert(cur);
+	assert(cur);
 	dout(10) << "  had " << *cur << dendl;
       } else if (start == 'f') {
 	CInode *in = cache->get_inode(df.ino);
-	ceph_assert(in);
+	assert(in);
 	dout(10) << "  had " << *in << dendl;
 	cur = cache->add_replica_dir(q, in, oldauth, finished);
  	dout(10) << "  added " << *cur << dendl;
       } else if (start == '-') {
 	// nothing
       } else
-	ceph_abort_msg("unrecognized start char");
+	assert(0 == "unrecognized start char");
 
       while (!q.end()) {
 	CDentry *dn = cache->add_replica_dentry(q, cur, finished);
@@ -2487,7 +2604,7 @@ void Migrator::handle_export_prep(const MExportDirPrep::const_ref &m, bool did_a
 	 p != import_bound_fragset.end();
 	 ++p) {
       CInode *in = cache->get_inode(p->first);
-      ceph_assert(in);
+      assert(in);
       in->get_stickydirs();
       dout(7) << " set stickydirs on bound inode " << *in << dendl;
     }
@@ -2510,20 +2627,21 @@ void Migrator::handle_export_prep(const MExportDirPrep::const_ref &m, bool did_a
 	 p != import_bound_fragset.end();
 	 ++p) {
       CInode *in = cache->get_inode(p->first);
-      ceph_assert(in);
+      assert(in);
 
       // map fragset into a frag_t list, based on the inode fragtree
-      frag_vec_t leaves;
-      for (const auto& frag : p->second) {
-	in->dirfragtree.get_leaves_under(frag, leaves);
-      }
-      dout(10) << " bound inode " << p->first << " fragset " << p->second << " maps to " << leaves << dendl;
+      list<frag_t> fglist;
+      for (set<frag_t>::iterator q = p->second.begin(); q != p->second.end(); ++q)
+	in->dirfragtree.get_leaves_under(*q, fglist);
+      dout(10) << " bound inode " << p->first << " fragset " << p->second << " maps to " << fglist << dendl;
 
-      for (const auto& leaf : leaves) {
-	CDir *bound = cache->get_dirfrag(dirfrag_t(p->first, leaf));
+      for (list<frag_t>::iterator q = fglist.begin();
+	   q != fglist.end();
+	   ++q) {
+	CDir *bound = cache->get_dirfrag(dirfrag_t(p->first, *q));
 	if (!bound) {
-	  dout(7) << "  opening bounding dirfrag " << leaf << " on " << *in << dendl;
-	  cache->open_remote_dirfrag(in, leaf, gather.new_sub());
+	  dout(7) << "  opening bounding dirfrag " << *q << " on " << *in << dendl;
+	  cache->open_remote_dirfrag(in, *q, gather.new_sub());
 	  continue;
 	}
 
@@ -2539,8 +2657,7 @@ void Migrator::handle_export_prep(const MExportDirPrep::const_ref &m, bool did_a
     }
 
     if (gather.has_subs()) {
-      C_MDS_ExportPrepFactory cf(this, m);
-      gather.set_finisher(cf.build());
+      gather.set_finisher(new C_MDS_RetryMessage(mds, m));
       gather.activate();
       return;
     }
@@ -2578,9 +2695,11 @@ void Migrator::handle_export_prep(const MExportDirPrep::const_ref &m, bool did_a
 
   // ok!
   dout(7) << " sending export_prep_ack on " << *dir << dendl;
-  mds->send_message(MExportDirPrepAck::create(dir->dirfrag(), success, m->get_tid()), m->get_connection());
+  mds->send_message(new MExportDirPrepAck(dir->dirfrag(), success, m->get_tid()), m->get_connection());
 
-  ceph_assert(g_conf()->mds_kill_import_at != 4);
+  assert(g_conf->mds_kill_import_at != 4);
+  // done 
+  m->put();
 }
 
 
@@ -2601,23 +2720,25 @@ public:
   }
 };
 
-void Migrator::handle_export_dir(const MExportDir::const_ref &m)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_dir(MExportDir *m)
 {
-  assert (g_conf()->mds_kill_import_at != 5);
+  assert (g_conf->mds_kill_import_at != 5);
   CDir *dir = cache->get_dirfrag(m->dirfrag);
-  ceph_assert(dir);
+  assert(dir);
 
   mds_rank_t oldauth = mds_rank_t(m->get_source().num());
   dout(7) << "handle_export_dir importing " << *dir << " from " << oldauth << dendl;
 
-  ceph_assert(!dir->is_auth());
-  ceph_assert(dir->freeze_tree_state);
+  assert(!dir->is_auth());
   
   map<dirfrag_t,import_state_t>::iterator it = import_state.find(m->dirfrag);
-  ceph_assert(it != import_state.end());
-  ceph_assert(it->second.state == IMPORT_PREPPED);
-  ceph_assert(it->second.tid == m->get_tid());
-  ceph_assert(it->second.peer == oldauth);
+  assert(it != import_state.end());
+  assert(it->second.state == IMPORT_PREPPED);
+  assert(it->second.tid == m->get_tid());
+  assert(it->second.peer == oldauth);
+
+  utime_t now = ceph_clock_now();
 
   if (!dir->get_inode()->dirfragtree.is_leaf(dir->get_frag()))
     dir->get_inode()->dirfragtree.force_to_leaf(g_ceph_context, dir->get_frag());
@@ -2637,18 +2758,18 @@ void Migrator::handle_export_dir(const MExportDir::const_ref &m)
 
   // new client sessions, open these after we journal
   // include imported sessions in EImportStart
-  auto cmp = m->client_map.cbegin();
+  bufferlist::iterator cmp = m->client_map.begin();
   map<client_t,entity_inst_t> client_map;
   map<client_t,client_metadata_t> client_metadata_map;
   decode(client_map, cmp);
   decode(client_metadata_map, cmp);
-  ceph_assert(cmp.end());
+  assert(cmp.end());
   le->cmapv = mds->server->prepare_force_open_sessions(client_map, client_metadata_map,
 						       onlogged->imported_session_map);
   encode(client_map, le->client_map, mds->mdsmap->get_up_features());
   encode(client_metadata_map, le->client_map);
 
-  auto blp = m->export_data.cbegin();
+  bufferlist::iterator blp = m->export_data.begin();
   int num_imported_inodes = 0;
   while (!blp.end()) {
     num_imported_inodes += 
@@ -2658,28 +2779,31 @@ void Migrator::handle_export_dir(const MExportDir::const_ref &m)
 			le,
 			mds->mdlog->get_current_segment(),
 			it->second.peer_exports,
-			it->second.updated_scatterlocks);
+			it->second.updated_scatterlocks,
+			now);
   }
   dout(10) << " " << m->bounds.size() << " imported bounds" << dendl;
   
   // include bounds in EImportStart
   set<CDir*> import_bounds;
-  for (const auto &bound : m->bounds) {
-    CDir *bd = cache->get_dirfrag(bound);
-    ceph_assert(bd);
+  for (vector<dirfrag_t>::iterator p = m->bounds.begin();
+       p != m->bounds.end();
+       ++p) {
+    CDir *bd = cache->get_dirfrag(*p);
+    assert(bd);
     le->metablob.add_dir(bd, false);  // note that parent metadata is already in the event
     import_bounds.insert(bd);
   }
   cache->verify_subtree_bounds(dir, import_bounds);
 
   // adjust popularity
-  mds->balancer->add_import(dir);
+  mds->balancer->add_import(dir, now);
 
   dout(7) << "handle_export_dir did " << *dir << dendl;
 
   // note state
   it->second.state = IMPORT_LOGGINGSTART;
-  assert (g_conf()->mds_kill_import_at != 6);
+  assert (g_conf->mds_kill_import_at != 6);
 
   // log it
   mds->mdlog->submit_entry(le, onlogged);
@@ -2690,6 +2814,8 @@ void Migrator::handle_export_dir(const MExportDir::const_ref &m)
     mds->logger->inc(l_mds_imported);
     mds->logger->inc(l_mds_imported_inodes, num_imported_inodes);
   }
+
+  m->put();
 }
 
 
@@ -2713,7 +2839,7 @@ void Migrator::import_remove_pins(CDir *dir, set<CDir*>& bounds)
       continue;
     did.insert(p->ino);
     CInode *in = cache->get_inode(p->ino);
-    ceph_assert(in);
+    assert(in);
     in->put_stickydirs();
   }
 
@@ -2727,7 +2853,7 @@ void Migrator::import_remove_pins(CDir *dir, set<CDir*>& bounds)
   } else if (stat.state >= IMPORT_PREPPED) {
     // bounding dirfrags
     for (auto bd : bounds) {
-      ceph_assert(bd->state_test(CDir::STATE_IMPORTBOUND));
+      assert(bd->state_test(CDir::STATE_IMPORTBOUND));
       bd->put(CDir::PIN_IMPORTBOUND);
       bd->state_clear(CDir::STATE_IMPORTBOUND);
     }
@@ -2736,7 +2862,7 @@ void Migrator::import_remove_pins(CDir *dir, set<CDir*>& bounds)
 
 class C_MDC_QueueContexts : public MigratorContext {
 public:
-  MDSContext::vec contexts;
+  list<MDSInternalContextBase*> contexts;
   C_MDC_QueueContexts(Migrator *m) : MigratorContext(m) {}
   void finish(int r) override {
     // execute contexts immediately after 'this' context
@@ -2757,6 +2883,8 @@ void Migrator::import_reverse(CDir *dir)
   import_state_t& stat = import_state[dir->dirfrag()];
   stat.state = IMPORT_ABORTING;
 
+  utime_t now = ceph_clock_now();
+
   set<CDir*> bounds;
   cache->get_subtree_bounds(dir, bounds);
 
@@ -2764,7 +2892,7 @@ void Migrator::import_reverse(CDir *dir)
   import_remove_pins(dir, bounds);
 
   // update auth, with possible subtree merge.
-  ceph_assert(dir->is_subtree_root());
+  assert(dir->is_subtree_root());
   if (mds->is_resolve())
     cache->trim_non_auth_subtree(dir);
 
@@ -2787,7 +2915,7 @@ void Migrator::import_reverse(CDir *dir)
     q.pop_front();
     
     // dir
-    cur->abort_import();
+    cur->abort_import(now);
 
     for (auto &p : *cur) {
       CDentry *dn = p.second;
@@ -2848,7 +2976,7 @@ void Migrator::import_reverse(CDir *dir)
 	   ++q) {
 	Capability *cap = in->get_client_cap(q->first);
 	if (!cap) {
-	  ceph_assert(!stat.session_map.count(q->first));
+	  assert(!stat.session_map.count(q->first));
 	  continue;
 	}
 	if (cap->is_importing())
@@ -2879,9 +3007,10 @@ void Migrator::import_notify_finish(CDir *dir, set<CDir*>& bounds)
   for (set<mds_rank_t>::iterator p = stat.bystanders.begin();
        p != stat.bystanders.end();
        ++p) {
-    auto notify = MExportDirNotify::create(dir->dirfrag(), stat.tid, false,
-        pair<int,int>(stat.peer, mds->get_nodeid()),
-        pair<int,int>(mds->get_nodeid(), CDIR_AUTH_UNKNOWN));
+    MExportDirNotify *notify =
+      new MExportDirNotify(dir->dirfrag(), stat.tid, false,
+			   pair<int,int>(stat.peer, mds->get_nodeid()),
+			   pair<int,int>(mds->get_nodeid(), CDIR_AUTH_UNKNOWN));
     for (set<CDir*>::iterator i = bounds.begin(); i != bounds.end(); ++i)
       notify->get_bounds().push_back((*i)->dirfrag());
     mds->send_message_mds(notify, *p);
@@ -2901,9 +3030,10 @@ void Migrator::import_notify_abort(CDir *dir, set<CDir*>& bounds)
       stat.bystanders.erase(p++);
       continue;
     }
-    auto notify = MExportDirNotify::create(dir->dirfrag(), stat.tid, true,
-        mds_authority_t(stat.peer, mds->get_nodeid()),
-        mds_authority_t(stat.peer, CDIR_AUTH_UNKNOWN));
+    MExportDirNotify *notify =
+      new MExportDirNotify(dir->dirfrag(), stat.tid, true,
+			   mds_authority_t(stat.peer, mds->get_nodeid()),
+			   mds_authority_t(stat.peer, CDIR_AUTH_UNKNOWN));
     for (set<CDir*>::iterator i = bounds.begin(); i != bounds.end(); ++i)
       notify->get_bounds().push_back((*i)->dirfrag());
     mds->send_message_mds(notify, *p);
@@ -2913,14 +3043,14 @@ void Migrator::import_notify_abort(CDir *dir, set<CDir*>& bounds)
     dout(7) << "no bystanders, finishing reverse now" << dendl;
     import_reverse_unfreeze(dir);
   } else {
-    assert (g_conf()->mds_kill_import_at != 10);
+    assert (g_conf->mds_kill_import_at != 10);
   }
 }
 
 void Migrator::import_reverse_unfreeze(CDir *dir)
 {
   dout(7) << "import_reverse_unfreeze " << *dir << dendl;
-  ceph_assert(!dir->is_auth());
+  assert(!dir->is_auth());
   cache->discard_delayed_expire(dir);
   dir->unfreeze_tree();
   if (dir->is_subtree_root())
@@ -2934,7 +3064,7 @@ void Migrator::import_reverse_final(CDir *dir)
 
   // clean up
   map<dirfrag_t, import_state_t>::iterator it = import_state.find(dir->dirfrag());
-  ceph_assert(it != import_state.end());
+  assert(it != import_state.end());
 
   MutationRef mut = it->second.mut;
   import_state.erase(it);
@@ -2970,7 +3100,7 @@ void Migrator::import_logged_start(dirfrag_t df, CDir *dir, mds_rank_t from,
   // note state
   it->second.state = IMPORT_ACKING;
 
-  assert (g_conf()->mds_kill_import_at != 7);
+  assert (g_conf->mds_kill_import_at != 7);
 
   // force open client sessions and finish cap import
   mds->server->finish_force_open_sessions(imported_session_map, false);
@@ -2992,26 +3122,29 @@ void Migrator::import_logged_start(dirfrag_t df, CDir *dir, mds_rank_t from,
   // test surviving observer of a failed migration that did not complete
   //assert(dir->replica_map.size() < 2 || mds->get_nodeid() != 0);
 
-  auto ack = MExportDirAck::create(dir->dirfrag(), it->second.tid);
+  MExportDirAck *ack = new MExportDirAck(dir->dirfrag(), it->second.tid);
   encode(imported_caps, ack->imported_caps);
 
   mds->send_message_mds(ack, from);
-  assert (g_conf()->mds_kill_import_at != 8);
+  assert (g_conf->mds_kill_import_at != 8);
 
   cache->show_subtrees();
 }
 
-void Migrator::handle_export_finish(const MExportDirFinish::const_ref &m)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_finish(MExportDirFinish *m)
 {
   CDir *dir = cache->get_dirfrag(m->get_dirfrag());
-  ceph_assert(dir);
+  assert(dir);
   dout(7) << "handle_export_finish on " << *dir << (m->is_last() ? " last" : "") << dendl;
 
   map<dirfrag_t,import_state_t>::iterator it = import_state.find(m->get_dirfrag());
-  ceph_assert(it != import_state.end());
-  ceph_assert(it->second.tid == m->get_tid());
+  assert(it != import_state.end());
+  assert(it->second.tid == m->get_tid());
 
   import_finish(dir, false, m->is_last());
+
+  m->put();
 }
 
 void Migrator::import_finish(CDir *dir, bool notify, bool last)
@@ -3019,23 +3152,23 @@ void Migrator::import_finish(CDir *dir, bool notify, bool last)
   dout(7) << "import_finish on " << *dir << dendl;
 
   map<dirfrag_t,import_state_t>::iterator it = import_state.find(dir->dirfrag());
-  ceph_assert(it != import_state.end());
-  ceph_assert(it->second.state == IMPORT_ACKING || it->second.state == IMPORT_FINISHING);
+  assert(it != import_state.end());
+  assert(it->second.state == IMPORT_ACKING || it->second.state == IMPORT_FINISHING);
 
   if (it->second.state == IMPORT_ACKING) {
-    ceph_assert(dir->is_auth());
+    assert(dir->is_auth());
     cache->adjust_subtree_auth(dir, mds->get_nodeid(), mds->get_nodeid());
   }
 
   // log finish
-  ceph_assert(g_conf()->mds_kill_import_at != 9);
+  assert(g_conf->mds_kill_import_at != 9);
 
   if (it->second.state == IMPORT_ACKING) {
     for (map<CInode*, map<client_t,Capability::Export> >::iterator p = it->second.peer_exports.begin();
 	p != it->second.peer_exports.end();
 	++p) {
       CInode *in = p->first;
-      ceph_assert(in->is_auth());
+      assert(in->is_auth());
       for (map<client_t,Capability::Export>::iterator q = p->second.begin();
 	  q != p->second.end();
 	  ++q) {
@@ -3045,7 +3178,7 @@ void Migrator::import_finish(CDir *dir, bool notify, bool last)
 
 	Session *session = r->second.first;
 	Capability *cap = in->get_client_cap(q->first);
-	ceph_assert(cap);
+	assert(cap);
 	cap->merge(q->second, true);
 	cap->clear_importing();
 	mds->mdcache->do_cap_import(session, in, cap, q->second.cap_id, q->second.seq,
@@ -3061,7 +3194,7 @@ void Migrator::import_finish(CDir *dir, bool notify, bool last)
   }
 
   if (!last) {
-    ceph_assert(it->second.state == IMPORT_ACKING);
+    assert(it->second.state == IMPORT_ACKING);
     it->second.state = IMPORT_FINISHING;
     return;
   }
@@ -3124,7 +3257,7 @@ void Migrator::import_finish(CDir *dir, bool notify, bool last)
 }
 
 
-void Migrator::decode_import_inode(CDentry *dn, bufferlist::const_iterator& blp,
+void Migrator::decode_import_inode(CDentry *dn, bufferlist::iterator& blp,
 				   mds_rank_t oldauth, LogSegment *ls,
 				   map<CInode*, map<client_t,Capability::Export> >& peer_exports,
 				   list<ScatterLock*>& updated_scatterlocks)
@@ -3151,7 +3284,7 @@ void Migrator::decode_import_inode(CDentry *dn, bufferlist::const_iterator& blp,
 
   // link before state  -- or not!  -sage
   if (dn->get_linkage()->get_inode() != in) {
-    ceph_assert(!dn->get_linkage()->get_inode());
+    assert(!dn->get_linkage()->get_inode());
     dn->dir->link_primary_inode(dn, in);
   }
 
@@ -3193,7 +3326,7 @@ void Migrator::decode_import_inode(CDentry *dn, bufferlist::const_iterator& blp,
 }
 
 void Migrator::decode_import_inode_caps(CInode *in, bool auth_cap,
-					bufferlist::const_iterator &blp,
+					bufferlist::iterator &blp,
 					map<CInode*, map<client_t,Capability::Export> >& peer_exports)
 {
   map<client_t,Capability::Export> cap_map;
@@ -3239,7 +3372,7 @@ void Migrator::finish_import_inode_caps(CInode *in, mds_rank_t peer, bool auth_c
     // For non-auth caps, ask exporter mds to send cap export messages to
     // clients who haven't opened sessions. The cap export messages will
     // make clients open sessions.
-    if (auth_cap || !session->get_connection()) {
+    if (auth_cap || session->connection == nullptr) {
       Capability::Import& im = import_map[it.first];
       im.cap_id = cap->get_cap_id();
       im.mseq = auth_cap ? it.second.mseq : cap->get_mseq();
@@ -3260,32 +3393,27 @@ void Migrator::finish_import_inode_caps(CInode *in, mds_rank_t peer, bool auth_c
   }
 }
 
-int Migrator::decode_import_dir(bufferlist::const_iterator& blp,
+int Migrator::decode_import_dir(bufferlist::iterator& blp,
 				mds_rank_t oldauth,
 				CDir *import_root,
 				EImportStart *le,
 				LogSegment *ls,
 				map<CInode*,map<client_t,Capability::Export> >& peer_exports,
-				list<ScatterLock*>& updated_scatterlocks)
+				list<ScatterLock*>& updated_scatterlocks, utime_t now)
 {
   // set up dir
   dirfrag_t df;
   decode(df, blp);
 
   CInode *diri = cache->get_inode(df.ino);
-  ceph_assert(diri);
+  assert(diri);
   CDir *dir = diri->get_or_open_dirfrag(mds->mdcache, df.frag);
-  ceph_assert(dir);
+  assert(dir);
   
   dout(7) << "decode_import_dir " << *dir << dendl;
 
-  if (!dir->freeze_tree_state) {
-    ceph_assert(dir->get_version() == 0);
-    dir->freeze_tree_state = import_root->freeze_tree_state;
-  }
-
   // assimilate state
-  dir->decode_import(blp, ls);
+  dir->decode_import(blp, now, ls);
 
   // adjust replica list
   //assert(!dir->is_replica(oldauth));    // not true on failed export
@@ -3302,10 +3430,13 @@ int Migrator::decode_import_dir(bufferlist::const_iterator& blp,
   // take all waiters on this dir
   // NOTE: a pass of imported data is guaranteed to get all of my waiters because
   // a replica's presense in my cache implies/forces it's presense in authority's.
-  MDSContext::vec waiters;
+  list<MDSInternalContextBase*> waiters;
+  
   dir->take_waiting(CDir::WAIT_ANY_MASK, waiters);
-  for (auto c : waiters)
-    dir->add_waiter(CDir::WAIT_UNFREEZE, c);  // UNFREEZE will get kicked both on success or failure
+  for (list<MDSInternalContextBase*>::iterator it = waiters.begin();
+       it != waiters.end();
+       ++it) 
+    import_root->add_waiter(CDir::WAIT_UNFREEZE, *it);  // UNFREEZE will get kicked both on success or failure
   
   dout(15) << "doing contents" << dendl;
   
@@ -3344,7 +3475,7 @@ int Migrator::decode_import_dir(bufferlist::const_iterator& blp,
     
     if (icode == 'N') {
       // null dentry
-      ceph_assert(dn->get_linkage()->is_null());  
+      assert(dn->get_linkage()->is_null());  
       
       // fall thru
     }
@@ -3355,14 +3486,14 @@ int Migrator::decode_import_dir(bufferlist::const_iterator& blp,
       decode(ino, blp);
       decode(d_type, blp);
       if (dn->get_linkage()->is_remote()) {
-	ceph_assert(dn->get_linkage()->get_remote_ino() == ino);
+	assert(dn->get_linkage()->get_remote_ino() == ino);
       } else {
 	dir->link_remote_inode(dn, ino, d_type);
       }
     }
     else if (icode == 'I') {
       // inode
-      ceph_assert(le);
+      assert(le);
       decode_import_inode(dn, blp, oldauth, ls,
 			  peer_exports, updated_scatterlocks);
     }
@@ -3389,9 +3520,11 @@ int Migrator::decode_import_dir(bufferlist::const_iterator& blp,
 
 // authority bystander
 
-void Migrator::handle_export_notify(const MExportDirNotify::const_ref &m)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_notify(MExportDirNotify *m)
 {
   if (!(mds->is_clientreplay() || mds->is_active() || mds->is_stopping())) {
+    m->put();
     return;
   }
 
@@ -3422,11 +3555,13 @@ void Migrator::handle_export_notify(const MExportDirNotify::const_ref &m)
   
   // send ack
   if (m->wants_ack()) {
-    mds->send_message_mds(MExportDirNotifyAck::create(m->get_dirfrag(), m->get_tid(), m->get_new_auth()), from);
+    mds->send_message_mds(new MExportDirNotifyAck(m->get_dirfrag(), m->get_tid(), m->get_new_auth()), from);
   } else {
     // aborted.  no ack.
     dout(7) << "handle_export_notify no ack requested" << dendl;
   }
+  
+  m->put();
 }
 
 /** cap exports **/
@@ -3435,12 +3570,12 @@ void Migrator::export_caps(CInode *in)
   mds_rank_t dest = in->authority().first;
   dout(7) << "export_caps to mds." << dest << " " << *in << dendl;
 
-  ceph_assert(in->is_any_caps());
-  ceph_assert(!in->is_auth());
-  ceph_assert(!in->is_ambiguous_auth());
-  ceph_assert(!in->state_test(CInode::STATE_EXPORTINGCAPS));
+  assert(in->is_any_caps());
+  assert(!in->is_auth());
+  assert(!in->is_ambiguous_auth());
+  assert(!in->state_test(CInode::STATE_EXPORTINGCAPS));
 
-  auto ex = MExportCaps::create();
+  MExportCaps *ex = new MExportCaps;
   ex->ino = in->ino();
 
   encode_export_inode_caps(in, false, ex->cap_bl, ex->client_map, ex->client_metadata_map);
@@ -3448,19 +3583,20 @@ void Migrator::export_caps(CInode *in)
   mds->send_message_mds(ex, dest);
 }
 
-void Migrator::handle_export_caps_ack(const MExportCapsAck::const_ref &ack)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_caps_ack(MExportCapsAck *ack)
 {
   mds_rank_t from = ack->get_source().num();
   CInode *in = cache->get_inode(ack->ino);
   if (in) {
-    ceph_assert(!in->is_auth());
+    assert(!in->is_auth());
 
     dout(10) << "handle_export_caps_ack " << *ack << " from "
 	     << ack->get_source() << " on " << *in << dendl;
 
     map<client_t,Capability::Import> imported_caps;
     map<client_t,uint64_t> caps_ids;
-    auto blp = ack->cap_bl.cbegin();
+    auto blp = ack->cap_bl.begin();
     decode(imported_caps, blp);
     decode(caps_ids, blp);
 
@@ -3471,7 +3607,7 @@ void Migrator::handle_export_caps_ack(const MExportCapsAck::const_ref &ack)
 
       dout(7) << __func__ << " telling client." << it.first
 	      << " exported caps on " << *in << dendl;
-      auto m = MClientCaps::create(CEPH_CAP_OP_EXPORT, in->ino(), 0,
+      MClientCaps *m = new MClientCaps(CEPH_CAP_OP_EXPORT, in->ino(), 0,
 				       cap->get_cap_id(), cap->get_mseq(),
 				       mds->get_osd_epoch_barrier());
       m->set_cap_peer(it.second.cap_id, it.second.issue_seq, it.second.mseq, from, 0);
@@ -3483,13 +3619,15 @@ void Migrator::handle_export_caps_ack(const MExportCapsAck::const_ref &ack)
     mds->locker->request_inode_file_caps(in);
     mds->locker->try_eval(in, CEPH_CAP_LOCKS);
   }
+
+  ack->put();
 }
 
-void Migrator::handle_gather_caps(const MGatherCaps::const_ref &m)
+void Migrator::handle_gather_caps(MGatherCaps *m)
 {
   CInode *in = cache->get_inode(m->ino);
   if (!in)
-    return;
+    goto out;
 
   dout(10) << "handle_gather_caps " << *m << " from " << m->get_source()
            << " on " << *in << dendl;
@@ -3499,6 +3637,9 @@ void Migrator::handle_gather_caps(const MGatherCaps::const_ref &m)
       !in->is_ambiguous_auth() &&
       !in->state_test(CInode::STATE_EXPORTINGCAPS))
     export_caps(in);
+
+out:
+  m->put();
 }
 
 class C_M_LoggedImportCaps : public MigratorLogContext {
@@ -3514,23 +3655,27 @@ public:
   }  
 };
 
-void Migrator::handle_export_caps(const MExportCaps::const_ref &ex)
+/* This function DOES put the passed message before returning*/
+void Migrator::handle_export_caps(MExportCaps *ex)
 {
   dout(10) << "handle_export_caps " << *ex << " from " << ex->get_source() << dendl;
   CInode *in = cache->get_inode(ex->ino);
   
-  ceph_assert(in);
-  ceph_assert(in->is_auth());
+  assert(in);
+  assert(in->is_auth());
 
   // FIXME
   if (!in->can_auth_pin()) {
+    ex->put();
     return;
   }
 
   in->auth_pin(this);
 
-  map<client_t,entity_inst_t> client_map{ex->client_map};
-  map<client_t,client_metadata_t> client_metadata_map{ex->client_metadata_map};
+  map<client_t,entity_inst_t> client_map;
+  map<client_t,client_metadata_t> client_metadata_map;
+  client_map.swap(ex->client_map);
+  client_metadata_map.swap(ex->client_metadata_map);
 
   C_M_LoggedImportCaps *finish = new C_M_LoggedImportCaps(
       this, in, mds_rank_t(ex->get_source().num()));
@@ -3538,15 +3683,17 @@ void Migrator::handle_export_caps(const MExportCaps::const_ref &ex)
   version_t pv = mds->server->prepare_force_open_sessions(client_map, client_metadata_map,
 							  finish->imported_session_map);
   // decode new caps
-  auto blp = ex->cap_bl.cbegin();
+  bufferlist::iterator blp = ex->cap_bl.begin();
   decode_import_inode_caps(in, false, blp, finish->peer_exports);
-  ceph_assert(!finish->peer_exports.empty());   // thus, inode is pinned.
+  assert(!finish->peer_exports.empty());   // thus, inode is pinned.
 
   // journal open client sessions
   ESessions *le = new ESessions(pv, std::move(client_map),
 				std::move(client_metadata_map));
   mds->mdlog->start_submit_entry(le, finish);
   mds->mdlog->flush();
+
+  ex->put();
 }
 
 
@@ -3557,13 +3704,13 @@ void Migrator::logged_import_caps(CInode *in,
 {
   dout(10) << "logged_import_caps on " << *in << dendl;
   // see export_go() vs export_go_synced()
-  ceph_assert(in->is_auth());
+  assert(in->is_auth());
 
   // force open client sessions and finish cap import
   mds->server->finish_force_open_sessions(imported_session_map);
 
   auto it = peer_exports.find(in);
-  ceph_assert(it != peer_exports.end());
+  assert(it != peer_exports.end());
 
   // clients will release caps from the exporter when they receive the cap import message.
   map<client_t,Capability::Import> imported_caps;
@@ -3571,7 +3718,7 @@ void Migrator::logged_import_caps(CInode *in,
   mds->locker->eval(in, CEPH_CAP_LOCKS, true);
 
   if (!imported_caps.empty()) {
-    auto ack = MExportCapsAck::create(in->ino());
+    MExportCapsAck *ack = new MExportCapsAck(in->ino());
     map<client_t,uint64_t> peer_caps_ids;
     for (auto &p : imported_caps )
       peer_caps_ids[p.first] = it->second.at(p.first).cap_id;
@@ -3585,18 +3732,18 @@ void Migrator::logged_import_caps(CInode *in,
 }
 
 Migrator::Migrator(MDSRank *m, MDCache *c) : mds(m), cache(c) {
-  max_export_size = g_conf().get_val<Option::size_t>("mds_max_export_size");
-  inject_session_race = g_conf().get_val<bool>("mds_inject_migrator_session_race");
+  max_export_size = g_conf->get_val<uint64_t>("mds_max_export_size");
+  inject_session_race = g_conf->get_val<bool>("mds_inject_migrator_session_race");
 }
 
-void Migrator::handle_conf_change(const ConfigProxy& conf,
+void Migrator::handle_conf_change(const struct md_config_t *conf,
                                   const std::set <std::string> &changed,
                                   const MDSMap &mds_map)
 {
   if (changed.count("mds_max_export_size"))
-    max_export_size = g_conf().get_val<Option::size_t>("mds_max_export_size");
+    max_export_size = g_conf->get_val<uint64_t>("mds_max_export_size");
   if (changed.count("mds_inject_migrator_session_race")) {
-    inject_session_race = conf.get_val<bool>("mds_inject_migrator_session_race");
+    inject_session_race = conf->get_val<bool>("mds_inject_migrator_session_race");
     dout(0) << "mds_inject_migrator_session_race is " << inject_session_race << dendl;
   }
 }

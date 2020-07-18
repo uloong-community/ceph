@@ -103,18 +103,17 @@ _sprintf_alloc(const char *format, ...)
 static void
 spdk_env_unlink_shared_files(void)
 {
-	/* Starting with DPDK 18.05, there are more files with unpredictable paths
-	 * and filenames. The --no-shconf option prevents from creating them, but
-	 * only for DPDK 18.08+. For DPDK 18.05 we just leave them be.
-	 */
-#if RTE_VERSION < RTE_VERSION_NUM(18, 05, 0, 0)
 	char buffer[PATH_MAX];
+
+	snprintf(buffer, PATH_MAX, "/var/run/.spdk_pid%d_config", getpid());
+	if (unlink(buffer)) {
+		fprintf(stderr, "Unable to unlink shared memory file: %s. Error code: %d\n", buffer, errno);
+	}
 
 	snprintf(buffer, PATH_MAX, "/var/run/.spdk_pid%d_hugepage_info", getpid());
 	if (unlink(buffer)) {
 		fprintf(stderr, "Unable to unlink shared memory file: %s. Error code: %d\n", buffer, errno);
 	}
-#endif
 }
 
 void
@@ -192,14 +191,6 @@ spdk_build_eal_cmdline(const struct spdk_env_opts *opts)
 		return -1;
 	}
 
-	/* disable shared configuration files when in single process mode. This allows for cleaner shutdown */
-	if (opts->shm_id < 0) {
-		args = spdk_push_arg(args, &argcount, _sprintf_alloc("%s", "--no-shconf"));
-		if (args == NULL) {
-			return -1;
-		}
-	}
-
 	/* set the coremask */
 	/* NOTE: If coremask starts with '[' and ends with ']' it is a core list
 	 */
@@ -227,7 +218,7 @@ spdk_build_eal_cmdline(const struct spdk_env_opts *opts)
 	}
 
 	/* set the memory size */
-	if (opts->mem_size >= 0) {
+	if (opts->mem_size > 0) {
 		args = spdk_push_arg(args, &argcount, _sprintf_alloc("-m %d", opts->mem_size));
 		if (args == NULL) {
 			return -1;
@@ -259,39 +250,6 @@ spdk_build_eal_cmdline(const struct spdk_env_opts *opts)
 		}
 	}
 
-	/* unlink hugepages after initialization */
-	if (opts->unlink_hugepage) {
-		args = spdk_push_arg(args, &argcount, _sprintf_alloc("--huge-unlink"));
-		if (args == NULL) {
-			return -1;
-		}
-	}
-
-#if RTE_VERSION >= RTE_VERSION_NUM(18, 05, 0, 0) && RTE_VERSION < RTE_VERSION_NUM(18, 5, 1, 0)
-	/* Dynamic memory management is buggy in DPDK 18.05.0. Don't use it. */
-	args = spdk_push_arg(args, &argcount, _sprintf_alloc("--legacy-mem"));
-	if (args == NULL) {
-		return -1;
-	}
-#endif
-
-	if (opts->num_pci_addr) {
-		size_t i;
-		char bdf[32];
-		struct spdk_pci_addr *pci_addr =
-				opts->pci_blacklist ? opts->pci_blacklist : opts->pci_whitelist;
-
-		for (i = 0; i < opts->num_pci_addr; i++) {
-			spdk_pci_addr_fmt(bdf, 32, &pci_addr[i]);
-			args = spdk_push_arg(args, &argcount, _sprintf_alloc("%s=%s",
-					     (opts->pci_blacklist ? "--pci-blacklist" : "--pci-whitelist"),
-					     bdf));
-			if (args == NULL) {
-				return -1;
-			}
-		}
-	}
-
 #ifdef __linux__
 	if (opts->shm_id < 0) {
 		args = spdk_push_arg(args, &argcount, _sprintf_alloc("--file-prefix=spdk_pid%d",
@@ -306,13 +264,8 @@ spdk_build_eal_cmdline(const struct spdk_env_opts *opts)
 			return -1;
 		}
 
-		/* Set the base virtual address - it must be an address that is not in the
-		 * ASAN shadow region, otherwise ASAN-enabled builds will ignore the
-		 * mmap hint.
-		 *
-		 * Ref: https://github.com/google/sanitizers/wiki/AddressSanitizerAlgorithm
-		 */
-		args = spdk_push_arg(args, &argcount, _sprintf_alloc("--base-virtaddr=0x200000000000"));
+		/* set the base virtual address */
+		args = spdk_push_arg(args, &argcount, _sprintf_alloc("--base-virtaddr=0x1000000000"));
 		if (args == NULL) {
 			return -1;
 		}

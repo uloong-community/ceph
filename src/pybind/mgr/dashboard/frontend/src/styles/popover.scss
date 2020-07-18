@@ -1,7 +1,5 @@
-@import '../defaults';
-
 ::ng-deep .popover-content {
-  padding: 0.5em;
+  padding: 0px 0px;
   height: auto;
   max-height: 70vh;
   overflow-x: hidden;
@@ -13,14 +11,14 @@
 
 .separator {
   padding: 5px 12px;
-  color: $color-popover-seperator-text;
-  background-color: $color-popover-seperator-bg;
+  color: #90949c;
+  background-color: #f6f7f9;
   font-size: 12px;
 }
 
 .message {
   padding: 10px 16px;
-  color: $color-popover-message-text;
+  color: #474544;
   font-size: 12px;
 }
 
@@ -28,7 +26,7 @@ table {
   width: 252px;
   margin: 5px 12px 5px 5px;
   font-size: 12px;
-  color: $color-popover-table-text;
+  color: #474544;
 }
 
 .icon-col {
@@ -37,7 +35,7 @@ table {
 }
 
 .date {
-  color: $color-popover-date;
+  color: #777777;
 }
 
 hr {

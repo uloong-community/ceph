@@ -15,13 +15,13 @@ namespace rocksdb {
 
 #ifdef ROCKSDB_LITE
 WritePreparedSnapshotChecker::WritePreparedSnapshotChecker(
-    WritePreparedTxnDB* /*txn_db*/) {}
+    WritePreparedTxnDB* txn_db) {}
 
-SnapshotCheckerResult WritePreparedSnapshotChecker::CheckInSnapshot(
-    SequenceNumber /*sequence*/, SequenceNumber /*snapshot_sequence*/) const {
+bool WritePreparedSnapshotChecker::IsInSnapshot(
+    SequenceNumber sequence, SequenceNumber snapshot_sequence) const {
   // Should never be called in LITE mode.
   assert(false);
-  return SnapshotCheckerResult::kInSnapshot;
+  return true;
 }
 
 #else
@@ -30,17 +30,9 @@ WritePreparedSnapshotChecker::WritePreparedSnapshotChecker(
     WritePreparedTxnDB* txn_db)
     : txn_db_(txn_db){};
 
-SnapshotCheckerResult WritePreparedSnapshotChecker::CheckInSnapshot(
+bool WritePreparedSnapshotChecker::IsInSnapshot(
     SequenceNumber sequence, SequenceNumber snapshot_sequence) const {
-  bool snapshot_released = false;
-  // TODO(myabandeh): set min_uncommitted
-  bool in_snapshot = txn_db_->IsInSnapshot(
-      sequence, snapshot_sequence, kMinUnCommittedSeq, &snapshot_released);
-  if (snapshot_released) {
-    return SnapshotCheckerResult::kSnapshotReleased;
-  }
-  return in_snapshot ? SnapshotCheckerResult::kInSnapshot
-                     : SnapshotCheckerResult::kNotInSnapshot;
+  return txn_db_->IsInSnapshot(sequence, snapshot_sequence);
 }
 
 #endif  // ROCKSDB_LITE

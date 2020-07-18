@@ -46,7 +46,7 @@ ostream &operator<<(ostream &lhs, const ECBackend::pipeline_state_t &rhs) {
   case ECBackend::pipeline_state_t::CACHE_INVALID:
     return lhs << "CACHE_INVALID";
   default:
-    ceph_abort_msg("invalid pipeline state");
+    assert(0 == "invalid pipeline state");
   }
   return lhs; // unreachable
 }
@@ -199,7 +199,7 @@ ECBackend::ECBackend(
   : PGBackend(cct, pg, store, coll, ch),
     ec_impl(ec_impl),
     sinfo(ec_impl->get_data_chunk_count(), stripe_width) {
-  ceph_assert((ec_impl->get_data_chunk_count() *
+  assert((ec_impl->get_data_chunk_count() *
 	  ec_impl->get_chunk_size(stripe_width)) == stripe_width);
 }
 
@@ -216,7 +216,7 @@ void ECBackend::_failed_push(const hobject_t &hoid,
 	   << res.r << " errors=" << res.errors << dendl;
   dout(10) << __func__ << ": canceling recovery op for obj " << hoid
 	   << dendl;
-  ceph_assert(recovery_ops.count(hoid));
+  assert(recovery_ops.count(hoid));
   eversion_t v = recovery_ops[hoid].v;
   recovery_ops.erase(hoid);
 
@@ -241,7 +241,7 @@ struct OnRecoveryReadComplete :
         pg->_failed_push(hoid, in);
         return;
     }
-    ceph_assert(res.returned.size() == 1);
+    assert(res.returned.size() == 1);
     pg->handle_recovery_read_complete(
       hoid,
       res.returned.back(),
@@ -262,7 +262,7 @@ struct RecoveryMessages {
     bool attrs) {
     list<boost::tuple<uint64_t, uint64_t, uint32_t> > to_read;
     to_read.push_back(boost::make_tuple(off, len, 0));
-    ceph_assert(!reads.count(hoid));
+    assert(!reads.count(hoid));
     want_to_read.insert(make_pair(hoid, std::move(_want_to_read)));
     reads.insert(
       make_pair(
@@ -285,8 +285,7 @@ struct RecoveryMessages {
 
 void ECBackend::handle_recovery_push(
   const PushOp &op,
-  RecoveryMessages *m,
-  bool is_repair)
+  RecoveryMessages *m)
 {
   if (get_parent()->check_failsafe_full()) {
     dout(10) << __func__ << " Out of space (failsafe) processing push request." << dendl;
@@ -318,7 +317,7 @@ void ECBackend::handle_recovery_push(
   if (!op.data_included.empty()) {
     uint64_t start = op.data_included.range_start();
     uint64_t end = op.data_included.range_end();
-    ceph_assert(op.data.length() == (end - start));
+    assert(op.data.length() == (end - start));
 
     m->t.write(
       coll,
@@ -327,20 +326,11 @@ void ECBackend::handle_recovery_push(
       op.data.length(),
       op.data);
   } else {
-    ceph_assert(op.data.length() == 0);
-  }
-
-  if (get_parent()->pg_is_remote_backfilling()) {
-    get_parent()->pg_add_local_num_bytes(op.data.length());
-    get_parent()->pg_add_num_bytes(op.data.length() * get_ec_data_chunk_count());
-    dout(10) << __func__ << " " << op.soid
-             << " add new actual data by " << op.data.length()
-             << " add new num_bytes by " << op.data.length() * get_ec_data_chunk_count()
-             << dendl;
+    assert(op.data.length() == 0);
   }
 
   if (op.before_progress.first) {
-    ceph_assert(op.attrset.count(string("_")));
+    assert(op.attrset.count(string("_")));
     m->t.setattrs(
       coll,
       tobj,
@@ -360,10 +350,8 @@ void ECBackend::handle_recovery_push(
   }
   if (op.after_progress.data_complete) {
     if ((get_parent()->pgb_is_primary())) {
-      ceph_assert(recovery_ops.count(op.soid));
-      ceph_assert(recovery_ops[op.soid].obc);
-      if (get_parent()->pg_is_repair())
-        get_parent()->inc_osd_stat_repaired();
+      assert(recovery_ops.count(op.soid));
+      assert(recovery_ops[op.soid].obc);
       get_parent()->on_local_recover(
 	op.soid,
 	op.recovery_info,
@@ -371,29 +359,12 @@ void ECBackend::handle_recovery_push(
 	false,
 	&m->t);
     } else {
-      // If primary told us this is a repair, bump osd_stat_t::num_objects_repaired
-      if (is_repair)
-        get_parent()->inc_osd_stat_repaired();
       get_parent()->on_local_recover(
 	op.soid,
 	op.recovery_info,
 	ObjectContextRef(),
 	false,
 	&m->t);
-      if (get_parent()->pg_is_remote_backfilling()) {
-        struct stat st;
-        int r = store->stat(ch, ghobject_t(op.soid, ghobject_t::NO_GEN,
-                            get_parent()->whoami_shard().shard), &st);
-        if (r == 0) {
-          get_parent()->pg_sub_local_num_bytes(st.st_size);
-         // XXX: This can be way overestimated for small objects
-         get_parent()->pg_sub_num_bytes(st.st_size * get_ec_data_chunk_count());
-         dout(10) << __func__ << " " << op.soid
-                  << " sub actual data by " << st.st_size
-                  << " sub num_bytes by " << st.st_size * get_ec_data_chunk_count()
-                  << dendl;
-        }
-      }
     }
   }
   m->push_replies[get_parent()->primary_shard()].push_back(PushReplyOp());
@@ -408,7 +379,7 @@ void ECBackend::handle_recovery_push_reply(
   if (!recovery_ops.count(op.soid))
     return;
   RecoveryOp &rop = recovery_ops[op.soid];
-  ceph_assert(rop.waiting_on_pushes.count(from));
+  assert(rop.waiting_on_pushes.count(from));
   rop.waiting_on_pushes.erase(from);
   continue_recovery_op(rop, m);
 }
@@ -425,9 +396,9 @@ void ECBackend::handle_recovery_read_complete(
 	   << ", " << to_read.get<2>()
 	   << ")"
 	   << dendl;
-  ceph_assert(recovery_ops.count(hoid));
+  assert(recovery_ops.count(hoid));
   RecoveryOp &op = recovery_ops[hoid];
-  ceph_assert(op.returned_data.empty());
+  assert(op.returned_data.empty());
   map<int, bufferlist*> target;
   for (set<shard_id_t>::iterator i = op.missing_on_shards.begin();
        i != op.missing_on_shards.end();
@@ -443,7 +414,7 @@ void ECBackend::handle_recovery_read_complete(
   dout(10) << __func__ << ": " << from << dendl;
   int r;
   r = ECUtil::decode(sinfo, ec_impl, from, target);
-  ceph_assert(r == 0);
+  assert(r == 0);
   if (attrs) {
     op.xattrs.swap(*attrs);
 
@@ -464,21 +435,21 @@ void ECBackend::handle_recovery_read_complete(
       map<string, bufferlist> sanitized_attrs(op.xattrs);
       sanitized_attrs.erase(ECUtil::get_hinfo_key());
       op.obc = get_parent()->get_obc(hoid, sanitized_attrs);
-      ceph_assert(op.obc);
+      assert(op.obc);
       op.recovery_info.size = op.obc->obs.oi.size;
       op.recovery_info.oi = op.obc->obs.oi;
     }
 
     ECUtil::HashInfo hinfo(ec_impl->get_chunk_count());
     if (op.obc->obs.oi.size > 0) {
-      ceph_assert(op.xattrs.count(ECUtil::get_hinfo_key()));
-      auto bp = op.xattrs[ECUtil::get_hinfo_key()].cbegin();
+      assert(op.xattrs.count(ECUtil::get_hinfo_key()));
+      bufferlist::iterator bp = op.xattrs[ECUtil::get_hinfo_key()].begin();
       decode(hinfo, bp);
     }
     op.hinfo = unstable_hashinfo_registry.lookup_or_create(hoid, hinfo);
   }
-  ceph_assert(op.xattrs.size());
-  ceph_assert(op.obc);
+  assert(op.xattrs.size());
+  assert(op.obc);
   continue_recovery_op(op, m);
 }
 
@@ -517,13 +488,12 @@ void ECBackend::dispatch_recovery_messages(RecoveryMessages &m, int priority)
        m.pushes.erase(i++)) {
     MOSDPGPush *msg = new MOSDPGPush();
     msg->set_priority(priority);
-    msg->map_epoch = get_osdmap_epoch();
+    msg->map_epoch = get_parent()->get_epoch();
     msg->min_epoch = get_parent()->get_last_peering_reset_epoch();
     msg->from = get_parent()->whoami_shard();
     msg->pgid = spg_t(get_parent()->get_info().pgid.pgid, i->first.shard);
     msg->pushes.swap(i->second);
     msg->compute_cost(cct);
-    msg->is_repair = get_parent()->pg_is_repair();
     get_parent()->send_message(
       i->first.osd,
       msg);
@@ -535,7 +505,7 @@ void ECBackend::dispatch_recovery_messages(RecoveryMessages &m, int priority)
        m.push_replies.erase(i++)) {
     MOSDPGPushReply *msg = new MOSDPGPushReply();
     msg->set_priority(priority);
-    msg->map_epoch = get_osdmap_epoch();
+    msg->map_epoch = get_parent()->get_epoch();
     msg->min_epoch = get_parent()->get_last_peering_reset_epoch();
     msg->from = get_parent()->whoami_shard();
     msg->pgid = spg_t(get_parent()->get_info().pgid.pgid, i->first.shard);
@@ -549,7 +519,7 @@ void ECBackend::dispatch_recovery_messages(RecoveryMessages &m, int priority)
 	get_parent()->bless_context(
 	  new SendPushReplies(
 	    get_parent(),
-	    get_osdmap_epoch(),
+	    get_parent()->get_epoch(),
 	    replies)));
     get_parent()->queue_transaction(std::move(m.t));
   } 
@@ -574,7 +544,7 @@ void ECBackend::continue_recovery_op(
     case RecoveryOp::IDLE: {
       // start read
       op.state = RecoveryOp::READING;
-      ceph_assert(!op.recovery_progress.data_complete);
+      assert(!op.recovery_progress.data_complete);
       set<int> want(op.missing_on_shards.begin(), op.missing_on_shards.end());
       uint64_t from = op.recovery_progress.data_recovered_to;
       uint64_t amount = get_recovery_chunk_size();
@@ -582,7 +552,7 @@ void ECBackend::continue_recovery_op(
       if (op.recovery_progress.first && op.obc) {
 	/* We've got the attrs and the hinfo, might as well use them */
 	op.hinfo = get_hash_info(op.hoid);
-	ceph_assert(op.hinfo);
+	assert(op.hinfo);
 	op.xattrs = op.obc->attr_cache;
 	encode(*(op.hinfo), op.xattrs[ECUtil::get_hinfo_key()]);
       }
@@ -592,7 +562,7 @@ void ECBackend::continue_recovery_op(
 	op.hoid, want, true, false, &to_read);
       if (r != 0) {
 	// we must have lost a recovery source
-	ceph_assert(!op.recovery_progress.first);
+	assert(!op.recovery_progress.first);
 	dout(10) << __func__ << ": canceling recovery op for obj " << op.hoid
 		 << dendl;
 	get_parent()->cancel_pull(op.hoid);
@@ -615,8 +585,8 @@ void ECBackend::continue_recovery_op(
     }
     case RecoveryOp::READING: {
       // read completed, start write
-      ceph_assert(op.xattrs.size());
-      ceph_assert(op.returned_data.size());
+      assert(op.xattrs.size());
+      assert(op.returned_data.size());
       op.state = RecoveryOp::WRITING;
       ObjectRecoveryProgress after_progress = op.recovery_progress;
       after_progress.data_recovered_to += op.extent_requested.second;
@@ -630,7 +600,7 @@ void ECBackend::continue_recovery_op(
       for (set<pg_shard_t>::iterator mi = op.missing_on.begin();
 	   mi != op.missing_on.end();
 	   ++mi) {
-	ceph_assert(op.returned_data.count(mi->shard));
+	assert(op.returned_data.count(mi->shard));
 	m->pushes[*mi].push_back(PushOp());
 	PushOp &pop = m->pushes[*mi].back();
 	pop.soid = op.hoid;
@@ -640,7 +610,7 @@ void ECBackend::continue_recovery_op(
 		 << ", after_progress=" << after_progress
 		 << ", pop.data.length()=" << pop.data.length()
 		 << ", size=" << op.obc->obs.oi.size << dendl;
-	ceph_assert(
+	assert(
 	  pop.data.length() ==
 	  sinfo.aligned_logical_offset_to_chunk_offset(
 	    after_progress.data_recovered_to -
@@ -689,8 +659,6 @@ void ECBackend::continue_recovery_op(
 	  stat.num_bytes_recovered = op.recovery_info.size;
 	  stat.num_keys_recovered = 0; // ??? op ... omap_entries.size(); ?
 	  stat.num_objects_recovered = 1;
-	  if (get_parent()->pg_is_repair())
-	    stat.num_objects_repaired = 1;
 	  get_parent()->on_global_recover(op.hoid, stat, false);
 	  dout(10) << __func__ << ": WRITING return " << op << dendl;
 	  recovery_ops.erase(op.hoid);
@@ -722,7 +690,7 @@ void ECBackend::run_recovery_op(
        i != h->ops.end();
        ++i) {
     dout(10) << __func__ << ": starting " << *i << dendl;
-    ceph_assert(!recovery_ops.count(i->hoid));
+    assert(!recovery_ops.count(i->hoid));
     RecoveryOp &op = recovery_ops.insert(make_pair(i->hoid, *i)).first->second;
     continue_recovery_op(op, &m);
   }
@@ -752,13 +720,13 @@ int ECBackend::recover_object(
   }
   if (hoid.is_snap()) {
     if (obc) {
-      ceph_assert(obc->ssc);
+      assert(obc->ssc);
       h->ops.back().recovery_info.ss = obc->ssc->snapset;
     } else if (head) {
-      ceph_assert(head->ssc);
+      assert(head->ssc);
       h->ops.back().recovery_info.ss = head->ssc->snapset;
     } else {
-      ceph_abort_msg("neither obc nor head set for a snap object");
+      assert(0 == "neither obc nor head set for a snap object");
     }
   }
   h->ops.back().recovery_progress.omap_complete = true;
@@ -808,12 +776,12 @@ bool ECBackend::_handle_message(
     const MOSDECSubOpRead *op = static_cast<const MOSDECSubOpRead*>(_op->get_req());
     MOSDECSubOpReadReply *reply = new MOSDECSubOpReadReply;
     reply->pgid = get_parent()->primary_spg_t();
-    reply->map_epoch = get_osdmap_epoch();
+    reply->map_epoch = get_parent()->get_epoch();
     reply->min_epoch = get_parent()->get_interval_start_epoch();
     handle_sub_read(op->op.from, op->op, &(reply->op), _op->pg_trace);
     reply->trace = _op->pg_trace;
     get_parent()->send_message_osd_cluster(
-      op->op.from.osd, reply, get_osdmap_epoch());
+      op->op.from.osd, reply, get_parent()->get_epoch());
     return true;
   }
   case MSG_OSD_EC_READ_REPLY: {
@@ -832,7 +800,7 @@ bool ECBackend::_handle_message(
     for (vector<PushOp>::const_iterator i = op->pushes.begin();
 	 i != op->pushes.end();
 	 ++i) {
-      handle_recovery_push(*i, &rm, op->is_repair);
+      handle_recovery_push(*i, &rm);
     }
     dispatch_recovery_messages(rm, priority);
     return true;
@@ -894,7 +862,7 @@ void ECBackend::sub_write_committed(
     get_parent()->update_last_complete_ondisk(last_complete);
     MOSDECSubOpWriteReply *r = new MOSDECSubOpWriteReply;
     r->pgid = get_parent()->primary_spg_t();
-    r->map_epoch = get_osdmap_epoch();
+    r->map_epoch = get_parent()->get_epoch();
     r->min_epoch = get_parent()->get_interval_start_epoch();
     r->op.tid = tid;
     r->op.last_complete = last_complete;
@@ -905,7 +873,7 @@ void ECBackend::sub_write_committed(
     r->trace = trace;
     r->trace.event("sending sub op commit");
     get_parent()->send_message_osd_cluster(
-      get_parent()->primary_shard().osd, r, get_osdmap_epoch());
+      get_parent()->primary_shard().osd, r, get_parent()->get_epoch());
   }
 }
 
@@ -1033,20 +1001,11 @@ void ECBackend::handle_sub_read(
       }
 
       if (r < 0) {
-	// if we are doing fast reads, it's possible for one of the shard
-	// reads to cross paths with another update and get a (harmless)
-	// ENOENT.  Suppress the message to the cluster log in that case.
-	if (r == -ENOENT && get_parent()->get_pool().fast_read) {
-	  dout(5) << __func__ << ": Error " << r
-		  << " reading " << i->first << ", fast read, probably ok"
-		  << dendl;
-	} else {
-	  get_parent()->clog_error() << "Error " << r
-				     << " reading object "
-				     << i->first;
-	  dout(5) << __func__ << ": Error " << r
-		  << " reading " << i->first << dendl;
-	}
+	get_parent()->clog_error() << "Error " << r
+				   << " reading object "
+				   << i->first;
+	dout(5) << __func__ << ": Error " << r
+		<< " reading " << i->first << dendl;
 	goto error;
       } else {
         dout(20) << __func__ << " read request=" << j->get<1>() << " r=" << r << " len=" << bl.length() << dendl;
@@ -1072,7 +1031,7 @@ void ECBackend::handle_sub_read(
           dout(5) << __func__ << ": No hinfo for " << i->first << dendl;
           goto error;
         }
-	ceph_assert(hinfo->has_chunk_hash());
+	assert(hinfo->has_chunk_hash());
 	if ((bl.length() == hinfo->get_total_chunk_size()) &&
 	    (j->get<0>() == 0)) {
 	  dout(20) << __func__ << ": Checking hash of " << i->first << dendl;
@@ -1125,10 +1084,10 @@ void ECBackend::handle_sub_write_reply(
   const ZTracer::Trace &trace)
 {
   map<ceph_tid_t, Op>::iterator i = tid_to_op_map.find(op.tid);
-  ceph_assert(i != tid_to_op_map.end());
+  assert(i != tid_to_op_map.end());
   if (op.committed) {
     trace.event("sub write committed");
-    ceph_assert(i->second.pending_commit.count(from));
+    assert(i->second.pending_commit.count(from));
     i->second.pending_commit.erase(from);
     if (from != get_parent()->whoami_shard()) {
       get_parent()->update_peer_last_complete_ondisk(from, op.last_complete);
@@ -1136,7 +1095,7 @@ void ECBackend::handle_sub_write_reply(
   }
   if (op.applied) {
     trace.event("sub write applied");
-    ceph_assert(i->second.pending_apply.count(from));
+    assert(i->second.pending_apply.count(from));
     i->second.pending_apply.erase(from);
   }
 
@@ -1170,7 +1129,7 @@ void ECBackend::handle_sub_read_reply(
   for (auto i = op.buffers_read.begin();
        i != op.buffers_read.end();
        ++i) {
-    ceph_assert(!op.errors.count(i->first));	// If attribute error we better not have sent a buffer
+    assert(!op.errors.count(i->first));	// If attribute error we better not have sent a buffer
     if (!rop.to_read.count(i->first)) {
       // We canceled this read! @see filter_read_op
       dout(20) << __func__ << " to_read skipping" << dendl;
@@ -1185,19 +1144,19 @@ void ECBackend::handle_sub_read_reply(
     for (list<pair<uint64_t, bufferlist> >::iterator j = i->second.begin();
 	 j != i->second.end();
 	 ++j, ++req_iter, ++riter) {
-      ceph_assert(req_iter != rop.to_read.find(i->first)->second.to_read.end());
-      ceph_assert(riter != rop.complete[i->first].returned.end());
+      assert(req_iter != rop.to_read.find(i->first)->second.to_read.end());
+      assert(riter != rop.complete[i->first].returned.end());
       pair<uint64_t, uint64_t> adjusted =
 	sinfo.aligned_offset_len_to_chunk(
 	  make_pair(req_iter->get<0>(), req_iter->get<1>()));
-      ceph_assert(adjusted.first == j->first);
+      assert(adjusted.first == j->first);
       riter->get<2>()[from].claim(j->second);
     }
   }
   for (auto i = op.attrs_read.begin();
        i != op.attrs_read.end();
        ++i) {
-    ceph_assert(!op.errors.count(i->first));	// if read error better not have sent an attribute
+    assert(!op.errors.count(i->first));	// if read error better not have sent an attribute
     if (!rop.to_read.count(i->first)) {
       // We canceled this read! @see filter_read_op
       dout(20) << __func__ << " to_read skipping" << dendl;
@@ -1218,11 +1177,11 @@ void ECBackend::handle_sub_read_reply(
 
   map<pg_shard_t, set<ceph_tid_t> >::iterator siter =
 					shard_to_read_map.find(from);
-  ceph_assert(siter != shard_to_read_map.end());
-  ceph_assert(siter->second.count(op.tid));
+  assert(siter != shard_to_read_map.end());
+  assert(siter->second.count(op.tid));
   siter->second.erase(op.tid);
 
-  ceph_assert(rop.in_progress.count(from));
+  assert(rop.in_progress.count(from));
   rop.in_progress.erase(from);
   unsigned is_complete = 0;
   // For redundant reads check for completion as each shard comes in,
@@ -1265,7 +1224,7 @@ void ECBackend::handle_sub_read_reply(
 	  ++is_complete;
 	}
       } else {
-        ceph_assert(rop.complete[iter->first].r == 0);
+        assert(rop.complete[iter->first].r == 0);
 	if (!rop.complete[iter->first].errors.empty()) {
 	  if (cct->_conf->osd_read_ec_check_for_errors) {
 	    dout(10) << __func__ << ": Not ignoring errors, use one shard err=" << err << dendl;
@@ -1298,7 +1257,7 @@ void ECBackend::complete_read_op(ReadOp &rop, RecoveryMessages *m)
     rop.to_read.begin();
   map<hobject_t, read_result_t>::iterator resiter =
     rop.complete.begin();
-  ceph_assert(rop.to_read.size() == rop.complete.size());
+  assert(rop.to_read.size() == rop.complete.size());
   for (; reqiter != rop.to_read.end(); ++reqiter, ++resiter) {
     if (reqiter->second.cb) {
       pair<RecoveryMessages *, read_result_t &> arg(
@@ -1307,13 +1266,6 @@ void ECBackend::complete_read_op(ReadOp &rop, RecoveryMessages *m)
       reqiter->second.cb = nullptr;
     }
   }
-  // if the read op is over. clean all the data of this tid.
-  for (set<pg_shard_t>::iterator iter = rop.in_progress.begin();
-    iter != rop.in_progress.end();
-    iter++) {
-    shard_to_read_map[*iter].erase(rop.tid);
-  }
-  rop.in_progress.clear();
   tid_to_read_map.erase(rop.tid);
 }
 
@@ -1323,7 +1275,7 @@ struct FinishReadOp : public GenContext<ThreadPool::TPHandle&>  {
   FinishReadOp(ECBackend *ec, ceph_tid_t tid) : ec(ec), tid(tid) {}
   void finish(ThreadPool::TPHandle &handle) override {
     auto ropiter = ec->tid_to_read_map.find(tid);
-    ceph_assert(ropiter != ec->tid_to_read_map.end());
+    assert(ropiter != ec->tid_to_read_map.end());
     int priority = ropiter->second.priority;
     RecoveryMessages rm;
     ec->complete_read_op(ropiter->second, &rm);
@@ -1363,7 +1315,7 @@ void ECBackend::filter_read_op(
     if (i->second.empty()) {
       op.source_to_obj.erase(i++);
     } else {
-      ceph_assert(!osdmap->is_down(i->first.osd));
+      assert(!osdmap->is_down(i->first.osd));
       ++i;
     }
   }
@@ -1373,11 +1325,11 @@ void ECBackend::filter_read_op(
        ++i) {
     get_parent()->cancel_pull(*i);
 
-    ceph_assert(op.to_read.count(*i));
+    assert(op.to_read.count(*i));
     read_request_t &req = op.to_read.find(*i)->second;
     dout(10) << __func__ << ": canceling " << req
 	     << "  for obj " << *i << dendl;
-    ceph_assert(req.cb);
+    assert(req.cb);
     delete req.cb;
     req.cb = nullptr;
 
@@ -1411,7 +1363,7 @@ void ECBackend::check_recovery_sources(const OSDMapRef& osdmap)
        i != tids_to_filter.end();
        ++i) {
     map<ceph_tid_t, ReadOp>::iterator j = tid_to_read_map.find(*i);
-    ceph_assert(j != tid_to_read_map.end());
+    assert(j != tid_to_read_map.end());
     filter_read_op(osdmap, j->second);
   }
 }
@@ -1491,7 +1443,7 @@ void ECBackend::submit_transaction(
   OpRequestRef client_op
   )
 {
-  ceph_assert(!tid_to_op_map.count(tid));
+  assert(!tid_to_op_map.count(tid));
   Op *op = &(tid_to_op_map[tid]);
   op->hoid = hoid;
   op->delta_stats = delta_stats;
@@ -1538,9 +1490,9 @@ void ECBackend::get_all_avail_shards(
     if (error_shards.find(*i) != error_shards.end())
       continue;
     if (!missing.is_missing(hoid)) {
-      ceph_assert(!have.count(i->shard));
+      assert(!have.count(i->shard));
       have.insert(i->shard);
-      ceph_assert(!shards.count(i->shard));
+      assert(!shards.count(i->shard));
       shards.insert(make_pair(i->shard, *i));
     }
   }
@@ -1553,11 +1505,11 @@ void ECBackend::get_all_avail_shards(
       if (error_shards.find(*i) != error_shards.end())
 	continue;
       if (have.count(i->shard)) {
-	ceph_assert(shards.count(i->shard));
+	assert(shards.count(i->shard));
 	continue;
       }
       dout(10) << __func__ << ": checking backfill " << *i << dendl;
-      ceph_assert(!shards.count(i->shard));
+      assert(!shards.count(i->shard));
       const pg_info_t &info = get_parent()->get_shard_info(*i);
       const pg_missing_t &missing = get_parent()->get_shard_missing(*i);
       if (hoid < info.last_backfill &&
@@ -1576,7 +1528,7 @@ void ECBackend::get_all_avail_shards(
 	dout(10) << __func__ << ": checking missing_loc " << *i << dendl;
 	auto m = get_parent()->maybe_get_shard_missing(*i);
 	if (m) {
-	  ceph_assert(!(*m).is_missing(hoid));
+	  assert(!(*m).is_missing(hoid));
 	}
 	if (error_shards.find(*i) != error_shards.end())
 	  continue;
@@ -1595,7 +1547,7 @@ int ECBackend::get_min_avail_to_read_shards(
   map<pg_shard_t, vector<pair<int, int>>> *to_read)
 {
   // Make sure we don't do redundant reads for recovery
-  ceph_assert(!for_recovery || !do_redundant_reads);
+  assert(!for_recovery || !do_redundant_reads);
 
   set<int> have;
   map<shard_id_t, pg_shard_t> shards;
@@ -1620,7 +1572,7 @@ int ECBackend::get_min_avail_to_read_shards(
     return 0;
 
   for (auto &&i:need) {
-    ceph_assert(shards.count(shard_id_t(i.first)));
+    assert(shards.count(shard_id_t(i.first)));
     to_read->insert(make_pair(shards[shard_id_t(i.first)], i.second));
   }
   return 0;
@@ -1634,7 +1586,7 @@ int ECBackend::get_remaining_shards(
   map<pg_shard_t, vector<pair<int, int>>> *to_read,
   bool for_recovery)
 {
-  ceph_assert(to_read);
+  assert(to_read);
 
   set<int> have;
   map<shard_id_t, pg_shard_t> shards;
@@ -1665,8 +1617,8 @@ int ECBackend::get_remaining_shards(
   for (set<int>::iterator i = shards_left.begin();
        i != shards_left.end();
        ++i) {
-    ceph_assert(shards.count(shard_id_t(*i)));
-    ceph_assert(avail.find(*i) == avail.end());
+    assert(shards.count(shard_id_t(*i)));
+    assert(avail.find(*i) == avail.end());
     to_read->insert(make_pair(shards[shard_id_t(*i)], subchunks));
   }
   return 0;
@@ -1681,7 +1633,7 @@ void ECBackend::start_read_op(
   bool for_recovery)
 {
   ceph_tid_t tid = get_parent()->get_tid();
-  ceph_assert(!tid_to_read_map.count(tid));
+  assert(!tid_to_read_map.count(tid));
   auto &op = tid_to_read_map.emplace(
     tid,
     ReadOp(
@@ -1739,7 +1691,7 @@ void ECBackend::do_read_op(ReadOp &op)
 	    chunk_off_len.second,
 	    j->get<2>()));
       }
-      ceph_assert(!need_attrs);
+      assert(!need_attrs);
     }
   }
 
@@ -1754,7 +1706,7 @@ void ECBackend::do_read_op(ReadOp &op)
     msg->pgid = spg_t(
       get_parent()->whoami_spg_t().pgid,
       i->first.shard);
-    msg->map_epoch = get_osdmap_epoch();
+    msg->map_epoch = get_parent()->get_epoch();
     msg->min_epoch = get_parent()->get_interval_start_epoch();
     msg->op = i->second;
     msg->op.from = get_parent()->whoami_shard();
@@ -1767,7 +1719,7 @@ void ECBackend::do_read_op(ReadOp &op)
     get_parent()->send_message_osd_cluster(
       i->first.osd,
       msg,
-      get_osdmap_epoch());
+      get_parent()->get_epoch());
   }
   dout(10) << __func__ << ": started " << op << dendl;
 }
@@ -1808,7 +1760,7 @@ ECUtil::HashInfoRef ECBackend::get_hash_info(
 	}
       }
       if (bl.length() > 0) {
-	auto bp = bl.cbegin();
+	bufferlist::iterator bp = bl.begin();
         try {
 	  decode(hinfo, bp);
         } catch(...) {
@@ -1831,7 +1783,7 @@ ECUtil::HashInfoRef ECBackend::get_hash_info(
 
 void ECBackend::start_rmw(Op *op, PGTransactionUPtr &&t)
 {
-  ceph_assert(op);
+  assert(op);
 
   op->plan = ECTransaction::get_write_plan(
     sinfo,
@@ -1862,7 +1814,7 @@ bool ECBackend::try_state_to_reads()
 
   Op *op = &(waiting_state.front());
   if (op->requires_rmw() && pipeline_state.cache_invalid()) {
-    ceph_assert(get_parent()->get_pool().allows_ecoverwrites());
+    assert(get_parent()->get_pool().allows_ecoverwrites());
     dout(20) << __func__ << ": blocking " << *op
 	     << " because it requires an rmw and the cache is invalid "
 	     << pipeline_state
@@ -1870,9 +1822,9 @@ bool ECBackend::try_state_to_reads()
     return false;
   }
 
-  if (!pipeline_state.caching_enabled()) {
-    op->using_cache = false;
-  } else if (op->invalidates_cache()) {
+  op->using_cache = pipeline_state.caching_enabled();
+
+  if (op->invalidates_cache()) {
     dout(20) << __func__ << ": invalidating cache after this op"
 	     << dendl;
     pipeline_state.invalidate();
@@ -1915,7 +1867,7 @@ bool ECBackend::try_state_to_reads()
   dout(10) << __func__ << ": " << *op << dendl;
 
   if (!op->remote_read.empty()) {
-    ceph_assert(get_parent()->get_pool().allows_ecoverwrites());
+    assert(get_parent()->get_pool().allows_ecoverwrites());
     objects_read_async_no_cache(
       op->remote_read,
       [this, op](map<hobject_t,pair<int, extent_map> > &&results) {
@@ -1956,7 +1908,7 @@ bool ECBackend::try_reads_to_commit()
     }
     op->pending_read.clear();
   } else {
-    ceph_assert(op->pending_read.empty());
+    assert(op->pending_read.empty());
   }
 
   map<shard_id_t, ObjectStore::Transaction> trans;
@@ -2004,7 +1956,7 @@ bool ECBackend::try_reads_to_commit()
     written_set[i.first] = i.second.get_interval_set();
   }
   dout(20) << __func__ << ": written_set: " << written_set << dendl;
-  ceph_assert(written_set == op->plan.will_write);
+  assert(written_set == op->plan.will_write);
 
   if (op->using_cache) {
     for (auto &&hpair: written) {
@@ -2027,7 +1979,7 @@ bool ECBackend::try_reads_to_commit()
     op->pending_commit.insert(*i);
     map<shard_id_t, ObjectStore::Transaction>::iterator iter =
       trans.find(i->shard);
-    ceph_assert(iter != trans.end());
+    assert(iter != trans.end());
     bool should_send = get_parent()->should_send_op(*i, op->hoid);
     const pg_stat_t &stats =
       (should_send || !backfill_shards.count(*i)) ?
@@ -2063,11 +2015,11 @@ bool ECBackend::try_reads_to_commit()
     } else {
       MOSDECSubOpWrite *r = new MOSDECSubOpWrite(sop);
       r->pgid = spg_t(get_parent()->primary_spg_t().pgid, i->shard);
-      r->map_epoch = get_osdmap_epoch();
+      r->map_epoch = get_parent()->get_epoch();
       r->min_epoch = get_parent()->get_interval_start_epoch();
       r->trace = trace;
       get_parent()->send_message_osd_cluster(
-	i->osd, r, get_osdmap_epoch());
+	i->osd, r, get_parent()->get_epoch());
     }
   }
   if (should_write_local) {
@@ -2225,17 +2177,17 @@ void ECBackend::objects_read_async(
 	  if (r == 0)
 	    r = got.first;
 	} else {
-	  ceph_assert(read.second.first);
+	  assert(read.second.first);
 	  uint64_t offset = read.first.get<0>();
 	  uint64_t length = read.first.get<1>();
 	  auto range = got.second.get_containing_range(offset, length);
-	  ceph_assert(range.first != range.second);
-	  ceph_assert(range.first.get_off() <= offset);
+	  assert(range.first != range.second);
+	  assert(range.first.get_off() <= offset);
           ldpp_dout(dpp, 30) << "offset: " << offset << dendl;
           ldpp_dout(dpp, 30) << "range offset: " << range.first.get_off() << dendl;
           ldpp_dout(dpp, 30) << "length: " << length << dendl;
           ldpp_dout(dpp, 30) << "range length: " << range.first.get_len()  << dendl;
-	  ceph_assert(
+	  assert(
 	    (offset + length) <=
 	    (range.first.get_off() + range.first.get_len()));
 	  read.second.first->substr_of(
@@ -2288,13 +2240,13 @@ struct CallClientContexts :
     extent_map result;
     if (res.r != 0)
       goto out;
-    ceph_assert(res.returned.size() == to_read.size());
-    ceph_assert(res.errors.empty());
+    assert(res.returned.size() == to_read.size());
+    assert(res.errors.empty());
     for (auto &&read: to_read) {
       pair<uint64_t, uint64_t> adjusted =
 	ec->sinfo.offset_len_to_stripe_bounds(
 	  make_pair(read.get<0>(), read.get<1>()));
-      ceph_assert(res.returned.front().get<0>() == adjusted.first &&
+      assert(res.returned.front().get<0>() == adjusted.first &&
 	     res.returned.front().get<1>() == adjusted.second);
       map<int, bufferlist> to_decode;
       bufferlist bl;
@@ -2356,7 +2308,7 @@ void ECBackend::objects_read_and_reconstruct(
       false,
       fast_read,
       &shards);
-    ceph_assert(r == 0);
+    assert(r == 0);
 
     CallClientContexts *c = new CallClientContexts(
       to_read.first,
@@ -2451,7 +2403,7 @@ void ECBackend::rollback_append(
   uint64_t old_size,
   ObjectStore::Transaction *t)
 {
-  ceph_assert(old_size % sinfo.get_stripe_width() == 0);
+  assert(old_size % sinfo.get_stripe_width() == 0);
   t->truncate(
     coll,
     ghobject_t(hoid, ghobject_t::NO_GEN, get_parent()->whoami_shard().shard),
@@ -2523,7 +2475,7 @@ int ECBackend::be_deep_scrub(
     return 0;
   } else {
     if (!get_parent()->get_pool().allows_ecoverwrites()) {
-      ceph_assert(hinfo->has_chunk_hash());
+      assert(hinfo->has_chunk_hash());
       if (hinfo->get_total_chunk_size() != (unsigned)pos.data_pos) {
 	dout(0) << "_scan_list  " << poid << " got incorrect size on read 0x"
 		<< std::hex << pos

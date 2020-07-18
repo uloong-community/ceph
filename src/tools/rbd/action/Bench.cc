@@ -8,7 +8,6 @@
 #include "common/strtol.h"
 #include "common/Cond.h"
 #include "common/Mutex.h"
-#include "global/signal_handler.h"
 #include <iostream>
 #include <boost/accumulators/accumulators.hpp>
 #include <boost/accumulators/statistics/stats.hpp>
@@ -16,13 +15,6 @@
 #include <boost/program_options.hpp>
 
 using namespace std::chrono;
-
-static std::atomic<bool> terminating;
-static void handle_signal(int signum)
-{
-  ceph_assert(signum == SIGINT || signum == SIGTERM);
-  terminating = true;
-}
 
 namespace rbd {
 namespace action {
@@ -136,7 +128,7 @@ struct rbd_bencher {
       write_bl.push_back(bp);
     }
   }
-
+    
   void start_io(int max, uint64_t off, uint64_t len, int op_flags, bool read_flag)
   {
     {
@@ -157,15 +149,13 @@ struct rbd_bencher {
     }
   }
 
-  int wait_for(int max, bool interrupt_on_terminating) {
+  void wait_for(int max) {
     Mutex::Locker l(lock);
-    while (in_flight > max && !(terminating && interrupt_on_terminating)) {
+    while (in_flight > max) {
       utime_t dur;
       dur.set_from_double(.2);
       cond.WaitInterval(lock, dur);
     }
-
-    return terminating ? -EINTR : 0;
   }
 
 };
@@ -288,14 +278,10 @@ int do_bench(librbd::Image& image, io_type_t io_type,
   for (off = 0; off < io_bytes; ) {
     // Issue I/O
     i = 0;
-    int r = 0;
     while (i < io_threads && off < io_bytes) {
       bool read_flag = should_read(read_proportion);
 
-      r = b.wait_for(io_threads - 1, true);
-      if (r < 0) {
-        break;
-      }
+      b.wait_for(io_threads - 1);
       b.start_io(io_threads, thread_offset[i], io_size, op_flags, read_flag);
 
       ++i;
@@ -309,10 +295,6 @@ int do_bench(librbd::Image& image, io_type_t io_type,
         read_ops++;
       else
         write_ops++;
-    }
-
-    if (r < 0) {
-      break;
     }
 
     // Set the thread_offsets of next I/O
@@ -351,7 +333,7 @@ int do_bench(librbd::Image& image, io_type_t io_type,
       last = elapsed;
     }
   }
-  b.wait_for(0, false);
+  b.wait_for(0);
 
   if (io_type != IO_TYPE_READ) {
     r = image.flush();
@@ -409,7 +391,6 @@ void get_arguments_for_bench(po::options_description *positional,
 int bench_execute(const po::variables_map &vm, io_type_t bench_io_type) {
   size_t arg_index = 0;
   std::string pool_name;
-  std::string namespace_name;
   std::string image_name;
   std::string snap_name;
   utils::SnapshotPresence snap_presence = utils::SNAPSHOT_PRESENCE_NONE;
@@ -417,8 +398,8 @@ int bench_execute(const po::variables_map &vm, io_type_t bench_io_type) {
     snap_presence = utils::SNAPSHOT_PRESENCE_PERMITTED;
 
   int r = utils::get_pool_image_snapshot_names(
-    vm, at::ARGUMENT_MODIFIER_NONE, &arg_index, &pool_name, &namespace_name,
-    &image_name, &snap_name, true, snap_presence, utils::SPEC_VALIDATION_NONE);
+    vm, at::ARGUMENT_MODIFIER_NONE, &arg_index, &pool_name, &image_name,
+    &snap_name, snap_presence, utils::SPEC_VALIDATION_NONE);
   if (r < 0) {
     return r;
   }
@@ -480,25 +461,14 @@ int bench_execute(const po::variables_map &vm, io_type_t bench_io_type) {
   librados::Rados rados;
   librados::IoCtx io_ctx;
   librbd::Image image;
-  r = utils::init_and_open_image(pool_name, namespace_name, image_name, "",
-                                 snap_name, false, &rados, &io_ctx, &image);
+  r = utils::init_and_open_image(pool_name, image_name, "", "", false, &rados,
+                                 &io_ctx, &image);
   if (r < 0) {
     return r;
   }
 
-  init_async_signal_handler();
-  register_async_signal_handler(SIGHUP, sighup_handler);
-  register_async_signal_handler_oneshot(SIGINT, handle_signal);
-  register_async_signal_handler_oneshot(SIGTERM, handle_signal);
-
   r = do_bench(image, bench_io_type, bench_io_size, bench_io_threads,
 		     bench_bytes, bench_random, bench_read_proportion);
-
-  unregister_async_signal_handler(SIGHUP, sighup_handler);
-  unregister_async_signal_handler(SIGINT, handle_signal);
-  unregister_async_signal_handler(SIGTERM, handle_signal);
-  shutdown_async_signal_handler();
-
   if (r < 0) {
     std::cerr << "bench failed: " << cpp_strerror(r) << std::endl;
     return r;

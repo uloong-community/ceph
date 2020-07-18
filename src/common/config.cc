@@ -17,7 +17,6 @@
 #include "common/ceph_argparse.h"
 #include "common/common_init.h"
 #include "common/config.h"
-#include "common/config_obs.h"
 #include "include/str_list.h"
 #include "include/stringify.h"
 #include "osd/osd_types.h"
@@ -97,10 +96,10 @@ static int conf_stringify(const Option::value_t& v, string *out)
   return 0;
 }
 
-md_config_t::md_config_t(ConfigValues& values,
-			 const ConfigTracker& tracker,
-			 bool is_daemon)
-  : is_daemon(is_daemon)
+md_config_t::md_config_t(bool is_daemon)
+  : is_daemon(is_daemon),
+    cluster(""),
+    lock("md_config_t", true, false)
 {
   // Load the compile-time list of Option into
   // a map so that we can resolve keys quickly.
@@ -117,15 +116,15 @@ md_config_t::md_config_t(ConfigValues& values,
   }
 
   // Define the debug_* options as well.
-  subsys_options.reserve(values.subsys.get_num());
-  for (unsigned i = 0; i < values.subsys.get_num(); ++i) {
-    string name = string("debug_") + values.subsys.get_name(i);
+  subsys_options.reserve(subsys.get_num());
+  for (unsigned i = 0; i < subsys.get_num(); ++i) {
+    string name = string("debug_") + subsys.get_name(i);
     subsys_options.push_back(
       Option(name, Option::TYPE_STR, Option::LEVEL_ADVANCED));
     Option& opt = subsys_options.back();
-    opt.set_default(stringify(values.subsys.get_log_level(i)) + "/" +
-		    stringify(values.subsys.get_gather_level(i)));
-    string desc = string("Debug level for ") + values.subsys.get_name(i);
+    opt.set_default(stringify(subsys.get_log_level(i)) + "/" +
+		    stringify(subsys.get_gather_level(i)));
+    string desc = string("Debug level for ") + subsys.get_name(i);
     opt.set_description(desc.c_str());
     opt.set_flag(Option::FLAG_RUNTIME);
     opt.set_long_description("The value takes the form 'N' or 'N/M' where N and M are values between 0 and 99.  N is the debug level to log (all values below this are included), and M is the level to gather and buffer in memory.  In the event of a crash, the most recent items <= M are dumped to the log file.");
@@ -166,7 +165,7 @@ md_config_t::md_config_t(ConfigValues& values,
   // members if present.
   legacy_values = {
 #define OPTION(name, type) \
-    {std::string(STRINGIFY(name)), &ConfigValues::name},
+    {std::string(STRINGIFY(name)), &md_config_t::name},
 #define SAFE_OPTION(name, type) OPTION(name, type)
 #include "common/legacy_config_opts.h"
 #undef OPTION
@@ -203,13 +202,13 @@ md_config_t::md_config_t(ConfigValues& values,
       if (val != *def_str) {
 	// if the validator normalizes the string into a different form than
 	// what was compiled in, use that.
-	set_val_default(values, tracker, opt.name, val);
+	set_val_default(opt.name, val);
       }
     }
   }
 
   // Copy out values (defaults) into any legacy (C struct member) fields
-  update_legacy_vals(values);
+  update_legacy_vals();
 }
 
 md_config_t::~md_config_t()
@@ -251,23 +250,21 @@ const Option *md_config_t::find_option(const string& name) const
   return nullptr;
 }
 
-void md_config_t::set_val_default(ConfigValues& values,
-				  const ConfigTracker& tracker,
-				  const string& name, const std::string& val)
+void md_config_t::set_val_default(const string& name, const std::string& val)
 {
+  Mutex::Locker l(lock);
   const Option *o = find_option(name);
-  ceph_assert(o);
+  assert(o);
   string err;
-  int r = _set_val(values, tracker, val, *o, CONF_DEFAULT, &err);
-  ceph_assert(r >= 0);
+  int r = _set_val(val, *o, CONF_DEFAULT, &err);
+  assert(r >= 0);
 }
 
 int md_config_t::set_mon_vals(CephContext *cct,
-    ConfigValues& values,
-    const ConfigTracker& tracker,
     const map<string,string>& kv,
     config_callback config_cb)
 {
+  Mutex::Locker l(lock);
   ignored_mon_values.clear();
 
   if (!config_cb) {
@@ -275,11 +272,10 @@ int md_config_t::set_mon_vals(CephContext *cct,
   }
 
   for (auto& i : kv) {
-    if (config_cb) {
-      if (config_cb(i.first, i.second)) {
-	ldout(cct, 4) << __func__ << " callback consumed " << i.first << dendl;
-	continue;
-      }
+    if (config_cb && config_cb(i.first, i.second)) {
+      ldout(cct, 4) << __func__ << " callback consumed " << i.first << dendl;
+      continue;
+    } else {
       ldout(cct, 4) << __func__ << " callback ignored " << i.first << dendl;
     }
     const Option *o = find_option(i.first);
@@ -293,55 +289,77 @@ int md_config_t::set_mon_vals(CephContext *cct,
       continue;
     }
     std::string err;
-    int r = _set_val(values, tracker, i.second, *o, CONF_MON, &err);
+    int r = _set_val(i.second, *o, CONF_MON, &err);
     if (r < 0) {
       lderr(cct) << __func__ << " failed to set " << i.first << " = "
 		 << i.second << ": " << err << dendl;
       ignored_mon_values.emplace(i);
-    } else if (r == ConfigValues::SET_NO_CHANGE ||
-	       r == ConfigValues::SET_NO_EFFECT) {
+    } else if (r == 0) {
       ldout(cct,20) << __func__ << " " << i.first << " = " << i.second
 		    << " (no change)" << dendl;
-    } else if (r == ConfigValues::SET_HAVE_EFFECT) {
+    } else if (r == 1) {
       ldout(cct,10) << __func__ << " " << i.first << " = " << i.second << dendl;
     } else {
       ceph_abort();
     }
   }
-  values.for_each([&] (auto name, auto configs) {
-    auto config = configs.find(CONF_MON);
-    if (config == configs.end()) {
-      return;
+  for (const auto& [name,configs] : values) {
+    auto j = configs.find(CONF_MON);
+    if (j != configs.end()) {
+      if (kv.find(name) == kv.end()) {
+	ldout(cct,10) << __func__ << " " << name
+		      << " cleared (was " << Option::to_str(j->second) << ")"
+		      << dendl;
+	_rm_val(name, CONF_MON);
+      }
     }
-    if (kv.find(name) != kv.end()) {
-      return;
-    }
-    ldout(cct,10) << __func__ << " " << name
-		  << " cleared (was " << Option::to_str(config->second) << ")"
-		  << dendl;
-    values.rm_val(name, CONF_MON);
-  });
+  }
   values_bl.clear();
-  update_legacy_vals(values);
+  _apply_changes(nullptr);
   return 0;
 }
 
-int md_config_t::parse_config_files(ConfigValues& values,
-				    const ConfigTracker& tracker,
-				    const char *conf_files_str,
+void md_config_t::add_observer(md_config_obs_t* observer_)
+{
+  Mutex::Locker l(lock);
+  const char **keys = observer_->get_tracked_conf_keys();
+  for (const char ** k = keys; *k; ++k) {
+    obs_map_t::value_type val(*k, observer_);
+    observers.insert(val);
+  }
+}
+
+void md_config_t::remove_observer(md_config_obs_t* observer_)
+{
+  Mutex::Locker l(lock);
+  bool found_obs = false;
+  for (obs_map_t::iterator o = observers.begin(); o != observers.end(); ) {
+    if (o->second == observer_) {
+      observers.erase(o++);
+      found_obs = true;
+    }
+    else {
+      ++o;
+    }
+  }
+  assert(found_obs);
+}
+
+int md_config_t::parse_config_files(const char *conf_files_str,
 				    std::ostream *warnings,
 				    int flags)
 {
+  Mutex::Locker l(lock);
 
   if (safe_to_start_threads)
     return -ENOSYS;
 
-  if (!values.cluster.size() && !conf_files_str) {
+  if (!cluster.size() && !conf_files_str) {
     /*
      * set the cluster name to 'ceph' when neither cluster name nor
      * configuration file are specified.
      */
-    values.cluster = "ceph";
+    cluster = "ceph";
   }
 
   if (!conf_files_str) {
@@ -366,7 +384,7 @@ int md_config_t::parse_config_files(ConfigValues& values,
       // useless $data_dir item, skip
       p = conf_files.erase(p);
     } else {
-      early_expand_meta(values, s, warnings);
+      early_expand_meta(s, warnings);
       ++p;
     }
   }
@@ -387,7 +405,7 @@ int md_config_t::parse_config_files(ConfigValues& values,
   if (c == conf_files.end())
     return -ENOENT;
 
-  if (values.cluster.size() == 0) {
+  if (cluster.size() == 0) {
     /*
      * If cluster name is not set yet, use the prefix of the
      * basename of configuration file as cluster name.
@@ -400,21 +418,21 @@ int md_config_t::parse_config_files(ConfigValues& values,
          * convention, we do the last try and assign the cluster to
          * 'ceph'.
          */
-        values.cluster = "ceph";
+        cluster = "ceph";
     } else {
-      values.cluster = c->substr(start, end - start);
+      cluster = c->substr(start, end - start);
     }
   }
 
   std::vector <std::string> my_sections;
-  _get_my_sections(values, my_sections);
+  _get_my_sections(my_sections);
   for (const auto &i : schema) {
     const auto &opt = i.second;
     std::string val;
     int ret = _get_val_from_conf_file(my_sections, opt.name, val);
     if (ret == 0) {
       std::string error_message;
-      int r = _set_val(values, tracker, val, opt, CONF_FILE, &error_message);
+      int r = _set_val(val, opt, CONF_FILE, &error_message);
       if (warnings != nullptr && (r < 0 || !error_message.empty())) {
         *warnings << "parse error setting '" << opt.name << "' to '" << val
                   << "'";
@@ -448,141 +466,54 @@ int md_config_t::parse_config_files(ConfigValues& values,
     cerr << ". Please use the new style section names that include a period.";
   }
 
-  update_legacy_vals(values);
+  update_legacy_vals();
 
   return 0;
 }
 
-void md_config_t::parse_env(unsigned entity_type,
-			    ConfigValues& values,
-			    const ConfigTracker& tracker,
-			    const char *args_var)
+void md_config_t::parse_env(const char *args_var)
 {
   if (safe_to_start_threads)
     return;
   if (!args_var) {
     args_var = "CEPH_ARGS";
   }
-  if (auto s = getenv("CEPH_KEYRING"); s) {
-    string err;
-    _set_val(values, tracker, s, *find_option("keyring"), CONF_ENV, &err);
+  if (getenv("CEPH_KEYRING")) {
+    Mutex::Locker l(lock);
+    string k = getenv("CEPH_KEYRING");
+    values["keyring"][CONF_ENV] = Option::value_t(k);
   }
-  if (auto dir = getenv("CEPH_LIB"); dir) {
+  if (const char *dir = getenv("CEPH_LIB")) {
+    Mutex::Locker l(lock);
     for (auto name : { "erasure_code_dir", "plugin_dir", "osd_class_dir" }) {
     std::string err;
       const Option *o = find_option(name);
-      ceph_assert(o);
-      _set_val(values, tracker, dir, *o, CONF_ENV, &err);
+      assert(o);
+      _set_val(dir, *o, CONF_ENV, &err);
     }
   }
-
-  // Apply pod memory limits:
-  //
-  // There are two types of resource requests: `limits` and `requests`.
-  //
-  // - Requests: Used by the K8s scheduler to determine on which nodes to
-  //   schedule the pods. This helps spread the pods to different nodes. This
-  //   value should be conservative in order to make sure all the pods are
-  //   schedulable. This corresponds to POD_MEMORY_REQUEST (set by the Rook
-  //   CRD) and is the target memory utilization we try to maintain for daemons
-  //   that respect it.
-  //
-  //   If POD_MEMORY_REQUEST is present, we use it as the target.
-  //
-  // - Limits: At runtime, the container runtime (and Linux) will use the
-  //   limits to see if the pod is using too many resources. In that case, the
-  //   pod will be killed/restarted automatically if the pod goes over the limit.
-  //   This should be higher than what is specified for requests (potentially
-  //   much higher). This corresponds to the cgroup memory limit that will
-  //   trigger the Linux OOM killer.
-  //
-  //   If POD_MEMORY_LIMIT is present, we use it as the /default/ value for
-  //   the target, which means it will only apply if the *_memory_target option
-  //   isn't set via some other path (e.g., POD_MEMORY_REQUEST, or the cluster
-  //   config, or whatever.)
-  //
-  // Here are the documented best practices:
-  //   https://kubernetes.io/docs/tasks/configure-pod-container/assign-cpu-resource/#motivation-for-cpu-requests-and-limits
-  //
-  // When the operator creates the CephCluster CR, it will need to generate the
-  // desired requests and limits. As long as we are conservative in our choice
-  // for requests and generous with the limits we should be in a good place to
-  // get started.
-  //
-  // The support in Rook is already there for applying the limits as seen in
-  // these links.
-  //
-  // Rook docs on the resource requests and limits:
-  //   https://rook.io/docs/rook/v1.0/ceph-cluster-crd.html#cluster-wide-resources-configuration-settings
-  // Example CR settings:
-  //   https://github.com/rook/rook/blob/6d2ef936698593036185aabcb00d1d74f9c7bfc1/cluster/examples/kubernetes/ceph/cluster.yaml#L90
-  //
-  uint64_t pod_limit = 0, pod_request = 0;
-  if (auto pod_lim = getenv("POD_MEMORY_LIMIT"); pod_lim) {
-    string err;
-    uint64_t v = atoll(pod_lim);
-    if (v) {
-      switch (entity_type) {
-      case CEPH_ENTITY_TYPE_OSD:
-        {
-	  double cgroup_ratio = get_val<double>(
-	    values, "osd_memory_target_cgroup_limit_ratio");
-	  if (cgroup_ratio > 0.0) {
-	    pod_limit = v * cgroup_ratio;
-	    // set osd_memory_target *default* based on cgroup limit, so that
-	    // it can be overridden by any explicit settings elsewhere.
-	    set_val_default(values, tracker,
-			    "osd_memory_target", stringify(pod_limit));
-	  }
-	}
-      }
-    }
-  }
-  if (auto pod_req = getenv("POD_MEMORY_REQUEST"); pod_req) {
-    if (uint64_t v = atoll(pod_req); v) {
-      pod_request = v;
-    }
-  }
-  if (pod_request && pod_limit) {
-    // If both LIMIT and REQUEST are set, ensure that we use the
-    // min of request and limit*ratio.  This is important
-    // because k8s set set LIMIT == REQUEST if only LIMIT is
-    // specified, and we want to apply the ratio in that case,
-    // even though REQUEST is present.
-    pod_request = std::min<uint64_t>(pod_request, pod_limit);
-  }
-  if (pod_request) {
-    string err;
-    switch (entity_type) {
-    case CEPH_ENTITY_TYPE_OSD:
-      _set_val(values, tracker, stringify(pod_request),
-	       *find_option("osd_memory_target"),
-	       CONF_ENV, &err);
-      break;
-    }
-  }
-
   if (getenv(args_var)) {
     vector<const char *> env_args;
     env_to_vec(env_args, args_var);
-    parse_argv(values, tracker, env_args, CONF_ENV);
+    parse_argv(env_args, CONF_ENV);
   }
 }
 
-void md_config_t::show_config(const ConfigValues& values,
-			      std::ostream& out) const
+void md_config_t::show_config(std::ostream& out)
 {
-  _show_config(values, &out, nullptr);
+  Mutex::Locker l(lock);
+  _show_config(&out, NULL);
 }
 
-void md_config_t::show_config(const ConfigValues& values,
-			      Formatter *f) const
+void md_config_t::show_config(Formatter *f)
 {
-  _show_config(values, nullptr, f);
+  Mutex::Locker l(lock);
+  _show_config(NULL, f);
 }
 
-void md_config_t::config_options(Formatter *f) const
+void md_config_t::config_options(Formatter *f)
 {
+  Mutex::Locker l(lock);
   f->open_array_section("options");
   for (const auto& i: schema) {
     f->dump_object("option", i.second);
@@ -590,21 +521,20 @@ void md_config_t::config_options(Formatter *f) const
   f->close_section();
 }
 
-void md_config_t::_show_config(const ConfigValues& values,
-			       std::ostream *out, Formatter *f) const
+void md_config_t::_show_config(std::ostream *out, Formatter *f)
 {
   if (out) {
-    *out << "name = " << values.name << std::endl;
-    *out << "cluster = " << values.cluster << std::endl;
+    *out << "name = " << name << std::endl;
+    *out << "cluster = " << cluster << std::endl;
   }
   if (f) {
-    f->dump_string("name", stringify(values.name));
-    f->dump_string("cluster", values.cluster);
+    f->dump_string("name", stringify(name));
+    f->dump_string("cluster", cluster);
   }
   for (const auto& i: schema) {
     const Option &opt = i.second;
     string val;
-    conf_stringify(_get_val(values, opt), &val);
+    conf_stringify(_get_val(opt), &val);
     if (out) {
       *out << opt.name << " = " << val << std::endl;
     }
@@ -614,10 +544,9 @@ void md_config_t::_show_config(const ConfigValues& values,
   }
 }
 
-int md_config_t::parse_argv(ConfigValues& values,
-			    const ConfigTracker& tracker,
-			    std::vector<const char*>& args, int level)
+int md_config_t::parse_argv(std::vector<const char*>& args, int level)
 {
+  Mutex::Locker l(lock);
   if (safe_to_start_threads) {
     return -ENOSYS;
   }
@@ -644,35 +573,32 @@ int md_config_t::parse_argv(ConfigValues& values,
       do_show_config_value = val;
     }
     else if (ceph_argparse_flag(args, i, "--no-mon-config", (char*)NULL)) {
-      values.no_mon_config = true;
-    }
-    else if (ceph_argparse_flag(args, i, "--log-early", (char*)NULL)) {
-      values.log_early = true;
+      no_mon_config = true;
     }
     else if (ceph_argparse_flag(args, i, "--mon-config", (char*)NULL)) {
-      values.no_mon_config = false;
+      no_mon_config = false;
     }
     else if (ceph_argparse_flag(args, i, "--foreground", "-f", (char*)NULL)) {
-      set_val_or_die(values, tracker, "daemonize", "false");
+      set_val_or_die("daemonize", "false");
     }
     else if (ceph_argparse_flag(args, i, "-d", (char*)NULL)) {
-      set_val_or_die(values, tracker, "daemonize", "false");
-      set_val_or_die(values, tracker, "log_file", "");
-      set_val_or_die(values, tracker, "log_to_stderr", "true");
-      set_val_or_die(values, tracker, "err_to_stderr", "true");
-      set_val_or_die(values, tracker, "log_to_syslog", "false");
+      set_val_or_die("daemonize", "false");
+      set_val_or_die("log_file", "");
+      set_val_or_die("log_to_stderr", "true");
+      set_val_or_die("err_to_stderr", "true");
+      set_val_or_die("log_to_syslog", "false");
     }
     // Some stuff that we wanted to give universal single-character options for
     // Careful: you can burn through the alphabet pretty quickly by adding
     // to this list.
     else if (ceph_argparse_witharg(args, i, &val, "--monmap", "-M", (char*)NULL)) {
-      set_val_or_die(values, tracker, "monmap", val.c_str());
+      set_val_or_die("monmap", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--mon_host", "-m", (char*)NULL)) {
-      set_val_or_die(values, tracker, "mon_host", val.c_str());
+      set_val_or_die("mon_host", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--bind", (char*)NULL)) {
-      set_val_or_die(values, tracker, "public_addr", val.c_str());
+      set_val_or_die("public_addr", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--keyfile", "-K", (char*)NULL)) {
       bufferlist bl;
@@ -685,39 +611,37 @@ int md_config_t::parse_argv(ConfigValues& values,
       }
       if (r >= 0) {
 	string k(bl.c_str(), bl.length());
-	set_val_or_die(values, tracker, "key", k.c_str());
+	set_val_or_die("key", k.c_str());
       }
     }
     else if (ceph_argparse_witharg(args, i, &val, "--keyring", "-k", (char*)NULL)) {
-      set_val_or_die(values, tracker, "keyring", val.c_str());
+      set_val_or_die("keyring", val.c_str());
     }
     else if (ceph_argparse_witharg(args, i, &val, "--client_mountpoint", "-r", (char*)NULL)) {
-      set_val_or_die(values, tracker, "client_mountpoint", val.c_str());
+      set_val_or_die("client_mountpoint", val.c_str());
     }
     else {
-      int r = parse_option(values, tracker, args, i, NULL, level);
+      int r = parse_option(args, i, NULL, level);
       if (r < 0) {
         return r;
       }
     }
   }
-  // meta expands could have modified anything.  Copy it all out again.
-  update_legacy_vals(values);
   return 0;
 }
 
-void md_config_t::do_argv_commands(const ConfigValues& values) const
+void md_config_t::do_argv_commands()
 {
+  Mutex::Locker l(lock);
 
   if (do_show_config) {
-    _show_config(values, &cout, NULL);
+    _show_config(&cout, NULL);
     _exit(0);
   }
 
   if (do_show_config_value.size()) {
     string val;
-    int r = conf_stringify(_get_val(values, do_show_config_value, 0, &cerr),
-			   &val);
+    int r = conf_stringify(_get_val(do_show_config_value, 0, &cerr), &val);
     if (r < 0) {
       if (r == -ENOENT)
 	std::cerr << "failed to get config option '"
@@ -733,9 +657,7 @@ void md_config_t::do_argv_commands(const ConfigValues& values) const
   }
 }
 
-int md_config_t::parse_option(ConfigValues& values,
-			      const ConfigTracker& tracker,
-			      std::vector<const char*>& args,
+int md_config_t::parse_option(std::vector<const char*>& args,
 			      std::vector<const char*>::iterator& i,
 			      ostream *oss,
 			      int level)
@@ -753,24 +675,14 @@ int md_config_t::parse_option(ConfigValues& values,
     std::string as_option("--");
     as_option += opt.name;
     option_name = opt.name;
-    if (ceph_argparse_witharg(
-	  args, i, &val, err,
-	  string(string("--default-") + opt.name).c_str(), (char*)NULL)) {
-      if (!err.str().empty()) {
-        error_message = err.str();
-	ret = -EINVAL;
-	break;
-      }
-      ret = _set_val(values, tracker,  val, opt, CONF_DEFAULT, &error_message);
-      break;
-    } else if (opt.type == Option::TYPE_BOOL) {
+    if (opt.type == Option::TYPE_BOOL) {
       int res;
       if (ceph_argparse_binary_flag(args, i, &res, oss, as_option.c_str(),
 				    (char*)NULL)) {
 	if (res == 0)
-	  ret = _set_val(values, tracker, "false", opt, level, &error_message);
+	  ret = _set_val("false", opt, level, &error_message);
 	else if (res == 1)
-	  ret = _set_val(values, tracker, "true", opt, level, &error_message);
+	  ret = _set_val("true", opt, level, &error_message);
 	else
 	  ret = res;
 	break;
@@ -778,7 +690,7 @@ int md_config_t::parse_option(ConfigValues& values,
 	std::string no("--no-");
 	no += opt.name;
 	if (ceph_argparse_flag(args, i, no.c_str(), (char*)NULL)) {
-	  ret = _set_val(values, tracker, "false", opt, level, &error_message);
+	  ret = _set_val("false", opt, level, &error_message);
 	  break;
 	}
       }
@@ -789,14 +701,14 @@ int md_config_t::parse_option(ConfigValues& values,
 	ret = -EINVAL;
 	break;
       }
-      ret = _set_val(values, tracker,  val, opt, level, &error_message);
+      ret = _set_val(val, opt, level, &error_message);
       break;
     }
     ++o;
   }
 
   if (ret < 0 || !error_message.empty()) {
-    ceph_assert(!option_name.empty());
+    assert(!option_name.empty());
     if (oss) {
       *oss << "Parse error setting " << option_name << " to '"
            << val << "' using injectargs";
@@ -821,18 +733,94 @@ int md_config_t::parse_option(ConfigValues& values,
   return ret >= 0 ? 0 : ret;
 }
 
-int md_config_t::parse_injectargs(ConfigValues& values,
-				  const ConfigTracker& tracker,
-				  std::vector<const char*>& args,
+int md_config_t::parse_injectargs(std::vector<const char*>& args,
 				  std::ostream *oss)
 {
+  assert(lock.is_locked());
   int ret = 0;
   for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
-    int r = parse_option(values, tracker, args, i, oss, CONF_OVERRIDE);
+    int r = parse_option(args, i, oss, CONF_OVERRIDE);
     if (r < 0)
       ret = r;
   }
   return ret;
+}
+
+void md_config_t::apply_changes(std::ostream *oss)
+{
+  Mutex::Locker l(lock);
+  /*
+   * apply changes until the cluster name is assigned
+   */
+  if (cluster.size())
+    _apply_changes(oss);
+}
+
+void md_config_t::_apply_changes(std::ostream *oss)
+{
+  /* Maps observers to the configuration options that they care about which
+   * have changed. */
+  typedef std::map < md_config_obs_t*, std::set <std::string> > rev_obs_map_t;
+
+  // meta expands could have modified anything.  Copy it all out again.
+  update_legacy_vals();
+
+  // create the reverse observer mapping, mapping observers to the set of
+  // changed keys that they'll get.
+  rev_obs_map_t robs;
+  std::set <std::string> empty_set;
+  string val;
+  for (changed_set_t::const_iterator c = changed.begin();
+       c != changed.end(); ++c) {
+    const std::string &key(*c);
+    pair < obs_map_t::iterator, obs_map_t::iterator >
+      range(observers.equal_range(key));
+    if ((oss) && !conf_stringify(_get_val(key), &val)) {
+      (*oss) << key << " = '" << val << "' ";
+      if (range.first == range.second) {
+	(*oss) << "(not observed, change may require restart) ";
+      }
+    }
+    for (obs_map_t::iterator r = range.first; r != range.second; ++r) {
+      rev_obs_map_t::value_type robs_val(r->second, empty_set);
+      pair < rev_obs_map_t::iterator, bool > robs_ret(robs.insert(robs_val));
+      std::set <std::string> &keys(robs_ret.first->second);
+      keys.insert(key);
+    }
+  }
+
+  changed.clear();
+
+  // Make any pending observer callbacks
+  for (rev_obs_map_t::const_iterator r = robs.begin(); r != robs.end(); ++r) {
+    md_config_obs_t *obs = r->first;
+    obs->handle_conf_change(this, r->second);
+  }
+
+}
+
+void md_config_t::call_all_observers()
+{
+  std::map<md_config_obs_t*,std::set<std::string> > obs;
+  // Have the scope of the lock extend to the scope of
+  // handle_conf_change since that function expects to be called with
+  // the lock held. (And the comment in config.h says that is the
+  // expected behavior.)
+  //
+  // An alternative might be to pass a std::unique_lock to
+  // handle_conf_change and have a version of get_var that can take it
+  // by reference and lock as appropriate.
+  Mutex::Locker l(lock);
+  {
+    for (auto r = observers.begin(); r != observers.end(); ++r) {
+      obs[r->second].insert(r->first);
+    }
+  }
+  for (auto p = obs.begin();
+       p != obs.end();
+       ++p) {
+    p->first->handle_conf_change(this, p->second);
+  }
 }
 
 void md_config_t::set_safe_to_start_threads()
@@ -845,11 +833,10 @@ void md_config_t::_clear_safe_to_start_threads()
   safe_to_start_threads = false;
 }
 
-int md_config_t::injectargs(ConfigValues& values,
-			    const ConfigTracker& tracker,
-			    const std::string& s, std::ostream *oss)
+int md_config_t::injectargs(const std::string& s, std::ostream *oss)
 {
   int ret;
+  Mutex::Locker l(lock);
   char b[s.length()+1];
   strcpy(b, s.c_str());
   std::vector<const char*> nargs;
@@ -862,7 +849,7 @@ int md_config_t::injectargs(ConfigValues& values,
     *p++ = 0;
     while (*p && *p == ' ') p++;
   }
-  ret = parse_injectargs(values, tracker, nargs, oss);
+  ret = parse_injectargs(nargs, oss);
   if (!nargs.empty()) {
     *oss << " failed to parse arguments: ";
     std::string prefix;
@@ -874,28 +861,25 @@ int md_config_t::injectargs(ConfigValues& values,
     *oss << "\n";
     ret = -EINVAL;
   }
-  update_legacy_vals(values);
+  _apply_changes(oss);
   return ret;
 }
 
-void md_config_t::set_val_or_die(ConfigValues& values,
-				 const ConfigTracker& tracker,
-				 const std::string &key,
-				 const std::string &val)
+void md_config_t::set_val_or_die(const std::string &key,
+                                 const std::string &val)
 {
   std::stringstream err;
-  int ret = set_val(values, tracker, key, val, &err);
+  int ret = set_val(key, val, &err);
   if (ret != 0) {
     std::cerr << "set_val_or_die(" << key << "): " << err.str();
   }
-  ceph_assert(ret == 0);
+  assert(ret == 0);
 }
 
-int md_config_t::set_val(ConfigValues& values,
-			 const ConfigTracker& tracker,
-			 const std::string &key, const char *val,
+int md_config_t::set_val(const std::string &key, const char *val,
 			 std::stringstream *err_ss)
 {
+  Mutex::Locker l(lock);
   if (key.empty()) {
     if (err_ss) *err_ss << "No key specified";
     return -EINVAL;
@@ -912,7 +896,7 @@ int md_config_t::set_val(ConfigValues& values,
   if (opt_iter != schema.end()) {
     const Option &opt = opt_iter->second;
     std::string error_message;
-    int r = _set_val(values, tracker, v, opt, CONF_OVERRIDE, &error_message);
+    int r = _set_val(v, opt, CONF_OVERRIDE, &error_message);
     if (r >= 0) {
       if (err_ss) *err_ss << "Set " << opt.name << " to " << v;
       r = 0;
@@ -926,28 +910,32 @@ int md_config_t::set_val(ConfigValues& values,
   return -ENOENT;
 }
 
-int md_config_t::rm_val(ConfigValues& values, const std::string& key)
+int md_config_t::rm_val(const std::string& key)
 {
-  return _rm_val(values, key, CONF_OVERRIDE);
+  Mutex::Locker l(lock);
+  return _rm_val(key, CONF_OVERRIDE);
 }
 
-void md_config_t::get_defaults_bl(const ConfigValues& values,
-					 bufferlist *bl)
+void md_config_t::get_defaults_bl(bufferlist *bl)
 {
+  Mutex::Locker l(lock);
   if (defaults_bl.length() == 0) {
     uint32_t n = 0;
     bufferlist bl;
     for (const auto &i : schema) {
       ++n;
       encode(i.second.name, bl);
-      auto [value, found] = values.get_value(i.second.name, CONF_DEFAULT);
-      if (found) {
-	encode(Option::to_str(value), bl);
-      } else {
-	string val;
-	conf_stringify(_get_val_default(i.second), &val);
-	encode(val, bl);
+      auto j = values.find(i.second.name);
+      if (j != values.end()) {
+	auto k = j->second.find(CONF_DEFAULT);
+	if (k != j->second.end()) {
+	  encode(Option::to_str(k->second), bl);
+	  continue;
+	}
       }
+      string val;
+      conf_stringify(_get_val_default(i.second), &val);
+      encode(val, bl);
     }
     encode(n, defaults_bl);
     defaults_bl.claim_append(bl);
@@ -956,30 +944,30 @@ void md_config_t::get_defaults_bl(const ConfigValues& values,
 }
 
 void md_config_t::get_config_bl(
-  const ConfigValues& values,
   uint64_t have_version,
   bufferlist *bl,
   uint64_t *got_version)
 {
+  Mutex::Locker l(lock);
   if (values_bl.length() == 0) {
     uint32_t n = 0;
     bufferlist bl;
-    values.for_each([&](auto& name, auto& configs) {
-      if (name == "fsid" ||
-	  name == "host") {
-	return;
+    for (auto& i : values) {
+      if (i.first == "fsid" ||
+	  i.first == "host") {
+	continue;
       }
       ++n;
-      encode(name, bl);
-      encode((uint32_t)configs.size(), bl);
-      for (auto& j : configs) {
+      encode(i.first, bl);
+      encode((uint32_t)i.second.size(), bl);
+      for (auto& j : i.second) {
 	encode(j.first, bl);
 	encode(Option::to_str(j.second), bl);
       }
-    });
+    }
     // make sure overridden items appear, and include the default value
     for (auto& i : ignored_mon_values) {
-      if (values.contains(i.first)) {
+      if (values.count(i.first)) {
 	continue;
       }
       if (i.first == "fsid" ||
@@ -1009,35 +997,33 @@ void md_config_t::get_config_bl(
   }
 }
 
-int md_config_t::get_val(const ConfigValues& values,
-			 const std::string &key, char **buf, int len) const
+int md_config_t::get_val(const std::string &key, char **buf, int len) const
 {
+  Mutex::Locker l(lock);
   string k(ConfFile::normalize_key_name(key));
-  return _get_val_cstr(values, k, buf, len);
+  return _get_val_cstr(k, buf, len);
 }
 
 int md_config_t::get_val(
-  const ConfigValues& values,
   const std::string &key,
   std::string *val) const
 {
-  return conf_stringify(get_val_generic(values, key), val);
+  return conf_stringify(get_val_generic(key), val);
 }
 
-Option::value_t md_config_t::get_val_generic(
-  const ConfigValues& values,
-  const std::string &key) const
+Option::value_t md_config_t::get_val_generic(const std::string &key) const
 {
+  Mutex::Locker l(lock);
   string k(ConfFile::normalize_key_name(key));
-  return _get_val(values, k);
+  return _get_val(k);
 }
 
 Option::value_t md_config_t::_get_val(
-  const ConfigValues& values,
   const std::string &key,
   expand_stack_t *stack,
   std::ostream *err) const
 {
+  assert(lock.is_locked());
   if (key.empty()) {
     return Option::value_t(boost::blank());
   }
@@ -1051,11 +1037,10 @@ Option::value_t md_config_t::_get_val(
     return Option::value_t(boost::blank());
   }
 
-  return _get_val(values, *o, stack, err);
+  return _get_val(*o, stack, err);
 }
 
 Option::value_t md_config_t::_get_val(
-  const ConfigValues& values,
   const Option& o,
   expand_stack_t *stack,
   std::ostream *err) const
@@ -1064,19 +1049,24 @@ Option::value_t md_config_t::_get_val(
   if (!stack) {
     stack = &a_stack;
   }
-  return _expand_meta(values,
-		      _get_val_nometa(values, o),
-		      &o, stack, err);
+
+  auto p = values.find(o.name);
+  if (p != values.end() && !p->second.empty()) {
+    // use highest-priority value available (see CONF_*)
+    return _expand_meta(p->second.rbegin()->second, &o, stack, err);
+  }
+
+  return _expand_meta(_get_val_default(o), &o, stack, err);
 }
 
-Option::value_t md_config_t::_get_val_nometa(const ConfigValues& values,
-					     const Option& o) const
+Option::value_t md_config_t::_get_val_nometa(const Option& o) const
 {
-  if (auto [value, found] = values.get_value(o.name, -1); found) {
-    return value;
-  } else {
-    return _get_val_default(o);
+  auto p = values.find(o.name);
+  if (p != values.end() && !p->second.empty()) {
+    // use highest-priority value available (see CONF_*)
+    return p->second.rbegin()->second;
   }
+  return _get_val_default(o);
 }
 
 const Option::value_t& md_config_t::_get_val_default(const Option& o) const
@@ -1090,35 +1080,16 @@ const Option::value_t& md_config_t::_get_val_default(const Option& o) const
 }
 
 void md_config_t::early_expand_meta(
-  const ConfigValues& values,
   std::string &val,
   std::ostream *err) const
 {
+  Mutex::Locker l(lock);
   expand_stack_t stack;
-  Option::value_t v = _expand_meta(values,
-				   Option::value_t(val),
-				   nullptr, &stack, err);
+  Option::value_t v = _expand_meta(Option::value_t(val), nullptr, &stack, err);
   conf_stringify(v, &val);
 }
 
-bool md_config_t::finalize_reexpand_meta(ConfigValues& values,
-					 const ConfigTracker& tracker)
-{
-  for (auto& [name, value] : may_reexpand_meta) {
-    set_val(values, tracker, name, value);
-  }
-  
-  if (!may_reexpand_meta.empty()) {
-    // meta expands could have modified anything.  Copy it all out again.
-    update_legacy_vals(values);
-    return true;
-  } else {
-    return false;
-  }
-}
-
 Option::value_t md_config_t::_expand_meta(
-  const ConfigValues& values,
   const Option::value_t& in,
   const Option *o,
   expand_stack_t *stack,
@@ -1146,7 +1117,7 @@ Option::value_t md_config_t::_expand_meta(
   string out;
   decltype(pos) last_pos = 0;
   while (pos != std::string::npos) {
-    ceph_assert((*str)[pos] == '$');
+    assert((*str)[pos] == '$');
     if (pos > last_pos) {
       out += str->substr(last_pos, pos - last_pos);
     }
@@ -1180,26 +1151,23 @@ Option::value_t md_config_t::_expand_meta(
       //cout << " found var " << var << std::endl;
       // special metavariable?
       if (var == "type") {
-	out += values.name.get_type_name();
+	out += name.get_type_name();
       } else if (var == "cluster") {
-	out += values.cluster;
+	out += cluster;
       } else if (var == "name") {
-	out += values.name.to_cstr();
+	out += name.to_cstr();
       } else if (var == "host") {
-	if (values.host == "") {
+	if (host == "") {
 	  out += ceph_get_short_hostname();
 	} else {
-	  out += values.host;
+	  out += host;
 	}
       } else if (var == "num") {
-	out += values.name.get_id().c_str();
+	out += name.get_id().c_str();
       } else if (var == "id") {
-	out += values.name.get_id();
+	out += name.get_id();
       } else if (var == "pid") {
 	out += stringify(getpid());
-        if (o) {
-          may_reexpand_meta[o->name] = *str;
-        }
       } else if (var == "cctid") {
 	out += stringify((unsigned long long)this);
       } else if (var == "home") {
@@ -1233,7 +1201,7 @@ Option::value_t md_config_t::_expand_meta(
 	  } else {
 	    // recursively evaluate!
 	    string n;
-	    conf_stringify(_get_val(values, *o, stack, err), &n);
+	    conf_stringify(_get_val(*o, stack, err), &n);
 	    out += n;
 	  }
 	}
@@ -1252,14 +1220,15 @@ Option::value_t md_config_t::_expand_meta(
 }
 
 int md_config_t::_get_val_cstr(
-  const ConfigValues& values,
   const std::string &key, char **buf, int len) const
 {
+  assert(lock.is_locked());
+
   if (key.empty())
     return -EINVAL;
 
   string val;
-  if (conf_stringify(_get_val(values, key), &val) == 0) {
+  if (conf_stringify(_get_val(key), &val) == 0) {
     int l = val.length() + 1;
     if (len == -1) {
       *buf = (char*)malloc(l);
@@ -1297,18 +1266,18 @@ void md_config_t::get_all_keys(std::vector<std::string> *keys) const {
  * looking. The lowest priority section is the one we look in only if all
  * others had nothing.  This should always be the global section.
  */
-void md_config_t::get_my_sections(const ConfigValues& values,
-				  std::vector <std::string> &sections) const
+void md_config_t::get_my_sections(std::vector <std::string> &sections) const
 {
-  _get_my_sections(values, sections);
+  Mutex::Locker l(lock);
+  _get_my_sections(sections);
 }
 
-void md_config_t::_get_my_sections(const ConfigValues& values,
-				   std::vector <std::string> &sections) const
+void md_config_t::_get_my_sections(std::vector <std::string> &sections) const
 {
-  sections.push_back(values.name.to_str());
+  assert(lock.is_locked());
+  sections.push_back(name.to_str());
 
-  sections.push_back(values.name.get_type_name());
+  sections.push_back(name.get_type_name());
 
   sections.push_back("global");
 }
@@ -1316,6 +1285,7 @@ void md_config_t::_get_my_sections(const ConfigValues& values,
 // Return a list of all sections
 int md_config_t::get_all_sections(std::vector <std::string> &sections) const
 {
+  Mutex::Locker l(lock);
   for (ConfFile::const_section_iter_t s = cf.sections_begin();
        s != cf.sections_end(); ++s) {
     sections.push_back(s->first);
@@ -1324,19 +1294,19 @@ int md_config_t::get_all_sections(std::vector <std::string> &sections) const
 }
 
 int md_config_t::get_val_from_conf_file(
-  const ConfigValues& values,
   const std::vector <std::string> &sections,
   const std::string &key,
   std::string &out,
   bool emeta) const
 {
+  Mutex::Locker l(lock);
   int r = _get_val_from_conf_file(sections, key, out);
   if (r < 0) {
     return r;
   }
   if (emeta) {
     expand_stack_t stack;
-    auto v = _expand_meta(values, Option::value_t(out), nullptr, &stack, nullptr);
+    auto v = _expand_meta(Option::value_t(out), nullptr, &stack, nullptr);
     conf_stringify(v, &out);
   }
   return 0;
@@ -1347,6 +1317,7 @@ int md_config_t::_get_val_from_conf_file(
   const std::string &key,
   std::string &out) const
 {
+  assert(lock.is_locked());
   std::vector <std::string>::const_iterator s = sections.begin();
   std::vector <std::string>::const_iterator s_end = sections.end();
   for (; s != s_end; ++s) {
@@ -1361,15 +1332,14 @@ int md_config_t::_get_val_from_conf_file(
 }
 
 int md_config_t::_set_val(
-  ConfigValues& values,
-  const ConfigTracker& observers,
   const std::string &raw_val,
   const Option &opt,
   int level,
   std::string *error_message)
 {
+  assert(lock.is_locked());
+
   Option::value_t new_value;
-  ceph_assert(error_message);
   int r = opt.parse_value(raw_val, &new_value, error_message);
   if (r < 0) {
     return r;
@@ -1378,9 +1348,9 @@ int md_config_t::_set_val(
   // unsafe runtime change?
   if (!opt.can_update_at_runtime() &&
       safe_to_start_threads &&
-      !observers.is_tracking(opt.name)) {
+      observers.count(opt.name) == 0) {
     // accept value if it is not actually a change
-    if (new_value != _get_val_nometa(values, opt)) {
+    if (new_value != _get_val_nometa(opt)) {
       *error_message = string("Configuration option '") + opt.name +
 	"' may not be modified at runtime";
       return -ENOSYS;
@@ -1388,52 +1358,76 @@ int md_config_t::_set_val(
   }
 
   // Apply the value to its entry in the `values` map
-  auto result = values.set_value(opt.name, std::move(new_value), level);
-  switch (result) {
-  case ConfigValues::SET_NO_CHANGE:
-    break;
-  case ConfigValues::SET_NO_EFFECT:
+  auto p = values.find(opt.name);
+  if (p != values.end()) {
+    auto q = p->second.find(level);
+    if (q != p->second.end()) {
+      if (new_value == q->second) {
+	// no change!
+	return 0;
+      }
+      q->second = new_value;
+    } else {
+      p->second[level] = new_value;
+    }
     values_bl.clear();
-    break;
-  case ConfigValues::SET_HAVE_EFFECT:
+    if (p->second.rbegin()->first > level) {
+      // there was a higher priority value; no effect
+      return 0;
+    }
+  } else {
     values_bl.clear();
-    _refresh(values, opt);
-    break;
+    values[opt.name][level] = new_value;
   }
-  return result;
+
+  _refresh(opt);
+  return 1;
 }
 
-void md_config_t::_refresh(ConfigValues& values, const Option& opt)
+void md_config_t::_refresh(const Option& opt)
 {
   // Apply the value to its legacy field, if it has one
   auto legacy_ptr_iter = legacy_values.find(std::string(opt.name));
   if (legacy_ptr_iter != legacy_values.end()) {
-    update_legacy_val(values, opt, legacy_ptr_iter->second);
+    update_legacy_val(opt, legacy_ptr_iter->second);
   }
+
   // Was this a debug_* option update?
   if (opt.subsys >= 0) {
     string actual_val;
-    conf_stringify(_get_val(values, opt), &actual_val);
-    values.set_logging(opt.subsys, actual_val.c_str());
+    conf_stringify(_get_val(opt), &actual_val);
+    int log, gather;
+    int r = sscanf(actual_val.c_str(), "%d/%d", &log, &gather);
+    if (r >= 1) {
+      if (r < 2) {
+	gather = log;
+      }
+      subsys.set_log_level(opt.subsys, log);
+      subsys.set_gather_level(opt.subsys, gather);
+    }
   } else {
     // normal option, advertise the change.
-    values.changed.insert(opt.name);
+    changed.insert(opt.name);
   }
 }
 
-int md_config_t::_rm_val(ConfigValues& values,
-			 const std::string& key,
-			 int level)
+int md_config_t::_rm_val(const std::string& key, int level)
 {
   if (schema.count(key) == 0) {
     return -EINVAL;
   }
-  auto ret = values.rm_val(key, level);
-  if (ret < 0) {
-    return ret;
+  auto i = values.find(key);
+  if (i == values.end()) {
+    return -ENOENT;
   }
-  if (ret == ConfigValues::SET_HAVE_EFFECT) {
-    _refresh(values, *find_option(key));
+  auto j = i->second.find(level);
+  if (j == i->second.end()) {
+    return -ENOENT;
+  }
+  bool matters = (j->first == i->second.rbegin()->first);
+  i->second.erase(j);
+  if (matters) {
+    _refresh(*find_option(key));
   }
   values_bl.clear();
   return 0;
@@ -1443,8 +1437,6 @@ namespace {
 template<typename Size>
 struct get_size_visitor : public boost::static_visitor<Size>
 {
-  get_size_visitor() {}
-
   template<typename T>
   Size operator()(const T&) const {
     return -1;
@@ -1460,55 +1452,53 @@ struct get_size_visitor : public boost::static_visitor<Size>
 /**
  * Handles assigning from a variant-of-types to a variant-of-pointers-to-types
  */
-template<class Config>
 class assign_visitor : public boost::static_visitor<>
 {
-  Config *conf;
+  md_config_t *conf;
   Option::value_t val;
   public:
 
-  assign_visitor(Config *conf_, Option::value_t val_)
+  assign_visitor(md_config_t *conf_, Option::value_t val_)
     : conf(conf_), val(val_)
   {}
 
   template <typename T>
-  void operator()(T Config::* ptr) const
+  void operator()( T md_config_t::* ptr) const
   {
-    T *member = const_cast<T *>(&(conf->*(boost::get<const T Config::*>(ptr))));
+    T *member = const_cast<T *>(&(conf->*(boost::get<const T md_config_t::*>(ptr))));
 
     *member = boost::get<T>(val);
   }
-  void operator()(uint64_t Config::* ptr) const
+  void operator()(uint64_t md_config_t::* ptr) const
   {
     using T = uint64_t;
-    auto member = const_cast<T*>(&(conf->*(boost::get<const T Config::*>(ptr))));
+    auto member = const_cast<T*>(&(conf->*(boost::get<const T md_config_t::*>(ptr))));
     *member = boost::apply_visitor(get_size_visitor<T>{}, val);
   }
-  void operator()(int64_t Config::* ptr) const
+  void operator()(int64_t md_config_t::* ptr) const
   {
     using T = int64_t;
-    auto member = const_cast<T*>(&(conf->*(boost::get<const T Config::*>(ptr))));
+    auto member = const_cast<T*>(&(conf->*(boost::get<const T md_config_t::*>(ptr))));
     *member = boost::apply_visitor(get_size_visitor<T>{}, val);
   }
 };
 } // anonymous namespace
 
-void md_config_t::update_legacy_vals(ConfigValues& values)
+void md_config_t::update_legacy_vals()
 {
   for (const auto &i : legacy_values) {
     const auto &name = i.first;
     const auto &option = schema.at(name);
     auto ptr = i.second;
-    update_legacy_val(values, option, ptr);
+    update_legacy_val(option, ptr);
   }
 }
 
-void md_config_t::update_legacy_val(ConfigValues& values,
-				    const Option &opt,
+void md_config_t::update_legacy_val(const Option &opt,
                                     md_config_t::member_ptr_t member_ptr)
 {
-  Option::value_t v = _get_val(values, opt);
-  boost::apply_visitor(assign_visitor(&values, v), member_ptr);
+  Option::value_t v = _get_val(opt);
+  boost::apply_visitor(assign_visitor(this, v), member_ptr);
 }
 
 static void dump(Formatter *f, int level, Option::value_t in)
@@ -1527,30 +1517,29 @@ static void dump(Formatter *f, int level, Option::value_t in)
 }
 
 void md_config_t::diff(
-  const ConfigValues& values,
   Formatter *f,
   string name) const
 {
-  values.for_each([this, f, &values] (auto& name, auto& configs) {
-    if (configs.empty()) {
-      return;
+  Mutex::Locker l(lock);
+  for (auto& i : values) {
+    if (i.second.size() == 1 &&
+	i.second.begin()->first == CONF_DEFAULT) {
+      // we only have a default value; exclude from diff
+      continue;
     }
-    f->open_object_section(name.c_str());
-    const Option *o = find_option(name);
-    if (configs.size() &&
-	configs.begin()->first != CONF_DEFAULT) {
-      // show compiled-in default only if an override default wasn't provided
-      dump(f, CONF_DEFAULT, _get_val_default(*o));
-    }
-    for (auto& j : configs) {
+    f->open_object_section(i.first.c_str());
+    const Option *o = find_option(i.first);
+    dump(f, CONF_DEFAULT, _get_val_default(*o));
+    for (auto& j : i.second) {
       dump(f, j.first, j.second);
     }
-    dump(f, CONF_FINAL, _get_val(values, *o));
+    dump(f, CONF_FINAL, _get_val(*o));
     f->close_section();
-  });
+  }
 }
 
 void md_config_t::complain_about_parse_errors(CephContext *cct)
 {
   ::complain_about_parse_errors(cct, &parse_errors);
 }
+

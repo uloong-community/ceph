@@ -72,7 +72,6 @@ public:
       return false;
     return true;
   }
-
   virtual ~RGWMetadataHandler() {}
   virtual string get_type() = 0;
 
@@ -168,7 +167,7 @@ class RGWMetadataLogInfoCompletion : public RefCountedObject {
   std::mutex mutex; //< protects callback between cancel/complete
   boost::optional<info_callback_t> callback; //< cleared on cancel
  public:
-  explicit RGWMetadataLogInfoCompletion(info_callback_t callback);
+  RGWMetadataLogInfoCompletion(info_callback_t callback);
   ~RGWMetadataLogInfoCompletion() override;
 
   librados::IoCtx& get_io_ctx() { return io_ctx; }
@@ -264,7 +263,7 @@ struct RGWMetadataLogData {
   RGWMetadataLogData() : status(MDLOG_STATUS_UNKNOWN) {}
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   void decode_json(JSONObj *obj);
 };
@@ -280,7 +279,7 @@ struct RGWMetadataLogHistory {
     encode(oldest_period_id, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& p) {
+  void decode(bufferlist::iterator& p) {
     DECODE_START(1, p);
     decode(oldest_realm_epoch, p);
     decode(oldest_period_id, p);
@@ -300,6 +299,8 @@ class RGWMetadataManager {
   std::map<std::string, RGWMetadataLog> md_logs;
   // use the current period's log for mutating operations
   RGWMetadataLog* current_log = nullptr;
+
+  void parse_metadata_key(const string& metadata_key, string& type, string& entry);
 
   int find_handler(const string& metadata_key, RGWMetadataHandler **handler, string& entry);
   int pre_modify(RGWMetadataHandler *handler, string& section, const string& key,
@@ -321,8 +322,6 @@ class RGWMetadataManager {
 public:
   RGWMetadataManager(CephContext *_cct, RGWRados *_store);
   ~RGWMetadataManager();
-
-  RGWRados* get_store() { return store; }
 
   int init(const std::string& current_period);
 
@@ -383,8 +382,6 @@ public:
   int unlock(string& metadata_key, string& owner_id);
 
   int get_log_shard_id(const string& section, const string& key, int *shard_id);
-
-  void parse_metadata_key(const string& metadata_key, string& type, string& entry);
 };
 
 template <typename F>

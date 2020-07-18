@@ -22,17 +22,15 @@
 /*
  * A message with no (remote) effect.
  */
-class MNop : public MessageInstance<MNop> {
+class MNop : public Message {
 public:
-  friend factory;
-
-  static constexpr int HEAD_VERSION = 1;
-  static constexpr int COMPAT_VERSION = 1;
+  static const int HEAD_VERSION = 1;
+  static const int COMPAT_VERSION = 1;
 
   __u32 tag; // ignored tag value
 
   MNop()
-    : MessageInstance(MSG_NOP, HEAD_VERSION, COMPAT_VERSION)
+    : Message(MSG_NOP, HEAD_VERSION, COMPAT_VERSION)
     {}
 
   ~MNop() {}
@@ -43,11 +41,11 @@ public:
   }
 
   void decode_payload() {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(tag, p);
   }
 
-  std::string_view get_type_name() const { return "MNop"; }
+  const char *get_type_name() const { return "MNop"; }
 
   void print(ostream& out) const {
     out << get_type_name() << " ";

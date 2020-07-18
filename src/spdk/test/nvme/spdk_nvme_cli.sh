@@ -6,13 +6,7 @@ testdir=$(readlink -f $(dirname $0))
 rootdir=$(readlink -f $testdir/../..)
 source $rootdir/scripts/common.sh
 source $rootdir/test/common/autotest_common.sh
-
-if [ -z "${DEPENDENCY_DIR}" ]; then
-        echo DEPENDENCY_DIR not defined!
-        exit 1
-fi
-
-spdk_nvme_cli="${DEPENDENCY_DIR}/nvme-cli"
+spdk_nvme_cli="/home/sys_sgsw/nvme-cli"
 
 if [ ! -d $spdk_nvme_cli ]; then
 	echo "nvme-cli repository not found at $spdk_nvme_cli; skipping tests."
@@ -32,9 +26,8 @@ ln -sf "$rootdir" "$spdk_nvme_cli/spdk"
 
 bdfs=$(iter_pci_class_code 01 08 02)
 bdf=$(echo $bdfs|awk '{ print $1 }')
-
 cd $spdk_nvme_cli
-make clean && make -j$(nproc) LDFLAGS="$(make -s -C $spdk_nvme_cli/spdk ldflags)"
+make clean && make
 sed -i 's/spdk=0/spdk=1/g' spdk.conf
 sed -i 's/shm_id=1/shm_id=0/g' spdk.conf
 ./nvme list

@@ -17,7 +17,8 @@
 
 #include <map>
 #include <memory>
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
+#include "common/Cond.h"
 
 /**
  * Provides a registry of shared_ptr<V> indexed by K while
@@ -26,13 +27,13 @@
 template <class K, class V, class C = std::less<K> >
 class SharedPtrRegistry {
 public:
-  typedef std::shared_ptr<V> VPtr;
-  typedef std::weak_ptr<V> WeakVPtr;
+  typedef ceph::shared_ptr<V> VPtr;
+  typedef ceph::weak_ptr<V> WeakVPtr;
   int waiting;
 private:
-  ceph::mutex lock = ceph::make_mutex("SharedPtrRegistry::lock");
-  ceph::condition_variable cond;
-  std::map<K, std::pair<WeakVPtr, V*>, C> contents;
+  Mutex lock;
+  Cond cond;
+  map<K, pair<WeakVPtr, V*>, C> contents;
 
   class OnRemoval {
     SharedPtrRegistry<K,V,C> *parent;
@@ -42,13 +43,13 @@ private:
       parent(parent), key(key) {}
     void operator()(V *to_remove) {
       {
-	std::lock_guard l(parent->lock);
-	typename std::map<K, std::pair<WeakVPtr, V*>, C>::iterator i =
+	Mutex::Locker l(parent->lock);
+	typename map<K, pair<WeakVPtr, V*>, C>::iterator i =
 	  parent->contents.find(key);
 	if (i != parent->contents.end() &&
 	    i->second.second == to_remove) {
 	  parent->contents.erase(i);
-	  parent->cond.notify_all();
+	  parent->cond.Signal();
 	}
       }
       delete to_remove;
@@ -58,20 +59,21 @@ private:
 
 public:
   SharedPtrRegistry() :
-    waiting(0)
+    waiting(0),
+    lock("SharedPtrRegistry::lock")
   {}
 
   bool empty() {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
     return contents.empty();
   }
 
-  bool get_next(const K &key, std::pair<K, VPtr> *next) {
-    std::pair<K, VPtr> r;
+  bool get_next(const K &key, pair<K, VPtr> *next) {
+    pair<K, VPtr> r;
     {
-      std::lock_guard l(lock);
+      Mutex::Locker l(lock);
       VPtr next_val;
-      typename std::map<K, std::pair<WeakVPtr, V*>, C>::iterator i =
+      typename map<K, pair<WeakVPtr, V*>, C>::iterator i =
 	contents.upper_bound(key);
       while (i != contents.end() &&
 	     !(next_val = i->second.first.lock()))
@@ -79,7 +81,7 @@ public:
       if (i == contents.end())
 	return false;
       if (next)
-	r = std::make_pair(i->first, next_val);
+	r = make_pair(i->first, next_val);
     }
     if (next)
       *next = r;
@@ -87,10 +89,10 @@ public:
   }
 
   
-  bool get_next(const K &key, std::pair<K, V> *next) {
+  bool get_next(const K &key, pair<K, V> *next) {
     VPtr next_val;
-    std::lock_guard l(lock);
-    typename std::map<K, std::pair<WeakVPtr, V*>, C>::iterator i =
+    Mutex::Locker l(lock);
+    typename map<K, pair<WeakVPtr, V*>, C>::iterator i =
       contents.upper_bound(key);
     while (i != contents.end() &&
 	   !(next_val = i->second.first.lock()))
@@ -98,15 +100,15 @@ public:
     if (i == contents.end())
       return false;
     if (next)
-      *next = std::make_pair(i->first, *next_val);
+      *next = make_pair(i->first, *next_val);
     return true;
   }
 
   VPtr lookup(const K &key) {
-    std::unique_lock l(lock);
+    Mutex::Locker l(lock);
     waiting++;
     while (1) {
-      typename std::map<K, std::pair<WeakVPtr, V*>, C>::iterator i =
+      typename map<K, pair<WeakVPtr, V*>, C>::iterator i =
 	contents.find(key);
       if (i != contents.end()) {
 	VPtr retval = i->second.first.lock();
@@ -117,17 +119,17 @@ public:
       } else {
 	break;
       }
-      cond.wait(l);
+      cond.Wait(lock);
     }
     waiting--;
     return VPtr();
   }
 
   VPtr lookup_or_create(const K &key) {
-    std::unique_lock l(lock);
+    Mutex::Locker l(lock);
     waiting++;
     while (1) {
-      typename std::map<K, std::pair<WeakVPtr, V*>, C>::iterator i =
+      typename map<K, pair<WeakVPtr, V*>, C>::iterator i =
 	contents.find(key);
       if (i != contents.end()) {
 	VPtr retval = i->second.first.lock();
@@ -138,32 +140,32 @@ public:
       } else {
 	break;
       }
-      cond.wait(l);
+      cond.Wait(lock);
     }
     V *ptr = new V();
     VPtr retval(ptr, OnRemoval(this, key));
-    contents.insert(std::make_pair(key, make_pair(retval, ptr)));
+    contents.insert(make_pair(key, make_pair(retval, ptr)));
     waiting--;
     return retval;
   }
 
   unsigned size() {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
     return contents.size();
   }
 
   void remove(const K &key) {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
     contents.erase(key);
-    cond.notify_all();
+    cond.Signal();
   }
 
   template<class A>
   VPtr lookup_or_create(const K &key, const A &arg) {
-    std::unique_lock l(lock);
+    Mutex::Locker l(lock);
     waiting++;
     while (1) {
-      typename std::map<K, std::pair<WeakVPtr, V*>, C>::iterator i =
+      typename map<K, pair<WeakVPtr, V*>, C>::iterator i =
 	contents.find(key);
       if (i != contents.end()) {
 	VPtr retval = i->second.first.lock();
@@ -174,11 +176,11 @@ public:
       } else {
 	break;
       }
-      cond.wait(l);
+      cond.Wait(lock);
     }
     V *ptr = new V(arg);
     VPtr retval(ptr, OnRemoval(this, key));
-    contents.insert(std::make_pair(key, make_pair(retval, ptr)));
+    contents.insert(make_pair(key, make_pair(retval, ptr)));
     waiting--;
     return retval;
   }

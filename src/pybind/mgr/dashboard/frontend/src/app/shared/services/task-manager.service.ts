@@ -19,17 +19,13 @@ class TaskSubscription {
   }
 }
 
-@Injectable({
-  providedIn: 'root'
-})
+@Injectable()
 export class TaskManagerService {
+
   subscriptions: Array<TaskSubscription> = [];
 
-  constructor(summaryService: SummaryService) {
-    summaryService.subscribe((data: any) => {
-      if (!data) {
-        return;
-      }
+  constructor(private summaryService: SummaryService) {
+    summaryService.summaryData$.subscribe((data: any) => {
       const executingTasks = data.executing_tasks;
       const finishedTasks = data.finished_tasks;
       const newSubscriptions: Array<TaskSubscription> = [];
@@ -53,7 +49,8 @@ export class TaskManagerService {
 
   _getTask(subscription: TaskSubscription, tasks: Array<Task>): Task {
     for (const task of tasks) {
-      if (task.name === subscription.name && _.isEqual(task.metadata, subscription.metadata)) {
+      if (task.name === subscription.name &&
+        _.isEqual(task.metadata, subscription.metadata)) {
         return task;
       }
     }

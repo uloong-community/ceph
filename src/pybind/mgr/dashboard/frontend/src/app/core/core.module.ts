@@ -1,13 +1,17 @@
 import { CommonModule } from '@angular/common';
 import { NgModule } from '@angular/core';
 
-import { ForbiddenComponent } from './forbidden/forbidden.component';
+import { AuthModule } from './auth/auth.module';
 import { NavigationModule } from './navigation/navigation.module';
 import { NotFoundComponent } from './not-found/not-found.component';
 
 @NgModule({
-  imports: [CommonModule, NavigationModule],
+  imports: [
+    CommonModule,
+    NavigationModule,
+    AuthModule
+  ],
   exports: [NavigationModule],
-  declarations: [NotFoundComponent, ForbiddenComponent]
+  declarations: [NotFoundComponent]
 })
-export class CoreModule {}
+export class CoreModule { }

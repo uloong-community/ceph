@@ -10,7 +10,6 @@
 
 #include "osd/osd_types.h"
 #include "common/WorkQueue.h"
-#include "common/Cond.h"
 
 class OSDMap;
 
@@ -29,7 +28,7 @@ public:
 
     Job(const OSDMap *om) : start(ceph_clock_now()), osdmap(om) {}
     virtual ~Job() {
-      ceph_assert(shards == 0);
+      assert(shards == 0);
     }
 
     // child must implement either form of process
@@ -50,14 +49,14 @@ public:
       }
     }
     bool is_done() {
-      std::lock_guard l(lock);
+      Mutex::Locker l(lock);
       return shards == 0;
     }
     utime_t get_duration() {
       return finish - start;
     }
     void wait() {
-      std::lock_guard l(lock);
+      Mutex::Locker l(lock);
       while (shards > 0) {
 	cond.Wait(lock);
       }
@@ -65,7 +64,7 @@ public:
     bool wait_for(double duration) {
       utime_t until = start;
       until += duration;
-      std::lock_guard l(lock);
+      Mutex::Locker l(lock);
       while (shards > 0) {
 	if (ceph_clock_now() >= until) {
 	  return false;
@@ -77,7 +76,7 @@ public:
     void abort() {
       Context *fin = nullptr;
       {
-	std::lock_guard l(lock);
+	Mutex::Locker l(lock);
 	aborted = true;
 	fin = onfinish;
 	onfinish = nullptr;
@@ -91,7 +90,7 @@ public:
     }
 
     void start_one() {
-      std::lock_guard l(lock);
+      Mutex::Locker l(lock);
       ++shards;
     }
     void finish_one();
@@ -146,7 +145,7 @@ protected:
     void _process(Item *i, ThreadPool::TPHandle &h) override;
 
     void _clear() override {
-      ceph_assert(_empty());
+      assert(_empty());
     }
 
     bool _empty() override {
@@ -235,11 +234,8 @@ private:
       int32_t *row = &table[row_size() * ps];
       row[0] = acting_primary;
       row[1] = up_primary;
-      // these should always be <= the pool size, but just in case, avoid
-      // blowing out the array.  Note that our mapping is not completely
-      // accurate in this case--this is just to avoid crashing.
-      row[2] = std::min<int32_t>(acting.size(), size);
-      row[3] = std::min<int32_t>(up.size(), size);
+      row[2] = acting.size();
+      row[3] = up.size();
       for (int i = 0; i < row[2]; ++i) {
 	row[4 + i] = acting[i];
       }
@@ -295,8 +291,8 @@ public:
 	   std::vector<int> *acting,
 	   int *acting_primary) const {
     auto p = pools.find(pgid.pool());
-    ceph_assert(p != pools.end());
-    ceph_assert(pgid.ps() < p->second.pg_num);
+    assert(p != pools.end());
+    assert(pgid.ps() < p->second.pg_num);
     p->second.get(pgid.ps(), up, up_primary, acting, acting_primary);
   }
 
@@ -304,8 +300,8 @@ public:
 			     int *acting_primary,
 			     spg_t *spgid) {
     auto p = pools.find(pgid.pool());
-    ceph_assert(p != pools.end());
-    ceph_assert(pgid.ps() < p->second.pg_num);
+    assert(p != pools.end());
+    assert(pgid.ps() < p->second.pg_num);
     vector<int> acting;
     p->second.get(pgid.ps(), nullptr, nullptr, &acting, acting_primary);
     if (p->second.erasure) {
@@ -323,7 +319,7 @@ public:
   }
 
   const mempool::osdmap_mapping::vector<pg_t>& get_osd_acting_pgs(unsigned osd) {
-    ceph_assert(osd < acting_rmap.size());
+    assert(osd < acting_rmap.size());
     return acting_rmap[osd];
   }
 

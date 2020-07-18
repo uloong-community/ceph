@@ -54,7 +54,7 @@ public:
   {}
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::const_iterator &p);
+  void decode(bufferlist::iterator &p);
 
   static Action str_to_type(std::string_view str) {
     return PurgeItem::actions.at(std::string(str));
@@ -76,7 +76,7 @@ public:
     f->close_section();
   }
 
-  std::string_view get_type_str() const;
+  std::string get_type_str() const;
 private:
   static const std::map<std::string, PurgeItem::Action> actions;
 };
@@ -208,7 +208,7 @@ public:
 
   void update_op_limit(const MDSMap &mds_map);
 
-  void handle_conf_change(const ConfigProxy& conf,
+  void handle_conf_change(const struct md_config_t *conf,
                           const std::set <std::string> &changed,
                           const MDSMap &mds_map);
 

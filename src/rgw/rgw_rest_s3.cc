@@ -10,11 +10,9 @@
 #include "common/utf8.h"
 #include "common/ceph_json.h"
 #include "common/safe_io.h"
-#include "auth/Crypto.h"
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/utility/string_view.hpp>
-#include <boost/tokenizer.hpp>
 
 #include <liboath/oath.h>
 
@@ -44,15 +42,8 @@
 #include "rgw_rest_role.h"
 #include "rgw_crypt.h"
 #include "rgw_crypt_sanitize.h"
-#include "rgw_rest_user_policy.h"
-#include "rgw_zone.h"
 
-#include "services/svc_zone.h"
-
-#include "include/ceph_assert.h"
-#include "rgw_role.h"
-#include "rgw_rest_sts.h"
-#include "rgw_sts.h"
+#include "include/assert.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
@@ -167,7 +158,7 @@ int decode_attr_bl_single_value(map<string, bufferlist>& attrs, const char *attr
     *result = def_val;
     return 0;
   }
-  auto bliter = bl.cbegin();
+  bufferlist::iterator bliter = bl.begin();
   try {
     decode(*result, bliter);
   } catch (buffer::error& err) {
@@ -256,12 +247,7 @@ int RGWGetObj_ObjStore_S3::send_response_data(bufferlist& bl, off_t bl_ofs,
   dump_content_length(s, total_len);
   dump_last_modified(s, lastmod);
   dump_header_if_nonempty(s, "x-amz-version-id", version_id);
-  if (attrs.find(RGW_ATTR_APPEND_PART_NUM) != attrs.end()) {
-    dump_header(s, "x-rgw-object-type", "Appendable");
-    dump_header(s, "x-rgw-next-append-position", s->obj_size);
-  } else {
-    dump_header(s, "x-rgw-object-type", "Normal");
-  }
+
   if (! op_ret) {
     if (! lo_etag.empty()) {
       /* Handle etag of Swift API's large objects (DLO/SLO). It's entirerly
@@ -295,20 +281,12 @@ int RGWGetObj_ObjStore_S3::send_response_data(bufferlist& bl, off_t bl_ofs,
       if (aiter != rgw_to_http_attrs.end()) {
         if (response_attrs.count(aiter->second) == 0) {
           /* Was not already overridden by a response param. */
-
-          size_t len = iter->second.length();
-          string s(iter->second.c_str(), len);
-          while (len && !s[len - 1]) {
-            --len;
-            s.resize(len);
-          }
-          response_attrs[aiter->second] = s;
+          response_attrs[aiter->second] = iter->second.c_str();
         }
       } else if (iter->first.compare(RGW_ATTR_CONTENT_TYPE) == 0) {
         /* Special handling for content_type. */
         if (!content_type) {
-          content_type_str = rgw_bl_str(iter->second);
-          content_type = content_type_str.c_str();
+          content_type = iter->second.c_str();
         }
       } else if (strcmp(name, RGW_ATTR_SLO_UINDICATOR) == 0) {
         // this attr has an extra length prefix from encode() in prior versions
@@ -321,7 +299,7 @@ int RGWGetObj_ObjStore_S3::send_response_data(bufferlist& bl, off_t bl_ofs,
       } else if (iter->first.compare(RGW_ATTR_TAGS) == 0) {
         RGWObjTags obj_tags;
         try{
-          auto it = iter->second.cbegin();
+          bufferlist::iterator it = iter->second.begin();
           obj_tags.decode(it);
         } catch (buffer::error &err) {
           ldout(s->cct,0) << "Error caught buffer::error couldn't decode TagSet " << dendl;
@@ -394,7 +372,7 @@ void RGWGetObjTags_ObjStore_S3::send_response_data(bufferlist& bl)
   s->formatter->open_object_section("TagSet");
   if (has_tags){
     RGWObjTagSet_S3 tagset;
-    auto iter = bl.cbegin();
+    bufferlist::iterator iter = bl.begin();
     try {
       tagset.decode(iter);
     } catch (buffer::error& err) {
@@ -412,36 +390,38 @@ void RGWGetObjTags_ObjStore_S3::send_response_data(bufferlist& bl)
 
 int RGWPutObjTags_ObjStore_S3::get_params()
 {
-  RGWXMLParser parser;
+  RGWObjTagsXMLParser parser;
 
   if (!parser.init()){
     return -EINVAL;
   }
 
-  const auto max_size = s->cct->_conf->rgw_max_put_param_size;
+  char *data=nullptr;
+  int len=0;
 
-  int r = 0;
-  bufferlist data;
-  std::tie(r, data) = rgw_rest_read_all_input(s, max_size, false);
+  const auto max_size = s->cct->_conf->rgw_max_put_param_size;
+  int r = rgw_rest_read_all_input(s, &data, &len, max_size, false);
 
   if (r < 0)
     return r;
 
-  if (!parser.parse(data.c_str(), data.length(), 1)) {
+  auto data_deleter = std::unique_ptr<char, decltype(free)*>{data, free};
+
+  if (!parser.parse(data, len, 1)) {
     return -ERR_MALFORMED_XML;
   }
 
-  RGWObjTagging_S3 tagging;
+  RGWObjTagSet_S3 *obj_tags_s3;
+  RGWObjTagging_S3 *tagging;
 
-  try {
-    RGWXMLDecoder::decode_xml("Tagging", tagging, &parser);
-  } catch (RGWXMLDecoder::err& err) {
-    ldout(s->cct, 5) << "Malformed tagging request: " << err << dendl;
+  tagging = static_cast<RGWObjTagging_S3 *>(parser.find_first("Tagging"));
+  obj_tags_s3 = static_cast<RGWObjTagSet_S3 *>(tagging->find_first("TagSet"));
+  if(!obj_tags_s3){
     return -ERR_MALFORMED_XML;
   }
 
   RGWObjTags obj_tags;
-  r = tagging.rebuild(obj_tags);
+  r = obj_tags_s3->rebuild(obj_tags);
   if (r < 0)
     return r;
 
@@ -764,15 +744,9 @@ void RGWListBucket_ObjStore_S3::send_versioned_response()
       if (!iter->is_delete_marker()) {
 	s->formatter->dump_format("ETag", "\"%s\"", iter->meta.etag.c_str());
 	s->formatter->dump_int("Size", iter->meta.accounted_size);
-	auto& storage_class = rgw_placement_rule::get_canonical_storage_class(iter->meta.storage_class);
-	s->formatter->dump_string("StorageClass", storage_class.c_str());
+	s->formatter->dump_string("StorageClass", "STANDARD");
       }
       dump_owner(s, iter->meta.owner, iter->meta.owner_display_name);
-      if (iter->meta.appendable) {
-        s->formatter->dump_string("Type", "Appendable");
-      } else {
-        s->formatter->dump_string("Type", "Normal");
-      }
       s->formatter->close_section();
     }
     if (objs_container) {
@@ -847,16 +821,10 @@ void RGWListBucket_ObjStore_S3::send_response()
       dump_time(s, "LastModified", &iter->meta.mtime);
       s->formatter->dump_format("ETag", "\"%s\"", iter->meta.etag.c_str());
       s->formatter->dump_int("Size", iter->meta.accounted_size);
-      auto& storage_class = rgw_placement_rule::get_canonical_storage_class(iter->meta.storage_class);
-      s->formatter->dump_string("StorageClass", storage_class.c_str());
+      s->formatter->dump_string("StorageClass", "STANDARD");
       dump_owner(s, iter->meta.owner, iter->meta.owner_display_name);
       if (s->system_request) {
         s->formatter->dump_string("RgwxTag", iter->tag);
-      }
-      if (iter->meta.appendable) {
-        s->formatter->dump_string("Type", "Appendable");
-      } else {
-        s->formatter->dump_string("Type", "Normal");
       }
       s->formatter->close_section();
     }
@@ -894,7 +862,7 @@ void RGWGetBucketLocation_ObjStore_S3::send_response()
   RGWZoneGroup zonegroup;
   string api_name;
 
-  int ret = store->svc.zone->get_zonegroup(s->bucket_info.zonegroup, zonegroup);
+  int ret = store->get_zonegroup(s->bucket_info.zonegroup, zonegroup);
   if (ret >= 0) {
     api_name = zonegroup.api_name;
   } else  {
@@ -960,13 +928,15 @@ struct ver_config_status {
 
 int RGWSetBucketVersioning_ObjStore_S3::get_params()
 {
-  int r = 0;
-  bufferlist data;
-  std::tie(r, data) =
-    rgw_rest_read_all_input(s, s->cct->_conf->rgw_max_put_param_size, false);
+  char *data = nullptr;
+  int len = 0;
+  int r =
+    rgw_rest_read_all_input(s, &data, &len, s->cct->_conf->rgw_max_put_param_size, false);
   if (r < 0) {
     return r;
   }
+  
+  auto data_deleter = std::unique_ptr<char, decltype(free)*>{data, free};
 
   r = do_aws4_auth_completion();
   if (r < 0) {
@@ -979,9 +949,8 @@ int RGWSetBucketVersioning_ObjStore_S3::get_params()
     return -EIO;
   }
 
-  char* buf = data.c_str();
-  if (!parser.parse(buf, data.length(), 1)) {
-    ldout(s->cct, 10) << "NOTICE: failed to parse data: " << buf << dendl;
+  if (!parser.parse(data, len, 1)) {
+    ldout(s->cct, 10) << "NOTICE: failed to parse data: " << data << dendl;
     r = -EINVAL;
     return r;
   }
@@ -993,9 +962,9 @@ int RGWSetBucketVersioning_ObjStore_S3::get_params()
     return -EINVAL;
   }
 
-  if (!store->svc.zone->is_meta_master()) {
+  if (!store->is_meta_master()) {
     /* only need to keep this data around if we're not meta master */
-    in_data.append(data);
+    in_data.append(data, len);
   }
 
   versioning_status = status_conf.status;
@@ -1032,22 +1001,24 @@ void RGWSetBucketVersioning_ObjStore_S3::send_response()
 
 int RGWSetBucketWebsite_ObjStore_S3::get_params()
 {
+  char *data = nullptr;
+  int len = 0;
   const auto max_size = s->cct->_conf->rgw_max_put_param_size;
-
-  int r = 0;
-  bufferlist data;
-  std::tie(r, data) = rgw_rest_read_all_input(s, max_size, false);
+  int r = rgw_rest_read_all_input(s, &data, &len, max_size, false);
 
   if (r < 0) {
     return r;
   }
+
+  auto data_deleter = std::unique_ptr<char, decltype(free)*>{data, free};
 
   r = do_aws4_auth_completion();
   if (r < 0) {
     return r;
   }
 
-  in_data.append(data);
+  bufferptr in_ptr(data, len);
+  in_data.append(in_ptr);
 
   RGWXMLDecoder::XMLParser parser;
   if (!parser.init()) {
@@ -1055,35 +1026,33 @@ int RGWSetBucketWebsite_ObjStore_S3::get_params()
     return -EIO;
   }
 
-  char* buf = data.c_str();
-  if (!parser.parse(buf, data.length(), 1)) {
-    ldout(s->cct, 5) << "failed to parse xml: " << buf << dendl;
+  if (!parser.parse(data, len, 1)) {
+    string str(data, len);
+    ldout(s->cct, 5) << "failed to parse xml: " << str << dendl;
     return -EINVAL;
   }
 
   try {
     RGWXMLDecoder::decode_xml("WebsiteConfiguration", website_conf, &parser, true);
   } catch (RGWXMLDecoder::err& err) {
-    ldout(s->cct, 5) << "unexpected xml: " << buf << dendl;
+    string str(data, len);
+    ldout(s->cct, 5) << "unexpected xml: " << str << dendl;
     return -EINVAL;
   }
 
-#define WEBSITE_ROUTING_RULES_MAX_NUM      50
-  int max_num = s->cct->_conf->rgw_website_routing_rules_max_num;
-  if (max_num < 0) {
-    max_num = WEBSITE_ROUTING_RULES_MAX_NUM;
-  }
-  int routing_rules_num = website_conf.routing_rules.rules.size();
-  if (routing_rules_num > max_num) {
-    ldout(s->cct, 4) << "An website routing config can have up to "
-                     << max_num
-                     << " rules, request website routing rules num: "
-                     << routing_rules_num << dendl;
-    op_ret = -ERR_INVALID_WEBSITE_ROUTING_RULES_ERROR;
-    s->err.message = std::to_string(routing_rules_num) +" routing rules provided, the number of routing rules in a website configuration is limited to "
-                     + std::to_string(max_num)
-                     + ".";
-    return -ERR_INVALID_REQUEST;
+  if (website_conf.is_redirect_all && website_conf.redirect_all.hostname.empty()) {
+    s->err.message = "A host name must be provided to redirect all requests (e.g. \"example.com\").";
+    ldout(s->cct, 5) << s->err.message << dendl;
+    return -EINVAL;
+  } else if (!website_conf.is_redirect_all && !website_conf.is_set_index_doc) {
+    s->err.message = "A value for IndexDocument Suffix must be provided if RedirectAllRequestsTo is empty";
+    ldout(s->cct, 5) << s->err.message << dendl;
+    return -EINVAL;
+  } else if (!website_conf.is_redirect_all && website_conf.is_set_index_doc &&
+             website_conf.index_doc_suffix.empty()) {
+    s->err.message = "The IndexDocument Suffix is not well formed";
+    ldout(s->cct, 5) << s->err.message << dendl;
+    return -EINVAL;
   }
 
   return 0;
@@ -1219,23 +1188,26 @@ int RGWCreateBucket_ObjStore_S3::get_params()
 
   policy = s3policy;
 
-  const auto max_size = s->cct->_conf->rgw_max_put_param_size;
+  int len = 0;
+  char *data = nullptr;
 
-  int op_ret = 0;
-  bufferlist data;
-  std::tie(op_ret, data) = rgw_rest_read_all_input(s, max_size, false);
+  const auto max_size = s->cct->_conf->rgw_max_put_param_size;
+  op_ret = rgw_rest_read_all_input(s, &data, &len, max_size, false);
 
   if ((op_ret < 0) && (op_ret != -ERR_LENGTH_REQUIRED))
     return op_ret;
+
+  auto data_deleter = std::unique_ptr<char, decltype(free)*>{data, free};
 
   const int auth_ret = do_aws4_auth_completion();
   if (auth_ret < 0) {
     return auth_ret;
   }
   
-  in_data.append(data);
+  bufferptr in_ptr(data, len);
+  in_data.append(in_ptr);
 
-  if (data.length()) {
+  if (len) {
     RGWCreateBucketParser parser;
 
     if (!parser.init()) {
@@ -1243,12 +1215,11 @@ int RGWCreateBucket_ObjStore_S3::get_params()
       return -EIO;
     }
 
-    char* buf = data.c_str();
-    bool success = parser.parse(buf, data.length(), 1);
-    ldout(s->cct, 20) << "create bucket input data=" << buf << dendl;
+    bool success = parser.parse(data, len, 1);
+    ldout(s->cct, 20) << "create bucket input data=" << data << dendl;
 
     if (!success) {
-      ldout(s->cct, 0) << "failed to parse input: " << buf << dendl;
+      ldout(s->cct, 0) << "failed to parse input: " << data << dendl;
       return -EINVAL;
     }
 
@@ -1263,10 +1234,8 @@ int RGWCreateBucket_ObjStore_S3::get_params()
 
   size_t pos = location_constraint.find(':');
   if (pos != string::npos) {
-    placement_rule.init(location_constraint.substr(pos + 1), s->info.storage_class);
+    placement_rule = location_constraint.substr(pos + 1);
     location_constraint = location_constraint.substr(0, pos);
-  } else {
-    placement_rule.storage_class = s->info.storage_class;
   }
 
   return 0;
@@ -1334,6 +1303,7 @@ int RGWPutObj_ObjStore_S3::get_params()
   if (!s->length)
     return -ERR_LENGTH_REQUIRED;
 
+  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
   map<string, bufferlist> src_attrs;
   size_t pos;
   int ret;
@@ -1389,7 +1359,7 @@ int RGWPutObj_ObjStore_S3::get_params()
          return ret;
        }
     }
-    ret = store->get_bucket_info(*s->sysobj_ctx,
+    ret = store->get_bucket_info(obj_ctx,
                                  copy_source_tenant_name,
                                  copy_source_bucket_name,
                                  copy_source_bucket_info,
@@ -1439,30 +1409,6 @@ int RGWPutObj_ObjStore_S3::get_params()
     }
   }
 
-  multipart_upload_id = s->info.args.get("uploadId");
-  multipart_part_str = s->info.args.get("partNumber");
-  if (!multipart_part_str.empty()) {
-    string err;
-    multipart_part_num = strict_strtol(multipart_part_str.c_str(), 10, &err);
-    if (!err.empty()) {
-      ldpp_dout(s, 10) << "bad part number: " << multipart_part_str << ": " << err << dendl;
-      return -EINVAL;
-    }
-  } else if (!multipart_upload_id.empty()) {
-    ldpp_dout(s, 10) << "part number with no multipart upload id" << dendl;
-    return -EINVAL;
-  }
-
-  append = s->info.args.exists("append");
-  if (append) {
-    string pos_str = s->info.args.get("position");
-    if (pos_str.empty()) {
-      return -EINVAL;
-    } else {
-      position = strtoull(pos_str.c_str(), NULL, 10);
-    }
-  }
-  
   return RGWPutObj_ObjStore::get_params();
 }
 
@@ -1529,11 +1475,6 @@ void RGWPutObj_ObjStore_S3::send_response()
       return;
     }
   }
-  if (append) {
-    if (op_ret == 0 || op_ret == -ERR_POSITION_NOT_EQUAL_TO_LENGTH) {
-      dump_header(s, "x-rgw-next-append-position", cur_accounted_size);
-    }
-  }
   if (s->system_request && !real_clock::is_zero(mtime)) {
     dump_epoch_header(s, "Rgwx-Mtime", mtime);
   }
@@ -1593,24 +1534,32 @@ int RGWPutObj_ObjStore_S3::get_decrypt_filter(
 }
 
 int RGWPutObj_ObjStore_S3::get_encrypt_filter(
-    std::unique_ptr<rgw::putobj::DataProcessor> *filter,
-    rgw::putobj::DataProcessor *cb)
+    std::unique_ptr<RGWPutObjDataProcessor>* filter,
+    RGWPutObjDataProcessor* cb)
 {
   int res = 0;
-  if (!multipart_upload_id.empty()) {
-    RGWMPObj mp(s->object.name, multipart_upload_id);
-    rgw_obj obj;
-    obj.init_ns(s->bucket, mp.get_meta(), RGW_OBJ_NS_MULTIPART);
-    obj.set_in_extra_data(true);
-    map<string, bufferlist> xattrs;
-    res = get_obj_attrs(store, s, obj, xattrs);
-    if (res == 0) {
-      std::unique_ptr<BlockCrypt> block_crypt;
-      /* We are adding to existing object.
-       * We use crypto mode that configured as if we were decrypting. */
-      res = rgw_s3_prepare_decrypt(s, xattrs, &block_crypt, crypt_http_responses);
-      if (res == 0 && block_crypt != nullptr)
-        filter->reset(new RGWPutObj_BlockEncrypt(s->cct, cb, std::move(block_crypt)));
+  RGWPutObjProcessor_Multipart* multi_processor=dynamic_cast<RGWPutObjProcessor_Multipart*>(cb);
+  if (multi_processor != nullptr) {
+    RGWMPObj* mp = nullptr;
+    multi_processor->get_mp(&mp);
+    if (mp != nullptr) {
+      map<string, bufferlist> xattrs;
+      string meta_oid;
+      meta_oid = mp->get_meta();
+
+      rgw_obj obj;
+      obj.init_ns(s->bucket, meta_oid, RGW_OBJ_NS_MULTIPART);
+      obj.set_in_extra_data(true);
+      res = get_obj_attrs(store, s, obj, xattrs);
+      if (res == 0) {
+        std::unique_ptr<BlockCrypt> block_crypt;
+        /* We are adding to existing object.
+         * We use crypto mode that configured as if we were decrypting. */
+        res = rgw_s3_prepare_decrypt(s, xattrs, &block_crypt, crypt_http_responses);
+        if (res == 0 && block_crypt != nullptr)
+          *filter = std::unique_ptr<RGWPutObj_BlockEncrypt>(
+              new RGWPutObj_BlockEncrypt(s->cct, cb, std::move(block_crypt)));
+      }
     }
     /* it is ok, to not have encryption at all */
   }
@@ -1619,7 +1568,8 @@ int RGWPutObj_ObjStore_S3::get_encrypt_filter(
     std::unique_ptr<BlockCrypt> block_crypt;
     res = rgw_s3_prepare_encrypt(s, attrs, nullptr, &block_crypt, crypt_http_responses);
     if (res == 0 && block_crypt != nullptr) {
-      filter->reset(new RGWPutObj_BlockEncrypt(s->cct, cb, std::move(block_crypt)));
+      *filter = std::unique_ptr<RGWPutObj_BlockEncrypt>(
+          new RGWPutObj_BlockEncrypt(s->cct, cb, std::move(block_crypt)));
     }
   }
   return res;
@@ -1793,7 +1743,7 @@ int RGWPostObj_ObjStore_S3::get_tags()
 {
   string tags_str;
   if (part_str(parts, "tagging", &tags_str)) {
-    RGWXMLParser parser;
+    RGWObjTagsXMLParser parser;
     if (!parser.init()){
       ldout(s->cct, 0) << "Couldn't init RGWObjTags XML parser" << dendl;
       err_msg = "Server couldn't process the request";
@@ -1805,17 +1755,17 @@ int RGWPostObj_ObjStore_S3::get_tags()
       return -EINVAL;
     }
 
-    RGWObjTagging_S3 tagging;
+    RGWObjTagSet_S3 *obj_tags_s3;
+    RGWObjTagging_S3 *tagging;
 
-    try {
-      RGWXMLDecoder::decode_xml("Tagging", tagging, &parser);
-    } catch (RGWXMLDecoder::err& err) {
-      ldout(s->cct, 5) << "Malformed tagging request: " << err << dendl;
-      return -EINVAL;
+    tagging = static_cast<RGWObjTagging_S3 *>(parser.find_first("Tagging"));
+    obj_tags_s3 = static_cast<RGWObjTagSet_S3 *>(tagging->find_first("TagSet"));
+    if(!obj_tags_s3){
+      return -ERR_MALFORMED_XML;
     }
 
     RGWObjTags obj_tags;
-    int r = tagging.rebuild(obj_tags);
+    int r = obj_tags_s3->rebuild(obj_tags);
     if (r < 0)
       return r;
 
@@ -1889,12 +1839,10 @@ int RGWPostObj_ObjStore_S3::get_policy()
       }
     }
 
-    part_str(parts, "x-amz-security-token", &s->auth.s3_postobj_creds.x_amz_security_token);
-
     /* FIXME: this is a makeshift solution. The browser upload authentication will be
      * handled by an instance of rgw::auth::Completer spawned in Handler's authorize()
      * method. */
-    const int ret = rgw::auth::Strategy::apply(this, auth_registry_ptr->get_s3_post(), s);
+    const int ret = rgw::auth::Strategy::apply(auth_registry_ptr->get_s3_post(), s);
     if (ret != 0) {
       return -EACCES;
     } else {
@@ -2095,23 +2043,14 @@ done:
     for (auto &it : crypt_http_responses)
       dump_header(s, it.first, it.second);
     s->formatter->open_object_section("PostResponse");
-    std::string base_uri = compute_domain_uri(s);
-    if (!s->bucket_tenant.empty()){
-      s->formatter->dump_format("Location", "%s/%s:%s/%s",
-                                base_uri.c_str(),
-                                url_encode(s->bucket_tenant).c_str(),
-                                url_encode(s->bucket_name).c_str(),
-                                url_encode(s->object.name).c_str());
+    if (g_conf->rgw_dns_name.length())
+      s->formatter->dump_format("Location", "%s/%s",
+				s->info.script_uri.c_str(),
+				s->object.name.c_str());
+    if (!s->bucket_tenant.empty())
       s->formatter->dump_string("Tenant", s->bucket_tenant);
-    } else {
-      s->formatter->dump_format("Location", "%s/%s/%s",
-                                base_uri.c_str(),
-                                url_encode(s->bucket_name).c_str(),
-                                url_encode(s->object.name).c_str());
-    }
     s->formatter->dump_string("Bucket", s->bucket_name);
     s->formatter->dump_string("Key", s->object.name);
-    s->formatter->dump_string("ETag", etag);
     s->formatter->close_section();
   }
   s->err.message = err_msg;
@@ -2128,15 +2067,17 @@ done:
 }
 
 int RGWPostObj_ObjStore_S3::get_encrypt_filter(
-    std::unique_ptr<rgw::putobj::DataProcessor> *filter,
-    rgw::putobj::DataProcessor *cb)
+    std::unique_ptr<RGWPutObjDataProcessor>* filter, RGWPutObjDataProcessor* cb)
 {
+  int res = 0;
   std::unique_ptr<BlockCrypt> block_crypt;
-  int res = rgw_s3_prepare_encrypt(s, attrs, &parts, &block_crypt,
-                                   crypt_http_responses);
+  res = rgw_s3_prepare_encrypt(s, attrs, &parts, &block_crypt, crypt_http_responses);
   if (res == 0 && block_crypt != nullptr) {
-    filter->reset(new RGWPutObj_BlockEncrypt(s->cct, cb, std::move(block_crypt)));
+    *filter = std::unique_ptr<RGWPutObj_BlockEncrypt>(
+        new RGWPutObj_BlockEncrypt(s->cct, cb, std::move(block_crypt)));
   }
+  else
+    *filter = nullptr;
   return res;
 }
 
@@ -2210,6 +2151,19 @@ int RGWCopyObj_ObjStore_S3::get_params()
   if (s->system_request) {
     source_zone = s->info.args.get(RGW_SYS_PARAM_PREFIX "source-zone");
     s->info.args.get_bool(RGW_SYS_PARAM_PREFIX "copy-if-newer", &copy_if_newer, false);
+    if (!source_zone.empty()) {
+      client_id = s->info.args.get(RGW_SYS_PARAM_PREFIX "client-id");
+      op_id = s->info.args.get(RGW_SYS_PARAM_PREFIX "op-id");
+
+      if (client_id.empty() || op_id.empty()) {
+	ldout(s->cct, 0) <<
+	  RGW_SYS_PARAM_PREFIX "client-id or "
+	  RGW_SYS_PARAM_PREFIX "op-id were not provided, "
+	  "required for intra-region copy"
+			 << dendl;
+	return -EINVAL;
+      }
+    }
   }
 
   copy_source = s->info.env->get("HTTP_X_AMZ_COPY_SOURCE");
@@ -2235,19 +2189,10 @@ int RGWCopyObj_ObjStore_S3::get_params()
       (dest_object.compare(src_object.name) == 0) &&
       src_object.instance.empty() &&
       (attrs_mod != RGWRados::ATTRSMOD_REPLACE)) {
-    need_to_check_storage_class = true;
-  }
-
-  return 0;
-}
-
-int RGWCopyObj_ObjStore_S3::check_storage_class(const rgw_placement_rule& src_placement)
-{
-  if (src_placement == s->dest_placement) {
     /* can only copy object into itself if replacing attrs */
     s->err.message = "This copy request is illegal because it is trying to copy "
-      "an object to itself without changing the object's metadata, "
-      "storage class, website redirect location or encryption attributes.";
+                     "an object to itself without changing the object's metadata, "
+                     "storage class, website redirect location or encryption attributes.";
     ldout(s->cct, 0) << s->err.message << dendl;
     return -ERR_INVALID_REQUEST;
   }
@@ -2285,7 +2230,7 @@ void RGWCopyObj_ObjStore_S3::send_response()
 
   if (op_ret == 0) {
     dump_time(s, "LastModified", &mtime);
-    if (!etag.empty()) {
+    if (! etag.empty()) {
       s->formatter->dump_string("ETag", std::move(etag));
     }
     s->formatter->close_section();
@@ -2356,7 +2301,7 @@ void RGWGetLC_ObjStore_S3::execute()
     return;
   }
 
-  bufferlist::const_iterator iter{&aiter->second};
+  bufferlist::iterator iter(&aiter->second);
   try {
       config.decode(iter);
     } catch (const buffer::error& e) {
@@ -2382,7 +2327,7 @@ void RGWGetLC_ObjStore_S3::send_response()
   if (op_ret < 0)
     return;
 
-  encode_xml("LifecycleConfiguration", XMLNS_AWS_S3, config, s->formatter);
+  config.dump_xml(s->formatter);
   rgw_flush_formatter_and_reset(s, s->formatter);
 }
 
@@ -2432,17 +2377,19 @@ void RGWGetCORS_ObjStore_S3::send_response()
 
 int RGWPutCORS_ObjStore_S3::get_params()
 {
+  int r;
+  char *data = nullptr;
+  int len = 0;
   RGWCORSXMLParser_S3 parser(s->cct);
   RGWCORSConfiguration_S3 *cors_config;
 
   const auto max_size = s->cct->_conf->rgw_max_put_param_size;
-
-  int r = 0;
-  bufferlist data;
-  std::tie(r, data) = rgw_rest_read_all_input(s, max_size, false);
+  r = rgw_rest_read_all_input(s, &data, &len, max_size, false);
   if (r < 0) {
     return r;
   }
+
+  auto data_deleter = std::unique_ptr<char, decltype(free)*>{data, free};
 
   r = do_aws4_auth_completion();
   if (r < 0) {
@@ -2453,15 +2400,14 @@ int RGWPutCORS_ObjStore_S3::get_params()
     return -EINVAL;
   }
 
-  char* buf = data.c_str();
-  if (!buf || !parser.parse(buf, data.length(), 1)) {
-    return -ERR_MALFORMED_XML;
+  if (!data || !parser.parse(data, len, 1)) {
+    return -EINVAL;
   }
   cors_config =
     static_cast<RGWCORSConfiguration_S3 *>(parser.find_first(
 					     "CORSConfiguration"));
   if (!cors_config) {
-    return -ERR_MALFORMED_XML;
+    return -EINVAL;
   }
 
 #define CORS_RULES_MAX_NUM      100
@@ -2482,9 +2428,9 @@ int RGWPutCORS_ObjStore_S3::get_params()
   }
 
   // forward bucket cors requests to meta master zone
-  if (!store->svc.zone->is_meta_master()) {
+  if (!store->is_meta_master()) {
     /* only need to keep this data around if we're not meta master */
-    in_data.append(data);
+    in_data.append(data, len);
   }
 
   if (s->cct->_conf->subsys.should_gather<ceph_subsys_rgw, 15>()) {
@@ -2575,7 +2521,7 @@ public:
     if (!field)
       return 0;
 
-    auto& s = field->get_data();
+    string& s = field->get_data();
 
     if (stringcasecmp(s, "Requester") == 0) {
       *requester_pays = true;
@@ -2589,30 +2535,35 @@ public:
 
 int RGWSetRequestPayment_ObjStore_S3::get_params()
 {
+  char *data;
+  int len = 0;
   const auto max_size = s->cct->_conf->rgw_max_put_param_size;
-
-  int r = 0;
-  std::tie(r, in_data) = rgw_rest_read_all_input(s, max_size, false);
+  int r = rgw_rest_read_all_input(s, &data, &len, max_size, false);
 
   if (r < 0) {
     return r;
   }
 
-
   RGWSetRequestPaymentParser parser;
 
   if (!parser.init()) {
     ldout(s->cct, 0) << "ERROR: failed to initialize parser" << dendl;
-    return -EIO;
+    r = -EIO;
+    goto done;
   }
 
-  char* buf = in_data.c_str();
-  if (!parser.parse(buf, in_data.length(), 1)) {
-    ldout(s->cct, 10) << "failed to parse data: " << buf << dendl;
-    return -EINVAL;
+  if (!parser.parse(data, len, 1)) {
+    ldout(s->cct, 10) << "failed to parse data: " << data << dendl;
+    r = -EINVAL;
+    goto done;
   }
 
-  return parser.get_request_payment_payer(&requester_pays);
+  r = parser.get_request_payment_payer(&requester_pays);
+
+done:
+  free(data);
+
+  return r;
 }
 
 void RGWSetRequestPayment_ObjStore_S3::send_response()
@@ -2791,10 +2742,10 @@ void RGWListBucketMultiparts_ObjStore_S3::send_response()
   s->formatter->dump_string("Bucket", s->bucket_name);
   if (!prefix.empty())
     s->formatter->dump_string("ListMultipartUploadsResult.Prefix", prefix);
-  const string& key_marker = marker.get_key();
+  string& key_marker = marker.get_key();
   if (!key_marker.empty())
     s->formatter->dump_string("KeyMarker", key_marker);
-  const string& upload_id_marker = marker.get_upload_id();
+  string& upload_id_marker = marker.get_upload_id();
   if (!upload_id_marker.empty())
     s->formatter->dump_string("UploadIdMarker", upload_id_marker);
   string next_key = next_marker.mp.get_key();
@@ -2934,16 +2885,10 @@ void RGWGetObjLayout_ObjStore_S3::send_response()
   for (auto miter = manifest->obj_begin(); miter != manifest->obj_end(); ++miter) {
     f.open_object_section("obj");
     rgw_raw_obj raw_loc = miter.get_location().get_raw_obj(store);
-    uint64_t ofs = miter.get_ofs();
-    uint64_t left = manifest->get_obj_size() - ofs;
     ::encode_json("ofs", miter.get_ofs(), &f);
     ::encode_json("loc", raw_loc, &f);
     ::encode_json("loc_ofs", miter.location_ofs(), &f);
-    uint64_t loc_size = miter.get_stripe_size();
-    if (loc_size > left) {
-      loc_size = left;
-    }
-    ::encode_json("loc_size", loc_size, &f);
+    ::encode_json("loc_size", miter.get_stripe_size(), &f);
     f.close_section();
     rgw_flush_formatter(s, &f);
   }
@@ -3097,19 +3042,6 @@ RGWOp *RGWHandler_REST_Service_S3::op_post()
       return new RGWListRolePolicies;
     if (action.compare("DeleteRolePolicy") == 0)
       return new RGWDeleteRolePolicy;
-    if (action.compare("PutUserPolicy") == 0)
-      return new RGWPutUserPolicy;
-    if (action.compare("GetUserPolicy") == 0)
-      return new RGWGetUserPolicy;
-    if (action.compare("ListUserPolicies") == 0)
-      return new RGWListUserPolicies;
-    if (action.compare("DeleteUserPolicy") == 0)
-      return new RGWDeleteUserPolicy;
-  }
-  if (this->isSTSenabled) {
-    RGWHandler_REST_STS sts_handler(auth_registry);
-    sts_handler.init(store, s, s->cio);
-    return sts_handler.get_op(store);
   }
   return NULL;
 }
@@ -3242,6 +3174,9 @@ RGWOp *RGWHandler_REST_Bucket_S3::op_options()
 
 RGWOp *RGWHandler_REST_Obj_S3::get_obj_op(bool get_data)
 {
+  if (is_acl_op()) {
+    return new RGWGetACLs_ObjStore_S3;
+  }
   RGWGetObj_ObjStore_S3 *get_obj_op = new RGWGetObj_ObjStore_S3;
   get_obj_op->set_get_data(get_data);
   return get_obj_op;
@@ -3490,20 +3425,7 @@ int RGWHandler_REST_S3::init(RGWRados *store, struct req_state *s,
     }
   }
 
-  const char *sc = s->info.env->get("HTTP_X_AMZ_STORAGE_CLASS");
-  if (sc) {
-    s->info.storage_class = sc;
-  }
-
   return RGWHandler_REST::init(store, s, cio);
-}
-
-int RGWHandler_REST_S3::authorize(const DoutPrefixProvider *dpp)
-{
-  if (s->info.args.exists("Action") && s->info.args.get("Action") == "AssumeRoleWithWebIdentity") {
-    return RGW_Auth_STS::authorize(dpp, store, auth_registry, s);
-  }
-  return RGW_Auth_S3::authorize(dpp, store, auth_registry, s);
 }
 
 enum class AwsVersion {
@@ -3560,8 +3482,7 @@ discover_aws_flavour(const req_info& info)
  *
  * it tries AWS v4 before AWS v2
  */
-int RGW_Auth_S3::authorize(const DoutPrefixProvider *dpp,
-                           RGWRados* const store,
+int RGW_Auth_S3::authorize(RGWRados* const store,
                            const rgw::auth::StrategyRegistry& auth_registry,
                            struct req_state* const s)
 {
@@ -3570,11 +3491,11 @@ int RGW_Auth_S3::authorize(const DoutPrefixProvider *dpp,
   if (!store->ctx()->_conf->rgw_s3_auth_use_rados &&
       !store->ctx()->_conf->rgw_s3_auth_use_keystone &&
       !store->ctx()->_conf->rgw_s3_auth_use_ldap) {
-    ldpp_dout(dpp, 0) << "WARNING: no authorization backend enabled! Users will never authenticate." << dendl;
+    dout(0) << "WARNING: no authorization backend enabled! Users will never authenticate." << dendl;
     return -EPERM;
   }
 
-  const auto ret = rgw::auth::Strategy::apply(dpp, auth_registry.get_s3_main(), s);
+  const auto ret = rgw::auth::Strategy::apply(auth_registry.get_s3_main(), s);
   if (ret == 0) {
     /* Populate the owner info. */
     s->owner.set_id(s->user->user_id);
@@ -3618,7 +3539,7 @@ RGWHandler_REST* RGWRESTMgr_S3::get_handler(struct req_state* const s,
     }
   } else {
     if (s->init_state.url_bucket.empty()) {
-      handler = new RGWHandler_REST_Service_S3(auth_registry, enable_sts);
+      handler = new RGWHandler_REST_Service_S3(auth_registry);
     } else if (s->object.empty()) {
       handler = new RGWHandler_REST_Bucket_S3(auth_registry);
     } else {
@@ -3643,8 +3564,8 @@ bool RGWHandler_REST_S3Website::web_dir() const {
   rgw_obj obj(s->bucket, subdir_name);
 
   RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
-  obj_ctx.set_atomic(obj);
-  obj_ctx.set_prefetch_data(obj);
+  obj_ctx.obj.set_atomic(obj);
+  obj_ctx.obj.set_prefetch_data(obj);
 
   RGWObjState* state = nullptr;
   if (store->get_obj_state(&obj_ctx, s->bucket_info, obj, &state, false) < 0) {
@@ -3674,7 +3595,8 @@ int RGWHandler_REST_S3Website::retarget(RGWOp* op, RGWOp** new_op) {
   if (!(s->prot_flags & RGW_REST_WEBSITE))
     return 0;
 
-  int ret = store->get_bucket_info(*s->sysobj_ctx, s->bucket_tenant,
+  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
+  int ret = store->get_bucket_info(obj_ctx, s->bucket_tenant,
 				  s->bucket_name, s->bucket_info, NULL,
 				  &s->bucket_attrs);
   if (ret < 0) {
@@ -3688,6 +3610,13 @@ int RGWHandler_REST_S3Website::retarget(RGWOp* op, RGWOp** new_op) {
 
   rgw_obj_key new_obj;
   s->bucket_info.website_conf.get_effective_key(s->object.name, &new_obj.name, web_dir());
+  bool get_res = s->bucket_info.website_conf.get_effective_key(s->object.name, &new_obj.name, web_dir());
+  if (!get_res) {
+    s->err.message = "The IndexDocument Suffix is not configurated or not well formed!";
+    ldout(s->cct, 5) << s->err.message << dendl;
+    return -EINVAL;
+  }
+
   ldout(s->cct, 10) << "retarget get_effective_key " << s->object << " -> "
 		    << new_obj << dendl;
 
@@ -3933,7 +3862,6 @@ AWSGeneralAbstractor::get_auth_data_v4(const req_state* const s,
   boost::string_view date;
   boost::string_view credential_scope;
   boost::string_view client_signature;
-  boost::string_view session_token;
 
   int ret = rgw::auth::s3::parse_v4_credentials(s->info,
 						access_key_id,
@@ -3941,7 +3869,6 @@ AWSGeneralAbstractor::get_auth_data_v4(const req_state* const s,
 						signed_hdrs,
 						client_signature,
 						date,
-						session_token,
 						using_qs);
   if (ret < 0) {
     throw ret;
@@ -3958,23 +3885,8 @@ AWSGeneralAbstractor::get_auth_data_v4(const req_state* const s,
     throw -EPERM;
   }
 
-  bool is_non_s3_op = false;
-  if (s->op_type == RGW_STS_GET_SESSION_TOKEN ||
-      s->op_type == RGW_STS_ASSUME_ROLE ||
-      s->op_type == RGW_STS_ASSUME_ROLE_WEB_IDENTITY) {
-    is_non_s3_op = true;
-  }
-
-  const char* exp_payload_hash = nullptr;
-  string payload_hash;
-  if (is_non_s3_op) {
-    //For non s3 ops, we need to calculate the payload hash
-    payload_hash = s->info.args.get("PayloadHash");
-    exp_payload_hash = payload_hash.c_str();
-  } else {
-    /* Get the expected hash. */
-    exp_payload_hash = rgw::auth::s3::get_v4_exp_payload_hash(s->info);
-  }
+  /* Get the expected hash. */
+  auto exp_payload_hash = rgw::auth::s3::get_v4_exp_payload_hash(s->info);
 
   /* Craft canonical URI. Using std::move later so let it be non-const. */
   auto canonical_uri = rgw::auth::s3::get_v4_canonical_uri(s->info);
@@ -4017,11 +3929,10 @@ AWSGeneralAbstractor::get_auth_data_v4(const req_state* const s,
    * This means we have absolutely no business in spawning completer. Both
    * aws4_auth_needs_complete and aws4_auth_streaming_mode are set to false
    * by default. We don't need to change that. */
-  if (is_v4_payload_unsigned(exp_payload_hash) || is_v4_payload_empty(s) || is_non_s3_op) {
+  if (is_v4_payload_unsigned(exp_payload_hash) || is_v4_payload_empty(s)) {
     return {
       access_key_id,
       client_signature,
-      session_token,
       std::move(string_to_sign),
       sig_factory,
       null_completer_factory
@@ -4065,7 +3976,6 @@ AWSGeneralAbstractor::get_auth_data_v4(const req_state* const s,
       return {
         access_key_id,
         client_signature,
-        session_token,
         std::move(string_to_sign),
         sig_factory,
         cmpl_factory
@@ -4108,7 +4018,6 @@ AWSGeneralAbstractor::get_auth_data_v4(const req_state* const s,
       return {
         access_key_id,
         client_signature,
-        session_token,
         std::move(string_to_sign),
         sig_factory,
         cmpl_factory
@@ -4134,7 +4043,6 @@ AWSGeneralAbstractor::get_auth_data_v2(const req_state* const s) const
 {
   boost::string_view access_key_id;
   boost::string_view signature;
-  boost::string_view session_token;
   bool qsr = false;
 
   const char* http_auth = s->info.env->get("HTTP_AUTHORIZATION");
@@ -4159,13 +4067,6 @@ AWSGeneralAbstractor::get_auth_data_v2(const req_state* const s) const
     if (now >= exp) {
       throw -EPERM;
     }
-    if (s->info.args.exists("X-Amz-Security-Token")) {
-      session_token = s->info.args.get("X-Amz-Security-Token");
-      if (session_token.size() == 0) {
-        throw -EPERM;
-      }
-    }
-
   } else {
     /* The "Authorization" HTTP header is being used. */
     const boost::string_view auth_str(http_auth + strlen("AWS "));
@@ -4173,13 +4074,6 @@ AWSGeneralAbstractor::get_auth_data_v2(const req_state* const s) const
     if (pos != boost::string_view::npos) {
       access_key_id = auth_str.substr(0, pos);
       signature = auth_str.substr(pos + 1);
-    }
-
-    if (s->info.env->exists("HTTP_X_AMZ_SECURITY_TOKEN")) {
-      session_token = s->info.env->get("HTTP_X_AMZ_SECURITY_TOKEN");
-      if (session_token.size() == 0) {
-        throw -EPERM;
-      }
     }
   }
 
@@ -4203,7 +4097,6 @@ AWSGeneralAbstractor::get_auth_data_v2(const req_state* const s) const
   return {
     std::move(access_key_id),
     std::move(signature),
-    std::move(session_token),
     std::move(string_to_sign),
     rgw::auth::s3::get_v2_signature,
     null_completer_factory
@@ -4217,7 +4110,6 @@ AWSBrowserUploadAbstractor::get_auth_data_v2(const req_state* const s) const
   return {
     s->auth.s3_postobj_creds.access_key,
     s->auth.s3_postobj_creds.signature,
-    s->auth.s3_postobj_creds.x_amz_security_token,
     s->auth.s3_postobj_creds.encoded_policy.to_str(),
     rgw::auth::s3::get_v2_signature,
     null_completer_factory
@@ -4247,7 +4139,6 @@ AWSBrowserUploadAbstractor::get_auth_data_v4(const req_state* const s) const
   return {
     access_key_id,
     s->auth.s3_postobj_creds.signature,
-    s->auth.s3_postobj_creds.x_amz_security_token,
     s->auth.s3_postobj_creds.encoded_policy.to_str(),
     sig_factory,
     null_completer_factory
@@ -4267,8 +4158,9 @@ AWSBrowserUploadAbstractor::get_auth_data(const req_state* const s) const
   }
 }
 
+
 AWSEngine::result_t
-AWSEngine::authenticate(const DoutPrefixProvider* dpp, const req_state* const s) const
+AWSEngine::authenticate(const req_state* const s) const
 {
   /* Small reminder: an ver_abstractor is allowed to throw! */
   const auto auth_data = ver_abstractor.get_auth_data(s);
@@ -4276,10 +4168,8 @@ AWSEngine::authenticate(const DoutPrefixProvider* dpp, const req_state* const s)
   if (auth_data.access_key_id.empty() || auth_data.client_signature.empty()) {
     return result_t::deny(-EINVAL);
   } else {
-    return authenticate(dpp,
-                        auth_data.access_key_id,
+    return authenticate(auth_data.access_key_id,
 		        auth_data.client_signature,
-            auth_data.session_token,
 			auth_data.string_to_sign,
                         auth_data.signature_factory,
 			auth_data.completer_factory,
@@ -4352,10 +4242,8 @@ rgw::auth::s3::LDAPEngine::get_creds_info(const rgw::RGWToken& token) const noex
 
 rgw::auth::Engine::result_t
 rgw::auth::s3::LDAPEngine::authenticate(
-  const DoutPrefixProvider* dpp,
   const boost::string_view& access_key_id,
   const boost::string_view& signature,
-  const boost::string_view& session_token,
   const string_to_sign_t& string_to_sign,
   const signature_factory_t&,
   const completer_factory_t& completer_factory,
@@ -4380,13 +4268,13 @@ rgw::auth::s3::LDAPEngine::authenticate(
   user_info.user_id = base64_token.id;
   if (rgw_get_user_info_by_uid(store, user_info.user_id, user_info) >= 0) {
     if (user_info.type != TYPE_LDAP) {
-      ldpp_dout(dpp, 10) << "ERROR: User id of type: " << user_info.type << " is already present" << dendl;
+      ldout(cct, 10) << "ERROR: User id of type: " << user_info.type << " is already present" << dendl;
       return nullptr;
     }
   }*/
 
   if (ldh->auth(base64_token.id, base64_token.key) != 0) {
-    return result_t::deny();
+    return result_t::deny(-ERR_INVALID_ACCESS_KEY);
   }
 
   auto apl = apl_factory->create_apl_remote(cct, s, get_acl_strategy(),
@@ -4401,13 +4289,11 @@ void rgw::auth::s3::LDAPEngine::shutdown() {
   }
 }
 
-/* LocalEngine */
+/* LocalEndgine */
 rgw::auth::Engine::result_t
 rgw::auth::s3::LocalEngine::authenticate(
-  const DoutPrefixProvider* dpp,
   const boost::string_view& _access_key_id,
   const boost::string_view& signature,
-  const boost::string_view& session_token,
   const string_to_sign_t& string_to_sign,
   const signature_factory_t& signature_factory,
   const completer_factory_t& completer_factory,
@@ -4418,14 +4304,14 @@ rgw::auth::s3::LocalEngine::authenticate(
   /* TODO(rzarzynski): we need to have string-view taking variant. */
   const std::string access_key_id = _access_key_id.to_string();
   if (rgw_get_user_info_by_access_key(store, access_key_id, user_info) < 0) {
-      ldpp_dout(dpp, 5) << "error reading user info, uid=" << access_key_id
+      ldout(cct, 5) << "error reading user info, uid=" << access_key_id
               << " can't authenticate" << dendl;
       return result_t::deny(-ERR_INVALID_ACCESS_KEY);
   }
   //TODO: Uncomment, when we have a migration plan in place.
   /*else {
     if (s->user->type != TYPE_RGW) {
-      ldpp_dout(dpp, 10) << "ERROR: User id of type: " << s->user->type
+      ldout(cct, 10) << "ERROR: User id of type: " << s->user->type
                      << " is present" << dendl;
       throw -EPERM;
     }
@@ -4433,7 +4319,7 @@ rgw::auth::s3::LocalEngine::authenticate(
 
   const auto iter = user_info.access_keys.find(access_key_id);
   if (iter == std::end(user_info.access_keys)) {
-    ldpp_dout(dpp, 0) << "ERROR: access key not encoded in user info" << dendl;
+    ldout(cct, 0) << "ERROR: access key not encoded in user info" << dendl;
     return result_t::deny(-EPERM);
   }
   const RGWAccessKey& k = iter->second;
@@ -4442,186 +4328,19 @@ rgw::auth::s3::LocalEngine::authenticate(
     signature_factory(cct, k.key, string_to_sign);
   auto compare = signature.compare(server_signature);
 
-  ldpp_dout(dpp, 15) << "string_to_sign="
+  ldout(cct, 15) << "string_to_sign="
                  << rgw::crypt_sanitize::log_content{string_to_sign}
                  << dendl;
-  ldpp_dout(dpp, 15) << "server signature=" << server_signature << dendl;
-  ldpp_dout(dpp, 15) << "client signature=" << signature << dendl;
-  ldpp_dout(dpp, 15) << "compare=" << compare << dendl;
+  ldout(cct, 15) << "server signature=" << server_signature << dendl;
+  ldout(cct, 15) << "client signature=" << signature << dendl;
+  ldout(cct, 15) << "compare=" << compare << dendl;
 
   if (compare != 0) {
     return result_t::deny(-ERR_SIGNATURE_NO_MATCH);
   }
 
-  auto apl = apl_factory->create_apl_local(cct, s, user_info, k.subuser, boost::none);
+  auto apl = apl_factory->create_apl_local(cct, s, user_info, k.subuser);
   return result_t::grant(std::move(apl), completer_factory(k.key));
-}
-
-rgw::auth::RemoteApplier::AuthInfo
-rgw::auth::s3::STSEngine::get_creds_info(const STS::SessionToken& token) const noexcept
-{
-  using acct_privilege_t = \
-    rgw::auth::RemoteApplier::AuthInfo::acct_privilege_t;
-
-  return rgw::auth::RemoteApplier::AuthInfo {
-    token.user,
-    token.acct_name,
-    token.perm_mask,
-    (token.is_admin) ? acct_privilege_t::IS_ADMIN_ACCT: acct_privilege_t::IS_PLAIN_ACCT,
-    token.acct_type
-  };
-}
-
-int
-rgw::auth::s3::STSEngine::get_session_token(const boost::string_view& session_token,
-                                            STS::SessionToken& token) const
-{
-  string decodedSessionToken = rgw::from_base64(session_token);
-
-  auto* cryptohandler = cct->get_crypto_handler(CEPH_CRYPTO_AES);
-  if (! cryptohandler) {
-    return -EINVAL;
-  }
-  string secret_s = cct->_conf->rgw_sts_key;
-  buffer::ptr secret(secret_s.c_str(), secret_s.length());
-  int ret = 0;
-  if (ret = cryptohandler->validate_secret(secret); ret < 0) {
-    ldout(cct, 0) << "ERROR: Invalid secret key" << dendl;
-    return -EINVAL;
-  }
-  string error;
-  auto* keyhandler = cryptohandler->get_key_handler(secret, error);
-  if (! keyhandler) {
-    return -EINVAL;
-  }
-  error.clear();
-
-  string decrypted_str;
-  buffer::list en_input, dec_output;
-  en_input = buffer::list::static_from_string(decodedSessionToken);
-
-  ret = keyhandler->decrypt(en_input, dec_output, &error);
-  if (ret < 0) {
-    ldout(cct, 0) << "ERROR: Decryption failed: " << error << dendl;
-    return -EPERM;
-  } else {
-    try {
-      dec_output.append('\0');
-      auto iter = dec_output.cbegin();
-      decode(token, iter);
-    } catch (const buffer::error& e) {
-      ldout(cct, 0) << "ERROR: decode SessionToken failed: " << error << dendl;
-      return -EINVAL;
-    }
-  }
-  return 0;
-}
-
-rgw::auth::Engine::result_t
-rgw::auth::s3::STSEngine::authenticate(
-  const DoutPrefixProvider* dpp,
-  const boost::string_view& _access_key_id,
-  const boost::string_view& signature,
-  const boost::string_view& session_token,
-  const string_to_sign_t& string_to_sign,
-  const signature_factory_t& signature_factory,
-  const completer_factory_t& completer_factory,
-  const req_state* const s) const
-{
-  if (! s->info.args.exists("X-Amz-Security-Token") &&
-      ! s->info.env->exists("HTTP_X_AMZ_SECURITY_TOKEN")) {
-    return result_t::deny();
-  }
-
-  STS::SessionToken token;
-  if (int ret = get_session_token(session_token, token); ret < 0) {
-    return result_t::reject(ret);
-  }
-  //Authentication
-  //Check if access key is not the same passed in by client
-  if (token.access_key_id != _access_key_id) {
-    ldpp_dout(dpp, 0) << "Invalid access key" << dendl;
-    return result_t::reject(-EPERM);
-  }
-  //Check if the token has expired
-  if (! token.expiration.empty()) {
-    std::string expiration = token.expiration;
-    if (! expiration.empty()) {
-      boost::optional<real_clock::time_point> exp = ceph::from_iso_8601(expiration, false);
-      if (exp) {
-        real_clock::time_point now = real_clock::now();
-        if (now >= *exp) {
-          ldpp_dout(dpp, 0) << "ERROR: Token expired" << dendl;
-          return result_t::reject(-EPERM);
-        }
-      } else {
-        ldpp_dout(dpp, 0) << "ERROR: Invalid expiration: " << expiration << dendl;
-        return result_t::reject(-EPERM);
-      }
-    }
-  }
-  //Check for signature mismatch
-  const VersionAbstractor::server_signature_t server_signature = \
-    signature_factory(cct, token.secret_access_key, string_to_sign);
-  auto compare = signature.compare(server_signature);
-
-  ldpp_dout(dpp, 15) << "string_to_sign="
-                 << rgw::crypt_sanitize::log_content{string_to_sign}
-                 << dendl;
-  ldpp_dout(dpp, 15) << "server signature=" << server_signature << dendl;
-  ldpp_dout(dpp, 15) << "client signature=" << signature << dendl;
-  ldpp_dout(dpp, 15) << "compare=" << compare << dendl;
-
-  if (compare != 0) {
-    return result_t::reject(-ERR_SIGNATURE_NO_MATCH);
-  }
-
-  // Get all the authorization info
-  RGWUserInfo user_info;
-  rgw_user user_id;
-  vector<string> role_policies;
-  string role_name;
-  if (! token.roleId.empty()) {
-    RGWRole role(s->cct, store, token.roleId);
-    if (role.get_by_id() < 0) {
-      return result_t::deny(-EPERM);
-    }
-    vector<string> role_policy_names = role.get_role_policy_names();
-    for (auto& policy_name : role_policy_names) {
-      string perm_policy;
-      if (int ret = role.get_role_policy(policy_name, perm_policy); ret == 0) {
-        role_policies.push_back(std::move(perm_policy));
-      }
-    }
-    if (! token.policy.empty()) {
-      role_policies.push_back(std::move(token.policy));
-    }
-    // This is mostly needed to assign the owner of a bucket during its creation
-    user_id = token.user;
-    role_name = role.get_name();
-  }
-
-  if (! token.user.empty() && token.acct_type != TYPE_ROLE) {
-    // get user info
-    int ret = rgw_get_user_info_by_uid(store, token.user, user_info, NULL);
-    if (ret < 0) {
-      ldpp_dout(dpp, 5) << "ERROR: failed reading user info: uid=" << token.user << dendl;
-      return result_t::reject(-EPERM);
-    }
-  }
-
-  if (token.acct_type == TYPE_KEYSTONE || token.acct_type == TYPE_LDAP) {
-    auto apl = remote_apl_factory->create_apl_remote(cct, s, get_acl_strategy(),
-                                            get_creds_info(token));
-    return result_t::grant(std::move(apl), completer_factory(boost::none));
-  } else if (token.acct_type == TYPE_ROLE) {
-    auto apl = role_apl_factory->create_apl_role(cct, s, role_name, user_id, role_policies);
-    return result_t::grant(std::move(apl), completer_factory(token.secret_access_key));
-  } else { // This is for all local users of type TYPE_RGW or TYPE_NONE
-    string subuser;
-    auto apl = local_apl_factory->create_apl_local(cct, s, user_info, subuser, token.perm_mask);
-    return result_t::grant(std::move(apl), completer_factory(token.secret_access_key));
-  }
 }
 
 bool rgw::auth::s3::S3AnonymousEngine::is_applicable(

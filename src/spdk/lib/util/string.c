@@ -1,6 +1,7 @@
 /*-
  *   BSD LICENSE
  *
+ *   Copyright (C) 2008-2012 Daisuke Aoyama <aoyama@peach.ne.jp>.
  *   Copyright (c) Intel Corporation.
  *   All rights reserved.
  *
@@ -257,7 +258,7 @@ spdk_parse_ip_addr(char *ip, char **host, char **port)
 	char *p;
 
 	if (ip == NULL) {
-		return -EINVAL;
+		return -1;
 	}
 
 	*host = NULL;
@@ -267,7 +268,7 @@ spdk_parse_ip_addr(char *ip, char **host, char **port)
 		/* IPv6 */
 		p = strchr(ip, ']');
 		if (p == NULL) {
-			return -EINVAL;
+			return -1;
 		}
 		*host = &ip[1];
 		*p = '\0';
@@ -276,7 +277,7 @@ spdk_parse_ip_addr(char *ip, char **host, char **port)
 		if (*p == '\0') {
 			return 0;
 		} else if (*p != ':') {
-			return -EINVAL;
+			return -1;
 		}
 
 		p++;

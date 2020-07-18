@@ -51,7 +51,7 @@ class TransactionTestBase : public ::testing::Test {
 
   TransactionTestBase(bool use_stackable_db, bool two_write_queue,
                       TxnDBWritePolicy write_policy)
-      : db(nullptr), env(nullptr), use_stackable_db_(use_stackable_db) {
+      : use_stackable_db_(use_stackable_db) {
     options.create_if_missing = true;
     options.max_write_buffer_number = 2;
     options.write_buffer_size = 4 * 1024;
@@ -60,13 +60,12 @@ class TransactionTestBase : public ::testing::Test {
     env = new FaultInjectionTestEnv(Env::Default());
     options.env = env;
     options.two_write_queues = two_write_queue;
-    dbname = test::PerThreadDBPath("transaction_testdb");
+    dbname = test::TmpDir() + "/transaction_testdb";
 
     DestroyDB(dbname, options);
     txn_db_options.transaction_lock_timeout = 0;
     txn_db_options.default_lock_timeout = 0;
     txn_db_options.write_policy = write_policy;
-    txn_db_options.rollback_merge_operands = true;
     Status s;
     if (use_stackable_db == false) {
       s = TransactionDB::Open(options, txn_db_options, dbname, &db);
@@ -78,7 +77,6 @@ class TransactionTestBase : public ::testing::Test {
 
   ~TransactionTestBase() {
     delete db;
-    db = nullptr;
     // This is to skip the assert statement in FaultInjectionTestEnv. There
     // seems to be a bug in btrfs that the makes readdir return recently
     // unlink-ed files. By using the default fs we simply ignore errors resulted
@@ -100,7 +98,6 @@ class TransactionTestBase : public ::testing::Test {
     } else {
       s = OpenWithStackableDB();
     }
-    assert(!s.ok() || db != nullptr);
     return s;
   }
 
@@ -122,13 +119,11 @@ class TransactionTestBase : public ::testing::Test {
     } else {
       s = OpenWithStackableDB(cfs, handles);
     }
-    assert(db != nullptr);
     return s;
   }
 
   Status ReOpen() {
     delete db;
-    db = nullptr;
     DestroyDB(dbname, options);
     Status s;
     if (use_stackable_db_ == false) {
@@ -136,7 +131,6 @@ class TransactionTestBase : public ::testing::Test {
     } else {
       s = OpenWithStackableDB();
     }
-    assert(db != nullptr);
     return s;
   }
 
@@ -144,27 +138,16 @@ class TransactionTestBase : public ::testing::Test {
                              std::vector<ColumnFamilyHandle*>* handles) {
     std::vector<size_t> compaction_enabled_cf_indices;
     TransactionDB::PrepareWrap(&options, &cfs, &compaction_enabled_cf_indices);
-    DB* root_db = nullptr;
+    DB* root_db;
     Options options_copy(options);
     const bool use_seq_per_batch =
-        txn_db_options.write_policy == WRITE_PREPARED ||
-        txn_db_options.write_policy == WRITE_UNPREPARED;
-    const bool use_batch_per_txn =
-        txn_db_options.write_policy == WRITE_COMMITTED ||
         txn_db_options.write_policy == WRITE_PREPARED;
     Status s = DBImpl::Open(options_copy, dbname, cfs, handles, &root_db,
-                            use_seq_per_batch, use_batch_per_txn);
-    StackableDB* stackable_db = new StackableDB(root_db);
+                            use_seq_per_batch);
     if (s.ok()) {
-      assert(root_db != nullptr);
-      s = TransactionDB::WrapStackableDB(stackable_db, txn_db_options,
-                                         compaction_enabled_cf_indices,
-                                         *handles, &db);
-    }
-    if (!s.ok()) {
-      delete stackable_db;
-      // just in case it was not deleted (and not set to nullptr).
-      delete root_db;
+      s = TransactionDB::WrapStackableDB(
+          new StackableDB(root_db), txn_db_options,
+          compaction_enabled_cf_indices, *handles, &db);
     }
     return s;
   }
@@ -177,31 +160,18 @@ class TransactionTestBase : public ::testing::Test {
     TransactionDB::PrepareWrap(&options, &column_families,
                                &compaction_enabled_cf_indices);
     std::vector<ColumnFamilyHandle*> handles;
-    DB* root_db = nullptr;
+    DB* root_db;
     Options options_copy(options);
     const bool use_seq_per_batch =
-        txn_db_options.write_policy == WRITE_PREPARED ||
-        txn_db_options.write_policy == WRITE_UNPREPARED;
-    const bool use_batch_per_txn =
-        txn_db_options.write_policy == WRITE_COMMITTED ||
         txn_db_options.write_policy == WRITE_PREPARED;
     Status s = DBImpl::Open(options_copy, dbname, column_families, &handles,
-                            &root_db, use_seq_per_batch, use_batch_per_txn);
-    if (!s.ok()) {
-      delete root_db;
-      return s;
-    }
-    StackableDB* stackable_db = new StackableDB(root_db);
-    assert(root_db != nullptr);
-    assert(handles.size() == 1);
-    s = TransactionDB::WrapStackableDB(stackable_db, txn_db_options,
-                                       compaction_enabled_cf_indices, handles,
-                                       &db);
-    delete handles[0];
-    if (!s.ok()) {
-      delete stackable_db;
-      // just in case it was not deleted (and not set to nullptr).
-      delete root_db;
+                            &root_db, use_seq_per_batch);
+    if (s.ok()) {
+      assert(handles.size() == 1);
+      s = TransactionDB::WrapStackableDB(
+          new StackableDB(root_db), txn_db_options,
+          compaction_enabled_cf_indices, handles, &db);
+      delete handles[0];
     }
     return s;
   }
@@ -236,9 +206,9 @@ class TransactionTestBase : public ::testing::Test {
     // equivalent to commit without prepare.
     WriteBatch wb;
     auto istr = std::to_string(index);
-    ASSERT_OK(wb.Put("k1" + istr, "v1"));
-    ASSERT_OK(wb.Put("k2" + istr, "v2"));
-    ASSERT_OK(wb.Put("k3" + istr, "v3"));
+    wb.Put("k1" + istr, "v1");
+    wb.Put("k2" + istr, "v2");
+    wb.Put("k3" + istr, "v3");
     WriteOptions wopts;
     auto s = db->Write(wopts, &wb);
     if (txn_db_options.write_policy == TxnDBWritePolicy::WRITE_COMMITTED) {
@@ -260,12 +230,15 @@ class TransactionTestBase : public ::testing::Test {
     WriteOptions write_options;
     Transaction* txn = db->BeginTransaction(write_options, txn_options);
     auto istr = std::to_string(index);
-    ASSERT_OK(txn->SetName("xid" + istr));
-    ASSERT_OK(txn->Put(Slice("foo" + istr), Slice("bar")));
-    ASSERT_OK(txn->Put(Slice("foo2" + istr), Slice("bar2")));
-    ASSERT_OK(txn->Put(Slice("foo3" + istr), Slice("bar3")));
-    ASSERT_OK(txn->Put(Slice("foo4" + istr), Slice("bar4")));
-    ASSERT_OK(txn->Commit());
+    auto s = txn->SetName("xid" + istr);
+    ASSERT_OK(s);
+    s = txn->Put(Slice("foo" + istr), Slice("bar"));
+    s = txn->Put(Slice("foo2" + istr), Slice("bar2"));
+    s = txn->Put(Slice("foo3" + istr), Slice("bar3"));
+    s = txn->Put(Slice("foo4" + istr), Slice("bar4"));
+    ASSERT_OK(s);
+    s = txn->Commit();
+    ASSERT_OK(s);
     if (txn_db_options.write_policy == TxnDBWritePolicy::WRITE_COMMITTED) {
       // Consume one seq per key
       exp_seq += 4;
@@ -277,6 +250,8 @@ class TransactionTestBase : public ::testing::Test {
         exp_seq++;
       }
     }
+    auto pdb = reinterpret_cast<PessimisticTransactionDB*>(db);
+    pdb->UnregisterTransaction(txn);
     delete txn;
   };
   std::function<void(size_t)> txn_t3 = [&](size_t index) {
@@ -285,16 +260,20 @@ class TransactionTestBase : public ::testing::Test {
     WriteOptions write_options;
     Transaction* txn = db->BeginTransaction(write_options, txn_options);
     auto istr = std::to_string(index);
-    ASSERT_OK(txn->SetName("xid" + istr));
-    ASSERT_OK(txn->Put(Slice("foo" + istr), Slice("bar")));
-    ASSERT_OK(txn->Put(Slice("foo2" + istr), Slice("bar2")));
-    ASSERT_OK(txn->Put(Slice("foo3" + istr), Slice("bar3")));
-    ASSERT_OK(txn->Put(Slice("foo4" + istr), Slice("bar4")));
-    ASSERT_OK(txn->Put(Slice("foo5" + istr), Slice("bar5")));
+    auto s = txn->SetName("xid" + istr);
+    ASSERT_OK(s);
+    s = txn->Put(Slice("foo" + istr), Slice("bar"));
+    s = txn->Put(Slice("foo2" + istr), Slice("bar2"));
+    s = txn->Put(Slice("foo3" + istr), Slice("bar3"));
+    s = txn->Put(Slice("foo4" + istr), Slice("bar4"));
+    s = txn->Put(Slice("foo5" + istr), Slice("bar5"));
+    ASSERT_OK(s);
     expected_commits++;
-    ASSERT_OK(txn->Prepare());
+    s = txn->Prepare();
+    ASSERT_OK(s);
     commit_writes++;
-    ASSERT_OK(txn->Commit());
+    s = txn->Commit();
+    ASSERT_OK(s);
     if (txn_db_options.write_policy == TxnDBWritePolicy::WRITE_COMMITTED) {
       // Consume one seq per key
       exp_seq += 5;
@@ -312,16 +291,20 @@ class TransactionTestBase : public ::testing::Test {
     WriteOptions write_options;
     Transaction* txn = db->BeginTransaction(write_options, txn_options);
     auto istr = std::to_string(index);
-    ASSERT_OK(txn->SetName("xid" + istr));
-    ASSERT_OK(txn->Put(Slice("foo" + istr), Slice("bar")));
-    ASSERT_OK(txn->Put(Slice("foo2" + istr), Slice("bar2")));
-    ASSERT_OK(txn->Put(Slice("foo3" + istr), Slice("bar3")));
-    ASSERT_OK(txn->Put(Slice("foo4" + istr), Slice("bar4")));
-    ASSERT_OK(txn->Put(Slice("foo5" + istr), Slice("bar5")));
+    auto s = txn->SetName("xid" + istr);
+    ASSERT_OK(s);
+    s = txn->Put(Slice("foo" + istr), Slice("bar"));
+    s = txn->Put(Slice("foo2" + istr), Slice("bar2"));
+    s = txn->Put(Slice("foo3" + istr), Slice("bar3"));
+    s = txn->Put(Slice("foo4" + istr), Slice("bar4"));
+    s = txn->Put(Slice("foo5" + istr), Slice("bar5"));
+    ASSERT_OK(s);
     expected_commits++;
-    ASSERT_OK(txn->Prepare());
+    s = txn->Prepare();
+    ASSERT_OK(s);
     commit_writes++;
-    ASSERT_OK(txn->Rollback());
+    s = txn->Rollback();
+    ASSERT_OK(s);
     if (txn_db_options.write_policy == TxnDBWritePolicy::WRITE_COMMITTED) {
       // No seq is consumed for deleting the txn buffer
       exp_seq += 0;
@@ -361,35 +344,56 @@ class TransactionTestBase : public ::testing::Test {
       // For test the duplicate keys
       auto v2 = Slice("bar2-" + istr).ToString();
       auto type = rnd.Uniform(4);
+      Status s;
       switch (type) {
         case 0:
           committed_kvs[k] = v;
-          ASSERT_OK(db->Put(write_options, k, v));
+          s = db->Put(write_options, k, v);
+          ASSERT_OK(s);
           committed_kvs[k] = v2;
-          ASSERT_OK(db->Put(write_options, k, v2));
+          s = db->Put(write_options, k, v2);
+          ASSERT_OK(s);
           break;
         case 1: {
           WriteBatch wb;
           committed_kvs[k] = v;
           wb.Put(k, v);
-          committed_kvs[k] = v2;
-          wb.Put(k, v2);
-          ASSERT_OK(db->Write(write_options, &wb));
-
+          // TODO(myabandeh): remove this when we supprot duplicate keys in
+          // db->Write method
+          if (false) {
+            committed_kvs[k] = v2;
+            wb.Put(k, v2);
+          }
+          s = db->Write(write_options, &wb);
+          ASSERT_OK(s);
         } break;
         case 2:
         case 3:
           txn = db->BeginTransaction(write_options, txn_options);
-          ASSERT_OK(txn->SetName("xid" + istr));
+          s = txn->SetName("xid" + istr);
+          ASSERT_OK(s);
           committed_kvs[k] = v;
-          ASSERT_OK(txn->Put(k, v));
-          committed_kvs[k] = v2;
-          ASSERT_OK(txn->Put(k, v2));
-
-          if (type == 3) {
-            ASSERT_OK(txn->Prepare());
+          s = txn->Put(k, v);
+          ASSERT_OK(s);
+          // TODO(myabandeh): remove this when we supprot duplicate keys in
+          // db->Write method
+          if (false) {
+            committed_kvs[k] = v2;
+            s = txn->Put(k, v2);
           }
-          ASSERT_OK(txn->Commit());
+          ASSERT_OK(s);
+          if (type == 3) {
+            s = txn->Prepare();
+            ASSERT_OK(s);
+          }
+          s = txn->Commit();
+          ASSERT_OK(s);
+          if (type == 2) {
+            auto pdb = reinterpret_cast<PessimisticTransactionDB*>(db);
+            // TODO(myabandeh): this is counter-intuitive. The destructor should
+            // also do the unregistering.
+            pdb->UnregisterTransaction(txn);
+          }
           delete txn;
           break;
         default:
@@ -411,7 +415,7 @@ class TransactionTestBase : public ::testing::Test {
     if (empty_wal) {
       ASSERT_OK(s);
     } else {
-      // Test that we can detect the WAL that is produced by an incompatible
+      // Test that we can detect the WAL that is produced by an incompatbile
       // WritePolicy and fail fast before mis-interpreting the WAL.
       ASSERT_TRUE(s.IsNotSupported());
       return;
@@ -446,33 +450,6 @@ class TransactionTest : public TransactionTestBase,
                             std::get<2>(GetParam())){};
 };
 
-class TransactionStressTest : public TransactionTest {};
-
-class MySQLStyleTransactionTest
-    : public TransactionTestBase,
-      virtual public ::testing::WithParamInterface<
-          std::tuple<bool, bool, TxnDBWritePolicy, bool>> {
- public:
-  MySQLStyleTransactionTest()
-      : TransactionTestBase(std::get<0>(GetParam()), std::get<1>(GetParam()),
-                            std::get<2>(GetParam())),
-        with_slow_threads_(std::get<3>(GetParam())) {
-    if (with_slow_threads_ &&
-        (txn_db_options.write_policy == WRITE_PREPARED ||
-         txn_db_options.write_policy == WRITE_UNPREPARED)) {
-      // The corner case with slow threads involves the caches filling
-      // over which would not happen even with artifial delays. To help
-      // such cases to show up we lower the size of the cache-related data
-      // structures.
-      txn_db_options.wp_snapshot_cache_bits = 1;
-      txn_db_options.wp_commit_cache_bits = 10;
-      EXPECT_OK(ReOpen());
-    }
-  };
-
- protected:
-  // Also emulate slow threads by addin artiftial delays
-  const bool with_slow_threads_;
-};
+class MySQLStyleTransactionTest : public TransactionTest {};
 
 }  // namespace rocksdb

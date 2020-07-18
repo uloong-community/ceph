@@ -47,7 +47,7 @@ static int nss_aes_operation(CK_ATTRIBUTE_TYPE op,
 
   PK11Context *ectx;
   ectx = PK11_CreateContextBySymKey(mechanism, op, key, param);
-  ceph_assert(ectx);
+  assert(ectx);
 
   incopy = in;  // it's a shallow copy!
   in_buf = (unsigned char*)incopy.c_str();
@@ -365,15 +365,13 @@ TEST(AES, DecryptNoBl) {
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
     0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
   };
-  constexpr static std::size_t plain_buf_size = \
-    CryptoKey::get_max_outbuf_size(sizeof(want_plaintext));
-  unsigned char plaintext[plain_buf_size];
+  unsigned char plaintext[sizeof(want_plaintext)];
 
   std::string error;
   std::unique_ptr<CryptoKeyHandler> kh(h->get_key_handler(secret, error));
 
   CryptoKey::in_slice_t cipher_slice { sizeof(ciphertext), ciphertext };
-  CryptoKey::out_slice_t plain_slice { sizeof(plaintext), plaintext };
+  CryptoKey::out_slice_t plain_slice { sizeof(ciphertext), plaintext };
   const auto plain_size = kh->decrypt(cipher_slice, plain_slice);
 
   ASSERT_EQ(plain_size, sizeof(want_plaintext));
@@ -382,57 +380,13 @@ TEST(AES, DecryptNoBl) {
   ASSERT_EQ(0, err);
 }
 
-template <std::size_t TextSizeV>
-static void aes_loop_cephx() {
-  CryptoHandler *h = g_ceph_context->get_crypto_handler(CEPH_CRYPTO_AES);
-
-  CryptoRandom random;
-
-  bufferptr secret(16);
-  random.get_bytes(secret.c_str(), secret.length());
-  std::string error;
-  std::unique_ptr<CryptoKeyHandler> kh(h->get_key_handler(secret, error));
-
-  unsigned char plaintext[TextSizeV];
-  random.get_bytes(reinterpret_cast<char*>(plaintext), sizeof(plaintext));
-
-  const CryptoKey::in_slice_t plain_slice { sizeof(plaintext), plaintext };
-
-  // we need to deduce size first
-  const CryptoKey::out_slice_t probe_slice { 0, nullptr };
-  const auto needed = kh->encrypt(plain_slice, probe_slice);
-  ASSERT_GE(needed, plain_slice.length);
-
-  boost::container::small_vector<
-    // FIXME?
-    //unsigned char, sizeof(plaintext) + kh->get_block_size()> buf;
-    unsigned char, sizeof(plaintext) + 16> buf(needed);
-
-  std::size_t cipher_size;
-  for (std::size_t i = 0; i < 1000000; i++) {
-    const CryptoKey::out_slice_t cipher_slice { needed, buf.data() };
-    cipher_size = kh->encrypt(plain_slice, cipher_slice);
-    ASSERT_EQ(cipher_size, needed);
-  }
-}
-
-// These magics reflects Cephx's signature size. Please consult
-// CephxSessionHandler::_calc_signature() for more details.
-TEST(AES, LoopCephx) {
-  aes_loop_cephx<29>();
-}
-
-TEST(AES, LoopCephxV2) {
-  aes_loop_cephx<32>();
-}
-
-static void aes_loop(const std::size_t text_size) {
+TEST(AES, Loop) {
   CryptoRandom random;
 
   bufferptr secret(16);
   random.get_bytes(secret.c_str(), secret.length());
 
-  bufferptr orig_plaintext(text_size);
+  bufferptr orig_plaintext(256);
   random.get_bytes(orig_plaintext.c_str(), orig_plaintext.length());
 
   bufferlist plaintext;
@@ -470,28 +424,14 @@ static void aes_loop(const std::size_t text_size) {
   ASSERT_EQ(orig, plaintext);
 }
 
-TEST(AES, Loop) {
-  aes_loop(256);
-}
-
-// These magics reflects Cephx's signature size. Please consult
-// CephxSessionHandler::_calc_signature() for more details.
-TEST(AES, Loop_29) {
-  aes_loop(29);
-}
-
-TEST(AES, Loop_32) {
-  aes_loop(32);
-}
-
-void aes_loopkey(const std::size_t text_size) {
+TEST(AES, LoopKey) {
   CryptoRandom random;
   bufferptr k(16);
   random.get_bytes(k.c_str(), k.length());
   CryptoKey key(CEPH_CRYPTO_AES, ceph_clock_now(), k);
 
   bufferlist data;
-  bufferptr r(text_size);
+  bufferptr r(128);
   random.get_bytes(r.c_str(), r.length());
   data.append(r);
 
@@ -508,18 +448,4 @@ void aes_loopkey(const std::size_t text_size) {
   utime_t end = ceph_clock_now();
   utime_t dur = end - start;
   cout << n << " encoded in " << dur << std::endl;
-}
-
-TEST(AES, LoopKey) {
-  aes_loopkey(128);
-}
-
-// These magics reflects Cephx's signature size. Please consult
-// CephxSessionHandler::_calc_signature() for more details.
-TEST(AES, LoopKey_29) {
-  aes_loopkey(29);
-}
-
-TEST(AES, LoopKey_32) {
-  aes_loopkey(32);
 }

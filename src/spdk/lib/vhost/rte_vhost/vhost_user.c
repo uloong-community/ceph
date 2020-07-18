@@ -38,7 +38,6 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <sys/mman.h>
-#include <asm/mman.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <assert.h>
@@ -365,19 +364,20 @@ vhost_user_set_vring_addr(struct virtio_net *dev, VhostUserMsg *msg)
 	struct vhost_virtqueue *vq;
 	uint64_t len;
 
-	/* Remove from the data plane. */
-	if (dev->flags & VIRTIO_DEV_RUNNING) {
-		dev->flags &= ~VIRTIO_DEV_RUNNING;
-		dev->notify_ops->destroy_device(dev->vid);
-	}
-
 	if (dev->has_new_mem_table) {
 		vhost_setup_mem_table(dev);
 		dev->has_new_mem_table = 0;
 	}
 
+
 	if (dev->mem == NULL)
 		return -1;
+
+	/* Remove from the data plane. */
+	if (dev->flags & VIRTIO_DEV_RUNNING) {
+		dev->flags &= ~VIRTIO_DEV_RUNNING;
+		dev->notify_ops->destroy_device(dev->vid);
+	}
 
 	/* addr->index refers to the queue index. The txq 1, rxq is 0. */
 	vq = dev->virtqueue[msg->payload.addr.index];
@@ -584,7 +584,6 @@ vhost_setup_mem_table(struct virtio_net *dev)
 {
 	struct VhostUserMemory memory = dev->mem_table;
 	struct rte_vhost_mem_region *reg;
-	struct vhost_virtqueue *vq;
 	void *mmap_addr;
 	uint64_t mmap_size;
 	uint64_t mmap_offset;
@@ -596,17 +595,6 @@ vhost_setup_mem_table(struct virtio_net *dev)
 		free_mem_region(dev);
 		rte_free(dev->mem);
 		dev->mem = NULL;
-	}
-
-	for (i = 0; i < dev->nr_vring; i++) {
-		vq = dev->virtqueue[i];
-		/* Those addresses won't be valid anymore in host address space
-		 * after setting new mem table. Initiator need to resend these
-		 * addresses.
-		 */
-		vq->desc = NULL;
-		vq->avail = NULL;
-		vq->used = NULL;
 	}
 
 	dev->nr_guest_pages = 0;
@@ -1205,6 +1193,10 @@ vhost_user_msg_handler(int vid, int fd)
 		if (cmd[0] == 0x06) {
 			memcpy(msg.payload.nvme.buf, &buf, 4096);
 			msg.size += 4096;
+		} else if (cmd[0] == 0x09 || cmd[0] == 0x0a) {
+			memcpy(&msg.payload.nvme.buf, &buf, 4);
+			msg.size += 4096;
+
 		}
 		send_vhost_message(fd, &msg);
 		break;

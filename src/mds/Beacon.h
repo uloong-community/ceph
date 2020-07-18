@@ -23,10 +23,11 @@
 #include "include/types.h"
 #include "include/Context.h"
 #include "msg/Dispatcher.h"
-
 #include "messages/MMDSBeacon.h"
 
 class MonClient;
+class MMDSBeacon;
+class Message;
 class MDSRank;
 
 
@@ -48,25 +49,25 @@ public:
   Beacon(CephContext *cct, MonClient *monc, std::string_view name);
   ~Beacon() override;
 
-  void init(const MDSMap &mdsmap);
+  void init(MDSMap const *mdsmap);
   void shutdown();
 
   bool ms_can_fast_dispatch_any() const override { return true; }
-  bool ms_can_fast_dispatch2(const Message::const_ref& m) const override;
-  void ms_fast_dispatch2(const Message::ref& m) override;
-  bool ms_dispatch2(const Message::ref &m) override;
+  bool ms_can_fast_dispatch(const Message *m) const override;
+  void ms_fast_dispatch(Message *m) override;
+  bool ms_dispatch(Message *m) override;
   void ms_handle_connect(Connection *c) override {}
   bool ms_handle_reset(Connection *c) override {return false;}
   void ms_handle_remote_reset(Connection *c) override {}
   bool ms_handle_refused(Connection *c) override {return false;}
 
-  void notify_mdsmap(const MDSMap &mdsmap);
-  void notify_health(const MDSRank *mds);
+  void notify_mdsmap(MDSMap const *mdsmap);
+  void notify_health(MDSRank const *mds);
 
-  void handle_mds_beacon(const MMDSBeacon::const_ref &m);
+  void handle_mds_beacon(MMDSBeacon *m);
   void send();
 
-  void set_want_state(const MDSMap &mdsmap, MDSMap::DaemonState const newstate);
+  void set_want_state(MDSMap const *mdsmap, MDSMap::DaemonState const newstate);
   MDSMap::DaemonState get_want_state() const;
 
   /**
@@ -83,13 +84,13 @@ public:
   }
 
 private:
-  void _notify_mdsmap(const MDSMap &mdsmap);
+  void _notify_mdsmap(MDSMap const *mdsmap);
   bool _send();
 
   mutable std::mutex mutex;
   std::thread sender;
   std::condition_variable cvar;
-  time last_send = clock::zero();
+  time last_send = time::min();
   double beacon_interval = 5.0;
   bool finished = false;
   MonClient*    monc;
@@ -98,14 +99,19 @@ private:
   std::string name;
   version_t epoch = 0;
   CompatSet compat;
+  mds_rank_t standby_for_rank = MDS_RANK_NONE;
+  std::string standby_for_name;
+  fs_cluster_id_t standby_for_fscid = FS_CLUSTER_ID_NONE;
+  bool standby_replay = false;
   MDSMap::DaemonState want_state = MDSMap::STATE_BOOT;
 
   // Internal beacon state
   version_t last_seq = 0; // last seq sent to monitor
   std::map<version_t,time>  seq_stamp;    // seq # -> time sent
-  time last_acked_stamp = clock::zero();  // last time we sent a beacon that got acked
+  time last_acked_stamp = time::min();  // last time we sent a beacon that got acked
+  time last_mon_reconnect = time::min();
   bool laggy = false;
-  time last_laggy = clock::zero();
+  time last_laggy = time::min();
 
   // Health status to be copied into each beacon message
   MDSHealth health;

@@ -79,7 +79,6 @@ struct ns_entry {
 	bool			is_draining;
 	uint32_t		current_queue_depth;
 	char			name[1024];
-	struct ns_entry		*next;
 
 	struct spdk_histogram_data	*submit_histogram;
 	struct spdk_histogram_data	*complete_histogram;
@@ -156,7 +155,6 @@ register_ns(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_ns *ns)
 
 	snprintf(entry->name, 44, "%-20.20s (%-20.20s)", cdata->mn, cdata->sn);
 
-	entry->next = g_ns;
 	g_ns = entry;
 }
 
@@ -175,8 +173,6 @@ register_ctrlr(struct spdk_nvme_ctrlr *ctrlr)
 	snprintf(entry->name, sizeof(entry->name), "%-20.20s (%-20.20s)", cdata->mn, cdata->sn);
 
 	entry->ctrlr = ctrlr;
-
-	entry->next = g_ctrlr;
 	g_ctrlr = entry;
 
 	num_ns = spdk_nvme_ctrlr_get_num_ns(ctrlr);
@@ -297,7 +293,7 @@ submit_single_io(void)
 	offset_in_ios = rand_r(&seed) % entry->size_in_ios;
 
 	start = spdk_get_ticks();
-	spdk_rmb();
+	spdk_mb();
 #if HAVE_LIBAIO
 	if (entry->type == ENTRY_TYPE_AIO_FILE) {
 		rc = aio_submit(g_ns->u.aio.ctx, &g_task->iocb, entry->u.aio.fd, IO_CMD_PREAD, g_task->buf,
@@ -310,7 +306,7 @@ submit_single_io(void)
 					   entry->io_size_blocks, io_complete, g_task, 0);
 	}
 
-	spdk_rmb();
+	spdk_mb();
 	tsc_submit = spdk_get_ticks() - start;
 	g_tsc_submit += tsc_submit;
 	if (tsc_submit < g_tsc_submit_min) {
@@ -338,12 +334,11 @@ io_complete(void *ctx, const struct spdk_nvme_cpl *completion)
 
 uint64_t g_complete_tsc_start;
 
-static uint64_t
+static void
 check_io(void)
 {
 	uint64_t end, tsc_complete;
-
-	spdk_rmb();
+	spdk_mb();
 #if HAVE_LIBAIO
 	if (g_ns->type == ENTRY_TYPE_AIO_FILE) {
 		aio_check_io();
@@ -352,7 +347,7 @@ check_io(void)
 	{
 		spdk_nvme_qpair_process_completions(g_ns->u.nvme.qpair, 0);
 	}
-	spdk_rmb();
+	spdk_mb();
 	end = spdk_get_ticks();
 	if (g_ns->current_queue_depth == 1) {
 		/*
@@ -382,10 +377,8 @@ check_io(void)
 		if (!g_ns->is_draining) {
 			submit_single_io();
 		}
-		end = g_complete_tsc_start = spdk_get_ticks();
+		g_complete_tsc_start = spdk_get_ticks();
 	}
-
-	return end;
 }
 
 static void
@@ -444,7 +437,7 @@ cleanup_ns_worker_ctx(void)
 static int
 work_fn(void)
 {
-	uint64_t tsc_end, current;
+	uint64_t tsc_end;
 
 	/* Allocate a queue pair for each namespace. */
 	if (init_ns_worker_ctx() != 0) {
@@ -464,9 +457,9 @@ work_fn(void)
 		 * I/O will be submitted in the io_complete callback
 		 * to replace each I/O that is completed.
 		 */
-		current = check_io();
+		check_io();
 
-		if (current > tsc_end) {
+		if (spdk_get_ticks() > tsc_end) {
 			break;
 		}
 	}
@@ -592,7 +585,7 @@ probe_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 	static uint32_t ctrlr_found = 0;
 
 	if (ctrlr_found == 1) {
-		fprintf(stderr, "only attaching to one controller, so skipping\n");
+		fprintf(stderr, "only attching to one controller, so skipping\n");
 		fprintf(stderr, " controller at PCI address %s\n",
 			trid->traddr);
 		return false;
@@ -629,30 +622,6 @@ register_controllers(void)
 	}
 
 	return 0;
-}
-
-static void
-cleanup(void)
-{
-	struct ns_entry *ns_entry = g_ns;
-	struct ctrlr_entry *ctrlr_entry = g_ctrlr;
-
-	while (ns_entry) {
-		struct ns_entry *next = ns_entry->next;
-
-		spdk_histogram_data_free(ns_entry->submit_histogram);
-		spdk_histogram_data_free(ns_entry->complete_histogram);
-		free(ns_entry);
-		ns_entry = next;
-	}
-
-	while (ctrlr_entry) {
-		struct ctrlr_entry *next = ctrlr_entry->next;
-
-		spdk_nvme_detach(ctrlr_entry->ctrlr);
-		free(ctrlr_entry);
-		ctrlr_entry = next;
-	}
 }
 
 int main(int argc, char **argv)
@@ -692,15 +661,15 @@ int main(int argc, char **argv)
 	if (g_aio_optind < argc) {
 		printf("Measuring overhead for AIO device %s.\n", argv[g_aio_optind]);
 		if (register_aio_file(argv[g_aio_optind]) != 0) {
-			cleanup();
-			return -1;
+			rc = -1;
+			goto cleanup;
 		}
 	} else
 #endif
 	{
 		if (register_controllers() != 0) {
-			cleanup();
-			return -1;
+			rc = -1;
+			goto cleanup;
 		}
 	}
 
@@ -710,7 +679,14 @@ int main(int argc, char **argv)
 
 	print_stats();
 
-	cleanup();
+cleanup:
+	spdk_histogram_data_free(g_ns->submit_histogram);
+	spdk_histogram_data_free(g_ns->complete_histogram);
+	free(g_ns);
+	if (g_ctrlr) {
+		spdk_nvme_detach(g_ctrlr->ctrlr);
+		free(g_ctrlr);
+	}
 
 	if (rc != 0) {
 		fprintf(stderr, "%s: errors occured\n", argv[0]);

@@ -13,16 +13,14 @@
 
 #include "StandbyPyModules.h"
 
-#include "common/Finisher.h"
 #include "common/debug.h"
-#include "common/errno.h"
 
 #include "mgr/MgrContext.h"
 #include "mgr/Gil.h"
 
 
 #include <boost/python.hpp>
-#include "include/ceph_assert.h"  // boost clobbers this
+#include "include/assert.h"  // boost clobbers this
 
 // For ::config_prefix
 #include "PyModuleRegistry.h"
@@ -37,11 +35,9 @@ StandbyPyModules::StandbyPyModules(
     const MgrMap &mgr_map_,
     PyModuleConfig &module_config,
     LogChannelRef clog_,
-    MonClient &monc_,
-    Finisher &f)
+    MonClient &monc_)
     : state(module_config, monc_),
-      clog(clog_),
-      finisher(f)
+      clog(clog_)
 {
   state.set_mgr_map(mgr_map_);
 }
@@ -49,7 +45,7 @@ StandbyPyModules::StandbyPyModules(
 // FIXME: completely identical to ActivePyModules
 void StandbyPyModules::shutdown()
 {
-  std::lock_guard locker(lock);
+  Mutex::Locker locker(lock);
 
   // Signal modules to drop out of serve() and/or tear down resources
   for (auto &i : modules) {
@@ -75,30 +71,29 @@ void StandbyPyModules::shutdown()
   modules.clear();
 }
 
-void StandbyPyModules::start_one(PyModuleRef py_module)
+int StandbyPyModules::start_one(PyModuleRef py_module)
 {
-  std::lock_guard l(lock);
-  const auto name = py_module->get_name();
+  Mutex::Locker l(lock);
+  const std::string &module_name = py_module->get_name();
 
-  ceph_assert(modules.count(name) == 0);
+  assert(modules.count(module_name) == 0);
 
-  modules[name].reset(new StandbyPyModule(state, py_module, clog));
-  auto standby_module = modules.at(name).get();
+  modules[module_name].reset(new StandbyPyModule(
+      state,
+      py_module, clog));
 
-  // Send all python calls down a Finisher to avoid blocking
-  // C++ code, and avoid any potential lock cycles.
-  finisher.queue(new FunctionContext([this, standby_module, name](int) {
-    int r = standby_module->load();
-    if (r != 0) {
-      derr << "Failed to run module in standby mode ('" << name << "')"
-           << dendl;
-      std::lock_guard l(lock);
-      modules.erase(name);
-    } else {
-      dout(4) << "Starting thread for " << name << dendl;
-      standby_module->thread.create(standby_module->get_thread_name());
-    }
-  }));
+  int r = modules[module_name]->load();
+  if (r != 0) {
+    modules.erase(module_name);
+    return r;
+  } else {
+    dout(4) << "Starting thread for " << module_name << dendl;
+    // Giving Thread the module's module_name member as its
+    // char* thread name: thread must not outlive module class lifetime.
+    modules[module_name]->thread.create(
+        modules[module_name]->get_name().c_str());
+    return 0;
+  }
 }
 
 int StandbyPyModule::load()
@@ -108,9 +103,9 @@ int StandbyPyModule::load()
   // We tell the module how we name it, so that it can be consistent
   // with us in logging etc.
   auto pThisPtr = PyCapsule_New(this, nullptr, nullptr);
-  ceph_assert(pThisPtr != nullptr);
+  assert(pThisPtr != nullptr);
   auto pModuleName = PyString_FromString(get_name().c_str());
-  ceph_assert(pModuleName != nullptr);
+  assert(pModuleName != nullptr);
   auto pArgs = PyTuple_Pack(2, pModuleName, pThisPtr);
   Py_DECREF(pThisPtr);
   Py_DECREF(pModuleName);

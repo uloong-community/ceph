@@ -41,8 +41,8 @@ int AioCompletion::wait_for_complete() {
 
 void AioCompletion::finalize(ssize_t rval)
 {
-  ceph_assert(lock.is_locked());
-  ceph_assert(ictx != nullptr);
+  assert(lock.is_locked());
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   ldout(cct, 20) << "r=" << rval << dendl;
@@ -52,8 +52,8 @@ void AioCompletion::finalize(ssize_t rval)
 }
 
 void AioCompletion::complete() {
-  ceph_assert(lock.is_locked());
-  ceph_assert(ictx != nullptr);
+  assert(lock.is_locked());
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   tracepoint(librbd, aio_complete_enter, this, rval);
@@ -124,25 +124,25 @@ void AioCompletion::init_time(ImageCtx *i, aio_type_t t) {
 
 void AioCompletion::start_op() {
   Mutex::Locker locker(lock);
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
 
   if (aio_type == AIO_TYPE_OPEN || aio_type == AIO_TYPE_CLOSE) {
     // no need to track async open/close operations
     return;
   }
 
-  ceph_assert(!async_op.started());
+  assert(!async_op.started());
   async_op.start_op(*ictx);
 }
 
 void AioCompletion::fail(int r)
 {
   lock.Lock();
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   lderr(cct) << cpp_strerror(r) << dendl;
-  ceph_assert(pending_count == 0);
+  assert(pending_count == 0);
   rval = r;
   complete();
   put_unlock();
@@ -150,28 +150,22 @@ void AioCompletion::fail(int r)
 
 void AioCompletion::set_request_count(uint32_t count) {
   lock.Lock();
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   ldout(cct, 20) << "pending=" << count << dendl;
-  ceph_assert(pending_count == 0);
+  assert(pending_count == 0);
+  pending_count = count;
+  lock.Unlock();
 
-  if (count > 0) {
-    pending_count = count;
-    lock.Unlock();
-  } else {
-    pending_count = 1;
-    lock.Unlock();
-
-    // ensure completion fires in clean lock context
-    ictx->op_work_queue->queue(new C_AioRequest(this), 0);
-  }
+  // if no pending requests, completion will fire now
+  unblock();
 }
 
 void AioCompletion::complete_request(ssize_t r)
 {
   lock.Lock();
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   if (rval >= 0) {
@@ -180,12 +174,12 @@ void AioCompletion::complete_request(ssize_t r)
     else if (r > 0)
       rval += r;
   }
-  ceph_assert(pending_count);
+  assert(pending_count);
   int count = --pending_count;
 
   ldout(cct, 20) << "cb=" << complete_cb << ", "
                  << "pending=" << pending_count << dendl;
-  if (!count) {
+  if (!count && blockers == 0) {
     finalize(rval);
     complete();
   }

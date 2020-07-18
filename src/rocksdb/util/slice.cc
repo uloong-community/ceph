@@ -32,27 +32,22 @@ class FixedPrefixTransform : public SliceTransform {
         // the class implementation itself.
         name_("rocksdb.FixedPrefix." + ToString(prefix_len_)) {}
 
-  const char* Name() const override { return name_.c_str(); }
+  virtual const char* Name() const override { return name_.c_str(); }
 
-  Slice Transform(const Slice& src) const override {
+  virtual Slice Transform(const Slice& src) const override {
     assert(InDomain(src));
     return Slice(src.data(), prefix_len_);
   }
 
-  bool InDomain(const Slice& src) const override {
+  virtual bool InDomain(const Slice& src) const override {
     return (src.size() >= prefix_len_);
   }
 
-  bool InRange(const Slice& dst) const override {
+  virtual bool InRange(const Slice& dst) const override {
     return (dst.size() == prefix_len_);
   }
 
-  bool FullLengthEnabled(size_t* len) const override {
-    *len = prefix_len_;
-    return true;
-  }
-
-  bool SameResultWhenAppended(const Slice& prefix) const override {
+  virtual bool SameResultWhenAppended(const Slice& prefix) const override {
     return InDomain(prefix);
   }
 };
@@ -72,25 +67,20 @@ class CappedPrefixTransform : public SliceTransform {
         // the class implementation itself.
         name_("rocksdb.CappedPrefix." + ToString(cap_len_)) {}
 
-  const char* Name() const override { return name_.c_str(); }
+  virtual const char* Name() const override { return name_.c_str(); }
 
-  Slice Transform(const Slice& src) const override {
+  virtual Slice Transform(const Slice& src) const override {
     assert(InDomain(src));
     return Slice(src.data(), std::min(cap_len_, src.size()));
   }
 
-  bool InDomain(const Slice& /*src*/) const override { return true; }
+  virtual bool InDomain(const Slice& /*src*/) const override { return true; }
 
-  bool InRange(const Slice& dst) const override {
+  virtual bool InRange(const Slice& dst) const override {
     return (dst.size() <= cap_len_);
   }
 
-  bool FullLengthEnabled(size_t* len) const override {
-    *len = cap_len_;
-    return true;
-  }
-
-  bool SameResultWhenAppended(const Slice& prefix) const override {
+  virtual bool SameResultWhenAppended(const Slice& prefix) const override {
     return prefix.size() >= cap_len_;
   }
 };
@@ -99,15 +89,15 @@ class NoopTransform : public SliceTransform {
  public:
   explicit NoopTransform() { }
 
-  const char* Name() const override { return "rocksdb.Noop"; }
+  virtual const char* Name() const override { return "rocksdb.Noop"; }
 
-  Slice Transform(const Slice& src) const override { return src; }
+  virtual Slice Transform(const Slice& src) const override { return src; }
 
-  bool InDomain(const Slice& /*src*/) const override { return true; }
+  virtual bool InDomain(const Slice& /*src*/) const override { return true; }
 
-  bool InRange(const Slice& /*dst*/) const override { return true; }
+  virtual bool InRange(const Slice& /*dst*/) const override { return true; }
 
-  bool SameResultWhenAppended(const Slice& /*prefix*/) const override {
+  virtual bool SameResultWhenAppended(const Slice& /*prefix*/) const override {
     return false;
   }
 };

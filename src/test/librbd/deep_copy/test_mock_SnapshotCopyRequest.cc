@@ -18,7 +18,7 @@ namespace librbd {
 namespace {
 
 struct MockTestImageCtx : public librbd::MockImageCtx {
-  explicit MockTestImageCtx(librbd::ImageCtx &image_ctx)
+  MockTestImageCtx(librbd::ImageCtx &image_ctx)
     : librbd::MockImageCtx(image_ctx) {
   }
 };
@@ -35,9 +35,9 @@ public:
 
   static SetHeadRequest* create(librbd::MockTestImageCtx *image_ctx,
                                 uint64_t size,
-                                const cls::rbd::ParentImageSpec &parent_spec,
+                                const librbd::ParentSpec &parent_spec,
                                 uint64_t parent_overlap, Context *on_finish) {
-    ceph_assert(s_instance != nullptr);
+    assert(s_instance != nullptr);
     s_instance->on_finish = on_finish;
     return s_instance;
   }
@@ -56,10 +56,10 @@ struct SnapshotCreateRequest<librbd::MockTestImageCtx> {
                                        const std::string &snap_name,
                                        const cls::rbd::SnapshotNamespace &snap_namespace,
                                        uint64_t size,
-                                       const cls::rbd::ParentImageSpec &parent_spec,
+                                       const librbd::ParentSpec &parent_spec,
                                        uint64_t parent_overlap,
                                        Context *on_finish) {
-    ceph_assert(s_instance != nullptr);
+    assert(s_instance != nullptr);
     s_instance->on_finish = on_finish;
     return s_instance;
   }

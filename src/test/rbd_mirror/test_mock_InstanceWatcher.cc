@@ -3,7 +3,7 @@
 
 #include "librados/AioCompletionImpl.h"
 #include "librbd/ManagedLock.h"
-#include "test/librados/test_cxx.h"
+#include "test/librados/test.h"
 #include "test/librados_test_stub/MockTestMemIoCtxImpl.h"
 #include "test/librados_test_stub/MockTestMemRadosClient.h"
 #include "test/librbd/mock/MockImageCtx.h"
@@ -34,17 +34,17 @@ struct ManagedLock<MockTestImageCtx> {
                              managed_lock::Mode  mode,
                              bool blacklist_on_break_lock,
                              uint32_t blacklist_expire_seconds) {
-    ceph_assert(s_instance != nullptr);
+    assert(s_instance != nullptr);
     return s_instance;
   }
 
   ManagedLock() {
-    ceph_assert(s_instance == nullptr);
+    assert(s_instance == nullptr);
     s_instance = this;
   }
 
   ~ManagedLock() {
-    ceph_assert(s_instance == this);
+    assert(s_instance == this);
     s_instance = nullptr;
   }
 
@@ -87,18 +87,18 @@ template <>
 struct ImageSyncThrottler<librbd::MockTestImageCtx> {
   static ImageSyncThrottler* s_instance;
 
-  static ImageSyncThrottler *create(CephContext *cct) {
-    ceph_assert(s_instance != nullptr);
+  static ImageSyncThrottler *create() {
+    assert(s_instance != nullptr);
     return s_instance;
   }
 
   ImageSyncThrottler() {
-    ceph_assert(s_instance == nullptr);
+    assert(s_instance == nullptr);
     s_instance = this;
   }
 
   virtual ~ImageSyncThrottler() {
-    ceph_assert(s_instance == this);
+    assert(s_instance == this);
     s_instance = nullptr;
   }
 
@@ -947,7 +947,7 @@ TEST_F(TestMockInstanceWatcher_NotifySync, StartedOnNonLeaderAcquireLeader) {
   expect_throttler_destroy();
   instance_watcher2->handle_release_leader();
   instance_watcher1->handle_acquire_leader();
-  instance_watcher2->handle_update_leader(instance_id1);
+  instance_watcher2->handle_update_leader(instance_id2);
 
   instance_watcher1->notify_sync_complete("sync_id");
 }

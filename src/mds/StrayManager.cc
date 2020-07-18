@@ -55,7 +55,7 @@ public:
   explicit StrayManagerLogContext(StrayManager *sm_) : sm(sm_) {}
 };
 
-class StrayManagerContext : public virtual MDSContext {
+class StrayManagerContext : public virtual MDSInternalContextBase {
 protected:
   StrayManager *sm;
   MDSRank *get_mds() override
@@ -77,7 +77,7 @@ public:
   C_IO_PurgeStrayPurged(StrayManager *sm_, CDentry *d, bool oh) : 
     StrayManagerIOContext(sm_), dn(d), only_head(oh) { }
   void finish(int r) override {
-    ceph_assert(r == 0 || r == -ENOENT);
+    assert(r == 0 || r == -ENOENT);
     sm->_purge_stray_purged(dn, only_head);
   }
   void print(ostream& out) const override {
@@ -92,7 +92,7 @@ void StrayManager::purge(CDentry *dn)
   CDentry::linkage_t *dnl = dn->get_projected_linkage();
   CInode *in = dnl->get_inode();
   dout(10) << __func__ << " " << *dn << " " << *in << dendl;
-  ceph_assert(!dn->is_replicated());
+  assert(!dn->is_replicated());
 
   // CHEAT.  there's no real need to journal our intent to purge, since
   // that is implicit in the dentry's presence and non-use in the stray
@@ -117,7 +117,7 @@ void StrayManager::purge(CDentry *dn)
     } else {
       dout(10) << " NO realm, using null context" << dendl;
       snapc = &nullsnapc;
-      ceph_assert(in->last == CEPH_NOSNAP);
+      assert(in->last == CEPH_NOSNAP);
     }
 
     uint64_t to = 0;
@@ -203,7 +203,7 @@ void StrayManager::_purge_stray_purged(
       // is being purged (aside from it were 
 
       derr << "Rogue reference after purge to " << *dn << dendl;
-      ceph_abort_msg("rogue reference to purging inode");
+      assert(0 == "rogue reference to purging inode");
     }
 
     // kill dentry.
@@ -238,12 +238,12 @@ void StrayManager::_purge_stray_logged(CDentry *dn, version_t pdv, LogSegment *l
   CInode *in = dn->get_linkage()->get_inode();
   dout(10) << "_purge_stray_logged " << *dn << " " << *in << dendl;
 
-  ceph_assert(!in->state_test(CInode::STATE_RECOVERING));
+  assert(!in->state_test(CInode::STATE_RECOVERING));
 
   bool new_dn = dn->is_new();
 
   // unlink
-  ceph_assert(dn->get_projected_linkage()->is_null());
+  assert(dn->get_projected_linkage()->is_null());
   dn->dir->unlink_inode(dn, !new_dn);
   dn->pop_projected_linkage();
   dn->mark_dirty(pdv, ls);
@@ -274,9 +274,9 @@ void StrayManager::_purge_stray_logged(CDentry *dn, version_t pdv, LogSegment *l
 void StrayManager::enqueue(CDentry *dn, bool trunc)
 {
   CDentry::linkage_t *dnl = dn->get_projected_linkage();
-  ceph_assert(dnl);
+  assert(dnl);
   CInode *in = dnl->get_inode();
-  ceph_assert(in);
+  assert(in);
 
   /* We consider a stray to be purging as soon as it is enqueued, to avoid
    * enqueing it twice */
@@ -321,7 +321,7 @@ class C_OpenSnapParents : public StrayManagerContext {
 
 void StrayManager::_enqueue(CDentry *dn, bool trunc)
 {
-  ceph_assert(started);
+  assert(started);
 
   CInode *in = dn->get_linkage()->get_inode();
   if (in->snaprealm &&
@@ -338,28 +338,15 @@ void StrayManager::_enqueue(CDentry *dn, bool trunc)
   }
 }
 
-void StrayManager::queue_delayed(CDentry *dn)
-{
-  if (!started)
-    return;
-
-  if (dn->state_test(CDentry::STATE_EVALUATINGSTRAY))
-    return;
-
-  if (!dn->item_stray.is_on_list()) {
-    delayed_eval_stray.push_back(&dn->item_stray);
-    num_strays_delayed++;
-    logger->set(l_mdc_num_strays_delayed, num_strays_delayed);
-  }
-}
 
 void StrayManager::advance_delayed()
 {
   if (!started)
     return;
 
-  while (!delayed_eval_stray.empty()) {
-    CDentry *dn = delayed_eval_stray.front();
+  for (elist<CDentry*>::iterator p = delayed_eval_stray.begin(); !p.end(); ) {
+    CDentry *dn = *p;
+    ++p;
     dn->item_stray.remove_myself();
     num_strays_delayed--;
 
@@ -377,7 +364,7 @@ void StrayManager::advance_delayed()
 
 void StrayManager::set_num_strays(uint64_t num)
 {
-  ceph_assert(!started);
+  assert(!started);
   num_strays = num;
   logger->set(l_mdc_num_strays, num_strays);
 }
@@ -411,32 +398,36 @@ struct C_MDC_EvalStray : public StrayManagerContext {
   }
 };
 
-bool StrayManager::_eval_stray(CDentry *dn)
+bool StrayManager::_eval_stray(CDentry *dn, bool delay)
 {
   dout(10) << "eval_stray " << *dn << dendl;
   CDentry::linkage_t *dnl = dn->get_projected_linkage();
-  ceph_assert(dnl->is_primary());
+  assert(dnl->is_primary());
   dout(10) << " inode is " << *dnl->get_inode() << dendl;
   CInode *in = dnl->get_inode();
-  ceph_assert(in);
-  ceph_assert(!in->state_test(CInode::STATE_REJOINUNDEF));
+  assert(in);
+  assert(!in->state_test(CInode::STATE_REJOINUNDEF));
 
   // The only dentries elegible for purging are those
   // in the stray directories
-  ceph_assert(dn->get_dir()->get_inode()->is_stray());
+  assert(dn->get_dir()->get_inode()->is_stray());
 
   // Inode may not pass through this function if it
   // was already identified for purging (i.e. cannot
   // call eval_stray() after purge()
-  ceph_assert(!dn->state_test(CDentry::STATE_PURGING));
+  assert(!dn->state_test(CDentry::STATE_PURGING));
 
-  if (!dn->is_auth())
+  if (!dn->is_auth()) {
     return false;
+  }
 
   if (!started)
-    return false;
+    delay = true;
 
   if (dn->item_stray.is_on_list()) {
+    if (delay)
+      return false;
+
     dn->item_stray.remove_myself();
     num_strays_delayed--;
     logger->set(l_mdc_num_strays_delayed, num_strays_delayed);
@@ -474,7 +465,7 @@ bool StrayManager::_eval_stray(CDentry *dn)
 	for (auto it = in->remote_parents.begin(); it != in->remote_parents.end(); ) {
 	  CDentry *remote_dn = *it;
 	  ++it;
-	  ceph_assert(remote_dn->last != CEPH_NOSNAP);
+	  assert(remote_dn->last != CEPH_NOSNAP);
 	  remote_dn->unlink_remote(remote_dn->get_linkage());
 	}
       }
@@ -500,12 +491,18 @@ bool StrayManager::_eval_stray(CDentry *dn)
       dout(20) << " too many dn refs" << dendl;
       return false;
     }
+    if (delay) {
+      if (!dn->item_stray.is_on_list()) {
+	delayed_eval_stray.push_back(&dn->item_stray);
+	num_strays_delayed++;
+	logger->set(l_mdc_num_strays_delayed, num_strays_delayed);
+      }
     // don't purge multiversion inode with snap data
-    if (in->snaprealm && in->snaprealm->has_past_parents() &&
+    } else if (in->snaprealm && in->snaprealm->has_past_parents() &&
               !in->old_inodes.empty()) {
       // A file with snapshots: we will truncate the HEAD revision
       // but leave the metadata intact.
-      ceph_assert(!in->is_dir());
+      assert(!in->is_dir());
       dout(20) << " file has past parents "
         << in->snaprealm << dendl;
       if (in->is_file() && in->get_projected_inode()->size > 0) {
@@ -539,14 +536,14 @@ void StrayManager::activate()
   purge_queue.activate();
 }
 
-bool StrayManager::eval_stray(CDentry *dn)
+bool StrayManager::eval_stray(CDentry *dn, bool delay)
 {
   // avoid nested eval_stray
   if (dn->state_test(CDentry::STATE_EVALUATINGSTRAY))
       return false;
 
   dn->state_set(CDentry::STATE_EVALUATINGSTRAY);
-  bool ret = _eval_stray(dn);
+  bool ret = _eval_stray(dn, delay);
   dn->state_clear(CDentry::STATE_EVALUATINGSTRAY);
   return ret;
 }
@@ -556,7 +553,7 @@ void StrayManager::eval_remote(CDentry *remote_dn)
   dout(10) << __func__ << " " << *remote_dn << dendl;
 
   CDentry::linkage_t *dnl = remote_dn->get_projected_linkage();
-  ceph_assert(dnl->is_remote());
+  assert(dnl->is_remote());
   CInode *in = dnl->get_inode();
 
   if (!in) {
@@ -571,7 +568,7 @@ void StrayManager::eval_remote(CDentry *remote_dn)
 
   // refers to stray?
   CDentry *primary_dn = in->get_projected_parent_dn();
-  ceph_assert(primary_dn != NULL);
+  assert(primary_dn != NULL);
   if (primary_dn->get_dir()->get_inode()->is_stray()) {
     _eval_stray_remote(primary_dn, remote_dn);
   } else {
@@ -596,13 +593,13 @@ class C_RetryEvalRemote : public StrayManagerContext {
 void StrayManager::_eval_stray_remote(CDentry *stray_dn, CDentry *remote_dn)
 {
   dout(20) << __func__ << " " << *stray_dn << dendl;
-  ceph_assert(stray_dn != NULL);
-  ceph_assert(stray_dn->get_dir()->get_inode()->is_stray());
+  assert(stray_dn != NULL);
+  assert(stray_dn->get_dir()->get_inode()->is_stray());
   CDentry::linkage_t *stray_dnl = stray_dn->get_projected_linkage();
-  ceph_assert(stray_dnl->is_primary());
+  assert(stray_dnl->is_primary());
   CInode *stray_in = stray_dnl->get_inode();
-  ceph_assert(stray_in->inode.nlink >= 1);
-  ceph_assert(stray_in->last == CEPH_NOSNAP);
+  assert(stray_in->inode.nlink >= 1);
+  assert(stray_in->last == CEPH_NOSNAP);
 
   /* If no remote_dn hinted, pick one arbitrarily */
   if (remote_dn == NULL) {
@@ -624,7 +621,7 @@ void StrayManager::_eval_stray_remote(CDentry *stray_dn, CDentry *remote_dn)
       return;
     }
   }
-  ceph_assert(remote_dn->last == CEPH_NOSNAP);
+  assert(remote_dn->last == CEPH_NOSNAP);
   // NOTE: we repeat this check in _rename(), since our submission path is racey.
   if (!remote_dn->is_projected()) {
     if (remote_dn->is_auth()) {
@@ -659,7 +656,7 @@ void StrayManager::reintegrate_stray(CDentry *straydn, CDentry *rdn)
   filepath dst;
   rdn->make_path(dst);
 
-  auto req = MClientRequest::create(CEPH_MDS_OP_RENAME);
+  MClientRequest *req = new MClientRequest(CEPH_MDS_OP_RENAME);
   req->set_filepath(dst);
   req->set_filepath2(src);
   req->set_tid(mds->issue_tid());
@@ -670,9 +667,9 @@ void StrayManager::reintegrate_stray(CDentry *straydn, CDentry *rdn)
 void StrayManager::migrate_stray(CDentry *dn, mds_rank_t to)
 {
   CInode *in = dn->get_projected_linkage()->get_inode();
-  ceph_assert(in);
+  assert(in);
   CInode *diri = dn->dir->get_inode();
-  ceph_assert(diri->is_stray());
+  assert(diri->is_stray());
   dout(10) << "migrate_stray from mds." << MDS_INO_STRAY_OWNER(diri->inode.ino)
 	   << " to mds." << to
 	   << " " << *dn << " " << *in << dendl;
@@ -682,13 +679,13 @@ void StrayManager::migrate_stray(CDentry *dn, mds_rank_t to)
   // rename it to another mds.
   filepath src;
   dn->make_path(src);
-  ceph_assert(src.depth() == 2);
+  assert(src.depth() == 2);
 
   filepath dst(MDS_INO_MDSDIR(to));
   dst.push_dentry(src[0]);
   dst.push_dentry(src[1]);
 
-  auto req = MClientRequest::create(CEPH_MDS_OP_RENAME);
+  MClientRequest *req = new MClientRequest(CEPH_MDS_OP_RENAME);
   req->set_filepath(dst);
   req->set_filepath2(src);
   req->set_tid(mds->issue_tid());
@@ -702,19 +699,19 @@ StrayManager::StrayManager(MDSRank *mds, PurgeQueue &purge_queue_)
     num_strays_delayed(0), num_strays_enqueuing(0),
     purge_queue(purge_queue_)
 {
-  ceph_assert(mds != NULL);
+  assert(mds != NULL);
 }
 
 void StrayManager::truncate(CDentry *dn)
 {
   const CDentry::linkage_t *dnl = dn->get_projected_linkage();
   const CInode *in = dnl->get_inode();
-  ceph_assert(in);
+  assert(in);
   dout(10) << __func__ << ": " << *dn << " " << *in << dendl;
-  ceph_assert(!dn->is_replicated());
+  assert(!dn->is_replicated());
 
   const SnapRealm *realm = in->find_snaprealm();
-  ceph_assert(realm);
+  assert(realm);
   dout(10) << " realm " << *realm << dendl;
   const SnapContext *snapc = &realm->get_snap_context();
 
@@ -725,7 +722,7 @@ void StrayManager::truncate(CDentry *dn)
   // the file has ever been.
   to = std::max(in->inode.max_size_ever, to);
 
-  ceph_assert(to > 0);
+  assert(to > 0);
 
   PurgeItem item;
   item.action = PurgeItem::TRUNCATE_FILE;

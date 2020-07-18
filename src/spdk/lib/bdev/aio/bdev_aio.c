@@ -39,7 +39,7 @@
 #include "spdk/conf.h"
 #include "spdk/env.h"
 #include "spdk/fd.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk/json.h"
 #include "spdk/util.h"
 #include "spdk/string.h"
@@ -47,13 +47,11 @@
 #include "spdk_internal/log.h"
 
 static int bdev_aio_initialize(void);
-static void bdev_aio_fini(void);
 static void aio_free_disk(struct file_disk *fdisk);
 static void bdev_aio_get_spdk_running_config(FILE *fp);
 static TAILQ_HEAD(, file_disk) g_aio_disk_head;
 
 #define SPDK_AIO_QUEUE_DEPTH 128
-#define MAX_EVENTS_PER_POLL 32
 
 static int
 bdev_aio_get_ctx_size(void)
@@ -64,14 +62,10 @@ bdev_aio_get_ctx_size(void)
 static struct spdk_bdev_module aio_if = {
 	.name		= "aio",
 	.module_init	= bdev_aio_initialize,
-	.module_fini	= bdev_aio_fini,
+	.module_fini	= NULL,
 	.config_text	= bdev_aio_get_spdk_running_config,
 	.get_ctx_size	= bdev_aio_get_ctx_size,
-};
-
-struct bdev_aio_group_channel {
-	struct spdk_poller	*poller;
-	int			epfd;
+	.examine	= NULL,
 };
 
 SPDK_BDEV_MODULE_REGISTER(&aio_if)
@@ -131,7 +125,6 @@ bdev_aio_readv(struct file_disk *fdisk, struct spdk_io_channel *ch,
 	io_prep_preadv(iocb, fdisk->fd, iov, iovcnt, offset);
 	iocb->data = aio_task;
 	aio_task->len = nbytes;
-	io_set_eventfd(iocb, aio_ch->efd);
 
 	SPDK_DEBUGLOG(SPDK_LOG_AIO, "read %d iovs size %lu to off: %#lx\n",
 		      iovcnt, nbytes, offset);
@@ -162,7 +155,6 @@ bdev_aio_writev(struct file_disk *fdisk, struct spdk_io_channel *ch,
 	io_prep_pwritev(iocb, fdisk->fd, iov, iovcnt, offset);
 	iocb->data = aio_task;
 	aio_task->len = len;
-	io_set_eventfd(iocb, aio_ch->efd);
 
 	SPDK_DEBUGLOG(SPDK_LOG_AIO, "write %d iovs size %lu from off: %#lx\n",
 		      iovcnt, len, offset);
@@ -182,7 +174,8 @@ bdev_aio_writev(struct file_disk *fdisk, struct spdk_io_channel *ch,
 }
 
 static void
-bdev_aio_flush(struct file_disk *fdisk, struct bdev_aio_task *aio_task)
+bdev_aio_flush(struct file_disk *fdisk, struct bdev_aio_task *aio_task,
+	       uint64_t offset, uint64_t nbytes)
 {
 	int rc = fsync(fdisk->fd);
 
@@ -201,20 +194,14 @@ bdev_aio_destruct(void *ctx)
 	if (rc < 0) {
 		SPDK_ERRLOG("bdev_aio_close() failed\n");
 	}
+	aio_free_disk(fdisk);
 	return rc;
 }
 
 static int
 bdev_aio_initialize_io_channel(struct bdev_aio_io_channel *ch)
 {
-	ch->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-	if (ch->efd == -1) {
-		SPDK_ERRLOG("Cannot create efd\n");
-		return -1;
-	}
-
 	if (io_setup(SPDK_AIO_QUEUE_DEPTH, &ch->io_ctx) < 0) {
-		close(ch->efd);
 		SPDK_ERRLOG("async I/O context setup failure\n");
 		return -1;
 	}
@@ -223,50 +210,39 @@ bdev_aio_initialize_io_channel(struct bdev_aio_io_channel *ch)
 }
 
 static int
-bdev_aio_group_poll(void *arg)
+bdev_aio_poll(void *arg)
 {
-	struct bdev_aio_group_channel *group_ch = arg;
-	struct bdev_aio_io_channel *ch;
-	int nr, i, j, rc, total_nr = 0;
+	struct bdev_aio_io_channel *ch = arg;
+	int nr, i;
 	enum spdk_bdev_io_status status;
 	struct bdev_aio_task *aio_task;
 	struct timespec timeout;
 	struct io_event events[SPDK_AIO_QUEUE_DEPTH];
-	struct epoll_event epevents[MAX_EVENTS_PER_POLL];
 
 	timeout.tv_sec = 0;
 	timeout.tv_nsec = 0;
-	rc = epoll_wait(group_ch->epfd, epevents, MAX_EVENTS_PER_POLL, 0);
-	if (rc == -1) {
-		SPDK_ERRLOG("epoll_wait error(%d): %s on ch=%p\n", errno, spdk_strerror(errno), group_ch);
+
+	nr = io_getevents(ch->io_ctx, 1, SPDK_AIO_QUEUE_DEPTH,
+			  events, &timeout);
+
+	if (nr < 0) {
+		SPDK_ERRLOG("%s: io_getevents returned %d\n", __func__, nr);
 		return -1;
 	}
 
-	for (j = 0; j < rc; j++) {
-		ch = epevents[j].data.ptr;
-		nr = io_getevents(ch->io_ctx, 1, SPDK_AIO_QUEUE_DEPTH,
-				  events, &timeout);
-
-		if (nr < 0) {
-			SPDK_ERRLOG("Returned %d on bdev_aio_io_channel %p\n", nr, ch);
-			continue;
+	for (i = 0; i < nr; i++) {
+		aio_task = events[i].data;
+		if (events[i].res != aio_task->len) {
+			status = SPDK_BDEV_IO_STATUS_FAILED;
+		} else {
+			status = SPDK_BDEV_IO_STATUS_SUCCESS;
 		}
 
-		total_nr += nr;
-		for (i = 0; i < nr; i++) {
-			aio_task = events[i].data;
-			if (events[i].res != aio_task->len) {
-				status = SPDK_BDEV_IO_STATUS_FAILED;
-			} else {
-				status = SPDK_BDEV_IO_STATUS_SUCCESS;
-			}
-
-			spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), status);
-			ch->io_inflight--;
-		}
+		spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), status);
+		ch->io_inflight--;
 	}
 
-	return total_nr;
+	return nr;
 }
 
 static void
@@ -353,7 +329,9 @@ static int _bdev_aio_submit_request(struct spdk_io_channel *ch, struct spdk_bdev
 		return 0;
 	case SPDK_BDEV_IO_TYPE_FLUSH:
 		bdev_aio_flush((struct file_disk *)bdev_io->bdev->ctxt,
-			       (struct bdev_aio_task *)bdev_io->driver_ctx);
+			       (struct bdev_aio_task *)bdev_io->driver_ctx,
+			       bdev_io->u.bdev.offset_blocks * bdev_io->bdev->blocklen,
+			       bdev_io->u.bdev.num_blocks * bdev_io->bdev->blocklen);
 		return 0;
 
 	case SPDK_BDEV_IO_TYPE_RESET:
@@ -391,25 +369,12 @@ static int
 bdev_aio_create_cb(void *io_device, void *ctx_buf)
 {
 	struct bdev_aio_io_channel *ch = ctx_buf;
-	struct bdev_aio_group_channel *group_ch_ctx;
-	struct epoll_event epevent;
 
 	if (bdev_aio_initialize_io_channel(ch) != 0) {
 		return -1;
 	}
 
-	ch->group_ch = spdk_get_io_channel(&aio_if);
-	group_ch_ctx = spdk_io_channel_get_ctx(ch->group_ch);
-
-	epevent.events = EPOLLIN | EPOLLET;
-	epevent.data.ptr = ch;
-	if (epoll_ctl(group_ch_ctx->epfd, EPOLL_CTL_ADD, ch->efd, &epevent)) {
-		close(ch->efd);
-		io_destroy(ch->io_ctx);
-		spdk_put_io_channel(ch->group_ch);
-		SPDK_ERRLOG("epoll_ctl error\n");
-		return -1;
-	}
+	ch->poller = spdk_poller_register(bdev_aio_poll, ch, 0);
 	return 0;
 }
 
@@ -417,15 +382,9 @@ static void
 bdev_aio_destroy_cb(void *io_device, void *ctx_buf)
 {
 	struct bdev_aio_io_channel *io_channel = ctx_buf;
-	struct bdev_aio_group_channel *group_ch_ctx;
-	struct epoll_event event;
 
-	group_ch_ctx = spdk_io_channel_get_ctx(io_channel->group_ch);
-	epoll_ctl(group_ch_ctx->epfd, EPOLL_CTL_DEL, io_channel->efd, &event);
-	spdk_put_io_channel(io_channel->group_ch);
-	close(io_channel->efd);
 	io_destroy(io_channel->io_ctx);
-
+	spdk_poller_unregister(&io_channel->poller);
 }
 
 static struct spdk_io_channel *
@@ -490,30 +449,6 @@ static void aio_free_disk(struct file_disk *fdisk)
 	free(fdisk->filename);
 	free(fdisk->disk.name);
 	free(fdisk);
-}
-
-static int
-bdev_aio_group_create_cb(void *io_device, void *ctx_buf)
-{
-	struct bdev_aio_group_channel *ch = ctx_buf;
-
-	ch->epfd = epoll_create1(0);
-	if (ch->epfd == -1) {
-		SPDK_ERRLOG("cannot create epoll fd\n");
-		return -1;
-	}
-
-	ch->poller = spdk_poller_register(bdev_aio_group_poll, ch, 0);
-	return 0;
-}
-
-static void
-bdev_aio_group_destroy_cb(void *io_device, void *ctx_buf)
-{
-	struct bdev_aio_group_channel *ch = ctx_buf;
-
-	close(ch->epfd);
-	spdk_poller_unregister(&ch->poller);
 }
 
 struct spdk_bdev *
@@ -599,8 +534,7 @@ create_aio_disk(const char *name, const char *filename, uint32_t block_size)
 	fdisk->disk.fn_table = &aio_fn_table;
 
 	spdk_io_device_register(fdisk, bdev_aio_create_cb, bdev_aio_destroy_cb,
-				sizeof(struct bdev_aio_io_channel),
-				fdisk->disk.name);
+				sizeof(struct bdev_aio_io_channel));
 	rc = spdk_bdev_register(&fdisk->disk);
 	if (rc) {
 		spdk_io_device_unregister(fdisk, NULL);
@@ -616,46 +550,6 @@ error_return:
 	return NULL;
 }
 
-static void
-aio_io_device_unregister_cb(void *io_device)
-{
-	struct file_disk *fdisk = io_device;
-	spdk_delete_aio_complete cb_fn = fdisk->delete_cb_fn;
-	void *cb_arg = fdisk->delete_cb_arg;
-
-	aio_free_disk(fdisk);
-	cb_fn(cb_arg, 0);
-}
-
-static void
-aio_bdev_unregister_cb(void *arg, int bdeverrno)
-{
-	struct file_disk *fdisk = arg;
-
-	if (bdeverrno != 0) {
-		fdisk->delete_cb_fn(fdisk->delete_cb_arg, bdeverrno);
-		return;
-	}
-
-	spdk_io_device_unregister(fdisk, aio_io_device_unregister_cb);
-}
-
-void
-delete_aio_disk(struct spdk_bdev *bdev, spdk_delete_aio_complete cb_fn, void *cb_arg)
-{
-	struct file_disk *fdisk;
-
-	if (!bdev || bdev->module != &aio_if) {
-		cb_fn(cb_arg, -ENODEV);
-		return;
-	}
-
-	fdisk = bdev->ctxt;
-	fdisk->delete_cb_fn = cb_fn;
-	fdisk->delete_cb_arg = cb_arg;
-	spdk_bdev_unregister(bdev, aio_bdev_unregister_cb, fdisk);
-}
-
 static int
 bdev_aio_initialize(void)
 {
@@ -664,10 +558,6 @@ bdev_aio_initialize(void)
 	struct spdk_bdev *bdev;
 
 	TAILQ_INIT(&g_aio_disk_head);
-	spdk_io_device_register(&aio_if, bdev_aio_group_create_cb, bdev_aio_group_destroy_cb,
-				sizeof(struct bdev_aio_group_channel),
-				"aio_module");
-
 	sp = spdk_conf_find_section(NULL, "AIO");
 	if (!sp) {
 		return 0;
@@ -708,12 +598,6 @@ bdev_aio_initialize(void)
 	}
 
 	return 0;
-}
-
-static void
-bdev_aio_fini(void)
-{
-	spdk_io_device_unregister(&aio_if, NULL);
 }
 
 static void

@@ -139,7 +139,7 @@ int JournalTool::main(std::vector<const char*> &argv)
   }
  
   auto fs = fsmap->get_filesystem(role_selector.get_ns());
-  ceph_assert(fs != nullptr);
+  assert(fs != nullptr);
   int64_t const pool_id = fs->mds_map.get_metadata_pool();
   dout(4) << "JournalTool: resolving pool " << pool_id << dendl;
   std::string pool_name;
@@ -151,7 +151,7 @@ int JournalTool::main(std::vector<const char*> &argv)
 
   dout(4) << "JournalTool: creating IoCtx.." << dendl;
   r = rados.ioctx_create(pool_name.c_str(), input);
-  ceph_assert(r == 0);
+  assert(r == 0);
   output.dup(input);
 
   // Execution
@@ -288,7 +288,7 @@ int JournalTool::main_header(std::vector<const char*> &argv)
     derr << "Header could not be read!" << dendl;
     return -ENOENT;
   } else {
-    ceph_assert(js.header != NULL);
+    assert(js.header != NULL);
   }
 
   if (argv.size() == 0) {
@@ -317,7 +317,7 @@ int JournalTool::main_header(std::vector<const char*> &argv)
 
     std::string const value_str = *arg;
     arg = argv.erase(arg);
-    ceph_assert(argv.empty());
+    assert(argv.empty());
 
     std::string parse_err;
     uint64_t new_val = strict_strtoll(value_str.c_str(), 0, &parse_err);
@@ -415,7 +415,7 @@ int JournalTool::main_event(std::vector<const char*> &argv)
 				     nullptr)) {
       dout(1) << "Using alternate pool " << arg_str << dendl;
       int r = rados.ioctx_create(arg_str.c_str(), output);
-      ceph_assert(r == 0);
+      assert(r == 0);
       other_pool = true;
     } else {
       cerr << "Unknown argument: '" << *arg << "'" << std::endl;
@@ -452,7 +452,7 @@ int JournalTool::main_event(std::vector<const char*> &argv)
     std::set<inodeno_t> consumed_inos;
     for (JournalScanner::EventMap::iterator i = js.events.begin();
          i != js.events.end(); ++i) {
-      auto& le = i->second.log_event;
+      LogEvent *le = i->second.log_event;
       EMetaBlob const *mb = le->get_metablob();
       if (mb) {
         int scav_r = recover_dentries(*mb, dry_run, &consumed_inos);
@@ -682,12 +682,15 @@ int JournalTool::recover_dentries(
     bool const dry_run,
     std::set<inodeno_t> *consumed_inos)
 {
-  ceph_assert(consumed_inos != NULL);
+  assert(consumed_inos != NULL);
 
   int r = 0;
 
   // Replay fullbits (dentry+inode)
-  for (const auto& frag : metablob.lump_order) {
+  for (list<dirfrag_t>::const_iterator lp = metablob.lump_order.begin();
+       lp != metablob.lump_order.end(); ++lp)
+  {
+    dirfrag_t const &frag = *lp;
     EMetaBlob::dirlump const &lump = metablob.lump_map.find(frag)->second;
     lump._decode_bits();
     object_t frag_oid = InodeStore::get_object_name(frag.ino, frag.frag, "");
@@ -714,7 +717,7 @@ int JournalTool::recover_dentries(
     } else if (r == 0) {
       // Conditionally update existing omap header
       fnode_t old_fnode;
-      auto old_fnode_iter = old_fnode_bl.cbegin();
+      bufferlist::iterator old_fnode_iter = old_fnode_bl.begin();
       try {
         old_fnode.decode(old_fnode_iter);
         dout(4) << "frag " << frag_oid.name << " fnode old v" <<
@@ -750,7 +753,12 @@ int JournalTool::recover_dentries(
     std::set<std::string> read_keys;
 
     // Compose list of potentially-existing dentries we would like to fetch
-    for (const auto& fb : lump.get_dfull()) {
+    list<ceph::shared_ptr<EMetaBlob::fullbit> > const &fb_list =
+      lump.get_dfull();
+    for (list<ceph::shared_ptr<EMetaBlob::fullbit> >::const_iterator fbi =
+        fb_list.begin(); fbi != fb_list.end(); ++fbi) {
+      EMetaBlob::fullbit const &fb = *(*fbi);
+
       // Get a key like "foobar_head"
       std::string key;
       dentry_key_t dn_key(fb.dnlast, fb.dn.c_str());
@@ -758,7 +766,12 @@ int JournalTool::recover_dentries(
       read_keys.insert(key);
     }
 
-    for(const auto& rb : lump.get_dremote()) {
+    list<EMetaBlob::remotebit> const &rb_list =
+      lump.get_dremote();
+    for (list<EMetaBlob::remotebit>::const_iterator rbi =
+        rb_list.begin(); rbi != rb_list.end(); ++rbi) {
+      EMetaBlob::remotebit const &rb = *rbi;
+
       // Get a key like "foobar_head"
       std::string key;
       dentry_key_t dn_key(rb.dnlast, rb.dn.c_str());
@@ -766,7 +779,8 @@ int JournalTool::recover_dentries(
       read_keys.insert(key);
     }
 
-    for (const auto& nb : lump.get_dnull()) {
+    list<EMetaBlob::nullbit> const &nb_list = lump.get_dnull();
+    for (auto& nb : nb_list) {
       // Get a key like "foobar_head"
       std::string key;
       dentry_key_t dn_key(nb.dnlast, nb.dn.c_str());
@@ -788,7 +802,10 @@ int JournalTool::recover_dentries(
 
     // Compose list of dentries we will write back
     std::map<std::string, bufferlist> write_vals;
-    for (const auto& fb : lump.get_dfull()) {
+    for (list<ceph::shared_ptr<EMetaBlob::fullbit> >::const_iterator fbi =
+        fb_list.begin(); fbi != fb_list.end(); ++fbi) {
+      EMetaBlob::fullbit const &fb = *(*fbi);
+
       // Get a key like "foobar_head"
       std::string key;
       dentry_key_t dn_key(fb.dnlast, fb.dn.c_str());
@@ -805,7 +822,7 @@ int JournalTool::recover_dentries(
         dout(4) << "dentry exists, checking versions..." << dendl;
         bufferlist &old_dentry = read_vals[key];
         // Decode dentry+inode
-        auto q = old_dentry.cbegin();
+        bufferlist::iterator q = old_dentry.begin();
 
         snapid_t dnfirst;
         decode(dnfirst, q);
@@ -854,7 +871,10 @@ int JournalTool::recover_dentries(
       }
     }
 
-    for(const auto& rb : lump.get_dremote()) {
+    for (list<EMetaBlob::remotebit>::const_iterator rbi =
+        rb_list.begin(); rbi != rb_list.end(); ++rbi) {
+      EMetaBlob::remotebit const &rb = *rbi;
+
       // Get a key like "foobar_head"
       std::string key;
       dentry_key_t dn_key(rb.dnlast, rb.dn.c_str());
@@ -871,7 +891,7 @@ int JournalTool::recover_dentries(
         dout(4) << "dentry exists, checking versions..." << dendl;
         bufferlist &old_dentry = read_vals[key];
         // Decode dentry+inode
-        auto q = old_dentry.cbegin();
+        bufferlist::iterator q = old_dentry.begin();
 
         snapid_t dnfirst;
         decode(dnfirst, q);
@@ -915,7 +935,7 @@ int JournalTool::recover_dentries(
     }
 
     std::set<std::string> null_vals;
-    for (const auto& nb : lump.get_dnull()) {
+    for (auto& nb : nb_list) {
       std::string key;
       dentry_key_t dn_key(nb.dnlast, nb.dn.c_str());
       dn_key.encode(key);
@@ -927,7 +947,7 @@ int JournalTool::recover_dentries(
       if (it != read_vals.end()) {
 	dout(4) << "dentry exists, will remove" << dendl;
 
-	auto q = it->second.cbegin();
+	bufferlist::iterator q = it->second.begin();
 	snapid_t dnfirst;
 	decode(dnfirst, q);
 	char dentry_type;
@@ -983,7 +1003,9 @@ int JournalTool::recover_dentries(
    * important because clients use them to infer completeness
    * of directories
    */
-  for (const auto& fb : metablob.roots) {
+  for (list<ceph::shared_ptr<EMetaBlob::fullbit> >::const_iterator p =
+       metablob.roots.begin(); p != metablob.roots.end(); ++p) {
+    EMetaBlob::fullbit const &fb = *(*p);
     inodeno_t ino = fb.inode.ino;
     dout(4) << "updating root 0x" << std::hex << ino << std::dec << dendl;
 
@@ -1001,7 +1023,7 @@ int JournalTool::recover_dentries(
       InodeStore old_inode;
       dout(4) << "root exists, will modify (" << old_root_ino_bl.length()
         << ")" << dendl;
-      auto inode_bl_iter = old_root_ino_bl.cbegin(); 
+      bufferlist::iterator inode_bl_iter = old_root_ino_bl.begin(); 
       std::string magic;
       decode(magic, inode_bl_iter);
       if (magic == CEPH_FS_ONDISK_MAGIC) {
@@ -1054,11 +1076,12 @@ int JournalTool::erase_region(JournalScanner const &js, uint64_t const pos, uint
   // of an ENoOp, and our trailing start ptr.  Calculate how much padding
   // is needed inside the ENoOp to make up the difference.
   bufferlist tmp;
+  ENoOp enoop(0);
+  PurgeItem pi;
+
   if (type == "mdlog") {
-    ENoOp enoop(0);
     enoop.encode_with_header(tmp, CEPH_FEATURES_SUPPORTED_DEFAULT);
   } else if (type == "purge_queue") {
-    PurgeItem pi;
     pi.encode(tmp);
   }
 
@@ -1076,10 +1099,9 @@ int JournalTool::erase_region(JournalScanner const &js, uint64_t const pos, uint
   bufferlist entry;
   if (type == "mdlog") {
     // Serialize an ENoOp with the correct amount of padding
-    ENoOp enoop(padding);
+    enoop = ENoOp(padding);
     enoop.encode_with_header(entry, CEPH_FEATURES_SUPPORTED_DEFAULT);
   } else if (type == "purge_queue") {
-    PurgeItem pi;
     pi.pad_size = padding;
     pi.encode(entry);
   }
@@ -1089,11 +1111,11 @@ int JournalTool::erase_region(JournalScanner const &js, uint64_t const pos, uint
   stream.write(entry, &log_data, pos);
 
   dout(4) << "erase_region data length " << log_data.length() << dendl;
-  ceph_assert(log_data.length() == length);
+  assert(log_data.length() == length);
 
   // Write log stream region to RADOS
   // FIXME: get object size somewhere common to scan_events
-  uint32_t object_size = g_conf()->mds_log_segment_size;
+  uint32_t object_size = g_conf->mds_log_segment_size;
   if (object_size == 0) {
     // Default layout object size
     object_size = file_layout_t::get_default().object_size;
@@ -1141,7 +1163,7 @@ void JournalTool::encode_fullbit_as_inode(
   const bool bare,
   bufferlist *out_bl)
 {
-  ceph_assert(out_bl != NULL);
+  assert(out_bl != NULL);
 
   // Compose InodeStore
   InodeStore new_inode;
@@ -1204,7 +1226,7 @@ int JournalTool::consume_inos(const std::set<inodeno_t> &inos)
 
     // Deserialize InoTable
     version_t inotable_ver;
-    auto q = inotable_bl.cbegin();
+    bufferlist::iterator q = inotable_bl.begin();
     decode(inotable_ver, q);
     InoTable ino_table(NULL);
     ino_table.decode(q);

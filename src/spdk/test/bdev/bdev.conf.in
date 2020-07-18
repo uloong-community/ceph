@@ -3,8 +3,8 @@
   PT Malloc3 TestPT
 
 [Malloc]
-  NumberOfLuns 7
-  LunSizeInMB 32
+  NumberOfLuns 4
+  LunSizeInMB 64
 
 [Split]
   # Split Malloc1 into two auto-sized halves
@@ -18,9 +18,12 @@
   AIO /dev/ram0 AIO0
   AIO /tmp/aiofile AIO1 2048
 
+[Ioat]
+  Disable Yes
+
 [QoS]
   # QoS section defines limitation on performance
-  # metric like IOPS and bandwidth
+  # metric like IOPS
   #
   # Format: Limit_IOPS Bdev_Name IOPS_Limit_Value
   #
@@ -29,16 +32,3 @@
   #
   # Assign 20000 IOPS for the Malloc0 block device
   Limit_IOPS Malloc0 20000
-  #
-  # Bandwidth limit must be 10 (MB) or greater and be
-  # multiple of 10
-  # Assign 100 (MB) bandwidth for the Malloc3 block
-  # device
-  Limit_BPS Malloc3 100
-
-[RAID0]
-  Name raid0
-  StripSize 64
-  NumDevices 2
-  RaidLevel 0
-  Devices Malloc4 Malloc5

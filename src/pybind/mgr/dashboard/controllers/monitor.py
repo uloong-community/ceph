@@ -3,15 +3,17 @@ from __future__ import absolute_import
 
 import json
 
-from . import ApiController, Endpoint, BaseController, ReadPermission
+import cherrypy
+
+from . import ApiController, AuthRequired, BaseController
 from .. import mgr
-from ..security import Scope
 
 
-@ApiController('/monitor', Scope.MONITOR)
+@ApiController('monitor')
+@AuthRequired()
 class Monitor(BaseController):
-    @Endpoint()
-    @ReadPermission
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
     def __call__(self):
         in_quorum, out_quorum = [], []
 

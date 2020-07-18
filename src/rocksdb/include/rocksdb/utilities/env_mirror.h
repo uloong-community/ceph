@@ -19,8 +19,8 @@
 
 #ifndef ROCKSDB_LITE
 
-#include <algorithm>
 #include <iostream>
+#include <algorithm>
 #include <vector>
 #include "rocksdb/env.h"
 
@@ -31,32 +31,37 @@ class RandomAccessFileMirror;
 class WritableFileMirror;
 
 class EnvMirror : public EnvWrapper {
-  Env *a_, *b_;
+  Env* a_, *b_;
   bool free_a_, free_b_;
 
  public:
-  EnvMirror(Env* a, Env* b, bool free_a = false, bool free_b = false)
-      : EnvWrapper(a), a_(a), b_(b), free_a_(free_a), free_b_(free_b) {}
+  EnvMirror(Env* a, Env* b, bool free_a=false, bool free_b=false)
+    : EnvWrapper(a),
+      a_(a),
+      b_(b),
+      free_a_(free_a),
+      free_b_(free_b) {}
   ~EnvMirror() {
-    if (free_a_) delete a_;
-    if (free_b_) delete b_;
+    if (free_a_)
+      delete a_;
+    if (free_b_)
+      delete b_;
   }
 
-  Status NewSequentialFile(const std::string& f,
-                           std::unique_ptr<SequentialFile>* r,
+  Status NewSequentialFile(const std::string& f, unique_ptr<SequentialFile>* r,
                            const EnvOptions& options) override;
   Status NewRandomAccessFile(const std::string& f,
-                             std::unique_ptr<RandomAccessFile>* r,
+                             unique_ptr<RandomAccessFile>* r,
                              const EnvOptions& options) override;
-  Status NewWritableFile(const std::string& f, std::unique_ptr<WritableFile>* r,
+  Status NewWritableFile(const std::string& f, unique_ptr<WritableFile>* r,
                          const EnvOptions& options) override;
   Status ReuseWritableFile(const std::string& fname,
                            const std::string& old_fname,
-                           std::unique_ptr<WritableFile>* r,
+                           unique_ptr<WritableFile>* r,
                            const EnvOptions& options) override;
   virtual Status NewDirectory(const std::string& name,
-                              std::unique_ptr<Directory>* result) override {
-    std::unique_ptr<Directory> br;
+                              unique_ptr<Directory>* result) override {
+    unique_ptr<Directory> br;
     Status as = a_->NewDirectory(name, result);
     Status bs = b_->NewDirectory(name, &br);
     assert(as == bs);
@@ -151,12 +156,12 @@ class EnvMirror : public EnvWrapper {
 
   class FileLockMirror : public FileLock {
    public:
-    FileLock *a_, *b_;
+    FileLock* a_, *b_;
     FileLockMirror(FileLock* a, FileLock* b) : a_(a), b_(b) {}
   };
 
   Status LockFile(const std::string& f, FileLock** l) override {
-    FileLock *al, *bl;
+    FileLock* al, *bl;
     Status as = a_->LockFile(f, &al);
     Status bs = b_->LockFile(f, &bl);
     assert(as == bs);

@@ -19,16 +19,14 @@
 
 #include "include/types.h"
 
-class MMonGetMap : public MessageInstance<MMonGetMap> {
-public:
-  friend factory;
-
-  MMonGetMap() : MessageInstance(CEPH_MSG_MON_GET_MAP) { }
+class MMonGetMap : public Message {
+ public:
+  MMonGetMap() : Message(CEPH_MSG_MON_GET_MAP) { }
 private:
   ~MMonGetMap() override {}
 
 public:
-  std::string_view get_type_name() const override { return "mon_getmap"; }
+  const char *get_type_name() const override { return "mon_getmap"; }
   
   void encode_payload(uint64_t features) override { }
   void decode_payload() override { }

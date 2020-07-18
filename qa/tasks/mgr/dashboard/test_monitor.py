@@ -1,18 +1,11 @@
 # -*- coding: utf-8 -*-
 from __future__ import absolute_import
 
-from .helper import DashboardTestCase
+from .helper import DashboardTestCase, authenticate
 
 
 class MonitorTest(DashboardTestCase):
-    AUTH_ROLES = ['cluster-manager']
-
-    @DashboardTestCase.RunAs('test', 'test', ['block-manager'])
-    def test_access_permissions(self):
-        self._get('/api/monitor')
-        self.assertStatus(403)
-
-
+    @authenticate
     def test_monitor_default(self):
         data = self._get("/api/monitor")
         self.assertStatus(200)

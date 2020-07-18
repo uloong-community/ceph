@@ -33,7 +33,7 @@
 
 #include "spdk_cunit.h"
 #include "spdk/blob.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk/util.h"
 
 #include "common/lib/test_env.c"
@@ -73,12 +73,10 @@ int g_lvolerrno;
 int g_lvserrno;
 int g_close_super_status;
 int g_resize_rc;
-int g_inflate_rc;
 bool g_lvs_rename_blob_open_error = false;
 struct spdk_lvol_store *g_lvol_store;
 struct spdk_lvol *g_lvol;
 spdk_blob_id g_blobid = 1;
-struct spdk_io_channel *g_io_channel;
 
 struct spdk_blob_store {
 	struct spdk_bs_opts	bs_opts;
@@ -93,18 +91,6 @@ struct lvol_ut_bs_dev {
 	int			load_status;
 	struct spdk_blob_store	*bs;
 };
-
-void spdk_bs_inflate_blob(struct spdk_blob_store *bs, struct spdk_io_channel *channel,
-			  spdk_blob_id blobid, spdk_blob_op_complete cb_fn, void *cb_arg)
-{
-	cb_fn(cb_arg, g_inflate_rc);
-}
-
-void spdk_bs_blob_decouple_parent(struct spdk_blob_store *bs, struct spdk_io_channel *channel,
-				  spdk_blob_id blobid, spdk_blob_op_complete cb_fn, void *cb_arg)
-{
-	cb_fn(cb_arg, g_inflate_rc);
-}
 
 void
 spdk_bs_iter_next(struct spdk_blob_store *bs, struct spdk_blob *b,
@@ -180,22 +166,7 @@ spdk_bs_load(struct spdk_bs_dev *dev, struct spdk_bs_opts *opts,
 
 struct spdk_io_channel *spdk_bs_alloc_io_channel(struct spdk_blob_store *bs)
 {
-	if (g_io_channel == NULL) {
-		g_io_channel = calloc(1, sizeof(struct spdk_io_channel));
-		SPDK_CU_ASSERT_FATAL(g_io_channel != NULL);
-	}
-	g_io_channel->ref++;
-	return g_io_channel;
-}
-
-void spdk_bs_free_io_channel(struct spdk_io_channel *channel)
-{
-	g_io_channel->ref--;
-	if (g_io_channel->ref == 0) {
-		free(g_io_channel);
-		g_io_channel = NULL;
-	}
-	return;
+	return NULL;
 }
 
 int
@@ -229,13 +200,6 @@ spdk_blob_get_xattr_value(struct spdk_blob *blob, const char *name,
 	}
 
 	return -ENOENT;
-}
-
-int
-spdk_blob_get_clones(struct spdk_blob_store *bs, spdk_blob_id blobid, spdk_blob_id *ids,
-		     size_t *count)
-{
-	return 0;
 }
 
 uint64_t
@@ -1851,7 +1815,6 @@ static void lvol_refcnt(void)
 {
 	struct lvol_ut_bs_dev dev;
 	struct spdk_lvs_opts opts;
-	struct spdk_lvol *lvol;
 	int rc = 0;
 
 	init_dev(&dev);
@@ -1873,26 +1836,24 @@ static void lvol_refcnt(void)
 	SPDK_CU_ASSERT_FATAL(g_lvol != NULL);
 	CU_ASSERT(g_lvol->ref_count == 1);
 
-	lvol = g_lvol;
 	spdk_lvol_open(g_lvol, lvol_op_with_handle_complete, NULL);
-	SPDK_CU_ASSERT_FATAL(g_lvol != NULL);
-	CU_ASSERT(lvol->ref_count == 2);
+	CU_ASSERT(g_lvol->ref_count == 2);
 
 	/* Trying to destroy lvol while its open should fail */
-	spdk_lvol_destroy(lvol, lvol_op_complete, NULL);
+	spdk_lvol_destroy(g_lvol, lvol_op_complete, NULL);
 	CU_ASSERT(g_lvolerrno != 0);
 
-	spdk_lvol_close(lvol, lvol_op_complete, NULL);
-	CU_ASSERT(lvol->ref_count == 1);
+	spdk_lvol_close(g_lvol, lvol_op_complete, NULL);
+	CU_ASSERT(g_lvol->ref_count == 1);
 	CU_ASSERT(g_lvolerrno == 0);
 
-	spdk_lvol_close(lvol, lvol_op_complete, NULL);
-	CU_ASSERT(lvol->ref_count == 0);
+	spdk_lvol_close(g_lvol, lvol_op_complete, NULL);
+	CU_ASSERT(g_lvol->ref_count == 0);
 	CU_ASSERT(g_lvolerrno == 0);
 
 	/* Try to close already closed lvol */
-	spdk_lvol_close(lvol, lvol_op_complete, NULL);
-	CU_ASSERT(lvol->ref_count == 0);
+	spdk_lvol_close(g_lvol, lvol_op_complete, NULL);
+	CU_ASSERT(g_lvol->ref_count == 0);
 	CU_ASSERT(g_lvolerrno != 0);
 
 	g_lvserrno = -1;
@@ -1963,112 +1924,6 @@ lvol_create_thin_provisioned(void)
 	spdk_free_thread();
 }
 
-static void
-lvol_inflate(void)
-{
-	struct lvol_ut_bs_dev dev;
-	struct spdk_lvs_opts opts;
-	int rc = 0;
-
-	init_dev(&dev);
-
-	spdk_allocate_thread(_lvol_send_msg, NULL, NULL, NULL, NULL);
-
-	spdk_lvs_opts_init(&opts);
-	snprintf(opts.name, sizeof(opts.name), "lvs");
-
-	g_lvserrno = -1;
-	rc = spdk_lvs_init(&dev.bs_dev, &opts, lvol_store_op_with_handle_complete, NULL);
-	CU_ASSERT(rc == 0);
-	CU_ASSERT(g_lvserrno == 0);
-	SPDK_CU_ASSERT_FATAL(g_lvol_store != NULL);
-
-	spdk_lvol_create(g_lvol_store, "lvol", 10, false, lvol_op_with_handle_complete, NULL);
-	CU_ASSERT(g_lvserrno == 0);
-	SPDK_CU_ASSERT_FATAL(g_lvol != NULL);
-
-	g_inflate_rc = -1;
-	spdk_lvol_inflate(g_lvol, lvol_op_complete, NULL);
-	CU_ASSERT(g_lvolerrno != 0);
-
-	g_inflate_rc = 0;
-	spdk_lvol_inflate(g_lvol, lvol_op_complete, NULL);
-	CU_ASSERT(g_lvolerrno == 0);
-
-	spdk_lvol_close(g_lvol, close_cb, NULL);
-	CU_ASSERT(g_lvserrno == 0);
-	spdk_lvol_destroy(g_lvol, destroy_cb, NULL);
-	CU_ASSERT(g_lvserrno == 0);
-
-	g_lvserrno = -1;
-	rc = spdk_lvs_unload(g_lvol_store, lvol_store_op_complete, NULL);
-	CU_ASSERT(rc == 0);
-	CU_ASSERT(g_lvserrno == 0);
-	g_lvol_store = NULL;
-
-	free_dev(&dev);
-
-	/* Make sure that all references to the io_channel was closed after
-	 * inflate call
-	 */
-	CU_ASSERT(g_io_channel == NULL);
-
-	spdk_free_thread();
-}
-
-static void
-lvol_decouple_parent(void)
-{
-	struct lvol_ut_bs_dev dev;
-	struct spdk_lvs_opts opts;
-	int rc = 0;
-
-	init_dev(&dev);
-
-	spdk_allocate_thread(_lvol_send_msg, NULL, NULL, NULL, NULL);
-
-	spdk_lvs_opts_init(&opts);
-	snprintf(opts.name, sizeof(opts.name), "lvs");
-
-	g_lvserrno = -1;
-	rc = spdk_lvs_init(&dev.bs_dev, &opts, lvol_store_op_with_handle_complete, NULL);
-	CU_ASSERT(rc == 0);
-	CU_ASSERT(g_lvserrno == 0);
-	SPDK_CU_ASSERT_FATAL(g_lvol_store != NULL);
-
-	spdk_lvol_create(g_lvol_store, "lvol", 10, false, lvol_op_with_handle_complete, NULL);
-	CU_ASSERT(g_lvserrno == 0);
-	SPDK_CU_ASSERT_FATAL(g_lvol != NULL);
-
-	g_inflate_rc = -1;
-	spdk_lvol_decouple_parent(g_lvol, lvol_op_complete, NULL);
-	CU_ASSERT(g_lvolerrno != 0);
-
-	g_inflate_rc = 0;
-	spdk_lvol_decouple_parent(g_lvol, lvol_op_complete, NULL);
-	CU_ASSERT(g_lvolerrno == 0);
-
-	spdk_lvol_close(g_lvol, close_cb, NULL);
-	CU_ASSERT(g_lvserrno == 0);
-	spdk_lvol_destroy(g_lvol, destroy_cb, NULL);
-	CU_ASSERT(g_lvserrno == 0);
-
-	g_lvserrno = -1;
-	rc = spdk_lvs_unload(g_lvol_store, lvol_store_op_complete, NULL);
-	CU_ASSERT(rc == 0);
-	CU_ASSERT(g_lvserrno == 0);
-	g_lvol_store = NULL;
-
-	free_dev(&dev);
-
-	/* Make sure that all references to the io_channel was closed after
-	 * inflate call
-	 */
-	CU_ASSERT(g_io_channel == NULL);
-
-	spdk_free_thread();
-}
-
 int main(int argc, char **argv)
 {
 	CU_pSuite	suite = NULL;
@@ -2110,9 +1965,7 @@ int main(int argc, char **argv)
 		CU_add_test(suite, "lvol_names", lvol_names) == NULL ||
 		CU_add_test(suite, "lvol_create_thin_provisioned", lvol_create_thin_provisioned) == NULL ||
 		CU_add_test(suite, "lvol_rename", lvol_rename) == NULL ||
-		CU_add_test(suite, "lvs_rename", lvs_rename) == NULL ||
-		CU_add_test(suite, "lvol_inflate", lvol_inflate) == NULL ||
-		CU_add_test(suite, "lvol_decouple_parent", lvol_decouple_parent) == NULL
+		CU_add_test(suite, "lvs_rename", lvs_rename) == NULL
 	) {
 		CU_cleanup_registry();
 		return CU_get_error();

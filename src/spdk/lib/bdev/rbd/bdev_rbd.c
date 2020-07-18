@@ -42,19 +42,17 @@
 #include "spdk/conf.h"
 #include "spdk/env.h"
 #include "spdk/bdev.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk/json.h"
 #include "spdk/string.h"
 #include "spdk/util.h"
 
-#include "spdk/bdev_module.h"
+#include "spdk_internal/bdev.h"
 #include "spdk_internal/log.h"
 
 #define SPDK_RBD_QUEUE_DEPTH 128
 
 static int bdev_rbd_count = 0;
-
-#define BDEV_RBD_POLL_US 50
 
 struct bdev_rbd {
 	struct spdk_bdev disk;
@@ -115,9 +113,8 @@ bdev_rados_context_init(const char *rbd_pool_name, rados_t *cluster,
 
 	ret = rados_connect(*cluster);
 	if (ret < 0) {
-		SPDK_ERRLOG("Failed to connect to rbd_pool\n");
+		SPDK_ERRLOG("Failed to connect rbd_pool\n");
 		rados_shutdown(*cluster);
-		return -1;
 	}
 
 	ret = rados_ioctx_create(*cluster, rbd_pool_name, io_ctx);
@@ -142,7 +139,7 @@ bdev_rbd_init(const char *rbd_pool_name, const char *rbd_name, rbd_image_info_t 
 	ret = bdev_rados_context_init(rbd_pool_name, &cluster, &io_ctx);
 	if (ret < 0) {
 		SPDK_ERRLOG("Failed to create rados context for rbd_pool=%s\n",
-			    rbd_pool_name);
+			    rbd_name);
 		return -1;
 	}
 
@@ -158,7 +155,6 @@ bdev_rbd_init(const char *rbd_pool_name, const char *rbd_name, rbd_image_info_t 
 		goto err;
 	}
 
-	rados_ioctx_destroy(io_ctx);
 	return 0;
 err:
 	rados_ioctx_destroy(io_ctx);
@@ -312,8 +308,6 @@ static int
 bdev_rbd_destruct(void *ctx)
 {
 	struct bdev_rbd *rbd = ctx;
-
-	spdk_io_device_unregister(rbd, NULL);
 
 	bdev_rbd_free(rbd);
 	return 0;
@@ -517,7 +511,7 @@ bdev_rbd_create_cb(void *io_device, void *ctx_buf)
 		goto err;
 	}
 
-	ch->poller = spdk_poller_register(bdev_rbd_io_poll, ch, BDEV_RBD_POLL_US);
+	ch->poller = spdk_poller_register(bdev_rbd_io_poll, ch, 0);
 
 	return 0;
 
@@ -650,8 +644,7 @@ spdk_bdev_rbd_create(const char *name, const char *pool_name, const char *rbd_na
 
 	spdk_io_device_register(rbd, bdev_rbd_create_cb,
 				bdev_rbd_destroy_cb,
-				sizeof(struct bdev_rbd_io_channel),
-				rbd_name);
+				sizeof(struct bdev_rbd_io_channel));
 	ret = spdk_bdev_register(&rbd->disk);
 	if (ret) {
 		spdk_io_device_unregister(rbd, NULL);
@@ -660,17 +653,6 @@ spdk_bdev_rbd_create(const char *name, const char *pool_name, const char *rbd_na
 	}
 
 	return &rbd->disk;
-}
-
-void
-spdk_bdev_rbd_delete(struct spdk_bdev *bdev, spdk_delete_rbd_complete cb_fn, void *cb_arg)
-{
-	if (!bdev || bdev->module != &rbd_if) {
-		cb_fn(cb_arg, -ENODEV);
-		return;
-	}
-
-	spdk_bdev_unregister(bdev, cb_fn, cb_arg);
 }
 
 static int

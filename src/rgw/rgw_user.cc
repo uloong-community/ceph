@@ -12,7 +12,6 @@
 #include "common/ceph_json.h"
 #include "common/RWLock.h"
 #include "rgw_rados.h"
-#include "rgw_zone.h"
 #include "rgw_acl.h"
 
 #include "include/types.h"
@@ -25,16 +24,12 @@
 #include "rgw_bucket.h"
 #include "rgw_quota.h"
 
-#include "services/svc_zone.h"
-#include "services/svc_sys_obj.h"
-#include "services/svc_sys_obj_cache.h"
-
 #define dout_subsys ceph_subsys_rgw
 
 
 
 static RGWMetadataHandler *user_meta_handler = NULL;
-extern void op_type_to_str(uint32_t mask, char *buf, int len);
+
 
 /**
  * Get the anonymous (ie, unauthenticated) user info.
@@ -53,7 +48,7 @@ int rgw_user_sync_all_stats(RGWRados *store, const rgw_user& user_id)
   bool is_truncated = false;
   string marker;
   int ret;
-  RGWSysObjectCtx obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   do {
     RGWUserBuckets user_buckets;
@@ -215,7 +210,7 @@ int rgw_store_user_info(RGWRados *store,
   if (!info.user_email.empty()) {
     if (!old_info ||
         old_info->user_email.compare(info.user_email) != 0) { /* only if new index changed */
-      ret = rgw_put_system_obj(store, store->svc.zone->get_zone_params().user_email_pool, info.user_email,
+      ret = rgw_put_system_obj(store, store->get_zone_params().user_email_pool, info.user_email,
                                link_bl, exclusive, NULL, real_time());
       if (ret < 0)
         return ret;
@@ -229,7 +224,7 @@ int rgw_store_user_info(RGWRados *store,
       if (old_info && old_info->access_keys.count(iter->first) != 0)
 	continue;
 
-      ret = rgw_put_system_obj(store, store->svc.zone->get_zone_params().user_keys_pool, k.id,
+      ret = rgw_put_system_obj(store, store->get_zone_params().user_keys_pool, k.id,
                                link_bl, exclusive, NULL, real_time());
       if (ret < 0)
         return ret;
@@ -242,7 +237,7 @@ int rgw_store_user_info(RGWRados *store,
     if (old_info && old_info->swift_keys.count(siter->first) != 0)
       continue;
 
-    ret = rgw_put_system_obj(store, store->svc.zone->get_zone_params().user_swift_pool, k.id,
+    ret = rgw_put_system_obj(store, store->get_zone_params().user_swift_pool, k.id,
                              link_bl, exclusive, NULL, real_time());
     if (ret < 0)
       return ret;
@@ -261,7 +256,7 @@ static RGWChainedCacheImpl<user_info_entry> uinfo_cache;
 
 int rgw_get_user_info_from_index(RGWRados * const store,
                                  const string& key,
-                                 const rgw_pool& pool,
+                                 rgw_pool& pool,
                                  RGWUserInfo& info,
                                  RGWObjVersionTracker * const objv_tracker,
                                  real_time * const pmtime)
@@ -278,7 +273,7 @@ int rgw_get_user_info_from_index(RGWRados * const store,
   user_info_entry e;
   bufferlist bl;
   RGWUID uid;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   int ret = rgw_get_system_obj(store, obj_ctx, pool, key, bl, NULL, &e.mtime);
   if (ret < 0)
@@ -286,7 +281,7 @@ int rgw_get_user_info_from_index(RGWRados * const store,
 
   rgw_cache_entry_info cache_info;
 
-  auto iter = bl.cbegin();
+  bufferlist::iterator iter = bl.begin();
   try {
     decode(uid, iter);
     int ret = rgw_get_user_info_by_uid(store, uid.user_id, e.info, &e.objv_tracker, NULL, &cache_info);
@@ -298,7 +293,7 @@ int rgw_get_user_info_from_index(RGWRados * const store,
     return -EIO;
   }
 
-  uinfo_cache.put(store->svc.cache, key, &e, { &cache_info });
+  uinfo_cache.put(store, key, &e, { &cache_info });
 
   info = e.info;
   if (objv_tracker)
@@ -324,14 +319,14 @@ int rgw_get_user_info_by_uid(RGWRados *store,
   bufferlist bl;
   RGWUID user_id;
 
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
   string oid = uid.to_str();
-  int ret = rgw_get_system_obj(store, obj_ctx, store->svc.zone->get_zone_params().user_uid_pool, oid, bl, objv_tracker, pmtime, pattrs, cache_info);
+  int ret = rgw_get_system_obj(store, obj_ctx, store->get_zone_params().user_uid_pool, oid, bl, objv_tracker, pmtime, pattrs, cache_info);
   if (ret < 0) {
     return ret;
   }
 
-  auto iter = bl.cbegin();
+  bufferlist::iterator iter = bl.begin();
   try {
     decode(user_id, iter);
     if (user_id.user_id.compare(uid) != 0) {
@@ -356,7 +351,7 @@ int rgw_get_user_info_by_uid(RGWRados *store,
 int rgw_get_user_info_by_email(RGWRados *store, string& email, RGWUserInfo& info,
                                RGWObjVersionTracker *objv_tracker, real_time *pmtime)
 {
-  return rgw_get_user_info_from_index(store, email, store->svc.zone->get_zone_params().user_email_pool, info, objv_tracker, pmtime);
+  return rgw_get_user_info_from_index(store, email, store->get_zone_params().user_email_pool, info, objv_tracker, pmtime);
 }
 
 /**
@@ -370,7 +365,7 @@ extern int rgw_get_user_info_by_swift(RGWRados * const store,
                                       real_time * const pmtime)
 {
   return rgw_get_user_info_from_index(store, swift_name,
-                                      store->svc.zone->get_zone_params().user_swift_pool,
+                                      store->get_zone_params().user_swift_pool,
                                       info, objv_tracker, pmtime);
 }
 
@@ -385,7 +380,7 @@ extern int rgw_get_user_info_by_access_key(RGWRados* store,
                                            real_time *pmtime)
 {
   return rgw_get_user_info_from_index(store, access_key,
-                                      store->svc.zone->get_zone_params().user_keys_pool,
+                                      store->get_zone_params().user_keys_pool,
                                       info, objv_tracker, pmtime);
 }
 
@@ -394,22 +389,20 @@ int rgw_get_user_attrs_by_uid(RGWRados *store,
                               map<string, bufferlist>& attrs,
                               RGWObjVersionTracker *objv_tracker)
 {
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_uid_pool, user_id.to_str());
-  auto src = obj_ctx.get_obj(obj);
+  RGWObjectCtx obj_ctx(store);
+  rgw_raw_obj obj(store->get_zone_params().user_uid_pool, user_id.to_str());
+  RGWRados::SystemObject src(store, obj_ctx, obj);
+  RGWRados::SystemObject::Read rop(&src);
 
-  return src.rop()
-            .set_attrs(&attrs)
-            .set_objv_tracker(objv_tracker)
-            .stat();
+  rop.stat_params.attrs = &attrs;
+  return rop.stat(objv_tracker);
 }
 
 int rgw_remove_key_index(RGWRados *store, RGWAccessKey& access_key)
 {
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_keys_pool, access_key.id);
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  auto sysobj = obj_ctx.get_obj(obj);
-  return sysobj.wop().remove();
+  rgw_raw_obj obj(store->get_zone_params().user_keys_pool, access_key.id);
+  int ret = store->delete_system_obj(obj);
+  return ret;
 }
 
 int rgw_remove_uid_index(RGWRados *store, rgw_user& uid)
@@ -433,18 +426,15 @@ int rgw_remove_email_index(RGWRados *store, string& email)
   if (email.empty()) {
     return 0;
   }
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_email_pool, email);
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  auto sysobj = obj_ctx.get_obj(obj);
-  return sysobj.wop().remove();
+  rgw_raw_obj obj(store->get_zone_params().user_email_pool, email);
+  return store->delete_system_obj(obj);
 }
 
 int rgw_remove_swift_name_index(RGWRados *store, string& swift_name)
 {
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_swift_pool, swift_name);
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  auto sysobj = obj_ctx.get_obj(obj);
-  return sysobj.wop().remove();
+  rgw_raw_obj obj(store->get_zone_params().user_swift_pool, swift_name);
+  int ret = store->delete_system_obj(obj);
+  return ret;
 }
 
 /**
@@ -488,11 +478,9 @@ int rgw_delete_user(RGWRados *store, RGWUserInfo& info, RGWObjVersionTracker& ob
 
   string buckets_obj_id;
   rgw_get_buckets_obj(info.user_id, buckets_obj_id);
-  rgw_raw_obj uid_bucks(store->svc.zone->get_zone_params().user_uid_pool, buckets_obj_id);
+  rgw_raw_obj uid_bucks(store->get_zone_params().user_uid_pool, buckets_obj_id);
   ldout(store->ctx(), 10) << "removing user buckets index" << dendl;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  auto sysobj = obj_ctx.get_obj(uid_bucks);
-  ret = sysobj.wop().remove();
+  ret = store->delete_system_obj(uid_bucks);
   if (ret < 0 && ret != -ENOENT) {
     ldout(store->ctx(), 0) << "ERROR: could not remove " << info.user_id << ":" << uid_bucks << ", should be fixed (err=" << ret << ")" << dendl;
     return ret;
@@ -501,7 +489,7 @@ int rgw_delete_user(RGWRados *store, RGWUserInfo& info, RGWObjVersionTracker& ob
   string key;
   info.user_id.to_str(key);
   
-  rgw_raw_obj uid_obj(store->svc.zone->get_zone_params().user_uid_pool, key);
+  rgw_raw_obj uid_obj(store->get_zone_params().user_uid_pool, key);
   ldout(store->ctx(), 10) << "removing user index: " << info.user_id << dendl;
   ret = store->meta_mgr->remove_entry(user_meta_handler, key, &objv_tracker);
   if (ret < 0 && ret != -ENOENT && ret  != -ECANCELED) {
@@ -726,53 +714,22 @@ static void dump_user_info(Formatter *f, RGWUserInfo &info,
                            RGWStorageStats *stats = NULL)
 {
   f->open_object_section("user_info");
-  encode_json("tenant", info.user_id.tenant, f);
-  encode_json("user_id", info.user_id.id, f);
-  encode_json("display_name", info.display_name, f);
-  encode_json("email", info.user_email, f);
-  encode_json("suspended", (int)info.suspended, f);
-  encode_json("max_buckets", (int)info.max_buckets, f);
+
+  f->dump_string("tenant", info.user_id.tenant);
+  f->dump_string("user_id", info.user_id.id);
+  f->dump_string("display_name", info.display_name);
+  f->dump_string("email", info.user_email);
+  f->dump_int("suspended", (int)info.suspended);
+  f->dump_int("max_buckets", (int)info.max_buckets);
 
   dump_subusers_info(f, info);
   dump_access_keys_info(f, info);
   dump_swift_keys_info(f, info);
-
-  encode_json("caps", info.caps, f);
-
-  char buf[256];
-  op_type_to_str(info.op_mask, buf, sizeof(buf));
-  encode_json("op_mask", (const char *)buf, f);
-  encode_json("system", (bool)info.system, f);
-  encode_json("default_placement", info.default_placement.name, f);
-  encode_json("default_storage_class", info.default_placement.storage_class, f);
-  encode_json("placement_tags", info.placement_tags, f);
-  encode_json("bucket_quota", info.bucket_quota, f);
-  encode_json("user_quota", info.user_quota, f);
-  encode_json("temp_url_keys", info.temp_url_keys, f);
-
-  string user_source_type;
-  switch ((RGWIdentityType)info.type) {
-  case TYPE_RGW:
-    user_source_type = "rgw";
-    break;
-  case TYPE_KEYSTONE:
-    user_source_type = "keystone";
-    break;
-  case TYPE_LDAP:
-    user_source_type = "ldap";
-    break;
-  case TYPE_NONE:
-    user_source_type = "none";
-    break;
-  default:
-    user_source_type = "none";
-    break;
-  }
-  encode_json("type", user_source_type, f);
-  encode_json("mfa_ids", info.mfa_ids, f);
+  info.caps.dump(f);
   if (stats) {
     encode_json("stats", *stats, f);
   }
+
   f->close_section();
 }
 
@@ -1804,7 +1761,7 @@ int RGWUser::init(RGWUserAdminOpState& op_state)
     found = (rgw_get_user_info_by_uid(store, user_id, user_info, &op_state.objv) >= 0);
     op_state.found_by_uid = found;
   }
-  if (store->ctx()->_conf.get_val<bool>("rgw_user_unique_email")) {
+  if (store->ctx()->_conf->get_val<bool>("rgw_user_unique_email")) {
     if (!user_email.empty() && !found) {
       found = (rgw_get_user_info_by_email(store, user_email, user_info, &op_state.objv) >= 0);
       op_state.found_by_email = found;
@@ -2010,7 +1967,7 @@ int RGWUser::execute_add(RGWUserAdminOpState& op_state, std::string *err_msg)
   if (op_state.has_bucket_quota()) {
     user_info.bucket_quota = op_state.get_bucket_quota();
   } else {
-    rgw_apply_default_bucket_quota(user_info.bucket_quota, cct->_conf);
+    rgw_apply_default_bucket_quota(user_info.bucket_quota, *cct->_conf);
   }
 
   if (op_state.temp_url_key_specified) {
@@ -2024,7 +1981,7 @@ int RGWUser::execute_add(RGWUserAdminOpState& op_state, std::string *err_msg)
   if (op_state.has_user_quota()) {
     user_info.user_quota = op_state.get_user_quota();
   } else {
-    rgw_apply_default_user_quota(user_info.user_quota, cct->_conf);
+    rgw_apply_default_user_quota(user_info.user_quota, *cct->_conf);
   }
 
   // update the request
@@ -2355,77 +2312,6 @@ int RGWUser::info(RGWUserInfo& fetched_info, std::string *err_msg)
   return 0;
 }
 
-int RGWUser::list(RGWUserAdminOpState& op_state, RGWFormatterFlusher& flusher)
-{
-  Formatter *formatter = flusher.get_formatter();
-  void *handle = nullptr;
-  std::string metadata_key = "user";
-  if (op_state.max_entries > 1000) {
-    op_state.max_entries = 1000;
-  }
-
-  int ret = store->meta_mgr->list_keys_init(metadata_key, op_state.marker, &handle);
-  if (ret < 0) {
-    return ret;
-  }
-
-  bool truncated = false;
-  uint64_t count = 0;
-  uint64_t left = 0;
-  flusher.start(0);
-
-  // open the result object section
-  formatter->open_object_section("result");
-
-  // open the user id list array section
-  formatter->open_array_section("keys");
-  do {
-    std::list<std::string> keys;
-    left = op_state.max_entries - count;
-    ret = store->meta_mgr->list_keys_next(handle, left, keys, &truncated);
-    if (ret < 0 && ret != -ENOENT) {
-      return ret;
-    } if (ret != -ENOENT) {
-      for (std::list<std::string>::iterator iter = keys.begin(); iter != keys.end(); ++iter) {
-      formatter->dump_string("key", *iter);
-        ++count;
-      }
-    }
-  } while (truncated && left > 0);
-  // close user id list section
-  formatter->close_section();
-
-  formatter->dump_bool("truncated", truncated);
-  formatter->dump_int("count", count);
-  if (truncated) {
-    formatter->dump_string("marker", store->meta_mgr->get_marker(handle));
-  }
-
-  // close result object section
-  formatter->close_section();
-
-  store->meta_mgr->list_keys_complete(handle);
-
-  flusher.flush();
-  return 0;
-}
-
-int RGWUserAdminOp_User::list(RGWRados *store, RGWUserAdminOpState& op_state,
-                  RGWFormatterFlusher& flusher)
-{
-  RGWUser user;
-
-  int ret = user.init_storage(store);
-  if (ret < 0)
-    return ret;
-
-  ret = user.list(op_state, flusher);
-  if (ret < 0)
-    return ret;
-
-  return 0;
-}
-
 int RGWUserAdminOp_User::info(RGWRados *store, RGWUserAdminOpState& op_state,
                   RGWFormatterFlusher& flusher)
 {
@@ -2463,12 +2349,10 @@ int RGWUserAdminOp_User::info(RGWRados *store, RGWUserAdminOpState& op_state,
     arg_stats = &stats;
   }
 
-  if (formatter) {
-    flusher.start(0);
+  flusher.start(0);
 
-    dump_user_info(formatter, info, arg_stats);
-    flusher.flush();
-  }
+  dump_user_info(formatter, info, arg_stats);
+  flusher.flush();
 
   return 0;
 }
@@ -2495,12 +2379,10 @@ int RGWUserAdminOp_User::create(RGWRados *store, RGWUserAdminOpState& op_state,
   if (ret < 0)
     return ret;
 
-  if (formatter) {
-    flusher.start(0);
+  flusher.start(0);
 
-    dump_user_info(formatter, info);
-    flusher.flush();
-  }
+  dump_user_info(formatter, info);
+  flusher.flush();
 
   return 0;
 }
@@ -2526,12 +2408,10 @@ int RGWUserAdminOp_User::modify(RGWRados *store, RGWUserAdminOpState& op_state,
   if (ret < 0)
     return ret;
 
-  if (formatter) {
-    flusher.start(0);
+  flusher.start(0);
 
-    dump_user_info(formatter, info);
-    flusher.flush();
-  }
+  dump_user_info(formatter, info);
+  flusher.flush();
 
   return 0;
 }
@@ -2575,12 +2455,10 @@ int RGWUserAdminOp_Subuser::create(RGWRados *store, RGWUserAdminOpState& op_stat
   if (ret < 0)
     return ret;
 
-  if (formatter) {
-    flusher.start(0);
+  flusher.start(0);
 
-    dump_subusers_info(formatter, info);
-    flusher.flush();
-  }
+  dump_subusers_info(formatter, info);
+  flusher.flush();
 
   return 0;
 }
@@ -2606,13 +2484,11 @@ int RGWUserAdminOp_Subuser::modify(RGWRados *store, RGWUserAdminOpState& op_stat
   ret = user.info(info, NULL);
   if (ret < 0)
     return ret;
- 
-  if (formatter) {
-    flusher.start(0);
+  
+  flusher.start(0);
 
-    dump_subusers_info(formatter, info);
-    flusher.flush();
-  }
+  dump_subusers_info(formatter, info);
+  flusher.flush();
 
   return 0;
 }
@@ -2659,19 +2535,17 @@ int RGWUserAdminOp_Key::create(RGWRados *store, RGWUserAdminOpState& op_state,
   if (ret < 0)
     return ret;
 
-  if (formatter) {
-    flusher.start(0);
+  flusher.start(0);
 
-    int key_type = op_state.get_key_type();
+  int key_type = op_state.get_key_type();
 
-    if (key_type == KEY_TYPE_SWIFT)
-      dump_swift_keys_info(formatter, info);
+  if (key_type == KEY_TYPE_SWIFT)
+    dump_swift_keys_info(formatter, info);
 
-    else if (key_type == KEY_TYPE_S3)
-      dump_access_keys_info(formatter, info);
+  else if (key_type == KEY_TYPE_S3)
+    dump_access_keys_info(formatter, info);
 
-    flusher.flush();
-  }
+  flusher.flush();
 
   return 0;
 }
@@ -2718,12 +2592,10 @@ int RGWUserAdminOp_Caps::add(RGWRados *store, RGWUserAdminOpState& op_state,
   if (ret < 0)
     return ret;
 
-  if (formatter) {
-    flusher.start(0);
+  flusher.start(0);
 
-    info.caps.dump(formatter);
-    flusher.flush();
-  }
+  info.caps.dump(formatter);
+  flusher.flush();
 
   return 0;
 }
@@ -2751,12 +2623,10 @@ int RGWUserAdminOp_Caps::remove(RGWRados *store, RGWUserAdminOpState& op_state,
   if (ret < 0)
     return ret;
 
-  if (formatter) {
-    flusher.start(0);
+  flusher.start(0);
 
-    info.caps.dump(formatter);
-    flusher.flush();
-  }
+  info.caps.dump(formatter);
+  flusher.flush();
 
   return 0;
 }
@@ -2875,7 +2745,7 @@ public:
 
   void get_pool_and_oid(RGWRados *store, const string& key, rgw_pool& pool, string& oid) override {
     oid = key;
-    pool = store->svc.zone->get_zone_params().user_uid_pool;
+    pool = store->get_zone_params().user_uid_pool;
   }
 
   int list_keys_init(RGWRados *store, const string& marker, void **phandle) override
@@ -2884,7 +2754,7 @@ public:
 
     info->store = store;
 
-    int ret = store->list_raw_objects_init(store->svc.zone->get_zone_params().user_uid_pool, marker,
+    int ret = store->list_raw_objects_init(store->get_zone_params().user_uid_pool, marker,
                                            &info->ctx);
     if (ret < 0) {
       return ret;
@@ -2934,7 +2804,7 @@ public:
     delete info;
   }
 
-  string get_marker(void *handle) override {
+  string get_marker(void *handle) {
     list_keys_info *info = static_cast<list_keys_info *>(handle);
     return info->store->list_raw_objs_get_cursor(info->ctx);
   }
@@ -2942,7 +2812,7 @@ public:
 
 void rgw_user_init(RGWRados *store)
 {
-  uinfo_cache.init(store->svc.cache);
+  uinfo_cache.init(store);
 
   user_meta_handler = new RGWUserMetadataHandler;
   store->meta_mgr->register_handler(user_meta_handler);

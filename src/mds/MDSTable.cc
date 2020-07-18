@@ -25,7 +25,7 @@
 #include "common/errno.h"
 #include "common/Finisher.h"
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 
 #define dout_context g_ceph_context
@@ -41,7 +41,7 @@ class MDSTableIOContext : public MDSIOContextBase
     MDSRank *get_mds() override {return ida->mds;}
   public:
     explicit MDSTableIOContext(MDSTable *ida_) : ida(ida_) {
-      ceph_assert(ida != NULL);
+      assert(ida != NULL);
     }
 };
 
@@ -58,7 +58,7 @@ public:
   }
 };
 
-void MDSTable::save(MDSContext *onfinish, version_t v)
+void MDSTable::save(MDSInternalContextBase *onfinish, version_t v)
 {
   if (v > 0 && v <= committing_version) {
     dout(10) << "save v " << version << " - already saving "
@@ -69,7 +69,7 @@ void MDSTable::save(MDSContext *onfinish, version_t v)
   }
   
   dout(10) << "save v " << version << dendl;
-  ceph_assert(is_active());
+  assert(is_active());
   
   bufferlist bl;
   encode(version, bl);
@@ -104,15 +104,13 @@ void MDSTable::save_2(int r, version_t v)
   dout(10) << "save_2 v " << v << dendl;
   committed_version = v;
   
-  MDSContext::vec ls;
+  list<MDSInternalContextBase*> ls;
   while (!waitfor_save.empty()) {
-    auto it = waitfor_save.begin();
-    if (it->first > v) break;
-    auto& v = it->second;
-    ls.insert(ls.end(), v.begin(), v.end());
-    waitfor_save.erase(it);
+    if (waitfor_save.begin()->first > v) break;
+    ls.splice(ls.end(), waitfor_save.begin()->second);
+    waitfor_save.erase(waitfor_save.begin());
   }
-  finish_contexts(g_ceph_context, ls, 0);
+  finish_contexts(g_ceph_context, ls,0);
 }
 
 
@@ -144,17 +142,17 @@ object_t MDSTable::get_object_name() const
 {
   char n[50];
   if (per_mds)
-    snprintf(n, sizeof(n), "mds%d_%s", int(rank), table_name.c_str());
+    snprintf(n, sizeof(n), "mds%d_%s", int(mds->get_nodeid()), table_name);
   else
-    snprintf(n, sizeof(n), "mds_%s", table_name.c_str());
+    snprintf(n, sizeof(n), "mds_%s", table_name);
   return object_t(n);
 }
 
-void MDSTable::load(MDSContext *onfinish)
+void MDSTable::load(MDSInternalContextBase *onfinish)
 { 
   dout(10) << "load" << dendl;
 
-  ceph_assert(is_undef());
+  assert(is_undef());
   state = STATE_OPENING;
 
   C_IO_MT_Load *c = new C_IO_MT_Load(this, onfinish);
@@ -166,7 +164,7 @@ void MDSTable::load(MDSContext *onfinish)
 
 void MDSTable::load_2(int r, bufferlist& bl, Context *onfinish)
 {
-  ceph_assert(is_opening());
+  assert(is_opening());
   state = STATE_ACTIVE;
   if (r == -EBLACKLISTED) {
     mds->respawn();
@@ -177,11 +175,11 @@ void MDSTable::load_2(int r, bufferlist& bl, Context *onfinish)
     mds->clog->error() << "error reading table object '" << get_object_name()
                        << "' " << r << " (" << cpp_strerror(r) << ")";
     mds->damaged();
-    ceph_assert(r >= 0);  // Should be unreachable because damaged() calls respawn()
+    assert(r >= 0);  // Should be unreachable because damaged() calls respawn()
   }
 
   dout(10) << "load_2 got " << bl.length() << " bytes" << dendl;
-  auto p = bl.cbegin();
+  bufferlist::iterator p = bl.begin();
 
   try {
     decode(version, p);
@@ -192,7 +190,7 @@ void MDSTable::load_2(int r, bufferlist& bl, Context *onfinish)
     mds->clog->error() << "error decoding table object '" << get_object_name()
                        << "': " << e.what();
     mds->damaged();
-    ceph_assert(r >= 0);  // Should be unreachable because damaged() calls respawn()
+    assert(r >= 0);  // Should be unreachable because damaged() calls respawn()
   }
 
   if (onfinish) {

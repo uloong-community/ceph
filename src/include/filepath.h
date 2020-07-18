@@ -134,7 +134,7 @@ class filepath {
 
   const string& last_dentry() const {
     if (bits.empty() && path.length() > 0) parse_bits();
-    ceph_assert(!bits.empty());
+    assert(!bits.empty());
     return bits[ bits.size()-1 ];
   }
 
@@ -186,7 +186,7 @@ class filepath {
     rebuild_path();
   }
   void append(const filepath& a) {
-    ceph_assert(a.pure_relative());
+    assert(a.pure_relative());
     for (unsigned i=0; i<a.depth(); i++) 
       push_dentry(a[i]);
   }
@@ -199,7 +199,7 @@ class filepath {
     encode(ino, bl);
     encode(path, bl);
   }
-  void decode(bufferlist::const_iterator& blp) {
+  void decode(bufferlist::iterator& blp) {
     using ceph::decode;
     bits.clear();
     __u8 struct_v;

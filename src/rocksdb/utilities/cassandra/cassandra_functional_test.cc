@@ -21,7 +21,7 @@ namespace rocksdb {
 namespace cassandra {
 
 // Path to the database on file system
-const std::string kDbName = test::PerThreadDBPath("cassandra_functional_test");
+const std::string kDbName = test::TmpDir() + "/cassandra_functional_test";
 
 class CassandraStore {
  public:
@@ -99,13 +99,15 @@ public:
      : purge_ttl_on_expiration_(purge_ttl_on_expiration),
        gc_grace_period_in_seconds_(gc_grace_period_in_seconds) {}
 
- std::unique_ptr<CompactionFilter> CreateCompactionFilter(
+ virtual std::unique_ptr<CompactionFilter> CreateCompactionFilter(
      const CompactionFilter::Context& /*context*/) override {
-   return std::unique_ptr<CompactionFilter>(new CassandraCompactionFilter(
+   return unique_ptr<CompactionFilter>(new CassandraCompactionFilter(
        purge_ttl_on_expiration_, gc_grace_period_in_seconds_));
- }
+  }
 
- const char* Name() const override { return "TestCompactionFilterFactory"; }
+  virtual const char* Name() const override {
+    return "TestCompactionFilterFactory";
+  }
 
 private:
   bool purge_ttl_on_expiration_;

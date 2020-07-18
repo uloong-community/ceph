@@ -41,10 +41,11 @@
 #include "spdk/string.h"
 #include "spdk/util.h"
 
+#define ACCEPT_TIMEOUT_US		10000 /* 10ms */
+
 #define SPDK_NVMF_MAX_NAMESPACES (1 << 14)
 
-struct spdk_nvmf_tgt_opts *g_spdk_nvmf_tgt_opts = NULL;
-struct spdk_nvmf_tgt_conf *g_spdk_nvmf_tgt_conf = NULL;
+struct spdk_nvmf_tgt_conf g_spdk_nvmf_tgt_conf;
 
 static int
 spdk_add_nvmf_discovery_subsystem(void)
@@ -64,14 +65,14 @@ spdk_add_nvmf_discovery_subsystem(void)
 }
 
 static void
-spdk_nvmf_read_config_file_tgt_opts(struct spdk_conf_section *sp,
-				    struct spdk_nvmf_tgt_opts *opts)
+spdk_nvmf_read_config_file_params(struct spdk_conf_section *sp,
+				  struct spdk_nvmf_tgt_opts *opts)
 {
 	int max_queue_depth;
 	int max_queues_per_sess;
 	int in_capsule_data_size;
 	int max_io_size;
-	int io_unit_size;
+	int acceptor_poll_rate;
 
 	max_queue_depth = spdk_conf_section_get_intval(sp, "MaxQueueDepth");
 	if (max_queue_depth >= 0) {
@@ -93,95 +94,28 @@ spdk_nvmf_read_config_file_tgt_opts(struct spdk_conf_section *sp,
 		opts->max_io_size = max_io_size;
 	}
 
-	io_unit_size = spdk_conf_section_get_intval(sp, "IOUnitSize");
-	if (io_unit_size >= 0) {
-		opts->io_unit_size = io_unit_size;
-	}
-}
-
-static void
-spdk_nvmf_read_config_file_tgt_conf(struct spdk_conf_section *sp,
-				    struct spdk_nvmf_tgt_conf *conf)
-{
-	int acceptor_poll_rate;
-
 	acceptor_poll_rate = spdk_conf_section_get_intval(sp, "AcceptorPollRate");
 	if (acceptor_poll_rate >= 0) {
-		conf->acceptor_poll_rate = acceptor_poll_rate;
+		g_spdk_nvmf_tgt_conf.acceptor_poll_rate = acceptor_poll_rate;
 	}
-}
-
-static struct spdk_nvmf_tgt_opts *
-spdk_nvmf_parse_tgt_opts(void)
-{
-	struct spdk_nvmf_tgt_opts *opts;
-	struct spdk_conf_section *sp;
-
-	opts = calloc(1, sizeof(*opts));
-	if (!opts) {
-		SPDK_ERRLOG("calloc() failed for target options\n");
-		return NULL;
-	}
-
-	spdk_nvmf_tgt_opts_init(opts);
-
-	sp = spdk_conf_find_section(NULL, "Nvmf");
-	if (sp != NULL) {
-		spdk_nvmf_read_config_file_tgt_opts(sp, opts);
-	}
-
-	return opts;
-}
-
-static struct spdk_nvmf_tgt_conf *
-spdk_nvmf_parse_tgt_conf(void)
-{
-	struct spdk_nvmf_tgt_conf *conf;
-	struct spdk_conf_section *sp;
-
-	conf = calloc(1, sizeof(*conf));
-	if (!conf) {
-		SPDK_ERRLOG("calloc() failed for target conf\n");
-		return NULL;
-	}
-
-	conf->acceptor_poll_rate = ACCEPT_TIMEOUT_US;
-	conf->conn_sched = DEFAULT_CONN_SCHED;
-
-	sp = spdk_conf_find_section(NULL, "Nvmf");
-	if (sp != NULL) {
-		spdk_nvmf_read_config_file_tgt_conf(sp, conf);
-	}
-
-	return conf;
 }
 
 static int
 spdk_nvmf_parse_nvmf_tgt(void)
 {
+	struct spdk_conf_section *sp;
+	struct spdk_nvmf_tgt_opts opts;
 	int rc;
 
-	if (!g_spdk_nvmf_tgt_opts) {
-		g_spdk_nvmf_tgt_opts = spdk_nvmf_parse_tgt_opts();
-		if (!g_spdk_nvmf_tgt_opts) {
-			SPDK_ERRLOG("spdk_nvmf_parse_tgt_opts() failed\n");
-			return -1;
-		}
+	spdk_nvmf_tgt_opts_init(&opts);
+	g_spdk_nvmf_tgt_conf.acceptor_poll_rate = ACCEPT_TIMEOUT_US;
+
+	sp = spdk_conf_find_section(NULL, "Nvmf");
+	if (sp != NULL) {
+		spdk_nvmf_read_config_file_params(sp, &opts);
 	}
 
-	if (!g_spdk_nvmf_tgt_conf) {
-		g_spdk_nvmf_tgt_conf = spdk_nvmf_parse_tgt_conf();
-		if (!g_spdk_nvmf_tgt_conf) {
-			SPDK_ERRLOG("spdk_nvmf_parse_tgt_conf() failed\n");
-			return -1;
-		}
-	}
-
-	g_spdk_nvmf_tgt = spdk_nvmf_tgt_create(g_spdk_nvmf_tgt_opts);
-
-	free(g_spdk_nvmf_tgt_opts);
-	g_spdk_nvmf_tgt_opts = NULL;
-
+	g_spdk_nvmf_tgt = spdk_nvmf_tgt_create(&opts);
 	if (!g_spdk_nvmf_tgt) {
 		SPDK_ERRLOG("spdk_nvmf_tgt_create() failed\n");
 		return -1;
@@ -280,7 +214,6 @@ spdk_nvmf_parse_subsystem(struct spdk_conf_section *sp)
 		struct spdk_nvmf_ns_opts ns_opts;
 		struct spdk_bdev *bdev;
 		const char *bdev_name;
-		const char *uuid_str;
 		char *nsid_str;
 
 		bdev_name = spdk_conf_section_get_nmval(sp, "Namespace", i, 0);
@@ -311,16 +244,6 @@ spdk_nvmf_parse_subsystem(struct spdk_conf_section *sp)
 			}
 
 			ns_opts.nsid = (uint32_t)nsid_ul;
-		}
-
-		uuid_str = spdk_conf_section_get_nmval(sp, "Namespace", i, 2);
-		if (uuid_str) {
-			if (spdk_uuid_parse(&ns_opts.uuid, uuid_str)) {
-				SPDK_ERRLOG("Invalid UUID %s\n", uuid_str);
-				spdk_nvmf_subsystem_destroy(subsystem);
-				subsystem = NULL;
-				goto done;
-			}
 		}
 
 		if (spdk_nvmf_subsystem_add_ns(subsystem, bdev, &ns_opts, sizeof(ns_opts)) == 0) {
@@ -424,152 +347,10 @@ spdk_nvmf_parse_subsystems(void)
 	return 0;
 }
 
-struct spdk_nvmf_parse_transport_ctx {
-	struct spdk_conf_section *sp;
-	spdk_nvmf_parse_conf_done_fn cb_fn;
-};
-
-static void spdk_nvmf_parse_transport(struct spdk_nvmf_parse_transport_ctx *ctx);
-
-static void
-spdk_nvmf_tgt_add_transport_done(void *cb_arg, int status)
-{
-	struct spdk_nvmf_parse_transport_ctx *ctx = cb_arg;
-	int rc;
-
-	if (status < 0) {
-		SPDK_ERRLOG("Add transport to target failed (%d).\n", status);
-		ctx->cb_fn(status);
-		free(ctx);
-		return;
-	}
-
-	/* find next transport */
-	ctx->sp = spdk_conf_next_section(ctx->sp);
-	while (ctx->sp) {
-		if (spdk_conf_section_match_prefix(ctx->sp, "Transport")) {
-			spdk_nvmf_parse_transport(ctx);
-			return;
-		}
-		ctx->sp = spdk_conf_next_section(ctx->sp);
-	}
-
-	/* done with transports, parse Subsystem sections */
-	rc = spdk_nvmf_parse_subsystems();
-
-	ctx->cb_fn(rc);
-	free(ctx);
-}
-
-static void
-spdk_nvmf_parse_transport(struct spdk_nvmf_parse_transport_ctx *ctx)
-{
-	const char *type;
-	struct spdk_nvmf_transport_opts opts = { 0 };
-	enum spdk_nvme_transport_type trtype;
-	struct spdk_nvmf_transport *transport;
-	int val;
-
-	type = spdk_conf_section_get_val(ctx->sp, "Type");
-	if (type == NULL) {
-		SPDK_ERRLOG("Transport missing Type\n");
-		ctx->cb_fn(-1);
-		free(ctx);
-		return;
-	}
-
-	if (spdk_nvme_transport_id_parse_trtype(&trtype, type)) {
-		SPDK_ERRLOG("Invalid transport type '%s'\n", type);
-		ctx->cb_fn(-1);
-		free(ctx);
-		return;
-	}
-
-	if (spdk_nvmf_tgt_get_transport(g_spdk_nvmf_tgt, trtype)) {
-		SPDK_ERRLOG("Duplicate transport type '%s'\n", type);
-		ctx->cb_fn(-1);
-		free(ctx);
-		return;
-	}
-
-	if (!spdk_nvmf_transport_opts_init(trtype, &opts)) {
-		ctx->cb_fn(-1);
-		free(ctx);
-		return;
-	}
-
-	val = spdk_conf_section_get_intval(ctx->sp, "MaxQueueDepth");
-	if (val >= 0) {
-		opts.max_queue_depth = val;
-	}
-	val = spdk_conf_section_get_intval(ctx->sp, "MaxQueuesPerSession");
-	if (val >= 0) {
-		opts.max_qpairs_per_ctrlr = val;
-	}
-	val = spdk_conf_section_get_intval(ctx->sp, "InCapsuleDataSize");
-	if (val >= 0) {
-		opts.in_capsule_data_size = val;
-	}
-	val = spdk_conf_section_get_intval(ctx->sp, "MaxIOSize");
-	if (val >= 0) {
-		opts.max_io_size = val;
-	}
-	val = spdk_conf_section_get_intval(ctx->sp, "IOUnitSize");
-	if (val >= 0) {
-		opts.io_unit_size = val;
-	}
-	val = spdk_conf_section_get_intval(ctx->sp, "MaxAQDepth");
-	if (val >= 0) {
-		opts.max_aq_depth = val;
-	}
-
-	transport = spdk_nvmf_transport_create(trtype, &opts);
-	if (transport) {
-		spdk_nvmf_tgt_add_transport(g_spdk_nvmf_tgt, transport, spdk_nvmf_tgt_add_transport_done, ctx);
-	} else {
-		ctx->cb_fn(-1);
-		free(ctx);
-		return;
-	}
-}
-
-static int
-spdk_nvmf_parse_transports(spdk_nvmf_parse_conf_done_fn cb_fn)
-{
-	struct spdk_nvmf_parse_transport_ctx *ctx;
-
-	ctx = calloc(1, sizeof(struct spdk_nvmf_parse_transport_ctx));
-	if (!ctx) {
-		SPDK_ERRLOG("Failed alloc of context memory for parse transports\n");
-		return -ENOMEM;
-	}
-
-	ctx->cb_fn = cb_fn;
-	ctx->sp = spdk_conf_first_section(NULL);
-	while (ctx->sp != NULL) {
-		if (spdk_conf_section_match_prefix(ctx->sp, "Transport")) {
-			spdk_nvmf_parse_transport(ctx);
-			return 0;
-		}
-		ctx->sp = spdk_conf_next_section(ctx->sp);
-	}
-
-	/* if we get here, there are no transports defined in conf file */
-	free(ctx);
-	cb_fn(spdk_nvmf_parse_subsystems());
-
-	return 0;
-}
-
 int
-spdk_nvmf_parse_conf(spdk_nvmf_parse_conf_done_fn cb_fn)
+spdk_nvmf_parse_conf(void)
 {
 	int rc;
-
-	if (cb_fn == NULL) {
-		SPDK_ERRLOG("Callback function is NULL\n");
-		return -1;
-	}
 
 	/* NVMf section */
 	rc = spdk_nvmf_parse_nvmf_tgt();
@@ -577,8 +358,8 @@ spdk_nvmf_parse_conf(spdk_nvmf_parse_conf_done_fn cb_fn)
 		return rc;
 	}
 
-	/* Transport sections */
-	rc = spdk_nvmf_parse_transports(cb_fn);
+	/* Subsystem sections */
+	rc = spdk_nvmf_parse_subsystems();
 	if (rc < 0) {
 		return rc;
 	}

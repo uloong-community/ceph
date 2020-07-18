@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef RGW_META_SYNC_STATUS_H
 #define RGW_META_SYNC_STATUS_H
 
@@ -29,7 +26,7 @@ struct rgw_meta_sync_info {
     ENCODE_FINISH(bl);
   }
 
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
     decode(state, bl);
     decode(num_shards, bl);
@@ -75,7 +72,7 @@ struct rgw_meta_sync_marker {
     ENCODE_FINISH(bl);
   }
 
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(2, bl);
     decode(state, bl);
     decode(marker, bl);
@@ -108,7 +105,7 @@ struct rgw_meta_sync_status {
     ENCODE_FINISH(bl);
   }
 
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
      DECODE_START(1, bl);
      decode(sync_info, bl);
      decode(sync_markers, bl);

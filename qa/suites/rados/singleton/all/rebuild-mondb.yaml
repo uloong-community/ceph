@@ -18,7 +18,6 @@ tasks:
       - no reply from
       - overall HEALTH_
       - \(MON_DOWN\)
-      - \(MGR_DOWN\)
       - \(OSDMAP_FLAGS\)
       - \(OSD_
       - \(PG_

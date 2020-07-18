@@ -52,7 +52,7 @@ struct C_ClientList : public C_AioExec {
     librados::AioCompletion *rados_completion =
        librados::Rados::aio_create_completion(this, rados_callback, NULL);
     int r = ioctx.aio_operate(oid, rados_completion, &op, &outbl);
-    ceph_assert(r == 0);
+    assert(r == 0);
     rados_completion->release();
   }
 
@@ -63,7 +63,7 @@ struct C_ClientList : public C_AioExec {
     }
 
     try {
-      auto iter = outbl.cbegin();
+      bufferlist::iterator iter = outbl.begin();
       std::set<cls::journal::Client> partial_clients;
       decode(partial_clients, iter);
 
@@ -113,14 +113,14 @@ struct C_ImmutableMetadata : public C_AioExec {
     librados::AioCompletion *rados_completion =
       librados::Rados::aio_create_completion(this, rados_callback, NULL);
     int r = ioctx.aio_operate(oid, rados_completion, &op, &outbl);
-    ceph_assert(r == 0);
+    assert(r == 0);
     rados_completion->release();
   }
 
   void finish(int r) override {
     if (r == 0) {
       try {
-        auto iter = outbl.cbegin();
+        bufferlist::iterator iter = outbl.begin();
         decode(*order, iter);
         decode(*splay_width, iter);
         decode(*pool_id, iter);
@@ -153,14 +153,14 @@ struct C_MutableMetadata : public C_AioExec {
     librados::AioCompletion *rados_completion =
       librados::Rados::aio_create_completion(this, rados_callback, NULL);
     int r = ioctx.aio_operate(oid, rados_completion, &op, &outbl);
-    ceph_assert(r == 0);
+    assert(r == 0);
     rados_completion->release();
   }
 
   void finish(int r) override {
     if (r == 0) {
       try {
-        auto iter = outbl.cbegin();
+        bufferlist::iterator iter = outbl.begin();
         decode(*minimum_set, iter);
         decode(*active_set, iter);
         client_list->send("");
@@ -241,7 +241,7 @@ int get_client(librados::IoCtx &ioctx, const std::string &oid,
     return r;
   }
 
-  auto iter = out_bl.cbegin();
+  bufferlist::iterator iter = out_bl.begin();
   r = get_client_finish(&iter, client);
   if (r < 0) {
     return r;
@@ -256,7 +256,7 @@ void get_client_start(librados::ObjectReadOperation *op,
   op->exec("journal", "get_client", bl);
 }
 
-int get_client_finish(bufferlist::const_iterator *iter,
+int get_client_finish(bufferlist::iterator *iter,
                       cls::journal::Client *client) {
   try {
     decode(*client, *iter);
@@ -359,7 +359,7 @@ int get_next_tag_tid(librados::IoCtx &ioctx, const std::string &oid,
     return r;
   }
 
-  auto iter = out_bl.cbegin();
+  bufferlist::iterator iter = out_bl.begin();
   r = get_next_tag_tid_finish(&iter, tag_tid);
   if (r < 0) {
     return r;
@@ -372,7 +372,7 @@ void get_next_tag_tid_start(librados::ObjectReadOperation *op) {
   op->exec("journal", "get_next_tag_tid", bl);
 }
 
-int get_next_tag_tid_finish(bufferlist::const_iterator *iter,
+int get_next_tag_tid_finish(bufferlist::iterator *iter,
                             uint64_t *tag_tid) {
   try {
     decode(*tag_tid, *iter);
@@ -393,7 +393,7 @@ int get_tag(librados::IoCtx &ioctx, const std::string &oid,
     return r;
   }
 
-  auto iter = out_bl.cbegin();
+  bufferlist::iterator iter = out_bl.begin();
   r = get_tag_finish(&iter, tag);
   if (r < 0) {
     return r;
@@ -408,7 +408,7 @@ void get_tag_start(librados::ObjectReadOperation *op,
   op->exec("journal", "get_tag", bl);
 }
 
-int get_tag_finish(bufferlist::const_iterator *iter, cls::journal::Tag *tag) {
+int get_tag_finish(bufferlist::iterator *iter, cls::journal::Tag *tag) {
   try {
     decode(*tag, *iter);
   } catch (const buffer::error &err) {
@@ -450,7 +450,7 @@ int tag_list(librados::IoCtx &ioctx, const std::string &oid,
       return r;
     }
 
-    auto iter = out_bl.cbegin();
+    bufferlist::iterator iter = out_bl.begin();
     std::set<cls::journal::Tag> decode_tags;
     r = tag_list_finish(&iter, &decode_tags);
     if (r < 0) {
@@ -477,7 +477,7 @@ void tag_list_start(librados::ObjectReadOperation *op,
   op->exec("journal", "tag_list", bl);
 }
 
-int tag_list_finish(bufferlist::const_iterator *iter,
+int tag_list_finish(bufferlist::iterator *iter,
                     std::set<cls::journal::Tag> *tags) {
   try {
     decode(*tags, *iter);

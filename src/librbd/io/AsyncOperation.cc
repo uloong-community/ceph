@@ -5,7 +5,7 @@
 #include "librbd/ImageCtx.h"
 #include "common/dout.h"
 #include "common/WorkQueue.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
@@ -39,7 +39,7 @@ struct C_CompleteFlushes : public Context {
 } // anonymous namespace
 
 void AsyncOperation::start_op(ImageCtx &image_ctx) {
-  ceph_assert(m_image_ctx == NULL);
+  assert(m_image_ctx == NULL);
   m_image_ctx = &image_ctx;
 
   ldout(m_image_ctx->cct, 20) << this << " " << __func__ << dendl;
@@ -54,7 +54,7 @@ void AsyncOperation::finish_op() {
     Mutex::Locker l(m_image_ctx->async_ops_lock);
     xlist<AsyncOperation *>::iterator iter(&m_xlist_item);
     ++iter;
-    ceph_assert(m_xlist_item.remove_myself());
+    assert(m_xlist_item.remove_myself());
 
     // linked list stored newest -> oldest ops
     if (!iter.end() && !m_flush_contexts.empty()) {

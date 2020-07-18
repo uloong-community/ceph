@@ -18,12 +18,7 @@
 
 #include <string_view>
 
-#include "msg/Message.h"
-
-class MDentryLink : public MessageInstance<MDentryLink> {
-public:
-  friend factory;
-private:
+class MDentryLink : public Message {
   dirfrag_t subtree;
   dirfrag_t dirfrag;
   string dn;
@@ -37,25 +32,25 @@ private:
 
   bufferlist bl;
 
-protected:
   MDentryLink() :
-    MessageInstance(MSG_MDS_DENTRYLINK) { }
+    Message(MSG_MDS_DENTRYLINK) { }
   MDentryLink(dirfrag_t r, dirfrag_t df, std::string_view n, bool p) :
-    MessageInstance(MSG_MDS_DENTRYLINK),
+    Message(MSG_MDS_DENTRYLINK),
     subtree(r),
     dirfrag(df),
     dn(n),
     is_primary(p) {}
+private:
   ~MDentryLink() override {}
 
 public:
-  std::string_view get_type_name() const override { return "dentry_link";}
+  const char *get_type_name() const override { return "dentry_link";}
   void print(ostream& o) const override {
     o << "dentry_link(" << dirfrag << " " << dn << ")";
   }
   
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(subtree, p);
     decode(dirfrag, p);
     decode(dn, p);

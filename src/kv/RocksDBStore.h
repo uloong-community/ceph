@@ -16,11 +16,10 @@
 #include "rocksdb/iostats_context.h"
 #include "rocksdb/statistics.h"
 #include "rocksdb/table.h"
-#include "kv/rocksdb_cache/BinnedLRUCache.h"
 #include <errno.h>
 #include "common/errno.h"
 #include "common/dout.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "common/Formatter.h"
 #include "common/Cond.h"
 #include "common/ceph_context.h"
@@ -90,7 +89,7 @@ class RocksDBStore : public KeyValueDB {
   int submit_common(rocksdb::WriteOptions& woptions, KeyValueDB::Transaction t);
   int install_cf_mergeop(const string &cf_name, rocksdb::ColumnFamilyOptions *cf_opt);
   int create_db_dir();
-  int do_open(ostream &out, bool create_if_missing, bool open_readonly,
+  int do_open(ostream &out, bool create_if_missing,
 	      const vector<ColumnFamily>* cfs = nullptr);
   int load_rocksdb_options(bool create_if_missing, rocksdb::Options& opt);
 
@@ -120,12 +119,8 @@ public:
   bool compact_on_mount;
   bool disableWAL;
   bool enable_rmrange;
-  const uint64_t max_items_rmrange;
   void compact() override;
-
-  void compact_async() override {
-    compact_range_async(string(), string());
-  }
+  int64_t high_pri_watermark;
 
   int tryInterpret(const string& key, const string& val, rocksdb::Options &opt);
   int ParseOptionsFromString(const string& opt_str, rocksdb::Options &opt);
@@ -161,7 +156,7 @@ public:
     compact_on_mount(false),
     disableWAL(false),
     enable_rmrange(cct->_conf->rocksdb_enable_rmrange),
-    max_items_rmrange(cct->_conf.get_val<uint64_t>("rocksdb_max_items_rmrange"))
+    high_pri_watermark(0)
   {}
 
   ~RocksDBStore() override;
@@ -169,15 +164,11 @@ public:
   static bool check_omap_dir(string &omap_dir);
   /// Opens underlying db
   int open(ostream &out, const vector<ColumnFamily>& cfs = {}) override {
-    return do_open(out, false, false, &cfs);
+    return do_open(out, false, &cfs);
   }
   /// Creates underlying db if missing and opens it
   int create_and_open(ostream &out,
 		      const vector<ColumnFamily>& cfs = {}) override;
-
-  int open_read_only(ostream &out, const vector<ColumnFamily>& cfs = {}) override {
-    return do_open(out, false, true, &cfs);
-  }
 
   void close() override;
 
@@ -483,9 +474,14 @@ err:
     return total_size;
   }
 
-  virtual int64_t get_cache_usage() const override {
-    return static_cast<int64_t>(bbt_opts.block_cache->GetUsage());
+  virtual int64_t request_cache_bytes(
+      PriorityCache::Priority pri, uint64_t cache_bytes) const override;
+  virtual int64_t commit_cache_size() override;
+  virtual std::string get_cache_name() const override {
+    return "RocksDB Block Cache";
   }
+  virtual int64_t get_cache_usage() const override;
+
 
   int set_cache_size(uint64_t s) override {
     cache_size = s;
@@ -495,12 +491,6 @@ err:
 
   int set_cache_capacity(int64_t capacity);
   int64_t get_cache_capacity();
-
-  virtual std::shared_ptr<PriorityCache::PriCache> get_priority_cache() 
-      const override {
-    return dynamic_pointer_cast<PriorityCache::PriCache>(
-        bbt_opts.block_cache);
-  }
 
   WholeSpaceIterator get_wholespace_iterator() override;
 };

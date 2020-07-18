@@ -34,11 +34,10 @@
 #include "spdk/stdinc.h"
 #include "spdk/event.h"
 
-#include "spdk_cunit.h"
+#include "CUnit/Basic.h"
 
 #include "../common.c"
 #include "iscsi/portal_grp.c"
-#include "unit/lib/json_mock.c"
 
 struct spdk_iscsi_globals g_spdk_iscsi;
 
@@ -170,17 +169,16 @@ parse_portal_ipv4_normal_case(void)
 	const char *host_str = "192.168.2.0";
 	const char *port_str = "3260";
 	struct spdk_cpuset *cpumask_val;
-	struct spdk_iscsi_portal *p = NULL;
+	struct spdk_iscsi_portal *p;
 	int rc;
 
 	cpumask_val = spdk_cpuset_alloc();
-	SPDK_CU_ASSERT_FATAL(cpumask_val != NULL);
+	CU_ASSERT_FATAL(cpumask_val != NULL);
 
 	spdk_cpuset_set_cpu(cpumask_val, 0, true);
 
 	rc = spdk_iscsi_parse_portal(string, &p, 0);
 	CU_ASSERT(rc == 0);
-	SPDK_CU_ASSERT_FATAL(p != NULL);
 	CU_ASSERT(strcmp(p->host, host_str) == 0);
 	CU_ASSERT(strcmp(p->port, port_str) == 0);
 	CU_ASSERT(spdk_cpuset_equal(p->cpumask, cpumask_val));
@@ -198,17 +196,16 @@ parse_portal_ipv6_normal_case(void)
 	const char *host_str = "[2001:ad6:1234::]";
 	const char *port_str = "3260";
 	struct spdk_cpuset *cpumask_val;
-	struct spdk_iscsi_portal *p = NULL;
+	struct spdk_iscsi_portal *p;
 	int rc;
 
 	cpumask_val = spdk_cpuset_alloc();
-	SPDK_CU_ASSERT_FATAL(cpumask_val != NULL);
+	CU_ASSERT_FATAL(cpumask_val != NULL);
 
 	spdk_cpuset_set_cpu(cpumask_val, 0, true);
 
 	rc = spdk_iscsi_parse_portal(string, &p, 0);
 	CU_ASSERT(rc == 0);
-	SPDK_CU_ASSERT_FATAL(p != NULL);
 	CU_ASSERT(strcmp(p->host, host_str) == 0);
 	CU_ASSERT(strcmp(p->port, port_str) == 0);
 	CU_ASSERT(spdk_cpuset_equal(p->cpumask, cpumask_val));
@@ -226,14 +223,13 @@ parse_portal_ipv4_skip_cpumask_case(void)
 	const char *host_str = "192.168.2.0";
 	const char *port_str = "3260";
 	struct spdk_cpuset *cpumask_val;
-	struct spdk_iscsi_portal *p = NULL;
+	struct spdk_iscsi_portal *p;
 	int rc;
 
 	cpumask_val = spdk_app_get_core_mask();
 
 	rc = spdk_iscsi_parse_portal(string, &p, 0);
 	CU_ASSERT(rc == 0);
-	SPDK_CU_ASSERT_FATAL(p != NULL);
 	CU_ASSERT(strcmp(p->host, host_str) == 0);
 	CU_ASSERT(strcmp(p->port, port_str) == 0);
 	CU_ASSERT(spdk_cpuset_equal(p->cpumask, cpumask_val));
@@ -249,14 +245,13 @@ parse_portal_ipv6_skip_cpumask_case(void)
 	const char *host_str = "[2001:ad6:1234::]";
 	const char *port_str = "3260";
 	struct spdk_cpuset *cpumask_val;
-	struct spdk_iscsi_portal *p = NULL;
+	struct spdk_iscsi_portal *p;
 	int rc;
 
 	cpumask_val = spdk_app_get_core_mask();
 
 	rc = spdk_iscsi_parse_portal(string, &p, 0);
 	CU_ASSERT(rc == 0);
-	SPDK_CU_ASSERT_FATAL(p != NULL);
 	CU_ASSERT(strcmp(p->host, host_str) == 0);
 	CU_ASSERT(strcmp(p->port, port_str) == 0);
 	CU_ASSERT(spdk_cpuset_equal(p->cpumask, cpumask_val));
@@ -272,14 +267,13 @@ parse_portal_ipv4_skip_port_and_cpumask_case(void)
 	const char *host_str = "192.168.2.0";
 	const char *port_str = "3260";
 	struct spdk_cpuset *cpumask_val;
-	struct spdk_iscsi_portal *p = NULL;
+	struct spdk_iscsi_portal *p;
 	int rc;
 
 	cpumask_val = spdk_app_get_core_mask();
 
 	rc = spdk_iscsi_parse_portal(string, &p, 0);
 	CU_ASSERT(rc == 0);
-	SPDK_CU_ASSERT_FATAL(p != NULL);
 	CU_ASSERT(strcmp(p->host, host_str) == 0);
 	CU_ASSERT(strcmp(p->port, port_str) == 0);
 	CU_ASSERT(spdk_cpuset_equal(p->cpumask, cpumask_val));
@@ -295,14 +289,13 @@ parse_portal_ipv6_skip_port_and_cpumask_case(void)
 	const char *host_str = "[2001:ad6:1234::]";
 	const char *port_str = "3260";
 	struct spdk_cpuset *cpumask_val;
-	struct spdk_iscsi_portal *p = NULL;
+	struct spdk_iscsi_portal *p;
 	int rc;
 
 	cpumask_val = spdk_app_get_core_mask();
 
 	rc = spdk_iscsi_parse_portal(string, &p, 0);
 	CU_ASSERT(rc == 0);
-	SPDK_CU_ASSERT_FATAL(p != NULL);
 	CU_ASSERT(strcmp(p->host, host_str) == 0);
 	CU_ASSERT(strcmp(p->port, port_str) == 0);
 	CU_ASSERT(spdk_cpuset_equal(p->cpumask, cpumask_val));

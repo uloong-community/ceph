@@ -4,8 +4,9 @@
 #include <list>
 #include <set>
 #include <string>
-#include <string_view>
 #include <vector>
+#include <boost/utility/string_view.hpp>
+
 
 namespace ceph {
 
@@ -86,21 +87,12 @@ extern void get_str_set(const std::string& str,
  * @param [in] delims characters used to split **str**
  * @param [out] str_list Set modified containing str after it has been split
 **/
-template<class Compare = std::less<std::string> >
-void get_str_set(const std::string& str,
-                 const char *delims,
-                 std::set<std::string, Compare>& str_list)
-{
-  str_list.clear();
-  for_each_substr(str, delims, [&str_list] (auto token) {
-                  str_list.emplace(token.begin(), token.end());
-                  });
-}
+extern void get_str_set(const std::string& str,
+                        const char *delims,
+			std::set<std::string>& str_list);
 
 std::set<std::string> get_str_set(const std::string& str,
                                   const char *delims = ";,= \t");
-
-
 
 /**
  * Return a String containing the vector **v** joined with **sep**

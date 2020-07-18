@@ -1,6 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
-
 /*
  * Ceph - scalable distributed file system
  *
@@ -17,7 +16,7 @@
 #define CEPH_RGW_QUOTA_H
 
 #include "include/utime.h"
-#include "common/config_fwd.h"
+#include "common/config.h"
 #include "common/lru_map.h"
 
 #include <atomic>
@@ -70,7 +69,7 @@ public:
     encode(check_on_raw, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN(3, 1, 1, bl);
     int64_t max_size_kb;
     decode(max_size_kb, bl);
@@ -117,7 +116,7 @@ public:
 };
 
 // apply default quotas from configuration
-void rgw_apply_default_bucket_quota(RGWQuotaInfo& quota, const ConfigProxy& conf);
-void rgw_apply_default_user_quota(RGWQuotaInfo& quota, const ConfigProxy& conf);
+void rgw_apply_default_bucket_quota(RGWQuotaInfo& quota, const md_config_t& conf);
+void rgw_apply_default_user_quota(RGWQuotaInfo& quota, const md_config_t& conf);
 
 #endif

@@ -32,12 +32,10 @@
 #include "osd/osd_types.h"
 
 
-class MOSDPing : public MessageInstance<MOSDPing> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 4;
-  static constexpr int COMPAT_VERSION = 4;
+class MOSDPing : public Message {
+
+  static const int HEAD_VERSION = 4;
+  static const int COMPAT_VERSION = 4;
 
  public:
   enum {
@@ -67,18 +65,18 @@ private:
   uint32_t min_message_size;
 
   MOSDPing(const uuid_d& f, epoch_t e, __u8 o, utime_t s, uint32_t min_message)
-    : MessageInstance(MSG_OSD_PING, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_OSD_PING, HEAD_VERSION, COMPAT_VERSION),
       fsid(f), map_epoch(e), op(o), stamp(s), min_message_size(min_message)
   { }
   MOSDPing()
-    : MessageInstance(MSG_OSD_PING, HEAD_VERSION, COMPAT_VERSION), min_message_size(0)
+    : Message(MSG_OSD_PING, HEAD_VERSION, COMPAT_VERSION), min_message_size(0)
   {}
 private:
   ~MOSDPing() override {}
 
 public:
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(fsid, p);
     decode(map_epoch, p);
     decode(op, p);
@@ -104,7 +102,7 @@ public:
     encode((uint32_t)s, payload);
     if (s) {
       // this should be big enough for normal min_message padding sizes. since
-      // we are targeting jumbo ethernet frames around 9000 bytes, 16k should
+      // we are targetting jumbo ethernet frames around 9000 bytes, 16k should
       // be more than sufficient!  the compiler will statically zero this so
       // that at runtime we are only adding a bufferptr reference to it.
       static char zeros[16384] = {};
@@ -118,7 +116,7 @@ public:
     }
   }
 
-  std::string_view get_type_name() const override { return "osd_ping"; }
+  const char *get_type_name() const override { return "osd_ping"; }
   void print(ostream& out) const override {
     out << "osd_ping(" << get_op_name(op)
 	<< " e" << map_epoch

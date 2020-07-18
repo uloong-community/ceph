@@ -80,21 +80,18 @@ std::string BlobFile::PathName() const {
   return BlobFileName(path_to_dir_, file_number_);
 }
 
-std::shared_ptr<Reader> BlobFile::OpenRandomAccessReader(
+std::shared_ptr<Reader> BlobFile::OpenSequentialReader(
     Env* env, const DBOptions& db_options,
     const EnvOptions& env_options) const {
-  constexpr size_t kReadaheadSize = 2 * 1024 * 1024;
-  std::unique_ptr<RandomAccessFile> sfile;
-  std::string path_name(PathName());
-  Status s = env->NewRandomAccessFile(path_name, &sfile, env_options);
+  std::unique_ptr<SequentialFile> sfile;
+  Status s = env->NewSequentialFile(PathName(), &sfile, env_options);
   if (!s.ok()) {
     // report something here.
     return nullptr;
   }
-  sfile = NewReadaheadRandomAccessFile(std::move(sfile), kReadaheadSize);
 
-  std::unique_ptr<RandomAccessFileReader> sfile_reader;
-  sfile_reader.reset(new RandomAccessFileReader(std::move(sfile), path_name));
+  std::unique_ptr<SequentialFileReader> sfile_reader;
+  sfile_reader.reset(new SequentialFileReader(std::move(sfile)));
 
   std::shared_ptr<Reader> log_reader = std::make_shared<Reader>(
       std::move(sfile_reader), db_options.env, db_options.statistics.get());
@@ -191,48 +188,36 @@ void BlobFile::CloseRandomAccessLocked() {
   last_access_ = -1;
 }
 
-Status BlobFile::GetReader(Env* env, const EnvOptions& env_options,
-                           std::shared_ptr<RandomAccessFileReader>* reader,
-                           bool* fresh_open) {
-  assert(reader != nullptr);
-  assert(fresh_open != nullptr);
+std::shared_ptr<RandomAccessFileReader> BlobFile::GetOrOpenRandomAccessReader(
+    Env* env, const EnvOptions& env_options, bool* fresh_open) {
   *fresh_open = false;
   int64_t current_time = 0;
   env->GetCurrentTime(&current_time);
   last_access_.store(current_time);
-  Status s;
 
   {
     ReadLock lockbfile_r(&mutex_);
-    if (ra_file_reader_) {
-      *reader = ra_file_reader_;
-      return s;
-    }
+    if (ra_file_reader_) return ra_file_reader_;
   }
 
   WriteLock lockbfile_w(&mutex_);
-  // Double check.
-  if (ra_file_reader_) {
-    *reader = ra_file_reader_;
-    return s;
-  }
+  if (ra_file_reader_) return ra_file_reader_;
 
   std::unique_ptr<RandomAccessFile> rfile;
-  s = env->NewRandomAccessFile(PathName(), &rfile, env_options);
+  Status s = env->NewRandomAccessFile(PathName(), &rfile, env_options);
   if (!s.ok()) {
     ROCKS_LOG_ERROR(info_log_,
                     "Failed to open blob file for random-read: %s status: '%s'"
                     " exists: '%s'",
                     PathName().c_str(), s.ToString().c_str(),
                     env->FileExists(PathName()).ToString().c_str());
-    return s;
+    return nullptr;
   }
 
   ra_file_reader_ = std::make_shared<RandomAccessFileReader>(std::move(rfile),
                                                              PathName());
-  *reader = ra_file_reader_;
   *fresh_open = true;
-  return s;
+  return ra_file_reader_;
 }
 
 Status BlobFile::ReadMetadata(Env* env, const EnvOptions& env_options) {
@@ -244,14 +229,14 @@ Status BlobFile::ReadMetadata(Env* env, const EnvOptions& env_options) {
     file_size_ = file_size;
   } else {
     ROCKS_LOG_ERROR(info_log_,
-                    "Failed to get size of blob file %" PRIu64
+                    "Failed to get size of blob file %" ROCKSDB_PRIszt
                     ", status: %s",
                     file_number_, s.ToString().c_str());
     return s;
   }
   if (file_size < BlobLogHeader::kSize) {
     ROCKS_LOG_ERROR(info_log_,
-                    "Incomplete blob file blob file %" PRIu64
+                    "Incomplete blob file blob file %" ROCKSDB_PRIszt
                     ", size: %" PRIu64,
                     file_number_, file_size);
     return Status::Corruption("Incomplete blob file header.");
@@ -262,7 +247,7 @@ Status BlobFile::ReadMetadata(Env* env, const EnvOptions& env_options) {
   s = env->NewRandomAccessFile(PathName(), &file, env_options);
   if (!s.ok()) {
     ROCKS_LOG_ERROR(info_log_,
-                    "Failed to open blob file %" PRIu64 ", status: %s",
+                    "Failed to open blob file %" ROCKSDB_PRIszt ", status: %s",
                     file_number_, s.ToString().c_str());
     return s;
   }
@@ -275,7 +260,7 @@ Status BlobFile::ReadMetadata(Env* env, const EnvOptions& env_options) {
   s = file_reader->Read(0, BlobLogHeader::kSize, &header_slice, header_buf);
   if (!s.ok()) {
     ROCKS_LOG_ERROR(info_log_,
-                    "Failed to read header of blob file %" PRIu64
+                    "Failed to read header of blob file %" ROCKSDB_PRIszt
                     ", status: %s",
                     file_number_, s.ToString().c_str());
     return s;
@@ -284,7 +269,7 @@ Status BlobFile::ReadMetadata(Env* env, const EnvOptions& env_options) {
   s = header.DecodeFrom(header_slice);
   if (!s.ok()) {
     ROCKS_LOG_ERROR(info_log_,
-                    "Failed to decode header of blob file %" PRIu64
+                    "Failed to decode header of blob file %" ROCKSDB_PRIszt
                     ", status: %s",
                     file_number_, s.ToString().c_str());
     return s;
@@ -309,7 +294,7 @@ Status BlobFile::ReadMetadata(Env* env, const EnvOptions& env_options) {
                         &footer_slice, footer_buf);
   if (!s.ok()) {
     ROCKS_LOG_ERROR(info_log_,
-                    "Failed to read footer of blob file %" PRIu64
+                    "Failed to read footer of blob file %" ROCKSDB_PRIszt
                     ", status: %s",
                     file_number_, s.ToString().c_str());
     return s;

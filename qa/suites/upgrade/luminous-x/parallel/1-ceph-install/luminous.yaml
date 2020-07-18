@@ -6,14 +6,6 @@ meta:
 tasks:
 - install:
     branch: luminous
-    exclude_packages:
-      - librados3
-      - ceph-mgr-dashboard
-      - ceph-mgr-diskprediction-local
-      - ceph-mgr-diskprediction-cloud
-      - ceph-mgr-rook
-      - ceph-mgr-ssh
-    extra_packages: ['librados2']
 - print: "**** done installing luminous"
 - ceph:
     log-whitelist:
@@ -33,7 +25,6 @@ tasks:
     conf:
       global:
         mon warn on pool no app: false
-        bluestore_warn_on_legacy_statfs: false
 - exec:
     osd.0:
       - ceph osd require-osd-release luminous
@@ -42,8 +33,7 @@ tasks:
 - install.upgrade:
     mon.a:
     mon.b:
-    mon.c:
-- print: "**** done install.upgrade non-client hosts"
+- print: "**** done install.upgrade both hosts"
 - parallel:
     - workload
     - upgrade-sequence

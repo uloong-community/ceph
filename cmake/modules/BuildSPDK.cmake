@@ -1,8 +1,7 @@
 macro(build_spdk)
-  set(DPDK_DIR ${CMAKE_BINARY_DIR}/src/dpdk)
   if(NOT TARGET dpdk-ext)
     include(BuildDPDK)
-    build_dpdk(${DPDK_DIR})
+    build_dpdk()
   endif()
   find_package(CUnit REQUIRED)
   if(LINUX)
@@ -30,7 +29,7 @@ macro(build_spdk)
     list(APPEND SPDK_LIBRARIES spdk::${c})
   endforeach()
   set_target_properties(spdk::env_dpdk PROPERTIES
-    INTERFACE_LINK_LIBRARIES "dpdk::dpdk;rt")
+    INTERFACE_LINK_LIBRARIES "${DPDK_LIBRARIES};rt")
   set_target_properties(spdk::lvol PROPERTIES
     INTERFACE_LINK_LIBRARIES spdk::util)
   set_target_properties(spdk::util PROPERTIES

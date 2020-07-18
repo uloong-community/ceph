@@ -21,6 +21,7 @@ struct MonCommand {
   std::string helpstring;
   std::string module;
   std::string req_perms;
+  std::string availability;
   uint64_t flags;
 
   // MonCommand flags
@@ -30,7 +31,6 @@ struct MonCommand {
   static const uint64_t FLAG_DEPRECATED = 1 << 2;
   static const uint64_t FLAG_MGR        = 1 << 3;
   static const uint64_t FLAG_POLL       = 1 << 4;
-  static const uint64_t FLAG_HIDDEN     = 1 << 5;
 
   bool has_flag(uint64_t flag) const { return (flags & flag) != 0; }
   void set_flag(uint64_t flag) { flags |= flag; }
@@ -43,7 +43,7 @@ struct MonCommand {
     ENCODE_FINISH(bl);
   }
 
-  void decode(bufferlist::const_iterator &bl) {
+  void decode(bufferlist::iterator &bl) {
     DECODE_START(1, bl);
     decode_bare(bl);
     decode(flags, bl);
@@ -59,21 +59,20 @@ struct MonCommand {
     encode(helpstring, bl);
     encode(module, bl);
     encode(req_perms, bl);
-    std::string availability = "cli,rest";  // Removed field, for backward compat
     encode(availability, bl);
   }
-  void decode_bare(bufferlist::const_iterator &bl) {
+  void decode_bare(bufferlist::iterator &bl) {
     using ceph::decode;
     decode(cmdstring, bl);
     decode(helpstring, bl);
     decode(module, bl);
     decode(req_perms, bl);
-    std::string availability;  // Removed field, for backward compat
     decode(availability, bl);
   }
   bool is_compat(const MonCommand* o) const {
     return cmdstring == o->cmdstring &&
-	module == o->module && req_perms == o->req_perms;
+	module == o->module && req_perms == o->req_perms &&
+	availability == o->availability;
   }
 
   bool is_noforward() const {
@@ -92,10 +91,6 @@ struct MonCommand {
     return has_flag(MonCommand::FLAG_MGR);
   }
 
-  bool is_hidden() const {
-    return has_flag(MonCommand::FLAG_HIDDEN);
-  }
-
   static void encode_array(const MonCommand *cmds, int size, bufferlist &bl) {
     ENCODE_START(2, 1, bl);
     uint16_t s = size;
@@ -109,7 +104,7 @@ struct MonCommand {
     ENCODE_FINISH(bl);
   }
   static void decode_array(MonCommand **cmds, int *size,
-                           bufferlist::const_iterator &bl) {
+                           bufferlist::iterator &bl) {
     DECODE_START(2, bl);
     uint16_t s = 0;
     decode(s, bl);
@@ -143,7 +138,7 @@ struct MonCommand {
     ENCODE_FINISH(bl);
   }
   static void decode_vector(std::vector<MonCommand> &cmds,
-			    bufferlist::const_iterator &bl) {
+			    bufferlist::iterator &bl) {
     DECODE_START(2, bl);
     uint16_t s = 0;
     decode(s, bl);

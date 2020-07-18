@@ -16,20 +16,18 @@
 #ifndef CEPH_MSTATFSREPLY_H
 #define CEPH_MSTATFSREPLY_H
 
-class MStatfsReply : public MessageInstance<MStatfsReply> {
+class MStatfsReply : public Message {
 public:
-  friend factory;
-
   struct ceph_mon_statfs_reply h{};
 
-  MStatfsReply() : MessageInstance(CEPH_MSG_STATFS_REPLY) {}
-  MStatfsReply(uuid_d &f, ceph_tid_t t, epoch_t epoch) : MessageInstance(CEPH_MSG_STATFS_REPLY) {
+  MStatfsReply() : Message(CEPH_MSG_STATFS_REPLY) {}
+  MStatfsReply(uuid_d &f, ceph_tid_t t, epoch_t epoch) : Message(CEPH_MSG_STATFS_REPLY) {
     memcpy(&h.fsid, f.bytes(), sizeof(h.fsid));
     header.tid = t;
     h.version = epoch;
   }
 
-  std::string_view get_type_name() const override { return "statfs_reply"; }
+  const char *get_type_name() const override { return "statfs_reply"; }
   void print(ostream& out) const override {
     out << "statfs_reply(" << header.tid << ")";
   }
@@ -39,7 +37,7 @@ public:
     encode(h, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(h, p);
   }
 };

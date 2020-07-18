@@ -36,7 +36,7 @@
 #include "spdk/blobfs.h"
 #include "spdk/env.h"
 #include "spdk/log.h"
-#include "spdk/thread.h"
+#include "spdk/io_channel.h"
 #include "spdk/barrier.h"
 
 #include "spdk_cunit.h"
@@ -180,15 +180,13 @@ cache_write(void)
 	SPDK_CU_ASSERT_FATAL(g_file != NULL);
 
 	length = (4 * 1024 * 1024);
-	rc = spdk_file_truncate(g_file, channel, length);
-	CU_ASSERT(rc == 0);
+	spdk_file_truncate(g_file, channel, length);
 
 	spdk_file_write(g_file, channel, buf, 0, sizeof(buf));
 
 	CU_ASSERT(spdk_file_get_length(g_file) == length);
 
-	rc = spdk_file_truncate(g_file, channel, sizeof(buf));
-	CU_ASSERT(rc == 0);
+	spdk_file_truncate(g_file, channel, sizeof(buf));
 
 	spdk_file_close(g_file, channel);
 	rc = spdk_fs_delete_file(g_fs, channel, "testfile");
@@ -220,8 +218,7 @@ cache_write_null_buffer(void)
 	SPDK_CU_ASSERT_FATAL(g_file != NULL);
 
 	length = 0;
-	rc = spdk_file_truncate(g_file, channel, length);
-	CU_ASSERT(rc == 0);
+	spdk_file_truncate(g_file, channel, length);
 
 	rc = spdk_file_write(g_file, channel, NULL, 0, 0);
 	CU_ASSERT(rc == 0);
@@ -317,7 +314,6 @@ fs_delete_file_without_close(void)
 
 	rc = spdk_fs_open_file(g_fs, channel, "testfile", SPDK_BLOBFS_OPEN_CREATE, &g_file);
 	CU_ASSERT(rc == 0);
-	SPDK_CU_ASSERT_FATAL(g_file != NULL);
 
 	rc = spdk_fs_delete_file(g_fs, channel, "testfile");
 	CU_ASSERT(rc == 0);

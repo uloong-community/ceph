@@ -6,7 +6,7 @@
 #include "rgw_frontend.h"
 #include "include/str_list.h"
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 
 #define dout_context g_ceph_context

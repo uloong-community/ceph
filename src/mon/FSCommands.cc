@@ -48,8 +48,8 @@ class FlagSetHandler : public FileSystemCommandHandler
     string flag_val;
     cmd_getval(g_ceph_context, cmdmap, "val", flag_val);
 
-    bool sure = false;
-    cmd_getval(g_ceph_context, cmdmap, "yes_i_really_mean_it", sure);
+    string confirm;
+    cmd_getval(g_ceph_context, cmdmap, "confirm", confirm);
 
     if (flag_name == "enable_multiple") {
       bool flag_bool = false;
@@ -64,7 +64,7 @@ class FlagSetHandler : public FileSystemCommandHandler
         ss << "Multiple-filesystems are forbidden until all mons are updated";
         return -EINVAL;
       }
-      if (!sure) {
+      if (confirm != "--yes-i-really-mean-it") {
 	ss << EXPERIMENTAL_WARNING;
       }
       fsmap.set_enable_multiple(flag_bool);
@@ -76,67 +76,10 @@ class FlagSetHandler : public FileSystemCommandHandler
   }
 };
 
-class FailHandler : public FileSystemCommandHandler
-{
-  public:
-  FailHandler()
-    : FileSystemCommandHandler("fs fail")
-  {
-  }
-
-  int handle(
-      Monitor* mon,
-      FSMap& fsmap,
-      MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
-      std::stringstream& ss) override
-  {
-    if (!mon->osdmon()->is_writeable()) {
-      // not allowed to write yet, so retry when we can
-      mon->osdmon()->wait_for_writeable(op, new PaxosService::C_RetryMessage(mon->mdsmon(), op));
-      return -EAGAIN;
-    }
-
-    std::string fs_name;
-    if (!cmd_getval(g_ceph_context, cmdmap, "fs_name", fs_name) || fs_name.empty()) {
-      ss << "Missing filesystem name";
-      return -EINVAL;
-    }
-
-    auto fs = fsmap.get_filesystem(fs_name);
-    if (fs == nullptr) {
-      ss << "Not found: '" << fs_name << "'";
-      return -ENOENT;
-    }
-
-    auto f = [](auto fs) {
-      fs->mds_map.set_flag(CEPH_MDSMAP_NOT_JOINABLE);
-    };
-    fsmap.modify_filesystem(fs->fscid, std::move(f));
-
-    std::vector<mds_gid_t> to_fail;
-    for (const auto& p : fs->mds_map.get_mds_info()) {
-      to_fail.push_back(p.first);
-    }
-
-    for (const auto& gid : to_fail) {
-      mon->mdsmon()->fail_mds_gid(fsmap, gid);
-    }
-    if (!to_fail.empty()) {
-      mon->osdmon()->propose_pending();
-    }
-
-    ss << fs_name;
-    ss << " marked not joinable; MDS cannot join the cluster. All MDS ranks marked failed.";
-
-    return 0;
-  }
-};
-
 class FsNewHandler : public FileSystemCommandHandler
 {
   public:
-  explicit FsNewHandler(Paxos *paxos)
+  FsNewHandler(Paxos *paxos)
     : FileSystemCommandHandler("fs new"), m_paxos(paxos)
   {
   }
@@ -152,7 +95,7 @@ class FsNewHandler : public FileSystemCommandHandler
       const cmdmap_t& cmdmap,
       std::stringstream &ss) override
   {
-    ceph_assert(m_paxos->is_plugged());
+    assert(m_paxos->is_plugged());
 
     string metadata_name;
     cmd_getval(g_ceph_context, cmdmap, "metadata", metadata_name);
@@ -160,6 +103,19 @@ class FsNewHandler : public FileSystemCommandHandler
     if (metadata < 0) {
       ss << "pool '" << metadata_name << "' does not exist";
       return -ENOENT;
+    }
+
+    string force_str;
+    cmd_getval(g_ceph_context,cmdmap, "force", force_str);
+    bool force = (force_str == "--force");
+    const pool_stat_t *stat = mon->mgrstatmon()->get_pool_stat(metadata);
+    if (stat) {
+      int64_t metadata_num_objects = stat->stats.sum.num_objects;
+      if (!force && metadata_num_objects > 0) {
+	ss << "pool '" << metadata_name
+	   << "' already contains some objects. Use an empty pool instead.";
+	return -EINVAL;
+      }
     }
 
     string data_name;
@@ -196,19 +152,6 @@ class FsNewHandler : public FileSystemCommandHandler
       }
     }
 
-    bool force = false;
-    cmd_getval(g_ceph_context,cmdmap, "force", force);
-
-    const pool_stat_t *stat = mon->mgrstatmon()->get_pool_stat(metadata);
-    if (stat) {
-      int64_t metadata_num_objects = stat->stats.sum.num_objects;
-      if (!force && metadata_num_objects > 0) {
-	ss << "pool '" << metadata_name
-	   << "' already contains some objects. Use an empty pool instead.";
-	return -EINVAL;
-      }
-    }
-
     if (fsmap.filesystem_count() > 0
         && !fsmap.get_enable_multiple()) {
       ss << "Creation of multiple filesystems is disabled.  To enable "
@@ -217,16 +160,13 @@ class FsNewHandler : public FileSystemCommandHandler
       return -EINVAL;
     }
 
-    for (auto& fs : fsmap.get_filesystems()) {
+    for (auto fs : fsmap.get_filesystems()) {
       const std::vector<int64_t> &data_pools = fs->mds_map.get_data_pools();
-
-      bool sure = false;
-      cmd_getval(g_ceph_context, cmdmap,
-                 "allow_dangerous_metadata_overlay", sure);
-
+      string sure;
       if ((std::find(data_pools.begin(), data_pools.end(), data) != data_pools.end()
 	   || fs->mds_map.get_metadata_pool() == metadata)
-	  && !sure) {
+	  && ((!cmd_getval(g_ceph_context, cmdmap, "sure", sure)
+	       || sure != "--allow-dangerous-metadata-overlay"))) {
 	ss << "Filesystem '" << fs_name
 	   << "' is already using one of the specified RADOS pools. This should ONLY be done in emergencies and after careful reading of the documentation. Pass --allow-dangerous-metadata-overlay to permit this.";
 	return -EEXIST;
@@ -234,9 +174,9 @@ class FsNewHandler : public FileSystemCommandHandler
     }
 
     pg_pool_t const *data_pool = mon->osdmon()->osdmap.get_pg_pool(data);
-    ceph_assert(data_pool != NULL);  // Checked it existed above
+    assert(data_pool != NULL);  // Checked it existed above
     pg_pool_t const *metadata_pool = mon->osdmon()->osdmap.get_pg_pool(metadata);
-    ceph_assert(metadata_pool != NULL);  // Checked it existed above
+    assert(metadata_pool != NULL);  // Checked it existed above
 
     int r = _check_pool(mon->osdmon()->osdmap, data, false, force, &ss);
     if (r < 0) {
@@ -259,32 +199,24 @@ class FsNewHandler : public FileSystemCommandHandler
     mon->osdmon()->do_application_enable(metadata,
 					 pg_pool_t::APPLICATION_NAME_CEPHFS,
 					 "metadata", fs_name);
-    mon->osdmon()->do_set_pool_opt(metadata,
-				   pool_opts_t::RECOVERY_PRIORITY,
-				   static_cast<int64_t>(5));
-    mon->osdmon()->do_set_pool_opt(metadata,
-				   pool_opts_t::PG_NUM_MIN,
-				   static_cast<int64_t>(16));
-    mon->osdmon()->do_set_pool_opt(metadata,
-				   pool_opts_t::PG_AUTOSCALE_BIAS,
-				   static_cast<double>(4.0));
     mon->osdmon()->propose_pending();
 
     // All checks passed, go ahead and create.
-    auto&& fs = fsmap.create_filesystem(fs_name, metadata, data,
+    auto fs = fsmap.create_filesystem(fs_name, metadata, data,
         mon->get_quorum_con_features());
 
     ss << "new fs with metadata pool " << metadata << " and data pool " << data;
 
     // assign a standby to rank 0 to avoid health warnings
     std::string _name;
-    mds_gid_t gid = fsmap.find_replacement_for({fs->fscid, 0}, _name);
+    mds_gid_t gid = fsmap.find_replacement_for({fs->fscid, 0}, _name,
+        g_conf->mon_force_standby_active);
 
     if (gid != MDS_GID_NONE) {
       const auto &info = fsmap.get_info_gid(gid);
       mon->clog->info() << info.human_name() << " assigned to filesystem "
           << fs_name << " as rank 0";
-      fsmap.promote(gid, *fs, 0);
+      fsmap.promote(gid, fs, 0);
     }
 
     return 0;
@@ -371,9 +303,9 @@ public:
       }
 
       if (enable_inline) {
-        bool confirm = false;
-        cmd_getval(g_ceph_context, cmdmap, "yes_i_really_mean_it", confirm);
-	if (!confirm) {
+	string confirm;
+	if (!cmd_getval(g_ceph_context, cmdmap, "confirm", confirm) ||
+	    confirm != "--yes-i-really-mean-it") {
 	  ss << EXPERIMENTAL_WARNING;
 	  return -EPERM;
 	}
@@ -597,21 +529,6 @@ public:
       {
         fs->mds_map.set_session_autoclose((uint32_t)n);
       });
-    } else if (var == "allow_standby_replay") {
-      bool allow = false;
-      int r = parse_bool(val, &allow, ss);
-      if (r != 0) {
-        return r;
-      }
-
-      auto f = [allow](auto& fs) {
-        if (allow) {
-          fs->mds_map.set_standby_replay_allowed();
-        } else {
-          fs->mds_map.clear_standby_replay_allowed();
-        }
-      };
-      fsmap.modify_filesystem(fs->fscid, std::move(f));
     } else if (var == "min_compat_client") {
       int vno = ceph_release_from_name(val.c_str());
       if (vno <= 0) {
@@ -636,7 +553,7 @@ public:
 class AddDataPoolHandler : public FileSystemCommandHandler
 {
   public:
-  explicit AddDataPoolHandler(Paxos *paxos)
+  AddDataPoolHandler(Paxos *paxos)
     : FileSystemCommandHandler("fs add_data_pool"), m_paxos(paxos)
   {}
 
@@ -651,7 +568,7 @@ class AddDataPoolHandler : public FileSystemCommandHandler
       const cmdmap_t& cmdmap,
       std::stringstream &ss) override
   {
-    ceph_assert(m_paxos->is_plugged());
+    assert(m_paxos->is_plugged());
 
     string poolname;
     cmd_getval(g_ceph_context, cmdmap, "pool", poolname);
@@ -778,14 +695,14 @@ class RemoveFilesystemHandler : public FileSystemCommandHandler
 
     // Check that no MDS daemons are active
     if (fs->mds_map.get_num_up_mds() > 0) {
-      ss << "all MDS daemons must be inactive/failed before removing filesystem. See `ceph fs fail`.";
+      ss << "all MDS daemons must be inactive before removing filesystem";
       return -EINVAL;
     }
 
     // Check for confirmation flag
-    bool sure = false;
-    cmd_getval(g_ceph_context, cmdmap, "yes_i_really_mean_it", sure);
-    if (!sure) {
+    string sure;
+    cmd_getval(g_ceph_context, cmdmap, "sure", sure);
+    if (sure != "--yes-i-really-mean-it") {
       ss << "this is a DESTRUCTIVE operation and will make data in your filesystem permanently" \
             " inaccessible.  Add --yes-i-really-mean-it if you are sure you wish to continue.";
       return -EPERM;
@@ -798,7 +715,7 @@ class RemoveFilesystemHandler : public FileSystemCommandHandler
     std::vector<mds_gid_t> to_fail;
     // There may be standby_replay daemons left here
     for (const auto &i : fs->mds_map.get_mds_info()) {
-      ceph_assert(i.second.state == MDSMap::STATE_STANDBY_REPLAY);
+      assert(i.second.state == MDSMap::STATE_STANDBY_REPLAY);
       to_fail.push_back(i.first);
     }
 
@@ -848,9 +765,9 @@ class ResetFilesystemHandler : public FileSystemCommandHandler
     }
 
     // Check for confirmation flag
-    bool sure = false;
-    cmd_getval(g_ceph_context, cmdmap, "yes_i_really_mean_it", sure);
-    if (!sure) {
+    string sure;
+    cmd_getval(g_ceph_context, cmdmap, "sure", sure);
+    if (sure != "--yes-i-really-mean-it") {
       ss << "this is a potentially destructive operation, only for use by experts in disaster recovery.  "
         "Add --yes-i-really-mean-it if you are sure you wish to continue.";
       return -EPERM;
@@ -905,7 +822,7 @@ class RemoveDataPoolHandler : public FileSystemCommandHandler
       }
     }
 
-    ceph_assert(poolid >= 0);  // Checked by parsing code above
+    assert(poolid >= 0);  // Checked by parsing code above
 
     if (fs->mds_map.get_first_data_pool() == poolid) {
       ss << "cannot remove default data pool";
@@ -942,7 +859,7 @@ class AliasHandler : public T
   std::string alias_prefix;
 
   public:
-  explicit AliasHandler(const std::string &new_prefix)
+  AliasHandler(const std::string &new_prefix)
     : T()
   {
     alias_prefix = new_prefix;
@@ -968,7 +885,6 @@ FileSystemCommandHandler::load(Paxos *paxos)
   std::list<std::shared_ptr<FileSystemCommandHandler> > handlers;
 
   handlers.push_back(std::make_shared<SetHandler>());
-  handlers.push_back(std::make_shared<FailHandler>());
   handlers.push_back(std::make_shared<FlagSetHandler>());
   handlers.push_back(std::make_shared<AddDataPoolHandler>(paxos));
   handlers.push_back(std::make_shared<RemoveDataPoolHandler>());
@@ -983,6 +899,30 @@ FileSystemCommandHandler::load(Paxos *paxos)
   return handlers;
 }
 
+int FileSystemCommandHandler::parse_bool(
+      const std::string &bool_str,
+      bool *result,
+      std::ostream &ss)
+{
+  assert(result != nullptr);
+
+  string interr;
+  int64_t n = strict_strtoll(bool_str.c_str(), 10, &interr);
+
+  if (bool_str == "false" || bool_str == "no"
+      || (interr.length() == 0 && n == 0)) {
+    *result = false;
+    return 0;
+  } else if (bool_str == "true" || bool_str == "yes"
+      || (interr.length() == 0 && n == 1)) {
+    *result = true;
+    return 0;
+  } else {
+    ss << "value must be false|no|0 or true|yes|1";
+    return -EINVAL;
+  }
+}
+
 int FileSystemCommandHandler::_check_pool(
     OSDMap &osd_map,
     const int64_t pool_id,
@@ -990,7 +930,7 @@ int FileSystemCommandHandler::_check_pool(
     bool force,
     std::stringstream *ss) const
 {
-  ceph_assert(ss != NULL);
+  assert(ss != NULL);
 
   const pg_pool_t *pool = osd_map.get_pg_pool(pool_id);
   if (!pool) {
@@ -1017,7 +957,7 @@ int FileSystemCommandHandler::_check_pool(
     // write operations like modify+truncate we care about support for)
     const pg_pool_t *write_tier = osd_map.get_pg_pool(
         pool->write_tier);
-    ceph_assert(write_tier != NULL);  // OSDMonitor shouldn't allow DNE tier
+    assert(write_tier != NULL);  // OSDMonitor shouldn't allow DNE tier
     if (write_tier->cache_mode == pg_pool_t::CACHEMODE_FORWARD
         || write_tier->cache_mode == pg_pool_t::CACHEMODE_READONLY) {
       *ss << "EC pool '" << pool_name << "' has a write tier ("

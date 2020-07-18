@@ -17,14 +17,9 @@
 
 #include <string_view>
 
-#include "msg/Message.h"
-
 #include "mds/mdstypes.h"
 
-class MCacheExpire : public MessageInstance<MCacheExpire> {
-public:
-  friend factory;
-private:
+class MCacheExpire : public Message {
   __s32 from;
 
 public:
@@ -37,14 +32,16 @@ public:
     map<dirfrag_t, uint32_t> dirs;
     map<dirfrag_t, map<pair<string,snapid_t>,uint32_t> > dentries;
 
-    void merge(const realm& o) {
+    void merge(realm& o) {
       inodes.insert(o.inodes.begin(), o.inodes.end());
       dirs.insert(o.dirs.begin(), o.dirs.end());
-      for (const auto &p : o.dentries) {
-        auto em = dentries.emplace(std::piecewise_construct, std::forward_as_tuple(p.first), std::forward_as_tuple(p.second));
-        if (!em.second) {
-	  em.first->second.insert(p.second.begin(), p.second.end());
-        }
+      for (map<dirfrag_t,map<pair<string,snapid_t>,uint32_t> >::iterator p = o.dentries.begin();
+	   p != o.dentries.end();
+	   ++p) {
+	if (dentries.count(p->first) == 0)
+	  dentries[p->first] = p->second;
+	else
+	  dentries[p->first].insert(p->second.begin(), p->second.end());
       }
     }
 
@@ -54,7 +51,7 @@ public:
       encode(dirs, bl);
       encode(dentries, bl);
     }
-    void decode(bufferlist::const_iterator &bl) {
+    void decode(bufferlist::iterator &bl) {
       using ceph::decode;
       decode(inodes, bl);
       decode(dirs, bl);
@@ -65,17 +62,17 @@ public:
 
   map<dirfrag_t, realm> realms;
 
-  int get_from() const { return from; }
+  int get_from() { return from; }
 
-protected:
-  MCacheExpire() : MessageInstance(MSG_MDS_CACHEEXPIRE), from(-1) {}
+  MCacheExpire() : Message(MSG_MDS_CACHEEXPIRE), from(-1) {}
   MCacheExpire(int f) : 
-    MessageInstance(MSG_MDS_CACHEEXPIRE),
+    Message(MSG_MDS_CACHEEXPIRE),
     from(f) { }
+private:
   ~MCacheExpire() override {}
 
 public:
-  std::string_view get_type_name() const override { return "cache_expire";}
+  const char *get_type_name() const override { return "cache_expire";}
   
   void add_inode(dirfrag_t r, vinodeno_t vino, unsigned nonce) {
     realms[r].inodes[vino] = nonce;
@@ -87,16 +84,16 @@ public:
     realms[r].dentries[df][pair<string,snapid_t>(dn,last)] = nonce;
   }
 
-  void add_realm(dirfrag_t df, const realm& r) {
-    auto em = realms.emplace(std::piecewise_construct, std::forward_as_tuple(df), std::forward_as_tuple(r));
-    if (!em.second) {
-      em.first->second.merge(r);
-    }
+  void add_realm(dirfrag_t df, realm& r) {
+    if (realms.count(df) == 0)
+      realms[df] = r;
+    else
+      realms[df].merge(r);
   }
 
   void decode_payload() override {
     using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(from, p);
     decode(realms, p);
   }

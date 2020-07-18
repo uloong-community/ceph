@@ -1,114 +1,109 @@
-import { Component, OnInit, TemplateRef, ViewChild } from '@angular/core';
+import { Component } from '@angular/core';
 
-import { I18n } from '@ngx-translate/i18n-polyfill';
-
-import { IscsiService } from '../../../shared/api/iscsi.service';
+import { TcmuIscsiService } from '../../../shared/api/tcmu-iscsi.service';
+import { CellTemplate } from '../../../shared/enum/cell-template.enum';
+import { CephShortVersionPipe } from '../../../shared/pipes/ceph-short-version.pipe';
 import { DimlessPipe } from '../../../shared/pipes/dimless.pipe';
-import { IscsiBackstorePipe } from '../../../shared/pipes/iscsi-backstore.pipe';
+import { ListPipe } from '../../../shared/pipes/list.pipe';
+import { RelativeDatePipe } from '../../../shared/pipes/relative-date.pipe';
 
 @Component({
   selector: 'cd-iscsi',
   templateUrl: './iscsi.component.html',
   styleUrls: ['./iscsi.component.scss']
 })
-export class IscsiComponent implements OnInit {
-  @ViewChild('statusColorTpl')
-  statusColorTpl: TemplateRef<any>;
-  @ViewChild('iscsiSparklineTpl')
-  iscsiSparklineTpl: TemplateRef<any>;
-  @ViewChild('iscsiPerSecondTpl')
-  iscsiPerSecondTpl: TemplateRef<any>;
-  @ViewChild('iscsiRelativeDateTpl')
-  iscsiRelativeDateTpl: TemplateRef<any>;
+export class IscsiComponent {
 
-  gateways = [];
-  gatewaysColumns: any;
+  daemons = [];
+  daemonsColumns: any;
   images = [];
   imagesColumns: any;
 
-  constructor(
-    private iscsiService: IscsiService,
-    private dimlessPipe: DimlessPipe,
-    private iscsiBackstorePipe: IscsiBackstorePipe,
-    private i18n: I18n
-  ) {}
-
-  ngOnInit() {
-    this.gatewaysColumns = [
+  constructor(private tcmuIscsiService: TcmuIscsiService,
+              cephShortVersionPipe: CephShortVersionPipe,
+              dimlessPipe: DimlessPipe,
+              relativeDatePipe: RelativeDatePipe,
+              listPipe: ListPipe) {
+    this.daemonsColumns = [
       {
-        name: this.i18n('Name'),
-        prop: 'name'
+        name: 'Hostname',
+        prop: 'server_hostname'
       },
       {
-        name: this.i18n('State'),
-        prop: 'state',
-        cellTemplate: this.statusColorTpl
+        name: '# Active/Optimized',
+        prop: 'optimized_paths',
       },
       {
-        name: this.i18n('# Targets'),
-        prop: 'num_targets'
+        name: '# Active/Non-Optimized',
+        prop: 'non_optimized_paths'
       },
       {
-        name: this.i18n('# Sessions'),
-        prop: 'num_sessions'
+        name: 'Version',
+        prop: 'version',
+        pipe: cephShortVersionPipe
       }
     ];
     this.imagesColumns = [
       {
-        name: this.i18n('Pool'),
-        prop: 'pool'
+        name: 'Pool',
+        prop: 'pool_name'
       },
       {
-        name: this.i18n('Image'),
-        prop: 'image'
+        name: 'Image',
+        prop: 'name'
       },
       {
-        name: this.i18n('Backstore'),
-        prop: 'backstore',
-        pipe: this.iscsiBackstorePipe
+        name: 'Active/Optimized',
+        prop: 'optimized_paths',
+        pipe: listPipe
       },
       {
-        name: this.i18n('Read Bytes'),
+        name: 'Active/Non-Optimized',
+        prop: 'non_optimized_paths',
+        pipe: listPipe
+      },
+      {
+        name: 'Read Bytes',
         prop: 'stats_history.rd_bytes',
-        cellTemplate: this.iscsiSparklineTpl
+        cellTransformation: CellTemplate.sparkline
       },
       {
-        name: this.i18n('Write Bytes'),
+        name: 'Write Bytes',
         prop: 'stats_history.wr_bytes',
-        cellTemplate: this.iscsiSparklineTpl
+        cellTransformation: CellTemplate.sparkline
       },
       {
-        name: this.i18n('Read Ops'),
+        name: 'Read Ops',
         prop: 'stats.rd',
-        pipe: this.dimlessPipe,
-        cellTemplate: this.iscsiPerSecondTpl
+        pipe: dimlessPipe,
+        cellTransformation: CellTemplate.perSecond
       },
       {
-        name: this.i18n('Write Ops'),
+        name: 'Write Ops',
         prop: 'stats.wr',
-        pipe: this.dimlessPipe,
-        cellTemplate: this.iscsiPerSecondTpl
+        pipe: dimlessPipe,
+        cellTransformation: CellTemplate.perSecond
       },
       {
-        name: this.i18n('A/O Since'),
+        name: 'A/O Since',
         prop: 'optimized_since',
-        cellTemplate: this.iscsiRelativeDateTpl
-      }
+        pipe: relativeDatePipe
+      },
     ];
+
   }
 
   refresh() {
-    this.iscsiService.overview().subscribe((overview: Array<any>) => {
-      this.gateways = overview['gateways'];
-      this.images = overview['images'];
+    this.tcmuIscsiService.tcmuiscsi().then((resp) => {
+      this.daemons = resp.daemons;
+      this.images = resp.images;
       this.images.map((image) => {
-        if (image.stats_history) {
-          image.stats_history.rd_bytes = image.stats_history.rd_bytes.map((i) => i[1]);
-          image.stats_history.wr_bytes = image.stats_history.wr_bytes.map((i) => i[1]);
-        }
+        image.stats_history.rd_bytes = image.stats_history.rd_bytes.map(i => i[1]);
+        image.stats_history.wr_bytes = image.stats_history.wr_bytes.map(i => i[1]);
         image.cdIsBinary = true;
         return image;
       });
     });
   }
+
 }

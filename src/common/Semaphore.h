@@ -16,30 +16,35 @@
 #ifndef CEPH_Sem_Posix__H
 #define CEPH_Sem_Posix__H
 
-#include "common/ceph_mutex.h"
-
 class Semaphore
 {
-  ceph::mutex m = ceph::make_mutex("Semaphore::m");
-  ceph::condition_variable c;
-  int count = 0;
+  Mutex m;
+  Cond c;
+  int count;
 
   public:
 
+  Semaphore() : m("Semaphore::m")
+  {
+    count = 0;
+  }
+
   void Put()
   { 
-    std::lock_guard l(m);
+    m.Lock();
     count++;
-    c.notify_all();
+    c.Signal();
+    m.Unlock();
   }
 
   void Get() 
-  {
-    std::unique_lock l(m);
+  { 
+    m.Lock();
     while(count <= 0) {
-      c.wait(l);
+      c.Wait(m);
     }
     count--;
+    m.Unlock();
   }
 };
 

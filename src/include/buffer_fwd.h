@@ -3,10 +3,8 @@
 
 namespace ceph {
   namespace buffer {
-    inline namespace v14_2_0 {
-      class ptr;
-      class list;
-    }
+    class ptr;
+    class list;
     class hash;
   }
 

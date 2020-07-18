@@ -54,10 +54,11 @@ int ErasureCodePluginJerasure::factory(const std::string& directory,
     } else if (t == "liber8tion") {
       interface = new ErasureCodeJerasureLiber8tion();
     } else {
-      *ss << "technique=" << t << " is not a valid coding technique. "
+      derr << "technique=" << t << " is not a valid coding technique. "
 	   << " Choose one of the following: "
 	   << "reed_sol_van, reed_sol_r6_op, cauchy_orig, "
-	   << "cauchy_good, liberation, blaum_roth, liber8tion";
+	   << "cauchy_good, liberation, blaum_roth, liber8tion"
+	   << dendl;
       return -ENOENT;
     }
     dout(20) << __func__ << ": " << profile << dendl;

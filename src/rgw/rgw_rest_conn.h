@@ -12,14 +12,15 @@
 #include <atomic>
 
 class CephContext;
-class RGWSI_Zone;
+class RGWRados;
 
 template <class T>
-static int parse_decode_json(T& t, bufferlist& bl)
+static int parse_decode_json(CephContext *cct, T& t, bufferlist& bl)
 {
   JSONParser p;
-  if (!p.parse(bl.c_str(), bl.length())) {
-    return -EINVAL;
+  int ret = p.parse(bl.c_str(), bl.length());
+  if (ret < 0) {
+    return ret;
   }
 
   try {
@@ -78,8 +79,8 @@ class RGWRESTConn
 
 public:
 
-  RGWRESTConn(CephContext *_cct, RGWSI_Zone *zone_svc, const string& _remote_id, const list<string>& endpoints, HostStyle _host_style = PathStyle);
-  RGWRESTConn(CephContext *_cct, RGWSI_Zone *zone_svc, const string& _remote_id, const list<string>& endpoints, RGWAccessKey _cred, HostStyle _host_style = PathStyle);
+  RGWRESTConn(CephContext *_cct, RGWRados *store, const string& _remote_id, const list<string>& endpoints, HostStyle _host_style = PathStyle);
+  RGWRESTConn(CephContext *_cct, RGWRados *store, const string& _remote_id, const list<string>& endpoints, RGWAccessKey _cred, HostStyle _host_style = PathStyle);
 
   // custom move needed for atomic
   RGWRESTConn(RGWRESTConn&& other);
@@ -192,11 +193,11 @@ class S3RESTConn : public RGWRESTConn {
 
 public:
 
-  S3RESTConn(CephContext *_cct, RGWSI_Zone *svc_zone, const string& _remote_id, const list<string>& endpoints, HostStyle _host_style = PathStyle) :
-    RGWRESTConn(_cct, svc_zone, _remote_id, endpoints, _host_style) {}
+  S3RESTConn(CephContext *_cct, RGWRados *store, const string& _remote_id, const list<string>& endpoints, HostStyle _host_style = PathStyle) :
+    RGWRESTConn(_cct, store, _remote_id, endpoints, _host_style) {}
 
-  S3RESTConn(CephContext *_cct, RGWSI_Zone *svc_zone, const string& _remote_id, const list<string>& endpoints, RGWAccessKey _cred, HostStyle _host_style = PathStyle):
-    RGWRESTConn(_cct, svc_zone, _remote_id, endpoints, _cred, _host_style) {}
+  S3RESTConn(CephContext *_cct, RGWRados *store, const string& _remote_id, const list<string>& endpoints, RGWAccessKey _cred, HostStyle _host_style = PathStyle):
+    RGWRESTConn(_cct, store, _remote_id, endpoints, _cred, _host_style) {}
   ~S3RESTConn() override = default;
 
   void populate_params(param_vec_t& params, const rgw_user *uid, const string& zonegroup) override {
@@ -215,7 +216,7 @@ int RGWRESTConn::get_json_resource(const string& resource, param_vec_t *params, 
     return ret;
   }
 
-  ret = parse_decode_json(t, bl);
+  ret = parse_decode_json(cct, t, bl);
   if (ret < 0) {
     return ret;
   }
@@ -239,7 +240,7 @@ int RGWRESTConn::get_json_resource(const string& resource,  const rgw_http_param
 class RGWStreamIntoBufferlist : public RGWHTTPStreamRWRequest::ReceiveCB {
   bufferlist& bl;
 public:
-  explicit RGWStreamIntoBufferlist(bufferlist& _bl) : bl(_bl) {}
+  RGWStreamIntoBufferlist(bufferlist& _bl) : bl(_bl) {}
   int handle_data(bufferlist& inbl, bool *pause) override {
     bl.claim_append(inbl);
     return inbl.length();
@@ -329,7 +330,7 @@ int RGWRESTReadResource::decode_resource(T *dest)
   if (ret < 0) {
     return ret;
   }
-  ret = parse_decode_json(*dest, bl);
+  ret = parse_decode_json(cct, *dest, bl);
   if (ret < 0) {
     return ret;
   }
@@ -410,6 +411,9 @@ public:
     return req.get_io_user_info();
   }
 
+  template <class T, class E>
+  int decode_resource(T *dest, E *err_result);
+
   int send(bufferlist& bl);
 
   int aio_send(bufferlist& bl);
@@ -422,44 +426,61 @@ public:
     return req.get_http_status();
   }
 
-  template <class E = int>
-  int wait(bufferlist *pbl, E *err_result = nullptr) {
+  int wait(bufferlist *pbl) {
     int ret = req.wait();
     *pbl = bl;
-
-    if (ret < 0 && err_result ) {
-      ret = parse_decode_json(*err_result, bl);
+    if (ret < 0) {
+      return ret;
     }
 
-    return req.get_status();
+    if (req.get_status() < 0) {
+      return req.get_status();
+    }
+    return 0;
   }
 
   template <class T, class E = int>
   int wait(T *dest, E *err_result = nullptr);
 };
 
-template <class T, class E=int>
-int RGWRESTSendResource::wait(T *dest, E *err_result)
+template <class T, class E>
+int RGWRESTSendResource::decode_resource(T *dest, E *err_result)
 {
-  int ret = req.wait();
-  if (ret >= 0) {
-    ret = req.get_status();
-  }
-
-  if (ret < 0 && err_result) {
-    ret = parse_decode_json(*err_result, bl);
-  }
-
+  int ret = req.get_status();
   if (ret < 0) {
+    if (err_result) {
+      parse_decode_json(cct, *err_result, bl);
+    }
     return ret;
   }
 
-  ret = parse_decode_json(*dest, bl);
+  if (!dest) {
+    return 0;
+  }
+
+  ret = parse_decode_json(cct, *dest, bl);
   if (ret < 0) {
     return ret;
   }
   return 0;
+}
 
+template <class T, class E>
+int RGWRESTSendResource::wait(T *dest, E *err_result)
+{
+  int ret = req.wait();
+  if (ret < 0) {
+    if (err_result) {
+      parse_decode_json(cct, *err_result, bl);
+    }
+    return ret;
+  }
+
+  ret = decode_resource(dest, err_result);
+  if (ret < 0) {
+    return ret;
+  }
+  return 0;
 }
 
 class RGWRESTPostResource : public RGWRESTSendResource {

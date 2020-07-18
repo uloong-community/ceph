@@ -1,26 +1,18 @@
-import { Component, EventEmitter, OnInit } from '@angular/core';
-import { FormControl, ValidatorFn, Validators } from '@angular/forms';
+import { Component, OnInit } from '@angular/core';
+import { FormControl, FormGroup, ValidatorFn, Validators } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 
-import { I18n } from '@ngx-translate/i18n-polyfill';
 import * as _ from 'lodash';
-import { Observable } from 'rxjs';
 
 import { PoolService } from '../../../shared/api/pool.service';
 import { RbdService } from '../../../shared/api/rbd.service';
-import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
-import { CdFormGroup } from '../../../shared/forms/cd-form-group';
-import {
-  RbdConfigurationEntry,
-  RbdConfigurationSourceField
-} from '../../../shared/models/configuration';
+import { NotificationType } from '../../../shared/enum/notification-type.enum';
 import { FinishedTask } from '../../../shared/models/finished-task';
-import { Permission } from '../../../shared/models/permissions';
 import { DimlessBinaryPipe } from '../../../shared/pipes/dimless-binary.pipe';
-import { AuthStorageService } from '../../../shared/services/auth-storage.service';
 import { FormatterService } from '../../../shared/services/formatter.service';
-import { TaskWrapperService } from '../../../shared/services/task-wrapper.service';
-import { RbdImageFeature } from './rbd-feature.interface';
+import { NotificationService } from '../../../shared/services/notification.service';
+import { TaskManagerMessageService } from '../../../shared/services/task-manager-message.service';
+import { TaskManagerService } from '../../../shared/services/task-manager.service';
 import { RbdFormCloneRequestModel } from './rbd-form-clone-request.model';
 import { RbdFormCopyRequestModel } from './rbd-form-copy-request.model';
 import { RbdFormCreateRequestModel } from './rbd-form-create-request.model';
@@ -34,23 +26,22 @@ import { RbdFormResponseModel } from './rbd-form-response.model';
   styleUrls: ['./rbd-form.component.scss']
 })
 export class RbdFormComponent implements OnInit {
-  poolPermission: Permission;
-  rbdForm: CdFormGroup;
-  getDirtyConfigurationValues: (
-    includeLocalField?: boolean,
-    localField?: RbdConfigurationSourceField
-  ) => RbdConfigurationEntry[];
+
+  rbdForm: FormGroup;
+  featuresFormGroups: FormGroup;
+  deepFlattenFormControl: FormControl;
+  layeringFormControl: FormControl;
+  exclusiveLockFormControl: FormControl;
+  objectMapFormControl: FormControl;
+  journalingFormControl: FormControl;
+  fastDiffFormControl: FormControl;
 
   pools: Array<string> = null;
   allPools: Array<string> = null;
   dataPools: Array<string> = null;
   allDataPools: Array<string> = null;
-  features: { [key: string]: RbdImageFeature };
-  featuresList: RbdImageFeature[] = [];
-  initializeConfigData = new EventEmitter<{
-    initialData: RbdConfigurationEntry[];
-    sourceType: RbdConfigurationSourceField;
-  }>();
+  features: any;
+  featuresList = [];
 
   pool: string;
 
@@ -62,97 +53,100 @@ export class RbdFormComponent implements OnInit {
   response: RbdFormResponseModel;
   snapName: string;
 
-  defaultObjectSize = '4 MiB';
+  defaultObjectSize = '4MiB';
 
   objectSizes: Array<string> = [
-    '4 KiB',
-    '8 KiB',
-    '16 KiB',
-    '32 KiB',
-    '64 KiB',
-    '128 KiB',
-    '256 KiB',
-    '512 KiB',
-    '1 MiB',
-    '2 MiB',
-    '4 MiB',
-    '8 MiB',
-    '16 MiB',
-    '32 MiB'
+    '4KiB',
+    '8KiB',
+    '16KiB',
+    '32KiB',
+    '64KiB',
+    '128KiB',
+    '256KiB',
+    '512KiB',
+    '1MiB',
+    '2MiB',
+    '4MiB',
+    '8MiB',
+    '16MiB',
+    '32MiB'
   ];
-  action: string;
-  resource: string;
 
-  constructor(
-    private authStorageService: AuthStorageService,
-    private route: ActivatedRoute,
-    private poolService: PoolService,
-    private rbdService: RbdService,
-    private formatter: FormatterService,
-    private taskWrapper: TaskWrapperService,
-    private dimlessBinaryPipe: DimlessBinaryPipe,
-    private i18n: I18n,
-    public actionLabels: ActionLabelsI18n,
-    public router: Router
-  ) {
-    this.poolPermission = this.authStorageService.getPermissions().pool;
-    this.resource = this.i18n('RBD');
+  constructor(private route: ActivatedRoute,
+              private router: Router,
+              private poolService: PoolService,
+              private rbdService: RbdService,
+              private formatter: FormatterService,
+              private dimlessBinaryPipe: DimlessBinaryPipe,
+              private taskManagerService: TaskManagerService,
+              private taskManagerMessageService: TaskManagerMessageService,
+              private notificationService: NotificationService) {
     this.features = {
       'deep-flatten': {
-        desc: this.i18n('Deep flatten'),
+        desc: 'Deep flatten',
         requires: null,
         allowEnable: false,
         allowDisable: true
       },
       layering: {
-        desc: this.i18n('Layering'),
+        desc: 'Layering',
         requires: null,
         allowEnable: false,
         allowDisable: false
       },
       'exclusive-lock': {
-        desc: this.i18n('Exclusive lock'),
+        desc: 'Exclusive lock',
         requires: null,
         allowEnable: true,
         allowDisable: true
       },
       'object-map': {
-        desc: this.i18n('Object map (requires exclusive-lock)'),
+        desc: 'Object map (requires exclusive-lock)',
         requires: 'exclusive-lock',
         allowEnable: true,
-        allowDisable: true,
-        initDisabled: true
+        allowDisable: true
       },
       journaling: {
-        desc: this.i18n('Journaling (requires exclusive-lock)'),
+        desc: 'Journaling (requires exclusive-lock)',
         requires: 'exclusive-lock',
         allowEnable: true,
-        allowDisable: true,
-        initDisabled: true
+        allowDisable: true
       },
       'fast-diff': {
-        desc: this.i18n('Fast diff (interlocked with object-map)'),
+        desc: 'Fast diff (requires object-map)',
         requires: 'object-map',
         allowEnable: true,
-        allowDisable: true,
-        interlockedWith: 'object-map',
-        initDisabled: true
+        allowDisable: true
       }
     };
-    this.featuresList = this.objToArray(this.features);
     this.createForm();
-  }
-
-  objToArray(obj: { [key: string]: any }) {
-    return _.map(obj, (o, key) => Object.assign(o, { key: key }));
+    for (const key of Object.keys(this.features)) {
+      const listItem = this.features[key];
+      listItem.key = key;
+      this.featuresList.push(listItem);
+    }
   }
 
   createForm() {
-    this.rbdForm = new CdFormGroup(
+    this.deepFlattenFormControl = new FormControl(false);
+    this.layeringFormControl = new FormControl(false);
+    this.exclusiveLockFormControl = new FormControl(false);
+    this.objectMapFormControl = new FormControl({ value: false, disabled: true });
+    this.journalingFormControl = new FormControl({ value: false, disabled: true });
+    this.fastDiffFormControl = new FormControl({ value: false, disabled: true });
+    this.featuresFormGroups = new FormGroup({
+      'deep-flatten': this.deepFlattenFormControl,
+      layering: this.layeringFormControl,
+      'exclusive-lock': this.exclusiveLockFormControl,
+      'object-map': this.objectMapFormControl,
+      journaling: this.journalingFormControl,
+      'fast-diff': this.fastDiffFormControl
+    });
+    this.rbdForm = new FormGroup(
       {
         parent: new FormControl(''),
         name: new FormControl('', {
-          validators: [Validators.required, Validators.pattern(/^[^@/]+?$/)]
+          validators: [Validators.required]
         }),
         pool: new FormControl(null, {
           validators: [Validators.required]
@@ -163,12 +157,7 @@ export class RbdFormComponent implements OnInit {
           updateOn: 'blur'
         }),
         obj_size: new FormControl(this.defaultObjectSize),
-        features: new CdFormGroup(
-          this.featuresList.reduce((acc, e) => {
-            acc[e.key] = new FormControl({ value: false, disabled: !!e.initDisabled });
-            return acc;
-          }, {})
-        ),
+        features: this.featuresFormGroups,
         stripingUnit: new FormControl(null),
         stripingCount: new FormControl(null, {
           updateOn: 'blur'
@@ -199,20 +188,15 @@ export class RbdFormComponent implements OnInit {
   }
 
   ngOnInit() {
-    if (this.router.url.startsWith('/block/rbd/edit')) {
+    if (this.router.url.startsWith('/rbd/edit')) {
       this.mode = this.rbdFormMode.editing;
-      this.action = this.actionLabels.EDIT;
       this.disableForEdit();
-    } else if (this.router.url.startsWith('/block/rbd/clone')) {
+    } else if (this.router.url.startsWith('/rbd/clone')) {
       this.mode = this.rbdFormMode.cloning;
       this.disableForClone();
-      this.action = this.actionLabels.CLONE;
-    } else if (this.router.url.startsWith('/block/rbd/copy')) {
+    } else if (this.router.url.startsWith('/rbd/copy')) {
       this.mode = this.rbdFormMode.copying;
-      this.action = this.actionLabels.COPY;
       this.disableForCopy();
-    } else {
-      this.action = this.actionLabels.CREATE;
     }
     if (
       this.mode === this.rbdFormMode.editing ||
@@ -222,56 +206,61 @@ export class RbdFormComponent implements OnInit {
       this.route.params.subscribe((params: { pool: string; name: string; snap: string }) => {
         const poolName = decodeURIComponent(params.pool);
         const rbdName = decodeURIComponent(params.name);
-        if (params.snap) {
-          this.snapName = decodeURIComponent(params.snap);
-        }
+        this.snapName = decodeURIComponent(params.snap);
         this.rbdService.get(poolName, rbdName).subscribe((resp: RbdFormResponseModel) => {
           this.setResponse(resp, this.snapName);
         });
       });
     } else {
-      // New image
       this.rbdService.defaultFeatures().subscribe((defaultFeatures: Array<string>) => {
         this.setFeatures(defaultFeatures);
       });
     }
-    if (this.mode !== this.rbdFormMode.editing && this.poolPermission.read) {
-      this.poolService
-        .list(['pool_name', 'type', 'flags_names', 'application_metadata'])
-        .then((resp) => {
-          const pools = [];
-          const dataPools = [];
-          for (const pool of resp) {
-            if (_.indexOf(pool.application_metadata, 'rbd') !== -1) {
-              if (!pool.pool_name.includes('/')) {
-                if (pool.type === 'replicated') {
-                  pools.push(pool);
-                  dataPools.push(pool);
-                } else if (
-                  pool.type === 'erasure' &&
-                  pool.flags_names.indexOf('ec_overwrites') !== -1
-                ) {
-                  dataPools.push(pool);
-                }
-              }
+    this.poolService
+      .list(['pool_name', 'type', 'flags_names', 'application_metadata'])
+      .then((resp) => {
+        const pools = [];
+        const dataPools = [];
+        for (const pool of resp) {
+          if (_.indexOf(pool.application_metadata, 'rbd') !== -1) {
+            if (pool.type === 'replicated') {
+              pools.push(pool);
+              dataPools.push(pool);
+            } else if (
+              pool.type === 'erasure' &&
+              pool.flags_names.indexOf('ec_overwrites') !== -1
+            ) {
+              dataPools.push(pool);
             }
           }
-          this.pools = pools;
-          this.allPools = pools;
-          this.dataPools = dataPools;
-          this.allDataPools = dataPools;
-          if (this.pools.length === 1) {
-            const poolName = this.pools[0]['pool_name'];
-            this.rbdForm.get('pool').setValue(poolName);
-            this.onPoolChange(poolName);
-          }
-        });
-    }
-    _.each(this.features, (feature) => {
-      this.rbdForm
-        .get('features')
-        .get(feature.key)
-        .valueChanges.subscribe((value) => this.featureFormUpdate(feature.key, value));
+        }
+        this.pools = pools;
+        this.allPools = pools;
+        this.dataPools = dataPools;
+        this.allDataPools = dataPools;
+        if (this.pools.length === 1) {
+          const poolName = this.pools[0]['pool_name'];
+          this.rbdForm.get('pool').setValue(poolName);
+          this.onPoolChange(poolName);
+        }
+      });
+    this.deepFlattenFormControl.valueChanges.subscribe((value) => {
+      this.watchDataFeatures('deep-flatten', value);
+    });
+    this.layeringFormControl.valueChanges.subscribe((value) => {
+      this.watchDataFeatures('layering', value);
+    });
+    this.exclusiveLockFormControl.valueChanges.subscribe((value) => {
+      this.watchDataFeatures('exclusive-lock', value);
+    });
+    this.objectMapFormControl.valueChanges.subscribe((value) => {
+      this.watchDataFeatures('object-map', value);
+    });
+    this.journalingFormControl.valueChanges.subscribe((value) => {
+      this.watchDataFeatures('journaling', value);
+    });
+    this.fastDiffFormControl.valueChanges.subscribe((value) => {
+      this.watchDataFeatures('fast-diff', value);
     });
   }
 
@@ -279,14 +268,14 @@ export class RbdFormComponent implements OnInit {
     const newDataPools = this.allDataPools.filter((dataPool: any) => {
       return dataPool.pool_name !== selectedPoolName;
     });
-    if (this.rbdForm.getValue('dataPool') === selectedPoolName) {
+    if (this.rbdForm.get('dataPool').value === selectedPoolName) {
       this.rbdForm.get('dataPool').setValue(null);
     }
     this.dataPools = newDataPools;
   }
 
   onUseDataPoolChange() {
-    if (!this.rbdForm.getValue('useDataPool')) {
+    if (!this.rbdForm.get('useDataPool').value) {
       this.rbdForm.get('dataPool').setValue(null);
       this.onDataPoolChange(null);
     }
@@ -296,14 +285,14 @@ export class RbdFormComponent implements OnInit {
     const newPools = this.allPools.filter((pool: any) => {
       return pool.pool_name !== selectedDataPoolName;
     });
-    if (this.rbdForm.getValue('pool') === selectedDataPoolName) {
+    if (this.rbdForm.get('pool').value === selectedDataPoolName) {
       this.rbdForm.get('pool').setValue(null);
     }
     this.pools = newPools;
   }
 
   validateRbdForm(formatter: FormatterService): ValidatorFn {
-    return (formGroup: CdFormGroup) => {
+    return (formGroup: FormGroup) => {
       // Data Pool
       const useDataPoolControl = formGroup.get('useDataPool');
       const dataPoolControl = formGroup.get('dataPool');
@@ -354,93 +343,41 @@ export class RbdFormComponent implements OnInit {
     };
   }
 
-  protected getDependendChildFeatures(featureKey: string) {
-    return _.filter(this.features, (f) => f.requires === featureKey) || [];
-  }
-
   deepBoxCheck(key, checked) {
-    const childFeatures = this.getDependendChildFeatures(key);
-    childFeatures.forEach((feature) => {
-      const featureControl = this.rbdForm.get(feature.key);
-      if (checked) {
-        featureControl.enable({ emitEvent: false });
-      } else {
-        featureControl.disable({ emitEvent: false });
-        featureControl.setValue(false, { emitEvent: false });
-        this.deepBoxCheck(feature.key, checked);
+    _.forIn(this.features, (details, feature) => {
+      if (details.requires === key) {
+        if (checked) {
+          this.featuresFormGroups.get(feature).enable();
+        } else {
+          this.featuresFormGroups.get(feature).disable();
+          this.featuresFormGroups.get(feature).setValue(checked);
+          this.watchDataFeatures(feature, checked);
+          this.deepBoxCheck(feature, checked);
+        }
       }
-
-      const featureFormGroup = this.rbdForm.get('features');
-      if (this.mode === this.rbdFormMode.editing && featureFormGroup.get(feature.key).enabled) {
-        if (this.response.features_name.indexOf(feature.key) !== -1 && !feature.allowDisable) {
-          featureFormGroup.get(feature.key).disable();
-        } else if (
-          this.response.features_name.indexOf(feature.key) === -1 &&
-          !feature.allowEnable
-        ) {
-          featureFormGroup.get(feature.key).disable();
+      if (this.mode === this.rbdFormMode.editing && this.featuresFormGroups.get(feature).enabled) {
+        if (this.response.features_name.indexOf(feature) !== -1 && !details.allowDisable) {
+          this.featuresFormGroups.get(feature).disable();
+        } else if (this.response.features_name.indexOf(feature) === -1 && !details.allowEnable) {
+          this.featuresFormGroups.get(feature).disable();
         }
       }
     });
   }
 
-  interlockCheck(key, checked) {
-    // Adds a compatibility layer for Ceph cluster where the feature interlock of features hasn't
-    // been implemented yet. It disables the feature interlock for images which only have one of
-    // both interlocked features (at the time of this writing: object-map and fast-diff) enabled.
-    const feature = this.featuresList.find((f) => f.key === key);
-    if (this.response) {
-      // Ignore `create` page
-      const hasInterlockedFeature = feature.interlockedWith != null;
-      const dependentInterlockedFeature = this.featuresList.find(
-        (f) => f.interlockedWith === feature.key
-      );
-      const isOriginFeatureEnabled = !!this.response.features_name.find((e) => e === feature.key); // in this case: fast-diff
-      if (hasInterlockedFeature) {
-        const isLinkedEnabled = !!this.response.features_name.find(
-          (e) => e === feature.interlockedWith
-        ); // depends: object-map
-        if (isOriginFeatureEnabled !== isLinkedEnabled) {
-          return; // Ignore incompatible setting because it's from a previous cluster version
-        }
-      } else if (dependentInterlockedFeature) {
-        const isOtherInterlockedFeatureEnabled = !!this.response.features_name.find(
-          (e) => e === dependentInterlockedFeature.key
-        );
-        if (isOtherInterlockedFeatureEnabled !== isOriginFeatureEnabled) {
-          return; // Ignore incompatible setting because it's from a previous cluster version
-        }
-      }
-    }
-
-    if (checked) {
-      _.filter(this.features, (f) => f.interlockedWith === key).forEach((f) =>
-        this.rbdForm.get(f.key).setValue(true, { emitEvent: false })
-      );
-    } else {
-      if (feature.interlockedWith) {
-        // Don't skip emitting the event here, as it prevents `fast-diff` from
-        // becoming disabled when manually unchecked.  This is because it
-        // triggers an update on `object-map` and if `object-map` doesn't emit,
-        // `fast-diff` will not be automatically disabled.
-        this.rbdForm
-          .get('features')
-          .get(feature.interlockedWith)
-          .setValue(false);
-      }
-    }
-  }
-
   featureFormUpdate(key, checked) {
     if (checked) {
       const required = this.features[key].requires;
-      if (required && !this.rbdForm.getValue(required)) {
-        this.rbdForm.get(`features.${key}`).setValue(false);
+      if (required && !this.featuresFormGroups.get(required).value) {
+        this.featuresFormGroups.get(key).setValue(false);
         return;
       }
     }
     this.deepBoxCheck(key, checked);
-    this.interlockCheck(key, checked);
+  }
+
+  watchDataFeatures(key, checked) {
+    this.featureFormUpdate(key, checked);
   }
 
   setFeatures(features: Array<string>) {
@@ -449,7 +386,7 @@ export class RbdFormComponent implements OnInit {
       if (features.indexOf(feature.key) !== -1) {
         featuresControl.get(feature.key).setValue(true);
       }
-      this.featureFormUpdate(feature.key, featuresControl.get(feature.key).value);
+      this.watchDataFeatures(feature.key, featuresControl.get(feature.key).value);
     });
   }
 
@@ -484,115 +421,144 @@ export class RbdFormComponent implements OnInit {
       .get('stripingUnit')
       .setValue(this.dimlessBinaryPipe.transform(response.stripe_unit));
     this.rbdForm.get('stripingCount').setValue(response.stripe_count);
-
-    /* Configuration */
-    this.initializeConfigData.emit({
-      initialData: this.response.configuration,
-      sourceType: RbdConfigurationSourceField.image
-    });
   }
 
   createRequest() {
     const request = new RbdFormCreateRequestModel();
-    request.pool_name = this.rbdForm.getValue('pool');
-    request.name = this.rbdForm.getValue('name');
-    request.size = this.formatter.toBytes(this.rbdForm.getValue('size'));
-    request.obj_size = this.formatter.toBytes(this.rbdForm.getValue('obj_size'));
+    request.pool_name = this.rbdForm.get('pool').value;
+    request.name = this.rbdForm.get('name').value;
+    request.size = this.formatter.toBytes(this.rbdForm.get('size').value);
+    request.obj_size = this.formatter.toBytes(this.rbdForm.get('obj_size').value);
     _.forIn(this.features, (feature) => {
-      if (this.rbdForm.getValue(feature.key)) {
+      if (this.featuresFormGroups.get(feature.key).value) {
         request.features.push(feature.key);
       }
     });
-
-    /* Striping */
-    request.stripe_unit = this.formatter.toBytes(this.rbdForm.getValue('stripingUnit'));
-    request.stripe_count = this.rbdForm.getValue('stripingCount');
-    request.data_pool = this.rbdForm.getValue('dataPool');
-
-    /* Configuration */
-    request.configuration = this.getDirtyConfigurationValues();
-
+    request.stripe_unit = this.formatter.toBytes(this.rbdForm.get('stripingUnit').value);
+    request.stripe_count = this.rbdForm.get('stripingCount').value;
+    request.data_pool = this.rbdForm.get('dataPool').value;
     return request;
   }
 
-  createAction(): Observable<any> {
+  createAction() {
     const request = this.createRequest();
-    return this.taskWrapper.wrapTaskAroundCall({
-      task: new FinishedTask('rbd/create', {
-        pool_name: request.pool_name,
-        image_name: request.name
-      }),
-      call: this.rbdService.create(request)
+    const finishedTask = new FinishedTask();
+    finishedTask.name = 'rbd/create';
+    finishedTask.metadata = {'pool_name': request.pool_name, 'image_name': request.name};
+    this.rbdService.create(request).toPromise().then((resp) => {
+      if (resp.status === 202) {
+        this.notificationService.show(NotificationType.info,
+          `RBD creation in progress...`,
+          this.taskManagerMessageService.getDescription(finishedTask));
+        this.taskManagerService.subscribe(finishedTask.name, finishedTask.metadata,
+          (asyncFinishedTask: FinishedTask) => {
+            this.notificationService.notifyTask(asyncFinishedTask);
+          });
+      } else {
+        finishedTask.success = true;
+        this.notificationService.notifyTask(finishedTask);
+      }
+      this.router.navigate(['/block/rbd']);
+    }, (resp) => {
+      this.rbdForm.setErrors({'cdSubmitButton': true});
+      finishedTask.success = false;
+      finishedTask.exception = resp.error;
+      this.notificationService.notifyTask(finishedTask);
     });
   }
 
   editRequest() {
     const request = new RbdFormEditRequestModel();
-    request.name = this.rbdForm.getValue('name');
-    request.size = this.formatter.toBytes(this.rbdForm.getValue('size'));
+    request.name = this.rbdForm.get('name').value;
+    request.size = this.formatter.toBytes(this.rbdForm.get('size').value);
     _.forIn(this.features, (feature) => {
-      if (this.rbdForm.getValue(feature.key)) {
+      if (this.featuresFormGroups.get(feature.key).value) {
         request.features.push(feature.key);
       }
     });
-
-    request.configuration = this.getDirtyConfigurationValues();
-
     return request;
   }
 
   cloneRequest(): RbdFormCloneRequestModel {
     const request = new RbdFormCloneRequestModel();
-    request.child_pool_name = this.rbdForm.getValue('pool');
-    request.child_image_name = this.rbdForm.getValue('name');
-    request.obj_size = this.formatter.toBytes(this.rbdForm.getValue('obj_size'));
+    request.child_pool_name = this.rbdForm.get('pool').value;
+    request.child_image_name = this.rbdForm.get('name').value;
+    request.obj_size = this.formatter.toBytes(this.rbdForm.get('obj_size').value);
     _.forIn(this.features, (feature) => {
-      if (this.rbdForm.getValue(feature.key)) {
+      if (this.featuresFormGroups.get(feature.key).value) {
         request.features.push(feature.key);
       }
     });
-
-    /* Striping */
-    request.stripe_unit = this.formatter.toBytes(this.rbdForm.getValue('stripingUnit'));
-    request.stripe_count = this.rbdForm.getValue('stripingCount');
-    request.data_pool = this.rbdForm.getValue('dataPool');
-
-    /* Configuration */
-    request.configuration = this.getDirtyConfigurationValues(
-      true,
-      RbdConfigurationSourceField.image
-    );
-
+    request.stripe_unit = this.formatter.toBytes(this.rbdForm.get('stripingUnit').value);
+    request.stripe_count = this.rbdForm.get('stripingCount').value;
+    request.data_pool = this.rbdForm.get('dataPool').value;
     return request;
   }
 
-  editAction(): Observable<any> {
-    return this.taskWrapper.wrapTaskAroundCall({
-      task: new FinishedTask('rbd/edit', {
-        pool_name: this.response.pool_name,
-        image_name: this.response.name
-      }),
-      call: this.rbdService.update(this.response.pool_name, this.response.name, this.editRequest())
-    });
+  editAction() {
+    const request = this.editRequest();
+    const finishedTask = new FinishedTask();
+    finishedTask.name = 'rbd/edit';
+    finishedTask.metadata = {
+      'pool_name':  this.response.pool_name,
+      'image_name': this.response.name
+    };
+    this.rbdService.update(this.response.pool_name, this.response.name, request)
+      .toPromise().then((resp) => {
+        if (resp.status === 202) {
+          this.notificationService.show(NotificationType.info,
+            `RBD update in progress...`,
+            this.taskManagerMessageService.getDescription(finishedTask));
+          this.taskManagerService.subscribe(finishedTask.name, finishedTask.metadata,
+            (asyncFinishedTask: FinishedTask) => {
+              this.notificationService.notifyTask(asyncFinishedTask);
+            });
+        } else {
+          finishedTask.success = true;
+          this.notificationService.notifyTask(finishedTask);
+        }
+        this.router.navigate(['/block/rbd']);
+      }).catch((resp) => {
+        this.rbdForm.setErrors({'cdSubmitButton': true});
+        finishedTask.success = false;
+        finishedTask.exception = resp.error;
+        this.notificationService.notifyTask(finishedTask);
+      });
   }
 
-  cloneAction(): Observable<any> {
+  cloneAction() {
     const request = this.cloneRequest();
-    return this.taskWrapper.wrapTaskAroundCall({
-      task: new FinishedTask('rbd/clone', {
-        parent_pool_name: this.response.pool_name,
-        parent_image_name: this.response.name,
-        parent_snap_name: this.snapName,
-        child_pool_name: request.child_pool_name,
-        child_image_name: request.child_image_name
-      }),
-      call: this.rbdService.cloneSnapshot(
-        this.response.pool_name,
-        this.response.name,
-        this.snapName,
-        request
-      )
-    });
+    const finishedTask = new FinishedTask();
+    finishedTask.name = 'rbd/clone';
+    finishedTask.metadata = {
+      'parent_pool_name': this.response.pool_name,
+      'parent_image_name': this.response.name,
+      'parent_snap_name': this.snapName,
+      'child_pool_name': request.child_pool_name,
+      'child_image_name': request.child_image_name
+    };
+    this.rbdService
+      .cloneSnapshot(this.response.pool_name, this.response.name, this.snapName, request)
+      .subscribe((resp) => {
+        if (resp.status === 202) {
+          this.notificationService.show(NotificationType.info,
+            `RBD clone in progress...`,
+            this.taskManagerMessageService.getDescription(finishedTask));
+          this.taskManagerService.subscribe(finishedTask.name, finishedTask.metadata,
+            (asyncFinishedTask: FinishedTask) => {
+              this.notificationService.notifyTask(asyncFinishedTask);
+            });
+        } else {
+          finishedTask.success = true;
+          this.notificationService.notifyTask(finishedTask);
+        }
+        this.router.navigate(['/block/rbd']);
+      }, (resp) => {
+        this.rbdForm.setErrors({'cdSubmitButton': true});
+        finishedTask.success = false;
+        finishedTask.exception = resp.error;
+        this.notificationService.notifyTask(finishedTask);
+      });
   }
 
   copyRequest(): RbdFormCopyRequestModel {
@@ -600,60 +566,63 @@ export class RbdFormComponent implements OnInit {
     if (this.snapName) {
       request.snapshot_name = this.snapName;
     }
-    request.dest_pool_name = this.rbdForm.getValue('pool');
-    request.dest_image_name = this.rbdForm.getValue('name');
-    request.obj_size = this.formatter.toBytes(this.rbdForm.getValue('obj_size'));
+    request.dest_pool_name = this.rbdForm.get('pool').value;
+    request.dest_image_name = this.rbdForm.get('name').value;
+    request.obj_size = this.formatter.toBytes(this.rbdForm.get('obj_size').value);
     _.forIn(this.features, (feature) => {
-      if (this.rbdForm.getValue(feature.key)) {
+      if (this.featuresFormGroups.get(feature.key).value) {
         request.features.push(feature.key);
       }
     });
-
-    /* Striping */
-    request.stripe_unit = this.formatter.toBytes(this.rbdForm.getValue('stripingUnit'));
-    request.stripe_count = this.rbdForm.getValue('stripingCount');
-    request.data_pool = this.rbdForm.getValue('dataPool');
-
-    /* Configuration */
-    request.configuration = this.getDirtyConfigurationValues(
-      true,
-      RbdConfigurationSourceField.image
-    );
-
+    request.stripe_unit = this.formatter.toBytes(this.rbdForm.get('stripingUnit').value);
+    request.stripe_count = this.rbdForm.get('stripingCount').value;
+    request.data_pool = this.rbdForm.get('dataPool').value;
     return request;
   }
 
-  copyAction(): Observable<any> {
+  copyAction() {
     const request = this.copyRequest();
-
-    return this.taskWrapper.wrapTaskAroundCall({
-      task: new FinishedTask('rbd/copy', {
-        src_pool_name: this.response.pool_name,
-        src_image_name: this.response.name,
-        dest_pool_name: request.dest_pool_name,
-        dest_image_name: request.dest_image_name
-      }),
-      call: this.rbdService.copy(this.response.pool_name, this.response.name, request)
-    });
+    const finishedTask = new FinishedTask();
+    finishedTask.name = 'rbd/copy';
+    finishedTask.metadata = {
+      'src_pool_name': this.response.pool_name,
+      'src_image_name': this.response.name,
+      'dest_pool_name': request.dest_pool_name,
+      'dest_image_name': request.dest_image_name
+    };
+    this.rbdService.copy(this.response.pool_name, this.response.name, request)
+      .toPromise().then((resp) => {
+        if (resp.status === 202) {
+          this.notificationService.show(NotificationType.info,
+            `RBD copy in progress...`,
+            this.taskManagerMessageService.getDescription(finishedTask));
+          this.taskManagerService.subscribe(finishedTask.name, finishedTask.metadata,
+            (asyncFinishedTask: FinishedTask) => {
+              this.notificationService.notifyTask(asyncFinishedTask);
+            });
+        } else {
+          finishedTask.success = true;
+          this.notificationService.notifyTask(finishedTask);
+        }
+        this.router.navigate(['/block/rbd']);
+      }).catch((resp) => {
+        this.rbdForm.setErrors({'cdSubmitButton': true});
+        finishedTask.success = false;
+        finishedTask.exception = resp.error;
+        this.notificationService.notifyTask(finishedTask);
+      });
   }
 
   submit() {
-    let action: Observable<any>;
-
     if (this.mode === this.rbdFormMode.editing) {
-      action = this.editAction();
+      this.editAction();
     } else if (this.mode === this.rbdFormMode.cloning) {
-      action = this.cloneAction();
+      this.cloneAction();
     } else if (this.mode === this.rbdFormMode.copying) {
-      action = this.copyAction();
+      this.copyAction();
     } else {
-      action = this.createAction();
+      this.createAction();
     }
-
-    action.subscribe(
-      undefined,
-      () => this.rbdForm.setErrors({ cdSubmitButton: true }),
-      () => this.router.navigate(['/block/rbd'])
-    );
   }
+
 }

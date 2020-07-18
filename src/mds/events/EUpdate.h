@@ -15,8 +15,6 @@
 #ifndef CEPH_MDS_EUPDATE_H
 #define CEPH_MDS_EUPDATE_H
 
-#include <string_view>
-
 #include "../LogEvent.h"
 #include "EMetaBlob.h"
 
@@ -30,7 +28,7 @@ public:
   bool had_slaves;
 
   EUpdate() : LogEvent(EVENT_UPDATE), cmapv(0), had_slaves(false) { }
-  EUpdate(MDLog *mdlog, std::string_view s) :
+  EUpdate(MDLog *mdlog, const char *s) : 
     LogEvent(EVENT_UPDATE),
     type(s), cmapv(0), had_slaves(false) { }
   
@@ -43,7 +41,7 @@ public:
   EMetaBlob *get_metablob() override { return &metablob; }
 
   void encode(bufferlist& bl, uint64_t features) const override;
-  void decode(bufferlist::const_iterator& bl) override;
+  void decode(bufferlist::iterator& bl) override;
   void dump(Formatter *f) const override;
   static void generate_test_instances(list<EUpdate*>& ls);
 

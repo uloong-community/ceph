@@ -19,24 +19,23 @@
 #include "msg/Message.h"
 
 
-class MExportDir : public MessageInstance<MExportDir> {
-public:
-  friend factory;
+class MExportDir : public Message {
+ public:  
   dirfrag_t dirfrag;
   bufferlist export_data;
   vector<dirfrag_t> bounds;
   bufferlist client_map;
 
-protected:
-  MExportDir() : MessageInstance(MSG_MDS_EXPORTDIR) {}
+  MExportDir() : Message(MSG_MDS_EXPORTDIR) {}
   MExportDir(dirfrag_t df, uint64_t tid) :
-    MessageInstance(MSG_MDS_EXPORTDIR), dirfrag(df) {
+    Message(MSG_MDS_EXPORTDIR), dirfrag(df) {
     set_tid(tid);
   }
+private:
   ~MExportDir() override {}
 
 public:
-  std::string_view get_type_name() const override { return "Ex"; }
+  const char *get_type_name() const override { return "Ex"; }
   void print(ostream& o) const override {
     o << "export(" << dirfrag << ")";
   }
@@ -53,7 +52,7 @@ public:
     encode(client_map, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(dirfrag, p);
     decode(bounds, p);
     decode(export_data, p);

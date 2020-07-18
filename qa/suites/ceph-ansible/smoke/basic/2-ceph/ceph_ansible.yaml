@@ -3,7 +3,8 @@ meta:
 
 overrides:
    ceph_ansible:
-     ansible-version: "2.8"
+     ansible-version: "2.6"
+     branch: stable-3.2
      vars:
         ceph_conf_overrides:
           global:
@@ -24,10 +25,9 @@ overrides:
           - restful
         cephfs_pools:
           - name: "cephfs_data"
-            pg_num: "64"
+            pgs: "64"
           - name: "cephfs_metadata"
-            pg_num: "64"
-        dashboard_enabled: false
+            pgs: "64"
 tasks:
 - ssh-keys:
 - ceph_ansible:

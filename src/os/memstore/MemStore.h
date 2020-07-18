@@ -20,18 +20,19 @@
 #include <boost/intrusive_ptr.hpp>
 
 #include "include/unordered_map.h"
+#include "include/memory.h"
 #include "common/Finisher.h"
 #include "common/RefCountedObj.h"
 #include "common/RWLock.h"
 #include "os/ObjectStore.h"
 #include "PageSet.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 class MemStore : public ObjectStore {
 public:
   struct Object : public RefCountedObject {
-    ceph::mutex xattr_mutex{ceph::make_mutex("MemStore::Object::xattr_mutex")};
-    ceph::mutex omap_mutex{ceph::make_mutex("MemStore::Object::omap_mutex")};
+    std::mutex xattr_mutex;
+    std::mutex omap_mutex;
     map<string,bufferptr> xattr;
     bufferlist omap_header;
     map<string,bufferlist> omap;
@@ -49,7 +50,7 @@ public:
                       uint64_t dstoff) = 0;
     virtual int truncate(uint64_t offset) = 0;
     virtual void encode(bufferlist& bl) const = 0;
-    virtual void decode(bufferlist::const_iterator& p) = 0;
+    virtual void decode(bufferlist::iterator& p) = 0;
 
     void encode_base(bufferlist& bl) const {
       using ceph::encode;
@@ -57,7 +58,7 @@ public:
       encode(omap_header, bl);
       encode(omap, bl);
     }
-    void decode_base(bufferlist::const_iterator& p) {
+    void decode_base(bufferlist::iterator& p) {
       using ceph::decode;
       decode(xattr, p);
       decode(omap_header, p);
@@ -101,13 +102,9 @@ public:
     ceph::unordered_map<ghobject_t, ObjectRef> object_hash;  ///< for lookup
     map<ghobject_t, ObjectRef> object_map;        ///< for iteration
     map<string,bufferptr> xattr;
-    /// for object_{map,hash}
-    ceph::shared_mutex lock{
-      ceph::make_shared_mutex("MemStore::Collection::lock", true, false)};
-
-    bool exists = true;
-    ceph::mutex sequencer_mutex{
-      ceph::make_mutex("MemStore::Collection::sequencer_mutex")};
+    RWLock lock;   ///< for object_{map,hash}
+    bool exists;
+    std::mutex sequencer_mutex;
 
     typedef boost::intrusive_ptr<Collection> Ref;
     friend void intrusive_ptr_add_ref(Collection *c) { c->get(); }
@@ -121,7 +118,7 @@ public:
     // level.
 
     ObjectRef get_object(ghobject_t oid) {
-      std::shared_lock l{lock};
+      RWLock::RLocker l(lock);
       auto o = object_hash.find(oid);
       if (o == object_hash.end())
 	return ObjectRef();
@@ -129,7 +126,7 @@ public:
     }
 
     ObjectRef get_or_create_object(ghobject_t oid) {
-      std::lock_guard l{lock};
+      RWLock::WLocker l(lock);
       auto result = object_hash.emplace(oid, ObjectRef());
       if (result.second)
         object_map[oid] = result.first->second = create_object();
@@ -150,7 +147,7 @@ public:
       }
       ENCODE_FINISH(bl);
     }
-    void decode(bufferlist::const_iterator& p) {
+    void decode(bufferlist::iterator& p) {
       DECODE_START(1, p);
       decode(xattr, p);
       decode(use_page_set, p);
@@ -187,7 +184,9 @@ public:
     explicit Collection(CephContext *cct, coll_t c)
       : CollectionImpl(c),
 	cct(cct),
-	use_page_set(cct->_conf->memstore_page_set) {}
+	use_page_set(cct->_conf->memstore_page_set),
+        lock("MemStore::Collection::lock", true, false),
+	exists(true) {}
   };
   typedef Collection::Ref CollectionRef;
 
@@ -196,9 +195,7 @@ private:
 
 
   ceph::unordered_map<coll_t, CollectionRef> coll_map;
-  /// rwlock to protect coll_map
-  ceph::shared_mutex coll_lock{
-    ceph::make_shared_mutex("MemStore::coll_lock")};
+  RWLock coll_lock;    ///< rwlock to protect coll_map
   map<coll_t,CollectionRef> new_coll_map;
 
   CollectionRef get_collection(const coll_t& cid);
@@ -237,7 +234,6 @@ private:
   int _collection_move_rename(const coll_t& oldcid, const ghobject_t& oldoid,
 			      coll_t cid, const ghobject_t& o);
   int _split_collection(const coll_t& cid, uint32_t bits, uint32_t rem, coll_t dest);
-  int _merge_collection(const coll_t& cid, uint32_t bits, coll_t dest);
 
   int _save();
   int _load();
@@ -248,6 +244,7 @@ private:
 public:
   MemStore(CephContext *cct, const string& path)
     : ObjectStore(cct, path),
+      coll_lock("MemStore::coll_lock"),
       finisher(cct),
       used_bytes(0) {}
   ~MemStore() override { }
@@ -293,9 +290,7 @@ public:
     return 0;
   }
 
-  int statfs(struct store_statfs_t *buf,
-             osd_alert_list_t* alerts = nullptr) override;
-  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf) override;
+  int statfs(struct store_statfs_t *buf) override;
 
   bool exists(CollectionHandle &c, const ghobject_t& oid) override;
   int stat(CollectionHandle &c, const ghobject_t& oid,
@@ -326,11 +321,6 @@ public:
     return get_collection(c);
   }
   CollectionHandle create_new_collection(const coll_t& c) override;
-
-  void set_collection_commit_queue(const coll_t& cid,
-				   ContextQueue *commit_queue) override {
-  }
-
   bool collection_exists(const coll_t& c) override;
   int collection_empty(CollectionHandle& c, bool *empty) override;
   int collection_bits(CollectionHandle& c) override;

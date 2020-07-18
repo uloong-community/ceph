@@ -1,6 +1,3 @@
-..  SPDX-License-Identifier: BSD-3-Clause
-    Copyright 2018 The DPDK contributors
-
 .. _doc_guidelines:
 
 DPDK Documentation Guidelines

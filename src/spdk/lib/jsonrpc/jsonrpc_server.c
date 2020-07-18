@@ -52,7 +52,7 @@ capture_val(const struct spdk_json_val *val, void *out)
 }
 
 static const struct spdk_json_object_decoder jsonrpc_request_decoders[] = {
-	{"jsonrpc", offsetof(struct jsonrpc_request, version), capture_val, true},
+	{"jsonrpc", offsetof(struct jsonrpc_request, version), capture_val},
 	{"method", offsetof(struct jsonrpc_request, method), capture_val},
 	{"params", offsetof(struct jsonrpc_request, params), capture_val, true},
 	{"id", offsetof(struct jsonrpc_request, id), capture_val, true},
@@ -71,8 +71,8 @@ parse_single_request(struct spdk_jsonrpc_request *request, struct spdk_json_val 
 		goto done;
 	}
 
-	if (req.version && (req.version->type != SPDK_JSON_VAL_STRING ||
-			    !spdk_json_strequal(req.version, "2.0"))) {
+	if (!req.version || req.version->type != SPDK_JSON_VAL_STRING ||
+	    !spdk_json_strequal(req.version, "2.0")) {
 		invalid = true;
 	}
 
@@ -148,7 +148,6 @@ spdk_jsonrpc_parse_request(struct spdk_jsonrpc_server_conn *conn, void *json, si
 	request->send_buf = malloc(request->send_buf_size);
 	if (request->send_buf == NULL) {
 		SPDK_ERRLOG("Failed to allocate send_buf (%zu bytes)\n", request->send_buf_size);
-		conn->outstanding_requests--;
 		free(request);
 		return -1;
 	}
@@ -245,19 +244,12 @@ begin_response(struct spdk_jsonrpc_request *request)
 }
 
 static void
-skip_response(struct spdk_jsonrpc_request *request)
-{
-	request->send_len = 0;
-	spdk_jsonrpc_server_send_response(request);
-}
-
-static void
 end_response(struct spdk_jsonrpc_request *request, struct spdk_json_write_ctx *w)
 {
 	spdk_json_write_object_end(w);
 	spdk_json_write_end(w);
 	spdk_jsonrpc_server_write_cb(request, "\n", 1);
-	spdk_jsonrpc_server_send_response(request);
+	spdk_jsonrpc_server_send_response(request->conn, request);
 }
 
 void
@@ -275,13 +267,13 @@ spdk_jsonrpc_begin_result(struct spdk_jsonrpc_request *request)
 
 	if (request->id.type == SPDK_JSON_VAL_INVALID) {
 		/* Notification - no response required */
-		skip_response(request);
+		spdk_jsonrpc_free_request(request);
 		return NULL;
 	}
 
 	w = begin_response(request);
 	if (w == NULL) {
-		skip_response(request);
+		spdk_jsonrpc_free_request(request);
 		return NULL;
 	}
 
@@ -311,7 +303,7 @@ spdk_jsonrpc_send_error_response(struct spdk_jsonrpc_request *request,
 
 	w = begin_response(request);
 	if (w == NULL) {
-		skip_response(request);
+		free(request);
 		return;
 	}
 
@@ -340,7 +332,7 @@ spdk_jsonrpc_send_error_response_fmt(struct spdk_jsonrpc_request *request,
 
 	w = begin_response(request);
 	if (w == NULL) {
-		skip_response(request);
+		free(request);
 		return;
 	}
 

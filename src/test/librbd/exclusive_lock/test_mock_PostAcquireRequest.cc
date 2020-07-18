@@ -21,7 +21,7 @@ namespace librbd {
 namespace {
 
 struct MockTestImageCtx : public librbd::MockImageCtx {
-  explicit MockTestImageCtx(librbd::ImageCtx &image_ctx)
+  MockTestImageCtx(librbd::ImageCtx &image_ctx)
     : librbd::MockImageCtx(image_ctx) {
   }
 };
@@ -43,7 +43,7 @@ struct RefreshRequest<librbd::MockTestImageCtx> {
                                 bool acquire_lock_refresh,
                                 bool skip_open_parent, Context *on_finish) {
     EXPECT_TRUE(acquire_lock_refresh);
-    ceph_assert(s_instance != nullptr);
+    assert(s_instance != nullptr);
     s_instance->on_finish = on_finish;
     return s_instance;
   }

@@ -20,7 +20,7 @@ namespace rocksdb {
 
 // Tag numbers for serialized VersionEdit.  These numbers are written to
 // disk and should not be changed.
-enum Tag : uint32_t {
+enum Tag {
   kComparator = 1,
   kLogNumber = 2,
   kNextFileNumber = 3,
@@ -30,7 +30,7 @@ enum Tag : uint32_t {
   kNewFile = 7,
   // 8 was used for large value refs
   kPrevLogNumber = 9,
-  kMinLogNumberToKeep = 10,
+  kDeletedLogNumber = 10,
 
   // these are new formats divergent from open source leveldb
   kNewFile2 = 100,
@@ -40,21 +40,16 @@ enum Tag : uint32_t {
   kColumnFamilyAdd = 201,
   kColumnFamilyDrop = 202,
   kMaxColumnFamily = 203,
-
-  kInAtomicGroup = 300,
 };
 
-// Mask for an identified tag from the future which can be safely ignored.
-uint32_t kTagSafeIgnoreMask = 1 << 13;
-
-enum CustomTag : uint32_t {
+enum CustomTag {
   kTerminate = 1,  // The end of customized fields
   kNeedCompaction = 2,
   // Since Manifest is not entirely currently forward-compatible, and the only
-  // forward-compatible part is the CutsomtTag of kNewFile, we currently encode
-  // kMinLogNumberToKeep as part of a CustomTag as a hack. This should be
-  // removed when manifest becomes forward-comptabile.
-  kMinLogNumberToKeepHack = 3,
+  // forward-compatbile part is the CutsomtTag of kNewFile, we currently encode
+  // kDeletedLogNumber as part of a CustomTag as a hack. This should be removed
+  // when manifest becomes forward-comptabile.
+  kDeletedLogNumberHack = 3,
   kPathId = 65,
 };
 // If this bit for the custom tag is set, opening DB should fail if
@@ -74,22 +69,20 @@ void VersionEdit::Clear() {
   last_sequence_ = 0;
   next_file_number_ = 0;
   max_column_family_ = 0;
-  min_log_number_to_keep_ = 0;
+  deleted_log_number_ = 0;
   has_comparator_ = false;
   has_log_number_ = false;
   has_prev_log_number_ = false;
   has_next_file_number_ = false;
   has_last_sequence_ = false;
   has_max_column_family_ = false;
-  has_min_log_number_to_keep_ = false;
+  has_deleted_log_number_ = false;
   deleted_files_.clear();
   new_files_.clear();
   column_family_ = 0;
   is_column_family_add_ = 0;
   is_column_family_drop_ = 0;
   column_family_name_.clear();
-  is_in_atomic_group_ = false;
-  remaining_entries_ = 0;
 }
 
 bool VersionEdit::EncodeTo(std::string* dst) const {
@@ -112,19 +105,37 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
   if (has_max_column_family_) {
     PutVarint32Varint32(dst, kMaxColumnFamily, max_column_family_);
   }
+  if (has_deleted_log_number_) {
+    // TODO(myabandeh): uncomment me when manifest is forward-compatible
+    // PutVarint32Varint64(dst, kDeletedLogNumber, deleted_log_number_);
+    // Since currently manifest is not forward compatible we encode this entry
+    // disguised as a kNewFile4 entry which has forward-compatible extensions.
+    PutVarint32(dst, kNewFile4);
+    PutVarint32Varint64(dst, 0u, 0ull); // level and number
+    PutVarint64(dst, 0ull); // file size
+    InternalKey dummy_key(Slice("dummy_key"), 0ull, ValueType::kTypeValue);
+    PutLengthPrefixedSlice(dst, dummy_key.Encode()); // smallest
+    PutLengthPrefixedSlice(dst, dummy_key.Encode()); // largest
+    PutVarint64Varint64(dst, 0ull, 0ull); // smallest_seqno and largerst
+    PutVarint32(dst, CustomTag::kDeletedLogNumberHack);
+    std::string buf;
+    PutFixed64(&buf, deleted_log_number_);
+    PutLengthPrefixedSlice(dst, Slice(buf));
+    PutVarint32(dst, CustomTag::kTerminate);
+  }
+
   for (const auto& deleted : deleted_files_) {
     PutVarint32Varint32Varint64(dst, kDeletedFile, deleted.first /* level */,
                                 deleted.second /* file number */);
   }
 
-  bool min_log_num_written = false;
   for (size_t i = 0; i < new_files_.size(); i++) {
     const FileMetaData& f = new_files_[i].second;
     if (!f.smallest.Valid() || !f.largest.Valid()) {
       return false;
     }
     bool has_customized_fields = false;
-    if (f.marked_for_compaction || has_min_log_number_to_keep_) {
+    if (f.marked_for_compaction) {
       PutVarint32(dst, kNewFile4);
       has_customized_fields = true;
     } else if (f.fd.GetPathId() == 0) {
@@ -142,7 +153,7 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
     PutVarint64(dst, f.fd.GetFileSize());
     PutLengthPrefixedSlice(dst, f.smallest.Encode());
     PutLengthPrefixedSlice(dst, f.largest.Encode());
-    PutVarint64Varint64(dst, f.fd.smallest_seqno, f.fd.largest_seqno);
+    PutVarint64Varint64(dst, f.smallest_seqno, f.largest_seqno);
     if (has_customized_fields) {
       // Customized fields' format:
       // +-----------------------------+
@@ -180,13 +191,6 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
         char p = static_cast<char>(1);
         PutLengthPrefixedSlice(dst, Slice(&p, 1));
       }
-      if (has_min_log_number_to_keep_ && !min_log_num_written) {
-        PutVarint32(dst, CustomTag::kMinLogNumberToKeepHack);
-        std::string varint_log_number;
-        PutFixed64(&varint_log_number, min_log_number_to_keep_);
-        PutLengthPrefixedSlice(dst, Slice(varint_log_number));
-        min_log_num_written = true;
-      }
       TEST_SYNC_POINT_CALLBACK("VersionEdit::EncodeTo:NewFile4:CustomizeFields",
                                dst);
 
@@ -206,11 +210,6 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
 
   if (is_column_family_drop_) {
     PutVarint32(dst, kColumnFamilyDrop);
-  }
-
-  if (is_in_atomic_group_) {
-    PutVarint32(dst, kInAtomicGroup);
-    PutVarint32(dst, remaining_entries_);
   }
   return true;
 }
@@ -238,24 +237,6 @@ bool VersionEdit::GetLevel(Slice* input, int* level, const char** /*msg*/) {
   }
 }
 
-static bool is_pseudo_new_file_record_pr3488(
-  const int level,
-  const uint64_t number,
-  const uint64_t file_size,
-  InternalKey& smallest,
-  InternalKey& largest,
-  const bool has_min_log_number_to_keep_) {
-
-  if (level == 0 && number == 0 && file_size == 0 &&
-      has_min_log_number_to_keep_) {
-    InternalKey dummy_key(Slice("dummy_key"), 0ull, ValueType::kTypeValue);
-    return (*smallest.rep() == *dummy_key.rep() &&
-            *largest.rep() == *dummy_key.rep());
-  } else {
-    return false;
-  }
-}
-
 const char* VersionEdit::DecodeNewFile4From(Slice* input) {
   const char* msg = nullptr;
   int level;
@@ -263,16 +244,15 @@ const char* VersionEdit::DecodeNewFile4From(Slice* input) {
   uint64_t number;
   uint32_t path_id = 0;
   uint64_t file_size;
-  SequenceNumber smallest_seqno;
-  SequenceNumber largest_seqno;
   // Since this is the only forward-compatible part of the code, we hack new
   // extension into this record. When we do, we set this boolean to distinguish
   // the record from the normal NewFile records.
+  bool this_is_not_a_new_file_record = false;
   if (GetLevel(input, &level, &msg) && GetVarint64(input, &number) &&
       GetVarint64(input, &file_size) && GetInternalKey(input, &f.smallest) &&
       GetInternalKey(input, &f.largest) &&
-      GetVarint64(input, &smallest_seqno) &&
-      GetVarint64(input, &largest_seqno)) {
+      GetVarint64(input, &f.smallest_seqno) &&
+      GetVarint64(input, &f.largest_seqno)) {
     // See comments in VersionEdit::EncodeTo() for format of customized fields
     while (true) {
       uint32_t custom_tag;
@@ -284,7 +264,7 @@ const char* VersionEdit::DecodeNewFile4From(Slice* input) {
         break;
       }
       if (!GetLengthPrefixedSlice(input, &field)) {
-        return "new-file4 custom field length prefixed slice error";
+        return "new-file4 custom field lenth prefixed slice error";
       }
       switch (custom_tag) {
         case kPathId:
@@ -302,13 +282,14 @@ const char* VersionEdit::DecodeNewFile4From(Slice* input) {
           }
           f.marked_for_compaction = (field[0] == 1);
           break;
-        case kMinLogNumberToKeepHack:
-          // This is a hack to encode kMinLogNumberToKeep in a
-          // forward-compatible fashion.
-          if (!GetFixed64(&field, &min_log_number_to_keep_)) {
+        case kDeletedLogNumberHack:
+          // This is a hack to encode kDeletedLogNumber in a forward-compatbile
+          // fashion.
+          this_is_not_a_new_file_record = true;
+          if (!GetFixed64(&field, &deleted_log_number_)) {
             return "deleted log number malformatted";
           }
-          has_min_log_number_to_keep_ = true;
+          has_deleted_log_number_ = true;
           break;
         default:
           if ((custom_tag & kCustomTagNonSafeIgnoreMask) != 0) {
@@ -321,14 +302,11 @@ const char* VersionEdit::DecodeNewFile4From(Slice* input) {
   } else {
     return "new-file4 entry";
   }
-  if (is_pseudo_new_file_record_pr3488(level, number, file_size,
-                                       f.smallest, f.largest,
-                                       has_min_log_number_to_keep_)) {
+  if (this_is_not_a_new_file_record) {
     // Since this has nothing to do with NewFile, return immediately.
     return nullptr;
   }
-  f.fd =
-      FileDescriptor(number, path_id, file_size, smallest_seqno, largest_seqno);
+  f.fd = FileDescriptor(number, path_id, file_size);
   new_files_.push_back(std::make_pair(level, f));
   return nullptr;
 }
@@ -396,11 +374,11 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
         }
         break;
 
-      case kMinLogNumberToKeep:
-        if (GetVarint64(&input, &min_log_number_to_keep_)) {
-          has_min_log_number_to_keep_ = true;
+      case kDeletedLogNumber:
+        if (GetVarint64(&input, &deleted_log_number_)) {
+          has_deleted_log_number_ = true;
         } else {
-          msg = "min log number to kee";
+          msg = "deleted log number";
         }
         break;
 
@@ -448,16 +426,13 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
       case kNewFile2: {
         uint64_t number;
         uint64_t file_size;
-        SequenceNumber smallest_seqno;
-        SequenceNumber largest_seqno;
         if (GetLevel(&input, &level, &msg) && GetVarint64(&input, &number) &&
             GetVarint64(&input, &file_size) &&
             GetInternalKey(&input, &f.smallest) &&
             GetInternalKey(&input, &f.largest) &&
-            GetVarint64(&input, &smallest_seqno) &&
-            GetVarint64(&input, &largest_seqno)) {
-          f.fd = FileDescriptor(number, 0, file_size, smallest_seqno,
-                                largest_seqno);
+            GetVarint64(&input, &f.smallest_seqno) &&
+            GetVarint64(&input, &f.largest_seqno)) {
+          f.fd = FileDescriptor(number, 0, file_size);
           new_files_.push_back(std::make_pair(level, f));
         } else {
           if (!msg) {
@@ -471,16 +446,13 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
         uint64_t number;
         uint32_t path_id;
         uint64_t file_size;
-        SequenceNumber smallest_seqno;
-        SequenceNumber largest_seqno;
         if (GetLevel(&input, &level, &msg) && GetVarint64(&input, &number) &&
             GetVarint32(&input, &path_id) && GetVarint64(&input, &file_size) &&
             GetInternalKey(&input, &f.smallest) &&
             GetInternalKey(&input, &f.largest) &&
-            GetVarint64(&input, &smallest_seqno) &&
-            GetVarint64(&input, &largest_seqno)) {
-          f.fd = FileDescriptor(number, path_id, file_size, smallest_seqno,
-                                largest_seqno);
+            GetVarint64(&input, &f.smallest_seqno) &&
+            GetVarint64(&input, &f.largest_seqno)) {
+          f.fd = FileDescriptor(number, path_id, file_size);
           new_files_.push_back(std::make_pair(level, f));
         } else {
           if (!msg) {
@@ -518,31 +490,8 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
         is_column_family_drop_ = true;
         break;
 
-      case kInAtomicGroup:
-        is_in_atomic_group_ = true;
-        if (!GetVarint32(&input, &remaining_entries_)) {
-          if (!msg) {
-            msg = "remaining entries";
-          }
-        }
-        break;
-
       default:
-        if (tag & kTagSafeIgnoreMask) {
-          // Tag from future which can be safely ignored.
-          // The next field must be the length of the entry.
-          uint32_t field_len;
-          if (!GetVarint32(&input, &field_len) ||
-              static_cast<size_t>(field_len) > input.size()) {
-            if (!msg) {
-              msg = "safely ignoreable tag length error";
-            }
-          } else {
-            input.remove_prefix(static_cast<size_t>(field_len));
-          }
-        } else {
-          msg = "unknown tag";
-        }
+        msg = "unknown tag";
         break;
     }
   }
@@ -576,10 +525,6 @@ std::string VersionEdit::DebugString(bool hex_key) const {
   if (has_next_file_number_) {
     r.append("\n  NextFileNumber: ");
     AppendNumberTo(&r, next_file_number_);
-  }
-  if (has_min_log_number_to_keep_) {
-    r.append("\n  MinLogNumberToKeep: ");
-    AppendNumberTo(&r, min_log_number_to_keep_);
   }
   if (has_last_sequence_) {
     r.append("\n  LastSeq: ");
@@ -619,10 +564,9 @@ std::string VersionEdit::DebugString(bool hex_key) const {
     r.append("\n  MaxColumnFamily: ");
     AppendNumberTo(&r, max_column_family_);
   }
-  if (is_in_atomic_group_) {
-    r.append("\n  AtomicGroup: ");
-    AppendNumberTo(&r, remaining_entries_);
-    r.append(" entries remains");
+  if (has_deleted_log_number_) {
+    r.append("\n  DeletedLogNumber: ");
+    AppendNumberTo(&r, deleted_log_number_);
   }
   r.append("\n}\n");
   return r;
@@ -693,11 +637,8 @@ std::string VersionEdit::DebugJSON(int edit_num, bool hex_key) const {
   if (has_max_column_family_) {
     jw << "MaxColumnFamily" << max_column_family_;
   }
-  if (has_min_log_number_to_keep_) {
-    jw << "MinLogNumberToKeep" << min_log_number_to_keep_;
-  }
-  if (is_in_atomic_group_) {
-    jw << "AtomicGroup" << remaining_entries_;
+  if (has_deleted_log_number_) {
+    jw << "DeletedLogNumber" << deleted_log_number_;
   }
 
   jw.EndObject();

@@ -7,7 +7,7 @@
     "types": []
   },
   "exclude": [
-    "**/*.spec.ts",
-    "testing/*.ts"
+    "test.ts",
+    "**/*.spec.ts"
   ]
 }

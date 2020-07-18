@@ -17,13 +17,13 @@ public:
     Client *client = in->client;
 
     // Called back via Timer, which takes client_lock for us
-    ceph_assert(client->client_lock.is_locked_by_me());
+    assert(client->client_lock.is_locked_by_me());
 
     lsubdout(client->cct, client, 0) << __func__ <<
 	  ": delegation return timeout for inode 0x" <<
 	  std::hex << in->ino << ". Forcibly unmounting client. "<<
 	  client << std::dec << dendl;
-    client->_unmount(false);
+    client->_unmount();
   }
 };
 
@@ -57,7 +57,7 @@ int ceph_deleg_caps_for_type(unsigned type)
 		break;
 	default:
 		// Should never happen
-		ceph_abort();
+		assert(false);
 	}
 	return caps;
 }

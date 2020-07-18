@@ -6,10 +6,6 @@ fi
 
 set -e
 
-# Export flag to skip the known bug that exists in librados
-# Bug is reported on ceph bug tracker with number 24078
-export ASAN_OPTIONS=new_delete_type_mismatch=0
-
 PS4=' \t	\$ '
 ulimit -c unlimited
 
@@ -25,18 +21,9 @@ if [[ ! -z $1 ]]; then
 	fi
 fi
 
-# If certain utilities are not installed, preemptively disable the tests
-if ! hash ceph; then
-	SPDK_TEST_RBD=0
-fi
-
-if ! hash pmempool; then
-	SPDK_TEST_PMDK=0
-fi
-
 # Set defaults for missing test config options
 : ${SPDK_BUILD_DOC=1}; export SPDK_BUILD_DOC
-: ${SPDK_BUILD_SHARED_OBJECT=1}; export SPDK_BUILD_SHARED_OBJECT
+: ${SPDK_BUILD_IOAT_KMOD=1}; export SPDK_BUILD_IOAT_KMOD
 : ${SPDK_RUN_CHECK_FORMAT=1}; export SPDK_RUN_CHECK_FORMAT
 : ${SPDK_RUN_SCANBUILD=1}; export SPDK_RUN_SCANBUILD
 : ${SPDK_RUN_VALGRIND=1}; export SPDK_RUN_VALGRIND
@@ -44,7 +31,6 @@ fi
 : ${SPDK_TEST_ISCSI=1}; export SPDK_TEST_ISCSI
 : ${SPDK_TEST_ISCSI_INITIATOR=1}; export SPDK_TEST_ISCSI_INITIATOR
 : ${SPDK_TEST_NVME=1}; export SPDK_TEST_NVME
-: ${SPDK_TEST_NVME_CLI=1}; export SPDK_TEST_NVME_CLI
 : ${SPDK_TEST_NVMF=1}; export SPDK_TEST_NVMF
 : ${SPDK_TEST_RBD=1}; export SPDK_TEST_RBD
 : ${SPDK_TEST_VHOST=1}; export SPDK_TEST_VHOST
@@ -55,21 +41,8 @@ fi
 : ${SPDK_TEST_VHOST_INIT=1}; export SPDK_TEST_VHOST_INIT
 : ${SPDK_TEST_PMDK=1}; export SPDK_TEST_PMDK
 : ${SPDK_TEST_LVOL=1}; export SPDK_TEST_LVOL
-: ${SPDK_TEST_JSON=1}; export SPDK_TEST_JSON
 : ${SPDK_RUN_ASAN=1}; export SPDK_RUN_ASAN
 : ${SPDK_RUN_UBSAN=1}; export SPDK_RUN_UBSAN
-: ${SPDK_RUN_INSTALLED_DPDK=1}; export SPDK_RUN_INSTALLED_DPDK
-: ${SPDK_TEST_CRYPTO=1}; export SPDK_TEST_CRYPTO
-
-if [ -z "$DEPENDENCY_DIR" ]; then
-	export DEPENDENCY_DIR=/home/sys_sgsw
-else
-	export DEPENDENCY_DIR
-fi
-
-if [ ! -z "$HUGEMEM" ]; then
-	export HUGEMEM
-fi
 
 # pass our valgrind desire on to unittest.sh
 if [ $SPDK_RUN_VALGRIND -eq 0 ]; then
@@ -78,30 +51,17 @@ fi
 
 config_params='--enable-debug --enable-werror'
 
-if echo -e "#include <libunwind.h>\nint main(int argc, char *argv[]) {return 0;}\n" | \
-	gcc -o /dev/null -lunwind -x c - 2>/dev/null; then
-	config_params+=' --enable-log-bt'
-fi
-
-if [ $SPDK_TEST_CRYPTO -eq 1 ]; then
-	config_params+=' --with-crypto'
-fi
-
 export UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1:abort_on_error=1'
 
-# On Linux systems, override the default HUGEMEM in scripts/setup.sh to
-#  allocate 8GB in hugepages.
-# FreeBSD runs a much more limited set of tests, so keep the default 2GB.
-if [ `uname -s` = "Linux" ]; then
-	export HUGEMEM=8192
-fi
+# Override the default HUGEMEM in scripts/setup.sh
+export HUGEMEM=8192
 
 DEFAULT_RPC_ADDR=/var/tmp/spdk.sock
 
 case `uname` in
 	FreeBSD)
 		DPDK_FREEBSD_DIR=/usr/local/share/dpdk/x86_64-native-bsdapp-clang
-		if [ -d $DPDK_FREEBSD_DIR ] && [ $SPDK_RUN_INSTALLED_DPDK -eq 1 ]; then
+		if [ -d $DPDK_FREEBSD_DIR ]; then
 			WITH_DPDK_DIR=$DPDK_FREEBSD_DIR
 		fi
 		MAKE=gmake
@@ -110,8 +70,8 @@ case `uname` in
 		SPDK_RUN_UBSAN=0
 		;;
 	Linux)
-		DPDK_LINUX_DIR=/usr/share/dpdk/x86_64-default-linuxapp-gcc
-		if [ -d $DPDK_LINUX_DIR ] && [ $SPDK_RUN_INSTALLED_DPDK -eq 1 ]; then
+		DPDK_LINUX_DIR=/usr/local/share/dpdk/x86_64-native-linuxapp-gcc
+		if [ -d $DPDK_LINUX_DIR ]; then
 			WITH_DPDK_DIR=$DPDK_LINUX_DIR
 		fi
 		MAKE=make
@@ -156,8 +116,8 @@ if [ -d /usr/src/fio ]; then
 	config_params+=' --with-fio=/usr/src/fio'
 fi
 
-if [ -d ${DEPENDENCY_DIR}/vtune_codes ]; then
-	config_params+=' --with-vtune='${DEPENDENCY_DIR}'/vtune_codes'
+if [ -d /home/sys_sgsw/vtune_codes ]; then
+	config_params+=' --with-vtune=/home/sys_sgsw/vtune_codes'
 fi
 
 if [ -d /usr/include/rbd ] &&  [ -d /usr/include/rados ]; then
@@ -173,10 +133,6 @@ if [ -d /usr/include/iscsi ]; then
 	fi
 else
 	export SPDK_TEST_ISCSI_INITIATOR=0
-fi
-
-if [ ! -d "${DEPENDENCY_DIR}/nvme-cli" ]; then
-	export SPDK_TEST_NVME_CLI=0
 fi
 
 export config_params
@@ -248,9 +204,6 @@ function process_core() {
 	ret=0
 	for core in $(find . -type f \( -name 'core*' -o -name '*.core' \)); do
 		exe=$(eu-readelf -n "$core" | grep psargs | sed "s/.*psargs: \([^ \'\" ]*\).*/\1/")
-		if [[ ! -f "$exe" ]]; then
-			exe=$(eu-readelf -n "$core" | grep -oP -m1 "$exe.+")
-		fi
 		echo "exe for $core is $exe"
 		if [[ ! -z "$exe" ]]; then
 			if hash gdb; then
@@ -263,30 +216,6 @@ function process_core() {
 		ret=1
 	done
 	return $ret
-}
-
-function process_shm() {
-	type=$1
-	id=$2
-	if [ "$type" = "--pid" ]; then
-		id="pid${id}"
-	elif [ "$type" = "--id" ]; then
-		id="${id}"
-	else
-		echo "Please specify to search for pid or shared memory id."
-		return 1
-	fi
-
-	shm_files=$(find /dev/shm -name "*.${id}" -printf "%f\n")
-
-	if [[ -z $shm_files ]]; then
-		echo "SHM File for specified PID or shared memory id: ${id} not found!"
-		return 1
-	fi
-	for n in $shm_files; do
-		tar -C /dev/shm/ -cvzf $output_dir/${n}_shm.tar.gz ${n}
-	done
-	return 0
 }
 
 function waitforlisten() {
@@ -363,11 +292,9 @@ function killprocess() {
 		exit 1
 	fi
 
-	if kill -0 $1; then
-		echo "killing process with pid $1"
-		kill $1
-		wait $1
-	fi
+	echo "killing process with pid $1"
+	kill $1
+	wait $1
 }
 
 function iscsicleanup() {
@@ -415,6 +342,7 @@ function rbd_setup() {
 		$NS_CMD $rootdir/scripts/ceph/start.sh $1
 
 		$NS_CMD ceph osd pool create $RBD_POOL $PG_NUM || true
+		$NS_CMD rbd pool init $RBD_POOL || true
 		$NS_CMD rbd create $RBD_NAME --size 1000
 	fi
 }
@@ -427,8 +355,9 @@ function rbd_cleanup() {
 
 function start_stub() {
 	# Disable ASLR for multi-process testing.  SPDK does support using DPDK multi-process,
-	# but ASLR can still be unreliable in some cases.
-	# We will reenable it again after multi-process testing is complete in kill_stub()
+	# but ASAN instrumentation will result in mmap hints in our specified virt address
+	# region getting ignored.   We will reenable it again after multi-process testing
+	# is complete in kill_stub()
 	echo 0 > /proc/sys/kernel/randomize_va_space
 	$rootdir/test/app/stub/stub $1 &
 	stubpid=$!
@@ -437,7 +366,7 @@ function start_stub() {
 		sleep 1s
 	done
 	# dump process memory map contents to help debug random ASLR failures
-	pmap -pX $stubpid || pmap -x $stubpid || true
+	pmap -pX $stubpid
 	echo done.
 }
 
@@ -453,24 +382,19 @@ function kill_stub() {
 
 function run_test() {
 	set +x
-	local test_type="$(echo $1 | tr 'a-z' 'A-Z')"
-	shift
 	echo "************************************"
-	echo "START TEST $test_type $@"
+	echo "START TEST $1"
 	echo "************************************"
 	set -x
 	time "$@"
 	set +x
 	echo "************************************"
-	echo "END TEST $test_type $@"
+	echo "END TEST $1"
 	echo "************************************"
 	set -x
 }
 
 function print_backtrace() {
-	# if errexit is not enabled, don't print a backtrace
-	[[ "$-" =~ e ]] || return 0
-
 	local shell_options="$-"
 	set +x
 	echo "========== Backtrace start: =========="
@@ -536,8 +460,6 @@ function part_dev_by_gpt () {
 			dd if=/dev/zero of=$nbd_path bs=4096 count=8 oflag=direct
 		fi
 
-		$rootdir/scripts/rpc.py -s "$rpc_server" stop_nbd_disk $nbd_path
-
 		killprocess $nbd_pid
 		rm -f ${conf}.gpt
 	fi
@@ -558,7 +480,7 @@ function discover_bdevs()
 
 	# Start the bdev service to query for the list of available
 	# bdevs.
-	$rootdir/test/app/bdev_svc/bdev_svc -r $rpc_server -i 0 \
+	$rootdir/test/app/bdev_svc/bdev_svc -r $rpc_server -i 0 -s 1024 -g \
 		-c $config_file &>/dev/null &
 	stubpid=$!
 	while ! [ -e /var/run/spdk_bdev0 ]; do
@@ -677,28 +599,9 @@ function get_bdev_size()
 function autotest_cleanup()
 {
 	$rootdir/scripts/setup.sh reset
-	$rootdir/scripts/setup.sh cleanup
-	if [ $(uname -s) = "Linux" ]; then
-		if grep -q '#define SPDK_CONFIG_IGB_UIO_DRIVER 1' $rootdir/include/spdk/config.h; then
-			rmmod igb_uio
-		else
-			modprobe -r uio_pci_generic
-		fi
-	fi
-}
 
-function freebsd_update_contigmem_mod()
-{
-	if [ `uname` = FreeBSD ]; then
-		kldunload contigmem.ko || true
-		if [ ! -z "$WITH_DPDK_DIR" ]; then
-			echo "Warning: SPDK only works on FreeBSD with patches that only exist in SPDK's dpdk submodule"
-			cp -f "$WITH_DPDK_DIR/kmod/contigmem.ko" /boot/modules/
-			cp -f "$WITH_DPDK_DIR/kmod/contigmem.ko" /boot/kernel/
-		else
-			cp -f "$rootdir/dpdk/build/kmod/contigmem.ko" /boot/modules/
-			cp -f "$rootdir/dpdk/build/kmod/contigmem.ko" /boot/kernel/
-		fi
+	if [ $SPDK_BUILD_IOAT_KMOD -eq 1 ]; then
+		$rootdir/scripts/build_kmod.sh clean
 	fi
 }
 

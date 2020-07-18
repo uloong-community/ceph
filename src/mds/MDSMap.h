@@ -26,6 +26,7 @@
 
 #include "include/types.h"
 #include "common/Clock.h"
+#include "msg/Message.h"
 #include "include/health.h"
 
 #include "common/config.h"
@@ -34,6 +35,29 @@
 #include "include/ceph_features.h"
 #include "common/Formatter.h"
 #include "mds/mdstypes.h"
+
+/*
+
+ boot  --> standby, creating, or starting.
+
+
+ dne  ---->   creating  ----->   active*
+ ^ ^___________/                /  ^ ^
+ |                             /  /  |
+ destroying                   /  /   |
+   ^                         /  /    |
+   |                        /  /     |
+ stopped <---- stopping* <-/  /      |
+      \                      /       |
+        ----- starting* ----/        |
+                                     |
+ failed                              |
+    \                                |
+     \--> replay*  --> reconnect* --> rejoin*
+
+     * = can fail
+
+*/
 
 class CephContext;
 class health_check_map_t;
@@ -54,11 +78,7 @@ class health_check_map_t;
 class MDSMap {
 public:
   /* These states are the union of the set of possible states of an MDS daemon,
-   * and the set of possible states of an MDS rank. See
-   * doc/cephfs/mds-states.rst for state descriptions,
-   * doc/cephfs/mds-state-diagram.svg for a visual state diagram, and
-   * doc/cephfs/mds-state-diagram.dot to update mds-state-diagram.svg.
-   */
+   * and the set of possible states of an MDS rank */
   typedef enum {
     // States of an MDS daemon not currently holding a rank
     // ====================================================
@@ -100,43 +120,38 @@ public:
   } DaemonState;
 
   struct mds_info_t {
-    mds_gid_t global_id = MDS_GID_NONE;
+    mds_gid_t global_id;
     std::string name;
-    mds_rank_t rank = MDS_RANK_NONE;
-    int32_t inc = 0;
-    MDSMap::DaemonState state = STATE_STANDBY;
-    version_t state_seq = 0;
-    entity_addrvec_t addrs;
+    mds_rank_t rank;
+    int32_t inc;
+    MDSMap::DaemonState state;
+    version_t state_seq;
+    entity_addr_t addr;
     utime_t laggy_since;
+    mds_rank_t standby_for_rank;
+    std::string standby_for_name;
+    fs_cluster_id_t standby_for_fscid;
+    bool standby_replay;
     std::set<mds_rank_t> export_targets;
     uint64_t mds_features = 0;
-    uint64_t flags = 0;
-    enum mds_flags : uint64_t {
-      FROZEN = 1 << 0,
-    };
 
-    mds_info_t() = default;
+    mds_info_t() : global_id(MDS_GID_NONE), rank(MDS_RANK_NONE), inc(0),
+                   state(STATE_STANDBY), state_seq(0),
+                   standby_for_rank(MDS_RANK_NONE),
+                   standby_for_fscid(FS_CLUSTER_ID_NONE),
+                   standby_replay(false)
+    { }
 
     bool laggy() const { return !(laggy_since == utime_t()); }
     void clear_laggy() { laggy_since = utime_t(); }
 
-    bool is_degraded() const {
-      return STATE_REPLAY <= state && state <= STATE_CLIENTREPLAY;
-    }
-
-    void freeze() { flags |= mds_flags::FROZEN; }
-    void unfreeze() { flags &= ~mds_flags::FROZEN; }
-    bool is_frozen() const { return flags&mds_flags::FROZEN; }
-
-    const entity_addrvec_t& get_addrs() const {
-      return addrs;
-    }
+    entity_inst_t get_inst() const { return entity_inst_t(entity_name_t::MDS(rank), addr); }
 
     void encode(bufferlist& bl, uint64_t features) const {
       if ((features & CEPH_FEATURE_MDSENC) == 0 ) encode_unversioned(bl);
       else encode_versioned(bl, features);
     }
-    void decode(bufferlist::const_iterator& p);
+    void decode(bufferlist::iterator& p);
     void dump(Formatter *f) const;
     void print_summary(ostream &out) const;
 
@@ -254,15 +269,6 @@ public:
   bool allows_snaps() const { return test_flag(CEPH_MDSMAP_ALLOW_SNAPS); }
   bool was_snaps_ever_allowed() const { return ever_allowed_features & CEPH_MDSMAP_ALLOW_SNAPS; }
 
-  void set_standby_replay_allowed() {
-    set_flag(CEPH_MDSMAP_ALLOW_STANDBY_REPLAY);
-    ever_allowed_features |= CEPH_MDSMAP_ALLOW_STANDBY_REPLAY;
-    explicitly_allowed_features |= CEPH_MDSMAP_ALLOW_STANDBY_REPLAY;
-  }
-  void clear_standby_replay_allowed() { clear_flag(CEPH_MDSMAP_ALLOW_STANDBY_REPLAY); }
-  bool allows_standby_replay() const { return test_flag(CEPH_MDSMAP_ALLOW_STANDBY_REPLAY); }
-  bool was_standby_replay_ever_allowed() const { return ever_allowed_features & CEPH_MDSMAP_ALLOW_STANDBY_REPLAY; }
-
   void set_multimds_snaps_allowed() {
     set_flag(CEPH_MDSMAP_ALLOW_MULTIMDS_SNAPS);
     ever_allowed_features |= CEPH_MDSMAP_ALLOW_MULTIMDS_SNAPS;
@@ -290,7 +296,7 @@ public:
   mds_rank_t get_old_max_mds() const { return old_max_mds; }
 
   mds_rank_t get_standby_count_wanted(mds_rank_t standby_daemon_count) const {
-    ceph_assert(standby_daemon_count >= 0);
+    assert(standby_daemon_count >= 0);
     std::set<mds_rank_t> s;
     get_standby_replay_mds_set(s);
     mds_rank_t standbys_avail = (mds_rank_t)s.size()+standby_daemon_count;
@@ -325,7 +331,7 @@ public:
     return mds_info.at(gid);
   }
   const mds_info_t& get_mds_info(mds_rank_t m) const {
-    ceph_assert(up.count(m) && mds_info.count(up.at(m)));
+    assert(up.count(m) && mds_info.count(up.at(m)));
     return mds_info.at(up.at(m));
   }
   mds_gid_t find_mds_gid_by_name(std::string_view s) const {
@@ -403,7 +409,7 @@ public:
 	   ++p) {
 	std::map<mds_gid_t, mds_info_t>::const_iterator q =
 	  mds_info.find(p->second);
-	ceph_assert(q != mds_info.end());
+	assert(q != mds_info.end());
 	if (first) {
 	  cached_up_features = q->second.mds_features;
 	  first = false;
@@ -420,7 +426,7 @@ public:
    */
   void get_down_mds_set(std::set<mds_rank_t> *s) const
   {
-    ceph_assert(s != NULL);
+    assert(s != NULL);
     s->insert(failed.begin(), failed.end());
     s->insert(damaged.begin(), damaged.end());
   }
@@ -481,7 +487,7 @@ public:
    *
    * A STUCK_UNAVAILABLE result indicates that we can't see a way that
    * the cluster is about to recover on its own, so it'll probably require
-   * administrator intervention: clients should probably not bother trying
+   * administrator intervention: clients should probaly not bother trying
    * to mount.
    */
   availability_t is_cluster_available() const;
@@ -553,33 +559,20 @@ public:
     return is_clientreplay(m) || is_active(m) || is_stopping(m);
   }
 
-  mds_gid_t get_standby_replay(mds_rank_t r) const {
-    for (auto& [gid,info] : mds_info) {
-      if (info.rank == r && info.state == STATE_STANDBY_REPLAY) {
-        return gid;
-      }
-    }
-    return MDS_GID_NONE;
-  }
-  bool has_standby_replay(mds_rank_t r) const {
-    return get_standby_replay(r) != MDS_GID_NONE;
-  }
-
-  bool is_followable(mds_rank_t r) const {
-    if (auto it1 = up.find(r); it1 != up.end()) {
-      if (auto it2 = mds_info.find(it1->second); it2 != mds_info.end()) {
-        auto& info = it2->second;
-        if (!info.is_degraded() && !has_standby_replay(r)) {
-          return true;
-        }
-      }
-    }
-    return false;
+  bool is_followable(mds_rank_t m) const {
+    return (is_resolve(m) ||
+	    is_replay(m) ||
+	    is_rejoin(m) ||
+	    is_clientreplay(m) ||
+	    is_active(m) ||
+	    is_stopping(m));
   }
 
   bool is_laggy_gid(mds_gid_t gid) const {
-    auto it = mds_info.find(gid);
-    return it == mds_info.end() ? false : it->second.laggy();
+    if (!mds_info.count(gid))
+      return false;
+    std::map<mds_gid_t,mds_info_t>::const_iterator p = mds_info.find(gid);
+    return p->second.laggy();
   }
 
   // degraded = some recovery in process.  fixes active membership and
@@ -587,10 +580,11 @@ public:
   bool is_degraded() const {
     if (!failed.empty() || !damaged.empty())
       return true;
-    for (const auto& p : mds_info) {
-      if (p.second.is_degraded())
-        return true;
-    }
+    for (std::map<mds_gid_t,mds_info_t>::const_iterator p = mds_info.begin();
+	 p != mds_info.end();
+	 ++p)
+      if (p->second.state >= STATE_REPLAY && p->second.state <= STATE_CLIENTREPLAY)
+	return true;
     return false;
   }
   bool is_any_failed() const {
@@ -628,10 +622,30 @@ public:
    * Get the MDS daemon entity_inst_t for a rank
    * known to be up.
    */
-  entity_addrvec_t get_addrs(mds_rank_t m) const {
-    return mds_info.at(up.at(m)).get_addrs();
+  const entity_inst_t get_inst(mds_rank_t m) {
+    assert(up.count(m));
+    return mds_info[up[m]].get_inst();
+  }
+  const entity_addr_t get_addr(mds_rank_t m) {
+    assert(up.count(m));
+    return mds_info[up[m]].addr;
   }
 
+  /**
+   * Get the MDS daemon entity_inst_t for a rank,
+   * if it is up.
+   * 
+   * @return true if the rank was up and the inst
+   *         was populated, else false.
+   */
+  bool get_inst(mds_rank_t m, entity_inst_t& inst) {
+    if (up.count(m)) {
+      inst = get_inst(m);
+      return true;
+    } 
+    return false;
+  }
+  
   mds_rank_t get_rank_gid(mds_gid_t gid) const {
     if (mds_info.count(gid)) {
       return mds_info.at(gid).rank;
@@ -657,9 +671,9 @@ public:
     return -1;
   }
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& p);
-  void decode(const bufferlist& bl) {
-    auto p = bl.cbegin();
+  void decode(bufferlist::iterator& p);
+  void decode(bufferlist& bl) {
+    bufferlist::iterator p = bl.begin();
     decode(p);
   }
   void sanitize(const std::function<bool(int64_t pool)>& pool_exists);

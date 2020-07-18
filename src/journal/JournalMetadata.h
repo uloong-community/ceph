@@ -22,7 +22,7 @@
 #include <list>
 #include <map>
 #include <string>
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 class SafeTimer;
 

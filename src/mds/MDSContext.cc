@@ -21,12 +21,23 @@
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 
-void MDSContext::complete(int r) {
+void MDSInternalContextBase::complete(int r) {
   MDSRank *mds = get_mds();
-  ceph_assert(mds != nullptr);
-  ceph_assert(mds->mds_lock.is_locked_by_me());
-  dout(10) << "MDSContext::complete: " << typeid(*this).name() << dendl;
-  return Context::complete(r);
+
+  dout(10) << "MDSInternalContextBase::complete: " << typeid(*this).name() << dendl;
+  assert(mds != NULL);
+  assert(mds->mds_lock.is_locked_by_me());
+  MDSContext::complete(r);
+}
+
+
+MDSRank *MDSInternalContext::get_mds() {
+  return mds;
+}
+
+MDSRank *MDSInternalContextWrapper::get_mds()
+{
+  return mds;
 }
 
 void MDSInternalContextWrapper::finish(int r)
@@ -89,12 +100,13 @@ void MDSIOContextBase::complete(int r) {
   MDSRank *mds = get_mds();
 
   dout(10) << "MDSIOContextBase::complete: " << typeid(*this).name() << dendl;
-  ceph_assert(mds != NULL);
-  std::lock_guard l(mds->mds_lock);
+  assert(mds != NULL);
+  Mutex::Locker l(mds->mds_lock);
 
   if (mds->is_daemon_stopping()) {
     dout(4) << "MDSIOContextBase::complete: dropping for stopping "
             << typeid(*this).name() << dendl;
+    MDSContext::complete(r);
     return;
   }
 
@@ -115,6 +127,14 @@ void MDSLogContextBase::complete(int r) {
   mdlog->set_safe_pos(safe_pos);
 }
 
+MDSRank *MDSIOContext::get_mds() {
+  return mds;
+}
+
+MDSRank *MDSIOContextWrapper::get_mds() {
+  return mds;
+}
+
 void MDSIOContextWrapper::finish(int r)
 {
   fin->complete(r);
@@ -129,3 +149,10 @@ void C_IO_Wrapper::complete(int r)
     MDSIOContext::complete(r);
   }
 }
+
+MDSRank *MDSInternalContextGather::get_mds()
+{
+  derr << "Forbidden call to MDSInternalContextGather::get_mds by " << typeid(*this).name() << dendl;
+  ceph_abort();
+}
+

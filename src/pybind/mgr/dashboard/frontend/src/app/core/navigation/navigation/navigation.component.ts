@@ -1,12 +1,4 @@
 import { Component, OnInit } from '@angular/core';
-
-import { PrometheusService } from '../../../shared/api/prometheus.service';
-import { Permissions } from '../../../shared/models/permissions';
-import { AuthStorageService } from '../../../shared/services/auth-storage.service';
-import {
-  FeatureTogglesMap$,
-  FeatureTogglesService
-} from '../../../shared/services/feature-toggles.service';
 import { SummaryService } from '../../../shared/services/summary.service';
 
 @Component({
@@ -15,31 +7,17 @@ import { SummaryService } from '../../../shared/services/summary.service';
   styleUrls: ['./navigation.component.scss']
 })
 export class NavigationComponent implements OnInit {
-  permissions: Permissions;
   summaryData: any;
-
+  rbdPools: Array<any> = [];
   isCollapsed = true;
-  prometheusConfigured = false;
-  enabledFeature$: FeatureTogglesMap$;
 
-  constructor(
-    private authStorageService: AuthStorageService,
-    private prometheusService: PrometheusService,
-    private summaryService: SummaryService,
-    private featureToggles: FeatureTogglesService
-  ) {
-    this.permissions = this.authStorageService.getPermissions();
-    this.enabledFeature$ = this.featureToggles.get();
-  }
+  constructor(private summaryService: SummaryService) {}
 
   ngOnInit() {
-    this.summaryService.subscribe((data: any) => {
-      if (!data) {
-        return;
-      }
+    this.summaryService.summaryData$.subscribe((data: any) => {
       this.summaryData = data;
+      this.rbdPools = data.rbd_pools;
     });
-    this.prometheusService.ifAlertmanagerConfigured(() => (this.prometheusConfigured = true));
   }
 
   blockHealthColor() {

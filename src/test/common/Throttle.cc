@@ -244,7 +244,7 @@ std::pair<double, std::chrono::duration<double> > test_backoff(
     max_multiple,
     max,
     0);
-  ceph_assert(valid);
+  assert(valid);
 
   auto getter = [&]() {
     std::random_device rd;
@@ -280,7 +280,7 @@ std::pair<double, std::chrono::duration<double> > test_backoff(
       total_observed_total += total;
       total_observations++;
       in_queue.pop_front();
-      ceph_assert(total <= max);
+      assert(total <= max);
 
       g.unlock();
       std::this_thread::sleep_for(

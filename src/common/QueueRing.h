@@ -1,10 +1,8 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef QUEUE_RING_H
 #define QUEUE_RING_H
 
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
+#include "common/Cond.h"
 
 #include <list>
 #include <atomic>
@@ -13,32 +11,33 @@
 template <class T>
 class QueueRing {
   struct QueueBucket {
-    ceph::mutex lock = ceph::make_mutex("QueueRing::QueueBucket::lock");
-    ceph::condition_variable cond;
+    Mutex lock;
+    Cond cond;
     typename std::list<T> entries;
 
-    QueueBucket() {}
-    QueueBucket(const QueueBucket& rhs) {
+    QueueBucket() : lock("QueueRing::QueueBucket::lock") {}
+    QueueBucket(const QueueBucket& rhs) : lock("QueueRing::QueueBucket::lock") {
       entries = rhs.entries;
     }
 
     void enqueue(const T& entry) {
-      lock.lock();
+      lock.Lock();
       if (entries.empty()) {
-        cond.notify_all();
+        cond.Signal();
       }
       entries.push_back(entry);
-      lock.unlock();
+      lock.Unlock();
     }
 
     void dequeue(T *entry) {
-      std::unique_lock l(lock);
-      while (entries.empty()) {
-        cond.wait(l);
+      lock.Lock();
+      if (entries.empty()) {
+        cond.Wait(lock);
       };
-      ceph_assert(!entries.empty());
+      assert(!entries.empty());
       *entry = entries.front();
       entries.pop_front();
+      lock.Unlock();
     };
   };
 

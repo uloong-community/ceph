@@ -1,12 +1,11 @@
 # vim: expandtab smarttab shiftwidth=4 softtabstop=4
-import errno
 import functools
 import socket
 import os
 import time
 import sys
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from nose import with_setup, SkipTest
 from nose.tools import eq_ as eq, assert_raises, assert_not_equal
 from rados import (Rados,
@@ -16,7 +15,6 @@ from rados import (Rados,
 from rbd import (RBD, Group, Image, ImageNotFound, InvalidArgument, ImageExists,
                  ImageBusy, ImageHasSnapshots, ReadOnlyImage,
                  FunctionNotSupported, ArgumentOutOfRange,
-                 ECANCELED, OperationCanceled,
                  DiskQuotaExceeded, ConnectionShutdown, PermissionError,
                  RBD_FEATURE_LAYERING, RBD_FEATURE_STRIPINGV2,
                  RBD_FEATURE_EXCLUSIVE_LOCK, RBD_FEATURE_JOURNALING,
@@ -24,11 +22,7 @@ from rbd import (RBD, Group, Image, ImageNotFound, InvalidArgument, ImageExists,
                  RBD_MIRROR_MODE_POOL, RBD_MIRROR_IMAGE_ENABLED,
                  RBD_MIRROR_IMAGE_DISABLED, MIRROR_IMAGE_STATUS_STATE_UNKNOWN,
                  RBD_LOCK_MODE_EXCLUSIVE, RBD_OPERATION_FEATURE_GROUP,
-                 RBD_SNAP_NAMESPACE_TYPE_TRASH,
-                 RBD_IMAGE_MIGRATION_STATE_PREPARED, RBD_CONFIG_SOURCE_CONFIG,
-                 RBD_CONFIG_SOURCE_POOL, RBD_CONFIG_SOURCE_IMAGE,
-                 RBD_MIRROR_PEER_ATTRIBUTE_NAME_MON_HOST,
-                 RBD_MIRROR_PEER_ATTRIBUTE_NAME_KEY)
+                 RBD_SNAP_NAMESPACE_TYPE_TRASH)
 
 rados = None
 ioctx = None
@@ -55,7 +49,7 @@ def setup_module():
     rados.create_pool(pool_name)
     global ioctx
     ioctx = rados.open_ioctx(pool_name)
-    RBD().pool_init(ioctx, True)
+    ioctx.application_enable('rbd')
     global features
     features = os.getenv("RBD_FEATURES")
     features = int(features) if features is not None else 61
@@ -96,7 +90,6 @@ def create_image():
                      features=int(features))
     else:
         RBD().create(ioctx, image_name, IMG_SIZE, IMG_ORDER, old_format=True)
-    return image_name
 
 def remove_image():
     if image_name is not None:
@@ -322,28 +315,6 @@ def test_list_empty():
 def test_list():
     eq([image_name], RBD().list(ioctx))
 
-    with Image(ioctx, image_name) as image:
-        image_id = image.id()
-    eq([{'id': image_id, 'name': image_name}], list(RBD().list2(ioctx)))
-
-@with_setup(create_image)
-def test_remove_with_progress():
-    d = {'received_callback': False}
-    def progress_cb(current, total):
-        d['received_callback'] = True
-        return 0
-
-    RBD().remove(ioctx, image_name, on_progress=progress_cb)
-    eq(True, d['received_callback'])
-
-@with_setup(create_image)
-def test_remove_canceled():
-    def progress_cb(current, total):
-        return -ECANCELED
-
-    assert_raises(OperationCanceled, RBD().remove, ioctx, image_name,
-                  on_progress=progress_cb)
-
 @with_setup(create_image, remove_image)
 def test_rename():
     rbd = RBD()
@@ -352,102 +323,6 @@ def test_rename():
     eq([image_name2], rbd.list(ioctx))
     rbd.rename(ioctx, image_name2, image_name)
     eq([image_name], rbd.list(ioctx))
-
-def test_pool_metadata():
-    rbd = RBD()
-    metadata = list(rbd.pool_metadata_list(ioctx))
-    eq(len(metadata), 0)
-    assert_raises(KeyError, rbd.pool_metadata_get, ioctx, "key1")
-    rbd.pool_metadata_set(ioctx, "key1", "value1")
-    rbd.pool_metadata_set(ioctx, "key2", "value2")
-    value = rbd.pool_metadata_get(ioctx, "key1")
-    eq(value, "value1")
-    value = rbd.pool_metadata_get(ioctx, "key2")
-    eq(value, "value2")
-    metadata = list(rbd.pool_metadata_list(ioctx))
-    eq(len(metadata), 2)
-    rbd.pool_metadata_remove(ioctx, "key1")
-    metadata = list(rbd.pool_metadata_list(ioctx))
-    eq(len(metadata), 1)
-    eq(metadata[0], ("key2", "value2"))
-    rbd.pool_metadata_remove(ioctx, "key2")
-    assert_raises(KeyError, rbd.pool_metadata_remove, ioctx, "key2")
-    metadata = list(rbd.pool_metadata_list(ioctx))
-    eq(len(metadata), 0)
-
-    N = 65
-    for i in range(N):
-        rbd.pool_metadata_set(ioctx, "key" + str(i), "X" * 1025)
-    metadata = list(rbd.pool_metadata_list(ioctx))
-    eq(len(metadata), N)
-    for i in range(N):
-        rbd.pool_metadata_remove(ioctx, "key" + str(i))
-        metadata = list(rbd.pool_metadata_list(ioctx))
-        eq(len(metadata), N - i - 1)
-
-def test_config_list():
-    rbd = RBD()
-
-    for option in rbd.config_list(ioctx):
-        eq(option['source'], RBD_CONFIG_SOURCE_CONFIG)
-
-    rbd.pool_metadata_set(ioctx, "conf_rbd_cache", "true")
-
-    for option in rbd.config_list(ioctx):
-        if option['name'] == "rbd_cache":
-            eq(option['source'], RBD_CONFIG_SOURCE_POOL)
-        else:
-            eq(option['source'], RBD_CONFIG_SOURCE_CONFIG)
-
-    rbd.pool_metadata_remove(ioctx, "conf_rbd_cache")
-
-    for option in rbd.config_list(ioctx):
-        eq(option['source'], RBD_CONFIG_SOURCE_CONFIG)
-
-def test_namespaces():
-    rbd = RBD()
-
-    eq(False, rbd.namespace_exists(ioctx, 'ns1'))
-    eq([], rbd.namespace_list(ioctx))
-    assert_raises(ImageNotFound, rbd.namespace_remove, ioctx, 'ns1')
-
-    rbd.namespace_create(ioctx, 'ns1')
-    eq(True, rbd.namespace_exists(ioctx, 'ns1'))
-
-    assert_raises(ImageExists, rbd.namespace_create, ioctx, 'ns1')
-    eq(['ns1'], rbd.namespace_list(ioctx))
-    rbd.namespace_remove(ioctx, 'ns1')
-    eq([], rbd.namespace_list(ioctx))
-
-@require_new_format()
-def test_pool_stats():
-    rbd = RBD()
-
-    try:
-        image1 = create_image()
-        image2 = create_image()
-        image3 = create_image()
-        image4 = create_image()
-        with Image(ioctx, image4) as image:
-            image.create_snap('snap')
-            image.resize(0)
-
-        stats = rbd.pool_stats_get(ioctx)
-        eq(stats['image_count'], 4)
-        eq(stats['image_provisioned_bytes'], 3 * IMG_SIZE)
-        eq(stats['image_max_provisioned_bytes'], 4 * IMG_SIZE)
-        eq(stats['image_snap_count'], 1)
-        eq(stats['trash_count'], 0)
-        eq(stats['trash_provisioned_bytes'], 0)
-        eq(stats['trash_max_provisioned_bytes'], 0)
-        eq(stats['trash_snap_count'], 0)
-    finally:
-        rbd.remove(ioctx, image1)
-        rbd.remove(ioctx, image2)
-        rbd.remove(ioctx, image3)
-        with Image(ioctx, image4) as image:
-            image.remove_snap('snap')
-        rbd.remove(ioctx, image4)
 
 def rand_data(size):
     return os.urandom(size)
@@ -505,16 +380,6 @@ class TestImage(object):
 
     def test_create_timestamp(self):
         timestamp = self.image.create_timestamp()
-        assert_not_equal(0, timestamp.year)
-        assert_not_equal(1970, timestamp.year)
-
-    def test_access_timestamp(self):
-        timestamp = self.image.access_timestamp()
-        assert_not_equal(0, timestamp.year)
-        assert_not_equal(1970, timestamp.year)
-
-    def test_modify_timestamp(self):
-        timestamp = self.image.modify_timestamp()
         assert_not_equal(0, timestamp.year)
         assert_not_equal(1970, timestamp.year)
 
@@ -577,13 +442,6 @@ class TestImage(object):
         self.image.resize(new_size)
         info = self.image.stat()
         check_stat(info, new_size, IMG_ORDER)
-
-    def test_resize_allow_shrink_False(self):
-        new_size = IMG_SIZE * 2
-        self.image.resize(new_size)
-        info = self.image.stat()
-        check_stat(info, new_size, IMG_ORDER)
-        assert_raises(InvalidArgument, self.image.resize, IMG_SIZE, False)
 
     def test_size(self):
         eq(IMG_SIZE, self.image.size())
@@ -872,7 +730,6 @@ class TestImage(object):
         self.image.set_snap('snap1')
         read = self.image.read(0, 256)
         eq(read, b'\0' * 256)
-        assert_raises(ReadOnlyImage, self.image.write, data, 0)
         self.image.remove_snap('snap1')
 
     def test_set_no_snap(self):
@@ -887,7 +744,6 @@ class TestImage(object):
         self.image.set_snap('snap1')
         read = self.image.read(0, 256)
         eq(read, b'\0' * 256)
-        assert_raises(ReadOnlyImage, self.image.write, data, 0)
         self.image.set_snap(None)
         read = self.image.read(0, 256)
         eq(read, data)
@@ -906,7 +762,6 @@ class TestImage(object):
         self.image.set_snap_by_id(snaps[0]['id'])
         read = self.image.read(0, 256)
         eq(read, b'\0' * 256)
-        assert_raises(ReadOnlyImage, self.image.write, data, 0)
         self.image.set_snap_by_id(None)
         read = self.image.read(0, 256)
         eq(read, data)
@@ -923,7 +778,6 @@ class TestImage(object):
         self.image.set_snap('snap1')
         read = self.image.read(0, 256)
         eq(read, b'\0' * 256)
-        assert_raises(ReadOnlyImage, self.image.write, data, 0)
         self.image.remove_snap('snap1')
 
     def test_many_snaps(self):
@@ -1104,11 +958,11 @@ class TestImage(object):
         eq(len(metadata), 0)
 
         N = 65
-        for i in range(N):
+        for i in xrange(N):
             self.image.metadata_set("key" + str(i), "X" * 1025)
         metadata = list(self.image.metadata_list())
         eq(len(metadata), N)
-        for i in range(N):
+        for i in xrange(N):
             self.image.metadata_remove("key" + str(i))
             metadata = list(self.image.metadata_list())
             eq(len(metadata), N - i - 1)
@@ -1118,28 +972,6 @@ class TestImage(object):
         # The image is open (in r/w mode) from setup, so expect there to be one
         # watcher.
         eq(len(watchers), 1)
-
-    def test_config_list(self):
-        with Image(ioctx, image_name) as image:
-            for option in image.config_list():
-                eq(option['source'], RBD_CONFIG_SOURCE_CONFIG)
-
-            image.metadata_set("conf_rbd_cache", "true")
-
-            for option in image.config_list():
-                if option['name'] == "rbd_cache":
-                    eq(option['source'], RBD_CONFIG_SOURCE_IMAGE)
-                else:
-                    eq(option['source'], RBD_CONFIG_SOURCE_CONFIG)
-
-            image.metadata_remove("conf_rbd_cache")
-
-            for option in image.config_list():
-                eq(option['source'], RBD_CONFIG_SOURCE_CONFIG)
-
-    def test_sparsify(self):
-        assert_raises(InvalidArgument, self.image.sparsify, 16)
-        self.image.sparsify(4096)
 
 class TestImageId(object):
 
@@ -1368,9 +1200,6 @@ class TestClone(object):
                   for x in self.image.list_children2()]
         eq(actual, expected)
 
-    def check_descendants(self, expected):
-        eq(list(self.image.list_descendants()), expected)
-
     def get_image_id(self, ioctx, name):
         with Image(ioctx, name) as image:
             return image.id()
@@ -1381,18 +1210,12 @@ class TestClone(object):
         self.image.set_snap('snap1')
         self.check_children([(pool_name, self.clone_name)])
         self.check_children2(
-            [{'pool': pool_name, 'pool_namespace': '',
-              'image': self.clone_name, 'trash': False,
-              'id': self.get_image_id(ioctx, self.clone_name)}])
-        self.check_descendants(
-            [{'pool': pool_name, 'pool_namespace': '',
-              'image': self.clone_name, 'trash': False,
+            [{'pool': pool_name, 'image': self.clone_name, 'trash': False,
               'id': self.get_image_id(ioctx, self.clone_name)}])
         self.clone.close()
         self.rbd.remove(ioctx, self.clone_name)
         eq(self.image.list_children(), [])
         eq(list(self.image.list_children2()), [])
-        eq(list(self.image.list_descendants()), [])
 
         clone_name = get_temp_image_name() + '_'
         expected_children = []
@@ -1402,12 +1225,10 @@ class TestClone(object):
                            clone_name + str(i), features)
             expected_children.append((pool_name, clone_name + str(i)))
             expected_children2.append(
-                {'pool': pool_name, 'pool_namespace': '',
-                 'image': clone_name + str(i), 'trash': False,
+                {'pool': pool_name, 'image': clone_name + str(i), 'trash': False,
                  'id': self.get_image_id(ioctx, clone_name + str(i))})
             self.check_children(expected_children)
             self.check_children2(expected_children2)
-            self.check_descendants(expected_children2)
 
         image6_id = self.get_image_id(ioctx, clone_name + str(5))
         RBD().trash_move(ioctx, clone_name + str(5), 0)
@@ -1418,7 +1239,6 @@ class TestClone(object):
               item["trash"] = True
         self.check_children(expected_children)
         self.check_children2(expected_children2)
-        self.check_descendants(expected_children2)
 
         RBD().trash_restore(ioctx, image6_id, clone_name + str(5))
         expected_children.append((pool_name, clone_name + str(5)))
@@ -1428,7 +1248,6 @@ class TestClone(object):
               item["trash"] = False
         self.check_children(expected_children)
         self.check_children2(expected_children2)
-        self.check_descendants(expected_children2)
 
         for i in range(10):
             self.rbd.remove(ioctx, clone_name + str(i))
@@ -1436,7 +1255,6 @@ class TestClone(object):
             expected_children2.pop(0)
             self.check_children(expected_children)
             self.check_children2(expected_children2)
-            self.check_descendants(expected_children2)
 
         eq(self.image.list_children(), [])
         eq(list(self.image.list_children2()), [])
@@ -1444,12 +1262,7 @@ class TestClone(object):
                        features)
         self.check_children([(pool_name, self.clone_name)])
         self.check_children2(
-            [{'pool': pool_name, 'pool_namespace': '',
-              'image': self.clone_name, 'trash': False,
-              'id': self.get_image_id(ioctx, self.clone_name)}])
-        self.check_descendants(
-            [{'pool': pool_name, 'pool_namespace': '',
-              'image': self.clone_name, 'trash': False,
+            [{'pool': pool_name, 'image': self.clone_name, 'trash': False,
               'id': self.get_image_id(ioctx, self.clone_name)}])
         self.clone = Image(ioctx, self.clone_name)
 
@@ -1538,22 +1351,6 @@ class TestClone(object):
         self.clone.unprotect_snap('snap2')
         self.clone.remove_snap('snap2')
         self.rbd.remove(ioctx, clone_name3)
-
-    def test_flatten_with_progress(self):
-        d = {'received_callback': False}
-        def progress_cb(current, total):
-            d['received_callback'] = True
-            return 0
-
-        global ioctx
-        global features
-        clone_name = get_temp_image_name()
-        self.rbd.clone(ioctx, image_name, 'snap1', ioctx, clone_name,
-                       features, 0)
-        with Image(ioctx, clone_name) as clone:
-            clone.flatten(on_progress=progress_cb)
-        self.rbd.remove(ioctx, clone_name)
-        eq(True, d['received_callback'])
 
     def test_resize_flatten_multi_level(self):
         self.clone.create_snap('snap2')
@@ -1798,14 +1595,6 @@ class TestMirroring(object):
             'client_name' : client_name,
             }
         eq([peer], list(self.rbd.mirror_peer_list(ioctx)))
-
-        attribs = {
-            RBD_MIRROR_PEER_ATTRIBUTE_NAME_MON_HOST: 'host1',
-            RBD_MIRROR_PEER_ATTRIBUTE_NAME_KEY: 'abc'
-            }
-        self.rbd.mirror_peer_set_attributes(ioctx, uuid, attribs)
-        eq(attribs, self.rbd.mirror_peer_get_attributes(ioctx, uuid))
-
         self.rbd.mirror_peer_remove(ioctx, uuid)
         eq([], list(self.rbd.mirror_peer_list(ioctx)))
 
@@ -1882,10 +1671,6 @@ class TestMirroring(object):
         states = self.rbd.mirror_image_status_summary(ioctx)
         eq([(MIRROR_IMAGE_STATUS_STATE_UNKNOWN, 1)], states)
 
-        assert_raises(ImageNotFound, self.image.mirror_image_get_instance_id)
-        instance_ids = list(self.rbd.mirror_image_instance_id_list(ioctx))
-        eq(0, len(instance_ids))
-
         N = 65
         for i in range(N):
             self.rbd.create(ioctx, image_name + str(i), IMG_SIZE, IMG_ORDER,
@@ -1919,25 +1704,6 @@ class TestTrash(object):
         RBD().trash_move(ioctx, image_name, 1000)
         RBD().trash_remove(ioctx, image_id, True)
 
-    def test_purge(self):
-        create_image()
-        with Image(ioctx, image_name) as image:
-            image_name1 = image_name
-            image_id1 = image.id()
-
-        create_image()
-        with Image(ioctx, image_name) as image:
-            image_name2 = image_name
-            image_id2 = image.id()
-
-        RBD().trash_move(ioctx, image_name1, 0)
-        RBD().trash_move(ioctx, image_name2, 1000)
-        RBD().trash_purge(ioctx, datetime.now())
-
-        entries = list(RBD().trash_list(ioctx))
-        eq([image_id2], [x['id'] for x in entries])
-        RBD().trash_remove(ioctx, image_id2, True)
-
     def test_remove_denied(self):
         create_image()
         with Image(ioctx, image_name) as image:
@@ -1945,7 +1711,6 @@ class TestTrash(object):
 
         RBD().trash_move(ioctx, image_name, 1000)
         assert_raises(PermissionError, RBD().trash_remove, ioctx, image_id)
-        RBD().trash_remove(ioctx, image_id, True)
 
     def test_remove(self):
         create_image()
@@ -1954,20 +1719,6 @@ class TestTrash(object):
 
         RBD().trash_move(ioctx, image_name, 0)
         RBD().trash_remove(ioctx, image_id)
-
-    def test_remove_with_progress(self):
-        d = {'received_callback': False}
-        def progress_cb(current, total):
-            d['received_callback'] = True
-            return 0
-
-        create_image()
-        with Image(ioctx, image_name) as image:
-            image_id = image.id()
-
-        RBD().trash_move(ioctx, image_name, 0)
-        RBD().trash_remove(ioctx, image_id, on_progress=progress_cb)
-        eq(True, d['received_callback'])
 
     def test_get(self):
         create_image()
@@ -2161,96 +1912,8 @@ class TestGroups(object):
         eq([snap_name], [snap['name'] for snap in self.group.list_snaps()])
         self.group.rename_snap(snap_name, new_snap_name)
         eq([new_snap_name], [snap['name'] for snap in self.group.list_snaps()])
-        self.group.remove_snap(new_snap_name)
-        eq([], list(self.group.list_snaps()))
-
-    def test_group_snap_rollback(self):
-        eq([], list(self.group.list_images()))
-        self.group.add_image(ioctx, image_name)
-        with Image(ioctx, image_name) as image:
-            image.write(b'\0' * 256, 0)
-            read = image.read(0, 256)
-            eq(read, b'\0' * 256)
-
-        global snap_name
-        eq([], list(self.group.list_snaps()))
-        self.group.create_snap(snap_name)
-        eq([snap_name], [snap['name'] for snap in self.group.list_snaps()])
-
-        with Image(ioctx, image_name) as image:
-            data = rand_data(256)
-            image.write(data, 0)
-            read = image.read(0, 256)
-            eq(read, data)
-
-        self.group.rollback_to_snap(snap_name)
-        with Image(ioctx, image_name) as image:
-            read = image.read(0, 256)
-            eq(read, b'\0' * 256)
-
-        self.group.remove_image(ioctx, image_name)
-        eq([], list(self.group.list_images()))
-        self.group.remove_snap(snap_name)
-        eq([], list(self.group.list_snaps()))
 
 @with_setup(create_image, remove_image)
 def test_rename():
     rbd = RBD()
     image_name2 = get_temp_image_name()
-
-class TestMigration(object):
-
-    def test_migration(self):
-        create_image()
-        RBD().migration_prepare(ioctx, image_name, ioctx, image_name, features=63,
-                                order=23, stripe_unit=1<<23, stripe_count=1,
-                                data_pool=None)
-
-        status = RBD().migration_status(ioctx, image_name)
-        eq(image_name, status['source_image_name'])
-        eq(image_name, status['dest_image_name'])
-        eq(RBD_IMAGE_MIGRATION_STATE_PREPARED, status['state'])
-
-        RBD().migration_execute(ioctx, image_name)
-        RBD().migration_commit(ioctx, image_name)
-        remove_image()
-
-    def test_migration_with_progress(self):
-        d = {'received_callback': False}
-        def progress_cb(current, total):
-            d['received_callback'] = True
-            return 0
-
-        create_image()
-        RBD().migration_prepare(ioctx, image_name, ioctx, image_name, features=63,
-                                order=23, stripe_unit=1<<23, stripe_count=1,
-                                data_pool=None)
-        RBD().migration_execute(ioctx, image_name, on_progress=progress_cb)
-        eq(True, d['received_callback'])
-        d['received_callback'] = False
-
-        RBD().migration_commit(ioctx, image_name, on_progress=progress_cb)
-        eq(True, d['received_callback'])
-        remove_image()
-
-    def test_migrate_abort(self):
-        create_image()
-        RBD().migration_prepare(ioctx, image_name, ioctx, image_name, features=63,
-                                order=23, stripe_unit=1<<23, stripe_count=1,
-                                data_pool=None)
-        RBD().migration_abort(ioctx, image_name)
-        remove_image()
-
-    def test_migrate_abort_with_progress(self):
-        d = {'received_callback': False}
-        def progress_cb(current, total):
-            d['received_callback'] = True
-            return 0
-
-        create_image()
-        RBD().migration_prepare(ioctx, image_name, ioctx, image_name, features=63,
-                                order=23, stripe_unit=1<<23, stripe_count=1,
-                                data_pool=None)
-        RBD().migration_abort(ioctx, image_name, on_progress=progress_cb)
-        eq(True, d['received_callback'])
-        remove_image()

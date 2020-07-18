@@ -53,9 +53,9 @@ public:
   virtual std::string get_endpoint_url() const noexcept = 0;
   virtual ApiVersion get_api_version() const noexcept = 0;
 
-  virtual std::string get_admin_token() const noexcept = 0;
+  virtual boost::string_ref get_admin_token() const noexcept = 0;
   virtual boost::string_ref get_admin_user() const noexcept = 0;
-  virtual std::string get_admin_password() const noexcept = 0;
+  virtual boost::string_ref get_admin_password() const noexcept = 0;
   virtual boost::string_ref get_admin_tenant() const noexcept = 0;
   virtual boost::string_ref get_admin_project() const noexcept = 0;
   virtual boost::string_ref get_admin_domain() const noexcept = 0;
@@ -66,8 +66,6 @@ protected:
   CephCtxConfig() = default;
   virtual ~CephCtxConfig() = default;
 
-  const static std::string empty;
-
 public:
   static CephCtxConfig& get_instance() {
     static CephCtxConfig instance;
@@ -77,13 +75,17 @@ public:
   std::string get_endpoint_url() const noexcept override;
   ApiVersion get_api_version() const noexcept override;
 
-  std::string get_admin_token() const noexcept override;
+  boost::string_ref get_admin_token() const noexcept override {
+    return g_ceph_context->_conf->rgw_keystone_admin_token;
+  }
 
   boost::string_ref get_admin_user() const noexcept override {
     return g_ceph_context->_conf->rgw_keystone_admin_user;
   }
 
-  std::string get_admin_password() const noexcept override;
+  boost::string_ref get_admin_password() const noexcept override {
+    return g_ceph_context->_conf->rgw_keystone_admin_password;
+  }
 
   boost::string_ref get_admin_tenant() const noexcept override {
     return g_ceph_context->_conf->rgw_keystone_admin_tenant;
@@ -257,7 +259,7 @@ class TokenCache {
 
   const size_t max;
 
-  explicit TokenCache(const rgw::keystone::Config& config)
+  TokenCache(const rgw::keystone::Config& config)
     : revocator(g_ceph_context, this, config),
       cct(g_ceph_context),
       lock("rgw::keystone::TokenCache"),
@@ -330,7 +332,7 @@ class AdminTokenRequestVer2 : public AdminTokenRequest {
   const Config& conf;
 
 public:
-  explicit AdminTokenRequestVer2(const Config& conf)
+  AdminTokenRequestVer2(const Config& conf)
     : conf(conf) {
   }
   void dump(Formatter *f) const override;
@@ -340,7 +342,7 @@ class AdminTokenRequestVer3 : public AdminTokenRequest {
   const Config& conf;
 
 public:
-  explicit AdminTokenRequestVer3(const Config& conf)
+  AdminTokenRequestVer3(const Config& conf)
     : conf(conf) {
   }
   void dump(Formatter *f) const override;
@@ -350,20 +352,20 @@ class BarbicanTokenRequestVer2 : public AdminTokenRequest {
   CephContext *cct;
 
 public:
-  explicit BarbicanTokenRequestVer2(CephContext * const _cct)
+  BarbicanTokenRequestVer2(CephContext * const _cct)
     : cct(_cct) {
   }
-  void dump(Formatter *f) const override;
+  void dump(Formatter *f) const;
 };
 
 class BarbicanTokenRequestVer3 : public AdminTokenRequest {
   CephContext *cct;
 
 public:
-  explicit BarbicanTokenRequestVer3(CephContext * const _cct)
+  BarbicanTokenRequestVer3(CephContext * const _cct)
     : cct(_cct) {
   }
-  void dump(Formatter *f) const override;
+  void dump(Formatter *f) const;
 };
 
 

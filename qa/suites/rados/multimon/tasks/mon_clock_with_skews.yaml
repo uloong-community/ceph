@@ -2,7 +2,7 @@ tasks:
 - install:
 - exec:
     mon.b:
-    - date -u -s @$(expr $(date -u +%s) + 2)
+    - date -u -s @$(expr $(date -u +%s) + 10)
 - ceph:
     wait-for-healthy: false
     log-whitelist:

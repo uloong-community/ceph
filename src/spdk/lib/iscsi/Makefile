@@ -40,6 +40,5 @@ C_SRCS = acceptor.c conn.c \
 	 tgt_node.c iscsi_subsystem.c \
 	 iscsi_rpc.c task.c
 LIBNAME = iscsi
-LOCAL_SYS_LIBS = -lcrypto
 
 include $(SPDK_ROOT_DIR)/mk/spdk.lib.mk

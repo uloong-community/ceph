@@ -8,7 +8,6 @@ APP = dpdk-test-crypto-perf
 
 CFLAGS += $(WERROR_FLAGS)
 CFLAGS += -DALLOW_EXPERIMENTAL_API
-CFLAGS += -O3
 
 # all source are stored in SRCS-y
 SRCS-y := main.c

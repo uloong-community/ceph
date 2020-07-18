@@ -9,9 +9,8 @@
 #include "test/rbd_mirror/test_fixture.h"
 #include "tools/rbd_mirror/LeaderWatcher.h"
 #include "tools/rbd_mirror/Threads.h"
-#include "common/Cond.h"
 
-#include "test/librados/test_cxx.h"
+#include "test/librados/test.h"
 #include "gtest/gtest.h"
 
 using librbd::util::unique_lock_name;
@@ -102,11 +101,17 @@ public:
     EXPECT_EQ(0, librbd::api::Mirror<>::mode_set(m_local_io_ctx,
                                                  RBD_MIRROR_MODE_POOL));
 
-    if (is_librados_test_stub(*_rados)) {
+    if (is_librados_test_stub()) {
       // speed testing up a little
       EXPECT_EQ(0, _rados->conf_set("rbd_mirror_leader_heartbeat_interval",
                                     "1"));
     }
+  }
+
+  bool is_librados_test_stub() {
+    std::string fsid;
+    EXPECT_EQ(0, _rados->cluster_fsid(&fsid));
+    return fsid == "00000000-1111-2222-3333-444444444444";
   }
 
   librados::IoCtx &create_connection(bool no_heartbeats = false) {
@@ -117,7 +122,7 @@ public:
     if (no_heartbeats) {
       EXPECT_EQ(0, c->cluster.conf_set("rbd_mirror_leader_heartbeat_interval",
                                        "3600"));
-    } else if (is_librados_test_stub(*_rados)) {
+    } else if (is_librados_test_stub()) {
       EXPECT_EQ(0, c->cluster.conf_set("rbd_mirror_leader_heartbeat_interval",
                                        "1"));
     }

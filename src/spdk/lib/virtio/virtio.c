@@ -96,29 +96,22 @@ virtio_init_vring(struct virtqueue *vq)
 	vq->vq_free_cnt = vq->vq_nentries;
 	vq->req_start = VQ_RING_DESC_CHAIN_END;
 	vq->req_end = VQ_RING_DESC_CHAIN_END;
-	vq->reqs_finished = 0;
 	memset(vq->vq_descx, 0, sizeof(struct vq_desc_extra) * vq->vq_nentries);
 
 	vring_desc_init(vr->desc, size);
 
-	/* Tell the backend not to interrupt us.
-	 * If F_EVENT_IDX is negotiated, we will always set incredibly high
-	 * used event idx, so that we will practically never receive an
-	 * interrupt. See virtqueue_req_flush()
-	 */
-	if (vq->vdev->negotiated_features & (1ULL << VIRTIO_RING_F_EVENT_IDX)) {
-		vring_used_event(&vq->vq_ring) = UINT16_MAX;
-	} else {
-		vq->vq_ring.avail->flags |= VRING_AVAIL_F_NO_INTERRUPT;
-	}
+	/* Tell the backend not to interrupt us. */
+	vq->vq_ring.avail->flags |= VRING_AVAIL_F_NO_INTERRUPT;
 }
 
 static int
 virtio_init_queue(struct virtio_dev *dev, uint16_t vtpci_queue_idx)
 {
+	void *queue_mem;
 	unsigned int vq_size, size;
+	uint64_t queue_mem_phys_addr;
 	struct virtqueue *vq;
-	int rc;
+	int ret;
 
 	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "setting up queue: %"PRIu16"\n", vtpci_queue_idx);
 
@@ -162,23 +155,34 @@ virtio_init_queue(struct virtio_dev *dev, uint16_t vtpci_queue_idx)
 	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "vring_size: %u, rounded_vring_size: %u\n",
 		      size, vq->vq_ring_size);
 
-	vq->owner_thread = NULL;
-
-	rc = virtio_dev_backend_ops(dev)->setup_queue(dev, vq);
-	if (rc < 0) {
-		SPDK_ERRLOG("setup_queue failed\n");
-		spdk_dma_free(vq);
-		dev->vqs[vtpci_queue_idx] = NULL;
-		return rc;
+	queue_mem = spdk_dma_zmalloc(vq->vq_ring_size, VIRTIO_PCI_VRING_ALIGN, &queue_mem_phys_addr);
+	if (queue_mem == NULL) {
+		ret = -ENOMEM;
+		goto fail_q_alloc;
 	}
 
+	vq->vq_ring_mem = queue_mem_phys_addr;
+	vq->vq_ring_virt_mem = queue_mem;
 	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "vq->vq_ring_mem:      0x%" PRIx64 "\n",
 		      vq->vq_ring_mem);
 	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "vq->vq_ring_virt_mem: 0x%" PRIx64 "\n",
 		      (uint64_t)(uintptr_t)vq->vq_ring_virt_mem);
 
 	virtio_init_vring(vq);
+
+	vq->owner_thread = NULL;
+
+	if (virtio_dev_backend_ops(dev)->setup_queue(dev, vq) < 0) {
+		SPDK_ERRLOG("setup_queue failed\n");
+		return -EINVAL;
+	}
+
 	return 0;
+
+fail_q_alloc:
+	rte_free(vq);
+
+	return ret;
 }
 
 static void
@@ -198,7 +202,7 @@ virtio_free_queues(struct virtio_dev *dev)
 			continue;
 		}
 
-		virtio_dev_backend_ops(dev)->del_queue(dev, vq);
+		spdk_dma_free(vq->vq_ring_virt_mem);
 
 		rte_free(vq);
 		dev->vqs[i] = NULL;
@@ -257,7 +261,7 @@ virtio_negotiate_features(struct virtio_dev *dev, uint64_t req_features)
 	rc = virtio_dev_backend_ops(dev)->set_features(dev, req_features & host_features);
 	if (rc != 0) {
 		SPDK_ERRLOG("failed to negotiate device features.\n");
-		return rc;
+		return -1;
 	}
 
 	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "negotiated features = %" PRIx64 "\n",
@@ -266,10 +270,7 @@ virtio_negotiate_features(struct virtio_dev *dev, uint64_t req_features)
 	virtio_dev_set_status(dev, VIRTIO_CONFIG_S_FEATURES_OK);
 	if (!(virtio_dev_get_status(dev) & VIRTIO_CONFIG_S_FEATURES_OK)) {
 		SPDK_ERRLOG("failed to set FEATURES_OK status!\n");
-		/* either the device failed, or we offered some features that
-		 * depend on other, not offered features.
-		 */
-		return -EINVAL;
+		return -1;
 	}
 
 	return 0;
@@ -308,13 +309,13 @@ virtio_dev_reset(struct virtio_dev *dev, uint64_t req_features)
 	virtio_dev_set_status(dev, VIRTIO_CONFIG_S_ACKNOWLEDGE);
 	if (!(virtio_dev_get_status(dev) & VIRTIO_CONFIG_S_ACKNOWLEDGE)) {
 		SPDK_ERRLOG("Failed to set VIRTIO_CONFIG_S_ACKNOWLEDGE status.\n");
-		return -EIO;
+		return -1;
 	}
 
 	virtio_dev_set_status(dev, VIRTIO_CONFIG_S_DRIVER);
 	if (!(virtio_dev_get_status(dev) & VIRTIO_CONFIG_S_DRIVER)) {
 		SPDK_ERRLOG("Failed to set VIRTIO_CONFIG_S_DRIVER status.\n");
-		return -EIO;
+		return -1;
 	}
 
 	return virtio_negotiate_features(dev, req_features);
@@ -414,42 +415,19 @@ virtqueue_dequeue_burst_rx(struct virtqueue *vq, void **rx_pkts,
 	return i;
 }
 
-static void
-finish_req(struct virtqueue *vq)
-{
-	struct vring_desc *desc;
-	uint16_t avail_idx;
-
-	desc = &vq->vq_ring.desc[vq->req_end];
-	desc->flags &= ~VRING_DESC_F_NEXT;
-
-	/*
-	 * Place the head of the descriptor chain into the next slot and make
-	 * it usable to the host. The chain is made available now rather than
-	 * deferring to virtqueue_req_flush() in the hopes that if the host is
-	 * currently running on another CPU, we can keep it processing the new
-	 * descriptor.
-	 */
-	avail_idx = (uint16_t)(vq->vq_avail_idx & (vq->vq_nentries - 1));
-	vq->vq_ring.avail->ring[avail_idx] = vq->req_start;
-	vq->vq_avail_idx++;
-	vq->req_end = VQ_RING_DESC_CHAIN_END;
-	virtio_wmb();
-	vq->vq_ring.avail->idx = vq->vq_avail_idx;
-	vq->reqs_finished++;
-}
-
 int
 virtqueue_req_start(struct virtqueue *vq, void *cookie, int iovcnt)
 {
+	struct vring_desc *desc;
 	struct vq_desc_extra *dxp;
 
 	if (iovcnt > vq->vq_free_cnt) {
 		return iovcnt > vq->vq_nentries ? -EINVAL : -ENOMEM;
 	}
 
-	if (vq->req_end != VQ_RING_DESC_CHAIN_END) {
-		finish_req(vq);
+	if (vq->req_start != VQ_RING_DESC_CHAIN_END) {
+		desc = &vq->vq_ring.desc[vq->req_end];
+		desc->flags &= ~VRING_DESC_F_NEXT;
 	}
 
 	vq->req_start = vq->vq_desc_head_idx;
@@ -463,36 +441,40 @@ virtqueue_req_start(struct virtqueue *vq, void *cookie, int iovcnt)
 void
 virtqueue_req_flush(struct virtqueue *vq)
 {
-	uint16_t reqs_finished;
+	struct vring_desc *desc;
+	uint16_t avail_idx;
 
-	if (vq->req_end == VQ_RING_DESC_CHAIN_END) {
-		/* no non-empty requests have been started */
+	if (vq->req_start == VQ_RING_DESC_CHAIN_END) {
+		/* no requests have been started */
 		return;
 	}
 
-	finish_req(vq);
+	desc = &vq->vq_ring.desc[vq->req_end];
+	desc->flags &= ~VRING_DESC_F_NEXT;
+
+	/*
+	 * Place the head of the descriptor chain into the next slot and make
+	 * it usable to the host. The chain is made available now rather than
+	 * deferring to virtqueue_notify() in the hopes that if the host is
+	 * currently running on another CPU, we can keep it processing the new
+	 * descriptor.
+	 */
+	avail_idx = (uint16_t)(vq->vq_avail_idx & (vq->vq_nentries - 1));
+	if (spdk_unlikely(vq->vq_ring.avail->ring[avail_idx] != vq->req_start)) {
+		vq->vq_ring.avail->ring[avail_idx] = vq->req_start;
+	}
+
+	vq->vq_avail_idx++;
+	vq->req_start = VQ_RING_DESC_CHAIN_END;
+
+	virtio_wmb();
+	vq->vq_ring.avail->idx = vq->vq_avail_idx;
+
 	virtio_mb();
-
-	reqs_finished = vq->reqs_finished;
-	vq->reqs_finished = 0;
-
-	if (vq->vdev->negotiated_features & (1ULL << VIRTIO_RING_F_EVENT_IDX)) {
-		/* Set used event idx to a value the device will never reach.
-		 * This effectively disables interrupts.
-		 */
-		vring_used_event(&vq->vq_ring) = vq->vq_used_cons_idx - vq->vq_nentries - 1;
-
-		if (!vring_need_event(vring_avail_event(&vq->vq_ring),
-				      vq->vq_avail_idx,
-				      vq->vq_avail_idx - reqs_finished)) {
-			return;
-		}
-	} else if (vq->vq_ring.used->flags & VRING_USED_F_NO_NOTIFY) {
-		return;
+	if (spdk_unlikely(!(vq->vq_ring.used->flags & VRING_USED_F_NO_NOTIFY))) {
+		virtio_dev_backend_ops(vq->vdev)->notify_queue(vq->vdev, vq);
+		SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "Notified backend after xmit\n");
 	}
-
-	virtio_dev_backend_ops(vq->vdev)->notify_queue(vq->vdev, vq);
-	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "Notified backend after xmit\n");
 }
 
 void
@@ -553,11 +535,11 @@ virtqueue_req_add_iovs(struct virtqueue *vq, struct iovec *iovs, uint16_t iovcnt
 
 	vq->req_end = prev_head;
 	vq->vq_desc_head_idx = new_head;
-	vq->vq_free_cnt = (uint16_t)(vq->vq_free_cnt - iovcnt);
 	if (vq->vq_desc_head_idx == VQ_RING_DESC_CHAIN_END) {
 		assert(vq->vq_free_cnt == 0);
 		vq->vq_desc_tail_idx = VQ_RING_DESC_CHAIN_END;
 	}
+	vq->vq_free_cnt = (uint16_t)(vq->vq_free_cnt - iovcnt);
 }
 
 #define DESC_PER_CACHELINE (RTE_CACHE_LINE_SIZE / sizeof(struct vring_desc))
@@ -574,7 +556,10 @@ virtio_recv_pkts(struct virtqueue *vq, void **io, uint32_t *len, uint16_t nb_pkt
 		num = num - ((vq->vq_used_cons_idx + num) % DESC_PER_CACHELINE);
 	}
 
-	return virtqueue_dequeue_burst_rx(vq, io, len, num);
+	num = virtqueue_dequeue_burst_rx(vq, io, len, num);
+	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_DEV, "used:%"PRIu16" dequeue:%"PRIu16"\n", nb_used, num);
+
+	return num;
 }
 
 int
@@ -673,18 +658,18 @@ virtio_dev_release_queue(struct virtio_dev *vdev, uint16_t index)
 	pthread_mutex_unlock(&vdev->mutex);
 }
 
-int
+void
 virtio_dev_read_dev_config(struct virtio_dev *dev, size_t offset,
 			   void *dst, int length)
 {
-	return virtio_dev_backend_ops(dev)->read_dev_cfg(dev, offset, dst, length);
+	virtio_dev_backend_ops(dev)->read_dev_cfg(dev, offset, dst, length);
 }
 
-int
+void
 virtio_dev_write_dev_config(struct virtio_dev *dev, size_t offset,
 			    const void *src, int length)
 {
-	return virtio_dev_backend_ops(dev)->write_dev_cfg(dev, offset, src, length);
+	virtio_dev_backend_ops(dev)->write_dev_cfg(dev, offset, src, length);
 }
 
 void

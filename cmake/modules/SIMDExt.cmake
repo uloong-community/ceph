@@ -1,4 +1,4 @@
-# detect SIMD extensions
+# detect SIMD extentions
 #
 # HAVE_ARMV8_CRC
 # HAVE_ARMV8_SIMD

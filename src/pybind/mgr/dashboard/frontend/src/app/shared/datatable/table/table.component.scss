@@ -4,7 +4,7 @@
   margin-bottom: 25px;
   .separator {
     height: 30px;
-    border-left: 1px solid $color-table-seperator-border;
+    border-left: 1px solid rgba(0,0,0,.09);
     padding-left: 5px;
     margin-left: 5px;
     display: inline-block;
@@ -17,7 +17,7 @@
     height: 30px;
     line-height: 28px;
     position: relative;
-    border-left: 1px solid $color-table-seperator-border;
+    border-left: 1px solid rgba(0,0,0,.09);
     cursor: pointer;
     padding: 0 8px;
     text-align: center;
@@ -33,7 +33,7 @@
         padding-right: 20px;
         cursor: pointer;
         &:hover {
-          background-color: $color-table-dropdown-bg;
+          background-color: #f5f5f5;
         }
         & > input {
           cursor: pointer;
@@ -44,38 +44,29 @@
   th.oadatatablecheckbox {
     width: 16px;
   }
-  .dataTables_length > input {
+  .dataTables_length>input {
     line-height: 25px;
     text-align: right;
   }
 }
 .dataTables_header {
-  background-color: $color-table-header-bg;
-  border: 1px solid $color-table-header-border;
+  background-color: #f6f6f6;
+  border: 1px solid #d1d1d1;
   border-bottom: none;
   padding: 5px;
   position: relative;
   .oadatatableactions {
-    float: left;
-  }
-  ::ng-deep .table-filters {
-    float: right;
-    border-left: 1px solid $color-table-seperator-border;
-    padding-left: 8px;
-  }
-  ::ng-deep .table-filters label {
-    margin-right: 4px;
+    display: inline-block;
   }
   .form-group {
     padding-left: 8px;
   }
   .input-group {
     float: right;
-    border-left: 1px solid $color-table-input-border;
+    border-left: 1px solid rgba(0,0,0,.09);
     padding-left: 8px;
-    padding-right: 8px;
     width: 40%;
-    max-width: 250px;
+    max-width: 350px;
     .form-control {
       height: 30px;
     }
@@ -94,7 +85,7 @@
 }
 
 ::ng-deep .oadatatable {
-  border: 1px solid $color-table-header-border;
+  border: $border-color;
   margin-bottom: 0;
   max-width: none !important;
   .progress-linear {
@@ -105,52 +96,39 @@
     padding: 0;
     margin: 0;
     .container {
-      background-color: $color-table-active-row;
+      background-color: $oa-color-light-blue;
       .bar {
         left: 0;
         height: 100%;
         width: 100%;
         position: absolute;
         overflow: hidden;
-        background-color: $color-table-active-row;
+        background-color: $oa-color-light-blue;
       }
-      .bar:before {
+      .bar:before{
         display: block;
         position: absolute;
-        content: '';
+        content: "";
         left: -200px;
         width: 200px;
         height: 100%;
-        background-color: $color-table-progress-bar-active;
+        background-color: $oa-color-blue;
         animation: progress-loading 3s linear infinite;
       }
     }
   }
   .datatable-header {
     background-clip: padding-box;
-    background-color: $color-table-datatable-header;
-    background-image: -webkit-linear-gradient(
-      top,
-      $color-table-gradient-1 0,
-      $color-table-gradient-2 100%
-    );
-    background-image: -o-linear-gradient(
-      top,
-      $color-table-gradient-1 0,
-      $color-table-gradient-2 100%
-    );
-    background-image: linear-gradient(
-      to bottom,
-      $color-table-gradient-1 0,
-      $color-table-gradient-2 100%
-    );
+    background-color: #f9f9f9;
+    background-image: -webkit-linear-gradient(top,#fafafa 0,#ededed 100%);
+    background-image: -o-linear-gradient(top,#fafafa 0,#ededed 100%);
+    background-image: linear-gradient(to bottom,#fafafa 0,#ededed 100%);
     background-repeat: repeat-x;
     filter: progid:DXImageTransform.Microsoft.gradient(startColorstr='#fffafafa', endColorstr='#ffededed', GradientType=0);
-    .sort-asc,
-    .sort-desc {
-      color: $color-table-sort;
+    .sort-asc, .sort-desc {
+      color: $oa-color-blue;
     }
-    .datatable-header-cell {
+    .datatable-header-cell{
       @include table-cell;
       text-align: left;
       font-weight: bold;
@@ -168,14 +146,14 @@
       }
       &.sortable {
         .datatable-header-cell-label:after {
-          content: ' \f0dc';
+          content: " \f0dc";
         }
         &.sort-active {
           &.sort-asc .datatable-header-cell-label:after {
-            content: ' \f160';
+            content: " \f160";
           }
           &.sort-desc .datatable-header-cell-label:after {
-            content: ' \f161';
+            content: " \f161";
           }
         }
       }
@@ -186,7 +164,7 @@
   }
   .datatable-body {
     .empty-row {
-      background-color: $color-table-empty-row;
+      background-color: $warning-background-color;
       text-align: center;
       font-weight: bold;
       font-style: italic;
@@ -194,26 +172,22 @@
       padding-bottom: 5px;
     }
     .datatable-body-row {
-      .label {
-        font-size: 0.9em;
-      }
       &.clickable:hover .datatable-row-group {
-        background-color: $color-table-hover-row;
+        background-color: #eee;
         transition-property: background;
-        transition-duration: 0.3s;
+        transition-duration: .3s;
         transition-timing-function: linear;
       }
       &.datatable-row-even {
-        background-color: $color-table-even-row-bg;
+        background-color: #ffffff;
       }
       &.datatable-row-odd {
-        background-color: $color-table-odd-row-bg;
+        background-color: #f6f6f6;
       }
-      &.active,
-      &.active:hover {
-        background-color: $color-table-active-row-hover;
+      &.active, &.active:hover {
+        background-color: $bg-color-light-blue;
       }
-      .datatable-body-cell {
+      .datatable-body-cell{
         @include table-cell;
         &:first-child {
           border-left: none;
@@ -225,34 +199,24 @@
     }
   }
   .datatable-footer {
-    .selected-count,
-    .page-count {
+    .selected-count, .page-count {
       font-style: italic;
       padding-left: 5px;
     }
     .datatable-pager .pager {
       margin-right: 5px !important;
-      & li:not(:first-child) {
-        /** Add space between buttons */
-        margin-left: 3px;
-      }
-      & li > a,
-      & li > span {
-        border-radius: 3px;
-      }
       .pages {
-        & > a,
-        & > span {
+        & > a, & > span {
           display: inline-block;
           padding: 5px 10px;
           margin-bottom: 5px;
           border: none;
         }
         a:hover {
-          background-color: $color-table-active-row;
+          background-color: $oa-color-light-blue;
         }
         &.active > a {
-          background-color: $color-table-active-row-hover;
+          background-color: $bg-color-light-blue;
         }
       }
     }
@@ -260,23 +224,23 @@
 }
 
 @keyframes progress-loading {
-  from {
-    left: -200px;
-    width: 15%;
-  }
-  50% {
-    width: 30%;
-  }
-  70% {
-    width: 70%;
-  }
-  80% {
-    left: 50%;
-  }
-  95% {
-    left: 120%;
-  }
-  to {
-    left: 100%;
-  }
+    from {
+      left: -200px;
+      width: 15%;
+    }
+    50% {
+      width: 30%;
+    }
+    70% {
+      width: 70%;
+    }
+    80% {
+      left: 50%;
+    }
+    95% {
+      left: 120%;
+    }
+    to {
+      left: 100%;
+    }
 }

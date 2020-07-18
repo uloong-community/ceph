@@ -33,7 +33,7 @@
 #include <list>
 #include <set>
 #include <map>
-#include <memory>
+#include "include/memory.h"
 #include "include/btree_map.h"
 
 // forward declaration
@@ -76,7 +76,7 @@ struct osd_info_t {
 
   void dump(Formatter *f) const;
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   static void generate_test_instances(list<osd_info_t*>& o);
 };
 WRITE_CLASS_ENCODER(osd_info_t)
@@ -95,7 +95,7 @@ struct osd_xinfo_t {
 
   void dump(Formatter *f) const;
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   static void generate_test_instances(list<osd_xinfo_t*>& o);
 };
 WRITE_CLASS_ENCODER(osd_xinfo_t)
@@ -118,7 +118,7 @@ struct PGTempMap {
       bl.append((char*)p.second, (*p.second + 1) * sizeof(int32_t));
     }
   }
-  void decode(bufferlist::const_iterator& p) {
+  void decode(bufferlist::iterator& p) {
     using ceph::decode;
     data.clear();
     map.clear();
@@ -126,7 +126,7 @@ struct PGTempMap {
     decode(n, p);
     if (!n)
       return;
-    auto pstart = p;
+    bufferlist::iterator pstart = p;
     size_t start_off = pstart.get_off();
     vector<pair<pg_t,size_t>> offsets;
     offsets.resize(n);
@@ -153,7 +153,7 @@ struct PGTempMap {
   void rebuild() {
     bufferlist bl;
     encode(bl);
-    auto p = std::cbegin(bl);
+    auto p = bl.begin();
     decode(p);
   }
   friend bool operator==(const PGTempMap& l, const PGTempMap& r) {
@@ -169,7 +169,7 @@ struct PGTempMap {
     void init_current() {
       if (it != end) {
 	current.first = it->first;
-	ceph_assert(it->second);
+	assert(it->second);
 	current.second.resize(*it->second);
 	int32_t *p = it->second + 1;
 	for (int n = 0; n < *it->second; ++n, ++p) {
@@ -260,7 +260,7 @@ struct PGTempMap {
   void encode(bufferlist& bl) const {
     encode(pg_temp, bl);
   }
-  void decode(bufferlist::const_iterator& p) {
+  void decode(bufferlist::iterator& p) {
     decode(pg_temp, p);
   }
   friend bool operator==(const PGTempMap& l, const PGTempMap& r) {
@@ -375,8 +375,8 @@ public:
     mempool::osdmap::set<int64_t> old_pools;
     mempool::osdmap::map<string,map<string,string> > new_erasure_code_profiles;
     mempool::osdmap::vector<string> old_erasure_code_profiles;
-    mempool::osdmap::map<int32_t,entity_addrvec_t> new_up_client;
-    mempool::osdmap::map<int32_t,entity_addrvec_t> new_up_cluster;
+    mempool::osdmap::map<int32_t,entity_addr_t> new_up_client;
+    mempool::osdmap::map<int32_t,entity_addr_t> new_up_cluster;
     mempool::osdmap::map<int32_t,uint32_t> new_state;             // XORed onto previous state.
     mempool::osdmap::map<int32_t,uint32_t> new_weight;
     mempool::osdmap::map<pg_t,mempool::osdmap::vector<int32_t> > new_pg_temp;     // [] to remove
@@ -390,17 +390,14 @@ public:
 
     mempool::osdmap::map<entity_addr_t,utime_t> new_blacklist;
     mempool::osdmap::vector<entity_addr_t> old_blacklist;
-    mempool::osdmap::map<int32_t, entity_addrvec_t> new_hb_back_up;
-    mempool::osdmap::map<int32_t, entity_addrvec_t> new_hb_front_up;
+    mempool::osdmap::map<int32_t, entity_addr_t> new_hb_back_up;
+    mempool::osdmap::map<int32_t, entity_addr_t> new_hb_front_up;
 
     mempool::osdmap::map<pg_t,mempool::osdmap::vector<int32_t>> new_pg_upmap;
     mempool::osdmap::map<pg_t,mempool::osdmap::vector<pair<int32_t,int32_t>>> new_pg_upmap_items;
     mempool::osdmap::set<pg_t> old_pg_upmap, old_pg_upmap_items;
     mempool::osdmap::map<int64_t, snap_interval_set_t> new_removed_snaps;
     mempool::osdmap::map<int64_t, snap_interval_set_t> new_purged_snaps;
-
-    mempool::osdmap::map<int32_t,uint32_t> new_crush_node_flags;
-    mempool::osdmap::map<int32_t,uint32_t> new_device_class_flags;
 
     string cluster_snapshot;
 
@@ -409,8 +406,6 @@ public:
     float new_full_ratio = -1;
 
     int8_t new_require_min_compat_client = -1;
-
-    utime_t new_last_up_change, new_last_in_change;
 
     mutable bool have_crc;      ///< crc values are defined
     uint32_t full_crc;  ///< crc of the resulting OSDMap
@@ -423,8 +418,8 @@ public:
     void encode_client_old(bufferlist& bl) const;
     void encode_classic(bufferlist& bl, uint64_t features) const;
     void encode(bufferlist& bl, uint64_t features=CEPH_FEATURES_ALL) const;
-    void decode_classic(bufferlist::const_iterator &p);
-    void decode(bufferlist::const_iterator &bl);
+    void decode_classic(bufferlist::iterator &p);
+    void decode(bufferlist::iterator &bl);
     void dump(Formatter *f) const;
     static void generate_test_instances(list<Incremental*>& o);
 
@@ -434,10 +429,10 @@ public:
       have_crc(false), full_crc(0), inc_crc(0) {
     }
     explicit Incremental(bufferlist &bl) {
-      auto p = std::cbegin(bl);
+      bufferlist::iterator p = bl.begin();
       decode(p);
     }
-    explicit Incremental(bufferlist::const_iterator &p) {
+    explicit Incremental(bufferlist::iterator &p) {
       decode(p);
     }
 
@@ -454,16 +449,13 @@ public:
 				  const map<string,string>& profile) {
       new_erasure_code_profiles[name] = profile;
     }
-    mempool::osdmap::map<string,map<string,string>> get_erasure_code_profiles() const {
-      return new_erasure_code_profiles;
-    }
 
-    /// propagate update pools' snap metadata to any of their tiers
+    /// propage update pools' snap metadata to any of their tiers
     int propagate_snaps_to_tiers(CephContext *cct, const OSDMap &base);
 
     /// filter out osds with any pending state changing
     size_t get_pending_state_osds(vector<int> *osds) {
-      ceph_assert(osds);
+      assert(osds);
       osds->clear();
 
       for (auto &p : new_state) {
@@ -477,11 +469,8 @@ public:
       return new_state.count(osd) && (new_state[osd] & state) != 0;
     }
 
-    bool pending_osd_state_set(int osd, unsigned state) {
-      if (pending_osd_has_state(osd, state))
-        return false;
+    void pending_osd_state_set(int osd, unsigned state) {
       new_state[osd] |= state;
-      return true;
     }
 
     // cancel the specified pending osd state if there is any
@@ -517,11 +506,6 @@ private:
   int32_t max_osd;
   vector<uint32_t> osd_state;
 
-  mempool::osdmap::map<int32_t,uint32_t> crush_node_flags; // crush node -> CEPH_OSD_* flags
-  mempool::osdmap::map<int32_t,uint32_t> device_class_flags; // device class -> CEPH_OSD_* flags
-
-  utime_t last_up_change, last_in_change;
-
   // These features affect OSDMap[::Incremental] encoding, or the
   // encoding of some type embedded therein (CrushWrapper, something
   // from osd_types, etc.).
@@ -536,24 +520,22 @@ private:
     CEPH_FEATUREMASK_CRUSH_TUNABLES5 |
     CEPH_FEATUREMASK_CRUSH_CHOOSE_ARGS |
     CEPH_FEATUREMASK_SERVER_LUMINOUS |
-    CEPH_FEATUREMASK_SERVER_MIMIC |
-    CEPH_FEATUREMASK_SERVER_NAUTILUS;
+    CEPH_FEATUREMASK_SERVER_MIMIC;
 
   struct addrs_s {
-    mempool::osdmap::vector<std::shared_ptr<entity_addrvec_t> > client_addrs;
-    mempool::osdmap::vector<std::shared_ptr<entity_addrvec_t> > cluster_addrs;
-    mempool::osdmap::vector<std::shared_ptr<entity_addrvec_t> > hb_back_addrs;
-    mempool::osdmap::vector<std::shared_ptr<entity_addrvec_t> > hb_front_addrs;
+    mempool::osdmap::vector<ceph::shared_ptr<entity_addr_t> > client_addr;
+    mempool::osdmap::vector<ceph::shared_ptr<entity_addr_t> > cluster_addr;
+    mempool::osdmap::vector<ceph::shared_ptr<entity_addr_t> > hb_back_addr;
+    mempool::osdmap::vector<ceph::shared_ptr<entity_addr_t> > hb_front_addr;
+    entity_addr_t blank;
   };
-  std::shared_ptr<addrs_s> osd_addrs;
-
-  entity_addrvec_t _blank_addrvec;
+  ceph::shared_ptr<addrs_s> osd_addrs;
 
   mempool::osdmap::vector<__u32>   osd_weight;   // 16.16 fixed point, 0x10000 = "in", 0 = "out"
   mempool::osdmap::vector<osd_info_t> osd_info;
-  std::shared_ptr<PGTempMap> pg_temp;  // temp pg mapping (e.g. while we rebuild)
-  std::shared_ptr< mempool::osdmap::map<pg_t,int32_t > > primary_temp;  // temp primary mapping (e.g. while we rebuild)
-  std::shared_ptr< mempool::osdmap::vector<__u32> > osd_primary_affinity; ///< 16.16 fixed point, 0x10000 = baseline
+  ceph::shared_ptr<PGTempMap> pg_temp;  // temp pg mapping (e.g. while we rebuild)
+  ceph::shared_ptr< mempool::osdmap::map<pg_t,int32_t > > primary_temp;  // temp primary mapping (e.g. while we rebuild)
+  ceph::shared_ptr< mempool::osdmap::vector<__u32> > osd_primary_affinity; ///< 16.16 fixed point, 0x10000 = baseline
 
   // remap (post-CRUSH, pre-up)
   mempool::osdmap::map<pg_t,mempool::osdmap::vector<int32_t>> pg_upmap; ///< remap pg
@@ -564,7 +546,7 @@ private:
   mempool::osdmap::map<string,map<string,string> > erasure_code_profiles;
   mempool::osdmap::map<string,int64_t> name_pool;
 
-  std::shared_ptr< mempool::osdmap::vector<uuid_d> > osd_uuid;
+  ceph::shared_ptr< mempool::osdmap::vector<uuid_d> > osd_uuid;
   mempool::osdmap::vector<osd_xinfo_t> osd_xinfo;
 
   mempool::osdmap::unordered_map<entity_addr_t,utime_t> blacklist;
@@ -603,7 +585,7 @@ private:
   bool have_crc() const { return crc_defined; }
   uint32_t get_crc() const { return crc; }
 
-  std::shared_ptr<CrushWrapper> crush;       // hierarchical map
+  ceph::shared_ptr<CrushWrapper> crush;       // hierarchical map
 private:
   uint32_t crush_version = 1;
 
@@ -647,7 +629,7 @@ public:
     if (o.osd_primary_affinity)
       osd_primary_affinity.reset(new mempool::osdmap::vector<__u32>(*o.osd_primary_affinity));
 
-    // NOTE: this still references shared entity_addrvec_t's.
+    // NOTE: this still references shared entity_addr_t's.
     osd_addrs.reset(new addrs_s(*o.osd_addrs));
 
     // NOTE: we do not copy crush.  note that apply_incremental will
@@ -672,7 +654,6 @@ public:
   const utime_t& get_modified() const { return modified; }
 
   bool is_blacklisted(const entity_addr_t& a) const;
-  bool is_blacklisted(const entity_addrvec_t& a) const;
   void get_blacklist(list<pair<entity_addr_t,utime_t > > *bl) const;
   void get_blacklist(std::set<entity_addr_t> *bl) const;
 
@@ -718,8 +699,7 @@ public:
 
   void get_all_osds(set<int32_t>& ls) const;
   void get_up_osds(set<int32_t>& ls) const;
-  void get_out_osds(set<int32_t>& ls) const;
-  void get_out_existing_osds(std::set<int32_t>& ls) const;
+  void get_out_existing_osds(set<int32_t>& ls) const;
   unsigned get_num_pg_temp() const {
     return pg_temp->size();
   }
@@ -734,27 +714,27 @@ public:
   static void calc_state_set(int state, set<string>& st);
 
   int get_state(int o) const {
-    ceph_assert(o < max_osd);
+    assert(o < max_osd);
     return osd_state[o];
   }
   int get_state(int o, set<string>& st) const {
-    ceph_assert(o < max_osd);
+    assert(o < max_osd);
     unsigned t = osd_state[o];
     calc_state_set(t, st);
     return osd_state[o];
   }
   void set_state(int o, unsigned s) {
-    ceph_assert(o < max_osd);
+    assert(o < max_osd);
     osd_state[o] = s;
   }
   void set_weight(int o, unsigned w) {
-    ceph_assert(o < max_osd);
+    assert(o < max_osd);
     osd_weight[o] = w;
     if (w)
       osd_state[o] |= CEPH_OSD_EXISTS;
   }
   unsigned get_weight(int o) const {
-    ceph_assert(o < max_osd);
+    assert(o < max_osd);
     return osd_weight[o];
   }
   float get_weightf(int o) const {
@@ -763,7 +743,7 @@ public:
   void adjust_osd_weights(const map<int,double>& weights, Incremental& inc) const;
 
   void set_primary_affinity(int o, int w) {
-    ceph_assert(o < max_osd);
+    assert(o < max_osd);
     if (!osd_primary_affinity)
       osd_primary_affinity.reset(
 	new mempool::osdmap::vector<__u32>(
@@ -771,7 +751,7 @@ public:
     (*osd_primary_affinity)[o] = w;
   }
   unsigned get_primary_affinity(int o) const {
-    ceph_assert(o < max_osd);
+    assert(o < max_osd);
     if (!osd_primary_affinity)
       return CEPH_OSD_DEFAULT_PRIMARY_AFFINITY;
     return (*osd_primary_affinity)[o];
@@ -833,76 +813,64 @@ public:
     return !is_out(osd);
   }
 
-  unsigned get_osd_crush_node_flags(int osd) const;
-  unsigned get_crush_node_flags(int id) const;
-  unsigned get_device_class_flags(int id) const;
-
-  bool is_noup_by_osd(int osd) const {
+  bool is_noup(int osd) const {
     return exists(osd) && (osd_state[osd] & CEPH_OSD_NOUP);
   }
 
-  bool is_nodown_by_osd(int osd) const {
+  bool is_nodown(int osd) const {
     return exists(osd) && (osd_state[osd] & CEPH_OSD_NODOWN);
   }
 
-  bool is_noin_by_osd(int osd) const {
+  bool is_noin(int osd) const {
     return exists(osd) && (osd_state[osd] & CEPH_OSD_NOIN);
   }
 
-  bool is_noout_by_osd(int osd) const {
+  bool is_noout(int osd) const {
     return exists(osd) && (osd_state[osd] & CEPH_OSD_NOOUT);
   }
 
-  bool is_noup(int osd) const {
-    if (test_flag(CEPH_OSDMAP_NOUP)) // global?
-      return true;
-    if (is_noup_by_osd(osd)) // by osd?
-      return true;
-    if (get_osd_crush_node_flags(osd) & CEPH_OSD_NOUP) // by crush-node?
-      return true;
-    if (auto class_id = crush->get_item_class_id(osd); class_id >= 0 &&
-        get_device_class_flags(class_id) & CEPH_OSD_NOUP) // by device-class?
-      return true;
-    return false;
+  void get_noup_osds(vector<int> *osds) const {
+    assert(osds);
+    osds->clear();
+
+    for (int i = 0; i < max_osd; i++) {
+      if (is_noup(i)) {
+        osds->push_back(i);
+      }
+    }
   }
 
-  bool is_nodown(int osd) const {
-    if (test_flag(CEPH_OSDMAP_NODOWN))
-      return true;
-    if (is_nodown_by_osd(osd))
-      return true;
-    if (get_osd_crush_node_flags(osd) & CEPH_OSD_NODOWN)
-      return true;
-    if (auto class_id = crush->get_item_class_id(osd); class_id >= 0 &&
-        get_device_class_flags(class_id) & CEPH_OSD_NODOWN)
-      return true;
-    return false;
+  void get_nodown_osds(vector<int> *osds) const {
+    assert(osds);
+    osds->clear();
+
+    for (int i = 0; i < max_osd; i++) {
+      if (is_nodown(i)) {
+        osds->push_back(i);
+      }
+    }
   }
 
-  bool is_noin(int osd) const {
-    if (test_flag(CEPH_OSDMAP_NOIN))
-      return true;
-    if (is_noin_by_osd(osd))
-      return true;
-    if (get_osd_crush_node_flags(osd) & CEPH_OSD_NOIN)
-      return true;
-    if (auto class_id = crush->get_item_class_id(osd); class_id >= 0 &&
-        get_device_class_flags(class_id) & CEPH_OSD_NOIN)
-      return true;
-    return false;
+  void get_noin_osds(vector<int> *osds) const {
+    assert(osds);
+    osds->clear();
+
+    for (int i = 0; i < max_osd; i++) {
+      if (is_noin(i)) {
+        osds->push_back(i);
+      }
+    }
   }
 
-  bool is_noout(int osd) const {
-    if (test_flag(CEPH_OSDMAP_NOOUT))
-      return true;
-    if (is_noout_by_osd(osd))
-      return true;
-    if (get_osd_crush_node_flags(osd) & CEPH_OSD_NOOUT)
-      return true;
-    if (auto class_id = crush->get_item_class_id(osd); class_id >= 0 &&
-        get_device_class_flags(class_id) & CEPH_OSD_NOOUT)
-      return true;
-    return false;
+  void get_noout_osds(vector<int> *osds) const {
+    assert(osds);
+    osds->clear();
+
+    for (int i = 0; i < max_osd; i++) {
+      if (is_noout(i)) {
+        osds->push_back(i);
+      }
+    }
   }
 
   /**
@@ -922,55 +890,69 @@ public:
     return identify_osd(addr) >= 0;
   }
   int find_osd_on_ip(const entity_addr_t& ip) const;
-
-  const entity_addrvec_t& get_addrs(int osd) const {
-    ceph_assert(exists(osd));
-    return osd_addrs->client_addrs[osd] ?
-      *osd_addrs->client_addrs[osd] : _blank_addrvec;
+  const entity_addr_t &get_addr(int osd) const {
+    assert(exists(osd));
+    return osd_addrs->client_addr[osd] ? *osd_addrs->client_addr[osd] : osd_addrs->blank;
   }
-  const entity_addrvec_t& get_most_recent_addrs(int osd) const {
-    return get_addrs(osd);
+  const entity_addr_t &get_cluster_addr(int osd) const {
+    assert(exists(osd));
+    if (!osd_addrs->cluster_addr[osd] || *osd_addrs->cluster_addr[osd] == entity_addr_t())
+      return get_addr(osd);
+    return *osd_addrs->cluster_addr[osd];
   }
-  const entity_addrvec_t &get_cluster_addrs(int osd) const {
-    ceph_assert(exists(osd));
-    return osd_addrs->cluster_addrs[osd] ?
-      *osd_addrs->cluster_addrs[osd] : _blank_addrvec;
+  const entity_addr_t &get_hb_back_addr(int osd) const {
+    assert(exists(osd));
+    return osd_addrs->hb_back_addr[osd] ? *osd_addrs->hb_back_addr[osd] : osd_addrs->blank;
   }
-  const entity_addrvec_t &get_hb_back_addrs(int osd) const {
-    ceph_assert(exists(osd));
-    return osd_addrs->hb_back_addrs[osd] ?
-      *osd_addrs->hb_back_addrs[osd] : _blank_addrvec;
+  const entity_addr_t &get_hb_front_addr(int osd) const {
+    assert(exists(osd));
+    return osd_addrs->hb_front_addr[osd] ? *osd_addrs->hb_front_addr[osd] : osd_addrs->blank;
   }
-  const entity_addrvec_t &get_hb_front_addrs(int osd) const {
-    ceph_assert(exists(osd));
-    return osd_addrs->hb_front_addrs[osd] ?
-      *osd_addrs->hb_front_addrs[osd] : _blank_addrvec;
+  entity_inst_t get_most_recent_inst(int osd) const {
+    assert(exists(osd));
+    return entity_inst_t(entity_name_t::OSD(osd), get_addr(osd));
+  }
+  entity_inst_t get_inst(int osd) const {
+    assert(is_up(osd));
+    return get_most_recent_inst(osd);
+  }
+  entity_inst_t get_cluster_inst(int osd) const {
+    assert(is_up(osd));
+    return entity_inst_t(entity_name_t::OSD(osd), get_cluster_addr(osd));
+  }
+  entity_inst_t get_hb_back_inst(int osd) const {
+    assert(is_up(osd));
+    return entity_inst_t(entity_name_t::OSD(osd), get_hb_back_addr(osd));
+  }
+  entity_inst_t get_hb_front_inst(int osd) const {
+    assert(is_up(osd));
+    return entity_inst_t(entity_name_t::OSD(osd), get_hb_front_addr(osd));
   }
 
   const uuid_d& get_uuid(int osd) const {
-    ceph_assert(exists(osd));
+    assert(exists(osd));
     return (*osd_uuid)[osd];
   }
 
   const epoch_t& get_up_from(int osd) const {
-    ceph_assert(exists(osd));
+    assert(exists(osd));
     return osd_info[osd].up_from;
   }
   const epoch_t& get_up_thru(int osd) const {
-    ceph_assert(exists(osd));
+    assert(exists(osd));
     return osd_info[osd].up_thru;
   }
   const epoch_t& get_down_at(int osd) const {
-    ceph_assert(exists(osd));
+    assert(exists(osd));
     return osd_info[osd].down_at;
   }
   const osd_info_t& get_info(int osd) const {
-    ceph_assert(osd < max_osd);
+    assert(osd < max_osd);
     return osd_info[osd];
   }
 
   const osd_xinfo_t& get_xinfo(int osd) const {
-    ceph_assert(osd < max_osd);
+    assert(osd < max_osd);
     return osd_xinfo[osd];
   }
   
@@ -1001,13 +983,6 @@ public:
     }
     return -1;
   }
-
-
-  void get_random_up_osds_by_subtree(int n,     // whoami
-                                     string &subtree,
-                                     int limit, // how many
-                                     set<int> skip,
-                                     set<int> *want) const;
 
   /**
    * get feature bits required by the current structure
@@ -1052,21 +1027,19 @@ public:
   /// try to re-use/reference addrs in oldmap from newmap
   static void dedup(const OSDMap *oldmap, OSDMap *newmap);
 
-  static void clean_temps(CephContext *cct,
-			  const OSDMap& oldmap,
-			  const OSDMap& nextmap,
+  static void clean_temps(CephContext *cct, const OSDMap& osdmap,
 			  Incremental *pending_inc);
 
   // serialize, unserialize
 private:
   void encode_client_old(bufferlist& bl) const;
   void encode_classic(bufferlist& bl, uint64_t features) const;
-  void decode_classic(bufferlist::const_iterator& p);
+  void decode_classic(bufferlist::iterator& p);
   void post_decode();
 public:
   void encode(bufferlist& bl, uint64_t features=CEPH_FEATURES_ALL) const;
   void decode(bufferlist& bl);
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
 
 
   /****   mapping facilities   ****/
@@ -1082,7 +1055,7 @@ public:
 			    const object_locator_t& loc) const {
     pg_t pg;
     int ret = object_locator_to_pg(oid, loc, pg);
-    ceph_assert(ret == 0);
+    assert(ret == 0);
     return pg;
   }
 
@@ -1102,7 +1075,7 @@ public:
   int get_pg_num(int pg_pool) const
   {
     const pg_pool_t *pool = get_pg_pool(pg_pool);
-    ceph_assert(NULL != pool);
+    assert(NULL != pool);
     return pool->get_pg_num();
   }
 
@@ -1116,7 +1089,7 @@ public:
       return -ENOENT;
     }
     const pg_pool_t *p = get_pg_pool(pgid.pool());
-    ceph_assert(p);
+    assert(p);
     return p->get_min_size();
   }
 
@@ -1125,7 +1098,7 @@ public:
       return -ENOENT;
     }
     const pg_pool_t *p = get_pg_pool(pgid.pool());
-    ceph_assert(p);
+    assert(p);
     return p->get_size();
   }
 
@@ -1134,7 +1107,7 @@ public:
       return -ENOENT;
     }
     const pg_pool_t *p = get_pg_pool(pgid.pool());
-    ceph_assert(p);
+    assert(p);
     return p->get_crush_rule();
   }
 
@@ -1214,7 +1187,7 @@ public:
   }
   bool pg_is_ec(pg_t pg) const {
     auto i = pools.find(pg.pool());
-    ceph_assert(i != pools.end());
+    assert(i != pools.end());
     return i->second.is_erasure();
   }
   bool get_primary_shard(const pg_t& pgid, spg_t *out) const {
@@ -1288,7 +1261,7 @@ public:
     return pools;
   }
   void get_pool_ids_by_rule(int rule_id, set<int64_t> *pool_ids) const {
-    ceph_assert(pool_ids);
+    assert(pool_ids);
     for (auto &p: pools) {
       if (p.second.get_crush_rule() == rule_id) {
         pool_ids->insert(p.first);
@@ -1300,7 +1273,7 @@ public:
                            set<int64_t> *pool_ids) const;
   const string& get_pool_name(int64_t p) const {
     auto i = pool_name.find(p);
-    ceph_assert(i != pool_name.end());
+    assert(i != pool_name.end());
     return i->second;
   }
   const mempool::osdmap::map<int64_t,string>& get_pool_names() const {
@@ -1317,19 +1290,19 @@ public:
   }
   unsigned get_pg_size(pg_t pg) const {
     auto p = pools.find(pg.pool());
-    ceph_assert(p != pools.end());
+    assert(p != pools.end());
     return p->second.get_size();
   }
   int get_pg_type(pg_t pg) const {
     auto p = pools.find(pg.pool());
-    ceph_assert(p != pools.end());
+    assert(p != pools.end());
     return p->second.get_type();
   }
 
 
   pg_t raw_pg_to_pg(pg_t pg) const {
     auto p = pools.find(pg.pool());
-    ceph_assert(p != pools.end());
+    assert(p != pools.end());
     return p->second.raw_pg_to_pg(pg);
   }
 
@@ -1503,14 +1476,11 @@ public:
   int parse_osd_id_list(const vector<string>& ls,
 			set<int> *out,
 			ostream *ss) const;
-
-  float pool_raw_used_rate(int64_t poolid) const;
-
 };
 WRITE_CLASS_ENCODER_FEATURES(OSDMap)
 WRITE_CLASS_ENCODER_FEATURES(OSDMap::Incremental)
 
-typedef std::shared_ptr<const OSDMap> OSDMapRef;
+typedef ceph::shared_ptr<const OSDMap> OSDMapRef;
 
 inline ostream& operator<<(ostream& out, const OSDMap& m) {
   m.print_oneline_summary(out);
@@ -1520,11 +1490,9 @@ inline ostream& operator<<(ostream& out, const OSDMap& m) {
 class PGMap;
 
 void print_osd_utilization(const OSDMap& osdmap,
-                           const PGMap& pgmap,
-                           ostream& out,
-                           Formatter *f,
-                           bool tree,
-                           const string& class_name,
-                           const string& item_name);
+			   const PGMap& pgmap,
+			   ostream& out,
+			   Formatter *f,
+			   bool tree);
 
 #endif

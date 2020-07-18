@@ -18,26 +18,24 @@
 #include "mon/mon_types.h"
 #include "msg/Message.h"
 
-class MMonMetadata : public MessageInstance<MMonMetadata> {
+class MMonMetadata : public Message {
 public:
-  friend factory;
-
   Metadata data;
 
 private:
-  static constexpr int HEAD_VERSION = 1;
+  static const int HEAD_VERSION = 1;
   ~MMonMetadata() override {}
 
 public:
   MMonMetadata() :
-    MessageInstance(CEPH_MSG_MON_METADATA)
+    Message(CEPH_MSG_MON_METADATA)
   {}
   MMonMetadata(const Metadata& metadata) :
-    MessageInstance(CEPH_MSG_MON_METADATA, HEAD_VERSION),
+    Message(CEPH_MSG_MON_METADATA, HEAD_VERSION),
     data(metadata)
   {}
 
-  std::string_view get_type_name() const override {
+  const char *get_type_name() const override {
     return "mon_metadata";
   }
 
@@ -47,7 +45,7 @@ public:
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(data, p);
   }
 };

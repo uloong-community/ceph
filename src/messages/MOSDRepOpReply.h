@@ -18,6 +18,8 @@
 
 #include "MOSDFastDispatchOp.h"
 
+#include "os/ObjectStore.h"
+
 /*
  * OSD Client Subop reply
  *
@@ -26,12 +28,9 @@
  *
  */
 
-class MOSDRepOpReply : public MessageInstance<MOSDRepOpReply, MOSDFastDispatchOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 1;
+class MOSDRepOpReply : public MOSDFastDispatchOp {
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 1;
 public:
   epoch_t map_epoch, min_epoch;
 
@@ -47,8 +46,8 @@ public:
   // piggybacked osd state
   eversion_t last_complete_ondisk;
 
-  bufferlist::const_iterator p;
-  // Decoding flags. Decoding is only needed for messages caught by pipe reader.
+  bufferlist::iterator p;
+  // Decoding flags. Decoding is only needed for messages catched by pipe reader.
   bool final_decode_needed;
 
   epoch_t get_map_epoch() const override {
@@ -62,7 +61,7 @@ public:
   }
 
   void decode_payload() override {
-    p = payload.cbegin();
+    p = payload.begin();
     decode(map_epoch, p);
     if (header.version >= 2) {
       decode(min_epoch, p);
@@ -117,7 +116,7 @@ public:
   MOSDRepOpReply(
     const MOSDRepOp *req, pg_shard_t from, int result_, epoch_t e, epoch_t mine,
     int at) :
-    MessageInstance(MSG_OSD_REPOPREPLY, HEAD_VERSION, COMPAT_VERSION),
+    MOSDFastDispatchOp(MSG_OSD_REPOPREPLY, HEAD_VERSION, COMPAT_VERSION),
     map_epoch(e),
     min_epoch(mine),
     reqid(req->reqid),
@@ -129,7 +128,7 @@ public:
     set_tid(req->get_tid());
   }
   MOSDRepOpReply() 
-    : MessageInstance(MSG_OSD_REPOPREPLY, HEAD_VERSION, COMPAT_VERSION),
+    : MOSDFastDispatchOp(MSG_OSD_REPOPREPLY, HEAD_VERSION, COMPAT_VERSION),
       map_epoch(0),
       min_epoch(0),
       ack_type(0), result(0),
@@ -138,7 +137,7 @@ private:
   ~MOSDRepOpReply() override {}
 
 public:
-  std::string_view get_type_name() const override { return "osd_repop_reply"; }
+  const char *get_type_name() const override { return "osd_repop_reply"; }
 
   void print(ostream& out) const override {
     out << "osd_repop_reply(" << reqid

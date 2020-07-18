@@ -26,8 +26,6 @@
 #include "mon/MgrMap.h"
 #include "mgr/PyModuleRunner.h"
 
-class Finisher;
-
 /**
  * State that is read by all modules running in standby mode
  */
@@ -48,7 +46,7 @@ public:
 
   void set_mgr_map(const MgrMap &mgr_map_)
   {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
 
     mgr_map = mgr_map_;
   }
@@ -60,14 +58,14 @@ public:
   template<typename Callback, typename...Args>
   void with_mgr_map(Callback&& cb, Args&&...args) const
   {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
     std::forward<Callback>(cb)(mgr_map, std::forward<Args>(args)...);
   }
 
   template<typename Callback, typename...Args>
   auto with_config(Callback&& cb, Args&&... args) const ->
     decltype(cb(module_config, std::forward<Args>(args)...)) {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
 
     return std::forward<Callback>(cb)(module_config, std::forward<Args>(args)...);
   }
@@ -107,18 +105,15 @@ private:
 
   LogChannelRef clog;
 
-  Finisher &finisher;
-
 public:
 
   StandbyPyModules(
       const MgrMap &mgr_map_,
       PyModuleConfig &module_config,
       LogChannelRef clog_,
-      MonClient &monc,
-      Finisher &f);
+      MonClient &monc);
 
-  void start_one(PyModuleRef py_module);
+  int start_one(PyModuleRef py_module);
 
   void shutdown();
 

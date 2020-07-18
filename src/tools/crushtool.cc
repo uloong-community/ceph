@@ -36,7 +36,7 @@
 #include "crush/CrushWrapper.h"
 #include "crush/CrushCompiler.h"
 #include "crush/CrushTester.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_crush
@@ -61,7 +61,7 @@ static int get_fd_data(int fd, bufferlist &bl)
     total += bytes;
   } while(true);
 
-  ceph_assert(bl.length() == total);
+  assert(bl.length() == total);
   return 0;
 }
 
@@ -166,7 +166,7 @@ void usage()
   cout << "                         reweight a given item (and adjust ancestor\n"
        << "                         weights as needed)\n";
   cout << "   -i mapfn --add-bucket name type [--loc type name ...]\n"
-       << "                         insert a bucket into the hierarchy at the given\n"
+       << "                         insert a bucket into the hierachy at the given\n"
        << "                         location\n";
   cout << "   -i mapfn --move       name --loc type name ...\n"
        << "                         move the given item to specified location\n";
@@ -886,7 +886,7 @@ int main(int argc, const char **argv)
         return EXIT_FAILURE;
       }
     }
-    auto p = bl.cbegin();
+    bufferlist::iterator p = bl.begin();
     try {
       crush.decode(p);
     } catch(...) {
@@ -1157,7 +1157,7 @@ int main(int argc, const char **argv)
       return 0;
     }
     int ruleno = crush.get_rule_id(rule_name);
-    ceph_assert(ruleno >= 0);
+    assert(ruleno >= 0);
     int r = crush.remove_rule(ruleno);
     if (r < 0) {
       cerr << "fail to remove rule " << rule_name << std::endl;
@@ -1171,7 +1171,7 @@ int main(int argc, const char **argv)
     modified = true;
   }
   if (rebuild_class_roots) {
-    int r = crush.rebuild_roots_with_classes(g_ceph_context);
+    int r = crush.rebuild_roots_with_classes();
     if (r < 0) {
       cerr << "failed to rebuidl roots with classes" << std::endl;
       return EXIT_FAILURE;
@@ -1264,7 +1264,7 @@ int main(int argc, const char **argv)
 	   << error << std::endl;
       return EXIT_FAILURE;
     }
-    auto p = in.cbegin();
+    auto p = in.begin();
     try {
       crush2.decode(p);
     } catch(...) {

@@ -15,7 +15,9 @@
 #ifndef REPBACKEND_H
 #define REPBACKEND_H
 
+#include "OSD.h"
 #include "PGBackend.h"
+#include "include/memory.h"
 
 struct C_ReplicatedBackend_OnPullComplete;
 class ReplicatedBackend : public PGBackend {
@@ -102,7 +104,7 @@ public:
 	       j != i->second.end();
 	       ++j) {
 	    f->open_object_section("pull_info");
-	    ceph_assert(pulling.count(*j));
+	    assert(pulling.count(*j));
 	    pulling.find(*j)->second.dump(f);
 	    f->close_section();
 	  }
@@ -244,7 +246,7 @@ private:
     list<pull_complete_info> *to_continue,
     ObjectStore::Transaction *t);
   void handle_push(pg_shard_t from, const PushOp &op, PushReplyOp *response,
-		   ObjectStore::Transaction *t, bool is_repair);
+		   ObjectStore::Transaction *t);
 
   static void trim_pushed_data(const interval_set<uint64_t> &copy_subset,
 			       const interval_set<uint64_t> &intervals_received,
@@ -411,12 +413,12 @@ private:
     RepModify() : committed(false), ackerosd(-1),
 		  epoch_started(0) {}
   };
-  typedef std::shared_ptr<RepModify> RepModifyRef;
+  typedef ceph::shared_ptr<RepModify> RepModifyRef;
 
   struct C_OSD_RepModifyCommit;
 
   void repop_commit(RepModifyRef rm);
-  bool auto_repair_supported() const override { return store->has_builtin_csum(); }
+  bool auto_repair_supported() const override { return false; }
 
 
   int be_deep_scrub(

@@ -1,11 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable } from '@angular/core';
 
-import { ApiModule } from './api.module';
-
-@Injectable({
-  providedIn: ApiModule
-})
+@Injectable()
 export class MonitorService {
   constructor(private http: HttpClient) {}
 

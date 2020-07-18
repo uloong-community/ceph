@@ -23,11 +23,11 @@
 #include <mutex>
 #include <condition_variable>
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "include/unordered_map.h"
+#include "include/memory.h"
 #include "common/Finisher.h"
 #include "common/RWLock.h"
-#include "common/Throttle.h"
 #include "common/WorkQueue.h"
 #include "os/ObjectStore.h"
 #include "common/perf_counters.h"
@@ -175,7 +175,7 @@ public:
     int upper_bound(const string &after) override;
     int lower_bound(const string &to) override;
     bool valid() override;
-    int next() override;
+    int next(bool validate=true) override;
     string key() override;
     bufferlist value() override;
     int status() override {
@@ -436,18 +436,11 @@ public:
     logger->dump_formatted(f, false);
     f->close_section();
   }
-  void get_db_statistics(Formatter *f) override {
-    db->get_statistics(f);
-  }
-  int statfs(struct store_statfs_t *buf,
-             osd_alert_list_t* alerts = nullptr) override;
-  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf) override;
+
+  int statfs(struct store_statfs_t *buf) override;
 
   CollectionHandle open_collection(const coll_t& c) override;
   CollectionHandle create_new_collection(const coll_t& c) override;
-  void set_collection_commit_queue(const coll_t& cid,
-				   ContextQueue *commit_queue) override {
-  }
 
   using ObjectStore::exists;
   bool exists(CollectionHandle& c, const ghobject_t& oid) override;
@@ -636,7 +629,7 @@ private:
   int _omap_rmkeys(TransContext *txc,
 		   CollectionRef& c,
 		   OnodeRef& o,
-		   const bufferlist& bl);
+		   bufferlist& bl);
   int _omap_rmkey_range(TransContext *txc,
 			CollectionRef& c,
 			OnodeRef& o,
@@ -668,10 +661,6 @@ private:
 			CollectionRef& c,
 			CollectionRef& d,
 			unsigned bits, int rem);
-  int _merge_collection(TransContext *txc,
-			CollectionRef *c,
-			CollectionRef& d,
-			unsigned bits);
 
 };
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 
 import os
 import sys
@@ -11,7 +11,7 @@ fio_bin = "fio"
 
 
 def show_help():
-    print("""Usage: {} run_fio.py [options] [args]
+    print("""Usage: python run_fio.py [options] [args]
     Description:
         Run FIO job file 'fio.job' on remote machines.
         NOTE: The job file must exist on remote machines on '/root/' directory.
@@ -23,9 +23,8 @@ def show_help():
         -f, --fio-bin     Location of FIO binary on local host (Default "fio")
         -o, --out         Directory used to save generated job files and
                           files with test results
-        -J, --json        Use JSON format for output
         -p, --perf-vmex   Enable aggregating statistic for VMEXITS for VMs
-    """.format(os.path.split(sys.executable)[-1]))
+    """)
 
 
 def exec_cmd(cmd, blocking):
@@ -34,7 +33,7 @@ def exec_cmd(cmd, blocking):
                          stderr=subprocess.STDOUT, stdin=subprocess.PIPE)
     if blocking is True:
         out, _ = p.communicate()
-        return p.returncode, out.decode()
+        return p.returncode, out
     return p
 
 
@@ -44,14 +43,12 @@ def save_file(path, mode, contents):
     fh.close()
 
 
-def run_fio(vms, fio_cfg_fname, out_path, perf_vmex=False, json=False):
+def run_fio(vms, fio_cfg_fname, out_path, perf_vmex=False):
         global fio_bin
         job_name = os.path.splitext(os.path.basename(fio_cfg_fname))[0]
 
         # Build command for FIO
         fio_cmd = " ".join([fio_bin, "--eta=never"])
-        if json:
-            fio_cmd = " ".join([fio_bin, "--output-format=json"])
         for vm in vms:
             # vm[0] = IP address, vm[1] = Port number
             fio_cmd = " ".join([fio_cmd,
@@ -117,12 +114,11 @@ def main():
     fio_cfg = None
     out_dir = None
     perf_vmex = False
-    json = False
 
     try:
-        opts, args = getopt.getopt(sys.argv[1:], "hJj:f:o:p",
+        opts, args = getopt.getopt(sys.argv[1:], "hj:f:o:p",
                                    ["help", "job-file=", "fio-bin=",
-                                    "out=", "perf-vmex", "json"])
+                                    "out=", "perf-vmex"])
     except getopt.GetoptError:
         show_help()
         sys.exit(1)
@@ -143,8 +139,6 @@ def main():
             out_dir = a
         elif o in ("-f", "--fio-bin"):
             fio_bin = a
-        elif o in ("-J", "--json"):
-            json = True
 
     if fio_cfg is None:
         print("ERROR! No FIO job provided!")
@@ -161,7 +155,7 @@ def main():
         vms.append((ip, port, filenames))
 
     print("Running job file: {0}".format(fio_cfg))
-    run_fio(vms, fio_cfg, out_dir, perf_vmex, json)
+    run_fio(vms, fio_cfg, out_dir, perf_vmex)
 
 
 if __name__ == "__main__":

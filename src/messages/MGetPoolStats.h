@@ -18,16 +18,14 @@
 
 #include "messages/PaxosServiceMessage.h"
 
-class MGetPoolStats : public MessageInstance<MGetPoolStats, PaxosServiceMessage> {
+class MGetPoolStats : public PaxosServiceMessage {
 public:
-  friend factory;
-
   uuid_d fsid;
   list<string> pools;
 
-  MGetPoolStats() : MessageInstance(MSG_GETPOOLSTATS, 0) {}
+  MGetPoolStats() : PaxosServiceMessage(MSG_GETPOOLSTATS, 0) {}
   MGetPoolStats(const uuid_d& f, ceph_tid_t t, list<string>& ls, version_t l) :
-    MessageInstance(MSG_GETPOOLSTATS, l),
+    PaxosServiceMessage(MSG_GETPOOLSTATS, l),
     fsid(f), pools(ls) {
     set_tid(t);
   }
@@ -36,7 +34,7 @@ private:
   ~MGetPoolStats() override {}
 
 public:
-  std::string_view get_type_name() const override { return "getpoolstats"; }
+  const char *get_type_name() const override { return "getpoolstats"; }
   void print(ostream& out) const override {
     out << "getpoolstats(" << get_tid() << " " << pools << " v" << version << ")";
   }
@@ -49,7 +47,7 @@ public:
   }
   void decode_payload() override {
     using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     paxos_decode(p);
     decode(fsid, p);
     decode(pools, p);

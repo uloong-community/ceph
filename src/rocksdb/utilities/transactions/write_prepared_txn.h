@@ -53,11 +53,9 @@ class WritePreparedTxn : public PessimisticTransaction {
                      ColumnFamilyHandle* column_family, const Slice& key,
                      PinnableSlice* value) override;
 
-  // Note: The behavior is undefined in presence of interleaved writes to the
-  // same transaction.
-  // To make WAL commit markers visible, the snapshot will be
-  // based on the last seq in the WAL that is also published,
-  // LastPublishedSequence, as opposed to the last seq in the memtable.
+  // To make WAL commit markers visible, the snapshot will be based on the last
+  // seq in the WAL that is also published, LastPublishedSequence, as opposed to
+  // the last seq in the memtable.
   using Transaction::GetIterator;
   virtual Iterator* GetIterator(const ReadOptions& options) override;
   virtual Iterator* GetIterator(const ReadOptions& options,
@@ -66,7 +64,6 @@ class WritePreparedTxn : public PessimisticTransaction {
   virtual void SetSnapshot() override;
 
  protected:
-  void Initialize(const TransactionOptions& txn_options) override;
   // Override the protected SetId to make it visible to the friend class
   // WritePreparedTxnDB
   inline void SetId(uint64_t id) override { Transaction::SetId(id); }
@@ -74,8 +71,6 @@ class WritePreparedTxn : public PessimisticTransaction {
  private:
   friend class WritePreparedTransactionTest_BasicRecoveryTest_Test;
   friend class WritePreparedTxnDB;
-  friend class WriteUnpreparedTxnDB;
-  friend class WriteUnpreparedTxn;
 
   Status PrepareInternal() override;
 

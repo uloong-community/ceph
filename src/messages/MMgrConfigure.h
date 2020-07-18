@@ -16,37 +16,28 @@
 #define CEPH_MMGRCONFIGURE_H_
 
 #include "msg/Message.h"
-#include "mgr/OSDPerfMetricTypes.h"
 
 /**
  * This message is sent from ceph-mgr to MgrClient, instructing it
  * it about what data to send back to ceph-mgr at what frequency.
  */
-class MMgrConfigure : public MessageInstance<MMgrConfigure> {
-public:
-  friend factory;
-private:
-
-  static constexpr int HEAD_VERSION = 3;
-  static constexpr int COMPAT_VERSION = 1;
+class MMgrConfigure : public Message
+{
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 1;
 
 public:
   uint32_t stats_period = 0;
-
+  
   // Default 0 means if unspecified will include all stats
   uint32_t stats_threshold = 0;
 
-  std::map<OSDPerfMetricQuery, OSDPerfMetricLimits> osd_perf_metric_queries;
-
   void decode_payload() override
   {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(stats_period, p);
     if (header.version >= 2) {
       decode(stats_threshold, p);
-    }
-    if (header.version >= 3) {
-      decode(osd_perf_metric_queries, p);
     }
   }
 
@@ -54,17 +45,16 @@ public:
     using ceph::encode;
     encode(stats_period, payload);
     encode(stats_threshold, payload);
-    encode(osd_perf_metric_queries, payload);
   }
 
-  std::string_view get_type_name() const override { return "mgrconfigure"; }
+  const char *get_type_name() const override { return "mgrconfigure"; }
   void print(ostream& out) const override {
     out << get_type_name() << "(period=" << stats_period
                            << ", threshold=" << stats_threshold << ")";
   }
 
   MMgrConfigure()
-    : MessageInstance(MSG_MGR_CONFIGURE, HEAD_VERSION, COMPAT_VERSION)
+    : Message(MSG_MGR_CONFIGURE, HEAD_VERSION, COMPAT_VERSION)
   {}
 };
 

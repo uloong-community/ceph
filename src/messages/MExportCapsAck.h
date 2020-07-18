@@ -19,22 +19,20 @@
 #include "msg/Message.h"
 
 
-class MExportCapsAck : public MessageInstance<MExportCapsAck> {
-public:  
-  friend factory;
-
+class MExportCapsAck : public Message {
+ public:  
   inodeno_t ino;
   bufferlist cap_bl;
 
-protected:
   MExportCapsAck() :
-    MessageInstance(MSG_MDS_EXPORTCAPSACK) {}
+    Message(MSG_MDS_EXPORTCAPSACK) {}
   MExportCapsAck(inodeno_t i) :
-    MessageInstance(MSG_MDS_EXPORTCAPSACK), ino(i) {}
+    Message(MSG_MDS_EXPORTCAPSACK), ino(i) {}
+private:
   ~MExportCapsAck() override {}
 
 public:
-  std::string_view get_type_name() const override { return "export_caps_ack"; }
+  const char *get_type_name() const override { return "export_caps_ack"; }
   void print(ostream& o) const override {
     o << "export_caps_ack(" << ino << ")";
   }
@@ -45,7 +43,7 @@ public:
     encode(cap_bl, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     decode(ino, p);
     decode(cap_bl, p);
   }

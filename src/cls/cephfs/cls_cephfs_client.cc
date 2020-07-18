@@ -13,11 +13,9 @@
  */
 
 
-
+#include "cls_cephfs_client.h"
 #include "include/rados/librados.hpp"
 #include "mds/CInode.h"
-
-#include "cls_cephfs_client.h"
 
 #define XATTR_CEILING "scan_ceiling"
 #define XATTR_MAX_MTIME "scan_max_mtime"
@@ -74,8 +72,8 @@ int ClsCephFSClient::fetch_inode_accumulate_result(
   file_layout_t *layout,
   AccumulateResult *result)
 {
-  ceph_assert(backtrace != NULL);
-  ceph_assert(result != NULL);
+  assert(backtrace != NULL);
+  assert(result != NULL);
 
   librados::ObjectReadOperation op;
 
@@ -109,7 +107,7 @@ int ClsCephFSClient::fetch_inode_accumulate_result(
 
   // Load scan_ceiling
   try {
-    auto scan_ceiling_bl_iter = scan_ceiling_bl.cbegin();
+    bufferlist::iterator scan_ceiling_bl_iter = scan_ceiling_bl.begin();
     ObjCeiling ceiling;
     ceiling.decode(scan_ceiling_bl_iter);
     result->ceiling_obj_index = ceiling.id;
@@ -121,7 +119,7 @@ int ClsCephFSClient::fetch_inode_accumulate_result(
 
   // Load scan_max_size
   try {
-    auto scan_max_size_bl_iter = scan_max_size_bl.cbegin();
+    bufferlist::iterator scan_max_size_bl_iter = scan_max_size_bl.begin();
     decode(result->max_obj_size, scan_max_size_bl_iter);
   } catch (const buffer::error &err) {
     //dout(4) << "Invalid size attr on '" << oid << "'" << dendl;
@@ -130,7 +128,7 @@ int ClsCephFSClient::fetch_inode_accumulate_result(
 
   // Load scan_max_mtime
   try {
-    auto scan_max_mtime_bl_iter = scan_max_mtime_bl.cbegin();
+    bufferlist::iterator scan_max_mtime_bl_iter = scan_max_mtime_bl.begin();
     decode(result->max_mtime, scan_max_mtime_bl_iter);
   } catch (const buffer::error &err) {
     //dout(4) << "Invalid size attr on '" << oid << "'" << dendl;
@@ -140,7 +138,7 @@ int ClsCephFSClient::fetch_inode_accumulate_result(
   // Deserialize backtrace
   if (parent_bl.length()) {
     try {
-      auto q = parent_bl.cbegin();
+      bufferlist::iterator q = parent_bl.begin();
       backtrace->decode(q);
     } catch (buffer::error &e) {
       //dout(4) << "Corrupt backtrace on '" << oid << "': " << e << dendl;
@@ -151,7 +149,7 @@ int ClsCephFSClient::fetch_inode_accumulate_result(
   // Deserialize layout
   if (layout_bl.length()) {
     try {
-      auto q = layout_bl.cbegin();
+      bufferlist::iterator q = layout_bl.begin();
       decode(*layout, q);
     } catch (buffer::error &e) {
       return -EINVAL;
@@ -165,7 +163,7 @@ void ClsCephFSClient::build_tag_filter(
           const std::string &scrub_tag,
           bufferlist *out_bl)
 {
-  ceph_assert(out_bl != NULL);
+  assert(out_bl != NULL);
 
   // Leading part of bl is un-versioned string naming the filter
   encode(std::string("cephfs.inode_tag"), *out_bl);

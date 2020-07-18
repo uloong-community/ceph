@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef CEPH_RGW_ES_QUERY_H
 #define CEPH_RGW_ES_QUERY_H
 
@@ -11,7 +8,7 @@ class ESQueryStack {
   list<string>::iterator iter;
 
 public:
-  explicit ESQueryStack(list<string>& src) {
+  ESQueryStack(list<string>& src) {
     assign(src);
   }
 
@@ -61,7 +58,7 @@ class ESInfixQueryParser {
   bool parse_close_bracket();
 
 public:
-  explicit ESInfixQueryParser(const string& _query) : query(_query), size(query.size()), str(query.c_str()) {}
+  ESInfixQueryParser(const string& _query) : query(_query), size(query.size()), str(query.c_str()) {}
   bool parse(list<string> *result);
 };
 
@@ -77,7 +74,7 @@ struct ESEntityTypeMap {
 
   map<string, EntityType> m;
 
-  explicit ESEntityTypeMap(map<string, EntityType>& _m) : m(_m) {}
+  ESEntityTypeMap(map<string, EntityType>& _m) : m(_m) {}
 
   bool find(const string& entity, EntityType *ptype) {
     auto i = m.find(entity);

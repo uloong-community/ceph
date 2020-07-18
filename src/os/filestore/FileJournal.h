@@ -21,7 +21,6 @@
 using std::deque;
 
 #include "Journal.h"
-#include "common/config_fwd.h"
 #include "common/Cond.h"
 #include "common/Mutex.h"
 #include "common/Thread.h"
@@ -34,7 +33,7 @@ using std::deque;
 #endif
 
 // re-include our assert to clobber the system one; fix dout:
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 /**
  * Implements journaling on top of block device or file.
@@ -176,13 +175,13 @@ public:
       }
       encode(em, bl);
     }
-    void decode(bufferlist::const_iterator& bl) {
+    void decode(bufferlist::iterator& bl) {
       using ceph::decode;
       __u32 v;
       decode(v, bl);
       if (v < 2) {  // normally 0, but conceivably 1
 	// decode old header_t struct (pre v0.40).
-	bl.advance(4u); // skip __u32 flags (it was unused by any old code)
+	bl.advance(4); // skip __u32 flags (it was unused by any old code)
 	flags = 0;
 	uint64_t tfsid;
 	decode(tfsid, bl);
@@ -198,7 +197,7 @@ public:
       }
       bufferlist em;
       decode(em, bl);
-      auto t = em.cbegin();
+      bufferlist::iterator t = em.begin();
       decode(flags, t);
       decode(fsid, t);
       decode(block_size, t);
@@ -283,8 +282,6 @@ private:
   uint64_t last_committed_seq;
   uint64_t journaled_since_start;
 
-  string devname;
-
   /*
    * full states cycle at the beginnging of each commit epoch, when commit_start()
    * is called.
@@ -310,7 +307,7 @@ private:
   int set_throttle_params();
   const char** get_tracked_conf_keys() const override;
   void handle_conf_change(
-    const ConfigProxy& conf,
+    const struct md_config_t *conf,
     const std::set <std::string> &changed) override {
     for (const char **i = get_tracked_conf_keys();
 	 *i;
@@ -401,12 +398,12 @@ private:
   FileJournal(CephContext* cct, uuid_d fsid, Finisher *fin, Cond *sync_cond,
 	      const char *f, bool dio=false, bool ai=true, bool faio=false) :
     Journal(cct, fsid, fin, sync_cond),
-    finisher_lock("FileJournal::finisher_lock", false, true, false),
+    finisher_lock("FileJournal::finisher_lock", false, true, false, cct),
     journaled_seq(0),
     plug_journal_completions(false),
-    writeq_lock("FileJournal::writeq_lock", false, true, false),
+    writeq_lock("FileJournal::writeq_lock", false, true, false, cct),
     completions_lock(
-      "FileJournal::completions_lock", false, true, false),
+      "FileJournal::completions_lock", false, true, false, cct),
     fn(f),
     zero_buf(NULL),
     max_size(0), block_size(0),
@@ -427,7 +424,7 @@ private:
     fd(-1),
     writing_seq(0),
     throttle(cct->_conf->filestore_caller_concurrency),
-    write_lock("FileJournal::write_lock", false, true, false),
+    write_lock("FileJournal::write_lock", false, true, false, cct),
     write_stop(true),
     aio_stop(true),
     write_thread(this),
@@ -445,12 +442,12 @@ private:
       }
 #endif
 
-      cct->_conf.add_observer(this);
+      cct->_conf->add_observer(this);
   }
   ~FileJournal() override {
     ceph_assert(fd == -1);
     delete[] zero_buf;
-    cct->_conf.remove_observer(this);
+    cct->_conf->remove_observer(this);
   }
 
   int check() override;
@@ -464,9 +461,6 @@ private:
   int _fdump(Formatter &f, bool simple);
 
   void flush() override;
-
-  void get_devices(set<string> *ls) override;
-  void collect_metadata(map<string,string> *pm) override;
 
   void reserve_throttle_and_backoff(uint64_t count) override;
 

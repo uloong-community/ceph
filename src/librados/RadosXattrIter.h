@@ -23,7 +23,7 @@
 namespace librados {
 
   /**
-   * iterator object used in implementation of the external
+   * iterator object used in implementation of the extrenal
    * attributes part of the C interface of librados
    */
   struct RadosXattrsIter {

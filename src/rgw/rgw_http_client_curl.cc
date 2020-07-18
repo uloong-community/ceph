@@ -21,7 +21,7 @@ class RGWSSLSetup
 {
   std::vector <std::mutex> locks;
 public:
-  explicit RGWSSLSetup(int n) : locks (n){}
+  RGWSSLSetup(int n) : locks (n){}
 
   void set_lock(int id){
     try {

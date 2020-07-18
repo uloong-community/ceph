@@ -8,6 +8,7 @@
 #include <set>
 #include <map>
 #include <string>
+#include "include/memory.h"
 #include <boost/scoped_ptr.hpp>
 #include "include/encoding.h"
 #include "common/Formatter.h"
@@ -21,7 +22,7 @@ using std::vector;
  *
  * Kyoto Cabinet or LevelDB should implement this
  */
-class KeyValueDB {
+class KeyValueDB : public PriorityCache::PriCache {
 public:
   /*
    *  See RocksDB's definition of a column family(CF) and how to use it.
@@ -52,7 +53,7 @@ public:
       const std::string &prefix,      ///< [in] prefix, or CF name
       bufferlist& to_set_bl           ///< [in] encoded key/values to set
       ) {
-      auto p = std::cbegin(to_set_bl);
+      bufferlist::iterator p = to_set_bl.begin();
       uint32_t num;
       decode(num, p);
       while (num--) {
@@ -83,7 +84,7 @@ public:
       const std::string &prefix,     ///< [in] Prefix or CF to search for
       bufferlist &keys_bl            ///< [in] Keys to remove
     ) {
-      auto p = std::cbegin(keys_bl);
+      bufferlist::iterator p = keys_bl.begin();
       uint32_t num;
       decode(num, p);
       while (num--) {
@@ -142,11 +143,11 @@ public:
       const std::string &prefix,   ///< [in] Prefix/CF ==> MUST match some established merge operator
       const std::string &key,      ///< [in] Key to be merged
       const bufferlist  &value     ///< [in] value to be merged into key
-    ) { ceph_abort_msg("Not implemented"); }
+    ) { assert(0 == "Not implemented"); }
 
     virtual ~TransactionImpl() {}
   };
-  typedef std::shared_ptr< TransactionImpl > Transaction;
+  typedef ceph::shared_ptr< TransactionImpl > Transaction;
 
   /// create a new instance
   static KeyValueDB *create(CephContext *cct, const std::string& type,
@@ -161,11 +162,6 @@ public:
   // vector cfs contains column families to be created when db is created.
   virtual int create_and_open(std::ostream &out,
 			      const vector<ColumnFamily>& cfs = {}) = 0;
-
-  virtual int open_read_only(ostream &out, const vector<ColumnFamily>& cfs = {}) {
-    return -ENOTSUP;
-  }
-
   virtual void close() { }
 
   /// Try to repair K/V database. leveldb and rocksdb require that database must be not opened.
@@ -191,7 +187,7 @@ public:
     std::map<std::string,bufferlist> om;
     int r = get(prefix, ks, &om);
     if (om.find(key) != om.end()) {
-      *value = std::move(om[key]);
+      *value = om[key];
     } else {
       *value = bufferlist();
       r = -ENOENT;
@@ -205,7 +201,7 @@ public:
   }
 
   // This superclass is used both by kv iterators *and* by the ObjectMap
-  // omap iterator.  The class hierarchies are unfortunately tied together
+  // omap iterator.  The class hiearchies are unfortunatley tied together
   // by the legacy DBOjectMap implementation :(.
   class SimplestIteratorImpl {
   public:
@@ -213,7 +209,7 @@ public:
     virtual int upper_bound(const std::string &after) = 0;
     virtual int lower_bound(const std::string &to) = 0;
     virtual bool valid() = 0;
-    virtual int next() = 0;
+    virtual int next(bool validate=true) = 0;
     virtual std::string key() = 0;
     virtual bufferlist value() = 0;
     virtual int status() = 0;
@@ -224,7 +220,7 @@ public:
   public:
     virtual ~IteratorImpl() {}
     virtual int seek_to_last() = 0;
-    virtual int prev() = 0;
+    virtual int prev(bool validate=true) = 0;
     virtual std::pair<std::string, std::string> raw_key() = 0;
     virtual bufferptr value_as_ptr() {
       bufferlist bl = value();
@@ -237,7 +233,7 @@ public:
       }
     }
   };
-  typedef std::shared_ptr< IteratorImpl > Iterator;
+  typedef ceph::shared_ptr< IteratorImpl > Iterator;
 
   // This is the low-level iterator implemented by the underlying KV store.
   class WholeSpaceIteratorImpl {
@@ -272,9 +268,12 @@ public:
     }
     virtual ~WholeSpaceIteratorImpl() { }
   };
-  typedef std::shared_ptr< WholeSpaceIteratorImpl > WholeSpaceIterator;
+  typedef ceph::shared_ptr< WholeSpaceIteratorImpl > WholeSpaceIterator;
 
 private:
+  int64_t cache_bytes[PriorityCache::Priority::LAST+1] = { 0 };
+  double cache_ratio = 0;
+
   // This class filters a WholeSpaceIterator by a prefix.
   class PrefixIteratorImpl : public IteratorImpl {
     const std::string prefix;
@@ -301,11 +300,26 @@ private:
 	return false;
       return generic_iter->raw_key_is_prefixed(prefix);
     }
-    int next() override {
-      return generic_iter->next();
+    // Note that next() and prev() shouldn't validate iters,
+    // it's responsibility of caller to ensure they're valid.
+    int next(bool validate=true) override {
+      if (validate) {
+        if (valid())
+          return generic_iter->next();
+        return status();
+      } else {
+        return generic_iter->next();  
+      }      
     }
-    int prev() override {
-      return generic_iter->prev();
+    
+    int prev(bool validate=true) override {
+      if (validate) {
+        if (valid())
+          return generic_iter->prev();
+        return status();
+      } else {
+        return generic_iter->prev();  
+      }      
     }
     std::string key() override {
       return generic_iter->key();
@@ -349,16 +363,58 @@ public:
     return -EOPNOTSUPP;
   }
 
+  // PriCache
+
+  virtual int64_t request_cache_bytes(PriorityCache::Priority pri, uint64_t chunk_bytes) const {
+    return -EOPNOTSUPP;
+  }
+
+  virtual int64_t get_cache_bytes(PriorityCache::Priority pri) const {
+    return cache_bytes[pri];
+  }
+
+  virtual int64_t get_cache_bytes() const {
+    int64_t total = 0;
+
+    for (int i = 0; i < PriorityCache::Priority::LAST + 1; i++) {
+      PriorityCache::Priority pri = static_cast<PriorityCache::Priority>(i);
+      total += get_cache_bytes(pri);
+    }
+    return total;
+  }
+
+  virtual void set_cache_bytes(PriorityCache::Priority pri, int64_t bytes) {
+    cache_bytes[pri] = bytes;
+  }
+
+  virtual void add_cache_bytes(PriorityCache::Priority pri, int64_t bytes) {
+    cache_bytes[pri] += bytes;
+  }
+
+  virtual int64_t commit_cache_size() {
+    return -EOPNOTSUPP;
+  }
+
+  virtual double get_cache_ratio() const {
+    return cache_ratio;
+  }
+
+  virtual void set_cache_ratio(double ratio) {
+    cache_ratio = ratio;
+  }
+
+  virtual string get_cache_name() const {
+    return "Unknown KeyValueDB Cache";
+  } 
+
+  // End PriCache
+
   virtual int set_cache_high_pri_pool_ratio(double ratio) {
     return -EOPNOTSUPP;
   }
 
   virtual int64_t get_cache_usage() const {
     return -EOPNOTSUPP;
-  }
-
-  virtual std::shared_ptr<PriorityCache::PriCache> get_priority_cache() const {
-    return nullptr;
   }
 
   virtual ~KeyValueDB() {}
@@ -370,9 +426,6 @@ public:
 
   /// compact the underlying store
   virtual void compact() {}
-
-  /// compact the underlying store in async mode
-  virtual void compact_async() {}
 
   /// compact db for all keys with a given prefix
   virtual void compact_prefix(const std::string& prefix) {}

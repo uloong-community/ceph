@@ -22,7 +22,7 @@ MATCHER_P(IsLockType, exclusive, "") {
   cls_lock_set_cookie_op op;
   bufferlist bl;
   bl.share(arg);
-  auto iter = bl.cbegin();
+  bufferlist::iterator iter = bl.begin();
   decode(op, iter);
   return op.type == (exclusive ? LOCK_EXCLUSIVE : LOCK_SHARED);
 }

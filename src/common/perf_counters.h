@@ -25,12 +25,11 @@
 
 #include "common/perf_histogram.h"
 #include "include/utime.h"
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "common/ceph_time.h"
 
 class CephContext;
 class PerfCountersBuilder;
-class PerfCounters;
 
 enum perfcounter_type_d : uint8_t
 {
@@ -38,14 +37,14 @@ enum perfcounter_type_d : uint8_t
   PERFCOUNTER_TIME = 0x1,       // float (measuring seconds)
   PERFCOUNTER_U64 = 0x2,        // integer (note: either TIME or U64 *must* be set)
   PERFCOUNTER_LONGRUNAVG = 0x4, // paired counter + sum (time)
-  PERFCOUNTER_COUNTER = 0x8,    // counter (vs gauge)
+  PERFCOUNTER_COUNTER = 0x8,    // counter (vs guage)
   PERFCOUNTER_HISTOGRAM = 0x10, // histogram (vector) of values
 };
 
 enum unit_t : uint8_t
 {
-  UNIT_BYTES,
-  UNIT_NONE
+  BYTES,
+  NONE
 };
 
 /* Class for constructing a PerfCounters object.
@@ -79,15 +78,15 @@ public:
   };
   void add_u64(int key, const char *name,
 	       const char *description=NULL, const char *nick = NULL,
-	       int prio=0, int unit=UNIT_NONE);
+	       int prio=0, int unit=NONE);
   void add_u64_counter(int key, const char *name,
 		       const char *description=NULL,
 		       const char *nick = NULL,
-		       int prio=0, int unit=UNIT_NONE);
+		       int prio=0, int unit=NONE);
   void add_u64_avg(int key, const char *name,
 		   const char *description=NULL,
 		   const char *nick = NULL,
-		   int prio=0, int unit=UNIT_NONE);
+		   int prio=0, int unit=NONE);
   void add_time(int key, const char *name,
 		const char *description=NULL,
 		const char *nick = NULL,
@@ -102,7 +101,7 @@ public:
     PerfHistogramCommon::axis_config_d y_axis_config,
     const char *description=NULL,
     const char* nick = NULL,
-    int prio=0, int unit=UNIT_NONE);
+    int prio=0, int unit=NONE);
 
   void set_prio_default(int prio_)
   {
@@ -114,7 +113,7 @@ private:
   PerfCountersBuilder(const PerfCountersBuilder &rhs);
   PerfCountersBuilder& operator=(const PerfCountersBuilder &rhs);
   void add_impl(int idx, const char *name,
-                const char *description, const char *nick, int prio, int ty, int unit=UNIT_NONE,
+                const char *description, const char *nick, int prio, int ty, int unit=NONE,
                 unique_ptr<PerfHistogram<>> histogram = nullptr);
 
   PerfCounters *m_perf_counters;
@@ -157,7 +156,7 @@ public:
         description(NULL),
         nick(NULL),
 	 type(PERFCOUNTER_NONE),
-	 unit(UNIT_NONE)
+	 unit(NONE)
     {}
     perf_counter_data_any_d(const perf_counter_data_any_d& other)
       : name(other.name),
@@ -204,9 +203,9 @@ public:
     pair<uint64_t,uint64_t> read_avg() const {
       uint64_t sum, count;
       do {
-	count = avgcount2;
+	count = avgcount;
 	sum = u64;
-      } while (avgcount != count);
+      } while (avgcount2 != count);
       return make_pair(sum, count);
     }
   };
@@ -282,19 +281,17 @@ private:
   int m_lower_bound;
   int m_upper_bound;
   std::string m_name;
+  const std::string m_lock_name;
 
   int prio_adjust = 0;
 
-#ifndef WITH_SEASTAR
-  const std::string m_lock_name;
   /** Protects m_data */
-  ceph::mutex m_lock;
-#endif
+  mutable Mutex m_lock;
 
   perf_counter_data_vec_t m_data;
 
   friend class PerfCountersBuilder;
-  friend class PerfCountersCollectionImpl;
+  friend class PerfCountersCollection;
 };
 
 class SortPerfCountersByName {
@@ -307,15 +304,15 @@ public:
 typedef std::set <PerfCounters*, SortPerfCountersByName> perf_counters_set_t;
 
 /*
- * PerfCountersCollectionImp manages PerfCounters objects for a Ceph process.
+ * PerfCountersCollection manages PerfCounters objects for a Ceph process.
  */
-class PerfCountersCollectionImpl
+class PerfCountersCollection
 {
 public:
-  PerfCountersCollectionImpl();
-  ~PerfCountersCollectionImpl();
-  void add(PerfCounters *l);
-  void remove(PerfCounters *l);
+  PerfCountersCollection(CephContext *cct);
+  ~PerfCountersCollection();
+  void add(class PerfCounters *l);
+  void remove(class PerfCounters *l);
   void clear();
   bool reset(const std::string &name);
 
@@ -350,9 +347,16 @@ private:
                               const std::string &logger = "",
                               const std::string &counter = "");
 
+  CephContext *m_cct;
+
+  /** Protects m_loggers */
+  mutable Mutex m_lock;
+
   perf_counters_set_t m_loggers;
 
   CounterMap by_path; 
+
+  friend class PerfCountersCollectionTest;
 };
 
 
@@ -374,5 +378,20 @@ public:
   }
 };
 
+
+class PerfCountersDeleter {
+  CephContext* cct;
+
+public:
+  PerfCountersDeleter() noexcept : cct(nullptr) {}
+  PerfCountersDeleter(CephContext* cct) noexcept : cct(cct) {}
+  void operator()(PerfCounters* p) noexcept {
+    if (cct)
+      cct->get_perfcounters_collection()->remove(p);
+    delete p;
+  }
+};
+
+using PerfCountersRef = std::unique_ptr<PerfCounters, PerfCountersDeleter>;
 
 #endif

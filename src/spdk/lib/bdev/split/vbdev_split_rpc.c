@@ -57,6 +57,7 @@ spdk_rpc_construct_split_vbdev(struct spdk_jsonrpc_request *request,
 	struct rpc_construct_split req = {};
 	struct spdk_json_write_ctx *w;
 	struct spdk_bdev *base_bdev;
+	size_t i;
 	int rc;
 
 	if (spdk_json_decode_object(params, rpc_construct_split_decoders,
@@ -84,19 +85,8 @@ spdk_rpc_construct_split_vbdev(struct spdk_jsonrpc_request *request,
 
 	base_bdev = spdk_bdev_get_by_name(req.base_bdev);
 	if (base_bdev != NULL) {
-		struct spdk_bdev_part_base *split_base;
-		struct bdev_part_tailq *split_base_tailq;
-		struct spdk_bdev_part *split_part;
-		struct spdk_bdev *split_bdev;
-
-		split_base = spdk_vbdev_split_get_part_base(base_bdev);
-
-		assert(split_base != NULL);
-
-		split_base_tailq = spdk_bdev_part_base_get_tailq(split_base);
-		TAILQ_FOREACH(split_part, split_base_tailq, tailq) {
-			split_bdev = spdk_bdev_part_get_bdev(split_part);
-			spdk_json_write_string(w, spdk_bdev_get_name(split_bdev));
+		for (i = 0; i < base_bdev->vbdevs_cnt; i++) {
+			spdk_json_write_string(w, spdk_bdev_get_name(base_bdev->vbdevs[i]));
 		}
 	}
 
@@ -106,7 +96,7 @@ spdk_rpc_construct_split_vbdev(struct spdk_jsonrpc_request *request,
 out:
 	free(req.base_bdev);
 }
-SPDK_RPC_REGISTER("construct_split_vbdev", spdk_rpc_construct_split_vbdev, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("construct_split_vbdev", spdk_rpc_construct_split_vbdev)
 
 struct rpc_destruct_split {
 	char *base_bdev;
@@ -140,12 +130,14 @@ spdk_rpc_destruct_split(struct spdk_jsonrpc_request *request,
 
 	w = spdk_jsonrpc_begin_result(request);
 	if (w == NULL) {
-		goto out;
+		return;
 	}
 
 	spdk_json_write_bool(w, true);
 	spdk_jsonrpc_end_result(request, w);
+	return;
+
 out:
 	free(req.base_bdev);
 }
-SPDK_RPC_REGISTER("destruct_split_vbdev", spdk_rpc_destruct_split, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("destruct_split_vbdev", spdk_rpc_destruct_split)

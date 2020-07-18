@@ -100,12 +100,9 @@ about Ceph, see our `Architecture`_ section.
    rbd/index
    radosgw/index
    mgr/index
-   mgr/dashboard
    api/index
    architecture
-   Developer Guide <dev/index>
-   dev/internals
-   governance
+   Development <dev/index>
    ceph-volume/index
    releases/index
    Glossary <glossary>

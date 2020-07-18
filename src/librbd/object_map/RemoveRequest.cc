@@ -8,7 +8,7 @@
 #include "librbd/ImageCtx.h"
 #include "librbd/ObjectMap.h"
 #include "librbd/Utils.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
@@ -43,7 +43,7 @@ void RemoveRequest<I>::send_remove_object_map() {
   }
 
   Mutex::Locker locker(m_lock);
-  ceph_assert(m_ref_counter == 0);
+  assert(m_ref_counter == 0);
 
   for (auto snap_id : snap_ids) {
     m_ref_counter++;
@@ -53,7 +53,7 @@ void RemoveRequest<I>::send_remove_object_map() {
       create_rados_callback<klass, &klass::handle_remove_object_map>(this);
 
     int r = m_image_ctx->md_ctx.aio_remove(oid, comp);
-    ceph_assert(r == 0);
+    assert(r == 0);
     comp->release();
   }
 }
@@ -65,7 +65,7 @@ Context *RemoveRequest<I>::handle_remove_object_map(int *result) {
 
   {
     Mutex::Locker locker(m_lock);
-    ceph_assert(m_ref_counter > 0);
+    assert(m_ref_counter > 0);
     m_ref_counter--;
 
     if (*result < 0 && *result != -ENOENT) {

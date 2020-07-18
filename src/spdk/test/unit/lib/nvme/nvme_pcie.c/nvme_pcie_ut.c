@@ -39,24 +39,8 @@
 
 #include "nvme/nvme_pcie.c"
 
-pid_t g_spdk_nvme_pid;
-
 DEFINE_STUB(spdk_mem_register, int, (void *vaddr, size_t len), 0);
 DEFINE_STUB(spdk_mem_unregister, int, (void *vaddr, size_t len), 0);
-
-DEFINE_STUB(spdk_nvme_ctrlr_get_process,
-	    struct spdk_nvme_ctrlr_process *,
-	    (struct spdk_nvme_ctrlr *ctrlr, pid_t pid),
-	    NULL);
-
-DEFINE_STUB(spdk_nvme_ctrlr_get_current_process,
-	    struct spdk_nvme_ctrlr_process *,
-	    (struct spdk_nvme_ctrlr *ctrlr),
-	    NULL);
-
-DEFINE_STUB(spdk_nvme_wait_for_completion, int,
-	    (struct spdk_nvme_qpair *qpair,
-	     struct nvme_completion_poll_status *status), 0);
 
 struct spdk_trace_flag SPDK_LOG_NVME = {
 	.name = "nvme",
@@ -111,12 +95,6 @@ nvme_qpair_init(struct spdk_nvme_qpair *qpair, uint16_t id,
 		struct spdk_nvme_ctrlr *ctrlr,
 		enum spdk_nvme_qprio qprio,
 		uint32_t num_requests)
-{
-	abort();
-}
-
-void
-nvme_qpair_deinit(struct spdk_nvme_qpair *qpair)
 {
 	abort();
 }
@@ -226,21 +204,20 @@ nvme_ctrlr_get_cap(struct spdk_nvme_ctrlr *ctrlr, union spdk_nvme_cap_register *
 	abort();
 }
 
-int
-nvme_ctrlr_get_vs(struct spdk_nvme_ctrlr *ctrlr, union spdk_nvme_vs_register *vs)
-{
-	abort();
-}
-
 void
-nvme_ctrlr_init_cap(struct spdk_nvme_ctrlr *ctrlr, const union spdk_nvme_cap_register *cap,
-		    const union spdk_nvme_vs_register *vs)
+nvme_ctrlr_init_cap(struct spdk_nvme_ctrlr *ctrlr, const union spdk_nvme_cap_register *cap)
 {
 	abort();
 }
 
 uint64_t
 nvme_get_quirks(const struct spdk_pci_id *id)
+{
+	abort();
+}
+
+void
+nvme_free_request(struct nvme_request *req)
 {
 	abort();
 }
@@ -276,6 +253,12 @@ nvme_ctrlr_submit_admin_request(struct spdk_nvme_ctrlr *ctrlr,
 	abort();
 }
 
+struct nvme_request *
+nvme_allocate_request_null(struct spdk_nvme_qpair *qpair, spdk_nvme_cmd_cb cb_fn, void *cb_arg)
+{
+	abort();
+}
+
 void
 nvme_completion_poll_cb(void *arg, const struct spdk_nvme_cpl *cpl)
 {
@@ -290,14 +273,6 @@ spdk_nvme_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 
 void
 nvme_qpair_enable(struct spdk_nvme_qpair *qpair)
-{
-	abort();
-}
-
-int
-nvme_request_check_timeout(struct nvme_request *req, uint16_t cid,
-			   struct spdk_nvme_ctrlr_process *active_proc,
-			   uint64_t now_tick)
 {
 	abort();
 }
@@ -466,7 +441,10 @@ test_sgl_req(void)
 	uint64_t		i;
 	struct io_request	io_req = {};
 
-	payload = NVME_PAYLOAD_SGL(nvme_request_reset_sgl, nvme_request_next_sge, &io_req, NULL);
+	payload.type = NVME_PAYLOAD_TYPE_SGL;
+	payload.u.sgl.reset_sgl_fn = nvme_request_reset_sgl;
+	payload.u.sgl.next_sge_fn = nvme_request_next_sge;
+	payload.u.sgl.cb_arg = &io_req;
 
 	prepare_submit_request_test(&qpair, &ctrlr);
 	req = nvme_allocate_request(&payload, 0x1000, NULL, &io_req);
@@ -541,7 +519,10 @@ test_hw_sgl_req(void)
 	uint64_t		i;
 	struct io_request	io_req = {};
 
-	payload = NVME_PAYLOAD_SGL(nvme_request_reset_sgl, nvme_request_next_sge, &io_req, NULL);
+	payload.type = NVME_PAYLOAD_TYPE_SGL;
+	payload.u.sgl.reset_sgl_fn = nvme_request_reset_sgl;
+	payload.u.sgl.next_sge_fn = nvme_request_next_sge;
+	payload.u.sgl.cb_arg = &io_req;
 
 	prepare_submit_request_test(&qpair, &ctrlr);
 	req = nvme_allocate_request(&payload, 0x1000, NULL, &io_req);
@@ -791,10 +772,10 @@ test_prp_list_append(void)
 	CU_ASSERT(prp_index == 2);
 
 	/* 4K buffer, 4K aligned, but vtophys fails */
-	MOCK_SET(spdk_vtophys, SPDK_VTOPHYS_ERROR);
+	ut_fail_vtophys = true;
 	prp_list_prep(&tr, &req, &prp_index);
 	CU_ASSERT(nvme_pcie_prp_list_append(&tr, &prp_index, (void *)0x100000, 0x1000, 0x1000) == -EINVAL);
-	MOCK_CLEAR(spdk_vtophys);
+	ut_fail_vtophys = false;
 
 	/* Largest aligned buffer that can be described in NVME_MAX_PRP_LIST_ENTRIES (plus PRP1) */
 	prp_list_prep(&tr, &req, &prp_index);

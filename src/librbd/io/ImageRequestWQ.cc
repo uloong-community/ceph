@@ -4,7 +4,6 @@
 #include "librbd/io/ImageRequestWQ.h"
 #include "common/errno.h"
 #include "common/zipkin_trace.h"
-#include "common/Cond.h"
 #include "librbd/ExclusiveLock.h"
 #include "librbd/ImageCtx.h"
 #include "librbd/ImageState.h"
@@ -56,7 +55,7 @@ struct ImageRequestWQ<I>::C_AcquireLock : public Context {
 template <typename I>
 struct ImageRequestWQ<I>::C_BlockedWrites : public Context {
   ImageRequestWQ *work_queue;
-  explicit C_BlockedWrites(ImageRequestWQ *_work_queue)
+  C_BlockedWrites(ImageRequestWQ *_work_queue)
     : work_queue(_work_queue) {
   }
 
@@ -79,15 +78,6 @@ struct ImageRequestWQ<I>::C_RefreshFinish : public Context {
   }
 };
 
-static std::map<uint64_t, std::string> throttle_flags = {
-  { RBD_QOS_IOPS_THROTTLE,       "rbd_qos_iops_throttle"       },
-  { RBD_QOS_BPS_THROTTLE,        "rbd_qos_bps_throttle"        },
-  { RBD_QOS_READ_IOPS_THROTTLE,  "rbd_qos_read_iops_throttle"  },
-  { RBD_QOS_WRITE_IOPS_THROTTLE, "rbd_qos_write_iops_throttle" },
-  { RBD_QOS_READ_BPS_THROTTLE,   "rbd_qos_read_bps_throttle"   },
-  { RBD_QOS_WRITE_BPS_THROTTLE,  "rbd_qos_write_bps_throttle"  }
-};
-
 template <typename I>
 ImageRequestWQ<I>::ImageRequestWQ(I *image_ctx, const string &name,
 				  time_t ti, ThreadPool *tp)
@@ -101,20 +91,14 @@ ImageRequestWQ<I>::ImageRequestWQ(I *image_ctx, const string &name,
   Mutex *timer_lock;
   ImageCtx::get_timer_instance(cct, &timer, &timer_lock);
 
-  for (auto flag : throttle_flags) {
-    m_throttles.push_back(make_pair(
-      flag.first,
-      new TokenBucketThrottle(cct, flag.second, 0, 0, timer, timer_lock)));
-  }
-
+  iops_throttle = new TokenBucketThrottle(
+      cct, 0, 0, timer, timer_lock);
   this->register_work_queue();
 }
 
 template <typename I>
 ImageRequestWQ<I>::~ImageRequestWQ() {
-  for (auto t : m_throttles) {
-    delete t.second;
-  }
+  delete iops_throttle;
 }
 
 template <typename I>
@@ -158,7 +142,7 @@ ssize_t ImageRequestWQ<I>::write(uint64_t off, uint64_t len,
 
 template <typename I>
 ssize_t ImageRequestWQ<I>::discard(uint64_t off, uint64_t len,
-				   uint32_t discard_granularity_bytes) {
+				   bool skip_partial_discard) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << "ictx=" << &m_image_ctx << ", off=" << off << ", "
                  << "len = " << len << dendl;
@@ -173,7 +157,7 @@ ssize_t ImageRequestWQ<I>::discard(uint64_t off, uint64_t len,
 
   C_SaferCond cond;
   AioCompletion *c = AioCompletion::create(&cond);
-  aio_discard(c, off, len, discard_granularity_bytes, false);
+  aio_discard(c, off, len, skip_partial_discard, false);
 
   r = cond.wait();
   if (r < 0) {
@@ -338,8 +322,7 @@ void ImageRequestWQ<I>::aio_write(AioCompletion *c, uint64_t off, uint64_t len,
 
 template <typename I>
 void ImageRequestWQ<I>::aio_discard(AioCompletion *c, uint64_t off,
-				    uint64_t len,
-                                    uint32_t discard_granularity_bytes,
+				    uint64_t len, bool skip_partial_discard,
 				    bool native_async) {
   CephContext *cct = m_image_ctx.cct;
   FUNCTRACE(cct);
@@ -365,11 +348,11 @@ void ImageRequestWQ<I>::aio_discard(AioCompletion *c, uint64_t off,
   RWLock::RLocker owner_locker(m_image_ctx.owner_lock);
   if (m_image_ctx.non_blocking_aio || writes_blocked()) {
     queue(ImageDispatchSpec<I>::create_discard_request(
-            m_image_ctx, c, off, len, discard_granularity_bytes, trace));
+            m_image_ctx, c, off, len, skip_partial_discard, trace));
   } else {
     c->start_op();
     ImageRequest<I>::aio_discard(&m_image_ctx, c, {{off, len}},
-                                 discard_granularity_bytes, trace);
+				 skip_partial_discard, trace);
     finish_in_flight_io();
   }
   trace.event("finish");
@@ -493,11 +476,11 @@ void ImageRequestWQ<I>::aio_compare_and_write(AioCompletion *c,
 
 template <typename I>
 void ImageRequestWQ<I>::shut_down(Context *on_shutdown) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
 
   {
     RWLock::WLocker locker(m_lock);
-    ceph_assert(!m_shutdown);
+    assert(!m_shutdown);
     m_shutdown = true;
 
     CephContext *cct = m_image_ctx.cct;
@@ -522,7 +505,7 @@ int ImageRequestWQ<I>::block_writes() {
 
 template <typename I>
 void ImageRequestWQ<I>::block_writes(Context *on_blocked) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   CephContext *cct = m_image_ctx.cct;
 
   {
@@ -545,44 +528,21 @@ void ImageRequestWQ<I>::unblock_writes() {
   CephContext *cct = m_image_ctx.cct;
 
   bool wake_up = false;
-  Contexts waiter_contexts;
   {
     RWLock::WLocker locker(m_lock);
-    ceph_assert(m_write_blockers > 0);
+    assert(m_write_blockers > 0);
     --m_write_blockers;
 
     ldout(cct, 5) << &m_image_ctx << ", " << "num="
                   << m_write_blockers << dendl;
     if (m_write_blockers == 0) {
       wake_up = true;
-      std::swap(waiter_contexts, m_unblocked_write_waiter_contexts);
     }
   }
 
   if (wake_up) {
-    for (auto ctx : waiter_contexts) {
-      ctx->complete(0);
-    }
     this->signal();
   }
-}
-
-template <typename I>
-void ImageRequestWQ<I>::wait_on_writes_unblocked(Context *on_unblocked) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
-  CephContext *cct = m_image_ctx.cct;
-
-  {
-    RWLock::WLocker locker(m_lock);
-    ldout(cct, 20) << &m_image_ctx << ", " << "write_blockers="
-                   << m_write_blockers << dendl;
-    if (!m_unblocked_write_waiter_contexts.empty() || m_write_blockers > 0) {
-      m_unblocked_write_waiter_contexts.push_back(on_unblocked);
-      return;
-    }
-  }
-
-  on_unblocked->complete(0);
 }
 
 template <typename I>
@@ -619,83 +579,22 @@ void ImageRequestWQ<I>::set_require_lock(Direction direction, bool enabled) {
 }
 
 template <typename I>
-void ImageRequestWQ<I>::apply_qos_schedule_tick_min(uint64_t tick){
-  for (auto pair : m_throttles) {
-    pair.second->set_schedule_tick_min(tick);
-  }
+void ImageRequestWQ<I>::apply_qos_iops_limit(uint64_t limit) {
+  iops_throttle->set_max(limit);
+  iops_throttle->set_average(limit);
 }
 
 template <typename I>
-void ImageRequestWQ<I>::apply_qos_limit(const uint64_t flag,
-                                        uint64_t limit,
-                                        uint64_t burst) {
-  CephContext *cct = m_image_ctx.cct;
-  TokenBucketThrottle *throttle = nullptr;
-  for (auto pair : m_throttles) {
-    if (flag == pair.first) {
-      throttle = pair.second;
-      break;
-    }
-  }
-  ceph_assert(throttle != nullptr);
-
-  int r = throttle->set_limit(limit, burst);
-  if (r < 0) {
-    lderr(cct) << throttle->get_name() << ": invalid qos parameter: "
-               << "burst(" << burst << ") is less than "
-               << "limit(" << limit << ")" << dendl;
-    // if apply failed, we should at least make sure the limit works.
-    throttle->set_limit(limit, 0);
-  }
-
-  if (limit)
-    m_qos_enabled_flag |= flag;
-  else
-    m_qos_enabled_flag &= ~flag;
-}
-
-template <typename I>
-void ImageRequestWQ<I>::handle_throttle_ready(int r, ImageDispatchSpec<I> *item, uint64_t flag) {
+void ImageRequestWQ<I>::handle_iops_throttle_ready(
+    int r, ImageDispatchSpec<I> *item) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 15) << "r=" << r << ", " << "req=" << item << dendl;
 
-  ceph_assert(m_io_throttled.load() > 0);
-  item->set_throttled(flag);
-  if (item->were_all_throttled()) {
-    this->requeue_back(item);
-    --m_io_throttled;
-    this->signal();
-  }
-}
-
-template <typename I>
-bool ImageRequestWQ<I>::needs_throttle(ImageDispatchSpec<I> *item) { 
-  uint64_t tokens = 0;
-  uint64_t flag = 0;
-  bool blocked = false;
-  TokenBucketThrottle* throttle = nullptr;
-
-  for (auto t : m_throttles) {
-    flag = t.first;
-    if (item->was_throttled(flag))
-      continue;
-
-    if (!(m_qos_enabled_flag & flag)) {
-      item->set_throttled(flag);
-      continue;
-    }
-
-    throttle = t.second;
-    if (item->tokens_requested(flag, &tokens) &&
-        throttle->get<ImageRequestWQ<I>, ImageDispatchSpec<I>,
-	      &ImageRequestWQ<I>::handle_throttle_ready>(
-		tokens, this, item, flag)) {
-      blocked = true;
-    } else {
-      item->set_throttled(flag);
-    }
-  }
-  return blocked;
+  assert(m_io_blockers.load() > 0);
+  --m_io_blockers;
+  item->set_throttled();
+  this->requeue(item);
+  this->signal();
 }
 
 template <typename I>
@@ -708,12 +607,15 @@ void *ImageRequestWQ<I>::_void_dequeue() {
     return nullptr;
   }
 
-  if (needs_throttle(peek_item)) {
+  if (!peek_item->was_throttled() &&
+      iops_throttle->get<
+        ImageRequestWQ<I>, ImageDispatchSpec<I>,
+        &ImageRequestWQ<I>::handle_iops_throttle_ready>(1, this, peek_item)) {
     ldout(cct, 15) << "throttling IO " << peek_item << dendl;
 
-    ++m_io_throttled;
-    // dequeue the throttled item
+    // dequeue the throttled item and block future IO
     ThreadPool::PointerWQ<ImageDispatchSpec<I> >::_void_dequeue();
+    ++m_io_blockers;
     return nullptr;
   }
 
@@ -738,10 +640,10 @@ void *ImageRequestWQ<I>::_void_dequeue() {
 
   auto item = reinterpret_cast<ImageDispatchSpec<I> *>(
     ThreadPool::PointerWQ<ImageDispatchSpec<I> >::_void_dequeue());
-  ceph_assert(peek_item == item);
+  assert(peek_item == item);
 
   if (lock_required) {
-    this->get_pool_lock().unlock();
+    this->get_pool_lock().Unlock();
     m_image_ctx.owner_lock.get_read();
     if (m_image_ctx.exclusive_lock != nullptr) {
       ldout(cct, 5) << "exclusive lock required: delaying IO " << item << dendl;
@@ -762,7 +664,7 @@ void *ImageRequestWQ<I>::_void_dequeue() {
       lock_required = false;
     }
     m_image_ctx.owner_lock.put_read();
-    this->get_pool_lock().lock();
+    this->get_pool_lock().Lock();
 
     if (lock_required) {
       return nullptr;
@@ -775,9 +677,9 @@ void *ImageRequestWQ<I>::_void_dequeue() {
     // stall IO until the refresh completes
     ++m_io_blockers;
 
-    this->get_pool_lock().unlock();
+    this->get_pool_lock().Unlock();
     m_image_ctx.state->refresh(new C_RefreshFinish(this, item));
-    this->get_pool_lock().lock();
+    this->get_pool_lock().Lock();
     return nullptr;
   }
 
@@ -806,10 +708,10 @@ template <typename I>
 void ImageRequestWQ<I>::finish_queued_io(ImageDispatchSpec<I> *req) {
   RWLock::RLocker locker(m_lock);
   if (req->is_write_op()) {
-    ceph_assert(m_queued_writes > 0);
+    assert(m_queued_writes > 0);
     m_queued_writes--;
   } else {
-    ceph_assert(m_queued_reads > 0);
+    assert(m_queued_reads > 0);
     m_queued_reads--;
   }
 }
@@ -819,7 +721,7 @@ void ImageRequestWQ<I>::finish_in_flight_write() {
   bool writes_blocked = false;
   {
     RWLock::RLocker locker(m_lock);
-    ceph_assert(m_in_flight_writes > 0);
+    assert(m_in_flight_writes > 0);
     if (--m_in_flight_writes == 0 &&
         !m_write_blocker_contexts.empty()) {
       writes_blocked = true;
@@ -862,7 +764,7 @@ void ImageRequestWQ<I>::finish_in_flight_io() {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << "completing shut down" << dendl;
 
-  ceph_assert(on_shutdown != nullptr);
+  assert(on_shutdown != nullptr);
   flush_image(m_image_ctx, on_shutdown);
 }
 
@@ -878,14 +780,14 @@ void ImageRequestWQ<I>::fail_in_flight_io(
 
 template <typename I>
 bool ImageRequestWQ<I>::is_lock_required(bool write_op) const {
-  ceph_assert(m_lock.is_locked());
+  assert(m_lock.is_locked());
   return ((write_op && m_require_lock_on_write) ||
           (!write_op && m_require_lock_on_read));
 }
 
 template <typename I>
 void ImageRequestWQ<I>::queue(ImageDispatchSpec<I> *req) {
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
 
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << "ictx=" << &m_image_ctx << ", "
@@ -911,10 +813,10 @@ void ImageRequestWQ<I>::handle_acquire_lock(
   } else {
     // since IO was stalled for acquire -- original IO order is preserved
     // if we requeue this op for work queue processing
-    this->requeue_front(req);
+    this->requeue(req);
   }
 
-  ceph_assert(m_io_blockers.load() > 0);
+  assert(m_io_blockers.load() > 0);
   --m_io_blockers;
   this->signal();
 }
@@ -930,10 +832,10 @@ void ImageRequestWQ<I>::handle_refreshed(
   } else {
     // since IO was stalled for refresh -- original IO order is preserved
     // if we requeue this op for work queue processing
-    this->requeue_front(req);
+    this->requeue(req);
   }
 
-  ceph_assert(m_io_blockers.load() > 0);
+  assert(m_io_blockers.load() > 0);
   --m_io_blockers;
   this->signal();
 }

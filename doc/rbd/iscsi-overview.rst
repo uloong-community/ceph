@@ -1,5 +1,3 @@
-.. _ceph-iscsi:
-
 ==================
 Ceph iSCSI Gateway
 ==================
@@ -34,7 +32,7 @@ Network (SAN).
       |                           +---------+                           |
       |                                                                 |
       |                      +-------------------+                      |
-      |   +--------------+   | iSCSI Initiators  |   +--------------+   |
+      |   +--------------+   |  iSCSI Initators  |   +--------------+   |
       |   | iSCSI GW     |   |   +-----------+   |   | iSCSI GW     |   |
       +-->|  RBD Module  |<--+   | Various   |   +-->|  RBD Module  |<--+
           |              |   |   | Operating |   |   |              |

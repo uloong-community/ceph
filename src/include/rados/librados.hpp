@@ -4,14 +4,13 @@
 #include <string>
 #include <list>
 #include <map>
-#include <memory>
 #include <set>
 #include <vector>
 #include <utility>
+#include "memory.h"
 #include "buffer.h"
 
 #include "librados.h"
-#include "librados_fwd.hpp"
 #include "rados_types.hpp"
 
 namespace libradosstriper
@@ -19,41 +18,37 @@ namespace libradosstriper
   class RadosStriper;
 }
 
-namespace librados {
+namespace librados
+{
+  using ceph::bufferlist;
 
-using ceph::bufferlist;
-
-struct AioCompletionImpl;
-struct IoCtxImpl;
-struct ListObjectImpl;
-class NObjectIteratorImpl;
-struct ObjListCtx;
-class ObjectOperationImpl;
-struct PlacementGroupImpl;
-struct PoolAsyncCompletionImpl;
-
-typedef struct rados_cluster_stat_t cluster_stat_t;
-typedef struct rados_pool_stat_t pool_stat_t;
-
-typedef void *list_ctx_t;
-typedef uint64_t auid_t;
-typedef void *config_t;
-
-typedef struct {
-  std::string client;
-  std::string cookie;
-  std::string address;
-} locker_t;
-
-typedef std::map<std::string, pool_stat_t> stats_map;
-
-typedef void *completion_t;
-typedef void (*callback_t)(completion_t cb, void *arg);
-
-inline namespace v14_2_0 {
-
+  struct AioCompletionImpl;
   class IoCtx;
+  struct IoCtxImpl;
+  class ObjectOperationImpl;
+  struct ObjListCtx;
+  struct PoolAsyncCompletionImpl;
   class RadosClient;
+  struct ListObjectImpl;
+  class NObjectIteratorImpl;
+
+  typedef void *list_ctx_t;
+  typedef uint64_t auid_t;
+  typedef void *config_t;
+
+  typedef struct rados_cluster_stat_t cluster_stat_t;
+  typedef struct rados_pool_stat_t pool_stat_t;
+
+  typedef struct {
+    std::string client;
+    std::string cookie;
+    std::string address;
+  } locker_t;
+
+  typedef std::map<std::string, pool_stat_t> stats_map;
+
+  typedef void *completion_t;
+  typedef void (*callback_t)(completion_t cb, void *arg);
 
   class CEPH_RADOS_API ListObject
   {
@@ -69,7 +64,7 @@ inline namespace v14_2_0 {
   private:
     ListObject(ListObjectImpl *impl);
 
-    friend class librados::NObjectIteratorImpl;
+    friend class NObjectIteratorImpl;
     friend std::ostream& operator<<(std::ostream& out, const ListObject& lop);
 
     ListObjectImpl *impl;
@@ -91,7 +86,7 @@ inline namespace v14_2_0 {
     void set(rados_object_list_cursor c);
 
     friend class IoCtx;
-    friend class librados::NObjectIteratorImpl;
+    friend class NObjectIteratorImpl;
     friend std::ostream& operator<<(std::ostream& os, const librados::ObjectCursor& oc);
 
     std::string to_str() const;
@@ -114,19 +109,18 @@ inline namespace v14_2_0 {
     bool operator!=(const NObjectIterator& rhs) const;
     const ListObject& operator*() const;
     const ListObject* operator->() const;
-    NObjectIterator &operator++(); //< Preincrement; errors are thrown as exceptions
-    NObjectIterator operator++(int); //< Postincrement; errors are thrown as exceptions
+    NObjectIterator &operator++(); // Preincrement
+    NObjectIterator operator++(int); // Postincrement
     friend class IoCtx;
-    friend class librados::NObjectIteratorImpl;
+    friend class NObjectIteratorImpl;
 
     /// get current hash position of the iterator, rounded to the current pg
     uint32_t get_pg_hash_position() const;
 
-    /// move the iterator to a given hash position. this may (will!) be rounded
-    /// to the nearest pg. errors are thrown as exceptions
+    /// move the iterator to a given hash position.  this may (will!) be rounded to the nearest pg.
     uint32_t seek(uint32_t pos);
 
-    /// move the iterator to a given cursor position. errors are thrown as exceptions
+    /// move the iterator to a given cursor position
     uint32_t seek(const ObjectCursor& cursor);
 
     /// get current cursor position
@@ -308,7 +302,7 @@ inline namespace v14_2_0 {
     //flag mean ObjectOperationFlags
     void set_op_flags2(int flags);
 
-    void cmpext(uint64_t off, const bufferlist& cmp_bl, int *prval);
+    void cmpext(uint64_t off, bufferlist& cmp_bl, int *prval);
     void cmpxattr(const char *name, uint8_t op, const bufferlist& val);
     void cmpxattr(const char *name, uint8_t op, uint64_t v);
     void exec(const char *cls, const char *method, bufferlist& inbl);
@@ -322,7 +316,7 @@ inline namespace v14_2_0 {
     void assert_version(uint64_t ver);
 
     /**
-     * Guard operation with a check that the object already exists
+     * Guard operatation with a check that the object already exists
      */
     void assert_exists();
 
@@ -386,7 +380,6 @@ inline namespace v14_2_0 {
     void zero(uint64_t off, uint64_t len);
     void rmxattr(const char *name);
     void setxattr(const char *name, const bufferlist& bl);
-    void setxattr(const char *name, const bufferlist&& bl);
     void tmap_update(const bufferlist& cmdbl);
     void tmap_put(const bufferlist& bl);
     void selfmanaged_snap_rollback(uint64_t snapid);
@@ -439,7 +432,9 @@ inline namespace v14_2_0 {
      * @param src_fadvise_flags the fadvise flags for source object
      */
     void copy_from(const std::string& src, const IoCtx& src_ioctx,
-		   uint64_t src_version, uint32_t src_fadvise_flags);
+		   uint64_t src_version);
+    void copy_from2(const std::string& src, const IoCtx& src_ioctx,
+                    uint64_t src_version, uint32_t src_fadvise_flags);
 
     /**
      * undirty an object
@@ -479,7 +474,6 @@ inline namespace v14_2_0 {
     void set_chunk(uint64_t src_offset, uint64_t src_length, const IoCtx& tgt_ioctx,
                    std::string tgt_oid, uint64_t tgt_offset, int flag = 0);
     void tier_promote();
-    void unset_manifest();
 
 
     friend class IoCtx;
@@ -510,6 +504,7 @@ inline namespace v14_2_0 {
      */
     void sparse_read(uint64_t off, uint64_t len, std::map<uint64_t,uint64_t> *m,
                     bufferlist *data_bl, int *prval);
+    void tmap_get(bufferlist *pbl, int *prval);
 
     /**
      * omap_get_vals: keys and values from the object omap
@@ -714,8 +709,6 @@ inline namespace v14_2_0 {
     static void from_rados_ioctx_t(rados_ioctx_t p, IoCtx &pool);
     IoCtx(const IoCtx& rhs);
     IoCtx& operator=(const IoCtx& rhs);
-    IoCtx(IoCtx&& rhs) noexcept;
-    IoCtx& operator=(IoCtx&& rhs) noexcept;
 
     ~IoCtx();
 
@@ -726,23 +719,20 @@ inline namespace v14_2_0 {
     void dup(const IoCtx& rhs);
 
     // set pool auid
-    int set_auid(uint64_t auid_)
-      __attribute__ ((deprecated));
+    int set_auid(uint64_t auid_);
 
     // set pool auid
-    int set_auid_async(uint64_t auid_, PoolAsyncCompletion *c)
-      __attribute__ ((deprecated));
+    int set_auid_async(uint64_t auid_, PoolAsyncCompletion *c);
 
     // get pool auid
-    int get_auid(uint64_t *auid_)
-      __attribute__ ((deprecated));
+    int get_auid(uint64_t *auid_);
 
     uint64_t get_instance_id() const;
 
     std::string get_pool_name();
 
     bool pool_requires_alignment();
-    int pool_requires_alignment2(bool * req);
+    int pool_requires_alignment2(bool * requires);
     uint64_t pool_required_alignment();
     int pool_required_alignment2(uint64_t * alignment);
 
@@ -795,6 +785,14 @@ inline namespace v14_2_0 {
      * NOTE: this call steals the contents of @param bl
      */
     int tmap_update(const std::string& oid, bufferlist& cmdbl);
+    /**
+     * replace object contents with provided encoded tmap data
+     *
+     * NOTE: this call steals the contents of @param bl
+     */
+    int tmap_put(const std::string& oid, bufferlist& bl);
+    int tmap_get(const std::string& oid, bufferlist& bl);
+    int tmap_to_omap(const std::string& oid, bool nullok=false);
 
     int omap_get_vals(const std::string& oid,
                       const std::string& start_after,
@@ -896,16 +894,17 @@ inline namespace v14_2_0 {
 		     std::list<librados::locker_t> *lockers);
 
 
-    /// Start enumerating objects for a pool. Errors are thrown as exceptions.
-    NObjectIterator nobjects_begin(const bufferlist &filter=bufferlist());
-    /// Start enumerating objects for a pool starting from a hash position.
-    /// Errors are thrown as exceptions.
+    /// Start enumerating objects for a pool
+    NObjectIterator nobjects_begin();
+    NObjectIterator nobjects_begin(const bufferlist &filter);
+    /// Start enumerating objects for a pool starting from a hash position
+    NObjectIterator nobjects_begin(uint32_t start_hash_position);
     NObjectIterator nobjects_begin(uint32_t start_hash_position,
-                                   const bufferlist &filter=bufferlist());
-    /// Start enumerating objects for a pool starting from cursor. Errors are
-    /// thrown as exceptions.
+                                   const bufferlist &filter);
+    /// Start enumerating objects for a pool starting from cursor
+    NObjectIterator nobjects_begin(const librados::ObjectCursor& cursor);
     NObjectIterator nobjects_begin(const librados::ObjectCursor& cursor,
-                                   const bufferlist &filter=bufferlist());
+                                   const bufferlist &filter);
     /// Iterator indicating the end of a pool
     const NObjectIterator& nobjects_end() const;
 
@@ -1030,7 +1029,7 @@ inline namespace v14_2_0 {
 		      size_t write_len, uint64_t off);
 
     /**
-     * Asynchronously remove an object
+     * Asychronously remove an object
      *
      * Queues the remove and returns.
      *
@@ -1142,7 +1141,7 @@ inline namespace v14_2_0 {
     int unwatch2(uint64_t handle);
     int aio_unwatch(uint64_t handle, AioCompletion *c);
     /**
-     * Send a notify event to watchers
+     * Send a notify event ot watchers
      *
      * Upon completion the pbl bufferlist reply payload will be
      * encoded like so:
@@ -1190,8 +1189,8 @@ inline namespace v14_2_0 {
      * a known error, return it.
      *
      * If there is an error, the watch is no longer valid, and should
-     * be destroyed with unwatch().  The user is still interested in
-     * the object, a new watch should be created with watch().
+     * be destroyed with unwatch().  The the user is still interested
+     * in the object, a new watch should be created with watch().
      *
      * @param cookie watch handle
      * @returns ms since last confirmed valid, or error
@@ -1242,7 +1241,6 @@ inline namespace v14_2_0 {
 
     void locator_set_key(const std::string& key);
     void set_namespace(const std::string& nspace);
-    std::string get_namespace() const;
 
     int64_t get_id();
 
@@ -1286,6 +1284,7 @@ inline namespace v14_2_0 {
     IoCtxImpl *io_ctx_impl;
   };
 
+  struct PlacementGroupImpl;
   struct CEPH_RADOS_API PlacementGroup {
     PlacementGroup();
     PlacementGroup(const PlacementGroup&);
@@ -1330,17 +1329,11 @@ inline namespace v14_2_0 {
       std::map<std::string,std::string>&& status);
 
     int pool_create(const char *name);
-    int pool_create(const char *name, uint64_t auid)
-      __attribute__ ((deprecated));
-    int pool_create(const char *name, uint64_t auid, uint8_t crush_rule)
-      __attribute__ ((deprecated));
-    int pool_create_with_rule(const char *name, uint8_t crush_rule);
+    int pool_create(const char *name, uint64_t auid);
+    int pool_create(const char *name, uint64_t auid, uint8_t crush_rule);
     int pool_create_async(const char *name, PoolAsyncCompletion *c);
-    int pool_create_async(const char *name, uint64_t auid, PoolAsyncCompletion *c)
-      __attribute__ ((deprecated));
-    int pool_create_async(const char *name, uint64_t auid, uint8_t crush_rule, PoolAsyncCompletion *c)
-      __attribute__ ((deprecated));
-    int pool_create_with_rule_async(const char *name, uint8_t crush_rule, PoolAsyncCompletion *c);
+    int pool_create_async(const char *name, uint64_t auid, PoolAsyncCompletion *c);
+    int pool_create_async(const char *name, uint64_t auid, uint8_t crush_rule, PoolAsyncCompletion *c);
     int pool_get_base_tier(int64_t pool, int64_t* base_tier);
     int pool_delete(const char *name);
     int pool_delete_async(const char *name, PoolAsyncCompletion *c);
@@ -1349,7 +1342,6 @@ inline namespace v14_2_0 {
 
     uint64_t get_instance_id();
 
-    int get_min_compatible_osd(int8_t* require_osd_release);
     int get_min_compatible_client(int8_t* min_compat_client,
                                   int8_t* require_min_compat_client);
 
@@ -1457,9 +1449,7 @@ inline namespace v14_2_0 {
     const Rados& operator=(const Rados& rhs);
     RadosClient *client;
   };
-
-} // namespace v14_2_0
-} // namespace librados
+}
 
 #endif
 

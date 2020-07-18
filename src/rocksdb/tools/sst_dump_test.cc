@@ -38,30 +38,34 @@ static std::string MakeValue(int i) {
   return key.Encode().ToString();
 }
 
-void createSST(const Options& opts, const std::string& file_name) {
-  Env* env = opts.env;
-  EnvOptions env_options(opts);
+void createSST(const std::string& file_name,
+               const BlockBasedTableOptions& table_options) {
+  std::shared_ptr<rocksdb::TableFactory> tf;
+  tf.reset(new rocksdb::BlockBasedTableFactory(table_options));
+
+  unique_ptr<WritableFile> file;
+  Env* env = Env::Default();
+  EnvOptions env_options;
   ReadOptions read_options;
+  Options opts;
   const ImmutableCFOptions imoptions(opts);
-  const MutableCFOptions moptions(opts);
   rocksdb::InternalKeyComparator ikc(opts.comparator);
-  std::unique_ptr<TableBuilder> tb;
+  unique_ptr<TableBuilder> tb;
 
-  std::unique_ptr<WritableFile> file;
-  ASSERT_OK(env->NewWritableFile(file_name, &file, env_options));
-
+  env->NewWritableFile(file_name, &file, env_options);
+  opts.table_factory = tf;
   std::vector<std::unique_ptr<IntTblPropCollectorFactory> >
       int_tbl_prop_collector_factories;
-  std::unique_ptr<WritableFileWriter> file_writer(
-      new WritableFileWriter(std::move(file), file_name, EnvOptions()));
+  unique_ptr<WritableFileWriter> file_writer(
+      new WritableFileWriter(std::move(file), EnvOptions()));
   std::string column_family_name;
   int unknown_level = -1;
   tb.reset(opts.table_factory->NewTableBuilder(
-      TableBuilderOptions(
-          imoptions, moptions, ikc, &int_tbl_prop_collector_factories,
-          CompressionType::kNoCompression, 0 /* sample_for_compression */,
-          CompressionOptions(), false /* skip_filters */, column_family_name,
-          unknown_level),
+      TableBuilderOptions(imoptions, ikc, &int_tbl_prop_collector_factories,
+                          CompressionType::kNoCompression, CompressionOptions(),
+                          nullptr /* compression_dict */,
+                          false /* skip_filters */, column_family_name,
+                          unknown_level),
       TablePropertiesCollectorFactory::Context::kUnknownColumnFamily,
       file_writer.get()));
 
@@ -74,8 +78,8 @@ void createSST(const Options& opts, const std::string& file_name) {
   file_writer->Close();
 }
 
-void cleanup(const Options& opts, const std::string& file_name) {
-  Env* env = opts.env;
+void cleanup(const std::string& file_name) {
+  Env* env = Env::Default();
   env->DeleteFile(file_name);
   std::string outfile_name = file_name.substr(0, file_name.length() - 4);
   outfile_name.append("_dump.txt");
@@ -85,147 +89,122 @@ void cleanup(const Options& opts, const std::string& file_name) {
 
 // Test for sst dump tool "raw" mode
 class SSTDumpToolTest : public testing::Test {
-  std::string testDir_;
-
  public:
-  SSTDumpToolTest() { testDir_ = test::TmpDir(); }
+  BlockBasedTableOptions table_options_;
 
-  ~SSTDumpToolTest() override {}
+  SSTDumpToolTest() {}
 
-  std::string MakeFilePath(const std::string& file_name) const {
-    std::string path(testDir_);
-    path.append("/").append(file_name);
-    return path;
-  }
-
-  template <std::size_t N>
-  void PopulateCommandArgs(const std::string& file_path, const char* command,
-                           char* (&usage)[N]) const {
-    for (int i = 0; i < static_cast<int>(N); ++i) {
-      usage[i] = new char[optLength];
-    }
-    snprintf(usage[0], optLength, "./sst_dump");
-    snprintf(usage[1], optLength, "%s", command);
-    snprintf(usage[2], optLength, "--file=%s", file_path.c_str());
-  }
+  ~SSTDumpToolTest() {}
 };
 
 TEST_F(SSTDumpToolTest, EmptyFilter) {
-  Options opts;
-  std::string file_path = MakeFilePath("rocksdb_sst_test.sst");
-  createSST(opts, file_path);
+  std::string file_name = "rocksdb_sst_test.sst";
+  createSST(file_name, table_options_);
 
   char* usage[3];
-  PopulateCommandArgs(file_path, "--command=raw", usage);
+  for (int i = 0; i < 3; i++) {
+    usage[i] = new char[optLength];
+  }
+  snprintf(usage[0], optLength, "./sst_dump");
+  snprintf(usage[1], optLength, "--command=raw");
+  snprintf(usage[2], optLength, "--file=rocksdb_sst_test.sst");
 
   rocksdb::SSTDumpTool tool;
-  ASSERT_TRUE(!tool.Run(3, usage, opts));
+  ASSERT_TRUE(!tool.Run(3, usage));
 
-  cleanup(opts, file_path);
+  cleanup(file_name);
   for (int i = 0; i < 3; i++) {
     delete[] usage[i];
   }
 }
 
 TEST_F(SSTDumpToolTest, FilterBlock) {
-  Options opts;
-  BlockBasedTableOptions table_opts;
-  table_opts.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, true));
-  opts.table_factory.reset(new BlockBasedTableFactory(table_opts));
-  std::string file_path = MakeFilePath("rocksdb_sst_test.sst");
-  createSST(opts, file_path);
+  table_options_.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, true));
+  std::string file_name = "rocksdb_sst_test.sst";
+  createSST(file_name, table_options_);
 
   char* usage[3];
-  PopulateCommandArgs(file_path, "--command=raw", usage);
+  for (int i = 0; i < 3; i++) {
+    usage[i] = new char[optLength];
+  }
+  snprintf(usage[0], optLength, "./sst_dump");
+  snprintf(usage[1], optLength, "--command=raw");
+  snprintf(usage[2], optLength, "--file=rocksdb_sst_test.sst");
 
   rocksdb::SSTDumpTool tool;
-  ASSERT_TRUE(!tool.Run(3, usage, opts));
+  ASSERT_TRUE(!tool.Run(3, usage));
 
-  cleanup(opts, file_path);
+  cleanup(file_name);
   for (int i = 0; i < 3; i++) {
     delete[] usage[i];
   }
 }
 
 TEST_F(SSTDumpToolTest, FullFilterBlock) {
-  Options opts;
-  BlockBasedTableOptions table_opts;
-  table_opts.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
-  opts.table_factory.reset(new BlockBasedTableFactory(table_opts));
-  std::string file_path = MakeFilePath("rocksdb_sst_test.sst");
-  createSST(opts, file_path);
+  table_options_.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
+  std::string file_name = "rocksdb_sst_test.sst";
+  createSST(file_name, table_options_);
 
   char* usage[3];
-  PopulateCommandArgs(file_path, "--command=raw", usage);
+  for (int i = 0; i < 3; i++) {
+    usage[i] = new char[optLength];
+  }
+  snprintf(usage[0], optLength, "./sst_dump");
+  snprintf(usage[1], optLength, "--command=raw");
+  snprintf(usage[2], optLength, "--file=rocksdb_sst_test.sst");
 
   rocksdb::SSTDumpTool tool;
-  ASSERT_TRUE(!tool.Run(3, usage, opts));
+  ASSERT_TRUE(!tool.Run(3, usage));
 
-  cleanup(opts, file_path);
+  cleanup(file_name);
   for (int i = 0; i < 3; i++) {
     delete[] usage[i];
   }
 }
 
 TEST_F(SSTDumpToolTest, GetProperties) {
-  Options opts;
-  BlockBasedTableOptions table_opts;
-  table_opts.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
-  opts.table_factory.reset(new BlockBasedTableFactory(table_opts));
-  std::string file_path = MakeFilePath("rocksdb_sst_test.sst");
-  createSST(opts, file_path);
+  table_options_.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
+  std::string file_name = "rocksdb_sst_test.sst";
+  createSST(file_name, table_options_);
 
   char* usage[3];
-  PopulateCommandArgs(file_path, "--show_properties", usage);
+  for (int i = 0; i < 3; i++) {
+    usage[i] = new char[optLength];
+  }
+  snprintf(usage[0], optLength, "./sst_dump");
+  snprintf(usage[1], optLength, "--show_properties");
+  snprintf(usage[2], optLength, "--file=rocksdb_sst_test.sst");
 
   rocksdb::SSTDumpTool tool;
-  ASSERT_TRUE(!tool.Run(3, usage, opts));
+  ASSERT_TRUE(!tool.Run(3, usage));
 
-  cleanup(opts, file_path);
+  cleanup(file_name);
   for (int i = 0; i < 3; i++) {
     delete[] usage[i];
   }
 }
 
 TEST_F(SSTDumpToolTest, CompressedSizes) {
-  Options opts;
-  BlockBasedTableOptions table_opts;
-  table_opts.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
-  opts.table_factory.reset(new BlockBasedTableFactory(table_opts));
-  std::string file_path = MakeFilePath("rocksdb_sst_test.sst");
-  createSST(opts, file_path);
+  table_options_.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
+  std::string file_name = "rocksdb_sst_test.sst";
+  createSST(file_name, table_options_);
 
   char* usage[3];
-  PopulateCommandArgs(file_path, "--command=recompress", usage);
+  for (int i = 0; i < 3; i++) {
+    usage[i] = new char[optLength];
+  }
 
+  snprintf(usage[0], optLength, "./sst_dump");
+  snprintf(usage[1], optLength, "--command=recompress");
+  snprintf(usage[2], optLength, "--file=rocksdb_sst_test.sst");
   rocksdb::SSTDumpTool tool;
-  ASSERT_TRUE(!tool.Run(3, usage, opts));
+  ASSERT_TRUE(!tool.Run(3, usage));
 
-  cleanup(opts, file_path);
+  cleanup(file_name);
   for (int i = 0; i < 3; i++) {
     delete[] usage[i];
   }
 }
-
-TEST_F(SSTDumpToolTest, MemEnv) {
-  std::unique_ptr<Env> env(NewMemEnv(Env::Default()));
-  Options opts;
-  opts.env = env.get();
-  std::string file_path = MakeFilePath("rocksdb_sst_test.sst");
-  createSST(opts, file_path);
-
-  char* usage[3];
-  PopulateCommandArgs(file_path, "--command=verify_checksum", usage);
-
-  rocksdb::SSTDumpTool tool;
-  ASSERT_TRUE(!tool.Run(3, usage, opts));
-
-  cleanup(opts, file_path);
-  for (int i = 0; i < 3; i++) {
-    delete[] usage[i];
-  }
-}
-
 }  // namespace rocksdb
 
 int main(int argc, char** argv) {
@@ -236,7 +215,7 @@ int main(int argc, char** argv) {
 #else
 #include <stdio.h>
 
-int main(int /*argc*/, char** /*argv*/) {
+int main(int argc, char** argv) {
   fprintf(stderr, "SKIPPED as SSTDumpTool is not supported in ROCKSDB_LITE\n");
   return 0;
 }

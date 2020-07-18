@@ -143,12 +143,13 @@ spdk_iscsi_param_add(struct iscsi_param **params, const char *key,
 		spdk_iscsi_param_del(params, key);
 	}
 
-	param = calloc(1, sizeof(*param));
+	param = malloc(sizeof(*param));
 	if (!param) {
-		SPDK_ERRLOG("calloc() failed for parameter\n");
+		SPDK_ERRLOG("malloc() failed for parameter\n");
 		return -ENOMEM;
 	}
 
+	memset(param, 0, sizeof(*param));
 	param->next = NULL;
 	param->key = xstrdup(key);
 	param->val = xstrdup(val);
@@ -306,9 +307,8 @@ spdk_iscsi_parse_params(struct iscsi_param **params, const uint8_t *data,
 
 	/* strip the partial text parameters if previous PDU have C enabled */
 	if (partial_parameter && *partial_parameter) {
-		for (i = 0; i < len && data[i] != '\0'; i++) {
+		for (i = 0; i < len && data[i] != '\0'; i++)
 			;
-		}
 		p = spdk_sprintf_alloc("%s%s", *partial_parameter, (const char *)data);
 		if (!p) {
 			return -1;
@@ -336,9 +336,8 @@ spdk_iscsi_parse_params(struct iscsi_param **params, const uint8_t *data,
 		 * reverse iterate the string from the tail not including '\0'
 		 * index of last '\0' is len -1.
 		 */
-		for (i = len - 2; data[i] != '\0' && i > 0; i--) {
+		for (i = len - 2; data[i] != '\0' && i > 0; i--)
 			;
-		}
 		*partial_parameter = xstrdup(&data[i == 0 ? 0 : i + 1]);
 		len = (i == 0 ? 0 : i + 1);
 	}
@@ -503,7 +502,7 @@ static const char *target_declarative_params[] = {
 	NULL,
 };
 
-/* This function is used to construct the data from the special param (e.g.,
+/* This function is used to contruct the data from the special param (e.g.,
  * MaxRecvDataSegmentLength)
  * return:
  * normal: the total len of the data
@@ -598,11 +597,12 @@ spdk_iscsi_special_param_construction(struct spdk_iscsi_conn *conn,
 /**
  * spdk_iscsi_construct_data_from_param:
  * To construct the data which will be returned to the initiator
- * return: length of the negotiated data, -1 indicates error;
+ * return: length of the negotiated data, -1 inidicates error;
  */
 static int
 spdk_iscsi_construct_data_from_param(struct iscsi_param *param, char *new_val,
 				     char *data, int alloc_len, int total)
+
 {
 	int len;
 
@@ -620,6 +620,7 @@ spdk_iscsi_construct_data_from_param(struct iscsi_param *param, char *new_val,
 		total += len + 1;
 	}
 	return total;
+
 }
 
 /**
@@ -1049,9 +1050,10 @@ spdk_iscsi_negotiate_params(struct spdk_iscsi_conn *conn,
 			/* add_param_value = 0 means updating the value of
 			 *      existed key in the connection's parameters
 			 */
-			if (add_param_value == 0) {
-				spdk_iscsi_param_set(params_dst, param->key, new_val);
-			}
+			if (add_param_value == 0)
+				spdk_iscsi_param_set(params_dst, param->key,
+						     new_val);
+
 			total = spdk_iscsi_construct_data_from_param(param,
 					new_val,
 					data,

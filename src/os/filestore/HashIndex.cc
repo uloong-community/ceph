@@ -99,7 +99,7 @@ int HashIndex::cleanup() {
     // No in progress operations!
     return 0;
   }
-  auto i = bl.cbegin();
+  bufferlist::iterator i = bl.begin();
   InProgressOp in_progress(i);
   subdir_info_s info;
   r = get_info(in_progress.path, &info);
@@ -292,128 +292,12 @@ int HashIndex::col_split_level(
   return 0;
 }
 
-int HashIndex::_merge(
-  uint32_t bits,
-  CollectionIndex* dest) {
-  dout(20) << __func__ << " bits " << bits << dendl;
-  ceph_assert(collection_version() == dest->collection_version());
-
-  vector<string> emptypath;
-
-  // pre-split to common/target level so that any shared prefix DIR_?
-  // directories already exist at the destination.  Since each
-  // directory is a nibble (4 bits),
-  unsigned shared = bits / 4;
-  dout(20) << __func__ << " pre-splitting to shared level " << shared << dendl;
-  if (shared) {
-    split_dirs(emptypath, shared);
-    ((HashIndex*)dest)->split_dirs(emptypath, shared);
-  }
-
-  // now merge the contents
-  _merge_dirs(*this, *(HashIndex*)dest, emptypath);
-
-  return 0;
-}
-
-int HashIndex::_merge_dirs(
-  HashIndex& from,
-  HashIndex& to,
-  const vector<string>& path)
-{
-  dout(20) << __func__ << " path " << path << dendl;
-  int r;
-
-  vector<string> src_subs, dst_subs;
-  r = from.list_subdirs(path, &src_subs);
-  if (r < 0) {
-    lgeneric_subdout(g_ceph_context,filestore,20) << __func__
-						  << " r " << r << " from "
-						  << "from.list_subdirs"
-						  << dendl;
-    return r;
-  }
-  r = to.list_subdirs(path, &dst_subs);
-  if (r < 0) {
-    lgeneric_subdout(g_ceph_context,filestore,20) << __func__
-						  << " r " << r << " from "
-						  << "to.list_subdirs"
-						  << dendl;
-    return r;
-  }
-
-  for (auto& i : src_subs) {
-    if (std::find(dst_subs.begin(), dst_subs.end(), i) == dst_subs.end()) {
-      // move it
-      r = move_subdir(from, to, path, i);
-      if (r < 0) {
-	lgeneric_subdout(g_ceph_context,filestore,20) << __func__
-						      << " r " << r << " from "
-						      << "move_subdir(...,"
-						      << path << "," << i << ")"
-						      << dendl;
-	return r;
-      }
-    } else {
-      // common, recurse!
-      vector<string> nested = path;
-      nested.push_back(i);
-      r = _merge_dirs(from, to, nested);
-      if (r < 0) {
-	lgeneric_subdout(g_ceph_context,filestore,20) << __func__
-						      << " r " << r << " from "
-						      << "rec _merge_dirs"
-						      << dendl;
-	return r;
-      }
-
-      // now remove it
-      r = remove_path(nested);
-      if (r < 0) {
-	lgeneric_subdout(g_ceph_context,filestore,20) << __func__
-						      << " r " << r << " from "
-						      << "remove_path "
-						      << nested
-						      << dendl;
-	return r;
-      }
-    }
-  }
-
-  // objects
-  map<string, ghobject_t> objects;
-  r = from.list_objects(path, 0, 0, &objects);
-  if (r < 0) {
-    lgeneric_subdout(g_ceph_context,filestore,20) << __func__
-						  << " r " << r << " from "
-						  << "from.list_objects"
-						  << dendl;
-    return r;
-  }
-
-  for (auto& i : objects) {
-    r = move_object(from, to, path, i);
-    if (r < 0) {
-      lgeneric_subdout(g_ceph_context,filestore,20) << __func__
-						    << " r " << r << " from "
-						    << "move_object(...,"
-						    << path << "," << i << ")"
-						    << dendl;
-      return r;
-    }
-  }
-
-  return 0;
-}
-
-
 int HashIndex::_split(
   uint32_t match,
   uint32_t bits,
   CollectionIndex* dest) {
   ceph_assert(collection_version() == dest->collection_version());
   unsigned mkdirred = 0;
-
   return col_split_level(
     *this,
     *static_cast<HashIndex*>(dest),
@@ -519,7 +403,7 @@ int HashIndex::read_settings() {
     derr << __func__ << " error reading settings: " << cpp_strerror(r) << dendl;
     return r;
   }
-  auto it = bl.cbegin();
+  bufferlist::iterator it = bl.begin();
   settings.decode(it);
   dout(20) << __func__ << " split_rand_factor = " << settings.split_rand_factor << dendl;
   return 0;
@@ -703,10 +587,11 @@ int HashIndex::pre_split_folder(uint32_t pg_num, uint64_t expected_num_objs)
   const uint32_t subs = (1 << split_bits);
   // Calculate how many levels we create starting from here
   int level  = 0;
-  leavies /= subs;
-  while (leavies > 1) {
+  int level_limit = MAX_HASH_LEVEL - dump_num - 1;
+  uint64_t actual_leaves = subs;
+  while (actual_leaves < leavies && level < level_limit) {
     ++level;
-    leavies = leavies >> 4;
+    actual_leaves <<= 4;
   }
   for (uint32_t i = 0; i < subs; ++i) {
     ceph_assert(split_bits <= 4); // otherwise BAD_SHIFT
@@ -840,7 +725,7 @@ int HashIndex::get_info(const vector<string> &path, subdir_info_s *info) {
   int r = get_attr_path(path, SUBDIR_ATTR, buf);
   if (r < 0)
     return r;
-  auto bufiter = buf.cbegin();
+  bufferlist::iterator bufiter = buf.begin();
   info->decode(bufiter);
   ceph_assert(path.size() == (unsigned)info->hash_level);
   return 0;

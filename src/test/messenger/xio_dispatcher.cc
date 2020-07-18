@@ -47,7 +47,7 @@ bool XioDispatcher::ms_dispatch(Message *m)
   }
     break;
   default:
-    ceph_abort();
+    abort();
   }
 
   if (unlikely(m->get_magic() & MSG_MAGIC_TRACE_CTR)) {

@@ -11,52 +11,41 @@
 extern "C" {
 #endif
 
-/** Firmware. */
-#ifndef SOFTNIC_FIRMWARE
-#define SOFTNIC_FIRMWARE                                   "firmware.cli"
+#ifndef SOFTNIC_SOFT_TM_NB_QUEUES
+#define SOFTNIC_SOFT_TM_NB_QUEUES			65536
 #endif
 
-/** TCP connection port (0 = no connectivity). */
-#ifndef SOFTNIC_CONN_PORT
-#define SOFTNIC_CONN_PORT                                  0
+#ifndef SOFTNIC_SOFT_TM_QUEUE_SIZE
+#define SOFTNIC_SOFT_TM_QUEUE_SIZE			64
 #endif
 
-/** NUMA node ID. */
-#ifndef SOFTNIC_CPU_ID
-#define SOFTNIC_CPU_ID                                     0
+#ifndef SOFTNIC_SOFT_TM_ENQ_BSZ
+#define SOFTNIC_SOFT_TM_ENQ_BSZ				32
 #endif
 
-/** Traffic Manager: Number of scheduler queues. */
-#ifndef SOFTNIC_TM_N_QUEUES
-#define SOFTNIC_TM_N_QUEUES                                (64 * 1024)
+#ifndef SOFTNIC_SOFT_TM_DEQ_BSZ
+#define SOFTNIC_SOFT_TM_DEQ_BSZ				24
 #endif
 
-/** Traffic Manager: Scheduler queue size (per traffic class). */
-#ifndef SOFTNIC_TM_QUEUE_SIZE
-#define SOFTNIC_TM_QUEUE_SIZE                              64
+#ifndef SOFTNIC_HARD_TX_QUEUE_ID
+#define SOFTNIC_HARD_TX_QUEUE_ID			0
 #endif
 
 /**
- * Soft NIC run.
+ * Run the traffic management function on the softnic device
  *
- * @param port_id
- *    Port ID of the Soft NIC device.
+ * This function read the packets from the softnic input queues, insert into
+ * QoS scheduler queues based on mbuf sched field value and transmit the
+ * scheduled packets out through the hard device interface.
+ *
+ * @param portid
+ *    port id of the soft device.
  * @return
- *    Zero on success, error code otherwise.
+ *    zero.
  */
+
 int
 rte_pmd_softnic_run(uint16_t port_id);
-
-/**
- * Soft NIC manage.
- *
- * @param port_id
- *    Port ID of the Soft NIC device.
- * @return
- *    Zero on success, error code otherwise.
- */
-int __rte_experimental
-rte_pmd_softnic_manage(uint16_t port_id);
 
 #ifdef __cplusplus
 }

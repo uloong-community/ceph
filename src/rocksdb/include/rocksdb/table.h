@@ -16,7 +16,6 @@
 //   https://github.com/facebook/rocksdb/wiki/A-Tutorial-of-RocksDB-SST-formats#wiki-examples
 
 #pragma once
-
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -41,11 +40,12 @@ class WritableFileWriter;
 struct EnvOptions;
 struct Options;
 
+using std::unique_ptr;
+
 enum ChecksumType : char {
   kNoChecksum = 0x0,
   kCRC32c = 0x1,
   kxxHash = 0x2,
-  kxxHash64 = 0x3,
 };
 
 // For advanced user only
@@ -59,10 +59,6 @@ struct BlockBasedTableOptions {
 
   // TODO(kailiu) Temporarily disable this feature by making the default value
   // to be false.
-  //
-  // TODO(ajkr) we need to update names of variables controlling meta-block
-  // caching as they should now apply to range tombstone and compression
-  // dictionary meta-blocks, in addition to index and filter meta-blocks.
   //
   // Indicating if we'd put index/filter blocks to the block cache.
   // If not specified, each "table reader" object will pre-load index/filter
@@ -81,13 +77,6 @@ struct BlockBasedTableOptions {
   // evicted from cache when the table reader is freed.
   bool pin_l0_filter_and_index_blocks_in_cache = false;
 
-  // If cache_index_and_filter_blocks is true and the below is true, then
-  // the top-level index of partitioned filter and index blocks are stored in
-  // the cache, but a reference is held in the "table reader" object so the
-  // blocks are pinned and only evicted from cache when the table reader is
-  // freed. This is not limited to l0 in LSM tree.
-  bool pin_top_level_index_and_filter = true;
-
   // The index type that will be used for this table.
   enum IndexType : char {
     // A space efficient index block that is optimized for
@@ -103,18 +92,6 @@ struct BlockBasedTableOptions {
   };
 
   IndexType index_type = kBinarySearch;
-
-  // The index type that will be used for the data block.
-  enum DataBlockIndexType : char {
-    kDataBlockBinarySearch = 0,   // traditional block type
-    kDataBlockBinaryAndHash = 1,  // additional hash index
-  };
-
-  DataBlockIndexType data_block_index_type = kDataBlockBinarySearch;
-
-  // #entries/#buckets. It is valid only when data_block_hash_index_type is
-  // kDataBlockBinaryAndHash.
-  double data_block_hash_table_util_ratio = 0.75;
 
   // This option is now deprecated. No matter what value it is set to,
   // it will behave as if hash_index_allow_collision=true.
@@ -140,8 +117,6 @@ struct BlockBasedTableOptions {
 
   // If non-NULL use the specified cache for compressed blocks.
   // If NULL, rocksdb will not use a compressed block cache.
-  // Note: though it looks similar to `block_cache`, RocksDB doesn't put the
-  //       same type of object there.
   std::shared_ptr<Cache> block_cache_compressed = nullptr;
 
   // Approximate size of user data packed per block.  Note that the
@@ -227,7 +202,7 @@ struct BlockBasedTableOptions {
   // Default: 0 (disabled)
   uint32_t read_amp_bytes_per_bit = 0;
 
-  // We currently have five versions:
+  // We currently have three versions:
   // 0 -- This version is currently written out by all RocksDB's versions by
   // default.  Can be read by really old RocksDB's. Doesn't support changing
   // checksum (default is CRC32).
@@ -239,17 +214,8 @@ struct BlockBasedTableOptions {
   // encode compressed blocks with LZ4, BZip2 and Zlib compression. If you
   // don't plan to run RocksDB before version 3.10, you should probably use
   // this.
-  // 3 -- Can be read by RocksDB's versions since 5.15. Changes the way we
-  // encode the keys in index blocks. If you don't plan to run RocksDB before
-  // version 5.15, you should probably use this.
-  // This option only affects newly written tables. When reading existing
-  // tables, the information about version is read from the footer.
-  // 4 -- Can be read by RocksDB's versions since 5.16. Changes the way we
-  // encode the values in index blocks. If you don't plan to run RocksDB before
-  // version 5.16 and you are using index_block_restart_interval > 1, you should
-  // probably use this as it would reduce the index size.
-  // This option only affects newly written tables. When reading existing
-  // tables, the information about version is read from the footer.
+  // This option only affects newly written tables. When reading existing tables,
+  // the information about version is read from the footer.
   uint32_t format_version = 2;
 
   // Store index blocks on disk in compressed format. Changing this option to
@@ -356,13 +322,13 @@ struct PlainTableOptions {
 };
 
 // -- Plain Table with prefix-only seek
-// For this factory, you need to set Options.prefix_extractor properly to make
-// it work. Look-up will starts with prefix hash lookup for key prefix. Inside
-// the hash bucket found, a binary search is executed for hash conflicts.
-// Finally, a linear search is used.
+// For this factory, you need to set Options.prefix_extractor properly to make it
+// work. Look-up will starts with prefix hash lookup for key prefix. Inside the
+// hash bucket found, a binary search is executed for hash conflicts. Finally,
+// a linear search is used.
 
-extern TableFactory* NewPlainTableFactory(
-    const PlainTableOptions& options = PlainTableOptions());
+extern TableFactory* NewPlainTableFactory(const PlainTableOptions& options =
+                                              PlainTableOptions());
 
 struct CuckooTablePropertyNames {
   // The key that is used to fill empty buckets.
@@ -454,10 +420,10 @@ class TableFactory {
   // NewTableReader() is called in three places:
   // (1) TableCache::FindTable() calls the function when table cache miss
   //     and cache the table object returned.
-  // (2) SstFileDumper (for SST Dump) opens the table and dump the table
+  // (2) SstFileReader (for SST Dump) opens the table and dump the table
   //     contents using the iterator of the table.
-  // (3) DBImpl::IngestExternalFile() calls this function to read the contents
-  //     of the sst file it's attempting to add
+  // (3) DBImpl::AddFile() calls this function to read the contents of
+  //     the sst file it's attempting to add
   //
   // table_reader_options is a TableReaderOptions which contain all the
   //    needed parameters and configuration to open the table.
@@ -466,8 +432,8 @@ class TableFactory {
   // table_reader is the output table reader.
   virtual Status NewTableReader(
       const TableReaderOptions& table_reader_options,
-      std::unique_ptr<RandomAccessFileReader>&& file, uint64_t file_size,
-      std::unique_ptr<TableReader>* table_reader,
+      unique_ptr<RandomAccessFileReader>&& file, uint64_t file_size,
+      unique_ptr<TableReader>* table_reader,
       bool prefetch_index_and_filter_in_cache = true) const = 0;
 
   // Return a table builder to write to a file for this table type.
@@ -496,8 +462,9 @@ class TableFactory {
   //
   // If the function cannot find a way to sanitize the input DB Options,
   // a non-ok Status will be returned.
-  virtual Status SanitizeOptions(const DBOptions& db_opts,
-                                 const ColumnFamilyOptions& cf_opts) const = 0;
+  virtual Status SanitizeOptions(
+      const DBOptions& db_opts,
+      const ColumnFamilyOptions& cf_opts) const = 0;
 
   // Return a string that contains printable format of table configurations.
   // RocksDB prints configurations at DB Open().
@@ -537,8 +504,7 @@ class TableFactory {
 // @block_based_table_factory:  block based table factory to use. If NULL, use
 //                              a default one.
 // @plain_table_factory: plain table factory to use. If NULL, use a default one.
-// @cuckoo_table_factory: cuckoo table factory to use. If NULL, use a default
-// one.
+// @cuckoo_table_factory: cuckoo table factory to use. If NULL, use a default one.
 extern TableFactory* NewAdaptiveTableFactory(
     std::shared_ptr<TableFactory> table_factory_to_write = nullptr,
     std::shared_ptr<TableFactory> block_based_table_factory = nullptr,
