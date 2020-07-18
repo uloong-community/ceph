@@ -1,0 +1,2 @@
+  * d/rules: Limit rocksdb support to x86 + armhf, fixing FTBFS on
+    unsupported and broken architectures.
