@@ -1,0 +1,16 @@
+  * SECURITY UPDATE: DoS in handle_command function
+    - debian/patches/CVE-2016-5009.patch: validate prefix in
+      src/mon/Monitor.cc, add test to src/test/librados/cmd.cc.
+    - CVE-2016-5009
+  * SECURITY UPDATE: anonymouse user bucket contents list via a URL
+    - debian/patches/CVE-2016-7031.patch: check ACLs in
+      src/rgw/rgw_acl_s3.cc, src/rgw/rgw_op.cc.
+    - CVE-2016-7031
+  * SECURITY UPDATE: DoS via POST object with null conditions
+    - debian/patches/CVE-2016-8626.patch: handle empty POST condition in
+      src/rgw/rgw_policy_s3.cc.
+    - CVE-2016-8626
+  * SECURITY UPDATE: DoS via request with invalid HTTP Origin header
+    - debian/patches/CVE-2016-9579.patch: do not abort on short origin in
+      src/rgw/rgw_cors.cc.
+    - CVE-2016-9579
