@@ -1,0 +1,8 @@
+  [ Chris MacNaughton ]
+  * d/control: Add python3-yaml to the Ceph dashboard depends (LP: #1876325)
+  [ James Page ]
+  * New upstream release (LP: #1880084).
+  * d/p/revert-rgw-move-frontends-initial-init-to-after-glob.patch:
+    Dropped, fix upstream.
+  * d/p/32bit-fixes.patch: Misc updates for 32bit arch build failures.
+  * d/p/*: Refresh.
