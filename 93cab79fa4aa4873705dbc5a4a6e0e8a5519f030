@@ -1,0 +1,4 @@
+  * New upstream point release (LP: #1769252).
+    - d/p/replace-javah-usage.patch,
+      d/p/update-java-source-target-flags.patch: Drop, equivalent patches
+      included in upstream release.
