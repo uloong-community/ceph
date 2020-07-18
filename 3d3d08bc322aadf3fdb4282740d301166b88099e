@@ -1,0 +1,3 @@
+  * d/control,rules,*.symbols: Disable lttng support until we can make
+    it play a bit nicer with libvirt and apparmor, drop associated
+    symbols (LP: #1432644). 
