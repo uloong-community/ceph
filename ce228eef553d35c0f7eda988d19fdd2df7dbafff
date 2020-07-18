@@ -1,0 +1,5 @@
+  * New upstream release candidate for Ceph Jewel:
+    - FFe: http://pad.lv/1563714.
+    - d/p/32bit-compat.patch,tasksmax-infinity.patch: Dropped,
+      included upstream.
+  * d/ceph-common.postinst: Silence output of usermod call (LP: #1569249).
