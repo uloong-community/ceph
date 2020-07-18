@@ -15,9 +15,7 @@
 #ifndef CEPH_COMMON_GLOBAL_INIT_H
 #define CEPH_COMMON_GLOBAL_INIT_H
 
-#include <deque>
 #include <stdint.h>
-#include <string>
 #include <vector>
 #include <boost/intrusive_ptr.hpp>
 #include "include/assert.h"
@@ -94,6 +92,12 @@ void global_init_chdir(const CephContext *cct);
  * If this is called, it *must* be called before common_init_finish
  */
 int global_init_shutdown_stderr(CephContext *cct);
+
+/*
+ * Preload the erasure coding libraries to detect early issues with
+ * configuration.
+ */
+int global_init_preload_erasure_code(const CephContext *cct);
 
 /**
  * print daemon startup banner/warning

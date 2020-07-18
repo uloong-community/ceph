@@ -1,6 +1,7 @@
 #!/bin/bash -e
 
-source $CEPH_ROOT/qa/workunits/ceph-helpers.sh
+source $(dirname $0)/../detect-build-env-vars.sh
+source $CEPH_ROOT/qa/standalone/ceph-helpers.sh
 
 dir=$1
 

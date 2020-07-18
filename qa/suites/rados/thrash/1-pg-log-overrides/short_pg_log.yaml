@@ -1,6 +1,1 @@
-overrides:
-  ceph:
-    conf:
-      global:
-        osd_min_pg_log_entries: 150
-        osd_max_pg_log_entries: 300
+../../../../overrides/short_pg_log.yaml

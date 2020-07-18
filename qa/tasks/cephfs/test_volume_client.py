@@ -4,16 +4,13 @@ import time
 import os
 from textwrap import dedent
 from tasks.cephfs.cephfs_test_case import CephFSTestCase
+from tasks.cephfs.fuse_mount import FuseMount
 from teuthology.exceptions import CommandFailedError
 
 log = logging.getLogger(__name__)
 
 
 class TestVolumeClient(CephFSTestCase):
-    #
-    # TODO: Test that VolumeClient can recover from partial auth updates.
-    #
-
     # One for looking at the global filesystem, one for being
     # the VolumeClient, two for mounting the created shares
     CLIENTS_REQUIRED = 4
@@ -177,7 +174,7 @@ vc.disconnect()
 
         # I'm going to use mount_c later as a guest for mounting the created
         # shares
-        self.mounts[2].umount()
+        self.mounts[2].umount_wait()
 
         # I'm going to leave mount_b unmounted and just use it as a handle for
         # driving volumeclient.  It's a little hacky but we don't have a more
@@ -214,86 +211,93 @@ vc.disconnect()
                                    mount_path, namespace_prefix)
         self.mounts[2].mount(mount_path=mount_path)
 
-        # df should see volume size, same as the quota set on volume's dir
-        self.assertEqual(self.mounts[2].df()['total'],
-                         volume_size * 1024 * 1024)
-        self.assertEqual(
-                self.mount_a.getfattr(
-                    os.path.join(volume_prefix.strip("/"), group_id, volume_id),
-                    "ceph.quota.max_bytes"),
-                "%s" % (volume_size * 1024 * 1024))
+        # The kernel client doesn't have the quota-based df behaviour,
+        # or quotas at all, so only exercise the client behaviour when
+        # running fuse.
+        if isinstance(self.mounts[2], FuseMount):
+            # df should see volume size, same as the quota set on volume's dir
+            self.assertEqual(self.mounts[2].df()['total'],
+                             volume_size * 1024 * 1024)
+            self.assertEqual(
+                    self.mount_a.getfattr(
+                        os.path.join(volume_prefix.strip("/"), group_id, volume_id),
+                        "ceph.quota.max_bytes"),
+                    "%s" % (volume_size * 1024 * 1024))
 
-        # df granularity is 4MB block so have to write at least that much
-        data_bin_mb = 4
-        self.mounts[2].write_n_mb("data.bin", data_bin_mb)
+            # df granularity is 4MB block so have to write at least that much
+            data_bin_mb = 4
+            self.mounts[2].write_n_mb("data.bin", data_bin_mb)
 
-        # Write something outside volume to check this space usage is
-        # not reported in the volume's DF.
-        other_bin_mb = 6
-        self.mount_a.write_n_mb("other.bin", other_bin_mb)
+            # Write something outside volume to check this space usage is
+            # not reported in the volume's DF.
+            other_bin_mb = 8
+            self.mount_a.write_n_mb("other.bin", other_bin_mb)
 
-        # global: df should see all the writes (data + other).  This is a >
-        # rather than a == because the global spaced used includes all pools
-        self.assertGreater(self.mount_a.df()['used'],
-                           (data_bin_mb + other_bin_mb) * 1024 * 1024)
+            # global: df should see all the writes (data + other).  This is a >
+            # rather than a == because the global spaced used includes all pools
+            def check_df():
+                used = self.mount_a.df()['used']
+                return used >= (other_bin_mb * 1024 * 1024)
 
-        # Hack: do a metadata IO to kick rstats
-        self.mounts[2].run_shell(["touch", "foo"])
+            self.wait_until_true(check_df, timeout=30)
 
-        # volume: df should see the data_bin_mb consumed from quota, same
-        # as the rbytes for the volume's dir
-        self.wait_until_equal(
-                lambda: self.mounts[2].df()['used'],
-                data_bin_mb * 1024 * 1024, timeout=60)
-        self.wait_until_equal(
-                lambda: self.mount_a.getfattr(
-                    os.path.join(volume_prefix.strip("/"), group_id, volume_id),
-                    "ceph.dir.rbytes"),
-                "%s" % (data_bin_mb * 1024 * 1024), timeout=60)
+            # Hack: do a metadata IO to kick rstats
+            self.mounts[2].run_shell(["touch", "foo"])
 
-        # sync so that file data are persist to rados
-        self.mounts[2].run_shell(["sync"])
+            # volume: df should see the data_bin_mb consumed from quota, same
+            # as the rbytes for the volume's dir
+            self.wait_until_equal(
+                    lambda: self.mounts[2].df()['used'],
+                    data_bin_mb * 1024 * 1024, timeout=60)
+            self.wait_until_equal(
+                    lambda: self.mount_a.getfattr(
+                        os.path.join(volume_prefix.strip("/"), group_id, volume_id),
+                        "ceph.dir.rbytes"),
+                    "%s" % (data_bin_mb * 1024 * 1024), timeout=60)
 
-        # Our data should stay in particular rados namespace
-        pool_name = self.mount_a.getfattr(os.path.join("myprefix", group_id, volume_id), "ceph.dir.layout.pool")
-        namespace = "{0}{1}".format(namespace_prefix, volume_id)
-        ns_in_attr = self.mount_a.getfattr(os.path.join("myprefix", group_id, volume_id), "ceph.dir.layout.pool_namespace")
-        self.assertEqual(namespace, ns_in_attr)
+            # sync so that file data are persist to rados
+            self.mounts[2].run_shell(["sync"])
 
-        objects_in_ns = set(self.fs.rados(["ls"], pool=pool_name, namespace=namespace).split("\n"))
-        self.assertNotEqual(objects_in_ns, set())
+            # Our data should stay in particular rados namespace
+            pool_name = self.mount_a.getfattr(os.path.join("myprefix", group_id, volume_id), "ceph.dir.layout.pool")
+            namespace = "{0}{1}".format(namespace_prefix, volume_id)
+            ns_in_attr = self.mount_a.getfattr(os.path.join("myprefix", group_id, volume_id), "ceph.dir.layout.pool_namespace")
+            self.assertEqual(namespace, ns_in_attr)
 
-        # De-authorize the guest
-        self._volume_client_python(self.mount_b, dedent("""
-            vp = VolumePath("{group_id}", "{volume_id}")
-            vc.deauthorize(vp, "{guest_entity}")
-            vc.evict("{guest_entity}")
-        """.format(
-            group_id=group_id,
-            volume_id=volume_id,
-            guest_entity=guest_entity
-        )), volume_prefix, namespace_prefix)
+            objects_in_ns = set(self.fs.rados(["ls"], pool=pool_name, namespace=namespace).split("\n"))
+            self.assertNotEqual(objects_in_ns, set())
 
-        # Once deauthorized, the client should be unable to do any more metadata ops
-        # The way that the client currently behaves here is to block (it acts like
-        # it has lost network, because there is nothing to tell it that is messages
-        # are being dropped because it's identity is gone)
-        background = self.mounts[2].write_n_mb("rogue.bin", 1, wait=False)
-        time.sleep(10)  # Approximate check for 'stuck' as 'still running after 10s'
-        self.assertFalse(background.finished)
+            # De-authorize the guest
+            self._volume_client_python(self.mount_b, dedent("""
+                vp = VolumePath("{group_id}", "{volume_id}")
+                vc.deauthorize(vp, "{guest_entity}")
+                vc.evict("{guest_entity}")
+            """.format(
+                group_id=group_id,
+                volume_id=volume_id,
+                guest_entity=guest_entity
+            )), volume_prefix, namespace_prefix)
 
-        # After deauthorisation, the client ID should be gone (this was the only
-        # volume it was authorised for)
-        self.assertNotIn("client.{0}".format(guest_entity), [e['entity'] for e in self.auth_list()])
+            # Once deauthorized, the client should be unable to do any more metadata ops
+            # The way that the client currently behaves here is to block (it acts like
+            # it has lost network, because there is nothing to tell it that is messages
+            # are being dropped because it's identity is gone)
+            background = self.mounts[2].write_n_mb("rogue.bin", 1, wait=False)
+            time.sleep(10)  # Approximate check for 'stuck' as 'still running after 10s'
+            self.assertFalse(background.finished)
 
-        # Clean up the dead mount (ceph-fuse's behaviour here is a bit undefined)
-        self.mounts[2].kill()
-        self.mounts[2].kill_cleanup()
-        try:
-            background.wait()
-        except CommandFailedError:
-            # We killed the mount out from under you
-            pass
+            # After deauthorisation, the client ID should be gone (this was the only
+            # volume it was authorised for)
+            self.assertNotIn("client.{0}".format(guest_entity), [e['entity'] for e in self.auth_list()])
+
+            # Clean up the dead mount (ceph-fuse's behaviour here is a bit undefined)
+            self.mounts[2].kill()
+            self.mounts[2].kill_cleanup()
+            try:
+                background.wait()
+            except CommandFailedError:
+                # We killed the mount out from under you
+                pass
 
         self._volume_client_python(self.mount_b, dedent("""
             vp = VolumePath("{group_id}", "{volume_id}")
@@ -432,6 +436,9 @@ vc.disconnect()
         path it has mounted.
         """
 
+        if not isinstance(self.mount_a, FuseMount):
+            self.skipTest("Requires FUSE client to inject client metadata")
+
         # mounts[1] would be used as handle for driving VolumeClient. mounts[2]
         # and mounts[3] would be used as guests to mount the volumes/shares.
 
@@ -477,6 +484,7 @@ vc.disconnect()
         # one volume.
         self._volume_client_python(self.mount_b, dedent("""
             vp = VolumePath("{group_id}", "{volume_id}")
+            vc.deauthorize(vp, "{guest_entity}")
             vc.evict("{guest_entity}", volume_path=vp)
         """.format(
             group_id=group_id,
@@ -485,12 +493,17 @@ vc.disconnect()
         )))
 
         # Evicted guest client, guest_mounts[0], should not be able to do
-        # anymore metadata ops. It behaves as if it has lost network
-        # connection.
-        background = guest_mounts[0].write_n_mb("rogue.bin", 1, wait=False)
-        # Approximate check for 'stuck' as 'still running after 10s'.
-        time.sleep(10)
-        self.assertFalse(background.finished)
+        # anymore metadata ops.  It should start failing all operations
+        # when it sees that its own address is in the blacklist.
+        try:
+            guest_mounts[0].write_n_mb("rogue.bin", 1)
+        except CommandFailedError:
+            pass
+        else:
+            raise RuntimeError("post-eviction write should have failed!")
+
+        # The blacklisted guest client should now be unmountable
+        guest_mounts[0].umount_wait()
 
         # Guest client, guest_mounts[1], using the same auth ID 'guest', but
         # has mounted the other volume, should be able to use its volume
@@ -510,8 +523,6 @@ vc.disconnect()
                 guest_entity=guest_entity
             )))
 
-        # We must hard-umount the one that we evicted
-        guest_mounts[0].umount_wait(force=True)
 
     def test_purge(self):
         """

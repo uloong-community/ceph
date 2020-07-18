@@ -28,10 +28,7 @@ def download(ctx, config):
     for client in config:
         ctx.cluster.only(client).run(
             args=[
-                'git',
-                'clone',
-                '--branch',
-                'ceph-jewel',
+                'git', 'clone',
                 teuth_config.ceph_git_base_url + 'swift.git',
                 '{tdir}/swift'.format(tdir=testdir),
                 ],
