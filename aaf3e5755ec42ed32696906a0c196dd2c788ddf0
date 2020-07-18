@@ -1,0 +1,5 @@
+  * d/control: Add Pre-Depends on ceph-common to ceph-osd to ensure
+    that ceph user and group are created prior to unpacking of udev
+    rules (LP: #1631328).
+  * d/control: Drop surplus Recommends on ceph-common for ceph-mon, as
+    it already has a in-direct Depends via ceph-base.
