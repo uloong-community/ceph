@@ -1,0 +1,11 @@
+  * New upstream stable release (LP: #1649856):
+    - d/p/32bit-ftbfs.patch: Drop, no longer required.
+    - d/p/*: Refresh.
+    - d/ceph-common.install: Switch to RSA keys for drop.ceph.com.
+  * d/rules: Install upstream provided systemd targets and ensure they
+    are enabled and started on install to ensure that integrations aligned
+    to upstream packaging work with Ubuntu packages (LP: #1646583).
+  * d/ceph.*,d/*.logrotate: Install logrotate configuration
+    in ceph-common, ensuring that all daemons get log rotation on
+    log files, deal with removal of logrotate configuration in
+    ceph for upgrades (LP: #1609866).
