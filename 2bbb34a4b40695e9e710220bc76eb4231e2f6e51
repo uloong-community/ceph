@@ -1,0 +1,3 @@
+  * New upstream release for Ceph Octopus.
+  * d/control: Fix dependencies for ceph-mds package to avoid issues
+    with missing C++ symbols (LP: #1862850).
