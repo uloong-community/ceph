@@ -1,0 +1,3 @@
+  * d/p/fix-cycles-arch.patch: Expand highres cycles support to cover
+    PPC architectures, warn and default to return 0 for archs without
+    support, fixing FTBFS.
