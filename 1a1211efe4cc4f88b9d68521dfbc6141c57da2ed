@@ -1,0 +1,7 @@
+  * New upstream Ceph Argonaut LTS point release (LP: #1154547):
+    - Fixes error when parsing mon_hosts configuration as hostnames
+      with space delimiter (LP: #1099900).
+    - d/p/extra-byte-for-null.patch: Dropped as included in upstream
+      release.
+  * d/watch: Use official release tarballs rather than pulling from github
+    to ensure that ceph -v is correctly populated (LP: #1079941).
