@@ -1,0 +1,3 @@
+  * New upstream release:
+    - d/p/pthread-linking.patch: Fix indirect pthread linking problem
+      for librados-config.
