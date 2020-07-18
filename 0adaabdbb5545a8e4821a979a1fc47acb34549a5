@@ -1,0 +1,4 @@
+  * d/ceph-mds.dirs: Actually create /var/lib/ceph/mds prior to changing
+    permissions (LP: #1544647).
+  * d/ceph.init: Restore link to init-ceph, resolving un-install failures
+    due to missing init script (LP: #1546112).
