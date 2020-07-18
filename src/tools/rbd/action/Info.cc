@@ -56,16 +56,6 @@ static void format_features(Formatter *f, uint64_t features)
   format_bitmask(f, "feature", at::ImageFeatures::FEATURE_MAPPING, features);
 }
 
-static void format_op_features(Formatter *f, uint64_t op_features)
-{
-  static std::map<uint64_t, std::string> mapping = {
-    {RBD_OPERATION_FEATURE_CLONE_PARENT, RBD_OPERATION_FEATURE_NAME_CLONE_PARENT},
-    {RBD_OPERATION_FEATURE_CLONE_CHILD, RBD_OPERATION_FEATURE_NAME_CLONE_CHILD},
-    {RBD_OPERATION_FEATURE_GROUP, RBD_OPERATION_FEATURE_NAME_GROUP},
-    {RBD_OPERATION_FEATURE_SNAP_TRASH, RBD_OPERATION_FEATURE_NAME_SNAP_TRASH}};
-  format_bitmask(f, "op_feature", mapping, op_features);
-}
-
 static void format_flags(Formatter *f, uint64_t flags)
 {
   std::map<uint64_t, std::string> mapping = {
@@ -75,6 +65,7 @@ static void format_flags(Formatter *f, uint64_t flags)
 }
 
 static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
+                        const std::string &imgname, const std::string &imgid,
                         const std::string &snapname, Formatter *f)
 {
   librbd::image_info_t info;
@@ -84,11 +75,6 @@ static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
   librbd::mirror_image_info_t mirror_image;
   int r;
 
-  std::string imgname;
-  r = image.get_name(&imgname);
-  if (r < 0)
-    return r;
-
   r = image.stat(info, sizeof(info));
   if (r < 0)
     return r;
@@ -96,13 +82,6 @@ static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
   r = image.old_format(&old_format);
   if (r < 0)
     return r;
-
-  std::string imgid;
-  if (!old_format) {
-    r = image.get_id(&imgid);
-    if (r < 0)
-      return r;
-  }
 
   std::string data_pool;
   if (!old_format) {
@@ -126,12 +105,6 @@ static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
   r = image.features(&features);
   if (r < 0)
     return r;
-
-  uint64_t op_features;
-  r = image.get_op_features(&op_features);
-  if (r < 0) {
-    return r;
-  }
 
   r = image.get_flags(&flags);
   if (r < 0) {
@@ -157,27 +130,6 @@ static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
 
   std::string prefix = image.get_block_name_prefix();
 
-  librbd::group_info_t group_info;
-  r = image.get_group(&group_info, sizeof(group_info));
-  if (r < 0) {
-    return r;
-  }
-
-  std::string group_string = "";
-  if (RBD_GROUP_INVALID_POOL != group_info.pool) {
-    std::string group_pool;
-    librados::Rados rados(io_ctx);
-    librados::IoCtx group_io_ctx;
-    r = rados.ioctx_create2(group_info.pool, group_io_ctx);
-    if (r < 0) {
-      group_pool = "<missing group pool " + stringify(group_info.pool) + ">";
-    } else {
-      group_pool = group_io_ctx.get_pool_name();
-    }
-
-    group_string = group_pool + "/" + group_info.name;
-  }
-
   struct timespec create_timestamp;
   image.get_create_timestamp(&create_timestamp);
 
@@ -191,8 +143,11 @@ static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
 
   if (f) {
     f->open_object_section("image");
-    f->dump_string("name", imgname);
-    f->dump_string("id", imgid);
+    if (!imgname.empty()) {
+      f->dump_string("name", imgname);
+    } else {
+      f->dump_string("id", imgid);
+    }
     f->dump_unsigned("size", info.size);
     f->dump_unsigned("objects", info.num_objs);
     f->dump_int("order", info.order);
@@ -203,16 +158,13 @@ static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
     f->dump_string("block_name_prefix", prefix);
     f->dump_int("format", (old_format ? 1 : 2));
   } else {
-    std::cout << "rbd image '" << imgname << "':\n"
+    std::cout << "rbd image '" << (imgname.empty() ? imgid : imgname) << "':\n"
               << "\tsize " << byte_u_t(info.size) << " in "
               << info.num_objs << " objects"
               << std::endl
               << "\torder " << info.order
               << " (" << byte_u_t(info.obj_size) << " objects)"
               << std::endl;
-    if (!imgid.empty()) {
-      std::cout << "\tid: " << imgid << std::endl;
-    }
     if (!data_pool.empty()) {
       std::cout << "\tdata_pool: " << data_pool << std::endl;
     }
@@ -224,17 +176,7 @@ static int do_show_info(librados::IoCtx &io_ctx, librbd::Image& image,
 
   if (!old_format) {
     format_features(f, features);
-    format_op_features(f, op_features);
     format_flags(f, flags);
-  }
-
-  if (!group_string.empty()) {
-    if (f) {
-      f->dump_string("group", group_string);
-    } else {
-      std::cout << "\tgroup: " << group_string
-		<< std::endl;
-    }
   }
 
   if (!create_timestamp_str.empty()) {
@@ -354,8 +296,7 @@ void get_arguments(po::options_description *positional,
   at::add_format_options(options);
 }
 
-int execute(const po::variables_map &vm,
-            const std::vector<std::string> &ceph_global_init_args) {
+int execute(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -407,7 +348,8 @@ int execute(const po::variables_map &vm,
     return r;
   }
 
-  r = do_show_info(io_ctx, image, snap_name, formatter.get());
+  r = do_show_info(io_ctx, image, image_name, image_id, snap_name,
+                   formatter.get());
   if (r < 0) {
     std::cerr << "rbd: info: " << cpp_strerror(r) << std::endl;
     return r;

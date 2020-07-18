@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # file: osd_job
 #
 # Copyright (C) 2015 Ubuntu Kylin

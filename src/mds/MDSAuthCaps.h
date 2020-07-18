@@ -18,7 +18,7 @@
 
 #include <sstream>
 #include <string>
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 #include <vector>
 
 #include "include/types.h"
@@ -26,65 +26,44 @@
 
 // unix-style capabilities
 enum {
-  MAY_READ	= (1 << 0),
-  MAY_WRITE 	= (1 << 1),
-  MAY_EXECUTE	= (1 << 2),
-  MAY_CHOWN	= (1 << 4),
-  MAY_CHGRP	= (1 << 5),
-  MAY_SET_VXATTR = (1 << 6),
-  MAY_SNAPSHOT	= (1 << 7),
+  MAY_READ = 1,
+  MAY_WRITE = 2,
+  MAY_EXECUTE = 4,
+  MAY_CHOWN = 16,
+  MAY_CHGRP = 32,
+  MAY_SET_VXATTR = 64,
 };
 
 class CephContext;
 
 // what we can do
 struct MDSCapSpec {
-  static const unsigned ALL		= (1 << 0);
-  static const unsigned READ		= (1 << 1);
-  static const unsigned WRITE		= (1 << 2);
-  // if the capability permits setting vxattrs (layout, quota, etc)
-  static const unsigned SET_VXATTR	= (1 << 3);
-  // if the capability permits mksnap/rmsnap
-  static const unsigned SNAPSHOT	= (1 << 4);
+  bool read, write, any;
 
-  static const unsigned RW		= (READ|WRITE);
-  static const unsigned RWP		= (READ|WRITE|SET_VXATTR);
-  static const unsigned RWS		= (READ|WRITE|SNAPSHOT);
-  static const unsigned RWPS		= (READ|WRITE|SET_VXATTR|SNAPSHOT);
+  // True if the capability permits setting vxattrs (layout, quota, etc)
+  bool set_vxattr;
 
-  MDSCapSpec(unsigned _caps=0) : caps(_caps) {
-    if (caps & ALL)
-      caps |= RWPS;
-  }
+  MDSCapSpec() : read(false), write(false), any(false), set_vxattr(false) {}
+  MDSCapSpec(bool r, bool w, bool a, bool lop)
+    : read(r), write(w), any(a), set_vxattr(lop) {}
 
   bool allow_all() const {
-    return (caps & ALL);
-  }
-  bool allow_read() const {
-    return (caps & READ);
-  }
-  bool allow_write() const {
-    return (caps & WRITE);
+    return any;
   }
 
   bool allows(bool r, bool w) const {
-    if (allow_all())
+    if (any)
       return true;
-    if (r && !allow_read())
+    if (r && !read)
       return false;
-    if (w && !allow_write())
+    if (w && !write)
       return false;
     return true;
   }
 
-  bool allow_snapshot() const {
-    return (caps & SNAPSHOT);
+  bool allows_set_vxattr() const {
+    return set_vxattr;
   }
-  bool allow_set_vxattr() const {
-    return (caps & SET_VXATTR);
-  }
-private:
-  unsigned caps;
 };
 
 // conditions before we are allowed to do it
@@ -97,11 +76,11 @@ struct MDSCapMatch {
 
   MDSCapMatch() : uid(MDS_AUTH_UID_ANY) {}
   MDSCapMatch(int64_t uid_, std::vector<gid_t>& gids_) : uid(uid_), gids(gids_) {}
-  explicit MDSCapMatch(const std::string &path_)
+  explicit MDSCapMatch(std::string path_)
     : uid(MDS_AUTH_UID_ANY), path(path_) {
     normalize_path();
   }
-  MDSCapMatch(const std::string& path_, int64_t uid_, std::vector<gid_t>& gids_)
+  MDSCapMatch(std::string path_, int64_t uid_, std::vector<gid_t>& gids_)
     : uid(uid_), gids(gids_), path(path_) {
     normalize_path();
   }
@@ -114,7 +93,7 @@ struct MDSCapMatch {
   }
 
   // check whether this grant matches against a given file and caller uid:gid
-  bool match(std::string_view target_path,
+  bool match(boost::string_view target_path,
 	     const int caller_uid,
 	     const int caller_gid,
 	     const vector<uint64_t> *caller_gid_list) const;
@@ -125,7 +104,7 @@ struct MDSCapMatch {
    *
    * @param target_path filesystem path without leading '/'
    */
-  bool match_path(std::string_view target_path) const;
+  bool match_path(boost::string_view target_path) const;
 };
 
 struct MDSCapGrant {
@@ -151,14 +130,14 @@ public:
     : cct(NULL), grants(grants_) { }
 
   void set_allow_all();
-  bool parse(CephContext *cct, std::string_view str, std::ostream *err);
+  bool parse(CephContext *cct, boost::string_view str, std::ostream *err);
 
   bool allow_all() const;
-  bool is_capable(std::string_view inode_path,
+  bool is_capable(boost::string_view inode_path,
 		  uid_t inode_uid, gid_t inode_gid, unsigned inode_mode,
 		  uid_t uid, gid_t gid, const vector<uint64_t> *caller_gid_list,
 		  unsigned mask, uid_t new_uid, gid_t new_gid) const;
-  bool path_capable(std::string_view inode_path) const;
+  bool path_capable(boost::string_view inode_path) const;
 
   friend std::ostream &operator<<(std::ostream &out, const MDSAuthCaps &cap);
 };

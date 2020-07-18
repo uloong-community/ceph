@@ -29,7 +29,7 @@
 
 class OSDriver : public MapCacher::StoreDriver<std::string, bufferlist> {
   ObjectStore *os;
-  ObjectStore::CollectionHandle ch;
+  coll_t cid;
   ghobject_t hoid;
 
 public:
@@ -39,7 +39,7 @@ public:
     ghobject_t hoid;
     ObjectStore::Transaction *t;
     OSTransaction(
-      const coll_t &cid,
+      coll_t cid,
       const ghobject_t &hoid,
       ObjectStore::Transaction *t)
       : cid(cid), hoid(hoid), t(t) {}
@@ -60,14 +60,11 @@ public:
 
   OSTransaction get_transaction(
     ObjectStore::Transaction *t) {
-    return OSTransaction(ch->cid, hoid, t);
+    return OSTransaction(cid, hoid, t);
   }
 
-  OSDriver(ObjectStore *os, const coll_t& cid, const ghobject_t &hoid) :
-    os(os),
-    hoid(hoid) {
-    ch = os->open_collection(cid);
-  }
+  OSDriver(ObjectStore *os, coll_t cid, const ghobject_t &hoid) :
+    os(os), cid(cid), hoid(hoid) {}
   int get_keys(
     const std::set<std::string> &keys,
     std::map<std::string, bufferlist> *out) override;
@@ -144,7 +141,9 @@ private:
     MapCacher::Transaction<std::string, bufferlist> *t);
 
   // True if hoid belongs in this mapping based on mask_bits and match
-  bool check(const hobject_t &hoid) const;
+  bool check(const hobject_t &hoid) const {
+    return hoid.match(mask_bits, match);
+  }
 
   int _remove_oid(
     const hobject_t &oid,    ///< [in] oid to remove

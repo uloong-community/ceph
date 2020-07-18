@@ -13,7 +13,7 @@
 #include "common/safe_io.h"
 #include "global/global_context.h"
 #include <iostream>
-#include <regex>
+#include <boost/regex.hpp>
 #include <boost/algorithm/string.hpp>
 #include <boost/lexical_cast.hpp>
 
@@ -69,7 +69,7 @@ int read_string(int fd, unsigned max, std::string *out) {
   bl.append(buf, 4);
   bufferlist::iterator p = bl.begin();
   uint32_t len;
-  decode(len, p);
+  ::decode(len, p);
   if (len > max)
     return -EINVAL;
 
@@ -88,7 +88,7 @@ int extract_spec(const std::string &spec, std::string *pool_name,
     spec_validation = SPEC_VALIDATION_NONE;
   }
 
-  std::regex pattern;
+  boost::regex pattern;
   switch (spec_validation) {
   case SPEC_VALIDATION_FULL:
     // disallow "/" and "@" in image and snap name
@@ -104,12 +104,12 @@ int extract_spec(const std::string &spec, std::string *pool_name,
     pattern = "^(?:([^/]+)/)?([^@]+)(?:@(.+))?$";
     break;
   default:
-    ceph_abort();
+    assert(false);
     break;
   }
 
-  std::smatch match;
-  if (!std::regex_match(spec, match, pattern)) {
+  boost::smatch match;
+  if (!boost::regex_match(spec, match, pattern)) {
     std::cerr << "rbd: invalid spec '" << spec << "'" << std::endl;
     return -EINVAL;
   }
@@ -128,17 +128,12 @@ int extract_spec(const std::string &spec, std::string *pool_name,
 
 int extract_group_spec(const std::string &spec,
 		       std::string *pool_name,
-		       std::string *group_name,
-                       std::string *snap_name) {
-  std::regex pattern;
-  if (snap_name == nullptr) {
-    pattern = "^(?:([^/@]+)/)?([^/@]+)?$";
-  } else {
-    pattern = "^(?:([^/@]+)/)?([^/@]+)(?:@([^/@]+))?$";
-  }
+		       std::string *group_name) {
+  boost::regex pattern;
+  pattern = "^(?:([^/]+)/)?(.+)?$";
 
-  std::smatch match;
-  if (!std::regex_match(spec, match, pattern)) {
+  boost::smatch match;
+  if (!boost::regex_match(spec, match, pattern)) {
     std::cerr << "rbd: invalid spec '" << spec << "'" << std::endl;
     return -EINVAL;
   }
@@ -149,20 +144,17 @@ int extract_group_spec(const std::string &spec,
   if (group_name != nullptr) {
     *group_name = match[2];
   }
-  if (snap_name != nullptr && match[3].matched) {
-    *snap_name = match[3];
-  }
 
   return 0;
 }
 
 int extract_image_id_spec(const std::string &spec, std::string *pool_name,
                           std::string *image_id) {
-  std::regex pattern;
+  boost::regex pattern;
   pattern = "^(?:([^/]+)/)?(.+)?$";
 
-  std::smatch match;
-  if (!std::regex_match(spec, match, pattern)) {
+  boost::smatch match;
+  if (!boost::regex_match(spec, match, pattern)) {
     std::cerr << "rbd: invalid spec '" << spec << "'" << std::endl;
     return -EINVAL;
   }
@@ -235,7 +227,7 @@ int get_special_pool_group_names(const po::variables_map &vm,
   if (group_name->empty()) {
     std::string spec = utils::get_positional_argument(vm, (*arg_index)++);
     if (!spec.empty()) {
-      r = extract_group_spec(spec, group_pool_name, group_name, nullptr);
+      r = utils::extract_group_spec(spec, group_pool_name, group_name);
       if (r < 0) {
         return r;
       }
@@ -251,7 +243,7 @@ int get_special_pool_group_names(const po::variables_map &vm,
   }
 
   if (group_name->empty()) {
-    std::cerr << "rbd: group name was not specified" << std::endl;
+    std::cerr << "rbd: consistency group name was not specified" << std::endl;
     return -EINVAL;
   }
 
@@ -346,8 +338,7 @@ int get_pool_group_names(const po::variables_map &vm,
 			 at::ArgumentModifier mod,
 			 size_t *spec_arg_index,
 			 std::string *pool_name,
-			 std::string *group_name,
-                         std::string *snap_name) {
+			 std::string *group_name) {
   std::string pool_key = (mod == at::ARGUMENT_MODIFIER_DEST ?
     at::DEST_POOL_NAME : at::POOL_NAME);
   std::string group_key = (mod == at::ARGUMENT_MODIFIER_DEST ?
@@ -360,16 +351,12 @@ int get_pool_group_names(const po::variables_map &vm,
     *group_name = vm[group_key].as<std::string>();
   }
 
-  if (vm.count(at::SNAPSHOT_NAME) && snap_name != nullptr) {
-    *snap_name = vm[at::SNAPSHOT_NAME].as<std::string>();
-  }
-
   int r;
   if (group_name != nullptr && spec_arg_index != nullptr &&
       group_name->empty()) {
     std::string spec = get_positional_argument(vm, (*spec_arg_index)++);
     if (!spec.empty()) {
-      r = extract_group_spec(spec, pool_name, group_name, snap_name);
+      r = extract_group_spec(spec, pool_name, group_name);
       if (r < 0) {
         return r;
       }
@@ -385,11 +372,6 @@ int get_pool_group_names(const po::variables_map &vm,
     std::cerr << "rbd: "
               << (mod == at::ARGUMENT_MODIFIER_DEST ? prefix : std::string())
               << "group name was not specified" << std::endl;
-    return -EINVAL;
-  }
-
-  if (snap_name != nullptr && snap_name->empty()) {
-    std::cerr << "rbd: snapshot name was not specified" << std::endl;
     return -EINVAL;
   }
 
@@ -459,8 +441,8 @@ int get_pool_image_snapshot_names(const po::variables_map &vm,
 
   //Validate pool name while creating/renaming/copying/cloning/importing/etc
   if (spec_validation == SPEC_VALIDATION_FULL) {
-    std::regex pattern("^[^@/]+?$");
-    if ((pool_name != nullptr) && !std::regex_match (*pool_name, pattern)) {
+    boost::regex pattern("^[^@/]+?$");
+    if (!boost::regex_match (*pool_name, pattern)) {
       std::cerr << "rbd: invalid pool name '" << *pool_name << "'" << std::endl;
       return -EINVAL;
     }
@@ -639,8 +621,8 @@ int validate_snapshot_name(at::ArgumentModifier mod,
 
   if (spec_validation == SPEC_VALIDATION_SNAP) {
     // disallow "/" and "@" in snap name
-    std::regex pattern("^[^@/]*?$");
-    if (!std::regex_match (snap_name, pattern)) {
+    boost::regex pattern("^[^@/]*?$");
+    if (!boost::regex_match (snap_name, pattern)) {
       std::cerr << "rbd: invalid snap name '" << snap_name << "'" << std::endl;
       return -EINVAL;
     }
@@ -651,11 +633,12 @@ int validate_snapshot_name(at::ArgumentModifier mod,
 int get_image_options(const boost::program_options::variables_map &vm,
 		      bool get_format, librbd::ImageOptions *opts) {
   uint64_t order = 0, stripe_unit = 0, stripe_count = 0, object_size = 0;
-  uint64_t features = 0, features_clear = 0;
+  uint64_t features = 0, features_clear = 0, features_set = 0;
   std::string data_pool;
   bool order_specified = true;
   bool features_specified = false;
   bool features_clear_specified = false;
+  bool features_set_specified = false;
   bool stripe_specified = false;
 
   if (vm.count(at::IMAGE_ORDER)) {
@@ -664,7 +647,7 @@ int get_image_options(const boost::program_options::variables_map &vm,
 	      << std::endl;
   } else if (vm.count(at::IMAGE_OBJECT_SIZE)) {
     object_size = vm[at::IMAGE_OBJECT_SIZE].as<uint64_t>();
-    order = std::round(std::log2(object_size));
+    order = std::round(std::log2(object_size)); 
   } else {
     order_specified = false;
   }
@@ -761,6 +744,8 @@ int get_image_options(const boost::program_options::variables_map &vm,
   if (features_clear_specified) {
     opts->set(RBD_IMAGE_OPTION_FEATURES_CLEAR, features_clear);
   }
+  if (features_set_specified)
+    opts->set(RBD_IMAGE_OPTION_FEATURES_SET, features_set);
   if (stripe_specified) {
     opts->set(RBD_IMAGE_OPTION_STRIPE_UNIT, stripe_unit);
     opts->set(RBD_IMAGE_OPTION_STRIPE_COUNT, stripe_count);
@@ -769,11 +754,6 @@ int get_image_options(const boost::program_options::variables_map &vm,
     opts->set(RBD_IMAGE_OPTION_DATA_POOL, data_pool);
   }
   int r = get_journal_options(vm, opts);
-  if (r < 0) {
-    return r;
-  }
-
-  r = get_flatten_option(vm, opts);
   if (r < 0) {
     return r;
   }
@@ -816,15 +796,6 @@ int get_journal_options(const boost::program_options::variables_map &vm,
   return 0;
 }
 
-int get_flatten_option(const boost::program_options::variables_map &vm,
-                       librbd::ImageOptions *opts) {
-  if (vm.count(at::IMAGE_FLATTEN) && vm[at::IMAGE_FLATTEN].as<bool>()) {
-    uint64_t flatten = 1;
-    opts->set(RBD_IMAGE_OPTION_FLATTEN, flatten);
-  }
-  return 0;
-}
-
 int get_image_size(const boost::program_options::variables_map &vm,
                    uint64_t *size) {
   if (vm.count(at::IMAGE_SIZE) == 0) {
@@ -837,14 +808,11 @@ int get_image_size(const boost::program_options::variables_map &vm,
 }
 
 int get_path(const boost::program_options::variables_map &vm,
-             size_t *arg_index, std::string *path) {
-  if (vm.count(at::PATH)) {
+             const std::string &positional_path, std::string *path) {
+  if (!positional_path.empty()) {
+    *path = positional_path;
+  } else if (vm.count(at::PATH)) {
     *path = vm[at::PATH].as<std::string>();
-  } else {
-    *path = get_positional_argument(vm, *arg_index);
-    if (!path->empty()) {
-      ++(*arg_index);
-    }
   }
 
   if (path->empty()) {
@@ -1111,17 +1079,6 @@ bool check_if_image_spec_present(const po::variables_map &vm,
   }
 
   return false;
-}
-
-bool is_not_user_snap_namespace(librbd::Image* image,
-                                const librbd::snap_info_t &snap_info)
-{
-  librbd::snap_namespace_type_t namespace_type;
-  int r = image->snap_get_namespace_type(snap_info.id, &namespace_type);
-  if (r < 0) {
-    return false;
-  }
-  return namespace_type != RBD_SNAP_NAMESPACE_TYPE_USER;
 }
 
 } // namespace utils

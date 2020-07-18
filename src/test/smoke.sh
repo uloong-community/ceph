@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 
 source $CEPH_ROOT/qa/standalone/ceph-helpers.sh
 

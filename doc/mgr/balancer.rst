@@ -50,7 +50,7 @@ such that the percentage of PGs that are misplaced (i.e., that need to
 be moved) is below a threshold of (by default) 5%.  The
 ``max_misplaced`` threshold can be adjusted with::
 
-  ceph config set mgr mgr/balancer/max_misplaced .07   # 7%
+  ceph config-key set mgr/balancer/max_misplaced .07   # 7%
 
 
 Modes
@@ -128,6 +128,10 @@ The balancer can generate a plan, using the currently configured mode, with::
 The name is provided by the user and can be any useful identifying string.  The contents of a plan can be seen with::
 
   ceph balancer show <plan-name>
+
+All plans can be shown with::
+
+  ceph balancer ls
 
 Old plans can be discarded with::
 

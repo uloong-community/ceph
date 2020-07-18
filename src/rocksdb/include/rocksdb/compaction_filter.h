@@ -1,7 +1,7 @@
 // Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+// This source code is licensed under the BSD-style license found in the
+// LICENSE file in the root directory of this source tree. An additional grant
+// of patent rights can be found in the PATENTS file in the same directory.
 // Copyright (c) 2013 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file. See the AUTHORS file for names of contributors.
@@ -36,7 +36,6 @@ class CompactionFilter {
   enum ValueType {
     kValue,
     kMergeOperand,
-    kBlobIndex,  // used internally by BlobDB.
   };
 
   enum class Decision {
@@ -94,10 +93,12 @@ class CompactionFilter {
   // be used by a single thread that is doing the compaction run, and this
   // call does not need to be thread-safe.  However, multiple filters may be
   // in existence and operating concurrently.
-  virtual bool Filter(int /*level*/, const Slice& /*key*/,
-                      const Slice& /*existing_value*/,
-                      std::string* /*new_value*/,
-                      bool* /*value_changed*/) const {
+  //
+  // The last paragraph is not true if you set max_subcompactions to more than
+  // 1. In that case, subcompaction from multiple threads may call a single
+  // CompactionFilter concurrently.
+  virtual bool Filter(int level, const Slice& key, const Slice& existing_value,
+                      std::string* new_value, bool* value_changed) const {
     return false;
   }
 
@@ -110,8 +111,8 @@ class CompactionFilter {
   // may not realize there is a write conflict and may allow a Transaction to
   // Commit that should have failed.  Instead, it is better to implement any
   // Merge filtering inside the MergeOperator.
-  virtual bool FilterMergeOperand(int /*level*/, const Slice& /*key*/,
-                                  const Slice& /*operand*/) const {
+  virtual bool FilterMergeOperand(int level, const Slice& key,
+                                  const Slice& operand) const {
     return false;
   }
 
@@ -134,19 +135,19 @@ class CompactionFilter {
   //      *skip_until <= key is treated the same as Decision::kKeep
   //      (since the range [key, *skip_until) is empty).
   //
-  //      Caveats:
-  //       - The keys are skipped even if there are snapshots containing them,
-  //         as if IgnoreSnapshots() was true; i.e. values removed
-  //         by kRemoveAndSkipUntil can disappear from a snapshot - beware
-  //         if you're using TransactionDB or DB::GetSnapshot().
-  //       - If value for a key was overwritten or merged into (multiple Put()s
-  //         or Merge()s), and compaction filter skips this key with
-  //         kRemoveAndSkipUntil, it's possible that it will remove only
-  //         the new value, exposing the old value that was supposed to be
-  //         overwritten.
-  //       - Doesn't work with PlainTableFactory in prefix mode.
-  //       - If you use kRemoveAndSkipUntil, consider also reducing
-  //         compaction_readahead_size option.
+  //      The keys are skipped even if there are snapshots containing them,
+  //      as if IgnoreSnapshots() was true; i.e. values removed
+  //      by kRemoveAndSkipUntil can disappear from a snapshot - beware
+  //      if you're using TransactionDB or DB::GetSnapshot().
+  //
+  //      Another warning: if value for a key was overwritten or merged into
+  //      (multiple Put()s or Merge()s), and compaction filter skips this key
+  //      with kRemoveAndSkipUntil, it's possible that it will remove only
+  //      the new value, exposing the old value that was supposed to be
+  //      overwritten.
+  //
+  //      If you use kRemoveAndSkipUntil, consider also reducing
+  //      compaction_readahead_size option.
   //
   // Note: If you are using a TransactionDB, it is not recommended to filter
   // out or modify merge operands (ValueType::kMergeOperand).
@@ -156,7 +157,7 @@ class CompactionFilter {
   // MergeOperator.
   virtual Decision FilterV2(int level, const Slice& key, ValueType value_type,
                             const Slice& existing_value, std::string* new_value,
-                            std::string* /*skip_until*/) const {
+                            std::string* skip_until) const {
     switch (value_type) {
       case ValueType::kValue: {
         bool value_changed = false;
@@ -170,8 +171,6 @@ class CompactionFilter {
         bool rv = FilterMergeOperand(level, key, existing_value);
         return rv ? Decision::kRemove : Decision::kKeep;
       }
-      case ValueType::kBlobIndex:
-        return Decision::kKeep;
     }
     assert(false);
     return Decision::kKeep;
@@ -183,7 +182,7 @@ class CompactionFilter {
   // will be called even if the keys were written before the last snapshot.
   // This behavior is to be used only when we want to delete a set of keys
   // irrespective of snapshots. In particular, care should be taken
-  // to understand that the values of these keys will change even if we are
+  // to understand that the values of thesekeys will change even if we are
   // using a snapshot.
   virtual bool IgnoreSnapshots() const { return false; }
 

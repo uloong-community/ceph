@@ -14,6 +14,7 @@
  *
  */
 
+#include "include/compat.h"
 #include "common/errno.h"
 #include "Event.h"
 
@@ -41,7 +42,7 @@ class C_handle_notify : public EventCallback {
 
  public:
   C_handle_notify(EventCenter *c, CephContext *cc): center(c), cct(cc) {}
-  void do_request(uint64_t fd_or_id) override {
+  void do_request(int fd_or_id) override {
     char c[256];
     int r = 0;
     do {
@@ -141,9 +142,10 @@ int EventCenter::init(int n, unsigned i, const std::string &t)
     return 0;
 
   int fds[2];
-  if (pipe(fds) < 0) {
-    lderr(cct) << __func__ << " can't create notify pipe" << dendl;
-    return -errno;
+  if (pipe_cloexec(fds) < 0) {
+    int e = errno;
+    lderr(cct) << __func__ << " can't create notify pipe: " << cpp_strerror(e) << dendl;
+    return -e;
   }
 
   notify_receive_fd = fds[0];
@@ -171,8 +173,7 @@ EventCenter::~EventCenter()
       external_events.pop_front();
     }
   }
-  time_events.clear();
-  //assert(time_events.empty());
+  assert(time_events.empty());
 
   if (notify_receive_fd >= 0)
     ::close(notify_receive_fd);
@@ -190,9 +191,8 @@ void EventCenter::set_owner()
   owner = pthread_self();
   ldout(cct, 2) << __func__ << " idx=" << idx << " owner=" << owner << dendl;
   if (!global_centers) {
-    global_centers = &cct->lookup_or_create_singleton_object<
-      EventCenter::AssociatedCenters>(
-	"AsyncMessenger::EventCenter::global_center::" + type, true);
+    cct->lookup_or_create_singleton_object<EventCenter::AssociatedCenters>(
+        global_centers, "AsyncMessenger::EventCenter::global_center::"+type);
     assert(global_centers);
     global_centers->centers[idx] = this;
     if (driver->need_wakeup()) {
@@ -232,8 +232,6 @@ int EventCenter::create_file_event(int fd, int mask, EventCallbackRef ctxt)
     // Actually we don't allow any failed error code, caller doesn't prepare to
     // handle error status. So now we need to assert failure here. In practice,
     // add_event shouldn't report error, otherwise it must be a innermost bug!
-    lderr(cct) << __func__ << " add event failed, ret=" << r << " fd=" << fd
-               << " mask=" << mask << " original mask is " << event->mask << dendl;
     assert(0 == "BUG!");
     return r;
   }
@@ -359,7 +357,7 @@ int EventCenter::process_time_events()
   return processed;
 }
 
-int EventCenter::process_events(unsigned timeout_microseconds,  ceph::timespan *working_dur)
+int EventCenter::process_events(int timeout_microseconds,  ceph::timespan *working_dur)
 {
   struct timeval tv;
   int numevents;
@@ -432,12 +430,12 @@ int EventCenter::process_events(unsigned timeout_microseconds,  ceph::timespan *
     cur_process.swap(external_events);
     external_num_events.store(0);
     external_lock.unlock();
-    numevents += cur_process.size();
     while (!cur_process.empty()) {
       EventCallbackRef e = cur_process.front();
       ldout(cct, 30) << __func__ << " do " << e << dendl;
       e->do_request(0);
       cur_process.pop_front();
+      numevents++;
     }
   }
 

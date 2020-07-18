@@ -138,21 +138,17 @@ rule compile-fail-iostreams ( sources * : requirements * : target-name ? ) {
       if ! $(NO_BZIP2)
       {     
           all-tests += [ test-iostreams 
-                    bzip2_test.cpp ../build//boost_iostreams :
-                    [ ac.check-library /bzip2//bzip2 : : <build>no ] ] ;
+                    bzip2_test.cpp ../build//boost_iostreams ] ;
       }
       if ! $(NO_ZLIB)
       {              
           all-tests += 
               [ test-iostreams 
-                    write_failure_test.cpp ../build//boost_iostreams :
-                    [ ac.check-library /zlib//zlib : : <build>no ] ]
+                    write_failure_test.cpp ../build//boost_iostreams ]
               [ test-iostreams 
-                    gzip_test.cpp ../build//boost_iostreams :
-                    [ ac.check-library /zlib//zlib : : <build>no ] ]
+                    gzip_test.cpp ../build//boost_iostreams ]
               [ test-iostreams 
-                    zlib_test.cpp ../build//boost_iostreams :
-                    [ ac.check-library /zlib//zlib : : <build>no ] ] ;
+                    zlib_test.cpp ../build//boost_iostreams ] ;
       }
       if ! $(NO_LZMA)
       {

@@ -16,8 +16,7 @@ namespace util {
 
 int C_DecodeTag::decode(bufferlist::iterator *it, TagData *tag_data) {
   try {
-    using ceph::decode;
-    decode(*tag_data, *it);
+    ::decode(*tag_data, *it);
   } catch (const buffer::error &err) {
     return -EBADMSG;
   }

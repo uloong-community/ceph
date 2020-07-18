@@ -17,15 +17,13 @@
 
 #include "messages/PaxosServiceMessage.h"
 #include "mon/MonCommand.h"
-#include "mon/MgrMap.h"
 
 #include "include/types.h"
 
 
-
 class MMgrBeacon : public PaxosServiceMessage {
 
-  static const int HEAD_VERSION = 7;
+  static const int HEAD_VERSION = 6;
   static const int COMPAT_VERSION = 1;
 
 protected:
@@ -34,17 +32,14 @@ protected:
   bool available;
   std::string name;
   uuid_d fsid;
+  std::set<std::string> available_modules;
+  map<string,string> metadata; ///< misc metadata about this osd
 
   // From active daemon to populate MgrMap::services
   std::map<std::string, std::string> services;
 
   // Only populated during activation
   std::vector<MonCommand> command_descs;
-
-  // Information about the modules found locally on this daemon
-  std::vector<MgrMap::ModuleInfo> modules;
-
-  map<string,string> metadata; ///< misc metadata about this osd
 
 public:
   MMgrBeacon()
@@ -55,11 +50,11 @@ public:
 
   MMgrBeacon(const uuid_d& fsid_, uint64_t gid_, const std::string &name_,
              entity_addr_t server_addr_, bool available_,
-	     std::vector<MgrMap::ModuleInfo>&& modules_,
-	     map<string,string>&& metadata_)
+	     const std::set<std::string>& module_list,
+	     map<string,string>&& metadata)
     : PaxosServiceMessage(MSG_MGR_BEACON, 0, HEAD_VERSION, COMPAT_VERSION),
       gid(gid_), server_addr(server_addr_), available(available_), name(name_),
-      fsid(fsid_), modules(std::move(modules_)), metadata(std::move(metadata_))
+      fsid(fsid_), available_modules(module_list), metadata(std::move(metadata))
   {
   }
 
@@ -68,7 +63,7 @@ public:
   bool get_available() const { return available; }
   const std::string& get_name() const { return name; }
   const uuid_d& get_fsid() const { return fsid; }
-  std::vector<MgrMap::ModuleInfo>& get_modules() { return modules; }
+  std::set<std::string>& get_available_modules() { return available_modules; }
   const std::map<std::string,std::string>& get_metadata() const {
     return metadata;
   }
@@ -92,11 +87,6 @@ public:
     return command_descs;
   }
 
-  const std::vector<MgrMap::ModuleInfo> &get_available_modules() const
-  {
-    return modules;
-  }
-
 private:
   ~MMgrBeacon() override {}
 
@@ -111,66 +101,40 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
     paxos_encode();
-
-    encode(server_addr, payload, features);
-    encode(gid, payload);
-    encode(available, payload);
-    encode(name, payload);
-    encode(fsid, payload);
-
-    // Fill out old-style list of module names (deprecated by
-    // later field of full ModuleInfos)
-    std::set<std::string> module_names;
-    for (const auto &info : modules) {
-      module_names.insert(info.name);
-    }
-    encode(module_names, payload);
-
-    encode(command_descs, payload);
-    encode(metadata, payload);
-    encode(services, payload);
-
-    encode(modules, payload);
+    ::encode(server_addr, payload, features);
+    ::encode(gid, payload);
+    ::encode(available, payload);
+    ::encode(name, payload);
+    ::encode(fsid, payload);
+    ::encode(available_modules, payload);
+    ::encode(command_descs, payload);
+    ::encode(metadata, payload);
+    ::encode(services, payload);
   }
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
     paxos_decode(p);
-    decode(server_addr, p);
-    decode(gid, p);
-    decode(available, p);
-    decode(name, p);
+    ::decode(server_addr, p);
+    ::decode(gid, p);
+    ::decode(available, p);
+    ::decode(name, p);
     if (header.version >= 2) {
-      decode(fsid, p);
+      ::decode(fsid, p);
     }
     if (header.version >= 3) {
-      std::set<std::string> module_name_list;
-      decode(module_name_list, p);
-      // Only need to unpack this field if we won't have the full
-      // ModuleInfo structures added in v7
-      if (header.version < 7) {
-        for (const auto &i : module_name_list) {
-          MgrMap::ModuleInfo info;
-          info.name = i;
-          modules.push_back(std::move(info));
-        }
-      }
+      ::decode(available_modules, p);
     }
     if (header.version >= 4) {
-      decode(command_descs, p);
+      ::decode(command_descs, p);
     }
     if (header.version >= 5) {
-      decode(metadata, p);
+      ::decode(metadata, p);
     }
     if (header.version >= 6) {
-      decode(services, p);
-    }
-    if (header.version >= 7) {
-      decode(modules, p);
+      ::decode(services, p);
     }
   }
 };
-
 
 #endif

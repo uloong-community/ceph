@@ -20,16 +20,14 @@
 
 #include <iosfwd>
 #include <iomanip>
+using namespace std;
 
-#include "include/rados.h"
 #include "include/unordered_map.h"
 
 #include "hash.h"
 #include "encoding.h"
 #include "ceph_hash.h"
 #include "cmp.h"
-
-using namespace std;
 
 struct object_t {
   string name;
@@ -48,12 +46,10 @@ struct object_t {
   }
   
   void encode(bufferlist &bl) const {
-    using ceph::encode;
-    encode(name, bl);
+    ::encode(name, bl);
   }
   void decode(bufferlist::iterator &bl) {
-    using ceph::decode;
-    decode(name, bl);
+    ::decode(name, bl);
   }
 };
 WRITE_CLASS_ENCODER(object_t)
@@ -168,14 +164,12 @@ struct sobject_t {
   }
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(oid, bl);
-    encode(snap, bl);
+    ::encode(oid, bl);
+    ::encode(snap, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(oid, bl);
-    decode(snap, bl);
+    ::decode(oid, bl);
+    ::decode(snap, bl);
   }
 };
 WRITE_CLASS_ENCODER(sobject_t)

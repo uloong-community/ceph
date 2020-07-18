@@ -37,7 +37,7 @@ class SpecialTimeEnv : public EnvWrapper {
   }
 
  private:
-  int64_t current_time_ = 0;
+  int64_t current_time_;
 };
 
 class DateTieredTest : public testing::Test {

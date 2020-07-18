@@ -14,13 +14,13 @@ namespace rbd {
 
 class Shell {
 public:
+  typedef std::vector<const char *> Arguments;
   typedef std::vector<std::string> CommandSpec;
 
   struct Action {
     typedef void (*GetArguments)(boost::program_options::options_description *,
                                  boost::program_options::options_description *);
-    typedef int (*Execute)(const boost::program_options::variables_map &,
-                           const std::vector<std::string> &);
+    typedef int (*Execute)(const boost::program_options::variables_map &);
 
     CommandSpec command_spec;
     CommandSpec alias_command_spec;
@@ -49,7 +49,7 @@ public:
     }
   };
 
-  int execute(int argc, const char **argv);
+  int execute(const Arguments &argument);
 
 private:
   static std::vector<Action *>& get_actions();

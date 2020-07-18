@@ -1,7 +1,7 @@
 // Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+// This source code is licensed under the BSD-style license found in the
+// LICENSE file in the root directory of this source tree. An additional grant
+// of patent rights can be found in the PATENTS file in the same directory.
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -35,10 +35,7 @@
 
 #if defined(ZSTD)
 #include <zstd.h>
-#if ZSTD_VERSION_NUMBER >= 800  // v0.8.0+
-#include <zdict.h>
-#endif  // ZSTD_VERSION_NUMBER >= 800
-#endif  // ZSTD
+#endif
 
 #if defined(XPRESS)
 #include "port/xpress.h"
@@ -49,58 +46,51 @@ namespace rocksdb {
 inline bool Snappy_Supported() {
 #ifdef SNAPPY
   return true;
-#else
-  return false;
 #endif
+  return false;
 }
 
 inline bool Zlib_Supported() {
 #ifdef ZLIB
   return true;
-#else
-  return false;
 #endif
+  return false;
 }
 
 inline bool BZip2_Supported() {
 #ifdef BZIP2
   return true;
-#else
-  return false;
 #endif
+  return false;
 }
 
 inline bool LZ4_Supported() {
 #ifdef LZ4
   return true;
-#else
-  return false;
 #endif
+  return false;
 }
 
 inline bool XPRESS_Supported() {
 #ifdef XPRESS
   return true;
-#else
-  return false;
 #endif
+  return false;
 }
 
 inline bool ZSTD_Supported() {
 #ifdef ZSTD
   // ZSTD format is finalized since version 0.8.0.
   return (ZSTD_versionNumber() >= 800);
-#else
-  return false;
 #endif
+  return false;
 }
 
 inline bool ZSTDNotFinal_Supported() {
 #ifdef ZSTD
   return true;
-#else
-  return false;
 #endif
+  return false;
 }
 
 inline bool CompressionTypeSupported(CompressionType compression_type) {
@@ -146,9 +136,8 @@ inline std::string CompressionTypeToString(CompressionType compression_type) {
     case kXpressCompression:
       return "Xpress";
     case kZSTD:
-      return "ZSTD";
     case kZSTDNotFinalCompression:
-      return "ZSTDNotFinal";
+      return "ZSTD";
     default:
       assert(false);
       return "";
@@ -162,18 +151,17 @@ inline std::string CompressionTypeToString(CompressionType compression_type) {
 // 2 -- Zlib, BZip2 and LZ4 encode decompressed size as Varint32 just before the
 // start of compressed block. Snappy format is the same as version 1.
 
-inline bool Snappy_Compress(const CompressionOptions& /*opts*/,
-                            const char* input, size_t length,
-                            ::std::string* output) {
+inline bool Snappy_Compress(const CompressionOptions& opts, const char* input,
+                            size_t length, ::std::string* output) {
 #ifdef SNAPPY
   output->resize(snappy::MaxCompressedLength(length));
   size_t outlen;
   snappy::RawCompress(input, length, &(*output)[0], &outlen);
   output->resize(outlen);
   return true;
-#else
-  return false;
 #endif
+
+  return false;
 }
 
 inline bool Snappy_GetUncompressedLength(const char* input, size_t length,
@@ -285,9 +273,8 @@ inline bool Zlib_Compress(const CompressionOptions& opts,
 
   deflateEnd(&_stream);
   return compressed;
-#else
-  return false;
 #endif
+  return false;
 }
 
 // compress_format_version == 1 -- decompressed size is not included in the
@@ -385,18 +372,19 @@ inline char* Zlib_Uncompress(const char* input_data, size_t input_length,
   *decompress_size = static_cast<int>(output_len - _stream.avail_out);
   inflateEnd(&_stream);
   return output;
-#else
-  return nullptr;
 #endif
+
+  return nullptr;
 }
 
 // compress_format_version == 1 -- decompressed size is not included in the
 // block header
 // compress_format_version == 2 -- decompressed size is included in the block
 // header in varint32 format
-inline bool BZip2_Compress(const CompressionOptions& /*opts*/,
-                           uint32_t compress_format_version, const char* input,
-                           size_t length, ::std::string* output) {
+inline bool BZip2_Compress(const CompressionOptions& opts,
+                           uint32_t compress_format_version,
+                           const char* input, size_t length,
+                           ::std::string* output) {
 #ifdef BZIP2
   if (length > std::numeric_limits<uint32_t>::max()) {
     // Can't compress more than 4GB
@@ -443,9 +431,8 @@ inline bool BZip2_Compress(const CompressionOptions& /*opts*/,
 
   BZ2_bzCompressEnd(&_stream);
   return compressed;
-#else
-  return false;
 #endif
+  return false;
 }
 
 // compress_format_version == 1 -- decompressed size is not included in the
@@ -523,9 +510,8 @@ inline char* BZip2_Uncompress(const char* input_data, size_t input_length,
   *decompress_size = static_cast<int>(output_len - _stream.avail_out);
   BZ2_bzDecompressEnd(&_stream);
   return output;
-#else
-  return nullptr;
 #endif
+  return nullptr;
 }
 
 // compress_format_version == 1 -- decompressed size is included in the
@@ -534,7 +520,7 @@ inline char* BZip2_Uncompress(const char* input_data, size_t input_length,
 // header in varint32 format
 // @param compression_dict Data for presetting the compression library's
 //    dictionary.
-inline bool LZ4_Compress(const CompressionOptions& /*opts*/,
+inline bool LZ4_Compress(const CompressionOptions& opts,
                          uint32_t compress_format_version, const char* input,
                          size_t length, ::std::string* output,
                          const Slice compression_dict = Slice()) {
@@ -587,9 +573,8 @@ inline bool LZ4_Compress(const CompressionOptions& /*opts*/,
   }
   output->resize(static_cast<size_t>(output_header_len + outlen));
   return true;
-#else  // LZ4
+#endif  // LZ4
   return false;
-#endif
 }
 
 // compress_format_version == 1 -- decompressed size is included in the
@@ -644,9 +629,8 @@ inline char* LZ4_Uncompress(const char* input_data, size_t input_length,
   }
   assert(*decompress_size == static_cast<int>(output_len));
   return output;
-#else  // LZ4
+#endif  // LZ4
   return nullptr;
-#endif
 }
 
 // compress_format_version == 1 -- decompressed size is included in the
@@ -717,36 +701,24 @@ inline bool LZ4HC_Compress(const CompressionOptions& opts,
   }
   output->resize(static_cast<size_t>(output_header_len + outlen));
   return true;
-#else  // LZ4
+#endif  // LZ4
   return false;
-#endif
 }
 
+inline bool XPRESS_Compress(const char* input, size_t length, std::string* output) {
 #ifdef XPRESS
-inline bool XPRESS_Compress(const char* input, size_t length,
-                            std::string* output) {
   return port::xpress::Compress(input, length, output);
-}
-#else
-inline bool XPRESS_Compress(const char* /*input*/, size_t /*length*/,
-                            std::string* /*output*/) {
+#endif
   return false;
 }
-#endif
 
+inline char* XPRESS_Uncompress(const char* input_data, size_t input_length,
+  int* decompress_size) {
 #ifdef XPRESS
-inline char* XPRESS_Uncompress(const char* input_data,
-                               size_t input_length,
-                               int* decompress_size) {
   return port::xpress::Decompress(input_data, input_length, decompress_size);
-}
-#else
-inline char* XPRESS_Uncompress(const char* /*input_data*/,
-                               size_t /*input_length*/,
-                               int* /*decompress_size*/) {
+#endif
   return nullptr;
 }
-#endif
 
 
 // @param compression_dict Data for presetting the compression library's
@@ -781,9 +753,8 @@ inline bool ZSTD_Compress(const CompressionOptions& opts, const char* input,
   }
   output->resize(output_header_len + outlen);
   return true;
-#else // ZSTD
-  return false;
 #endif
+  return false;
 }
 
 // @param compression_dict Data for presetting the compression library's
@@ -813,47 +784,8 @@ inline char* ZSTD_Uncompress(const char* input_data, size_t input_length,
   assert(actual_output_length == output_len);
   *decompress_size = static_cast<int>(actual_output_length);
   return output;
-#else // ZSTD
-  return nullptr;
 #endif
-}
-
-inline std::string ZSTD_TrainDictionary(const std::string& samples,
-                                        const std::vector<size_t>& sample_lens,
-                                        size_t max_dict_bytes) {
-  // Dictionary trainer is available since v0.6.1, but ZSTD was marked stable
-  // only since v0.8.0. For now we enable the feature in stable versions only.
-#if ZSTD_VERSION_NUMBER >= 800  // v0.8.0+
-  std::string dict_data(max_dict_bytes, '\0');
-  size_t dict_len = ZDICT_trainFromBuffer(
-      &dict_data[0], max_dict_bytes, &samples[0], &sample_lens[0],
-      static_cast<unsigned>(sample_lens.size()));
-  if (ZDICT_isError(dict_len)) {
-    return "";
-  }
-  assert(dict_len <= max_dict_bytes);
-  dict_data.resize(dict_len);
-  return dict_data;
-#else   // up to v0.7.x
-  assert(false);
-  return "";
-#endif  // ZSTD_VERSION_NUMBER >= 800
-}
-
-inline std::string ZSTD_TrainDictionary(const std::string& samples,
-                                        size_t sample_len_shift,
-                                        size_t max_dict_bytes) {
-  // Dictionary trainer is available since v0.6.1, but ZSTD was marked stable
-  // only since v0.8.0. For now we enable the feature in stable versions only.
-#if ZSTD_VERSION_NUMBER >= 800  // v0.8.0+
-  // skips potential partial sample at the end of "samples"
-  size_t num_samples = samples.size() >> sample_len_shift;
-  std::vector<size_t> sample_lens(num_samples, size_t(1) << sample_len_shift);
-  return ZSTD_TrainDictionary(samples, sample_lens, max_dict_bytes);
-#else   // up to v0.7.x
-  assert(false);
-  return "";
-#endif  // ZSTD_VERSION_NUMBER >= 800
+  return nullptr;
 }
 
 }  // namespace rocksdb

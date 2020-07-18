@@ -57,7 +57,7 @@
     try {					\
       if (failed) {				\
 	r = cleanup();				\
-	ceph_assert(r == 0);				\
+	assert(r == 0);				\
       }						\
       { x }					\
       out:					\

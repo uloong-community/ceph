@@ -39,8 +39,9 @@ public:
       assert(!is_on_list());
     }
 
-    item(const item& other) = delete;
-    const item& operator= (const item& right) = delete;
+    // no copying!
+    item(const item& other);
+    const item& operator= (const item& right);
 
     
     bool empty() const { return _prev == this; }

@@ -35,25 +35,8 @@ class websocket_test_suite
     , public test::enable_yield_to
 {
 public:
-    template<bool deflateSupported>
-    using ws_type_t =
-        websocket::stream<test::stream&, deflateSupported>;
-
     using ws_type =
         websocket::stream<test::stream&>;
-
-    struct move_only_handler
-    {
-        move_only_handler() = default;
-        move_only_handler(move_only_handler&&) = default;
-        move_only_handler(move_only_handler const&) = delete;
-
-        template<class... Args>
-        void
-        operator()(Args&&...) const
-        {
-        }
-    };
 
     enum class kind
     {
@@ -320,7 +303,7 @@ public:
             , limit);
     }
 
-    template<bool deflateSupported = true, class Test>
+    template<class Test>
     void
     doTest(
         permessage_deflate const& pmd,
@@ -337,7 +320,7 @@ public:
             {
                 test::fail_counter fc{n};
                 test::stream ts{ioc_, fc};
-                ws_type_t<deflateSupported> ws{ts};
+                ws_type ws{ts};
                 ws.set_option(pmd);
 
                 echo_server es{log, i==1 ?
@@ -498,171 +481,146 @@ public:
 
     struct SyncClient
     {
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        accept(
-            stream<NextLayer, deflateSupported>& ws) const
+        accept(stream<NextLayer>& ws) const
         {
             ws.accept();
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Buffers>
+        template<class NextLayer, class Buffers>
         typename std::enable_if<
             ! http::detail::is_header<Buffers>::value>::type
-        accept(stream<NextLayer, deflateSupported>& ws,
+        accept(stream<NextLayer>& ws,
             Buffers const& buffers) const
         {
             ws.accept(buffers);
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        accept(
-            stream<NextLayer, deflateSupported>& ws,
+        accept(stream<NextLayer>& ws,
             http::request<http::empty_body> const& req) const
         {
             ws.accept(req);
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Decorator>
+        template<class NextLayer, class Decorator>
         void
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             Decorator const& d) const
         {
             ws.accept_ex(d);
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
+        template<class NextLayer,
             class Buffers, class Decorator>
         typename std::enable_if<
             ! http::detail::is_header<Buffers>::value>::type
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             Buffers const& buffers,
-            Decorator const& d) const
+                Decorator const& d) const
         {
             ws.accept_ex(buffers, d);
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Decorator>
+        template<class NextLayer, class Decorator>
         void
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             http::request<http::empty_body> const& req,
-            Decorator const& d) const
+                Decorator const& d) const
         {
             ws.accept_ex(req, d);
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
+        template<class NextLayer,
             class Buffers, class Decorator>
         void
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             http::request<http::empty_body> const& req,
-            Buffers const& buffers,
-            Decorator const& d) const
+                Buffers const& buffers,
+                    Decorator const& d) const
         {
             ws.accept_ex(req, buffers, d);
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        handshake(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake(stream<NextLayer>& ws,
             string_view uri,
-            string_view path) const
+                string_view path) const
         {
             ws.handshake(uri, path);
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        handshake(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake(stream<NextLayer>& ws,
             response_type& res,
-            string_view uri,
-            string_view path) const
+                string_view uri,
+                    string_view path) const
         {
             ws.handshake(res, uri, path);
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Decorator>
+        template<class NextLayer, class Decorator>
         void
-        handshake_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake_ex(stream<NextLayer>& ws,
             string_view uri,
-            string_view path,
-            Decorator const& d) const
+                string_view path,
+                    Decorator const& d) const
         {
             ws.handshake_ex(uri, path, d);
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Decorator>
+        template<class NextLayer, class Decorator>
         void
-        handshake_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake_ex(stream<NextLayer>& ws,
             response_type& res,
-            string_view uri,
-            string_view path,
-            Decorator const& d) const
+                string_view uri,
+                    string_view path,
+                        Decorator const& d) const
         {
             ws.handshake_ex(res, uri, path, d);
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        ping(stream<NextLayer, deflateSupported>& ws,
+        ping(stream<NextLayer>& ws,
             ping_data const& payload) const
         {
             ws.ping(payload);
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        pong(stream<NextLayer, deflateSupported>& ws,
+        pong(stream<NextLayer>& ws,
             ping_data const& payload) const
         {
             ws.pong(payload);
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        close(stream<NextLayer, deflateSupported>& ws,
+        close(stream<NextLayer>& ws,
             close_reason const& cr) const
         {
             ws.close(cr);
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class DynamicBuffer>
+            class NextLayer, class DynamicBuffer>
         std::size_t
-        read(stream<NextLayer, deflateSupported>& ws,
+        read(stream<NextLayer>& ws,
             DynamicBuffer& buffer) const
         {
             return ws.read(buffer);
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class DynamicBuffer>
+            class NextLayer, class DynamicBuffer>
         std::size_t
-        read_some(
-            stream<NextLayer, deflateSupported>& ws,
+        read_some(stream<NextLayer>& ws,
             std::size_t limit,
             DynamicBuffer& buffer) const
         {
@@ -670,45 +628,36 @@ public:
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class MutableBufferSequence>
+            class NextLayer, class MutableBufferSequence>
         std::size_t
-        read_some(
-            stream<NextLayer, deflateSupported>& ws,
+        read_some(stream<NextLayer>& ws,
             MutableBufferSequence const& buffers) const
         {
             return ws.read_some(buffers);
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class ConstBufferSequence>
+            class NextLayer, class ConstBufferSequence>
         std::size_t
-        write(
-            stream<NextLayer, deflateSupported>& ws,
+        write(stream<NextLayer>& ws,
             ConstBufferSequence const& buffers) const
         {
             return ws.write(buffers);
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class ConstBufferSequence>
+            class NextLayer, class ConstBufferSequence>
         std::size_t
-        write_some(
-            stream<NextLayer, deflateSupported>& ws,
-            bool fin,
+        write_some(stream<NextLayer>& ws, bool fin,
             ConstBufferSequence const& buffers) const
         {
             return ws.write_some(fin, buffers);
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class ConstBufferSequence>
+            class NextLayer, class ConstBufferSequence>
         std::size_t
-        write_raw(
-            stream<NextLayer, deflateSupported>& ws,
+        write_raw(stream<NextLayer>& ws,
             ConstBufferSequence const& buffers) const
         {
             return boost::asio::write(
@@ -729,9 +678,9 @@ public:
         {
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        accept(stream<NextLayer, deflateSupported>& ws) const
+        accept(stream<NextLayer>& ws) const
         {
             error_code ec;
             ws.async_accept(yield_[ec]);
@@ -739,13 +688,10 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Buffers>
+        template<class NextLayer, class Buffers>
         typename std::enable_if<
             ! http::detail::is_header<Buffers>::value>::type
-        accept(
-            stream<NextLayer, deflateSupported>& ws,
+        accept(stream<NextLayer>& ws,
             Buffers const& buffers) const
         {
             error_code ec;
@@ -754,10 +700,9 @@ public:
                 throw system_error{ec};
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        accept(
-            stream<NextLayer, deflateSupported>& ws,
+        accept(stream<NextLayer>& ws,
             http::request<http::empty_body> const& req) const
         {
             error_code ec;
@@ -766,12 +711,10 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
+        template<class NextLayer,
             class Decorator>
         void
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             Decorator const& d) const
         {
             error_code ec;
@@ -780,15 +723,13 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
+        template<class NextLayer,
             class Buffers, class Decorator>
         typename std::enable_if<
             ! http::detail::is_header<Buffers>::value>::type
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             Buffers const& buffers,
-            Decorator const& d) const
+                Decorator const& d) const
         {
             error_code ec;
             ws.async_accept_ex(buffers, d, yield_[ec]);
@@ -796,14 +737,11 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Decorator>
+        template<class NextLayer, class Decorator>
         void
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             http::request<http::empty_body> const& req,
-            Decorator const& d) const
+                Decorator const& d) const
         {
             error_code ec;
             ws.async_accept_ex(req, d, yield_[ec]);
@@ -811,15 +749,13 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
+        template<class NextLayer,
             class Buffers, class Decorator>
         void
-        accept_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        accept_ex(stream<NextLayer>& ws,
             http::request<http::empty_body> const& req,
-            Buffers const& buffers,
-            Decorator const& d) const
+                Buffers const& buffers,
+                    Decorator const& d) const
         {
             error_code ec;
             ws.async_accept_ex(
@@ -828,13 +764,11 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        handshake(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake(stream<NextLayer>& ws,
             string_view uri,
-            string_view path) const
+                string_view path) const
         {
             error_code ec;
             ws.async_handshake(
@@ -843,13 +777,12 @@ public:
                 throw system_error{ec};
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        handshake(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake(stream<NextLayer>& ws,
             response_type& res,
-            string_view uri,
-            string_view path) const
+                string_view uri,
+                    string_view path) const
         {
             error_code ec;
             ws.async_handshake(
@@ -858,15 +791,12 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Decorator>
+        template<class NextLayer, class Decorator>
         void
-        handshake_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake_ex(stream<NextLayer>& ws,
             string_view uri,
-            string_view path,
-            Decorator const &d) const
+                string_view path,
+                    Decorator const &d) const
         {
             error_code ec;
             ws.async_handshake_ex(
@@ -875,16 +805,13 @@ public:
                 throw system_error{ec};
         }
 
-        template<
-            class NextLayer, bool deflateSupported,
-            class Decorator>
+        template<class NextLayer, class Decorator>
         void
-        handshake_ex(
-            stream<NextLayer, deflateSupported>& ws,
+        handshake_ex(stream<NextLayer>& ws,
             response_type& res,
-            string_view uri,
-            string_view path,
-            Decorator const &d) const
+                string_view uri,
+                    string_view path,
+                        Decorator const &d) const
         {
             error_code ec;
             ws.async_handshake_ex(
@@ -893,10 +820,9 @@ public:
                 throw system_error{ec};
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        ping(
-            stream<NextLayer, deflateSupported>& ws,
+        ping(stream<NextLayer>& ws,
             ping_data const& payload) const
         {
             error_code ec;
@@ -905,10 +831,9 @@ public:
                 throw system_error{ec};
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        pong(
-            stream<NextLayer, deflateSupported>& ws,
+        pong(stream<NextLayer>& ws,
             ping_data const& payload) const
         {
             error_code ec;
@@ -917,10 +842,9 @@ public:
                 throw system_error{ec};
         }
 
-        template<class NextLayer, bool deflateSupported>
+        template<class NextLayer>
         void
-        close(
-            stream<NextLayer, deflateSupported>& ws,
+        close(stream<NextLayer>& ws,
             close_reason const& cr) const
         {
             error_code ec;
@@ -930,11 +854,9 @@ public:
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class DynamicBuffer>
+            class NextLayer, class DynamicBuffer>
         std::size_t
-        read(
-            stream<NextLayer, deflateSupported>& ws,
+        read(stream<NextLayer>& ws,
             DynamicBuffer& buffer) const
         {
             error_code ec;
@@ -946,11 +868,9 @@ public:
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class DynamicBuffer>
+            class NextLayer, class DynamicBuffer>
         std::size_t
-        read_some(
-            stream<NextLayer, deflateSupported>& ws,
+        read_some(stream<NextLayer>& ws,
             std::size_t limit,
             DynamicBuffer& buffer) const
         {
@@ -963,11 +883,9 @@ public:
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class MutableBufferSequence>
+            class NextLayer, class MutableBufferSequence>
         std::size_t
-        read_some(
-            stream<NextLayer, deflateSupported>& ws,
+        read_some(stream<NextLayer>& ws,
             MutableBufferSequence const& buffers) const
         {
             error_code ec;
@@ -979,11 +897,9 @@ public:
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class ConstBufferSequence>
+            class NextLayer, class ConstBufferSequence>
         std::size_t
-        write(
-            stream<NextLayer, deflateSupported>& ws,
+        write(stream<NextLayer>& ws,
             ConstBufferSequence const& buffers) const
         {
             error_code ec;
@@ -995,12 +911,9 @@ public:
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class ConstBufferSequence>
+            class NextLayer, class ConstBufferSequence>
         std::size_t
-        write_some(
-            stream<NextLayer, deflateSupported>& ws,
-            bool fin,
+        write_some(stream<NextLayer>& ws, bool fin,
             ConstBufferSequence const& buffers) const
         {
             error_code ec;
@@ -1012,11 +925,9 @@ public:
         }
 
         template<
-            class NextLayer, bool deflateSupported,
-            class ConstBufferSequence>
+            class NextLayer, class ConstBufferSequence>
         std::size_t
-        write_raw(
-            stream<NextLayer, deflateSupported>& ws,
+        write_raw(stream<NextLayer>& ws,
             ConstBufferSequence const& buffers) const
         {
             error_code ec;

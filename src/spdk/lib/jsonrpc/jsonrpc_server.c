@@ -59,7 +59,7 @@ static const struct spdk_json_object_decoder jsonrpc_request_decoders[] = {
 };
 
 static void
-parse_single_request(struct spdk_jsonrpc_request *request, struct spdk_json_val *values)
+parse_single_request(struct spdk_jsonrpc_server_conn *conn, struct spdk_json_val *values)
 {
 	bool invalid = false;
 	struct jsonrpc_request req = {};
@@ -82,21 +82,10 @@ parse_single_request(struct spdk_jsonrpc_request *request, struct spdk_json_val 
 	}
 
 	if (req.id) {
-		if (req.id->type == SPDK_JSON_VAL_STRING ||
-		    req.id->type == SPDK_JSON_VAL_NUMBER) {
-			/* Copy value into request */
-			if (req.id->len <= SPDK_JSONRPC_ID_MAX_LEN) {
-				request->id.type = req.id->type;
-				request->id.len = req.id->len;
-				memcpy(request->id.start, req.id->start, req.id->len);
-			} else {
-				SPDK_DEBUGLOG(SPDK_LOG_RPC, "JSON-RPC request id too long (%u)\n",
-					      req.id->len);
-				invalid = true;
-			}
-		} else if (req.id->type == SPDK_JSON_VAL_NULL) {
-			request->id.type = SPDK_JSON_VAL_NULL;
-		} else  {
+		if (req.id->type != SPDK_JSON_VAL_STRING &&
+		    req.id->type != SPDK_JSON_VAL_NUMBER &&
+		    req.id->type != SPDK_JSON_VAL_NULL) {
+			req.id = NULL;
 			invalid = true;
 		}
 	}
@@ -111,43 +100,65 @@ parse_single_request(struct spdk_jsonrpc_request *request, struct spdk_json_val 
 
 done:
 	if (invalid) {
-		spdk_jsonrpc_server_handle_error(request, SPDK_JSONRPC_ERROR_INVALID_REQUEST);
+		spdk_jsonrpc_server_handle_error(conn, SPDK_JSONRPC_ERROR_INVALID_REQUEST, req.method, req.params,
+						 req.id);
 	} else {
-		spdk_jsonrpc_server_handle_request(request, req.method, req.params);
+		spdk_jsonrpc_server_handle_request(conn, req.method, req.params, req.id);
+	}
+}
+
+static void
+parse_batch_request(struct spdk_jsonrpc_server_conn *conn, struct spdk_json_val *values)
+{
+	size_t num_values, i;
+
+	assert(values[0].type == SPDK_JSON_VAL_ARRAY_BEGIN);
+	num_values = values[0].len;
+	values++;
+
+	assert(conn->json_writer == NULL);
+
+	if (num_values == 0) {
+		SPDK_TRACELOG(SPDK_TRACE_RPC, "empty batch array not allowed");
+		spdk_jsonrpc_server_handle_error(conn, SPDK_JSONRPC_ERROR_INVALID_REQUEST, NULL, NULL, NULL);
+		return;
+	}
+
+	i = 0;
+	while (i < num_values) {
+		struct spdk_json_val *v = &values[i];
+
+		parse_single_request(conn, v);
+		i += spdk_json_val_len(v);
+	}
+
+	if (conn->json_writer) {
+		/*
+		 * There was at least one response - finish the batch array.
+		 */
+		spdk_json_write_array_end(conn->json_writer);
+		spdk_json_write_end(conn->json_writer);
+		conn->json_writer = NULL;
 	}
 }
 
 int
 spdk_jsonrpc_parse_request(struct spdk_jsonrpc_server_conn *conn, void *json, size_t size)
 {
-	struct spdk_jsonrpc_request *request;
 	ssize_t rc;
 	void *end = NULL;
+
+	assert(conn->json_writer == NULL);
+
+	conn->batch = false;
 
 	/* Check to see if we have received a full JSON value. */
 	rc = spdk_json_parse(json, size, NULL, 0, &end, 0);
 	if (rc == SPDK_JSON_PARSE_INCOMPLETE) {
 		return 0;
-	}
-
-	request = calloc(1, sizeof(*request));
-	if (request == NULL) {
-		SPDK_DEBUGLOG(SPDK_LOG_RPC, "Out of memory allocating request\n");
-		return -1;
-	}
-
-	conn->outstanding_requests++;
-
-	request->conn = conn;
-	request->id.start = request->id_data;
-	request->id.len = 0;
-	request->id.type = SPDK_JSON_VAL_INVALID;
-	request->send_offset = 0;
-	request->send_len = 0;
-
-	if (rc < 0 || rc > SPDK_JSONRPC_MAX_VALUES) {
-		SPDK_DEBUGLOG(SPDK_LOG_RPC, "JSON parse error\n");
-		spdk_jsonrpc_server_handle_error(request, SPDK_JSONRPC_ERROR_PARSE_ERROR);
+	} else if (rc < 0 || rc > SPDK_JSONRPC_MAX_VALUES) {
+		SPDK_TRACELOG(SPDK_TRACE_RPC, "JSON parse error\n");
+		spdk_jsonrpc_server_handle_error(conn, SPDK_JSONRPC_ERROR_PARSE_ERROR, NULL, NULL, NULL);
 
 		/*
 		 * Can't recover from parse error (no guaranteed resync point in streaming JSON).
@@ -160,48 +171,35 @@ spdk_jsonrpc_parse_request(struct spdk_jsonrpc_server_conn *conn, void *json, si
 	rc = spdk_json_parse(json, size, conn->values, SPDK_JSONRPC_MAX_VALUES, &end,
 			     SPDK_JSON_PARSE_FLAG_DECODE_IN_PLACE);
 	if (rc < 0 || rc > SPDK_JSONRPC_MAX_VALUES) {
-		SPDK_DEBUGLOG(SPDK_LOG_RPC, "JSON parse error on second pass\n");
-		spdk_jsonrpc_server_handle_error(request, SPDK_JSONRPC_ERROR_PARSE_ERROR);
+		SPDK_TRACELOG(SPDK_TRACE_RPC, "JSON parse error on second pass\n");
+		spdk_jsonrpc_server_handle_error(conn, SPDK_JSONRPC_ERROR_PARSE_ERROR, NULL, NULL, NULL);
 		return -1;
 	}
 
 	assert(end != NULL);
 
 	if (conn->values[0].type == SPDK_JSON_VAL_OBJECT_BEGIN) {
-		parse_single_request(request, conn->values);
+		parse_single_request(conn, conn->values);
 	} else if (conn->values[0].type == SPDK_JSON_VAL_ARRAY_BEGIN) {
-		SPDK_DEBUGLOG(SPDK_LOG_RPC, "Got batch array (not currently supported)\n");
-		spdk_jsonrpc_server_handle_error(request, SPDK_JSONRPC_ERROR_INVALID_REQUEST);
+		conn->batch = true;
+		parse_batch_request(conn, conn->values);
 	} else {
-		SPDK_DEBUGLOG(SPDK_LOG_RPC, "top-level JSON value was not array or object\n");
-		spdk_jsonrpc_server_handle_error(request, SPDK_JSONRPC_ERROR_INVALID_REQUEST);
+		SPDK_TRACELOG(SPDK_TRACE_RPC, "top-level JSON value was not array or object\n");
+		spdk_jsonrpc_server_handle_error(conn, SPDK_JSONRPC_ERROR_INVALID_REQUEST, NULL, NULL, NULL);
 	}
 
 	return end - json;
 }
 
-static int
-spdk_jsonrpc_server_write_cb(void *cb_ctx, const void *data, size_t size)
+static struct spdk_json_write_ctx *
+begin_response(struct spdk_jsonrpc_server_conn *conn, const struct spdk_json_val *id)
 {
-	struct spdk_jsonrpc_request *request = cb_ctx;
+	struct spdk_json_write_ctx *w = conn->json_writer;
 
-	if (SPDK_JSONRPC_SEND_BUF_SIZE - request->send_len < size) {
-		SPDK_ERRLOG("Not enough space in send buf\n");
-		return -1;
+	if (w == NULL) {
+		conn->json_writer = w = spdk_json_write_begin(spdk_jsonrpc_server_write_cb, conn, 0);
 	}
 
-	memcpy(request->send_buf + request->send_len, data, size);
-	request->send_len += size;
-
-	return 0;
-}
-
-static struct spdk_json_write_ctx *
-begin_response(struct spdk_jsonrpc_request *request)
-{
-	struct spdk_json_write_ctx *w;
-
-	w = spdk_json_write_begin(spdk_jsonrpc_server_write_cb, request, 0);
 	if (w == NULL) {
 		return NULL;
 	}
@@ -210,42 +208,33 @@ begin_response(struct spdk_jsonrpc_request *request)
 	spdk_json_write_name(w, "jsonrpc");
 	spdk_json_write_string(w, "2.0");
 
-	spdk_json_write_name(w, "id");
-	spdk_json_write_val(w, &request->id);
+	if (id) {
+		spdk_json_write_name(w, "id");
+		spdk_json_write_val(w, id);
+	}
 
 	return w;
 }
 
 static void
-end_response(struct spdk_jsonrpc_request *request, struct spdk_json_write_ctx *w)
+end_response(struct spdk_jsonrpc_server_conn *conn, struct spdk_json_write_ctx *w)
 {
 	spdk_json_write_object_end(w);
-	spdk_json_write_end(w);
-	spdk_jsonrpc_server_write_cb(request, "\n", 1);
-	spdk_jsonrpc_server_send_response(request->conn, request);
-}
 
-void
-spdk_jsonrpc_free_request(struct spdk_jsonrpc_request *request)
-{
-	request->conn->outstanding_requests--;
-	free(request);
+	if (!conn->batch) {
+		spdk_json_write_end(w);
+		spdk_jsonrpc_server_write_cb(conn, "\n", 1);
+		conn->json_writer = NULL;
+	}
 }
 
 struct spdk_json_write_ctx *
-spdk_jsonrpc_begin_result(struct spdk_jsonrpc_request *request)
+spdk_jsonrpc_begin_result(struct spdk_jsonrpc_server_conn *conn, const struct spdk_json_val *id)
 {
 	struct spdk_json_write_ctx *w;
 
-	if (request->id.type == SPDK_JSON_VAL_INVALID) {
-		/* Notification - no response required */
-		spdk_jsonrpc_free_request(request);
-		return NULL;
-	}
-
-	w = begin_response(request);
+	w = begin_response(conn, id);
 	if (w == NULL) {
-		spdk_jsonrpc_free_request(request);
 		return NULL;
 	}
 
@@ -255,27 +244,30 @@ spdk_jsonrpc_begin_result(struct spdk_jsonrpc_request *request)
 }
 
 void
-spdk_jsonrpc_end_result(struct spdk_jsonrpc_request *request, struct spdk_json_write_ctx *w)
+spdk_jsonrpc_end_result(struct spdk_jsonrpc_server_conn *conn, struct spdk_json_write_ctx *w)
 {
 	assert(w != NULL);
+	assert(w == conn->json_writer);
 
-	end_response(request, w);
+	end_response(conn, w);
 }
 
 void
-spdk_jsonrpc_send_error_response(struct spdk_jsonrpc_request *request,
+spdk_jsonrpc_send_error_response(struct spdk_jsonrpc_server_conn *conn,
+				 const struct spdk_json_val *id,
 				 int error_code, const char *msg)
 {
 	struct spdk_json_write_ctx *w;
+	struct spdk_json_val v_null;
 
-	if (request->id.type == SPDK_JSON_VAL_INVALID) {
+	if (id == NULL) {
 		/* For error responses, if id is missing, explicitly respond with "id": null. */
-		request->id.type = SPDK_JSON_VAL_NULL;
+		v_null.type = SPDK_JSON_VAL_NULL;
+		id = &v_null;
 	}
 
-	w = begin_response(request);
+	w = begin_response(conn, id);
 	if (w == NULL) {
-		free(request);
 		return;
 	}
 
@@ -287,7 +279,7 @@ spdk_jsonrpc_send_error_response(struct spdk_jsonrpc_request *request,
 	spdk_json_write_string(w, msg);
 	spdk_json_write_object_end(w);
 
-	end_response(request, w);
+	end_response(conn, w);
 }
 
-SPDK_LOG_REGISTER_COMPONENT("rpc", SPDK_LOG_RPC)
+SPDK_LOG_REGISTER_TRACE_FLAG("rpc", SPDK_TRACE_RPC)

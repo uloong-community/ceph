@@ -25,18 +25,18 @@ template<
     bool isRequest, class Body, class Fields>
 void
 serializer<isRequest, Body, Fields>::
-fwrinit(std::true_type)
+frdinit(std::true_type)
 {
-    fwr_.emplace(m_, m_.version(), m_.method());
+    frd_.emplace(m_, m_.version(), m_.method());
 }
 
 template<
     bool isRequest, class Body, class Fields>
 void
 serializer<isRequest, Body, Fields>::
-fwrinit(std::false_type)
+frdinit(std::false_type)
 {
-    fwr_.emplace(m_, m_.version(), m_.result_int());
+    frd_.emplace(m_, m_.version(), m_.result_int());
 }
 
 template<
@@ -57,31 +57,9 @@ do_visit(error_code& ec, Visit& visit)
 template<
     bool isRequest, class Body, class Fields>
 serializer<isRequest, Body, Fields>::
-serializer(value_type& m, std::true_type)
-    : m_(m)
-    , wr_(m_)
-{
-#ifndef BOOST_BEAST_ALLOW_DEPRECATED
-    // Deprecated BodyWriter Concept (v1.66)
-    static_assert(sizeof(Body) == 0,
-        BOOST_BEAST_DEPRECATION_STRING);
-#endif
-}
-
-template<
-    bool isRequest, class Body, class Fields>
-serializer<isRequest, Body, Fields>::
-serializer(value_type& m, std::false_type)
-    : m_(m)
-    , wr_(m_.base(), m_.body())
-{
-}
-
-template<
-    bool isRequest, class Body, class Fields>
-serializer<isRequest, Body, Fields>::
 serializer(value_type& m)
-    : serializer(m, detail::has_deprecated_body_writer<Body>{})
+    : m_(m)
+    , rd_(m_)
 {
 }
 
@@ -97,22 +75,22 @@ next(error_code& ec, Visit&& visit)
     {
     case do_construct:
     {
-        fwrinit(std::integral_constant<bool,
+        frdinit(std::integral_constant<bool,
             isRequest>{});
         if(m_.chunked())
             goto go_init_c;
         s_ = do_init;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     }
 
     case do_init:
     {
-        wr_.init(ec);
+        rd_.init(ec);
         if(ec)
             return;
         if(split_)
             goto go_header_only;
-        auto result = wr_.get(ec);
+        auto result = rd_.get(ec);
         if(ec == error::need_more)
             goto go_header_only;
         if(ec)
@@ -122,10 +100,10 @@ next(error_code& ec, Visit&& visit)
         more_ = result->second;
         v_.template emplace<2>(
             boost::in_place_init,
-            fwr_->get(),
+            frd_->get(),
             result->first);
         s_ = do_header;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     }
 
     case do_header:
@@ -133,20 +111,20 @@ next(error_code& ec, Visit&& visit)
         break;
 
     go_header_only:
-        v_.template emplace<1>(fwr_->get());
+        v_.template emplace<1>(frd_->get());
         s_ = do_header_only;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     case do_header_only:
         do_visit<1>(ec, visit);
         break;
 
     case do_body:
         s_ = do_body + 1;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
 
     case do_body + 1:
     {
-        auto result = wr_.get(ec);
+        auto result = rd_.get(ec);
         if(ec)
             return;
         if(! result)
@@ -154,7 +132,7 @@ next(error_code& ec, Visit&& visit)
         more_ = result->second;
         v_.template emplace<3>(result->first);
         s_ = do_body + 2;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     }
 
     case do_body + 2:
@@ -165,15 +143,15 @@ next(error_code& ec, Visit&& visit)
 
         go_init_c:
         s_ = do_init_c;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     case do_init_c:
     {
-        wr_.init(ec);
+        rd_.init(ec);
         if(ec)
             return;
         if(split_)
             goto go_header_only_c;
-        auto result = wr_.get(ec);
+        auto result = rd_.get(ec);
         if(ec == error::need_more)
             goto go_header_only_c;
         if(ec)
@@ -186,7 +164,7 @@ next(error_code& ec, Visit&& visit)
             // do it all in one buffer
             v_.template emplace<7>(
                 boost::in_place_init,
-                fwr_->get(),
+                frd_->get(),
                 buffer_size(result->first),
                 boost::asio::const_buffer{nullptr, 0},
                 chunk_crlf{},
@@ -199,14 +177,14 @@ next(error_code& ec, Visit&& visit)
         }
         v_.template emplace<4>(
             boost::in_place_init,
-            fwr_->get(),
+            frd_->get(),
             buffer_size(result->first),
             boost::asio::const_buffer{nullptr, 0},
             chunk_crlf{},
             result->first,
             chunk_crlf{});
         s_ = do_header_c;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     }
 
     case do_header_c:
@@ -214,21 +192,19 @@ next(error_code& ec, Visit&& visit)
         break;
 
     go_header_only_c:
-        v_.template emplace<1>(fwr_->get());
+        v_.template emplace<1>(frd_->get());
         s_ = do_header_only_c;
-        BOOST_FALLTHROUGH;
-
     case do_header_only_c:
         do_visit<1>(ec, visit);
         break;
 
     case do_body_c:
         s_ = do_body_c + 1;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
 
     case do_body_c + 1:
     {
-        auto result = wr_.get(ec);
+        auto result = rd_.get(ec);
         if(ec)
             return;
         if(! result)
@@ -257,7 +233,7 @@ next(error_code& ec, Visit&& visit)
             result->first,
             chunk_crlf{});
         s_ = do_body_c + 2;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     }
 
     case do_body_c + 2:
@@ -266,14 +242,14 @@ next(error_code& ec, Visit&& visit)
 
     go_body_final_c:
         s_ = do_body_final_c;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     case do_body_final_c:
         do_visit<6>(ec, visit);
         break;
 
     go_all_c:
         s_ = do_all_c;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     case do_all_c:
         do_visit<7>(ec, visit);
         break;
@@ -286,7 +262,7 @@ next(error_code& ec, Visit&& visit)
             boost::asio::const_buffer{nullptr, 0},
             chunk_crlf{});
         s_ = do_final_c + 1;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
 
     case do_final_c + 1:
         do_visit<8>(ec, visit);
@@ -333,7 +309,7 @@ consume(std::size_t n)
         v_.template get<1>().consume(n);
         if(buffer_size(v_.template get<1>()) > 0)
             break;
-        fwr_ = boost::none;
+        frd_ = boost::none;
         header_done_ = true;
         if(! split_)
             goto go_complete;
@@ -377,7 +353,7 @@ consume(std::size_t n)
         v_.template get<1>().consume(n);
         if(buffer_size(v_.template get<1>()) > 0)
             break;
-        fwr_ = boost::none;
+        frd_ = boost::none;
         header_done_ = true;
         if(! split_)
         {

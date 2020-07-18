@@ -282,7 +282,7 @@ bool CopyupRequest<I>::should_complete(int r)
 
   default:
     lderr(cct) << "invalid state: " << m_state << dendl;
-    ceph_abort();
+    assert(false);
     break;
   }
   return (r < 0);

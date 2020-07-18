@@ -18,7 +18,7 @@
 int foo() {
     static thread_local std::string i = std::string();
     
-    return static_cast<int>(i.size());
+    return i.size();
 }
 
 int main() {

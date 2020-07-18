@@ -165,9 +165,9 @@ void handle_connection(RGWProcessEnv& env, Stream& stream,
     RGWRequest req{env.store->get_new_req_id()};
 
     auto& socket = stream.lowest_layer();
-    StreamIO real_client{stream, parser, buffer, is_ssl,
-                         socket.local_endpoint(),
-                         socket.remote_endpoint()};
+    StreamIO<Stream> real_client{stream, parser, buffer, is_ssl,
+                                 socket.local_endpoint(),
+                                 socket.remote_endpoint()};
 
     auto real_client_io = rgw::io::add_reordering(
                             rgw::io::add_buffering(cct,
@@ -256,7 +256,7 @@ unsigned short parse_port(const char *input, boost::system::error_code& ec)
   return port;
 }
 
-tcp::endpoint parse_endpoint(boost::asio::string_view input,
+tcp::endpoint parse_endpoint(BOOST_ASIO_STRING_VIEW_PARAM input,
                              unsigned short default_port,
                              boost::system::error_code& ec)
 {
@@ -484,8 +484,8 @@ void AsioFrontend::accept(Listener& l, boost::system::error_code ec)
   // spawn a coroutine to handle the connection
 #ifdef WITH_RADOSGW_BEAST_OPENSSL
   if (l.use_ssl) {
-    boost::asio::spawn(service,
-      [this, s=std::move(socket)] (boost::asio::yield_context yield) mutable {
+    boost::asio::spawn(service, std::bind(
+      [this] (boost::asio::yield_context yield, tcp::socket& s) mutable {
         // wrap the socket in an ssl stream
         ssl::stream<tcp::socket&> stream{s, *ssl_context};
         beast::flat_buffer buffer;
@@ -504,18 +504,18 @@ void AsioFrontend::accept(Listener& l, boost::system::error_code ec)
           stream.async_shutdown(yield[ec]);
         }
         s.shutdown(tcp::socket::shutdown_both, ec);
-      });
+      }, std::placeholders::_1, std::move(socket)));
   } else {
 #else
   {
 #endif // WITH_RADOSGW_BEAST_OPENSSL
-    boost::asio::spawn(service,
-      [this, s=std::move(socket)] (boost::asio::yield_context yield) mutable {
+    boost::asio::spawn(service, std::bind(
+      [this] (boost::asio::yield_context yield, tcp::socket& s) mutable {
         beast::flat_buffer buffer;
         boost::system::error_code ec;
         handle_connection(env, s, buffer, false, ec, yield);
         s.shutdown(tcp::socket::shutdown_both, ec);
-      });
+      }, std::placeholders::_1, std::move(socket)));
   }
 }
 

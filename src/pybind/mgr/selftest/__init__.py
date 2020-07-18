@@ -1,3 +1,3 @@
 
-from .module import Module
+from module import *
 

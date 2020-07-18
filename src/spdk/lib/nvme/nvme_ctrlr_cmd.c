@@ -54,30 +54,6 @@ spdk_nvme_ctrlr_cmd_io_raw(struct spdk_nvme_ctrlr *ctrlr,
 }
 
 int
-spdk_nvme_ctrlr_cmd_io_raw_with_md(struct spdk_nvme_ctrlr *ctrlr,
-				   struct spdk_nvme_qpair *qpair,
-				   struct spdk_nvme_cmd *cmd,
-				   void *buf, uint32_t len, void *md_buf,
-				   spdk_nvme_cmd_cb cb_fn, void *cb_arg)
-{
-	struct nvme_request *req;
-	struct nvme_payload payload;
-
-	payload.type = NVME_PAYLOAD_TYPE_CONTIG;
-	payload.u.contig = buf;
-	payload.md = md_buf;
-
-	req = nvme_allocate_request(qpair, &payload, len, cb_fn, cb_arg);
-	if (req == NULL) {
-		return -ENOMEM;
-	}
-
-	memcpy(&req->cmd, cmd, sizeof(req->cmd));
-
-	return nvme_qpair_submit_request(qpair, req);
-}
-
-int
 spdk_nvme_ctrlr_cmd_admin_raw(struct spdk_nvme_ctrlr *ctrlr,
 			      struct spdk_nvme_cmd *cmd,
 			      void *buf, uint32_t len,
@@ -263,32 +239,6 @@ nvme_ctrlr_cmd_delete_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid, spdk_nvme
 }
 
 int
-nvme_ctrlr_cmd_doorbell_buffer_config(struct spdk_nvme_ctrlr *ctrlr, uint64_t prp1, uint64_t prp2,
-				      spdk_nvme_cmd_cb cb_fn, void *cb_arg)
-{
-	struct nvme_request			*req;
-	struct spdk_nvme_cmd			*cmd;
-	int					rc;
-
-	nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
-	req = nvme_allocate_request_null(ctrlr->adminq, cb_fn, cb_arg);
-	if (req == NULL) {
-		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
-		return -ENOMEM;
-	}
-
-	cmd = &req->cmd;
-	cmd->opc = SPDK_NVME_OPC_DOORBELL_BUFFER_CONFIG;
-	cmd->dptr.prp.prp1 = prp1;
-	cmd->dptr.prp.prp2 = prp2;
-
-	rc = nvme_ctrlr_submit_admin_request(ctrlr, req);
-
-	nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
-	return rc;
-}
-
-int
 nvme_ctrlr_cmd_format(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid, struct spdk_nvme_format *format,
 		      spdk_nvme_cmd_cb cb_fn, void *cb_arg)
 {
@@ -324,8 +274,7 @@ spdk_nvme_ctrlr_cmd_set_feature(struct spdk_nvme_ctrlr *ctrlr, uint8_t feature,
 	int rc;
 
 	nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
-	req = nvme_allocate_request_user_copy(ctrlr->adminq, payload, payload_size, cb_fn, cb_arg,
-					      true);
+	req = nvme_allocate_request_null(ctrlr->adminq, cb_fn, cb_arg);
 	if (req == NULL) {
 		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
 		return -ENOMEM;
@@ -353,8 +302,7 @@ spdk_nvme_ctrlr_cmd_get_feature(struct spdk_nvme_ctrlr *ctrlr, uint8_t feature,
 	int rc;
 
 	nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
-	req = nvme_allocate_request_user_copy(ctrlr->adminq, payload, payload_size, cb_fn, cb_arg,
-					      false);
+	req = nvme_allocate_request_null(ctrlr->adminq, cb_fn, cb_arg);
 	if (req == NULL) {
 		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
 		return -ENOMEM;
@@ -383,14 +331,6 @@ nvme_ctrlr_cmd_set_num_queues(struct spdk_nvme_ctrlr *ctrlr,
 }
 
 int
-nvme_ctrlr_cmd_get_num_queues(struct spdk_nvme_ctrlr *ctrlr,
-			      spdk_nvme_cmd_cb cb_fn, void *cb_arg)
-{
-	return spdk_nvme_ctrlr_cmd_get_feature(ctrlr, SPDK_NVME_FEAT_NUMBER_OF_QUEUES, 0, NULL, 0,
-					       cb_fn, cb_arg);
-}
-
-int
 nvme_ctrlr_cmd_set_async_event_config(struct spdk_nvme_ctrlr *ctrlr,
 				      union spdk_nvme_critical_warning_state state, spdk_nvme_cmd_cb cb_fn,
 				      void *cb_arg)
@@ -401,27 +341,6 @@ nvme_ctrlr_cmd_set_async_event_config(struct spdk_nvme_ctrlr *ctrlr,
 	return spdk_nvme_ctrlr_cmd_set_feature(ctrlr, SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION, cdw11, 0,
 					       NULL, 0,
 					       cb_fn, cb_arg);
-}
-
-int
-nvme_ctrlr_cmd_set_host_id(struct spdk_nvme_ctrlr *ctrlr, void *host_id, uint32_t host_id_size,
-			   spdk_nvme_cmd_cb cb_fn, void *cb_arg)
-{
-	uint32_t cdw11;
-
-	if (host_id_size == 16) {
-		/* 128-bit extended host identifier */
-		cdw11 = 1;
-	} else if (host_id_size == 8) {
-		/* 64-bit host identifier */
-		cdw11 = 0;
-	} else {
-		SPDK_ERRLOG("Invalid host ID size %u\n", host_id_size);
-		return -EINVAL;
-	}
-
-	return spdk_nvme_ctrlr_cmd_set_feature(ctrlr, SPDK_NVME_FEAT_HOST_IDENTIFIER, cdw11, 0,
-					       host_id, host_id_size, cb_fn, cb_arg);
 }
 
 int

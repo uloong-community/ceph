@@ -315,8 +315,8 @@ public:
   }
 };
 
-} /* namespace io */
 } /* namespace rgw */
+} /* namespace io */
 
 
 /* We're doing this nasty thing only because of extensive usage of templates

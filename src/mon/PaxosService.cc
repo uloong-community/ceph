@@ -335,7 +335,9 @@ void PaxosService::_active()
       return;
     }
   } else {
-    dout(7) << __func__ << " we are not the leader, hence we propose nothing!" << dendl;
+    if (!mon->is_leader()) {
+      dout(7) << __func__ << " we are not the leader, hence we propose nothing!" << dendl;
+    }
   }
 
   // wake up anyone who came in while we were proposing.  note that
@@ -436,6 +438,6 @@ void PaxosService::load_health()
   mon->store->get("health", service_name, bl);
   if (bl.length()) {
     auto p = bl.begin();
-    decode(health_checks, p);
+    ::decode(health_checks, p);
   }
 }

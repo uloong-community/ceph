@@ -31,7 +31,11 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <inttypes.h>
+#include <string.h>
 
 #include "spdk/nvme.h"
 #include "spdk/env.h"
@@ -47,7 +51,7 @@
 
 struct dev {
 	struct spdk_nvme_ctrlr			*ctrlr;
-	char 					name[SPDK_NVMF_TRADDR_MAX_LEN + 1];
+	char 					name[100];
 };
 
 static struct dev devs[MAX_DEVS];
@@ -82,9 +86,8 @@ static void nvme_request_reset_sgl(void *cb_arg, uint32_t sgl_offset)
 	for (i = 0; i < req->nseg; i++) {
 		iov = &req->iovs[i];
 		offset += iov->len;
-		if (offset > sgl_offset) {
+		if (offset > sgl_offset)
 			break;
-		}
 	}
 	req->current_iov_index = i;
 	req->current_iov_bytes_left = offset - sgl_offset;
@@ -121,18 +124,17 @@ static int nvme_request_next_sge(void *cb_arg, void **address, uint32_t *length)
 static void
 io_complete(void *ctx, const struct spdk_nvme_cpl *cpl)
 {
-	if (spdk_nvme_cpl_is_error(cpl)) {
+	if (spdk_nvme_cpl_is_error(cpl))
 		io_complete_flag = 2;
-	} else {
+	else
 		io_complete_flag = 1;
-	}
 }
 
 static void build_io_request_0(struct io_request *req)
 {
 	req->nseg = 1;
 
-	req->iovs[0].base = spdk_dma_zmalloc(0x800, 4, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x800, 4, NULL);
 	req->iovs[0].len = 0x800;
 }
 
@@ -141,7 +143,7 @@ static void build_io_request_1(struct io_request *req)
 	req->nseg = 1;
 
 	/* 512B for 1st sge */
-	req->iovs[0].base = spdk_dma_zmalloc(0x200, 0x200, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x200, 0x200, NULL);
 	req->iovs[0].len = 0x200;
 }
 
@@ -150,7 +152,7 @@ static void build_io_request_2(struct io_request *req)
 	req->nseg = 1;
 
 	/* 256KB for 1st sge */
-	req->iovs[0].base = spdk_dma_zmalloc(0x40000, 0x1000, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x40000, 0x1000, NULL);
 	req->iovs[0].len = 0x40000;
 }
 
@@ -160,16 +162,16 @@ static void build_io_request_3(struct io_request *req)
 
 	/* 2KB for 1st sge, make sure the iov address start at 0x800 boundary,
 	 *  and end with 0x1000 boundary */
-	req->iovs[0].base = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x1000, 0x1000, NULL);
 	req->iovs[0].offset = 0x800;
 	req->iovs[0].len = 0x800;
 
 	/* 4KB for 2th sge */
-	req->iovs[1].base = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
+	req->iovs[1].base = spdk_zmalloc(0x1000, 0x1000, NULL);
 	req->iovs[1].len = 0x1000;
 
 	/* 12KB for 3th sge */
-	req->iovs[2].base = spdk_dma_zmalloc(0x3000, 0x1000, NULL);
+	req->iovs[2].base = spdk_zmalloc(0x3000, 0x1000, NULL);
 	req->iovs[2].len = 0x3000;
 }
 
@@ -180,12 +182,12 @@ static void build_io_request_4(struct io_request *req)
 	req->nseg = 32;
 
 	/* 4KB for 1st sge */
-	req->iovs[0].base = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x1000, 0x1000, NULL);
 	req->iovs[0].len = 0x1000;
 
 	/* 8KB for the rest 31 sge */
 	for (i = 1; i < req->nseg; i++) {
-		req->iovs[i].base = spdk_dma_zmalloc(0x2000, 0x1000, NULL);
+		req->iovs[i].base = spdk_zmalloc(0x2000, 0x1000, NULL);
 		req->iovs[i].len = 0x2000;
 	}
 }
@@ -195,7 +197,7 @@ static void build_io_request_5(struct io_request *req)
 	req->nseg = 1;
 
 	/* 8KB for 1st sge */
-	req->iovs[0].base = spdk_dma_zmalloc(0x2000, 0x1000, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x2000, 0x1000, NULL);
 	req->iovs[0].len = 0x2000;
 }
 
@@ -204,11 +206,11 @@ static void build_io_request_6(struct io_request *req)
 	req->nseg = 2;
 
 	/* 4KB for 1st sge */
-	req->iovs[0].base = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x1000, 0x1000, NULL);
 	req->iovs[0].len = 0x1000;
 
 	/* 4KB for 2st sge */
-	req->iovs[1].base = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
+	req->iovs[1].base = spdk_zmalloc(0x1000, 0x1000, NULL);
 	req->iovs[1].len = 0x1000;
 }
 
@@ -222,7 +224,7 @@ static void build_io_request_7(struct io_request *req)
 	 * Create a 64KB sge, but ensure it is *not* aligned on a 4KB
 	 *  boundary.  This is valid for single element buffers with PRP.
 	 */
-	base = spdk_dma_zmalloc(0x11000, 0x1000, NULL);
+	base = spdk_zmalloc(0x11000, 0x1000, NULL);
 	req->misalign = 64;
 	req->iovs[0].base = base + req->misalign;
 	req->iovs[0].len = 0x10000;
@@ -236,7 +238,7 @@ static void build_io_request_8(struct io_request *req)
 	 * 1KB for 1st sge, make sure the iov address does not start and end
 	 * at 0x1000 boundary
 	 */
-	req->iovs[0].base = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
+	req->iovs[0].base = spdk_zmalloc(0x1000, 0x1000, NULL);
 	req->iovs[0].offset = 0x400;
 	req->iovs[0].len = 0x400;
 
@@ -244,7 +246,7 @@ static void build_io_request_8(struct io_request *req)
 	 * 1KB for 1st sge, make sure the iov address does not start and end
 	 * at 0x1000 boundary
 	 */
-	req->iovs[1].base = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
+	req->iovs[1].base = spdk_zmalloc(0x1000, 0x1000, NULL);
 	req->iovs[1].offset = 0x400;
 	req->iovs[1].len = 0x400;
 }
@@ -264,7 +266,7 @@ static void build_io_request_9(struct io_request *req)
 	assert(SPDK_COUNTOF(req_len) == SPDK_COUNTOF(req_off));
 
 	for (i = 0; i < req->nseg; i++) {
-		iovs[i].base = spdk_dma_zmalloc(req_off[i] + req_len[i], 0x4000, NULL);
+		iovs[i].base = spdk_zmalloc(req_off[i] + req_len[i], 0x4000, NULL);
 		iovs[i].offset = req_off[i];
 		iovs[i].len = req_len[i];
 	}
@@ -284,24 +286,7 @@ static void build_io_request_10(struct io_request *req)
 	assert(SPDK_COUNTOF(req_len) == SPDK_COUNTOF(req_off));
 
 	for (i = 0; i < req->nseg; i++) {
-		iovs[i].base = spdk_dma_zmalloc(req_off[i] + req_len[i], 0x4000, NULL);
-		iovs[i].offset = req_off[i];
-		iovs[i].len = req_len[i];
-	}
-}
-
-static void build_io_request_11(struct io_request *req)
-{
-	/* This test case focuses on the last element not starting on a page boundary. */
-	const size_t req_len[] = { 512, 512 };
-	const size_t req_off[] = { 0xe00, 0x800 };
-	struct sgl_element *iovs = req->iovs;
-	uint32_t i;
-	req->nseg = SPDK_COUNTOF(req_len);
-	assert(SPDK_COUNTOF(req_len) == SPDK_COUNTOF(req_off));
-
-	for (i = 0; i < req->nseg; i++) {
-		iovs[i].base = spdk_dma_zmalloc(req_off[i] + req_len[i], 0x4000, NULL);
+		iovs[i].base = spdk_zmalloc(req_off[i] + req_len[i], 0x4000, NULL);
 		iovs[i].offset = req_off[i];
 		iovs[i].len = req_len[i];
 	}
@@ -319,10 +304,10 @@ free_req(struct io_request *req)
 	}
 
 	for (i = 0; i < req->nseg; i++) {
-		spdk_dma_free(req->iovs[i].base - req->misalign);
+		spdk_free(req->iovs[i].base - req->misalign);
 	}
 
-	spdk_dma_free(req);
+	spdk_free(req);
 }
 
 static int
@@ -330,7 +315,7 @@ writev_readv_tests(struct dev *dev, nvme_build_io_req_fn_t build_io_fn, const ch
 {
 	int rc = 0;
 	uint32_t len, lba_count;
-	uint32_t i, j, nseg, remainder;
+	uint32_t i, j, nseg;
 	char *buf;
 
 	struct io_request *req;
@@ -349,11 +334,7 @@ writev_readv_tests(struct dev *dev, nvme_build_io_req_fn_t build_io_fn, const ch
 		return 0;
 	}
 
-	if (spdk_nvme_ns_get_flags(ns) & SPDK_NVME_NS_DPS_PI_SUPPORTED) {
-		return 0;
-	}
-
-	req = spdk_dma_zmalloc(sizeof(*req), 0, NULL);
+	req = spdk_zmalloc(sizeof(*req), 0, NULL);
 	if (!req) {
 		fprintf(stderr, "Allocate request failed\n");
 		return 0;
@@ -370,14 +351,13 @@ writev_readv_tests(struct dev *dev, nvme_build_io_req_fn_t build_io_fn, const ch
 	}
 
 	lba_count = len / spdk_nvme_ns_get_sector_size(ns);
-	remainder = len % spdk_nvme_ns_get_sector_size(ns);
-	if (!lba_count || remainder || (BASE_LBA_START + lba_count > (uint32_t)nsdata->nsze)) {
+	if (!lba_count || (BASE_LBA_START + lba_count > (uint32_t)nsdata->nsze)) {
 		fprintf(stderr, "%s: %s Invalid IO length parameter\n", dev->name, test_name);
 		free_req(req);
 		return 0;
 	}
 
-	qpair = spdk_nvme_ctrlr_alloc_io_qpair(dev->ctrlr, NULL, 0);
+	qpair = spdk_nvme_ctrlr_alloc_io_qpair(dev->ctrlr, 0);
 	if (!qpair) {
 		free_req(req);
 		return -1;
@@ -402,9 +382,8 @@ writev_readv_tests(struct dev *dev, nvme_build_io_req_fn_t build_io_fn, const ch
 
 	io_complete_flag = 0;
 
-	while (!io_complete_flag) {
+	while (!io_complete_flag)
 		spdk_nvme_qpair_process_completions(qpair, 1);
-	}
 
 	if (io_complete_flag != 1) {
 		fprintf(stderr, "%s: %s writev failed\n", dev->name, test_name);
@@ -432,9 +411,8 @@ writev_readv_tests(struct dev *dev, nvme_build_io_req_fn_t build_io_fn, const ch
 		return -1;
 	}
 
-	while (!io_complete_flag) {
+	while (!io_complete_flag)
 		spdk_nvme_qpair_process_completions(qpair, 1);
-	}
 
 	if (io_complete_flag != 1) {
 		fprintf(stderr, "%s: %s readv failed\n", dev->name, test_name);
@@ -496,11 +474,7 @@ int main(int argc, char **argv)
 	spdk_env_opts_init(&opts);
 	opts.name = "nvme_sgl";
 	opts.core_mask = "0x1";
-	opts.shm_id = 0;
-	if (spdk_env_init(&opts) < 0) {
-		fprintf(stderr, "Unable to initialize SPDK env\n");
-		return 1;
-	}
+	spdk_env_init(&opts);
 
 	printf("NVMe Readv/Writev Request test\n");
 
@@ -522,8 +496,7 @@ int main(int argc, char **argv)
 		    || TEST(build_io_request_7)
 		    || TEST(build_io_request_8)
 		    || TEST(build_io_request_9)
-		    || TEST(build_io_request_10)
-		    || TEST(build_io_request_11)) {
+		    || TEST(build_io_request_10)) {
 #undef TEST
 			rc = 1;
 			printf("%s: failed sgl tests\n", iter->name);

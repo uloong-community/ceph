@@ -90,7 +90,7 @@ namespace rados {
 	void set_description(const std::string& desc) { description = desc; }
 	void set_duration(const utime_t& e) { duration = e; }
 	void set_duration(const ceph::timespan& d) {
-	  duration = utime_t(ceph::real_clock::zero() + d);
+	  duration = utime_t(ceph::real_clock::time_point::min() + d);
 	}
 
 	void set_may_renew(bool renew) {

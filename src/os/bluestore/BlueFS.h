@@ -76,10 +76,10 @@ public:
 	num_reading(0)
       {}
     ~File() override {
-      ceph_assert(num_readers.load() == 0);
-      ceph_assert(num_writers.load() == 0);
-      ceph_assert(num_reading.load() == 0);
-      ceph_assert(!locked);
+      assert(num_readers.load() == 0);
+      assert(num_writers.load() == 0);
+      assert(num_reading.load() == 0);
+      assert(!locked);
     }
 
     friend void intrusive_ptr_add_ref(File *f) {
@@ -251,10 +251,9 @@ private:
   vector<BlockDevice*> bdev;                  ///< block devices we can use
   vector<IOContext*> ioc;                     ///< IOContexts for bdevs
   vector<interval_set<uint64_t> > block_all;  ///< extents in bdev we own
+  vector<uint64_t> block_total;               ///< sum of block_all
   vector<Allocator*> alloc;                   ///< allocators for bdevs
   vector<interval_set<uint64_t>> pending_release; ///< extents to release
-
-  BlockDevice::aio_callback_t discard_cb[3]; //discard callbacks for each dev
 
   void _init_logger();
   void _shutdown_logger();
@@ -274,10 +273,8 @@ private:
   int _flush(FileWriter *h, bool force);
   int _fsync(FileWriter *h, std::unique_lock<std::mutex>& l);
 
-#ifdef HAVE_LIBAIO
   void _claim_completed_aios(FileWriter *h, list<aio_t> *ls);
   void wait_for_aio(FileWriter *h);  // safe to call without a lock
-#endif
 
   int _flush_and_sync_log(std::unique_lock<std::mutex>& l,
 			  uint64_t want_seq = 0,
@@ -313,7 +310,7 @@ private:
 
   int _open_super();
   int _write_super();
-  int _replay(bool noop, bool to_stdout = false); ///< replay journal
+  int _replay(bool noop); ///< replay journal
 
   FileWriter *_create_writer(FileRef f);
   void _close_writer(FileWriter *h);
@@ -335,14 +332,8 @@ public:
   int mkfs(uuid_d osd_uuid);
   int mount();
   void umount();
-  
-  int log_dump(
-    CephContext *cct,
-    const string& path,
-    const vector<string>& devs);
 
-  void collect_metadata(map<string,string> *pm, unsigned skip_bdev_id);
-  void get_devices(set<string> *ls);
+  void collect_metadata(map<string,string> *pm);
   int fsck();
 
   uint64_t get_fs_usage();
@@ -355,6 +346,13 @@ public:
 
   /// get current extents that we own for given block device
   int get_block_extents(unsigned id, interval_set<uint64_t> *extents);
+
+  // returns true if specified device is attached
+  bool is_device(unsigned id);
+  
+  // returns true if specified device is under full bluefs control
+  // and hence can be expanded
+  bool is_device_expandable(unsigned id);
 
   int open_for_write(
     const string& dir,
@@ -396,7 +394,7 @@ public:
   /// sync any uncommitted state to disk
   void sync_metadata();
 
-  int add_block_device(unsigned bdev, const string& path, bool trim);
+  int add_block_device(unsigned bdev, const string& path);
   bool bdev_support_label(unsigned id);
   uint64_t get_block_device_size(unsigned bdev);
 
@@ -405,10 +403,7 @@ public:
 
   /// reclaim block space
   int reclaim_blocks(unsigned bdev, uint64_t want,
-		     PExtentVector *extents);
-
-  // handler for discard event
-  void handle_discard(unsigned dev, interval_set<uint64_t>& to_release);
+		     AllocExtentVector *extents);
 
   void flush(FileWriter *h) {
     std::lock_guard<std::mutex> l(lock);

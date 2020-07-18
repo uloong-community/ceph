@@ -23,19 +23,18 @@
 class ESessions : public LogEvent {
 protected:
   version_t cmapv;  // client map version
-  bool old_style_encode;
 
 public:
   map<client_t,entity_inst_t> client_map;
-  map<client_t,client_metadata_t> client_metadata_map;
+  bool old_style_encode;
 
   ESessions() : LogEvent(EVENT_SESSIONS), cmapv(0), old_style_encode(false) { }
-  ESessions(version_t pv, map<client_t,entity_inst_t>&& cm,
-	    map<client_t,client_metadata_t>&& cmm) :
+  ESessions(version_t pv, map<client_t,entity_inst_t>& cm) :
     LogEvent(EVENT_SESSIONS),
-    cmapv(pv), old_style_encode(false),
-    client_map(std::move(cm)),
-    client_metadata_map(std::move(cmm)) {}
+    cmapv(pv),
+    old_style_encode(false) {
+    client_map.swap(cm);
+  }
 
   void mark_old_encoding() { old_style_encode = true; }
 

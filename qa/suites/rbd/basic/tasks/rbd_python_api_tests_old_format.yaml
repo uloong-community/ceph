@@ -1,7 +1,7 @@
 overrides:
   ceph:
     log-whitelist:
-      - \(SLOW_OPS\)
+      - \(REQUEST_SLOW\)
 tasks:
 - workunit:
     clients:

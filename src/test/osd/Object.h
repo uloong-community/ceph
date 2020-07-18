@@ -51,13 +51,6 @@ WRITE_CLASS_ENCODER(ContDesc)
 
 std::ostream &operator<<(std::ostream &out, const ContDesc &rhs);
 
-class ChunkDesc {
-public:
-  uint32_t offset;
-  uint32_t length;
-  std::string oid;
-};
-
 class ContentsGenerator {
 public:
 
@@ -333,7 +326,7 @@ public:
       ContentsGenerator::iterator iter;
 
       ContState(
-	const ContDesc &_cont,
+	ContDesc _cont,
 	ceph::shared_ptr<ContentsGenerator> _gen,
 	ContentsGenerator::iterator _iter)
 	: size(_gen->get_length(_cont)), cont(_cont), gen(_gen), iter(_iter) {
@@ -514,7 +507,6 @@ public:
 
   uint64_t version;
   std::string redirect_target;
-  std::map<uint64_t, ChunkDesc> chunk_info;
 private:
   std::list<std::pair<ceph::shared_ptr<ContentsGenerator>, ContDesc> > layers;
 };

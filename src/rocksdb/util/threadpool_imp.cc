@@ -1,7 +1,7 @@
 //  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+//  This source code is licensed under the BSD-style license found in the
+//  LICENSE file in the root directory of this source tree. An additional grant
+//  of patent rights can be found in the PATENTS file in the same directory.
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -45,7 +45,6 @@ struct ThreadPoolImpl::Impl {
   void JoinThreads(bool wait_for_jobs_to_complete);
 
   void SetBackgroundThreadsInternal(int num, bool allow_reduce);
-  int GetBackgroundThreads();
 
   unsigned int GetQueueLen() const {
     return queue_len_.load(std::memory_order_relaxed);
@@ -123,11 +122,11 @@ private:
 
 inline
 ThreadPoolImpl::Impl::Impl()
-    :
+    : 
       low_io_priority_(false),
       priority_(Env::LOW),
       env_(nullptr),
-      total_threads_limit_(0),
+      total_threads_limit_(1),
       queue_len_(),
       exit_all_threads_(false),
       wait_for_jobs_to_complete_(false),
@@ -147,9 +146,6 @@ void ThreadPoolImpl::Impl::JoinThreads(bool wait_for_jobs_to_complete) {
 
   wait_for_jobs_to_complete_ = wait_for_jobs_to_complete;
   exit_all_threads_ = true;
-  // prevent threads from being recreated right after they're joined, in case
-  // the user is concurrently submitting jobs.
-  total_threads_limit_ = 0;
 
   lock.unlock();
 
@@ -254,25 +250,11 @@ void* ThreadPoolImpl::Impl::BGThreadWrapper(void* arg) {
   size_t thread_id = meta->thread_id_;
   ThreadPoolImpl::Impl* tp = meta->thread_pool_;
 #ifdef ROCKSDB_USING_THREAD_STATUS
-  // initialize it because compiler isn't good enough to see we don't use it
-  // uninitialized
-  ThreadStatus::ThreadType thread_type = ThreadStatus::NUM_THREAD_TYPES;
-  switch (tp->GetThreadPriority()) {
-    case Env::Priority::HIGH:
-      thread_type = ThreadStatus::HIGH_PRIORITY;
-      break;
-    case Env::Priority::LOW:
-      thread_type = ThreadStatus::LOW_PRIORITY;
-      break;
-    case Env::Priority::BOTTOM:
-      thread_type = ThreadStatus::BOTTOM_PRIORITY;
-      break;
-    case Env::Priority::TOTAL:
-      assert(false);
-      return nullptr;
-  }
-  assert(thread_type != ThreadStatus::NUM_THREAD_TYPES);
-  ThreadStatusUtil::RegisterThread(tp->GetHostEnv(), thread_type);
+  // for thread-status
+  ThreadStatusUtil::RegisterThread(
+      tp->GetHostEnv(), (tp->GetThreadPriority() == Env::Priority::HIGH
+                             ? ThreadStatus::HIGH_PRIORITY
+                             : ThreadStatus::LOW_PRIORITY));
 #endif
   delete meta;
   tp->BGThread(thread_id);
@@ -291,15 +273,10 @@ void ThreadPoolImpl::Impl::SetBackgroundThreadsInternal(int num,
   }
   if (num > total_threads_limit_ ||
       (num < total_threads_limit_ && allow_reduce)) {
-    total_threads_limit_ = std::max(0, num);
+    total_threads_limit_ = std::max(1, num);
     WakeUpAllThreads();
     StartBGThreads();
   }
-}
-
-int ThreadPoolImpl::Impl::GetBackgroundThreads() {
-  std::unique_lock<std::mutex> lock(mu_);
-  return total_threads_limit_;
 }
 
 void ThreadPoolImpl::Impl::StartBGThreads() {
@@ -389,7 +366,7 @@ int ThreadPoolImpl::Impl::UnSchedule(void* arg) {
   return count;
 }
 
-ThreadPoolImpl::ThreadPoolImpl() :
+ThreadPoolImpl::ThreadPoolImpl() : 
   impl_(new Impl()) {
 }
 
@@ -403,10 +380,6 @@ void ThreadPoolImpl::JoinAllThreads() {
 
 void ThreadPoolImpl::SetBackgroundThreads(int num) {
   impl_->SetBackgroundThreadsInternal(num, true);
-}
-
-int ThreadPoolImpl::GetBackgroundThreads() {
-  return impl_->GetBackgroundThreads();
 }
 
 unsigned int ThreadPoolImpl::GetQueueLen() const {

@@ -4,7 +4,7 @@
 
 #include "rgw/rgw_compression.h"
 
-class ut_get_sink : public RGWGetObj_Filter {
+class ut_get_sink : public RGWGetDataCB {
   bufferlist sink;
 public:
   ut_get_sink() {}
@@ -30,7 +30,7 @@ public:
   }
 };
 
-class ut_get_sink_size : public RGWGetObj_Filter {
+class ut_get_sink_size : public RGWGetDataCB {
   size_t max_size = 0;
 public:
   ut_get_sink_size() {}
@@ -71,7 +71,7 @@ public:
 };
 
 
-struct MockGetDataCB : public RGWGetObj_Filter {
+struct MockGetDataCB : public RGWGetDataCB {
   int handle_data(bufferlist& bl, off_t bl_ofs, off_t bl_len) override {
     return 0;
   }

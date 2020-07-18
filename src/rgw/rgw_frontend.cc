@@ -15,7 +15,12 @@
 int RGWFrontendConfig::parse_config(const string& config,
 				    std::multimap<string, string>& config_map)
 {
-  for (auto& entry : get_str_vec(config, " ")) {
+  list<string> config_list;
+  get_str_list(config, " ", config_list);
+
+  list<string>::iterator iter;
+  for (iter = config_list.begin(); iter != config_list.end(); ++iter) {
+    string& entry = *iter;
     string key;
     string val;
 

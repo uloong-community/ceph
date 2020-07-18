@@ -41,7 +41,7 @@ void RGWAsyncRadosProcessor::RGWWQ::_process(RGWAsyncRadosRequest *req, ThreadPo
 }
 
 void RGWAsyncRadosProcessor::RGWWQ::_dump_queue() {
-  if (!g_conf->subsys.should_gather<ceph_subsys_rgw, 20>()) {
+  if (!g_conf->subsys.should_gather(ceph_subsys_rgw, 20)) {
     return;
   }
   deque<RGWAsyncRadosRequest *>::iterator iter;
@@ -256,18 +256,17 @@ int RGWRadosSetOmapKeysCR::request_complete()
 RGWRadosGetOmapKeysCR::RGWRadosGetOmapKeysCR(RGWRados *_store,
                       const rgw_raw_obj& _obj,
                       const string& _marker,
-                      int _max_entries,
-                      ResultPtr _result)
-  : RGWSimpleCoroutine(_store->ctx()), store(_store), obj(_obj),
-    marker(_marker), max_entries(_max_entries),
-    result(std::move(_result))
+                      std::set<std::string> *_entries, int _max_entries) : RGWSimpleCoroutine(_store->ctx()),
+                                                store(_store),
+                                                marker(_marker),
+                                                entries(_entries), max_entries(_max_entries),
+                                                obj(_obj), cn(NULL)
 {
-  ceph_assert(result); // must be allocated
-  set_description() << "get omap keys dest=" << obj << " marker=" << marker;
+  set_description() << "set omap keys dest=" << obj << " marker=" << marker;
 }
 
 int RGWRadosGetOmapKeysCR::send_request() {
-  int r = store->get_raw_obj_ref(obj, &result->ref);
+  int r = store->get_raw_obj_ref(obj, &ref);
   if (r < 0) {
     lderr(store->ctx()) << "ERROR: failed to get ref for (" << obj << ") ret=" << r << dendl;
     return r;
@@ -276,10 +275,10 @@ int RGWRadosGetOmapKeysCR::send_request() {
   set_status() << "send request";
 
   librados::ObjectReadOperation op;
-  op.omap_get_keys2(marker, max_entries, &result->entries, &result->more, nullptr);
+  op.omap_get_keys2(marker, max_entries, entries, nullptr, nullptr);
 
-  cn = stack->create_completion_notifier(result);
-  return result->ref.ioctx.aio_operate(result->ref.oid, cn->completion(), &op, NULL);
+  cn = stack->create_completion_notifier();
+  return ref.ioctx.aio_operate(ref.oid, cn->completion(), &op, NULL);
 }
 
 int RGWRadosGetOmapKeysCR::request_complete()
@@ -527,7 +526,7 @@ int RGWRadosBILogTrimCR::send_request()
   cls_rgw_bi_log_trim_op call;
   call.start_marker = std::move(start_marker);
   call.end_marker = std::move(end_marker);
-  encode(call, in);
+  ::encode(call, in);
 
   librados::ObjectWriteOperation op;
   op.exec(RGW_CLASS, RGW_BI_LOG_TRIM, in);
@@ -624,10 +623,9 @@ int RGWAsyncStatRemoteObj::_send_request()
                        nullptr, /* const char *if_match, */
                        nullptr, /* const char *if_nomatch, */
                        pattrs,
-                       pheaders,
                        nullptr,
                        nullptr, /* string *ptag, */
-                       petag); /* string *petag, */
+                       nullptr); /* string *petag, */
 
   if (r < 0) {
     ldout(store->ctx(), 0) << "store->fetch_remote_obj() returned r=" << r << dendl;

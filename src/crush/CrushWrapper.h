@@ -39,21 +39,20 @@ namespace CrushTreeDumper {
 
 WRITE_RAW_ENCODER(crush_rule_mask)   // it's all u8's
 
-inline void encode(const crush_rule_step &s, bufferlist &bl)
+inline static void encode(const crush_rule_step &s, bufferlist &bl)
 {
-  using ceph::encode;
-  encode(s.op, bl);
-  encode(s.arg1, bl);
-  encode(s.arg2, bl);
+  ::encode(s.op, bl);
+  ::encode(s.arg1, bl);
+  ::encode(s.arg2, bl);
 }
-inline void decode(crush_rule_step &s, bufferlist::iterator &p)
+inline static void decode(crush_rule_step &s, bufferlist::iterator &p)
 {
-  using ceph::decode;
-  decode(s.op, p);
-  decode(s.arg1, p);
-  decode(s.arg2, p);
+  ::decode(s.op, p);
+  ::decode(s.arg1, p);
+  ::decode(s.arg2, p);
 }
 
+using namespace std;
 class CrushWrapper {
 public:
   // magic value used by OSDMap for a "default" fallback choose_args, used if
@@ -643,7 +642,6 @@ private:
    * @return true if present
    */
   bool _search_item_exists(int i) const;
-  bool is_parent_of(int child, int p) const;
 public:
 
   /**
@@ -678,7 +676,7 @@ public:
    *
    * FIXME: ambiguous for items that occur multiple times in the map
    */
-  pair<string,string> get_immediate_parent(int id, int *ret = NULL) const;
+  pair<string,string> get_immediate_parent(int id, int *ret = NULL);
 
   int get_immediate_parent_id(int id, int *parent) const;
 
@@ -698,14 +696,7 @@ public:
    * returns the location in the form of (type=foo) where type is a type of bucket
    * specified in the CRUSH map and foo is a name specified in the CRUSH map
    */
-  map<string, string> get_full_location(int id) const;
-
-  /**
-   * return location map for a item, by name
-   */
-  int get_full_location(
-    const string& name,
-    std::map<string,string> *ploc);
+  map<string, string> get_full_location(int id);
 
   /*
    * identical to get_full_location(int id) although it returns the type/name
@@ -713,7 +704,7 @@ public:
    *
    * returns -ENOENT if id is not found.
    */
-  int get_full_location_ordered(int id, vector<pair<string, string> >& path) const;
+  int get_full_location_ordered(int id, vector<pair<string, string> >& path);
 
   /*
    * identical to get_full_location_ordered(int id, vector<pair<string, string> >& path),
@@ -722,13 +713,13 @@ public:
    *
    * returns the location in descending hierarchy as a string.
    */
-  string get_full_location_ordered_string(int id) const;
+  string get_full_location_ordered_string(int id);
 
   /**
    * returns (type_id, type) of all parent buckets between id and
    * default, can be used to check for anomolous CRUSH maps
    */
-  map<int, string> get_parent_hierarchy(int id) const;
+  map<int, string> get_parent_hierarchy(int id);
 
   /**
    * enumerate immediate children of given node
@@ -736,7 +727,7 @@ public:
    * @param id parent bucket or device id
    * @return number of items, or error
    */
-  int get_children(int id, list<int> *children) const;
+  int get_children(int id, list<int> *children);
   void get_children_of_type(int id,
                             int type,
 			    set<int> *children,
@@ -755,12 +746,9 @@ public:
     * @param name parent bucket name
     * @return 0 on success or a negative errno on error.
     */
-  int get_leaves(const string &name, set<int> *leaves) const;
+  int get_leaves(const string &name, set<int> *leaves);
+  int _get_leaves(int id, list<int> *leaves); // worker
 
-private:
-  int _get_leaves(int id, list<int> *leaves) const; // worker
-
-public:
   /**
    * insert an item into the map at a specific position
    *
@@ -904,7 +892,7 @@ public:
    * @param loc a set of key=value pairs describing a location in the hierarchy
    */
   int get_common_ancestor_distance(CephContext *cct, int id,
-				   const std::multimap<string,string>& loc) const;
+				   const std::multimap<string,string>& loc);
 
   /**
    * parse a set of key/value pairs out of a string vector
@@ -918,7 +906,6 @@ public:
 			   std::map<string,string> *ploc);
   static int parse_loc_multimap(const std::vector<string>& args,
 				std::multimap<string,string> *ploc);
-
 
   /**
    * get an item's weight
@@ -961,6 +948,9 @@ public:
     return adjust_item_weight_in_loc(cct, id, (int)(weight * (float)0x10000), loc);
   }
   void reweight(CephContext *cct);
+  void reweight_bucket(crush_bucket *b,
+		       crush_choose_arg_map& arg_map,
+		       vector<uint32_t> *weightv);
 
   int adjust_subtree_weight(CephContext *cct, int id, int weight);
   int adjust_subtree_weightf(CephContext *cct, int id, float weight) {
@@ -1199,6 +1189,8 @@ private:
    **/
   int detach_bucket(CephContext *cct, int item);
 
+  int get_new_bucket_id();
+
 public:
   int get_max_buckets() const {
     if (!crush) return -EINVAL;
@@ -1298,6 +1290,15 @@ public:
   int rebuild_roots_with_classes();
   /* remove unused roots generated for class devices */
   int trim_roots_with_class();
+
+  int reclassify(
+    CephContext *cct,
+    ostream& out,
+    const map<string,string>& classify_root,
+    const map<string,pair<string,string>>& classify_bucket
+    );
+
+  int set_subtree_class(const string& name, const string& class_name);
 
   void start_choose_profile() {
     free(crush->choose_tries);
@@ -1416,13 +1417,13 @@ public:
     free(arg_map.args);
   }
 
-  bool create_choose_args(int64_t id, int positions) {
+  void create_choose_args(int64_t id, int positions) {
     if (choose_args.count(id))
-      return false;
+      return;
     assert(positions);
     auto &cmap = choose_args[id];
-    cmap.args = static_cast<crush_choose_arg*>(calloc(sizeof(crush_choose_arg),
-					  crush->max_buckets));
+    cmap.args = (crush_choose_arg*)calloc(sizeof(crush_choose_arg),
+					  crush->max_buckets);
     cmap.size = crush->max_buckets;
     for (int bidx=0; bidx < crush->max_buckets; ++bidx) {
       crush_bucket *b = crush->buckets[bidx];
@@ -1430,10 +1431,10 @@ public:
       carg.ids = NULL;
       carg.ids_size = 0;
       if (b && b->alg == CRUSH_BUCKET_STRAW2) {
-	crush_bucket_straw2 *sb = reinterpret_cast<crush_bucket_straw2*>(b);
+	crush_bucket_straw2 *sb = (crush_bucket_straw2*)b;
 	carg.weight_set_positions = positions;
-	carg.weight_set = static_cast<crush_weight_set*>(calloc(sizeof(crush_weight_set),
-						    carg.weight_set_positions));
+	carg.weight_set = (crush_weight_set*)calloc(sizeof(crush_weight_set),
+						    carg.weight_set_positions);
 	// initialize with canonical weights
 	for (int pos = 0; pos < positions; ++pos) {
 	  carg.weight_set[pos].size = b->size;
@@ -1447,7 +1448,6 @@ public:
 	carg.weight_set_positions = 0;
       }
     }
-    return true;
   }
 
   void rm_choose_args(int64_t id) {
@@ -1488,7 +1488,7 @@ public:
     ostream *ss) {
     vector<int> weight(weightf.size());
     for (unsigned i = 0; i < weightf.size(); ++i) {
-      weight[i] = (int)(weightf[i] * (double)0x10000);
+      weight[i] = (int)(weightf[i] * (float)0x10000);
     }
     return choose_args_adjust_item_weight(cct, cmap, id, weight, ss);
   }

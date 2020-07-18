@@ -300,7 +300,7 @@ public:
     TellDie() { died = NO; }
     ~TellDie() { died = YES; }
     
-    int value = 0;
+    int value;
   };
 
   void SetUp() override {

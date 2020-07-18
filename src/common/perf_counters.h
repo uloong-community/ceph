@@ -234,8 +234,8 @@ public:
   uint64_t get(int idx) const;
 
   void tset(int idx, utime_t v);
-  void tinc(int idx, utime_t v);
-  void tinc(int idx, ceph::timespan v);
+  void tinc(int idx, utime_t v, uint32_t avgcount = 1);
+  void tinc(int idx, ceph::timespan v, uint32_t avgcount = 1);
   utime_t tget(int idx) const;
 
   void hinc(int idx, int64_t x, int64_t y);
@@ -249,7 +249,7 @@ public:
                                  const std::string &counter = "") {
     dump_formatted_generic(f, schema, true, counter);
   }
-  pair<uint64_t, uint64_t> get_tavg_ns(int idx) const;
+  pair<uint64_t, uint64_t> get_tavg_ms(int idx) const;
 
   const std::string& get_name() const;
   void set_name(std::string s) {
@@ -360,38 +360,5 @@ private:
 };
 
 
-class PerfGuard {
-  const ceph::real_clock::time_point start;
-  PerfCounters* const counters;
-  const int event;
-
-public:
-  PerfGuard(PerfCounters* const counters,
-            const int event)
-  : start(ceph::real_clock::now()),
-    counters(counters),
-    event(event) {
-  }
-
-  ~PerfGuard() {
-    counters->tinc(event, ceph::real_clock::now() - start);
-  }
-};
-
-
-class PerfCountersDeleter {
-  CephContext* cct;
-
-public:
-  PerfCountersDeleter() noexcept : cct(nullptr) {}
-  PerfCountersDeleter(CephContext* cct) noexcept : cct(cct) {}
-  void operator()(PerfCounters* p) noexcept {
-    if (cct)
-      cct->get_perfcounters_collection()->remove(p);
-    delete p;
-  }
-};
-
-using PerfCountersRef = std::unique_ptr<PerfCounters, PerfCountersDeleter>;
 
 #endif

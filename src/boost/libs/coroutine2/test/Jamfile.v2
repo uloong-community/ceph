@@ -28,14 +28,10 @@ project boost/coroutine2/test
       <variant>release
     ;
 
-rule native-impl ( properties * )
+rule configure-impl ( properties * )
 {
     local result  ;
-    if ( <target-os>darwin in $(properties) || <target-os>android in $(properties) )
-    {
-        result = <build>no ;
-    }
-    else if ( ! ( <target-os>windows in $(properties) ) )
+    if ( ! ( <target-os>windows in $(properties) ) )
     {
         result = <context-impl>ucontext ;
     }
@@ -65,7 +61,7 @@ test-suite minimal :
 
 [ run test_coroutine.cpp : 
     : :
-    <conditional>@native-impl
+    <conditional>@configure-impl
     [ requires cxx11_auto_declarations
                cxx11_constexpr
                cxx11_defaulted_functions

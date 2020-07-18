@@ -314,10 +314,6 @@ ID as the daemon instance::
 
   systemctl enable ceph-rbd-mirror@rbd-mirror.{unique id}
 
-The ``rbd-mirror`` can also be run in foreground by ``rbd-mirror`` command::
-
-  rbd-mirror -f --log-file={log_path}
-
 .. _rbd: ../../man/8/rbd
 .. _ceph-conf: ../../rados/configuration/ceph-conf/#running-multiple-clusters
 .. _explicitly enabled: #enable-image-mirroring

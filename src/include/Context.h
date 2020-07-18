@@ -56,7 +56,6 @@ using GenContextURef = std::unique_ptr<GenContext<T> >;
 /*
  * Context - abstract callback class
  */
-class Finisher;
 class Context {
   Context(const Context& other);
   const Context& operator=(const Context& other);
@@ -64,25 +63,12 @@ class Context {
  protected:
   virtual void finish(int r) = 0;
 
-  // variant of finish that is safe to call "synchronously."  override should
-  // return true.
-  virtual bool sync_finish(int r) {
-    return false;
-  }
-
  public:
   Context() {}
   virtual ~Context() {}       // we want a virtual destructor!!!
   virtual void complete(int r) {
     finish(r);
     delete this;
-  }
-  virtual bool sync_complete(int r) {
-    if (sync_finish(r)) {
-      delete this;
-      return true;
-    }
-    return false;
   }
 };
 
@@ -241,21 +227,6 @@ public:
   }
   void take(std::list<ContextType*>& ls) {
     contexts.splice(contexts.end(), ls);
-  }
-  bool sync_complete(int r) override {
-    auto p = contexts.begin();
-    while (p != contexts.end()) {
-      if ((*p)->sync_complete(r)) {
-	p = contexts.erase(p);
-      } else {
-	++p;
-      }
-    }
-    if (contexts.empty()) {
-      delete this;
-      return true;
-    }
-    return false;
   }
   void complete(int r) override {
     // Neuter any ContextInstanceType custom complete(), because although

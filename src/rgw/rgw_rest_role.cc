@@ -26,21 +26,30 @@ void RGWRestRole::send_response()
   end_header(s);
 }
 
-int RGWRestRole::verify_permission()
+int RGWRoleRead::verify_permission()
 {
-  int ret = check_caps(s->user->caps);
-  ldout(s->cct, 0) << "INFO: verify_permissions ret" << ret << dendl;
-  return ret;
+  if (s->auth.identity->is_anonymous()) {
+    return -EACCES;
+  }
+
+  if (!verify_user_permission(s, RGW_PERM_READ)) {
+    return -EACCES;
+  }
+
+  return 0;
 }
 
-int RGWRoleRead::check_caps(RGWUserCaps& caps)
+int RGWRoleWrite::verify_permission()
 {
-    return caps.check_cap("roles", RGW_CAP_READ);
-}
+  if (s->auth.identity->is_anonymous()) {
+    return -EACCES;
+  }
 
-int RGWRoleWrite::check_caps(RGWUserCaps& caps)
-{
-    return caps.check_cap("roles", RGW_CAP_WRITE);
+  if (!verify_user_permission(s, RGW_PERM_WRITE)) {
+    return -EACCES;
+  }
+
+  return 0;
 }
 
 int RGWCreateRole::get_params()

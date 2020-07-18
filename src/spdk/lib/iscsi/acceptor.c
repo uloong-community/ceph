@@ -32,23 +32,27 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/types.h>
 
 #include "spdk/env.h"
-#include "spdk/io_channel.h"
+#include "spdk/event.h"
 #include "spdk/log.h"
 #include "spdk/net.h"
-#include "spdk/string.h"
 #include "iscsi/acceptor.h"
 #include "iscsi/conn.h"
 #include "iscsi/portal_grp.h"
 
 #define ACCEPT_TIMEOUT_US 1000 /* 1ms */
 
+static struct spdk_poller *g_acceptor_poller;
+
 static void
-spdk_iscsi_portal_accept(void *arg)
+spdk_iscsi_portal_accept(struct spdk_iscsi_portal *portal)
 {
-	struct spdk_iscsi_portal	*portal = arg;
 	int				rc, sock;
 
 	if (portal->sock < 0) {
@@ -61,27 +65,42 @@ spdk_iscsi_portal_accept(void *arg)
 			sock = rc;
 			rc = spdk_iscsi_conn_construct(portal, sock);
 			if (rc < 0) {
-				spdk_sock_close(sock);
+				close(sock);
 				SPDK_ERRLOG("spdk_iscsi_connection_construct() failed\n");
 				break;
 			}
 		} else {
 			if (errno != EAGAIN && errno != EWOULDBLOCK) {
-				SPDK_ERRLOG("accept error(%d): %s\n", errno, spdk_strerror(errno));
+				SPDK_ERRLOG("accept error(%d): %s\n", errno, strerror(errno));
 			}
 			break;
 		}
 	}
 }
 
-void
-spdk_iscsi_acceptor_start(struct spdk_iscsi_portal *p)
+static void
+spdk_acceptor(void *arg)
 {
-	p->acceptor_poller = spdk_poller_register(spdk_iscsi_portal_accept, p, ACCEPT_TIMEOUT_US);
+	struct spdk_iscsi_globals		*iscsi = arg;
+	struct spdk_iscsi_portal_grp	*portal_group;
+	struct spdk_iscsi_portal	*portal;
+
+	TAILQ_FOREACH(portal_group, &iscsi->pg_head, tailq) {
+		TAILQ_FOREACH(portal, &portal_group->head, tailq) {
+			spdk_iscsi_portal_accept(portal);
+		}
+	}
 }
 
 void
-spdk_iscsi_acceptor_stop(struct spdk_iscsi_portal *p)
+spdk_iscsi_acceptor_start(void)
 {
-	spdk_poller_unregister(&p->acceptor_poller);
+	spdk_poller_register(&g_acceptor_poller, spdk_acceptor, &g_spdk_iscsi, spdk_env_get_current_core(),
+			     ACCEPT_TIMEOUT_US);
+}
+
+void
+spdk_iscsi_acceptor_stop(void)
+{
+	spdk_poller_unregister(&g_acceptor_poller, NULL);
 }

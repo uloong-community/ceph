@@ -5,6 +5,7 @@
 #define CEPH_MOSDPGRECOVERYDELETE_H
 
 #include "MOSDFastDispatchOp.h"
+#include "include/ceph_features.h"
 
 /*
  * instruct non-primary to remove some objects during recovery
@@ -67,22 +68,28 @@ public:
   }
 
   void encode_payload(uint64_t features) {
-    using ceph::encode;
-    encode(from, payload);
-    encode(pgid, payload);
-    encode(map_epoch, payload);
-    encode(min_epoch, payload);
-    encode(cost, payload);
-    encode(objects, payload);
+    ::encode(from, payload);
+    ::encode(pgid, payload);
+    ::encode(map_epoch, payload);
+    if (HAVE_FEATURE(features, SERVER_LUMINOUS)) {
+      ::encode(min_epoch, payload);
+    }
+    ::encode(cost, payload);
+    ::encode(objects, payload);
   }
   void decode_payload() {
     bufferlist::iterator p = payload.begin();
-    decode(from, p);
-    decode(pgid, p);
-    decode(map_epoch, p);
-    decode(min_epoch, p);
-    decode(cost, p);
-    decode(objects, p);
+    ::decode(from, p);
+    ::decode(pgid, p);
+    ::decode(map_epoch, p);
+    if (header.version == 1 &&
+	!HAVE_FEATURE(get_connection()->get_features(), SERVER_LUMINOUS)) {
+      min_epoch = map_epoch;
+    } else {
+      ::decode(min_epoch, p);
+    }
+    ::decode(cost, p);
+    ::decode(objects, p);
   }
 };
 

@@ -3,16 +3,8 @@ tasks:
 - ceph:
     fs: xfs
     log-whitelist:
-      - overall HEALTH_
-      - \(OSDMAP_FLAGS\)
-      - \(OSD_
-      - \(PG_
-      - \(POOL_
-      - \(CACHE_POOL_
-      - \(SMALLER_PGP_NUM\)
-      - \(OBJECT_
-      - \(SLOW_OPS\)
-      - \(TOO_FEW_PGS\)
+    - but it is still running
+    - objects unfound and apparently lost
 - thrashosds:
     chance_pgnum_grow: 3
     chance_pgpnum_fix: 1

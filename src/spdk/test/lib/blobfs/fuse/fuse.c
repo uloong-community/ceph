@@ -30,12 +30,19 @@
  *   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-
-#include "spdk/stdinc.h"
-
 #define FUSE_USE_VERSION 30
+
 #include "fuse3/fuse.h"
 #include "fuse3/fuse_lowlevel.h"
+
+#include <stdlib.h>
+#include <unistd.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <signal.h>
 
 #include "spdk/blobfs.h"
 #include "spdk/bdev.h"
@@ -246,9 +253,14 @@ construct_targets(void)
 		exit(1);
 	}
 
-	g_bs_dev = spdk_bdev_create_bs_dev(bdev, NULL, NULL);
+	if (!spdk_bdev_claim(bdev, NULL, NULL)) {
+		SPDK_ERRLOG("could not claim bdev %s\n", bdev->name);
+		exit(1);
+	}
 
-	printf("Mounting BlobFS on bdev %s\n", spdk_bdev_get_name(bdev));
+	g_bs_dev = spdk_bdev_create_bs_dev(bdev);
+
+	printf("Mounting BlobFS on bdev %s\n", bdev->name);
 }
 
 static void
@@ -288,7 +300,7 @@ init_cb(void *ctx, struct spdk_filesystem *fs, int fserrno)
 	struct spdk_event *event;
 
 	g_fs = fs;
-	g_channel = spdk_fs_alloc_io_channel_sync(g_fs);
+	g_channel = spdk_fs_alloc_io_channel_sync(g_fs, SPDK_IO_PRIORITY_DEFAULT);
 	event = spdk_event_allocate(1, start_fuse_fn, NULL, NULL);
 	spdk_event_call(event);
 }
@@ -328,15 +340,16 @@ int main(int argc, char **argv)
 	opts.name = "spdk_fuse";
 	opts.config_file = argv[1];
 	opts.reactor_mask = "0x3";
-	opts.mem_size = 6144;
+	opts.dpdk_mem_size = 6144;
 	opts.shutdown_cb = spdk_fuse_shutdown;
+	spdk_app_init(&opts);
 
 	g_bdev_name = argv[2];
 	g_mountpoint = argv[3];
 	g_fuse_argc = argc - 2;
 	g_fuse_argv = &argv[2];
 
-	spdk_app_start(&opts, spdk_fuse_run, NULL, NULL);
+	spdk_app_start(spdk_fuse_run, NULL, NULL);
 	spdk_app_fini();
 
 	return 0;

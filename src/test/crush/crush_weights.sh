@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 
 source $(dirname $0)/../detect-build-env-vars.sh
 

@@ -61,10 +61,10 @@ struct TestMockWatcherRewatchRequest : public TestMockFixture {
   struct WatchCtx : public librados::WatchCtx2 {
     void handle_notify(uint64_t, uint64_t, uint64_t,
                                ceph::bufferlist&) override {
-      ceph_abort();
+      assert(false);
     }
     void handle_error(uint64_t, int) override {
-      ceph_abort();
+      assert(false);
     }
   };
 

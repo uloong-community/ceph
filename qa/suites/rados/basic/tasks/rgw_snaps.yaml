@@ -12,16 +12,14 @@ tasks:
 - ceph_manager.wait_for_pools:
     kwargs:
       pools:
-        - default.rgw.buckets.data
-        - default.rgw.buckets.index
+        - .rgw.buckets
         - .rgw.root
         - default.rgw.control
         - default.rgw.meta
         - default.rgw.log
 - thrash_pool_snaps:
     pools:
-    - default.rgw.buckets.data
-    - default.rgw.buckets.index
+    - .rgw.buckets
     - .rgw.root
     - default.rgw.control
     - default.rgw.meta

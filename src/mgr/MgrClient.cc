@@ -20,7 +20,6 @@
 #include "messages/MMgrMap.h"
 #include "messages/MMgrReport.h"
 #include "messages/MMgrOpen.h"
-#include "messages/MMgrClose.h"
 #include "messages/MMgrConfigure.h"
 #include "messages/MCommand.h"
 #include "messages/MCommandReply.h"
@@ -49,7 +48,6 @@ void MgrClient::init()
 void MgrClient::shutdown()
 {
   Mutex::Locker l(lock);
-  ldout(cct, 10) << dendl;
 
   if (connect_retry_callback) {
     timer.cancel_event(connect_retry_callback);
@@ -59,20 +57,6 @@ void MgrClient::shutdown()
   // forget about in-flight commands if we are prematurely shut down
   // (e.g., by control-C)
   command_table.clear();
-  if (service_daemon &&
-      session &&
-      session->con &&
-      HAVE_FEATURE(session->con->get_features(), SERVER_MIMIC)) {
-    ldout(cct, 10) << "closing mgr session" << dendl;
-    MMgrClose *m = new MMgrClose();
-    m->daemon_name = daemon_name;
-    m->service_name = service_name;
-    session->con->send_message(m);
-    utime_t timeout;
-    timeout.set_from_double(cct->_conf->get_val<double>(
-			      "mgr_client_service_daemon_unregister_timeout"));
-    shutdown_cond.WaitInterval(lock, timeout);
-  }
 
   timer.shutdown();
   if (session) {
@@ -90,8 +74,6 @@ bool MgrClient::ms_dispatch(Message *m)
     return handle_mgr_map(static_cast<MMgrMap*>(m));
   case MSG_MGR_CONFIGURE:
     return handle_mgr_configure(static_cast<MMgrConfigure*>(m));
-  case MSG_MGR_CLOSE:
-    return handle_mgr_close(static_cast<MMgrClose*>(m));
   case MSG_COMMAND_REPLY:
     if (m->get_source().type() == CEPH_ENTITY_TYPE_MGR) {
       handle_command_reply(static_cast<MCommandReply*>(m));
@@ -192,8 +174,6 @@ void MgrClient::_send_open()
       open->service_daemon = service_daemon;
       open->daemon_metadata = daemon_metadata;
     }
-    cct->_conf->get_config_bl(0, &open->config_bl, &last_config_bl_version);
-    cct->_conf->get_defaults_bl(&open->config_defaults_bl);
     session->con->send_message(open);
   }
 }
@@ -318,10 +298,10 @@ void MgrClient::_send_report()
 	session->declared.insert(path);
       }
 
-      encode(static_cast<uint64_t>(data.u64), report->packed);
+      ::encode(static_cast<uint64_t>(data.u64), report->packed);
       if (data.type & PERFCOUNTER_LONGRUNAVG) {
-        encode(static_cast<uint64_t>(data.avgcount), report->packed);
-        encode(static_cast<uint64_t>(data.avgcount2), report->packed);
+        ::encode(static_cast<uint64_t>(data.avgcount), report->packed);
+        ::encode(static_cast<uint64_t>(data.avgcount2), report->packed);
       }
     }
     ENCODE_FINISH(report->packed);
@@ -347,11 +327,7 @@ void MgrClient::_send_report()
     daemon_dirty_status = false;
   }
 
-  report->daemon_health_metrics = std::move(daemon_health_metrics);
-
-  cct->_conf->get_config_bl(last_config_bl_version, &report->config_bl,
-			    &last_config_bl_version);
-
+  report->osd_health_metrics = std::move(osd_health_metrics);
   session->con->send_message(report);
 }
 
@@ -397,14 +373,6 @@ bool MgrClient::handle_mgr_configure(MMgrConfigure *m)
   return true;
 }
 
-bool MgrClient::handle_mgr_close(MMgrClose *m)
-{
-  service_daemon = false;
-  shutdown_cond.Signal();
-  m->put();
-  return true;
-}
-
 int MgrClient::start_command(const vector<string>& cmd, const bufferlist& inbl,
                   bufferlist *outbl, string *outs,
                   Context *onfinish)
@@ -413,7 +381,7 @@ int MgrClient::start_command(const vector<string>& cmd, const bufferlist& inbl,
 
   ldout(cct, 20) << "cmd: " << cmd << dendl;
 
-  if (map.epoch == 0 && mgr_optional) {
+  if (map.epoch == 0) {
     ldout(cct,20) << " no MgrMap, assuming EACCES" << dendl;
     return -EACCES;
   }
@@ -429,8 +397,6 @@ int MgrClient::start_command(const vector<string>& cmd, const bufferlist& inbl,
     // Leaving fsid argument null because it isn't used.
     MCommand *m = op.get_message({});
     session->con->send_message(m);
-  } else {
-    ldout(cct, 4) << "start_command: no mgr session, waiting" << dendl;
   }
   return 0;
 }
@@ -474,11 +440,11 @@ int MgrClient::service_daemon_register(
   const std::map<std::string,std::string>& metadata)
 {
   Mutex::Locker l(lock);
-  if (service == "osd" ||
-      service == "mds" ||
-      service == "client" ||
-      service == "mon" ||
-      service == "mgr") {
+  if (name == "osd" ||
+      name == "mds" ||
+      name == "client" ||
+      name == "mon" ||
+      name == "mgr") {
     // normal ceph entity types are not allowed!
     return -EINVAL;
   }
@@ -501,18 +467,17 @@ int MgrClient::service_daemon_register(
 }
 
 int MgrClient::service_daemon_update_status(
-  std::map<std::string,std::string>&& status)
+  const std::map<std::string,std::string>& status)
 {
   Mutex::Locker l(lock);
   ldout(cct,10) << status << dendl;
-  daemon_status = std::move(status);
+  daemon_status = status;
   daemon_dirty_status = true;
   return 0;
 }
 
-void MgrClient::update_daemon_health(std::vector<DaemonHealthMetric>&& metrics)
+void MgrClient::update_osd_health(std::vector<OSDHealthMetric>&& metrics)
 {
   Mutex::Locker l(lock);
-  daemon_health_metrics = std::move(metrics);
+  osd_health_metrics = std::move(metrics);
 }
-

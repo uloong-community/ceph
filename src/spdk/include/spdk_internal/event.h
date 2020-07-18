@@ -34,7 +34,7 @@
 #ifndef SPDK_INTERNAL_EVENT_H
 #define SPDK_INTERNAL_EVENT_H
 
-#include "spdk/stdinc.h"
+#include <stdio.h>
 
 #include "spdk/event.h"
 
@@ -46,16 +46,17 @@ struct spdk_event {
 };
 
 int spdk_reactors_init(unsigned int max_delay_us);
-void spdk_reactors_fini(void);
+int spdk_reactors_fini(void);
 
 void spdk_reactors_start(void);
-void spdk_reactors_stop(void *arg1, void *arg2);
+void spdk_reactors_stop(void);
+
+uint32_t spdk_event_queue_run_batch(uint32_t lcore);
 
 struct spdk_subsystem {
 	const char *name;
-	/* User must call spdk_subsystem_init_next() when they are done with their initialization. */
-	void (*init)(void);
-	void (*fini)(void);
+	int (*init)(void);
+	int (*fini)(void);
 	void (*config)(FILE *fp);
 	TAILQ_ENTRY(spdk_subsystem) tailq;
 };
@@ -70,15 +71,9 @@ struct spdk_subsystem_depend {
 void spdk_add_subsystem(struct spdk_subsystem *subsystem);
 void spdk_add_subsystem_depend(struct spdk_subsystem_depend *depend);
 
-void spdk_subsystem_init(struct spdk_event *app_start_event);
-void spdk_subsystem_fini(struct spdk_event *app_finish_event);
-void spdk_subsystem_init_next(int rc);
-void spdk_subsystem_fini_next(void);
+int spdk_subsystem_init(void);
+int spdk_subsystem_fini(void);
 void spdk_subsystem_config(FILE *fp);
-
-void spdk_rpc_initialize(const char *listen_addr);
-void spdk_rpc_finish(void);
-void spdk_rpc_config_text(FILE *fp);
 
 /**
  * \brief Register a new subsystem

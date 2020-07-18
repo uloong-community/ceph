@@ -12,7 +12,7 @@
  * 
  */
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "include/types.h"
 
@@ -117,20 +117,13 @@ ostream& operator<<(ostream& out, const CDir& dir)
   if (dir.state_test(CDir::STATE_FREEZINGTREE)) out << "|freezingtree";
   if (dir.state_test(CDir::STATE_FROZENTREE)) out << "|frozentree";
   if (dir.state_test(CDir::STATE_AUXSUBTREE)) out << "|auxsubtree";
+  //if (dir.state_test(CDir::STATE_FROZENTREELEAF)) out << "|frozentreeleaf";
   if (dir.state_test(CDir::STATE_FROZENDIR)) out << "|frozendir";
   if (dir.state_test(CDir::STATE_FREEZINGDIR)) out << "|freezingdir";
   if (dir.state_test(CDir::STATE_EXPORTBOUND)) out << "|exportbound";
   if (dir.state_test(CDir::STATE_IMPORTBOUND)) out << "|importbound";
   if (dir.state_test(CDir::STATE_BADFRAG)) out << "|badfrag";
   if (dir.state_test(CDir::STATE_FRAGMENTING)) out << "|fragmenting";
-  if (dir.state_test(CDir::STATE_CREATING)) out << "|creating";
-  if (dir.state_test(CDir::STATE_COMMITTING)) out << "|committing";
-  if (dir.state_test(CDir::STATE_FETCHING)) out << "|fetching";
-  if (dir.state_test(CDir::STATE_EXPORTING)) out << "|exporting";
-  if (dir.state_test(CDir::STATE_IMPORTING)) out << "|importing";
-  if (dir.state_test(CDir::STATE_STICKY)) out << "|sticky";
-  if (dir.state_test(CDir::STATE_DNPINNEDFRAG)) out << "|dnpinnedfrag";
-  if (dir.state_test(CDir::STATE_ASSIMRSTAT)) out << "|assimrstat";
 
   // fragstat
   out << " " << dir.fnode.fragstat;
@@ -208,6 +201,8 @@ CDir::CDir(CInode *in, frag_t fg, MDCache *mdcache, bool auth) :
   num_dentries_auth_subtree_nested(0),
   dir_auth(CDIR_AUTH_DEFAULT)
 {
+  memset(&fnode, 0, sizeof(fnode));
+
   // auth
   assert(in->is_dir());
   if (auth) state_set(STATE_AUTH);
@@ -295,19 +290,7 @@ bool CDir::check_rstats(bool scrub)
   return good;
 }
 
-void CDir::adjust_num_inodes_with_caps(int d)
-{
-  // FIXME: smarter way to decide if adding 'this' to open file table
-  if (num_inodes_with_caps == 0 && d > 0)
-    cache->open_file_table.add_dirfrag(this);
-  else if (num_inodes_with_caps > 0 && num_inodes_with_caps == -d)
-    cache->open_file_table.remove_dirfrag(this);
-
-  num_inodes_with_caps += d;
-  assert(num_inodes_with_caps >= 0);
-}
-
-CDentry *CDir::lookup(std::string_view name, snapid_t snap)
+CDentry *CDir::lookup(boost::string_view name, snapid_t snap)
 { 
   dout(20) << "lookup (" << snap << ", '" << name << "')" << dendl;
   auto iter = items.lower_bound(dentry_key_t(snap, name, inode->hash_dentry_name(name)));
@@ -323,8 +306,7 @@ CDentry *CDir::lookup(std::string_view name, snapid_t snap)
   return 0;
 }
 
-CDentry *CDir::lookup_exact_snap(std::string_view name, snapid_t last) {
-  dout(20) << __func__ << " (" << last << ", '" << name << "')" << dendl;
+CDentry *CDir::lookup_exact_snap(boost::string_view name, snapid_t last) {
   auto p = items.find(dentry_key_t(last, name, inode->hash_dentry_name(name)));
   if (p == items.end())
     return NULL;
@@ -335,7 +317,7 @@ CDentry *CDir::lookup_exact_snap(std::string_view name, snapid_t last) {
  * linking fun
  */
 
-CDentry* CDir::add_null_dentry(std::string_view dname,
+CDentry* CDir::add_null_dentry(boost::string_view dname,
 			       snapid_t first, snapid_t last)
 {
   // foreign
@@ -367,7 +349,7 @@ CDentry* CDir::add_null_dentry(std::string_view dname,
     dn->state_set(CDentry::STATE_FRAGMENTING);
   }    
 
-  dout(12) << __func__ << " " << *dn << dendl;
+  dout(12) << "add_null_dentry " << *dn << dendl;
 
   // pin?
   if (get_num_any() == 1)
@@ -378,7 +360,7 @@ CDentry* CDir::add_null_dentry(std::string_view dname,
 }
 
 
-CDentry* CDir::add_primary_dentry(std::string_view dname, CInode *in,
+CDentry* CDir::add_primary_dentry(boost::string_view dname, CInode *in,
 				  snapid_t first, snapid_t last) 
 {
   // primary
@@ -418,7 +400,7 @@ CDentry* CDir::add_primary_dentry(std::string_view dname, CInode *in,
     dn->state_set(CDentry::STATE_FRAGMENTING);
   }    
 
-  dout(12) << __func__ << " " << *dn << dendl;
+  dout(12) << "add_primary_dentry " << *dn << dendl;
 
   // pin?
   if (get_num_any() == 1)
@@ -427,7 +409,7 @@ CDentry* CDir::add_primary_dentry(std::string_view dname, CInode *in,
   return dn;
 }
 
-CDentry* CDir::add_remote_dentry(std::string_view dname, inodeno_t ino, unsigned char d_type,
+CDentry* CDir::add_remote_dentry(boost::string_view dname, inodeno_t ino, unsigned char d_type,
 				 snapid_t first, snapid_t last) 
 {
   // foreign
@@ -457,7 +439,7 @@ CDentry* CDir::add_remote_dentry(std::string_view dname, inodeno_t ino, unsigned
     dn->state_set(CDentry::STATE_FRAGMENTING);
   }    
 
-  dout(12) << __func__ << " " << *dn << dendl;
+  dout(12) << "add_remote_dentry " << *dn << dendl;
 
   // pin?
   if (get_num_any() == 1)
@@ -471,7 +453,7 @@ CDentry* CDir::add_remote_dentry(std::string_view dname, inodeno_t ino, unsigned
 
 void CDir::remove_dentry(CDentry *dn) 
 {
-  dout(12) << __func__ << " " << *dn << dendl;
+  dout(12) << "remove_dentry " << *dn << dendl;
 
   // there should be no client leases at this point!
   assert(dn->client_lease_map.empty());
@@ -524,7 +506,7 @@ void CDir::link_remote_inode(CDentry *dn, CInode *in)
 
 void CDir::link_remote_inode(CDentry *dn, inodeno_t ino, unsigned char d_type)
 {
-  dout(12) << __func__ << " " << *dn << " remote " << ino << dendl;
+  dout(12) << "link_remote_inode " << *dn << " remote " << ino << dendl;
   assert(dn->get_linkage()->is_null());
 
   dn->get_linkage()->set_remote(ino, d_type);
@@ -547,7 +529,7 @@ void CDir::link_remote_inode(CDentry *dn, inodeno_t ino, unsigned char d_type)
 
 void CDir::link_primary_inode(CDentry *dn, CInode *in)
 {
-  dout(12) << __func__ << " " << *dn << " " << *in << dendl;
+  dout(12) << "link_primary_inode " << *dn << " " << *in << dendl;
   assert(dn->get_linkage()->is_null());
 
   dn->get_linkage()->inode = in;
@@ -583,11 +565,6 @@ void CDir::link_inode_work( CDentry *dn, CInode *in)
   // pin dentry?
   if (in->get_num_ref())
     dn->get(CDentry::PIN_INODEPIN);
-
-  if (in->state_test(CInode::STATE_TRACKEDBYOFT))
-    inode->mdcache->open_file_table.notify_link(in);
-  if (in->is_any_caps())
-    adjust_num_inodes_with_caps(1);
   
   // adjust auth pin count
   if (in->auth_pins + in->nested_auth_pins)
@@ -603,9 +580,9 @@ void CDir::link_inode_work( CDentry *dn, CInode *in)
 void CDir::unlink_inode(CDentry *dn, bool adjust_lru)
 {
   if (dn->get_linkage()->is_primary()) {
-    dout(12) << __func__ << " " << *dn << " " << *dn->get_linkage()->get_inode() << dendl;
+    dout(12) << "unlink_inode " << *dn << " " << *dn->get_linkage()->get_inode() << dendl;
   } else {
-    dout(12) << __func__ << " " << *dn << dendl;
+    dout(12) << "unlink_inode " << *dn << dendl;
   }
 
   unlink_inode_work(dn);
@@ -638,7 +615,7 @@ void CDir::try_remove_unlinked_dn(CDentry *dn)
 
   // was the dn new?
   if (dn->is_new()) {
-    dout(10) << __func__ << " " << *dn << " in " << *this << dendl;
+    dout(10) << "try_remove_unlinked_dn " << *dn << " in " << *this << dendl;
     if (dn->is_dirty())
       dn->mark_clean();
     remove_dentry(dn);
@@ -664,11 +641,6 @@ void CDir::unlink_inode_work( CDentry *dn )
     // unpin dentry?
     if (in->get_num_ref())
       dn->put(CDentry::PIN_INODEPIN);
-
-    if (in->state_test(CInode::STATE_TRACKEDBYOFT))
-      inode->mdcache->open_file_table.notify_unlink(in);
-    if (in->is_any_caps())
-      adjust_num_inodes_with_caps(-1);
     
     // unlink auth_pin count
     if (in->auth_pins + in->nested_auth_pins)
@@ -706,7 +678,7 @@ void CDir::add_to_bloom(CDentry *dn)
   bloom->insert(dn->get_name().data(), dn->get_name().size());
 }
 
-bool CDir::is_in_bloom(std::string_view name)
+bool CDir::is_in_bloom(boost::string_view name)
 {
   if (!bloom)
     return false;
@@ -714,7 +686,7 @@ bool CDir::is_in_bloom(std::string_view name)
 }
 
 void CDir::remove_null_dentries() {
-  dout(12) << __func__ << " " << *this << dendl;
+  dout(12) << "remove_null_dentries " << *this << dendl;
 
   auto p = items.begin();
   while (p != items.end()) {
@@ -809,7 +781,7 @@ bool CDir::try_trim_snap_dentry(CDentry *dn, const set<snapid_t>& snaps)
 
 void CDir::purge_stale_snap_data(const set<snapid_t>& snaps)
 {
-  dout(10) << __func__ << " " << snaps << dendl;
+  dout(10) << "purge_stale_snap_data " << snaps << dendl;
 
   auto p = items.begin();
   while (p != items.end()) {
@@ -831,7 +803,7 @@ void CDir::purge_stale_snap_data(const set<snapid_t>& snaps)
  */
 void CDir::steal_dentry(CDentry *dn)
 {
-  dout(15) << __func__ << " " << *dn << dendl;
+  dout(15) << "steal_dentry " << *dn << dendl;
 
   items[dn->key()] = dn;
 
@@ -862,12 +834,9 @@ void CDir::steal_dentry(CDentry *dn)
       fnode.rstat.rbytes += pi->accounted_rstat.rbytes;
       fnode.rstat.rfiles += pi->accounted_rstat.rfiles;
       fnode.rstat.rsubdirs += pi->accounted_rstat.rsubdirs;
-      fnode.rstat.rsnaps += pi->accounted_rstat.rsnaps;
+      fnode.rstat.rsnaprealms += pi->accounted_rstat.rsnaprealms;
       if (pi->accounted_rstat.rctime > fnode.rstat.rctime)
 	fnode.rstat.rctime = pi->accounted_rstat.rctime;
-
-      if (in->is_any_caps())
-	adjust_num_inodes_with_caps(1);
 
       // move dirty inode rstat to new dirfrag
       if (in->is_dirty_rstat())
@@ -950,7 +919,6 @@ void CDir::finish_old_fragment(list<MDSInternalContextBase*>& waiters, bool repl
 
   num_head_items = num_head_null = 0;
   num_snap_items = num_snap_null = 0;
-  adjust_num_inodes_with_caps(-num_inodes_with_caps);
 
   // this mirrors init_fragment_pins()
   if (is_auth()) 
@@ -1178,7 +1146,7 @@ void CDir::resync_accounted_fragstat()
 
   if (pf->accounted_fragstat.version != pi->dirstat.version) {
     pf->fragstat.version = pi->dirstat.version;
-    dout(10) << __func__ << " " << pf->accounted_fragstat << " -> " << pf->fragstat << dendl;
+    dout(10) << "resync_accounted_fragstat " << pf->accounted_fragstat << " -> " << pf->fragstat << dendl;
     pf->accounted_fragstat = pf->fragstat;
   }
 }
@@ -1193,7 +1161,7 @@ void CDir::resync_accounted_rstat()
   
   if (pf->accounted_rstat.version != pi->rstat.version) {
     pf->rstat.version = pi->rstat.version;
-    dout(10) << __func__ << " " << pf->accounted_rstat << " -> " << pf->rstat << dendl;
+    dout(10) << "resync_accounted_rstat " << pf->accounted_rstat << " -> " << pf->rstat << dendl;
     pf->accounted_rstat = pf->rstat;
     dirty_old_rstat.clear();
   }
@@ -1201,7 +1169,7 @@ void CDir::resync_accounted_rstat()
 
 void CDir::assimilate_dirty_rstat_inodes()
 {
-  dout(10) << __func__ << dendl;
+  dout(10) << "assimilate_dirty_rstat_inodes" << dendl;
   for (elist<CInode*>::iterator p = dirty_rstat_inodes.begin_use_current();
        !p.end(); ++p) {
     CInode *in = *p;
@@ -1215,7 +1183,7 @@ void CDir::assimilate_dirty_rstat_inodes()
     inode->mdcache->project_rstat_inode_to_frag(in, this, 0, 0, NULL);
   }
   state_set(STATE_ASSIMRSTAT);
-  dout(10) << __func__ << " done" << dendl;
+  dout(10) << "assimilate_dirty_rstat_inodes done" << dendl;
 }
 
 void CDir::assimilate_dirty_rstat_inodes_finish(MutationRef& mut, EMetaBlob *blob)
@@ -1223,7 +1191,7 @@ void CDir::assimilate_dirty_rstat_inodes_finish(MutationRef& mut, EMetaBlob *blo
   if (!state_test(STATE_ASSIMRSTAT))
     return;
   state_clear(STATE_ASSIMRSTAT);
-  dout(10) << __func__ << dendl;
+  dout(10) << "assimilate_dirty_rstat_inodes_finish" << dendl;
   elist<CInode*>::iterator p = dirty_rstat_inodes.begin_use_current();
   while (!p.end()) {
     CInode *in = *p;
@@ -1252,17 +1220,17 @@ void CDir::assimilate_dirty_rstat_inodes_finish(MutationRef& mut, EMetaBlob *blo
  * WAITING
  */
 
-void CDir::add_dentry_waiter(std::string_view dname, snapid_t snapid, MDSInternalContextBase *c) 
+void CDir::add_dentry_waiter(boost::string_view dname, snapid_t snapid, MDSInternalContextBase *c) 
 {
   if (waiting_on_dentry.empty())
     get(PIN_DNWAITER);
   waiting_on_dentry[string_snap_t(dname, snapid)].push_back(c);
-  dout(10) << __func__ << " dentry " << dname
+  dout(10) << "add_dentry_waiter dentry " << dname
 	   << " snap " << snapid
 	   << " " << c << " on " << *this << dendl;
 }
 
-void CDir::take_dentry_waiting(std::string_view dname, snapid_t first, snapid_t last,
+void CDir::take_dentry_waiting(boost::string_view dname, snapid_t first, snapid_t last,
 			       list<MDSInternalContextBase*>& ls)
 {
   if (waiting_on_dentry.empty())
@@ -1273,7 +1241,7 @@ void CDir::take_dentry_waiting(std::string_view dname, snapid_t first, snapid_t 
   auto it = waiting_on_dentry.lower_bound(lb);
   while (it != waiting_on_dentry.end() &&
 	 !(ub < it->first)) {
-    dout(10) << __func__ << " " << dname
+    dout(10) << "take_dentry_waiting dentry " << dname
 	     << " [" << first << "," << last << "] found waiter on snap "
 	     << it->first.snapid
 	     << " on " << *this << dendl;
@@ -1289,7 +1257,7 @@ void CDir::take_dentry_waiting(std::string_view dname, snapid_t first, snapid_t 
 
 void CDir::take_sub_waiting(list<MDSInternalContextBase*>& ls)
 {
-  dout(10) << __func__ << dendl;
+  dout(10) << "take_sub_waiting" << dendl;
   if (!waiting_on_dentry.empty()) {
     for (const auto &p : waiting_on_dentry) {
       for (const auto &waiter : p.second) {
@@ -1358,7 +1326,7 @@ void CDir::take_waiting(uint64_t mask, list<MDSInternalContextBase*>& ls)
 
 void CDir::finish_waiting(uint64_t mask, int result) 
 {
-  dout(11) << __func__ << " mask " << hex << mask << dec << " result " << result << " on " << *this << dendl;
+  dout(11) << "finish_waiting mask " << hex << mask << dec << " result " << result << " on " << *this << dendl;
 
   list<MDSInternalContextBase*> finished;
   take_waiting(mask, finished);
@@ -1375,7 +1343,8 @@ void CDir::finish_waiting(uint64_t mask, int result)
 fnode_t *CDir::project_fnode()
 {
   assert(get_version() != 0);
-  auto &p = projected_fnode.emplace_back(*get_projected_fnode());
+  projected_fnode.emplace_back(*get_projected_fnode());
+  auto &p = projected_fnode.back();
 
   if (scrub_infop && scrub_infop->last_scrub_dirty) {
     p.localized_scrub_stamp = scrub_infop->last_local.time;
@@ -1406,7 +1375,7 @@ version_t CDir::pre_dirty(version_t min)
   if (min > projected_version)
     projected_version = min;
   ++projected_version;
-  dout(10) << __func__ << " " << projected_version << dendl;
+  dout(10) << "pre_dirty " << projected_version << dendl;
   return projected_version;
 }
 
@@ -1421,11 +1390,11 @@ void CDir::mark_dirty(version_t pv, LogSegment *ls)
 void CDir::_mark_dirty(LogSegment *ls)
 {
   if (!state_test(STATE_DIRTY)) {
-    dout(10) << __func__ << " (was clean) " << *this << " version " << get_version() << dendl;
+    dout(10) << "mark_dirty (was clean) " << *this << " version " << get_version() << dendl;
     _set_dirty_flag();
     assert(ls);
   } else {
-    dout(10) << __func__ << " (already dirty) " << *this << " version " << get_version() << dendl;
+    dout(10) << "mark_dirty (already dirty) " << *this << " version " << get_version() << dendl;
   }
   if (ls) {
     ls->dirty_dirfrags.push_back(&item_dirty);
@@ -1448,7 +1417,7 @@ void CDir::mark_new(LogSegment *ls)
 
 void CDir::mark_clean()
 {
-  dout(10) << __func__ << " " << *this << " version " << get_version() << dendl;
+  dout(10) << "mark_clean " << *this << " version " << get_version() << dendl;
   if (state_test(STATE_DIRTY)) {
     item_dirty.remove_myself();
     item_new.remove_myself();
@@ -1497,7 +1466,7 @@ void CDir::fetch(MDSInternalContextBase *c, bool ignore_authpinnability)
   return fetch(c, want, ignore_authpinnability);
 }
 
-void CDir::fetch(MDSInternalContextBase *c, std::string_view want_dn, bool ignore_authpinnability)
+void CDir::fetch(MDSInternalContextBase *c, boost::string_view want_dn, bool ignore_authpinnability)
 {
   dout(10) << "fetch on " << *this << dendl;
   
@@ -1692,8 +1661,8 @@ void CDir::_omap_fetch_more(
 }
 
 CDentry *CDir::_load_dentry(
-    std::string_view key,
-    std::string_view dname,
+    boost::string_view key,
+    boost::string_view dname,
     const snapid_t last,
     bufferlist &bl,
     const int pos,
@@ -1703,11 +1672,11 @@ CDentry *CDir::_load_dentry(
   bufferlist::iterator q = bl.begin();
 
   snapid_t first;
-  decode(first, q);
+  ::decode(first, q);
 
   // marker
   char type;
-  decode(type, q);
+  ::decode(type, q);
 
   dout(20) << "_fetched pos " << pos << " marker '" << type << "' dname '" << dname
            << " [" << first << "," << last << "]"
@@ -1738,8 +1707,8 @@ CDentry *CDir::_load_dentry(
     // hard link
     inodeno_t ino;
     unsigned char d_type;
-    decode(ino, q);
-    decode(d_type, q);
+    ::decode(ino, q);
+    ::decode(d_type, q);
 
     if (stale) {
       if (!dn) {
@@ -1771,7 +1740,7 @@ CDentry *CDir::_load_dentry(
         dn->link_remote(dn->get_linkage(), in);
         dout(12) << "_fetched  got remote link " << ino << " which we have " << *in << dendl;
       } else {
-        dout(12) << "_fetched  got remote link " << ino << " (don't have it)" << dendl;
+        dout(12) << "_fetched  got remote link " << ino << " (dont' have it)" << dendl;
       }
     }
   } 
@@ -1915,7 +1884,7 @@ void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
   {
     bufferlist::iterator p = hdrbl.begin();
     try {
-      decode(got_fnode, p);
+      ::decode(got_fnode, p);
     } catch (const buffer::error &err) {
       derr << "Corrupt fnode in dirfrag " << dirfrag()
         << ": " << err << dendl;
@@ -2008,7 +1977,7 @@ void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
     if (dnl->is_primary() && dnl->get_inode()->state_test(CInode::STATE_REJOINUNDEF))
       undef_inodes.push_back(dnl->get_inode());
 
-    if (wanted_items.count(mempool::mds_co::string(dname)) > 0 || !complete) {
+    if (!complete || wanted_items.count(mempool::mds_co::string(boost::string_view(dname))) > 0) {
       dout(10) << " touching wanted dn " << *dn << dendl;
       inode->mdcache->touch_dentry(dn);
     }
@@ -2062,12 +2031,12 @@ void CDir::_go_bad()
   finish_waiting(WAIT_COMPLETE, -EIO);
 }
 
-void CDir::go_bad_dentry(snapid_t last, std::string_view dname)
+void CDir::go_bad_dentry(snapid_t last, boost::string_view dname)
 {
   dout(10) << __func__ << " " << dname << dendl;
   std::string path(get_path());
   path += "/";
-  path += dname;
+  path += std::string(dname);
   const bool fatal = cache->mds->damage_table.notify_dentry(
       inode->ino(), frag, last, dname, path);
   if (fatal) {
@@ -2078,7 +2047,7 @@ void CDir::go_bad_dentry(snapid_t last, std::string_view dname)
 
 void CDir::go_bad(bool complete)
 {
-  dout(10) << __func__ << " " << frag << dendl;
+  dout(10) << "go_bad " << frag << dendl;
   const bool fatal = cache->mds->damage_table.notify_dirfrag(
       inode->ino(), frag, get_path());
   if (fatal) {
@@ -2144,7 +2113,7 @@ public:
  */
 void CDir::_omap_commit(int op_prio)
 {
-  dout(10) << __func__ << dendl;
+  dout(10) << "_omap_commit" << dendl;
 
   unsigned max_write_size = cache->max_dir_commit_size;
   unsigned write_size = 0;
@@ -2179,7 +2148,7 @@ void CDir::_omap_commit(int op_prio)
 
   if (!stale_items.empty()) {
     for (const auto &p : stale_items) {
-      to_remove.insert(std::string(p));
+      to_remove.insert(std::string(boost::string_view(p)));
       write_size += p.length();
     }
     stale_items.clear();
@@ -2264,7 +2233,7 @@ void CDir::_omap_commit(int op_prio)
    * off last, we cannot get our header into an incorrect state.
    */
   bufferlist header;
-  encode(fnode, header);
+  ::encode(fnode, header);
   op.omap_set_header(header);
 
   if (!to_set.empty())
@@ -2285,7 +2254,7 @@ void CDir::_encode_dentry(CDentry *dn, bufferlist& bl,
   // clear dentry NEW flag, if any.  we can no longer silently drop it.
   dn->clear_new();
 
-  encode(dn->first, bl);
+  ::encode(dn->first, bl);
 
   // primary or remote?
   if (dn->linkage.is_remote()) {
@@ -2295,8 +2264,8 @@ void CDir::_encode_dentry(CDentry *dn, bufferlist& bl,
     
     // marker, name, ino
     bl.append('L');         // remote link
-    encode(ino, bl);
-    encode(d_type, bl);
+    ::encode(ino, bl);
+    ::encode(d_type, bl);
   } else if (dn->linkage.is_primary()) {
     // primary link
     CInode *in = dn->linkage.get_inode();
@@ -2491,19 +2460,19 @@ void CDir::_committed(int r, version_t v)
 void CDir::encode_export(bufferlist& bl)
 {
   assert(!is_projected());
-  encode(first, bl);
-  encode(fnode, bl);
-  encode(dirty_old_rstat, bl);
-  encode(committed_version, bl);
+  ::encode(first, bl);
+  ::encode(fnode, bl);
+  ::encode(dirty_old_rstat, bl);
+  ::encode(committed_version, bl);
 
-  encode(state, bl);
-  encode(dir_rep, bl);
+  ::encode(state, bl);
+  ::encode(dir_rep, bl);
 
-  encode(pop_me, bl);
-  encode(pop_auth_subtree, bl);
+  ::encode(pop_me, bl);
+  ::encode(pop_auth_subtree, bl);
 
-  encode(dir_rep_by, bl);  
-  encode(get_replicas(), bl);
+  ::encode(dir_rep_by, bl);  
+  ::encode(get_replicas(), bl);
 
   get(PIN_TEMPEXPORTING);
 }
@@ -2511,7 +2480,6 @@ void CDir::encode_export(bufferlist& bl)
 void CDir::finish_export(utime_t now)
 {
   state &= MASK_STATE_EXPORT_KEPT;
-  pop_nested.sub(now, cache->decayrate, pop_auth_subtree);
   pop_auth_subtree_nested.sub(now, cache->decayrate, pop_auth_subtree);
   pop_me.zero(now);
   pop_auth_subtree.zero(now);
@@ -2521,15 +2489,15 @@ void CDir::finish_export(utime_t now)
 
 void CDir::decode_import(bufferlist::iterator& blp, utime_t now, LogSegment *ls)
 {
-  decode(first, blp);
-  decode(fnode, blp);
-  decode(dirty_old_rstat, blp);
+  ::decode(first, blp);
+  ::decode(fnode, blp);
+  ::decode(dirty_old_rstat, blp);
   projected_version = fnode.version;
-  decode(committed_version, blp);
+  ::decode(committed_version, blp);
   committing_version = committed_version;
 
   unsigned s;
-  decode(s, blp);
+  ::decode(s, blp);
   state &= MASK_STATE_IMPORT_KEPT;
   state_set(STATE_AUTH | (s & MASK_STATE_EXPORTED));
 
@@ -2538,15 +2506,14 @@ void CDir::decode_import(bufferlist::iterator& blp, utime_t now, LogSegment *ls)
     _mark_dirty(ls);
   }
 
-  decode(dir_rep, blp);
+  ::decode(dir_rep, blp);
 
-  decode(pop_me, now, blp);
-  decode(pop_auth_subtree, now, blp);
-  pop_nested.add(now, cache->decayrate, pop_auth_subtree);
+  ::decode(pop_me, now, blp);
+  ::decode(pop_auth_subtree, now, blp);
   pop_auth_subtree_nested.add(now, cache->decayrate, pop_auth_subtree);
 
-  decode(dir_rep_by, blp);
-  decode(get_replicas(), blp);
+  ::decode(dir_rep_by, blp);
+  ::decode(get_replicas(), blp);
   if (is_replicated()) get(PIN_REPLICATED);
 
   replica_nonce = 0;  // no longer defined
@@ -2573,21 +2540,7 @@ void CDir::decode_import(bufferlist::iterator& blp, utime_t now, LogSegment *ls)
   }
 }
 
-void CDir::abort_import(utime_t now)
-{
-  assert(is_auth());
-  state_clear(CDir::STATE_AUTH);
-  remove_bloom();
-  clear_replica_map();
-  set_replica_nonce(CDir::EXPORT_NONCE);
-  if (is_dirty())
-    mark_clean();
 
-  pop_nested.sub(now, cache->decayrate, pop_auth_subtree);
-  pop_auth_subtree_nested.sub(now, cache->decayrate, pop_auth_subtree);
-  pop_me.zero(now);
-  pop_auth_subtree.zero(now);
-}
 
 
 /********************************
@@ -2649,7 +2602,7 @@ bool CDir::contains(CDir *x)
 
 /** set_dir_auth
  */
-void CDir::set_dir_auth(const mds_authority_t &a)
+void CDir::set_dir_auth(mds_authority_t a)
 { 
   dout(10) << "setting dir_auth=" << a
 	   << " from " << dir_auth
@@ -2772,7 +2725,7 @@ void CDir::adjust_nested_auth_pins(int inc, int dirinc, void *by)
   nested_auth_pins += inc;
   dir_auth_pins += dirinc;
   
-  dout(15) << __func__ << " " << inc << "/" << dirinc << " on " << *this
+  dout(15) << "adjust_nested_auth_pins " << inc << "/" << dirinc << " on " << *this
 	   << " by " << by << " count now "
 	   << auth_pins << " + " << nested_auth_pins << dendl;
   assert(nested_auth_pins >= 0);
@@ -2863,7 +2816,7 @@ bool CDir::freeze_tree()
 
 void CDir::_freeze_tree()
 {
-  dout(10) << __func__ << " " << *this << dendl;
+  dout(10) << "_freeze_tree " << *this << dendl;
   assert(is_freezeable(true));
 
   // twiddle state
@@ -2899,7 +2852,7 @@ void CDir::_freeze_tree()
 
 void CDir::unfreeze_tree()
 {
-  dout(10) << __func__ << " " << *this << dendl;
+  dout(10) << "unfreeze_tree " << *this << dendl;
 
   if (state_test(STATE_FROZENTREE)) {
     // frozen.  unfreeze.
@@ -3032,7 +2985,7 @@ void CDir::maybe_finish_freeze()
 
   if (state_test(STATE_FREEZINGTREE)) {
     if (!is_subtree_root() && inode->is_frozen()) {
-      dout(10) << __func__ << " !subtree root and frozen inode, waiting for unfreeze on " << inode << dendl;
+      dout(10) << "maybe_finish_freeze !subtree root and frozen inode, waiting for unfreeze on " << inode << dendl;
       // retake an auth_pin...
       auth_pin(inode);
       // and release it when the parent inode unfreezes
@@ -3069,7 +3022,7 @@ bool CDir::freeze_dir()
 
 void CDir::_freeze_dir()
 {
-  dout(10) << __func__ << " " << *this << dendl;
+  dout(10) << "_freeze_dir " << *this << dendl;
   //assert(is_freezeable_dir(true));
   // not always true during split because the original fragment may have frozen a while
   // ago and we're just now getting around to breaking it up.
@@ -3085,7 +3038,7 @@ void CDir::_freeze_dir()
 
 void CDir::unfreeze_dir()
 {
-  dout(10) << __func__ << " " << *this << dendl;
+  dout(10) << "unfreeze_dir " << *this << dendl;
 
   if (state_test(STATE_FROZENDIR)) {
     state_clear(STATE_FROZENDIR);
@@ -3113,64 +3066,45 @@ void CDir::unfreeze_dir()
  * for identifying a directory and its state rather than for dumping
  * debug output.
  */
-void CDir::dump(Formatter *f, int flags) const
+void CDir::dump(Formatter *f) const
 {
   assert(f != NULL);
-  if (flags & DUMP_PATH) {
-    f->dump_stream("path") << get_path();
-  }
-  if (flags & DUMP_DIRFRAG) {
-    f->dump_stream("dirfrag") << dirfrag();
-  }
-  if (flags & DUMP_SNAPID_FIRST) {
-    f->dump_int("snapid_first", first);
-  }
-  if (flags & DUMP_VERSIONS) {
-    f->dump_stream("projected_version") << get_projected_version();
-    f->dump_stream("version") << get_version();
-    f->dump_stream("committing_version") << get_committing_version();
-    f->dump_stream("committed_version") << get_committed_version();
-  }
-  if (flags & DUMP_REP) {
-    f->dump_bool("is_rep", is_rep());
-  }
-  if (flags & DUMP_DIR_AUTH) {
-    if (get_dir_auth() != CDIR_AUTH_DEFAULT) {
-      if (get_dir_auth().second == CDIR_AUTH_UNKNOWN) {
-        f->dump_stream("dir_auth") << get_dir_auth().first;
-      } else {
-        f->dump_stream("dir_auth") << get_dir_auth();
-      }
+
+  f->dump_stream("path") << get_path();
+
+  f->dump_stream("dirfrag") << dirfrag();
+  f->dump_int("snapid_first", first);
+
+  f->dump_stream("projected_version") << get_projected_version();
+  f->dump_stream("version") << get_version();
+  f->dump_stream("committing_version") << get_committing_version();
+  f->dump_stream("committed_version") << get_committed_version();
+
+  f->dump_bool("is_rep", is_rep());
+
+  if (get_dir_auth() != CDIR_AUTH_DEFAULT) {
+    if (get_dir_auth().second == CDIR_AUTH_UNKNOWN) {
+      f->dump_stream("dir_auth") << get_dir_auth().first;
     } else {
-      f->dump_string("dir_auth", "");
+      f->dump_stream("dir_auth") << get_dir_auth();
     }
+  } else {
+    f->dump_string("dir_auth", "");
   }
-  if (flags & DUMP_STATES) {
-    f->open_array_section("states");
-    MDSCacheObject::dump_states(f);
-    if (state_test(CDir::STATE_COMPLETE)) f->dump_string("state", "complete");
-    if (state_test(CDir::STATE_FREEZINGTREE)) f->dump_string("state", "freezingtree");
-    if (state_test(CDir::STATE_FROZENTREE)) f->dump_string("state", "frozentree");
-    if (state_test(CDir::STATE_FROZENDIR)) f->dump_string("state", "frozendir");
-    if (state_test(CDir::STATE_FREEZINGDIR)) f->dump_string("state", "freezingdir");
-    if (state_test(CDir::STATE_EXPORTBOUND)) f->dump_string("state", "exportbound");
-    if (state_test(CDir::STATE_IMPORTBOUND)) f->dump_string("state", "importbound");
-    if (state_test(CDir::STATE_BADFRAG)) f->dump_string("state", "badfrag");
-    f->close_section();
-  }
-  if (flags & DUMP_MDS_CACHE_OBJECT) {
-    MDSCacheObject::dump(f);
-  }
-  if (flags & DUMP_ITEMS) {
-    f->open_array_section("dentries");
-    for (auto &p : items) {
-      CDentry *dn = p.second;
-      f->open_object_section("dentry");
-      dn->dump(f);
-      f->close_section();
-    }
-    f->close_section();
-  }
+
+  f->open_array_section("states");
+  MDSCacheObject::dump_states(f);
+  if (state_test(CDir::STATE_COMPLETE)) f->dump_string("state", "complete");
+  if (state_test(CDir::STATE_FREEZINGTREE)) f->dump_string("state", "freezingtree");
+  if (state_test(CDir::STATE_FROZENTREE)) f->dump_string("state", "frozentree");
+  if (state_test(CDir::STATE_FROZENDIR)) f->dump_string("state", "frozendir");
+  if (state_test(CDir::STATE_FREEZINGDIR)) f->dump_string("state", "freezingdir");
+  if (state_test(CDir::STATE_EXPORTBOUND)) f->dump_string("state", "exportbound");
+  if (state_test(CDir::STATE_IMPORTBOUND)) f->dump_string("state", "importbound");
+  if (state_test(CDir::STATE_BADFRAG)) f->dump_string("state", "badfrag");
+  f->close_section();
+
+  MDSCacheObject::dump(f);
 }
 
 void CDir::dump_load(Formatter *f, utime_t now, const DecayRate& rate)

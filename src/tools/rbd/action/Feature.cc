@@ -92,13 +92,11 @@ int execute(const po::variables_map &vm, bool enabled) {
   return 0;
 }
 
-int execute_disable(const po::variables_map &vm,
-                    const std::vector<std::string> &ceph_global_init_args) {
+int execute_disable(const po::variables_map &vm) {
   return execute(vm, false);
 }
 
-int execute_enable(const po::variables_map &vm,
-                   const std::vector<std::string> &ceph_global_init_args) {
+int execute_enable(const po::variables_map &vm) {
   return execute(vm, true);
 }
 

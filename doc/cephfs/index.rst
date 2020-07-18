@@ -87,7 +87,6 @@ authentication keyring.
 
     Deployment best practices <best-practices>
     Administrative commands <administration>
-    Understanding MDS Cache Size Limits <cache-size-limits>
     POSIX compatibility <posix>
     Experimental Features <experimental-features>
     CephFS Quotas <quota>
@@ -103,7 +102,6 @@ authentication keyring.
     Upgrading old filesystems <upgrading>
     Configuring directory fragmentation <dirfrags>
     Configuring multiple active MDS daemons <multimds>
-    Export over NFS <nfs>
 
 .. raw:: html
 

@@ -10,7 +10,7 @@ that can be configured with ``rgw_frontends``.
 Beast
 =====
 
-.. versionadded:: Mimic
+.. versionadded:: Luminous
 
 The ``beast`` frontend uses the Boost.Beast library for HTTP parsing
 and the Boost.Asio library for asynchronous network i/o.

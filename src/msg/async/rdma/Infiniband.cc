@@ -18,8 +18,6 @@
 #include "common/errno.h"
 #include "common/debug.h"
 #include "RDMAStack.h"
-#include <sys/time.h>
-#include <sys/resource.h>
 
 #define dout_subsys ceph_subsys_ms
 #undef dout_prefix
@@ -30,7 +28,7 @@ static const uint32_t MAX_INLINE_DATA = 0;
 static const uint32_t TCP_MSG_LEN = sizeof("0000:00000000:00000000:00000000:00000000000000000000000000000000");
 static const uint32_t CQ_DEPTH = 30000;
 
-Port::Port(CephContext *cct, struct ibv_context* ictxt, uint8_t ipn): ctxt(ictxt), port_num(ipn), port_attr(new ibv_port_attr), gid_idx(0)
+Port::Port(CephContext *cct, struct ibv_context* ictxt, uint8_t ipn): ctxt(ictxt), port_num(ipn), port_attr(new ibv_port_attr)
 {
 #ifdef HAVE_IBV_EXP
   union ibv_gid cgid;
@@ -152,7 +150,7 @@ Infiniband::QueuePair::QueuePair(
     CephContext *c, Infiniband& infiniband, ibv_qp_type type,
     int port, ibv_srq *srq,
     Infiniband::CompletionQueue* txcq, Infiniband::CompletionQueue* rxcq,
-    uint32_t tx_queue_len, uint32_t rx_queue_len, uint32_t q_key)
+    uint32_t max_send_wr, uint32_t max_recv_wr, uint32_t q_key)
 : cct(c), infiniband(infiniband),
   type(type),
   ctxt(infiniband.device->ctxt),
@@ -163,8 +161,8 @@ Infiniband::QueuePair::QueuePair(
   txcq(txcq),
   rxcq(rxcq),
   initial_psn(0),
-  max_send_wr(tx_queue_len),
-  max_recv_wr(rx_queue_len),
+  max_send_wr(max_send_wr),
+  max_recv_wr(max_recv_wr),
   q_key(q_key),
   dead(false)
 {
@@ -194,7 +192,7 @@ int Infiniband::QueuePair::init()
   if (qp == NULL) {
     lderr(cct) << __func__ << " failed to create queue pair" << cpp_strerror(errno) << dendl;
     if (errno == ENOMEM) {
-      lderr(cct) << __func__ << " try reducing ms_async_rdma_receive_queue_length, "
+      lderr(cct) << __func__ << " try reducing ms_async_rdma_receive_buffers, "
 				" ms_async_rdma_send_buffers or"
 				" ms_async_rdma_buffer_size" << dendl;
     }
@@ -556,6 +554,11 @@ void Infiniband::MemoryManager::Chunk::clear()
   bound = 0;
 }
 
+void Infiniband::MemoryManager::Chunk::post_srq(Infiniband *ib)
+{
+  ib->post_chunk(this);
+}
+
 Infiniband::MemoryManager::Cluster::Cluster(MemoryManager& m, uint32_t s)
   : manager(m), buffer_size(s), lock("cluster_lock")
 {
@@ -571,7 +574,10 @@ Infiniband::MemoryManager::Cluster::~Cluster()
   }
 
   ::free(chunk_base);
-  manager.free(base);
+  if (manager.enabled_huge_page)
+    manager.free_huge_pages(base);
+  else
+    ::free(base);
 }
 
 int Infiniband::MemoryManager::Cluster::fill(uint32_t num)
@@ -579,12 +585,15 @@ int Infiniband::MemoryManager::Cluster::fill(uint32_t num)
   assert(!base);
   num_chunk = num;
   uint32_t bytes = buffer_size * num;
-
-  base = (char*)manager.malloc(bytes);
+  if (manager.enabled_huge_page) {
+    base = (char*)manager.malloc_huge_pages(bytes);
+  } else {
+    base = (char*)memalign(CEPH_PAGE_SIZE, bytes);
+  }
   end = base + bytes;
   assert(base);
   chunk_base = static_cast<Chunk*>(::malloc(sizeof(Chunk) * num));
-  memset(static_cast<void*>(chunk_base), 0, sizeof(Chunk) * num);
+  memset(chunk_base, 0, sizeof(Chunk) * num);
   free_chunks.reserve(num);
   ibv_mr* m = ibv_reg_mr(manager.pd->pd, base, bytes, IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_LOCAL_WRITE);
   assert(m);
@@ -633,150 +642,27 @@ int Infiniband::MemoryManager::Cluster::get_buffers(std::vector<Chunk*> &chunks,
   return r;
 }
 
-bool Infiniband::MemoryManager::MemPoolContext::can_alloc(unsigned nbufs)
+
+Infiniband::MemoryManager::MemoryManager(Device *d, ProtectionDomain *p, bool hugepage)
+  : device(d), pd(p)
 {
-  /* unlimited */
-  if (manager->cct->_conf->ms_async_rdma_receive_buffers <= 0)
-    return true;
-
-  if (n_bufs_allocated + nbufs > (unsigned)manager->cct->_conf->ms_async_rdma_receive_buffers) {
-    lderr(manager->cct) << __func__ << " WARNING: OUT OF RX BUFFERS: allocated: " <<
-        n_bufs_allocated << " requested: " << nbufs <<
-        " limit: " << manager->cct->_conf->ms_async_rdma_receive_buffers << dendl;
-    return false;
-  }
-
-  return true;
-}
-
-void Infiniband::MemoryManager::MemPoolContext::set_stat_logger(PerfCounters *logger) {
-  perf_logger = logger;
-  if (perf_logger != nullptr)
-    perf_logger->set(l_msgr_rdma_rx_bufs_total, n_bufs_allocated);
-}
-
-void Infiniband::MemoryManager::MemPoolContext::update_stats(int nbufs)
-{
-  n_bufs_allocated += nbufs;
-
-  if (!perf_logger)
-    return;
-
-  if (nbufs > 0) {
-    perf_logger->inc(l_msgr_rdma_rx_bufs_total, nbufs);
-  } else {
-    perf_logger->dec(l_msgr_rdma_rx_bufs_total, -nbufs);
-  }
-}
-
-void *Infiniband::MemoryManager::mem_pool::slow_malloc()
-{
-  void *p;
-
-  Mutex::Locker l(PoolAllocator::lock);
-  PoolAllocator::g_ctx = ctx;
-  // this will trigger pool expansion via PoolAllocator::malloc()
-  p = boost::pool<PoolAllocator>::malloc();
-  PoolAllocator::g_ctx = nullptr;
-  return p;
-}
-
-Infiniband::MemoryManager::MemPoolContext *Infiniband::MemoryManager::PoolAllocator::g_ctx = nullptr;
-Mutex Infiniband::MemoryManager::PoolAllocator::lock("pool-alloc-lock");
-
-// lock is taken by mem_pool::slow_malloc()
-char *Infiniband::MemoryManager::PoolAllocator::malloc(const size_type bytes)
-{
-  mem_info *m;
-  Chunk *ch;
-  size_t rx_buf_size;
-  unsigned nbufs;
-  MemoryManager *manager;
-  CephContext *cct;
-
-  assert(g_ctx);
-  manager     = g_ctx->manager;
-  cct         = manager->cct;
-  rx_buf_size = sizeof(Chunk) + cct->_conf->ms_async_rdma_buffer_size;
-  nbufs       = bytes/rx_buf_size;
-
-  if (!g_ctx->can_alloc(nbufs))
-    return NULL;
-
-  m = static_cast<mem_info *>(manager->malloc(bytes + sizeof(*m)));
-  if (!m) {
-    lderr(cct) << __func__ << " failed to allocate " <<
-        bytes << " + " << sizeof(*m) << " bytes of memory for " << nbufs << dendl;
-    return NULL;
-  }
-
-  m->mr = ibv_reg_mr(manager->pd->pd, m->chunks, bytes, IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_LOCAL_WRITE);
-  if (m->mr == NULL) {
-    lderr(cct) << __func__ << " failed to register " <<
-        bytes << " + " << sizeof(*m) << " bytes of memory for " << nbufs << dendl;
-    manager->free(m);
-    return NULL;
-  }
-
-  m->nbufs = nbufs;
-  // save this chunk context
-  m->ctx   = g_ctx;
-
-  // note that the memory can be allocated before perf logger is set
-  g_ctx->update_stats(nbufs);
-
-  /* initialize chunks */
-  ch = m->chunks;
-  for (unsigned i = 0; i < nbufs; i++) {
-    ch->lkey   = m->mr->lkey;
-    ch->bytes  = cct->_conf->ms_async_rdma_buffer_size;
-    ch->offset = 0;
-    ch->buffer = ch->data; // TODO: refactor tx and remove buffer
-    ch = reinterpret_cast<Chunk *>(reinterpret_cast<char *>(ch) + rx_buf_size);
-  }
-
-  return reinterpret_cast<char *>(m->chunks);
-}
-
-
-void Infiniband::MemoryManager::PoolAllocator::free(char * const block)
-{
-  mem_info *m;
-  Mutex::Locker l(lock);
-    
-  m = reinterpret_cast<mem_info *>(block) - 1;
-  m->ctx->update_stats(-m->nbufs);
-  ibv_dereg_mr(m->mr);
-  m->ctx->manager->free(m);
-}
-
-Infiniband::MemoryManager::MemoryManager(CephContext *c, Device *d, ProtectionDomain *p)
-  : cct(c), device(d), pd(p),
-    rxbuf_pool_ctx(this),
-    rxbuf_pool(&rxbuf_pool_ctx, sizeof(Chunk) + c->_conf->ms_async_rdma_buffer_size,
-               c->_conf->ms_async_rdma_receive_buffers > 0 ?
-                  // if possible make initial pool size 2 * receive_queue_len
-                  // that way there will be no pool expansion upon receive of the
-                  // first packet.
-                  (c->_conf->ms_async_rdma_receive_buffers < 2 * c->_conf->ms_async_rdma_receive_queue_len ?
-                   c->_conf->ms_async_rdma_receive_buffers :  2 * c->_conf->ms_async_rdma_receive_queue_len) :
-                  // rx pool is infinite, we can set any initial size that we want
-                   2 * c->_conf->ms_async_rdma_receive_queue_len)
-{
+  enabled_huge_page = hugepage;
 }
 
 Infiniband::MemoryManager::~MemoryManager()
 {
+  if (channel)
+    delete channel;
   if (send)
     delete send;
 }
 
-void* Infiniband::MemoryManager::huge_pages_malloc(size_t size)
+void* Infiniband::MemoryManager::malloc_huge_pages(size_t size)
 {
   size_t real_size = ALIGN_TO_PAGE_SIZE(size + HUGE_PAGE_SIZE);
   char *ptr = (char *)mmap(NULL, real_size, PROT_READ | PROT_WRITE,MAP_PRIVATE | MAP_ANONYMOUS |MAP_POPULATE | MAP_HUGETLB,-1, 0);
   if (ptr == MAP_FAILED) {
-    ptr = (char *)std::malloc(real_size);
+    ptr = (char *)malloc(real_size);
     if (ptr == NULL) return NULL;
     real_size = 0;
   }
@@ -784,7 +670,7 @@ void* Infiniband::MemoryManager::huge_pages_malloc(size_t size)
   return ptr + HUGE_PAGE_SIZE;
 }
 
-void Infiniband::MemoryManager::huge_pages_free(void *ptr)
+void Infiniband::MemoryManager::free_huge_pages(void *ptr)
 {
   if (ptr == NULL) return;
   void *real_ptr = (char *)ptr -HUGE_PAGE_SIZE;
@@ -793,30 +679,15 @@ void Infiniband::MemoryManager::huge_pages_free(void *ptr)
   if (real_size != 0)
     munmap(real_ptr, real_size);
   else
-    std::free(real_ptr);
+    free(real_ptr);
 }
 
-
-void* Infiniband::MemoryManager::malloc(size_t size)
-{
-  if (cct->_conf->ms_async_rdma_enable_hugepage)
-    return huge_pages_malloc(size);
-  else
-    return std::malloc(size);
-}
-
-void Infiniband::MemoryManager::free(void *ptr)
-{
-  if (cct->_conf->ms_async_rdma_enable_hugepage)
-    huge_pages_free(ptr);
-  else
-    std::free(ptr);
-}
-
-void Infiniband::MemoryManager::create_tx_pool(uint32_t size, uint32_t tx_num)
+void Infiniband::MemoryManager::register_rx_tx(uint32_t size, uint32_t rx_num, uint32_t tx_num)
 {
   assert(device);
   assert(pd);
+  channel = new Cluster(*this, size);
+  channel->fill(rx_num);
 
   send = new Cluster(*this, size);
   send->fill(tx_num);
@@ -832,45 +703,15 @@ int Infiniband::MemoryManager::get_send_buffers(std::vector<Chunk*> &c, size_t b
   return send->get_buffers(c, bytes);
 }
 
-static std::atomic<bool> init_prereq = {false};
-
-void Infiniband::verify_prereq(CephContext *cct) {
-
-  //On RDMA MUST be called before fork
-   int rc = ibv_fork_init();
-   if (rc) {
-      lderr(cct) << __func__ << " failed to call ibv_for_init(). On RDMA must be called before fork. Application aborts." << dendl;
-      ceph_abort();
-   }
-
-   ldout(cct, 20) << __func__ << " ms_async_rdma_enable_hugepage value is: " << cct->_conf->ms_async_rdma_enable_hugepage <<  dendl;
-   if (cct->_conf->ms_async_rdma_enable_hugepage){
-     rc =  setenv("RDMAV_HUGEPAGES_SAFE","1",1);
-     ldout(cct, 0) << __func__ << " RDMAV_HUGEPAGES_SAFE is set as: " << getenv("RDMAV_HUGEPAGES_SAFE") <<  dendl;
-     if (rc) {
-       lderr(cct) << __func__ << " failed to export RDMA_HUGEPAGES_SAFE. On RDMA must be exported before using huge pages. Application aborts." << dendl;
-       ceph_abort();
-     }
-   }
-
-   //Check ulimit
-   struct rlimit limit;
-   getrlimit(RLIMIT_MEMLOCK, &limit);
-   if (limit.rlim_cur != RLIM_INFINITY || limit.rlim_max != RLIM_INFINITY) {
-      lderr(cct) << __func__ << "!!! WARNING !!! For RDMA to work properly user memlock (ulimit -l) must be big enough to allow large amount of registered memory."
-				  " We recommend setting this parameter to infinity" << dendl;
-   }
-   init_prereq = true;
+int Infiniband::MemoryManager::get_channel_buffers(std::vector<Chunk*> &chunks, size_t bytes)
+{
+  return channel->get_buffers(chunks, bytes);
 }
 
-Infiniband::Infiniband(CephContext *cct)
-  : cct(cct), lock("IB lock"),
-    device_name(cct->_conf->ms_async_rdma_device_name),
-    port_num( cct->_conf->ms_async_rdma_port_num)
+
+Infiniband::Infiniband(CephContext *cct, const std::string &device_name, uint8_t port_num)
+  : cct(cct), lock("IB lock"), device_name(device_name), port_num(port_num)
 {
-  if (!init_prereq)
-    verify_prereq(cct);
-  ldout(cct, 20) << __func__ << " constructing Infiniband..." << dendl;
 }
 
 void Infiniband::init()
@@ -884,48 +725,40 @@ void Infiniband::init()
   initialized = true;
 
   device = device_list->get_device(device_name.c_str());
-  assert(device);
   device->binding_port(cct, port_num);
+  assert(device);
   ib_physical_port = device->active_port->get_port_num();
   pd = new ProtectionDomain(cct, device);
   assert(NetHandler(cct).set_nonblock(device->ctxt->async_fd) == 0);
 
-  rx_queue_len = device->device_attr->max_srq_wr;
-  if (rx_queue_len > cct->_conf->ms_async_rdma_receive_queue_len) {
-    rx_queue_len = cct->_conf->ms_async_rdma_receive_queue_len;
-    ldout(cct, 1) << __func__ << " receive queue length is " << rx_queue_len << " receive buffers" << dendl;
+  max_recv_wr = device->device_attr->max_srq_wr;
+  if (max_recv_wr > cct->_conf->ms_async_rdma_receive_buffers) {
+    max_recv_wr = cct->_conf->ms_async_rdma_receive_buffers;
+    ldout(cct, 1) << __func__ << " assigning: " << max_recv_wr << " receive buffers" << dendl;
   } else {
-    ldout(cct, 0) << __func__ << " requested receive queue length " <<
-                  cct->_conf->ms_async_rdma_receive_queue_len <<
-                  " is too big. Setting " << rx_queue_len << dendl;
+    ldout(cct, 1) << __func__ << " using the max allowed receive buffers: " << max_recv_wr << dendl;
   }
 
-  // check for the misconfiguration
-  if (cct->_conf->ms_async_rdma_receive_buffers > 0 &&
-      rx_queue_len > (unsigned)cct->_conf->ms_async_rdma_receive_buffers) {
-    lderr(cct) << __func__ << " rdma_receive_queue_len (" <<
-                  rx_queue_len << ") > ms_async_rdma_receive_buffers(" <<
-                  cct->_conf->ms_async_rdma_receive_buffers << ")." << dendl;
-    ceph_abort();
-  }
-
-  tx_queue_len = device->device_attr->max_qp_wr;
-  if (tx_queue_len > cct->_conf->ms_async_rdma_send_buffers) {
-    tx_queue_len = cct->_conf->ms_async_rdma_send_buffers;
-    ldout(cct, 1) << __func__ << " assigning: " << tx_queue_len << " send buffers"  << dendl;
+  max_send_wr = device->device_attr->max_qp_wr;
+  if (max_send_wr > cct->_conf->ms_async_rdma_send_buffers) {
+    max_send_wr = cct->_conf->ms_async_rdma_send_buffers;
+    ldout(cct, 1) << __func__ << " assigning: " << max_send_wr << " send buffers"  << dendl;
   } else {
-    ldout(cct, 0) << __func__ << " using the max allowed send buffers: " << tx_queue_len << dendl;
+    ldout(cct, 1) << __func__ << " using the max allowed send buffers: " << max_send_wr << dendl;
   }
 
   ldout(cct, 1) << __func__ << " device allow " << device->device_attr->max_cqe
                 << " completion entries" << dendl;
 
-  memory_manager = new MemoryManager(cct, device, pd);
-  memory_manager->create_tx_pool(cct->_conf->ms_async_rdma_buffer_size, tx_queue_len);
+  memory_manager = new MemoryManager(device, pd,
+                                     cct->_conf->ms_async_rdma_enable_hugepage);
+  memory_manager->register_rx_tx(
+      cct->_conf->ms_async_rdma_buffer_size, max_recv_wr, max_send_wr);
 
-  srq = create_shared_receive_queue(rx_queue_len, MAX_SHARED_RX_SGE_COUNT);
+  srq = create_shared_receive_queue(max_recv_wr, MAX_SHARED_RX_SGE_COUNT);
+  post_channel_cluster();
 
-  post_chunks_to_srq(rx_queue_len); //add to srq
+  dispatcher->polling_start();
 }
 
 Infiniband::~Infiniband()
@@ -933,9 +766,19 @@ Infiniband::~Infiniband()
   if (!initialized)
     return;
 
+  if (dispatcher)
+    dispatcher->polling_stop();
+
   ibv_destroy_srq(srq);
   delete memory_manager;
   delete pd;
+}
+
+void Infiniband::set_dispatcher(RDMADispatcher *d)
+{
+  assert(!d ^ !dispatcher);
+
+  dispatcher = d;
 }
 
 /**
@@ -976,7 +819,7 @@ int Infiniband::get_tx_buffers(std::vector<Chunk*> &c, size_t bytes)
 Infiniband::QueuePair* Infiniband::create_queue_pair(CephContext *cct, CompletionQueue *tx, CompletionQueue* rx, ibv_qp_type type)
 {
   Infiniband::QueuePair *qp = new QueuePair(
-      cct, *this, type, ib_physical_port, srq, tx, rx, tx_queue_len, rx_queue_len);
+      cct, *this, type, ib_physical_port, srq, tx, rx, max_send_wr, max_recv_wr);
   if (qp->init()) {
     delete qp;
     return NULL;
@@ -984,44 +827,37 @@ Infiniband::QueuePair* Infiniband::create_queue_pair(CephContext *cct, Completio
   return qp;
 }
 
-int Infiniband::post_chunks_to_srq(int num)
+int Infiniband::post_chunk(Chunk* chunk)
 {
-  int ret, i = 0;
-  ibv_sge isge[num];
-  Chunk *chunk;
-  ibv_recv_wr rx_work_request[num];
+  ibv_sge isge;
+  isge.addr = reinterpret_cast<uint64_t>(chunk->buffer);
+  isge.length = chunk->bytes;
+  isge.lkey = chunk->mr->lkey;
+  ibv_recv_wr rx_work_request;
 
-  while (i < num) {
-    chunk = get_memory_manager()->get_rx_buffer();
-    if (chunk == NULL) {
-      lderr(cct) << __func__ << " WARNING: out of memory. Requested " << num <<
-        " rx buffers. Got " << i << dendl;
-      if (i == 0)
-        return 0;
-      // if we got some buffers post them and hope for the best
-      rx_work_request[i-1].next = 0;
-      break;
-    }
+  memset(&rx_work_request, 0, sizeof(rx_work_request));
+  rx_work_request.wr_id = reinterpret_cast<uint64_t>(chunk);// stash descriptor ptr
+  rx_work_request.next = NULL;
+  rx_work_request.sg_list = &isge;
+  rx_work_request.num_sge = 1;
 
-    isge[i].addr = reinterpret_cast<uint64_t>(chunk->data);
-    isge[i].length = chunk->bytes;
-    isge[i].lkey = chunk->lkey;
+  ibv_recv_wr *badWorkRequest;
+  int ret = ibv_post_srq_recv(srq, &rx_work_request, &badWorkRequest);
+  if (ret)
+    return -errno;
+  return 0;
+}
 
-    memset(&rx_work_request[i], 0, sizeof(rx_work_request[i]));
-    rx_work_request[i].wr_id = reinterpret_cast<uint64_t>(chunk);// stash descriptor ptr
-    if (i == num - 1) {
-      rx_work_request[i].next = 0;
-    } else {
-      rx_work_request[i].next = &rx_work_request[i+1];
-    }
-    rx_work_request[i].sg_list = &isge[i];
-    rx_work_request[i].num_sge = 1;
-    i++;
+int Infiniband::post_channel_cluster()
+{
+  vector<Chunk*> free_chunks;
+  int r = memory_manager->get_channel_buffers(free_chunks, 0);
+  assert(r > 0);
+  for (vector<Chunk*>::iterator iter = free_chunks.begin(); iter != free_chunks.end(); ++iter) {
+    r = post_chunk(*iter);
+    assert(r == 0);
   }
-  ibv_recv_wr *badworkrequest;
-  ret = ibv_post_srq_recv(srq, &rx_work_request[0], &badworkrequest);
-  assert(ret == 0);
-  return i;
+  return 0;
 }
 
 Infiniband::CompletionChannel* Infiniband::create_comp_channel(CephContext *c)

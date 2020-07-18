@@ -118,7 +118,7 @@ public:
       try {
         if (mds_table) {
           version_t version;
-          decode(version, q);
+          ::decode(version, q);
           f->dump_int("version", version);
         }
         A table_inst;
@@ -155,7 +155,7 @@ protected:
     bufferlist new_bl;
     if (mds_table) {
       version_t version = 1;
-      encode(version, new_bl);
+      ::encode(version, new_bl);
     }
     table_inst.encode_state(new_bl);
 
@@ -319,7 +319,7 @@ int TableTool::main(std::vector<const char*> &argv)
 
   // Require at least 3 args <rank> <mode> <arg> [args...]
   if (argv.size() < 3) {
-    cerr << "missing required 3 arguments" << std::endl;
+    usage();
     return -EINVAL;
   }
 
@@ -368,7 +368,8 @@ int TableTool::main(std::vector<const char*> &argv)
       jf.dump_int("result", r);
       jf.close_section();
     } else {
-      cerr << "Invalid table '" << table << "'" << std::endl;
+      derr << "Invalid table '" << table << "'" << dendl;
+      usage();
       return -EINVAL;
     }
   } else if (mode == "show") {
@@ -390,7 +391,8 @@ int TableTool::main(std::vector<const char*> &argv)
       }
       jf.close_section();
     } else {
-      cerr << "Invalid table '" << table << "'" << std::endl;
+      derr << "Invalid table '" << table << "'" << dendl;
+      usage();
       return -EINVAL;
     }
   } else if (mode == "take_inos") {
@@ -405,7 +407,8 @@ int TableTool::main(std::vector<const char*> &argv)
       return InoTableHandler(rank).take_inos(&io, ino, f);
     }, &jf);
   } else {
-    cerr << "Invalid mode '" << mode << "'" << std::endl;
+    derr << "Invalid mode '" << mode << "'" << dendl;
+    usage();
     return -EINVAL;
   }
 

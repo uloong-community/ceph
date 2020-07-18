@@ -4,7 +4,6 @@
 #include "test/librados/test.h"
 #include "include/types.h"
 #include "include/stringify.h"
-#include "include/scope_guard.h"
 
 #include "gtest/gtest.h"
 #include <errno.h>
@@ -204,7 +203,6 @@ TEST(LibRadosAio, SimpleWrite) {
   ASSERT_EQ("", test_data.init());
   ASSERT_EQ(0, rados_aio_create_completion(nullptr,
 	      nullptr, nullptr, &my_completion));
-  auto sg = make_scope_guard([&] { rados_aio_release(my_completion); });
   char buf[128];
   memset(buf, 0xcc, sizeof(buf));
   ASSERT_EQ(0, rados_aio_write(test_data.m_ioctx, "foo",
@@ -219,7 +217,6 @@ TEST(LibRadosAio, SimpleWrite) {
   rados_completion_t my_completion2;
   ASSERT_EQ(0, rados_aio_create_completion(nullptr,
 	      nullptr, nullptr, &my_completion2));
-  auto sg2 = make_scope_guard([&] { rados_aio_release(my_completion2); });
   ASSERT_EQ(0, rados_aio_write(test_data.m_ioctx, "foo",
 			       my_completion2, buf, sizeof(buf), 0));
   {
@@ -227,6 +224,8 @@ TEST(LibRadosAio, SimpleWrite) {
     ASSERT_EQ(0, rados_aio_wait_for_complete(my_completion2));
   }
   ASSERT_EQ(0, rados_aio_get_return_value(my_completion2));
+  rados_aio_release(my_completion);
+  rados_aio_release(my_completion2);
 }
 
 TEST(LibRadosAio, SimpleWritePP) {
@@ -528,7 +527,7 @@ TEST(LibRadosAio, RoundTripPP3)
   op1.read(0, sizeof(buf), &bl, NULL);
   op1.set_op_flags2(LIBRADOS_OP_FLAG_FADVISE_DONTNEED|LIBRADOS_OP_FLAG_FADVISE_RANDOM);
   bufferlist init_value_bl;
-  encode(static_cast<int32_t>(-1), init_value_bl);
+  ::encode(static_cast<int32_t>(-1), init_value_bl);
   bufferlist csum_bl;
   op1.checksum(LIBRADOS_CHECKSUM_TYPE_CRC32C, init_value_bl,
 	       0, 0, 0, &csum_bl, nullptr);
@@ -544,9 +543,9 @@ TEST(LibRadosAio, RoundTripPP3)
   auto csum_bl_it = csum_bl.begin();
   uint32_t csum_count;
   uint32_t csum;
-  decode(csum_count, csum_bl_it);
+  ::decode(csum_count, csum_bl_it);
   ASSERT_EQ(1U, csum_count);
-  decode(csum, csum_bl_it);
+  ::decode(csum, csum_bl_it);
   ASSERT_EQ(bl.crc32c(-1), csum);
   ioctx.remove("test_obj");
   destroy_one_pool_pp(pool_name, cluster);
@@ -2482,7 +2481,6 @@ TEST(LibRadosAioEC, SimpleWrite) {
   ASSERT_EQ("", test_data.init());
   ASSERT_EQ(0, rados_aio_create_completion(nullptr,
 	      nullptr, nullptr, &my_completion));
-  auto sg = make_scope_guard([&] { rados_aio_release(my_completion); });
   char buf[128];
   memset(buf, 0xcc, sizeof(buf));
   ASSERT_EQ(0, rados_aio_write(test_data.m_ioctx, "foo",
@@ -2497,7 +2495,6 @@ TEST(LibRadosAioEC, SimpleWrite) {
   rados_completion_t my_completion2;
   ASSERT_EQ(0, rados_aio_create_completion(nullptr,
 	      nullptr, nullptr, &my_completion2));
-  auto sg2 = make_scope_guard([&] { rados_aio_release(my_completion2); });
   ASSERT_EQ(0, rados_aio_write(test_data.m_ioctx, "foo",
 			       my_completion2, buf, sizeof(buf), 0));
   {
@@ -2505,6 +2502,8 @@ TEST(LibRadosAioEC, SimpleWrite) {
     ASSERT_EQ(0, rados_aio_wait_for_complete(my_completion2));
   }
   ASSERT_EQ(0, rados_aio_get_return_value(my_completion2));
+  rados_aio_release(my_completion);
+  rados_aio_release(my_completion2);
 }
 
 TEST(LibRadosAioEC, SimpleWritePP) {

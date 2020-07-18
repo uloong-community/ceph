@@ -13,9 +13,7 @@
 
 
 // Python.h comes first because otherwise it clobbers ceph's assert
-#include "PythonCompat.h"
-
-#include "PyModule.h"
+#include "Python.h"
 
 #include "common/debug.h"
 #include "mgr/Gil.h"
@@ -26,14 +24,19 @@
 #define dout_subsys ceph_subsys_mgr
 
 
+std::string handle_pyerror();
+
 PyModuleRunner::~PyModuleRunner()
 {
-  Gil gil(py_module->pMyThreadState, true);
+  Gil gil(pMyThreadState, true);
 
   if (pClassInstance) {
     Py_XDECREF(pClassInstance);
     pClassInstance = nullptr;
   }
+
+  Py_DECREF(pClass);
+  pClass = nullptr;
 }
 
 int PyModuleRunner::serve()
@@ -42,7 +45,7 @@ int PyModuleRunner::serve()
 
   // This method is called from a separate OS thread (i.e. a thread not
   // created by Python), so tell Gil to wrap this in a new thread state.
-  Gil gil(py_module->pMyThreadState, true);
+  Gil gil(pMyThreadState, true);
 
   auto pValue = PyObject_CallMethod(pClassInstance,
       const_cast<char*>("serve"), nullptr);
@@ -54,19 +57,22 @@ int PyModuleRunner::serve()
     // This is not a very informative log message because it's an
     // unknown/unexpected exception that we can't say much about.
 
-
-    // Get short exception message for the cluster log, before
-    // dumping the full backtrace to the local log.
-    std::string exc_msg = peek_pyerror();
+    // Peek at the exception for the cluster log, before
+    // dumping the backtrace to log log next.
+    PyObject *ptype, *pvalue, *ptraceback;
+    PyErr_Fetch(&ptype, &pvalue, &ptraceback);
+    assert(ptype);
+    assert(pvalue);
+    PyObject *pvalue_str = PyObject_Str(pvalue);
+    std::string exc_msg = PyString_AsString(pvalue_str);
+    Py_DECREF(pvalue_str);
+    PyErr_Restore(ptype, pvalue, ptraceback);
     
-    clog->error() << "Unhandled exception from module '" << get_name()
+    clog->error() << "Unhandled exception from module '" << module_name
                   << "' while running on mgr." << g_conf->name.get_id()
                   << ": " << exc_msg;
-    derr << get_name() << ".serve:" << dendl;
+    derr << module_name << ".serve:" << dendl;
     derr << handle_pyerror() << dendl;
-
-    py_module->fail(exc_msg);
-
     return -EINVAL;
   }
 
@@ -77,7 +83,7 @@ void PyModuleRunner::shutdown()
 {
   assert(pClassInstance != nullptr);
 
-  Gil gil(py_module->pMyThreadState, true);
+  Gil gil(pMyThreadState, true);
 
   auto pValue = PyObject_CallMethod(pClassInstance,
       const_cast<char*>("shutdown"), nullptr);
@@ -85,7 +91,7 @@ void PyModuleRunner::shutdown()
   if (pValue != NULL) {
     Py_DECREF(pValue);
   } else {
-    derr << "Failed to invoke shutdown() on " << get_name() << dendl;
+    derr << "Failed to invoke shutdown() on " << module_name << dendl;
     derr << handle_pyerror() << dendl;
   }
 }
@@ -93,8 +99,8 @@ void PyModuleRunner::shutdown()
 void PyModuleRunner::log(int level, const std::string &record)
 {
 #undef dout_prefix
-#define dout_prefix *_dout << "mgr[" << get_name() << "] "
-  dout(ceph::dout::need_dynamic(level)) << record << dendl;
+#define dout_prefix *_dout << "mgr[" << module_name << "] "
+  dout(level) << record << dendl;
 #undef dout_prefix
 #define dout_prefix *_dout << "mgr " << __func__ << " "
 }

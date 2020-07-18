@@ -37,13 +37,12 @@ public:
 
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(mon_status_json, p);
-    decode(health_json, p);
+    ::decode(mon_status_json, p);
+    ::decode(health_json, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(mon_status_json, payload);
-    encode(health_json, payload);
+    ::encode(mon_status_json, payload);
+    ::encode(health_json, payload);
   }
 
 private:

@@ -635,7 +635,7 @@ int CrushWrapper::remove_item_under(
 }
 
 int CrushWrapper::get_common_ancestor_distance(CephContext *cct, int id,
-			       const std::multimap<string,string>& loc) const
+			       const std::multimap<string,string>& loc)
 {
   ldout(cct, 5) << __func__ << " " << id << " " << loc << dendl;
   if (!item_exists(id))
@@ -748,7 +748,7 @@ bool CrushWrapper::check_item_loc(CephContext *cct, int item, const map<string,s
   return false;
 }
 
-map<string, string> CrushWrapper::get_full_location(int id) const
+map<string, string> CrushWrapper::get_full_location(int id)
 {
   vector<pair<string, string> > full_location_ordered;
   map<string,string> full_location;
@@ -762,19 +762,7 @@ map<string, string> CrushWrapper::get_full_location(int id) const
   return full_location;
 }
 
-int CrushWrapper::get_full_location(const string& name,
-				    map<string,string> *ploc)
-{
-  build_rmaps();
-  auto p = name_rmap.find(name);
-  if (p == name_rmap.end()) {
-    return -ENOENT;
-  }
-  *ploc = get_full_location(p->second);
-  return 0;
-}
-
-int CrushWrapper::get_full_location_ordered(int id, vector<pair<string, string> >& path) const
+int CrushWrapper::get_full_location_ordered(int id, vector<pair<string, string> >& path)
 {
   if (!item_exists(id))
     return -ENOENT;
@@ -790,7 +778,7 @@ int CrushWrapper::get_full_location_ordered(int id, vector<pair<string, string> 
   return 0;
 }
 
-string CrushWrapper::get_full_location_ordered_string(int id) const
+string CrushWrapper::get_full_location_ordered_string(int id)
 {
   vector<pair<string, string> > full_location_ordered;
   string full_location;
@@ -805,7 +793,7 @@ string CrushWrapper::get_full_location_ordered_string(int id) const
   return full_location;
 }
 
-map<int, string> CrushWrapper::get_parent_hierarchy(int id) const
+map<int, string> CrushWrapper::get_parent_hierarchy(int id)
 {
   map<int,string> parent_hierarchy;
   pair<string, string> parent_coord = get_immediate_parent(id);
@@ -821,8 +809,10 @@ map<int, string> CrushWrapper::get_parent_hierarchy(int id) const
 
   // read the type map and get the name of the type with the largest ID
   int high_type = 0;
-  if (!type_map.empty())
-    high_type = type_map.rbegin()->first;
+  for (map<int, string>::iterator it = type_map.begin(); it != type_map.end(); ++it){
+    if ( (*it).first > high_type )
+      high_type = (*it).first;
+  }
 
   parent_id = get_item_id(parent_coord.second);
 
@@ -840,14 +830,14 @@ map<int, string> CrushWrapper::get_parent_hierarchy(int id) const
   return parent_hierarchy;
 }
 
-int CrushWrapper::get_children(int id, list<int> *children) const
+int CrushWrapper::get_children(int id, list<int> *children)
 {
   // leaf?
   if (id >= 0) {
     return 0;
   }
 
-  auto *b = get_bucket(id);
+  crush_bucket *b = get_bucket(id);
   if (IS_ERR(b)) {
     return -ENOENT;
   }
@@ -907,7 +897,7 @@ int CrushWrapper::get_rule_failure_domain(int rule_id)
   return type;
 }
 
-int CrushWrapper::_get_leaves(int id, list<int> *leaves) const
+int CrushWrapper::_get_leaves(int id, list<int> *leaves)
 {
   assert(leaves);
 
@@ -917,7 +907,7 @@ int CrushWrapper::_get_leaves(int id, list<int> *leaves) const
     return 0;
   }
 
-  auto b = get_bucket(id);
+  crush_bucket *b = get_bucket(id);
   if (IS_ERR(b)) {
     return -ENOENT;
   }
@@ -937,7 +927,7 @@ int CrushWrapper::_get_leaves(int id, list<int> *leaves) const
   return 0; // all is well
 }
 
-int CrushWrapper::get_leaves(const string &name, set<int> *leaves) const
+int CrushWrapper::get_leaves(const string &name, set<int> *leaves)
 {
   assert(leaves);
   leaves->clear();
@@ -1162,18 +1152,6 @@ int CrushWrapper::detach_bucket(CephContext *cct, int item)
   return bucket_weight;
 }
 
-bool CrushWrapper::is_parent_of(int child, int p) const
-{
-  int parent = 0;
-  while (!get_immediate_parent_id(child, &parent)) {
-    if (parent == p) {
-      return true;
-    }
-    child = parent;
-  }
-  return false;
-}
-
 int CrushWrapper::swap_bucket(CephContext *cct, int src, int dst)
 {
   if (src >= 0 || dst >= 0)
@@ -1182,9 +1160,6 @@ int CrushWrapper::swap_bucket(CephContext *cct, int src, int dst)
     return -EINVAL;
   crush_bucket *a = get_bucket(src);
   crush_bucket *b = get_bucket(dst);
-  if (is_parent_of(a->id, b->id) || is_parent_of(b->id, a->id)) {
-    return -EINVAL;
-  }
   unsigned aw = a->weight;
   unsigned bw = b->weight;
 
@@ -1452,7 +1427,7 @@ bool CrushWrapper::check_item_present(int id) const
 }
 
 
-pair<string,string> CrushWrapper::get_immediate_parent(int id, int *_ret) const
+pair<string,string> CrushWrapper::get_immediate_parent(int id, int *_ret)
 {
 
   for (int bidx = 0; bidx < crush->max_buckets; bidx++) {
@@ -1463,8 +1438,8 @@ pair<string,string> CrushWrapper::get_immediate_parent(int id, int *_ret) const
       continue;
     for (unsigned i = 0; i < b->size; i++)
       if (b->items[i] == id) {
-        string parent_id = name_map.at(b->id);
-        string parent_bucket_type = type_map.at(b->type);
+        string parent_id = name_map[b->id];
+        string parent_bucket_type = type_map[b->type];
         if (_ret)
           *_ret = 0;
         return make_pair(parent_bucket_type, parent_id);
@@ -1632,18 +1607,432 @@ int32_t CrushWrapper::_alloc_class_id() const {
   assert(0 == "no available class id");
 }
 
+int CrushWrapper::set_subtree_class(
+  const string& subtree,
+  const string& new_class)
+{
+  if (!name_exists(subtree)) {
+    return -ENOENT;
+  }
+
+  int new_class_id = -1;
+  if (class_exists(new_class)) {
+    new_class_id = get_class_id(new_class);
+  } else {
+    for (new_class_id = 1; class_name.count(new_class_id); ++new_class_id) ;
+    class_name[new_class_id] = new_class;
+    class_rname[new_class] = new_class_id;
+  }
+
+  int id = get_item_id(subtree);
+  list<int> q = { id };
+  while (!q.empty()) {
+    int id = q.front();
+    q.pop_front();
+    crush_bucket *b = get_bucket(id);
+    if (IS_ERR(b)) {
+      return PTR_ERR(b);
+    }
+    for (unsigned i = 0; i < b->size; ++i) {
+      int item = b->items[i];
+      if (item >= 0) {
+	class_map[item] = new_class_id;
+      } else {
+	q.push_back(item);
+      }
+    }
+  }
+  return 0;
+}
+
+int CrushWrapper::reclassify(
+  CephContext *cct,
+  ostream& out,
+  const map<string,string>& classify_root,
+  const map<string,pair<string,string>>& classify_bucket
+  )
+{
+  map<int,string> reclassified_bucket; // orig_id -> class
+
+  // classify_root
+  for (auto& i : classify_root) {
+    string root = i.first;
+    if (!name_exists(root)) {
+      out << "root " << root << " does not exist" << std::endl;
+      return -EINVAL;
+    }
+    int root_id = get_item_id(root);
+    string new_class = i.second;
+    int new_class_id = -1;
+    out << "classify_root " << root << " (" << root_id
+	<< ") as " << new_class << std::endl;
+    if (class_exists(new_class)) {
+      new_class_id = get_class_id(new_class);
+      out << "  new class " << new_class << " exists as " << new_class_id
+	  << std::endl;
+    } else {
+      for (new_class_id = 1; class_name.count(new_class_id); ++new_class_id) ;
+      class_name[new_class_id] = new_class;
+      class_rname[new_class] = new_class_id;
+      out << "  created new class " << new_class << " as " << new_class_id
+	  << std::endl;
+    }
+
+    // validate rules
+    for (unsigned j = 0; j < crush->max_rules; j++) {
+      if (crush->rules[j]) {
+	auto rule = crush->rules[j];
+	for (unsigned k = 0; k < rule->len; ++k) {
+	  if (rule->steps[k].op == CRUSH_RULE_TAKE) {
+	    int step_item = get_rule_arg1(j, k);
+	    int original_item;
+	    int c;
+	    int res = split_id_class(step_item, &original_item, &c);
+	    if (res < 0)
+	      return res;
+	    if (c >= 0) {
+	      if (original_item == root_id) {
+		out << "  rule " << j << " includes take on root "
+		    << root << " class " << c << std::endl;
+		return -EINVAL;
+	      }
+	    }
+	  }
+	}
+      }
+    }
+
+    // rebuild new buckets for root
+    //cout << "before class_bucket: " << class_bucket << std::endl;
+    map<int,int> renumber;
+    list<int> q;
+    q.push_back(root_id);
+    while (!q.empty()) {
+      int id = q.front();
+      q.pop_front();
+      crush_bucket *bucket = get_bucket(id);
+      if (IS_ERR(bucket)) {
+	out << "cannot find bucket " << id
+	    << ": " << cpp_strerror(PTR_ERR(bucket)) << std::endl;
+	return PTR_ERR(bucket);
+      }
+
+      // move bucket
+      int new_id = get_new_bucket_id();
+      out << "  renumbering bucket " << id << " -> " << new_id << std::endl;
+      renumber[id] = new_id;
+      crush->buckets[-1-new_id] = bucket;
+      bucket->id = new_id;
+      crush->buckets[-1-id] = crush_make_bucket(crush,
+						bucket->alg,
+						bucket->hash,
+						bucket->type,
+						0, NULL, NULL);
+      crush->buckets[-1-id]->id = id;
+      for (auto& i : choose_args) {
+	i.second.args[-1-new_id] = i.second.args[-1-id];
+	memset(&i.second.args[-1-id], 0, sizeof(i.second.args[0]));
+      }
+      class_bucket.erase(id);
+      class_bucket[new_id][new_class_id] = id;
+      name_map[new_id] = string(get_item_name(id));
+      name_map[id] = string(get_item_name(id)) + "~" + new_class;
+
+      for (unsigned j = 0; j < bucket->size; ++j) {
+	if (bucket->items[j] < 0) {
+	  q.push_front(bucket->items[j]);
+	} else {
+	  // we don't reclassify the device here; if the users wants that,
+	  // they can pass --set-subtree-class separately.
+	}
+      }
+    }
+    //cout << "mid class_bucket: " << class_bucket << std::endl;
+
+    for (int i = 0; i < crush->max_buckets; ++i) {
+      crush_bucket *b = crush->buckets[i];
+      if (!b) {
+	continue;
+      }
+      for (unsigned j = 0; j < b->size; ++j) {
+	if (renumber.count(b->items[j])) {
+	  b->items[j] = renumber[b->items[j]];
+	}
+      }
+    }
+
+    int r = rebuild_roots_with_classes();
+    if (r < 0) {
+      out << "failed to rebuild_roots_with_classes: " << cpp_strerror(r)
+	  << std::endl;
+      return r;
+    }
+    //cout << "final class_bucket: " << class_bucket << std::endl;
+  }
+
+  // classify_bucket
+  map<int,int> send_to;  // source bucket -> dest bucket
+  map<int,map<int,int>> new_class_bucket;
+  map<int,string> new_bucket_names;
+  map<int,map<string,string>> new_buckets;
+  map<string,int> new_bucket_by_name;
+  for (auto& i : classify_bucket) {
+    const string& match = i.first;  // prefix% or %suffix
+    const string& new_class = i.second.first;
+    const string& default_parent = i.second.second;
+    if (!name_exists(default_parent)) {
+      out << "default parent " << default_parent << " does not exist"
+	  << std::endl;
+      return -EINVAL;
+    }
+    int default_parent_id = get_item_id(default_parent);
+    crush_bucket *default_parent_bucket = get_bucket(default_parent_id);
+    assert(default_parent_bucket);
+    string default_parent_type_name = get_type_name(default_parent_bucket->type);
+
+    out << "classify_bucket " << match << " as " << new_class
+	<< " default bucket " << default_parent
+	<< " (" << default_parent_type_name << ")" << std::endl;
+
+    int new_class_id = -1;
+    if (class_exists(new_class)) {
+      new_class_id = get_class_id(new_class);
+      out << "  new class " << new_class << " exists as " << new_class_id
+	  << std::endl;
+    } else {
+      for (new_class_id = 1; class_name.count(new_class_id); ++new_class_id) {
+      }
+      class_name[new_class_id] = new_class;
+      class_rname[new_class] = new_class_id;
+      out << "  created new class " << new_class << " as " << new_class_id
+	  << std::endl;
+    }
+
+    for (int j = 0; j < crush->max_buckets; ++j) {
+      crush_bucket *b = crush->buckets[j];
+      if (!b || is_shadow_item(b->id)) {
+	continue;
+      }
+      string name = get_item_name(b->id);
+      if (name.length() < match.length()) {
+	continue;
+      }
+      string basename;
+      if (match[0] == '%') {
+	if (match.substr(1) != name.substr(name.size() - match.size() + 1)) {
+	  continue;
+	}
+	basename = name.substr(0, name.size() - match.size() + 1);
+      } else if (match[match.size() - 1] == '%') {
+	if (match.substr(0, match.size() - 1) !=
+	    name.substr(0, match.size() - 1)) {
+	  continue;
+	}
+	basename = name.substr(match.size() - 1);
+      } else if (match == name) {
+	basename = default_parent;
+      } else {
+	continue;
+      }
+      cout << "match " << match << " to " << name << " basename " << basename
+	   << std::endl;
+      // look up or create basename bucket
+      int base_id;
+      if (name_exists(basename)) {
+	base_id = get_item_id(basename);
+	cout << "  have base " << base_id << std::endl;
+      } else if (new_bucket_by_name.count(basename)) {
+	base_id = new_bucket_by_name[basename];
+	cout << "  already creating base " << base_id << std::endl;
+      } else {
+	base_id = get_new_bucket_id();
+	crush->buckets[-1-base_id] = crush_make_bucket(crush,
+						       b->alg,
+						       b->hash,
+						       b->type,
+						       0, NULL, NULL);
+	crush->buckets[-1-base_id]->id = base_id;
+	name_map[base_id] = basename;
+	new_bucket_by_name[basename] = base_id;
+	cout << "  created base " << base_id << std::endl;
+
+	new_buckets[base_id][default_parent_type_name] = default_parent;
+      }
+      send_to[b->id] = base_id;
+      new_class_bucket[base_id][new_class_id] = b->id;
+      new_bucket_names[b->id] = basename + "~" + get_class_name(new_class_id);
+
+      // make sure devices are classified
+      for (unsigned i = 0; i < b->size; ++i) {
+	int item = b->items[i];
+	if (item >= 0) {
+	  class_map[item] = new_class_id;
+	}
+      }
+    }
+  }
+
+  // no name_exists() works below,
+  have_rmaps = false;
+
+  // copy items around
+  //cout << "send_to " << send_to << std::endl;
+  set<int> roots;
+  find_roots(&roots);
+  for (auto& i : send_to) {
+    crush_bucket *from = get_bucket(i.first);
+    crush_bucket *to = get_bucket(i.second);
+    cout << "moving items from " << from->id << " (" << get_item_name(from->id)
+	 << ") to " << to->id << " (" << get_item_name(to->id) << ")"
+	 << std::endl;
+    for (unsigned j = 0; j < from->size; ++j) {
+      int item = from->items[j];
+      int r;
+      map<string,string> to_loc;
+      to_loc[get_type_name(to->type)] = get_item_name(to->id);
+      if (item >= 0) {
+	if (subtree_contains(to->id, item)) {
+	  continue;
+	}
+	map<string,string> from_loc;
+	from_loc[get_type_name(from->type)] = get_item_name(from->id);
+	auto w = get_item_weightf_in_loc(item, from_loc);
+	r = insert_item(cct, item,
+			w,
+			get_item_name(item),
+			to_loc);
+      } else {
+	if (!send_to.count(item)) {
+	  lderr(cct) << "item " << item << " in bucket " << from->id
+	       << " is not also a reclassified bucket" << dendl;
+	  return -EINVAL;
+	}
+	int newitem = send_to[item];
+	if (subtree_contains(to->id, newitem)) {
+	  continue;
+	}
+	r = link_bucket(cct, newitem, to_loc);
+      }
+      if (r != 0) {
+	cout << __func__ << " err from insert_item: " << cpp_strerror(r)
+	     << std::endl;
+	return r;
+      }
+    }
+  }
+
+  // make sure new buckets have parents
+  for (auto& i : new_buckets) {
+    int parent;
+    if (get_immediate_parent_id(i.first, &parent) < 0) {
+      cout << "new bucket " << i.first << " missing parent, adding at "
+	   << i.second << std::endl;
+      int r = link_bucket(cct, i.first, i.second);
+      if (r != 0) {
+	cout << __func__ << " err from insert_item: " << cpp_strerror(r)
+	     << std::endl;
+	return r;
+      }
+    }
+  }
+
+  // set class mappings
+  //cout << "pre class_bucket: " << class_bucket << std::endl;
+  for (auto& i : new_class_bucket) {
+    for (auto& j : i.second) {
+      class_bucket[i.first][j.first] = j.second;
+    }
+
+  }
+  //cout << "post class_bucket: " << class_bucket << std::endl;
+  for (auto& i : new_bucket_names) {
+    name_map[i.first] = i.second;
+  }
+
+  int r = rebuild_roots_with_classes();
+  if (r < 0) {
+    out << "failed to rebuild_roots_with_classes: " << cpp_strerror(r)
+	<< std::endl;
+    return r;
+  }
+  //cout << "final class_bucket: " << class_bucket << std::endl;
+
+  return 0;
+}
+
+int CrushWrapper::get_new_bucket_id()
+{
+  int id = -1;
+  while (crush->buckets[-1-id] &&
+	 -1-id < crush->max_buckets) {
+    id--;
+  }
+  if (-1-id == crush->max_buckets) {
+    ++crush->max_buckets;
+    crush->buckets = (struct crush_bucket**)realloc(
+      crush->buckets,
+      sizeof(crush->buckets[0]) * crush->max_buckets);
+    for (auto& i : choose_args) {
+      assert(i.second.size == crush->max_buckets - 1);
+      ++i.second.size;
+      i.second.args = (struct crush_choose_arg*)realloc(
+	i.second.args,
+	sizeof(i.second.args[0]) * i.second.size);
+    }
+  }
+  return id;
+}
+
 void CrushWrapper::reweight(CephContext *cct)
 {
   set<int> roots;
-  find_roots(&roots);
-  for (set<int>::iterator p = roots.begin(); p != roots.end(); ++p) {
-    if (*p >= 0)
+  find_nonshadow_roots(&roots);
+  for (auto id : roots) {
+    if (id >= 0)
       continue;
-    crush_bucket *b = get_bucket(*p);
-    ldout(cct, 5) << "reweight bucket " << *p << dendl;
+    crush_bucket *b = get_bucket(id);
+    ldout(cct, 5) << "reweight root bucket " << id << dendl;
     int r = crush_reweight_bucket(crush, b);
     assert(r == 0);
+
+    for (auto& i : choose_args) {
+      //cout << "carg " << i.first << std::endl;
+      vector<uint32_t> w;  // discard top-level weights
+      reweight_bucket(b, i.second, &w);
+    }
   }
+  int r = rebuild_roots_with_classes();
+  ceph_assert(r == 0);
+}
+
+void CrushWrapper::reweight_bucket(
+  crush_bucket *b,
+  crush_choose_arg_map& arg_map,
+  vector<uint32_t> *weightv)
+{
+  int idx = -1 - b->id;
+  unsigned npos = arg_map.args[idx].weight_set_positions;
+  //cout << __func__ << " " << b->id << " npos " << npos << std::endl;
+  weightv->resize(npos);
+  for (unsigned i = 0; i < b->size; ++i) {
+    int item = b->items[i];
+    if (item >= 0) {
+      for (unsigned pos = 0; pos < npos; ++pos) {
+	(*weightv)[pos] += arg_map.args[idx].weight_set->weights[i];
+      }
+    } else {
+      vector<uint32_t> subw(npos);
+      crush_bucket *sub = get_bucket(item);
+      assert(sub);
+      reweight_bucket(sub, arg_map, &subw);
+      for (unsigned pos = 0; pos < npos; ++pos) {
+	(*weightv)[pos] += subw[pos];
+	// strash the real bucket weight as the weights for this reference
+	arg_map.args[idx].weight_set->weights[i] = subw[pos];
+      }
+    }
+  }
+  //cout << __func__ << " finish " << b->id << " " << *weightv << std::endl;
 }
 
 int CrushWrapper::add_simple_rule_at(
@@ -1896,25 +2285,25 @@ int CrushWrapper::add_bucket(
     crush_choose_arg_map& cmap = p.second;
     if (cmap.args) {
       if ((int)cmap.size <= pos) {
-	cmap.args = static_cast<crush_choose_arg*>(realloc(
+	cmap.args = (crush_choose_arg*)realloc(
 	  cmap.args,
-	  sizeof(crush_choose_arg) * (pos + 1)));
+	  sizeof(crush_choose_arg) * (pos + 1));
         assert(cmap.args);
 	memset(&cmap.args[cmap.size], 0,
 	       sizeof(crush_choose_arg) * (pos + 1 - cmap.size));
 	cmap.size = pos + 1;
       }
     } else {
-      cmap.args = static_cast<crush_choose_arg*>(calloc(sizeof(crush_choose_arg),
-						 pos + 1));
+      cmap.args = (crush_choose_arg*)calloc(sizeof(crush_choose_arg),
+					    pos + 1);
       assert(cmap.args);
       cmap.size = pos + 1;
     }
     if (size > 0) {
       int positions = get_choose_args_positions(cmap);
       crush_choose_arg& carg = cmap.args[pos];
-      carg.weight_set = static_cast<crush_weight_set*>(calloc(sizeof(crush_weight_set),
-						  size));
+      carg.weight_set = (crush_weight_set*)calloc(sizeof(crush_weight_set),
+						  size);
       carg.weight_set_positions = positions;
       for (int ppos = 0; ppos < positions; ++ppos) {
 	carg.weight_set[ppos].weights = (__u32*)calloc(sizeof(__u32), size);
@@ -2019,7 +2408,7 @@ int CrushWrapper::update_device_class(int id,
   if (old_class_name && old_class_name != class_name) {
     *ss << "osd." << id << " has already bound to class '" << old_class_name
         << "', can not reset class to '" << class_name  << "'; "
-        << "use 'ceph osd crush rm-device-class <id>' to "
+        << "use 'ceph osd crush rm-device-class <osd>' to "
         << "remove old class first";
     return -EBUSY;
   }
@@ -2031,7 +2420,7 @@ int CrushWrapper::update_device_class(int id,
   }
 
   if (class_map.count(id) != 0 && class_map[id] == class_id) {
-    *ss << name << " already set to class " << class_name << ". ";
+    *ss << name << " already set to class " << class_name;
     return 0;
   }
 
@@ -2159,8 +2548,8 @@ int CrushWrapper::device_class_clone(
     crush_choose_arg_map& cmap = w.second;
     if (-1-bno >= (int)cmap.size) {
       unsigned new_size = -1-bno + 1;
-      cmap.args = static_cast<crush_choose_arg*>(realloc(cmap.args,
-					     new_size * sizeof(cmap.args[0])));
+      cmap.args = (crush_choose_arg*)realloc(cmap.args,
+					     new_size * sizeof(cmap.args[0]));
       assert(cmap.args);
       memset(cmap.args + cmap.size, 0,
 	     (new_size - cmap.size) * sizeof(cmap.args[0]));
@@ -2170,8 +2559,8 @@ int CrushWrapper::device_class_clone(
     auto& n = cmap.args[-1-bno];
     n.ids_size = 0; // FIXME: implement me someday
     n.weight_set_positions = o.weight_set_positions;
-    n.weight_set = static_cast<crush_weight_set*>(calloc(
-      n.weight_set_positions, sizeof(crush_weight_set)));
+    n.weight_set = (crush_weight_set*)calloc(
+      n.weight_set_positions, sizeof(crush_weight_set));
     for (size_t s = 0; s < n.weight_set_positions; ++s) {
       n.weight_set[s].size = copy->size;
       n.weight_set[s].weights = (__u32*)calloc(copy->size, sizeof(__u32));
@@ -2318,15 +2707,14 @@ int CrushWrapper::rebuild_roots_with_classes()
 
 void CrushWrapper::encode(bufferlist& bl, uint64_t features) const
 {
-  using ceph::encode;
   assert(crush);
 
   __u32 magic = CRUSH_MAGIC;
-  encode(magic, bl);
+  ::encode(magic, bl);
 
-  encode(crush->max_buckets, bl);
-  encode(crush->max_rules, bl);
-  encode(crush->max_devices, bl);
+  ::encode(crush->max_buckets, bl);
+  ::encode(crush->max_rules, bl);
+  ::encode(crush->max_devices, bl);
 
   bool encode_compat_choose_args = false;
   crush_choose_arg_map arg_map;
@@ -2342,41 +2730,41 @@ void CrushWrapper::encode(bufferlist& bl, uint64_t features) const
   for (int i=0; i<crush->max_buckets; i++) {
     __u32 alg = 0;
     if (crush->buckets[i]) alg = crush->buckets[i]->alg;
-    encode(alg, bl);
+    ::encode(alg, bl);
     if (!alg)
       continue;
 
-    encode(crush->buckets[i]->id, bl);
-    encode(crush->buckets[i]->type, bl);
-    encode(crush->buckets[i]->alg, bl);
-    encode(crush->buckets[i]->hash, bl);
-    encode(crush->buckets[i]->weight, bl);
-    encode(crush->buckets[i]->size, bl);
+    ::encode(crush->buckets[i]->id, bl);
+    ::encode(crush->buckets[i]->type, bl);
+    ::encode(crush->buckets[i]->alg, bl);
+    ::encode(crush->buckets[i]->hash, bl);
+    ::encode(crush->buckets[i]->weight, bl);
+    ::encode(crush->buckets[i]->size, bl);
     for (unsigned j=0; j<crush->buckets[i]->size; j++)
-      encode(crush->buckets[i]->items[j], bl);
+      ::encode(crush->buckets[i]->items[j], bl);
 
     switch (crush->buckets[i]->alg) {
     case CRUSH_BUCKET_UNIFORM:
-      encode((reinterpret_cast<crush_bucket_uniform*>(crush->buckets[i]))->item_weight, bl);
+      ::encode((reinterpret_cast<crush_bucket_uniform*>(crush->buckets[i]))->item_weight, bl);
       break;
 
     case CRUSH_BUCKET_LIST:
       for (unsigned j=0; j<crush->buckets[i]->size; j++) {
-	encode((reinterpret_cast<crush_bucket_list*>(crush->buckets[i]))->item_weights[j], bl);
-	encode((reinterpret_cast<crush_bucket_list*>(crush->buckets[i]))->sum_weights[j], bl);
+	::encode((reinterpret_cast<crush_bucket_list*>(crush->buckets[i]))->item_weights[j], bl);
+	::encode((reinterpret_cast<crush_bucket_list*>(crush->buckets[i]))->sum_weights[j], bl);
       }
       break;
 
     case CRUSH_BUCKET_TREE:
-      encode((reinterpret_cast<crush_bucket_tree*>(crush->buckets[i]))->num_nodes, bl);
+      ::encode((reinterpret_cast<crush_bucket_tree*>(crush->buckets[i]))->num_nodes, bl);
       for (unsigned j=0; j<(reinterpret_cast<crush_bucket_tree*>(crush->buckets[i]))->num_nodes; j++)
-	encode((reinterpret_cast<crush_bucket_tree*>(crush->buckets[i]))->node_weights[j], bl);
+	::encode((reinterpret_cast<crush_bucket_tree*>(crush->buckets[i]))->node_weights[j], bl);
       break;
 
     case CRUSH_BUCKET_STRAW:
       for (unsigned j=0; j<crush->buckets[i]->size; j++) {
-	encode((reinterpret_cast<crush_bucket_straw*>(crush->buckets[i]))->item_weights[j], bl);
-	encode((reinterpret_cast<crush_bucket_straw*>(crush->buckets[i]))->straws[j], bl);
+	::encode((reinterpret_cast<crush_bucket_straw*>(crush->buckets[i]))->item_weights[j], bl);
+	::encode((reinterpret_cast<crush_bucket_straw*>(crush->buckets[i]))->straws[j], bl);
       }
       break;
 
@@ -2390,7 +2778,7 @@ void CrushWrapper::encode(bufferlist& bl, uint64_t features) const
 	  weights = (reinterpret_cast<crush_bucket_straw2*>(crush->buckets[i]))->item_weights;
 	}
 	for (unsigned j=0; j<crush->buckets[i]->size; j++) {
-	  encode(weights[j], bl);
+	  ::encode(weights[j], bl);
 	}
       }
       break;
@@ -2404,44 +2792,44 @@ void CrushWrapper::encode(bufferlist& bl, uint64_t features) const
   // rules
   for (unsigned i=0; i<crush->max_rules; i++) {
     __u32 yes = crush->rules[i] ? 1:0;
-    encode(yes, bl);
+    ::encode(yes, bl);
     if (!yes)
       continue;
 
-    encode(crush->rules[i]->len, bl);
-    encode(crush->rules[i]->mask, bl);
+    ::encode(crush->rules[i]->len, bl);
+    ::encode(crush->rules[i]->mask, bl);
     for (unsigned j=0; j<crush->rules[i]->len; j++)
-      encode(crush->rules[i]->steps[j], bl);
+      ::encode(crush->rules[i]->steps[j], bl);
   }
 
   // name info
-  encode(type_map, bl);
-  encode(name_map, bl);
-  encode(rule_name_map, bl);
+  ::encode(type_map, bl);
+  ::encode(name_map, bl);
+  ::encode(rule_name_map, bl);
 
   // tunables
-  encode(crush->choose_local_tries, bl);
-  encode(crush->choose_local_fallback_tries, bl);
-  encode(crush->choose_total_tries, bl);
-  encode(crush->chooseleaf_descend_once, bl);
-  encode(crush->chooseleaf_vary_r, bl);
-  encode(crush->straw_calc_version, bl);
-  encode(crush->allowed_bucket_algs, bl);
+  ::encode(crush->choose_local_tries, bl);
+  ::encode(crush->choose_local_fallback_tries, bl);
+  ::encode(crush->choose_total_tries, bl);
+  ::encode(crush->chooseleaf_descend_once, bl);
+  ::encode(crush->chooseleaf_vary_r, bl);
+  ::encode(crush->straw_calc_version, bl);
+  ::encode(crush->allowed_bucket_algs, bl);
   if (features & CEPH_FEATURE_CRUSH_TUNABLES5) {
-    encode(crush->chooseleaf_stable, bl);
+    ::encode(crush->chooseleaf_stable, bl);
   }
 
   if (HAVE_FEATURE(features, SERVER_LUMINOUS)) {
     // device classes
-    encode(class_map, bl);
-    encode(class_name, bl);
-    encode(class_bucket, bl);
+    ::encode(class_map, bl);
+    ::encode(class_name, bl);
+    ::encode(class_bucket, bl);
 
     // choose args
     __u32 size = (__u32)choose_args.size();
-    encode(size, bl);
+    ::encode(size, bl);
     for (auto c : choose_args) {
-      encode(c.first, bl);
+      ::encode(c.first, bl);
       crush_choose_arg_map arg_map = c.second;
       size = 0;
       for (__u32 i = 0; i < arg_map.size; i++) {
@@ -2451,23 +2839,23 @@ void CrushWrapper::encode(bufferlist& bl, uint64_t features) const
 	  continue;
 	size++;
       }
-      encode(size, bl);
+      ::encode(size, bl);
       for (__u32 i = 0; i < arg_map.size; i++) {
 	crush_choose_arg *arg = &arg_map.args[i];
 	if (arg->weight_set_positions == 0 &&
 	    arg->ids_size == 0)
 	  continue;
-	encode(i, bl);
-	encode(arg->weight_set_positions, bl);
+	::encode(i, bl);
+	::encode(arg->weight_set_positions, bl);
 	for (__u32 j = 0; j < arg->weight_set_positions; j++) {
 	  crush_weight_set *weight_set = &arg->weight_set[j];
-	  encode(weight_set->size, bl);
+	  ::encode(weight_set->size, bl);
 	  for (__u32 k = 0; k < weight_set->size; k++)
-	    encode(weight_set->weights[k], bl);
+	    ::encode(weight_set->weights[k], bl);
 	}
-	encode(arg->ids_size, bl);
+	::encode(arg->ids_size, bl);
 	for (__u32 j = 0; j < arg->ids_size; j++)
-	  encode(arg->ids[j], bl);
+	  ::encode(arg->ids[j], bl);
       }
     }
   }
@@ -2477,34 +2865,33 @@ static void decode_32_or_64_string_map(map<int32_t,string>& m, bufferlist::itera
 {
   m.clear();
   __u32 n;
-  decode(n, blp);
+  ::decode(n, blp);
   while (n--) {
     __s32 key;
-    decode(key, blp);
+    ::decode(key, blp);
 
     __u32 strlen;
-    decode(strlen, blp);
+    ::decode(strlen, blp);
     if (strlen == 0) {
       // der, key was actually 64-bits!
-      decode(strlen, blp);
+      ::decode(strlen, blp);
     }
-    decode_nohead(strlen, m[key], blp);
+    ::decode_nohead(strlen, m[key], blp);
   }
 }
 
 void CrushWrapper::decode(bufferlist::iterator& blp)
 {
-  using ceph::decode;
   create();
 
   __u32 magic;
-  decode(magic, blp);
+  ::decode(magic, blp);
   if (magic != CRUSH_MAGIC)
     throw buffer::malformed_input("bad magic number");
 
-  decode(crush->max_buckets, blp);
-  decode(crush->max_rules, blp);
-  decode(crush->max_devices, blp);
+  ::decode(crush->max_buckets, blp);
+  ::decode(crush->max_rules, blp);
+  ::decode(crush->max_devices, blp);
 
   // legacy tunables, unless we decode something newer
   set_tunables_legacy();
@@ -2520,19 +2907,19 @@ void CrushWrapper::decode(bufferlist::iterator& blp)
     crush->rules = (crush_rule**)calloc(1, crush->max_rules * sizeof(crush_rule*));
     for (unsigned i = 0; i < crush->max_rules; ++i) {
       __u32 yes;
-      decode(yes, blp);
+      ::decode(yes, blp);
       if (!yes) {
 	crush->rules[i] = NULL;
 	continue;
       }
 
       __u32 len;
-      decode(len, blp);
+      ::decode(len, blp);
       crush->rules[i] = reinterpret_cast<crush_rule*>(calloc(1, crush_rule_size(len)));
       crush->rules[i]->len = len;
-      decode(crush->rules[i]->mask, blp);
+      ::decode(crush->rules[i]->mask, blp);
       for (unsigned j=0; j<crush->rules[i]->len; j++)
-	decode(crush->rules[i]->steps[j], blp);
+	::decode(crush->rules[i]->steps[j], blp);
     }
 
     // name info
@@ -2545,68 +2932,68 @@ void CrushWrapper::decode(bufferlist::iterator& blp)
 
     // tunables
     if (!blp.end()) {
-      decode(crush->choose_local_tries, blp);
-      decode(crush->choose_local_fallback_tries, blp);
-      decode(crush->choose_total_tries, blp);
+      ::decode(crush->choose_local_tries, blp);
+      ::decode(crush->choose_local_fallback_tries, blp);
+      ::decode(crush->choose_total_tries, blp);
     }
     if (!blp.end()) {
-      decode(crush->chooseleaf_descend_once, blp);
+      ::decode(crush->chooseleaf_descend_once, blp);
     }
     if (!blp.end()) {
-      decode(crush->chooseleaf_vary_r, blp);
+      ::decode(crush->chooseleaf_vary_r, blp);
     }
     if (!blp.end()) {
-      decode(crush->straw_calc_version, blp);
+      ::decode(crush->straw_calc_version, blp);
     }
     if (!blp.end()) {
-      decode(crush->allowed_bucket_algs, blp);
+      ::decode(crush->allowed_bucket_algs, blp);
     }
     if (!blp.end()) {
-      decode(crush->chooseleaf_stable, blp);
+      ::decode(crush->chooseleaf_stable, blp);
     }
     if (!blp.end()) {
-      decode(class_map, blp);
-      decode(class_name, blp);
+      ::decode(class_map, blp);
+      ::decode(class_name, blp);
       for (auto &c : class_name)
 	class_rname[c.second] = c.first;
-      decode(class_bucket, blp);
+      ::decode(class_bucket, blp);
     }
     if (!blp.end()) {
       __u32 choose_args_size;
-      decode(choose_args_size, blp);
+      ::decode(choose_args_size, blp);
       for (__u32 i = 0; i < choose_args_size; i++) {
         typename decltype(choose_args)::key_type choose_args_index;
-	decode(choose_args_index, blp);
+	::decode(choose_args_index, blp);
 	crush_choose_arg_map arg_map;
 	arg_map.size = crush->max_buckets;
-	arg_map.args = static_cast<crush_choose_arg*>(calloc(
-	  arg_map.size, sizeof(crush_choose_arg)));
+	arg_map.args = (crush_choose_arg*)calloc(
+	  arg_map.size, sizeof(crush_choose_arg));
 	__u32 size;
-	decode(size, blp);
+	::decode(size, blp);
 	for (__u32 j = 0; j < size; j++) {
 	  __u32 bucket_index;
-	  decode(bucket_index, blp);
+	  ::decode(bucket_index, blp);
 	  assert(bucket_index < arg_map.size);
 	  crush_choose_arg *arg = &arg_map.args[bucket_index];
-	  decode(arg->weight_set_positions, blp);
+	  ::decode(arg->weight_set_positions, blp);
 	  if (arg->weight_set_positions) {
-	    arg->weight_set = static_cast<crush_weight_set*>(calloc(
-	      arg->weight_set_positions, sizeof(crush_weight_set)));
+	    arg->weight_set = (crush_weight_set*)calloc(
+	      arg->weight_set_positions, sizeof(crush_weight_set));
 	    for (__u32 k = 0; k < arg->weight_set_positions; k++) {
 	      crush_weight_set *weight_set = &arg->weight_set[k];
-	      decode(weight_set->size, blp);
+	      ::decode(weight_set->size, blp);
 	      weight_set->weights = (__u32*)calloc(
 		weight_set->size, sizeof(__u32));
 	      for (__u32 l = 0; l < weight_set->size; l++)
-		decode(weight_set->weights[l], blp);
+		::decode(weight_set->weights[l], blp);
 	    }
 	  }
-	  decode(arg->ids_size, blp);
+	  ::decode(arg->ids_size, blp);
 	  if (arg->ids_size) {
 	    assert(arg->ids_size == crush->buckets[bucket_index]->size);
 	    arg->ids = (__s32 *)calloc(arg->ids_size, sizeof(__s32));
 	    for (__u32 k = 0; k < arg->ids_size; k++)
-	      decode(arg->ids[k], blp);
+	      ::decode(arg->ids[k], blp);
 	  }
 	}
 	choose_args[choose_args_index] = arg_map;
@@ -2623,9 +3010,8 @@ void CrushWrapper::decode(bufferlist::iterator& blp)
 
 void CrushWrapper::decode_crush_bucket(crush_bucket** bptr, bufferlist::iterator &blp)
 {
-  using ceph::decode;
   __u32 alg;
-  decode(alg, blp);
+  ::decode(alg, blp);
   if (!alg) {
     *bptr = NULL;
     return;
@@ -2658,21 +3044,21 @@ void CrushWrapper::decode_crush_bucket(crush_bucket** bptr, bufferlist::iterator
   crush_bucket *bucket = reinterpret_cast<crush_bucket*>(calloc(1, size));
   *bptr = bucket;
     
-  decode(bucket->id, blp);
-  decode(bucket->type, blp);
-  decode(bucket->alg, blp);
-  decode(bucket->hash, blp);
-  decode(bucket->weight, blp);
-  decode(bucket->size, blp);
+  ::decode(bucket->id, blp);
+  ::decode(bucket->type, blp);
+  ::decode(bucket->alg, blp);
+  ::decode(bucket->hash, blp);
+  ::decode(bucket->weight, blp);
+  ::decode(bucket->size, blp);
 
   bucket->items = (__s32*)calloc(1, bucket->size * sizeof(__s32));
   for (unsigned j = 0; j < bucket->size; ++j) {
-    decode(bucket->items[j], blp);
+    ::decode(bucket->items[j], blp);
   }
 
   switch (bucket->alg) {
   case CRUSH_BUCKET_UNIFORM:
-    decode((reinterpret_cast<crush_bucket_uniform*>(bucket))->item_weight, blp);
+    ::decode((reinterpret_cast<crush_bucket_uniform*>(bucket))->item_weight, blp);
     break;
 
   case CRUSH_BUCKET_LIST: {
@@ -2681,18 +3067,18 @@ void CrushWrapper::decode_crush_bucket(crush_bucket** bptr, bufferlist::iterator
     cbl->sum_weights = (__u32*)calloc(1, bucket->size * sizeof(__u32));
 
     for (unsigned j = 0; j < bucket->size; ++j) {
-      decode(cbl->item_weights[j], blp);
-      decode(cbl->sum_weights[j], blp);
+      ::decode(cbl->item_weights[j], blp);
+      ::decode(cbl->sum_weights[j], blp);
     }
     break;
   }
 
   case CRUSH_BUCKET_TREE: {
     crush_bucket_tree* cbt = reinterpret_cast<crush_bucket_tree*>(bucket);
-    decode(cbt->num_nodes, blp);
+    ::decode(cbt->num_nodes, blp);
     cbt->node_weights = (__u32*)calloc(1, cbt->num_nodes * sizeof(__u32));
     for (unsigned j=0; j<cbt->num_nodes; j++) {
-      decode(cbt->node_weights[j], blp);
+      ::decode(cbt->node_weights[j], blp);
     }
     break;
   }
@@ -2702,8 +3088,8 @@ void CrushWrapper::decode_crush_bucket(crush_bucket** bptr, bufferlist::iterator
     cbs->straws = (__u32*)calloc(1, bucket->size * sizeof(__u32));
     cbs->item_weights = (__u32*)calloc(1, bucket->size * sizeof(__u32));
     for (unsigned j = 0; j < bucket->size; ++j) {
-      decode(cbs->item_weights[j], blp);
-      decode(cbs->straws[j], blp);
+      ::decode(cbs->item_weights[j], blp);
+      ::decode(cbs->straws[j], blp);
     }
     break;
   }
@@ -2712,7 +3098,7 @@ void CrushWrapper::decode_crush_bucket(crush_bucket** bptr, bufferlist::iterator
     crush_bucket_straw2* cbs = reinterpret_cast<crush_bucket_straw2*>(bucket);
     cbs->item_weights = (__u32*)calloc(1, bucket->size * sizeof(__u32));
     for (unsigned j = 0; j < bucket->size; ++j) {
-      decode(cbs->item_weights[j], blp);
+      ::decode(cbs->item_weights[j], blp);
     }
     break;
   }
@@ -3179,7 +3565,7 @@ void CrushWrapper::generate_test_instances(list<CrushWrapper*>& o)
  */
 int CrushWrapper::get_osd_pool_default_crush_replicated_ruleset(CephContext *cct)
 {
-  int crush_ruleset = cct->_conf->get_val<int64_t>("osd_pool_default_crush_rule");
+  int crush_ruleset = cct->_conf->osd_pool_default_crush_rule;
   if (crush_ruleset < 0) {
     crush_ruleset = find_first_ruleset(pg_pool_t::TYPE_REPLICATED);
   } else if (!ruleset_exists(crush_ruleset)) {
@@ -3248,7 +3634,7 @@ int CrushWrapper::_choose_type_stack(
   ldout(cct, 10) << __func__ << " cumulative_fanout " << cumulative_fanout
 		 << dendl;
 
-  // identify underfull targets for each intermediate level.
+  // identify underful targets for each intermediate level.
   // this serves two purposes:
   //   1. we can tell when we are selecting a bucket that does not have any underfull
   //      devices beneath it.  that means that if the current input includes an overfull
@@ -3354,7 +3740,6 @@ int CrushWrapper::_choose_type_stack(
 	    for (auto osd : leaves[pos]) {
 	      if (overfull.count(osd)) {
 		any_overfull = true;
-               break;
 	      }
 	    }
 	    if (any_overfull) {

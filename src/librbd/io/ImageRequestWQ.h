@@ -6,7 +6,6 @@
 
 #include "include/Context.h"
 #include "common/RWLock.h"
-#include "common/Throttle.h"
 #include "common/WorkQueue.h"
 #include "librbd/io/Types.h"
 
@@ -20,16 +19,15 @@ class ImageCtx;
 namespace io {
 
 class AioCompletion;
-template <typename> class ImageDispatchSpec;
+template <typename> class ImageRequest;
 class ReadResult;
 
 template <typename ImageCtxT = librbd::ImageCtx>
 class ImageRequestWQ
-  : public ThreadPool::PointerWQ<ImageDispatchSpec<ImageCtxT> > {
+  : public ThreadPool::PointerWQ<ImageRequest<ImageCtxT> > {
 public:
   ImageRequestWQ(ImageCtxT *image_ctx, const string &name, time_t ti,
                  ThreadPool *tp);
-  ~ImageRequestWQ();
 
   ssize_t read(uint64_t off, uint64_t len, ReadResult &&read_result,
                int op_flags);
@@ -39,7 +37,6 @@ public:
   ssize_t compare_and_write(uint64_t off, uint64_t len,
                             bufferlist &&cmp_bl, bufferlist &&bl,
                             uint64_t *mismatch_off, int op_flags);
-  int flush();
 
   void aio_read(AioCompletion *c, uint64_t off, uint64_t len,
                 ReadResult &&read_result, int op_flags, bool native_async=true);
@@ -55,8 +52,9 @@ public:
                              bufferlist &&bl, uint64_t *mismatch_off,
                              int op_flags, bool native_async=true);
 
-  using ThreadPool::PointerWQ<ImageDispatchSpec<ImageCtxT> >::drain;
-  using ThreadPool::PointerWQ<ImageDispatchSpec<ImageCtxT> >::empty;
+  using ThreadPool::PointerWQ<ImageRequest<ImageCtxT> >::drain;
+
+  using ThreadPool::PointerWQ<ImageRequest<ImageCtxT> >::empty;
 
   void shut_down(Context *on_shutdown);
 
@@ -71,11 +69,9 @@ public:
 
   void set_require_lock(Direction direction, bool enabled);
 
-  void apply_qos_iops_limit(uint64_t limit);
-
 protected:
   void *_void_dequeue() override;
-  void process(ImageDispatchSpec<ImageCtxT> *req) override;
+  void process(ImageRequest<ImageCtxT> *req) override;
 
 private:
   typedef std::list<Context *> Contexts;
@@ -96,8 +92,6 @@ private:
   std::atomic<unsigned> m_in_flight_writes { 0 };
   std::atomic<unsigned> m_io_blockers { 0 };
 
-  TokenBucketThrottle *iops_throttle;
-
   bool m_shutdown = false;
   Context *m_on_shutdown = nullptr;
 
@@ -112,20 +106,18 @@ private:
     return (m_queued_writes == 0);
   }
 
-  void finish_queued_io(ImageDispatchSpec<ImageCtxT> *req);
+  void finish_queued_io(ImageRequest<ImageCtxT> *req);
   void finish_in_flight_write();
 
   int start_in_flight_io(AioCompletion *c);
   void finish_in_flight_io();
-  void fail_in_flight_io(int r, ImageDispatchSpec<ImageCtxT> *req);
+  void fail_in_flight_io(int r, ImageRequest<ImageCtxT> *req);
 
-  void queue(ImageDispatchSpec<ImageCtxT> *req);
+  void queue(ImageRequest<ImageCtxT> *req);
 
-  void handle_acquire_lock(int r, ImageDispatchSpec<ImageCtxT> *req);
-  void handle_refreshed(int r, ImageDispatchSpec<ImageCtxT> *req);
+  void handle_acquire_lock(int r, ImageRequest<ImageCtxT> *req);
+  void handle_refreshed(int r, ImageRequest<ImageCtxT> *req);
   void handle_blocked_writes(int r);
-
-  void handle_iops_throttle_ready(int r, ImageDispatchSpec<ImageCtxT> *item);
 };
 
 } // namespace io

@@ -25,8 +25,7 @@ void get_arguments_init(po::options_description *positional,
        "force initialize pool for RBD use if registered by another application");
 }
 
-int execute_init(const po::variables_map &vm,
-                 const std::vector<std::string> &ceph_global_init_args) {
+int execute_init(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name = utils::get_pool_name(vm, &arg_index);
 

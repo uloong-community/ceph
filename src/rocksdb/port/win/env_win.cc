@@ -1,7 +1,7 @@
 //  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+//  This source code is licensed under the BSD-style license found in the
+//  LICENSE file in the root directory of this source tree. An additional grant
+//  of patent rights can be found in the PATENTS file in the same directory.
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -33,12 +33,8 @@
 #include "monitoring/thread_status_updater.h"
 #include "monitoring/thread_status_util.h"
 
-#include <rpc.h>  // for uuid generation
-#include <windows.h>
-#include <shlwapi.h>
-#include "strsafe.h"
-
-#include <algorithm>
+#include <Rpc.h>  // For UUID generation
+#include <Windows.h>
 
 namespace rocksdb {
 
@@ -48,14 +44,9 @@ ThreadStatusUpdater* CreateThreadStatusUpdater() {
 
 namespace {
 
-static const size_t kSectorSize = 512; // Sector size used when physical sector size could not be obtained from device.
-
 // RAII helpers for HANDLEs
 const auto CloseHandleFunc = [](HANDLE h) { ::CloseHandle(h); };
 typedef std::unique_ptr<void, decltype(CloseHandleFunc)> UniqueCloseHandlePtr;
-
-const auto FindCloseFunc = [](HANDLE h) { ::FindClose(h); };
-typedef std::unique_ptr<void, decltype(FindCloseFunc)> UniqueFindClosePtr;
 
 void WinthreadCall(const char* label, std::error_code result) {
   if (0 != result.value()) {
@@ -70,7 +61,7 @@ namespace port {
 
 WinEnvIO::WinEnvIO(Env* hosted_env)
   :   hosted_env_(hosted_env),
-      page_size_(4 * 1024),
+      page_size_(4 * 1012),
       allocation_granularity_(page_size_),
       perf_counter_frequency_(0),
       GetSystemTimePreciseAsFileTime_(NULL) {
@@ -83,8 +74,7 @@ WinEnvIO::WinEnvIO(Env* hosted_env)
 
   {
     LARGE_INTEGER qpf;
-    BOOL ret __attribute__((__unused__));
-    ret = QueryPerformanceFrequency(&qpf);
+    BOOL ret = QueryPerformanceFrequency(&qpf);
     assert(ret == TRUE);
     perf_counter_frequency_ = qpf.QuadPart;
   }
@@ -102,11 +92,8 @@ WinEnvIO::~WinEnvIO() {
 Status WinEnvIO::DeleteFile(const std::string& fname) {
   Status result;
 
-  BOOL ret = DeleteFileA(fname.c_str());
-  if(!ret) {
-    auto lastError = GetLastError();
-    result = IOErrorFromWindowsError("Failed to delete: " + fname,
-      lastError);
+  if (_unlink(fname.c_str())) {
+    result = IOError("Failed to delete: " + fname, errno);
   }
 
   return result;
@@ -243,18 +230,15 @@ Status WinEnvIO::NewRandomAccessFile(const std::string& fname,
       fileGuard.release();
     }
   } else {
-    result->reset(new WinRandomAccessFile(fname, hFile, 
-      std::max(GetSectorSize(fname), page_size_), options));
+    result->reset(new WinRandomAccessFile(fname, hFile, page_size_, options));
     fileGuard.release();
   }
   return s;
 }
 
-Status WinEnvIO::OpenWritableFile(const std::string& fname,
-  std::unique_ptr<WritableFile>* result,
-  const EnvOptions& options,
-  bool reopen) {
-
+Status WinEnvIO::NewWritableFile(const std::string& fname,
+                                 std::unique_ptr<WritableFile>* result,
+                                 const EnvOptions& options) {
   const size_t c_BufferCapacity = 64 * 1024;
 
   EnvOptions local_options(options);
@@ -265,7 +249,7 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
   DWORD fileFlags = FILE_ATTRIBUTE_NORMAL;
 
   if (local_options.use_direct_writes && !local_options.use_mmap_writes) {
-    fileFlags = FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH;
+    fileFlags = FILE_FLAG_NO_BUFFERING;
   }
 
   // Desired access. We are want to write only here but if we want to memory
@@ -284,12 +268,6 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
     shared_mode |= (FILE_SHARE_WRITE | FILE_SHARE_DELETE);
   }
 
-  // This will always truncate the file
-  DWORD creation_disposition = CREATE_ALWAYS;
-  if (reopen) {
-    creation_disposition = OPEN_ALWAYS;
-  }
-
   HANDLE hFile = 0;
   {
     IOSTATS_TIMER_GUARD(open_nanos);
@@ -298,7 +276,7 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
       desired_access,  // Access desired
       shared_mode,
       NULL,           // Security attributes
-      creation_disposition,  // Posix env says (reopen) ? (O_CREATE | O_APPEND) : O_CREAT | O_TRUNC
+      CREATE_ALWAYS,  // Posix env says O_CREAT | O_RDWR | O_TRUNC
       fileFlags,      // Flags
       NULL);          // Template File
   }
@@ -309,18 +287,6 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
       "Failed to create a NewWriteableFile: " + fname, lastError);
   }
 
-  // We will start writing at the end, appending
-  if (reopen) {
-    LARGE_INTEGER zero_move;
-    zero_move.QuadPart = 0;
-    BOOL ret = SetFilePointerEx(hFile, zero_move, NULL, FILE_END);
-    if (!ret) {
-      auto lastError = GetLastError();
-      return IOErrorFromWindowsError(
-        "Failed to create a ReopenWritableFile move to the end: " + fname, lastError);
-    }
-  }
-
   if (options.use_mmap_writes) {
     // We usually do not use mmmapping on SSD and thus we pass memory
     // page_size
@@ -329,14 +295,14 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
   } else {
     // Here we want the buffer allocation to be aligned by the SSD page size
     // and to be a multiple of it
-    result->reset(new WinWritableFile(fname, hFile, std::max(GetSectorSize(fname), GetPageSize()),
+    result->reset(new WinWritableFile(fname, hFile, page_size_,
       c_BufferCapacity, local_options));
   }
   return s;
 }
 
 Status WinEnvIO::NewRandomRWFile(const std::string & fname,
-  std::unique_ptr<RandomRWFile>* result, const EnvOptions & options) {
+  unique_ptr<RandomRWFile>* result, const EnvOptions & options) {
 
   Status s;
 
@@ -373,8 +339,7 @@ Status WinEnvIO::NewRandomRWFile(const std::string & fname,
   }
 
   UniqueCloseHandlePtr fileGuard(hFile, CloseHandleFunc);
-  result->reset(new WinRandomRWFile(fname, hFile, std::max(GetSectorSize(fname), GetPageSize()),
-   options));
+  result->reset(new WinRandomRWFile(fname, hFile, page_size_, options));
   fileGuard.release();
 
   return s;
@@ -385,128 +350,67 @@ Status WinEnvIO::NewDirectory(const std::string& name,
   Status s;
   // Must be nullptr on failure
   result->reset();
-
+  // Must fail if directory does not exist
   if (!DirExists(name)) {
-    s = IOErrorFromWindowsError(
-      "open folder: " + name, ERROR_DIRECTORY);
-    return s;
-  }
-
-  HANDLE handle = INVALID_HANDLE_VALUE;
-  // 0 - for access means read metadata
-  {
+    s = IOError("Directory does not exist: " + name, EEXIST);
+  } else {
     IOSTATS_TIMER_GUARD(open_nanos);
-    handle = ::CreateFileA(name.c_str(), 0,
-      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-      NULL,
-      OPEN_EXISTING,
-      FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
-      NULL);
+    result->reset(new WinDirectory);
   }
-
-  if (INVALID_HANDLE_VALUE == handle) {
-    auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "open folder: " + name, lastError);
-    return s;
-  }
-
-  result->reset(new WinDirectory(handle));
-
   return s;
 }
 
 Status WinEnvIO::FileExists(const std::string& fname) {
-  Status s;
-  // TODO: This does not follow symbolic links at this point
-  // which is consistent with _access() impl on windows
-  // but can be added
-  WIN32_FILE_ATTRIBUTE_DATA attrs;
-  if (FALSE == GetFileAttributesExA(fname.c_str(), GetFileExInfoStandard,
-    &attrs)) {
-    auto lastError = GetLastError();
-    switch (lastError) {
-    case ERROR_ACCESS_DENIED:
-    case ERROR_NOT_FOUND:
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-      s = Status::NotFound();
-      break;
-    default:
-      s = IOErrorFromWindowsError("Unexpected error for: " + fname,
-        lastError);
-      break;
-    }
-  }
-  return s;
+  // F_OK == 0
+  const int F_OK_ = 0;
+  return _access(fname.c_str(), F_OK_) == 0 ? Status::OK()
+    : Status::NotFound();
 }
 
 Status WinEnvIO::GetChildren(const std::string& dir,
   std::vector<std::string>* result) {
 
-  Status status;
   result->clear();
   std::vector<std::string> output;
 
-  WIN32_FIND_DATA data;
-  std::string pattern(dir);
-  pattern.append("\\").append("*");
+  Status status;
 
-  HANDLE handle = ::FindFirstFileExA(pattern.c_str(),
-    FindExInfoBasic, // Do not want alternative name
-    &data,
-    FindExSearchNameMatch,
-    NULL, // lpSearchFilter
-    0);
+  auto CloseDir = [](DIR* p) { closedir(p); };
+  std::unique_ptr<DIR, decltype(CloseDir)> dirp(opendir(dir.c_str()),
+    CloseDir);
 
-  if (handle == INVALID_HANDLE_VALUE) {
-    auto lastError = GetLastError();
-    switch (lastError) {
-    case ERROR_NOT_FOUND:
-    case ERROR_ACCESS_DENIED:
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-      status = Status::NotFound();
-      break;
-    default:
-      status = IOErrorFromWindowsError(
-        "Failed to GetChhildren for: " + dir, lastError);
+  if (!dirp) {
+    switch (errno) {
+      case EACCES:
+      case ENOENT:
+      case ENOTDIR:
+        return Status::NotFound();
+      default:
+        return IOError(dir, errno);
     }
-    return status;
-  }
-
-  UniqueFindClosePtr fc(handle, FindCloseFunc);
-
-  if (result->capacity() > 0) {
-    output.reserve(result->capacity());
-  }
-
-  // For safety
-  data.cFileName[MAX_PATH - 1] = 0;
-
-  while (true) {
-    output.emplace_back(data.cFileName);
-    BOOL ret =- ::FindNextFileA(handle, &data);
-    // If the function fails the return value is zero
-    // and non-zero otherwise. Not TRUE or FALSE.
-    if (ret == FALSE) {
-      // Posix does not care why we stopped
-      break;
+  } else {
+    if (result->capacity() > 0) {
+      output.reserve(result->capacity());
     }
-    data.cFileName[MAX_PATH - 1] = 0;
+
+    struct dirent* ent = readdir(dirp.get());
+    while (ent) {
+      output.push_back(ent->d_name);
+      ent = readdir(dirp.get());
+    }
   }
+
   output.swap(*result);
+
   return status;
 }
 
 Status WinEnvIO::CreateDir(const std::string& name) {
   Status result;
 
-  BOOL ret = CreateDirectoryA(name.c_str(), NULL);
-  if (!ret) {
-    auto lastError = GetLastError();
-    result = IOErrorFromWindowsError(
-        "Failed to create a directory: " + name, lastError);
+  if (_mkdir(name.c_str()) != 0) {
+    auto code = errno;
+    result = IOError("Failed to create dir: " + name, code);
   }
 
   return result;
@@ -515,26 +419,28 @@ Status WinEnvIO::CreateDir(const std::string& name) {
 Status  WinEnvIO::CreateDirIfMissing(const std::string& name) {
   Status result;
 
-  BOOL ret = CreateDirectoryA(name.c_str(), NULL);
-  if (!ret) {
-    auto lastError = GetLastError();
-    if (lastError != ERROR_ALREADY_EXISTS) {
-      result = IOErrorFromWindowsError(
-        "Failed to create a directory: " + name, lastError);
-    } else if (!DirExists(name)) {
+  if (DirExists(name)) {
+    return result;
+  }
+
+  if (_mkdir(name.c_str()) != 0) {
+    if (errno == EEXIST) {
       result =
         Status::IOError("`" + name + "' exists but is not a directory");
+    } else {
+      auto code = errno;
+      result = IOError("Failed to create dir: " + name, code);
     }
   }
+
   return result;
 }
 
 Status WinEnvIO::DeleteDir(const std::string& name) {
   Status result;
-  BOOL ret = RemoveDirectoryA(name.c_str());
-  if (!ret) {
-    auto lastError = GetLastError();
-    result = IOErrorFromWindowsError("Failed to remove dir: " + name, lastError);
+  if (_rmdir(name.c_str()) != 0) {
+    auto code = errno;
+    result = IOError("Failed to remove dir: " + name, code);
   }
   return result;
 }
@@ -625,81 +531,6 @@ Status WinEnvIO::LinkFile(const std::string& src,
   return result;
 }
 
-Status WinEnvIO::AreFilesSame(const std::string& first,
-  const std::string& second, bool* res) {
-// For MinGW builds
-#if (_WIN32_WINNT == _WIN32_WINNT_VISTA)
-  Status s = Status::NotSupported();
-#else
-  assert(res != nullptr);
-  Status s;
-  if (res == nullptr) {
-    s = Status::InvalidArgument("res");
-    return s;
-  }
-
-  // 0 - for access means read metadata
-  HANDLE file_1 = ::CreateFileA(first.c_str(), 0, 
-                      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-                      NULL, 
-                      OPEN_EXISTING,
-                      FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
-                      NULL);
-
-  if (INVALID_HANDLE_VALUE == file_1) {
-    auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "open file: " + first, lastError);
-    return s;
-  }
-  UniqueCloseHandlePtr g_1(file_1, CloseHandleFunc);
-
-  HANDLE file_2 = ::CreateFileA(second.c_str(), 0,
-                     FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-                     NULL, OPEN_EXISTING,
-                     FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
-                     NULL);
-
-  if (INVALID_HANDLE_VALUE == file_2) {
-    auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "open file: " + second, lastError);
-    return s;
-  }
-  UniqueCloseHandlePtr g_2(file_2, CloseHandleFunc);
-
-  FILE_ID_INFO FileInfo_1;
-  BOOL result = GetFileInformationByHandleEx(file_1, FileIdInfo, &FileInfo_1,
-    sizeof(FileInfo_1));
-
-  if (!result) {
-    auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "stat file: " + first, lastError);
-    return s;
-  }
-
-   FILE_ID_INFO FileInfo_2;
-   result = GetFileInformationByHandleEx(file_2, FileIdInfo, &FileInfo_2,
-    sizeof(FileInfo_2));
-
-  if (!result) {
-    auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "stat file: " + second, lastError);
-    return s;
-  }
-
-  if (FileInfo_1.VolumeSerialNumber == FileInfo_2.VolumeSerialNumber) {
-    *res = (0 == memcmp(FileInfo_1.FileId.Identifier, FileInfo_2.FileId.Identifier, 
-      sizeof(FileInfo_1.FileId.Identifier)));
-  } else {
-    *res = false;
-  }
-#endif
-  return s;
-}
-
 Status  WinEnvIO::LockFile(const std::string& lockFname,
   FileLock** lock) {
   assert(lock != nullptr);
@@ -743,12 +574,12 @@ Status WinEnvIO::UnlockFile(FileLock* lock) {
 }
 
 Status WinEnvIO::GetTestDirectory(std::string* result) {
-
   std::string output;
 
   const char* env = getenv("TEST_TMPDIR");
   if (env && env[0] != '\0') {
     output = env;
+    CreateDir(output);
   } else {
     env = getenv("TMP");
 
@@ -757,8 +588,9 @@ Status WinEnvIO::GetTestDirectory(std::string* result) {
     } else {
       output = "c:\\tmp";
     }
+
+    CreateDir(output);
   }
-  CreateDir(output);
 
   output.append("\\testrocksdb-");
   output.append(std::to_string(_getpid()));
@@ -868,29 +700,26 @@ Status WinEnvIO::GetHostName(char* name, uint64_t len) {
 
 Status WinEnvIO::GetAbsolutePath(const std::string& db_path,
   std::string* output_path) {
-
   // Check if we already have an absolute path
-  // For test compatibility we will consider starting slash as an
-  // absolute path
-  if ((!db_path.empty() && (db_path[0] == '\\' || db_path[0] == '/')) ||
-    !PathIsRelativeA(db_path.c_str())) {
+  // that starts with non dot and has a semicolon in it
+  if ((!db_path.empty() && (db_path[0] == '/' || db_path[0] == '\\')) ||
+    (db_path.size() > 2 && db_path[0] != '.' &&
+    ((db_path[1] == ':' && db_path[2] == '\\') ||
+    (db_path[1] == ':' && db_path[2] == '/')))) {
     *output_path = db_path;
     return Status::OK();
   }
 
   std::string result;
-  result.resize(MAX_PATH);
+  result.resize(_MAX_PATH);
 
-  // Hopefully no changes the current directory while we do this
-  // however _getcwd also suffers from the same limitation
-  DWORD len = GetCurrentDirectoryA(MAX_PATH, &result[0]);
-  if (len == 0) {
-    auto lastError = GetLastError();
-    return IOErrorFromWindowsError("Failed to get current working directory",
-      lastError);
+  char* ret = _getcwd(&result[0], _MAX_PATH);
+  if (ret == nullptr) {
+    return Status::IOError("Failed to get current working directory",
+      strerror(errno));
   }
 
-  result.resize(len);
+  result.resize(strlen(result.data()));
 
   result.swap(*output_path);
   return Status::OK();
@@ -934,8 +763,6 @@ EnvOptions WinEnvIO::OptimizeForLogWrite(const EnvOptions& env_options,
   // breaks TransactionLogIteratorStallAtLastRecord unit test. Fix the unit
   // test and make this false
   optimized.fallocate_with_keep_size = true;
-  optimized.writable_file_max_buffer_size =
-      db_options.writable_file_max_buffer_size;
   return optimized;
 }
 
@@ -955,62 +782,6 @@ bool WinEnvIO::DirExists(const std::string& dname) {
     return 0 != (attrs.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
   }
   return false;
-}
-
-size_t WinEnvIO::GetSectorSize(const std::string& fname) {
-  size_t sector_size = kSectorSize;
-
-  if (PathIsRelativeA(fname.c_str())) {
-    return sector_size;
-  }
-
-  // obtain device handle
-  char devicename[7] = "\\\\.\\";
-  int erresult = strncat_s(devicename, sizeof(devicename), fname.c_str(), 2);
-
-  if (erresult) {
-    assert(false);
-    return sector_size;
-  }
-
-  HANDLE hDevice = CreateFile(devicename, 0, 0,
-                    nullptr, OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL, nullptr);
-
-  if (hDevice == INVALID_HANDLE_VALUE) {
-    return sector_size;
-  }
-
-  STORAGE_PROPERTY_QUERY spropertyquery;
-  spropertyquery.PropertyId = StorageAccessAlignmentProperty;
-  spropertyquery.QueryType = PropertyStandardQuery;
-
-  BYTE output_buffer[sizeof(STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR)];
-  DWORD output_bytes = 0;
-
-  BOOL ret = DeviceIoControl(hDevice, IOCTL_STORAGE_QUERY_PROPERTY,
-              &spropertyquery, sizeof(spropertyquery), output_buffer,
-              sizeof(STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR), &output_bytes, nullptr);
-
-  if (ret) {
-    sector_size = ((STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR *)output_buffer)->BytesPerLogicalSector;
-  } else {
-    // many devices do not support StorageProcessAlignmentProperty. Any failure here and we
-    // fall back to logical alignment
-
-    DISK_GEOMETRY_EX geometry = { 0 };
-    ret = DeviceIoControl(hDevice, IOCTL_DISK_GET_DRIVE_GEOMETRY,
-           nullptr, 0, &geometry, sizeof(geometry), nullptr, nullptr);
-    if (ret) {
-      sector_size = geometry.Geometry.BytesPerSector;
-    }
-  }
-
-  if (hDevice != INVALID_HANDLE_VALUE) {
-    CloseHandle(hDevice);
-  }
-
-  return sector_size;
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -1037,7 +808,7 @@ WinEnvThreads::~WinEnvThreads() {
 
 void WinEnvThreads::Schedule(void(*function)(void*), void* arg, Env::Priority pri,
   void* tag, void(*unschedFunction)(void* arg)) {
-  assert(pri >= Env::Priority::BOTTOM && pri <= Env::Priority::HIGH);
+  assert(pri >= Env::Priority::LOW && pri <= Env::Priority::HIGH);
   thread_pools_[pri].Schedule(function, arg, tag, unschedFunction);
 }
 
@@ -1086,7 +857,7 @@ void WinEnvThreads::WaitForJoin() {
 }
 
 unsigned int WinEnvThreads::GetThreadPoolQueueLen(Env::Priority pri) const {
-  assert(pri >= Env::Priority::BOTTOM && pri <= Env::Priority::HIGH);
+  assert(pri >= Env::Priority::LOW && pri <= Env::Priority::HIGH);
   return thread_pools_[pri].GetQueueLen();
 }
 
@@ -1102,17 +873,12 @@ void  WinEnvThreads::SleepForMicroseconds(int micros) {
 }
 
 void WinEnvThreads::SetBackgroundThreads(int num, Env::Priority pri) {
-  assert(pri >= Env::Priority::BOTTOM && pri <= Env::Priority::HIGH);
+  assert(pri >= Env::Priority::LOW && pri <= Env::Priority::HIGH);
   thread_pools_[pri].SetBackgroundThreads(num);
 }
 
-int WinEnvThreads::GetBackgroundThreads(Env::Priority pri) {
-  assert(pri >= Env::Priority::BOTTOM && pri <= Env::Priority::HIGH);
-  return thread_pools_[pri].GetBackgroundThreads();
-}
-
 void WinEnvThreads::IncBackgroundThreadsIfNeeded(int num, Env::Priority pri) {
-  assert(pri >= Env::Priority::BOTTOM && pri <= Env::Priority::HIGH);
+  assert(pri >= Env::Priority::LOW && pri <= Env::Priority::HIGH);
   thread_pools_[pri].IncBackgroundThreadsIfNeeded(num);
 }
 
@@ -1160,12 +926,7 @@ Status WinEnv::NewRandomAccessFile(const std::string& fname,
 Status WinEnv::NewWritableFile(const std::string& fname,
                                std::unique_ptr<WritableFile>* result,
                                const EnvOptions& options) {
-  return winenv_io_.OpenWritableFile(fname, result, options, false);
-}
-
-Status WinEnv::ReopenWritableFile(const std::string& fname,
-    std::unique_ptr<WritableFile>* result, const EnvOptions& options) {
-  return winenv_io_.OpenWritableFile(fname, result, options, true);
+  return winenv_io_.NewWritableFile(fname, result, options);
 }
 
 Status WinEnv::NewRandomRWFile(const std::string & fname,
@@ -1217,11 +978,6 @@ Status WinEnv::RenameFile(const std::string& src,
 Status WinEnv::LinkFile(const std::string& src,
   const std::string& target) {
   return winenv_io_.LinkFile(src, target);
-}
-
-Status WinEnv::AreFilesSame(const std::string& first,
-  const std::string& second, bool* res) {
-  return winenv_io_.AreFilesSame(first, second, res);
 }
 
 Status WinEnv::LockFile(const std::string& lockFname,
@@ -1298,10 +1054,6 @@ void  WinEnv::SetBackgroundThreads(int num, Env::Priority pri) {
   return winenv_threads_.SetBackgroundThreads(num, pri);
 }
 
-int WinEnv::GetBackgroundThreads(Env::Priority pri) {
-  return winenv_threads_.GetBackgroundThreads(pri);
-}
-
 void  WinEnv::IncBackgroundThreadsIfNeeded(int num, Env::Priority pri) {
   return winenv_threads_.IncBackgroundThreadsIfNeeded(num, pri);
 }
@@ -1326,7 +1078,6 @@ std::string Env::GenerateUniqueId() {
 
   RPC_CSTR rpc_str;
   auto status = UuidToStringA(&uuid, &rpc_str);
-  (void)status;
   assert(status == RPC_S_OK);
 
   result = reinterpret_cast<char*>(rpc_str);

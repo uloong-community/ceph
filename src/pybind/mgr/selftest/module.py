@@ -17,50 +17,31 @@ class Module(MgrModule):
     activities in its serve() thread.
     """
 
-    # These workloads are things that can be requested to run inside the
-    # serve() function
     WORKLOAD_COMMAND_SPAM = "command_spam"
-    WORKLOAD_THROW_EXCEPTION = "throw_exception"
     SHUTDOWN = "shutdown"
 
-    WORKLOADS = (WORKLOAD_COMMAND_SPAM, WORKLOAD_THROW_EXCEPTION)
-
-    # The test code in qa/ relies on these options existing -- they
-    # are of course not really used for anything in the module
-    OPTIONS = [
-            {'name': 'testkey'},
-            {'name': 'testlkey'},
-            {'name': 'testnewline'}
-    ]
+    WORKLOADS = (WORKLOAD_COMMAND_SPAM, )
 
     COMMANDS = [
             {
                 "cmd": "mgr self-test run",
                 "desc": "Run mgr python interface tests",
-                "perm": "rw"
+                "perm": "r"
             },
             {
                 "cmd": "mgr self-test background start name=workload,type=CephString",
                 "desc": "Activate a background workload (one of {0})".format(
                     ", ".join(WORKLOADS)),
-                "perm": "rw"
+                "perm": "r"
             },
             {
                 "cmd": "mgr self-test background stop",
                 "desc": "Stop background workload if any is running",
-                "perm": "rw"
-            },
-            {
-                "cmd": "mgr self-test config get name=key,type=CephString",
-                "desc": "Peek at a configuration value",
-                "perm": "rw"
-            },
-            {
-                "cmd": "mgr self-test config get_localized name=key,type=CephString",
-                "desc": "Peek at a configuration value (localized variant)",
-                "perm": "rw"
+                "perm": "r"
             },
             ]
+
+
 
     def __init__(self, *args, **kwargs):
         super(Module, self).__init__(*args, **kwargs)
@@ -89,10 +70,7 @@ class Module(MgrModule):
                         was_running)
             else:
                 return 0, '', 'No background workload was running'
-        elif command['prefix'] == 'mgr self-test config get':
-            return 0, str(self.get_config(command['key'])), ''
-        elif command['prefix'] == 'mgr self-test config get_localized':
-            return 0, str(self.get_localized_config(command['key'])), ''
+
         else:
             return (-errno.EINVAL, '',
                     "Command not found '{0}'".format(command['prefix']))
@@ -103,7 +81,6 @@ class Module(MgrModule):
         self._self_test_osdmap()
         self._self_test_getters()
         self._self_test_config()
-        self._self_test_store()
         self._self_test_misc()
         self._self_test_perf_counters()
 
@@ -158,17 +135,11 @@ class Module(MgrModule):
         self.set_localized_config("testkey", "testvalue")
         assert self.get_localized_config("testkey") == "testvalue"
 
-    def _self_test_store(self):
-        existing_keys = set(self.get_store_prefix("test").keys())
-        self.set_store("testkey", "testvalue")
-        assert self.get_store("testkey") == "testvalue"
+        self.set_config_json("testjsonkey", {"testblob": 2})
+        assert self.get_config_json("testjsonkey") == {"testblob": 2}
 
-        self.set_store_json("testjsonkey", {"testblob": 2})
-        assert self.get_store_json("testjsonkey") == {"testblob": 2}
-
-        assert sorted(self.get_store_prefix("test").keys()) == sorted(
-                list({"testkey", "testjsonkey"} | existing_keys))
-
+        assert sorted(self.get_config_prefix("test").keys()) == sorted(
+                ["testkey", "testjsonkey"])
 
     def _self_test_perf_counters(self):
         self.get_perf_schema("osd", "0")
@@ -240,8 +211,6 @@ class Module(MgrModule):
             elif self._workload == self.SHUTDOWN:
                 self.log.info("Shutting down...")
                 break
-            elif self._workload == self.WORKLOAD_THROW_EXCEPTION:
-                raise RuntimeError("Synthetic exception in serve")
             else:
                 self.log.info("Waiting for workload request...")
                 self._event.wait()

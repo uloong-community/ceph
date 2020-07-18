@@ -32,23 +32,21 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 
-#include <fstream>
 #include <iostream>
-#include <memory>
-#include <regex>
-#include <boost/algorithm/string/predicate.hpp>
+#include <fstream>
+#include <boost/regex.hpp>
 
-#include "common/Formatter.h"
-#include "common/Preforker.h"
-#include "common/TextTable.h"
-#include "common/ceph_argparse.h"
+#include "mon/MonClient.h"
 #include "common/config.h"
 #include "common/dout.h"
+
 #include "common/errno.h"
 #include "common/module.h"
 #include "common/safe_io.h"
+#include "common/TextTable.h"
+#include "common/ceph_argparse.h"
+#include "common/Preforker.h"
 #include "common/version.h"
-
 #include "global/global_init.h"
 #include "global/signal_handler.h"
 
@@ -56,8 +54,6 @@
 #include "include/rbd/librbd.hpp"
 #include "include/stringify.h"
 #include "include/xlist.h"
-
-#include "mon/MonClient.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rbd
@@ -67,7 +63,6 @@
 struct Config {
   int nbds_max = 0;
   int max_part = 255;
-  int timeout = -1;
 
   bool exclusive = false;
   bool readonly = false;
@@ -77,41 +72,31 @@ struct Config {
   std::string imgname;
   std::string snapname;
   std::string devpath;
-
-  std::string format;
-  bool pretty_format = false;
 };
 
 static void usage()
 {
   std::cout << "Usage: rbd-nbd [options] map <image-or-snap-spec>  Map an image to nbd device\n"
-            << "               unmap <device|image-or-snap-spec>   Unmap nbd device\n"
-            << "               [options] list-mapped               List mapped nbd devices\n"
-            << "Map options:\n"
+            << "               unmap <device path>                 Unmap nbd device\n"
+            << "               list-mapped                         List mapped nbd devices\n"
+            << "Options:\n"
             << "  --device <device path>  Specify nbd device path\n"
             << "  --read-only             Map read-only\n"
             << "  --nbds_max <limit>      Override for module param nbds_max\n"
             << "  --max_part <limit>      Override for module param max_part\n"
             << "  --exclusive             Forbid writes by other clients\n"
-            << "  --timeout <seconds>     Set nbd request timeout\n"
-            << "\n"
-            << "List options:\n"
-            << "  --format plain|json|xml Output format (default: plain)\n"
-            << "  --pretty-format         Pretty formatting (json and xml)\n"
             << std::endl;
   generic_server_usage();
 }
 
 static int nbd = -1;
 
-enum Command {
+static enum {
   None,
   Connect,
   Disconnect,
   List
-};
-
-static Command cmd = None;
+} cmd = None;
 
 #define RBD_NBD_BLKSIZE 512UL
 
@@ -127,8 +112,7 @@ static Command cmd = None;
 #endif
 #define htonll(a) ntohll(a)
 
-static int parse_args(vector<const char*>& args, std::ostream *err_msg,
-                      Command *command, Config *cfg);
+static int parse_args(vector<const char*>& args, std::ostream *err_msg, Config *cfg);
 
 static void handle_signal(int signum)
 {
@@ -175,11 +159,11 @@ private:
   struct IOContext
   {
     xlist<IOContext*>::item item;
-    NBDServer *server = nullptr;
+    NBDServer *server;
     struct nbd_request request;
     struct nbd_reply reply;
     bufferlist data;
-    int command = 0;
+    int command;
 
     IOContext()
       : item(this)
@@ -262,7 +246,7 @@ private:
       ctx->data.append_zero(pad_byte_count);
       dout(20) << __func__ << ": " << *ctx << ": Pad byte count: "
                << pad_byte_count << dendl;
-      ctx->reply.error = htonl(0);
+      ctx->reply.error = 0;
     } else {
       ctx->reply.error = htonl(0);
     }
@@ -412,7 +396,7 @@ public:
     }
   }
 
-  ~NBDServer()
+  void stop()
   {
     if (started) {
       dout(10) << __func__ << ": terminating" << dendl;
@@ -426,6 +410,11 @@ public:
 
       started = false;
     }
+  }
+
+  ~NBDServer()
+  {
+    stop();
   }
 };
 
@@ -448,7 +437,7 @@ std::ostream &operator<<(std::ostream &os, const NBDServer::IOContext &ctx) {
     os << " TRIM ";
     break;
   default:
-    os << " UNKNOWN(" << ctx.command << ") ";
+    os << " UNKNOW(" << ctx.command << ") ";
     break;
   }
 
@@ -505,84 +494,11 @@ public:
   }
 };
 
-class NBDListIterator {
-public:
-  bool get(int *pid, Config *cfg) {
-    while (true) {
-      std::string nbd_path = "/sys/block/nbd" + stringify(m_index);
-      if(access(nbd_path.c_str(), F_OK) != 0) {
-        return false;
-      }
-
-      *cfg = Config();
-      cfg->devpath = "/dev/nbd" + stringify(m_index++);
-
-      std::ifstream ifs;
-      ifs.open(nbd_path + "/pid", std::ifstream::in);
-      if (!ifs.is_open()) {
-        continue;
-      }
-      ifs >> *pid;
-
-      int r = get_mapped_info(*pid, cfg);
-      if (r < 0) {
-        continue;
-      }
-
-      return true;
-    }
-  }
-
-private:
-  int m_index = 0;
-
-  int get_mapped_info(int pid, Config *cfg) {
-    int r;
-    std::string path = "/proc/" + stringify(pid) + "/cmdline";
-    std::ifstream ifs;
-    std::string cmdline;
-    std::vector<const char*> args;
-
-    ifs.open(path.c_str(), std::ifstream::in);
-    if (!ifs.is_open())
-      return -1;
-    ifs >> cmdline;
-
-    for (unsigned i = 0; i < cmdline.size(); i++) {
-      const char *arg = &cmdline[i];
-      if (i == 0) {
-        if (strcmp(basename(arg) , "rbd-nbd") != 0) {
-          return -EINVAL;
-        }
-      } else {
-        args.push_back(arg);
-      }
-
-      while (cmdline[i] != '\0') {
-        i++;
-      }
-    }
-
-    std::ostringstream err_msg;
-    Command command;
-    r = parse_args(args, &err_msg, &command, cfg);
-    if (r < 0) {
-      return r;
-    }
-
-    if (command != Connect) {
-      return -ENOENT;
-    }
-
-    return 0;
-  }
-};
-
 static int open_device(const char* path, Config *cfg = nullptr, bool try_load_module = false)
 {
   int nbd = open(path, O_RDWR);
   bool loaded_module = false;
-
+  
   if (nbd < 0 && try_load_module && access("/sys/module/nbd", F_OK) != 0) {
     ostringstream param;
     int r;
@@ -607,7 +523,7 @@ static int open_device(const char* path, Config *cfg = nullptr, bool try_load_mo
     cerr << "rbd-nbd: ignoring kernel module parameter options: nbd module already loaded" 
          << std::endl;
   }
-
+  
   return nbd;
 }
 
@@ -665,14 +581,7 @@ static int do_map(int argc, const char *argv[], Config *cfg)
 
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
-  if (args.empty()) {
-    cerr << argv[0] << ": -h or --help for usage" << std::endl;
-    exit(1);
-  }
-  if (ceph_argparse_need_usage(args)) {
-    usage();
-    exit(0);
-  }
+  env_to_vec(args);
 
   auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
                          CODE_ENVIRONMENT_DAEMON,
@@ -840,16 +749,6 @@ static int do_map(int argc, const char *argv[], Config *cfg)
     goto close_nbd;
   }
 
-  if (cfg->timeout >= 0) {
-    r = ioctl(nbd, NBD_SET_TIMEOUT, (unsigned long)cfg->timeout);
-    if (r < 0) {
-      r = -errno;
-      cerr << "rbd-nbd: failed to set timeout: " << cpp_strerror(r)
-           << std::endl;
-      goto close_nbd;
-    }
-  }
-
   {
     uint64_t handle;
 
@@ -869,18 +768,20 @@ static int do_map(int argc, const char *argv[], Config *cfg)
       NBDServer server(fd[1], image);
 
       server.start();
-
+      
       init_async_signal_handler();
       register_async_signal_handler(SIGHUP, sighup_handler);
       register_async_signal_handler_oneshot(SIGINT, handle_signal);
       register_async_signal_handler_oneshot(SIGTERM, handle_signal);
 
       ioctl(nbd, NBD_DO_IT);
-
+     
       unregister_async_signal_handler(SIGHUP, sighup_handler);
       unregister_async_signal_handler(SIGINT, handle_signal);
       unregister_async_signal_handler(SIGTERM, handle_signal);
       shutdown_async_signal_handler();
+      
+      server.stop();
     }
 
     r = image.update_unwatch(handle);
@@ -926,11 +827,11 @@ static int do_unmap(const std::string &devpath)
   return r;
 }
 
-static int parse_imgpath(const std::string &imgpath, Config *cfg,
-                         std::ostream *err_msg) {
-  std::regex pattern("^(?:([^/@]+)/)?([^/@]+)(?:@([^/@]+))?$");
-  std::smatch match;
-  if (!std::regex_match(imgpath, match, pattern)) {
+static int parse_imgpath(const std::string &imgpath, Config *cfg)
+{
+  boost::regex pattern("^(?:([^/@]+)/)?([^/@]+)(?:@([^/@]+))?$");
+  boost::smatch match;
+  if (!boost::regex_match(imgpath, match, pattern)) {
     std::cerr << "rbd-nbd: invalid spec '" << imgpath << "'" << std::endl;
     return -EINVAL;
   }
@@ -947,80 +848,102 @@ static int parse_imgpath(const std::string &imgpath, Config *cfg,
   return 0;
 }
 
-static int do_list_mapped_devices(const std::string &format, bool pretty_format)
+static int get_mapped_info(int pid, Config *cfg)
 {
+  int r;
+  std::string path = "/proc/" + stringify(pid) + "/cmdline";
+  std::ifstream ifs;
+  std::string cmdline;
+  std::vector<const char*> args;
+
+  ifs.open(path.c_str(), std::ifstream::in);
+  if (!ifs.is_open())
+    return -1;
+  ifs >> cmdline;
+
+  for (unsigned i = 0; i < cmdline.size(); i++) {
+    const char *arg = &cmdline[i];
+    if (i == 0) {
+      if (strcmp(basename(arg) , "rbd-nbd") != 0) {
+        return -EINVAL;
+      }
+    } else {
+      args.push_back(arg);
+    }
+ 
+    while (cmdline[i] != '\0') {
+      i++;
+    }
+  }
+ 
+  std::ostringstream err_msg;
+  r = parse_args(args, &err_msg, cfg);
+  return r;
+}
+
+static int get_map_pid(const std::string& pid_path)
+{
+  int pid = 0;
+  std::ifstream ifs;
+  ifs.open(pid_path.c_str(), std::ifstream::in);
+  if (!ifs.is_open()) {
+    return 0;
+  }
+  ifs >> pid;
+  return pid;
+}
+
+static int do_list_mapped_devices()
+{
+  int r;
   bool should_print = false;
-  std::unique_ptr<ceph::Formatter> f;
+  int index = 0;
+  int pid = 0;
+
+  std::string default_pool_name;
+
   TextTable tbl;
 
-  if (format == "json") {
-    f.reset(new JSONFormatter(pretty_format));
-  } else if (format == "xml") {
-    f.reset(new XMLFormatter(pretty_format));
-  } else if (!format.empty() && format != "plain") {
-    std::cerr << "rbd-nbd: invalid output format: " << format << std::endl;
-    return -EINVAL;
-  }
+  tbl.define_column("pid", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("pool", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("image", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("snap", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("device", TextTable::LEFT, TextTable::LEFT);
+ 
+  while (true) {
+    std::string nbd_path = "/sys/block/nbd" + stringify(index);
+    if(access(nbd_path.c_str(), F_OK) != 0) {
+      break;
+    }
+    std::string pid_path = nbd_path + "/pid";
+    pid = get_map_pid(pid_path);
 
-  if (f) {
-    f->open_array_section("devices");
-  } else {
-    tbl.define_column("id", TextTable::LEFT, TextTable::LEFT);
-    tbl.define_column("pool", TextTable::LEFT, TextTable::LEFT);
-    tbl.define_column("image", TextTable::LEFT, TextTable::LEFT);
-    tbl.define_column("snap", TextTable::LEFT, TextTable::LEFT);
-    tbl.define_column("device", TextTable::LEFT, TextTable::LEFT);
-  }
-
-  int pid;
-  Config cfg;
-  NBDListIterator it;
-  while (it.get(&pid, &cfg)) {
-    if (f) {
-      f->open_object_section("device");
-      f->dump_int("id", pid);
-      f->dump_string("pool", cfg.poolname);
-      f->dump_string("image", cfg.imgname);
-      f->dump_string("snap", cfg.snapname);
-      f->dump_string("device", cfg.devpath);
-      f->close_section();
-    } else {
+    if(pid > 0) {
+      Config cfg;
+      r = get_mapped_info(pid, &cfg);
+      if (r < 0) {
+        index++;
+        continue;
+      }
       should_print = true;
       if (cfg.snapname.empty()) {
         cfg.snapname = "-";
       }
-      tbl << pid << cfg.poolname << cfg.imgname << cfg.snapname << cfg.devpath
-          << TextTable::endrow;
+      tbl << pid << cfg.poolname << cfg.imgname << cfg.snapname
+          << "/dev/nbd" + stringify(index) << TextTable::endrow;
     }
+
+    index++;
   }
 
-  if (f) {
-    f->close_section(); // devices
-    f->flush(std::cout);
-  }
   if (should_print) {
-    std::cout << tbl;
+    cout << tbl;
   }
   return 0;
 }
 
-static bool find_mapped_dev_by_spec(Config *cfg) {
-  int pid;
-  Config c;
-  NBDListIterator it;
-  while (it.get(&pid, &c)) {
-    if (c.poolname == cfg->poolname && c.imgname == cfg->imgname &&
-        c.snapname == cfg->snapname) {
-      *cfg = c;
-      return true;
-    }
-  }
-  return false;
-}
-
-
-static int parse_args(vector<const char*>& args, std::ostream *err_msg,
-                      Command *command, Config *cfg) {
+static int parse_args(vector<const char*>& args, std::ostream *err_msg, Config *cfg)
+{
   std::string conf_file_list;
   std::string cluster;
   CephInitParameters iparams = ceph_argparse_early_args(
@@ -1071,26 +994,11 @@ static int parse_args(vector<const char*>& args, std::ostream *err_msg,
       cfg->readonly = true;
     } else if (ceph_argparse_flag(args, i, "--exclusive", (char *)NULL)) {
       cfg->exclusive = true;
-    } else if (ceph_argparse_witharg(args, i, &cfg->timeout, err, "--timeout",
-                                     (char *)NULL)) {
-      if (!err.str().empty()) {
-        *err_msg << "rbd-nbd: " << err.str();
-        return -EINVAL;
-      }
-      if (cfg->timeout < 0) {
-        *err_msg << "rbd-nbd: Invalid argument for timeout!";
-        return -EINVAL;
-      }
-    } else if (ceph_argparse_witharg(args, i, &cfg->format, err, "--format",
-                                     (char *)NULL)) {
-    } else if (ceph_argparse_flag(args, i, "--pretty-format", (char *)NULL)) {
-      cfg->pretty_format = true;
     } else {
       ++i;
     }
   }
 
-  Command cmd = None;
   if (args.begin() != args.end()) {
     if (strcmp(*args.begin(), "map") == 0) {
       cmd = Connect;
@@ -1116,27 +1024,16 @@ static int parse_args(vector<const char*>& args, std::ostream *err_msg,
         *err_msg << "rbd-nbd: must specify image-or-snap-spec";
         return -EINVAL;
       }
-      if (parse_imgpath(*args.begin(), cfg, err_msg) < 0) {
+      if (parse_imgpath(string(*args.begin()), cfg) < 0)
         return -EINVAL;
-      }
       args.erase(args.begin());
       break;
     case Disconnect:
       if (args.begin() == args.end()) {
-        *err_msg << "rbd-nbd: must specify nbd device or image-or-snap-spec";
+        *err_msg << "rbd-nbd: must specify nbd device path";
         return -EINVAL;
       }
-      if (boost::starts_with(*args.begin(), "/dev/")) {
-        cfg->devpath = *args.begin();
-      } else {
-        if (parse_imgpath(*args.begin(), cfg, err_msg) < 0) {
-          return -EINVAL;
-        }
-        if (!find_mapped_dev_by_spec(cfg)) {
-          *err_msg << "rbd-nbd: " << *args.begin() << " is not mapped";
-          return -ENOENT;
-        }
-      }
+      cfg->devpath = *args.begin();
       args.erase(args.begin());
       break;
     default:
@@ -1149,7 +1046,6 @@ static int parse_args(vector<const char*>& args, std::ostream *err_msg,
     return -EINVAL;
   }
 
-  *command = cmd;
   return 0;
 }
 
@@ -1161,14 +1057,15 @@ static int rbd_nbd(int argc, const char *argv[])
   argv_to_vec(argc, argv, args);
 
   std::ostringstream err_msg;
-  r = parse_args(args, &err_msg, &cmd, &cfg);
+  r = parse_args(args, &err_msg, &cfg);
   if (r == HELP_INFO) {
     usage();
-    return 0;
+    assert(false);
   } else if (r == VERSION_INFO) {
     std::cout << pretty_version_to_str() << std::endl;
     return 0;
-  } else if (r < 0) {
+  }
+  else if (r < 0) {
     cerr << err_msg.str() << std::endl;
     return r;
   }
@@ -1190,12 +1087,13 @@ static int rbd_nbd(int argc, const char *argv[])
         return -EINVAL;
       break;
     case List:
-      r = do_list_mapped_devices(cfg.format, cfg.pretty_format);
+      r = do_list_mapped_devices();
       if (r < 0)
         return -EINVAL;
       break;
     default:
       usage();
+      assert(false);
       break;
   }
 

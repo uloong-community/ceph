@@ -26,12 +26,10 @@ add_executable (tests-beast-websocket
     mask.cpp
     option.cpp
     ping.cpp
-    read1.cpp
-    read2.cpp
+    read.cpp
     rfc6455.cpp
     role.cpp
     stream.cpp
-    stream_fwd.cpp
     teardown.cpp
     utf8_checker.cpp
     write.cpp

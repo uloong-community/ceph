@@ -45,14 +45,11 @@ it will fix).
 
 A single-device BlueStore OSD can be provisioned with::
 
-  ceph-volume lvm prepare --bluestore --data <device>
+  ceph-disk prepare --bluestore <device>
 
 To specify a WAL device and/or DB device, ::
 
-  ceph-volume lvm prepare --bluestore --data <device> --block.wal <wal-device> --block.db <db-device>
-
-.. note:: --data can be a Logical Volume using the vg/lv notation. Other
-          devices can be existing logical volumes or GPT partitions
+  ceph-disk prepare --bluestore <device> --block.wal <wal-device> --block-db <db-device>
 
 Provisioning strategies
 -----------------------
@@ -244,21 +241,21 @@ certain point.
 ``bluestore_cache_size``
 
 :Description: The amount of memory BlueStore will use for its cache.  If zero, ``bluestore_cache_size_hdd`` or ``bluestore_cache_size_ssd`` will be used instead.
-:Type: Unsigned Integer
+:Type: Integer
 :Required: Yes
 :Default: ``0``
 
 ``bluestore_cache_size_hdd``
 
 :Description: The default amount of memory BlueStore will use for its cache when backed by an HDD.
-:Type: Unsigned Integer
+:Type: Integer
 :Required: Yes
 :Default: ``1 * 1024 * 1024 * 1024`` (1 GB)
 
 ``bluestore_cache_size_ssd``
 
 :Description: The default amount of memory BlueStore will use for its cache when backed by an SSD.
-:Type: Unsigned Integer
+:Type: Integer
 :Required: Yes
 :Default: ``3 * 1024 * 1024 * 1024`` (3 GB)
 
@@ -279,7 +276,7 @@ certain point.
 ``bluestore_cache_kv_max``
 
 :Description: The maximum amount of cache devoted to key/value data (rocksdb).
-:Type: Unsigned Integer
+:Type: Floating point
 :Required: Yes
 :Default: ``512 * 1024*1024`` (512 MB)
 
@@ -341,7 +338,7 @@ operation.  The modes are:
 * **force**: Try to compress data no matter what.
 
 For more information about the *compressible* and *incompressible* IO
-hints, see :c:func:`rados_set_alloc_hint`.
+hints, see :doc:`/api/librados/#rados_set_alloc_hint`.
 
 Note that regardless of the mode, if the size of the data chunk is not
 reduced sufficiently it will not be used and the original
@@ -375,12 +372,11 @@ set with::
 
 :Description: The default policy for using compression if the per-pool property
               ``compression_mode`` is not set. ``none`` means never use
-              compression. ``passive`` means use compression when
-              :c:func:`clients hint <rados_set_alloc_hint>` that data is
-              compressible.  ``aggressive`` means use compression unless
-              clients hint that data is not compressible.  ``force`` means use
-              compression under all circumstances even if the clients hint that
-              the data is not compressible.
+              compression.  ``passive`` means use compression when
+              `clients hint`_ that data is compressible.  ``aggressive`` means
+              use compression unless clients hint that data is not compressible.
+              ``force`` means use compression under all circumstances even if
+              the clients hint that the data is not compressible.
 :Type: String
 :Required: No
 :Valid Settings: ``none``, ``passive``, ``aggressive``, ``force``
@@ -454,32 +450,4 @@ set with::
 :Required: No
 :Default: 64K
 
-SPDK Usage
-==================
-
-If you want to use SPDK driver for NVME SSD, you need to specify NVMe serial
-number here with "spdk:" prefix for ``bluestore_block_path``.
-
-For example, users can find the serial number with::
-
-  $ lspci -vvv -d 8086:0953 | grep "Device Serial Number"
-
-and then set::
-
-  bluestore block path = spdk:...
-
-If you want to run multiple SPDK instances per node, you must specify the
-amount of dpdk memory size in MB each instance will use, to make sure each
-instance uses its own dpdk memory
-
-In most cases, we only need one device to serve as data, db, db wal purposes.
-We need to make sure configurations below to make sure all IOs issued under
-SPDK.::
-
-  bluestore_block_db_path = ""
-  bluestore_block_db_size = 0
-  bluestore_block_wal_path = ""
-  bluestore_block_wal_size = 0
-
-Otherwise, the current implementation will setup symbol file to kernel
-filesystem location and uses kernel driver to issue DB/WAL IO.
+.. _clients hint: ../../api/librados/#rados_set_alloc_hint

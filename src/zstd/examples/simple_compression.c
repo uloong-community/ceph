@@ -1,11 +1,9 @@
-/*
- * Copyright (c) 2016-present, Yann Collet, Facebook, Inc.
+/**
+ * Copyright 2016-present, Yann Collet, Facebook, Inc.
  * All rights reserved.
  *
- * This source code is licensed under both the BSD-style license (found in the
- * LICENSE file in the root directory of this source tree) and the GPLv2 (found
- * in the COPYING file in the root directory of this source tree).
- * You may select, at your option, one of the above-listed licenses.
+ * This source code is licensed under the license found in the
+ * LICENSE-examples file in the root directory of this source tree.
  */
 
 
@@ -104,7 +102,7 @@ static void compress_orDie(const char* fname, const char* oname)
 }
 
 
-static char* createOutFilename_orDie(const char* filename)
+static const char* createOutFilename_orDie(const char* filename)
 {
     size_t const inL = strlen(filename);
     size_t const outL = inL + 5;
@@ -112,12 +110,13 @@ static char* createOutFilename_orDie(const char* filename)
     memset(outSpace, 0, outL);
     strcat(outSpace, filename);
     strcat(outSpace, ".zst");
-    return (char*)outSpace;
+    return (const char*)outSpace;
 }
 
 int main(int argc, const char** argv)
 {
     const char* const exeName = argv[0];
+    const char* const inFilename = argv[1];
 
     if (argc!=2) {
         printf("wrong arguments\n");
@@ -126,10 +125,8 @@ int main(int argc, const char** argv)
         return 1;
     }
 
-    const char* const inFilename = argv[1];
-
-    char* const outFilename = createOutFilename_orDie(inFilename);
+    const char* const outFilename = createOutFilename_orDie(inFilename);
     compress_orDie(inFilename, outFilename);
-    free(outFilename);
+
     return 0;
 }

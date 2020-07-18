@@ -54,13 +54,12 @@ extern "C" {
 #include <string>
 #include <list>
 #include <set>
-#include <boost/container/flat_set.hpp>
-#include <boost/container/flat_map.hpp>
 #include <map>
 #include <vector>
 #include <iostream>
 #include <iomanip>
 
+using namespace std;
 
 #include "include/unordered_map.h"
 
@@ -72,7 +71,7 @@ extern "C" {
 #include "assert.h"
 
 // DARWIN compatibility
-#ifdef __APPLE__
+#ifdef DARWIN
 typedef long long loff_t;
 typedef long long off64_t;
 #define O_DIRECT 00040000
@@ -101,18 +100,12 @@ template<class A, class Alloc>
 inline ostream& operator<<(ostream& out, const vector<A,Alloc>& v);
 template<class A, class Comp, class Alloc>
 inline ostream& operator<<(ostream& out, const deque<A,Alloc>& v);
-template<typename... Ts>
-inline ostream& operator<<(ostream& out, const std::tuple<Ts...> &t);
-template<typename... Ts>
-inline ostream& operator<<(ostream& out, const boost::tuple<Ts...> &t);
+template<class A, class B, class C>
+inline ostream& operator<<(ostream&out, const boost::tuple<A, B, C> &t);
 template<class A, class Alloc>
 inline ostream& operator<<(ostream& out, const list<A,Alloc>& ilist);
 template<class A, class Comp, class Alloc>
 inline ostream& operator<<(ostream& out, const set<A, Comp, Alloc>& iset);
-template<class A, class Comp, class Alloc>
-inline ostream& operator<<(ostream& out, const boost::container::flat_set<A, Comp, Alloc>& iset);
-template<class A, class B, class Comp, class Alloc>
-inline ostream& operator<<(ostream& out, const boost::container::flat_map<A, B, Comp, Alloc>& iset);
 template<class A, class Comp, class Alloc>
 inline ostream& operator<<(ostream& out, const multiset<A,Comp,Alloc>& iset);
 template<class A, class B, class Comp, class Alloc>
@@ -146,21 +139,9 @@ inline ostream& operator<<(ostream& out, const deque<A,Alloc>& v) {
   return out;
 }
 
-template<typename A, typename B, typename C>
-inline ostream& operator<<(ostream& out, const boost::tuple<A, B, C> &t) {
-  return out << boost::get<0>(t) << ","
-	     << boost::get<1>(t) << ","
-	     << boost::get<2>(t);
-}
-
-template<typename... Ts>
-inline ostream& operator<<(ostream& out, const std::tuple<Ts...> &t) {
-  auto f = [n = sizeof...(Ts), i = 0, &out](const auto& e) mutable {
-    out << e;
-    if (++i != n)
-      out << ",";
-  };
-  ceph::for_each(t, f);
+template<class A, class B, class C>
+inline ostream& operator<<(ostream&out, const boost::tuple<A, B, C> &t) {
+  out << boost::get<0>(t) <<"," << boost::get<1>(t) << "," << boost::get<2>(t);
   return out;
 }
 
@@ -182,28 +163,6 @@ inline ostream& operator<<(ostream& out, const set<A, Comp, Alloc>& iset) {
        ++it) {
     if (it != iset.begin()) out << ",";
     out << *it;
-  }
-  return out;
-}
-
-template<class A, class Comp, class Alloc>
-inline ostream& operator<<(ostream& out, const boost::container::flat_set<A, Comp, Alloc>& iset) {
-  for (auto it = iset.begin();
-       it != iset.end();
-       ++it) {
-    if (it != iset.begin()) out << ",";
-    out << *it;
-  }
-  return out;
-}
-
-template<class A, class B, class Comp, class Alloc>
-inline ostream& operator<<(ostream& out, const boost::container::flat_map<A, B, Comp, Alloc>& m) {
-  for (auto it = m.begin();
-       it != m.end();
-       ++it) {
-    if (it != m.begin()) out << ",";
-    out << it->first << "=" << it->second;
   }
   return out;
 }
@@ -328,12 +287,10 @@ struct client_t {
   client_t(int64_t _v = -2) : v(_v) {}
   
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(v, bl);
+    ::encode(v, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(v, bl);
+    ::decode(v, bl);
   }
 };
 WRITE_CLASS_ENCODER(client_t)
@@ -363,11 +320,11 @@ namespace {
     char buffer[32];
 
     if (index == 0) {
-      (void) snprintf(buffer, sizeof(buffer), "%" PRId64 " %s", n, u);
+      (void) snprintf(buffer, sizeof(buffer), "%" PRId64 "%s", n, u);
     } else if ((v % mult) == 0) {
       // If this is an even multiple of the base, always display
       // without any decimal fraction.
-      (void) snprintf(buffer, sizeof(buffer), "%" PRId64 " %s", n, u);
+      (void) snprintf(buffer, sizeof(buffer), "%" PRId64 "%s", n, u);
     } else {
       // We want to choose a precision that reflects the best choice
       // for fitting in 5 characters.  This can get rather tricky when
@@ -378,7 +335,7 @@ namespace {
       // easier just to try each combination in turn.
       int i;
       for (i = 2; i >= 0; i--) {
-        if (snprintf(buffer, sizeof(buffer), "%.*f %s", i,
+        if (snprintf(buffer, sizeof(buffer), "%.*f%s", i,
           static_cast<double>(v) / mult, u) <= 7)
           break;
       }
@@ -453,9 +410,9 @@ struct weightf_t {
 
 inline ostream& operator<<(ostream& out, const weightf_t& w)
 {
-  if (w.v < -0.01F) {
+  if (w.v < -0.01) {
     return out << "-";
-  } else if (w.v < 0.000001F) {
+  } else if (w.v < 0.000001) {
     return out << "0";
   } else {
     std::streamsize p = out.precision();
@@ -474,12 +431,10 @@ struct shard_id_t {
   const static shard_id_t NO_SHARD;
 
   void encode(bufferlist &bl) const {
-    using ceph::encode;
-    encode(id, bl);
+    ::encode(id, bl);
   }
   void decode(bufferlist::iterator &bl) {
-    using ceph::decode;
-    decode(id, bl);
+    ::decode(id, bl);
   }
 };
 WRITE_CLASS_ENCODER(shard_id_t)
@@ -487,7 +442,7 @@ WRITE_EQ_OPERATORS_1(shard_id_t, id)
 WRITE_CMP_OPERATORS_1(shard_id_t, id)
 ostream &operator<<(ostream &lhs, const shard_id_t &rhs);
 
-#if defined(__sun) || defined(_AIX) || defined(__APPLE__) || defined(__FreeBSD__)
+#if defined(__sun) || defined(_AIX) || defined(DARWIN) || defined(__FreeBSD__)
 __s32  ceph_to_hostos_errno(__s32 e);
 __s32  hostos_to_ceph_errno(__s32 e);
 #else
@@ -511,13 +466,11 @@ struct errorcode32_t {
   int operator<=(int i) { return code <= i; }
 
   void encode(bufferlist &bl) const {
-    using ceph::encode;
     __s32 newcode = hostos_to_ceph_errno(code);
-    encode(newcode, bl);
+    ::encode(newcode, bl);
   }
   void decode(bufferlist::iterator &bl) {
-    using ceph::decode;
-    decode(code, bl);
+    ::decode(code, bl);
     code = ceph_to_hostos_errno(code);
   }
 };

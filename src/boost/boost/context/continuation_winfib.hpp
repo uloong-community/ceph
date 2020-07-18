@@ -224,7 +224,7 @@ public:
         try {
             // invoke context-function
 #if defined(BOOST_NO_CXX17_STD_INVOKE)
-            c = boost::context::detail::invoke( fn_, std::move( c) );
+            c = invoke( fn_, std::move( c) );
 #else
             c = std::invoke( fn_, std::move( c) );
 #endif  
@@ -334,11 +334,7 @@ public:
         return * this;
     }
 
-    continuation resume() & {
-        return std::move( * this).resume();
-    }
-
-    continuation resume() && {
+    continuation resume() {
 #if defined(BOOST_NO_CXX14_STD_EXCHANGE)
         detail::activation_record * ptr = detail::exchange( ptr_, nullptr)->resume();
 #else
@@ -350,16 +346,11 @@ public:
             ptr = detail::activation_record::current()->ontop( ptr);
             detail::activation_record::current()->ontop = nullptr;
         }
-        return { ptr };
+        return continuation{ ptr };
     }
 
     template< typename Fn >
-    continuation resume_with( Fn && fn) & {
-        return std::move( * this).resume_with( std::forward< Fn >( fn) );
-    }
-
-    template< typename Fn >
-    continuation resume_with( Fn && fn) && {
+    continuation resume_with( Fn && fn) {
 #if defined(BOOST_NO_CXX14_STD_EXCHANGE)
         detail::activation_record * ptr =
             detail::exchange( ptr_, nullptr)->resume_with< continuation >( std::forward< Fn >( fn) );
@@ -373,7 +364,7 @@ public:
             ptr = detail::activation_record::current()->ontop( ptr);
             detail::activation_record::current()->ontop = nullptr;
         }
-        return { ptr };
+        return continuation{ ptr };
     }
 
     explicit operator bool() const noexcept {

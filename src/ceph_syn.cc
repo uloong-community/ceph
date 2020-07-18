@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <iostream>
 #include <string>
+using namespace std;
 
 #include "common/config.h"
 
@@ -56,8 +57,8 @@ int main(int argc, const char **argv, char *envp[])
 
   list<Client*> clients;
   list<SyntheticClient*> synclients;
-  vector<Messenger*> messengers{static_cast<unsigned>(num_client), nullptr};
-  vector<MonClient*> mclients{static_cast<unsigned>(num_client), nullptr};
+  Messenger* messengers[num_client];
+  MonClient* mclients[num_client];
 
   cout << "ceph-syn: starting " << num_client << " syn client(s)" << std::endl;
   for (int i=0; i<num_client; i++) {

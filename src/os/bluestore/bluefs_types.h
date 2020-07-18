@@ -8,16 +8,13 @@
 #include "include/encoding.h"
 #include "include/denc.h"
 
-class bluefs_extent_t {
+class bluefs_extent_t : public AllocExtent{
 public:
-  uint64_t offset = 0;
-  uint32_t length = 0;
   uint8_t bdev;
 
   bluefs_extent_t(uint8_t b = 0, uint64_t o = 0, uint32_t l = 0)
-    : offset(o), length(l), bdev(b) {}
+    : AllocExtent(o, l), bdev(b) {}
 
-  uint64_t end() const { return  offset + length; }
   DENC(bluefs_extent_t, v, p) {
     DENC_START(1, 1, p);
     denc_lba(v.offset, p);
@@ -68,7 +65,9 @@ struct bluefs_fnode_t {
     recalc_allocated();
   }
   template<typename T, typename P>
-  friend std::enable_if_t<std::is_same_v<bluefs_fnode_t, std::remove_const_t<T>>>
+  friend typename std::enable_if<
+    boost::is_same<T,bluefs_fnode_t>::value ||
+    boost::is_same<T,const bluefs_fnode_t>::value>::type
   _denc_friend(T& v, P& p) {
     DENC_START(1, 1, p);
     denc_varint(v.ino, p);
@@ -171,66 +170,55 @@ struct bluefs_transaction_t {
   }
 
   void op_init() {
-    using ceph::encode;
-    encode((__u8)OP_INIT, op_bl);
+    ::encode((__u8)OP_INIT, op_bl);
   }
   void op_alloc_add(uint8_t id, uint64_t offset, uint64_t length) {
-    using ceph::encode;
-    encode((__u8)OP_ALLOC_ADD, op_bl);
-    encode(id, op_bl);
-    encode(offset, op_bl);
-    encode(length, op_bl);
+    ::encode((__u8)OP_ALLOC_ADD, op_bl);
+    ::encode(id, op_bl);
+    ::encode(offset, op_bl);
+    ::encode(length, op_bl);
   }
   void op_alloc_rm(uint8_t id, uint64_t offset, uint64_t length) {
-    using ceph::encode;
-    encode((__u8)OP_ALLOC_RM, op_bl);
-    encode(id, op_bl);
-    encode(offset, op_bl);
-    encode(length, op_bl);
+    ::encode((__u8)OP_ALLOC_RM, op_bl);
+    ::encode(id, op_bl);
+    ::encode(offset, op_bl);
+    ::encode(length, op_bl);
   }
   void op_dir_create(const string& dir) {
-    using ceph::encode;
-    encode((__u8)OP_DIR_CREATE, op_bl);
-    encode(dir, op_bl);
+    ::encode((__u8)OP_DIR_CREATE, op_bl);
+    ::encode(dir, op_bl);
   }
   void op_dir_remove(const string& dir) {
-    using ceph::encode;
-    encode((__u8)OP_DIR_REMOVE, op_bl);
-    encode(dir, op_bl);
+    ::encode((__u8)OP_DIR_REMOVE, op_bl);
+    ::encode(dir, op_bl);
   }
   void op_dir_link(const string& dir, const string& file, uint64_t ino) {
-    using ceph::encode;
-    encode((__u8)OP_DIR_LINK, op_bl);
-    encode(dir, op_bl);
-    encode(file, op_bl);
-    encode(ino, op_bl);
+    ::encode((__u8)OP_DIR_LINK, op_bl);
+    ::encode(dir, op_bl);
+    ::encode(file, op_bl);
+    ::encode(ino, op_bl);
   }
   void op_dir_unlink(const string& dir, const string& file) {
-    using ceph::encode;
-    encode((__u8)OP_DIR_UNLINK, op_bl);
-    encode(dir, op_bl);
-    encode(file, op_bl);
+    ::encode((__u8)OP_DIR_UNLINK, op_bl);
+    ::encode(dir, op_bl);
+    ::encode(file, op_bl);
   }
   void op_file_update(const bluefs_fnode_t& file) {
-    using ceph::encode;
-    encode((__u8)OP_FILE_UPDATE, op_bl);
-    encode(file, op_bl);
+    ::encode((__u8)OP_FILE_UPDATE, op_bl);
+    ::encode(file, op_bl);
   }
   void op_file_remove(uint64_t ino) {
-    using ceph::encode;
-    encode((__u8)OP_FILE_REMOVE, op_bl);
-    encode(ino, op_bl);
+    ::encode((__u8)OP_FILE_REMOVE, op_bl);
+    ::encode(ino, op_bl);
   }
   void op_jump(uint64_t next_seq, uint64_t offset) {
-    using ceph::encode;
-    encode((__u8)OP_JUMP, op_bl);
-    encode(next_seq, op_bl);
-    encode(offset, op_bl);
+    ::encode((__u8)OP_JUMP, op_bl);
+    ::encode(next_seq, op_bl);
+    ::encode(offset, op_bl);
   }
   void op_jump_seq(uint64_t next_seq) {
-    using ceph::encode;
-    encode((__u8)OP_JUMP_SEQ, op_bl);
-    encode(next_seq, op_bl);
+    ::encode((__u8)OP_JUMP_SEQ, op_bl);
+    ::encode(next_seq, op_bl);
   }
 
   void encode(bufferlist& bl) const;

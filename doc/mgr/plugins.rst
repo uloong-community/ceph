@@ -6,7 +6,7 @@ Creating a plugin
 -----------------
 
 In pybind/mgr/, create a python module.  Within your module, create a class
-that inherits from ``MgrModule``.
+named ``Module`` that inherits from ``MgrModule``.
 
 The most important methods to override are:
 
@@ -33,7 +33,7 @@ or older versions of Ceph.
 Logging
 -------
 
-``MgrModule`` instances have a ``log`` property which is a logger instance that
+MgrModule instances have a ``log`` property which is a logger instance that
 sends log messages into the Ceph logging layer where they will be recorded
 in the mgr daemon's log file.
 
@@ -51,107 +51,33 @@ like this::
         {
             "cmd": "foobar name=myarg,type=CephString",
             "desc": "Do something awesome",
-            "perm": "rw",
-            # optional:
-            "poll": "true"
+            "perm": "rw"
         }
     ]
 
 The ``cmd`` part of each entry is parsed in the same way as internal
 Ceph mon and admin socket commands (see mon/MonCommands.h in
-the Ceph source for examples). Note that the "poll" field is optional,
-and is set to False by default.
+the Ceph source for examples)
 
-Configuration options
----------------------
+Config settings
+---------------
 
-Modules can load and store configuration options using the
-``set_config`` and ``get_config`` methods.
+Modules have access to a simple key/value store (keys and values are
+byte strings) for storing configuration.  Don't use this for
+storing large amounts of data.
 
-.. note:: Use ``set_config`` and ``get_config`` to manage user-visible
-   configuration options that are not blobs (like certificates). If you want to
-   persist module-internal data or binary configuration data consider using
-   the `KV store`_.
+Config values are stored using the mon's config-key commands.
 
-You must declare your available configuration options in the
-``OPTIONS`` class attribute, like this:
+Hints for using these:
 
-::
+* Reads are fast: ceph-mgr keeps a local in-memory copy
+* Don't set things by hand with "ceph config-key", the mgr doesn't update
+  at runtime (only set things from within modules).
+* Writes block until the value is persisted, but reads from another
+  thread will see the new value immediately.
 
-    OPTIONS = [
-        {
-            "name": "my_option"
-        }
-    ]
-
-If you try to use set_config or get_config on options not declared
-in ``OPTIONS``, an exception will be raised.
-
-You may choose to provide setter commands in your module to perform
-high level validation.  Users can also modify configuration using
-the normal `ceph config set` command, where the configuration options
-for a mgr module are named like `mgr/<module name>/<option>`.
-
-If a configuration option is different depending on which node
-the mgr is running on, then use *localized* configuration (
-``get_localized_config``, ``set_localized_config``).  This may be necessary
-for options such as what address to listen on.  Localized options may
-also be set externally with ``ceph config set``, where they key name
-is like ``mgr/<module name>/<mgr id>/<option>``
-
-If you need to load and store data (e.g. something larger, binary, or multiline),
-use the KV store instead of configuration options (see next section).
-
-Hints for using config options:
-
-* Reads are fast: ceph-mgr keeps a local in-memory copy, so in many cases
-  you can just do a get_config every time you use a option, rather than
-  copying it out into a variable.
-* Writes block until the value is persisted (i.e. round trip to the monitor),
-  but reads from another thread will see the new value immediately.
-* If a user has used `config set` from the command line, then the new
-  value will become visible to `get_config` immediately, although the
-  mon->mgr update is asynchronous, so `config set` will return a fraction
-  of a second before the new value is visible on the mgr.
-
-.. py:currentmodule:: mgr_module
-.. automethod:: MgrModule.get_config
-.. automethod:: MgrModule.set_config
-.. automethod:: MgrModule.get_localized_config
-.. automethod:: MgrModule.set_localized_config
-
-KV store
---------
-
-Modules have access to a private (per-module) key value store, which
-is implemented using the monitor's "config-key" commands.  Use
-the ``set_store`` and ``get_store`` methods to access the KV store from
-your module.
-
-The KV store commands work in a similar way to the configuration
-commands.  Reads are fast, operating from a local cache.  Writes block
-on persistence and do a round trip to the monitor.
-
-This data can be access from outside of ceph-mgr using the
-``ceph config-key [get|set]`` commands.  Key names follow the same
-conventions as configuration options.  Note that any values updated
-from outside of ceph-mgr will not be seen by running modules until
-the next restart.  Users should be discouraged from accessing module KV
-data externally -- if it is necessary for users to populate data, modules
-should provide special commands to set the data via the module.
-
-Use the ``get_store_prefix`` function to enumerate keys within
-a particular prefix (i.e. all keys starting with a particular substring).
-
-
-.. automethod:: MgrModule.get_store
-.. automethod:: MgrModule.set_store
-.. automethod:: MgrModule.set_store_json
-.. automethod:: MgrModule.get_store_json
-.. automethod:: MgrModule.get_localized_store
-.. automethod:: MgrModule.set_localized_store
-.. automethod:: MgrModule.get_store_prefix
-
+Any config settings you want to expose to users from your module will
+need corresponding hooks in ``COMMANDS`` to expose a setter.
 
 Accessing cluster data
 ----------------------
@@ -171,44 +97,41 @@ have no metadata, or vice versa.  On a healthy cluster these
 will be very rare transient states, but plugins should be written
 to cope with the possibility.
 
-Note that these accessors must not be called in the modules ``__init__``
-function. This will result in a circular locking exception.
+``get(self, data_name)``
 
-.. automethod:: MgrModule.get
-.. automethod:: MgrModule.get_server
-.. automethod:: MgrModule.list_servers
-.. automethod:: MgrModule.get_metadata
-.. automethod:: MgrModule.get_counter
+Fetch named cluster-wide objects such as the OSDMap.  Valid things
+to fetch are osd_crush_map_text, osd_map, osd_map_tree,
+osd_map_crush, config, mon_map, fs_map, osd_metadata, pg_summary,
+df, osd_stats, health, mon_status.
 
-What if the mons are down?
---------------------------
+All these structures have their own JSON representations: experiment
+or look at the C++ dump() methods to learn about them.
 
-The manager daemon gets much of its state (such as the cluster maps)
-from the monitor.  If the monitor cluster is inaccessible, whichever
-manager was active will continue to run, with the latest state it saw
-still in memory.
+``get_server(self, hostname)``
 
-However, if you are creating a module that shows the cluster state
-to the user then you may well not want to mislead them by showing
-them that out of date state.
+Fetch metadata about a particular hostname.  This is information
+that ceph-mgr has gleaned from the daemon metadata reported
+by daemons running on a particular server.
 
-To check if the manager daemon currently has a connection to
-the monitor cluster, use this function:
+``list_servers(self)``
 
-.. automethod:: MgrModule.have_mon_connection
+Like ``get_server``, but gives information about all servers (i.e. all
+unique hostnames that have been mentioned in daemon metadata)
 
-Reporting if your module cannot run
------------------------------------
+``get_metadata(self, svc_type, svc_id)``
 
-If your module cannot be run for any reason (such as a missing dependency),
-then you can report that by implementing the ``can_run`` function.
+Fetch the daemon metadata for a particular service.  svc_type is one
+of osd or mds, and svc_id is a string (convert OSD integer IDs to strings
+when calling this).
 
-.. automethod:: MgrModule.can_run
+``get_counter(self, svc_type, svc_name, path)``
 
-Note that this will only work properly if your module can always be imported:
-if you are importing a dependency that may be absent, then do it in a
-try/except block so that your module can be loaded far enough to use
-``can_run`` even if the dependency is absent.
+Fetch the latest performance counter data for a particular counter.  The
+path is a period-separated concatenation of the subsystem and the counter
+name, for example "mds.inodes".
+
+A list of two-tuples of (timestamp, value) is returned.  This may be
+empty if no data is available.
 
 Sending commands
 ----------------
@@ -216,8 +139,23 @@ Sending commands
 A non-blocking facility is provided for sending monitor commands
 to the cluster.
 
-.. automethod:: MgrModule.send_command
+``send_command(self, result, command_str, tag)``
 
+The ``result`` parameter should be an instance of the CommandResult
+class, defined in the same module as MgrModule.  This acts as a
+completion and stores the output of the command.  Use CommandResult.wait()
+if you want to block on completion.
+
+The ``command_str`` parameter is a JSON-serialized command.  This
+uses the same format as the ceph command line, which is a dictionary
+of command arguments, with the extra ``prefix`` key containing the
+command name itself.  Consult MonCommands.h for available commands
+and their expected arguments.
+
+The ``tag`` parameter is used for nonblocking operation: when
+a command completes, the ``notify()`` callback on the MgrModule
+instance is triggered, with notify_type set to "command", and
+notify_id set to the tag of the command.
 
 Implementing standby mode
 -------------------------
@@ -228,7 +166,7 @@ serve HTTP redirect responses from the standby managers so that
 the user can point his browser at any of the manager daemons without
 having to worry about which one is active.
 
-Standby manager daemons look for a subclass of ``StandbyModule``
+Standby manager daemons look for a class called ``StandbyModule``
 in each module.  If the class is not found then the module is not
 used at all on standby daemons.  If the class is found, then
 its ``serve`` method is called.  Implementations of ``StandbyModule``
@@ -265,15 +203,6 @@ Shutting down cleanly
 If a module implements the ``serve()`` method, it should also implement
 the ``shutdown()`` method to shutdown cleanly: misbehaving modules
 may otherwise prevent clean shutdown of ceph-mgr.
-
-Limitations
------------
-
-It is not possible to call back into C++ code from a module's
-``__init__()`` method.  For example calling ``self.get_config()`` at
-this point will result in an assertion failure in ceph-mgr.  For modules
-that implement the ``serve()`` method, it usually makes sense to do most
-initialization inside that method instead.
 
 Is something missing?
 ---------------------

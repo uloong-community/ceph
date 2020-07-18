@@ -29,8 +29,7 @@ void get_arguments(po::options_description *positional,
   at::add_create_image_options(options, false);
 }
 
-int execute(const po::variables_map &vm,
-            const std::vector<std::string> &ceph_global_init_args) {
+int execute(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;

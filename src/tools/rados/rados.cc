@@ -14,15 +14,10 @@
 
 #include "include/types.h"
 
-#include "include/rados/buffer.h"
 #include "include/rados/librados.hpp"
 #include "include/rados/rados_types.hpp"
-
-#include "acconfig.h"
-#ifdef WITH_LIBRADOSSTRIPER
- #include "include/radosstriper/libradosstriper.hpp"
- using namespace libradosstriper;
-#endif
+#include "include/radosstriper/libradosstriper.hpp"
+using namespace libradosstriper;
 
 #include "common/config.h"
 #include "common/ceph_argparse.h"
@@ -35,7 +30,7 @@
 #include "common/TextTable.h"
 #include "include/stringify.h"
 #include "mds/inode_backtrace.h"
-#include "include/random.h"
+#include "auth/Crypto.h"
 #include <iostream>
 #include <fstream>
 
@@ -60,7 +55,6 @@
 #include "osd/ECUtil.h"
 
 using namespace librados;
-using ceph::util::generate_random_number;
 
 // two steps seem to be necessary to do this right
 #define STR(x) _STR(x)
@@ -89,10 +83,10 @@ void usage(ostream& out)
 "   rmsnap <snap-name>               remove snap <snap-name>\n"
 "\n"
 "OBJECT COMMANDS\n"
-"   get <obj-name> <outfile>         fetch object\n"
-"   put <obj-name> <infile> [--offset offset]\n"
+"   get <obj-name> [outfile]         fetch object\n"
+"   put <obj-name> [infile] [--offset offset]\n"
 "                                    write object with start offset (default:0)\n"
-"   append <obj-name> <infile>       append object\n"
+"   append <obj-name> [infile]       append object\n"
 "   truncate <obj-name> length       truncate object\n"
 "   create <obj-name>                create object\n"
 "   rm <obj-name> ...[--force-full]  [force no matter full or not]remove object(s)\n"
@@ -102,8 +96,6 @@ void usage(ostream& out)
 "   setxattr <obj-name> attr val\n"
 "   rmxattr <obj-name> attr\n"
 "   stat <obj-name>                  stat the named object\n"
-"   stat2 <obj-name>                 stat2 the named object (with high precision time)\n"
-"   touch <obj-name> [timestamp]     change the named object modification time\n"
 "   mapext <obj-name>\n"
 "   rollback <obj-name> <snap-name>  roll back object to snap <snap-name>\n"
 "\n"
@@ -122,7 +114,6 @@ void usage(ostream& out)
 "                                    in the object's object map\n"
 "   setomapval <obj-name> <key> <val>\n"
 "   rmomapkey <obj-name> <key>\n"
-"   clearomap <obj-name> [obj-name2 obj-name3...] clear all the omap keys for the specified objects\n"
 "   getomapheader <obj-name> [file]\n"
 "   setomapheader <obj-name> <val>\n"
 "   tmap-to-omap <obj-name>          convert tmap keys/values to omap\n"
@@ -131,11 +122,6 @@ void usage(ostream& out)
 "   listwatchers <obj-name>          list the watchers of this object\n"
 "   set-alloc-hint <obj-name> <expected-object-size> <expected-write-size>\n"
 "                                    set allocation hint for an object\n"
-"   set-redirect <object A> --target-pool <caspool> <target object A> [--with-reference]\n"
-"                                    set redirect target\n"
-"   set-chunk <object A> <offset> <length> --target-pool <caspool> <target object A> <taget-offset> [--with-reference]\n"
-"                                    convert an object to chunked object\n"
-"   tier-promote <obj-name>	     promote the object to the base tier\n"
 "\n"
 "IMPORT AND EXPORT\n"
 "   export [filename]\n"
@@ -180,8 +166,6 @@ void usage(ostream& out)
 "        select given pool by name\n"
 "   --target-pool=pool\n"
 "        select target pool by name\n"
-"   -f [--format plain|json|json-pretty]\n"
-"   --format=[--format plain|json|json-pretty]\n"
 "   -b op_size\n"
 "        set the block size for put/get ops and for write benchmarking\n"
 "   -o object_size\n"
@@ -191,6 +175,7 @@ void usage(ostream& out)
 "   -s name\n"
 "   --snap name\n"
 "        select given snap name for (read) IO\n"
+"   -i infile\n"
 "   --create\n"
 "        create the pool or directory that was specified\n"
 "   -N namespace\n"
@@ -206,12 +191,10 @@ void usage(ostream& out)
 "        Use with cp to specify the locator of the new object\n"
 "   --target-nspace\n"
 "        Use with cp to specify the namespace of the new object\n"
-#ifdef WITH_LIBRADOSSTRIPER
 "   --striper\n"
 "        Use radostriper interface rather than pure rados\n"
 "        Available for stat, get, put, truncate, rm, ls and \n"
 "        all xattr related operations\n"
-#endif
 "\n"
 "BENCH OPTIONS:\n"
 "   -t N\n"
@@ -245,173 +228,9 @@ void usage(ostream& out)
 "    --omap-key-file file            read the omap key from a file\n";
 }
 
-namespace detail {
-
-#ifdef WITH_LIBRADOSSTRIPER
-RadosStriper& striper()
-{
-  static RadosStriper s;
-  return s;
-}
-#endif
-
-int read([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, buffer::list& out_data, const unsigned op_size, const uint64_t offset, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().read(oid, &out_data, op_size, offset);
-#endif
-
-  return io_ctx.read(oid, out_data, op_size, offset);
-}
-
-int write([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, buffer::list& indata, const uint64_t count, const uint64_t offset, [[maybe_unused]] const bool use_striper)
-{
- #ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().write(oid, indata, count, offset);
-#endif
-
-  return io_ctx.write(oid, indata, count, offset);
-}
-
-int write_full([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, bufferlist& indata, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().write_full(oid, indata);
-#endif
-
-  return io_ctx.write_full(oid, indata);
-}
-
-int trunc([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, const uint64_t offset, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().trunc(oid, offset);
-#endif
- 
-  return io_ctx.trunc(oid, offset);
-}
-
-int append([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, buffer::list& indata, const uint64_t count, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().append(oid, indata, count);
-#endif
-
-  return io_ctx.append(oid, indata, count); 
-}
-
-int setxattr([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, const std::string& attr_name, buffer::list& bl, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().setxattr(oid, attr_name.c_str(), bl);
-#endif
-
-  return io_ctx.setxattr(oid, attr_name.c_str(), bl);
-}
-
-int getxattr([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, const std::string& attr_name, buffer::list& bl, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().getxattr(oid, attr_name.c_str(), bl);
-#endif
-
-  return io_ctx.getxattr(oid, attr_name.c_str(), bl);
-}
-
-int rmxattr([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, const std::string& attr_name, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().rmxattr(oid, attr_name.c_str());
-#endif
-
-  return io_ctx.rmxattr(oid, attr_name.c_str());
-}
-
-int getxattrs([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, std::map<std::string, buffer::list>& attrset, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().getxattrs(oid, attrset); 
-#endif
-
-  return io_ctx.getxattrs(oid, attrset);
-}
-
-int remove([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, const int flags, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().remove(oid, flags); 
-#endif
-
-  return io_ctx.remove(oid, flags);
-}
-
-int remove([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().remove(oid);
-#endif
-
-  return io_ctx.remove(oid);
-}
-
-std::string get_oid(librados::NObjectIterator& i, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return i->get_oid().substr(0, i->get_oid().length()-17);
-#endif
-
-  return i->get_oid();
-}
-
-int stat([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, uint64_t& size, time_t& mtime, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().stat(oid, &size, &mtime);
-#endif
-
-  return io_ctx.stat(oid, &size, &mtime);
-}
-
-int stat2([[maybe_unused]] IoCtx& io_ctx, const std::string& oid, uint64_t& size, timespec& mtime, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper)
-    return striper().stat2(oid, &size, &mtime);
-#endif
-
-  return io_ctx.stat2(oid, &size, &mtime);
-}
-
-void dump_name(Formatter *formatter, const librados::NObjectIterator& i, [[maybe_unused]] const bool use_striper)
-{
-#ifdef WITH_LIBRADOSSTRIPER
-  if (use_striper) {
-     formatter->dump_string("name", i->get_oid().substr(0, i->get_oid().length()-17));
-     return;
-  }
-#endif
-
-  formatter->dump_string("name", i->get_oid());
-}
-
-} // namespace detail
-
 unsigned default_op_size = 1 << 22;
 
-[[noreturn]] static void usage_exit()
+static void usage_exit()
 {
   usage(cerr);
   exit(1);
@@ -455,7 +274,9 @@ static int dump_data(std::string const &filename, bufferlist const &data)
 }
 
 
-static int do_get(IoCtx& io_ctx, const char *objname, const char *outfile, unsigned op_size, [[maybe_unused]] const bool use_striper)
+static int do_get(IoCtx& io_ctx, RadosStriper& striper,
+		  const char *objname, const char *outfile, unsigned op_size,
+		  bool use_striper)
 {
   string oid(objname);
 
@@ -475,8 +296,11 @@ static int do_get(IoCtx& io_ctx, const char *objname, const char *outfile, unsig
   int ret;
   while (true) {
     bufferlist outdata;
-
-    ret = detail::read(io_ctx, oid, outdata, op_size, offset, use_striper);
+    if (use_striper) {
+      ret = striper.read(oid, &outdata, op_size, offset);
+    } else {
+      ret = io_ctx.read(oid, outdata, op_size, offset);
+    }
     if (ret <= 0) {
       goto out;
     }
@@ -550,10 +374,9 @@ static int do_copy_pool(Rados& rados, const char *src_pool, const char *target_p
   return 0;
 }
 
-static int do_put(IoCtx& io_ctx, 
-            const char *objname, const char *infile, int op_size,
-            uint64_t obj_offset,
-            const bool use_striper)
+static int do_put(IoCtx& io_ctx, RadosStriper& striper,
+		  const char *objname, const char *infile, int op_size,
+		  uint64_t obj_offset, bool use_striper)
 {
   string oid(objname);
   bool stdio = (strcmp(infile, "-") == 0);
@@ -578,27 +401,39 @@ static int do_put(IoCtx& io_ctx,
  
     if (count == 0) {
      if (offset == obj_offset) { // in case we have to create an empty object & if obj_offset > 0 do a hole
-         ret = detail::write_full(io_ctx, oid, indata, use_striper); // indata is empty
+	if (use_striper) {
+	  ret = striper.write_full(oid, indata); // indata is empty
+	} else {
+	  ret = io_ctx.write_full(oid, indata); // indata is empty
+	}
+	if (ret < 0) {
+	  goto out;
+	}
+	if (offset) {
+	  if (use_striper) {
+	    ret = striper.trunc(oid, offset); // before truncate, object must be existed.
+	  } else {
+	    ret = io_ctx.trunc(oid, offset); // before truncate, object must be existed.
+	  }
 
-	    if (ret < 0) {
-	        goto out;
-	    }
-
-	    if (offset) {
-            ret = detail::trunc(io_ctx, oid, offset, use_striper); // before truncate, object must be existed.
-
-	      if (ret < 0) {
-	          goto out;
-	      }
-	    }
+	  if (ret < 0) {
+	    goto out;
+	  }
+	}
       }
-     continue;
+      continue;
     }
-
-    if (0 == offset)
-      ret = detail::write_full(io_ctx, oid, indata, use_striper);
-    else
-      ret = detail::write(io_ctx, oid, indata, count, offset, use_striper);
+    if (use_striper) {
+      if (offset == 0)
+	ret = striper.write_full(oid, indata);
+      else
+	ret = striper.write(oid, indata, count, offset);
+    } else {
+      if (offset == 0)
+	ret = io_ctx.write_full(oid, indata);
+      else
+	ret = io_ctx.write(oid, indata, count, offset);
+    }
 
     if (ret < 0) {
       goto out;
@@ -612,9 +447,9 @@ static int do_put(IoCtx& io_ctx,
   return ret;
 }
 
-static int do_append(IoCtx& io_ctx, 
+static int do_append(IoCtx& io_ctx, RadosStriper& striper,
                   const char *objname, const char *infile, int op_size,
-                  const bool use_striper)
+                  bool use_striper)
 {
   string oid(objname);
   bool stdio = (strcmp(infile, "-") == 0);
@@ -635,7 +470,11 @@ static int do_append(IoCtx& io_ctx,
       cerr << "error reading input file " << infile << ": " << cpp_strerror(ret) << std::endl;
       goto out;
     }
-    ret = detail::append(io_ctx, oid, indata, count, use_striper);
+    if (use_striper) {
+      ret = striper.append(oid, indata, count);
+    } else {
+      ret = io_ctx.append(oid, indata, count);
+    }
 
     if (ret < 0) {
       goto out;
@@ -676,16 +515,22 @@ public:
 
 static const char alphanum_table[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-void gen_rand_alphanumeric(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_alphanumeric(char *dest, int size) /* size should be the required string size + 1 */
 {
-  const int max = sizeof(alphanum_table) - 2;
+  int ret = get_random_bytes(dest, size);
+  if (ret < 0) {
+    cerr << "cannot get random bytes: " << cpp_strerror(ret) << std::endl;
+    return -1;
+  }
 
   int i;
   for (i=0; i<size - 1; i++) {
-    int pos = generate_random_number(0, max);
-    dest[i] = alphanum_table[pos];
+    int pos = (unsigned)dest[i];
+    dest[i] = alphanum_table[pos & 63];
   }
   dest[i] = '\0';
+
+  return 0;
 }
 
 struct obj_info {
@@ -710,7 +555,7 @@ public:
   int read_percent;
   int num_objs;
   size_t min_obj_len;
-  size_t max_obj_len;
+  uint64_t max_obj_len;
   size_t min_op_len;
   size_t max_op_len;
   size_t max_ops;
@@ -847,7 +692,7 @@ int LoadGen::bootstrap(const char *pool)
     gen_rand_alphanumeric(buf, 16);
     info.name = "obj-";
     info.name.append(buf);
-    info.len = generate_random_number(min_obj_len, max_obj_len);
+    info.len = get_random(min_obj_len, max_obj_len);
 
     // throttle...
     while (completions.size() > max_ops) {
@@ -909,14 +754,14 @@ void LoadGen::run_op(LoadGenOp *op)
 
 void LoadGen::gen_op(LoadGenOp *op)
 {
-  int i = generate_random_number<int>(0, objs.size() - 1);
+  int i = get_random(0, objs.size() - 1);
   obj_info& info = objs[i];
   op->oid = info.name;
 
-  size_t len = generate_random_number(min_op_len, max_op_len);
+  size_t len = get_random(min_op_len, max_op_len);
   if (len > info.len)
     len = info.len;
-  size_t off = generate_random_number<size_t>(0, info.len);
+  size_t off = get_random(0, info.len);
 
   if (off + len > info.len)
     off = info.len - len;
@@ -924,7 +769,7 @@ void LoadGen::gen_op(LoadGenOp *op)
   op->off = off;
   op->len = len;
 
-  i = generate_random_number(1, 100);
+  i = get_random(1, 100);
   if (i > read_percent)
     op->type = OP_WRITE;
   else
@@ -1438,7 +1283,7 @@ static int do_cache_flush_evict_all(IoCtx& io_ctx, bool blocking)
       }
     }
   }
-  catch (const std::runtime_error& e) {
+  catch (const std::exception& e) {
     cerr << e.what() << std::endl;
     return -1;
   }
@@ -1537,7 +1382,7 @@ static void dump_shard(const shard_info_t& shard,
       object_info_t oi;
       bufferlist bl;
       bufferlist::iterator bliter = k->second.begin();
-      decode(oi, bliter);  // Can't be corrupted
+      ::decode(oi, bliter);  // Can't be corrupted
       f.open_object_section("object_info");
       oi.dump(&f);
       f.close_section();
@@ -1661,7 +1506,7 @@ static void dump_inconsistent(const inconsistent_obj_t& inc,
       auto k = shard.attrs.find(OI_ATTR);
       assert(k != shard.attrs.end()); // Can't be missing
       bufferlist::iterator bliter = k->second.begin();
-      decode(oi, bliter);  // Can't be corrupted
+      ::decode(oi, bliter);  // Can't be corrupted
       f.open_object_section("selected_object_info");
       oi.dump(&f);
       f.close_section();
@@ -1708,6 +1553,8 @@ static void dump_inconsistent(const inconsistent_snapset_t& inc,
     f.dump_string("error", "info_corrupted");
   if (inc.snapset_error())
     f.dump_string("error", "snapset_error");
+  if (inc.head_mismatch())
+    f.dump_string("error", "head_mismatch");
   if (inc.headless())
     f.dump_string("error", "headless");
   if (inc.size_mismatch())
@@ -1876,10 +1723,10 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
   bool omap_key_valid = false;
   std::string omap_key;
   std::string omap_key_pretty;
-  bool with_reference = false;
 
   Rados rados;
   IoCtx io_ctx;
+  RadosStriper striper;
 
   i = opts.find("create");
   if (i != opts.end()) {
@@ -2091,10 +1938,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
         omap_key_pretty = "(binary key)";
     }
   }
-  i = opts.find("with-reference");
-  if (i != opts.end()) {
-    with_reference = true;
-  }
 
   // open rados
   ret = rados.init_with_context(g_ceph_context);
@@ -2160,20 +2003,16 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       }
     }
 
-#ifdef WITH_LIBRADOSSTRIPER
     // create striper interface
     if (opts.find("striper") != opts.end()) {
-      // Note that this call does a tricky thing by reaching into a "singleton". We count
-      // on this happening only once:
-      ret = RadosStriper::striper_create(io_ctx, &detail::striper());
+      ret = RadosStriper::striper_create(io_ctx, &striper);
       if (0 != ret) {
-          cerr << "error opening pool " << pool_name << " with striper interface: "
-               << cpp_strerror(ret) << std::endl;
-	      goto out;
+	cerr << "error opening pool " << pool_name << " with striper interface: "
+	     << cpp_strerror(ret) << std::endl;
+	goto out;
       }
       use_striper = true;
     }
-#endif // USE_LIBRADOSSTRIPER
   }
 
   // snapname?
@@ -2265,17 +2104,17 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
 
     if (!formatter) {
       tab.define_column("POOL_NAME", TextTable::LEFT, TextTable::LEFT);
-      tab.define_column("USED", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("OBJECTS", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("CLONES", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("COPIES", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("MISSING_ON_PRIMARY", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("UNFOUND", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("DEGRADED", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("RD_OPS", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("RD", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("WR_OPS", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("WR", TextTable::RIGHT, TextTable::RIGHT);
+      tab.define_column("USED", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("OBJECTS", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("CLONES", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("COPIES", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("MISSING_ON_PRIMARY", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("UNFOUND", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("DEGRADED", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("RD_OPS", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("RD", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("WR_OPS", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("WR", TextTable::LEFT, TextTable::RIGHT);
     } else {
       formatter->open_object_section("stats");
       formatter->open_array_section("pools");
@@ -2365,17 +2204,12 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
 
     if (wildcard)
       io_ctx.set_namespace(all_nspaces);
-    bool use_stdout = (!output && (nargs.size() < 2 || (strcmp(nargs[1], "-") == 0)));
-    if (!use_stdout && !output) {
-      cerr << "Please use --output to specify the output file name" << std::endl;
-      ret = -1;
-      goto out;
-    }
+    bool use_stdout = (nargs.size() < 2) || (strcmp(nargs[1], "-") == 0);
     ostream *outstream;
     if(use_stdout)
       outstream = &cout;
     else
-      outstream = new ofstream(output);
+      outstream = new ofstream(nargs[1]);
 
     {
       if (formatter)
@@ -2384,7 +2218,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
 	librados::NObjectIterator i = io_ctx.nobjects_begin();
 	librados::NObjectIterator i_end = io_ctx.nobjects_end();
 	for (; i != i_end; ++i) {
-#ifdef WITH_LIBRADOSSTRIPER
 	  if (use_striper) {
 	    // in case of --striper option, we only list striped
 	    // objects, so we only display the first object of
@@ -2393,30 +2226,33 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
 	    if (l <= 17 ||
 		(0 != i->get_oid().compare(l-17, 17,".0000000000000000"))) continue;
 	  }
-#endif // WITH_LIBRADOSSTRIPER
 	  if (!formatter) {
 	    // Only include namespace in output when wildcard specified
 	    if (wildcard)
 	      *outstream << i->get_nspace() << "\t";
-      
-        *outstream << detail::get_oid(i, use_striper);
-
+	    if (use_striper) {
+	      *outstream << i->get_oid().substr(0, i->get_oid().length()-17);
+	    } else {
+	      *outstream << i->get_oid();
+	    }
 	    if (i->get_locator().size())
 	      *outstream << "\t" << i->get_locator();
 	    *outstream << std::endl;
 	  } else {
 	    formatter->open_object_section("object");
 	    formatter->dump_string("namespace", i->get_nspace());
-
-        detail::dump_name(formatter, i, use_striper);
-
+	    if (use_striper) {
+	      formatter->dump_string("name", i->get_oid().substr(0, i->get_oid().length()-17));
+	    } else {
+	      formatter->dump_string("name", i->get_oid());
+	    }
 	    if (i->get_locator().size())
 	      formatter->dump_string("locator", i->get_locator());
 	    formatter->close_section(); //object
 	  }
 	}
       }
-      catch (const std::runtime_error& e) {
+      catch (const std::exception& e) {
 	cerr << e.what() << std::endl;
 	ret = -1;
 	goto out;
@@ -2471,9 +2307,11 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     string oid(nargs[1]);
     uint64_t size;
     time_t mtime;
-
-    ret = detail::stat(io_ctx, oid, size, mtime, use_striper);
-
+    if (use_striper) {
+      ret = striper.stat(oid, &size, &mtime);
+    } else {
+      ret = io_ctx.stat(oid, &size, &mtime);
+    }
     if (ret < 0) {
       cerr << " error stat-ing " << pool_name << "/" << oid << ": "
            << cpp_strerror(ret) << std::endl;
@@ -2484,54 +2322,10 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
            << " mtime " << t << ", size " << size << std::endl;
     }
   }
-  else if (strcmp(nargs[0], "stat2") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage_exit();
-    string oid(nargs[1]);
-    uint64_t size;
-    struct timespec mtime;
-
-    ret = detail::stat2(io_ctx, oid, size, mtime, use_striper);
-
-    if (ret < 0) {
-      cerr << " error stat-ing " << pool_name << "/" << oid << ": "
-	   << cpp_strerror(ret) << std::endl;
-      goto out;
-    } else {
-      utime_t t(mtime);
-      cout << pool_name << "/" << oid
-	   << " mtime " << t << ", size " << size << std::endl;
-    }
-  } 
-  else if (strcmp(nargs[0], "touch") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage_exit();
-    string oid(nargs[1]);
-    time_t timestamp = time(NULL);
-    if (nargs.size() > 2) {
-      char* endptr = NULL;
-      timestamp = static_cast<time_t>(strtoll(nargs[2], &endptr, 10));
-      if (*endptr) {
-        cerr << "Invalid value for timestamp: '" << nargs[2] << "'" << std::endl;
-        ret = -EINVAL;
-        goto out;
-      }
-    }
-    
-    ObjectWriteOperation op;
-    op.create(false);
-    op.mtime(&timestamp);
-    ret = io_ctx.operate(oid, &op);
-    if (ret < 0) {
-      cerr << " error touch-ing " << pool_name << "/" << oid << ": "
-	   << cpp_strerror(ret) << std::endl;
-      goto out;
-    }
-  }
   else if (strcmp(nargs[0], "get") == 0) {
     if (!pool_name || nargs.size() < 3)
       usage_exit();
-    ret = do_get(io_ctx, nargs[1], nargs[2], op_size, use_striper);
+    ret = do_get(io_ctx, striper, nargs[1], nargs[2], op_size, use_striper);
     if (ret < 0) {
       cerr << "error getting " << pool_name << "/" << nargs[1] << ": " << cpp_strerror(ret) << std::endl;
       goto out;
@@ -2540,7 +2334,7 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
   else if (strcmp(nargs[0], "put") == 0) {
     if (!pool_name || nargs.size() < 3)
       usage_exit();
-    ret = do_put(io_ctx, nargs[1], nargs[2], op_size, obj_offset, use_striper);
+    ret = do_put(io_ctx, striper, nargs[1], nargs[2], op_size, obj_offset, use_striper);
     if (ret < 0) {
       cerr << "error putting " << pool_name << "/" << nargs[1] << ": " << cpp_strerror(ret) << std::endl;
       goto out;
@@ -2549,7 +2343,7 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
   else if (strcmp(nargs[0], "append") == 0) {
     if (!pool_name || nargs.size() < 3)
       usage_exit();
-    ret = do_append(io_ctx, nargs[1], nargs[2], op_size, use_striper);
+    ret = do_append(io_ctx, striper, nargs[1], nargs[2], op_size, use_striper);
     if (ret < 0) {
       cerr << "error appending " << pool_name << "/" << nargs[1] << ": " << cpp_strerror(ret) << std::endl;
       goto out;
@@ -2571,9 +2365,11 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       cerr << "error, cannot truncate to negative value" << std::endl;
       usage_exit();
     }
-
-    ret = detail::trunc(io_ctx, oid, size, use_striper);
-
+    if (use_striper) {
+      ret = striper.trunc(oid, size);
+    } else {
+      ret = io_ctx.trunc(oid, size);
+    }
     if (ret < 0) {
       cerr << "error truncating oid "
 	   << oid << " to " << size << ": "
@@ -2600,8 +2396,11 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       } while (ret > 0);
     }
 
-    ret = detail::setxattr(io_ctx, oid, attr_name, bl, use_striper);
-
+    if (use_striper) {
+      ret = striper.setxattr(oid, attr_name.c_str(), bl);
+    } else {
+      ret = io_ctx.setxattr(oid, attr_name.c_str(), bl);
+    }
     if (ret < 0) {
       cerr << "error setting xattr " << pool_name << "/" << oid << "/" << attr_name << ": " << cpp_strerror(ret) << std::endl;
       goto out;
@@ -2617,8 +2416,11 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     string attr_name(nargs[2]);
 
     bufferlist bl;
-    ret = detail::getxattr(io_ctx, oid, attr_name, bl, use_striper);
-
+    if (use_striper) {
+      ret = striper.getxattr(oid, attr_name.c_str(), bl);
+    } else {
+      ret = io_ctx.getxattr(oid, attr_name.c_str(), bl);
+    }
     if (ret < 0) {
       cerr << "error getting xattr " << pool_name << "/" << oid << "/" << attr_name << ": " << cpp_strerror(ret) << std::endl;
       goto out;
@@ -2634,8 +2436,11 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     string oid(nargs[1]);
     string attr_name(nargs[2]);
 
-    ret = detail::rmxattr(io_ctx, oid, attr_name, use_striper);
-
+    if (use_striper) {
+      ret = striper.rmxattr(oid, attr_name.c_str());
+    } else {
+      ret = io_ctx.rmxattr(oid, attr_name.c_str());
+    }
     if (ret < 0) {
       cerr << "error removing xattr " << pool_name << "/" << oid << "/" << attr_name << ": " << cpp_strerror(ret) << std::endl;
       goto out;
@@ -2645,11 +2450,13 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       usage_exit();
 
     string oid(nargs[1]);
-    bufferlist bl;
     map<std::string, bufferlist> attrset;
-
-    ret = detail::getxattrs(io_ctx, oid, attrset, use_striper);
-
+    bufferlist bl;
+    if (use_striper) {
+      ret = striper.getxattrs(oid, attrset);
+    } else {
+      ret = io_ctx.getxattrs(oid, attrset);
+    }
     if (ret < 0) {
       cerr << "error getting xattr set " << pool_name << "/" << oid << ": " << cpp_strerror(ret) << std::endl;
       goto out;
@@ -2808,21 +2615,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     } else {
       ret = 0;
     }
-  } else if (strcmp(nargs[0], "clearomap") == 0) {
-    if (!pool_name || nargs.size() < 2) {
-      usage_exit();
-    }
-
-    for (unsigned i=1; i < nargs.size(); i++){
-      string oid(nargs[i]);
-      ret = io_ctx.omap_clear(oid);
-      if (ret < 0) {
-        cerr << "error clearing omap keys " << pool_name << "/" << oid << "/"
-             << cpp_strerror(ret) << std::endl;
-        goto out;
-      }
-    }
-    ret = 0;
   } else if (strcmp(nargs[0], "listomapvals") == 0) {
     if (!pool_name || nargs.size() < 2)
       usage_exit();
@@ -2910,15 +2702,20 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     ++iter;
     for (; iter != nargs.end(); ++iter) {
       const string & oid = *iter;
-
-    if (forcefull) {
-        ret = detail::remove(io_ctx, oid, (CEPH_OSD_FLAG_FULL_FORCE |
-                             CEPH_OSD_FLAG_FULL_TRY), use_striper);
-    } else {
-        ret = detail::remove(io_ctx, oid, use_striper);
-    }
-
-    if (ret < 0) {
+      if (use_striper) {
+	if (forcefull) {
+	  ret = striper.remove(oid, (CEPH_OSD_FLAG_FULL_FORCE | CEPH_OSD_FLAG_FULL_TRY));
+	} else {
+	  ret = striper.remove(oid);
+	}
+      } else {
+	if (forcefull) {
+	  ret = io_ctx.remove(oid, (CEPH_OSD_FLAG_FULL_FORCE | CEPH_OSD_FLAG_FULL_TRY));
+	} else {
+	  ret = io_ctx.remove(oid);
+	}
+      }
+      if (ret < 0) {
         string name = (nspace.size() ? nspace + "/" : "" ) + oid;
         cerr << "error removing " << pool_name << ">" << name << ": " << cpp_strerror(ret) << std::endl;
         goto out;
@@ -2951,8 +2748,8 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       bufferlist header;
       map<string, bufferlist> kv;
       try {
-	decode(header, p);
-	decode(kv, p);
+	::decode(header, p);
+	::decode(kv, p);
       }
       catch (buffer::error& e) {
 	cerr << "error decoding tmap " << pool_name << "/" << oid << std::endl;
@@ -2978,9 +2775,9 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       string v(nargs[4]);
       bufferlist bl;
       char c = (strcmp(nargs[1], "set") == 0) ? CEPH_OSD_TMAP_SET : CEPH_OSD_TMAP_CREATE;
-      encode(c, bl);
-      encode(k, bl);
-      encode(v, bl);
+      ::encode(c, bl);
+      ::encode(k, bl);
+      ::encode(v, bl);
       ret = io_ctx.tmap_update(oid, bl);
     }
   }
@@ -3002,8 +2799,8 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     map<string, bufferlist> kv;
     bufferlist::iterator p = bl.begin();
     try {
-      decode(hdr, p);
-      decode(kv, p);
+      ::decode(hdr, p);
+      ::decode(kv, p);
     }
     catch (buffer::error& e) {
       cerr << "error decoding tmap " << pool_name << "/" << oid << std::endl;
@@ -3113,12 +2910,10 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     ret = rados.pool_delete(nargs[1]);
     if (ret >= 0) {
       cout << "successfully deleted pool " << nargs[1] << std::endl;
-    } else {
+    } else { //error
       cerr << "pool " << nargs[1] << " could not be removed" << std::endl;
-      if (ret == -EPERM) {
-	cerr << "Check your monitor configuration - `mon allow pool delete` is set to false by default,"
-	     << " change it to true to allow deletion of pools" << std::endl;
-      }
+      cerr << "Check your monitor configuration - `mon allow pool delete` is set to false by default,"
+     << " change it to true to allow deletion of pools" << std::endl;
     }
   }
   else if (strcmp(nargs[0], "purge") == 0) {
@@ -3326,7 +3121,7 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     string oid(nargs[1]);
     string msg(nargs[2]);
     bufferlist bl, replybl;
-    encode(msg, bl);
+    ::encode(msg, bl);
     ret = io_ctx.notify2(oid, bl, 10000, &replybl);
     if (ret != 0)
       cerr << "error calling notify: " << cpp_strerror(ret) << std::endl;
@@ -3334,8 +3129,8 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       map<pair<uint64_t,uint64_t>,bufferlist> rm;
       set<pair<uint64_t,uint64_t> > missed;
       bufferlist::iterator p = replybl.begin();
-      decode(rm, p);
-      decode(missed, p);
+      ::decode(rm, p);
+      ::decode(missed, p);
       for (map<pair<uint64_t,uint64_t>,bufferlist>::iterator p = rm.begin();
 	   p != rm.end();
 	   ++p) {
@@ -3737,79 +3532,10 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     }
 
     ObjectWriteOperation op;
-    if (with_reference) {
-      op.set_redirect(target_obj, target_ctx, 0, CEPH_OSD_OP_FLAG_WITH_REFERENCE);
-    } else {
-      op.set_redirect(target_obj, target_ctx, 0);
-    }
+    op.set_redirect(target_obj, target_ctx, 0);
     ret = io_ctx.operate(nargs[1], &op);
     if (ret < 0) {
       cerr << "error set-redirect " << pool_name << "/" << nargs[1] << " => " << target << "/" << target_obj << ": " << cpp_strerror(ret) << std::endl;
-      goto out;
-    }
-  } else if (strcmp(nargs[0], "set-chunk") == 0) {
-    if (!pool_name)
-      usage_exit();
-
-    const char *target = target_pool_name;
-    if (!target)
-      target = pool_name;
-
-    uint64_t offset;
-    uint64_t length;
-    uint64_t tgt_offset;
-    string tgt_oid;
-    if (nargs.size() < 6) {
-      usage_exit();
-    } else {
-      char* endptr = NULL;
-      offset = strtoull(nargs[2], &endptr, 10);
-      if (*endptr) {
-	cerr << "Invalid value for size: '" << nargs[2] << "'" << std::endl;
-	ret = -EINVAL;
-	goto out;
-      }
-      length = strtoull(nargs[3], &endptr, 10);
-      if (*endptr) {
-	cerr << "Invalid value for size: '" << nargs[2] << "'" << std::endl;
-	ret = -EINVAL;
-	goto out;
-      }
-      tgt_oid = string(nargs[4]);
-      tgt_offset = strtoull(nargs[5], &endptr, 10);
-      if (*endptr) {
-	cerr << "Invalid value for size: '" << nargs[2] << "'" << std::endl;
-	ret = -EINVAL;
-	goto out;
-      }
-    }
-
-    IoCtx target_ctx;
-    ret = rados.ioctx_create(target, target_ctx);
-    ObjectWriteOperation op;
-    if (with_reference) {
-      op.set_chunk(offset, length, target_ctx, tgt_oid, tgt_offset, CEPH_OSD_OP_FLAG_WITH_REFERENCE);
-    } else {
-      op.set_chunk(offset, length, target_ctx, tgt_oid, tgt_offset);
-    }
-    ret = io_ctx.operate(nargs[1], &op);
-    if (ret < 0) {
-      cerr << "error set-chunk " << pool_name << "/" << nargs[1] << " " << " offset " << offset
-	    << " length " << length << " target_pool " << target 
-	    << "tgt_offset: " << tgt_offset << " : " << cpp_strerror(ret) << std::endl;
-      goto out;
-    }
-  } else if (strcmp(nargs[0], "tier-promote") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage_exit();
-    string oid(nargs[1]);
-
-    ObjectWriteOperation op;
-    op.tier_promote();
-    ret = io_ctx.operate(oid, &op);
-    if (ret < 0) {
-      cerr << "error tier-promote " << pool_name << "/" << oid << " : " 
-	   << cpp_strerror(ret) << std::endl;
       goto out;
     }
   } else if (strcmp(nargs[0], "export") == 0) {
@@ -3910,14 +3636,7 @@ int main(int argc, const char **argv)
 {
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
-  if (args.empty()) {
-    cerr << argv[0] << ": -h or --help for usage" << std::endl;
-    exit(1);
-  }
-  if (ceph_argparse_need_usage(args)) {
-    usage(cout);
-    exit(0);
-  }
+  env_to_vec(args);
 
   std::map < std::string, std::string > opts;
   std::string val;
@@ -3953,6 +3672,11 @@ int main(int argc, const char **argv)
   for (i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_double_dash(args, i)) {
       break;
+    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
+      usage(cout);
+      exit(0);
+    } else if (ceph_argparse_flag(args, i, "-f", "--force", (char*)NULL)) {
+      opts["force"] = "true";
     } else if (ceph_argparse_flag(args, i, "--force-full", (char*)NULL)) {
       opts["force-full"] = "true";
     } else if (ceph_argparse_flag(args, i, "-d", "--delete-after", (char*)NULL)) {
@@ -3984,10 +3708,8 @@ int main(int argc, const char **argv)
       opts["target_locator"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--target-nspace" , (char *)NULL)) {
       opts["target_nspace"] = val;
-#ifdef WITH_LIBRADOSSTRIPER
     } else if (ceph_argparse_flag(args, i, "--striper" , (char *)NULL)) {
       opts["striper"] = "true";
-#endif
     } else if (ceph_argparse_witharg(args, i, &val, "-t", "--concurrent-ios", (char*)NULL)) {
       opts["concurrent-ios"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--block-size", (char*)NULL)) {
@@ -4028,7 +3750,7 @@ int main(int argc, const char **argv)
       opts["run-length"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--workers", (char*)NULL)) {
       opts["workers"] = val;
-    } else if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL)) {
+    } else if (ceph_argparse_witharg(args, i, &val, "--format", (char*)NULL)) {
       opts["format"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--lock-tag", (char*)NULL)) {
       opts["lock-tag"] = val;
@@ -4058,8 +3780,6 @@ int main(int argc, const char **argv)
       opts["with-clones"] = "true";
     } else if (ceph_argparse_witharg(args, i, &val, "--omap-key-file", (char*)NULL)) {
       opts["omap-key-file"] = val;
-    } else if (ceph_argparse_flag(args, i, "--with-reference", (char*)NULL)) {
-      opts["with-reference"] = "true";
     } else {
       if (val[0] == '-')
         usage_exit();

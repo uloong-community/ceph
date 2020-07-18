@@ -2,7 +2,6 @@
 // Unit Test
 
 // Copyright (c) 2016 Barend Gehrels, Amsterdam, the Netherlands.
-// Copyright (c) 2017 Adam Wulkiewicz, Lodz, Poland.
 
 // This file was modified by Oracle on 2017.
 // Modifications copyright (c) 2017, Oracle and/or its affiliates.
@@ -47,13 +46,13 @@ template
 <
     bool Reverse1, bool Reverse2,
     bg::overlay_type OverlayType,
-    typename Clusters,
     typename Turns,
+    typename Clusters,
     typename Geometry1,
     typename Geometry2,
     typename SideStrategy
 >
-std::vector<std::size_t> gather_cluster_properties(
+std::vector<std::size_t> test_gather_cluster_properties(std::string const& case_id,
         Clusters& clusters, Turns& turns,
         bg::detail::overlay::operation_type for_operation,
         Geometry1 const& geometry1, Geometry2 const& geometry2,
@@ -126,7 +125,7 @@ template
     typename Geometry1, typename Geometry2,
     typename RobustPolicy, typename Strategy
 >
-std::vector<std::size_t> apply_overlay(
+std::vector<std::size_t> apply_overlay(std::string const& case_id,
             Geometry1 const& geometry1, Geometry2 const& geometry2,
             RobustPolicy const& robust_policy,
             Strategy const& strategy)
@@ -166,7 +165,7 @@ std::vector<std::size_t> apply_overlay(
                 side_strategy);
 
     // Gather cluster properties, with test option
-    return ::gather_cluster_properties<Reverse1, Reverse2, OverlayType>(
+    return test_gather_cluster_properties<Reverse1, Reverse2, OverlayType>(case_id,
             clusters, turns, bg::detail::overlay::operation_from_overlay<OverlayType>::value,
                 geometry1, geometry2, strategy.get_side_strategy());
 }
@@ -207,10 +206,8 @@ void test_sort_by_side(std::string const& case_id,
 
     strategy_type strategy;
 
-    std::vector<std::size_t> result = ::apply_overlay
-                                        <
-                                            OverlayType, false, false, false, geometry_out
-                                        >(g1, g2, robust_policy, strategy);
+    std::vector<std::size_t> result = apply_overlay<OverlayType, false, false, false, geometry_out>(case_id, g1, g2,
+                    robust_policy, strategy);
 
     BOOST_CHECK_MESSAGE(result == expected_open_count,
                         "  caseid="  << case_id

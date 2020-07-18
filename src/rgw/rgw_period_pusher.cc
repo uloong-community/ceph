@@ -136,8 +136,8 @@ class RGWPeriodPusher::CRThread {
       http(cct, coroutines.get_completion_mgr()),
       push_all(new PushAllCR(cct, &http, std::move(period), std::move(conns)))
   {
-    http.start();
-    // must spawn the CR thread after start
+    http.set_threaded();
+    // must spawn the CR thread after set_threaded
     thread = std::thread([this] { coroutines.run(push_all.get()); });
   }
   ~CRThread()
@@ -180,7 +180,7 @@ void RGWPeriodPusher::handle_notify(RGWRealmNotify type,
   // decode the period
   RGWZonesNeedPeriod info;
   try {
-    decode(info, p);
+    ::decode(info, p);
   } catch (buffer::error& e) {
     lderr(cct) << "Failed to decode the period: " << e.what() << dendl;
     return;
@@ -245,7 +245,7 @@ void RGWPeriodPusher::handle_notify(RGWZonesNeedPeriod&& period)
       hint = conns.emplace_hint(
           hint, std::piecewise_construct,
           std::forward_as_tuple(zonegroup.get_id()),
-          std::forward_as_tuple(cct, store, zonegroup.get_id(), zonegroup.endpoints, RGWAccessKey()));
+          std::forward_as_tuple(cct, store, zonegroup.get_id(), zonegroup.endpoints));
     }
   }
 

@@ -25,6 +25,7 @@
 #include "crush/CrushWrapper.h"
 #include "osd/osd_types.h"
 
+using namespace std;
 
 const unsigned ErasureCode::SIMD_ALIGN = 32;
 
@@ -87,7 +88,7 @@ int ErasureCode::chunk_index(unsigned int i) const
   return chunk_mapping.size() > i ? chunk_mapping[i] : i;
 }
 
-int ErasureCode::_minimum_to_decode(const set<int> &want_to_read,
+int ErasureCode::minimum_to_decode(const set<int> &want_to_read,
                                    const set<int> &available_chunks,
                                    set<int> *minimum)
 {
@@ -106,23 +107,6 @@ int ErasureCode::_minimum_to_decode(const set<int> &want_to_read,
   return 0;
 }
 
-int ErasureCode::minimum_to_decode(const set<int> &want_to_read,
-                                   const set<int> &available_chunks,
-                                   map<int, vector<pair<int, int>>> *minimum)
-{
-  set<int> minimum_shard_ids;
-  int r = _minimum_to_decode(want_to_read, available_chunks, &minimum_shard_ids);
-  if (r != 0) {
-    return r;
-  }
-  vector<pair<int, int>> default_subchunks;
-  default_subchunks.push_back(make_pair(0, get_sub_chunk_count()));
-  for (auto &&id : minimum_shard_ids) {
-    minimum->insert(make_pair(id, default_subchunks));
-  }
-  return 0;
-}
-
 int ErasureCode::minimum_to_decode_with_cost(const set<int> &want_to_read,
                                              const map<int, int> &available,
                                              set<int> *minimum)
@@ -132,7 +116,7 @@ int ErasureCode::minimum_to_decode_with_cost(const set<int> &want_to_read,
        i != available.end();
        ++i)
     available_chunks.insert(i->first);
-  return _minimum_to_decode(want_to_read, available_chunks, minimum);
+  return minimum_to_decode(want_to_read, available_chunks, minimum);
 }
 
 int ErasureCode::encode_prepare(const bufferlist &raw,
@@ -196,9 +180,9 @@ int ErasureCode::encode_chunks(const set<int> &want_to_encode,
   assert("ErasureCode::encode_chunks not implemented" == 0);
 }
  
-int ErasureCode::_decode(const set<int> &want_to_read,
-			 const map<int, bufferlist> &chunks,
-			 map<int, bufferlist> *decoded)
+int ErasureCode::decode(const set<int> &want_to_read,
+                        const map<int, bufferlist> &chunks,
+                        map<int, bufferlist> *decoded)
 {
   vector<int> have;
   have.reserve(chunks.size());
@@ -221,24 +205,14 @@ int ErasureCode::_decode(const set<int> &want_to_read,
   unsigned blocksize = (*chunks.begin()).second.length();
   for (unsigned int i =  0; i < k + m; i++) {
     if (chunks.find(i) == chunks.end()) {
-      bufferlist tmp;
       bufferptr ptr(buffer::create_aligned(blocksize, SIMD_ALIGN));
-      tmp.push_back(ptr);
-      tmp.claim_append((*decoded)[i]);
-      (*decoded)[i].swap(tmp);
+      (*decoded)[i].push_front(ptr);
     } else {
       (*decoded)[i] = chunks.find(i)->second;
       (*decoded)[i].rebuild_aligned(SIMD_ALIGN);
     }
   }
   return decode_chunks(want_to_read, chunks, decoded);
-}
-
-int ErasureCode::decode(const set<int> &want_to_read,
-                        const map<int, bufferlist> &chunks,
-                        map<int, bufferlist> *decoded, int chunk_size)
-{
-  return _decode(want_to_read, chunks, decoded);
 }
 
 int ErasureCode::decode_chunks(const set<int> &want_to_read,
@@ -338,7 +312,7 @@ int ErasureCode::decode_concat(const map<int, bufferlist> &chunks,
     want_to_read.insert(chunk_index(i));
   }
   map<int, bufferlist> decoded_map;
-  int r = _decode(want_to_read, chunks, &decoded_map);
+  int r = decode(want_to_read, chunks, &decoded_map);
   if (r == 0) {
     for (unsigned int i = 0; i < get_data_chunk_count(); i++) {
       decoded->claim_append(decoded_map[chunk_index(i)]);

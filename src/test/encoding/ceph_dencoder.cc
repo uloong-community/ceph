@@ -112,8 +112,7 @@ public:
     bufferlist::iterator p = bl.begin();
     p.seek(seek);
     try {
-      using ceph::decode;
-      decode(*m_object, p);
+      ::decode(*m_object, p);
     }
     catch (buffer::error& e) {
       return e.what();
@@ -159,8 +158,7 @@ public:
     : DencoderBase<T>(stray_ok, nondeterministic) {}
   void encode(bufferlist& out, uint64_t features) override {
     out.clear();
-    using ceph::encode;
-    encode(*this->m_object, out);
+    ::encode(*this->m_object, out);
   }
 };
 
@@ -189,8 +187,7 @@ public:
     : DencoderBase<T>(stray_ok, nondeterministic) {}
   void encode(bufferlist& out, uint64_t features) override {
     out.clear();
-    using ceph::encode;
-    encode(*(this->m_object), out, features);
+    ::encode(*(this->m_object), out, features);
   }
 };
 
