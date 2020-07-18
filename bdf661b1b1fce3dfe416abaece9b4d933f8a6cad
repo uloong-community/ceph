@@ -1,0 +1,12 @@
+  * Re-instate 32bit architectures.
+    - d/control: Switch back to linux-any
+    - d/p/misc-32-bit-fixes.patch: Misc fixes for compilation
+      failures under 32 bit architectures.
+    - d/rules: Disable SPDK integration under i386.
+  * Repack upstream tarball, excluding non-DFSG sources (LP: #1750848):
+    - d/copyright: Purge upstream tarball of minified js files, which
+      are neither shipped in binaries or required for package build.
+    - d/watch: Add dversionmangle for +dfsg\d version suffix.
+  * d/control,rules: Drop requirement for gcc-7 for arm64.
+  * d/ceph-osd.udev: Add udev rules for sample LVM layout for OSD's,
+    ensuring that LV's have ceph:ceph ownership (LP: #1767087).
