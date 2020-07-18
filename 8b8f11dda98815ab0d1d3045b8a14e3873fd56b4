@@ -1,0 +1,5 @@
+  * New upstream release:
+    - d/p/pthread_linking.patch: Dropped - included upstream.
+    - Refreshed remaining patches.
+    - Re-sync with relevant packaging changes from upstream.
+  * d/control,rules: Use google-perftools on all archs.
