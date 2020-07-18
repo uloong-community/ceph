@@ -80,13 +80,13 @@ class MMDSSlaveRequest : public Message {
 
     case OP_DROPLOCKS: return "drop_locks";
 
-    case OP_RENAMENOTIFY: return "reame_notify";
+    case OP_RENAMENOTIFY: return "rename_notify";
     case OP_RENAMENOTIFYACK: return "rename_notify_ack";
 
     case OP_ABORT: return "abort";
       //case OP_COMMIT: return "commit";
 
-    default: assert(0); return 0;
+    default: ceph_abort(); return 0;
     }
   }
 
@@ -96,10 +96,12 @@ class MMDSSlaveRequest : public Message {
   __s16 op;
   __u16 flags;
 
-  static const unsigned FLAG_NONBLOCK	= 1;
-  static const unsigned FLAG_WOULDBLOCK	= 2;
-  static const unsigned FLAG_NOTJOURNALED = 4;
-  static const unsigned FLAG_EROFS = 8;
+  static const unsigned FLAG_NONBLOCK	=	1<<0;
+  static const unsigned FLAG_WOULDBLOCK	=	1<<1;
+  static const unsigned FLAG_NOTJOURNALED =	1<<2;
+  static const unsigned FLAG_EROFS =		1<<3;
+  static const unsigned FLAG_ABORT =		1<<4;
+  static const unsigned FLAG_INTERRUPTED =	1<<5;
 
   // for locking
   __u16 lock_type;  // lock object type
@@ -115,10 +117,12 @@ class MMDSSlaveRequest : public Message {
   set<mds_rank_t> witnesses;
   bufferlist inode_export;
   version_t inode_export_v;
-  bufferlist srci_replica;
+  mds_rank_t srcdn_auth;
   utime_t op_stamp;
 
-  bufferlist stray;  // stray dir + dentry
+  bufferlist straybl;  // stray dir + dentry
+  bufferlist srci_snapbl;
+  bufferlist desti_snapbl;
 
 public:
   metareqid_t get_reqid() { return reqid; }
@@ -139,8 +143,13 @@ public:
   bool is_not_journaled() { return (flags & FLAG_NOTJOURNALED); }
   void mark_error_rofs() { flags |= FLAG_EROFS; }
   bool is_error_rofs() { return (flags & FLAG_EROFS); }
+  bool is_abort() { return (flags & FLAG_ABORT); }
+  void mark_abort() { flags |= FLAG_ABORT; }
+  bool is_interrupted() { return (flags & FLAG_INTERRUPTED); }
+  void mark_interrupted() { flags |= FLAG_INTERRUPTED; }
 
   void set_lock_type(int t) { lock_type = t; }
+  bufferlist& get_lock_data() { return inode_export; }
 
 
   // ----
@@ -148,49 +157,54 @@ public:
   MMDSSlaveRequest(metareqid_t ri, __u32 att, int o) : 
     Message(MSG_MDS_SLAVE_REQUEST),
     reqid(ri), attempt(att), op(o), flags(0), lock_type(0),
-    inode_export_v(0) { }
+    inode_export_v(0), srcdn_auth(MDS_RANK_NONE) { }
 private:
-  ~MMDSSlaveRequest() {}
+  ~MMDSSlaveRequest() override {}
 
 public:
-  void encode_payload(uint64_t features) {
-    ::encode(reqid, payload);
-    ::encode(attempt, payload);
-    ::encode(op, payload);
-    ::encode(flags, payload);
-    ::encode(lock_type, payload);
-    ::encode(object_info, payload);
-    ::encode(authpins, payload);
-    ::encode(srcdnpath, payload);
-    ::encode(destdnpath, payload);
-    ::encode(witnesses, payload);
-    ::encode(op_stamp, payload);
-    ::encode(inode_export, payload);
-    ::encode(inode_export_v, payload);
-    ::encode(srci_replica, payload);
-    ::encode(stray, payload);
+  void encode_payload(uint64_t features) override {
+    using ceph::encode;
+    encode(reqid, payload);
+    encode(attempt, payload);
+    encode(op, payload);
+    encode(flags, payload);
+    encode(lock_type, payload);
+    encode(object_info, payload);
+    encode(authpins, payload);
+    encode(srcdnpath, payload);
+    encode(destdnpath, payload);
+    encode(witnesses, payload);
+    encode(op_stamp, payload);
+    encode(inode_export, payload);
+    encode(inode_export_v, payload);
+    encode(srcdn_auth, payload);
+    encode(straybl, payload);
+    encode(srci_snapbl, payload);
+    encode(desti_snapbl, payload);
   }
-  void decode_payload() {
+  void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    ::decode(reqid, p);
-    ::decode(attempt, p);
-    ::decode(op, p);
-    ::decode(flags, p);
-    ::decode(lock_type, p);
-    ::decode(object_info, p);
-    ::decode(authpins, p);
-    ::decode(srcdnpath, p);
-    ::decode(destdnpath, p);
-    ::decode(witnesses, p);
-    ::decode(op_stamp, p);
-    ::decode(inode_export, p);
-    ::decode(inode_export_v, p);
-    ::decode(srci_replica, p);
-    ::decode(stray, p);
+    decode(reqid, p);
+    decode(attempt, p);
+    decode(op, p);
+    decode(flags, p);
+    decode(lock_type, p);
+    decode(object_info, p);
+    decode(authpins, p);
+    decode(srcdnpath, p);
+    decode(destdnpath, p);
+    decode(witnesses, p);
+    decode(op_stamp, p);
+    decode(inode_export, p);
+    decode(inode_export_v, p);
+    decode(srcdn_auth, p);
+    decode(straybl, p);
+    decode(srci_snapbl, p);
+    decode(desti_snapbl, p);
   }
 
-  const char *get_type_name() const { return "slave_request"; }
-  void print(ostream& out) const {
+  const char *get_type_name() const override { return "slave_request"; }
+  void print(ostream& out) const override {
     out << "slave_request(" << reqid
 	<< "." << attempt
 	<< " " << get_opname(op) 

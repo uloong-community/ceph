@@ -1,7 +1,7 @@
-//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under the BSD-style license found in the
-//  LICENSE file in the root directory of this source tree. An additional grant
-//  of patent rights can be found in the PATENTS file in the same directory.
+//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  This source code is licensed under both the GPLv2 (found in the
+//  COPYING file in the root directory) and Apache 2.0 License
+//  (found in the LICENSE.Apache file in the root directory).
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -10,10 +10,11 @@
 #include "db/version_edit.h"
 
 #include "db/version_set.h"
+#include "rocksdb/slice.h"
 #include "util/coding.h"
 #include "util/event_logger.h"
+#include "util/string_util.h"
 #include "util/sync_point.h"
-#include "rocksdb/slice.h"
 
 namespace rocksdb {
 
@@ -29,6 +30,7 @@ enum Tag {
   kNewFile = 7,
   // 8 was used for large value refs
   kPrevLogNumber = 9,
+  kDeletedLogNumber = 10,
 
   // these are new formats divergent from open source leveldb
   kNewFile2 = 100,
@@ -43,6 +45,11 @@ enum Tag {
 enum CustomTag {
   kTerminate = 1,  // The end of customized fields
   kNeedCompaction = 2,
+  // Since Manifest is not entirely currently forward-compatible, and the only
+  // forward-compatbile part is the CutsomtTag of kNewFile, we currently encode
+  // kDeletedLogNumber as part of a CustomTag as a hack. This should be removed
+  // when manifest becomes forward-comptabile.
+  kDeletedLogNumberHack = 3,
   kPathId = 65,
 };
 // If this bit for the custom tag is set, opening DB should fail if
@@ -62,12 +69,14 @@ void VersionEdit::Clear() {
   last_sequence_ = 0;
   next_file_number_ = 0;
   max_column_family_ = 0;
+  deleted_log_number_ = 0;
   has_comparator_ = false;
   has_log_number_ = false;
   has_prev_log_number_ = false;
   has_next_file_number_ = false;
   has_last_sequence_ = false;
   has_max_column_family_ = false;
+  has_deleted_log_number_ = false;
   deleted_files_.clear();
   new_files_.clear();
   column_family_ = 0;
@@ -82,30 +91,42 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
     PutLengthPrefixedSlice(dst, comparator_);
   }
   if (has_log_number_) {
-    PutVarint32(dst, kLogNumber);
-    PutVarint64(dst, log_number_);
+    PutVarint32Varint64(dst, kLogNumber, log_number_);
   }
   if (has_prev_log_number_) {
-    PutVarint32(dst, kPrevLogNumber);
-    PutVarint64(dst, prev_log_number_);
+    PutVarint32Varint64(dst, kPrevLogNumber, prev_log_number_);
   }
   if (has_next_file_number_) {
-    PutVarint32(dst, kNextFileNumber);
-    PutVarint64(dst, next_file_number_);
+    PutVarint32Varint64(dst, kNextFileNumber, next_file_number_);
   }
   if (has_last_sequence_) {
-    PutVarint32(dst, kLastSequence);
-    PutVarint64(dst, last_sequence_);
+    PutVarint32Varint64(dst, kLastSequence, last_sequence_);
   }
   if (has_max_column_family_) {
-    PutVarint32(dst, kMaxColumnFamily);
-    PutVarint32(dst, max_column_family_);
+    PutVarint32Varint32(dst, kMaxColumnFamily, max_column_family_);
+  }
+  if (has_deleted_log_number_) {
+    // TODO(myabandeh): uncomment me when manifest is forward-compatible
+    // PutVarint32Varint64(dst, kDeletedLogNumber, deleted_log_number_);
+    // Since currently manifest is not forward compatible we encode this entry
+    // disguised as a kNewFile4 entry which has forward-compatible extensions.
+    PutVarint32(dst, kNewFile4);
+    PutVarint32Varint64(dst, 0u, 0ull); // level and number
+    PutVarint64(dst, 0ull); // file size
+    InternalKey dummy_key(Slice("dummy_key"), 0ull, ValueType::kTypeValue);
+    PutLengthPrefixedSlice(dst, dummy_key.Encode()); // smallest
+    PutLengthPrefixedSlice(dst, dummy_key.Encode()); // largest
+    PutVarint64Varint64(dst, 0ull, 0ull); // smallest_seqno and largerst
+    PutVarint32(dst, CustomTag::kDeletedLogNumberHack);
+    std::string buf;
+    PutFixed64(&buf, deleted_log_number_);
+    PutLengthPrefixedSlice(dst, Slice(buf));
+    PutVarint32(dst, CustomTag::kTerminate);
   }
 
   for (const auto& deleted : deleted_files_) {
-    PutVarint32(dst, kDeletedFile);
-    PutVarint32(dst, deleted.first /* level */);
-    PutVarint64(dst, deleted.second /* file number */);
+    PutVarint32Varint32Varint64(dst, kDeletedFile, deleted.first /* level */,
+                                deleted.second /* file number */);
   }
 
   for (size_t i = 0; i < new_files_.size(); i++) {
@@ -124,8 +145,7 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
     } else {
       PutVarint32(dst, kNewFile3);
     }
-    PutVarint32(dst, new_files_[i].first);  // level
-    PutVarint64(dst, f.fd.GetNumber());
+    PutVarint32Varint64(dst, new_files_[i].first /* level */, f.fd.GetNumber());
     if (f.fd.GetPathId() != 0 && !has_customized_fields) {
       // kNewFile3
       PutVarint32(dst, f.fd.GetPathId());
@@ -133,8 +153,7 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
     PutVarint64(dst, f.fd.GetFileSize());
     PutLengthPrefixedSlice(dst, f.smallest.Encode());
     PutLengthPrefixedSlice(dst, f.largest.Encode());
-    PutVarint64(dst, f.smallest_seqno);
-    PutVarint64(dst, f.largest_seqno);
+    PutVarint64Varint64(dst, f.smallest_seqno, f.largest_seqno);
     if (has_customized_fields) {
       // Customized fields' format:
       // +-----------------------------+
@@ -181,8 +200,7 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
 
   // 0 is default and does not need to be explicitly written
   if (column_family_ != 0) {
-    PutVarint32(dst, kColumnFamily);
-    PutVarint32(dst, column_family_);
+    PutVarint32Varint32(dst, kColumnFamily, column_family_);
   }
 
   if (is_column_family_add_) {
@@ -206,7 +224,7 @@ static bool GetInternalKey(Slice* input, InternalKey* dst) {
   }
 }
 
-bool VersionEdit::GetLevel(Slice* input, int* level, const char** msg) {
+bool VersionEdit::GetLevel(Slice* input, int* level, const char** /*msg*/) {
   uint32_t v;
   if (GetVarint32(input, &v)) {
     *level = v;
@@ -226,6 +244,10 @@ const char* VersionEdit::DecodeNewFile4From(Slice* input) {
   uint64_t number;
   uint32_t path_id = 0;
   uint64_t file_size;
+  // Since this is the only forward-compatible part of the code, we hack new
+  // extension into this record. When we do, we set this boolean to distinguish
+  // the record from the normal NewFile records.
+  bool this_is_not_a_new_file_record = false;
   if (GetLevel(input, &level, &msg) && GetVarint64(input, &number) &&
       GetVarint64(input, &file_size) && GetInternalKey(input, &f.smallest) &&
       GetInternalKey(input, &f.largest) &&
@@ -260,6 +282,15 @@ const char* VersionEdit::DecodeNewFile4From(Slice* input) {
           }
           f.marked_for_compaction = (field[0] == 1);
           break;
+        case kDeletedLogNumberHack:
+          // This is a hack to encode kDeletedLogNumber in a forward-compatbile
+          // fashion.
+          this_is_not_a_new_file_record = true;
+          if (!GetFixed64(&field, &deleted_log_number_)) {
+            return "deleted log number malformatted";
+          }
+          has_deleted_log_number_ = true;
+          break;
         default:
           if ((custom_tag & kCustomTagNonSafeIgnoreMask) != 0) {
             // Should not proceed if cannot understand it
@@ -270,6 +301,10 @@ const char* VersionEdit::DecodeNewFile4From(Slice* input) {
     }
   } else {
     return "new-file4 entry";
+  }
+  if (this_is_not_a_new_file_record) {
+    // Since this has nothing to do with NewFile, return immediately.
+    return nullptr;
   }
   f.fd = FileDescriptor(number, path_id, file_size);
   new_files_.push_back(std::make_pair(level, f));
@@ -336,6 +371,14 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
           has_max_column_family_ = true;
         } else {
           msg = "max column family";
+        }
+        break;
+
+      case kDeletedLogNumber:
+        if (GetVarint64(&input, &deleted_log_number_)) {
+          has_deleted_log_number_ = true;
+        } else {
+          msg = "deleted log number";
         }
         break;
 
@@ -521,6 +564,10 @@ std::string VersionEdit::DebugString(bool hex_key) const {
     r.append("\n  MaxColumnFamily: ");
     AppendNumberTo(&r, max_column_family_);
   }
+  if (has_deleted_log_number_) {
+    r.append("\n  DeletedLogNumber: ");
+    AppendNumberTo(&r, deleted_log_number_);
+  }
   r.append("\n}\n");
   return r;
 }
@@ -589,6 +636,9 @@ std::string VersionEdit::DebugJSON(int edit_num, bool hex_key) const {
   }
   if (has_max_column_family_) {
     jw << "MaxColumnFamily" << max_column_family_;
+  }
+  if (has_deleted_log_number_) {
+    jw << "DeletedLogNumber" << deleted_log_number_;
   }
 
   jw.EndObject();

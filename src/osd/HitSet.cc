@@ -13,6 +13,7 @@
  */
 
 #include "HitSet.h"
+#include "common/Formatter.h"
 
 // -- HitSet --
 
@@ -44,12 +45,12 @@ HitSet::HitSet(const HitSet::Params& params)
 void HitSet::encode(bufferlist &bl) const
 {
   ENCODE_START(1, 1, bl);
-  ::encode(sealed, bl);
+  encode(sealed, bl);
   if (impl) {
-    ::encode((__u8)impl->get_type(), bl);
+    encode((__u8)impl->get_type(), bl);
     impl->encode(bl);
   } else {
-    ::encode((__u8)TYPE_NONE, bl);
+    encode((__u8)TYPE_NONE, bl);
   }
   ENCODE_FINISH(bl);
 }
@@ -57,9 +58,9 @@ void HitSet::encode(bufferlist &bl) const
 void HitSet::decode(bufferlist::iterator &bl)
 {
   DECODE_START(1, bl);
-  ::decode(sealed, bl);
+  decode(sealed, bl);
   __u8 type;
-  ::decode(type, bl);
+  decode(type, bl);
   switch ((impl_type_t)type) {
   case TYPE_EXPLICIT_HASH:
     impl.reset(new ExplicitHashHitSet);
@@ -137,10 +138,10 @@ void HitSet::Params::encode(bufferlist &bl) const
 {
   ENCODE_START(1, 1, bl);
   if (impl) {
-    ::encode((__u8)impl->get_type(), bl);
+    encode((__u8)impl->get_type(), bl);
     impl->encode(bl);
   } else {
-    ::encode((__u8)TYPE_NONE, bl);
+    encode((__u8)TYPE_NONE, bl);
   }
   ENCODE_FINISH(bl);
 }
@@ -170,7 +171,7 @@ void HitSet::Params::decode(bufferlist::iterator &bl)
 {
   DECODE_START(1, bl);
   __u8 type;
-  ::decode(type, bl);
+  decode(type, bl);
   if (!create_impl((impl_type_t)type))
     throw buffer::malformed_input("unrecognized HitMap type");
   if (impl)
@@ -212,4 +213,40 @@ ostream& operator<<(ostream& out, const HitSet::Params& p) {
   }
   out << "}";
   return out;
+}
+
+
+void ExplicitHashHitSet::dump(Formatter *f) const {
+  f->dump_unsigned("insert_count", count);
+  f->open_array_section("hash_set");
+  for (ceph::unordered_set<uint32_t>::const_iterator p = hits.begin();
+       p != hits.end();
+       ++p)
+    f->dump_unsigned("hash", *p);
+  f->close_section();
+}
+
+void ExplicitObjectHitSet::dump(Formatter *f) const {
+  f->dump_unsigned("insert_count", count);
+  f->open_array_section("set");
+  for (ceph::unordered_set<hobject_t>::const_iterator p = hits.begin();
+       p != hits.end();
+       ++p) {
+    f->open_object_section("object");
+    p->dump(f);
+    f->close_section();
+  }
+  f->close_section();
+}
+
+void BloomHitSet::Params::dump(Formatter *f) const {
+  f->dump_float("false_positive_probability", get_fpp());
+  f->dump_int("target_size", target_size);
+  f->dump_int("seed", seed);
+}
+
+void BloomHitSet::dump(Formatter *f) const {
+  f->open_object_section("bloom_filter");
+  bloom.dump(f);
+  f->close_section();
 }

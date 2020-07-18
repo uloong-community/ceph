@@ -73,11 +73,18 @@ public:
   void got_journaled_agree(version_t tid, LogSegment *ls);
   void got_journaled_ack(version_t tid);
 
-  bool has_committed(version_t tid) {
+  bool has_committed(version_t tid) const {
     return pending_commit.count(tid) == 0;
   }
   void wait_for_ack(version_t tid, MDSInternalContextBase *c) {
     ack_waiters[tid].push_back(c);
+  }
+
+  set<version_t> get_journaled_tids() const {
+    set<version_t> tids;
+    for (auto p : pending_commit)
+      tids.insert(p.first);
+    return tids;
   }
 
   void handle_mds_failure(mds_rank_t mds);
@@ -85,6 +92,8 @@ public:
   // child must implement
   virtual void resend_queries() = 0;
   virtual void handle_query_result(MMDSTableRequest *m) = 0;
+  virtual void handle_notify_prep(MMDSTableRequest *m) = 0;
+  virtual void notify_commit(version_t tid) = 0;
 
   // and friendly front-end for _prepare.
 

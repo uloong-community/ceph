@@ -1,10 +1,12 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
-#include "librbd/WatchNotifyTypes.h"
+#include "cls/rbd/cls_rbd_types.h"
+#include "common/Formatter.h"
 #include "include/assert.h"
 #include "include/stringify.h"
-#include "common/Formatter.h"
+#include "librbd/WatchNotifyTypes.h"
+#include "librbd/watcher/Utils.h"
 
 namespace librbd {
 namespace watch_notify {
@@ -19,33 +21,12 @@ public:
   }
 };
 
-class EncodePayloadVisitor : public boost::static_visitor<void> {
+class GetNotifyOpVisitor  : public boost::static_visitor<NotifyOp> {
 public:
-  explicit EncodePayloadVisitor(bufferlist &bl) : m_bl(bl) {}
-
   template <typename Payload>
-  inline void operator()(const Payload &payload) const {
-    ::encode(static_cast<uint32_t>(Payload::NOTIFY_OP), m_bl);
-    payload.encode(m_bl);
+  NotifyOp operator()(const Payload &payload) const {
+    return Payload::NOTIFY_OP;
   }
-
-private:
-  bufferlist &m_bl;
-};
-
-class DecodePayloadVisitor : public boost::static_visitor<void> {
-public:
-  DecodePayloadVisitor(__u8 version, bufferlist::iterator &iter)
-    : m_version(version), m_iter(iter) {}
-
-  template <typename Payload>
-  inline void operator()(Payload &payload) const {
-    payload.decode(m_version, m_iter);
-  }
-
-private:
-  __u8 m_version;
-  bufferlist::iterator &m_iter;
 };
 
 class DumpPayloadVisitor : public boost::static_visitor<void> {
@@ -63,31 +44,18 @@ private:
   ceph::Formatter *m_formatter;
 };
 
-}
-
-void ClientId::encode(bufferlist &bl) const {
-  ::encode(gid, bl);
-  ::encode(handle, bl);
-}
-
-void ClientId::decode(bufferlist::iterator &iter) {
-  ::decode(gid, iter);
-  ::decode(handle, iter);
-}
-
-void ClientId::dump(Formatter *f) const {
-  f->dump_unsigned("gid", gid);
-  f->dump_unsigned("handle", handle);
-}
+} // anonymous namespace
 
 void AsyncRequestId::encode(bufferlist &bl) const {
-  ::encode(client_id, bl);
-  ::encode(request_id, bl);
+  using ceph::encode;
+  encode(client_id, bl);
+  encode(request_id, bl);
 }
 
 void AsyncRequestId::decode(bufferlist::iterator &iter) {
-  ::decode(client_id, iter);
-  ::decode(request_id, iter);
+  using ceph::decode;
+  decode(client_id, iter);
+  decode(request_id, iter);
 }
 
 void AsyncRequestId::dump(Formatter *f) const {
@@ -98,12 +66,14 @@ void AsyncRequestId::dump(Formatter *f) const {
 }
 
 void AcquiredLockPayload::encode(bufferlist &bl) const {
-  ::encode(client_id, bl);
+  using ceph::encode;
+  encode(client_id, bl);
 }
 
 void AcquiredLockPayload::decode(__u8 version, bufferlist::iterator &iter) {
+  using ceph::decode;
   if (version >= 2) {
-    ::decode(client_id, iter);
+    decode(client_id, iter);
   }
 }
 
@@ -114,12 +84,14 @@ void AcquiredLockPayload::dump(Formatter *f) const {
 }
 
 void ReleasedLockPayload::encode(bufferlist &bl) const {
-  ::encode(client_id, bl);
+  using ceph::encode;
+  encode(client_id, bl);
 }
 
 void ReleasedLockPayload::decode(__u8 version, bufferlist::iterator &iter) {
+  using ceph::decode;
   if (version >= 2) {
-    ::decode(client_id, iter);
+    decode(client_id, iter);
   }
 }
 
@@ -130,16 +102,18 @@ void ReleasedLockPayload::dump(Formatter *f) const {
 }
 
 void RequestLockPayload::encode(bufferlist &bl) const {
-  ::encode(client_id, bl);
-  ::encode(force, bl);
+  using ceph::encode;
+  encode(client_id, bl);
+  encode(force, bl);
 }
 
 void RequestLockPayload::decode(__u8 version, bufferlist::iterator &iter) {
+  using ceph::decode;
   if (version >= 2) {
-    ::decode(client_id, iter);
+    decode(client_id, iter);
   }
   if (version >= 3) {
-    ::decode(force, iter);
+    decode(force, iter);
   }
 }
 
@@ -160,11 +134,13 @@ void HeaderUpdatePayload::dump(Formatter *f) const {
 }
 
 void AsyncRequestPayloadBase::encode(bufferlist &bl) const {
-  ::encode(async_request_id, bl);
+  using ceph::encode;
+  encode(async_request_id, bl);
 }
 
 void AsyncRequestPayloadBase::decode(__u8 version, bufferlist::iterator &iter) {
-  ::decode(async_request_id, iter);
+  using ceph::decode;
+  decode(async_request_id, iter);
 }
 
 void AsyncRequestPayloadBase::dump(Formatter *f) const {
@@ -174,15 +150,17 @@ void AsyncRequestPayloadBase::dump(Formatter *f) const {
 }
 
 void AsyncProgressPayload::encode(bufferlist &bl) const {
+  using ceph::encode;
   AsyncRequestPayloadBase::encode(bl);
-  ::encode(offset, bl);
-  ::encode(total, bl);
+  encode(offset, bl);
+  encode(total, bl);
 }
 
 void AsyncProgressPayload::decode(__u8 version, bufferlist::iterator &iter) {
+  using ceph::decode;
   AsyncRequestPayloadBase::decode(version, iter);
-  ::decode(offset, iter);
-  ::decode(total, iter);
+  decode(offset, iter);
+  decode(total, iter);
 }
 
 void AsyncProgressPayload::dump(Formatter *f) const {
@@ -192,13 +170,15 @@ void AsyncProgressPayload::dump(Formatter *f) const {
 }
 
 void AsyncCompletePayload::encode(bufferlist &bl) const {
+  using ceph::encode;
   AsyncRequestPayloadBase::encode(bl);
-  ::encode(result, bl);
+  encode(result, bl);
 }
 
 void AsyncCompletePayload::decode(__u8 version, bufferlist::iterator &iter) {
+  using ceph::decode;
   AsyncRequestPayloadBase::decode(version, iter);
-  ::decode(result, iter);
+  decode(result, iter);
 }
 
 void AsyncCompletePayload::dump(Formatter *f) const {
@@ -207,39 +187,72 @@ void AsyncCompletePayload::dump(Formatter *f) const {
 }
 
 void ResizePayload::encode(bufferlist &bl) const {
-  ::encode(size, bl);
+  using ceph::encode;
+  encode(size, bl);
   AsyncRequestPayloadBase::encode(bl);
+  encode(allow_shrink, bl);
 }
 
 void ResizePayload::decode(__u8 version, bufferlist::iterator &iter) {
-  ::decode(size, iter);
+  using ceph::decode;
+  decode(size, iter);
   AsyncRequestPayloadBase::decode(version, iter);
+
+  if (version >= 4) {
+    decode(allow_shrink, iter);
+  }
 }
 
 void ResizePayload::dump(Formatter *f) const {
   f->dump_unsigned("size", size);
+  f->dump_bool("allow_shrink", allow_shrink);
   AsyncRequestPayloadBase::dump(f);
 }
 
 void SnapPayloadBase::encode(bufferlist &bl) const {
-  ::encode(snap_name, bl);
+  using ceph::encode;
+  encode(snap_name, bl);
+  encode(snap_namespace, bl);
 }
 
 void SnapPayloadBase::decode(__u8 version, bufferlist::iterator &iter) {
-  ::decode(snap_name, iter);
+  using ceph::decode;
+  decode(snap_name, iter);
+  if (version >= 6) {
+    decode(snap_namespace, iter);
+  }
 }
 
 void SnapPayloadBase::dump(Formatter *f) const {
   f->dump_string("snap_name", snap_name);
+  snap_namespace.dump(f);
+}
+
+void SnapCreatePayload::encode(bufferlist &bl) const {
+  SnapPayloadBase::encode(bl);
+}
+
+void SnapCreatePayload::decode(__u8 version, bufferlist::iterator &iter) {
+  using ceph::decode;
+  SnapPayloadBase::decode(version, iter);
+  if (version == 5) {
+    decode(snap_namespace, iter);
+  }
+}
+
+void SnapCreatePayload::dump(Formatter *f) const {
+  SnapPayloadBase::dump(f);
 }
 
 void SnapRenamePayload::encode(bufferlist &bl) const {
-  ::encode(snap_id, bl);
+  using ceph::encode;
+  encode(snap_id, bl);
   SnapPayloadBase::encode(bl);
 }
 
 void SnapRenamePayload::decode(__u8 version, bufferlist::iterator &iter) {
-  ::decode(snap_id, iter);
+  using ceph::decode;
+  decode(snap_id, iter);
   SnapPayloadBase::decode(version, iter);
 }
 
@@ -249,19 +262,38 @@ void SnapRenamePayload::dump(Formatter *f) const {
 }
 
 void RenamePayload::encode(bufferlist &bl) const {
-  ::encode(image_name, bl);
+  using ceph::encode;
+  encode(image_name, bl);
 }
 
 void RenamePayload::decode(__u8 version, bufferlist::iterator &iter) {
-  ::decode(image_name, iter);
+  using ceph::decode;
+  decode(image_name, iter);
 }
 
 void RenamePayload::dump(Formatter *f) const {
   f->dump_string("image_name", image_name);
 }
 
+void UpdateFeaturesPayload::encode(bufferlist &bl) const {
+  using ceph::encode;
+  encode(features, bl);
+  encode(enabled, bl);
+}
+
+void UpdateFeaturesPayload::decode(__u8 version, bufferlist::iterator &iter) {
+  using ceph::decode;
+  decode(features, iter);
+  decode(enabled, iter);
+}
+
+void UpdateFeaturesPayload::dump(Formatter *f) const {
+  f->dump_unsigned("features", features);
+  f->dump_bool("enabled", enabled);
+}
+
 void UnknownPayload::encode(bufferlist &bl) const {
-  assert(false);
+  ceph_abort();
 }
 
 void UnknownPayload::decode(__u8 version, bufferlist::iterator &iter) {
@@ -275,8 +307,8 @@ bool NotifyMessage::check_for_refresh() const {
 }
 
 void NotifyMessage::encode(bufferlist& bl) const {
-  ENCODE_START(3, 1, bl);
-  boost::apply_visitor(EncodePayloadVisitor(bl), payload);
+  ENCODE_START(6, 1, bl);
+  boost::apply_visitor(watcher::util::EncodePayloadVisitor(bl), payload);
   ENCODE_FINISH(bl);
 }
 
@@ -284,7 +316,7 @@ void NotifyMessage::decode(bufferlist::iterator& iter) {
   DECODE_START(1, iter);
 
   uint32_t notify_op;
-  ::decode(notify_op, iter);
+  decode(notify_op, iter);
 
   // select the correct payload variant based upon the encoded op
   switch (notify_op) {
@@ -333,17 +365,24 @@ void NotifyMessage::decode(bufferlist::iterator& iter) {
   case NOTIFY_OP_RENAME:
     payload = RenamePayload();
     break;
+  case NOTIFY_OP_UPDATE_FEATURES:
+    payload = UpdateFeaturesPayload();
+    break;
   default:
     payload = UnknownPayload();
     break;
   }
 
-  apply_visitor(DecodePayloadVisitor(struct_v, iter), payload);
+  apply_visitor(watcher::util::DecodePayloadVisitor(struct_v, iter), payload);
   DECODE_FINISH(iter);
 }
 
 void NotifyMessage::dump(Formatter *f) const {
   apply_visitor(DumpPayloadVisitor(f), payload);
+}
+
+NotifyOp NotifyMessage::get_notify_op() const {
+  return apply_visitor(GetNotifyOpVisitor(), payload);
 }
 
 void NotifyMessage::generate_test_instances(std::list<NotifyMessage *> &o) {
@@ -354,24 +393,26 @@ void NotifyMessage::generate_test_instances(std::list<NotifyMessage *> &o) {
   o.push_back(new NotifyMessage(AsyncProgressPayload(AsyncRequestId(ClientId(0, 1), 2), 3, 4)));
   o.push_back(new NotifyMessage(AsyncCompletePayload(AsyncRequestId(ClientId(0, 1), 2), 3)));
   o.push_back(new NotifyMessage(FlattenPayload(AsyncRequestId(ClientId(0, 1), 2))));
-  o.push_back(new NotifyMessage(ResizePayload(123, AsyncRequestId(ClientId(0, 1), 2))));
-  o.push_back(new NotifyMessage(SnapCreatePayload("foo")));
-  o.push_back(new NotifyMessage(SnapRemovePayload("foo")));
-  o.push_back(new NotifyMessage(SnapProtectPayload("foo")));
-  o.push_back(new NotifyMessage(SnapUnprotectPayload("foo")));
+  o.push_back(new NotifyMessage(ResizePayload(123, true, AsyncRequestId(ClientId(0, 1), 2))));
+  o.push_back(new NotifyMessage(SnapCreatePayload(cls::rbd::UserSnapshotNamespace(),
+						  "foo")));
+  o.push_back(new NotifyMessage(SnapRemovePayload(cls::rbd::UserSnapshotNamespace(), "foo")));
+  o.push_back(new NotifyMessage(SnapProtectPayload(cls::rbd::UserSnapshotNamespace(), "foo")));
+  o.push_back(new NotifyMessage(SnapUnprotectPayload(cls::rbd::UserSnapshotNamespace(), "foo")));
   o.push_back(new NotifyMessage(RebuildObjectMapPayload(AsyncRequestId(ClientId(0, 1), 2))));
   o.push_back(new NotifyMessage(RenamePayload("foo")));
+  o.push_back(new NotifyMessage(UpdateFeaturesPayload(1, true)));
 }
 
 void ResponseMessage::encode(bufferlist& bl) const {
   ENCODE_START(1, 1, bl);
-  ::encode(result, bl);
+  encode(result, bl);
   ENCODE_FINISH(bl);
 }
 
 void ResponseMessage::decode(bufferlist::iterator& iter) {
   DECODE_START(1, iter);
-  ::decode(result, iter);
+  decode(result, iter);
   DECODE_FINISH(iter);
 }
 
@@ -382,9 +423,6 @@ void ResponseMessage::dump(Formatter *f) const {
 void ResponseMessage::generate_test_instances(std::list<ResponseMessage *> &o) {
   o.push_back(new ResponseMessage(1));
 }
-
-} // namespace watch_notify
-} // namespace librbd
 
 std::ostream &operator<<(std::ostream &out,
                          const librbd::watch_notify::NotifyOp &op) {
@@ -436,16 +474,13 @@ std::ostream &operator<<(std::ostream &out,
   case NOTIFY_OP_RENAME:
     out << "Rename";
     break;
+  case NOTIFY_OP_UPDATE_FEATURES:
+    out << "UpdateFeatures";
+    break;
   default:
     out << "Unknown (" << static_cast<uint32_t>(op) << ")";
     break;
   }
-  return out;
-}
-
-std::ostream &operator<<(std::ostream &out,
-                         const librbd::watch_notify::ClientId &client_id) {
-  out << "[" << client_id.gid << "," << client_id.handle << "]";
   return out;
 }
 
@@ -455,3 +490,5 @@ std::ostream &operator<<(std::ostream &out,
       << request.request_id << "]";
   return out;
 }
+} // namespace watch_notify
+} // namespace librbd

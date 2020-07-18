@@ -25,17 +25,16 @@
 
 #include "messages/MLock.h"
 
+#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << dir->cache->mds->get_nodeid() << ".cache.den(" << dir->dirfrag() << " " << name << ") "
 
 
-ostream& CDentry::print_db_line_prefix(ostream& out) 
+ostream& CDentry::print_db_line_prefix(ostream& out)
 {
-  return out << ceph_clock_now(g_ceph_context) << " mds." << dir->cache->mds->get_nodeid() << ".cache.den(" << dir->ino() << " " << name << ") ";
+  return out << ceph_clock_now() << " mds." << dir->cache->mds->get_nodeid() << ".cache.den(" << dir->ino() << " " << name << ") ";
 }
-
-boost::pool<> CDentry::pool(sizeof(CDentry));
 
 LockType CDentry::lock_type(CEPH_LOCK_DN);
 LockType CDentry::versionlock_type(CEPH_LOCK_DVERSION);
@@ -87,9 +86,19 @@ ostream& operator<<(ostream& out, const CDentry& dn)
   if (dn.is_auth_pinned())
     out << " ap=" << dn.get_num_auth_pins() << "+" << dn.get_num_nested_auth_pins();
 
-  out << " inode=" << dn.get_linkage()->get_inode();
+  {
+    const CInode *inode = dn.get_linkage()->get_inode();
+    out << " ino=";
+     if (inode) {
+       out << inode->ino();
+     } else {
+       out << "(nil)";
+     }
+  }
 
-  if (dn.is_new()) out << " state=new";
+  out << " state=" << dn.get_state();
+  if (dn.is_new()) out << "|new";
+  if (dn.state_test(CDentry::STATE_BOTTOMLRU)) out << "|bottomlru";
 
   if (dn.get_num_ref()) {
     out << " |";
@@ -148,7 +157,7 @@ void CDentry::add_waiter(uint64_t tag, MDSInternalContextBase *c)
 version_t CDentry::pre_dirty(version_t min)
 {
   projected_version = dir->pre_dirty(min);
-  dout(10) << " pre_dirty " << *this << dendl;
+  dout(10) << __func__ << " " << *this << dendl;
   return projected_version;
 }
 
@@ -158,8 +167,9 @@ void CDentry::_mark_dirty(LogSegment *ls)
   // state+pin
   if (!state_test(STATE_DIRTY)) {
     state_set(STATE_DIRTY);
-    dir->inc_num_dirty();
     get(PIN_DIRTY);
+    dir->inc_num_dirty();
+    dir->dirty_dentries.push_back(&item_dir_dirty);
     assert(ls);
   }
   if (ls) 
@@ -168,7 +178,7 @@ void CDentry::_mark_dirty(LogSegment *ls)
 
 void CDentry::mark_dirty(version_t pv, LogSegment *ls) 
 {
-  dout(10) << " mark_dirty " << *this << dendl;
+  dout(10) << __func__ << " " << *this << dendl;
 
   // i now live in this new dir version
   assert(pv <= projected_version);
@@ -182,25 +192,24 @@ void CDentry::mark_dirty(version_t pv, LogSegment *ls)
 
 void CDentry::mark_clean() 
 {
-  dout(10) << " mark_clean " << *this << dendl;
+  dout(10) << __func__ << " " << *this << dendl;
   assert(is_dirty());
 
   // not always true for recalc_auth_bits during resolve finish
   //assert(dir->get_version() == 0 || version <= dir->get_version());  // hmm?
 
-  // state+pin
-  state_clear(STATE_DIRTY);
+  state_clear(STATE_DIRTY|STATE_NEW);
   dir->dec_num_dirty();
-  put(PIN_DIRTY);
-  
+
+  item_dir_dirty.remove_myself();
   item_dirty.remove_myself();
 
-  clear_new();
-}    
+  put(PIN_DIRTY);
+}
 
 void CDentry::mark_new() 
 {
-  dout(10) << " mark_new " << *this << dendl;
+  dout(10) << __func__ << " " << *this << dendl;
   state_set(STATE_NEW);
 }
 
@@ -219,7 +228,7 @@ void CDentry::make_path(filepath& fp, bool projected) const
 {
   assert(dir);
   dir->inode->make_path(fp, projected);
-  fp.push_dentry(name);
+  fp.push_dentry(get_name());
 }
 
 /*
@@ -248,6 +257,18 @@ void CDentry::unlink_remote(CDentry::linkage_t *dnl)
   dnl->inode = 0;
 }
 
+void CDentry::push_projected_linkage()
+{
+  _project_linkage();
+
+  if (is_auth()) {
+    CInode *diri = dir->inode;
+    if (diri->is_stray())
+      diri->mdcache->notify_stray_removed();
+  }
+}
+
+
 void CDentry::push_projected_linkage(CInode *inode)
 {
   // dirty rstat tracking is in the projected plane
@@ -260,6 +281,12 @@ void CDentry::push_projected_linkage(CInode *inode)
 
   if (dirty_rstat)
     inode->mark_dirty_rstat();
+
+  if (is_auth()) {
+    CInode *diri = dir->inode;
+    if (diri->is_stray())
+      diri->mdcache->notify_stray_created();
+  }
 }
 
 CDentry::linkage_t *CDentry::pop_projected_linkage()
@@ -354,7 +381,7 @@ void CDentry::adjust_nested_auth_pins(int adjustment, int diradj, void *by)
 {
   nested_auth_pins += adjustment;
 
-  dout(35) << "adjust_nested_auth_pins by " << by 
+  dout(35) << __func__ << " by " << by 
 	   << ", change " << adjustment << " yields "
 	   << auth_pins << "+" << nested_auth_pins
 	   << dendl;
@@ -376,22 +403,25 @@ bool CDentry::is_freezing() const
 void CDentry::decode_replica(bufferlist::iterator& p, bool is_new)
 {
   __u32 nonce;
-  ::decode(nonce, p);
+  decode(nonce, p);
   replica_nonce = nonce;
   
-  ::decode(first, p);
+  decode(first, p);
 
   inodeno_t rino;
   unsigned char rdtype;
-  __s32 ls;
-  ::decode(rino, p);
-  ::decode(rdtype, p);
-  ::decode(ls, p);
+  decode(rino, p);
+  decode(rdtype, p);
+  lock.decode_state(p, is_new);
+
+  bool need_recover;
+  decode(need_recover, p);
 
   if (is_new) {
     if (rino)
       dir->link_remote_inode(this, rino, rdtype);
-    lock.set_state(ls);
+    if (need_recover)
+      lock.mark_need_recover();
   }
 }
 
@@ -407,24 +437,24 @@ void CDentry::set_object_info(MDSCacheObjectInfo &info)
 
 void CDentry::encode_lock_state(int type, bufferlist& bl)
 {
-  ::encode(first, bl);
+  encode(first, bl);
 
   // null, ino, or remote_ino?
   char c;
   if (linkage.is_primary()) {
     c = 1;
-    ::encode(c, bl);
-    ::encode(linkage.get_inode()->inode.ino, bl);
+    encode(c, bl);
+    encode(linkage.get_inode()->inode.ino, bl);
   }
   else if (linkage.is_remote()) {
     c = 2;
-    ::encode(c, bl);
-    ::encode(linkage.get_remote_ino(), bl);
+    encode(c, bl);
+    encode(linkage.get_remote_ino(), bl);
   }
   else if (linkage.is_null()) {
     // encode nothing.
   }
-  else assert(0);  
+  else ceph_abort();
 }
 
 void CDentry::decode_lock_state(int type, bufferlist& bl)
@@ -432,10 +462,10 @@ void CDentry::decode_lock_state(int type, bufferlist& bl)
   bufferlist::iterator p = bl.begin();
 
   snapid_t newfirst;
-  ::decode(newfirst, p);
+  decode(newfirst, p);
 
   if (!is_auth() && newfirst != first) {
-    dout(10) << "decode_lock_state first " << first << " -> " << newfirst << dendl;
+    dout(10) << __func__ << " first " << first << " -> " << newfirst << dendl;
     assert(newfirst > first);
     first = newfirst;
   }
@@ -448,16 +478,16 @@ void CDentry::decode_lock_state(int type, bufferlist& bl)
 
   char c;
   inodeno_t ino;
-  ::decode(c, p);
+  decode(c, p);
 
   switch (c) {
   case 1:
   case 2:
-    ::decode(ino, p);
+    decode(ino, p);
     // newly linked?
     if (linkage.is_null() && !is_auth()) {
       // force trim from cache!
-      dout(10) << "decode_lock_state replica dentry null -> non-null, must trim" << dendl;
+      dout(10) << __func__ << " replica dentry null -> non-null, must trim" << dendl;
       //assert(get_num_ref() == 0);
     } else {
       // verify?
@@ -465,7 +495,7 @@ void CDentry::decode_lock_state(int type, bufferlist& bl)
     }
     break;
   default: 
-    assert(0);
+    ceph_abort();
   }
 }
 
@@ -476,13 +506,14 @@ ClientLease *CDentry::add_client_lease(client_t c, Session *session)
   if (client_lease_map.count(c))
     l = client_lease_map[c];
   else {
-    dout(20) << "add_client_lease client." << c << " on " << lock << dendl;
-    if (client_lease_map.empty())
+    dout(20) << __func__ << " client." << c << " on " << lock << dendl;
+    if (client_lease_map.empty()) {
       get(PIN_CLIENTLEASE);
+      lock.get_client_lease();
+    }
     l = client_lease_map[c] = new ClientLease(c, this);
     l->seq = ++session->lease_seq;
   
-    lock.get_client_lease();
   }
   
   return l;
@@ -494,18 +525,18 @@ void CDentry::remove_client_lease(ClientLease *l, Locker *locker)
 
   bool gather = false;
 
-  dout(20) << "remove_client_lease client." << l->client << " on " << lock << dendl;
-  lock.put_client_lease();
-  if (lock.get_num_client_lease() == 0 && !lock.is_stable())
-    gather = true;
+  dout(20) << __func__ << " client." << l->client << " on " << lock << dendl;
 
   client_lease_map.erase(l->client);
   l->item_lease.remove_myself();
   l->item_session_lease.remove_myself();
   delete l;
 
-  if (client_lease_map.empty())
+  if (client_lease_map.empty()) {
+    gather = !lock.is_stable();
+    lock.put_client_lease();
     put(PIN_CLIENTLEASE);
+  }
 
   if (gather)
     locker->eval_gather(&lock);
@@ -537,16 +568,18 @@ void CDentry::dump(Formatter *f) const
   make_path(path);
 
   f->dump_string("path", path.get_path());
-  f->dump_int("snap_first", first);
-  f->dump_int("snap_last", last);
-
-  f->dump_bool("is_null", get_linkage()->is_null());
+  f->dump_unsigned("path_ino", path.get_ino().val);
+  f->dump_unsigned("snap_first", first);
+  f->dump_unsigned("snap_last", last);
+  
+  f->dump_bool("is_primary", get_linkage()->is_primary());
   f->dump_bool("is_remote", get_linkage()->is_remote());
+  f->dump_bool("is_null", get_linkage()->is_null());
   f->dump_bool("is_new", is_new());
   if (get_linkage()->get_inode()) {
-    f->dump_int("inode", get_linkage()->get_inode()->ino());
+    f->dump_unsigned("inode", get_linkage()->get_inode()->ino());
   } else {
-    f->dump_int("inode", 0);
+    f->dump_unsigned("inode", 0);
   }
 
   if (linkage.is_remote()) {
@@ -555,8 +588,8 @@ void CDentry::dump(Formatter *f) const
     f->dump_string("remote_type", "");
   }
 
-  f->dump_int("version", get_version());
-  f->dump_int("projected_version", get_projected_version());
+  f->dump_unsigned("version", get_version());
+  f->dump_unsigned("projected_version", get_projected_version());
 
   f->dump_int("auth_pins", auth_pins);
   f->dump_int("nested_auth_pins", nested_auth_pins);
@@ -596,6 +629,8 @@ std::string CDentry::linkage_t::get_remote_d_type_string() const
     case S_IFDIR: return "dir";
     case S_IFCHR: return "chr";
     case S_IFIFO: return "fifo";
-    default: assert(0); return "";
+    default: ceph_abort(); return "";
   }
 }
+
+MEMPOOL_DEFINE_OBJECT_FACTORY(CDentry, co_dentry, mds_co);

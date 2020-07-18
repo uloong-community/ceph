@@ -19,7 +19,6 @@
 
 #include <iostream>
 #include <string>
-using namespace std;
 
 #include "osd/OSD.h"
 #include "os/ObjectStore.h"
@@ -47,8 +46,9 @@ using namespace std;
 
 #include "include/assert.h"
 
-#include "erasure-code/ErasureCodePlugin.h"
+#include "common/Preforker.h"
 
+#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_osd
 
 namespace {
@@ -57,10 +57,14 @@ TracepointProvider::Traits osd_tracepoint_traits("libosd_tp.so",
                                                  "osd_tracing");
 TracepointProvider::Traits os_tracepoint_traits("libos_tp.so",
                                                 "osd_objectstore_tracing");
+#ifdef WITH_OSD_INSTRUMENT_FUNCTIONS
+TracepointProvider::Traits cyg_profile_traits("libcyg_profile_tp.so",
+                                                 "osd_function_tracing");
+#endif
 
 } // anonymous namespace
 
-OSD *osd = NULL;
+OSD *osd = nullptr;
 
 void handle_osd_signal(int signum)
 {
@@ -68,13 +72,17 @@ void handle_osd_signal(int signum)
     osd->handle_signal(signum);
 }
 
-void usage() 
+static void usage()
 {
-  cout << "usage: ceph-osd -i <osdid>\n"
+  cout << "usage: ceph-osd -i <ID> [flags]\n"
        << "  --osd-data PATH data directory\n"
        << "  --osd-journal PATH\n"
        << "                    journal file or block device\n"
        << "  --mkfs            create a [new] data directory\n"
+       << "  --mkkey           generate a new secret key. This is normally used in combination with --mkfs\n"
+       << "  --monmap          specify the path to the monitor map. This is normally used in combination with --mkfs\n"
+       << "  --osd-uuid        specify the OSD's fsid. This is normally used in combination with --mkfs\n"
+       << "  --keyring         specify a path to the osd keyring. This is normally used in combination with --mkfs\n"
        << "  --convert-filestore\n"
        << "                    run any pending upgrade operations\n"
        << "  --flush-journal   flush all data out of journal\n"
@@ -92,36 +100,38 @@ void usage()
   generic_server_usage();
 }
 
-int preload_erasure_code()
-{
-  string plugins = g_conf->osd_erasure_code_plugins;
-  stringstream ss;
-  int r = ErasureCodePluginRegistry::instance().preload(
-    plugins,
-    g_conf->erasure_code_dir,
-    &ss);
-  if (r)
-    derr << ss.str() << dendl;
-  else
-    dout(10) << ss.str() << dendl;
-  return r;
-}
-
-int main(int argc, const char **argv) 
+#ifdef BUILDING_FOR_EMBEDDED
+void cephd_preload_embedded_plugins();
+void cephd_preload_rados_classes(OSD *osd);
+extern "C" int cephd_osd(int argc, const char **argv)
+#else
+int main(int argc, const char **argv)
+#endif
 {
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
-  env_to_vec(args);
+  if (args.empty()) {
+    cerr << argv[0] << ": -h or --help for usage" << std::endl;
+    exit(1);
+  }
+  if (ceph_argparse_need_usage(args)) {
+    usage();
+    exit(0);
+  }
 
-  vector<const char*> def_args;
-  // We want to enable leveldb's log, while allowing users to override this
-  // option, therefore we will pass it as a default argument to global_init().
-  def_args.push_back("--leveldb-log=");
-
-  auto cct = global_init(&def_args, args, CEPH_ENTITY_TYPE_OSD,
-			 CODE_ENVIRONMENT_DAEMON,
-			 0, "osd_data");
+  map<string,string> defaults = {
+    // We want to enable leveldb's log, while allowing users to override this
+    // option, therefore we will pass it as a default argument to global_init().
+    { "leveldb_log", "" }
+  };
+  auto cct = global_init(
+    &defaults,
+    args, CEPH_ENTITY_TYPE_OSD,
+    CODE_ENVIRONMENT_DAEMON,
+    0, "osd_data");
   ceph_heap_profiler_init();
+
+  Preforker forker;
 
   // osd specific args
   bool mkfs = false;
@@ -144,8 +154,6 @@ int main(int argc, const char **argv)
   for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_double_dash(args, i)) {
       break;
-    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
-      usage();
     } else if (ceph_argparse_flag(args, i, "--mkfs", (char*)NULL)) {
       mkfs = true;
     } else if (ceph_argparse_flag(args, i, "--mkjournal", (char*)NULL)) {
@@ -180,12 +188,31 @@ int main(int argc, const char **argv)
     }
   }
   if (!args.empty()) {
-    derr << "unrecognized arg " << args[0] << dendl;
-    usage();
+    cerr << "unrecognized arg " << args[0] << std::endl;
+    exit(1);
   }
 
+  if (global_init_prefork(g_ceph_context) >= 0) {
+    std::string err;
+    int r = forker.prefork(err);
+    if (r < 0) {
+      cerr << err << std::endl;
+      return r;
+    }
+    if (forker.is_parent()) {
+      if (forker.parent_wait(err) != 0) {
+        return -ENXIO;
+      }
+      return 0;
+    }
+    setsid();
+    global_init_postfork_start(g_ceph_context);
+  }
+  common_init_finish(g_ceph_context);
+  global_init_chdir(g_ceph_context);
+
   if (get_journal_fsid) {
-    device_path = g_conf->osd_journal;
+    device_path = g_conf->get_val<std::string>("osd_journal");
     get_device_fsid = true;
   }
   if (get_device_fsid) {
@@ -195,56 +222,57 @@ int main(int argc, const char **argv)
     if (r < 0) {
       cerr << "failed to get device fsid for " << device_path
 	   << ": " << cpp_strerror(r) << std::endl;
-      exit(1);
+      forker.exit(1);
     }
     cout << uuid << std::endl;
-    return 0;
+    forker.exit(0);
   }
 
   if (!dump_pg_log.empty()) {
     common_init_finish(g_ceph_context);
     bufferlist bl;
     std::string error;
-    int r = bl.read_file(dump_pg_log.c_str(), &error);
-    if (r >= 0) {
+
+    if (bl.read_file(dump_pg_log.c_str(), &error) >= 0) {
       pg_log_entry_t e;
       bufferlist::iterator p = bl.begin();
       while (!p.end()) {
 	uint64_t pos = p.get_off();
 	try {
-	  ::decode(e, p);
+	  decode(e, p);
 	}
 	catch (const buffer::error &e) {
 	  derr << "failed to decode LogEntry at offset " << pos << dendl;
-	  return 1;
+	  forker.exit(1);
 	}
 	derr << pos << ":\t" << e << dendl;
       }
     } else {
       derr << "unable to open " << dump_pg_log << ": " << error << dendl;
     }
-    return 0;
+    forker.exit(0);
   }
 
   // whoami
   char *end;
   const char *id = g_conf->name.get_id().c_str();
   int whoami = strtol(id, &end, 10);
+  std::string data_path = g_conf->get_val<std::string>("osd_data");
   if (*end || end == id || whoami < 0) {
     derr << "must specify '-i #' where # is the osd number" << dendl;
-    usage();
+    forker.exit(1);
   }
 
-  if (g_conf->osd_data.empty()) {
+  if (data_path.empty()) {
     derr << "must specify '--osd-data=foo' data path" << dendl;
-    usage();
+    forker.exit(1);
   }
 
   // the store
-  string store_type = g_conf->osd_objectstore;
+  std::string store_type = g_conf->get_val<std::string>("osd_objectstore");
   {
     char fn[PATH_MAX];
-    snprintf(fn, sizeof(fn), "%s/type", g_conf->osd_data.c_str());
+    snprintf(fn, sizeof(fn), "%s/type", data_path.c_str());
     int fd = ::open(fn, O_RDONLY);
     if (fd >= 0) {
       bufferlist bl;
@@ -256,154 +284,165 @@ int main(int argc, const char **argv)
       ::close(fd);
     }
   }
+
+  std::string journal_path = g_conf->get_val<std::string>("osd_journal");
+  uint32_t flags = g_conf->get_val<uint64_t>("osd_os_flags");
   ObjectStore *store = ObjectStore::create(g_ceph_context,
 					   store_type,
-					   g_conf->osd_data,
-					   g_conf->osd_journal,
-                                           g_conf->osd_os_flags);
+					   data_path,
+					   journal_path,
+                                           flags);
   if (!store) {
     derr << "unable to create object store" << dendl;
-    return -ENODEV;
+    forker.exit(-ENODEV);
   }
 
-  if (mkfs) {
-    common_init_finish(g_ceph_context);
-    MonClient mc(g_ceph_context);
-    if (mc.build_initial_monmap() < 0)
-      return -1;
-    if (mc.get_monmap_privately() < 0)
-      return -1;
+#ifdef BUILDING_FOR_EMBEDDED
+  cephd_preload_embedded_plugins();
+#endif
 
-    int err = OSD::mkfs(g_ceph_context, store, g_conf->osd_data,
-			mc.monmap.fsid, whoami);
-    if (err < 0) {
-      derr << TEXT_RED << " ** ERROR: error creating empty object store in "
-	   << g_conf->osd_data << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
-      exit(1);
-    }
-    derr << "created object store " << g_conf->osd_data
-	 << " for osd." << whoami << " fsid " << mc.monmap.fsid << dendl;
-  }
   if (mkkey) {
     common_init_finish(g_ceph_context);
     KeyRing *keyring = KeyRing::create_empty();
     if (!keyring) {
       derr << "Unable to get a Ceph keyring." << dendl;
-      return 1;
+      forker.exit(1);
     }
 
     EntityName ename(g_conf->name);
     EntityAuth eauth;
 
-    int ret = keyring->load(g_ceph_context, g_conf->keyring);
+    std::string keyring_path = g_conf->get_val<std::string>("keyring");
+    int ret = keyring->load(g_ceph_context, keyring_path);
     if (ret == 0 &&
 	keyring->get_auth(ename, eauth)) {
-      derr << "already have key in keyring " << g_conf->keyring << dendl;
+      derr << "already have key in keyring " << keyring_path << dendl;
     } else {
       eauth.key.create(g_ceph_context, CEPH_CRYPTO_AES);
       keyring->add(ename, eauth);
       bufferlist bl;
       keyring->encode_plaintext(bl);
-      int r = bl.write_file(g_conf->keyring.c_str(), 0600);
+      int r = bl.write_file(keyring_path.c_str(), 0600);
       if (r)
-	derr << TEXT_RED << " ** ERROR: writing new keyring to " << g_conf->keyring
-	     << ": " << cpp_strerror(r) << TEXT_NORMAL << dendl;
+	derr << TEXT_RED << " ** ERROR: writing new keyring to "
+             << keyring_path << ": " << cpp_strerror(r) << TEXT_NORMAL
+             << dendl;
       else
-	derr << "created new key in keyring " << g_conf->keyring << dendl;
+	derr << "created new key in keyring " << keyring_path << dendl;
     }
   }
-  if (mkfs || mkkey)
-    exit(0);
+  if (mkfs) {
+    common_init_finish(g_ceph_context);
+
+    if (g_conf->get_val<uuid_d>("fsid").is_zero()) {
+      derr << "must specify cluster fsid" << dendl;
+      forker.exit(-EINVAL);
+    }
+
+    int err = OSD::mkfs(g_ceph_context, store, data_path,
+			g_conf->get_val<uuid_d>("fsid"),
+                        whoami);
+    if (err < 0) {
+      derr << TEXT_RED << " ** ERROR: error creating empty object store in "
+	   << data_path << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
+      forker.exit(1);
+    }
+    dout(0) << "created object store " << data_path
+	    << " for osd." << whoami
+	    << " fsid " << g_conf->get_val<uuid_d>("fsid")
+	    << dendl;
+  }
+  if (mkfs || mkkey) {
+    forker.exit(0);
+  }
   if (mkjournal) {
     common_init_finish(g_ceph_context);
     int err = store->mkjournal();
     if (err < 0) {
-      derr << TEXT_RED << " ** ERROR: error creating fresh journal " << g_conf->osd_journal
-	   << " for object store " << g_conf->osd_data
-	   << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
-      exit(1);
+      derr << TEXT_RED << " ** ERROR: error creating fresh journal "
+           << journal_path << " for object store " << data_path << ": "
+           << cpp_strerror(-err) << TEXT_NORMAL << dendl;
+      forker.exit(1);
     }
-    derr << "created new journal " << g_conf->osd_journal
-	 << " for object store " << g_conf->osd_data << dendl;
-    exit(0);
+    derr << "created new journal " << journal_path
+	 << " for object store " << data_path << dendl;
+    forker.exit(0);
   }
   if (check_wants_journal) {
     if (store->wants_journal()) {
-      cout << "yes" << std::endl;
-      exit(0);
+      cout << "wants journal: yes" << std::endl;
+      forker.exit(0);
     } else {
-      cout << "no" << std::endl;
-      exit(1);
+      cout << "wants journal: no" << std::endl;
+      forker.exit(1);
     }
   }
   if (check_allows_journal) {
     if (store->allows_journal()) {
-      cout << "yes" << std::endl;
-      exit(0);
+      cout << "allows journal: yes" << std::endl;
+      forker.exit(0);
     } else {
-      cout << "no" << std::endl;
-      exit(1);
+      cout << "allows journal: no" << std::endl;
+      forker.exit(1);
     }
   }
   if (check_needs_journal) {
     if (store->needs_journal()) {
-      cout << "yes" << std::endl;
-      exit(0);
+      cout << "needs journal: yes" << std::endl;
+      forker.exit(0);
     } else {
-      cout << "no" << std::endl;
-      exit(1);
+      cout << "needs journal: no" << std::endl;
+      forker.exit(1);
     }
   }
   if (flushjournal) {
     common_init_finish(g_ceph_context);
     int err = store->mount();
     if (err < 0) {
-      derr << TEXT_RED << " ** ERROR: error flushing journal " << g_conf->osd_journal
-	   << " for object store " << g_conf->osd_data
+      derr << TEXT_RED << " ** ERROR: error flushing journal " << journal_path
+	   << " for object store " << data_path
 	   << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
       goto flushjournal_out;
     }
     store->umount();
-    derr << "flushed journal " << g_conf->osd_journal
-	 << " for object store " << g_conf->osd_data
+    derr << "flushed journal " << journal_path
+	 << " for object store " << data_path
 	 << dendl;
 flushjournal_out:
     delete store;
-    g_ceph_context->put();
-    exit(err < 0 ? 1 : 0);
+    forker.exit(err < 0 ? 1 : 0);
   }
   if (dump_journal) {
     common_init_finish(g_ceph_context);
     int err = store->dump_journal(cout);
     if (err < 0) {
-      derr << TEXT_RED << " ** ERROR: error dumping journal " << g_conf->osd_journal
-	   << " for object store " << g_conf->osd_data
+      derr << TEXT_RED << " ** ERROR: error dumping journal " << journal_path
+	   << " for object store " << data_path
 	   << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
-      exit(1);
+      forker.exit(1);
     }
-    derr << "dumped journal " << g_conf->osd_journal
-	 << " for object store " << g_conf->osd_data
+    derr << "dumped journal " << journal_path
+	 << " for object store " << data_path
 	 << dendl;
-    exit(0);
-
+    forker.exit(0);
   }
 
 
   if (convertfilestore) {
     int err = store->mount();
     if (err < 0) {
-      derr << TEXT_RED << " ** ERROR: error mounting store " << g_conf->osd_data
+      derr << TEXT_RED << " ** ERROR: error mounting store " << data_path
 	   << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
-      exit(1);
+      forker.exit(1);
     }
     err = store->upgrade();
     store->umount();
     if (err < 0) {
-      derr << TEXT_RED << " ** ERROR: error converting store " << g_conf->osd_data
+      derr << TEXT_RED << " ** ERROR: error converting store " << data_path
 	   << ": " << cpp_strerror(-err) << TEXT_NORMAL << dendl;
-      exit(1);
+      forker.exit(1);
     }
-    exit(0);
+    forker.exit(0);
   }
   
   string magic;
@@ -412,88 +451,99 @@ flushjournal_out:
   int r = OSD::peek_meta(store, magic, cluster_fsid, osd_fsid, w);
   if (r < 0) {
     derr << TEXT_RED << " ** ERROR: unable to open OSD superblock on "
-	 << g_conf->osd_data << ": " << cpp_strerror(-r)
+	 << data_path << ": " << cpp_strerror(-r)
 	 << TEXT_NORMAL << dendl;
     if (r == -ENOTSUP) {
       derr << TEXT_RED << " **        please verify that underlying storage "
 	   << "supports xattrs" << TEXT_NORMAL << dendl;
     }
-    exit(1);
+    forker.exit(1);
   }
   if (w != whoami) {
     derr << "OSD id " << w << " != my id " << whoami << dendl;
-    exit(1);
+    forker.exit(1);
   }
   if (strcmp(magic.c_str(), CEPH_OSD_ONDISK_MAGIC)) {
     derr << "OSD magic " << magic << " != my " << CEPH_OSD_ONDISK_MAGIC
 	 << dendl;
-    exit(1);
+    forker.exit(1);
   }
 
   if (get_cluster_fsid) {
     cout << cluster_fsid << std::endl;
-    exit(0);
+    forker.exit(0);
   }
   if (get_osd_fsid) {
     cout << osd_fsid << std::endl;
-    exit(0);
+    forker.exit(0);
   }
 
   pick_addresses(g_ceph_context, CEPH_PICK_ADDRESS_PUBLIC
                                 |CEPH_PICK_ADDRESS_CLUSTER);
 
-  if (g_conf->public_addr.is_blank_ip() && !g_conf->cluster_addr.is_blank_ip()) {
+  entity_addr_t paddr = g_conf->get_val<entity_addr_t>("public_addr");
+  entity_addr_t caddr = g_conf->get_val<entity_addr_t>("cluster_addr");
+
+
+  if (paddr.is_blank_ip() && !caddr.is_blank_ip()) {
     derr << TEXT_YELLOW
 	 << " ** WARNING: specified cluster addr but not public addr; we recommend **\n"
 	 << " **          you specify neither or both.                             **"
 	 << TEXT_NORMAL << dendl;
   }
 
-  Messenger *ms_public = Messenger::create(g_ceph_context, g_conf->ms_type,
+  std::string msg_type = g_conf->get_val<std::string>("ms_type");
+  std::string public_msg_type =
+    g_conf->get_val<std::string>("ms_public_type");
+  std::string cluster_msg_type =
+    g_conf->get_val<std::string>("ms_cluster_type");
+
+  public_msg_type = public_msg_type.empty() ? msg_type : public_msg_type;
+  cluster_msg_type = cluster_msg_type.empty() ? msg_type : cluster_msg_type;
+  Messenger *ms_public = Messenger::create(g_ceph_context, public_msg_type,
 					   entity_name_t::OSD(whoami), "client",
-					   getpid());
-  Messenger *ms_cluster = Messenger::create(g_ceph_context, g_conf->ms_type,
+					   getpid(),
+					   Messenger::HAS_HEAVY_TRAFFIC |
+					   Messenger::HAS_MANY_CONNECTIONS);
+  Messenger *ms_cluster = Messenger::create(g_ceph_context, cluster_msg_type,
 					    entity_name_t::OSD(whoami), "cluster",
-					    getpid(), CEPH_FEATURES_ALL);
-  Messenger *ms_hbclient = Messenger::create(g_ceph_context, g_conf->ms_type,
-					     entity_name_t::OSD(whoami), "hbclient",
-					     getpid());
-  Messenger *ms_hb_back_server = Messenger::create(g_ceph_context, g_conf->ms_type,
+					    getpid(),
+					    Messenger::HAS_HEAVY_TRAFFIC |
+					    Messenger::HAS_MANY_CONNECTIONS);
+  Messenger *ms_hb_back_client = Messenger::create(g_ceph_context, cluster_msg_type,
+					     entity_name_t::OSD(whoami), "hb_back_client",
+					     getpid(), Messenger::HEARTBEAT);
+  Messenger *ms_hb_front_client = Messenger::create(g_ceph_context, public_msg_type,
+					     entity_name_t::OSD(whoami), "hb_front_client",
+					     getpid(), Messenger::HEARTBEAT);
+  Messenger *ms_hb_back_server = Messenger::create(g_ceph_context, cluster_msg_type,
 						   entity_name_t::OSD(whoami), "hb_back_server",
-						   getpid());
-  Messenger *ms_hb_front_server = Messenger::create(g_ceph_context, g_conf->ms_type,
+						   getpid(), Messenger::HEARTBEAT);
+  Messenger *ms_hb_front_server = Messenger::create(g_ceph_context, public_msg_type,
 						    entity_name_t::OSD(whoami), "hb_front_server",
-						    getpid());
-  Messenger *ms_objecter = Messenger::create(g_ceph_context, g_conf->ms_type,
+						    getpid(), Messenger::HEARTBEAT);
+  Messenger *ms_objecter = Messenger::create(g_ceph_context, public_msg_type,
 					     entity_name_t::OSD(whoami), "ms_objecter",
-					     getpid());
-  if (!ms_public || !ms_cluster || !ms_hbclient || !ms_hb_back_server || !ms_hb_front_server || !ms_objecter)
-    exit(1);
+					     getpid(), 0);
+  if (!ms_public || !ms_cluster || !ms_hb_front_client || !ms_hb_back_client || !ms_hb_back_server || !ms_hb_front_server || !ms_objecter)
+    forker.exit(1);
   ms_cluster->set_cluster_protocol(CEPH_OSD_PROTOCOL);
-  ms_hbclient->set_cluster_protocol(CEPH_OSD_PROTOCOL);
+  ms_hb_front_client->set_cluster_protocol(CEPH_OSD_PROTOCOL);
+  ms_hb_back_client->set_cluster_protocol(CEPH_OSD_PROTOCOL);
   ms_hb_back_server->set_cluster_protocol(CEPH_OSD_PROTOCOL);
   ms_hb_front_server->set_cluster_protocol(CEPH_OSD_PROTOCOL);
 
   cout << "starting osd." << whoami
        << " at " << ms_public->get_myaddr()
-       << " osd_data " << g_conf->osd_data
-       << " " << ((g_conf->osd_journal.empty()) ?
-		  "(no journal)" : g_conf->osd_journal)
+       << " osd_data " << data_path
+       << " " << ((journal_path.empty()) ?
+		  "(no journal)" : journal_path)
        << std::endl;
 
+  uint64_t message_size =
+    g_conf->get_val<uint64_t>("osd_client_message_size_cap");
   boost::scoped_ptr<Throttle> client_byte_throttler(
-    new Throttle(g_ceph_context, "osd_client_bytes",
-		 g_conf->osd_client_message_size_cap));
-  boost::scoped_ptr<Throttle> client_msg_throttler(
-    new Throttle(g_ceph_context, "osd_client_messages",
-		 g_conf->osd_client_message_cap));
-
-  uint64_t supported =
-    CEPH_FEATURE_UID | 
-    CEPH_FEATURE_NOSRCADDR |
-    CEPH_FEATURE_PGID64 |
-    CEPH_FEATURE_MSG_AUTH |
-    CEPH_FEATURE_OSD_ERASURE_CODES;
+    new Throttle(g_ceph_context, "osd_client_bytes", message_size));
 
   // All feature bits 0 - 34 should be present from dumpling v0.67 forward
   uint64_t osd_required =
@@ -501,105 +551,120 @@ flushjournal_out:
     CEPH_FEATURE_PGID64 |
     CEPH_FEATURE_OSDENC;
 
-  ms_public->set_default_policy(Messenger::Policy::stateless_server(supported, 0));
+  ms_public->set_default_policy(Messenger::Policy::stateless_server(0));
   ms_public->set_policy_throttlers(entity_name_t::TYPE_CLIENT,
 				   client_byte_throttler.get(),
-				   client_msg_throttler.get());
+				   nullptr);
   ms_public->set_policy(entity_name_t::TYPE_MON,
-                               Messenger::Policy::lossy_client(supported,
-							       CEPH_FEATURE_UID |
-							       CEPH_FEATURE_PGID64 |
-							       CEPH_FEATURE_OSDENC));
+                        Messenger::Policy::lossy_client(osd_required));
+  ms_public->set_policy(entity_name_t::TYPE_MGR,
+                        Messenger::Policy::lossy_client(osd_required));
+
   //try to poison pill any OSD connections on the wrong address
   ms_public->set_policy(entity_name_t::TYPE_OSD,
-			Messenger::Policy::stateless_server(0,0));
+			Messenger::Policy::stateless_server(0));
 
-  ms_cluster->set_default_policy(Messenger::Policy::stateless_server(0, 0));
-  ms_cluster->set_policy(entity_name_t::TYPE_MON, Messenger::Policy::lossy_client(0,0));
+  ms_cluster->set_default_policy(Messenger::Policy::stateless_server(0));
+  ms_cluster->set_policy(entity_name_t::TYPE_MON, Messenger::Policy::lossy_client(0));
   ms_cluster->set_policy(entity_name_t::TYPE_OSD,
-			 Messenger::Policy::lossless_peer(supported,
-							  osd_required));
+			 Messenger::Policy::lossless_peer(osd_required));
   ms_cluster->set_policy(entity_name_t::TYPE_CLIENT,
-			 Messenger::Policy::stateless_server(0, 0));
+			 Messenger::Policy::stateless_server(0));
 
-  ms_hbclient->set_policy(entity_name_t::TYPE_OSD,
-			  Messenger::Policy::lossy_client(0, 0));
+  ms_hb_front_client->set_policy(entity_name_t::TYPE_OSD,
+			  Messenger::Policy::lossy_client(0));
+  ms_hb_back_client->set_policy(entity_name_t::TYPE_OSD,
+			  Messenger::Policy::lossy_client(0));
   ms_hb_back_server->set_policy(entity_name_t::TYPE_OSD,
-				Messenger::Policy::stateless_server(0, 0));
+				Messenger::Policy::stateless_server(0));
   ms_hb_front_server->set_policy(entity_name_t::TYPE_OSD,
-				 Messenger::Policy::stateless_server(0, 0));
+				 Messenger::Policy::stateless_server(0));
 
-  ms_objecter->set_default_policy(Messenger::Policy::lossy_client(0, CEPH_FEATURE_OSDREPLYMUX));
+  ms_objecter->set_default_policy(Messenger::Policy::lossy_client(CEPH_FEATURE_OSDREPLYMUX));
 
-  r = ms_public->bind(g_conf->public_addr);
-  if (r < 0)
-    exit(1);
-  r = ms_cluster->bind(g_conf->cluster_addr);
-  if (r < 0)
-    exit(1);
+  if (ms_public->bind(paddr) < 0)
+    forker.exit(1);
 
-  if (g_conf->osd_heartbeat_use_min_delay_socket) {
-    ms_hbclient->set_socket_priority(SOCKET_PRIORITY_MIN_DELAY);
+  if (ms_cluster->bind(caddr) < 0)
+    forker.exit(1);
+
+  bool is_delay = g_conf->get_val<bool>("osd_heartbeat_use_min_delay_socket");
+  if (is_delay) {
+    ms_hb_front_client->set_socket_priority(SOCKET_PRIORITY_MIN_DELAY);
+    ms_hb_back_client->set_socket_priority(SOCKET_PRIORITY_MIN_DELAY);
     ms_hb_back_server->set_socket_priority(SOCKET_PRIORITY_MIN_DELAY);
     ms_hb_front_server->set_socket_priority(SOCKET_PRIORITY_MIN_DELAY);
   }
 
   // hb back should bind to same ip as cluster_addr (if specified)
-  entity_addr_t hb_back_addr = g_conf->osd_heartbeat_addr;
-  if (hb_back_addr.is_blank_ip()) {
-    hb_back_addr = g_conf->cluster_addr;
-    if (hb_back_addr.is_ip())
-      hb_back_addr.set_port(0);
+  entity_addr_t haddr = g_conf->get_val<entity_addr_t>("osd_heartbeat_addr");
+  if (haddr.is_blank_ip()) {
+    haddr = caddr;
+    if (haddr.is_ip())
+      haddr.set_port(0);
   }
-  r = ms_hb_back_server->bind(hb_back_addr);
-  if (r < 0)
-    exit(1);
+
+  if (ms_hb_back_server->bind(haddr) < 0)
+    forker.exit(1);
+  if (ms_hb_back_client->client_bind(haddr) < 0)
+    forker.exit(1);
 
   // hb front should bind to same ip as public_addr
-  entity_addr_t hb_front_addr = g_conf->public_addr;
+  entity_addr_t hb_front_addr = paddr;
   if (hb_front_addr.is_ip())
     hb_front_addr.set_port(0);
-  r = ms_hb_front_server->bind(hb_front_addr);
-  if (r < 0)
-    exit(1);
+  if (ms_hb_front_server->bind(hb_front_addr) < 0)
+    forker.exit(1);
+  if (ms_hb_front_client->client_bind(hb_front_addr) < 0)
+    forker.exit(1);
 
-  // Set up crypto, daemonize, etc.
-  global_init_daemonize(g_ceph_context);
-  common_init_finish(g_ceph_context);
+  // install signal handlers
+  init_async_signal_handler();
+  register_async_signal_handler(SIGHUP, sighup_handler);
 
   TracepointProvider::initialize<osd_tracepoint_traits>(g_ceph_context);
   TracepointProvider::initialize<os_tracepoint_traits>(g_ceph_context);
+#ifdef WITH_OSD_INSTRUMENT_FUNCTIONS
+  TracepointProvider::initialize<cyg_profile_traits>(g_ceph_context);
+#endif
+
+  srand(time(NULL) + getpid());
 
   MonClient mc(g_ceph_context);
   if (mc.build_initial_monmap() < 0)
     return -1;
   global_init_chdir(g_ceph_context);
 
-  if (preload_erasure_code() < 0)
-    return -1;
+#ifndef BUILDING_FOR_EMBEDDED
+  if (global_init_preload_erasure_code(g_ceph_context) < 0) {
+    forker.exit(1);
+  }
+#endif
 
   osd = new OSD(g_ceph_context,
                 store,
                 whoami,
                 ms_cluster,
                 ms_public,
-                ms_hbclient,
+                ms_hb_front_client,
+                ms_hb_back_client,
                 ms_hb_front_server,
                 ms_hb_back_server,
                 ms_objecter,
                 &mc,
-                g_conf->osd_data,
-                g_conf->osd_journal);
+                data_path,
+                journal_path);
 
   int err = osd->pre_init();
   if (err < 0) {
     derr << TEXT_RED << " ** ERROR: osd pre_init failed: " << cpp_strerror(-err)
 	 << TEXT_NORMAL << dendl;
-    return 1;
+    forker.exit(1);
   }
 
   ms_public->start();
-  ms_hbclient->start();
+  ms_hb_front_client->start();
+  ms_hb_back_client->start();
   ms_hb_front_server->start();
   ms_hb_back_server->start();
   ms_cluster->start();
@@ -610,22 +675,32 @@ flushjournal_out:
   if (err < 0) {
     derr << TEXT_RED << " ** ERROR: osd init failed: " << cpp_strerror(-err)
          << TEXT_NORMAL << dendl;
-    return 1;
+    forker.exit(1);
   }
 
-  // install signal handlers
-  init_async_signal_handler();
-  register_async_signal_handler(SIGHUP, sighup_handler);
+  // -- daemonize --
+
+  if (g_conf->daemonize) {
+    global_init_postfork_finish(g_ceph_context);
+    forker.daemonize();
+  }
+
+
+#ifdef BUILDING_FOR_EMBEDDED
+  cephd_preload_rados_classes(osd);
+#endif
+
   register_async_signal_handler_oneshot(SIGINT, handle_osd_signal);
   register_async_signal_handler_oneshot(SIGTERM, handle_osd_signal);
 
   osd->final_init();
 
-  if (g_conf->inject_early_sigterm)
+  if (g_conf->get_val<bool>("inject_early_sigterm"))
     kill(getpid(), SIGTERM);
 
   ms_public->wait();
-  ms_hbclient->wait();
+  ms_hb_front_client->wait();
+  ms_hb_back_client->wait();
   ms_hb_front_server->wait();
   ms_hb_back_server->wait();
   ms_cluster->wait();
@@ -639,14 +714,14 @@ flushjournal_out:
   // done
   delete osd;
   delete ms_public;
-  delete ms_hbclient;
+  delete ms_hb_front_client;
+  delete ms_hb_back_client;
   delete ms_hb_front_server;
   delete ms_hb_back_server;
   delete ms_cluster;
   delete ms_objecter;
 
   client_byte_throttler.reset();
-  client_msg_throttler.reset();
 
   // cd on exit, so that gmon.out (if any) goes into a separate directory for each node.
   char s[20];

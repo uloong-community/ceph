@@ -1,7 +1,7 @@
-//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under the BSD-style license found in the
-//  LICENSE file in the root directory of this source tree. An additional grant
-//  of patent rights can be found in the PATENTS file in the same directory.
+//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  This source code is licensed under both the GPLv2 (found in the
+//  COPYING file in the root directory) and Apache 2.0 License
+//  (found in the LICENSE.Apache file in the root directory).
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -10,37 +10,38 @@
 #ifndef ROCKSDB_LITE
 
 #include "rocksdb/utilities/backupable_db.h"
-#include "db/filename.h"
+#include "port/port.h"
+#include "rocksdb/rate_limiter.h"
+#include "rocksdb/transaction_log.h"
 #include "util/channel.h"
 #include "util/coding.h"
 #include "util/crc32c.h"
 #include "util/file_reader_writer.h"
+#include "util/filename.h"
 #include "util/logging.h"
 #include "util/string_util.h"
-#include "rocksdb/rate_limiter.h"
-#include "rocksdb/transaction_log.h"
-#include "port/port.h"
+#include "util/sync_point.h"
+#include "utilities/checkpoint/checkpoint_impl.h"
 
 #ifndef __STDC_FORMAT_MACROS
 #define __STDC_FORMAT_MACROS
-#endif
+#endif  // __STDC_FORMAT_MACROS
 
 #include <inttypes.h>
 #include <stdlib.h>
 #include <algorithm>
-#include <vector>
+#include <atomic>
+#include <functional>
+#include <future>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
-#include <limits>
-#include <atomic>
-#include <future>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
-#include "port/port.h"
-
+#include <vector>
 
 namespace rocksdb {
 
@@ -66,21 +67,24 @@ std::string BackupStatistics::ToString() const {
 }
 
 void BackupableDBOptions::Dump(Logger* logger) const {
-  Log(logger, "               Options.backup_dir: %s", backup_dir.c_str());
-  Log(logger, "               Options.backup_env: %p", backup_env);
-  Log(logger, "        Options.share_table_files: %d",
-      static_cast<int>(share_table_files));
-  Log(logger, "                 Options.info_log: %p", info_log);
-  Log(logger, "                     Options.sync: %d", static_cast<int>(sync));
-  Log(logger, "         Options.destroy_old_data: %d",
-      static_cast<int>(destroy_old_data));
-  Log(logger, "         Options.backup_log_files: %d",
-      static_cast<int>(backup_log_files));
-  Log(logger, "        Options.backup_rate_limit: %" PRIu64, backup_rate_limit);
-  Log(logger, "       Options.restore_rate_limit: %" PRIu64,
-      restore_rate_limit);
-  Log(logger, "Options.max_background_operations: %d",
-      max_background_operations);
+  ROCKS_LOG_INFO(logger, "               Options.backup_dir: %s",
+                 backup_dir.c_str());
+  ROCKS_LOG_INFO(logger, "               Options.backup_env: %p", backup_env);
+  ROCKS_LOG_INFO(logger, "        Options.share_table_files: %d",
+                 static_cast<int>(share_table_files));
+  ROCKS_LOG_INFO(logger, "                 Options.info_log: %p", info_log);
+  ROCKS_LOG_INFO(logger, "                     Options.sync: %d",
+                 static_cast<int>(sync));
+  ROCKS_LOG_INFO(logger, "         Options.destroy_old_data: %d",
+                 static_cast<int>(destroy_old_data));
+  ROCKS_LOG_INFO(logger, "         Options.backup_log_files: %d",
+                 static_cast<int>(backup_log_files));
+  ROCKS_LOG_INFO(logger, "        Options.backup_rate_limit: %" PRIu64,
+                 backup_rate_limit);
+  ROCKS_LOG_INFO(logger, "       Options.restore_rate_limit: %" PRIu64,
+                 restore_rate_limit);
+  ROCKS_LOG_INFO(logger, "Options.max_background_operations: %d",
+                 max_background_operations);
 }
 
 // -------- BackupEngineImpl class ---------
@@ -89,9 +93,10 @@ class BackupEngineImpl : public BackupEngine {
   BackupEngineImpl(Env* db_env, const BackupableDBOptions& options,
                    bool read_only = false);
   ~BackupEngineImpl();
-  Status CreateNewBackup(DB* db, bool flush_before_backup = false,
-                         std::function<void()> progress_callback = []() {
-                         }) override;
+  Status CreateNewBackupWithMetadata(DB* db, const std::string& app_metadata,
+                                     bool flush_before_backup = false,
+                                     std::function<void()> progress_callback =
+                                         []() {}) override;
   Status PurgeOldBackups(uint32_t num_backups_to_keep) override;
   Status DeleteBackup(BackupID backup_id) override;
   void StopBackup() override {
@@ -99,6 +104,8 @@ class BackupEngineImpl : public BackupEngine {
   }
   Status GarbageCollect() override;
 
+  // The returned BackupInfos are in chronological order, which means the
+  // latest backup comes last.
   void GetBackupInfo(std::vector<BackupInfo>* backup_info) override;
   void GetCorruptedBackups(std::vector<BackupID>* corrupt_backup_ids) override;
   Status RestoreDBFromBackup(
@@ -107,7 +114,7 @@ class BackupEngineImpl : public BackupEngine {
   Status RestoreDBFromLatestBackup(
       const std::string& db_dir, const std::string& wal_dir,
       const RestoreOptions& restore_options = RestoreOptions()) override {
-    return RestoreDBFromBackup(latest_backup_id_, db_dir, wal_dir,
+    return RestoreDBFromBackup(latest_valid_backup_id_, db_dir, wal_dir,
                                restore_options);
   }
 
@@ -117,6 +124,12 @@ class BackupEngineImpl : public BackupEngine {
 
  private:
   void DeleteChildren(const std::string& dir, uint32_t file_type_filter = 0);
+
+  // Extends the "result" map with pathname->size mappings for the contents of
+  // "dir" in "env". Pathnames are prefixed with "dir".
+  Status InsertPathnameToSizeBytes(
+      const std::string& dir, Env* env,
+      std::unordered_map<std::string, uint64_t>* result);
 
   struct FileInfo {
     FileInfo(const std::string& fname, uint64_t sz, uint32_t checksum)
@@ -133,11 +146,17 @@ class BackupEngineImpl : public BackupEngine {
 
   class BackupMeta {
    public:
-    BackupMeta(const std::string& meta_filename,
+    BackupMeta(
+        const std::string& meta_filename, const std::string& meta_tmp_filename,
         std::unordered_map<std::string, std::shared_ptr<FileInfo>>* file_infos,
         Env* env)
-      : timestamp_(0), size_(0), meta_filename_(meta_filename),
-        file_infos_(file_infos), env_(env) {}
+        : timestamp_(0),
+          sequence_number_(0),
+          size_(0),
+          meta_filename_(meta_filename),
+          meta_tmp_filename_(meta_tmp_filename),
+          file_infos_(file_infos),
+          env_(env) {}
 
     BackupMeta(const BackupMeta&) = delete;
     BackupMeta& operator=(const BackupMeta&) = delete;
@@ -161,6 +180,12 @@ class BackupEngineImpl : public BackupEngine {
       return sequence_number_;
     }
 
+    const std::string& GetAppMetadata() const { return app_metadata_; }
+
+    void SetAppMetadata(const std::string& app_metadata) {
+      app_metadata_ = app_metadata;
+    }
+
     Status AddFile(std::shared_ptr<FileInfo> file_info);
 
     Status Delete(bool delete_meta = true);
@@ -180,8 +205,10 @@ class BackupEngineImpl : public BackupEngine {
       return files_;
     }
 
-    Status LoadFromFile(const std::string& backup_dir,
-                        bool use_size_in_file_name);
+    // @param abs_path_to_size Pre-fetched file sizes (bytes).
+    Status LoadFromFile(
+        const std::string& backup_dir,
+        const std::unordered_map<std::string, uint64_t>& abs_path_to_size);
     Status StoreToFile(bool sync);
 
     std::string GetInfoString() {
@@ -205,7 +232,9 @@ class BackupEngineImpl : public BackupEngine {
     // by clients
     uint64_t sequence_number_;
     uint64_t size_;
+    std::string app_metadata_;
     std::string const meta_filename_;
+    std::string const meta_tmp_filename_;
     // files with relative paths (without "/" prefix!!)
     std::vector<std::shared_ptr<FileInfo>> files_;
     std::unordered_map<std::string, std::shared_ptr<FileInfo>>* file_infos_;
@@ -235,12 +264,14 @@ class BackupEngineImpl : public BackupEngine {
   inline std::string GetSharedFileRel(const std::string& file = "",
                                       bool tmp = false) const {
     assert(file.size() == 0 || file[0] != '/');
-    return "shared/" + file + (tmp ? ".tmp" : "");
+    return std::string("shared/") + (tmp ? "." : "") + file +
+           (tmp ? ".tmp" : "");
   }
   inline std::string GetSharedFileWithChecksumRel(const std::string& file = "",
                                                   bool tmp = false) const {
     assert(file.size() == 0 || file[0] != '/');
-    return GetSharedChecksumDirRel() + "/" + file + (tmp ? ".tmp" : "");
+    return GetSharedChecksumDirRel() + "/" + (tmp ? "." : "") + file +
+           (tmp ? ".tmp" : "");
   }
   inline std::string GetSharedFileWithChecksum(const std::string& file,
                                                const uint32_t checksum_value,
@@ -258,54 +289,75 @@ class BackupEngineImpl : public BackupEngine {
     return file_copy.erase(first_underscore,
                            file_copy.find_last_of('.') - first_underscore);
   }
-  inline std::string GetLatestBackupFile(bool tmp = false) const {
-    return GetAbsolutePath(std::string("LATEST_BACKUP") + (tmp ? ".tmp" : ""));
-  }
   inline std::string GetBackupMetaDir() const {
     return GetAbsolutePath("meta");
   }
-  inline std::string GetBackupMetaFile(BackupID backup_id) const {
-    return GetBackupMetaDir() + "/" + rocksdb::ToString(backup_id);
+  inline std::string GetBackupMetaFile(BackupID backup_id, bool tmp) const {
+    return GetBackupMetaDir() + "/" + (tmp ? "." : "") +
+           rocksdb::ToString(backup_id) + (tmp ? ".tmp" : "");
   }
 
-  Status PutLatestBackupFileContents(uint32_t latest_backup);
-  // if size_limit == 0, there is no size limit, copy everything
-  Status CopyFile(const std::string& src, const std::string& dst, Env* src_env,
-                  Env* dst_env, bool sync, RateLimiter* rate_limiter,
-                  uint64_t* size = nullptr, uint32_t* checksum_value = nullptr,
-                  uint64_t size_limit = 0,
-                  std::function<void()> progress_callback = []() {});
+  // If size_limit == 0, there is no size limit, copy everything.
+  //
+  // Exactly one of src and contents must be non-empty.
+  //
+  // @param src If non-empty, the file is copied from this pathname.
+  // @param contents If non-empty, the file will be created with these contents.
+  Status CopyOrCreateFile(const std::string& src, const std::string& dst,
+                          const std::string& contents, Env* src_env,
+                          Env* dst_env, bool sync, RateLimiter* rate_limiter,
+                          uint64_t* size = nullptr,
+                          uint32_t* checksum_value = nullptr,
+                          uint64_t size_limit = 0,
+                          std::function<void()> progress_callback = []() {});
 
   Status CalculateChecksum(const std::string& src,
                            Env* src_env,
                            uint64_t size_limit,
                            uint32_t* checksum_value);
 
-  struct CopyResult {
+  struct CopyOrCreateResult {
     uint64_t size;
     uint32_t checksum_value;
     Status status;
   };
-  struct CopyWorkItem {
+
+  // Exactly one of src_path and contents must be non-empty. If src_path is
+  // non-empty, the file is copied from this pathname. Otherwise, if contents is
+  // non-empty, the file will be created at dst_path with these contents.
+  struct CopyOrCreateWorkItem {
     std::string src_path;
     std::string dst_path;
+    std::string contents;
     Env* src_env;
     Env* dst_env;
     bool sync;
     RateLimiter* rate_limiter;
     uint64_t size_limit;
-    std::promise<CopyResult> result;
+    std::promise<CopyOrCreateResult> result;
     std::function<void()> progress_callback;
 
-    CopyWorkItem() {}
-    CopyWorkItem(const CopyWorkItem&) = delete;
-    CopyWorkItem& operator=(const CopyWorkItem&) = delete;
+    CopyOrCreateWorkItem()
+      : src_path(""),
+        dst_path(""),
+        contents(""),
+        src_env(nullptr),
+        dst_env(nullptr),
+        sync(false),
+        rate_limiter(nullptr),
+        size_limit(0) {}
 
-    CopyWorkItem(CopyWorkItem&& o) ROCKSDB_NOEXCEPT { *this = std::move(o); }
+    CopyOrCreateWorkItem(const CopyOrCreateWorkItem&) = delete;
+    CopyOrCreateWorkItem& operator=(const CopyOrCreateWorkItem&) = delete;
 
-    CopyWorkItem& operator=(CopyWorkItem&& o) ROCKSDB_NOEXCEPT {
+    CopyOrCreateWorkItem(CopyOrCreateWorkItem&& o) ROCKSDB_NOEXCEPT {
+      *this = std::move(o);
+    }
+
+    CopyOrCreateWorkItem& operator=(CopyOrCreateWorkItem&& o) ROCKSDB_NOEXCEPT {
       src_path = std::move(o.src_path);
       dst_path = std::move(o.dst_path);
+      contents = std::move(o.contents);
       src_env = o.src_env;
       dst_env = o.dst_env;
       sync = o.sync;
@@ -316,12 +368,14 @@ class BackupEngineImpl : public BackupEngine {
       return *this;
     }
 
-    CopyWorkItem(std::string _src_path, std::string _dst_path, Env* _src_env,
-                 Env* _dst_env, bool _sync, RateLimiter* _rate_limiter,
-                 uint64_t _size_limit,
-                 std::function<void()> _progress_callback = []() {})
+    CopyOrCreateWorkItem(std::string _src_path, std::string _dst_path,
+                         std::string _contents, Env* _src_env, Env* _dst_env,
+                         bool _sync, RateLimiter* _rate_limiter,
+                         uint64_t _size_limit,
+                         std::function<void()> _progress_callback = []() {})
         : src_path(std::move(_src_path)),
           dst_path(std::move(_dst_path)),
+          contents(std::move(_contents)),
           src_env(_src_env),
           dst_env(_dst_env),
           sync(_sync),
@@ -330,21 +384,29 @@ class BackupEngineImpl : public BackupEngine {
           progress_callback(_progress_callback) {}
   };
 
-  struct BackupAfterCopyWorkItem {
-    std::future<CopyResult> result;
+  struct BackupAfterCopyOrCreateWorkItem {
+    std::future<CopyOrCreateResult> result;
     bool shared;
     bool needed_to_copy;
     Env* backup_env;
     std::string dst_path_tmp;
     std::string dst_path;
     std::string dst_relative;
-    BackupAfterCopyWorkItem() {}
+    BackupAfterCopyOrCreateWorkItem()
+      : shared(false),
+        needed_to_copy(false),
+        backup_env(nullptr),
+        dst_path_tmp(""),
+        dst_path(""),
+        dst_relative("") {}
 
-    BackupAfterCopyWorkItem(BackupAfterCopyWorkItem&& o) ROCKSDB_NOEXCEPT {
+    BackupAfterCopyOrCreateWorkItem(BackupAfterCopyOrCreateWorkItem&& o)
+        ROCKSDB_NOEXCEPT {
       *this = std::move(o);
     }
 
-    BackupAfterCopyWorkItem& operator=(BackupAfterCopyWorkItem&& o) ROCKSDB_NOEXCEPT {
+    BackupAfterCopyOrCreateWorkItem& operator=(
+        BackupAfterCopyOrCreateWorkItem&& o) ROCKSDB_NOEXCEPT {
       result = std::move(o.result);
       shared = o.shared;
       needed_to_copy = o.needed_to_copy;
@@ -355,10 +417,11 @@ class BackupEngineImpl : public BackupEngine {
       return *this;
     }
 
-    BackupAfterCopyWorkItem(std::future<CopyResult>&& _result, bool _shared,
-                            bool _needed_to_copy, Env* _backup_env,
-                            std::string _dst_path_tmp, std::string _dst_path,
-                            std::string _dst_relative)
+    BackupAfterCopyOrCreateWorkItem(std::future<CopyOrCreateResult>&& _result,
+                                    bool _shared, bool _needed_to_copy,
+                                    Env* _backup_env, std::string _dst_path_tmp,
+                                    std::string _dst_path,
+                                    std::string _dst_relative)
         : result(std::move(_result)),
           shared(_shared),
           needed_to_copy(_needed_to_copy),
@@ -368,18 +431,21 @@ class BackupEngineImpl : public BackupEngine {
           dst_relative(std::move(_dst_relative)) {}
   };
 
-  struct RestoreAfterCopyWorkItem {
-    std::future<CopyResult> result;
+  struct RestoreAfterCopyOrCreateWorkItem {
+    std::future<CopyOrCreateResult> result;
     uint32_t checksum_value;
-    RestoreAfterCopyWorkItem() {}
-    RestoreAfterCopyWorkItem(std::future<CopyResult>&& _result,
-                             uint32_t _checksum_value)
+    RestoreAfterCopyOrCreateWorkItem()
+      : checksum_value(0) {}
+    RestoreAfterCopyOrCreateWorkItem(std::future<CopyOrCreateResult>&& _result,
+                                     uint32_t _checksum_value)
         : result(std::move(_result)), checksum_value(_checksum_value) {}
-    RestoreAfterCopyWorkItem(RestoreAfterCopyWorkItem&& o) ROCKSDB_NOEXCEPT {
+    RestoreAfterCopyOrCreateWorkItem(RestoreAfterCopyOrCreateWorkItem&& o)
+        ROCKSDB_NOEXCEPT {
       *this = std::move(o);
     }
 
-    RestoreAfterCopyWorkItem& operator=(RestoreAfterCopyWorkItem&& o) ROCKSDB_NOEXCEPT {
+    RestoreAfterCopyOrCreateWorkItem& operator=(
+        RestoreAfterCopyOrCreateWorkItem&& o) ROCKSDB_NOEXCEPT {
       result = std::move(o.result);
       checksum_value = o.checksum_value;
       return *this;
@@ -388,20 +454,31 @@ class BackupEngineImpl : public BackupEngine {
 
   bool initialized_;
   std::mutex byte_report_mutex_;
-  channel<CopyWorkItem> files_to_copy_;
-  std::vector<std::thread> threads_;
+  channel<CopyOrCreateWorkItem> files_to_copy_or_create_;
+  std::vector<port::Thread> threads_;
 
+  // Adds a file to the backup work queue to be copied or created if it doesn't
+  // already exist.
+  //
+  // Exactly one of src_dir and contents must be non-empty.
+  //
+  // @param src_dir If non-empty, the file in this directory named fname will be
+  //    copied.
+  // @param fname Name of destination file and, in case of copy, source file.
+  // @param contents If non-empty, the file will be created with these contents.
   Status AddBackupFileWorkItem(
       std::unordered_set<std::string>& live_dst_paths,
-      std::vector<BackupAfterCopyWorkItem>& backup_items_to_finish,
+      std::vector<BackupAfterCopyOrCreateWorkItem>& backup_items_to_finish,
       BackupID backup_id, bool shared, const std::string& src_dir,
-      const std::string& src_fname,  // starts with "/"
-      RateLimiter* rate_limiter, uint64_t size_limit = 0,
+      const std::string& fname,  // starts with "/"
+      RateLimiter* rate_limiter, uint64_t size_bytes, uint64_t size_limit = 0,
       bool shared_checksum = false,
-      std::function<void()> progress_callback = []() {});
+      std::function<void()> progress_callback = []() {},
+      const std::string& contents = std::string());
 
   // backup state data
   BackupID latest_backup_id_;
+  BackupID latest_valid_backup_id_;
   std::map<BackupID, unique_ptr<BackupMeta>> backups_;
   std::map<BackupID,
            std::pair<Status, unique_ptr<BackupMeta>>> corrupt_backups_;
@@ -424,6 +501,7 @@ class BackupEngineImpl : public BackupEngine {
   size_t copy_file_buffer_size_;
   bool read_only_;
   BackupStatistics backup_statistics_;
+  static const size_t kMaxAppMetaSize = 1024 * 1024;  // 1MB
 };
 
 Status BackupEngine::Open(Env* env, const BackupableDBOptions& options,
@@ -443,15 +521,28 @@ BackupEngineImpl::BackupEngineImpl(Env* db_env,
                                    const BackupableDBOptions& options,
                                    bool read_only)
     : initialized_(false),
+      latest_backup_id_(0),
+      latest_valid_backup_id_(0),
       stop_backup_(false),
       options_(options),
       db_env_(db_env),
       backup_env_(options.backup_env != nullptr ? options.backup_env : db_env_),
       copy_file_buffer_size_(kDefaultCopyFileBufferSize),
-      read_only_(read_only) {}
+      read_only_(read_only) {
+  if (options_.backup_rate_limiter == nullptr &&
+      options_.backup_rate_limit > 0) {
+    options_.backup_rate_limiter.reset(
+        NewGenericRateLimiter(options_.backup_rate_limit));
+  }
+  if (options_.restore_rate_limiter == nullptr &&
+      options_.restore_rate_limit > 0) {
+    options_.restore_rate_limiter.reset(
+        NewGenericRateLimiter(options_.restore_rate_limit));
+  }
+}
 
 BackupEngineImpl::~BackupEngineImpl() {
-  files_to_copy_.sendEof();
+  files_to_copy_or_create_.sendEof();
   for (auto& t : threads_) {
     t.join();
   }
@@ -462,7 +553,7 @@ Status BackupEngineImpl::Initialize() {
   assert(!initialized_);
   initialized_ = true;
   if (read_only_) {
-    Log(options_.info_log, "Starting read_only backup engine");
+    ROCKS_LOG_INFO(options_.info_log, "Starting read_only backup engine");
   }
   options_.Dump(options_.info_log);
 
@@ -499,7 +590,9 @@ Status BackupEngineImpl::Initialize() {
   std::vector<std::string> backup_meta_files;
   {
     auto s = backup_env_->GetChildren(GetBackupMetaDir(), &backup_meta_files);
-    if (!s.ok()) {
+    if (s.IsNotFound()) {
+      return Status::NotFound(GetBackupMetaDir() + " is missing");
+    } else if (!s.ok()) {
       return s;
     }
   }
@@ -508,29 +601,33 @@ Status BackupEngineImpl::Initialize() {
     if (file == "." || file == "..") {
       continue;
     }
-    Log(options_.info_log, "Detected backup %s", file.c_str());
+    ROCKS_LOG_INFO(options_.info_log, "Detected backup %s", file.c_str());
     BackupID backup_id = 0;
     sscanf(file.c_str(), "%u", &backup_id);
     if (backup_id == 0 || file != rocksdb::ToString(backup_id)) {
       if (!read_only_) {
         // invalid file name, delete that
         auto s = backup_env_->DeleteFile(GetBackupMetaDir() + "/" + file);
-        Log(options_.info_log, "Unrecognized meta file %s, deleting -- %s",
-            file.c_str(), s.ToString().c_str());
+        ROCKS_LOG_INFO(options_.info_log,
+                       "Unrecognized meta file %s, deleting -- %s",
+                       file.c_str(), s.ToString().c_str());
       }
       continue;
     }
     assert(backups_.find(backup_id) == backups_.end());
-    backups_.insert(std::move(
-        std::make_pair(backup_id, unique_ptr<BackupMeta>(new BackupMeta(
-                                      GetBackupMetaFile(backup_id),
-                                      &backuped_file_infos_, backup_env_)))));
+    backups_.insert(std::make_pair(
+        backup_id, unique_ptr<BackupMeta>(new BackupMeta(
+                       GetBackupMetaFile(backup_id, false /* tmp */),
+                       GetBackupMetaFile(backup_id, true /* tmp */),
+                       &backuped_file_infos_, backup_env_))));
   }
 
   latest_backup_id_ = 0;
+  latest_valid_backup_id_ = 0;
   if (options_.destroy_old_data) {  // Destroy old data
     assert(!read_only_);
-    Log(options_.info_log,
+    ROCKS_LOG_INFO(
+        options_.info_log,
         "Backup Engine started with destroy_old_data == true, deleting all "
         "backups");
     auto s = PurgeOldBackups(0);
@@ -541,105 +638,146 @@ Status BackupEngineImpl::Initialize() {
       return s;
     }
   } else {  // Load data from storage
-    // load the backups if any
-    for (auto& backup : backups_) {
-      Status s = backup.second->LoadFromFile(
-          options_.backup_dir, options_.use_file_size_in_file_name);
-      if (!s.ok()) {
-        Log(options_.info_log, "Backup %u corrupted -- %s", backup.first,
-            s.ToString().c_str());
-        corrupt_backups_.insert(std::make_pair(
-              backup.first, std::make_pair(s, std::move(backup.second))));
+    std::unordered_map<std::string, uint64_t> abs_path_to_size;
+    for (const auto& rel_dir :
+         {GetSharedFileRel(), GetSharedFileWithChecksumRel()}) {
+      const auto abs_dir = GetAbsolutePath(rel_dir);
+      InsertPathnameToSizeBytes(abs_dir, backup_env_, &abs_path_to_size);
+    }
+    // load the backups if any, until valid_backups_to_open of the latest
+    // non-corrupted backups have been successfully opened.
+    int valid_backups_to_open = options_.max_valid_backups_to_open;
+    for (auto backup_iter = backups_.rbegin();
+         backup_iter != backups_.rend();
+         ++backup_iter) {
+      assert(latest_backup_id_ == 0 || latest_backup_id_ > backup_iter->first);
+      if (latest_backup_id_ == 0) {
+        latest_backup_id_ = backup_iter->first;
+      }
+      if (valid_backups_to_open == 0) {
+        break;
+      }
+
+      InsertPathnameToSizeBytes(
+          GetAbsolutePath(GetPrivateFileRel(backup_iter->first)), backup_env_,
+          &abs_path_to_size);
+      Status s = backup_iter->second->LoadFromFile(options_.backup_dir,
+                                                   abs_path_to_size);
+      if (s.IsCorruption()) {
+        ROCKS_LOG_INFO(options_.info_log, "Backup %u corrupted -- %s",
+                       backup_iter->first, s.ToString().c_str());
+        corrupt_backups_.insert(
+            std::make_pair(backup_iter->first,
+                           std::make_pair(s, std::move(backup_iter->second))));
+      } else if (!s.ok()) {
+        // Distinguish corruption errors from errors in the backup Env.
+        // Errors in the backup Env (i.e., this code path) will cause Open() to
+        // fail, whereas corruption errors would not cause Open() failures.
+        return s;
       } else {
-        Log(options_.info_log, "Loading backup %" PRIu32 " OK:\n%s",
-            backup.first, backup.second->GetInfoString().c_str());
-        latest_backup_id_ = std::max(latest_backup_id_, backup.first);
+        ROCKS_LOG_INFO(options_.info_log, "Loading backup %" PRIu32 " OK:\n%s",
+                       backup_iter->first,
+                       backup_iter->second->GetInfoString().c_str());
+        assert(latest_valid_backup_id_ == 0 ||
+               latest_valid_backup_id_ > backup_iter->first);
+        if (latest_valid_backup_id_ == 0) {
+          latest_valid_backup_id_ = backup_iter->first;
+        }
+        --valid_backups_to_open;
       }
     }
 
     for (const auto& corrupt : corrupt_backups_) {
       backups_.erase(backups_.find(corrupt.first));
     }
-  }
-
-  Log(options_.info_log, "Latest backup is %u", latest_backup_id_);
-
-  if (!read_only_) {
-    auto s = PutLatestBackupFileContents(latest_backup_id_);
-    if (!s.ok()) {
-      return s;
+    // erase the backups before max_valid_backups_to_open
+    int num_unopened_backups;
+    if (options_.max_valid_backups_to_open == 0) {
+      num_unopened_backups = 0;
+    } else {
+      num_unopened_backups =
+          std::max(0, static_cast<int>(backups_.size()) -
+                          options_.max_valid_backups_to_open);
+    }
+    for (int i = 0; i < num_unopened_backups; ++i) {
+      assert(backups_.begin()->second->Empty());
+      backups_.erase(backups_.begin());
     }
   }
 
-  // set up threads perform copies from files_to_copy_ in the background
+  ROCKS_LOG_INFO(options_.info_log, "Latest backup is %u", latest_backup_id_);
+  ROCKS_LOG_INFO(options_.info_log, "Latest valid backup is %u",
+                 latest_valid_backup_id_);
+
+  // set up threads perform copies from files_to_copy_or_create_ in the
+  // background
   for (int t = 0; t < options_.max_background_operations; t++) {
-    threads_.emplace_back([&]() {
-      CopyWorkItem work_item;
-      while (files_to_copy_.read(work_item)) {
-        CopyResult result;
-        result.status =
-            CopyFile(work_item.src_path, work_item.dst_path, work_item.src_env,
-                     work_item.dst_env, work_item.sync, work_item.rate_limiter,
-                     &result.size, &result.checksum_value, work_item.size_limit,
-                     work_item.progress_callback);
+    threads_.emplace_back([this]() {
+#if defined(_GNU_SOURCE) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 12)
+      pthread_setname_np(pthread_self(), "backup_engine");
+#endif
+#endif
+      CopyOrCreateWorkItem work_item;
+      while (files_to_copy_or_create_.read(work_item)) {
+        CopyOrCreateResult result;
+        result.status = CopyOrCreateFile(
+            work_item.src_path, work_item.dst_path, work_item.contents,
+            work_item.src_env, work_item.dst_env, work_item.sync,
+            work_item.rate_limiter, &result.size, &result.checksum_value,
+            work_item.size_limit, work_item.progress_callback);
         work_item.result.set_value(std::move(result));
       }
     });
   }
-
-  Log(options_.info_log, "Initialized BackupEngine");
+  ROCKS_LOG_INFO(options_.info_log, "Initialized BackupEngine");
 
   return Status::OK();
 }
 
-Status BackupEngineImpl::CreateNewBackup(
-    DB* db, bool flush_before_backup, std::function<void()> progress_callback) {
+Status BackupEngineImpl::CreateNewBackupWithMetadata(
+    DB* db, const std::string& app_metadata, bool flush_before_backup,
+    std::function<void()> progress_callback) {
   assert(initialized_);
   assert(!read_only_);
-  Status s;
-  std::vector<std::string> live_files;
-  VectorLogPtr live_wal_files;
-  uint64_t manifest_file_size = 0;
-  uint64_t sequence_number = db->GetLatestSequenceNumber();
-
-  s = db->DisableFileDeletions();
-  if (s.ok()) {
-    // this will return live_files prefixed with "/"
-    s = db->GetLiveFiles(live_files, &manifest_file_size, flush_before_backup);
-  }
-  // if we didn't flush before backup, we need to also get WAL files
-  if (s.ok() && !flush_before_backup && options_.backup_log_files) {
-    // returns file names prefixed with "/"
-    s = db->GetSortedWalFiles(live_wal_files);
-  }
-  if (!s.ok()) {
-    db->EnableFileDeletions(false);
-    return s;
+  if (app_metadata.size() > kMaxAppMetaSize) {
+    return Status::InvalidArgument("App metadata too large");
   }
 
   BackupID new_backup_id = latest_backup_id_ + 1;
+
   assert(backups_.find(new_backup_id) == backups_.end());
-  auto ret = backups_.insert(std::move(
-      std::make_pair(new_backup_id, unique_ptr<BackupMeta>(new BackupMeta(
-                                        GetBackupMetaFile(new_backup_id),
-                                        &backuped_file_infos_, backup_env_)))));
+  auto ret = backups_.insert(std::make_pair(
+      new_backup_id, unique_ptr<BackupMeta>(new BackupMeta(
+                         GetBackupMetaFile(new_backup_id, false /* tmp */),
+                         GetBackupMetaFile(new_backup_id, true /* tmp */),
+                         &backuped_file_infos_, backup_env_))));
   assert(ret.second == true);
   auto& new_backup = ret.first->second;
   new_backup->RecordTimestamp();
-  new_backup->SetSequenceNumber(sequence_number);
+  new_backup->SetAppMetadata(app_metadata);
 
   auto start_backup = backup_env_-> NowMicros();
 
-  Log(options_.info_log, "Started the backup process -- creating backup %u",
-      new_backup_id);
+  ROCKS_LOG_INFO(options_.info_log,
+                 "Started the backup process -- creating backup %u",
+                 new_backup_id);
 
-  // create temporary private dir
-  s = backup_env_->CreateDir(
-      GetAbsolutePath(GetPrivateFileRel(new_backup_id, true)));
+  auto private_tmp_dir = GetAbsolutePath(GetPrivateFileRel(new_backup_id, true));
+  Status s = backup_env_->FileExists(private_tmp_dir);
+  if (s.ok()) {
+    // maybe last backup failed and left partial state behind, clean it up
+    s = GarbageCollect();
+  } else if (s.IsNotFound()) {
+    // normal case, the new backup's private dir doesn't exist yet
+    s = Status::OK();
+  }
+  if (s.ok()) {
+    s = backup_env_->CreateDir(private_tmp_dir);
+  }
 
-  unique_ptr<RateLimiter> rate_limiter;
-  if (options_.backup_rate_limit > 0) {
-    rate_limiter.reset(NewGenericRateLimiter(options_.backup_rate_limit));
+  RateLimiter* rate_limiter = options_.backup_rate_limiter.get();
+  if (rate_limiter) {
     copy_file_buffer_size_ = rate_limiter->GetSingleBurstBytes();
   }
 
@@ -648,48 +786,56 @@ Status BackupEngineImpl::CreateNewBackup(
   // This is used to check whether a live files shares a dst_path with another
   // live file.
   std::unordered_set<std::string> live_dst_paths;
-  live_dst_paths.reserve(live_files.size() + live_wal_files.size());
 
-  std::vector<BackupAfterCopyWorkItem> backup_items_to_finish;
-  // Add a CopyWorkItem to the channel for each live file
-  for (size_t i = 0; s.ok() && i < live_files.size(); ++i) {
-    uint64_t number;
-    FileType type;
-    bool ok = ParseFileName(live_files[i], &number, &type);
-    if (!ok) {
-      assert(false);
-      return Status::Corruption("Can't parse file name. This is very bad");
+  std::vector<BackupAfterCopyOrCreateWorkItem> backup_items_to_finish;
+  // Add a CopyOrCreateWorkItem to the channel for each live file
+  db->DisableFileDeletions();
+  if (s.ok()) {
+    CheckpointImpl checkpoint(db);
+    uint64_t sequence_number = 0;
+    s = checkpoint.CreateCustomCheckpoint(
+        db->GetDBOptions(),
+        [&](const std::string& src_dirname, const std::string& fname,
+            FileType) {
+          // custom checkpoint will switch to calling copy_file_cb after it sees
+          // NotSupported returned from link_file_cb.
+          return Status::NotSupported();
+        } /* link_file_cb */,
+        [&](const std::string& src_dirname, const std::string& fname,
+            uint64_t size_limit_bytes, FileType type) {
+          if (type == kLogFile && !options_.backup_log_files) {
+            return Status::OK();
+          }
+          Log(options_.info_log, "add file for backup %s", fname.c_str());
+          uint64_t size_bytes = 0;
+          Status st;
+          if (type == kTableFile) {
+            st = db_env_->GetFileSize(src_dirname + fname, &size_bytes);
+          }
+          if (st.ok()) {
+            st = AddBackupFileWorkItem(
+                live_dst_paths, backup_items_to_finish, new_backup_id,
+                options_.share_table_files && type == kTableFile, src_dirname,
+                fname, rate_limiter, size_bytes, size_limit_bytes,
+                options_.share_files_with_checksum && type == kTableFile,
+                progress_callback);
+          }
+          return st;
+        } /* copy_file_cb */,
+        [&](const std::string& fname, const std::string& contents, FileType) {
+          Log(options_.info_log, "add file for backup %s", fname.c_str());
+          return AddBackupFileWorkItem(
+              live_dst_paths, backup_items_to_finish, new_backup_id,
+              false /* shared */, "" /* src_dir */, fname, rate_limiter,
+              contents.size(), 0 /* size_limit */, false /* shared_checksum */,
+              progress_callback, contents);
+        } /* create_file_cb */,
+        &sequence_number, flush_before_backup ? 0 : port::kMaxUint64);
+    if (s.ok()) {
+      new_backup->SetSequenceNumber(sequence_number);
     }
-    // we should only get sst, manifest and current files here
-    assert(type == kTableFile || type == kDescriptorFile ||
-           type == kCurrentFile);
-
-    // rules:
-    // * if it's kTableFile, then it's shared
-    // * if it's kDescriptorFile, limit the size to manifest_file_size
-    s = AddBackupFileWorkItem(
-        live_dst_paths, backup_items_to_finish, new_backup_id,
-        options_.share_table_files && type == kTableFile, db->GetName(),
-        live_files[i], rate_limiter.get(),
-        (type == kDescriptorFile) ? manifest_file_size : 0,
-        options_.share_files_with_checksum && type == kTableFile,
-        progress_callback);
   }
-  // Add a CopyWorkItem to the channel for each WAL file
-  for (size_t i = 0; s.ok() && i < live_wal_files.size(); ++i) {
-    if (live_wal_files[i]->Type() == kAliveLogFile) {
-      // we only care about live log files
-      // copy the file into backup_dir/files/<new backup>/
-      s = AddBackupFileWorkItem(live_dst_paths,
-                                backup_items_to_finish,
-                                new_backup_id,
-                                false, /* not shared */
-                                db->GetOptions().wal_dir,
-                                live_wal_files[i]->PathName(),
-                                rate_limiter.get());
-    }
-  }
-
+  ROCKS_LOG_INFO(options_.info_log, "add files for backup done, wait finish.");
   Status item_status;
   for (auto& item : backup_items_to_finish) {
     item.result.wait();
@@ -715,7 +861,8 @@ Status BackupEngineImpl::CreateNewBackup(
 
   if (s.ok()) {
     // move tmp private backup to real backup folder
-    Log(options_.info_log,
+    ROCKS_LOG_INFO(
+        options_.info_log,
         "Moving tmp backup directory to the real one: %s -> %s\n",
         GetAbsolutePath(GetPrivateFileRel(new_backup_id, true)).c_str(),
         GetAbsolutePath(GetPrivateFileRel(new_backup_id, false)).c_str());
@@ -729,10 +876,6 @@ Status BackupEngineImpl::CreateNewBackup(
   if (s.ok()) {
     // persist the backup metadata on the disk
     s = new_backup->StoreToFile(options_.sync);
-  }
-  if (s.ok()) {
-    // install the newly created backup meta! (atomic)
-    s = PutLatestBackupFileContents(new_backup_id);
   }
   if (s.ok() && options_.sync) {
     unique_ptr<Directory> backup_private_directory;
@@ -762,9 +905,10 @@ Status BackupEngineImpl::CreateNewBackup(
   if (!s.ok()) {
     backup_statistics_.IncrementNumberFailBackup();
     // clean all the files we might have created
-    Log(options_.info_log, "Backup failed -- %s", s.ToString().c_str());
-    Log(options_.info_log, "Backup Statistics %s\n",
-        backup_statistics_.ToString().c_str());
+    ROCKS_LOG_INFO(options_.info_log, "Backup failed -- %s",
+                   s.ToString().c_str());
+    ROCKS_LOG_INFO(options_.info_log, "Backup Statistics %s\n",
+                   backup_statistics_.ToString().c_str());
     // delete files that we might have already written
     DeleteBackup(new_backup_id);
     GarbageCollect();
@@ -774,27 +918,29 @@ Status BackupEngineImpl::CreateNewBackup(
   // here we know that we succeeded and installed the new backup
   // in the LATEST_BACKUP file
   latest_backup_id_ = new_backup_id;
-  Log(options_.info_log, "Backup DONE. All is good");
+  latest_valid_backup_id_ = new_backup_id;
+  ROCKS_LOG_INFO(options_.info_log, "Backup DONE. All is good");
 
   // backup_speed is in byte/second
   double backup_speed = new_backup->GetSize() / (1.048576 * backup_time);
-  Log(options_.info_log, "Backup number of files: %u",
-      new_backup->GetNumberFiles());
+  ROCKS_LOG_INFO(options_.info_log, "Backup number of files: %u",
+                 new_backup->GetNumberFiles());
   char human_size[16];
   AppendHumanBytes(new_backup->GetSize(), human_size, sizeof(human_size));
-  Log(options_.info_log, "Backup size: %s", human_size);
-  Log(options_.info_log, "Backup time: %" PRIu64 " microseconds", backup_time);
-  Log(options_.info_log, "Backup speed: %.3f MB/s", backup_speed);
-  Log(options_.info_log, "Backup Statistics %s",
-      backup_statistics_.ToString().c_str());
+  ROCKS_LOG_INFO(options_.info_log, "Backup size: %s", human_size);
+  ROCKS_LOG_INFO(options_.info_log, "Backup time: %" PRIu64 " microseconds",
+                 backup_time);
+  ROCKS_LOG_INFO(options_.info_log, "Backup speed: %.3f MB/s", backup_speed);
+  ROCKS_LOG_INFO(options_.info_log, "Backup Statistics %s",
+                 backup_statistics_.ToString().c_str());
   return s;
 }
 
 Status BackupEngineImpl::PurgeOldBackups(uint32_t num_backups_to_keep) {
   assert(initialized_);
   assert(!read_only_);
-  Log(options_.info_log, "Purging old backups, keeping %u",
-      num_backups_to_keep);
+  ROCKS_LOG_INFO(options_.info_log, "Purging old backups, keeping %u",
+                 num_backups_to_keep);
   std::vector<BackupID> to_delete;
   auto itr = backups_.begin();
   while ((backups_.size() - to_delete.size()) > num_backups_to_keep) {
@@ -813,7 +959,7 @@ Status BackupEngineImpl::PurgeOldBackups(uint32_t num_backups_to_keep) {
 Status BackupEngineImpl::DeleteBackup(BackupID backup_id) {
   assert(initialized_);
   assert(!read_only_);
-  Log(options_.info_log, "Deleting backup %u", backup_id);
+  ROCKS_LOG_INFO(options_.info_log, "Deleting backup %u", backup_id);
   auto backup = backups_.find(backup_id);
   if (backup != backups_.end()) {
     auto s = backup->second->Delete();
@@ -833,25 +979,32 @@ Status BackupEngineImpl::DeleteBackup(BackupID backup_id) {
     corrupt_backups_.erase(corrupt);
   }
 
-  std::vector<std::string> to_delete;
-  for (auto& itr : backuped_file_infos_) {
-    if (itr.second->refs == 0) {
-      Status s = backup_env_->DeleteFile(GetAbsolutePath(itr.first));
-      Log(options_.info_log, "Deleting %s -- %s", itr.first.c_str(),
-          s.ToString().c_str());
-      to_delete.push_back(itr.first);
+  if (options_.max_valid_backups_to_open == port::kMaxInt32) {
+    std::vector<std::string> to_delete;
+    for (auto& itr : backuped_file_infos_) {
+      if (itr.second->refs == 0) {
+        Status s = backup_env_->DeleteFile(GetAbsolutePath(itr.first));
+        ROCKS_LOG_INFO(options_.info_log, "Deleting %s -- %s", itr.first.c_str(),
+                       s.ToString().c_str());
+        to_delete.push_back(itr.first);
+      }
     }
-  }
-  for (auto& td : to_delete) {
-    backuped_file_infos_.erase(td);
+    for (auto& td : to_delete) {
+      backuped_file_infos_.erase(td);
+    }
+  } else {
+    ROCKS_LOG_WARN(
+        options_.info_log,
+        "DeleteBackup cleanup is limited since `max_valid_backups_to_open` "
+        "constrains how many backups the engine knows about");
   }
 
   // take care of private dirs -- GarbageCollect() will take care of them
   // if they are not empty
   std::string private_dir = GetPrivateFileRel(backup_id);
   Status s = backup_env_->DeleteDir(GetAbsolutePath(private_dir));
-  Log(options_.info_log, "Deleting private dir %s -- %s",
-      private_dir.c_str(), s.ToString().c_str());
+  ROCKS_LOG_INFO(options_.info_log, "Deleting private dir %s -- %s",
+                 private_dir.c_str(), s.ToString().c_str());
   return Status::OK();
 }
 
@@ -860,10 +1013,9 @@ void BackupEngineImpl::GetBackupInfo(std::vector<BackupInfo>* backup_info) {
   backup_info->reserve(backups_.size());
   for (auto& backup : backups_) {
     if (!backup.second->Empty()) {
-        backup_info->push_back(BackupInfo(
-            backup.first, backup.second->GetTimestamp(),
-            backup.second->GetSize(),
-            backup.second->GetNumberFiles()));
+      backup_info->push_back(BackupInfo(
+          backup.first, backup.second->GetTimestamp(), backup.second->GetSize(),
+          backup.second->GetNumberFiles(), backup.second->GetAppMetadata()));
     }
   }
 }
@@ -895,9 +1047,9 @@ Status BackupEngineImpl::RestoreDBFromBackup(
     return Status::NotFound("Backup not found");
   }
 
-  Log(options_.info_log, "Restoring backup id %u\n", backup_id);
-  Log(options_.info_log, "keep_log_files: %d\n",
-      static_cast<int>(restore_options.keep_log_files));
+  ROCKS_LOG_INFO(options_.info_log, "Restoring backup id %u\n", backup_id);
+  ROCKS_LOG_INFO(options_.info_log, "keep_log_files: %d\n",
+                 static_cast<int>(restore_options.keep_log_files));
 
   // just in case. Ignore errors
   db_env_->CreateDirIfMissing(db_dir);
@@ -915,8 +1067,9 @@ Status BackupEngineImpl::RestoreDBFromBackup(
       FileType type;
       bool ok = ParseFileName(f, &number, &type);
       if (ok && type == kLogFile) {
-        Log(options_.info_log, "Moving log file from archive/ to wal_dir: %s",
-            f.c_str());
+        ROCKS_LOG_INFO(options_.info_log,
+                       "Moving log file from archive/ to wal_dir: %s",
+                       f.c_str());
         Status s =
             db_env_->RenameFile(archive_dir + "/" + f, wal_dir + "/" + f);
         if (!s.ok()) {
@@ -932,13 +1085,12 @@ Status BackupEngineImpl::RestoreDBFromBackup(
     DeleteChildren(db_dir);
   }
 
-  unique_ptr<RateLimiter> rate_limiter;
-  if (options_.restore_rate_limit > 0) {
-    rate_limiter.reset(NewGenericRateLimiter(options_.restore_rate_limit));
+  RateLimiter* rate_limiter = options_.restore_rate_limiter.get();
+  if (rate_limiter) {
     copy_file_buffer_size_ = rate_limiter->GetSingleBurstBytes();
   }
   Status s;
-  std::vector<RestoreAfterCopyWorkItem> restore_items_to_finish;
+  std::vector<RestoreAfterCopyOrCreateWorkItem> restore_items_to_finish;
   for (const auto& file_info : backup->GetFiles()) {
     const std::string &file = file_info->filename;
     std::string dst;
@@ -967,19 +1119,17 @@ Status BackupEngineImpl::RestoreDBFromBackup(
     dst = ((type == kLogFile) ? wal_dir : db_dir) +
       "/" + dst;
 
-    Log(options_.info_log, "Restoring %s to %s\n", file.c_str(), dst.c_str());
-    CopyWorkItem copy_work_item(GetAbsolutePath(file),
-                                dst,
-                                backup_env_,
-                                db_env_,
-                                false,
-                                rate_limiter.get(),
-                                0 /* size_limit */);
-    RestoreAfterCopyWorkItem after_copy_work_item(
-            copy_work_item.result.get_future(),
-            file_info->checksum_value);
-    files_to_copy_.write(std::move(copy_work_item));
-    restore_items_to_finish.push_back(std::move(after_copy_work_item));
+    ROCKS_LOG_INFO(options_.info_log, "Restoring %s to %s\n", file.c_str(),
+                   dst.c_str());
+    CopyOrCreateWorkItem copy_or_create_work_item(
+        GetAbsolutePath(file), dst, "" /* contents */, backup_env_, db_env_,
+        false, rate_limiter, 0 /* size_limit */);
+    RestoreAfterCopyOrCreateWorkItem after_copy_or_create_work_item(
+        copy_or_create_work_item.result.get_future(),
+        file_info->checksum_value);
+    files_to_copy_or_create_.write(std::move(copy_or_create_work_item));
+    restore_items_to_finish.push_back(
+        std::move(after_copy_or_create_work_item));
   }
   Status item_status;
   for (auto& item : restore_items_to_finish) {
@@ -997,7 +1147,8 @@ Status BackupEngineImpl::RestoreDBFromBackup(
     }
   }
 
-  Log(options_.info_log, "Restoring done -- %s\n", s.ToString().c_str());
+  ROCKS_LOG_INFO(options_.info_log, "Restoring done -- %s\n",
+                 s.ToString().c_str());
   return s;
 }
 
@@ -1018,78 +1169,39 @@ Status BackupEngineImpl::VerifyBackup(BackupID backup_id) {
     return Status::NotFound();
   }
 
-  Log(options_.info_log, "Verifying backup id %u\n", backup_id);
+  ROCKS_LOG_INFO(options_.info_log, "Verifying backup id %u\n", backup_id);
 
-  uint64_t size;
-  Status result;
-  std::string file_path;
+  std::unordered_map<std::string, uint64_t> curr_abs_path_to_size;
+  for (const auto& rel_dir : {GetPrivateFileRel(backup_id), GetSharedFileRel(),
+                              GetSharedFileWithChecksumRel()}) {
+    const auto abs_dir = GetAbsolutePath(rel_dir);
+    InsertPathnameToSizeBytes(abs_dir, backup_env_, &curr_abs_path_to_size);
+  }
+
   for (const auto& file_info : backup->GetFiles()) {
-    const std::string& file = file_info->filename;
-    file_path = GetAbsolutePath(file);
-    result = backup_env_->FileExists(file_path);
-    if (!result.ok()) {
-      return result;
+    const auto abs_path = GetAbsolutePath(file_info->filename);
+    if (curr_abs_path_to_size.find(abs_path) == curr_abs_path_to_size.end()) {
+      return Status::NotFound("File missing: " + abs_path);
     }
-    result = backup_env_->GetFileSize(file_path, &size);
-    if (!result.ok()) {
-      return result;
-    } else if (size != file_info->size) {
-      return Status::Corruption("File corrupted: " + file);
+    if (file_info->size != curr_abs_path_to_size[abs_path]) {
+      return Status::Corruption("File corrupted: " + abs_path);
     }
   }
   return Status::OK();
 }
 
-// this operation HAS to be atomic
-// writing 4 bytes to the file is atomic alright, but we should *never*
-// do something like 1. delete file, 2. write new file
-// We write to a tmp file and then atomically rename
-Status BackupEngineImpl::PutLatestBackupFileContents(uint32_t latest_backup) {
-  assert(!read_only_);
-  Status s;
-  unique_ptr<WritableFile> file;
-  EnvOptions env_options;
-  env_options.use_mmap_writes = false;
-  s = backup_env_->NewWritableFile(GetLatestBackupFile(true),
-                                   &file,
-                                   env_options);
-  if (!s.ok()) {
-    backup_env_->DeleteFile(GetLatestBackupFile(true));
-    return s;
-  }
-
-  unique_ptr<WritableFileWriter> file_writer(
-      new WritableFileWriter(std::move(file), env_options));
-  char file_contents[10];
-  int len =
-      snprintf(file_contents, sizeof(file_contents), "%u\n", latest_backup);
-  s = file_writer->Append(Slice(file_contents, len));
-  if (s.ok() && options_.sync) {
-    file_writer->Sync(false);
-  }
-  if (s.ok()) {
-    s = file_writer->Close();
-  }
-  if (s.ok()) {
-    // atomically replace real file with new tmp
-    s = backup_env_->RenameFile(GetLatestBackupFile(true),
-                                GetLatestBackupFile(false));
-  }
-  return s;
-}
-
-Status BackupEngineImpl::CopyFile(const std::string& src,
-                                  const std::string& dst, Env* src_env,
-                                  Env* dst_env, bool sync,
-                                  RateLimiter* rate_limiter, uint64_t* size,
-                                  uint32_t* checksum_value, uint64_t size_limit,
-                                  std::function<void()> progress_callback) {
+Status BackupEngineImpl::CopyOrCreateFile(
+    const std::string& src, const std::string& dst, const std::string& contents,
+    Env* src_env, Env* dst_env, bool sync, RateLimiter* rate_limiter,
+    uint64_t* size, uint32_t* checksum_value, uint64_t size_limit,
+    std::function<void()> progress_callback) {
+  assert(src.empty() != contents.empty());
   Status s;
   unique_ptr<WritableFile> dst_file;
   unique_ptr<SequentialFile> src_file;
   EnvOptions env_options;
   env_options.use_mmap_writes = false;
-  env_options.use_os_buffer = false;
+  // TODO:(gzh) maybe use direct reads/writes here if possible
   if (size != nullptr) {
     *size = 0;
   }
@@ -1102,9 +1214,9 @@ Status BackupEngineImpl::CopyFile(const std::string& src,
     size_limit = std::numeric_limits<uint64_t>::max();
   }
 
-  s = src_env->NewSequentialFile(src, &src_file, env_options);
-  if (s.ok()) {
-    s = dst_env->NewWritableFile(dst, &dst_file, env_options);
+  s = dst_env->NewWritableFile(dst, &dst_file, env_options);
+  if (s.ok() && !src.empty()) {
+    s = src_env->NewSequentialFile(src, &src_file, env_options);
   }
   if (!s.ok()) {
     return s;
@@ -1112,19 +1224,28 @@ Status BackupEngineImpl::CopyFile(const std::string& src,
 
   unique_ptr<WritableFileWriter> dest_writer(
       new WritableFileWriter(std::move(dst_file), env_options));
-  unique_ptr<SequentialFileReader> src_reader(
-      new SequentialFileReader(std::move(src_file)));
-  unique_ptr<char[]> buf(new char[copy_file_buffer_size_]);
-  Slice data;
+  unique_ptr<SequentialFileReader> src_reader;
+  unique_ptr<char[]> buf;
+  if (!src.empty()) {
+    src_reader.reset(new SequentialFileReader(std::move(src_file)));
+    buf.reset(new char[copy_file_buffer_size_]);
+  }
 
+  Slice data;
   uint64_t processed_buffer_size = 0;
   do {
     if (stop_backup_.load(std::memory_order_acquire)) {
       return Status::Incomplete("Backup stopped");
     }
-    size_t buffer_to_read = (copy_file_buffer_size_ < size_limit) ?
-      copy_file_buffer_size_ : size_limit;
-    s = src_reader->Read(buffer_to_read, &data, buf.get());
+    if (!src.empty()) {
+      size_t buffer_to_read = (copy_file_buffer_size_ < size_limit)
+                                  ? copy_file_buffer_size_
+                                  : size_limit;
+      s = src_reader->Read(buffer_to_read, &data, buf.get());
+      processed_buffer_size += buffer_to_read;
+    } else {
+      data = contents;
+    }
     size_limit -= data.size();
 
     if (!s.ok()) {
@@ -1135,57 +1256,58 @@ Status BackupEngineImpl::CopyFile(const std::string& src,
       *size += data.size();
     }
     if (checksum_value != nullptr) {
-      *checksum_value = crc32c::Extend(*checksum_value, data.data(),
-                                       data.size());
+      *checksum_value =
+          crc32c::Extend(*checksum_value, data.data(), data.size());
     }
     s = dest_writer->Append(data);
     if (rate_limiter != nullptr) {
-      rate_limiter->Request(data.size(), Env::IO_LOW);
+      rate_limiter->Request(data.size(), Env::IO_LOW, nullptr /* stats */,
+                            RateLimiter::OpType::kWrite);
     }
-    processed_buffer_size += buffer_to_read;
     if (processed_buffer_size > options_.callback_trigger_interval_size) {
       processed_buffer_size -= options_.callback_trigger_interval_size;
       std::lock_guard<std::mutex> lock(byte_report_mutex_);
       progress_callback();
     }
-  } while (s.ok() && data.size() > 0 && size_limit > 0);
+  } while (s.ok() && contents.empty() && data.size() > 0 && size_limit > 0);
 
   if (s.ok() && sync) {
     s = dest_writer->Sync(false);
   }
-
+  if (s.ok()) {
+    s = dest_writer->Close();
+  }
   return s;
 }
 
-// src_fname will always start with "/"
+// fname will always start with "/"
 Status BackupEngineImpl::AddBackupFileWorkItem(
     std::unordered_set<std::string>& live_dst_paths,
-    std::vector<BackupAfterCopyWorkItem>& backup_items_to_finish,
+    std::vector<BackupAfterCopyOrCreateWorkItem>& backup_items_to_finish,
     BackupID backup_id, bool shared, const std::string& src_dir,
-    const std::string& src_fname, RateLimiter* rate_limiter,
+    const std::string& fname, RateLimiter* rate_limiter, uint64_t size_bytes,
     uint64_t size_limit, bool shared_checksum,
-    std::function<void()> progress_callback) {
-  assert(src_fname.size() > 0 && src_fname[0] == '/');
-  std::string dst_relative = src_fname.substr(1);
+    std::function<void()> progress_callback, const std::string& contents) {
+  assert(!fname.empty() && fname[0] == '/');
+  assert(contents.empty() != src_dir.empty());
+
+  std::string dst_relative = fname.substr(1);
   std::string dst_relative_tmp;
   Status s;
-  uint64_t size;
   uint32_t checksum_value = 0;
 
   if (shared && shared_checksum) {
     // add checksum and file length to the file name
-    s = CalculateChecksum(src_dir + src_fname,
-                          db_env_,
-                          size_limit,
+    s = CalculateChecksum(src_dir + fname, db_env_, size_limit,
                           &checksum_value);
-    if (s.ok()) {
-        s = db_env_->GetFileSize(src_dir + src_fname, &size);
-    }
     if (!s.ok()) {
-         return s;
+      return s;
     }
-    dst_relative = GetSharedFileWithChecksum(dst_relative, checksum_value,
-                                             size);
+    if (size_bytes == port::kMaxUint64) {
+      return Status::NotFound("File missing: " + src_dir + fname);
+    }
+    dst_relative =
+        GetSharedFileWithChecksum(dst_relative, checksum_value, size_bytes);
     dst_relative_tmp = GetSharedFileWithChecksumRel(dst_relative, true);
     dst_relative = GetSharedFileWithChecksumRel(dst_relative, false);
   } else if (shared) {
@@ -1218,63 +1340,56 @@ Status BackupEngineImpl::AddBackupFileWorkItem(
     }
   }
 
-  if (shared && (same_path || file_exists)) {
+  if (!contents.empty()) {
+    need_to_copy = false;
+  } else if (shared && (same_path || file_exists)) {
     need_to_copy = false;
     if (shared_checksum) {
-      Log(options_.info_log,
-          "%s already present, with checksum %u and size %" PRIu64,
-          src_fname.c_str(), checksum_value, size);
+      ROCKS_LOG_INFO(options_.info_log,
+                     "%s already present, with checksum %u and size %" PRIu64,
+                     fname.c_str(), checksum_value, size_bytes);
     } else if (backuped_file_infos_.find(dst_relative) ==
                backuped_file_infos_.end() && !same_path) {
       // file already exists, but it's not referenced by any backup. overwrite
       // the file
-      Log(options_.info_log,
+      ROCKS_LOG_INFO(
+          options_.info_log,
           "%s already present, but not referenced by any backup. We will "
           "overwrite the file.",
-          src_fname.c_str());
+          fname.c_str());
       need_to_copy = true;
       backup_env_->DeleteFile(dst_path);
     } else {
       // the file is present and referenced by a backup
-      db_env_->GetFileSize(src_dir + src_fname, &size);  // Ignore error
-      Log(options_.info_log, "%s already present, calculate checksum",
-          src_fname.c_str());
-      s = CalculateChecksum(src_dir + src_fname, db_env_, size_limit,
+      ROCKS_LOG_INFO(options_.info_log,
+                     "%s already present, calculate checksum", fname.c_str());
+      s = CalculateChecksum(src_dir + fname, db_env_, size_limit,
                             &checksum_value);
     }
   }
   live_dst_paths.insert(dst_path);
 
-  if (need_to_copy) {
-    Log(options_.info_log, "Copying %s to %s", src_fname.c_str(),
-            dst_path_tmp.c_str());
-    CopyWorkItem copy_work_item(src_dir + src_fname, dst_path_tmp, db_env_,
-                                backup_env_, options_.sync, rate_limiter,
-                                size_limit, progress_callback);
-    BackupAfterCopyWorkItem after_copy_work_item(
-            copy_work_item.result.get_future(),
-            shared,
-            need_to_copy,
-            backup_env_,
-            dst_path_tmp,
-            dst_path,
-            dst_relative);
-    files_to_copy_.write(std::move(copy_work_item));
-    backup_items_to_finish.push_back(std::move(after_copy_work_item));
+  if (!contents.empty() || need_to_copy) {
+    ROCKS_LOG_INFO(options_.info_log, "Copying %s to %s", fname.c_str(),
+                   dst_path_tmp.c_str());
+    CopyOrCreateWorkItem copy_or_create_work_item(
+        src_dir.empty() ? "" : src_dir + fname, dst_path_tmp, contents, db_env_,
+        backup_env_, options_.sync, rate_limiter, size_limit,
+        progress_callback);
+    BackupAfterCopyOrCreateWorkItem after_copy_or_create_work_item(
+        copy_or_create_work_item.result.get_future(), shared, need_to_copy,
+        backup_env_, dst_path_tmp, dst_path, dst_relative);
+    files_to_copy_or_create_.write(std::move(copy_or_create_work_item));
+    backup_items_to_finish.push_back(std::move(after_copy_or_create_work_item));
   } else {
-    std::promise<CopyResult> promise_result;
-    BackupAfterCopyWorkItem after_copy_work_item(
-            promise_result.get_future(),
-            shared,
-            need_to_copy,
-            backup_env_,
-            dst_path_tmp,
-            dst_path,
-            dst_relative);
-    backup_items_to_finish.push_back(std::move(after_copy_work_item));
-    CopyResult result;
+    std::promise<CopyOrCreateResult> promise_result;
+    BackupAfterCopyOrCreateWorkItem after_copy_or_create_work_item(
+        promise_result.get_future(), shared, need_to_copy, backup_env_,
+        dst_path_tmp, dst_path, dst_relative);
+    backup_items_to_finish.push_back(std::move(after_copy_or_create_work_item));
+    CopyOrCreateResult result;
     result.status = s;
-    result.size = size;
+    result.size = size_bytes;
     result.checksum_value = checksum_value;
     promise_result.set_value(std::move(result));
   }
@@ -1291,7 +1406,7 @@ Status BackupEngineImpl::CalculateChecksum(const std::string& src, Env* src_env,
 
   EnvOptions env_options;
   env_options.use_mmap_writes = false;
-  env_options.use_os_buffer = false;
+  env_options.use_direct_reads = false;
 
   std::unique_ptr<SequentialFile> src_file;
   Status s = src_env->NewSequentialFile(src, &src_file, env_options);
@@ -1340,31 +1455,77 @@ void BackupEngineImpl::DeleteChildren(const std::string& dir,
   }
 }
 
+Status BackupEngineImpl::InsertPathnameToSizeBytes(
+    const std::string& dir, Env* env,
+    std::unordered_map<std::string, uint64_t>* result) {
+  assert(result != nullptr);
+  std::vector<Env::FileAttributes> files_attrs;
+  Status status = env->FileExists(dir);
+  if (status.ok()) {
+    status = env->GetChildrenFileAttributes(dir, &files_attrs);
+  } else if (status.IsNotFound()) {
+    // Insert no entries can be considered success
+    status = Status::OK();
+  }
+  const bool slash_needed = dir.empty() || dir.back() != '/';
+  for (const auto& file_attrs : files_attrs) {
+    result->emplace(dir + (slash_needed ? "/" : "") + file_attrs.name,
+                    file_attrs.size_bytes);
+  }
+  return status;
+}
+
 Status BackupEngineImpl::GarbageCollect() {
   assert(!read_only_);
-  Log(options_.info_log, "Starting garbage collection");
-
-  // delete obsolete shared files
-  std::vector<std::string> shared_children;
-  {
-    auto s = backup_env_->GetChildren(GetAbsolutePath(GetSharedFileRel()),
-                                      &shared_children);
-    if (!s.ok()) {
-      return s;
-    }
+  ROCKS_LOG_INFO(options_.info_log, "Starting garbage collection");
+  if (options_.max_valid_backups_to_open == port::kMaxInt32) {
+    ROCKS_LOG_WARN(
+        options_.info_log,
+        "Garbage collection is limited since `max_valid_backups_to_open` "
+        "constrains how many backups the engine knows about");
   }
-  for (auto& child : shared_children) {
-    std::string rel_fname = GetSharedFileRel(child);
-    auto child_itr = backuped_file_infos_.find(rel_fname);
-    // if it's not refcounted, delete it
-    if (child_itr == backuped_file_infos_.end() ||
-        child_itr->second->refs == 0) {
-      // this might be a directory, but DeleteFile will just fail in that
-      // case, so we're good
-      Status s = backup_env_->DeleteFile(GetAbsolutePath(rel_fname));
-      Log(options_.info_log, "Deleting %s -- %s", rel_fname.c_str(),
-          s.ToString().c_str());
-      backuped_file_infos_.erase(rel_fname);
+
+  if (options_.share_table_files &&
+      options_.max_valid_backups_to_open == port::kMaxInt32) {
+    // delete obsolete shared files
+    // we cannot do this when BackupEngine has `max_valid_backups_to_open` set
+    // as those engines don't know about all shared files.
+    std::vector<std::string> shared_children;
+    {
+      std::string shared_path;
+      if (options_.share_files_with_checksum) {
+        shared_path = GetAbsolutePath(GetSharedFileWithChecksumRel());
+      } else {
+        shared_path = GetAbsolutePath(GetSharedFileRel());
+      }
+      auto s = backup_env_->FileExists(shared_path);
+      if (s.ok()) {
+        s = backup_env_->GetChildren(shared_path, &shared_children);
+      } else if (s.IsNotFound()) {
+        s = Status::OK();
+      }
+      if (!s.ok()) {
+        return s;
+      }
+    }
+    for (auto& child : shared_children) {
+      std::string rel_fname;
+      if (options_.share_files_with_checksum) {
+        rel_fname = GetSharedFileWithChecksumRel(child);
+      } else {
+        rel_fname = GetSharedFileRel(child);
+      }
+      auto child_itr = backuped_file_infos_.find(rel_fname);
+      // if it's not refcounted, delete it
+      if (child_itr == backuped_file_infos_.end() ||
+          child_itr->second->refs == 0) {
+        // this might be a directory, but DeleteFile will just fail in that
+        // case, so we're good
+        Status s = backup_env_->DeleteFile(GetAbsolutePath(rel_fname));
+        ROCKS_LOG_INFO(options_.info_log, "Deleting %s -- %s",
+                       rel_fname.c_str(), s.ToString().c_str());
+        backuped_file_infos_.erase(rel_fname);
+      }
     }
   }
 
@@ -1378,6 +1539,8 @@ Status BackupEngineImpl::GarbageCollect() {
     }
   }
   for (auto& child : private_children) {
+    // it's ok to do this when BackupEngine has `max_valid_backups_to_open` set
+    // as the engine always knows all valid backup numbers.
     BackupID backup_id = 0;
     bool tmp_dir = child.find(".tmp") != std::string::npos;
     sscanf(child.c_str(), "%u", &backup_id);
@@ -1393,13 +1556,14 @@ Status BackupEngineImpl::GarbageCollect() {
     backup_env_->GetChildren(full_private_path, &subchildren);
     for (auto& subchild : subchildren) {
       Status s = backup_env_->DeleteFile(full_private_path + subchild);
-      Log(options_.info_log, "Deleting %s -- %s",
-          (full_private_path + subchild).c_str(), s.ToString().c_str());
+      ROCKS_LOG_INFO(options_.info_log, "Deleting %s -- %s",
+                     (full_private_path + subchild).c_str(),
+                     s.ToString().c_str());
     }
     // finally delete the private dir
     Status s = backup_env_->DeleteDir(full_private_path);
-    Log(options_.info_log, "Deleting dir %s -- %s", full_private_path.c_str(),
-        s.ToString().c_str());
+    ROCKS_LOG_INFO(options_.info_log, "Deleting dir %s -- %s",
+                   full_private_path.c_str(), s.ToString().c_str());
   }
 
   return Status::OK();
@@ -1453,64 +1617,19 @@ Status BackupEngineImpl::BackupMeta::Delete(bool delete_meta) {
   return s;
 }
 
-namespace {
-bool ParseStrToUint64(const std::string& str, uint64_t* out) {
-  try {
-    unsigned long ul = std::stoul(str);
-    *out = static_cast<uint64_t>(ul);
-    return true;
-  } catch (const std::invalid_argument&) {
-    return false;
-  } catch (const std::out_of_range&) {
-    return false;
-  }
-}
-
-// Parse file name in the format of
-// "shared_checksum/<file_number>_<checksum>_<size>.sst, and fill `size` with
-// the parsed <size> part.
-// Will also accept only name part, or a file path in URL format.
-// if file name doesn't have the extension of "sst", or doesn't have '_' as a
-// part of the file name, or we can't parse a number from the sub string
-// between the last '_' and '.', return false.
-bool GetFileSizeFromBackupFileName(const std::string full_name,
-                                   uint64_t* size) {
-  auto dot_pos = full_name.find_last_of('.');
-  if (dot_pos == std::string::npos) {
-    return false;
-  }
-  if (full_name.substr(dot_pos + 1) != "sst") {
-    return false;
-  }
-  auto last_underscore_pos = full_name.find_last_of('_');
-  if (last_underscore_pos == std::string::npos) {
-    return false;
-  }
-  if (dot_pos <= last_underscore_pos + 2) {
-    return false;
-  }
-  return ParseStrToUint64(full_name.substr(last_underscore_pos + 1,
-                                           dot_pos - last_underscore_pos - 1),
-                          size);
-}
-}  // namespace
-
-namespace test {
-bool TEST_GetFileSizeFromBackupFileName(const std::string full_name,
-                                        uint64_t* size) {
-  return GetFileSizeFromBackupFileName(full_name, size);
-}
-}  // namespace test
+Slice kMetaDataPrefix("metadata ");
 
 // each backup meta file is of the format:
 // <timestamp>
 // <seq number>
+// <metadata(literal string)> <metadata> (optional)
 // <number of files>
 // <file1> <crc32(literal string)> <crc32_value>
 // <file2> <crc32(literal string)> <crc32_value>
 // ...
-Status BackupEngineImpl::BackupMeta::LoadFromFile(const std::string& backup_dir,
-                                                  bool use_size_in_file_name) {
+Status BackupEngineImpl::BackupMeta::LoadFromFile(
+    const std::string& backup_dir,
+    const std::unordered_map<std::string, uint64_t>& abs_path_to_size) {
   assert(Empty());
   Status s;
   unique_ptr<SequentialFile> backup_meta_file;
@@ -1536,6 +1655,18 @@ Status BackupEngineImpl::BackupMeta::LoadFromFile(const std::string& backup_dir,
   data.remove_prefix(next - data.data() + 1); // +1 for '\n'
   sequence_number_ = strtoull(data.data(), &next, 10);
   data.remove_prefix(next - data.data() + 1); // +1 for '\n'
+
+  if (data.starts_with(kMetaDataPrefix)) {
+    // app metadata present
+    data.remove_prefix(kMetaDataPrefix.size());
+    Slice hex_encoded_metadata = GetSliceUntil(&data, '\n');
+    bool decode_success = hex_encoded_metadata.DecodeHex(&app_metadata_);
+    if (!decode_success) {
+      return Status::Corruption(
+          "Failed to decode stored hex encoded app metadata");
+    }
+  }
+
   num_files = static_cast<uint32_t>(strtoul(data.data(), &next, 10));
   data.remove_prefix(next - data.data() + 1); // +1 for '\n'
 
@@ -1552,12 +1683,11 @@ Status BackupEngineImpl::BackupMeta::LoadFromFile(const std::string& backup_dir,
     if (file_info) {
       size = file_info->size;
     } else {
-      if (!use_size_in_file_name ||
-          !GetFileSizeFromBackupFileName(filename, &size)) {
-        s = env_->GetFileSize(backup_dir + "/" + filename, &size);
-        if (!s.ok()) {
-          return s;
-        }
+      std::string abs_path = backup_dir + "/" + filename;
+      try {
+        size = abs_path_to_size.at(abs_path);
+      } catch (std::out_of_range&) {
+        return Status::Corruption("Size missing for pathname: " + abs_path);
       }
     }
 
@@ -1607,26 +1737,70 @@ Status BackupEngineImpl::BackupMeta::StoreToFile(bool sync) {
   unique_ptr<WritableFile> backup_meta_file;
   EnvOptions env_options;
   env_options.use_mmap_writes = false;
-  s = env_->NewWritableFile(meta_filename_ + ".tmp", &backup_meta_file,
-                            env_options);
+  env_options.use_direct_writes = false;
+  s = env_->NewWritableFile(meta_tmp_filename_, &backup_meta_file, env_options);
   if (!s.ok()) {
     return s;
   }
 
   unique_ptr<char[]> buf(new char[max_backup_meta_file_size_]);
-  int len = 0, buf_size = max_backup_meta_file_size_;
+  size_t len = 0, buf_size = max_backup_meta_file_size_;
   len += snprintf(buf.get(), buf_size, "%" PRId64 "\n", timestamp_);
   len += snprintf(buf.get() + len, buf_size - len, "%" PRIu64 "\n",
                   sequence_number_);
-  len += snprintf(buf.get() + len, buf_size - len, "%" ROCKSDB_PRIszt "\n",
-                  files_.size());
-  for (const auto& file : files_) {
-    // use crc32 for now, switch to something else if needed
-    len += snprintf(buf.get() + len, buf_size - len, "%s crc32 %u\n",
-                    file->filename.c_str(), file->checksum_value);
+  if (!app_metadata_.empty()) {
+    std::string hex_encoded_metadata =
+        Slice(app_metadata_).ToString(/* hex */ true);
+
+    // +1 to accomodate newline character
+    size_t hex_meta_strlen = kMetaDataPrefix.ToString().length() + hex_encoded_metadata.length() + 1;
+    if (hex_meta_strlen >= buf_size) {
+      return Status::Corruption("Buffer too small to fit backup metadata");
+    }
+    else if (len + hex_meta_strlen >= buf_size) {
+      backup_meta_file->Append(Slice(buf.get(), len));
+      buf.reset();
+      unique_ptr<char[]> new_reset_buf(new char[max_backup_meta_file_size_]);
+      buf.swap(new_reset_buf);
+      len = 0;
+    }
+    len += snprintf(buf.get() + len, buf_size - len, "%s%s\n",
+                    kMetaDataPrefix.ToString().c_str(),
+                    hex_encoded_metadata.c_str());
   }
 
-  s = backup_meta_file->Append(Slice(buf.get(), (size_t)len));
+  char writelen_temp[19];
+  if (len + snprintf(writelen_temp, sizeof(writelen_temp),
+                     "%" ROCKSDB_PRIszt "\n", files_.size()) >= buf_size) {
+    backup_meta_file->Append(Slice(buf.get(), len));
+    buf.reset();
+    unique_ptr<char[]> new_reset_buf(new char[max_backup_meta_file_size_]);
+    buf.swap(new_reset_buf);
+    len = 0;
+  }
+  {
+    const char *const_write = writelen_temp;
+    len += snprintf(buf.get() + len, buf_size - len, "%s", const_write);
+  }
+
+  for (const auto& file : files_) {
+    // use crc32 for now, switch to something else if needed
+
+    size_t newlen = len + file->filename.length() + snprintf(writelen_temp,
+      sizeof(writelen_temp), " crc32 %u\n", file->checksum_value);
+    const char *const_write = writelen_temp;
+    if (newlen >= buf_size) {
+      backup_meta_file->Append(Slice(buf.get(), len));
+      buf.reset();
+      unique_ptr<char[]> new_reset_buf(new char[max_backup_meta_file_size_]);
+      buf.swap(new_reset_buf);
+      len = 0;
+    }
+    len += snprintf(buf.get() + len, buf_size - len, "%s%s",
+                    file->filename.c_str(), const_write);
+  }
+
+  s = backup_meta_file->Append(Slice(buf.get(), len));
   if (s.ok() && sync) {
     s = backup_meta_file->Sync();
   }
@@ -1634,7 +1808,7 @@ Status BackupEngineImpl::BackupMeta::StoreToFile(bool sync) {
     s = backup_meta_file->Close();
   }
   if (s.ok()) {
-    s = env_->RenameFile(meta_filename_ + ".tmp", meta_filename_);
+    s = env_->RenameFile(meta_tmp_filename_, meta_filename_);
   }
   return s;
 }
@@ -1647,6 +1821,8 @@ class BackupEngineReadOnlyImpl : public BackupEngineReadOnly {
 
   virtual ~BackupEngineReadOnlyImpl() {}
 
+  // The returned BackupInfos are in chronological order, which means the
+  // latest backup comes last.
   virtual void GetBackupInfo(std::vector<BackupInfo>* backup_info) override {
     backup_engine_->GetBackupInfo(backup_info);
   }
@@ -1695,136 +1871,6 @@ Status BackupEngineReadOnly::Open(Env* env, const BackupableDBOptions& options,
   }
   *backup_engine_ptr = backup_engine.release();
   return Status::OK();
-}
-
-// --- BackupableDB methods --------
-
-BackupableDB::BackupableDB(DB* db, const BackupableDBOptions& options)
-    : StackableDB(db) {
-  auto backup_engine_impl = new BackupEngineImpl(db->GetEnv(), options);
-  status_ = backup_engine_impl->Initialize();
-  backup_engine_ = backup_engine_impl;
-}
-
-BackupableDB::~BackupableDB() {
-  delete backup_engine_;
-}
-
-Status BackupableDB::CreateNewBackup(bool flush_before_backup) {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->CreateNewBackup(this, flush_before_backup);
-}
-
-void BackupableDB::GetBackupInfo(std::vector<BackupInfo>* backup_info) {
-  if (!status_.ok()) {
-    return;
-  }
-  backup_engine_->GetBackupInfo(backup_info);
-}
-
-void
-BackupableDB::GetCorruptedBackups(std::vector<BackupID>* corrupt_backup_ids) {
-  if (!status_.ok()) {
-    return;
-  }
-  backup_engine_->GetCorruptedBackups(corrupt_backup_ids);
-}
-
-Status BackupableDB::PurgeOldBackups(uint32_t num_backups_to_keep) {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->PurgeOldBackups(num_backups_to_keep);
-}
-
-Status BackupableDB::DeleteBackup(BackupID backup_id) {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->DeleteBackup(backup_id);
-}
-
-void BackupableDB::StopBackup() {
-  backup_engine_->StopBackup();
-}
-
-Status BackupableDB::GarbageCollect() {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->GarbageCollect();
-}
-
-// --- RestoreBackupableDB methods ------
-
-RestoreBackupableDB::RestoreBackupableDB(Env* db_env,
-                                         const BackupableDBOptions& options) {
-  auto backup_engine_impl = new BackupEngineImpl(db_env, options);
-  status_ = backup_engine_impl->Initialize();
-  backup_engine_ = backup_engine_impl;
-}
-
-RestoreBackupableDB::~RestoreBackupableDB() {
-  delete backup_engine_;
-}
-
-void
-RestoreBackupableDB::GetBackupInfo(std::vector<BackupInfo>* backup_info) {
-  if (!status_.ok()) {
-    return;
-  }
-  backup_engine_->GetBackupInfo(backup_info);
-}
-
-void RestoreBackupableDB::GetCorruptedBackups(
-    std::vector<BackupID>* corrupt_backup_ids) {
-  if (!status_.ok()) {
-    return;
-  }
-  backup_engine_->GetCorruptedBackups(corrupt_backup_ids);
-}
-
-Status RestoreBackupableDB::RestoreDBFromBackup(
-    BackupID backup_id, const std::string& db_dir, const std::string& wal_dir,
-    const RestoreOptions& restore_options) {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->RestoreDBFromBackup(backup_id, db_dir, wal_dir,
-                                             restore_options);
-}
-
-Status RestoreBackupableDB::RestoreDBFromLatestBackup(
-    const std::string& db_dir, const std::string& wal_dir,
-    const RestoreOptions& restore_options) {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->RestoreDBFromLatestBackup(db_dir, wal_dir,
-                                                   restore_options);
-}
-
-Status RestoreBackupableDB::PurgeOldBackups(uint32_t num_backups_to_keep) {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->PurgeOldBackups(num_backups_to_keep);
-}
-
-Status RestoreBackupableDB::DeleteBackup(BackupID backup_id) {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->DeleteBackup(backup_id);
-}
-
-Status RestoreBackupableDB::GarbageCollect() {
-  if (!status_.ok()) {
-    return status_;
-  }
-  return backup_engine_->GarbageCollect();
 }
 
 }  // namespace rocksdb

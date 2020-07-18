@@ -79,12 +79,13 @@ class PlainTableReader: public TableReader {
                      bool full_scan_mode);
 
   InternalIterator* NewIterator(const ReadOptions&,
-                                Arena* arena = nullptr) override;
+                                Arena* arena = nullptr,
+                                bool skip_filters = false) override;
 
   void Prepare(const Slice& target) override;
 
-  Status Get(const ReadOptions&, const Slice& key,
-             GetContext* get_context) override;
+  Status Get(const ReadOptions&, const Slice& key, GetContext* get_context,
+             bool skip_filters = false) override;
 
   uint64_t ApproximateOffsetOf(const Slice& key) override;
 

@@ -16,9 +16,7 @@ import os
 import sys
 
 # Are we running Python 2.x
-_python2 = sys.hexversion < 0x03000000
-
-if _python2:
+if sys.version_info[0] < 3:
     str_type = basestring
 else:
     str_type = str
@@ -63,28 +61,32 @@ cdef extern from "dirent.h":
 cdef extern from "time.h":
     ctypedef long int time_t
 
+cdef extern from "time.h":
+    cdef struct timespec:
+        time_t      tv_sec
+        long int    tv_nsec
 
 cdef extern from "sys/types.h":
     ctypedef unsigned long mode_t
 
-
-cdef extern from "sys/stat.h":
-    cdef struct stat:
-        unsigned long st_dev
-        unsigned long st_ino
-        unsigned long st_nlink
-        unsigned int st_mode
-        unsigned int st_uid
-        unsigned int st_gid
-        int __pad0
-        unsigned long st_rdev
-        long int st_size
-        long int st_blksize
-        long int st_blocks
-        time_t st_atime
-        time_t st_mtime
-        time_t st_ctime
-
+cdef extern from "cephfs/ceph_statx.h":
+    cdef struct statx "ceph_statx":
+        uint32_t    stx_mask
+        uint32_t    stx_blksize
+        uint32_t    stx_nlink
+        uint32_t    stx_uid
+        uint32_t    stx_gid
+        uint16_t    stx_mode
+        uint64_t    stx_ino
+        uint64_t    stx_size
+        uint64_t    stx_blocks
+        uint64_t    stx_dev
+        uint64_t    stx_rdev
+        timespec    stx_atime
+        timespec    stx_ctime
+        timespec    stx_mtime
+        timespec    stx_btime
+        uint64_t    stx_version
 
 cdef extern from "cephfs/libcephfs.h" nogil:
     cdef struct ceph_mount_info:
@@ -108,16 +110,19 @@ cdef extern from "cephfs/libcephfs.h" nogil:
     int ceph_conf_set(ceph_mount_info *cmount, const char *option, const char *value)
 
     int ceph_mount(ceph_mount_info *cmount, const char *root)
-    int ceph_fstat(ceph_mount_info *cmount, int fd, stat *stbuf)
-    int ceph_stat(ceph_mount_info *cmount, const char *path, stat *stbuf)
+    int ceph_unmount(ceph_mount_info *cmount)
+    int ceph_fstatx(ceph_mount_info *cmount, int fd, statx *stx, unsigned want, unsigned flags)
+    int ceph_statx(ceph_mount_info *cmount, const char *path, statx *stx, unsigned want, unsigned flags)
     int ceph_statfs(ceph_mount_info *cmount, const char *path, statvfs *stbuf)
 
     int ceph_mds_command(ceph_mount_info *cmount, const char *mds_spec, const char **cmd, size_t cmdlen,
                          const char *inbuf, size_t inbuflen, char **outbuf, size_t *outbuflen,
                          char **outs, size_t *outslen)
     int ceph_rename(ceph_mount_info *cmount, const char *from_, const char *to)
+    int ceph_link(ceph_mount_info *cmount, const char *existing, const char *newname)
     int ceph_unlink(ceph_mount_info *cmount, const char *path)
     int ceph_symlink(ceph_mount_info *cmount, const char *existing, const char *newname)
+    int ceph_readlink(ceph_mount_info *cmount, const char *path, char *buf, int64_t size)
     int ceph_setxattr(ceph_mount_info *cmount, const char *path, const char *name,
                       const void *value, size_t size, int flags)
     int ceph_getxattr(ceph_mount_info *cmount, const char *path, const char *name,
@@ -146,63 +151,85 @@ class Error(Exception):
     pass
 
 
-class PermissionError(Error):
+class OSError(Error):
+    def __init__(self, errno, strerror):
+        self.errno = errno
+        self.strerror = strerror
+
+    def __str__(self):
+        return '[Errno {0}] {1}'.format(self.errno, self.strerror)
+
+
+class PermissionError(OSError):
     pass
 
 
-class ObjectNotFound(Error):
+class ObjectNotFound(OSError):
     pass
 
 
-class NoData(Error):
+class NoData(OSError):
     pass
 
 
-class ObjectExists(Error):
+class ObjectExists(OSError):
     pass
 
 
-class IOError(Error):
+class IOError(OSError):
     pass
 
 
-class NoSpace(Error):
+class NoSpace(OSError):
     pass
 
 
-class InvalidValue(Error):
+class InvalidValue(OSError):
     pass
 
 
-class OperationNotSupported(Error):
-    pass
-
-
-class IncompleteWriteError(Error):
+class OperationNotSupported(OSError):
     pass
 
 
 class LibCephFSStateError(Error):
     pass
 
-class WouldBlock(Error):
+
+class WouldBlock(OSError):
     pass
 
-class OutOfRange(Error):
+
+class OutOfRange(OSError):
     pass
 
-cdef errno_to_exception =  {
-    errno.EPERM      : PermissionError,
-    errno.ENOENT     : ObjectNotFound,
-    errno.EIO        : IOError,
-    errno.ENOSPC     : NoSpace,
-    errno.EEXIST     : ObjectExists,
-    errno.ENODATA    : NoData,
-    errno.EINVAL     : InvalidValue,
-    errno.EOPNOTSUPP : OperationNotSupported,
-    errno.ERANGE     : OutOfRange,
-    errno.EWOULDBLOCK: WouldBlock,
-}
+
+IF UNAME_SYSNAME == "FreeBSD":
+    cdef errno_to_exception =  {
+        errno.EPERM      : PermissionError,
+        errno.ENOENT     : ObjectNotFound,
+        errno.EIO        : IOError,
+        errno.ENOSPC     : NoSpace,
+        errno.EEXIST     : ObjectExists,
+        errno.ENOATTR    : NoData,
+        errno.EINVAL     : InvalidValue,
+        errno.EOPNOTSUPP : OperationNotSupported,
+        errno.ERANGE     : OutOfRange,
+        errno.EWOULDBLOCK: WouldBlock,
+    }
+ELSE:
+    cdef errno_to_exception =  {
+        errno.EPERM      : PermissionError,
+        errno.ENOENT     : ObjectNotFound,
+        errno.EIO        : IOError,
+        errno.ENOSPC     : NoSpace,
+        errno.EEXIST     : ObjectExists,
+        errno.ENODATA    : NoData,
+        errno.EINVAL     : InvalidValue,
+        errno.EOPNOTSUPP : OperationNotSupported,
+        errno.ERANGE     : OutOfRange,
+        errno.EWOULDBLOCK: WouldBlock,
+    }
 
 
 cdef make_ex(ret, msg):
@@ -217,9 +244,9 @@ cdef make_ex(ret, msg):
     """
     ret = abs(ret)
     if ret in errno_to_exception:
-        return errno_to_exception[ret](msg)
+        return errno_to_exception[ret](ret, msg)
     else:
-        return Error(msg + (": error code %d" % ret))
+        return Error(ret, msg + (": error code %d" % ret))
 
 
 class DirEntry(namedtuple('DirEntry',
@@ -318,6 +345,13 @@ cdef class LibCephFS(object):
                                   "CephFS object in state %s." % (self.state))
 
     def __cinit__(self, conf=None, conffile=None, auth_id=None, rados_inst=None):
+        """Create a libcephfs wrapper
+
+        :param conf dict opt: settings overriding the default ones and conffile
+        :param conffile str opt: the path to ceph.conf to override the default settings
+        :auth_id str opt: the id used to authenticate the client entity
+        :rados_inst Rados opt: a rados.Rados instance
+        """
         PyEval_InitThreads()
         self.state = "uninitialized"
         if rados_inst is not None:
@@ -338,10 +372,18 @@ cdef class LibCephFS(object):
         self.state = "configuring"
 
     def create(self, conf=None, conffile=None, auth_id=None):
+        """
+        Create a mount handle for interacting with Ceph.  All libcephfs
+        functions operate on a mount info handle.
+        
+        :param conf dict opt: settings overriding the default ones and conffile
+        :param conffile str opt: the path to ceph.conf to override the default settings
+        :auth_id str opt: the id used to authenticate the client entity
+        """
         if conf is not None and not isinstance(conf, dict):
             raise TypeError("conf must be dict or None")
         cstr(conffile, 'configfile', opt=True)
-        auth_id = cstr(auth_id, 'configfile', opt=True)
+        auth_id = cstr(auth_id, 'auth_id', opt=True)
 
         cdef:
             char* _auth_id = opt_str(auth_id)
@@ -363,6 +405,11 @@ cdef class LibCephFS(object):
                 self.conf_set(key, value)
 
     def conf_read_file(self, conffile=None):
+        """
+        Load the ceph configuration from the specified config file.
+         
+        :param conffile str opt: the path to ceph.conf to override the default settings
+        """
         conffile = cstr(conffile, 'conffile', opt=True)
         cdef:
             char *_conffile = opt_str(conffile)
@@ -372,6 +419,11 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error calling conf_read_file")
 
     def conf_parse_argv(self, argv):
+        """
+        Parse the command line arguments and load the configuration parameters.
+        
+        :param argv: the argument list
+        """
         self.require_state("configuring")
         cargv = cstr_list(argv, 'argv')
         cdef:
@@ -423,6 +475,11 @@ cdef class LibCephFS(object):
         return (major, minor, extra)
 
     def conf_get(self, option):
+        """
+        Gets the configuration value as a string.
+        
+        :param option: the config option to get
+        """
         self.require_state("configuring", "initialized", "mounted")
 
         option = cstr(option, 'option')
@@ -436,11 +493,11 @@ cdef class LibCephFS(object):
                 ret_buf = <char *>realloc_chk(ret_buf, length)
                 with nogil:
                     ret = ceph_conf_get(self.cluster, _option, ret_buf, length)
-                if (ret == 0):
+                if ret == 0:
                     return decode_cstr(ret_buf)
-                elif (ret == -errno.ENAMETOOLONG):
+                elif ret == -errno.ENAMETOOLONG:
                     length = length * 2
-                elif (ret == -errno.ENOENT):
+                elif ret == -errno.ENOENT:
                     return None
                 else:
                     raise make_ex(ret, "error calling conf_get")
@@ -448,6 +505,12 @@ cdef class LibCephFS(object):
             free(ret_buf)
 
     def conf_set(self, option, val):
+        """
+        Sets a configuration value from a string.
+        
+        :param option: the configuration option to set
+        :param value: the value of the configuration option to set
+        """
         self.require_state("configuring", "initialized", "mounted")
 
         option = cstr(option, 'option')
@@ -458,10 +521,13 @@ cdef class LibCephFS(object):
 
         with nogil:
             ret = ceph_conf_set(self.cluster, _option, _val)
-        if (ret != 0):
+        if ret != 0:
             raise make_ex(ret, "error calling conf_set")
 
     def init(self):
+        """
+        Initialize the filesystem client (but do not mount the filesystem yet)
+        """
         self.require_state("configuring")
         with nogil:
             ret = ceph_init(self.cluster)
@@ -470,6 +536,9 @@ cdef class LibCephFS(object):
         self.state = "initialized"
 
     def mount(self):
+        """
+        Perform a mount using the path for the root of the mount.
+        """
         if self.state == "configuring":
             self.init()
         self.require_state("initialized")
@@ -479,7 +548,24 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error calling ceph_mount")
         self.state = "mounted"
 
+    def unmount(self):
+        """
+        Unmount a mount handle.
+        """
+        self.require_state("mounted")
+        with nogil:
+            ret = ceph_unmount(self.cluster)
+        if ret != 0:
+            raise make_ex(ret, "error calling ceph_unmount")
+        self.state = "initialized"
+
     def statfs(self, path):
+        """
+        Perform a statfs on the ceph file system.  This call fills in file system wide statistics
+        into the passed in buffer.
+        
+        :param path: any path within the mounted filesystem
+        """
         self.require_state("mounted")
         path = cstr(path, 'path')
         cdef:
@@ -503,6 +589,9 @@ cdef class LibCephFS(object):
                 'f_namemax': statbuf.f_namemax}
 
     def sync_fs(self):
+        """
+        Synchronize all filesystem data to persistent media
+        """
         self.require_state("mounted")
         with nogil:
             ret = ceph_sync_fs(self.cluster)
@@ -510,6 +599,13 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "sync_fs failed")
 
     def fsync(self, int fd, int syncdataonly):
+        """
+        Synchronize an open file to persistent media.
+        
+        :param fd: the file descriptor of the file to sync.
+        :param syncdataonly: a boolean whether to synchronize metadata and data (0)
+                             or just data (1).
+        """
         self.require_state("mounted")
         with nogil:
             ret = ceph_fsync(self.cluster, fd, syncdataonly)
@@ -517,12 +613,22 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "fsync failed")
 
     def getcwd(self):
+        """
+        Get the current working directory.
+        
+        :rtype the path to the current working directory
+        """
         self.require_state("mounted")
         with nogil:
             ret = ceph_getcwd(self.cluster)
         return ret
 
     def chdir(self, path):
+        """
+        Change the current working directory.
+        
+        :param path the path to the working directory to change into.
+        """
         self.require_state("mounted")
 
         path = cstr(path, 'path')
@@ -533,6 +639,13 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "chdir failed")
 
     def opendir(self, path):
+        """
+        Open the given directory.
+        
+        :param path: the path name of the directory to open.  Must be either an absolute path
+                     or a path relative to the current working directory.
+        :param dir_handler: the directory result pointer structure to fill in.
+        """
         self.require_state("mounted")
 
         path = cstr(path, 'path')
@@ -548,6 +661,15 @@ cdef class LibCephFS(object):
         return d
 
     def readdir(self, DirResult dir_handler):
+        """
+        Get the next entry in an open directory.
+        
+        :param dir_handler: the directory stream pointer from an opendir holding the state of the
+                            next entry to return.
+        :rtype dir_handler: the next directory entry or NULL if at the end of the directory (or the directory is empty.
+                            This pointer should not be freed by the caller, and is only safe to access between return and
+                            the next call to readdir or closedir.
+        """
         self.require_state("mounted")
 
         cdef ceph_dir_result *_dir_handler = dir_handler.handler
@@ -563,6 +685,11 @@ cdef class LibCephFS(object):
                         d_name=dirent.d_name)
 
     def closedir(self, DirResult dir_handler):
+        """
+        Close the open directory.
+        
+        :param dir_handler: the directory result pointer (set by ceph_opendir) to close
+        """
         self.require_state("mounted")
         cdef:
             ceph_dir_result *_dir_handler = dir_handler.handler
@@ -573,6 +700,14 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "closedir failed")
 
     def mkdir(self, path, mode):
+        """
+        Create a directory.
+ 
+        :param path: the path of the directory to create.  This must be either an
+                     absolute path or a relative path off of the current working directory.
+        :param mode the permissions the directory should have once created.
+        """
+
         self.require_state("mounted")
         path = cstr(path, 'path')
         if not isinstance(mode, int):
@@ -586,6 +721,13 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error in mkdir '%s'" % path)
 
     def mkdirs(self, path, mode):
+        """
+        Create multiple directories at once.
+
+        :param path: the full path of directories and sub-directories that should
+                     be created.
+        :param mode the permissions the directory should have once created
+        """
         self.require_state("mounted")
         path = cstr(path, 'path')
         if not isinstance(mode, int):
@@ -600,6 +742,11 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error in mkdirs '%s'" % path)
 
     def rmdir(self, path):
+        """
+        Remove a directory.
+         
+        :param path: the path of the directory to remove.
+        """
         self.require_state("mounted")
         path = cstr(path, 'path')
         cdef char* _path = path
@@ -608,13 +755,21 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error in rmdir '%s'" % path)
 
     def open(self, path, flags, mode=0):
+        """
+        Create and/or open a file.
+         
+        :param path: the path of the file to open.  If the flags parameter includes O_CREAT,
+                     the file will first be created before opening.
+        :param flags: set of option masks that control how the file is created/opened.
+        :param mode: the permissions to place on the file if the file does not exist and O_CREAT
+                     is specified in the flags.
+        """
         self.require_state("mounted")
         path = cstr(path, 'path')
 
         if not isinstance(mode, int):
             raise TypeError('mode must be an int')
-        if isinstance(flags, basestring):
-            flags = cstr(flags, 'flags')
+        if isinstance(flags, str):
             cephfs_flags = 0
             if flags == '':
                 cephfs_flags = os.O_RDONLY
@@ -656,6 +811,12 @@ cdef class LibCephFS(object):
         return ret
 
     def close(self, fd):
+        """
+        Close the open file.
+        
+        :param fd: the file descriptor referring to the open file.
+        """
+
         self.require_state("mounted")
         if not isinstance(fd, int):
             raise TypeError('fd must be an int')
@@ -666,6 +827,14 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error in close")
 
     def read(self, fd, offset, l):
+        """
+        Read data from the file.
+ 
+        :param fd : the file descriptor of the open file to read from.
+        :param offset : the offset in the file to read from.  If this value is negative, the
+                        function reads from the current offset of the file descriptor.
+        :param l : the flag to indicate what type of seeking to perform
+        """     
         self.require_state("mounted")
         if not isinstance(offset, int):
             raise TypeError('offset must be an int')
@@ -701,6 +870,14 @@ cdef class LibCephFS(object):
             ref.Py_XDECREF(ret_s)
 
     def write(self, fd, buf, offset):
+        """
+        Write data to a file.
+       
+        :param fd : the file descriptor of the open file to write to
+        :param buf : the bytes to write to the file
+        :param offset : the offset of the file write into.  If this value is negative, the
+                        function writes to the current offset of the file descriptor.
+        """
         self.require_state("mounted")
         if not isinstance(fd, int):
             raise TypeError('fd must be an int')
@@ -723,6 +900,13 @@ cdef class LibCephFS(object):
         return ret
 
     def flock(self, fd, operation, owner):
+        """
+        Apply or remove an advisory lock.
+        
+        :param fd: the open file descriptor to change advisory lock.
+        :param operation: the advisory lock operation to be performed on the file
+        :param owner: the user-supplied owner identifier (an arbitrary integer)
+        """
         self.require_state("mounted")
         if not isinstance(fd, int):
             raise TypeError('fd must be an int')
@@ -741,6 +925,13 @@ cdef class LibCephFS(object):
         return ret
 
     def getxattr(self, path, name, size=255):
+        """
+         Get an extended attribute.
+         
+         :param path: the path to the file
+         :param name: the name of the extended attribute to get
+         :param size: the size of the pre-allocated buffer
+        """ 
         self.require_state("mounted")
 
         path = cstr(path, 'path')
@@ -767,6 +958,13 @@ cdef class LibCephFS(object):
             free(ret_buf)
 
     def setxattr(self, path, name, value, flags):
+        """
+        Set an extended attribute on a file.
+        
+       :param path: the path to the file.
+       :param name: the name of the extended attribute to set.
+       :param value: the bytes of the extended attribute value
+       """
         self.require_state("mounted")
 
         name = cstr(name, 'name')
@@ -790,51 +988,69 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error in setxattr")
 
     def stat(self, path):
+        """
+        Get a file's extended statistics and attributes.
+        
+        :param path: the file or directory to get the statistics of.
+        """
         self.require_state("mounted")
         path = cstr(path, 'path')
 
         cdef:
             char* _path = path
-            stat statbuf
+            statx stx
 
         with nogil:
-            ret = ceph_stat(self.cluster, _path, &statbuf)
+            # FIXME: replace magic number with CEPH_STATX_BASIC_STATS
+            ret = ceph_statx(self.cluster, _path, &stx, 0x7ffu, 0)
         if ret < 0:
             raise make_ex(ret, "error in stat: %s" % path)
-        return StatResult(st_dev=statbuf.st_dev, st_ino=statbuf.st_ino,
-                          st_mode=statbuf.st_mode, st_nlink=statbuf.st_nlink,
-                          st_uid=statbuf.st_uid, st_gid=statbuf.st_gid,
-                          st_rdev=statbuf.st_rdev, st_size=statbuf.st_size,
-                          st_blksize=statbuf.st_blksize,
-                          st_blocks=statbuf.st_blocks,
-                          st_atime=datetime.fromtimestamp(statbuf.st_atime),
-                          st_mtime=datetime.fromtimestamp(statbuf.st_mtime),
-                          st_ctime=datetime.fromtimestamp(statbuf.st_ctime))
+        return StatResult(st_dev=stx.stx_dev, st_ino=stx.stx_ino,
+                          st_mode=stx.stx_mode, st_nlink=stx.stx_nlink,
+                          st_uid=stx.stx_uid, st_gid=stx.stx_gid,
+                          st_rdev=stx.stx_rdev, st_size=stx.stx_size,
+                          st_blksize=stx.stx_blksize,
+                          st_blocks=stx.stx_blocks,
+                          st_atime=datetime.fromtimestamp(stx.stx_atime.tv_sec),
+                          st_mtime=datetime.fromtimestamp(stx.stx_mtime.tv_sec),
+                          st_ctime=datetime.fromtimestamp(stx.stx_ctime.tv_sec))
 
     def fstat(self, fd):
+        """
+        Get an open file's extended statistics and attributes.
+
+        :param fd: the file descriptor of the file to get statistics of.
+         """
         self.require_state("mounted")
         if not isinstance(fd, int):
             raise TypeError('fd must be an int')
 
         cdef:
             int _fd = fd
-            stat statbuf
+            statx stx
 
         with nogil:
-            ret = ceph_fstat(self.cluster, _fd, &statbuf)
+            # FIXME: replace magic number with CEPH_STATX_BASIC_STATS
+            ret = ceph_fstatx(self.cluster, _fd, &stx, 0x7ffu, 0)
         if ret < 0:
             raise make_ex(ret, "error in fsat")
-        return StatResult(st_dev=statbuf.st_dev, st_ino=statbuf.st_ino,
-                          st_mode=statbuf.st_mode, st_nlink=statbuf.st_nlink,
-                          st_uid=statbuf.st_uid, st_gid=statbuf.st_gid,
-                          st_rdev=statbuf.st_rdev, st_size=statbuf.st_size,
-                          st_blksize=statbuf.st_blksize,
-                          st_blocks=statbuf.st_blocks,
-                          st_atime=datetime.fromtimestamp(statbuf.st_atime),
-                          st_mtime=datetime.fromtimestamp(statbuf.st_mtime),
-                          st_ctime=datetime.fromtimestamp(statbuf.st_ctime))
+        return StatResult(st_dev=stx.stx_dev, st_ino=stx.stx_ino,
+                          st_mode=stx.stx_mode, st_nlink=stx.stx_nlink,
+                          st_uid=stx.stx_uid, st_gid=stx.stx_gid,
+                          st_rdev=stx.stx_rdev, st_size=stx.stx_size,
+                          st_blksize=stx.stx_blksize,
+                          st_blocks=stx.stx_blocks,
+                          st_atime=datetime.fromtimestamp(stx.stx_atime.tv_sec),
+                          st_mtime=datetime.fromtimestamp(stx.stx_mtime.tv_sec),
+                          st_ctime=datetime.fromtimestamp(stx.stx_ctime.tv_sec))
 
     def symlink(self, existing, newname):
+        """
+        Creates a symbolic link.
+       
+        :param existing: the path to the existing file/directory to link to.
+        :param newname: the path to the new file/directory to link from.
+        """
         self.require_state("mounted")
         existing = cstr(existing, 'existing')
         newname = cstr(newname, 'newname')
@@ -846,8 +1062,60 @@ cdef class LibCephFS(object):
             ret = ceph_symlink(self.cluster, _existing, _newname)
         if ret < 0:
             raise make_ex(ret, "error in symlink")
+    
+    def link(self, existing, newname):
+        """
+        Create a link.
+        
+        :param existing: the path to the existing file/directory to link to.
+        :param newname: the path to the new file/directory to link from.
+        """
+
+        self.require_state("mounted")
+        existing = cstr(existing, 'existing')
+        newname = cstr(newname, 'newname')
+        cdef:
+            char* _existing = existing
+            char* _newname = newname
+        
+        with nogil:
+            ret = ceph_link(self.cluster, _existing, _newname)
+        if ret < 0:
+            raise make_ex(ret, "error in link")    
+    
+    def readlink(self, path, size):
+        """
+        Read a symbolic link.
+      
+        :param path: the path to the symlink to read
+        :param size: the length of the buffer
+        :rtype buf: buffer to hold the path of the file that the symlink points to.
+        """
+        self.require_state("mounted")
+        path = cstr(path, 'path')
+
+        cdef:
+            char* _path = path
+            int64_t _size = size
+            char *buf = NULL
+
+        try:
+            buf = <char *>realloc_chk(buf, _size)
+            with nogil:
+                ret = ceph_readlink(self.cluster, _path, buf, _size)
+            if ret < 0:
+                raise make_ex(ret, "error in readlink")
+            return buf
+        finally:
+            free(buf)
 
     def unlink(self, path):
+        """
+        Removes a file, link, or symbolic link.  If the file/link has multiple links to it, the
+        file will not disappear from the namespace until all references to it are removed.
+        
+        :param path: the path of the file or link to unlink.
+        """
         self.require_state("mounted")
         path = cstr(path, 'path')
         cdef char* _path = path
@@ -857,6 +1125,13 @@ cdef class LibCephFS(object):
             raise make_ex(ret, "error in unlink: %s" % path)
 
     def rename(self, src, dst):
+        """
+        Rename a file or directory.
+        
+        :param src: the path to the existing file or directory.
+        :param dst: the new name of the file or directory.
+        """
+        
         self.require_state("mounted")
 
         src = cstr(src, 'source')
@@ -887,10 +1162,10 @@ cdef class LibCephFS(object):
             char *_inbuf = input_data
             size_t _inbuf_len = len(input_data)
 
-            char *_outbuf
-            size_t _outbuf_len
-            char *_outs
-            size_t _outs_len
+            char *_outbuf = NULL
+            size_t _outbuf_len = 0
+            char *_outs = NULL
+            size_t _outs_len = 0
 
         try:
             with nogil:
@@ -899,16 +1174,12 @@ cdef class LibCephFS(object):
                                        <const char*>_inbuf, _inbuf_len,
                                        &_outbuf, &_outbuf_len,
                                        &_outs, &_outs_len)
-            if ret == 0:
-                my_outs = decode_cstr(_outs[:_outs_len])
-                my_outbuf = _outbuf[:_outbuf_len]
-                if _outs_len:
-                    ceph_buffer_free(_outs)
-                if _outbuf_len:
-                    ceph_buffer_free(_outbuf)
-                return (ret, my_outbuf, my_outs)
-            else:
-                return (ret, b"", "")
+            my_outs = decode_cstr(_outs[:_outs_len])
+            my_outbuf = _outbuf[:_outbuf_len]
+            if _outs_len:
+                ceph_buffer_free(_outs)
+            if _outbuf_len:
+                ceph_buffer_free(_outbuf)
+            return (ret, my_outbuf, my_outs)
         finally:
             free(_cmd)
-

@@ -11,38 +11,36 @@ struct MClientQuota : public Message {
   MClientQuota() :
     Message(CEPH_MSG_CLIENT_QUOTA),
     ino(0)
-  {
-    memset(&rstat, 0, sizeof(rstat));
-    memset(&quota, 0, sizeof(quota));
-  }
+  {}
 private:
-  ~MClientQuota() {}
+  ~MClientQuota() override {}
 
 public:
-  const char *get_type_name() const { return "client_quota"; }
-  void print(ostream& out) const {
+  const char *get_type_name() const override { return "client_quota"; }
+  void print(ostream& out) const override {
     out << "client_quota(";
     out << " [" << ino << "] ";
     out << rstat;
     out << ")";
   }
 
-  void encode_payload(uint64_t features) {
-    ::encode(ino, payload);
-    ::encode(rstat.rctime, payload);
-    ::encode(rstat.rbytes, payload);
-    ::encode(rstat.rfiles, payload);
-    ::encode(rstat.rsubdirs, payload);
-    ::encode(quota, payload);
+  void encode_payload(uint64_t features) override {
+    using ceph::encode;
+    encode(ino, payload);
+    encode(rstat.rctime, payload);
+    encode(rstat.rbytes, payload);
+    encode(rstat.rfiles, payload);
+    encode(rstat.rsubdirs, payload);
+    encode(quota, payload);
   }
-  void decode_payload() {
+  void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    ::decode(ino, p);
-    ::decode(rstat.rctime, p);
-    ::decode(rstat.rbytes, p);
-    ::decode(rstat.rfiles, p);
-    ::decode(rstat.rsubdirs, p);
-    ::decode(quota, p);
+    decode(ino, p);
+    decode(rstat.rctime, p);
+    decode(rstat.rbytes, p);
+    decode(rstat.rfiles, p);
+    decode(rstat.rsubdirs, p);
+    decode(quota, p);
     assert(p.end());
   }
 };

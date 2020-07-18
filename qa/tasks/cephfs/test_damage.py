@@ -5,7 +5,8 @@ import re
 from teuthology.contextutil import MaxWhileTries
 from teuthology.exceptions import CommandFailedError
 from teuthology.orchestra.run import wait
-from tasks.cephfs.cephfs_test_case import CephFSTestCase, long_running
+from tasks.cephfs.fuse_mount import FuseMount
+from tasks.cephfs.cephfs_test_case import CephFSTestCase, for_teuthology
 
 DAMAGED_ON_START = "damaged_on_start"
 DAMAGED_ON_LS = "damaged_on_ls"
@@ -34,7 +35,7 @@ class TestDamage(CephFSTestCase):
         mds_map = self.fs.get_mds_map()
         return rank in mds_map['damaged']
 
-    @long_running #459s
+    @for_teuthology #459s
     def test_object_deletion(self):
         """
         That the MDS has a clean 'damaged' response to loss of any single metadata object
@@ -139,6 +140,10 @@ class TestDamage(CephFSTestCase):
                 "400.00000000",
                 # Missing dirfrags for non-system dirs result in empty directory
                 "10000000000.00000000",
+                # PurgeQueue is auto-created if not found on startup
+                "500.00000000",
+                # open file table is auto-created if not found on startup
+                "mds0_openfiles.0"
             ]:
                 expectation = NO_DAMAGE
             else:
@@ -166,14 +171,21 @@ class TestDamage(CephFSTestCase):
         ])
 
         # Truncations
-        mutations.extend([
-            MetadataMutation(
-                o,
-                "Truncate {0}".format(o),
-                lambda o=o: self.fs.rados(["truncate", o, "0"]),
-                DAMAGED_ON_START
-            ) for o in data_objects
-        ])
+        for obj_id in data_objects:
+            if obj_id == "500.00000000":
+                # The PurgeQueue is allowed to be empty: Journaler interprets
+                # an empty header object as an empty journal.
+                expectation = NO_DAMAGE
+            else:
+                expectation = DAMAGED_ON_START
+
+            mutations.append(
+                MetadataMutation(
+                    o,
+                    "Truncate {0}".format(o),
+                    lambda o=o: self.fs.rados(["truncate", o, "0"]),
+                    DAMAGED_ON_START
+            ))
 
         # OMAP value corruptions
         for o, k in omap_keys:
@@ -408,7 +420,11 @@ class TestDamage(CephFSTestCase):
         try:
             self.mount_a.stat("subdir/file_to_be_damaged", wait=True)
         except CommandFailedError as e:
-            self.assertEqual(e.exitstatus, errno.EIO)
+            if isinstance(self.mount_a, FuseMount):
+                self.assertEqual(e.exitstatus, errno.EIO)
+            else:
+                # Kernel client handles this case differently
+                self.assertEqual(e.exitstatus, errno.ENOENT)
         else:
             raise AssertionError("Expected EIO")
 

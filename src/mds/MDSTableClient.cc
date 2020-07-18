@@ -30,17 +30,19 @@
 
 #include "common/config.h"
 
+#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << mds->get_nodeid() << ".tableclient(" << get_mdstable_name(table) << ") "
 
 
-class C_LoggedAck : public MDSInternalContext {
+class C_LoggedAck : public MDSLogContextBase {
   MDSTableClient *tc;
   version_t tid;
+  MDSRank *get_mds() override { return tc->mds; }
 public:
-  C_LoggedAck(MDSTableClient *a, version_t t) : MDSInternalContext(a->mds), tc(a), tid(t) {}
-  void finish(int r) {
+  C_LoggedAck(MDSTableClient *a, version_t t) : tc(a), tid(t) {}
+  void finish(int r) override {
     tc->_logged_ack(tid);
   }
 };
@@ -51,12 +53,26 @@ void MDSTableClient::handle_request(class MMDSTableRequest *m)
   dout(10) << "handle_request " << *m << dendl;
   assert(m->table == table);
 
+  if (mds->get_state() < MDSMap::STATE_RESOLVE) {
+    if (mds->get_want_state() == CEPH_MDS_STATE_RESOLVE) {
+      mds->wait_for_resolve(new C_MDS_RetryMessage(mds, m));
+    } else {
+      m->put();
+    }
+    return;
+  }
+
   version_t tid = m->get_tid();
   uint64_t reqid = m->reqid;
 
   switch (m->op) {
   case TABLESERVER_OP_QUERY_REPLY:
     handle_query_result(m);
+    break;
+
+  case TABLESERVER_OP_NOTIFY_PREP:
+    assert(g_conf->mds_kill_mdstable_at != 9);
+    handle_notify_prep(m);
     break;
     
   case TABLESERVER_OP_AGREE:
@@ -127,7 +143,7 @@ void MDSTableClient::handle_request(class MMDSTableRequest *m)
     break;
 
   default:
-    assert(0);
+    assert(0 == "unrecognized mds_table_client request op");
   }
 
   m->put();
@@ -137,9 +153,6 @@ void MDSTableClient::handle_request(class MMDSTableRequest *m)
 void MDSTableClient::_logged_ack(version_t tid)
 {
   dout(10) << "_logged_ack " << tid << dendl;
-
-  assert(g_conf->mds_kill_mdstable_at != 8);
-
   // kick any waiters (LogSegment trim)
   if (ack_waiters.count(tid)) {
     dout(15) << "kicking ack waiters on tid " << tid << dendl;
@@ -185,6 +198,8 @@ void MDSTableClient::commit(version_t tid, LogSegment *ls)
   pending_commit[tid] = ls;
   ls->pending_commit_tids[table].insert(tid);
 
+  notify_commit(tid);
+
   assert(g_conf->mds_kill_mdstable_at != 4);
 
   if (server_ready) {
@@ -204,6 +219,8 @@ void MDSTableClient::got_journaled_agree(version_t tid, LogSegment *ls)
   dout(10) << "got_journaled_agree " << tid << dendl;
   ls->pending_commit_tids[table].insert(tid);
   pending_commit[tid] = ls;
+
+  notify_commit(tid);
 }
 
 void MDSTableClient::got_journaled_ack(version_t tid)

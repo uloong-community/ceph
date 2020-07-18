@@ -87,7 +87,7 @@ public:
    * @param fl The filelock to check for
    * @returns True if the lock is waiting, false otherwise
    */
-  bool is_waiting(const ceph_filelock &fl);
+  bool is_waiting(const ceph_filelock &fl) const;
   /**
    * Remove a lock from the waiting_locks list
    *
@@ -144,7 +144,7 @@ private:
   bool is_deadlock(const ceph_filelock& fl,
 		   list<multimap<uint64_t, ceph_filelock>::iterator>&
 		      overlapping_locks,
-		   const ceph_filelock *first_fl=NULL, unsigned depth=0);
+		   const ceph_filelock *first_fl=NULL, unsigned depth=0) const;
 
   /**
    * Add a lock to the waiting_locks list
@@ -251,12 +251,14 @@ private:
 
 public:
   void encode(bufferlist& bl) const {
-    ::encode(held_locks, bl);
-    ::encode(client_held_lock_counts, bl);
+    using ceph::encode;
+    encode(held_locks, bl);
+    encode(client_held_lock_counts, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    ::decode(held_locks, bl);
-    ::decode(client_held_lock_counts, bl);
+    using ceph::decode;
+    decode(held_locks, bl);
+    decode(client_held_lock_counts, bl);
   }
   bool empty() const {
     return held_locks.empty() && waiting_locks.empty() &&

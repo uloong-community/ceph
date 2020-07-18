@@ -2,24 +2,26 @@
 // vim: ts=8 sw=2 smarttab
 
 #include "cls/journal/cls_journal_client.h"
+#include "include/rados/librados.hpp"
 #include "include/buffer.h"
 #include "include/Context.h"
 #include "common/Cond.h"
 #include <errno.h>
-#include <map>
 
 namespace cls {
 namespace journal {
 namespace client {
+using ceph::encode;
+using ceph::decode;
 
 namespace {
 
 struct C_AioExec : public Context {
-  librados::IoCtx ioctx;
+  librados::IoCtx &ioctx;
   std::string oid;
 
-  C_AioExec(librados::IoCtx &_ioctx, const std::string &_oid) : oid(_oid) {
-    ioctx.dup(_ioctx);
+  C_AioExec(librados::IoCtx &_ioctx, const std::string &_oid)
+    : ioctx(_ioctx), oid(_oid) {
   }
 
   static void rados_callback(rados_completion_t c, void *arg) {
@@ -40,8 +42,8 @@ struct C_ClientList : public C_AioExec {
 
   void send(const std::string &start_after) {
     bufferlist inbl;
-    ::encode(start_after, inbl);
-    ::encode(JOURNAL_MAX_RETURN, inbl);
+    encode(start_after, inbl);
+    encode(JOURNAL_MAX_RETURN, inbl);
 
     librados::ObjectReadOperation op;
     op.exec("journal", "client_list", inbl);
@@ -54,7 +56,7 @@ struct C_ClientList : public C_AioExec {
     rados_completion->release();
   }
 
-  virtual void complete(int r) {
+  void complete(int r) override {
     if (r < 0) {
       finish(r);
       return;
@@ -63,7 +65,7 @@ struct C_ClientList : public C_AioExec {
     try {
       bufferlist::iterator iter = outbl.begin();
       std::set<cls::journal::Client> partial_clients;
-      ::decode(partial_clients, iter);
+      decode(partial_clients, iter);
 
       std::string start_after;
       if (!partial_clients.empty()) {
@@ -81,7 +83,7 @@ struct C_ClientList : public C_AioExec {
     }
   }
 
-  virtual void finish(int r) {
+  void finish(int r) override {
     on_finish->complete(r);
     delete this;
   }
@@ -115,13 +117,13 @@ struct C_ImmutableMetadata : public C_AioExec {
     rados_completion->release();
   }
 
-  virtual void finish(int r) {
+  void finish(int r) override {
     if (r == 0) {
       try {
         bufferlist::iterator iter = outbl.begin();
-        ::decode(*order, iter);
-        ::decode(*splay_width, iter);
-        ::decode(*pool_id, iter);
+        decode(*order, iter);
+        decode(*splay_width, iter);
+        decode(*pool_id, iter);
       } catch (const buffer::error &err) {
         r = -EBADMSG;
       }
@@ -155,12 +157,12 @@ struct C_MutableMetadata : public C_AioExec {
     rados_completion->release();
   }
 
-  virtual void finish(int r) {
+  void finish(int r) override {
     if (r == 0) {
       try {
         bufferlist::iterator iter = outbl.begin();
-        ::decode(*minimum_set, iter);
-        ::decode(*active_set, iter);
+        decode(*minimum_set, iter);
+        decode(*active_set, iter);
         client_list->send("");
       } catch (const buffer::error &err) {
         r = -EBADMSG;
@@ -175,15 +177,22 @@ struct C_MutableMetadata : public C_AioExec {
 
 } // anonymous namespace
 
+void create(librados::ObjectWriteOperation *op,
+            uint8_t order, uint8_t splay, int64_t pool_id) {
+  bufferlist bl;
+  encode(order, bl);
+  encode(splay, bl);
+  encode(pool_id, bl);
+
+  op->exec("journal", "create", bl);
+}
+
 int create(librados::IoCtx &ioctx, const std::string &oid, uint8_t order,
            uint8_t splay, int64_t pool_id) {
-  bufferlist inbl;
-  ::encode(order, inbl);
-  ::encode(splay, inbl);
-  ::encode(pool_id, inbl);
+  librados::ObjectWriteOperation op;
+  create(&op, order, splay, pool_id);
 
-  bufferlist outbl;
-  int r = ioctx.exec(oid, "journal", "create", inbl, outbl);
+  int r = ioctx.operate(oid, &op);
   if (r < 0) {
     return r;
   }
@@ -211,13 +220,13 @@ void get_mutable_metadata(librados::IoCtx &ioctx, const std::string &oid,
 
 void set_minimum_set(librados::ObjectWriteOperation *op, uint64_t object_set) {
   bufferlist bl;
-  ::encode(object_set, bl);
+  encode(object_set, bl);
   op->exec("journal", "set_minimum_set", bl);
 }
 
 void set_active_set(librados::ObjectWriteOperation *op, uint64_t object_set) {
   bufferlist bl;
-  ::encode(object_set, bl);
+  encode(object_set, bl);
   op->exec("journal", "set_active_set", bl);
 }
 
@@ -243,14 +252,14 @@ int get_client(librados::IoCtx &ioctx, const std::string &oid,
 void get_client_start(librados::ObjectReadOperation *op,
                       const std::string &id) {
   bufferlist bl;
-  ::encode(id, bl);
+  encode(id, bl);
   op->exec("journal", "get_client", bl);
 }
 
 int get_client_finish(bufferlist::iterator *iter,
                       cls::journal::Client *client) {
   try {
-    ::decode(*client, *iter);
+    decode(*client, *iter);
   } catch (const buffer::error &err) {
     return -EBADMSG;
   }
@@ -267,8 +276,8 @@ int client_register(librados::IoCtx &ioctx, const std::string &oid,
 void client_register(librados::ObjectWriteOperation *op,
                      const std::string &id, const bufferlist &data) {
   bufferlist bl;
-  ::encode(id, bl);
-  ::encode(data, bl);
+  encode(id, bl);
+  encode(data, bl);
   op->exec("journal", "client_register", bl);
 }
 
@@ -282,8 +291,8 @@ int client_update_data(librados::IoCtx &ioctx, const std::string &oid,
 void client_update_data(librados::ObjectWriteOperation *op,
                         const std::string &id, const bufferlist &data) {
   bufferlist bl;
-  ::encode(id, bl);
-  ::encode(data, bl);
+  encode(id, bl);
+  encode(data, bl);
   op->exec("journal", "client_update_data", bl);
 }
 
@@ -298,8 +307,8 @@ void client_update_state(librados::ObjectWriteOperation *op,
                          const std::string &id,
                          cls::journal::ClientState state) {
   bufferlist bl;
-  ::encode(id, bl);
-  ::encode(static_cast<uint8_t>(state), bl);
+  encode(id, bl);
+  encode(static_cast<uint8_t>(state), bl);
   op->exec("journal", "client_update_state", bl);
 }
 
@@ -314,24 +323,29 @@ void client_unregister(librados::ObjectWriteOperation *op,
 		       const std::string &id) {
 
   bufferlist bl;
-  ::encode(id, bl);
+  encode(id, bl);
   op->exec("journal", "client_unregister", bl);
 }
 
 void client_commit(librados::ObjectWriteOperation *op, const std::string &id,
                    const cls::journal::ObjectSetPosition &commit_position) {
   bufferlist bl;
-  ::encode(id, bl);
-  ::encode(commit_position, bl);
+  encode(id, bl);
+  encode(commit_position, bl);
   op->exec("journal", "client_commit", bl);
 }
 
 int client_list(librados::IoCtx &ioctx, const std::string &oid,
                 std::set<cls::journal::Client> *clients) {
   C_SaferCond cond;
-  C_ClientList *client_list = new C_ClientList(ioctx, oid, clients, &cond);
-  client_list->send("");
+  client_list(ioctx, oid, clients, &cond);
   return cond.wait();
+}
+
+void client_list(librados::IoCtx &ioctx, const std::string &oid,
+                 std::set<cls::journal::Client> *clients, Context *on_finish) {
+  C_ClientList *client_list = new C_ClientList(ioctx, oid, clients, on_finish);
+  client_list->send("");
 }
 
 int get_next_tag_tid(librados::IoCtx &ioctx, const std::string &oid,
@@ -361,7 +375,7 @@ void get_next_tag_tid_start(librados::ObjectReadOperation *op) {
 int get_next_tag_tid_finish(bufferlist::iterator *iter,
                             uint64_t *tag_tid) {
   try {
-    ::decode(*tag_tid, *iter);
+    decode(*tag_tid, *iter);
   } catch (const buffer::error &err) {
     return -EBADMSG;
   }
@@ -390,13 +404,13 @@ int get_tag(librados::IoCtx &ioctx, const std::string &oid,
 void get_tag_start(librados::ObjectReadOperation *op,
                    uint64_t tag_tid) {
   bufferlist bl;
-  ::encode(tag_tid, bl);
+  encode(tag_tid, bl);
   op->exec("journal", "get_tag", bl);
 }
 
 int get_tag_finish(bufferlist::iterator *iter, cls::journal::Tag *tag) {
   try {
-    ::decode(*tag, *iter);
+    decode(*tag, *iter);
   } catch (const buffer::error &err) {
     return -EBADMSG;
   }
@@ -414,9 +428,9 @@ int tag_create(librados::IoCtx &ioctx, const std::string &oid,
 void tag_create(librados::ObjectWriteOperation *op, uint64_t tag_tid,
                 uint64_t tag_class, const bufferlist &data) {
   bufferlist bl;
-  ::encode(tag_tid, bl);
-  ::encode(tag_class, bl);
-  ::encode(data, bl);
+  encode(tag_tid, bl);
+  encode(tag_class, bl);
+  encode(data, bl);
   op->exec("journal", "tag_create", bl);
 }
 
@@ -456,17 +470,17 @@ void tag_list_start(librados::ObjectReadOperation *op,
                     const std::string &client_id,
                     boost::optional<uint64_t> tag_class) {
   bufferlist bl;
-  ::encode(start_after_tag_tid, bl);
-  ::encode(max_return, bl);
-  ::encode(client_id, bl);
-  ::encode(tag_class, bl);
+  encode(start_after_tag_tid, bl);
+  encode(max_return, bl);
+  encode(client_id, bl);
+  encode(tag_class, bl);
   op->exec("journal", "tag_list", bl);
 }
 
 int tag_list_finish(bufferlist::iterator *iter,
                     std::set<cls::journal::Tag> *tags) {
   try {
-    ::decode(*tags, *iter);
+    decode(*tags, *iter);
   } catch (const buffer::error &err) {
     return -EBADMSG;
   }
@@ -475,7 +489,7 @@ int tag_list_finish(bufferlist::iterator *iter,
 
 void guard_append(librados::ObjectWriteOperation *op, uint64_t soft_max_size) {
   bufferlist bl;
-  ::encode(soft_max_size, bl);
+  encode(soft_max_size, bl);
   op->exec("journal", "guard_append", bl);
 }
 
