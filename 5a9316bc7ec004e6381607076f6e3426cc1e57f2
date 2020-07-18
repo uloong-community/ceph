@@ -1,0 +1,3 @@
+  * Non-maintainer upload.
+  * Apply patch from Vincent Lefevre <vincent@vinc17.net> to fix FTBFS with
+    gcc-6.  Closes: #811674
