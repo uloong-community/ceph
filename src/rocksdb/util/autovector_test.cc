@@ -1,11 +1,10 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
 
 #include <atomic>
 #include <iostream>
-#include <string>
 #include <utility>
 
 #include "rocksdb/env.h"
@@ -14,10 +13,9 @@
 #include "util/testharness.h"
 #include "util/testutil.h"
 
-using std::cout;
-using std::endl;
-
 namespace rocksdb {
+
+using namespace std;
 
 class AutoVectorTest : public testing::Test {};
 const unsigned long kSize = 8;
@@ -199,8 +197,8 @@ TEST_F(AutoVectorTest, Iterators) {
 }
 
 namespace {
-std::vector<std::string> GetTestKeys(size_t size) {
-  std::vector<std::string> keys;
+vector<string> GetTestKeys(size_t size) {
+  vector<string> keys;
   keys.resize(size);
 
   int index = 0;
@@ -211,9 +209,9 @@ std::vector<std::string> GetTestKeys(size_t size) {
 }
 }  // namespace
 
-template <class TVector>
+template<class TVector>
 void BenchmarkVectorCreationAndInsertion(
-    std::string name, size_t ops, size_t item_size,
+    string name, size_t ops, size_t item_size,
     const std::vector<typename TVector::value_type>& items) {
   auto env = Env::Default();
 
@@ -233,7 +231,7 @@ void BenchmarkVectorCreationAndInsertion(
 }
 
 template <class TVector>
-size_t BenchmarkSequenceAccess(std::string name, size_t ops, size_t elem_size) {
+size_t BenchmarkSequenceAccess(string name, size_t ops, size_t elem_size) {
   TVector v;
   for (const auto& item : GetTestKeys(elem_size)) {
     v.push_back(item);
@@ -257,9 +255,9 @@ size_t BenchmarkSequenceAccess(std::string name, size_t ops, size_t elem_size) {
   return total;
 }
 
-// This test case only reports the performance between std::vector<std::string>
-// and autovector<std::string>. We chose string for comparison because in most
-// of our use cases we used std::vector<std::string>.
+// This test case only reports the performance between std::vector<string>
+// and autovector<string>. We chose string for comparison because in most
+// o our use cases we used std::vector<string>.
 TEST_F(AutoVectorTest, PerfBench) {
   // We run same operations for kOps times in order to get a more fair result.
   size_t kOps = 100000;
@@ -281,10 +279,12 @@ TEST_F(AutoVectorTest, PerfBench) {
   // pre-generated unique keys
   auto string_keys = GetTestKeys(kOps * 2 * kSize);
   for (auto insertions : { 0ul, 1ul, kSize / 2, kSize, 2 * kSize }) {
-    BenchmarkVectorCreationAndInsertion<std::vector<std::string>>(
-        "std::vector<std::string>", kOps, insertions, string_keys);
-    BenchmarkVectorCreationAndInsertion<autovector<std::string, kSize>>(
-        "autovector<std::string>", kOps, insertions, string_keys);
+    BenchmarkVectorCreationAndInsertion<vector<string>>(
+      "vector<string>", kOps, insertions, string_keys
+    );
+    BenchmarkVectorCreationAndInsertion<autovector<string, kSize>>(
+      "autovector<string>", kOps, insertions, string_keys
+    );
     cout << "-----------------------------------" << endl;
   }
 
@@ -293,13 +293,14 @@ TEST_F(AutoVectorTest, PerfBench) {
   cout << "=====================================================" << endl;
 
   // pre-generated unique keys
-  std::vector<uint64_t> int_keys(kOps * 2 * kSize);
+  vector<uint64_t> int_keys(kOps * 2 * kSize);
   for (size_t i = 0; i < kOps * 2 * kSize; ++i) {
     int_keys[i] = i;
   }
   for (auto insertions : { 0ul, 1ul, kSize / 2, kSize, 2 * kSize }) {
-    BenchmarkVectorCreationAndInsertion<std::vector<uint64_t>>(
-        "std::vector<uint64_t>", kOps, insertions, int_keys);
+    BenchmarkVectorCreationAndInsertion<vector<uint64_t>>(
+      "vector<uint64_t>", kOps, insertions, int_keys
+    );
     BenchmarkVectorCreationAndInsertion<autovector<uint64_t, kSize>>(
       "autovector<uint64_t>", kOps, insertions, int_keys
     );
@@ -311,10 +312,12 @@ TEST_F(AutoVectorTest, PerfBench) {
   cout << "Sequence Access Test" << endl;
   cout << "=====================================================" << endl;
   for (auto elem_size : { kSize / 2, kSize, 2 * kSize }) {
-    BenchmarkSequenceAccess<std::vector<std::string>>("std::vector", kOps,
-                                                      elem_size);
-    BenchmarkSequenceAccess<autovector<std::string, kSize>>("autovector", kOps,
-                                                            elem_size);
+    BenchmarkSequenceAccess<vector<string>>(
+        "vector", kOps, elem_size
+    );
+    BenchmarkSequenceAccess<autovector<string, kSize>>(
+        "autovector", kOps, elem_size
+    );
     cout << "-----------------------------------" << endl;
   }
 }

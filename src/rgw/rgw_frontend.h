@@ -4,9 +4,6 @@
 #ifndef RGW_FRONTEND_H
 #define RGW_FRONTEND_H
 
-#include <map>
-#include <string>
-
 #include "rgw_request.h"
 #include "rgw_process.h"
 #include "rgw_realm_reloader.h"
@@ -15,52 +12,27 @@
 #include "rgw_civetweb_log.h"
 #include "civetweb/civetweb.h"
 
-#include "rgw_auth_registry.h"
-
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
 
 class RGWFrontendConfig {
-  std::string config;
-  std::map<std::string, std::string> config_map;
-  std::string framework;
-
-  int parse_config(const std::string& config,
-                   std::map<std::string, std::string>& config_map);
-
+  string config;
+  map<string, string> config_map;
+  int parse_config(const string& config, map<string, string>& config_map);
+  string framework;
 public:
-  RGWFrontendConfig(const std::string& config)
-    : config(config) {
-  }
-
+  RGWFrontendConfig(const string& _conf) : config(_conf) {}
   int init() {
-    const int ret = parse_config(config, config_map);
-    return ret < 0 ? ret : 0;
+    int ret = parse_config(config, config_map);
+    if (ret < 0)
+      return ret;
+    return 0;
   }
+  bool get_val(const string& key, const string& def_val, string *out);
+  bool get_val(const string& key, int def_val, int *out);
 
-  bool get_val(const std::string& key,
-               const std::string& def_val,
-               std::string* out);
-  bool get_val(const std::string& key, int def_val, int *out);
+  map<string, string>& get_config_map() { return config_map; }
 
-  std::string get_val(const std::string& key,
-                      const std::string& def_val) {
-    std::string out;
-    get_val(key, def_val, &out);
-    return out;
-  }
-
-  const std::string& get_config() {
-    return config;
-  }
-
-  std::map<std::string, std::string>& get_config_map() {
-    return config_map;
-  }
-
-  std::string get_framework() const {
-    return framework;
- }
+  string get_framework() { return framework; }
 };
 
 class RGWFrontend {
@@ -74,61 +46,49 @@ public:
   virtual void join() = 0;
 
   virtual void pause_for_new_config() = 0;
-  virtual void unpause_with_new_config(RGWRados* store,
-                                       rgw_auth_registry_ptr_t auth_registry) = 0;
+  virtual void unpause_with_new_config(RGWRados *store) = 0;
 };
-
 
 struct RGWMongooseEnv : public RGWProcessEnv {
   // every request holds a read lock, so we need to prioritize write locks to
   // avoid starving pause_for_new_config()
   static constexpr bool prioritize_write = true;
   RWLock mutex;
-
   RGWMongooseEnv(const RGWProcessEnv &env)
     : RGWProcessEnv(env),
-      mutex("RGWCivetWebFrontend", false, true, prioritize_write) {
-  }
+      mutex("RGWMongooseFrontend", false, true, prioritize_write) {}
 };
 
-
-class RGWCivetWebFrontend : public RGWFrontend {
+class RGWMongooseFrontend : public RGWFrontend {
   RGWFrontendConfig* conf;
   struct mg_context* ctx;
   RGWMongooseEnv env;
 
-  void set_conf_default(std::map<std::string, std::string>& m,
-                        const std::string& key,
-			const std::string& def_val) {
-    if (m.find(key) == std::end(m)) {
+  void set_conf_default(map<string, string>& m, const string& key,
+			const string& def_val) {
+    if (m.find(key) == m.end()) {
       m[key] = def_val;
     }
   }
 
 public:
-  RGWCivetWebFrontend(RGWProcessEnv& env,
-                      RGWFrontendConfig* conf)
-    : conf(conf),
-      ctx(nullptr),
-      env(env) {
+  RGWMongooseFrontend(RGWProcessEnv& pe, RGWFrontendConfig* _conf)
+    : conf(_conf), ctx(nullptr), env(pe) {
   }
 
-  int init() override {
+  int init() {
     return 0;
   }
 
-  int run() override;
+  int run();
 
-  int process(struct mg_connection* conn);
-
-  void stop() override {
+  void stop() {
     if (ctx) {
       mg_stop(ctx);
     }
   }
 
-  void join() override {
-    return;
+  void join() {
   }
 
   void pause_for_new_config() override {
@@ -136,14 +96,12 @@ public:
     env.mutex.get_write();
   }
 
-  void unpause_with_new_config(RGWRados* const store,
-                               rgw_auth_registry_ptr_t auth_registry) override {
+  void unpause_with_new_config(RGWRados *store) override {
     env.store = store;
-    env.auth_registry = std::move(auth_registry);
     // unpause callbacks
     env.mutex.put_write();
   }
-}; /* RGWCivetWebFrontend */
+}; /* RGWMongooseFrontend */
 
 class RGWProcessFrontend : public RGWFrontend {
 protected:
@@ -157,21 +115,21 @@ public:
     : conf(_conf), pprocess(nullptr), env(pe), thread(nullptr) {
   }
 
-  ~RGWProcessFrontend() override {
+  ~RGWProcessFrontend() {
     delete thread;
     delete pprocess;
   }
 
-  int run() override {
+  int run() {
     assert(pprocess); /* should have initialized by init() */
     thread = new RGWProcessControlThread(pprocess);
     thread->create("rgw_frontend");
     return 0;
   }
 
-  void stop() override;
+  void stop();
 
-  void join() override {
+  void join() {
     thread->join();
   }
 
@@ -179,11 +137,9 @@ public:
     pprocess->pause();
   }
 
-  void unpause_with_new_config(RGWRados* const store,
-                               rgw_auth_registry_ptr_t auth_registry) override {
+  void unpause_with_new_config(RGWRados *store) override {
     env.store = store;
-    env.auth_registry = auth_registry;
-    pprocess->unpause_with_new_config(store, std::move(auth_registry));
+    pprocess->unpause_with_new_config(store);
   }
 }; /* RGWProcessFrontend */
 
@@ -192,7 +148,7 @@ public:
   RGWFCGXFrontend(RGWProcessEnv& pe, RGWFrontendConfig* _conf)
     : RGWProcessFrontend(pe, _conf) {}
 
-  int init() override {
+  int init() {
     pprocess = new RGWFCGXProcess(g_ceph_context, &env,
 				  g_conf->rgw_thread_pool_size, conf);
     return 0;
@@ -204,7 +160,7 @@ public:
   RGWLoadGenFrontend(RGWProcessEnv& pe, RGWFrontendConfig *_conf)
     : RGWProcessFrontend(pe, _conf) {}
 
-  int init() override {
+  int init() {
     int num_threads;
     conf->get_val("num_threads", g_conf->rgw_thread_pool_size, &num_threads);
     RGWLoadGenProcess *pp = new RGWLoadGenProcess(g_ceph_context, &env,
@@ -217,7 +173,7 @@ public:
     if (uid_str.empty()) {
       derr << "ERROR: uid param must be specified for loadgen frontend"
 	   << dendl;
-      return -EINVAL;
+      return EINVAL;
     }
 
     rgw_user uid(uid_str);
@@ -246,7 +202,6 @@ public:
 class RGWFrontendPauser : public RGWRealmReloader::Pauser {
   std::list<RGWFrontend*> &frontends;
   RGWRealmReloader::Pauser* pauser;
-
  public:
   RGWFrontendPauser(std::list<RGWFrontend*> &frontends,
                     RGWRealmReloader::Pauser* pauser = nullptr)
@@ -258,14 +213,9 @@ class RGWFrontendPauser : public RGWRealmReloader::Pauser {
     if (pauser)
       pauser->pause();
   }
-  void resume(RGWRados *store) override {
-    /* Initialize the registry of auth strategies which will coordinate
-     * the dynamic reconfiguration. */
-    auto auth_registry = \
-      rgw::auth::StrategyRegistry::create(g_ceph_context, store);
-
+  void resume(RGWRados *store) {
     for (auto frontend : frontends)
-      frontend->unpause_with_new_config(store, auth_registry);
+      frontend->unpause_with_new_config(store);
     if (pauser)
       pauser->resume(store);
   }

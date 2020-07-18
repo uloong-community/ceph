@@ -1,11 +1,9 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2014, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
 
 #include "util/sync_point.h"
-#include <functional>
-#include <thread>
 #include "port/port.h"
 #include "util/random.h"
 
@@ -23,14 +21,16 @@ void TestKillRandom(std::string kill_point, int odds,
     }
   }
 
+  time_t curtime = time(nullptr);
+  Random r((uint32_t)curtime);
+
   assert(odds > 0);
   if (odds % 7 == 0) {
-    // class Random uses multiplier 16807, which is 7^5. If odds are
-    // multiplier of 7, there might be limited values generated.
+    // class Rarndom uses multiplier 16807, which is 7^5. If odds are
+    // multiplier of 7, the first random value might have limited values.
     odds++;
   }
-  auto* r = Random::GetTLSInstance();
-  bool crash = r->OneIn(odds);
+  bool crash = r.OneIn(odds);
   if (crash) {
     port::Crash(srcfile, srcline);
   }
@@ -41,7 +41,7 @@ SyncPoint* SyncPoint::GetInstance() {
   return &sync_point;
 }
 
-void SyncPoint::LoadDependency(const std::vector<SyncPointPair>& dependencies) {
+void SyncPoint::LoadDependency(const std::vector<Dependency>& dependencies) {
   std::unique_lock<std::mutex> lock(mutex_);
   successors_.clear();
   predecessors_.clear();
@@ -49,27 +49,6 @@ void SyncPoint::LoadDependency(const std::vector<SyncPointPair>& dependencies) {
   for (const auto& dependency : dependencies) {
     successors_[dependency.predecessor].push_back(dependency.successor);
     predecessors_[dependency.successor].push_back(dependency.predecessor);
-  }
-  cv_.notify_all();
-}
-
-void SyncPoint::LoadDependencyAndMarkers(
-    const std::vector<SyncPointPair>& dependencies,
-    const std::vector<SyncPointPair>& markers) {
-  std::unique_lock<std::mutex> lock(mutex_);
-  successors_.clear();
-  predecessors_.clear();
-  cleared_points_.clear();
-  markers_.clear();
-  marked_thread_id_.clear();
-  for (const auto& dependency : dependencies) {
-    successors_[dependency.predecessor].push_back(dependency.successor);
-    predecessors_[dependency.successor].push_back(dependency.predecessor);
-  }
-  for (const auto& marker : markers) {
-    successors_[marker.predecessor].push_back(marker.successor);
-    predecessors_[marker.successor].push_back(marker.predecessor);
-    markers_[marker.predecessor].push_back(marker.successor);
   }
   cv_.notify_all();
 }
@@ -112,38 +91,10 @@ void SyncPoint::ClearTrace() {
   cleared_points_.clear();
 }
 
-bool SyncPoint::DisabledByMarker(const std::string& point,
-                                 std::thread::id thread_id) {
-  auto marked_point_iter = marked_thread_id_.find(point);
-  return marked_point_iter != marked_thread_id_.end() &&
-         thread_id != marked_point_iter->second;
-}
-
 void SyncPoint::Process(const std::string& point, void* cb_arg) {
   std::unique_lock<std::mutex> lock(mutex_);
-  if (!enabled_) {
-    return;
-  }
 
-  auto thread_id = std::this_thread::get_id();
-
-  auto marker_iter = markers_.find(point);
-  if (marker_iter != markers_.end()) {
-    for (auto marked_point : marker_iter->second) {
-      marked_thread_id_.insert(std::make_pair(marked_point, thread_id));
-    }
-  }
-
-  if (DisabledByMarker(point, thread_id)) {
-    return;
-  }
-
-  while (!PredecessorsAllCleared(point)) {
-    cv_.wait(lock);
-    if (DisabledByMarker(point, thread_id)) {
-      return;
-    }
-  }
+  if (!enabled_) return;
 
   auto callback_pair = callbacks_.find(point);
   if (callback_pair != callbacks_.end()) {
@@ -153,6 +104,10 @@ void SyncPoint::Process(const std::string& point, void* cb_arg) {
     mutex_.lock();
     num_callbacks_running_--;
     cv_.notify_all();
+  }
+
+  while (!PredecessorsAllCleared(point)) {
+    cv_.wait(lock);
   }
 
   cleared_points_.insert(point);

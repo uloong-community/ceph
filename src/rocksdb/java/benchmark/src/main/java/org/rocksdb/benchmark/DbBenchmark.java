@@ -1,4 +1,4 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2014, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
@@ -21,14 +21,10 @@
  */
 package org.rocksdb.benchmark;
 
-import java.io.IOException;
 import java.lang.Runnable;
 import java.lang.Math;
 import java.io.File;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
-import java.nio.file.Files;
 import java.util.Collection;
 import java.util.Date;
 import java.util.EnumMap;
@@ -545,6 +541,8 @@ public class DbBenchmark {
         (Integer)flags_.get(Flag.max_background_flushes));
     options.setMaxOpenFiles(
         (Integer)flags_.get(Flag.open_files));
+    options.setDisableDataSync(
+        (Boolean)flags_.get(Flag.disable_data_sync));
     options.setUseFsync(
         (Boolean)flags_.get(Flag.use_fsync));
     options.setWalDir(
@@ -567,34 +565,42 @@ public class DbBenchmark {
         (Integer)flags_.get(Flag.bloom_locality));
     options.setMinWriteBufferNumberToMerge(
         (Integer)flags_.get(Flag.min_write_buffer_number_to_merge));
-    options.setMemtablePrefixBloomSizeRatio((Double) flags_.get(Flag.memtable_bloom_size_ratio));
+    options.setMemtablePrefixBloomBits(
+        (Integer)flags_.get(Flag.memtable_bloom_bits));
     options.setNumLevels(
         (Integer)flags_.get(Flag.num_levels));
     options.setTargetFileSizeBase(
         (Integer)flags_.get(Flag.target_file_size_base));
-    options.setTargetFileSizeMultiplier((Integer)flags_.get(Flag.target_file_size_multiplier));
+    options.setTargetFileSizeMultiplier(
+        (Integer)flags_.get(Flag.target_file_size_multiplier));
     options.setMaxBytesForLevelBase(
         (Integer)flags_.get(Flag.max_bytes_for_level_base));
-    options.setMaxBytesForLevelMultiplier((Double) flags_.get(Flag.max_bytes_for_level_multiplier));
+    options.setMaxBytesForLevelMultiplier(
+        (Integer)flags_.get(Flag.max_bytes_for_level_multiplier));
     options.setLevelZeroStopWritesTrigger(
         (Integer)flags_.get(Flag.level0_stop_writes_trigger));
     options.setLevelZeroSlowdownWritesTrigger(
         (Integer)flags_.get(Flag.level0_slowdown_writes_trigger));
     options.setLevelZeroFileNumCompactionTrigger(
         (Integer)flags_.get(Flag.level0_file_num_compaction_trigger));
-    options.setMaxCompactionBytes(
-        (Long) flags_.get(Flag.max_compaction_bytes));
+    options.setSoftRateLimit(
+        (Double)flags_.get(Flag.soft_rate_limit));
+    options.setHardRateLimit(
+        (Double)flags_.get(Flag.hard_rate_limit));
+    options.setRateLimitDelayMaxMilliseconds(
+        (Integer)flags_.get(Flag.rate_limit_delay_max_milliseconds));
+    options.setMaxGrandparentOverlapFactor(
+        (Integer)flags_.get(Flag.max_grandparent_overlap_factor));
     options.setDisableAutoCompactions(
         (Boolean)flags_.get(Flag.disable_auto_compactions));
+    options.setSourceCompactionFactor(
+        (Integer)flags_.get(Flag.source_compaction_factor));
+    options.setFilterDeletes(
+        (Boolean)flags_.get(Flag.filter_deletes));
     options.setMaxSuccessiveMerges(
         (Integer)flags_.get(Flag.max_successive_merges));
     options.setWalTtlSeconds((Long)flags_.get(Flag.wal_ttl_seconds));
     options.setWalSizeLimitMB((Long)flags_.get(Flag.wal_size_limit_MB));
-    if(flags_.get(Flag.java_comparator) != null) {
-      options.setComparator(
-          (AbstractComparator)flags_.get(Flag.java_comparator));
-    }
-
     /* TODO(yhchiang): enable the following parameters
     options.setCompressionType((String)flags_.get(Flag.compression_type));
     options.setCompressionLevel((Integer)flags_.get(Flag.compression_level));
@@ -768,7 +774,6 @@ public class DbBenchmark {
   }
 
   private void open(Options options) throws RocksDBException {
-    System.out.println("Using database directory: " + databaseDir_);
     db_ = RocksDB.open(options, databaseDir_);
   }
 
@@ -970,7 +975,7 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    write_buffer_size(4L * SizeUnit.MB,
+    write_buffer_size(4 * SizeUnit.MB,
         "Number of bytes to buffer in memtable before compacting\n" +
         "\t(initialized to default value by 'main'.)") {
       @Override public Object parseValue(String value) {
@@ -1048,7 +1053,7 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    numdistinct(1000L,
+    numdistinct(1000,
         "Number of distinct keys to use. Used in RandomWithVerify to\n" +
         "\tread/write on fewer keys so that gets are more likely to find the\n" +
         "\tkey and puts are more likely to update the same key.") {
@@ -1056,7 +1061,7 @@ public class DbBenchmark {
         return Long.parseLong(value);
       }
     },
-    merge_keys(-1L,
+    merge_keys(-1,
         "Number of distinct keys to use for MergeRandom and\n" +
         "\tReadRandomMergeRandom.\n" +
         "\tIf negative, there will be FLAGS_num keys.") {
@@ -1161,7 +1166,7 @@ public class DbBenchmark {
         return Long.parseLong(value);
       }
     },
-    compressed_cache_size(-1L,
+    compressed_cache_size(-1,
         "Number of bytes to use as a cache of compressed data.") {
       @Override public Object parseValue(String value) {
         return Long.parseLong(value);
@@ -1180,10 +1185,10 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    memtable_bloom_size_ratio(0.0d, "Ratio of memtable used by the bloom filter.\n"
-            + "\t0 means no bloom filter.") {
+    memtable_bloom_bits(0,"Bloom filter bits per key for memtable.\n" +
+        "\tNegative means no bloom filter.") {
       @Override public Object parseValue(String value) {
-        return Double.parseDouble(value);
+        return Integer.parseInt(value);
       }
     },
     cache_numshardbits(-1,"Number of shards for the block cache\n" +
@@ -1204,13 +1209,19 @@ public class DbBenchmark {
         return parseBoolean(value);
       }
     },
-    writes(-1L, "Number of write operations to do. If negative, do\n" +
+    writes(-1,"Number of write operations to do. If negative, do\n" +
         "\t--num reads.") {
       @Override public Object parseValue(String value) {
         return Long.parseLong(value);
       }
     },
     sync(false,"Sync all writes to disk.") {
+      @Override public Object parseValue(String value) {
+        return parseBoolean(value);
+      }
+    },
+    disable_data_sync(false,"If true, do not wait until data is\n" +
+        "\tsynced to disk.") {
       @Override public Object parseValue(String value) {
         return parseBoolean(value);
       }
@@ -1247,10 +1258,10 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    max_bytes_for_level_multiplier(10.0d,
+    max_bytes_for_level_multiplier(10,
         "A multiplier to compute max bytes for level-N (N >= 2)") {
       @Override public Object parseValue(String value) {
-        return Double.parseDouble(value);
+        return Integer.parseInt(value);
       }
     },
     level0_stop_writes_trigger(12,"Number of files in level-0\n" +
@@ -1329,7 +1340,7 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    stats_interval(0L, "Stats are reported every N operations when\n" +
+    stats_interval(0,"Stats are reported every N operations when\n" +
         "\tthis is greater than zero. When 0 the interval grows over time.") {
       @Override public Object parseValue(String value) {
         return Long.parseLong(value);
@@ -1346,12 +1357,12 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    soft_rate_limit(0.0d,"") {
+    soft_rate_limit(0.0,"") {
       @Override public Object parseValue(String value) {
         return Double.parseDouble(value);
       }
     },
-    hard_rate_limit(0.0d,"When not equal to 0 this make threads\n" +
+    hard_rate_limit(0.0,"When not equal to 0 this make threads\n" +
         "\tsleep at each stats reporting interval until the compaction\n" +
         "\tscore for all levels is less than or equal to this value.") {
       @Override public Object parseValue(String value) {
@@ -1365,10 +1376,11 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    max_compaction_bytes(0L, "Limit number of bytes in one compaction to be lower than this\n" +
-            "\threshold. But it's not guaranteed.") {
+    max_grandparent_overlap_factor(10,"Control maximum bytes of\n" +
+        "\toverlaps in grandparent (i.e., level+2) before we stop building a\n" +
+        "\tsingle file in a level->level+1 compaction.") {
       @Override public Object parseValue(String value) {
-        return Long.parseLong(value);
+        return Integer.parseInt(value);
       }
     },
     readonly(false,"Run read only benchmarks.") {
@@ -1379,6 +1391,13 @@ public class DbBenchmark {
     disable_auto_compactions(false,"Do not auto trigger compactions.") {
       @Override public Object parseValue(String value) {
         return parseBoolean(value);
+      }
+    },
+    source_compaction_factor(1,"Cap the size of data in level-K for\n" +
+        "\ta compaction run that compacts Level-K with Level-(K+1) (for\n" +
+        "\tK >= 1)") {
+      @Override public Object parseValue(String value) {
+        return Integer.parseInt(value);
       }
     },
     wal_ttl_seconds(0L,"Set the TTL for the WAL Files in seconds.") {
@@ -1393,18 +1412,12 @@ public class DbBenchmark {
       }
     },
     /* TODO(yhchiang): enable the following
-    direct_reads(rocksdb::EnvOptions().use_direct_reads,
-        "Allow direct I/O reads.") {
+    bufferedio(rocksdb::EnvOptions().use_os_buffer,
+        "Allow buffered io using OS buffers.") {
       @Override public Object parseValue(String value) {
         return parseBoolean(value);
       }
-      },
-    direct_writes(rocksdb::EnvOptions().use_direct_reads,
-      "Allow direct I/O reads.") {
-      @Override public Object parseValue(String value) {
-      return parseBoolean(value);
-      }
-      },
+    },
     */
     mmap_read(false,
         "Allow reads to occur via mmap-ing files.") {
@@ -1462,7 +1475,7 @@ public class DbBenchmark {
         return Integer.parseInt(value);
       }
     },
-    db(getTempDir("rocksdb-jni"),
+    db("/tmp/rocksdbjni-bench",
        "Use the db with the following name.") {
       @Override public Object parseValue(String value) {
         return value;
@@ -1472,31 +1485,6 @@ public class DbBenchmark {
         "environment.") {
       @Override public Object parseValue(String value) {
         return parseBoolean(value);
-      }
-    },
-    java_comparator(null, "Class name of a Java Comparator to use instead\n" +
-        "\tof the default C++ ByteWiseComparatorImpl. Must be available on\n" +
-        "\tthe classpath") {
-      @Override
-      protected Object parseValue(final String value) {
-        try {
-          final ComparatorOptions copt = new ComparatorOptions();
-          final Class<AbstractComparator> clsComparator =
-              (Class<AbstractComparator>)Class.forName(value);
-          final Constructor cstr =
-              clsComparator.getConstructor(ComparatorOptions.class);
-          return cstr.newInstance(copt);
-        } catch(final ClassNotFoundException cnfe) {
-          throw new IllegalArgumentException("Java Comparator '" + value + "'" +
-              " not found on the classpath", cnfe);
-        } catch(final NoSuchMethodException nsme) {
-          throw new IllegalArgumentException("Java Comparator '" + value + "'" +
-              " does not have a public ComparatorOptions constructor", nsme);
-        } catch(final IllegalAccessException | InstantiationException
-            | InvocationTargetException ie) {
-          throw new IllegalArgumentException("Unable to construct Java" +
-              " Comparator '" + value + "'", ie);
-        }
       }
     };
 
@@ -1526,18 +1514,6 @@ public class DbBenchmark {
 
     private final Object defaultValue_;
     private final String desc_;
-  }
-
-  private final static String DEFAULT_TEMP_DIR = "/tmp";
-
-  private static String getTempDir(final String dirName) {
-    try {
-      return Files.createTempDirectory(dirName).toAbsolutePath().toString();
-    } catch(final IOException ioe) {
-      System.err.println("Unable to create temp directory, defaulting to: " +
-          DEFAULT_TEMP_DIR);
-      return DEFAULT_TEMP_DIR + File.pathSeparator + dirName;
-    }
   }
 
   private static class RandomGenerator {

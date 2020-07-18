@@ -49,7 +49,7 @@ for the data manually first. For example::
 Fewer OSDs than Replicas
 ------------------------
 
-If you have brought up two OSDs to an ``up`` and ``in`` state, but you still 
+If you've brought up two OSDs to an ``up`` and ``in`` state, but you still 
 don't see ``active + clean`` placement groups, you may have an 
 ``osd pool default size`` set to greater than ``2``.
 
@@ -76,7 +76,7 @@ that copy. For each placement group mapped to the first OSD (see
 ``ceph pg dump``), you can force the first OSD to notice the placement groups
 it needs by running::
    
-   	ceph osd force-create-pg <pgid>
+   	ceph pg force_create_pg <pgid>
    	
 
 CRUSH Map Errors
@@ -328,7 +328,7 @@ If you have many nodes in your cluster and only a few of them receive data,
 mapped to OSDs, a small number of placement groups will not distribute across
 your cluster. Try creating a pool with a placement group count that is a
 multiple of the number of OSDs. See `Placement Groups`_ for details. The default
-placement group count for pools is not useful, but you can change it `here`_.
+placement group count for pools isn't useful, but you can change it `here`_.
 
 
 Can't Write Data
@@ -346,115 +346,12 @@ PGs Inconsistent
 ================
 
 If you receive an ``active + clean + inconsistent`` state, this may happen
-due to an error during scrubbing. As always, we can identify the inconsistent
-placement group(s) with::
-
-    $ ceph health detail
-    HEALTH_ERR 1 pgs inconsistent; 2 scrub errors
-    pg 0.6 is active+clean+inconsistent, acting [0,1,2]
-    2 scrub errors
-
-Or if you prefer inspecting the output in a programmatic way::
-
-    $ rados list-inconsistent-pg rbd
-    ["0.6"]
-
-There is only one consistent state, but in the worst case, we could have
-different inconsistencies in multiple perspectives found in more than one
-objects. If an object named ``foo`` in PG ``0.6`` is truncated, we will have::
-
-    $ rados list-inconsistent-obj 0.6 --format=json-pretty
-
-.. code-block:: javascript
-
-    {
-        "epoch": 14,
-        "inconsistents": [
-            {
-                "object": {
-                    "name": "foo",
-                    "nspace": "",
-                    "locator": "",
-                    "snap": "head",
-                    "version": 1
-                },
-                "errors": [
-                    "data_digest_mismatch",
-                    "size_mismatch"
-                ],
-                "union_shard_errors": [
-                    "data_digest_mismatch_oi",
-                    "size_mismatch_oi"
-                ],
-                "selected_object_info": "0:602f83fe:::foo:head(16'1 client.4110.0:1 dirty|data_digest|omap_digest s 968 uv 1 dd e978e67f od ffffffff alloc_hint [0 0 0])",
-                "shards": [
-                    {
-                        "osd": 0,
-                        "errors": [],
-                        "size": 968,
-                        "omap_digest": "0xffffffff",
-                        "data_digest": "0xe978e67f"
-                    },
-                    {
-                        "osd": 1,
-                        "errors": [],
-                        "size": 968,
-                        "omap_digest": "0xffffffff",
-                        "data_digest": "0xe978e67f"
-                    },
-                    {
-                        "osd": 2,
-                        "errors": [
-                            "data_digest_mismatch_oi",
-                            "size_mismatch_oi"
-                        ],
-                        "size": 0,
-                        "omap_digest": "0xffffffff",
-                        "data_digest": "0xffffffff"
-                    }
-                ]
-            }
-        ]
-    }
-
-In this case, we can learn from the output:
-
-* The only inconsistent object is named ``foo``, and it is its head that has
-  inconsistencies.
-* The inconsistencies fall into two categories:
-
-  * ``errors``: these errors indicate inconsistencies between shards without a
-    determination of which shard(s) are bad. Check for the ``errors`` in the
-    `shards` array, if available, to pinpoint the problem.
-
-    * ``data_digest_mismatch``: the digest of the replica read from OSD.2 is
-      different from the ones of OSD.0 and OSD.1
-    * ``size_mismatch``: the size of the replica read from OSD.2 is 0, while
-      the size reported by OSD.0 and OSD.1 is 968.
-  * ``union_shard_errors``: the union of all shard specific ``errors`` in
-    ``shards`` array. The ``errors`` are set for the given shard that has the
-    problem. They include errors like ``read_error``. The ``errors`` ending in
-    ``oi`` indicate a comparison with ``selected_object_info``. Look at the
-    ``shards`` array to determine which shard has which error(s).
-
-    * ``data_digest_mismatch_oi``: the digest stored in the object-info is not
-      ``0xffffffff``, which is calculated from the shard read from OSD.2
-    * ``size_mismatch_oi``: the size stored in the object-info is different
-      from the one read from OSD.2. The latter is 0.
+due to an error during scrubbing. If the inconsistency is due to disk errors,
+check your disks.
 
 You can repair the inconsistent placement group by executing:: 
 
 	ceph pg repair {placement-group-ID}
-
-Which overwrites the `bad` copies with the `authoritative` ones. In most cases,
-Ceph is able to choose authoritative copies from all available replicas using
-some predefined criteria. But this does not always work. For example, the stored
-data digest could be missing, and the calculated digest will be ignored when
-choosing the authoritative copies. So, please use the above command with caution.
-
-If ``read_error`` is listed in the ``errors`` attribute of a shard, the
-inconsistency is likely due to disk errors. You might want to check your disk
-used by that OSD.
 
 If you receive ``active + clean + inconsistent`` states periodically due to 
 clock skew, you may consider configuring your `NTP`_ daemons on your 
@@ -485,16 +382,16 @@ or add a new OSDs and the PG will automatically use them.
 CRUSH constraints cannot be satisfied
 -------------------------------------
 
-If the cluster has enough OSDs, it is possible that the CRUSH rule
+If the cluster has enough OSDs, it is possible that the CRUSH ruleset
 imposes constraints that cannot be satisfied. If there are 10 OSDs on
-two hosts and the CRUSH rule requires that no two OSDs from the
+two hosts and the CRUSH rulesets require that no two OSDs from the
 same host are used in the same PG, the mapping may fail because only
-two OSDs will be found. You can check the constraint by displaying ("dumping")
-the rule::
+two OSD will be found. You can check the constraint by displaying the
+ruleset::
 
     $ ceph osd crush rule ls
     [
-        "replicated_rule",
+        "replicated_ruleset",
         "erasurepool"]
     $ ceph osd crush rule dump erasurepool
     { "rule_id": 1,
@@ -516,7 +413,7 @@ the rule::
 You can resolve the problem by creating a new pool in which PGs are allowed
 to have OSDs residing on the same host with::
 
-     ceph osd erasure-code-profile set myprofile crush-failure-domain=osd
+     ceph osd erasure-code-profile set myprofile ruleset-failure-domain=osd
      ceph osd pool create erasurepool 16 16 erasure myprofile
 
 CRUSH gives up too soon
@@ -534,8 +431,8 @@ mapping. It can be resolved by:
 * adding more OSDs to the cluster (that does not require the erasure
   coded pool to be modified, it will become clean automatically)
 
-* use a handmade CRUSH rule that tries more times to find a good
-  mapping. This can be done by setting ``set_choose_tries`` to a value
+* use a hand made CRUSH ruleset that tries more times to find a good
+  mapping. It can be done by setting ``set_choose_tries`` to a value
   greater than the default.
 
 You should first verify the problem with ``crushtool`` after
@@ -566,19 +463,19 @@ modify the Ceph cluster and only work on a local files::
     bad mapping rule 8 x 79 num_rep 9 result [6,0,2,1,4,7,2147483647,5,8]
     bad mapping rule 8 x 173 num_rep 9 result [0,4,6,8,2,1,3,7,2147483647]
 
-Where ``--num-rep`` is the number of OSDs the erasure code CRUSH
-rule needs, ``--rule`` is the value of the ``ruleset`` field
+Where ``--num-rep`` is the number of OSDs the erasure code crush
+ruleset needs, ``--rule`` is the value of the ``ruleset`` field
 displayed by ``ceph osd crush rule dump``.  The test will try mapping
 one million values (i.e. the range defined by ``[--min-x,--max-x]``)
 and must display at least one bad mapping. If it outputs nothing it
 means all mappings are successfull and you can stop right there: the
 problem is elsewhere.
 
-The CRUSH rule can be edited by decompiling the crush map::
+The crush ruleset can be edited by decompiling the crush map::
 
     $ crushtool --decompile crush.map > crush.txt
 
-and adding the following line to the rule::
+and adding the following line to the ruleset::
 
     step set_choose_tries 100
 

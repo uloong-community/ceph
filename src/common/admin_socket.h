@@ -15,6 +15,13 @@
 #ifndef CEPH_COMMON_ADMIN_SOCKET_H
 #define CEPH_COMMON_ADMIN_SOCKET_H
 
+#include "common/Thread.h"
+#include "common/Mutex.h"
+
+#include <string>
+#include <map>
+#include "include/buffer_fwd.h"
+#include "common/cmdparse.h"
 #include "common/Cond.h"
 
 class AdminSocket;
@@ -33,7 +40,7 @@ class AdminSocket : public Thread
 {
 public:
   AdminSocket(CephContext *cct);
-  ~AdminSocket() override;
+  virtual ~AdminSocket();
 
   /**
    * register an admin socket command
@@ -71,7 +78,6 @@ public:
   bool init(const std::string &path);
 
   void chown(uid_t uid, gid_t gid);
-  void chmod(mode_t mode);
 
 private:
   AdminSocket(const AdminSocket& rhs);
@@ -83,7 +89,7 @@ private:
   std::string destroy_shutdown_pipe();
   std::string bind_and_listen(const std::string &sock_path, int *fd);
 
-  void *entry() override;
+  void *entry();
   bool do_accept();
 
   CephContext *m_cct;

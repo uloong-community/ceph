@@ -5,6 +5,6 @@ overrides:
       name: testprofile
       k: 3
       m: 1
-      crush-failure-domain: osd
+      ruleset-failure-domain: osd
   s3tests:
     slow_backend: true

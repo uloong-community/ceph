@@ -9,8 +9,6 @@
 #include "rgw_rest.h"
 #include "rgw_user.h"
 
-#include "common/errno.h"
-
 #define dout_subsys ceph_subsys_rgw
 
 #undef dout_prefix
@@ -23,10 +21,8 @@
 static constexpr bool USE_SAFE_TIMER_CALLBACKS = false;
 
 
-RGWRealmReloader::RGWRealmReloader(RGWRados*& store, std::map<std::string, std::string>& service_map_meta,
-                                   Pauser* frontends)
+RGWRealmReloader::RGWRealmReloader(RGWRados*& store, Pauser* frontends)
   : store(store),
-    service_map_meta(service_map_meta),
     frontends(frontends),
     timer(store->ctx(), mutex, USE_SAFE_TIMER_CALLBACKS),
     mutex("RGWRealmReloader"),
@@ -45,7 +41,7 @@ class RGWRealmReloader::C_Reload : public Context {
   RGWRealmReloader* reloader;
  public:
   C_Reload(RGWRealmReloader* reloader) : reloader(reloader) {}
-  void finish(int r) override { reloader->reload(); }
+  void finish(int r) { reloader->reload(); }
 };
 
 void RGWRealmReloader::handle_notify(RGWRealmNotify type,
@@ -102,10 +98,8 @@ void RGWRealmReloader::reload()
     // recreate and initialize a new store
     store = RGWStoreManager::get_storage(cct,
                                          cct->_conf->rgw_enable_gc_threads,
-                                         cct->_conf->rgw_enable_lc_threads,
                                          cct->_conf->rgw_enable_quota_threads,
-                                         cct->_conf->rgw_run_sync_thread,
-                                         cct->_conf->rgw_dynamic_resharding);
+                                         cct->_conf->rgw_run_sync_thread);
 
     ldout(cct, 1) << "Creating new store" << dendl;
 
@@ -146,13 +140,6 @@ void RGWRealmReloader::reload()
 
       RGWStoreManager::close_storage(store_cleanup);
     }
-  }
-
-  int r = store->register_to_service_map("rgw", service_map_meta);
-  if (r < 0) {
-    lderr(cct) << "ERROR: failed to register to service map: " << cpp_strerror(-r) << dendl;
-
-    /* ignore error */
   }
 
   ldout(cct, 1) << "Finishing initialization of new store" << dendl;

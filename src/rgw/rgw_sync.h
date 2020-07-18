@@ -8,8 +8,6 @@
 #include "include/stringify.h"
 #include "common/RWLock.h"
 
-#include <atomic>
-
 #define ERROR_LOGGER_SHARDS 32
 #define RGW_SYNC_ERROR_LOG_SHARD_PREFIX "sync.error-log"
 
@@ -67,9 +65,9 @@ class RGWSyncErrorLogger {
   vector<string> oids;
   int num_shards;
 
-  std::atomic<int64_t> counter = { 0 };
+  atomic_t counter;
 public:
-  RGWSyncErrorLogger(RGWRados *_store, const string &oid_prefix, int _num_shards);
+  RGWSyncErrorLogger(RGWRados *_store, const string oid_prefix, int _num_shards);
   RGWCoroutine *log_error_cr(const string& source_zone, const string& section, const string& name, uint32_t error_code, const string& message);
 
   static string get_shard_oid(const string& oid_prefix, int shard_id);
@@ -149,7 +147,7 @@ public:
                                                                 reset_backoff(false), exit_on_error(_exit_on_error) {
   }
 
-  ~RGWBackoffControlCR() override {
+  virtual ~RGWBackoffControlCR() {
     if (cr) {
       cr->put();
     }
@@ -158,7 +156,7 @@ public:
   virtual RGWCoroutine *alloc_cr() = 0;
   virtual RGWCoroutine *alloc_finisher_cr() { return NULL; }
 
-  int operate() override;
+  int operate();
 };
 
 struct RGWMetaSyncEnv {
@@ -197,7 +195,7 @@ class RGWRemoteMetaLog : public RGWCoroutinesManager {
   void init_sync_env(RGWMetaSyncEnv *env);
   int store_sync_info(const rgw_meta_sync_info& sync_info);
 
-  std::atomic<bool> going_down = { false };
+  atomic_t going_down;
 
 public:
   RGWRemoteMetaLog(RGWRados *_store, RGWAsyncRadosProcessor *async_rados,
@@ -207,7 +205,7 @@ public:
       http_manager(store->ctx(), completion_mgr),
       status_manager(_sm), error_logger(NULL), meta_sync_cr(NULL) {}
 
-  ~RGWRemoteMetaLog() override;
+  ~RGWRemoteMetaLog();
 
   int init();
   void finish();
@@ -232,7 +230,7 @@ class RGWMetaSyncStatusManager {
 
   RGWRemoteMetaLog master_log;
 
-  map<int, rgw_raw_obj> shard_objs;
+  map<int, rgw_obj> shard_objs;
 
   struct utime_shard {
     real_time ts;
@@ -418,8 +416,6 @@ class RGWMetaSyncSingleEntryCR : public RGWCoroutine {
 
   int tries;
 
-  bool error_injection;
-
 public:
   RGWMetaSyncSingleEntryCR(RGWMetaSyncEnv *_sync_env,
 		           const string& _raw_key, const string& _entry_marker,
@@ -430,10 +426,9 @@ public:
                                                       op_status(_op_status),
                                                       pos(0), sync_status(0),
                                                       marker_tracker(_marker_tracker), tries(0) {
-    error_injection = (sync_env->cct->_conf->rgw_sync_meta_inject_err_probability > 0);
   }
 
-  int operate() override;
+  int operate();
 };
 
 class RGWShardCollectCR : public RGWCoroutine {
@@ -449,16 +444,8 @@ public:
                                                              status(0) {}
 
   virtual bool spawn_next() = 0;
-  int operate() override;
+  int operate();
 };
 
-// MetaLogTrimCR factory function
-RGWCoroutine* create_meta_log_trim_cr(RGWRados *store, RGWHTTPManager *http,
-                                      int num_shards, utime_t interval);
-
-// factory function for mdlog trim via radosgw-admin
-RGWCoroutine* create_admin_meta_log_trim_cr(RGWRados *store,
-                                            RGWHTTPManager *http,
-                                            int num_shards);
 
 #endif

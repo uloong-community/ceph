@@ -18,6 +18,9 @@
 #include "common/Formatter.h"
 #include "common/OpQueue.h"
 
+#include <map>
+#include <list>
+
 /**
  * Manages queue for normal and strict priority items
  *
@@ -45,6 +48,32 @@ class PrioritizedQueue : public OpQueue <T, K> {
   int64_t min_cost;
 
   typedef std::list<std::pair<unsigned, T> > ListPairs;
+  static unsigned filter_list_pairs(
+    ListPairs *l,
+    std::function<bool (T)> f,
+    std::list<T> *out) {
+    unsigned ret = 0;
+    if (out) {
+      for (typename ListPairs::reverse_iterator i = l->rbegin();
+	   i != l->rend();
+	   ++i) {
+	if (f(i->second)) {
+	  out->push_front(i->second);
+	}
+      }
+    }
+    for (typename ListPairs::iterator i = l->begin();
+	 i != l->end();
+      ) {
+      if (f(i->second)) {
+	l->erase(i++);
+	++ret;
+      } else {
+	++i;
+      }
+    }
+    return ret;
+  }
 
   struct SubQueue {
   private:
@@ -124,6 +153,25 @@ class PrioritizedQueue : public OpQueue <T, K> {
     bool empty() const {
       return q.empty();
     }
+    void remove_by_filter(
+	std::function<bool (T)> f,
+       	std::list<T> *out) {
+      for (typename Classes::iterator i = q.begin();
+	   i != q.end();
+	   ) {
+	size -= filter_list_pairs(&(i->second), f, out);
+	if (i->second.empty()) {
+	  if (cur == i) {
+	    ++cur;
+	  }
+	  q.erase(i++);
+	} else {
+	  ++i;
+	}
+      }
+      if (cur == q.end())
+	cur = q.begin();
+    }
     void remove_by_class(K k, std::list<T> *out) {
       typename Classes::iterator i = q.find(k);
       if (i == q.end()) {
@@ -198,7 +246,7 @@ public:
       min_cost(min_c)
   {}
 
-  unsigned length() const final {
+  unsigned length() const override final {
     unsigned total = 0;
     for (typename SubQueues::const_iterator i = queue.begin();
 	 i != queue.end();
@@ -215,7 +263,35 @@ public:
     return total;
   }
 
-  void remove_by_class(K k, std::list<T> *out = 0) final {
+  void remove_by_filter(
+      std::function<bool (T)> f,
+      std::list<T> *removed = 0) override final {
+    for (typename SubQueues::iterator i = queue.begin();
+	 i != queue.end();
+	 ) {
+      unsigned priority = i->first;
+      
+      i->second.remove_by_filter(f, removed);
+      if (i->second.empty()) {
+	++i;
+	remove_queue(priority);
+      } else {
+	++i;
+      }
+    }
+    for (typename SubQueues::iterator i = high_queue.begin();
+	 i != high_queue.end();
+	 ) {
+      i->second.remove_by_filter(f, removed);
+      if (i->second.empty()) {
+	high_queue.erase(i++);
+      } else {
+	++i;
+      }
+    }
+  }
+
+  void remove_by_class(K k, std::list<T> *out = 0) override final {
     for (typename SubQueues::iterator i = queue.begin();
 	 i != queue.end();
 	 ) {
@@ -240,15 +316,15 @@ public:
     }
   }
 
-  void enqueue_strict(K cl, unsigned priority, T item) final {
+  void enqueue_strict(K cl, unsigned priority, T item) override final {
     high_queue[priority].enqueue(cl, 0, item);
   }
 
-  void enqueue_strict_front(K cl, unsigned priority, T item) final {
+  void enqueue_strict_front(K cl, unsigned priority, T item) override final {
     high_queue[priority].enqueue_front(cl, 0, item);
   }
 
-  void enqueue(K cl, unsigned priority, unsigned cost, T item) final {
+  void enqueue(K cl, unsigned priority, unsigned cost, T item) override final {
     if (cost < min_cost)
       cost = min_cost;
     if (cost > max_tokens_per_subqueue)
@@ -256,7 +332,7 @@ public:
     create_queue(priority)->enqueue(cl, cost, item);
   }
 
-  void enqueue_front(K cl, unsigned priority, unsigned cost, T item) final {
+  void enqueue_front(K cl, unsigned priority, unsigned cost, T item) override final {
     if (cost < min_cost)
       cost = min_cost;
     if (cost > max_tokens_per_subqueue)
@@ -264,13 +340,13 @@ public:
     create_queue(priority)->enqueue_front(cl, cost, item);
   }
 
-  bool empty() const final {
+  bool empty() const override final {
     assert(total_priority >= 0);
     assert((total_priority == 0) || !(queue.empty()));
     return queue.empty() && high_queue.empty();
   }
 
-  T dequeue() final {
+  T dequeue() override final {
     assert(!empty());
 
     if (!(high_queue.empty())) {
@@ -314,7 +390,7 @@ public:
     return ret;
   }
 
-  void dump(ceph::Formatter *f) const final {
+  void dump(ceph::Formatter *f) const override final {
     f->dump_int("total_priority", total_priority);
     f->dump_int("max_tokens_per_subqueue", max_tokens_per_subqueue);
     f->dump_int("min_cost", min_cost);

@@ -1,4 +1,4 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2013, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
@@ -12,7 +12,6 @@
 
 #ifndef ROCKSDB_LITE
 
-#include <memory>
 #include <string>
 
 #include "rocksdb/comparator.h"
@@ -35,9 +34,7 @@ enum WriteType {
   kMergeRecord,
   kDeleteRecord,
   kSingleDeleteRecord,
-  kDeleteRangeRecord,
-  kLogDataRecord,
-  kXIDRecord,
+  kLogDataRecord
 };
 
 // an entry for Put, Merge, Delete, or SingleDelete entry for write batches.
@@ -60,8 +57,6 @@ class WBWIIterator {
   virtual void SeekToLast() = 0;
 
   virtual void Seek(const Slice& key) = 0;
-
-  virtual void SeekForPrev(const Slice& key) = 0;
 
   virtual void Next() = 0;
 
@@ -88,45 +83,37 @@ class WriteBatchWithIndex : public WriteBatchBase {
   // interface, or we can't find a column family from the column family handle
   // passed in, backup_index_comparator will be used for the column family.
   // reserved_bytes: reserved bytes in underlying WriteBatch
-  // max_bytes: maximum size of underlying WriteBatch in bytes
   // overwrite_key: if true, overwrite the key in the index when inserting
   //                the same key as previously, so iterator will never
   //                show two entries with the same key.
   explicit WriteBatchWithIndex(
       const Comparator* backup_index_comparator = BytewiseComparator(),
-      size_t reserved_bytes = 0, bool overwrite_key = false,
-      size_t max_bytes = 0);
-
+      size_t reserved_bytes = 0, bool overwrite_key = false);
   virtual ~WriteBatchWithIndex();
 
   using WriteBatchBase::Put;
-  Status Put(ColumnFamilyHandle* column_family, const Slice& key,
-             const Slice& value) override;
+  void Put(ColumnFamilyHandle* column_family, const Slice& key,
+           const Slice& value) override;
 
-  Status Put(const Slice& key, const Slice& value) override;
+  void Put(const Slice& key, const Slice& value) override;
 
   using WriteBatchBase::Merge;
-  Status Merge(ColumnFamilyHandle* column_family, const Slice& key,
-               const Slice& value) override;
+  void Merge(ColumnFamilyHandle* column_family, const Slice& key,
+             const Slice& value) override;
 
-  Status Merge(const Slice& key, const Slice& value) override;
+  void Merge(const Slice& key, const Slice& value) override;
 
   using WriteBatchBase::Delete;
-  Status Delete(ColumnFamilyHandle* column_family, const Slice& key) override;
-  Status Delete(const Slice& key) override;
+  void Delete(ColumnFamilyHandle* column_family, const Slice& key) override;
+  void Delete(const Slice& key) override;
 
   using WriteBatchBase::SingleDelete;
-  Status SingleDelete(ColumnFamilyHandle* column_family,
-                      const Slice& key) override;
-  Status SingleDelete(const Slice& key) override;
-
-  using WriteBatchBase::DeleteRange;
-  Status DeleteRange(ColumnFamilyHandle* column_family, const Slice& begin_key,
-                     const Slice& end_key) override;
-  Status DeleteRange(const Slice& begin_key, const Slice& end_key) override;
+  void SingleDelete(ColumnFamilyHandle* column_family,
+                    const Slice& key) override;
+  void SingleDelete(const Slice& key) override;
 
   using WriteBatchBase::PutLogData;
-  Status PutLogData(const Slice& blob) override;
+  void PutLogData(const Slice& blob) override;
 
   using WriteBatchBase::Clear;
   void Clear() override;
@@ -207,11 +194,9 @@ class WriteBatchWithIndex : public WriteBatchBase {
   //         or other Status on corruption.
   Status RollbackToSavePoint() override;
 
-  void SetMaxBytes(size_t max_bytes) override;
-
  private:
   struct Rep;
-  std::unique_ptr<Rep> rep;
+  Rep* rep;
 };
 
 }  // namespace rocksdb

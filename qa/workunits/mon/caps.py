@@ -220,7 +220,7 @@ def test_all():
       'auth':[
         {
           'pre':'',
-          'cmd':('auth ls', '', 'r'),
+          'cmd':('auth list', '', 'r'),
           'post':''
           },
         {
@@ -265,11 +265,11 @@ def test_all():
         ],
       'config-key':[
           {
-            'pre':'config-key set foo bar',
+            'pre':'config-key put foo bar',
             'cmd':('config-key get', 'key=foo', 'r')
             },
           {
-            'pre':'config-key set foo bar',
+            'pre':'config-key put foo bar',
             'cmd':('config-key del', 'key=foo', 'rw')
             }
           ]
@@ -364,3 +364,4 @@ def main():
 
 if __name__ == '__main__':
   main()
+

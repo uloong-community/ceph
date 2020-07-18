@@ -13,20 +13,28 @@
  */
 
 #include "Cond.h"
+#include "Mutex.h"
+#include "Thread.h"
 #include "Timer.h"
 
+#include "common/config.h"
+#include "include/Context.h"
 
 #define dout_subsys ceph_subsys_timer
 #undef dout_prefix
 #define dout_prefix *_dout << "timer(" << this << ")."
 
+#include <sstream>
+#include <signal.h>
+#include <sys/time.h>
+#include <math.h>
 
 
 class SafeTimerThread : public Thread {
   SafeTimer *parent;
 public:
   explicit SafeTimerThread(SafeTimer *s) : parent(s) {}
-  void *entry() override {
+  void *entry() {
     parent->timer_thread();
     return NULL;
   }
@@ -78,8 +86,8 @@ void SafeTimer::timer_thread()
   lock.Lock();
   ldout(cct,10) << "timer_thread starting" << dendl;
   while (!stopping) {
-    utime_t now = ceph_clock_now();
-
+    utime_t now = ceph_clock_now(cct);
+    
     while (!schedule.empty()) {
       scheduled_map_t::iterator p = schedule.begin();
 
@@ -114,24 +122,20 @@ void SafeTimer::timer_thread()
   lock.Unlock();
 }
 
-Context* SafeTimer::add_event_after(double seconds, Context *callback)
+void SafeTimer::add_event_after(double seconds, Context *callback)
 {
   assert(lock.is_locked());
 
-  utime_t when = ceph_clock_now();
+  utime_t when = ceph_clock_now(cct);
   when += seconds;
-  return add_event_at(when, callback);
+  add_event_at(when, callback);
 }
 
-Context* SafeTimer::add_event_at(utime_t when, Context *callback)
+void SafeTimer::add_event_at(utime_t when, Context *callback)
 {
   assert(lock.is_locked());
-  ldout(cct,10) << __func__ << " " << when << " -> " << callback << dendl;
-  if (stopping) {
-    ldout(cct,5) << __func__ << " already shutdown, event not added" << dendl;
-    delete callback;
-    return nullptr;
-  }
+  ldout(cct,10) << "add_event_at " << when << " -> " << callback << dendl;
+
   scheduled_map_t::value_type s_val(when, callback);
   scheduled_map_t::iterator i = schedule.insert(s_val);
 
@@ -145,14 +149,14 @@ Context* SafeTimer::add_event_at(utime_t when, Context *callback)
    * adjust our timeout. */
   if (i == schedule.begin())
     cond.Signal();
-  return callback;
+
 }
 
 bool SafeTimer::cancel_event(Context *callback)
 {
   assert(lock.is_locked());
   
-  auto p = events.find(callback);
+  std::map<Context*, std::multimap<utime_t, Context*>::iterator>::iterator p = events.find(callback);
   if (p == events.end()) {
     ldout(cct,10) << "cancel_event " << callback << " not found" << dendl;
     return false;
@@ -172,7 +176,7 @@ void SafeTimer::cancel_all_events()
   assert(lock.is_locked());
   
   while (!events.empty()) {
-    auto p = events.begin();
+    std::map<Context*, std::multimap<utime_t, Context*>::iterator>::iterator p = events.begin();
     ldout(cct,10) << " cancelled " << p->second->first << " -> " << p->first << dendl;
     delete p->first;
     schedule.erase(p->second);

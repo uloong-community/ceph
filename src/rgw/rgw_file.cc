@@ -1,7 +1,6 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
-#include "include/compat.h"
 #include "include/rados/rgw_file.h"
 
 #include <sys/types.h>
@@ -27,8 +26,6 @@
 #include "rgw_file.h"
 #include "rgw_lib_frontend.h"
 
-#include <atomic>
-
 #define dout_subsys ceph_subsys_rgw
 
 using namespace rgw;
@@ -39,32 +36,12 @@ namespace rgw {
 
   const string RGWFileHandle::root_name = "/";
 
-  std::atomic<uint32_t> RGWLibFS::fs_inst_counter;
+  atomic<uint32_t> RGWLibFS::fs_inst_counter;
 
   uint32_t RGWLibFS::write_completion_interval_s = 10;
 
   ceph::timer<ceph::mono_clock> RGWLibFS::write_timer{
     ceph::construct_suspended};
-
-  inline int valid_fs_bucket_name(const string& name) {
-    int rc = valid_s3_bucket_name(name, false /* relaxed */);
-    if (rc != 0) {
-      if (name.size() > 255)
-        return -ENAMETOOLONG;
-      return -EINVAL;
-    }
-    return 0;
-  }
-
-  inline int valid_fs_object_name(const string& name) {
-    int rc = valid_s3_object_name(name);
-    if (rc != 0) {
-      if (name.size() > 1024)
-        return -ENAMETOOLONG;
-      return -EINVAL;
-    }
-    return 0;
-  }
 
   LookupFHResult RGWLibFS::stat_bucket(RGWFileHandle* parent, const char *path,
 				       RGWLibFS::BucketStats& bs,
@@ -84,21 +61,12 @@ namespace rgw {
 		      RGWFileHandle::FLAG_BUCKET);
       if (get<0>(fhr)) {
 	RGWFileHandle* rgw_fh = get<0>(fhr);
-	if (! (flags & RGWFileHandle::FLAG_LOCKED)) {
-	  rgw_fh->mtx.lock();
-	}
 	rgw_fh->set_times(req.get_ctime());
 	/* restore attributes */
 	auto ux_key = req.get_attr(RGW_ATTR_UNIX_KEY1);
 	auto ux_attrs = req.get_attr(RGW_ATTR_UNIX1);
 	if (ux_key && ux_attrs) {
-	  DecodeAttrsResult dar = rgw_fh->decode_attrs(ux_key, ux_attrs);
-	  if (get<0>(dar) || get<1>(dar)) {
-	    update_fh(rgw_fh);
-          }
-	}
-	if (! (flags & RGWFileHandle::FLAG_LOCKED)) {
-	  rgw_fh->mtx.unlock();
+	  rgw_fh->decode_attrs(ux_key, ux_attrs);
 	}
       }
     }
@@ -121,7 +89,12 @@ namespace rgw {
      * mechanism to avoid this is to store leaf object names with an
      * object locator w/o trailing slash */
 
-    std::string obj_path = parent->format_child_name(path, false);
+    /* mutating path */
+    std::string obj_path{parent->relative_object_name()};
+    if ((obj_path.length() > 0) &&
+	(obj_path.back() != '/'))
+      obj_path += "/";
+    obj_path += path;
 
     for (auto ix : { 0, 1, 2 }) {
       switch (ix) {
@@ -140,17 +113,13 @@ namespace rgw {
 	  fhr = lookup_fh(parent, path, RGWFileHandle::FLAG_CREATE);
 	  if (get<0>(fhr)) {
 	    RGWFileHandle* rgw_fh = get<0>(fhr);
-	    lock_guard guard(rgw_fh->mtx);
 	    rgw_fh->set_size(req.get_size());
 	    rgw_fh->set_times(req.get_mtime());
 	    /* restore attributes */
 	    auto ux_key = req.get_attr(RGW_ATTR_UNIX_KEY1);
 	    auto ux_attrs = req.get_attr(RGW_ATTR_UNIX1);
 	    if (ux_key && ux_attrs) {
-              DecodeAttrsResult dar = rgw_fh->decode_attrs(ux_key, ux_attrs);
-              if (get<0>(dar) || get<1>(dar)) {
-                update_fh(rgw_fh);
-              }
+	      rgw_fh->decode_attrs(ux_key, ux_attrs);
 	    }
 	  }
 	  goto done;
@@ -174,17 +143,13 @@ namespace rgw {
 	  fhr = lookup_fh(parent, path, RGWFileHandle::FLAG_DIRECTORY);
 	  if (get<0>(fhr)) {
 	    RGWFileHandle* rgw_fh = get<0>(fhr);
-	    lock_guard guard(rgw_fh->mtx);
 	    rgw_fh->set_size(req.get_size());
 	    rgw_fh->set_times(req.get_mtime());
 	    /* restore attributes */
 	    auto ux_key = req.get_attr(RGW_ATTR_UNIX_KEY1);
 	    auto ux_attrs = req.get_attr(RGW_ATTR_UNIX1);
 	    if (ux_key && ux_attrs) {
-              DecodeAttrsResult dar = rgw_fh->decode_attrs(ux_key, ux_attrs);
-              if (get<0>(dar) || get<1>(dar)) {
-                update_fh(rgw_fh);
-              }
+	      rgw_fh->decode_attrs(ux_key, ux_attrs);
 	    }
 	  }
 	  goto done;
@@ -221,7 +186,6 @@ namespace rgw {
 	    if (get<0>(fhr)) {
 	      /* for now use the parent object's mtime */
 	      RGWFileHandle* rgw_fh = get<0>(fhr);
-	      lock_guard guard(rgw_fh->mtx);
 	      rgw_fh->set_mtime(parent->get_mtime());
 	    }
 	  }
@@ -252,7 +216,6 @@ namespace rgw {
     int rc = rgwlib.get_fe()->execute_req(&req);
     if ((rc == 0) &&
 	(req.get_ret() == 0)) {
-      lock_guard(rgw_fh->mtx);
       rgw_fh->set_atime(real_clock::to_timespec(real_clock::now()));
       *bytes_read = req.nread;
     }
@@ -310,8 +273,10 @@ namespace rgw {
 	unref(bkt_fh);
       }
 
-      string bname{name};
-      RGWDeleteBucketRequest req(cct, get_user(), bname);
+      /* XXXX remove uri and deal with bucket and object names */
+      string uri = "/";
+      uri += name;
+      RGWDeleteBucketRequest req(cct, get_user(), uri);
       rc = rgwlib.get_fe()->execute_req(&req);
       if (! rc) {
 	rc = req.get_ret();
@@ -354,12 +319,9 @@ namespace rgw {
       }
     }
 
-    /* ENOENT when raced with other s3 gateway */
-    if (! rc || rc == -ENOENT) {
-      rgw_fh->flags |= RGWFileHandle::FLAG_DELETED;
-      fh_cache.remove(rgw_fh->fh.fh_hk.object, rgw_fh,
-		      RGWFileHandle::FHCache::FLAG_LOCK);
-    }
+    rgw_fh->flags |= RGWFileHandle::FLAG_DELETED;
+    fh_cache.remove(rgw_fh->fh.fh_hk.object, rgw_fh,
+		    RGWFileHandle::FHCache::FLAG_LOCK);
 
     if (! rc) {
       real_time t = real_clock::now();
@@ -394,7 +356,7 @@ namespace rgw {
     if (! rgw_fh) {
       ldout(get_context(), 0) << __func__
 		       << " BUG no such src renaming path="
-		       << src_name
+		       << rgw_fh->full_object_name()
 		       << dendl;
       goto out;
     }
@@ -521,8 +483,7 @@ namespace rgw {
       rgw_fh->set_times(real_clock::now());
       /* save attrs */
       rgw_fh->encode_attrs(ux_key, ux_attrs);
-      if (st)
-        rgw_fh->stat(st);
+      rgw_fh->stat(st);
       get<0>(mkr) = rgw_fh;
     } else {
       get<1>(mkr) = -EIO;
@@ -533,7 +494,7 @@ namespace rgw {
       /* bucket */
       string bname{name};
       /* enforce S3 name restrictions */
-      rc = valid_fs_bucket_name(bname);
+      rc = valid_s3_bucket_name(bname, false /* relaxed */);
       if (rc != 0) {
 	rgw_fh->flags |= RGWFileHandle::FLAG_DELETED;
 	fh_cache.remove(rgw_fh->fh.fh_hk.object, rgw_fh,
@@ -541,11 +502,11 @@ namespace rgw {
 	rgw_fh->mtx.unlock();
 	unref(rgw_fh);
 	get<0>(mkr) = nullptr;
-	get<1>(mkr) = rc;
 	return mkr;
       }
 
-      RGWCreateBucketRequest req(get_context(), get_user(), bname);
+      string uri = "/" + bname; /* XXX get rid of URI some day soon */
+      RGWCreateBucketRequest req(get_context(), get_user(), uri);
 
       /* save attrs */
       req.emplace_attr(RGW_ATTR_UNIX_KEY1, std::move(ux_key));
@@ -556,18 +517,24 @@ namespace rgw {
     } else {
       /* create an object representing the directory */
       buffer::list bl;
-      string dir_name = parent->format_child_name(name, true);
+      string dir_name = /* XXX get rid of this some day soon, too */
+	parent->relative_object_name();
+
+      /* creating objects w/leading '/' makes a mess */
+      if ((dir_name.size() > 0) &&
+	  (dir_name.back() != '/'))
+	dir_name += "/";
+      dir_name += name;
+      dir_name += "/";
 
       /* need valid S3 name (characters, length <= 1024, etc) */
-      rc = valid_fs_object_name(dir_name);
-      if (rc != 0) {
+      if (! valid_s3_object_name(dir_name)) {
 	rgw_fh->flags |= RGWFileHandle::FLAG_DELETED;
 	fh_cache.remove(rgw_fh->fh.fh_hk.object, rgw_fh,
 			RGWFileHandle::FHCache::FLAG_LOCK);
 	rgw_fh->mtx.unlock();
 	unref(rgw_fh);
 	get<0>(mkr) = nullptr;
-	get<1>(mkr) = rc;
 	return mkr;
       }
 
@@ -621,10 +588,13 @@ namespace rgw {
     }
 
     /* expand and check name */
-    std::string obj_name = parent->format_child_name(name, false);
-    rc = valid_fs_object_name(obj_name);
-    if (rc != 0) {
-      return MkObjResult{nullptr, rc};
+    std::string obj_name{parent->relative_object_name()};
+    if ((obj_name.size() > 0) &&
+	(obj_name.back() != '/'))
+      obj_name += "/";
+    obj_name += name;
+    if (! valid_s3_object_name(obj_name)) {
+      return MkObjResult{nullptr, -EINVAL};
     }
 
     /* create it */
@@ -638,8 +608,7 @@ namespace rgw {
     if ((rc == 0) &&
 	(rc2 == 0)) {
       /* XXX atomicity */
-      LookupFHResult fhr = lookup_fh(parent, name, RGWFileHandle::FLAG_CREATE |
-                                                   RGWFileHandle::FLAG_LOCK);
+      LookupFHResult fhr = lookup_fh(parent, name, RGWFileHandle::FLAG_CREATE);
       RGWFileHandle* rgw_fh = get<0>(fhr);
       if (rgw_fh) {
 	if (get<1>(fhr) & RGWFileHandle::FLAG_CREATE) {
@@ -647,14 +616,13 @@ namespace rgw {
 	  real_time t = real_clock::now();
 	  rgw_fh->create_stat(st, mask);
 	  rgw_fh->set_times(t);
+	  rgw_fh->open_for_create(); // XXX needed?
 
 	  parent->set_mtime(real_clock::to_timespec(t));
 	  parent->set_ctime(real_clock::to_timespec(t));
 	}
-        if (st)
-          (void) rgw_fh->stat(st);
+	(void) rgw_fh->stat(st);
 	get<0>(mkr) = rgw_fh;
-	rgw_fh->mtx.unlock();
       } else
 	rc = -EIO;
     }
@@ -685,24 +653,9 @@ namespace rgw {
   {
     int rc, rc2;
     buffer::list ux_key, ux_attrs;
-
-    lock_guard guard(rgw_fh->mtx);
-
-    switch(rgw_fh->fh.fh_type) {
-    case RGW_FS_TYPE_FILE:
-    {
-      if (rgw_fh->deleted())
-	return -ESTALE;
-    }
-    break;
-    default:
-      break;
-    };
-
     string obj_name{rgw_fh->relative_object_name()};
 
-    if (rgw_fh->is_dir() &&
-	(likely(! rgw_fh->is_bucket()))) {
+    if (rgw_fh->is_dir()) {
       obj_name += "/";
     }
 
@@ -743,41 +696,6 @@ namespace rgw {
     return 0;
   } /* RGWLibFS::setattr */
 
-  /* called under rgw_fh->mtx held */
-  void RGWLibFS::update_fh(RGWFileHandle *rgw_fh)
-  {
-    int rc, rc2;
-    string obj_name{rgw_fh->relative_object_name()};
-    buffer::list ux_key, ux_attrs;
-
-    if (rgw_fh->is_dir() &&
-	(likely(! rgw_fh->is_bucket()))) {
-      obj_name += "/";
-    }
-
-    lsubdout(get_context(), rgw, 17)
-      << __func__
-      << " update old versioned fh : " << obj_name
-      << dendl;
-
-    RGWSetAttrsRequest req(cct, get_user(), rgw_fh->bucket_name(), obj_name);
-
-    rgw_fh->encode_attrs(ux_key, ux_attrs);
-
-    req.emplace_attr(RGW_ATTR_UNIX_KEY1, std::move(ux_key));
-    req.emplace_attr(RGW_ATTR_UNIX1, std::move(ux_attrs));
-
-    rc = rgwlib.get_fe()->execute_req(&req);
-    rc2 = req.get_ret();
-
-    if ((rc != 0) || (rc2 != 0)) {
-      lsubdout(get_context(), rgw, 17)
-	<< __func__
-	<< " update fh failed : " << obj_name
-	<< dendl;
-    }
-  } /* RGWLibFS::update_fh */
-
   void RGWLibFS::close()
   {
     state.flags |= FLAG_CLOSED;
@@ -786,14 +704,14 @@ namespace rgw {
     {
       RGWLibFS* fs;
     public:
-      ObjUnref(RGWLibFS* _fs) : fs(_fs) {}
+      ObjUnref(RGWLibFS* fs) : fs(fs) {}
       void operator()(RGWFileHandle* fh) const {
 	lsubdout(fs->get_context(), rgw, 5)
 	  << __func__
 	  << fh->name
 	  << " before ObjUnref refs=" << fh->get_refcnt()
 	  << dendl;
-	fs->unref(fh);
+	fs->fh_lru.unref(fh, cohort::lru::FLAG_NONE);
       }
     };
 
@@ -839,7 +757,8 @@ namespace rgw {
       = get_context()->_conf->rgw_nfs_namespace_expire_secs;
 
     /* max events to gc in one cycle */
-    uint32_t max_ev = get_context()->_conf->rgw_nfs_max_gc;
+    uint32_t max_ev =
+      std::max(1, get_context()->_conf->rgw_nfs_max_gc);
 
     struct timespec now, expire_ts;
     event_vector ve;
@@ -951,8 +870,12 @@ namespace rgw {
   }
 
   RGWFileHandle::~RGWFileHandle() {
+    /* in the non-delete case, handle may still be in handle table */
+    if (fh_hook.is_linked()) {
+      fs->fh_cache.remove(fh.fh_hk.object, this, FHCache::FLAG_LOCK);
+    }
     /* cond-unref parent */
-    if (parent && (! parent->is_mount())) {
+    if (parent && (! parent->is_root())) {
       /* safe because if parent->unref causes its deletion,
        * there are a) by refcnt, no other objects/paths pointing
        * to it and b) by the semantics of valid iteration of
@@ -960,7 +883,7 @@ namespace rgw {
        * no unsafe iterators reaching it either--n.b., this constraint
        * is binding oncode which may in future attempt to e.g.,
        * cause the eviction of objects in LRU order */
-      (void) get_fs()->unref(parent);
+      (void) get_fs()->fh_lru.unref(parent, cohort::lru::FLAG_NONE);
     }
   }
 
@@ -972,37 +895,25 @@ namespace rgw {
     rgw::encode(*this, ux_attrs1);
   } /* RGWFileHandle::encode_attrs */
 
-  DecodeAttrsResult RGWFileHandle::decode_attrs(const ceph::buffer::list* ux_key1,
-                                                const ceph::buffer::list* ux_attrs1)
+  void RGWFileHandle::decode_attrs(const ceph::buffer::list* ux_key1,
+				   const ceph::buffer::list* ux_attrs1)
   {
-    DecodeAttrsResult dar { false, false };
     fh_key fhk;
     auto bl_iter_key1  = const_cast<buffer::list*>(ux_key1)->begin();
     rgw::decode(fhk, bl_iter_key1);
-    if (fhk.version >= 2) {
-      assert(this->fh.fh_hk == fhk.fh_hk);
-    } else {
-      get<0>(dar) = true;
-    }
+    assert(this->fh.fh_hk == fhk.fh_hk);
 
     auto bl_iter_unix1 = const_cast<buffer::list*>(ux_attrs1)->begin();
     rgw::decode(*this, bl_iter_unix1);
-    if (this->state.version < 2) {
-      get<1>(dar) = true;
-    }
-
-    return dar;
   } /* RGWFileHandle::decode_attrs */
 
   bool RGWFileHandle::reclaim() {
     lsubdout(fs->get_context(), rgw, 17)
       << __func__ << " " << *this
       << dendl;
-    /* in the non-delete case, handle may still be in handle table */
+    /* remove if still in fh_cache */
     if (fh_hook.is_linked()) {
-      /* in this case, we are being called from a context which holds
-       * the partition lock */
-      fs->fh_cache.remove(fh.fh_hk.object, this, FHCache::FLAG_NONE);
+      fs->fh_cache.remove(fh.fh_hk.object, this, FHCache::FLAG_LOCK);
     }
     return true;
   } /* RGWFileHandle::reclaim */
@@ -1021,41 +932,31 @@ namespace rgw {
     return false;
   }
 
-  std::ostream& operator<<(std::ostream &os,
-			   RGWFileHandle::readdir_offset const &offset)
-  {
-    using boost::get;
-    if (unlikely(!! get<uint64_t*>(&offset))) {
-      uint64_t* ioff = get<uint64_t*>(offset);
-      os << *ioff;
-    }
-    else
-      os << get<const char*>(offset);
-    return os;
-  }
-
-  int RGWFileHandle::readdir(rgw_readdir_cb rcb, void *cb_arg,
-			     readdir_offset offset,
+  int RGWFileHandle::readdir(rgw_readdir_cb rcb, void *cb_arg, uint64_t *offset,
 			     bool *eof, uint32_t flags)
   {
     using event = RGWLibFS::event;
-    using boost::get;
     int rc = 0;
     struct timespec now;
     CephContext* cct = fs->get_context();
+
+    if ((*offset == 0) &&
+	(flags & RGW_READDIR_FLAG_DOTDOT)) {
+      /* send '.' and '..' with their NFS-defined offsets */
+      rcb(".", cb_arg, 1, RGW_LOOKUP_FLAG_DIR);
+      rcb("..", cb_arg, 2, RGW_LOOKUP_FLAG_DIR);
+    }
+
+    lsubdout(fs->get_context(), rgw, 15)
+      << __func__
+      << " offset=" << *offset
+      << dendl;
 
     directory* d = get<directory>(&variant_type);
     if (d) {
       (void) clock_gettime(CLOCK_MONOTONIC_COARSE, &now); /* !LOCKED */
       lock_guard guard(mtx);
       d->last_readdir = now;
-    }
-
-    bool initial_off;
-    if (likely(!! get<const char*>(&offset))) {
-      initial_off = ! get<const char*>(offset);
-    } else {
-      initial_off = (*get<uint64_t*>(offset) == 0);
     }
 
     if (is_root()) {
@@ -1066,12 +967,11 @@ namespace rgw {
 	(void) clock_gettime(CLOCK_MONOTONIC_COARSE, &now); /* !LOCKED */
 	lock_guard guard(mtx);
 	state.atime = now;
-	if (initial_off)
+	if (*offset == 0)
 	  set_nlink(2);
 	inc_nlink(req.d_count);
 	*eof = req.eof();
 	event ev(event::type::READDIR, get_key(), state.atime);
-	lock_guard sguard(fs->state.mtx);
 	fs->state.push_event(ev);
       }
     } else {
@@ -1081,12 +981,11 @@ namespace rgw {
 	(void) clock_gettime(CLOCK_MONOTONIC_COARSE, &now); /* !LOCKED */
 	lock_guard guard(mtx);
 	state.atime = now;
-	if (initial_off)
+	if (*offset == 0)
 	  set_nlink(2);
 	inc_nlink(req.d_count);
 	*eof = req.eof();
 	event ev(event::type::READDIR, get_key(), state.atime);
-	lock_guard sguard(fs->state.mtx);
 	fs->state.push_event(ev);
       }
     }
@@ -1166,15 +1065,6 @@ namespace rgw {
       }
     }
 
-    int overlap = 0;
-    if ((static_cast<off_t>(off) < f->write_req->real_ofs) &&
-        ((f->write_req->real_ofs - off) <= len)) {
-      overlap = f->write_req->real_ofs - off;
-      off = f->write_req->real_ofs;
-      buffer = static_cast<char*>(buffer) + overlap;
-      len -= overlap;
-    }
-
     buffer::list bl;
     /* XXXX */
 #if 0
@@ -1211,7 +1101,7 @@ namespace rgw {
       rc = -EIO;
     }
 
-    *bytes_written = (rc == 0) ? (len + overlap) : 0;
+    *bytes_written = (rc == 0) ? len : 0;
     return rc;
   } /* RGWFileHandle::write */
 
@@ -1277,10 +1167,6 @@ namespace rgw {
   int RGWWriteRequest::exec_start() {
     struct req_state* s = get_state();
 
-    auto compression_type =
-      get_store()->get_zone_params().get_compression_type(
-	s->bucket_info.placement_rule);
-
     /* not obviously supportable */
     assert(! dlo_manifest);
     assert(! slo_info);
@@ -1309,23 +1195,6 @@ namespace rgw {
     processor = select_processor(*static_cast<RGWObjectCtx *>(s->obj_ctx),
 				 &multipart);
     op_ret = processor->prepare(get_store(), NULL);
-    if (op_ret < 0) {
-      ldout(s->cct, 20) << "processor->prepare() returned ret=" << op_ret
-			<< dendl;
-      goto done;
-    }
-
-    filter = processor;
-    if (compression_type != "none") {
-      plugin = Compressor::create(s->cct, compression_type);
-    if (! plugin) {
-      ldout(s->cct, 1) << "Cannot load plugin for rgw_compression_type "
-                       << compression_type << dendl;
-    } else {
-      compressor.emplace(s->cct, plugin, filter);
-      filter = &*compressor;
-    }
-  }
 
   done:
     return op_ret;
@@ -1352,8 +1221,10 @@ namespace rgw {
     if (need_to_wait) {
       orig_data = data;
     }
-    hash.Update((const byte *)data.c_str(), data.length());
-    op_ret = put_data_and_throttle(filter, data, ofs, need_to_wait);
+
+    op_ret = put_data_and_throttle(processor, data, ofs,
+				   (true /* md5 */ ? &hash : NULL),
+				   need_to_wait);
     if (op_ret < 0) {
       if (!need_to_wait || op_ret != -EEXIST) {
 	ldout(s->cct, 20) << "processor->thottle_data() returned ret="
@@ -1370,7 +1241,6 @@ namespace rgw {
       dispose_processor(processor);
       processor = select_processor(*static_cast<RGWObjectCtx *>(s->obj_ctx),
 				   &multipart);
-      filter = processor;
 
       string oid_rand;
       char buf[33];
@@ -1384,13 +1254,7 @@ namespace rgw {
 	goto done;
       }
 
-      /* restore compression filter, if any */
-      if (compressor) {
-	compressor.emplace(s->cct, plugin, filter);
-	filter = &*compressor;
-      }
-
-      op_ret = put_data_and_throttle(filter, data, ofs, false);
+      op_ret = put_data_and_throttle(processor, data, ofs, NULL, false);
       if (op_ret < 0) {
 	goto done;
       }
@@ -1414,7 +1278,7 @@ namespace rgw {
     struct timespec omtime = rgw_fh->get_mtime();
     real_time appx_t = real_clock::now();
 
-    s->obj_size = bytes_written;
+    s->obj_size = ofs; // XXX check ofs
     perfcounter->inc(l_rgw_put_b, s->obj_size);
 
     op_ret = get_store()->check_quota(s->bucket_owner.get_id(), s->bucket,
@@ -1423,27 +1287,8 @@ namespace rgw {
       goto done;
     }
 
-    op_ret = get_store()->check_bucket_shards(s->bucket_info, s->bucket,
-					      bucket_quota);
-    if (op_ret < 0) {
-      goto done;
-    }
-
+    processor->complete_hash(&hash);
     hash.Final(m);
-
-    if (compressor && compressor->is_compressed()) {
-      bufferlist tmp;
-      RGWCompressionInfo cs_info;
-      cs_info.compression_type = plugin->get_type_name();
-      cs_info.orig_size = s->obj_size;
-      cs_info.blocks = std::move(compressor->get_compression_blocks());
-      ::encode(cs_info, tmp);
-      attrs[RGW_ATTR_COMPRESSION] = tmp;
-      ldout(s->cct, 20) << "storing " << RGW_ATTR_COMPRESSION
-			<< " with type=" << cs_info.compression_type
-			<< ", orig_size=" << cs_info.orig_size
-			<< ", blocks=" << cs_info.blocks.size() << dendl;
-    }
 
     buf_to_hex(m, CEPH_CRYPTO_MD5_DIGESTSIZE, calc_md5);
     etag = calc_md5;
@@ -1470,10 +1315,7 @@ namespace rgw {
       attrbl.append(val.c_str(), val.size() + 1);
     }
 
-    op_ret = rgw_get_request_metadata(s->cct, s->info, attrs);
-    if (op_ret < 0) {
-      goto done;
-    }
+    rgw_get_request_metadata(s->cct, s->info, attrs);
     encode_delete_at_attr(delete_at, attrs);
 
     /* Add a custom metadata to expose the information whether an object
@@ -1485,9 +1327,9 @@ namespace rgw {
       emplace_attr(RGW_ATTR_SLO_UINDICATOR, std::move(slo_userindicator_bl));
     }
 
-    op_ret = processor->complete(s->obj_size, etag, &mtime, real_time(), attrs,
-                                 (delete_at ? *delete_at : real_time()),
-				 if_match, if_nomatch);
+    op_ret = processor->complete(etag, &mtime, real_time(), attrs,
+	                         (delete_at ? *delete_at : real_time()),
+                                 if_match, if_nomatch);
     if (op_ret != 0) {
       /* revert attr updates */
       rgw_fh->set_mtime(omtime);
@@ -1498,7 +1340,7 @@ namespace rgw {
   done:
     dispose_processor(processor);
     perfcounter->tinc(l_rgw_put_lat,
-		      (ceph_clock_now() - s->time));
+		      (ceph_clock_now(s->cct) - s->time));
     return op_ret;
   } /* exec_finish */
 
@@ -1506,16 +1348,6 @@ namespace rgw {
 
 /* librgw */
 extern "C" {
-
-void rgwfile_version(int *major, int *minor, int *extra)
-{
-  if (major)
-    *major = LIBRGW_FILE_VER_MAJOR;
-  if (minor)
-    *minor = LIBRGW_FILE_VER_MINOR;
-  if (extra)
-    *extra = LIBRGW_FILE_VER_EXTRA;
-}
 
 /*
  attach rgw namespace
@@ -1528,38 +1360,7 @@ void rgwfile_version(int *major, int *minor, int *extra)
 
   /* stash access data for "mount" */
   RGWLibFS* new_fs = new RGWLibFS(static_cast<CephContext*>(rgw), uid, acc_key,
-				  sec_key, "/");
-  assert(new_fs);
-
-  rc = new_fs->authorize(rgwlib.get_store());
-  if (rc != 0) {
-    delete new_fs;
-    return -EINVAL;
-  }
-
-  /* register fs for shared gc */
-  rgwlib.get_fe()->get_process()->register_fs(new_fs);
-
-  struct rgw_fs *fs = new_fs->get_fs();
-  fs->rgw = rgw;
-
-  /* XXX we no longer assume "/" is unique, but we aren't tracking the
-   * roots atm */
-
-  *rgw_fs = fs;
-
-  return 0;
-}
-
-int rgw_mount2(librgw_t rgw, const char *uid, const char *acc_key,
-               const char *sec_key, const char *root, struct rgw_fs **rgw_fs,
-               uint32_t flags)
-{
-  int rc = 0;
-
-  /* stash access data for "mount" */
-  RGWLibFS* new_fs = new RGWLibFS(static_cast<CephContext*>(rgw), uid, acc_key,
-				  sec_key, root);
+				  sec_key);
   assert(new_fs);
 
   rc = new_fs->authorize(rgwlib.get_store());
@@ -1600,6 +1401,7 @@ int rgw_umount(struct rgw_fs *rgw_fs, uint32_t flags)
 {
   RGWLibFS *fs = static_cast<RGWLibFS*>(rgw_fs->fs_private);
   fs->close();
+  fs->rele();
   return 0;
 }
 
@@ -1621,8 +1423,8 @@ int rgw_statfs(struct rgw_fs *rgw_fs,
   vfs_st->f_bavail = UINT64_MAX;
   vfs_st->f_files = 1024; /* object count, do we have an est? */
   vfs_st->f_ffree = UINT64_MAX;
-  vfs_st->f_fsid[0] = fs->get_fsid();
-  vfs_st->f_fsid[1] = fs->get_fsid();
+  vfs_st->f_fsid[0] = fs->get_inst();
+  vfs_st->f_fsid[1] = fs->get_inst();
   vfs_st->f_flag = 0;
   vfs_st->f_namemax = 4096;
   return 0;
@@ -1745,30 +1547,21 @@ int rgw_lookup(struct rgw_fs *rgw_fs,
 	return -ENOENT;
     }
   } else {
-    /* special: after readdir--note extra ref()! */
-    if (unlikely((strcmp(path, "..") == 0))) {
-      rgw_fh = parent;
-      lsubdout(fs->get_context(), rgw, 17)
-	<< __func__ << "BANG"<< *rgw_fh
-	<< dendl;
-      fs->ref(rgw_fh);
-    } else {
-      /* lookup in a readdir callback */
-      enum rgw_fh_type fh_type = fh_type_of(flags);
+    /* lookup in a readdir callback */
+    enum rgw_fh_type fh_type = fh_type_of(flags);
 
-      uint32_t sl_flags = (flags & RGW_LOOKUP_FLAG_RCB)
-	? RGWFileHandle::FLAG_NONE
-	: RGWFileHandle::FLAG_EXACT_MATCH;
+    uint32_t sl_flags = (flags & RGW_LOOKUP_FLAG_RCB)
+      ? RGWFileHandle::FLAG_NONE
+      : RGWFileHandle::FLAG_EXACT_MATCH;
 
-      fhr = fs->stat_leaf(parent, path, fh_type, sl_flags);
-      if (! get<0>(fhr)) {
-	if (! (flags & RGW_LOOKUP_FLAG_CREATE))
-	  return -ENOENT;
-	else
-	  fhr = fs->lookup_fh(parent, path, RGWFileHandle::FLAG_CREATE);
-      }
-      rgw_fh = get<0>(fhr);
+    fhr = fs->stat_leaf(parent, path, fh_type, sl_flags);
+    if (! get<0>(fhr)) {
+      if (! (flags & RGW_LOOKUP_FLAG_CREATE))
+	return -ENOENT;
+      else
+	fhr = fs->lookup_fh(parent, path, RGWFileHandle::FLAG_CREATE);
     }
+    rgw_fh = get<0>(fhr);
   } /* !root */
 
   struct rgw_file_handle *rfh = rgw_fh->get_fh();
@@ -1896,64 +1689,7 @@ int rgw_readdir(struct rgw_fs *rgw_fs,
     /* bad parent */
     return -EINVAL;
   }
-
-  lsubdout(parent->get_fs()->get_context(), rgw, 15)
-    << __func__
-    << " offset=" << *offset
-    << dendl;
-
-  if ((*offset == 0) &&
-      (flags & RGW_READDIR_FLAG_DOTDOT)) {
-    /* send '.' and '..' with their NFS-defined offsets */
-    rcb(".", cb_arg, 1, RGW_LOOKUP_FLAG_DIR);
-    rcb("..", cb_arg, 2, RGW_LOOKUP_FLAG_DIR);
-  }
-
   int rc = parent->readdir(rcb, cb_arg, offset, eof, flags);
-  return rc;
-} /* rgw_readdir */
-
-/* enumeration continuing from name */
-int rgw_readdir2(struct rgw_fs *rgw_fs,
-		 struct rgw_file_handle *parent_fh, const char *name,
-		 rgw_readdir_cb rcb, void *cb_arg, bool *eof,
-		 uint32_t flags)
-{
-  RGWFileHandle* parent = get_rgwfh(parent_fh);
-  if (! parent) {
-    /* bad parent */
-    return -EINVAL;
-  }
-
-  lsubdout(parent->get_fs()->get_context(), rgw, 15)
-    << __func__
-    << " offset=" << name
-    << dendl;
-
-  if ((! name) &&
-      (flags & RGW_READDIR_FLAG_DOTDOT)) {
-    /* send '.' and '..' with their NFS-defined offsets */
-    rcb(".", cb_arg, 1, RGW_LOOKUP_FLAG_DIR);
-    rcb("..", cb_arg, 2, RGW_LOOKUP_FLAG_DIR);
-  }
-
-  int rc = parent->readdir(rcb, cb_arg, name, eof, flags);
-  return rc;
-} /* rgw_readdir2 */
-
-/* project offset of dirent name */
-int rgw_dirent_offset(struct rgw_fs *rgw_fs,
-		      struct rgw_file_handle *parent_fh,
-		      const char *name, int64_t *offset,
-		      uint32_t flags)
-{
-  RGWFileHandle* parent = get_rgwfh(parent_fh);
-  if ((! parent)) {
-    /* bad parent */
-    return -EINVAL;
-  }
-  std::string sname{name};
-  int rc = parent->offset_of(sname, offset, flags);
   return rc;
 }
 
@@ -1987,14 +1723,8 @@ int rgw_write(struct rgw_fs *rgw_fs,
   if (! rgw_fh->is_file())
     return -EISDIR;
 
-  if (! rgw_fh->is_open()) {
-    if (flags & RGW_OPEN_FLAG_V3) {
-      rc = rgw_fh->open(flags);
-      if (!! rc)
-	return rc;
-    } else
-      return -EPERM;
-  }
+  if (! rgw_fh->is_open())
+    return -EPERM;
 
   rc = rgw_fh->write(offset, length, bytes_written, buffer);
 

@@ -20,7 +20,6 @@
 #include "mds/MDCache.h"
 #include "mds/MDSContinuation.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, scrubstack->mdcache->mds)
@@ -59,7 +58,7 @@ void ScrubStack::pop_inode(CInode *in)
 }
 
 void ScrubStack::_enqueue_inode(CInode *in, CDentry *parent,
-				ScrubHeaderRef& header,
+				const ScrubHeaderRefConst& header,
 				MDSInternalContextBase *on_finish, bool top)
 {
   dout(10) << __func__ << " with {" << *in << "}"
@@ -72,7 +71,7 @@ void ScrubStack::_enqueue_inode(CInode *in, CDentry *parent,
     push_inode_bottom(in);
 }
 
-void ScrubStack::enqueue_inode(CInode *in, ScrubHeaderRef& header,
+void ScrubStack::enqueue_inode(CInode *in, const ScrubHeaderRefConst& header,
                                MDSInternalContextBase *on_finish, bool top)
 {
   _enqueue_inode(in, NULL, header, on_finish, top);
@@ -134,8 +133,7 @@ void ScrubStack::scrub_dir_inode(CInode *in,
   bool all_frags_terminal = true;
   bool all_frags_done = true;
 
-  ScrubHeaderRef header = in->get_scrub_header();
-  assert(header != nullptr);
+  const ScrubHeaderRefConst& header = in->scrub_info()->header;
 
   if (header->get_recursive()) {
     list<frag_t> scrubbing_frags;
@@ -209,7 +207,7 @@ void ScrubStack::scrub_dir_inode(CInode *in,
 
     // OK, so now I can... fire off a validate on the dir inode, and
     // when it completes, come through here again, noticing that we've
-    // set a flag to indicate the validate happened, and 
+    // set a flag to indicate the the validate happened, and 
     scrub_dir_inode_final(in);
   }
 
@@ -257,7 +255,7 @@ class C_InodeValidated : public MDSInternalContext
       : MDSInternalContext(mds), stack(stack_), target(target_)
     {}
 
-    void finish(int r) override
+    void finish(int r)
     {
       stack->_validate_inode_done(target, r, result);
     }
@@ -290,7 +288,7 @@ void ScrubStack::scrub_dir_inode_final(CInode *in)
 }
 
 void ScrubStack::scrub_dirfrag(CDir *dir,
-			       ScrubHeaderRef& header,
+			       const ScrubHeaderRefConst& header,
 			       bool *added_children, bool *is_terminal,
 			       bool *done)
 {
@@ -347,7 +345,18 @@ void ScrubStack::scrub_dirfrag(CDir *dir,
       return;
     }
 
-    // scrub_dentry_next defined to only give EAGAIN, ENOENT, 0 -- we should
+    if (r < 0) {
+      // FIXME: how can I handle an error here?  I can't hold someone up
+      // forever, but I can't say "sure you're scrubbed"
+      //  -- should change scrub_dentry_next definition to never
+      //  give out IO errors (handle them some other way)
+      //     
+      derr << __func__ << " error from scrub_dentry_next: "
+           << r << dendl;
+      return;
+    }
+
+    // scrub_dentry_next defined to only give -ve, EAGAIN, ENOENT, 0 -- we should
     // never get random IO errors here.
     assert(r == 0);
 
@@ -377,9 +386,7 @@ void ScrubStack::_validate_inode_done(CInode *in, int r,
     in->make_path_string(path, true);
   }
 
-  if (result.backtrace.checked && !result.backtrace.passed
-      && !result.backtrace.repaired)
-  {
+  if (result.backtrace.checked && !result.backtrace.passed) {
     // Record backtrace fails as remote linkage damage, as
     // we may not be able to resolve hard links to this inode
     mdcache->mds->damage_table.notify_remote_damaged(in->inode.ino, path);
@@ -396,14 +403,9 @@ void ScrubStack::_validate_inode_done(CInode *in, int r,
 
   // Inform the cluster log if we found an error
   if (!result.passed_validation) {
-    if (result.all_damage_repaired()) {
-      clog->info() << "Scrub repaired inode " << in->ino()
-                   << " (" << path << ")";
-    } else {
-      clog->warn() << "Scrub error on inode " << in->ino()
-                   << " (" << path << ") see " << g_conf->name
-                   << " log and `damage ls` output for details";
-    }
+    clog->warn() << "Scrub error on inode " << *in
+                 << " (" << path << ") see " << g_conf->name
+                 << " log for details";
 
     // Put the verbose JSON output into the MDS log for later inspection
     JSONFormatter f;

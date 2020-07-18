@@ -1,4 +1,4 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2015, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
@@ -16,10 +16,10 @@
 /*
  * Class:     org_rocksdb_BackupEngine
  * Method:    open
- * Signature: (JJ)J
+ * Signature: (JJ)V
  */
-jlong Java_org_rocksdb_BackupEngine_open(
-    JNIEnv* env, jclass jcls, jlong env_handle,
+void Java_org_rocksdb_BackupEngine_open(
+    JNIEnv* env, jobject jbe, jlong env_handle,
     jlong backupable_db_options_handle) {
   auto* rocks_env = reinterpret_cast<rocksdb::Env*>(env_handle);
   auto* backupable_db_options =
@@ -30,11 +30,11 @@ jlong Java_org_rocksdb_BackupEngine_open(
       *backupable_db_options, &backup_engine);
 
   if (status.ok()) {
-    return reinterpret_cast<jlong>(backup_engine);
-  } else {
-    rocksdb::RocksDBExceptionJni::ThrowNew(env, status);
-    return 0;
+    rocksdb::BackupEngineJni::setHandle(env, jbe, backup_engine);
+    return;
   }
+
+  rocksdb::RocksDBExceptionJni::ThrowNew(env, status);
 }
 
 /*
@@ -81,18 +81,20 @@ jintArray Java_org_rocksdb_BackupEngine_getCorruptedBackups(
   std::vector<rocksdb::BackupID> backup_ids;
   backup_engine->GetCorruptedBackups(&backup_ids);
   // store backupids in int array
-  std::vector<jint> int_backup_ids(backup_ids.begin(), backup_ids.end());
-  
-  // Store ints in java array
-  // Its ok to loose precision here (64->32)
-  jsize ret_backup_ids_size = static_cast<jsize>(backup_ids.size());
-  jintArray ret_backup_ids = env->NewIntArray(ret_backup_ids_size);
-  if(ret_backup_ids == nullptr) {
-    // exception thrown: OutOfMemoryError
-    return nullptr;
+  const std::vector<rocksdb::BackupID>::size_type
+      kIdSize = backup_ids.size();
+  int int_backup_ids[kIdSize];
+  for (std::vector<rocksdb::BackupID>::size_type i = 0;
+      i != kIdSize; i++) {
+    int_backup_ids[i] = backup_ids[i];
   }
+  // Store ints in java array
+  jintArray ret_backup_ids;
+  // Its ok to loose precision here (64->32)
+  jsize ret_backup_ids_size = static_cast<jsize>(kIdSize);
+  ret_backup_ids = env->NewIntArray(ret_backup_ids_size);
   env->SetIntArrayRegion(ret_backup_ids, 0, ret_backup_ids_size,
-      int_backup_ids.data());
+      int_backup_ids);
   return ret_backup_ids;
 }
 
@@ -159,24 +161,14 @@ void Java_org_rocksdb_BackupEngine_restoreDbFromBackup(
     JNIEnv* env, jobject jbe, jlong jbe_handle, jint jbackup_id,
     jstring jdb_dir, jstring jwal_dir, jlong jrestore_options_handle) {
   auto* backup_engine = reinterpret_cast<rocksdb::BackupEngine*>(jbe_handle);
-  const char* db_dir = env->GetStringUTFChars(jdb_dir, nullptr);
-  if(db_dir == nullptr) {
-    // exception thrown: OutOfMemoryError
-    return;
-  }
-  const char* wal_dir = env->GetStringUTFChars(jwal_dir, nullptr);
-  if(wal_dir == nullptr) {
-    // exception thrown: OutOfMemoryError
-    env->ReleaseStringUTFChars(jdb_dir, db_dir);
-    return;
-  }
+  const char* db_dir = env->GetStringUTFChars(jdb_dir, 0);
+  const char* wal_dir = env->GetStringUTFChars(jwal_dir, 0);
   auto* restore_options =
       reinterpret_cast<rocksdb::RestoreOptions*>(jrestore_options_handle);
   auto status =
       backup_engine->RestoreDBFromBackup(
           static_cast<rocksdb::BackupID>(jbackup_id), db_dir, wal_dir,
           *restore_options);
-
   env->ReleaseStringUTFChars(jwal_dir, wal_dir);
   env->ReleaseStringUTFChars(jdb_dir, db_dir);
 
@@ -196,23 +188,13 @@ void Java_org_rocksdb_BackupEngine_restoreDbFromLatestBackup(
     JNIEnv* env, jobject jbe, jlong jbe_handle, jstring jdb_dir,
     jstring jwal_dir, jlong jrestore_options_handle) {
   auto* backup_engine = reinterpret_cast<rocksdb::BackupEngine*>(jbe_handle);
-  const char* db_dir = env->GetStringUTFChars(jdb_dir, nullptr);
-  if(db_dir == nullptr) {
-    // exception thrown: OutOfMemoryError
-    return;
-  }
-  const char* wal_dir = env->GetStringUTFChars(jwal_dir, nullptr);
-  if(wal_dir == nullptr) {
-    // exception thrown: OutOfMemoryError
-    env->ReleaseStringUTFChars(jdb_dir, db_dir);
-    return;
-  }
+  const char* db_dir = env->GetStringUTFChars(jdb_dir, 0);
+  const char* wal_dir = env->GetStringUTFChars(jwal_dir, 0);
   auto* restore_options =
       reinterpret_cast<rocksdb::RestoreOptions*>(jrestore_options_handle);
   auto status =
       backup_engine->RestoreDBFromLatestBackup(db_dir, wal_dir,
           *restore_options);
-
   env->ReleaseStringUTFChars(jwal_dir, wal_dir);
   env->ReleaseStringUTFChars(jdb_dir, db_dir);
 
@@ -230,7 +212,5 @@ void Java_org_rocksdb_BackupEngine_restoreDbFromLatestBackup(
  */
 void Java_org_rocksdb_BackupEngine_disposeInternal(
     JNIEnv* env, jobject jbe, jlong jbe_handle) {
-  auto* be = reinterpret_cast<rocksdb::BackupEngine*>(jbe_handle);
-  assert(be != nullptr);
-  delete be;
+  delete reinterpret_cast<rocksdb::BackupEngine*>(jbe_handle);
 }

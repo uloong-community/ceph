@@ -46,9 +46,7 @@
 #include "include/assert.h"
 
 #include "mds/MDSContinuation.h"
-#include "mds/InoTable.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << mdcache->mds->get_nodeid() << ".cache.ino(" << inode.ino << ") "
@@ -58,13 +56,16 @@ class CInodeIOContext : public MDSIOContextBase
 {
 protected:
   CInode *in;
-  MDSRank *get_mds() override {return in->mdcache->mds;}
+  MDSRank *get_mds() {return in->mdcache->mds;}
 public:
   explicit CInodeIOContext(CInode *in_) : in(in_) {
     assert(in != NULL);
   }
 };
 
+
+boost::pool<> CInode::pool(sizeof(CInode));
+boost::pool<> Capability::pool(sizeof(Capability));
 
 LockType CInode::versionlock_type(CEPH_LOCK_IVERSION);
 LockType CInode::authlock_type(CEPH_LOCK_IAUTH);
@@ -80,7 +81,7 @@ LockType CInode::policylock_type(CEPH_LOCK_IPOLICY);
 //int cinode_pins[CINODE_NUM_PINS];  // counts
 ostream& CInode::print_db_line_prefix(ostream& out)
 {
-  return out << ceph_clock_now() << " mds." << mdcache->mds->get_nodeid() << ".cache.ino(" << inode.ino << ") ";
+  return out << ceph_clock_now(g_ceph_context) << " mds." << mdcache->mds->get_nodeid() << ".cache.ino(" << inode.ino << ") ";
 }
 
 /*
@@ -244,10 +245,6 @@ ostream& operator<<(ostream& out, const CInode& in)
     in.print_pin_set(out);
   }
 
-  if (in.inode.export_pin != MDS_RANK_NONE) {
-    out << " export_pin=" << in.inode.export_pin;
-  }
-
   out << " " << &in;
   out << "]";
   return out;
@@ -339,16 +336,11 @@ void CInode::mark_dirty_rstat()
     dout(10) << "mark_dirty_rstat" << dendl;
     state_set(STATE_DIRTYRSTAT);
     get(PIN_DIRTYRSTAT);
-    CDentry *pdn = get_projected_parent_dn();
-    if (pdn->is_auth()) {
-      CDir *pdir = pdn->dir;
-      pdir->dirty_rstat_inodes.push_back(&dirty_rstat_item);
-      mdcache->mds->locker->mark_updated_scatterlock(&pdir->inode->nestlock);
-    } else {
-      // under cross-MDS rename.
-      // DIRTYRSTAT flag will get cleared when rename finishes
-      assert(state_test(STATE_AMBIGUOUSAUTH));
-    }
+    CDentry *dn = get_projected_parent_dn();
+    CDir *pdir = dn->dir;
+    pdir->dirty_rstat_inodes.push_back(&dirty_rstat_item);
+
+    mdcache->mds->locker->mark_updated_scatterlock(&pdir->inode->nestlock);
   }
 }
 void CInode::clear_dirty_rstat()
@@ -504,7 +496,6 @@ __u32 InodeStoreBase::hash_dentry_name(const string &dn)
   int which = inode.dir_layout.dl_dir_hash;
   if (!which)
     which = CEPH_STR_HASH_LINUX;
-  assert(ceph_str_hash_valid(which));
   return ceph_str_hash(which, dn.data(), dn.length());
 }
 
@@ -656,8 +647,6 @@ CDir *CInode::add_dirfrag(CDir *dir)
     dir->state_set(CDir::STATE_STICKY);
     dir->get(CDir::PIN_STICKY);
   }
-
-  maybe_export_pin();
 
   return dir;
 }
@@ -951,7 +940,7 @@ struct C_IO_Inode_Stored : public CInodeIOContext {
   version_t version;
   Context *fin;
   C_IO_Inode_Stored(CInode *i, version_t v, Context *f) : CInodeIOContext(i), version(v), fin(f) {}
-  void finish(int r) override {
+  void finish(int r) {
     in->_stored(r, version, fin);
   }
 };
@@ -989,18 +978,17 @@ void CInode::store(MDSInternalContextBase *fin)
     new C_OnFinisher(new C_IO_Inode_Stored(this, get_version(), fin),
 		     mdcache->mds->finisher);
   mdcache->mds->objecter->mutate(oid, oloc, m, snapc,
-				 ceph::real_clock::now(), 0,
-				 newfin);
+				 ceph::real_clock::now(g_ceph_context), 0,
+				 NULL, newfin);
 }
 
 void CInode::_stored(int r, version_t v, Context *fin)
 {
   if (r < 0) {
     dout(1) << "store error " << r << " v " << v << " on " << *this << dendl;
-    mdcache->mds->clog->error() << "failed to store inode " << ino()
-                                << " object: " << cpp_strerror(r);
+    mdcache->mds->clog->error() << "failed to store ino " << ino() << " object,"
+				<< " errno " << r << "\n";
     mdcache->mds->handle_write_error(r);
-    fin->complete(r);
     return;
   }
 
@@ -1041,7 +1029,7 @@ struct C_IO_Inode_Fetched : public CInodeIOContext {
   bufferlist bl, bl2;
   Context *fin;
   C_IO_Inode_Fetched(CInode *i, Context *f) : CInodeIOContext(i), fin(f) {}
-  void finish(int r) override {
+  void finish(int r) {
     // Ignore 'r', because we fetch from two places, so r is usually ENOENT
     in->_fetched(bl, bl2, fin);
   }
@@ -1078,7 +1066,8 @@ void CInode::_fetched(bufferlist& bl, bufferlist& bl2, Context *fin)
   } else if (bl.length()) {
     p = bl.begin();
   } else {
-    derr << "No data while reading inode " << ino() << dendl;
+    derr << "No data while reading inode 0x" << std::hex << ino()
+      << std::dec << dendl;
     fin->complete(-ENOENT);
     return;
   }
@@ -1099,7 +1088,8 @@ void CInode::_fetched(bufferlist& bl, bufferlist& bl2, Context *fin)
       fin->complete(0);
     }
   } catch (buffer::error &err) {
-    derr << "Corrupt inode " << ino() << ": " << err << dendl;
+    derr << "Corrupt inode 0x" << std::hex << ino() << std::dec
+      << ": " << err << dendl;
     fin->complete(-EINVAL);
     return;
   }
@@ -1132,7 +1122,7 @@ struct C_IO_Inode_StoredBacktrace : public CInodeIOContext {
   version_t version;
   Context *fin;
   C_IO_Inode_StoredBacktrace(CInode *i, version_t v, Context *f) : CInodeIOContext(i), version(v), fin(f) {}
-  void finish(int r) override {
+  void finish(int r) {
     in->_stored_backtrace(r, version, fin);
   }
 };
@@ -1172,15 +1162,15 @@ void CInode::store_backtrace(MDSInternalContextBase *fin, int op_prio)
   if (!state_test(STATE_DIRTYPOOL) || inode.old_pools.empty()) {
     dout(20) << __func__ << ": no dirtypool or no old pools" << dendl;
     mdcache->mds->objecter->mutate(oid, oloc, op, snapc,
-				   ceph::real_clock::now(),
-				   0, fin2);
+				   ceph::real_clock::now(g_ceph_context),
+				   0, NULL, fin2);
     return;
   }
 
   C_GatherBuilder gather(g_ceph_context, fin2);
   mdcache->mds->objecter->mutate(oid, oloc, op, snapc,
-				 ceph::real_clock::now(),
-				 0, gather.new_sub());
+				 ceph::real_clock::now(g_ceph_context),
+				 0, NULL, gather.new_sub());
 
   // In the case where DIRTYPOOL is set, we update all old pools backtraces
   // such that anyone reading them will see the new pool ID in
@@ -1200,8 +1190,8 @@ void CInode::store_backtrace(MDSInternalContextBase *fin, int op_prio)
 
     object_locator_t oloc(*p);
     mdcache->mds->objecter->mutate(oid, oloc, op, snapc,
-				   ceph::real_clock::now(),
-				   0, gather.new_sub());
+				   ceph::real_clock::now(g_ceph_context),
+				   0, NULL, gather.new_sub());
   }
   gather.activate();
 }
@@ -1230,10 +1220,8 @@ void CInode::_stored_backtrace(int r, version_t v, Context *fin)
     mdcache->mds->clog->error() << "failed to store backtrace on ino "
 				<< ino() << " object"
                                 << ", pool " << get_backtrace_pool()
-                                << ", errno " << r;
+                                << ", errno " << r << "\n";
     mdcache->mds->handle_write_error(r);
-    if (fin)
-      fin->complete(r);
     return;
   }
 
@@ -1295,7 +1283,7 @@ void CInode::verify_diri_backtrace(bufferlist &bl, int err)
 
   if (err) {
     MDSRank *mds = mdcache->mds;
-    mds->clog->error() << "bad backtrace on directory inode " << ino();
+    mds->clog->error() << "bad backtrace on dir ino " << ino() << "\n";
     assert(!"bad backtrace" == (g_conf->mds_verify_backtrace > 1));
 
     _mark_dirty_parent(mds->mdlog->get_current_segment(), false);
@@ -1444,7 +1432,6 @@ void CInode::encode_lock_state(int type, bufferlist& bl)
   case CEPH_LOCK_IFILE:
     if (is_auth()) {
       ::encode(inode.version, bl);
-      ::encode(inode.ctime, bl);
       ::encode(inode.mtime, bl);
       ::encode(inode.atime, bl);
       ::encode(inode.time_warp_seq, bl);
@@ -1528,13 +1515,11 @@ void CInode::encode_lock_state(int type, bufferlist& bl)
     
   case CEPH_LOCK_IXATTR:
     ::encode(inode.version, bl);
-    ::encode(inode.ctime, bl);
     ::encode(xattrs, bl);
     break;
 
   case CEPH_LOCK_ISNAP:
     ::encode(inode.version, bl);
-    ::encode(inode.ctime, bl);
     encode_snap(bl);
     break;
 
@@ -1546,15 +1531,13 @@ void CInode::encode_lock_state(int type, bufferlist& bl)
   case CEPH_LOCK_IPOLICY:
     if (inode.is_dir()) {
       ::encode(inode.version, bl);
-      ::encode(inode.ctime, bl);
       ::encode(inode.layout, bl, mdcache->mds->mdsmap->get_up_features());
       ::encode(inode.quota, bl);
-      ::encode(inode.export_pin, bl);
     }
     break;
   
   default:
-    ceph_abort();
+    assert(0);
   }
 }
 
@@ -1645,8 +1628,6 @@ void CInode::decode_lock_state(int type, bufferlist& bl)
   case CEPH_LOCK_IFILE:
     if (!is_auth()) {
       ::decode(inode.version, p);
-      ::decode(tm, p);
-      if (inode.ctime < tm) inode.ctime = tm;
       ::decode(inode.mtime, p);
       ::decode(inode.atime, p);
       ::decode(inode.time_warp_seq, p);
@@ -1781,16 +1762,12 @@ void CInode::decode_lock_state(int type, bufferlist& bl)
 
   case CEPH_LOCK_IXATTR:
     ::decode(inode.version, p);
-    ::decode(tm, p);
-    if (inode.ctime < tm) inode.ctime = tm;
     ::decode(xattrs, p);
     break;
 
   case CEPH_LOCK_ISNAP:
     {
       ::decode(inode.version, p);
-      ::decode(tm, p);
-      if (inode.ctime < tm) inode.ctime = tm;
       snapid_t seq = 0;
       if (snaprealm)
 	seq = snaprealm->srnode.seq;
@@ -1808,18 +1785,13 @@ void CInode::decode_lock_state(int type, bufferlist& bl)
   case CEPH_LOCK_IPOLICY:
     if (inode.is_dir()) {
       ::decode(inode.version, p);
-      ::decode(tm, p);
-      if (inode.ctime < tm) inode.ctime = tm;
       ::decode(inode.layout, p);
       ::decode(inode.quota, p);
-      mds_rank_t old_pin = inode.export_pin;
-      ::decode(inode.export_pin, p);
-      maybe_export_pin(old_pin != inode.export_pin);
     }
     break;
 
   default:
-    ceph_abort();
+    assert(0);
   }
 }
 
@@ -1842,7 +1814,6 @@ void CInode::clear_scatter_dirty()
 void CInode::clear_dirty_scattered(int type)
 {
   dout(10) << "clear_dirty_scattered " << type << " on " << *this << dendl;
-  assert(is_dir());
   switch (type) {
   case CEPH_LOCK_IFILE:
     item_dirty_dirfrag_dir.remove_myself();
@@ -1857,7 +1828,7 @@ void CInode::clear_dirty_scattered(int type)
     break;
 
   default:
-    ceph_abort();
+    assert(0);
   }
 }
 
@@ -1901,13 +1872,13 @@ void CInode::start_scatter(ScatterLock *lock)
 }
 
 
-class C_Inode_FragUpdate : public MDSLogContextBase {
+class C_Inode_FragUpdate : public MDSInternalContextBase {
 protected:
   CInode *in;
   CDir *dir;
   MutationRef mut;
-  MDSRank *get_mds() override {return in->mdcache->mds;}
-  void finish(int r) override {
+  MDSRank *get_mds() {return in->mdcache->mds;}
+  void finish(int r) {
     in->_finish_frag_update(dir, mut);
   }    
 
@@ -1930,11 +1901,12 @@ void CInode::finish_scatter_update(ScatterLock *lock, CDir *dir,
       dout(10) << "finish_scatter_update " << fg << " journaling accounted scatterstat update v" << inode_version << dendl;
 
       MDLog *mdlog = mdcache->mds->mdlog;
-      MutationRef mut(new MutationImpl());
+      MutationRef mut(new MutationImpl);
       mut->ls = mdlog->get_current_segment();
 
       inode_t *pi = get_projected_inode();
       fnode_t *pf = dir->project_fnode();
+      pf->version = dir->pre_dirty();
 
       const char *ename = 0;
       switch (lock->get_type()) {
@@ -1947,19 +1919,11 @@ void CInode::finish_scatter_update(ScatterLock *lock, CDir *dir,
 	pf->rstat.version = pi->rstat.version;
 	pf->accounted_rstat = pf->rstat;
 	ename = "lock inest accounted scatter stat update";
-
-	if (!is_auth() && lock->get_state() == LOCK_MIX) {
-	  dout(10) << "finish_scatter_update try to assimilate dirty rstat on " 
-	    << *dir << dendl; 
-	  dir->assimilate_dirty_rstat_inodes();
-       }
-
 	break;
       default:
-	ceph_abort();
+	assert(0);
       }
 	
-      pf->version = dir->pre_dirty();
       mut->add_projected_fnode(dir);
 
       EUpdate *le = new EUpdate(mdlog, ename);
@@ -1969,22 +1933,6 @@ void CInode::finish_scatter_update(ScatterLock *lock, CDir *dir,
       
       assert(!dir->is_frozen());
       mut->auth_pin(dir);
-
-      if (lock->get_type() == CEPH_LOCK_INEST && 
-	  !is_auth() && lock->get_state() == LOCK_MIX) {
-        dout(10) << "finish_scatter_update finish assimilating dirty rstat on " 
-          << *dir << dendl; 
-        dir->assimilate_dirty_rstat_inodes_finish(mut, &le->metablob);
-
-        if (!(pf->rstat == pf->accounted_rstat)) {
-          if (mut->wrlocks.count(&nestlock) == 0) {
-            mdcache->mds->locker->wrlock_force(&nestlock, mut);
-          }
-
-          mdcache->mds->locker->mark_updated_scatterlock(&nestlock);
-          mut->ls->dirty_dirfrag_nest.push_back(&item_dirty_dirfrag_nest);
-        }
-      }
       
       mdlog->submit_entry(le, new C_Inode_FragUpdate(this, dir, mut));
     } else {
@@ -1998,7 +1946,6 @@ void CInode::_finish_frag_update(CDir *dir, MutationRef& mut)
 {
   dout(10) << "_finish_frag_update on " << *dir << dendl;
   mut->apply();
-  mdcache->mds->locker->drop_locks(mut.get());
   mut->cleanup();
 }
 
@@ -2033,13 +1980,12 @@ void CInode::finish_scatter_gather_update(int type)
     {
       fragtree_t tmpdft = dirfragtree;
       struct frag_info_t dirstat;
-      bool dirstat_valid = true;
 
       // adjust summation
       assert(is_auth());
       inode_t *pi = get_projected_inode();
 
-      bool touched_mtime = false, touched_chattr = false;
+      bool touched_mtime = false;
       dout(20) << "  orig dirstat " << pi->dirstat << dendl;
       pi->dirstat.version++;
       for (compact_map<frag_t,CDir*>::iterator p = dirfrags.begin();
@@ -2049,13 +1995,7 @@ void CInode::finish_scatter_gather_update(int type)
 	CDir *dir = p->second;
 	dout(20) << fg << " " << *dir << dendl;
 
-	bool update;
-	if (dir->get_version() != 0) {
-	  update = dir->is_auth() && !dir->is_frozen();
-	} else {
-	  update = false;
-	  dirstat_valid = false;
-	}
+	bool update = dir->is_auth() && dir->get_version() != 0 &&  !dir->is_frozen();
 
 	fnode_t *pf = dir->get_projected_fnode();
 	if (update)
@@ -2064,7 +2004,7 @@ void CInode::finish_scatter_gather_update(int type)
 	if (pf->accounted_fragstat.version == pi->dirstat.version - 1) {
 	  dout(20) << fg << "           fragstat " << pf->fragstat << dendl;
 	  dout(20) << fg << " accounted_fragstat " << pf->accounted_fragstat << dendl;
-	  pi->dirstat.add_delta(pf->fragstat, pf->accounted_fragstat, &touched_mtime, &touched_chattr);
+	  pi->dirstat.add_delta(pf->fragstat, pf->accounted_fragstat, touched_mtime);
 	} else {
 	  dout(20) << fg << " skipping STALE accounted_fragstat " << pf->accounted_fragstat << dendl;
 	}
@@ -2072,7 +2012,7 @@ void CInode::finish_scatter_gather_update(int type)
 	if (pf->fragstat.nfiles < 0 ||
 	    pf->fragstat.nsubdirs < 0) {
 	  clog->error() << "bad/negative dir size on "
-	      << dir->dirfrag() << " " << pf->fragstat;
+	      << dir->dirfrag() << " " << pf->fragstat << "\n";
 	  assert(!"bad/negative fragstat" == g_conf->mds_verify_scatter);
 	  
 	  if (pf->fragstat.nfiles < 0)
@@ -2092,43 +2032,38 @@ void CInode::finish_scatter_gather_update(int type)
       }
       if (touched_mtime)
 	pi->mtime = pi->ctime = pi->dirstat.mtime;
-      if (touched_chattr)
-	pi->change_attr = pi->dirstat.change_attr;
       dout(20) << " final dirstat " << pi->dirstat << dendl;
 
-      if (dirstat_valid && !dirstat.same_sums(pi->dirstat)) {
+      if (!dirstat.same_sums(pi->dirstat)) {
+	bool all = true;
 	list<frag_t> ls;
 	tmpdft.get_leaves_under(frag_t(), ls);
 	for (list<frag_t>::iterator p = ls.begin(); p != ls.end(); ++p)
 	  if (!dirfrags.count(*p)) {
-	    dirstat_valid = false;
+	    all = false;
 	    break;
 	  }
-	if (dirstat_valid) {
+	if (all) {
 	  if (state_test(CInode::STATE_REPAIRSTATS)) {
 	    dout(20) << " dirstat mismatch, fixing" << dendl;
 	  } else {
 	    clog->error() << "unmatched fragstat on " << ino() << ", inode has "
-			  << pi->dirstat << ", dirfrags have " << dirstat;
+			  << pi->dirstat << ", dirfrags have " << dirstat << "\n";
 	    assert(!"unmatched fragstat" == g_conf->mds_verify_scatter);
 	  }
 	  // trust the dirfrags for now
 	  version_t v = pi->dirstat.version;
 	  if (pi->dirstat.mtime > dirstat.mtime)
 	    dirstat.mtime = pi->dirstat.mtime;
-	  if (pi->dirstat.change_attr > dirstat.change_attr)
-	    dirstat.change_attr = pi->dirstat.change_attr;
 	  pi->dirstat = dirstat;
 	  pi->dirstat.version = v;
 	}
       }
 
-      if (pi->dirstat.nfiles < 0 || pi->dirstat.nsubdirs < 0)
-      {
-        std::string path;
-        make_path_string(path);
-	clog->error() << "Inconsistent statistics detected: fragstat on inode "
-                      << ino() << " (" << path << "), inode has " << pi->dirstat;
+      if (pi->dirstat.nfiles < 0 ||
+	  pi->dirstat.nsubdirs < 0) {
+	clog->error() << "bad/negative fragstat on " << ino()
+	    << ", inode has " << pi->dirstat << "\n";
 	assert(!"bad/negative fragstat" == g_conf->mds_verify_scatter);
 
 	if (pi->dirstat.nfiles < 0)
@@ -2144,7 +2079,6 @@ void CInode::finish_scatter_gather_update(int type)
       fragtree_t tmpdft = dirfragtree;
       nest_info_t rstat;
       rstat.rsubdirs = 1;
-      bool rstat_valid = true;
 
       // adjust summation
       assert(is_auth());
@@ -2158,13 +2092,7 @@ void CInode::finish_scatter_gather_update(int type)
 	CDir *dir = p->second;
 	dout(20) << fg << " " << *dir << dendl;
 
-	bool update;
-	if (dir->get_version() != 0) {
-	  update = dir->is_auth() && !dir->is_frozen();
-	} else {
-	  update = false;
-	  rstat_valid = false;
-	}
+	bool update = dir->is_auth() && dir->get_version() != 0 && !dir->is_frozen();
 
 	fnode_t *pf = dir->get_projected_fnode();
 	if (update)
@@ -2205,21 +2133,21 @@ void CInode::finish_scatter_gather_update(int type)
       }
       dout(20) << " final rstat " << pi->rstat << dendl;
 
-      if (rstat_valid && !rstat.same_sums(pi->rstat)) {
+      if (!rstat.same_sums(pi->rstat)) {
+	bool all = true;
 	list<frag_t> ls;
 	tmpdft.get_leaves_under(frag_t(), ls);
 	for (list<frag_t>::iterator p = ls.begin(); p != ls.end(); ++p)
 	  if (!dirfrags.count(*p)) {
-	    rstat_valid = false;
+	    all = false;
 	    break;
 	  }
-	if (rstat_valid) {
+	if (all) {
 	  if (state_test(CInode::STATE_REPAIRSTATS)) {
 	    dout(20) << " rstat mismatch, fixing" << dendl;
 	  } else {
-	    clog->error() << "inconsistent rstat on inode " << ino()
-                          << ", inode has " << pi->rstat
-                          << ", directory fragments have " << rstat;
+	    clog->error() << "unmatched rstat on " << ino() << ", inode has "
+			  << pi->rstat << ", dirfrags have " << rstat << "\n";
 	    assert(!"unmatched rstat" == g_conf->mds_verify_scatter);
 	  }
 	  // trust the dirfrag for now
@@ -2239,7 +2167,7 @@ void CInode::finish_scatter_gather_update(int type)
     break;
 
   default:
-    ceph_abort();
+    assert(0);
   }
 }
 
@@ -2385,7 +2313,7 @@ void CInode::unfreeze_inode(list<MDSInternalContextBase*>& finished)
     state_clear(STATE_FROZEN);
     put(PIN_FROZEN);
   } else 
-    ceph_abort();
+    assert(0);
   take_waiting(WAIT_UNFREEZE, finished);
 }
 
@@ -2658,9 +2586,9 @@ void CInode::close_snaprealm(bool nojoin)
   }
 }
 
-SnapRealm *CInode::find_snaprealm() const
+SnapRealm *CInode::find_snaprealm()
 {
-  const CInode *cur = this;
+  CInode *cur = this;
   while (!cur->snaprealm) {
     if (cur->get_parent_dn())
       cur = cur->get_parent_dn()->get_dir()->get_inode();
@@ -2734,24 +2662,10 @@ client_t CInode::calc_ideal_loner()
   return loner;
 }
 
-bool CInode::choose_ideal_loner()
+client_t CInode::choose_ideal_loner()
 {
   want_loner_cap = calc_ideal_loner();
-  int changed = false;
-  if (loner_cap >= 0 && loner_cap != want_loner_cap) {
-    if (!try_drop_loner())
-      return false;
-    changed = true;
-  }
-
-  if (want_loner_cap >= 0) {
-    if (loner_cap < 0) {
-      set_loner_cap(want_loner_cap);
-      changed = true;
-    } else
-      assert(loner_cap == want_loner_cap);
-  }
-  return changed;
+  return want_loner_cap;
 }
 
 bool CInode::try_set_loner()
@@ -2819,8 +2733,9 @@ void CInode::choose_lock_state(SimpleLock *lock, int allissued)
 void CInode::choose_lock_states(int dirty_caps)
 {
   int issued = get_caps_issued() | dirty_caps;
-  if (is_auth() && (issued & (CEPH_CAP_ANY_EXCL|CEPH_CAP_ANY_WR)))
-    choose_ideal_loner();
+  if (is_auth() && (issued & (CEPH_CAP_ANY_EXCL|CEPH_CAP_ANY_WR)) &&
+      choose_ideal_loner() >= 0)
+    try_set_loner();
   choose_lock_state(&filelock, issued);
   choose_lock_state(&nestlock, issued);
   choose_lock_state(&dirfragtreelock, issued);
@@ -2841,6 +2756,7 @@ Capability *CInode::add_client_cap(client_t client, Session *session, SnapRealm 
     dout(10) << "add_client_cap first cap, joining realm " << *containing_realm << dendl;
   }
 
+  mdcache->num_caps++;
   if (client_caps.empty())
     mdcache->num_inodes_with_caps++;
   
@@ -2882,6 +2798,7 @@ void CInode::remove_client_cap(client_t client)
     item_open_file.remove_myself();  // unpin logsegment
     mdcache->num_inodes_with_caps--;
   }
+  mdcache->num_caps--;
 
   //clean up advisory locks
   bool fcntl_removed = fcntl_locks ? fcntl_locks->remove_all_from(client) : false;
@@ -2921,7 +2838,7 @@ Capability *CInode::reconnect_cap(client_t client, const cap_reconnect_t& icr, S
     cap->issue_norevoke(icr.capinfo.issued);
     cap->reset_seq();
   }
-  cap->set_last_issue_stamp(ceph_clock_now());
+  cap->set_last_issue_stamp(ceph_clock_now(g_ceph_context));
   return cap;
 }
 
@@ -3124,11 +3041,23 @@ int CInode::encode_inodestat(bufferlist& bl, Session *session,
 			     unsigned max_bytes,
 			     int getattr_caps)
 {
-  client_t client = session->info.inst.name.num();
+  int client = session->info.inst.name.num();
   assert(snapid);
   assert(session->connection);
   
   bool valid = true;
+
+  // do not issue caps if inode differs from readdir snaprealm
+  SnapRealm *realm = find_snaprealm();
+  bool no_caps = session->is_stale() ||
+		 (realm && dir_realm && realm != dir_realm) ||
+		 is_frozen() || state_test(CInode::STATE_EXPORTINGCAPS);
+  if (no_caps)
+    dout(20) << "encode_inodestat no caps"
+	     << (session->is_stale()?", session stale ":"")
+	     << ((realm && dir_realm && realm != dir_realm)?", snaprealm differs ":"")
+	     << (state_test(CInode::STATE_EXPORTINGCAPS)?", exporting caps":"")
+	     << (is_frozen()?", frozen inode":"") << dendl;
 
   // pick a version!
   inode_t *oi = &inode;
@@ -3168,23 +3097,6 @@ int CInode::encode_inodestat(bufferlist& bl, Session *session,
 	      << " not match snapid " << snapid << dendl;
     }
   }
-
-  SnapRealm *realm = find_snaprealm();
-
-  bool no_caps = !valid ||
-		 session->is_stale() ||
-		 (dir_realm && realm != dir_realm) ||
-		 is_frozen() ||
-		 state_test(CInode::STATE_EXPORTINGCAPS);
-  if (no_caps)
-    dout(20) << "encode_inodestat no caps"
-	     << (!valid?", !valid":"")
-	     << (session->is_stale()?", session stale ":"")
-	     << ((dir_realm && realm != dir_realm)?", snaprealm differs ":"")
-	     << (is_frozen()?", frozen inode":"")
-	     << (state_test(CInode::STATE_EXPORTINGCAPS)?", exporting caps":"")
-	     << dendl;
-
   
   // "fake" a version that is old (stable) version, +1 if projected.
   version_t version = (oi->version * 2) + is_projected();
@@ -3307,43 +3219,37 @@ int CInode::encode_inodestat(bufferlist& bl, Session *session,
     ecap.mseq = 0;
     ecap.realm = 0;
   } else {
-    if (!no_caps && !cap) {
+    if (!no_caps && valid && !cap) {
       // add a new cap
       cap = add_client_cap(client, session, realm);
-      if (is_auth())
-	choose_ideal_loner();
+      if (is_auth()) {
+	if (choose_ideal_loner() >= 0)
+	  try_set_loner();
+	else if (get_wanted_loner() < 0)
+	  try_drop_loner();
+      }
     }
 
-    int issue = 0;
-    if (!no_caps && cap) {
+    if (!no_caps && valid && cap) {
       int likes = get_caps_liked();
       int allowed = get_caps_allowed_for_client(session, file_i);
-      issue = (cap->wanted() | likes) & allowed;
+      int issue = (cap->wanted() | likes) & allowed;
       cap->issue_norevoke(issue);
       issue = cap->pending();
-      dout(10) << "encode_inodestat issuing " << ccap_string(issue)
-	       << " seq " << cap->get_last_seq() << dendl;
-    } else if (cap && cap->is_new() && !dir_realm) {
-      // alway issue new caps to client, otherwise the caps get lost
-      assert(cap->is_stale());
-      issue = cap->pending() | CEPH_CAP_PIN;
-      cap->issue_norevoke(issue);
-      dout(10) << "encode_inodestat issuing " << ccap_string(issue)
-	       << " seq " << cap->get_last_seq()
-	       << "(stale|new caps)" << dendl;
-    }
-
-    if (issue) {
       cap->set_last_issue();
-      cap->set_last_issue_stamp(ceph_clock_now());
+      cap->set_last_issue_stamp(ceph_clock_now(g_ceph_context));
       cap->clear_new();
       ecap.caps = issue;
       ecap.wanted = cap->wanted();
       ecap.cap_id = cap->get_cap_id();
       ecap.seq = cap->get_last_seq();
+      dout(10) << "encode_inodestat issuing " << ccap_string(issue)
+	       << " seq " << cap->get_last_seq() << dendl;
       ecap.mseq = cap->get_mseq();
       ecap.realm = realm->inode->ino();
     } else {
+      if (cap)
+	cap->clear_new();
       ecap.cap_id = 0;
       ecap.caps = 0;
       ecap.seq = 0;
@@ -3437,10 +3343,6 @@ int CInode::encode_inodestat(bufferlist& bl, Session *session,
   if (session->connection->has_feature(CEPH_FEATURE_FS_FILE_LAYOUT_V2)) {
     ::encode(layout.pool_ns, bl);
   }
-  if (session->connection->has_feature(CEPH_FEATURE_FS_BTIME)) {
-    ::encode(any_i->btime, bl);
-    ::encode(any_i->change_attr, bl);
-  }
 
   return valid;
 }
@@ -3465,14 +3367,13 @@ void CInode::encode_cap_message(MClientCaps *m, Capability *cap)
 	   << " ctime " << i->ctime << dendl;
 
   i = pfile ? pi:oi;
-  m->set_layout(i->layout);
+  m->layout = i->layout;
   m->size = i->size;
   m->truncate_seq = i->truncate_seq;
   m->truncate_size = i->truncate_size;
   m->mtime = i->mtime;
   m->atime = i->atime;
   m->ctime = i->ctime;
-  m->change_attr = i->change_attr;
   m->time_warp_seq = i->time_warp_seq;
 
   if (cap->client_inline_version < i->inline_data.version) {
@@ -3563,7 +3464,7 @@ void CInode::_decode_locks_full(bufferlist::iterator& p)
   want_loner_cap = loner_cap;  // for now, we'll eval() shortly.
 }
 
-void CInode::_encode_locks_state_for_replica(bufferlist& bl, bool need_recover)
+void CInode::_encode_locks_state_for_replica(bufferlist& bl)
 {
   authlock.encode_state_for_replica(bl);
   linklock.encode_state_for_replica(bl);
@@ -3574,9 +3475,7 @@ void CInode::_encode_locks_state_for_replica(bufferlist& bl, bool need_recover)
   snaplock.encode_state_for_replica(bl);
   flocklock.encode_state_for_replica(bl);
   policylock.encode_state_for_replica(bl);
-  ::encode(need_recover, bl);
 }
-
 void CInode::_encode_locks_state_for_rejoin(bufferlist& bl, int rep)
 {
   authlock.encode_state_for_replica(bl);
@@ -3589,7 +3488,6 @@ void CInode::_encode_locks_state_for_rejoin(bufferlist& bl, int rep)
   flocklock.encode_state_for_replica(bl);
   policylock.encode_state_for_replica(bl);
 }
-
 void CInode::_decode_locks_state(bufferlist::iterator& p, bool is_new)
 {
   authlock.decode_state(p, is_new);
@@ -3601,35 +3499,19 @@ void CInode::_decode_locks_state(bufferlist::iterator& p, bool is_new)
   snaplock.decode_state(p, is_new);
   flocklock.decode_state(p, is_new);
   policylock.decode_state(p, is_new);
-
-  bool need_recover;
-  ::decode(need_recover, p);
-  if (need_recover && is_new) {
-    // Auth mds replicated this inode while it's recovering. Auth mds may take xlock on the lock
-    // and change the object when replaying unsafe requests.
-    authlock.mark_need_recover();
-    linklock.mark_need_recover();
-    dirfragtreelock.mark_need_recover();
-    filelock.mark_need_recover();
-    nestlock.mark_need_recover();
-    xattrlock.mark_need_recover();
-    snaplock.mark_need_recover();
-    flocklock.mark_need_recover();
-    policylock.mark_need_recover();
-  }
 }
 void CInode::_decode_locks_rejoin(bufferlist::iterator& p, list<MDSInternalContextBase*>& waiters,
-				  list<SimpleLock*>& eval_locks, bool survivor)
+				  list<SimpleLock*>& eval_locks)
 {
-  authlock.decode_state_rejoin(p, waiters, survivor);
-  linklock.decode_state_rejoin(p, waiters, survivor);
-  dirfragtreelock.decode_state_rejoin(p, waiters, survivor);
-  filelock.decode_state_rejoin(p, waiters, survivor);
-  nestlock.decode_state_rejoin(p, waiters, survivor);
-  xattrlock.decode_state_rejoin(p, waiters, survivor);
-  snaplock.decode_state_rejoin(p, waiters, survivor);
-  flocklock.decode_state_rejoin(p, waiters, survivor);
-  policylock.decode_state_rejoin(p, waiters, survivor);
+  authlock.decode_state_rejoin(p, waiters);
+  linklock.decode_state_rejoin(p, waiters);
+  dirfragtreelock.decode_state_rejoin(p, waiters);
+  filelock.decode_state_rejoin(p, waiters);
+  nestlock.decode_state_rejoin(p, waiters);
+  xattrlock.decode_state_rejoin(p, waiters);
+  snaplock.decode_state_rejoin(p, waiters);
+  flocklock.decode_state_rejoin(p, waiters);
+  policylock.decode_state_rejoin(p, waiters);
 
   if (!dirfragtreelock.is_stable() && !dirfragtreelock.is_wrlocked())
     eval_locks.push_back(&dirfragtreelock);
@@ -3651,7 +3533,7 @@ void CInode::encode_export(bufferlist& bl)
 
   ::encode(pop, bl);
 
-  ::encode(get_replicas(), bl);
+  ::encode(replica_map, bl);
 
   // include scatterlock info for any bounding CDirs
   bufferlist bounding;
@@ -3703,8 +3585,7 @@ void CInode::decode_import(bufferlist::iterator& p,
 
   unsigned s;
   ::decode(s, p);
-  state_set(STATE_AUTH | (s & MASK_STATE_EXPORTED));
-
+  state |= (s & MASK_STATE_EXPORTED);
   if (is_dirty()) {
     get(PIN_DIRTY);
     _mark_dirty(ls);
@@ -3714,12 +3595,11 @@ void CInode::decode_import(bufferlist::iterator& p,
     _mark_dirty_parent(ls);
   }
 
-  ::decode(pop, ceph_clock_now(), p);
+  ::decode(pop, ceph_clock_now(g_ceph_context), p);
 
-  ::decode(get_replicas(), p);
-  if (is_replicated())
+  ::decode(replica_map, p);
+  if (!replica_map.empty())
     get(PIN_REPLICATED);
-  replica_nonce = 0;
 
   // decode fragstat info on bounding cdirs
   bufferlist bounding;
@@ -3836,11 +3716,8 @@ void CInode::validate_disk_state(CInode::validated_data *results,
       set_callback(DIRFRAGS, static_cast<Continuation::stagePtr>(&ValidationContinuation::_dirfrags));
     }
 
-    ~ValidationContinuation() override {
-      if (shadow_in) {
-	delete shadow_in;
-	in->mdcache->num_shadow_inodes--;
-      }
+    ~ValidationContinuation() {
+      delete shadow_in;
     }
 
     /**
@@ -3863,8 +3740,8 @@ void CInode::validate_disk_state(CInode::validated_data *results,
         scrub_tag.setxattr("scrub_tag", tag_bl);
         SnapContext snapc;
         in->mdcache->mds->objecter->mutate(oid, object_locator_t(pool), scrub_tag, snapc,
-					   ceph::real_clock::now(),
-					   0, NULL);
+					   ceph::real_clock::now(g_ceph_context),
+					   0, NULL, NULL);
       }
     }
 
@@ -3913,13 +3790,9 @@ void CInode::validate_disk_state(CInode::validated_data *results,
       bool equivalent, divergent;
       int memory_newer;
 
-      MDCache *mdcache = in->mdcache;  // For the benefit of dout
-      const inode_t& inode = in->inode;  // For the benefit of dout
-
       // Ignore rval because it's the result of a FAILOK operation
       // from fetch_backtrace_and_tag: the real result is in
       // backtrace.ondisk_read_retval
-      dout(20) << "ondisk_read_retval: " << results->backtrace.ondisk_read_retval << dendl;
       if (results->backtrace.ondisk_read_retval != 0) {
         results->backtrace.error_str << "failed to read off disk; see retval";
 	goto next;
@@ -3929,7 +3802,6 @@ void CInode::validate_disk_state(CInode::validated_data *results,
       try {
         bufferlist::iterator p = bl.begin();
         ::decode(results->backtrace.ondisk_value, p);
-        dout(10) << "decoded " << bl.length() << " bytes of backtrace successfully" << dendl;
       } catch (buffer::error&) {
         if (results->backtrace.ondisk_read_retval == 0 && rval != 0) {
           // Cases where something has clearly gone wrong with the overall
@@ -3945,58 +3817,17 @@ void CInode::validate_disk_state(CInode::validated_data *results,
       memory_newer = memory_backtrace.compare(results->backtrace.ondisk_value,
 					      &equivalent, &divergent);
 
-      if (divergent || memory_newer < 0) {
-	// we're divergent, or on-disk version is newer
-	results->backtrace.error_str << "On-disk backtrace is divergent or newer";
-      } else {
+      if (equivalent) {
         results->backtrace.passed = true;
-      }
-next:
-
-      if (!results->backtrace.passed && in->scrub_infop->header->get_repair()) {
-        std::string path;
-        in->make_path_string(path);
-        in->mdcache->mds->clog->warn() << "bad backtrace on inode " << in->ino()
-                                       << "(" << path << "), rewriting it";
-        in->_mark_dirty_parent(in->mdcache->mds->mdlog->get_current_segment(),
-                           false);
-        // Flag that we repaired this BT so that it won't go into damagetable
-        results->backtrace.repaired = true;
-
-        // Flag that we did some repair work so that our repair operation
-        // can be flushed at end of scrub
-        in->scrub_infop->header->set_repaired();
-      }
-
-      // If the inode's number was free in the InoTable, fix that
-      // (#15619)
-      {
-        InoTable *inotable = mdcache->mds->inotable;
-
-        dout(10) << "scrub: inotable ino = " << inode.ino << dendl;
-        dout(10) << "scrub: inotable free says "
-          << inotable->is_marked_free(inode.ino) << dendl;
-
-        if (inotable->is_marked_free(inode.ino)) {
-          LogChannelRef clog = in->mdcache->mds->clog;
-          clog->error() << "scrub: inode wrongly marked free: 0x" << std::hex
-            << inode.ino;
-
-          if (in->scrub_infop->header->get_repair()) {
-            bool repaired = inotable->repair(inode.ino);
-            if (repaired) {
-              clog->error() << "inode table repaired for inode: 0x" << std::hex
-                << inode.ino;
-
-              inotable->save();
-            } else {
-              clog->error() << "Cannot repair inotable while other operations"
-                " are in progress";
-            }
-          }
+      } else {
+        if (divergent || memory_newer <= 0) {
+          // we're divergent, or don't have a newer version to write
+          results->backtrace.error_str <<
+              "On-disk backtrace is divergent or newer";
+	  goto next;
         }
       }
-
+next:
       // quit if we're a file, or kick off directory checks otherwise
       // TODO: validate on-disk inode for non-base directories
       if (!in->is_dir()) {
@@ -4010,11 +3841,10 @@ next:
       assert(in->is_dir());
 
       if (in->is_base()) {
-	if (!shadow_in) {
-	  shadow_in = new CInode(in->mdcache);
-	  in->mdcache->create_unlinked_system_inode(shadow_in, in->inode.ino, in->inode.mode);
-	  in->mdcache->num_shadow_inodes++;
-	}
+        shadow_in = new CInode(in->mdcache);
+        in->mdcache->create_unlinked_system_inode(shadow_in,
+                                                  in->inode.ino,
+                                                  in->inode.mode);
         shadow_in->fetch(get_internal_callback(INODE));
         return false;
       } else {
@@ -4104,7 +3934,6 @@ next:
 	    dir->scrub_infop->pending_scrub_error) {
 	  dir->scrub_infop->pending_scrub_error = false;
 	  if (dir->scrub_infop->header->get_repair()) {
-            results->raw_stats.repaired = true;
 	    results->raw_stats.error_str
 	      << "dirfrag(" << p->first << ") has bad stats (will be fixed); ";
 	  } else {
@@ -4123,7 +3952,6 @@ next:
 	  results->raw_stats.error_str
 	    << "freshly-calculated rstats don't match existing ones (will be fixed)";
 	  in->mdcache->repair_inode_stats(in);
-          results->raw_stats.repaired = true;
 	} else {
 	  results->raw_stats.error_str
 	    << "freshly-calculated rstats don't match existing ones";
@@ -4138,7 +3966,7 @@ next:
       return true;
     }
 
-    void _done() override {
+    void _done() {
       if ((!results->raw_stats.checked || results->raw_stats.passed) &&
 	  (!results->backtrace.checked || results->backtrace.passed) &&
 	  (!results->inode.checked || results->inode.passed))
@@ -4196,18 +4024,6 @@ void CInode::validated_data::dump(Formatter *f) const
     f->dump_int("return_code", rc);
   }
   f->close_section(); // results
-}
-
-bool CInode::validated_data::all_damage_repaired() const
-{
-  bool unrepaired =
-    (raw_stats.checked && !raw_stats.passed && !raw_stats.repaired)
-    ||
-    (backtrace.checked && !backtrace.passed && !backtrace.repaired)
-    ||
-    (inode.checked && !inode.passed && !inode.repaired);
-
-  return !unrepaired;
 }
 
 void CInode::dump(Formatter *f) const
@@ -4298,7 +4114,7 @@ void CInode::dump(Formatter *f) const
     f->dump_string("pending", ccap_string(it->second->pending()));
     f->dump_string("issued", ccap_string(it->second->issued()));
     f->dump_string("wanted", ccap_string(it->second->wanted()));
-    f->dump_int("last_sent", it->second->get_last_sent());
+    f->dump_string("last_sent", ccap_string(it->second->get_last_sent()));
     f->close_section();
   }
   f->close_section();
@@ -4345,7 +4161,7 @@ void CInode::scrub_maybe_delete_info()
 }
 
 void CInode::scrub_initialize(CDentry *scrub_parent,
-			      ScrubHeaderRef& header,
+			      const ScrubHeaderRefConst& header,
 			      MDSInternalContextBase *f)
 {
   dout(20) << __func__ << " with scrub_version " << get_version() << dendl;
@@ -4377,7 +4193,7 @@ void CInode::scrub_initialize(CDentry *scrub_parent,
   scrub_infop->header = header;
 
   scrub_infop->scrub_start_version = get_version();
-  scrub_infop->scrub_start_stamp = ceph_clock_now();
+  scrub_infop->scrub_start_stamp = ceph_clock_now(g_ceph_context);
   // right now we don't handle remote inodes
 }
 
@@ -4396,7 +4212,7 @@ int CInode::scrub_dirfrag_next(frag_t* out_dirfrag)
   while (i != scrub_infop->dirfrag_stamps.end()) {
     if (i->second.scrub_start_version < scrub_infop->scrub_start_version) {
       i->second.scrub_start_version = get_projected_version();
-      i->second.scrub_start_stamp = ceph_clock_now();
+      i->second.scrub_start_stamp = ceph_clock_now(g_ceph_context);
       *out_dirfrag = i->first;
       dout(20) << " return frag " << *out_dirfrag << dendl;
       return 0;
@@ -4475,12 +4291,7 @@ void CInode::scrub_finished(MDSInternalContextBase **c) {
   if (scrub_infop->header->get_origin() == this) {
     // We are at the point that a tagging scrub was initiated
     LogChannelRef clog = mdcache->mds->clog;
-    if (scrub_infop->header->get_tag().empty()) {
-      clog->info() << "scrub complete";
-    } else {
-      clog->info() << "scrub complete with tag '"
-                   << scrub_infop->header->get_tag() << "'";
-    }
+    clog->info() << "scrub complete with tag '" << scrub_infop->header->get_tag() << "'";
   }
 }
 
@@ -4495,94 +4306,3 @@ int64_t CInode::get_backtrace_pool() const
     return inode.layout.pool_id;
   }
 }
-
-void CInode::maybe_export_pin(bool update)
-{
-  if (!g_conf->mds_bal_export_pin)
-    return;
-  if (!is_dir() || !is_normal())
-    return;
-
-  mds_rank_t export_pin = get_export_pin(false);
-  if (export_pin == MDS_RANK_NONE && !update)
-    return;
-
-  if (state_test(CInode::STATE_QUEUEDEXPORTPIN))
-    return;
-
-  bool queue = false;
-  for (auto p = dirfrags.begin(); p != dirfrags.end(); p++) {
-    CDir *dir = p->second;
-    if (!dir->is_auth())
-      continue;
-    if (export_pin != MDS_RANK_NONE) {
-      if (dir->is_subtree_root()) {
-	// set auxsubtree bit or export it
-	if (!dir->state_test(CDir::STATE_AUXSUBTREE) ||
-	    export_pin != dir->get_dir_auth().first)
-	  queue = true;
-      } else {
-	// create aux subtree or export it
-	queue = true;
-      }
-    } else {
-      // clear aux subtrees ?
-      queue = dir->state_test(CDir::STATE_AUXSUBTREE);
-    }
-    if (queue) {
-      state_set(CInode::STATE_QUEUEDEXPORTPIN);
-      mdcache->export_pin_queue.insert(this);
-      break;
-    }
-  }
-}
-
-void CInode::set_export_pin(mds_rank_t rank)
-{
-  assert(is_dir());
-  assert(is_projected());
-  get_projected_inode()->export_pin = rank;
-  maybe_export_pin(true);
-}
-
-mds_rank_t CInode::get_export_pin(bool inherit) const
-{
-  /* An inode that is export pinned may not necessarily be a subtree root, we
-   * need to traverse the parents. A base or system inode cannot be pinned.
-   * N.B. inodes not yet linked into a dir (i.e. anonymous inodes) will not
-   * have a parent yet.
-   */
-  const CInode *in = this;
-  while (true) {
-    if (in->is_system())
-      break;
-    const CDentry *pdn = in->get_projected_parent_dn();
-    if (!pdn)
-      break;
-    const inode_t *pi = in->get_projected_inode();
-    // ignore export pin for unlinked directory
-    if (pi->nlink == 0)
-      break;
-    if (pi->export_pin >= 0)
-      return pi->export_pin;
-
-    if (!inherit)
-      break;
-    in = pdn->get_dir()->inode;
-  }
-  return MDS_RANK_NONE;
-}
-
-bool CInode::is_exportable(mds_rank_t dest) const
-{
-  mds_rank_t pin = get_export_pin();
-  if (pin == dest) {
-    return true;
-  } else if (pin >= 0) {
-    return false;
-  } else {
-    return true;
-  }
-}
-
-MEMPOOL_DEFINE_OBJECT_FACTORY(CInode, co_inode, mds_co);

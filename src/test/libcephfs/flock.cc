@@ -20,7 +20,7 @@
 
 #include "include/cephfs/libcephfs.h"
 #include <errno.h>
-#include <fcntl.h>
+#include <sys/fcntl.h>
 #include <unistd.h>
 #include <sys/file.h>
 #include <sys/types.h>

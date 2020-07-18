@@ -13,15 +13,9 @@
 #include "common/Timer.h"
 #include "include/rados/librados.hpp"
 #include "types.h"
-#include "tools/rbd_mirror/service_daemon/Types.h"
-#include <unordered_map>
-
-namespace librbd { struct ImageCtx; }
 
 namespace rbd {
 namespace mirror {
-
-template <typename> class ServiceDaemon;
 
 /**
  * Tracks mirroring configuration for pools in a single
@@ -33,8 +27,7 @@ public:
   typedef std::map<int64_t, Peers>  PoolPeers;
   typedef std::set<std::string> PoolNames;
 
-  ClusterWatcher(RadosRef cluster, Mutex &lock,
-                 ServiceDaemon<librbd::ImageCtx>* service_daemon);
+  ClusterWatcher(RadosRef cluster, Mutex &lock);
   ~ClusterWatcher() = default;
   ClusterWatcher(const ClusterWatcher&) = delete;
   ClusterWatcher& operator=(const ClusterWatcher&) = delete;
@@ -42,16 +35,13 @@ public:
   // Caller controls frequency of calls
   void refresh_pools();
   const PoolPeers& get_pool_peers() const;
+  const PoolNames& get_pool_names() const;
 
 private:
-  typedef std::unordered_map<int64_t, service_daemon::CalloutId> ServicePools;
-
-  RadosRef m_cluster;
   Mutex &m_lock;
-  ServiceDaemon<librbd::ImageCtx>* m_service_daemon;
-
-  ServicePools m_service_pools;
+  RadosRef m_cluster;
   PoolPeers m_pool_peers;
+  PoolNames m_pool_names;
 
   void read_pool_peers(PoolPeers *pool_peers, PoolNames *pool_names);
 };

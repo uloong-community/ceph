@@ -1,11 +1,9 @@
 tasks:
 - rbd_fio:
     client.0:
-       fio-io-size: 100%
+       fio-io-size: 90%
        formats: [2]
-       features: [[layering,exclusive-lock]]
-       io-engine: libaio
+       features: [[layering]]
+       io-engine: sync
        rw: randrw
-       bs: 1024
-       io-depth: 256
        runtime: 1200

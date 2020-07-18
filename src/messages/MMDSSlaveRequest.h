@@ -80,13 +80,13 @@ class MMDSSlaveRequest : public Message {
 
     case OP_DROPLOCKS: return "drop_locks";
 
-    case OP_RENAMENOTIFY: return "rename_notify";
+    case OP_RENAMENOTIFY: return "reame_notify";
     case OP_RENAMENOTIFYACK: return "rename_notify_ack";
 
     case OP_ABORT: return "abort";
       //case OP_COMMIT: return "commit";
 
-    default: ceph_abort(); return 0;
+    default: assert(0); return 0;
     }
   }
 
@@ -96,12 +96,10 @@ class MMDSSlaveRequest : public Message {
   __s16 op;
   __u16 flags;
 
-  static const unsigned FLAG_NONBLOCK	=	1<<0;
-  static const unsigned FLAG_WOULDBLOCK	=	1<<1;
-  static const unsigned FLAG_NOTJOURNALED =	1<<2;
-  static const unsigned FLAG_EROFS =		1<<3;
-  static const unsigned FLAG_ABORT =		1<<4;
-  static const unsigned FLAG_INTERRUPTED =	1<<5;
+  static const unsigned FLAG_NONBLOCK	= 1;
+  static const unsigned FLAG_WOULDBLOCK	= 2;
+  static const unsigned FLAG_NOTJOURNALED = 4;
+  static const unsigned FLAG_EROFS = 8;
 
   // for locking
   __u16 lock_type;  // lock object type
@@ -118,7 +116,6 @@ class MMDSSlaveRequest : public Message {
   bufferlist inode_export;
   version_t inode_export_v;
   bufferlist srci_replica;
-  mds_rank_t srcdn_auth;
   utime_t op_stamp;
 
   bufferlist stray;  // stray dir + dentry
@@ -142,10 +139,6 @@ public:
   bool is_not_journaled() { return (flags & FLAG_NOTJOURNALED); }
   void mark_error_rofs() { flags |= FLAG_EROFS; }
   bool is_error_rofs() { return (flags & FLAG_EROFS); }
-  bool is_abort() { return (flags & FLAG_ABORT); }
-  void mark_abort() { flags |= FLAG_ABORT; }
-  bool is_interrupted() { return (flags & FLAG_INTERRUPTED); }
-  void mark_interrupted() { flags |= FLAG_INTERRUPTED; }
 
   void set_lock_type(int t) { lock_type = t; }
 
@@ -155,12 +148,12 @@ public:
   MMDSSlaveRequest(metareqid_t ri, __u32 att, int o) : 
     Message(MSG_MDS_SLAVE_REQUEST),
     reqid(ri), attempt(att), op(o), flags(0), lock_type(0),
-    inode_export_v(0), srcdn_auth(MDS_RANK_NONE) { }
+    inode_export_v(0) { }
 private:
-  ~MMDSSlaveRequest() override {}
+  ~MMDSSlaveRequest() {}
 
 public:
-  void encode_payload(uint64_t features) override {
+  void encode_payload(uint64_t features) {
     ::encode(reqid, payload);
     ::encode(attempt, payload);
     ::encode(op, payload);
@@ -174,11 +167,10 @@ public:
     ::encode(op_stamp, payload);
     ::encode(inode_export, payload);
     ::encode(inode_export_v, payload);
-    ::encode(srcdn_auth, payload);
     ::encode(srci_replica, payload);
     ::encode(stray, payload);
   }
-  void decode_payload() override {
+  void decode_payload() {
     bufferlist::iterator p = payload.begin();
     ::decode(reqid, p);
     ::decode(attempt, p);
@@ -193,13 +185,12 @@ public:
     ::decode(op_stamp, p);
     ::decode(inode_export, p);
     ::decode(inode_export_v, p);
-    ::decode(srcdn_auth, p);
     ::decode(srci_replica, p);
     ::decode(stray, p);
   }
 
-  const char *get_type_name() const override { return "slave_request"; }
-  void print(ostream& out) const override {
+  const char *get_type_name() const { return "slave_request"; }
+  void print(ostream& out) const {
     out << "slave_request(" << reqid
 	<< "." << attempt
 	<< " " << get_opname(op) 

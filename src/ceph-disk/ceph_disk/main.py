@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 #
-# Copyright (C) 2015, 2016, 2017 Red Hat <contact@redhat.com>
+# Copyright (C) 2015, 2016 Red Hat <contact@redhat.com>
 # Copyright (C) 2014 Inktank <info@inktank.com>
 # Copyright (C) 2014 Cloudwatt <libre.licensing@cloudwatt.com>
 # Copyright (C) 2014 Catalyst.net Ltd
@@ -24,7 +24,6 @@ import argparse
 import base64
 import errno
 import fcntl
-import functools
 import json
 import logging
 import os
@@ -37,7 +36,6 @@ import tempfile
 import uuid
 import time
 import shlex
-import shutil
 import pwd
 import grp
 import textwrap
@@ -60,16 +58,6 @@ PTYPE = {
             'ready': 'cafecafe-9b03-4f30-b4c6-b4b80ceff106',
             'tobe': 'cafecafe-9b03-4f30-b4c6-b4b80ceff106',
         },
-        'block.db': {
-            # identical because creating a block is atomic
-            'ready': '30cd0809-c2b2-499c-8879-2d6b78529876',
-            'tobe': '30cd0809-c2b2-499c-8879-2d6b785292be',
-        },
-        'block.wal': {
-            # identical because creating a block is atomic
-            'ready': '5ce17fce-4087-4169-b7ff-056cc58473f9',
-            'tobe': '5ce17fce-4087-4169-b7ff-056cc58472be',
-        },
         'osd': {
             'ready': '4fbd7e29-9d25-41b8-afd0-062c0ceff05d',
             'tobe': '89c57f98-2fe5-4dc0-89c1-f3ad0ceff2be',
@@ -88,14 +76,6 @@ PTYPE = {
             'ready': 'cafecafe-9b03-4f30-b4c6-35865ceff106',
             'tobe': '89c57f98-2fe5-4dc0-89c1-35865ceff2be',
         },
-        'block.db': {
-            'ready': '166418da-c469-4022-adf4-b30afd37f176',
-            'tobe': '7521c784-4626-4260-bc8d-ba77a0f5f2be',
-        },
-        'block.wal': {
-            'ready': '86a32090-3647-40b9-bbbd-38d8c573aa86',
-            'tobe': '92dad30f-175b-4d40-a5b0-5c0a258b42be',
-        },
         'osd': {
             'ready': '4fbd7e29-9d25-41b8-afd0-35865ceff05d',
             'tobe': '89c57f98-2fe5-4dc0-89c1-5ec00ceff2be',
@@ -109,14 +89,6 @@ PTYPE = {
         'block': {
             'ready': 'cafecafe-9b03-4f30-b4c6-5ec00ceff106',
             'tobe': '89c57f98-2fe5-4dc0-89c1-35865ceff2be',
-        },
-        'block.db': {
-            'ready': '93b0052d-02d9-4d8a-a43b-33a3ee4dfbc3',
-            'tobe': '69d17c68-3e58-4399-aff0-b68265f2e2be',
-        },
-        'block.wal': {
-            'ready': '306e8683-4fe2-4330-b7c0-00a917c16966',
-            'tobe': 'f2d89683-a621-4063-964a-eb1f7863a2be',
         },
         'osd': {
             'ready': '4fbd7e29-9d25-41b8-afd0-5ec00ceff05d',
@@ -132,14 +104,6 @@ PTYPE = {
             'ready': 'cafecafe-8ae0-4982-bf9d-5a8d867af560',
             'tobe': 'cafecafe-8ae0-4982-bf9d-5a8d867af560',
         },
-        'block.db': {
-            'ready': 'ec6d6385-e346-45dc-be91-da2a7c8b3261',
-            'tobe': 'ec6d6385-e346-45dc-be91-da2a7c8b32be',
-        },
-        'block.wal': {
-            'ready': '01b41e1b-002a-453c-9f17-88793989ff8f',
-            'tobe': '01b41e1b-002a-453c-9f17-88793989f2be',
-        },
         'osd': {
             'ready': '4fbd7e29-8ae0-4982-bf9d-5a8d867af560',
             'tobe': '89c57f98-8ae0-4982-bf9d-5a8d867af560',
@@ -150,13 +114,6 @@ PTYPE = {
         },
     },
 }
-
-try:
-    # see https://bugs.python.org/issue23098
-    os.major(0x80002b00)
-except OverflowError:
-    os.major = lambda devid: ((devid >> 8) & 0xfff) | ((devid >> 32) & ~0xfff)
-    os.minor = lambda devid: (devid & 0xff) | ((devid >> 12) & ~0xff)
 
 
 class Ptype(object):
@@ -215,21 +172,8 @@ class Ptype(object):
         return False
 
 
+DEFAULT_FS_TYPE = 'xfs'
 SYSFS = '/sys'
-
-if platform.system() == 'FreeBSD':
-    FREEBSD = True
-    DEFAULT_FS_TYPE = 'zfs'
-    PROCDIR = '/compat/linux/proc'
-    # FreeBSD does not have blockdevices any more
-    BLOCKDIR = '/dev'
-    ROOTGROUP = 'wheel'
-else:
-    FREEBSD = False
-    DEFAULT_FS_TYPE = 'xfs'
-    PROCDIR = '/proc'
-    BLOCKDIR = '/sys/block'
-    ROOTGROUP = 'root'
 
 """
 OSD STATUS Definition
@@ -264,17 +208,12 @@ MKFS_ARGS = dict(
         '-f',
         '-i', 'size=2048',
     ],
-    zfs=[
-        '-o', 'atime=off'
-    ],
 )
 
 INIT_SYSTEMS = [
     'upstart',
     'sysvinit',
     'systemd',
-    'openrc',
-    'bsdrc',
     'auto',
     'none',
 ]
@@ -393,7 +332,7 @@ def is_systemd():
     """
     Detect whether systemd is running
     """
-    with open(PROCDIR + '/1/comm', 'r') as f:
+    with open('/proc/1/comm', 'r') as f:
         return 'systemd' in f.read()
 
 
@@ -468,12 +407,12 @@ def command(arguments, **kwargs):
     executable exists and raising a helpful error message
     if it does not.
 
-    .. note:: This should be the preferred way of calling ``subprocess.Popen``
+    .. note:: This should be the prefered way of calling ``subprocess.Popen``
     since it provides the caller with the safety net of making sure that
     executables *will* be found and will error nicely otherwise.
 
     This returns the output of the command and the return code of the
-    process in a tuple: (stdout, stderr, returncode).
+    process in a tuple: (output, returncode).
     """
 
     arguments = list(map(_bytes2str, _get_command_executable(arguments)))
@@ -547,35 +486,56 @@ def command_wait(process):
     return _bytes2str(out), _bytes2str(err), process.returncode
 
 
-def command_check_call(arguments, exit=False):
+def command_check_call(arguments):
     """
     Safely execute a ``subprocess.check_call`` call making sure that the
     executable exists and raising a helpful error message if it does not.
 
-    When ``exit`` is set to ``True`` this helper will do a clean (sans
-    traceback) system exit.
-    .. note:: This should be the preferred way of calling
+    .. note:: This should be the prefered way of calling
     ``subprocess.check_call`` since it provides the caller with the safety net
     of making sure that executables *will* be found and will error nicely
     otherwise.
     """
     arguments = _get_command_executable(arguments)
-    command = ' '.join(arguments)
-    LOG.info('Running command: %s', command)
-    try:
-        return subprocess.check_call(arguments)
-    except subprocess.CalledProcessError as error:
-        if exit:
-            if error.output:
-                LOG.error(error.output)
-            raise SystemExit(
-                "'{cmd}' failed with status code {returncode}".format(
-                    cmd=command,
-                    returncode=error.returncode,
-                )
-            )
-        raise
+    LOG.info('Running command: %s', ' '.join(arguments))
+    return subprocess.check_call(arguments)
 
+
+def platform_distro():
+    """
+    Returns a normalized, lower case string without any leading nor trailing
+    whitespace that represents the distribution name of the current machine.
+    """
+    distro = platform_information()[0] or ''
+    return distro.strip().lower()
+
+
+def platform_information():
+    distro, release, codename = platform.linux_distribution()
+    # this could be an empty string in Debian
+    if not codename and 'debian' in distro.lower():
+        debian_codenames = {
+            '8': 'jessie',
+            '7': 'wheezy',
+            '6': 'squeeze',
+        }
+        major_version = release.split('.')[0]
+        codename = debian_codenames.get(major_version, '')
+
+        # In order to support newer jessie/sid or wheezy/sid strings we test
+        # this if sid is buried in the minor, we should use sid anyway.
+        if not codename and '/' in release:
+            major, minor = release.split('/')
+            if minor == 'sid':
+                codename = minor
+            else:
+                codename = major
+
+    return (
+        str(distro).strip(),
+        str(release).strip(),
+        str(codename).strip()
+    )
 
 #
 # An alternative block_path implementation would be
@@ -607,8 +567,6 @@ def command_check_call(arguments, exit=False):
 
 
 def block_path(dev):
-    if FREEBSD:
-        return dev
     path = os.path.realpath(dev)
     rdev = os.stat(path).st_rdev
     (M, m) = (os.major(rdev), os.minor(rdev))
@@ -629,8 +587,6 @@ def is_mpath(dev):
     """
     True if the path is managed by multipath
     """
-    if FREEBSD:
-        return False
     uuid = get_dm_uuid(dev)
     return (uuid and
             (re.match('part\d+-mpath-', uuid) or
@@ -641,7 +597,7 @@ def get_dev_name(path):
     """
     get device name from path.  e.g.::
 
-        /dev/sda -> sda, /dev/cciss/c0d1 -> cciss!c0d1
+        /dev/sda -> sdas, /dev/cciss/c0d1 -> cciss!c0d1
 
     a device "name" is something like::
 
@@ -696,30 +652,6 @@ def get_dev_size(dev, size='megabytes'):
         os.close(fd)
 
 
-def stmode_is_diskdevice(dmode):
-    if stat.S_ISBLK(dmode):
-        return True
-    else:
-        # FreeBSD does not have block devices
-        # All disks are character devices
-        return FREEBSD and stat.S_ISCHR(dmode)
-
-
-def dev_is_diskdevice(dev):
-    dmode = os.stat(dev).st_mode
-    return stmode_is_diskdevice(dmode)
-
-
-def ldev_is_diskdevice(dev):
-    dmode = os.lstat(dev).st_mode
-    return stmode_is_diskdevice(dmode)
-
-
-def path_is_diskdevice(path):
-    dev = os.path.realpath(path)
-    return dev_is_diskdevice(dev)
-
-
 def get_partition_mpath(dev, pnum):
     part_re = "part{pnum}-mpath-".format(pnum=pnum)
     partitions = list_partitions_mpath(dev, part_re)
@@ -729,21 +661,6 @@ def get_partition_mpath(dev, pnum):
         return None
 
 
-def retry(on_error=Exception, max_tries=10, wait=0.2, backoff=0):
-    def wrapper(func):
-        @functools.wraps(func)
-        def repeat(*args, **kwargs):
-            for tries in range(max_tries - 1):
-                try:
-                    return func(*args, **kwargs)
-                except on_error:
-                    time.sleep(wait + backoff * tries)
-            return func(*args, **kwargs)
-        return repeat
-    return wrapper
-
-
-@retry(Error)
 def get_partition_dev(dev, pnum):
     """
     get the device name for a partition
@@ -755,46 +672,49 @@ def get_partition_dev(dev, pnum):
        sda 1 -> sda1
        cciss/c0d1 1 -> cciss!c0d1p1
     """
-    partname = None
-    error_msg = ""
-    if is_mpath(dev):
-        partname = get_partition_mpath(dev, pnum)
-    else:
-        name = get_dev_name(os.path.realpath(dev))
-        sys_entry = os.path.join(BLOCKDIR, name)
-        error_msg = " in %s" % sys_entry
-        for f in os.listdir(sys_entry):
-            if f.startswith(name) and f.endswith(str(pnum)):
-                # we want the shortest name that starts with the base name
-                # and ends with the partition number
-                if not partname or len(f) < len(partname):
-                    partname = f
-    if partname:
-        return get_dev_path(partname)
-    else:
-        raise Error('partition %d for %s does not appear to exist%s' %
-                    (pnum, dev, error_msg))
+    max_retry = 10
+    for retry in range(0, max_retry + 1):
+        partname = None
+        error_msg = ""
+        if is_mpath(dev):
+            partname = get_partition_mpath(dev, pnum)
+        else:
+            name = get_dev_name(os.path.realpath(dev))
+            sys_entry = os.path.join('/sys/block', name)
+            error_msg = " in %s" % sys_entry
+            for f in os.listdir(sys_entry):
+                if f.startswith(name) and f.endswith(str(pnum)):
+                    # we want the shortest name that starts with the base name
+                    # and ends with the partition number
+                    if not partname or len(f) < len(partname):
+                        partname = f
+        if partname:
+            if retry:
+                LOG.info('Found partition %d for %s after %d tries' %
+                         (pnum, dev, retry))
+            return get_dev_path(partname)
+        else:
+            if retry < max_retry:
+                LOG.info('Try %d/%d : partition %d for %s does not exist%s' %
+                         (retry + 1, max_retry, pnum, dev, error_msg))
+                time.sleep(.2)
+                continue
+            else:
+                raise Error('partition %d for %s does not appear to exist%s' %
+                            (pnum, dev, error_msg))
 
 
 def list_all_partitions():
     """
     Return a list of devices and partitions
     """
-    if not FREEBSD:
-        names = os.listdir(BLOCKDIR)
-        dev_part_list = {}
-        for name in names:
-            # /dev/fd0 may hang http://tracker.ceph.com/issues/6827
-            if re.match(r'^fd\d$', name):
-                continue
-            dev_part_list[name] = list_partitions(get_dev_path(name))
-    else:
-        with open(os.path.join(PROCDIR, "partitions")) as partitions:
-            for line in partitions:
-                columns = line.split()
-                if len(columns) >= 4:
-                    name = columns[3]
-                    dev_part_list[name] = list_partitions(get_dev_path(name))
+    names = os.listdir('/sys/block')
+    dev_part_list = {}
+    for name in names:
+        # /dev/fd0 may hang http://tracker.ceph.com/issues/6827
+        if re.match(r'^fd\d$', name):
+            continue
+        dev_part_list[name] = list_partitions(get_dev_path(name))
     return dev_part_list
 
 
@@ -836,7 +756,7 @@ def get_partition_base(dev):
     Get the base device for a partition
     """
     dev = os.path.realpath(dev)
-    if not ldev_is_diskdevice(dev):
+    if not stat.S_ISBLK(os.lstat(dev).st_mode):
         raise Error('not a block device', dev)
 
     name = get_dev_name(dev)
@@ -878,11 +798,11 @@ def is_partition(dev):
 
     dev = os.path.realpath(dev)
     st = os.lstat(dev)
-    if not stmode_is_diskdevice(st.st_mode):
+    if not stat.S_ISBLK(st.st_mode):
         raise Error('not a block device', dev)
 
     name = get_dev_name(dev)
-    if os.path.exists(os.path.join(BLOCKDIR, name)):
+    if os.path.exists(os.path.join('/sys/block', name)):
         return False
 
     # make sure it is a partition of something else
@@ -899,7 +819,7 @@ def is_mounted(dev):
     Check if the given device is mounted.
     """
     dev = os.path.realpath(dev)
-    with open(PROCDIR + '/mounts', 'rb') as proc_mounts:
+    with open('/proc/mounts', 'rb') as proc_mounts:
         for line in proc_mounts:
             fields = line.split()
             if len(fields) < 3:
@@ -1069,50 +989,30 @@ def allocate_osd_id(
     cluster,
     fsid,
     keyring,
-    path,
 ):
     """
-    Allocates an OSD id on the given cluster.
+    Accocates an OSD id on the given cluster.
 
     :raises: Error if the call to allocate the OSD id fails.
     :return: The allocated OSD id.
     """
-    lockbox_path = os.path.join(STATEDIR, 'osd-lockbox', fsid)
-    lockbox_osd_id = read_one_line(lockbox_path, 'whoami')
-    osd_keyring = os.path.join(path, 'keyring')
-    if lockbox_osd_id:
-        LOG.debug('Getting OSD id from Lockbox...')
-        osd_id = lockbox_osd_id
-        shutil.move(os.path.join(lockbox_path, 'osd_keyring'),
-                    osd_keyring)
-        path_set_context(osd_keyring)
-        os.unlink(os.path.join(lockbox_path, 'whoami'))
-        return osd_id
 
     LOG.debug('Allocating OSD id...')
-    secrets = Secrets()
     try:
-        wanttobe = read_one_line(path, 'wanttobe')
-        if os.path.exists(os.path.join(path, 'wanttobe')):
-            os.unlink(os.path.join(path, 'wanttobe'))
-        id_arg = wanttobe and [wanttobe] or []
-        osd_id = command_with_stdin(
-            [
+        osd_id = _check_output(
+            args=[
                 'ceph',
                 '--cluster', cluster,
                 '--name', 'client.bootstrap-osd',
                 '--keyring', keyring,
-                '-i', '-',
-                'osd', 'new',
+                'osd', 'create', '--concise',
                 fsid,
-            ] + id_arg,
-            secrets.get_json()
+            ],
         )
     except subprocess.CalledProcessError as e:
         raise Error('ceph osd create failed', e, e.output)
     osd_id = must_be_one_line(osd_id)
     check_osd_id(osd_id)
-    secrets.write_osd_keyring(osd_keyring, osd_id)
     return osd_id
 
 
@@ -1254,8 +1154,7 @@ def get_fsid(cluster):
     :return: The fsid or raises Error.
     """
     fsid = get_conf_with_default(cluster=cluster, variable='fsid')
-    # uuids from boost always default to 'the empty uuid'
-    if fsid == '00000000-0000-0000-0000-000000000000':
+    if fsid is None:
         raise Error('getting cluster uuid from configuration failed')
     return fsid.lower()
 
@@ -1370,15 +1269,27 @@ def _dmcrypt_map(
         rawdev,
     ] + cryptsetup_parameters
 
+    def run(args, stdin):
+        LOG.info(" ".join(args))
+        process = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
+        out, err = process.communicate(stdin)
+        LOG.debug(out)
+        LOG.error(err)
+        assert process.returncode == 0
+
     try:
         if luks:
             if format_dev:
-                command_with_stdin(luksFormat_args, key)
-            command_with_stdin(luksOpen_args, key)
+                run(luksFormat_args, key)
+            run(luksOpen_args, key)
         else:
             # Plain mode has no format function, nor any validation
             # that the key is correct.
-            command_with_stdin(create_args, key)
+            run(create_args, key)
         # set proper ownership of mapped device
         command_check_call(['chown', 'ceph:ceph', dev])
         return dev
@@ -1387,14 +1298,22 @@ def _dmcrypt_map(
         raise Error('unable to map device', rawdev, e)
 
 
-@retry(Error, max_tries=10, wait=0.5, backoff=1.0)
-def dmcrypt_unmap(_uuid):
+def dmcrypt_unmap(
+    _uuid
+):
     if not os.path.exists('/dev/mapper/' + _uuid):
         return
-    try:
-        command_check_call(['cryptsetup', 'remove', _uuid])
-    except subprocess.CalledProcessError as e:
-        raise Error('unable to unmap device', _uuid, e)
+    retries = 0
+    while True:
+        try:
+            command_check_call(['cryptsetup', 'remove', _uuid])
+            break
+        except subprocess.CalledProcessError as e:
+            if retries == 10:
+                raise Error('unable to unmap device', _uuid, e)
+            else:
+                time.sleep(0.5 + retries * 1.0)
+                retries += 1
 
 
 def mount(
@@ -1456,27 +1375,32 @@ def mount(
     return path
 
 
-@retry(UnmountError, max_tries=3, wait=0.5, backoff=1.0)
 def unmount(
     path,
-    do_rm=True,
 ):
     """
     Unmount and removes the given mount point.
     """
-    try:
-        LOG.debug('Unmounting %s', path)
-        command_check_call(
-            [
-                '/bin/umount',
-                '--',
-                path,
-            ],
-        )
-    except subprocess.CalledProcessError as e:
-        raise UnmountError(e)
-    if not do_rm:
-        return
+    retries = 0
+    while True:
+        try:
+            LOG.debug('Unmounting %s', path)
+            command_check_call(
+                [
+                    '/bin/umount',
+                    '--',
+                    path,
+                ],
+            )
+            break
+        except subprocess.CalledProcessError as e:
+            # on failure, retry 3 times with incremental backoff
+            if retries == 3:
+                raise UnmountError(e)
+            else:
+                time.sleep(0.5 + retries * 1.0)
+                retries += 1
+
     os.rmdir(path)
 
 
@@ -1590,55 +1514,15 @@ def update_partition(dev, description):
     command_check_call(['udevadm', 'settle', '--timeout=600'])
 
 
-def zap_linux(dev):
+def zap(dev):
+    """
+    Destroy the partition table and content of a given disk.
+    """
+    dev = os.path.realpath(dev)
+    dmode = os.stat(dev).st_mode
+    if not stat.S_ISBLK(dmode) or is_partition(dev):
+        raise Error('not full block device; cannot zap', dev)
     try:
-        # Thoroughly wipe all partitions of any traces of
-        # Filesystems or OSD Journals
-        #
-        # In addition we need to write 110M (read following comment for more
-        # details on the context of this magic number) of data to each
-        # partition to make sure that after re-creating the same partition
-        # there is no trace left of any previous Filesystem or OSD
-        # Journal
-
-        LOG.debug('Writing zeros to existing partitions on %s', dev)
-
-        for partname in list_partitions(dev):
-            partition = get_dev_path(partname)
-            command_check_call(
-                [
-                    'wipefs',
-                    '--all',
-                    partition,
-                ],
-            )
-
-            # for an typical bluestore device, it has
-            # 1. a 100M xfs data partition
-            # 2. a bluestore_block_size block partition
-            # 3. a bluestore_block_db_size block.db partition
-            # 4. a bluestore_block_wal_size block.wal partition
-            # so we need to wipe out the bits storing the bits storing
-            # bluestore's collections' meta information in that case to
-            # prevent OSD from comparing the meta data, like OSD id and fsid,
-            # stored on the device to be zapped with the oness passed in. here,
-            # we assume that the allocator of bluestore puts these meta data
-            # at the beginning of the block partition. without knowning the
-            # actual layout of the bluefs, we add extra 10M to be on the safe
-            # side. if this partition was formatted for a filesystem, 10MB
-            # would be more than enough to nuke its superblock.
-            count = min(PrepareBluestoreData.SPACE_SIZE + 10,
-                        get_dev_size(partition))
-            command_check_call(
-                [
-                    'dd',
-                    'if=/dev/zero',
-                    'of={path}'.format(path=partition),
-                    'bs=1M',
-                    'count={count}'.format(count=count),
-                ],
-            )
-
         LOG.debug('Zapping partition table on %s', dev)
 
         # try to wipe out any GPT partition table backups.  sgdisk
@@ -1666,40 +1550,11 @@ def zap_linux(dev):
                 dev,
             ],
         )
+
         update_partition(dev, 'zapped')
 
     except subprocess.CalledProcessError as e:
         raise Error(e)
-
-
-def zap_freebsd(dev):
-    try:
-        # For FreeBSD we just need to zap the partition.
-        command_check_call(
-            [
-                'gpart',
-                'destroy',
-                '-F',
-                dev,
-            ],
-        )
-
-    except subprocess.CalledProcessError as e:
-        raise Error(e)
-
-
-def zap(dev):
-    """
-    Destroy the partition table and content of a given disk.
-    """
-    dev = os.path.realpath(dev)
-    dmode = os.stat(dev).st_mode
-    if not stat.S_ISBLK(dmode) or is_partition(dev):
-        raise Error('not full block device; cannot zap', dev)
-    if FREEBSD:
-        zap_freebsd(dev)
-    else:
-        zap_linux(dev)
 
 
 def adjust_symlink(target, path):
@@ -1785,8 +1640,7 @@ class Device(object):
                 '--mbrtogpt',
                 '--',
                 self.path,
-            ],
-            exit=True
+            ]
         )
         update_partition(self.path, 'created')
         return num
@@ -1870,7 +1724,6 @@ class DevicePartition(object):
         return self.ptype_map[name]['ready']
 
     @staticmethod
-    @retry(OSError)
     def factory(path, dev, args):
         dmcrypt_type = CryptHelpers.get_dmcrypt_type(args)
         if ((path is not None and is_mpath(path)) or
@@ -1973,9 +1826,6 @@ class DevicePartitionCryptLuks(DevicePartitionCrypt):
 
 class Prepare(object):
 
-    def __init__(self, args):
-        self.args = args
-
     @staticmethod
     def parser():
         parser = argparse.ArgumentParser(add_help=False)
@@ -1996,15 +1846,6 @@ class Prepare(object):
             help='unique OSD uuid to assign this disk to',
         )
         parser.add_argument(
-            '--osd-id',
-            metavar='ID',
-            help='unique OSD id to assign this disk to',
-        )
-        parser.add_argument(
-            '--crush-device-class',
-            help='crush device class to assign this disk to',
-        )
-        parser.add_argument(
             '--dmcrypt',
             action='store_true', default=None,
             help='encrypt DATA and/or JOURNAL devices with dm-crypt',
@@ -2022,11 +1863,6 @@ class Prepare(object):
             default='{statedir}/bootstrap-osd/{cluster}.keyring',
             dest='prepare_key_template',
         )
-        parser.add_argument(
-            '--no-locking',
-            action='store_true', default=None,
-            help='let many prepare\'s run in parallel',
-        )
         return parser
 
     @staticmethod
@@ -2041,46 +1877,6 @@ class Prepare(object):
         parser = subparsers.add_parser(
             'prepare',
             parents=parents,
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            description=textwrap.fill(textwrap.dedent("""\
-            If the --bluestore argument is given, a bluestore objectstore
-            will be created.  If --filestore is provided, a legacy FileStore
-            objectstore will be created.  If neither is specified, we default
-            to BlueStore.
-
-            When an entire device is prepared for bluestore, two
-            partitions are created. The first partition is for metadata,
-            the second partition is for blocks that contain data.
-
-            Unless explicitly specified with --block.db or
-            --block.wal, the bluestore DB and WAL data is stored on
-            the main block device. For instance:
-
-                ceph-disk prepare --bluestore /dev/sdc
-
-            Will create
-
-                /dev/sdc1 for osd metadata
-                /dev/sdc2 for block, db, and wal data (the rest of the disk)
-
-
-            If either --block.db or --block.wal are specified to be
-            the same whole device, they will be created as partition
-            three and four respectively. For instance:
-
-                ceph-disk prepare --bluestore \\
-                      --block.db /dev/sdc \\
-                      --block.wal /dev/sdc \\
-                      /dev/sdc
-
-            Will create
-
-                /dev/sdc1 for osd metadata
-                /dev/sdc2 for block (the rest of the disk)
-                /dev/sdc3 for db
-                /dev/sdc4 for wal
-
-            """)),
             help='Prepare a directory or disk for a Ceph OSD',
         )
         parser.set_defaults(
@@ -2089,11 +1885,8 @@ class Prepare(object):
         return parser
 
     def prepare(self):
-        if self.args.no_locking:
-            self._prepare()
-        else:
-            with prepare_lock:
-                self._prepare()
+        with prepare_lock:
+            self.prepare_locked()
 
     @staticmethod
     def factory(args):
@@ -2110,7 +1903,6 @@ class Prepare(object):
 class PrepareFilestore(Prepare):
 
     def __init__(self, args):
-        super(PrepareFilestore, self).__init__(args)
         if args.dmcrypt:
             self.lockbox = Lockbox(args)
         self.data = PrepareFilestoreData(args)
@@ -2122,7 +1914,7 @@ class PrepareFilestore(Prepare):
             PrepareJournal.parser(),
         ]
 
-    def _prepare(self):
+    def prepare_locked(self):
         if self.data.args.dmcrypt:
             self.lockbox.prepare()
         self.data.prepare(self.journal)
@@ -2131,28 +1923,18 @@ class PrepareFilestore(Prepare):
 class PrepareBluestore(Prepare):
 
     def __init__(self, args):
-        super(PrepareBluestore, self).__init__(args)
         if args.dmcrypt:
             self.lockbox = Lockbox(args)
         self.data = PrepareBluestoreData(args)
         self.block = PrepareBluestoreBlock(args)
-        self.blockdb = PrepareBluestoreBlockDB(args)
-        self.blockwal = PrepareBluestoreBlockWAL(args)
 
     @staticmethod
     def parser():
         parser = argparse.ArgumentParser(add_help=False)
         parser.add_argument(
             '--bluestore',
-            dest='bluestore',
-            action='store_true', default=True,
+            action='store_true', default=None,
             help='bluestore objectstore',
-        )
-        parser.add_argument(
-            '--filestore',
-            dest='bluestore',
-            action='store_false',
-            help='filestore objectstore',
         )
         return parser
 
@@ -2161,25 +1943,17 @@ class PrepareBluestore(Prepare):
         return [
             PrepareBluestore.parser(),
             PrepareBluestoreBlock.parser(),
-            PrepareBluestoreBlockDB.parser(),
-            PrepareBluestoreBlockWAL.parser(),
         ]
 
-    def _prepare(self):
+    def prepare_locked(self):
         if self.data.args.dmcrypt:
             self.lockbox.prepare()
-        to_prepare_list = []
-        if getattr(self.data.args, 'block.db'):
-            to_prepare_list.append(self.blockdb)
-        if getattr(self.data.args, 'block.wal'):
-            to_prepare_list.append(self.blockwal)
-        to_prepare_list.append(self.block)
-        self.data.prepare(*to_prepare_list)
+        self.data.prepare(self.block)
 
 
 class Space(object):
 
-    NAMES = ('block', 'journal', 'block.db', 'block.wal')
+    NAMES = ('block', 'journal')
 
 
 class PrepareSpace(object):
@@ -2200,8 +1974,9 @@ class PrepareSpace(object):
     def set_type(self):
         name = self.name
         args = self.args
+        dmode = os.stat(args.data).st_mode
         if (self.wants_space() and
-                dev_is_diskdevice(args.data) and
+                stat.S_ISBLK(dmode) and
                 not is_partition(args.data) and
                 getattr(args, name) is None and
                 getattr(args, name + '_file') is None):
@@ -2224,7 +1999,7 @@ class PrepareSpace(object):
             return
 
         mode = os.stat(getattr(args, name)).st_mode
-        if stmode_is_diskdevice(mode):
+        if stat.S_ISBLK(mode):
             if getattr(args, name + '_file'):
                 raise Error('%s is not a regular file' % name.capitalize,
                             getattr(args, name))
@@ -2251,7 +2026,7 @@ class PrepareSpace(object):
         return self.type == self.DEVICE
 
     @staticmethod
-    def parser(name, positional=True):
+    def parser(name):
         parser = argparse.ArgumentParser(add_help=False)
         parser.add_argument(
             '--%s-uuid' % name,
@@ -2268,15 +2043,13 @@ class PrepareSpace(object):
             action='store_true', default=None,
             help='verify that %s is a block device' % name.upper(),
         )
-
-        if positional:
-            parser.add_argument(
-                name,
-                metavar=name.upper(),
-                nargs='?',
-                help=('path to OSD %s disk block device;' % name +
-                      ' leave out to store %s in file' % name),
-            )
+        parser.add_argument(
+            name,
+            metavar=name.upper(),
+            nargs='?',
+            help=('path to OSD %s disk block device;' % name +
+                  ' leave out to store %s in file' % name),
+        )
         return parser
 
     def wants_space(self):
@@ -2419,18 +2192,17 @@ class PrepareSpace(object):
             partition.format()
             partition.map()
 
-        command_check_call(
-            [
-                'sgdisk',
-                '--typecode={num}:{uuid}'.format(
-                    num=num,
-                    uuid=partition.ptype_for_name(self.name),
-                ),
-                '--',
-                getattr(self.args, self.name),
-            ],
-        )
-        update_partition(getattr(self.args, self.name), 'prepared')
+            command_check_call(
+                [
+                    'sgdisk',
+                    '--typecode={num}:{uuid}'.format(
+                        num=num,
+                        uuid=partition.ptype_for_name(self.name),
+                    ),
+                    '--',
+                    getattr(self.args, self.name),
+                ],
+            )
 
         LOG.debug('%s is GPT partition %s',
                   self.name.capitalize(),
@@ -2480,15 +2252,7 @@ class PrepareBluestoreBlock(PrepareSpace):
         super(PrepareBluestoreBlock, self).__init__(args)
 
     def get_space_size(self):
-        block_size = get_conf(
-            cluster=self.args.cluster,
-            variable='bluestore_block_size',
-        )
-
-        if block_size is None:
-            return 0  # get as much space as possible
-        else:
-            return int(block_size) / 1048576  # MB
+        return 0  # get as much space as possible
 
     def desired_partition_number(self):
         if self.args.block == self.args.data:
@@ -2500,89 +2264,6 @@ class PrepareBluestoreBlock(PrepareSpace):
     @staticmethod
     def parser():
         return PrepareSpace.parser('block')
-
-
-class PrepareBluestoreBlockDB(PrepareSpace):
-
-    def __init__(self, args):
-        self.name = 'block.db'
-        super(PrepareBluestoreBlockDB, self).__init__(args)
-
-    def get_space_size(self):
-        block_db_size = get_conf(
-            cluster=self.args.cluster,
-            variable='bluestore_block_db_size',
-        )
-
-        if block_db_size is None or int(block_db_size) == 0:
-            block_size = get_conf(
-                cluster=self.args.cluster,
-                variable='bluestore_block_size',
-            )
-            if block_size is None:
-                return 1024  # MB
-            size = int(block_size) / 100 / 1048576
-            return max(size, 1024)  # MB
-        else:
-            return int(block_db_size) / 1048576  # MB
-
-    def desired_partition_number(self):
-        if getattr(self.args, 'block.db') == self.args.data:
-            num = 3
-        else:
-            num = 0
-        return num
-
-    def wants_space(self):
-        return False
-
-    @staticmethod
-    def parser():
-        parser = PrepareSpace.parser('block.db', positional=False)
-        parser.add_argument(
-            '--block.db',
-            metavar='BLOCKDB',
-            help='path to the device or file for bluestore block.db',
-        )
-        return parser
-
-
-class PrepareBluestoreBlockWAL(PrepareSpace):
-
-    def __init__(self, args):
-        self.name = 'block.wal'
-        super(PrepareBluestoreBlockWAL, self).__init__(args)
-
-    def get_space_size(self):
-        block_size = get_conf(
-            cluster=self.args.cluster,
-            variable='bluestore_block_wal_size',
-        )
-
-        if block_size is None:
-            return 576  # MB, default value
-        else:
-            return int(block_size) / 1048576  # MB
-
-    def desired_partition_number(self):
-        if getattr(self.args, 'block.wal') == self.args.data:
-            num = 4
-        else:
-            num = 0
-        return num
-
-    def wants_space(self):
-        return False
-
-    @staticmethod
-    def parser():
-        parser = PrepareSpace.parser('block.wal', positional=False)
-        parser.add_argument(
-            '--block.wal',
-            metavar='BLOCKWAL',
-            help='path to the device or file for bluestore block.wal',
-        )
-        return parser
 
 
 class CryptHelpers(object):
@@ -2647,60 +2328,6 @@ class CryptHelpers(object):
             return None
 
 
-class Secrets(object):
-
-    def __init__(self):
-        secret, stderr, ret = command(['ceph-authtool', '--gen-print-key'])
-        LOG.debug("stderr " + stderr)
-        assert ret == 0
-        self.keys = {
-            'cephx_secret': secret.strip(),
-        }
-
-    def write_osd_keyring(self, keyring, osd_id):
-        command_check_call(
-            [
-                'ceph-authtool', keyring,
-                '--create-keyring',
-                '--name', 'osd.' + str(osd_id),
-                '--add-key', self.keys['cephx_secret'],
-            ])
-        path_set_context(keyring)
-
-    def get_json(self):
-        return bytearray(json.dumps(self.keys), 'ascii')
-
-
-class LockboxSecrets(Secrets):
-
-    def __init__(self, args):
-        super(LockboxSecrets, self).__init__()
-
-        key_size = CryptHelpers.get_dmcrypt_keysize(args)
-        key = open('/dev/urandom', 'rb').read(key_size / 8)
-        base64_key = base64.b64encode(key).decode('ascii')
-
-        secret, stderr, ret = command(['ceph-authtool', '--gen-print-key'])
-        LOG.debug("stderr " + stderr)
-        assert ret == 0
-
-        self.keys.update({
-            'dmcrypt_key': base64_key,
-            'cephx_lockbox_secret': secret.strip(),
-        })
-
-    def write_lockbox_keyring(self, path, osd_uuid):
-        keyring = os.path.join(path, 'keyring')
-        command_check_call(
-            [
-                'ceph-authtool', keyring,
-                '--create-keyring',
-                '--name', 'client.osd-lockbox.' + osd_uuid,
-                '--add-key', self.keys['cephx_lockbox_secret'],
-            ])
-        path_set_context(keyring)
-
-
 class Lockbox(object):
 
     def __init__(self, args):
@@ -2730,7 +2357,7 @@ class Lockbox(object):
 
     def create_partition(self):
         self.device = Device.factory(self.args.lockbox, argparse.Namespace())
-        partition_number = 5
+        partition_number = 3
         self.device.create_partition(uuid=self.args.lockbox_uuid,
                                      name='lockbox',
                                      num=partition_number,
@@ -2754,28 +2381,43 @@ class Lockbox(object):
             self.partition = self.create_partition()
 
     def create_key(self):
+        key_size = CryptHelpers.get_dmcrypt_keysize(self.args)
+        key = open('/dev/urandom', 'rb').read(key_size / 8)
+        base64_key = base64.b64encode(key)
         cluster = self.args.cluster
         bootstrap = self.args.prepare_key_template.format(cluster=cluster,
                                                           statedir=STATEDIR)
-        path = self.get_mount_point()
-        secrets = LockboxSecrets(self.args)
-        id_arg = self.args.osd_id and [self.args.osd_id] or []
-        osd_id = command_with_stdin(
+        command_with_stdin(
             [
                 'ceph',
                 '--cluster', cluster,
                 '--name', 'client.bootstrap-osd',
                 '--keyring', bootstrap,
                 '-i', '-',
-                'osd', 'new', self.args.osd_uuid,
-            ] + id_arg,
-            secrets.get_json()
+                'config-key',
+                'put',
+                'dm-crypt/osd/' + self.args.osd_uuid + '/luks',
+            ],
+            base64_key
         )
-        secrets.write_lockbox_keyring(path, self.args.osd_uuid)
-        osd_id = must_be_one_line(osd_id)
-        check_osd_id(osd_id)
-        write_one_line(path, 'whoami', osd_id)
-        secrets.write_osd_keyring(os.path.join(path, 'osd_keyring'), osd_id)
+        keyring, stderr, ret = command(
+            [
+                'ceph',
+                '--cluster', cluster,
+                '--name', 'client.bootstrap-osd',
+                '--keyring', bootstrap,
+                'auth',
+                'get-or-create',
+                'client.osd-lockbox.' + self.args.osd_uuid,
+                'mon',
+                ('allow command "config-key get" with key="dm-crypt/osd/' +
+                 self.args.osd_uuid + '/luks"'),
+            ],
+        )
+        LOG.debug("stderr " + stderr)
+        assert ret == 0
+        path = self.get_mount_point()
+        open(os.path.join(path, 'keyring'), 'w').write(keyring)
         write_one_line(path, 'key-management-mode', KEY_MANAGEMENT_MODE_V1)
 
     def symlink_spaces(self, path):
@@ -2881,7 +2523,7 @@ class PrepareData(object):
 
         if stat.S_ISDIR(dmode):
             self.type = self.FILE
-        elif stmode_is_diskdevice(dmode):
+        elif stat.S_ISBLK(dmode):
             self.type = self.DEVICE
         else:
             raise Error('not a dir or block device', self.args.data)
@@ -2936,11 +2578,6 @@ class PrepareData(object):
 
         write_one_line(path, 'ceph_fsid', self.args.cluster_uuid)
         write_one_line(path, 'fsid', self.args.osd_uuid)
-        if self.args.osd_id:
-            write_one_line(path, 'wanttobe', self.args.osd_id)
-        if self.args.crush_device_class:
-            write_one_line(path, 'crush_device_class',
-                           self.args.crush_device_class)
         write_one_line(path, 'magic', CEPH_OSD_ONDISK_MAGIC)
 
         for to_prepare in to_prepare_list:
@@ -3062,9 +2699,12 @@ class PrepareData(object):
                 '--',
                 partition.get_dev(),
             ])
-            LOG.debug('Creating %s fs on %s',
-                      self.args.fs_type, partition.get_dev())
-            command_check_call(args, exit=True)
+            try:
+                LOG.debug('Creating %s fs on %s',
+                          self.args.fs_type, partition.get_dev())
+                command_check_call(args)
+            except subprocess.CalledProcessError as e:
+                raise Error(e)
 
             path = mount(dev=partition.get_dev(),
                          fstype=self.args.fs_type,
@@ -3080,16 +2720,18 @@ class PrepareData(object):
                 partition.unmap()
 
         if not is_partition(self.args.data):
-            command_check_call(
-                [
-                    'sgdisk',
-                    '--typecode=%d:%s' % (partition.get_partition_number(),
-                                          partition.ptype_for_name('osd')),
-                    '--',
-                    self.args.data,
-                ],
-                exit=True,
-            )
+            try:
+                command_check_call(
+                    [
+                        'sgdisk',
+                        '--typecode=%d:%s' % (partition.get_partition_number(),
+                                              partition.ptype_for_name('osd')),
+                        '--',
+                        self.args.data,
+                    ],
+                )
+            except subprocess.CalledProcessError as e:
+                raise Error(e)
             update_partition(self.args.data, 'prepared')
             command_check_call(['udevadm', 'trigger',
                                 '--action=add',
@@ -3109,17 +2751,11 @@ class PrepareFilestoreData(PrepareData):
         self.set_data_partition()
         self.populate_data_path_device(*to_prepare_list)
 
-    def populate_data_path(self, path, *to_prepare_list):
-        super(PrepareFilestoreData, self).populate_data_path(path,
-                                                             *to_prepare_list)
-        write_one_line(path, 'type', 'filestore')
-
 
 class PrepareBluestoreData(PrepareData):
-    SPACE_SIZE = 100
 
     def get_space_size(self):
-        return self.SPACE_SIZE  # MB
+        return 100  # MB
 
     def prepare_device(self, *to_prepare_list):
         super(PrepareBluestoreData, self).prepare_device(*to_prepare_list)
@@ -3132,6 +2768,36 @@ class PrepareBluestoreData(PrepareData):
         super(PrepareBluestoreData, self).populate_data_path(path,
                                                              *to_prepare_list)
         write_one_line(path, 'type', 'bluestore')
+
+
+#
+# Temporary workaround: if ceph-osd --mkfs does not
+# complete within 5 minutes, assume it is blocked
+# because of http://tracker.ceph.com/issues/13522
+# and retry a few times.
+#
+# Remove this function calls with command_check_call
+# when http://tracker.ceph.com/issues/13522 is fixed
+#
+def ceph_osd_mkfs(arguments):
+    timeout = _get_command_executable(['timeout'])
+    mkfs_ok = False
+    error = 'unknown error'
+    for delay in os.environ.get('CEPH_OSD_MKFS_DELAYS',
+                                '300 300 300 300 300').split():
+        try:
+            _check_output(timeout + [delay] + arguments)
+            mkfs_ok = True
+            break
+        except subprocess.CalledProcessError as e:
+            error = e.output
+            if e.returncode == 124:  # timeout fired, retry
+                LOG.debug('%s timed out : %s (retry)'
+                          % (str(arguments), error))
+            else:
+                break
+    if not mkfs_ok:
+        raise Error('%s failed : %s' % (str(arguments), error))
 
 
 def mkfs(
@@ -3155,36 +2821,77 @@ def mkfs(
     osd_type = read_one_line(path, 'type')
 
     if osd_type == 'bluestore':
-        command_check_call(
+        ceph_osd_mkfs(
             [
                 'ceph-osd',
                 '--cluster', cluster,
                 '--mkfs',
+                '--mkkey',
                 '-i', osd_id,
                 '--monmap', monmap,
                 '--osd-data', path,
                 '--osd-uuid', fsid,
-                '--setuser', get_ceph_user(),
-                '--setgroup', get_ceph_group(),
-            ],
-        )
-    elif osd_type == 'filestore':
-        command_check_call(
-            [
-                'ceph-osd',
-                '--cluster', cluster,
-                '--mkfs',
-                '-i', osd_id,
-                '--monmap', monmap,
-                '--osd-data', path,
-                '--osd-journal', os.path.join(path, 'journal'),
-                '--osd-uuid', fsid,
+                '--keyring', os.path.join(path, 'keyring'),
                 '--setuser', get_ceph_user(),
                 '--setgroup', get_ceph_group(),
             ],
         )
     else:
-        raise Error('unrecognized objectstore type %s' % osd_type)
+        ceph_osd_mkfs(
+            [
+                'ceph-osd',
+                '--cluster', cluster,
+                '--mkfs',
+                '--mkkey',
+                '-i', osd_id,
+                '--monmap', monmap,
+                '--osd-data', path,
+                '--osd-journal', os.path.join(path, 'journal'),
+                '--osd-uuid', fsid,
+                '--keyring', os.path.join(path, 'keyring'),
+                '--setuser', get_ceph_user(),
+                '--setgroup', get_ceph_group(),
+            ],
+        )
+
+
+def auth_key(
+    path,
+    cluster,
+    osd_id,
+    keyring,
+):
+    try:
+        # try dumpling+ cap scheme
+        command_check_call(
+            [
+                'ceph',
+                '--cluster', cluster,
+                '--name', 'client.bootstrap-osd',
+                '--keyring', keyring,
+                'auth', 'add', 'osd.{osd_id}'.format(osd_id=osd_id),
+                '-i', os.path.join(path, 'keyring'),
+                'osd', 'allow *',
+                'mon', 'allow profile osd',
+            ],
+        )
+    except subprocess.CalledProcessError as err:
+        if err.returncode == errno.EINVAL:
+            # try old cap scheme
+            command_check_call(
+                [
+                    'ceph',
+                    '--cluster', cluster,
+                    '--name', 'client.bootstrap-osd',
+                    '--keyring', keyring,
+                    'auth', 'add', 'osd.{osd_id}'.format(osd_id=osd_id),
+                    '-i', os.path.join(path, 'keyring'),
+                    'osd', 'allow *',
+                    'mon', 'allow rwx',
+                ],
+            )
+        else:
+            raise
 
 
 def get_mount_point(cluster, osd_id):
@@ -3265,7 +2972,7 @@ def systemd_start(
     osd_id,
 ):
     systemd_disable(path, osd_id)
-    if os.path.ismount(path):
+    if is_mounted(path):
         style = ['--runtime']
     else:
         style = []
@@ -3343,31 +3050,9 @@ def start_daemon(
             )
         elif os.path.exists(os.path.join(path, 'systemd')):
             systemd_start(path, osd_id)
-        elif os.path.exists(os.path.join(path, 'openrc')):
-            base_script = '/etc/init.d/ceph-osd'
-            osd_script = '{base}.{osd_id}'.format(
-                base=base_script,
-                osd_id=osd_id
-            )
-            if not os.path.exists(osd_script):
-                os.symlink(base_script, osd_script)
-            command_check_call(
-                [
-                    osd_script,
-                    'start',
-                ],
-            )
-        elif os.path.exists(os.path.join(path, 'bsdrc')):
-            command_check_call(
-                [
-                    '/usr/sbin/service', 'ceph', 'start',
-                    'osd.{osd_id}'.format(osd_id=osd_id),
-                ],
-            )
         else:
-            raise Error('{cluster} osd.{osd_id} '
-                        'is not tagged with an init system'
-                        .format(
+            raise Error('{cluster} osd.{osd_id} is not tagged '
+                        'with an init system'.format(
                             cluster=cluster,
                             osd_id=osd_id,
                         ))
@@ -3409,49 +3094,27 @@ def stop_daemon(
             )
         elif os.path.exists(os.path.join(path, 'systemd')):
             systemd_stop(path, osd_id)
-        elif os.path.exists(os.path.join(path, 'openrc')):
-            command_check_call(
-                [
-                    '/etc/init.d/ceph-osd.{osd_id}'.format(osd_id=osd_id),
-                    'stop',
-                ],
-            )
-        elif os.path.exists(os.path.join(path, 'bsdrc')):
-            command_check_call(
-                [
-                    '/usr/local/etc/rc.d/ceph stop osd.{osd_id}'
-                    .format(osd_id=osd_id),
-                ],
-            )
         else:
-            raise Error('{cluster} osd.{osd_id} '
-                        'is not tagged with an init system'
-                        .format(cluster=cluster, osd_id=osd_id))
+            raise Error('{cluster} osd.{osd_id} is not tagged with an init '
+                        ' system'.format(cluster=cluster, osd_id=osd_id))
     except subprocess.CalledProcessError as e:
         raise Error('ceph osd stop failed', e)
 
 
-def detect_fstype(dev):
-    if FREEBSD:
-        fstype = _check_output(
-            args=[
-                'fstyp',
-                '-u',
-                dev,
-            ],
-        )
-    else:
-        fstype = _check_output(
-            args=[
-                '/sbin/blkid',
-                # we don't want stale cached results
-                '-p',
-                '-s', 'TYPE',
-                '-o', 'value',
-                '--',
-                dev,
-            ],
-        )
+def detect_fstype(
+    dev,
+):
+    fstype = _check_output(
+        args=[
+            '/sbin/blkid',
+            # we don't want stale cached results
+            '-p',
+            '-s', 'TYPE',
+            '-o', 'value',
+            '--',
+            dev,
+        ],
+    )
     fstype = must_be_one_line(fstype)
     return fstype
 
@@ -3700,7 +3363,6 @@ def activate(
             cluster=cluster,
             fsid=fsid,
             keyring=keyring,
-            path=path,
         )
         write_one_line(path, 'whoami', osd_id)
     LOG.debug('OSD id is %s', osd_id)
@@ -3741,6 +3403,13 @@ def activate(
                 pass
 
     if not os.path.exists(os.path.join(path, 'active')):
+        LOG.debug('Authorizing OSD key...')
+        auth_key(
+            path=path,
+            cluster=cluster,
+            osd_id=osd_id,
+            keyring=keyring,
+        )
         write_one_line(path, 'active', 'ok')
     LOG.debug('%s osd.%s data dir is ready at %s', cluster, osd_id, path)
     return (osd_id, cluster)
@@ -3760,7 +3429,7 @@ def main_activate(args):
 
     with activate_lock:
         mode = os.stat(args.path).st_mode
-        if stmode_is_diskdevice(mode):
+        if stat.S_ISBLK(mode):
             if (is_partition(args.path) and
                     (get_partition_type(args.path) ==
                      PTYPE['mpath']['osd']['ready']) and
@@ -3776,20 +3445,6 @@ def main_activate(args):
                 reactivate=args.reactivate,
             )
             osd_data = get_mount_point(cluster, osd_id)
-
-            args.cluster = cluster
-            if args.dmcrypt:
-                for name in Space.NAMES:
-                    # Check if encrypted device in journal
-                    dev_path = os.path.join(osd_data, name + '_dmcrypt')
-                    if not os.path.exists(dev_path):
-                        continue
-                    partition = DevicePartition.factory(
-                        path=None,
-                        dev=dev_path,
-                        args=args)
-                    partition.rawdev = args.path
-                    partition.map()
 
         elif stat.S_ISDIR(mode):
             (cluster, osd_id) = activate_dir(
@@ -3978,7 +3633,7 @@ def main_deactivate_locked(args):
         with open(os.path.join(mounted_path, 'deactive'), 'w'):
             path_set_context(os.path.join(mounted_path, 'deactive'))
 
-    unmount(mounted_path, do_rm=not args.once)
+    unmount(mounted_path)
     LOG.info("Umount `%s` successfully.", mounted_path)
 
     if dmcrypt:
@@ -3993,7 +3648,52 @@ def main_deactivate_locked(args):
 ###########################
 
 
+def _remove_from_crush_map(cluster, osd_id):
+    LOG.info("Prepare to remove osd.%s from crush map..." % osd_id)
+    command([
+        'ceph',
+        'osd',
+        'crush',
+        'remove',
+        'osd.%s' % osd_id,
+    ])
+
+
+def _delete_osd_auth_key(cluster, osd_id):
+    LOG.info("Prepare to delete osd.%s cephx key..." % osd_id)
+    command([
+        'ceph',
+        'auth',
+        'del',
+        'osd.%s' % osd_id,
+    ])
+
+
+def _deallocate_osd_id(cluster, osd_id):
+    LOG.info("Prepare to deallocate the osd-id: %s..." % osd_id)
+    command([
+        'ceph',
+        'osd',
+        'rm',
+        '%s' % osd_id,
+    ])
+
+
 def _remove_lockbox(uuid, cluster):
+    command([
+        'ceph',
+        '--cluster', cluster,
+        'auth',
+        'del',
+        'client.osd-lockbox.' + uuid,
+    ])
+    command([
+        'ceph',
+        '--cluster', cluster,
+        'config-key',
+        'del',
+        'dm-crypt/osd/' + uuid + '/luks',
+    ])
     lockbox = os.path.join(STATEDIR, 'osd-lockbox')
     if not os.path.exists(lockbox):
         return
@@ -4073,18 +3773,14 @@ def main_destroy_locked(args):
         raise Error("Could not destroy the active osd. (osd-id: %s)" %
                     osd_id)
 
-    if args.purge:
-        action = 'purge'
-    else:
-        action = 'destroy'
-    LOG.info("Prepare to %s osd.%s" % (action, osd_id))
-    command([
-        'ceph',
-        'osd',
-        action,
-        'osd.%s' % osd_id,
-        '--yes-i-really-mean-it',
-    ])
+    # Remove OSD from crush map
+    _remove_from_crush_map(args.cluster, osd_id)
+
+    # Remove OSD cephx key
+    _delete_osd_auth_key(args.cluster, osd_id)
+
+    # Deallocate OSD ID
+    _deallocate_osd_id(args.cluster, osd_id)
 
     # we remove the crypt map and device mapper (if dmcrypt is True)
     if dmcrypt:
@@ -4105,7 +3801,8 @@ def get_space_osd_uuid(name, path):
     if not os.path.exists(path):
         raise Error('%s does not exist' % path)
 
-    if not path_is_diskdevice(path):
+    mode = os.stat(path).st_mode
+    if not stat.S_ISBLK(mode):
         raise Error('%s is not a block device' % path)
 
     if (is_partition(path) and
@@ -4240,7 +3937,7 @@ def main_activate_all(args):
 
 def is_swap(dev):
     dev = os.path.realpath(dev)
-    with open(PROCDIR + '/swaps', 'rb') as proc_swaps:
+    with open('/proc/swaps', 'rb') as proc_swaps:
         for line in proc_swaps.readlines()[1:]:
             fields = line.split()
             if len(fields) < 3:
@@ -4262,29 +3959,19 @@ def get_oneliner(base, name):
 
 
 def get_dev_fs(dev):
-    if FREEBSD:
-        fstype, _, ret = command(
-            [
-                'fstyp',
-                '-u',
-                dev,
-            ],
-        )
-        if ret == 0:
-            return fstype
+    fscheck, _, _ = command(
+        [
+            'blkid',
+            '-s',
+            'TYPE',
+            dev,
+        ],
+    )
+    if 'TYPE' in fscheck:
+        fstype = fscheck.split()[1].split('"')[1]
+        return fstype
     else:
-        fscheck, _, _ = command(
-            [
-                'blkid',
-                '-s',
-                'TYPE',
-                dev,
-            ],
-        )
-        if 'TYPE' in fscheck:
-            fstype = fscheck.split()[1].split('"')[1]
-            return fstype
-    return None
+        return None
 
 
 def split_dev_base_partnum(dev):
@@ -4465,7 +4152,7 @@ def list_format_plain(devices):
     for device in devices:
         if device.get('partitions'):
             lines.append('%s :' % device['path'])
-            for p in sorted(device['partitions'], key=lambda x: x['path']):
+            for p in sorted(device['partitions']):
                 lines.append(list_format_dev_plain(dev=p,
                                                    prefix=' '))
         else:
@@ -4616,36 +4303,9 @@ def list_devices():
     return devices
 
 
-def list_zfs():
-    try:
-        out, err, ret = command(
-            [
-                'zfs',
-                'list',
-                '-o', 'name,mountpoint'
-            ]
-        )
-    except subprocess.CalledProcessError as e:
-        LOG.info('zfs list -o name,mountpoint '
-                 'fails.\n (Error: %s)' % e)
-        raise
-    lines = out.splitlines()
-    for line in lines[1:]:
-        vdevline = line.split()
-        if os.path.exists(os.path.join(vdevline[1], 'active')):
-            elems = os.path.split(vdevline[1])
-            print(vdevline[0], "ceph data, active, cluster ceph,", elems[1],
-                  "mounted on:", vdevline[1])
-        else:
-            print(vdevline[0] + " other, zfs, mounted on: " + vdevline[1])
-
-
 def main_list(args):
     with activate_lock:
-        if FREEBSD:
-            main_list_freebsd(args)
-        else:
-            main_list_protected(args)
+        main_list_protected(args)
 
 
 def main_list_protected(args):
@@ -4672,16 +4332,6 @@ def main_list_protected(args):
             print(output)
 
 
-def main_list_freebsd(args):
-    # Currently accomodate only ZFS Filestore partitions
-    #   return a list of VDEVs and mountpoints
-    # > zfs list
-    # NAME   USED  AVAIL  REFER  MOUNTPOINT
-    # osd0  1.01G  1.32T  1.01G  /var/lib/ceph/osd/osd.0
-    # osd1  1.01G  1.32T  1.01G  /var/lib/ceph/osd/osd.1
-    list_zfs()
-
-
 ###########################
 #
 # Mark devices that we want to suppress activates on with a
@@ -4698,7 +4348,7 @@ def is_suppressed(path):
     disk = os.path.realpath(path)
     try:
         if (not disk.startswith('/dev/') or
-                not ldev_is_diskdevice(disk)):
+                not stat.S_ISBLK(os.lstat(disk).st_mode)):
             return False
         base = get_dev_name(disk)
         while len(base):
@@ -4713,7 +4363,7 @@ def set_suppress(path):
     disk = os.path.realpath(path)
     if not os.path.exists(disk):
         raise Error('does not exist', path)
-    if not ldev_is_diskdevice(path):
+    if not stat.S_ISBLK(os.lstat(path).st_mode):
         raise Error('not a block device', path)
     base = get_dev_name(disk)
 
@@ -4726,7 +4376,7 @@ def unset_suppress(path):
     disk = os.path.realpath(path)
     if not os.path.exists(disk):
         raise Error('does not exist', path)
-    if not ldev_is_diskdevice(path):
+    if not stat.S_ISBLK(os.lstat(path).st_mode):
         raise Error('not a block device', path)
     assert disk.startswith('/dev/')
     base = get_dev_name(disk)
@@ -4842,11 +4492,7 @@ def main_trigger(args):
         )
 
     elif parttype in (PTYPE['regular']['block']['ready'],
-                      PTYPE['regular']['block.db']['ready'],
-                      PTYPE['regular']['block.wal']['ready'],
-                      PTYPE['mpath']['block']['ready'],
-                      PTYPE['mpath']['block.db']['ready'],
-                      PTYPE['mpath']['block.wal']['ready']):
+                      PTYPE['mpath']['block']['ready']):
         out, err, ret = command(
             ceph_disk +
             [
@@ -4856,11 +4502,7 @@ def main_trigger(args):
         )
 
     elif parttype in (PTYPE['plain']['block']['ready'],
-                      PTYPE['plain']['block.db']['ready'],
-                      PTYPE['plain']['block.wal']['ready'],
-                      PTYPE['luks']['block']['ready'],
-                      PTYPE['luks']['block.db']['ready'],
-                      PTYPE['luks']['block.wal']['ready']):
+                      PTYPE['luks']['block']['ready']):
         out, err, ret = command(
             ceph_disk +
             [
@@ -4895,11 +4537,11 @@ def main_trigger(args):
 def main_fix(args):
     # A hash table containing 'path': ('uid', 'gid', blocking, recursive)
     fix_table = [
-        ('/usr/bin/ceph-mon', 'root', ROOTGROUP, True, False),
-        ('/usr/bin/ceph-mds', 'root', ROOTGROUP, True, False),
-        ('/usr/bin/ceph-osd', 'root', ROOTGROUP, True, False),
-        ('/usr/bin/radosgw', 'root', ROOTGROUP, True, False),
-        ('/etc/ceph', 'root', ROOTGROUP, True, True),
+        ('/usr/bin/ceph-mon', 'root', 'root', True, False),
+        ('/usr/bin/ceph-mds', 'root', 'root', True, False),
+        ('/usr/bin/ceph-osd', 'root', 'root', True, False),
+        ('/usr/bin/radosgw', 'root', 'root', True, False),
+        ('/etc/ceph', 'root', 'root', True, True),
         ('/var/run/ceph', 'ceph', 'ceph', True, True),
         ('/var/log/ceph', 'ceph', 'ceph', True, True),
         ('/var/log/radosgw', 'ceph', 'ceph', True, True),
@@ -5592,13 +5234,12 @@ def make_destroy_parser(subparsers):
     destroy_parser = subparsers.add_parser(
         'destroy',
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description=textwrap.fill(textwrap.dedent("""\ Destroy the OSD located at PATH.  It removes the OSD from the
-        cluster and marks it destroyed. An OSD must be down before it
-        can be destroyed. Once it is destroyed, a new OSD can be created
-        in its place, reusing the same OSD id and position (e.g. after
-        a failed HDD or SSD is replaced).  Alternatively, if the
-        --purge option is also specified, the OSD is removed from the
-        CRUSH map and the OSD id is deallocated.""")),
+        description=textwrap.fill(textwrap.dedent("""\
+        Destroy the OSD located at PATH.
+        It removes the OSD from the cluster, the crushmap and
+        deallocates the OSD id. An OSD must be down before it
+        can be destroyed.
+        """)),
         help='Destroy a Ceph OSD')
     destroy_parser.add_argument(
         '--cluster',
@@ -5629,11 +5270,6 @@ def make_destroy_parser(subparsers):
         '--zap',
         action='store_true', default=False,
         help='option to erase data and partition',
-    )
-    destroy_parser.add_argument(
-        '--purge',
-        action='store_true', default=False,
-        help='option to remove OSD from CRUSH map and deallocate the id',
     )
     destroy_parser.set_defaults(
         func=main_destroy,

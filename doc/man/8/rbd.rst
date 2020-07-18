@@ -9,7 +9,7 @@
 Synopsis
 ========
 
-| **rbd** [ -c *ceph.conf* ] [ -m *monaddr* ] [--cluster *cluster-name*]
+| **rbd** [ -c *ceph.conf* ] [ -m *monaddr* ] [--cluster *cluster name*]
   [ -p | --pool *pool* ] [ *command* ... ]
 
 
@@ -17,7 +17,7 @@ Description
 ===========
 
 **rbd** is a utility for manipulating rados block device (RBD) images,
-used by the Linux rbd driver and the rbd storage driver for QEMU/KVM.
+used by the Linux rbd driver and the rbd storage driver for Qemu/KVM.
 RBD images are simple block devices that are striped over objects and
 stored in a RADOS object store. The size of the objects the image is
 striped over must be a power of two.
@@ -35,7 +35,7 @@ Options
 
    Connect to specified monitor (instead of looking through ceph.conf).
 
-.. option:: --cluster cluster-name
+.. option:: --cluster cluster name
 
    Use different cluster name as compared to default cluster name *ceph*.
 
@@ -162,10 +162,6 @@ Parameters
    by examining the in-memory object map instead of querying RADOS for each
    object within the image.
 
-.. option:: --limit
-
-   Specifies the limit for the number of snapshots permitted.
-
 Commands
 ========
 
@@ -181,7 +177,7 @@ Commands
   associated snapshots within the specified pool.  It can also be used against
   individual images and snapshots.
 
-  If the RBD fast-diff feature is not enabled on images, this operation will
+  If the RBD fast-diff feature isn't enabled on images, this operation will
   require querying the OSDs for every potential object within the image.
 
 :command:`info` *image-spec* | *snap-spec*
@@ -217,20 +213,18 @@ Commands
   This requires image format 2.
 
 :command:`resize` (-s | --size *size-in-M/G/T*) [--allow-shrink] *image-spec*
-  Resize rbd image. The size parameter also needs to be specified.
+  Resizes rbd image. The size parameter also needs to be specified.
   The --allow-shrink option lets the size be reduced.
 
 :command:`rm` *image-spec*
-  Delete an rbd image (including all data blocks). If the image has
+  Deletes an rbd image (including all data blocks). If the image has
   snapshots, this fails and nothing is deleted.
 
-:command:`export` [--export-format *format (1 or 2)*] (*image-spec* | *snap-spec*) [*dest-path*]
-  Export image to dest path (use - for stdout).
-  The --export-format accepts '1' or '2' currently. Format 2 allow us to export not only the content
-  of image, but also the snapshots and other properties, such as image_order, features.
+:command:`export` (*image-spec* | *snap-spec*) [*dest-path*]
+  Exports image to dest path (use - for stdout).
 
-:command:`import` [--export-format *format (1 or 2)*] [--image-format *format-id*] [--object-size *size-in-B/K/M*] [--stripe-unit *size-in-B/K/M* --stripe-count *num*] [--image-feature *feature-name*]... [--image-shared] *src-path* [*image-spec*]
-  Create a new image and imports its data from path (use - for
+:command:`import` [--image-format *format-id*] [--object-size *size-in-B/K/M*] [--stripe-unit *size-in-B/K/M* --stripe-count *num*] [--image-feature *feature-name*]... [--image-shared] *src-path* [*image-spec*]
+  Creates a new image and imports its data from path (use - for
   stdin).  The import operation will try to create sparse rbd images 
   if possible.  For import from stdin, the sparsification unit is
   the data block size of the destination image (object size).
@@ -238,11 +232,8 @@ Commands
   The --stripe-unit and --stripe-count arguments are optional, but must be
   used together.
 
-  The --export-format accepts '1' or '2' currently. Format 2 allow us to import not only the content
-  of image, but also the snapshots and other properties, such as image_order, features.
-
 :command:`export-diff` [--from-snap *snap-name*] [--whole-object] (*image-spec* | *snap-spec*) *dest-path*
-  Export an incremental diff for an image to dest path (use - for stdout).  If
+  Exports an incremental diff for an image to dest path (use - for stdout).  If
   an initial snapshot is specified, only changes since that snapshot are included; otherwise,
   any regions of the image that contain data are included.  The end snapshot is specified
   using the standard --snap option or @snap syntax (see below).  The image diff format includes
@@ -258,7 +249,7 @@ Commands
   currently only support the source incremental diff with stripe_count == 1
 
 :command:`import-diff` *src-path* *image-spec*
-  Import an incremental diff of an image and applies it to the current image.  If the diff
+  Imports an incremental diff of an image and applies it to the current image.  If the diff
   was generated relative to a start snapshot, we verify that snapshot already exists before
   continuing.  If there was an end snapshot we verify it does not already exist before
   applying the changes, and create the snapshot when we are done.
@@ -270,11 +261,11 @@ Commands
   whether the region is known to be zeros or may contain other data.
 
 :command:`cp` (*src-image-spec* | *src-snap-spec*) *dest-image-spec*
-  Copy the content of a src-image into the newly created dest-image.
+  Copies the content of a src-image into the newly created dest-image.
   dest-image will have the same size, object size, and image format as src-image.
 
 :command:`mv` *src-image-spec* *dest-image-spec*
-  Rename an image.  Note: rename across pools is not supported.
+  Renames an image.  Note: rename across pools is not supported.
 
 :command:`image-meta list` *image-spec*
   Show metadata held on the image. The first column is the key
@@ -290,24 +281,24 @@ Commands
   Remove metadata key with the value.
 
 :command:`object-map rebuild` *image-spec* | *snap-spec*
-  Rebuild an invalid object map for the specified image. An image snapshot can be
+  Rebuilds an invalid object map for the specified image. An image snapshot can be
   specified to rebuild an invalid object map for a snapshot.
 
 :command:`snap ls` *image-spec*
-  Dump the list of snapshots inside a specific image.
+  Dumps the list of snapshots inside a specific image.
 
 :command:`snap create` *snap-spec*
-  Create a new snapshot. Requires the snapshot name parameter specified.
+  Creates a new snapshot. Requires the snapshot name parameter specified.
 
 :command:`snap rollback` *snap-spec*
   Rollback image content to snapshot. This will iterate through the entire blocks
   array and update the data head content to the snapshotted version.
 
-:command:`snap rm` [--force] *snap-spec*
-  Remove the specified snapshot.
+:command:`snap rm` *snap-spec*
+  Removes the specified snapshot.
 
 :command:`snap purge` *image-spec*
-  Remove all snapshots from an image.
+  Removes all snapshots from an image.
 
 :command:`snap protect` *snap-spec*
   Protect a snapshot from deletion, so that clones can be made of it
@@ -325,27 +316,20 @@ Commands
 
   This requires image format 2.
 
-:command:`snap limit set` [--limit] *limit* *image-spec*
-  Set a limit for the number of snapshots allowed on an image.
-
-:command:`snap limit clear` *image-spec*
-  Remove any previously set limit on the number of snapshots allowed on
-  an image.
-
 :command:`map` [-o | --options *krbd-options* ] [--read-only] *image-spec* | *snap-spec*
-  Map the specified image to a block device via the rbd kernel module.
+  Maps the specified image to a block device via the rbd kernel module.
 
 :command:`unmap` [-o | --options *krbd-options* ] *image-spec* | *snap-spec* | *device-path*
-  Unmap the block device that was mapped via the rbd kernel module.
+  Unmaps the block device that was mapped via the rbd kernel module.
 
 :command:`showmapped`
   Show the rbd images that are mapped via the rbd kernel module.
 
 :command:`nbd map` [--device *device-path*] [--read-only] *image-spec* | *snap-spec*
-  Map the specified image to a block device via the rbd-nbd tool.
+  Maps the specified image to a block device via the rbd-nbd tool.
 
 :command:`nbd unmap` *device-path*
-  Unmap the block device that was mapped via the rbd-nbd tool.
+  Unmaps the block device that was mapped via the rbd-nbd tool.
 
 :command:`nbd list`
   Show the list of used nbd devices via the rbd-nbd tool.
@@ -354,11 +338,11 @@ Commands
   Show the status of the image, including which clients have it open.
 
 :command:`feature disable` *image-spec* *feature-name*...
-  Disable the specified feature on the specified image. Multiple features can
+  Disables the specified feature on the specified image. Multiple features can
   be specified.
 
 :command:`feature enable` *image-spec* *feature-name*...
-  Enable the specified feature on the specified image. Multiple features can
+  Enables the specified feature on the specified image. Multiple features can
   be specified.
 
 :command:`lock list` *image-spec*
@@ -377,26 +361,11 @@ Commands
   Release a lock on an image. The lock id and locker are
   as output by lock ls.
 
-:command:`bench` --io-type <read | write> [--io-size *size-in-B/K/M/G/T*] [--io-threads *num-ios-in-flight*] [--io-total *size-in-B/K/M/G/T*] [--io-pattern seq | rand] *image-spec*
-  Generate a series of IOs to the image and measure the IO throughput and
+:command:`bench-write` [--io-size *size-in-B/K/M/G/T*] [--io-threads *num-ios-in-flight*] [--io-total *size-in-B/K/M/G/T*] [--io-pattern seq | rand] *image-spec*
+  Generate a series of writes to the image and measure the write throughput and
   latency.  If no suffix is given, unit B is assumed for both --io-size and
   --io-total.  Defaults are: --io-size 4096, --io-threads 16, --io-total 1G,
   --io-pattern seq.
-
-:command:`trash ls` [*pool-name*]
-  List all entries from trash.
-
-:command:`trash mv` *image-spec*
-  Move an image to the trash. Images, even ones actively in-use by 
-  clones, can be moved to the trash and deleted at a later time.
-
-:command:`trash rm` *image-id* 
-  Delete an image from trash. If image deferment time has not expired
-  you can not removed it unless use force. But an actively in-use by clones 
-  or has snapshots can not be removed.
-
-:command:`trash restore` *image-id*  
-  Restore an image from trash.
 
 Image and snap specs
 ====================
@@ -499,8 +468,6 @@ Per mapping (block device) `rbd map` options:
 * lock_on_read - Acquire exclusive lock on reads, in addition to writes and
   discards (since 4.9).
 
-* exclusive - Disable automatic exclusive lock transitions (since 4.12).
-
 `rbd unmap` options:
 
 * force - Force the unmapping of a block device that is open (since 4.9).  The
@@ -543,9 +510,9 @@ To map an image via the kernel with cephx enabled::
 
        rbd map mypool/myimage --id admin --keyfile secretfile
 
-To map an image via the kernel with different cluster name other than default *ceph*::
+To map an image via the kernel with different cluster name other than default *ceph*.
 
-       rbd map mypool/myimage --cluster cluster-name
+       rbd map mypool/myimage --cluster *cluster name*
 
 To unmap an image::
 
@@ -575,30 +542,6 @@ To lock an image for exclusive use::
 To release a lock::
 
        rbd lock remove mypool/myimage mylockid client.2485
-
-To list images from trash::
-
-       rbd trash ls mypool
-
-To defer delete an image (use *--delay* to set delay-time, default is 0)::
-
-       rbd trash mv mypool/myimage
-
-To delete an image from trash (be careful!)::
-
-       rbd trash rm mypool/myimage-id
-
-To force delete an image from trash (be careful!)::
-
-       rbd trash rm mypool/myimage-id  --force
-
-To restore an image from trash::
-
-       rbd trash restore mypool/myimage-id
-
-To restore an image from trash and rename it::
-
-       rbd trash restore mypool/myimage-id --image mynewimage
 
 
 Availability

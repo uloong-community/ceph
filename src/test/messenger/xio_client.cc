@@ -118,8 +118,7 @@ int main(int argc, const char **argv)
 	messenger = new XioMessenger(g_ceph_context,
 				     entity_name_t::MON(-1),
 				     "xio_client",
-				     0 /* nonce */,
-				     0 /* cflags */,
+				     0 /* nonce */, XIO_ALL_FEATURES,
 				     dstrategy);
 
 	// enable timing prints
@@ -131,7 +130,7 @@ int main(int argc, const char **argv)
 	if (n_dsize)
 	  (void) static_cast<XioMessenger*>(messenger)->pool_hint(n_dsize);
 
-	messenger->set_default_policy(Messenger::Policy::lossy_client(0));
+	messenger->set_default_policy(Messenger::Policy::lossy_client(0, 0));
 
 	string dest_str = "tcp://";
 	dest_str += addr;

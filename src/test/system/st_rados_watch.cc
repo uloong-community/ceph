@@ -72,10 +72,11 @@ run()
   RETURN1_IF_NONZERO(rados_ioctx_create(cl, m_pool_name.c_str(), &io_ctx));
   printf("%s: watching object %s\n", get_id_str(), m_obj_name.c_str());
 
-  RETURN1_IF_NOT_VAL(m_watch_retcode,
+  RETURN1_IF_NOT_VAL(
     rados_watch(io_ctx, m_obj_name.c_str(), 0, &handle,
 		reinterpret_cast<rados_watchcb_t>(notify_cb),
-		reinterpret_cast<void*>(&num_notifies))
+		reinterpret_cast<void*>(&num_notifies)),
+    m_watch_retcode
     );
   if (m_watch_sem) {
     m_watch_sem->post();

@@ -14,6 +14,7 @@
 #include "common/Mutex.h"
 #include "common/snap_types.h"
 #include "global/global_init.h"
+#include "include/atomic.h"
 #include "include/buffer.h"
 #include "include/Context.h"
 #include "include/stringify.h"
@@ -21,8 +22,6 @@
 
 #include "FakeWriteback.h"
 #include "MemWriteback.h"
-
-#include <atomic>
 
 // XXX: Only tests default namespace
 struct op_data {
@@ -36,19 +35,19 @@ struct op_data {
   ObjectExtent extent;
   bool is_read;
   ceph::bufferlist result;
-  std::atomic<unsigned> done = { 0 };
+  atomic_t done;
 };
 
 class C_Count : public Context {
   op_data *m_op;
-  std::atomic<unsigned> *m_outstanding = nullptr;
+  atomic_t *m_outstanding;
 public:
-  C_Count(op_data *op, std::atomic<unsigned> *outstanding)
+  C_Count(op_data *op, atomic_t *outstanding)
     : m_op(op), m_outstanding(outstanding) {}
-  void finish(int r) override {
-    m_op->done++;
-    assert(*m_outstanding > 0);
-    (*m_outstanding)--;
+  void finish(int r) {
+    m_op->done.inc();
+    assert(m_outstanding->read() > 0);
+    m_outstanding->dec();
   }
 };
 
@@ -68,7 +67,7 @@ int stress_test(uint64_t num_ops, uint64_t num_objs,
 		   true);
   obc.start();
 
-  std::atomic<unsigned> outstanding_reads = { 0 };
+  atomic_t outstanding_reads;
   vector<ceph::shared_ptr<op_data> > ops;
   ObjectCacher::ObjectSet object_set(NULL, 0, 0);
   SnapContext snapc;
@@ -101,7 +100,7 @@ int stress_test(uint64_t num_ops, uint64_t num_objs,
     if (op->is_read) {
       ObjectCacher::OSDRead *rd = obc.prepare_read(CEPH_NOSNAP, &op->result, 0);
       rd->extents.push_back(op->extent);
-      outstanding_reads++;
+      outstanding_reads.inc();
       Context *completion = new C_Count(op.get(), &outstanding_reads);
       lock.Lock();
       int r = obc.readx(rd, &object_set, completion);
@@ -129,7 +128,7 @@ int stress_test(uint64_t num_ops, uint64_t num_objs,
     std::cout << "waiting for read " << i << ops[i]->extent << std::endl;
     uint64_t done = 0;
     while (done == 0) {
-      done = ops[i]->done;
+      done = ops[i]->done.read();
       if (!done) {
 	usleep(500);
       }
@@ -301,7 +300,7 @@ int correctness_test(uint64_t delay_ns)
   std::cout << "wrote dirtying data" << std::endl;
 
   std::cout << "Waiting to read data into cache" << std::endl;
-  frontreadcond.wait();
+  r = frontreadcond.wait();
   verify_finisher.wait();
 
   std::cout << "Validating data" << std::endl;

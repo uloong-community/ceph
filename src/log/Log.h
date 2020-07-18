@@ -6,14 +6,16 @@
 
 #include "common/Thread.h"
 
+#include <pthread.h>
+
+#include "Entry.h"
 #include "EntryQueue.h"
+#include "SubsystemMap.h"
 
 namespace ceph {
-namespace logging {
+namespace log {
 
 class Graylog;
-class SubsystemMap;
-class Entry;
 
 class Log : private Thread
 {
@@ -43,8 +45,6 @@ class Log : private Thread
   int m_stderr_log, m_stderr_crash;
   int m_graylog_log, m_graylog_crash;
 
-  std::string m_log_stderr_prefix;
-
   shared_ptr<Graylog> m_graylog;
 
   bool m_stop;
@@ -53,7 +53,7 @@ class Log : private Thread
 
   bool m_inject_segv;
 
-  void *entry() override;
+  void *entry();
 
   void _flush(EntryQueue *q, EntryQueue *requeue, bool crash);
 
@@ -61,7 +61,7 @@ class Log : private Thread
 
 public:
   explicit Log(SubsystemMap *s);
-  ~Log() override;
+  virtual ~Log();
 
   void set_flush_on_exit();
 
@@ -70,7 +70,6 @@ public:
   void set_log_file(std::string fn);
   void reopen_log_file();
   void chown_log_file(uid_t uid, gid_t gid);
-  void set_log_stderr_prefix(const std::string& p);
 
   void flush();
 

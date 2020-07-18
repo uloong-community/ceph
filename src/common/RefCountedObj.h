@@ -17,41 +17,31 @@
  
 #include "common/Mutex.h"
 #include "common/Cond.h"
+#include "include/atomic.h"
 #include "common/ceph_context.h"
 #include "common/valgrind.h"
 
-// re-include our assert to clobber the system one; fix dout:
-#include "include/assert.h"
-
 struct RefCountedObject {
 private:
-  mutable std::atomic<uint64_t> nref;
+  atomic_t nref;
   CephContext *cct;
 public:
   RefCountedObject(CephContext *c = NULL, int n=1) : nref(n), cct(c) {}
   virtual ~RefCountedObject() {
-    assert(nref == 0);
+    assert(nref.read() == 0);
   }
   
-  const RefCountedObject *get() const {
-    int v = ++nref;
-    if (cct)
-      lsubdout(cct, refs, 1) << "RefCountedObject::get " << this << " "
-			     << (v - 1) << " -> " << v
-			     << dendl;
-    return this;
-  }
   RefCountedObject *get() {
-    int v = ++nref;
+    int v = nref.inc();
     if (cct)
       lsubdout(cct, refs, 1) << "RefCountedObject::get " << this << " "
 			     << (v - 1) << " -> " << v
 			     << dendl;
     return this;
   }
-  void put() const {
+  void put() {
     CephContext *local_cct = cct;
-    int v = --nref;
+    int v = nref.dec();
     if (v == 0) {
       ANNOTATE_HAPPENS_AFTER(&nref);
       ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(&nref);
@@ -69,7 +59,7 @@ public:
   }
 
   uint64_t get_nref() const {
-    return nref;
+    return nref.read();
   }
 };
 
@@ -119,10 +109,10 @@ struct RefCountedCond : public RefCountedObject {
  *    
  */
 struct RefCountedWaitObject {
-  std::atomic<uint64_t> nref = { 1 };
+  atomic_t nref;
   RefCountedCond *c;
 
-  RefCountedWaitObject() {
+  RefCountedWaitObject() : nref(1) {
     c = new RefCountedCond;
   }
   virtual ~RefCountedWaitObject() {
@@ -130,7 +120,7 @@ struct RefCountedWaitObject {
   }
 
   RefCountedWaitObject *get() {
-    nref++;
+    nref.inc();
     return this;
   }
 
@@ -138,7 +128,7 @@ struct RefCountedWaitObject {
     bool ret = false;
     RefCountedCond *cond = c;
     cond->get();
-    if (--nref == 0) {
+    if (nref.dec() == 0) {
       cond->done();
       delete this;
       ret = true;
@@ -151,7 +141,7 @@ struct RefCountedWaitObject {
     RefCountedCond *cond = c;
 
     cond->get();
-    if (--nref == 0) {
+    if (nref.dec() == 0) {
       cond->done();
       delete this;
     } else {
@@ -161,7 +151,7 @@ struct RefCountedWaitObject {
   }
 };
 
-void intrusive_ptr_add_ref(const RefCountedObject *p);
-void intrusive_ptr_release(const RefCountedObject *p);
+void intrusive_ptr_add_ref(RefCountedObject *p);
+void intrusive_ptr_release(RefCountedObject *p);
 
 #endif

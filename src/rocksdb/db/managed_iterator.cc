@@ -1,11 +1,9 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
 
 #ifndef ROCKSDB_LITE
-
-#include "db/managed_iterator.h"
 
 #include <limits>
 #include <string>
@@ -15,10 +13,12 @@
 #include "db/db_impl.h"
 #include "db/db_iter.h"
 #include "db/dbformat.h"
+#include "db/managed_iterator.h"
 #include "rocksdb/env.h"
 #include "rocksdb/slice.h"
 #include "rocksdb/slice_transform.h"
-#include "table/merging_iterator.h"
+#include "table/merger.h"
+#include "util/xfunc.h"
 
 namespace rocksdb {
 
@@ -40,6 +40,8 @@ class MILock {
   }
   ~MILock() {
     this->mu_->unlock();
+    XFUNC_TEST("managed_xftest_release", "managed_unlock", managed_unlock1,
+               xf_manage_release, mi_);
   }
   ManagedIterator* GetManagedIterator() { return mi_; }
 
@@ -75,11 +77,13 @@ ManagedIterator::ManagedIterator(DBImpl* db, const ReadOptions& read_options,
       release_supported_(true) {
   read_options_.managed = false;
   if ((!read_options_.tailing) && (read_options_.snapshot == nullptr)) {
-    assert(nullptr != (read_options_.snapshot = db_->GetSnapshot()));
+    assert(read_options_.snapshot = db_->GetSnapshot());
     snapshot_created_ = true;
   }
   cfh_.SetCFD(cfd);
   mutable_iter_ = unique_ptr<Iterator>(db->NewIterator(read_options_, &cfh_));
+  XFUNC_TEST("managed_xftest_dropold", "managed_create", xf_managed_create1,
+             xf_manage_create, this);
 }
 
 ManagedIterator::~ManagedIterator() {
@@ -114,16 +118,6 @@ void ManagedIterator::SeekToFirst() {
 void ManagedIterator::Seek(const Slice& user_key) {
   MILock l(&in_use_, this);
   SeekInternal(user_key, false);
-}
-
-void ManagedIterator::SeekForPrev(const Slice& user_key) {
-  MILock l(&in_use_, this);
-  if (NeedToRebuild()) {
-    RebuildIterator();
-  }
-  assert(mutable_iter_ != nullptr);
-  mutable_iter_->SeekForPrev(user_key);
-  UpdateCurrent();
 }
 
 void ManagedIterator::SeekInternal(const Slice& user_key, bool seek_to_first) {
@@ -196,12 +190,12 @@ void ManagedIterator::Next() {
 
 Slice ManagedIterator::key() const {
   assert(valid_);
-  return cached_key_.GetUserKey();
+  return cached_key_.GetKey();
 }
 
 Slice ManagedIterator::value() const {
   assert(valid_);
-  return cached_value_.GetUserKey();
+  return cached_value_.GetKey();
 }
 
 Status ManagedIterator::status() const { return status_; }
@@ -214,15 +208,14 @@ void ManagedIterator::RebuildIterator() {
 void ManagedIterator::UpdateCurrent() {
   assert(mutable_iter_ != nullptr);
 
-  valid_ = mutable_iter_->Valid();
-  if (!valid_) {
+  if (!(valid_ = mutable_iter_->Valid())) {
     status_ = mutable_iter_->status();
     return;
   }
 
   status_ = Status::OK();
-  cached_key_.SetUserKey(mutable_iter_->key());
-  cached_value_.SetUserKey(mutable_iter_->value());
+  cached_key_.SetKey(mutable_iter_->key());
+  cached_value_.SetKey(mutable_iter_->value());
 }
 
 void ManagedIterator::ReleaseIter(bool only_old) {
@@ -255,6 +248,8 @@ bool ManagedIterator::TryLock() { return in_use_.try_lock(); }
 
 void ManagedIterator::UnLock() {
   in_use_.unlock();
+  XFUNC_TEST("managed_xftest_release", "managed_unlock", managed_unlock1,
+             xf_manage_release, this);
 }
 
 }  // namespace rocksdb

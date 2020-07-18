@@ -1,4 +1,4 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*- 
 // vim: ts=8 sw=2 smarttab
 /*
  * Ceph - scalable distributed file system
@@ -7,9 +7,9 @@
  *
  * This is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License version 2.1, as published by the Free Software
+ * License version 2.1, as published by the Free Software 
  * Foundation.  See file COPYING.
- *
+ * 
  */
 
 #include "common/debug.h"
@@ -18,7 +18,6 @@
 
 #include "DamageTable.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << rank << ".damage " << __func__ << " "
@@ -38,12 +37,12 @@ class DirFragDamage : public DamageEntry
     : ino(ino_), frag(frag_)
   {}
 
-  damage_entry_type_t get_type() const override
+  virtual damage_entry_type_t get_type() const
   {
     return DAMAGE_ENTRY_DIRFRAG;
   }
 
-  void dump(Formatter *f) const override
+  void dump(Formatter *f) const
   {
     f->open_object_section("dir_frag_damage");
     f->dump_string("damage_type", "dir_frag");
@@ -75,12 +74,12 @@ class DentryDamage : public DamageEntry
     : ino(ino_), frag(frag_), dname(dname_), snap_id(snap_id_)
   {}
 
-  damage_entry_type_t get_type() const override
+  virtual damage_entry_type_t get_type() const
   {
     return DAMAGE_ENTRY_DENTRY;
   }
 
-  void dump(Formatter *f) const override
+  void dump(Formatter *f) const
   {
     f->open_object_section("dentry_damage");
     f->dump_string("damage_type", "dentry");
@@ -107,12 +106,12 @@ class BacktraceDamage : public DamageEntry
     : ino(ino_)
   {}
 
-  damage_entry_type_t get_type() const override
+  virtual damage_entry_type_t get_type() const
   {
     return DAMAGE_ENTRY_BACKTRACE;
   }
 
-  void dump(Formatter *f) const override
+  void dump(Formatter *f) const
   {
     f->open_object_section("backtrace_damage");
     f->dump_string("damage_type", "backtrace");
@@ -153,7 +152,7 @@ bool DamageTable::notify_dentry(
         ino, frag, dname, snap_id);
     entry->path = path;
     dentries[key][DentryIdent(dname, snap_id)] = entry;
-    by_id[entry->id] = std::move(entry);
+    by_id[entry->id] = entry;
   }
 
   return false;
@@ -183,7 +182,7 @@ bool DamageTable::notify_dirfrag(inodeno_t ino, frag_t frag,
     DamageEntryRef entry = std::make_shared<DirFragDamage>(ino, frag);
     entry->path = path;
     dirfrags[key] = entry;
-    by_id[entry->id] = std::move(entry);
+    by_id[entry->id] = entry;
   }
 
   return false;
@@ -199,7 +198,7 @@ bool DamageTable::notify_remote_damaged(inodeno_t ino, const std::string &path)
     auto entry = std::make_shared<BacktraceDamage>(ino);
     entry->path = path;
     remotes[ino] = entry;
-    by_id[entry->id] = std::move(entry);
+    by_id[entry->id] = entry;
   }
 
   return false;
@@ -252,12 +251,11 @@ void DamageTable::dump(Formatter *f) const
 
 void DamageTable::erase(damage_entry_id_t damage_id)
 {
-  auto by_id_entry = by_id.find(damage_id);
-  if (by_id_entry == by_id.end()) {
+  if (by_id.count(damage_id) == 0) {
     return;
   }
 
-  DamageEntryRef entry = by_id_entry->second;
+  DamageEntryRef entry = by_id.at(damage_id);
   assert(entry->id == damage_id);  // Sanity
 
   const auto type = entry->get_type();
@@ -272,9 +270,9 @@ void DamageTable::erase(damage_entry_id_t damage_id)
     remotes.erase(backtrace_entry->ino);
   } else {
     derr << "Invalid type " << type << dendl;
-    ceph_abort();
+    assert(0);
   }
 
-  by_id.erase(by_id_entry);
+  by_id.erase(damage_id);
 }
 

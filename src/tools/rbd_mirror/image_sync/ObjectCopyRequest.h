@@ -14,7 +14,6 @@
 #include <vector>
 
 class Context;
-class RWLock;
 
 namespace rbd {
 namespace mirror {
@@ -83,8 +82,6 @@ private:
     SYNC_OP_TYPE_REMOVE
   };
 
-  typedef std::map<uint64_t, uint64_t> ExtentMap;
-
   struct SyncOp {
     SyncOp(SyncOpType type, uint64_t offset, uint64_t length)
       : type(type), offset(offset), length(length) {
@@ -94,7 +91,6 @@ private:
     uint64_t offset;
     uint64_t length;
 
-    ExtentMap extent_map;
     bufferlist out_bl;
   };
 
@@ -102,7 +98,6 @@ private:
   typedef std::pair<librados::snap_t, librados::snap_t> WriteReadSnapIds;
   typedef std::map<WriteReadSnapIds, SyncOps> SnapSyncOps;
   typedef std::map<librados::snap_t, uint8_t> SnapObjectStates;
-  typedef std::map<librados::snap_t, uint64_t> SnapObjectSizes;
 
   ImageCtxT *m_local_image_ctx;
   ImageCtxT *m_remote_image_ctx;
@@ -123,7 +118,6 @@ private:
 
   SnapSyncOps m_snap_sync_ops;
   SnapObjectStates m_snap_object_states;
-  SnapObjectSizes m_snap_object_sizes;
 
   void send_list_snaps();
   void handle_list_snaps(int r);
@@ -136,8 +130,6 @@ private:
 
   void send_update_object_map();
   void handle_update_object_map(int r);
-
-  Context *start_local_op(RWLock &owner_lock);
 
   void compute_diffs();
   void finish(int r);

@@ -1,4 +1,4 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2014, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
@@ -6,12 +6,10 @@
 
 #include <assert.h>
 #include <condition_variable>
-#include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
-#include <unordered_map>
 #include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 // This is only set from db_stress.cc and for testing only.
@@ -64,21 +62,13 @@ class SyncPoint {
  public:
   static SyncPoint* GetInstance();
 
-  struct SyncPointPair {
+  struct Dependency {
     std::string predecessor;
     std::string successor;
   };
-
   // call once at the beginning of a test to setup the dependency between
   // sync points
-  void LoadDependency(const std::vector<SyncPointPair>& dependencies);
-
-  // call once at the beginning of a test to setup the dependency between
-  // sync points and setup markers indicating the successor is only enabled
-  // when it is processed on the same thread as the predecessor.
-  // When adding a marker, it implicitly adds a dependency for the marker pair.
-  void LoadDependencyAndMarkers(const std::vector<SyncPointPair>& dependencies,
-                                const std::vector<SyncPointPair>& markers);
+  void LoadDependency(const std::vector<Dependency>& dependencies);
 
   // Set up a call back function in sync point.
   void SetCallBack(const std::string point,
@@ -105,14 +95,11 @@ class SyncPoint {
 
  private:
   bool PredecessorsAllCleared(const std::string& point);
-  bool DisabledByMarker(const std::string& point, std::thread::id thread_id);
 
   // successor/predecessor map loaded from LoadDependency
   std::unordered_map<std::string, std::vector<std::string>> successors_;
   std::unordered_map<std::string, std::vector<std::string>> predecessors_;
   std::unordered_map<std::string, std::function<void(void*)> > callbacks_;
-  std::unordered_map<std::string, std::vector<std::string> > markers_;
-  std::unordered_map<std::string, std::thread::id> marked_thread_id_;
 
   std::mutex mutex_;
   std::condition_variable cv_;

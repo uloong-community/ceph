@@ -10,7 +10,6 @@ import logging
 import time
 from cStringIO import StringIO
 
-from teuthology.orchestra import run
 from teuthology import misc as teuthology
 from util.rados import rados
 import os
@@ -41,8 +40,9 @@ def task(ctx, config):
 
     while len(manager.get_osd_status()['up']) < 3:
         time.sleep(10)
-    osds = [0, 1, 2]
-    manager.flush_pg_stats(osds)
+    manager.raw_cluster_cmd('tell', 'osd.0', 'flush_pg_stats')
+    manager.raw_cluster_cmd('tell', 'osd.1', 'flush_pg_stats')
+    manager.raw_cluster_cmd('tell', 'osd.2', 'flush_pg_stats')
     manager.raw_cluster_cmd('osd', 'set', 'noout')
     manager.raw_cluster_cmd('osd', 'set', 'noin')
     manager.raw_cluster_cmd('osd', 'set', 'nodown')
@@ -56,13 +56,8 @@ def task(ctx, config):
     # create 1 pg pool
     log.info('creating foo')
     manager.raw_cluster_cmd('osd', 'pool', 'create', 'foo', '1')
-    manager.raw_cluster_cmd(
-        'osd', 'pool', 'application', 'enable',
-        'foo', 'rados', run.Raw('||'), 'true')
 
-    # Remove extra pool to simlify log output
-    manager.raw_cluster_cmd('osd', 'pool', 'delete', 'rbd', 'rbd', '--yes-i-really-really-mean-it')
-
+    osds = [0, 1, 2]
     for i in osds:
         manager.set_config(i, osd_min_pg_log_entries=10)
         manager.set_config(i, osd_max_pg_log_entries=10)
@@ -86,7 +81,7 @@ def task(ctx, config):
     # blackhole non_divergent
     log.info("blackholing osds %s", str(non_divergent))
     for i in non_divergent:
-        manager.set_config(i, objectstore_blackhole=1)
+        manager.set_config(i, filestore_blackhole=1)
 
     DIVERGENT_WRITE = 5
     DIVERGENT_REMOVE = 5
@@ -160,8 +155,6 @@ def task(ctx, config):
     manager.raw_cluster_cmd('osd', 'pool', 'set', 'foo', 'pg_num', '2')
     time.sleep(5)
 
-    manager.raw_cluster_cmd('pg','dump')
-
     # Export a pg
     (exp_remote,) = ctx.\
         cluster.only('osd.{o}'.format(o=divergent)).remotes.iterkeys()
@@ -174,26 +167,27 @@ def task(ctx, config):
               format(fpath=FSPATH, jpath=JPATH))
     pid = os.getpid()
     expfile = os.path.join(testdir, "exp.{pid}.out".format(pid=pid))
-    cmd = ((prefix + "--op export-remove --pgid 2.0 --file {file}").
+    cmd = ((prefix + "--op export --pgid 1.0 --file {file}").
+           format(id=divergent, file=expfile))
+    proc = exp_remote.run(args=cmd, wait=True,
+                          check_status=False, stdout=StringIO())
+    assert proc.exitstatus == 0
+
+    # Remove the same pg that was exported
+    cmd = ((prefix + "--op remove --pgid 1.0").
            format(id=divergent, file=expfile))
     proc = exp_remote.run(args=cmd, wait=True,
                           check_status=False, stdout=StringIO())
     assert proc.exitstatus == 0
 
     # Kill one of non-divergent OSDs
-    log.info('killing osd.%d' % non_divergent[0])
-    manager.kill_osd(non_divergent[0])
-    manager.mark_down_osd(non_divergent[0])
-    # manager.mark_out_osd(non_divergent[0])
-
-    # An empty collection for pg 2.0 might need to be cleaned up
-    cmd = ((prefix + "--force --op remove --pgid 2.0").
-           format(id=non_divergent[0]))
-    proc = exp_remote.run(args=cmd, wait=True,
-                          check_status=False, stdout=StringIO())
+    log.info('killing osd.%d' % non_divergent[1])
+    manager.kill_osd(non_divergent[1])
+    manager.mark_down_osd(non_divergent[1])
+    # manager.mark_out_osd(non_divergent[1])
 
     cmd = ((prefix + "--op import --file {file}").
-           format(id=non_divergent[0], file=expfile))
+           format(id=non_divergent[1], file=expfile))
     proc = exp_remote.run(args=cmd, wait=True,
                           check_status=False, stdout=StringIO())
     assert proc.exitstatus == 0
@@ -202,8 +196,8 @@ def task(ctx, config):
     log.info("revive divergent %d", divergent)
     manager.revive_osd(divergent)
     manager.mark_in_osd(divergent)
-    log.info("revive %d", non_divergent[0])
-    manager.revive_osd(non_divergent[0])
+    log.info("revive %d", non_divergent[1])
+    manager.revive_osd(non_divergent[1])
 
     while len(manager.get_osd_status()['up']) < 3:
         time.sleep(10)
@@ -236,6 +230,13 @@ def task(ctx, config):
 
     (remote,) = ctx.\
         cluster.only('osd.{o}'.format(o=divergent)).remotes.iterkeys()
+    msg = "dirty_divergent_priors: true, divergent_priors: %d" \
+          % (DIVERGENT_WRITE + DIVERGENT_REMOVE)
+    cmd = 'grep "{msg}" /var/log/ceph/ceph-osd.{osd}.log'\
+          .format(msg=msg, osd=divergent)
+    proc = remote.run(args=cmd, wait=True, check_status=False)
+    assert proc.exitstatus == 0
+
     cmd = 'rm {file}'.format(file=expfile)
     remote.run(args=cmd, wait=True)
     log.info("success")

@@ -70,7 +70,7 @@ public:
    * Set of headers currently in use
    */
   set<uint64_t> in_use;
-  set<ghobject_t> map_header_in_use;
+  set<ghobject_t, ghobject_t::BitwiseComparator> map_header_in_use;
 
   /**
    * Takes the map_header_in_use entry in constructor, releases in
@@ -115,96 +115,95 @@ public:
     }
   };
 
-  DBObjectMap(CephContext* cct, KeyValueDB *db)
-    : ObjectMap(cct), db(db), header_lock("DBOBjectMap"),
-      cache_lock("DBObjectMap::CacheLock"),
-      caches(cct->_conf->filestore_omap_header_cache_size)
+  explicit DBObjectMap(KeyValueDB *db) : db(db), header_lock("DBOBjectMap"),
+           	                         cache_lock("DBObjectMap::CacheLock"),
+      	                                 caches(g_conf->filestore_omap_header_cache_size)
     {}
 
   int set_keys(
     const ghobject_t &oid,
     const map<string, bufferlist> &set,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int set_header(
     const ghobject_t &oid,
     const bufferlist &bl,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int get_header(
     const ghobject_t &oid,
     bufferlist *bl
-    ) override;
+    );
 
   int clear(
     const ghobject_t &oid,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int clear_keys_header(
     const ghobject_t &oid,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int rm_keys(
     const ghobject_t &oid,
     const set<string> &to_clear,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int get(
     const ghobject_t &oid,
     bufferlist *header,
     map<string, bufferlist> *out
-    ) override;
+    );
 
   int get_keys(
     const ghobject_t &oid,
     set<string> *keys
-    ) override;
+    );
 
   int get_values(
     const ghobject_t &oid,
     const set<string> &keys,
     map<string, bufferlist> *out
-    ) override;
+    );
 
   int check_keys(
     const ghobject_t &oid,
     const set<string> &keys,
     set<string> *out
-    ) override;
+    );
 
   int get_xattrs(
     const ghobject_t &oid,
     const set<string> &to_get,
     map<string, bufferlist> *out
-    ) override;
+    );
 
   int get_all_xattrs(
     const ghobject_t &oid,
     set<string> *out
-    ) override;
+    );
 
   int set_xattrs(
     const ghobject_t &oid,
     const map<string, bufferlist> &to_set,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int remove_xattrs(
     const ghobject_t &oid,
     const set<string> &to_remove,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int clone(
     const ghobject_t &oid,
     const ghobject_t &target,
     const SequencerPosition *spos=0
-    ) override;
+    );
 
   int rename(
     const ghobject_t &from,
@@ -219,25 +218,16 @@ public:
     );
 
   /// Read initial state from backing store
-  int get_state();
-  /// Write current state settings to DB
-  void set_state();
-  /// Read initial state and upgrade or initialize state
   int init(bool upgrade = false);
 
   /// Upgrade store to current version
   int upgrade_to_v2();
 
   /// Consistency check, debug, there must be no parallel writes
-  int check(std::ostream &out, bool repair = false, bool force = false) override;
+  int check(std::ostream &out, bool repair = false);
 
   /// Ensure that all previous operations are durable
-  int sync(const ghobject_t *oid=0, const SequencerPosition *spos=0) override;
-
-  void compact() override {
-    assert(db);
-    db->compact();
-  }
+  int sync(const ghobject_t *oid=0, const SequencerPosition *spos=0);
 
   /// Util, get all objects, there must be no other concurrent access
   int list_objects(vector<ghobject_t> *objs ///< [out] objects
@@ -248,7 +238,7 @@ public:
   int list_object_headers(vector<_Header> *out ///< [out] headers
     );
 
-  ObjectMapIterator get_iterator(const ghobject_t &oid) override;
+  ObjectMapIterator get_iterator(const ghobject_t &oid);
 
   static const string USER_PREFIX;
   static const string XATTR_PREFIX;
@@ -265,40 +255,30 @@ public:
 
   /// persistent state for store @see generate_header
   struct State {
-    static const __u8 CUR_VERSION = 3;
     __u8 v;
     uint64_t seq;
-    // legacy is false when complete regions never used
-    bool legacy;
-    State() : v(0), seq(1), legacy(false) {}
-    explicit State(uint64_t seq) : v(0), seq(seq), legacy(false) {}
+    State() : v(0), seq(1) {}
+    explicit State(uint64_t seq) : v(0), seq(seq) {}
 
     void encode(bufferlist &bl) const {
-      ENCODE_START(3, 1, bl);
+      ENCODE_START(2, 1, bl);
       ::encode(v, bl);
       ::encode(seq, bl);
-      ::encode(legacy, bl);
       ENCODE_FINISH(bl);
     }
 
     void decode(bufferlist::iterator &bl) {
-      DECODE_START(3, bl);
+      DECODE_START(2, bl);
       if (struct_v >= 2)
 	::decode(v, bl);
       else
 	v = 0;
       ::decode(seq, bl);
-      if (struct_v >= 3)
-	::decode(legacy, bl);
-      else
-	legacy = false;
       DECODE_FINISH(bl);
     }
 
     void dump(Formatter *f) const {
-      f->dump_unsigned("v", v);
       f->dump_unsigned("seq", seq);
-      f->dump_bool("legacy", legacy);
     }
 
     static void generate_test_instances(list<State*> &o) {
@@ -361,13 +341,12 @@ public:
   /// String munging (public for testing)
   static string ghobject_key(const ghobject_t &oid);
   static string ghobject_key_v0(coll_t c, const ghobject_t &oid);
-  static int is_buggy_ghobject_key_v1(CephContext* cct,
-				      const string &in);
+  static int is_buggy_ghobject_key_v1(const string &in);
 private:
   /// Implicit lock on Header->seq
   typedef ceph::shared_ptr<_Header> Header;
   Mutex cache_lock;
-  SimpleLRU<ghobject_t, _Header> caches;
+  SimpleLRU<ghobject_t, _Header, ghobject_t::BitwiseComparator> caches;
 
   string map_header_key(const ghobject_t &oid);
   string header_key(uint64_t seq);
@@ -382,15 +361,15 @@ private:
 
   class EmptyIteratorImpl : public ObjectMapIteratorImpl {
   public:
-    int seek_to_first() override { return 0; }
+    int seek_to_first() { return 0; }
     int seek_to_last() { return 0; }
-    int upper_bound(const string &after) override { return 0; }
-    int lower_bound(const string &to) override { return 0; }
-    bool valid() override { return false; }
-    int next(bool validate=true) override { ceph_abort(); return 0; }
-    string key() override { ceph_abort(); return ""; }
-    bufferlist value() override { ceph_abort(); return bufferlist(); }
-    int status() override { return 0; }
+    int upper_bound(const string &after) { return 0; }
+    int lower_bound(const string &to) { return 0; }
+    bool valid() { return false; }
+    int next(bool validate=true) { assert(0); return 0; }
+    string key() { assert(0); return ""; }
+    bufferlist value() { assert(0); return bufferlist(); }
+    int status() { return 0; }
   };
 
 
@@ -420,15 +399,15 @@ private:
 
     DBObjectMapIteratorImpl(DBObjectMap *map, Header header) :
       map(map), hlock(map), header(header), r(0), ready(false), invalid(true) {}
-    int seek_to_first() override;
+    int seek_to_first();
     int seek_to_last();
-    int upper_bound(const string &after) override;
-    int lower_bound(const string &to) override;
-    bool valid() override;
-    int next(bool validate=true) override;
-    string key() override;
-    bufferlist value() override;
-    int status() override;
+    int upper_bound(const string &after);
+    int lower_bound(const string &to);
+    bool valid();
+    int next(bool validate=true);
+    string key();
+    bufferlist value();
+    int status();
 
     bool on_parent() {
       return cur_iter == parent_iter;

@@ -23,6 +23,7 @@
 #include "global/global_context.h"
 #include "common/config.h"
 #include "gtest/gtest.h"
+#include "test/unit.h"
 
 
 class ErasureCodePluginRegistryTest : public ::testing::Test {
@@ -36,13 +37,13 @@ protected:
         instance.lock.Unlock();
     }
 
-    void *entry() override {
+    virtual void *entry() {
       ErasureCodeProfile profile;
       ErasureCodePluginRegistry &instance = ErasureCodePluginRegistry::instance();
       ErasureCodeInterfaceRef erasure_code;
       pthread_cleanup_push(cleanup, NULL);
       instance.factory("hangs",
-		       g_conf->get_val<std::string>("erasure_code_dir"),
+		       g_conf->erasure_code_dir,
 		       profile, &erasure_code, &cerr);
       pthread_cleanup_pop(0);
       return NULL;
@@ -83,36 +84,36 @@ TEST_F(ErasureCodePluginRegistryTest, all)
 {
   ErasureCodeProfile profile;
   const char* env = getenv("CEPH_LIB");
-  string directory(env ? env : ".libs");
+  string directory(env ? env : "lib");
   ErasureCodeInterfaceRef erasure_code;
   ErasureCodePluginRegistry &instance = ErasureCodePluginRegistry::instance();
   EXPECT_FALSE(erasure_code);
   EXPECT_EQ(-EIO, instance.factory("invalid",
-				   g_conf->get_val<std::string>("erasure_code_dir"),
+				   g_conf->erasure_code_dir,
 				   profile, &erasure_code, &cerr));
   EXPECT_FALSE(erasure_code);
   EXPECT_EQ(-EXDEV, instance.factory("missing_version",
-				     g_conf->get_val<std::string>("erasure_code_dir"),
+				     g_conf->erasure_code_dir,
 				     profile,
 				     &erasure_code, &cerr));
   EXPECT_FALSE(erasure_code);
   EXPECT_EQ(-ENOENT, instance.factory("missing_entry_point",
-				      g_conf->get_val<std::string>("erasure_code_dir"),
+				      g_conf->erasure_code_dir,
 				      profile,
 				      &erasure_code, &cerr));
   EXPECT_FALSE(erasure_code);
   EXPECT_EQ(-ESRCH, instance.factory("fail_to_initialize",
-				     g_conf->get_val<std::string>("erasure_code_dir"),
+				     g_conf->erasure_code_dir,
 				     profile,
 				     &erasure_code, &cerr));
   EXPECT_FALSE(erasure_code);
   EXPECT_EQ(-EBADF, instance.factory("fail_to_register",
-				     g_conf->get_val<std::string>("erasure_code_dir"),
+				     g_conf->erasure_code_dir,
 				     profile,
 				     &erasure_code, &cerr));
   EXPECT_FALSE(erasure_code);
   EXPECT_EQ(0, instance.factory("example",
-				g_conf->get_val<std::string>("erasure_code_dir"),
+				g_conf->erasure_code_dir,
 				profile, &erasure_code, &cerr));
   EXPECT_TRUE(erasure_code.get());
   ErasureCodePlugin *plugin = 0;

@@ -52,7 +52,9 @@ def task(ctx, config):
 
     while len(manager.get_osd_status()['up']) < 3:
         time.sleep(10)
-    manager.flush_pg_stats([0, 1, 2])
+    manager.raw_cluster_cmd('tell', 'osd.0', 'flush_pg_stats')
+    manager.raw_cluster_cmd('tell', 'osd.1', 'flush_pg_stats')
+    manager.raw_cluster_cmd('tell', 'osd.2', 'flush_pg_stats')
     manager.wait_for_clean()
 
     # write some data
@@ -69,7 +71,8 @@ def task(ctx, config):
     manager.mark_down_osd(0)
 
     # wait for everything to peer and be happy...
-    manager.flush_pg_stats([1, 2])
+    manager.raw_cluster_cmd('tell', 'osd.1', 'flush_pg_stats')
+    manager.raw_cluster_cmd('tell', 'osd.2', 'flush_pg_stats')
     manager.wait_for_recovery()
 
     # write some new data
@@ -88,17 +91,15 @@ def task(ctx, config):
     err = p.wait()
     log.info('err is %d' % err)
 
-    # wait for osd.1 and osd.2 to be up
-    manager.wait_till_osd_is_up(1)
-    manager.wait_till_osd_is_up(2)
-
     # cluster must recover
-    manager.flush_pg_stats([1, 2])
+    manager.raw_cluster_cmd('tell', 'osd.1', 'flush_pg_stats')
+    manager.raw_cluster_cmd('tell', 'osd.2', 'flush_pg_stats')
     manager.wait_for_recovery()
 
     # re-add osd.0
     manager.revive_osd(0)
-    manager.flush_pg_stats([1, 2])
+    manager.raw_cluster_cmd('tell', 'osd.1', 'flush_pg_stats')
+    manager.raw_cluster_cmd('tell', 'osd.2', 'flush_pg_stats')
     manager.wait_for_clean()
 
 

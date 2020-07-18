@@ -21,22 +21,20 @@ StringAppendTESTOperator::StringAppendTESTOperator(char delim_char)
 }
 
 // Implementation for the merge operation (concatenates two strings)
-bool StringAppendTESTOperator::FullMergeV2(
-    const MergeOperationInput& merge_in,
-    MergeOperationOutput* merge_out) const {
-  // Clear the *new_value for writing.
-  merge_out->new_value.clear();
+bool StringAppendTESTOperator::FullMerge(
+    const Slice& key,
+    const Slice* existing_value,
+    const std::deque<std::string>& operands,
+    std::string* new_value,
+    Logger* logger) const {
 
-  if (merge_in.existing_value == nullptr && merge_in.operand_list.size() == 1) {
-    // Only one operand
-    merge_out->existing_operand = merge_in.operand_list.back();
-    return true;
-  }
+  // Clear the *new_value for writing.
+  assert(new_value);
+  new_value->clear();
 
   // Compute the space needed for the final result.
   size_t numBytes = 0;
-  for (auto it = merge_in.operand_list.begin();
-       it != merge_in.operand_list.end(); ++it) {
+  for(auto it = operands.begin(); it != operands.end(); ++it) {
     numBytes += it->size() + 1;   // Plus 1 for the delimiter
   }
 
@@ -44,23 +42,20 @@ bool StringAppendTESTOperator::FullMergeV2(
   bool printDelim = false;
 
   // Prepend the *existing_value if one exists.
-  if (merge_in.existing_value) {
-    merge_out->new_value.reserve(numBytes + merge_in.existing_value->size());
-    merge_out->new_value.append(merge_in.existing_value->data(),
-                                merge_in.existing_value->size());
+  if (existing_value) {
+    new_value->reserve(numBytes + existing_value->size());
+    new_value->append(existing_value->data(), existing_value->size());
     printDelim = true;
   } else if (numBytes) {
-    merge_out->new_value.reserve(
-        numBytes - 1);  // Minus 1 since we have one less delimiter
+    new_value->reserve(numBytes-1); // Minus 1 since we have one less delimiter
   }
 
   // Concatenate the sequence of strings (and add a delimiter between each)
-  for (auto it = merge_in.operand_list.begin();
-       it != merge_in.operand_list.end(); ++it) {
+  for(auto it = operands.begin(); it != operands.end(); ++it) {
     if (printDelim) {
-      merge_out->new_value.append(1, delim_);
+      new_value->append(1,delim_);
     }
-    merge_out->new_value.append(it->data(), it->size());
+    new_value->append(*it);
     printDelim = true;
   }
 

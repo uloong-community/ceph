@@ -4,8 +4,8 @@
 #define CEPH_LIBRBD_OPERATION_FLATTEN_REQUEST_H
 
 #include "librbd/operation/Request.h"
+#include "librbd/parent_types.h"
 #include "common/snap_types.h"
-#include "librbd/Types.h"
 
 namespace librbd {
 
@@ -28,10 +28,10 @@ public:
   }
 
 protected:
-  void send_op() override;
-  bool should_complete(int r) override;
+  virtual void send_op();
+  virtual bool should_complete(int r);
 
-  journal::Event create_event(uint64_t op_tid) const override {
+  virtual journal::Event create_event(uint64_t op_tid) const {
     return journal::FlattenEvent(op_tid);
   }
 
@@ -75,7 +75,7 @@ private:
   ProgressContext &m_prog_ctx;
   State m_state;
 
-  ParentSpec m_parent_spec;
+  parent_spec m_parent_spec;
   bool m_ignore_enoent;
 
   bool send_update_header();

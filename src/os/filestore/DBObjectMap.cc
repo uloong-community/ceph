@@ -19,7 +19,6 @@
 #include "common/config.h"
 #include "include/assert.h"
 
-#define dout_context cct
 #define dout_subsys ceph_subsys_filestore
 #undef dout_prefix
 #define dout_prefix *_dout << "filestore "
@@ -55,9 +54,9 @@ static void append_escaped(const string &in, string *out)
   }
 }
 
-int DBObjectMap::check(std::ostream &out, bool repair, bool force)
+int DBObjectMap::check(std::ostream &out, bool repair)
 {
-  int errors = 0, comp_errors = 0;
+  int errors = 0;
   bool repaired = false;
   map<uint64_t, uint64_t> parent_to_num_children;
   map<uint64_t, uint64_t> parent_to_actual_num_children;
@@ -71,37 +70,34 @@ int DBObjectMap::check(std::ostream &out, bool repair, bool force)
       if (header.seq != 0)
 	parent_to_actual_num_children[header.seq] = header.num_children;
 
-      if (state.v == 2 || force) {
-	// Check complete table
-	bool complete_error = false;
-	boost::optional<string> prev;
-	KeyValueDB::Iterator complete_iter = db->get_iterator(USER_PREFIX + header_key(header.seq) + COMPLETE_PREFIX);
-	for (complete_iter->seek_to_first(); complete_iter->valid();
-	     complete_iter->next()) {
-	  if (prev && prev >= complete_iter->key()) {
-	     out << "Bad complete for " << header.oid << std::endl;
-	     complete_error = true;
-	     break;
-	  }
-	  prev = string(complete_iter->value().c_str(), complete_iter->value().length() - 1);
-	}
-	if (complete_error) {
-	  out << "Complete mapping for " << header.seq << " :" << std::endl;
-	  for (complete_iter->seek_to_first(); complete_iter->valid();
-	       complete_iter->next()) {
-	    out << complete_iter->key() << " -> " << string(complete_iter->value().c_str(), complete_iter->value().length() - 1) << std::endl;
-	  }
-	  if (repair) {
-	    repaired = true;
-	    KeyValueDB::Transaction t = db->get_transaction();
-	    t->rmkeys_by_prefix(USER_PREFIX + header_key(header.seq) + COMPLETE_PREFIX);
-	    db->submit_transaction(t);
-	    out << "Cleared complete mapping to repair" << std::endl;
-	  } else {
-	    errors++;  // Only count when not repaired
-	    comp_errors++;  // Track errors here for version update
-	  }
-	}
+      // Check complete table
+      bool complete_error = false;
+      boost::optional<string> prev;
+      KeyValueDB::Iterator complete_iter = db->get_iterator(USER_PREFIX + header_key(header.seq) + COMPLETE_PREFIX);
+      for (complete_iter->seek_to_first(); complete_iter->valid();
+           complete_iter->next()) {
+         if (prev && prev >= complete_iter->key()) {
+             out << "Bad complete for " << header.oid << std::endl;
+             complete_error = true;
+             break;
+         }
+         prev = string(complete_iter->value().c_str(), complete_iter->value().length() - 1);
+      }
+      if (complete_error) {
+        out << "Complete mapping for " << header.seq << " :" << std::endl;
+        for (complete_iter->seek_to_first(); complete_iter->valid();
+             complete_iter->next()) {
+          out << complete_iter->key() << " -> " << string(complete_iter->value().c_str(), complete_iter->value().length() - 1) << std::endl;
+        }
+        if (repair) {
+          repaired = true;
+          KeyValueDB::Transaction t = db->get_transaction();
+          t->rmkeys_by_prefix(USER_PREFIX + header_key(header.seq) + COMPLETE_PREFIX);
+          db->submit_transaction(t);
+          out << "Cleared complete mapping to repair" << std::endl;
+        } else {
+          errors++;  // Only count when not repaired
+        }
       }
 
       if (header.parent == 0)
@@ -140,17 +136,6 @@ int DBObjectMap::check(std::ostream &out, bool repair, bool force)
     }
     parent_to_actual_num_children.erase(i->first);
   }
-
-  // Only advance the version from 2 to 3 here
-  // Mark as legacy because there are still older structures
-  // we don't update.  The value of legacy is only used
-  // for internal assertions.
-  if (comp_errors == 0 && state.v == 2 && repair) {
-    state.v = 3;
-    state.legacy = true;
-    set_state();
-  }
-
   if (errors == 0 && repaired)
     return -1;
   return errors;
@@ -195,8 +180,7 @@ string DBObjectMap::ghobject_key(const ghobject_t &oid)
 //   bad: plana8923501-10...4c.3.ffffffffffffffff.2
 // fixed: plana8923501-10...4c.3.CB767F2D.ffffffffffffffff.2
 // returns 0 for false, 1 for true, negative for error
-int DBObjectMap::is_buggy_ghobject_key_v1(CephContext* cct,
-					  const string &in)
+int DBObjectMap::is_buggy_ghobject_key_v1(const string &in)
 {
   int dots = 5;  // skip 5 .'s
   const char *s = in.c_str();
@@ -282,7 +266,7 @@ int DBObjectMap::DBObjectMapIteratorImpl::init()
   if (header->parent) {
     Header parent = map->lookup_parent(header);
     if (!parent) {
-      ceph_abort();
+      assert(0);
       return -EINVAL;
     }
     parent_iter = std::make_shared<DBObjectMapIteratorImpl>(map, parent);
@@ -659,7 +643,7 @@ int DBObjectMap::rm_keys(const ghobject_t &oid,
     return db->submit_transaction(t);
   }
 
-  assert(state.legacy);
+  assert(state.v < 3);
 
   {
     // We only get here for legacy (v2) stores
@@ -866,15 +850,15 @@ int DBObjectMap::legacy_clone(const ghobject_t &oid,
 		       const ghobject_t &target,
 		       const SequencerPosition *spos)
 {
-  state.legacy = true;
+  state.v = 2;
 
   if (oid == target)
     return 0;
 
-  MapHeaderLock _l1(this, std::min(oid, target));
-  MapHeaderLock _l2(this, std::max(oid, target));
+  MapHeaderLock _l1(this, MIN_GHOBJ(oid, target, true));
+  MapHeaderLock _l2(this, MAX_GHOBJ(oid, target, true));
   MapHeaderLock *lsource, *ltarget;
-  if (oid > target) {
+  if (cmp_bitwise(oid, target) > 0) {
     lsource = &_l2;
     ltarget= &_l1;
   } else {
@@ -927,10 +911,10 @@ int DBObjectMap::clone(const ghobject_t &oid,
   if (oid == target)
     return 0;
 
-  MapHeaderLock _l1(this, std::min(oid, target));
-  MapHeaderLock _l2(this, std::max(oid, target));
+  MapHeaderLock _l1(this, MIN_GHOBJ(oid, target, true));
+  MapHeaderLock _l2(this, MAX_GHOBJ(oid, target, true));
   MapHeaderLock *lsource, *ltarget;
-  if (oid > target) {
+  if (cmp_bitwise(oid, target) > 0) {
     lsource = &_l2;
     ltarget= &_l1;
   } else {
@@ -1000,7 +984,7 @@ int DBObjectMap::upgrade_to_v2()
         iter->valid() && count < 300;
         iter->next()) {
       dout(20) << __func__ << " key is " << iter->key() << dendl;
-      int r = is_buggy_ghobject_key_v1(cct, iter->key());
+      int r = is_buggy_ghobject_key_v1(iter->key());
       if (r < 0) {
 	derr << __func__ << " bad key '" << iter->key() << "'" << dendl;
 	return r;
@@ -1035,22 +1019,15 @@ int DBObjectMap::upgrade_to_v2()
 
   state.v = 2;
 
-  set_state();
-  return 0;
-}
-
-void DBObjectMap::set_state()
-{
   Mutex::Locker l(header_lock);
   KeyValueDB::Transaction t = db->get_transaction();
   write_state(t);
-  int ret = db->submit_transaction_sync(t);
-  assert(ret == 0);
+  db->submit_transaction_sync(t);
   dout(1) << __func__ << " done" << dendl;
-  return;
+  return 0;
 }
 
-int DBObjectMap::get_state()
+int DBObjectMap::init(bool do_upgrade)
 {
   map<string, bufferlist> result;
   set<string> to_get;
@@ -1061,36 +1038,28 @@ int DBObjectMap::get_state()
   if (!result.empty()) {
     bufferlist::iterator bliter = result.begin()->second.begin();
     state.decode(bliter);
-  } else {
-    // New store
-    state.v = State::CUR_VERSION;
-    state.seq = 1;
-    state.legacy = false;
-  }
-  return 0;
-}
-
-int DBObjectMap::init(bool do_upgrade)
-{
-  int ret = get_state();
-  if (ret < 0)
-    return ret;
-  if (state.v < 1) {
-    dout(1) << "DBObjectMap is *very* old; upgrade to an older version first"
-	    << dendl;
-    return -ENOTSUP;
-  }
-  if (state.v < 2) { // Needs upgrade
-    if (!do_upgrade) {
-      dout(1) << "DOBjbectMap requires an upgrade,"
-	      << " set filestore_update_to"
+    if (state.v < 1) {
+      dout(1) << "DBObjectMap is *very* old; upgrade to an older version first"
 	      << dendl;
       return -ENOTSUP;
-    } else {
-      int r = upgrade_to_v2();
-      if (r < 0)
-	return r;
     }
+    if (state.v < 2) { // Needs upgrade
+      if (!do_upgrade) {
+	dout(1) << "DOBjbectMap requires an upgrade,"
+		<< " set filestore_update_to"
+		<< dendl;
+	return -ENOTSUP;
+      } else {
+	r = upgrade_to_v2();
+	if (r < 0)
+	  return r;
+      }
+    }
+  } else {
+    // New store
+    // Version 3 means that complete regions never used
+    state.v = 3;
+    state.seq = 1;
   }
   ostringstream ss;
   int errors = check(ss, true);
@@ -1214,11 +1183,11 @@ DBObjectMap::Header DBObjectMap::lookup_parent(Header input)
        << " for seq " << input->seq << dendl;
   int r = db->get(sys_parent_prefix(input), keys, &out);
   if (r < 0) {
-    ceph_abort();
+    assert(0);
     return Header();
   }
   if (out.empty()) {
-    ceph_abort();
+    assert(0);
     return Header();
   }
 
@@ -1251,7 +1220,7 @@ void DBObjectMap::clear_header(Header header, KeyValueDB::Transaction t)
   dout(20) << "clear_header: clearing seq " << header->seq << dendl;
   t->rmkeys_by_prefix(user_prefix(header));
   t->rmkeys_by_prefix(sys_prefix(header));
-  if (state.legacy)
+  if (state.v < 3)
     t->rmkeys_by_prefix(complete_prefix(header)); // Needed when header.parent != 0
   t->rmkeys_by_prefix(xattr_prefix(header));
   set<string> keys;
@@ -1382,10 +1351,10 @@ int DBObjectMap::rename(const ghobject_t &from,
   if (from == to)
     return 0;
 
-  MapHeaderLock _l1(this, std::min(from, to));
-  MapHeaderLock _l2(this, std::max(from, to));
+  MapHeaderLock _l1(this, MIN_GHOBJ(from, to, true));
+  MapHeaderLock _l2(this, MAX_GHOBJ(from, to, true));
   MapHeaderLock *lsource, *ltarget;
-  if (from > to) {
+  if (cmp_bitwise(from, to) > 0) {
     lsource = &_l2;
     ltarget= &_l1;
   } else {

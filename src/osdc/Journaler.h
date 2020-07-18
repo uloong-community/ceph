@@ -214,7 +214,6 @@ private:
   // me
   CephContext *cct;
   std::mutex lock;
-  const std::string name;
   typedef std::lock_guard<std::mutex> lock_guard;
   typedef std::unique_lock<std::mutex> unique_lock;
   Finisher *finisher;
@@ -233,8 +232,20 @@ private:
   PerfCounters *logger;
   int logger_key_lat;
 
+  SafeTimer *timer;
+
   class C_DelayFlush;
-  C_DelayFlush *delay_flush_event;
+  friend class C_DelayFlush;
+
+  class C_DelayFlush : public Context {
+    Journaler *journaler;
+    public:
+    C_DelayFlush(Journaler *j) : journaler(j) {}
+    void finish(int r) {
+      journaler->_do_delayed_flush();
+    }
+  } *delay_flush_event;
+
   /*
    * Do a flush as a result of a C_DelayFlush context.
    */
@@ -253,7 +264,6 @@ private:
   static const int STATE_ACTIVE = 3;
   static const int STATE_REREADHEAD = 4;
   static const int STATE_REPROBING = 5;
-  static const int STATE_STOPPING = 6;
 
   int state;
   int error;
@@ -299,11 +309,6 @@ private:
   uint64_t flush_pos; ///< where we will flush. if
 		      ///  write_pos>flush_pos, we're buffering writes.
   uint64_t safe_pos; ///< what has been committed safely to disk.
-
-  uint64_t next_safe_pos; /// start postion of the first entry that isn't
-			  /// being fully flushed. If we don't flush any
-			  // partial entry, it's equal to flush_pos.
-
   bufferlist write_buf; ///< write buffer.  flush_pos +
 			///  write_buf.length() == write_pos.
 
@@ -312,7 +317,7 @@ private:
 
   bool waiting_for_zero;
   interval_set<uint64_t> pending_zero;  // non-contig bits we've zeroed
-  std::map<uint64_t, uint64_t> pending_safe; // flush_pos -> safe_pos
+  std::set<uint64_t> pending_safe;
   // when safe through given offset
   std::map<uint64_t, std::list<Context*> > waitfor_safe;
 
@@ -394,25 +399,24 @@ private:
 			 // CEPH_OSD_OP_FADIVSE_*
 
 public:
-  Journaler(const std::string &name_, inodeno_t ino_, int64_t pool,
-      const char *mag, Objecter *obj, PerfCounters *l, int lkey, Finisher *f) :
+  Journaler(inodeno_t ino_, int64_t pool, const char *mag, Objecter *obj,
+	    PerfCounters *l, int lkey, SafeTimer *tim, Finisher *f) :
     last_committed(mag),
-    cct(obj->cct), name(name_), finisher(f), last_written(mag),
+    cct(obj->cct), finisher(f), last_written(mag),
     ino(ino_), pg_pool(pool), readonly(true),
     stream_format(-1), journal_stream(-1),
     magic(mag),
     objecter(obj), filer(objecter, f), logger(l), logger_key_lat(lkey),
-    delay_flush_event(0),
+    timer(tim), delay_flush_event(0),
     state(STATE_UNDEF), error(0),
-    prezeroing_pos(0), prezero_pos(0), write_pos(0), flush_pos(0),
-    safe_pos(0), next_safe_pos(0),
+    prezeroing_pos(0), prezero_pos(0), write_pos(0), flush_pos(0), safe_pos(0),
     write_buf_throttle(cct, "write_buf_throttle", UINT_MAX - (UINT_MAX >> 3)),
     waiting_for_zero(false),
     read_pos(0), requested_pos(0), received_pos(0),
     fetch_len(0), temp_fetch_len(0),
     on_readable(0), on_write_error(NULL), called_write_error(false),
     expire_pos(0), trimming_pos(0), trimmed_pos(0), readable(false),
-    write_iohint(0)
+    write_iohint(0), stopping(false)
   {
   }
 
@@ -435,7 +439,6 @@ public:
     write_pos = 0;
     flush_pos = 0;
     safe_pos = 0;
-    next_safe_pos = 0;
     read_pos = 0;
     requested_pos = 0;
     received_pos = 0;
@@ -458,18 +461,17 @@ public:
   void wait_for_flush(Context *onsafe = 0);
   void flush(Context *onsafe = 0);
   void wait_for_readable(Context *onfinish);
-  bool have_waiter() const;
 
   // Synchronous setters
   // ===================
   void set_layout(file_layout_t const *l);
   void set_readonly();
   void set_writeable();
-  void set_write_pos(uint64_t p) {
+  void set_write_pos(int64_t p) {
     lock_guard l(lock);
-    prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos = next_safe_pos = p;
+    prezeroing_pos = prezero_pos = write_pos = flush_pos = safe_pos = p;
   }
-  void set_read_pos(uint64_t p) {
+  void set_read_pos(int64_t p) {
     lock_guard l(lock);
     // we can't cope w/ in-progress read right now.
     assert(requested_pos == received_pos);
@@ -477,21 +479,14 @@ public:
     read_buf.clear();
   }
   uint64_t append_entry(bufferlist& bl);
-  void set_expire_pos(uint64_t ep) {
+  void set_expire_pos(int64_t ep) {
       lock_guard l(lock);
       expire_pos = ep;
   }
-  void set_trimmed_pos(uint64_t p) {
+  void set_trimmed_pos(int64_t p) {
       lock_guard l(lock);
       trimming_pos = trimmed_pos = p;
   }
-
-  bool _write_head_needed();
-  bool write_head_needed() {
-    lock_guard l(lock);
-    return _write_head_needed();
-  }
-
 
   void trim();
   void trim_tail() {
@@ -511,6 +506,8 @@ public:
    * to -EAGAIN.
    */
   void shutdown();
+protected:
+  bool stopping;
 public:
 
   // Synchronous getters
@@ -521,7 +518,6 @@ public:
   }
   file_layout_t& get_layout() { return layout; }
   bool is_active() { return state == STATE_ACTIVE; }
-  bool is_stopping() { return state == STATE_STOPPING; }
   int get_error() { return error; }
   bool is_readonly() { return readonly; }
   bool is_readable();

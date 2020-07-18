@@ -2,7 +2,7 @@ import sys
 import os
 
 project = u'Ceph'
-copyright = u'2016, Red Hat, Inc, and contributors. Licensed under Creative Commons BY-SA'
+copyright = u'2010-2014, Inktank Storage, Inc. and contributors. Licensed under Creative Commons BY-SA'
 version = 'dev'
 release = 'dev'
 
@@ -10,20 +10,6 @@ templates_path = ['_templates']
 source_suffix = '.rst'
 master_doc = 'index'
 exclude_patterns = ['**/.#*', '**/*~', 'start/quick-common.rst']
-if tags.has('man'):
-    exclude_patterns += ['architecture.rst', 'glossary.rst', 'release*.rst',
-                         'api/*',
-                         'cephfs/*',
-                         'dev/*',
-                         'install/*',
-                         'mon/*',
-                         'rados/*',
-                         'mgr/*',
-                         'ceph-volume/*',
-                         'radosgw/*',
-                         'rbd/*',
-                         'start/*']
-
 pygments_style = 'sphinx'
 
 html_theme = 'ceph'
@@ -41,10 +27,9 @@ extensions = [
     'sphinx.ext.autodoc',
     'sphinx.ext.graphviz',
     'sphinx.ext.todo',
-    'sphinxcontrib.ditaa',
+    'sphinx_ditaa',
     'breathe',
     ]
-ditaa = 'ditaa'
 todo_include_todos = True
 
 top_level = os.path.dirname(
@@ -62,7 +47,6 @@ breathe_projects_source = {
     "Ceph": (os.path.join(top_level, "src/include/rados"),
              ["rados_types.h", "librados.h"])
 }
-breathe_domain_by_extension = {'py': 'py', 'c': 'c', 'h': 'c', 'cc': 'cxx', 'hpp': 'cxx'}
 pybind = os.path.join(top_level, 'src/pybind')
 if pybind not in sys.path:
     sys.path.insert(0, pybind)

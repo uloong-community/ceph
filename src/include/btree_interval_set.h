@@ -33,12 +33,11 @@
 #include "assert.h"
 #include "encoding_btree.h"
 
-template<typename T,
-	 typename Alloc = std::allocator<std::pair<const T, T>>>
+template<typename T>
 class btree_interval_set {
  public:
 
-  typedef btree::btree_map<T,T, std::less<T>, Alloc> map_t;
+  typedef btree::btree_map<T,T> map_t;
 
   class const_iterator;
 
@@ -165,28 +164,28 @@ class btree_interval_set {
     return m.size();
   }
 
-  typename btree_interval_set<T,Alloc>::iterator begin() {
-    return typename btree_interval_set<T,Alloc>::iterator(m.begin());
+  typename btree_interval_set<T>::iterator begin() {
+    return typename btree_interval_set<T>::iterator(m.begin());
   }
 
-  typename btree_interval_set<T,Alloc>::iterator lower_bound(T start) {
-    return typename btree_interval_set<T,Alloc>::iterator(find_inc_m(start));
+  typename btree_interval_set<T>::iterator lower_bound(T start) {
+    return typename btree_interval_set<T>::iterator(find_inc_m(start));
   }
 
-  typename btree_interval_set<T,Alloc>::iterator end() {
-    return typename btree_interval_set<T,Alloc>::iterator(m.end());
+  typename btree_interval_set<T>::iterator end() {
+    return typename btree_interval_set<T>::iterator(m.end());
   }
 
-  typename btree_interval_set<T,Alloc>::const_iterator begin() const {
-    return typename btree_interval_set<T,Alloc>::const_iterator(m.begin());
+  typename btree_interval_set<T>::const_iterator begin() const {
+    return typename btree_interval_set<T>::const_iterator(m.begin());
   }
 
-  typename btree_interval_set<T,Alloc>::const_iterator lower_bound(T start) const {
-    return typename btree_interval_set<T,Alloc>::const_iterator(find_inc(start));
+  typename btree_interval_set<T>::const_iterator lower_bound(T start) const {
+    return typename btree_interval_set<T>::const_iterator(find_inc(start));
   }
 
-  typename btree_interval_set<T,Alloc>::const_iterator end() const {
-    return typename btree_interval_set<T,Alloc>::const_iterator(m.end());
+  typename btree_interval_set<T>::const_iterator end() const {
+    return typename btree_interval_set<T>::const_iterator(m.end());
   }
 
   // helpers
@@ -240,7 +239,7 @@ class btree_interval_set {
     return _size == other._size && m == other.m;
   }
 
-  int64_t size() const {
+  int size() const {
     return _size;
   }
 
@@ -358,7 +357,7 @@ class btree_interval_set {
 
         if (p->first + p->second != start) {
           //cout << "p is " << p->first << "~" << p->second << ", start is " << start << ", len is " << len << endl;
-          ceph_abort();
+          assert(0);
         }
 
         p->second += len;               // append to end
@@ -556,11 +555,11 @@ private:
 };
 
 
-template<class T, class A>
-inline std::ostream& operator<<(std::ostream& out, const btree_interval_set<T,A> &s) {
+template<class T>
+inline std::ostream& operator<<(std::ostream& out, const btree_interval_set<T> &s) {
   out << "[";
   const char *prequel = "";
-  for (auto i = s.begin();
+  for (typename btree_interval_set<T>::const_iterator i = s.begin();
        i != s.end();
        ++i)
   {
@@ -571,13 +570,13 @@ inline std::ostream& operator<<(std::ostream& out, const btree_interval_set<T,A>
   return out;
 }
 
-template<class T,typename A>
-inline void encode(const btree_interval_set<T,A>& s, bufferlist& bl)
+template<class T>
+inline void encode(const btree_interval_set<T>& s, bufferlist& bl)
 {
   s.encode(bl);
 }
-template<class T,typename A>
-inline void decode(btree_interval_set<T,A>& s, bufferlist::iterator& p)
+template<class T>
+inline void decode(btree_interval_set<T>& s, bufferlist::iterator& p)
 {
   s.decode(p);
 }

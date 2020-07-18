@@ -1,8 +1,3 @@
-overrides:
-  ceph:
-     log-whitelist:
-       - overall HEALTH_
-       - \(POOL_APP_NOT_ENABLED\)
 tasks:
 - exec:
     client.0:

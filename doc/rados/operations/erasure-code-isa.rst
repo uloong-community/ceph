@@ -16,9 +16,8 @@ To create a new *isa* erasure code profile::
              technique={reed_sol_van|cauchy} \
              [k={data-chunks}] \
              [m={coding-chunks}] \
-             [crush-root={root}] \
-             [crush-failure-domain={bucket-type}] \
-             [crush-device-class={device-class}] \
+             [ruleset-root={root}] \
+             [ruleset-failure-domain={bucket-type}] \
              [directory={directory}] \
              [--force]
 
@@ -56,36 +55,26 @@ Where:
 :Required: No.
 :Default: reed_sol_van
 
-``crush-root={root}``
+``ruleset-root={root}``
 
 :Description: The name of the crush bucket used for the first step of
-              the CRUSH rule. For intance **step take default**.
+              the ruleset. For intance **step take default**.
 
 :Type: String
 :Required: No.
 :Default: default
 
-``crush-failure-domain={bucket-type}``
+``ruleset-failure-domain={bucket-type}``
 
 :Description: Ensure that no two chunks are in a bucket with the same
               failure domain. For instance, if the failure domain is
               **host** no two chunks will be stored on the same
-              host. It is used to create a CRUSH rule step such as **step
+              host. It is used to create a ruleset step such as **step
               chooseleaf host**.
 
 :Type: String
 :Required: No.
 :Default: host
-
-``crush-device-class={device-class}``
-
-:Description: Restrict placement to devices of a specific class (e.g.,
-              ``ssd`` or ``hdd``), using the crush device class names
-              in the CRUSH map.
-
-:Type: String
-:Required: No.
-:Default:
 
 ``directory={directory}``
 

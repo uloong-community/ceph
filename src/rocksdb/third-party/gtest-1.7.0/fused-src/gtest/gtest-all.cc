@@ -34,9 +34,6 @@
 // Sometimes it's desirable to build Google Test by compiling a single file.
 // This file serves this purpose.
 
-// Suppress clang analyzer warnings.
-#ifndef __clang_analyzer__
-
 // This line ensures that gtest.h can be compiled on its own, even
 // when it's fused.
 #include "gtest/gtest.h"
@@ -111,6 +108,7 @@
 
 #ifndef GTEST_INCLUDE_GTEST_GTEST_SPI_H_
 #define GTEST_INCLUDE_GTEST_GTEST_SPI_H_
+
 
 namespace testing {
 
@@ -8676,8 +8674,8 @@ void Notification::WaitForNotification() {
 }
 
 Mutex::Mutex()
-    : owner_thread_id_(0),
-      type_(kDynamic),
+    : type_(kDynamic),
+      owner_thread_id_(0),
       critical_section_init_phase_(0),
       critical_section_(new CRITICAL_SECTION) {
   ::InitializeCriticalSection(critical_section_);
@@ -10257,5 +10255,3 @@ const char* TypedTestCasePState::VerifyRegisteredTestNames(
 
 }  // namespace internal
 }  // namespace testing
-
-#endif  // __clang_analyzer__

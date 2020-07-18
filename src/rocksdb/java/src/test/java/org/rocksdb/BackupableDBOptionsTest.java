@@ -1,23 +1,22 @@
-// Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+// Copyright (c) 2014, Facebook, Inc.  All rights reserved.
 // This source code is licensed under the BSD-style license found in the
 // LICENSE file in the root directory of this source tree. An additional grant
 // of patent rights can be found in the PATENTS file in the same directory.
 
 package org.rocksdb;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
-import java.util.Random;
-
 import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.ExpectedException;
 
+import java.util.Random;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
 public class BackupableDBOptionsTest {
 
-  private final static String ARBITRARY_PATH =
-      System.getProperty("java.io.tmpdir");
+  private final static String ARBITRARY_PATH = "/tmp";
 
   @ClassRule
   public static final RocksMemoryResource rocksMemoryResource =
@@ -31,97 +30,87 @@ public class BackupableDBOptionsTest {
 
   @Test
   public void backupDir() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
       assertThat(backupableDBOptions.backupDir()).
           isEqualTo(ARBITRARY_PATH);
-    }
-  }
-
-  @Test
-  public void env() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      assertThat(backupableDBOptions.backupEnv()).
-          isNull();
-
-      try(final Env env = new RocksMemEnv()) {
-        backupableDBOptions.setBackupEnv(env);
-        assertThat(backupableDBOptions.backupEnv())
-            .isEqualTo(env);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
       }
     }
   }
 
   @Test
   public void shareTableFiles() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      final boolean value = rand.nextBoolean();
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
+      boolean value = rand.nextBoolean();
       backupableDBOptions.setShareTableFiles(value);
       assertThat(backupableDBOptions.shareTableFiles()).
           isEqualTo(value);
-    }
-  }
-
-  @Test
-  public void infoLog() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      assertThat(backupableDBOptions.infoLog()).
-          isNull();
-
-      try(final Options options = new Options();
-          final Logger logger = new Logger(options){
-            @Override
-            protected void log(InfoLogLevel infoLogLevel, String logMsg) {
-
-            }
-          }) {
-        backupableDBOptions.setInfoLog(logger);
-        assertThat(backupableDBOptions.infoLog())
-            .isEqualTo(logger);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
       }
     }
   }
 
   @Test
   public void sync() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      final boolean value = rand.nextBoolean();
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
+      boolean value = rand.nextBoolean();
       backupableDBOptions.setSync(value);
       assertThat(backupableDBOptions.sync()).isEqualTo(value);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
+      }
     }
   }
 
   @Test
   public void destroyOldData() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH);) {
-      final boolean value = rand.nextBoolean();
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
+      boolean value = rand.nextBoolean();
       backupableDBOptions.setDestroyOldData(value);
       assertThat(backupableDBOptions.destroyOldData()).
           isEqualTo(value);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
+      }
     }
   }
 
   @Test
   public void backupLogFiles() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      final boolean value = rand.nextBoolean();
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
+      boolean value = rand.nextBoolean();
       backupableDBOptions.setBackupLogFiles(value);
       assertThat(backupableDBOptions.backupLogFiles()).
           isEqualTo(value);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
+      }
     }
   }
 
   @Test
   public void backupRateLimit() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      final long value = Math.abs(rand.nextLong());
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
+      long value = Math.abs(rand.nextLong());
       backupableDBOptions.setBackupRateLimit(value);
       assertThat(backupableDBOptions.backupRateLimit()).
           isEqualTo(value);
@@ -129,30 +118,19 @@ public class BackupableDBOptionsTest {
       backupableDBOptions.setBackupRateLimit(-1);
       assertThat(backupableDBOptions.backupRateLimit()).
           isEqualTo(0);
-    }
-  }
-
-  @Test
-  public void backupRateLimiter() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      assertThat(backupableDBOptions.backupEnv()).
-          isNull();
-
-      try(final RateLimiter backupRateLimiter =
-              new RateLimiter(999)) {
-        backupableDBOptions.setBackupRateLimiter(backupRateLimiter);
-        assertThat(backupableDBOptions.backupRateLimiter())
-            .isEqualTo(backupRateLimiter);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
       }
     }
   }
 
   @Test
   public void restoreRateLimit() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      final long value = Math.abs(rand.nextLong());
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
+      long value = Math.abs(rand.nextLong());
       backupableDBOptions.setRestoreRateLimit(value);
       assertThat(backupableDBOptions.restoreRateLimit()).
           isEqualTo(value);
@@ -160,191 +138,145 @@ public class BackupableDBOptionsTest {
       backupableDBOptions.setRestoreRateLimit(-1);
       assertThat(backupableDBOptions.restoreRateLimit()).
           isEqualTo(0);
-    }
-  }
-
-  @Test
-  public void restoreRateLimiter() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      assertThat(backupableDBOptions.backupEnv()).
-          isNull();
-
-      try(final RateLimiter restoreRateLimiter =
-              new RateLimiter(911)) {
-        backupableDBOptions.setRestoreRateLimiter(restoreRateLimiter);
-        assertThat(backupableDBOptions.restoreRateLimiter())
-            .isEqualTo(restoreRateLimiter);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
       }
     }
   }
 
   @Test
   public void shareFilesWithChecksum() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
+    BackupableDBOptions backupableDBOptions = null;
+    try {
+      backupableDBOptions = new BackupableDBOptions(ARBITRARY_PATH);
       boolean value = rand.nextBoolean();
       backupableDBOptions.setShareFilesWithChecksum(value);
       assertThat(backupableDBOptions.shareFilesWithChecksum()).
           isEqualTo(value);
-    }
-  }
-
-  @Test
-  public void maxBackgroundOperations() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      final int value = rand.nextInt();
-      backupableDBOptions.setMaxBackgroundOperations(value);
-      assertThat(backupableDBOptions.maxBackgroundOperations()).
-          isEqualTo(value);
-    }
-  }
-
-  @Test
-  public void callbackTriggerIntervalSize() {
-    try (final BackupableDBOptions backupableDBOptions =
-             new BackupableDBOptions(ARBITRARY_PATH)) {
-      final long value = rand.nextLong();
-      backupableDBOptions.setCallbackTriggerIntervalSize(value);
-      assertThat(backupableDBOptions.callbackTriggerIntervalSize()).
-          isEqualTo(value);
+    } finally {
+      if (backupableDBOptions != null) {
+        backupableDBOptions.dispose();
+      }
     }
   }
 
   @Test
   public void failBackupDirIsNull() {
     exception.expect(IllegalArgumentException.class);
-    try (final BackupableDBOptions opts = new BackupableDBOptions(null)) {
-      //no-op
-    }
+    new BackupableDBOptions(null);
   }
 
   @Test
-  public void failBackupDirIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.backupDir();
-    }
+  public void failBackupDirIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.backupDir();
   }
 
   @Test
-  public void failSetShareTableFilesIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.setShareTableFiles(true);
-    }
+  public void failSetShareTableFilesIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.setShareTableFiles(true);
   }
 
   @Test
-  public void failShareTableFilesIfDisposed() {
-    try (BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.shareTableFiles();
-    }
+  public void failShareTableFilesIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.shareTableFiles();
   }
 
   @Test
-  public void failSetSyncIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.setSync(true);
-    }
+  public void failSetSyncIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.setSync(true);
   }
 
   @Test
-  public void failSyncIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.sync();
-    }
+  public void failSyncIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.sync();
   }
 
   @Test
-  public void failSetDestroyOldDataIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.setDestroyOldData(true);
-    }
+  public void failSetDestroyOldDataIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.setDestroyOldData(true);
   }
 
   @Test
-  public void failDestroyOldDataIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.destroyOldData();
-    }
+  public void failDestroyOldDataIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.destroyOldData();
   }
 
   @Test
-  public void failSetBackupLogFilesIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.setBackupLogFiles(true);
-    }
+  public void failSetBackupLogFilesIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.setBackupLogFiles(true);
   }
 
   @Test
-  public void failBackupLogFilesIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.backupLogFiles();
-    }
+  public void failBackupLogFilesIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.backupLogFiles();
   }
 
   @Test
-  public void failSetBackupRateLimitIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.setBackupRateLimit(1);
-    }
+  public void failSetBackupRateLimitIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.setBackupRateLimit(1);
   }
 
   @Test
-  public void failBackupRateLimitIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.backupRateLimit();
-    }
+  public void failBackupRateLimitIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.backupRateLimit();
   }
 
   @Test
-  public void failSetRestoreRateLimitIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.setRestoreRateLimit(1);
-    }
+  public void failSetRestoreRateLimitIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.setRestoreRateLimit(1);
   }
 
   @Test
-  public void failRestoreRateLimitIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.restoreRateLimit();
-    }
+  public void failRestoreRateLimitIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.restoreRateLimit();
   }
 
   @Test
-  public void failSetShareFilesWithChecksumIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.setShareFilesWithChecksum(true);
-    }
+  public void failSetShareFilesWithChecksumIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.setShareFilesWithChecksum(true);
   }
 
   @Test
-  public void failShareFilesWithChecksumIfDisposed() {
-    try (final BackupableDBOptions options =
-             setupUninitializedBackupableDBOptions(exception)) {
-      options.shareFilesWithChecksum();
-    }
+  public void failShareFilesWithChecksumIfDisposed(){
+    BackupableDBOptions options = setupUninitializedBackupableDBOptions(
+        exception);
+    options.shareFilesWithChecksum();
   }
 
   private BackupableDBOptions setupUninitializedBackupableDBOptions(
       ExpectedException exception) {
-    final BackupableDBOptions backupableDBOptions =
+    BackupableDBOptions backupableDBOptions =
         new BackupableDBOptions(ARBITRARY_PATH);
-    backupableDBOptions.close();
+    backupableDBOptions.dispose();
     exception.expect(AssertionError.class);
     return backupableDBOptions;
   }

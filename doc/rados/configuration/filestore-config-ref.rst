@@ -32,37 +32,7 @@ xattrs`` threshold is reached.
 
 ``filestore max inline xattr size``
 
-:Description: The maximimum size of an XATTR stored in the filesystem (i.e., XFS,
-              btrfs, ext4, etc.) per object. Should not be larger than the
-              filesytem can handle. Default value of 0 means to use the value
-              specific to the underlying filesystem.
-:Type: Unsigned 32-bit Integer
-:Required: No
-:Default: ``0``
-
-
-``filestore max inline xattr size xfs``
-
-:Description: The maximimum size of an XATTR stored in the XFS filesystem.
-              Only used if ``filestore max inline xattr size`` == 0.
-:Type: Unsigned 32-bit Integer
-:Required: No
-:Default: ``65536``
-
-
-``filestore max inline xattr size btrfs``
-
-:Description: The maximimum size of an XATTR stored in the btrfs filesystem.
-              Only used if ``filestore max inline xattr size`` == 0.
-:Type: Unsigned 32-bit Integer
-:Required: No
-:Default: ``2048``
-
-
-``filestore max inline xattr size other``
-
-:Description: The maximimum size of an XATTR stored in other filesystems.
-              Only used if ``filestore max inline xattr size`` == 0.
+:Description: The maximimum size of an XATTR stored in the filesystem (i.e., XFS, btrfs, ext4, etc.) per object. Should not be larger than the filesytem can handle.
 :Type: Unsigned 32-bit Integer
 :Required: No
 :Default: ``512``
@@ -70,36 +40,7 @@ xattrs`` threshold is reached.
 
 ``filestore max inline xattrs``
 
-:Description: The maximum number of XATTRs stored in the filesystem per object.
-              Default value of 0 means to use the value specific to the
-              underlying filesystem.
-:Type: 32-bit Integer
-:Required: No
-:Default: ``0``
-
-
-``filestore max inline xattrs xfs``
-
-:Description: The maximum number of XATTRs stored in the XFS filesystem per object.
-              Only used if ``filestore max inline xattrs`` == 0.
-:Type: 32-bit Integer
-:Required: No
-:Default: ``10``
-
-
-``filestore max inline xattrs btrfs``
-
-:Description: The maximum number of XATTRs stored in the btrfs filesystem per object.
-              Only used if ``filestore max inline xattrs`` == 0.
-:Type: 32-bit Integer
-:Required: No
-:Default: ``10``
-
-
-``filestore max inline xattrs other``
-
-:Description: The maximum number of XATTRs stored in other filesystems per object.
-              Only used if ``filestore max inline xattrs`` == 0.
+:Description: The maximum number of XATTRs stored in the fileystem per object.
 :Type: 32-bit Integer
 :Required: No
 :Default: ``2``
@@ -192,7 +133,7 @@ The following settings provide limits on the size of filestore queue.
 :Description: Defines the maximum number of in progress operations the file store accepts before blocking on queuing new operations. 
 :Type: Integer
 :Required: No. Minimal impact on performance.
-:Default: ``50``
+:Default: ``500``
 
 
 ``filestore queue max bytes``
@@ -203,6 +144,20 @@ The following settings provide limits on the size of filestore queue.
 :Default: ``100 << 20``
 
 
+``filestore queue committing max ops``
+
+:Description: The maximum number of operations the filestore can commit. 
+:Type: Integer
+:Required: No
+:Default: ``500``
+
+
+``filestore queue committing max bytes``
+
+:Description: The maximum number of bytes the filestore can commit.
+:Type: Integer
+:Required: No
+:Default: ``100 << 20``
 
 
 .. index:: filestore; timeouts
@@ -302,26 +257,13 @@ Misc
 
 ``filestore split multiple``
 
-:Description:  ``(filestore_split_multiple * abs(filestore_merge_threshold) + (rand() % filestore_split_rand_factor)) * 16``
+:Description:  ``filestore_split_multiple * abs(filestore_merge_threshold) * 16`` 
                is the maximum number of files in a subdirectory before 
                splitting into child directories.
 
 :Type: Integer
 :Required: No
 :Default: ``2``
-
-
-``filestore split rand factor``
-
-:Description:  A random factor added to the split threshold to avoid
-               too many filestore splits occurring at once. See
-               ``filestore split multiple`` for details.
-               This can only be changed for an existing osd offline,
-               via ceph-objectstore-tool's apply-layout-settings command.
-
-:Type: Unsigned 32-bit Integer
-:Required: No
-:Default: ``20``
 
 
 ``filestore update to``

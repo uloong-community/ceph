@@ -5,14 +5,8 @@
 #include "rgw_http_client.h"
 #include "rgw_bucket.h"
 
-#include "rgw_sync_module.h"
-
 #include "common/RWLock.h"
-#include "common/ceph_json.h"
 
-namespace rgw {
-class BucketChangeObserver;
-}
 
 struct rgw_datalog_info {
   uint32_t num_shards;
@@ -32,23 +26,17 @@ struct rgw_data_sync_info {
   uint16_t state;
   uint32_t num_shards;
 
-  uint64_t instance_id{0};
-
   void encode(bufferlist& bl) const {
-    ENCODE_START(2, 1, bl);
+    ENCODE_START(1, 1, bl);
     ::encode(state, bl);
     ::encode(num_shards, bl);
-    ::encode(instance_id, bl);
     ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
-     DECODE_START(2, bl);
+     DECODE_START(1, bl);
      ::decode(state, bl);
      ::decode(num_shards, bl);
-     if (struct_v >= 2) {
-       ::decode(instance_id, bl);
-     }
      DECODE_FINISH(bl);
   }
 
@@ -70,22 +58,7 @@ struct rgw_data_sync_info {
     }
     encode_json("status", s, f);
     encode_json("num_shards", num_shards, f);
-    encode_json("instance_id", instance_id, f);
   }
-  void decode_json(JSONObj *obj) {
-    std::string s;
-    JSONDecoder::decode_json("status", s, obj);
-    if (s == "building-full-sync-maps") {
-      state = StateBuildingFullSyncMaps;
-    } else if (s == "sync") {
-      state = StateSync;
-    } else {
-      state = StateInit;
-    }
-    JSONDecoder::decode_json("num_shards", num_shards, obj);
-    JSONDecoder::decode_json("instance_id", num_shards, obj);
-  }
-  static void generate_test_instances(std::list<rgw_data_sync_info*>& o);
 
   rgw_data_sync_info() : state((int)StateInit), num_shards(0) {}
 };
@@ -135,19 +108,6 @@ struct rgw_data_sync_marker {
     encode_json("pos", pos, f);
     encode_json("timestamp", utime_t(timestamp), f);
   }
-  void decode_json(JSONObj *obj) {
-    int s;
-    JSONDecoder::decode_json("state", s, obj);
-    state = s;
-    JSONDecoder::decode_json("marker", marker, obj);
-    JSONDecoder::decode_json("next_step_marker", next_step_marker, obj);
-    JSONDecoder::decode_json("total_entries", total_entries, obj);
-    JSONDecoder::decode_json("pos", pos, obj);
-    utime_t t;
-    JSONDecoder::decode_json("timestamp", t, obj);
-    timestamp = t.to_real_time();
-  }
-  static void generate_test_instances(std::list<rgw_data_sync_marker*>& o);
 };
 WRITE_CLASS_ENCODER(rgw_data_sync_marker)
 
@@ -175,11 +135,6 @@ struct rgw_data_sync_status {
     encode_json("info", sync_info, f);
     encode_json("markers", sync_markers, f);
   }
-  void decode_json(JSONObj *obj) {
-    JSONDecoder::decode_json("info", sync_info, obj);
-    JSONDecoder::decode_json("markers", sync_markers, obj);
-  }
-  static void generate_test_instances(std::list<rgw_data_sync_status*>& o);
 };
 WRITE_CLASS_ENCODER(rgw_data_sync_status)
 
@@ -199,19 +154,8 @@ struct rgw_datalog_shard_data {
 };
 
 class RGWAsyncRadosProcessor;
+class RGWDataSyncStatusManager;
 class RGWDataSyncControlCR;
-
-struct rgw_bucket_entry_owner {
-  string id;
-  string display_name;
-
-  rgw_bucket_entry_owner() {}
-  rgw_bucket_entry_owner(const string& _id, const string& _display_name) : id(_id), display_name(_display_name) {}
-
-  void decode_json(JSONObj *obj);
-};
-
-class RGWSyncErrorLogger;
 
 struct RGWDataSyncEnv {
   CephContext *cct;
@@ -221,16 +165,12 @@ struct RGWDataSyncEnv {
   RGWHTTPManager *http_manager;
   RGWSyncErrorLogger *error_logger;
   string source_zone;
-  RGWSyncModuleInstanceRef sync_module;
-  rgw::BucketChangeObserver *observer{nullptr};
 
-  RGWDataSyncEnv() : cct(NULL), store(NULL), conn(NULL), async_rados(NULL), http_manager(NULL), error_logger(NULL), sync_module(NULL) {}
+  RGWDataSyncEnv() : cct(NULL), store(NULL), conn(NULL), async_rados(NULL), http_manager(NULL), error_logger(NULL) {}
 
   void init(CephContext *_cct, RGWRados *_store, RGWRESTConn *_conn,
             RGWAsyncRadosProcessor *_async_rados, RGWHTTPManager *_http_manager,
-            RGWSyncErrorLogger *_error_logger, const string& _source_zone,
-            RGWSyncModuleInstanceRef& _sync_module,
-            rgw::BucketChangeObserver *_observer) {
+            RGWSyncErrorLogger *_error_logger, const string& _source_zone) {
     cct = _cct;
     store = _store;
     conn = _conn;
@@ -238,8 +178,6 @@ struct RGWDataSyncEnv {
     http_manager = _http_manager;
     error_logger = _error_logger;
     source_zone = _source_zone;
-    sync_module = _sync_module;
-    observer = _observer;
   }
 
   string shard_obj_name(int shard_id);
@@ -249,7 +187,6 @@ struct RGWDataSyncEnv {
 class RGWRemoteDataLog : public RGWCoroutinesManager {
   RGWRados *store;
   RGWAsyncRadosProcessor *async_rados;
-  rgw::BucketChangeObserver *observer;
   RGWHTTPManager http_manager;
 
   RGWDataSyncEnv sync_env;
@@ -260,19 +197,19 @@ class RGWRemoteDataLog : public RGWCoroutinesManager {
   bool initialized;
 
 public:
-  RGWRemoteDataLog(RGWRados *_store, RGWAsyncRadosProcessor *async_rados,
-                   rgw::BucketChangeObserver *observer)
+  RGWRemoteDataLog(RGWRados *_store, RGWAsyncRadosProcessor *async_rados)
     : RGWCoroutinesManager(_store->ctx(), _store->get_cr_registry()),
-      store(_store), async_rados(async_rados), observer(observer),
+      store(_store), async_rados(async_rados),
       http_manager(store->ctx(), completion_mgr),
       lock("RGWRemoteDataLog::lock"), data_sync_cr(NULL),
       initialized(false) {}
-  int init(const string& _source_zone, RGWRESTConn *_conn, RGWSyncErrorLogger *_error_logger, RGWSyncModuleInstanceRef& module);
+  int init(const string& _source_zone, RGWRESTConn *_conn, RGWSyncErrorLogger *_error_logger);
   void finish();
 
   int read_log_info(rgw_datalog_info *log_info);
   int read_source_log_shards_info(map<int, RGWDataChangesLogInfo> *shards_info);
   int read_source_log_shards_next(map<int, string> shard_markers, map<int, rgw_datalog_shard_data> *result);
+  int get_shard_info(int shard_id);
   int read_sync_status(rgw_data_sync_status *sync_status);
   int init_sync_status(int num_shards);
   int run_sync(int num_shards);
@@ -282,29 +219,27 @@ public:
 
 class RGWDataSyncStatusManager {
   RGWRados *store;
-  rgw_rados_ref ref;
+  librados::IoCtx ioctx;
 
   string source_zone;
   RGWRESTConn *conn;
   RGWSyncErrorLogger *error_logger;
-  RGWSyncModuleInstanceRef sync_module;
 
   RGWRemoteDataLog source_log;
 
   string source_status_oid;
   string source_shard_status_oid_prefix;
+  rgw_obj source_status_obj;
 
-  map<int, rgw_raw_obj> shard_objs;
+  map<int, rgw_obj> shard_objs;
 
   int num_shards;
 
 public:
   RGWDataSyncStatusManager(RGWRados *_store, RGWAsyncRadosProcessor *async_rados,
-                           const string& _source_zone,
-                           rgw::BucketChangeObserver *observer = nullptr)
+                           const string& _source_zone)
     : store(_store), source_zone(_source_zone), conn(NULL), error_logger(NULL),
-      sync_module(nullptr),
-      source_log(store, async_rados, observer), num_shards(0) {}
+      source_log(store, async_rados), num_shards(0) {}
   ~RGWDataSyncStatusManager() {
     finalize();
   }
@@ -362,8 +297,10 @@ struct rgw_bucket_shard_full_sync_marker {
      DECODE_FINISH(bl);
   }
 
-  void dump(Formatter *f) const;
-  void decode_json(JSONObj *obj);
+  void dump(Formatter *f) const {
+    encode_json("position", position, f);
+    encode_json("count", count, f);
+  }
 };
 WRITE_CLASS_ENCODER(rgw_bucket_shard_full_sync_marker)
 
@@ -386,8 +323,9 @@ struct rgw_bucket_shard_inc_sync_marker {
      DECODE_FINISH(bl);
   }
 
-  void dump(Formatter *f) const;
-  void decode_json(JSONObj *obj);
+  void dump(Formatter *f) const {
+    encode_json("position", position, f);
+  }
 
   bool operator<(const rgw_bucket_shard_inc_sync_marker& m) const {
     return (position < m.position);
@@ -426,8 +364,26 @@ struct rgw_bucket_shard_sync_info {
      DECODE_FINISH(bl);
   }
 
-  void dump(Formatter *f) const;
-  void decode_json(JSONObj *obj);
+  void dump(Formatter *f) const {
+    string s;
+    switch ((SyncState)state) {
+      case StateInit:
+	s = "init";
+	break;
+      case StateFullSync:
+	s = "full-sync";
+	break;
+      case StateIncrementalSync:
+	s = "incremental-sync";
+	break;
+      default:
+	s = "unknown";
+	break;
+    }
+    encode_json("status", s, f);
+    encode_json("full_marker", full_marker, f);
+    encode_json("inc_marker", inc_marker, f);
+  }
 
   rgw_bucket_shard_sync_info() : state((int)StateInit) {}
 
@@ -457,8 +413,7 @@ public:
 
   int init(const string& _source_zone, RGWRESTConn *_conn,
            const rgw_bucket& bucket, int shard_id,
-           RGWSyncErrorLogger *_error_logger,
-           RGWSyncModuleInstanceRef& _sync_module);
+           RGWSyncErrorLogger *_error_logger);
   void finish();
 
   RGWCoroutine *read_sync_status_cr(rgw_bucket_shard_sync_info *sync_status);
@@ -470,6 +425,7 @@ public:
 
 class RGWBucketSyncStatusManager {
   RGWRados *store;
+  librados::IoCtx ioctx;
 
   RGWCoroutinesManager cr_mgr;
 
@@ -478,7 +434,6 @@ class RGWBucketSyncStatusManager {
   string source_zone;
   RGWRESTConn *conn;
   RGWSyncErrorLogger *error_logger;
-  RGWSyncModuleInstanceRef sync_module;
 
   rgw_bucket bucket;
 
@@ -486,9 +441,10 @@ class RGWBucketSyncStatusManager {
 
   string source_status_oid;
   string source_shard_status_oid_prefix;
+  rgw_obj source_status_obj;
 
   map<int, rgw_bucket_shard_sync_info> sync_status;
-  rgw_raw_obj status_obj;
+  rgw_obj status_obj;
 
   int num_shards;
 
@@ -514,21 +470,5 @@ public:
   int run();
 };
 
-/// read the sync status of all bucket shards from the given source zone
-int rgw_bucket_sync_status(RGWRados *store, const std::string& source_zone,
-                           const rgw_bucket& bucket,
-                           std::vector<rgw_bucket_shard_sync_info> *status);
-
-class RGWDefaultSyncModule : public RGWSyncModule {
-public:
-  RGWDefaultSyncModule() {}
-  bool supports_data_export() override { return true; }
-  int create_instance(CephContext *cct, map<string, string, ltstr_nocase>& config, RGWSyncModuleInstanceRef *instance) override;
-};
-
-// DataLogTrimCR factory function
-extern RGWCoroutine* create_data_log_trim_cr(RGWRados *store,
-                                             RGWHTTPManager *http,
-                                             int num_shards, utime_t interval);
 
 #endif

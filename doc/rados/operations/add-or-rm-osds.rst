@@ -165,32 +165,6 @@ weight).
  subsequent releases.
 
 
-Replacing an OSD
-----------------
-
-When disks fail, or if an admnistrator wants to reprovision OSDs with a new
-backend, for instance, for switching from FileStore to BlueStore, OSDs need to
-be replaced. Unlike `Removing the OSD`_, replaced OSD's id and CRUSH map entry
-need to be keep intact after the OSD is destroyed for replacement.
-
-#. Destroy the OSD first::
-
-     ceph osd destroy {id} --yes-i-really-mean-it
-
-#. Zap a disk for the new OSD, if the disk was used before for other purposes.
-   It's not necessary for a new disk::
-
-     ceph-disk zap /dev/sdX
-
-#. Prepare the disk for replacement by using the previously destroyed OSD id::
-
-     ceph-disk prepare --bluestore /dev/sdX  --osd-id {id} --osd-uuid `uuidgen`
-
-#. And activate the OSD::
-
-     ceph-disk activate /dev/sdX1
-
-
 Starting the OSD
 ----------------
 
@@ -200,13 +174,13 @@ your new OSD before it can begin receiving data. You may use
 ``service ceph`` from your admin host or start the OSD from its host
 machine.
 
-For Ubuntu Trusty use Upstart. ::
+For Debian/Ubuntu use Upstart. ::
 
 	sudo start ceph-osd id={osd-num}
 
-For all other distros use systemd. ::
+For CentOS/RHEL, use sysvinit. ::
 
-	sudo systemctl start ceph-osd@{osd-num}
+	sudo /etc/init.d/ceph start osd.{osd-num}
 
 
 Once you start your OSD, it is ``up`` and ``in``.
@@ -247,7 +221,7 @@ that your cluster is not at its ``near full`` ratio.
    or exceed its ``full ratio``.
    
 
-Take the OSD out of the Cluster
+Take the OSD ``out`` of the Cluster
 -----------------------------------
 
 Before you remove an OSD, it is usually ``up`` and ``in``.  You need to take it
@@ -286,7 +260,7 @@ completes. (Control-c to exit.)
    After that, you can observe the data migration which should come to its
    end. The difference between marking ``out`` the OSD and reweighting it
    to 0 is that in the first case the weight of the bucket which contains
-   the OSD is not changed whereas in the second case the weight of the bucket
+   the OSD isn't changed whereas in the second case the weight of the bucket
    is updated (and decreased of the OSD weight). The reweight command could
    be sometimes favoured in the case of a "small" cluster.
 
@@ -300,7 +274,7 @@ That is, the OSD may be ``up`` and ``out``. You must stop
 your OSD before you remove it from the configuration. :: 
 
 	ssh {osd-host}
-	sudo systemctl stop ceph-osd@{osd-num}
+	sudo /etc/init.d/ceph stop osd.{osd-num}
 
 Once you stop your OSD, it is ``down``. 
 
@@ -312,32 +286,6 @@ This procedure removes an OSD from a cluster map, removes its authentication
 key, removes the OSD from the OSD map, and removes the OSD from the
 ``ceph.conf`` file. If your host has multiple drives, you may need to remove an
 OSD for each drive by repeating this procedure.
-
-#. Let the cluster forget the OSD first. This step removes the OSD from the CRUSH
-   map, removes its authentication key. And it is removed from the OSD map as
-   well. Please note the `purge subcommand`_ is introduced in Luminous, for older
-   versions, please see below ::
-
-    ceph osd purge {id} --yes-i-really-mean-it
-
-#. Navigate to the host where you keep the master copy of the cluster's
-   ``ceph.conf`` file. ::
-
-	ssh {admin-host}
-	cd /etc/ceph
-	vim ceph.conf
-
-#. Remove the OSD entry from your ``ceph.conf`` file (if it exists). ::
-
-	[osd.1]
-		host = {hostname}
-
-#. From the host where you keep the master copy of the cluster's ``ceph.conf`` file,
-   copy the updated ``ceph.conf`` file to the ``/etc/ceph`` directory of other
-   hosts in your cluster.
-
-If your Ceph cluster is older than Luminous, instead of using ``ceph osd purge``,
-you need to perform this step manually:
 
 
 #. Remove the OSD from the CRUSH map so that it no longer receives data. You may
@@ -360,7 +308,23 @@ you need to perform this step manually:
 	ceph osd rm {osd-num}
 	#for example
 	ceph osd rm 1
+	
+#. Navigate to the host where you keep the master copy of the cluster's 
+   ``ceph.conf`` file. ::
 
+	ssh {admin-host}
+	cd /etc/ceph
+	vim ceph.conf
+
+#. Remove the OSD entry from your ``ceph.conf`` file (if it exists). ::
+
+	[osd.1]
+		host = {hostname}
+ 
+#. From the host where you keep the master copy of the cluster's ``ceph.conf`` file, 
+   copy the updated ``ceph.conf`` file to the ``/etc/ceph`` directory of other 
+   hosts in your cluster.
+   
+		
 	
 .. _Remove an OSD: ../crush-map#removeosd
-.. _purge subcommand: /man/8/ceph#osd

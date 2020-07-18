@@ -1,4 +1,4 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
@@ -6,18 +6,15 @@
 
 #include <algorithm>
 #include <cassert>
-#include <initializer_list>
-#include <iterator>
 #include <stdexcept>
+#include <iterator>
 #include <vector>
 
 namespace rocksdb {
 
 #ifdef ROCKSDB_LITE
 template <class T, size_t kSize = 8>
-class autovector : public std::vector<T> {
-  using std::vector<T>::vector;
-};
+class autovector : public std::vector<T> {};
 #else
 // A vector that leverages pre-allocated stack-based array to achieve better
 // performance for array with small amount of items.
@@ -168,13 +165,6 @@ class autovector {
   typedef std::reverse_iterator<const_iterator> const_reverse_iterator;
 
   autovector() = default;
-
-  autovector(std::initializer_list<T> init_list) {
-    for (const T& item : init_list) {
-      push_back(item);
-    }
-  }
-
   ~autovector() = default;
 
   // -- Immutable operations
@@ -282,6 +272,11 @@ class autovector {
   autovector(const autovector& other) { assign(other); }
 
   autovector& operator=(const autovector& other) { return assign(other); }
+
+  // move operation are disallowed since it is very hard to make sure both
+  // autovectors are allocated from the same function stack.
+  autovector& operator=(autovector&& other) = delete;
+  autovector(autovector&& other) = delete;
 
   // -- Iterator Operations
   iterator begin() { return iterator(this, 0); }

@@ -59,7 +59,7 @@ Options
 :command:`osdtimeout`
   int (seconds), Default: 60
 
-:command:`osdkeepalive`
+:command:`osdkeepalivetimeout`
   int, Default: 5
 
 :command:`mount_timeout`

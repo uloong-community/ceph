@@ -19,7 +19,6 @@
 
 #include "JournalScanner.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 
 /**
@@ -286,7 +285,6 @@ int JournalScanner::scan_events()
           gap = true;
           gap_start = read_offset;
           read_offset += consumed;
-          break;
         }
       }
     }

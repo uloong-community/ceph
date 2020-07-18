@@ -1,105 +1,34 @@
 include(GetGitRevisionDescription)
 
 enable_language(C ASM)
-include(GNUInstallDirs)
-# for erasure and compressor plugins
-set(CMAKE_INSTALL_PKGLIBDIR ${CMAKE_INSTALL_LIBDIR}/${PROJECT_NAME})
-set(CMAKE_INSTALL_FULL_PKGLIBDIR ${CMAKE_INSTALL_FULL_LIBDIR}/${PROJECT_NAME})
-# so libceph-common can be found
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
-if(NOT CMAKE_INSTALL_RPATH)
-  set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_FULL_PKGLIBDIR}")
-endif()
-
-# to be compatible with configure_files shared with autoconfig
-set(bindir ${CMAKE_INSTALL_FULL_BINDIR})
-set(sbindir ${CMAKE_INSTALL_FULL_SBINDIR})
-set(libdir ${CMAKE_INSTALL_FULL_LIBDIR})
-set(sysconfdir ${CMAKE_INSTALL_FULL_SYSCONFDIR})
-set(libexecdir ${CMAKE_INSTALL_FULL_LIBEXECDIR})
-set(pkgdatadir ${CMAKE_INSTALL_FULL_DATADIR})
-set(datadir ${CMAKE_INSTALL_FULL_DATADIR}/${PROJECT_NAME})
+set(bindir ${CMAKE_INSTALL_PREFIX}/bin)
+set(sbindir ${CMAKE_INSTALL_PREFIX}/sbin)
+set(libdir ${CMAKE_INSTALL_PREFIX}/lib)
+set(sysconfdir ${CMAKE_INSTALL_PREFIX}/etc)
+set(pkgdatadir ${CMAKE_INSTALL_PREFIX}/share)
 set(prefix ${CMAKE_INSTALL_PREFIX})
 
-add_definitions("-DCEPH_LIBDIR=\"${CMAKE_INSTALL_FULL_LIBDIR}\"")
-add_definitions("-DCEPH_PKGLIBDIR=\"${CMAKE_INSTALL_FULL_PKGLIBDIR}\"")
-add_definitions("-DHAVE_CONFIG_H -D__CEPH__ -D_REENTRANT -D_THREAD_SAFE -D__STDC_FORMAT_MACROS")
-add_definitions("-D_FILE_OFFSET_BITS=64")
-if(LINUX)
-  add_definitions("-D_GNU_SOURCE")
-endif()
+add_definitions("-DCEPH_LIBDIR=\"${libdir}\"")
+add_definitions("-DCEPH_PKGLIBDIR=\"${libdir}\"")
+add_definitions("-DHAVE_CONFIG_H -D__CEPH__ -D_FILE_OFFSET_BITS=64 -D_REENTRANT -D_THREAD_SAFE -D__STDC_FORMAT_MACROS -D_GNU_SOURCE")
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wtype-limits -Wignored-qualifiers -Winit-self")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wpointer-arith -Werror=format-security -fno-strict-aliasing -fsigned-char")
-
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftemplate-depth-1024 -Wno-invalid-offsetof")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wnon-virtual-dtor")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-unknown-pragmas")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-unknown-pragmas")
-if(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -rdynamic")
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wstrict-null-sentinel -Woverloaded-virtual")
-  if(NOT WITH_OSD_INSTRUMENT_FUNCTIONS)
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pie")
-  endif()
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL Clang)
-  set(CMAKE_EXE_LINKER_FLAGS "-Wl,-export-dynamic")
-  set(CMAKE_LINKER_FLAGS "${CMAKE_LINKER_FLAGS} -rdynamic -Wl,-export-dynamic -export-dynamic")
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-inconsistent-missing-override -Wno-mismatched-tags")
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-unused-private-field")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-unused-function")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-unused-local-typedef")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-varargs")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-gnu-designator")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-missing-braces -Wno-parentheses -Wno-deprecated-register")
-endif(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
-set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS}")
-
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE "RelWithDebInfo" CACHE STRING "Default BUILD_TYPE is RelWithDebInfo, other options are: Debug, Release, and MinSizeRel." FORCE)
-endif()
-
-if(NOT CMAKE_BUILD_TYPE STREQUAL Debug)
-  # we use assert(3) for testing, so scrub the -DNDEBUG defined by default
-  string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
-  foreach(flags
-      CMAKE_CXX_FLAGS_${build_type_upper}
-      CMAKE_C_FLAGS_${build_type_upper})
-    string(REGEX REPLACE "(^| )[/-]D *NDEBUG($| )" " " "${flags}" "${${flags}}")
-  endforeach()
-endif()
-
-include(CheckCCompilerFlag)
-if(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
-  CHECK_C_COMPILER_FLAG("-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2" HAS_FORTIFY_SOURCE)
-  if(NOT CMAKE_BUILD_TYPE STREQUAL Debug)
-    if(HAS_FORTIFY_SOURCE)
-      set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
-      set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
-    endif()
-  endif()
-  CHECK_C_COMPILER_FLAG(-fstack-protector-strong HAS_STACK_PROTECT)
-  if (HAS_STACK_PROTECT)
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstack-protector-strong")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstack-protector-strong")
-  endif()
-endif(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
-
-include(SIMDExt)
-if(HAVE_INTEL)
-  set(CMAKE_ASM_COMPILER  ${PROJECT_SOURCE_DIR}/src/yasm-wrapper)
-  set(CMAKE_ASM_FLAGS "-f elf64")
-endif()
+set(CMAKE_ASM_COMPILER  ${PROJECT_SOURCE_DIR}/src/yasm-wrapper)
+set(CMAKE_ASM_FLAGS "-f elf64")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -rdynamic -Wall -Wtype-limits -Wignored-qualifiers -Winit-self -Wpointer-arith -Werror=format-security -fno-strict-aliasing -fsigned-char -fPIC")
 
 execute_process(
-  COMMAND yasm -f elf64 ${CMAKE_SOURCE_DIR}/src/common/crc32c_intel_fast_asm.s -o /dev/null
+  COMMAND yasm -f elf64 ${CMAKE_SOURCE_DIR}/src/common/crc32c_intel_fast_asm.S -o /dev/null
   RESULT_VARIABLE no_yasm
   OUTPUT_QUIET)
 if(no_yasm)
   message(STATUS " we do not have a modern/working yasm")
 else(no_yasm)
   message(STATUS " we have a modern and working yasm")
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "amd64|x86_64")
+  execute_process(
+    COMMAND uname -m
+    OUTPUT_VARIABLE arch
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(arch STREQUAL "x86_64")
     message(STATUS " we are x84_64")
     set(save_quiet ${CMAKE_REQUIRED_QUIET})
     set(CMAKE_REQUIRED_QUIET true)
@@ -114,83 +43,44 @@ else(no_yasm)
     if(not_arch_x32)
       message(STATUS " we are not x32")
       set(HAVE_GOOD_YASM_ELF64 1)
+      add_definitions("-DHAVE_GOOD_YASM_ELF64")
       execute_process(COMMAND yasm -f elf64 -i
-        ${CMAKE_SOURCE_DIR}/src/isa-l/include/
-        ${CMAKE_SOURCE_DIR}/src/isa-l/erasure_code/gf_vect_dot_prod_avx2.asm
+        ${CMAKE_SOURCE_DIR}/src/erasure-code/isa/isa-l/include/
+        ${CMAKE_SOURCE_DIR}/src/erasure-code/isa/isa-l/erasure_code/gf_vect_dot_prod_avx2.asm.s
         -o /dev/null
         RESULT_VARIABLE rc
         OUTPUT_QUIET)
       if(NOT rc)
         set(HAVE_BETTER_YASM_ELF64 1)
+        add_definitions("-DHAVE_BETTER_YASM_ELF64")
         message(STATUS " yasm can also build the isa-l stuff")
       endif(NOT rc)
     else(not_arch_x32)
       message(STATUS " we are x32; no yasm for you")
     endif(not_arch_x32)
-  else(CMAKE_SYSTEM_PROCESSOR MATCHES "amd64|x86_64")
+  else(arch STREQUAL "x86_64")
     message(STATUS " we are not x86_64 && !x32")
-  endif(CMAKE_SYSTEM_PROCESSOR MATCHES "amd64|x86_64")
+  endif(arch STREQUAL "x86_64")
 endif(no_yasm)
 
+
+set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -ftemplate-depth-1024 -Wno-invalid-offsetof -Wnon-virtual-dtor -Wno-invalid-offsetof -Wstrict-null-sentinel -Woverloaded-virtual")
+
 # require c++11
-if(CMAKE_VERSION VERSION_LESS "3.1")
-  include(CheckCXXCompilerFlag)
-  CHECK_CXX_COMPILER_FLAG("-std=c++11" COMPILER_SUPPORTS_CXX11)
-  if(NOT COMPILER_SUPPORTS_CXX11)
-    message(FATAL_ERROR
-      "The compiler ${CMAKE_CXX_COMPILER} has no C++11 support.")
-  endif()
+include(CheckCXXCompilerFlag)
+CHECK_CXX_COMPILER_FLAG("-std=c++11" COMPILER_SUPPORTS_CXX11)
+if (COMPILER_SUPPORTS_CXX11)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
-  include(CheckCCompilerFlag)
-  CHECK_C_COMPILER_FLAG("-std=gnu99" COMPILER_SUPPORTS_GNU99)
-  if(NOT COMPILER_SUPPORTS_GNU99)
-    message(FATAL_ERROR
-      "The compiler ${CMAKE_C_COMPILER} has no GNU C99 support.")
-  endif()
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99")
 else()
-  set(CMAKE_CXX_STANDARD 11)
-  set(CMAKE_CXX_EXTENSIONS OFF)
-  set(CMAKE_CXX_STANDARD_REQUIRED ON)
-  set(CMAKE_C_STANDARD 99)
-  # we use `asm()` to inline assembly, so enable the GNU extension
-  set(CMAKE_C_EXTENSIONS ON)
-  set(C_STANDARD_REQUIRED ON)
+  message(FATAL_ERROR "The compiler ${CMAKE_CXX_COMPILER} has no C++11 support.")
 endif()
 
-## Handle diagnostics color if compiler supports them.
-CHECK_C_COMPILER_FLAG("-fdiagnostics-color=always"
-  COMPILER_SUPPORTS_DIAGNOSTICS_COLOR)
 
-set(DIAGNOSTICS_COLOR "auto"
-  CACHE STRING "Used if the C/C++ compiler supports the -fdiagnostics-color option. May have one of three values -- 'auto' (default), 'always', or 'never'. If set to 'always' and the compiler supports the option, 'make [...] | less -R' will make visible diagnostics colorization of compiler output.")
+set(EXTRALIBS uuid rt dl ${ATOMIC_OPS_LIBRARIES})
 
-if(COMPILER_SUPPORTS_DIAGNOSTICS_COLOR)
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fdiagnostics-color=${DIAGNOSTICS_COLOR}")
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fdiagnostics-color=${DIAGNOSTICS_COLOR}")
-endif()
-
-set(EXTRALIBS rt ${CMAKE_DL_LIBS} ${ATOMIC_OPS_LIBRARIES})
-if(LINUX)
-  set(LIB_RESOLV resolv)
-  list(APPEND EXTRALIBS ${LIB_RESOLV})
-endif(LINUX)
-
-option(WITH_PROFILER "build extra profiler binaries" OFF)
-if(WITH_PROFILER)
-  find_package(gperftools REQUIRED)
+if(${WITH_PROFILER})
   list(APPEND EXTRALIBS profiler)
-endif(WITH_PROFILER)
-
-if(${ENABLE_COVERAGE})
-  find_program(HAVE_GCOV gcov)
-  if(NOT HAVE_GCOV)
-    message(FATAL_ERROR "Coverage Enabled but gcov Not Found")
-  endif(NOT HAVE_GCOV)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fprofile-arcs -ftest-coverage -O0")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fprofile-arcs -ftest-coverage")
-  list(APPEND EXTRALIBS gcov)
-endif(${ENABLE_COVERAGE})
+endif(${WITH_PROFILER})
 
 if(USE_NSS)
   if(NSS_FOUND)
@@ -202,98 +92,51 @@ endif(USE_NSS)
 
 set(GCOV_PREFIX_STRIP 4)
 
-# the src/.git_version file may be written out by make-dist; otherwise
-# we pull the git version from .git
 option(ENABLE_GIT_VERSION "build Ceph with git version string" ON)
 if(${ENABLE_GIT_VERSION})
   get_git_head_revision(GIT_REFSPEC CEPH_GIT_VER)
   git_describe(CEPH_GIT_NICE_VER --always)
-  #if building from a source tarball via make-dist
-  if(${CEPH_GIT_VER} STREQUAL "GITDIR-NOTFOUND")
-    message(STATUS "Ceph/.git directory not found, parsing ${CMAKE_CURRENT_SOURCE_DIR}/.git_version for CEPH_GIT_VER and CEPH_GIT_NICE_VER")
-    file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/.git_version CEPH_GIT_SHA_AND_TAG)
-    list(GET CEPH_GIT_SHA_AND_TAG 0 CEPH_GIT_VER)
-    list(GET CEPH_GIT_SHA_AND_TAG 1 CEPH_GIT_NICE_VER)
-  endif(${CEPH_GIT_VER} STREQUAL "GITDIR-NOTFOUND")
-  # remove 'v' prefix from raw git version
-  string(SUBSTRING ${CEPH_GIT_NICE_VER} 1 -1 CEPH_GIT_NICE_VER)
 else(${ENABLE_GIT_VERSION})
   set(CEPH_GIT_VER "no_version")
   set(CEPH_GIT_NICE_VER "Development")
 endif(${ENABLE_GIT_VERSION})
 
-# the src/ceph_release file is 3 lines,
-#   <release number, e.g. '12' for luminous>
-#   <release name, e.g. 'luminous'>
-#   <release type: 'dev' for x.0.z, 'rc' or x.1.z, or 'stable' or x.2.z>
-# note that the release name is semi-redundant and must match CEPH_RELEASE_*
-# definitions in include/rados.h and common/ceph_strings.c.
-file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/ceph_release CEPH_RELEASE_FILE)
-list(GET CEPH_RELEASE_FILE 0 CEPH_RELEASE)
-list(GET CEPH_RELEASE_FILE 1 CEPH_RELEASE_NAME)
-list(GET CEPH_RELEASE_FILE 2 CEPH_RELEASE_TYPE)
-
-option(WITH_OCF "build OCF-compliant cluster resource agent" OFF)
-if(WITH_OCF)
-  add_subdirectory(ocf)
-endif()
-
-option(WITH_CEPHFS_JAVA "build libcephfs Java bindings" OFF)
-if(WITH_CEPHFS_JAVA)
-  add_subdirectory(java)
-endif()
-
 # Python stuff
-find_package(PythonInterp 2 REQUIRED)
-find_package(PythonLibs 2 REQUIRED)
+find_package(PythonInterp 2 QUIET)
+if(NOT PYTHONINTERP_FOUND)
+  message(FATAL_ERROR "Python 2 interpreter not found.")
+endif(NOT PYTHONINTERP_FOUND)
 
-option(WITH_PYTHON3 "build python3 bindings" "CHECK")
-if(WITH_PYTHON3 MATCHES "check|CHECK")
-  find_package(Python3Interp 3 QUIET)
-  find_package(Python3Libs 3 QUIET)
-  if(PYTHON3INTERP_FOUND AND PYTHON3LIBS_FOUND)
-    set(WITH_PYTHON3 ON)
-  else()
-    set(WITH_PYTHON3 OFF)
-  endif()
-elseif(WITH_PYTHON3)
-  find_package(Python3Interp 3 REQUIRED)
-  find_package(Python3Libs 3 REQUIRED)
-endif()
+# if CMAKE_INSTALL_PREFIX is an empty string, must replace
+# it with "/" to make PYTHON_INSTALL_TEMPLATE an absolute path to be
+# consistent with all other installation paths.
+if(CMAKE_INSTALL_PREFIX)
+  set(PYTHON_INSTALL_TEMPLATE "${CMAKE_INSTALL_PREFIX}")
+else(CMAKE_INSTALL_PREFIX)
+  set(PYTHON_INSTALL_TEMPLATE "/")
+endif(CMAKE_INSTALL_PREFIX)
+
+execute_process(
+  COMMAND
+  ${PYTHON_EXECUTABLE} -c "from distutils import sysconfig; print sysconfig.get_python_lib(1,0,prefix='${PYTHON_INSTALL_TEMPLATE}')"
+  OUTPUT_VARIABLE PYTHON_INSTDIR
+  OUTPUT_STRIP_TRAILING_WHITESPACE)
 
 if(HAVE_XIO)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -I${XIO_INCLUDE_DIR}")
-  list(APPEND EXTRALIBS ${XIO_LIBRARY} pthread rt)
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -I${Xio_INCLUDE_DIR}")
+  list(APPEND EXTRALIBS ${Xio_LIBRARY} ibverbs rdmacm pthread rt)
 endif(HAVE_XIO)
 
-if(HAVE_RDMA)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -I${RDMA_INCLUDE_DIR}")
-  list(APPEND EXTRALIBS ${RDMA_LIBRARIES} pthread rt)
-endif(HAVE_RDMA)
-
-if(HAVE_DPDK)
-  set(CMAKE_CXX_FLAGS "-march=native ${CMAKE_CXX_FLAGS} -I${DPDK_INCLUDE_DIR}")
-  list(APPEND EXTRALIBS ${DPDK_LIBRARY})
-  if(NOT USE_CRYPTOPP)
-    message(FATAL_ERROR "CRYPTOPP must be supported when enable DPDK.")
-  endif(NOT USE_CRYPTOPP)
-  list(APPEND EXTRALIBS ${DPDK_LIBRARIES})
-endif(HAVE_DPDK)
-
 # sort out which allocator to use
-if(ALLOCATOR STREQUAL "tcmalloc")
-  set(ALLOC_LIBS ${GPERFTOOLS_TCMALLOC_LIBRARY})
+if(Tcmalloc_FOUND)
+  set(ALLOC_LIBS tcmalloc)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free")
   set(TCMALLOC_srcs perfglue/heap_profiler.cc)
-elseif(ALLOCATOR STREQUAL "tcmalloc_minimal")
-  set(ALLOC_LIBS ${GPERFTOOLS_TCMALLOC_MINIMAL_LIBRARY})
+elseif(NOT Tcmalloc_FOUND AND JEMALLOC_FOUND)
+  set(ALLOC_LIBS jemalloc)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free")
   set(TCMALLOC_srcs perfglue/disabled_heap_profiler.cc)
-elseif(ALLOCATOR STREQUAL "jemalloc")
-  set(ALLOC_LIBS ${JEMALLOC_LIBRARIES})
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free")
-  set(TCMALLOC_srcs perfglue/disabled_heap_profiler.cc)
-elseif(ALLOCATOR STREQUAL "libc")
+elseif(${ALLOCATOR} STREQUAL "libc")
   set(TCMALLOC_srcs perfglue/disabled_heap_profiler.cc)
 endif()
 
@@ -301,15 +144,16 @@ endif()
 set(heap_profiler_files ${TCMALLOC_srcs})
 add_library(heap_profiler_objs OBJECT ${heap_profiler_files})
 
-if (WITH_BLKIN)
-  add_subdirectory(blkin/blkin-lib)
-endif(WITH_BLKIN)
-
 # Common infrastructure
 configure_file(
   ${CMAKE_SOURCE_DIR}/src/ceph_ver.h.in.cmake
   ${CMAKE_BINARY_DIR}/src/include/ceph_ver.h
   @ONLY)
+
+set(arch_files
+  arch/arm.c
+  arch/intel.c
+  arch/probe.cc)
 
 set(auth_files
   auth/AuthAuthorizeHandler.cc
@@ -330,10 +174,8 @@ set(mds_files)
 list(APPEND mds_files
   mds/MDSMap.cc
   mds/FSMap.cc
-  mds/FSMapUser.cc
   mds/inode_backtrace.cc
-  mds/mdstypes.cc
-  mds/flock.cc)
+  mds/mdstypes.cc)
 
 set(crush_srcs
   crush/builder.c
@@ -342,26 +184,13 @@ set(crush_srcs
   crush/hash.c
   crush/CrushWrapper.cc
   crush/CrushCompiler.cc
-  crush/CrushTester.cc
-  crush/CrushLocation.cc)
+  crush/CrushTester.cc)
 
-add_library(crush_objs OBJECT ${crush_srcs})
+add_library(crush STATIC ${crush_srcs})
 
 add_subdirectory(json_spirit)
 
 include_directories("${CMAKE_SOURCE_DIR}/src/xxHash")
-include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/src/rapidjson/include")
-
-set(GMOCK_INCLUDE_DIRS
-  "${CMAKE_SOURCE_DIR}/src/googletest/googletest/include/gmock")
-set(GTEST_INCLUDE_DIRS
-  "${CMAKE_SOURCE_DIR}/src/googletest/googletest/include/gtest")
-
-include_directories("${CMAKE_SOURCE_DIR}/src/dmclock/src")
-include_directories("${CMAKE_SOURCE_DIR}/src/dmclock/support/src")
-
-# needed for source files that friend unit tests (e.g., using FRIEND_TEST)
-include_directories("${CMAKE_SOURCE_DIR}/src/googletest/googletest/include")
 
 set(xio_common_srcs)
 if(HAVE_XIO)
@@ -370,41 +199,15 @@ if(HAVE_XIO)
     msg/xio/XioMsg.cc
     msg/xio/XioPool.cc
     msg/xio/XioMessenger.cc
-    msg/xio/XioPortal.cc)
+    msg/xio/XioPortal.cc
+    msg/xio/QueueStrategy.cc)
 endif(HAVE_XIO)
 
-set(async_rdma_common_srcs)
-if(HAVE_RDMA)
-  list(APPEND async_rdma_common_srcs
-    msg/async/rdma/Infiniband.cc
-    msg/async/rdma/RDMAConnectedSocketImpl.cc
-    msg/async/rdma/RDMAServerSocketImpl.cc
-    msg/async/rdma/RDMAStack.cc)
-endif(HAVE_RDMA)
-
-set(dpdk_common_srcs)
-if(HAVE_DPDK)
-  list(APPEND dpdk_common_srcs
-    msg/async/dpdk/ARP.cc
-    msg/async/dpdk/DPDK.cc
-    msg/async/dpdk/dpdk_rte.cc
-    msg/async/dpdk/DPDKStack.cc
-    msg/async/dpdk/EventDPDK.cc
-    msg/async/dpdk/IP.cc
-    msg/async/dpdk/net.cc
-    msg/async/dpdk/IPChecksum.cc
-    msg/async/dpdk/Packet.cc
-    msg/async/dpdk/TCP.cc
-    msg/async/dpdk/UserspaceEvent.cc
-    msg/async/dpdk/ethernet.cc)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -I${DPDK_INCLUDE_DIR}")
-endif(HAVE_DPDK)
-
-add_library(common_buffer_obj OBJECT
-  common/buffer.cc)
-
-add_library(common_texttable_obj OBJECT
-  common/TextTable.cc)
+if(HAVE_GOOD_YASM_ELF64)
+  set(yasm_srcs
+    common/crc32c_intel_fast_asm.S
+    common/crc32c_intel_fast_zero_asm.S)
+endif(HAVE_GOOD_YASM_ELF64)
 
 set(libcommon_files
   ${CMAKE_BINARY_DIR}/src/include/ceph_ver.h
@@ -416,7 +219,6 @@ set(libcommon_files
   common/PrebufferedStreambuf.cc
   common/BackTrace.cc
   common/perf_counters.cc
-  common/perf_histogram.cc
   common/mutex_debug.cc
   common/Mutex.cc
   common/OutputDataSocket.cc
@@ -424,13 +226,12 @@ set(libcommon_files
   common/admin_socket_client.cc
   common/bloom_filter.cc
   common/Readahead.cc
+  ${crush_srcs}
   common/cmdparse.cc
   common/escape.c
-  common/url_escape.cc
   common/io_priority.cc
   common/Clock.cc
   common/ceph_time.cc
-  common/mempool.cc
   common/Throttle.cc
   common/Timer.cc
   common/Finisher.cc
@@ -438,6 +239,8 @@ set(libcommon_files
   common/sctp_crc32.c
   common/crc32c.cc
   common/crc32c_intel_baseline.c
+  common/crc32c_intel_fast.c
+  ${yasm_srcs}
   xxHash/xxhash.c
   common/assert.cc
   common/run_cmd.cc
@@ -453,18 +256,15 @@ set(libcommon_files
   common/TrackedOp.cc
   common/SloppyCRCMap.cc
   common/types.cc
-  common/iso_8601.cc
+  common/TextTable.cc
   log/Log.cc
   log/SubsystemMap.cc
   mon/MonCap.cc
   mon/MonClient.cc
   mon/MonMap.cc
-  mgr/MgrClient.cc
   msg/simple/Accepter.cc
-  msg/DispatchQueue.cc
+  msg/simple/DispatchQueue.cc
   msg/Message.cc
-  mon/PGMap.cc
-  mgr/ServiceMap.cc
   osd/ECMsgTypes.cc
   osd/HitSet.cc
   common/RefCountedObj.cc
@@ -475,30 +275,25 @@ set(libcommon_files
   msg/async/AsyncConnection.cc
   msg/async/AsyncMessenger.cc
   msg/async/Event.cc
+  msg/async/EventEpoll.cc
   msg/async/EventSelect.cc
-  msg/async/Stack.cc
-  msg/async/PosixStack.cc
   msg/async/net_handler.cc
-  msg/QueueStrategy.cc
   ${xio_common_srcs}
-  ${async_rdma_common_srcs}
-  ${dpdk_common_srcs}
   msg/msg_types.cc
-  common/reverse.c
   common/hobject.cc
   osd/OSDMap.cc
-  osd/OSDMapMapping.cc
   common/histogram.cc
   osd/osd_types.cc
-  osd/OpRequest.cc
   common/blkdev.cc
   common/common_init.cc
   common/pipe.c
   common/ceph_argparse.cc
   common/ceph_context.cc
+  common/buffer.cc
   common/code_environment.cc
   common/dout.cc
   common/signal.cc
+  common/simple_spin.cc
   common/Thread.cc
   common/Formatter.cc
   common/HTMLFormatter.cc
@@ -508,7 +303,6 @@ set(libcommon_files
   common/ceph_hash.cc
   common/ceph_strings.cc
   common/ceph_frag.cc
-  common/options.cc
   common/config.cc
   common/utf8.c
   common/mime.c
@@ -528,73 +322,18 @@ set(libcommon_files
   common/TracepointProvider.cc
   common/Cycles.cc
   common/scrub_types.cc
-  common/bit_str.cc
   osdc/Striper.cc
   osdc/Objecter.cc
   common/Graylog.cc
   common/fs_types.cc
-  common/dns_resolve.cc
-  common/hostname.cc
-  common/util.cc
-  arch/probe.cc
+  ${arch_files}
   ${auth_files}
   ${mds_files})
-
-CHECK_C_COMPILER_FLAG("-fvar-tracking-assignments" HAS_VTA)
-if(HAS_VTA)
-  set_source_files_properties(
-    common/config.cc
-    common/options.cc
-    PROPERTIES COMPILE_FLAGS -fno-var-tracking-assignments)
-endif()
-
-if(FREEBSD)
-  list(APPEND libcommon_files common/freebsd_errno.cc)
-elseif(DARWIN)
-  list(APPEND libcommon_files common/darwin_errno.cc)
-elseif(SUN)
-  list(APPEND libcommon_files common/solaris_errno.cc)
-elseif(AIX)
-  list(APPEND libcommon_files common/aix_errno.cc)
-endif()
-
-if(HAVE_ARM)
-  list(APPEND libcommon_files arch/arm.c)
-elseif(HAVE_INTEL)
-  list(APPEND libcommon_files arch/intel.c)
-elseif(HAVE_POWER8)
-  list(APPEND libcommon_files arch/ppc.c)
-endif()
-
-if(HAVE_INTEL)
-  list(APPEND libcommon_files
-    common/crc32c_intel_fast.c)
-  if(HAVE_GOOD_YASM_ELF64)
-    list(APPEND libcommon_files
-      common/crc32c_intel_fast_asm.s
-      common/crc32c_intel_fast_zero_asm.s)
-  endif(HAVE_GOOD_YASM_ELF64)
-elseif(HAVE_POWER8)
-  list(APPEND libcommon_files
-    common/crc32c_ppc.c
-    common/crc32c_ppc_asm.S
-    common/crc32c_ppc_fast_zero_asm.S)
-endif(HAVE_INTEL)
-
-if(LINUX)
-  list(APPEND libcommon_files msg/async/EventEpoll.cc)
-  message(STATUS " Using EventEpoll for events.")
-elseif(FREEBSD OR APPLE)
-  list(APPEND libcommon_files msg/async/EventKqueue.cc)
-  message(STATUS " Using EventKqueue for events.")
-endif(LINUX)
-
-if(WITH_LTTNG AND WITH_EVENTTRACE)
-  message(STATUS " Using EventTrace class.")
-  add_definitions("-DWITH_EVENTTRACE")
-  list(APPEND libcommon_files common/EventTrace.cc)
-endif()
-
+set(mon_common_files
+  auth/AuthSessionHandler.cc
+  auth/cephx/CephxSessionHandler.cc
+  erasure-code/ErasureCodePlugin.cc)
+add_library(mon_common_objs OBJECT ${mon_common_files})
 set(common_mountcephfs_files
   common/armor.c
   common/safe_io.c
@@ -603,147 +342,201 @@ set(common_mountcephfs_files
 add_library(common_mountcephfs_objs OBJECT
   ${common_mountcephfs_files})
 
-if(WITH_PROFILER)
+if(${HAVE_GPERFTOOLS})
   list(APPEND libcommon_files
     perfglue/cpu_profiler.cc)
 else()
   list(APPEND libcommon_files
     perfglue/disabled_stubs.cc)
-endif()
+endif(${HAVE_GPERFTOOLS})
 
-add_library(common-objs OBJECT ${libcommon_files})
-set(ceph_common_objs
-  $<TARGET_OBJECTS:common_buffer_obj>
-  $<TARGET_OBJECTS:common_texttable_obj>
-  $<TARGET_OBJECTS:compressor_objs>
-  $<TARGET_OBJECTS:common-objs>
-  $<TARGET_OBJECTS:common_mountcephfs_objs>
-  $<TARGET_OBJECTS:global_common_objs>
-  $<TARGET_OBJECTS:crush_objs>)
-set(ceph_common_deps
-  json_spirit erasure_code rt ${LIB_RESOLV}
-  Boost::thread
-  Boost::system
-  Boost::regex
-  Boost::random
-  Boost::program_options
-  Boost::date_time
-  Boost::iostreams
-  ${BLKID_LIBRARIES}
-  ${Backtrace_LIBRARIES}
-  ${BLKIN_LIBRARIES}
-  ${CRYPTO_LIBS}
-  ${CMAKE_THREAD_LIBS_INIT}
-  ${CMAKE_DL_LIBS})
-if(HAVE_RDMA)
-  list(APPEND ceph_common_deps ${RDMA_LIBRARY})
-endif()
-if(NOT WITH_SYSTEM_BOOST)
-  list(APPEND ceph_common_deps ${ZLIB_LIBRARIES})
-endif()
+if(${ENABLE_SHARED})
+  list(APPEND libcommon_files
+    $<TARGET_OBJECTS:global_common_objs>)
+endif(${ENABLE_SHARED})
+
+add_library(common STATIC ${libcommon_files}
+  $<TARGET_OBJECTS:mon_common_objs>
+  $<TARGET_OBJECTS:common_mountcephfs_objs>)
 
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/ceph_ver.c
   ${CMAKE_SOURCE_DIR}/src/common/version.cc
   ${CMAKE_SOURCE_DIR}/src/test/encoding/ceph_dencoder.cc
   APPEND PROPERTY OBJECT_DEPENDS ${CMAKE_BINARY_DIR}/src/include/ceph_ver.h)
 
-if(HAVE_ARMV8_CRC)
-  add_library(common_crc_aarch64 STATIC common/crc32c_aarch64.c)
-  set_target_properties(common_crc_aarch64 PROPERTIES COMPILE_FLAGS "${CMAKE_C_FLAGS} ${ARMV8_CRC_COMPILE_FLAGS}")
-  list(APPEND ceph_common_deps common_crc_aarch64)
-endif(HAVE_ARMV8_CRC)
-
-add_library(common STATIC ${ceph_common_objs})
-target_link_libraries(common ${ceph_common_deps})
-
-add_library(ceph-common SHARED ${ceph_common_objs})
-target_link_libraries(ceph-common ${ceph_common_deps})
-# appease dpkg-shlibdeps
-set_target_properties(ceph-common PROPERTIES
-  SOVERSION 0
-  INSTALL_RPATH "")
-install(TARGETS ceph-common DESTINATION ${CMAKE_INSTALL_PKGLIBDIR})
+if(${HAVE_GPERFTOOLS})
+  target_link_libraries(common profiler)
+endif(${HAVE_GPERFTOOLS})
 
 add_library(common_utf8 STATIC common/utf8.c)
 
+target_link_libraries(common json_spirit common_utf8 erasure_code rt uuid ${CRYPTO_LIBS} ${Boost_LIBRARIES} ${BLKID_LIBRARIES} ${EXECINFO_LIBRARIES})
+
 if(${WITH_LTTNG})
   add_subdirectory(tracing)
-  add_dependencies(common-objs oprequest-tp)
 endif(${WITH_LTTNG})
 
-add_subdirectory(global)
-
-add_subdirectory(lua)
+set(libglobal_srcs
+  global/global_init.cc
+  global/pidfile.cc
+  global/signal_handler.cc)
+set(global_common_files
+  global/global_context.cc)
+add_library(global_common_objs OBJECT ${global_common_files})
+add_library(global STATIC ${libglobal_srcs}
+  $<TARGET_OBJECTS:global_common_objs>)
+target_link_libraries(global common ${CMAKE_THREAD_LIBS_INIT} ${CRYPTO_LIBS}
+  ${EXTRALIBS})
+if(${WITH_LTTNG})
+  target_link_libraries(global lttng-ust dl)
+endif(${WITH_LTTNG})
+if(${ENABLE_SHARED})
+  set_target_properties(global PROPERTIES
+    OUTPUT_NAME ceph-global VERSION "1.0.0" SOVERSION "1")
+endif(${ENABLE_SHARED})
 
 # rados object classes
 add_subdirectory(cls)
 
 # RADOS client/library
-add_subdirectory(osdc)
+set(osdc_files
+  osdc/Objecter.cc
+  osdc/Filer.cc)
+set(osdc_rbd_files
+  osdc/ObjectCacher.cc
+  osdc/Striper.cc)
+add_library(osdc_rbd_objs OBJECT ${osdc_rbd_files})
+add_library(osdc STATIC ${osdc_files} $<TARGET_OBJECTS:osdc_rbd_objs>)
 
-add_library(rados_snap_set_diff_obj OBJECT librados/snap_set_diff.cc)
+set(librados_srcs
+  librados/librados.cc
+  librados/RadosClient.cc
+  librados/IoCtxImpl.cc
+  librados/snap_set_diff.cc
+  librados/RadosXattrIter.cc
+  )
+add_library(librados ${CEPH_SHARED} ${librados_srcs}
+  $<TARGET_OBJECTS:cls_references_objs>
+  $<TARGET_OBJECTS:common_util_obj>)
+add_dependencies(librados osdc)
+# LINK_PRIVATE instead of PRIVATE is used to backward compatibility with cmake 2.8.11
+target_link_libraries(librados LINK_PRIVATE osdc osd os global common cls_lock_client
+  ${BLKID_LIBRARIES} ${CRYPTO_LIBS} ${EXTRALIBS})
+if(${ENABLE_SHARED})
+  set_target_properties(librados PROPERTIES OUTPUT_NAME rados VERSION 2.0.0
+    SOVERSION 2)
+endif(${ENABLE_SHARED})
 
-add_subdirectory(include)
-add_subdirectory(librados)
+add_library(librados_api STATIC common/buffer.cc librados/librados.cc)
+
+install(FILES include/rados/librados.h
+  include/rados/rados_types.h
+  include/rados/rados_types.hpp
+  include/rados/librados.hpp
+  include/buffer.h
+  include/buffer_fwd.h
+  include/page.h
+  include/crc32c.h
+  DESTINATION include/rados)
+install(TARGETS librados DESTINATION lib)
+
 add_subdirectory(libradosstriper)
 
-if (WITH_MGR)
-  set(mgr_srcs
-      ceph_mgr.cc
-      mon/PGMap.cc
-      mgr/DaemonState.cc
-      mgr/DaemonServer.cc
-      mgr/ClusterState.cc
-      mgr/ActivePyModules.cc
-      mgr/OSDHealthMetricCollector.cc
-      mgr/StandbyPyModules.cc
-      mgr/PyModuleRegistry.cc
-      mgr/PyModuleRunner.cc
-      mgr/PyFormatter.cc
-      mgr/PyOSDMap.cc
-      mgr/BaseMgrModule.cc
-      mgr/BaseMgrStandbyModule.cc
-      mgr/ActivePyModule.cc
-      mgr/MgrStandby.cc
-      mgr/Mgr.cc
-      mgr/Gil.cc
-      mgr/mgr_commands.cc)
-  add_executable(ceph-mgr ${mgr_srcs}
-                 $<TARGET_OBJECTS:heap_profiler_objs>)
-  target_include_directories(ceph-mgr PRIVATE "${PYTHON_INCLUDE_DIRS}")
-  target_link_libraries(ceph-mgr osdc client global-static common
-      Boost::python ${PYTHON_LIBRARIES} ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS} ${ALLOC_LIBS})
-  install(TARGETS ceph-mgr DESTINATION bin)
-endif (WITH_MGR)
+add_executable(ceph_scratchtool tools/scratchtool.c)
+target_link_libraries(ceph_scratchtool librados global)
+install(TARGETS ceph_scratchtool DESTINATION bin/debug)
+
+add_executable(ceph_scratchtoolpp tools/scratchtoolpp.cc)
+target_link_libraries(ceph_scratchtoolpp librados global)
+install(TARGETS ceph_scratchtoolpp DESTINATION bin/debug)
+
+add_executable(ceph_radosacl tools/radosacl.cc)
+target_link_libraries(ceph_radosacl librados global)
+install(TARGETS ceph_radosacl DESTINATION bin/debug)
+
+add_executable(ceph-osdomap-tool tools/ceph_osdomap_tool.cc)
+target_link_libraries(ceph-osdomap-tool os global ${Boost_PROGRAM_OPTIONS_LIBRARY})
+install(TARGETS ceph-osdomap-tool DESTINATION bin)
+
+add_executable(ceph-monstore-tool tools/ceph_monstore_tool.cc)
+target_link_libraries(ceph-monstore-tool os global ${Boost_PROGRAM_OPTIONS_LIBRARY})
+install(TARGETS ceph-monstore-tool DESTINATION bin)
+
+add_executable(ceph-objectstore-tool
+  tools/ceph_objectstore_tool.cc
+  tools/rebuild_mondb.cc
+  tools/RadosDump.cc
+  $<TARGET_OBJECTS:common_util_obj>)
+target_link_libraries(ceph-objectstore-tool tcmalloc osd os global ${Boost_PROGRAM_OPTIONS_LIBRARY} fuse dl)
+install(TARGETS ceph-objectstore-tool DESTINATION bin)
+
+
+set(rados_srcs
+  tools/rados/rados.cc
+  tools/RadosDump.cc
+  tools/rados/RadosImport.cc
+  tools/rados/PoolDump.cc
+  common/util.cc
+  common/obj_bencher.cc)
+add_executable(rados ${rados_srcs})
+target_link_libraries(rados librados global ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS} libradosstriper)
+
+if (WITH_CEPHFS)
+  set(cephfs_journal_tool_srcs
+    tools/cephfs/cephfs-journal-tool.cc
+    tools/cephfs/JournalTool.cc
+    tools/cephfs/JournalFilter.cc
+    tools/cephfs/JournalScanner.cc
+    tools/cephfs/EventOutput.cc
+    tools/cephfs/Dumper.cc
+    tools/cephfs/Resetter.cc
+    tools/cephfs/RoleSelector.cc
+    tools/cephfs/MDSUtility.cc)
+  add_executable(cephfs-journal-tool ${cephfs_journal_tool_srcs})
+  target_link_libraries(cephfs-journal-tool librados mds osdc global
+                        ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS})
+
+  set(cephfs_table_tool_srcs
+    tools/cephfs/cephfs-table-tool.cc
+    tools/cephfs/TableTool.cc
+    tools/cephfs/RoleSelector.cc
+    tools/cephfs/MDSUtility.cc)
+  add_executable(cephfs-table-tool ${cephfs_table_tool_srcs})
+  target_link_libraries(cephfs-table-tool librados mds osdc global
+                        ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS})
+
+  set(cephfs_data_scan_srcs
+    tools/cephfs/cephfs-data-scan.cc
+    tools/cephfs/DataScan.cc
+    tools/cephfs/RoleSelector.cc
+    tools/cephfs/MDSUtility.cc)
+  add_executable(cephfs-data-scan ${cephfs_data_scan_srcs})
+  target_link_libraries(cephfs-data-scan librados mds osdc global
+                        cls_cephfs_client
+                        ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS})
+endif (WITH_CEPHFS)
 
 set(librados_config_srcs
   librados-config.cc)
 add_executable(librados-config ${librados_config_srcs})
-target_link_libraries(librados-config librados global ${BLKID_LIBRARIES} ${RDMA_LIBRARIES}
+target_link_libraries(librados-config librados global ${BLKID_LIBRARIES}
   ${CMAKE_DL_LIBS})
 
-install(TARGETS librados-config DESTINATION bin)
+install(TARGETS rados librados-config DESTINATION bin)
 
-# virtualenv base directory for ceph-disk and ceph-detect-init
-set(CEPH_BUILD_VIRTUALENV $ENV{TMPDIR})
-if(NOT CEPH_BUILD_VIRTUALENV)
-  set(CEPH_BUILD_VIRTUALENV /tmp)
-endif()
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/src/pybind/
+  DESTINATION ${PYTHON_INSTDIR})
 
 add_subdirectory(pybind)
 add_subdirectory(ceph-disk)
-add_subdirectory(ceph-volume)
 add_subdirectory(ceph-detect-init)
 
 ## dencoder
-if(HAS_VTA)
-  set_source_files_properties(test/encoding/ceph_dencoder.cc
-    PROPERTIES COMPILE_FLAGS -fno-var-tracking-assignments)
-endif()
-
 set(dencoder_srcs
   test/encoding/ceph_dencoder.cc
-  $<TARGET_OBJECTS:common_texttable_obj>
+  $<TARGET_OBJECTS:krbd_objs>
+  common/secret.c
+  common/TextTable.cc
   )
 if(${WITH_RADOSGW})
   list(APPEND dencoder_srcs
@@ -751,30 +544,33 @@ if(${WITH_RADOSGW})
   )
   set(DENCODER_EXTRALIBS
     rgw_a
+    cls_version_client
+    cls_log_client
+    cls_refcount_client
+    cls_user_client
+    cls_statelog_client
     cls_rgw_client
+    curl
+    expat
+    fcgi
+    resolv
   )
 endif(${WITH_RADOSGW})
-if(WITH_RBD)
+if(${WITH_RBD})
   set(DENCODER_EXTRALIBS
-    ${DENCODER_EXTRALIBS}
-    cls_rbd_client
-    rbd_mirror_types
-    rbd_types
-    rbd_replay_types)
-  if(WITH_KRBD)
-    set(DENCODER_EXTRALIBS
       ${DENCODER_EXTRALIBS}
-      krbd)
-  endif()
-endif(WITH_RBD)
+      rbd_replay_types)
+endif(${WITH_RBD})
 
 add_executable(ceph-dencoder ${dencoder_srcs})
 target_link_libraries(ceph-dencoder
+  librados
+  librbd
   global
-  os
   osd
   mds
   mon
+  osdc
   journal
   ${DENCODER_EXTRALIBS}
   cls_lock_client
@@ -783,149 +579,316 @@ target_link_libraries(ceph-dencoder
   cls_statelog_client
   cls_version_client
   cls_replica_log_client
+  cls_kvs
   cls_user_client
   cls_journal_client
   cls_timeindex_client
+  blkid
+  udev
+  keyutils
+  rbd_replay
   ${EXTRALIBS}
   ${CMAKE_DL_LIBS}
   )
-install(TARGETS ceph-dencoder DESTINATION bin)
 
 # Monitor
-add_subdirectory(mon)
+set(lib_mon_srcs
+  auth/cephx/CephxKeyServer.cc
+  auth/cephx/CephxServiceHandler.cc
+  auth/AuthServiceHandler.cc
+  ${osd_mon_files} mon/Paxos.cc
+  mon/PaxosService.cc
+  mon/OSDMonitor.cc
+  mon/MDSMonitor.cc
+  mon/MonmapMonitor.cc
+  mon/LogMonitor.cc
+  mon/AuthMonitor.cc
+  mon/Elector.cc
+  mon/HealthMonitor.cc
+  ${os_mon_files}
+  mon/DataHealthService.cc
+  mon/PGMonitor.cc
+  mon/PGMap.cc
+  mon/ConfigKeyService.cc)
+
+set(common_util_src
+  common/util.cc)
+add_library(common_util_obj OBJECT ${common_util_src})
+add_library(mon STATIC ${lib_mon_srcs} $<TARGET_OBJECTS:mon_common_objs>
+  $<TARGET_OBJECTS:kv_objs> $<TARGET_OBJECTS:osd_mon_objs>
+  $<TARGET_OBJECTS:common_util_obj> $<TARGET_OBJECTS:heap_profiler_objs>)
+target_link_libraries(mon ${ALLOC_LIBS})
+
 set(ceph_mon_srcs
-  ceph_mon.cc)
-add_executable(ceph-mon ${ceph_mon_srcs}
-  $<TARGET_OBJECTS:common_texttable_obj>)
+  ceph_mon.cc
+  common/TextTable.cc)
+add_executable(ceph-mon ${ceph_mon_srcs})
 add_dependencies(ceph-mon erasure_code_plugins)
-target_link_libraries(ceph-mon mon common os global-static common
-  ${EXTRALIBS}
+      target_link_libraries(ceph-mon mon common os global ${EXTRALIBS}
   ${CMAKE_DL_LIBS})
 install(TARGETS ceph-mon DESTINATION bin)
 
-# OSD/ObjectStore
+# OSD
+if(${HAVE_XFS})
+  set(libos_xfs_srcs
+    os/filestore/XfsFileStoreBackend.cc
+    os/fs/XFS.cc)
+endif(${HAVE_XFS})
+set(libos_srcs
+  os/ObjectStore.cc
+  os/Transaction.cc
+  os/filestore/chain_xattr.cc
+  os/filestore/BtrfsFileStoreBackend.cc
+  os/filestore/DBObjectMap.cc
+  os/filestore/FileJournal.cc
+  os/filestore/FileStore.cc
+  os/filestore/JournalThrottle.cc
+  os/filestore/GenericFileStoreBackend.cc
+  os/filestore/JournalingObjectStore.cc
+  os/filestore/HashIndex.cc
+  os/filestore/IndexManager.cc
+  os/filestore/LFNIndex.cc
+  os/filestore/WBThrottle.cc
+  os/filestore/ZFSFileStoreBackend.cc
+  os/memstore/MemStore.cc
+  os/kstore/KStore.cc
+  os/kstore/kstore_types.cc
+  os/bluestore/kv.cc
+  os/bluestore/Allocator.cc
+  os/bluestore/BlockDevice.cc
+  os/bluestore/BlueFS.cc
+  os/bluestore/bluefs_types.cc
+  os/bluestore/BlueRocksEnv.cc
+  os/bluestore/BlueStore.cc
+  os/bluestore/bluestore_types.cc
+  os/bluestore/FreelistManager.cc
+  os/bluestore/KernelDevice.cc
+  os/bluestore/StupidAllocator.cc
+  os/fs/FS.cc
+  ${libos_xfs_srcs})
+if(${HAVE_LIBFUSE})
+  list(APPEND libos_srcs
+    os/FuseStore.cc)
+endif(${HAVE_LIBFUSE})
+if(WITH_SPDK)
+  list(APPEND libos_srcs
+    os/bluestore/NVMEDevice.cc)
+endif(WITH_SPDK)
+
+if(WITH_SPDK)
+  add_custom_target(build_spdk
+    COMMAND
+    $(MAKE) DPDK_INC_DIR=${DPDK_INCLUDE_DIR}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/src/spdk/lib
+    COMMENT "spdk building")
+  # TODO: should use add_library(spdk INTERFACE IMPORTED) instead in new cmake,
+  # if INTERFACE is supported.
+  foreach(lib nvme memory util)
+    add_library(spdk_${lib} STATIC IMPORTED)
+    add_dependencies(spdk_${lib} build_spdk)
+    set_target_properties(spdk_${lib} PROPERTIES
+      IMPORTED_LOCATION "${CMAKE_SOURCE_DIR}/src/spdk/lib/${lib}/libspdk_${lib}.a"
+      INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/src/spdk/include")
+    list(APPEND SPDK_LIBRARIES spdk_${lib})
+  endforeach()
+endif(WITH_SPDK)
+
 # make rocksdb statically
+add_custom_target(build_rocksdb
+    COMMAND
+    PORTABLE=1 $(MAKE) static_lib EXTRA_CXXFLAGS='-fPIC -Wno-unused-variable'
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/src/rocksdb
+    COMMENT "rocksdb building")
 
-if (NOT WITH_SYSTEM_ROCKSDB)
-  set(ROCKSDB_CMAKE_ARGS -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
-
-  if(ALLOCATOR STREQUAL "jemalloc")
-    list(APPEND ROCKSDB_CMAKE_ARGS -DWITH_JEMALLOC=ON)
-  endif()
-
-  if (WITH_CCACHE AND CCACHE_FOUND)
-    list(APPEND ROCKSDB_CMAKE_ARGS -DCMAKE_CXX_COMPILER=ccache)
-    list(APPEND ROCKSDB_CMAKE_ARGS -DCMAKE_CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER})
-  else(WITH_CCACHE AND CCACHE_FOUND)
-    list(APPEND ROCKSDB_CMAKE_ARGS -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
-  endif(WITH_CCACHE AND CCACHE_FOUND)
-
-  # SSE 4.2 is enabled by default in rocksdb's crc32c. For details refer to
-  # rocksdb/util/crc32c.cc.
-  list(APPEND ROCKSDB_CMAKE_ARGS -DCMAKE_AR=${CMAKE_AR})
-  list(APPEND ROCKSDB_CMAKE_ARGS -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE})
-
-  if (CMAKE_CXX_COMPILER_ID STREQUAL Clang)
-    list(APPEND ROCKSDB_CMAKE_ARGS -DFAIL_ON_WARNINGS=OFF)
-  endif()
-
-  # we use an external project and copy the sources to bin directory to ensure
-  # that object files are built outside of the source tree.
-  include(ExternalProject)
-  ExternalProject_Add(rocksdb_ext
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rocksdb
-    CMAKE_ARGS ${ROCKSDB_CMAKE_ARGS}
-    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/rocksdb
-    BUILD_COMMAND $(MAKE) rocksdb
-    INSTALL_COMMAND "true")
-
-  # force rocksdb make to be called on each time
-  ExternalProject_Add_Step(rocksdb_ext forcebuild
-    DEPENDEES configure
-    DEPENDERS build
-    COMMAND "true"
-    ALWAYS 1)
-
-  set(ROCKSDB_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rocksdb/include)
-
-  add_library(rocksdb STATIC IMPORTED)
-  add_dependencies(rocksdb rocksdb_ext)
-  set_property(TARGET rocksdb PROPERTY IMPORTED_LOCATION "${CMAKE_CURRENT_BINARY_DIR}/rocksdb/librocksdb.a")
-  set(ROCKSDB_LIBRARIES rocksdb)
-
-endif(NOT WITH_SYSTEM_ROCKSDB)
-
-include(TestBigEndian)
-test_big_endian(CEPH_BIG_ENDIAN)
-if(NOT CEPH_BIG_ENDIAN)
-  set(CEPH_LITTLE_ENDIAN 1)
-endif()
+# add a imported library for librocksdb.a
+add_library(rocksdb STATIC IMPORTED)
+set_property(TARGET rocksdb PROPERTY IMPORTED_LOCATION "${CMAKE_SOURCE_DIR}/src/rocksdb/librocksdb.a")
+add_dependencies(rocksdb build_rocksdb)
+set(ROCKSDB_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/src/rocksdb/include)
 
 add_subdirectory(kv)
-add_subdirectory(os)
+
+add_library(os STATIC ${libos_srcs} $<TARGET_OBJECTS:kv_objs>)
+if(${HAVE_LIBAIO})
+  target_link_libraries(os aio)
+endif(${HAVE_LIBAIO})
+if(${HAVE_LIBFUSE})
+  target_link_libraries(os ${FUSE_LIBRARIES})
+endif(${HAVE_LIBFUSE})
+if(WITH_SPDK)
+  target_link_libraries(os
+    ${SPDK_LIBRARIES}
+    ${DPDK_LIBRARIES}
+    ${PCIACCESS_LIBRARIES})
+  target_include_directories(os
+    PRIVATE
+    ${DPDK_INCLUDE_DIR}
+    ${PCIACCESS_INCLUDE_DIR})
+endif(WITH_SPDK)
+target_link_libraries(os kv)
 
 set(cls_references_files objclass/class_api.cc)
 add_library(cls_references_objs OBJECT ${cls_references_files})
 
-add_subdirectory(osd)
+set(osdc_osd_srcs
+  osdc/Objecter.cc
+  osdc/Striper.cc)
+
+set(osd_srcs
+  osd/OSD.cc
+  osd/Watch.cc
+  osd/ClassHandler.cc
+  osd/OpRequest.cc
+  osd/PG.cc
+  osd/PGLog.cc
+  osd/ReplicatedPG.cc
+  osd/ReplicatedBackend.cc
+  osd/ECBackend.cc
+  osd/ECTransaction.cc
+  osd/PGBackend.cc
+  osd/OSDCap.cc
+  osd/Watch.cc
+  osd/ClassHandler.cc
+  osd/OpRequest.cc
+  common/TrackedOp.cc
+  osd/SnapMapper.cc
+  osd/ScrubStore.cc
+  osd/osd_types.cc
+  osd/ECUtil.cc
+  objclass/class_api.cc
+  ${osdc_osd_srcs})
+set(osd_mon_files
+  mon/Monitor.cc)
+add_library(osd_mon_objs OBJECT ${osd_mon_files})
+add_library(osd STATIC ${osd_srcs} $<TARGET_OBJECTS:osd_mon_objs>
+  $<TARGET_OBJECTS:cls_references_objs> $<TARGET_OBJECTS:heap_profiler_objs>)
+target_link_libraries(osd dl leveldb ${ALLOC_LIBS})
 
 set(ceph_osd_srcs
-  ceph_osd.cc)
-add_executable(ceph-osd ${ceph_osd_srcs})
+  ceph_osd.cc
+  objclass/class_api.cc)
+add_executable(ceph-osd ${ceph_osd_srcs}
+  $<TARGET_OBJECTS:common_util_obj>)
 add_dependencies(ceph-osd erasure_code_plugins)
-target_link_libraries(ceph-osd osd os global-static common
-  ${BLKID_LIBRARIES} ${RDMA_LIBRARIES})
-if(WITH_FUSE)
+target_link_libraries(ceph-osd osd os global ${BLKID_LIBRARIES})
+if(${HAVE_LIBFUSE})
   target_link_libraries(ceph-osd ${FUSE_LIBRARIES})
-endif()
+endif(${HAVE_LIBFUSE})
 install(TARGETS ceph-osd DESTINATION bin)
 
-add_subdirectory(mds)
-set(ceph_mds_srcs
-  ceph_mds.cc)
-add_executable(ceph-mds ${ceph_mds_srcs})
-target_link_libraries(ceph-mds mds ${CMAKE_DL_LIBS} global-static common
-  Boost::thread)
-install(TARGETS ceph-mds DESTINATION bin)
+# MDS
+if(${WITH_MDS})
+  set(mds_srcs
+    mds/Capability.cc
+    mds/MDSDaemon.cc
+    mds/MDSRank.cc
+    mds/Beacon.cc
+    mds/flock.cc
+    mds/locks.c
+    mds/journal.cc
+    mds/Server.cc
+    mds/Mutation.cc
+    mds/MDCache.cc
+    mds/RecoveryQueue.cc
+    mds/StrayManager.cc
+    mds/Locker.cc
+    mds/Migrator.cc
+    mds/MDBalancer.cc
+    mds/CDentry.cc
+    mds/CDir.cc
+    mds/CInode.cc
+    mds/LogEvent.cc
+    mds/MDSTable.cc
+    mds/InoTable.cc
+    mds/JournalPointer.cc
+    mds/MDSTableClient.cc
+    mds/MDSTableServer.cc
+    mds/ScrubStack.cc
+    mds/DamageTable.cc
+    mds/SimpleLock.cc
+    mds/SnapRealm.cc
+    mds/SnapServer.cc
+    mds/snap.cc
+    mds/SessionMap.cc
+    mds/MDSContext.cc
+    mds/MDSAuthCaps.cc
+    mds/MDLog.cc
+    ${CMAKE_SOURCE_DIR}/src/common/TrackedOp.cc
+    ${CMAKE_SOURCE_DIR}/src/osdc/Journaler.cc)
+  add_library(mds ${mds_srcs}
+    $<TARGET_OBJECTS:heap_profiler_objs>)
+  target_link_libraries(mds ${ALLOC_LIBS})
+  set(ceph_mds_srcs
+    ceph_mds.cc)
+  add_executable(ceph-mds ${ceph_mds_srcs}
+    $<TARGET_OBJECTS:common_util_obj>)
+  target_link_libraries(ceph-mds mds osdc ${CMAKE_DL_LIBS} global
+    ${Boost_THREAD_LIBRARY})
+  install(TARGETS ceph-mds DESTINATION bin)
+endif(${WITH_MDS})
 
 add_subdirectory(erasure-code)
 
+set(crushtool_srcs
+    tools/crushtool.cc)
+add_executable(crushtool ${crushtool_srcs})
+target_link_libraries(crushtool global)
+install(TARGETS crushtool DESTINATION bin)
+
 # Support/Tools
-if(WITH_TESTS)
-add_subdirectory(googletest/googlemock)
+add_subdirectory(gmock)
 add_subdirectory(test)
-endif(WITH_TESTS)
+set(cephfs_srcs cephfs.cc)
+add_executable(cephfstool ${cephfs_srcs})
+target_link_libraries(cephfstool common ${EXTRALIBS})
+set_target_properties(cephfstool PROPERTIES OUTPUT_NAME cephfs)
+install(TARGETS cephfstool DESTINATION bin)
 
 add_subdirectory(compressor)
 
-add_subdirectory(tools)
+add_executable(ceph-client-debug tools/ceph-client-debug.cc)
+target_link_libraries(ceph-client-debug cephfs librados global common)
+install(TARGETS ceph-client-debug DESTINATION bin/debug)
 
-# dmClock (after gmock)
+add_executable(ceph-kvstore-tool tools/ceph_kvstore_tool.cc)
+target_link_libraries(ceph-kvstore-tool os global ${UNITTEST_CXX_FLAGS})
+install(TARGETS ceph-kvstore-tool DESTINATION bin)
 
-add_subdirectory(dmclock/src)
+set(ceph_conf_srcs
+  tools/ceph_conf.cc)
+add_executable(ceph-conf ${ceph_conf_srcs})
+target_link_libraries(ceph-conf global)
+install(TARGETS ceph-conf DESTINATION bin)
 
-option(WITH_DMCLOCK_TESTS
-  "enable the build of dmclock-tests and dmclock-data-struct tests binaries"
-  OFF)
-if(WITH_TESTS AND WITH_DMCLOCK_TESTS)
-  # note: add_test is not being called, so dmclock tests aren't part
-  # of ceph tests
-  add_subdirectory(dmclock/test)
-  add_subdirectory(dmclock/support/test)
-endif(WITH_TESTS AND WITH_DMCLOCK_TESTS)
+set(monmaptool_srcs
+  tools/monmaptool.cc)
+add_executable(monmaptool ${monmaptool_srcs})
+target_link_libraries(monmaptool global)
+install(TARGETS monmaptool DESTINATION bin)
 
-if(HAVE_INTEL AND HAVE_BETTER_YASM_ELF64)
-  add_subdirectory(crypto/isa-l)
-endif(HAVE_INTEL AND HAVE_BETTER_YASM_ELF64)
+set(osdomaptool_srcs
+  tools/osdmaptool.cc)
+add_executable(osdmaptool ${osdomaptool_srcs})
+target_link_libraries(osdmaptool global)
+install(TARGETS osdmaptool DESTINATION bin)
 
-if(WITH_TESTS)
+set(ceph_psim_srcs
+  tools/psim.cc)
+add_executable(ceph-psim ${ceph_psim_srcs})
+target_link_libraries(ceph-psim global)
+install(TARGETS ceph-psim DESTINATION bin)
+
+set(ceph_authtool_srcs
+  tools/ceph_authtool.cc)
+add_executable(ceph-authtool ${ceph_authtool_srcs})
+target_link_libraries(ceph-authtool global ${EXTRALIBS} ${CRYPTO_LIBS})
+install(TARGETS ceph-authtool DESTINATION bin)
 
 configure_file(${CMAKE_SOURCE_DIR}/src/ceph-coverage.in
   ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-coverage @ONLY)
 
 configure_file(${CMAKE_SOURCE_DIR}/src/ceph-debugpack.in
   ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-debugpack @ONLY)
-endif(WITH_TESTS)
 
 configure_file(${CMAKE_SOURCE_DIR}/src/ceph.in
   ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph @ONLY)
@@ -936,132 +899,281 @@ configure_file(${CMAKE_SOURCE_DIR}/src/ceph-crush-location.in
 configure_file(${CMAKE_SOURCE_DIR}/src/init-ceph.in
   ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/init-ceph @ONLY)
 
-configure_file(ceph-post-file.in
-  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-post-file @ONLY)
-
-if(WITH_TESTS)
-install(PROGRAMS
-  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-debugpack
-  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-coverage
-  DESTINATION bin)
-endif(WITH_TESTS)
-
 install(PROGRAMS
   ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph
-  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-crush-location
-  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-post-file
+  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-debugpack
+  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ceph-coverage
+  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/init-ceph
   ${CMAKE_SOURCE_DIR}/src/ceph-run
-  ${CMAKE_SOURCE_DIR}/src/ceph-rest-api
+  ${CMAKE_SOURCE_DIR}/src/vstart.sh
   ${CMAKE_SOURCE_DIR}/src/ceph-clsinfo
   DESTINATION bin)
-install(PROGRAMS
-  ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/init-ceph
-  DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/init.d
-  RENAME ceph)
 
 install(FILES
-  ${CMAKE_SOURCE_DIR}/share/id_rsa_drop.ceph.com
-  ${CMAKE_SOURCE_DIR}/share/id_rsa_drop.ceph.com.pub
-  ${CMAKE_SOURCE_DIR}/share/known_hosts_drop.ceph.com
-  DESTINATION ${CMAKE_INSTALL_DATADIR}/ceph)
+  ${CMAKE_SOURCE_DIR}/doc/start/ceph.conf
+  DESTINATION ${sysconfdir}/ceph/ RENAME ceph.conf.example)
 
 install(PROGRAMS
-  ceph_common.sh
-  ceph-osd-prestart.sh
-  DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/ceph)
+  ${CMAKE_SOURCE_DIR}/src/ceph_common.sh
+  DESTINATION ${CMAKE_INSTALL_PREFIX}/lib/ceph)
 
 install(PROGRAMS
   ${CMAKE_SOURCE_DIR}/src/ceph-create-keys
 #  ${CMAKE_SOURCE_DIR}/src/ceph-disk
+  ${CMAKE_SOURCE_DIR}/src/ceph-disk-udev
   DESTINATION sbin)
 
-add_subdirectory(bash_completion)
-
-if(WITH_LIBCEPHFS OR WITH_KRBD)
-  set(parse_secret_files
-    common/secret.c)
-  add_library(parse_secret_objs OBJECT ${parse_secret_files})
-endif()
-
-add_subdirectory(client)
+set(parse_secret_files
+  common/secret.c)
+add_library(parse_secret_objs OBJECT ${parse_secret_files})
 
 if(WITH_LIBCEPHFS)
+  set(libclient_srcs
+    client/Client.cc
+    client/Dentry.cc
+    client/Inode.cc
+    client/MetaRequest.cc
+    client/ClientSnapRealm.cc
+    client/MetaSession.cc
+    client/Trace.cc
+    client/posix_acl.cc)
+  add_library(client ${libclient_srcs})
+  target_link_libraries(client osdc mds)
   set(libcephfs_srcs libcephfs.cc)
-  add_library(cephfs ${CEPH_SHARED} ${libcephfs_srcs})
-  target_link_libraries(cephfs LINK_PRIVATE client ceph-common
+  add_library(cephfs ${CEPH_SHARED} ${libcephfs_srcs}
+    $<TARGET_OBJECTS:cls_references_objs>
+    $<TARGET_OBJECTS:common_util_obj>)
+  target_link_libraries(cephfs LINK_PRIVATE client osdc osd os global common cls_lock_client
+    ${BLKID_LIBRARIES}
     ${CRYPTO_LIBS} ${EXTRALIBS})
-  if(ENABLE_SHARED)
-    foreach(name ceph-common client osdc)
-      set(CEPHFS_LINK_FLAGS "${CEPHFS_LINK_FLAGS} -Wl,--exclude-libs,lib${name}.a")
-    endforeach()
-    set_target_properties(cephfs PROPERTIES
-      OUTPUT_NAME cephfs
-      VERSION 2.0.0
-      SOVERSION 2
-      LINK_FLAGS ${CEPHFS_LINK_FLAGS})
-  endif(ENABLE_SHARED)
-  install(TARGETS cephfs DESTINATION ${CMAKE_INSTALL_LIBDIR})
+if(${ENABLE_SHARED})
+  set_target_properties(cephfs PROPERTIES OUTPUT_NAME cephfs VERSION 1.0.0
+    SOVERSION 1)
+endif(${ENABLE_SHARED})
+  install(TARGETS cephfs DESTINATION lib)
   install(DIRECTORY
     "${CMAKE_SOURCE_DIR}/src/include/cephfs"
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    DESTINATION include)
   set(ceph_syn_srcs
     ceph_syn.cc
     client/SyntheticClient.cc)
   add_executable(ceph-syn ${ceph_syn_srcs})
-  target_link_libraries(ceph-syn client global-static common)
+  target_link_libraries(ceph-syn client global)
 
   set(mount_ceph_srcs
     mount/mount.ceph.c)
   add_executable(mount.ceph ${mount_ceph_srcs}
     $<TARGET_OBJECTS:parse_secret_objs>
     $<TARGET_OBJECTS:common_mountcephfs_objs>)
-  set_target_properties(mount.ceph PROPERTIES
-    INSTALL_RPATH "")
-  target_link_libraries(mount.ceph ${KEYUTILS_LIBRARIES})
+  target_link_libraries(mount.ceph keyutils)
 
   install(TARGETS ceph-syn DESTINATION bin)
   install(TARGETS mount.ceph DESTINATION ${CMAKE_INSTALL_SBINDIR})
+
+  if(HAVE_LIBFUSE)
+    set(ceph_fuse_srcs
+      ceph_fuse.cc
+      client/fuse_ll.cc)
+    add_executable(ceph-fuse ${ceph_fuse_srcs})
+    target_link_libraries(ceph-fuse ${ALLOC_LIBS} ${FUSE_LIBRARIES} client global)
+    set_target_properties(ceph-fuse PROPERTIES COMPILE_FLAGS "-I${FUSE_INCLUDE_DIRS}")
+    install(TARGETS ceph-fuse DESTINATION bin)
+    install(PROGRAMS mount.fuse.ceph DESTINATION ${CMAKE_INSTALL_SBINDIR})
+  endif(HAVE_LIBFUSE)
 endif(WITH_LIBCEPHFS)
 
-if(WITH_FUSE)
-  set(ceph_fuse_srcs
-    ceph_fuse.cc
-    client/fuse_ll.cc)
-  add_executable(ceph-fuse ${ceph_fuse_srcs})
-  target_link_libraries(ceph-fuse ${ALLOC_LIBS} ${FUSE_LIBRARIES}
-    client common global-static)
-  set_target_properties(ceph-fuse PROPERTIES COMPILE_FLAGS "-I${FUSE_INCLUDE_DIRS}")
-  install(TARGETS ceph-fuse DESTINATION bin)
-  install(PROGRAMS mount.fuse.ceph DESTINATION ${CMAKE_INSTALL_SBINDIR})
-endif(WITH_FUSE)
+set(journal_srcs
+  journal/AsyncOpTracker.cc
+  journal/Entry.cc
+  journal/Future.cc
+  journal/FutureImpl.cc
+  journal/Journaler.cc
+  journal/JournalMetadata.cc
+  journal/JournalPlayer.cc
+  journal/JournalRecorder.cc
+  journal/JournalTrimmer.cc
+  journal/ObjectPlayer.cc
+  journal/ObjectRecorder.cc
+  journal/Utils.cc)
+add_library(journal ${journal_srcs})
 
-add_subdirectory(journal)
+add_library(krbd_objs OBJECT krbd.cc)
 
-if(WITH_RBD)
-  if(WITH_KRBD)
-    add_library(krbd STATIC krbd.cc
-      $<TARGET_OBJECTS:parse_secret_objs>)
-    target_link_libraries(krbd ${KEYUTILS_LIBRARIES} ${UDEV_LIBRARIES})
-  endif()
+if(${WITH_RBD})
   add_subdirectory(librbd)
-  if(WITH_FUSE)
-    add_subdirectory(rbd_fuse)
-  endif()
 
-  install(PROGRAMS
-    ${CMAKE_SOURCE_DIR}/src/ceph-rbdnamer
-    ${CMAKE_SOURCE_DIR}/src/rbd-replay-many
-    ${CMAKE_SOURCE_DIR}/src/rbdmap
-    DESTINATION ${CMAKE_INSTALL_BINDIR})
+  set(rbd_mirror_internal
+    tools/rbd_mirror/ClusterWatcher.cc
+    tools/rbd_mirror/ImageReplayer.cc
+    tools/rbd_mirror/ImageDeleter.cc
+    tools/rbd_mirror/ImageSync.cc
+    tools/rbd_mirror/ImageSyncThrottler.cc
+    tools/rbd_mirror/Mirror.cc
+    tools/rbd_mirror/PoolWatcher.cc
+    tools/rbd_mirror/Replayer.cc
+    tools/rbd_mirror/Threads.cc
+    tools/rbd_mirror/types.cc
+    tools/rbd_mirror/image_replayer/BootstrapRequest.cc
+    tools/rbd_mirror/image_replayer/CloseImageRequest.cc
+    tools/rbd_mirror/image_replayer/CreateImageRequest.cc
+    tools/rbd_mirror/image_replayer/OpenImageRequest.cc
+    tools/rbd_mirror/image_replayer/OpenLocalImageRequest.cc
+    tools/rbd_mirror/image_replayer/ReplayStatusFormatter.cc
+    tools/rbd_mirror/image_sync/ImageCopyRequest.cc
+    tools/rbd_mirror/image_sync/ObjectCopyRequest.cc
+    tools/rbd_mirror/image_sync/SnapshotCopyRequest.cc
+    tools/rbd_mirror/image_sync/SnapshotCreateRequest.cc
+    tools/rbd_mirror/image_sync/SyncPointCreateRequest.cc
+    tools/rbd_mirror/image_sync/SyncPointPruneRequest.cc)
+  add_library(rbd_mirror_internal STATIC ${rbd_mirror_internal})
+  
+  add_executable(rbd-mirror
+    tools/rbd_mirror/main.cc
+    common/ContextCompletion.cc)
+  target_link_libraries(rbd-mirror
+    rbd_mirror_internal
+    rbd_internal
+    rbd_api
+    rbd_types
+    journal
+    librados
+    osdc
+    cls_rbd_client
+    cls_lock_client
+    cls_journal_client
+    global)
+
+  set(rbd_srcs
+    tools/rbd/rbd.cc
+    tools/rbd/ArgumentTypes.cc
+    tools/rbd/IndentStream.cc
+    tools/rbd/OptionPrinter.cc
+    tools/rbd/Shell.cc
+    tools/rbd/Utils.cc
+    tools/rbd/action/BenchWrite.cc
+    tools/rbd/action/Children.cc
+    tools/rbd/action/Clone.cc
+    tools/rbd/action/Copy.cc
+    tools/rbd/action/Create.cc
+    tools/rbd/action/Diff.cc
+    tools/rbd/action/DiskUsage.cc
+    tools/rbd/action/Export.cc
+    tools/rbd/action/ExportDiff.cc
+    tools/rbd/action/Feature.cc
+    tools/rbd/action/Flatten.cc
+    tools/rbd/action/ImageMeta.cc
+    tools/rbd/action/Import.cc
+    tools/rbd/action/ImportDiff.cc
+    tools/rbd/action/Info.cc
+    tools/rbd/action/Journal.cc
+    tools/rbd/action/Kernel.cc
+    tools/rbd/action/List.cc
+    tools/rbd/action/Lock.cc
+    tools/rbd/action/MergeDiff.cc
+    tools/rbd/action/MirrorPool.cc
+    tools/rbd/action/MirrorImage.cc
+    tools/rbd/action/Nbd.cc
+    tools/rbd/action/ObjectMap.cc
+    tools/rbd/action/Remove.cc
+    tools/rbd/action/Rename.cc
+    tools/rbd/action/Resize.cc
+    tools/rbd/action/Snap.cc
+    tools/rbd/action/Status.cc
+    tools/rbd/action/Watch.cc
+    common/TextTable.cc)
+  add_executable(rbd ${rbd_srcs} $<TARGET_OBJECTS:common_util_obj>
+    $<TARGET_OBJECTS:parse_secret_objs>)
+  set_target_properties(rbd PROPERTIES OUTPUT_NAME rbd)
+  target_link_libraries(rbd librbd librados global common keyutils udev
+    ${Boost_REGEX_LIBRARY} ${Boost_PROGRAM_OPTIONS_LIBRARY}
+    ${BLKID_LIBRARIES} ${CMAKE_DL_LIBS})
+  install(TARGETS rbd DESTINATION bin)
+  install(PROGRAMS ${CMAKE_SOURCE_DIR}/src/ceph-rbdnamer DESTINATION bin)
+  install(PROGRAMS ${CMAKE_SOURCE_DIR}/src/rbdmap DESTINATION bin)
   add_subdirectory(rbd_replay)
-endif(WITH_RBD)
+endif(${WITH_RBD})
 
 # RadosGW
-if(WITH_KVS)
-  add_subdirectory(key_value_store)
-endif(WITH_KVS)
+if(${WITH_KVS})
+  set(kvs_srcs
+    key_value_store/cls_kvs.cc)
+  add_library(cls_kvs SHARED ${kvs_srcs})
+  set_target_properties(cls_kvs PROPERTIES VERSION "1.0.0" SOVERSION "1")
+  install(TARGETS cls_kvs DESTINATION lib/rados-classes)
+endif(${WITH_KVS})
 
-if(WITH_RADOSGW)
+if(${WITH_RADOSGW})
+
+  set(rgw_a_srcs
+    rgw/rgw_acl.cc
+    rgw/rgw_acl_s3.cc
+    rgw/rgw_acl_swift.cc
+    rgw/rgw_auth_s3.cc
+    rgw/rgw_basic_types.cc
+    rgw/rgw_bucket.cc
+    rgw/rgw_cache.cc
+    rgw/rgw_client_io.cc
+    rgw/rgw_common.cc
+    rgw/rgw_cors.cc
+    rgw/rgw_cors_s3.cc
+    rgw/rgw_dencoder.cc
+    rgw/rgw_env.cc
+    rgw/rgw_fcgi.cc
+    rgw/rgw_formats.cc
+    rgw/rgw_frontend.cc
+    rgw/rgw_gc.cc
+    rgw/rgw_http_client.cc
+    rgw/rgw_json_enc.cc
+    rgw/rgw_keystone.cc
+    rgw/rgw_ldap.cc
+    rgw/rgw_loadgen.cc
+    rgw/rgw_log.cc
+    rgw/rgw_metadata.cc
+    rgw/rgw_multi.cc
+    rgw/rgw_multi_del.cc
+    rgw/rgw_sync.cc
+    rgw/rgw_data_sync.cc
+    rgw/rgw_period_history.cc
+    rgw/rgw_period_puller.cc
+    rgw/rgw_period_pusher.cc
+    rgw/rgw_realm_reloader.cc
+    rgw/rgw_realm_watcher.cc
+    rgw/rgw_coroutine.cc
+    rgw/rgw_cr_rados.cc
+    rgw/rgw_object_expirer_core.cc
+    rgw/rgw_op.cc
+    rgw/rgw_os_lib.cc
+    rgw/rgw_policy_s3.cc
+    rgw/rgw_process.cc
+    rgw/rgw_quota.cc
+    rgw/rgw_rados.cc
+    rgw/rgw_replica_log.cc
+    rgw/rgw_request.cc
+    rgw/rgw_resolve.cc
+    rgw/rgw_rest_bucket.cc
+    rgw/rgw_rest.cc
+    rgw/rgw_rest_client.cc
+    rgw/rgw_rest_config.cc
+    rgw/rgw_rest_conn.cc
+    rgw/rgw_rest_log.cc
+    rgw/rgw_rest_metadata.cc
+    rgw/rgw_rest_opstate.cc
+    rgw/rgw_rest_realm.cc
+    rgw/rgw_rest_replica_log.cc
+    rgw/rgw_rest_s3.cc
+    rgw/rgw_rest_swift.cc
+    rgw/rgw_rest_usage.cc
+    rgw/rgw_rest_user.cc
+    rgw/rgw_swift_auth.cc
+    rgw/rgw_swift.cc
+    rgw/rgw_tools.cc
+    rgw/rgw_usage.cc
+    rgw/rgw_user.cc
+    rgw/rgw_website.cc
+    rgw/rgw_xml.cc
+    rgw/rgw_xml_enc.cc
+    )
+
   set(civetweb_common_files civetweb/src/civetweb.c)
   add_library(civetweb_common_objs OBJECT ${civetweb_common_files})
   target_include_directories(civetweb_common_objs PRIVATE
@@ -1081,45 +1193,103 @@ if(WITH_RADOSGW)
       APPEND PROPERTY COMPILE_DEFINITIONS CRYPTO_LIB="${LIBCRYPTO_SONAME}")
   endif()
 
-  add_subdirectory(rgw)
+  add_library(rgw_a STATIC ${rgw_a_srcs})
+  target_link_libraries(rgw_a librados cls_rgw_client cls_refcount_client
+    cls_log_client cls_statelog_client cls_timeindex_client cls_version_client
+    cls_replica_log_client cls_user_client curl global expat)
 
-endif(WITH_RADOSGW)
+  if(HAVE_BOOST_ASIO_COROUTINE)
+    target_compile_definitions(rgw_a PUBLIC "HAVE_BOOST_ASIO_COROUTINE")
+  endif()
 
-install(FILES
-  sample.ceph.conf
-  DESTINATION ${CMAKE_INSTALL_DOCDIR})
+  set(radosgw_srcs
+    rgw/rgw_fcgi_process.cc
+    rgw/rgw_loadgen_process.cc
+    rgw/rgw_civetweb.cc
+    rgw/rgw_civetweb_frontend.cc
+    rgw/rgw_civetweb_log.cc
+    rgw/rgw_main.cc)
 
-# Now create a useable config.h
-configure_file(
-  ${CMAKE_SOURCE_DIR}/src/include/config-h.in.cmake
-  ${CMAKE_BINARY_DIR}/include/acconfig.h
-)
+  set(radosgw_admin_srcs
+    rgw/rgw_admin.cc
+    rgw/rgw_orphan.cc)
 
-add_subdirectory(brag)
+  set(radosgw_token_srcs
+    rgw/rgw_token.cc)
+
+  set(radosgw_object_expirer_srcs
+    rgw/rgw_object_expirer.cc)
+
+  set(librgw_srcs
+    rgw/librgw.cc
+    rgw/rgw_file.cc
+    )
+
+  add_library(rgw SHARED ${librgw_srcs})
+  target_link_libraries(rgw LINK_PRIVATE
+    rgw_a
+    librados
+    cls_rgw_client
+    cls_lock_client
+    cls_refcount_client
+    cls_log_client
+    cls_statelog_client
+    cls_timeindex_client
+    cls_version_client
+    cls_replica_log_client
+    cls_user_client
+    curl expat global
+    resolv)
+  set_target_properties(rgw PROPERTIES OUTPUT_NAME rgw VERSION 2.0.0
+    SOVERSION 1)
+
+  install(TARGETS rgw DESTINATION lib)
+  install(FILES
+    include/rados/librgw.h
+    include/rados/rgw_file.h
+  DESTINATION include/rados)
+
+  add_executable(radosgw ${radosgw_srcs}  $<TARGET_OBJECTS:civetweb_common_objs>)
+  target_link_libraries(radosgw rgw_a librados
+    cls_rgw_client cls_lock_client cls_refcount_client
+    cls_log_client cls_statelog_client cls_timeindex_client
+    cls_version_client cls_replica_log_client cls_user_client
+    curl expat global fcgi resolv ${OPENSSL_LIBRARIES} ${BLKID_LIBRARIES} ${OPENLDAP_LIBS}
+    ${ALLOC_LIBS})
+  install(TARGETS radosgw DESTINATION bin)
+
+  add_executable(radosgw-admin ${radosgw_admin_srcs})
+  target_link_libraries(radosgw-admin rgw_a librados
+    cls_rgw_client cls_lock_client cls_refcount_client
+    cls_log_client cls_statelog_client cls_timeindex_client
+    cls_version_client cls_replica_log_client cls_user_client
+    curl expat global fcgi resolv ${OPENSSL_LIBRARIES} ${BLKID_LIBRARIES})
+
+  install(TARGETS radosgw-admin DESTINATION bin)
+
+  add_executable(radosgw-token ${radosgw_token_srcs})
+  target_link_libraries(radosgw-token librados
+    global ${ALLOC_LIBS})
+  install(TARGETS radosgw-token DESTINATION bin)
+
+  add_executable(radosgw-object-expirer ${radosgw_object_expirer_srcs})
+  target_link_libraries(radosgw-object-expirer rgw_a librados
+    cls_rgw_client cls_lock_client cls_refcount_client
+    cls_log_client cls_statelog_client cls_timeindex_client
+    cls_version_client cls_replica_log_client cls_user_client
+    curl expat global fcgi resolv)
+  install(TARGETS radosgw-object-expirer DESTINATION bin)
+endif(${WITH_RADOSGW})
 
 # Everything you need to spin up a cluster with vstart.sh
-add_custom_target(vstart-base DEPENDS
+add_custom_target(vstart DEPENDS
     ceph-osd
     ceph-mon
-    ceph-mgr
+    ceph-mds
     ceph-authtool
     ceph-conf
     monmaptool
-    crushtool
-    rados
-    cython_rados
-    )
-
-add_custom_target(vstart DEPENDS
-    vstart-base
-    ceph-mds)
-if(WITH_RADOSGW)
-  add_dependencies(vstart radosgw radosgw-admin)
-endif(WITH_RADOSGW)
-
-if(WITH_LTTNG)
-  add_dependencies(vstart tracepoint_libraries)
-endif(WITH_LTTNG)
+    crushtool)
 
 # Everything you need to run CephFS tests
 add_custom_target(cephfs_testing DEPENDS
@@ -1133,17 +1303,3 @@ add_custom_target(cephfs_testing DEPENDS
     cephfs-journal-tool
     cephfs-data-scan
     cephfs-table-tool)
-
-if (IS_DIRECTORY "${PROJECT_SOURCE_DIR}/.git")
-  add_custom_target(
-    git-update
-    COMMAND git submodule sync
-    COMMAND git submodule update --force --init --recursive
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-endif()
-
-add_subdirectory(script)
-
-if(WITH_EMBEDDED)
-  add_subdirectory(libcephd)
-endif()

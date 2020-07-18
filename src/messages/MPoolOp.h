@@ -25,12 +25,12 @@ class MPoolOp : public PaxosServiceMessage {
 
 public:
   uuid_d fsid;
-  __u32 pool = 0;
+  __u32 pool;
   string name;
-  __u32 op = 0;
-  uint64_t auid = 0;
+  __u32 op;
+  uint64_t auid;
   snapid_t snapid;
-  __s16 crush_rule = 0;
+  __s16 crush_rule;
 
   MPoolOp()
     : PaxosServiceMessage(CEPH_MSG_POOLOP, 0, HEAD_VERSION, COMPAT_VERSION) { }
@@ -49,11 +49,11 @@ public:
   }
 
 private:
-  ~MPoolOp() override {}
+  ~MPoolOp() {}
 
 public:
-  const char *get_type_name() const override { return "poolop"; }
-  void print(ostream& out) const override {
+  const char *get_type_name() const { return "poolop"; }
+  void print(ostream& out) const {
     out << "pool_op(" << ceph_pool_op_name(op) << " pool " << pool
 	<< " auid " << auid
 	<< " tid " << get_tid()
@@ -61,7 +61,7 @@ public:
 	<< " v" << version << ")";
   }
 
-  void encode_payload(uint64_t features) override {
+  void encode_payload(uint64_t features) {
     paxos_encode();
     ::encode(fsid, payload);
     ::encode(pool, payload);
@@ -73,7 +73,7 @@ public:
     ::encode(pad, payload);  /* for v3->v4 encoding change */
     ::encode(crush_rule, payload);
   }
-  void decode_payload() override {
+  void decode_payload() {
     bufferlist::iterator p = payload.begin();
     paxos_decode(p);
     ::decode(fsid, p);

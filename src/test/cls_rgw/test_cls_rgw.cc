@@ -12,7 +12,6 @@
 #include <string>
 #include <vector>
 #include <map>
-#include <set>
 
 using namespace librados;
 
@@ -89,8 +88,7 @@ void index_prepare(OpMgr& mgr, librados::IoCtx& ioctx, string& oid, RGWModifyOp 
 {
   ObjectWriteOperation *op = mgr.write_op();
   cls_rgw_obj_key key(obj, string());
-  rgw_zone_set zones_trace;
-  cls_rgw_bucket_prepare_op(*op, index_op, tag, key, loc, true, 0, zones_trace);
+  cls_rgw_bucket_prepare_op(*op, index_op, tag, key, loc, true, 0);
   ASSERT_EQ(0, ioctx.operate(oid, op));
 }
 
@@ -102,7 +100,7 @@ void index_complete(OpMgr& mgr, librados::IoCtx& ioctx, string& oid, RGWModifyOp
   ver.pool = ioctx.get_id();
   ver.epoch = epoch;
   meta.accounted_size = meta.size;
-  cls_rgw_bucket_complete_op(*op, index_op, tag, ver, key, meta, nullptr, true, 0, nullptr);
+  cls_rgw_bucket_complete_op(*op, index_op, tag, ver, key, meta, NULL, true, 0);
   ASSERT_EQ(0, ioctx.operate(oid, op));
 }
 
@@ -629,47 +627,6 @@ TEST(cls_rgw, gc_defer)
   ASSERT_EQ(0, destroy_one_pool_pp(gc_pool_name, rados));
 }
 
-TEST(cls_rgw, usage_basic)
-{
-  string oid="usage.1";
-  string user="user1";
-  uint64_t start_epoch{0}, end_epoch{(uint64_t) -1};
-  constexpr auto total_usage_entries = 512;
-  uint64_t max_entries = 2000;
-
-  rgw_usage_log_info info;
-
-  for (int i=0; i < total_usage_entries; i++){
-    auto bucket = str_int("bucket", i);
-    string p; // we are not testing bucket payer here
-    info.entries.emplace_back(rgw_usage_log_entry(user, p, bucket));
-  }
-  ObjectWriteOperation op;
-  cls_rgw_usage_log_add(op, info);
-  ASSERT_EQ(0, ioctx.operate(oid, &op));
-
-  string read_iter;
-  map <rgw_user_bucket, rgw_usage_log_entry> usage, usage2;
-  bool truncated;
-
-
-  int ret = cls_rgw_usage_log_read(ioctx, oid, user, start_epoch, end_epoch,
-				   max_entries, read_iter, usage, &truncated);
-  // read the entries, and see that we have all the added entries
-  ASSERT_EQ(0, ret);
-  ASSERT_FALSE(truncated);
-  ASSERT_EQ(total_usage_entries, usage.size());
-
-  // delete and read to assert that we've deleted all the values
-  ASSERT_EQ(0, cls_rgw_usage_log_trim(ioctx, oid, user, start_epoch, end_epoch));
-
-
-  ret = cls_rgw_usage_log_read(ioctx, oid, user, start_epoch, end_epoch,
-			       max_entries, read_iter, usage2, &truncated);
-  ASSERT_EQ(0, ret);
-  ASSERT_EQ(0, usage2.size());
-
-}
 
 /* must be last test! */
 

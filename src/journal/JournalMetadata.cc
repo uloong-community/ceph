@@ -37,7 +37,7 @@ struct C_GetClient : public Context {
       client_id(client_id), client(client), on_finish(on_finish) {
     async_op_tracker.start_op();
   }
-  ~C_GetClient() override {
+  virtual ~C_GetClient() {
     async_op_tracker.finish_op();
   }
 
@@ -70,7 +70,7 @@ struct C_GetClient : public Context {
     complete(r);
   }
 
-  void finish(int r) override {
+  virtual void finish(int r) override {
     on_finish->complete(r);
   }
 };
@@ -95,7 +95,7 @@ struct C_AllocateTag : public Context {
     async_op_tracker.start_op();
     tag->data = data;
   }
-  ~C_AllocateTag() override {
+  virtual ~C_AllocateTag() {
     async_op_tracker.finish_op();
   }
 
@@ -193,7 +193,7 @@ struct C_AllocateTag : public Context {
     complete(r);
   }
 
-  void finish(int r) override {
+  virtual void finish(int r) override {
     on_finish->complete(r);
   }
 };
@@ -216,7 +216,7 @@ struct C_GetTag : public Context {
       tag_tid(tag_tid), tag(tag), on_finish(on_finish) {
     async_op_tracker.start_op();
   }
-  ~C_GetTag() override {
+  virtual ~C_GetTag() {
     async_op_tracker.finish_op();
   }
 
@@ -245,7 +245,7 @@ struct C_GetTag : public Context {
     complete(r);
   }
 
-  void finish(int r) override {
+  virtual void finish(int r) override {
     on_finish->complete(r);
   }
 };
@@ -275,7 +275,7 @@ struct C_GetTags : public Context {
       tags(tags), on_finish(on_finish) {
     async_op_tracker.start_op();
   }
-  ~C_GetTags() override {
+  virtual ~C_GetTags() {
     async_op_tracker.finish_op();
   }
 
@@ -318,7 +318,7 @@ struct C_GetTags : public Context {
     complete(r);
   }
 
-  void finish(int r) override {
+  virtual void finish(int r) override {
     on_finish->complete(r);
   }
 };
@@ -330,7 +330,7 @@ struct C_FlushCommitPosition : public Context {
   C_FlushCommitPosition(Context *commit_position_ctx, Context *on_finish)
     : commit_position_ctx(commit_position_ctx), on_finish(on_finish) {
   }
-  void finish(int r) override {
+  virtual void finish(int r) override {
     if (commit_position_ctx != nullptr) {
       commit_position_ctx->complete(r);
     }
@@ -357,7 +357,7 @@ struct C_AssertActiveTag : public Context {
       client_id(client_id), tag_tid(tag_tid), on_finish(on_finish) {
     async_op_tracker.start_op();
   }
-  ~C_AssertActiveTag() override {
+  virtual ~C_AssertActiveTag() {
     async_op_tracker.finish_op();
   }
 
@@ -393,7 +393,7 @@ struct C_AssertActiveTag : public Context {
     complete(r);
   }
 
-  void finish(int r) override {
+  virtual void finish(int r) {
     on_finish->complete(r);
   }
 };
@@ -802,9 +802,9 @@ void JournalMetadata::schedule_commit_task() {
   assert(m_lock.is_locked());
   assert(m_commit_position_ctx != nullptr);
   if (m_commit_position_task_ctx == NULL) {
-    m_commit_position_task_ctx =
-      m_timer->add_event_after(m_settings.commit_interval,
-			       new C_CommitPositionTask(this));
+    m_commit_position_task_ctx = new C_CommitPositionTask(this);
+    m_timer->add_event_after(m_settings.commit_interval,
+                             m_commit_position_task_ctx);
   }
 }
 

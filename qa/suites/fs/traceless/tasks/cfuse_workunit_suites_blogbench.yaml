@@ -1,1 +1,8 @@
-../../../../cephfs/tasks/cfuse_workunit_suites_blogbench.yaml
+tasks:
+- install:
+- ceph:
+- ceph-fuse:
+- workunit:
+    clients:
+      all:
+        - suites/blogbench.sh

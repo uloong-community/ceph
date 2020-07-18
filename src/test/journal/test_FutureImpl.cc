@@ -13,14 +13,14 @@ public:
     uint64_t refs;
     uint64_t flushes;
     FlushHandler() : refs(0), flushes(0) {}
-    void get() override {
+    virtual void get() {
       ++refs;
     }
-    void put() override {
+    virtual void put() {
       assert(refs > 0);
       --refs;
     }
-    void flush(const journal::FutureImplPtr &future) override {
+    virtual void flush(const journal::FutureImplPtr &future) {
       ++flushes;
     }
   };

@@ -1,3 +1,4 @@
+TARGETS
 make_config.mk
 
 *.a
@@ -31,19 +32,16 @@ build/
 ldb
 manifest_dump
 sst_dump
-column_aware_encoding_exp
 util/build_version.cc
 build_tools/VALGRIND_LOGS/
 coverage/COVERAGE_REPORT
 .gdbhistory
-.gdb_history
 package/
 .phutil_module_cache
 unity.a
 tags
 rocksdb_dump
 rocksdb_undump
-db_test2
 
 java/out
 java/target
@@ -65,9 +63,3 @@ java/javadoc
 scan_build_report/
 t
 LOG
-
-db_logs/
-tp2/
-fbcode/
-fbcode
-buckifier/*.pyc

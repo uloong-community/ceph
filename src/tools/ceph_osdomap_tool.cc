@@ -27,7 +27,7 @@ using namespace std;
 
 int main(int argc, char **argv) {
   po::options_description desc("Allowed options");
-  string store_path, cmd, oid, backend;
+  string store_path, cmd, out_path, oid;
   bool debug = false;
   desc.add_options()
     ("help", "produce help message")
@@ -37,9 +37,7 @@ int main(int argc, char **argv) {
     ("debug", "Additional debug output from DBObjectMap")
     ("oid", po::value<string>(&oid), "Restrict to this object id when dumping objects")
     ("command", po::value<string>(&cmd),
-     "command arg is one of [dump-raw-keys, dump-raw-key-vals, dump-objects, dump-objects-with-keys, check, dump-headers, repair, compact], mandatory")
-    ("backend", po::value<string>(&backend),
-     "DB backend (default rocksdb)")
+     "command arg is one of [dump-raw-keys, dump-raw-key-vals, dump-objects, dump-objects-with-keys, check, dump-headers, repair], mandatory")
     ;
   po::positional_options_description p;
   p.add("command", 1);
@@ -98,55 +96,42 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  if (vm.count("backend") == 0) {
-    backend = "rocksdb";
-  }
-
-  KeyValueDB* store(KeyValueDB::create(g_ceph_context, backend, store_path));
-  if (store == NULL) {
-    std::cerr << "Invalid backend '" << backend << "' specified" << std::endl;
-    return 1;
-  }
+  KeyValueDB* store(KeyValueDB::create(g_ceph_context, "leveldb", store_path));
   /*if (vm.count("paranoid")) {
     std::cerr << "Enabling paranoid checks" << std::endl;
     store->options.paranoid_checks = true;
     }*/
-  DBObjectMap omap(cct.get(), store);
+  DBObjectMap omap(store);
   stringstream out;
   int r = store->open(out);
   if (r < 0) {
     std::cerr << "Store open got: " << cpp_strerror(r) << std::endl;
     std::cerr << "Output: " << out.str() << std::endl;
-    return r;
+    goto done;
   }
   // We don't call omap.init() here because it will repair
   // the DBObjectMap which we might want to examine for diagnostic
   // reasons.  Instead use --command repair.
+  r = 0;
 
-  omap.get_state();
-  std::cout << "Version: " << (int)omap.state.v << std::endl;
-  std::cout << "Seq: " << omap.state.seq << std::endl;
-  std::cout << "legacy: " << (omap.state.legacy ? "true" : "false") << std::endl;
 
   if (cmd == "dump-raw-keys") {
     KeyValueDB::WholeSpaceIterator i = store->get_iterator();
     for (i->seek_to_first(); i->valid(); i->next()) {
       std::cout << i->raw_key() << std::endl;
     }
-    return 0;
   } else if (cmd == "dump-raw-key-vals") {
     KeyValueDB::WholeSpaceIterator i = store->get_iterator();
     for (i->seek_to_first(); i->valid(); i->next()) {
       std::cout << i->raw_key() << std::endl;
       i->value().hexdump(std::cout);
     }
-    return 0;
   } else if (cmd == "dump-objects") {
     vector<ghobject_t> objects;
     r = omap.list_objects(&objects);
     if (r < 0) {
       std::cerr << "list_objects got: " << cpp_strerror(r) << std::endl;
-      return r;
+      goto done;
     }
     for (vector<ghobject_t>::iterator i = objects.begin();
 	 i != objects.end();
@@ -155,13 +140,13 @@ int main(int argc, char **argv) {
         continue;
       std::cout << *i << std::endl;
     }
-    return 0;
+    r = 0;
   } else if (cmd == "dump-objects-with-keys") {
     vector<ghobject_t> objects;
     r = omap.list_objects(&objects);
     if (r < 0) {
       std::cerr << "list_objects got: " << cpp_strerror(r) << std::endl;
-      return r;
+      goto done;
     }
     for (vector<ghobject_t>::iterator i = objects.begin();
 	 i != objects.end();
@@ -175,39 +160,36 @@ int main(int argc, char **argv) {
 	j->value().hexdump(std::cout);
       }
     }
-    return 0;
   } else if (cmd == "check" || cmd == "repair") {
     ostringstream ss;
     bool repair = (cmd == "repair");
-    r = omap.check(ss, repair, true);
+    r = omap.check(ss, repair);
     if (r) {
       std::cerr << ss.str() << std::endl;
       if (r > 0) {
         std::cerr << "check got " << r << " error(s)" << std::endl;
-        return 1;
+        r = 1;
+        goto done;
       }
     }
     std::cout << (repair ? "repair" : "check") << " succeeded" << std::endl;
-    return 0;
   } else if (cmd == "dump-headers") {
     vector<DBObjectMap::_Header> headers;
     r = omap.list_object_headers(&headers);
     if (r < 0) {
       std::cerr << "list_object_headers got: " << cpp_strerror(r) << std::endl;
-      return 1;
+      r = 1;
+      goto done;
     }
     for (auto i : headers)
       std::cout << i << std::endl;
-    return 0;
-  } else if (cmd == "resetv2") {
-    omap.state.v = 2;
-    omap.state.legacy = false;
-    omap.set_state();
-  } else if (cmd == "compact") {
-    omap.compact();
-    return 0;
   } else {
     std::cerr << "Did not recognize command " << cmd << std::endl;
-    return 1;
+    r = 1;
+    goto done;
   }
+  r = 0;
+
+  done:
+  return r;
 }

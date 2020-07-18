@@ -5,15 +5,13 @@ package org.rocksdb;
  * {@link org.rocksdb.RocksDB}.
  */
 public class FlushOptions extends RocksObject {
-  static {
-    RocksDB.loadLibrary();
-  }
 
   /**
    * Construct a new instance of FlushOptions.
    */
   public FlushOptions(){
-    super(newFlushOptions());
+    super();
+    newFlushOptions();
   }
 
   /**
@@ -25,7 +23,7 @@ public class FlushOptions extends RocksObject {
    * @return instance of current FlushOptions.
    */
   public FlushOptions setWaitForFlush(final boolean waitForFlush) {
-    assert(isOwningHandle());
+    assert(isInitialized());
     setWaitForFlush(nativeHandle_, waitForFlush);
     return this;
   }
@@ -37,12 +35,16 @@ public class FlushOptions extends RocksObject {
    *     waits for termination of the flush process.
    */
   public boolean waitForFlush() {
-    assert(isOwningHandle());
+    assert(isInitialized());
     return waitForFlush(nativeHandle_);
   }
 
-  private native static long newFlushOptions();
-  @Override protected final native void disposeInternal(final long handle);
+  @Override protected void disposeInternal() {
+    disposeInternal(nativeHandle_);
+  }
+
+  private native void newFlushOptions();
+  private native void disposeInternal(long handle);
   private native void setWaitForFlush(long handle,
       boolean wait);
   private native boolean waitForFlush(long handle);

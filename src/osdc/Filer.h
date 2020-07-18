@@ -117,7 +117,7 @@ class Filer {
 
   /*** async file interface.  scatter/gather as needed. ***/
 
-  void read(inodeno_t ino,
+  int read(inodeno_t ino,
 	   file_layout_t *layout,
 	   snapid_t snap,
 	   uint64_t offset,
@@ -130,9 +130,10 @@ class Filer {
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, 0, extents);
     objecter->sg_read(extents, snap, bl, flags, onfinish, op_flags);
+    return 0;
   }
 
-  void read_trunc(inodeno_t ino,
+  int read_trunc(inodeno_t ino,
 		 file_layout_t *layout,
 		 snapid_t snap,
 		 uint64_t offset,
@@ -149,9 +150,10 @@ class Filer {
 			     extents);
     objecter->sg_read_trunc(extents, snap, bl, flags,
 			    truncate_size, truncate_seq, onfinish, op_flags);
+    return 0;
   }
 
-  void write(inodeno_t ino,
+  int write(inodeno_t ino,
 	    file_layout_t *layout,
 	    const SnapContext& snapc,
 	    uint64_t offset,
@@ -159,14 +161,17 @@ class Filer {
 	    bufferlist& bl,
 	    ceph::real_time mtime,
 	    int flags,
+	    Context *onack,
 	    Context *oncommit,
 	    int op_flags = 0) {
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, 0, extents);
-    objecter->sg_write(extents, snapc, bl, mtime, flags, oncommit, op_flags);
+    objecter->sg_write(extents, snapc, bl, mtime, flags, onack, oncommit,
+		       op_flags);
+    return 0;
   }
 
-  void write_trunc(inodeno_t ino,
+  int write_trunc(inodeno_t ino,
 		  file_layout_t *layout,
 		  const SnapContext& snapc,
 		  uint64_t offset,
@@ -176,13 +181,15 @@ class Filer {
 		  int flags,
 		  uint64_t truncate_size,
 		  __u32 truncate_seq,
+		  Context *onack,
 		  Context *oncommit,
 		  int op_flags = 0) {
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, truncate_size,
 			     extents);
     objecter->sg_write_trunc(extents, snapc, bl, mtime, flags,
-		       truncate_size, truncate_seq, oncommit, op_flags);
+		       truncate_size, truncate_seq, onack, oncommit, op_flags);
+    return 0;
   }
 
   void truncate(inodeno_t ino,
@@ -196,14 +203,15 @@ class Filer {
 	       Context *oncommit);
   void _do_truncate_range(struct TruncRange *pr, int fin);
 
-  void zero(inodeno_t ino,
-	   const file_layout_t *layout,
+  int zero(inodeno_t ino,
+	   file_layout_t *layout,
 	   const SnapContext& snapc,
 	   uint64_t offset,
 	   uint64_t len,
 	   ceph::real_time mtime,
 	   int flags,
 	   bool keep_first,
+	   Context *onack,
 	   Context *oncommit) {
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, 0, extents);
@@ -211,11 +219,13 @@ class Filer {
       if (extents[0].offset == 0 && extents[0].length == layout->object_size
 	  && (!keep_first || extents[0].objectno != 0))
 	objecter->remove(extents[0].oid, extents[0].oloc,
-			 snapc, mtime, flags, oncommit);
+			 snapc, mtime, flags, onack, oncommit);
       else
 	objecter->zero(extents[0].oid, extents[0].oloc, extents[0].offset,
-		       extents[0].length, snapc, mtime, flags, oncommit);
+		       extents[0].length, snapc, mtime, flags, onack,
+		       oncommit);
     } else {
+      C_GatherBuilder gack(cct, onack);
       C_GatherBuilder gcom(cct, oncommit);
       for (vector<ObjectExtent>::iterator p = extents.begin();
 	   p != extents.end();
@@ -224,33 +234,39 @@ class Filer {
 	    (!keep_first || p->objectno != 0))
 	  objecter->remove(p->oid, p->oloc,
 			   snapc, mtime, flags,
+			   onack ? gack.new_sub():0,
 			   oncommit ? gcom.new_sub():0);
 	else
 	  objecter->zero(p->oid, p->oloc, p->offset, p->length,
 			 snapc, mtime, flags,
+			 onack ? gack.new_sub():0,
 			 oncommit ? gcom.new_sub():0);
       }
+      gack.activate();
       gcom.activate();
     }
+    return 0;
   }
 
-  void zero(inodeno_t ino,
+  int zero(inodeno_t ino,
 	   file_layout_t *layout,
 	   const SnapContext& snapc,
 	   uint64_t offset,
 	   uint64_t len,
 	   ceph::real_time mtime,
 	   int flags,
+	   Context *onack,
 	   Context *oncommit) {
-    zero(ino, layout,
-         snapc, offset,
-         len, mtime,
-         flags, false,
-         oncommit);
+
+    return zero(ino, layout,
+		snapc, offset,
+		len, mtime,
+		flags, false,
+		onack, oncommit);
   }
   // purge range of ino.### objects
   int purge_range(inodeno_t ino,
-		  const file_layout_t *layout,
+		  file_layout_t *layout,
 		  const SnapContext& snapc,
 		  uint64_t first_obj, uint64_t num_obj,
 		  ceph::real_time mtime,

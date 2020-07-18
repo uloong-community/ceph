@@ -37,18 +37,18 @@
 
 class ErasureCodeExample : public ErasureCode {
 public:
-  ~ErasureCodeExample() override {}
+  virtual ~ErasureCodeExample() {}
 
-  int create_rule(const string &name,
+  virtual int create_ruleset(const string &name,
 			     CrushWrapper &crush,
-			     ostream *ss) const override {
-    return crush.add_simple_rule(name, "default", "host", "",
-				 "indep", pg_pool_t::TYPE_ERASURE, ss);
+			     ostream *ss) const {
+    return crush.add_simple_ruleset(name, "default", "host",
+				    "indep", pg_pool_t::TYPE_ERASURE, ss);
   }
   
-  int minimum_to_decode(const set<int> &want_to_read,
+  virtual int minimum_to_decode(const set<int> &want_to_read,
                                 const set<int> &available_chunks,
-                                set<int> *minimum) override {
+                                set<int> *minimum) {
     if (includes(available_chunks.begin(), available_chunks.end(),
 		 want_to_read.begin(), want_to_read.end())) {
       *minimum = want_to_read;
@@ -61,9 +61,9 @@ public:
     }
   }
 
-  int minimum_to_decode_with_cost(const set<int> &want_to_read,
+  virtual int minimum_to_decode_with_cost(const set<int> &want_to_read,
                                           const map<int, int> &available,
-                                          set<int> *minimum) override {
+                                          set<int> *minimum) {
     //
     // If one chunk is more expensive to fetch than the others,
     // recover it instead. For instance, if the cost reflects the
@@ -91,21 +91,21 @@ public:
     return minimum_to_decode(want_to_read, available_chunks, minimum);
   }
 
-  unsigned int get_chunk_count() const override {
+  virtual unsigned int get_chunk_count() const {
     return DATA_CHUNKS + CODING_CHUNKS;
   }
 
-  unsigned int get_data_chunk_count() const override {
+  virtual unsigned int get_data_chunk_count() const {
     return DATA_CHUNKS;
   }
 
-  unsigned int get_chunk_size(unsigned int object_size) const override {
+  virtual unsigned int get_chunk_size(unsigned int object_size) const {
     return ( object_size / DATA_CHUNKS ) + 1;
   }
 
-  int encode(const set<int> &want_to_encode,
+  virtual int encode(const set<int> &want_to_encode,
                      const bufferlist &in,
-                     map<int, bufferlist> *encoded) override {
+                     map<int, bufferlist> *encoded) {
     //
     // make sure all data chunks have the same length, allocating
     // padding if necessary.
@@ -138,15 +138,15 @@ public:
     return 0;
   }
 
-  int encode_chunks(const set<int> &want_to_encode,
-			    map<int, bufferlist> *encoded) override {
-    ceph_abort();
+  virtual int encode_chunks(const set<int> &want_to_encode,
+			    map<int, bufferlist> *encoded) {
+    assert(0);
     return 0;
   }
 
-  int decode(const set<int> &want_to_read,
+  virtual int decode(const set<int> &want_to_read,
                      const map<int, bufferlist> &chunks,
-                     map<int, bufferlist> *decoded) override {
+                     map<int, bufferlist> *decoded) {
     //
     // All chunks have the same size
     //
@@ -186,14 +186,14 @@ public:
     return 0;
   }
 
-  int decode_chunks(const set<int> &want_to_read,
+  virtual int decode_chunks(const set<int> &want_to_read,
 			    const map<int, bufferlist> &chunks,
-			    map<int, bufferlist> *decoded) override {
-    ceph_abort();
+			    map<int, bufferlist> *decoded) {
+    assert(0);
     return 0;
   }
 
-  const vector<int> &get_chunk_mapping() const override {
+  virtual const vector<int> &get_chunk_mapping() const {
     static vector<int> mapping;
     return mapping;
   }

@@ -1,4 +1,4 @@
-//  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
+//  Copyright (c) 2013, Facebook, Inc.  All rights reserved.
 //  This source code is licensed under the BSD-style license found in the
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
@@ -30,8 +30,6 @@
 
 #include <stdint.h>
 
-#include "port/win/win_thread.h"
-
 #include "rocksdb/options.h"
 
 #undef min
@@ -47,9 +45,7 @@
 #undef GetCurrentTime
 #undef DeleteFile
 
-#ifndef _SSIZE_T_DEFINED
 typedef SSIZE_T ssize_t;
-#endif
 
 // size_t printf formatting named in the manner of C99 standard formatting
 // strings such as PRIu64
@@ -58,15 +54,29 @@ typedef SSIZE_T ssize_t;
 #define ROCKSDB_PRIszt "Iu"
 #endif
 
-#ifdef _MSC_VER
 #define __attribute__(A)
+
+#ifdef ZLIB
+#include <zlib.h>
+#endif
+
+#ifdef BZIP2
+#include <bzlib.h>
+#endif
+
+#if defined(LZ4)
+#include <lz4.h>
+#include <lz4hc.h>
+#endif
+
+#ifdef SNAPPY
+#include <snappy.h>
+#endif
 
 // Thread local storage on Linux
 // There is thread_local in C++11
 #ifndef __thread
 #define __thread __declspec(thread)
-#endif
-
 #endif
 
 #ifndef PLATFORM_IS_LITTLE_ENDIAN
@@ -76,6 +86,7 @@ typedef SSIZE_T ssize_t;
 namespace rocksdb {
 
 #define PREFETCH(addr, rw, locality)
+std::string GetWindowsErrSz(DWORD err);
 
 namespace port {
 
@@ -87,7 +98,6 @@ namespace port {
 // For use at db/file_indexer.h kLevelMaxIndex
 const int kMaxInt32 = std::numeric_limits<int>::max();
 const uint64_t kMaxUint64 = std::numeric_limits<uint64_t>::max();
-const int64_t kMaxInt64 = std::numeric_limits<int64_t>::max();
 
 const size_t kMaxSizet = std::numeric_limits<size_t>::max();
 
@@ -102,7 +112,6 @@ const size_t kMaxSizet = std::numeric_limits<size_t>::max();
 
 // For use at db/file_indexer.h kLevelMaxIndex
 const int kMaxInt32 = INT32_MAX;
-const int64_t kMaxInt64 = INT64_MAX;
 const uint64_t kMaxUint64 = UINT64_MAX;
 
 #ifdef _WIN64
@@ -213,9 +222,6 @@ class CondVar {
   Mutex* mu_;
 };
 
-// Wrapper around the platform efficient
-// or otherwise preferrable implementation
-using Thread = WindowsThread;
 
 // OnceInit type helps emulate
 // Posix semantics with initialization
@@ -236,15 +242,6 @@ struct OnceType {
 extern void InitOnce(OnceType* once, void (*initializer)());
 
 #define CACHE_LINE_SIZE 64U
-
-static inline void AsmVolatilePause() {
-#if defined(_M_IX86) || defined(_M_X64)
-  YieldProcessor();
-#endif
-  // it would be nice to get "wfe" on ARM here
-}
-
-extern int PhysicalCoreID();
 
 // For Thread Local Storage abstraction
 typedef DWORD pthread_key_t;
