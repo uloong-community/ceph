@@ -70,20 +70,20 @@ class MDiscoverReply : public Message {
   // info about original request
   inodeno_t base_ino;
   frag_t base_dir_frag;  
-  bool wanted_base_dir = false;
-  bool wanted_xlocked = false;
+  bool wanted_base_dir;
+  bool wanted_xlocked;
   snapid_t wanted_snapid;
 
   // and the response
-  bool flag_error_dn = false;
-  bool flag_error_dir = false;
+  bool flag_error_dn;
+  bool flag_error_dir;
   std::string error_dentry;   // dentry that was not found (to trigger waiters on asker)
-  bool unsolicited = false;
+  bool unsolicited;
 
-  mds_rank_t dir_auth_hint = 0;
+  mds_rank_t dir_auth_hint;
 
  public:
-  __u8 starts_with = 0;
+  __u8 starts_with;
   bufferlist trace;
 
   enum { DIR, DENTRY, INODE };
@@ -158,9 +158,9 @@ public:
   }
 
   //  void set_flag_forward() { flag_forward = true; }
-  void set_flag_error_dn(std::string_view dn) { 
+  void set_flag_error_dn(boost::string_view dn) { 
     flag_error_dn = true; 
-    error_dentry = dn; 
+    error_dentry = std::string(dn); 
   }
   void set_flag_error_dir() { 
     flag_error_dir = true; 
@@ -168,43 +168,42 @@ public:
   void set_dir_auth_hint(int a) {
     dir_auth_hint = a;
   }
-  void set_error_dentry(std::string_view dn) {
-    error_dentry = dn;
+  void set_error_dentry(boost::string_view dn) {
+    error_dentry = std::string(dn);
   }
 
 
   // ...
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(base_ino, p);
-    decode(base_dir_frag, p);
-    decode(wanted_base_dir, p);
-    decode(wanted_xlocked, p);
-    decode(wanted_snapid, p);
-    decode(flag_error_dn, p);
-    decode(flag_error_dir, p);
-    decode(error_dentry, p);
-    decode(dir_auth_hint, p);
-    decode(unsolicited, p);
+    ::decode(base_ino, p);
+    ::decode(base_dir_frag, p);
+    ::decode(wanted_base_dir, p);
+    ::decode(wanted_xlocked, p);
+    ::decode(wanted_snapid, p);
+    ::decode(flag_error_dn, p);
+    ::decode(flag_error_dir, p);
+    ::decode(error_dentry, p);
+    ::decode(dir_auth_hint, p);
+    ::decode(unsolicited, p);
 
-    decode(starts_with, p);
-    decode(trace, p);
+    ::decode(starts_with, p);
+    ::decode(trace, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(base_ino, payload);
-    encode(base_dir_frag, payload);
-    encode(wanted_base_dir, payload);
-    encode(wanted_xlocked, payload);
-    encode(wanted_snapid, payload);
-    encode(flag_error_dn, payload);
-    encode(flag_error_dir, payload);
-    encode(error_dentry, payload);
-    encode(dir_auth_hint, payload);
-    encode(unsolicited, payload);
+    ::encode(base_ino, payload);
+    ::encode(base_dir_frag, payload);
+    ::encode(wanted_base_dir, payload);
+    ::encode(wanted_xlocked, payload);
+    ::encode(wanted_snapid, payload);
+    ::encode(flag_error_dn, payload);
+    ::encode(flag_error_dir, payload);
+    ::encode(error_dentry, payload);
+    ::encode(dir_auth_hint, payload);
+    ::encode(unsolicited, payload);
 
-    encode(starts_with, payload);
-    encode(trace, payload);
+    ::encode(starts_with, payload);
+    ::encode(trace, payload);
   }
 };
 

@@ -12,7 +12,7 @@
  *
  */
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "common/debug.h"
 #include "common/errno.h"
@@ -31,7 +31,6 @@
 #include "MDBalancer.h"
 #include "Migrator.h"
 #include "Locker.h"
-#include "Server.h"
 #include "InoTable.h"
 #include "mon/MonClient.h"
 #include "common/HeartbeatMap.h"
@@ -241,53 +240,6 @@ void MDSRank::hit_export_target(utime_t now, mds_rank_t rank, double amount)
   em.first->second.hit(now, amount);
 }
 
-class C_MDS_MonCommand : public MDSInternalContext {
-  std::string cmd;
-public:
-  std::string outs;
-  C_MDS_MonCommand(MDSRank *m, std::string_view c)
-    : MDSInternalContext(m), cmd(c) {}
-  void finish(int r) override {
-    mds->_mon_command_finish(r, cmd, outs);
-  }
-};
-
-void MDSRank::_mon_command_finish(int r, std::string_view cmd, std::string_view outs)
-{
-  if (r < 0) {
-    dout(0) << __func__ << ": mon command " << cmd << " failed with errno " << r
-	    << " (" << outs << ")" << dendl;
-  } else {
-    dout(1) << __func__ << ": mon command " << cmd << " succeed" << dendl;
-  }
-}
-
-void MDSRank::set_mdsmap_multimds_snaps_allowed()
-{
-  static bool already_sent = false;
-  if (already_sent)
-    return;
-
-  stringstream ss;
-  ss << "{\"prefix\":\"fs set\", \"fs_name\":\"" <<  mdsmap->get_fs_name() << "\", ";
-  ss << "\"var\":\"allow_multimds_snaps\", \"val\":\"true\", ";
-  ss << "\"confirm\":\"--yes-i-am-really-a-mds\"}";
-  std::vector<std::string> cmd = {ss.str()};
-
-  dout(0) << __func__ << ": sending mon command: " << cmd[0] << dendl;
-
-  C_MDS_MonCommand *fin = new C_MDS_MonCommand(this, cmd[0]);
-  monc->start_mon_command(cmd, {}, nullptr, &fin->outs, new C_IO_Wrapper(this, fin));
-
-  already_sent = true;
-}
-
-void MDSRank::mark_base_recursively_scrubbed(inodeno_t ino)
-{
-  if (mdsmap->get_tableserver() == whoami)
-    snapserver->mark_base_recursively_scrubbed(ino);
-}
-
 void MDSRankDispatcher::tick()
 {
   heartbeat_reset();
@@ -306,6 +258,9 @@ void MDSRankDispatcher::tick()
   // make sure mds log flushes, trims periodically
   mdlog->flush();
 
+  // update average session uptime
+  sessionmap.update_average_session_age();
+
   if (is_active() || is_stopping()) {
     mdcache->trim();
     mdcache->trim_client_leases();
@@ -323,6 +278,7 @@ void MDSRankDispatcher::tick()
   // ...
   if (is_clientreplay() || is_active() || is_stopping()) {
     server->find_idle_sessions();
+    server->evict_cap_revoke_non_responders();
     locker->tick();
   }
 
@@ -333,16 +289,8 @@ void MDSRankDispatcher::tick()
     balancer->tick();
     mdcache->find_stale_fragment_freeze();
     mdcache->migrator->find_stale_export_freeze();
-
-    if (mdsmap->get_tableserver() == whoami) {
+    if (snapserver)
       snapserver->check_osd_map(false);
-      // Filesystem was created by pre-mimic mds. Allow multi-active mds after
-      // all old snapshots are deleted.
-      if (!mdsmap->allows_multimds_snaps() &&
-	  snapserver->can_allow_multimds_snaps()) {
-	set_mdsmap_multimds_snaps_allowed();
-      }
-    }
   }
 
   if (is_active() || is_stopping()) {
@@ -691,10 +639,12 @@ bool MDSRank::_dispatch(Message *m, bool new_msg)
     if (!dir->get_parent_dir()) continue;    // must be linked.
     if (!dir->is_auth()) continue;           // must be auth.
     frag_t fg = dir->get_frag();
-    if ((fg == frag_t() || (rand() % (1 << fg.bits()) == 0))) {
-      mdcache->split_dir(dir, 1);
-    } else {
-      balancer->queue_merge(dir);
+    if (mdsmap->allows_dirfrags()) {
+      if ((fg == frag_t() || (rand() % (1 << fg.bits()) == 0))) {
+        mdcache->split_dir(dir, 1);
+      } else {
+        balancer->queue_merge(dir);
+      }
     }
   }
 
@@ -900,9 +850,9 @@ bool MDSRank::is_stale_message(Message *m) const
 
 Session *MDSRank::get_session(Message *m)
 {
-  // do not carry ref
-  auto session = static_cast<Session *>(m->get_connection()->get_priv().get());
+  Session *session = static_cast<Session *>(m->get_connection()->get_priv());
   if (session) {
+    session->put(); // do not carry ref
     dout(20) << "get_session have " << session << " " << session->info.inst
 	     << " state " << session->get_state_name() << dendl;
     // Check if we've imported an open session since (new sessions start closed)
@@ -1017,9 +967,9 @@ void MDSRank::send_message_client_counted(Message *m, client_t client)
 
 void MDSRank::send_message_client_counted(Message *m, Connection *connection)
 {
-  // do not carry ref
-  auto session = static_cast<Session *>(connection->get_priv().get());
+  Session *session = static_cast<Session *>(connection->get_priv());
   if (session) {
+    session->put();  // do not carry ref
     send_message_client_counted(m, session);
   } else {
     dout(10) << "send_message_client_counted has no session for " << m->get_source_inst() << dendl;
@@ -1069,9 +1019,9 @@ void MDSRank::retry_dispatch(Message *m)
   dec_dispatch_depth();
 }
 
-utime_t MDSRank::get_laggy_until() const
+double MDSRank::get_dispatch_queue_max_age(utime_t now) const
 {
-  return beacon.get_laggy_until();
+  return messenger->get_dispatch_queue_max_age(now);
 }
 
 bool MDSRank::is_daemon_stopping() const
@@ -1146,8 +1096,6 @@ void MDSRank::boot_start(BootStep step, int r)
 	} else if (!standby_replaying) {
 	  dout(2) << "boot_start " << step << ": opening purge queue (async)" << dendl;
 	  purge_queue.open(NULL);
-	  dout(2) << "boot_start " << step << ": loading open file table (async)" << dendl;
-	  mdcache->open_file_table.load(nullptr);
 	}
 
         if (mdsmap->get_tableserver() == whoami) {
@@ -1172,8 +1120,6 @@ void MDSRank::boot_start(BootStep step, int r)
 	} else {
 	  mdcache->open_mydir_inode(gather.new_sub());
 	}
-
-	mdcache->create_global_snaprealm();
 
 	if (whoami == mdsmap->get_root()) {  // load root inode off disk if we are auth
 	  mdcache->open_root_inode(gather.new_sub());
@@ -1247,9 +1193,6 @@ void MDSRank::starting_done()
   request_state(MDSMap::STATE_ACTIVE);
 
   mdlog->start_new_segment();
-
-  // sync snaptable cache
-  snapclient->sync(new C_MDSInternalNoop);
 }
 
 
@@ -1346,10 +1289,8 @@ void MDSRank::standby_replay_restart()
           this,
 	  mdlog->get_journaler()->get_read_pos()));
 
-      dout(1) << " opening purge_queue (async)" << dendl;
+      dout(1) << " opening purge queue (async)" << dendl;
       purge_queue.open(NULL);
-      dout(1) << " opening open_file_table (async)" << dendl;
-      mdcache->open_file_table.load(nullptr);
     } else {
       dout(1) << " waiting for osdmap " << mdsmap->get_last_failure_osd_epoch()
               << " (which blacklists prior instance)" << dendl;
@@ -1391,12 +1332,6 @@ void MDSRank::replay_done()
   mdlog->get_journaler()->set_writeable();
   mdlog->get_journaler()->trim_tail();
 
-  if (mdsmap->get_tableserver() == whoami &&
-      snapserver->upgrade_format()) {
-    dout(1) << "upgrading snaptable format" << dendl;
-    snapserver->save(new C_MDSInternalNoop);
-  }
-
   if (g_conf->mds_wipe_sessions) {
     dout(1) << "wiping out client sessions" << dendl;
     sessionmap.wipe();
@@ -1418,8 +1353,6 @@ void MDSRank::replay_done()
       mdsmap->get_num_failed_mds() == 0) { // just me!
     dout(2) << "i am alone, moving to state reconnect" << dendl;
     request_state(MDSMap::STATE_RECONNECT);
-    // sync snaptable cache
-    snapclient->sync(new C_MDSInternalNoop);
   } else {
     dout(2) << "i am not alone, moving to state resolve" << dendl;
     request_state(MDSMap::STATE_RESOLVE);
@@ -1432,6 +1365,7 @@ void MDSRank::reopen_log()
   mdcache->rollback_uncommitted_fragments();
 }
 
+
 void MDSRank::resolve_start()
 {
   dout(1) << "resolve_start" << dendl;
@@ -1441,13 +1375,10 @@ void MDSRank::resolve_start()
   mdcache->resolve_start(new C_MDS_VoidFn(this, &MDSRank::resolve_done));
   finish_contexts(g_ceph_context, waiting_for_resolve);
 }
-
 void MDSRank::resolve_done()
 {
   dout(1) << "resolve_done" << dendl;
   request_state(MDSMap::STATE_RECONNECT);
-  // sync snaptable cache
-  snapclient->sync(new C_MDSInternalNoop);
 }
 
 void MDSRank::reconnect_start()
@@ -1463,7 +1394,7 @@ void MDSRank::reconnect_start()
   objecter->enable_blacklist_events();
   std::set<entity_addr_t> blacklist;
   epoch_t epoch = 0;
-  objecter->with_osdmap([&blacklist, &epoch](const OSDMap& o) {
+  objecter->with_osdmap([this, &blacklist, &epoch](const OSDMap& o) {
       o.get_blacklist(&blacklist);
       epoch = o.get_epoch();
   });
@@ -1570,6 +1501,13 @@ void MDSRank::recovery_done(int oldstate)
   dout(1) << "recovery_done -- successful recovery!" << dendl;
   assert(is_clientreplay() || is_active());
 
+  // kick snaptable (resent AGREEs)
+  if (mdsmap->get_tableserver() == whoami) {
+    set<mds_rank_t> active;
+    mdsmap->get_mds_set_lower_bound(active, MDSMap::STATE_CLIENTREPLAY);
+    snapserver->finish_recovery(active);
+  }
+
   if (oldstate == MDSMap::STATE_CREATING)
     return;
 
@@ -1586,8 +1524,6 @@ void MDSRank::creating_done()
 {
   dout(1)<< "creating_done" << dendl;
   request_state(MDSMap::STATE_ACTIVE);
-  // sync snaptable cache
-  snapclient->sync(new C_MDSInternalNoop);
 }
 
 void MDSRank::boot_create()
@@ -1598,6 +1534,7 @@ void MDSRank::boot_create()
 
   mdcache->init_layouts();
 
+  snapserver->set_rank(whoami);
   inotable->set_rank(whoami);
   sessionmap.set_rank(whoami);
 
@@ -1616,9 +1553,6 @@ void MDSRank::boot_create()
   dout(3) << "boot_create creating mydir hierarchy" << dendl;
   mdcache->create_mydir_hierarchy(fin.get());
 
-  dout(3) << "boot_create creating global snaprealm" << dendl;
-  mdcache->create_global_snaprealm();
-
   // fixme: fake out inotable (reset, pretend loaded)
   dout(10) << "boot_create creating fresh inotable table" << dendl;
   inotable->reset();
@@ -1633,7 +1567,6 @@ void MDSRank::boot_create()
   // initialize tables
   if (mdsmap->get_tableserver() == whoami) {
     dout(10) << "boot_create creating fresh snaptable" << dendl;
-    snapserver->set_rank(whoami);
     snapserver->reset();
     snapserver->save(fin.new_sub());
   }
@@ -1655,27 +1588,9 @@ void MDSRank::stopping_start()
   dout(2) << "stopping_start" << dendl;
 
   if (mdsmap->get_num_in_mds() == 1 && !sessionmap.empty()) {
-    std::vector<Session*> victims;
-    const auto sessions = sessionmap.get_sessions();
-    for (const auto p : sessions)  {
-      if (!p.first.is_client()) {
-        continue;
-      }
-
-      Session *s = p.second;
-      victims.push_back(s);
-    }
-
-    dout(20) << __func__ << " matched " << victims.size() << " sessions" << dendl;
-    assert(!victims.empty());
-
-    C_GatherBuilder gather(g_ceph_context, new C_MDSInternalNoop);
-    for (const auto &s : victims) {
-      std::stringstream ss;
-      evict_client(s->get_client().v, false,
-                   g_conf->mds_session_blacklist_on_evict, ss, gather.new_sub());
-    }
-    gather.activate();
+    // we're the only mds up!
+    dout(0) << "we are the last MDS, and have mounted clients: we cannot flush our journal.  suicide!" << dendl;
+    suicide();
   }
 
   mdcache->shutdown_start();
@@ -1738,9 +1653,6 @@ void MDSRankDispatcher::handle_mds_map(
   if (objecter->get_client_incarnation() != incarnation)
     objecter->set_client_incarnation(incarnation);
 
-  if (oldmap->get_min_compat_client() != mdsmap->get_min_compat_client())
-    server->update_required_client_features();
-
   // for debug
   if (g_conf->mds_dump_cache_on_map)
     mdcache->dump_cache();
@@ -1784,8 +1696,6 @@ void MDSRankDispatcher::handle_mds_map(
 	    // -> stopped (missing) -> starting -> active
 	    restart.insert(r);
 	    mdcache->migrator->handle_mds_failure_or_stop(r);
-	    if (mdsmap->get_tableserver() == whoami)
-	      snapserver->handle_mds_failure_or_stop(r);
 	  }
 	}
       } else {
@@ -1847,26 +1757,6 @@ void MDSRankDispatcher::handle_mds_map(
   // RESOLVE
   // is someone else newly resolving?
   if (state >= MDSMap::STATE_RESOLVE) {
-    // recover snaptable
-    if (mdsmap->get_tableserver() == whoami) {
-      if (oldstate < MDSMap::STATE_RESOLVE) {
-	set<mds_rank_t> s;
-	mdsmap->get_mds_set_lower_bound(s, MDSMap::STATE_RESOLVE);
-	snapserver->finish_recovery(s);
-      } else {
-	set<mds_rank_t> old_set, new_set;
-	oldmap->get_mds_set_lower_bound(old_set, MDSMap::STATE_RESOLVE);
-	mdsmap->get_mds_set_lower_bound(new_set, MDSMap::STATE_RESOLVE);
-	for (const auto& r : new_set) {
-	  if (r == whoami)
-	    continue; // not me
-	  if (!old_set.count(r) || restart.count(r)) {  // newly so?
-	    snapserver->handle_mds_recovery(r);
-	  }
-	}
-      }
-    }
-
     if ((!oldmap->is_resolving() || !restart.empty()) && mdsmap->is_resolving()) {
       set<mds_rank_t> resolve;
       mdsmap->get_mds_set(resolve, MDSMap::STATE_RESOLVE);
@@ -1928,17 +1818,14 @@ void MDSRankDispatcher::handle_mds_map(
     }
   }
 
-  if (is_clientreplay() || is_active() || is_stopping()) {
+  if (state >= MDSMap::STATE_CLIENTREPLAY) {
     // did anyone stop?
     set<mds_rank_t> oldstopped, stopped;
     oldmap->get_stopped_mds_set(oldstopped);
     mdsmap->get_stopped_mds_set(stopped);
     for (const auto& r : stopped)
-      if (oldstopped.count(r) == 0) {     // newly so?
+      if (oldstopped.count(r) == 0)     // newly so?
 	mdcache->migrator->handle_mds_failure_or_stop(r);
-	if (mdsmap->get_tableserver() == whoami)
-	  snapserver->handle_mds_failure_or_stop(r);
-      }
   }
 
   {
@@ -1947,7 +1834,7 @@ void MDSRankDispatcher::handle_mds_map(
       list<MDSInternalContextBase*> ls;
       ls.swap(p->second);
       waiting_for_mdsmap.erase(p++);
-      finish_contexts(g_ceph_context, ls);
+      queue_waiters(ls);
     }
   }
 
@@ -1971,11 +1858,11 @@ void MDSRankDispatcher::handle_mds_map(
 	found = true;
 	break;
       }
+      if (found)
+	mdlog->set_write_iohint(0);
+      else
+	mdlog->set_write_iohint(CEPH_OSD_OP_FLAG_FADVISE_DONTNEED);
     }
-    if (found)
-      mdlog->set_write_iohint(0);
-    else
-      mdlog->set_write_iohint(CEPH_OSD_OP_FLAG_FADVISE_DONTNEED);
   }
 
   if (oldmap->get_max_mds() != mdsmap->get_max_mds()) {
@@ -1988,6 +1875,10 @@ void MDSRank::handle_mds_recovery(mds_rank_t who)
   dout(5) << "handle_mds_recovery mds." << who << dendl;
 
   mdcache->handle_mds_recovery(who);
+
+  if (mdsmap->get_tableserver() == whoami) {
+    snapserver->handle_mds_recovery(who);
+  }
 
   queue_waiters(waiting_for_active_peer[who]);
   waiting_for_active_peer.erase(who);
@@ -2003,37 +1894,33 @@ void MDSRank::handle_mds_failure(mds_rank_t who)
 
   mdcache->handle_mds_failure(who);
 
-  if (mdsmap->get_tableserver() == whoami)
-    snapserver->handle_mds_failure_or_stop(who);
-
   snapclient->handle_mds_failure(who);
 }
 
-bool MDSRankDispatcher::handle_asok_command(std::string_view command,
-					    const cmdmap_t& cmdmap,
-					    Formatter *f,
-					    std::ostream& ss)
+bool MDSRankDispatcher::handle_asok_command(
+    std::string command, cmdmap_t& cmdmap, Formatter *f,
+		    std::ostream& ss)
 {
   if (command == "dump_ops_in_flight" ||
              command == "ops") {
     if (!op_tracker.dump_ops_in_flight(f)) {
       ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
-	  please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
+	  please enable \"osd_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "dump_blocked_ops") {
     if (!op_tracker.dump_ops_in_flight(f, true)) {
       ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
-	Please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
+	Please enable \"osd_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "dump_historic_ops") {
     if (!op_tracker.dump_historic_ops(f)) {
       ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
-	  please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
+	  please enable \"osd_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "dump_historic_ops_by_duration") {
     if (!op_tracker.dump_historic_ops(f, true)) {
       ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
-	  please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
+	  please enable \"osd_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "osdmap barrier") {
     int64_t target_epoch = 0;
@@ -2130,30 +2017,25 @@ bool MDSRankDispatcher::handle_asok_command(std::string_view command,
       ss << "Failed to get cache status: " << cpp_strerror(r);
     }
   } else if (command == "dump tree") {
-    command_dump_tree(cmdmap, ss, f);
+    string root;
+    int64_t depth;
+    cmd_getval(g_ceph_context, cmdmap, "root", root);
+    if (!cmd_getval(g_ceph_context, cmdmap, "depth", depth))
+      depth = -1;
+    {
+      Mutex::Locker l(mds_lock);
+      int r = mdcache->dump_cache(root, depth, f);
+      if (r != 0) {
+        ss << "Failed to dump tree: " << cpp_strerror(r);
+        f->reset();
+      }
+    }
   } else if (command == "dump loads") {
     Mutex::Locker l(mds_lock);
     int r = balancer->dump_loads(f);
     if (r != 0) {
       ss << "Failed to dump loads: " << cpp_strerror(r);
       f->reset();
-    }
-  } else if (command == "dump snaps") {
-    Mutex::Locker l(mds_lock);
-    string server;
-    cmd_getval(g_ceph_context, cmdmap, "server", server);
-    if (server == "--server") {
-      if (mdsmap->get_tableserver() == whoami) {
-	snapserver->dump(f);
-      } else {
-	ss << "Not snapserver";
-      }
-    } else {
-      int r = snapclient->dump_cache(f);
-      if (r != 0) {
-	ss << "Failed to dump snapclient: " << cpp_strerror(r);
-	f->reset();
-      }
     }
   } else if (command == "force_readonly") {
     Mutex::Locker l(mds_lock);
@@ -2164,8 +2046,6 @@ bool MDSRankDispatcher::handle_asok_command(std::string_view command,
     command_dirfrag_merge(cmdmap, ss);
   } else if (command == "dirfrag ls") {
     command_dirfrag_ls(cmdmap, ss, f);
-  } else if (command == "openfiles ls") {
-    command_openfiles_ls(f);
   } else {
     return false;
   }
@@ -2180,7 +2060,7 @@ protected:
 public:
   C_MDS_Send_Command_Reply(MDSRank *_mds, MCommand *_m) :
     MDSInternalContext(_mds), m(_m) { m->get(); }
-  void send (int r, std::string_view out_str) {
+  void send (int r, boost::string_view out_str) {
     bufferlist bl;
     MDSDaemon::send_command_reply(m, mds, r, bl, out_str);
     m->put();
@@ -2230,7 +2110,7 @@ void MDSRankDispatcher::evict_clients(const SessionFilter &filter, MCommand *m)
   C_GatherBuilder gather(g_ceph_context, reply);
   for (const auto s : victims) {
     std::stringstream ss;
-    evict_client(s->get_client().v, false,
+    evict_client(s->info.inst.name.num(), false,
                  g_conf->mds_session_blacklist_on_evict, ss, gather.new_sub());
   }
   gather.activate();
@@ -2241,37 +2121,46 @@ void MDSRankDispatcher::dump_sessions(const SessionFilter &filter, Formatter *f)
   // Dump sessions, decorated with recovery/replay status
   f->open_array_section("sessions");
   const ceph::unordered_map<entity_name_t, Session*> session_map = sessionmap.get_sessions();
-  for (auto& p : session_map) {
-    if (!p.first.is_client()) {
+  for (ceph::unordered_map<entity_name_t,Session*>::const_iterator p = session_map.begin();
+       p != session_map.end();
+       ++p)  {
+    if (!p->first.is_client()) {
       continue;
     }
 
-    Session *s = p.second;
+    Session *s = p->second;
 
     if (!filter.match(*s, std::bind(&Server::waiting_for_reconnect, server, std::placeholders::_1))) {
       continue;
     }
 
     f->open_object_section("session");
-    f->dump_int("id", p.first.num());
+    f->dump_int("id", p->first.num());
 
     f->dump_int("num_leases", s->leases.size());
     f->dump_int("num_caps", s->caps.size());
 
     f->dump_string("state", s->get_state_name());
+    if (s->is_open() || s->is_stale()) {
+      f->dump_unsigned("request_load_avg", s->get_load_avg());
+    }
+    f->dump_float("uptime", s->get_session_uptime());
     f->dump_int("replay_requests", is_clientreplay() ? s->get_request_count() : 0);
     f->dump_unsigned("completed_requests", s->get_num_completed_requests());
-    f->dump_bool("reconnecting", server->waiting_for_reconnect(p.first.num()));
+    f->dump_bool("reconnecting", server->waiting_for_reconnect(p->first.num()));
     f->dump_stream("inst") << s->info.inst;
     f->open_object_section("client_metadata");
-    s->info.client_metadata.dump(f);
+    for (map<string, string>::const_iterator i = s->info.client_metadata.begin();
+         i != s->info.client_metadata.end(); ++i) {
+      f->dump_string(i->first.c_str(), i->second);
+    }
     f->close_section(); // client_metadata
     f->close_section(); //session
   }
   f->close_section(); //sessions
 }
 
-void MDSRank::command_scrub_path(Formatter *f, std::string_view path, vector<string>& scrubop_vec)
+void MDSRank::command_scrub_path(Formatter *f, boost::string_view path, vector<string>& scrubop_vec)
 {
   bool force = false;
   bool recursive = false;
@@ -2294,7 +2183,7 @@ void MDSRank::command_scrub_path(Formatter *f, std::string_view path, vector<str
 }
 
 void MDSRank::command_tag_path(Formatter *f,
-    std::string_view path, std::string_view tag)
+    boost::string_view path, boost::string_view tag)
 {
   C_SaferCond scond;
   {
@@ -2304,7 +2193,7 @@ void MDSRank::command_tag_path(Formatter *f,
   scond.wait();
 }
 
-void MDSRank::command_flush_path(Formatter *f, std::string_view path)
+void MDSRank::command_flush_path(Formatter *f, boost::string_view path)
 {
   C_SaferCond scond;
   {
@@ -2482,7 +2371,7 @@ void MDSRank::command_get_subtrees(Formatter *f)
 
 
 void MDSRank::command_export_dir(Formatter *f,
-    std::string_view path,
+    boost::string_view path,
     mds_rank_t target)
 {
   int r = _command_export_dir(path, target);
@@ -2492,7 +2381,7 @@ void MDSRank::command_export_dir(Formatter *f,
 }
 
 int MDSRank::_command_export_dir(
-    std::string_view path,
+    boost::string_view path,
     mds_rank_t target)
 {
   Mutex::Locker l(mds_lock);
@@ -2516,24 +2405,6 @@ int MDSRank::_command_export_dir(
 
   mdcache->migrator->export_dir(dir, target);
   return 0;
-}
-
-void MDSRank::command_dump_tree(const cmdmap_t &cmdmap, std::ostream &ss, Formatter *f) 
-{
-  std::string root;
-  int64_t depth;
-  cmd_getval(g_ceph_context, cmdmap, "root", root);
-  if (!cmd_getval(g_ceph_context, cmdmap, "depth", depth))
-    depth = -1;
-  Mutex::Locker l(mds_lock);
-  CInode *in = mdcache->cache_traverse(filepath(root.c_str()));
-  if (!in) {
-    ss << "root inode is not in cache";
-    return;
-  }
-  f->open_array_section("inodes");
-  mdcache->dump_tree(in, 0, depth, f);
-  f->close_section();
 }
 
 CDir *MDSRank::_command_dirfrag_get(
@@ -2571,7 +2442,7 @@ CDir *MDSRank::_command_dirfrag_get(
 
   CDir *dir = in->get_dirfrag(fg);
   if (!dir) {
-    ss << "frag " << in->ino() << "/" << fg << " not in cache ("
+    ss << "frag 0x" << std::hex << in->ino() << "/" << fg << " not in cache ("
           "use `dirfrag ls` to see if it should exist)";
     return NULL;
   }
@@ -2590,6 +2461,11 @@ bool MDSRank::command_dirfrag_split(
     std::ostream &ss)
 {
   Mutex::Locker l(mds_lock);
+  if (!mdsmap->allows_dirfrags()) {
+    ss << "dirfrags are disallowed by the mds map!";
+    return false;
+  }
+
   int64_t by = 0;
   if (!cmd_getval(g_ceph_context, cmdmap, "bits", by)) {
     ss << "missing bits argument";
@@ -2685,12 +2561,6 @@ bool MDSRank::command_dirfrag_ls(
   return true;
 }
 
-void MDSRank::command_openfiles_ls(Formatter *f) 
-{
-  Mutex::Locker l(mds_lock);
-  mdcache->dump_openfiles(f);
-}
-
 void MDSRank::dump_status(Formatter *f) const
 {
   if (state == MDSMap::STATE_REPLAY ||
@@ -2745,66 +2615,59 @@ void MDSRank::create_logger()
   {
     PerfCountersBuilder mds_plb(g_ceph_context, "mds", l_mds_first, l_mds_last);
 
-    mds_plb.add_u64_counter(
-      l_mds_request, "request", "Requests", "req",
-      PerfCountersBuilder::PRIO_CRITICAL);
-    mds_plb.add_u64_counter(l_mds_reply, "reply", "Replies");
-    mds_plb.add_time_avg(
-      l_mds_reply_latency, "reply_latency", "Reply latency", "rlat",
-      PerfCountersBuilder::PRIO_CRITICAL);
-    mds_plb.add_u64_counter(
-      l_mds_forward, "forward", "Forwarding request", "fwd",
-      PerfCountersBuilder::PRIO_INTERESTING);
+    // super useful (high prio) perf stats
+    mds_plb.add_u64_counter(l_mds_request, "request", "Requests", "req",
+                            PerfCountersBuilder::PRIO_CRITICAL);
+    mds_plb.add_time_avg(l_mds_reply_latency, "reply_latency", "Reply latency", "rlat",
+                         PerfCountersBuilder::PRIO_CRITICAL);
+    mds_plb.add_u64(l_mds_inodes, "inodes", "Inodes", "inos",
+                    PerfCountersBuilder::PRIO_CRITICAL);
+    mds_plb.add_u64_counter(l_mds_forward, "forward", "Forwarding request", "fwd",
+                            PerfCountersBuilder::PRIO_INTERESTING);
+    mds_plb.add_u64(l_mds_caps, "caps", "Capabilities", "caps",
+                    PerfCountersBuilder::PRIO_INTERESTING);
+    mds_plb.add_u64_counter(l_mds_exported_inodes, "exported_inodes", "Exported inodes",
+                            "exi", PerfCountersBuilder::PRIO_INTERESTING);
+    mds_plb.add_u64_counter(l_mds_imported_inodes, "imported_inodes", "Imported inodes",
+                            "imi", PerfCountersBuilder::PRIO_INTERESTING);
+
+    // useful dir/inode/subtree stats
+    mds_plb.set_prio_default(PerfCountersBuilder::PRIO_USEFUL);
     mds_plb.add_u64_counter(l_mds_dir_fetch, "dir_fetch", "Directory fetch");
     mds_plb.add_u64_counter(l_mds_dir_commit, "dir_commit", "Directory commit");
     mds_plb.add_u64_counter(l_mds_dir_split, "dir_split", "Directory split");
     mds_plb.add_u64_counter(l_mds_dir_merge, "dir_merge", "Directory merge");
-
     mds_plb.add_u64(l_mds_inode_max, "inode_max", "Max inodes, cache size");
-    mds_plb.add_u64(l_mds_inodes, "inodes", "Inodes", "inos",
-		    PerfCountersBuilder::PRIO_CRITICAL);
+    mds_plb.add_u64(l_mds_inodes_pinned, "inodes_pinned", "Inodes pinned");
+    mds_plb.add_u64(l_mds_inodes_expired, "inodes_expired", "Inodes expired");
+    mds_plb.add_u64(l_mds_inodes_with_caps, "inodes_with_caps",
+                    "Inodes with capabilities");
+    mds_plb.add_u64(l_mds_subtrees, "subtrees", "Subtrees");
+    mds_plb.add_u64(l_mds_load_cent, "load_cent", "Load per cent");
+
+    // low prio stats
+    mds_plb.set_prio_default(PerfCountersBuilder::PRIO_DEBUGONLY);
+    mds_plb.add_u64_counter(l_mds_reply, "reply", "Replies");
     mds_plb.add_u64(l_mds_inodes_top, "inodes_top", "Inodes on top");
     mds_plb.add_u64(l_mds_inodes_bottom, "inodes_bottom", "Inodes on bottom");
     mds_plb.add_u64(
       l_mds_inodes_pin_tail, "inodes_pin_tail", "Inodes on pin tail");
-    mds_plb.add_u64(l_mds_inodes_pinned, "inodes_pinned", "Inodes pinned");
-    mds_plb.add_u64(l_mds_inodes_expired, "inodes_expired", "Inodes expired");
-    mds_plb.add_u64(
-      l_mds_inodes_with_caps, "inodes_with_caps", "Inodes with capabilities");
-    mds_plb.add_u64(l_mds_caps, "caps", "Capabilities", "caps",
-		    PerfCountersBuilder::PRIO_INTERESTING);
-    mds_plb.add_u64(l_mds_subtrees, "subtrees", "Subtrees");
-
     mds_plb.add_u64_counter(l_mds_traverse, "traverse", "Traverses");
     mds_plb.add_u64_counter(l_mds_traverse_hit, "traverse_hit", "Traverse hits");
     mds_plb.add_u64_counter(l_mds_traverse_forward, "traverse_forward",
-			    "Traverse forwards");
+                            "Traverse forwards");
     mds_plb.add_u64_counter(l_mds_traverse_discover, "traverse_discover",
-			    "Traverse directory discovers");
+                            "Traverse directory discovers");
     mds_plb.add_u64_counter(l_mds_traverse_dir_fetch, "traverse_dir_fetch",
-			    "Traverse incomplete directory content fetchings");
+                            "Traverse incomplete directory content fetchings");
     mds_plb.add_u64_counter(l_mds_traverse_remote_ino, "traverse_remote_ino",
-			    "Traverse remote dentries");
+                            "Traverse remote dentries");
     mds_plb.add_u64_counter(l_mds_traverse_lock, "traverse_lock",
-			    "Traverse locks");
-
-    mds_plb.add_u64(l_mds_load_cent, "load_cent", "Load per cent");
+                            "Traverse locks");
     mds_plb.add_u64(l_mds_dispatch_queue_len, "q", "Dispatch queue length");
-
     mds_plb.add_u64_counter(l_mds_exported, "exported", "Exports");
-    mds_plb.add_u64_counter(
-      l_mds_exported_inodes, "exported_inodes", "Exported inodes", "exi",
-      PerfCountersBuilder::PRIO_INTERESTING);
     mds_plb.add_u64_counter(l_mds_imported, "imported", "Imports");
-    mds_plb.add_u64_counter(
-      l_mds_imported_inodes, "imported_inodes", "Imported inodes", "imi",
-      PerfCountersBuilder::PRIO_INTERESTING);
-    mds_plb.add_u64_counter(l_mds_openino_dir_fetch, "openino_dir_fetch",
-			    "OpenIno incomplete directory fetchings");
-    mds_plb.add_u64_counter(l_mds_openino_backtrace_fetch, "openino_backtrace_fetch",
-			    "OpenIno backtrace fetchings");
-    mds_plb.add_u64_counter(l_mds_openino_peer_discover, "openino_peer_discover",
-			    "OpenIno peer inode discovers");
+
     logger = mds_plb.create_perf_counters();
     g_ceph_context->get_perfcounters_collection()->add(logger);
   }
@@ -2813,21 +2676,26 @@ void MDSRank::create_logger()
     PerfCountersBuilder mdm_plb(g_ceph_context, "mds_mem", l_mdm_first, l_mdm_last);
     mdm_plb.add_u64(l_mdm_ino, "ino", "Inodes", "ino",
                     PerfCountersBuilder::PRIO_INTERESTING);
+    mdm_plb.add_u64(l_mdm_dn, "dn", "Dentries", "dn",
+                    PerfCountersBuilder::PRIO_INTERESTING);
+
+    mdm_plb.set_prio_default(PerfCountersBuilder::PRIO_USEFUL);
     mdm_plb.add_u64_counter(l_mdm_inoa, "ino+", "Inodes opened");
     mdm_plb.add_u64_counter(l_mdm_inos, "ino-", "Inodes closed");
     mdm_plb.add_u64(l_mdm_dir, "dir", "Directories");
     mdm_plb.add_u64_counter(l_mdm_dira, "dir+", "Directories opened");
     mdm_plb.add_u64_counter(l_mdm_dirs, "dir-", "Directories closed");
-    mdm_plb.add_u64(l_mdm_dn, "dn", "Dentries", "dn",
-                    PerfCountersBuilder::PRIO_INTERESTING);
     mdm_plb.add_u64_counter(l_mdm_dna, "dn+", "Dentries opened");
     mdm_plb.add_u64_counter(l_mdm_dns, "dn-", "Dentries closed");
     mdm_plb.add_u64(l_mdm_cap, "cap", "Capabilities");
     mdm_plb.add_u64_counter(l_mdm_capa, "cap+", "Capabilities added");
     mdm_plb.add_u64_counter(l_mdm_caps, "cap-", "Capabilities removed");
-    mdm_plb.add_u64(l_mdm_rss, "rss", "RSS");
     mdm_plb.add_u64(l_mdm_heap, "heap", "Heap size");
     mdm_plb.add_u64(l_mdm_buf, "buf", "Buffer size");
+
+    mdm_plb.set_prio_default(PerfCountersBuilder::PRIO_DEBUGONLY);
+    mdm_plb.add_u64(l_mdm_rss, "rss", "RSS");
+
     mlogger = mdm_plb.create_perf_counters();
     g_ceph_context->get_perfcounters_collection()->add(mlogger);
   }
@@ -2841,13 +2709,13 @@ void MDSRank::create_logger()
 
 void MDSRank::check_ops_in_flight()
 {
-  string summary;
   vector<string> warnings;
   int slow = 0;
-  if (op_tracker.check_ops_in_flight(&summary, warnings, &slow)) {
-    clog->warn() << summary;
-    for (const auto& warning : warnings) {
-      clog->warn() << warning;
+  if (op_tracker.check_ops_in_flight(warnings, &slow)) {
+    for (vector<string>::iterator i = warnings.begin();
+        i != warnings.end();
+        ++i) {
+      clog->warn() << *i;
     }
   }
  
@@ -2858,8 +2726,7 @@ void MDSRank::check_ops_in_flight()
 
 void MDSRankDispatcher::handle_osd_map()
 {
-  if (is_active() &&
-      mdsmap->get_tableserver() == whoami) {
+  if (is_active() && snapserver) {
     snapserver->check_osd_map(true);
   }
 
@@ -2975,7 +2842,7 @@ bool MDSRank::evict_client(int64_t session_id,
 
     // We dropped mds_lock, so check that session still exists
     session = sessionmap.get_session(entity_name_t(CEPH_ENTITY_TYPE_CLIENT,
-          session_id));
+						   session_id));
     if (!session) {
       dout(1) << "session " << session_id << " was removed while we waited "
                  "for blacklist" << dendl;

@@ -1,7 +1,7 @@
 // Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+// This source code is licensed under the BSD-style license found in the
+// LICENSE file in the root directory of this source tree. An additional grant
+// of patent rights can be found in the PATENTS file in the same directory.
 //
 
 #include <sstream>
@@ -14,21 +14,14 @@
 namespace rocksdb {
 
 #ifdef ROCKSDB_USING_THREAD_STATUS
-std::string ThreadStatus::GetThreadTypeName(
+const std::string& ThreadStatus::GetThreadTypeName(
     ThreadStatus::ThreadType thread_type) {
-  switch (thread_type) {
-    case ThreadStatus::ThreadType::HIGH_PRIORITY:
-      return "High Pri";
-    case ThreadStatus::ThreadType::LOW_PRIORITY:
-      return "Low Pri";
-    case ThreadStatus::ThreadType::USER:
-      return "User";
-    case ThreadStatus::ThreadType::BOTTOM_PRIORITY:
-      return "Bottom Pri";
-    case ThreadStatus::ThreadType::NUM_THREAD_TYPES:
-      assert(false);
+  static std::string thread_type_names[NUM_THREAD_TYPES + 1] = {
+      "High Pri", "Low Pri", "User", "Unknown"};
+  if (thread_type < 0 || thread_type >= NUM_THREAD_TYPES) {
+    return thread_type_names[NUM_THREAD_TYPES];  // "Unknown"
   }
-  return "Unknown";
+  return thread_type_names[thread_type];
 }
 
 const std::string& ThreadStatus::GetOperationName(
@@ -127,7 +120,7 @@ std::map<std::string, uint64_t>
 
 #else
 
-std::string ThreadStatus::GetThreadTypeName(
+const std::string& ThreadStatus::GetThreadTypeName(
     ThreadStatus::ThreadType thread_type) {
   static std::string dummy_str = "";
   return dummy_str;

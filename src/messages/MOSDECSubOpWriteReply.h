@@ -24,7 +24,7 @@ class MOSDECSubOpWriteReply : public MOSDFastDispatchOp {
 
 public:
   spg_t pgid;
-  epoch_t map_epoch = 0, min_epoch = 0;
+  epoch_t map_epoch, min_epoch;
   ECSubWriteReply op;
 
   int get_cost() const override {
@@ -46,11 +46,11 @@ public:
 
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(pgid, p);
-    decode(map_epoch, p);
-    decode(op, p);
+    ::decode(pgid, p);
+    ::decode(map_epoch, p);
+    ::decode(op, p);
     if (header.version >= 2) {
-      decode(min_epoch, p);
+      ::decode(min_epoch, p);
       decode_trace(p);
     } else {
       min_epoch = map_epoch;
@@ -58,11 +58,10 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(pgid, payload);
-    encode(map_epoch, payload);
-    encode(op, payload);
-    encode(min_epoch, payload);
+    ::encode(pgid, payload);
+    ::encode(map_epoch, payload);
+    ::encode(op, payload);
+    ::encode(min_epoch, payload);
     encode_trace(payload, features);
   }
 

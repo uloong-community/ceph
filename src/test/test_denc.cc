@@ -29,10 +29,10 @@
 template<typename T>
 void test_encode_decode(T v) {
   bufferlist bl;
-  encode(v, bl);
+  ::encode(v, bl);
   bufferlist::iterator p = bl.begin();
   T out;
-  decode(out, p);
+  ::decode(out, p);
   ASSERT_EQ(v, out);
 }
 
@@ -66,10 +66,10 @@ void test_denc(T v) {
 template<typename T>
 void test_encode_decode_featured(T v) {
   bufferlist bl;
-  encode(v, bl, 123);
+  ::encode(v, bl, 123);
   bufferlist::iterator p = bl.begin();
   T out;
-  decode(out, p);
+  ::decode(out, p);
   ASSERT_EQ(v, out);
 }
 
@@ -151,8 +151,8 @@ TEST(denc, denc_counter)
   denc_counter_t single, single2;
   {
     bufferlist bl;
-    encode(single, bl);
-    decode(single2, bl);
+    ::encode(single, bl);
+    ::decode(single2, bl);
   }
   ASSERT_EQ(counts.num_bound_encode, 1);
   ASSERT_EQ(counts.num_encode, 1);
@@ -183,12 +183,10 @@ TEST(denc, string)
 struct legacy_t {
   int32_t a = 1;
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(a, bl);
+    ::encode(a, bl);
   }
   void decode(bufferlist::iterator& p) {
-    using ceph::decode;
-    decode(a, p);
+    ::decode(a, p);
   }
   legacy_t() {}
   legacy_t(int32_t i) : a(i) {}
@@ -245,8 +243,8 @@ TEST(denc, vector)
     v.resize(100);
     {
       bufferlist bl;
-      encode(v, bl);
-      decode(v2, bl);
+      ::encode(v, bl);
+      ::decode(v2, bl);
     }
     ASSERT_EQ(counts.num_bound_encode, 100);
     ASSERT_EQ(counts.num_encode, 100);
@@ -258,8 +256,8 @@ TEST(denc, vector)
     v.resize(100);
     {
       bufferlist bl;
-      encode(v, bl);
-      decode(v2, bl);
+      ::encode(v, bl);
+      ::decode(v2, bl);
     }
     ASSERT_EQ(counts.num_bound_encode, 1);
     ASSERT_EQ(counts.num_encode, 100);
@@ -281,8 +279,8 @@ TEST(denc, list)
     }
     {
       bufferlist bl;
-      encode(l, bl);
-      decode(l2, bl);
+      ::encode(l, bl);
+      ::decode(l2, bl);
     }
     ASSERT_EQ(counts.num_bound_encode, 1);
     ASSERT_EQ(counts.num_encode, 100);
@@ -388,7 +386,7 @@ TEST(denc, foo)
   foo_t a;
   test_denc(a);
   bufferlist bl;
-  encode(a, bl);
+  ::encode(a, bl);
   bl.hexdump(cout);
 }
 
@@ -407,11 +405,11 @@ TEST(denc, pair)
   {
     auto a = bl.get_contiguous_appender(1000);
     denc(p, a);
-    encode(p, bl);
+    ::encode(p, bl);
   }
 
   pair<int32_t,legacy_t> lp;
-  encode(lp, bl);
+  ::encode(lp, bl);
 }
 
 template<template<class, class> class C>
@@ -582,44 +580,6 @@ TEST(denc, optional)
   }
 }
 
-TEST(denc, stdoptional)
-{
-  {
-    cout << "std::optional<uint64_t>" << std::endl;
-    std::optional<uint64_t> s = 97, t = std::nullopt;
-    counts.reset();
-    test_denc(s);
-    test_denc(t);
-  }
-  {
-    cout << "std::optional<std::string>" << std::endl;
-    std::optional<std::string> s = std::string("Meow"), t = std::nullopt;
-    counts.reset();
-    test_denc(s);
-    test_denc(t);
-  }
-  {
-    size_t s = 0;
-    denc(std::nullopt, s);
-    ASSERT_NE(s, 0u);
-
-    // encode
-    bufferlist bl;
-    {
-      auto a = bl.get_contiguous_appender(s);
-      denc(std::nullopt, a);
-    }
-    ASSERT_LE(bl.length(), s);
-
-    bl.rebuild();
-    std::optional<uint32_t> out = 5;
-    auto bpi = bl.front().begin();
-    denc(out, bpi);
-    ASSERT_FALSE(!!out);
-    ASSERT_EQ(bpi.get_pos(), bl.c_str() + bl.length());
-  }
-}
-
 // unlike legacy_t, Legacy supports denc() also.
 struct Legacy {
   static unsigned n_denc;
@@ -631,8 +591,7 @@ struct Legacy {
   }
   void decode(buffer::list::iterator& p) {
     n_decode++;
-    using ceph::decode;
-    decode(value, p);
+    ::decode(value, p);
   }
   static void reset() {
     n_denc = n_decode = 0;
@@ -649,8 +608,7 @@ bufferlist Legacy::encode_n(unsigned n, const vector<unsigned>& segments) {
     v.push_back(Legacy());
   }
   bufferlist bl(n * sizeof(uint8_t));
-  using ceph::encode;
-  encode(v, bl);
+  ::encode(v, bl);
   bufferlist segmented;
   auto p = bl.begin();
 
@@ -681,7 +639,7 @@ TEST(denc, no_copy_if_segmented_and_lengthy)
     // denc() is shared by encode() and decode(), so reset() right before
     // decode()
     Legacy::reset();
-    decode(v, p);
+    ::decode(v, p);
     ASSERT_EQ(N_COPIES, v.size());
     ASSERT_EQ(N_COPIES, Legacy::n_denc);
     ASSERT_EQ(0u, Legacy::n_decode);
@@ -696,7 +654,7 @@ TEST(denc, no_copy_if_segmented_and_lengthy)
     auto p = segmented.begin();
     vector<Legacy> v;
     Legacy::reset();
-    decode(v, p);
+    ::decode(v, p);
     ASSERT_EQ(N_COPIES, v.size());
     ASSERT_EQ(N_COPIES, Legacy::n_denc);
     ASSERT_EQ(0u, Legacy::n_decode);
@@ -716,7 +674,7 @@ TEST(denc, no_copy_if_segmented_and_lengthy)
     ASSERT_LT(segmented.length() - p.get_off(), CEPH_PAGE_SIZE);
     vector<Legacy> v;
     Legacy::reset();
-    decode(v, p);
+    ::decode(v, p);
     ASSERT_EQ(Legacy::n_denc, 100u);
     ASSERT_EQ(0u, Legacy::n_decode);
   }
@@ -734,7 +692,7 @@ TEST(denc, no_copy_if_segmented_and_lengthy)
     ASSERT_GT(segmented.length() - p.get_off(), CEPH_PAGE_SIZE);
     vector<Legacy> v;
     Legacy::reset();
-    decode(v, p);
+    ::decode(v, p);
     ASSERT_EQ(0u, Legacy::n_denc);
     ASSERT_EQ(CEPH_PAGE_SIZE * 2, Legacy::n_decode);
   }

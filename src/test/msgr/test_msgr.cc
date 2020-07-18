@@ -115,30 +115,32 @@ class FakeDispatcher : public Dispatcher {
   void ms_handle_fast_connect(Connection *con) override {
     lock.Lock();
     lderr(g_ceph_context) << __func__ << " " << con << dendl;
-    auto s = con->get_priv();
+    Session *s = static_cast<Session*>(con->get_priv());
     if (!s) {
-      auto session = new Session(con);
-      con->set_priv(RefCountedPtr{session, false});
-      lderr(g_ceph_context) << __func__ << " con: " << con
-			    << " count: " << session->count << dendl;
+      s = new Session(con);
+      con->set_priv(s->get());
+      lderr(g_ceph_context) << __func__ << " con: " << con << " count: " << s->count << dendl;
     }
+    s->put();
     got_connect = true;
     cond.Signal();
     lock.Unlock();
   }
   void ms_handle_fast_accept(Connection *con) override {
-    if (!con->get_priv()) {
-      con->set_priv(RefCountedPtr{new Session(con), false});
+    Session *s = static_cast<Session*>(con->get_priv());
+    if (!s) {
+      s = new Session(con);
+      con->set_priv(s->get());
     }
+    s->put();
   }
   bool ms_dispatch(Message *m) override {
-    auto priv = m->get_connection()->get_priv();
-    auto s = static_cast<Session*>(priv.get());
+    Session *s = static_cast<Session*>(m->get_connection()->get_priv());
     if (!s) {
       s = new Session(m->get_connection());
-      priv.reset(s, false);
-      m->get_connection()->set_priv(priv);
+      m->get_connection()->set_priv(s->get());
     }
+    s->put();
     s->count++;
     lderr(g_ceph_context) << __func__ << " conn: " << m->get_connection() << " session " << s << " count: " << s->count << dendl;
     if (is_server) {
@@ -153,20 +155,22 @@ class FakeDispatcher : public Dispatcher {
   bool ms_handle_reset(Connection *con) override {
     Mutex::Locker l(lock);
     lderr(g_ceph_context) << __func__ << " " << con << dendl;
-    auto priv = con->get_priv();
-    if (auto s = static_cast<Session*>(priv.get()); s) {
-      s->con.reset();  // break con <-> session ref cycle
-      con->set_priv(nullptr);   // break ref <-> session cycle, if any
+    Session *s = static_cast<Session*>(con->get_priv());
+    if (s) {
+      s->con.reset(NULL);  // break con <-> session ref cycle
+      con->set_priv(NULL);   // break ref <-> session cycle, if any
+      s->put();
     }
     return true;
   }
   void ms_handle_remote_reset(Connection *con) override {
     Mutex::Locker l(lock);
     lderr(g_ceph_context) << __func__ << " " << con << dendl;
-    auto priv = con->get_priv();
-    if (auto s = static_cast<Session*>(priv.get()); s) {
-      s->con.reset();  // break con <-> session ref cycle
-      con->set_priv(nullptr);   // break ref <-> session cycle, if any
+    Session *s = static_cast<Session*>(con->get_priv());
+    if (s) {
+      s->con.reset(NULL);  // break con <-> session ref cycle
+      con->set_priv(NULL);   // break ref <-> session cycle, if any
+      s->put();
     }
     got_remote_reset = true;
     cond.Signal();
@@ -175,13 +179,12 @@ class FakeDispatcher : public Dispatcher {
     return false;
   }
   void ms_fast_dispatch(Message *m) override {
-    auto priv = m->get_connection()->get_priv();
-    auto s = static_cast<Session*>(priv.get());
+    Session *s = static_cast<Session*>(m->get_connection()->get_priv());
     if (!s) {
       s = new Session(m->get_connection());
-      priv.reset(s, false);
-      m->get_connection()->set_priv(priv);
+      m->get_connection()->set_priv(s->get());
     }
+    s->put();
     s->count++;
     lderr(g_ceph_context) << __func__ << " conn: " << m->get_connection() << " session " << s << " count: " << s->count << dendl;
     if (is_server) {
@@ -236,7 +239,7 @@ TEST_P(MessengerTest, SimpleTest) {
     cli_dispatcher.got_new = false;
   }
   ASSERT_TRUE(conn->is_connected());
-  ASSERT_EQ(1, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE((static_cast<Session*>(conn->get_priv()))->get_count() == 1);
   ASSERT_TRUE(conn->peer_is_osd());
 
   // 2. test rebind port
@@ -255,7 +258,7 @@ TEST_P(MessengerTest, SimpleTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
 
   // 3. test markdown connection
   conn->mark_down();
@@ -282,7 +285,7 @@ TEST_P(MessengerTest, SimpleTest) {
     cli_dispatcher.got_new = false;
   }
   srv_dispatcher.loopback = false;
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   client_msgr->shutdown();
   client_msgr->wait();
   server_msgr->shutdown();
@@ -309,12 +312,12 @@ TEST_P(MessengerTest, NameAddrTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   ASSERT_TRUE(conn->get_peer_addr() == server_msgr->get_myaddr());
   ConnectionRef server_conn = server_msgr->get_connection(client_msgr->get_myinst());
   // Make should server_conn is the one we already accepted from client,
   // so it means client_msgr has the same addr when server connection has
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   server_msgr->shutdown();
   client_msgr->shutdown();
   server_msgr->wait();
@@ -370,7 +373,7 @@ TEST_P(MessengerTest, FeatureTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
 
   server_msgr->shutdown();
   client_msgr->shutdown();
@@ -401,7 +404,7 @@ TEST_P(MessengerTest, TimeoutTest) {
     cli_dispatcher.got_new = false;
   }
   ASSERT_TRUE(conn->is_connected());
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE((static_cast<Session*>(conn->get_priv()))->get_count() == 1);
   ASSERT_TRUE(conn->peer_is_osd());
 
   // 2. wait for idle
@@ -442,12 +445,12 @@ TEST_P(MessengerTest, StatefulTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   conn->mark_down();
   ASSERT_FALSE(conn->is_connected());
   ConnectionRef server_conn = server_msgr->get_connection(client_msgr->get_myinst());
   // don't lose state
-  ASSERT_EQ(1U, static_cast<Session*>(server_conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(server_conn->get_priv())->get_count() == 1);
 
   srv_dispatcher.got_new = false;
   conn = client_msgr->get_connection(server_msgr->get_myinst());
@@ -459,7 +462,7 @@ TEST_P(MessengerTest, StatefulTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   server_conn = server_msgr->get_connection(client_msgr->get_myinst());
   {
     Mutex::Locker l(srv_dispatcher.lock);
@@ -500,9 +503,9 @@ TEST_P(MessengerTest, StatefulTest) {
     cli_dispatcher.got_new = false;
   }
   // resetcheck happen
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv())->get_count());
   server_conn = server_msgr->get_connection(client_msgr->get_myinst());
-  ASSERT_EQ(1U, static_cast<Session*>(server_conn->get_priv().get())->get_count());
+  ASSERT_EQ(1U, static_cast<Session*>(server_conn->get_priv())->get_count());
   cli_dispatcher.got_remote_reset = false;
 
   server_msgr->shutdown();
@@ -537,7 +540,7 @@ TEST_P(MessengerTest, StatelessTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   conn->mark_down();
   ASSERT_FALSE(conn->is_connected());
 
@@ -551,7 +554,7 @@ TEST_P(MessengerTest, StatelessTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   ConnectionRef server_conn = server_msgr->get_connection(client_msgr->get_myinst());
   // server lose state
   {
@@ -559,7 +562,7 @@ TEST_P(MessengerTest, StatelessTest) {
     while (!srv_dispatcher.got_new)
       srv_dispatcher.cond.Wait(srv_dispatcher.lock);
   }
-  ASSERT_EQ(1U, static_cast<Session*>(server_conn->get_priv().get())->get_count());
+  ASSERT_EQ(1U, static_cast<Session*>(server_conn->get_priv())->get_count());
 
   // 2. test for client lossy
   server_conn->mark_down();
@@ -576,7 +579,7 @@ TEST_P(MessengerTest, StatelessTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
 
   server_msgr->shutdown();
   client_msgr->shutdown();
@@ -610,7 +613,7 @@ TEST_P(MessengerTest, ClientStandbyTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   ConnectionRef server_conn = server_msgr->get_connection(client_msgr->get_myinst());
   ASSERT_FALSE(cli_dispatcher.got_remote_reset);
   cli_dispatcher.got_connect = false;
@@ -641,9 +644,9 @@ TEST_P(MessengerTest, ClientStandbyTest) {
       cli_dispatcher.cond.Wait(cli_dispatcher.lock);
     cli_dispatcher.got_new = false;
   }
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(conn->get_priv())->get_count() == 1);
   server_conn = server_msgr->get_connection(client_msgr->get_myinst());
-  ASSERT_EQ(1U, static_cast<Session*>(server_conn->get_priv().get())->get_count());
+  ASSERT_TRUE(static_cast<Session*>(server_conn->get_priv())->get_count() == 1);
 
   server_msgr->shutdown();
   client_msgr->shutdown();
@@ -676,7 +679,7 @@ TEST_P(MessengerTest, AuthTest) {
     cli_dispatcher.got_new = false;
   }
   ASSERT_TRUE(conn->is_connected());
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE((static_cast<Session*>(conn->get_priv()))->get_count() == 1);
 
   // 2. mix auth
   g_ceph_context->_conf->set_val("auth_cluster_required", "none");
@@ -694,7 +697,7 @@ TEST_P(MessengerTest, AuthTest) {
     cli_dispatcher.got_new = false;
   }
   ASSERT_TRUE(conn->is_connected());
-  ASSERT_EQ(1U, static_cast<Session*>(conn->get_priv().get())->get_count());
+  ASSERT_TRUE((static_cast<Session*>(conn->get_priv()))->get_count() == 1);
 
   server_msgr->shutdown();
   client_msgr->shutdown();
@@ -772,8 +775,8 @@ struct Payload {
     PING = 0,
     PONG = 1,
   };
-  uint8_t who = 0;
-  uint64_t seq = 0;
+  uint8_t who;
+  uint64_t seq;
   bufferlist data;
 
   Payload(Who who, uint64_t seq, const bufferlist& data)
@@ -866,7 +869,7 @@ class SyntheticDispatcher : public Dispatcher {
 
     Payload pl;
     auto p = m->get_data().begin();
-    decode(pl, p);
+    ::decode(pl, p);
     if (pl.who == Payload::PING) {
       lderr(g_ceph_context) << __func__ << " conn=" << m->get_connection() << pl << dendl;
       reply_message(m, pl);
@@ -900,7 +903,7 @@ class SyntheticDispatcher : public Dispatcher {
   void reply_message(const Message *m, Payload& pl) {
     pl.who = Payload::PONG;
     bufferlist bl;
-    encode(pl, bl);
+    ::encode(pl, bl);
     MPing *rm = new MPing();
     rm->set_data(bl);
     m->get_connection()->send_message(rm);
@@ -911,7 +914,7 @@ class SyntheticDispatcher : public Dispatcher {
     Message *m = new MPing();
     Payload pl{Payload::PING, index++, data};
     bufferlist bl;
-    encode(pl, bl);
+    ::encode(pl, bl);
     m->set_data(bl);
     if (!con->get_messenger()->get_default_policy().lossy) {
       Mutex::Locker l(lock);
@@ -1328,7 +1331,7 @@ TEST_P(MessengerTest, SyntheticInjectTest4) {
   g_ceph_context->_conf->set_val("ms_inject_socket_failures", "30");
   g_ceph_context->_conf->set_val("ms_inject_internal_delays", "0.1");
   g_ceph_context->_conf->set_val("ms_inject_delay_probability", "1");
-  g_ceph_context->_conf->set_val("ms_inject_delay_type", "client osd");
+  g_ceph_context->_conf->set_val("ms_inject_delay_type", "client osd", false);
   g_ceph_context->_conf->set_val("ms_inject_delay_max", "5");
   SyntheticWorkload test_msg(16, 32, GetParam(), 100,
                              Messenger::Policy::lossless_peer(0),
@@ -1359,7 +1362,7 @@ TEST_P(MessengerTest, SyntheticInjectTest4) {
   g_ceph_context->_conf->set_val("ms_inject_socket_failures", "0");
   g_ceph_context->_conf->set_val("ms_inject_internal_delays", "0");
   g_ceph_context->_conf->set_val("ms_inject_delay_probability", "0");
-  g_ceph_context->_conf->set_val("ms_inject_delay_type", "");
+  g_ceph_context->_conf->set_val("ms_inject_delay_type", "", false);
   g_ceph_context->_conf->set_val("ms_inject_delay_max", "0");
 }
 
@@ -1519,10 +1522,9 @@ TEST(DummyTest, ValueParameterizedTestsAreNotSupportedOnThisPlatform) {}
 int main(int argc, char **argv) {
   vector<const char*> args;
   argv_to_vec(argc, (const char **)argv, args);
+  env_to_vec(args);
 
-  auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
-			 CODE_ENVIRONMENT_UTILITY,
-			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
+  auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   g_ceph_context->_conf->set_val("auth_cluster_required", "none");
   g_ceph_context->_conf->set_val("auth_service_required", "none");
   g_ceph_context->_conf->set_val("auth_client_required", "none");

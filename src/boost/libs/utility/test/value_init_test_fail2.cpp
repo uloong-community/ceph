@@ -17,7 +17,9 @@
 #pragma hdrstop
 #endif
 
-int main()
+#include "boost/test/minimal.hpp"
+
+int test_main(int, char **)
 {
   boost::value_initialized<int const> cx ;
 
@@ -25,3 +27,10 @@ int main()
 
   return 0;
 }
+
+unsigned int expected_failures = 0;
+
+
+
+
+

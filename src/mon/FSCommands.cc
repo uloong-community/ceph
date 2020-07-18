@@ -14,10 +14,11 @@
 
 
 #include "OSDMonitor.h"
+#include "PGMonitor.h"
 
 #include "FSCommands.h"
 #include "MDSMonitor.h"
-#include "MgrStatMonitor.h"
+
 
 
 static const string EXPERIMENTAL_WARNING("Warning! This feature is experimental."
@@ -39,7 +40,7 @@ class FlagSetHandler : public FileSystemCommandHandler
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     string flag_name;
@@ -92,7 +93,7 @@ class FsNewHandler : public FileSystemCommandHandler
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     assert(m_paxos->is_plugged());
@@ -108,7 +109,7 @@ class FsNewHandler : public FileSystemCommandHandler
     string force_str;
     cmd_getval(g_ceph_context,cmdmap, "force", force_str);
     bool force = (force_str == "--force");
-    const pool_stat_t *stat = mon->mgrstatmon()->get_pool_stat(metadata);
+    const pool_stat_t *stat = mon->pgservice->get_pool_stat(metadata);
     if (stat) {
       int64_t metadata_num_objects = stat->stats.sum.num_objects;
       if (!force && metadata_num_objects > 0) {
@@ -188,37 +189,25 @@ class FsNewHandler : public FileSystemCommandHandler
       return r;
     }
     
-    if (!mon->osdmon()->is_writeable()) {
-      // not allowed to write yet, so retry when we can
-      mon->osdmon()->wait_for_writeable(op, new PaxosService::C_RetryMessage(mon->mdsmon(), op));
-      return -EAGAIN;
+    // if we're running as luminous, we have to set the pool application metadata
+    if (mon->osdmon()->osdmap.require_osd_release >= CEPH_RELEASE_LUMINOUS ||
+	mon->osdmon()->pending_inc.new_require_osd_release >= CEPH_RELEASE_LUMINOUS) {
+      if (!mon->osdmon()->is_writeable()) {
+	// not allowed to write yet, so retry when we can
+	mon->osdmon()->wait_for_writeable(op, new PaxosService::C_RetryMessage(mon->mdsmon(), op));
+	return -EAGAIN;
+      }
+      mon->osdmon()->do_application_enable(data,
+					   pg_pool_t::APPLICATION_NAME_CEPHFS);
+      mon->osdmon()->do_application_enable(metadata,
+					   pg_pool_t::APPLICATION_NAME_CEPHFS);
+      mon->osdmon()->propose_pending();
     }
-    mon->osdmon()->do_application_enable(data,
-					 pg_pool_t::APPLICATION_NAME_CEPHFS,
-					 "data", fs_name);
-    mon->osdmon()->do_application_enable(metadata,
-					 pg_pool_t::APPLICATION_NAME_CEPHFS,
-					 "metadata", fs_name);
-    mon->osdmon()->propose_pending();
 
     // All checks passed, go ahead and create.
-    auto fs = fsmap.create_filesystem(fs_name, metadata, data,
-        mon->get_quorum_con_features());
-
+    fsmap.create_filesystem(fs_name, metadata, data,
+                            mon->get_quorum_con_features());
     ss << "new fs with metadata pool " << metadata << " and data pool " << data;
-
-    // assign a standby to rank 0 to avoid health warnings
-    std::string _name;
-    mds_gid_t gid = fsmap.find_replacement_for({fs->fscid, 0}, _name,
-        g_conf->mon_force_standby_active);
-
-    if (gid != MDS_GID_NONE) {
-      const auto &info = fsmap.get_info_gid(gid);
-      mon->clog->info() << info.human_name() << " assigned to filesystem "
-          << fs_name << " as rank 0";
-      fsmap.promote(gid, fs, 0);
-    }
-
     return 0;
   }
 
@@ -237,7 +226,7 @@ public:
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     std::string fs_name;
@@ -276,23 +265,20 @@ public:
         ss << "You must specify at least one MDS";
         return -EINVAL;
       }
-      if (n > 1 && n > fs->mds_map.get_max_mds()) {
-	if (fs->mds_map.was_snaps_ever_allowed() &&
-	    !fs->mds_map.allows_multimds_snaps()) {
-	  ss << "multi-active MDS is not allowed while there are snapshots possibly created by pre-mimic MDS";
-	  return -EINVAL;
-	}
+
+      if (!fs->mds_map.allows_multimds() && n > fs->mds_map.get_max_mds() &&
+	  n > 1) {
+	ss << "multi-MDS clusters are not enabled; set 'allow_multimds' to enable";
+	return -EINVAL;
       }
       if (n > MAX_MDS) {
         ss << "may not have more than " << MAX_MDS << " MDS ranks";
         return -EINVAL;
       }
-
       fsmap.modify_filesystem(
           fs->fscid,
           [n](std::shared_ptr<Filesystem> fs)
       {
-	fs->mds_map.clear_flag(CEPH_MDSMAP_NOT_JOINABLE);
         fs->mds_map.set_max_mds(n);
       });
     } else if (var == "inline_data") {
@@ -375,6 +361,12 @@ public:
         });
 	ss << "disabled new snapshots";
       } else {
+	string confirm;
+	if (!cmd_getval(g_ceph_context, cmdmap, "confirm", confirm) ||
+	    confirm != "--yes-i-really-mean-it") {
+	  ss << EXPERIMENTAL_WARNING;
+	  return -EPERM;
+	}
         fsmap.modify_filesystem(
             fs->fscid,
             [](std::shared_ptr<Filesystem> fs)
@@ -384,106 +376,70 @@ public:
 	ss << "enabled new snapshots";
       }
     } else if (var == "allow_multimds") {
-        ss << "Multiple MDS is always enabled. Use the max_mds"
-           << " parameter to control the number of active MDSs"
-           << " allowed. This command is DEPRECATED and will be"
-           << " REMOVED from future releases.";
-    } else if (var == "allow_multimds_snaps") {
-      bool enable = false;
-      int r = parse_bool(val, &enable, ss);
+      bool enable_multimds = false;
+      int r = parse_bool(val, &enable_multimds, ss);
       if (r != 0) {
-        return r;
+	return r;
       }
 
-      string confirm;
-      if (!cmd_getval(g_ceph_context, cmdmap, "confirm", confirm) ||
-	  confirm != "--yes-i-am-really-a-mds") {
-	ss << "Warning! This command is for MDS only. Do not run it manually";
-	return -EPERM;
-      }
-
-      if (enable) {
-	ss << "enabled multimds with snapshot";
-        fsmap.modify_filesystem(
-            fs->fscid,
-            [](std::shared_ptr<Filesystem> fs)
-        {
-	  fs->mds_map.set_multimds_snaps_allowed();
-        });
+      if (!enable_multimds) {
+	fsmap.modify_filesystem(fs->fscid,
+	     [](std::shared_ptr<Filesystem> fs)
+		{
+		  fs->mds_map.clear_multimds_allowed();
+		});
+	ss << "disallowed increasing the cluster size past 1";
       } else {
-	ss << "disabled multimds with snapshot";
         fsmap.modify_filesystem(
             fs->fscid,
             [](std::shared_ptr<Filesystem> fs)
         {
-	  fs->mds_map.clear_multimds_snaps_allowed();
+          fs->mds_map.set_multimds_allowed();
         });
+	ss << "enabled creation of more than 1 active MDS";
       }
     } else if (var == "allow_dirfrags") {
-        ss << "Directory fragmentation is now permanently enabled."
-           << " This command is DEPRECATED and will be REMOVED from future releases.";
-    } else if (var == "down") {
+      bool enable_dirfrags = false;
+      int r = parse_bool(val, &enable_dirfrags, ss);
+      if (r != 0) {
+	return r;
+      }
+
+      if (!enable_dirfrags) {
+	fsmap.modify_filesystem(fs->fscid,
+	     [](std::shared_ptr<Filesystem> fs)
+		{
+		  fs->mds_map.clear_dirfrags_allowed();
+		});
+	ss << "disallowed new directory fragmentation";
+      } else {
+        fsmap.modify_filesystem(
+            fs->fscid,
+            [](std::shared_ptr<Filesystem> fs)
+        {
+          fs->mds_map.set_dirfrags_allowed();
+        });
+	ss << "enabled directory fragmentation";
+      }
+    } else if (var == "cluster_down") {
       bool is_down = false;
       int r = parse_bool(val, &is_down, ss);
       if (r != 0) {
         return r;
       }
 
-      ss << fs->mds_map.get_fs_name();
-
       fsmap.modify_filesystem(
           fs->fscid,
           [is_down](std::shared_ptr<Filesystem> fs)
       {
-	if (is_down) {
-          if (fs->mds_map.get_max_mds() > 0) {
-	    fs->mds_map.set_old_max_mds();
-	    fs->mds_map.set_max_mds(0);
-          } /* else already down! */
-	} else {
-	  mds_rank_t oldmax = fs->mds_map.get_old_max_mds();
-	  fs->mds_map.set_max_mds(oldmax ? oldmax : 1);
-	}
+        if (is_down) {
+          fs->mds_map.set_flag(CEPH_MDSMAP_DOWN);
+        } else {
+          fs->mds_map.clear_flag(CEPH_MDSMAP_DOWN);
+        }
       });
 
-      if (is_down) {
-	ss << " marked down. ";
-      } else {
-	ss << " marked up, max_mds = " << fs->mds_map.get_max_mds();
-      }
-    } else if (var == "cluster_down" || var == "joinable") {
-      bool joinable = true;
-      int r = parse_bool(val, &joinable, ss);
-      if (r != 0) {
-        return r;
-      }
-      if (var == "cluster_down") {
-        joinable = !joinable;
-      }
-
-      ss << fs->mds_map.get_fs_name();
-
-      fsmap.modify_filesystem(
-          fs->fscid,
-          [joinable](std::shared_ptr<Filesystem> fs)
-      {
-	if (joinable) {
-	  fs->mds_map.clear_flag(CEPH_MDSMAP_NOT_JOINABLE);
-	} else {
-	  fs->mds_map.set_flag(CEPH_MDSMAP_NOT_JOINABLE);
-	}
-      });
-
-      if (joinable) {
-	ss << " marked joinable; MDS may join as newly active.";
-      } else {
-	ss << " marked not joinable; MDS cannot join as newly active.";
-      }
-
-      if (var == "cluster_down") {
-        ss << " WARNING: cluster_down flag is deprecated and will be"
-           << " removed in a future version. Please use \"joinable\".";
-      }
+      ss << "marked " << (is_down ? "down" : "up");
     } else if (var == "standby_count_wanted") {
       if (interr.length()) {
        ss << var << " requires an integer value";
@@ -499,48 +455,6 @@ public:
       {
         fs->mds_map.set_standby_count_wanted(n);
       });
-    } else if (var == "session_timeout") {
-      if (interr.length()) {
-       ss << var << " requires an integer value";
-       return -EINVAL;
-      }
-      if (n < 30) {
-       ss << var << " must be at least 30s";
-       return -ERANGE;
-      }
-      fsmap.modify_filesystem(
-          fs->fscid,
-          [n](std::shared_ptr<Filesystem> fs)
-      {
-        fs->mds_map.set_session_timeout((uint32_t)n);
-      });
-    } else if (var == "session_autoclose") {
-      if (interr.length()) {
-       ss << var << " requires an integer value";
-       return -EINVAL;
-      }
-      if (n < 30) {
-       ss << var << " must be at least 30s";
-       return -ERANGE;
-      }
-      fsmap.modify_filesystem(
-          fs->fscid,
-          [n](std::shared_ptr<Filesystem> fs)
-      {
-        fs->mds_map.set_session_autoclose((uint32_t)n);
-      });
-    } else if (var == "min_compat_client") {
-      int vno = ceph_release_from_name(val.c_str());
-      if (vno <= 0) {
-	ss << "version " << val << " is not recognized";
-	return -EINVAL;
-      }
-      fsmap.modify_filesystem(
-	  fs->fscid,
-	  [vno](std::shared_ptr<Filesystem> fs)
-	{
-	  fs->mds_map.set_min_compat_client((uint8_t)vno);
-	});
     } else {
       ss << "unknown variable " << var;
       return -EINVAL;
@@ -565,7 +479,7 @@ class AddDataPoolHandler : public FileSystemCommandHandler
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     assert(m_paxos->is_plugged());
@@ -607,15 +521,17 @@ class AddDataPoolHandler : public FileSystemCommandHandler
       return 0;
     }
 
-    if (!mon->osdmon()->is_writeable()) {
-      // not allowed to write yet, so retry when we can
-      mon->osdmon()->wait_for_writeable(op, new PaxosService::C_RetryMessage(mon->mdsmon(), op));
-      return -EAGAIN;
+    // if we're running as luminous, we have to set the pool application metadata
+    if (mon->osdmon()->osdmap.require_osd_release >= CEPH_RELEASE_LUMINOUS ||
+	mon->osdmon()->pending_inc.new_require_osd_release >= CEPH_RELEASE_LUMINOUS) {
+      if (!mon->osdmon()->is_writeable()) {
+	// not allowed to write yet, so retry when we can
+	mon->osdmon()->wait_for_writeable(op, new PaxosService::C_RetryMessage(mon->mdsmon(), op));
+	return -EAGAIN;
+      }
+      mon->osdmon()->do_application_enable(poolid, pg_pool_t::APPLICATION_NAME_CEPHFS);
+      mon->osdmon()->propose_pending();
     }
-    mon->osdmon()->do_application_enable(poolid,
-					 pg_pool_t::APPLICATION_NAME_CEPHFS,
-					 "data", poolname);
-    mon->osdmon()->propose_pending();
 
     fsmap.modify_filesystem(
         fs->fscid,
@@ -644,7 +560,7 @@ class SetDefaultHandler : public FileSystemCommandHandler
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     std::string fs_name;
@@ -671,7 +587,7 @@ class RemoveFilesystemHandler : public FileSystemCommandHandler
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     // Check caller has correctly named the FS to delete
@@ -735,7 +651,7 @@ class ResetFilesystemHandler : public FileSystemCommandHandler
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     string fs_name;
@@ -780,7 +696,7 @@ class RemoveDataPoolHandler : public FileSystemCommandHandler
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     string poolname;
@@ -840,6 +756,48 @@ class RemoveDataPoolHandler : public FileSystemCommandHandler
   }
 };
 
+
+/**
+ * For commands that refer to a particular filesystem,
+ * enable wrapping to implement the legacy version of
+ * the command (like "mds add_data_pool" vs "fs add_data_pool")
+ *
+ * The wrapped handler must expect a fs_name argument in
+ * its command map.
+ */
+template<typename T>
+class LegacyHandler : public T
+{
+  std::string legacy_prefix;
+
+  public:
+  template <typename... Args>
+  LegacyHandler(const std::string &new_prefix, Args&&... args)
+    : T(std::forward<Args>(args)...)
+  {
+    legacy_prefix = new_prefix;
+  }
+
+  std::string const &get_prefix() override {return legacy_prefix;}
+
+  int handle(
+      Monitor *mon,
+      FSMap &fsmap,
+      MonOpRequestRef op,
+      map<string, cmd_vartype> &cmdmap,
+      std::stringstream &ss) override
+  {
+    auto fs = fsmap.get_legacy_filesystem();
+    if (fs == nullptr) {
+      ss << "No filesystem configured";
+      return -ENOENT;
+    }
+    std::map<string, cmd_vartype> modified = cmdmap;
+    modified["fs_name"] = std::string(fs->mds_map.get_fs_name());
+    return T::handle(mon, fsmap, op, modified, ss);
+  }
+};
+
 /**
  * For commands with an alternative prefix
  */
@@ -861,7 +819,7 @@ class AliasHandler : public T
       Monitor *mon,
       FSMap &fsmap,
       MonOpRequestRef op,
-      const cmdmap_t& cmdmap,
+      map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss) override
   {
     return T::handle(mon, fsmap, op, cmdmap, ss);
@@ -875,9 +833,16 @@ FileSystemCommandHandler::load(Paxos *paxos)
   std::list<std::shared_ptr<FileSystemCommandHandler> > handlers;
 
   handlers.push_back(std::make_shared<SetHandler>());
+  handlers.push_back(std::make_shared<LegacyHandler<SetHandler> >("mds set"));
   handlers.push_back(std::make_shared<FlagSetHandler>());
   handlers.push_back(std::make_shared<AddDataPoolHandler>(paxos));
+  handlers.push_back(std::make_shared<LegacyHandler<AddDataPoolHandler> >(
+        "mds add_data_pool", paxos));
   handlers.push_back(std::make_shared<RemoveDataPoolHandler>());
+  handlers.push_back(std::make_shared<LegacyHandler<RemoveDataPoolHandler> >(
+        "mds remove_data_pool"));
+  handlers.push_back(std::make_shared<LegacyHandler<RemoveDataPoolHandler> >(
+        "mds rm_data_pool"));
   handlers.push_back(std::make_shared<FsNewHandler>(paxos));
   handlers.push_back(std::make_shared<RemoveFilesystemHandler>());
   handlers.push_back(std::make_shared<ResetFilesystemHandler>());

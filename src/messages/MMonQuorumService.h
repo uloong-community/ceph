@@ -49,14 +49,13 @@ public:
   }
 
   void service_encode() {
-    using ceph::encode;
-    encode(epoch, payload);
-    encode(round, payload);
+    ::encode(epoch, payload);
+    ::encode(round, payload);
   }
 
   void service_decode(bufferlist::iterator &p) {
-    decode(epoch, p);
-    decode(round, p);
+    ::decode(epoch, p);
+    ::decode(round, p);
   }
 
   void encode_payload(uint64_t features) override {

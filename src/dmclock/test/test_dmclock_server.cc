@@ -1,15 +1,7 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
-
 /*
  * Copyright (C) 2016 Red Hat Inc.
- *
- * Author: J. Eric Ivancich <ivancich@redhat.com>
- *
- * This is free software; you can redistribute it and/or modify it
- * under the terms of the GNU Lesser General Public License version
- * 2.1, as published by the Free Software Foundation.  See file
- * COPYING.
  */
 
 
@@ -62,12 +54,12 @@ namespace crimson {
       dmc::ClientInfo ci1(reservation, weight, 0.0);
       dmc::ClientInfo ci2(reservation, weight, 1.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	if (client1 == c) return &ci1;
-	else if (client2 == c) return &ci2;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	if (client1 == c) return ci1;
+	else if (client2 == c) return ci2;
 	else {
 	  ADD_FAILURE() << "got request from neither of two clients";
-	  return nullptr;
+	  return ci1; // must return
 	}
       };
 
@@ -99,9 +91,7 @@ namespace crimson {
       double reservation = 100.0;
 
       dmc::ClientInfo ci(reservation, 1.0, 0.0);
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &ci;
-      };
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo { return ci; };
       auto server_ready_f = [] () -> bool { return true; };
       auto submit_req_f = [] (const ClientId& c,
 			      std::unique_ptr<Request> req,
@@ -196,9 +186,7 @@ namespace crimson {
       dmc::ClientInfo ci(1.0, 0.0, 0.0);
       Queue pq;
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &ci;
-      };
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo { return ci; };
       auto server_ready_f = [] () -> bool { return true; };
       auto submit_req_f = [&] (const ClientId& c,
 			       std::unique_ptr<Request> req,
@@ -247,15 +235,14 @@ namespace crimson {
 
       using ClientId = int;
       using Queue = dmc::PullPriorityQueue<ClientId,MyReq>;
-      using MyReqRef = typename Queue::RequestRef;
 
       ClientId client1 = 17;
       ClientId client2 = 98;
 
       dmc::ClientInfo info1(0.0, 1.0, 0.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info1;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info1;
       };
 
       Queue pq(client_info_f, true);
@@ -278,15 +265,15 @@ namespace crimson {
       EXPECT_EQ(2u, pq.client_count());
       EXPECT_EQ(9u, pq.request_count());
 
-      pq.remove_by_req_filter([](MyReqRef&& r) -> bool {return 1 == r->id % 2;});
+      pq.remove_by_req_filter([](const MyReq& r) -> bool {return 1 == r.id % 2;});
 
       EXPECT_EQ(5u, pq.request_count());
 
       std::list<MyReq> capture;
       pq.remove_by_req_filter(
-	[&capture] (MyReqRef&& r) -> bool {
-	  if (0 == r->id % 2) {
-	    capture.push_front(*r);
+	[&capture] (const MyReq& r) -> bool {
+	  if (0 == r.id % 2) {
+	    capture.push_front(r);
 	    return true;
 	  } else {
 	    return false;
@@ -317,14 +304,13 @@ namespace crimson {
 
       using ClientId = int;
       using Queue = dmc::PullPriorityQueue<ClientId,MyReq>;
-      using MyReqRef = typename Queue::RequestRef;
 
       ClientId client1 = 17;
 
       dmc::ClientInfo info1(0.0, 1.0, 0.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info1;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info1;
       };
 
       Queue pq(client_info_f, true);
@@ -348,9 +334,9 @@ namespace crimson {
 
       std::vector<MyReq> capture;
       pq.remove_by_req_filter(
-	[&capture] (MyReqRef&& r) -> bool {
-	  if (1 == r->id % 2) {
-	    capture.push_back(*r);
+	[&capture] (const MyReq& r) -> bool {
+	  if (1 == r.id % 2) {
+	    capture.push_back(r);
 	    return true;
 	  } else {
 	    return false;
@@ -369,9 +355,9 @@ namespace crimson {
 
       std::vector<MyReq> capture2;
       pq.remove_by_req_filter(
-	[&capture2] (MyReqRef&& r) -> bool {
-	  if (0 == r->id % 2) {
-	    capture2.insert(capture2.begin(), *r);
+	[&capture2] (const MyReq& r) -> bool {
+	  if (0 == r.id % 2) {
+	    capture2.insert(capture2.begin(), r);
 	    return true;
 	  } else {
 	    return false;
@@ -400,14 +386,13 @@ namespace crimson {
 
       using ClientId = int;
       using Queue = dmc::PullPriorityQueue<ClientId,MyReq>;
-      using MyReqRef = typename Queue::RequestRef;
 
       ClientId client1 = 17;
 
       dmc::ClientInfo info1(0.0, 1.0, 0.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info1;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info1;
       };
 
       Queue pq(client_info_f, true);
@@ -431,9 +416,9 @@ namespace crimson {
 
       std::vector<MyReq> capture;
       pq.remove_by_req_filter(
-	[&capture] (MyReqRef&& r) -> bool {
-	  if (1 == r->id % 2) {
-	    capture.insert(capture.begin(), *r);
+	[&capture] (const MyReq& r) -> bool {
+	  if (1 == r.id % 2) {
+	    capture.insert(capture.begin(), r);
 	    return true;
 	  } else {
 	    return false;
@@ -451,9 +436,9 @@ namespace crimson {
 
       std::vector<MyReq> capture2;
       pq.remove_by_req_filter(
-	[&capture2] (MyReqRef&& r) -> bool {
-	  if (0 == r->id % 2) {
-	    capture2.push_back(*r);
+	[&capture2] (const MyReq& r) -> bool {
+	  if (0 == r.id % 2) {
+	    capture2.push_back(r);
 	    return true;
 	  } else {
 	    return false;
@@ -482,15 +467,14 @@ namespace crimson {
 
       using ClientId = int;
       using Queue = dmc::PullPriorityQueue<ClientId,MyReq>;
-      using MyReqRef = typename Queue::RequestRef;
 
       ClientId client1 = 17;
       ClientId client2 = 98;
 
       dmc::ClientInfo info1(0.0, 1.0, 0.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info1;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info1;
       };
 
       Queue pq(client_info_f, true);
@@ -517,8 +501,8 @@ namespace crimson {
 
       pq.remove_by_client(client1,
 			  true,
-			  [&removed] (MyReqRef&& r) {
-			    removed.push_front(*r);
+			  [&removed] (const MyReq& r) {
+			    removed.push_front(r);
 			  });
 
       EXPECT_EQ(3u, removed.size());
@@ -558,12 +542,12 @@ namespace crimson {
 
       QueueRef pq;
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	if (client1 == c) return &info1;
-	else if (client2 == c) return &info2;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	if (client1 == c) return info1;
+	else if (client2 == c) return info2;
 	else {
 	  ADD_FAILURE() << "client info looked up for non-existant client";
-	  return nullptr;
+	  return info1;
 	}
       };
 
@@ -611,12 +595,12 @@ namespace crimson {
       dmc::ClientInfo info1(2.0, 0.0, 0.0);
       dmc::ClientInfo info2(1.0, 0.0, 0.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	if (client1 == c) return &info1;
-	else if (client2 == c) return &info2;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	if (client1 == c) return info1;
+	else if (client2 == c) return info2;
 	else {
 	  ADD_FAILURE() << "client info looked up for non-existant client";
-	  return nullptr;
+	  return info1;
 	}
       };
 
@@ -655,191 +639,6 @@ namespace crimson {
     } // dmclock_server_pull.pull_reservation
 
 
-    TEST(dmclock_server_pull, update_client_info) {
-      using ClientId = int;
-      using Queue = dmc::PullPriorityQueue<ClientId,Request,false>;
-      using QueueRef = std::unique_ptr<Queue>;
-
-      ClientId client1 = 17;
-      ClientId client2 = 98;
-
-      dmc::ClientInfo info1(0.0, 100.0, 0.0);
-      dmc::ClientInfo info2(0.0, 200.0, 0.0);
-
-      QueueRef pq;
-
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	if (client1 == c) return &info1;
-	else if (client2 == c) return &info2;
-	else {
-	  ADD_FAILURE() << "client info looked up for non-existant client";
-	  return nullptr;
-	}
-      };
-
-      pq = QueueRef(new Queue(client_info_f, false));
-
-      ReqParams req_params(1,1);
-
-      auto now = dmc::get_time();
-
-      for (int i = 0; i < 5; ++i) {
-	pq->add_request(Request{}, client1, req_params);
-	pq->add_request(Request{}, client2, req_params);
-	now += 0.0001;
-      }
-
-      int c1_count = 0;
-      int c2_count = 0;
-      for (int i = 0; i < 10; ++i) {
-	Queue::PullReq pr = pq->pull_request();
-	EXPECT_EQ(Queue::NextReqType::returning, pr.type);
-	auto& retn = boost::get<Queue::PullReq::Retn>(pr.data);
-
-	if (i > 5) continue;
-	if (client1 == retn.client) ++c1_count;
-	else if (client2 == retn.client) ++c2_count;
-	else ADD_FAILURE() << "got request from neither of two clients";
-
-	EXPECT_EQ(PhaseType::priority, retn.phase);
-      }
-
-      EXPECT_EQ(2, c1_count) <<
-	"before: one-third of request should have come from first client";
-      EXPECT_EQ(4, c2_count) <<
-	"before: two-thirds of request should have come from second client";
-
-      std::chrono::seconds dura(1);
-      std::this_thread::sleep_for(dura);
-
-      info1 = dmc::ClientInfo(0.0, 200.0, 0.0);
-      pq->update_client_info(17);
-
-      now = dmc::get_time();
-
-      for (int i = 0; i < 5; ++i) {
-	pq->add_request(Request{}, client1, req_params);
-	pq->add_request(Request{}, client2, req_params);
-	now += 0.0001;
-      }
-
-      c1_count = 0;
-      c2_count = 0;
-      for (int i = 0; i < 6; ++i) {
-	Queue::PullReq pr = pq->pull_request();
-	EXPECT_EQ(Queue::NextReqType::returning, pr.type);
-	auto& retn = boost::get<Queue::PullReq::Retn>(pr.data);
-
-	if (client1 == retn.client) ++c1_count;
-	else if (client2 == retn.client) ++c2_count;
-	else ADD_FAILURE() << "got request from neither of two clients";
-
-	EXPECT_EQ(PhaseType::priority, retn.phase);
-      }
-
-      EXPECT_EQ(3, c1_count) <<
-	"after: one-third of request should have come from first client";
-      EXPECT_EQ(3, c2_count) <<
-	"after: two-thirds of request should have come from second client";
-    }
-
-
-    TEST(dmclock_server_pull, dynamic_cli_info_f) {
-      using ClientId = int;
-      using Queue = dmc::PullPriorityQueue<ClientId,Request,true>;
-      using QueueRef = std::unique_ptr<Queue>;
-
-      ClientId client1 = 17;
-      ClientId client2 = 98;
-
-      std::vector<dmc::ClientInfo> info1;
-      std::vector<dmc::ClientInfo> info2;
-
-      info1.push_back(dmc::ClientInfo(0.0, 100.0, 0.0));
-      info1.push_back(dmc::ClientInfo(0.0, 150.0, 0.0));
-
-      info2.push_back(dmc::ClientInfo(0.0, 200.0, 0.0));
-      info2.push_back(dmc::ClientInfo(0.0, 50.0, 0.0));
-
-      uint cli_info_group = 0;
-
-      QueueRef pq;
-
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	if (client1 == c) return &info1[cli_info_group];
-	else if (client2 == c) return &info2[cli_info_group];
-	else {
-	  ADD_FAILURE() << "client info looked up for non-existant client";
-	  return nullptr;
-	}
-      };
-
-      pq = QueueRef(new Queue(client_info_f, false));
-
-      ReqParams req_params(1,1);
-
-      auto now = dmc::get_time();
-
-      for (int i = 0; i < 5; ++i) {
-	pq->add_request(Request{}, client1, req_params);
-	pq->add_request(Request{}, client2, req_params);
-	now += 0.0001;
-      }
-
-      int c1_count = 0;
-      int c2_count = 0;
-      for (int i = 0; i < 10; ++i) {
-	Queue::PullReq pr = pq->pull_request();
-	EXPECT_EQ(Queue::NextReqType::returning, pr.type);
-	auto& retn = boost::get<Queue::PullReq::Retn>(pr.data);
-
-	if (i > 5) continue;
-	if (client1 == retn.client) ++c1_count;
-	else if (client2 == retn.client) ++c2_count;
-	else ADD_FAILURE() << "got request from neither of two clients";
-
-	EXPECT_EQ(PhaseType::priority, retn.phase);
-      }
-
-      EXPECT_EQ(2, c1_count) <<
-	"before: one-third of request should have come from first client";
-      EXPECT_EQ(4, c2_count) <<
-	"before: two-thirds of request should have come from second client";
-
-      std::chrono::seconds dura(1);
-      std::this_thread::sleep_for(dura);
-
-      cli_info_group = 1;
- 
-      now = dmc::get_time();
-
-      for (int i = 0; i < 6; ++i) {
-	pq->add_request(Request{}, client1, req_params);
-	pq->add_request(Request{}, client2, req_params);
-	now += 0.0001;
-      }
-
-      c1_count = 0;
-      c2_count = 0;
-      for (int i = 0; i < 8; ++i) {
-	Queue::PullReq pr = pq->pull_request();
-	EXPECT_EQ(Queue::NextReqType::returning, pr.type);
-	auto& retn = boost::get<Queue::PullReq::Retn>(pr.data);
-
-	if (client1 == retn.client) ++c1_count;
-	else if (client2 == retn.client) ++c2_count;
-	else ADD_FAILURE() << "got request from neither of two clients";
-
-	EXPECT_EQ(PhaseType::priority, retn.phase);
-      }
-
-      EXPECT_EQ(6, c1_count) <<
-	"after: one-third of request should have come from first client";
-      EXPECT_EQ(2, c2_count) <<
-	"after: two-thirds of request should have come from second client";
-    }
-
-
     // This test shows what happens when a request can be ready (under
     // limit) but not schedulable since proportion tag is 0. We expect
     // to get some future and none responses.
@@ -854,12 +653,12 @@ namespace crimson {
       dmc::ClientInfo info1(1.0, 0.0, 0.0);
       dmc::ClientInfo info2(1.0, 0.0, 0.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	if (client1 == c) return &info1;
-	else if (client2 == c) return &info2;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	if (client1 == c) return info1;
+	else if (client2 == c) return info2;
 	else {
 	  ADD_FAILURE() << "client info looked up for non-existant client";
-	  return nullptr;
+	  return info1;
 	}
       };
 
@@ -914,8 +713,8 @@ namespace crimson {
 
       dmc::ClientInfo info(1.0, 1.0, 1.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info;
       };
 
       QueueRef pq(new Queue(client_info_f, false));
@@ -941,8 +740,8 @@ namespace crimson {
 
       dmc::ClientInfo info(1.0, 0.0, 1.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info;
       };
 
       QueueRef pq(new Queue(client_info_f, false));
@@ -972,8 +771,8 @@ namespace crimson {
 
       dmc::ClientInfo info(0.0, 1.0, 1.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info;
       };
 
       QueueRef pq(new Queue(client_info_f, true));
@@ -1003,8 +802,8 @@ namespace crimson {
 
       dmc::ClientInfo info(1.0, 0.0, 1.0);
 
-      auto client_info_f = [&] (ClientId c) -> const dmc::ClientInfo* {
-	return &info;
+      auto client_info_f = [&] (ClientId c) -> dmc::ClientInfo {
+	return info;
       };
 
       QueueRef pq(new Queue(client_info_f, true));

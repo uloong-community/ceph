@@ -177,7 +177,6 @@ class C_SaferCond : public Context {
   int rval;      ///< return value
 public:
   C_SaferCond() : lock("C_SaferCond"), done(false), rval(0) {}
-  C_SaferCond(const std::string &name) : lock(name), done(false), rval(0) {}
   void finish(int r) override { complete(r); }
 
   /// We overload complete in order to not delete the context
@@ -194,18 +193,6 @@ public:
     while (!done)
       cond.Wait(lock);
     return rval;
-  }
-
-  /// Wait until the \c secs expires or \c complete() is called
-  int wait_for(double secs) {
-    utime_t interval;
-    interval.set_from_double(secs);
-    Mutex::Locker l{lock};
-    if (done) {
-      return rval;
-    }
-    cond.WaitInterval(lock, interval);
-    return done ? rval : ETIMEDOUT;
   }
 };
 

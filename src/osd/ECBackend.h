@@ -57,6 +57,10 @@ public:
     ) override;
   friend struct SubWriteApplied;
   friend struct SubWriteCommitted;
+  void sub_write_applied(
+    ceph_tid_t tid,
+    eversion_t version,
+    const ZTracer::Trace &trace);
   void sub_write_committed(
     ceph_tid_t tid,
     eversion_t version,
@@ -66,7 +70,8 @@ public:
     pg_shard_t from,
     OpRequestRef msg,
     ECSubWrite &op,
-    const ZTracer::Trace &trace
+    const ZTracer::Trace &trace,
+    Context *on_local_applied_sync = 0
     );
   void handle_sub_read(
     pg_shard_t from,
@@ -92,6 +97,8 @@ public:
   void on_change() override;
   void clear_recovery_state() override;
 
+  void on_flushed() override;
+
   void dump_recovery_info(Formatter *f) const override;
 
   void call_write_ordered(std::function<void(void)> &&cb) override;
@@ -105,6 +112,8 @@ public:
     const eversion_t &roll_forward_to,
     const vector<pg_log_entry_t> &log_entries,
     boost::optional<pg_hit_set_history_t> &hset_history,
+    Context *on_local_applied_sync,
+    Context *on_all_applied,
     Context *on_all_commit,
     ceph_tid_t tid,
     osd_reqid_t reqid,
@@ -131,7 +140,7 @@ public:
    * maintain a queue of in progress reads (@see in_progress_client_reads)
    * to ensure that we always call the completion callback in order.
    *
-   * Another subtly is that while we may read a degraded object, we will
+   * Another subtely is that while we may read a degraded object, we will
    * still only perform a client read from shards in the acting set.  This
    * ensures that we won't ever have to restart a client initiated read in
    * check_recovery_sources.
@@ -204,7 +213,7 @@ public:
 private:
   friend struct ECRecoveryHandle;
   uint64_t get_recovery_chunk_size() const {
-    return round_up_to(cct->_conf->osd_recovery_max_chunk,
+    return ROUND_UP_TO(cct->_conf->osd_recovery_max_chunk,
 			sinfo.get_stripe_width());
   }
 
@@ -351,12 +360,12 @@ public:
   };
   struct read_request_t {
     const list<boost::tuple<uint64_t, uint64_t, uint32_t> > to_read;
-    const map<pg_shard_t, vector<pair<int, int>>> need;
+    const set<pg_shard_t> need;
     const bool want_attrs;
     GenContext<pair<RecoveryMessages *, read_result_t& > &> *cb;
     read_request_t(
       const list<boost::tuple<uint64_t, uint64_t, uint32_t> > &to_read,
-      const map<pg_shard_t, vector<pair<int, int>>> &need,
+      const set<pg_shard_t> &need,
       bool want_attrs,
       GenContext<pair<RecoveryMessages *, read_result_t& > &> *cb)
       : to_read(to_read), need(need), want_attrs(want_attrs),
@@ -450,7 +459,7 @@ public:
    * on the writing list.
    */
   struct Op : boost::intrusive::list_base_hook<> {
-    /// From submit_transaction caller, describes operation
+    /// From submit_transaction caller, decribes operation
     hobject_t hoid;
     object_stat_sum_t delta_stats;
     eversion_t version;
@@ -488,11 +497,8 @@ public:
       return !remote_read.empty() && remote_read_result.empty();
     }
 
-    /// In progress write state.
+    /// In progress write state
     set<pg_shard_t> pending_commit;
-    // we need pending_apply for pre-mimic peers so that we don't issue a
-    // read on a remote shard before it has applied a previous write.  We can
-    // remove this after nautilus.
     set<pg_shard_t> pending_apply;
     bool write_in_progress() const {
       return !pending_commit.empty() || !pending_apply.empty();
@@ -505,8 +511,12 @@ public:
     ExtentCache::write_pin pin;
 
     /// Callbacks
+    Context *on_local_applied_sync = nullptr;
+    Context *on_all_applied = nullptr;
     Context *on_all_commit = nullptr;
     ~Op() {
+      delete on_local_applied_sync;
+      delete on_all_applied;
       delete on_all_commit;
     }
   };
@@ -532,7 +542,7 @@ public:
    * reused).  Next, factor this part into a class and maintain one per
    * ordering token.  Next, fixup PrimaryLogPG's repop queue to be
    * partitioned by ordering token.  Finally, refactor the op pipeline
-   * so that the log entries passed into submit_transaction aren't
+   * so that the log entries passed into submit_tranaction aren't
    * versioned.  We can't assign versions to them until we actually
    * submit the operation.  That's probably going to be the hard part.
    */
@@ -575,7 +585,7 @@ public:
   /**
    * ECRecPred
    *
-   * Determines the whether _have is sufficient to recover an object
+   * Determines the whether _have is suffient to recover an object
    */
   class ECRecPred : public IsPGRecoverablePredicate {
     set<int> want;
@@ -593,18 +603,18 @@ public:
 	   ++i) {
 	have.insert(i->shard);
       }
-      map<int, vector<pair<int, int>>> min;
+      set<int> min;
       return ec_impl->minimum_to_decode(want, have, &min) == 0;
     }
   };
-  IsPGRecoverablePredicate *get_is_recoverable_predicate() const override {
+  IsPGRecoverablePredicate *get_is_recoverable_predicate() override {
     return new ECRecPred(ec_impl);
   }
 
   /**
    * ECReadPred
    *
-   * Determines the whether _have is sufficient to read an object
+   * Determines the whether _have is suffient to read an object
    */
   class ECReadPred : public IsPGReadablePredicate {
     pg_shard_t whoami;
@@ -617,7 +627,7 @@ public:
       return _have.count(whoami) && rec_pred(_have);
     }
   };
-  IsPGReadablePredicate *get_is_readable_predicate() const override {
+  IsPGReadablePredicate *get_is_readable_predicate() override {
     return new ECReadPred(get_parent()->whoami_shard(), ec_impl);
   }
 
@@ -631,7 +641,7 @@ public:
 public:
   ECBackend(
     PGBackend::Listener *pg,
-    const coll_t &coll,
+    coll_t coll,
     ObjectStore::CollectionHandle &ch,
     ObjectStore *store,
     CephContext *cct,
@@ -644,7 +654,7 @@ public:
     const set<int> &want,      ///< [in] desired shards
     bool for_recovery,         ///< [in] true if we may use non-acting replicas
     bool do_redundant_reads,   ///< [in] true if we want to issue redundant reads to reduce latency
-    map<pg_shard_t, vector<pair<int, int>>> *to_read   ///< [out] shards, corresponding subchunks to read
+    set<pg_shard_t> *to_read   ///< [out] shards to read
     ); ///< @return error code, 0 on success
 
   int get_remaining_shards(
@@ -652,7 +662,7 @@ public:
     const set<int> &avail,
     const set<int> &want,
     const read_result_t &result,
-    map<pg_shard_t, vector<pair<int, int>>> *to_read,
+    set<pg_shard_t> *to_read,
     bool for_recovery);
 
   int objects_get_attrs(
@@ -664,6 +674,7 @@ public:
     uint64_t old_size,
     ObjectStore::Transaction *t) override;
 
+  bool scrub_supported() override { return true; }
   bool auto_repair_supported() const override { return true; }
 
   int be_deep_scrub(

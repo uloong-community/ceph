@@ -64,90 +64,49 @@ allocate_dev(void)
 static void
 free_dev(struct spdk_scsi_dev *dev)
 {
-	assert(dev->is_allocated == 1);
-	assert(dev->removed == true);
-
 	dev->is_allocated = 0;
 }
 
 void
 spdk_scsi_dev_destruct(struct spdk_scsi_dev *dev)
 {
-	int lun_cnt;
 	int i;
 
-	if (dev == NULL || dev->removed) {
+	if (dev == NULL) {
 		return;
 	}
 
-	dev->removed = true;
-	lun_cnt = 0;
-
-	for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; i++) {
+	for (i = 0; i < dev->maxlun; i++) {
 		if (dev->lun[i] == NULL) {
 			continue;
 		}
 
-		/*
-		 * LUN will remove itself from this dev when all outstanding IO
-		 * is done. When no more LUNs, dev will be deleted.
-		 */
+		spdk_scsi_lun_unclaim(dev->lun[i]);
 		spdk_scsi_lun_destruct(dev->lun[i]);
-		lun_cnt++;
+		dev->lun[i] = NULL;
 	}
 
-	if (lun_cnt == 0) {
-		free_dev(dev);
-		return;
-	}
+	free_dev(dev);
 }
 
 static int
-spdk_scsi_dev_find_lowest_free_lun_id(struct spdk_scsi_dev *dev)
+spdk_scsi_dev_add_lun(struct spdk_scsi_dev *dev,
+		      struct spdk_scsi_lun *lun, int id)
 {
-	int i;
+	int rc;
 
-	for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; i++) {
-		if (dev->lun[i] == NULL) {
-			return i;
-		}
+	rc = spdk_scsi_lun_claim(lun);
+	if (rc < 0) {
+		return rc;
 	}
 
-	return -1;
-}
-
-int
-spdk_scsi_dev_add_lun(struct spdk_scsi_dev *dev, const char *bdev_name, int lun_id,
-		      void (*hotremove_cb)(const struct spdk_scsi_lun *, void *),
-		      void *hotremove_ctx)
-{
-	struct spdk_bdev *bdev;
-	struct spdk_scsi_lun *lun;
-
-	bdev = spdk_bdev_get_by_name(bdev_name);
-	if (bdev == NULL) {
-		SPDK_ERRLOG("device %s: cannot find bdev '%s' (target %d)\n",
-			    dev->name, bdev_name, lun_id);
-		return -1;
-	}
-
-	/* Search the lowest free LUN ID if LUN ID is default */
-	if (lun_id == -1) {
-		lun_id = spdk_scsi_dev_find_lowest_free_lun_id(dev);
-		if (lun_id == -1) {
-			SPDK_ERRLOG("Free LUN ID is not found\n");
-			return -1;
-		}
-	}
-
-	lun = spdk_scsi_lun_construct(bdev, hotremove_cb, hotremove_ctx);
-	if (lun == NULL) {
-		return -1;
-	}
-
-	lun->id = lun_id;
+	lun->id = id;
 	lun->dev = dev;
-	dev->lun[lun_id] = lun;
+	dev->lun[id] = lun;
+	if (dev->maxlun <= id) {
+		dev->maxlun = id + 1;
+	}
+
 	return 0;
 }
 
@@ -155,37 +114,35 @@ void
 spdk_scsi_dev_delete_lun(struct spdk_scsi_dev *dev,
 			 struct spdk_scsi_lun *lun)
 {
-	int lun_cnt = 0;
 	int i;
+	int maxlun = 0;
 
-	for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; i++) {
-		if (dev->lun[i] == lun) {
+	for (i = 0; i < dev->maxlun; i++) {
+		if (dev->lun[i] && dev->lun[i] == lun)
 			dev->lun[i] = NULL;
-		}
+	}
 
+	for (i = 0; i < dev->maxlun; i++) {
 		if (dev->lun[i]) {
-			lun_cnt++;
+			if (maxlun <= dev->lun[i]->id) {
+				maxlun = dev->lun[i]->id + 1;
+			}
 		}
 	}
-
-	if (dev->removed == true && lun_cnt == 0) {
-		free_dev(dev);
-	}
+	dev->maxlun = maxlun;
 }
 
 /* This typedef exists to work around an astyle 2.05 bug.
  * Remove it when astyle is fixed.
- */
+*/
 typedef struct spdk_scsi_dev _spdk_scsi_dev;
 
 _spdk_scsi_dev *
-spdk_scsi_dev_construct(const char *name, const char *bdev_name_list[],
-			int *lun_id_list, int num_luns, uint8_t protocol_id,
-			void (*hotremove_cb)(const struct spdk_scsi_lun *, void *),
-			void *hotremove_ctx)
+spdk_scsi_dev_construct(const char *name, char *lun_name_list[], int *lun_id_list, int num_luns)
 {
 	struct spdk_scsi_dev *dev;
-	bool found_lun_0;
+	struct spdk_bdev *bdev;
+	struct spdk_scsi_lun *lun = NULL;
 	int i, rc;
 
 	if (num_luns == 0) {
@@ -193,21 +150,13 @@ spdk_scsi_dev_construct(const char *name, const char *bdev_name_list[],
 		return NULL;
 	}
 
-	found_lun_0 = false;
-	for (i = 0; i < num_luns; i++) {
-		if (lun_id_list[i] == 0) {
-			found_lun_0 = true;
-			break;
-		}
-	}
-
-	if (!found_lun_0) {
+	if (lun_id_list[0] != 0) {
 		SPDK_ERRLOG("device %s: no LUN 0 specified\n", name);
 		return NULL;
 	}
 
 	for (i = 0; i < num_luns; i++) {
-		if (bdev_name_list[i] == NULL) {
+		if (lun_name_list[i] == NULL) {
 			SPDK_ERRLOG("NULL spdk_scsi_lun for LUN %d\n",
 				    lun_id_list[i]);
 			return NULL;
@@ -222,29 +171,41 @@ spdk_scsi_dev_construct(const char *name, const char *bdev_name_list[],
 	strncpy(dev->name, name, SPDK_SCSI_DEV_MAX_NAME);
 
 	dev->num_ports = 0;
-	dev->protocol_id = protocol_id;
+	dev->maxlun = 0;
 
 	for (i = 0; i < num_luns; i++) {
-		rc = spdk_scsi_dev_add_lun(dev, bdev_name_list[i], lun_id_list[i],
-					   hotremove_cb, hotremove_ctx);
+		bdev = spdk_bdev_get_by_name(lun_name_list[i]);
+		if (bdev == NULL) {
+			goto error;
+		}
+
+		lun = spdk_scsi_lun_construct(bdev->name, bdev);
+		if (lun == NULL) {
+			goto error;
+		}
+
+		rc = spdk_scsi_dev_add_lun(dev, lun, lun_id_list[i]);
 		if (rc < 0) {
-			spdk_scsi_dev_destruct(dev);
-			return NULL;
+			spdk_scsi_lun_destruct(lun);
+			goto error;
 		}
 	}
 
 	return dev;
+
+error:
+	spdk_scsi_dev_destruct(dev);
+
+	return NULL;
 }
 
 void
 spdk_scsi_dev_queue_mgmt_task(struct spdk_scsi_dev *dev,
-			      struct spdk_scsi_task *task,
-			      enum spdk_scsi_task_func func)
+			      struct spdk_scsi_task *task)
 {
 	assert(task != NULL);
 
-	task->function = func;
-	spdk_scsi_lun_task_mgmt_execute(task, func);
+	spdk_scsi_lun_task_mgmt_execute(task);
 }
 
 void
@@ -253,21 +214,10 @@ spdk_scsi_dev_queue_task(struct spdk_scsi_dev *dev,
 {
 	assert(task != NULL);
 
-	spdk_scsi_lun_execute_task(task->lun, task);
-}
-
-static struct spdk_scsi_port *
-spdk_scsi_dev_find_free_port(struct spdk_scsi_dev *dev)
-{
-	int i;
-
-	for (i = 0; i < SPDK_SCSI_DEV_MAX_PORTS; i++) {
-		if (!dev->port[i].is_used) {
-			return &dev->port[i];
-		}
+	if (spdk_scsi_lun_append_task(task->lun, task) == 0) {
+		/* ready to execute, disk is valid for LUN access */
+		spdk_scsi_lun_execute_tasks(task->lun);
 	}
-
-	return NULL;
 }
 
 int
@@ -281,17 +231,7 @@ spdk_scsi_dev_add_port(struct spdk_scsi_dev *dev, uint64_t id, const char *name)
 		return -1;
 	}
 
-	port = spdk_scsi_dev_find_port_by_id(dev, id);
-	if (port != NULL) {
-		SPDK_ERRLOG("device already has port(%" PRIu64 ")\n", id);
-		return -1;
-	}
-
-	port = spdk_scsi_dev_find_free_port(dev);
-	if (port == NULL) {
-		assert(false);
-		return -1;
-	}
+	port = &dev->port[dev->num_ports];
 
 	rc = spdk_scsi_port_construct(port, id, dev->num_ports, name);
 	if (rc != 0) {
@@ -302,33 +242,12 @@ spdk_scsi_dev_add_port(struct spdk_scsi_dev *dev, uint64_t id, const char *name)
 	return 0;
 }
 
-int
-spdk_scsi_dev_delete_port(struct spdk_scsi_dev *dev, uint64_t id)
-{
-	struct spdk_scsi_port *port;
-
-	port = spdk_scsi_dev_find_port_by_id(dev, id);
-	if (port == NULL) {
-		SPDK_ERRLOG("device does not have specified port(%" PRIu64 ")\n", id);
-		return -1;
-	}
-
-	spdk_scsi_port_destruct(port);
-
-	dev->num_ports--;
-
-	return 0;
-}
-
 struct spdk_scsi_port *
 spdk_scsi_dev_find_port_by_id(struct spdk_scsi_dev *dev, uint64_t id)
 {
 	int i;
 
-	for (i = 0; i < SPDK_SCSI_DEV_MAX_PORTS; i++) {
-		if (!dev->port[i].is_used) {
-			continue;
-		}
+	for (i = 0; i < dev->num_ports; i++) {
 		if (dev->port[i].id == id) {
 			return &dev->port[i];
 		}
@@ -336,6 +255,22 @@ spdk_scsi_dev_find_port_by_id(struct spdk_scsi_dev *dev, uint64_t id)
 
 	/* No matching port found. */
 	return NULL;
+}
+
+void
+spdk_scsi_dev_print(struct spdk_scsi_dev *dev)
+{
+	struct spdk_scsi_lun *lun;
+	int i;
+
+	printf("device %d HDD UNIT\n", dev->id);
+
+	for (i = 0; i < dev->maxlun; i++) {
+		lun = dev->lun[i];
+		if (lun == NULL)
+			continue;
+		printf("device %d: LUN%d %s\n", dev->id, i, lun->name);
+	}
 }
 
 void
@@ -368,40 +303,4 @@ spdk_scsi_dev_allocate_io_channels(struct spdk_scsi_dev *dev)
 	}
 
 	return 0;
-}
-
-const char *
-spdk_scsi_dev_get_name(const struct spdk_scsi_dev *dev)
-{
-	return dev->name;
-}
-
-int
-spdk_scsi_dev_get_id(const struct spdk_scsi_dev *dev)
-{
-	return dev->id;
-}
-
-struct spdk_scsi_lun *
-spdk_scsi_dev_get_lun(struct spdk_scsi_dev *dev, int lun_id)
-{
-	if (lun_id < 0 || lun_id >= SPDK_SCSI_DEV_MAX_LUN) {
-		return NULL;
-	}
-
-	return dev->lun[lun_id];
-}
-
-bool
-spdk_scsi_dev_has_pending_tasks(const struct spdk_scsi_dev *dev)
-{
-	int i;
-
-	for (i = 0; i < SPDK_SCSI_DEV_MAX_LUN; ++i) {
-		if (dev->lun[i] && spdk_scsi_lun_has_pending_tasks(dev->lun[i])) {
-			return true;
-		}
-	}
-
-	return false;
 }

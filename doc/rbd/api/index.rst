@@ -5,4 +5,4 @@
 .. toctree::
    :maxdepth: 2
 
-   librbd (Python) <librbdpy>
+   librados (Python) <librbdpy>

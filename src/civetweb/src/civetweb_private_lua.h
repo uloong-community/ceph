@@ -5,7 +5,6 @@
 #ifndef CIVETWEB_PRIVATE_LUA_H
 #define CIVETWEB_PRIVATE_LUA_H
 
-int run_lua(const char *file_name);
-
+void civetweb_open_lua_libs(lua_State *L);
 
 #endif

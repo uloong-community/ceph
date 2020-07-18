@@ -36,18 +36,17 @@ struct MMDSOpenInoReply : public Message {
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(ino, payload);
-    encode(ancestors, payload);
-    encode(hint, payload);
-    encode(error, payload);
+    ::encode(ino, payload);
+    ::encode(ancestors, payload);
+    ::encode(hint, payload);
+    ::encode(error, payload);
   }
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(ino, p);
-    decode(ancestors, p);
-    decode(hint, p);
-    decode(error, p);
+    ::decode(ino, p);
+    ::decode(ancestors, p);
+    ::decode(hint, p);
+    ::decode(error, p);
   }
 };
 

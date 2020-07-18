@@ -147,7 +147,7 @@ class NativeConnectedSocketImpl : public ConnectedSocketImpl {
         // space for next ptr.
         if (len > 0)
           break;
-        seglen = std::min(seglen, available);
+        seglen = MIN(seglen, available);
       }
       len += seglen;
       frags.push_back(fragment{(char*)pb->c_str(), seglen});

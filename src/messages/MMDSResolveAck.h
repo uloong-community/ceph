@@ -46,15 +46,13 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(commit, payload);
-    encode(abort, payload);
+    ::encode(commit, payload);
+    ::encode(abort, payload);
   }
   void decode_payload() override {
-    using ceph::decode;
     bufferlist::iterator p = payload.begin();
-    decode(commit, p);
-    decode(abort, p);
+    ::decode(commit, p);
+    ::decode(abort, p);
   }
 };
 

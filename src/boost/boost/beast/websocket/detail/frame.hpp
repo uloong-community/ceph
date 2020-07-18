@@ -10,7 +10,6 @@
 #ifndef BOOST_BEAST_WEBSOCKET_DETAIL_FRAME_HPP
 #define BOOST_BEAST_WEBSOCKET_DETAIL_FRAME_HPP
 
-#include <boost/beast/websocket/error.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
 #include <boost/beast/websocket/detail/utf8_checker.hpp>
 #include <boost/beast/core/buffers_suffix.hpp>
@@ -76,7 +75,7 @@ native_to_little_uint32(std::uint32_t v, void* buf)
     p[3] = (v >> 24) & 0xff;
 }
 
-// frame header opcodes
+/** WebSocket frame header opcodes. */
 enum class opcode : std::uint8_t
 {
     cont    = 0,
@@ -111,7 +110,8 @@ struct frame_header
 };
 
 // holds the largest possible frame header
-using fh_buffer = flat_static_buffer<14>;
+using fh_buffer =
+    flat_static_buffer<14>;
 
 // holds the largest possible control frame
 using frame_buffer =
@@ -245,10 +245,8 @@ read_ping(ping_data& data, Buffers const& bs)
 //
 template<class Buffers>
 void
-read_close(
-    close_reason& cr,
-    Buffers const& bs,
-    error_code& ec)
+read_close(close_reason& cr,
+    Buffers const& bs, close_code& code)
 {
     using boost::asio::buffer;
     using boost::asio::buffer_copy;
@@ -259,13 +257,12 @@ read_close(
     if(n == 0)
     {
         cr = close_reason{};
-        ec.assign(0, ec.category());
+        code = close_code::none;
         return;
     }
     if(n == 1)
     {
-        // invalid payload size == 1
-        ec = error::bad_close_size;
+        code = close_code::protocol_error;
         return;
     }
     buffers_suffix<Buffers> cb(bs);
@@ -277,8 +274,7 @@ read_close(
         n -= 2;
         if(! is_valid_close_code(cr.code))
         {
-            // invalid close code
-            ec = error::bad_close_code;
+            code = close_code::protocol_error;
             return;
         }
     }
@@ -289,8 +285,7 @@ read_close(
         if(! check_utf8(
             cr.reason.data(), cr.reason.size()))
         {
-            // not valid utf-8
-            ec = error::bad_close_payload;
+            code = close_code::protocol_error;
             return;
         }
     }
@@ -298,7 +293,7 @@ read_close(
     {
         cr.reason = "";
     }
-    ec.assign(0, ec.category());
+    code = close_code::none;
 }
 
 } // detail

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 #
 #  ceph-lazy : Be efficient, be lazy !
 #

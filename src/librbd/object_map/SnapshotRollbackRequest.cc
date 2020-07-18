@@ -69,7 +69,7 @@ bool SnapshotRollbackRequest::should_complete(int r) {
     finished = Request::should_complete(r);
     break;
   default:
-    ceph_abort();
+    assert(false);
     break;
   }
   return finished;

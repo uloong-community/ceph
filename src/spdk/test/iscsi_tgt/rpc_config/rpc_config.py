@@ -14,7 +14,7 @@ netmask = ('127.0.0.1', '127.0.0.0')
 rpc_param = {
     'target_ip': '127.0.0.1',
     'port': 3260,
-    'initiator_name': 'ANY',
+    'initiator_name': 'ALL',
     'netmask': netmask,
     'lun_total': 3,
     'malloc_bdev_size': 64,
@@ -26,10 +26,7 @@ rpc_param = {
     'chap_mutal': 0,
     'chap_required': 0,
     'chap_auth_group': 0,
-    'header_digest': 0,
-    'data_digest': 0,
-    'trace_flag': 'rpc',
-    'cpumask': 0x1
+    'trace_flag': 'rpc'
 }
 
 
@@ -141,12 +138,9 @@ def verify_scsi_devices_rpc_methods(rpc_py):
     check_output('iscsiadm -m discovery -t st -p {}'.format(rpc_param['target_ip']), shell=True)
     check_output('iscsiadm -m node --login', shell=True)
     name = json.loads(rpc.get_target_nodes())[0]['name']
-    output = rpc.get_iscsi_global_params()
-    jsonvalues = json.loads(output)
-    nodebase = jsonvalues['node_base']
     output = rpc.get_scsi_devices()
     jsonvalues = json.loads(output)
-    verify(jsonvalues[0]['device_name'] == nodebase + ":" + rpc_param['target_name'], 1,
+    verify(jsonvalues[0]['device_name'] == rpc_param['target_name'], 1,
            "device name vaule is {}, expected {}".format(jsonvalues[0]['device_name'], rpc_param['target_name']))
     verify(jsonvalues[0]['id'] == 0, 1,
            "device id value is {}, expected 0".format(jsonvalues[0]['id']))
@@ -164,13 +158,21 @@ def verify_scsi_devices_rpc_methods(rpc_py):
     print "verify_scsi_devices_rpc_methods passed"
 
 
-def create_malloc_bdevs_rpc_methods(rpc_py, rpc_param):
+def verify_luns_rpc_methods(rpc_py, rpc_param):
     rpc = spdk_rpc(rpc_py)
+    output = rpc.get_luns()
+    jsonvalue = json.loads(output)
+    verify(not jsonvalue, 1,
+           "get_luns returned {}, expected empty".format(jsonvalue))
 
     for i in range(1, rpc_param['lun_total'] + 1):
         rpc.construct_malloc_bdev(rpc_param['malloc_bdev_size'], rpc_param['malloc_block_size'])
+        output = rpc.get_luns()
+        jsonvalue = json.loads(output)
+        verify(not jsonvalue, 1,
+               "get_luns returned {}, expected empty".format(jsonvalue))
 
-    print "create_malloc_bdevs_rpc_methods passed"
+    print "verify_luns_rpc_methods passed"
 
 
 def verify_portal_groups_rpc_methods(rpc_py, rpc_param):
@@ -188,7 +190,7 @@ def verify_portal_groups_rpc_methods(rpc_py, rpc_param):
     for idx, value in enumerate(lo_ip):
         # The portal group tag must start at 1
         tag = idx + 1
-        rpc.add_portal_group(tag, "{}:{}@{}".format(value, rpc_param['port'], rpc_param['cpumask']))
+        rpc.add_portal_group(tag, "{}:{}".format(value, rpc_param['port']))
         output = rpc.get_portal_groups()
         jsonvalues = json.loads(output)
         verify(len(jsonvalues) == tag, 1,
@@ -200,8 +202,6 @@ def verify_portal_groups_rpc_methods(rpc_py, rpc_param):
                "host value is {}, expected {}".format(value['portals'][0]['host'], rpc_param['target_ip']))
         verify(value['portals'][0]['port'] == str(rpc_param['port']), 1,
                "port value is {}, expected {}".format(value['portals'][0]['port'], str(rpc_param['port'])))
-        verify(value['portals'][0]['cpumask'] == format(rpc_param['cpumask'], '#x'), 1,
-               "cpumask value is {}, expected {}".format(value['portals'][0]['cpumask'], format(rpc_param['cpumask'], '#x')))
         tag_list.append(value['tag'])
         verify(value['tag'] == idx + 1, 1,
                "tag value is {}, expected {}".format(value['tag'], idx + 1))
@@ -220,8 +220,6 @@ def verify_portal_groups_rpc_methods(rpc_py, rpc_param):
                    "host value is {}, expected {}".format(jvalue['portals'][0]['host'], lo_ip[idx + jidx + 1]))
             verify(jvalue['portals'][0]['port'] == str(rpc_param['port']), 1,
                    "port value is {}, expected {}".format(jvalue['portals'][0]['port'], str(rpc_param['port'])))
-            verify(jvalue['portals'][0]['cpumask'] == format(rpc_param['cpumask'], '#x'), 1,
-                   "cpumask value is {}, expected {}".format(jvalue['portals'][0]['cpumask'], format(rpc_param['cpumask'], '#x')))
             verify(jvalue['tag'] != value or jvalue['tag'] == tag_list[idx + jidx + 1], 1,
                    "tag value is {}, expected {} and not {}".format(jvalue['tag'], tag_list[idx + jidx + 1], value))
 
@@ -280,9 +278,6 @@ def verify_target_nodes_rpc_methods(rpc_py, rpc_param):
     rpc = spdk_rpc(rpc_py)
     portal_tag = '1'
     initiator_tag = '1'
-    output = rpc.get_iscsi_global_params()
-    jsonvalues = json.loads(output)
-    nodebase = jsonvalues['node_base']
     output = rpc.get_target_nodes()
     jsonvalues = json.loads(output)
     verify(not jsonvalues, 1,
@@ -295,18 +290,16 @@ def verify_target_nodes_rpc_methods(rpc_py, rpc_param):
     lun_mapping = "Malloc" + str(rpc_param['lun_total']) + ":0"
     net_mapping = portal_tag + ":" + initiator_tag
     rpc.construct_target_node(rpc_param['target_name'], rpc_param['alias_name'], lun_mapping, net_mapping, rpc_param['queue_depth'],
-                              rpc_param['chap_disable'], rpc_param['chap_mutal'], rpc_param['chap_required'], rpc_param['chap_auth_group'],
-                              "-H", rpc_param['header_digest'], "-D", rpc_param['data_digest'])
+                              rpc_param['chap_disable'], rpc_param['chap_mutal'], rpc_param['chap_required'], rpc_param['chap_auth_group'])
     output = rpc.get_target_nodes()
     jsonvalues = json.loads(output)
     verify(len(jsonvalues) == 1, 1,
            "get_target_nodes returned {} nodes, expected 1".format(len(jsonvalues)))
-    bdev_name = jsonvalues[0]['luns'][0]['bdev_name']
-    verify(bdev_name == "Malloc" + str(rpc_param['lun_total']), 1,
-           "bdev_name value is {}, expected Malloc{}".format(jsonvalues[0]['luns'][0]['bdev_name'], str(rpc_param['lun_total'])))
+    verify(jsonvalues[0]['luns'][0]['name'] == "Malloc" + str(rpc_param['lun_total']), 1,
+           "lun_name value is {}, expected Malloc{}".format(jsonvalues[0]['luns'][0]['name'], str(rpc_param['lun_total'])))
     name = jsonvalues[0]['name']
-    verify(name == nodebase + ":" + rpc_param['target_name'], 1,
-           "target name value is {}, expected {}".format(name, nodebase + ":" + rpc_param['target_name']))
+    verify(name == "iqn.2016-06.io.spdk:" + rpc_param['target_name'], 1,
+           "target name value is {}, expected {}".format(name, "iqn.2016-06.io.spdk:" + rpc_param['target_name']))
     verify(jsonvalues[0]['alias_name'] == rpc_param['alias_name'], 1,
            "target alias_name value is {}, expected {}".format(jsonvalues[0]['alias_name'], rpc_param['alias_name']))
     verify(jsonvalues[0]['luns'][0]['id'] == 0, 1,
@@ -325,18 +318,10 @@ def verify_target_nodes_rpc_methods(rpc_py, rpc_param):
            "chap required value is {}, expected {}".format(jsonvalues[0]['chap_required'], rpc_param['chap_required']))
     verify(jsonvalues[0]['chap_auth_group'] == rpc_param['chap_auth_group'], 1,
            "chap auth group value is {}, expected {}".format(jsonvalues[0]['chap_auth_group'], rpc_param['chap_auth_group']))
-    verify(jsonvalues[0]['header_digest'] == rpc_param['header_digest'], 1,
-           "header digest value is {}, expected {}".format(jsonvalues[0]['header_digest'], rpc_param['header_digest']))
-    verify(jsonvalues[0]['data_digest'] == rpc_param['data_digest'], 1,
-           "data digest value is {}, expected {}".format(jsonvalues[0]['data_digest'], rpc_param['data_digest']))
-    lun_id = '1'
-    rpc.target_node_add_lun(name, bdev_name, "-i", lun_id)
-    output = rpc.get_target_nodes()
-    jsonvalues = json.loads(output)
-    verify(jsonvalues[0]['luns'][1]['bdev_name'] == "Malloc" + str(rpc_param['lun_total']), 1,
-           "bdev_name value is {}, expected Malloc{}".format(jsonvalues[0]['luns'][0]['bdev_name'], str(rpc_param['lun_total'])))
-    verify(jsonvalues[0]['luns'][1]['id'] == 1, 1,
-           "lun id value is {}, expected 1".format(jsonvalues[0]['luns'][1]['id']))
+    output = rpc.get_luns()
+    jsonvalue = json.loads(output)
+    verify(jsonvalue[0]['claimed'] is True, 1,
+           "The claimed value is {}, expected true".format(jsonvalue[0]['claimed']))
 
     rpc.delete_target_node(name)
     output = rpc.get_target_nodes()
@@ -377,8 +362,8 @@ def help_get_interface_ip_list(rpc_py, nic_name):
 def verify_add_delete_ip_address(rpc_py):
     rpc = spdk_rpc(rpc_py)
     nics = json.loads(rpc.get_interfaces())
-    # add ip on up to first 2 nics
-    for x in nics[:2]:
+    # add ip on all nic
+    for x in nics:
         faked_ip = "123.123.{}.{}".format(random.randint(1, 254), random.randint(1, 254))
         rpc.add_ip_address(x["ifc_index"], faked_ip)
         verify(faked_ip in help_get_interface_ip_list(rpc_py, x["name"]), 1,
@@ -437,7 +422,7 @@ if __name__ == "__main__":
         verify_trace_flag_rpc_methods(rpc_py, rpc_param)
         verify_get_interfaces(rpc_py)
         verify_add_delete_ip_address(rpc_py)
-        create_malloc_bdevs_rpc_methods(rpc_py, rpc_param)
+        verify_luns_rpc_methods(rpc_py, rpc_param)
         verify_portal_groups_rpc_methods(rpc_py, rpc_param)
         verify_initiator_groups_rpc_methods(rpc_py, rpc_param)
         verify_target_nodes_rpc_methods(rpc_py, rpc_param)

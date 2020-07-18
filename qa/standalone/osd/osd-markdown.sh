@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 #
 # Copyright (C) 2015 Intel <contact@intel.com.com>
 # Copyright (C) 2014, 2015 Red Hat <contact@redhat.com>

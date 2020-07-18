@@ -26,7 +26,7 @@ public:
 
   EOpen() : LogEvent(EVENT_OPEN) { }
   explicit EOpen(MDLog *mdlog) :
-    LogEvent(EVENT_OPEN) { }
+    LogEvent(EVENT_OPEN), metablob(mdlog) { }
 
   void print(ostream& out) const override {
     out << "EOpen " << metablob << ", " << inos.size() << " open files";

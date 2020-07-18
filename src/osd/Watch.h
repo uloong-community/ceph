@@ -99,10 +99,12 @@ class Notify {
   void unregister_cb();
 public:
 
-  std::ostream& gen_dbg_prefix(std::ostream& out) {
-    return out << "Notify(" << make_pair(cookie, notify_id) << " "
-        << " watchers=" << watchers.size()
-        << ") ";
+  string gen_dbg_prefix() {
+    stringstream ss;
+    ss << "Notify(" << make_pair(cookie, notify_id) << " "
+       << " watchers=" << watchers.size()
+       << ") ";
+    return ss.str();
   }
   void set_self(NotifyRef _self) {
     self = _self;
@@ -165,7 +167,7 @@ class Watch {
   entity_addr_t addr;
 
   bool will_ping;    ///< is client new enough to ping the watch
-  utime_t last_ping; ///< last client ping
+  utime_t last_ping; ///< last cilent ping
 
   entity_name_t entity;
   bool discarded;
@@ -208,7 +210,7 @@ public:
     return entity.num();
   }
 
-  std::ostream& gen_dbg_prefix(std::ostream& out);
+  string gen_dbg_prefix();
   static WatchRef makeWatchRef(
     PrimaryLogPG *pg, OSDService *osd,
     ceph::shared_ptr<ObjectContext> obc, uint32_t timeout, uint64_t cookie, entity_name_t entity, const entity_addr_t &addr);

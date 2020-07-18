@@ -29,31 +29,32 @@ int Driver::kill(const std::string &devname) {
   return r;
 }
 
-int Driver::list(std::map<std::string, DevInfo> *devices) {
+int Driver::list(std::list<std::string> &devs) {
   size_t size = 1024;
-  ggate_drv_info *devs = nullptr;
+  char **devs_ = nullptr;
   int r;
 
   while (size <= 1024 * 1024) {
-    devs = static_cast<ggate_drv_info *>(
-        realloc(static_cast<void *>(devs), size * sizeof(*devs)));
-    r = ggate_drv_list(devs, &size);
+    devs_ = static_cast<char **>(
+        realloc(static_cast<void *>(devs_), size * sizeof(*devs_)));
+    r = ggate_drv_list(devs_, &size);
     if (r != -ERANGE) {
       break;
     }
+    size *= 2;
   }
   if (r < 0) {
     goto free;
   }
 
-  devices->clear();
+  devs.clear();
   for (size_t i = 0; i < size; i++) {
-    auto &dev = devs[i];
-    (*devices)[dev.id] = {dev.name, dev.info};
+    devs.push_back(devs_[i]);
   }
 
+  ggate_drv_list_free(devs_, size);
 free:
-  free(devs);
+  free(devs_);
 
   return r;
 }

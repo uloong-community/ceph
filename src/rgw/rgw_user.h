@@ -37,13 +37,11 @@ struct RGWUID
   void encode(bufferlist& bl) const {
     string s;
     user_id.to_str(s);
-    using ceph::encode;
-    encode(s, bl);
+    ::encode(s, bl);
   }
   void decode(bufferlist::iterator& bl) {
     string s;
-    using ceph::decode;
-    decode(s, bl);
+    ::decode(s, bl);
     user_id.from_str(s);
   }
 };
@@ -180,8 +178,6 @@ struct RGWUserAdminOpState {
   std::string key; // secret key
   int32_t key_type;
 
-  std::set<string> mfa_ids;
-
   // operation attributes
   bool existing_user;
   bool existing_key;
@@ -211,7 +207,6 @@ struct RGWUserAdminOpState {
   bool found_by_uid; 
   bool found_by_email;  
   bool found_by_key;
-  bool mfa_ids_specified;
  
   // req parameters
   bool populated;
@@ -392,11 +387,6 @@ struct RGWUserAdminOpState {
     user_quota_specified = true;
   }
 
-  void set_mfa_ids(const std::set<string>& ids) {
-    mfa_ids = ids;
-    mfa_ids_specified = true;
-  }
-
   bool is_populated() { return populated; }
   bool is_initialized() { return initialized; }
   bool has_existing_user() { return existing_user; }
@@ -433,7 +423,6 @@ struct RGWUserAdminOpState {
   uint32_t get_op_mask() { return op_mask; }
   RGWQuotaInfo& get_bucket_quota() { return bucket_quota; }
   RGWQuotaInfo& get_user_quota() { return user_quota; }
-  set<string>& get_mfa_ids() { return mfa_ids; }
 
   rgw_user& get_user_id() { return user_id; }
   std::string get_subuser() { return subuser; }
@@ -475,7 +464,8 @@ struct RGWUserAdminOpState {
     int sub_buf_size = RAND_SUBUSER_LEN + 1;
     char sub_buf[RAND_SUBUSER_LEN + 1];
 
-    gen_rand_alphanumeric_upper(g_ceph_context, sub_buf, sub_buf_size);
+    if (gen_rand_alphanumeric_upper(g_ceph_context, sub_buf, sub_buf_size) < 0)
+      return "";
 
     rand_suffix = sub_buf;
     if (rand_suffix.empty())
@@ -533,7 +523,6 @@ struct RGWUserAdminOpState {
     found_by_uid = false;
     found_by_email = false;
     found_by_key = false;
-    mfa_ids_specified = false;
   }
 };
 
@@ -704,7 +693,7 @@ public:
   friend class RGWUserCapPool;
 };
 
-/* Wrappers for admin API functionality */
+/* Wrapers for admin API functionality */
 
 class RGWUserAdminOp_User
 {

@@ -34,7 +34,8 @@
 #ifndef SPDK_INTERNAL_COPY_ENGINE_H
 #define SPDK_INTERNAL_COPY_ENGINE_H
 
-#include "spdk/stdinc.h"
+#include <stdio.h>
+#include <stdint.h>
 
 #include "spdk/copy_engine.h"
 #include "spdk/queue.h"
@@ -45,11 +46,11 @@ struct spdk_copy_task {
 };
 
 struct spdk_copy_engine {
-	int	(*copy)(void *cb_arg, struct spdk_io_channel *ch, void *dst, void *src,
+	int64_t	(*copy)(void *cb_arg, struct spdk_io_channel *ch, void *dst, void *src,
 			uint64_t nbytes, spdk_copy_completion_cb cb);
-	int	(*fill)(void *cb_arg, struct spdk_io_channel *ch, void *dst, uint8_t fill,
+	int64_t	(*fill)(void *cb_arg, struct spdk_io_channel *ch, void *dst, uint8_t fill,
 			uint64_t nbytes, spdk_copy_completion_cb cb);
-	struct spdk_io_channel *(*get_io_channel)(void);
+	struct spdk_io_channel *(*get_io_channel)(uint32_t priority);
 };
 
 struct spdk_copy_module_if {
@@ -65,7 +66,7 @@ struct spdk_copy_module_if {
 	 *
 	 *  Modules are not required to define this function.
 	 */
-	void	(*module_fini)(void *ctx);
+	void	(*module_fini)(void);
 
 	/** Function called to return a text string representing the
 	 *   module's configuration options for inclusion in an

@@ -57,13 +57,13 @@
     try {					\
       if (failed) {				\
 	r = cleanup();				\
-	ceph_assert(r == 0);				\
+	assert(r == 0);				\
       }						\
       { x }					\
       out:					\
       complete_inject_failure();		\
       return r;					\
-    } catch (RetryException&) {			\
+    } catch (RetryException) {			\
       failed = true;				\
     } catch (...) {				\
       ceph_abort();				\

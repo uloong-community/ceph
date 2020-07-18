@@ -92,7 +92,7 @@ void LogMonitor::update_from_paxos(bool *need_bootstrap)
     assert(latest_bl.length() != 0);
     dout(7) << __func__ << " loading summary e" << latest_full << dendl;
     bufferlist::iterator p = latest_bl.begin();
-    decode(summary, p);
+    ::decode(summary, p);
     dout(7) << __func__ << " loaded summary e" << summary.version << dendl;
   }
 
@@ -105,7 +105,7 @@ void LogMonitor::update_from_paxos(bool *need_bootstrap)
 
     bufferlist::iterator p = bl.begin();
     __u8 v;
-    decode(v, p);
+    ::decode(v, p);
     while (!p.end()) {
       LogEntry le;
       le.decode(p);
@@ -185,7 +185,7 @@ void LogMonitor::update_from_paxos(bool *need_bootstrap)
              << "' logging " << p->second.length() << " bytes" << dendl;
     string log_file = channels.get_log_file(p->first);
 
-    int fd = ::open(log_file.c_str(), O_WRONLY|O_APPEND|O_CREAT, 0600);
+    int fd = ::open(log_file.c_str(), O_WRONLY|O_APPEND|O_CREAT|O_CLOEXEC, 0600);
     if (fd < 0) {
       int err = -errno;
       dout(1) << "unable to write to '" << log_file << "' for channel '"
@@ -216,7 +216,7 @@ void LogMonitor::encode_pending(MonitorDBStore::TransactionRef t)
   bufferlist bl;
   dout(10) << __func__ << " v" << version << dendl;
   __u8 v = 1;
-  encode(v, bl);
+  ::encode(v, bl);
   multimap<utime_t,LogEntry>::iterator p;
   for (p = pending_log.begin(); p != pending_log.end(); ++p)
     p->second.encode(bl, mon->get_quorum_con_features());
@@ -231,13 +231,13 @@ void LogMonitor::encode_full(MonitorDBStore::TransactionRef t)
   assert(get_last_committed() == summary.version);
 
   bufferlist summary_bl;
-  encode(summary, summary_bl, mon->get_quorum_con_features());
+  ::encode(summary, summary_bl, mon->get_quorum_con_features());
 
   put_version_full(t, summary.version, summary_bl);
   put_version_latest_full(t, summary.version);
 }
 
-version_t LogMonitor::get_trim_to() const
+version_t LogMonitor::get_trim_to()
 {
   if (!mon->is_leader())
     return 0;
@@ -382,7 +382,7 @@ bool LogMonitor::preprocess_command(MonOpRequestRef op)
   bufferlist rdata;
   stringstream ss;
 
-  cmdmap_t cmdmap;
+  map<string, cmd_vartype> cmdmap;
   if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
     string rs = ss.str();
     mon->reply_command(op, -EINVAL, rs, get_last_committed());
@@ -428,57 +428,29 @@ bool LogMonitor::preprocess_command(MonOpRequestRef op)
 
     // We'll apply this twice, once while counting out lines
     // and once while outputting them.
-    auto match = [level](const LogEntry &entry) {
-      return entry.prio >= level;
+    auto match = [level, channel](const LogEntry &entry) {
+      return entry.prio >= level && (entry.channel == channel || channel == "*");
     };
 
+    auto rp = summary.tail.rbegin();
+    for (; num > 0 && rp != summary.tail.rend(); ++rp) {
+      if (match(*rp)) {
+        num--;
+      }
+    }
+    if (rp == summary.tail.rend()) {
+      --rp;
+    }
     ostringstream ss;
-    if (channel == "*") {
-      list<LogEntry> full_tail;
-      summary.build_ordered_tail(&full_tail);
-      derr << "full " << full_tail << dendl;
-      auto rp = full_tail.rbegin();
-      for (; num > 0 && rp != full_tail.rend(); ++rp) {
-	if (match(*rp)) {
-	  num--;
-	}
+    for (; rp != summary.tail.rbegin(); --rp) {
+      if (!match(*rp)) {
+        continue;
       }
-      if (rp == full_tail.rend()) {
-	--rp;
-      }
-      for (; rp != full_tail.rbegin(); --rp) {
-	if (!match(*rp)) {
-	  continue;
-	}
-	if (f) {
-	  f->dump_object("entry", *rp);
-	} else {
-	  ss << *rp << "\n";
-	}
-      }
-    } else {
-      derr << "bar" << dendl;
-      auto p = summary.tail_by_channel.find(channel);
-      if (p != summary.tail_by_channel.end()) {
-	auto rp = p->second.rbegin();
-	for (; num > 0 && rp != p->second.rend(); ++rp) {
-	  if (match(rp->second)) {
-	    num--;
-	  }
-	}
-	if (rp == p->second.rend()) {
-	  --rp;
-	}
-	for (; rp != p->second.rbegin(); --rp) {
-	  if (!match(rp->second)) {
-	    continue;
-	  }
-	  if (f) {
-	    f->dump_object("entry", rp->second);
-	  } else {
-	    ss << rp->second << "\n";
-	  }
-	}
+
+      if (f) {
+	f->dump_object("entry", *rp);
+      } else {
+	ss << *rp << "\n";
       }
     }
     if (f) {
@@ -507,7 +479,7 @@ bool LogMonitor::prepare_command(MonOpRequestRef op)
   string rs;
   int err = -EINVAL;
 
-  cmdmap_t cmdmap;
+  map<string, cmd_vartype> cmdmap;
   if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
     // ss has reason for failure
     string rs = ss.str();
@@ -591,7 +563,12 @@ void LogMonitor::check_sub(Subscription *s)
 
   if (s->next == 0) { 
     /* First timer, heh? */
-    _create_sub_incremental(mlog, sub_level, get_last_committed());
+    bool ret = _create_sub_summary(mlog, sub_level);
+    if (!ret) {
+      dout(1) << __func__ << " ret = " << ret << dendl;
+      mlog->put();
+      return;
+    }
   } else {
     /* let us send you an incremental log... */
     _create_sub_incremental(mlog, sub_level, s->next);
@@ -610,6 +587,37 @@ void LogMonitor::check_sub(Subscription *s)
     mon->session_map.remove_sub(s);
   else
     s->next = summary_version+1;
+}
+
+/**
+ * Create a log message containing only the last message in the summary.
+ *
+ * @param mlog	Log message we'll send to the client.
+ * @param level Maximum log level the client is interested in.
+ * @return	'true' if we consider we successfully populated @mlog;
+ *		'false' otherwise.
+ */
+bool LogMonitor::_create_sub_summary(MLog *mlog, int level)
+{
+  dout(10) << __func__ << dendl;
+
+  assert(mlog != NULL);
+
+  if (!summary.tail.size())
+    return false;
+
+  list<LogEntry>::reverse_iterator it = summary.tail.rbegin();
+  for (; it != summary.tail.rend(); ++it) {
+    LogEntry e = *it;
+    if (e.prio < level)
+      continue;
+
+    mlog->entries.push_back(e);
+    mlog->version = summary.version;
+    break;
+  }
+
+  return true;
 }
 
 /**
@@ -646,7 +654,7 @@ void LogMonitor::_create_sub_incremental(MLog *mlog, int level, version_t sv)
     assert(bl.length());
     bufferlist::iterator p = bl.begin();
     __u8 v;
-    decode(v,p);
+    ::decode(v,p);
     while (!p.end()) {
       LogEntry le;
       le.decode(p);

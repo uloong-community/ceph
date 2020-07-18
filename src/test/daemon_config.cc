@@ -40,15 +40,15 @@ TEST(DaemonConfig, SimpleSet) {
   ret = g_ceph_context->_conf->get_val("log_graylog_port", &tmp, sizeof(buf));
   ASSERT_EQ(0, ret);
   ASSERT_EQ(string("21"), string(buf));
-  g_ceph_context->_conf->rm_val("log_graylog_port");
 }
 
 TEST(DaemonConfig, Substitution) {
   int ret;
-  g_conf->_clear_safe_to_start_threads();
+  ret = g_ceph_context->_conf->set_val("internal_safe_to_start_threads", "false");
+  ASSERT_EQ(0, ret);
   ret = g_ceph_context->_conf->set_val("host", "foo");
   ASSERT_EQ(0, ret);
-  ret = g_ceph_context->_conf->set_val("public_network", "bar$host.baz");
+  ret = g_ceph_context->_conf->set_val("public_network", "bar$host.baz", false);
   ASSERT_EQ(0, ret);
   g_ceph_context->_conf->apply_changes(NULL);
   char buf[128];
@@ -61,10 +61,11 @@ TEST(DaemonConfig, Substitution) {
 
 TEST(DaemonConfig, SubstitutionTrailing) {
   int ret;
-  g_conf->_clear_safe_to_start_threads();
+  ret = g_ceph_context->_conf->set_val("internal_safe_to_start_threads", "false");
+  ASSERT_EQ(0, ret);
   ret = g_ceph_context->_conf->set_val("host", "foo");
   ASSERT_EQ(0, ret);
-  ret = g_ceph_context->_conf->set_val("public_network", "bar$host");
+  ret = g_ceph_context->_conf->set_val("public_network", "bar$host", false);
   ASSERT_EQ(0, ret);
   g_ceph_context->_conf->apply_changes(NULL);
   char buf[128];
@@ -77,10 +78,11 @@ TEST(DaemonConfig, SubstitutionTrailing) {
 
 TEST(DaemonConfig, SubstitutionBraces) {
   int ret;
-  g_conf->_clear_safe_to_start_threads();
+  ret = g_ceph_context->_conf->set_val("internal_safe_to_start_threads", "false");
+  ASSERT_EQ(0, ret);
   ret = g_ceph_context->_conf->set_val("host", "foo");
   ASSERT_EQ(0, ret);
-  ret = g_ceph_context->_conf->set_val("public_network", "bar${host}baz");
+  ret = g_ceph_context->_conf->set_val("public_network", "bar${host}baz", false);
   ASSERT_EQ(0, ret);
   g_ceph_context->_conf->apply_changes(NULL);
   char buf[128];
@@ -92,10 +94,11 @@ TEST(DaemonConfig, SubstitutionBraces) {
 }
 TEST(DaemonConfig, SubstitutionBracesTrailing) {
   int ret;
-  g_conf->_clear_safe_to_start_threads();
+  ret = g_ceph_context->_conf->set_val("internal_safe_to_start_threads", "false");
+  ASSERT_EQ(0, ret);
   ret = g_ceph_context->_conf->set_val("host", "foo");
   ASSERT_EQ(0, ret);
-  ret = g_ceph_context->_conf->set_val("public_network", "bar${host}");
+  ret = g_ceph_context->_conf->set_val("public_network", "bar${host}", false);
   ASSERT_EQ(0, ret);
   g_ceph_context->_conf->apply_changes(NULL);
   char buf[128];
@@ -109,9 +112,9 @@ TEST(DaemonConfig, SubstitutionBracesTrailing) {
 // config: variable substitution happen only once http://tracker.ceph.com/issues/7103
 TEST(DaemonConfig, SubstitutionMultiple) {
   int ret;
-  ret = g_ceph_context->_conf->set_val("mon_host", "localhost");
+  ret = g_ceph_context->_conf->set_val("mon_host", "localhost", false);
   ASSERT_EQ(0, ret);
-  ret = g_ceph_context->_conf->set_val("keyring", "$mon_host/$cluster.keyring,$mon_host/$cluster.mon.keyring");
+  ret = g_ceph_context->_conf->set_val("keyring", "$mon_host/$cluster.keyring,$mon_host/$cluster.mon.keyring", false);
   ASSERT_EQ(0, ret);
   g_ceph_context->_conf->apply_changes(NULL);
   char buf[512];
@@ -124,11 +127,12 @@ TEST(DaemonConfig, SubstitutionMultiple) {
 }
 
 TEST(DaemonConfig, ArgV) {
-  g_conf->_clear_safe_to_start_threads();
+  ASSERT_EQ(0, g_ceph_context->_conf->set_val("internal_safe_to_start_threads",
+				       "false"));
 
   int ret;
   const char *argv[] = { "foo", "--log-graylog-port", "22",
-			 "--key", "my-key", NULL };
+			 "--keyfile", "/tmp/my-keyfile", NULL };
   size_t argc = (sizeof(argv) / sizeof(argv[0])) - 1;
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
@@ -138,16 +142,17 @@ TEST(DaemonConfig, ArgV) {
   char buf[128];
   char *tmp = buf;
   memset(buf, 0, sizeof(buf));
-  ret = g_ceph_context->_conf->get_val("key", &tmp, sizeof(buf));
+  ret = g_ceph_context->_conf->get_val("keyfile", &tmp, sizeof(buf));
   ASSERT_EQ(0, ret);
-  ASSERT_EQ(string("my-key"), string(buf));
+  ASSERT_EQ(string("/tmp/my-keyfile"), string(buf));
 
   memset(buf, 0, sizeof(buf));
   ret = g_ceph_context->_conf->get_val("log_graylog_port", &tmp, sizeof(buf));
   ASSERT_EQ(0, ret);
   ASSERT_EQ(string("22"), string(buf));
 
-  g_conf->set_safe_to_start_threads();
+  ASSERT_EQ(0, g_ceph_context->_conf->set_val("internal_safe_to_start_threads",
+				       "true"));
 }
 
 TEST(DaemonConfig, InjectArgs) {
@@ -312,12 +317,13 @@ TEST(DaemonConfig, InjectArgsLogfile) {
 
 TEST(DaemonConfig, ThreadSafety1) {
   int ret;
-  // Verify that we can't change this, since safe_to_start_threads has
+  // Verify that we can't change this, since internal_safe_to_start_threads has
   // been set.
   ret = g_ceph_context->_conf->set_val("osd_data", "");
   ASSERT_EQ(-ENOSYS, ret);
 
-  g_conf->_clear_safe_to_start_threads();
+  ASSERT_EQ(0, g_ceph_context->_conf->set_val("internal_safe_to_start_threads",
+				       "false"));
 
   // Ok, now we can change this. Since this is just a test, and there are no
   // OSD threads running, we know changing osd_data won't actually blow up the
@@ -332,7 +338,8 @@ TEST(DaemonConfig, ThreadSafety1) {
   ASSERT_EQ(0, ret);
   ASSERT_EQ(string("/tmp/crazydata"), string(buf));
 
-  g_conf->_clear_safe_to_start_threads();
+  ASSERT_EQ(0, g_ceph_context->_conf->set_val("internal_safe_to_start_threads",
+				       "false"));
   ASSERT_EQ(0, ret);
 }
 
@@ -349,8 +356,6 @@ TEST(DaemonConfig, InvalidIntegers) {
     int ret = g_ceph_context->_conf->set_val("log_graylog_port", str);
     ASSERT_EQ(-EINVAL, ret);
   }
-
-  g_ceph_context->_conf->rm_val("log_graylog_port");
 }
 
 TEST(DaemonConfig, InvalidFloats) {

@@ -8,20 +8,13 @@
 #include <iostream>
 #include <boost/pool/pool_alloc.hpp>
 #include <boost/thread.hpp>
-#if defined(BOOST_MSVC) && (BOOST_MSVC <= 1600)
+#if defined(BOOST_MSVC) && (BOOST_MSVC == 1400)
 #pragma warning(push)
-#pragma warning(disable: 4244)
-// ..\..\boost/random/uniform_int_distribution.hpp(171) :
-//   warning C4127: conditional expression is constant
-#pragma warning(disable: 4127)
-// ..\..\boost/random/detail/polynomial.hpp(315) :
-//   warning C4267: 'argument' : conversion from 'size_t'
-//   to 'int', possible loss of data
-#pragma warning(disable: 4267)
+#pragma warning(disable:4244)
 #endif
 #include <boost/random/mersenne_twister.hpp>
 #include <boost/random/uniform_int_distribution.hpp>
-#if defined(BOOST_MSVC) && (BOOST_MSVC <= 1600)
+#if defined(BOOST_MSVC) && (BOOST_MSVC == 1400)
 #pragma warning(pop)
 #endif
 
@@ -34,7 +27,7 @@ void run_tests()
    for(int i = 0; i < 100; ++i)
       l.push_back(i);
 
-   for(int i = 0; i < 20000; ++i)
+   for(int i = 0; i < 100000; ++i)
    {
       int val = dist(gen);
       if(val < 0)
@@ -42,7 +35,7 @@ void run_tests()
          while(val && l.size())
          {
             l.pop_back();
-            ++val;
+            ++i;
          }
       }
       else

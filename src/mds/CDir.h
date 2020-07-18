@@ -22,7 +22,7 @@
 #include <map>
 #include <set>
 #include <string>
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "common/DecayCounter.h"
 #include "common/bloom_filter.hpp"
@@ -73,26 +73,25 @@ public:
   }
 
   // -- state --
-  static const unsigned STATE_COMPLETE =      (1<< 0);   // the complete contents are in cache
-  static const unsigned STATE_FROZENTREE =    (1<< 1);   // root of tree (bounded by exports)
-  static const unsigned STATE_FREEZINGTREE =  (1<< 2);   // in process of freezing
-  static const unsigned STATE_FROZENDIR =     (1<< 3);
-  static const unsigned STATE_FREEZINGDIR =   (1<< 4);
-  static const unsigned STATE_COMMITTING =    (1<< 5);   // mid-commit
-  static const unsigned STATE_FETCHING =      (1<< 6);   // currenting fetching
-  static const unsigned STATE_CREATING =      (1<< 7);
-  static const unsigned STATE_IMPORTBOUND =   (1<< 8);
-  static const unsigned STATE_EXPORTBOUND =   (1<< 9);
-  static const unsigned STATE_EXPORTING =     (1<<10);
-  static const unsigned STATE_IMPORTING =     (1<<11);
-  static const unsigned STATE_FRAGMENTING =   (1<<12);
-  static const unsigned STATE_STICKY =        (1<<13);  // sticky pin due to inode stickydirs
-  static const unsigned STATE_DNPINNEDFRAG =  (1<<14);  // dir is refragmenting
-  static const unsigned STATE_ASSIMRSTAT =    (1<<15);  // assimilating inode->frag rstats
-  static const unsigned STATE_DIRTYDFT =      (1<<16);  // dirty dirfragtree
-  static const unsigned STATE_BADFRAG =       (1<<17);  // bad dirfrag
-  static const unsigned STATE_TRACKEDBYOFT =  (1<<18);  // tracked by open file table
-  static const unsigned STATE_AUXSUBTREE =    (1<<19);  // no subtree merge
+  static const unsigned STATE_COMPLETE =      (1<< 1);   // the complete contents are in cache
+  static const unsigned STATE_FROZENTREE =    (1<< 2);   // root of tree (bounded by exports)
+  static const unsigned STATE_FREEZINGTREE =  (1<< 3);   // in process of freezing 
+  static const unsigned STATE_FROZENDIR =     (1<< 4);
+  static const unsigned STATE_FREEZINGDIR =   (1<< 5);
+  static const unsigned STATE_COMMITTING =    (1<< 6);   // mid-commit
+  static const unsigned STATE_FETCHING =      (1<< 7);   // currenting fetching
+  static const unsigned STATE_CREATING =      (1<< 8);
+  static const unsigned STATE_IMPORTBOUND =   (1<<10);
+  static const unsigned STATE_EXPORTBOUND =   (1<<11);
+  static const unsigned STATE_EXPORTING =     (1<<12);
+  static const unsigned STATE_IMPORTING =     (1<<13);
+  static const unsigned STATE_FRAGMENTING =   (1<<14);
+  static const unsigned STATE_STICKY =        (1<<15);  // sticky pin due to inode stickydirs
+  static const unsigned STATE_DNPINNEDFRAG =  (1<<16);  // dir is refragmenting
+  static const unsigned STATE_ASSIMRSTAT =    (1<<17);  // assimilating inode->frag rstats
+  static const unsigned STATE_DIRTYDFT =      (1<<18);  // dirty dirfragtree
+  static const unsigned STATE_BADFRAG =       (1<<19);  // bad dirfrag
+  static const unsigned STATE_AUXSUBTREE =    (1<<20);  // no subtree merge
 
   // common states
   static const unsigned STATE_CLEAN =  0;
@@ -103,22 +102,18 @@ public:
   (STATE_COMPLETE|STATE_DIRTY|STATE_DIRTYDFT|STATE_BADFRAG);
   static const unsigned MASK_STATE_IMPORT_KEPT = 
   (						  
-   STATE_IMPORTING |
-   STATE_IMPORTBOUND |
-   STATE_EXPORTBOUND |
-   STATE_FROZENTREE |
-   STATE_STICKY |
-   STATE_TRACKEDBYOFT);
+   STATE_IMPORTING
+   |STATE_IMPORTBOUND|STATE_EXPORTBOUND
+   |STATE_FROZENTREE
+   |STATE_STICKY);
   static const unsigned MASK_STATE_EXPORT_KEPT = 
-  (STATE_EXPORTING |
-   STATE_IMPORTBOUND |
-   STATE_EXPORTBOUND |
-   STATE_FROZENTREE |
-   STATE_FROZENDIR |
-   STATE_STICKY |
-   STATE_TRACKEDBYOFT);
+  (STATE_EXPORTING
+   |STATE_IMPORTBOUND|STATE_EXPORTBOUND
+   |STATE_FROZENTREE
+   |STATE_FROZENDIR
+   |STATE_STICKY);
   static const unsigned MASK_STATE_FRAGMENT_KEPT = 
-  (STATE_DIRTY |
+  (STATE_DIRTY|
    STATE_EXPORTBOUND |
    STATE_IMPORTBOUND |
    STATE_AUXSUBTREE |
@@ -145,18 +140,8 @@ public:
   static const uint64_t WAIT_ATFREEZEROOT = (WAIT_UNFREEZE);
   static const uint64_t WAIT_ATSUBTREEROOT = (WAIT_SINGLEAUTH);
 
-  // -- dump flags --
-  static const int DUMP_PATH             = (1 << 0);
-  static const int DUMP_DIRFRAG          = (1 << 1);
-  static const int DUMP_SNAPID_FIRST     = (1 << 2);
-  static const int DUMP_VERSIONS         = (1 << 3);
-  static const int DUMP_REP              = (1 << 4);
-  static const int DUMP_DIR_AUTH         = (1 << 5);
-  static const int DUMP_STATES           = (1 << 6);
-  static const int DUMP_MDS_CACHE_OBJECT = (1 << 7);
-  static const int DUMP_ITEMS            = (1 << 8);
-  static const int DUMP_ALL              = (-1);
-  static const int DUMP_DEFAULT          = DUMP_ALL & (~DUMP_ITEMS); 
+
+
 
  public:
   // context
@@ -359,8 +344,6 @@ protected:
 
   int num_dirty;
 
-  int num_inodes_with_caps = 0;
-
   // state
   version_t committing_version;
   version_t committed_version;
@@ -384,7 +367,7 @@ protected:
   dirfrag_load_vec_t pop_auth_subtree;
   dirfrag_load_vec_t pop_auth_subtree_nested;
  
-  mono_time last_popularity_sample;
+  utime_t last_popularity_sample;
 
   load_spread_t pop_spread;
 
@@ -455,25 +438,23 @@ protected:
     return num_dirty;
   }
 
-  void adjust_num_inodes_with_caps(int d);
-
   int64_t get_frag_size() const {
     return get_projected_fnode()->fragstat.size();
   }
 
   // -- dentries and inodes --
  public:
-  CDentry* lookup_exact_snap(std::string_view dname, snapid_t last);
-  CDentry* lookup(std::string_view n, snapid_t snap=CEPH_NOSNAP);
+  CDentry* lookup_exact_snap(boost::string_view dname, snapid_t last);
+  CDentry* lookup(boost::string_view n, snapid_t snap=CEPH_NOSNAP);
   CDentry* lookup(const char *n, snapid_t snap=CEPH_NOSNAP) {
-    return lookup(std::string_view(n), snap);
+    return lookup(boost::string_view(n), snap);
   }
 
-  CDentry* add_null_dentry(std::string_view dname,
+  CDentry* add_null_dentry(boost::string_view dname,
 			   snapid_t first=2, snapid_t last=CEPH_NOSNAP);
-  CDentry* add_primary_dentry(std::string_view dname, CInode *in,
+  CDentry* add_primary_dentry(boost::string_view dname, CInode *in,
 			      snapid_t first=2, snapid_t last=CEPH_NOSNAP);
-  CDentry* add_remote_dentry(std::string_view dname, inodeno_t ino, unsigned char d_type,
+  CDentry* add_remote_dentry(boost::string_view dname, inodeno_t ino, unsigned char d_type,
 			     snapid_t first=2, snapid_t last=CEPH_NOSNAP);
   void remove_dentry( CDentry *dn );         // delete dentry
   void link_remote_inode( CDentry *dn, inodeno_t ino, unsigned char d_type);
@@ -483,7 +464,7 @@ protected:
   void try_remove_unlinked_dn(CDentry *dn);
 
   void add_to_bloom(CDentry *dn);
-  bool is_in_bloom(std::string_view name);
+  bool is_in_bloom(boost::string_view name);
   bool has_bloom() { return (bloom ? true : false); }
   void remove_bloom() {
     bloom.reset();
@@ -532,7 +513,7 @@ private:
  public:
   mds_authority_t authority() const override;
   mds_authority_t get_dir_auth() const { return dir_auth; }
-  void set_dir_auth(const mds_authority_t &a);
+  void set_dir_auth(mds_authority_t a);
   void set_dir_auth(mds_rank_t a) { set_dir_auth(mds_authority_t(a, CDIR_AUTH_UNKNOWN)); }
   bool is_ambiguous_dir_auth() const {
     return dir_auth.second != CDIR_AUTH_UNKNOWN;
@@ -571,31 +552,31 @@ private:
     if (is_auth()) 
       get_dist_spec(dist, whoami);
 
-    encode(frag, bl);
-    encode(auth, bl);
-    encode(dist, bl);
+    ::encode(frag, bl);
+    ::encode(auth, bl);
+    ::encode(dist, bl);
   }
 
   void _encode_base(bufferlist& bl) {
-    encode(first, bl);
-    encode(fnode, bl);
-    encode(dir_rep, bl);
-    encode(dir_rep_by, bl);
+    ::encode(first, bl);
+    ::encode(fnode, bl);
+    ::encode(dir_rep, bl);
+    ::encode(dir_rep_by, bl);
   }
   void _decode_base(bufferlist::iterator& p) {
-    decode(first, p);
-    decode(fnode, p);
-    decode(dir_rep, p);
-    decode(dir_rep_by, p);
+    ::decode(first, p);
+    ::decode(fnode, p);
+    ::decode(dir_rep, p);
+    ::decode(dir_rep_by, p);
   }
   void encode_replica(mds_rank_t who, bufferlist& bl) {
     __u32 nonce = add_replica(who);
-    encode(nonce, bl);
+    ::encode(nonce, bl);
     _encode_base(bl);
   }
   void decode_replica(bufferlist::iterator& p) {
     __u32 nonce;
-    decode(nonce, p);
+    ::decode(nonce, p);
     replica_nonce = nonce;
     _decode_base(p);
   }
@@ -619,7 +600,7 @@ private:
     return file_object_t(ino(), frag);
   }
   void fetch(MDSInternalContextBase *c, bool ignore_authpinnability=false);
-  void fetch(MDSInternalContextBase *c, std::string_view want_dn, bool ignore_authpinnability=false);
+  void fetch(MDSInternalContextBase *c, boost::string_view want_dn, bool ignore_authpinnability=false);
   void fetch(MDSInternalContextBase *c, const std::set<dentry_key_t>& keys);
 protected:
   mempool::mds_co::compact_set<mempool::mds_co::string> wanted_items;
@@ -629,8 +610,8 @@ protected:
     bufferlist& hdrbl, std::map<std::string, bufferlist>& omap,
     MDSInternalContextBase *fin);
   CDentry *_load_dentry(
-      std::string_view key,
-      std::string_view dname,
+      boost::string_view key,
+      boost::string_view dname,
       snapid_t last,
       bufferlist &bl,
       int pos,
@@ -645,7 +626,7 @@ protected:
   /**
    * Go bad due to a damaged dentry (register with damagetable and go BADFRAG)
    */
-  void go_bad_dentry(snapid_t last, std::string_view dname);
+  void go_bad_dentry(snapid_t last, boost::string_view dname);
 
   /**
    * Go bad due to a damaged header (register with damagetable and go BADFRAG)
@@ -695,11 +676,11 @@ protected:
   mempool::mds_co::compact_map< string_snap_t, mempool::mds_co::list<MDSInternalContextBase*> > waiting_on_dentry; // FIXME string_snap_t not in mempool
 
 public:
-  bool is_waiting_for_dentry(std::string_view dname, snapid_t snap) {
+  bool is_waiting_for_dentry(boost::string_view dname, snapid_t snap) {
     return waiting_on_dentry.count(string_snap_t(dname, snap));
   }
-  void add_dentry_waiter(std::string_view dentry, snapid_t snap, MDSInternalContextBase *c);
-  void take_dentry_waiting(std::string_view dentry, snapid_t first, snapid_t last, std::list<MDSInternalContextBase*>& ls);
+  void add_dentry_waiter(boost::string_view dentry, snapid_t snap, MDSInternalContextBase *c);
+  void take_dentry_waiting(boost::string_view dentry, snapid_t first, snapid_t last, std::list<MDSInternalContextBase*>& ls);
   void take_sub_waiting(std::list<MDSInternalContextBase*>& ls);  // dentry or ino
 
   void add_waiter(uint64_t mask, MDSInternalContextBase *c) override;
@@ -714,7 +695,6 @@ public:
     put(PIN_TEMPEXPORTING);
   }
   void decode_import(bufferlist::iterator& blp, utime_t now, LogSegment *ls);
-  void abort_import(utime_t now);
 
   // -- auth pins --
   bool can_auth_pin(int *err_ret=nullptr) const override;
@@ -749,6 +729,7 @@ public:
   }
   bool is_freezing_tree_root() const { return state & STATE_FREEZINGTREE; }
   bool is_freezing_dir() const { return state & STATE_FREEZINGDIR; }
+  CDir *get_freezing_tree_root();
 
   bool is_frozen() const override { return is_frozen_dir() || is_frozen_tree(); }
   bool is_frozen_tree() const {
@@ -758,6 +739,7 @@ public:
   }
   bool is_frozen_tree_root() const { return state & STATE_FROZENTREE; }
   bool is_frozen_dir() const { return state & STATE_FROZENDIR; }
+  CDir *get_frozen_tree_root();
   
   bool is_freezeable(bool freezing=false) const {
     // no nested auth pins.
@@ -781,12 +763,9 @@ public:
     return true;
   }
 
-  CDir *get_frozen_tree_root();
-
-
   ostream& print_db_line_prefix(ostream& out) override;
   void print(ostream& out) override;
-  void dump(Formatter *f, int flags = DUMP_DEFAULT) const;
+  void dump(Formatter *f) const;
   void dump_load(Formatter *f, utime_t now, const DecayRate& rate);
 };
 

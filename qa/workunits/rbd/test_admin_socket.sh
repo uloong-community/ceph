@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-set -ex
+#!/bin/bash -ex
 
 TMPDIR=/tmp/rbd_test_admin_socket$$
 mkdir $TMPDIR

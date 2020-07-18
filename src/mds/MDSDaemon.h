@@ -15,7 +15,7 @@
 #ifndef CEPH_MDS_H
 #define CEPH_MDS_H
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "common/LogClient.h"
 #include "common/Mutex.h"
@@ -29,7 +29,7 @@
 #include "MDSMap.h"
 #include "MDSRank.h"
 
-#define CEPH_MDS_PROTOCOL    33 /* cluster internal */
+#define CEPH_MDS_PROTOCOL    31 /* cluster internal */
 
 class AuthAuthorizeHandlerRegistry;
 class Message;
@@ -74,7 +74,7 @@ class MDSDaemon : public Dispatcher, public md_config_obs_t {
   MDSRankDispatcher *mds_rank;
 
  public:
-  MDSDaemon(std::string_view n, Messenger *m, MonClient *mc);
+  MDSDaemon(boost::string_view n, Messenger *m, MonClient *mc);
   ~MDSDaemon() override;
   int orig_argc;
   const char **orig_argv;
@@ -123,8 +123,8 @@ class MDSDaemon : public Dispatcher, public md_config_obs_t {
   void set_up_admin_socket();
   void clean_up_admin_socket();
   void check_ops_in_flight(); // send off any slow ops to monitor
-  bool asok_command(std::string_view command, const cmdmap_t& cmdmap,
-		    std::string_view format, ostream& ss);
+  bool asok_command(string command, cmdmap_t& cmdmap, string format,
+		    ostream& ss);
 
   void dump_status(Formatter *f);
 
@@ -153,7 +153,7 @@ protected:
   // special message types
   friend class C_MDS_Send_Command_Reply;
   static void send_command_reply(MCommand *m, MDSRank* mds_rank, int r,
-				 bufferlist outbl, std::string_view outs);
+				 bufferlist outbl, boost::string_view outs);
   int _handle_command(
       const cmdmap_t &cmdmap,
       MCommand *m,

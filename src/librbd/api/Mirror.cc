@@ -82,7 +82,7 @@ struct C_ImageGetInfo : public Context {
   Context *on_finish;
 
   cls::rbd::MirrorImage mirror_image;
-  mirror::PromotionState promotion_state = mirror::PROMOTION_STATE_PRIMARY;
+  mirror::PromotionState promotion_state;
 
   C_ImageGetInfo(mirror_image_info_t *mirror_image_info, Context *on_finish)
     : mirror_image_info(mirror_image_info), on_finish(on_finish) {
@@ -408,9 +408,13 @@ int Mirror<I>::image_resync(I *ictx) {
 
 template <typename I>
 void Mirror<I>::image_get_info(I *ictx, mirror_image_info_t *mirror_image_info,
-                               Context *on_finish) {
+                               size_t info_size, Context *on_finish) {
   CephContext *cct = ictx->cct;
   ldout(cct, 20) << "ictx=" << ictx << dendl;
+  if (info_size < sizeof(mirror_image_info_t)) {
+    on_finish->complete(-ERANGE);
+    return;
+  }
 
   auto ctx = new C_ImageGetInfo(mirror_image_info, on_finish);
   auto req = mirror::GetInfoRequest<I>::create(*ictx, &ctx->mirror_image,
@@ -420,9 +424,10 @@ void Mirror<I>::image_get_info(I *ictx, mirror_image_info_t *mirror_image_info,
 }
 
 template <typename I>
-int Mirror<I>::image_get_info(I *ictx, mirror_image_info_t *mirror_image_info) {
+int Mirror<I>::image_get_info(I *ictx, mirror_image_info_t *mirror_image_info,
+                              size_t info_size) {
   C_SaferCond ctx;
-  image_get_info(ictx, mirror_image_info, &ctx);
+  image_get_info(ictx, mirror_image_info, info_size, &ctx);
 
   int r = ctx.wait();
   if (r < 0) {
@@ -433,9 +438,13 @@ int Mirror<I>::image_get_info(I *ictx, mirror_image_info_t *mirror_image_info) {
 
 template <typename I>
 void Mirror<I>::image_get_status(I *ictx, mirror_image_status_t *status,
-                                 Context *on_finish) {
+                                 size_t status_size, Context *on_finish) {
   CephContext *cct = ictx->cct;
   ldout(cct, 20) << "ictx=" << ictx << dendl;
+  if (status_size < sizeof(mirror_image_status_t)) {
+    on_finish->complete(-ERANGE);
+    return;
+  }
 
   auto ctx = new C_ImageGetStatus(ictx->name, status, on_finish);
   auto req = mirror::GetStatusRequest<I>::create(
@@ -445,9 +454,10 @@ void Mirror<I>::image_get_status(I *ictx, mirror_image_status_t *status,
 }
 
 template <typename I>
-int Mirror<I>::image_get_status(I *ictx, mirror_image_status_t *status) {
+int Mirror<I>::image_get_status(I *ictx, mirror_image_status_t *status,
+      		                size_t status_size) {
   C_SaferCond ctx;
-  image_get_status(ictx, status, &ctx);
+  image_get_status(ictx, status, status_size, &ctx);
 
   int r = ctx.wait();
   if (r < 0) {
@@ -754,11 +764,6 @@ int Mirror<I>::peer_set_cluster(librados::IoCtx& io_ctx,
   CephContext *cct = reinterpret_cast<CephContext *>(io_ctx.cct());
   ldout(cct, 20) << "uuid=" << uuid << ", "
                  << "cluster=" << cluster_name << dendl;
-
-  if (cct->_conf->cluster == cluster_name) {
-    lderr(cct) << "cannot set self as remote peer" << dendl;
-    return -EINVAL;
-  }
 
   int r = cls_client::mirror_peer_set_cluster(&io_ctx, uuid, cluster_name);
   if (r < 0) {

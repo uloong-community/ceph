@@ -31,7 +31,12 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <string.h>
 
 #include "spdk/log.h"
 #include "spdk/nvme.h"
@@ -43,29 +48,28 @@ struct dev {
 	struct spdk_nvme_ctrlr				*ctrlr;
 	struct spdk_nvme_health_information_page	*health_page;
 	uint32_t					orig_temp_threshold;
-	char 						name[SPDK_NVMF_TRADDR_MAX_LEN + 1];
+	char 						name[100];
 };
 
-static void get_feature_test(struct dev *dev);
+#define ADMINQ_SIZE 128
 
 static struct dev devs[MAX_DEVS];
 static int num_devs = 0;
 
+static int aer_done = 0;
+static int get_queues_done = 0;
+
 #define foreach_dev(iter) \
 	for (iter = devs; iter - devs < num_devs; iter++)
 
-static int outstanding_commands = 0;
-static int aer_done = 0;
+
 static int temperature_done = 0;
 static int failed = 0;
 static struct spdk_nvme_transport_id g_trid;
 
-static void
-set_temp_completion(void *cb_arg, const struct spdk_nvme_cpl *cpl)
+static void set_feature_completion(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 {
 	struct dev *dev = cb_arg;
-
-	outstanding_commands--;
 
 	if (spdk_nvme_cpl_is_error(cpl)) {
 		printf("%s: set feature (temp threshold) failed\n", dev->name);
@@ -82,26 +86,18 @@ static int
 set_temp_threshold(struct dev *dev, uint32_t temp)
 {
 	struct spdk_nvme_cmd cmd = {};
-	int rc;
 
 	cmd.opc = SPDK_NVME_OPC_SET_FEATURES;
 	cmd.cdw10 = SPDK_NVME_FEAT_TEMPERATURE_THRESHOLD;
 	cmd.cdw11 = temp;
 
-	rc = spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd, NULL, 0, set_temp_completion, dev);
-	if (rc == 0) {
-		outstanding_commands++;
-	}
-
-	return rc;
+	return spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd, NULL, 0, set_feature_completion, dev);
 }
 
 static void
-get_temp_completion(void *cb_arg, const struct spdk_nvme_cpl *cpl)
+get_feature_completion(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 {
 	struct dev *dev = cb_arg;
-
-	outstanding_commands--;
 
 	if (spdk_nvme_cpl_is_error(cpl)) {
 		printf("%s: get feature (temp threshold) failed\n", dev->name);
@@ -120,17 +116,11 @@ static int
 get_temp_threshold(struct dev *dev)
 {
 	struct spdk_nvme_cmd cmd = {};
-	int rc;
 
 	cmd.opc = SPDK_NVME_OPC_GET_FEATURES;
 	cmd.cdw10 = SPDK_NVME_FEAT_TEMPERATURE_THRESHOLD;
 
-	rc = spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd, NULL, 0, get_temp_completion, dev);
-	if (rc == 0) {
-		outstanding_commands++;
-	}
-
-	return rc;
+	return spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd, NULL, 0, get_feature_completion, dev);
 }
 
 static void
@@ -145,8 +135,6 @@ get_log_page_completion(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 {
 	struct dev *dev = cb_arg;
 
-	outstanding_commands --;
-
 	if (spdk_nvme_cpl_is_error(cpl)) {
 		printf("%s: get log page failed\n", dev->name);
 		failed = 1;
@@ -160,16 +148,9 @@ get_log_page_completion(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 static int
 get_health_log_page(struct dev *dev)
 {
-	int rc;
-
-	rc = spdk_nvme_ctrlr_cmd_get_log_page(dev->ctrlr, SPDK_NVME_LOG_HEALTH_INFORMATION,
-					      SPDK_NVME_GLOBAL_NS_TAG, dev->health_page, sizeof(*dev->health_page), 0,
-					      get_log_page_completion, dev);
-	if (rc == 0) {
-		outstanding_commands++;
-	}
-
-	return rc;
+	return spdk_nvme_ctrlr_cmd_get_log_page(dev->ctrlr, SPDK_NVME_LOG_HEALTH_INFORMATION,
+						SPDK_NVME_GLOBAL_NS_TAG, dev->health_page, sizeof(*dev->health_page), 0,
+						get_log_page_completion, dev);
 }
 
 static void
@@ -179,13 +160,12 @@ cleanup(void)
 
 	foreach_dev(dev) {
 		if (dev->health_page) {
-			spdk_dma_free(dev->health_page);
+			spdk_free(dev->health_page);
 		}
 	}
 }
 
-static void
-aer_cb(void *arg, const struct spdk_nvme_cpl *cpl)
+static void aer_cb(void *arg, const struct spdk_nvme_cpl *cpl)
 {
 	uint32_t log_page_id = (cpl->cdw0 & 0xFF0000) >> 16;
 	struct dev *dev = arg;
@@ -245,7 +225,6 @@ parse_args(int argc, char **argv)
 				usage(argv[0]);
 				exit(EXIT_FAILURE);
 			}
-			spdk_log_set_print_level(SPDK_LOG_DEBUG);
 #ifndef DEBUG
 			fprintf(stderr, "%s must be rebuilt with CONFIG_DEBUG=y for -t flag.\n",
 				argv[0]);
@@ -265,6 +244,8 @@ parse_args(int argc, char **argv)
 			return 1;
 		}
 	}
+
+	optind = 1;
 
 	return 0;
 }
@@ -294,7 +275,7 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 
 	printf("Attached to %s\n", dev->name);
 
-	dev->health_page = spdk_dma_zmalloc(sizeof(*dev->health_page), 4096, NULL);
+	dev->health_page = spdk_zmalloc(sizeof(*dev->health_page), 4096, NULL);
 	if (dev->health_page == NULL) {
 		printf("Allocation error (health page)\n");
 		failed = 1;
@@ -302,11 +283,9 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 }
 
 static void
-get_feature_test_cb(void *cb_arg, const struct spdk_nvme_cpl *cpl)
+get_feature_cb(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 {
 	struct dev *dev = cb_arg;
-
-	outstanding_commands--;
 
 	if (spdk_nvme_cpl_is_error(cpl)) {
 		printf("%s: get number of queues failed\n", dev->name);
@@ -314,31 +293,26 @@ get_feature_test_cb(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 		return;
 	}
 
-	if (aer_done < num_devs) {
-		/*
-		 * Resubmit Get Features command to continue filling admin queue
-		 * while the test is running.
-		 */
-		get_feature_test(dev);
-	}
+	get_queues_done++;
 }
 
 static void
 get_feature_test(struct dev *dev)
 {
-	struct spdk_nvme_cmd cmd;
+	struct spdk_nvme_cmd cmd[ADMINQ_SIZE];
+	int i;
 
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.opc = SPDK_NVME_OPC_GET_FEATURES;
-	cmd.cdw10 = SPDK_NVME_FEAT_NUMBER_OF_QUEUES;
-	if (spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd, NULL, 0,
-					  get_feature_test_cb, dev) != 0) {
-		printf("Failed to send Get Features command for dev=%p\n", dev);
-		failed = 1;
-		return;
+	memset(cmd, 0, sizeof(cmd));
+	for (i = 0; i < ADMINQ_SIZE; i++) {
+		cmd[i].opc = SPDK_NVME_OPC_GET_FEATURES;
+		cmd[i].cdw10 = SPDK_NVME_FEAT_NUMBER_OF_QUEUES;
+		if (spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd[i], NULL, 0,
+						  get_feature_cb, dev) != 0) {
+			printf("Failed to send identify ctrlr command for dev=%p\n", dev);
+			failed = 1;
+			return;
+		}
 	}
-
-	outstanding_commands++;
 }
 
 int main(int argc, char **argv)
@@ -356,10 +330,7 @@ int main(int argc, char **argv)
 	spdk_env_opts_init(&opts);
 	opts.name = "aer";
 	opts.core_mask = "0x1";
-	if (spdk_env_init(&opts) < 0) {
-		fprintf(stderr, "Unable to initialize SPDK env\n");
-		return 1;
-	}
+	spdk_env_init(&opts);
 
 	printf("Asynchronous Event Request test\n");
 
@@ -394,7 +365,7 @@ int main(int argc, char **argv)
 	}
 	temperature_done = 0;
 
-	/* Send admin commands to test admin queue wraparound while waiting for the AER */
+	/* Send enough admin commands to fill admin queue before triggering AER */
 	foreach_dev(dev) {
 		get_feature_test(dev);
 	}
@@ -409,11 +380,17 @@ int main(int argc, char **argv)
 		set_temp_threshold(dev, 200);
 	}
 
+	/* Send enough admin commands to fill admin queue while waiting AER to be triggered */
+	foreach_dev(dev) {
+		get_feature_test(dev);
+	}
+
 	if (failed) {
 		goto done;
 	}
 
-	while (!failed && (aer_done < num_devs || temperature_done < num_devs)) {
+	while (!failed && ((aer_done < num_devs) || (temperature_done < num_devs) ||
+			   (get_queues_done < (2 * ADMINQ_SIZE * num_devs)))) {
 		foreach_dev(dev) {
 			spdk_nvme_ctrlr_process_admin_completions(dev->ctrlr);
 		}
@@ -424,12 +401,6 @@ int main(int argc, char **argv)
 	}
 
 	printf("Cleaning up...\n");
-
-	while (outstanding_commands) {
-		foreach_dev(dev) {
-			spdk_nvme_ctrlr_process_admin_completions(dev->ctrlr);
-		}
-	}
 
 	for (i = 0; i < num_devs; i++) {
 		struct dev *dev = &devs[i];

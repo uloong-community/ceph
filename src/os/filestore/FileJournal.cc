@@ -71,7 +71,7 @@ int FileJournal::_open(bool forwrite, bool create)
 	   << cpp_strerror(err) << dendl;
     }
   }
-  fd = TEMP_FAILURE_RETRY(::open(fn.c_str(), flags, 0644));
+  fd = TEMP_FAILURE_RETRY(::open(fn.c_str(), flags|O_CLOEXEC, 0644));
   if (fd < 0) {
     int err = errno;
     dout(2) << "FileJournal::_open unable to open journal "
@@ -250,7 +250,7 @@ int FileJournal::check()
 {
   int ret;
 
-  ceph_assert(fd == -1);
+  assert(fd == -1);
   ret = _open(false, false);
   if (ret)
     return ret;
@@ -332,7 +332,7 @@ int FileJournal::create()
     goto free_buf;
   }
 
-  needed_space = cct->_conf->osd_max_write_size << 20;
+  needed_space = ((int64_t)cct->_conf->osd_max_write_size) << 20;
   needed_space += (2 * sizeof(entry_header_t)) + get_top();
   if (header.max_size - header.start < needed_space) {
     derr << "FileJournal::create: OSD journal is not large enough to hold "
@@ -361,7 +361,7 @@ done:
 // This can not be used on an active journal
 int FileJournal::peek_fsid(uuid_d& fsid)
 {
-  ceph_assert(fd == -1);
+  assert(fd == -1);
   int r = _open(false, false);
   if (r)
     return r;
@@ -490,9 +490,9 @@ void FileJournal::close()
   stop_writer();
 
   // close
-  ceph_assert(writeq_empty());
-  ceph_assert(!must_write_header);
-  ceph_assert(fd >= 0);
+  assert(writeq_empty());
+  assert(!must_write_header);
+  assert(fd >= 0);
   _close(fd);
   fd = -1;
 }
@@ -520,7 +520,7 @@ int FileJournal::_fdump(Formatter &f, bool simple)
 {
   dout(10) << "_fdump" << dendl;
 
-  ceph_assert(fd == -1);
+  assert(fd == -1);
   int err = _open(false, false);
   if (err)
     return err;
@@ -694,7 +694,7 @@ int FileJournal::read_header(header_t *hdr) const
 
   try {
     bufferlist::iterator p = bl.begin();
-    decode(*hdr, p);
+    ::decode(*hdr, p);
   }
   catch (buffer::error& e) {
     derr << "read_header error decoding journal header" << dendl;
@@ -726,7 +726,7 @@ bufferptr FileJournal::prepare_header()
     Mutex::Locker l(finisher_lock);
     header.committed_up_to = journaled_seq;
   }
-  encode(header, bl);
+  ::encode(header, bl);
   bufferptr bp = buffer::create_page_aligned(get_top());
   // don't use bp.zero() here, because it also invalidates
   // crc cache (which is not yet populated anyway)
@@ -812,9 +812,9 @@ int FileJournal::prepare_multi_write(bufferlist& bl, uint64_t& orig_ops, uint64_
 #ifdef HAVE_LIBAIO
 	{
 	  Mutex::Locker locker(aio_lock);
-	  ceph_assert(aio_write_queue_ops > 0);
+	  assert(aio_write_queue_ops > 0);
 	  aio_write_queue_ops--;
-	  ceph_assert(aio_write_queue_bytes >= bytes);
+	  assert(aio_write_queue_bytes >= bytes);
 	  aio_write_queue_bytes -= bytes;
 	}
 #else
@@ -867,7 +867,7 @@ int FileJournal::prepare_multi_write(bufferlist& bl, uint64_t& orig_ops, uint64_
 
 out:
   dout(20) << "prepare_multi_write queue_pos now " << queue_pos << dendl;
-  ceph_assert((write_pos + bl.length() == queue_pos) ||
+  assert((write_pos + bl.length() == queue_pos) ||
          (write_pos + bl.length() - header.max_size + get_top() == queue_pos));
   return 0;
 }
@@ -893,7 +893,7 @@ void FileJournal::queue_write_fin(uint64_t seq, Context *fin)
 
 void FileJournal::queue_completions_thru(uint64_t seq)
 {
-  ceph_assert(finisher_lock.is_locked());
+  assert(finisher_lock.is_locked());
   utime_t now = ceph_clock_now();
   list<completion_item> items;
   batch_pop_completions(items);
@@ -981,9 +981,9 @@ void FileJournal::check_align(off64_t pos, bufferlist& bl)
 {
   // make sure list segments are page aligned
   if (directio && !bl.is_aligned_size_and_memory(block_size, CEPH_DIRECTIO_ALIGNMENT)) {
-    ceph_assert((bl.length() & (CEPH_DIRECTIO_ALIGNMENT - 1)) == 0);
-    ceph_assert((pos & (CEPH_DIRECTIO_ALIGNMENT - 1)) == 0);
-    ceph_assert(0 == "bl was not aligned");
+    assert((bl.length() & (CEPH_DIRECTIO_ALIGNMENT - 1)) == 0);
+    assert((pos & (CEPH_DIRECTIO_ALIGNMENT - 1)) == 0);
+    assert(0 == "bl was not aligned");
   }
 }
 
@@ -1049,7 +1049,7 @@ void FileJournal::do_write(bufferlist& bl)
     split = header.max_size - pos;
     first.substr_of(bl, 0, split);
     second.substr_of(bl, split, bl.length() - split);
-    ceph_assert(first.length() + second.length() == bl.length());
+    assert(first.length() + second.length() == bl.length());
     dout(10) << "do_write wrapping, first bit at " << pos << " len " << first.length()
 	     << " second bit len " << second.length() << " (orig len " << bl.length() << ")" << dendl;
 
@@ -1060,10 +1060,7 @@ void FileJournal::do_write(bufferlist& bl)
     // header too?
     if (hbp.length()) {
       // be sneaky: include the header in the second fragment
-      bufferlist tmp;
-      tmp.push_back(hbp);
-      tmp.claim_append(second);
-      second.swap(tmp);
+      second.push_front(hbp);
       pos = 0;          // we included the header
     }
     // Write the second portion first possible with the header, so
@@ -1083,7 +1080,7 @@ void FileJournal::do_write(bufferlist& bl)
       check_align(first_pos, first);
       ceph_abort();
     }
-    ceph_assert(first_pos == get_top());
+    assert(first_pos == get_top());
   } else {
     // header too?
     if (hbp.length()) {
@@ -1123,7 +1120,7 @@ void FileJournal::do_write(bufferlist& bl)
      * flush disk caches or commits any sort of metadata.
      */
     int ret = 0;
-#if defined(__APPLE__) || defined(__FreeBSD__)
+#if defined(DARWIN) || defined(__FreeBSD__)
     ret = ::fsync(fd);
 #else
     ret = ::fdatasync(fd);
@@ -1143,8 +1140,8 @@ void FileJournal::do_write(bufferlist& bl)
 
   write_lock.Lock();
 
-  ceph_assert(write_pos == pos);
-  ceph_assert(write_pos % header.alignment == 0);
+  assert(write_pos == pos);
+  assert(write_pos % header.alignment == 0);
 
   {
     Mutex::Locker locker(finisher_lock);
@@ -1212,7 +1209,7 @@ void FileJournal::write_thread_entry()
       // flight if we hit this limit to ensure we keep the device
       // saturated.
       while (aio_num > 0) {
-	int exp = std::min<int>(aio_num * 2, 24);
+	int exp = MIN(aio_num * 2, 24);
 	long unsigned min_new = 1ull << exp;
 	uint64_t cur = aio_write_queue_bytes;
 	dout(20) << "write_thread_entry aio throttle: aio num " << aio_num << " bytes " << aio_bytes
@@ -1253,7 +1250,7 @@ void FileJournal::write_thread_entry()
 	continue;
       }
     }
-    ceph_assert(r == 0);
+    assert(r == 0);
 
     if (logger) {
       logger->inc(l_filestore_journal_wr);
@@ -1308,7 +1305,7 @@ void FileJournal::do_aio_write(bufferlist& bl)
     split = header.max_size - pos;
     first.substr_of(bl, 0, split);
     second.substr_of(bl, split, bl.length() - split);
-    ceph_assert(first.length() + second.length() == bl.length());
+    assert(first.length() + second.length() == bl.length());
     dout(10) << "do_aio_write wrapping, first bit at " << pos << "~" << first.length() << dendl;
 
     if (write_aio_bl(pos, first, 0)) {
@@ -1316,13 +1313,10 @@ void FileJournal::do_aio_write(bufferlist& bl)
 	   << ") failed" << dendl;
       ceph_abort();
     }
-    ceph_assert(pos == header.max_size);
+    assert(pos == header.max_size);
     if (hbp.length()) {
       // be sneaky: include the header in the second fragment
-      bufferlist tmp;
-      tmp.push_back(hbp);
-      tmp.claim_append(second);
-      second.swap(tmp);
+      second.push_front(hbp);
       pos = 0;          // we included the header
     } else
       pos = get_top();  // no header, start after that
@@ -1353,7 +1347,7 @@ void FileJournal::do_aio_write(bufferlist& bl)
   write_pos = pos;
   if (write_pos == header.max_size)
     write_pos = get_top();
-  ceph_assert(write_pos % header.alignment == 0);
+  assert(write_pos % header.alignment == 0);
 }
 
 /**
@@ -1367,14 +1361,14 @@ int FileJournal::write_aio_bl(off64_t& pos, bufferlist& bl, uint64_t seq)
   dout(20) << "write_aio_bl " << pos << "~" << bl.length() << " seq " << seq << dendl;
 
   while (bl.length() > 0) {
-    int max = std::min<int>(bl.get_num_buffers(), IOV_MAX-1);
+    int max = MIN(bl.get_num_buffers(), IOV_MAX-1);
     iovec *iov = new iovec[max];
     int n = 0;
     unsigned len = 0;
     for (std::list<buffer::ptr>::const_iterator p = bl.buffers().begin();
 	 n < max;
 	 ++p, ++n) {
-      ceph_assert(p != bl.buffers().end());
+      assert(p != bl.buffers().end());
       iov[n].iov_base = (void *)p->c_str();
       iov[n].iov_len = p->length();
       len += p->length();
@@ -1421,7 +1415,7 @@ int FileJournal::write_aio_bl(off64_t& pos, bufferlist& bl, uint64_t seq)
 	  continue;
 	}
 	check_align(pos, tbl);
-	ceph_assert(0 == "io_submit got unexpected error");
+	assert(0 == "io_submit got unexpected error");
       } else {
 	break;
       }
@@ -1460,7 +1454,7 @@ void FileJournal::write_finish_thread_entry()
 	continue;
       }
       derr << "io_getevents got " << cpp_strerror(r) << dendl;
-      ceph_assert(0 == "got unexpected error from io_getevents");
+      assert(0 == "got unexpected error from io_getevents");
     }
 
     {
@@ -1470,7 +1464,7 @@ void FileJournal::write_finish_thread_entry()
 	if (event[i].res != ai->len) {
 	  derr << "aio to " << ai->off << "~" << ai->len
 	       << " returned: " << (int)event[i].res << dendl;
-	  ceph_assert(0 == "unexpected aio error");
+	  assert(0 == "unexpected aio error");
 	}
 	dout(10) << __func__ << " aio " << ai->off
 		 << "~" << ai->len << " done" << dendl;
@@ -1489,7 +1483,7 @@ void FileJournal::write_finish_thread_entry()
  */
 void FileJournal::check_aio_completion()
 {
-  ceph_assert(aio_lock.is_locked());
+  assert(aio_lock.is_locked());
   dout(20) << "check_aio_completion" << dendl;
 
   bool completed_something = false, signal = false;
@@ -1545,7 +1539,7 @@ int FileJournal::prepare_entry(vector<ObjectStore::Transaction>& tls, bufferlist
      data_len = (*p).get_data_length();
      data_align = ((*p).get_data_alignment() - bl.length()) & ~CEPH_PAGE_MASK;
     }
-    encode(*p, bl);
+    ::encode(*p, bl);
   }
   if (tbl->length()) {
     bl.claim_append(*tbl);
@@ -1557,7 +1551,7 @@ int FileJournal::prepare_entry(vector<ObjectStore::Transaction>& tls, bufferlist
   memset(&h, 0, sizeof(h));
   if (data_align >= 0)
     h.pre_pad = ((unsigned int)data_align - (unsigned int)head_size) & ~CEPH_PAGE_MASK;
-  off64_t size = round_up_to(base_size + h.pre_pad, header.alignment);
+  off64_t size = ROUND_UP_TO(base_size + h.pre_pad, header.alignment);
   unsigned post_pad = size - base_size - h.pre_pad;
   h.len = bl.length();
   h.post_pad = post_pad;
@@ -1593,9 +1587,11 @@ void FileJournal::submit_entry(uint64_t seq, bufferlist& e, uint32_t orig_len,
   dout(5) << "submit_entry seq " << seq
 	  << " len " << e.length()
 	  << " (" << oncommit << ")" << dendl;
-  ceph_assert(e.length() > 0);
-  ceph_assert(e.length() < header.max_size);
+  assert(e.length() > 0);
+  assert(e.length() < header.max_size);
 
+  if (osd_op)
+    osd_op->mark_event("commit_queued_for_journal_write");
   if (logger) {
     logger->inc(l_filestore_journal_queue_bytes, orig_len);
     logger->inc(l_filestore_journal_queue_ops, 1);
@@ -1647,14 +1643,14 @@ bool FileJournal::writeq_empty()
 
 FileJournal::write_item &FileJournal::peek_write()
 {
-  ceph_assert(write_lock.is_locked());
+  assert(write_lock.is_locked());
   Mutex::Locker locker(writeq_lock);
   return writeq.front();
 }
 
 void FileJournal::pop_write()
 {
-  ceph_assert(write_lock.is_locked());
+  assert(write_lock.is_locked());
   Mutex::Locker locker(writeq_lock);
   if (logger) {
     logger->dec(l_filestore_journal_queue_bytes, writeq.front().orig_len);
@@ -1665,7 +1661,7 @@ void FileJournal::pop_write()
 
 void FileJournal::batch_pop_write(list<write_item> &items)
 {
-  ceph_assert(write_lock.is_locked());
+  assert(write_lock.is_locked());
   {
     Mutex::Locker locker(writeq_lock);
     writeq.swap(items);
@@ -1680,7 +1676,7 @@ void FileJournal::batch_pop_write(list<write_item> &items)
 
 void FileJournal::batch_unpop_write(list<write_item> &items)
 {
-  ceph_assert(write_lock.is_locked());
+  assert(write_lock.is_locked());
   for (auto &&i : items) {
     if (logger) {
       logger->inc(l_filestore_journal_queue_bytes, i.orig_len);
@@ -1728,16 +1724,16 @@ void FileJournal::commit_start(uint64_t seq)
  */
 void FileJournal::do_discard(int64_t offset, int64_t end)
 {
-  dout(10) << __func__ << " trim(" << offset << ", " << end << dendl;
+  dout(10) << __func__ << "trim(" << offset << ", " << end << dendl;
 
-  offset = round_up_to(offset, block_size);
+  offset = ROUND_UP_TO(offset, block_size);
   if (offset >= end)
     return;
-  end = round_up_to(end - block_size, block_size);
-  ceph_assert(end >= offset);
+  end = ROUND_UP_TO(end - block_size, block_size);
+  assert(end >= offset);
   if (offset < end)
     if (block_device_discard(fd, offset, end - offset) < 0)
-	dout(1) << __func__ << " ioctl(BLKDISCARD) error:" << cpp_strerror(errno) << dendl;
+	dout(1) << __func__ << "ioctl(BLKDISCARD) error:" << cpp_strerror(errno) << dendl;
 }
 
 void FileJournal::committed_thru(uint64_t seq)
@@ -1752,7 +1748,7 @@ void FileJournal::committed_thru(uint64_t seq)
 
   if (seq < last_committed_seq) {
     dout(5) << "committed_thru " << seq << " < last_committed_seq " << last_committed_seq << dendl;
-    ceph_assert(seq >= last_committed_seq);
+    assert(seq >= last_committed_seq);
     return;
   }
   if (seq == last_committed_seq) {
@@ -1895,7 +1891,7 @@ void FileJournal::wrap_read_bl(
       len = olen;                         // rest
 
     int64_t actual = ::lseek64(fd, pos, SEEK_SET);
-    ceph_assert(actual == pos);
+    assert(actual == pos);
 
     bufferptr bp = buffer::create(len);
     int r = safe_read_exact(fd, bp.c_str(), len);
@@ -2063,7 +2059,7 @@ FileJournal::read_entry_result FileJournal::do_read_entry(
   if (_h)
     *_h = *h;
 
-  ceph_assert(cur_pos % header.alignment == 0);
+  assert(cur_pos % header.alignment == 0);
   return SUCCESS;
 }
 
@@ -2112,18 +2108,18 @@ void FileJournal::corrupt(
     corrupt_at = corrupt_at + get_top() - header.max_size;
 
   int64_t actual = ::lseek64(fd, corrupt_at, SEEK_SET);
-  ceph_assert(actual == corrupt_at);
+  assert(actual == corrupt_at);
 
   char buf[10];
   int r = safe_read_exact(fd, buf, 1);
-  ceph_assert(r == 0);
+  assert(r == 0);
 
   actual = ::lseek64(wfd, corrupt_at, SEEK_SET);
-  ceph_assert(actual == corrupt_at);
+  assert(actual == corrupt_at);
 
   buf[0]++;
   r = safe_write(wfd, buf, 1);
-  ceph_assert(r == 0);
+  assert(r == 0);
 }
 
 void FileJournal::corrupt_payload(

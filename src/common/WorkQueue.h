@@ -42,8 +42,8 @@ public:
     friend class ThreadPool;
     CephContext *cct;
     heartbeat_handle_d *hb;
-    ceph::coarse_mono_clock::rep grace;
-    ceph::coarse_mono_clock::rep suicide_grace;
+    time_t grace;
+    time_t suicide_grace;
   public:
     TPHandle(
       CephContext *cct,
@@ -644,7 +644,6 @@ public:
 
     virtual void _process(uint32_t thread_index, heartbeat_handle_d *hb ) = 0;
     virtual void return_waiting_threads() = 0;
-    virtual void stop_return_waiting_threads() = 0;
     virtual bool is_shard_empty(uint32_t thread_index) = 0;
   };      
 
@@ -654,8 +653,8 @@ public:
     ShardedThreadPool* sharded_pool;
 
   protected:
-    virtual void _enqueue(T&&) = 0;
-    virtual void _enqueue_front(T&&) = 0;
+    virtual void _enqueue(T) = 0;
+    virtual void _enqueue_front(T) = 0;
 
 
   public:
@@ -665,11 +664,11 @@ public:
     }
     ~ShardedWQ() override {}
 
-    void queue(T&& item) {
-      _enqueue(std::move(item));
+    void queue(T item) {
+      _enqueue(item);
     }
-    void queue_front(T&& item) {
-      _enqueue_front(std::move(item));
+    void queue_front(T item) {
+      _enqueue_front(item);
     }
     void drain() {
       sharded_pool->drain();

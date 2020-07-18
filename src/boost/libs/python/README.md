@@ -27,14 +27,27 @@ While Boost.Python is part of the Boost C++ Libraries super-project, and thus ca
 
 * [Python](http://www.python.org)
 * [Boost](http://www.boost.org)
-* [Faber](https://stefanseefeld.github.io/faber)
+* [SCons](http://www.scons.org)
+
+## Configure
+
+Simply run
+
+```
+scons config [options]
+```
+to prepare a build. See `scons -h` for a description of the available options. For example
+```
+scons config --boost=/path/to/boost --python=/path/to/python
+```
+will configure Boost.Python to be built against the two specific versions of Boost and Python.
 
 ## Build
 
 Run
 
 ```
-faber
+scons
 ```
 to build the library.
 
@@ -43,7 +56,7 @@ to build the library.
 Run
 
 ```
-faber test.report
+scons test
 ```
 to run the tests.
 
@@ -52,6 +65,6 @@ to run the tests.
 Run
 
 ```
-faber doc.html
+scons doc
 ```
 to build the documentation.

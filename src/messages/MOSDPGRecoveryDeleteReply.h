@@ -5,6 +5,7 @@
 #define MOSDRECOVERYDELETEREPLY_H
 
 #include "MOSDFastDispatchOp.h"
+#include "include/ceph_features.h"
 
 struct MOSDPGRecoveryDeleteReply : public MOSDFastDispatchOp {
   static const int HEAD_VERSION = 2;
@@ -32,22 +33,28 @@ struct MOSDPGRecoveryDeleteReply : public MOSDFastDispatchOp {
 
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(pgid.pgid, p);
-    decode(map_epoch, p);
-    decode(min_epoch, p);
-    decode(objects, p);
-    decode(pgid.shard, p);
-    decode(from, p);
+    ::decode(pgid.pgid, p);
+    ::decode(map_epoch, p);
+    if (header.version == 1 &&
+	!HAVE_FEATURE(get_connection()->get_features(), SERVER_LUMINOUS)) {
+      min_epoch = map_epoch;
+    } else {
+      ::decode(min_epoch, p);
+    }
+    ::decode(objects, p);
+    ::decode(pgid.shard, p);
+    ::decode(from, p);
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(pgid.pgid, payload);
-    encode(map_epoch, payload);
-    encode(min_epoch, payload);
-    encode(objects, payload);
-    encode(pgid.shard, payload);
-    encode(from, payload);
+    ::encode(pgid.pgid, payload);
+    ::encode(map_epoch, payload);
+    if (HAVE_FEATURE(features, SERVER_LUMINOUS)) {
+      ::encode(min_epoch, payload);
+    }
+    ::encode(objects, payload);
+    ::encode(pgid.shard, payload);
+    ::encode(from, payload);
   }
 
   void print(ostream& out) const override {

@@ -17,12 +17,10 @@
 
 #include "common/RefCountedObj.h"
 #include "common/Mutex.h"
-#include "include/spinlock.h"
+#include "include/Spinlock.h"
 #include "OSDCap.h"
 #include "Watch.h"
 #include "OSDMap.h"
-
-//#define PG_DEBUG_REFS
 
 struct Session;
 typedef boost::intrusive_ptr<Session> SessionRef;
@@ -73,7 +71,7 @@ struct Backoff : public RefCountedObject {
     STATE_ACKED = 2,   ///< backoff acked
     STATE_DELETING = 3 ///< backoff deleted, but un-acked
   };
-  std::atomic<int> state = {STATE_NEW};
+  std::atomic_int state = {STATE_NEW};
   spg_t pgid;          ///< owning pgid
   uint64_t id = 0;     ///< unique id (within the Session)
 
@@ -137,14 +135,14 @@ struct Session : public RefCountedObject {
   Mutex session_dispatch_lock;
   boost::intrusive::list<OpRequest> waiting_on_map;
 
-  ceph::spinlock sent_epoch_lock;
+  Spinlock sent_epoch_lock;
   epoch_t last_sent_epoch;
-  ceph::spinlock received_map_lock;
+  Spinlock received_map_lock;
   epoch_t received_map_epoch; // largest epoch seen in MOSDMap from here
 
   /// protects backoffs; orders inside Backoff::lock *and* PG::backoff_lock
   Mutex backoff_lock;
-  std::atomic<int> backoff_count= {0};  ///< simple count of backoffs
+  std::atomic_int backoff_count= {0};  ///< simple count of backoffs
   map<spg_t,map<hobject_t,set<BackoffRef>>> backoffs;
 
   std::atomic<uint64_t> backoff_seq = {0};

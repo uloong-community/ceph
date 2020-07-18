@@ -15,7 +15,7 @@
 #ifndef CEPH_MDS_LOCKER_H
 #define CEPH_MDS_LOCKER_H
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "include/types.h"
 
@@ -51,7 +51,7 @@ private:
   MDCache *mdcache;
  
  public:
-  Locker(MDSRank *m, MDCache *c);
+  Locker(MDSRank *m, MDCache *c) : mds(m), mdcache(c) {}  
 
   SimpleLock *get_lock(int lock_type, MDSCacheObjectInfo &info);
   
@@ -179,17 +179,19 @@ public:
   bool should_defer_client_cap_frozen(CInode *in);
 
   void process_request_cap_release(MDRequestRef& mdr, client_t client, const ceph_mds_request_release& r,
-				   std::string_view dname);
+				   boost::string_view dname);
 
   void kick_cap_releases(MDRequestRef& mdr);
   void kick_issue_caps(CInode *in, client_t client, ceph_seq_t seq);
 
   void remove_client_cap(CInode *in, client_t client);
 
-  void get_late_revoking_clients(std::list<client_t> *result) const;
-  bool any_late_revoking_caps(xlist<Capability*> const &revoking) const;
+  void get_late_revoking_clients(std::list<client_t> *result, double timeout) const;
 
-protected:
+private:
+  bool any_late_revoking_caps(xlist<Capability*> const &revoking, double timeout) const;
+
+ protected:
   bool _need_flush_mdlog(CInode *in, int wanted_caps);
   void adjust_cap_wanted(Capability *cap, int wanted, int issue_seq);
   void handle_client_caps(class MClientCaps *m);
@@ -206,11 +208,6 @@ protected:
   xlist<Capability*> revoking_caps;
   // Maintain a per-client list to find clients responsible for late ones quickly
   std::map<client_t, xlist<Capability*> > revoking_caps_by_client;
-
-  elist<CInode*> need_snapflush_inodes;
-public:
-  void snapflush_nudge(CInode *in);
-  void mark_need_snapflush_inode(CInode *in);
 
   // local
 public:
@@ -256,7 +253,7 @@ public:
 protected:
   void handle_inode_file_caps(class MInodeFileCaps *m);
 
-  void file_update_finish(CInode *in, MutationRef& mut, unsigned flags,
+  void file_update_finish(CInode *in, MutationRef& mut, bool share_max, bool issue_client_cap,
 			  client_t client, MClientCaps *ack);
 private:
   uint64_t calc_new_max_size(CInode::mempool_inode *pi, uint64_t size);

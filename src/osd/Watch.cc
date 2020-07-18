@@ -25,7 +25,7 @@ struct CancelableContext : public Context {
 static ostream& _prefix(
   std::ostream* _dout,
   Notify *notify) {
-  return notify->gen_dbg_prefix(*_dout);
+  return *_dout << notify->gen_dbg_prefix();
 }
 
 Notify::Notify(
@@ -93,7 +93,7 @@ void Notify::do_timeout()
 {
   assert(lock.is_locked_by_me());
   dout(10) << "timeout" << dendl;
-  cb = nullptr;
+  cb = NULL;
   if (is_discarded()) {
     lock.Unlock();
     return;
@@ -140,7 +140,7 @@ void Notify::unregister_cb()
   {
     osd->watch_lock.Lock();
     osd->watch_timer.cancel_event(cb);
-    cb = nullptr;
+    cb = NULL;
     osd->watch_lock.Unlock();
   }
 }
@@ -185,13 +185,13 @@ void Notify::maybe_complete_notify()
   if (watchers.empty() || timed_out) {
     // prepare reply
     bufferlist bl;
-    encode(notify_replies, bl);
+    ::encode(notify_replies, bl);
     list<pair<uint64_t,uint64_t> > missed;
     for (set<WatchRef>::iterator p = watchers.begin(); p != watchers.end(); ++p) {
       missed.push_back(make_pair((*p)->get_watcher_gid(),
 				 (*p)->get_cookie()));
     }
-    encode(missed, bl);
+    ::encode(missed, bl);
 
     bufferlist empty;
     MWatchNotify *reply(new MWatchNotify(cookie, version, notify_id,
@@ -229,7 +229,7 @@ void Notify::init()
 static ostream& _prefix(
   std::ostream* _dout,
   Watch *watch) {
-  return watch->gen_dbg_prefix(*_dout);
+  return *_dout << watch->gen_dbg_prefix();
 }
 
 class HandleWatchTimeout : public CancelableContext {
@@ -247,7 +247,7 @@ public:
     boost::intrusive_ptr<PrimaryLogPG> pg(watch->pg);
     osd->watch_lock.Unlock();
     pg->lock();
-    watch->cb = nullptr;
+    watch->cb = NULL;
     if (!watch->is_discarded() && !canceled)
       watch->pg->handle_watch_timeout(watch);
     delete this; // ~Watch requires pg lock!
@@ -268,7 +268,7 @@ public:
     OSDService *osd(watch->osd);
     dout(10) << "HandleWatchTimeoutDelayed" << dendl;
     assert(watch->pg->is_locked());
-    watch->cb = nullptr;
+    watch->cb = NULL;
     if (!watch->is_discarded() && !canceled)
       watch->pg->handle_watch_timeout(watch);
   }
@@ -278,9 +278,11 @@ public:
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, this)
 
-std::ostream& Watch::gen_dbg_prefix(std::ostream& out) {
-  return pg->gen_prefix(out) << " -- Watch("
-      << make_pair(cookie, entity) << ") ";
+string Watch::gen_dbg_prefix() {
+  stringstream ss;
+  ss << pg->gen_prefix() << " -- Watch(" 
+     << make_pair(cookie, entity) << ") ";
+  return ss.str();
 }
 
 Watch::Watch(
@@ -347,7 +349,7 @@ void Watch::unregister_cb()
     Mutex::Locker l(osd->watch_lock);
     osd->watch_timer.cancel_event(cb); // harmless if not registered with timer
   }
-  cb = nullptr;
+  cb = NULL;
 }
 
 void Watch::got_ping(utime_t t)
@@ -367,11 +369,10 @@ void Watch::connect(ConnectionRef con, bool _will_ping)
   dout(10) << __func__ << " con " << con << dendl;
   conn = con;
   will_ping = _will_ping;
-  auto priv = con->get_priv();
-  if (priv) {
-    auto sessionref = static_cast<Session*>(priv.get());
+  Session* sessionref(static_cast<Session*>(con->get_priv()));
+  if (sessionref) {
     sessionref->wstate.addWatch(self.lock());
-    priv.reset();
+    sessionref->put();
     for (map<uint64_t, NotifyRef>::iterator i = in_progress_notifies.begin();
 	 i != in_progress_notifies.end();
 	 ++i) {
@@ -414,9 +415,10 @@ void Watch::discard_state()
   unregister_cb();
   discarded = true;
   if (conn) {
-    if (auto priv = conn->get_priv(); priv) {
-      auto session = static_cast<Session*>(priv.get());
-      session->wstate.removeWatch(self.lock());
+    Session* sessionref(static_cast<Session*>(conn->get_priv()));
+    if (sessionref) {
+      sessionref->wstate.removeWatch(self.lock());
+      sessionref->put();
     }
     conn = ConnectionRef();
   }

@@ -8,7 +8,7 @@
 :Description: Debugging check on synchronization. Expensive. For debugging only.
 :Type: Boolean
 :Required: No
-:Default: ``false``
+:Default: ``0``
 
 
 .. index:: filestore; extended attributes

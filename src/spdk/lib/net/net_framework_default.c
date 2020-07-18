@@ -33,6 +33,8 @@
 
 #include "spdk/net.h"
 
+#include "spdk_internal/event.h"
+
 __attribute__((weak))
 const char *spdk_net_framework_get_name(void)
 {
@@ -46,11 +48,21 @@ int spdk_net_framework_start(void)
 }
 
 __attribute__((weak))
-void spdk_net_framework_fini(void)
+int spdk_net_framework_fini(void)
 {
+	return 0;
 }
 
 __attribute__((weak))
 void spdk_net_framework_clear_socket_association(int sock)
 {
 }
+
+__attribute__((weak))
+int spdk_net_framework_idle_time(void)
+{
+	return IDLE_INTERVAL_TIME_IN_US;
+}
+
+SPDK_SUBSYSTEM_REGISTER(net_framework, spdk_net_framework_start, spdk_net_framework_fini, NULL)
+SPDK_SUBSYSTEM_DEPEND(net_framework, interface)

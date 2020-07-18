@@ -19,7 +19,7 @@
 #include "include/types.h"
 
 class MExportDirDiscover : public Message {
-  mds_rank_t from = -1;
+  mds_rank_t from;
   dirfrag_t dirfrag;
   filepath path;
 
@@ -50,16 +50,15 @@ public:
 
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(from, p);
-    decode(dirfrag, p);
-    decode(path, p);
+    ::decode(from, p);
+    ::decode(dirfrag, p);
+    ::decode(path, p);
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(from, payload);
-    encode(dirfrag, payload);
-    encode(path, payload);
+    ::encode(from, payload);
+    ::encode(dirfrag, payload);
+    ::encode(path, payload);
   }
 };
 

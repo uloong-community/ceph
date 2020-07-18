@@ -19,22 +19,18 @@ timing_enter autobuild
 ./configure $config_params
 
 timing_enter check_format
-if [ $SPDK_RUN_CHECK_FORMAT -eq 1 ]; then
-	./scripts/check_format.sh
-fi
+./scripts/check_format.sh
 timing_exit check_format
 
 timing_enter build_kmod
-if [ $SPDK_BUILD_IOAT_KMOD -eq 1 ]; then
-	./scripts/build_kmod.sh build
-fi
+./scripts/build_kmod.sh build
 timing_exit build_kmod
 
 scanbuild=''
-if [ $SPDK_RUN_SCANBUILD -eq 1 ] && hash scan-build; then
+if hash scan-build; then
 	scanbuild="scan-build -o $out/scan-build-tmp --status-bugs"
 fi
-echo $scanbuild
+
 $MAKE $MAKEFLAGS clean
 
 timing_enter scanbuild_make
@@ -53,13 +49,6 @@ else
 fi
 timing_exit scanbuild_make
 
-# Check for generated files that are not listed in .gitignore
-if [ `git status --porcelain | wc -l` -ne 0 ]; then
-	echo "Generated files missing from .gitignore:"
-	git status --porcelain
-	exit 1
-fi
-
 # Check that header file dependencies are working correctly by
 #  capturing a binary's stat data before and after touching a
 #  header file and re-making.
@@ -74,25 +63,12 @@ if [ "$STAT1" == "$STAT2" ]; then
 	exit 1
 fi
 
-# Test 'make install'
-rm -rf /tmp/spdk
-mkdir /tmp/spdk
-$MAKE $MAKEFLAGS install DESTDIR=/tmp/spdk prefix=/usr
-ls -lR /tmp/spdk
-rm -rf /tmp/spdk
 
 timing_enter doxygen
-if [ $SPDK_BUILD_DOC -eq 1 ] && hash doxygen; then
+if hash doxygen; then
 	(cd "$rootdir"/doc; $MAKE $MAKEFLAGS) &> "$out"/doxygen.log
-	if hash pdflatex; then
-		(cd "$rootdir"/doc/output/latex && $MAKE $MAKEFLAGS) &>> "$out"/doxygen.log
-	fi
 	mkdir -p "$out"/doc
 	mv "$rootdir"/doc/output/html "$out"/doc
-	if [ -f "$rootdir"/doc/output/latex/refman.pdf ]; then
-		mv "$rootdir"/doc/output/latex/refman.pdf "$out"/doc/spdk.pdf
-	fi
-	(cd "$rootdir"/doc; $MAKE $MAKEFLAGS clean) &>> "$out"/doxygen.log
 	rm -rf "$rootdir"/doc/output
 fi
 timing_exit doxygen

@@ -38,7 +38,7 @@ TEST(CommonIPAddr, TestNotFound)
   struct sockaddr_in net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = &two;
   one.ifa_addr = (struct sockaddr*)&a_one;
@@ -64,7 +64,7 @@ TEST(CommonIPAddr, TestV4_Simple)
   struct sockaddr_in net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = &two;
   one.ifa_addr = (struct sockaddr*)&a_one;
@@ -90,7 +90,7 @@ TEST(CommonIPAddr, TestV4_Prefix25)
   struct sockaddr_in net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = &two;
   one.ifa_addr = (struct sockaddr*)&a_one;
@@ -116,7 +116,7 @@ TEST(CommonIPAddr, TestV4_Prefix16)
   struct sockaddr_in net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = &two;
   one.ifa_addr = (struct sockaddr*)&a_one;
@@ -141,7 +141,7 @@ TEST(CommonIPAddr, TestV4_PrefixTooLong)
   struct sockaddr_in net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = NULL;
   one.ifa_addr = (struct sockaddr*)&a_one;
@@ -162,7 +162,7 @@ TEST(CommonIPAddr, TestV4_PrefixZero)
   struct sockaddr_in net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = &two;
   one.ifa_addr = (struct sockaddr*)&a_one;
@@ -188,8 +188,8 @@ TEST(CommonIPAddr, TestV6_Simple)
   struct sockaddr_in6 net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
-
+  memset(&net, '0', sizeof(net));
+  
   one.ifa_next = &two;
   one.ifa_addr = (struct sockaddr*)&a_one;
   one.ifa_name = eth0;
@@ -214,7 +214,7 @@ TEST(CommonIPAddr, TestV6_Prefix57)
   struct sockaddr_in6 net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = &two;
   one.ifa_addr = (struct sockaddr*)&a_one;
@@ -239,7 +239,7 @@ TEST(CommonIPAddr, TestV6_PrefixTooLong)
   struct sockaddr_in6 net;
   const struct ifaddrs *result;
 
-  memset(&net, 0, sizeof(net));
+  memset(&net, '0', sizeof(net));
 
   one.ifa_next = NULL;
   one.ifa_addr = (struct sockaddr*)&a_one;

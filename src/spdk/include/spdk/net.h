@@ -38,23 +38,21 @@
 #ifndef SPDK_NET_H
 #define SPDK_NET_H
 
-#include "spdk/stdinc.h"
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <sys/uio.h>
 
 #include "spdk/queue.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #define IDLE_INTERVAL_TIME_IN_US 5000
-
-int spdk_interface_init(void);
-void spdk_interface_destroy(void);
 
 const char *spdk_net_framework_get_name(void);
 int spdk_net_framework_start(void);
 void spdk_net_framework_clear_socket_association(int sock);
-void spdk_net_framework_fini(void);
+int spdk_net_framework_fini(void);
+int spdk_net_framework_idle_time(void);
 
 #define SPDK_IFNAMSIZE		32
 #define SPDK_MAX_IP_PER_IFC	32
@@ -85,9 +83,5 @@ int spdk_sock_set_sendbuf(int sock, int sz);
 
 bool spdk_sock_is_ipv6(int sock);
 bool spdk_sock_is_ipv4(int sock);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* SPDK_NET_FRAMEWORK_H */

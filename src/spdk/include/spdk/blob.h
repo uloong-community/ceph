@@ -44,8 +44,12 @@
  * a few general rules regarding thread safety to avoid taking locks
  * in the I/O path. Functions starting with the prefix "spdk_bs_md" must only
  * be called from the metadata thread, of which there is only one at a time.
- * The metadata thread is the thread which called spdk_bs_init() or
- * spdk_bs_load().
+ * The user application can declare which thread is the metadata thread by
+ * calling \ref spdk_bs_register_md_thread, but by default it is the thread
+ * that was used to create the blobstore initially. The metadata thread can
+ * be changed at run time by first unregistering
+ * (\ref spdk_bs_unregister_md_thread) and then re-registering. Registering
+ * a thread as the metadata thread is expensive and should be avoided.
  *
  * Functions starting with the prefix "spdk_bs_io" are passed a channel
  * as an argument, and channels may only be used from the thread they were
@@ -62,15 +66,11 @@
 #ifndef SPDK_BLOB_H
 #define SPDK_BLOB_H
 
-#include "spdk/stdinc.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <stddef.h>
+#include <stdint.h>
 
 typedef uint64_t spdk_blob_id;
 #define SPDK_BLOBID_INVALID	(uint64_t)-1
-#define SPDK_BLOBSTORE_TYPE_LENGTH 16
 
 struct spdk_blob_store;
 struct spdk_io_channel;
@@ -95,6 +95,12 @@ struct spdk_bs_dev_cb_args {
 	spdk_bs_dev_cpl		cb_fn;
 	struct spdk_io_channel	*channel;
 	void			*cb_arg;
+	/*
+	 * Blobstore device implementations can use this for scratch space for any data
+	 *  structures needed to translate the function arguments to the required format
+	 *  for the backing store.
+	 */
+	uint8_t			scratch[32];
 };
 
 struct spdk_bs_dev {
@@ -119,22 +125,8 @@ struct spdk_bs_dev {
 		      uint64_t lba, uint32_t lba_count,
 		      struct spdk_bs_dev_cb_args *cb_args);
 
-	void (*readv)(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
-		      struct iovec *iov, int iovcnt,
-		      uint64_t lba, uint32_t lba_count,
-		      struct spdk_bs_dev_cb_args *cb_args);
-
-	void (*writev)(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
-		       struct iovec *iov, int iovcnt,
-		       uint64_t lba, uint32_t lba_count,
-		       struct spdk_bs_dev_cb_args *cb_args);
-
 	void (*flush)(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 		      struct spdk_bs_dev_cb_args *cb_args);
-
-	void (*write_zeroes)(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
-			     uint64_t lba, uint32_t lba_count,
-			     struct spdk_bs_dev_cb_args *cb_args);
 
 	void (*unmap)(struct spdk_bs_dev *dev, struct spdk_io_channel *channel,
 		      uint64_t lba, uint32_t lba_count,
@@ -144,35 +136,24 @@ struct spdk_bs_dev {
 	uint32_t	blocklen; /* In bytes */
 };
 
-struct spdk_bs_type {
-	char bstype[SPDK_BLOBSTORE_TYPE_LENGTH];
-};
-
 struct spdk_bs_opts {
 	uint32_t cluster_sz; /* In bytes. Must be multiple of page size. */
 	uint32_t num_md_pages; /* Count of the number of pages reserved for metadata */
 	uint32_t max_md_ops; /* Maximum simultaneous metadata operations */
-	uint32_t max_channel_ops; /* Maximum simultaneous operations per channel */
-	struct spdk_bs_type bstype; /* Blobstore type */
 };
 
 /* Initialize an spdk_bs_opts structure to the default blobstore option values. */
 void spdk_bs_opts_init(struct spdk_bs_opts *opts);
 
 /* Load a blob store from the given device. This will fail (return NULL) if no blob store is present. */
-void spdk_bs_load(struct spdk_bs_dev *dev, struct spdk_bs_opts *opts,
+void spdk_bs_load(struct spdk_bs_dev *dev,
 		  spdk_bs_op_with_handle_complete cb_fn, void *cb_arg);
 
 /* Initialize a blob store on the given disk. Destroys all data present on the device. */
 void spdk_bs_init(struct spdk_bs_dev *dev, struct spdk_bs_opts *opts,
 		  spdk_bs_op_with_handle_complete cb_fn, void *cb_arg);
 
-/* Destroy a blob store by zeroing the metadata and freeing in-memory structures.
- */
-void spdk_bs_destroy(struct spdk_blob_store *bs, spdk_bs_op_complete cb_fn,
-		     void *cb_arg);
-
-/* Flush all volatile data to disk and free in-memory structures. */
+/* Flush all volatile data to disk and destroy in-memory structures. */
 void spdk_bs_unload(struct spdk_blob_store *bs, spdk_bs_op_complete cb_fn, void *cb_arg);
 
 /* Set the given blob as the super blob. This will be retrievable immediately after an
@@ -194,8 +175,15 @@ uint64_t spdk_bs_get_page_size(struct spdk_blob_store *bs);
 /* Get the number of free clusters. */
 uint64_t spdk_bs_free_cluster_count(struct spdk_blob_store *bs);
 
-/* Get the total number of clusters accessible by user. */
-uint64_t spdk_bs_total_data_cluster_count(struct spdk_blob_store *bs);
+/* Register the current thread as the metadata thread. All functions beginning with
+ * the prefix "spdk_bs_md" must be called only from this thread.
+ */
+int spdk_bs_register_md_thread(struct spdk_blob_store *bs);
+
+/* Unregister the current thread as the metadata thread. This allows a different
+ * thread to be registered.
+ */
+int spdk_bs_unregister_md_thread(struct spdk_blob_store *bs);
 
 /* Return the blobid */
 spdk_blob_id spdk_blob_get_id(struct spdk_blob *blob);
@@ -206,116 +194,74 @@ uint64_t spdk_blob_get_num_pages(struct spdk_blob *blob);
 /* Return the number of clusters allocated to the blob */
 uint64_t spdk_blob_get_num_clusters(struct spdk_blob *blob);
 
-struct spdk_blob_opts {
-	uint64_t  num_clusters;
-	bool	thin_provision;
-	/* Number of attributes */
-	size_t	xattr_count;
-	/* Array of attribute names. Caller should free this array after use. */
-	char	**xattr_names;
-	/* User context passed to get_xattr_value function */
-	void	*xattr_ctx;
-	/* Callback that will return value for each attribute name. */
-	void	(*get_xattr_value)(void *xattr_ctx, const char *name,
-				   const void **value, size_t *value_len);
-};
-
-/* Initialize an spdk_blob_opts structure to the default blob option values. */
-void spdk_blob_opts_init(struct spdk_blob_opts *opts);
-
-/* Create a new blob with options. */
-void spdk_bs_create_blob_ext(struct spdk_blob_store *bs, const struct spdk_blob_opts *opts,
-			     spdk_blob_op_with_id_complete cb_fn, void *cb_arg);
-
-/* Create a new blob. */
-void spdk_bs_create_blob(struct spdk_blob_store *bs,
-			 spdk_blob_op_with_id_complete cb_fn, void *cb_arg);
+/* Create a new blob with initial size of 'sz' clusters. */
+void spdk_bs_md_create_blob(struct spdk_blob_store *bs,
+			    spdk_blob_op_with_id_complete cb_fn, void *cb_arg);
 
 /* Delete an existing blob. */
-void spdk_bs_delete_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
-			 spdk_blob_op_complete cb_fn, void *cb_arg);
+void spdk_bs_md_delete_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
+			    spdk_blob_op_complete cb_fn, void *cb_arg);
 
 /* Open a blob */
-void spdk_bs_open_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
-		       spdk_blob_op_with_handle_complete cb_fn, void *cb_arg);
+void spdk_bs_md_open_blob(struct spdk_blob_store *bs, spdk_blob_id blobid,
+			  spdk_blob_op_with_handle_complete cb_fn, void *cb_arg);
 
 /* Resize a blob to 'sz' clusters.
  *
  * These changes are not persisted to disk until
- * spdk_blob_sync_md() is called. */
-int spdk_blob_resize(struct spdk_blob *blob, size_t sz);
-
-/* Set blob as read only.
- *
- * These changes do not take effect until
- * spdk_blob_sync_md() is called. */
-
-void spdk_blob_set_read_only(struct spdk_blob *blob);
+ * spdk_bs_md_sync_blob() is called. */
+int spdk_bs_md_resize_blob(struct spdk_blob *blob, size_t sz);
 
 /* Sync a blob */
-/* Make a blob persistent. This applies to resize, set xattr,
+/* Make a blob persistent. This applies to open, resize, set xattr,
  * and remove xattr. These operations will not be persistent until
  * the blob has been synced.
+ *
+ * I/O operations (read/write) are synced independently. See
+ * spdk_bs_io_flush_channel().
  */
-void spdk_blob_sync_md(struct spdk_blob *blob, spdk_blob_op_complete cb_fn, void *cb_arg);
+void spdk_bs_md_sync_blob(struct spdk_blob *blob,
+			  spdk_blob_op_complete cb_fn, void *cb_arg);
 
 /* Close a blob. This will automatically sync. */
-void spdk_blob_close(struct spdk_blob *blob, spdk_blob_op_complete cb_fn, void *cb_arg);
+void spdk_bs_md_close_blob(struct spdk_blob **blob, spdk_blob_op_complete cb_fn, void *cb_arg);
 
-struct spdk_io_channel *spdk_bs_alloc_io_channel(struct spdk_blob_store *bs);
+struct spdk_io_channel *spdk_bs_alloc_io_channel(struct spdk_blob_store *bs,
+		uint32_t priority, uint32_t max_ops);
 
 void spdk_bs_free_io_channel(struct spdk_io_channel *channel);
+
+/* Force all previously completed operations on this channel to be persistent. */
+void spdk_bs_io_flush_channel(struct spdk_io_channel *channel,
+			      spdk_blob_op_complete cb_fn, void *cb_arg);
 
 /* Write data to a blob. Offset is in pages from the beginning of the blob. */
 void spdk_bs_io_write_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
 			   void *payload, uint64_t offset, uint64_t length,
 			   spdk_blob_op_complete cb_fn, void *cb_arg);
 
+
 /* Read data from a blob. Offset is in pages from the beginning of the blob. */
 void spdk_bs_io_read_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
 			  void *payload, uint64_t offset, uint64_t length,
 			  spdk_blob_op_complete cb_fn, void *cb_arg);
 
-/* Write data to a blob. Offset is in pages from the beginning of the blob. */
-void spdk_bs_io_writev_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
-			    struct iovec *iov, int iovcnt, uint64_t offset, uint64_t length,
-			    spdk_blob_op_complete cb_fn, void *cb_arg);
-
-/* Read data from a blob. Offset is in pages from the beginning of the blob. */
-void spdk_bs_io_readv_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
-			   struct iovec *iov, int iovcnt, uint64_t offset, uint64_t length,
-			   spdk_blob_op_complete cb_fn, void *cb_arg);
-
-/* Unmap area of a blob. Offset is in pages from the beginning of the blob. */
-void spdk_bs_io_unmap_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
-			   uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg);
-
-/* Write zeros into area of a blob. Offset is in pages from the beginning of the blob. */
-void spdk_bs_io_write_zeroes_blob(struct spdk_blob *blob, struct spdk_io_channel *channel,
-				  uint64_t offset, uint64_t length, spdk_blob_op_complete cb_fn, void *cb_arg);
-
 /* Iterate through all blobs */
-void spdk_bs_iter_first(struct spdk_blob_store *bs,
-			spdk_blob_op_with_handle_complete cb_fn, void *cb_arg);
-void spdk_bs_iter_next(struct spdk_blob_store *bs, struct spdk_blob *blob,
-		       spdk_blob_op_with_handle_complete cb_fn, void *cb_arg);
+void spdk_bs_md_iter_first(struct spdk_blob_store *bs,
+			   spdk_blob_op_with_handle_complete cb_fn, void *cb_arg);
+void spdk_bs_md_iter_next(struct spdk_blob_store *bs, struct spdk_blob **blob,
+			  spdk_blob_op_with_handle_complete cb_fn, void *cb_arg);
 
-int spdk_blob_set_xattr(struct spdk_blob *blob, const char *name, const void *value,
-			uint16_t value_len);
-int spdk_blob_remove_xattr(struct spdk_blob *blob, const char *name);
-int spdk_blob_get_xattr_value(struct spdk_blob *blob, const char *name,
-			      const void **value, size_t *value_len);
-int spdk_blob_get_xattr_names(struct spdk_blob *blob, struct spdk_xattr_names **names);
+int spdk_blob_md_set_xattr(struct spdk_blob *blob, const char *name, const void *value,
+			   uint16_t value_len);
+int spdk_blob_md_remove_xattr(struct spdk_blob *blob, const char *name);
+int spdk_bs_md_get_xattr_value(struct spdk_blob *blob, const char *name,
+			       const void **value, size_t *value_len);
+int spdk_bs_md_get_xattr_names(struct spdk_blob *blob,
+			       struct spdk_xattr_names **names);
 
 uint32_t spdk_xattr_names_get_count(struct spdk_xattr_names *names);
 const char *spdk_xattr_names_get_name(struct spdk_xattr_names *names, uint32_t index);
 void spdk_xattr_names_free(struct spdk_xattr_names *names);
-
-struct spdk_bs_type spdk_bs_get_bstype(struct spdk_blob_store *bs);
-void spdk_bs_set_bstype(struct spdk_blob_store *bs, struct spdk_bs_type bstype);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* SPDK_BLOB_H_ */

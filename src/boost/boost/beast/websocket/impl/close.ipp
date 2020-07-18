@@ -19,7 +19,6 @@
 #include <boost/asio/associated_executor.hpp>
 #include <boost/asio/coroutine.hpp>
 #include <boost/asio/handler_continuation_hook.hpp>
-#include <boost/asio/handler_invoke_hook.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/throw_exception.hpp>
 #include <memory>
@@ -35,23 +34,25 @@ namespace websocket {
     frame. Finally it invokes the teardown operation to shut down the
     underlying connection.
 */
-template<class NextLayer, bool deflateSupported>
+template<class NextLayer>
 template<class Handler>
-class stream<NextLayer, deflateSupported>::close_op
+class stream<NextLayer>::close_op
     : public boost::asio::coroutine
 {
     struct state
     {
-        stream<NextLayer, deflateSupported>& ws;
+        stream<NextLayer>& ws;
         detail::frame_buffer fb;
         error_code ev;
+        token tok;
         bool cont = false;
 
         state(
-            Handler const&,
-            stream<NextLayer, deflateSupported>& ws_,
+            Handler&,
+            stream<NextLayer>& ws_,
             close_reason const& cr)
             : ws(ws_)
+            , tok(ws.tok_.unique())
         {
             // Serialize the close frame
             ws.template write_close<
@@ -62,15 +63,13 @@ class stream<NextLayer, deflateSupported>::close_op
     handler_ptr<state, Handler> d_;
 
 public:
-    static constexpr int id = 4; // for soft_mutex
-
     close_op(close_op&&) = default;
-    close_op(close_op const&) = delete;
+    close_op(close_op const&) = default;
 
     template<class DeducedHandler>
     close_op(
         DeducedHandler&& h,
-        stream<NextLayer, deflateSupported>& ws,
+        stream<NextLayer>& ws,
         close_reason const& cr)
         : d_(std::forward<DeducedHandler>(h), ws, cr)
     {
@@ -82,16 +81,16 @@ public:
     allocator_type
     get_allocator() const noexcept
     {
-        return (boost::asio::get_associated_allocator)(d_.handler());
+        return boost::asio::get_associated_allocator(d_.handler());
     }
 
     using executor_type = boost::asio::associated_executor_t<
-        Handler, decltype(std::declval<stream<NextLayer, deflateSupported>&>().get_executor())>;
+        Handler, decltype(std::declval<stream<NextLayer>&>().get_executor())>;
 
     executor_type
     get_executor() const noexcept
     {
-        return (boost::asio::get_associated_executor)(
+        return boost::asio::get_associated_executor(
             d_.handler(), d_->ws.get_executor());
     }
 
@@ -108,21 +107,12 @@ public:
         return op->d_->cont || asio_handler_is_continuation(
             std::addressof(op->d_.handler()));
     }
-
-    template<class Function>
-    friend
-    void asio_handler_invoke(Function&& f, close_op* op)
-    {
-        using boost::asio::asio_handler_invoke;
-        asio_handler_invoke(f,
-            std::addressof(op->d_.handler()));
-    }
 };
 
-template<class NextLayer, bool deflateSupported>
+template<class NextLayer>
 template<class Handler>
 void
-stream<NextLayer, deflateSupported>::
+stream<NextLayer>::
 close_op<Handler>::
 operator()(
     error_code ec,
@@ -131,12 +121,16 @@ operator()(
 {
     using beast::detail::clamp;
     auto& d = *d_;
+    close_code code{};
     d.cont = cont;
     BOOST_ASIO_CORO_REENTER(*this)
     {
         // Maybe suspend
-        if(d.ws.wr_block_.try_lock(this))
+        if(! d.ws.wr_block_)
         {
+            // Acquire the write block
+            d.ws.wr_block_ = d.tok;
+
             // Make sure the stream is open
             if(! d.ws.check_open(ec))
                 goto upcall;
@@ -144,17 +138,19 @@ operator()(
         else
         {
             // Suspend
+            BOOST_ASSERT(d.ws.wr_block_ != d.tok);
             BOOST_ASIO_CORO_YIELD
             d.ws.paused_close_.emplace(std::move(*this));
 
             // Acquire the write block
-            d.ws.wr_block_.lock(this);
+            BOOST_ASSERT(! d.ws.wr_block_);
+            d.ws.wr_block_ = d.tok;
 
             // Resume
             BOOST_ASIO_CORO_YIELD
             boost::asio::post(
                 d.ws.get_executor(), std::move(*this));
-            BOOST_ASSERT(d.ws.wr_block_.is_locked(this));
+            BOOST_ASSERT(d.ws.wr_block_ == d.tok);
 
             // Make sure the stream is open
             if(! d.ws.check_open(ec))
@@ -185,20 +181,27 @@ operator()(
         }
         
         // Maybe suspend
-        if(! d.ws.rd_block_.try_lock(this))
+        if(! d.ws.rd_block_)
+        {
+            // Acquire the read block
+            d.ws.rd_block_ = d.tok;
+        }
+        else
         {
             // Suspend
+            BOOST_ASSERT(d.ws.rd_block_ != d.tok);
             BOOST_ASIO_CORO_YIELD
             d.ws.paused_r_close_.emplace(std::move(*this));
 
             // Acquire the read block
-            d.ws.rd_block_.lock(this);
+            BOOST_ASSERT(! d.ws.rd_block_);
+            d.ws.rd_block_ = d.tok;
 
             // Resume
             BOOST_ASIO_CORO_YIELD
             boost::asio::post(
                 d.ws.get_executor(), std::move(*this));
-            BOOST_ASSERT(d.ws.rd_block_.is_locked(this));
+            BOOST_ASSERT(d.ws.rd_block_ == d.tok);
 
             // Make sure the stream is open
             BOOST_ASSERT(d.ws.status_ != status::open);
@@ -216,10 +219,13 @@ operator()(
         {
             // Read frame header
             while(! d.ws.parse_fh(
-                d.ws.rd_fh_, d.ws.rd_buf_, d.ev))
+                d.ws.rd_fh_, d.ws.rd_buf_, code))
             {
-                if(d.ev)
+                if(code != close_code::none)
+                {
+                    d.ev = error::failed;
                     goto teardown;
+                }
                 BOOST_ASIO_CORO_YIELD
                 d.ws.stream_.async_read_some(
                     d.ws.rd_buf_.prepare(read_size(d.ws.rd_buf_,
@@ -238,12 +244,16 @@ operator()(
                     d.ws.rd_close_ = true;
                     auto const mb = buffers_prefix(
                         clamp(d.ws.rd_fh_.len),
-                        d.ws.rd_buf_.mutable_data());
+                        d.ws.rd_buf_.data());
                     if(d.ws.rd_fh_.len > 0 && d.ws.rd_fh_.mask)
                         detail::mask_inplace(mb, d.ws.rd_key_);
-                    detail::read_close(d.ws.cr_, mb, d.ev);
-                    if(d.ev)
+                    detail::read_close(d.ws.cr_, mb, code);
+                    if(code != close_code::none)
+                    {
+                        // Protocol error
+                        d.ev = error::failed;
                         goto teardown;
+                    }
                     d.ws.rd_buf_.consume(clamp(d.ws.rd_fh_.len));
                     goto teardown;
                 }
@@ -273,12 +283,12 @@ operator()(
 
     teardown:
         // Teardown
-        BOOST_ASSERT(d.ws.wr_block_.is_locked(this));
+        BOOST_ASSERT(d.ws.wr_block_ == d.tok);
         using beast::websocket::async_teardown;
         BOOST_ASIO_CORO_YIELD
         async_teardown(d.ws.role_,
             d.ws.stream_, std::move(*this));
-        BOOST_ASSERT(d.ws.wr_block_.is_locked(this));
+        BOOST_ASSERT(d.ws.wr_block_ == d.tok);
         if(ec == boost::asio::error::eof)
         {
             // Rationale:
@@ -294,10 +304,13 @@ operator()(
         d.ws.close();
 
     upcall:
-        BOOST_ASSERT(d.ws.wr_block_.is_locked(this));
-        d.ws.wr_block_.unlock(this);
-        if(d.ws.rd_block_.try_unlock(this))
+        BOOST_ASSERT(d.ws.wr_block_ == d.tok);
+        d.ws.wr_block_.reset();
+        if(d.ws.rd_block_ == d.tok)
+        {
+            d.ws.rd_block_.reset();
             d.ws.paused_r_rd_.maybe_invoke();
+        }
         d.ws.paused_rd_.maybe_invoke() ||
             d.ws.paused_ping_.maybe_invoke() ||
             d.ws.paused_wr_.maybe_invoke();
@@ -314,9 +327,9 @@ operator()(
 
 //------------------------------------------------------------------------------
 
-template<class NextLayer, bool deflateSupported>
+template<class NextLayer>
 void
-stream<NextLayer, deflateSupported>::
+stream<NextLayer>::
 close(close_reason const& cr)
 {
     static_assert(is_sync_stream<next_layer_type>::value,
@@ -327,9 +340,9 @@ close(close_reason const& cr)
         BOOST_THROW_EXCEPTION(system_error{ec});
 }
 
-template<class NextLayer, bool deflateSupported>
+template<class NextLayer>
 void
-stream<NextLayer, deflateSupported>::
+stream<NextLayer>::
 close(close_reason const& cr, error_code& ec)
 {
     static_assert(is_sync_stream<next_layer_type>::value,
@@ -351,18 +364,18 @@ close(close_reason const& cr, error_code& ec)
     if(! check_ok(ec))
         return;
     status_ = status::closing;
-    error_code result;
     // Drain the connection
+    close_code code{};
     if(rd_remain_ > 0)
         goto read_payload;
     for(;;)
     {
         // Read frame header
-        while(! parse_fh(rd_fh_, rd_buf_, result))
+        while(! parse_fh(rd_fh_, rd_buf_, code))
         {
-            if(result)
-                return do_fail(
-                    close_code::none, result, ec);
+            if(code != close_code::none)
+                return do_fail(close_code::none,
+                    error::failed, ec);
             auto const bytes_transferred =
                 stream_.read_some(
                     rd_buf_.prepare(read_size(rd_buf_,
@@ -380,15 +393,15 @@ close(close_reason const& cr, error_code& ec)
                 rd_close_ = true;
                 auto const mb = buffers_prefix(
                     clamp(rd_fh_.len),
-                    rd_buf_.mutable_data());
+                    rd_buf_.data());
                 if(rd_fh_.len > 0 && rd_fh_.mask)
                     detail::mask_inplace(mb, rd_key_);
-                detail::read_close(cr_, mb, result);
-                if(result)
+                detail::read_close(cr_, mb, code);
+                if(code != close_code::none)
                 {
-                    // Protocol violation
-                    return do_fail(
-                        close_code::none, result, ec);
+                    // Protocol error
+                    return do_fail(close_code::none,
+                        error::failed, ec);
                 }
                 rd_buf_.consume(clamp(rd_fh_.len));
                 break;
@@ -421,20 +434,20 @@ close(close_reason const& cr, error_code& ec)
         ec.assign(0, ec.category());
 }
 
-template<class NextLayer, bool deflateSupported>
+template<class NextLayer>
 template<class CloseHandler>
 BOOST_ASIO_INITFN_RESULT_TYPE(
     CloseHandler, void(error_code))
-stream<NextLayer, deflateSupported>::
+stream<NextLayer>::
 async_close(close_reason const& cr, CloseHandler&& handler)
 {
     static_assert(is_async_stream<next_layer_type>::value,
         "AsyncStream requirements not met");
-    BOOST_BEAST_HANDLER_INIT(
-        CloseHandler, void(error_code));
+    boost::asio::async_completion<CloseHandler,
+        void(error_code)> init{handler};
     close_op<BOOST_ASIO_HANDLER_TYPE(
         CloseHandler, void(error_code))>{
-            std::move(init.completion_handler), *this, cr}(
+            init.completion_handler, *this, cr}(
                 {}, 0, false);
     return init.result.get();
 }

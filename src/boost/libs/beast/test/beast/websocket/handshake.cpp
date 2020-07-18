@@ -12,9 +12,6 @@
 
 #include "test.hpp"
 
-#include <boost/asio/io_service.hpp>
-#include <boost/asio/strand.hpp>
-
 namespace boost {
 namespace beast {
 namespace websocket {
@@ -140,7 +137,7 @@ public:
         });
 
         auto const check =
-        [&](error e, std::string const& s)
+        [&](std::string const& s)
         {
             stream<test::stream> ws{ioc_};
             auto tr = connect(ws.next_layer());
@@ -153,11 +150,11 @@ public:
             }
             catch(system_error const& se)
             {
-                BEAST_EXPECTS(se.code() == e, se.what());
+                BEAST_EXPECT(se.code() == error::handshake_failed);
             }
         };
-        // bad HTTP version
-        check(error::bad_http_version,
+        // wrong HTTP version
+        check(
             "HTTP/1.0 101 Switching Protocols\r\n"
             "Server: beast\r\n"
             "Upgrade: WebSocket\r\n"
@@ -166,36 +163,18 @@ public:
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
         );
-        // no Connection
-        check(error::no_connection,
-            "HTTP/1.1 101 Switching Protocols\r\n"
+        // wrong status
+        check(
+            "HTTP/1.1 200 OK\r\n"
             "Server: beast\r\n"
             "Upgrade: WebSocket\r\n"
-            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "\r\n"
-        );
-        // no Connection upgrade
-        check(error::no_connection_upgrade,
-            "HTTP/1.1 101 Switching Protocols\r\n"
-            "Server: beast\r\n"
-            "Upgrade: WebSocket\r\n"
-            "Connection: keep-alive\r\n"
-            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "\r\n"
-        );
-        // no Upgrade
-        check(error::no_upgrade,
-            "HTTP/1.1 101 Switching Protocols\r\n"
-            "Server: beast\r\n"
             "Connection: upgrade\r\n"
             "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
         );
-        // no Upgrade websocket
-        check(error::no_upgrade_websocket,
+        // missing upgrade token
+        check(
             "HTTP/1.1 101 Switching Protocols\r\n"
             "Server: beast\r\n"
             "Upgrade: HTTP/2\r\n"
@@ -204,8 +183,18 @@ public:
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
         );
-        // no Sec-WebSocket-Accept
-        check(error::no_sec_accept,
+        // missing connection token
+        check(
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Server: beast\r\n"
+            "Upgrade: WebSocket\r\n"
+            "Connection: keep-alive\r\n"
+            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "\r\n"
+        );
+        // missing accept key
+        check(
             "HTTP/1.1 101 Switching Protocols\r\n"
             "Server: beast\r\n"
             "Upgrade: WebSocket\r\n"
@@ -213,23 +202,13 @@ public:
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
         );
-        // bad Sec-WebSocket-Accept
-        check(error::bad_sec_accept,
+        // wrong accept key
+        check(
             "HTTP/1.1 101 Switching Protocols\r\n"
             "Server: beast\r\n"
             "Upgrade: WebSocket\r\n"
             "Connection: upgrade\r\n"
             "Sec-WebSocket-Accept: *\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "\r\n"
-        );
-        // declined
-        check(error::upgrade_declined,
-            "HTTP/1.1 200 OK\r\n"
-            "Server: beast\r\n"
-            "Upgrade: WebSocket\r\n"
-            "Connection: upgrade\r\n"
-            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
         );
@@ -488,43 +467,12 @@ public:
     }
 
     void
-    testMoveOnly()
-    {
-        boost::asio::io_context ioc;
-        stream<test::stream> ws{ioc};
-        ws.async_handshake("", "", move_only_handler{});
-    }
-
-    struct copyable_handler
-    {
-        template<class... Args>
-        void
-        operator()(Args&&...) const
-        {
-        }
-    };
-
-    void
-    testAsioHandlerInvoke()
-    {
-        // make sure things compile, also can set a
-        // breakpoint in asio_handler_invoke to make sure
-        // it is instantiated.
-        boost::asio::io_context ioc;
-        boost::asio::io_service::strand s{ioc};
-        stream<test::stream> ws{ioc};
-        ws.async_handshake("localhost", "/", s.wrap(copyable_handler{}));
-    }
-
-    void
     run() override
     {
         testHandshake();
         testExtRead();
         testExtWrite();
         testExtNegotiate();
-        testMoveOnly();
-        testAsioHandlerInvoke();
     }
 };
 

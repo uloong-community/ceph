@@ -25,13 +25,9 @@
 #include <sys/vfs.h>
 #endif
 
-#if defined(__APPLE__) || defined(__FreeBSD__)
+#if defined(DARWIN) || defined(__FreeBSD__)
 #include <sys/param.h>
 #include <sys/mount.h>
-#if defined(__APPLE__)
-#include <sys/types.h>
-#include <sys/sysctl.h>
-#endif
 #endif
 
 #include <string>
@@ -129,8 +125,6 @@ void collect_sys_info(map<string, string> *m, CephContext *cct)
 {
   // version
   (*m)["ceph_version"] = pretty_version_to_str();
-  (*m)["ceph_version_short"] = ceph_version_to_str();
-  (*m)["ceph_release"] = ceph_release_to_str();
 
   // kernel info
   struct utsname u;
@@ -142,35 +136,19 @@ void collect_sys_info(map<string, string> *m, CephContext *cct)
     (*m)["hostname"] = u.nodename;
     (*m)["arch"] = u.machine;
   }
-#ifdef __APPLE__
-  // memory
-  {
-    uint64_t size;
-    size_t len = sizeof(size);
-    r = sysctlbyname("hw.memsize", &size, &len, NULL, 0);
-    if (r == 0) {
-      (*m)["mem_total_kb"] = std::to_string(size);
+
+  // but wait, am i in a container?
+  if (const char *pod_name = getenv("POD_NAME")) {
+    (*m)["pod_name"] = pod_name;
+    if (const char *node_name = getenv("NODE_NAME")) {
+      (*m)["container_hostname"] = u.nodename;
+      (*m)["hostname"] = node_name;
     }
   }
-  {
-    xsw_usage vmusage;
-    size_t len = sizeof(vmusage);
-    r = sysctlbyname("vm.swapusage", &vmusage, &len, NULL, 0);
-    if (r == 0) {
-      (*m)["mem_swap_kb"] = std::to_string(vmusage.xsu_total);
-    }
+  if (const char *ns = getenv("POD_NAMESPACE")) {
+    (*m)["pod_namespace"] = ns;
   }
-  // processor
-  {
-    char buf[100];
-    size_t len = sizeof(buf);
-    r = sysctlbyname("machdep.cpu.brand_string", buf, &len, NULL, 0);
-    if (r == 0) {
-      buf[len - 1] = '\0';
-      (*m)["cpu"] = buf;
-    }
-  }
-#else
+
   // memory
   FILE *f = fopen(PROCPREFIX "/proc/meminfo", "r");
   if (f) {
@@ -215,7 +193,7 @@ void collect_sys_info(map<string, string> *m, CephContext *cct)
     }
     fclose(f);
   }
-#endif
+
   // distro info
   distro_detect(m, cct);
 }
@@ -238,21 +216,6 @@ void dump_services(Formatter* f, const map<string, list<int> >& services, const 
   f->close_section();
 }
 
-void dump_services(Formatter* f, const map<string, list<string> >& services, const char* type)
-{
-  assert(f);
-
-  f->open_object_section(type);
-  for (const auto& host : services) {
-    f->open_array_section(host.first.c_str());
-    const auto& hosted = host.second;
-    for (const auto& s : hosted) {
-      f->dump_string(type, s);
-    }
-    f->close_section();
-  }
-  f->close_section();
-}
 
 // If non-printable characters found then convert bufferlist to
 // base64 encoded string indicating whether it did.

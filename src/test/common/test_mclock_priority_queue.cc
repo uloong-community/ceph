@@ -21,9 +21,7 @@
 
 struct Request {
   int value;
-  Request() :
-    value(0)
-  {}
+  Request() = default;
   Request(const Request& o) = default;
   Request(int value) :
     value(value)
@@ -48,10 +46,10 @@ struct Client {
 };
 
 
-const crimson::dmclock::ClientInfo* client_info_func(const Client& c) {
+crimson::dmclock::ClientInfo client_info_func(const Client& c) {
   static const crimson::dmclock::ClientInfo
     the_info(10.0, 10.0, 10.0);
-  return &the_info;
+  return the_info;
 }
 
 
@@ -200,9 +198,9 @@ TEST(mClockPriorityQueue, EnqueuFront)
   for (uint i = 0; i < 4; ++i) {
     Request& r = reqs.front();
     if (r.value > 5) {
-      q.enqueue_strict_front(r.value == 6 ? c2 : 1, r.value, std::move(r));
+      q.enqueue_strict_front(r.value == 6 ? c2 : 1, r.value, r);
     } else {
-      q.enqueue_front(r.value <= 2 ? c1 : c2, r.value, 0, std::move(r));
+      q.enqueue_front(r.value <= 2 ? c1 : c2, r.value, 0, r);
     }
     reqs.pop_front();
   }
