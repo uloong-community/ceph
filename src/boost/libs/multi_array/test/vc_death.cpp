@@ -14,15 +14,15 @@
 // index_bases - test of the index_base modifying facilities.
 //
 
-#include <boost/multi_array.hpp>
+#include "boost/multi_array.hpp"
 
-#include <boost/core/lightweight_test.hpp>
+#include "boost/test/minimal.hpp"
 
-#include <boost/array.hpp>
+#include "boost/array.hpp"
 #include <vector>
 #include <iostream>
 int
-main()
+test_main(int,char*[])
 {
   typedef boost::multi_array<double, 3> array;
   typedef array::array_view<3>::type array_view;
@@ -40,5 +40,5 @@ main()
     array_view E = A[indices[irange(1,2)][irange(1,2)][irange(1,2)]];
 
   }
-  return boost::report_errors();
+  return boost::exit_success;
 }

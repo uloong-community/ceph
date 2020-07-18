@@ -9,18 +9,11 @@
 #include "librbd/Utils.h"
 #include "librbd/cache/ImageCache.h"
 #include "librbd/io/AioCompletion.h"
-#include "librbd/io/AsyncOperation.h"
-#include "librbd/io/ObjectDispatchInterface.h"
-#include "librbd/io/ObjectDispatchSpec.h"
-#include "librbd/io/ObjectDispatcher.h"
-#include "librbd/io/Utils.h"
+#include "librbd/io/ObjectRequest.h"
 #include "librbd/journal/Types.h"
 #include "include/rados/librados.hpp"
-#include "common/perf_counters.h"
 #include "common/WorkQueue.h"
 #include "osdc/Striper.h"
-#include <algorithm>
-#include <functional>
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
@@ -30,51 +23,138 @@
 namespace librbd {
 namespace io {
 
-using librbd::util::get_image_ctx;
+using util::get_image_ctx;
 
 namespace {
 
-template <typename I>
-struct C_UpdateTimestamp : public Context {
-public:
-  I& m_image_ctx;
-  bool m_modify; // if modify set to 'true', modify timestamp is updated,
-                 // access timestamp otherwise
-  AsyncOperation m_async_op;
+template <typename ImageCtxT = ImageCtx>
+struct C_DiscardRequest {
+  typedef std::vector<ObjectExtent> ObjectExtents;
 
-  C_UpdateTimestamp(I& ictx, bool m) : m_image_ctx(ictx), m_modify(m) {
-    m_async_op.start_op(*get_image_ctx(&m_image_ctx));
-  }
-  ~C_UpdateTimestamp() override {
-    m_async_op.finish_op();
+  ImageCtxT &image_ctx;
+  AioCompletion *aio_completion;
+  ObjectExtents object_extents;
+
+  C_DiscardRequest(ImageCtxT &image_ctx, AioCompletion *aio_completion,
+                   const ObjectExtents &object_extents)
+    : image_ctx(image_ctx), aio_completion(aio_completion),
+      object_extents(object_extents) {
+    aio_completion->add_request();
   }
 
   void send() {
-    librados::ObjectWriteOperation op;
-    if (m_modify) {
-      cls_client::set_modify_timestamp(&op);
-    } else {
-      cls_client::set_access_timestamp(&op);
-    }
-
-    auto comp = librbd::util::create_rados_callback(this);
-    int r = m_image_ctx.md_ctx.aio_operate(m_image_ctx.header_oid, comp, &op);
-    ceph_assert(r == 0);
-    comp->release();
+    discard_writeback();
   }
 
-  void finish(int r) override {
-    // ignore errors updating timestamp
+  void discard_writeback() {
+    CephContext *cct = image_ctx.cct;
+    ldout(cct, 20) << "C_DiscardRequest: delaying cache discard until "
+                   << "writeback flushed" << dendl;
+
+    // ensure we aren't holding the cache lock post-write
+    auto ctx = util::create_async_context_callback(
+      image_ctx, util::create_context_callback<
+        C_DiscardRequest<ImageCtxT>,
+        &C_DiscardRequest<ImageCtxT>::handle_discard_writeback>(this));
+
+    // ensure any in-flight writeback is complete before advancing
+    // the discard request
+    Mutex::Locker cache_locker(image_ctx.cache_lock);
+    image_ctx.object_cacher->discard_writeback(image_ctx.object_set,
+                                               object_extents, ctx);
+  }
+
+  void handle_discard_writeback(int r) {
+    CephContext *cct = image_ctx.cct;
+    ldout(cct, 20) << "C_DiscardRequest: writeback flushed: " << r << dendl;
+
+    {
+      Mutex::Locker cache_locker(image_ctx.cache_lock);
+      image_ctx.object_cacher->discard_set(image_ctx.object_set,
+                                           object_extents);
+    }
+    aio_completion->complete_request(r);
+    delete this;
   }
 };
 
-bool should_update_timestamp(const utime_t& now, const utime_t& timestamp,
-                             uint64_t interval) {
-    return (interval &&
-            (static_cast<uint64_t>(now.sec()) >= interval + timestamp));
-}
+template <typename ImageCtxT = ImageCtx>
+struct C_DiscardJournalCommit : public Context {
+  ImageCtxT &image_ctx;
+  C_DiscardRequest<ImageCtxT> *discard_request;
+
+  C_DiscardJournalCommit(ImageCtxT &_image_ctx,
+                         C_DiscardRequest<ImageCtxT> *discard_request,
+                         uint64_t tid)
+    : image_ctx(_image_ctx), discard_request(discard_request) {
+    CephContext *cct = image_ctx.cct;
+    ldout(cct, 20) << "delaying cache discard until journal tid " << tid << " "
+                   << "safe" << dendl;
+  }
+
+  void finish(int r) override {
+    CephContext *cct = image_ctx.cct;
+    ldout(cct, 20) << "C_DiscardJournalCommit: "
+                   << "journal committed: discarding from cache" << dendl;
+    discard_request->send();
+  }
+};
 
 } // anonymous namespace
+
+template <typename I>
+ImageRequest<I>* ImageRequest<I>::create_read_request(
+    I &image_ctx, AioCompletion *aio_comp, Extents &&image_extents,
+    ReadResult &&read_result, int op_flags,
+    const ZTracer::Trace &parent_trace) {
+  return new ImageReadRequest<I>(image_ctx, aio_comp,
+                                 std::move(image_extents),
+                                 std::move(read_result), op_flags,
+                                 parent_trace);
+}
+
+template <typename I>
+ImageRequest<I>* ImageRequest<I>::create_write_request(
+    I &image_ctx, AioCompletion *aio_comp, Extents &&image_extents,
+    bufferlist &&bl, int op_flags, const ZTracer::Trace &parent_trace) {
+  return new ImageWriteRequest<I>(image_ctx, aio_comp, std::move(image_extents),
+                                  std::move(bl), op_flags, parent_trace);
+}
+
+template <typename I>
+ImageRequest<I>* ImageRequest<I>::create_discard_request(
+    I &image_ctx, AioCompletion *aio_comp, uint64_t off, uint64_t len,
+    bool skip_partial_discard, const ZTracer::Trace &parent_trace) {
+  return new ImageDiscardRequest<I>(image_ctx, aio_comp, off, len,
+                                    skip_partial_discard, parent_trace);
+}
+
+template <typename I>
+ImageRequest<I>* ImageRequest<I>::create_flush_request(
+    I &image_ctx, AioCompletion *aio_comp,
+    const ZTracer::Trace &parent_trace) {
+  return new ImageFlushRequest<I>(image_ctx, aio_comp, parent_trace);
+}
+
+template <typename I>
+ImageRequest<I>* ImageRequest<I>::create_writesame_request(
+    I &image_ctx, AioCompletion *aio_comp, uint64_t off, uint64_t len,
+    bufferlist &&bl, int op_flags, const ZTracer::Trace &parent_trace) {
+  return new ImageWriteSameRequest<I>(image_ctx, aio_comp, off, len,
+                                      std::move(bl), op_flags, parent_trace);
+}
+
+template <typename I>
+ImageRequest<I>* ImageRequest<I>::create_compare_and_write_request(
+    I &image_ctx, AioCompletion *c, Extents &&image_extents,
+    bufferlist &&cmp_bl, bufferlist &&bl, uint64_t *mismatch_offset,
+    int op_flags, const ZTracer::Trace &parent_trace) {
+  return new ImageCompareAndWriteRequest<I>(image_ctx, c,
+                                            std::move(image_extents),
+                                            std::move(cmp_bl),
+                                            std::move(bl), mismatch_offset,
+                                            op_flags, parent_trace);
+}
 
 template <typename I>
 void ImageRequest<I>::aio_read(I *ictx, AioCompletion *c,
@@ -98,29 +178,28 @@ void ImageRequest<I>::aio_write(I *ictx, AioCompletion *c,
 
 template <typename I>
 void ImageRequest<I>::aio_discard(I *ictx, AioCompletion *c,
-                                  Extents &&image_extents,
-                                  uint32_t discard_granularity_bytes,
+                                  uint64_t off, uint64_t len,
+                                  bool skip_partial_discard,
 				  const ZTracer::Trace &parent_trace) {
-  ImageDiscardRequest<I> req(*ictx, c, std::move(image_extents),
-                             discard_granularity_bytes, parent_trace);
+  ImageDiscardRequest<I> req(*ictx, c, off, len, skip_partial_discard,
+			     parent_trace);
   req.send();
 }
 
 template <typename I>
 void ImageRequest<I>::aio_flush(I *ictx, AioCompletion *c,
-                                FlushSource flush_source,
-                                const ZTracer::Trace &parent_trace) {
-  ImageFlushRequest<I> req(*ictx, c, flush_source, parent_trace);
+				const ZTracer::Trace &parent_trace) {
+  ImageFlushRequest<I> req(*ictx, c, parent_trace);
   req.send();
 }
 
 template <typename I>
 void ImageRequest<I>::aio_writesame(I *ictx, AioCompletion *c,
-                                    Extents &&image_extents,
+                                    uint64_t off, uint64_t len,
                                     bufferlist &&bl, int op_flags,
 				    const ZTracer::Trace &parent_trace) {
-  ImageWriteSameRequest<I> req(*ictx, c, std::move(image_extents),
-                               std::move(bl), op_flags, parent_trace);
+  ImageWriteSameRequest<I> req(*ictx, c, off, len, std::move(bl), op_flags,
+			       parent_trace);
   req.send();
 }
 
@@ -142,8 +221,8 @@ void ImageRequest<I>::aio_compare_and_write(I *ictx, AioCompletion *c,
 template <typename I>
 void ImageRequest<I>::send() {
   I &image_ctx = this->m_image_ctx;
-  ceph_assert(m_aio_comp->is_initialized(get_aio_type()));
-  ceph_assert(m_aio_comp->is_started());
+  assert(m_aio_comp->is_initialized(get_aio_type()));
+  assert(m_aio_comp->is_started());
 
   CephContext *cct = image_ctx.cct;
   AioCompletion *aio_comp = this->m_aio_comp;
@@ -158,7 +237,6 @@ void ImageRequest<I>::send() {
   }
 
   if (m_bypass_image_cache || m_image_ctx.image_cache == nullptr) {
-    update_timestamp();
     send_request();
   } else {
     send_image_cache_request();
@@ -181,55 +259,15 @@ int ImageRequest<I>::clip_request() {
 }
 
 template <typename I>
-void ImageRequest<I>::update_timestamp() {
-  bool modify = (get_aio_type() != AIO_TYPE_READ);
-  uint64_t update_interval;
-  if (modify) {
-    update_interval = m_image_ctx.mtime_update_interval;
-  } else {
-    update_interval = m_image_ctx.atime_update_interval;
-  }
+void ImageRequest<I>::start_op() {
+  m_aio_comp->start_op();
+}
 
-  if (update_interval == 0) {
-    return;
-  }
-
-  utime_t (I::*get_timestamp_fn)() const;
-  void (I::*set_timestamp_fn)(utime_t);
-  if (modify) {
-    get_timestamp_fn = &I::get_modify_timestamp;
-    set_timestamp_fn = &I::set_modify_timestamp;
-  } else {
-    get_timestamp_fn = &I::get_access_timestamp;
-    set_timestamp_fn = &I::set_access_timestamp;
-  }
-
-  utime_t ts = ceph_clock_now();
-  {
-    RWLock::RLocker timestamp_locker(m_image_ctx.timestamp_lock);
-    if(!should_update_timestamp(ts, std::invoke(get_timestamp_fn, m_image_ctx),
-                                update_interval)) {
-      return;
-    }
-  }
-
-  {
-    RWLock::WLocker timestamp_locker(m_image_ctx.timestamp_lock);
-    bool update = should_update_timestamp(
-      ts, std::invoke(get_timestamp_fn, m_image_ctx), update_interval);
-    if (!update) {
-      return;
-    }
-
-    std::invoke(set_timestamp_fn, m_image_ctx, ts);
-  }
-
-  // TODO we fire and forget this outside the IO path to prevent
-  // potential race conditions with librbd client IO callbacks
-  // between different threads (e.g. librados and object cacher)
-  ldout(m_image_ctx.cct, 10) << get_request_type() << dendl;
-  auto req = new C_UpdateTimestamp<I>(m_image_ctx, modify);
-  req->send();
+template <typename I>
+void ImageRequest<I>::fail(int r) {
+  AioCompletion *aio_comp = this->m_aio_comp;
+  aio_comp->get();
+  aio_comp->fail(r);
 }
 
 template <typename I>
@@ -265,7 +303,7 @@ void ImageReadRequest<I>::send_request() {
   CephContext *cct = image_ctx.cct;
 
   auto &image_extents = this->m_image_extents;
-  if (image_ctx.cache && image_ctx.readahead_max_bytes > 0 &&
+  if (image_ctx.object_cacher && image_ctx.readahead_max_bytes > 0 &&
       !(m_op_flags & LIBRADOS_OP_FLAG_FADVISE_RANDOM)) {
     readahead(get_image_ctx(&image_ctx), image_extents);
   }
@@ -307,13 +345,12 @@ void ImageReadRequest<I>::send_request() {
                      << extent.length << " from " << extent.buffer_extents
                      << dendl;
 
-      auto req_comp = new io::ReadResult::C_ObjectReadRequest(
-        aio_comp, extent.offset, extent.length,
-        std::move(extent.buffer_extents));
-      auto req = ObjectDispatchSpec::create_read(
-        &image_ctx, OBJECT_DISPATCH_LAYER_NONE, extent.oid.name,
-        extent.objectno, extent.offset, extent.length, snap_id, m_op_flags,
-        this->m_trace, &req_comp->bl, &req_comp->extent_map, req_comp);
+      auto req_comp = new io::ReadResult::C_SparseReadRequest<I>(
+        aio_comp, std::move(extent.buffer_extents), true);
+      ObjectReadRequest<I> *req = ObjectReadRequest<I>::create(
+        &image_ctx, extent.oid.name, extent.objectno, extent.offset,
+        extent.length, snap_id, m_op_flags, false, this->m_trace, req_comp);
+      req_comp->request = req;
       req->send();
     }
   }
@@ -327,7 +364,7 @@ void ImageReadRequest<I>::send_request() {
 template <typename I>
 void ImageReadRequest<I>::send_image_cache_request() {
   I &image_ctx = this->m_image_ctx;
-  ceph_assert(image_ctx.image_cache != nullptr);
+  assert(image_ctx.image_cache != nullptr);
 
   AioCompletion *aio_comp = this->m_aio_comp;
   aio_comp->set_request_count(1);
@@ -377,7 +414,7 @@ void AbstractImageWriteRequest<I>::send_request() {
                   image_ctx.journal->is_journal_appending());
   }
 
-  int ret = prune_object_extents(&object_extents);
+  int ret = prune_object_extents(object_extents);
   if (ret < 0) {
     aio_comp->fail(ret);
     return;
@@ -385,17 +422,25 @@ void AbstractImageWriteRequest<I>::send_request() {
 
   if (!object_extents.empty()) {
     uint64_t journal_tid = 0;
+    aio_comp->set_request_count(
+      object_extents.size() + get_object_cache_request_count());
+
+    ObjectRequests requests;
+    send_object_requests(object_extents, snapc,
+                         (journaling ? &requests : nullptr));
+
     if (journaling) {
       // in-flight ops are flushed prior to closing the journal
-      ceph_assert(image_ctx.journal != NULL);
-      journal_tid = append_journal_event(m_synchronous);
+      assert(image_ctx.journal != NULL);
+      journal_tid = append_journal_event(requests, m_synchronous);
     }
 
-    aio_comp->set_request_count(object_extents.size());
-    send_object_requests(object_extents, snapc, journal_tid);
+    if (image_ctx.object_cacher != NULL) {
+      send_object_cache_requests(object_extents, journal_tid);
+    }
   } else {
     // no IO to perform -- fire completion
-    aio_comp->set_request_count(0);
+    aio_comp->unblock();
   }
 
   update_stats(clip_len);
@@ -405,7 +450,7 @@ void AbstractImageWriteRequest<I>::send_request() {
 template <typename I>
 void AbstractImageWriteRequest<I>::send_object_requests(
     const ObjectExtents &object_extents, const ::SnapContext &snapc,
-    uint64_t journal_tid) {
+    ObjectRequests *object_requests) {
   I &image_ctx = this->m_image_ctx;
   CephContext *cct = image_ctx.cct;
 
@@ -415,11 +460,16 @@ void AbstractImageWriteRequest<I>::send_object_requests(
     ldout(cct, 20) << "oid " << p->oid << " " << p->offset << "~" << p->length
                    << " from " << p->buffer_extents << dendl;
     C_AioRequest *req_comp = new C_AioRequest(aio_comp);
-    auto request = create_object_request(*p, snapc, journal_tid, req_comp);
+    ObjectRequestHandle *request = create_object_request(*p, snapc,
+                                                            req_comp);
 
     // if journaling, stash the request for later; otherwise send
     if (request != NULL) {
-      request->send();
+      if (object_requests != NULL) {
+        object_requests->push_back(request);
+      } else {
+        request->send();
+      }
     }
   }
 }
@@ -436,28 +486,33 @@ void ImageWriteRequest<I>::assemble_extent(const ObjectExtent &object_extent,
 }
 
 template <typename I>
-uint64_t ImageWriteRequest<I>::append_journal_event(bool synchronous) {
+uint64_t ImageWriteRequest<I>::append_journal_event(
+    const ObjectRequests &requests, bool synchronous) {
   I &image_ctx = this->m_image_ctx;
 
   uint64_t tid = 0;
   uint64_t buffer_offset = 0;
-  ceph_assert(!this->m_image_extents.empty());
+  assert(!this->m_image_extents.empty());
   for (auto &extent : this->m_image_extents) {
     bufferlist sub_bl;
     sub_bl.substr_of(m_bl, buffer_offset, extent.second);
     buffer_offset += extent.second;
 
     tid = image_ctx.journal->append_write_event(extent.first, extent.second,
-                                                sub_bl, synchronous);
+                                                sub_bl, requests, synchronous);
   }
 
+  if (image_ctx.object_cacher == NULL) {
+    AioCompletion *aio_comp = this->m_aio_comp;
+    aio_comp->associate_journal_event(tid);
+  }
   return tid;
 }
 
 template <typename I>
 void ImageWriteRequest<I>::send_image_cache_request() {
   I &image_ctx = this->m_image_ctx;
-  ceph_assert(image_ctx.image_cache != nullptr);
+  assert(image_ctx.image_cache != nullptr);
 
   AioCompletion *aio_comp = this->m_aio_comp;
   aio_comp->set_request_count(1);
@@ -467,17 +522,49 @@ void ImageWriteRequest<I>::send_image_cache_request() {
 }
 
 template <typename I>
-ObjectDispatchSpec *ImageWriteRequest<I>::create_object_request(
-    const ObjectExtent &object_extent, const ::SnapContext &snapc,
-    uint64_t journal_tid, Context *on_finish) {
+void ImageWriteRequest<I>::send_object_cache_requests(
+    const ObjectExtents &object_extents, uint64_t journal_tid) {
   I &image_ctx = this->m_image_ctx;
+  for (auto p = object_extents.begin(); p != object_extents.end(); ++p) {
+    const ObjectExtent &object_extent = *p;
+
+    bufferlist bl;
+    assemble_extent(object_extent, &bl);
+
+    AioCompletion *aio_comp = this->m_aio_comp;
+    C_AioRequest *req_comp = new C_AioRequest(aio_comp);
+    image_ctx.write_to_cache(
+      object_extent.oid, bl, object_extent.length, object_extent.offset,
+      req_comp, m_op_flags, journal_tid,
+      (this->m_trace.valid() ? &this->m_trace : nullptr));
+  }
+}
+
+template <typename I>
+void ImageWriteRequest<I>::send_object_requests(
+    const ObjectExtents &object_extents, const ::SnapContext &snapc,
+    ObjectRequests *object_requests) {
+  I &image_ctx = this->m_image_ctx;
+
+  // cache handles creating object requests during writeback
+  if (image_ctx.object_cacher == NULL) {
+    AbstractImageWriteRequest<I>::send_object_requests(object_extents, snapc,
+                                                       object_requests);
+  }
+}
+
+template <typename I>
+ObjectRequestHandle *ImageWriteRequest<I>::create_object_request(
+    const ObjectExtent &object_extent, const ::SnapContext &snapc,
+    Context *on_finish) {
+  I &image_ctx = this->m_image_ctx;
+  assert(image_ctx.object_cacher == NULL);
 
   bufferlist bl;
   assemble_extent(object_extent, &bl);
-  auto req = ObjectDispatchSpec::create_write(
-    &image_ctx, OBJECT_DISPATCH_LAYER_NONE, object_extent.oid.name,
-    object_extent.objectno, object_extent.offset, std::move(bl), snapc,
-    m_op_flags, journal_tid, this->m_trace, on_finish);
+  ObjectRequest<I> *req = ObjectRequest<I>::create_write(
+    &image_ctx, object_extent.oid.name, object_extent.objectno,
+    object_extent.offset, bl, snapc, m_op_flags, this->m_trace, on_finish);
   return req;
 }
 
@@ -489,49 +576,95 @@ void ImageWriteRequest<I>::update_stats(size_t length) {
 }
 
 template <typename I>
-uint64_t ImageDiscardRequest<I>::append_journal_event(bool synchronous) {
+uint64_t ImageDiscardRequest<I>::append_journal_event(
+    const ObjectRequests &requests, bool synchronous) {
   I &image_ctx = this->m_image_ctx;
 
   uint64_t tid = 0;
-  ceph_assert(!this->m_image_extents.empty());
+  assert(!this->m_image_extents.empty());
   for (auto &extent : this->m_image_extents) {
-    journal::EventEntry event_entry(
-      journal::AioDiscardEvent(extent.first,
-                               extent.second,
-                               this->m_discard_granularity_bytes));
+    journal::EventEntry event_entry(journal::AioDiscardEvent(extent.first,
+                                                             extent.second,
+                                                             this->m_skip_partial_discard));
     tid = image_ctx.journal->append_io_event(std::move(event_entry),
-                                             extent.first, extent.second,
-                                             synchronous, 0);
+                                             requests, extent.first,
+                                             extent.second, synchronous, 0);
   }
 
+  AioCompletion *aio_comp = this->m_aio_comp;
+  aio_comp->associate_journal_event(tid);
   return tid;
+}
+
+template <typename I>
+int ImageDiscardRequest<I>::prune_object_extents(ObjectExtents &object_extents) {
+  I &image_ctx = this->m_image_ctx;
+  CephContext *cct = image_ctx.cct;
+  if (!this->m_skip_partial_discard) {
+    return 0;
+  }
+
+  for (auto p = object_extents.begin(); p != object_extents.end(); ) {
+    if (p->offset + p->length < image_ctx.layout.object_size) {
+      ldout(cct, 20) << "oid " << p->oid << " " << p->offset << "~"
+		     << p->length << " from " << p->buffer_extents
+		     << ": skip partial discard" << dendl;
+      p = object_extents.erase(p);
+    } else {
+      ++p;
+    }
+  }
+
+  return 0;
+}
+
+template <typename I>
+uint32_t ImageDiscardRequest<I>::get_object_cache_request_count() const {
+  // extra completion request is required for tracking discard
+  I &image_ctx = this->m_image_ctx;
+  return (image_ctx.object_cacher != nullptr ? 1 : 0);
 }
 
 template <typename I>
 void ImageDiscardRequest<I>::send_image_cache_request() {
   I &image_ctx = this->m_image_ctx;
-  ceph_assert(image_ctx.image_cache != nullptr);
+  assert(image_ctx.image_cache != nullptr);
 
   AioCompletion *aio_comp = this->m_aio_comp;
   aio_comp->set_request_count(this->m_image_extents.size());
   for (auto &extent : this->m_image_extents) {
     C_AioRequest *req_comp = new C_AioRequest(aio_comp);
     image_ctx.image_cache->aio_discard(extent.first, extent.second,
-                                       this->m_discard_granularity_bytes,
-                                       req_comp);
+                                       this->m_skip_partial_discard, req_comp);
   }
 }
 
 template <typename I>
-ObjectDispatchSpec *ImageDiscardRequest<I>::create_object_request(
-    const ObjectExtent &object_extent, const ::SnapContext &snapc,
-    uint64_t journal_tid, Context *on_finish) {
+void ImageDiscardRequest<I>::send_object_cache_requests(
+    const ObjectExtents &object_extents, uint64_t journal_tid) {
   I &image_ctx = this->m_image_ctx;
-  auto req = ObjectDispatchSpec::create_discard(
-    &image_ctx, OBJECT_DISPATCH_LAYER_NONE, object_extent.oid.name,
-    object_extent.objectno, object_extent.offset, object_extent.length, snapc,
-    OBJECT_DISCARD_FLAG_DISABLE_CLONE_REMOVE, journal_tid, this->m_trace,
-    on_finish);
+  auto aio_comp = this->m_aio_comp;
+  auto req = new C_DiscardRequest<I>(image_ctx, aio_comp, object_extents);
+  if (journal_tid == 0) {
+    req->send();
+  } else {
+    // cannot discard from cache until journal has committed
+    assert(image_ctx.journal != NULL);
+    image_ctx.journal->wait_event(
+      journal_tid, new C_DiscardJournalCommit<I>(image_ctx, req, journal_tid));
+  }
+}
+
+template <typename I>
+ObjectRequestHandle *ImageDiscardRequest<I>::create_object_request(
+    const ObjectExtent &object_extent, const ::SnapContext &snapc,
+    Context *on_finish) {
+  I &image_ctx = this->m_image_ctx;
+
+  auto req = ObjectRequest<I>::create_discard(
+    &image_ctx, object_extent.oid.name, object_extent.objectno,
+    object_extent.offset, object_extent.length, snapc, true, true,
+    this->m_trace, on_finish);
   return req;
 }
 
@@ -543,116 +676,55 @@ void ImageDiscardRequest<I>::update_stats(size_t length) {
 }
 
 template <typename I>
-int ImageDiscardRequest<I>::prune_object_extents(
-    ObjectExtents* object_extents) const {
-  if (m_discard_granularity_bytes == 0) {
-    return 0;
-  }
-
-  // Align the range to discard_granularity_bytes boundary and skip
-  // and discards that are too small to free up any space.
-  //
-  // discard_granularity_bytes >= object_size && tail truncation
-  // is a special case for filestore
-  bool prune_required = false;
-  auto object_size = this->m_image_ctx.layout.object_size;
-  auto discard_granularity_bytes = std::min(m_discard_granularity_bytes,
-                                            object_size);
-  auto xform_lambda =
-    [discard_granularity_bytes, object_size, &prune_required]
-    (ObjectExtent& object_extent) {
-      auto& offset = object_extent.offset;
-      auto& length = object_extent.length;
-      auto next_offset = offset + length;
-
-      if ((discard_granularity_bytes < object_size) ||
-          (next_offset < object_size)) {
-        offset = p2roundup<uint64_t>(offset, discard_granularity_bytes);
-        next_offset = p2align<uint64_t>(next_offset, discard_granularity_bytes);
-        if (offset >= next_offset) {
-          prune_required = true;
-          length = 0;
-        } else {
-          length = next_offset - offset;
-        }
-      }
-    };
-  std::for_each(object_extents->begin(), object_extents->end(),
-                xform_lambda);
-
-  if (prune_required) {
-    // one or more object extents were skipped
-    auto remove_lambda =
-      [](const ObjectExtent& object_extent) {
-        return (object_extent.length == 0);
-      };
-    object_extents->erase(
-      std::remove_if(object_extents->begin(), object_extents->end(),
-                     remove_lambda),
-      object_extents->end());
-  }
-  return 0;
-}
-
-template <typename I>
 void ImageFlushRequest<I>::send_request() {
   I &image_ctx = this->m_image_ctx;
+  image_ctx.user_flushed();
 
   bool journaling = false;
   {
     RWLock::RLocker snap_locker(image_ctx.snap_lock);
-    journaling = (m_flush_source == FLUSH_SOURCE_USER &&
-                  image_ctx.journal != nullptr &&
+    journaling = (image_ctx.journal != nullptr &&
                   image_ctx.journal->is_journal_appending());
   }
 
   AioCompletion *aio_comp = this->m_aio_comp;
   aio_comp->set_request_count(1);
 
-  Context *ctx = new C_AioRequest(aio_comp);
+  Context* ctx = new C_AioRequest(aio_comp);
 
   // ensure no locks are held when flush is complete
-  ctx = librbd::util::create_async_context_callback(image_ctx, ctx);
+  ctx = util::create_async_context_callback(image_ctx, ctx);
 
   if (journaling) {
     // in-flight ops are flushed prior to closing the journal
     uint64_t journal_tid = image_ctx.journal->append_io_event(
-      journal::EventEntry(journal::AioFlushEvent()), 0, 0, false, 0);
-    image_ctx.journal->user_flushed();
+      journal::EventEntry(journal::AioFlushEvent()),
+      ObjectRequests(), 0, 0, false, 0);
 
-    ctx = new FunctionContext(
-      [&image_ctx, journal_tid, ctx](int r) {
-        image_ctx.journal->commit_io_event(journal_tid, r);
-        ctx->complete(r);
-      });
-    ctx = new FunctionContext(
-      [&image_ctx, journal_tid, ctx](int r) {
-        image_ctx.journal->flush_event(journal_tid, ctx);
-      });
-  } else {
+    aio_comp->associate_journal_event(journal_tid);
+
+    ctx = new FunctionContext([ctx, &image_ctx, journal_tid](int r) {
+      image_ctx.journal->flush_event(journal_tid, ctx);
+    });
+
+  } else if (image_ctx.object_cacher != nullptr) {
     // flush rbd cache only when journaling is not enabled
-    auto object_dispatch_spec = ObjectDispatchSpec::create_flush(
-      &image_ctx, OBJECT_DISPATCH_LAYER_NONE, m_flush_source, this->m_trace,
-      ctx);
-    ctx = new FunctionContext([object_dispatch_spec](int r) {
-        object_dispatch_spec->send();
-      });
+    ctx = new FunctionContext([ctx, &image_ctx](int r) {
+      image_ctx.flush_cache(ctx);
+    });
   }
 
   // ensure all in-flight IOs are settled if non-user flush request
   aio_comp->async_op.flush(ctx);
   aio_comp->put();
 
-  // might be flushing during image shutdown
-  if (image_ctx.perfcounter != nullptr) {
-    image_ctx.perfcounter->inc(l_librbd_flush);
-  }
+  image_ctx.perfcounter->inc(l_librbd_aio_flush);
 }
 
 template <typename I>
 void ImageFlushRequest<I>::send_image_cache_request() {
   I &image_ctx = this->m_image_ctx;
-  ceph_assert(image_ctx.image_cache != nullptr);
+  assert(image_ctx.image_cache != nullptr);
 
   AioCompletion *aio_comp = this->m_aio_comp;
   aio_comp->set_request_count(1);
@@ -661,27 +733,77 @@ void ImageFlushRequest<I>::send_image_cache_request() {
 }
 
 template <typename I>
-uint64_t ImageWriteSameRequest<I>::append_journal_event(bool synchronous) {
+bool ImageWriteSameRequest<I>::assemble_writesame_extent(const ObjectExtent &object_extent,
+                                                         bufferlist *bl, bool force_write) {
+  size_t m_data_len = m_data_bl.length();
+
+  if (!force_write) {
+    bool may_writesame = true;
+
+    for (auto q = object_extent.buffer_extents.begin();
+         q != object_extent.buffer_extents.end(); ++q) {
+      if (!(q->first % m_data_len == 0 && q->second % m_data_len == 0)) {
+        may_writesame = false;
+        break;
+      }
+    }
+
+    if (may_writesame) {
+      bl->append(m_data_bl);
+      return true;
+    }
+  }
+
+  for (auto q = object_extent.buffer_extents.begin();
+       q != object_extent.buffer_extents.end(); ++q) {
+    bufferlist sub_bl;
+    uint64_t sub_off = q->first % m_data_len;
+    uint64_t sub_len = m_data_len - sub_off;
+    uint64_t extent_left = q->second;
+    while (extent_left >= sub_len) {
+      sub_bl.substr_of(m_data_bl, sub_off, sub_len);
+      bl->claim_append(sub_bl);
+      extent_left -= sub_len;
+      if (sub_off) {
+	sub_off = 0;
+	sub_len = m_data_len;
+      }
+    }
+    if (extent_left) {
+      sub_bl.substr_of(m_data_bl, sub_off, extent_left);
+      bl->claim_append(sub_bl);
+    }
+  }
+  return false;
+}
+
+template <typename I>
+uint64_t ImageWriteSameRequest<I>::append_journal_event(
+    const ObjectRequests &requests, bool synchronous) {
   I &image_ctx = this->m_image_ctx;
 
   uint64_t tid = 0;
-  ceph_assert(!this->m_image_extents.empty());
+  assert(!this->m_image_extents.empty());
   for (auto &extent : this->m_image_extents) {
     journal::EventEntry event_entry(journal::AioWriteSameEvent(extent.first,
                                                                extent.second,
                                                                m_data_bl));
     tid = image_ctx.journal->append_io_event(std::move(event_entry),
-                                             extent.first, extent.second,
-                                             synchronous, 0);
+                                             requests, extent.first,
+                                             extent.second, synchronous, 0);
   }
 
+  if (image_ctx.object_cacher == NULL) {
+    AioCompletion *aio_comp = this->m_aio_comp;
+    aio_comp->associate_journal_event(tid);
+  }
   return tid;
 }
 
 template <typename I>
 void ImageWriteSameRequest<I>::send_image_cache_request() {
   I &image_ctx = this->m_image_ctx;
-  ceph_assert(image_ctx.image_cache != nullptr);
+  assert(image_ctx.image_cache != nullptr);
 
   AioCompletion *aio_comp = this->m_aio_comp;
   aio_comp->set_request_count(this->m_image_extents.size());
@@ -694,28 +816,57 @@ void ImageWriteSameRequest<I>::send_image_cache_request() {
 }
 
 template <typename I>
-ObjectDispatchSpec *ImageWriteSameRequest<I>::create_object_request(
-    const ObjectExtent &object_extent, const ::SnapContext &snapc,
-    uint64_t journal_tid, Context *on_finish) {
+void ImageWriteSameRequest<I>::send_object_cache_requests(
+    const ObjectExtents &object_extents, uint64_t journal_tid) {
+  I &image_ctx = this->m_image_ctx;
+  for (auto p = object_extents.begin(); p != object_extents.end(); ++p) {
+    const ObjectExtent &object_extent = *p;
+
+    bufferlist bl;
+    assemble_writesame_extent(object_extent, &bl, true);
+
+    AioCompletion *aio_comp = this->m_aio_comp;
+    C_AioRequest *req_comp = new C_AioRequest(aio_comp);
+    image_ctx.write_to_cache(
+      object_extent.oid, bl, object_extent.length, object_extent.offset,
+      req_comp, m_op_flags, journal_tid,
+      (this->m_trace.valid() ? &this->m_trace : nullptr));
+  }
+}
+
+template <typename I>
+void ImageWriteSameRequest<I>::send_object_requests(
+    const ObjectExtents &object_extents, const ::SnapContext &snapc,
+    ObjectRequests *object_requests) {
   I &image_ctx = this->m_image_ctx;
 
+  // cache handles creating object requests during writeback
+  if (image_ctx.object_cacher == NULL) {
+    AbstractImageWriteRequest<I>::send_object_requests(object_extents, snapc,
+                                                       object_requests);
+  }
+}
+
+template <typename I>
+ObjectRequestHandle *ImageWriteSameRequest<I>::create_object_request(
+    const ObjectExtent &object_extent, const ::SnapContext &snapc,
+    Context *on_finish) {
+  I &image_ctx = this->m_image_ctx;
+  assert(image_ctx.object_cacher == NULL);
+
   bufferlist bl;
-  ObjectDispatchSpec *req;
+  ObjectRequest<I> *req;
 
-  if (util::assemble_write_same_extent(object_extent, m_data_bl, &bl, false)) {
-    Extents buffer_extents{object_extent.buffer_extents};
-
-    req = ObjectDispatchSpec::create_write_same(
-      &image_ctx, OBJECT_DISPATCH_LAYER_NONE, object_extent.oid.name,
-      object_extent.objectno, object_extent.offset, object_extent.length,
-      std::move(buffer_extents), std::move(bl), snapc, m_op_flags, journal_tid,
-      this->m_trace, on_finish);
+  if (assemble_writesame_extent(object_extent, &bl, false)) {
+    req = ObjectRequest<I>::create_writesame(
+      &image_ctx, object_extent.oid.name, object_extent.objectno,
+      object_extent.offset, object_extent.length,
+      bl, snapc, m_op_flags, this->m_trace, on_finish);
     return req;
   }
-  req = ObjectDispatchSpec::create_write(
-    &image_ctx, OBJECT_DISPATCH_LAYER_NONE, object_extent.oid.name,
-    object_extent.objectno, object_extent.offset, std::move(bl), snapc,
-    m_op_flags, journal_tid, this->m_trace, on_finish);
+  req = ObjectRequest<I>::create_write(
+    &image_ctx, object_extent.oid.name, object_extent.objectno,
+    object_extent.offset, bl, snapc, m_op_flags, this->m_trace, on_finish);
   return req;
 }
 
@@ -728,20 +879,43 @@ void ImageWriteSameRequest<I>::update_stats(size_t length) {
 
 template <typename I>
 uint64_t ImageCompareAndWriteRequest<I>::append_journal_event(
-    bool synchronous) {
+    const ObjectRequests &requests, bool synchronous) {
+
   I &image_ctx = this->m_image_ctx;
 
   uint64_t tid = 0;
-  ceph_assert(this->m_image_extents.size() == 1);
+  assert(this->m_image_extents.size() == 1);
   auto &extent = this->m_image_extents.front();
-  journal::EventEntry event_entry(
-    journal::AioCompareAndWriteEvent(extent.first, extent.second, m_cmp_bl,
-                                     m_bl));
+  journal::EventEntry event_entry(journal::AioCompareAndWriteEvent(extent.first,
+                                                                   extent.second,
+                                                                   m_cmp_bl, m_bl));
   tid = image_ctx.journal->append_io_event(std::move(event_entry),
-                                           extent.first, extent.second,
-                                           synchronous, -EILSEQ);
+                                           requests, extent.first,
+                                           extent.second, synchronous, -EILSEQ);
+
+  AioCompletion *aio_comp = this->m_aio_comp;
+  aio_comp->associate_journal_event(tid);
 
   return tid;
+}
+
+template <typename I>
+uint32_t ImageCompareAndWriteRequest<I>::get_object_cache_request_count() const {
+  // extra completion request is required for tracking discard
+  I &image_ctx = this->m_image_ctx;
+  return (image_ctx.object_cacher != nullptr ? 1 : 0);
+}
+
+template <typename I>
+void ImageCompareAndWriteRequest<I>::send_object_cache_requests(
+  const ObjectExtents &object_extents, uint64_t journal_tid) {
+  I &image_ctx = this->m_image_ctx;
+
+  if (image_ctx.object_cacher != NULL) {
+    auto aio_comp = this->m_aio_comp;
+    auto req = new C_DiscardRequest<I>(image_ctx, aio_comp, object_extents);
+    req->send();
+  }
 }
 
 template <typename I>
@@ -758,7 +932,7 @@ void ImageCompareAndWriteRequest<I>::assemble_extent(
 template <typename I>
 void ImageCompareAndWriteRequest<I>::send_image_cache_request() {
   I &image_ctx = this->m_image_ctx;
-  ceph_assert(image_ctx.image_cache != nullptr);
+  assert(image_ctx.image_cache != nullptr);
 
   AioCompletion *aio_comp = this->m_aio_comp;
   aio_comp->set_request_count(1);
@@ -769,21 +943,19 @@ void ImageCompareAndWriteRequest<I>::send_image_cache_request() {
 }
 
 template <typename I>
-ObjectDispatchSpec *ImageCompareAndWriteRequest<I>::create_object_request(
+ObjectRequestHandle *ImageCompareAndWriteRequest<I>::create_object_request(
     const ObjectExtent &object_extent,
     const ::SnapContext &snapc,
-    uint64_t journal_tid, Context *on_finish) {
+    Context *on_finish) {
   I &image_ctx = this->m_image_ctx;
 
-  // NOTE: safe to move m_cmp_bl since we only support this op against
-  // a single object
   bufferlist bl;
   assemble_extent(object_extent, &bl);
-  auto req = ObjectDispatchSpec::create_compare_and_write(
-    &image_ctx, OBJECT_DISPATCH_LAYER_NONE, object_extent.oid.name,
-    object_extent.objectno, object_extent.offset, std::move(m_cmp_bl),
-    std::move(bl), snapc, m_mismatch_offset, m_op_flags, journal_tid,
-    this->m_trace, on_finish);
+  ObjectRequest<I> *req = ObjectRequest<I>::create_compare_and_write(
+                                  &image_ctx, object_extent.oid.name,
+                                  object_extent.objectno, object_extent.offset,
+                                  m_cmp_bl, bl, snapc, m_mismatch_offset,
+                                  m_op_flags, this->m_trace, on_finish);
   return req;
 }
 
@@ -795,15 +967,14 @@ void ImageCompareAndWriteRequest<I>::update_stats(size_t length) {
 }
 
 template <typename I>
-int ImageCompareAndWriteRequest<I>::prune_object_extents(
-    ObjectExtents* object_extents) const {
-  if (object_extents->size() > 1)
+int ImageCompareAndWriteRequest<I>::prune_object_extents(ObjectExtents &object_extents) {
+  if (object_extents.size() > 1)
     return -EINVAL;
 
   I &image_ctx = this->m_image_ctx;
   uint64_t sector_size = 512ULL;
   uint64_t su = image_ctx.layout.stripe_unit;
-  ObjectExtent object_extent = object_extents->front();
+  ObjectExtent object_extent = object_extents.front();
   if (object_extent.offset % sector_size + object_extent.length > sector_size ||
       (su != 0 && (object_extent.offset % su + object_extent.length > su)))
     return -EINVAL;

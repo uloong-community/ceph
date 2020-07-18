@@ -18,18 +18,16 @@
 #include "messages/PaxosServiceMessage.h"
 
 #include <vector>
-#include <string>
+using std::vector;
 
-class MMonCommand : public MessageInstance<MMonCommand, PaxosServiceMessage> {
-public:
-  friend factory;
-
+class MMonCommand : public PaxosServiceMessage {
+ public:
   uuid_d fsid;
-  std::vector<std::string> cmd;
+  vector<string> cmd;
 
-  MMonCommand() : MessageInstance(MSG_MON_COMMAND, 0) {}
+  MMonCommand() : PaxosServiceMessage(MSG_MON_COMMAND, 0) {}
   MMonCommand(const uuid_d &f)
-    : MessageInstance(MSG_MON_COMMAND, 0),
+    : PaxosServiceMessage(MSG_MON_COMMAND, 0),
       fsid(f)
   { }
 
@@ -37,7 +35,7 @@ private:
   ~MMonCommand() override {}
 
 public:  
-  std::string_view get_type_name() const override { return "mon_command"; }
+  const char *get_type_name() const override { return "mon_command"; }
   void print(ostream& o) const override {
     o << "mon_command(";
     for (unsigned i=0; i<cmd.size(); i++) {
@@ -48,16 +46,15 @@ public:
   }
   
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
     paxos_encode();
-    encode(fsid, payload);
-    encode(cmd, payload);
+    ::encode(fsid, payload);
+    ::encode(cmd, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     paxos_decode(p);
-    decode(fsid, p);
-    decode(cmd, p);
+    ::decode(fsid, p);
+    ::decode(cmd, p);
   }
 };
 

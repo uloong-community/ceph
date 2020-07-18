@@ -36,7 +36,7 @@ void NotifyLockOwner::send_notify() {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 20) << dendl;
 
-  ceph_assert(m_image_ctx.owner_lock.is_locked());
+  assert(m_image_ctx.owner_lock.is_locked());
   m_notifier.notify(m_bl, &m_notify_response, create_context_callback<
     NotifyLockOwner, &NotifyLockOwner::handle_notify>(this));
 }
@@ -73,11 +73,10 @@ void NotifyLockOwner::handle_notify(int r) {
   }
 
   try {
-    auto iter = response.cbegin();
+    bufferlist::iterator iter = response.begin();
 
     ResponseMessage response_message;
-    using ceph::decode;
-    decode(response_message, iter);
+    ::decode(response_message, iter);
 
     r = response_message.result;
   } catch (const buffer::error &err) {

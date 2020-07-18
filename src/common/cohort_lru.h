@@ -149,8 +149,8 @@ namespace cohort {
 	      --(o->lru_refcnt);
 	      /* assertions that o state has not changed across
 	       * relock */
-	      ceph_assert(o->lru_refcnt == SENTINEL_REFCNT);
-	      ceph_assert(o->lru_flags & FLAG_INLRU);
+	      assert(o->lru_refcnt == SENTINEL_REFCNT);
+	      assert(o->lru_flags & FLAG_INLRU);
 	      Object::Queue::iterator it =
 		Object::Queue::s_iterator_to(*o);
 	      lane.q.erase(it);
@@ -173,7 +173,7 @@ namespace cohort {
       LRU(int lanes, uint32_t _hiwat)
 	: n_lanes(lanes), evict_lane(0), lane_hiwat(_hiwat)
 	  {
-	    ceph_assert(n_lanes > 0);
+	    assert(n_lanes > 0);
 	    qlane = new Lane[n_lanes];
 	  }
 
@@ -256,7 +256,7 @@ namespace cohort {
 	  lane.q.push_back(*o);
 	  break;
 	default:
-	  ceph_abort();
+	  abort();
 	  break;
 	}
 	if (flags & FLAG_INITIAL)
@@ -308,7 +308,7 @@ namespace cohort {
       struct Latch {
 	Partition* p;
 	LK* lock;
-	insert_commit_data commit_data{};
+	insert_commit_data commit_data;
 
 	Latch() : p(nullptr), lock(nullptr) {}
       };
@@ -336,14 +336,13 @@ namespace cohort {
       }
 
       TreeX(int n_part=1, int csz=127) : n_part(n_part), csz(csz) {
-	ceph_assert(n_part > 0);
+	assert(n_part > 0);
 	part = new Partition[n_part];
 	for (int ix = 0; ix < n_part; ++ix) {
 	  Partition& p = part[ix];
 	  if (csz) {
 	    p.csz = csz;
 	    p.cache = (T**) ::operator new(csz * sizeof(T*));
-	    // FIPS zeroization audit 20191115: this memset is not security related.
 	    memset(p.cache, 0, csz * sizeof(T*));
 	  }
 	  locks.push_back(&p.lock);
@@ -461,7 +460,7 @@ namespace cohort {
       void drain(std::function<void(T*)> uref,
 		 uint32_t flags = FLAG_NONE) {
 	/* clear a table, call supplied function on
-	 * each element found (e.g., returns sentinel
+	 * each element found (e.g., retuns sentinel
 	 * references) */
 	Object::Queue2 drain_q;
 	for (int t_ix = 0; t_ix < n_part; ++t_ix) {

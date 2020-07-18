@@ -23,39 +23,36 @@
 #include <map>
 using std::map;
 
-class MMDSLoadTargets : public MessageInstance<MMDSLoadTargets, PaxosServiceMessage> {
-public:
-  friend factory;
-
+class MMDSLoadTargets : public PaxosServiceMessage {
+ public:
   mds_gid_t global_id;
   set<mds_rank_t> targets;
 
-protected:
-  MMDSLoadTargets() : MessageInstance(MSG_MDS_OFFLOAD_TARGETS, 0) {}
+  MMDSLoadTargets() : PaxosServiceMessage(MSG_MDS_OFFLOAD_TARGETS, 0) {}
+
   MMDSLoadTargets(mds_gid_t g, set<mds_rank_t>& mds_targets) :
-    MessageInstance(MSG_MDS_OFFLOAD_TARGETS, 0),
+    PaxosServiceMessage(MSG_MDS_OFFLOAD_TARGETS, 0),
     global_id(g), targets(mds_targets) {}
+private:
   ~MMDSLoadTargets() override {}
 
 public:
-  std::string_view get_type_name() const override { return "mds_load_targets"; }
+  const char* get_type_name() const override { return "mds_load_targets"; }
   void print(ostream& o) const override {
     o << "mds_load_targets(" << global_id << " " << targets << ")";
   }
 
   void decode_payload() override {
-    using ceph::decode;
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     paxos_decode(p);
-    decode(global_id, p);
-    decode(targets, p);
+    ::decode(global_id, p);
+    ::decode(targets, p);
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
     paxos_encode();
-    encode(global_id, payload);
-    encode(targets, payload);
+    ::encode(global_id, payload);
+    ::encode(targets, payload);
   }
 };
 

@@ -111,19 +111,16 @@ int bzip2_base::check_end(const char* src_begin, const char* dest_begin)
     }
 }
 
-int bzip2_base::end(bool compress, std::nothrow_t)
-{
-    if (!ready_) return bzip2::ok;
-    ready_ = false;
-    bz_stream* s = static_cast<bz_stream*>(stream_);
-    return compress ? BZ2_bzCompressEnd(s) :  BZ2_bzDecompressEnd(s);
-}
-
 void bzip2_base::end(bool compress)
 {
+    if(!ready_) return;
+    ready_ = false;
+    bz_stream* s = static_cast<bz_stream*>(stream_);
     bzip2_error::check BOOST_PREVENT_MACRO_SUBSTITUTION(
-        end(compress, std::nothrow)
-    );
+        compress ?
+            BZ2_bzCompressEnd(s) : 
+            BZ2_bzDecompressEnd(s)
+    ); 
 }
 
 int bzip2_base::compress(int action)

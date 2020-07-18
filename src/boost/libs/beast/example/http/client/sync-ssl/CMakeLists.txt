@@ -22,10 +22,7 @@ if (OPENSSL_FOUND)
     set_property(TARGET http-client-sync-ssl PROPERTY FOLDER "example-http-client")
 
     target_link_libraries (http-client-sync-ssl
-        OpenSSL::SSL OpenSSL::Crypto
-        lib-asio
-        lib-asio-ssl
-        lib-beast
+        ${OPENSSL_LIBRARIES}
         )
 
 endif()

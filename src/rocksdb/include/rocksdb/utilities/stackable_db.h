@@ -4,7 +4,6 @@
 
 #pragma once
 #include <map>
-#include <memory>
 #include <string>
 #include "rocksdb/db.h"
 
@@ -13,30 +12,22 @@
 #undef DeleteFile
 #endif
 
+
 namespace rocksdb {
 
 // This class contains APIs to stack rocksdb wrappers.Eg. Stack TTL over base d
 class StackableDB : public DB {
  public:
-  // StackableDB take sole ownership of the underlying db.
+  // StackableDB is the owner of db now!
   explicit StackableDB(DB* db) : db_(db) {}
 
-  // StackableDB take shared ownership of the underlying db.
-  explicit StackableDB(std::shared_ptr<DB> db)
-      : db_(db.get()), shared_db_ptr_(db) {}
-
   ~StackableDB() {
-    if (shared_db_ptr_ == nullptr) {
-      delete db_;
-    } else {
-      assert(shared_db_ptr_.get() == db_);
-    }
-    db_ = nullptr;
+    delete db_;
   }
 
-  virtual Status Close() override { return db_->Close(); }
-
-  virtual DB* GetBaseDB() { return db_; }
+  virtual DB* GetBaseDB() {
+    return db_;
+  }
 
   virtual DB* GetRootDB() override { return db_->GetRootDB(); }
 
@@ -46,26 +37,8 @@ class StackableDB : public DB {
     return db_->CreateColumnFamily(options, column_family_name, handle);
   }
 
-  virtual Status CreateColumnFamilies(
-      const ColumnFamilyOptions& options,
-      const std::vector<std::string>& column_family_names,
-      std::vector<ColumnFamilyHandle*>* handles) override {
-    return db_->CreateColumnFamilies(options, column_family_names, handles);
-  }
-
-  virtual Status CreateColumnFamilies(
-      const std::vector<ColumnFamilyDescriptor>& column_families,
-      std::vector<ColumnFamilyHandle*>* handles) override {
-    return db_->CreateColumnFamilies(column_families, handles);
-  }
-
   virtual Status DropColumnFamily(ColumnFamilyHandle* column_family) override {
     return db_->DropColumnFamily(column_family);
-  }
-
-  virtual Status DropColumnFamilies(
-      const std::vector<ColumnFamilyHandle*>& column_families) override {
-    return db_->DropColumnFamilies(column_families);
   }
 
   virtual Status DestroyColumnFamilyHandle(
@@ -104,14 +77,6 @@ class StackableDB : public DB {
     return db_->IngestExternalFile(column_family, external_files, options);
   }
 
-  using DB::IngestExternalFiles;
-  virtual Status IngestExternalFiles(
-      const std::vector<IngestExternalFileArg>& args) override {
-    return db_->IngestExternalFiles(args);
-  }
-
-  virtual Status VerifyChecksum() override { return db_->VerifyChecksum(); }
-
   using DB::KeyMayExist;
   virtual bool KeyMayExist(const ReadOptions& options,
                            ColumnFamilyHandle* column_family, const Slice& key,
@@ -141,8 +106,10 @@ class StackableDB : public DB {
     return db_->Merge(options, column_family, key, value);
   }
 
-  virtual Status Write(const WriteOptions& opts, WriteBatch* updates) override {
-    return db_->Write(opts, updates);
+
+  virtual Status Write(const WriteOptions& opts, WriteBatch* updates)
+    override {
+      return db_->Write(opts, updates);
   }
 
   using DB::NewIterator;
@@ -158,7 +125,10 @@ class StackableDB : public DB {
     return db_->NewIterators(options, column_families, iterators);
   }
 
-  virtual const Snapshot* GetSnapshot() override { return db_->GetSnapshot(); }
+
+  virtual const Snapshot* GetSnapshot() override {
+    return db_->GetSnapshot();
+  }
 
   virtual void ReleaseSnapshot(const Snapshot* snapshot) override {
     return db_->ReleaseSnapshot(snapshot);
@@ -170,9 +140,9 @@ class StackableDB : public DB {
                            const Slice& property, std::string* value) override {
     return db_->GetProperty(column_family, property, value);
   }
-  virtual bool GetMapProperty(
-      ColumnFamilyHandle* column_family, const Slice& property,
-      std::map<std::string, std::string>* value) override {
+  virtual bool GetMapProperty(ColumnFamilyHandle* column_family,
+                              const Slice& property,
+                              std::map<std::string, double>* value) override {
     return db_->GetMapProperty(column_family, property, value);
   }
 
@@ -189,10 +159,12 @@ class StackableDB : public DB {
   }
 
   using DB::GetApproximateSizes;
-  virtual void GetApproximateSizes(
-      ColumnFamilyHandle* column_family, const Range* r, int n, uint64_t* sizes,
-      uint8_t include_flags = INCLUDE_FILES) override {
-    return db_->GetApproximateSizes(column_family, r, n, sizes, include_flags);
+  virtual void GetApproximateSizes(ColumnFamilyHandle* column_family,
+                                   const Range* r, int n, uint64_t* sizes,
+                                   uint8_t include_flags
+                                   = INCLUDE_FILES) override {
+    return db_->GetApproximateSizes(column_family, r, n, sizes,
+                                    include_flags);
   }
 
   using DB::GetApproximateMemTableStats;
@@ -214,13 +186,11 @@ class StackableDB : public DB {
   virtual Status CompactFiles(
       const CompactionOptions& compact_options,
       ColumnFamilyHandle* column_family,
-      const std::vector<std::string>& input_file_names, const int output_level,
-      const int output_path_id = -1,
-      std::vector<std::string>* const output_file_names = nullptr,
-      CompactionJobInfo* compaction_job_info = nullptr) override {
-    return db_->CompactFiles(compact_options, column_family, input_file_names,
-                             output_level, output_path_id, output_file_names,
-                             compaction_job_info);
+      const std::vector<std::string>& input_file_names,
+      const int output_level, const int output_path_id = -1) override {
+    return db_->CompactFiles(
+        compact_options, column_family, input_file_names,
+        output_level, output_path_id);
   }
 
   virtual Status PauseBackgroundWork() override {
@@ -241,20 +211,24 @@ class StackableDB : public DB {
   }
 
   using DB::MaxMemCompactionLevel;
-  virtual int MaxMemCompactionLevel(
-      ColumnFamilyHandle* column_family) override {
+  virtual int MaxMemCompactionLevel(ColumnFamilyHandle* column_family)
+      override {
     return db_->MaxMemCompactionLevel(column_family);
   }
 
   using DB::Level0StopWriteTrigger;
-  virtual int Level0StopWriteTrigger(
-      ColumnFamilyHandle* column_family) override {
+  virtual int Level0StopWriteTrigger(ColumnFamilyHandle* column_family)
+      override {
     return db_->Level0StopWriteTrigger(column_family);
   }
 
-  virtual const std::string& GetName() const override { return db_->GetName(); }
+  virtual const std::string& GetName() const override {
+    return db_->GetName();
+  }
 
-  virtual Env* GetEnv() const override { return db_->GetEnv(); }
+  virtual Env* GetEnv() const override {
+    return db_->GetEnv();
+  }
 
   using DB::GetOptions;
   virtual Options GetOptions(ColumnFamilyHandle* column_family) const override {
@@ -271,19 +245,10 @@ class StackableDB : public DB {
                        ColumnFamilyHandle* column_family) override {
     return db_->Flush(fopts, column_family);
   }
-  virtual Status Flush(
-      const FlushOptions& fopts,
-      const std::vector<ColumnFamilyHandle*>& column_families) override {
-    return db_->Flush(fopts, column_families);
+
+  virtual Status SyncWAL() override {
+    return db_->SyncWAL();
   }
-
-  virtual Status SyncWAL() override { return db_->SyncWAL(); }
-
-  virtual Status FlushWAL(bool sync) override { return db_->FlushWAL(sync); }
-
-  virtual Status LockWAL() override { return db_->LockWAL(); }
-
-  virtual Status UnlockWAL() override { return db_->UnlockWAL(); }
 
 #ifndef ROCKSDB_LITE
 
@@ -300,8 +265,9 @@ class StackableDB : public DB {
     db_->GetLiveFilesMetaData(metadata);
   }
 
-  virtual void GetColumnFamilyMetaData(ColumnFamilyHandle* column_family,
-                                       ColumnFamilyMetaData* cf_meta) override {
+  virtual void GetColumnFamilyMetaData(
+      ColumnFamilyHandle *column_family,
+      ColumnFamilyMetaData* cf_meta) override {
     db_->GetColumnFamilyMetaData(column_family, cf_meta);
   }
 
@@ -309,16 +275,11 @@ class StackableDB : public DB {
 
   virtual Status GetLiveFiles(std::vector<std::string>& vec, uint64_t* mfs,
                               bool flush_memtable = true) override {
-    return db_->GetLiveFiles(vec, mfs, flush_memtable);
+      return db_->GetLiveFiles(vec, mfs, flush_memtable);
   }
 
   virtual SequenceNumber GetLatestSequenceNumber() const override {
     return db_->GetLatestSequenceNumber();
-  }
-
-  virtual bool SetPreserveDeletesSequenceNumber(
-      SequenceNumber seqnum) override {
-    return db_->SetPreserveDeletesSequenceNumber(seqnum);
   }
 
   virtual Status GetSortedWalFiles(VectorLogPtr& files) override {
@@ -364,20 +325,9 @@ class StackableDB : public DB {
   }
 
   virtual Status GetUpdatesSince(
-      SequenceNumber seq_number, std::unique_ptr<TransactionLogIterator>* iter,
+      SequenceNumber seq_number, unique_ptr<TransactionLogIterator>* iter,
       const TransactionLogIterator::ReadOptions& read_options) override {
     return db_->GetUpdatesSince(seq_number, iter, read_options);
-  }
-
-  virtual Status SuggestCompactRange(ColumnFamilyHandle* column_family,
-                                     const Slice* begin,
-                                     const Slice* end) override {
-    return db_->SuggestCompactRange(column_family, begin, end);
-  }
-
-  virtual Status PromoteL0(ColumnFamilyHandle* column_family,
-                           int target_level) override {
-    return db_->PromoteL0(column_family, target_level);
   }
 
   virtual ColumnFamilyHandle* DefaultColumnFamily() const override {
@@ -386,7 +336,6 @@ class StackableDB : public DB {
 
  protected:
   DB* db_;
-  std::shared_ptr<DB> shared_db_ptr_;
 };
 
-}  //  namespace rocksdb
+} //  namespace rocksdb

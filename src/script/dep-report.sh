@@ -1,4 +1,4 @@
-#! /usr/bin/env bash
+#! /bin/bash
 
 shopt -s nullglob
 
@@ -15,10 +15,10 @@ cleanup() {
 }
 trap cleanup INT EXIT
 
-# find all the .deps directories
+# find all the .deps directorys
 DEPDIRS=`find . -name ".deps" -print`
 if [ -z "$DEPDIRS" ] ; then
-    echo "No depdirs found.  Ceph must be built before running dependency check"
+    echo "No depdirs found.  Ceph must be built before running dependecy check"
 fi
 
 # find all the headers

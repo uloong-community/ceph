@@ -263,7 +263,6 @@ class Scan(object):
         else:
             with open(json_path, 'w') as fp:
                 json.dump(osd_metadata, fp, indent=4, sort_keys=True, ensure_ascii=False)
-                fp.write(os.linesep)
             terminal.success(
                 'OSD %s got scanned and metadata persisted to file: %s' % (
                     osd_id,
@@ -271,7 +270,7 @@ class Scan(object):
                 )
             )
             terminal.success(
-                'To take over management of this scanned OSD, and disable ceph-disk and udev, run:'
+                'To take over managment of this scanned OSD, and disable ceph-disk and udev, run:'
             )
             terminal.success('    ceph-volume simple activate %s %s' % (osd_id, osd_fsid))
 
@@ -294,7 +293,7 @@ class Scan(object):
         For an OSD ID of 0 with fsid of ``a9d50838-e823-43d6-b01f-2f8d0a77afc2``
         that could mean a scan command that looks like::
 
-            ceph-volume simple scan /var/lib/ceph/osd/ceph-0
+            ceph-volume lvm scan /var/lib/ceph/osd/ceph-0
 
         Which would store the metadata in a JSON file at::
 

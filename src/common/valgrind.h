@@ -6,7 +6,7 @@
 
 #include "acconfig.h"
 
-#if defined(HAVE_VALGRIND_HELGRIND_H) && !defined(NDEBUG)
+#ifdef HAVE_VALGRIND_HELGRIND_H
   #include <valgrind/helgrind.h>
 #else
   #define ANNOTATE_HAPPENS_AFTER(x)             (void)0

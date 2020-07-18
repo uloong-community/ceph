@@ -16,164 +16,68 @@
 #define CEPH_MBACKFILL_H
 
 #include "msg/Message.h"
-#include "messages/MOSDPeeringOp.h"
 
-class MBackfillReserve : public MessageInstance<MBackfillReserve, MOSDPeeringOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 5;
-  static constexpr int COMPAT_VERSION = 4;
+class MBackfillReserve : public Message {
+  static const int HEAD_VERSION = 3;
+  static const int COMPAT_VERSION = 3;
 public:
   spg_t pgid;
   epoch_t query_epoch;
   enum {
-    REQUEST = 0,   // primary->replica: please reserve a slot
-    GRANT = 1,     // replica->primary: ok, i reserved it
-    REJECT_TOOFULL = 2,    // replica->primary: too full, sorry, try again later (*)
-    RELEASE = 3,   // primary->replcia: release the slot i reserved before
-    REVOKE_TOOFULL = 4,   // replica->primary: too full, stop backfilling
-    REVOKE = 5,    // replica->primary: i'm taking back the slot i gave you
-    // (*) NOTE: prior to luminous, REJECT was overloaded to also mean release
+    REQUEST = 0,
+    GRANT = 1,
+    REJECT = 2,
   };
   uint32_t type;
   uint32_t priority;
-  int64_t primary_num_bytes;
-  int64_t shard_num_bytes;
-
-  spg_t get_spg() const {
-    return pgid;
-  }
-  epoch_t get_map_epoch() const {
-    return query_epoch;
-  }
-  epoch_t get_min_epoch() const {
-    return query_epoch;
-  }
-
-  PGPeeringEvent *get_event() override {
-    switch (type) {
-    case REQUEST:
-      return new PGPeeringEvent(
-	query_epoch,
-	query_epoch,
-	RequestBackfillPrio(priority, primary_num_bytes, shard_num_bytes));
-    case GRANT:
-      return new PGPeeringEvent(
-	query_epoch,
-	query_epoch,
-	RemoteBackfillReserved());
-    case REJECT_TOOFULL:
-      // NOTE: this is replica -> primary "i reject your request"
-      //      and also primary -> replica "cancel my previously-granted request"
-      //                                  (for older peers)
-      //      and also replica -> primary "i revoke your reservation"
-      //                                  (for older peers)
-      return new PGPeeringEvent(
-	query_epoch,
-	query_epoch,
-	RemoteReservationRejectedTooFull());
-    case RELEASE:
-      return new PGPeeringEvent(
-	query_epoch,
-	query_epoch,
-	RemoteReservationCanceled());
-    case REVOKE_TOOFULL:
-      return new PGPeeringEvent(
-	query_epoch,
-	query_epoch,
-	RemoteReservationRevokedTooFull());
-    case REVOKE:
-      return new PGPeeringEvent(
-	query_epoch,
-	query_epoch,
-	RemoteReservationRevoked());
-    default:
-      ceph_abort();
-    }
-  }
 
   MBackfillReserve()
-    : MessageInstance(MSG_OSD_BACKFILL_RESERVE, HEAD_VERSION, COMPAT_VERSION),
-      query_epoch(0), type(-1), priority(-1), primary_num_bytes(0),
-      shard_num_bytes(0) {}
+    : Message(MSG_OSD_BACKFILL_RESERVE, HEAD_VERSION, COMPAT_VERSION),
+      query_epoch(0), type(-1), priority(-1) {}
   MBackfillReserve(int type,
 		   spg_t pgid,
-		   epoch_t query_epoch, unsigned prio = -1,
-		   int64_t primary_num_bytes = 0,
-                   int64_t shard_num_bytes = 0)
-    : MessageInstance(MSG_OSD_BACKFILL_RESERVE, HEAD_VERSION, COMPAT_VERSION),
+		   epoch_t query_epoch, unsigned prio = -1)
+    : Message(MSG_OSD_BACKFILL_RESERVE, HEAD_VERSION, COMPAT_VERSION),
       pgid(pgid), query_epoch(query_epoch),
-      type(type), priority(prio), primary_num_bytes(primary_num_bytes),
-      shard_num_bytes(shard_num_bytes) {}
+      type(type), priority(prio) {}
 
-  std::string_view get_type_name() const override {
+  const char *get_type_name() const override {
     return "MBackfillReserve";
   }
 
-  void inner_print(ostream& out) const override {
+  void print(ostream& out) const override {
+    out << "MBackfillReserve ";
     switch (type) {
     case REQUEST:
-      out << "REQUEST";
+      out << "REQUEST ";
       break;
     case GRANT:
-      out << "GRANT";
+      out << "GRANT "; 
       break;
-    case REJECT_TOOFULL:
-      out << "REJECT_TOOFULL";
-      break;
-    case RELEASE:
-      out << "RELEASE";
-      break;
-    case REVOKE_TOOFULL:
-      out << "REVOKE_TOOFULL";
-      break;
-    case REVOKE:
-      out << "REVOKE";
+    case REJECT:
+      out << "REJECT ";
       break;
     }
-    if (type == REQUEST) out << " prio: " << priority;
+    out << " pgid: " << pgid << ", query_epoch: " << query_epoch;
+    if (type == REQUEST) out << ", prio: " << priority;
     return;
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(pgid.pgid, p);
-    decode(query_epoch, p);
-    decode(type, p);
-    decode(priority, p);
-    decode(pgid.shard, p);
-    if (header.version >= 5) {
-      decode(primary_num_bytes, p);
-      decode(shard_num_bytes, p);
-    } else {
-      primary_num_bytes = 0;
-      shard_num_bytes = 0;
-    }
+    bufferlist::iterator p = payload.begin();
+    ::decode(pgid.pgid, p);
+    ::decode(query_epoch, p);
+    ::decode(type, p);
+    ::decode(priority, p);
+    ::decode(pgid.shard, p);
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    if (!HAVE_FEATURE(features, RECOVERY_RESERVATION_2)) {
-      header.version = 3;
-      header.compat_version = 3;
-      encode(pgid.pgid, payload);
-      encode(query_epoch, payload);
-      encode((type == RELEASE || type == REVOKE_TOOFULL || type == REVOKE) ?
-	       REJECT_TOOFULL : type, payload);
-      encode(priority, payload);
-      encode(pgid.shard, payload);
-      return;
-    }
-    header.version = HEAD_VERSION;
-    header.compat_version = COMPAT_VERSION;
-    encode(pgid.pgid, payload);
-    encode(query_epoch, payload);
-    encode(type, payload);
-    encode(priority, payload);
-    encode(pgid.shard, payload);
-    encode(primary_num_bytes, payload);
-    encode(shard_num_bytes, payload);
+    ::encode(pgid.pgid, payload);
+    ::encode(query_epoch, payload);
+    ::encode(type, payload);
+    ::encode(priority, payload);
+    ::encode(pgid.shard, payload);
   }
 };
 

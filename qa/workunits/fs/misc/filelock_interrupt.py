@@ -24,7 +24,7 @@ def main():
     fcntl.flock(f1, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
     """
-    is flock interruptible?
+    is flock interruptable?
     """
     signal.signal(signal.SIGALRM, handler)
     signal.alarm(5)
@@ -52,7 +52,7 @@ def main():
     fcntl.fcntl(f2, fcntl.F_OFD_SETLK, lockdata)
 
     """
-    is posix lock interruptible?
+    is poxis lock interruptable?
     """
     signal.signal(signal.SIGALRM, handler)
     signal.alarm(5)

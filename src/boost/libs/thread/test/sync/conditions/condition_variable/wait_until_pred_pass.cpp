@@ -23,13 +23,9 @@
 #include <boost/detail/lightweight_test.hpp>
 #include <cassert>
 #include <iostream>
-#include "../../../timming.hpp"
 
 #if defined BOOST_THREAD_USES_CHRONO
-typedef boost::chrono::milliseconds milliseconds;
-typedef boost::chrono::nanoseconds nanoseconds;
-typedef boost::chrono::milliseconds ms;
-typedef boost::chrono::nanoseconds ns;
+
 struct Clock
 {
   typedef boost::chrono::milliseconds duration;
@@ -68,8 +64,6 @@ int test2 = 0;
 
 int runs = 0;
 
-const ms max_diff(BOOST_THREAD_TEST_TIME_MS);
-
 void f()
 {
   try {
@@ -80,19 +74,17 @@ void f()
     Clock::time_point t0 = Clock::now();
     Clock::time_point t = t0 + Clock::duration(250);
     bool r = cv.wait_until(lk, t, Pred(test2));
+    (void)r;
     Clock::time_point t1 = Clock::now();
     if (runs == 0)
     {
-      assert(t1 - t0 < max_diff);
+      assert(t1 - t0 < Clock::duration(250));
       assert(test2 != 0);
       assert(r);
     }
     else
     {
-      const nanoseconds d = t1 - t0 - milliseconds(250);
-      std::cout << "diff= " << d.count() << std::endl;
-      std::cout << "max_diff= " << max_diff.count() << std::endl;
-      assert(d < max_diff);
+      assert(t1 - t0 - Clock::duration(250) < Clock::duration(250+2));
       assert(test2 == 0);
       assert(!r);
     }

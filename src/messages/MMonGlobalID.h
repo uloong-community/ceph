@@ -17,30 +17,26 @@
 
 #include "messages/PaxosServiceMessage.h"
 
-class MMonGlobalID : public MessageInstance<MMonGlobalID, PaxosServiceMessage> {
-public:
-  friend factory;
-
+struct MMonGlobalID : public PaxosServiceMessage {
   uint64_t old_max_id;
-  MMonGlobalID() : MessageInstance(MSG_MON_GLOBAL_ID, 0), old_max_id(0) { }
+  MMonGlobalID() : PaxosServiceMessage(MSG_MON_GLOBAL_ID, 0), old_max_id(0) { }
 private:
   ~MMonGlobalID() override {}
 
 public:
-  std::string_view get_type_name() const override { return "global_id"; }
+  const char *get_type_name() const override { return "global_id"; }
   void print(ostream& out) const override {
     out << "global_id  (" << old_max_id << ")";
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     paxos_decode(p);
-    decode(old_max_id, p);
+    ::decode(old_max_id, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
     paxos_encode();
-    encode(old_max_id, payload);
+    ::encode(old_max_id, payload);
   }
 };
 

@@ -1,4 +1,4 @@
-/* Copyright 2016-2018 Joaquin M Lopez Munoz.
+/* Copyright 2016-2017 Joaquin M Lopez Munoz.
  * Distributed under the Boost Software License, Version 1.0.
  * (See accompanying file LICENSE_1_0.txt or copy at
  * http://www.boost.org/LICENSE_1_0.txt)
@@ -115,7 +115,7 @@ using is_not_copy_assignable=std::integral_constant<
 template<typename T>
 using is_equality_comparable=std::integral_constant<
   bool,
-  boost::has_equal_to<T,T,bool>::value
+  boost::has_equal_to<T,T>::value
 >;
 
 template<typename T>
@@ -315,71 +315,46 @@ struct auto_increment
 struct jammed_auto_increment
 {
   template<typename T>
-  T make(){return T(n++/7);}
+  T make(){return T(n++/10);}
 
   int n=0;
 };
 
-template<
-  typename T,
-  typename Propagate=std::true_type,typename AlwaysEqual=std::true_type
->
+template<typename T>
 struct rooted_allocator:std::allocator<T>
 {
-  using propagate_on_container_copy_assignment=Propagate;
-  using propagate_on_container_move_assignment=Propagate;
-  using propagate_on_container_swap=Propagate;
-  using is_always_equal=AlwaysEqual; /* for C++17 forward compatibility */
+  using propagate_on_container_copy_assignment=std::false_type;
+  using propagate_on_container_move_assignment=std::true_type;
+  using propagate_on_container_swap=std::false_type;
   template<typename U>
-  struct rebind{using other=rooted_allocator<U,Propagate,AlwaysEqual>;};
+  struct rebind{using other=rooted_allocator<U>;};
 
-  rooted_allocator():root{nullptr}{}
+  rooted_allocator()=default;
   explicit rooted_allocator(int):root{this}{}
   template<typename U>
-  rooted_allocator(const rooted_allocator<U,Propagate,AlwaysEqual>& x):
-    root{x.root}{}
-
-  template<typename U>
-  bool operator==(const rooted_allocator<U,Propagate,AlwaysEqual>& x)const
-    {return AlwaysEqual::value?true:root==x.root;}
-  template<typename U>
-  bool operator!=(const rooted_allocator<U,Propagate,AlwaysEqual>& x)const
-    {return AlwaysEqual::value?false:root!=x.root;}
-
-  template<typename U>
-  bool comes_from(const rooted_allocator<U,Propagate,AlwaysEqual>& x)const
-    {return root==&x;}
-
-private:
-  template<typename,typename,typename> friend struct rooted_allocator;
+  rooted_allocator(const rooted_allocator<U>& x):root{x.root}{}
 
   const void* root;
 };
 
-template<
-  typename PolyCollection,
-  template<typename...> class Allocator,typename... Args
->
+template<typename PolyCollection,template<typename> class Allocator>
 struct realloc_poly_collection_class;
 
-template<
-  typename PolyCollection,
-  template<typename...> class Allocator,typename... Args
->
-using realloc_poly_collection=typename realloc_poly_collection_class<
-  PolyCollection,Allocator,Args...>::type;
+template<typename PolyCollection,template<typename> class Allocator>
+using realloc_poly_collection=
+  typename realloc_poly_collection_class<PolyCollection,Allocator>::type;
 
 template<
   template<typename,typename> class PolyCollection,
   typename T,typename OriginalAllocator,
-  template<typename...> class Allocator,typename... Args
+  template<typename> class Allocator
 >
 struct realloc_poly_collection_class<
-  PolyCollection<T,OriginalAllocator>,Allocator,Args...
+  PolyCollection<T,OriginalAllocator>,Allocator
 >
 {
   using value_type=typename PolyCollection<T,OriginalAllocator>::value_type;
-  using type=PolyCollection<T,Allocator<value_type,Args...>>;
+  using type=PolyCollection<T,Allocator<value_type>>;
 };
 
 template<std::size_t N>

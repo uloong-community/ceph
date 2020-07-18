@@ -2,22 +2,19 @@
 // vim: ts=8 sw=2 smarttab
 
 #include "rgw_gc.h"
-
-#include "include/scope_guard.h"
-#include "rgw_tools.h"
 #include "include/rados/librados.hpp"
 #include "cls/rgw/cls_rgw_client.h"
 #include "cls/refcount/cls_refcount_client.h"
-#include "rgw_perf_counters.h"
 #include "cls/lock/cls_lock_client.h"
-#include "include/random.h"
+#include "auth/Crypto.h"
 
-#include <list> // XXX
+#include <list>
 #include <sstream>
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
 
+using namespace std;
 using namespace librados;
 
 static string gc_oid_prefix = "gc";
@@ -133,7 +130,6 @@ int RGWGC::list(int *index, string& marker, uint32_t max, bool expired_only, std
 }
 
 class RGWGCIOManager {
-  const DoutPrefixProvider* dpp;
   CephContext *cct;
   RGWGC *gc;
 
@@ -147,24 +143,25 @@ class RGWGCIOManager {
     string oid;
     int index{-1};
     string tag;
+
+    IO() = default;
+
+    IO(IO::Type type, librados::AioCompletion *c, 
+       const std::string& oid, int index, const std::string& tag)
+     : type(type), c(c), oid(oid), index(index), tag(tag)
+    {}
   };
 
   deque<IO> ios;
   vector<std::vector<string> > remove_tags;
-  /* tracks the number of remaining shadow objects for a given tag in order to
-   * only remove the tag once all shadow objects have themselves been removed
-   */
-  vector<map<string, size_t> > tag_io_size;
 
 #define MAX_AIO_DEFAULT 10
   size_t max_aio{MAX_AIO_DEFAULT};
 
 public:
-  RGWGCIOManager(const DoutPrefixProvider* _dpp, CephContext *_cct, RGWGC *_gc) : dpp(_dpp),
-                                                  cct(_cct),
+  RGWGCIOManager(CephContext *_cct, RGWGC *_gc) : cct(_cct),
                                                   gc(_gc),
-                                                  remove_tags(cct->_conf->rgw_gc_max_objs),
-                                                  tag_io_size(cct->_conf->rgw_gc_max_objs) {
+                                                  remove_tags(cct->_conf->rgw_gc_max_objs) {
     max_aio = cct->_conf->rgw_gc_max_concurrent_io;
   }
 
@@ -188,13 +185,13 @@ public:
     if (ret < 0) {
       return ret;
     }
-    ios.push_back(IO{IO::TailIO, c, oid, index, tag});
+    ios.push_back(IO(IO::TailIO, c, oid, index, tag));
 
     return 0;
   }
 
   void handle_next_completion() {
-    ceph_assert(!ios.empty());
+    assert(!ios.empty());
     IO& io = ios.front();
     io.c->wait_for_safe();
     int ret = io.c->get_return_value();
@@ -206,14 +203,14 @@ public:
 
     if (io.type == IO::IndexIO) {
       if (ret < 0) {
-        ldpp_dout(dpp, 0) << "WARNING: gc cleanup of tags on gc shard index=" <<
+        ldout(cct, 0) << "WARNING: gc cleanup of tags on gc shard index=" <<
 	  io.index << " returned error, ret=" << ret << dendl;
       }
       goto done;
     }
 
     if (ret < 0) {
-      ldpp_dout(dpp, 0) << "WARNING: gc could not remove oid=" << io.oid <<
+      ldout(cct, 0) << "WARNING: gc could not remove oid=" << io.oid <<
 	", ret=" << ret << dendl;
       goto done;
     }
@@ -224,36 +221,18 @@ public:
     ios.pop_front();
   }
 
-  /* This is a request to schedule a tag removal. It will be called once when
-   * there are no shadow objects. But it will also be called for every shadow
-   * object when there are any. Since we do not want the tag to be removed
-   * until all shadow objects have been successfully removed, the scheduling
-   * will not happen until the shadow object count goes down to zero
-   */
   void schedule_tag_removal(int index, string tag) {
-    auto& ts = tag_io_size[index];
-    auto ts_it = ts.find(tag);
-    if (ts_it != ts.end()) {
-      auto& size = ts_it->second;
-      --size;
-      // wait all shadow obj delete return
-      if (size != 0)
-        return;
-
-      ts.erase(ts_it);
-    }
-
     auto& rt = remove_tags[index];
 
-    rt.push_back(tag);
-    if (rt.size() >= (size_t)cct->_conf->rgw_gc_max_trim_chunk) {
-      flush_remove_tags(index, rt);
+    // since every element of a chain tries to add the same tag, and
+    // since chains are handled sequentially, check to make sure it's
+    // not already on the list
+    if (rt.empty() || rt.back() != tag) {
+      rt.push_back(tag);
+      if (rt.size() >= (size_t)cct->_conf->rgw_gc_max_trim_chunk) {
+	flush_remove_tags(index, rt);
+      }
     }
-  }
-
-  void add_tag_io_size(int index, string tag, size_t size) {
-    auto& ts = tag_io_size[index];
-    ts.emplace(tag, size);
   }
 
   void drain_ios() {
@@ -277,30 +256,39 @@ public:
     index_io.type = IO::IndexIO;
     index_io.index = index;
 
-    ldpp_dout(dpp, 20) << __func__ <<
-      " removing entries from gc log shard index=" << index << ", size=" <<
-      rt.size() << ", entries=" << rt << dendl;
+    // use lambda to assemble list, so it will only get executed if
+    // we're at the appropirate logging level
+    auto lister = [&rt]() -> std::string {
+      std::stringstream out;
+      bool first = true;
 
-    auto rt_guard = make_scope_guard(
-      [&]
-	{
-	  rt.clear();
+      for (const auto& s : rt) {
+	if (first) {
+	  first = false;
+	} else {
+	  out << ", ";
 	}
-      );
+	out << s;
+      }
+
+      return out.str();
+    };
+
+    ldout(cct, 20) << __func__ <<
+      " removing entries from gc log shard index=" << index << ", size=" <<
+      rt.size() << ", entries=[" << lister() << "]" << dendl;
 
     int ret = gc->remove(index, rt, &index_io.c);
+    rt.clear();
     if (ret < 0) {
       /* we already cleared list of tags, this prevents us from
        * ballooning in case of a persistent problem
        */
-      ldpp_dout(dpp, 0) << "WARNING: failed to remove tags on gc shard index=" <<
+      ldout(cct, 0) << "WARNING: failed to remove tags on gc shard index=" <<
 	index << " ret=" << ret << dendl;
       return;
     }
-    if (perfcounter) {
-      /* log the count of tags retired for rate estimation */
-      perfcounter->inc(l_rgw_gc_retire, rt.size());
-    }
+
     ios.push_back(index_io);
   }
 
@@ -316,7 +304,7 @@ public:
 int RGWGC::process(int index, int max_secs, bool expired_only,
                    RGWGCIOManager& io_manager)
 {
-  ldpp_dout(this, 20) << "RGWGC::process entered with GC index_shard=" <<
+  ldout(cct, 20) << "RGWGC::process entered with GC index_shard=" <<
     index << ", max_secs=" << max_secs << ", expired_only=" <<
     expired_only << dendl;
 
@@ -336,7 +324,7 @@ int RGWGC::process(int index, int max_secs, bool expired_only,
 
   int ret = l.lock_exclusive(&store->gc_pool_ctx, obj_names[index]);
   if (ret == -EBUSY) { /* already locked by another gc processor */
-    ldpp_dout(this, 10) << "RGWGC::process failed to acquire lock on " <<
+    dout(10) << "RGWGC::process failed to acquire lock on " <<
       obj_names[index] << dendl;
     return 0;
   }
@@ -353,7 +341,7 @@ int RGWGC::process(int index, int max_secs, bool expired_only,
 
     ret = cls_rgw_gc_list(store->gc_pool_ctx, obj_names[index], marker, max,
 			  expired_only, entries, &truncated, next_marker);
-    ldpp_dout(this, 20) <<
+    ldout(cct, 20) <<
       "RGWGC::process cls_rgw_gc_list returned with returned:" << ret <<
       ", entries.size=" << entries.size() << ", truncated=" << truncated <<
       ", next_marker='" << next_marker << "'" << dendl;
@@ -372,7 +360,7 @@ int RGWGC::process(int index, int max_secs, bool expired_only,
     for (iter = entries.begin(); iter != entries.end(); ++iter) {
       cls_rgw_gc_obj_info& info = *iter;
 
-      ldpp_dout(this, 20) << "RGWGC::process iterating over entry tag='" <<
+      ldout(cct, 20) << "RGWGC::process iterating over entry tag='" <<
 	info.tag << "', time=" << info.time << ", chain.objs.size()=" <<
 	info.chain.objs.size() << dendl;
 
@@ -387,7 +375,6 @@ int RGWGC::process(int index, int max_secs, bool expired_only,
       if (chain.objs.empty()) {
         io_manager.schedule_tag_removal(index, info.tag);
       } else {
-        io_manager.add_tag_io_size(index, info.tag, chain.objs.size());
 	for (liter = chain.objs.begin(); liter != chain.objs.end(); ++liter) {
 	  cls_rgw_obj& obj = *liter;
 
@@ -397,7 +384,7 @@ int RGWGC::process(int index, int max_secs, bool expired_only,
 	    ret = rgw_init_ioctx(store->get_rados_handle(), obj.pool, *ctx);
 	    if (ret < 0) {
 	      last_pool = "";
-	      ldpp_dout(this, 0) << "ERROR: failed to create ioctx pool=" <<
+	      dout(0) << "ERROR: failed to create ioctx pool=" <<
 		obj.pool << dendl;
 	      continue;
 	    }
@@ -408,14 +395,14 @@ int RGWGC::process(int index, int max_secs, bool expired_only,
 
 	  const string& oid = obj.key.name; /* just stored raw oid there */
 
-	  ldpp_dout(this, 5) << "RGWGC::process removing " << obj.pool <<
+	  dout(5) << "RGWGC::process removing " << obj.pool <<
 	    ":" << obj.key.name << dendl;
 	  ObjectWriteOperation op;
 	  cls_refcount_put(op, info.tag, true);
 
 	  ret = io_manager.schedule_io(ctx, oid, &op, index, info.tag);
 	  if (ret < 0) {
-	    ldpp_dout(this, 0) <<
+	    dout(0) <<
 	      "WARNING: failed to schedule deletion for oid=" << oid << dendl;
 	  }
 	  if (going_down()) {
@@ -442,9 +429,12 @@ int RGWGC::process(bool expired_only)
 {
   int max_secs = cct->_conf->rgw_gc_processor_max_time;
 
-  const int start = ceph::util::generate_random_number(0, max_objs - 1);
+  unsigned start;
+  int ret = get_random_bytes((char *)&start, sizeof(start));
+  if (ret < 0)
+    return ret;
 
-  RGWGCIOManager io_manager(this, store->ctx(), this);
+  RGWGCIOManager io_manager(store->ctx(), this);
 
   for (int i = 0; i < max_objs; i++) {
     int index = (i + start) % max_objs;
@@ -466,7 +456,7 @@ bool RGWGC::going_down()
 
 void RGWGC::start_processor()
 {
-  worker = new GCWorker(this, cct, this);
+  worker = new GCWorker(cct, this);
   worker->create("rgw_gc");
 }
 
@@ -481,25 +471,15 @@ void RGWGC::stop_processor()
   worker = NULL;
 }
 
-unsigned RGWGC::get_subsys() const
-{
-  return dout_subsys;
-}
-
-std::ostream& RGWGC::gen_prefix(std::ostream& out) const
-{
-  return out << "garbage collection: ";
-}
-
 void *RGWGC::GCWorker::entry() {
   do {
     utime_t start = ceph_clock_now();
-    ldpp_dout(dpp, 2) << "garbage collection: start" << dendl;
+    dout(2) << "garbage collection: start" << dendl;
     int r = gc->process(true);
     if (r < 0) {
-      ldpp_dout(dpp, 0) << "ERROR: garbage collection process() returned error r=" << r << dendl;
+      dout(0) << "ERROR: garbage collection process() returned error r=" << r << dendl;
     }
-    ldpp_dout(dpp, 2) << "garbage collection: stop" << dendl;
+    dout(2) << "garbage collection: stop" << dendl;
 
     if (gc->going_down())
       break;

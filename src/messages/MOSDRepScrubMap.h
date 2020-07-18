@@ -21,12 +21,10 @@
  * pass a ScrubMap from a shard back to the primary
  */
 
-class MOSDRepScrubMap : public MessageInstance<MOSDRepScrubMap, MOSDFastDispatchOp> {
-public:
-  friend factory;
+struct MOSDRepScrubMap : public MOSDFastDispatchOp {
 
-  static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 1;
+  static const int HEAD_VERSION = 2;
+  static const int COMPAT_VERSION = 1;
 
   spg_t pgid;            // primary spg_t
   epoch_t map_epoch = 0;
@@ -42,10 +40,10 @@ public:
   }
 
   MOSDRepScrubMap()
-    : MessageInstance(MSG_OSD_REP_SCRUBMAP, HEAD_VERSION, COMPAT_VERSION) {}
+    : MOSDFastDispatchOp(MSG_OSD_REP_SCRUBMAP, HEAD_VERSION, COMPAT_VERSION) {}
 
   MOSDRepScrubMap(spg_t pgid, epoch_t map_epoch, pg_shard_t from)
-    : MessageInstance(MSG_OSD_REP_SCRUBMAP, HEAD_VERSION, COMPAT_VERSION),
+    : MOSDFastDispatchOp(MSG_OSD_REP_SCRUBMAP, HEAD_VERSION, COMPAT_VERSION),
       pgid(pgid),
       map_epoch(map_epoch),
       from(from) {}
@@ -54,27 +52,26 @@ private:
   ~MOSDRepScrubMap() {}
 
 public:
-  std::string_view get_type_name() const override { return "rep_scrubmap"; }
-  void print(ostream& out) const override {
+  const char *get_type_name() const { return "rep_scrubmap"; }
+  void print(ostream& out) const {
     out << "rep_scrubmap(" << pgid << " e" << map_epoch
 	<< " from shard " << from
 	<< (preempted ? " PREEMPTED":"") << ")";
   }
 
-  void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(pgid, payload);
-    encode(map_epoch, payload);
-    encode(from, payload);
-    encode(preempted, payload);
+  void encode_payload(uint64_t features) {
+    ::encode(pgid, payload);
+    ::encode(map_epoch, payload);
+    ::encode(from, payload);
+    ::encode(preempted, payload);
   }
-  void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(pgid, p);
-    decode(map_epoch, p);
-    decode(from, p);
+  void decode_payload() {
+    bufferlist::iterator p = payload.begin();
+    ::decode(pgid, p);
+    ::decode(map_epoch, p);
+    ::decode(from, p);
     if (header.version >= 2) {
-      decode(preempted, p);
+      ::decode(preempted, p);
     }
   }
 };

@@ -15,15 +15,15 @@
 //   ensure const_array_view doesn't allow element assignment.
 //
 
-#include <boost/multi_array.hpp>
+#include "boost/multi_array.hpp"
 
-#include <boost/core/lightweight_test.hpp>
+#include "boost/test/minimal.hpp"
 
-#include <boost/array.hpp>
-#include <boost/type.hpp>
+#include "boost/array.hpp"
+#include "boost/type.hpp"
 
 int
-main()
+test_main(int,char*[])
 {
   const int ndims=3;
   typedef boost::multi_array_ref<int,ndims> array_ref;
@@ -51,7 +51,7 @@ main()
 
   csma2(elmt) = 5; // FAIL! csma is read only
   
-  return boost::report_errors();
+  return boost::exit_success;
 }
 
 

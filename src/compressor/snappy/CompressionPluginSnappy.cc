@@ -16,7 +16,6 @@
 // -----------------------------------------------------------------------------
 #include "acconfig.h"
 #include "ceph_ver.h"
-#include "common/ceph_context.h"
 #include "CompressionPluginSnappy.h"
 
 // -----------------------------------------------------------------------------

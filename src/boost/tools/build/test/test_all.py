@@ -6,8 +6,6 @@
 #    (See accompanying file LICENSE_1_0.txt or copy at
 #         http://www.boost.org/LICENSE_1_0.txt)
 
-from __future__ import print_function
-
 import BoostBuild
 
 import os
@@ -54,8 +52,7 @@ def run_tests(critical_tests, other_tests):
 
     for test in all_tests:
         if not xml:
-            s = "%%-%ds :" % max_test_name_len % test
-            print(s, end='')
+            print("%%-%ds :" % max_test_name_len % test),
 
         passed = 0
         try:
@@ -99,21 +96,20 @@ def run_tests(critical_tests, other_tests):
                 print("PASSED")
             else:
                 print("FAILED")
-                BoostBuild.flush_annotations()
         else:
             rs = "succeed"
             if not passed:
                 rs = "fail"
-            print('''
+            print """
 <test-log library="build" test-name="%s" test-type="run" toolset="%s" test-program="%s" target-directory="%s">
-<run result="%s">''' % (test, toolset, "tools/build/v2/test/" + test + ".py",
-                "boost/bin.v2/boost.build.tests/" + toolset + "/" + test, rs))
+<run result="%s">""" % (test, toolset, "tools/build/v2/test/" + test + ".py",
+                "boost/bin.v2/boost.build.tests/" + toolset + "/" + test, rs)
             if not passed:
                 BoostBuild.flush_annotations(1)
-            print('''
+            print """
 </run>
 </test-log>
-''')
+"""
         sys.stdout.flush()  # Makes testing under emacs more entertaining.
         BoostBuild.clear_annotations()
 
@@ -122,11 +118,11 @@ def run_tests(critical_tests, other_tests):
         open("test_results.txt", "w").close()
 
     if not xml:
-        print('''
+        print """
         === Test summary ===
         PASS: %d
         FAIL: %d
-        ''' % (pass_count, failures_count))
+        """ % (pass_count, failures_count)
 
     # exit with failure with failures
     if failures_count > 0:
@@ -167,11 +163,9 @@ if xml:
 tests = ["absolute_sources",
          "alias",
          "alternatives",
-         "always",
          "bad_dirname",
          "build_dir",
          "build_file",
-         "build_hooks",
          "build_no",
          "builtin_echo",
          "builtin_exit",
@@ -181,21 +175,18 @@ tests = ["absolute_sources",
          "c_file",
          "chain",
          "clean",
-         "command_line_properties",
          "composite",
          "conditionals",
          "conditionals2",
          "conditionals3",
          "conditionals_multiple",
          "configuration",
-         "configure",
          "copy_time",
          "core_action_output",
          "core_action_status",
          "core_actions_quietly",
          "core_at_file",
          "core_bindrule",
-         "core_fail_expected",
          "core_jamshell",
          "core_multifile_actions",
          "core_nt_cmd_line",
@@ -205,7 +196,6 @@ tests = ["absolute_sources",
          "core_parallel_actions",
          "core_parallel_multifile_actions_1",
          "core_parallel_multifile_actions_2",
-         "core_scanner",
          "core_source_line_tracking",
          "core_update_now",
          "core_variables_in_actions",
@@ -218,6 +208,7 @@ tests = ["absolute_sources",
 #         "default_toolset",
          "dependency_property",
          "dependency_test",
+         "direct_request_test",
          "disambiguation",
          "dll_path",
          "double_loading",
@@ -228,11 +219,7 @@ tests = ["absolute_sources",
          "expansion",
          "explicit",
          "feature_cxxflags",
-         "feature_implicit_dependency",
-         "feature_relevant",
-         "feature_suppress_import_lib",
-         "file_types",
-         "flags",
+         "free_features_request",
          "generator_selection",
          "generators_test",
          "implicit_dependency",
@@ -240,11 +227,7 @@ tests = ["absolute_sources",
          "inherit_toolset",
          "inherited_dependency",
          "inline",
-         "libjpeg",
-         "liblzma",
-         "libzstd",
          "lib_source_property",
-         "lib_zlib",
          "library_chain",
          "library_property",
          "link",
@@ -257,8 +240,6 @@ tests = ["absolute_sources",
          "notfile",
          "ordered_include",
          "out_of_tree",
-         "package",
-         "param",
          "path_features",
          "prebuilt",
          "print",
@@ -271,11 +252,11 @@ tests = ["absolute_sources",
          "project_test4",
          "property_expansion",
          "rebuilds",
+         "regression",
          "relative_sources",
          "remove_requirement",
          "rescan_header",
          "resolution",
-         "rootless",
          "scanner_causing_rebuilds",
          "searched_lib",
          "skipping",
@@ -288,16 +269,10 @@ tests = ["absolute_sources",
          "static_and_shared_library",
          "suffix",
          "tag",
+         "test_result_dumping",
          "test_rc",
-         "testing",
+         "testing_support",
          "timedata",
-         "toolset_clang_darwin",
-         "toolset_clang_linux",
-         "toolset_clang_vxworks",
-         "toolset_darwin",
-         "toolset_defaults",
-         "toolset_gcc",
-         "toolset_intel_darwin",
          "toolset_requirements",
          "unit_test",
          "unused",
@@ -305,6 +280,7 @@ tests = ["absolute_sources",
          "using",
          "wrapper",
          "wrong_project",
+         "zlib"
          ]
 
 if os.name == "posix":
@@ -318,14 +294,11 @@ if os.name == "posix":
 #    if "CYGWIN" not in os.uname()[0]:
 #        tests.append("library_order")
 
-if toolset.startswith("gcc") and os.name != "nt":
-    # On Windows it's allowed to have a static runtime with gcc. But this test
-    # assumes otherwise. Hence enable it only when not on Windows.
+if toolset.startswith("gcc"):
     tests.append("gcc_runtime")
 
-# PCH test seems broken in strange ways. Disable it.
-# if toolset.startswith("gcc") or toolset.startswith("msvc"):
-#     tests.append("pch")
+if toolset.startswith("gcc") or toolset.startswith("msvc"):
+    tests.append("pch")
 
 # Disable on OSX as it doesn't seem to work for unknown reasons.
 if sys.platform != 'darwin':
@@ -336,7 +309,7 @@ if "--extras" in sys.argv:
     tests.append("qt4")
     tests.append("qt5")
     tests.append("example_qt4")
-    # Requires ./whatever.py to work, so is not guaranteed to work everywhere.
+    # Requires ./whatever.py to work, so is not guaranted to work everywhere.
     tests.append("example_customization")
     # Requires gettext tools.
     tests.append("example_gettext")

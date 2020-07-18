@@ -16,14 +16,11 @@
 #ifndef CEPH_MCLIENTLEASE_H
 #define CEPH_MCLIENTLEASE_H
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "msg/Message.h"
 
-class MClientLease : public MessageInstance<MClientLease> {
-public:
-  friend factory;
-
+struct MClientLease : public Message {
   struct ceph_mds_lease h;
   std::string dname;
   
@@ -34,14 +31,9 @@ public:
   snapid_t get_first() const { return snapid_t(h.first); }
   snapid_t get_last() const { return snapid_t(h.last); }
 
-protected:
-  MClientLease() : MessageInstance(CEPH_MSG_CLIENT_LEASE) {}
-  MClientLease(const MClientLease& m) :
-    MessageInstance(CEPH_MSG_CLIENT_LEASE),
-    h(m.h),
-    dname(m.dname) {}
+  MClientLease() : Message(CEPH_MSG_CLIENT_LEASE) {}
   MClientLease(int ac, ceph_seq_t seq, int m, uint64_t i, uint64_t sf, uint64_t sl) :
-    MessageInstance(CEPH_MSG_CLIENT_LEASE) {
+    Message(CEPH_MSG_CLIENT_LEASE) {
     h.action = ac;
     h.seq = seq;
     h.mask = m;
@@ -50,8 +42,8 @@ protected:
     h.last = sl;
     h.duration_ms = 0;
   }
-  MClientLease(int ac, ceph_seq_t seq, int m, uint64_t i, uint64_t sf, uint64_t sl, std::string_view d) :
-    MessageInstance(CEPH_MSG_CLIENT_LEASE),
+  MClientLease(int ac, ceph_seq_t seq, int m, uint64_t i, uint64_t sf, uint64_t sl, boost::string_view d) :
+    Message(CEPH_MSG_CLIENT_LEASE),
     dname(d) {
     h.action = ac;
     h.seq = seq;
@@ -61,10 +53,11 @@ protected:
     h.last = sl;
     h.duration_ms = 0;
   }
+private:
   ~MClientLease() override {}
 
 public:
-  std::string_view get_type_name() const override { return "client_lease"; }
+  const char *get_type_name() const override { return "client_lease"; }
   void print(ostream& out) const override {
     out << "client_lease(a=" << ceph_lease_op_name(get_action())
 	<< " seq " << get_seq()
@@ -78,14 +71,13 @@ public:
   }
   
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(h, p);
-    decode(dname, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(h, p);
+    ::decode(dname, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(h, payload);
-    encode(dname, payload);
+    ::encode(h, payload);
+    ::encode(dname, payload);
   }
 
 };

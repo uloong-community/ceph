@@ -18,33 +18,26 @@
 #include "msg/Message.h"
 #include "include/filepath.h"
 
-class MMDSFindInoReply : public MessageInstance<MMDSFindInoReply> {
-public:
-  friend factory;
-
-  ceph_tid_t tid = 0;
+struct MMDSFindInoReply : public Message {
+  ceph_tid_t tid;
   filepath path;
 
-protected:
-  MMDSFindInoReply() : MessageInstance(MSG_MDS_FINDINOREPLY) {}
-  MMDSFindInoReply(ceph_tid_t t) : MessageInstance(MSG_MDS_FINDINOREPLY), tid(t) {}
-  ~MMDSFindInoReply() override {}
+  MMDSFindInoReply() : Message(MSG_MDS_FINDINOREPLY) {}
+  MMDSFindInoReply(ceph_tid_t t) : Message(MSG_MDS_FINDINOREPLY), tid(t) {}
 
-public:
-  std::string_view get_type_name() const override { return "findinoreply"; }
+  const char *get_type_name() const override { return "findinoreply"; }
   void print(ostream &out) const override {
     out << "findinoreply(" << tid << " " << path << ")";
   }
   
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(tid, payload);
-    encode(path, payload);
+    ::encode(tid, payload);
+    ::encode(path, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(tid, p);
-    decode(path, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(tid, p);
+    ::decode(path, p);
   }
 };
 

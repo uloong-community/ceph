@@ -6,32 +6,29 @@
 #include "msg/Message.h"
 #include "mgr/ServiceMap.h"
 
-class MServiceMap : public MessageInstance<MServiceMap> {
+class MServiceMap : public Message {
 public:
-  friend factory;
-
   ServiceMap service_map;
 
-  MServiceMap() : MessageInstance(MSG_SERVICE_MAP) { }
+  MServiceMap() : Message(MSG_SERVICE_MAP) { }
   explicit MServiceMap(const ServiceMap& sm)
-    : MessageInstance(MSG_SERVICE_MAP),
+    : Message(MSG_SERVICE_MAP),
       service_map(sm) {
   }
 private:
   ~MServiceMap() override {}
 
 public:
-  std::string_view get_type_name() const override { return "service_map"; }
+  const char *get_type_name() const override { return "service_map"; }
   void print(ostream& out) const override {
     out << "service_map(e" << service_map.epoch << " "
 	<< service_map.services.size() << " svc)";
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(service_map, payload, features);
+    ::encode(service_map, payload, features);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(service_map, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(service_map, p);
   }
 };

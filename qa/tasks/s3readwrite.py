@@ -245,7 +245,6 @@ def task(ctx, config):
         - ceph:
         - rgw:
         - s3readwrite:
-            force-branch: ceph-nautilus
 
     To restrict testing to particular clients::
 
@@ -261,7 +260,6 @@ def task(ctx, config):
         - rgw: [client.1]
         - s3readwrite:
             client.0:
-              force-branch: ceph-nautilus
               rgw_server: client.1
 
     To pass extra test arguments
@@ -271,7 +269,6 @@ def task(ctx, config):
         - rgw: [client.0]
         - s3readwrite:
             client.0:
-              force-branch: ceph-nautilus
               readwrite:
                 bucket: mybucket
                 readers: 10
@@ -291,7 +288,6 @@ def task(ctx, config):
         - rgw: [client.0]
         - s3readwrite:
             client.0:
-              force-branch: ceph-nautilus
               s3:
                 user_id: myuserid
                 display_name: myname
@@ -300,10 +296,9 @@ def task(ctx, config):
                 secret_key: mysecretkey
 
     """
-    assert hasattr(ctx, 'rgw'), 's3readwrite must run after the rgw task'
     assert config is None or isinstance(config, list) \
         or isinstance(config, dict), \
-        "task s3readwrite only supports a list or dictionary for configuration"
+        "task s3tests only supports a list or dictionary for configuration"
     all_clients = ['client.{id}'.format(id=id_)
                    for id_ in teuthology.all_roles_of_type(ctx.cluster, 'client')]
     if config is None:
@@ -327,14 +322,12 @@ def task(ctx, config):
             config[client] = {}
         config[client].setdefault('s3', {})
         config[client].setdefault('readwrite', {})
-        endpoint = ctx.rgw.role_endpoints.get(client)
-        assert endpoint, 's3readwrite: no rgw endpoint for {}'.format(client)
 
         s3tests_conf[client] = ({
                 'DEFAULT':
                     {
-                    'port'      : endpoint.port,
-                    'is_secure' : endpoint.cert is not None,
+                    'port'      : 7280,
+                    'is_secure' : False,
                     },
                 'readwrite' : config[client]['readwrite'],
                 's3'  : config[client]['s3'],

@@ -25,7 +25,7 @@ void libradosstriper::MultiAioCompletionImpl::complete_request(ssize_t r)
     else if (r > 0)
       rval += r;
   }
-  ceph_assert(pending_complete);
+  assert(pending_complete);
   int count = --pending_complete;
   if (!count && !building) {
     complete();
@@ -40,7 +40,7 @@ void libradosstriper::MultiAioCompletionImpl::safe_request(ssize_t r)
     if (r < 0 && r != -EEXIST)
       rval = r;
   }
-  ceph_assert(pending_safe);
+  assert(pending_safe);
   int count = --pending_safe;
   if (!count && !building) {
     safe();
@@ -51,7 +51,7 @@ void libradosstriper::MultiAioCompletionImpl::safe_request(ssize_t r)
 void libradosstriper::MultiAioCompletionImpl::finish_adding_requests()
 {
   lock.Lock();
-  ceph_assert(building);
+  assert(building);
   building = false;
   if (!pending_complete)
     complete();

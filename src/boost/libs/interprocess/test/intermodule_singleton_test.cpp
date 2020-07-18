@@ -11,7 +11,6 @@
 #include <boost/interprocess/detail/intermodule_singleton.hpp>
 #include <boost/interprocess/detail/portable_intermodule_singleton.hpp>
 #include <iostream>
-#include <cstdlib> //for std::abort
 
 using namespace boost::interprocess;
 
@@ -185,8 +184,7 @@ class LogPhoenixTester
             sstr << "Logger<Tag>::constructed_times != Logger<Tag>::destroyed_times\n";
             sstr << "(" << Logger<Tag>::constructed_times << " vs. " << Logger<Tag>::destroyed_times << ")\n";
          }
-         std::cout << "~LogPhoenixTester(), error: " << sstr.str() << std::endl;
-         std::abort();
+         throw std::runtime_error(sstr.str().c_str());
       }
    }
 };
@@ -216,8 +214,7 @@ class LogDeadReferenceUser
          LogSingleton::get().log_it();
          std::string s("LogDeadReferenceUser failed for LogSingleton ");
          s += typeid(LogSingleton).name();
-         std::cout << "~LogDeadReferenceUser(), error: " << s << std::endl;
-         std::abort();
+         throw std::runtime_error(s.c_str());
       }
       catch(interprocess_exception &){
          //Correct behaviour

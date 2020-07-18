@@ -158,7 +158,7 @@ namespace client
 
             end_tag =
                     "</"
-                >   lit(_r1)
+                >   string(_r1)
                 >   '>'
             ;
 

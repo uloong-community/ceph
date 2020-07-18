@@ -3,10 +3,9 @@
     "name": "GIL",
     "authors": [
         "Lubomir Bourdev",
-        "Hailin Jin",
-        "Christian Henning"
+        "Hailin Jin"
     ],
-    "description": "(C++11) Generic Image Library",
+    "description": "Generic Image Library",
     "category": [
         "Algorithms",
         "Containers",
@@ -15,7 +14,6 @@
         "Iterators"
     ],
     "maintainers": [
-        "Stefan Seefeld <stefan -at- seefeld.name>",
-        "Mateusz Loskot <mateusz -at- loskot.net>"
+	"Stefan Seefeld <stefan -at- seefeld.name>"
     ]
 }

@@ -23,6 +23,7 @@
  */
 
 #include <map>
+using namespace std;
 
 //typedef int T;
 
@@ -141,12 +142,12 @@ public:
   // ...
   bool contains(T val) {
     if (theset.get_range_for(val) == theset.ranges.end()) return false;
-    ceph_assert(!empty());
+    assert(!empty());
     return true;
   }
   
   void insert(T val) {
-    ceph_assert(!contains(val));
+    assert(!contains(val));
 
     map_iterator left = theset.get_range_for(val-1);
     map_iterator right = theset.get_range_for(val+1);
@@ -187,24 +188,24 @@ public:
 
   bool empty() {
     if (theset.ranges.empty()) {
-      ceph_assert(_size == 0);
+      assert(_size == 0);
       return true;
     }
-    ceph_assert(_size>0);
+    assert(_size>0);
     return false;
   }
 
   
   T first() {
-    ceph_assert(!empty());
+    assert(!empty());
     map_iterator it = theset.ranges.begin();
     return it->first;
   }
   
   void erase(T val) {
-    ceph_assert(contains(val));
+    assert(contains(val));
     map_iterator it = theset.get_range_for(val);
-    ceph_assert(it != theset.ranges.end());
+    assert(it != theset.ranges.end());
     
     // entire range
     if (val == it->first && val == it->second) {

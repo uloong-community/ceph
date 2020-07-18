@@ -6,7 +6,7 @@
 
 #include <string>
 #include <boost/algorithm/string.hpp>
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #include "include/types.h"
 #include "rgw_common.h"
@@ -37,13 +37,11 @@ struct RGWUID
   void encode(bufferlist& bl) const {
     string s;
     user_id.to_str(s);
-    using ceph::encode;
-    encode(s, bl);
+    ::encode(s, bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     string s;
-    using ceph::decode;
-    decode(s, bl);
+    ::decode(s, bl);
     user_id.from_str(s);
   }
 };
@@ -180,8 +178,6 @@ struct RGWUserAdminOpState {
   std::string key; // secret key
   int32_t key_type;
 
-  std::set<string> mfa_ids;
-
   // operation attributes
   bool existing_user;
   bool existing_key;
@@ -208,11 +204,10 @@ struct RGWUserAdminOpState {
   bool system_specified;
   bool key_op;
   bool temp_url_key_specified;
-  bool found_by_uid; 
-  bool found_by_email;  
+  bool found_by_uid;
+  bool found_by_email;
   bool found_by_key;
-  bool mfa_ids_specified;
- 
+
   // req parameters
   bool populated;
   bool initialized;
@@ -230,7 +225,7 @@ struct RGWUserAdminOpState {
   std::string marker;
   uint32_t max_entries;
 
-  void set_access_key(const std::string& access_key) {
+  void set_access_key(std::string& access_key) {
     if (access_key.empty())
       return;
 
@@ -240,7 +235,7 @@ struct RGWUserAdminOpState {
     key_op = true;
   }
 
-  void set_secret_key(const std::string& secret_key) {
+  void set_secret_key(std::string& secret_key) {
     if (secret_key.empty())
       return;
 
@@ -264,7 +259,7 @@ struct RGWUserAdminOpState {
     user_email_specified = true;
   }
 
-  void set_display_name(const std::string& name) {
+  void set_display_name(std::string& name) {
     if (name.empty())
       return;
 
@@ -293,7 +288,7 @@ struct RGWUserAdminOpState {
     subuser_specified = true;
   }
 
-  void set_caps(const std::string& _caps) {
+  void set_caps(std::string& _caps) {
     if (_caps.empty())
       return;
 
@@ -396,11 +391,6 @@ struct RGWUserAdminOpState {
     user_quota_specified = true;
   }
 
-  void set_mfa_ids(const std::set<string>& ids) {
-    mfa_ids = ids;
-    mfa_ids_specified = true;
-  }
-
   bool is_populated() { return populated; }
   bool is_initialized() { return initialized; }
   bool has_existing_user() { return existing_user; }
@@ -437,7 +427,6 @@ struct RGWUserAdminOpState {
   uint32_t get_op_mask() { return op_mask; }
   RGWQuotaInfo& get_bucket_quota() { return bucket_quota; }
   RGWQuotaInfo& get_user_quota() { return user_quota; }
-  set<string>& get_mfa_ids() { return mfa_ids; }
 
   rgw_user& get_user_id() { return user_id; }
   std::string get_subuser() { return subuser; }
@@ -479,7 +468,8 @@ struct RGWUserAdminOpState {
     int sub_buf_size = RAND_SUBUSER_LEN + 1;
     char sub_buf[RAND_SUBUSER_LEN + 1];
 
-    gen_rand_alphanumeric_upper(g_ceph_context, sub_buf, sub_buf_size);
+    if (gen_rand_alphanumeric_upper(g_ceph_context, sub_buf, sub_buf_size) < 0)
+      return "";
 
     rand_suffix = sub_buf;
     if (rand_suffix.empty())
@@ -537,7 +527,6 @@ struct RGWUserAdminOpState {
     found_by_uid = false;
     found_by_email = false;
     found_by_key = false;
-    mfa_ids_specified = false;
     max_entries = 1000;
     marker = "";
   }
@@ -713,7 +702,7 @@ public:
   friend class RGWUserCapPool;
 };
 
-/* Wrappers for admin API functionality */
+/* Wrapers for admin API functionality */
 
 class RGWUserAdminOp_User
 {

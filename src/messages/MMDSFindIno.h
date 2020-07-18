@@ -18,33 +18,26 @@
 #include "msg/Message.h"
 #include "include/filepath.h"
 
-class MMDSFindIno : public MessageInstance<MMDSFindIno> {
-public:
-  friend factory;
-
-  ceph_tid_t tid {0};
+struct MMDSFindIno : public Message {
+  ceph_tid_t tid;
   inodeno_t ino;
 
-protected:
-  MMDSFindIno() : MessageInstance(MSG_MDS_FINDINO) {}
-  MMDSFindIno(ceph_tid_t t, inodeno_t i) : MessageInstance(MSG_MDS_FINDINO), tid(t), ino(i) {}
-  ~MMDSFindIno() override {}
+  MMDSFindIno() : Message(MSG_MDS_FINDINO) {}
+  MMDSFindIno(ceph_tid_t t, inodeno_t i) : Message(MSG_MDS_FINDINO), tid(t), ino(i) {}
 
-public:
-  std::string_view get_type_name() const override { return "findino"; }
+  const char *get_type_name() const override { return "findino"; }
   void print(ostream &out) const override {
     out << "findino(" << tid << " " << ino << ")";
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(tid, payload);
-    encode(ino, payload);
+    ::encode(tid, payload);
+    ::encode(ino, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(tid, p);
-    decode(ino, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(tid, p);
+    ::decode(ino, p);
   }
 };
 

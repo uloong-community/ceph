@@ -24,39 +24,41 @@
 #include <boost/serialization/type_info_implementation.hpp>
 #include <boost/serialization/extended_type_info_no_rtti.hpp>
 
-#if defined(POLYMORPHIC_BASE_IMPORT)
-    #define POLYMORPHIC_BASE_DLL_DECL BOOST_SYMBOL_IMPORT
-    #pragma message ("polymorphic_base imported")
-#elif defined(POLYMORPHIC_BASE_EXPORT)
-    #define POLYMORPHIC_BASE_DLL_DECL BOOST_SYMBOL_EXPORT
-    #pragma message ("polymorphic_base exported")
+#if defined(BOOST_ALL_DYN_LINK) || defined(BOOST_SERIALIZATION_DYN_LINK)
+    #if defined(POLYMORPHIC_BASE_IMPORT)
+        #define POLYMORPHIC_BASE_DLL_DECL BOOST_SYMBOL_IMPORT
+        #pragma message ("polymorphic_base imported")
+    #elif defined(POLYMORPHIC_BASE_EXPORT)
+        #define POLYMORPHIC_BASE_DLL_DECL BOOST_SYMBOL_EXPORT
+        #pragma message ("polymorphic_base exported")
+    #endif
 #endif
 
 #ifndef POLYMORPHIC_BASE_DLL_DECL
     #define POLYMORPHIC_BASE_DLL_DECL
 #endif
 
-class BOOST_SYMBOL_VISIBLE polymorphic_base
+class POLYMORPHIC_BASE_DLL_DECL polymorphic_base
 {
     friend class boost::serialization::access;
     template<class Archive>
-    POLYMORPHIC_BASE_DLL_DECL void serialize(
+    void serialize(
         Archive & /* ar */, 
         const unsigned int /* file_version */
-    );
+    ){}
 public:
     // note that since this class uses the "no_rtti"
     // extended_type_info implementation, it MUST
     // implement this function
     virtual const char * get_key() const = 0;
-    POLYMORPHIC_BASE_DLL_DECL polymorphic_base();
-    POLYMORPHIC_BASE_DLL_DECL virtual ~polymorphic_base();
+    virtual ~polymorphic_base(){};
 };
 
 BOOST_SERIALIZATION_ASSUME_ABSTRACT(polymorphic_base)
 
 // the no_rtti system requires this !!!
 BOOST_CLASS_EXPORT_KEY(polymorphic_base)
+
 
 BOOST_CLASS_TYPE_INFO(
     polymorphic_base,

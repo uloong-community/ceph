@@ -3,39 +3,26 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <sys/mount.h>
-#include <stdbool.h>
-#include <sys/mman.h>
-#include <wait.h>
-#include <cap-ng.h>
 
 #include "common/module.h"
 #include "common/secret.h"
 #include "include/addr_parsing.h"
-#include "mount.ceph.h"
 
 #ifndef MS_RELATIME
 # define MS_RELATIME (1<<21)
 #endif
 
-bool verboseflag = false;
-bool skip_mtab_flag = false;
+#define MAX_SECRET_LEN 1000
+#define MAX_SECRET_OPTION_LEN (MAX_SECRET_LEN + 7)
+
+int verboseflag = 0;
+int skip_mtab_flag = 0;
 static const char * const EMPTY_STRING = "";
 
 /* TODO duplicates logic from kernel */
 #define CEPH_AUTH_NAME_DEFAULT "guest"
 
 #include "mtab.c"
-
-struct ceph_mount_info {
-	unsigned long	cmi_flags;
-	char		*cmi_name;
-	char		*cmi_path;
-	char		*cmi_mons;
-	char		*cmi_conf;
-	char		*cmi_opts;
-	int		cmi_opts_len;
-	char 		cmi_secret[SECRET_BUFSIZE];
-};
 
 static void block_signals (int how)
 {
@@ -47,173 +34,69 @@ static void block_signals (int how)
      sigprocmask (how, &sigs, (sigset_t *) 0);
 }
 
-void mount_ceph_debug(const char *fmt, ...)
+static char *mount_resolve_src(const char *orig_str)
 {
-	if (verboseflag) {
-		va_list args;
-
-		va_start(args, fmt);
-		vprintf(fmt, args);
-		va_end(args);
-	}
-}
-
-static int parse_src(const char *orig_str, struct ceph_mount_info *cmi)
-{
-	size_t len;
+	int len, pos;
 	char *mount_path;
-
-	mount_path = strstr(orig_str, ":/");
-	if (!mount_path) {
-		fprintf(stderr, "source mount path was not specified\n");
-		return -EINVAL;
-	}
-
-	len = mount_path - orig_str;
-	if (len != 0) {
-		cmi->cmi_mons = strndup(orig_str, len);
-		if (!cmi->cmi_mons)
-			return -ENOMEM;
-	}
-
-	mount_path++;
-	cmi->cmi_path = strdup(mount_path);
-	if (!cmi->cmi_path)
-		return -ENOMEM;
-	return 0;
-}
-
-static char *finalize_src(struct ceph_mount_info *cmi)
-{
-	int pos, len;
 	char *src;
+	char *buf = strdup(orig_str);
 
-	src = resolve_addrs(cmi->cmi_mons);
-	if (!src)
+	mount_path = strstr(buf, ":/");
+	if (!mount_path) {
+		printf("source mount path was not specified\n");
+		free(buf);
 		return NULL;
+	}
+	if (mount_path == buf) {
+		printf("server address expected\n");
+		free(buf);
+		return NULL;
+	}
+
+	*mount_path = '\0';
+	mount_path++;
+
+	if (!*mount_path) {
+		printf("incorrect source mount path\n");
+		free(buf);
+		return NULL;
+	}
+
+	src = resolve_addrs(buf);
+	if (!src) {
+		free(buf);
+		return NULL;
+	}
 
 	len = strlen(src);
 	pos = safe_cat(&src, &len, len, ":");
-	safe_cat(&src, &len, pos, cmi->cmi_path);
+	safe_cat(&src, &len, pos, mount_path);
 
+	free(buf);
 	return src;
 }
 
-static int
-drop_capabilities()
-{
-	capng_setpid(getpid());
-	capng_clear(CAPNG_SELECT_BOTH);
-	if (capng_update(CAPNG_ADD, CAPNG_PERMITTED, CAP_DAC_READ_SEARCH)) {
-		fprintf(stderr, "Unable to update permitted capability set.\n");
-		return EX_SYSERR;
-	}
-	if (capng_update(CAPNG_ADD, CAPNG_EFFECTIVE, CAP_DAC_READ_SEARCH)) {
-		fprintf(stderr, "Unable to update effective capability set.\n");
-		return EX_SYSERR;
-	}
-	if (capng_apply(CAPNG_SELECT_BOTH)) {
-		fprintf(stderr, "Unable to apply new capability set.\n");
-		return EX_SYSERR;
-	}
-	return 0;
-}
-
 /*
- * Attempt to fetch info from the local config file, if one is present. Since
- * this involves activity that may be dangerous for a privileged task, we
- * fork(), have the child drop privileges and do the processing and then hand
- * back the results via memory shared with the parent.
+ * this one is partialy based on parse_options() from cifs.mount.c
  */
-static int fetch_config_info(struct ceph_mount_info *cmi)
-{
-	int ret = 0;
-	pid_t pid;
-	struct ceph_config_info *cci;
-
-	/* Don't do anything if we already have requisite info */
-	if (cmi->cmi_secret[0] && cmi->cmi_mons)
-		return 0;
-
-	cci = mmap((void *)0, sizeof(*cci), PROT_READ | PROT_WRITE,
-		   MAP_ANONYMOUS | MAP_SHARED, -1, 0);
-	if (cci == MAP_FAILED) {
-		mount_ceph_debug("Unable to allocate memory: %s\n",
-				 strerror(errno));
-		return EX_SYSERR;
-	}
-
-	pid = fork();
-	if (pid < 0) {
-		mount_ceph_debug("fork() failure: %s\n", strerror(errno));
-		ret = EX_SYSERR;
-		goto out;
-	}
-
-	if (pid == 0) {
-		/* child */
-		ret = drop_capabilities();
-		if (ret)
-			exit(1);
-		mount_ceph_get_config_info(cmi->cmi_conf, cmi->cmi_name, cci);
-		exit(0);
-	} else {
-		/* parent */
-		pid = wait(&ret);
-		if (!WIFEXITED(ret)) {
-			mount_ceph_debug("Child process terminated abnormally.\n");
-			ret = EX_SYSERR;
-			goto out;
-		}
-		ret = WEXITSTATUS(ret);
-		if (ret) {
-			mount_ceph_debug("Child exited with status %d\n", ret);
-			ret = EX_SYSERR;
-			goto out;
-		}
-
-		/*
-		 * Copy values from MAP_SHARED buffer to cmi if we didn't
-		 * already find anything and we got something from the child.
-		 */
-		size_t len;
-		if (!cmi->cmi_secret[0] && cci->cci_secret[0]) {
-
-			len = strnlen(cci->cci_secret, SECRET_BUFSIZE);
-			if (len < SECRET_BUFSIZE) {
-				memcpy(cmi->cmi_secret, cci->cci_secret, len + 1);
-			} else {
-				mount_ceph_debug("secret is too long (len=%zu max=%zu)!\n", len, SECRET_BUFSIZE);
-			}
-		}
-		if (!cmi->cmi_mons && cci->cci_mons[0]) {
-			len = strnlen(cci->cci_mons, MON_LIST_BUFSIZE);
-			if (len < MON_LIST_BUFSIZE)
-				cmi->cmi_mons = strndup(cci->cci_mons, len + 1);
-		}
-	}
-out:
-	munmap(cci, sizeof(*cci));
-	return ret;
-}
-
-/*
- * this one is partially based on parse_options() from cifs.mount.c
- */
-static int parse_options(const char *data, struct ceph_mount_info *cmi)
+static char *parse_options(const char *data, int *filesys_flags)
 {
 	char * next_keyword = NULL;
+	char * out = NULL;
+	int out_len = 0;
 	int pos = 0;
 	char *name = NULL;
 	int name_len = 0;
 	int name_pos = 0;
+	char secret[MAX_SECRET_LEN];
+	char *saw_name = NULL;
+	char *saw_secret = NULL;
 
-	mount_ceph_debug("parsing options: %s\n", data);
+	if(verboseflag)
+		printf("parsing options: %s\n", data);
 
 	do {
 		char * value = NULL;
-		bool skip = true;
-
 		/*  check if ends with trailing comma */
 		if(*data == 0)
 			break;
@@ -229,118 +112,144 @@ static int parse_options(const char *data, struct ceph_mount_info *cmi)
 			value++;
 		}
 
+		int skip = 1;
+
 		if (strncmp(data, "ro", 2) == 0) {
-			cmi->cmi_flags |= MS_RDONLY;
+			*filesys_flags |= MS_RDONLY;
 		} else if (strncmp(data, "rw", 2) == 0) {
-			cmi->cmi_flags &= ~MS_RDONLY;
+			*filesys_flags &= ~MS_RDONLY;
 		} else if (strncmp(data, "nosuid", 6) == 0) {
-			cmi->cmi_flags |= MS_NOSUID;
+			*filesys_flags |= MS_NOSUID;
 		} else if (strncmp(data, "suid", 4) == 0) {
-			cmi->cmi_flags &= ~MS_NOSUID;
+			*filesys_flags &= ~MS_NOSUID;
 		} else if (strncmp(data, "dev", 3) == 0) {
-			cmi->cmi_flags &= ~MS_NODEV;
+			*filesys_flags &= ~MS_NODEV;
 		} else if (strncmp(data, "nodev", 5) == 0) {
-			cmi->cmi_flags |= MS_NODEV;
+			*filesys_flags |= MS_NODEV;
 		} else if (strncmp(data, "noexec", 6) == 0) {
-			cmi->cmi_flags |= MS_NOEXEC;
+			*filesys_flags |= MS_NOEXEC;
 		} else if (strncmp(data, "exec", 4) == 0) {
-			cmi->cmi_flags &= ~MS_NOEXEC;
+			*filesys_flags &= ~MS_NOEXEC;
                 } else if (strncmp(data, "sync", 4) == 0) {
-                        cmi->cmi_flags |= MS_SYNCHRONOUS;
+                        *filesys_flags |= MS_SYNCHRONOUS;
                 } else if (strncmp(data, "remount", 7) == 0) {
-                        cmi->cmi_flags |= MS_REMOUNT;
+                        *filesys_flags |= MS_REMOUNT;
                 } else if (strncmp(data, "mandlock", 8) == 0) {
-                        cmi->cmi_flags |= MS_MANDLOCK;
+                        *filesys_flags |= MS_MANDLOCK;
 		} else if ((strncmp(data, "nobrl", 5) == 0) || 
 			   (strncmp(data, "nolock", 6) == 0)) {
-			cmi->cmi_flags &= ~MS_MANDLOCK;
+			*filesys_flags &= ~MS_MANDLOCK;
 		} else if (strncmp(data, "noatime", 7) == 0) {
-			cmi->cmi_flags |= MS_NOATIME;
+			*filesys_flags |= MS_NOATIME;
 		} else if (strncmp(data, "nodiratime", 10) == 0) {
-			cmi->cmi_flags |= MS_NODIRATIME;
+			*filesys_flags |= MS_NODIRATIME;
 		} else if (strncmp(data, "relatime", 8) == 0) {
-			cmi->cmi_flags |= MS_RELATIME;
-		} else if (strncmp(data, "strictatime", 11) == 0) {
-			cmi->cmi_flags |= MS_STRICTATIME;
+			*filesys_flags |= MS_RELATIME;
+
 		} else if (strncmp(data, "noauto", 6) == 0) {
-			/* ignore */
+			skip = 1;  /* ignore */
 		} else if (strncmp(data, "_netdev", 7) == 0) {
-			/* ignore */
+			skip = 1;  /* ignore */
 		} else if (strncmp(data, "nofail", 6) == 0) {
-			/* ignore */
+			skip = 1;  /* ignore */
+
 		} else if (strncmp(data, "secretfile", 10) == 0) {
-			int ret;
-
 			if (!value || !*value) {
-				fprintf(stderr, "keyword secretfile found, but no secret file specified\n");
-				return -EINVAL;
+				printf("keyword secretfile found, but no secret file specified\n");
+				free(saw_name);
+				return NULL;
 			}
-			ret = read_secret_from_file(value, cmi->cmi_secret, sizeof(cmi->cmi_secret));
-			if (ret < 0) {
-				fprintf(stderr, "error reading secret file: %d\n", ret);
-				return ret;
+
+			if (read_secret_from_file(value, secret, sizeof(secret)) < 0) {
+				printf("error reading secret file\n");
+				return NULL;
 			}
+
+			/* see comment for "secret" */
+			saw_secret = secret;
+			skip = 1;
 		} else if (strncmp(data, "secret", 6) == 0) {
-			size_t len;
-
 			if (!value || !*value) {
-				fprintf(stderr, "mount option secret requires a value.\n");
-				return -EINVAL;
+				printf("mount option secret requires a value.\n");
+				free(saw_name);
+				return NULL;
 			}
 
-			len = strnlen(value, sizeof(cmi->cmi_secret)) + 1;
-			if (len <= sizeof(cmi->cmi_secret))
-				memcpy(cmi->cmi_secret, value, len);
-		} else if (strncmp(data, "conf", 4) == 0) {
-			if (!value || !*value) {
-				fprintf(stderr, "mount option conf requires a value.\n");
-				return -EINVAL;
-			}
-			/* keep pointer to value */
-			cmi->cmi_conf = strdup(value);
-			if (!cmi->cmi_conf)
-				return -ENOMEM;
+			/* secret is only added to kernel options as
+			   backwards compatibility, if add_key doesn't
+			   recognize our keytype; hence, it is skipped
+			   here and appended to options on add_key
+			   failure */
+			size_t len = sizeof(secret);
+			strncpy(secret, value, len-1);
+			secret[len-1] = '\0';
+			saw_secret = secret;
+			skip = 1;
 		} else if (strncmp(data, "name", 4) == 0) {
 			if (!value || !*value) {
-				fprintf(stderr, "mount option name requires a value.\n");
-				return -EINVAL;
+				printf("mount option name requires a value.\n");
+				return NULL;
 			}
-			/* keep pointer to value */
-			name = value;
-			skip = false;
+
+			/* take a copy of the name, to be used for
+			   naming the keys that we add to kernel; */
+			free(saw_name);
+			saw_name = strdup(value);
+			if (!saw_name) {
+				printf("out of memory.\n");
+				return NULL;
+			}
+			skip = 0;
 		} else {
-			skip = false;
-			mount_ceph_debug("mount.ceph: unrecognized mount option \"%s\", passing to kernel.\n",
-					data);
+			skip = 0;
+			if (verboseflag) {
+			  fprintf(stderr, "mount.ceph: unrecognized mount option \"%s\", "
+			                  "passing to kernel.\n", data);
+            }
 		}
 
 		/* Copy (possibly modified) option to out */
 		if (!skip) {
 			if (pos)
-				pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, ",");
+				pos = safe_cat(&out, &out_len, pos, ",");
 
 			if (value) {
-				pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, data);
-				pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, "=");
-				pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, value);
+				pos = safe_cat(&out, &out_len, pos, data);
+				pos = safe_cat(&out, &out_len, pos, "=");
+				pos = safe_cat(&out, &out_len, pos, value);
 			} else {
-				pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, data);
+				pos = safe_cat(&out, &out_len, pos, data);
 			}
 			
 		}
 		data = next_keyword;
 	} while (data);
 
-	name_pos = safe_cat(&cmi->cmi_name, &name_len, name_pos, "client.");
-	name_pos = safe_cat(&cmi->cmi_name, &name_len, name_pos,
-			    name ? name : CEPH_AUTH_NAME_DEFAULT);
-
-	if (!cmi->cmi_opts) {
-		cmi->cmi_opts = strdup(EMPTY_STRING);
-		if (!cmi->cmi_opts)
-			return -ENOMEM;
+	name_pos = safe_cat(&name, &name_len, name_pos, "client.");
+	if (!saw_name) {
+		name_pos = safe_cat(&name, &name_len, name_pos, CEPH_AUTH_NAME_DEFAULT);
+	} else {
+		name_pos = safe_cat(&name, &name_len, name_pos, saw_name);
 	}
-	return 0;
+	if (saw_secret || is_kernel_secret(name)) {
+		int ret;
+		char secret_option[MAX_SECRET_OPTION_LEN];
+		ret = get_secret_option(saw_secret, name, secret_option, sizeof(secret_option));
+		if (ret < 0) {
+			free(saw_name);
+			return NULL;
+		} else {
+			if (pos) {
+				pos = safe_cat(&out, &out_len, pos, ",");
+			}
+			pos = safe_cat(&out, &out_len, pos, secret_option);
+		}
+	}
+
+	free(saw_name);
+	if (!out)
+		return strdup(EMPTY_STRING);
+	return out;
 }
 
 
@@ -370,19 +279,19 @@ static int parse_arguments(int argc, char *const *const argv,
 		if (!strcmp("-h", argv[i]))
 			return 1;
 		else if (!strcmp("-n", argv[i]))
-			skip_mtab_flag = true;
+			skip_mtab_flag = 1;
 		else if (!strcmp("-v", argv[i]))
-			verboseflag = true;
+			verboseflag = 1;
 		else if (!strcmp("-o", argv[i])) {
 			++i;
 			if (i >= argc) {
-				fprintf(stderr, "Option -o requires an argument.\n\n");
+				printf("Option -o requires an argument.\n\n");
 				return -EINVAL;
 			}
 			*opts = argv[i];
 		}
 		else {
-			fprintf(stderr, "Can't understand option: '%s'\n\n", argv[i]);
+			printf("Can't understand option: '%s'\n\n", argv[i]);
 			return -EINVAL;
 		}
 	}
@@ -412,133 +321,55 @@ static void usage(const char *prog_name)
 	printf("\n");
 }
 
-/*
- * The structure itself lives on the stack, so don't free it. Just the
- * pointers inside.
- */
-static void ceph_mount_info_free(struct ceph_mount_info *cmi)
-{
-	free(cmi->cmi_opts);
-	free(cmi->cmi_name);
-	free(cmi->cmi_path);
-	free(cmi->cmi_mons);
-	free(cmi->cmi_conf);
-}
-
-static int append_key_or_secret_option(struct ceph_mount_info *cmi)
-{
-	int pos = strlen(cmi->cmi_opts);
-
-	if (!cmi->cmi_secret[0] && !is_kernel_secret(cmi->cmi_name))
-		return 0;
-
-	if (pos)
-		pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, ",");
-
-	/* when parsing kernel options (-o remount) we get '<hidden>' as the secret */
-	if (cmi->cmi_secret[0] && (strcmp(cmi->cmi_secret, "<hidden>") != 0)) {
-		int ret = set_kernel_secret(cmi->cmi_secret, cmi->cmi_name);
-		if (ret < 0) {
-			if (ret == -ENODEV || ret == -ENOSYS) {
-				/* old kernel; fall back to secret= in options */
-				pos = safe_cat(&cmi->cmi_opts,
-					       &cmi->cmi_opts_len, pos,
-					       "secret=");
-				pos = safe_cat(&cmi->cmi_opts,
-					       &cmi->cmi_opts_len, pos,
-					       cmi->cmi_secret);
-				return 0;
-			}
-			fprintf(stderr, "adding ceph secret key to kernel failed: %s\n",
-				strerror(-ret));
-			return ret;
-		}
-	}
-
-	pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, "key=");
-	pos = safe_cat(&cmi->cmi_opts, &cmi->cmi_opts_len, pos, cmi->cmi_name);
-
-	return 0;
-}
-
 int main(int argc, char *argv[])
 {
 	const char *src, *node, *opts;
 	char *rsrc = NULL;
-	int retval;
-	struct ceph_mount_info cmi = { 0 };
+	char *popts = NULL;
+	int flags = 0;
+	int retval = 0;
 
 	retval = parse_arguments(argc, argv, &src, &node, &opts);
 	if (retval) {
 		usage(argv[0]);
-		retval = (retval > 0) ? 0 : EX_USAGE;
-		goto out;
+		exit((retval > 0) ? EXIT_SUCCESS : EXIT_FAILURE);
 	}
 
-	retval = parse_options(opts, &cmi);
-	if (retval) {
-		fprintf(stderr, "failed to parse ceph_options: %d\n", retval);
-		retval = EX_USAGE;
-		goto out;
-	}
-
-	retval = parse_src(src, &cmi);
-	if (retval) {
-		fprintf(stderr, "unable to parse mount source: %d\n", retval);
-		retval = EX_USAGE;
-		goto out;
-	}
-
-	/* We don't care if this errors out, since this is best-effort */
-	fetch_config_info(&cmi);
-
-	if (!cmi.cmi_mons) {
-		fprintf(stderr, "unable to determine mon addresses\n");
-		retval = EX_USAGE;
-		goto out;
-	}
-
-	rsrc = finalize_src(&cmi);
+	rsrc = mount_resolve_src(src);
 	if (!rsrc) {
-		fprintf(stderr, "failed to resolve source\n");
-		retval = EX_USAGE;
-		goto out;
+		printf("failed to resolve source\n");
+		exit(1);
 	}
 
-	/* Ensure the ceph key_type is available */
 	modprobe();
 
-	retval = append_key_or_secret_option(&cmi);
-	if (retval) {
-		fprintf(stderr, "couldn't append secret option: %d\n", retval);
-		retval = EX_USAGE;
-		goto out;
+	popts = parse_options(opts, &flags);
+	if (!popts) {
+		printf("failed to parse ceph_options\n");
+		exit(1);
 	}
 
 	block_signals(SIG_BLOCK);
 
-	if (mount(rsrc, node, "ceph", cmi.cmi_flags, cmi.cmi_opts)) {
-		retval = EX_FAIL;
+	if (mount(rsrc, node, "ceph", flags, popts)) {
+		retval = errno;
 		switch (errno) {
 		case ENODEV:
-			fprintf(stderr, "mount error: ceph filesystem not supported by the system\n");
-			break;
-		case EHOSTUNREACH:
-			fprintf(stderr, "mount error: no mds server is up or the cluster is laggy\n");
+			printf("mount error: ceph filesystem not supported by the system\n");
 			break;
 		default:
-			fprintf(stderr, "mount error %d = %s\n",errno,strerror(errno));
+			printf("mount error %d = %s\n",errno,strerror(errno));
 		}
 	} else {
 		if (!skip_mtab_flag) {
-			update_mtab_entry(rsrc, node, "ceph", cmi.cmi_opts, cmi.cmi_flags, 0, 0);
+			update_mtab_entry(rsrc, node, "ceph", popts, flags, 0, 0);
 		}
 	}
 
 	block_signals(SIG_UNBLOCK);
-out:
-	ceph_mount_info_free(&cmi);
+
+	free(popts);
 	free(rsrc);
-	return retval;
+	exit(retval);
 }
 

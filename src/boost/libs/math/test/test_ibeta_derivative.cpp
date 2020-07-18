@@ -2,10 +2,7 @@
 //  Use, modification and distribution are subject to the
 //  Boost Software License, Version 1.0. (See accompanying file
 //  LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wliteral-range"
-#endif
+
 #include <pch_light.hpp>
 #include "test_ibeta_derivative.hpp"
 
@@ -20,17 +17,17 @@
 // DESCRIPTION:
 // ~~~~~~~~~~~~
 //
-// This file tests the incomplete beta functions beta,
+// This file tests the incomplete beta functions beta, 
 // betac, ibeta and ibetac.  There are two sets of tests, spot
 // tests which compare our results with selected values computed
-// using the online special function calculator at
+// using the online special function calculator at 
 // functions.wolfram.com, while the bulk of the accuracy tests
 // use values generated with NTL::RR at 1000-bit precision
 // and our generic versions of these functions.
 //
 // Note that when this file is first run on a new platform many of
 // these tests will fail: the default accuracy is 1 epsilon which
-// is too tight for most platforms.  In this situation you will
+// is too tight for most platforms.  In this situation you will 
 // need to cast a human eye over the error rates reported and make
 // a judgement as to whether they are acceptable.  Either way please
 // report the results to the Boost mailing list.  Acceptable rates of
@@ -67,43 +64,36 @@ void expected_results()
          "[^|]*",                          // stdlib
          "[^|]*",                          // platform
          largest_type,                     // test type(s)
-         "[^|]*Medium.*",                  // test data group
-         ".*", 200000, 7000);              // test function
-      add_expected_result(
-         "[^|]*",                          // compiler
-         "[^|]*",                          // stdlib
-         "[^|]*",                          // platform
-         "real_concept",                   // test type(s)
-         "[^|]*Large.*",                   // test data group
-         ".*", 300000, 10000);             // test function
+         "[^|]*Medium.*",                   // test data group
+         ".*", 200000, 7000);                 // test function
       add_expected_result(
          "[^|]*",                          // compiler
          "[^|]*",                          // stdlib
          "[^|]*",                          // platform
          largest_type,                     // test type(s)
-         "[^|]*Large.*",                   // test data group
-         ".*", 80000, 5000);               // test function
+         "[^|]*Large.*",                          // test data group
+         ".*", 80000, 5000);                  // test function
       add_expected_result(
          "[^|]*",                          // compiler
          "[^|]*",                          // stdlib
          "[^|]*",                          // platform
          largest_type,                     // test type(s)
-         "[^|]*Integer.*",                 // test data group
-         ".*", 30000, 1500);               // test function
+         "[^|]*Integer.*",                          // test data group
+         ".*", 30000, 1500);                  // test function
       add_expected_result(
          "[^|]*",                          // compiler
          "[^|]*",                          // stdlib
          "[^|]*",                          // platform
-         "double",                         // test type(s)
+         "double",                     // test type(s)
          "[^|]*Large.*",                   // test data group
-         ".*", 3300, 200);                 // test function
+         ".*", 3000, 200);                 // test function
       add_expected_result(
          "[^|]*",                          // compiler
          "[^|]*",                          // stdlib
          "[^|]*",                          // platform
-         "double",                         // test type(s)
-         "[^|]*",                          // test data group
-         ".*", 200, 50);                   // test function
+         "double",                     // test type(s)
+         "[^|]*",                   // test data group
+         ".*", 200, 50);                 // test function
    }
 
    // catch all default is 2eps for all types:
@@ -113,14 +103,14 @@ void expected_results()
       "[^|]*",                          // platform
       "real_concept",                   // test type(s)
       "[^|]*large.*",                   // test data group
-      ".*", 200000, 6000);              // test function
+      ".*", 200000, 6000);                 // test function
    add_expected_result(
       "[^|]*",                          // compiler
       "[^|]*",                          // stdlib
       "[^|]*",                          // platform
       largest_type,                     // test type(s)
       "[^|]*large.*",                   // test data group
-      ".*", 3300, 200);                 // test function
+      ".*", 3000, 200);                 // test function
    add_expected_result(
       "[^|]*",                          // compiler
       "[^|]*",                          // stdlib
@@ -132,7 +122,7 @@ void expected_results()
    // Finish off by printing out the compiler/stdlib/platform names,
    // we do this to make it easier to mark up expected error rates.
    //
-   std::cout << "Tests run with " << BOOST_COMPILER << ", "
+   std::cout << "Tests run with " << BOOST_COMPILER << ", " 
       << BOOST_STDLIB << ", " << BOOST_PLATFORM << std::endl;
 }
 
@@ -181,8 +171,10 @@ BOOST_AUTO_TEST_CASE( test_main )
       "not available at all, or because they are too inaccurate for these tests "
       "to pass.</note>" << std::endl;
 #endif
-
+   
 }
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
+
+
+
+
+

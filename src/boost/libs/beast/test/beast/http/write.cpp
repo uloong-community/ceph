@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2016-2019 Vinnie Falco (vinnie dot falco at gmail dot com)
+// Copyright (c) 2016-2017 Vinnie Falco (vinnie dot falco at gmail dot com)
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -10,20 +10,18 @@
 // Test that header file is self-contained.
 #include <boost/beast/http/write.hpp>
 
+#include <boost/beast/http/buffer_body.hpp>
 #include <boost/beast/http/empty_body.hpp>
 #include <boost/beast/http/fields.hpp>
 #include <boost/beast/http/message.hpp>
 #include <boost/beast/http/read.hpp>
 #include <boost/beast/http/string_body.hpp>
-#include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/error.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
-#include <boost/beast/_experimental/test/stream.hpp>
+#include <boost/beast/test/stream.hpp>
 #include <boost/beast/test/yield_to.hpp>
-#include <boost/beast/_experimental/unit_test/suite.hpp>
+#include <boost/beast/unit_test/suite.hpp>
 #include <boost/asio/error.hpp>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/strand.hpp>
 #include <sstream>
 #include <string>
 
@@ -46,26 +44,26 @@ public:
 
         public:
             using const_buffers_type =
-                net::const_buffer;
+                boost::asio::const_buffer;
 
             template<bool isRequest, class Fields>
-            writer(
-                header<isRequest, Fields> const&,
-                value_type const& b)
-                : body_(b)
+            explicit
+            writer(message<isRequest,
+                    unsized_body, Fields> const& msg)
+                : body_(msg.body())
             {
             }
 
             void
             init(error_code& ec)
             {
-                ec = {};
+                ec.assign(0, ec.category());
             }
 
             boost::optional<std::pair<const_buffers_type, bool>>
             get(error_code& ec)
             {
-                ec = {};
+                ec.assign(0, ec.category());
                 return {{const_buffers_type{
                     body_.data(), body_.size()}, false}};
             }
@@ -91,26 +89,26 @@ public:
 
         public:
             using const_buffers_type =
-                net::const_buffer;
+                boost::asio::const_buffer;
 
             template<bool isRequest, class Fields>
-            writer(
-                header<isRequest, Fields> const&,
-                value_type const& b)
-                : body_(b)
+            explicit
+            writer(message<isRequest,
+                    test_body, Fields> const& msg)
+                : body_(msg.body())
             {
             }
 
             void
             init(error_code& ec)
             {
-                ec = {};
+                ec.assign(0, ec.category());
             }
 
             boost::optional<std::pair<const_buffers_type, bool>>
             get(error_code& ec)
             {
-                ec = {};
+                ec.assign(0, ec.category());
                 body_.read = true;
                 return get(
                     std::integral_constant<bool, isSplit>{},
@@ -123,10 +121,10 @@ public:
                 std::false_type,    // isSplit
                 std::false_type)    // isFinalEmpty
             {
+                using boost::asio::buffer;
                 if(body_.s.empty())
                     return boost::none;
-                return {{net::buffer(
-                    body_.s.data(), body_.s.size()), false}};
+                return {{buffer(body_.s.data(), body_.s.size()), false}};
             }
 
             boost::optional<std::pair<const_buffers_type, bool>>
@@ -134,13 +132,14 @@ public:
                 std::false_type,    // isSplit
                 std::true_type)     // isFinalEmpty
             {
+                using boost::asio::buffer;
                 if(body_.s.empty())
                     return boost::none;
                 switch(step_)
                 {
                 case 0:
                     step_ = 1;
-                    return {{net::buffer(
+                    return {{buffer(
                         body_.s.data(), body_.s.size()), true}};
                 default:
                     return boost::none;
@@ -152,6 +151,7 @@ public:
                 std::true_type,     // isSplit
                 std::false_type)    // isFinalEmpty
             {
+                using boost::asio::buffer;
                 auto const n = (body_.s.size() + 1) / 2;
                 switch(step_)
                 {
@@ -159,10 +159,10 @@ public:
                     if(n == 0)
                         return boost::none;
                     step_ = 1;
-                    return {{net::buffer(body_.s.data(), n),
+                    return {{buffer(body_.s.data(), n),
                         body_.s.size() > 1}};
                 default:
-                    return {{net::buffer(body_.s.data() + n,
+                    return {{buffer(body_.s.data() + n,
                         body_.s.size() - n), false}};
                 }
             }
@@ -172,6 +172,7 @@ public:
                 std::true_type,     // isSplit
                 std::true_type)     // isFinalEmpty
             {
+                using boost::asio::buffer;
                 auto const n = (body_.s.size() + 1) / 2;
                 switch(step_)
                 {
@@ -179,11 +180,11 @@ public:
                     if(n == 0)
                         return boost::none;
                     step_ = body_.s.size() > 1 ? 1 : 2;
-                    return {{net::buffer(body_.s.data(), n), true}};
+                    return {{buffer(body_.s.data(), n), true}};
                 case 1:
                     BOOST_ASSERT(body_.s.size() > 1);
                     step_ = 2;
-                    return {{net::buffer(body_.s.data() + n,
+                    return {{buffer(body_.s.data() + n,
                         body_.s.size() - n), true}};
                 default:
                     return boost::none;
@@ -201,11 +202,11 @@ public:
             friend class writer;
 
             std::string s_;
-            test::fail_count& fc_;
+            test::fail_counter& fc_;
 
         public:
             explicit
-            value_type(test::fail_count& fc)
+            value_type(test::fail_counter& fc)
                 : fc_(fc)
             {
             }
@@ -225,12 +226,13 @@ public:
 
         public:
             using const_buffers_type =
-                net::const_buffer;
+                boost::asio::const_buffer;
 
             template<bool isRequest, class Fields>
             explicit
-            writer(header<isRequest, Fields> const&, value_type const& b)
-                : body_(b)
+            writer(message<isRequest,
+                    fail_body, Fields> const& msg)
+                : body_(msg.body())
             {
             }
 
@@ -261,6 +263,19 @@ public:
         std::stringstream ss;
         ss << m;
         return ss.str();
+    }
+
+    template<class ConstBufferSequence>
+    static
+    std::string
+    to_string(ConstBufferSequence const& bs)
+    {
+        std::string s;
+        s.reserve(buffer_size(bs));
+        for(auto b : beast::detail::buffers_range(bs))
+            s.append(reinterpret_cast<char const*>(b),
+                b.size());
+        return s;
     }
 
     template<bool isRequest>
@@ -294,7 +309,7 @@ public:
         write(ts, m, ec);
         if(ec && ec != error::end_of_stream)
             BOOST_THROW_EXCEPTION(system_error{ec});
-        return std::string(tr.str());
+        return tr.str().to_string();
     }
 
     void
@@ -351,7 +366,7 @@ public:
 
         for(n = 0; n < limit; ++n)
         {
-            test::fail_count fc(n);
+            test::fail_counter fc(n);
             test::stream ts{ioc_, fc}, tr{ioc_};
             ts.connect(tr);
             request<fail_body> m(verb::get, "/", 10, fc);
@@ -381,14 +396,14 @@ public:
 
         for(n = 0; n < limit; ++n)
         {
-            test::fail_count fc(n);
+            test::fail_counter fc(n);
             test::stream ts{ioc_, fc}, tr{ioc_};
             ts.connect(tr);
             request<fail_body> m{verb::get, "/", 10, fc};
             m.set(field::user_agent, "test");
             m.set(field::transfer_encoding, "chunked");
             m.body() = "*****";
-            error_code ec = test::error::test_failure;
+            error_code ec = test::error::fail_error;
             write(ts, m, ec);
             if(! ec)
             {
@@ -412,14 +427,14 @@ public:
 
         for(n = 0; n < limit; ++n)
         {
-            test::fail_count fc(n);
+            test::fail_counter fc(n);
             test::stream ts{ioc_, fc}, tr{ioc_};
             ts.connect(tr);
             request<fail_body> m{verb::get, "/", 10, fc};
             m.set(field::user_agent, "test");
             m.set(field::transfer_encoding, "chunked");
             m.body() = "*****";
-            error_code ec = test::error::test_failure;
+            error_code ec = test::error::fail_error;
             async_write(ts, m, do_yield[ec]);
             if(! ec)
             {
@@ -443,7 +458,7 @@ public:
 
         for(n = 0; n < limit; ++n)
         {
-            test::fail_count fc(n);
+            test::fail_counter fc(n);
             test::stream ts{ioc_, fc}, tr{ioc_};
             ts.connect(tr);
             request<fail_body> m{verb::get, "/", 10, fc};
@@ -451,7 +466,7 @@ public:
             m.set(field::connection, "keep-alive");
             m.set(field::content_length, "5");
             m.body() = "*****";
-            error_code ec = test::error::test_failure;
+            error_code ec = test::error::fail_error;
             write(ts, m, ec);
             if(! ec)
             {
@@ -470,7 +485,7 @@ public:
 
         for(n = 0; n < limit; ++n)
         {
-            test::fail_count fc(n);
+            test::fail_counter fc(n);
             test::stream ts{ioc_, fc}, tr{ioc_};
             ts.connect(tr);
             request<fail_body> m{verb::get, "/", 10, fc};
@@ -478,7 +493,7 @@ public:
             m.set(field::connection, "keep-alive");
             m.set(field::content_length, "5");
             m.body() = "*****";
-            error_code ec = test::error::test_failure;
+            error_code ec = test::error::fail_error;
             async_write(ts, m, do_yield[ec]);
             if(! ec)
             {
@@ -632,7 +647,7 @@ public:
         {
             // Make sure handlers are not destroyed
             // after calling io_context::stop
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             test::stream ts{ioc};
             BEAST_EXPECT(handler::count() == 0);
             request<string_body> m;
@@ -654,7 +669,7 @@ public:
             // Make sure uninvoked handlers are
             // destroyed when calling ~io_context
             {
-                net::io_context ioc;
+                boost::asio::io_context ioc;
                 test::stream ts{ioc}, tr{ioc};
                 ts.connect(tr);
                 BEAST_EXPECT(handler::count() == 0);
@@ -714,7 +729,7 @@ public:
 
     template<class Body>
     void
-    testWriteStream(net::yield_context yield)
+    testWriteStream(boost::asio::yield_context yield)
     {
         test::stream ts{ioc_}, tr{ioc_};
         ts.connect(tr);
@@ -753,6 +768,7 @@ public:
             }
             {
                 auto m = m0;
+                error_code ec;
                 response_serializer<Body, fields> sr{m};
                 sr.split(true);
                 for(;;)
@@ -766,6 +782,7 @@ public:
             }
             {
                 auto m = m0;
+                error_code ec;
                 response_serializer<Body, fields> sr{m};
                 sr.split(true);
                 for(;;)
@@ -798,6 +815,7 @@ public:
             }
             {
                 auto m = m0;
+                error_code ec;
                 response_serializer<Body, fields> sr{m};
                 sr.split(true);
                 for(;;)
@@ -811,6 +829,7 @@ public:
             }
             {
                 auto m = m0;
+                error_code ec;
                 response_serializer<Body, fields> sr{m};
                 sr.split(true);
                 for(;;)
@@ -828,7 +847,7 @@ public:
     void
     testIssue655()
     {
-        net::io_context ioc;
+        boost::asio::io_context ioc;
         test::stream ts{ioc}, tr{ioc};
         ts.connect(tr);
         response<empty_body> res;
@@ -839,159 +858,6 @@ public:
             {
             });
         ioc.run();
-    }
-
-    struct copyable_handler
-    {
-        template<class... Args>
-        void
-        operator()(Args&&...) const
-        {
-        }
-    };
-
-    void
-    testAsioHandlerInvoke()
-    {
-        using strand = net::strand<
-            net::io_context::executor_type>;
-
-        // make sure things compile, also can set a
-        // breakpoint in asio_handler_invoke to make sure
-        // it is instantiated.
-        {
-            net::io_context ioc;
-            strand s{ioc.get_executor()};
-            test::stream ts{ioc};
-            flat_buffer b;
-            request<empty_body> m;
-            request_serializer<empty_body, fields> sr{m};
-            async_write_some(ts, sr,
-                net::bind_executor(
-                    s, copyable_handler{}));
-        }
-        {
-            net::io_context ioc;
-            strand s{ioc.get_executor()};
-            test::stream ts{ioc};
-            flat_buffer b;
-            request<empty_body> m;
-            request_serializer<empty_body, fields> sr{m};
-            async_write(ts, sr,
-                net::bind_executor(
-                    s, copyable_handler{}));
-        }
-        {
-            net::io_context ioc;
-            strand s{ioc.get_executor()};
-            test::stream ts{ioc};
-            flat_buffer b;
-            request<empty_body> m;
-            async_write(ts, m,
-                net::bind_executor(
-                    s, copyable_handler{}));
-        }
-    }
-
-    struct const_body_writer
-    {
-        struct value_type{};
-
-        struct writer
-        {
-            using const_buffers_type =
-                net::const_buffer;
-
-            template<bool isRequest, class Fields>
-            writer(
-                header<isRequest, Fields> const&,
-                value_type const&)
-            {
-            }
-
-            void
-            init(error_code& ec)
-            {
-                ec = {};
-            }
-
-            boost::optional<std::pair<const_buffers_type, bool>>
-            get(error_code& ec)
-            {
-                ec = {};
-                return {{const_buffers_type{"", 0}, false}};
-            }
-        };
-    };
-
-    struct mutable_body_writer
-    {
-        struct value_type{};
-
-        struct writer
-        {
-            using const_buffers_type =
-                net::const_buffer;
-
-            template<bool isRequest, class Fields>
-            writer(
-                header<isRequest, Fields>&,
-                value_type&)
-            {
-            }
-
-            void
-            init(error_code& ec)
-            {
-                ec = {};
-            }
-
-            boost::optional<std::pair<const_buffers_type, bool>>
-            get(error_code& ec)
-            {
-                ec = {};
-                return {{const_buffers_type{"", 0}, false}};
-            }
-        };
-    };
-
-    void
-    testBodyWriters()
-    {
-        {
-            test::stream s{ioc_};
-            message<true, const_body_writer> m;
-            try
-            {
-                write(s, m);
-            }
-            catch(std::exception const&)
-            {
-            }
-        }
-        {
-            error_code ec;
-            test::stream s{ioc_};
-            message<true, const_body_writer> m;
-            write(s, m, ec);
-        }
-        {
-            test::stream s{ioc_};
-            message<true, mutable_body_writer> m;
-            try
-            {
-                write(s, m);
-            }
-            catch(std::exception const&)
-            {
-            }
-        }
-        {
-            error_code ec;
-            test::stream s{ioc_};
-            message<true, mutable_body_writer> m;
-            write(s, m, ec);
-        }
     }
 
     void
@@ -1015,8 +881,6 @@ public:
                 testWriteStream<test_body< true, false>>(yield);
                 testWriteStream<test_body< true,  true>>(yield);
             });
-        testAsioHandlerInvoke();
-        testBodyWriters();
     }
 };
 

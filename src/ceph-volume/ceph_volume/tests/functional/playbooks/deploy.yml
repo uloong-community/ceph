@@ -15,7 +15,6 @@
 
   vars:
     delegate_facts_host: True
-    dashboard_enabled: False
 
   environment:
     DEBIAN_FRONTEND: noninteractive
@@ -87,11 +86,9 @@
       set_fact:
         is_atomic: '{{ stat_ostree.stat.exists }}'
 
-  tasks:
-    - import_role:
-        name: ceph-defaults
-    - import_role:
-        name: ceph-validate
+  roles:
+    - ceph-defaults
+    - ceph-validate
 
 - hosts:
   - mons
@@ -100,17 +97,13 @@
   gather_facts: false
   become: True
   any_errors_fatal: true
-  vars:
-    dashboard_enabled: False
+  roles:
+    - ceph-defaults
+    - ceph-facts
+    - ceph-handler
+    - ceph-common
+
   tasks:
-    - import_role:
-        name: ceph-defaults
-    - import_role:
-        name: ceph-facts
-    - import_role:
-        name: ceph-handler
-    - import_role:
-        name: ceph-common
 
     - name: rsync ceph-volume to test nodes on centos
       synchronize:

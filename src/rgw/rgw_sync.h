@@ -1,21 +1,14 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef CEPH_RGW_SYNC_H
 #define CEPH_RGW_SYNC_H
 
-#include <atomic>
+#include "rgw_coroutine.h"
+#include "rgw_http_client.h"
+#include "rgw_meta_sync_status.h"
 
 #include "include/stringify.h"
 #include "common/RWLock.h"
 
-#include "rgw_coroutine.h"
-#include "rgw_http_client.h"
-#include "rgw_metadata.h"
-#include "rgw_meta_sync_status.h"
-#include "rgw_rados.h"
-#include "rgw_sync_trace.h"
-
+#include <atomic>
 
 #define ERROR_LOGGER_SHARDS 32
 #define RGW_SYNC_ERROR_LOG_SHARD_PREFIX "sync.error-log"
@@ -46,8 +39,8 @@ struct rgw_mdlog_entry {
     name = le.name;
     timestamp = le.timestamp.to_real_time();
     try {
-      auto iter = le.data.cbegin();
-      decode(log_data, iter);
+      bufferlist::iterator iter = le.data.begin();
+      ::decode(log_data, iter);
     } catch (buffer::error& err) {
       return false;
     }
@@ -67,7 +60,6 @@ class RGWAsyncRadosProcessor;
 class RGWMetaSyncStatusManager;
 class RGWMetaSyncCR;
 class RGWRESTConn;
-class RGWSyncTraceManager;
 
 class RGWSyncErrorLogger {
   RGWRados *store;
@@ -93,17 +85,17 @@ struct rgw_sync_error_info {
 
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
-    encode(source_zone, bl);
-    encode(error_code, bl);
-    encode(message, bl);
+    ::encode(source_zone, bl);
+    ::encode(error_code, bl);
+    ::encode(message, bl);
     ENCODE_FINISH(bl);
   }
 
-  void decode(bufferlist::const_iterator& bl) {
+  void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
-    decode(source_zone, bl);
-    decode(error_code, bl);
-    decode(message, bl);
+    ::decode(source_zone, bl);
+    ::decode(error_code, bl);
+    ::decode(message, bl);
     DECODE_FINISH(bl);
   }
 
@@ -119,7 +111,7 @@ class RGWSyncBackoff {
 
   void update_wait_time();
 public:
-  explicit RGWSyncBackoff(int _max_secs = DEFAULT_BACKOFF_MAX) : cur_wait(0), max_secs(_max_secs) {}
+  RGWSyncBackoff(int _max_secs = DEFAULT_BACKOFF_MAX) : cur_wait(0), max_secs(_max_secs) {}
 
   void backoff_sleep();
   void reset() {
@@ -170,37 +162,33 @@ public:
 };
 
 struct RGWMetaSyncEnv {
-  const DoutPrefixProvider *dpp;
-  CephContext *cct{nullptr};
-  RGWRados *store{nullptr};
-  RGWRESTConn *conn{nullptr};
-  RGWAsyncRadosProcessor *async_rados{nullptr};
-  RGWHTTPManager *http_manager{nullptr};
-  RGWSyncErrorLogger *error_logger{nullptr};
-  RGWSyncTraceManager *sync_tracer{nullptr};
+  CephContext *cct;
+  RGWRados *store;
+  RGWRESTConn *conn;
+  RGWAsyncRadosProcessor *async_rados;
+  RGWHTTPManager *http_manager;
+  RGWSyncErrorLogger *error_logger;
 
-  RGWMetaSyncEnv() {}
+  RGWMetaSyncEnv() : cct(NULL), store(NULL), conn(NULL), async_rados(NULL), http_manager(NULL), error_logger(NULL) {}
 
-  void init(const DoutPrefixProvider *_dpp, CephContext *_cct, RGWRados *_store, RGWRESTConn *_conn,
+  void init(CephContext *_cct, RGWRados *_store, RGWRESTConn *_conn,
             RGWAsyncRadosProcessor *_async_rados, RGWHTTPManager *_http_manager,
-            RGWSyncErrorLogger *_error_logger, RGWSyncTraceManager *_sync_tracer);
+            RGWSyncErrorLogger *_error_logger);
 
   string shard_obj_name(int shard_id);
   string status_oid();
 };
 
 class RGWRemoteMetaLog : public RGWCoroutinesManager {
-  const DoutPrefixProvider *dpp;
   RGWRados *store;
   RGWRESTConn *conn;
   RGWAsyncRadosProcessor *async_rados;
 
   RGWHTTPManager http_manager;
   RGWMetaSyncStatusManager *status_manager;
-  RGWSyncErrorLogger *error_logger{nullptr};
-  RGWSyncTraceManager *sync_tracer{nullptr};
+  RGWSyncErrorLogger *error_logger;
 
-  RGWMetaSyncCR *meta_sync_cr{nullptr};
+  RGWMetaSyncCR *meta_sync_cr;
 
   RGWSyncBackoff backoff;
 
@@ -211,16 +199,13 @@ class RGWRemoteMetaLog : public RGWCoroutinesManager {
 
   std::atomic<bool> going_down = { false };
 
-  RGWSyncTraceNodeRef tn;
-
 public:
-  RGWRemoteMetaLog(const DoutPrefixProvider *dpp, RGWRados *_store,
-                   RGWAsyncRadosProcessor *async_rados,
+  RGWRemoteMetaLog(RGWRados *_store, RGWAsyncRadosProcessor *async_rados,
                    RGWMetaSyncStatusManager *_sm)
     : RGWCoroutinesManager(_store->ctx(), _store->get_cr_registry()),
-      dpp(dpp), store(_store), conn(NULL), async_rados(async_rados),
+      store(_store), conn(NULL), async_rados(async_rados),
       http_manager(store->ctx(), completion_mgr),
-      status_manager(_sm) {}
+      status_manager(_sm), error_logger(NULL), meta_sync_cr(NULL) {}
 
   ~RGWRemoteMetaLog() override;
 
@@ -241,7 +226,7 @@ public:
   }
 };
 
-class RGWMetaSyncStatusManager : public DoutPrefixProvider {
+class RGWMetaSyncStatusManager {
   RGWRados *store;
   librados::IoCtx ioctx;
 
@@ -269,7 +254,7 @@ class RGWMetaSyncStatusManager : public DoutPrefixProvider {
 
 public:
   RGWMetaSyncStatusManager(RGWRados *_store, RGWAsyncRadosProcessor *async_rados)
-    : store(_store), master_log(this, store, async_rados, this),
+    : store(_store), master_log(store, async_rados, this),
       ts_to_shard_lock("ts_to_shard_lock") {}
   int init();
 
@@ -288,12 +273,6 @@ public:
   }
 
   int run() { return master_log.run_sync(); }
-
-
-  // implements DoutPrefixProvider
-  CephContext *get_cct() const override { return store->ctx(); }
-  unsigned get_subsys() const override;
-  std::ostream& gen_prefix(std::ostream& out) const override;
 
   void wakeup(int shard_id) { return master_log.wakeup(shard_id); }
   void stop() {
@@ -314,7 +293,7 @@ class RGWLastCallerWinsCR : public RGWOrderCallCR
   RGWCoroutine *cr{nullptr};
 
 public:
-  explicit RGWLastCallerWinsCR(CephContext *cct) : RGWOrderCallCR(cct) {}
+  RGWLastCallerWinsCR(CephContext *cct) : RGWOrderCallCR(cct) {}
   ~RGWLastCallerWinsCR() {
     if (cr) {
       cr->put();
@@ -323,7 +302,7 @@ public:
 
   int operate() override;
 
-  void call_cr(RGWCoroutine *_cr) override {
+  void call_cr(RGWCoroutine *_cr) {
     if (cr) {
       cr->put();
     }
@@ -495,13 +474,18 @@ class RGWMetaSyncSingleEntryCR : public RGWCoroutine {
 
   bool error_injection;
 
-  RGWSyncTraceNodeRef tn;
-
 public:
   RGWMetaSyncSingleEntryCR(RGWMetaSyncEnv *_sync_env,
-                           const string& _raw_key, const string& _entry_marker,
+		           const string& _raw_key, const string& _entry_marker,
                            const RGWMDLogStatus& _op_status,
-                           RGWMetaSyncShardMarkerTrack *_marker_tracker, const RGWSyncTraceNodeRef& _tn_parent);
+                           RGWMetaSyncShardMarkerTrack *_marker_tracker) : RGWCoroutine(_sync_env->cct),
+                                                      sync_env(_sync_env),
+						      raw_key(_raw_key), entry_marker(_entry_marker),
+                                                      op_status(_op_status),
+                                                      pos(0), sync_status(0),
+                                                      marker_tracker(_marker_tracker), tries(0) {
+    error_injection = (sync_env->cct->_conf->rgw_sync_meta_inject_err_probability > 0);
+  }
 
   int operate() override;
 };
@@ -523,11 +507,11 @@ public:
 };
 
 // MetaLogTrimCR factory function
-RGWCoroutine* create_meta_log_trim_cr(const DoutPrefixProvider *dpp, RGWRados *store, RGWHTTPManager *http,
+RGWCoroutine* create_meta_log_trim_cr(RGWRados *store, RGWHTTPManager *http,
                                       int num_shards, utime_t interval);
 
 // factory function for mdlog trim via radosgw-admin
-RGWCoroutine* create_admin_meta_log_trim_cr(const DoutPrefixProvider *dpp, RGWRados *store,
+RGWCoroutine* create_admin_meta_log_trim_cr(RGWRados *store,
                                             RGWHTTPManager *http,
                                             int num_shards);
 

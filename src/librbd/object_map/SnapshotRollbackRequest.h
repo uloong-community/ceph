@@ -47,7 +47,7 @@ public:
                           Context *on_finish)
     : Request(image_ctx, CEPH_NOSNAP, on_finish),
       m_snap_id(snap_id), m_ret_val(0) {
-    ceph_assert(snap_id != CEPH_NOSNAP);
+    assert(snap_id != CEPH_NOSNAP);
   }
 
   void send() override;
@@ -56,7 +56,7 @@ protected:
   bool should_complete(int r) override;
 
 private:
-  State m_state = STATE_READ_MAP;
+  State m_state;
   uint64_t m_snap_id;
   int m_ret_val;
 

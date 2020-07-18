@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -e
 #
 # Script to mirror Ceph locally
@@ -13,6 +13,7 @@ declare -A SOURCES
 SOURCES[eu]="eu.ceph.com"
 SOURCES[de]="de.ceph.com"
 SOURCES[se]="se.ceph.com"
+SOURCES[cz]="cz.ceph.com"
 SOURCES[au]="au.ceph.com"
 SOURCES[us]="download.ceph.com"
 SOURCES[hk]="hk.ceph.com"

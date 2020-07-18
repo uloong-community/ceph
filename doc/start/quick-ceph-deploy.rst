@@ -102,12 +102,11 @@ configuration details, perform the following steps using ``ceph-deploy``.
    - ``ceph.bootstrap-mds.keyring``
    - ``ceph.bootstrap-rgw.keyring``
    - ``ceph.bootstrap-rbd.keyring``
-   - ``ceph.bootstrap-rbd-mirror.keyring``
 
-   .. note:: If this process fails with a message similar to "Unable to
-      find /etc/ceph/ceph.client.admin.keyring", please ensure that the
-      IP listed for the monitor node in ceph.conf is the Public IP, not
-      the Private IP.
+.. note:: If this process fails with a message similar to "Unable to
+   find /etc/ceph/ceph.client.admin.keyring", please ensure that the
+   IP listed for the monitor node in ceph.conf is the Public IP, not
+   the Private IP.
 
 #. Use ``ceph-deploy`` to copy the configuration file and admin key to
    your admin node and your Ceph Nodes so that you can use the ``ceph``
@@ -127,17 +126,11 @@ configuration details, perform the following steps using ``ceph-deploy``.
 #. Add three OSDs. For the purposes of these instructions, we assume you have an
    unused disk in each node called ``/dev/vdb``.  *Be sure that the device is not currently in use and does not contain any important data.* ::
 
-     ceph-deploy osd create --data {device} {ceph-node}
+     ceph-deploy osd create {ceph-node}:{device}
 
    For example::
 
-     ceph-deploy osd create --data /dev/vdb node1
-     ceph-deploy osd create --data /dev/vdb node2
-     ceph-deploy osd create --data /dev/vdb node3
-
-   .. note:: If you are creating an OSD on an LVM volume, the argument to
-      ``--data`` *must* be ``volume_group/lv_name``, rather than the path to
-      the volume's block device.
+     ceph-deploy osd create node1:vdb node2:vdb node3:vdb
 
 #. Check your cluster's health. ::
 
@@ -170,7 +163,7 @@ Ceph Monitor and Ceph Manager to ``node2`` and ``node3`` to improve reliability 
                      |                  |     node2      |
                      |                  | cCCC           |
                      +----------------->+                |
-                     |                  |     osd.1      |
+                     |                  |     osd.0      |
                      |                  |   mon.node2    |
                      |                  \----------------/
                      |
@@ -178,7 +171,7 @@ Ceph Monitor and Ceph Manager to ``node2`` and ``node3`` to improve reliability 
                      |                  |     node3      |
                      |                  | cCCC           |
                      +----------------->+                |
-                                        |     osd.2      |
+                                        |     osd.1      |
                                         |   mon.node3    |
                                         \----------------/
 
@@ -201,7 +194,7 @@ A Ceph Storage Cluster requires at least one Ceph Monitor and Ceph
 Manager to run. For high availability, Ceph Storage Clusters typically
 run multiple Ceph Monitors so that the failure of a single Ceph
 Monitor will not bring down the Ceph Storage Cluster. Ceph uses the
-Paxos algorithm, which requires a majority of monitors (i.e., greater
+Paxos algorithm, which requires a majority of monitors (i.e., greather
 than *N/2* where *N* is the number of monitors) to form a quorum.
 Odd numbers of monitors tend to be better, although this is not required.
 

@@ -286,11 +286,15 @@ namespace boost { namespace spirit { namespace karma
             if (f)
             {
                 // Create an attribute if none is supplied.
+                typedef traits::make_attribute<attr_type, Attribute>
+                    make_attribute;
                 typedef traits::transform_attribute<
-                    Attribute const, attr_type, domain>
+                    typename make_attribute::type, attr_type, domain>
                 transform;
 
-                typename transform::type attr_ = transform::pre(attr);
+                typename transform::type attr_ =
+                    traits::pre_transform<domain, attr_type>(
+                        make_attribute::call(attr));
 
                 // If you are seeing a compilation error here, you are probably
                 // trying to use a rule or a grammar which has inherited
@@ -322,11 +326,15 @@ namespace boost { namespace spirit { namespace karma
             if (f)
             {
                 // Create an attribute if none is supplied.
+                typedef traits::make_attribute<attr_type, Attribute>
+                    make_attribute;
                 typedef traits::transform_attribute<
-                    Attribute const, attr_type, domain>
+                    typename make_attribute::type, attr_type, domain>
                 transform;
 
-                typename transform::type attr_ = transform::pre(attr);
+                typename transform::type attr_ =
+                    traits::pre_transform<domain, attr_type>(
+                        make_attribute::call(attr));
 
                 // If you are seeing a compilation error here, you are probably
                 // trying to use a rule or a grammar which has inherited

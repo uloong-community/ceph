@@ -15,14 +15,14 @@
 //   checking constness of  const operator[].
 //
 
-#include <boost/multi_array.hpp>
+#include "boost/multi_array.hpp"
 
-#include <boost/core/lightweight_test.hpp>
+#include "boost/test/minimal.hpp"
 
-#include <boost/array.hpp>
+#include "boost/array.hpp"
 
 int
-main()
+test_main(int,char*[])
 {
   const int ndims=3;
   typedef boost::multi_array<int,ndims> array;
@@ -36,5 +36,5 @@ main()
   // FAIL! cannot assign to csma.
   csma[0][0][0] = 5;
 
-  return boost::report_errors();
+  return boost::exit_success;
 }

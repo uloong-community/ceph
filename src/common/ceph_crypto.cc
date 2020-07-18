@@ -12,28 +12,156 @@
  *
  */
 
-#include "common/ceph_context.h"
 #include "common/config.h"
 #include "ceph_crypto.h"
+#include "include/scope_guard.h"
 
-#ifdef USE_NSS
+#ifdef USE_CRYPTOPP
+void ceph::crypto::init(CephContext *cct)
+{
+}
+
+void ceph::crypto::shutdown(bool)
+{
+}
+
+// nothing
+ceph::crypto::HMACSHA1::~HMACSHA1()
+{
+}
+
+ceph::crypto::HMACSHA256::~HMACSHA256()
+{
+}
+
+#elif defined(USE_NSS)
 
 // for SECMOD_RestartModules()
 #include <secmod.h>
 #include <nspr.h>
 
-#endif /*USE_NSS*/
-
-#ifdef USE_OPENSSL
-#include <openssl/evp.h>
-#endif /*USE_OPENSSL*/
-
-#ifdef USE_NSS
-
 static pthread_mutex_t crypto_init_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t crypto_refs = 0;
 static NSSInitContext *crypto_context = NULL;
 static pid_t crypto_init_pid = 0;
+
+PK11SymKey *ceph::crypto::PK11_ImportSymKey_FIPS(
+    PK11SlotInfo * const slot,
+    const CK_MECHANISM_TYPE type,
+    const PK11Origin origin,
+    const CK_ATTRIBUTE_TYPE operation,
+    SECItem * const raw_key,
+    void * const wincx)
+{
+  if (PK11_IsFIPS() == PR_FALSE) {
+    // This isn't the FIPS mode, and thus PK11_ImportSymKey is available. Let's
+    // make use of it to avoid overhead related to e.g. creating extra PK11Ctx.
+    PK11SymKey *ret_key = nullptr;
+    ret_key = PK11_ImportSymKey(slot, type, origin, operation, raw_key, wincx);
+
+    return ret_key;
+  }
+
+  ceph_assert_always(wincx == nullptr);
+
+  std::vector<unsigned char> wrapped_key;
+
+  // getting 306 on my system which is CKM_DES3_ECB.
+  const CK_MECHANISM_TYPE wrap_mechanism = PK11_GetBestWrapMechanism(slot);
+
+  // Generate a wrapping key. It will be used exactly twice over the scope:
+  //   * to encrypt raw_key giving wrapped_key,
+  //   * to decrypt wrapped_key in the internals of PK11_UnwrapSymKey().
+  PK11SymKey * const wrapping_key = PK11_KeyGen(
+    slot,
+    wrap_mechanism,
+    nullptr,
+    PK11_GetBestKeyLength(slot, wrap_mechanism),
+    nullptr);
+  if (wrapping_key == nullptr) {
+    return nullptr;
+  }
+  auto wk_guard = make_scope_guard([wrapping_key] {
+    PK11_FreeSymKey(wrapping_key);
+  });
+
+  // Prepare a PK11 context for the raw_key -> wrapped_key encryption.
+  SECItem tmp_sec_item;
+  ::memset(&tmp_sec_item, 0, sizeof(tmp_sec_item));
+  PK11Context * const wrap_key_crypt_context = PK11_CreateContextBySymKey(
+    wrap_mechanism,
+    CKA_ENCRYPT,
+    wrapping_key,
+    &tmp_sec_item);
+  if (wrap_key_crypt_context == nullptr) {
+    return nullptr;
+  }
+  auto wkcc_guard = make_scope_guard([wrap_key_crypt_context] {
+    PK11_DestroyContext(wrap_key_crypt_context, PR_TRUE);
+  });
+
+
+  // Finally wrap the key. Important note is that the wrapping mechanism
+  // selection (read: just grabbing a cipher) offers, at least in my NSS
+  // copy, mostly CKM_*_ECB ciphers (with 3DES as the leading one, see
+  // wrapMechanismList[] in pk11mech.c). There is no CKM_*_*_PAD variant
+  // which means that plaintext we are providing to PK11_CipherOp() must
+  // be aligned to cipher's block size. For 3DES it's 64 bits.
+  {
+    const auto block_size = PK11_GetBlockSize(wrap_mechanism, nullptr);
+    SECItem * const raw_key_aligned = PK11_BlockData(raw_key, block_size);
+    if (raw_key_aligned == nullptr) {
+      return nullptr;
+    }
+    auto rka_guard = make_scope_guard([raw_key_aligned] {
+      SECITEM_FreeItem(raw_key_aligned, PR_TRUE);
+    });
+
+    // PARANOIA: always add space for one extra cipher's block. This seems
+    // unnecessary at the moment as padding is never used (see the comment
+    // above) but let's assume it can change in the future. Just in case.
+    wrapped_key.resize(raw_key_aligned->len + block_size, 0x0);
+    int out_len = 0;
+
+    int ret = PK11_CipherOp(
+      wrap_key_crypt_context,
+      wrapped_key.data(),
+      &out_len,
+      wrapped_key.size(), // max space
+      raw_key_aligned->data,
+      raw_key_aligned->len);
+    if (ret != SECSuccess) {
+      return nullptr;
+    }
+
+    ret = PK11_Finalize(wrap_key_crypt_context);
+    if (ret != SECSuccess) {
+      return nullptr;
+    }
+
+    ceph_assert(out_len <= static_cast<int>(wrapped_key.size()));
+    wrapped_key.resize(out_len);
+  }
+
+  // Key is wrapped now so we can acquire the ultimate PK11SymKey through
+  // unwrapping it. Of course these two opposite operations form NOP with
+  // a side effect: FIPS level 1 compatibility.
+  ::memset(&tmp_sec_item, 0, sizeof(tmp_sec_item));
+
+  SECItem wrapped_key_item;
+  ::memset(&wrapped_key_item, 0, sizeof(wrapped_key_item));
+  wrapped_key_item.data = wrapped_key.data();
+  wrapped_key_item.len = wrapped_key.size();
+
+  return PK11_UnwrapSymKey(
+    wrapping_key,
+    wrap_mechanism,
+    &tmp_sec_item,
+    &wrapped_key_item,
+    type,
+    operation,
+    raw_key->len);
+}
 
 void ceph::crypto::init(CephContext *cct)
 {
@@ -59,13 +187,13 @@ void ceph::crypto::init(CephContext *cct)
                                      SECMOD_DB, &init_params, flags);
   }
   pthread_mutex_unlock(&crypto_init_mutex);
-  ceph_assert_always(crypto_context != NULL);
+  assert(crypto_context != NULL);
 }
 
 void ceph::crypto::shutdown(bool shared)
 {
   pthread_mutex_lock(&crypto_init_mutex);
-  ceph_assert_always(crypto_refs > 0);
+  assert(crypto_refs > 0);
   if (--crypto_refs == 0) {
     NSS_ShutdownContext(crypto_context);
     if (!shared) {
@@ -77,7 +205,7 @@ void ceph::crypto::shutdown(bool shared)
   pthread_mutex_unlock(&crypto_init_mutex);
 }
 
-ceph::crypto::nss::HMAC::~HMAC()
+ceph::crypto::HMAC::~HMAC()
 {
   PK11_DestroyContext(ctx, PR_TRUE);
   PK11_FreeSymKey(symkey);
@@ -86,56 +214,4 @@ ceph::crypto::nss::HMAC::~HMAC()
 
 #else
 # error "No supported crypto implementation found."
-#endif /*USE_NSS*/
-
-#ifdef USE_OPENSSL
-
-ceph::crypto::ssl::OpenSSLDigest::OpenSSLDigest(const EVP_MD * _type)
-  : mpContext(EVP_MD_CTX_create())
-  , mpType(_type) {
-  this->Restart();
-}
-
-ceph::crypto::ssl::OpenSSLDigest::~OpenSSLDigest() {
-  EVP_MD_CTX_destroy(mpContext);
-}
-
-void ceph::crypto::ssl::OpenSSLDigest::Restart() {
-  EVP_DigestInit_ex(mpContext, mpType, NULL);
-}
-
-void ceph::crypto::ssl::OpenSSLDigest::Update(const unsigned char *input, size_t length) {
-  if (length) {
-    EVP_DigestUpdate(mpContext, const_cast<void *>(reinterpret_cast<const void *>(input)), length);
-  }
-}
-
-void ceph::crypto::ssl::OpenSSLDigest::Final(unsigned char *digest) {
-  unsigned int s;
-  EVP_DigestFinal_ex(mpContext, digest, &s);
-}
-#endif /*USE_OPENSSL*/
-
-
-void ceph::crypto::zeroize_for_security(void* const s, const size_t n) {
-#ifdef USE_OPENSSL
-  // NSS lacks its own cleaning procedure that would be resilient to
-  // dead-store-elimination of nowadays compilers [1]. To avoid writing
-  // our own security code, let's always use the OpenSSL's one.
-  // [1]: "NSS [3.27.1] does not have a reliable memory scrubbing
-  //      implementation since it either calls memset or uses the macro
-  //      PORT_Memset, which expands to memset"
-  // https://klevchen.ece.illinois.edu/pubs/yjoll-usesec17.pdf, page 11.
-  OPENSSL_cleanse(s, n);
-#else
-  // OpenSSL is available even when NSS is turned on. The performance-
-  // critical Cephx's signature crafting machinery already follows this
-  // assumption and uses OpenSSL directly (see src/auth/Crypto.cc).
-  // Also, in CMakeList.txt we explicitly require both NSS and OpenSSL:
-  //
-  //  find_package(NSS REQUIRED)
-  //  find_package(NSPR REQUIRED)
-  //  find_package(OpenSSL REQUIRED)
-# error "No supported crypto implementation found."
-#endif /*USE_OPENSSL*/
-}
+#endif

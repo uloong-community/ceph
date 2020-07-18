@@ -51,7 +51,6 @@
  *                                                     *
  *******************************************************/
 
-.file "make_arm64_aapcs_elf_gas.S"
 .text
 .align  2
 .global make_fcontext

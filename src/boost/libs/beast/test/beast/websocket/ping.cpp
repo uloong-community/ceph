@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2016-2019 Vinnie Falco (vinnie dot falco at gmail dot com)
+// Copyright (w) 2016-2017 Vinnie Falco (vinnie dot falco at gmail dot com)
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -10,13 +10,7 @@
 // Test that header file is self-contained.
 #include <boost/beast/websocket/stream.hpp>
 
-#include <boost/beast/_experimental/test/tcp.hpp>
-
 #include "test.hpp"
-
-#include <boost/asio/ip/tcp.hpp>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/strand.hpp>
 
 namespace boost {
 namespace beast {
@@ -60,7 +54,7 @@ public:
             catch(system_error const& se)
             {
                 BEAST_EXPECTS(
-                    se.code() == net::error::operation_aborted,
+                    se.code() == boost::asio::error::operation_aborted,
                     se.code().message());
             }
         }
@@ -80,7 +74,7 @@ public:
             catch(system_error const& se)
             {
                 BEAST_EXPECTS(
-                    se.code() == net::error::operation_aborted,
+                    se.code() == boost::asio::error::operation_aborted,
                     se.code().message());
             }
         }
@@ -101,10 +95,10 @@ public:
     testSuspend()
     {
         // suspend on write
-        doFailLoop([&](test::fail_count& fc)
+        doFailLoop([&](test::fail_counter& fc)
         {
             echo_server es{log};
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc, fc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -118,7 +112,7 @@ public:
                             system_error{ec});
                     BEAST_EXPECT(n == 12);
                 });
-            BEAST_EXPECT(ws.impl_->wr_block.is_locked());
+            BEAST_EXPECT(ws.wr_block_);
             BEAST_EXPECT(count == 0);
             ws.async_ping({},
                 [&](error_code ec)
@@ -134,10 +128,10 @@ public:
         });
 
         // suspend on close
-        doFailLoop([&](test::fail_count& fc)
+        doFailLoop([&](test::fail_counter& fc)
         {
             echo_server es{log};
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc, fc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -150,13 +144,13 @@ public:
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
-            BEAST_EXPECT(ws.impl_->wr_block.is_locked());
+            BEAST_EXPECT(ws.wr_block_);
             BEAST_EXPECT(count == 0);
             ws.async_ping({},
                 [&](error_code ec)
                 {
                     ++count;
-                    if(ec != net::error::operation_aborted)
+                    if(ec != boost::asio::error::operation_aborted)
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
@@ -166,10 +160,10 @@ public:
         });
 
         // suspend on read ping + message
-        doFailLoop([&](test::fail_count& fc)
+        doFailLoop([&](test::fail_counter& fc)
         {
             echo_server es{log};
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc, fc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -186,7 +180,7 @@ public:
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
-            while(! ws.impl_->wr_block.is_locked())
+            while(! ws.wr_block_)
             {
                 ioc.run_one();
                 if(! BEAST_EXPECT(! ioc.stopped()))
@@ -207,10 +201,10 @@ public:
         });
 
         // suspend on read bad message
-        doFailLoop([&](test::fail_count& fc)
+        doFailLoop([&](test::fail_counter& fc)
         {
             echo_server es{log};
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc, fc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -224,11 +218,11 @@ public:
                 [&](error_code ec, std::size_t)
                 {
                     ++count;
-                    if(ec != error::bad_control_fragment)
+                    if(ec != error::failed)
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
-            while(! ws.impl_->wr_block.is_locked())
+            while(! ws.wr_block_)
             {
                 ioc.run_one();
                 if(! BEAST_EXPECT(! ioc.stopped()))
@@ -239,7 +233,7 @@ public:
                 [&](error_code ec)
                 {
                     ++count;
-                    if(ec != net::error::operation_aborted)
+                    if(ec != boost::asio::error::operation_aborted)
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
@@ -249,10 +243,10 @@ public:
         });
 
         // suspend on read close #1
-        doFailLoop([&](test::fail_count& fc)
+        doFailLoop([&](test::fail_counter& fc)
         {
             echo_server es{log};
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc, fc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -269,7 +263,7 @@ public:
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
-            while(! ws.impl_->wr_block.is_locked())
+            while(! ws.wr_block_)
             {
                 ioc.run_one();
                 if(! BEAST_EXPECT(! ioc.stopped()))
@@ -280,7 +274,7 @@ public:
                 [&](error_code ec)
                 {
                     ++count;
-                    if(ec != net::error::operation_aborted)
+                    if(ec != boost::asio::error::operation_aborted)
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
@@ -290,10 +284,10 @@ public:
         });
 
         // suspend on read close #2
-        doFailLoop([&](test::fail_count& fc)
+        doFailLoop([&](test::fail_counter& fc)
         {
             echo_server es{log, kind::async};
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc, fc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -309,7 +303,7 @@ public:
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
-            while(! ws.impl_->wr_block.is_locked())
+            while(! ws.wr_block_)
             {
                 ioc.run_one();
                 if(! BEAST_EXPECT(! ioc.stopped()))
@@ -320,7 +314,7 @@ public:
                 [&](error_code ec)
                 {
                     ++count;
-                    if(ec != net::error::operation_aborted)
+                    if(ec != boost::asio::error::operation_aborted)
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
@@ -330,11 +324,11 @@ public:
         });
 
         // don't ping on close
-        doFailLoop([&](test::fail_count& fc)
+        doFailLoop([&](test::fail_counter& fc)
         {
             echo_server es{log};
             error_code ec;
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc, fc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -348,12 +342,12 @@ public:
                             system_error{ec});
                     BEAST_EXPECT(n == 1);
                 });
-            BEAST_EXPECT(ws.impl_->wr_block.is_locked());
+            BEAST_EXPECT(ws.wr_block_);
             ws.async_ping("",
                 [&](error_code ec)
                 {
                     ++count;
-                    if(ec != net::error::operation_aborted)
+                    if(ec != boost::asio::error::operation_aborted)
                         BOOST_THROW_EXCEPTION(
                             system_error{ec});
                 });
@@ -369,49 +363,9 @@ public:
             BEAST_EXPECT(count == 3);
         });
 
-        // suspend idle ping
-        {
-            using socket_type =
-                net::basic_stream_socket<
-                    net::ip::tcp,
-                    net::executor>;
-            net::io_context ioc;
-            stream<socket_type> ws1(ioc);
-            stream<socket_type> ws2(ioc);
-            ws1.set_option(stream_base::timeout{
-                stream_base::none(),
-                std::chrono::seconds(0),
-                true});
-            test::connect(
-                ws1.next_layer(),
-                ws2.next_layer());
-            ws1.async_handshake("localhost", "/",
-                [](error_code){});
-            ws2.async_accept([](error_code){});
-            ioc.run();
-            ioc.restart();
-            flat_buffer b1;
-            auto mb = b1.prepare(65536);
-            std::memset(mb.data(), 0, mb.size());
-            b1.commit(65536);
-            ws1.async_write(b1.data(),
-                [&](error_code, std::size_t){});
-            BEAST_EXPECT(
-                ws1.impl_->wr_block.is_locked());
-            ws1.async_read_some(net::mutable_buffer{},
-                [&](error_code, std::size_t){});
-            ioc.run();
-            ioc.restart();
-            flat_buffer b2;
-            ws2.async_read(b2,
-                [&](error_code, std::size_t){});
-            ioc.run();
-        }
-        //);
-
         {
             echo_server es{log, kind::async};
-            net::io_context ioc;
+            boost::asio::io_context ioc;
             stream<test::stream> ws{ioc};
             ws.next_layer().connect(es.stream());
             ws.handshake("localhost", "/");
@@ -430,9 +384,18 @@ public:
                     ++count;
                     BEAST_EXPECTS(ec == error::closed,
                         ec.message());
+                    // Pings after a close are aborted
+                    ws.async_ping("",
+                        [&](error_code ec)
+                        {
+                            ++count;
+                            BEAST_EXPECTS(ec == boost::asio::
+                                error::operation_aborted,
+                                    ec.message());
+                        });
                 });
             if(! BEAST_EXPECT(run_until(ioc, 100,
-                    [&]{ return ws.impl_->wr_close; })))
+                    [&]{ return ws.wr_close_; })))
                 return;
             // Try to ping
             ws.async_ping("payload",
@@ -440,7 +403,7 @@ public:
                 {
                     // Pings after a close are aborted
                     ++count;
-                    BEAST_EXPECTS(ec == net::
+                    BEAST_EXPECTS(ec == boost::asio::
                         error::operation_aborted,
                             ec.message());
                     // Subsequent calls to close are aborted
@@ -448,7 +411,7 @@ public:
                         [&](error_code ec)
                         {
                             ++count;
-                            BEAST_EXPECTS(ec == net::
+                            BEAST_EXPECTS(ec == boost::asio::
                                 error::operation_aborted,
                                     ec.message());
                         });
@@ -457,7 +420,7 @@ public:
             std::size_t n;
             for(n = 0; n < limit; ++n)
             {
-                if(count >= 3)
+                if(count >= 4)
                     break;
                 ioc.run_one();
             }
@@ -467,28 +430,26 @@ public:
     }
 
     void
-    testMoveOnly()
+    testContHook()
     {
-        net::io_context ioc;
-        stream<test::stream> ws{ioc};
-        ws.async_ping({}, move_only_handler{});
-    }
-
-    struct copyable_handler
-    {
-        template<class... Args>
-        void
-        operator()(Args&&...) const
+        struct handler
         {
-        }
-    };
+            void operator()(error_code) {}
+        };
+
+        stream<test::stream> ws{ioc_};
+        stream<test::stream>::ping_op<handler> op{
+            handler{}, ws, detail::opcode::ping, {}};
+        using boost::asio::asio_handler_is_continuation;
+        asio_handler_is_continuation(&op);
+    }
 
     void
     run() override
     {
         testPing();
         testSuspend();
-        testMoveOnly();
+        testContHook();
     }
 };
 

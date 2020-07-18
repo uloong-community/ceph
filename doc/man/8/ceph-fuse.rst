@@ -35,7 +35,7 @@ Any options not recognized by ceph-fuse will be passed on to libfuse.
 
 .. option:: -o opt,[opt...]
 
-   Mount options.
+   mount options.
 
 .. option:: -d
 
@@ -49,10 +49,6 @@ Any options not recognized by ceph-fuse will be passed on to libfuse.
 .. option:: -m monaddress[:port]
 
    Connect to specified monitor (instead of looking through ceph.conf).
-
-.. option:: -k <path-to-keyring>
-
-   Provide path to keyring; useful when it's absent in standard locations.
 
 .. option:: --client_mountpoint/-r root_directory
 

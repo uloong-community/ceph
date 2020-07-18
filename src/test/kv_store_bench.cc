@@ -115,9 +115,7 @@ int KvStoreBench::setup(int argc, const char** argv) {
       } else if (strcmp(args[i], "--cache-size") == 0) {
 	cache_size = atoi(args[i+1]);
       } else if (strcmp(args[i], "--cache-refresh") == 0) {
-	auto temp = atoi(args[i+1]);
-	assert (temp != 0);
-	cache_refresh = 100 / (double)temp;
+	cache_refresh = 100 / atoi(args[i+1]);
       } else if (strcmp(args[i], "-t") == 0) {
 	max_ops_in_flight = atoi(args[i+1]);
       } else if (strcmp(args[i], "--clients") == 0) {
@@ -359,14 +357,14 @@ int KvStoreBench::test_teuthology_aio(next_gen_t distr,
 
   Mutex::Locker l(ops_in_flight_lock);
   for (int i = 0; i < ops; i++) {
-    ceph_assert(ops_in_flight <= max_ops_in_flight);
+    assert(ops_in_flight <= max_ops_in_flight);
     if (ops_in_flight == max_ops_in_flight) {
       int err = op_avail.Wait(ops_in_flight_lock);
       if (err < 0) {
-	ceph_abort();
+	assert(false);
 	return err;
       }
-      ceph_assert(ops_in_flight < max_ops_in_flight);
+      assert(ops_in_flight < max_ops_in_flight);
     }
     cout << "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t" << i + 1 << " / "
 	<< ops << std::endl;

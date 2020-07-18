@@ -101,7 +101,7 @@ namespace boost { namespace spirit { namespace qi
 
             // do up-stream transformation, this mainly integrates the results
             // back into the original attribute value, if appropriate
-            transform::post(attr_param, attr_);
+            traits::post_transform(attr_param, attr_);
             return true;
         }
 
@@ -114,8 +114,9 @@ namespace boost { namespace spirit { namespace qi
 
         Subject subject;
 
+    private:
         // silence MSVC warning C4512: assignment operator could not be generated
-        BOOST_DELETED_FUNCTION(attr_cast_parser& operator= (attr_cast_parser const&))
+        attr_cast_parser& operator= (attr_cast_parser const&);
     };
 
     ///////////////////////////////////////////////////////////////////////////

@@ -29,9 +29,9 @@ class CommandOp
   bufferlist   *outbl;
   std::string  *outs;
 
-  MCommand::ref get_message(const uuid_d &fsid) const
+  MCommand *get_message(const uuid_d &fsid) const
   {
-    auto m = MCommand::create(fsid);
+    MCommand *m = new MCommand(fsid);
     m->cmd = cmd;
     m->set_data(inbl);
     m->set_tid(tid);
@@ -63,7 +63,7 @@ public:
 
   ~CommandTable()
   {
-    ceph_assert(commands.empty());
+    assert(commands.empty());
   }
 
   T& start_command()

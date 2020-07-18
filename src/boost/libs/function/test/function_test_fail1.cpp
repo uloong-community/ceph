@@ -7,12 +7,22 @@
 
 // For more information, see http://www.boost.org
 
+#include <boost/test/minimal.hpp>
 #include <boost/function.hpp>
 
-void test()
-{
-    boost::function0<int> f1;
-    boost::function0<int> f2;
+using namespace std;
+using namespace boost;
 
-    if( f1 == f2 ) {}
+int
+test_main(int, char*[])
+{
+  function0<int> f1;
+  function0<int> f2;
+
+  if (f1 == f2) {
+  }
+
+  BOOST_ERROR("This should not have compiled.");
+
+  return 0;
 }

@@ -41,8 +41,8 @@ int AioCompletion::wait_for_complete() {
 
 void AioCompletion::finalize(ssize_t rval)
 {
-  ceph_assert(lock.is_locked());
-  ceph_assert(ictx != nullptr);
+  assert(lock.is_locked());
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   ldout(cct, 20) << "r=" << rval << dendl;
@@ -52,34 +52,39 @@ void AioCompletion::finalize(ssize_t rval)
 }
 
 void AioCompletion::complete() {
-  ceph_assert(lock.is_locked());
-  ceph_assert(ictx != nullptr);
+  assert(lock.is_locked());
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   tracepoint(librbd, aio_complete_enter, this, rval);
-  if (ictx->perfcounter != nullptr) {
-    ceph::timespan elapsed = coarse_mono_clock::now() - start_time;
-    switch (aio_type) {
-    case AIO_TYPE_GENERIC:
-    case AIO_TYPE_OPEN:
-    case AIO_TYPE_CLOSE:
-      break;
-    case AIO_TYPE_READ:
-      ictx->perfcounter->tinc(l_librbd_rd_latency, elapsed); break;
-    case AIO_TYPE_WRITE:
-      ictx->perfcounter->tinc(l_librbd_wr_latency, elapsed); break;
-    case AIO_TYPE_DISCARD:
-      ictx->perfcounter->tinc(l_librbd_discard_latency, elapsed); break;
-    case AIO_TYPE_FLUSH:
-      ictx->perfcounter->tinc(l_librbd_flush_latency, elapsed); break;
-    case AIO_TYPE_WRITESAME:
-      ictx->perfcounter->tinc(l_librbd_ws_latency, elapsed); break;
-    case AIO_TYPE_COMPARE_AND_WRITE:
-      ictx->perfcounter->tinc(l_librbd_cmp_latency, elapsed); break;
-    default:
-      lderr(cct) << "completed invalid aio_type: " << aio_type << dendl;
-      break;
-    }
+  utime_t elapsed;
+  elapsed = ceph_clock_now() - start_time;
+  switch (aio_type) {
+  case AIO_TYPE_GENERIC:
+  case AIO_TYPE_OPEN:
+  case AIO_TYPE_CLOSE:
+    break;
+  case AIO_TYPE_READ:
+    ictx->perfcounter->tinc(l_librbd_rd_latency, elapsed); break;
+  case AIO_TYPE_WRITE:
+    ictx->perfcounter->tinc(l_librbd_wr_latency, elapsed); break;
+  case AIO_TYPE_DISCARD:
+    ictx->perfcounter->tinc(l_librbd_discard_latency, elapsed); break;
+  case AIO_TYPE_FLUSH:
+    ictx->perfcounter->tinc(l_librbd_aio_flush_latency, elapsed); break;
+  case AIO_TYPE_WRITESAME:
+    ictx->perfcounter->tinc(l_librbd_ws_latency, elapsed); break;
+  case AIO_TYPE_COMPARE_AND_WRITE:
+    ictx->perfcounter->tinc(l_librbd_cmp_latency, elapsed); break;
+  default:
+    lderr(cct) << "completed invalid aio_type: " << aio_type << dendl;
+    break;
+  }
+
+  // inform the journal that the op has successfully committed
+  if (journal_tid != 0) {
+    assert(ictx->journal != NULL);
+    ictx->journal->commit_io_event(journal_tid, rval);
   }
 
   if ((aio_type == AIO_TYPE_CLOSE) ||
@@ -96,7 +101,7 @@ void AioCompletion::complete() {
     lock.Lock();
   }
 
-  if (ictx != nullptr && event_notify && ictx->event_socket.is_valid()) {
+  if (ictx && event_notify && ictx->event_socket.is_valid()) {
     ictx->completed_reqs_lock.Lock();
     ictx->completed_reqs.push_back(&m_xlist_item);
     ictx->completed_reqs_lock.Unlock();
@@ -118,31 +123,31 @@ void AioCompletion::init_time(ImageCtx *i, aio_type_t t) {
   if (ictx == nullptr) {
     ictx = i;
     aio_type = t;
-    start_time = coarse_mono_clock::now();
+    start_time = ceph_clock_now();
   }
 }
 
 void AioCompletion::start_op() {
   Mutex::Locker locker(lock);
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
 
   if (aio_type == AIO_TYPE_OPEN || aio_type == AIO_TYPE_CLOSE) {
     // no need to track async open/close operations
     return;
   }
 
-  ceph_assert(!async_op.started());
+  assert(!async_op.started());
   async_op.start_op(*ictx);
 }
 
 void AioCompletion::fail(int r)
 {
   lock.Lock();
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   lderr(cct) << cpp_strerror(r) << dendl;
-  ceph_assert(pending_count == 0);
+  assert(pending_count == 0);
   rval = r;
   complete();
   put_unlock();
@@ -150,28 +155,22 @@ void AioCompletion::fail(int r)
 
 void AioCompletion::set_request_count(uint32_t count) {
   lock.Lock();
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   ldout(cct, 20) << "pending=" << count << dendl;
-  ceph_assert(pending_count == 0);
+  assert(pending_count == 0);
+  pending_count = count;
+  lock.Unlock();
 
-  if (count > 0) {
-    pending_count = count;
-    lock.Unlock();
-  } else {
-    pending_count = 1;
-    lock.Unlock();
-
-    // ensure completion fires in clean lock context
-    ictx->op_work_queue->queue(new C_AioRequest(this), 0);
-  }
+  // if no pending requests, completion will fire now
+  unblock();
 }
 
 void AioCompletion::complete_request(ssize_t r)
 {
   lock.Lock();
-  ceph_assert(ictx != nullptr);
+  assert(ictx != nullptr);
   CephContext *cct = ictx->cct;
 
   if (rval >= 0) {
@@ -180,16 +179,22 @@ void AioCompletion::complete_request(ssize_t r)
     else if (r > 0)
       rval += r;
   }
-  ceph_assert(pending_count);
+  assert(pending_count);
   int count = --pending_count;
 
   ldout(cct, 20) << "cb=" << complete_cb << ", "
                  << "pending=" << pending_count << dendl;
-  if (!count) {
+  if (!count && blockers == 0) {
     finalize(rval);
     complete();
   }
   put_unlock();
+}
+
+void AioCompletion::associate_journal_event(uint64_t tid) {
+  Mutex::Locker l(lock);
+  assert(state == AIO_STATE_PENDING);
+  journal_tid = tid;
 }
 
 bool AioCompletion::is_complete() {

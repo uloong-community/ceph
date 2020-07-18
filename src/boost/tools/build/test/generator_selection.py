@@ -60,7 +60,6 @@ actions generate-a-cpp-file { $(CREATE-FILE) "$(<)" }
 """)
 
     t.write("Other/mygen.py", """\
-from __future__ import print_function
 import b2.build.generators as generators
 import b2.build.type as type
 
@@ -75,7 +74,7 @@ if os.name == 'nt':
 else:
     action = 'echo "void g() {}" > "$(<)"'
 def f(*args):
-    print("Generating a CPP file...")
+    print "Generating a CPP file..."
 
 get_manager().engine().register_action("mygen.generate-a-cpp-file", action,
     function=f)
@@ -88,9 +87,9 @@ my-obj other-obj : source.extension ;
 
     t.run_build_system()
     t.expect_output_lines("Generating a CPP file...")
-    t.expect_addition("bin/dummy.my_obj")
-    t.expect_addition("Other/bin/other-obj.cpp")
-    t.expect_addition("Other/bin/other-obj.my_obj")
+    t.expect_addition("bin/$toolset/debug*/dummy.my_obj")
+    t.expect_addition("Other/bin/$toolset/debug*/other-obj.cpp")
+    t.expect_addition("Other/bin/$toolset/debug*/other-obj.my_obj")
     t.expect_nothing_more()
 
     t.cleanup()
@@ -140,8 +139,8 @@ yyy other : source.xxx2 ;
 """)
 
     t.run_build_system()
-    t.expect_addition("bin/dummy.yyy")
-    t.expect_addition("Other/bin/other.yyy")
+    t.expect_addition("bin/$toolset/debug*/dummy.yyy")
+    t.expect_addition("Other/bin/$toolset/debug*/other.yyy")
     t.expect_nothing_more()
 
     t.cleanup()

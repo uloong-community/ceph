@@ -4,18 +4,16 @@ import json
 import errno
 import math
 import os
-import re
 import socket
 import threading
 import time
-from mgr_module import MgrModule, MgrStandbyModule, CommandResult, PG_STATES
-from mgr_util import get_default_addr
-from rbd import RBD
+from mgr_module import MgrModule, MgrStandbyModule
 
 # Defaults for the Prometheus HTTP server.  Can also set in config-key
 # see https://github.com/prometheus/prometheus/wiki/Default-port-allocations
 # for Prometheus exporter port registry
 
+DEFAULT_ADDR = '::'
 DEFAULT_PORT = 9283
 
 # When the CherryPy server in 3.2.2 (and later) starts it attempts to verify
@@ -39,6 +37,7 @@ def os_exit_noop(*args, **kwargs):
 
 os._exit = os_exit_noop
 
+
 # to access things in class Module from subclass Root.  Because
 # it's a dict, the writer doesn't need to declare 'global' for access
 
@@ -51,6 +50,7 @@ def global_instance():
 
 
 def health_status_to_number(status):
+
     if status == 'HEALTH_OK':
         return 0
     elif status == 'HEALTH_WARN':
@@ -58,15 +58,42 @@ def health_status_to_number(status):
     elif status == 'HEALTH_ERR':
         return 2
 
+PG_STATES = [
+        "active",
+        "clean",
+        "down",
+        "recovery_unfound",
+        "backfill_unfound",
+        "scrubbing",
+        "degraded",
+        "inconsistent",
+        "peering",
+        "repair",
+        "recovering",
+        "forced_recovery",
+        "backfill_wait",
+        "incomplete",
+        "stale",
+        "remapped",
+        "deep",
+        "backfilling",
+        "forced_backfill",
+        "backfill_toofull",
+        "recovery_wait",
+        "recovery_toofull",
+        "undersized",
+        "activating",
+        "peered",
+        "snaptrim",
+        "snaptrim_wait",
+        "snaptrim_error",
+        "creating",
+        "unknown"]
 
-DF_CLUSTER = ['total_bytes', 'total_used_bytes', 'total_used_raw_bytes']
+DF_CLUSTER = ['total_bytes', 'total_used_bytes', 'total_objects']
 
-DF_POOL = ['max_avail', 'stored', 'stored_raw', 'objects', 'dirty',
+DF_POOL = ['max_avail', 'bytes_used', 'raw_bytes_used', 'objects', 'dirty',
            'quota_bytes', 'quota_objects', 'rd', 'rd_bytes', 'wr', 'wr_bytes']
-
-OSD_POOL_STATS = ('recovering_objects_per_sec', 'recovering_bytes_per_sec',
-                  'recovering_keys_per_sec', 'num_objects_recovered',
-                  'num_bytes_recovered', 'num_bytes_recovered')
 
 OSD_FLAGS = ('noup', 'nodown', 'noout', 'noin', 'nobackfill', 'norebalance',
              'norecover', 'noscrub', 'nodeep-scrub')
@@ -76,16 +103,7 @@ FS_METADATA = ('data_pools', 'fs_id', 'metadata_pool', 'name')
 MDS_METADATA = ('ceph_daemon', 'fs_id', 'hostname', 'public_addr', 'rank',
                 'ceph_version')
 
-MON_METADATA = ('ceph_daemon', 'hostname',
-                'public_addr', 'rank', 'ceph_version')
-
-MGR_METADATA = ('ceph_daemon', 'hostname', 'ceph_version')
-
-MGR_STATUS = ('ceph_daemon',)
-
-MGR_MODULE_STATUS = ('name',)
-
-MGR_MODULE_CAN_RUN = ('name',)
+MON_METADATA = ('ceph_daemon', 'hostname', 'public_addr', 'rank', 'ceph_version')
 
 OSD_METADATA = ('back_iface', 'ceph_daemon', 'cluster_addr', 'device_class',
                 'front_iface', 'hostname', 'objectstore', 'public_addr',
@@ -99,11 +117,7 @@ POOL_METADATA = ('pool_id', 'name')
 
 RGW_METADATA = ('ceph_daemon', 'hostname', 'ceph_version')
 
-RBD_MIRROR_METADATA = ('ceph_daemon', 'id', 'instance_id', 'hostname',
-                       'ceph_version')
-
-DISK_OCCUPATION = ('ceph_daemon', 'device', 'db_device',
-                   'wal_device', 'instance')
+DISK_OCCUPATION = ('ceph_daemon', 'device', 'db_device', 'wal_device', 'instance')
 
 NUM_OBJECTS = ['degraded', 'misplaced', 'unfound']
 
@@ -128,7 +142,8 @@ class Metric(object):
 
         def promethize(path):
             ''' replace illegal metric name characters '''
-            result = re.sub(r'[./\s]|::', '_', path).replace('+', '_plus')
+            result = path.replace('.', '_').replace(
+                '+', '_plus').replace('::', '_').replace(' ', '_')
 
             # Hyphens usually turn into underscores, unless they are
             # trailing
@@ -179,18 +194,16 @@ class Metric(object):
 class Module(MgrModule):
     COMMANDS = [
         {
-            "cmd": "prometheus file_sd_config",
-            "desc": "Return file_sd compatible prometheus config for mgr cluster",
-            "perm": "r"
+            "cmd": "prometheus self-test",
+            "desc": "Run a self test on the prometheus module",
+            "perm": "rw"
         },
     ]
 
-    MODULE_OPTIONS = [
-        {'name': 'server_addr'},
-        {'name': 'server_port'},
-        {'name': 'scrape_interval'},
-        {'name': 'rbd_stats_pools'},
-        {'name': 'rbd_stats_pools_refresh_interval'},
+    OPTIONS = [
+            {'name': 'server_addr'},
+            {'name': 'server_port'},
+            {'name': 'scrape_interval'},
     ]
 
     def __init__(self, *args, **kwargs):
@@ -201,24 +214,6 @@ class Module(MgrModule):
         self.collect_time = 0
         self.collect_timeout = 5.0
         self.collect_cache = None
-        self.rbd_stats = {
-            'pools': {},
-            'pools_refresh_time': 0,
-            'counters_info': {
-                'write_ops': {'type': self.PERFCOUNTER_COUNTER,
-                              'desc': 'RBD image writes count'},
-                'read_ops': {'type': self.PERFCOUNTER_COUNTER,
-                             'desc': 'RBD image reads count'},
-                'write_bytes': {'type': self.PERFCOUNTER_COUNTER,
-                                'desc': 'RBD image bytes written'},
-                'read_bytes': {'type': self.PERFCOUNTER_COUNTER,
-                               'desc': 'RBD image bytes read'},
-                'write_latency': {'type': self.PERFCOUNTER_LONGRUNAVG,
-                                  'desc': 'RBD image writes latency (msec)'},
-                'read_latency': {'type': self.PERFCOUNTER_LONGRUNAVG,
-                                 'desc': 'RBD image reads latency (msec)'},
-            },
-        }
         _global_instance['plugin'] = self
 
     def _setup_static_metrics(self):
@@ -252,30 +247,6 @@ class Module(MgrModule):
             'MON Metadata',
             MON_METADATA
         )
-        metrics['mgr_metadata'] = Metric(
-            'gauge',
-            'mgr_metadata',
-            'MGR metadata',
-            MGR_METADATA
-        )
-        metrics['mgr_status'] = Metric(
-            'gauge',
-            'mgr_status',
-            'MGR status (0=standby, 1=active)',
-            MGR_STATUS
-        )
-        metrics['mgr_module_status'] = Metric(
-            'gauge',
-            'mgr_module_status',
-            'MGR module status (0=disabled, 1=enabled, 2=auto-enabled)',
-            MGR_MODULE_STATUS
-        )
-        metrics['mgr_module_can_run'] = Metric(
-            'gauge',
-            'mgr_module_can_run',
-            'MGR module runnable state i.e. can it run (0=no, 1=yes)',
-            MGR_MODULE_CAN_RUN
-        )
         metrics['osd_metadata'] = Metric(
             'untyped',
             'osd_metadata',
@@ -307,24 +278,10 @@ class Module(MgrModule):
             RGW_METADATA
         )
 
-        metrics['rbd_mirror_metadata'] = Metric(
-            'untyped',
-            'rbd_mirror_metadata',
-            'RBD Mirror Metadata',
-            RBD_MIRROR_METADATA
-        )
-
         metrics['pg_total'] = Metric(
             'gauge',
             'pg_total',
-            'PG Total Count per Pool',
-            ('pool_id',)
-        )
-
-        metrics['scrape_duration_seconds'] = Metric(
-            'gauge',
-            'scrape_duration_secs',
-            'Time taken to gather metrics from Ceph (secs)'
+            'PG Total Count'
         )
 
         for flag in OSD_FLAGS:
@@ -350,21 +307,12 @@ class Module(MgrModule):
                 'OSD stat {}'.format(stat),
                 ('ceph_daemon',)
             )
-        for stat in OSD_POOL_STATS:
-            path = 'pool_{}'.format(stat)
-            metrics[path] = Metric(
-                'gauge',
-                path,
-                "OSD POOL STATS: {}".format(stat),
-                ('pool_id',)
-            )
         for state in PG_STATES:
             path = 'pg_{}'.format(state)
             metrics[path] = Metric(
                 'gauge',
                 path,
-                'PG {} per pool'.format(state),
-                ('pool_id',)
+                'PG {}'.format(state),
             )
         for state in DF_CLUSTER:
             path = 'cluster_{}'.format(state)
@@ -397,17 +345,6 @@ class Module(MgrModule):
             health_status_to_number(health['status'])
         )
 
-    def get_pool_stats(self):
-        # retrieve pool stats to provide per pool recovery metrics
-        # (osd_pool_stats moved to mgr in Mimic)
-        pstats = self.get('osd_pool_stats')
-        for pool in pstats['pool_stats']:
-            for stat in OSD_POOL_STATS:
-                self.metrics['pool_{}'.format(stat)].set(
-                    pool['recovery_rate'].get(stat, 0),
-                    (pool['pool_id'],)
-                )
-
     def get_df(self):
         # maybe get the to-be-exported metrics from a config?
         df = self.get('df')
@@ -427,8 +364,7 @@ class Module(MgrModule):
         active_daemons = []
         for fs in fs_map['filesystems']:
             # collect fs metadata
-            data_pools = ",".join([str(pool)
-                                   for pool in fs['mdsmap']['data_pools']])
+            data_pools = ",".join([str(pool) for pool in fs['mdsmap']['data_pools']])
             self.metrics['fs_metadata'].set(1, (
                 data_pools,
                 fs['id'],
@@ -438,7 +374,7 @@ class Module(MgrModule):
             self.log.debug('mdsmap: {}'.format(fs['mdsmap']))
             for gid, daemon in fs['mdsmap']['info'].items():
                 id_ = daemon['name']
-                host_version = servers.get((id_, 'mds'), ('', ''))
+                host_version = servers.get((id_, 'mds'), ('',''))
                 self.metrics['mds_metadata'].set(1, (
                     'mds.{}'.format(id_), fs['id'],
                     host_version[0], daemon['addr'],
@@ -451,7 +387,7 @@ class Module(MgrModule):
         for mon in mon_status['monmap']['mons']:
             rank = mon['rank']
             id_ = mon['name']
-            host_version = servers.get((id_, 'mon'), ('', ''))
+            host_version = servers.get((id_, 'mon'), ('',''))
             self.metrics['mon_metadata'].set(1, (
                 'mon.{}'.format(id_), host_version[0],
                 mon['public_addr'].split(':')[0], rank,
@@ -462,80 +398,31 @@ class Module(MgrModule):
                 'mon.{}'.format(id_),
             ))
 
-    def get_mgr_status(self):
-        mgr_map = self.get('mgr_map')
-        servers = self.get_service_list()
-
-        active = mgr_map['active_name']
-        standbys = [s.get('name') for s in mgr_map['standbys']]
-
-        all_mgrs = list(standbys)
-        all_mgrs.append(active)
-
-        all_modules = {module.get('name'):module.get('can_run') for module in mgr_map['available_modules']}
-
-        ceph_release = None
-        for mgr in all_mgrs:
-            host_version = servers.get((mgr, 'mgr'), ('', ''))
-            if mgr == active:
-                _state = 1
-                ceph_release = host_version[1].split()[-2] # e.g. nautilus
-            else:
-                _state = 0
-            
-            self.metrics['mgr_metadata'].set(1, (
-                'mgr.{}'.format(mgr), host_version[0],
-                host_version[1]
-            ))
-            self.metrics['mgr_status'].set(_state, (
-                'mgr.{}'.format(mgr), 
-            ))
-        always_on_modules = mgr_map['always_on_modules'].get(ceph_release, [])
-        active_modules = list(always_on_modules)
-        active_modules.extend(mgr_map['modules'])
-
-        for mod_name in all_modules.keys():
-
-            if mod_name in always_on_modules:
-                _state = 2
-            elif mod_name in active_modules:
-                _state = 1
-            else:
-                _state = 0
-
-            _can_run = 1 if all_modules[mod_name] else 0
-            self.metrics['mgr_module_status'].set(_state, (mod_name,))
-            self.metrics['mgr_module_can_run'].set(_can_run, (mod_name,))
-
     def get_pg_status(self):
+        # TODO add per pool status?
+        pg_status = self.get('pg_status')
 
-        pg_summary = self.get('pg_summary')
+        # Set total count of PGs, first
+        self.metrics['pg_total'].set(pg_status['num_pgs'])
 
-        for pool in pg_summary['by_pool']:
-            total = 0
-            for state_name, count in pg_summary['by_pool'][pool].items():
-                reported_states = {}
+        reported_states = {}
+        for pg in pg_status['pgs_by_state']:
+            for state in pg['state_name'].split('+'):
+                reported_states[state] =  reported_states.get(state, 0) + pg['count']
 
-                for state in state_name.split('+'):
-                    reported_states[state] = reported_states.get(
-                        state, 0) + count
+        for state in reported_states:
+            path = 'pg_{}'.format(state)
+            try:
+                self.metrics[path].set(reported_states[state])
+            except KeyError:
+                self.log.warn("skipping pg in unknown state {}".format(state))
 
-                for state in reported_states:
-                    path = 'pg_{}'.format(state)
-                    try:
-                        self.metrics[path].set(reported_states[state],(pool,))
-                    except KeyError:
-                        self.log.warn("skipping pg in unknown state {}".format(state))
-
-                for state in PG_STATES:
-                    if state not in reported_states:
-                        try:
-                            self.metrics['pg_{}'.format(state)].set(0,(pool,))
-                        except KeyError:
-                            self.log.warn(
-                                "skipping pg in unknown state {}".format(state))
-                total = total + count
-            self.metrics['pg_total'].set(total,(pool,))
+        for state in PG_STATES:
+            if state not in reported_states:
+                try:
+                    self.metrics['pg_{}'.format(state)].set(0)
+                except KeyError:
+                    self.log.warn("skipping pg in unknown state {}".format(state))
 
     def get_osd_stats(self):
         osd_stats = self.get('osd_stats')
@@ -591,7 +478,7 @@ class Module(MgrModule):
                         id_))
                 continue
 
-            host_version = servers.get((str(id_), 'osd'), ('', ''))
+            host_version = servers.get((str(id_), 'osd'), ('',''))
 
             # collect disk occupation metadata
             osd_metadata = self.get_metadata("osd", str(id_))
@@ -623,19 +510,17 @@ class Module(MgrModule):
 
             osd_dev_node = None
             if obj_store == "filestore":
-                # collect filestore backend device
-                osd_dev_node = osd_metadata.get(
-                    'backend_filestore_dev_node', None)
-                # collect filestore journal device
+            # collect filestore backend device
+                osd_dev_node = osd_metadata.get('backend_filestore_dev_node', None)
+            # collect filestore journal device
                 osd_wal_dev_node = osd_metadata.get('osd_journal', '')
                 osd_db_dev_node = ''
             elif obj_store == "bluestore":
-                # collect bluestore backend device
-                osd_dev_node = osd_metadata.get(
-                    'bluestore_bdev_dev_node', None)
-                # collect bluestore wal backend
+            # collect bluestore backend device
+                osd_dev_node = osd_metadata.get('bluestore_bdev_dev_node', None)
+            # collect bluestore wal backend
                 osd_wal_dev_node = osd_metadata.get('bluefs_wal_dev_node', '')
-                # collect bluestore db backend
+            # collect bluestore db backend
                 osd_db_dev_node = osd_metadata.get('bluefs_db_dev_node', '')
             if osd_dev_node and osd_dev_node == "unknown":
                 osd_dev_node = None
@@ -653,32 +538,22 @@ class Module(MgrModule):
                 ))
             else:
                 self.log.info("Missing dev node metadata for osd {0}, skipping "
-                              "occupation record for this osd".format(id_))
+                               "occupation record for this osd".format(id_))
 
         pool_meta = []
         for pool in osd_map['pools']:
-            self.metrics['pool_metadata'].set(
-                1, (pool['pool'], pool['pool_name']))
+            self.metrics['pool_metadata'].set(1, (pool['pool'], pool['pool_name']))
 
-        # Populate other servers metadata
+        # Populate rgw_metadata
         for key, value in servers.items():
             service_id, service_type = key
-            if service_type == 'rgw':
-                hostname, version = value
-                self.metrics['rgw_metadata'].set(
-                    1,
-                    ('{}.{}'.format(service_type, service_id), hostname, version)
-                )
-            elif service_type == 'rbd-mirror':
-                mirror_metadata = self.get_metadata('rbd-mirror', service_id)
-                if mirror_metadata is None:
-                    continue
-                mirror_metadata['ceph_daemon'] = '{}.{}'.format(service_type,
-                                                                service_id)
-                self.metrics['rbd_mirror_metadata'].set(
-                    1, (mirror_metadata.get(k, '')
-                        for k in RBD_MIRROR_METADATA)
-                )
+            if service_type != 'rgw':
+                continue
+            hostname, version = value
+            self.metrics['rgw_metadata'].set(
+                1,
+                ('{}.{}'.format(service_type, service_id), hostname, version)
+            )
 
     def get_num_objects(self):
         pg_sum = self.get('pg_summary')['pg_stats_sum']['stat_sum']
@@ -686,242 +561,16 @@ class Module(MgrModule):
             stat = 'num_objects_{}'.format(obj)
             self.metrics[stat].set(pg_sum[stat])
 
-    def get_rbd_stats(self):
-        # Per RBD image stats is collected by registering a dynamic osd perf
-        # stats query that tells OSDs to group stats for requests associated
-        # with RBD objects by pool, namespace, and image id, which are
-        # extracted from the request object names or other attributes.
-        # The RBD object names have the following prefixes:
-        #   - rbd_data.{image_id}. (data stored in the same pool as metadata)
-        #   - rbd_data.{pool_id}.{image_id}. (data stored in a dedicated data pool)
-        #   - journal_data.{pool_id}.{image_id}. (journal if journaling is enabled)
-        # The pool_id in the object name is the id of the pool with the image
-        # metdata, and should be used in the image spec. If there is no pool_id
-        # in the object name, the image pool is the pool where the object is
-        # located.
-
-        # Parse rbd_stats_pools option, which is a comma or space separated
-        # list of pool[/namespace] entries. If no namespace is specifed the
-        # stats are collected for every namespace in the pool.
-        pools_string = self.get_localized_module_option('rbd_stats_pools', '')
-        pools = {}
-        for p in [x for x in re.split('[\s,]+', pools_string) if x]:
-            s = p.split('/', 2)
-            pool_name = s[0]
-            if len(s) == 1:
-                # empty set means collect for all namespaces
-                pools[pool_name] = set()
-                continue
-            if pool_name not in pools:
-                pools[pool_name] = set()
-            elif not pools[pool_name]:
-                continue
-            pools[pool_name].add(s[1])
-
-        rbd_stats_pools = {}
-        for pool_id in list(self.rbd_stats['pools']):
-            name = self.rbd_stats['pools'][pool_id]['name']
-            if name not in pools:
-                del self.rbd_stats['pools'][pool_id]
-            else:
-                rbd_stats_pools[name] = \
-                    self.rbd_stats['pools'][pool_id]['ns_names']
-
-        pools_refreshed = False
-        if pools:
-            next_refresh = self.rbd_stats['pools_refresh_time'] + \
-                self.get_localized_module_option(
-                'rbd_stats_pools_refresh_interval', 300)
-            if rbd_stats_pools != pools or time.time() >= next_refresh:
-                self.refresh_rbd_stats_pools(pools)
-                pools_refreshed = True
-
-        pool_ids = list(self.rbd_stats['pools'])
-        pool_ids.sort()
-        pool_id_regex = '^(' + '|'.join([str(x) for x in pool_ids]) + ')$'
-
-        nspace_names = []
-        for pool_id, pool in self.rbd_stats['pools'].items():
-            if pool['ns_names']:
-                nspace_names.extend(pool['ns_names'])
-            else:
-                nspace_names = []
-                break
-        if nspace_names:
-            namespace_regex = '^(' + \
-                              "|".join([re.escape(x)
-                                        for x in set(nspace_names)]) + ')$'
-        else:
-            namespace_regex = '^(.*)$'
-
-        if 'query' in self.rbd_stats and \
-           (pool_id_regex != self.rbd_stats['query']['key_descriptor'][0]['regex'] or
-                namespace_regex != self.rbd_stats['query']['key_descriptor'][1]['regex']):
-            self.remove_osd_perf_query(self.rbd_stats['query_id'])
-            del self.rbd_stats['query_id']
-            del self.rbd_stats['query']
-
-        if not self.rbd_stats['pools']:
-            return
-
-        counters_info = self.rbd_stats['counters_info']
-
-        if 'query_id' not in self.rbd_stats:
-            query = {
-                'key_descriptor': [
-                    {'type': 'pool_id', 'regex': pool_id_regex},
-                    {'type': 'namespace', 'regex': namespace_regex},
-                    {'type': 'object_name',
-                     'regex': '^(?:rbd|journal)_data\.(?:([0-9]+)\.)?([^.]+)\.'},
-                ],
-                'performance_counter_descriptors': list(counters_info),
-            }
-            query_id = self.add_osd_perf_query(query)
-            if query_id is None:
-                self.log.error('failed to add query %s' % query)
-                return
-            self.rbd_stats['query'] = query
-            self.rbd_stats['query_id'] = query_id
-
-        res = self.get_osd_perf_counters(self.rbd_stats['query_id'])
-        for c in res['counters']:
-            # if the pool id is not found in the object name use id of the
-            # pool where the object is located
-            if c['k'][2][0]:
-                pool_id = int(c['k'][2][0])
-            else:
-                pool_id = int(c['k'][0][0])
-            if pool_id not in self.rbd_stats['pools'] and not pools_refreshed:
-                self.refresh_rbd_stats_pools(pools)
-                pools_refreshed = True
-            if pool_id not in self.rbd_stats['pools']:
-                continue
-            pool = self.rbd_stats['pools'][pool_id]
-            nspace_name = c['k'][1][0]
-            if nspace_name not in pool['images']:
-                continue
-            image_id = c['k'][2][1]
-            if image_id not in pool['images'][nspace_name] and \
-               not pools_refreshed:
-                self.refresh_rbd_stats_pools(pools)
-                pool = self.rbd_stats['pools'][pool_id]
-                pools_refreshed = True
-            if image_id not in pool['images'][nspace_name]:
-                continue
-            counters = pool['images'][nspace_name][image_id]['c']
-            for i in range(len(c['c'])):
-                counters[i][0] += c['c'][i][0]
-                counters[i][1] += c['c'][i][1]
-
-        label_names = ("pool", "namespace", "image")
-        for pool_id, pool in self.rbd_stats['pools'].items():
-            pool_name = pool['name']
-            for nspace_name, images in pool['images'].items():
-                for image_id in images:
-                    image_name = images[image_id]['n']
-                    counters = images[image_id]['c']
-                    i = 0
-                    for key in counters_info:
-                        counter_info = counters_info[key]
-                        stattype = self._stattype_to_str(counter_info['type'])
-                        labels = (pool_name, nspace_name, image_name)
-                        if counter_info['type'] == self.PERFCOUNTER_COUNTER:
-                            path = 'rbd_' + key
-                            if path not in self.metrics:
-                                self.metrics[path] = Metric(
-                                    stattype,
-                                    path,
-                                    counter_info['desc'],
-                                    label_names,
-                                )
-                            self.metrics[path].set(counters[i][0], labels)
-                        elif counter_info['type'] == self.PERFCOUNTER_LONGRUNAVG:
-                            path = 'rbd_' + key + '_sum'
-                            if path not in self.metrics:
-                                self.metrics[path] = Metric(
-                                    stattype,
-                                    path,
-                                    counter_info['desc'] + ' Total',
-                                    label_names,
-                                )
-                            self.metrics[path].set(counters[i][0], labels)
-                            path = 'rbd_' + key + '_count'
-                            if path not in self.metrics:
-                                self.metrics[path] = Metric(
-                                    'counter',
-                                    path,
-                                    counter_info['desc'] + ' Count',
-                                    label_names,
-                                )
-                            self.metrics[path].set(counters[i][1], labels)
-                        i += 1
-
-    def refresh_rbd_stats_pools(self, pools):
-        self.log.debug('refreshing rbd pools %s' % (pools))
-
-        rbd = RBD()
-        counters_info = self.rbd_stats['counters_info']
-        for pool_name, cfg_ns_names in pools.items():
-            try:
-                pool_id = self.rados.pool_lookup(pool_name)
-                with self.rados.open_ioctx(pool_name) as ioctx:
-                    if pool_id not in self.rbd_stats['pools']:
-                        self.rbd_stats['pools'][pool_id] = {'images': {}}
-                    pool = self.rbd_stats['pools'][pool_id]
-                    pool['name'] = pool_name
-                    pool['ns_names'] = cfg_ns_names
-                    if cfg_ns_names:
-                        nspace_names = list(cfg_ns_names)
-                    else:
-                        nspace_names = [''] + rbd.namespace_list(ioctx)
-                    for nspace_name in pool['images']:
-                        if nspace_name not in nspace_names:
-                            del pool['images'][nspace_name]
-                    for nspace_name in nspace_names:
-                        if (nspace_name and
-                                not rbd.namespace_exists(ioctx, nspace_name)):
-                            self.log.debug('unknown namespace %s for pool %s' %
-                                           (nspace_name, pool_name))
-                            continue
-                        ioctx.set_namespace(nspace_name)
-                        if nspace_name not in pool['images']:
-                            pool['images'][nspace_name] = {}
-                        namespace = pool['images'][nspace_name]
-                        images = {}
-                        for image_meta in RBD().list2(ioctx):
-                            image = {'n': image_meta['name']}
-                            image_id = image_meta['id']
-                            if image_id in namespace:
-                                image['c'] = namespace[image_id]['c']
-                            else:
-                                image['c'] = [[0, 0] for x in counters_info]
-                            images[image_id] = image
-                        pool['images'][nspace_name] = images
-            except Exception as e:
-                self.log.error('failed listing pool %s: %s' % (pool_name, e))
-        self.rbd_stats['pools_refresh_time'] = time.time()
-
-    def shutdown_rbd_stats(self):
-        if 'query_id' in self.rbd_stats:
-            self.remove_osd_perf_query(self.rbd_stats['query_id'])
-            del self.rbd_stats['query_id']
-            del self.rbd_stats['query']
-        self.rbd_stats['pools'].clear()
-
     def collect(self):
         # Clear the metrics before scraping
         for k in self.metrics.keys():
             self.metrics[k].clear()
 
-        _start_time = time.time()
-
         self.get_health()
         self.get_df()
-        self.get_pool_stats()
         self.get_fs()
         self.get_osd_stats()
         self.get_quorum_status()
-        self.get_mgr_status()
         self.get_metadata_and_osd_status()
         self.get_pg_status()
         self.get_num_objects()
@@ -934,12 +583,8 @@ class Module(MgrModule):
                     self.log.debug('ignoring %s, type %s' % (path, stattype))
                     continue
 
-                path, label_names, labels = self._perfpath_to_path_labels(
-                    daemon, path)
-
                 # Get the value of the counter
-                value = self._perfvalue_to_value(
-                    counter_info['type'], counter_info['value'])
+                value = self._perfvalue_to_value(counter_info['type'], counter_info['value'])
 
                 # Represent the long running avgs as sum/count pairs
                 if counter_info['type'] & self.PERFCOUNTER_LONGRUNAVG:
@@ -949,9 +594,9 @@ class Module(MgrModule):
                             stattype,
                             _path,
                             counter_info['description'] + ' Total',
-                            label_names,
+                            ("ceph_daemon",),
                         )
-                    self.metrics[_path].set(value, labels)
+                    self.metrics[_path].set(value, (daemon,))
 
                     _path = path + '_count'
                     if _path not in self.metrics:
@@ -959,23 +604,18 @@ class Module(MgrModule):
                             'counter',
                             _path,
                             counter_info['description'] + ' Count',
-                            label_names,
+                            ("ceph_daemon",),
                         )
-                    self.metrics[_path].set(counter_info['count'], labels,)
+                    self.metrics[_path].set(counter_info['count'], (daemon,))
                 else:
                     if path not in self.metrics:
                         self.metrics[path] = Metric(
                             stattype,
                             path,
                             counter_info['description'],
-                            label_names,
+                            ("ceph_daemon",),
                         )
-                    self.metrics[path].set(value, labels)
-
-        self.get_rbd_stats()
-
-        _end_time = time.time()
-        self.metrics['scrape_duration_seconds'].set(_end_time - _start_time)
+                    self.metrics[path].set(value, (daemon,))
 
         # Return formatted metrics and clear no longer used data
         _metrics = [m.str_expfmt() for m in self.metrics.values()]
@@ -984,49 +624,10 @@ class Module(MgrModule):
 
         return ''.join(_metrics) + '\n'
 
-    def get_file_sd_config(self):
-        servers = self.list_servers()
-        targets = []
-        for server in servers:
-            hostname = server.get('hostname', '')
-            for service in server.get('services', []):
-                if service['type'] != 'mgr':
-                    continue
-                id_ = service['id']
-                # get port for prometheus module at mgr with id_
-                # TODO use get_config_prefix or get_config here once
-                # https://github.com/ceph/ceph/pull/20458 is merged
-                result = CommandResult("")
-                global_instance().send_command(
-                    result, "mon", '',
-                    json.dumps({
-                        "prefix": "config-key get",
-                        'key': "config/mgr/mgr/prometheus/{}/server_port".format(id_),
-                    }),
-                    "")
-                r, outb, outs = result.wait()
-                if r != 0:
-                    global_instance().log.error("Failed to retrieve port for mgr {}: {}".format(id_, outs))
-                    targets.append('{}:{}'.format(hostname, DEFAULT_PORT))
-                else:
-                    port = json.loads(outb)
-                    targets.append('{}:{}'.format(hostname, port))
-
-        ret = [
-            {
-                "targets": targets,
-                "labels": {}
-            }
-        ]
-        return 0, json.dumps(ret), ""
-
-    def self_test(self):
-        self.collect()
-        self.get_file_sd_config()
-
-    def handle_command(self, inbuf, cmd):
-        if cmd['prefix'] == 'prometheus file_sd_config':
-            return self.get_file_sd_config()
+    def handle_command(self, cmd):
+        if cmd['prefix'] == 'prometheus self-test':
+            self.collect()
+            return 0, '', 'Self-test OK'
         else:
             return (-errno.EINVAL, '',
                     "Command not found '{0}'".format(cmd['prefix']))
@@ -1061,10 +662,9 @@ class Module(MgrModule):
                 finally:
                     instance.collect_lock.release()
 
-            @staticmethod
-            def _metrics(instance):
+            def _metrics(self, instance):
                 # Return cached data if available and collected before the cache times out
-                if instance.collect_cache and time.time() - instance.collect_time < instance.collect_timeout:
+                if instance.collect_cache and time.time() - instance.collect_time  < instance.collect_timeout:
                     cherrypy.response.headers['Content-Type'] = 'text/plain'
                     return instance.collect_cache
 
@@ -1078,13 +678,11 @@ class Module(MgrModule):
                     raise cherrypy.HTTPError(503, 'No MON connection')
 
         # Make the cache timeout for collecting configurable
-        self.collect_timeout = float(self.get_localized_module_option(
+        self.collect_timeout = float(self.get_localized_config(
             'scrape_interval', 5.0))
 
-        server_addr = self.get_localized_module_option(
-            'server_addr', get_default_addr())
-        server_port = self.get_localized_module_option(
-            'server_port', DEFAULT_PORT)
+        server_addr = self.get_localized_config('server_addr', DEFAULT_ADDR)
+        server_port = self.get_localized_config('server_port', DEFAULT_PORT)
         self.log.info(
             "server_addr: %s server_port: %s" %
             (server_addr, server_port)
@@ -1093,7 +691,7 @@ class Module(MgrModule):
         # Publish the URI that others may use to access the service we're
         # about to start serving
         self.set_uri('http://{0}:{1}/'.format(
-            socket.getfqdn() if server_addr in ['::', '0.0.0.0'] else server_addr,
+            socket.getfqdn() if server_addr == '::' else server_addr,
             server_port
         ))
 
@@ -1111,7 +709,6 @@ class Module(MgrModule):
         self.shutdown_event.clear()
         cherrypy.engine.stop()
         self.log.info('Engine stopped.')
-        self.shutdown_rbd_stats()
 
     def shutdown(self):
         self.log.info('Stopping engine...')
@@ -1124,12 +721,9 @@ class StandbyModule(MgrStandbyModule):
         self.shutdown_event = threading.Event()
 
     def serve(self):
-        server_addr = self.get_localized_module_option(
-            'server_addr', get_default_addr())
-        server_port = self.get_localized_module_option(
-            'server_port', DEFAULT_PORT)
-        self.log.info("server_addr: %s server_port: %s" %
-                      (server_addr, server_port))
+        server_addr = self.get_localized_config('server_addr', '::')
+        server_port = self.get_localized_config('server_port', DEFAULT_PORT)
+        self.log.info("server_addr: %s server_port: %s" % (server_addr, server_port))
         cherrypy.config.update({
             'server.socket_host': server_addr,
             'server.socket_port': int(server_port),
@@ -1139,6 +733,7 @@ class StandbyModule(MgrStandbyModule):
         module = self
 
         class Root(object):
+
             @cherrypy.expose
             def index(self):
                 active_uri = module.get_active_uri()

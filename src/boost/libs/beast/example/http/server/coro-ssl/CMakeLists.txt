@@ -22,10 +22,7 @@ if (OPENSSL_FOUND)
     set_property(TARGET http-server-coro-ssl PROPERTY FOLDER "example-http-server")
 
     target_link_libraries (http-server-coro-ssl
-        OpenSSL::SSL OpenSSL::Crypto
-        lib-asio
-        lib-asio-ssl
-        lib-beast
+        ${OPENSSL_LIBRARIES}
         )
 
 endif()

@@ -15,10 +15,10 @@
 // with exceptions
 //
 
-#include <boost/core/lightweight_test.hpp>
+#include "boost/test/minimal.hpp"
 
 #define BOOST_ENABLE_ASSERT_HANDLER
-#include <boost/multi_array.hpp> // includes assert.hpp
+#include "boost/multi_array.hpp" // includes assert.hpp
 
 #include <stdexcept>
 
@@ -40,7 +40,7 @@ namespace boost {
 using namespace boost;
 
 int
-main() {
+test_main(int,char*[]) {
 
   typedef multi_array<int,2> array_t;
 
@@ -55,5 +55,5 @@ main() {
     //...all good
   }
 
-  return boost::report_errors();
+  return boost::exit_success;
 }

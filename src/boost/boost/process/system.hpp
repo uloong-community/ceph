@@ -22,7 +22,6 @@
 #include <boost/process/child.hpp>
 #include <boost/process/detail/async_handler.hpp>
 #include <boost/process/detail/execute_impl.hpp>
-#include <boost/asio/post.hpp>
 #include <type_traits>
 #include <mutex>
 #include <condition_variable>
@@ -63,7 +62,7 @@ inline int system_impl(
             ::boost::process::on_exit(
                 [&](int, const std::error_code&)
                 {
-                    boost::asio::post(ios.get_executor(), [&]{exited.store(true);});
+                    ios.post([&]{exited.store(true);});
                 }));
     if (!c.valid() || !check.succeeded)
         return -1;
@@ -86,8 +85,6 @@ inline int system_impl(
         return -1;
 
     ios.run();
-    if (c.running())
-        c.wait();
     return c.exit_code();
 }
 

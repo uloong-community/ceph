@@ -18,19 +18,17 @@
 
 #include "MOSDFastDispatchOp.h"
 
-class MOSDPGUpdateLogMissing : public MessageInstance<MOSDPGUpdateLogMissing, MOSDFastDispatchOp> {
-public:
-  friend factory;
-private:
-  static constexpr int HEAD_VERSION = 3;
-  static constexpr int COMPAT_VERSION = 1;
+class MOSDPGUpdateLogMissing : public MOSDFastDispatchOp {
+
+  static const int HEAD_VERSION = 3;
+  static const int COMPAT_VERSION = 1;
 
 
 public:
-  epoch_t map_epoch = 0, min_epoch = 0;
+  epoch_t map_epoch, min_epoch;
   spg_t pgid;
   shard_id_t from;
-  ceph_tid_t rep_tid = 0;
+  ceph_tid_t rep_tid;
   mempool::osd_pglog::list<pg_log_entry_t> entries;
   // piggybacked osd/pg state
   eversion_t pg_trim_to; // primary->replica: trim to here
@@ -52,7 +50,7 @@ public:
   }
 
   MOSDPGUpdateLogMissing()
-    : MessageInstance(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION,
+    : MOSDFastDispatchOp(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION,
 			 COMPAT_VERSION) { }
   MOSDPGUpdateLogMissing(
     const mempool::osd_pglog::list<pg_log_entry_t> &entries,
@@ -63,7 +61,7 @@ public:
     ceph_tid_t rep_tid,
     eversion_t pg_trim_to,
     eversion_t pg_roll_forward_to)
-    : MessageInstance(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION,
+    : MOSDFastDispatchOp(MSG_OSD_PG_UPDATE_LOG_MISSING, HEAD_VERSION,
 			 COMPAT_VERSION),
       map_epoch(epoch),
       min_epoch(min_epoch),
@@ -79,7 +77,7 @@ private:
   ~MOSDPGUpdateLogMissing() override {}
 
 public:
-  std::string_view get_type_name() const override { return "PGUpdateLogMissing"; }
+  const char *get_type_name() const override { return "PGUpdateLogMissing"; }
   void print(ostream& out) const override {
     out << "pg_update_log_missing(" << pgid << " epoch " << map_epoch
 	<< "/" << min_epoch
@@ -91,31 +89,30 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(map_epoch, payload);
-    encode(pgid, payload);
-    encode(from, payload);
-    encode(rep_tid, payload);
-    encode(entries, payload);
-    encode(min_epoch, payload);
-    encode(pg_trim_to, payload);
-    encode(pg_roll_forward_to, payload);
+    ::encode(map_epoch, payload);
+    ::encode(pgid, payload);
+    ::encode(from, payload);
+    ::encode(rep_tid, payload);
+    ::encode(entries, payload);
+    ::encode(min_epoch, payload);
+    ::encode(pg_trim_to, payload);
+    ::encode(pg_roll_forward_to, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(map_epoch, p);
-    decode(pgid, p);
-    decode(from, p);
-    decode(rep_tid, p);
-    decode(entries, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(map_epoch, p);
+    ::decode(pgid, p);
+    ::decode(from, p);
+    ::decode(rep_tid, p);
+    ::decode(entries, p);
     if (header.version >= 2) {
-      decode(min_epoch, p);
+      ::decode(min_epoch, p);
     } else {
       min_epoch = map_epoch;
     }
     if (header.version >= 3) {
-      decode(pg_trim_to, p);
-      decode(pg_roll_forward_to, p);
+      ::decode(pg_trim_to, p);
+      ::decode(pg_roll_forward_to, p);
     }
   }
 };

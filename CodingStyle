@@ -28,13 +28,12 @@ by section.
 
     Google uses CamelCaps for all type names.  We use two naming schemes:
 
-    - for naked structs (simple data containers), lower case with _t.
-      Yes, _t also means typedef.  It's perhaps not ideal.
+    - for naked structs (simple data containers), lower case with _d
+      suffix ('d' for data).  Not _t, because that means typdef.
 
-        struct my_type_t {
-          int a = 0, b = 0;
-	  void encode(...) ...
-	  ...
+        struct my_type_d {
+          int a, b;
+          my_type_d() : a(0), b(0) {}
         };
 
     - for full-blown classes, CamelCaps, private: section, accessors,
@@ -43,7 +42,7 @@ by section.
 * Naming > Variable Names:
 
    Google uses _ suffix for class members.  That's ugly.  We'll use
-   a m_ prefix, like so, or none at all.
+   a m_ prefix, like so:
 
         class Foo {
 	 public:
@@ -53,7 +52,7 @@ by section.
          private:
           int m_foo;
    	};
-
+   
 * Naming > Constant Names:
 
    Google uses kSomeThing for constants.  We prefer SOME_THING.
@@ -71,7 +70,7 @@ by section.
 * Comments > File Comments:
 
    Don't sweat it, unless the license varies from that of the project
-   (LGPL2.1) or the code origin isn't reflected by the git history.
+   (LGPL2) or the code origin isn't reflected by the git history.
 
 * Formatting > Tabs:
   Indent width is two spaces.  When runs of 8 spaces can be compressed
@@ -89,24 +88,18 @@ by section.
 
         if ( foo ) { // no
 
-   - Always use newline following if, and use braces:
+   - Always use newline following if:
+
+        if (foo)
+          bar;         // okay, but discouraged...
 
         if (foo) {
-          bar;         // like this, even for a one-liner
+          bar;         // this is better!
         }
 
-	if (foo)
-	  bar;         // no, usually harder to parse visually
+        if (foo) bar;  // no, usually harder to parse visually
 
-        if (foo) bar;  // no
 
-	if (foo) { bar; }  // definitely no
-
-* Header Files -> The `#define` Guard:
-
-  `#pragma once` is allowed for simplicity at the expense of
-   portability sinces `#pragma once` is wildly supported and is known
-   to work on GCC and Clang.
 
 
 The following guidelines have not been followed in the legacy code,
@@ -136,29 +129,3 @@ type conversions.
 * Other C++ Features > Avoid Default Arguments:
 
     They obscure the interface.
-
-
-Python code
------------
-
-For new python code, PEP-8 should be observed:
-
-    https://www.python.org/dev/peps/pep-0008/
-
-Existing code can be refactored to adhere to PEP-8, and cleanups are welcome.
-
-
-JavaScript / TypeScript
------------------------
-
-For Angular code, we follow the official Angular style guide:
-
-    https://angular.io/guide/styleguide
-
-To check whether your code is conformant with the style guide, we use a
-combination of TSLint, Codelyzer and Prettier:
-
-    https://palantir.github.io/tslint/
-    http://codelyzer.com/
-    https://prettier.io/
-

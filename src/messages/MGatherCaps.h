@@ -4,32 +4,27 @@
 #include "msg/Message.h"
 
 
-class MGatherCaps : public MessageInstance<MGatherCaps> {
-public:
-  friend factory;
-
-
+class MGatherCaps : public Message {
+ public:
   inodeno_t ino;
 
-protected:
   MGatherCaps() :
-    MessageInstance(MSG_MDS_GATHERCAPS) {}
+    Message(MSG_MDS_GATHERCAPS) {}
+private:
   ~MGatherCaps() override {}
 
 public:
-  std::string_view get_type_name() const override { return "gather_caps"; }
+  const char *get_type_name() const override { return "gather_caps"; }
   void print(ostream& o) const override {
     o << "gather_caps(" << ino << ")";
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(ino, payload);
+    ::encode(ino, payload);
   }
   void decode_payload() override {
-    using ceph::decode;
-    auto p = payload.cbegin();
-    decode(ino, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(ino, p);
   }
 
 };

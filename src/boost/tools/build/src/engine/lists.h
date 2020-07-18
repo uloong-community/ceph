@@ -41,7 +41,6 @@
 #ifndef LISTS_DWA20011022_H
 #define LISTS_DWA20011022_H
 
-#include "config.h"
 #include "object.h"
 
 #ifdef HAVE_PYTHON

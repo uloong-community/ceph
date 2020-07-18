@@ -17,7 +17,6 @@
 #ifndef FILESYS_DWA20011025_H
 #define FILESYS_DWA20011025_H
 
-#include "config.h"
 #include "hash.h"
 #include "lists.h"
 #include "object.h"
@@ -38,7 +37,7 @@ typedef struct file_info_t
 typedef struct file_item FILEITEM;
 struct file_item
 {
-    file_info_t * value;  /* expected to be equivalent with &FILEITEM */
+    file_info_t * value;  /* expected to be equvalent with &FILEITEM */
     FILEITEM * next;
 };
 
@@ -54,7 +53,6 @@ typedef file_info_t * * FILELISTITER;  /*  also &FILEITEM equivalent */
 
 typedef struct file_archive_info_t
 {
-    OBJECT * name;
     file_info_t * file;
     FILELIST * members;
 } file_archive_info_t;

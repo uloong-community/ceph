@@ -7,10 +7,6 @@ osd_component_titles = """
   Type            Path                                                    LV Size         % of device"""
 
 
-osd_reused_id = """
-  OSD id {id_: <55}"""
-
-
 osd_component = """
   {_type: <15} {path: <55} {size: <15} {percent}%"""
 
@@ -23,7 +19,7 @@ Total OSDs: {total_osds}
 def filtered_devices(devices):
     string = """
 Filtered Devices:"""
-    for device, info in devices.items():
+    for device, info in devices.iteritems():
         string += """
   %s""" % device
 

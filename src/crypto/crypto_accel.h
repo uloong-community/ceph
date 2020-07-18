@@ -18,7 +18,7 @@
 #include "include/Context.h"
 
 class CryptoAccel;
-typedef std::shared_ptr<CryptoAccel> CryptoAccelRef;
+typedef ceph::shared_ptr<CryptoAccel> CryptoAccelRef;
 
 class CryptoAccel {
  public:

@@ -24,40 +24,21 @@ project boost/context/test
       <toolset>clang,<segmented-stacks>on:<cxxflags>-DBOOST_USE_SEGMENTED_STACKS
       <link>static
       <threading>multi
+      <optimization>speed
       <variant>release
     ;
 
 
-rule native-impl ( properties * )
+rule configure-impl ( properties * )
 {
     local result  ;
-    if ( <target-os>android in $(properties) ||
-         <target-os>darwin in $(properties) ||
-         <target-os>openbsd in $(properties) )
-    {
-        result = <build>no ;
-    }
-    else if ( ! ( <target-os>windows in $(properties) ) )
+    if ( ! ( <target-os>windows in $(properties) ) )
     {
         result = <context-impl>ucontext ;
     }
     else
     {
         result = <context-impl>winfib ;
-    }
-    return $(result) ;
-}
-
-rule segmented-stack ( properties * )
-{
-    local result  ;
-    if ( <toolset>gcc in $(properties) )
-    {
-        result = <segmented-stacks>on ;
-    }
-    else
-    {
-        result = <build>no ;
     }
     return $(result) ;
 }
@@ -95,61 +76,6 @@ test-suite minimal :
                cxx11_thread_local
                cxx11_variadic_templates ] ]
 
-[ run test_fiber.cpp :
-    : :
-    <context-impl>fcontext
-    [ requires cxx11_auto_declarations
-               cxx11_constexpr
-               cxx11_defaulted_functions
-               cxx11_final
-               cxx11_hdr_thread
-               cxx11_hdr_tuple
-               cxx11_lambdas
-               cxx11_noexcept
-               cxx11_nullptr
-               cxx11_rvalue_references
-               cxx11_template_aliases
-               cxx11_thread_local
-               cxx11_variadic_templates ]
-    : test_fiber_asm ]
-
-[ run test_fiber.cpp :
-    : :
-    <conditional>@native-impl
-    [ requires cxx11_auto_declarations
-               cxx11_constexpr
-               cxx11_defaulted_functions
-               cxx11_final
-               cxx11_hdr_thread
-               cxx11_hdr_tuple
-               cxx11_lambdas
-               cxx11_noexcept
-               cxx11_nullptr
-               cxx11_rvalue_references
-               cxx11_template_aliases
-               cxx11_thread_local
-               cxx11_variadic_templates ]
-    : test_fiber_native ]
-
-[ run test_fiber.cpp :
-    : :
-    <context-impl>ucontext
-    <conditional>@segmented-stack
-    [ requires cxx11_auto_declarations
-               cxx11_constexpr
-               cxx11_defaulted_functions
-               cxx11_final
-               cxx11_hdr_thread
-               cxx11_hdr_tuple
-               cxx11_lambdas
-               cxx11_noexcept
-               cxx11_nullptr
-               cxx11_rvalue_references
-               cxx11_template_aliases
-               cxx11_thread_local
-               cxx11_variadic_templates ]
-    : test_fiber_segmented ]
-
 [ run test_callcc.cpp :
     : :
     <context-impl>fcontext
@@ -170,7 +96,7 @@ test-suite minimal :
 
 [ run test_callcc.cpp :
     : :
-    <conditional>@native-impl
+    <conditional>@configure-impl
     [ requires cxx11_auto_declarations
                cxx11_constexpr
                cxx11_defaulted_functions
@@ -184,26 +110,8 @@ test-suite minimal :
                cxx11_template_aliases
                cxx11_thread_local
                cxx11_variadic_templates ]
-    : test_callcc_native ]
+    : test_call_native ] ;
 
-[ run test_callcc.cpp :
-    : :
-    <context-impl>ucontext
-    <conditional>@segmented-stack
-    [ requires cxx11_auto_declarations
-               cxx11_constexpr
-               cxx11_defaulted_functions
-               cxx11_final
-               cxx11_hdr_thread
-               cxx11_hdr_tuple
-               cxx11_lambdas
-               cxx11_noexcept
-               cxx11_nullptr
-               cxx11_rvalue_references
-               cxx11_template_aliases
-               cxx11_thread_local
-               cxx11_variadic_templates ]
-    : test_callcc_segmented ] ;
 
 
 test-suite full :
@@ -214,5 +122,23 @@ test-suite fc :
     : :
     ] ;
 
+test-suite ec :
+[ run test_execution_context.cpp :
+    : :
+    [ requires cxx11_auto_declarations
+               cxx11_constexpr
+               cxx11_defaulted_functions
+               cxx11_final
+               cxx11_hdr_thread
+               cxx11_hdr_tuple
+               cxx11_lambdas
+               cxx11_noexcept
+               cxx11_nullptr
+               cxx11_rvalue_references
+               cxx11_template_aliases
+               cxx11_thread_local
+               cxx11_variadic_templates ] ] ;
+
 explicit minimal ;
 explicit fc ;
+explicit ec ;

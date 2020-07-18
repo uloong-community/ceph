@@ -7,18 +7,16 @@
 
 // For more information, see http://www.boost.org
 
+#include <boost/test/minimal.hpp>
 #include <boost/function.hpp>
-#include <boost/core/lightweight_test.hpp>
 #include <stdexcept>
-#include <new>
 
 struct stateless_integer_add {
   int operator()(int x, int y) const { return x+y; }
 
-  void* operator new(std::size_t n)
+  void* operator new(std::size_t)
   {
-    BOOST_ERROR( "stateless_integer_add incorrectly allocated" );
-    return ::operator new( n );
+    throw std::runtime_error("Cannot allocate a stateless_integer_add");
   }
 
   void* operator new(std::size_t, void* p)
@@ -26,17 +24,15 @@ struct stateless_integer_add {
     return p;
   }
 
-  void operator delete(void* p) throw()
+  void operator delete(void*) throw()
   {
-    BOOST_ERROR( "stateless_integer_add incorrectly deallocated" );
-    return ::operator delete( p );
   }
 };
 
-int main()
+int test_main(int, char*[])
 {
   boost::function2<int, int, int> f;
   f = stateless_integer_add();
 
-  return boost::report_errors();
+  return 0;
 }

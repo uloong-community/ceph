@@ -18,7 +18,7 @@
 #include "rgw/rgw_rados.h"
 #include "rgw/rgw_crypt.h"
 #include <gtest/gtest.h>
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #define dout_subsys ceph_subsys_rgw
 
 using namespace std;
@@ -27,7 +27,7 @@ using namespace std;
 std::unique_ptr<BlockCrypt> AES_256_CBC_create(CephContext* cct, const uint8_t* key, size_t len);
 
 
-class ut_get_sink : public RGWGetObj_Filter {
+class ut_get_sink : public RGWGetDataCB {
   std::stringstream sink;
 public:
   ut_get_sink() {}
@@ -44,13 +44,20 @@ public:
   }
 };
 
-class ut_put_sink: public rgw::putobj::DataProcessor
+class ut_put_sink: public RGWPutObjDataProcessor
 {
   std::stringstream sink;
 public:
-  int process(bufferlist&& bl, uint64_t ofs) override
+  ut_put_sink(){}
+  virtual ~ut_put_sink(){}
+  int handle_data(bufferlist& bl, off_t ofs, void **phandle, rgw_raw_obj *pobj, bool *again) override
   {
     sink << boost::string_ref(bl.c_str(),bl.length());
+    *again = false;
+    return 0;
+  }
+  int throttle_data(void *handle, const rgw_raw_obj& obj, uint64_t size, bool need_to_wait) override
+  {
     return 0;
   }
   std::string get_sink()
@@ -551,7 +558,7 @@ TEST(TestRGWCrypto, check_RGWGetObj_BlockDecrypt_fixup_simple)
 {
 
   ut_get_sink get_sink;
-  auto nonecrypt = std::make_unique<BlockCryptNone>(4096);
+  auto nonecrypt = ceph::make_unique<BlockCryptNone>(4096);
   TestRGWGetObj_BlockDecrypt decrypt(g_ceph_context, &get_sink,
 				     std::move(nonecrypt));
   decrypt.set_parts_len(create_mp_parts(obj_size, part_size));
@@ -581,7 +588,7 @@ TEST(TestRGWCrypto, check_RGWGetObj_BlockDecrypt_fixup_non_aligned_obj_size)
 {
 
   ut_get_sink get_sink;
-  auto nonecrypt = std::make_unique<BlockCryptNone>(4096);
+  auto nonecrypt = ceph::make_unique<BlockCryptNone>(4096);
   TestRGWGetObj_BlockDecrypt decrypt(g_ceph_context, &get_sink,
 				     std::move(nonecrypt));
   auto na_obj_size = obj_size + 1;
@@ -608,7 +615,7 @@ TEST(TestRGWCrypto, check_RGWGetObj_BlockDecrypt_fixup_non_aligned_part_size)
 {
 
   ut_get_sink get_sink;
-  auto nonecrypt = std::make_unique<BlockCryptNone>(4096);
+  auto nonecrypt = ceph::make_unique<BlockCryptNone>(4096);
   TestRGWGetObj_BlockDecrypt decrypt(g_ceph_context, &get_sink,
 				     std::move(nonecrypt));
   auto na_part_size = part_size + 1;
@@ -641,7 +648,7 @@ TEST(TestRGWCrypto, check_RGWGetObj_BlockDecrypt_fixup_non_aligned)
 {
 
   ut_get_sink get_sink;
-  auto nonecrypt = std::make_unique<BlockCryptNone>(4096);
+  auto nonecrypt = ceph::make_unique<BlockCryptNone>(4096);
   TestRGWGetObj_BlockDecrypt decrypt(g_ceph_context, &get_sink,
 				     std::move(nonecrypt));
   auto na_part_size = part_size + 1;
@@ -670,7 +677,7 @@ TEST(TestRGWCrypto, check_RGWGetObj_BlockDecrypt_fixup_invalid_ranges)
 {
 
   ut_get_sink get_sink;
-  auto nonecrypt = std::make_unique<BlockCryptNone>(4096);
+  auto nonecrypt = ceph::make_unique<BlockCryptNone>(4096);
   TestRGWGetObj_BlockDecrypt decrypt(g_ceph_context, &get_sink,
 				     std::move(nonecrypt));
 
@@ -723,11 +730,18 @@ TEST(TestRGWCrypto, verify_RGWPutObj_BlockEncrypt_chunks)
 
       bufferlist bl;
       bl.append(input.c_str()+pos, size);
-      encrypt.process(std::move(bl), pos);
+      void* handle;
+      bool again = false;
+      rgw_raw_obj ro;
+      encrypt.handle_data(bl, 0, &handle, nullptr, &again);
+      encrypt.throttle_data(handle, ro, size, false);
 
       pos = pos + size;
     } while (pos < test_size);
-    encrypt.process({}, pos);
+    bufferlist bl;
+    void* handle;
+    bool again = false;
+    encrypt.handle_data(bl, 0, &handle, nullptr, &again);
 
     ASSERT_EQ(put_sink.get_sink().length(), static_cast<size_t>(test_size));
 
@@ -773,8 +787,13 @@ TEST(TestRGWCrypto, verify_Encrypt_Decrypt)
 				   AES_256_CBC_create(g_ceph_context, &key[0], 32) );
     bufferlist bl;
     bl.append((char*)test_in, test_size);
-    encrypt.process(std::move(bl), 0);
-    encrypt.process({}, test_size);
+    void* handle;
+    bool again = false;
+    rgw_raw_obj ro;
+    encrypt.handle_data(bl, 0, &handle, nullptr, &again);
+    encrypt.throttle_data(handle, ro, test_size, false);
+    bl.clear();
+    encrypt.handle_data(bl, 0, &handle, nullptr, &again);
     ASSERT_EQ(put_sink.get_sink().length(), test_size);
 
     bl.append(put_sink.get_sink().data(), put_sink.get_sink().length());
@@ -800,9 +819,7 @@ int main(int argc, char **argv) {
   vector<const char*> args;
   argv_to_vec(argc, (const char **)argv, args);
 
-  auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
-			 CODE_ENVIRONMENT_UTILITY,
-			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
+  auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
   ::testing::InitGoogleTest(&argc, argv);

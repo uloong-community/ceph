@@ -29,23 +29,19 @@ public:
 
 class dispatcher_context final : public context {
 private:
-    boost::context::fiber
-    run_( boost::context::fiber && c) {
-#if (defined(BOOST_USE_UCONTEXT)||defined(BOOST_USE_WINFIB))
-        std::move( c).resume();
-#endif
+    boost::context::continuation
+    run_( boost::context::continuation && c) {
+        c.resume();
 		// execute scheduler::dispatch()
 		return get_scheduler()->dispatch();
     }
 
 public:
-    dispatcher_context( boost::context::preallocated const& palloc, default_stack && salloc) :
+    dispatcher_context( boost::context::preallocated const& palloc, default_stack const& salloc) :
         context{ 0, type::dispatcher_context, launch::post } {
-        c_ = boost::context::fiber{ std::allocator_arg, palloc, salloc,
-                                    std::bind( & dispatcher_context::run_, this, std::placeholders::_1) };
-#if (defined(BOOST_USE_UCONTEXT)||defined(BOOST_USE_WINFIB))
-        c_ = std::move( c_).resume();
-#endif
+        c_ = boost::context::callcc(
+                std::allocator_arg, palloc, salloc,
+                std::bind( & dispatcher_context::run_, this, std::placeholders::_1) );
     }
 };
 
@@ -62,7 +58,7 @@ static intrusive_ptr< context > make_dispatcher_context() {
     // placement new of context on top of fiber's stack
     return intrusive_ptr< context >{
         new ( storage) dispatcher_context{
-                boost::context::preallocated{ storage, size, sctx }, std::move( salloc) } };
+                boost::context::preallocated{ storage, size, sctx }, salloc } };
 }
 
 // schwarz counter
@@ -147,9 +143,9 @@ context::resume() noexcept {
     // prev will point to previous active context
     std::swap( context_initializer::active_, prev);
     // pass pointer to the context that resumes `this`
-    std::move( c_).resume_with([prev](boost::context::fiber && c){
+    c_.resume_with([prev](boost::context::continuation && c){
                 prev->c_ = std::move( c);
-                return boost::context::fiber{};
+                return boost::context::continuation{};
             });
 }
 
@@ -160,10 +156,10 @@ context::resume( detail::spinlock_lock & lk) noexcept {
     // prev will point to previous active context
     std::swap( context_initializer::active_, prev);
     // pass pointer to the context that resumes `this`
-    std::move( c_).resume_with([prev,&lk](boost::context::fiber && c){
+    c_.resume_with([prev,&lk](boost::context::continuation && c){
                 prev->c_ = std::move( c);
                 lk.unlock();
-                return boost::context::fiber{};
+                return boost::context::continuation{};
             });
 }
 
@@ -174,10 +170,10 @@ context::resume( context * ready_ctx) noexcept {
     // prev will point to previous active context
     std::swap( context_initializer::active_, prev);
     // pass pointer to the context that resumes `this`
-    std::move( c_).resume_with([prev,ready_ctx](boost::context::fiber && c){
+    c_.resume_with([prev,ready_ctx](boost::context::continuation && c){
                 prev->c_ = std::move( c);
                 context::active()->schedule( ready_ctx);
-                return boost::context::fiber{};
+                return boost::context::continuation{};
             });
 }
 
@@ -216,20 +212,20 @@ context::yield() noexcept {
     get_scheduler()->yield( context::active() );
 }
 
-boost::context::fiber
+boost::context::continuation
 context::suspend_with_cc() noexcept {
     context * prev = this;
     // context_initializer::active_ will point to `this`
     // prev will point to previous active context
     std::swap( context_initializer::active_, prev);
     // pass pointer to the context that resumes `this`
-    return std::move( c_).resume_with([prev](boost::context::fiber && c){
+    return c_.resume_with([prev](boost::context::continuation && c){
                 prev->c_ = std::move( c);
-                return boost::context::fiber{};
+                return boost::context::continuation{};
             });
 }
 
-boost::context::fiber
+boost::context::continuation
 context::terminate() noexcept {
     // protect for concurrent access
     std::unique_lock< detail::spinlock > lk{ splk_ };
@@ -311,7 +307,11 @@ context::set_fss_data( void const * vp,
             i->second.do_cleanup();
         }
         if ( nullptr != data) {
-            i->second = fss_data{ data, cleanup_fn };
+            fss_data_.insert(
+                    i,
+                    std::make_pair(
+                        key,
+                        fss_data{ data, cleanup_fn } ) );
         } else {
             fss_data_.erase( i);
         }

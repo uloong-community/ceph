@@ -9,7 +9,6 @@ import datetime
 import re
 import errno
 import random
-import traceback
 
 from teuthology.exceptions import CommandFailedError
 from teuthology import misc
@@ -25,30 +24,6 @@ log = logging.getLogger(__name__)
 DAEMON_WAIT_TIMEOUT = 120
 ROOT_INO = 1
 
-class FileLayout(object):
-    def __init__(self, pool=None, pool_namespace=None, stripe_unit=None, stripe_count=None, object_size=None):
-        self.pool = pool
-        self.pool_namespace = pool_namespace
-        self.stripe_unit = stripe_unit
-        self.stripe_count = stripe_count
-        self.object_size = object_size
-
-    @classmethod
-    def load_from_ceph(layout_str):
-        # TODO
-        pass
-
-    def items(self):
-        if self.pool is not None:
-            yield ("pool", self.pool)
-        if self.pool_namespace:
-            yield ("pool_namespace", self.pool_namespace)
-        if self.stripe_unit is not None:
-            yield ("stripe_unit", self.stripe_unit)
-        if self.stripe_count is not None:
-            yield ("stripe_count", self.stripe_count)
-        if self.object_size is not None:
-            yield ("object_size", self.stripe_size)
 
 class ObjectNotFound(Exception):
     def __init__(self, object_name):
@@ -132,7 +107,7 @@ class FSStatus(object):
         """
         fs = self.get_fsmap(fscid)
         for info in fs['mdsmap']['info'].values():
-            if info['rank'] >= 0 and info['state'] != 'up:standby-replay':
+            if info['rank'] >= 0:
                 yield info
 
     def get_rank(self, fscid, rank):
@@ -319,13 +294,16 @@ class MDSCluster(CephCluster):
         # mark cluster down for each fs to prevent churn during deletion
         status = self.status()
         for fs in status.get_filesystems():
-            self.mon_manager.raw_cluster_cmd("fs", "fail", str(fs['mdsmap']['fs_name']))
+            self.mon_manager.raw_cluster_cmd("fs", "set", fs['mdsmap']['fs_name'], "cluster_down", "true")
 
         # get a new copy as actives may have since changed
         status = self.status()
         for fs in status.get_filesystems():
             mdsmap = fs['mdsmap']
             metadata_pool = pool_id_name[mdsmap['metadata_pool']]
+
+            for gid in mdsmap['up'].values():
+                self.mon_manager.raw_cluster_cmd('mds', 'fail', gid.__str__())
 
             self.mon_manager.raw_cluster_cmd('fs', 'rm', mdsmap['fs_name'], '--yes-i-really-mean-it')
             self.mon_manager.raw_cluster_cmd('osd', 'pool', 'delete',
@@ -463,56 +441,15 @@ class Filesystem(MDSCluster):
             raise RuntimeError("cannot deactivate rank 0")
         self.mon_manager.raw_cluster_cmd("mds", "deactivate", "%d:%d" % (self.id, rank))
 
-    def reach_max_mds(self):
-        # Try to reach rank count == max_mds, up or down (UPGRADE SENSITIVE!)
-        status = self.getinfo()
-        mds_map = self.get_mds_map(status=status)
-        max_mds = mds_map['max_mds']
-
-        count = len(list(self.get_ranks(status=status)))
-        if count > max_mds:
-            try:
-                # deactivate mds in decending order
-                status = self.wait_for_daemons(status=status, skip_max_mds_check=True)
-                while count > max_mds:
-                    targets = sorted(self.get_ranks(status=status), key=lambda r: r['rank'], reverse=True)
-                    target = targets[0]
-                    log.info("deactivating rank %d" % target['rank'])
-                    self.deactivate(target['rank'])
-                    status = self.wait_for_daemons(skip_max_mds_check=True)
-                    count = len(list(self.get_ranks(status=status)))
-            except:
-                # In Mimic, deactivation is done automatically:
-                log.info("Error:\n{}".format(traceback.format_exc()))
-                status = self.wait_for_daemons()
-        else:
-            status = self.wait_for_daemons()
-
-        mds_map = self.get_mds_map(status=status)
-        assert(mds_map['max_mds'] == max_mds)
-        assert(mds_map['in'] == list(range(0, max_mds)))
-
-    def fail(self):
-        self.mon_manager.raw_cluster_cmd("fs", "fail", str(self.name))
-
     def set_var(self, var, *args):
         a = map(str, args)
         self.mon_manager.raw_cluster_cmd("fs", "set", self.name, var, *a)
 
-    def set_down(self, down=True):
-        self.set_var("down", str(down).lower())
-
-    def set_joinable(self, joinable=True):
-        self.set_var("joinable", str(joinable).lower())
-
     def set_max_mds(self, max_mds):
         self.set_var("max_mds", "%d" % max_mds)
 
-    def set_allow_standby_replay(self, yes):
-        self.set_var("allow_standby_replay", str(yes).lower())
-
-    def set_allow_new_snaps(self, yes):
-        self.set_var("allow_new_snaps", str(yes).lower(), '--yes-i-really-mean-it')
+    def set_allow_dirfrags(self, yes):
+        self.set_var("allow_dirfrags", str(yes).lower(), '--yes-i-really-mean-it')
 
     def get_pgs_per_fs_pool(self):
         """
@@ -563,10 +500,7 @@ class Filesystem(MDSCluster):
                     'osd', 'pool', 'create',
                     data_pool_name, pgs_per_fs_pool.__str__())
             self.mon_manager.raw_cluster_cmd('fs', 'new',
-                                             self.name,
-                                             self.metadata_pool_name,
-                                             data_pool_name,
-                                             "--force")
+                                             self.name, self.metadata_pool_name, data_pool_name)
         self.check_pool_application(self.metadata_pool_name)
         self.check_pool_application(data_pool_name)
         # Turn off spurious standby count warnings from modifying max_mds in tests.
@@ -632,16 +566,11 @@ class Filesystem(MDSCluster):
             status = self.status()
         return status.get_fsmap(self.id)['mdsmap']
 
-    def get_var(self, var, status=None):
-        return self.get_mds_map(status=status)[var]
+    def get_var(self, var):
+        return self.status().get_fsmap(self.id)['mdsmap'][var]
 
-    def set_dir_layout(self, mount, path, layout):
-        for name, value in layout.items():
-            mount.run_shell(args=["setfattr", "-n", "ceph.dir.layout."+name, "-v", str(value), path])
-
-    def add_data_pool(self, name, create=True):
-        if create:
-            self.mon_manager.raw_cluster_cmd('osd', 'pool', 'create', name, self.get_pgs_per_fs_pool().__str__())
+    def add_data_pool(self, name):
+        self.mon_manager.raw_cluster_cmd('osd', 'pool', 'create', name, self.get_pgs_per_fs_pool().__str__())
         self.mon_manager.raw_cluster_cmd('fs', 'add_data_pool', self.name, name)
         self.get_pool_names(refresh = True)
         for poolid, fs_name in self.data_pools.items():
@@ -711,7 +640,7 @@ class Filesystem(MDSCluster):
     def get_usage(self):
         return self._df()['stats']['total_used_bytes']
 
-    def are_daemons_healthy(self, status=None, skip_max_mds_check=False):
+    def are_daemons_healthy(self):
         """
         Return true if all daemons are in one of active, standby, standby-replay, and
         at least max_mds daemons are in 'active'.
@@ -723,13 +652,10 @@ class Filesystem(MDSCluster):
 
         :return:
         """
-        # First, check to see that processes haven't exited with an error code
-        for mds in self._ctx.daemons.iter_daemons_of_role('mds'):
-            mds.check_status()
 
         active_count = 0
         try:
-            mds_map = self.get_mds_map(status=status)
+            mds_map = self.get_mds_map()
         except CommandFailedError as cfe:
             # Old version, fall back to non-multi-fs commands
             if cfe.exitstatus == errno.EINVAL:
@@ -751,44 +677,37 @@ class Filesystem(MDSCluster):
             active_count, mds_map['max_mds']
         ))
 
-        if not skip_max_mds_check:
-            if active_count > mds_map['max_mds']:
-                log.info("are_daemons_healthy: number of actives is greater than max_mds: {0}".format(mds_map))
-                return False
-            elif active_count == mds_map['max_mds']:
-                # The MDSMap says these guys are active, but let's check they really are
-                for mds_id, mds_status in mds_map['info'].items():
-                    if mds_status['state'] == 'up:active':
-                        try:
-                            daemon_status = self.mds_asok(["status"], mds_id=mds_status['name'])
-                        except CommandFailedError as cfe:
-                            if cfe.exitstatus == errno.EINVAL:
-                                # Old version, can't do this check
-                                continue
-                            else:
-                                # MDS not even running
-                                return False
-
-                        if daemon_status['state'] != 'up:active':
-                            # MDS hasn't taken the latest map yet
+        if active_count >= mds_map['max_mds']:
+            # The MDSMap says these guys are active, but let's check they really are
+            for mds_id, mds_status in mds_map['info'].items():
+                if mds_status['state'] == 'up:active':
+                    try:
+                        daemon_status = self.mds_asok(["status"], mds_id=mds_status['name'])
+                    except CommandFailedError as cfe:
+                        if cfe.exitstatus == errno.EINVAL:
+                            # Old version, can't do this check
+                            continue
+                        else:
+                            # MDS not even running
                             return False
 
-                return True
-            else:
-                return False
-        else:
-            log.info("are_daemons_healthy: skipping max_mds check")
-            return True
+                    if daemon_status['state'] != 'up:active':
+                        # MDS hasn't taken the latest map yet
+                        return False
 
-    def get_daemon_names(self, state=None, status=None):
+            return True
+        else:
+            return False
+
+    def get_daemon_names(self, state=None):
         """
         Return MDS daemon names of those daemons in the given state
         :param state:
         :return:
         """
-        mdsmap = self.get_mds_map(status)
+        status = self.get_mds_map()
         result = []
-        for mds_status in sorted(mdsmap['info'].values(), lambda a, b: cmp(a['rank'], b['rank'])):
+        for mds_status in sorted(status['info'].values(), lambda a, b: cmp(a['rank'], b['rank'])):
             if mds_status['state'] == state or state is None:
                 result.append(mds_status['name'])
 
@@ -803,10 +722,10 @@ class Filesystem(MDSCluster):
         """
         return self.get_daemon_names("up:active")
 
-    def get_all_mds_rank(self, status=None):
-        mdsmap = self.get_mds_map(status)
+    def get_all_mds_rank(self):
+        status = self.get_mds_map()
         result = []
-        for mds_status in sorted(mdsmap['info'].values(), lambda a, b: cmp(a['rank'], b['rank'])):
+        for mds_status in sorted(status['info'].values(), lambda a, b: cmp(a['rank'], b['rank'])):
             if mds_status['rank'] != -1 and mds_status['state'] != 'up:standby-replay':
                 result.append(mds_status['rank'])
 
@@ -817,35 +736,10 @@ class Filesystem(MDSCluster):
             status = self.getinfo()
         return status.get_rank(self.id, rank)
 
-    def rank_restart(self, rank=0, status=None):
-        name = self.get_rank(rank=rank, status=status)['name']
-        self.mds_restart(mds_id=name)
-
-    def rank_signal(self, signal, rank=0, status=None):
-        name = self.get_rank(rank=rank, status=status)['name']
-        self.mds_signal(name, signal)
-
-    def rank_freeze(self, yes, rank=0):
-        self.mon_manager.raw_cluster_cmd("mds", "freeze", "{}:{}".format(self.id, rank), str(yes).lower())
-
-    def rank_fail(self, rank=0):
-        self.mon_manager.raw_cluster_cmd("mds", "fail", "{}:{}".format(self.id, rank))
-
     def get_ranks(self, status=None):
         if status is None:
             status = self.getinfo()
         return status.get_ranks(self.id)
-
-    def get_replays(self, status=None):
-        if status is None:
-            status = self.getinfo()
-        return status.get_replays(self.id)
-
-    def get_replay(self, rank=0, status=None):
-        for replay in self.get_replays(status=status):
-            if replay['rank'] == rank:
-                return replay
-        return None
 
     def get_rank_names(self, status=None):
         """
@@ -854,15 +748,15 @@ class Filesystem(MDSCluster):
         as well as active, but does not include standby or
         standby-replay.
         """
-        mdsmap = self.get_mds_map(status)
+        status = self.get_mds_map()
         result = []
-        for mds_status in sorted(mdsmap['info'].values(), lambda a, b: cmp(a['rank'], b['rank'])):
+        for mds_status in sorted(status['info'].values(), lambda a, b: cmp(a['rank'], b['rank'])):
             if mds_status['rank'] != -1 and mds_status['state'] != 'up:standby-replay':
                 result.append(mds_status['name'])
 
         return result
 
-    def wait_for_daemons(self, timeout=None, skip_max_mds_check=False, status=None):
+    def wait_for_daemons(self, timeout=None):
         """
         Wait until all daemons are healthy
         :return:
@@ -871,22 +765,16 @@ class Filesystem(MDSCluster):
         if timeout is None:
             timeout = DAEMON_WAIT_TIMEOUT
 
-        if status is None:
-            status = self.status()
-
         elapsed = 0
         while True:
-            if self.are_daemons_healthy(status=status, skip_max_mds_check=skip_max_mds_check):
-                return status
+            if self.are_daemons_healthy():
+                return
             else:
                 time.sleep(1)
                 elapsed += 1
 
             if elapsed > timeout:
-                log.info("status = {0}".format(status))
                 raise RuntimeError("Timed out waiting for MDS daemons to become healthy")
-
-            status = self.status()
 
     def get_lone_mds_id(self):
         """
@@ -980,10 +868,6 @@ class Filesystem(MDSCluster):
     def rank_asok(self, command, rank=0, status=None, timeout=None):
         info = self.get_rank(rank=rank, status=status)
         return self.json_asok(command, 'mds', info['name'], timeout=timeout)
-
-    def rank_tell(self, command, rank=0, status=None):
-        info = self.get_rank(rank=rank, status=status)
-        return json.loads(self.mon_manager.raw_cluster_cmd("tell", 'mds.{0}'.format(info['name']), *command))
 
     def read_cache(self, path, depth=None):
         cmd = ["dump", "tree", path]

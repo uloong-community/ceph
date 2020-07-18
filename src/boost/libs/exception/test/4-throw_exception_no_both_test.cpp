@@ -6,8 +6,11 @@
 #define BOOST_NO_EXCEPTIONS
 #define BOOST_EXCEPTION_DISABLE
 #include <boost/throw_exception.hpp>
+#include <boost/detail/lightweight_test.hpp>
 
 class my_exception: public std::exception { };
+
+bool called=false;
 
 namespace
 boost
@@ -15,7 +18,7 @@ boost
     void
     throw_exception( std::exception const & )
         {
-        exit(0);
+        called=true;
         }
     }
 
@@ -23,5 +26,6 @@ int
 main()
     {
     boost::throw_exception(my_exception());
-    return 1;
+    BOOST_TEST(called);
+    return boost::report_errors();
     }

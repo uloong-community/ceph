@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 
 fname=$1
 [ -z "$fname" ] && exit

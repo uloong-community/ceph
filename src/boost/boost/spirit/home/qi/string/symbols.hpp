@@ -24,8 +24,9 @@
 #include <boost/spirit/home/support/unused.hpp>
 #include <boost/spirit/home/support/string_traits.hpp>
 
-#include <boost/range/begin.hpp>
-#include <boost/range/end.hpp>
+#include <boost/fusion/include/at.hpp>
+#include <boost/range.hpp>
+#include <boost/type_traits/add_reference.hpp>
 #include <boost/shared_ptr.hpp>
 
 #if defined(BOOST_MSVC)
@@ -322,8 +323,9 @@ public:
 
             symbols& sym;
 
+        private:
             // silence MSVC warning C4512: assignment operator could not be generated
-            BOOST_DELETED_FUNCTION(adder& operator= (adder const&))
+            adder& operator= (adder const&);
         };
 
         struct remover
@@ -364,8 +366,9 @@ public:
 
             symbols& sym;
 
+        private:
             // silence MSVC warning C4512: assignment operator could not be generated
-            BOOST_DELETED_FUNCTION(remover& operator= (remover const&))
+            remover& operator= (remover const&);
         };
 
         adder add;

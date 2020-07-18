@@ -14,16 +14,11 @@
 #include "rgw_civetweb.h"
 #include "rgw_civetweb_log.h"
 #include "civetweb/civetweb.h"
+
 #include "rgw_auth_registry.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
-
-namespace rgw::dmclock {
-  class SyncScheduler;
-  class ClientConfig;
-  class SchedulerCtx;
-}
 
 class RGWFrontendConfig {
   std::string config;
@@ -34,7 +29,7 @@ class RGWFrontendConfig {
                    std::multimap<std::string, std::string>& config_map);
 
 public:
-  explicit RGWFrontendConfig(const std::string& config)
+  RGWFrontendConfig(const std::string& config)
     : config(config) {
   }
 
@@ -90,7 +85,7 @@ struct RGWMongooseEnv : public RGWProcessEnv {
   static constexpr bool prioritize_write = true;
   RWLock mutex;
 
-  explicit RGWMongooseEnv(const RGWProcessEnv &env)
+  RGWMongooseEnv(const RGWProcessEnv &env)
     : RGWProcessEnv(env),
       mutex("RGWCivetWebFrontend", false, true, prioritize_write) {
   }
@@ -102,9 +97,6 @@ class RGWCivetWebFrontend : public RGWFrontend {
   struct mg_context* ctx;
   RGWMongooseEnv env;
 
-  std::unique_ptr<rgw::dmclock::SyncScheduler> scheduler;
-  std::unique_ptr<rgw::dmclock::ClientConfig> client_config;
-
   void set_conf_default(std::multimap<std::string, std::string>& m,
                         const std::string& key,
 			const std::string& def_val) {
@@ -113,11 +105,13 @@ class RGWCivetWebFrontend : public RGWFrontend {
     }
   }
 
-  CephContext* cct() const { return env.store->ctx(); }
 public:
   RGWCivetWebFrontend(RGWProcessEnv& env,
-                      RGWFrontendConfig *conf,
-		      rgw::dmclock::SchedulerCtx& sched_ctx);
+                      RGWFrontendConfig* conf)
+    : conf(conf),
+      ctx(nullptr),
+      env(env) {
+  }
 
   int init() override {
     return 0;
@@ -169,7 +163,7 @@ public:
   }
 
   int run() override {
-    ceph_assert(pprocess); /* should have initialized by init() */
+    assert(pprocess); /* should have initialized by init() */
     thread = new RGWProcessControlThread(pprocess);
     thread->create("rgw_frontend");
     return 0;
@@ -200,7 +194,7 @@ public:
 
   int init() override {
     pprocess = new RGWFCGXProcess(g_ceph_context, &env,
-				  g_conf()->rgw_thread_pool_size, conf);
+				  g_conf->rgw_thread_pool_size, conf);
     return 0;
   }
 }; /* RGWFCGXFrontend */
@@ -212,7 +206,7 @@ public:
 
   int init() override {
     int num_threads;
-    conf->get_val("num_threads", g_conf()->rgw_thread_pool_size, &num_threads);
+    conf->get_val("num_threads", g_conf->rgw_thread_pool_size, &num_threads);
     RGWLoadGenProcess *pp = new RGWLoadGenProcess(g_ceph_context, &env,
 						  num_threads, conf);
 
@@ -252,11 +246,16 @@ public:
 class RGWFrontendPauser : public RGWRealmReloader::Pauser {
   std::list<RGWFrontend*> &frontends;
   RGWRealmReloader::Pauser* pauser;
+  rgw::auth::ImplicitTenants& implicit_tenants;
 
  public:
   RGWFrontendPauser(std::list<RGWFrontend*> &frontends,
+                    rgw::auth::ImplicitTenants& implicit_tenants,
                     RGWRealmReloader::Pauser* pauser = nullptr)
-    : frontends(frontends), pauser(pauser) {}
+    : frontends(frontends),
+      pauser(pauser),
+      implicit_tenants(implicit_tenants) {
+  }
 
   void pause() override {
     for (auto frontend : frontends)
@@ -268,7 +267,7 @@ class RGWFrontendPauser : public RGWRealmReloader::Pauser {
     /* Initialize the registry of auth strategies which will coordinate
      * the dynamic reconfiguration. */
     auto auth_registry = \
-      rgw::auth::StrategyRegistry::create(g_ceph_context, store);
+      rgw::auth::StrategyRegistry::create(g_ceph_context, implicit_tenants, store);
 
     for (auto frontend : frontends)
       frontend->unpause_with_new_config(store, auth_registry);

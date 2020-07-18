@@ -36,9 +36,7 @@
 #endif
 #ifdef BOOST_MSVC
 #  pragma warning(push)
-#if BOOST_MSVC < 1910
-#pragma warning(disable:4800)
-#endif
+#  pragma warning(disable: 4800)
 #endif
 
 namespace boost{
@@ -478,14 +476,12 @@ bool perl_matcher<BidiIterator, Allocator, traits>::match_word_boundary()
    }
    else
    {
-      if (m_match_flags & match_not_eow)
-         return false;
-      b = false;
+      b = (m_match_flags & match_not_eow) ? true : false;
    }
    if((position == backstop) && ((m_match_flags & match_prev_avail) == 0))
    {
       if(m_match_flags & match_not_bow)
-         return false;
+         b ^= true;
       else
          b ^= false;
    }

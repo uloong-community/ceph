@@ -3,15 +3,7 @@
 
 /*
  * Copyright (C) 2016 Red Hat Inc.
- *
- * Author: J. Eric Ivancich <ivancich@redhat.com>
- *
- * This is free software; you can redistribute it and/or modify it
- * under the terms of the GNU Lesser General Public License version
- * 2.1, as published by the Free Software Foundation.  See file
- * COPYING.
  */
-
 
 #include <iostream>
 #include <memory>
@@ -28,7 +20,7 @@ struct Elem {
   crimson::IndIntruHeapData heap_data;
   crimson::IndIntruHeapData heap_data_alt;
 
-  explicit Elem(int _data) : data(_data) { }
+  Elem(int _data) : data(_data) { }
 
   bool operator==(const Elem& other) {
     return data == other.data;

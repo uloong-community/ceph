@@ -14,12 +14,11 @@
 
 #pragma once
 
-// First because it includes Python.h
-#include "PyModule.h"
+// Python.h comes first because otherwise it clobbers ceph's assert
+#include "Python.h"
 
 #include <string>
 #include <map>
-#include <set>
 #include <memory>
 
 #include "common/LogClient.h"
@@ -27,23 +26,46 @@
 #include "ActivePyModules.h"
 #include "StandbyPyModules.h"
 
-class MgrSession;
+class PyModule
+{
+private:
+  const std::string module_name;
+  std::string get_site_packages();
+
+public:
+  SafeThreadState pMyThreadState;
+  PyObject *pClass = nullptr;
+  PyObject *pStandbyClass = nullptr;
+
+  PyModule(const std::string &module_name_)
+    : module_name(module_name_)
+  {
+  }
+
+  ~PyModule();
+
+  int load(PyThreadState *pMainThreadState);
+
+  std::string get_name() const {
+    return module_name;
+  }
+};
 
 /**
  * This class is responsible for setting up the python runtime environment
  * and importing the python modules.
  *
  * It is *not* responsible for constructing instances of their BaseMgrModule
- * subclasses: that is the job of ActiveMgrModule, which consumes the class
- * references that we load here.
+ * subclasses.
  */
 class PyModuleRegistry
 {
 private:
   mutable Mutex lock{"PyModuleRegistry::lock"};
+
   LogChannelRef clog;
 
-  std::map<std::string, PyModuleRef> modules;
+  std::map<std::string, std::unique_ptr<PyModule>> modules;
 
   std::unique_ptr<ActivePyModules> active_modules;
   std::unique_ptr<StandbyPyModules> standby_modules;
@@ -54,54 +76,43 @@ private:
   // before ClusterState exists.
   MgrMap mgr_map;
 
-  /**
-   * Discover python modules from local disk
-   */
-  std::set<std::string> probe_modules(const std::string &path) const;
-
-  PyModuleConfig module_config;
-
 public:
-  void handle_config(const std::string &k, const std::string &v);
-  void handle_config_notify();
+  static std::string config_prefix;
 
-  /**
-   * Get references to all modules (whether they have loaded and/or
-   * errored) or not.
-   */
-  std::list<PyModuleRef> get_modules() const
-  {
-    std::lock_guard l(lock);
-    std::list<PyModuleRef> modules_out;
-    for (const auto &i : modules) {
-      modules_out.push_back(i.second);
-    }
+  static void list_modules(std::set<std::string> *modules);
 
-    return modules_out;
-  }
-
-  explicit PyModuleRegistry(LogChannelRef clog_)
+  PyModuleRegistry(LogChannelRef clog_)
     : clog(clog_)
   {}
 
-  /**
-   * @return true if the mgrmap has changed such that the service needs restart
-   */
-  bool handle_mgr_map(const MgrMap &mgr_map_);
+  bool handle_mgr_map(const MgrMap &mgr_map_)
+  {
+    Mutex::Locker l(lock);
 
-  void init();
+    bool modules_changed = mgr_map_.modules != mgr_map.modules;
+    mgr_map = mgr_map_;
 
-  void upgrade_config(
-      MonClient *monc,
-      const std::map<std::string, std::string> &old_config);
+    if (standby_modules != nullptr) {
+      standby_modules->handle_mgr_map(mgr_map_);
+    }
+
+    return modules_changed;
+  }
+
+  bool is_initialized() const
+  {
+    return mgr_map.epoch > 0;
+  }
+
+  int init(const MgrMap &map);
 
   void active_start(
-                DaemonStateIndex &ds, ClusterState &cs,
-                const std::map<std::string, std::string> &kv_store,
-                MonClient &mc, LogChannelRef clog_, LogChannelRef audit_clog_,
-                Objecter &objecter_, Client &client_, Finisher &f,
-                DaemonServer &server);
-  void standby_start(MonClient &mc, Finisher &f);
+                PyModuleConfig &config_,
+                DaemonStateIndex &ds, ClusterState &cs, MonClient &mc,
+                LogChannelRef clog_, Objecter &objecter_, Client &client_,
+                Finisher &f);
+  void standby_start(
+      MonClient *monc);
 
   bool is_standby_running() const
   {
@@ -111,52 +122,13 @@ public:
   void active_shutdown();
   void shutdown();
 
-  std::vector<MonCommand> get_commands() const;
-  std::vector<ModuleCommand> get_py_commands() const;
-
-  /**
-   * Get the specified module. The module does not have to be
-   * loaded or runnable.
-   *
-   * Returns an empty reference if it does not exist.
-   */
-  PyModuleRef get_module(const std::string &module_name)
+  template<typename Callback, typename...Args>
+  void with_active_modules(Callback&& cb, Args&&...args) const
   {
-    std::lock_guard l(lock);
-    auto module_iter = modules.find(module_name);
-    if (module_iter == modules.end()) {
-        return {};
-    }
-    return module_iter->second;
-  }
+    Mutex::Locker l(lock);
+    assert(active_modules != nullptr);
 
-  /**
-   * Pass through command to the named module for execution.
-   *
-   * The command must exist in the COMMANDS reported by the module.  If it
-   * doesn't then this will abort.
-   *
-   * If ActivePyModules has not been instantiated yet then this will
-   * return EAGAIN.
-   */
-  int handle_command(
-    const ModuleCommand& module_command,
-    const MgrSession& session,
-    const cmdmap_t &cmdmap,
-    const bufferlist &inbuf,
-    std::stringstream *ds,
-    std::stringstream *ss);
-
-  /**
-   * Pass through health checks reported by modules, and report any
-   * modules that have failed (i.e. unhandled exceptions in serve())
-   */
-  void get_health_checks(health_check_map_t *checks);
-
-  void get_progress_events(map<std::string,ProgressEvent> *events) {
-    if (active_modules) {
-      active_modules->get_progress_events(events);
-    }
+    std::forward<Callback>(cb)(*active_modules, std::forward<Args>(args)...);
   }
 
   // FIXME: breaking interface so that I don't have to go rewrite all
@@ -177,9 +149,24 @@ public:
     }
   }
 
+  std::vector<MonCommand> get_commands() const
+  {
+    assert(active_modules);
+    return active_modules->get_commands();
+  }
+  std::vector<ModuleCommand> get_py_commands() const
+  {
+    assert(active_modules);
+    return active_modules->get_py_commands();
+  }
+  void get_health_checks(health_check_map_t *checks)
+  {
+    assert(active_modules);
+    active_modules->get_health_checks(checks);
+  }
   std::map<std::string, std::string> get_services() const
   {
-    ceph_assert(active_modules);
+    assert(active_modules);
     return active_modules->get_services();
   }
   // <<< (end of ActivePyModules cheeky call-throughs)

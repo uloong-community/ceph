@@ -5,11 +5,10 @@
 // Copyright (c) 2009-2017 Mateusz Loskot, London, UK.
 // Copyright (c) 2014-2017 Adam Wulkiewicz, Lodz, Poland.
 
-// This file was modified by Oracle on 2015, 2018, 2019.
-// Modifications copyright (c) 2015-2019, Oracle and/or its affiliates.
+// This file was modified by Oracle on 2015.
+// Modifications copyright (c) 2015-2017, Oracle and/or its affiliates.
 
 // Contributed and/or modified by Menelaos Karavelas, on behalf of Oracle
-// Contributed and/or modified by Adam Wulkiewicz, on behalf of Oracle
 
 // Parts of Boost.Geometry are redesigned from Geodan's Geographic Library
 // (geolib/GGL), copyright (c) 1995-2010 Geodan, Amsterdam, the Netherlands.
@@ -45,8 +44,6 @@
 #include <boost/geometry/geometries/ring.hpp>
 
 #include <boost/geometry/io/wkt/detail/prefix.hpp>
-
-#include <boost/geometry/util/condition.hpp>
 
 
 namespace boost { namespace geometry
@@ -162,10 +159,10 @@ struct wkt_range
         }
 
         // optionally, close range to ring by repeating the first point
-        if (BOOST_GEOMETRY_CONDITION(ForceClosurePossible)
+        if (ForceClosurePossible
             && force_closure
             && boost::size(range) > 1
-            && wkt_range::disjoint(*begin, *(end - 1)))
+            && detail::disjoint::disjoint_point_point(*begin, *(end - 1)))
         {
             os << ",";
             stream_type::apply(os, *begin);
@@ -177,17 +174,6 @@ struct wkt_range
 
 private:
     typedef typename boost::range_value<Range>::type point_type;
-
-    static inline bool disjoint(point_type const& p1, point_type const& p2)
-    {
-        // TODO: pass strategy
-        typedef typename strategy::disjoint::services::default_strategy
-            <
-                point_type, point_type
-            >::type strategy_type;
-
-        return detail::disjoint::disjoint_point_point(p1, p2, strategy_type());
-    }
 };
 
 /*!

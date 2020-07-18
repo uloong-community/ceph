@@ -16,7 +16,6 @@
 #include <boost/config.hpp>
 #include <boost/array.hpp>
 #include <boost/type_traits/is_floating_point.hpp>
-#include <boost/type_traits/is_fundamental.hpp>
 
 #include "table_type.hpp"
 // Copy of i:\modular-boost\libs\math\test\table_type.hpp
@@ -131,6 +130,8 @@ std::vector<std::string> names; // short name.
 
 uintmax_t iters; // Global as iterations is not returned by rooting function.
 
+const int convert = 1000; // convert nanoseconds to microseconds (assuming this is resolution).
+
 const int count = 1000000; // Number of iterations to average.
  
 struct root_info
@@ -220,6 +221,7 @@ T cbrt_noderiv(T x)
   const boost::uintmax_t maxit = 50; // Limit to maximum iterations.
   boost::uintmax_t it = maxit; // Initally our chosen max iterations, but updated with actual.
   bool is_rising = true; // So if result if guess^3 is too low, then try increasing guess.
+  int digits = std::numeric_limits<T>::digits; // Maximum possible binary digits accuracy for type T.
   // Some fraction of digits is used to control how accurate to try to make the result.
   int get_digits = static_cast<int>(std::numeric_limits<T>::digits - 2);
 
@@ -266,6 +268,7 @@ T cbrt_deriv(T x)
      guess = boost::math::cbrt(static_cast<double>(x));
   T min = guess / 2; // Minimum possible value is half our guess.
   T max = 2 * guess; // Maximum possible value is twice our guess.
+  const int digits = std::numeric_limits<T>::digits; // Maximum possible binary digits accuracy for type T.
   int get_digits = static_cast<int>(std::numeric_limits<T>::digits * 0.6);
   const boost::uintmax_t maxit = 20;
   boost::uintmax_t it = maxit;
@@ -310,6 +313,7 @@ T cbrt_2deriv(T x)
      guess = boost::math::cbrt(static_cast<double>(x));
   T min = guess / 2; // Minimum possible value is half our guess.
   T max = 2 * guess; // Maximum possible value is twice our guess.
+  const int digits = std::numeric_limits<T>::digits; // Maximum possible binary digits accuracy for type T.
   // digits used to control how accurate to try to make the result.
   int get_digits = static_cast<int>(std::numeric_limits<T>::digits * 0.4);
   boost::uintmax_t maxit = 20;
@@ -337,6 +341,7 @@ T cbrt_2deriv_s(T x)
      guess = boost::math::cbrt(static_cast<double>(x));
   T min = guess / 2; // Minimum possible value is half our guess.
   T max = 2 * guess; // Maximum possible value is twice our guess.
+  const int digits = std::numeric_limits<T>::digits; // Maximum possible binary digits accuracy for type T.
   // digits used to control how accurate to try to make the result.
   int get_digits = static_cast<int>(std::numeric_limits<T>::digits * 0.4);
   const boost::uintmax_t maxit = 20;
@@ -445,6 +450,7 @@ int test_root(cpp_bin_float_100 big_value, cpp_bin_float_100 answer, const char*
       sum += result;
     }
     now = ti.elapsed();
+    boost:int_least64_t n = now.user;
 
     long time = static_cast<long>(now.user/1000); // convert nanoseconds to microseconds (assuming this is resolution).
     root_infos[type_no].times.push_back(time); // CPU time taken.
@@ -566,11 +572,12 @@ int test_root(cpp_bin_float_100 big_value, cpp_bin_float_100 answer, const char*
 void table_root_info(cpp_bin_float_100 full_value, cpp_bin_float_100 full_answer)
 {
    // Fill the elements. 
-  test_root<float>(full_value, full_answer, "float");
-  test_root<double>(full_value, full_answer, "double");
-  test_root<long double>(full_value, full_answer, "long double");
-  test_root<cpp_bin_float_50>(full_value, full_answer, "cpp_bin_float_50");
-  //test_root<cpp_bin_float_100>(full_value, full_answer, "cpp_bin_float_100");
+  int type_count = 0;
+  type_count = test_root<float>(full_value, full_answer, "float");
+  type_count = test_root<double>(full_value, full_answer, "double");
+  type_count = test_root<long double>(full_value, full_answer, "long double");
+  type_count = test_root<cpp_bin_float_50>(full_value, full_answer, "cpp_bin_float_50");
+  //type_count = test_root<cpp_bin_float_100>(full_value, full_answer, "cpp_bin_float_100");
 
   std::cout << root_infos.size() << " floating-point types tested:" << std::endl;
 #ifndef NDEBUG
@@ -598,9 +605,10 @@ void table_root_info(cpp_bin_float_100 full_value, cpp_bin_float_100 full_answer
 
     // Header row.
     std::cout << "Algorithm         " << "Iterations  " << "Times  " << "Norm_times  " << "Distance" << std::endl;
+    std::vector<std::string>::iterator al_iter = algo_names.begin();
 
     // Row for all algorithms.
-    for (unsigned algo = 0; algo != algo_names.size(); algo++)
+    for (int algo = 0; algo != algo_names.size(); algo++)
     { 
       std::cout
         << std::left << std::setw(20) << algo_names[algo] << "  "
@@ -638,7 +646,7 @@ void table_root_info(cpp_bin_float_100 full_value, cpp_bin_float_100 full_answer
   fout << "]" << std::endl;
 
   // Row for all algorithms.
-  for (size_t algo = 0; algo != algo_names.size(); algo++)
+  for (int algo = 0; algo != algo_names.size(); algo++)
   {
     fout << "[[" << std::left << std::setw(9) << algo_names[algo] << "]";
     for (size_t tp = 0; tp != root_infos.size(); tp++)
@@ -728,7 +736,7 @@ int main()
 
     return boost::exit_success;
   }
-  catch (std::exception const& ex)
+  catch (std::exception ex)
   {
     std::cout << "exception thrown: " << ex.what() << std::endl;
     return boost::exit_failure;

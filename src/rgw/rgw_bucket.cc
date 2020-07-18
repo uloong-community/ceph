@@ -12,9 +12,9 @@
 
 #include "common/errno.h"
 #include "common/ceph_json.h"
+#include "common/backport14.h"
 #include "include/scope_guard.h"
 #include "rgw_rados.h"
-#include "rgw_zone.h"
 #include "rgw_acl.h"
 #include "rgw_acl_s3.h"
 
@@ -24,14 +24,10 @@
 #include "rgw_string.h"
 #include "rgw_multi.h"
 
-#include "services/svc_zone.h"
-#include "services/svc_sys_obj.h"
-
 #include "include/rados/librados.hpp"
 // until everything is moved from rgw_common
 #include "rgw_common.h"
 #include "rgw_reshard.h"
-#include "rgw_lc.h"
 #include "cls/user/cls_user_types.h"
 
 #define dout_context g_ceph_context
@@ -39,11 +35,12 @@
 
 #define BUCKET_TAG_TIMEOUT 30
 
+using namespace std;
 
 static RGWMetadataHandler *bucket_meta_handler = NULL;
 static RGWMetadataHandler *bucket_instance_meta_handler = NULL;
 
-// define as static when RGWBucket implementation completes
+// define as static when RGWBucket implementation compete
 void rgw_get_buckets_obj(const rgw_user& user_id, string& buckets_obj_id)
 {
   buckets_obj_id = user_id.to_str();
@@ -112,7 +109,7 @@ int rgw_read_user_buckets(RGWRados * store,
   buckets.clear();
   std::string buckets_obj_id;
   rgw_get_buckets_obj(user_id, buckets_obj_id);
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_uid_pool, buckets_obj_id);
+  rgw_raw_obj obj(store->get_zone_params().user_uid_pool, buckets_obj_id);
 
   bool truncated = false;
   string m = marker;
@@ -160,7 +157,7 @@ int rgw_bucket_sync_user_stats(RGWRados *store, const rgw_user& user_id, const R
 {
   string buckets_obj_id;
   rgw_get_buckets_obj(user_id, buckets_obj_id);
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_uid_pool, buckets_obj_id);
+  rgw_raw_obj obj(store->get_zone_params().user_uid_pool, buckets_obj_id);
 
   return store->cls_user_sync_bucket_stats(obj, bucket_info);
 }
@@ -168,7 +165,7 @@ int rgw_bucket_sync_user_stats(RGWRados *store, const rgw_user& user_id, const R
 int rgw_bucket_sync_user_stats(RGWRados *store, const string& tenant_name, const string& bucket_name)
 {
   RGWBucketInfo bucket_info;
-  RGWSysObjectCtx obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
   int ret = store->get_bucket_info(obj_ctx, tenant_name, bucket_name, bucket_info, NULL);
   if (ret < 0) {
     ldout(store->ctx(), 0) << "ERROR: could not fetch bucket info: ret=" << ret << dendl;
@@ -207,7 +204,7 @@ int rgw_link_bucket(RGWRados* const store,
     new_bucket.creation_time = creation_time;
 
   map<string, bufferlist> attrs;
-  RGWSysObjectCtx obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   if (update_entrypoint) {
     ret = store->get_bucket_entrypoint_info(obj_ctx, tenant_name, bucket_name, ep, &ot, NULL, &attrs);
@@ -220,7 +217,7 @@ int rgw_link_bucket(RGWRados* const store,
   string buckets_obj_id;
   rgw_get_buckets_obj(user_id, buckets_obj_id);
 
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_uid_pool, buckets_obj_id);
+  rgw_raw_obj obj(store->get_zone_params().user_uid_pool, buckets_obj_id);
   ret = store->cls_user_add_bucket(obj, new_bucket);
   if (ret < 0) {
     ldout(store->ctx(), 0) << "ERROR: error adding bucket to directory: "
@@ -257,7 +254,7 @@ int rgw_unlink_bucket(RGWRados *store, const rgw_user& user_id, const string& te
 
   cls_user_bucket bucket;
   bucket.name = bucket_name;
-  rgw_raw_obj obj(store->svc.zone->get_zone_params().user_uid_pool, buckets_obj_id);
+  rgw_raw_obj obj(store->get_zone_params().user_uid_pool, buckets_obj_id);
   ret = store->cls_user_remove_bucket(obj, bucket);
   if (ret < 0) {
     ldout(store->ctx(), 0) << "ERROR: error removing bucket from directory: "
@@ -270,7 +267,7 @@ int rgw_unlink_bucket(RGWRados *store, const rgw_user& user_id, const string& te
   RGWBucketEntryPoint ep;
   RGWObjVersionTracker ot;
   map<string, bufferlist> attrs;
-  RGWSysObjectCtx obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
   ret = store->get_bucket_entrypoint_info(obj_ctx, tenant_name, bucket_name, ep, &ot, NULL, &attrs);
   if (ret == -ENOENT)
     return 0;
@@ -414,7 +411,7 @@ int rgw_bucket_set_attrs(RGWRados *store, RGWBucketInfo& bucket_info,
 
   if (!bucket_info.has_instance_obj) {
     /* an old bucket object, need to convert it */
-    RGWSysObjectCtx obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
     int ret = store->convert_old_bucket_info(obj_ctx, bucket.tenant, bucket.name);
     if (ret < 0) {
       ldout(store->ctx(), 0) << "ERROR: failed converting old bucket info: " << ret << dendl;
@@ -426,7 +423,7 @@ int rgw_bucket_set_attrs(RGWRados *store, RGWBucketInfo& bucket_info,
   string key = bucket.get_key();
   bufferlist bl;
 
-  encode(bucket_info, bl);
+  ::encode(bucket_info, bl);
 
   return rgw_bucket_instance_store_info(store, key, bl, false, &attrs, objv_tracker, real_time());
 }
@@ -471,7 +468,7 @@ void check_bad_user_bucket_mapping(RGWRados *store, const rgw_user& user_id,
 
       RGWBucketInfo bucket_info;
       real_time mtime;
-      RGWSysObjectCtx obj_ctx = store->svc.sysobj->init_obj_ctx();
+      RGWObjectCtx obj_ctx(store);
       int r = store->get_bucket_info(obj_ctx, user_id.tenant, bucket.name, bucket_info, &mtime);
       if (r < 0) {
         ldout(store->ctx(), 0) << "could not get bucket info for bucket=" << bucket << dendl;
@@ -505,7 +502,7 @@ static bool bucket_object_check_filter(const string& oid)
   return rgw_obj_key::oid_to_key_in_ns(oid, &key, ns);
 }
 
-int rgw_remove_object(RGWRados *store, const RGWBucketInfo& bucket_info, const rgw_bucket& bucket, rgw_obj_key& key)
+int rgw_remove_object(RGWRados *store, RGWBucketInfo& bucket_info, rgw_bucket& bucket, rgw_obj_key& key)
 {
   RGWObjectCtx rctx(store);
 
@@ -525,7 +522,7 @@ int rgw_remove_bucket(RGWRados *store, rgw_bucket& bucket, bool delete_children)
   std::vector<rgw_bucket_dir_entry> objs;
   map<string, bool> common_prefixes;
   RGWBucketInfo info;
-  RGWSysObjectCtx obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   string bucket_ver, master_ver;
 
@@ -630,12 +627,11 @@ int rgw_remove_bucket_bypass_gc(RGWRados *store, rgw_bucket& bucket,
   map<string, bool> common_prefixes;
   RGWBucketInfo info;
   RGWObjectCtx obj_ctx(store);
-  RGWSysObjectCtx sysobj_ctx = store->svc.sysobj->init_obj_ctx();
   CephContext *cct = store->ctx();
 
   string bucket_ver, master_ver;
 
-  ret = store->get_bucket_info(sysobj_ctx, bucket.tenant, bucket.name, info, NULL);
+  ret = store->get_bucket_info(obj_ctx, bucket.tenant, bucket.name, info, NULL);
   if (ret < 0)
     return ret;
 
@@ -729,7 +725,6 @@ int rgw_remove_bucket_bypass_gc(RGWRados *store, rgw_bucket& bucket,
         }
         max_aio = concurrent_max;
       }
-      obj_ctx.invalidate(obj);
     } // for all RGW objects
   }
 
@@ -791,7 +786,7 @@ int RGWBucket::init(RGWRados *storage, RGWBucketAdminOpState& op_state)
   tenant = user_id.tenant;
   bucket_name = op_state.get_bucket_name();
   RGWUserBuckets user_buckets;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   if (bucket_name.empty() && user_id.empty())
     return -EINVAL;
@@ -834,20 +829,21 @@ int RGWBucket::link(RGWBucketAdminOpState& op_state, std::string *err_msg)
   std::string display_name = op_state.get_user_display_name();
   rgw_bucket bucket = op_state.get_bucket();
 
-  const rgw_pool& root_pool = store->svc.zone->get_zone_params().domain_root;
-  std::string bucket_entry;
-  rgw_make_bucket_entry_name(tenant, bucket_name, bucket_entry);
-  rgw_raw_obj obj(root_pool, bucket_entry);
+  const rgw_pool& root_pool = store->get_zone_params().domain_root;
+  rgw_raw_obj obj(root_pool, bucket.name);
   RGWObjVersionTracker objv_tracker;
 
   map<string, bufferlist> attrs;
   RGWBucketInfo bucket_info;
 
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  int r = store->get_bucket_instance_info(obj_ctx, bucket, bucket_info, NULL, &attrs);
+  string key = bucket.name + ":" + bucket_id;
+  RGWObjectCtx obj_ctx(store);
+  int r = store->get_bucket_instance_info(obj_ctx, key, bucket_info, NULL, &attrs);
   if (r < 0) {
     return r;
   }
+
+  rgw_user user_id = op_state.get_user_id();
 
   map<string, bufferlist>::iterator aiter = attrs.find(RGW_ATTR_ACL);
   if (aiter != attrs.end()) {
@@ -855,8 +851,8 @@ int RGWBucket::link(RGWBucketAdminOpState& op_state, std::string *err_msg)
     RGWAccessControlPolicy policy;
     ACLOwner owner;
     try {
-     auto iter = aclbl.cbegin();
-     decode(policy, iter);
+     bufferlist::iterator iter = aclbl.begin();
+     ::decode(policy, iter);
      owner = policy.get_owner();
     } catch (buffer::error& err) {
       set_err_msg(err_msg, "couldn't decode policy");
@@ -886,10 +882,7 @@ int RGWBucket::link(RGWBucketAdminOpState& op_state, std::string *err_msg)
     aclbl.clear();
     policy.encode(aclbl);
 
-    auto sysobj = obj_ctx.get_obj(obj);
-    r = sysobj.wop()
-              .set_objv_tracker(&objv_tracker)
-              .write_attr(RGW_ATTR_ACL, aclbl);
+    r = store->system_obj_set_attr(NULL, obj, RGW_ATTR_ACL, aclbl, &objv_tracker);
     if (r < 0) {
       return r;
     }
@@ -899,12 +892,9 @@ int RGWBucket::link(RGWBucketAdminOpState& op_state, std::string *err_msg)
     aclbl.clear();
     policy_instance.encode(aclbl);
 
-    rgw_raw_obj obj_bucket_instance;
-    store->get_bucket_instance_obj(bucket, obj_bucket_instance);
-    auto inst_sysobj = obj_ctx.get_obj(obj_bucket_instance);
-    r = inst_sysobj.wop()
-                   .set_objv_tracker(&objv_tracker)
-                   .write_attr(RGW_ATTR_ACL, aclbl);
+    string oid_bucket_instance = RGW_BUCKET_INSTANCE_MD_PREFIX + key;
+    rgw_raw_obj obj_bucket_instance(root_pool, oid_bucket_instance);
+    r = store->system_obj_set_attr(NULL, obj_bucket_instance, RGW_ATTR_ACL, aclbl, &objv_tracker);
     if (r < 0) {
       return r;
     }
@@ -941,7 +931,7 @@ int RGWBucket::set_quota(RGWBucketAdminOpState& op_state, std::string *err_msg)
   rgw_bucket bucket = op_state.get_bucket();
   RGWBucketInfo bucket_info;
   map<string, bufferlist> attrs;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
   int r = store->get_bucket_info(obj_ctx, bucket.tenant, bucket.name, bucket_info, NULL, &attrs);
   if (r < 0) {
     set_err_msg(err_msg, "could not get bucket info for bucket=" + bucket.name + ": " + cpp_strerror(-r));
@@ -1051,7 +1041,7 @@ int RGWBucket::check_bad_index_multipart(RGWBucketAdminOpState& op_state,
   map<rgw_obj_index_key, string> all_objs;
 
   RGWBucketInfo bucket_info;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
   int r = store->get_bucket_instance_info(obj_ctx, bucket, bucket_info, nullptr, nullptr);
   if (r < 0) {
     ldout(store->ctx(), 0) << "ERROR: " << __func__ << "(): get_bucket_instance_info(bucket=" << bucket << ") returned r=" << r << dendl;
@@ -1151,6 +1141,8 @@ int RGWBucket::check_object_index(RGWBucketAdminOpState& op_state,
 
   bool fix_index = op_state.will_fix_index();
 
+  rgw_bucket bucket = op_state.get_bucket();
+
   if (!fix_index) {
     set_err_msg(err_msg, "check-objects flag requires fix index enabled");
     return -EINVAL;
@@ -1194,6 +1186,7 @@ int RGWBucket::check_index(RGWBucketAdminOpState& op_state,
         map<RGWObjCategory, RGWStorageStats>& calculated_stats,
         std::string *err_msg)
 {
+  rgw_bucket bucket = op_state.get_bucket();
   bool fix_index = op_state.will_fix_index();
 
   int r = store->bucket_check_index(bucket_info, &existing_stats, &calculated_stats);
@@ -1213,37 +1206,42 @@ int RGWBucket::check_index(RGWBucketAdminOpState& op_state,
   return 0;
 }
 
+
 int RGWBucket::policy_bl_to_stream(bufferlist& bl, ostream& o)
 {
   RGWAccessControlPolicy_S3 policy(g_ceph_context);
-  int ret = decode_bl(bl, policy);
-  if (ret < 0) {
-    ldout(store->ctx(),0) << "failed to decode RGWAccessControlPolicy" << dendl;
+  bufferlist::iterator iter = bl.begin();
+  try {
+    policy.decode(iter);
+  } catch (buffer::error& err) {
+    dout(0) << "ERROR: caught buffer::error, could not decode policy" << dendl;
+    return -EIO;
   }
   policy.to_xml(o);
   return 0;
 }
 
-int rgw_object_get_attr(RGWRados* store, const RGWBucketInfo& bucket_info,
-			const rgw_obj& obj, const char* attr_name,
-			bufferlist& out_bl)
+static int policy_decode(RGWRados *store, bufferlist& bl, RGWAccessControlPolicy& policy)
 {
-  RGWObjectCtx obj_ctx(store);
-  RGWRados::Object op_target(store, bucket_info, obj_ctx, obj);
-  RGWRados::Object::Read rop(&op_target);
-
-  return rop.get_attr(attr_name, out_bl);
+  bufferlist::iterator iter = bl.begin();
+  try {
+    policy.decode(iter);
+  } catch (buffer::error& err) {
+    ldout(store->ctx(), 0) << "ERROR: caught buffer::error, could not decode policy" << dendl;
+    return -EIO;
+  }
+  return 0;
 }
 
 int RGWBucket::get_policy(RGWBucketAdminOpState& op_state, RGWAccessControlPolicy& policy)
 {
   std::string object_name = op_state.get_object_name();
   rgw_bucket bucket = op_state.get_bucket();
-  auto sysobj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   RGWBucketInfo bucket_info;
   map<string, bufferlist> attrs;
-  int ret = store->get_bucket_info(sysobj_ctx, bucket.tenant, bucket.name, bucket_info, NULL, &attrs);
+  int ret = store->get_bucket_info(obj_ctx, bucket.tenant, bucket.name, bucket_info, NULL, &attrs);
   if (ret < 0) {
     return ret;
   }
@@ -1252,16 +1250,14 @@ int RGWBucket::get_policy(RGWBucketAdminOpState& op_state, RGWAccessControlPolic
     bufferlist bl;
     rgw_obj obj(bucket, object_name);
 
-    ret = rgw_object_get_attr(store, bucket_info, obj, RGW_ATTR_ACL, bl);
-    if (ret < 0){
-      return ret;
-    }
+    RGWRados::Object op_target(store, bucket_info, obj_ctx, obj);
+    RGWRados::Object::Read rop(&op_target);
 
-    ret = decode_bl(bl, policy);
-    if (ret < 0) {
-      ldout(store->ctx(),0) << "failed to decode RGWAccessControlPolicy" << dendl;
-    }
-    return ret;
+    int ret = rop.get_attr(RGW_ATTR_ACL, bl);
+    if (ret < 0)
+      return ret;
+
+    return policy_decode(store, bl, policy);
   }
 
   map<string, bufferlist>::iterator aiter = attrs.find(RGW_ATTR_ACL);
@@ -1269,12 +1265,7 @@ int RGWBucket::get_policy(RGWBucketAdminOpState& op_state, RGWAccessControlPolic
     return -ENOENT;
   }
 
-  ret = decode_bl(aiter->second, policy);
-  if (ret < 0) {
-    ldout(store->ctx(),0) << "failed to decode RGWAccessControlPolicy" << dendl;
-  }
-
-  return ret;
+  return policy_decode(store, aiter->second, policy);
 }
 
 
@@ -1425,7 +1416,7 @@ static int bucket_stats(RGWRados *store, const std::string& tenant_name, std::st
   map<RGWObjCategory, RGWStorageStats> stats;
 
   real_time mtime;
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
   int r = store->get_bucket_info(obj_ctx, tenant_name, bucket_name, bucket_info, &mtime);
   if (r < 0)
     return r;
@@ -1444,10 +1435,8 @@ static int bucket_stats(RGWRados *store, const std::string& tenant_name, std::st
 
   formatter->open_object_section("stats");
   formatter->dump_string("bucket", bucket.name);
-  formatter->dump_int("num_shards", bucket_info.num_shards);
-  formatter->dump_string("tenant", bucket.tenant);
   formatter->dump_string("zonegroup", bucket_info.zonegroup);
-  formatter->dump_string("placement_rule", bucket_info.placement_rule.to_str());
+  formatter->dump_string("placement_rule", bucket_info.placement_rule);
   ::encode_json("explicit_placement", bucket.explicit_placement, formatter);
   formatter->dump_string("id", bucket.bucket_id);
   formatter->dump_string("marker", bucket.marker);
@@ -1455,7 +1444,7 @@ static int bucket_stats(RGWRados *store, const std::string& tenant_name, std::st
   ::encode_json("owner", bucket_info.owner, formatter);
   formatter->dump_string("ver", bucket_ver);
   formatter->dump_string("master_ver", master_ver);
-  ut.gmtime(formatter->dump_stream("mtime"));
+  formatter->dump_stream("mtime") << ut;
   formatter->dump_string("max_marker", max_marker);
   dump_bucket_usage(stats, formatter);
   encode_json("bucket_quota", bucket_info.quota, formatter);
@@ -1513,7 +1502,7 @@ int RGWBucketAdminOp::limit_check(RGWRados *store,
 
 	/* need info for num_shards */
 	RGWBucketInfo info;
-	auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+	RGWObjectCtx obj_ctx(store);
 
 	marker = bucket.name; /* Casey's location for marker update,
 			       * as we may now not reach the end of
@@ -1589,8 +1578,17 @@ int RGWBucketAdminOp::limit_check(RGWRados *store,
 int RGWBucketAdminOp::info(RGWRados *store, RGWBucketAdminOpState& op_state,
                   RGWFormatterFlusher& flusher)
 {
-  int ret = 0;
+  RGWBucket bucket;
+  int ret;
+
   string bucket_name = op_state.get_bucket_name();
+
+  if (!bucket_name.empty()) {
+    ret = bucket.init(store, op_state);
+    if (ret < 0)
+      return ret;
+  }
+
   Formatter *formatter = flusher.get_formatter();
   flusher.start(0);
 
@@ -1618,11 +1616,7 @@ int RGWBucketAdminOp::info(RGWRados *store, RGWBucketAdminOpState& op_state,
       map<string, RGWBucketEnt>::iterator iter;
 
       for (iter = m.begin(); iter != m.end(); ++iter) {
-        std::string obj_name = iter->first;
-        if (!bucket_name.empty() && bucket_name != obj_name) {
-          continue;
-        }
-
+        std::string  obj_name = iter->first;
         if (show_stats)
           bucket_stats(store, user_id.tenant, obj_name, formatter);
         else
@@ -1636,26 +1630,18 @@ int RGWBucketAdminOp::info(RGWRados *store, RGWBucketAdminOpState& op_state,
 
     formatter->close_section();
   } else if (!bucket_name.empty()) {
-    ret = bucket_stats(store, user_id.tenant, bucket_name, formatter);
-    if (ret < 0) {
-      return ret;
-    }
+    bucket_stats(store, user_id.tenant, bucket_name, formatter);
   } else {
-    void *handle = nullptr;
-    bool truncated = true;
+    RGWAccessHandle handle;
 
     formatter->open_array_section("buckets");
-    ret = store->meta_mgr->list_keys_init("bucket", &handle);
-    while (ret == 0 && truncated) {
-      std::list<std::string> buckets;
-      const int max_keys = 1000;
-      ret = store->meta_mgr->list_keys_next(handle, max_keys, buckets,
-                                            &truncated);
-      for (auto& bucket_name : buckets) {
+    if (store->list_buckets_init(&handle) >= 0) {
+      rgw_bucket_dir_entry obj;
+      while (store->list_buckets_next(obj, &handle) >= 0) {
         if (show_stats)
-          bucket_stats(store, user_id.tenant, bucket_name, formatter);
+          bucket_stats(store, user_id.tenant, obj.key.name, formatter);
         else
-          formatter->dump_string("bucket", bucket_name);
+          formatter->dump_string("bucket", obj.key.name);
       }
     }
 
@@ -1699,7 +1685,9 @@ static int purge_bucket_instance(RGWRados *store, const RGWBucketInfo& bucket_in
   return 0;
 }
 
-inline auto split_tenant(const std::string& bucket_name){
+inline auto split_tenant(const std::string& bucket_name) ->
+  std::pair<std::string,std::string>
+{
   auto p = bucket_name.find('/');
   if(p != std::string::npos) {
     return std::make_pair(bucket_name.substr(0,p), bucket_name.substr(p+1));
@@ -1713,7 +1701,7 @@ void get_stale_instances(RGWRados *store, const std::string& bucket_name,
                          bucket_instance_ls& stale_instances)
 {
 
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+  RGWObjectCtx obj_ctx(store);
 
   bucket_instance_ls other_instances;
 // first iterate over the entries, and pick up the done buckets; these
@@ -1737,7 +1725,8 @@ void get_stale_instances(RGWRados *store, const std::string& bucket_name,
 
   // Read the cur bucket info, if the bucket doesn't exist we can simply return
   // all the instances
-  auto [tenant, bucket] = split_tenant(bucket_name);
+  std::string tenant,bucket;
+  std::tie(tenant, bucket) = split_tenant(bucket_name);
   RGWBucketInfo cur_bucket_info;
   int r = store->get_bucket_info(obj_ctx, tenant, bucket, cur_bucket_info, nullptr);
   if (r < 0) {
@@ -1881,183 +1870,6 @@ int RGWBucketAdminOp::clear_stale_instances(RGWRados *store,
   return process_stale_instances(store, op_state, flusher, process_f);
 }
 
-static int fix_single_bucket_lc(RGWRados *store,
-                                const std::string& tenant_name,
-                                const std::string& bucket_name)
-{
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  RGWBucketInfo bucket_info;
-  map <std::string, bufferlist> bucket_attrs;
-  int ret = store->get_bucket_info(obj_ctx, tenant_name, bucket_name,
-                                   bucket_info, nullptr, &bucket_attrs);
-  if (ret < 0) {
-    // TODO: Should we handle the case where the bucket could've been removed between
-    // listing and fetching?
-    return ret;
-  }
-
-  return rgw::lc::fix_lc_shard_entry(store, bucket_info, bucket_attrs);
-}
-
-static void format_lc_status(Formatter* formatter,
-                             const std::string& tenant_name,
-                             const std::string& bucket_name,
-                             int status)
-{
-  formatter->open_object_section("bucket_entry");
-  std::string entry = tenant_name.empty() ? bucket_name : tenant_name + "/" + bucket_name;
-  formatter->dump_string("bucket", entry);
-  formatter->dump_int("status", status);
-  formatter->close_section(); // bucket_entry
-}
-
-static void process_single_lc_entry(RGWRados *store, Formatter *formatter,
-                                    const std::string& tenant_name,
-                                    const std::string& bucket_name)
-{
-  int ret = fix_single_bucket_lc(store, tenant_name, bucket_name);
-  format_lc_status(formatter, tenant_name, bucket_name, -ret);
-}
-
-int RGWBucketAdminOp::fix_lc_shards(RGWRados *store,
-                                    RGWBucketAdminOpState& op_state,
-                                    RGWFormatterFlusher& flusher)
-{
-  std::string marker;
-  void *handle;
-  Formatter *formatter = flusher.get_formatter();
-  static constexpr auto default_max_keys = 1000;
-
-  bool truncated;
-  if (const std::string& bucket_name = op_state.get_bucket_name();
-      ! bucket_name.empty()) {
-    const rgw_user user_id = op_state.get_user_id();
-    process_single_lc_entry(store, formatter, user_id.tenant, bucket_name);
-    formatter->flush(cout);
-  } else {
-    int ret = store->meta_mgr->list_keys_init("bucket", marker, &handle);
-    if (ret < 0) {
-      std::cerr << "ERROR: can't get key: " << cpp_strerror(-ret) << std::endl;
-      return ret;
-    }
-
-    {
-      formatter->open_array_section("lc_fix_status");
-      auto sg = make_scope_guard([&store, &handle, &formatter](){
-                                   store->meta_mgr->list_keys_complete(handle);
-                                   formatter->close_section(); // lc_fix_status
-                                   formatter->flush(cout);
-                                 });
-      do {
-        list<std::string> keys;
-        ret = store->meta_mgr->list_keys_next(handle, default_max_keys, keys, &truncated);
-        if (ret < 0 && ret != -ENOENT) {
-          std::cerr << "ERROR: lists_keys_next(): " << cpp_strerror(-ret) << std::endl;
-          return ret;
-        } if (ret != -ENOENT) {
-          for (const auto &key:keys) {
-            auto [tenant_name, bucket_name] = split_tenant(key);
-            process_single_lc_entry(store, formatter, tenant_name, bucket_name);
-          }
-        }
-        formatter->flush(cout); // regularly flush every 1k entries
-      } while (truncated);
-    }
-
-  }
-  return 0;
-
-}
-
-static bool has_object_expired(RGWRados *store, const RGWBucketInfo& bucket_info,
-			       const rgw_obj_key& key, utime_t& delete_at)
-{
-  rgw_obj obj(bucket_info.bucket, key);
-  bufferlist delete_at_bl;
-
-  int ret = rgw_object_get_attr(store, bucket_info, obj, RGW_ATTR_DELETE_AT, delete_at_bl);
-  if (ret < 0) {
-    return false;  // no delete at attr, proceed
-  }
-
-  ret = decode_bl(delete_at_bl, delete_at);
-  if (ret < 0) {
-    return false;  // failed to parse
-  }
-
-  if (delete_at <= ceph_clock_now() && !delete_at.is_zero()) {
-    return true;
-  }
-
-  return false;
-}
-
-static int fix_bucket_obj_expiry(RGWRados *store, const RGWBucketInfo& bucket_info,
-				 RGWFormatterFlusher& flusher, bool dry_run)
-{
-  if (bucket_info.bucket.bucket_id == bucket_info.bucket.marker) {
-    lderr(store->ctx()) << "Not a resharded bucket skipping" << dendl;
-    return 0;  // not a resharded bucket, move along
-  }
-
-  Formatter *formatter = flusher.get_formatter();
-  formatter->open_array_section("expired_deletion_status");
-  auto sg = make_scope_guard([&formatter] {
-			       formatter->close_section();
-			       formatter->flush(std::cout);
-			     });
-
-  RGWRados::Bucket target(store, bucket_info);
-  RGWRados::Bucket::List list_op(&target);
-
-  list_op.params.list_versions = bucket_info.versioned();
-  list_op.params.allow_unordered = true;
-
-  constexpr auto max_objects = 1000;
-  bool is_truncated {false};
-  do {
-    std::vector<rgw_bucket_dir_entry> objs;
-
-    int ret = list_op.list_objects(max_objects, &objs, nullptr, &is_truncated);
-    if (ret < 0) {
-      lderr(store->ctx()) << "ERROR failed to list objects in the bucket" << dendl;
-      return ret;
-    }
-    for (const auto& obj : objs) {
-      rgw_obj_key key(obj.key);
-      utime_t delete_at;
-      if (has_object_expired(store, bucket_info, key, delete_at)) {
-	formatter->open_object_section("object_status");
-	formatter->dump_string("object", key.name);
-	formatter->dump_stream("delete_at") << delete_at;
-
-	if (!dry_run) {
-	  ret = rgw_remove_object(store, bucket_info, bucket_info.bucket, key);
-	  formatter->dump_int("status", ret);
-	}
-
-	formatter->close_section();  // object_status
-      }
-    }
-    formatter->flush(cout); // regularly flush every 1k entries
-  } while (is_truncated);
-
-  return 0;
-}
-
-int RGWBucketAdminOp::fix_obj_expiry(RGWRados *store, RGWBucketAdminOpState& op_state,
-				     RGWFormatterFlusher& flusher, bool dry_run)
-{
-  RGWBucket admin_bucket;
-  int ret = admin_bucket.init(store, op_state);
-  if (ret < 0) {
-    lderr(store->ctx()) << "failed to initialize bucket" << dendl;
-    return ret;
-  }
-
-  return fix_bucket_obj_expiry(store, admin_bucket.get_bucket_info(), flusher, dry_run);
-}
-
 void rgw_data_change::dump(Formatter *f) const
 {
   string type;
@@ -2114,7 +1926,7 @@ int RGWDataChangesLog::choose_oid(const rgw_bucket_shard& bs) {
 
 int RGWDataChangesLog::renew_entries()
 {
-  if (!store->svc.zone->need_to_log_data())
+  if (!store->need_to_log_data())
     return 0;
 
   /* we can't keep the bucket name as part of the cls_log_entry, and we need
@@ -2141,7 +1953,7 @@ int RGWDataChangesLog::renew_entries()
     change.entity_type = ENTITY_TYPE_BUCKET;
     change.key = bs.get_key();
     change.timestamp = ut;
-    encode(change, bl);
+    ::encode(change, bl);
 
     store->time_log_prepare_entry(entry, ut, section, change.key, bl);
 
@@ -2178,7 +1990,7 @@ int RGWDataChangesLog::renew_entries()
 
 void RGWDataChangesLog::_get_change(const rgw_bucket_shard& bs, ChangeStatusPtr& status)
 {
-  ceph_assert(lock.is_locked());
+  assert(lock.is_locked());
   if (!changes.find(bs, status)) {
     status = ChangeStatusPtr(new ChangeStatus);
     changes.add(bs, status);
@@ -2208,7 +2020,7 @@ int RGWDataChangesLog::get_log_shard_id(rgw_bucket& bucket, int shard_id) {
 }
 
 int RGWDataChangesLog::add_entry(rgw_bucket& bucket, int shard_id) {
-  if (!store->svc.zone->need_to_log_data())
+  if (!store->need_to_log_data())
     return 0;
 
   if (observer) {
@@ -2246,7 +2058,7 @@ int RGWDataChangesLog::add_entry(rgw_bucket& bucket, int shard_id) {
   if (status->pending) {
     cond = status->cond;
 
-    ceph_assert(cond);
+    assert(cond);
 
     status->cond->get();
     status->lock->Unlock();
@@ -2280,7 +2092,7 @@ int RGWDataChangesLog::add_entry(rgw_bucket& bucket, int shard_id) {
     change.entity_type = ENTITY_TYPE_BUCKET;
     change.key = bs.get_key();
     change.timestamp = now;
-    encode(change, bl);
+    ::encode(change, bl);
     string section;
 
     ldout(cct, 20) << "RGWDataChangesLog::add_entry() sending update with now=" << now << " cur_expiration=" << expiration << dendl;
@@ -2329,9 +2141,9 @@ int RGWDataChangesLog::list_entries(int shard, const real_time& start_time, cons
     log_entry.log_id = iter->id;
     real_time rt = iter->timestamp.to_real_time();
     log_entry.log_timestamp = rt;
-    auto liter = iter->data.cbegin();
+    bufferlist::iterator liter = iter->data.begin();
     try {
-      decode(log_entry.entry, liter);
+      ::decode(log_entry.entry, liter);
     } catch (buffer::error& err) {
       lderr(cct) << "ERROR: failed to decode data changes log entry" << dendl;
       return -EIO;
@@ -2395,14 +2207,6 @@ int RGWDataChangesLog::trim_entries(int shard_id, const real_time& start_time, c
 
   return store->time_log_trim(oids[shard_id], start_time, end_time,
                                start_marker, end_marker, nullptr);
-}
-
-int RGWDataChangesLog::lock_exclusive(int shard_id, timespan duration, string& zone_id, string& owner_id) {
-  return store->lock_exclusive(store->svc.zone->get_zone_params().log_pool, oids[shard_id], duration, zone_id, owner_id);
-}
-
-int RGWDataChangesLog::unlock(int shard_id, string& zone_id, string& owner_id) {
-  return store->unlock(store->svc.zone->get_zone_params().log_pool, oids[shard_id], zone_id, owner_id);
 }
 
 bool RGWDataChangesLog::going_down()
@@ -2490,7 +2294,7 @@ public:
 
     real_time mtime;
     map<string, bufferlist> attrs;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
 
     string tenant_name, bucket_name;
     parse_bucket(entry, &tenant_name, &bucket_name);
@@ -2518,7 +2322,7 @@ public:
     map<string, bufferlist> attrs;
 
     RGWObjVersionTracker old_ot;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
 
     string tenant_name, bucket_name;
     parse_bucket(entry, &tenant_name, &bucket_name);
@@ -2557,7 +2361,7 @@ public:
 
   int remove(RGWRados *store, string& entry, RGWObjVersionTracker& objv_tracker) override {
     RGWBucketEntryPoint be;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
 
     string tenant_name, bucket_name;
     parse_bucket(entry, &tenant_name, &bucket_name);
@@ -2585,15 +2389,15 @@ public:
 
   void get_pool_and_oid(RGWRados *store, const string& key, rgw_pool& pool, string& oid) override {
     oid = key;
-    pool = store->svc.zone->get_zone_params().domain_root;
+    pool = store->get_zone_params().domain_root;
   }
 
   int list_keys_init(RGWRados *store, const string& marker, void **phandle) override {
-    auto info = std::make_unique<list_keys_info>();
+    auto info = ceph::make_unique<list_keys_info>();
 
     info->store = store;
 
-    int ret = store->list_raw_objects_init(store->svc.zone->get_zone_params().domain_root, marker,
+    int ret = store->list_raw_objects_init(store->get_zone_params().domain_root, marker,
                                            &info->ctx);
     if (ret < 0) {
       return ret;
@@ -2642,208 +2446,10 @@ public:
     delete info;
   }
 
-  string get_marker(void *handle) override {
+  string get_marker(void *handle) {
     list_keys_info *info = static_cast<list_keys_info *>(handle);
     return info->store->list_raw_objs_get_cursor(info->ctx);
   }
-};
-
-void get_md5_digest(const RGWBucketEntryPoint *be, string& md5_digest) {
-
-   char md5[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 1];
-   unsigned char m[CEPH_CRYPTO_MD5_DIGESTSIZE];
-   bufferlist bl;
-
-   Formatter *f = new JSONFormatter(false);
-   be->dump(f);
-   f->flush(bl);
-
-   MD5 hash;
-   hash.Update((const unsigned char *)bl.c_str(), bl.length());
-   hash.Final(m);
-
-   buf_to_hex(m, CEPH_CRYPTO_MD5_DIGESTSIZE, md5);
-
-   delete f;
-
-   md5_digest = md5;
-}
-
-#define ARCHIVE_META_ATTR RGW_ATTR_PREFIX "zone.archive.info" 
-
-struct archive_meta_info {
-  rgw_bucket orig_bucket;
-
-  bool from_attrs(CephContext *cct, map<string, bufferlist>& attrs) {
-    auto iter = attrs.find(ARCHIVE_META_ATTR);
-    if (iter == attrs.end()) {
-      return false;
-    }
-
-    auto bliter = iter->second.cbegin();
-    try {
-      decode(bliter);
-    } catch (buffer::error& err) {
-      ldout(cct, 0) << "ERROR: failed to decode archive meta info" << dendl;
-      return false;
-    }
-
-    return true;
-  }
-
-  void store_in_attrs(map<string, bufferlist>& attrs) const {
-    encode(attrs[ARCHIVE_META_ATTR]);
-  }
-
-  void encode(bufferlist& bl) const {
-    ENCODE_START(1, 1, bl);
-    encode(orig_bucket, bl);
-    ENCODE_FINISH(bl);
-  }
-
-  void decode(bufferlist::const_iterator& bl) {
-     DECODE_START(1, bl);
-     decode(orig_bucket, bl);
-     DECODE_FINISH(bl);
-  }
-};
-WRITE_CLASS_ENCODER(archive_meta_info)
-
-class RGWArchiveBucketMetadataHandler : public RGWBucketMetadataHandler {
-public:
-  int remove(RGWRados *store, string& entry, RGWObjVersionTracker& objv_tracker) override {
-    ldout(store->ctx(), 5) << "SKIP: bucket removal is not allowed on archive zone: bucket:" << entry << " ... proceeding to rename" << dendl;
-
-    string tenant_name, bucket_name;
-    parse_bucket(entry, &tenant_name, &bucket_name);
-
-    real_time mtime;
-
-    /* read original entrypoint */
-
-    RGWBucketEntryPoint be;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-    map<string, bufferlist> attrs;
-    int ret = store->get_bucket_entrypoint_info(obj_ctx, tenant_name, bucket_name, be, &objv_tracker, &mtime, &attrs);
-    if (ret < 0) {
-        return ret;
-    }
-
-    string meta_name = bucket_name + ":" + be.bucket.bucket_id;
-
-    /* read original bucket instance info */
-
-    map<string, bufferlist> attrs_m;
-    ceph::real_time orig_mtime;
-    RGWBucketInfo old_bi;
-
-    ret = store->get_bucket_instance_info(obj_ctx, be.bucket, old_bi, &orig_mtime, &attrs_m);
-    if (ret < 0) {
-        return ret;
-    }
-
-    archive_meta_info ami;
-
-    if (!ami.from_attrs(store->ctx(), attrs_m)) {
-      ami.orig_bucket = old_bi.bucket;
-      ami.store_in_attrs(attrs_m);
-    }
-
-    /* generate a new bucket instance. We could have avoided this if we could just point a new
-     * bucket entry point to the old bucket instance, however, due to limitation in the way
-     * we index buckets under the user, bucket entrypoint and bucket instance of the same
-     * bucket need to have the same name, so we need to copy the old bucket instance into
-     * to a new entry with the new name
-     */
-
-    string new_bucket_name;
-
-    RGWBucketInfo new_bi = old_bi;
-    RGWBucketEntryPoint new_be = be;
-
-    string md5_digest;
-
-    get_md5_digest(&new_be, md5_digest);
-    new_bucket_name = ami.orig_bucket.name + "-deleted-" + md5_digest;
-
-    new_bi.bucket.name = new_bucket_name;
-    new_bi.objv_tracker.clear();
-
-    new_be.bucket.name = new_bucket_name;
-
-    ret = store->put_bucket_instance_info(new_bi, false, orig_mtime, &attrs_m);
-    if (ret < 0) {
-      ldout(store->ctx(), 0) << "ERROR: failed to put new bucket instance info for bucket=" << new_bi.bucket << " ret=" << ret << dendl;
-      return ret;
-    }
-
-    /* store a new entrypoint */
-
-    RGWObjVersionTracker ot;
-    ot.generate_new_write_ver(store->ctx());
-
-    ret = store->put_bucket_entrypoint_info(tenant_name, new_bucket_name, new_be, true, ot, mtime, &attrs);
-    if (ret < 0) {
-      ldout(store->ctx(), 0) << "ERROR: failed to put new bucket entrypoint for bucket=" << new_be.bucket << " ret=" << ret << dendl;
-      return ret;
-    }
-
-    /* link new bucket */
-
-    ret = rgw_link_bucket(store, new_be.owner, new_be.bucket, new_be.creation_time, false);
-    if (ret < 0) {
-      ldout(store->ctx(), 0) << "ERROR: failed to link new bucket for bucket=" << new_be.bucket << " ret=" << ret << dendl;
-      return ret;
-    }
-
-    /* clean up old stuff */
-
-    ret = rgw_unlink_bucket(store, be.owner, tenant_name, bucket_name, false);
-    if (ret < 0) {
-        lderr(store->ctx()) << "could not unlink bucket=" << entry << " owner=" << be.owner << dendl;
-    }
-
-    // if (ret == -ECANCELED) it means that there was a race here, and someone
-    // wrote to the bucket entrypoint just before we removed it. The question is
-    // whether it was a newly created bucket entrypoint ...  in which case we
-    // should ignore the error and move forward, or whether it is a higher version
-    // of the same bucket instance ... in which we should retry
-    ret = rgw_bucket_delete_bucket_obj(store, tenant_name, bucket_name, objv_tracker);
-    if (ret < 0) {
-        lderr(store->ctx()) << "could not delete bucket=" << entry << dendl;
-    }
-
-    ret = rgw_delete_system_obj(store, store->svc.zone->get_zone_params().domain_root, RGW_BUCKET_INSTANCE_MD_PREFIX + meta_name, NULL);
-
-    /* idempotent */
-
-    return 0;
-  }
-
-  int put(RGWRados *store, string& entry, RGWObjVersionTracker& objv_tracker,
-          real_time mtime, JSONObj *obj, sync_type_t sync_type) override {
-    if (entry.find("-deleted-") != string::npos) {
-      RGWObjVersionTracker ot;
-      RGWMetadataObject *robj;
-      int ret = get(store, entry, &robj);
-      if (ret != -ENOENT) {
-        if (ret < 0) {
-          return ret;
-        }
-        ot.read_version = robj->get_version();
-        delete robj;
-
-        ret = remove(store, entry, ot);
-        if (ret < 0) {
-          return ret;
-        }
-      }
-    }
-
-    return RGWBucketMetadataHandler::put(store, entry, objv_tracker,
-                                         mtime, obj, sync_type);
-  }
-
 };
 
 class RGWBucketInstanceMetadataHandler : public RGWMetadataHandler {
@@ -2855,7 +2461,7 @@ public:
     RGWBucketCompleteInfo bci;
 
     real_time mtime;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
 
     int ret = store->get_bucket_instance_info(obj_ctx, oid, bci.info, &mtime, &bci.attrs);
     if (ret < 0)
@@ -2878,7 +2484,7 @@ public:
     }
 
     real_time orig_mtime;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
 
     int ret = store->get_bucket_instance_info(obj_ctx, entry, old_bci.info,
             &orig_mtime, &old_bci.attrs);
@@ -2899,7 +2505,7 @@ public:
       bci.info.bucket.name = bucket_name;
       bci.info.bucket.bucket_id = bucket_instance;
       bci.info.bucket.tenant = tenant_name;
-      ret = store->svc.zone->select_bucket_location_by_rule(bci.info.placement_rule, &rule_info);
+      ret = store->select_bucket_location_by_rule(bci.info.placement_rule, &rule_info);
       if (ret < 0) {
         ldout(store->ctx(), 0) << "ERROR: select_bucket_placement() returned " << ret << dendl;
         return ret;
@@ -2971,7 +2577,7 @@ public:
   int remove(RGWRados *store, string& entry,
 	     RGWObjVersionTracker& objv_tracker) override {
     RGWBucketInfo info;
-    auto obj_ctx = store->svc.sysobj->init_obj_ctx();
+    RGWObjectCtx obj_ctx(store);
 
     int ret = store->get_bucket_instance_info(obj_ctx, entry, info, NULL, NULL);
     if (ret < 0 && ret != -ENOENT)
@@ -2984,15 +2590,15 @@ public:
   void get_pool_and_oid(RGWRados *store, const string& key, rgw_pool& pool, string& oid) override {
     oid = RGW_BUCKET_INSTANCE_MD_PREFIX + key;
     rgw_bucket_instance_key_to_oid(oid);
-    pool = store->svc.zone->get_zone_params().domain_root;
+    pool = store->get_zone_params().domain_root;
   }
 
   int list_keys_init(RGWRados *store, const string& marker, void **phandle) override {
-    auto info = std::make_unique<list_keys_info>();
+    auto info = ceph::make_unique<list_keys_info>();
 
     info->store = store;
 
-    int ret = store->list_raw_objects_init(store->svc.zone->get_zone_params().domain_root, marker,
+    int ret = store->list_raw_objects_init(store->get_zone_params().domain_root, marker,
                                            &info->ctx);
     if (ret < 0) {
       return ret;
@@ -3044,7 +2650,7 @@ public:
     delete info;
   }
 
-  string get_marker(void *handle) override {
+  string get_marker(void *handle) {
     list_keys_info *info = static_cast<list_keys_info *>(handle);
     return info->store->list_raw_objs_get_cursor(info->ctx);
   }
@@ -3065,41 +2671,10 @@ public:
   }
 };
 
-class RGWArchiveBucketInstanceMetadataHandler : public RGWBucketInstanceMetadataHandler {
-public:
-
-  int remove(RGWRados *store, string& entry, RGWObjVersionTracker& objv_tracker) override {
-    ldout(store->ctx(), 0) << "SKIP: bucket instance removal is not allowed on archive zone: bucket.instance:" << entry << dendl;
-    return 0;
-  }
-};
-
-RGWMetadataHandler *RGWBucketMetaHandlerAllocator::alloc() {
-  return new RGWBucketMetadataHandler;
-}
-
-RGWMetadataHandler *RGWBucketInstanceMetaHandlerAllocator::alloc() {
-  return new RGWBucketInstanceMetadataHandler;
-}
-
-RGWMetadataHandler *RGWArchiveBucketMetaHandlerAllocator::alloc() {
-  return new RGWArchiveBucketMetadataHandler;
-}
-
-RGWMetadataHandler *RGWArchiveBucketInstanceMetaHandlerAllocator::alloc() {
-  return new RGWArchiveBucketInstanceMetadataHandler;
-}
-
 void rgw_bucket_init(RGWMetadataManager *mm)
 {
-  auto sync_module = mm->get_store()->get_sync_module();
-  if (sync_module) {
-    bucket_meta_handler = sync_module->alloc_bucket_meta_handler();
-    bucket_instance_meta_handler = sync_module->alloc_bucket_instance_meta_handler();
-  } else {
-    bucket_meta_handler = RGWBucketMetaHandlerAllocator::alloc();
-    bucket_instance_meta_handler = RGWBucketInstanceMetaHandlerAllocator::alloc();
-  }
+  bucket_meta_handler = new RGWBucketMetadataHandler;
   mm->register_handler(bucket_meta_handler);
+  bucket_instance_meta_handler = new RGWBucketInstanceMetadataHandler;
   mm->register_handler(bucket_instance_meta_handler);
 }

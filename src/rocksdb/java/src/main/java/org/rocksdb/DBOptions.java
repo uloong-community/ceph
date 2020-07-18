@@ -1,7 +1,7 @@
 // Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+// This source code is licensed under the BSD-style license found in the
+// LICENSE file in the root directory of this source tree. An additional grant
+// of patent rights can be found in the PATENTS file in the same directory.
 
 package org.rocksdb;
 
@@ -15,9 +15,8 @@ import java.util.*;
  * If {@link #dispose()} function is not called, then it will be GC'd
  * automatically and native resources will be released as part of the process.
  */
-public class DBOptions extends RocksObject
-    implements DBOptionsInterface<DBOptions>,
-    MutableDBOptionsInterface<DBOptions> {
+public class DBOptions
+    extends RocksObject implements DBOptionsInterface<DBOptions> {
   static {
     RocksDB.loadLibrary();
   }
@@ -31,33 +30,6 @@ public class DBOptions extends RocksObject
   public DBOptions() {
     super(newDBOptions());
     numShardBits_ = DEFAULT_NUM_SHARD_BITS;
-  }
-
-  /**
-   * Copy constructor for DBOptions.
-   *
-   * NOTE: This does a shallow copy, which means env, rate_limiter, sst_file_manager,
-   * info_log and other pointers will be cloned!
-   *
-   * @param other The DBOptions to copy.
-   */
-  public DBOptions(DBOptions other) {
-    super(copyDBOptions(other.nativeHandle_));
-    this.env_ = other.env_;
-    this.numShardBits_ = other.numShardBits_;
-    this.rateLimiter_ = other.rateLimiter_;
-    this.rowCache_ = other.rowCache_;
-    this.walFilter_ = other.walFilter_;
-    this.writeBufferManager_ = other.writeBufferManager_;
-  }
-
-  /**
-   * Constructor from Options
-   *
-   * @param options The options.
-   */
-  public DBOptions(final Options options) {
-    super(newDBOptionsFromOptions(options.nativeHandle_));
   }
 
   /**
@@ -143,6 +115,18 @@ public class DBOptions extends RocksObject
   }
 
   @Override
+  public DBOptions setEnv(final Env env) {
+    setEnv(nativeHandle_, env.nativeHandle_);
+    this.env_ = env;
+    return this;
+  }
+
+  @Override
+  public Env getEnv() {
+    return env_;
+  }
+
+  @Override
   public DBOptions setErrorIfExists(
       final boolean errorIfExists) {
     assert(isOwningHandle());
@@ -171,29 +155,10 @@ public class DBOptions extends RocksObject
   }
 
   @Override
-  public DBOptions setEnv(final Env env) {
-    setEnv(nativeHandle_, env.nativeHandle_);
-    this.env_ = env;
-    return this;
-  }
-
-  @Override
-  public Env getEnv() {
-    return env_;
-  }
-
-  @Override
   public DBOptions setRateLimiter(final RateLimiter rateLimiter) {
     assert(isOwningHandle());
     rateLimiter_ = rateLimiter;
     setRateLimiter(nativeHandle_, rateLimiter.nativeHandle_);
-    return this;
-  }
-
-  @Override
-  public DBOptions setSstFileManager(final SstFileManager sstFileManager) {
-    assert(isOwningHandle());
-    setSstFileManager(nativeHandle_, sstFileManager.nativeHandle_);
     return this;
   }
 
@@ -261,21 +226,23 @@ public class DBOptions extends RocksObject
   }
 
   @Override
-  public DBOptions setStatistics(final Statistics statistics) {
+  public DBOptions createStatistics() {
     assert(isOwningHandle());
-    setStatistics(nativeHandle_, statistics.nativeHandle_);
+    createStatistics(nativeHandle_);
     return this;
   }
 
   @Override
-  public Statistics statistics() {
+  public Statistics statisticsPtr() {
     assert(isOwningHandle());
-    final long statisticsNativeHandle = statistics(nativeHandle_);
-    if(statisticsNativeHandle == 0) {
-      return null;
-    } else {
-      return new Statistics(statisticsNativeHandle);
+
+    long statsPtr = statisticsPtr(nativeHandle_);
+    if(statsPtr == 0) {
+      createStatistics();
+      statsPtr = statisticsPtr(nativeHandle_);
     }
+
+    return new Statistics(statsPtr);
   }
 
   @Override
@@ -297,8 +264,8 @@ public class DBOptions extends RocksObject
     assert(isOwningHandle());
 
     final int len = dbPaths.size();
-    final String[] paths = new String[len];
-    final long[] targetSizes = new long[len];
+    final String paths[] = new String[len];
+    final long targetSizes[] = new long[len];
 
     int i = 0;
     for(final DbPath dbPath : dbPaths) {
@@ -316,8 +283,8 @@ public class DBOptions extends RocksObject
     if(len == 0) {
       return Collections.emptyList();
     } else {
-      final String[] paths = new String[len];
-      final long[] targetSizes = new long[len];
+      final String paths[] = new String[len];
+      final long targetSizes[] = new long[len];
 
       dbPaths(nativeHandle_, paths, targetSizes);
 
@@ -372,19 +339,6 @@ public class DBOptions extends RocksObject
   }
 
   @Override
-  public DBOptions setMaxBackgroundJobs(final int maxBackgroundJobs) {
-    assert(isOwningHandle());
-    setMaxBackgroundJobs(nativeHandle_, maxBackgroundJobs);
-    return this;
-  }
-
-  @Override
-  public int maxBackgroundJobs() {
-    assert(isOwningHandle());
-    return maxBackgroundJobs(nativeHandle_);
-  }
-
-  @Override
   public void setBaseBackgroundCompactions(
       final int baseBackgroundCompactions) {
     assert(isOwningHandle());
@@ -412,10 +366,9 @@ public class DBOptions extends RocksObject
   }
 
   @Override
-  public DBOptions setMaxSubcompactions(final int maxSubcompactions) {
+  public void setMaxSubcompactions(final int maxSubcompactions) {
     assert(isOwningHandle());
     setMaxSubcompactions(nativeHandle_, maxSubcompactions);
-    return this;
   }
 
   @Override
@@ -439,7 +392,8 @@ public class DBOptions extends RocksObject
   }
 
   @Override
-  public DBOptions setMaxLogFileSize(final long maxLogFileSize) {
+  public DBOptions setMaxLogFileSize(
+      final long maxLogFileSize) {
     assert(isOwningHandle());
     setMaxLogFileSize(nativeHandle_, maxLogFileSize);
     return this;
@@ -563,34 +517,6 @@ public class DBOptions extends RocksObject
   }
 
   @Override
-  public DBOptions setAllowMmapReads(
-      final boolean allowMmapReads) {
-    assert(isOwningHandle());
-    setAllowMmapReads(nativeHandle_, allowMmapReads);
-    return this;
-  }
-
-  @Override
-  public boolean allowMmapReads() {
-    assert(isOwningHandle());
-    return allowMmapReads(nativeHandle_);
-  }
-
-  @Override
-  public DBOptions setAllowMmapWrites(
-      final boolean allowMmapWrites) {
-    assert(isOwningHandle());
-    setAllowMmapWrites(nativeHandle_, allowMmapWrites);
-    return this;
-  }
-
-  @Override
-  public boolean allowMmapWrites() {
-    assert(isOwningHandle());
-    return allowMmapWrites(nativeHandle_);
-  }
-
-  @Override
   public DBOptions setUseDirectReads(
       final boolean useDirectReads) {
     assert(isOwningHandle());
@@ -630,6 +556,34 @@ public class DBOptions extends RocksObject
   public boolean allowFAllocate() {
     assert(isOwningHandle());
     return allowFAllocate(nativeHandle_);
+  }
+
+  @Override
+  public DBOptions setAllowMmapReads(
+      final boolean allowMmapReads) {
+    assert(isOwningHandle());
+    setAllowMmapReads(nativeHandle_, allowMmapReads);
+    return this;
+  }
+
+  @Override
+  public boolean allowMmapReads() {
+    assert(isOwningHandle());
+    return allowMmapReads(nativeHandle_);
+  }
+
+  @Override
+  public DBOptions setAllowMmapWrites(
+      final boolean allowMmapWrites) {
+    assert(isOwningHandle());
+    setAllowMmapWrites(nativeHandle_, allowMmapWrites);
+    return this;
+  }
+
+  @Override
+  public boolean allowMmapWrites() {
+    assert(isOwningHandle());
+    return allowMmapWrites(nativeHandle_);
   }
 
   @Override
@@ -678,20 +632,6 @@ public class DBOptions extends RocksObject
     assert(isOwningHandle());
     setDbWriteBufferSize(nativeHandle_, dbWriteBufferSize);
     return this;
-  }
-
-  @Override
-  public DBOptions setWriteBufferManager(final WriteBufferManager writeBufferManager) {
-    assert(isOwningHandle());
-    setWriteBufferManager(nativeHandle_, writeBufferManager.nativeHandle_);
-    this.writeBufferManager_ = writeBufferManager;
-    return this;
-  }
-
-  @Override
-  public WriteBufferManager writeBufferManager() {
-    assert(isOwningHandle());
-    return this.writeBufferManager_;
   }
 
   @Override
@@ -807,33 +747,6 @@ public class DBOptions extends RocksObject
     return walBytesPerSync(nativeHandle_);
   }
 
-  //TODO(AR) NOW
-//  @Override
-//  public DBOptions setListeners(final List<EventListener> listeners) {
-//    assert(isOwningHandle());
-//    final long[] eventListenerHandlers = new long[listeners.size()];
-//    for (int i = 0; i < eventListenerHandlers.length; i++) {
-//      eventListenerHandlers[i] = listeners.get(i).nativeHandle_;
-//    }
-//    setEventListeners(nativeHandle_, eventListenerHandlers);
-//    return this;
-//  }
-//
-//  @Override
-//  public Collection<EventListener> listeners() {
-//    assert(isOwningHandle());
-//    final long[] eventListenerHandlers = listeners(nativeHandle_);
-//    if (eventListenerHandlers == null || eventListenerHandlers.length == 0) {
-//      return Collections.emptyList();
-//    }
-//
-//    final List<EventListener> eventListeners = new ArrayList<>();
-//    for (final long eventListenerHandle : eventListenerHandlers) {
-//      eventListeners.add(new EventListener(eventListenerHandle)); //TODO(AR) check ownership is set to false!
-//    }
-//    return eventListeners;
-//  }
-
   @Override
   public DBOptions setEnableThreadTracking(final boolean enableThreadTracking) {
     assert(isOwningHandle());
@@ -857,19 +770,6 @@ public class DBOptions extends RocksObject
   @Override
   public long delayedWriteRate(){
     return delayedWriteRate(nativeHandle_);
-  }
-
-  @Override
-  public DBOptions setEnablePipelinedWrite(final boolean enablePipelinedWrite) {
-    assert(isOwningHandle());
-    setEnablePipelinedWrite(nativeHandle_, enablePipelinedWrite);
-    return this;
-  }
-
-  @Override
-  public boolean enablePipelinedWrite() {
-    assert(isOwningHandle());
-    return enablePipelinedWrite(nativeHandle_);
   }
 
   @Override
@@ -974,20 +874,6 @@ public class DBOptions extends RocksObject
   }
 
   @Override
-  public DBOptions setWalFilter(final AbstractWalFilter walFilter) {
-    assert(isOwningHandle());
-    setWalFilter(nativeHandle_, walFilter.nativeHandle_);
-    this.walFilter_ = walFilter;
-    return this;
-  }
-
-  @Override
-  public WalFilter walFilter() {
-    assert(isOwningHandle());
-    return this.walFilter_;
-  }
-
-  @Override
   public DBOptions setFailIfOptionsFileError(final boolean failIfOptionsFileError) {
     assert(isOwningHandle());
     setFailIfOptionsFileError(nativeHandle_, failIfOptionsFileError);
@@ -1039,69 +925,6 @@ public class DBOptions extends RocksObject
     return avoidFlushDuringShutdown(nativeHandle_);
   }
 
-  @Override
-  public DBOptions setAllowIngestBehind(final boolean allowIngestBehind) {
-    assert(isOwningHandle());
-    setAllowIngestBehind(nativeHandle_, allowIngestBehind);
-    return this;
-  }
-
-  @Override
-  public boolean allowIngestBehind() {
-    assert(isOwningHandle());
-    return allowIngestBehind(nativeHandle_);
-  }
-
-  @Override
-  public DBOptions setPreserveDeletes(final boolean preserveDeletes) {
-    assert(isOwningHandle());
-    setPreserveDeletes(nativeHandle_, preserveDeletes);
-    return this;
-  }
-
-  @Override
-  public boolean preserveDeletes() {
-    assert(isOwningHandle());
-    return preserveDeletes(nativeHandle_);
-  }
-
-  @Override
-  public DBOptions setTwoWriteQueues(final boolean twoWriteQueues) {
-    assert(isOwningHandle());
-    setTwoWriteQueues(nativeHandle_, twoWriteQueues);
-    return this;
-  }
-
-  @Override
-  public boolean twoWriteQueues() {
-    assert(isOwningHandle());
-    return twoWriteQueues(nativeHandle_);
-  }
-
-  @Override
-  public DBOptions setManualWalFlush(final boolean manualWalFlush) {
-    assert(isOwningHandle());
-    setManualWalFlush(nativeHandle_, manualWalFlush);
-    return this;
-  }
-
-  @Override
-  public boolean manualWalFlush() {
-    assert(isOwningHandle());
-    return manualWalFlush(nativeHandle_);
-  }
-
-  @Override
-  public DBOptions setAtomicFlush(final boolean atomicFlush) {
-    setAtomicFlush(nativeHandle_, atomicFlush);
-    return this;
-  }
-
-  @Override
-  public boolean atomicFlush() {
-    return atomicFlush(nativeHandle_);
-  }
-
   static final int DEFAULT_NUM_SHARD_BITS = -1;
 
 
@@ -1120,9 +943,7 @@ public class DBOptions extends RocksObject
   private static native long getDBOptionsFromProps(
       String optString);
 
-  private static native long newDBOptions();
-  private static native long copyDBOptions(final long handle);
-  private static native long newDBOptionsFromOptions(final long optionsHandle);
+  private native static long newDBOptions();
   @Override protected final native void disposeInternal(final long handle);
 
   private native void optimizeForSmallDb(final long handle);
@@ -1140,8 +961,6 @@ public class DBOptions extends RocksObject
   private native boolean paranoidChecks(long handle);
   private native void setRateLimiter(long handle,
       long rateLimiterHandle);
-  private native void setSstFileManager(final long handle,
-      final long sstFileManagerHandle);
   private native void setLogger(long handle,
       long loggerHandle);
   private native void setInfoLogLevel(long handle, byte logLevel);
@@ -1154,8 +973,8 @@ public class DBOptions extends RocksObject
   private native void setMaxTotalWalSize(long handle,
       long maxTotalWalSize);
   private native long maxTotalWalSize(long handle);
-  private native void setStatistics(final long handle, final long statisticsHandle);
-  private native long statistics(final long handle);
+  private native void createStatistics(long optHandle);
+  private native long statisticsPtr(long optHandle);
   private native boolean useFsync(long handle);
   private native void setUseFsync(long handle, boolean useFsync);
   private native void setDbPaths(final long handle, final String[] paths,
@@ -1181,8 +1000,6 @@ public class DBOptions extends RocksObject
   private native void setMaxBackgroundFlushes(
       long handle, int maxBackgroundFlushes);
   private native int maxBackgroundFlushes(long handle);
-  private native void setMaxBackgroundJobs(long handle, int maxBackgroundJobs);
-  private native int maxBackgroundJobs(long handle);
   private native void setMaxLogFileSize(long handle, long maxLogFileSize)
       throws IllegalArgumentException;
   private native long maxLogFileSize(long handle);
@@ -1232,8 +1049,6 @@ public class DBOptions extends RocksObject
   private native boolean adviseRandomOnOpen(long handle);
   private native void setDbWriteBufferSize(final long handle,
       final long dbWriteBufferSize);
-  private native void setWriteBufferManager(final long dbOptionsHandle,
-      final long writeBufferManagerHandle);
   private native long dbWriteBufferSize(final long handle);
   private native void setAccessHintOnCompactionStart(final long handle,
       final byte accessHintOnCompactionStart);
@@ -1263,9 +1078,6 @@ public class DBOptions extends RocksObject
   private native boolean enableThreadTracking(long handle);
   private native void setDelayedWriteRate(long handle, long delayedWriteRate);
   private native long delayedWriteRate(long handle);
-  private native void setEnablePipelinedWrite(final long handle,
-      final boolean enablePipelinedWrite);
-  private native boolean enablePipelinedWrite(final long handle);
   private native void setAllowConcurrentMemtableWrite(long handle,
       boolean allowConcurrentMemtableWrite);
   private native boolean allowConcurrentMemtableWrite(long handle);
@@ -1288,9 +1100,7 @@ public class DBOptions extends RocksObject
       final boolean allow2pc);
   private native boolean allow2pc(final long handle);
   private native void setRowCache(final long handle,
-      final long rowCacheHandle);
-  private native void setWalFilter(final long handle,
-      final long walFilterHandle);
+      final long row_cache_handle);
   private native void setFailIfOptionsFileError(final long handle,
       final boolean failIfOptionsFileError);
   private native boolean failIfOptionsFileError(final long handle);
@@ -1303,28 +1113,10 @@ public class DBOptions extends RocksObject
   private native void setAvoidFlushDuringShutdown(final long handle,
       final boolean avoidFlushDuringShutdown);
   private native boolean avoidFlushDuringShutdown(final long handle);
-  private native void setAllowIngestBehind(final long handle,
-      final boolean allowIngestBehind);
-  private native boolean allowIngestBehind(final long handle);
-  private native void setPreserveDeletes(final long handle,
-      final boolean preserveDeletes);
-  private native boolean preserveDeletes(final long handle);
-  private native void setTwoWriteQueues(final long handle,
-      final boolean twoWriteQueues);
-  private native boolean twoWriteQueues(final long handle);
-  private native void setManualWalFlush(final long handle,
-      final boolean manualWalFlush);
-  private native boolean manualWalFlush(final long handle);
-  private native void setAtomicFlush(final long handle,
-      final boolean atomicFlush);
-  private native boolean atomicFlush(final long handle);
 
   // instance variables
-  // NOTE: If you add new member variables, please update the copy constructor above!
   private Env env_;
   private int numShardBits_;
   private RateLimiter rateLimiter_;
   private Cache rowCache_;
-  private WalFilter walFilter_;
-  private WriteBufferManager writeBufferManager_;
 }

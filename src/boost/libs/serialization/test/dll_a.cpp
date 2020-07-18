@@ -38,12 +38,12 @@ A_DLL_DECL void A::serialize(
 
 template
 A_DLL_DECL void A::serialize(
-    boost::archive::polymorphic_oarchive &,
+    boost::archive::polymorphic_oarchive &ar,
     const unsigned int /* file_version */
 );
 template
 A_DLL_DECL void A::serialize(
-    boost::archive::polymorphic_iarchive &,
+    boost::archive::polymorphic_iarchive &ar,
     const unsigned int /* file_version */
 );
 

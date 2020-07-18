@@ -45,7 +45,7 @@ void TableTool::usage()
  */
 int TableTool::apply_role_fn(std::function<int(mds_role_t, Formatter *)> fptr, Formatter *f)
 {
-  ceph_assert(f != NULL);
+  assert(f != NULL);
 
   int r = 0;
 
@@ -107,18 +107,18 @@ public:
 
   int load_and_dump(librados::IoCtx *io, Formatter *f)
   {
-    ceph_assert(io != NULL);
-    ceph_assert(f != NULL);
+    assert(io != NULL);
+    assert(f != NULL);
 
     // Attempt read
     bufferlist table_bl;
     int read_r = io->read(object_name, table_bl, 0, 0);
     if (read_r >= 0) {
-      auto q = table_bl.cbegin();
+      bufferlist::iterator q = table_bl.begin();
       try {
         if (mds_table) {
           version_t version;
-          decode(version, q);
+          ::decode(version, q);
           f->dump_int("version", version);
         }
         A table_inst;
@@ -155,7 +155,7 @@ protected:
     bufferlist new_bl;
     if (mds_table) {
       version_t version = 1;
-      encode(version, new_bl);
+      ::encode(version, new_bl);
     }
     table_inst.encode_state(new_bl);
 
@@ -200,8 +200,8 @@ public:
 
   int load_and_dump(librados::IoCtx *io, Formatter *f)
   {
-    ceph_assert(io != NULL);
-    ceph_assert(f != NULL);
+    assert(io != NULL);
+    assert(f != NULL);
 
     // Read in the header
     bufferlist header_bl;
@@ -227,7 +227,7 @@ public:
     while(true) {
       std::map<std::string, bufferlist> values;
       int r = io->omap_get_vals(object_name, last_key,
-          g_conf()->mds_sessionmap_keys_per_op, &values);
+          g_conf->mds_sessionmap_keys_per_op, &values);
 
       if (r != 0) {
         derr << "error reading values: " << cpp_strerror(r) << dendl;
@@ -319,7 +319,7 @@ int TableTool::main(std::vector<const char*> &argv)
 
   // Require at least 3 args <rank> <mode> <arg> [args...]
   if (argv.size() < 3) {
-    cerr << "missing required 3 arguments" << std::endl;
+    usage();
     return -EINVAL;
   }
 
@@ -334,7 +334,7 @@ int TableTool::main(std::vector<const char*> &argv)
   }
 
   auto fs =  fsmap->get_filesystem(role_selector.get_ns());
-  ceph_assert(fs != nullptr);
+  assert(fs != nullptr);
   int64_t const pool_id = fs->mds_map.get_metadata_pool();
   dout(4) << "resolving pool " << pool_id << dendl;
   std::string pool_name;
@@ -368,7 +368,8 @@ int TableTool::main(std::vector<const char*> &argv)
       jf.dump_int("result", r);
       jf.close_section();
     } else {
-      cerr << "Invalid table '" << table << "'" << std::endl;
+      derr << "Invalid table '" << table << "'" << dendl;
+      usage();
       return -EINVAL;
     }
   } else if (mode == "show") {
@@ -390,7 +391,8 @@ int TableTool::main(std::vector<const char*> &argv)
       }
       jf.close_section();
     } else {
-      cerr << "Invalid table '" << table << "'" << std::endl;
+      derr << "Invalid table '" << table << "'" << dendl;
+      usage();
       return -EINVAL;
     }
   } else if (mode == "take_inos") {
@@ -405,7 +407,8 @@ int TableTool::main(std::vector<const char*> &argv)
       return InoTableHandler(rank).take_inos(&io, ino, f);
     }, &jf);
   } else {
-    cerr << "Invalid mode '" << mode << "'" << std::endl;
+    derr << "Invalid mode '" << mode << "'" << dendl;
+    usage();
     return -EINVAL;
   }
 

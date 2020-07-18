@@ -14,9 +14,7 @@ namespace hana = boost::hana;
 struct Trap1 {
     Trap1() = default;
     Trap1(Trap1 const&) = default;
-#ifndef BOOST_HANA_WORKAROUND_MSVC_MULTIPLECTOR_106654
     Trap1(Trap1&) = default;
-#endif
     Trap1(Trap1&&) = default;
 
     template <typename X>
@@ -29,9 +27,7 @@ struct Trap1 {
 struct Trap2 {
     Trap2() = default;
     Trap2(Trap2 const&) = default;
-#ifndef BOOST_HANA_WORKAROUND_MSVC_MULTIPLECTOR_106654
     Trap2(Trap2&) = default;
-#endif
     Trap2(Trap2&&) = default;
 
     template <typename X>
@@ -44,9 +40,7 @@ struct Trap2 {
 struct Trap3 {
     Trap3() = default;
     Trap3(Trap3 const&) = default;
-#ifndef BOOST_HANA_WORKAROUND_MSVC_MULTIPLECTOR_106654
     Trap3(Trap3&) = default;
-#endif
     Trap3(Trap3&&) = default;
 
     template <typename X>
@@ -57,7 +51,6 @@ struct Trap3 {
 };
 
 struct Trap4 {
-    Trap4() = default;
     template <typename Args>
     constexpr explicit Trap4(Args&&) {
         static_assert(sizeof(Args) && false, "must never be instantiated");

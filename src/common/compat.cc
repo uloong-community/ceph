@@ -46,10 +46,9 @@ int manual_fallocate(int fd, off_t offset, off_t len) {
     return errno;
   char data[1024*128];
   // TODO: compressing filesystems would require random data
-  // FIPS zeroization audit 20191115: this memset is not security related.
   memset(data, 0x42, sizeof(data));
   for (off_t off = 0; off < len; off += sizeof(data)) {
-    if (off + static_cast<off_t>(sizeof(data)) > len)
+    if (off + sizeof(data) > len)
       r = safe_write(fd, data, len - off);
     else
       r = safe_write(fd, data, sizeof(data));
@@ -185,12 +184,3 @@ fail:
   return (errno = save_errno, -1);
 #endif
 }
-
-#if defined(__FreeBSD__)
-int sched_setaffinity(pid_t pid, size_t cpusetsize,
-                      cpu_set_t *mask)
-{
-  return 0;
-}
-#endif
-

@@ -10,8 +10,7 @@
 #include <string>
 #include <vector>
 #include <boost/spirit/include/karma.hpp> 
-#include <boost/spirit/include/phoenix_core.hpp>
-#include <boost/spirit/include/phoenix_operator.hpp>
+#include <boost/spirit/include/phoenix.hpp>
 
 #include "test.hpp"
 

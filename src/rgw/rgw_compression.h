@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "compressor/Compressor.h"
-#include "rgw_putobj.h"
 #include "rgw_op.h"
 
 class RGWGetObj_Decompress : public RGWGetObj_Filter
@@ -24,7 +23,7 @@ public:
   RGWGetObj_Decompress(CephContext* cct_, 
                        RGWCompressionInfo* cs_info_, 
                        bool partial_content_,
-                       RGWGetObj_Filter* next);
+                       RGWGetDataCB* next);
   ~RGWGetObj_Decompress() override {}
 
   int handle_data(bufferlist& bl, off_t bl_ofs, off_t bl_len) override;
@@ -32,7 +31,7 @@ public:
 
 };
 
-class RGWPutObj_Compress : public rgw::putobj::Pipe
+class RGWPutObj_Compress : public RGWPutObj_Filter
 {
   CephContext* cct;
   bool compressed{false};
@@ -40,10 +39,10 @@ class RGWPutObj_Compress : public rgw::putobj::Pipe
   std::vector<compression_block> blocks;
 public:
   RGWPutObj_Compress(CephContext* cct_, CompressorRef compressor,
-                     rgw::putobj::DataProcessor *next)
-    : Pipe(next), cct(cct_), compressor(compressor) {}
-
-  int process(bufferlist&& data, uint64_t logical_offset) override;
+                     RGWPutObjDataProcessor* next)
+    : RGWPutObj_Filter(next), cct(cct_), compressor(compressor) {}
+  ~RGWPutObj_Compress() override{}
+  int handle_data(bufferlist& bl, off_t ofs, void **phandle, rgw_raw_obj *pobj, bool *again) override;
 
   bool is_compressed() { return compressed; }
   vector<compression_block>& get_compression_blocks() { return blocks; }

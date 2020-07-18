@@ -36,22 +36,11 @@ local RUN_TESTS ;
 
 for local f in $(SOURCES)
 {
-    RUN_TESTS += [ run $(f)
-        /boost/beast/test//lib-test
-    ] ;
+    RUN_TESTS += [ run $(f) $(TEST_MAIN) ] ;
 }
 
 alias run-tests : $(RUN_TESTS) ;
 
-exe fat-tests :
-    $(SOURCES)
-    /boost/beast/test//lib-test
-    ;
+exe fat-tests : $(TEST_MAIN) $(SOURCES) ;
 
 explicit fat-tests ;
-
-run $(SOURCES)
-    /boost/beast/test//lib-test
-    : : : : run-fat-tests ;
-
-explicit run-fat-tests ;

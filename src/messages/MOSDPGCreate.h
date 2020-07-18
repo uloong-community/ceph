@@ -23,39 +23,36 @@
  * PGCreate - instruct an OSD to create a pg, if it doesn't already exist
  */
 
-class MOSDPGCreate : public MessageInstance<MOSDPGCreate> {
-public:
-  friend factory;
+struct MOSDPGCreate : public Message {
 
-  static constexpr int HEAD_VERSION = 3;
-  static constexpr int COMPAT_VERSION = 3;
+  const static int HEAD_VERSION = 3;
+  const static int COMPAT_VERSION = 3;
 
   version_t          epoch = 0;
   map<pg_t,pg_create_t> mkpg;
   map<pg_t,utime_t> ctimes;
 
   MOSDPGCreate()
-    : MessageInstance(MSG_OSD_PG_CREATE, HEAD_VERSION, COMPAT_VERSION) {}
+    : Message(MSG_OSD_PG_CREATE, HEAD_VERSION, COMPAT_VERSION) {}
   MOSDPGCreate(epoch_t e)
-    : MessageInstance(MSG_OSD_PG_CREATE, HEAD_VERSION, COMPAT_VERSION),
+    : Message(MSG_OSD_PG_CREATE, HEAD_VERSION, COMPAT_VERSION),
       epoch(e) { }
 private:
   ~MOSDPGCreate() override {}
 
 public:  
-  std::string_view get_type_name() const override { return "pg_create"; }
+  const char *get_type_name() const override { return "pg_create"; }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(epoch, payload);
-    encode(mkpg, payload);
-    encode(ctimes, payload);
+    ::encode(epoch, payload);
+    ::encode(mkpg, payload);
+    ::encode(ctimes, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(epoch, p);
-    decode(mkpg, p);
-    decode(ctimes, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(epoch, p);
+    ::decode(mkpg, p);
+    ::decode(ctimes, p);
   }
 
   void print(ostream& out) const override {

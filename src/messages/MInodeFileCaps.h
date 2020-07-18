@@ -16,45 +16,37 @@
 #ifndef CEPH_MINODEFILECAPS_H
 #define CEPH_MINODEFILECAPS_H
 
-#include "msg/Message.h"
-
-class MInodeFileCaps : public MessageInstance<MInodeFileCaps> {
-public:
-  friend factory;
-private:
+class MInodeFileCaps : public Message {
   inodeno_t ino;
-  __u32     caps = 0;
+  __u32     caps;
 
  public:
+  inodeno_t get_ino() { return ino; }
+  int       get_caps() { return caps; }
 
-  inodeno_t get_ino() const { return ino; }
-  int       get_caps() const { return caps; }
-
-protected:
-  MInodeFileCaps() : MessageInstance(MSG_MDS_INODEFILECAPS) {}
+  MInodeFileCaps() : Message(MSG_MDS_INODEFILECAPS) {}
   MInodeFileCaps(inodeno_t ino, int caps) :
-    MessageInstance(MSG_MDS_INODEFILECAPS) {
+    Message(MSG_MDS_INODEFILECAPS) {
     this->ino = ino;
     this->caps = caps;
   }
+private:
   ~MInodeFileCaps() override {}
 
 public:
-  std::string_view get_type_name() const override { return "inode_file_caps";}
+  const char *get_type_name() const override { return "inode_file_caps";}
   void print(ostream& out) const override {
     out << "inode_file_caps(" << ino << " " << ccap_string(caps) << ")";
   }
   
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(ino, payload);
-    encode(caps, payload);
+    ::encode(ino, payload);
+    ::encode(caps, payload);
   }
   void decode_payload() override {
-    using ceph::decode;
-    auto p = payload.cbegin();
-    decode(ino, p);
-    decode(caps, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(ino, p);
+    ::decode(caps, p);
   }
 };
 

@@ -22,7 +22,7 @@ class Messenger;
 class DispatchStrategy
 {
 protected:
-  Messenger *msgr = nullptr;
+  Messenger *msgr;
 public:
   DispatchStrategy() {}
   Messenger *get_messenger() { return msgr; }

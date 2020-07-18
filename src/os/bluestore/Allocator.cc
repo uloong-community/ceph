@@ -46,8 +46,8 @@ public:
     }
   }
 
-  bool call(std::string_view command, const cmdmap_t& cmdmap,
-            std::string_view format, bufferlist& out) override {
+  bool call(std::string command, cmdmap_t& cmdmap,
+            std::string format, bufferlist& out) override {
     stringstream ss;
     bool r = true;
     if (command == "bluestore allocator dump " + name) {

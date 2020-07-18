@@ -25,7 +25,7 @@
 #include "msg/Messenger.h"
 
 #include "common/config.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
@@ -38,9 +38,6 @@ void SnapServer::reset_state()
   last_snap = 1;  /* snapid 1 reserved for initial root snaprealm */
   snaps.clear();
   need_to_purge.clear();
-  pending_update.clear();
-  pending_destroy.clear();
-  pending_noop.clear();
 
   // find any removed snapshot in data pools
   if (mds) {  // only if I'm running in a live MDS
@@ -53,49 +50,45 @@ void SnapServer::reset_state()
 	    // needing removal, skip.
 	    continue;
 	  }
-	  if (pi->snap_seq > first_free) {
-	    first_free = pi->snap_seq;
-	  }
+	  if (!pi->removed_snaps.empty() &&
+	      pi->removed_snaps.range_end() > first_free)
+	    first_free = pi->removed_snaps.range_end();
 	}
       });
     if (first_free > last_snap)
       last_snap = first_free;
   }
-  last_created = last_snap;
-  last_destroyed = last_snap;
-  snaprealm_v2_since = last_snap + 1;
-
-  MDSTableServer::reset_state();
 }
 
 
 // SERVER
 
-void SnapServer::_prepare(const bufferlist& bl, uint64_t reqid, mds_rank_t bymds, bufferlist& out)
+void SnapServer::_prepare(bufferlist &bl, uint64_t reqid, mds_rank_t bymds)
 {
-  using ceph::decode;
-  using ceph::encode;
-  auto p = bl.cbegin();
+  bufferlist::iterator p = bl.begin();
   __u32 op;
-  decode(op, p);
+  ::decode(op, p);
 
   switch (op) {
   case TABLE_OP_CREATE:
     {
+      version++;
+
       SnapInfo info;
-      decode(info.ino, p);
+      ::decode(info.ino, p);
       if (!p.end()) {
-	decode(info.name, p);
-	decode(info.stamp, p);
+	::decode(info.name, p);
+	::decode(info.stamp, p);
 	info.snapid = ++last_snap;
+	info.long_name = "create";
 	pending_update[version] = info;
 	dout(10) << "prepare v" << version << " create " << info << dendl;
       } else {
 	pending_noop.insert(version);
 	dout(10) << "prepare v" << version << " noop" << dendl;
       }
-
-      encode(last_snap, out);
+      bl.clear();
+      ::encode(last_snap, bl);
     }
     break;
 
@@ -103,8 +96,9 @@ void SnapServer::_prepare(const bufferlist& bl, uint64_t reqid, mds_rank_t bymds
     {
       inodeno_t ino;
       snapid_t snapid;
-      decode(ino, p);    // not used, currently.
-      decode(snapid, p);
+      ::decode(ino, p);    // not used, currently.
+      ::decode(snapid, p);
+      version++;
 
       // bump last_snap... we use it as a version value on the snaprealm.
       ++last_snap;
@@ -112,20 +106,28 @@ void SnapServer::_prepare(const bufferlist& bl, uint64_t reqid, mds_rank_t bymds
       pending_destroy[version] = pair<snapid_t,snapid_t>(snapid, last_snap);
       dout(10) << "prepare v" << version << " destroy " << snapid << " seq " << last_snap << dendl;
 
-      encode(last_snap, out);
+      bl.clear();
+      ::encode(last_snap, bl);
     }
     break;
 
   case TABLE_OP_UPDATE:
     {
       SnapInfo info;
-      decode(info.ino, p);
-      decode(info.snapid, p);
-      decode(info.name, p);
-      decode(info.stamp, p);
+      ::decode(info.ino, p);
+      ::decode(info.snapid, p);
+      ::decode(info.name, p);
+      ::decode(info.stamp, p);
+      info.long_name = "update";
 
+      version++;
+      // bump last_snap... we use it as a version value on the snaprealm.
+      ++last_snap;
       pending_update[version] = info;
       dout(10) << "prepare v" << version << " update " << info << dendl;
+
+      bl.clear();
+      ::encode(last_snap, bl);
     }
     break;
 
@@ -135,44 +137,24 @@ void SnapServer::_prepare(const bufferlist& bl, uint64_t reqid, mds_rank_t bymds
   //dump();
 }
 
-void SnapServer::_get_reply_buffer(version_t tid, bufferlist *pbl) const
+bool SnapServer::_is_prepared(version_t tid) const
 {
-  using ceph::encode;
-  auto p = pending_update.find(tid);
-  if (p != pending_update.end()) {
-    if (pbl && !snaps.count(p->second.snapid)) // create
-      encode(p->second.snapid, *pbl);
-    return;
-  }
-  auto q = pending_destroy.find(tid);
-  if (q != pending_destroy.end()) {
-    if (pbl)
-      encode(q->second.second, *pbl);
-    return;
-  }
-  auto r = pending_noop.find(tid);
-  if (r != pending_noop.end()) {
-    if (pbl)
-      encode(last_snap, *pbl);
-    return;
-  }
-  assert (0 == "tid not found");
+  return 
+    pending_update.count(tid) ||
+    pending_destroy.count(tid);
 }
 
-void SnapServer::_commit(version_t tid, MMDSTableRequest::const_ref req)
+bool SnapServer::_commit(version_t tid, MMDSTableRequest *req)
 {
   if (pending_update.count(tid)) {
     SnapInfo &info = pending_update[tid];
     string opname;
-    if (snaps.count(info.snapid)) {
-      opname = "update";
-      if (info.stamp == utime_t())
-	info.stamp = snaps[info.snapid].stamp;
-    } else {
+    if (info.long_name.empty())
       opname = "create";
-      if (info.snapid > last_created)
-	last_created = info.snapid;
-    }
+    else
+      opname.swap(info.long_name);
+    if (info.stamp == utime_t() && snaps.count(info.snapid))
+      info.stamp = snaps[info.snapid].stamp;
     dout(7) << "commit " << tid << " " << opname << " " << info << dendl;
     snaps[info.snapid] = info;
     pending_update.erase(tid);
@@ -183,8 +165,6 @@ void SnapServer::_commit(version_t tid, MMDSTableRequest::const_ref req)
     snapid_t seq = pending_destroy[tid].second;
     dout(7) << "commit " << tid << " destroy " << sn << " seq " << seq << dendl;
     snaps.erase(sn);
-    if (seq > last_destroyed)
-      last_destroyed = seq;
 
     for (const auto p : mds->mdsmap->get_data_pools()) {
       need_to_purge[p].insert(sn);
@@ -200,7 +180,10 @@ void SnapServer::_commit(version_t tid, MMDSTableRequest::const_ref req)
   else
     ceph_abort();
 
+  // bump version.
+  version++;
   //dump();
+  return true;
 }
 
 void SnapServer::_rollback(version_t tid) 
@@ -208,10 +191,10 @@ void SnapServer::_rollback(version_t tid)
   if (pending_update.count(tid)) {
     SnapInfo &info = pending_update[tid];
     string opname;
-    if (snaps.count(info.snapid))
-      opname = "update";
-    else
+    if (info.long_name.empty())
       opname = "create";
+    else
+      opname.swap(info.long_name);
     dout(7) << "rollback " << tid << " " << opname << " " << info << dendl;
     pending_update.erase(tid);
   } 
@@ -229,15 +212,16 @@ void SnapServer::_rollback(version_t tid)
   else
     ceph_abort();
 
+  // bump version.
+  version++;
   //dump();
 }
 
 void SnapServer::_server_update(bufferlist& bl)
 {
-  using ceph::decode;
-  auto p = bl.cbegin();
+  bufferlist::iterator p = bl.begin();
   map<int, vector<snapid_t> > purge;
-  decode(purge, p);
+  ::decode(purge, p);
 
   dout(7) << "_server_update purged " << purge << dendl;
   for (map<int, vector<snapid_t> >::iterator p = purge.begin();
@@ -250,64 +234,16 @@ void SnapServer::_server_update(bufferlist& bl)
     if (need_to_purge[p->first].empty())
       need_to_purge.erase(p->first);
   }
+
+  version++;
 }
 
-bool SnapServer::_notify_prep(version_t tid)
+void SnapServer::handle_query(MMDSTableRequest *req)
 {
-  using ceph::encode;
-  bufferlist bl;
-  char type = 'F';
-  encode(type, bl);
-  encode(snaps, bl);
-  encode(pending_update, bl);
-  encode(pending_destroy, bl);
-  encode(last_created, bl);
-  encode(last_destroyed, bl);
-  ceph_assert(version == tid);
-
-  for (auto &p : active_clients) {
-    auto m = MMDSTableRequest::create(table, TABLESERVER_OP_NOTIFY_PREP, 0, version);
-    m->bl = bl;
-    mds->send_message_mds(m, p);
-  }
-  return true;
+  req->put();
 }
 
-void SnapServer::handle_query(const MMDSTableRequest::const_ref &req)
-{
-  using ceph::encode;
-  using ceph::decode;
-  char op;
-  auto p = req->bl.cbegin();
-  decode(op, p);
 
-  auto reply = MMDSTableRequest::create(table, TABLESERVER_OP_QUERY_REPLY, req->reqid, version);
-
-  switch (op) {
-    case 'F': // full
-      version_t have_version;
-      decode(have_version, p);
-      ceph_assert(have_version <= version);
-      if (have_version == version) {
-	char type = 'U';
-	encode(type, reply->bl);
-      } else {
-	char type = 'F';
-	encode(type, reply->bl);
-	encode(snaps, reply->bl);
-	encode(pending_update, reply->bl);
-	encode(pending_destroy, reply->bl);
-	encode(last_created, reply->bl);
-	encode(last_destroyed, reply->bl);
-      }
-      // FIXME: implement incremental change
-      break;
-    default:
-      ceph_abort();
-  };
-
-  mds->send_message(reply, req->get_connection());
-}
 
 void SnapServer::check_osd_map(bool force)
 {
@@ -346,15 +282,14 @@ void SnapServer::check_osd_map(bool force)
   if (!all_purged.empty()) {
     // prepare to remove from need_to_purge list
     bufferlist bl;
-    using ceph::encode;
-    encode(all_purged, bl);
+    ::encode(all_purged, bl);
     do_server_update(bl);
   }
 
   if (!all_purge.empty()) {
     dout(10) << "requesting removal of " << all_purge << dendl;
-    auto m = MRemoveSnaps::create(all_purge);
-    mon_client->send_mon_message(m.detach());
+    MRemoveSnaps *m = new MRemoveSnaps(all_purge);
+    mon_client->send_mon_message(m);
   }
 
   last_checked_osdmap = version;
@@ -365,9 +300,7 @@ void SnapServer::dump(Formatter *f) const
 {
   f->open_object_section("snapserver");
 
-  f->dump_int("last_snap", last_snap);
-  f->dump_int("last_created", last_created);
-  f->dump_int("last_destroyed", last_destroyed);
+  f->dump_int("last_snap", last_snap.val);
 
   f->open_array_section("pending_noop");
   for(set<version_t>::const_iterator i = pending_noop.begin(); i != pending_noop.end(); ++i) {
@@ -440,37 +373,5 @@ void SnapServer::generate_test_instances(list<SnapServer*>& ls)
   populated->pending_noop.insert(890);
 
   ls.push_back(populated);
-}
 
-bool SnapServer::force_update(snapid_t last, snapid_t v2_since,
-			      map<snapid_t, SnapInfo>& _snaps)
-{
-  bool modified = false;
-  if (last > last_snap) {
-    derr << " updating last_snap " << last_snap << " -> " << last << dendl;
-    last_snap = last;
-    last_created = last;
-    last_destroyed = last;
-    modified = true;
-  }
-  if (v2_since > snaprealm_v2_since) {
-    derr << " updating snaprealm_v2_since " << snaprealm_v2_since
-	 << " -> " << v2_since << dendl;
-    snaprealm_v2_since = v2_since;
-    modified = true;
-  }
-  if (snaps != _snaps) {
-    derr << " updating snaps {" << snaps << "} -> {" << _snaps << "}" << dendl;
-    snaps = _snaps;
-    modified = true;
-  }
-
-  if (modified) {
-    need_to_purge.clear();
-    pending_update.clear();
-    pending_destroy.clear();
-    pending_noop.clear();
-    MDSTableServer::reset_state();
-  }
-  return modified;
 }

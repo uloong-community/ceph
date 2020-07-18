@@ -23,7 +23,7 @@
 #include <vector>
 #include <list>
 
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "include/int_types.h"
 #include "common/Tub.h"
 
@@ -46,7 +46,7 @@ class UserspaceEventManager {
   std::list<uint32_t> unused_fds;
 
  public:
-  explicit UserspaceEventManager(CephContext *c): cct(c) {
+  UserspaceEventManager(CephContext *c): cct(c) {
     waiting_fds.resize(1024);
   }
 
@@ -81,7 +81,7 @@ class UserspaceEventManager {
     impl->listening_mask &= (~mask);
     if (!(impl->activating_mask & impl->listening_mask) && impl->waiting_idx) {
       if (waiting_fds[max_wait_idx] == fd) {
-        ceph_assert(impl->waiting_idx == max_wait_idx);
+        assert(impl->waiting_idx == max_wait_idx);
         --max_wait_idx;
       }
       waiting_fds[impl->waiting_idx] = -1;

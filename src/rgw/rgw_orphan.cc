@@ -3,6 +3,7 @@
 
 #include <string>
 
+using namespace std;
 
 #include "common/config.h"
 #include "common/Formatter.h"
@@ -10,11 +11,7 @@
 
 #include "rgw_rados.h"
 #include "rgw_orphan.h"
-#include "rgw_zone.h"
 #include "rgw_bucket.h"
-
-#include "services/svc_zone.h"
-#include "services/svc_sys_obj.h"
 
 #define dout_subsys ceph_subsys_rgw
 
@@ -74,7 +71,7 @@ int RGWOrphanStore::read_job(const string& job_name, RGWOrphanSearchState & stat
 
   try {
     bufferlist& bl = iter->second;
-    decode(state, bl);
+    ::decode(state, bl);
   } catch (buffer::error& err) {
     lderr(store->ctx()) << "ERROR: could not decode buffer" << dendl;
     return -EIO;
@@ -87,7 +84,7 @@ int RGWOrphanStore::write_job(const string& job_name, const RGWOrphanSearchState
 {
   map<string, bufferlist> vals;
   bufferlist bl;
-  encode(state, bl);
+  ::encode(state, bl);
   vals[job_name] = bl;
   int r = ioctx.omap_set(oid, vals);
   if (r < 0) {
@@ -132,7 +129,7 @@ int RGWOrphanStore::list_jobs(map <string,RGWOrphanSearchState>& job_list)
       RGWOrphanSearchState state;
       try {
         bufferlist bl = it.second;
-        decode(state, bl);
+        ::decode(state, bl);
       } catch (buffer::error& err) {
         lderr(store->ctx()) << "ERROR: could not decode buffer" << dendl;
         return -EIO;
@@ -146,7 +143,7 @@ int RGWOrphanStore::list_jobs(map <string,RGWOrphanSearchState>& job_list)
 
 int RGWOrphanStore::init()
 {
-  const rgw_pool& log_pool = store->svc.zone->get_zone_params().log_pool;
+  rgw_pool& log_pool = store->get_zone_params().log_pool;
   int r = rgw_init_ioctx(store->get_rados_handle(), log_pool, ioctx);
   if (r < 0) {
     cerr << "ERROR: failed to open log pool (" << log_pool << " ret=" << r << std::endl;
@@ -186,7 +183,7 @@ int RGWOrphanStore::read_entries(const string& oid, const string& marker, map<st
   return 0;
 }
 
-int RGWOrphanSearch::init(const string& job_name, RGWOrphanSearchInfo *info, bool _detailed_mode)
+int RGWOrphanSearch::init(const string& job_name, RGWOrphanSearchInfo *info, bool detailed_mode)
 {
   int r = orphan_store.init();
   if (r < 0) {
@@ -198,7 +195,7 @@ int RGWOrphanSearch::init(const string& job_name, RGWOrphanSearchInfo *info, boo
   max_list_bucket_entries = std::max(store->ctx()->_conf->rgw_list_bucket_min_readahead,
                                      MAX_LIST_OBJS_ENTRIES);
 
-  detailed_mode = _detailed_mode;
+  detailed_mode = detailed_mode;
   RGWOrphanSearchState state;
   r = orphan_store.read_job(job_name, state);
   if (r < 0 && r != -ENOENT) {
@@ -375,7 +372,7 @@ int RGWOrphanSearch::build_buckets_instance_index()
   int ret = store->meta_mgr->list_keys_init(section, &handle);
   if (ret < 0) {
     lderr(store->ctx()) << "ERROR: can't get key: " << cpp_strerror(-ret) << dendl;
-    return ret;
+    return -ret;
   }
 
   map<int, list<string> > instances;
@@ -392,7 +389,7 @@ int RGWOrphanSearch::build_buckets_instance_index()
     ret = store->meta_mgr->list_keys_next(handle, max, keys, &truncated);
     if (ret < 0) {
       lderr(store->ctx()) << "ERROR: lists_keys_next(): " << cpp_strerror(-ret) << dendl;
-      return ret;
+      return -ret;
     }
 
     for (list<string>::iterator iter = keys.begin(); iter != keys.end(); ++iter) {
@@ -487,7 +484,6 @@ done:
 int RGWOrphanSearch::build_linked_oids_for_bucket(const string& bucket_instance_id, map<int, list<string> >& oids)
 {
   RGWObjectCtx obj_ctx(store);
-  auto sysobj_ctx = store->svc.sysobj->init_obj_ctx();
 
   rgw_bucket orphan_bucket;
   int shard_id;
@@ -500,7 +496,7 @@ int RGWOrphanSearch::build_linked_oids_for_bucket(const string& bucket_instance_
   }
 
   RGWBucketInfo cur_bucket_info;
-  ret = store->get_bucket_info(sysobj_ctx, orphan_bucket.tenant,
+  ret = store->get_bucket_info(obj_ctx, orphan_bucket.tenant,
 			       orphan_bucket.name, cur_bucket_info, nullptr);
   if (ret < 0) {
     if (ret == -ENOENT) {
@@ -526,7 +522,7 @@ int RGWOrphanSearch::build_linked_oids_for_bucket(const string& bucket_instance_
   }
 
   RGWBucketInfo bucket_info;
-  ret = store->get_bucket_instance_info(sysobj_ctx, bucket_instance_id, bucket_info, nullptr, nullptr);
+  ret = store->get_bucket_instance_info(obj_ctx, bucket_instance_id, bucket_info, nullptr, nullptr);
   if (ret < 0) {
     if (ret == -ENOENT) {
       /* probably raced with bucket removal */
@@ -556,7 +552,7 @@ int RGWOrphanSearch::build_linked_oids_for_bucket(const string& bucket_instance_
                                &result, nullptr, &truncated);
     if (ret < 0) {
       cerr << "ERROR: store->list_objects(): " << cpp_strerror(-ret) << std::endl;
-      return ret;
+      return -ret;
     }
 
     for (vector<rgw_bucket_dir_entry>::iterator iter = result.begin(); iter != result.end(); ++iter) {
@@ -731,7 +727,7 @@ int OMAPReader::get_next(string *key, bufferlist *pbl, bool *done)
 
 int RGWOrphanSearch::compare_oid_indexes()
 {
-  ceph_assert(linked_objs_index.size() == all_objs_index.size());
+  assert(linked_objs_index.size() == all_objs_index.size());
 
   librados::IoCtx& ioctx = orphan_store.get_ioctx();
 

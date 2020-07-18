@@ -22,24 +22,20 @@
  * compatibility with old crap
  */
 struct ceph_mon_subscribe_item_old {
-	ceph_le64 unused;
-	ceph_le64 have;
+	__le64 unused;
+	__le64 have;
 	__u8 onetime;
 } __attribute__ ((packed));
 WRITE_RAW_ENCODER(ceph_mon_subscribe_item_old)
 
 
-class MMonSubscribe : public MessageInstance<MMonSubscribe> {
-public:
-  friend factory;
+struct MMonSubscribe : public Message {
 
-  static constexpr int HEAD_VERSION = 3;
-  static constexpr int COMPAT_VERSION = 1;
+  static const int HEAD_VERSION = 2;
 
-  string hostname;
   map<string, ceph_mon_subscribe_item> what;
   
-  MMonSubscribe() : MessageInstance(CEPH_MSG_MON_SUBSCRIBE, HEAD_VERSION, COMPAT_VERSION) { }
+  MMonSubscribe() : Message(CEPH_MSG_MON_SUBSCRIBE, HEAD_VERSION) { }
 private:
   ~MMonSubscribe() override {}
 
@@ -49,16 +45,16 @@ public:
     what[w].flags = flags;
   }
 
-  std::string_view get_type_name() const override { return "mon_subscribe"; }
+  const char *get_type_name() const override { return "mon_subscribe"; }
   void print(ostream& o) const override {
     o << "mon_subscribe(" << what << ")";
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     if (header.version < 2) {
       map<string, ceph_mon_subscribe_item_old> oldwhat;
-      decode(oldwhat, p);
+      ::decode(oldwhat, p);
       what.clear();
       for (map<string, ceph_mon_subscribe_item_old>::iterator q = oldwhat.begin();
 	   q != oldwhat.end();
@@ -71,16 +67,15 @@ public:
 	if (q->second.onetime)
 	  what[q->first].flags |= CEPH_SUBSCRIBE_ONETIME;
       }
-      return;
-    }
-    decode(what, p);
-    if (header.version >= 3) {
-      decode(hostname, p);
+    } else {
+      ::decode(what, p);
     }
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    if ((features & CEPH_FEATURE_SUBSCRIBE2) == 0) {
+    if (features & CEPH_FEATURE_SUBSCRIBE2) {
+      ::encode(what, payload);
+      header.version = HEAD_VERSION;
+    } else {
       header.version = 0;
       map<string, ceph_mon_subscribe_item_old> oldwhat;
       for (map<string, ceph_mon_subscribe_item>::iterator q = what.begin();
@@ -93,12 +88,8 @@ public:
 	  oldwhat[q->first].have = 0;
 	oldwhat[q->first].onetime = q->second.flags & CEPH_SUBSCRIBE_ONETIME;
       }
-      encode(oldwhat, payload);
-      return;
+      ::encode(oldwhat, payload);
     }
-    header.version = HEAD_VERSION;
-    encode(what, payload);
-    encode(hostname, payload);
   }
 };
 

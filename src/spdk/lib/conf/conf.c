@@ -32,11 +32,15 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
-
 #include "spdk/conf.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
 #include "spdk/string.h"
-#include "spdk/log.h"
 
 struct spdk_conf_value {
 	struct spdk_conf_value *next;
@@ -263,7 +267,7 @@ append_cf_section(struct spdk_conf *cp, struct spdk_conf_section *sp)
 
 	cp = CHECK_CP_OR_USE_DEFAULT(cp);
 	if (cp == NULL) {
-		SPDK_ERRLOG("cp == NULL\n");
+		fprintf(stderr, "%s: cp == NULL\n", __func__);
 		return;
 	}
 
@@ -458,7 +462,7 @@ parse_line(struct spdk_conf *cp, char *lp)
 
 	arg = spdk_str_trim(lp);
 	if (arg == NULL) {
-		SPDK_ERRLOG("no section\n");
+		fprintf(stderr, "no section\n");
 		return -1;
 	}
 
@@ -467,7 +471,7 @@ parse_line(struct spdk_conf *cp, char *lp)
 		arg++;
 		key = spdk_strsepq(&arg, "]");
 		if (key == NULL || arg != NULL) {
-			SPDK_ERRLOG("broken section\n");
+			fprintf(stderr, "broken section\n");
 			return -1;
 		}
 		/* determine section number */
@@ -483,39 +487,37 @@ parse_line(struct spdk_conf *cp, char *lp)
 		if (sp == NULL) {
 			sp = allocate_cf_section();
 			append_cf_section(cp, sp);
-
-			sp->name = strdup(key);
-			if (sp->name == NULL) {
-				SPDK_ERRLOG("cannot duplicate %s to sp->name\n", key);
-				return -1;
-			}
 		}
 		cp->current_section = sp;
-
+		sp->name = strdup(key);
+		if (sp->name == NULL) {
+			perror("strdup sp->name");
+			return -1;
+		}
 
 		sp->num = num;
 	} else {
 		/* parameters */
 		sp = cp->current_section;
 		if (sp == NULL) {
-			SPDK_ERRLOG("unknown section\n");
+			fprintf(stderr, "unknown section\n");
 			return -1;
 		}
 		key = spdk_strsepq(&arg, CF_DELIM);
 		if (key == NULL) {
-			SPDK_ERRLOG("broken key\n");
+			fprintf(stderr, "broken key\n");
 			return -1;
 		}
 
 		ip = allocate_cf_item();
 		if (ip == NULL) {
-			SPDK_ERRLOG("cannot allocate cf item\n");
+			fprintf(stderr, "cannot allocate cf item\n");
 			return -1;
 		}
 		append_cf_item(sp, ip);
 		ip->key = strdup(key);
 		if (ip->key == NULL) {
-			SPDK_ERRLOG("cannot make duplicate of %s\n", key);
+			perror("strdup ip->key");
 			return -1;
 		}
 		ip->val = NULL;
@@ -525,13 +527,14 @@ parse_line(struct spdk_conf *cp, char *lp)
 				val = spdk_strsepq(&arg, CF_DELIM);
 				vp = allocate_cf_value();
 				if (vp == NULL) {
-					SPDK_ERRLOG("cannot allocate cf value\n");
+					fprintf(stderr,
+						"cannot allocate cf value\n");
 					return -1;
 				}
 				append_cf_value(ip, vp);
 				vp->value = strdup(val);
 				if (vp->value == NULL) {
-					SPDK_ERRLOG("cannot duplicate %s to vp->value\n", val);
+					perror("strdup vp->value");
 					return -1;
 				}
 			}
@@ -613,13 +616,13 @@ spdk_conf_read(struct spdk_conf *cp, const char *file)
 
 	fp = fopen(file, "r");
 	if (fp == NULL) {
-		SPDK_ERRLOG("open error: %s\n", file);
+		fprintf(stderr, "open error: %s\n", file);
 		return -1;
 	}
 
 	cp->file = strdup(file);
 	if (cp->file == NULL) {
-		SPDK_ERRLOG("cannot duplicate %s to cp->file\n", file);
+		perror("strdup cp->file");
 		fclose(fp);
 		return -1;
 	}
@@ -650,7 +653,7 @@ spdk_conf_read(struct spdk_conf *cp, const char *file)
 			if (!q) {
 				free(lp2);
 				free(lp);
-				SPDK_ERRLOG("malloc failed at line %d of %s\n", line, cp->file);
+				fprintf(stderr, "malloc failed at line %d of %s\n", line, cp->file);
 				fclose(fp);
 				return -1;
 			}
@@ -666,7 +669,7 @@ spdk_conf_read(struct spdk_conf *cp, const char *file)
 
 		/* parse one line */
 		if (parse_line(cp, p) < 0) {
-			SPDK_ERRLOG("parse error at line %d of %s\n", line, cp->file);
+			fprintf(stderr, "parse error at line %d of %s\n", line, cp->file);
 		}
 next_line:
 		line++;

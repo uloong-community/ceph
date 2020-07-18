@@ -5,11 +5,15 @@
 
 //  See http://www.boost.org/libs/test for the library home page.
 //
-//  Description : header-only usage variant test
+//  File        : $RCSfile$
+//
+//  Version     : $Revision$
+//
+//  Description : single header usage variant test
 // ***************************************************************************
 
 // Boost.Test
-#define BOOST_TEST_MODULE header only test
+#define BOOST_TEST_MODULE single header test
 #include <boost/test/included/unit_test.hpp>
 using namespace boost::unit_test;
 

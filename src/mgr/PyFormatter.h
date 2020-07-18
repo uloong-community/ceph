@@ -18,20 +18,24 @@
 #define PY_FORMATTER_H_
 
 // Python.h comes first because otherwise it clobbers ceph's assert
-#include "PythonCompat.h"
+#include "Python.h"
+// Python's pyconfig-64.h conflicts with ceph's acconfig.h
+#undef HAVE_SYS_WAIT_H
+#undef HAVE_UNISTD_H
+#undef HAVE_UTIME_H
+#undef _POSIX_C_SOURCE
+#undef _XOPEN_SOURCE
 
 #include <stack>
 #include <memory>
 #include <list>
 
 #include "common/Formatter.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 class PyFormatter : public ceph::Formatter
 {
 public:
-  PyFormatter (const PyFormatter&) = delete;
-  PyFormatter& operator= (const PyFormatter&) = delete;
   PyFormatter(bool pretty = false, bool array = false)
   {
     // It is forbidden to instantiate me outside of the GIL,
@@ -78,8 +82,8 @@ public:
   void open_object_section(const char *name) override;
   void close_section() override
   {
-    ceph_assert(cursor != root);
-    ceph_assert(!stack.empty());
+    assert(cursor != root);
+    assert(!stack.empty());
     cursor = stack.top();
     stack.pop();
   }
@@ -87,26 +91,26 @@ public:
   void dump_unsigned(const char *name, uint64_t u) override;
   void dump_int(const char *name, int64_t u) override;
   void dump_float(const char *name, double d) override;
-  void dump_string(const char *name, std::string_view s) override;
+  void dump_string(const char *name, boost::string_view s) override;
   std::ostream& dump_stream(const char *name) override;
   void dump_format_va(const char *name, const char *ns, bool quoted, const char *fmt, va_list ap) override;
 
   void flush(std::ostream& os) override
   {
-      // This class is not a serializer: this doesn't make sense
+      // This class is not a serializer: this doens't make sense
       ceph_abort();
   }
 
   int get_len() const override
   {
-      // This class is not a serializer: this doesn't make sense
+      // This class is not a serializer: this doens't make sense
       ceph_abort();
       return 0;
   }
 
   void write_raw_data(const char *data) override
   {
-      // This class is not a serializer: this doesn't make sense
+      // This class is not a serializer: this doens't make sense
       ceph_abort();
   }
 

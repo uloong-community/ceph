@@ -6,7 +6,7 @@
 // http://www.boost.org/LICENSE_1_0.txt)
 
 #include "boost/config.hpp"
-#include "boost/core/lightweight_test.hpp"
+#include "boost/test/minimal.hpp"
 
 #ifdef __cpp_inheriting_constructors
 // Test is based on reported issue:
@@ -70,9 +70,9 @@ void run() {
 void run() {}
 #endif
 
-int main()
+int test_main(int , char* [])
 {
-    run();
-    return boost::report_errors();
+   run();
+   return 0;
 }
 

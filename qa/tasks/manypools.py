@@ -54,9 +54,9 @@ def task(ctx, config):
             log.info('creating pool{num} on {role}'.format(num=poolnum, role=role_))
 	    proc = remote.run(
 	        args=[
-		    'ceph',
+		    'rados',
 		    '--name', role_,
-		    'osd', 'pool', 'create', 'pool{num}'.format(num=poolnum), '8',
+		    'mkpool', 'pool{num}'.format(num=poolnum), '-1',
 		    run.Raw('&&'),
 		    'rados',
 		    '--name', role_,

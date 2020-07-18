@@ -1,7 +1,7 @@
 // Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+// This source code is licensed under the BSD-style license found in the
+// LICENSE file in the root directory of this source tree. An additional grant
+// of patent rights can be found in the PATENTS file in the same directory.
 #pragma once
 #ifndef ROCKSDB_LITE
 
@@ -15,10 +15,10 @@
 
 namespace rocksdb {
 
-class SstFileDumper {
+class SstFileReader {
  public:
-  explicit SstFileDumper(const Options& options, const std::string& file_name,
-                         bool verify_checksum, bool output_hex);
+  explicit SstFileReader(const std::string& file_name, bool verify_checksum,
+                         bool output_hex);
 
   Status ReadSequential(bool print_kv, uint64_t read_num, bool has_from,
                         const std::string& from_key, bool has_to,
@@ -30,14 +30,10 @@ class SstFileDumper {
   uint64_t GetReadNumber() { return read_num_; }
   TableProperties* GetInitTableProperties() { return table_properties_.get(); }
 
-  Status VerifyChecksum();
   Status DumpTable(const std::string& out_filename);
   Status getStatus() { return init_result_; }
 
-  int ShowAllCompressionSizes(
-      size_t block_size,
-      const std::vector<std::pair<CompressionType, const char*>>&
-          compression_types);
+  int ShowAllCompressionSizes(size_t block_size);
 
  private:
   // Get the TableReader implementation for the sst file
@@ -57,7 +53,7 @@ class SstFileDumper {
                         const EnvOptions& soptions,
                         const InternalKeyComparator& internal_comparator,
                         uint64_t file_size,
-                        std::unique_ptr<TableReader>* table_reader);
+                        unique_ptr<TableReader>* table_reader);
 
   std::string file_name_;
   uint64_t read_num_;
@@ -70,13 +66,12 @@ class SstFileDumper {
   Options options_;
 
   Status init_result_;
-  std::unique_ptr<TableReader> table_reader_;
-  std::unique_ptr<RandomAccessFileReader> file_;
+  unique_ptr<TableReader> table_reader_;
+  unique_ptr<RandomAccessFileReader> file_;
 
   const ImmutableCFOptions ioptions_;
-  const MutableCFOptions moptions_;
   InternalKeyComparator internal_comparator_;
-  std::unique_ptr<TableProperties> table_properties_;
+  unique_ptr<TableProperties> table_properties_;
 };
 
 }  // namespace rocksdb

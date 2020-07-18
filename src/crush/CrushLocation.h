@@ -18,7 +18,7 @@ class CrushLocation {
   int _parse(const std::string& s);
 
 public:
-  explicit CrushLocation(CephContext *c) : cct(c) {
+  CrushLocation(CephContext *c) : cct(c) {
     init_on_startup();
   }
 

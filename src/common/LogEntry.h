@@ -16,7 +16,7 @@
 #define CEPH_LOGENTRY_H
 
 #include "include/utime.h"
-#include "msg/msg_types.h"
+#include "msg/msg_types.h" // for entity_inst_t
 #include "common/entity_name.h"
 
 namespace ceph {
@@ -58,18 +58,18 @@ private:
   uint64_t _hash = 0;
 
   void _calc_hash() {
-    hash<entity_name_t> h;
-    _hash = seq + h(rank);
+    hash<entity_inst_t> h;
+    _hash = seq + h(who);
   }
 
-  entity_name_t rank;
+  entity_inst_t who;
   utime_t stamp;
   uint64_t seq = 0;
 
 public:
   LogEntryKey() {}
-  LogEntryKey(const entity_name_t& w, utime_t t, uint64_t s)
-    : rank(w), stamp(t), seq(s) {
+  LogEntryKey(const entity_inst_t& w, utime_t t, uint64_t s)
+    : who(w), stamp(t), seq(s) {
     _calc_hash();
   }
 
@@ -77,13 +77,16 @@ public:
     return _hash;
   }
 
+  void encode(bufferlist& bl, uint64_t features) const;
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<LogEntryKey*>& o);
 
   friend bool operator==(const LogEntryKey& l, const LogEntryKey& r) {
-    return l.rank == r.rank && l.stamp == r.stamp && l.seq == r.seq;
+    return l.who == r.who && l.stamp == r.stamp && l.seq == r.seq;
   }
 };
+WRITE_CLASS_ENCODER_FEATURES(LogEntryKey)
 
 namespace std {
   template<> struct hash<LogEntryKey> {
@@ -94,9 +97,8 @@ namespace std {
 } // namespace std
 
 struct LogEntry {
+  entity_inst_t who;
   EntityName name;
-  entity_name_t rank;
-  entity_addrvec_t addrs;
   utime_t stamp;
   uint64_t seq;
   clog_type prio;
@@ -105,12 +107,12 @@ struct LogEntry {
 
   LogEntry() : seq(0), prio(CLOG_DEBUG) {}
 
-  LogEntryKey key() const { return LogEntryKey(rank, stamp, seq); }
+  LogEntryKey key() const { return LogEntryKey(who, stamp, seq); }
 
   void log_to_syslog(string level, string facility);
 
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<LogEntry*>& o);
   static clog_type str_to_level(std::string const &str);
@@ -119,25 +121,19 @@ WRITE_CLASS_ENCODER_FEATURES(LogEntry)
 
 struct LogSummary {
   version_t version;
-  // channel -> [(seq#, entry), ...]
-  map<string,list<pair<uint64_t,LogEntry>>> tail_by_channel;
-  uint64_t seq = 0;
+  list<LogEntry> tail;
   ceph::unordered_set<LogEntryKey> keys;
 
   LogSummary() : version(0) {}
 
-  void build_ordered_tail(list<LogEntry> *tail) const;
-
   void add(const LogEntry& e) {
-    keys.insert(e.key());
-    tail_by_channel[e.channel].push_back(make_pair(++seq, e));
+    tail.push_back(e);
+    keys.insert(tail.back().key());
   }
   void prune(size_t max) {
-    for (auto& i : tail_by_channel) {
-      while (i.second.size() > max) {
-	keys.erase(i.second.front().second.key());
-	i.second.pop_front();
-      }
+    while (tail.size() > max) {
+      keys.erase(tail.front().key());
+      tail.pop_front();
     }
   }
   bool contains(const LogEntryKey& k) const {
@@ -145,7 +141,7 @@ struct LogSummary {
   }
 
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator& bl);
+  void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<LogSummary*>& o);
 };
@@ -171,8 +167,8 @@ inline ostream& operator<<(ostream& out, const clog_type t)
 
 inline ostream& operator<<(ostream& out, const LogEntry& e)
 {
-  return out << e.stamp << " " << e.name << " (" << e.rank << ") "
-	     << e.seq << " : "
+  return out << e.stamp << " " << e.name << " " << e.who
+	     << " " << e.seq << " : "
              << e.channel << " " << e.prio << " " << e.msg;
 }
 

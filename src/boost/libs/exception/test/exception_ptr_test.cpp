@@ -87,7 +87,7 @@ exc:
         }
 
     virtual
-    ~exc() BOOST_NOEXCEPT_OR_NOTHROW
+    ~exc() throw()
         {
         --exc_count;
         }

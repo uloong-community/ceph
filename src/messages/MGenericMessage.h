@@ -18,22 +18,19 @@
 
 #include "msg/Message.h"
 
-class MGenericMessage : public MessageInstance<MGenericMessage> {
-public:
-  friend factory;
-private:
+class MGenericMessage : public Message {
   char tname[20];
   //long pcid;
 
  public:
-  MGenericMessage(int t=0) : MessageInstance(t) { 
+  MGenericMessage(int t=0) : Message(t) { 
     snprintf(tname, sizeof(tname), "generic%d", get_type());
   }
 
   //void set_pcid(long pcid) { this->pcid = pcid; }
   //long get_pcid() { return pcid; }
 
-  std::string_view get_type_name() const override { return tname; }
+  const char *get_type_name() const override { return tname; }
 
   void decode_payload() override { }
   void encode_payload(uint64_t features) override { }

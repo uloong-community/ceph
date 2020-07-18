@@ -30,20 +30,20 @@ class SpecialTimeEnv : public EnvWrapper {
   }
 
   void Sleep(int64_t sleep_time) { current_time_ += sleep_time; }
-  Status GetCurrentTime(int64_t* current_time) override {
+  virtual Status GetCurrentTime(int64_t* current_time) override {
     *current_time = current_time_;
     return Status::OK();
   }
 
  private:
-  int64_t current_time_ = 0;
+  int64_t current_time_;
 };
 
 class TtlTest : public testing::Test {
  public:
   TtlTest() {
     env_.reset(new SpecialTimeEnv(Env::Default()));
-    dbname_ = test::PerThreadDBPath("db_ttl");
+    dbname_ = test::TmpDir() + "/db_ttl";
     options_.create_if_missing = true;
     options_.env = env_.get();
     // ensure that compaction is kicked in to always strip timestamp from kvs
@@ -53,7 +53,7 @@ class TtlTest : public testing::Test {
     DestroyDB(dbname_, Options());
   }
 
-  ~TtlTest() override {
+  ~TtlTest() {
     CloseTtl();
     DestroyDB(dbname_, Options());
   }
@@ -131,7 +131,7 @@ class TtlTest : public testing::Test {
           batch.Delete(kv_it_->first);
           break;
         default:
-          FAIL();
+          ASSERT_TRUE(false);
       }
     }
     db_ttl_->Write(wopts, &batch);
@@ -184,12 +184,12 @@ class TtlTest : public testing::Test {
       if (ret == false || value_found == false) {
         fprintf(stderr, "KeyMayExist could not find key=%s in the database but"
                         " should have\n", kv.first.c_str());
-        FAIL();
+        ASSERT_TRUE(false);
       } else if (val.compare(kv.second) != 0) {
         fprintf(stderr, " value for key=%s present in database is %s but"
                         " should be %s\n", kv.first.c_str(), val.c_str(),
                         kv.second.c_str());
-        FAIL();
+        ASSERT_TRUE(false);
       }
     }
   }
@@ -239,18 +239,18 @@ class TtlTest : public testing::Test {
         } else {
           fprintf(stderr, "is present in db but was expected to be absent\n");
         }
-        FAIL();
+        ASSERT_TRUE(false);
       } else if (s.ok()) {
           if (test_compaction_change && v.compare(kNewValue_) != 0) {
             fprintf(stderr, " value for key=%s present in database is %s but "
                             " should be %s\n", kv_it_->first.c_str(), v.c_str(),
                             kNewValue_.c_str());
-            FAIL();
+            ASSERT_TRUE(false);
           } else if (!test_compaction_change && v.compare(kv_it_->second) !=0) {
             fprintf(stderr, " value for key=%s present in database is %s but "
                             " should be %s\n", kv_it_->first.c_str(), v.c_str(),
                             kv_it_->second.c_str());
-            FAIL();
+            ASSERT_TRUE(false);
           }
       }
     }
@@ -283,12 +283,6 @@ class TtlTest : public testing::Test {
     delete dbiter;
   }
 
-  // Set ttl on open db
-  void SetTtl(int32_t ttl, ColumnFamilyHandle* cf = nullptr) {
-    ASSERT_TRUE(db_ttl_);
-    cf == nullptr ? db_ttl_->SetTtl(ttl) : db_ttl_->SetTtl(cf, ttl);
-  }
-
   class TestFilter : public CompactionFilter {
    public:
     TestFilter(const int64_t kSampleSize, const std::string& kNewValue)
@@ -301,8 +295,9 @@ class TtlTest : public testing::Test {
     // Keeps key if it is in [kSampleSize_/3, 2*kSampleSize_/3),
     // Change value if it is in [2*kSampleSize_/3, kSampleSize_)
     // Eg. kSampleSize_=6. Drop:key0-1...Keep:key2-3...Change:key4-5...
-    bool Filter(int /*level*/, const Slice& key, const Slice& /*value*/,
-                std::string* new_value, bool* value_changed) const override {
+    virtual bool Filter(int level, const Slice& key,
+                        const Slice& value, std::string* new_value,
+                        bool* value_changed) const override {
       assert(new_value != nullptr);
 
       std::string search_str = "0123456789";
@@ -333,7 +328,9 @@ class TtlTest : public testing::Test {
       }
     }
 
-    const char* Name() const override { return "TestFilter"; }
+    virtual const char* Name() const override {
+      return "TestFilter";
+    }
 
    private:
     const int64_t kSampleSize_;
@@ -347,15 +344,17 @@ class TtlTest : public testing::Test {
           kNewValue_(kNewValue) {
       }
 
-      std::unique_ptr<CompactionFilter> CreateCompactionFilter(
-          const CompactionFilter::Context& /*context*/) override {
+      virtual std::unique_ptr<CompactionFilter> CreateCompactionFilter(
+          const CompactionFilter::Context& context) override {
         return std::unique_ptr<CompactionFilter>(
             new TestFilter(kSampleSize_, kNewValue_));
       }
 
-      const char* Name() const override { return "TestFilterFactory"; }
+      virtual const char* Name() const override {
+        return "TestFilterFactory";
+      }
 
-     private:
+    private:
       const int64_t kSampleSize_;
       const std::string kNewValue_;
   };
@@ -365,14 +364,14 @@ class TtlTest : public testing::Test {
   static const int64_t kSampleSize_ = 100;
   std::string dbname_;
   DBWithTTL* db_ttl_;
-  std::unique_ptr<SpecialTimeEnv> env_;
+  unique_ptr<SpecialTimeEnv> env_;
 
  private:
   Options options_;
   KVMap kvmap_;
   KVMap::iterator kv_it_;
   const std::string kNewValue_ = "new_value";
-  std::unique_ptr<CompactionFilter> test_comp_filter_;
+  unique_ptr<CompactionFilter> test_comp_filter_;
 }; // class TtlTest
 
 // If TTL is non positive or not provided, the behaviour is TTL = infinity
@@ -627,18 +626,6 @@ TEST_F(TtlTest, ColumnFamiliesTest) {
   db_ttl_ = nullptr;
 }
 
-// Puts a set of values and checks its absence using Get after ttl
-TEST_F(TtlTest, ChangeTtlOnOpenDb) {
-  MakeKVMap(kSampleSize_);
-
-  OpenTtl(1);                                  // T=0:Open the db with ttl = 2
-  SetTtl(3);
-  // @lint-ignore TXT2 T25377293 Grandfathered in
-  PutValues(0, kSampleSize_);		       // T=0:Insert Set1. Delete at t=2
-  SleepCompactCheck(2, 0, kSampleSize_, true); // T=2:Set1 should be there
-  CloseTtl();
-}
-
 } //  namespace rocksdb
 
 // A black-box test for the ttl wrapper around rocksdb
@@ -650,7 +637,7 @@ int main(int argc, char** argv) {
 #else
 #include <stdio.h>
 
-int main(int /*argc*/, char** /*argv*/) {
+int main(int argc, char** argv) {
   fprintf(stderr, "SKIPPED as DBWithTTL is not supported in ROCKSDB_LITE\n");
   return 0;
 }

@@ -9,5 +9,5 @@
 
 build-project server ;
 
-# SSL
-build-project server-flex ;
+# VFALCO How do I make this work on Windows and if OpenSSL is not available?
+#build-project server-flex ;

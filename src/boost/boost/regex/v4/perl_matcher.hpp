@@ -27,9 +27,7 @@
 
 #ifdef BOOST_MSVC
 #  pragma warning(push)
-#if BOOST_MSVC < 1910
-#pragma warning(disable:4800)
-#endif
+#  pragma warning(disable: 4800)
 #endif
 
 namespace boost{
@@ -355,10 +353,7 @@ struct recursion_info
 
 #ifdef BOOST_MSVC
 #pragma warning(push)
-#pragma warning(disable : 4251)
-#if BOOST_MSVC < 1700
-#     pragma warning(disable : 4231)
-#endif
+#pragma warning(disable : 4251 4231)
 #  if BOOST_MSVC < 1600
 #     pragma warning(disable : 4660)
 #  endif

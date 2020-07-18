@@ -9,7 +9,6 @@
 
 #include <boost/process/detail/posix/basic_pipe.hpp>
 #include <boost/asio/posix/stream_descriptor.hpp>
-#include <boost/asio/post.hpp>
 #include <system_error>
 #include <string>
 #include <utility>
@@ -110,9 +109,9 @@ public:
     void async_close()
     {
         if (_sink.is_open())
-            boost::asio::post(_sink.get_executor(),   [this]{_sink.close();});
+            _sink.get_io_context().  post([this]{_sink.close();});
         if (_source.is_open())
-            boost::asio::post(_source.get_executor(), [this]{_source.close();});
+            _source.get_io_context().post([this]{_source.close();});
     }
 
     template<typename MutableBufferSequence>
@@ -126,18 +125,6 @@ public:
         return _sink.write_some(buffers);
     }
 
-    template<typename MutableBufferSequence>
-    std::size_t read_some(const MutableBufferSequence & buffers, boost::system::error_code & ec) noexcept
-    {
-        return _source.read_some(buffers, ec);
-    }
-    template<typename MutableBufferSequence>
-    std::size_t write_some(const MutableBufferSequence & buffers, boost::system::error_code & ec) noexcept
-    {
-        return _sink.write_some(buffers, ec);
-    }
-
-
     native_handle_type native_source() const {return const_cast<boost::asio::posix::stream_descriptor&>(_source).native_handle();}
     native_handle_type native_sink  () const {return const_cast<boost::asio::posix::stream_descriptor&>(_sink  ).native_handle();}
 
@@ -149,7 +136,7 @@ public:
         const MutableBufferSequence & buffers,
               ReadHandler &&handler)
     {
-        return _source.async_read_some(buffers, std::forward<ReadHandler>(handler));
+        _source.async_read_some(buffers, std::forward<ReadHandler>(handler));
     }
 
     template<typename ConstBufferSequence,
@@ -160,7 +147,7 @@ public:
         const ConstBufferSequence & buffers,
         WriteHandler&& handler)
     {
-        return _sink.async_write_some(buffers, std::forward<WriteHandler>(handler));
+        _sink.async_write_some(buffers, std::forward<WriteHandler>(handler));
     }
 
 
@@ -219,8 +206,8 @@ async_pipe::async_pipe(boost::asio::io_context & ios_source,
 }
 
 async_pipe::async_pipe(const async_pipe & p) :
-        _source(const_cast<async_pipe&>(p)._source.get_executor()),
-        _sink(  const_cast<async_pipe&>(p)._sink.get_executor())
+        _source(const_cast<async_pipe&>(p)._source.get_io_context()),
+        _sink(  const_cast<async_pipe&>(p)._sink.get_io_context())
 {
 
     //cannot get the handle from a const object.
@@ -251,8 +238,8 @@ async_pipe& async_pipe::operator=(const async_pipe & p)
     int sink;
 
     //cannot get the handle from a const object.
-    auto source_in = const_cast<::boost::asio::posix::stream_descriptor &>(p._source).native_handle();
-    auto sink_in   = const_cast<::boost::asio::posix::stream_descriptor &>(p._sink).native_handle();
+    auto source_in = const_cast<::boost::asio::posix::stream_descriptor &>(_source).native_handle();
+    auto sink_in   = const_cast<::boost::asio::posix::stream_descriptor &>(_sink).native_handle();
     if (source_in == -1)
         source = -1;
     else

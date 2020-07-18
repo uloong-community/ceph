@@ -43,8 +43,7 @@ public:
 
   template <typename P>
   inline void operator()(const P &payload) const {
-    using ceph::encode;
-    encode(static_cast<uint32_t>(P::NOTIFY_OP), m_bl);
+    ::encode(static_cast<uint32_t>(P::NOTIFY_OP), m_bl);
     payload.encode(m_bl);
   }
 
@@ -54,7 +53,7 @@ private:
 
 class DecodePayloadVisitor : public boost::static_visitor<void> {
 public:
-  DecodePayloadVisitor(__u8 version, bufferlist::const_iterator &iter)
+  DecodePayloadVisitor(__u8 version, bufferlist::iterator &iter)
     : m_version(version), m_iter(iter) {}
 
   template <typename P>
@@ -64,7 +63,7 @@ public:
 
 private:
   __u8 m_version;
-  bufferlist::const_iterator &m_iter;
+  bufferlist::iterator &m_iter;
 };
 
 } // namespace util

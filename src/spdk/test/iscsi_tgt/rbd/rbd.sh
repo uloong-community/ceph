@@ -2,53 +2,57 @@
 
 testdir=$(readlink -f $(dirname $0))
 rootdir=$(readlink -f $testdir/../../..)
-source $rootdir/test/common/autotest_common.sh
-source $rootdir/test/iscsi_tgt/common.sh
+source $rootdir/scripts/autotest_common.sh
 
-if ! hash ceph; then
-	echo "Ceph not detected on this system; skipping RBD tests"
+if [ ! -d $CEPH_DIR ]; then
+	echo "Ceph directory not detected on this system; skipping RBD tests"
 	exit 0
 fi
 
-timing_enter rbd_setup
-rbd_setup $TARGET_IP $TARGET_NAMESPACE
-trap "rbd_cleanup; exit 1" SIGINT SIGTERM EXIT
-timing_exit rbd_setup
+if [ -z "$TARGET_IP" ]; then
+	echo "TARGET_IP not defined in environment"
+	exit 1
+fi
+
+if [ -z "$INITIATOR_IP" ]; then
+	echo "INITIATOR_IP not defined in environment"
+	exit 1
+fi
 
 timing_enter rbd
 
-rpc_py="$rootdir/scripts/rpc.py"
-fio_py="$rootdir/scripts/fio.py"
+# iSCSI target configuration
+PORT=3260
+RPC_PORT=5260
+INITIATOR_TAG=2
+INITIATOR_NAME=ALL
+NETMASK=$INITIATOR_IP/32
 
-timing_enter start_iscsi_tgt
+rpc_py="python $rootdir/scripts/rpc.py"
+fio_py="python $rootdir/scripts/fio.py"
 
-$ISCSI_APP -m $ISCSI_TEST_CORE_MASK --wait-for-rpc &
+$rootdir/app/iscsi_tgt/iscsi_tgt -c $testdir/iscsi.conf &
 pid=$!
 
-trap "killprocess $pid; rbd_cleanup; exit 1" SIGINT SIGTERM EXIT
+trap "killprocess $pid; exit 1" SIGINT SIGTERM EXIT
 
-waitforlisten $pid
-$rpc_py set_iscsi_options -o 30 -a 16
-$rpc_py start_subsystem_init
+waitforlisten $pid ${RPC_PORT}
 echo "iscsi_tgt is listening. Running tests..."
 
-timing_exit start_iscsi_tgt
-
-$rpc_py add_portal_group $PORTAL_TAG $TARGET_IP:$ISCSI_PORT
+$rpc_py add_portal_group 1 $TARGET_IP:$PORT
 $rpc_py add_initiator_group $INITIATOR_TAG $INITIATOR_NAME $NETMASK
-rbd_bdev="$($rpc_py construct_rbd_bdev $RBD_POOL $RBD_NAME 4096)"
-$rpc_py get_bdevs
+$rpc_py construct_rbd_bdev $RBD_POOL $RBD_NAME 4096
 # "Ceph0:0" ==> use Ceph0 blockdev for LUN0
 # "1:2" ==> map PortalGroup1 to InitiatorGroup2
 # "64" ==> iSCSI queue depth 64
-# "-d" ==> disable CHAP authentication
-$rpc_py construct_target_node Target3 Target3_alias 'Ceph0:0' $PORTAL_TAG:$INITIATOR_TAG 64 -d
+# "1 0 0 0" ==> disable CHAP authentication
+$rpc_py construct_target_node Target3 Target3_alias 'Ceph0:0' '1:2' 64 1 0 0 0
 sleep 1
 
-iscsiadm -m discovery -t sendtargets -p $TARGET_IP:$ISCSI_PORT
-iscsiadm -m node --login -p $TARGET_IP:$ISCSI_PORT
+iscsiadm -m discovery -t sendtargets -p $TARGET_IP:$PORT
+iscsiadm -m node --login -p $TARGET_IP:$PORT
 
-trap "iscsicleanup; killprocess $pid; rbd_cleanup; exit 1" SIGINT SIGTERM EXIT
+trap "iscsicleanup; killprocess $pid; exit 1" SIGINT SIGTERM EXIT
 
 sleep 1
 $fio_py 4096 1 randrw 1 verify
@@ -59,9 +63,6 @@ rm -f ./local-job0-0-verify.state
 trap - SIGINT SIGTERM EXIT
 
 iscsicleanup
-$rpc_py delete_rbd_bdev $rbd_bdev
 killprocess $pid
-rbd_cleanup
 
-report_test_completion "iscsi_rbd"
 timing_exit rbd

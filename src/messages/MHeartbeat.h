@@ -18,46 +18,44 @@
 
 #include "include/types.h"
 #include "msg/Message.h"
-#include "common/DecayCounter.h"
 
-class MHeartbeat : public MessageInstance<MHeartbeat> {
-public:
-  friend factory;
-private:
+class MHeartbeat : public Message {
   mds_load_t load;
   __s32        beat = 0;
   map<mds_rank_t, float> import_map;
 
  public:
-  const mds_load_t& get_load() const { return load; }
-  int get_beat() const { return beat; }
+  mds_load_t& get_load() { return load; }
+  int get_beat() { return beat; }
 
-  const map<mds_rank_t, float>& get_import_map() const { return import_map; }
-  map<mds_rank_t, float>& get_import_map() { return import_map; }
+  map<mds_rank_t, float>& get_import_map() {
+    return import_map;
+  }
 
-protected:
-  MHeartbeat() : MessageInstance(MSG_MDS_HEARTBEAT), load(DecayRate()) {}
+  MHeartbeat()
+    : Message(MSG_MDS_HEARTBEAT), load(utime_t()) { }
   MHeartbeat(mds_load_t& load, int beat)
-    : MessageInstance(MSG_MDS_HEARTBEAT),
+    : Message(MSG_MDS_HEARTBEAT),
       load(load) {
     this->beat = beat;
   }
+private:
   ~MHeartbeat() override {}
 
 public:
-  std::string_view get_type_name() const override { return "HB"; }
+  const char *get_type_name() const override { return "HB"; }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(load, payload);
-    encode(beat, payload);
-    encode(import_map, payload);
+    ::encode(load, payload);
+    ::encode(beat, payload);
+    ::encode(import_map, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(load, p);
-    decode(beat, p);
-    decode(import_map, p);
+    bufferlist::iterator p = payload.begin();
+    utime_t now(ceph_clock_now());
+    ::decode(load, now, p);
+    ::decode(beat, p);
+    ::decode(import_map, p);
   }
 
 };

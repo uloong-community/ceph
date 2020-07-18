@@ -27,53 +27,53 @@ namespace doc_ws_snippets {
 
 void fxx() {
 
-net::io_service ios;
-net::io_service::work work{ios};
+boost::asio::io_service ios;
+boost::asio::io_service::work work{ios};
 std::thread t{[&](){ ios.run(); }};
 error_code ec;
-net::ip::tcp::socket sock{ios};
+boost::asio::ip::tcp::socket sock{ios};
 
 {
 //[ws_snippet_2
-    stream<net::ip::tcp::socket> ws{ios};
+    stream<boost::asio::ip::tcp::socket> ws{ios};
 //]
 }
 
 {
 //[ws_snippet_3
-    stream<net::ip::tcp::socket> ws{std::move(sock)};
+    stream<boost::asio::ip::tcp::socket> ws{std::move(sock)};
 //]
 }
 
 {
 //[ws_snippet_4
-    stream<net::ip::tcp::socket&> ws{sock};
+    stream<boost::asio::ip::tcp::socket&> ws{sock};
 //]
 
 //[ws_snippet_5
-    ws.next_layer().shutdown(net::ip::tcp::socket::shutdown_send);
+    ws.next_layer().shutdown(boost::asio::ip::tcp::socket::shutdown_send);
 //]
 }
 
 {
 //[ws_snippet_6
     std::string const host = "mywebapp.com";
-    net::ip::tcp::resolver r{ios};
-    stream<net::ip::tcp::socket> ws{ios};
-    net::connect(ws.next_layer(), r.resolve({host, "ws"}));
+    boost::asio::ip::tcp::resolver r{ios};
+    stream<boost::asio::ip::tcp::socket> ws{ios};
+    boost::asio::connect(ws.next_layer(), r.resolve({host, "ws"}));
 //]
 }
 
 {
 //[ws_snippet_7
-    net::ip::tcp::acceptor acceptor{ios};
-    stream<net::ip::tcp::socket> ws{acceptor.get_io_service()};
+    boost::asio::ip::tcp::acceptor acceptor{ios};
+    stream<boost::asio::ip::tcp::socket> ws{acceptor.get_io_service()};
     acceptor.accept(ws.next_layer());
 //]
 }
 
 {
-    stream<net::ip::tcp::socket> ws{ios};
+    stream<boost::asio::ip::tcp::socket> ws{ios};
 //[ws_snippet_8
     ws.handshake("localhost", "/");
 //]
@@ -119,7 +119,7 @@ net::ip::tcp::socket sock{ios};
     if(websocket::is_upgrade(req))
     {
         // Construct the stream, transferring ownership of the socket
-        stream<net::ip::tcp::socket> ws{std::move(sock)};
+        stream<boost::asio::ip::tcp::socket> ws{std::move(sock)};
 
         // Accept the request from our message. Clients SHOULD NOT
         // begin sending WebSocket frames until the server has
@@ -137,19 +137,19 @@ net::ip::tcp::socket sock{ios};
 }
 
 {
-    stream<net::ip::tcp::socket> ws{ios};
+    stream<boost::asio::ip::tcp::socket> ws{ios};
 //[ws_snippet_14
     // Read into our buffer until we reach the end of the HTTP request.
     // No parsing takes place here, we are just accumulating data.
-    net::streambuf buffer;
-    net::read_until(sock, buffer, "\r\n\r\n");
+    boost::asio::streambuf buffer;
+    boost::asio::read_until(sock, buffer, "\r\n\r\n");
 
     // Now accept the connection, using the buffered data.
     ws.accept(buffer.data());
 //]
 }
 {
-    stream<net::ip::tcp::socket> ws{ios};
+    stream<boost::asio::ip::tcp::socket> ws{ios};
 //[ws_snippet_15
     multi_buffer buffer;
     ws.read(buffer);
@@ -161,7 +161,7 @@ net::ip::tcp::socket sock{ios};
 }
 
 {
-    stream<net::ip::tcp::socket> ws{ios};
+    stream<boost::asio::ip::tcp::socket> ws{ios};
 //[ws_snippet_16
     multi_buffer buffer;
     for(;;)
@@ -171,7 +171,7 @@ net::ip::tcp::socket sock{ios};
     consuming_buffers<multi_buffer::const_buffers_type> cb{buffer.data()};
     for(;;)
     {
-        using net::buffer_size;
+        using boost::asio::buffer_size;
         if(buffer_size(cb) > 512)
         {
             ws.write_some(false, buffer_prefix(512, cb));
@@ -187,7 +187,7 @@ net::ip::tcp::socket sock{ios};
 }
 
 {
-    stream<net::ip::tcp::socket> ws{ios};
+    stream<boost::asio::ip::tcp::socket> ws{ios};
 //[ws_snippet_17
     auto cb =
         [](frame_type kind, string_view payload)
@@ -222,12 +222,12 @@ net::ip::tcp::socket sock{ios};
 // workaround for https://github.com/chriskohlhoff/asio/issues/112
 #ifdef BOOST_MSVC
 //[ws_snippet_21
-void echo(stream<net::ip::tcp::socket>& ws,
-    multi_buffer& buffer, net::yield_context yield)
+void echo(stream<boost::asio::ip::tcp::socket>& ws,
+    multi_buffer& buffer, boost::asio::yield_context yield)
 {
     ws.async_read(buffer, yield);
     std::future<void> fut =
-        ws.async_write(buffer.data(), net::use_future);
+        ws.async_write(buffer.data(), boost::asio::use_future);
 }
 //]
 #endif
@@ -247,30 +247,30 @@ namespace doc_wss_snippets {
 
 void fxx() {
 
-net::io_service ios;
-net::io_service::work work{ios};
+boost::asio::io_service ios;
+boost::asio::io_service::work work{ios};
 std::thread t{[&](){ ios.run(); }};
 error_code ec;
-net::ip::tcp::socket sock{ios};
+boost::asio::ip::tcp::socket sock{ios};
 
 {
 //[wss_snippet_2
-    net::ssl::context ctx{net::ssl::context::tlsv12};
-    stream<net::ssl::stream<net::ip::tcp::socket>> wss{ios, ctx};
+    boost::asio::ssl::context ctx{boost::asio::ssl::context::sslv23};
+    stream<boost::asio::ssl::stream<boost::asio::ip::tcp::socket>> wss{ios, ctx};
 //]
 }
 
 {
 //[wss_snippet_3
-    net::ip::tcp::endpoint ep;
-    net::ssl::context ctx{net::ssl::context::tlsv12};
-    stream<net::ssl::stream<net::ip::tcp::socket>> ws{ios, ctx};
+    boost::asio::ip::tcp::endpoint ep;
+    boost::asio::ssl::context ctx{boost::asio::ssl::context::sslv23};
+    stream<boost::asio::ssl::stream<boost::asio::ip::tcp::socket>> ws{ios, ctx};
 
     // connect the underlying TCP/IP socket
     ws.next_layer().next_layer().connect(ep);
 
     // perform SSL handshake
-    ws.next_layer().handshake(net::ssl::stream_base::client);
+    ws.next_layer().handshake(boost::asio::ssl::stream_base::client);
 
     // perform WebSocket handshake
     ws.handshake("localhost", "/");

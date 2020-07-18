@@ -31,7 +31,7 @@ public:
                       std::ostream *ss) override
   {
     if (compressor == 0) {
-      SnappyCompressor *interface = new SnappyCompressor(cct);
+      SnappyCompressor *interface = new SnappyCompressor();
       compressor = CompressorRef(interface);
     }
     *cs = compressor;

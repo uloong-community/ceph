@@ -18,19 +18,16 @@
 #include "msg/Message.h"
 #include "common/errno.h"
 
-class MAuthReply : public MessageInstance<MAuthReply> {
-public:
-  friend factory;
-
+struct MAuthReply : public Message {
   __u32 protocol;
   errorcode32_t result;
   uint64_t global_id;      // if zero, meaningless
   string result_msg;
   bufferlist result_bl;
 
-  MAuthReply() : MessageInstance(CEPH_MSG_AUTH_REPLY), protocol(0), result(0), global_id(0) {}
+  MAuthReply() : Message(CEPH_MSG_AUTH_REPLY), protocol(0), result(0), global_id(0) {}
   MAuthReply(__u32 p, bufferlist *bl = NULL, int r = 0, uint64_t gid=0, const char *msg = "") :
-    MessageInstance(CEPH_MSG_AUTH_REPLY),
+    Message(CEPH_MSG_AUTH_REPLY),
     protocol(p), result(r), global_id(gid),
     result_msg(msg) {
     if (bl)
@@ -40,7 +37,7 @@ private:
   ~MAuthReply() override {}
 
 public:
-  std::string_view get_type_name() const override { return "auth_reply"; }
+  const char *get_type_name() const override { return "auth_reply"; }
   void print(ostream& o) const override {
     o << "auth_reply(proto " << protocol << " " << result << " " << cpp_strerror(result);
     if (result_msg.length())
@@ -49,20 +46,19 @@ public:
   }
 
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(protocol, p);
-    decode(result, p);
-    decode(global_id, p);
-    decode(result_bl, p);
-    decode(result_msg, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(protocol, p);
+    ::decode(result, p);
+    ::decode(global_id, p);
+    ::decode(result_bl, p);
+    ::decode(result_msg, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(protocol, payload);
-    encode(result, payload);
-    encode(global_id, payload);
-    encode(result_bl, payload);
-    encode(result_msg, payload);
+    ::encode(protocol, payload);
+    ::encode(result, payload);
+    ::encode(global_id, payload);
+    ::encode(result_bl, payload);
+    ::encode(result_msg, payload);
   }
 };
 

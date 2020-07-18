@@ -50,11 +50,11 @@ int main() {
     // members of the pair are not default-constructible
     {
         using Pair1 = hana::pair<NoDefault, NoDefault>;
-        Pair1 p1{NoDefault{1}, NoDefault{2}}; (void)p1;
+        Pair1 p1{NoDefault{1}, NoDefault{2}};
         static_assert(!std::is_default_constructible<Pair1>{}, "");
 
         using Pair2 = hana::pair<NoDefault_nonempty, NoDefault_nonempty>;
-        Pair2 p2{NoDefault_nonempty{1}, NoDefault_nonempty{2}}; (void)p2;
+        Pair2 p2{NoDefault_nonempty{1}, NoDefault_nonempty{2}};
         static_assert(!std::is_default_constructible<Pair2>{}, "");
     }
 

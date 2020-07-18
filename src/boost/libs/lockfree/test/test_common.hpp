@@ -5,7 +5,6 @@
 //  http://www.boost.org/LICENSE_1_0.txt)
 
 #include <cassert>
-#include <iostream>
 #include "test_helpers.hpp"
 
 #include <boost/array.hpp>
@@ -51,17 +50,11 @@ struct queue_stress_tester
             assert(inserted);
 
             if (Bounded)
-                while(stk.bounded_push(id) == false) {
-#ifdef __VXWORKS__
-                    thread::yield();
-#endif
-                }
+                while(stk.bounded_push(id) == false)
+                    /*thread::yield()*/;
             else
-                while(stk.push(id) == false) {
-#ifdef __VXWORKS__
-                    thread::yield();
-#endif
-                }
+                while(stk.push(id) == false)
+                    /*thread::yield()*/;
             ++push_count;
         }
         writers_finished += 1;
@@ -96,10 +89,6 @@ struct queue_stress_tester
 
             if ( writers_finished.load() == writer_threads )
                 break;
-
-#ifdef __VXWORKS__
-            thread::yield();
-#endif
         }
 
         while (consume_element(q));
@@ -122,15 +111,16 @@ struct queue_stress_tester
         for (int i = 0; i != writer_threads; ++i)
             writer.create_thread(boost::bind(&queue_stress_tester::template add_items<queue>, this, boost::ref(stk)));
 
-        std::cout << "threads created" << std::endl;
+        using namespace std;
+        cout << "threads created" << endl;
 
         writer.join_all();
 
-        std::cout << "writer threads joined, waiting for readers" << std::endl;
+        cout << "writer threads joined, waiting for readers" << endl;
 
         reader.join_all();
 
-        std::cout << "reader threads joined" << std::endl;
+        cout << "reader threads joined" << endl;
 
         BOOST_REQUIRE_EQUAL(data.count_nodes(), (size_t)0);
         BOOST_REQUIRE(stk.empty());

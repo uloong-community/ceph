@@ -13,9 +13,11 @@
 #define CEPH_OS_BLUESTORE_ALLOCATOR_H
 
 #include <ostream>
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "os/bluestore/bluestore_types.h"
 #include <functional>
+
+class FreelistManager;
 
 class Allocator {
 public:

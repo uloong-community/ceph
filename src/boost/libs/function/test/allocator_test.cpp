@@ -7,10 +7,10 @@
 
 // For more information, see http://www.boost.org
 
-#include <boost/function.hpp>
-#include <boost/core/lightweight_test.hpp>
+#include <boost/test/minimal.hpp>
 #include <cassert>
 #include <functional>
+#include <boost/function.hpp>
 
 using namespace std;
 using namespace boost;
@@ -74,19 +74,20 @@ struct DoNothing: base
 
 static void do_nothing() {}
 
-int main()
+int
+test_main(int, char*[])
 {
   function2<int, int, int> f;
   f.assign( plus_int<disable_small_object_optimization>(), counting_allocator<int>() );
   f.clear();
-  BOOST_TEST_EQ( alloc_count, 1 );
-  BOOST_TEST_EQ( dealloc_count, 1 );
+  BOOST_CHECK(alloc_count == 1);
+  BOOST_CHECK(dealloc_count == 1);
   alloc_count = 0;
   dealloc_count = 0;
   f.assign( plus_int<enable_small_object_optimization>(), counting_allocator<int>() );
   f.clear();
-  BOOST_TEST_EQ( alloc_count, 0 );
-  BOOST_TEST_EQ( dealloc_count, 0 );
+  BOOST_CHECK(alloc_count == 0);
+  BOOST_CHECK(dealloc_count == 0);
   f.assign( plus_int<disable_small_object_optimization>(), std::allocator<int>() );
   f.clear();
   f.assign( plus_int<enable_small_object_optimization>(), std::allocator<int>() );
@@ -96,8 +97,8 @@ int main()
   dealloc_count = 0;
   f.assign( &do_minus, counting_allocator<int>() );
   f.clear();
-  BOOST_TEST_EQ( alloc_count, 0 );
-  BOOST_TEST_EQ( dealloc_count, 0 );
+  BOOST_CHECK(alloc_count == 0);
+  BOOST_CHECK(dealloc_count == 0);
   f.assign( &do_minus, std::allocator<int>() );
   f.clear();
 
@@ -106,14 +107,14 @@ int main()
   dealloc_count = 0;
   fv.assign( DoNothing<disable_small_object_optimization>(), counting_allocator<int>() );
   fv.clear();
-  BOOST_TEST_EQ( alloc_count, 1 );
-  BOOST_TEST_EQ( dealloc_count, 1 );
+  BOOST_CHECK(alloc_count == 1);
+  BOOST_CHECK(dealloc_count == 1);
   alloc_count = 0;
   dealloc_count = 0;
   fv.assign( DoNothing<enable_small_object_optimization>(), counting_allocator<int>() );
   fv.clear();
-  BOOST_TEST_EQ( alloc_count, 0 );
-  BOOST_TEST_EQ( dealloc_count, 0 );
+  BOOST_CHECK(alloc_count == 0);
+  BOOST_CHECK(dealloc_count == 0);
   fv.assign( DoNothing<disable_small_object_optimization>(), std::allocator<int>() );
   fv.clear();
   fv.assign( DoNothing<enable_small_object_optimization>(), std::allocator<int>() );
@@ -123,8 +124,8 @@ int main()
   dealloc_count = 0;
   fv.assign( &do_nothing, counting_allocator<int>() );
   fv.clear();
-  BOOST_TEST_EQ( alloc_count, 0 );
-  BOOST_TEST_EQ( dealloc_count, 0 );
+  BOOST_CHECK(alloc_count == 0);
+  BOOST_CHECK(dealloc_count == 0);
   fv.assign( &do_nothing, std::allocator<int>() );
   fv.clear();
   
@@ -132,5 +133,5 @@ int main()
   fv.assign(&do_nothing, std::allocator<int>() );
   fv2.assign(fv, std::allocator<int>() );
 
-  return boost::report_errors();
+  return 0;
 }

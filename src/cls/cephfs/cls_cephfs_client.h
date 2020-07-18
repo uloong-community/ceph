@@ -1,9 +1,11 @@
 
-#include "include/rados/librados_fwd.hpp"
 #include "mds/mdstypes.h"
 #include "cls_cephfs.h"
 
 class AccumulateArgs;
+namespace librados {
+  class IoCtx;
+}
 
 class ClsCephFSClient
 {

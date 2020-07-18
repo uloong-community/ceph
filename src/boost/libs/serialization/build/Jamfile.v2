@@ -74,12 +74,6 @@ SOURCES =
     stl_port
     text_iarchive
     text_oarchive
-    polymorphic_text_iarchive
-    polymorphic_text_oarchive
-    polymorphic_binary_iarchive
-    polymorphic_binary_oarchive
-    polymorphic_xml_iarchive
-    polymorphic_xml_oarchive
     void_cast
     archive_exception
     xml_grammar
@@ -95,13 +89,9 @@ WSOURCES =
     basic_text_woprimitive
     text_wiarchive
     text_woarchive
-    polymorphic_text_wiarchive
-    polymorphic_text_woarchive
     xml_wgrammar
     xml_wiarchive
     xml_woarchive
-    polymorphic_xml_wiarchive
-    polymorphic_xml_woarchive
 ;
 
 lib boost_serialization 
@@ -109,7 +99,6 @@ lib boost_serialization
     : 
     <toolset>msvc:<cxxflags>/Gy
     <toolset>msvc:<define>_SCL_SECURE_NO_WARNINGS
-    <toolset>msvc:<define>_CRT_SECURE_NO_WARNINGS
     <toolset>clang:<cxxflags>"-fvisibility=hidden -fvisibility-inlines-hidden"
     <toolset>gcc:<cxxflags>"-fvisibility=hidden -fvisibility-inlines-hidden"
     <toolset>darwin:<cxxflags>"-fvisibility=hidden -fvisibility-inlines-hidden"
@@ -124,7 +113,6 @@ lib boost_wserialization
     :     
     <toolset>msvc:<cxxflags>/Gy 
     <toolset>msvc:<define>_SCL_SECURE_NO_WARNINGS
-    <toolset>msvc:<define>_CRT_SECURE_NO_WARNINGS
     <toolset>clang:<cxxflags>"-fvisibility=hidden -fvisibility-inlines-hidden"
     <toolset>gcc:<cxxflags>"-fvisibility=hidden -fvisibility-inlines-hidden"
     <toolset>darwin:<cxxflags>"-fvisibility=hidden -fvisibility-inlines-hidden"

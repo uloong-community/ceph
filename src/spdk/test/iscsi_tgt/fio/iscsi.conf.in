@@ -1,4 +1,5 @@
 [Global]
+  LogFacility "local7"
 
 [iSCSI]
   NodeBase "iqn.2016-06.io.spdk"
@@ -9,8 +10,5 @@
   ImmediateData Yes
   ErrorRecoveryLevel 0
 
-[Nvme]
-  RetryCount 4
-  ActionOnTimeout None
-  AdminPollRate 100000
-  HotplugEnable Yes
+[Rpc]
+  Enable Yes

@@ -35,11 +35,10 @@ void OSDMapMapping::_init_mappings(const OSDMap& osdmap)
       }
     }
     pools.emplace(p.first, PoolMapping(p.second.get_size(),
-				       p.second.get_pg_num(),
-				       p.second.is_erasure()));
+				       p.second.get_pg_num()));
   }
   pools.erase(q, pools.end());
-  ceph_assert(pools.size() == osdmap.get_pools().size());
+  assert(pools.size() == osdmap.get_pools().size());
 }
 
 void OSDMapMapping::update(const OSDMap& osdmap)
@@ -109,9 +108,9 @@ void OSDMapMapping::_update_range(
   unsigned pg_end)
 {
   auto i = pools.find(pool);
-  ceph_assert(i != pools.end());
-  ceph_assert(pg_begin <= pg_end);
-  ceph_assert(pg_end <= i->second.pg_num);
+  assert(i != pools.end());
+  assert(pg_begin <= pg_end);
+  assert(pg_end <= i->second.pg_num);
   for (unsigned ps = pg_begin; ps < pg_end; ++ps) {
     vector<int> up, acting;
     int up_primary, acting_primary;
@@ -129,7 +128,7 @@ void ParallelPGMapper::Job::finish_one()
 {
   Context *fin = nullptr;
   {
-    std::lock_guard l(lock);
+    Mutex::Locker l(lock);
     if (--shards == 0) {
       if (!aborted) {
 	finish = ceph_clock_now();
@@ -193,7 +192,7 @@ void ParallelPGMapper::queue(
   // no input pgs, load all from map
   for (auto& p : job->osdmap->get_pools()) {
     for (unsigned ps = 0; ps < p.second.get_pg_num(); ps += pgs_per_item) {
-      unsigned ps_end = std::min(ps + pgs_per_item, p.second.get_pg_num());
+      unsigned ps_end = MIN(ps + pgs_per_item, p.second.get_pg_num());
       job->start_one();
       wq.queue(new Item(job, p.first, ps, ps_end));
       ldout(cct, 20) << __func__ << " " << job << " " << p.first << " [" << ps
@@ -201,5 +200,5 @@ void ParallelPGMapper::queue(
       any = true;
     }
   }
-  ceph_assert(any);
+  assert(any);
 }

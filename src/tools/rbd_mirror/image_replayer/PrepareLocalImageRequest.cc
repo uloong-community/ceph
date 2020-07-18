@@ -4,7 +4,6 @@
 #include "tools/rbd_mirror/image_replayer/PrepareLocalImageRequest.h"
 #include "include/rados/librados.hpp"
 #include "cls/rbd/cls_rbd_client.h"
-#include "common/debug.h"
 #include "common/errno.h"
 #include "librbd/ImageCtx.h"
 #include "librbd/Journal.h"
@@ -70,7 +69,7 @@ void PrepareLocalImageRequest<I>::get_local_image_name() {
     PrepareLocalImageRequest<I>,
     &PrepareLocalImageRequest<I>::handle_get_local_image_name>(this);
   int r = m_io_ctx.aio_operate(RBD_DIRECTORY, aio_comp, &op, &m_out_bl);
-  ceph_assert(r == 0);
+  assert(r == 0);
   aio_comp->release();
 }
 
@@ -79,7 +78,7 @@ void PrepareLocalImageRequest<I>::handle_get_local_image_name(int r) {
   dout(20) << "r=" << r << dendl;
 
   if (r == 0) {
-    auto it = m_out_bl.cbegin();
+    bufferlist::iterator it = m_out_bl.begin();
     r = librbd::cls_client::dir_get_name_finish(&it, m_local_image_name);
   }
 
@@ -106,7 +105,7 @@ void PrepareLocalImageRequest<I>::get_mirror_state() {
     PrepareLocalImageRequest<I>,
     &PrepareLocalImageRequest<I>::handle_get_mirror_state>(this);
   int r = m_io_ctx.aio_operate(RBD_MIRRORING, aio_comp, &op, &m_out_bl);
-  ceph_assert(r == 0);
+  assert(r == 0);
   aio_comp->release();
 }
 
@@ -116,7 +115,7 @@ void PrepareLocalImageRequest<I>::handle_get_mirror_state(int r) {
 
   cls::rbd::MirrorImage mirror_image;
   if (r == 0) {
-    auto iter = m_out_bl.cbegin();
+    bufferlist::iterator iter = m_out_bl.begin();
     r = librbd::cls_client::mirror_image_get_finish(&iter, &mirror_image);
   }
 

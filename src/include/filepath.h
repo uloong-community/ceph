@@ -25,8 +25,9 @@
 
 #include <iosfwd>
 #include <string>
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 #include <vector>
+using namespace std;
 
 #include "buffer.h"
 #include "encoding.h"
@@ -73,7 +74,7 @@ class filepath {
 
  public:
   filepath() : ino(0), encoded(false) { }
-  filepath(std::string_view s, inodeno_t i) : ino(i), path(s), encoded(false) { }
+  filepath(boost::string_view s, inodeno_t i) : ino(i), path(s), encoded(false) { }
   filepath(const string& s, inodeno_t i) : ino(i), path(s), encoded(false) { }
   filepath(const char* s, inodeno_t i) : ino(i), path(s), encoded(false) { }
   filepath(const filepath& o) {
@@ -88,24 +89,24 @@ class filepath {
    * if we are fed a relative path as a string, either set ino=0 (strictly
    * relative) or 1 (absolute).  throw out any leading '/'.
    */
-  filepath(std::string_view s) : encoded(false) {
+  filepath(boost::string_view s) : encoded(false) {
     set_path(s);
   }
   filepath(const char *s) : encoded(false) {
-    set_path(std::string_view(s));
+    set_path(boost::string_view(s));
   }
 
-  void set_path(std::string_view s, inodeno_t b) {
-    path = s;
+  void set_path(boost::string_view s, inodeno_t b) {
+    path = std::string(s);
     ino = b;
   }
-  void set_path(std::string_view s) {
+  void set_path(boost::string_view s) {
     if (s[0] == '/') {
-      path = s.substr(1);
+      path = std::string(s.substr(1));
       ino = 1;
     } else {
       ino = 0;
-      path = s;
+      path = std::string(s);
     }
     bits.clear();
   }
@@ -134,7 +135,7 @@ class filepath {
 
   const string& last_dentry() const {
     if (bits.empty() && path.length() > 0) parse_bits();
-    ceph_assert(!bits.empty());
+    assert(!bits.empty());
     return bits[ bits.size()-1 ];
   }
 
@@ -167,45 +168,43 @@ class filepath {
     bits.pop_back();
     rebuild_path();
   }    
-  void push_dentry(std::string_view s) {
+  void push_dentry(boost::string_view s) {
     if (bits.empty() && path.length() > 0) 
       parse_bits();
     if (!bits.empty())
       path += "/";
-    path += s;
-    bits.emplace_back(s);
+    path += std::string(s);
+    bits.emplace_back(std::string(s));
   }
   void push_dentry(const string& s) {
-    push_dentry(std::string_view(s));
+    push_dentry(boost::string_view(s));
   }
   void push_dentry(const char *cs) {
-    push_dentry(std::string_view(cs, strlen(cs)));
+    push_dentry(boost::string_view(cs, strlen(cs)));
   }
   void push_front_dentry(const string& s) {
     bits.insert(bits.begin(), s);
     rebuild_path();
   }
   void append(const filepath& a) {
-    ceph_assert(a.pure_relative());
+    assert(a.pure_relative());
     for (unsigned i=0; i<a.depth(); i++) 
       push_dentry(a[i]);
   }
 
   // encoding
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 1;
-    encode(struct_v, bl);
-    encode(ino, bl);
-    encode(path, bl);
+    ::encode(struct_v, bl);
+    ::encode(ino, bl);
+    ::encode(path, bl);
   }
-  void decode(bufferlist::const_iterator& blp) {
-    using ceph::decode;
+  void decode(bufferlist::iterator& blp) {
     bits.clear();
     __u8 struct_v;
-    decode(struct_v, blp);
-    decode(ino, blp);
-    decode(path, blp);
+    ::decode(struct_v, blp);
+    ::decode(ino, blp);
+    ::decode(path, blp);
     encoded = true;
   }
   void dump(Formatter *f) const {

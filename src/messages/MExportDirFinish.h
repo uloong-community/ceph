@@ -17,40 +17,36 @@
 
 #include "msg/Message.h"
 
-class MExportDirFinish : public MessageInstance<MExportDirFinish> {
-public:
-  friend factory;
-private:
+class MExportDirFinish : public Message {
   dirfrag_t dirfrag;
   bool last;
 
  public:
-  dirfrag_t get_dirfrag() const { return dirfrag; }
-  bool is_last() const { return last; }
+  dirfrag_t get_dirfrag() { return dirfrag; }
+  bool is_last() { return last; }
   
-protected:
   MExportDirFinish() : last(false) {}
   MExportDirFinish(dirfrag_t df, bool l, uint64_t tid) :
-    MessageInstance(MSG_MDS_EXPORTDIRFINISH), dirfrag(df), last(l) {
+    Message(MSG_MDS_EXPORTDIRFINISH), dirfrag(df), last(l) {
     set_tid(tid);
   }
+private:
   ~MExportDirFinish() override {}
 
 public:
-  std::string_view get_type_name() const override { return "ExFin"; }
+  const char *get_type_name() const override { return "ExFin"; }
   void print(ostream& o) const override {
     o << "export_finish(" << dirfrag << (last ? " last" : "") << ")";
   }
   
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(dirfrag, payload);
-    encode(last, payload);
+    ::encode(dirfrag, payload);
+    ::encode(last, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(dirfrag, p);
-    decode(last, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(dirfrag, p);
+    ::decode(last, p);
   }
 
 };

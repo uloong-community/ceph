@@ -14,7 +14,6 @@
 #include <map>
 
 class Context;
-class ObjectExtent;
 
 namespace librbd {
 
@@ -25,47 +24,74 @@ namespace io {
 struct AioCompletion;
 template <typename> class CopyupRequest;
 
+struct ObjectRequestHandle {
+  virtual ~ObjectRequestHandle() {
+  }
+
+  virtual void fail(int r) = 0;
+  virtual void send() = 0;
+};
+
 /**
  * This class represents an I/O operation to a single RBD data object.
  * Its subclasses encapsulate logic for dealing with special cases
  * for I/O due to layering.
  */
 template <typename ImageCtxT = ImageCtx>
-class ObjectRequest {
+class ObjectRequest : public ObjectRequestHandle {
 public:
-  static ObjectRequest* create_write(
-      ImageCtxT *ictx, const std::string &oid, uint64_t object_no,
-      uint64_t object_off, ceph::bufferlist&& data, const ::SnapContext &snapc,
-      int op_flags, const ZTracer::Trace &parent_trace, Context *completion);
-  static ObjectRequest* create_discard(
-      ImageCtxT *ictx, const std::string &oid, uint64_t object_no,
-      uint64_t object_off, uint64_t object_len, const ::SnapContext &snapc,
-      int discard_flags, const ZTracer::Trace &parent_trace,
-      Context *completion);
-  static ObjectRequest* create_write_same(
-      ImageCtxT *ictx, const std::string &oid, uint64_t object_no,
-      uint64_t object_off, uint64_t object_len, ceph::bufferlist&& data,
-      const ::SnapContext &snapc, int op_flags,
-      const ZTracer::Trace &parent_trace, Context *completion);
-  static ObjectRequest* create_compare_and_write(
-      ImageCtxT *ictx, const std::string &oid, uint64_t object_no,
-      uint64_t object_off, ceph::bufferlist&& cmp_data,
-      ceph::bufferlist&& write_data, const ::SnapContext &snapc,
-      uint64_t *mismatch_offset, int op_flags,
-      const ZTracer::Trace &parent_trace, Context *completion);
+  static ObjectRequest* create_write(ImageCtxT *ictx, const std::string &oid,
+                                     uint64_t object_no,
+                                     uint64_t object_off,
+                                     const ceph::bufferlist &data,
+                                     const ::SnapContext &snapc, int op_flags,
+				     const ZTracer::Trace &parent_trace,
+                                     Context *completion);
+  static ObjectRequest* create_discard(ImageCtxT *ictx, const std::string &oid,
+                                       uint64_t object_no, uint64_t object_off,
+                                       uint64_t object_len,
+                                       const ::SnapContext &snapc,
+                                       bool disable_clone_remove,
+                                       bool update_object_map,
+                                       const ZTracer::Trace &parent_trace,
+                                       Context *completion);
+  static ObjectRequest* create_writesame(ImageCtxT *ictx,
+                                         const std::string &oid,
+                                         uint64_t object_no,
+                                         uint64_t object_off,
+                                         uint64_t object_len,
+                                         const ceph::bufferlist &data,
+                                         const ::SnapContext &snapc,
+					 int op_flags,
+					 const ZTracer::Trace &parent_trace,
+                                         Context *completion);
+  static ObjectRequest* create_compare_and_write(ImageCtxT *ictx,
+                                                 const std::string &oid,
+                                                 uint64_t object_no,
+                                                 uint64_t object_off,
+                                                 const ceph::bufferlist &cmp_data,
+                                                 const ceph::bufferlist &write_data,
+                                                 const ::SnapContext &snapc,
+                                                 uint64_t *mismatch_offset, int op_flags,
+                                                 const ZTracer::Trace &parent_trace,
+                                                 Context *completion);
 
   ObjectRequest(ImageCtxT *ictx, const std::string &oid,
                 uint64_t objectno, uint64_t off, uint64_t len,
                 librados::snap_t snap_id, const char *trace_name,
                 const ZTracer::Trace &parent_trace, Context *completion);
-  virtual ~ObjectRequest() {
+  ~ObjectRequest() override {
     m_trace.event("finish");
   }
 
   static void add_write_hint(ImageCtxT& image_ctx,
                              librados::ObjectWriteOperation *wr);
 
-  virtual void send() = 0;
+  void fail(int r) {
+    finish(r);
+  }
+
+  void send() override = 0;
 
   bool has_parent() const {
     return m_has_parent;
@@ -74,7 +100,7 @@ public:
   virtual const char *get_op_type() const = 0;
 
 protected:
-  bool compute_parent_extents(Extents *parent_extents, bool read_request);
+  bool compute_parent_extents(Extents *parent_extents);
 
   ImageCtxT *m_ictx;
   std::string m_oid;
@@ -98,23 +124,34 @@ public:
   static ObjectReadRequest* create(ImageCtxT *ictx, const std::string &oid,
                                    uint64_t objectno, uint64_t offset,
                                    uint64_t len, librados::snap_t snap_id,
-                                   int op_flags,
+                                   int op_flags, bool cache_initiated,
                                    const ZTracer::Trace &parent_trace,
-                                   ceph::bufferlist* read_data,
-                                   ExtentMap* extent_map, Context *completion) {
+                                   Context *completion) {
     return new ObjectReadRequest(ictx, oid, objectno, offset, len,
-                                 snap_id, op_flags, parent_trace, read_data,
-                                 extent_map, completion);
+                                 snap_id, op_flags, cache_initiated,
+                                 parent_trace, completion);
   }
 
   ObjectReadRequest(ImageCtxT *ictx, const std::string &oid,
                     uint64_t objectno, uint64_t offset, uint64_t len,
                     librados::snap_t snap_id, int op_flags,
-                    const ZTracer::Trace &parent_trace,
-                    ceph::bufferlist* read_data, ExtentMap* extent_map,
+                    bool cache_initiated, const ZTracer::Trace &parent_trace,
                     Context *completion);
 
   void send() override;
+
+  inline uint64_t get_offset() const {
+    return this->m_object_off;
+  }
+  inline uint64_t get_length() const {
+    return this->m_object_len;
+  }
+  ceph::bufferlist &data() {
+    return m_read_data;
+  }
+  ExtentMap &get_extent_map() {
+    return m_ext_map;
+  }
 
   const char *get_op_type() const override {
     return "read";
@@ -124,11 +161,16 @@ private:
   /**
    * @verbatim
    *
-   * <start>
-   *    |
-   *    |
-   *    v
-   * READ_OBJECT
+   *           <start>
+   *              |
+   *              |
+   *    /--------/ \--------\
+   *    |                   |
+   *    | (cache            | (cache
+   *    v  disabled)        v  enabled)
+   * READ_OBJECT      READ_CACHE
+   *    |                   |
+   *    |/------------------/
    *    |
    *    v (skip if not needed)
    * READ_PARENT
@@ -143,9 +185,13 @@ private:
    */
 
   int m_op_flags;
+  bool m_cache_initiated;
 
-  ceph::bufferlist* m_read_data;
-  ExtentMap* m_extent_map;
+  ceph::bufferlist m_read_data;
+  ExtentMap m_ext_map;
+
+  void read_cache();
+  void handle_read_cache(int r);
 
   void read_object();
   void handle_read_object(int r);
@@ -184,7 +230,6 @@ public:
 
 protected:
   bool m_full_object = false;
-  bool m_copyup_enabled = true;
 
   virtual bool is_no_op_for_nonexistent_object() const {
     return false;
@@ -243,10 +288,8 @@ private:
 
   Extents m_parent_extents;
   bool m_object_may_exist = false;
+  bool m_copyup_enabled = true;
   bool m_copyup_in_progress = false;
-  bool m_guarding_migration_write = false;
-
-  void compute_parent_info();
 
   void pre_write_object_map_update();
   void handle_pre_write_object_map_update(int r);
@@ -266,13 +309,13 @@ class ObjectWriteRequest : public AbstractObjectWriteRequest<ImageCtxT> {
 public:
   ObjectWriteRequest(ImageCtxT *ictx, const std::string &oid,
                      uint64_t object_no, uint64_t object_off,
-                     ceph::bufferlist&& data, const ::SnapContext &snapc,
+                     const ceph::bufferlist &data, const ::SnapContext &snapc,
                      int op_flags, const ZTracer::Trace &parent_trace,
                      Context *completion)
     : AbstractObjectWriteRequest<ImageCtxT>(ictx, oid, object_no, object_off,
                                             data.length(), snapc, "write",
                                             parent_trace, completion),
-      m_write_data(std::move(data)), m_op_flags(op_flags) {
+      m_write_data(data), m_op_flags(op_flags) {
   }
 
   bool is_empty_write_op() const override {
@@ -297,21 +340,16 @@ public:
   ObjectDiscardRequest(ImageCtxT *ictx, const std::string &oid,
                        uint64_t object_no, uint64_t object_off,
                        uint64_t object_len, const ::SnapContext &snapc,
-                       int discard_flags, const ZTracer::Trace &parent_trace,
-                       Context *completion)
+                       bool disable_clone_remove, bool update_object_map,
+                       const ZTracer::Trace &parent_trace, Context *completion)
     : AbstractObjectWriteRequest<ImageCtxT>(ictx, oid, object_no, object_off,
                                             object_len, snapc, "discard",
                                             parent_trace, completion),
-      m_discard_flags(discard_flags) {
+      m_update_object_map(update_object_map) {
     if (this->m_full_object) {
-      if ((m_discard_flags & OBJECT_DISCARD_FLAG_DISABLE_CLONE_REMOVE) != 0 &&
-          this->has_parent()) {
-        if (!this->m_copyup_enabled) {
-          // need to hide the parent object instead of child object
-          m_discard_action = DISCARD_ACTION_REMOVE_TRUNCATE;
-        } else {
-          m_discard_action = DISCARD_ACTION_TRUNCATE;
-        }
+      if (disable_clone_remove && this->has_parent()) {
+        // need to hide the parent object instead of child object
+        m_discard_action = DISCARD_ACTION_REMOVE_TRUNCATE;
         this->m_object_len = 0;
       } else {
         m_discard_action = DISCARD_ACTION_REMOVE;
@@ -334,7 +372,7 @@ public:
     case DISCARD_ACTION_ZERO:
       return "zero";
     }
-    ceph_abort();
+    assert(false);
     return nullptr;
   }
 
@@ -350,8 +388,7 @@ protected:
     return (!this->has_parent());
   }
   bool is_object_map_update_enabled() const override {
-    return (
-      (m_discard_flags & OBJECT_DISCARD_FLAG_DISABLE_OBJECT_MAP_UPDATE) == 0);
+    return m_update_object_map;
   }
   bool is_non_existent_post_write_object_map_state() const override {
     return (m_discard_action == DISCARD_ACTION_REMOVE);
@@ -376,7 +413,7 @@ protected:
       wr->zero(this->m_object_off, this->m_object_len);
       break;
     default:
-      ceph_abort();
+      assert(false);
       break;
     }
   }
@@ -390,7 +427,7 @@ private:
   };
 
   DiscardAction m_discard_action;
-  int m_discard_flags;
+  bool m_update_object_map;
 
 };
 
@@ -399,14 +436,14 @@ class ObjectWriteSameRequest : public AbstractObjectWriteRequest<ImageCtxT> {
 public:
   ObjectWriteSameRequest(ImageCtxT *ictx, const std::string &oid,
 			 uint64_t object_no, uint64_t object_off,
-			 uint64_t object_len, ceph::bufferlist&& data,
+			 uint64_t object_len, const ceph::bufferlist &data,
                          const ::SnapContext &snapc, int op_flags,
 			 const ZTracer::Trace &parent_trace,
 			 Context *completion)
     : AbstractObjectWriteRequest<ImageCtxT>(ictx, oid, object_no, object_off,
                                             object_len, snapc, "writesame",
                                             parent_trace, completion),
-      m_write_data(std::move(data)), m_op_flags(op_flags) {
+      m_write_data(data), m_op_flags(op_flags) {
   }
 
   const char *get_op_type() const override {
@@ -426,8 +463,8 @@ class ObjectCompareAndWriteRequest : public AbstractObjectWriteRequest<ImageCtxT
 public:
   ObjectCompareAndWriteRequest(ImageCtxT *ictx, const std::string &oid,
                                uint64_t object_no, uint64_t object_off,
-                               ceph::bufferlist&& cmp_bl,
-                               ceph::bufferlist&& write_bl,
+                               const ceph::bufferlist &cmp_bl,
+                               const ceph::bufferlist &write_bl,
                                const ::SnapContext &snapc,
                                uint64_t *mismatch_offset, int op_flags,
                                const ZTracer::Trace &parent_trace,
@@ -436,7 +473,7 @@ public:
                                            cmp_bl.length(), snapc,
                                            "compare_and_write", parent_trace,
                                            completion),
-    m_cmp_bl(std::move(cmp_bl)), m_write_bl(std::move(write_bl)),
+    m_cmp_bl(cmp_bl), m_write_bl(write_bl),
     m_mismatch_offset(mismatch_offset), m_op_flags(op_flags) {
   }
 

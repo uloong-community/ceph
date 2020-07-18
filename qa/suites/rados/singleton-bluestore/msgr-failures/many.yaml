@@ -2,6 +2,6 @@ overrides:
   ceph:
     conf:
       global:
-        ms inject socket failures: 1000
+        ms inject socket failures: 500
     log-whitelist:
       - \(OSD_SLOW_PING_TIME

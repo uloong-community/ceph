@@ -13,7 +13,7 @@
  */
 
 #include "rbd_loc.hpp"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 
 using namespace std;
@@ -23,7 +23,7 @@ using namespace rbd_replay;
 rbd_loc::rbd_loc() {
 }
 
-rbd_loc::rbd_loc(const string &pool, const string &image, const string &snap)
+rbd_loc::rbd_loc(string pool, string image, string snap)
   : pool(pool),
     image(image),
     snap(snap) {
@@ -41,7 +41,7 @@ bool rbd_loc::parse(string name_string) {
       if (read_slash || read_at) {
 	return false;
       }
-      ceph_assert(field == 0);
+      assert(field == 0);
       field++;
       read_slash = true;
       break;
@@ -49,7 +49,7 @@ bool rbd_loc::parse(string name_string) {
       if (read_at) {
 	return false;
       }
-      ceph_assert(field < 2);
+      assert(field < 2);
       field++;
       read_at = true;
       break;

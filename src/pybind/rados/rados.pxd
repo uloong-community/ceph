@@ -26,7 +26,7 @@ cdef class Rados(object):
 cdef class Ioctx(object):
     cdef:
         rados_ioctx_t io
-        public object name
+        public char *name
         public object state
         public object locator_key
         public object nspace

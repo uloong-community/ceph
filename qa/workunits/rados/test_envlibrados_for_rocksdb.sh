@@ -1,6 +1,4 @@
-#!/usr/bin/env bash
-set -ex
-
+#!/bin/bash -ex
 ############################################
 #			Helper functions
 ############################################
@@ -10,6 +8,7 @@ source $(dirname $0)/../ceph-helpers-root.sh
 #			Install required tools
 ############################################
 echo "Install required tools"
+install git automake
 
 CURRENT_PATH=`pwd`
 
@@ -20,26 +19,13 @@ CURRENT_PATH=`pwd`
 # for rocksdb
 case $(distro_id) in
 	ubuntu|debian|devuan)
-		install git g++ libsnappy-dev zlib1g-dev libbz2-dev libradospp-dev
-        case $(distro_version) in
-            *Xenial*)
-                install_cmake3_on_xenial
-                ;;
-            *)
-                install cmake
-                ;;
-        esac
+		install g++ libgflags-dev libsnappy-dev zlib1g-dev libbz2-dev librados-dev
 		;;
 	centos|fedora|rhel)
-		install git gcc-c++.x86_64 snappy-devel zlib zlib-devel bzip2 bzip2-devel libradospp-devel.x86_64
-        if [ $(distro_id) = "fedora" ]; then
-            install cmake
-        else
-            install_cmake3_on_centos7
-        fi
+		install gcc-c++.x86_64 gflags-devel snappy-devel zlib zlib-devel bzip2 bzip2-devel librados2-devel.x86_64
 		;;
 	opensuse*|suse|sles)
-		install git gcc-c++ snappy-devel zlib-devel libbz2-devel libradospp-devel
+		install gcc-c++ snappy-devel zlib-devel libbz2-devel
 		;;
 	*)
         echo "$(distro_id) is unknown, $@ will have to be installed manually."
@@ -67,13 +53,7 @@ git clone https://github.com/facebook/rocksdb.git --depth 1
 
 # compile code
 cd rocksdb
-if type cmake3 > /dev/null 2>&1 ; then
-    CMAKE=cmake3
-else
-    CMAKE=cmake
-fi
-mkdir build && cd build && ${CMAKE} -DWITH_LIBRADOS=ON -DWITH_SNAPPY=ON -DWITH_GFLAGS=OFF -DFAIL_ON_WARNINGS=OFF ..
-make rocksdb_env_librados_test -j8
+make env_librados_test ROCKSDB_USE_LIBRADOS=1 DISABLE_WARNING_AS_ERROR=1 -j8
 
 echo "Copy ceph.conf"
 # prepare ceph.conf

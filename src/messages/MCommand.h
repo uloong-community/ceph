@@ -19,24 +19,22 @@
 
 #include "msg/Message.h"
 
-class MCommand : public MessageInstance<MCommand> {
-public:
-  friend factory;
-
+class MCommand : public Message {
+ public:
   uuid_d fsid;
   std::vector<string> cmd;
 
   MCommand()
-    : MessageInstance(MSG_COMMAND) {}
+    : Message(MSG_COMMAND) {}
   MCommand(const uuid_d &f)
-    : MessageInstance(MSG_COMMAND),
+    : Message(MSG_COMMAND),
       fsid(f) { }
 
 private:
   ~MCommand() override {}
 
 public:  
-  std::string_view get_type_name() const override { return "command"; }
+  const char *get_type_name() const override { return "command"; }
   void print(ostream& o) const override {
     o << "command(tid " << get_tid() << ": ";
     for (unsigned i=0; i<cmd.size(); i++) {
@@ -47,14 +45,13 @@ public:
   }
   
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(fsid, payload);
-    encode(cmd, payload);
+    ::encode(fsid, payload);
+    ::encode(cmd, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(fsid, p);
-    decode(cmd, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(fsid, p);
+    ::decode(cmd, p);
   }
 };
 

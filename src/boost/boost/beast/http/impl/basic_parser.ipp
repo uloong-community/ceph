@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2016-2019 Vinnie Falco (vinnie dot falco at gmail dot com)
+// Copyright (c) 2016-2017 Vinnie Falco (vinnie dot falco at gmail dot com)
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -10,14 +10,14 @@
 #ifndef BOOST_BEAST_HTTP_IMPL_BASIC_PARSER_IPP
 #define BOOST_BEAST_HTTP_IMPL_BASIC_PARSER_IPP
 
-#include <boost/beast/http/basic_parser.hpp>
-#include <boost/beast/http/error.hpp>
-#include <boost/beast/http/rfc7230.hpp>
-#include <boost/beast/core/buffer_traits.hpp>
+#include <boost/beast/core/static_string.hpp>
+#include <boost/beast/core/type_traits.hpp>
 #include <boost/beast/core/detail/clamp.hpp>
 #include <boost/beast/core/detail/config.hpp>
-#include <boost/beast/core/detail/string.hpp>
+#include <boost/beast/http/error.hpp>
+#include <boost/beast/http/rfc7230.hpp>
 #include <boost/asio/buffer.hpp>
+#include <boost/make_unique.hpp>
 #include <algorithm>
 #include <utility>
 
@@ -25,9 +25,26 @@ namespace boost {
 namespace beast {
 namespace http {
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+template<class OtherDerived>
+basic_parser<isRequest, Derived>::
+basic_parser(basic_parser<
+        isRequest, OtherDerived>&& other)
+    : body_limit_(other.body_limit_)
+    , len_(other.len_)
+    , buf_(std::move(other.buf_))
+    , buf_len_(other.buf_len_)
+    , skip_(other.skip_)
+    , header_limit_(other.header_limit_)
+    , status_(other.status_)
+    , state_(other.state_)
+    , f_(other.f_)
+{
+}
+
+template<bool isRequest, class Derived>
 bool
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 keep_alive() const
 {
     BOOST_ASSERT(is_header_done());
@@ -44,21 +61,10 @@ keep_alive() const
     return (f_ & flagNeedEOF) == 0;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
 boost::optional<std::uint64_t>
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 content_length() const
-{
-    BOOST_ASSERT(is_header_done());
-    if(! (f_ & flagContentLength))
-        return boost::none;
-    return len0_;
-}
-
-template<bool isRequest>
-boost::optional<std::uint64_t>
-basic_parser<isRequest>::
-content_length_remaining() const
 {
     BOOST_ASSERT(is_header_done());
     if(! (f_ & flagContentLength))
@@ -66,9 +72,9 @@ content_length_remaining() const
     return len_;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 skip(bool v)
 {
     BOOST_ASSERT(! got_some());
@@ -78,18 +84,60 @@ skip(bool v)
         f_ &= ~flagSkipBody;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+template<class ConstBufferSequence>
 std::size_t
-basic_parser<isRequest>::
-put(net::const_buffer buffer,
+basic_parser<isRequest, Derived>::
+put(ConstBufferSequence const& buffers,
+    error_code& ec)
+{
+    static_assert(boost::asio::is_const_buffer_sequence<
+        ConstBufferSequence>::value,
+            "ConstBufferSequence requirements not met");
+    using boost::asio::buffer_copy;
+    using boost::asio::buffer_size;
+    auto const p = boost::asio::buffer_sequence_begin(buffers);
+    auto const last = boost::asio::buffer_sequence_end(buffers);
+    if(p == last)
+    {
+        ec.assign(0, ec.category());
+        return 0;
+    }
+    if(std::next(p) == last)
+    {
+        // single buffer
+        return put(boost::asio::const_buffer(*p), ec);
+    }
+    auto const size = buffer_size(buffers);
+    if(size <= max_stack_buffer)
+        return put_from_stack(size, buffers, ec);
+    if(size > buf_len_)
+    {
+        // reallocate
+        buf_ = boost::make_unique_noinit<char[]>(size);
+        buf_len_ = size;
+    }
+    // flatten
+    buffer_copy(boost::asio::buffer(
+        buf_.get(), buf_len_), buffers);
+    return put(boost::asio::const_buffer{
+        buf_.get(), buf_len_}, ec);
+}
+
+template<bool isRequest, class Derived>
+std::size_t
+basic_parser<isRequest, Derived>::
+put(boost::asio::const_buffer const& buffer,
     error_code& ec)
 {
     BOOST_ASSERT(state_ != state::complete);
-    auto p = static_cast<char const*>(buffer.data());
+    using boost::asio::buffer_size;
+    auto p = reinterpret_cast<
+        char const*>(buffer.data());
     auto n = buffer.size();
     auto const p0 = p;
     auto const p1 = p0 + n;
-    ec = {};
+    ec.assign(0, ec.category());
 loop:
     switch(state_)
     {
@@ -100,7 +148,7 @@ loop:
             return 0;
         }
         state_ = state::start_line;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
 
     case state::start_line:
     {
@@ -131,7 +179,7 @@ loop:
             ec = error::need_more;
             goto done;
         }
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
     }
 
     case state::fields:
@@ -160,11 +208,11 @@ loop:
 
     case state::body0:
         BOOST_ASSERT(! skip_);
-        this->on_body_init_impl(content_length(), ec);
+        impl().on_body_init_impl(content_length(), ec);
         if(ec)
             goto done;
         state_ = state::body;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
 
     case state::body:
         BOOST_ASSERT(! skip_);
@@ -175,11 +223,11 @@ loop:
 
     case state::body_to_eof0:
         BOOST_ASSERT(! skip_);
-        this->on_body_init_impl(content_length(), ec);
+        impl().on_body_init_impl(content_length(), ec);
         if(ec)
             goto done;
         state_ = state::body_to_eof;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
 
     case state::body_to_eof:
         BOOST_ASSERT(! skip_);
@@ -189,11 +237,11 @@ loop:
         break;
 
     case state::chunk_header0:
-        this->on_body_init_impl(content_length(), ec);
+        impl().on_body_init_impl(content_length(), ec);
         if(ec)
             goto done;
         state_ = state::chunk_header;
-        BOOST_FALLTHROUGH;
+        BOOST_BEAST_FALLTHROUGH;
 
     case state::chunk_header:
         parse_chunk_header(p, n, ec);
@@ -208,7 +256,7 @@ loop:
         break;
 
     case state::complete:
-        ec = {};
+        ec.assign(0, ec.category());
         goto done;
     }
     if(p < p1 && ! is_done() && eager())
@@ -220,9 +268,9 @@ done:
     return static_cast<std::size_t>(p - p0);
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 put_eof(error_code& ec)
 {
     BOOST_ASSERT(got_some());
@@ -239,19 +287,35 @@ put_eof(error_code& ec)
             ec = error::partial_message;
             return;
         }
-        ec = {};
+        ec.assign(0, ec.category());
         return;
     }
-    ec = {};
-    this->on_finish_impl(ec);
+    impl().on_finish_impl(ec);
     if(ec)
         return;
     state_ = state::complete;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+template<class ConstBufferSequence>
+std::size_t
+basic_parser<isRequest, Derived>::
+put_from_stack(std::size_t size,
+    ConstBufferSequence const& buffers,
+        error_code& ec)
+{
+    char buf[max_stack_buffer];
+    using boost::asio::buffer;
+    using boost::asio::buffer_copy;
+    buffer_copy(buffer(buf, sizeof(buf)), buffers);
+    return put(boost::asio::const_buffer{
+        buf, size}, ec);
+}
+
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 maybe_need_more(
     char const* p, std::size_t n,
         error_code& ec)
@@ -281,9 +345,10 @@ maybe_need_more(
     skip_ = 0;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 parse_start_line(
     char const*& in, char const* last,
     error_code& ec, std::true_type)
@@ -329,7 +394,7 @@ parse_start_line(
     if(version >= 11)
         f_ |= flagHTTP11;
 
-    this->on_request_impl(string_to_verb(method),
+    impl().on_request_impl(string_to_verb(method),
         method, target, version, ec);
     if(ec)
         return;
@@ -338,9 +403,10 @@ parse_start_line(
     state_ = state::fields;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 parse_start_line(
     char const*& in, char const* last,
     error_code& ec, std::false_type)
@@ -387,7 +453,7 @@ parse_start_line(
     if(version >= 11)
         f_ |= flagHTTP11;
 
-    this->on_response_impl(
+    impl().on_response_impl(
         status_, reason, version, ec);
     if(ec)
         return;
@@ -396,16 +462,16 @@ parse_start_line(
     state_ = state::fields;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 parse_fields(char const*& in,
     char const* last, error_code& ec)
 {
     string_view name;
     string_view value;
     // https://stackoverflow.com/questions/686217/maximum-on-http-header-values
-    beast::detail::char_buffer<max_obs_fold> buf;
+    static_string<max_obs_fold> buf;
     auto p = in;
     for(;;)
     {
@@ -428,16 +494,17 @@ parse_fields(char const*& in,
         do_field(f, value, ec);
         if(ec)
             return;
-        this->on_field_impl(f, name, value, ec);
+        impl().on_field_impl(f, name, value, ec);
         if(ec)
             return;
         in = p;
     }
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 finish_header(error_code& ec, std::true_type)
 {
     // RFC 7230 section 3.3
@@ -472,25 +539,24 @@ finish_header(error_code& ec, std::true_type)
     else
     {
         len_ = 0;
-        len0_ = 0;
         state_ = state::complete;
     }
 
-    ec = {};
-    this->on_header_impl(ec);
+    impl().on_header_impl(ec);
     if(ec)
         return;
     if(state_ == state::complete)
     {
-        this->on_finish_impl(ec);
+        impl().on_finish_impl(ec);
         if(ec)
             return;
     }
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 finish_header(error_code& ec, std::false_type)
 {
     // RFC 7230 section 3.3
@@ -508,16 +574,15 @@ finish_header(error_code& ec, std::false_type)
     }
     else if(f_ & flagContentLength)
     {
+        if(len_ > body_limit_)
+        {
+            ec = error::body_limit;
+            return;
+        }
         if(len_ > 0)
         {
             f_ |= flagHasBody;
             state_ = state::body0;
-
-            if(len_ > body_limit_)
-            {
-                ec = error::body_limit;
-                return;
-            }
         }
         else
         {
@@ -536,26 +601,25 @@ finish_header(error_code& ec, std::false_type)
         state_ = state::body_to_eof0;
     }
 
-    ec = {};
-    this->on_header_impl(ec);
+    impl().on_header_impl(ec);
     if(ec)
         return;
     if(state_ == state::complete)
     {
-        this->on_finish_impl(ec);
+        impl().on_finish_impl(ec);
         if(ec)
             return;
     }
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 parse_body(char const*& p,
     std::size_t n, error_code& ec)
 {
-    ec = {};
-    n = this->on_body_impl(string_view{p,
+    n = impl().on_body_impl(string_view{p,
         beast::detail::clamp(len_, n)}, ec);
     p += n;
     len_ -= n;
@@ -563,15 +627,16 @@ parse_body(char const*& p,
         return;
     if(len_ > 0)
         return;
-    this->on_finish_impl(ec);
+    impl().on_finish_impl(ec);
     if(ec)
         return;
     state_ = state::complete;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 parse_body_to_eof(char const*& p,
     std::size_t n, error_code& ec)
 {
@@ -581,16 +646,15 @@ parse_body_to_eof(char const*& p,
         return;
     }
     body_limit_ = body_limit_ - n;
-    ec = {};
-    n = this->on_body_impl(string_view{p, n}, ec);
+    n = impl().on_body_impl(string_view{p, n}, ec);
     p += n;
     if(ec)
         return;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 parse_chunk_header(char const*& p0,
     std::size_t n, error_code& ec)
 {
@@ -666,7 +730,7 @@ parse_chunk_header(char const*& p0,
                 return;
             }
             auto const ext = make_string(start, p);
-            this->on_chunk_header_impl(size, ext, ec);
+            impl().on_chunk_header_impl(size, ext, ec);
             if(ec)
                 return;
             len_ = size;
@@ -709,7 +773,7 @@ parse_chunk_header(char const*& p0,
         return;
     }
     auto const ext = make_string(start, p);
-    this->on_chunk_header_impl(0, ext, ec);
+    impl().on_chunk_header_impl(0, ext, ec);
     if(ec)
         return;
     p = eol;
@@ -719,20 +783,20 @@ parse_chunk_header(char const*& p0,
     BOOST_ASSERT(p == eom);
     p0 = eom;
 
-    this->on_finish_impl(ec);
+    impl().on_finish_impl(ec);
     if(ec)
         return;
     state_ = state::complete;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
+inline
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 parse_chunk_body(char const*& p,
     std::size_t n, error_code& ec)
 {
-    ec = {};
-    n = this->on_chunk_body_impl(
+    n = impl().on_chunk_body_impl(
         len_, string_view{p,
             beast::detail::clamp(len_, n)}, ec);
     p += n;
@@ -741,13 +805,12 @@ parse_chunk_body(char const*& p,
         state_ = state::chunk_header;
 }
 
-template<bool isRequest>
+template<bool isRequest, class Derived>
 void
-basic_parser<isRequest>::
+basic_parser<isRequest, Derived>::
 do_field(field f,
     string_view value, error_code& ec)
 {
-    using namespace beast::detail::string_literals;
     // Connection
     if(f == field::connection ||
         f == field::proxy_connection)
@@ -761,25 +824,25 @@ do_field(field f,
         }
         for(auto const& s : list)
         {
-            if(beast::iequals("close"_sv, s))
+            if(iequals({"close", 5}, s))
             {
                 f_ |= flagConnectionClose;
                 continue;
             }
 
-            if(beast::iequals("keep-alive"_sv, s))
+            if(iequals({"keep-alive", 10}, s))
             {
                 f_ |= flagConnectionKeepAlive;
                 continue;
             }
 
-            if(beast::iequals("upgrade"_sv, s))
+            if(iequals({"upgrade", 7}, s))
             {
                 f_ |= flagConnectionUpgrade;
                 continue;
             }
         }
-        ec = {};
+        ec.assign(0, ec.category());
         return;
     }
 
@@ -801,15 +864,15 @@ do_field(field f,
         }
 
         std::uint64_t v;
-        if(! parse_dec(value, v))
+        if(! parse_dec(
+            value.begin(), value.end(), v))
         {
             ec = error::bad_content_length;
             return;
         }
 
-        ec = {};
+        ec.assign(0, ec.category());
         len_ = v;
-        len0_ = v;
         f_ |= flagContentLength;
         return;
     }
@@ -831,12 +894,12 @@ do_field(field f,
             return;
         }
 
-        ec = {};
+        ec.assign(0, ec.category());
         auto const v = token_list{value};
         auto const p = std::find_if(v.begin(), v.end(),
-            [&](string_view const& s)
+            [&](typename token_list::value_type const& s)
             {
-                return beast::iequals("chunked"_sv, s);
+                return iequals({"chunked", 7}, s);
             });
         if(p == v.end())
             return;
@@ -850,18 +913,13 @@ do_field(field f,
     // Upgrade
     if(f == field::upgrade)
     {
-        ec = {};
+        ec.assign(0, ec.category());
         f_ |= flagUpgrade;
         return;
     }
 
-    ec = {};
+    ec.assign(0, ec.category());
 }
-
-#ifdef BOOST_BEAST_SOURCE
-template class http::basic_parser<true>;
-template class http::basic_parser<false>;
-#endif
 
 } // http
 } // beast

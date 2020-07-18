@@ -21,9 +21,6 @@ class basic_streambuf;
 typedef basic_streambuf<std::allocator<char>> streambuf;
 class io_context;
 
-class executor;
-
-
 template <typename Handler>
 class basic_yield_context;
 
@@ -37,10 +34,7 @@ class basic_stream_handle;
 
 typedef basic_stream_handle<stream_handle_service> stream_handle;
 #else /* defined(BOOST_ASIO_ENABLE_OLD_SERVICES) */
-template <typename Executor>
-class basic_stream_handle;
-typedef basic_stream_handle<executor> stream_handle;
-
+class stream_handle;
 #endif /* defined(BOOST_ASIO_ENABLE_OLD_SERVICES) */
 
 
@@ -52,9 +46,7 @@ class basic_object_handle;
 
 typedef basic_object_handle<object_handle_service> object_handle;
 #else /* defined(BOOST_ASIO_ENABLE_OLD_SERVICES) */
-template <typename Executor>
-class basic_object_handle;
-typedef basic_object_handle<executor> object_handle;
+class object_handle;
 #endif /* defined(BOOST_ASIO_ENABLE_OLD_SERVICES) */
 
 } //windows

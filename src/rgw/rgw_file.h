@@ -34,8 +34,6 @@
 #include "rgw_lib.h"
 #include "rgw_ldap.h"
 #include "rgw_token.h"
-#include "rgw_putobj_processor.h"
-#include "rgw_aio_throttle.h"
 #include "rgw_compression.h"
 
 
@@ -43,7 +41,7 @@
  * ASSERT_H somehow not defined after all the above (which bring
  * in common/debug.h [e.g., dout])
  */
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 
 #define RGW_RWXMODE  (S_IRWXU | S_IRWXG | S_IRWXO)
@@ -93,7 +91,7 @@ namespace rgw {
    */
   struct fh_key
   {
-    rgw_fh_hk fh_hk {};
+    rgw_fh_hk fh_hk;
     uint32_t version;
 
     static constexpr uint64_t seed = 8675309;
@@ -111,42 +109,35 @@ namespace rgw {
       fh_hk.object = ok;
     }
 
-    fh_key(const uint64_t bk, const char *_o, const std::string& _t)
+    fh_key(const uint64_t bk, const char *_o)
       : version(0) {
       fh_hk.bucket = bk;
-      std::string to = _t + ":" + _o;
-      fh_hk.object = XXH64(to.c_str(), to.length(), seed);
+      fh_hk.object = XXH64(_o, ::strlen(_o), seed);
     }
-
-    fh_key(const std::string& _b, const std::string& _o,
-	   const std::string& _t /* tenant */)
+    
+    fh_key(const std::string& _b, const std::string& _o)
       : version(0) {
-      std::string tb = _t + ":" + _b;
-      std::string to = _t + ":" + _o;
-      fh_hk.bucket = XXH64(tb.c_str(), tb.length(), seed);
-      fh_hk.object = XXH64(to.c_str(), to.length(), seed);
+      fh_hk.bucket = XXH64(_b.c_str(), _o.length(), seed);
+      fh_hk.object = XXH64(_o.c_str(), _o.length(), seed);
     }
 
     void encode(buffer::list& bl) const {
       ENCODE_START(2, 1, bl);
-      encode(fh_hk.bucket, bl);
-      encode(fh_hk.object, bl);
-      encode((uint32_t)2, bl);
+      ::encode(fh_hk.bucket, bl);
+      ::encode(fh_hk.object, bl);
+      ::encode((uint32_t)2, bl);
       ENCODE_FINISH(bl);
     }
 
-    void decode(bufferlist::const_iterator& bl) {
+    void decode(bufferlist::iterator& bl) {
       DECODE_START(2, bl);
-      decode(fh_hk.bucket, bl);
-      decode(fh_hk.object, bl);
+      ::decode(fh_hk.bucket, bl);
+      ::decode(fh_hk.object, bl);
       if (struct_v >= 2) {
-	decode(version, bl);
+	::decode(version, bl);
       }
       DECODE_FINISH(bl);
     }
-
-    friend std::ostream& operator<<(std::ostream &os, fh_key const &fhk);
-
   }; /* fh_key */
 
   WRITE_CLASS_ENCODER(fh_key);
@@ -238,7 +229,6 @@ namespace rgw {
     };
 
     void clear_state();
-    void advance_mtime(uint32_t flags = FLAG_NONE);
 
     boost::variant<file, directory> variant_type;
 
@@ -258,7 +248,6 @@ namespace rgw {
     static constexpr uint32_t FLAG_ROOT =    0x0002;
     static constexpr uint32_t FLAG_CREATE =  0x0004;
     static constexpr uint32_t FLAG_CREATING =  0x0008;
-    static constexpr uint32_t FLAG_SYMBOLIC_LINK = 0x0009;
     static constexpr uint32_t FLAG_DIRECTORY = 0x0010;
     static constexpr uint32_t FLAG_BUCKET = 0x0020;
     static constexpr uint32_t FLAG_LOCK =   0x0040;
@@ -272,18 +261,13 @@ namespace rgw {
 #define CREATE_FLAGS(x) \
     ((x) & ~(RGWFileHandle::FLAG_CREATE|RGWFileHandle::FLAG_LOCK))
 
-    static constexpr uint32_t RCB_MASK = \
-      RGW_SETATTR_MTIME|RGW_SETATTR_CTIME|RGW_SETATTR_ATIME|RGW_SETATTR_SIZE;
-
     friend class RGWLibFS;
 
   private:
-    explicit RGWFileHandle(RGWLibFS* _fs)
+    RGWFileHandle(RGWLibFS* _fs)
       : fs(_fs), bucket(nullptr), parent(nullptr), variant_type{directory()},
 	depth(0), flags(FLAG_NONE)
       {
-        fh.fh_hk.bucket = 0;
-        fh.fh_hk.object = 0;
 	/* root */
 	fh.fh_type = RGW_FS_TYPE_DIRECTORY;
 	variant_type = directory();
@@ -333,10 +317,7 @@ namespace rgw {
 	if (flags & FLAG_DIRECTORY) {
 	  fh.fh_type = RGW_FS_TYPE_DIRECTORY;
 	  variant_type = directory();
-        } else if(flags & FLAG_SYMBOLIC_LINK) {
-	  fh.fh_type = RGW_FS_TYPE_SYMBOLIC_LINK;
-          variant_type = file();
-        } else {
+	} else {
 	  fh.fh_type = RGW_FS_TYPE_FILE;
 	  variant_type = file();
 	}
@@ -353,15 +334,9 @@ namespace rgw {
       switch (fh.fh_type) {
       case RGW_FS_TYPE_DIRECTORY:
 	state.unix_mode = RGW_RWXMODE|S_IFDIR;
-	/* virtual directories are always invalid */
-	advance_mtime();
 	break;
       case RGW_FS_TYPE_FILE:
 	state.unix_mode = RGW_RWMODE|S_IFREG;
-        break;
-      case RGW_FS_TYPE_SYMBOLIC_LINK:
-        state.unix_mode = RGW_RWMODE|S_IFLNK;
-        break;
       default:
 	break;
       }
@@ -415,10 +390,6 @@ namespace rgw {
 	  break;
 	case RGW_FS_TYPE_FILE:
 	  state.unix_mode = st->st_mode|S_IFREG;
-          break;
-        case RGW_FS_TYPE_SYMBOLIC_LINK:
-          state.unix_mode = st->st_mode|S_IFLNK;
-          break;
       default:
 	break;
 	}
@@ -426,20 +397,14 @@ namespace rgw {
 
       if (mask & RGW_SETATTR_ATIME)
 	state.atime = st->st_atim;
-
-      if (mask & RGW_SETATTR_MTIME) {
-	if (fh.fh_type != RGW_FS_TYPE_DIRECTORY)
-	  state.mtime = st->st_mtim;
-      }
-
+      if (mask & RGW_SETATTR_MTIME)
+	state.mtime = st->st_mtim;
       if (mask & RGW_SETATTR_CTIME)
 	state.ctime = st->st_ctim;
     }
 
-    int stat(struct stat* st, uint32_t flags = FLAG_NONE) {
+    int stat(struct stat* st) {
       /* partial Unix attrs */
-      /* FIPS zeroization audit 20191115: this memset is not security
-       * related. */
       memset(st, 0, sizeof(struct stat));
       st->st_dev = state.dev;
       st->st_ino = fh.fh_hk.object; // XXX
@@ -448,28 +413,6 @@ namespace rgw {
       st->st_gid = state.owner_gid;
 
       st->st_mode = state.unix_mode;
-
-      switch (fh.fh_type) {
-      case RGW_FS_TYPE_DIRECTORY:
-	/* virtual directories are always invalid */
-	advance_mtime(flags);
-	st->st_nlink = state.nlink;
-	break;
-      case RGW_FS_TYPE_FILE:
-	st->st_nlink = 1;
-	st->st_blksize = 4096;
-	st->st_size = state.size;
-	st->st_blocks = (state.size) / 512;
-        break;
-      case RGW_FS_TYPE_SYMBOLIC_LINK:
-	st->st_nlink = 1;
-	st->st_blksize = 4096;
-	st->st_size = state.size;
-	st->st_blocks = (state.size) / 512;
-        break;
-      default:
-	break;
-      }
 
 #ifdef HAVE_STAT_ST_MTIMESPEC_TV_NSEC
       st->st_atimespec = state.atime;
@@ -480,6 +423,19 @@ namespace rgw {
       st->st_mtim = state.mtime;
       st->st_ctim = state.ctime;
 #endif
+
+      switch (fh.fh_type) {
+      case RGW_FS_TYPE_DIRECTORY:
+	st->st_nlink = state.nlink;
+	break;
+      case RGW_FS_TYPE_FILE:
+	st->st_nlink = 1;
+	st->st_blksize = 4096;
+	st->st_size = state.size;
+	st->st_blocks = (state.size) / 512;
+      default:
+	break;
+      }
 
       return 0;
     }
@@ -504,18 +460,17 @@ namespace rgw {
 	reserve += (1 + tfh->object_name().length());
 	tfh = tfh->parent;
       }
-      int pos = 1;
+      bool first = true;
       path.reserve(reserve);
       for (auto& s : boost::adaptors::reverse(segments)) {
-	if (pos > 1) {
+	if (! first)
 	  path += "/";
-	} else {
-	  if (!omit_bucket &&
-	      ((path.length() == 0) || (path.front() != '/')))
+	else {
+	  if (!omit_bucket && (path.front() != '/')) // pretty-print
 	    path += "/";
+	  first = false;
 	}
 	path += *s;
-	++pos;
       }
       return path;
     }
@@ -544,7 +499,14 @@ namespace rgw {
       return key_name;
     }
 
-    fh_key make_fhk(const std::string& name);
+    fh_key make_fhk(const std::string& name) const {
+      if (depth <= 1)
+	return fh_key(fhk.fh_hk.object, name.c_str());
+      else {
+	std::string key_name = make_key_name(name.c_str());
+	return fh_key(fhk.fh_hk.bucket, key_name.c_str());
+      }
+    }
 
     void add_marker(uint64_t off, const rgw_obj_key& marker,
 		    uint8_t obj_type) {
@@ -582,7 +544,6 @@ namespace rgw {
     bool is_object() const { return !is_bucket(); }
     bool is_file() const { return (fh.fh_type == RGW_FS_TYPE_FILE); }
     bool is_dir() const { return (fh.fh_type == RGW_FS_TYPE_DIRECTORY); }
-    bool is_link() const { return (fh.fh_type == RGW_FS_TYPE_SYMBOLIC_LINK); }
     bool creating() const { return flags & FLAG_CREATING; }
     bool deleted() const { return flags & FLAG_DELETED; }
     bool stateless_open() const { return flags & FLAG_STATELESS_OPEN; }
@@ -642,14 +603,10 @@ namespace rgw {
       state.size = size;
     }
 
-    void set_times(const struct timespec &ts) {
-      state.ctime = ts;
+    void set_times(real_time t) {
+      state.ctime = real_clock::to_timespec(t);
       state.mtime = state.ctime;
       state.atime = state.ctime;
-    }
-
-    void set_times(real_time t) {
-      set_times(real_clock::to_timespec(t));
     }
 
     void set_ctime(const struct timespec &ts) {
@@ -674,41 +631,38 @@ namespace rgw {
 
     void encode(buffer::list& bl) const {
       ENCODE_START(2, 1, bl);
-      encode(uint32_t(fh.fh_type), bl);
-      encode(state.dev, bl);
-      encode(state.size, bl);
-      encode(state.nlink, bl);
-      encode(state.owner_uid, bl);
-      encode(state.owner_gid, bl);
-      encode(state.unix_mode, bl);
+      ::encode(uint32_t(fh.fh_type), bl);
+      ::encode(state.dev, bl);
+      ::encode(state.size, bl);
+      ::encode(state.nlink, bl);
+      ::encode(state.owner_uid, bl);
+      ::encode(state.owner_gid, bl);
+      ::encode(state.unix_mode, bl);
       for (const auto& t : { state.ctime, state.mtime, state.atime }) {
-	encode(real_clock::from_timespec(t), bl);
+	::encode(real_clock::from_timespec(t), bl);
       }
-      encode((uint32_t)2, bl);
+      ::encode((uint32_t)2, bl);
       ENCODE_FINISH(bl);
     }
 
-    void decode(bufferlist::const_iterator& bl) {
+    void decode(bufferlist::iterator& bl) {
       DECODE_START(2, bl);
       uint32_t fh_type;
-      decode(fh_type, bl);
-      if ((fh.fh_type != fh_type) &&
-	 (fh_type == RGW_FS_TYPE_SYMBOLIC_LINK))
-        fh.fh_type = RGW_FS_TYPE_SYMBOLIC_LINK;  
-      ceph_assert(fh.fh_type == fh_type);
-      decode(state.dev, bl);
-      decode(state.size, bl);
-      decode(state.nlink, bl);
-      decode(state.owner_uid, bl);
-      decode(state.owner_gid, bl);
-      decode(state.unix_mode, bl);
+      ::decode(fh_type, bl);
+      assert(fh.fh_type == fh_type);
+      ::decode(state.dev, bl);
+      ::decode(state.size, bl);
+      ::decode(state.nlink, bl);
+      ::decode(state.owner_uid, bl);
+      ::decode(state.owner_gid, bl);
+      ::decode(state.unix_mode, bl);
       ceph::real_time enc_time;
       for (auto t : { &(state.ctime), &(state.mtime), &(state.atime) }) {
-	decode(enc_time, bl);
+	::decode(enc_time, bl);
 	*t = real_clock::to_timespec(enc_time);
       }
       if (struct_v >= 2) {
-        decode(state.version, bl);
+        ::decode(state.version, bl);
       }
       DECODE_FINISH(bl);
     }
@@ -877,7 +831,7 @@ namespace rgw {
     {
       RGWFileHandle& rgw_fh;
 
-      explicit WriteCompletion(RGWFileHandle& _fh) : rgw_fh(_fh) {
+      WriteCompletion(RGWFileHandle& _fh) : rgw_fh(_fh) {
 	rgw_fh.get_fs()->ref(&rgw_fh);
       }
 
@@ -1077,14 +1031,14 @@ namespace rgw {
 
       std::string obj_name{name};
       std::string key_name{parent->make_key_name(name)};
-      fh_key fhk = parent->make_fhk(obj_name);
 
       lsubdout(get_context(), rgw, 10)
-	<< __func__ << " called on "
+	<< __func__ << " lookup called on "
 	<< parent->object_name() << " for " << key_name
 	<< " (" << obj_name << ")"
-	<< " -> " << fhk
 	<< dendl;
+
+      fh_key fhk = parent->make_fhk(obj_name);
 
     retry:
       RGWFileHandle* fh =
@@ -1183,11 +1137,6 @@ namespace rgw {
 			       RGWLibFS::BucketStats& bs,
 			       uint32_t flags);
 
-    LookupFHResult fake_leaf(RGWFileHandle* parent, const char *path,
-			     enum rgw_fh_type type = RGW_FS_TYPE_NIL,
-			     struct stat *st = nullptr, uint32_t mask = 0,
-			     uint32_t flags = RGWFileHandle::FLAG_NONE);
-
     LookupFHResult stat_leaf(RGWFileHandle* parent, const char *path,
 			     enum rgw_fh_type type = RGW_FS_TYPE_NIL,
 			     uint32_t flags = RGWFileHandle::FLAG_NONE);
@@ -1195,17 +1144,11 @@ namespace rgw {
     int read(RGWFileHandle* rgw_fh, uint64_t offset, size_t length,
 	     size_t* bytes_read, void* buffer, uint32_t flags);
 
-    int readlink(RGWFileHandle* rgw_fh, uint64_t offset, size_t length,
-	     size_t* bytes_read, void* buffer, uint32_t flags);
-
     int rename(RGWFileHandle* old_fh, RGWFileHandle* new_fh,
 	       const char *old_name, const char *new_name);
 
     MkObjResult create(RGWFileHandle* parent, const char *name, struct stat *st,
 		      uint32_t mask, uint32_t flags);
-    
-    MkObjResult symlink(RGWFileHandle* parent, const char *name, 
-               const char *link_path, struct stat *st, uint32_t mask, uint32_t flags);
 
     MkObjResult mkdir(RGWFileHandle* parent, const char *name, struct stat *st,
 		      uint32_t mask, uint32_t flags);
@@ -1229,13 +1172,10 @@ namespace rgw {
 			    RGWFileHandle::FHCache::FLAG_LOCK);
       /* LATCHED */
       if (! fh) {
-	if (unlikely(fhk == root_fh.fh.fh_hk)) {
-	  /* lookup for root of this fs */
-	  fh = &root_fh;
-	  goto out;
-	}
 	lsubdout(get_context(), rgw, 0)
-	  << __func__ << " handle lookup failed " << fhk
+	  << __func__ << " handle lookup failed <"
+	  << fhk.fh_hk.bucket << "," << fhk.fh_hk.object << ">"
+	  << "(need persistent handles)"
 	  << dendl;
 	goto out;
       }
@@ -1313,14 +1253,12 @@ public:
   uint64_t* ioff;
   size_t ix;
   uint32_t d_count;
-  bool rcb_eof; // caller forced early stop in readdir cycle
 
   RGWListBucketsRequest(CephContext* _cct, RGWUserInfo *_user,
 			RGWFileHandle* _rgw_fh, rgw_readdir_cb _rcb,
 			void* _cb_arg, RGWFileHandle::readdir_offset& _offset)
     : RGWLibRequest(_cct, _user), rgw_fh(_rgw_fh), offset(_offset),
-      cb_arg(_cb_arg), rcb(_rcb), ioff(nullptr), ix(0), d_count(0),
-      rcb_eof(false) {
+      cb_arg(_cb_arg), rcb(_rcb), ioff(nullptr), ix(0), d_count(0) {
 
     using boost::get;
 
@@ -1346,8 +1284,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -1393,7 +1331,6 @@ public:
 			      << " dirent=" << ent.bucket.name
 			      << " call count=" << ix
 			      << dendl;
-	rcb_eof = true;
 	return;
       }
       ++ix;
@@ -1414,7 +1351,7 @@ public:
     rgw_fh->add_marker(off, rgw_obj_key{marker.data(), ""},
 		       RGW_FS_TYPE_DIRECTORY);
     ++d_count;
-    return rcb(name.data(), cb_arg, off, nullptr, 0, RGW_LOOKUP_FLAG_DIR);
+    return rcb(name.data(), cb_arg, off, RGW_LOOKUP_FLAG_DIR);
   }
 
   bool eof() {
@@ -1427,7 +1364,7 @@ public:
 			     << " is_truncated: " << is_truncated
 			     << dendl;
     }
-    return !is_truncated && !rcb_eof;
+    return !is_truncated;
   }
 
 }; /* RGWListBucketsRequest */
@@ -1447,14 +1384,12 @@ public:
   uint64_t* ioff;
   size_t ix;
   uint32_t d_count;
-  bool rcb_eof; // caller forced early stop in readdir cycle
 
   RGWReaddirRequest(CephContext* _cct, RGWUserInfo *_user,
 		    RGWFileHandle* _rgw_fh, rgw_readdir_cb _rcb,
 		    void* _cb_arg, RGWFileHandle::readdir_offset& _offset)
     : RGWLibRequest(_cct, _user), rgw_fh(_rgw_fh), offset(_offset),
-      cb_arg(_cb_arg), rcb(_rcb), ioff(nullptr), ix(0), d_count(0),
-      rcb_eof(false) {
+      cb_arg(_cb_arg), rcb(_rcb), ioff(nullptr), ix(0), d_count(0) {
 
     using boost::get;
 
@@ -1468,9 +1403,8 @@ public:
       const char* mk = get<const char*>(offset);
       if (mk) {
 	std::string tmark{rgw_fh->relative_object_name()};
-	if (tmark.length() > 0)
-	  tmark += "/";
-	tmark += mk;
+	tmark += "/";
+	tmark += mk;	
 	marker = rgw_obj_key{std::move(tmark), "", ""};
       }
     }
@@ -1486,8 +1420,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -1518,7 +1452,7 @@ public:
   }
 
   int operator()(const boost::string_ref name, const rgw_obj_key& marker,
-		 const ceph::real_time& t, const uint64_t fsz, uint8_t type) {
+		uint8_t type) {
 
     assert(name.length() > 0); // all cases handled in callers
 
@@ -1527,25 +1461,10 @@ public:
     if (unlikely(!! ioff)) {
       *ioff = off;
     }
-
     /* update traversal cache */
     rgw_fh->add_marker(off, marker, type);
     ++d_count;
-
-    /* set c/mtime and size from bucket index entry */
-    struct stat st = {};
-#ifdef HAVE_STAT_ST_MTIMESPEC_TV_NSEC
-    st.st_atimespec = ceph::real_clock::to_timespec(t);
-    st.st_mtimespec = st.st_atimespec;
-    st.st_ctimespec = st.st_atimespec;
-#else
-    st.st_atim = ceph::real_clock::to_timespec(t);
-    st.st_mtim = st.st_atim;
-    st.st_ctim = st.st_atim;
-#endif
-    st.st_size = fsz;
-
-    return rcb(name.data(), cb_arg, off, &st, RGWFileHandle::RCB_MASK,
+    return rcb(name.data(), cb_arg, off,
 	       (type == RGW_FS_TYPE_DIRECTORY) ?
 	       RGW_LOOKUP_FLAG_DIR :
 	       RGW_LOOKUP_FLAG_FILE);
@@ -1579,25 +1498,18 @@ public:
 			     << " prefix=" << prefix << " "
 			     << " obj path=" << iter.key.name
 			     << " (" << sref << ")" << ""
-			     << " mtime="
-			     << real_clock::to_time_t(iter.meta.mtime)
-			     << " size=" << iter.meta.accounted_size
 			     << dendl;
 
-      if (! this->operator()(sref, next_marker, iter.meta.mtime,
-			     iter.meta.accounted_size, RGW_FS_TYPE_FILE)) {
+      if(! this->operator()(sref, next_marker, RGW_FS_TYPE_FILE)) {
 	/* caller cannot accept more */
 	lsubdout(cct, rgw, 5) << "readdir rcb failed"
 			      << " dirent=" << sref.data()
 			      << " call count=" << ix
 			      << dendl;
-	rcb_eof = true;
 	return;
       }
       ++ix;
     }
-
-    auto cnow = real_clock::now();
     for (auto& iter : common_prefixes) {
 
       lsubdout(cct, rgw, 15) << "readdir common prefixes prefix: " << prefix
@@ -1634,16 +1546,7 @@ public:
 	return;
       }
 
-      if (! this->operator()(sref, next_marker, cnow, 0,
-			     RGW_FS_TYPE_DIRECTORY)) {
-	/* caller cannot accept more */
-	lsubdout(cct, rgw, 5) << "readdir rcb failed"
-			      << " dirent=" << sref.data()
-			      << " call count=" << ix
-			      << dendl;
-	rcb_eof = true;
-	return;
-      }
+      this->operator()(sref, next_marker, RGW_FS_TYPE_DIRECTORY);
       ++ix;
     }
   }
@@ -1663,7 +1566,7 @@ public:
 			     << " is_truncated: " << is_truncated
 			     << dendl;
     }
-    return !is_truncated && !rcb_eof;
+    return !is_truncated;
   }
 
 }; /* RGWReaddirRequest */
@@ -1695,8 +1598,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -1780,8 +1683,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -1844,8 +1747,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -1902,8 +1805,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
 
     int rc = valid_s3_object_name(obj_name);
@@ -2005,8 +1908,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -2091,8 +1994,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -2148,7 +2051,7 @@ public:
     RGWGetObj::end = UINT64_MAX;
   }
 
-  const char* name() const override { return "stat_obj"; }
+  const string name() override { return "stat_obj"; }
   RGWOpType get_type() override { return RGW_OP_STAT_OBJ; }
 
   real_time get_mtime() const {
@@ -2173,8 +2076,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -2254,8 +2157,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -2324,8 +2227,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -2415,9 +2318,8 @@ public:
   const std::string& bucket_name;
   const std::string& obj_name;
   RGWFileHandle* rgw_fh;
-  std::optional<rgw::AioThrottle> aio;
-  std::optional<rgw::putobj::AtomicObjectProcessor> processor;
-  rgw::putobj::DataProcessor* filter;
+  RGWPutObjProcessor* processor;
+  RGWPutObjDataProcessor* filter;
   boost::optional<RGWPutObj_Compress> compressor;
   CompressorRef plugin;
   buffer::list data;
@@ -2425,14 +2327,14 @@ public:
   MD5 hash;
   off_t real_ofs;
   size_t bytes_written;
+  bool multipart;
   bool eio;
 
   RGWWriteRequest(CephContext* _cct, RGWUserInfo *_user, RGWFileHandle* _fh,
 		  const std::string& _bname, const std::string& _oname)
-    : RGWLibContinuedReq(_cct, _user),
-      bucket_name(_bname), obj_name(_oname),
-      rgw_fh(_fh), filter(nullptr), real_ofs(0),
-      bytes_written(0), eio(false) {
+    : RGWLibContinuedReq(_cct, _user), bucket_name(_bname), obj_name(_oname),
+      rgw_fh(_fh), processor(nullptr), filter(nullptr), real_ofs(0),
+      bytes_written(0), multipart(false), eio(false) {
 
     int ret = header_init();
     if (ret == 0) {
@@ -2448,8 +2350,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -2473,6 +2375,19 @@ public:
     s->bucket_tenant = user->user_id.tenant;
 
     return 0;
+  }
+
+  RGWPutObjProcessor *select_processor(RGWObjectCtx& obj_ctx,
+                                       bool *is_multipart) override {
+    struct req_state* s = get_state();
+    uint64_t part_size = s->cct->_conf->rgw_obj_stripe_size;
+    RGWPutObjProcessor_Atomic *processor =
+      new RGWPutObjProcessor_Atomic(obj_ctx, s->bucket_info, s->bucket,
+				    s->object.name, part_size, s->req_id,
+				    s->bucket_info.versioning_enabled());
+    processor->set_olh_epoch(olh_epoch);
+    processor->set_version_id(version_id);
+    return processor;
   }
 
   int get_params() override {
@@ -2543,8 +2458,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
 
     return 0;
@@ -2626,8 +2541,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }
@@ -2679,8 +2594,8 @@ public:
     RGWObjectCtx* rados_ctx
       = static_cast<RGWObjectCtx*>(get_state()->obj_ctx);
     // framework promises to call op_init after parent init
-    ceph_assert(rados_ctx);
-    RGWOp::init(rados_ctx->get_store(), get_state(), this);
+    assert(rados_ctx);
+    RGWOp::init(rados_ctx->store, get_state(), this);
     op = this; // assign self as op: REQUIRED
     return 0;
   }

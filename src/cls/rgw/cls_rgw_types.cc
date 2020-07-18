@@ -1,5 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
 
 #include "cls/rgw/cls_rgw_types.h"
 #include "common/ceph_json.h"
@@ -41,7 +39,7 @@ void cls_rgw_obj_key::decode_json(JSONObj *obj) {
 void rgw_bucket_dir_entry_meta::generate_test_instances(list<rgw_bucket_dir_entry_meta*>& o)
 {
   rgw_bucket_dir_entry_meta *m = new rgw_bucket_dir_entry_meta;
-  m->category = RGWObjCategory::Main;
+  m->category = 1;
   m->size = 100;
   m->etag = "etag";
   m->owner = "owner";
@@ -58,31 +56,26 @@ void rgw_bucket_dir_entry_meta::dump(Formatter *f) const
   utime_t ut(mtime);
   encode_json("mtime", ut, f);
   encode_json("etag", etag, f);
-  encode_json("storage_class", storage_class, f);
   encode_json("owner", owner, f);
   encode_json("owner_display_name", owner_display_name, f);
   encode_json("content_type", content_type, f);
   encode_json("accounted_size", accounted_size, f);
   encode_json("user_data", user_data, f);
-  encode_json("appendable", appendable, f);
 }
 
 void rgw_bucket_dir_entry_meta::decode_json(JSONObj *obj) {
   int val;
   JSONDecoder::decode_json("category", val, obj);
-  category = static_cast<RGWObjCategory>(val);
+  category = (uint8_t)val;
   JSONDecoder::decode_json("size", size, obj);
-  utime_t ut;
+  utime_t ut(mtime);
   JSONDecoder::decode_json("mtime", ut, obj);
-  mtime = ut.to_real_time();
   JSONDecoder::decode_json("etag", etag, obj);
-  JSONDecoder::decode_json("storage_class", storage_class, obj);
   JSONDecoder::decode_json("owner", owner, obj);
   JSONDecoder::decode_json("owner_display_name", owner_display_name, obj);
   JSONDecoder::decode_json("content_type", content_type, obj);
   JSONDecoder::decode_json("accounted_size", accounted_size, obj);
   JSONDecoder::decode_json("user_data", user_data, obj);
-  JSONDecoder::decode_json("appendable", appendable, obj);
 }
 
 void rgw_bucket_dir_entry::generate_test_instances(list<rgw_bucket_dir_entry*>& o)
@@ -160,20 +153,20 @@ void rgw_bucket_dir_entry::decode_json(JSONObj *obj) {
 
 static void dump_bi_entry(bufferlist bl, BIIndexType index_type, Formatter *formatter)
 {
-  auto iter = bl.cbegin();
+  bufferlist::iterator iter = bl.begin();
   switch (index_type) {
-    case BIIndexType::Plain:
-    case BIIndexType::Instance:
+    case PlainIdx:
+    case InstanceIdx:
       {
         rgw_bucket_dir_entry entry;
-        decode(entry, iter);
+        ::decode(entry, iter);
         encode_json("entry", entry, formatter);
       }
       break;
-    case BIIndexType::OLH:
+    case OLHIdx:
       {
         rgw_bucket_olh_entry entry;
-        decode(entry, iter);
+        ::decode(entry, iter);
         encode_json("entry", entry, formatter);
       }
       break;
@@ -187,33 +180,32 @@ void rgw_cls_bi_entry::decode_json(JSONObj *obj, cls_rgw_obj_key *effective_key)
   string s;
   JSONDecoder::decode_json("type", s, obj);
   if (s == "plain") {
-    type = BIIndexType::Plain;
+    type = PlainIdx;
   } else if (s == "instance") {
-    type = BIIndexType::Instance;
+    type = InstanceIdx;
   } else if (s == "olh") {
-    type = BIIndexType::OLH;
+    type = OLHIdx;
   } else {
-    type = BIIndexType::Invalid;
+    type = InvalidIdx;
   }
-  using ceph::encode;
   switch (type) {
-    case BIIndexType::Plain:
-    case BIIndexType::Instance:
+    case PlainIdx:
+    case InstanceIdx:
       {
         rgw_bucket_dir_entry entry;
         JSONDecoder::decode_json("entry", entry, obj);
-        encode(entry, data);
+        ::encode(entry, data);
 
         if (effective_key) {
           *effective_key = entry.key;
         }
       }
       break;
-    case BIIndexType::OLH:
+    case OLHIdx:
       {
         rgw_bucket_olh_entry entry;
         JSONDecoder::decode_json("entry", entry, obj);
-        encode(entry, data);
+        ::encode(entry, data);
 
         if (effective_key) {
           *effective_key = entry.key;
@@ -229,50 +221,46 @@ void rgw_cls_bi_entry::dump(Formatter *f) const
 {
   string type_str;
   switch (type) {
-  case BIIndexType::Plain:
-    type_str = "plain";
-    break;
-  case BIIndexType::Instance:
-    type_str = "instance";
-    break;
-  case BIIndexType::OLH:
-    type_str = "olh";
-    break;
-  default:
-    type_str = "invalid";
+    case PlainIdx:
+      type_str = "plain";
+      break;
+    case InstanceIdx:
+      type_str = "instance";
+      break;
+    case OLHIdx:
+      type_str = "olh";
+      break;
+    default:
+      type_str = "invalid";
   }
   encode_json("type", type_str, f);
   encode_json("idx", idx, f);
   dump_bi_entry(data, type, f);
 }
 
-bool rgw_cls_bi_entry::get_info(cls_rgw_obj_key *key,
-                                RGWObjCategory *category,
-                                rgw_bucket_category_stats *accounted_stats)
+bool rgw_cls_bi_entry::get_info(cls_rgw_obj_key *key, uint8_t *category, rgw_bucket_category_stats *accounted_stats)
 {
   bool account = false;
-  auto iter = data.cbegin();
-  using ceph::decode;
+  bufferlist::iterator iter = data.begin();
   switch (type) {
-    case BIIndexType::Plain:
-        account = true;
-        // NO BREAK; falls through to case InstanceIdx:
-    case BIIndexType::Instance:
+    case PlainIdx:
+    case InstanceIdx:
       {
         rgw_bucket_dir_entry entry;
-        decode(entry, iter);
+        ::decode(entry, iter);
         *key = entry.key;
         *category = entry.meta.category;
         accounted_stats->num_entries++;
         accounted_stats->total_size += entry.meta.accounted_size;
         accounted_stats->total_size_rounded += cls_rgw_get_rounded_size(entry.meta.accounted_size);
         accounted_stats->actual_size += entry.meta.size;
+        account = true;
       }
       break;
-    case BIIndexType::OLH:
+    case OLHIdx:
       {
         rgw_bucket_olh_entry entry;
-        decode(entry, iter);
+        ::decode(entry, iter);
         *key = entry.key;
       }
       break;
@@ -481,7 +469,7 @@ void rgw_bi_log_entry::generate_test_instances(list<rgw_bi_log_entry*>& ls)
   ls.push_back(new rgw_bi_log_entry);
   ls.back()->id = "midf";
   ls.back()->object = "obj";
-  ls.back()->timestamp = ceph::real_clock::from_ceph_timespec({init_le32(2), init_le32(3)});
+  ls.back()->timestamp = ceph::real_clock::from_ceph_timespec({2, 3});
   ls.back()->index_ver = 4323;
   ls.back()->tag = "tagasdfds";
   ls.back()->op = CLS_RGW_OP_DEL;
@@ -515,10 +503,9 @@ void rgw_bucket_dir_header::generate_test_instances(list<rgw_bucket_dir_header*>
 
   uint8_t i;
   for (i = 0, iter = l.begin(); iter != l.end(); ++iter, ++i) {
-    RGWObjCategory c = static_cast<RGWObjCategory>(i);
     rgw_bucket_dir_header *h = new rgw_bucket_dir_header;
     rgw_bucket_category_stats *s = *iter;
-    h->stats[c] = *s;
+    h->stats[i] = *s;
 
     o.push_back(h);
 
@@ -532,15 +519,16 @@ void rgw_bucket_dir_header::dump(Formatter *f) const
 {
   f->dump_int("ver", ver);
   f->dump_int("master_ver", master_ver);
+  map<uint8_t, struct rgw_bucket_category_stats>::const_iterator iter = stats.begin();
   f->open_array_section("stats");
-  for (auto iter = stats.begin(); iter != stats.end(); ++iter) {
-    f->dump_int("category", int(iter->first));
+  for (; iter != stats.end(); ++iter) {
+    f->dump_int("category", (int)iter->first);
     f->open_object_section("category_stats");
     iter->second.dump(f);
     f->close_section();
   }
-  f->close_section();
   ::encode_json("new_instance", new_instance, f);
+  f->close_section();
 }
 
 void rgw_bucket_dir::generate_test_instances(list<rgw_bucket_dir*>& o)
@@ -577,7 +565,7 @@ void rgw_bucket_dir::dump(Formatter *f) const
   f->open_object_section("header");
   header.dump(f);
   f->close_section();
-  map<string, rgw_bucket_dir_entry>::const_iterator iter = m.begin();
+  map<string, struct rgw_bucket_dir_entry>::const_iterator iter = m.begin();
   f->open_array_section("map");
   for (; iter != m.end(); ++iter) {
     f->dump_string("key", iter->first);
@@ -663,7 +651,7 @@ void cls_rgw_reshard_entry::generate_test_instances(list<cls_rgw_reshard_entry*>
 {
   ls.push_back(new cls_rgw_reshard_entry);
   ls.push_back(new cls_rgw_reshard_entry);
-  ls.back()->time = ceph::real_clock::from_ceph_timespec({init_le32(2), init_le32(3)});
+  ls.back()->time = ceph::real_clock::from_ceph_timespec({2, 3});
   ls.back()->tenant = "tenant";
   ls.back()->bucket_name = "bucket1""";
   ls.back()->bucket_id = "bucket_id";
@@ -674,7 +662,21 @@ void cls_rgw_reshard_entry::generate_test_instances(list<cls_rgw_reshard_entry*>
 
 void cls_rgw_bucket_instance_entry::dump(Formatter *f) const
 {
-  encode_json("reshard_status", to_string(reshard_status), f);
+  string status_str;
+  switch(reshard_status) {
+    case CLS_RGW_RESHARD_NONE:
+      status_str= "none";
+      break;
+    case CLS_RGW_RESHARD_IN_PROGRESS:
+      status_str = "in-progress";
+      break;
+    case CLS_RGW_RESHARD_DONE:
+      status_str = "done";
+      break;
+    default:
+      status_str = "invalid";
+  }
+  encode_json("reshard_status", status_str, f);
   encode_json("new_bucket_instance_id", new_bucket_instance_id, f);
   encode_json("num_shards", num_shards, f);
 
@@ -686,14 +688,4 @@ void cls_rgw_bucket_instance_entry::generate_test_instances(list<cls_rgw_bucket_
   ls.push_back(new cls_rgw_bucket_instance_entry);
   ls.back()->reshard_status = CLS_RGW_RESHARD_IN_PROGRESS;
   ls.back()->new_bucket_instance_id = "new_instance_id";
-}
-  
-void cls_rgw_lc_obj_head::dump(Formatter *f) const 
-{
-  encode_json("start_date", start_date, f);
-  encode_json("marker", marker, f);
-}
-
-void cls_rgw_lc_obj_head::generate_test_instances(list<cls_rgw_lc_obj_head*>& ls)
-{
 }

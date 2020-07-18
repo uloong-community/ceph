@@ -16,6 +16,7 @@
 #include <sys/utsname.h>
 #include <iostream>
 #include <string>
+using namespace std;
 
 #include "common/config.h"
 #include "common/errno.h"
@@ -51,10 +52,10 @@ static void fuse_usage()
     "-h",
   };
   struct fuse_args args = FUSE_ARGS_INIT(2, (char**)argv);
-  if (fuse_parse_cmdline(&args, nullptr, nullptr, nullptr) == -1) {
+  if (fuse_parse_cmdline(&args, NULL, NULL, NULL) == -1) {
     derr << "fuse_parse_cmdline failed." << dendl;
   }
-  ceph_assert(args.allocated);
+  assert(args.allocated);
   fuse_opt_free_args(&args);
 }
 
@@ -75,29 +76,23 @@ int main(int argc, const char **argv, const char *envp[]) {
   std::vector<const char*> args;
   argv_to_vec(argc, argv, args);
   if (args.empty()) {
-    cerr << argv[0] << ": -h or --help for usage" << std::endl;
-    exit(1);
-  }
-  if (ceph_argparse_need_usage(args)) {
     usage();
-    exit(0);
   }
+  env_to_vec(args);
 
-  std::map<std::string,std::string> defaults = {
-    { "pid_file", "" },
-    { "chdir", "/" }  // FUSE will chdir("/"); be ready.
-  };
+  std::vector<const char*> def_args{"--pid-file="};
 
-  auto cct = global_init(&defaults, args, CEPH_ENTITY_TYPE_CLIENT,
+  auto cct = global_init(&def_args, args, CEPH_ENTITY_TYPE_CLIENT,
 			 CODE_ENVIRONMENT_DAEMON,
 			 CINIT_FLAG_UNPRIVILEGED_DAEMON_DEFAULTS);
-
-  for (auto i = args.begin(); i != args.end();) {
+  for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_double_dash(args, i)) {
       break;
-    } else if (ceph_argparse_flag(args, i, "--localize-reads", (char*)nullptr)) {
+    } else if (ceph_argparse_flag(args, i, "--localize-reads", (char*)NULL)) {
       cerr << "setting CEPH_OSD_FLAG_LOCALIZE_READS" << std::endl;
       filer_flags |= CEPH_OSD_FLAG_LOCALIZE_READS;
+    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
+      usage();
     } else if (ceph_argparse_flag(args, i, "-V", (char*)nullptr)) {
       const char* tmpargv[] = {
 	"ceph-fuse",
@@ -108,7 +103,7 @@ int main(int argc, const char **argv, const char *envp[]) {
       if (fuse_parse_cmdline(&fargs, nullptr, nullptr, nullptr) == -1) {
        derr << "fuse_parse_cmdline failed." << dendl;
       }
-      ceph_assert(fargs.allocated);
+      assert(fargs.allocated);
       fuse_opt_free_args(&fargs);
       exit(0);
     } else {
@@ -121,6 +116,10 @@ int main(int argc, const char **argv, const char *envp[]) {
   int newargc;
   vec_to_argv(argv[0], args, &newargc, &newargv);
 
+  // FUSE will chdir("/"); be ready.
+  g_ceph_context->_conf->set_val("chdir", "/");
+  g_ceph_context->_conf->apply_changes(NULL);
+
   // check for 32-bit arch
 #ifndef __LP64__
     cerr << std::endl;
@@ -130,8 +129,7 @@ int main(int argc, const char **argv, const char *envp[]) {
 #endif
 
   Preforker forker;
-  auto daemonize = g_conf().get_val<bool>("daemonize");
-  if (daemonize) {
+  if (g_conf->daemonize) {
     global_init_prefork(g_ceph_context);
     int r;
     string err;
@@ -156,18 +154,14 @@ int main(int argc, const char **argv, const char *envp[]) {
   }
 
   {
-    g_ceph_context->_conf.finalize_reexpand_meta();
     common_init_finish(g_ceph_context);
-   
-    init_async_signal_handler();
-    register_async_signal_handler(SIGHUP, sighup_handler);
 
     //cout << "child, mounting" << std::endl;
     class RemountTest : public Thread {
     public:
       CephFuse *cfuse;
       Client *client;
-      RemountTest() : cfuse(nullptr), client(nullptr) {}
+      RemountTest() : cfuse(NULL), client(NULL) {}
       void init(CephFuse *cf, Client *cl) {
 	cfuse = cf;
 	client = cl;
@@ -176,13 +170,13 @@ int main(int argc, const char **argv, const char *envp[]) {
       void *entry() override {
 #if defined(__linux__)
 	int ver = get_linux_version();
-	ceph_assert(ver != 0);
-        bool client_try_dentry_invalidate = g_conf().get_val<bool>(
+	assert(ver != 0);
+        bool client_try_dentry_invalidate = g_conf->get_val<bool>(
           "client_try_dentry_invalidate");
 	bool can_invalidate_dentries =
           client_try_dentry_invalidate && ver < KERNEL_VERSION(3, 18, 0);
 	int tr = client->test_dentry_handling(can_invalidate_dentries);
-        bool client_die_on_failed_dentry_invalidate = g_conf().get_val<bool>(
+        bool client_die_on_failed_dentry_invalidate = g_conf->get_val<bool>(
           "client_die_on_failed_dentry_invalidate");
 	if (tr != 0 && client_die_on_failed_dentry_invalidate) {
 	  cerr << "ceph-fuse[" << getpid()
@@ -216,19 +210,17 @@ int main(int argc, const char **argv, const char *envp[]) {
 
 
     // get monmap
-    Messenger *messenger = nullptr;
+    Messenger *messenger = NULL;
     StandaloneClient *client;
     CephFuse *cfuse;
     UserPerm perms;
     int tester_r = 0;
-    void *tester_rp = nullptr;
+    void *tester_rp = NULL;
 
     MonClient *mc = new MonClient(g_ceph_context);
     int r = mc->build_initial_monmap();
-    if (r == -EINVAL) {
-      cerr << "failed to generate initial mon list" << std::endl;
-      exit(1);
-    }
+    if (r == -EINVAL)
+      usage();
     if (r < 0)
       goto out_mc_start_failed;
 
@@ -258,6 +250,9 @@ int main(int argc, const char **argv, const char *envp[]) {
       goto out_messenger_start_failed;
     }
 
+    init_async_signal_handler();
+    register_async_signal_handler(SIGHUP, sighup_handler);
+
     // start client
     r = client->init();
     if (r < 0) {
@@ -267,23 +262,17 @@ int main(int argc, const char **argv, const char *envp[]) {
     
     client->update_metadata("mount_point", cfuse->get_mount_point());
     perms = client->pick_my_perms();
-    {
-      // start up fuse
-      // use my argc, argv (make sure you pass a mount point!)
-      auto client_mountpoint = g_conf().get_val<std::string>(
-        "client_mountpoint");
-      auto mountpoint = client_mountpoint.c_str();
-      auto fuse_require_active_mds = g_conf().get_val<bool>(
-        "fuse_require_active_mds");
-      r = client->mount(mountpoint, perms, fuse_require_active_mds);
-      if (r < 0) {
-        if (r == CEPH_FUSE_NO_MDS_UP) {
-          cerr << "ceph-fuse[" << getpid() << "]: probably no MDS server is up?" << std::endl;
-        }
-        cerr << "ceph-fuse[" << getpid() << "]: ceph mount failed with " << cpp_strerror(-r) << std::endl;
-        r = EXIT_FAILURE;
-        goto out_shutdown;
+    // start up fuse
+    // use my argc, argv (make sure you pass a mount point!)
+    r = client->mount(g_conf->client_mountpoint.c_str(), perms,
+		      g_ceph_context->_conf->fuse_require_active_mds);
+    if (r < 0) {
+      if (r == CEPH_FUSE_NO_MDS_UP) {
+        cerr << "ceph-fuse[" << getpid() << "]: probably no MDS server is up?" << std::endl;
       }
+      cerr << "ceph-fuse[" << getpid() << "]: ceph mount failed with " << cpp_strerror(-r) << std::endl;r = EXIT_FAILURE;
+      r = EXIT_FAILURE;
+      goto out_shutdown;
     }
 
     r = cfuse->start();
@@ -300,7 +289,8 @@ int main(int argc, const char **argv, const char *envp[]) {
     tester_r = static_cast<int>(reinterpret_cast<uint64_t>(tester_rp));
     cerr << "ceph-fuse[" << getpid() << "]: fuse finished with error " << r
 	 << " and tester_r " << tester_r <<std::endl;
-
+    
+    
   out_client_unmount:
     client->unmount();
     cfuse->finalize();
@@ -315,16 +305,13 @@ int main(int argc, const char **argv, const char *envp[]) {
     messenger->wait();
   out_messenger_start_failed:
     delete cfuse;
-    cfuse = nullptr;
     delete client;
-    client = nullptr;
     delete messenger;
-    messenger = nullptr;
   out_mc_start_failed:
     free(newargv);
     delete mc;
-    mc = nullptr;
     //cout << "child done" << std::endl;
     return forker.signal_exit(r);
   }
 }
+

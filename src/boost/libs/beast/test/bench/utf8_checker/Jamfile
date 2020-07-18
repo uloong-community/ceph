@@ -7,9 +7,9 @@
 # Official repository: https://github.com/boostorg/beast
 #
 
-exe bench-utf8-checker  : bench_utf8_checker.cpp
-    : requirements
-    <library>/boost/beast/test//lib-test
+exe bench-utf8-checker :
+    $(TEST_MAIN)
+    bench_utf8_checker.cpp
     ;
 
 explicit bench-utf8-checker ;

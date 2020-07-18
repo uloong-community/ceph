@@ -35,14 +35,14 @@ class ZstdCompressor : public Compressor {
     size_t left = src.length();
 
     size_t const out_max = ZSTD_compressBound(left);
-    bufferptr outptr = buffer::create_small_page_aligned(out_max);
+    bufferptr outptr = buffer::create_page_aligned(out_max);
     ZSTD_outBuffer_s outbuf;
     outbuf.dst = outptr.c_str();
     outbuf.size = outptr.length();
     outbuf.pos = 0;
 
     while (left) {
-      ceph_assert(!p.end());
+      assert(!p.end());
       struct ZSTD_inBuffer_s inbuf;
       inbuf.pos = 0;
       inbuf.size = p.get_ptr_and_advance(left, (const char**)&inbuf.src);
@@ -53,22 +53,22 @@ class ZstdCompressor : public Compressor {
 	return -EINVAL;
       }
     }
-    ceph_assert(p.end());
+    assert(p.end());
 
     ZSTD_freeCStream(s);
 
     // prefix with decompressed length
-    encode((uint32_t)src.length(), dst);
+    ::encode((uint32_t)src.length(), dst);
     dst.append(outptr, 0, outbuf.pos);
     return 0;
   }
 
   int decompress(const bufferlist &src, bufferlist &dst) override {
-    auto i = std::cbegin(src);
+    bufferlist::iterator i = const_cast<bufferlist&>(src).begin();
     return decompress(i, src.length(), dst);
   }
 
-  int decompress(bufferlist::const_iterator &p,
+  int decompress(bufferlist::iterator &p,
 		 size_t compressed_len,
 		 bufferlist &dst) override {
     if (compressed_len < 4) {
@@ -76,7 +76,7 @@ class ZstdCompressor : public Compressor {
     }
     compressed_len -= 4;
     uint32_t dst_len;
-    decode(dst_len, p);
+    ::decode(dst_len, p);
 
     bufferptr dstptr(dst_len);
     ZSTD_outBuffer_s outbuf;

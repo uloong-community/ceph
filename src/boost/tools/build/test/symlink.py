@@ -7,14 +7,12 @@
 
 # Test the 'symlink' rule.
 
-from __future__ import print_function
-
 import os
 import BoostBuild
 
 
 if os.name != 'posix':
-    print("The symlink tests can be run on posix only.")
+    print "The symlink tests can be run on posix only."
     import sys
     sys.exit(1)
 

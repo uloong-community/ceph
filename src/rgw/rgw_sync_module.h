@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef CEPH_RGW_SYNC_MODULE_H
 #define CEPH_RGW_SYNC_MODULE_H
 
@@ -25,10 +22,7 @@ public:
     return nullptr;
   }
 
-  virtual RGWCoroutine *start_sync(RGWDataSyncEnv *sync_env) {
-    return nullptr;
-  }
-  virtual RGWCoroutine *sync_object(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, rgw_obj_key& key, std::optional<uint64_t> versioned_epoch, rgw_zone_set *zones_trace) = 0;
+  virtual RGWCoroutine *sync_object(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, rgw_obj_key& key, boost::optional<uint64_t> versioned_epoch, rgw_zone_set *zones_trace) = 0;
   virtual RGWCoroutine *remove_object(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, rgw_obj_key& key, real_time& mtime,
                                       bool versioned, uint64_t versioned_epoch, rgw_zone_set *zones_trace) = 0;
   virtual RGWCoroutine *create_delete_marker(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, rgw_obj_key& key, real_time& mtime,
@@ -36,7 +30,6 @@ public:
 };
 
 class RGWRESTMgr;
-class RGWMetadataHandler;
 
 class RGWSyncModuleInstance {
 public:
@@ -46,22 +39,9 @@ public:
   virtual RGWRESTMgr *get_rest_filter(int dialect, RGWRESTMgr *orig) {
     return orig;
   }
-  virtual bool supports_user_writes() {
-    return false;
-  }
-  virtual RGWMetadataHandler *alloc_bucket_meta_handler();
-  virtual RGWMetadataHandler *alloc_bucket_instance_meta_handler();
-
-  // indication whether the sync module start with full sync (default behavior)
-  // incremental sync would follow anyway
-  virtual bool should_full_sync() const {
-      return true;
-  }
 };
 
 typedef std::shared_ptr<RGWSyncModuleInstance> RGWSyncModuleInstanceRef;
-
-class JSONFormattable;
 
 class RGWSyncModule {
 
@@ -69,11 +49,8 @@ public:
   RGWSyncModule() {}
   virtual ~RGWSyncModule() {}
 
-  virtual bool supports_writes() {
-    return false;
-  }
   virtual bool supports_data_export() = 0;
-  virtual int create_instance(CephContext *cct, const JSONFormattable& config, RGWSyncModuleInstanceRef *instance) = 0;
+  virtual int create_instance(CephContext *cct, map<string, string, ltstr_nocase>& config, RGWSyncModuleInstanceRef *instance) = 0;
 };
 
 typedef std::shared_ptr<RGWSyncModule> RGWSyncModuleRef;
@@ -100,9 +77,7 @@ public:
     if (iter == modules.end()) {
       return false;
     }
-    if (module != nullptr) {
-      *module = iter->second;
-    }
+    *module = iter->second;
     return true;
   }
 
@@ -116,23 +91,13 @@ public:
     return module.get()->supports_data_export();
   }
 
-  int create_instance(CephContext *cct, const string& name, const JSONFormattable& config, RGWSyncModuleInstanceRef *instance) {
+  int create_instance(CephContext *cct, const string& name, map<string, string, ltstr_nocase>& config, RGWSyncModuleInstanceRef *instance) {
     RGWSyncModuleRef module;
     if (!get_module(name, &module)) {
       return -ENOENT;
     }
 
     return module.get()->create_instance(cct, config, instance);
-  }
-
-  vector<string> get_registered_module_names() const {
-    vector<string> names;
-    for (auto& i: modules) {
-      if (!i.first.empty()) {
-        names.push_back(i.first);
-      }
-    }
-    return names;
   }
 };
 
@@ -144,10 +109,8 @@ protected:
   rgw_obj_key key;
 
   ceph::real_time mtime;
-  uint64_t size = 0;
-  string etag;
+  uint64_t size;
   map<string, bufferlist> attrs;
-  map<string, string> headers;
 public:
   RGWStatRemoteObjCBCR(RGWDataSyncEnv *_sync_env,
                        RGWBucketInfo& _bucket_info, rgw_obj_key& _key);
@@ -155,23 +118,17 @@ public:
 
   void set_result(ceph::real_time& _mtime,
                   uint64_t _size,
-                  const string& _etag,
-                  map<string, bufferlist>&& _attrs,
-                  map<string, string>&& _headers) {
+                  map<string, bufferlist>&& _attrs) {
     mtime = _mtime;
     size = _size;
-    etag = _etag;
     attrs = std::move(_attrs);
-    headers = std::move(_headers);
   }
 };
 
 class RGWCallStatRemoteObjCR : public RGWCoroutine {
   ceph::real_time mtime;
   uint64_t size{0};
-  string etag;
   map<string, bufferlist> attrs;
-  map<string, string> headers;
 
 protected:
   RGWDataSyncEnv *sync_env;

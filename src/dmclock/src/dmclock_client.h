@@ -3,13 +3,6 @@
 
 /*
  * Copyright (C) 2017 Red Hat Inc.
- *
- * Author: J. Eric Ivancich <ivancich@redhat.com>
- *
- * This is free software; you can redistribute it and/or modify it
- * under the terms of the GNU Lesser General Public License version
- * 2.1, as published by the Free Software Foundation.  See file
- * COPYING.
  */
 
 
@@ -29,138 +22,38 @@
 
 namespace crimson {
   namespace dmclock {
-
-    // OrigTracker is a best-effort implementation of the the original
-    // dmClock calculations of delta and rho. It adheres to an
-    // interface, implemented via a template type, that allows it to
-    // be replaced with an alternative. The interface consists of the
-    // static create, prepare_req, resp_update, and get_last_delta
-    // functions.
-    class OrigTracker {
+    struct ServerInfo {
       Counter   delta_prev_req;
       Counter   rho_prev_req;
       uint32_t  my_delta;
       uint32_t  my_rho;
 
-    public:
-
-      OrigTracker(Counter global_delta,
-		  Counter global_rho) :
-	delta_prev_req(global_delta),
-	rho_prev_req(global_rho),
+      ServerInfo(Counter _delta_prev_req,
+		 Counter _rho_prev_req) :
+	delta_prev_req(_delta_prev_req),
+	rho_prev_req(_rho_prev_req),
 	my_delta(0),
 	my_rho(0)
-      { /* empty */ }
-
-      static inline OrigTracker create(Counter the_delta, Counter the_rho) {
-	return OrigTracker(the_delta, the_rho);
+      {
+	// empty
       }
 
-      inline ReqParams prepare_req(Counter& the_delta, Counter& the_rho) {
-	Counter delta_out = the_delta - delta_prev_req - my_delta;
-	Counter rho_out = the_rho - rho_prev_req - my_rho;
-	delta_prev_req = the_delta;
-	rho_prev_req = the_rho;
+      inline void req_update(Counter delta, Counter rho) {
+	delta_prev_req = delta;
+	rho_prev_req = rho;
 	my_delta = 0;
 	my_rho = 0;
-	return ReqParams(uint32_t(delta_out), uint32_t(rho_out));
       }
 
-      inline void resp_update(PhaseType phase,
-			      Counter& the_delta,
-			      Counter& the_rho,
-			      Cost cost) {
-	the_delta += cost;
-	my_delta += cost;
-	if (phase == PhaseType::reservation) {
-	  the_rho += cost;
-	  my_rho += cost;
-	}
+      inline void resp_update(PhaseType phase) {
+	++my_delta;
+	if (phase == PhaseType::reservation) ++my_rho;
       }
-
-      inline Counter get_last_delta() const {
-	return delta_prev_req;
-      }
-    }; // struct OrigTracker
+    };
 
 
-    // BorrowingTracker always returns a positive delta and rho. If
-    // not enough responses have come in to allow that, we will borrow
-    // a future response and repay it later.
-    class BorrowingTracker {
-      Counter delta_prev_req;
-      Counter rho_prev_req;
-      Counter delta_borrow;
-      Counter rho_borrow;
-
-    public:
-
-      BorrowingTracker(Counter global_delta, Counter global_rho) :
-	delta_prev_req(global_delta),
-	rho_prev_req(global_rho),
-	delta_borrow(0),
-	rho_borrow(0)
-      { /* empty */ }
-
-      static inline BorrowingTracker create(Counter the_delta,
-					    Counter the_rho) {
-	return BorrowingTracker(the_delta, the_rho);
-      }
-
-      inline Counter calc_with_borrow(const Counter& global,
-				      const Counter& previous,
-				      Counter& borrow) {
-	Counter result = global - previous;
-	if (0 == result) {
-	  // if no replies have come in, borrow one from the future
-	  ++borrow;
-	  return 1;
-	} else if (result > borrow) {
-	  // if we can give back all of what we borrowed, do so
-	  result -= borrow;
-	  borrow = 0;
-	  return result;
-	} else {
-	  // can only return part of what was borrowed in order to
-	  // return positive
-	  borrow = borrow - result + 1;
-	  return 1;
-	}
-      }
-
-      inline ReqParams prepare_req(Counter& the_delta, Counter& the_rho) {
-	Counter delta_out =
-	  calc_with_borrow(the_delta, delta_prev_req, delta_borrow);
-	Counter rho_out =
-	  calc_with_borrow(the_rho, rho_prev_req, rho_borrow);
-	delta_prev_req = the_delta;
-	rho_prev_req = the_rho;
-	return ReqParams(uint32_t(delta_out), uint32_t(rho_out));
-      }
-
-      inline void resp_update(PhaseType phase,
-			      Counter& the_delta,
-			      Counter& the_rho,
-			      Counter cost) {
-	the_delta += cost;
-	if (phase == PhaseType::reservation) {
-	  the_rho += cost;
-	}
-      }
-
-      inline Counter get_last_delta() const {
-	return delta_prev_req;
-      }
-    }; // struct BorrowingTracker
-
-
-    /*
-     * S is server identifier type
-     *
-     * T is the server info class that adheres to ServerTrackerIfc
-     * interface
-     */
-    template<typename S, typename T = OrigTracker>
+    // S is server identifier type
+    template<typename S>
     class ServiceTracker {
       // we don't want to include gtest.h just for FRIEND_TEST
       friend class dmclock_client_server_erase_Test;
@@ -171,7 +64,7 @@ namespace crimson {
 
       Counter                 delta_counter; // # reqs completed
       Counter                 rho_counter;   // # reqs completed via reservation
-      std::map<S,T>           server_map;
+      std::map<S,ServerInfo>  server_map;
       mutable std::mutex      data_mtx;      // protects Counters and map
 
       using DataGuard = std::lock_guard<decltype(data_mtx)>;
@@ -179,7 +72,7 @@ namespace crimson {
       // clean config
 
       std::deque<MarkPoint>     clean_mark_points;
-      Duration                  clean_age;     // age at which server tracker cleaned
+      Duration                  clean_age;     // age at which ServerInfo cleaned
 
       // NB: All threads declared at end, so they're destructed firs!
 
@@ -216,11 +109,9 @@ namespace crimson {
 
 
       /*
-       * Incorporates the response data received into the counters.
+       * Incorporates the RespParams received into the various counter.
        */
-      void track_resp(const S& server_id,
-		      const PhaseType& phase,
-		      Counter request_cost = 1u) {
+      void track_resp(const S& server_id, const PhaseType& phase) {
 	DataGuard g(data_mtx);
 
 	auto it = server_map.find(server_id);
@@ -228,12 +119,19 @@ namespace crimson {
 	  // this code can only run if a request did not precede the
 	  // response or if the record was cleaned up b/w when
 	  // the request was made and now
-	  auto i = server_map.emplace(server_id,
-				      T::create(delta_counter, rho_counter));
-	  it = i.first;
+	  ServerInfo si(delta_counter, rho_counter);
+	  si.resp_update(phase);
+	  server_map.emplace(server_id, si);
+	} else {
+	  it->second.resp_update(phase);
 	}
-	it->second.resp_update(phase, delta_counter, rho_counter, request_cost);
+
+	++delta_counter;
+	if (PhaseType::reservation == phase) {
+	  ++rho_counter;
+	}
       }
+
 
       /*
        * Returns the ReqParams for the given server.
@@ -242,11 +140,17 @@ namespace crimson {
 	DataGuard g(data_mtx);
 	auto it = server_map.find(server);
 	if (server_map.end() == it) {
-	  server_map.emplace(server,
-			     T::create(delta_counter, rho_counter));
+	  server_map.emplace(server, ServerInfo(delta_counter, rho_counter));
 	  return ReqParams(1, 1);
 	} else {
-	  return it->second.prepare_req(delta_counter, rho_counter);
+	  Counter delta =
+	    1 + delta_counter - it->second.delta_prev_req - it->second.my_delta;
+	  Counter rho =
+	    1 + rho_counter - it->second.rho_prev_req - it->second.my_rho;
+
+	  it->second.req_update(delta_counter, rho_counter);
+
+	  return ReqParams(uint32_t(delta), uint32_t(rho));
 	}
       }
 
@@ -278,7 +182,7 @@ namespace crimson {
 	       i != server_map.end();
 	       /* empty */) {
 	    auto i2 = i++;
-	    if (i2->second.get_last_delta() <= earliest) {
+	    if (i2->second.delta_prev_req <= earliest) {
 	      server_map.erase(i2);
 	    }
 	  }

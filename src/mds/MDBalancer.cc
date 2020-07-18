@@ -27,6 +27,7 @@
 
 #include "include/Context.h"
 #include "msg/Messenger.h"
+#include "messages/MHeartbeat.h"
 
 #include <fstream>
 #include <iostream>
@@ -34,12 +35,12 @@
 #include <map>
 using std::map;
 using std::vector;
-using std::chrono::duration_cast;
 
 #include "common/config.h"
 #include "common/errno.h"
 
 #define dout_context g_ceph_context
+#define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << mds->get_nodeid() << ".bal "
 #undef dout
@@ -49,7 +50,7 @@ using std::chrono::duration_cast;
     if ((dout_context)->_conf->subsys.should_gather(ceph_subsys_mds_balancer, lvl)) {\
       subsys = ceph_subsys_mds_balancer;\
     }\
-    dout_impl(dout_context, ceph::dout::need_dynamic(subsys), lvl) dout_prefix
+    dout_impl(dout_context, subsys, lvl) dout_prefix
 #undef dendl
 #define dendl dendl_impl; } while (0)
 
@@ -59,17 +60,18 @@ using std::chrono::duration_cast;
 #define MIN_OFFLOAD 10   // point at which i stop trying, close enough
 
 
-int MDBalancer::proc_message(const Message::const_ref &m)
+/* This function DOES put the passed message before returning */
+int MDBalancer::proc_message(Message *m)
 {
   switch (m->get_type()) {
 
   case MSG_MDS_HEARTBEAT:
-    handle_heartbeat(MHeartbeat::msgref_cast(m));
+    handle_heartbeat(static_cast<MHeartbeat*>(m));
     break;
 
   default:
     derr << " balancer unknown message " << m->get_type() << dendl_impl;
-    ceph_abort_msg("balancer unknown message");
+    assert(0 == "balancer unknown message");
   }
 
   return 0;
@@ -78,16 +80,15 @@ int MDBalancer::proc_message(const Message::const_ref &m)
 MDBalancer::MDBalancer(MDSRank *m, Messenger *msgr, MonClient *monc) :
     mds(m), messenger(msgr), mon_client(monc)
 {
-  bal_fragment_dirs = g_conf().get_val<bool>("mds_bal_fragment_dirs");
-  bal_fragment_interval = g_conf().get_val<int64_t>("mds_bal_fragment_interval");
+  bal_fragment_interval = g_conf->get_val<int64_t>("mds_bal_fragment_interval");
 }
 
-void MDBalancer::handle_conf_change(const std::set<std::string>& changed, const MDSMap& mds_map)
+void MDBalancer::handle_conf_change(const struct md_config_t *conf,
+				    const std::set <std::string> &changed,
+				    const MDSMap &mds_map)
 {
-  if (changed.count("mds_bal_fragment_dirs"))
-    bal_fragment_dirs = g_conf().get_val<bool>("mds_bal_fragment_dirs");
   if (changed.count("mds_bal_fragment_interval"))
-    bal_fragment_interval = g_conf().get_val<int64_t>("mds_bal_fragment_interval");
+    bal_fragment_interval = g_conf->get_val<int64_t>("mds_bal_fragment_interval");
 }
 
 void MDBalancer::handle_export_pins(void)
@@ -98,17 +99,8 @@ void MDBalancer::handle_export_pins(void)
   while (it != q.end()) {
     auto cur = it++;
     CInode *in = *cur;
-    ceph_assert(in->is_dir());
+    assert(in->is_dir());
     mds_rank_t export_pin = in->get_export_pin(false);
-    if (export_pin >= mds->mdsmap->get_max_mds()) {
-      dout(20) << " delay export pin on " << *in << dendl;
-      in->state_clear(CInode::STATE_QUEUEDEXPORTPIN);
-      q.erase(cur);
-
-      in->state_set(CInode::STATE_DELAYEDEXPORTPIN);
-      mds->mdcache->export_pin_delayed_queue.insert(in);
-      continue;
-    }
 
     bool remove = true;
     list<CDir*> dfls;
@@ -155,11 +147,12 @@ void MDBalancer::handle_export_pins(void)
     }
   }
 
-  std::vector<CDir *> authsubs = mds->mdcache->get_auth_subtrees();
+  set<CDir *> authsubs;
+  mds->mdcache->get_auth_subtrees(authsubs);
   bool print_auth_subtrees = true;
 
   if (authsubs.size() > AUTH_TREES_THRESHOLD &&
-      !g_conf()->subsys.should_gather<ceph_subsys_mds, 25>()) {
+      !g_conf->subsys.should_gather(ceph_subsys_mds, 25)) {
     dout(15) << "number of auth trees = " << authsubs.size() << "; not "
 		"printing auth trees" << dendl;
     print_auth_subtrees = false;
@@ -173,8 +166,7 @@ void MDBalancer::handle_export_pins(void)
 		  dendl;
     }
 
-    if (export_pin >= 0 && export_pin < mds->mdsmap->get_max_mds() 
-	&& export_pin != mds->get_nodeid()) {
+    if (export_pin >= 0 && export_pin != mds->get_nodeid()) {
       mds->mdcache->migrator->export_dir(cd, export_pin);
     }
   }
@@ -182,30 +174,29 @@ void MDBalancer::handle_export_pins(void)
 
 void MDBalancer::tick()
 {
-  static int num_bal_times = g_conf()->mds_bal_max;
-  auto bal_interval = g_conf().get_val<int64_t>("mds_bal_interval");
-  auto bal_max_until = g_conf().get_val<int64_t>("mds_bal_max_until");
-  time now = clock::now();
+  static int num_bal_times = g_conf->mds_bal_max;
+  static utime_t first = ceph_clock_now();
+  utime_t now = ceph_clock_now();
+  auto bal_interval = g_conf->get_val<int64_t>("mds_bal_interval");
+  auto bal_max_until = g_conf->get_val<int64_t>("mds_bal_max_until");
 
-  if (g_conf()->mds_bal_export_pin) {
+  if (g_conf->mds_bal_export_pin) {
     handle_export_pins();
   }
 
   // sample?
-  if (chrono::duration<double>(now-last_sample).count() >
-    g_conf()->mds_bal_sample_interval) {
+  if ((double)now - (double)last_sample > g_conf->mds_bal_sample_interval) {
     dout(15) << "tick last_sample now " << now << dendl;
     last_sample = now;
   }
 
-  // We can use duration_cast below, although the result is an int,
-  // because the values from g_conf are also integers.
   // balance?
-  if (mds->get_nodeid() == 0
-      && mds->is_active()
-      && bal_interval > 0
-      && duration_cast<chrono::seconds>(now - last_heartbeat).count() >= bal_interval
-      && (num_bal_times || (bal_max_until >= 0 && mds->get_uptime().count() > bal_max_until))) {
+  if (mds->get_nodeid() == 0 &&
+      mds->is_active() &&
+      bal_interval > 0 &&
+      (now - last_heartbeat).sec() >= bal_interval &&
+      (num_bal_times ||
+       (bal_max_until >= 0 && (now - first).sec() > bal_max_until))) {
     last_heartbeat = now;
     send_heartbeat();
     num_bal_times--;
@@ -226,9 +217,9 @@ public:
 };
 
 
-double mds_load_t::mds_load() const
+double mds_load_t::mds_load()
 {
-  switch(g_conf()->mds_bal_mode) {
+  switch(g_conf->mds_bal_mode) {
   case 0:
     return
       .8 * auth.meta_load() +
@@ -247,18 +238,18 @@ double mds_load_t::mds_load() const
   return 0;
 }
 
-mds_load_t MDBalancer::get_load()
+mds_load_t MDBalancer::get_load(utime_t now)
 {
-  auto now = clock::now();
-
-  mds_load_t load{DecayRate()}; /* zero DecayRate! */
+  mds_load_t load(now);
 
   if (mds->mdcache->get_root()) {
     list<CDir*> ls;
     mds->mdcache->get_root()->get_dirfrags(ls);
-    for (auto &d : ls) {
-      load.auth.add(d->pop_auth_subtree_nested);
-      load.all.add(d->pop_nested);
+    for (list<CDir*>::iterator p = ls.begin();
+	 p != ls.end();
+	 ++p) {
+      load.auth.add(now, mds->mdcache->decayrate, (*p)->pop_auth_subtree_nested);
+      load.all.add(now, mds->mdcache->decayrate, (*p)->pop_nested);
     }
   } else {
     dout(20) << "get_load no root, no load" << dendl;
@@ -288,14 +279,15 @@ mds_load_t MDBalancer::get_load()
   load.queue_len = messenger->get_dispatch_queue_len();
 
   bool update_last = true;
-  if (last_get_load != clock::zero() &&
+  if (last_get_load != utime_t() &&
       now > last_get_load) {
-    double el = std::chrono::duration<double>(now-last_get_load).count();
-    if (el >= 1.0) {
+    utime_t el = now;
+    el -= last_get_load;
+    if (el.sec() >= 1) {
       if (num_requests > last_num_requests)
-	load.req_rate = (num_requests - last_num_requests) / el;
+	load.req_rate = (num_requests - last_num_requests) / (double)el;
       if (cpu_time > last_cpu_time)
-	load.cpu_load_avg = (cpu_time - last_cpu_time) / el;
+	load.cpu_load_avg = (cpu_time - last_cpu_time) / (double)el;
     } else {
       auto p = mds_load.find(mds->get_nodeid());
       if (p != mds_load.end()) {
@@ -340,7 +332,7 @@ int MDBalancer::localize_balancer()
            << " oid=" << oid << " oloc=" << oloc << dendl;
 
   /* timeout: if we waste half our time waiting for RADOS, then abort! */
-  auto bal_interval = g_conf().get_val<int64_t>("mds_bal_interval");
+  auto bal_interval = g_conf->get_val<int64_t>("mds_bal_interval");
   lock.Lock();
   int ret_t = cond.WaitInterval(lock, utime_t(bal_interval / 2, 0));
   lock.Unlock();
@@ -360,6 +352,8 @@ int MDBalancer::localize_balancer()
 
 void MDBalancer::send_heartbeat()
 {
+  utime_t now = ceph_clock_now();
+  
   if (mds->is_cluster_degraded()) {
     dout(10) << "send_heartbeat degraded" << dendl;
     return;
@@ -377,22 +371,24 @@ void MDBalancer::send_heartbeat()
   }
 
   // my load
-  mds_load_t load = get_load();
+  mds_load_t load = get_load(now);
   mds->logger->set(l_mds_load_cent, 100 * load.mds_load());
   mds->logger->set(l_mds_dispatch_queue_len, load.queue_len);
 
-  auto em = mds_load.emplace(std::piecewise_construct, std::forward_as_tuple(mds->get_nodeid()), std::forward_as_tuple(load));
-  if (!em.second) {
-    em.first->second = load;
-  }
+  mds_load[mds->get_nodeid()] = load;
 
   // import_map -- how much do i import from whom
   map<mds_rank_t, float> import_map;
-  for (auto& im : mds->mdcache->get_auth_subtrees()) {
+  set<CDir*> authsubs;
+  mds->mdcache->get_auth_subtrees(authsubs);
+  for (set<CDir*>::iterator it = authsubs.begin();
+       it != authsubs.end();
+       ++it) {
+    CDir *im = *it;
     mds_rank_t from = im->inode->authority().first;
     if (from == mds->get_nodeid()) continue;
     if (im->get_inode()->is_stray()) continue;
-    import_map[from] += im->pop_auth_subtree.meta_load();
+    import_map[from] += im->pop_auth_subtree.meta_load(now, mds->mdcache->decayrate);
   }
   mds_import_map[ mds->get_nodeid() ] = import_map;
 
@@ -407,22 +403,24 @@ void MDBalancer::send_heartbeat()
 
   set<mds_rank_t> up;
   mds->get_mds_map()->get_up_mds_set(up);
-  for (const auto& r : up) {
-    if (r == mds->get_nodeid())
+  for (set<mds_rank_t>::iterator p = up.begin(); p != up.end(); ++p) {
+    if (*p == mds->get_nodeid())
       continue;
-    auto hb = MHeartbeat::create(load, beat_epoch);
+    MHeartbeat *hb = new MHeartbeat(load, beat_epoch);
     hb->get_import_map() = import_map;
-    mds->send_message_mds(hb, r);
+    messenger->send_message(hb,
+                            mds->mdsmap->get_inst(*p));
   }
 }
 
-void MDBalancer::handle_heartbeat(const MHeartbeat::const_ref &m)
+/* This function DOES put the passed message before returning */
+void MDBalancer::handle_heartbeat(MHeartbeat *m)
 {
   mds_rank_t who = mds_rank_t(m->get_source().num());
   dout(25) << "=== got heartbeat " << m->get_beat() << " from " << m->get_source().num() << " " << m->get_load() << dendl;
 
   if (!mds->is_active())
-    return;
+    goto out;
 
   if (!mds->mdcache->is_open()) {
     dout(10) << "opening root on handle_heartbeat" << dendl;
@@ -432,7 +430,7 @@ void MDBalancer::handle_heartbeat(const MHeartbeat::const_ref &m)
 
   if (mds->is_cluster_degraded()) {
     dout(10) << " degraded, ignoring" << dendl;
-    return;
+    goto out;
   }
 
   if (mds->get_nodeid() != 0 && m->get_beat() > beat_epoch) {
@@ -456,16 +454,11 @@ void MDBalancer::handle_heartbeat(const MHeartbeat::const_ref &m)
   } else if (mds->get_nodeid() == 0) {
     if (beat_epoch != m->get_beat()) {
       dout(10) << " old heartbeat epoch, ignoring" << dendl;
-      return;
+      goto out;
     }
   }
 
-  {
-    auto em = mds_load.emplace(std::piecewise_construct, std::forward_as_tuple(who), std::forward_as_tuple(m->get_load()));
-    if (!em.second) {
-      em.first->second = m->get_load();
-    }
-  }
+  mds_load[who] = m->get_load();
   mds_import_map[who] = m->get_import_map();
 
   {
@@ -477,7 +470,7 @@ void MDBalancer::handle_heartbeat(const MHeartbeat::const_ref &m)
       /* avoid spamming ceph -w if user does not turn mantle on */
       if (mds->mdsmap->get_balancer() != "") {
         int r = mantle_prep_rebalance();
-        if (!r) return;
+        if (!r) goto out;
 	mds->clog->warn() << "using old balancer; mantle failed for "
                           << "balancer=" << mds->mdsmap->get_balancer()
                           << " : " << cpp_strerror(r);
@@ -485,6 +478,10 @@ void MDBalancer::handle_heartbeat(const MHeartbeat::const_ref &m)
       prep_rebalance(m->get_beat());
     }
   }
+
+  // done
+ out:
+  m->put();
 }
 
 double MDBalancer::try_match(balance_state_t& state, mds_rank_t ex, double& maxex,
@@ -492,7 +489,7 @@ double MDBalancer::try_match(balance_state_t& state, mds_rank_t ex, double& maxe
 {
   if (maxex <= 0 || maxim <= 0) return 0.0;
 
-  double howmuch = std::min(maxex, maxim);
+  double howmuch = MIN(maxex, maxim);
   if (howmuch <= 0) return 0.0;
 
   dout(5) << "   - mds." << ex << " exports " << howmuch << " to mds." << im << dendl;
@@ -514,6 +511,7 @@ void MDBalancer::queue_split(const CDir *dir, bool fast)
   dout(10) << __func__ << " enqueuing " << *dir
                        << " (fast=" << fast << ")" << dendl;
 
+  assert(mds->mdsmap->allows_dirfrags());
   const dirfrag_t frag = dir->dirfrag();
 
   auto callback = [this, frag](int r) {
@@ -538,7 +536,7 @@ void MDBalancer::queue_split(const CDir *dir, bool fast)
     // Pass on to MDCache: note that the split might still not
     // happen if the checks in MDCache::can_fragment fail.
     dout(10) << __func__ << " splitting " << *split_dir << dendl;
-    mds->mdcache->split_dir(split_dir, g_conf()->mds_bal_split_bits);
+    mds->mdcache->split_dir(split_dir, g_conf->mds_bal_split_bits);
   };
 
   bool is_new = false;
@@ -565,7 +563,7 @@ void MDBalancer::queue_merge(CDir *dir)
 {
   const auto frag = dir->dirfrag();
   auto callback = [this, frag](int r) {
-    ceph_assert(frag.frag != frag_t());
+    assert(frag.frag != frag_t());
 
     // frag must be in this set because only one context is in flight
     // for a given frag at a time (because merge_pending is checked before
@@ -577,7 +575,7 @@ void MDBalancer::queue_merge(CDir *dir)
       dout(10) << "drop merge on " << frag << " because not in cache" << dendl;
       return;
     }
-    ceph_assert(dir->dirfrag() == frag);
+    assert(dir->dirfrag() == frag);
 
     if(!dir->is_auth()) {
       dout(10) << "drop merge on " << *dir << " because lost auth" << dendl;
@@ -631,7 +629,7 @@ void MDBalancer::prep_rebalance(int beat)
 {
   balance_state_t state;
 
-  if (g_conf()->mds_thrash_exports) {
+  if (g_conf->mds_thrash_exports) {
     //we're going to randomly export to all the mds in the cluster
     set<mds_rank_t> up_mds;
     mds->get_mds_map()->get_up_mds_set(up_mds);
@@ -641,7 +639,7 @@ void MDBalancer::prep_rebalance(int beat)
   } else {
     int cluster_size = mds->get_mds_map()->get_num_in_mds();
     mds_rank_t whoami = mds->get_nodeid();
-    rebalance_time = clock::now();
+    rebalance_time = ceph_clock_now();
 
     dout(5) << " prep_rebalance: cluster loads are" << dendl;
 
@@ -651,7 +649,7 @@ void MDBalancer::prep_rebalance(int beat)
     double load_fac = 1.0;
     map<mds_rank_t, mds_load_t>::iterator m = mds_load.find(whoami);
     if ((m != mds_load.end()) && (m->second.mds_load() > 0)) {
-      double metald = m->second.auth.meta_load();
+      double metald = m->second.auth.meta_load(rebalance_time, mds->mdcache->decayrate);
       double mdsld = m->second.mds_load();
       load_fac = metald / mdsld;
       dout(7) << " load_fac is " << load_fac
@@ -691,7 +689,7 @@ void MDBalancer::prep_rebalance(int beat)
 
     // under or over?
     for (auto p : load_map) {
-      if (p.first < target_load * (1.0 + g_conf()->mds_bal_min_rebalance)) {
+      if (p.first < target_load * (1.0 + g_conf->mds_bal_min_rebalance)) {
 	dout(5) << " mds." << p.second << " is underloaded or barely overloaded." << dendl;
 	mds_last_epoch_under_map[p.second] = beat_epoch;
       }
@@ -812,7 +810,7 @@ int MDBalancer::mantle_prep_rebalance()
 
   /* prepare for balancing */
   int cluster_size = mds->get_mds_map()->get_num_in_mds();
-  rebalance_time = clock::now();
+  rebalance_time = ceph_clock_now();
   mds->mdcache->migrator->clear_export_queue();
 
   /* fill in the metrics for each mds by grabbing load struct */
@@ -846,7 +844,7 @@ int MDBalancer::mantle_prep_rebalance()
 
 void MDBalancer::try_rebalance(balance_state_t& state)
 {
-  if (g_conf()->mds_thrash_exports) {
+  if (g_conf->mds_thrash_exports) {
     dout(5) << "mds_thrash is on; not performing standard rebalance operation!"
 	    << dendl;
     return;
@@ -855,8 +853,10 @@ void MDBalancer::try_rebalance(balance_state_t& state)
   // make a sorted list of my imports
   multimap<double, CDir*> import_pop_map;
   multimap<mds_rank_t, pair<CDir*, double> > import_from_map;
+  set<CDir*> fullauthsubs;
 
-  for (auto& dir : mds->mdcache->get_fullauth_subtrees()) {
+  mds->mdcache->get_fullauth_subtrees(fullauthsubs);
+  for (auto dir : fullauthsubs) {
     CInode *diri = dir->get_inode();
     if (diri->is_mdsdir())
       continue;
@@ -866,9 +866,9 @@ void MDBalancer::try_rebalance(balance_state_t& state)
       continue;  // export pbly already in progress
 
     mds_rank_t from = diri->authority().first;
-    double pop = dir->pop_auth_subtree.meta_load();
-    if (g_conf()->mds_bal_idle_threshold > 0 &&
-	pop < g_conf()->mds_bal_idle_threshold &&
+    double pop = dir->pop_auth_subtree.meta_load(rebalance_time, mds->mdcache->decayrate);
+    if (g_conf->mds_bal_idle_threshold > 0 &&
+	pop < g_conf->mds_bal_idle_threshold &&
 	diri != mds->mdcache->get_root() &&
 	from != mds->get_nodeid()) {
       dout(5) << " exporting idle (" << pop << ") import " << *dir
@@ -915,7 +915,7 @@ void MDBalancer::try_rebalance(balance_state_t& state)
 
 	if (dir->inode->is_base())
 	  continue;
-	ceph_assert(dir->inode->authority().first == target);  // cuz that's how i put it in the map, dummy
+	assert(dir->inode->authority().first == target);  // cuz that's how i put it in the map, dummy
 
 	if (pop <= amount-have) {
 	  dout(5) << "reexporting " << *dir << " pop " << pop
@@ -1001,7 +1001,7 @@ void MDBalancer::try_rebalance(balance_state_t& state)
 
     for (auto dir : exports) {
       dout(5) << "   - exporting " << dir->pop_auth_subtree
-	      << " " << dir->pop_auth_subtree.meta_load()
+	      << " " << dir->pop_auth_subtree.meta_load(rebalance_time, mds->mdcache->decayrate)
 	      << " to mds." << target << " " << *dir << dendl;
       mds->mdcache->migrator->export_dir_nicely(dir, target);
     }
@@ -1017,29 +1017,28 @@ void MDBalancer::find_exports(CDir *dir,
                               double& have,
                               set<CDir*>& already_exporting)
 {
-  auto now = clock::now();
-  auto duration = std::chrono::duration<double>(now-rebalance_time).count();
-  if (duration > 0.1) {
+  utime_t now = ceph_clock_now();
+  if ((double)(now - rebalance_time) > 0.1) {
     derr << " balancer runs too long"  << dendl_impl;
     have = amount;
     return;
   }
 
-  ceph_assert(dir->is_auth());
+  assert(dir->is_auth());
 
   double need = amount - have;
-  if (need < amount * g_conf()->mds_bal_min_start)
+  if (need < amount * g_conf->mds_bal_min_start)
     return;   // good enough!
 
-  double needmax = need * g_conf()->mds_bal_need_max;
-  double needmin = need * g_conf()->mds_bal_need_min;
-  double midchunk = need * g_conf()->mds_bal_midchunk;
-  double minchunk = need * g_conf()->mds_bal_minchunk;
+  double needmax = need * g_conf->mds_bal_need_max;
+  double needmin = need * g_conf->mds_bal_need_min;
+  double midchunk = need * g_conf->mds_bal_midchunk;
+  double minchunk = need * g_conf->mds_bal_minchunk;
 
   list<CDir*> bigger_rep, bigger_unrep;
   multimap<double, CDir*> smaller;
 
-  double dir_pop = dir->pop_auth_subtree.meta_load();
+  double dir_pop = dir->pop_auth_subtree.meta_load(rebalance_time, mds->mdcache->decayrate);
   dout(7) << " find_exports in " << dir_pop << " " << *dir << " need " << need << " (" << needmin << " - " << needmax << ")" << dendl;
 
   double subdir_sum = 0;
@@ -1048,8 +1047,8 @@ void MDBalancer::find_exports(CDir *dir,
     CInode *in = *it;
     ++it;
 
-    ceph_assert(in->is_dir());
-    ceph_assert(in->get_parent_dir() == dir);
+    assert(in->is_dir());
+    assert(in->get_parent_dir() == dir);
 
     list<CDir*> dfls;
     in->get_nested_dirfrags(dfls);
@@ -1069,7 +1068,7 @@ void MDBalancer::find_exports(CDir *dir,
 	continue;  // can't export this right now!
 
       // how popular?
-      double pop = subdir->pop_auth_subtree.meta_load();
+      double pop = subdir->pop_auth_subtree.meta_load(rebalance_time, mds->mdcache->decayrate);
       subdir_sum += pop;
       dout(15) << "   subdir pop " << pop << " " << *subdir << dendl;
 
@@ -1151,25 +1150,28 @@ void MDBalancer::find_exports(CDir *dir,
   }
 }
 
-void MDBalancer::hit_inode(CInode *in, int type, int who)
+void MDBalancer::hit_inode(const utime_t& now, CInode *in, int type, int who)
 {
   // hit inode
-  in->pop.get(type).hit();
+  in->pop.get(type).hit(now, mds->mdcache->decayrate);
 
   if (in->get_parent_dn())
-    hit_dir(in->get_parent_dn()->get_dir(), type, who);
+    hit_dir(now, in->get_parent_dn()->get_dir(), type, who);
 }
 
 void MDBalancer::maybe_fragment(CDir *dir, bool hot)
 {
   // split/merge
-  if (bal_fragment_dirs && bal_fragment_interval > 0 &&
+  if (bal_fragment_interval > 0 &&
       dir->is_auth() &&
-      !dir->inode->is_base() &&  // not root/mdsdir (for now at least)
+      !dir->inode->is_base() &&  // not root/base (for now at least)
       !dir->inode->is_stray()) { // not straydir
 
     // split
-    if (g_conf()->mds_bal_split_size > 0 && (dir->should_split() || hot)) {
+    if (g_conf->mds_bal_split_size > 0 &&
+	mds->mdsmap->allows_dirfrags() &&
+	(dir->should_split() || hot))
+    {
       if (split_pending.count(dir->dirfrag()) == 0) {
         queue_split(dir, false);
       } else {
@@ -1190,30 +1192,30 @@ void MDBalancer::maybe_fragment(CDir *dir, bool hot)
   }
 }
 
-void MDBalancer::hit_dir(CDir *dir, int type, int who, double amount)
+void MDBalancer::hit_dir(const utime_t& now, CDir *dir, int type, int who, double amount)
 {
   // hit me
-  double v = dir->pop_me.get(type).hit(amount);
+  double v = dir->pop_me.get(type).hit(now, mds->mdcache->decayrate, amount);
 
-  const bool hot = (v > g_conf()->mds_bal_split_rd && type == META_POP_IRD) ||
-                   (v > g_conf()->mds_bal_split_wr && type == META_POP_IWR);
+  const bool hot = (v > g_conf->mds_bal_split_rd && type == META_POP_IRD) ||
+                   (v > g_conf->mds_bal_split_wr && type == META_POP_IWR);
 
   dout(20) << "hit_dir " << type << " pop is " << v << ", frag " << dir->get_frag()
-           << " size " << dir->get_frag_size() << " " << dir->pop_me << dendl;
+           << " size " << dir->get_frag_size() << dendl;
 
   maybe_fragment(dir, hot);
 
   // replicate?
   if (type == META_POP_IRD && who >= 0) {
-    dir->pop_spread.hit(who);
+    dir->pop_spread.hit(now, mds->mdcache->decayrate, who);
   }
 
   double rd_adj = 0.0;
   if (type == META_POP_IRD &&
       dir->last_popularity_sample < last_sample) {
-    double dir_pop = dir->pop_auth_subtree.get(type).get();    // hmm??
+    double dir_pop = dir->pop_auth_subtree.get(type).get(now, mds->mdcache->decayrate);    // hmm??
     dir->last_popularity_sample = last_sample;
-    double pop_sp = dir->pop_spread.get();
+    double pop_sp = dir->pop_spread.get(now, mds->mdcache->decayrate);
     dir_pop += pop_sp * 10;
 
     //if (dir->ino() == inodeno_t(0x10000000002))
@@ -1228,9 +1230,9 @@ void MDBalancer::hit_dir(CDir *dir, int type, int who, double amount)
 
     if (dir->is_auth() && !dir->is_ambiguous_auth()) {
       if (!dir->is_rep() &&
-	  dir_pop >= g_conf()->mds_bal_replicate_threshold) {
+	  dir_pop >= g_conf->mds_bal_replicate_threshold) {
 	// replicate
-	double rdp = dir->pop_me.get(META_POP_IRD).get();
+	double rdp = dir->pop_me.get(META_POP_IRD).get(now, mds->mdcache->decayrate);
 	rd_adj = rdp / mds->get_mds_map()->get_num_in_mds() - rdp;
 	rd_adj /= 2.0;  // temper somewhat
 
@@ -1246,7 +1248,7 @@ void MDBalancer::hit_dir(CDir *dir, int type, int who, double amount)
 
       if (dir->ino() != 1 &&
 	  dir->is_rep() &&
-	  dir_pop < g_conf()->mds_bal_unreplicate_threshold) {
+	  dir_pop < g_conf->mds_bal_unreplicate_threshold) {
 	// unreplicate
 	dout(5) << "unreplicating dir " << *dir << " pop " << dir_pop << dendl;
 
@@ -1262,15 +1264,15 @@ void MDBalancer::hit_dir(CDir *dir, int type, int who, double amount)
 
   while (true) {
     CDir *pdir = dir->inode->get_parent_dir();
-    dir->pop_nested.get(type).hit(amount);
+    dir->pop_nested.get(type).hit(now, mds->mdcache->decayrate, amount);
     if (rd_adj != 0.0)
-      dir->pop_nested.get(META_POP_IRD).adjust(rd_adj);
+      dir->pop_nested.get(META_POP_IRD).adjust(now, mds->mdcache->decayrate, rd_adj);
 
     if (hit_subtree) {
-      dir->pop_auth_subtree.get(type).hit(amount);
+      dir->pop_auth_subtree.get(type).hit(now, mds->mdcache->decayrate, amount);
 
       if (rd_adj != 0.0)
-	dir->pop_auth_subtree.get(META_POP_IRD).adjust(rd_adj);
+	dir->pop_auth_subtree.get(META_POP_IRD).adjust(now, mds->mdcache->decayrate, rd_adj);
 
       if (dir->is_subtree_root())
 	hit_subtree = false;                // end of auth domain, stop hitting auth counters.
@@ -1279,9 +1281,9 @@ void MDBalancer::hit_dir(CDir *dir, int type, int who, double amount)
     }
 
     if (hit_subtree_nested) {
-      dir->pop_auth_subtree_nested.get(type).hit(amount);
+      dir->pop_auth_subtree_nested.get(type).hit(now, mds->mdcache->decayrate, amount);
       if (rd_adj != 0.0)
-	dir->pop_auth_subtree_nested.get(META_POP_IRD).adjust(rd_adj);
+	dir->pop_auth_subtree_nested.get(META_POP_IRD).adjust(now, mds->mdcache->decayrate, rd_adj);
     }
     if (!pdir) break;
     dir = pdir;
@@ -1297,7 +1299,7 @@ void MDBalancer::hit_dir(CDir *dir, int type, int who, double amount)
  * NOTE: call me _after_ forcing *dir into a subtree root,
  *       but _before_ doing the encode_export_dirs.
  */
-void MDBalancer::subtract_export(CDir *dir)
+void MDBalancer::subtract_export(CDir *dir, utime_t now)
 {
   dirfrag_load_vec_t subload = dir->pop_auth_subtree;
 
@@ -1305,13 +1307,13 @@ void MDBalancer::subtract_export(CDir *dir)
     dir = dir->inode->get_parent_dir();
     if (!dir) break;
 
-    dir->pop_nested.sub(subload);
-    dir->pop_auth_subtree_nested.sub(subload);
+    dir->pop_nested.sub(now, mds->mdcache->decayrate, subload);
+    dir->pop_auth_subtree_nested.sub(now, mds->mdcache->decayrate, subload);
   }
 }
 
 
-void MDBalancer::add_import(CDir *dir)
+void MDBalancer::add_import(CDir *dir, utime_t now)
 {
   dirfrag_load_vec_t subload = dir->pop_auth_subtree;
 
@@ -1319,33 +1321,35 @@ void MDBalancer::add_import(CDir *dir)
     dir = dir->inode->get_parent_dir();
     if (!dir) break;
 
-    dir->pop_nested.add(subload);
-    dir->pop_auth_subtree_nested.add(subload);
+    dir->pop_nested.add(now, mds->mdcache->decayrate, subload);
+    dir->pop_auth_subtree_nested.add(now, mds->mdcache->decayrate, subload);
   }
 }
 
-void MDBalancer::adjust_pop_for_rename(CDir *pdir, CDir *dir, bool inc)
+void MDBalancer::adjust_pop_for_rename(CDir *pdir, CDir *dir, utime_t now, bool inc)
 {
+  DecayRate& rate = mds->mdcache->decayrate;
+
   bool adjust_subtree_nest = dir->is_auth();
   bool adjust_subtree = adjust_subtree_nest && !dir->is_subtree_root();
   CDir *cur = dir;
   while (true) {
     if (inc) {
-      pdir->pop_nested.add(dir->pop_nested);
+      pdir->pop_nested.add(now, rate, dir->pop_nested);
       if (adjust_subtree) {
-	pdir->pop_auth_subtree.add(dir->pop_auth_subtree);
+	pdir->pop_auth_subtree.add(now, rate, dir->pop_auth_subtree);
 	pdir->pop_lru_subdirs.push_front(&cur->get_inode()->item_pop_lru);
       }
 
       if (adjust_subtree_nest)
-	pdir->pop_auth_subtree_nested.add(dir->pop_auth_subtree_nested);
+	pdir->pop_auth_subtree_nested.add(now, rate, dir->pop_auth_subtree_nested);
     } else {
-      pdir->pop_nested.sub(dir->pop_nested);
+      pdir->pop_nested.sub(now, rate, dir->pop_nested);
       if (adjust_subtree)
-	pdir->pop_auth_subtree.sub(dir->pop_auth_subtree);
+	pdir->pop_auth_subtree.sub(now, rate, dir->pop_auth_subtree);
 
       if (adjust_subtree_nest)
-	pdir->pop_auth_subtree_nested.sub(dir->pop_auth_subtree_nested);
+	pdir->pop_auth_subtree_nested.sub(now, rate, dir->pop_auth_subtree_nested);
     }
 
     if (pdir->is_subtree_root())
@@ -1365,6 +1369,9 @@ void MDBalancer::handle_mds_failure(mds_rank_t who)
 
 int MDBalancer::dump_loads(Formatter *f)
 {
+  utime_t now = ceph_clock_now();
+  DecayRate& decayrate = mds->mdcache->decayrate;
+
   list<CDir*> dfs;
   if (mds->mdcache->get_root()) {
     mds->mdcache->get_root()->get_dirfrags(dfs);
@@ -1379,9 +1386,11 @@ int MDBalancer::dump_loads(Formatter *f)
     CDir *dir = dfs.front();
     dfs.pop_front();
 
-    f->open_object_section("dir");
-    dir->dump_load(f);
-    f->close_section();
+    if (f) {
+      f->open_object_section("dir");
+      dir->dump_load(f, now, decayrate);
+      f->close_section();
+    }
 
     for (auto it = dir->begin(); it != dir->end(); ++it) {
       CInode *in = it->second->get_linkage()->get_inode();
@@ -1402,18 +1411,19 @@ int MDBalancer::dump_loads(Formatter *f)
   f->open_object_section("mds_load");
   {
 
-    auto dump_mds_load = [f](mds_load_t& load) {
+    auto dump_mds_load = [f, now](mds_load_t& load) {
       f->dump_float("request_rate", load.req_rate);
       f->dump_float("cache_hit_rate", load.cache_hit_rate);
       f->dump_float("queue_length", load.queue_len);
       f->dump_float("cpu_load", load.cpu_load_avg);
       f->dump_float("mds_load", load.mds_load());
 
+      DecayRate rate; // no decay
       f->open_object_section("auth_dirfrags");
-      load.auth.dump(f);
+      load.auth.dump(f, now, rate);
       f->close_section();
       f->open_object_section("all_dirfrags");
-      load.all.dump(f);
+      load.all.dump(f, now, rate);
       f->close_section();
     };
 

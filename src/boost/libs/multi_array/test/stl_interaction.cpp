@@ -14,14 +14,14 @@
 // stl_interaction.cpp - Make sure multi_arrays work with STL containers.
 //
 
-#include <boost/core/lightweight_test.hpp>
+#include "boost/test/minimal.hpp"
 
-#include <boost/multi_array.hpp>
+#include "boost/multi_array.hpp"
 #include <algorithm>
 #include <vector>
 
 int
-main()
+test_main(int, char*[])
 {
   using boost::extents;
   using boost::indices;
@@ -51,7 +51,7 @@ main()
   myarray.assign(data,data+data_size);
 
   array3vec myvec(5,myarray);
-  BOOST_TEST(myarray == myvec[1]);
+  BOOST_CHECK(myarray == myvec[1]);
 
   array3::array_view<2>::type myview =
     myarray[indices[1][range(0,2)][range(1,3)]];
@@ -65,8 +65,8 @@ main()
 
   myvec.push_back(myarray);
 
-  BOOST_TEST(myarray != myvec[1]);
-  BOOST_TEST(myarray == myvec[5]);
+  BOOST_CHECK(myarray != myvec[1]);
+  BOOST_CHECK(myarray == myvec[5]);
 
-  return boost::report_errors();
+  return boost::exit_success;
 }

@@ -29,7 +29,7 @@
 
 class OSDriver : public MapCacher::StoreDriver<std::string, bufferlist> {
   ObjectStore *os;
-  ObjectStore::CollectionHandle ch;
+  coll_t cid;
   ghobject_t hoid;
 
 public:
@@ -39,7 +39,7 @@ public:
     ghobject_t hoid;
     ObjectStore::Transaction *t;
     OSTransaction(
-      const coll_t &cid,
+      coll_t cid,
       const ghobject_t &hoid,
       ObjectStore::Transaction *t)
       : cid(cid), hoid(hoid), t(t) {}
@@ -60,14 +60,11 @@ public:
 
   OSTransaction get_transaction(
     ObjectStore::Transaction *t) {
-    return OSTransaction(ch->cid, hoid, t);
+    return OSTransaction(cid, hoid, t);
   }
 
-  OSDriver(ObjectStore *os, const coll_t& cid, const ghobject_t &hoid) :
-    os(os),
-    hoid(hoid) {
-    ch = os->open_collection(cid);
-  }
+  OSDriver(ObjectStore *os, coll_t cid, const ghobject_t &hoid) :
+    os(os), cid(cid), hoid(hoid) {}
   int get_keys(
     const std::set<std::string> &keys,
     std::map<std::string, bufferlist> *out) override;
@@ -108,7 +105,7 @@ public:
       : oid(oid), snaps(snaps) {}
     object_snaps() {}
     void encode(bufferlist &bl) const;
-    void decode(bufferlist::const_iterator &bp);
+    void decode(bufferlist::iterator &bp);
   };
 
 private:
@@ -144,7 +141,9 @@ private:
     MapCacher::Transaction<std::string, bufferlist> *t);
 
   // True if hoid belongs in this mapping based on mask_bits and match
-  bool check(const hobject_t &hoid) const;
+  bool check(const hobject_t &hoid) const {
+    return hoid.match(mask_bits, match);
+  }
 
   int _remove_oid(
     const hobject_t &oid,    ///< [in] oid to remove
@@ -157,7 +156,7 @@ public:
       return string();
     char buf[20];
     int r = snprintf(buf, sizeof(buf), ".%x", (int)shard);
-    ceph_assert(r < (int)sizeof(buf));
+    assert(r < (int)sizeof(buf));
     return string(buf, r) + '_';
   }
   uint32_t mask_bits;
@@ -180,10 +179,11 @@ public:
   }
 
   set<string> prefixes;
-  /// Update bits in case of pg split or merge
+  /// Update bits in case of pg split
   void update_bits(
     uint32_t new_bits  ///< [in] new split bits
     ) {
+    assert(new_bits >= mask_bits);
     mask_bits = new_bits;
     set<string> _prefixes = hobject_t::get_prefixes(
       mask_bits,

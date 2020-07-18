@@ -18,36 +18,32 @@
 #include "msg/Message.h"
 #include "include/types.h"
 
-class MExportDirCancel : public MessageInstance<MExportDirCancel> {
-public:
-  friend factory;
-private:
+class MExportDirCancel : public Message {
   dirfrag_t dirfrag;
 
  public:
-  dirfrag_t get_dirfrag() const { return dirfrag; }
+  dirfrag_t get_dirfrag() { return dirfrag; }
 
-protected:
-  MExportDirCancel() : MessageInstance(MSG_MDS_EXPORTDIRCANCEL) {}
+  MExportDirCancel() : Message(MSG_MDS_EXPORTDIRCANCEL) {}
   MExportDirCancel(dirfrag_t df, uint64_t tid) :
-    MessageInstance(MSG_MDS_EXPORTDIRCANCEL), dirfrag(df) {
+    Message(MSG_MDS_EXPORTDIRCANCEL), dirfrag(df) {
     set_tid(tid);
   }
+private:
   ~MExportDirCancel() override {}
 
 public:
-  std::string_view get_type_name() const override { return "ExCancel"; }
+  const char *get_type_name() const override { return "ExCancel"; }
   void print(ostream& o) const override {
     o << "export_cancel(" << dirfrag << ")";
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(dirfrag, payload);
+    ::encode(dirfrag, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(dirfrag, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(dirfrag, p);
   }
 };
 

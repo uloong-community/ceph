@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2016-2019 Vinnie Falco (vinnie dot falco at gmail dot com)
+// Copyright (c) 2016-2017 Vinnie Falco (vinnie dot falco at gmail dot com)
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -12,8 +12,8 @@
 
 #include "test_parser.hpp"
 
-#include <boost/beast/_experimental/unit_test/suite.hpp>
-#include <boost/beast/core/buffer_traits.hpp>
+#include <boost/beast/unit_test/suite.hpp>
+#include <boost/beast/test/yield_to.hpp>
 #include <boost/beast/core/buffers_suffix.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
@@ -29,6 +29,7 @@ namespace http {
 
 class parser_test
     : public beast::unit_test::suite
+    , public beast::test::enable_yield_to
 {
 public:
     template<bool isRequest>
@@ -36,20 +37,21 @@ public:
         parser<isRequest, string_body>;
 
     static
-    net::const_buffer
+    boost::asio::const_buffer
     buf(string_view s)
     {
         return {s.data(), s.size()};
     }
 
     template<class ConstBufferSequence,
-        bool isRequest>
+        bool isRequest, class Derived>
     static
     void
     put(ConstBufferSequence const& buffers,
-        basic_parser<isRequest>& p,
+        basic_parser<isRequest, Derived>& p,
             error_code& ec)
     {
+        using boost::asio::buffer_size;
         buffers_suffix<ConstBufferSequence> cb{buffers};
         for(;;)
         {
@@ -58,7 +60,7 @@ public:
             if(ec)
                 return;
             if(p.need_eof() &&
-                buffer_bytes(cb) == 0)
+                buffer_size(cb) == 0)
             {
                 p.put_eof(ec);
                 if(ec)
@@ -73,12 +75,13 @@ public:
     void
     doMatrix(string_view s0, F const& f)
     {
+        using boost::asio::buffer;
         // parse a single buffer
         {
             auto s = s0;
             error_code ec;
             parser_type<isRequest> p;
-            put(net::buffer(s.data(), s.size()), p, ec);
+            put(buffer(s.data(), s.size()), p, ec);
             if(! BEAST_EXPECTS(! ec, ec.message()))
                 return;
             f(p);
@@ -91,15 +94,15 @@ public:
             parser_type<isRequest> p;
             p.eager(true);
             auto used =
-                p.put(net::buffer(s.data(), n), ec);
+                p.put(buffer(s.data(), n), ec);
             s.remove_prefix(used);
             if(ec == error::need_more)
-                ec = {};
+                ec.assign(0, ec.category());
             if(! BEAST_EXPECTS(! ec, ec.message()))
                 continue;
             BEAST_EXPECT(! p.is_done());
             used = p.put(
-                net::buffer(s.data(), s.size()), ec);
+                buffer(s.data(), s.size()), ec);
             s.remove_prefix(used);
             if(! BEAST_EXPECTS(! ec, ec.message()))
                 continue;
@@ -255,7 +258,7 @@ public:
             used = p.put(b.data(), ec);
             b.consume(used);
             BEAST_EXPECT(ec == error::need_more);
-            ec = {};
+            ec.assign(0, ec.category());
             BEAST_EXPECT(! p.is_done());
             ostream(b) <<
                 "\r\n"; // final crlf to end message
@@ -299,7 +302,7 @@ public:
             used = p.put(b.data(), ec);
             BEAST_EXPECTS(ec == error::need_more, ec.message());
             b.consume(used);
-            ec = {};
+            ec.assign(0, ec.category());
             ostream(b) <<
                 "User-Agent: test\r\n"
                 "\r\n";
@@ -320,7 +323,7 @@ public:
         BEAST_EXPECT(ec == error::need_more);
         BEAST_EXPECT(! p.got_some());
         BEAST_EXPECT(used == 0);
-        ec = {};
+        ec.assign(0, ec.category());
         used = p.put(buf("G"), ec);
         BEAST_EXPECT(ec == error::need_more);
         BEAST_EXPECT(p.got_some());
@@ -341,23 +344,6 @@ public:
     }
 
     void
-    testIssue1187()
-    {
-        // make sure parser finishes on redirect
-        error_code ec;
-        parser_type<false> p;
-        p.eager(true);
-        p.put(buf(
-            "HTTP/1.1 301 Moved Permanently\r\n"
-            "Location: https://www.ebay.com\r\n"
-            "\r\n\r\n"), ec);
-        BEAST_EXPECTS(! ec, ec.message());
-        BEAST_EXPECT(p.is_header_done());
-        BEAST_EXPECT(! p.is_done());
-        BEAST_EXPECT(p.need_eof());
-    }
-
-    void
     run() override
     {
         testParse();
@@ -365,7 +351,6 @@ public:
         testNeedMore<multi_buffer>();
         testGotSome();
         testIssue818();
-        testIssue1187();
     }
 };
 

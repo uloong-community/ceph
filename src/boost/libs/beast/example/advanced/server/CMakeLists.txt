@@ -16,8 +16,4 @@ add_executable (advanced-server
     advanced_server.cpp
 )
 
-target_link_libraries(advanced-server
-    lib-asio
-    lib-beast)
-
 set_property(TARGET advanced-server PROPERTY FOLDER "example-advanced-server")

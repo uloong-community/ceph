@@ -15,7 +15,7 @@
 #ifndef CEPH_ROTATINGKEYRING_H
 #define CEPH_ROTATINGKEYRING_H
 
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "auth/Auth.h"
 
 /*
@@ -30,15 +30,14 @@ class RotatingKeyRing : public KeyStore {
   uint32_t service_id;
   RotatingSecrets secrets;
   KeyRing *keyring;
-  mutable ceph::mutex lock;
+  mutable Mutex lock;
 
 public:
   RotatingKeyRing(CephContext *cct_, uint32_t s, KeyRing *kr) :
     cct(cct_),
     service_id(s),
     keyring(kr),
-    lock{ceph::make_mutex("RotatingKeyRing::lock")}
-  {}
+    lock("RotatingKeyRing::lock") {}
 
   bool need_new_secrets() const;
   bool need_new_secrets(utime_t now) const;

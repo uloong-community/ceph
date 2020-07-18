@@ -4,8 +4,6 @@
 //    (See accompanying file LICENSE_1_0.txt or copy at
 //          http://www.boost.org/LICENSE_1_0.txt)
 
-#include <boost/coroutine/symmetric_coroutine.hpp>
-
 #include <algorithm>
 #include <iostream>
 #include <sstream>
@@ -25,6 +23,8 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/tuple/tuple.hpp>
 #include <boost/utility.hpp>
+
+#include <boost/coroutine/symmetric_coroutine.hpp>
 
 namespace coro = boost::coroutines;
 
@@ -596,6 +596,7 @@ boost::unit_test::test_suite * init_unit_test_suite( int, char* [])
     test->add( BOOST_TEST_CASE( & test_yield_to_void) );
     test->add( BOOST_TEST_CASE( & test_yield_to_int) );
     test->add( BOOST_TEST_CASE( & test_yield_to_ref) );
+    test->add( BOOST_TEST_CASE( & test_yield_to_different) );
     test->add( BOOST_TEST_CASE( & test_yield_to_different) );
     test->add( BOOST_TEST_CASE( & test_move_coro) );
     test->add( BOOST_TEST_CASE( & test_vptr) );

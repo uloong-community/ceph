@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2016-2019 Vinnie Falco (vinnie dot falco at gmail dot com)
+// Copyright (c) 2016-2017 Vinnie Falco (vinnie dot falco at gmail dot com)
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -35,7 +35,7 @@ namespace http {
     will be parsed.
 
     @tparam Body The type used to represent the body. This must
-    meet the requirements of <em>Body</em>.
+    meet the requirements of @b Body.
 
     @tparam Allocator The type of allocator used with the
     @ref basic_fields container.
@@ -47,21 +47,24 @@ template<
     class Body,
     class Allocator = std::allocator<char>>
 class parser
-    : public basic_parser<isRequest>
+    : public basic_parser<isRequest,
+        parser<isRequest, Body, Allocator>>
 {
     static_assert(is_body<Body>::value,
-        "Body type requirements not met");
+        "Body requirements not met");
 
     static_assert(is_body_reader<Body>::value,
-        "BodyReader type requirements not met");
+        "BodyReader requirements not met");
 
     template<bool, class, class>
     friend class parser;
 
+    using base_type = basic_parser<isRequest,
+        parser<isRequest, Body, Allocator>>;
+
     message<isRequest, Body, basic_fields<Allocator>> m_;
-    typename Body::reader rd_;
+    typename Body::reader wr_;
     bool rd_inited_ = false;
-    bool used_ = false;
 
     std::function<void(
         std::uint64_t,
@@ -81,22 +84,26 @@ public:
     /// Destructor
     ~parser() = default;
 
-    /// Constructor (disallowed)
-    parser(parser const&) = delete;
-
-    /// Assignment (disallowed)
-    parser& operator=(parser const&) = delete;
-
-    /// Constructor (disallowed)
-    parser(parser&& other) = delete;
-
     /// Constructor
     parser();
+
+    /// Constructor
+    parser(parser const&) = delete;
+
+    /// Assignment
+    parser& operator=(parser const&) = delete;
+
+    /** Constructor
+
+        After the move, the only valid operation
+        on the moved-from object is destruction.
+    */
+    parser(parser&& other) = default;
 
     /** Constructor
 
         @param args Optional arguments forwarded to the 
-        @ref http::message constructor.
+        @ref http::header constructor.
 
         @note This function participates in overload
         resolution only if the first argument is not a
@@ -120,7 +127,7 @@ public:
         This constructs a new parser by move constructing the
         header from another parser with a different body type. The
         constructed-from parser must not have any parsed body octets or
-        initialized <em>BodyReader</em>, otherwise an exception is generated.
+        initialized @b BodyReader, otherwise an exception is generated.
 
         @par Example
         @code
@@ -294,38 +301,7 @@ public:
     }
 
 private:
-    parser(std::true_type);
-    parser(std::false_type);
-
-    template<class OtherBody, class... Args,
-        class = typename std::enable_if<
-            ! std::is_same<Body, OtherBody>::value>::type>
-    parser(
-        std::true_type,
-        parser<isRequest, OtherBody, Allocator>&& parser,
-        Args&&... args);
-
-    template<class OtherBody, class... Args,
-        class = typename std::enable_if<
-            ! std::is_same<Body, OtherBody>::value>::type>
-    parser(
-        std::false_type,
-        parser<isRequest, OtherBody, Allocator>&& parser,
-        Args&&... args);
-
-    template<class Arg1, class... ArgN,
-        class = typename std::enable_if<
-            ! detail::is_parser<typename
-                std::decay<Arg1>::type>::value>::type>
-    explicit
-    parser(Arg1&& arg1, std::true_type, ArgN&&... argn);
-
-    template<class Arg1, class... ArgN,
-        class = typename std::enable_if<
-            ! detail::is_parser<typename
-                std::decay<Arg1>::type>::value>::type>
-    explicit
-    parser(Arg1&& arg1, std::false_type, ArgN&&... argn);
+    friend class basic_parser<isRequest, parser>;
 
     void
     on_request_impl(
@@ -333,49 +309,22 @@ private:
         string_view method_str,
         string_view target,
         int version,
-        error_code& ec,
-        std::true_type)
+        error_code& ec)
     {
-        // If this assert goes off, it means you tried to re-use a
-        // parser after it was done reading a message. This is not
-        // allowed, you need to create a new parser for each message.
-        // The easiest way to do that is to store the parser in
-        // an optional object.
-
-        BOOST_ASSERT(! used_);
-        if(used_)
+        try
         {
-            ec = error::stale_parser;
-            return;
+            m_.target(target);
+            if(method != verb::unknown)
+                m_.method(method);
+            else
+                m_.method_string(method_str);
+            ec.assign(0, ec.category());
         }
-        used_ = true;
-
-        m_.target(target);
-        if(method != verb::unknown)
-            m_.method(method);
-        else
-            m_.method_string(method_str);
+        catch(std::bad_alloc const&)
+        {
+            ec = error::bad_alloc;
+        }
         m_.version(version);
-    }
-
-    void
-    on_request_impl(
-        verb, string_view, string_view,
-        int, error_code&, std::false_type)
-    {
-    }
-
-    void
-    on_request_impl(
-        verb method,
-        string_view method_str,
-        string_view target,
-        int version,
-        error_code& ec) override
-    {
-        this->on_request_impl(
-            method, method_str, target, version, ec,
-            std::integral_constant<bool, isRequest>{});
     }
 
     void
@@ -383,45 +332,19 @@ private:
         int code,
         string_view reason,
         int version,
-        error_code& ec,
-        std::true_type)
+        error_code& ec)
     {
-        // If this assert goes off, it means you tried to re-use a
-        // parser after it was done reading a message. This is not
-        // allowed, you need to create a new parser for each message.
-        // The easiest way to do that is to store the parser in
-        // an optional object.
-
-        BOOST_ASSERT(! used_);
-        if(used_)
-        {
-            ec = error::stale_parser;
-            return;
-        }
-        used_ = true;
-
         m_.result(code);
         m_.version(version);
-        m_.reason(reason);
-    }
-
-    void
-    on_response_impl(
-        int, string_view, int,
-        error_code&, std::false_type)
-    {
-    }
-
-    void
-    on_response_impl(
-        int code,
-        string_view reason,
-        int version,
-        error_code& ec) override
-    {
-        this->on_response_impl(
-            code, reason, version, ec,
-            std::integral_constant<bool, ! isRequest>{});
+        try
+        {
+            m_.reason(reason);
+            ec.assign(0, ec.category());
+        }
+        catch(std::bad_alloc const&)
+        {
+            ec = error::bad_alloc;
+        }
     }
 
     void
@@ -429,32 +352,40 @@ private:
         field name,
         string_view name_string,
         string_view value,
-        error_code&) override
+        error_code& ec)
     {
-        m_.insert(name, name_string, value);
+        try
+        {
+            m_.insert(name, name_string, value);
+            ec.assign(0, ec.category());
+        }
+        catch(std::bad_alloc const&)
+        {
+            ec = error::bad_alloc;
+        }
     }
 
     void
-    on_header_impl(error_code& ec) override
+    on_header_impl(error_code& ec)
     {
-        ec = {};
+        ec.assign(0, ec.category());
     }
 
     void
     on_body_init_impl(
         boost::optional<std::uint64_t> const& content_length,
-        error_code& ec) override
+        error_code& ec)
     {
-        rd_.init(content_length, ec);
+        wr_.init(content_length, ec);
         rd_inited_ = true;
     }
 
     std::size_t
     on_body_impl(
         string_view body,
-        error_code& ec) override
+        error_code& ec)
     {
-        return rd_.put(net::buffer(
+        return wr_.put(boost::asio::buffer(
             body.data(), body.size()), ec);
     }
 
@@ -462,29 +393,29 @@ private:
     on_chunk_header_impl(
         std::uint64_t size,
         string_view extensions,
-        error_code& ec) override
+        error_code& ec)
     {
         if(cb_h_)
             return cb_h_(size, extensions, ec);
+        ec.assign(0, ec.category());
     }
 
     std::size_t
     on_chunk_body_impl(
         std::uint64_t remain,
         string_view body,
-        error_code& ec) override
+        error_code& ec)
     {
         if(cb_b_)
             return cb_b_(remain, body, ec);
-        return rd_.put(net::buffer(
+        return wr_.put(boost::asio::buffer(
             body.data(), body.size()), ec);
     }
 
     void
-    on_finish_impl(
-        error_code& ec) override
+    on_finish_impl(error_code& ec)
     {
-        rd_.finish(ec);
+        wr_.finish(ec);
     }
 };
 
@@ -500,6 +431,6 @@ using response_parser = parser<false, Body, Allocator>;
 } // beast
 } // boost
 
-#include <boost/beast/http/impl/parser.hpp>
+#include <boost/beast/http/impl/parser.ipp>
 
 #endif

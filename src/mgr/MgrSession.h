@@ -7,7 +7,7 @@
 #include "common/RefCountedObj.h"
 #include "common/entity_name.h"
 #include "msg/msg_types.h"
-#include "MgrCap.h"
+#include "mon/MonCap.h"
 
 
 /**
@@ -20,16 +20,13 @@ struct MgrSession : public RefCountedObject {
 
   int osd_id = -1;  ///< osd id (if an osd)
 
-  MgrCap caps;
+  // mon caps are suitably generic for mgr
+  MonCap caps;
 
   std::set<std::string> declared_types;
 
-  explicit MgrSession(CephContext *cct) : RefCountedObject(cct, 0) {}
+  MgrSession(CephContext *cct) : RefCountedObject(cct, 0) {}
   ~MgrSession() override {}
-
-  const entity_addr_t& get_peer_addr() const {
-    return inst.addr;
-  }
 };
 
 typedef boost::intrusive_ptr<MgrSession> MgrSessionRef;

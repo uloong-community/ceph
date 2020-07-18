@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #include <errno.h>
 #include <stdlib.h>
 
@@ -10,10 +7,9 @@
 #include "include/str_list.h"
 #include "include/rados/librados.hpp"
 
-#include "services/svc_sys_obj.h"
-
 #define dout_subsys ceph_subsys_rgw
 
+using namespace std;
 using ceph::crypto::MD5;
 using namespace librados;
 using namespace boost;
@@ -68,7 +64,7 @@ int seed::get_torrent_file(RGWRados::Object::Read &read_op,
 
   const set<string> obj_key{RGW_OBJ_TORRENT};
   map<string, bufferlist> m;
-  const int r = read_op.state.cur_ioctx->omap_get_vals_by_keys(oid, obj_key, &m);
+  const int r = read_op.state.io_ctx.omap_get_vals_by_keys(oid, obj_key, &m);
   if (r < 0) {
     ldout(s->cct, 0) << "ERROR: omap_get_vals_by_keys failed: " << r << dendl;
     return r;
@@ -154,11 +150,9 @@ void seed::sha1(SHA1 *h, bufferlist &bl, off_t bl_len)
   /* get sha1 */
   for (off_t i = 0; i < num; i++)
   {
-    // FIPS zeroization audit 20191116: this memset is not intended to
-    // wipe out a secret after use.
     memset(sha, 0x00, sizeof(sha));
-    h->Update((unsigned char *)pstr, info.piece_length);
-    h->Final((unsigned char *)sha);
+    h->Update((byte *)pstr, info.piece_length);
+    h->Final((byte *)sha);
     set_info_pieces(sha);
     pstr += info.piece_length;
   }
@@ -166,25 +160,22 @@ void seed::sha1(SHA1 *h, bufferlist &bl, off_t bl_len)
   /* process remain */
   if (0 != remain)
   {
-    // FIPS zeroization audit 20191116: this memset is not intended to
-    // wipe out a secret after use.
     memset(sha, 0x00, sizeof(sha));
-    h->Update((unsigned char *)pstr, remain);
-    h->Final((unsigned char *)sha);
+    h->Update((byte *)pstr, remain);
+    h->Final((byte *)sha);
     set_info_pieces(sha);
   }
-  ::ceph::crypto::zeroize_for_security(sha, sizeof(sha));
 }
 
 int seed::get_params()
 {
   is_torrent = true;
-  info.piece_length = g_conf()->rgw_torrent_sha_unit;
-  create_by = g_conf()->rgw_torrent_createby;
-  encoding = g_conf()->rgw_torrent_encoding;
-  origin = g_conf()->rgw_torrent_origin;
-  comment = g_conf()->rgw_torrent_comment;
-  announce = g_conf()->rgw_torrent_tracker;
+  info.piece_length = g_conf->rgw_torrent_sha_unit;
+  create_by = g_conf->rgw_torrent_createby;
+  encoding = g_conf->rgw_torrent_encoding;
+  origin = g_conf->rgw_torrent_origin;
+  comment = g_conf->rgw_torrent_comment;
+  announce = g_conf->rgw_torrent_tracker;
 
   /* tracker and tracker list is empty, set announce to origin */
   if (announce.empty() && !origin.empty())
@@ -252,10 +243,7 @@ int seed::save_torrent_file()
   rgw_raw_obj raw_obj;
   store->obj_to_raw(s->bucket_info.placement_rule, obj, &raw_obj);
 
-  auto obj_ctx = store->svc.sysobj->init_obj_ctx();
-  auto sysobj = obj_ctx.get_obj(raw_obj);
-
-  op_ret = sysobj.omap().set(key, bl);
+  op_ret = store->omap_set(raw_obj, key, bl);
   if (op_ret < 0)
   {
     ldout(s->cct, 0) << "ERROR: failed to omap_set() op_ret = " << op_ret << dendl;

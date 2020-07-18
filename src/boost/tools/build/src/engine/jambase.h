@@ -12,4 +12,4 @@
  * declaration for that array.
  */
 
-extern const char *jambase[];
+extern char *jambase[];

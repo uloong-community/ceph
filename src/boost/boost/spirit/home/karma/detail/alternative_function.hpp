@@ -90,7 +90,7 @@ namespace boost { namespace spirit { namespace karma { namespace detail
             component; // suppresses warning: C4100: 'component' : unreferenced formal parameter
 #endif
             return call(component, sink, ctx, d, attr
-              , spirit::traits::not_is_variant_or_variant_in_optional<Attribute, karma::domain>());
+              , spirit::traits::not_is_variant<Attribute, karma::domain>());
         }
 
         template <typename OutputIterator, typename Context, typename Delimiter>
@@ -191,8 +191,9 @@ namespace boost { namespace spirit { namespace karma { namespace detail
         Delimiter const& delim;
         Attribute const& attr;
 
+    private:
         // silence MSVC warning C4512: assignment operator could not be generated
-        BOOST_DELETED_FUNCTION(alternative_generate_function& operator= (alternative_generate_function const&))
+        alternative_generate_function& operator= (alternative_generate_function const&);
     };
 
     // specialization for strict alternatives
@@ -240,8 +241,9 @@ namespace boost { namespace spirit { namespace karma { namespace detail
         Attribute const& attr;
         bool failed;
 
+    private:
         // silence MSVC warning C4512: assignment operator could not be generated
-        BOOST_DELETED_FUNCTION(alternative_generate_function& operator= (alternative_generate_function const&))
+        alternative_generate_function& operator= (alternative_generate_function const&);
     };
 }}}}
 

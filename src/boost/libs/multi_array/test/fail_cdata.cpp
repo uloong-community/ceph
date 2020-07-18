@@ -15,14 +15,14 @@
 //   Testing data() member function constness.
 //
 
-#include <boost/multi_array.hpp>
+#include "boost/multi_array.hpp"
 
-#include <boost/core/lightweight_test.hpp>
+#include "boost/test/minimal.hpp"
 
-#include <boost/array.hpp>
+#include "boost/array.hpp"
 
 int
-main()
+test_main(int,char*[])
 {
   const int ndims=3;
   typedef boost::multi_array<int,ndims> array;
@@ -37,5 +37,5 @@ main()
 
   // FAIL! data() returns a const int*
   *csma.data() = 0;
-  return boost::report_errors();
+  return boost::exit_success;
 }

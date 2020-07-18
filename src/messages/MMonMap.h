@@ -19,21 +19,19 @@
 #include "msg/Message.h"
 #include "mon/MonMap.h"
 
-class MMonMap : public MessageInstance<MMonMap> {
+class MMonMap : public Message {
 public:
-  friend factory;
-
   bufferlist monmapbl;
 
-  MMonMap() : MessageInstance(CEPH_MSG_MON_MAP) { }
-  explicit MMonMap(bufferlist &bl) : MessageInstance(CEPH_MSG_MON_MAP) { 
+  MMonMap() : Message(CEPH_MSG_MON_MAP) { }
+  explicit MMonMap(bufferlist &bl) : Message(CEPH_MSG_MON_MAP) { 
     monmapbl.claim(bl);
   }
 private:
   ~MMonMap() override {}
 
 public:
-  std::string_view get_type_name() const override { return "mon_map"; }
+  const char *get_type_name() const override { return "mon_map"; }
 
   void encode_payload(uint64_t features) override { 
     if (monmapbl.length() &&
@@ -46,12 +44,11 @@ public:
       t.encode(monmapbl, features);
     }
 
-    using ceph::encode;
-    encode(monmapbl, payload);
+    ::encode(monmapbl, payload);
   }
   void decode_payload() override { 
-    auto p = payload.cbegin();
-    decode(monmapbl, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(monmapbl, p);
   }
 };
 

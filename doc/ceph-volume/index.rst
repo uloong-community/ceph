@@ -15,11 +15,8 @@ follow a predictable, and robust way of preparing, activating, and starting OSDs
 There is currently support for ``lvm``, and plain disks (with GPT partitions)
 that may have been deployed with ``ceph-disk``.
 
-``zfs`` support is available for running a FreeBSD cluster.
-
 * :ref:`ceph-volume-lvm`
 * :ref:`ceph-volume-simple`
-* :ref:`ceph-volume-zfs`
 
 **Node inventory**
 
@@ -38,10 +35,6 @@ that users start consuming ``ceph-volume``. There are two paths for migrating:
    triggers.
 #. Redeploy existing OSDs with ``ceph-volume``: This is covered in depth on
    :ref:`rados-replacing-an-osd`
-
-For details on why ``ceph-disk`` was removed please see the :ref:`Why was
-ceph-disk replaced? <ceph-disk-replaced>` section.
-
 
 New deployments
 ^^^^^^^^^^^^^^^
@@ -70,7 +63,6 @@ and ``ceph-disk`` is fully disabled. Encryption is fully supported.
    lvm/batch
    lvm/encryption
    lvm/prepare
-   lvm/create
    lvm/scan
    lvm/systemd
    lvm/list
@@ -79,5 +71,3 @@ and ``ceph-disk`` is fully disabled. Encryption is fully supported.
    simple/activate
    simple/scan
    simple/systemd
-   zfs/index
-   zfs/inventory

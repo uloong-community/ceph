@@ -7,8 +7,6 @@
 
 # Tests for the Boost Jam builtin SORT rule.
 
-from __future__ import print_function
-
 import BoostBuild
 
 
@@ -65,19 +63,19 @@ def testSORTDuration():
         use_test_config=False)
 
     f = open(t.workpath("test.jam"), "w")
-    print("data = ", file=f)
+    print >> f, "data = "
     for i in range(0, 20000):
         if i % 2:
-            print('"aaa"', file=f)
+            print >> f, '"aaa"'
         else:
-            print('"bbb"', file=f)
-    print(""";
+            print >> f, '"bbb"'
+    print >> f, """;
 
 ECHO "starting up" ;
 sorted = [ SORT $(data) ] ;
 ECHO "done" ;
 NOCARE all ;
-""", file=f)
+"""
     f.close()
 
     t.run_build_system(expected_duration=1)

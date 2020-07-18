@@ -8,7 +8,7 @@
 #include <string>
 #include <iosfwd>
 #include <boost/intrusive_ptr.hpp>
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 
 class Context;
 

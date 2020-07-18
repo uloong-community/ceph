@@ -6,13 +6,12 @@
 
 // For more information, see http://www.boost.org
 
-#include <boost/function.hpp>
-#include <boost/move/move.hpp>
-#include <boost/core/lightweight_test.hpp>
 #include <iostream>
 #include <cstdlib>
 
-#define BOOST_CHECK BOOST_TEST
+#include <boost/test/minimal.hpp>
+#include <boost/function.hpp>
+#include <boost/move/move.hpp>
 
 class only_movable {
 private:
@@ -64,7 +63,7 @@ int three(std::string&&) { return 1; }
 std::string&& four(std::string&& s) { return boost::move(s); }
 #endif
 
-int main()
+int test_main(int, char*[])
 {
     using boost::function;
 
@@ -103,5 +102,5 @@ int main()
     BOOST_CHECK(f4(std::string("world")) == "world");
 #endif
 
-    return boost::report_errors();
+    return 0;
 }

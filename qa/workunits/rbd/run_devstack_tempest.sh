@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-set -ex
+#!/bin/bash -ex
 
 STACK_BRANCH=stable/rocky
 TEMPEST_BRANCH=19.0.0
@@ -93,8 +92,7 @@ enable_plugin devstack-plugin-ceph https://git.openstack.org/openstack/devstack-
 EOF
 
 cat<<EOF > ${STACK_HOME_PATH}/start.sh
-#!/usr/bin/env bash
-set -ex
+#!/bin/bash -ex
 cd ${STACK_OPT_PATH}
 git clone https://git.openstack.org/openstack-dev/devstack -b ${STACK_BRANCH}
 

@@ -7,11 +7,10 @@
 # Official repository: https://github.com/boostorg/beast
 #
 
-import ac ;
-
 project
     : requirements
-        [ ac.check-library /boost/beast//lib-asio-ssl : <library>/boost/beast//lib-asio-ssl/<link>static : <build>no ]
+    <library>ssl
+    <library>crypto
     ;
 
 exe http-server-async-ssl :

@@ -34,7 +34,7 @@
 
 #define HEADER_LEN 4096
 
-int Dumper::init(mds_role_t role_, const std::string &type)
+int Dumper::init(mds_role_t role_)
 {
   role = role_;
 
@@ -44,23 +44,17 @@ int Dumper::init(mds_role_t role_, const std::string &type)
   }
 
   auto fs =  fsmap->get_filesystem(role.fscid);
-  ceph_assert(fs != nullptr);
+  assert(fs != nullptr);
 
-  if (type == "mdlog") {
-    JournalPointer jp(role.rank, fs->mds_map.get_metadata_pool());
-    int jp_load_result = jp.load(objecter);
-    if (jp_load_result != 0) {
-      std::cerr << "Error loading journal: " << cpp_strerror(jp_load_result) << std::endl;
-      return jp_load_result;
-    } else {
-      ino = jp.front;
-    }
-  } else if (type == "purge_queue") {
-    ino = MDS_INO_PURGE_QUEUE + role.rank;
+  JournalPointer jp(role.rank, fs->mds_map.get_metadata_pool());
+  int jp_load_result = jp.load(objecter);
+  if (jp_load_result != 0) {
+    std::cerr << "Error loading journal: " << cpp_strerror(jp_load_result) << std::endl;
+    return jp_load_result;
   } else {
-    ceph_abort(); // should not get here 
+    ino = jp.front;
+    return 0;
   }
-  return 0;
 }
 
 
@@ -87,7 +81,7 @@ int Dumper::dump(const char *dump_file)
   int r = 0;
 
   auto fs =  fsmap->get_filesystem(role.fscid);
-  ceph_assert(fs != nullptr);
+  assert(fs != nullptr);
 
   Journaler journaler("dumper", ino, fs->mds_map.get_metadata_pool(),
                       CEPH_FS_ONDISK_MAGIC, objecter, 0, 0,
@@ -152,7 +146,7 @@ int Dumper::dump(const char *dump_file)
       bufferlist bl;
       dout(10) << "Reading at pos=0x" << std::hex << pos << std::dec << dendl;
 
-      const uint32_t read_size = std::min<uint64_t>(chunk_size, end - pos);
+      const uint32_t read_size = MIN(chunk_size, end - pos);
 
       C_SaferCond cond;
       lock.Lock();
@@ -201,7 +195,7 @@ int Dumper::undump(const char *dump_file, bool force)
   cout << "undump " << dump_file << std::endl;
   
   auto fs =  fsmap->get_filesystem(role.fscid);
-  ceph_assert(fs != nullptr);
+  assert(fs != nullptr);
 
   int r = 0;
   // try get layout info from cluster
@@ -243,7 +237,7 @@ int Dumper::undump(const char *dump_file, bool force)
     if (strstr(buf, "fsid")) {
       uuid_d fsid;
       char fsid_str[40];
-      sscanf(strstr(buf, "fsid"), "fsid %39s", fsid_str);
+      sscanf(strstr(buf, "fsid"), "fsid %s", fsid_str);
       r = fsid.parse(fsid_str);
       if (!r) {
 	derr  << "Invalid fsid" << dendl;
@@ -331,7 +325,7 @@ int Dumper::undump(const char *dump_file, bool force)
   h.layout.pool_id = fs->mds_map.get_metadata_pool();
   
   bufferlist hbl;
-  encode(h, hbl);
+  ::encode(h, hbl);
 
   object_t oid = file_object_t(ino, 0);
   object_locator_t oloc(fs->mds_map.get_metadata_pool());
@@ -361,7 +355,7 @@ int Dumper::undump(const char *dump_file, bool force)
    * prezeroing behaviour */
   {
     uint32_t const object_size = h.layout.object_size;
-    ceph_assert(object_size > 0);
+    assert(object_size > 0);
     uint64_t last_obj = h.write_pos / object_size;
     uint64_t purge_count = 2;
     /* When the length is zero, the last_obj should be zeroed 
@@ -401,7 +395,7 @@ int Dumper::undump(const char *dump_file, bool force)
     // Read
     bufferlist j;
     lseek64(fd, pos, SEEK_SET);
-    uint64_t l = std::min<uint64_t>(left, 1024*1024);
+    uint64_t l = MIN(left, 1024*1024);
     j.read_fd(fd, l);
 
     // Write

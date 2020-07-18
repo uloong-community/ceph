@@ -12,12 +12,10 @@
 #endif
 
 #include <boost/assert.hpp>
-#include <boost/static_assert.hpp>
 #include <boost/config.hpp>
 #include <boost/function.hpp>
 #include <boost/mpl/vector.hpp>
 #include <boost/type_traits/add_reference.hpp>
-#include <boost/type_traits/is_convertible.hpp>
 #include <boost/type_traits/is_same.hpp>
 
 #include <boost/fusion/include/vector.hpp>
@@ -277,27 +275,22 @@ namespace boost { namespace spirit { namespace qi
           , Context& /*context*/, Skipper const& skipper
           , Attribute& attr_param) const
         {
-            BOOST_STATIC_ASSERT_MSG((is_same<skipper_type, unused_type>::value ||
-                !is_same<Skipper, unused_type>::value),
-                "The rule was instantiated with a skipper type but you have not pass any. "
-                "Did you use `parse` instead of `phrase_parse`?");
-            BOOST_STATIC_ASSERT_MSG(
-                (is_convertible<Skipper const&, skipper_type>::value),
-                "The passed skipper is not compatible/convertible to one "
-                "that the rule was instantiated with");
             if (f)
             {
                 // do a preskip if this is an implied lexeme
                 if (is_same<skipper_type, unused_type>::value)
                     qi::skip_over(first, last, skipper);
 
+                typedef traits::make_attribute<attr_type, Attribute> make_attribute;
+
                 // do down-stream transformation, provides attribute for
                 // rhs parser
                 typedef traits::transform_attribute<
-                    Attribute, attr_type, domain>
+                    typename make_attribute::type, attr_type, domain>
                 transform;
 
-                typename transform::type attr_ = transform::pre(attr_param);
+                typename make_attribute::type made_attr = make_attribute::call(attr_param);
+                typename transform::type attr_ = transform::pre(made_attr);
 
                 // If you are seeing a compilation error here, you are probably
                 // trying to use a rule or a grammar which has inherited
@@ -312,12 +305,12 @@ namespace boost { namespace spirit { namespace qi
                 {
                     // do up-stream transformation, this integrates the results
                     // back into the original attribute value, if appropriate
-                    transform::post(attr_param, attr_);
+                    traits::post_transform(attr_param, attr_);
                     return true;
                 }
 
                 // inform attribute transformation of failed rhs
-                transform::fail(attr_param);
+                traits::fail_transform(attr_param, attr_);
             }
             return false;
         }
@@ -328,27 +321,22 @@ namespace boost { namespace spirit { namespace qi
           , Context& caller_context, Skipper const& skipper
           , Attribute& attr_param, Params const& params) const
         {
-            BOOST_STATIC_ASSERT_MSG((is_same<skipper_type, unused_type>::value ||
-                !is_same<Skipper, unused_type>::value),
-                "The rule was instantiated with a skipper type but you have not pass any. "
-                "Did you use `parse` instead of `phrase_parse`?");
-            BOOST_STATIC_ASSERT_MSG(
-                (is_convertible<Skipper const&, skipper_type>::value),
-                "The passed skipper is not compatible/convertible to one "
-                "that the rule was instantiated with");
             if (f)
             {
                 // do a preskip if this is an implied lexeme
                 if (is_same<skipper_type, unused_type>::value)
                     qi::skip_over(first, last, skipper);
 
+                typedef traits::make_attribute<attr_type, Attribute> make_attribute;
+
                 // do down-stream transformation, provides attribute for
                 // rhs parser
                 typedef traits::transform_attribute<
-                    Attribute, attr_type, domain>
+                    typename make_attribute::type, attr_type, domain>
                 transform;
 
-                typename transform::type attr_ = transform::pre(attr_param);
+                typename make_attribute::type made_attr = make_attribute::call(attr_param);
+                typename transform::type attr_ = transform::pre(made_attr);
 
                 // If you are seeing a compilation error here, you are probably
                 // trying to use a rule or a grammar which has inherited
@@ -363,12 +351,12 @@ namespace boost { namespace spirit { namespace qi
                 {
                     // do up-stream transformation, this integrates the results
                     // back into the original attribute value, if appropriate
-                    transform::post(attr_param, attr_);
+                    traits::post_transform(attr_param, attr_);
                     return true;
                 }
 
                 // inform attribute transformation of failed rhs
-                transform::fail(attr_param);
+                traits::fail_transform(attr_param, attr_);
             }
             return false;
         }

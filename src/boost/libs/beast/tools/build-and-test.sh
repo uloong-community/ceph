@@ -17,9 +17,7 @@ if [[ $TRAVIS_BRANCH == "master" || $TRAVIS_BRANCH == "develop" ]]; then
     MAIN_BRANCH="1"
 fi
 
-if [[ "${BEAST_RETRY}" == "true" ]]; then
-  JOBS=1
-elif [[ "${TRAVIS}" == "true" ]]; then
+if [[ "${TRAVIS}" == "true" ]]; then
   JOBS="2"
 elif [[ $(uname -s) == "Linux" ]]; then
   # Physical cores
@@ -99,12 +97,11 @@ INC_DIR="$BOOST_ROOT/boost/beast"
 
 function build_bjam ()
 {
-  if [[ $VARIANT == "beast_coverage" ]] || \
-     [[ $VARIANT == "beast_valgrind" ]] || \
-     [[ $VARIANT == "beast_ubasan" ]]; then
+  if [[ $VARIANT == "coverage" ]] || \
+     [[ $VARIANT == "valgrind" ]] || \
+     [[ $VARIANT == "ubasan" ]]; then
     b2 \
-      define=BOOST_COROUTINES_NO_DEPRECATION_WARNING=1 \
-      cxxstd=$CXXSTD \
+      cxxflags=-std=c++11 \
       libs/beast/test/beast/core//fat-tests \
       libs/beast/test/beast/http//fat-tests \
       libs/beast/test/beast/websocket//fat-tests \
@@ -112,20 +109,11 @@ function build_bjam ()
       toolset=$TOOLSET \
       variant=$VARIANT \
       -j${JOBS}
-  elif [[ $VARIANT == "debug" ]]; then
-    b2 \
-      define=BOOST_COROUTINES_NO_DEPRECATION_WARNING=1 \
-      cxxstd=$CXXSTD \
-      libs/beast/test//fat-tests \
-      libs/beast/example \
-      toolset=$TOOLSET \
-      variant=$VARIANT \
-      -j${JOBS}
   else
     b2 \
-      define=BOOST_COROUTINES_NO_DEPRECATION_WARNING=1 \
-      cxxstd=$CXXSTD \
+      cxxflags=-std=c++11 \
       libs/beast/test//fat-tests \
+      libs/beast/example \
       toolset=$TOOLSET \
       variant=$VARIANT \
       -j${JOBS}
@@ -134,7 +122,7 @@ function build_bjam ()
 
 build_bjam
 
-if [[ $VARIANT == "beast_coverage" ]]; then
+if [[ $VARIANT == "coverage" ]]; then
   # for lcov to work effectively, the paths and includes
   # passed to the compiler should not contain "." or "..".
   # (this runs in $BOOST_ROOT)
@@ -144,18 +132,16 @@ if [[ $VARIANT == "beast_coverage" ]]; then
   lcov --no-external -c -i -d "$BOOST_ROOT" -o baseline.info > /dev/null
   run_tests "$BIN_DIR" fat-tests
   # https://bugs.launchpad.net/ubuntu/+source/lcov/+bug/1163758
-  lcov --no-external -c -d "$BOOST_ROOT"  -o testrun-all.info > /dev/null 2>&1
-  lcov -a baseline.info -a testrun-all.info -o lcov-diff.info > /dev/null
-  lcov -e "lcov-diff.info" "$INC_DIR/*" -o lcov.info > /dev/null
-  lcov --remove "lcov.info" "$INC_DIR/_experimental/*" -o lcov.info > /dev/null
+  lcov --no-external -c -d "$BOOST_ROOT"  -o testrun.info > /dev/null 2>&1
+  lcov -a baseline.info -a testrun.info -o lcov-all.info > /dev/null
+  lcov -e "lcov-all.info" "$INC_DIR/*" -o lcov.info > /dev/null
   ~/.local/bin/codecov -X gcov -f lcov.info
   find "$BOOST_ROOT" -name "*.gcda" | xargs rm -f
 
-elif [[ $VARIANT == "beast_valgrind" ]]; then
+elif [[ $VARIANT == "valgrind" ]]; then
   run_tests_with_valgrind "$BIN_DIR" fat-tests
 
 else
-  #run_tests_with_debugger "$BIN_DIR" fat-tests
-  run_tests "$BIN_DIR" fat-tests
+  run_tests_with_debugger "$BIN_DIR" fat-tests
 
 fi

@@ -41,7 +41,7 @@ struct ACLID {
   void encode(bufferlist& bl) const {
     bl.append((const char *)id, ID_SIZE);
   }
-  void decode(bufferlist::const_iterator& iter) {
+  void decode(bufferlist::iterator& iter) {
     iter.copy(ID_SIZE, (char *)id);
   }
 };
@@ -66,12 +66,10 @@ class ObjectACLs {
 public:
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(acls_map, bl);
+    ::encode(acls_map, bl);
   }
-  void decode(bufferlist::const_iterator& bl) {
-    using ceph::decode;
-    decode(acls_map, bl);
+  void decode(bufferlist::iterator& bl) {
+    ::decode(acls_map, bl);
   }
 
   int read_acl(ACLID& id, ACLFlags *flags);
@@ -161,7 +159,7 @@ int main(int argc, const char **argv)
        << " len=" << bl2.length() << std::endl;
   ObjectACLs oa;
   if (r >= 0) {
-    auto iter = bl2.cbegin();
+    bufferlist::iterator iter = bl2.begin();
     oa.decode(iter);
   }
 

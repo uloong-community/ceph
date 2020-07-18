@@ -1,4 +1,4 @@
-# detect SIMD extensions
+# detect SIMD extentions
 #
 # HAVE_ARMV8_CRC
 # HAVE_ARMV8_SIMD
@@ -79,14 +79,9 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "i386|i686|amd64|x86_64|AMD64")
       endif()
     endif(CMAKE_SYSTEM_PROCESSOR MATCHES "amd64|x86_64|AMD64")
   endif(CMAKE_SYSTEM_PROCESSOR MATCHES "i686|amd64|x86_64|AMD64")
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "(powerpc|ppc)64|(powerpc|ppc)64le")
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "(powerpc|ppc)64le")
-    set(HAVE_PPC64LE 1)
-    message(STATUS " we are ppc64le")
-  else()
-    set(HAVE_PPC64 1)
-    message(STATUS " we are ppc64")
-  endif(CMAKE_SYSTEM_PROCESSOR MATCHES "(powerpc|ppc)64le")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "(powerpc|ppc)64le")
+  set(HAVE_PPC64LE 1)
+  message(STATUS " we are ppc64le")
   CHECK_C_COMPILER_FLAG("-maltivec" HAS_ALTIVEC)
   if(HAS_ALTIVEC)
     message(STATUS " HAS_ALTIVEC yes")

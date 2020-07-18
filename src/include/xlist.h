@@ -15,51 +15,47 @@
 #ifndef CEPH_XLIST_H
 #define CEPH_XLIST_H
 
+#include "include/assert.h"
 #include <iterator>
 #include <cstdlib>
-#include <ostream>
-
-#include "include/ceph_assert.h"
 
 template<typename T>
 class xlist {
 public:
-  class item {
-  public:
-    item(T i) : _item(i) {}
+  struct item {
+    T _item;
+    item *_prev, *_next;
+    xlist *_list;
+    
+    item(T i) : _item(i), _prev(0), _next(0), _list(0) {}
     ~item() { 
-      ceph_assert(!is_on_list());
+      assert(!is_on_list());
+      //remove_myself();
     }
 
-    item(const item& other) = delete;
-    item(item&& other) = delete;
-    const item& operator= (const item& right) = delete;
-    item& operator= (item&& right) = delete;
+    // no copying!
+    item(const item& other);
+    const item& operator= (const item& right);
 
+    
     xlist* get_list() { return _list; }
     bool is_on_list() const { return _list ? true:false; }
     bool remove_myself() {
       if (_list) {
 	_list->remove(this);
-	ceph_assert(_list == 0);
+	assert(_list == 0);
 	return true;
       } else
 	return false;
     }
     void move_to_front() {
-      ceph_assert(_list);
+      assert(_list);
       _list->push_front(this);
     }
     void move_to_back() {
-      ceph_assert(_list);
+      assert(_list);
       _list->push_back(this);
     }
-
-  private:
-    friend xlist;
-    T _item;
-    item *_prev = nullptr, *_next = nullptr;
-    xlist *_list = nullptr;
   };
 
   typedef item* value_type;
@@ -78,24 +74,24 @@ public:
 
   xlist() : _front(0), _back(0), _size(0) {}
   ~xlist() { 
-    ceph_assert(_size == 0);
-    ceph_assert(_front == 0);
-    ceph_assert(_back == 0);
+    assert(_size == 0);
+    assert(_front == 0);
+    assert(_back == 0);
   }
 
   size_t size() const {
-    ceph_assert((bool)_front == (bool)_size);
+    assert((bool)_front == (bool)_size);
     return _size;
   }
   bool empty() const { 
-    ceph_assert((bool)_front == (bool)_size);
+    assert((bool)_front == (bool)_size);
     return _front == 0; 
   }
 
   void clear() {
     while (_front)
       remove(_front);
-    ceph_assert((bool)_front == (bool)_size);
+    assert((bool)_front == (bool)_size);
   }
 
   void push_front(item *i) {
@@ -127,7 +123,7 @@ public:
     _size++;
   }
   void remove(item *i) {
-    ceph_assert(i->_list == this);
+    assert(i->_list == this);
     
     if (i->_prev)
       i->_prev->_next = i->_next;
@@ -141,7 +137,7 @@ public:
 
     i->_list = 0;
     i->_next = i->_prev = 0;
-    ceph_assert((bool)_front == (bool)_size);
+    assert((bool)_front == (bool)_size);
   }
 
   T front() { return static_cast<T>(_front->_item); }
@@ -151,11 +147,11 @@ public:
   const T back() const { return static_cast<const T>(_back->_item); }
 
   void pop_front() {
-    ceph_assert(!empty());
+    assert(!empty());
     remove(_front);
   }
   void pop_back() {
-    ceph_assert(!empty());
+    assert(!empty());
     remove(_back);
   }
 
@@ -166,8 +162,8 @@ public:
     iterator(item *i = 0) : cur(i) {}
     T operator*() { return static_cast<T>(cur->_item); }
     iterator& operator++() {
-      ceph_assert(cur);
-      ceph_assert(cur->_list);
+      assert(cur);
+      assert(cur->_list);
       cur = cur->_next;
       return *this;
     }
@@ -190,34 +186,16 @@ public:
     const_iterator(item *i = 0) : cur(i) {}
     const T operator*() { return static_cast<const T>(cur->_item); }
     const_iterator& operator++() {
-      ceph_assert(cur);
-      ceph_assert(cur->_list);
+      assert(cur);
+      assert(cur->_list);
       cur = cur->_next;
       return *this;
     }
     bool end() const { return cur == 0; }
-    bool operator==(const_iterator& rhs) const {
-      return cur == rhs.cur;
-    }
-    bool operator!=(const_iterator& rhs) const {
-      return cur != rhs.cur;
-    }
   };
 
   const_iterator begin() const { return const_iterator(_front); }
   const_iterator end() const { return const_iterator(NULL); }
-
-  friend std::ostream &operator<<(std::ostream &oss, const xlist<T> &list) {
-    bool first = true;
-    for (const auto &item : list) {
-      if (!first) {
-        oss << ", ";
-      }
-      oss << *item; /* item should be a pointer */
-      first = false;
-    }
-    return oss;
-  }
 };
 
 

@@ -67,14 +67,18 @@ ostream& operator << (ostream& os, const std::wstring& s)
 
 template <class S>
 class string_out_iterator 
+#ifndef BOOST_NO_STD_ITERATOR
+  : public std::iterator<std::output_iterator_tag, void, void, void, void>
+#endif // ndef BOOST_NO_STD_ITERATOR
 {
-public:
+#ifdef BOOST_NO_STD_ITERATOR
    typedef std::output_iterator_tag iterator_category;
    typedef void value_type;
    typedef void difference_type;
    typedef void pointer;
    typedef void reference;
-private:
+#endif // BOOST_NO_STD_ITERATOR
+
    S* out;
 public:
    string_out_iterator(S& s) : out(&s) {}

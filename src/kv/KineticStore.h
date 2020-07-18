@@ -9,12 +9,13 @@
 #include <set>
 #include <map>
 #include <string>
+#include "include/memory.h"
 #include <kinetic/kinetic.h>
 
 #include <errno.h>
 #include "common/errno.h"
 #include "common/dout.h"
-#include "include/ceph_assert.h"
+#include "include/assert.h"
 #include "common/Formatter.h"
 
 #include "common/ceph_context.h"
@@ -51,11 +52,15 @@ public:
   int init();
 
   /// Opens underlying db
-  int open(ostream &out, const std::vector<ColumnFamily>& = {}) override;
+  int open(ostream &out) {
+    return do_open(out, false);
+  }
   /// Creates underlying db if missing and opens it
-  int create_and_open(ostream &out, const std::vector<ColumnFamily>& = {}) override;
+  int create_and_open(ostream &out) {
+    return do_open(out, true);
+  }
 
-  void close() override;
+  void close();
 
   enum KineticOpType {
     KINETIC_OP_WRITE,
@@ -90,15 +95,15 @@ public:
     void rm_range_keys(
         const string &prefix,
         const string &start,
-        const string &end) override;
+        const string &end);
   };
 
-  KeyValueDB::Transaction get_transaction() override {
+  KeyValueDB::Transaction get_transaction() {
     return std::make_shared<KineticTransactionImpl>(this);
   }
 
-  int submit_transaction(KeyValueDB::Transaction t) override;
-  int submit_transaction_sync(KeyValueDB::Transaction t) override;
+  int submit_transaction(KeyValueDB::Transaction t);
+  int submit_transaction_sync(KeyValueDB::Transaction t);
   int get(
     const string &prefix,
     const std::set<string> &key,
@@ -116,22 +121,22 @@ public:
     explicit KineticWholeSpaceIteratorImpl(kinetic::BlockingKineticConnection *conn);
     virtual ~KineticWholeSpaceIteratorImpl() { }
 
-    int seek_to_first() override {
+    int seek_to_first() {
       return seek_to_first("");
     }
     int seek_to_first(const string &prefix);
-    int seek_to_last() override;
+    int seek_to_last();
     int seek_to_last(const string &prefix);
     int upper_bound(const string &prefix, const string &after);
     int lower_bound(const string &prefix, const string &to);
-    bool valid() override;
-    int next() override;
-    int prev() override;
+    bool valid();
+    int next();
+    int prev();
     string key();
     pair<string,string> raw_key();
     bool raw_key_is_prefixed(const string &prefix);
-    bufferlist value() override;
-    int status() override;
+    bufferlist value();
+    int status();
   };
 
   /// Utility
@@ -144,7 +149,8 @@ public:
   }
 
 
-  WholeSpaceIterator get_wholespace_iterator() {
+protected:
+  WholeSpaceIterator _get_iterator() {
     return std::make_shared<KineticWholeSpaceIteratorImpl>(kinetic_conn.get());
   }
 };

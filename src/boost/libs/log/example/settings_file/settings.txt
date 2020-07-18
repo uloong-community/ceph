@@ -7,14 +7,14 @@
 
 [Core]
 
-Filter="%Severity% >= debug"
+Filter="%Severity% >= 2"
 
 
 [Sinks.1]
 
 Destination=Console
-Format="%TimeStamp% [%Severity%] *** %Message%"
-Filter="%Tag% | %Severity% > info"
+Format="%TimeStamp% *** %Message%"
+Filter="%Tag% | %Severity% > 3"
 
 
 [Sinks.2]
@@ -22,4 +22,4 @@ Filter="%Tag% | %Severity% > info"
 Destination=TextFile
 FileName=test.log
 AutoFlush=true
-Format="[%TimeStamp%] [%Severity%] [%Tag%] %Message%"
+Format="[%TimeStamp%] %Tag% %Message%"

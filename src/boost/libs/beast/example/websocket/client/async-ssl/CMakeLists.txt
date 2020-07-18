@@ -22,10 +22,7 @@ if (OPENSSL_FOUND)
     set_property(TARGET websocket-client-async-ssl PROPERTY FOLDER "example-websocket-client")
 
     target_link_libraries (websocket-client-async-ssl
-        OpenSSL::SSL OpenSSL::Crypto
-        lib-asio
-        lib-asio-ssl
-        lib-beast
+        ${OPENSSL_LIBRARIES}
         )
 
 endif()

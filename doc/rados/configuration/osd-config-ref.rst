@@ -78,14 +78,7 @@ that Ceph uses the entire partition for the journal.
 :Default: ``90``
 
 
-``osd max object size``
-
-:Description: The maximum size of a RADOS object in bytes.
-:Type: 32-bit Unsigned Integer
-:Default: 128MB
-
-
-``osd client message size cap``
+``osd client message size cap`` 
 
 :Description: The largest client data message allowed in memory.
 :Type: 64-bit Unsigned Integer
@@ -235,22 +228,6 @@ scrubbing operations.
 :Default: ``24``
 
 
-``osd scrub begin week day``
-
-:Description: This restricts scrubbing to this day of the week or later.
-              0 or 7 = Sunday, 1 = Monday, etc.
-:Type: Integer in the range of 0 to 7
-:Default: ``0``
-
-
-``osd scrub end week day``
-
-:Description: This restricts scrubbing to days of the week earlier than this.
-              0 or 7 = Sunday, 1 = Monday, etc.
-:Type: Integer in the range of 0 to 7
-:Default: ``7``
-
-
 ``osd scrub during recovery``
 
 :Description: Allow scrub during recovery. Setting this to ``false`` will disable
@@ -279,8 +256,8 @@ scrubbing operations.
 
 ``osd scrub load threshold``
 
-:Description: The normalized maximum load. Ceph will not scrub when the system load
-              (as defined by ``getloadavg() / number of online cpus``) is higher than this number.
+:Description: The maximum load. Ceph will not scrub when the system load 
+              (as defined by ``getloadavg()``) is higher than this number. 
               Default is ``0.5``.
 
 :Type: Float
@@ -361,8 +338,8 @@ scrubbing operations.
 ``osd scrub auto repair``
 
 :Description: Setting this to ``true`` will enable automatic pg repair when errors
-              are found in scrub or deep-scrub.  However, if more than
-              ``osd scrub auto repair num errors`` errors are found a repair is NOT performed.
+              are found in deep-scrub.  However, if more than ``osd scrub auto repair num errors``
+              errors are found a repair is NOT performed.
 :Type: Boolean
 :Default: ``false``
 
@@ -378,6 +355,24 @@ scrubbing operations.
 
 Operations
 ==========
+
+Operations settings allow you to configure the number of threads for servicing
+requests. If you set ``osd op threads`` to ``0``, it disables multi-threading.
+By default, Ceph  uses two threads with a 30 second timeout and a 30 second
+complaint time if an operation doesn't complete within those time parameters.
+You can set operations priority weights between client operations and
+recovery operations to ensure optimal performance during recovery.
+
+
+``osd op threads`` 
+
+:Description: The number of threads to service Ceph OSD Daemon operations. 
+              Set to ``0`` to disable it. Increasing the number may increase 
+              the request processing rate.
+
+:Type: 32-bit Integer
+:Default: ``2`` 
+
 
 ``osd op queue``
 
@@ -554,7 +549,7 @@ Core Concepts
 The QoS support of Ceph is implemented using a queueing scheduler
 based on `the dmClock algorithm`_. This algorithm allocates the I/O
 resources of the Ceph cluster in proportion to weights, and enforces
-the constraints of minimum reservation and maximum limitation, so that
+the constraits of minimum reservation and maximum limitation, so that
 the services can compete for the resources fairly. Currently the
 *mclock_opclass* operation queue divides Ceph services involving I/O
 resources into following buckets:
@@ -638,7 +633,7 @@ these queues neither interact nor share information among them. The
 number of shards can be controlled with the configuration options
 ``osd_op_num_shards``, ``osd_op_num_shards_hdd``, and
 ``osd_op_num_shards_ssd``. A lower number of shards will increase the
-impact of the mClock queues, but may have other deleterious effects.
+impact of the mClock queues, but may have other deliterious effects.
 
 Second, requests are transferred from the operation queue to the
 operation sequencer, in which they go through the phases of
@@ -1076,6 +1071,20 @@ Miscellaneous
 :Description: Limits the number of lost objects to return.
 :Type: 32-bit Integer
 :Default: ``256``
+
+
+``osd auto upgrade tmap``
+
+:Description: Uses ``tmap`` for ``omap`` on old objects.
+:Type: Boolean
+:Default: ``true``
+
+
+``osd tmapput sets users tmap``
+
+:Description: Uses ``tmap`` for debugging only.
+:Type: Boolean
+:Default: ``false``
 
 
 ``osd fast fail on connection refused``

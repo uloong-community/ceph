@@ -15,45 +15,42 @@
 #ifndef CEPH_MCOMMANDREPLY_H
 #define CEPH_MCOMMANDREPLY_H
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "msg/Message.h"
 #include "MCommand.h"
 
-class MCommandReply : public MessageInstance<MCommandReply> {
-public:
-  friend factory;
-
+class MCommandReply : public Message {
+ public:
   errorcode32_t r;
   string rs;
   
   MCommandReply()
-    : MessageInstance(MSG_COMMAND_REPLY) {}
+    : Message(MSG_COMMAND_REPLY) {}
   MCommandReply(MCommand *m, int _r)
-    : MessageInstance(MSG_COMMAND_REPLY), r(_r) {
+    : Message(MSG_COMMAND_REPLY), r(_r) {
     header.tid = m->get_tid();
   }
-  MCommandReply(int _r, std::string_view s)
-    : MessageInstance(MSG_COMMAND_REPLY),
+  MCommandReply(int _r, boost::string_view s)
+    : Message(MSG_COMMAND_REPLY),
       r(_r), rs(s) { }
 private:
   ~MCommandReply() override {}
 
 public:
-  std::string_view get_type_name() const override { return "command_reply"; }
+  const char *get_type_name() const override { return "command_reply"; }
   void print(ostream& o) const override {
     o << "command_reply(tid " << get_tid() << ": " << r << " " << rs << ")";
   }
   
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(r, payload);
-    encode(rs, payload);
+    ::encode(r, payload);
+    ::encode(rs, payload);
   }
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(r, p);
-    decode(rs, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(r, p);
+    ::decode(rs, p);
   }
 };
 

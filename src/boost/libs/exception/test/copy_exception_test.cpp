@@ -29,7 +29,7 @@ err:
         }
 
     virtual
-    ~err() BOOST_NOEXCEPT_OR_NOTHROW
+    ~err() throw()
         {
         --exc_count;
         }

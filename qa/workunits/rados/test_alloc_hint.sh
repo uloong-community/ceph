@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 
 set -ex
 shopt -s nullglob # fns glob expansion in expect_alloc_hint_eq()

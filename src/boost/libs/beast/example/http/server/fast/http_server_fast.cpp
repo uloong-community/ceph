@@ -19,6 +19,7 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/version.hpp>
 #include <boost/asio.hpp>
+#include <boost/filesystem.hpp>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -27,21 +28,20 @@
 #include <memory>
 #include <string>
 
-namespace beast = boost::beast;         // from <boost/beast.hpp>
-namespace http = beast::http;           // from <boost/beast/http.hpp>
-namespace net = boost::asio;            // from <boost/asio.hpp>
-using tcp = boost::asio::ip::tcp;       // from <boost/asio/ip/tcp.hpp>
+namespace ip = boost::asio::ip;         // from <boost/asio.hpp>
+using tcp = boost::asio::ip::tcp;       // from <boost/asio.hpp>
+namespace http = boost::beast::http;    // from <boost/beast/http.hpp>
 
 // Return a reasonable mime type based on the extension of a file.
-beast::string_view
-mime_type(beast::string_view path)
+boost::beast::string_view
+mime_type(boost::beast::string_view path)
 {
-    using beast::iequals;
+    using boost::beast::iequals;
     auto const ext = [&path]
     {
         auto const pos = path.rfind(".");
-        if(pos == beast::string_view::npos)
-            return beast::string_view{};
+        if(pos == boost::beast::string_view::npos)
+            return boost::beast::string_view{};
         return path.substr(pos);
     }();
     if(iequals(ext, ".htm"))  return "text/html";
@@ -88,8 +88,7 @@ public:
 
 private:
     using alloc_t = fields_alloc<char>;
-    //using request_body_t = http::basic_dynamic_body<beast::flat_static_buffer<1024 * 1024>>;
-    using request_body_t = http::string_body;
+    using request_body_t = http::basic_dynamic_body<boost::beast::flat_static_buffer<1024 * 1024>>;
 
     // The acceptor used to listen for incoming connections.
     tcp::acceptor& acceptor_;
@@ -98,10 +97,10 @@ private:
     std::string doc_root_;
 
     // The socket for the currently connected client.
-    tcp::socket socket_{acceptor_.get_executor()};
+    tcp::socket socket_{acceptor_.get_executor().context()};
 
     // The buffer for performing reads
-    beast::flat_static_buffer<8192> buffer_;
+    boost::beast::flat_static_buffer<8192> buffer_;
 
     // The allocator used for the fields in the request and reply.
     alloc_t alloc_{8192};
@@ -110,8 +109,8 @@ private:
     boost::optional<http::request_parser<request_body_t, alloc_t>> parser_;
 
     // The timer putting a time limit on requests.
-    net::steady_timer request_deadline_{
-        acceptor_.get_executor(), (std::chrono::steady_clock::time_point::max)()};
+    boost::asio::basic_waitable_timer<std::chrono::steady_clock> request_deadline_{
+        acceptor_.get_executor().context(), (std::chrono::steady_clock::time_point::max)()};
 
     // The string-based response message.
     boost::optional<http::response<http::string_body, http::basic_fields<alloc_t>>> string_response_;
@@ -128,13 +127,13 @@ private:
     void accept()
     {
         // Clean up any previous connection.
-        beast::error_code ec;
+        boost::beast::error_code ec;
         socket_.close(ec);
         buffer_.consume(buffer_.size());
 
         acceptor_.async_accept(
             socket_,
-            [this](beast::error_code ec)
+            [this](boost::beast::error_code ec)
             {
                 if (ec)
                 {
@@ -173,7 +172,7 @@ private:
             socket_,
             buffer_,
             *parser_,
-            [this](beast::error_code ec, std::size_t)
+            [this](boost::beast::error_code ec, std::size_t)
             {
                 if (ec)
                     accept();
@@ -195,7 +194,7 @@ private:
             // we do not recognize the request method.
             send_bad_response(
                 http::status::bad_request,
-                "Invalid request-method '" + std::string(req.method_string()) + "'\r\n");
+                "Invalid request-method '" + req.method_string().to_string() + "'\r\n");
             break;
         }
     }
@@ -221,7 +220,7 @@ private:
         http::async_write(
             socket_,
             *string_serializer_,
-            [this](beast::error_code ec, std::size_t)
+            [this](boost::beast::error_code ec, std::size_t)
             {
                 socket_.shutdown(tcp::socket::shutdown_send, ec);
                 string_serializer_.reset();
@@ -230,7 +229,7 @@ private:
             });
     }
 
-    void send_file(beast::string_view target)
+    void send_file(boost::beast::string_view target)
     {
         // Request path must be absolute and not contain "..".
         if (target.empty() || target[0] != '/' || target.find("..") != std::string::npos)
@@ -247,10 +246,10 @@ private:
             target.size());
 
         http::file_body::value_type file;
-        beast::error_code ec;
+        boost::beast::error_code ec;
         file.open(
             full_path.c_str(),
-            beast::file_mode::read,
+            boost::beast::file_mode::read,
             ec);
         if(ec)
         {
@@ -268,7 +267,7 @@ private:
         file_response_->result(http::status::ok);
         file_response_->keep_alive(false);
         file_response_->set(http::field::server, "Beast");
-        file_response_->set(http::field::content_type, mime_type(std::string(target)));
+        file_response_->set(http::field::content_type, mime_type(target.to_string()));
         file_response_->body() = std::move(file);
         file_response_->prepare_payload();
 
@@ -277,7 +276,7 @@ private:
         http::async_write(
             socket_,
             *file_serializer_,
-            [this](beast::error_code ec, std::size_t)
+            [this](boost::beast::error_code ec, std::size_t)
             {
                 socket_.shutdown(tcp::socket::shutdown_send, ec);
                 file_serializer_.reset();
@@ -292,7 +291,7 @@ private:
         if (request_deadline_.expiry() <= std::chrono::steady_clock::now())
         {
             // Close socket to cancel any outstanding operation.
-            beast::error_code ec;
+            boost::beast::error_code ec;
             socket_.close();
 
             // Sleep indefinitely until we're given a new deadline.
@@ -301,7 +300,7 @@ private:
         }
 
         request_deadline_.async_wait(
-            [this](beast::error_code)
+            [this](boost::beast::error_code)
             {
                 check_deadline();
             });
@@ -323,13 +322,13 @@ int main(int argc, char* argv[])
             return EXIT_FAILURE;
         }
 
-        auto const address = net::ip::make_address(argv[1]);
+        auto const address = boost::asio::ip::make_address(argv[1]);
         unsigned short port = static_cast<unsigned short>(std::atoi(argv[2]));
         std::string doc_root = argv[3];
         int num_workers = std::atoi(argv[4]);
         bool spin = (std::strcmp(argv[5], "spin") == 0);
 
-        net::io_context ioc{1};
+        boost::asio::io_context ioc{1};
         tcp::acceptor acceptor{ioc, {address, port}};
 
         std::list<http_worker> workers;

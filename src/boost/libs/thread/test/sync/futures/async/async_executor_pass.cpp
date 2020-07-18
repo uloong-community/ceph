@@ -18,7 +18,8 @@
 //     future<typename result_of<F(Args...)>::type>
 //     async(Executor& ex, F&& f, Args&&... args);
 
-#define BOOST_THREAD_VERSION 5
+#define BOOST_THREAD_VERSION 4
+#define BOOST_THREAD_PROVIDES_EXECUTORS
 #include <boost/config.hpp>
 #if ! defined  BOOST_NO_CXX11_DECLTYPE
 #define BOOST_RESULT_OF_USE_DECLTYPE

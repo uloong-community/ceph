@@ -18,11 +18,13 @@
 #include "messages/MMonQuorumService.h"
 #include "mon/mon_types.h"
 
-class MMonHealth : public MessageInstance<MMonHealth, MMonQuorumService> {
-public:
-  friend factory;
+struct MMonHealth : public MMonQuorumService
+{
+  static const int HEAD_VERSION = 1;
 
-  static constexpr int HEAD_VERSION = 1;
+  enum {
+    OP_TELL = 1,
+  };
 
   int service_type = 0;
   int service_op = 0;
@@ -30,34 +32,52 @@ public:
   // service specific data
   DataStats data_stats;
 
-  MMonHealth() : MessageInstance(MSG_MON_HEALTH, HEAD_VERSION) { }
+  MMonHealth() : MMonQuorumService(MSG_MON_HEALTH, HEAD_VERSION) { }
+  MMonHealth(uint32_t type, int op = 0) :
+    MMonQuorumService(MSG_MON_HEALTH, HEAD_VERSION),
+    service_type(type),
+    service_op(op)
+  { }
 
 private:
   ~MMonHealth() override { }
 
 public:
-  std::string_view get_type_name() const override { return "mon_health"; }
+  const char *get_type_name() const override { return "mon_health"; }
+  const char *get_service_op_name() const {
+    switch (service_op) {
+    case OP_TELL: return "tell";
+    }
+    return "???";
+  }
   void print(ostream &o) const override {
-    o << "mon_health("
-      << " e " << get_epoch()
-      << " r " << get_round()
+    o << "mon_health( service " << get_service_type()
+      << " op " << get_service_op_name()
+      << " e " << get_epoch() << " r " << get_round()
       << " )";
   }
 
+  int get_service_type() const {
+    return service_type;
+  }
+
+  int get_service_op() {
+    return service_op;
+  }
+
   void decode_payload() override {
-    auto p = payload.cbegin();
+    bufferlist::iterator p = payload.begin();
     service_decode(p);
-    decode(service_type, p);
-    decode(service_op, p);
-    decode(data_stats, p);
+    ::decode(service_type, p);
+    ::decode(service_op, p);
+    ::decode(data_stats, p);
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
     service_encode();
-    encode(service_type, payload);
-    encode(service_op, payload);
-    encode(data_stats, payload);
+    ::encode(service_type, payload);
+    ::encode(service_op, payload);
+    ::encode(data_stats, payload);
   }
 
 };

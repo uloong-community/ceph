@@ -252,10 +252,6 @@ trim_whitespace(std::string &str, bool strip_internal)
 std::string ConfFile::
 normalize_key_name(const std::string &key)
 {
-  if (key.find_first_of(" \t\r\n\f\v\xa0") == string::npos) {
-    return key;
-  }
-
   string k(key);
   ConfFile::trim_whitespace(k, true);
   std::replace(k.begin(), k.end(), ' ', '_');
@@ -285,7 +281,7 @@ load_from_buffer(const char *buf, size_t sz, std::deque<std::string> *errors,
 
   section_iter_t::value_type vt("global", ConfSection());
   pair < section_iter_t, bool > vr(sections.insert(vt));
-  ceph_assert(vr.second);
+  assert(vr.second);
   section_iter_t cur_section = vr.first;
   std::string acc;
 
@@ -589,6 +585,6 @@ process_line(int line_no, const char *line, std::deque<std::string> *errors)
 	ceph_abort();
 	break;
     }
-    ceph_assert(c != '\0'); // We better not go past the end of the input string.
+    assert(c != '\0'); // We better not go past the end of the input string.
   }
 }

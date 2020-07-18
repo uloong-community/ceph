@@ -16,8 +16,6 @@
 #include <boost/chrono/system_clocks.hpp>
 #include <boost/chrono/chrono_io.hpp>
 
-#include <algorithm> // std::min
-
 #include <boost/config/abi_prefix.hpp>
 
 namespace boost
@@ -55,50 +53,16 @@ namespace detail
       return *this;
     }
 
+    bool time_not_reached() const
+    {
+      return time > clock::now();
+    }
+
     bool operator <(const scheduled_type & other) const
     {
       return this->time > other.time;
     }
   }; //end struct
-
-  template <class Duration>
-  chrono::time_point<chrono::steady_clock,Duration>
-  limit_timepoint(chrono::time_point<chrono::steady_clock,Duration> const& tp)
-  {
-    // Clock == chrono::steady_clock
-    return tp;
-  }
-
-  template <class Clock, class Duration>
-  chrono::time_point<Clock,Duration>
-  limit_timepoint(chrono::time_point<Clock,Duration> const& tp)
-  {
-    // Clock != chrono::steady_clock
-    // The system time may jump while wait_until() is waiting. To compensate for this and time out near
-    // the correct time, we limit how long wait_until() can wait before going around the loop again.
-    const chrono::time_point<Clock,Duration> tpmax(chrono::time_point_cast<Duration>(Clock::now() + chrono::milliseconds(BOOST_THREAD_POLL_INTERVAL_MILLISECONDS)));
-    return (std::min)(tp, tpmax);
-  }
-
-  template <class Duration>
-  chrono::steady_clock::time_point
-  convert_to_steady_clock_timepoint(chrono::time_point<chrono::steady_clock,Duration> const& tp)
-  {
-    // Clock == chrono::steady_clock
-    return chrono::time_point_cast<chrono::steady_clock::duration>(tp);
-  }
-
-  template <class Clock, class Duration>
-  chrono::steady_clock::time_point
-  convert_to_steady_clock_timepoint(chrono::time_point<Clock,Duration> const& tp)
-  {
-    // Clock != chrono::steady_clock
-    // The system time may jump while wait_until() is waiting. To compensate for this and time out near
-    // the correct time, we limit how long wait_until() can wait before going around the loop again.
-    const chrono::steady_clock::duration dura(chrono::duration_cast<chrono::steady_clock::duration>(tp - Clock::now()));
-    const chrono::steady_clock::duration duramax(chrono::milliseconds(BOOST_THREAD_POLL_INTERVAL_MILLISECONDS));
-    return chrono::steady_clock::now() + (std::min)(dura, duramax);
-  }
 
 } //end detail namespace
 
@@ -129,8 +93,8 @@ namespace detail
     T pull();
     void pull(T& elem);
 
-    template <class Duration>
-    queue_op_status pull_until(chrono::time_point<clock,Duration> const& tp, T& elem);
+    template <class WClock, class Duration>
+    queue_op_status pull_until(chrono::time_point<WClock,Duration> const& tp, T& elem);
     template <class Rep, class Period>
     queue_op_status pull_for(chrono::duration<Rep,Period> const& dura, T& elem);
 
@@ -159,14 +123,6 @@ namespace detail
     queue_op_status try_push(BOOST_THREAD_RV_REF(T) elem, chrono::duration<Rep,Period> const& dura);
 
   private:
-    inline bool not_empty_and_time_reached(unique_lock<mutex>& lk) const;
-    inline bool not_empty_and_time_reached(lock_guard<mutex>& lk) const;
-
-    bool wait_to_pull(unique_lock<mutex>&);
-    queue_op_status wait_to_pull_until(unique_lock<mutex>&, TimePoint const& tp);
-    template <class Rep, class Period>
-    queue_op_status wait_to_pull_for(unique_lock<mutex>& lk, chrono::duration<Rep,Period> const& dura);
-
     T pull(unique_lock<mutex>&);
     T pull(lock_guard<mutex>&);
 
@@ -177,6 +133,15 @@ namespace detail
     queue_op_status try_pull(lock_guard<mutex>&, T& elem);
 
     queue_op_status wait_pull(unique_lock<mutex>& lk, T& elem);
+
+    bool wait_until_not_empty_time_reached_or_closed(unique_lock<mutex>&);
+    T pull_when_time_reached(unique_lock<mutex>&);
+    template <class WClock, class Duration>
+    queue_op_status pull_when_time_reached_until(unique_lock<mutex>&, chrono::time_point<WClock,Duration> const& tp, T& elem);
+    bool time_not_reached(unique_lock<mutex>&);
+    bool time_not_reached(lock_guard<mutex>&);
+    bool empty_or_time_not_reached(unique_lock<mutex>&);
+    bool empty_or_time_not_reached(lock_guard<mutex>&);
 
     sync_timed_queue(const sync_timed_queue&);
     sync_timed_queue& operator=(const sync_timed_queue&);
@@ -245,76 +210,82 @@ namespace detail
 
   ///////////////////////////
   template <class T, class Clock, class TimePoint>
-  bool sync_timed_queue<T, Clock, TimePoint>::not_empty_and_time_reached(unique_lock<mutex>& lk) const
+  bool sync_timed_queue<T, Clock, TimePoint>::time_not_reached(unique_lock<mutex>&)
   {
-    return ! super::empty(lk) && clock::now() >= super::data_.top().time;
+    return super::data_.top().time_not_reached();
   }
 
   template <class T, class Clock, class TimePoint>
-  bool sync_timed_queue<T, Clock, TimePoint>::not_empty_and_time_reached(lock_guard<mutex>& lk) const
+  bool sync_timed_queue<T, Clock, TimePoint>::time_not_reached(lock_guard<mutex>&)
   {
-    return ! super::empty(lk) && clock::now() >= super::data_.top().time;
+    return super::data_.top().time_not_reached();
   }
 
   ///////////////////////////
   template <class T, class Clock, class TimePoint>
-  bool sync_timed_queue<T, Clock, TimePoint>::wait_to_pull(unique_lock<mutex>& lk)
+  bool sync_timed_queue<T, Clock, TimePoint>::wait_until_not_empty_time_reached_or_closed(unique_lock<mutex>& lk)
   {
     for (;;)
     {
-      if (not_empty_and_time_reached(lk)) return false; // success
-      if (super::closed(lk)) return true; // closed
-
-      super::wait_until_not_empty_or_closed(lk);
-
-      if (not_empty_and_time_reached(lk)) return false; // success
-      if (super::closed(lk)) return true; // closed
-
-      const time_point tpmin(detail::limit_timepoint(super::data_.top().time));
-      super::cond_.wait_until(lk, tpmin);
+      if (super::closed(lk)) return true;
+      while (! super::empty(lk)) {
+        if (! time_not_reached(lk)) return false;
+        time_point tp = super::data_.top().time;
+        super::not_empty_.wait_until(lk, tp);
+        if (super::closed(lk)) return true;
+      }
+      if (super::closed(lk)) return true;
+      super::not_empty_.wait(lk);
     }
+    //return false;
+  }
+
+  ///////////////////////////
+  template <class T, class Clock, class TimePoint>
+  T sync_timed_queue<T, Clock, TimePoint>::pull_when_time_reached(unique_lock<mutex>& lk)
+  {
+    while (time_not_reached(lk))
+    {
+      super::throw_if_closed(lk);
+      time_point tp = super::data_.top().time;
+      super::not_empty_.wait_until(lk,tp);
+      super::wait_until_not_empty(lk);
+    }
+    return pull(lk);
   }
 
   template <class T, class Clock, class TimePoint>
-  queue_op_status sync_timed_queue<T, Clock, TimePoint>::wait_to_pull_until(unique_lock<mutex>& lk, TimePoint const& tp)
+  template <class WClock, class Duration>
+  queue_op_status
+  sync_timed_queue<T, Clock, TimePoint>::pull_when_time_reached_until(unique_lock<mutex>& lk, chrono::time_point<WClock, Duration> const& tp, T& elem)
   {
-    for (;;)
+    chrono::time_point<WClock, Duration> tpmin = (tp < super::data_.top().time) ? tp : super::data_.top().time;
+    while (time_not_reached(lk))
     {
-      if (not_empty_and_time_reached(lk)) return queue_op_status::success;
-      if (super::closed(lk)) return queue_op_status::closed;
-      if (clock::now() >= tp) return super::empty(lk) ? queue_op_status::timeout : queue_op_status::not_ready;
-
-      super::wait_until_not_empty_or_closed_until(lk, tp);
-
-      if (not_empty_and_time_reached(lk)) return queue_op_status::success;
-      if (super::closed(lk)) return queue_op_status::closed;
-      if (clock::now() >= tp) return super::empty(lk) ? queue_op_status::timeout : queue_op_status::not_ready;
-
-      const time_point tpmin((std::min)(tp, detail::limit_timepoint(super::data_.top().time)));
-      super::cond_.wait_until(lk, tpmin);
+      super::throw_if_closed(lk);
+      if (cv_status::timeout == super::not_empty_.wait_until(lk, tpmin)) {
+        if (time_not_reached(lk)) return queue_op_status::not_ready;
+        return queue_op_status::timeout;
+      }
     }
+    pull(lk, elem);
+    return queue_op_status::success;
   }
 
+  ///////////////////////////
   template <class T, class Clock, class TimePoint>
-  template <class Rep, class Period>
-  queue_op_status sync_timed_queue<T, Clock, TimePoint>::wait_to_pull_for(unique_lock<mutex>& lk, chrono::duration<Rep,Period> const& dura)
+  bool sync_timed_queue<T, Clock, TimePoint>::empty_or_time_not_reached(unique_lock<mutex>& lk)
   {
-    const chrono::steady_clock::time_point tp(chrono::steady_clock::now() + chrono::duration_cast<chrono::steady_clock::duration>(dura));
-    for (;;)
-    {
-      if (not_empty_and_time_reached(lk)) return queue_op_status::success;
-      if (super::closed(lk)) return queue_op_status::closed;
-      if (chrono::steady_clock::now() >= tp) return super::empty(lk) ? queue_op_status::timeout : queue_op_status::not_ready;
-
-      super::wait_until_not_empty_or_closed_until(lk, tp);
-
-      if (not_empty_and_time_reached(lk)) return queue_op_status::success;
-      if (super::closed(lk)) return queue_op_status::closed;
-      if (chrono::steady_clock::now() >= tp) return super::empty(lk) ? queue_op_status::timeout : queue_op_status::not_ready;
-
-      const chrono::steady_clock::time_point tpmin((std::min)(tp, detail::convert_to_steady_clock_timepoint(super::data_.top().time)));
-      super::cond_.wait_until(lk, tpmin);
-    }
+    if ( super::empty(lk) ) return true;
+    if ( time_not_reached(lk) ) return true;
+    return false;
+  }
+  template <class T, class Clock, class TimePoint>
+  bool sync_timed_queue<T, Clock, TimePoint>::empty_or_time_not_reached(lock_guard<mutex>& lk)
+  {
+    if ( super::empty(lk) ) return true;
+    if ( time_not_reached(lk) ) return true;
+    return false;
   }
 
   ///////////////////////////
@@ -341,9 +312,8 @@ namespace detail
   T sync_timed_queue<T, Clock, TimePoint>::pull()
   {
     unique_lock<mutex> lk(super::mtx_);
-    const bool has_been_closed = wait_to_pull(lk);
-    if (has_been_closed) super::throw_if_closed(lk);
-    return pull(lk);
+    super::wait_until_not_empty(lk);
+    return pull_when_time_reached(lk);
   }
 
   ///////////////////////////
@@ -371,21 +341,21 @@ namespace detail
   void sync_timed_queue<T, Clock, TimePoint>::pull(T& elem)
   {
     unique_lock<mutex> lk(super::mtx_);
-    const bool has_been_closed = wait_to_pull(lk);
-    if (has_been_closed) super::throw_if_closed(lk);
-    pull(lk, elem);
+    super::wait_until_not_empty(lk);
+    elem = pull_when_time_reached(lk);
   }
 
   //////////////////////
   template <class T, class Clock, class TimePoint>
-  template <class Duration>
+  template <class WClock, class Duration>
   queue_op_status
-  sync_timed_queue<T, Clock, TimePoint>::pull_until(chrono::time_point<clock,Duration> const& tp, T& elem)
+  sync_timed_queue<T, Clock, TimePoint>::pull_until(chrono::time_point<WClock, Duration> const& tp, T& elem)
   {
     unique_lock<mutex> lk(super::mtx_);
-    const queue_op_status rc = wait_to_pull_until(lk, chrono::time_point_cast<typename time_point::duration>(tp));
-    if (rc == queue_op_status::success) pull(lk, elem);
-    return rc;
+
+    if (queue_op_status::timeout == super::wait_until_not_empty_until(lk, tp))
+      return queue_op_status::timeout;
+    return pull_when_time_reached_until(lk, tp, elem);
   }
 
   //////////////////////
@@ -394,36 +364,42 @@ namespace detail
   queue_op_status
   sync_timed_queue<T, Clock, TimePoint>::pull_for(chrono::duration<Rep,Period> const& dura, T& elem)
   {
-    unique_lock<mutex> lk(super::mtx_);
-    const queue_op_status rc = wait_to_pull_for(lk, dura);
-    if (rc == queue_op_status::success) pull(lk, elem);
-    return rc;
+    return pull_until(chrono::steady_clock::now() + dura, elem);
   }
 
   ///////////////////////////
   template <class T, class Clock, class TimePoint>
   queue_op_status sync_timed_queue<T, Clock, TimePoint>::try_pull(unique_lock<mutex>& lk, T& elem)
   {
-    if (not_empty_and_time_reached(lk))
+    if ( super::empty(lk) )
     {
-      pull(lk, elem);
-      return queue_op_status::success;
+      if (super::closed(lk)) return queue_op_status::closed;
+      return queue_op_status::empty;
     }
-    if (super::closed(lk)) return queue_op_status::closed;
-    if (super::empty(lk)) return queue_op_status::empty;
-    return queue_op_status::not_ready;
+    if ( time_not_reached(lk) )
+    {
+      if (super::closed(lk)) return queue_op_status::closed;
+      return queue_op_status::not_ready;
+    }
+
+    pull(lk, elem);
+    return queue_op_status::success;
   }
   template <class T, class Clock, class TimePoint>
   queue_op_status sync_timed_queue<T, Clock, TimePoint>::try_pull(lock_guard<mutex>& lk, T& elem)
   {
-    if (not_empty_and_time_reached(lk))
+    if ( super::empty(lk) )
     {
-      pull(lk, elem);
-      return queue_op_status::success;
+      if (super::closed(lk)) return queue_op_status::closed;
+      return queue_op_status::empty;
     }
-    if (super::closed(lk)) return queue_op_status::closed;
-    if (super::empty(lk)) return queue_op_status::empty;
-    return queue_op_status::not_ready;
+    if ( time_not_reached(lk) )
+    {
+      if (super::closed(lk)) return queue_op_status::closed;
+      return queue_op_status::not_ready;
+    }
+    pull(lk, elem);
+    return queue_op_status::success;
   }
 
   template <class T, class Clock, class TimePoint>
@@ -437,7 +413,11 @@ namespace detail
   template <class T, class Clock, class TimePoint>
   queue_op_status sync_timed_queue<T, Clock, TimePoint>::wait_pull(unique_lock<mutex>& lk, T& elem)
   {
-    const bool has_been_closed = wait_to_pull(lk);
+    if (super::empty(lk))
+    {
+      if (super::closed(lk)) return queue_op_status::closed;
+    }
+    bool has_been_closed = wait_until_not_empty_time_reached_or_closed(lk);
     if (has_been_closed) return queue_op_status::closed;
     pull(lk, elem);
     return queue_op_status::success;
@@ -449,6 +429,26 @@ namespace detail
     unique_lock<mutex> lk(super::mtx_);
     return wait_pull(lk, elem);
   }
+
+//  ///////////////////////////
+//  template <class T, class Clock, class TimePoint>
+//  queue_op_status sync_timed_queue<T, Clock, TimePoint>::wait_pull(unique_lock<mutex> &lk, T& elem)
+//  {
+//    if (super::empty(lk))
+//    {
+//      if (super::closed(lk)) return queue_op_status::closed;
+//    }
+//    bool has_been_closed = super::wait_until_not_empty_or_closed(lk);
+//    if (has_been_closed) return queue_op_status::closed;
+//    pull(lk, elem);
+//    return queue_op_status::success;
+//  }
+//  template <class T, class Clock, class TimePoint>
+//  queue_op_status sync_timed_queue<T, Clock, TimePoint>::wait_pull(T& elem)
+//  {
+//    unique_lock<mutex> lk(super::mtx_);
+//    return wait_pull(lk, elem);
+//  }
 
   ///////////////////////////
   template <class T, class Clock, class TimePoint>

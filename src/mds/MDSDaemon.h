@@ -15,13 +15,7 @@
 #ifndef CEPH_MDS_H
 #define CEPH_MDS_H
 
-#include <string_view>
-
-#include "messages/MCommand.h"
-#include "messages/MCommandReply.h"
-#include "messages/MGenericMessage.h"
-#include "messages/MMDSMap.h"
-#include "messages/MMonCommand.h"
+#include <boost/utility/string_view.hpp>
 
 #include "common/LogClient.h"
 #include "common/Mutex.h"
@@ -37,10 +31,12 @@
 
 #define CEPH_MDS_PROTOCOL    34 /* cluster internal */
 
+class AuthAuthorizeHandlerRegistry;
+class Message;
 class Messenger;
 class MonClient;
 
-class MDSDaemon : public Dispatcher {
+class MDSDaemon : public Dispatcher, public md_config_obs_t {
  public:
   /* Global MDS lock: every time someone takes this, they must
    * also check the `stopping` flag.  If stopping is true, you
@@ -50,7 +46,7 @@ class MDSDaemon : public Dispatcher {
   bool         stopping;
 
   SafeTimer    timer;
-  std::string gss_ktfile_client{};
+
 
   mono_time get_starttime() const {
     return starttime;
@@ -63,19 +59,22 @@ class MDSDaemon : public Dispatcher {
  protected:
   Beacon  beacon;
 
+  AuthAuthorizeHandlerRegistry *authorize_handler_cluster_registry;
+  AuthAuthorizeHandlerRegistry *authorize_handler_service_registry;
+
   std::string name;
 
   Messenger    *messenger;
   MonClient    *monc;
   MgrClient     mgrc;
-  std::unique_ptr<MDSMap> mdsmap;
+  MDSMap       *mdsmap;
   LogClient    log_client;
   LogChannelRef clog;
 
   MDSRankDispatcher *mds_rank;
 
  public:
-  MDSDaemon(std::string_view n, Messenger *m, MonClient *mc);
+  MDSDaemon(boost::string_view n, Messenger *m, MonClient *mc);
   ~MDSDaemon() override;
   int orig_argc;
   const char **orig_argv;
@@ -92,6 +91,11 @@ class MDSDaemon : public Dispatcher {
    * such that deleting xlists doesn't assert.
    */
   bool is_clean_shutdown();
+
+  // config observer bits
+  const char** get_tracked_conf_keys() const override;
+  void handle_conf_change(const struct md_config_t *conf,
+				  const std::set <std::string> &changed) override;
  protected:
   // tick and other timer fun
   Context *tick_event = nullptr;
@@ -100,10 +104,12 @@ class MDSDaemon : public Dispatcher {
   void wait_for_omap_osds();
 
  private:
-  bool ms_dispatch2(const Message::ref &m) override;
-  bool ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer) override;
-  int ms_handle_authentication(Connection *con) override;
-  KeyStore *ms_get_auth1_authorizer_keystore() override;
+  bool ms_dispatch(Message *m) override;
+  bool ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer, bool force_new) override;
+  bool ms_verify_authorizer(Connection *con, int peer_type,
+			       int protocol, bufferlist& authorizer_data, bufferlist& authorizer_reply,
+			    bool& isvalid, CryptoKey& session_key,
+			    std::unique_ptr<AuthAuthorizerChallenge> *challenge) override;
   void ms_handle_accept(Connection *con) override;
   void ms_handle_connect(Connection *con) override;
   bool ms_handle_reset(Connection *con) override;
@@ -117,8 +123,8 @@ class MDSDaemon : public Dispatcher {
   void set_up_admin_socket();
   void clean_up_admin_socket();
   void check_ops_in_flight(); // send off any slow ops to monitor
-  bool asok_command(std::string_view command, const cmdmap_t& cmdmap,
-		    std::string_view format, ostream& ss);
+  bool asok_command(string command, cmdmap_t& cmdmap, string format,
+		    ostream& ss);
 
   void dump_status(Formatter *f);
 
@@ -138,40 +144,30 @@ class MDSDaemon : public Dispatcher {
 
   void tick();
   
+  // messages
+  bool _dispatch(Message *m, bool new_msg);
+
 protected:
-  bool handle_core_message(const Message::const_ref &m);
+  bool handle_core_message(Message *m);
   
   // special message types
   friend class C_MDS_Send_Command_Reply;
-  static void send_command_reply(const MCommand::const_ref &m, MDSRank* mds_rank, int r,
-				 bufferlist outbl, std::string_view outs);
+  static void send_command_reply(MCommand *m, MDSRank* mds_rank, int r,
+				 bufferlist outbl, boost::string_view outs);
   int _handle_command(
       const cmdmap_t &cmdmap,
-      const MCommand::const_ref &m,
+      MCommand *m,
       bufferlist *outbl,
       std::string *outs,
       Context **run_later,
       bool *need_reply);
-  void handle_command(const MCommand::const_ref &m);
-  void handle_mds_map(const MMDSMap::const_ref &m);
-  void _handle_mds_map(const MDSMap &oldmap);
+  void handle_command(class MCommand *m);
+  void handle_mds_map(class MMDSMap *m);
+  void _handle_mds_map(MDSMap *oldmap);
 
 private:
-  struct MDSCommand {
-    MDSCommand(std::string_view signature, std::string_view help)
-        : cmdstring(signature), helpstring(help)
-    {}
-
-    std::string cmdstring;
-    std::string helpstring;
-    std::string module = "mds";
-  };
-
-  static const std::vector<MDSCommand>& get_commands();
-
-  bool parse_caps(const AuthCapsInfo&, MDSAuthCaps&);
-
-  mono_time starttime = mono_clock::zero();
+    mono_time starttime = mono_clock::zero();
 };
+
 
 #endif

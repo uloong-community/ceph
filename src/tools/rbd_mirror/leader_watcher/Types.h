@@ -7,33 +7,13 @@
 #include "include/int_types.h"
 #include "include/buffer_fwd.h"
 #include "include/encoding.h"
-#include <string>
-#include <vector>
 #include <boost/variant.hpp>
-
-struct Context;
 
 namespace ceph { class Formatter; }
 
 namespace rbd {
 namespace mirror {
 namespace leader_watcher {
-
-struct Listener {
-  typedef std::vector<std::string> InstanceIds;
-
-  virtual ~Listener() {
-  }
-
-  virtual void post_acquire_handler(Context *on_finish) = 0;
-  virtual void pre_release_handler(Context *on_finish) = 0;
-
-  virtual void update_leader_handler(
-    const std::string &leader_instance_id) = 0;
-
-  virtual void handle_instances_added(const InstanceIds& instance_ids) = 0;
-  virtual void handle_instances_removed(const InstanceIds& instance_ids) = 0;
-};
 
 enum NotifyOp {
   NOTIFY_OP_HEARTBEAT        = 0,
@@ -48,7 +28,7 @@ struct HeartbeatPayload {
   }
 
   void encode(bufferlist &bl) const;
-  void decode(__u8 version, bufferlist::const_iterator &iter);
+  void decode(__u8 version, bufferlist::iterator &iter);
   void dump(Formatter *f) const;
 };
 
@@ -59,7 +39,7 @@ struct LockAcquiredPayload {
   }
 
   void encode(bufferlist &bl) const;
-  void decode(__u8 version, bufferlist::const_iterator &iter);
+  void decode(__u8 version, bufferlist::iterator &iter);
   void dump(Formatter *f) const;
 };
 
@@ -70,7 +50,7 @@ struct LockReleasedPayload {
   }
 
   void encode(bufferlist &bl) const;
-  void decode(__u8 version, bufferlist::const_iterator &iter);
+  void decode(__u8 version, bufferlist::iterator &iter);
   void dump(Formatter *f) const;
 };
 
@@ -81,7 +61,7 @@ struct UnknownPayload {
   }
 
   void encode(bufferlist &bl) const;
-  void decode(__u8 version, bufferlist::const_iterator &iter);
+  void decode(__u8 version, bufferlist::iterator &iter);
   void dump(Formatter *f) const;
 };
 
@@ -97,7 +77,7 @@ struct NotifyMessage {
   Payload payload;
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::const_iterator& it);
+  void decode(bufferlist::iterator& it);
   void dump(Formatter *f) const;
 
   static void generate_test_instances(std::list<NotifyMessage *> &o);

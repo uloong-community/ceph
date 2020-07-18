@@ -11,7 +11,6 @@ file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 #include <boost/spirit/home/qi.hpp>
 #include <boost/spirit/home/qi/nonterminal/grammar.hpp>
 #include <boost/spirit/include/phoenix.hpp>
-#include <boost/foreach.hpp>
 
 namespace qi = boost::spirit::qi;
 
@@ -34,10 +33,8 @@ void parse(const std::string message, const std::string& input, const std::strin
     {
         std::cout << "Parser succeeded.\n";
         std::cout << "Parsed " << parsed_result.size() << " elements:";
-        BOOST_FOREACH(result_type const& str, parsed_result)
-        {
+        for (const auto& str : parsed_result)
             std::cout << "[" << str << "]";
-        }
         std::cout << std::endl;
     }
     else

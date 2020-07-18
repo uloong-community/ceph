@@ -30,10 +30,17 @@
  * flat_map and btree_map).
  */
 
+#ifndef MIN
+# define MIN(a,b)  ((a)<=(b) ? (a):(b))
+#endif
+#ifndef MAX
+# define MAX(a,b)  ((a)>=(b) ? (a):(b))
+#endif
+
+
 template<typename T, typename Map = std::map<T,T>>
 class interval_set {
  public:
-  using value_type = T;
 
   class const_iterator;
 
@@ -68,9 +75,6 @@ class interval_set {
         // Return the interval length.
         T get_len() const {
                 return _iter->second;
-        }
-        T get_end() const {
-                return _iter->first + _iter->second;
         }
 
         // Set the interval length.
@@ -130,9 +134,6 @@ class interval_set {
         // Return the interval start.
         T get_start() const {
                 return _iter->first;
-        }
-        T get_end() const {
-                return _iter->first + _iter->second;
         }
 
         // Return the interval length.
@@ -245,15 +246,18 @@ class interval_set {
 
   void intersection_size_asym(const interval_set &s, const interval_set &l) {
     typename decltype(m)::const_iterator ps = s.m.begin(), pl;
-    ceph_assert(ps != s.m.end());
-    T offset = ps->first;
+    assert(ps != s.m.end());
+    T offset = ps->first, prev_offset;
     bool first = true;
     typename decltype(m)::iterator mi = m.begin();
 
     while (1) {
       if (first)
         first = false;
+      else
+        assert(offset > prev_offset);
       pl = l.find_inc(offset);
+      prev_offset = offset;
       if (pl == l.m.end())
         break;
       while (ps != s.m.end() && ps->first + ps->second <= pl->first)
@@ -281,7 +285,7 @@ class interval_set {
 
       T start = std::max<T>(ps->first, pl->first);
       T en = std::min<T>(ps->first + ps->second, offset);
-      ceph_assert(en > start);
+      assert(en > start);
       typename decltype(m)::value_type i{start, en - start};
       mi = m.insert(mi, i);
       _size += i.second;
@@ -341,7 +345,7 @@ class interval_set {
   void encode(bufferlist::contiguous_appender& p) const {
     denc(m, p);
   }
-  void decode(bufferptr::const_iterator& p) {
+  void decode(bufferptr::iterator& p) {
     denc(m, p);
     _size = 0;
     for (const auto& i : m) {
@@ -359,7 +363,7 @@ class interval_set {
   void encode_nohead(bufferlist::contiguous_appender& p) const {
     denc_traits<Map>::encode_nohead(m, p);
   }
-  void decode_nohead(int n, bufferptr::const_iterator& p) {
+  void decode_nohead(int n, bufferptr::iterator& p) {
     denc_traits<Map>::decode_nohead(n, m, p);
     _size = 0;
     for (const auto& i : m) {
@@ -377,7 +381,7 @@ class interval_set {
     if (p == m.end()) return false;
     if (p->first > i) return false;
     if (p->first+p->second <= i) return false;
-    ceph_assert(p->first <= i && p->first+p->second > i);
+    assert(p->first <= i && p->first+p->second > i);
     if (pstart)
       *pstart = p->first;
     if (plen)
@@ -389,7 +393,7 @@ class interval_set {
     if (p == m.end()) return false;
     if (p->first > start) return false;
     if (p->first+p->second <= start) return false;
-    ceph_assert(p->first <= start && p->first+p->second > start);
+    assert(p->first <= start && p->first+p->second > start);
     if (p->first+p->second < start+len) return false;
     return true;
   }
@@ -407,12 +411,12 @@ class interval_set {
     return m.empty();
   }
   T range_start() const {
-    ceph_assert(!empty());
+    assert(!empty());
     typename Map::const_iterator p = m.begin();
     return p->first;
   }
   T range_end() const {
-    ceph_assert(!empty());
+    assert(!empty());
     typename Map::const_iterator p = m.end();
     p--;
     return p->first+p->second;
@@ -420,20 +424,20 @@ class interval_set {
 
   // interval start after p (where p not in set)
   bool starts_after(T i) const {
-    ceph_assert(!contains(i));
+    assert(!contains(i));
     typename Map::const_iterator p = find_inc(i);
     if (p == m.end()) return false;
     return true;
   }
   T start_after(T i) const {
-    ceph_assert(!contains(i));
+    assert(!contains(i));
     typename Map::const_iterator p = find_inc(i);
     return p->first;
   }
 
   // interval end that contains start
   T end_after(T start) const {
-    ceph_assert(contains(start));
+    assert(contains(start));
     typename Map::const_iterator p = find_inc(start);
     return p->first+p->second;
   }
@@ -444,7 +448,7 @@ class interval_set {
 
   void insert(T start, T len, T *pstart=0, T *plen=0) {
     //cout << "insert " << start << "~" << len << endl;
-    ceph_assert(len > 0);
+    assert(len > 0);
     _size += len;
     typename Map::iterator p = find_adj_m(start);
     if (p == m.end()) {
@@ -487,7 +491,7 @@ class interval_set {
           m.erase(p);
           m[start] = len + psecond;  // append to front
         } else {
-          ceph_assert(p->first > start+len);
+          assert(p->first > start+len);
 	  if (pstart)
 	    *pstart = start;
 	  if (plen)
@@ -505,7 +509,7 @@ class interval_set {
   
   void erase(iterator &i) {
     _size -= i.get_len();
-    ceph_assert(_size >= 0);
+    assert(_size >= 0);
     m.erase(i._iter);
   }
 
@@ -518,13 +522,13 @@ class interval_set {
     typename Map::iterator p = find_inc_m(start);
 
     _size -= len;
-    ceph_assert(_size >= 0);
+    assert(_size >= 0);
 
-    ceph_assert(p != m.end());
-    ceph_assert(p->first <= start);
+    assert(p != m.end());
+    assert(p->first <= start);
 
     T before = start - p->first;
-    ceph_assert(p->second >= before+len);
+    assert(p->second >= before+len);
     T after = p->second - before - len;
     if (before) {
       if (claim && claim(p->first, before)) {
@@ -561,8 +565,8 @@ class interval_set {
 
 
   void intersection_of(const interval_set &a, const interval_set &b) {
-    ceph_assert(&a != this);
-    ceph_assert(&b != this);
+    assert(&a != this);
+    assert(&b != this);
     clear();
 
     const interval_set *s, *l;
@@ -609,9 +613,9 @@ class interval_set {
         continue;
       }
 
-      T start = std::max(pa->first, pb->first);
-      T en = std::min(pa->first+pa->second, pb->first+pb->second);
-      ceph_assert(en > start);
+      T start = MAX(pa->first, pb->first);
+      T en = MIN(pa->first+pa->second, pb->first+pb->second);
+      assert(en > start);
       typename decltype(m)::value_type i{start, en - start};
       mi = m.insert(mi, i);
       _size += i.second;
@@ -628,8 +632,8 @@ class interval_set {
   }
 
   void union_of(const interval_set &a, const interval_set &b) {
-    ceph_assert(&a != this);
-    ceph_assert(&b != this);
+    assert(&a != this);
+    assert(&b != this);
     clear();
     
     //cout << "union_of" << endl;
@@ -680,6 +684,48 @@ class interval_set {
       if (!big.contains(i->first, i->second)) return false;
     return true;
   }  
+
+ /*
+   * build a subset of @other for given rage [@start, @end)
+   * E.g.:
+   * subset_of([5~10,20~5], 0, 100) -> [5~10,20~5]
+   * subset_of([5~10,20~5], 5, 25)  -> [5~10,20~5]
+   * subset_of([5~10,20~5], 1, 10)  -> [5~5]
+   * subset_of([5~10,20~5], 8, 24)  -> [8~7, 20~4]
+   */
+  void subset_of(const interval_set &other, T start, T end) {
+    assert(end >= start);
+    clear();
+    if (end == start) {
+      return;
+    }
+    typename Map::const_iterator p = other.find_inc(start);
+    if (p == other.m.end())
+      return;
+    if (p->first < start) {
+      if (p->first + p->second >= end) {
+        insert(start, end - start);
+        return;
+      } else {
+        insert(start, p->first + p->second - start);
+        ++p;
+      }
+    }
+    while (p != other.m.end()) {
+      assert(p->first >= start);
+      if (p->first >= end) {
+        return;
+      }
+      if (p->first + p->second >= end) {
+        insert(p->first, end - p->first);
+        return;
+      } else {
+        // whole
+        insert(p->first, p->second);
+        ++p;
+      }
+    }
+  }
 
   /*
    * build a subset of @other, starting at or after @start, and including
@@ -745,7 +791,7 @@ struct denc_traits<interval_set<T,Map>> {
 		     bufferlist::contiguous_appender& p) {
     v.encode(p);
   }
-  static void decode(interval_set<T,Map>& v, bufferptr::const_iterator& p) {
+  static void decode(interval_set<T,Map>& v, bufferptr::iterator& p) {
     v.decode(p);
   }
   template<typename U=T>
@@ -758,7 +804,7 @@ struct denc_traits<interval_set<T,Map>> {
     v.encode_nohead(p);
   }
   static void decode_nohead(size_t n, interval_set<T,Map>& v,
-			    bufferptr::const_iterator& p) {
+			    bufferptr::iterator& p) {
     v.decode_nohead(n, p);
   }
 };

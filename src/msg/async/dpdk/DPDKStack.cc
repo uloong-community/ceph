@@ -41,15 +41,13 @@
 #include <tuple>
 
 #include "common/ceph_argparse.h"
-#include "dpdk_rte.h"
 #include "DPDKStack.h"
 #include "DPDK.h"
 #include "IP.h"
 #include "TCP-Stack.h"
 
 #include "common/dout.h"
-#include "include/ceph_assert.h"
-#include "common/Cond.h"
+#include "include/assert.h"
 
 #define dout_subsys ceph_subsys_dpdk
 #undef dout_prefix
@@ -95,7 +93,7 @@ void DPDKWorker::initialize()
     while (create_stage <= WAIT_DEVICE_STAGE)
       cond.Wait(lock);
   }
-  ceph_assert(sdev);
+  assert(sdev);
   if (i < sdev->hw_queues_count()) {
     auto qp = sdev->init_local_queue(cct, &center, cct->_conf->ms_dpdk_hugepages, i);
     std::map<unsigned, float> cpu_weights;
@@ -182,14 +180,14 @@ DPDKWorker::Impl::Impl(CephContext *cct, unsigned i, EventCenter *c, std::shared
     : id(i), _netif(cct, dev, c), _dev(dev), _inet(cct, c, &_netif)
 {
   vector<AvailableIPAddress> tuples;
-  bool parsed = parse_available_address(cct->_conf.get_val<std::string>("ms_dpdk_host_ipv4_addr"),
-                                        cct->_conf.get_val<std::string>("ms_dpdk_gateway_ipv4_addr"),
-                                        cct->_conf.get_val<std::string>("ms_dpdk_netmask_ipv4_addr"), tuples);
+  bool parsed = parse_available_address(cct->_conf->get_val<std::string>("ms_dpdk_host_ipv4_addr"),
+                                        cct->_conf->get_val<std::string>("ms_dpdk_gateway_ipv4_addr"),
+                                        cct->_conf->get_val<std::string>("ms_dpdk_netmask_ipv4_addr"), tuples);
   if (!parsed) {
     lderr(cct) << __func__ << " no available address "
-               << cct->_conf.get_val<std::string>("ms_dpdk_host_ipv4_addr") << ", "
-               << cct->_conf.get_val<std::string>("ms_dpdk_gateway_ipv4_addr") << ", "
-               << cct->_conf.get_val<std::string>("ms_dpdk_netmask_ipv4_addr") << ", "
+               << cct->_conf->get_val<std::string>("ms_dpdk_host_ipv4_addr") << ", "
+               << cct->_conf->get_val<std::string>("ms_dpdk_gateway_ipv4_addr") << ", "
+               << cct->_conf->get_val<std::string>("ms_dpdk_netmask_ipv4_addr") << ", "
                << dendl;
     ceph_abort();
   }
@@ -198,16 +196,11 @@ DPDKWorker::Impl::Impl(CephContext *cct, unsigned i, EventCenter *c, std::shared
   _inet.set_netmask_address(ipv4_address(std::get<2>(tuples[0])));
 }
 
-DPDKWorker::Impl::~Impl()
-{
-  _dev->unset_local_queue(id);
-}
-
 int DPDKWorker::listen(entity_addr_t &sa, const SocketOptions &opt,
                        ServerSocket *sock)
 {
-  ceph_assert(sa.get_family() == AF_INET);
-  ceph_assert(sock);
+  assert(sa.get_family() == AF_INET);
+  assert(sock);
 
   ldout(cct, 10) << __func__ << " addr " << sa << dendl;
   // vector<AvailableIPAddress> tuples;
@@ -231,13 +224,12 @@ int DPDKWorker::listen(entity_addr_t &sa, const SocketOptions &opt,
   // _inet.set_host_address(ipv4_address(std::get<0>(tuples[idx])));
   // _inet.set_gw_address(ipv4_address(std::get<1>(tuples[idx])));
   // _inet.set_netmask_address(ipv4_address(std::get<2>(tuples[idx])));
-  return tcpv4_listen(_impl->_inet.get_tcp(), sa.get_port(), opt, sa.get_type(),
-		      sock);
+  return tcpv4_listen(_impl->_inet.get_tcp(), sa.get_port(), opt, sock);
 }
 
 int DPDKWorker::connect(const entity_addr_t &addr, const SocketOptions &opts, ConnectedSocket *socket)
 {
-  // ceph_assert(addr.get_family() == AF_INET);
+  // assert(addr.get_family() == AF_INET);
   int r =  tcpv4_connect(_impl->_inet.get_tcp(), addr, socket);
   ldout(cct, 10) << __func__ << " addr " << addr << dendl;
   return r;
@@ -256,26 +248,12 @@ void DPDKStack::spawn_worker(unsigned i, std::function<void ()> &&func)
   }
   // if dpdk::eal::init already called by NVMEDevice, we will select 1..n
   // cores
-  ceph_assert(rte_lcore_count() >= i + 1);
-  unsigned core_id;
-  int j = i;
-  RTE_LCORE_FOREACH_SLAVE(core_id) {
-    if (i-- == 0) {
-      break;
-    }
-  }
+  assert(rte_lcore_count() >= i + 1);
   dpdk::eal::execute_on_master([&]() {
-    r = rte_eal_remote_launch(dpdk_thread_adaptor, static_cast<void*>(&funcs[j]), core_id);
+    r = rte_eal_remote_launch(dpdk_thread_adaptor, static_cast<void*>(&funcs[i]), i+1);
     if (r < 0) {
       lderr(cct) << __func__ << " remote launch failed, r=" << r << dendl;
       ceph_abort();
     }
-  });
-}
-
-void DPDKStack::join_worker(unsigned i)
-{
-  dpdk::eal::execute_on_master([&]() {
-    rte_eal_wait_lcore(i+1);
   });
 }

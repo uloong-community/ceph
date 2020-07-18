@@ -44,7 +44,7 @@ void InoTable::reset_state()
 inodeno_t InoTable::project_alloc_id(inodeno_t id) 
 {
   dout(10) << "project_alloc_id " << id << " to " << projected_free << "/" << free << dendl;
-  ceph_assert(is_active());
+  assert(is_active());
   if (!id)
     id = projected_free.range_start();
   projected_free.erase(id);
@@ -60,7 +60,7 @@ void InoTable::apply_alloc_id(inodeno_t id)
 
 void InoTable::project_alloc_ids(interval_set<inodeno_t>& ids, int want) 
 {
-  ceph_assert(is_active());
+  assert(is_active());
   while (want > 0) {
     inodeno_t start = projected_free.range_start();
     inodeno_t end = projected_free.end_after(start);
@@ -100,7 +100,7 @@ void InoTable::apply_release_ids(interval_set<inodeno_t>& ids)
 
 void InoTable::replay_alloc_id(inodeno_t id) 
 {
-  ceph_assert(mds);  // Only usable in online mode
+  assert(mds);  // Only usable in online mode
 
   dout(10) << "replay_alloc_id " << id << dendl;
   if (free.contains(id)) {
@@ -114,18 +114,20 @@ void InoTable::replay_alloc_id(inodeno_t id)
 }
 void InoTable::replay_alloc_ids(interval_set<inodeno_t>& ids) 
 {
-  ceph_assert(mds);  // Only usable in online mode
+  assert(mds);  // Only usable in online mode
 
   dout(10) << "replay_alloc_ids " << ids << dendl;
   interval_set<inodeno_t> is;
   is.intersection_of(free, ids);
-  if (!(is==ids)) {
+  if (is == ids) {
+    free.subtract(ids);
+    projected_free.subtract(ids);
+  } else {
     mds->clog->error() << "journal replay alloc " << ids << ", only "
 	<< is << " is in free " << free;
+    free.subtract(is);
+    projected_free.subtract(is);
   }
-  free.subtract(is);
-  projected_free.subtract(is);
-
   projected_version = ++version;
 }
 void InoTable::replay_release_ids(interval_set<inodeno_t>& ids) 
@@ -215,21 +217,11 @@ bool InoTable::repair(inodeno_t id)
     return false;
   }
 
-  ceph_assert(is_marked_free(id));
-  dout(10) << "repair: before status. ino = " << id << " pver =" << projected_version << " ver= " << version << dendl;
+  assert(is_marked_free(id));
+  dout(10) << "repair: before status. ino = 0x" << std::hex << id << " pver =" << projected_version << " ver= " << version << dendl;
   free.erase(id);
   projected_free.erase(id);
   projected_version = ++version;
-  dout(10) << "repair: after status. ino = " << id << " pver =" << projected_version << " ver= " << version << dendl;
-  return true;
-}
-
-bool InoTable::force_consume_to(inodeno_t ino)
-{
-  inodeno_t first = free.range_start();
-  if (first > ino)
-    return false;
-
-  skip_inos(inodeno_t(ino + 1 - first));
+  dout(10) << "repair: after status. ino = 0x" << std::hex <<id << " pver =" << projected_version << " ver= " << version << dendl;
   return true;
 }

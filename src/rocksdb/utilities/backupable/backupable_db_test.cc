@@ -1,7 +1,7 @@
 //  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+//  This source code is licensed under the BSD-style license found in the
+//  LICENSE file in the root directory of this source tree. An additional grant
+//  of patent rights can be found in the PATENTS file in the same directory.
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -35,6 +35,8 @@ namespace rocksdb {
 
 namespace {
 
+using std::unique_ptr;
+
 class DummyDB : public StackableDB {
  public:
   /* implicit */
@@ -42,42 +44,50 @@ class DummyDB : public StackableDB {
      : StackableDB(nullptr), options_(options), dbname_(dbname),
        deletions_enabled_(true), sequence_number_(0) {}
 
-  SequenceNumber GetLatestSequenceNumber() const override {
+  virtual SequenceNumber GetLatestSequenceNumber() const override {
     return ++sequence_number_;
   }
 
-  const std::string& GetName() const override { return dbname_; }
+  virtual const std::string& GetName() const override {
+    return dbname_;
+  }
 
-  Env* GetEnv() const override { return options_.env; }
+  virtual Env* GetEnv() const override {
+    return options_.env;
+  }
 
   using DB::GetOptions;
-  Options GetOptions(ColumnFamilyHandle* /*column_family*/) const override {
+  virtual Options GetOptions(ColumnFamilyHandle* column_family) const override {
     return options_;
   }
 
-  DBOptions GetDBOptions() const override { return DBOptions(options_); }
+  virtual DBOptions GetDBOptions() const override {
+    return DBOptions(options_);
+  }
 
-  Status EnableFileDeletions(bool /*force*/) override {
+  virtual Status EnableFileDeletions(bool force) override {
     EXPECT_TRUE(!deletions_enabled_);
     deletions_enabled_ = true;
     return Status::OK();
   }
 
-  Status DisableFileDeletions() override {
+  virtual Status DisableFileDeletions() override {
     EXPECT_TRUE(deletions_enabled_);
     deletions_enabled_ = false;
     return Status::OK();
   }
 
-  Status GetLiveFiles(std::vector<std::string>& vec, uint64_t* mfs,
-                      bool /*flush_memtable*/ = true) override {
+  virtual Status GetLiveFiles(std::vector<std::string>& vec, uint64_t* mfs,
+                              bool flush_memtable = true) override {
     EXPECT_TRUE(!deletions_enabled_);
     vec = live_files_;
     *mfs = 100;
     return Status::OK();
   }
 
-  ColumnFamilyHandle* DefaultColumnFamily() const override { return nullptr; }
+  virtual ColumnFamilyHandle* DefaultColumnFamily() const override {
+    return nullptr;
+  }
 
   class DummyLogFile : public LogFile {
    public:
@@ -85,32 +95,36 @@ class DummyDB : public StackableDB {
      DummyLogFile(const std::string& path, bool alive = true)
          : path_(path), alive_(alive) {}
 
-     std::string PathName() const override { return path_; }
+    virtual std::string PathName() const override {
+      return path_;
+    }
 
-     uint64_t LogNumber() const override {
-       // what business do you have calling this method?
-       ADD_FAILURE();
-       return 0;
-     }
+    virtual uint64_t LogNumber() const override {
+      // what business do you have calling this method?
+      EXPECT_TRUE(false);
+      return 0;
+    }
 
-     WalFileType Type() const override {
-       return alive_ ? kAliveLogFile : kArchivedLogFile;
-     }
+    virtual WalFileType Type() const override {
+      return alive_ ? kAliveLogFile : kArchivedLogFile;
+    }
 
-     SequenceNumber StartSequence() const override {
-       // this seqnum guarantees the dummy file will be included in the backup
-       // as long as it is alive.
-       return kMaxSequenceNumber;
-     }
+    virtual SequenceNumber StartSequence() const override {
+      // this seqnum guarantees the dummy file will be included in the backup
+      // as long as it is alive.
+      return kMaxSequenceNumber;
+    }
 
-     uint64_t SizeFileBytes() const override { return 0; }
+    virtual uint64_t SizeFileBytes() const override {
+      return 0;
+    }
 
-    private:
-     std::string path_;
-     bool alive_;
+   private:
+    std::string path_;
+    bool alive_;
   }; // DummyLogFile
 
-  Status GetSortedWalFiles(VectorLogPtr& files) override {
+  virtual Status GetSortedWalFiles(VectorLogPtr& files) override {
     EXPECT_TRUE(!deletions_enabled_);
     files.resize(wal_files_.size());
     for (size_t i = 0; i < files.size(); ++i) {
@@ -119,9 +133,6 @@ class DummyDB : public StackableDB {
     }
     return Status::OK();
   }
-
-  // To avoid FlushWAL called on stacked db which is nullptr
-  Status FlushWAL(bool /*sync*/) override { return Status::OK(); }
 
   std::vector<std::string> live_files_;
   // pair<filename, alive?>
@@ -141,7 +152,7 @@ class TestEnv : public EnvWrapper {
    public:
     explicit DummySequentialFile(bool fail_reads)
         : SequentialFile(), rnd_(5), fail_reads_(fail_reads) {}
-    Status Read(size_t n, Slice* result, char* scratch) override {
+    virtual Status Read(size_t n, Slice* result, char* scratch) override {
       if (fail_reads_) {
         return Status::IOError();
       }
@@ -154,19 +165,17 @@ class TestEnv : public EnvWrapper {
       return Status::OK();
     }
 
-    Status Skip(uint64_t n) override {
+    virtual Status Skip(uint64_t n) override {
       size_left = (n > size_left) ? size_left - n : 0;
       return Status::OK();
     }
-
    private:
     size_t size_left = 200;
     Random rnd_;
     bool fail_reads_;
   };
 
-  Status NewSequentialFile(const std::string& f,
-                           std::unique_ptr<SequentialFile>* r,
+  Status NewSequentialFile(const std::string& f, unique_ptr<SequentialFile>* r,
                            const EnvOptions& options) override {
     MutexLock l(&mutex_);
     if (dummy_sequential_file_) {
@@ -174,18 +183,11 @@ class TestEnv : public EnvWrapper {
           new TestEnv::DummySequentialFile(dummy_sequential_file_fail_reads_));
       return Status::OK();
     } else {
-      Status s = EnvWrapper::NewSequentialFile(f, r, options);
-      if (s.ok()) {
-        if ((*r)->use_direct_io()) {
-          ++num_direct_seq_readers_;
-        }
-        ++num_seq_readers_;
-      }
-      return s;
+      return EnvWrapper::NewSequentialFile(f, r, options);
     }
   }
 
-  Status NewWritableFile(const std::string& f, std::unique_ptr<WritableFile>* r,
+  Status NewWritableFile(const std::string& f, unique_ptr<WritableFile>* r,
                          const EnvOptions& options) override {
     MutexLock l(&mutex_);
     written_files_.push_back(f);
@@ -193,31 +195,10 @@ class TestEnv : public EnvWrapper {
       return Status::NotSupported("Sorry, can't do this");
     }
     limit_written_files_--;
-    Status s = EnvWrapper::NewWritableFile(f, r, options);
-    if (s.ok()) {
-      if ((*r)->use_direct_io()) {
-        ++num_direct_writers_;
-      }
-      ++num_writers_;
-    }
-    return s;
+    return EnvWrapper::NewWritableFile(f, r, options);
   }
 
-  Status NewRandomAccessFile(const std::string& fname,
-                             std::unique_ptr<RandomAccessFile>* result,
-                             const EnvOptions& options) override {
-    MutexLock l(&mutex_);
-    Status s = EnvWrapper::NewRandomAccessFile(fname, result, options);
-    if (s.ok()) {
-      if ((*result)->use_direct_io()) {
-        ++num_direct_rand_readers_;
-      }
-      ++num_rand_readers_;
-    }
-    return s;
-  }
-
-  Status DeleteFile(const std::string& fname) override {
+  virtual Status DeleteFile(const std::string& fname) override {
     MutexLock l(&mutex_);
     if (fail_delete_files_) {
       return Status::IOError();
@@ -227,7 +208,7 @@ class TestEnv : public EnvWrapper {
     return EnvWrapper::DeleteFile(fname);
   }
 
-  Status DeleteDir(const std::string& dirname) override {
+  virtual Status DeleteDir(const std::string& dirname) override {
     MutexLock l(&mutex_);
     if (fail_delete_files_) {
       return Status::IOError();
@@ -322,30 +303,13 @@ class TestEnv : public EnvWrapper {
   }
 
   void SetNewDirectoryFailure(bool fail) { new_directory_failure_ = fail; }
-  Status NewDirectory(const std::string& name,
-                      std::unique_ptr<Directory>* result) override {
+  virtual Status NewDirectory(const std::string& name,
+                              unique_ptr<Directory>* result) override {
     if (new_directory_failure_) {
       return Status::IOError("SimulatedFailure");
     }
     return EnvWrapper::NewDirectory(name, result);
   }
-
-  void ClearFileOpenCounters() {
-    MutexLock l(&mutex_);
-    num_rand_readers_ = 0;
-    num_direct_rand_readers_ = 0;
-    num_seq_readers_ = 0;
-    num_direct_seq_readers_ = 0;
-    num_writers_ = 0;
-    num_direct_writers_ = 0;
-  }
-
-  int num_rand_readers() { return num_rand_readers_; }
-  int num_direct_rand_readers() { return num_direct_rand_readers_; }
-  int num_seq_readers() { return num_seq_readers_; }
-  int num_direct_seq_readers() { return num_direct_seq_readers_; }
-  int num_writers() { return num_writers_; }
-  int num_direct_writers() { return num_direct_writers_; }
 
  private:
   port::Mutex mutex_;
@@ -360,15 +324,6 @@ class TestEnv : public EnvWrapper {
   bool get_children_failure_ = false;
   bool create_dir_if_missing_failure_ = false;
   bool new_directory_failure_ = false;
-
-  // Keeps track of how many files of each type were successfully opened, and
-  // out of those, how many were opened with direct I/O.
-  std::atomic<int> num_rand_readers_;
-  std::atomic<int> num_direct_rand_readers_;
-  std::atomic<int> num_seq_readers_;
-  std::atomic<int> num_direct_seq_readers_;
-  std::atomic<int> num_writers_;
-  std::atomic<int> num_direct_writers_;
 };  // TestEnv
 
 class FileManager : public EnvWrapper {
@@ -468,7 +423,7 @@ class FileManager : public EnvWrapper {
   }
 
   Status WriteToFile(const std::string& fname, const std::string& data) {
-    std::unique_ptr<WritableFile> file;
+    unique_ptr<WritableFile> file;
     EnvOptions env_options;
     env_options.use_mmap_writes = false;
     Status s = EnvWrapper::NewWritableFile(fname, &file, env_options);
@@ -518,8 +473,8 @@ class BackupableDBTest : public testing::Test {
  public:
   BackupableDBTest() {
     // set up files
-    std::string db_chroot = test::PerThreadDBPath("backupable_db");
-    std::string backup_chroot = test::PerThreadDBPath("backupable_db_backup");
+    std::string db_chroot = test::TmpDir() + "/backupable_db";
+    std::string backup_chroot = test::TmpDir() + "/backupable_db_backup";
     Env::Default()->CreateDir(db_chroot);
     Env::Default()->CreateDir(backup_chroot);
     dbname_ = "/tempdb";
@@ -563,7 +518,7 @@ class BackupableDBTest : public testing::Test {
 
   void OpenDBAndBackupEngineShareWithChecksum(
       bool destroy_old_data = false, bool dummy = false,
-      bool /*share_table_files*/ = true, bool share_with_checksums = false) {
+      bool share_table_files = true, bool share_with_checksums = false) {
     backupable_options_->share_files_with_checksum = share_with_checksums;
     OpenDBAndBackupEngine(destroy_old_data, dummy, share_with_checksums);
   }
@@ -661,22 +616,22 @@ class BackupableDBTest : public testing::Test {
   std::shared_ptr<Logger> logger_;
 
   // envs
-  std::unique_ptr<Env> db_chroot_env_;
-  std::unique_ptr<Env> backup_chroot_env_;
-  std::unique_ptr<TestEnv> test_db_env_;
-  std::unique_ptr<TestEnv> test_backup_env_;
-  std::unique_ptr<FileManager> file_manager_;
+  unique_ptr<Env> db_chroot_env_;
+  unique_ptr<Env> backup_chroot_env_;
+  unique_ptr<TestEnv> test_db_env_;
+  unique_ptr<TestEnv> test_backup_env_;
+  unique_ptr<FileManager> file_manager_;
 
   // all the dbs!
   DummyDB* dummy_db_; // BackupableDB owns dummy_db_
-  std::unique_ptr<DB> db_;
-  std::unique_ptr<BackupEngine> backup_engine_;
+  unique_ptr<DB> db_;
+  unique_ptr<BackupEngine> backup_engine_;
 
   // options
   Options options_;
 
  protected:
-  std::unique_ptr<BackupableDBOptions> backupable_options_;
+  unique_ptr<BackupableDBOptions> backupable_options_;
 }; // BackupableDBTest
 
 void AppendPath(const std::string& path, std::vector<std::string>& v) {
@@ -852,8 +807,9 @@ TEST_F(BackupableDBTest, NoDoubleCopy) {
   test_db_env_->SetFilenamesForMockedAttrs(dummy_db_->live_files_);
   ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(), false));
   std::vector<std::string> should_have_written = {
-      "/shared/.00010.sst.tmp", "/shared/.00011.sst.tmp", "/private/1/CURRENT",
-      "/private/1/MANIFEST-01", "/private/1/00011.log",   "/meta/.1.tmp"};
+      "/shared/00010.sst.tmp",    "/shared/00011.sst.tmp",
+      "/private/1.tmp/CURRENT",   "/private/1.tmp/MANIFEST-01",
+      "/private/1.tmp/00011.log", "/meta/1.tmp"};
   AppendPath(backupdir_, should_have_written);
   test_backup_env_->AssertWrittenFiles(should_have_written);
 
@@ -869,9 +825,9 @@ TEST_F(BackupableDBTest, NoDoubleCopy) {
   ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(), false));
   // should not open 00010.sst - it's already there
 
-  should_have_written = {"/shared/.00015.sst.tmp", "/private/2/CURRENT",
-                         "/private/2/MANIFEST-01", "/private/2/00011.log",
-                         "/meta/.2.tmp"};
+  should_have_written = {"/shared/00015.sst.tmp", "/private/2.tmp/CURRENT",
+                         "/private/2.tmp/MANIFEST-01",
+                         "/private/2.tmp/00011.log", "/meta/2.tmp"};
   AppendPath(backupdir_, should_have_written);
   test_backup_env_->AssertWrittenFiles(should_have_written);
 
@@ -884,7 +840,7 @@ TEST_F(BackupableDBTest, NoDoubleCopy) {
   ASSERT_OK(test_backup_env_->FileExists(backupdir_ + "/shared/00015.sst"));
 
   // MANIFEST file size should be only 100
-  uint64_t size = 0;
+  uint64_t size;
   test_backup_env_->GetFileSize(backupdir_ + "/private/2/MANIFEST-01", &size);
   ASSERT_EQ(100UL, size);
   test_backup_env_->GetFileSize(backupdir_ + "/shared/00015.sst", &size);
@@ -1016,7 +972,7 @@ TEST_F(BackupableDBTest, InterruptCreationTest) {
       backup_engine_->CreateNewBackup(db_.get(), !!(rnd.Next() % 2)).ok());
   CloseDBAndBackupEngine();
   // should also fail cleanup so the tmp directory stays behind
-  ASSERT_OK(backup_chroot_env_->FileExists(backupdir_ + "/private/1/"));
+  ASSERT_OK(backup_chroot_env_->FileExists(backupdir_ + "/private/1.tmp/"));
 
   OpenDBAndBackupEngine(false /* destroy_old_data */);
   test_backup_env_->SetLimitWrittenFiles(1000000);
@@ -1057,33 +1013,6 @@ TEST_F(BackupableDBTest, BackupOptions) {
     }
   }
 
-  CloseDBAndBackupEngine();
-}
-
-TEST_F(BackupableDBTest, SetOptionsBackupRaceCondition) {
-  OpenDBAndBackupEngine(true);
-  SyncPoint::GetInstance()->LoadDependency(
-      {{"CheckpointImpl::CreateCheckpoint:SavedLiveFiles1",
-        "BackupableDBTest::SetOptionsBackupRaceCondition:BeforeSetOptions"},
-       {"BackupableDBTest::SetOptionsBackupRaceCondition:AfterSetOptions",
-        "CheckpointImpl::CreateCheckpoint:SavedLiveFiles2"}});
-  SyncPoint::GetInstance()->EnableProcessing();
-  rocksdb::port::Thread setoptions_thread{[this]() {
-    TEST_SYNC_POINT(
-        "BackupableDBTest::SetOptionsBackupRaceCondition:BeforeSetOptions");
-    DBImpl* dbi = static_cast<DBImpl*>(db_.get());
-    // Change arbitrary option to trigger OPTIONS file deletion
-    ASSERT_OK(dbi->SetOptions(dbi->DefaultColumnFamily(),
-                              {{"paranoid_file_checks", "false"}}));
-    ASSERT_OK(dbi->SetOptions(dbi->DefaultColumnFamily(),
-                              {{"paranoid_file_checks", "true"}}));
-    ASSERT_OK(dbi->SetOptions(dbi->DefaultColumnFamily(),
-                              {{"paranoid_file_checks", "false"}}));
-    TEST_SYNC_POINT(
-        "BackupableDBTest::SetOptionsBackupRaceCondition:AfterSetOptions");
-  }};
-  ASSERT_OK(backup_engine_->CreateNewBackup(db_.get()));
-  setoptions_thread.join();
   CloseDBAndBackupEngine();
 }
 
@@ -1237,8 +1166,8 @@ TEST_F(BackupableDBTest, DeleteTmpFiles) {
     } else {
       shared_tmp += "/shared";
     }
-    shared_tmp += "/.00006.sst.tmp";
-    std::string private_tmp_dir = backupdir_ + "/private/10";
+    shared_tmp += "/00006.sst.tmp";
+    std::string private_tmp_dir = backupdir_ + "/private/10.tmp";
     std::string private_tmp_file = private_tmp_dir + "/00003.sst";
     file_manager_->WriteToFile(shared_tmp, "tmp");
     file_manager_->CreateDir(private_tmp_dir);
@@ -1595,138 +1524,6 @@ TEST_F(BackupableDBTest, LimitBackupsOpened) {
   DestroyDB(dbname_, options_);
 }
 
-TEST_F(BackupableDBTest, CreateWhenLatestBackupCorrupted) {
-  // we should pick an ID greater than corrupted backups' IDs so creation can
-  // succeed even when latest backup is corrupted.
-  const int kNumKeys = 5000;
-  OpenDBAndBackupEngine(true /* destroy_old_data */);
-  FillDB(db_.get(), 0 /* from */, kNumKeys);
-  ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(),
-                                            true /* flush_before_backup */));
-  ASSERT_OK(file_manager_->CorruptFile(backupdir_ + "/meta/1",
-                                       3 /* bytes_to_corrupt */));
-  CloseDBAndBackupEngine();
-
-  OpenDBAndBackupEngine();
-  ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(),
-                                            true /* flush_before_backup */));
-  std::vector<BackupInfo> backup_infos;
-  backup_engine_->GetBackupInfo(&backup_infos);
-  ASSERT_EQ(1, backup_infos.size());
-  ASSERT_EQ(2, backup_infos[0].backup_id);
-}
-
-TEST_F(BackupableDBTest, WriteOnlyEngine) {
-  // Verify we can open a backup engine and create new ones even if reading old
-  // backups would fail with IOError. IOError is a more serious condition than
-  // corruption and would cause the engine to fail opening. So the only way to
-  // avoid is by not reading old backups at all, i.e., respecting
-  // `max_valid_backups_to_open == 0`.
-  const int kNumKeys = 5000;
-  OpenDBAndBackupEngine(true /* destroy_old_data */);
-  FillDB(db_.get(), 0 /* from */, kNumKeys);
-  ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(), true));
-  CloseDBAndBackupEngine();
-
-  backupable_options_->max_valid_backups_to_open = 0;
-  // cause any meta-file reads to fail with IOError during Open
-  test_backup_env_->SetDummySequentialFile(true);
-  test_backup_env_->SetDummySequentialFileFailReads(true);
-  OpenDBAndBackupEngine();
-  test_backup_env_->SetDummySequentialFileFailReads(false);
-  test_backup_env_->SetDummySequentialFile(false);
-
-  ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(), true));
-  std::vector<BackupInfo> backup_infos;
-  backup_engine_->GetBackupInfo(&backup_infos);
-  ASSERT_EQ(1, backup_infos.size());
-  ASSERT_EQ(2, backup_infos[0].backup_id);
-}
-
-TEST_F(BackupableDBTest, WriteOnlyEngineNoSharedFileDeletion) {
-  // Verifies a write-only BackupEngine does not delete files belonging to valid
-  // backups when GarbageCollect, PurgeOldBackups, or DeleteBackup are called.
-  const int kNumKeys = 5000;
-  for (int i = 0; i < 3; ++i) {
-    OpenDBAndBackupEngine(i == 0 /* destroy_old_data */);
-    FillDB(db_.get(), i * kNumKeys, (i + 1) * kNumKeys);
-    ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(), true));
-    CloseDBAndBackupEngine();
-
-    backupable_options_->max_valid_backups_to_open = 0;
-    OpenDBAndBackupEngine();
-    switch (i) {
-      case 0:
-        ASSERT_OK(backup_engine_->GarbageCollect());
-        break;
-      case 1:
-        ASSERT_OK(backup_engine_->PurgeOldBackups(1 /* num_backups_to_keep */));
-        break;
-      case 2:
-        ASSERT_OK(backup_engine_->DeleteBackup(2 /* backup_id */));
-        break;
-      default:
-        assert(false);
-    }
-    CloseDBAndBackupEngine();
-
-    backupable_options_->max_valid_backups_to_open = port::kMaxInt32;
-    AssertBackupConsistency(i + 1, 0, (i + 1) * kNumKeys);
-  }
-}
-
-TEST_P(BackupableDBTestWithParam, BackupUsingDirectIO) {
-  // Tests direct I/O on the backup engine's reads and writes on the DB env and
-  // backup env
-  // We use ChrootEnv underneath so the below line checks for direct I/O support
-  // in the chroot directory, not the true filesystem root.
-  if (!test::IsDirectIOSupported(test_db_env_.get(), "/")) {
-    return;
-  }
-  const int kNumKeysPerBackup = 100;
-  const int kNumBackups = 3;
-  options_.use_direct_reads = true;
-  OpenDBAndBackupEngine(true /* destroy_old_data */);
-  for (int i = 0; i < kNumBackups; ++i) {
-    FillDB(db_.get(), i * kNumKeysPerBackup /* from */,
-           (i + 1) * kNumKeysPerBackup /* to */);
-    ASSERT_OK(db_->Flush(FlushOptions()));
-
-    // Clear the file open counters and then do a bunch of backup engine ops.
-    // For all ops, files should be opened in direct mode.
-    test_backup_env_->ClearFileOpenCounters();
-    test_db_env_->ClearFileOpenCounters();
-    CloseBackupEngine();
-    OpenBackupEngine();
-    ASSERT_OK(backup_engine_->CreateNewBackup(db_.get(),
-                                              false /* flush_before_backup */));
-    ASSERT_OK(backup_engine_->VerifyBackup(i + 1));
-    CloseBackupEngine();
-    OpenBackupEngine();
-    std::vector<BackupInfo> backup_infos;
-    backup_engine_->GetBackupInfo(&backup_infos);
-    ASSERT_EQ(static_cast<size_t>(i + 1), backup_infos.size());
-
-    // Verify backup engine always opened files with direct I/O
-    ASSERT_EQ(0, test_db_env_->num_writers());
-    ASSERT_EQ(0, test_db_env_->num_rand_readers());
-    ASSERT_GT(test_db_env_->num_direct_seq_readers(), 0);
-    // Currently the DB doesn't support reading WALs or manifest with direct
-    // I/O, so subtract two.
-    ASSERT_EQ(test_db_env_->num_seq_readers() - 2,
-              test_db_env_->num_direct_seq_readers());
-    ASSERT_EQ(0, test_db_env_->num_rand_readers());
-  }
-  CloseDBAndBackupEngine();
-
-  for (int i = 0; i < kNumBackups; ++i) {
-    AssertBackupConsistency(i + 1 /* backup_id */,
-                            i * kNumKeysPerBackup /* start_exist */,
-                            (i + 1) * kNumKeysPerBackup /* end_exist */,
-                            (i + 2) * kNumKeysPerBackup /* end */);
-  }
-}
-
 }  // anon namespace
 
 } //  namespace rocksdb
@@ -1740,7 +1537,7 @@ int main(int argc, char** argv) {
 #else
 #include <stdio.h>
 
-int main(int /*argc*/, char** /*argv*/) {
+int main(int argc, char** argv) {
   fprintf(stderr, "SKIPPED as BackupableDB is not supported in ROCKSDB_LITE\n");
   return 0;
 }

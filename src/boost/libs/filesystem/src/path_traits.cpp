@@ -9,7 +9,11 @@
 
 //--------------------------------------------------------------------------------------//
 
-#ifndef BOOST_SYSTEM_NO_DEPRECATED
+// define BOOST_FILESYSTEM_SOURCE so that <boost/system/config.hpp> knows
+// the library is being built (possibly exporting rather than importing code)
+#define BOOST_FILESYSTEM_SOURCE 
+
+#ifndef BOOST_SYSTEM_NO_DEPRECATED 
 # define BOOST_SYSTEM_NO_DEPRECATED
 #endif
 
@@ -76,7 +80,7 @@ namespace {
       BOOST_FILESYSTEM_THROW(bs::system_error(res, fs::codecvt_error_category(),
         "boost::filesystem::path codecvt to wstring"));
     }
-    target.append(to, to_next);
+    target.append(to, to_next); 
   }
 
 //--------------------------------------------------------------------------------------//
@@ -110,9 +114,9 @@ namespace {
       BOOST_FILESYSTEM_THROW(bs::system_error(res, fs::codecvt_error_category(),
         "boost::filesystem::path codecvt to string"));
     }
-    target.append(to, to_next);
+    target.append(to, to_next); 
   }
-
+  
 }  // unnamed namespace
 
 //--------------------------------------------------------------------------------------//

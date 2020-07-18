@@ -2,7 +2,6 @@
 // vim: ts=8 sw=2 smarttab
 
 #include "OpenImageRequest.h"
-#include "common/debug.h"
 #include "common/errno.h"
 #include "librbd/ImageCtx.h"
 #include "librbd/ImageState.h"
@@ -43,7 +42,7 @@ void OpenImageRequest<I>::send_open_image() {
   Context *ctx = create_context_callback<
     OpenImageRequest<I>, &OpenImageRequest<I>::handle_open_image>(
       this);
-  (*m_image_ctx)->state->open(0, ctx);
+  (*m_image_ctx)->state->open(false, ctx);
 }
 
 template <typename I>

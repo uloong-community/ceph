@@ -22,10 +22,7 @@ if (OPENSSL_FOUND)
     set_property(TARGET websocket-server-sync-ssl PROPERTY FOLDER "example-websocket-server")
 
     target_link_libraries (websocket-server-sync-ssl
-        OpenSSL::SSL OpenSSL::Crypto
-        lib-asio
-        lib-asio-ssl
-        lib-beast
+        ${OPENSSL_LIBRARIES}
         )
 
 endif()

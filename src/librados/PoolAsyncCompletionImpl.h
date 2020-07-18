@@ -64,13 +64,13 @@ namespace librados {
     }
     void get() {
       lock.Lock();
-      ceph_assert(ref > 0);
+      assert(ref > 0);
       ref++;
       lock.Unlock();
     }
     void release() {
       lock.Lock();
-      ceph_assert(!released);
+      assert(!released);
       released = true;
       put_unlock();
     }
@@ -79,7 +79,7 @@ namespace librados {
       put_unlock();
     }
     void put_unlock() {
-      ceph_assert(ref > 0);
+      assert(ref > 0);
       int n = --ref;
       lock.Unlock();
       if (!n)

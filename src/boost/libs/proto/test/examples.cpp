@@ -127,8 +127,8 @@ struct binary_arity
 };
 //]
 
-proto::terminal< placeholder<0> >::type const _1 = {};
-proto::terminal< placeholder<1> >::type const _2 = {};
+proto::terminal< placeholder<0> >::type const _1 = {{}};
+proto::terminal< placeholder<1> >::type const _2 = {{}};
 
 //[ CalculatorArityGrammar
 struct CalculatorArity
@@ -178,18 +178,20 @@ struct CalcArity
 struct ArgsAsList
   : proto::when<
         proto::function<proto::terminal<_>, proto::vararg<proto::terminal<_> > >
-      /*<< Use a `fold<>` transform to iterate over the children of this
-      node in forward order, building a fusion list from front to back. >>*/
-      , proto::fold<
+      /*<< Use a `reverse_fold<>` transform to iterate over the children
+      of this node in reverse order, building a fusion list from back to
+      front. >>*/
+      , proto::reverse_fold<
             /*<< The first child expression of a `function<>` node is the
             function being invoked. We don't want that in our list, so use
             `pop_front()` to remove it. >>*/
             proto::_pop_front(_)
-          /*<< `nil` is the initial state used by the `fold<>` transform. >>*/
+          /*<< `nil` is the initial state used by the `reverse_fold<>`
+          transform. >>*/
           , fusion::nil()
           /*<< Put the rest of the function arguments in a fusion cons
           list. >>*/
-          , proto::functional::push_back(proto::_state, proto::_value)
+          , fusion::cons<proto::_value, proto::_state>(proto::_value, proto::_state)
         >
     >
 {};
@@ -353,7 +355,11 @@ namespace lambda_transform
 {
     //[LambdaTransform
     template<typename N>
-    struct placeholder : N {};
+    struct placeholder
+    {
+        typedef typename N::type type;
+        static typename N::value_type const value = N::value;
+    };
 
     // A function object that calls fusion::at()
     struct at : proto::callable
@@ -395,8 +401,8 @@ namespace lambda_transform
     {};
 
     // Define the lambda placeholders
-    proto::terminal<placeholder<mpl::int_<0> > >::type const _1 = {};
-    proto::terminal<placeholder<mpl::int_<1> > >::type const _2 = {};
+    proto::terminal<placeholder<mpl::int_<0> > >::type const _1 = {{}};
+    proto::terminal<placeholder<mpl::int_<1> > >::type const _2 = {{}};
 
     void test_lambda()
     {

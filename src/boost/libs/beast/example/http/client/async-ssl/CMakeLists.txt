@@ -22,10 +22,7 @@ if (OPENSSL_FOUND)
     set_property(TARGET http-client-async-ssl PROPERTY FOLDER "example-http-client")
 
     target_link_libraries (http-client-async-ssl
-        OpenSSL::SSL OpenSSL::Crypto
-        lib-asio
-        lib-asio-ssl
-        lib-beast
+        ${OPENSSL_LIBRARIES}
         )
 
 endif()

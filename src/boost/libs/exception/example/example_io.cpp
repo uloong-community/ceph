@@ -35,14 +35,14 @@ error: //Base for all exception objects we throw.
     public:
 
     char const *
-    what() const BOOST_NOEXCEPT_OR_NOTHROW
+    what() const throw()
         {
         return "example_io error";
         }
 
     protected:
 
-    ~error() BOOST_NOEXCEPT_OR_NOTHROW
+    ~error() throw()
         {
         }
     };

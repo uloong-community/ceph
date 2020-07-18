@@ -3,8 +3,7 @@ meta:
 
 overrides:
    ceph_ansible:
-     ansible-version: '2.8.1'
-     branch: stable-4.0
+     branch: stable-3.2
      vars:
         ceph_conf_overrides:
           global:
@@ -14,8 +13,8 @@ overrides:
             osd pool default pgp num: 64
             mon_max_pg_per_osd: 1024
         ceph_test: true
-        ceph_stable_release: mimic
-        osd_scenario: lvm
+        ceph_stable_release: luminous
+        osd_scenario: collocated
         journal_size: 1024
         osd_auto_discovery: false
         ceph_origin: repository
@@ -25,10 +24,9 @@ overrides:
           - restful
         cephfs_pools:
           - name: "cephfs_data"
-            pg_num: "64"
+            pgs: "64"
           - name: "cephfs_metadata"
-            pg_num: "64"
-        dashboard_enabled: false
+            pgs: "64"
 tasks:
 - ssh-keys:
 - ceph_ansible:

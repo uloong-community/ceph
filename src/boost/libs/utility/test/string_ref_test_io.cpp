@@ -12,6 +12,8 @@
  * \brief  This header contains tests for stream operations of \c basic_string_ref.
  */
 
+#define BOOST_TEST_MODULE string_ref_test_io
+
 #include <boost/utility/string_ref.hpp>
 
 #include <iomanip>
@@ -21,10 +23,23 @@
 #include <string>
 
 #include <boost/config.hpp>
-#include <boost/core/lightweight_test.hpp>
+#include <boost/mpl/vector.hpp>
+#include <boost/test/unit_test.hpp>
 
+typedef boost::mpl::vector<
+    char
+#if !defined(BOOST_NO_STD_WSTRING) && !defined(BOOST_NO_STD_WSTREAMBUF) && !defined(BOOST_NO_INTRINSIC_WCHAR_T)
+    , wchar_t
+#endif
 /* Current implementations seem to be missing codecvt facets to convert chars to char16_t and char32_t even though the types are available.
+#if !defined(BOOST_NO_CXX11_CHAR16_T)
+    , char16_t
+#endif
+#if !defined(BOOST_NO_CXX11_CHAR32_T)
+    , char32_t
+#endif
 */
+>::type char_types;
 
 static const char* test_strings[] =
 {
@@ -57,8 +72,7 @@ struct context
 };
 
 // Test regular output
-template<class CharT>
-void test_string_ref_output()
+BOOST_AUTO_TEST_CASE_TEMPLATE(string_ref_output, CharT, char_types)
 {
     typedef CharT char_type;
     typedef std::basic_ostringstream< char_type > ostream_type;
@@ -68,12 +82,11 @@ void test_string_ref_output()
 
     ostream_type strm;
     strm << string_ref_type(ctx.abcd);
-    BOOST_TEST(strm.str() == ctx.abcd);
+    BOOST_CHECK(strm.str() == ctx.abcd);
 }
 
 // Test support for padding
-template<class CharT>
-void test_padding()
+BOOST_AUTO_TEST_CASE_TEMPLATE(padding, CharT, char_types)
 {
     typedef CharT char_type;
     typedef std::basic_ostringstream< char_type > ostream_type;
@@ -89,7 +102,7 @@ void test_padding()
         ostream_type strm_correct;
         strm_correct << ctx.begin << std::setw(8) << ctx.abcd << ctx.end;
 
-        BOOST_TEST(strm_ref.str() == strm_correct.str());
+        BOOST_CHECK(strm_ref.str() == strm_correct.str());
     }
 
     // Test for long padding
@@ -100,7 +113,7 @@ void test_padding()
         ostream_type strm_correct;
         strm_correct << ctx.begin << std::setw(100) << ctx.abcd << ctx.end;
 
-        BOOST_TEST(strm_ref.str() == strm_correct.str());
+        BOOST_CHECK(strm_ref.str() == strm_correct.str());
     }
 
     // Test that short width does not truncate the string
@@ -111,13 +124,12 @@ void test_padding()
         ostream_type strm_correct;
         strm_correct << ctx.begin << std::setw(1) << ctx.abcd << ctx.end;
 
-        BOOST_TEST(strm_ref.str() == strm_correct.str());
+        BOOST_CHECK(strm_ref.str() == strm_correct.str());
     }
 }
 
 // Test support for padding fill
-template<class CharT>
-void test_padding_fill()
+BOOST_AUTO_TEST_CASE_TEMPLATE(padding_fill, CharT, char_types)
 {
     typedef CharT char_type;
     typedef std::basic_ostringstream< char_type > ostream_type;
@@ -131,12 +143,11 @@ void test_padding_fill()
     ostream_type strm_correct;
     strm_correct << ctx.begin << std::setfill(static_cast< char_type >('x')) << std::setw(8) << ctx.abcd << ctx.end;
 
-    BOOST_TEST(strm_ref.str() == strm_correct.str());
+    BOOST_CHECK(strm_ref.str() == strm_correct.str());
 }
 
 // Test support for alignment
-template<class CharT>
-void test_alignment()
+BOOST_AUTO_TEST_CASE_TEMPLATE(alignment, CharT, char_types)
 {
     typedef CharT char_type;
     typedef std::basic_ostringstream< char_type > ostream_type;
@@ -152,7 +163,7 @@ void test_alignment()
         ostream_type strm_correct;
         strm_correct << ctx.begin << std::left << std::setw(8) << ctx.abcd << ctx.end;
 
-        BOOST_TEST(strm_ref.str() == strm_correct.str());
+        BOOST_CHECK(strm_ref.str() == strm_correct.str());
     }
 
     // Right alignment
@@ -163,22 +174,6 @@ void test_alignment()
         ostream_type strm_correct;
         strm_correct << ctx.begin << std::right << std::setw(8) << ctx.abcd << ctx.end;
 
-        BOOST_TEST(strm_ref.str() == strm_correct.str());
+        BOOST_CHECK(strm_ref.str() == strm_correct.str());
     }
-}
-
-template<class CharT>
-void test()
-{
-    test_string_ref_output<CharT>();
-    test_padding<CharT>();
-    test_padding_fill<CharT>();
-    test_alignment<CharT>();
-}
-
-int main()
-{
-    test<char>();
-    test<wchar_t>();
-    return boost::report_errors();
 }

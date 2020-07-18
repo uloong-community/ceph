@@ -65,7 +65,7 @@ int main()
 //] //[/neumann_zeros_example_2]
     }
   }
-  catch (std::exception const& ex)
+  catch (std::exception ex)
   {
     std::cout << "Thrown exception " << ex.what() << std::endl;
   }

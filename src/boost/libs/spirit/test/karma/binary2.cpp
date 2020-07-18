@@ -8,8 +8,11 @@
 
 #include <boost/spirit/include/karma_binary.hpp>
 #include <boost/spirit/include/karma_generate.hpp>
+#include <boost/spirit/include/karma_phoenix_attributes.hpp>
 
-#include <boost/predef/other/endian.h>
+#include <boost/spirit/include/phoenix_core.hpp>
+#include <boost/spirit/include/phoenix_operator.hpp>
+#include <boost/spirit/include/phoenix_statement.hpp>
 
 #include "test.hpp"
 
@@ -20,6 +23,7 @@ int
 main()
 {
     using namespace boost::spirit;
+    using namespace boost::phoenix;
 
     {   // test big endian binaries
         BOOST_TEST(binary_test("\x01\x82", 2, big_word, 0x0182));
@@ -100,29 +104,29 @@ main()
         boost::optional<float> vf;
         boost::optional<double> vd;
 
-#if BOOST_ENDIAN_LITTLE_BYTE
+#ifdef BOOST_LITTLE_ENDIAN
 
-        BOOST_TEST(!binary_test("", 0, byte_, v8));
-        BOOST_TEST(!binary_test("", 0, word, v16));
-        BOOST_TEST(!binary_test("", 0, dword, v32));
+        BOOST_TEST(!binary_test("", 1, byte_, v8));
+        BOOST_TEST(!binary_test("", 2, word, v16));
+        BOOST_TEST(!binary_test("", 4, dword, v32));
 #ifdef BOOST_HAS_LONG_LONG
         boost::optional<boost::uint64_t> v64;
-        BOOST_TEST(!binary_test("", 0, qword, v64));
+        BOOST_TEST(!binary_test("", 8, qword, v64));
 #endif
-        BOOST_TEST(!binary_test("", 0, bin_float, vf));
-        BOOST_TEST(!binary_test("", 0, bin_double, vd));
+        BOOST_TEST(!binary_test("", 4, bin_float, vf));
+        BOOST_TEST(!binary_test("", 8, bin_double, vd));
 
-#else // BOOST_ENDIAN_LITTLE_BYTE
+#else // BOOST_LITTLE_ENDIAN
 
-        BOOST_TEST(!binary_test("", 0, byte_, v8));
-        BOOST_TEST(!binary_test("", 0, word, v16));
-        BOOST_TEST(!binary_test("", 0, dword, v32));
+        BOOST_TEST(!binary_test("", 1, byte_, v8));
+        BOOST_TEST(!binary_test("", 2, word, v16));
+        BOOST_TEST(!binary_test("", 4, dword, v32));
 #ifdef BOOST_HAS_LONG_LONG
         boost::optional<boost::uint64_t> v64;
-        BOOST_TEST(!binary_test("", 0, qword, v64));
+        BOOST_TEST(!binary_test("", 8, qword, v64));
 #endif
-        BOOST_TEST(!binary_test("", 0, bin_float, vf));
-        BOOST_TEST(!binary_test("", 0, bin_double, vd));
+        BOOST_TEST(!binary_test("", 4, bin_float, vf));
+        BOOST_TEST(!binary_test("", 8, bin_double, vd));
 
 #endif
     }

@@ -4,14 +4,15 @@
 #ifndef CEPH_LIBRBD_MIRROR_ENABLE_REQUEST_H
 #define CEPH_LIBRBD_MIRROR_ENABLE_REQUEST_H
 
-#include "include/buffer_fwd.h"
-#include "include/rados/librados_fwd.hpp"
+#include "include/buffer.h"
 #include "cls/rbd/cls_rbd_types.h"
 #include <map>
 #include <string>
 
 class Context;
 class ContextWQ;
+
+namespace librados { class IoCtx; }
 
 namespace librbd {
 
@@ -43,11 +44,14 @@ private:
    * <start>
    *    |
    *    v
-   * GET_MIRROR_IMAGE * * * * * * *
-   *    |                         * (on error)
+   * GET_MIRROR_MODE  * * * * * * *
+   *    |                         *
    *    v                         *
    * GET_TAG_OWNER  * * * * * * * *
    *    |                         *
+   *    v                         *
+   * GET_MIRROR_IMAGE * * * * * * *
+   *    |                         * (on error)
    *    v                         *
    * SET_MIRROR_IMAGE * * * * * * *
    *    |                         *
@@ -75,11 +79,11 @@ private:
   bufferlist m_out_bl;
   cls::rbd::MirrorImage m_mirror_image;
 
-  void send_get_mirror_image();
-  Context *handle_get_mirror_image(int *result);
-
   void send_get_tag_owner();
   Context *handle_get_tag_owner(int *result);
+
+  void send_get_mirror_image();
+  Context *handle_get_mirror_image(int *result);
 
   void send_set_mirror_image();
   Context *handle_set_mirror_image(int *result);

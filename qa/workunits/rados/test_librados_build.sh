@@ -22,8 +22,8 @@ hello_world_cpp
 "
 BINARIES="${BINARIES_TO_RUN}hello_radosstriper_cpp
 "
-DL_PREFIX="http://git.ceph.com/?p=ceph.git;a=blob_plain;hb=nautilus;f=examples/librados/"
-#DL_PREFIX="https://raw.githubusercontent.com/ceph/ceph/nautilus/examples/librados/"
+DL_PREFIX="http://git.ceph.com/?p=ceph.git;a=blob_plain;hb=luminous;f=examples/librados/"
+#DL_PREFIX="https://raw.githubusercontent.com/ceph/ceph/luminous/examples/librados/"
 DESTDIR=$(pwd)
 
 function cleanup () {
@@ -60,9 +60,9 @@ function run_binaries () {
 pushd $DESTDIR
 case $(distro_id) in
     centos|fedora|rhel|opensuse*|suse|sles)
-        install gcc-c++ make libradospp-devel librados-devel;;
+        install gcc-c++ make librados-devel;;
     ubuntu|debian|devuan)
-        install g++ make libradospp-dev librados-dev;;
+        install g++ make librados-dev;;
     *)
         echo "$(distro_id) is unknown, $@ will have to be installed manually."
 esac

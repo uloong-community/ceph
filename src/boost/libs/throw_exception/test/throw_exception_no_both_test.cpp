@@ -5,24 +5,27 @@
 
 #define BOOST_NO_EXCEPTIONS
 #define BOOST_EXCEPTION_DISABLE
-
 #include <boost/throw_exception.hpp>
-#include <cstdlib>
+#include <boost/detail/lightweight_test.hpp>
 
-class my_exception: public std::exception {};
+class my_exception: public std::exception { };
 
-int main()
-{
-    boost::throw_exception( my_exception() );
-    return 1;
-}
+bool called=false;
 
-namespace boost
-{
+namespace
+boost
+    {
+    void
+    throw_exception( std::exception const & )
+        {
+        called=true;
+        }
+    }
 
-void throw_exception( std::exception const & )
-{
-    std::exit( 0 );
-}
-
-} // namespace boost
+int
+main()
+    {
+    boost::throw_exception(my_exception());
+    BOOST_TEST(called);
+    return boost::report_errors();
+    }

@@ -7,6 +7,7 @@
 #endif
 
 #include <iostream>
+using namespace std;
 
 #include "include/types.h"
 
@@ -34,8 +35,6 @@
 #include "messages/MMonCommand.h"
 #include "messages/MMonCommandAck.h"
 #include "messages/MMonPaxos.h"
-#include "messages/MConfig.h"
-#include "messages/MGetConfig.h"
 
 #include "messages/MMonProbe.h"
 #include "messages/MMonJoin.h"
@@ -66,6 +65,8 @@
 #include "messages/MOSDPing.h"
 #include "messages/MOSDOp.h"
 #include "messages/MOSDOpReply.h"
+#include "messages/MOSDSubOp.h"
+#include "messages/MOSDSubOpReply.h"
 #include "messages/MOSDRepOp.h"
 #include "messages/MOSDRepOpReply.h"
 #include "messages/MOSDMap.h"
@@ -78,10 +79,8 @@
 #include "messages/MOSDPGRemove.h"
 #include "messages/MOSDPGInfo.h"
 #include "messages/MOSDPGCreate.h"
-#include "messages/MOSDPGCreate2.h"
 #include "messages/MOSDPGTrim.h"
 #include "messages/MOSDScrub.h"
-#include "messages/MOSDScrub2.h"
 #include "messages/MOSDScrubReserve.h"
 #include "messages/MOSDRepScrub.h"
 #include "messages/MOSDRepScrubMap.h"
@@ -92,7 +91,6 @@
 #include "messages/MOSDPGBackfillRemove.h"
 #include "messages/MOSDPGRecoveryDelete.h"
 #include "messages/MOSDPGRecoveryDeleteReply.h"
-#include "messages/MOSDPGReadyToMerge.h"
 
 #include "messages/MRemoveSnaps.h"
 
@@ -114,8 +112,6 @@
 #include "messages/MClientRequest.h"
 #include "messages/MClientRequestForward.h"
 #include "messages/MClientReply.h"
-#include "messages/MClientReclaim.h"
-#include "messages/MClientReclaimReply.h"
 #include "messages/MClientCaps.h"
 #include "messages/MClientCapRelease.h"
 #include "messages/MClientLease.h"
@@ -136,7 +132,6 @@
 #include "messages/MMDSFindInoReply.h"
 #include "messages/MMDSOpenIno.h"
 #include "messages/MMDSOpenInoReply.h"
-#include "messages/MMDSSnapUpdate.h"
 
 #include "messages/MDirUpdate.h"
 #include "messages/MDiscover.h"
@@ -177,7 +172,6 @@
 #include "messages/MMgrDigest.h"
 #include "messages/MMgrReport.h"
 #include "messages/MMgrOpen.h"
-#include "messages/MMgrClose.h"
 #include "messages/MMgrConfigure.h"
 #include "messages/MMonMgrReport.h"
 #include "messages/MServiceMap.h"
@@ -186,7 +180,6 @@
 
 #include "messages/MWatchNotify.h"
 #include "messages/MTimeCheck.h"
-#include "messages/MTimeCheck2.h"
 
 #include "common/config.h"
 
@@ -210,7 +203,7 @@ void Message::encode(uint64_t features, int crcflags)
 {
   // encode and copy out of *m
   if (empty_payload()) {
-    ceph_assert(middle.length() == 0);
+    assert(middle.length() == 0);
     encode_payload(features);
 
     if (byte_throttler) {
@@ -239,7 +232,7 @@ void Message::encode(uint64_t features, int crcflags)
 
 #ifdef ENCODE_DUMP
     bufferlist bl;
-    encode(get_header(), bl);
+    ::encode(get_header(), bl);
 
     // dump the old footer format
     ceph_msg_footer_old old_footer;
@@ -247,11 +240,11 @@ void Message::encode(uint64_t features, int crcflags)
     old_footer.middle_crc = footer.middle_crc;
     old_footer.data_crc = footer.data_crc;
     old_footer.flags = footer.flags;
-    encode(old_footer, bl);
+    ::encode(old_footer, bl);
 
-    encode(get_payload(), bl);
-    encode(get_middle(), bl);
-    encode(get_data(), bl);
+    ::encode(get_payload(), bl);
+    ::encode(get_middle(), bl);
+    ::encode(get_data(), bl);
 
     // this is almost an exponential backoff, except because we count
     // bits we tend to sample things we encode later, which should be
@@ -335,522 +328,496 @@ Message *decode_message(CephContext *cct, int crcflags,
   }
 
   // make message
-  Message::ref m;
+  Message *m = 0;
   int type = header.type;
   switch (type) {
 
     // -- with payload --
 
   case MSG_PGSTATS:
-    m = MPGStats::create();
+    m = new MPGStats;
     break;
   case MSG_PGSTATSACK:
-    m = MPGStatsAck::create();
+    m = new MPGStatsAck;
     break;
 
   case CEPH_MSG_STATFS:
-    m = MStatfs::create();
+    m = new MStatfs;
     break;
   case CEPH_MSG_STATFS_REPLY:
-    m = MStatfsReply::create();
+    m = new MStatfsReply;
     break;
   case MSG_GETPOOLSTATS:
-    m = MGetPoolStats::create();
+    m = new MGetPoolStats;
     break;
   case MSG_GETPOOLSTATSREPLY:
-    m = MGetPoolStatsReply::create();
+    m = new MGetPoolStatsReply;
     break;
   case CEPH_MSG_POOLOP:
-    m = MPoolOp::create();
+    m = new MPoolOp;
     break;
   case CEPH_MSG_POOLOP_REPLY:
-    m = MPoolOpReply::create();
+    m = new MPoolOpReply;
     break;
   case MSG_MON_COMMAND:
-    m = MMonCommand::create();
+    m = new MMonCommand;
     break;
   case MSG_MON_COMMAND_ACK:
-    m = MMonCommandAck::create();
+    m = new MMonCommandAck;
     break;
   case MSG_MON_PAXOS:
-    m = MMonPaxos::create();
-    break;
-  case MSG_CONFIG:
-    m = MConfig::create();
-    break;
-  case MSG_GET_CONFIG:
-    m = MGetConfig::create();
+    m = new MMonPaxos;
     break;
 
   case MSG_MON_PROBE:
-    m = MMonProbe::create();
+    m = new MMonProbe;
     break;
   case MSG_MON_JOIN:
-    m = MMonJoin::create();
+    m = new MMonJoin;
     break;
   case MSG_MON_ELECTION:
-    m = MMonElection::create();
+    m = new MMonElection;
     break;
   case MSG_MON_SYNC:
-    m = MMonSync::create();
+    m = new MMonSync;
     break;
   case MSG_MON_SCRUB:
-    m = MMonScrub::create();
+    m = new MMonScrub;
     break;
 
   case MSG_LOG:
-    m = MLog::create();
+    m = new MLog;
     break;
   case MSG_LOGACK:
-    m = MLogAck::create();
+    m = new MLogAck;
     break;
 
   case CEPH_MSG_PING:
-    m = MPing::create();
+    m = new MPing();
     break;
   case MSG_COMMAND:
-    m = MCommand::create();
+    m = new MCommand;
     break;
   case MSG_COMMAND_REPLY:
-    m = MCommandReply::create();
+    m = new MCommandReply;
     break;
   case MSG_OSD_BACKFILL_RESERVE:
-    m = MBackfillReserve::create();
+    m = new MBackfillReserve;
     break;
   case MSG_OSD_RECOVERY_RESERVE:
-    m = MRecoveryReserve::create();
+    m = new MRecoveryReserve;
     break;
   case MSG_OSD_FORCE_RECOVERY:
-    m = MOSDForceRecovery::create();
+    m = new MOSDForceRecovery;
     break;
 
   case MSG_ROUTE:
-    m = MRoute::create();
+    m = new MRoute;
     break;
   case MSG_FORWARD:
-    m = MForward::create();
+    m = new MForward;
     break;
     
   case CEPH_MSG_MON_MAP:
-    m = MMonMap::create();
+    m = new MMonMap;
     break;
   case CEPH_MSG_MON_GET_MAP:
-    m = MMonGetMap::create();
+    m = new MMonGetMap;
     break;
   case CEPH_MSG_MON_GET_OSDMAP:
-    m = MMonGetOSDMap::create();
+    m = new MMonGetOSDMap;
     break;
   case CEPH_MSG_MON_GET_VERSION:
-    m = MMonGetVersion::create();
+    m = new MMonGetVersion();
     break;
   case CEPH_MSG_MON_GET_VERSION_REPLY:
-    m = MMonGetVersionReply::create();
+    m = new MMonGetVersionReply();
     break;
   case CEPH_MSG_MON_METADATA:
-    m = MMonMetadata::create();
+    m = new MMonMetadata();
     break;
 
   case MSG_OSD_BOOT:
-    m = MOSDBoot::create();
+    m = new MOSDBoot();
     break;
   case MSG_OSD_ALIVE:
-    m = MOSDAlive::create();
+    m = new MOSDAlive();
     break;
   case MSG_OSD_BEACON:
-    m = MOSDBeacon::create();
+    m = new MOSDBeacon();
     break;
   case MSG_OSD_PGTEMP:
-    m = MOSDPGTemp::create();
+    m = new MOSDPGTemp;
     break;
   case MSG_OSD_FAILURE:
-    m = MOSDFailure::create();
+    m = new MOSDFailure();
     break;
   case MSG_OSD_MARK_ME_DOWN:
-    m = MOSDMarkMeDown::create();
+    m = new MOSDMarkMeDown();
     break;
   case MSG_OSD_FULL:
-    m = MOSDFull::create();
+    m = new MOSDFull();
     break;
   case MSG_OSD_PING:
-    m = MOSDPing::create();
+    m = new MOSDPing();
     break;
   case CEPH_MSG_OSD_OP:
-    m = MOSDOp::create();
+    m = new MOSDOp();
     break;
   case CEPH_MSG_OSD_OPREPLY:
-    m = MOSDOpReply::create();
+    m = new MOSDOpReply();
+    break;
+  case MSG_OSD_SUBOP:
+    m = new MOSDSubOp();
+    break;
+  case MSG_OSD_SUBOPREPLY:
+    m = new MOSDSubOpReply();
     break;
   case MSG_OSD_REPOP:
-    m = MOSDRepOp::create();
+    m = new MOSDRepOp();
     break;
   case MSG_OSD_REPOPREPLY:
-    m = MOSDRepOpReply::create();
+    m = new MOSDRepOpReply();
     break;
   case MSG_OSD_PG_CREATED:
-    m = MOSDPGCreated::create();
+    m = new MOSDPGCreated();
     break;
   case MSG_OSD_PG_UPDATE_LOG_MISSING:
-    m = MOSDPGUpdateLogMissing::create();
+    m = new MOSDPGUpdateLogMissing();
     break;
   case MSG_OSD_PG_UPDATE_LOG_MISSING_REPLY:
-    m = MOSDPGUpdateLogMissingReply::create();
+    m = new MOSDPGUpdateLogMissingReply();
     break;
   case CEPH_MSG_OSD_BACKOFF:
-    m = MOSDBackoff::create();
+    m = new MOSDBackoff;
     break;
 
   case CEPH_MSG_OSD_MAP:
-    m = MOSDMap::create();
+    m = new MOSDMap;
     break;
 
   case CEPH_MSG_WATCH_NOTIFY:
-    m = MWatchNotify::create();
+    m = new MWatchNotify;
     break;
 
   case MSG_OSD_PG_NOTIFY:
-    m = MOSDPGNotify::create();
+    m = new MOSDPGNotify;
     break;
   case MSG_OSD_PG_QUERY:
-    m = MOSDPGQuery::create();
+    m = new MOSDPGQuery;
     break;
   case MSG_OSD_PG_LOG:
-    m = MOSDPGLog::create();
+    m = new MOSDPGLog;
     break;
   case MSG_OSD_PG_REMOVE:
-    m = MOSDPGRemove::create();
+    m = new MOSDPGRemove;
     break;
   case MSG_OSD_PG_INFO:
-    m = MOSDPGInfo::create();
+    m = new MOSDPGInfo;
     break;
   case MSG_OSD_PG_CREATE:
-    m = MOSDPGCreate::create();
-    break;
-  case MSG_OSD_PG_CREATE2:
-    m = MOSDPGCreate2::create();
+    m = new MOSDPGCreate;
     break;
   case MSG_OSD_PG_TRIM:
-    m = MOSDPGTrim::create();
+    m = new MOSDPGTrim;
     break;
 
   case MSG_OSD_SCRUB:
-    m = MOSDScrub::create();
-    break;
-  case MSG_OSD_SCRUB2:
-    m = MOSDScrub2::create();
+    m = new MOSDScrub;
     break;
   case MSG_OSD_SCRUB_RESERVE:
-    m = MOSDScrubReserve::create();
+    m = new MOSDScrubReserve;
     break;
   case MSG_REMOVE_SNAPS:
-    m = MRemoveSnaps::create();
+    m = new MRemoveSnaps;
     break;
   case MSG_OSD_REP_SCRUB:
-    m = MOSDRepScrub::create();
+    m = new MOSDRepScrub;
     break;
   case MSG_OSD_REP_SCRUBMAP:
-    m = MOSDRepScrubMap::create();
+    m = new MOSDRepScrubMap;
     break;
   case MSG_OSD_PG_SCAN:
-    m = MOSDPGScan::create();
+    m = new MOSDPGScan;
     break;
   case MSG_OSD_PG_BACKFILL:
-    m = MOSDPGBackfill::create();
+    m = new MOSDPGBackfill;
     break;
   case MSG_OSD_PG_BACKFILL_REMOVE:
-    m = MOSDPGBackfillRemove::create();
+    m = new MOSDPGBackfillRemove;
     break;
   case MSG_OSD_PG_PUSH:
-    m = MOSDPGPush::create();
+    m = new MOSDPGPush;
     break;
   case MSG_OSD_PG_PULL:
-    m = MOSDPGPull::create();
+    m = new MOSDPGPull;
     break;
   case MSG_OSD_PG_PUSH_REPLY:
-    m = MOSDPGPushReply::create();
+    m = new MOSDPGPushReply;
     break;
   case MSG_OSD_PG_RECOVERY_DELETE:
-    m = MOSDPGRecoveryDelete::create();
+    m = new MOSDPGRecoveryDelete;
     break;
   case MSG_OSD_PG_RECOVERY_DELETE_REPLY:
-    m = MOSDPGRecoveryDeleteReply::create();
-    break;
-  case MSG_OSD_PG_READY_TO_MERGE:
-    m = MOSDPGReadyToMerge::create();
+    m = new MOSDPGRecoveryDeleteReply;
     break;
   case MSG_OSD_EC_WRITE:
-    m = MOSDECSubOpWrite::create();
+    m = new MOSDECSubOpWrite;
     break;
   case MSG_OSD_EC_WRITE_REPLY:
-    m = MOSDECSubOpWriteReply::create();
+    m = new MOSDECSubOpWriteReply;
     break;
   case MSG_OSD_EC_READ:
-    m = MOSDECSubOpRead::create();
+    m = new MOSDECSubOpRead;
     break;
   case MSG_OSD_EC_READ_REPLY:
-    m = MOSDECSubOpReadReply::create();
+    m = new MOSDECSubOpReadReply;
     break;
    // auth
   case CEPH_MSG_AUTH:
-    m = MAuth::create();
+    m = new MAuth;
     break;
   case CEPH_MSG_AUTH_REPLY:
-    m = MAuthReply::create();
+    m = new MAuthReply;
     break;
 
   case MSG_MON_GLOBAL_ID:
-    m = MMonGlobalID::create();
+    m = new MMonGlobalID;
     break; 
 
     // clients
   case CEPH_MSG_MON_SUBSCRIBE:
-    m = MMonSubscribe::create();
+    m = new MMonSubscribe;
     break;
   case CEPH_MSG_MON_SUBSCRIBE_ACK:
-    m = MMonSubscribeAck::create();
+    m = new MMonSubscribeAck;
     break;
   case CEPH_MSG_CLIENT_SESSION:
-    m = MClientSession::create();
+    m = new MClientSession;
     break;
   case CEPH_MSG_CLIENT_RECONNECT:
-    m = MClientReconnect::create();
+    m = new MClientReconnect;
     break;
   case CEPH_MSG_CLIENT_REQUEST:
-    m = MClientRequest::create();
+    m = new MClientRequest;
     break;
   case CEPH_MSG_CLIENT_REQUEST_FORWARD:
-    m = MClientRequestForward::create();
+    m = new MClientRequestForward;
     break;
   case CEPH_MSG_CLIENT_REPLY:
-    m = MClientReply::create();
-    break;
-  case CEPH_MSG_CLIENT_RECLAIM:
-    m = MClientReclaim::create();
-    break;
-  case CEPH_MSG_CLIENT_RECLAIM_REPLY:
-    m = MClientReclaimReply::create();
+    m = new MClientReply;
     break;
   case CEPH_MSG_CLIENT_CAPS:
-    m = MClientCaps::create();
+    m = new MClientCaps;
     break;
   case CEPH_MSG_CLIENT_CAPRELEASE:
-    m = MClientCapRelease::create();
+    m = new MClientCapRelease;
     break;
   case CEPH_MSG_CLIENT_LEASE:
-    m = MClientLease::create();
+    m = new MClientLease;
     break;
   case CEPH_MSG_CLIENT_SNAP:
-    m = MClientSnap::create();
+    m = new MClientSnap;
     break;
   case CEPH_MSG_CLIENT_QUOTA:
-    m = MClientQuota::create();
+    m = new MClientQuota;
     break;
 
     // mds
   case MSG_MDS_SLAVE_REQUEST:
-    m = MMDSSlaveRequest::create();
+    m = new MMDSSlaveRequest;
     break;
 
   case CEPH_MSG_MDS_MAP:
-    m = MMDSMap::create();
+    m = new MMDSMap;
     break;
   case CEPH_MSG_FS_MAP:
-    m = MFSMap::create();
+    m = new MFSMap;
     break;
   case CEPH_MSG_FS_MAP_USER:
-    m = MFSMapUser::create();
+    m = new MFSMapUser;
     break;
   case MSG_MDS_BEACON:
-    m = MMDSBeacon::create();
+    m = new MMDSBeacon;
     break;
   case MSG_MDS_OFFLOAD_TARGETS:
-    m = MMDSLoadTargets::create();
+    m = new MMDSLoadTargets;
     break;
   case MSG_MDS_RESOLVE:
-    m = MMDSResolve::create();
+    m = new MMDSResolve;
     break;
   case MSG_MDS_RESOLVEACK:
-    m = MMDSResolveAck::create();
+    m = new MMDSResolveAck;
     break;
   case MSG_MDS_CACHEREJOIN:
-    m = MMDSCacheRejoin::create();
+    m = new MMDSCacheRejoin;
 	break;
   
   case MSG_MDS_DIRUPDATE:
-    m = MDirUpdate::create();
+    m = new MDirUpdate();
     break;
 
   case MSG_MDS_DISCOVER:
-    m = MDiscover::create();
+    m = new MDiscover();
     break;
   case MSG_MDS_DISCOVERREPLY:
-    m = MDiscoverReply::create();
+    m = new MDiscoverReply();
     break;
 
   case MSG_MDS_FINDINO:
-    m = MMDSFindIno::create();
+    m = new MMDSFindIno;
     break;
   case MSG_MDS_FINDINOREPLY:
-    m = MMDSFindInoReply::create();
+    m = new MMDSFindInoReply;
     break;
 
   case MSG_MDS_OPENINO:
-    m = MMDSOpenIno::create();
+    m = new MMDSOpenIno;
     break;
   case MSG_MDS_OPENINOREPLY:
-    m = MMDSOpenInoReply::create();
-    break;
-
-  case MSG_MDS_SNAPUPDATE:
-    m = MMDSSnapUpdate::create();
+    m = new MMDSOpenInoReply;
     break;
 
   case MSG_MDS_FRAGMENTNOTIFY:
-    m = MMDSFragmentNotify::create();
+    m = new MMDSFragmentNotify;
     break;
 
   case MSG_MDS_FRAGMENTNOTIFYACK:
-    m = MMDSFragmentNotifyAck::create();
+    m = new MMDSFragmentNotifyAck;
     break;
 
   case MSG_MDS_EXPORTDIRDISCOVER:
-    m = MExportDirDiscover::create();
+    m = new MExportDirDiscover();
     break;
   case MSG_MDS_EXPORTDIRDISCOVERACK:
-    m = MExportDirDiscoverAck::create();
+    m = new MExportDirDiscoverAck();
     break;
   case MSG_MDS_EXPORTDIRCANCEL:
-    m = MExportDirCancel::create();
+    m = new MExportDirCancel();
     break;
 
   case MSG_MDS_EXPORTDIR:
-    m = MExportDir::create();
+    m = new MExportDir;
     break;
   case MSG_MDS_EXPORTDIRACK:
-    m = MExportDirAck::create();
+    m = new MExportDirAck;
     break;
   case MSG_MDS_EXPORTDIRFINISH:
-    m = MExportDirFinish::create();
+    m = new MExportDirFinish;
     break;
 
   case MSG_MDS_EXPORTDIRNOTIFY:
-    m = MExportDirNotify::create();
+    m = new MExportDirNotify();
     break;
 
   case MSG_MDS_EXPORTDIRNOTIFYACK:
-    m = MExportDirNotifyAck::create();
+    m = new MExportDirNotifyAck();
     break;
 
   case MSG_MDS_EXPORTDIRPREP:
-    m = MExportDirPrep::create();
+    m = new MExportDirPrep();
     break;
 
   case MSG_MDS_EXPORTDIRPREPACK:
-    m = MExportDirPrepAck::create();
+    m = new MExportDirPrepAck();
     break;
 
   case MSG_MDS_EXPORTCAPS:
-    m = MExportCaps::create();
+    m = new MExportCaps;
     break;
   case MSG_MDS_EXPORTCAPSACK:
-    m = MExportCapsAck::create();
+    m = new MExportCapsAck;
     break;
   case MSG_MDS_GATHERCAPS:
-    m = MGatherCaps::create();
+    m = new MGatherCaps;
     break;
 
 
   case MSG_MDS_DENTRYUNLINK:
-    m = MDentryUnlink::create();
+    m = new MDentryUnlink;
     break;
   case MSG_MDS_DENTRYLINK:
-    m = MDentryLink::create();
+    m = new MDentryLink;
     break;
 
   case MSG_MDS_HEARTBEAT:
-    m = MHeartbeat::create();
+    m = new MHeartbeat();
     break;
 
   case MSG_MDS_CACHEEXPIRE:
-    m = MCacheExpire::create();
+    m = new MCacheExpire();
     break;
 
   case MSG_MDS_TABLE_REQUEST:
-    m = MMDSTableRequest::create();
+    m = new MMDSTableRequest;
     break;
 
 	/*  case MSG_MDS_INODEUPDATE:
-    m = MInodeUpdate::create();
+    m = new MInodeUpdate();
     break;
 	*/
 
   case MSG_MDS_INODEFILECAPS:
-    m = MInodeFileCaps::create();
+    m = new MInodeFileCaps();
     break;
 
   case MSG_MDS_LOCK:
-    m = MLock::create();
+    m = new MLock();
     break;
 
   case MSG_MGR_BEACON:
-    m = MMgrBeacon::create();
+    m = new MMgrBeacon();
     break;
 
   case MSG_MON_MGR_REPORT:
-    m = MMonMgrReport::create();
+    m = new MMonMgrReport();
     break;
 
   case MSG_SERVICE_MAP:
-    m = MServiceMap::create();
+    m = new MServiceMap();
     break;
 
   case MSG_MGR_MAP:
-    m = MMgrMap::create();
+    m = new MMgrMap();
     break;
 
   case MSG_MGR_DIGEST:
-    m = MMgrDigest::create();
+    m = new MMgrDigest();
     break;
 
   case MSG_MGR_OPEN:
-    m = MMgrOpen::create();
-    break;
-
-  case MSG_MGR_CLOSE:
-    m = MMgrClose::create();
+    m = new MMgrOpen();
     break;
 
   case MSG_MGR_REPORT:
-    m = MMgrReport::create();
+    m = new MMgrReport();
     break;
 
   case MSG_MGR_CONFIGURE:
-    m = MMgrConfigure::create();
+    m = new MMgrConfigure();
     break;
 
   case MSG_TIMECHECK:
-    m = MTimeCheck::create();
-    break;
-  case MSG_TIMECHECK2:
-    m = MTimeCheck2::create();
+    m = new MTimeCheck();
     break;
 
   case MSG_MON_HEALTH:
-    m = MMonHealth::create();
+    m = new MMonHealth();
     break;
 
   case MSG_MON_HEALTH_CHECKS:
-    m = MMonHealthChecks::create();
+    m = new MMonHealthChecks();
     break;
 
 #if defined(HAVE_XIO)
   case MSG_DATA_PING:
-    m = MDataPing::create();
+    m = new MDataPing();
     break;
 #endif
     // -- simple messages without payload --
 
   case CEPH_MSG_SHUTDOWN:
-    m = MGenericMessage::create(type);
+    m = new MGenericMessage(type);
     break;
 
   default:
@@ -877,6 +844,7 @@ Message *decode_message(CephContext *cct, int crcflags,
       if (cct->_conf->ms_die_on_bad_msg)
 	ceph_abort();
     }
+    m->put();
     return 0;
   }
 
@@ -895,35 +863,34 @@ Message *decode_message(CephContext *cct, int crcflags,
       lderr(cct) << "failed to decode message of type " << type
 		 << " v" << header.version
 		 << ": " << e.what() << dendl;
-      ldout(cct, ceph::dout::need_dynamic(
-	cct->_conf->ms_dump_corrupt_message_level)) << "dump: \n";
+      ldout(cct, cct->_conf->ms_dump_corrupt_message_level) << "dump: \n";
       m->get_payload().hexdump(*_dout);
       *_dout << dendl;
       if (cct->_conf->ms_die_on_bad_msg)
 	ceph_abort();
     }
+    m->put();
     return 0;
   }
 
   // done!
-  return m.detach();
+  return m;
 }
 
 void Message::encode_trace(bufferlist &bl, uint64_t features) const
 {
-  using ceph::encode;
   auto p = trace.get_info();
   static const blkin_trace_info empty = { 0, 0, 0 };
   if (!p) {
     p = &empty;
   }
-  encode(*p, bl);
+  ::encode(*p, bl);
 }
 
-void Message::decode_trace(bufferlist::const_iterator &p, bool create)
+void Message::decode_trace(bufferlist::iterator &p, bool create)
 {
   blkin_trace_info info = {};
-  decode(info, p);
+  ::decode(info, p);
 
 #ifdef WITH_BLKIN
   if (!connection)
@@ -959,7 +926,7 @@ void encode_message(Message *msg, uint64_t features, bufferlist& payload)
   ceph_msg_footer_old old_footer;
   ceph_msg_footer footer;
   msg->encode(features, MSG_CRC_ALL);
-  encode(msg->get_header(), payload);
+  ::encode(msg->get_header(), payload);
 
   // Here's where we switch to the old footer format.  PLR
 
@@ -968,11 +935,11 @@ void encode_message(Message *msg, uint64_t features, bufferlist& payload)
   old_footer.middle_crc = footer.middle_crc;   
   old_footer.data_crc = footer.data_crc;   
   old_footer.flags = footer.flags;   
-  encode(old_footer, payload);
+  ::encode(old_footer, payload);
 
-  encode(msg->get_payload(), payload);
-  encode(msg->get_middle(), payload);
-  encode(msg->get_data(), payload);
+  ::encode(msg->get_payload(), payload);
+  ::encode(msg->get_middle(), payload);
+  ::encode(msg->get_data(), payload);
 }
 
 // See above for somewhat bogus use of the old message footer.  We switch to the current footer
@@ -980,21 +947,22 @@ void encode_message(Message *msg, uint64_t features, bufferlist& payload)
 // We've slipped in a 0 signature at this point, so any signature checking after this will
 // fail.  PLR
 
-Message *decode_message(CephContext *cct, int crcflags, bufferlist::const_iterator& p)
+Message *decode_message(CephContext *cct, int crcflags, bufferlist::iterator& p)
 {
   ceph_msg_header h;
   ceph_msg_footer_old fo;
   ceph_msg_footer f;
   bufferlist fr, mi, da;
-  decode(h, p);
-  decode(fo, p);
+  ::decode(h, p);
+  ::decode(fo, p);
   f.front_crc = fo.front_crc;
   f.middle_crc = fo.middle_crc;
   f.data_crc = fo.data_crc;
   f.flags = fo.flags;
   f.sig = 0;
-  decode(fr, p);
-  decode(mi, p);
-  decode(da, p);
+  ::decode(fr, p);
+  ::decode(mi, p);
+  ::decode(da, p);
   return decode_message(cct, crcflags, h, f, fr, mi, da, nullptr);
 }
+

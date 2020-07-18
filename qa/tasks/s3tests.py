@@ -80,9 +80,6 @@ def _config_user(s3tests_conf, section, user):
     s3tests_conf[section].setdefault('display_name', 'Mr. {user}'.format(user=user))
     s3tests_conf[section].setdefault('access_key', ''.join(random.choice(string.uppercase) for i in xrange(20)))
     s3tests_conf[section].setdefault('secret_key', base64.b64encode(os.urandom(40)))
-    s3tests_conf[section].setdefault('totp_serial', ''.join(random.choice(string.digits) for i in xrange(10)))
-    s3tests_conf[section].setdefault('totp_seed', base64.b32encode(os.urandom(40)))
-    s3tests_conf[section].setdefault('totp_seconds', '5')
 
 
 @contextlib.contextmanager
@@ -116,23 +113,6 @@ def create_users(ctx, config):
                     '--access-key', s3tests_conf[section]['access_key'],
                     '--secret', s3tests_conf[section]['secret_key'],
                     '--email', s3tests_conf[section]['email'],
-                    '--cluster', cluster_name,
-                ],
-            )
-            ctx.cluster.only(client).run(
-                args=[
-                    'adjust-ulimits',
-                    'ceph-coverage',
-                    '{tdir}/archive/coverage'.format(tdir=testdir),
-                    'radosgw-admin',
-                    '-n', client_with_id,
-                    'mfa', 'create',
-                    '--uid', s3tests_conf[section]['user_id'],
-                    '--totp-serial', s3tests_conf[section]['totp_serial'],
-                    '--totp-seed', s3tests_conf[section]['totp_seed'],
-                    '--totp-seconds', s3tests_conf[section]['totp_seconds'],
-                    '--totp-window', '8',
-                    '--totp-seed-type', 'base32',
                     '--cluster', cluster_name,
                 ],
             )
@@ -243,19 +223,9 @@ def run_tests(ctx, config):
     # civetweb > 1.8 && beast parsers are strict on rfc2616
     attrs = ["!fails_on_rgw", "!lifecycle_expiration", "!fails_strict_rfc2616"]
     for client, client_config in config.iteritems():
-        (remote,) = ctx.cluster.only(client).remotes.keys()
         args = [
             'S3TEST_CONF={tdir}/archive/s3-tests.{client}.conf'.format(tdir=testdir, client=client),
-            'BOTO_CONFIG={tdir}/boto.cfg'.format(tdir=testdir)
-            ]
-        # the 'requests' library comes with its own ca bundle to verify ssl
-        # certificates - override that to use the system's ca bundle, which
-        # is where the ssl task installed this certificate
-        if remote.os.package_type == 'deb':
-            args += ['REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt']
-        else:
-            args += ['REQUESTS_CA_BUNDLE=/etc/pki/tls/certs/ca-bundle.crt']
-        args += [
+            'BOTO_CONFIG={tdir}/boto.cfg'.format(tdir=testdir),
             '{tdir}/s3-tests/virtualenv/bin/nosetests'.format(tdir=testdir),
             '-w',
             '{tdir}/s3-tests'.format(tdir=testdir),
@@ -265,7 +235,7 @@ def run_tests(ctx, config):
         if client_config is not None and 'extra_args' in client_config:
             args.extend(client_config['extra_args'])
 
-        remote.run(
+        ctx.cluster.only(client).run(
             args=args,
             label="s3 tests against rgw"
             )
@@ -332,9 +302,9 @@ def task(ctx, config):
         tasks:
         - ceph:
         - rgw: [client.0]
-        - s3tests:
+        - s3tests: 
             client.0:
-              force-branch: ceph-nautilus
+              force-branch: ceph-luminous
 
     To run against a server on client.1 and increase the boto timeout to 10m::
 
@@ -343,7 +313,7 @@ def task(ctx, config):
         - rgw: [client.1]
         - s3tests:
             client.0:
-              force-branch: ceph-nautilus
+              force-branch: ceph-luminous
               rgw_server: client.1
               idle_timeout: 600
 
@@ -354,13 +324,12 @@ def task(ctx, config):
         - rgw: [client.0]
         - s3tests:
             client.0:
-              force-branch: ceph-nautilus
+              force-branch: ceph-luminous
               extra_args: ['test_s3:test_object_acl_grand_public_read']
             client.1:
-              force-branch: ceph-nautilus
+              force-branch: ceph-luminous
               extra_args: ['--exclude', 'test_100_continue']
     """
-    assert hasattr(ctx, 'rgw'), 's3tests must run after the rgw task'
     assert config is None or isinstance(config, list) \
         or isinstance(config, dict), \
         "task s3tests only supports a list or dictionary for configuration"
@@ -383,16 +352,13 @@ def task(ctx, config):
 
     s3tests_conf = {}
     for client in clients:
-        endpoint = ctx.rgw.role_endpoints.get(client)
-        assert endpoint, 's3tests: no rgw endpoint for {}'.format(client)
-
         s3tests_conf[client] = ConfigObj(
             indent_type='',
             infile={
                 'DEFAULT':
                     {
-                    'port'      : endpoint.port,
-                    'is_secure' : endpoint.cert is not None,
+                    'port'      : 7280,
+                    'is_secure' : 'no',
                     'api_name'  : 'default',
                     },
                 'fixtures' : {},

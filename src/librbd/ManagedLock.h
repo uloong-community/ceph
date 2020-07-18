@@ -71,59 +71,59 @@ protected:
   mutable Mutex m_lock;
 
   inline void set_state_uninitialized() {
-    ceph_assert(m_lock.is_locked());
-    ceph_assert(m_state == STATE_UNLOCKED);
+    assert(m_lock.is_locked());
+    assert(m_state == STATE_UNLOCKED);
     m_state = STATE_UNINITIALIZED;
   }
   inline void set_state_initializing() {
-    ceph_assert(m_lock.is_locked());
-    ceph_assert(m_state == STATE_UNINITIALIZED);
+    assert(m_lock.is_locked());
+    assert(m_state == STATE_UNINITIALIZED);
     m_state = STATE_INITIALIZING;
   }
   inline void set_state_unlocked() {
-    ceph_assert(m_lock.is_locked());
-    ceph_assert(m_state == STATE_INITIALIZING || m_state == STATE_RELEASING);
+    assert(m_lock.is_locked());
+    assert(m_state == STATE_INITIALIZING || m_state == STATE_RELEASING);
     m_state = STATE_UNLOCKED;
   }
   inline void set_state_waiting_for_lock() {
-    ceph_assert(m_lock.is_locked());
-    ceph_assert(m_state == STATE_ACQUIRING);
+    assert(m_lock.is_locked());
+    assert(m_state == STATE_ACQUIRING);
     m_state = STATE_WAITING_FOR_LOCK;
   }
   inline void set_state_post_acquiring() {
-    ceph_assert(m_lock.is_locked());
-    ceph_assert(m_state == STATE_ACQUIRING);
+    assert(m_lock.is_locked());
+    assert(m_state == STATE_ACQUIRING);
     m_state = STATE_POST_ACQUIRING;
   }
 
   bool is_state_shutdown() const;
   inline bool is_state_acquiring() const {
-    ceph_assert(m_lock.is_locked());
+    assert(m_lock.is_locked());
     return m_state == STATE_ACQUIRING;
   }
   inline bool is_state_post_acquiring() const {
-    ceph_assert(m_lock.is_locked());
+    assert(m_lock.is_locked());
     return m_state == STATE_POST_ACQUIRING;
   }
   inline bool is_state_releasing() const {
-    ceph_assert(m_lock.is_locked());
+    assert(m_lock.is_locked());
     return m_state == STATE_RELEASING;
   }
   inline bool is_state_pre_releasing() const {
-    ceph_assert(m_lock.is_locked());
+    assert(m_lock.is_locked());
     return m_state == STATE_PRE_RELEASING;
   }
   inline bool is_state_locked() const {
-    ceph_assert(m_lock.is_locked());
+    assert(m_lock.is_locked());
     return m_state == STATE_LOCKED;
   }
   inline bool is_state_waiting_for_lock() const {
-    ceph_assert(m_lock.is_locked());
+    assert(m_lock.is_locked());
     return m_state == STATE_WAITING_FOR_LOCK;
   }
 
   inline bool is_action_acquire_lock() const {
-    ceph_assert(m_lock.is_locked());
+    assert(m_lock.is_locked());
     return get_active_action() == ACTION_ACQUIRE_LOCK;
   }
 

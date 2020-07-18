@@ -14,7 +14,6 @@
 #include <boost/container/detail/config_begin.hpp>
 #include "check_equal_containers.hpp"
 #include "print_container.hpp"
-#include "movable_int.hpp"
 #include <boost/move/utility_core.hpp>
 #include <boost/move/iterator.hpp>
 #include <boost/move/make_unique.hpp>
@@ -31,11 +30,11 @@ namespace container {
 namespace test{
 
 template<class C>
-void set_test_rebalanceable(C &, boost::container::dtl::false_type)
+void set_test_rebalanceable(C &, boost::container::container_detail::false_type)
 {}
 
 template<class C>
-void set_test_rebalanceable(C &c, boost::container::dtl::true_type)
+void set_test_rebalanceable(C &c, boost::container::container_detail::true_type)
 {
    c.rebalance();
 }
@@ -44,7 +43,7 @@ template<class MyBoostSet
         ,class MyStdSet
         ,class MyBoostMultiSet
         ,class MyStdMultiSet>
-int set_test_copyable(boost::container::dtl::false_type)
+int set_test_copyable(boost::container::container_detail::false_type)
 {  return 0; }
 
 const int MaxElem = 50;
@@ -53,7 +52,7 @@ template<class MyBoostSet
         ,class MyStdSet
         ,class MyBoostMultiSet
         ,class MyStdMultiSet>
-int set_test_copyable(boost::container::dtl::true_type)
+int set_test_copyable(boost::container::container_detail::true_type)
 {
    typedef typename MyBoostSet::value_type IntType;
 
@@ -389,12 +388,12 @@ int set_test ()
 
       boostset.insert(boost::make_move_iterator(&aux_vect[0]), boost::make_move_iterator(&aux_vect[0] + 50));
       stdset.insert(&aux_vect2[0], &aux_vect2[0] + 50);
-      if(!CheckEqualContainers(boostset, stdset)){
-         std::cout << "Error in boostset.insert(boost::make_move_iterator(&aux_vect3[0])..." << std::endl;
-         return 1;
-      }
       boostmultiset.insert(boost::make_move_iterator(&aux_vect3[0]), boost::make_move_iterator(aux_vect3 + 50));
       stdmultiset.insert(&aux_vect2[0], &aux_vect2[0] + 50);
+      if(!CheckEqualContainers(boostset, stdset)){
+         std::cout << "Error in boostset.insert(boost::make_move_iterator(&aux_vect[0])..." << std::endl;
+         return 1;
+      }
       if(!CheckEqualContainers(boostmultiset, stdmultiset)){
          std::cout << "Error in boostmultiset.insert(boost::make_move_iterator(&aux_vect3[0]), ..." << std::endl;
          return 1;
@@ -448,14 +447,14 @@ int set_test ()
       boostset.insert(boost::make_move_iterator(&aux_vect3[0]), boost::make_move_iterator(&aux_vect3[0] + 50));
       stdset.insert(&aux_vect2[0], &aux_vect2[0] + 50);
       stdset.insert(&aux_vect2[0], &aux_vect2[0] + 50);
-      if(!CheckEqualContainers(boostset, stdset)){
-         std::cout << "Error in boostset.insert(boost::make_move_iterator(&aux_vect3[0])..." << std::endl;
-         return 1;
-      }
       boostmultiset.insert(boost::make_move_iterator(&aux_vect4[0]), boost::make_move_iterator(&aux_vect4[0] + 50));
       boostmultiset.insert(boost::make_move_iterator(&aux_vect5[0]), boost::make_move_iterator(&aux_vect5[0] + 50));
       stdmultiset.insert(&aux_vect2[0], &aux_vect2[0] + 50);
       stdmultiset.insert(&aux_vect2[0], &aux_vect2[0] + 50);
+      if(!CheckEqualContainers(boostset, stdset)){
+         std::cout << "Error in boostset.insert(boost::make_move_iterator(&aux_vect3[0])..." << std::endl;
+         return 1;
+      }
       if(!CheckEqualContainers(boostmultiset, stdmultiset)){
          std::cout << "Error in boostmultiset.insert(boost::make_move_iterator(&aux_vect5[0])..." << std::endl;
          return 1;
@@ -463,12 +462,12 @@ int set_test ()
 
       boostset.erase(*boostset.begin());
       stdset.erase(*stdset.begin());
+      boostmultiset.erase(*boostmultiset.begin());
+      stdmultiset.erase(*stdmultiset.begin());
       if(!CheckEqualContainers(boostset, stdset)){
          std::cout << "Error in boostset.erase(*boostset.begin())" << std::endl;
          return 1;
       }
-      boostmultiset.erase(*boostmultiset.begin());
-      stdmultiset.erase(*stdmultiset.begin());
       if(!CheckEqualContainers(boostmultiset, stdmultiset)){
          std::cout << "Error in boostmultiset.erase(*boostmultiset.begin())" << std::endl;
          return 1;
@@ -565,13 +564,13 @@ int set_test ()
             return 1;
          }
          set_test_rebalanceable(boostset
-            , dtl::bool_<has_member_function_callable_with_rebalance<MyBoostSet>::value>());
+            , container_detail::bool_<has_member_function_callable_with_rebalance<MyBoostSet>::value>());
          if(!CheckEqualContainers(boostset, stdset)){
             std::cout << "Error in boostset.rebalance()" << std::endl;
             return 1;
          }
          set_test_rebalanceable(boostmultiset
-            , dtl::bool_<has_member_function_callable_with_rebalance<MyBoostMultiSet>::value>());
+            , container_detail::bool_<has_member_function_callable_with_rebalance<MyBoostMultiSet>::value>());
          if(!CheckEqualContainers(boostmultiset, stdmultiset)){
             std::cout << "Error in boostmultiset.rebalance()" << std::endl;
             return 1;
@@ -581,20 +580,11 @@ int set_test ()
 
    //Compare count with std containers
    for(int i = 0; i < MaxElem; ++i){
-      IntType k(i);
-      if(boostset.count(k) != stdset.count(i)){
+      IntType count_me(i);
+      if(boostset.count(count_me) != stdset.count(i)){
          return -1;
       }
-
-      if(boostset.contains(k) != (stdset.find(i) != stdset.end())){
-         return -1;
-      }
-
-      if(boostmultiset.count(k) != stdmultiset.count(i)){
-         return -1;
-      }
-
-      if(boostmultiset.contains(k) != (stdmultiset.find(i) != stdmultiset.end())){
+      if(boostmultiset.count(count_me) != stdmultiset.count(i)){
          return -1;
       }
    }
@@ -804,7 +794,7 @@ int set_test ()
    }
 
    if(set_test_copyable<MyBoostSet, MyStdSet, MyBoostMultiSet, MyStdMultiSet>
-      (dtl::bool_<boost::container::test::is_copyable<IntType>::value>())){
+      (container_detail::bool_<boost::container::test::is_copyable<IntType>::value>())){
       return 1;
    }
 

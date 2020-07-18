@@ -25,7 +25,7 @@
 namespace bp = boost::process;
 
 
-BOOST_AUTO_TEST_CASE(close_stderr)
+BOOST_AUTO_TEST_CASE(closed)
 {
     using boost::unit_test::framework::master_test_suite;
 

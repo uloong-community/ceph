@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2016-2019 Vinnie Falco (vinnie dot falco at gmail dot com)
+// Copyright (c) 2016-2017 Vinnie Falco (vinnie dot falco at gmail dot com)
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -16,7 +16,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <initializer_list>
-#include <iosfwd>
+#include <iterator>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -34,7 +35,7 @@ namespace beast {
 
     @note The stored string is always null-terminated.
 
-    @see to_static_string 
+    @see @ref to_static_string 
 */
 template<
     std::size_t N,
@@ -170,7 +171,10 @@ public:
 
     /// Assign from null-terminated string.
     static_string&
-    operator=(CharT const* s);
+    operator=(CharT const* s)
+    {
+        return assign(s);
+    }
 
     /// Assign from single character.
     static_string&
@@ -828,27 +832,28 @@ private:
 template<std::size_t N, std::size_t M, class CharT, class Traits>
 void
 operator+(
-    static_string<N, CharT, Traits>const&,
-    static_string<M, CharT, Traits>const&) = delete;
+    static_string<N, CharT, Traits>const& lhs,
+    static_string<M, CharT, Traits>const& rhs) = delete;
 
 template<std::size_t N, class CharT, class Traits>
 void
-operator+(CharT const*,
-    static_string<N, CharT, Traits>const&) = delete;
+operator+(CharT const* lhs,
+    static_string<N, CharT, Traits>const& rhs) = delete;
 
 template<std::size_t N, class CharT, class Traits>
 void
-operator+(CharT,
-    static_string<N, CharT, Traits> const&) = delete;
+operator+(CharT lhs,
+    static_string<N, CharT, Traits> const& rhs) = delete;
 
 template<std::size_t N, class CharT, class Traits>
 void
-operator+(static_string<N, CharT, Traits> const&,
-    CharT const*) = delete;
+operator+(static_string<N, CharT, Traits> const& lhs,
+    CharT const* rhs) = delete;
 
 template<std::size_t N, class CharT, class Traits>
 void
-operator+(static_string<N, CharT, Traits> const&, CharT) = delete;
+operator+(static_string<N, CharT, Traits> const& lhs,
+    CharT rhs) = delete;
 
 //
 // Non-member functions
@@ -1095,19 +1100,13 @@ operator<<(std::basic_ostream<CharT, Traits>& os,
     maximum size large enough to hold the longest possible decimal
     representation of any integer of the given type.
 */
-template<
-    class Integer
-#ifndef BOOST_BEAST_DOXYGEN
-    ,class = typename std::enable_if<
-        std::is_integral<Integer>::value>::type
-#endif
->
+template<class Integer>
 static_string<detail::max_digits(sizeof(Integer))>
 to_static_string(Integer x);
 
 } // beast
 } // boost
 
-#include <boost/beast/core/impl/static_string.hpp>
+#include <boost/beast/core/impl/static_string.ipp>
 
 #endif

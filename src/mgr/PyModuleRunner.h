@@ -18,20 +18,23 @@
 #include "common/LogClient.h"
 #include "mgr/Gil.h"
 
-#include "PyModule.h"
-
 /**
  * Implement the pattern of calling serve() on a module in a thread,
  * until shutdown() is called.
  */
 class PyModuleRunner
 {
-public:
-  // Info about the module we're going to run
-  PyModuleRef py_module;
-
 protected:
-  // Populated by descendent class
+  const std::string module_name;
+
+  // Passed in by whoever loaded our python module and looked up
+  // the symbols in it.
+  PyObject *pClass = nullptr;
+
+  // Passed in by whoever created our subinterpreter for us
+  SafeThreadState pMyThreadState = nullptr;
+
+  // Populated when we construct our instance of pClass in load()
   PyObject *pClassInstance = nullptr;
 
   LogChannelRef clog;
@@ -41,44 +44,38 @@ protected:
     PyModuleRunner *mod;
 
   public:
-    explicit PyModuleRunnerThread(PyModuleRunner *mod_)
+    PyModuleRunnerThread(PyModuleRunner *mod_)
       : mod(mod_) {}
 
     void *entry() override;
   };
-
-  std::string thread_name;
 
 public:
   int serve();
   void shutdown();
   void log(int level, const std::string &record);
 
-  const char *get_thread_name() const
-  {
-    return thread_name.c_str();
-  }
-
   PyModuleRunner(
-      const PyModuleRef &py_module_,
+      const std::string &module_name_,
+      PyObject *pClass_,
+      const SafeThreadState &pMyThreadState_,
       LogChannelRef clog_)
     : 
-      py_module(py_module_),
+      module_name(module_name_),
+      pClass(pClass_), pMyThreadState(pMyThreadState_),
       clog(clog_),
       thread(this)
   {
-    // Shortened name for use as thread name, because thread names
-    // required to be <16 chars
-    thread_name = py_module->get_name().substr(0, 15);
-
-    ceph_assert(py_module != nullptr);
+    assert(pClass != nullptr);
+    assert(pMyThreadState.ts != nullptr);
+    assert(!module_name.empty());
   }
 
   ~PyModuleRunner();
 
   PyModuleRunnerThread thread;
 
-  std::string const &get_name() const { return py_module->get_name(); }
+  std::string const &get_name() const { return module_name; }
 };
 
 

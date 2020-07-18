@@ -11,9 +11,9 @@
         auth debug = true
 
 	ms die on old message = true
-	ms die on bug = true
 
 	mon pg warn min per osd = 1
+	mon pg warn max per osd = 10000   # <= luminous
 	mon max pg per osd = 10000        # >= luminous
 	mon pg warn max object skew = 0
 
@@ -26,7 +26,6 @@
 	mon warn on no sortbitwise = false
 	mon warn on osd down out interval zero = false
 	mon warn on too few osds = false
-	mon_warn_on_pool_pg_num_not_power_of_two = false
 
         osd pool default erasure code profile = "plugin=jerasure technique=reed_sol_van k=2 m=1 ruleset-failure-domain=osd crush-failure-domain=osd"
 
@@ -36,9 +35,6 @@
 
 	mon cluster log file level = debug
 	debug asserts on shutdown = true
-
-	# we see this fail in qa on *nautilus*; bump up retries
-	mon_client_directed_command_retry = 4
 
 [osd]
         osd journal size = 100
@@ -82,7 +78,7 @@
 	debug paxos = 20
 	debug auth = 20
 	mon data avail warn = 5
-	mon mgr mkfs grace = 240
+	mon mgr mkfs grace = 120
 	mon reweight min pgs per osd = 4
 	mon osd reporter subtree level = osd
 	mon osd prime pg temp = true

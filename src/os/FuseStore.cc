@@ -16,7 +16,7 @@
 #include <fcntl.h>           /* Definition of AT_* constants */
 #include <sys/stat.h>
 
-#if defined(__APPLE__) || defined(__FreeBSD__)
+#if defined(DARWIN) || defined(__FreeBSD__)
 #include <sys/param.h>
 #include <sys/mount.h>
 #endif
@@ -250,8 +250,6 @@ static int os_getattr(const char *path, struct stat *stbuf)
   stbuf->st_gid = 0;
   stbuf->st_mode = S_IFREG | 0700;
 
-  auto ch = fs->store->open_collection(cid);
-
   switch (t) {
   case FN_OBJECT_OMAP:
   case FN_OBJECT_ATTR:
@@ -262,10 +260,7 @@ static int os_getattr(const char *path, struct stat *stbuf)
     {
       spg_t pgid;
       if (cid.is_pg(&pgid)) {
-	if (!ch) {
-	  return -ENOENT;
-	}
-	int bits = fs->store->collection_bits(ch);
+	int bits = fs->store->collection_bits(cid);
 	if (bits >= 0 && !oid.match(bits, pgid.ps())) {
 	  // sorry, not part of this PG
 	  return -ENOENT;
@@ -279,7 +274,7 @@ static int os_getattr(const char *path, struct stat *stbuf)
   case FN_OBJECT_OMAP:
   case FN_OBJECT_ATTR:
   case FN_OBJECT:
-    if (!fs->store->exists(ch, oid))
+    if (!fs->store->exists(cid, oid))
       return -ENOENT;
     // fall-thru
   case FN_ALL:
@@ -298,15 +293,15 @@ static int os_getattr(const char *path, struct stat *stbuf)
     break;
 
   case FN_OBJECT_HASH:
-    if (!fs->store->exists(ch, oid))
+    if (!fs->store->exists(cid, oid))
       return -ENOENT;
     stbuf->st_size = 9;
     return 0;
 
   case FN_HASH_END:
-    if (!ch)
+    if (!fs->store->collection_exists(cid))
       return -ENOENT;
-    if (fs->store->collection_bits(ch) < 0)
+    if (fs->store->collection_bits(cid) < 0)
       return -ENOENT;
     // fall-thru
   case FN_HASH_START:
@@ -315,12 +310,12 @@ static int os_getattr(const char *path, struct stat *stbuf)
 
   case FN_HASH_BITS:
     {
-      if (!ch)
+      if (!fs->store->collection_exists(cid))
 	return -ENOENT;
-      int bits = fs->store->collection_bits(ch);
+      int bits = fs->store->collection_bits(cid);
       if (bits < 0)
 	return -ENOENT;
-      char buf[12];
+      char buf[8];
       snprintf(buf, sizeof(buf), "%d\n", bits);
       stbuf->st_size = strlen(buf);
     }
@@ -328,9 +323,9 @@ static int os_getattr(const char *path, struct stat *stbuf)
 
   case FN_OBJECT_DATA:
     {
-      if (!fs->store->exists(ch, oid))
+      if (!fs->store->exists(cid, oid))
 	return -ENOENT;
-      int r = fs->store->stat(ch, oid, stbuf);
+      int r = fs->store->stat(cid, oid, stbuf);
       if (r < 0)
 	return r;
     }
@@ -338,22 +333,22 @@ static int os_getattr(const char *path, struct stat *stbuf)
 
   case FN_OBJECT_OMAP_HEADER:
     {
-      if (!fs->store->exists(ch, oid))
+      if (!fs->store->exists(cid, oid))
 	return -ENOENT;
       bufferlist bl;
-      fs->store->omap_get_header(ch, oid, &bl);
+      fs->store->omap_get_header(cid, oid, &bl);
       stbuf->st_size = bl.length();
     }
     break;
 
   case FN_OBJECT_OMAP_VAL:
     {
-      if (!fs->store->exists(ch, oid))
+      if (!fs->store->exists(cid, oid))
 	return -ENOENT;
       set<string> k;
       k.insert(key);
       map<string,bufferlist> v;
-      fs->store->omap_get_values(ch, oid, k, &v);
+      fs->store->omap_get_values(cid, oid, k, &v);
       if (!v.count(key)) {
 	return -ENOENT;
       }
@@ -363,10 +358,10 @@ static int os_getattr(const char *path, struct stat *stbuf)
 
   case FN_OBJECT_ATTR_VAL:
     {
-      if (!fs->store->exists(ch, oid))
+      if (!fs->store->exists(cid, oid))
 	return -ENOENT;
       bufferptr v;
-      int r = fs->store->getattr(ch, oid, key.c_str(), v);
+      int r = fs->store->getattr(cid, oid, key.c_str(), v);
       if (r == -ENODATA)
 	r = -ENOENT;
       if (r < 0)
@@ -403,8 +398,6 @@ static int os_readdir(const char *path,
 
   std::lock_guard<std::mutex> l(fs->lock);
 
-  auto ch = fs->store->open_collection(cid);
-
   // we can't shift 32 bits or else off_t will go negative
   const int hash_shift = 31;
 
@@ -424,11 +417,8 @@ static int os_readdir(const char *path,
 
   case FN_COLLECTION:
     {
-      if (!ch) {
-	return -ENOENT;
-      }
       filler(buf, "bitwise_hash_start", NULL, 0);
-      if (fs->store->collection_bits(ch) >= 0) {
+      if (fs->store->collection_bits(cid) >= 0) {
 	filler(buf, "bitwise_hash_end", NULL, 0);
 	filler(buf, "bitwise_hash_bits", NULL, 0);
       }
@@ -436,7 +426,7 @@ static int os_readdir(const char *path,
       filler(buf, "by_bitwise_hash", NULL, 0);
       spg_t pgid;
       if (cid.is_pg(&pgid) &&
-	  fs->store->exists(ch, pgid.make_pgmeta_oid())) {
+	  fs->store->exists(cid, pgid.make_pgmeta_oid())) {
 	filler(buf, "pgmeta", NULL, 0);
       }
     }
@@ -486,7 +476,7 @@ static int os_readdir(const char *path,
       while (true) {
 	vector<ghobject_t> ls;
 	int r = fs->store->collection_list(
-	  ch, next, last, 1000, &ls, &next);
+	  cid, next, last, 1000, &ls, &next);
 	if (r < 0)
 	  return r;
 	for (auto p : ls) {
@@ -518,7 +508,7 @@ static int os_readdir(const char *path,
   case FN_OBJECT_OMAP:
     {
       set<string> keys;
-      fs->store->omap_get_keys(ch, oid, &keys);
+      fs->store->omap_get_keys(cid, oid, &keys);
       unsigned skip = offset;
       for (auto k : keys) {
 	if (skip) {
@@ -536,7 +526,7 @@ static int os_readdir(const char *path,
   case FN_OBJECT_ATTR:
     {
       map<string,bufferptr> aset;
-      fs->store->getattrs(ch, oid, aset);
+      fs->store->getattrs(cid, oid, aset);
       unsigned skip = offset;
       for (auto a : aset) {
 	if (skip) {
@@ -570,8 +560,6 @@ static int os_open(const char *path, struct fuse_file_info *fi)
 
   std::lock_guard<std::mutex> l(fs->lock);
 
-  auto ch = fs->store->open_collection(cid);
-
   bufferlist *pbl = 0;
   switch (t) {
   case FN_TYPE:
@@ -598,13 +586,10 @@ static int os_open(const char *path, struct fuse_file_info *fi)
 
   case FN_HASH_END:
     {
-      if (!ch) {
-	return -ENOENT;
-      }
       spg_t pgid;
       unsigned long h;
       if (cid.is_pg(&pgid)) {
-	int hash_bits = fs->store->collection_bits(ch);
+	int hash_bits = fs->store->collection_bits(cid);
 	if (hash_bits >= 0) {
 	  uint64_t rev_start = hobject_t::_reverse_bits(pgid.ps());
 	  uint64_t rev_end = (rev_start | (0xffffffff >> hash_bits));
@@ -624,13 +609,10 @@ static int os_open(const char *path, struct fuse_file_info *fi)
 
   case FN_HASH_BITS:
     {
-      if (!ch) {
-	return -ENOENT;
-      }
-      int r = fs->store->collection_bits(ch);
+      int r = fs->store->collection_bits(cid);
       if (r < 0)
         return r;
-      char buf[12];
+      char buf[8];
       snprintf(buf, sizeof(buf), "%d\n", r);
       pbl = new bufferlist;
       pbl->append(buf);
@@ -652,7 +634,7 @@ static int os_open(const char *path, struct fuse_file_info *fi)
       int r = fs->open_file(
 	path, fi,
 	[&](bufferlist *pbl) {
-	  return fs->store->read(ch, oid, 0, 0, *pbl);
+	  return fs->store->read(cid, oid, 0, 0, *pbl);
 	});
       if (r < 0) {
         return r;
@@ -666,7 +648,7 @@ static int os_open(const char *path, struct fuse_file_info *fi)
 	path, fi,
 	[&](bufferlist *pbl) {
 	  bufferptr bp;
-	  int r = fs->store->getattr(ch, oid, key.c_str(), bp);
+	  int r = fs->store->getattr(cid, oid, key.c_str(), bp);
 	  if (r < 0)
 	    return r;
 	  pbl->append(bp);
@@ -685,7 +667,7 @@ static int os_open(const char *path, struct fuse_file_info *fi)
 	  set<string> k;
 	  k.insert(key);
 	  map<string,bufferlist> v;
-	  int r = fs->store->omap_get_values(ch, oid, k, &v);
+	  int r = fs->store->omap_get_values(cid, oid, k, &v);
 	  if (r < 0)
 	    return r;
 	  *pbl = v[key];
@@ -701,7 +683,7 @@ static int os_open(const char *path, struct fuse_file_info *fi)
       int r = fs->open_file(
 	path, fi,
 	[&](bufferlist *pbl) {
-	  return fs->store->omap_get_header(ch, oid, pbl);
+	  return fs->store->omap_get_header(cid, oid, pbl);
 	});
       if (r < 0)
        return r;
@@ -733,26 +715,19 @@ static int os_mkdir(const char *path, mode_t mode)
 
   std::lock_guard<std::mutex> l(fs->lock);
 
-  ObjectStore::CollectionHandle ch;
-
   ObjectStore::Transaction t;
   switch (f) {
   case FN_OBJECT:
     {
-      ch = fs->store->open_collection(cid);
-      if (!ch) {
-	return -ENOENT;
-      }
       spg_t pgid;
       if (cid.is_pg(&pgid)) {
-	int bits = fs->store->collection_bits(ch);
+	int bits = fs->store->collection_bits(cid);
 	if (bits >= 0 && !oid.match(bits, pgid.ps())) {
 	  // sorry, not part of this PG
 	  return -EINVAL;
 	}
       }
       t.touch(cid, oid);
-      ch = fs->store->open_collection(cid);
     }
     break;
 
@@ -767,7 +742,6 @@ static int os_mkdir(const char *path, mode_t mode)
       mode = 0;
     }
     t.create_collection(cid, mode);
-    ch = fs->store->create_new_collection(cid);
     break;
 
   default:
@@ -775,7 +749,12 @@ static int os_mkdir(const char *path, mode_t mode)
   }
 
   if (!t.empty()) {
-    fs->store->queue_transaction(ch, std::move(t));
+    ceph::shared_ptr<ObjectStore::Sequencer> osr(
+      new ObjectStore::Sequencer("fuse"));
+    fs->store->apply_transaction(&*osr, std::move(t));
+    C_SaferCond waiter;
+    if (!osr->flush_commit(&waiter))
+      waiter.wait();
   }
 
   return 0;
@@ -805,15 +784,13 @@ static int os_create(const char *path, mode_t mode, struct fuse_file_info *fi)
 
   std::lock_guard<std::mutex> l(fs->lock);
 
-  ObjectStore::CollectionHandle ch = fs->store->open_collection(cid);
-
   ObjectStore::Transaction t;
   bufferlist *pbl = 0;
   switch (f) {
   case FN_OBJECT_DATA:
     {
       pbl = new bufferlist;
-      fs->store->read(ch, oid, 0, 0, *pbl);
+      fs->store->read(cid, oid, 0, 0, *pbl);
     }
     break;
 
@@ -821,7 +798,7 @@ static int os_create(const char *path, mode_t mode, struct fuse_file_info *fi)
     {
       pbl = new bufferlist;
       bufferptr bp;
-      int r = fs->store->getattr(ch, oid, key.c_str(), bp);
+      int r = fs->store->getattr(cid, oid, key.c_str(), bp);
       if (r == -ENODATA) {
 	bufferlist empty;
 	t.setattr(cid, oid, key.c_str(), empty);
@@ -836,7 +813,7 @@ static int os_create(const char *path, mode_t mode, struct fuse_file_info *fi)
       set<string> k;
       k.insert(key);
       map<string,bufferlist> v;
-      fs->store->omap_get_values(ch, oid, k, &v);
+      fs->store->omap_get_values(cid, oid, k, &v);
       if (v.count(key) == 0) {
 	map<string,bufferlist> aset;
 	aset[key] = bufferlist();
@@ -849,7 +826,12 @@ static int os_create(const char *path, mode_t mode, struct fuse_file_info *fi)
   }
 
   if (!t.empty()) {
-    fs->store->queue_transaction(ch, std::move(t));
+    ceph::shared_ptr<ObjectStore::Sequencer> osr(
+      new ObjectStore::Sequencer("fuse"));
+    fs->store->apply_transaction(&*osr, std::move(t));
+    C_SaferCond waiter;
+    if (!osr->flush_commit(&waiter))
+      waiter.wait();
   }
 
   if (pbl) {
@@ -952,8 +934,6 @@ int os_flush(const char *path, struct fuse_file_info *fi)
   if (!o->dirty)
     return 0;
 
-  ObjectStore::CollectionHandle ch = fs->store->open_collection(cid);
-
   ObjectStore::Transaction t;
 
   switch (f) {
@@ -981,7 +961,12 @@ int os_flush(const char *path, struct fuse_file_info *fi)
     return 0;
   }
 
-  fs->store->queue_transaction(ch, std::move(t));
+  ceph::shared_ptr<ObjectStore::Sequencer> osr(
+    new ObjectStore::Sequencer("fuse"));
+  fs->store->apply_transaction(&*osr, std::move(t));
+  C_SaferCond waiter;
+  if (!osr->flush_commit(&waiter))
+    waiter.wait();
 
   return 0;
 }
@@ -1002,7 +987,6 @@ static int os_unlink(const char *path)
 
   std::lock_guard<std::mutex> l(fs->lock);
 
-  ObjectStore::CollectionHandle ch = fs->store->open_collection(cid);
   ObjectStore::Transaction t;
 
   switch (f) {
@@ -1032,7 +1016,7 @@ static int os_unlink(const char *path)
   case FN_COLLECTION:
     {
       bool empty;
-      int r = fs->store->collection_empty(ch, &empty);
+      int r = fs->store->collection_empty(cid, &empty);
       if (r < 0)
         return r;
       if (!empty)
@@ -1049,7 +1033,12 @@ static int os_unlink(const char *path)
     return -EPERM;
   }
 
-  fs->store->queue_transaction(ch, std::move(t));
+  ceph::shared_ptr<ObjectStore::Sequencer> osr(
+    new ObjectStore::Sequencer("fuse"));
+  fs->store->apply_transaction(&*osr, std::move(t));
+  C_SaferCond waiter;
+  if (!osr->flush_commit(&waiter))
+    waiter.wait();
 
   return 0;
 }
@@ -1089,10 +1078,14 @@ static int os_truncate(const char *path, off_t size)
     }
   }
 
-  ObjectStore::CollectionHandle ch = fs->store->open_collection(cid);
   ObjectStore::Transaction t;
   t.truncate(cid, oid, size);
-  fs->store->queue_transaction(ch, std::move(t));
+  ceph::shared_ptr<ObjectStore::Sequencer> osr(
+    new ObjectStore::Sequencer("fuse"));
+  fs->store->apply_transaction(&*osr, std::move(t));
+  C_SaferCond waiter;
+  if (!osr->flush_commit(&waiter))
+    waiter.wait();
   return 0;
 }
 
@@ -1110,10 +1103,7 @@ static int os_statfs(const char *path, struct statvfs *stbuf)
   stbuf->f_bsize = 4096;   // LIES!
   stbuf->f_blocks = s.total / 4096;
   stbuf->f_bavail = s.available / 4096;
-  stbuf->f_bfree = stbuf->f_bavail;
 
-  ldout(fs->store->cct, 10) << __func__ << " " << path << ": " 
-    << stbuf->f_bavail << "/" << stbuf->f_blocks << dendl;
   return 0;
 }
 
@@ -1162,8 +1152,7 @@ int FuseStore::main()
     "-d", // debug
   };
   int c = 3;
-  auto fuse_debug = store->cct->_conf.get_val<bool>("fuse_debug");
-  if (fuse_debug)
+  if (store->cct->_conf->fuse_debug)
     ++c;
   return fuse_main(c, (char**)v, &fs_oper, (void*)this);
 }
@@ -1180,8 +1169,7 @@ int FuseStore::start()
     "-d", // debug
   };
   int c = 3;
-  auto fuse_debug = store->cct->_conf.get_val<bool>("fuse_debug");
-  if (fuse_debug)
+  if (store->cct->_conf->fuse_debug)
     ++c;
   fuse_args a = FUSE_ARGS_INIT(c, (char**)v);
   info->args = a;

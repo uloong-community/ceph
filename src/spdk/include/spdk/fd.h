@@ -38,28 +38,13 @@
 #ifndef SPDK_FD_H
 #define SPDK_FD_H
 
-#include "spdk/stdinc.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/**
- * Get the file size.
- *
- * \param fd  File descriptor.
- *
- * \return    File size.
- */
-uint64_t spdk_fd_get_size(int fd);
+#include <stdint.h>
 
-/**
- * Get the block size of the file.
- *
- * \param fd  File descriptor.
- *
- * \return    Block size.
- */
+uint64_t spdk_fd_get_size(int fd);
 uint32_t spdk_fd_get_blocklen(int fd);
 
 #ifdef __cplusplus

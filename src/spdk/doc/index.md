@@ -1,31 +1,30 @@
 # Storage Performance Development Kit {#index}
 
-# Introduction
-@copydoc intro
+# Introduction {#intro}
 
-# Concepts
-@copydoc concepts
+- [SPDK on GitHub](https://github.com/spdk/spdk/)
+- [SPDK.io](http://www.spdk.io/)
 
-# User Guides
-@copydoc user_guides
+The Storage Performance Development Kit (SPDK) provides a set of tools and libraries
+for writing high performance, scalable, user-mode storage applications.
+It achieves high performance by moving all of the necessary drivers
+into userspace and operating in a polled mode instead of relying on interrupts,
+which avoids kernel context switches and eliminates interrupt handling overhead.
 
-# Programmer Guides
-@copydoc prog_guides
+## General Information {#general}
 
-# General Information
-@copydoc general
+ - @ref directory_structure
+ - @ref porting
+ - [Public API header files](files.html)
 
-# Miscellaneous
-@copydoc misc
+## Modules {#modules}
 
-# Driver Modules
-@copydoc driver_modules
-
-# Tools
-@copydoc tools
-
-# Experimental Tools
-@copydoc experimental_tools
-
-# Performance Reports
-@copydoc performance_reports
+- @ref event
+- @ref nvme
+- @ref nvmf
+- @ref ioat
+- @ref iscsi
+- @ref bdev
+- @ref blob
+- @ref blobfs
+- @ref vhost

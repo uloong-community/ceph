@@ -15,6 +15,7 @@
 
 #include <boost/endian/conversion.hpp>
 #include <boost/endian/arithmetic.hpp>
+#include <boost/fusion/include/at.hpp>
 #include <boost/mpl/or.hpp>
 #include <boost/type_traits/is_integral.hpp>
 #include <boost/type_traits/is_enum.hpp>
@@ -36,7 +37,7 @@ namespace boost { namespace spirit { namespace x3
 
         template <typename Iterator, typename Context, typename Attribute>
         bool parse(Iterator& first, Iterator const& last
-          , Context const& context, unused_type, Attribute& attr_param) const
+          , Context& context, unused_type, Attribute& attr_param) const
         {
             x3::skip_over(first, last, context);
 
@@ -68,7 +69,7 @@ namespace boost { namespace spirit { namespace x3
 
         template <typename Iterator, typename Context, typename Attribute>
         bool parse(Iterator& first, Iterator const& last
-          , Context const& context, unused_type, Attribute& attr_param) const
+          , Context& context, unused_type, Attribute& attr_param) const
         {
             x3::skip_over(first, last, context);
 

@@ -16,51 +16,43 @@
 #ifndef CEPH_MDENTRYUNLINK_H
 #define CEPH_MDENTRYUNLINK_H
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
-#include "msg/Message.h"
-
-class MDentryUnlink : public MessageInstance<MDentryUnlink> {
-public:
-  friend factory;
-private:
-
+class MDentryUnlink : public Message {
   dirfrag_t dirfrag;
   string dn;
 
  public:
-  dirfrag_t get_dirfrag() const { return dirfrag; }
-  const string& get_dn() const { return dn; }
+  dirfrag_t get_dirfrag() { return dirfrag; }
+  string& get_dn() { return dn; }
 
   bufferlist straybl;
-  bufferlist snapbl;
 
-protected:
   MDentryUnlink() :
-    MessageInstance(MSG_MDS_DENTRYUNLINK) { }
-  MDentryUnlink(dirfrag_t df, std::string_view n) :
-    MessageInstance(MSG_MDS_DENTRYUNLINK),
+    Message(MSG_MDS_DENTRYUNLINK) { }
+  MDentryUnlink(dirfrag_t df, boost::string_view n) :
+    Message(MSG_MDS_DENTRYUNLINK),
     dirfrag(df),
     dn(n) {}
+private:
   ~MDentryUnlink() override {}
 
 public:
-  std::string_view get_type_name() const override { return "dentry_unlink";}
+  const char *get_type_name() const override { return "dentry_unlink";}
   void print(ostream& o) const override {
     o << "dentry_unlink(" << dirfrag << " " << dn << ")";
   }
   
   void decode_payload() override {
-    auto p = payload.cbegin();
-    decode(dirfrag, p);
-    decode(dn, p);
-    decode(straybl, p);
+    bufferlist::iterator p = payload.begin();
+    ::decode(dirfrag, p);
+    ::decode(dn, p);
+    ::decode(straybl, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(dirfrag, payload);
-    encode(dn, payload);
-    encode(straybl, payload);
+    ::encode(dirfrag, payload);
+    ::encode(dn, payload);
+    ::encode(straybl, payload);
   }
 };
 

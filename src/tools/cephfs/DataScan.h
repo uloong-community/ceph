@@ -17,7 +17,6 @@
 #include "include/rados/librados.hpp"
 
 class InodeStore;
-class MDSTable;
 
 class RecoveryDriver {
   protected:
@@ -174,7 +173,7 @@ class MetadataTool
    * Try and read a dentry from a dirfrag
    */
   int read_dentry(inodeno_t parent_ino, frag_t frag,
-		  const std::string &dname, InodeStore *inode, snapid_t *dnfirst=nullptr);
+                  const std::string &dname, InodeStore *inode);
 };
 
 /**
@@ -220,7 +219,7 @@ class MetadataDriver : public RecoveryDriver, public MetadataTool
 
     int inject_linkage(
         inodeno_t dir_ino, const std::string &dname,
-        const frag_t fragment, const InodeStore &inode, snapid_t dnfirst=CEPH_NOSNAP);
+        const frag_t fragment, const InodeStore &inode);
 
     int inject_with_backtrace(
         const inode_backtrace_t &bt,
@@ -233,9 +232,6 @@ class MetadataDriver : public RecoveryDriver, public MetadataTool
     int init_roots(int64_t data_pool_id) override;
 
     int check_roots(bool *result) override;
-
-    int load_table(MDSTable *table);
-    int save_table(MDSTable *table);
 };
 
 class DataScan : public MDSUtility, public MetadataTool
@@ -244,13 +240,11 @@ class DataScan : public MDSUtility, public MetadataTool
     RecoveryDriver *driver;
     fs_cluster_id_t fscid;
 
-    string metadata_pool_name;
-    std::vector<int64_t> data_pools;
-
     // IoCtx for data pool (where we scrape file backtraces from)
     librados::IoCtx data_io;
     // Remember the data pool ID for use in layouts
     int64_t data_pool_id;
+    string metadata_pool_name;
 
     uint32_t n;
     uint32_t m;
@@ -322,12 +316,12 @@ class DataScan : public MDSUtility, public MetadataTool
         std::function<int(std::string, uint64_t, uint64_t)> handler);
 
   public:
-    static void usage();
+    void usage();
     int main(const std::vector<const char *> &args);
 
     DataScan()
       : driver(NULL), fscid(FS_CLUSTER_ID_NONE),
-	data_pool_id(-1), n(0), m(1),
+	data_pool_id(-1), metadata_pool_name(""), n(0), m(1),
         force_pool(false), force_corrupt(false),
         force_init(false)
     {

@@ -71,14 +71,13 @@ int main(int argc, char **argv) {
   argv_to_vec(argc, (const char **)argv, args);
 
   auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
-			 CODE_ENVIRONMENT_UTILITY,
-			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
+			 CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
   char mb[10];
   sprintf(mb, "%u", size_mb);
-  g_ceph_context->_conf.set_val("osd_journal_size", mb);
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("osd_journal_size", mb);
+  g_ceph_context->_conf->apply_changes(NULL);
 
   finisher = new Finisher(g_ceph_context);
   
@@ -114,9 +113,9 @@ int main(int argc, char **argv) {
 }
 
 TEST(TestFileJournal, Create) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   for (unsigned i = 0 ; i < 3; ++i) {
     SCOPED_TRACE(subtests[i].description);
@@ -128,9 +127,9 @@ TEST(TestFileJournal, Create) {
 }
 
 TEST(TestFileJournal, WriteSmall) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   for (unsigned i = 0 ; i < 3; ++i) {
     SCOPED_TRACE(subtests[i].description);
@@ -153,9 +152,9 @@ TEST(TestFileJournal, WriteSmall) {
 }
 
 TEST(TestFileJournal, WriteBig) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   for (unsigned i = 0 ; i < 3; ++i) {
     SCOPED_TRACE(subtests[i].description);
@@ -181,9 +180,9 @@ TEST(TestFileJournal, WriteBig) {
 }
 
 TEST(TestFileJournal, WriteMany) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   for (unsigned i = 0 ; i < 3; ++i) {
     SCOPED_TRACE(subtests[i].description);
@@ -214,9 +213,9 @@ TEST(TestFileJournal, WriteMany) {
 }
 
 TEST(TestFileJournal, WriteManyVecs) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   for (unsigned i = 0 ; i < 3; ++i) {
     SCOPED_TRACE(subtests[i].description);
@@ -264,9 +263,9 @@ TEST(TestFileJournal, WriteManyVecs) {
 }
 
 TEST(TestFileJournal, ReplaySmall) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   vector<ObjectStore::Transaction> tls;
 
@@ -325,9 +324,9 @@ TEST(TestFileJournal, ReplaySmall) {
 }
 
 TEST(TestFileJournal, ReplayCorrupt) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "true");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "true");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   vector<ObjectStore::Transaction> tls;
   for (unsigned i = 0 ; i < 3; ++i) {
@@ -411,9 +410,9 @@ TEST(TestFileJournal, ReplayCorrupt) {
 }
 
 TEST(TestFileJournal, WriteTrim) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   for (unsigned i = 0 ; i < 3; ++i) {
     SCOPED_TRACE(subtests[i].description);
@@ -462,9 +461,9 @@ TEST(TestFileJournal, WriteTrim) {
 }
 
 TEST(TestFileJournal, WriteTrimSmall) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "false");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "0");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "false");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "0");
+  g_ceph_context->_conf->apply_changes(NULL);
   vector<ObjectStore::Transaction> tls;
 
   for (unsigned i = 0 ; i < 3; ++i) {
@@ -512,9 +511,9 @@ TEST(TestFileJournal, WriteTrimSmall) {
 }
 
 TEST(TestFileJournal, ReplayDetectCorruptFooterMagic) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "true");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "1");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "true");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "1");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   vector<ObjectStore::Transaction> tls;
   for (unsigned i = 0 ; i < 3; ++i) {
@@ -571,9 +570,9 @@ TEST(TestFileJournal, ReplayDetectCorruptFooterMagic) {
 }
 
 TEST(TestFileJournal, ReplayDetectCorruptPayload) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "true");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "1");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "true");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "1");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   vector<ObjectStore::Transaction> tls;
   for (unsigned i = 0 ; i < 3; ++i) {
@@ -630,9 +629,9 @@ TEST(TestFileJournal, ReplayDetectCorruptPayload) {
 }
 
 TEST(TestFileJournal, ReplayDetectCorruptHeader) {
-  g_ceph_context->_conf.set_val("journal_ignore_corruption", "true");
-  g_ceph_context->_conf.set_val("journal_write_header_frequency", "1");
-  g_ceph_context->_conf.apply_changes(nullptr);
+  g_ceph_context->_conf->set_val("journal_ignore_corruption", "true");
+  g_ceph_context->_conf->set_val("journal_write_header_frequency", "1");
+  g_ceph_context->_conf->apply_changes(NULL);
 
   vector<ObjectStore::Transaction> tls;
   for (unsigned i = 0 ; i < 3; ++i) {

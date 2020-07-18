@@ -93,28 +93,17 @@ public:
     bool wait()
     {
         boost::xtime xt = delay(secs);
-        if (type == use_sleep_only) {
+        if (type != use_condition)
             boost::thread::sleep(xt);
-            return done;
-        }
-        if (type == use_condition) {
+        if (type != use_sleep_only) {
             boost::unique_lock<boost::mutex> lock(mutex);
-            while (!done) {
+            while (type == use_condition && !done) {
                 if (!cond.timed_wait(lock, xt))
                     break;
             }
             return done;
         }
-        for (int i = 0; ; ++i) {
-            {
-                boost::unique_lock<boost::mutex> lock(mutex);
-                if (done)
-                    return true;
-                else if (i > secs * 2)
-                    return done;
-            }
-            boost::thread::sleep(delay(0, 500));
-        }
+        return done;
     }
 
 private:
