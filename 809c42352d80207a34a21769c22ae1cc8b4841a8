@@ -1,0 +1,6 @@
+  * [22146e] ceph-base: create directory for bootstrap-rbd key
+  * [8c0362] Move ceph bash completion to ceph-common
+  * [b9e790] Make ceph binary package Suggests binNMU safe
+  * [fc83f1] Install ceph-fuse systemd service file
+  * [e70c29] Enable LTTng
+  * [234e9b] New upstream version 12.2.10+dfsg1
