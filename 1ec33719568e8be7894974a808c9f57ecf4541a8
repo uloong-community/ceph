@@ -1,0 +1,9 @@
+  [ James Page ]
+  * New upstream point release (LP: #1492227):
+    - d/p/remove-unused-variable-ceph-bug-11576.patch:
+      Dropped, included upstream.
+    - d/p*: Refreshed.
+  [ Liam Young ]
+  * d/p/ceph-radosgw-init.patch: Cherry pick patch from upstream VCS to
+    ensure that restarts of the radosgw wait an appropriate amount of time
+    for the existing daemon to shutdown (LP: #1477225).
