@@ -1,0 +1,12 @@
+  [ Billy Olsen ]
+  * Do not validate fs caps on authorize (LP: #1847822):
+    - d/p/dont-validate-fs-caps-on-authorize.patch: Do not validate
+      the filesystem caps with a new client connection to the monitor
+      when authorizing a client connection.
+  [ Dan Hill ]
+  * d/p/issue38454.patch: Cherry pick of fixes for misc RGW bugs
+    and cleanup of garbage collection code (LP: #1843085).
+  [ Dariusz Gadomski ]
+  * d/p/issue37490.patch: Cherry pick fix to optimize LVM queries
+    in ceph-volume, resolving performance issues in systems under
+    heavy load or with large numbers of disks (LP: #1850754).
