@@ -1,0 +1,10 @@
+  [ Clint Byrum <clint@ubuntu.com> ]
+  * New upstream release. (LP: #658670, LP: #684011)
+  * debian/patches/fix-mkcephfs.patch: dropped (applied upstream)
+  * Removed .la files from libceph1-dev, libcrush1-dev and 
+    librados1-dev (per Debian policy v3.9.1 10.2).
+  * debian/control: adding pkg-config as a build dependency
+  * debian/control: depend on libcrypto++-dev instead of libssl-dev
+  * debian/watch: added watch file
+  [ Micah Gersten <micahg@ubuntu.com> ]
+  * debian/control: add Homepage
