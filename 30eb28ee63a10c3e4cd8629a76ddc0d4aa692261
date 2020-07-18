@@ -1,0 +1,7 @@
+  * New upstream point release (LP: #1784401).
+    - d/p/*: Refresh.
+  * Resolve build hang with RocksDB under i386:
+    - d/p/0001-CoreLocalArray-class.patch
+      d/p/0002-core-local-array-type-conversions.patch
+      d/p/0003-Core-local-statistics.patch: Selected cherry picks
+      from later Ceph releases with same issue.
