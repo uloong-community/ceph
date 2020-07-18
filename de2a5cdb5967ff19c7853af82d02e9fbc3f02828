@@ -1,0 +1,3 @@
+  * d/p/pybind-auto-encode-decode-cstr.patch: Drop, reverted upstream.
+  * d/p/fix-py3-encoding-fsid.patch: Cherry pick correct fix to resolve
+    FSID encoding issues under Python 3 (LP: #1833079).
