@@ -1,0 +1,2 @@
+  * d/rules: Drop override_dh_strip from .PHONY to ensure files actually
+    get stripped.
