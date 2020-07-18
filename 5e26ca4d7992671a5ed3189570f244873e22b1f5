@@ -1,0 +1,3 @@
+  * Non-maintainer upload.
+  * ceph-mon: Add Breaks+Replaces: ceph-common (<< 10) for taking over
+    /usr/bin/ceph-rest-api.  (Closes: #864161)
