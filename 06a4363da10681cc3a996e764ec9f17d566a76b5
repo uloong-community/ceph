@@ -1,0 +1,7 @@
+  * [e187e6a] Use WITH_CCACHE from cmake to build with ccache.
+  * [8cbe25e] Hack CMakeCache.txt to disable HAVE_ARM_NEON on armel.
+    after trying to patch the various places where HAVE_ARM_NEON is used
+    the easiest way to get rid of it on armel seems to be to patch the cmake
+    cache file.
+  * [424ea9b] Don't build ceph on mipsel.
+    No compiler is able to build the code without running into oom-issues.
