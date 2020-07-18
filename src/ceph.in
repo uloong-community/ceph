@@ -1,4 +1,3 @@
-#!@PYTHON_EXECUTABLE@
 # -*- mode:python -*-
 # vim: ts=4 sw=4 smarttab expandtab
 #
@@ -19,13 +18,9 @@ License version 2, as published by the Free Software
 Foundation.  See file COPYING.
 """
 
-import codecs
 import os
 import sys
 import platform
-
-CEPH_GIT_VER="@CEPH_GIT_VER@"
-CEPH_GIT_NICE_VER="@CEPH_GIT_NICE_VER@"
 
 # Make life easier on developers:
 # If in src/, and .libs and pybind exist here, assume we're running
@@ -36,10 +31,9 @@ MYPATH = os.path.abspath(__file__)
 MYDIR = os.path.dirname(MYPATH)
 DEVMODEMSG = '*** DEVELOPER MODE: setting PATH, PYTHONPATH and LD_LIBRARY_PATH ***'
 
-def respawn_in_path(lib_path, pybind_path):
-    execv_cmd = ['python']
-    if 'CEPH_DBG' in os.environ:
-        execv_cmd += ['-mpdb']
+if MYDIR.endswith('src') and \
+   os.path.exists(os.path.join(MYDIR, '.libs')) and \
+   os.path.exists(os.path.join(MYDIR, 'pybind')):
 
     if platform.system() == "Darwin":
         lib_path_var = "DYLD_LIBRARY_PATH"
@@ -47,47 +41,22 @@ def respawn_in_path(lib_path, pybind_path):
         lib_path_var = "LD_LIBRARY_PATH"
 
     py_binary = os.environ.get("PYTHON", "python")
-
+    MYLIBPATH = os.path.join(MYDIR, '.libs')
+    execv_cmd = ['python']
+    if 'CEPH_DBG' in os.environ:
+        execv_cmd += ['-mpdb']
     if lib_path_var in os.environ:
-        if lib_path not in os.environ[lib_path_var]:
-            os.environ[lib_path_var] += ':' + lib_path
+        if MYLIBPATH not in os.environ[lib_path_var]:
+            os.environ[lib_path_var] += ':' + MYLIBPATH
             print >> sys.stderr, DEVMODEMSG
             os.execvp(py_binary, execv_cmd + sys.argv)
     else:
-        os.environ[lib_path_var] = lib_path
+        os.environ[lib_path_var] = MYLIBPATH
         print >> sys.stderr, DEVMODEMSG
         os.execvp(py_binary, execv_cmd + sys.argv)
-    sys.path.insert(0, os.path.join(MYDIR, pybind_path))
-
-if MYDIR.endswith('src') and \
-   os.path.exists(os.path.join(MYDIR, '.libs')) and \
-   os.path.exists(os.path.join(MYDIR, 'pybind')):
-
-    respawn_in_path(os.path.join(MYDIR, '.libs'), "pybind")
+    sys.path.insert(0, os.path.join(MYDIR, 'pybind'))
     if os.environ.has_key('PATH') and MYDIR not in os.environ['PATH']:
         os.environ['PATH'] += ':' + MYDIR
-
-elif os.path.exists(os.path.join(os.getcwd(), "CMakeCache.txt")) \
-     and os.path.exists(os.path.join(os.getcwd(), "init-ceph")):
-    src_path = None
-    for l in open("./CMakeCache.txt").readlines():
-        if l.startswith("Ceph_SOURCE_DIR:STATIC="):
-            src_path = l.split("=")[1].strip()
-
-    if src_path is None:
-        # Huh, maybe we're not really in a cmake environment?
-        pass
-    else:
-        # Developer mode, but in a cmake build dir instead of the src dir
-        lib_path = os.path.join(os.getcwd(), "src")
-        pybind_path = os.path.join(src_path, "src", "pybind")
-        respawn_in_path(lib_path, pybind_path)
-
-    sys.path.insert(0, os.path.join(MYDIR, pybind_path))
-
-    # Add src/ to path for e.g. ceph-conf
-    if os.environ.has_key('PATH') and lib_path not in os.environ['PATH']:
-        os.environ['PATH'] += ':' + lib_path
 
 import argparse
 import errno
@@ -95,7 +64,9 @@ import json
 import rados
 import shlex
 import signal
+import socket
 import string
+import struct
 import subprocess
 
 from ceph_argparse import \
@@ -103,18 +74,10 @@ from ceph_argparse import \
     matchnum, validate_command, find_cmd_target, \
     send_command, json_command
 
-from ceph_daemon import DaemonWatcher, admin_socket
-
 # just a couple of globals
 
 verbose = False
 cluster_handle = None
-
-# Always use Unicode (UTF-8) for stdout
-raw_stdout = sys.__stdout__
-raw_stderr = sys.__stderr__
-sys.stdout = codecs.getwriter('utf-8')(raw_stdout)
-sys.stderr = codecs.getwriter('utf-8')(raw_stderr)
 
 ############################################################################
 
@@ -246,7 +209,7 @@ def do_extended_help(parser, args):
 
     def help_for_target(target, partial=None):
         ret, outbuf, outs = json_command(cluster_handle, target=target,
-                                         prefix='get_command_descriptions',
+                                         prefix='get_command_descriptions', 
                                          timeout=10)
         if ret:
             print >> sys.stderr, \
@@ -341,6 +304,60 @@ def format_help(cmddict, partial=None):
 
     return fullusage
 
+def admin_socket(asok_path, cmd, format=''):
+    """
+    Send a daemon (--admin-daemon) command 'cmd'.  asok_path is the
+    path to the admin socket; cmd is a list of strings; format may be
+    set to one of the formatted forms to get output in that form
+    (daemon commands don't support 'plain' output).
+    """
+
+    def do_sockio(path, cmd):
+        """ helper: do all the actual low-level stream I/O """
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(path)
+        try:
+            sock.sendall(cmd + '\0')
+            len_str = sock.recv(4)
+            if len(len_str) < 4:
+                raise RuntimeError("no data returned from admin socket")
+            l, = struct.unpack(">I", len_str)
+            ret = ''
+
+            got = 0
+            while got < l:
+                bit = sock.recv(l - got)
+                ret += bit
+                got += len(bit)
+
+        except Exception as e:
+            raise RuntimeError('exception: ' + str(e))
+        return ret
+
+    try:
+        cmd_json = do_sockio(asok_path,
+            json.dumps({"prefix":"get_command_descriptions"}))
+    except Exception as e:
+        raise RuntimeError('exception getting command descriptions: ' + str(e))
+
+    if cmd == 'get_command_descriptions':
+        return cmd_json
+
+    sigdict = parse_json_funcsigs(cmd_json, 'cli')
+    valid_dict = validate_command(sigdict, cmd)
+    if not valid_dict:
+        raise RuntimeError('invalid command')
+
+    if format:
+        valid_dict['format'] = format
+
+    try:
+        ret = do_sockio(asok_path, json.dumps(valid_dict))
+    except Exception as e:
+        raise RuntimeError('exception: ' + str(e))
+
+    return ret
+
 
 def ceph_conf(parsed_args, field, name):
     args=['ceph-conf']
@@ -372,7 +389,7 @@ if sys.stdin.isatty():
     def read_input():
         while True:
             line = raw_input(PROMPT).rstrip()
-            if line in ['q', 'quit', 'Q', 'exit']:
+            if line in ['q', 'quit', 'Q']:
                 return None
             if line:
                 return line
@@ -401,11 +418,14 @@ def new_style_command(parsed_args, cmdargs, target, sigdict, inbuf, verbose):
             sig = cmd['sig']
             print '{0}: {1}'.format(cmdtag, concise_sig(sig))
 
-    if True:
+    got_command = False
+
+    if not got_command:
         if cmdargs:
             # Validate input args against list of sigs
             valid_dict = validate_command(sigdict, cmdargs, verbose)
             if valid_dict:
+                got_command = True
                 if parsed_args.output_format:
                     valid_dict['format'] = parsed_args.output_format
             else:
@@ -414,7 +434,7 @@ def new_style_command(parsed_args, cmdargs, target, sigdict, inbuf, verbose):
             if sys.stdin.isatty():
                 # do the command-interpreter looping
                 # for raw_input to do readline cmd editing
-                import readline  # noqa
+                import readline
 
             while True:
                 interactive_input = read_input()
@@ -426,11 +446,7 @@ def new_style_command(parsed_args, cmdargs, target, sigdict, inbuf, verbose):
                 except Exception as e:
                     print >> sys.stderr, \
                             'error handling command target: {0}'.format(e)
-                    continue
-                if len(cmdargs) and cmdargs[0] == 'tell':
-                    print >> sys.stderr, \
-                          'Can not use \'tell\' in interactive mode.'
-                    continue
+                    return 1, '', ''
                 valid_dict = validate_command(sigdict, cmdargs, verbose)
                 if valid_dict:
                     if parsed_args.output_format:
@@ -459,7 +475,7 @@ def new_style_command(parsed_args, cmdargs, target, sigdict, inbuf, verbose):
 def complete(sigdict, args, target):
     """
     Command completion.  Match as much of [args] as possible,
-    and print every possible match separated by newlines.
+    and print every possible match separated by newlines. 
     Return exitcode.
     """
     # XXX this looks a lot like the front of validate_command().  Refactor?
@@ -518,20 +534,14 @@ def complete(sigdict, args, target):
 ###
 # ping a monitor
 ###
-def ping_monitor(cluster_handle, name, timeout):
+def ping_monitor(cluster_handle, name):
     if 'mon.' not in name:
         print >> sys.stderr, '"ping" expects a monitor to ping; try "ping mon.<id>"'
         return 1
 
     mon_id = name[len('mon.'):]
-    if (mon_id == '*') :
-        cluster_handle.connect(timeout=timeout)
-        for m in monids() :
-            s = cluster_handle.ping_monitor(m)
-            print "mon.{0}".format(m) + '\n' + s
-    else :
-            s = cluster_handle.ping_monitor(mon_id)
-            print s
+    s = cluster_handle.ping_monitor(mon_id)
+    print s
     return 0
 
 ###
@@ -549,7 +559,7 @@ def main():
     parser, parsed_args, childargs = parse_cmdargs()
 
     if parsed_args.version:
-        print 'ceph version {0} ({1})'.format(CEPH_GIT_NICE_VER, CEPH_GIT_VER)  # noqa
+        print 'ceph version {0} ({1})'.format(CEPH_GIT_NICE_VER, CEPH_GIT_VER)
         return 0
 
     global verbose
@@ -579,16 +589,12 @@ def main():
 
     format = parsed_args.output_format
 
-    daemon_perf = False
     sockpath = None
     if parsed_args.admin_socket:
         sockpath = parsed_args.admin_socket
-    elif len(childargs) > 0 and childargs[0] in ["daemon", "daemonperf"]:
-        daemon_perf = (childargs[0] == "daemonperf")
+    elif len(childargs) > 0 and childargs[0] == "daemon":
         # Treat "daemon <path>" or "daemon <name>" like --admin_daemon <path>
-        # Handle "daemonperf <path>" the same but requires no trailing args
-        require_args = 2 if daemon_perf else 3
-        if len(childargs) >= require_args:
+        if len(childargs) > 2:
             if childargs[1].find('/') >= 0:
                 sockpath = childargs[1]
             else:
@@ -603,29 +609,10 @@ def main():
             # for both:
             childargs = childargs[2:]
         else:
-            print >> sys.stderr, '{0} requires at least {1} arguments'.format(
-                childargs[0], require_args)
+            print >> sys.stderr, 'daemon requires at least 3 arguments'
             return errno.EINVAL
 
-    if sockpath and daemon_perf:
-        interval = 1
-        count = None
-        if len(childargs) > 0:
-            try:
-                interval = float(childargs[0])
-                if interval < 0:
-                    raise ValueError
-            except ValueError:
-                print >> sys.stderr, 'daemonperf: interval should be a positive number'
-                return errno.EINVAL
-        if len(childargs) > 1:
-            if not childargs[1].isdigit():
-                print >> sys.stderr, 'daemonperf: count should be a positive integer'
-                return errno.EINVAL
-            count = int(childargs[1])
-        DaemonWatcher(sockpath).run(interval, count)
-        return 0
-    elif sockpath:
+    if sockpath:
         try:
             print admin_socket(sockpath, childargs, format)
         except Exception as e:
@@ -695,9 +682,6 @@ def main():
         print >> sys.stderr, '"{0} tell" is deprecated; try "tell {0}.<id> <command> [options...]" instead (id can be "*") '.format(childargs[0])
         return 1
 
-    if childargs in [['mon'], ['osd']]:
-        parsed_args.help = True
-
     if parsed_args.help:
         # short default timeout for -h
         if not timeout:
@@ -713,15 +697,11 @@ def main():
 
     try:
         if childargs and childargs[0] == 'ping':
-            return ping_monitor(cluster_handle, childargs[1], timeout)
+            return ping_monitor(cluster_handle, childargs[1])
         cluster_handle.connect(timeout=timeout)
     except KeyboardInterrupt:
         print >> sys.stderr, 'Cluster connection aborted'
         return 1
-    except rados.PermissionDeniedError as e:
-        print >> sys.stderr, 'Error connecting to cluster: {0}'.\
-            format(e.__class__.__name__)
-        return errno.EACCES
     except Exception as e:
         print >> sys.stderr, 'Error connecting to cluster: {0}'.\
             format(e.__class__.__name__)
@@ -761,7 +741,7 @@ def main():
 
         # this instance keeps the watch connection alive, but is
         # otherwise unused
-        rados.MonitorLog(cluster_handle, level, watch_cb, 0)
+        logwatch = rados.MonitorLog(cluster_handle, level, watch_cb, 0)
 
         # loop forever letting watch_cb print lines
         try:
@@ -899,8 +879,6 @@ def main():
             if outs:
                 print >> sys.stderr, prefix + outs
 
-        sys.stdout.flush()
-
         if (parsed_args.output_file):
             outf.write(outbuf)
         else:
@@ -911,16 +889,13 @@ def main():
             if parsed_args.output_format and \
                parsed_args.output_format.startswith('json') and \
                not compat:
-                raw_stdout.write('\n')
+                sys.stdout.write('\n')
 
             # if we are prettifying things, normalize newlines.  sigh.
             if suffix != '':
                 outbuf = outbuf.rstrip()
             if outbuf != '':
-                # Write directly to binary stdout
-                raw_stdout.write(prefix)
-                raw_stdout.write(outbuf)
-                raw_stdout.write(suffix)
+                sys.stdout.write(prefix + outbuf + suffix)
 
         sys.stdout.flush()
 

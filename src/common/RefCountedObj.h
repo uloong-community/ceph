@@ -52,7 +52,7 @@ public:
     cct = c;
   }
 
-  uint64_t get_nref() const {
+  uint64_t get_nref() {
     return nref.read();
   }
 };

@@ -31,14 +31,12 @@ static ostream& _prefix(std::ostream* _dout)
 
 class ErasureCodePluginJerasure : public ErasureCodePlugin {
 public:
-  virtual int factory(const std::string& directory,
-		      ErasureCodeProfile &profile,
-		      ErasureCodeInterfaceRef *erasure_code,
-		      ostream *ss) {
+  virtual int factory(const map<std::string,std::string> &parameters,
+		      ErasureCodeInterfaceRef *erasure_code) {
     ErasureCodeJerasure *interface;
     std::string t;
-    if (profile.find("technique") != profile.end())
-      t = profile.find("technique")->second;
+    if (parameters.find("technique") != parameters.end())
+      t = parameters.find("technique")->second;
     if (t == "reed_sol_van") {
       interface = new ErasureCodeJerasureReedSolomonVandermonde();
     } else if (t == "reed_sol_r6_op") {
@@ -61,12 +59,7 @@ public:
 	   << dendl;
       return -ENOENT;
     }
-    dout(20) << __func__ << ": " << profile << dendl;
-    int r = interface->init(profile, ss);
-    if (r) {
-      delete interface;
-      return r;
-    }
+    interface->init(parameters);
     *erasure_code = ErasureCodeInterfaceRef(interface);
     return 0;
   }

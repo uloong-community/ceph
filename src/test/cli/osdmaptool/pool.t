@@ -7,11 +7,10 @@
 #
   $ osdmaptool myosdmap --test-map-object foo --pool
   Option --pool requires an argument.
-  
   [1]
 
   $ osdmaptool myosdmap --test-map-object foo --pool bar
-  The option value 'bar' is invalid
+  strict_strtoll: expected integer, got: 'bar'
   [1]
 
   $ osdmaptool myosdmap --test-map-object foo --pool 123
@@ -33,11 +32,10 @@
 #
   $ osdmaptool myosdmap --test-map-pgs --pool
   Option --pool requires an argument.
-  
   [1]
 
   $ osdmaptool myosdmap --test-map-pgs --pool baz
-  The option value 'baz' is invalid
+  strict_strtoll: expected integer, got: 'baz'
   [1]
 
   $ osdmaptool myosdmap --test-map-pgs --pool 123

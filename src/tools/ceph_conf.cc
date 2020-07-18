@@ -121,8 +121,7 @@ static int lookup(const std::deque<std::string> &sections,
   else if (ret == 0) {
     if (resolve_search) {
       string result;
-      ret = ceph_resolve_file_search(val, result);
-      if (!ret)
+      if (ceph_resolve_file_search(val, result))
 	puts(result.c_str());
     }
     else {

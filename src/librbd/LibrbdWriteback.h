@@ -11,6 +11,7 @@
 #include "osd/osd_types.h"
 #include "osdc/WritebackHandler.h"
 
+class Finisher;
 class Mutex;
 
 namespace librbd {
@@ -20,6 +21,7 @@ namespace librbd {
   class LibrbdWriteback : public WritebackHandler {
   public:
     LibrbdWriteback(ImageCtx *ictx, Mutex& lock);
+    virtual ~LibrbdWriteback();
 
     // Note that oloc, trunc_size, and trunc_seq are ignored
     virtual void read(const object_t& oid, uint64_t object_no,
@@ -32,14 +34,9 @@ namespace librbd {
 
     // Note that oloc, trunc_size, and trunc_seq are ignored
     virtual ceph_tid_t write(const object_t& oid, const object_locator_t& oloc,
-                             uint64_t off, uint64_t len,
-                             const SnapContext& snapc, const bufferlist &bl,
-                             utime_t mtime, uint64_t trunc_size,
-                             __u32 trunc_seq, ceph_tid_t journal_tid,
-                             Context *oncommit);
-
-    virtual void overwrite_extent(const object_t& oid, uint64_t off,
-                                  uint64_t len, ceph_tid_t journal_tid);
+			uint64_t off, uint64_t len, const SnapContext& snapc,
+			const bufferlist &bl, utime_t mtime, uint64_t trunc_size,
+			__u32 trunc_seq, Context *oncommit);
 
     virtual void get_client_lock();
     virtual void put_client_lock();
@@ -59,6 +56,7 @@ namespace librbd {
   private:
     void complete_writes(const std::string& oid);
 
+    Finisher *m_finisher;
     ceph_tid_t m_tid;
     Mutex& m_lock;
     librbd::ImageCtx *m_ictx;

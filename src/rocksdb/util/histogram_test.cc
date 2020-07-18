@@ -9,9 +9,10 @@
 
 namespace rocksdb {
 
-class HistogramTest : public testing::Test {};
+class HistogramTest { };
 
-TEST_F(HistogramTest, BasicOperation) {
+TEST(HistogramTest, BasicOperation) {
+
   HistogramImpl histogram;
   for (uint64_t i = 1; i <= 100; i++) {
     histogram.Add(i);
@@ -33,17 +34,17 @@ TEST_F(HistogramTest, BasicOperation) {
     ASSERT_TRUE(percentile99 >= percentile85);
   }
 
-  ASSERT_EQ(histogram.Average(), 50.5); // avg is acurately calculated.
+  ASSERT_EQ(histogram.Average(), 50.5); // avg is acurately caluclated.
 }
 
-TEST_F(HistogramTest, EmptyHistogram) {
+TEST(HistogramTest, EmptyHistogram) {
   HistogramImpl histogram;
   ASSERT_EQ(histogram.Median(), 0.0);
   ASSERT_EQ(histogram.Percentile(85.0), 0.0);
   ASSERT_EQ(histogram.Average(), 0.0);
 }
 
-TEST_F(HistogramTest, ClearHistogram) {
+TEST(HistogramTest, ClearHistogram) {
   HistogramImpl histogram;
   for (uint64_t i = 1; i <= 100; i++) {
     histogram.Add(i);
@@ -57,6 +58,5 @@ TEST_F(HistogramTest, ClearHistogram) {
 }  // namespace rocksdb
 
 int main(int argc, char** argv) {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  return rocksdb::test::RunAllTests();
 }

@@ -13,7 +13,7 @@
  */
 
 #include "InoTable.h"
-#include "MDSRank.h"
+#include "MDS.h"
 
 #include "include/types.h"
 

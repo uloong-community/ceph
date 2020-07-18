@@ -3,10 +3,6 @@
 #include "test/librbd/test_fixture.h"
 #include "test/librbd/test_support.h"
 #include "include/stringify.h"
-#include "librbd/AioImageRequestWQ.h"
-#include "librbd/ExclusiveLock.h"
-#include "librbd/ImageState.h"
-#include "librbd/ImageWatcher.h"
 #include "cls/lock/cls_lock_client.h"
 #include "cls/lock/cls_lock_types.h"
 #include "librbd/internal.h"
@@ -48,7 +44,7 @@ void TestFixture::TearDown() {
   unlock_image();
   for (std::set<librbd::ImageCtx *>::iterator iter = m_ictxs.begin();
        iter != m_ictxs.end(); ++iter) {
-    (*iter)->state->close();
+    librbd::close_image(*iter);
   }
 
   m_ioctx.close();
@@ -58,14 +54,12 @@ int TestFixture::open_image(const std::string &image_name,
 			    librbd::ImageCtx **ictx) {
   *ictx = new librbd::ImageCtx(image_name.c_str(), "", NULL, m_ioctx, false);
   m_ictxs.insert(*ictx);
-
-  return (*ictx)->state->open();
+  return librbd::open_image(*ictx);
 }
 
 void TestFixture::close_image(librbd::ImageCtx *ictx) {
   m_ictxs.erase(ictx);
-
-  ictx->state->close();
+  librbd::close_image(ictx);
 }
 
 int TestFixture::lock_image(librbd::ImageCtx &ictx, ClsLockType lock_type,
@@ -88,15 +82,4 @@ int TestFixture::unlock_image() {
     m_lock_cookie = "";
   }
   return r;
-}
-
-int TestFixture::acquire_exclusive_lock(librbd::ImageCtx &ictx) {
-  int r = ictx.aio_work_queue->write(0, 0, "", 0);
-  if (r != 0) {
-    return r;
-  }
-
-  RWLock::RLocker owner_locker(ictx.owner_lock);
-  assert(ictx.exclusive_lock != nullptr);
-  return ictx.exclusive_lock->is_lock_owner() ? 0 : -EINVAL;
 }

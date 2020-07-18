@@ -19,6 +19,7 @@
 #include "messages/PaxosServiceMessage.h"
 
 #include <deque>
+#include <uuid/uuid.h>
 
 class MLog : public PaxosServiceMessage {
 public:
@@ -37,8 +38,7 @@ public:
   void print(ostream& out) const {
     out << "log(";
     if (entries.size())
-      out << entries.size() << " entries from seq " << entries.front().seq
-	  << " at " << entries.front().stamp;
+      out << entries.size() << " entries";
     out << ")";
   }
 

@@ -17,7 +17,6 @@
 #include "rgw_rest.h"
 #include "rgw_acl.h"
 #include "rgw_acl_s3.h"
-#include "rgw_acl_swift.h"
 #include "rgw_user.h"
 #include "rgw_bucket.h"
 #include "rgw_log.h"
@@ -261,13 +260,13 @@ static int get_policy_from_attr(CephContext *cct, RGWRados *store, void *ctx,
     return get_bucket_policy_from_attr(cct, store, ctx, bucket_info, bucket_attrs,
                                        policy, instance_obj);
   }
-  return get_obj_policy_from_attr(cct, store, *static_cast<RGWObjectCtx *>(ctx), bucket_info, bucket_attrs,
+  return get_obj_policy_from_attr(cct, store, *(RGWObjectCtx *)ctx, bucket_info, bucket_attrs,
                                   policy, obj);
 }
 
 static int get_obj_attrs(RGWRados *store, struct req_state *s, rgw_obj& obj, map<string, bufferlist>& attrs)
 {
-  RGWRados::Object op_target(store, s->bucket_info, *static_cast<RGWObjectCtx *>(s->obj_ctx), obj);
+  RGWRados::Object op_target(store, s->bucket_info, *(RGWObjectCtx *)s->obj_ctx, obj);
   RGWRados::Object::Read read_op(&op_target);
 
   read_op.params.attrs = &attrs;
@@ -279,7 +278,7 @@ static int get_obj_attrs(RGWRados *store, struct req_state *s, rgw_obj& obj, map
 static int get_system_obj_attrs(RGWRados *store, struct req_state *s, rgw_obj& obj, map<string, bufferlist>& attrs,
                          uint64_t *obj_size, RGWObjVersionTracker *objv_tracker)
 {
-  RGWRados::SystemObject src(store, *static_cast<RGWObjectCtx *>(s->obj_ctx), obj);
+  RGWRados::SystemObject src(store, *(RGWObjectCtx *)s->obj_ctx, obj);
   RGWRados::SystemObject::Read rop(&src);
 
   rop.stat_params.attrs = &attrs;
@@ -321,7 +320,7 @@ static int read_policy(RGWRados *store, struct req_state *s,
     ret = get_policy_from_attr(s->cct, store, s->obj_ctx, bucket_info, bucket_attrs, &bucket_policy, no_obj);
     if (ret < 0)
       return ret;
-    rgw_user& owner = bucket_policy.get_owner().get_id();
+    string& owner = bucket_policy.get_owner().get_id();
     if (!s->system_request && owner.compare(s->user.user_id) != 0 &&
         !bucket_policy.verify_permission(s->user.user_id, s->perm_mask, RGW_PERM_READ))
       ret = -EACCES;
@@ -346,7 +345,7 @@ static int rgw_build_policies(RGWRados *store, struct req_state *s, bool only_bu
   int ret = 0;
   rgw_obj_key obj;
   RGWUserInfo bucket_owner_info;
-  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
+  RGWObjectCtx& obj_ctx = *(RGWObjectCtx *)s->obj_ctx;
 
   string bi = s->info.args.get(RGW_SYS_PARAM_PREFIX "bucket-instance");
   if (!bi.empty()) {
@@ -357,38 +356,37 @@ static int rgw_build_policies(RGWRados *store, struct req_state *s, bool only_bu
     }
   }
 
-  if(s->dialect.compare("s3") == 0) {
-    s->bucket_acl = new RGWAccessControlPolicy_S3(s->cct);
-  } else if(s->dialect.compare("swift")  == 0) {
-    s->bucket_acl = new RGWAccessControlPolicy_SWIFT(s->cct);
-  } else {
-    s->bucket_acl = new RGWAccessControlPolicy(s->cct);
-  }
+  s->bucket_acl = new RGWAccessControlPolicy(s->cct);
 
-  /* check if copy source is within the current domain */
-  if (!s->src_bucket_name.empty()) {
+  if (s->copy_source) { /* check if copy source is within the current domain */
+    const char *src = s->copy_source;
+    if (*src == '/')
+      ++src;
+    string copy_source_str(src);
+
+    int pos = copy_source_str.find('/');
+    if (pos > 0)
+      copy_source_str = copy_source_str.substr(0, pos);
+
     RGWBucketInfo source_info;
 
-    ret = store->get_bucket_info(obj_ctx,
-        s->src_tenant_name, s->src_bucket_name, source_info, NULL);
+    ret = store->get_bucket_info(obj_ctx, copy_source_str, source_info, NULL);
     if (ret == 0) {
       string& region = source_info.region;
       s->local_source = store->region.equals(region);
     }
   }
 
-  if (!s->bucket_name.empty()) {
+  if (!s->bucket_name_str.empty()) {
     s->bucket_exists = true;
     if (s->bucket_instance_id.empty()) {
-      ret = store->get_bucket_info(obj_ctx, s->bucket_tenant, s->bucket_name, s->bucket_info, NULL, &s->bucket_attrs);
+      ret = store->get_bucket_info(obj_ctx, s->bucket_name_str, s->bucket_info, NULL, &s->bucket_attrs);
     } else {
       ret = store->get_bucket_instance_info(obj_ctx, s->bucket_instance_id, s->bucket_info, NULL, &s->bucket_attrs);
     }
     if (ret < 0) {
       if (ret != -ENOENT) {
-        string bucket_log;
-        rgw_make_bucket_entry_name(s->bucket_tenant, s->bucket_name, bucket_log);
-        ldout(s->cct, 0) << "NOTICE: couldn't get bucket from bucket_name (name=" << bucket_log << ")" << dendl;
+        ldout(s->cct, 0) << "NOTICE: couldn't get bucket from bucket_name (name=" << s->bucket_name_str << ")" << dendl;
         return ret;
       }
       s->bucket_exists = false;
@@ -659,11 +657,7 @@ bool RGWOp::generate_cors_headers(string& origin, string& method, string& header
   return true;
 }
 
-int RGWGetObj::read_user_manifest_part(rgw_bucket& bucket,
-                                       const RGWObjEnt& ent,
-                                       RGWAccessControlPolicy * const bucket_policy,
-                                       const off_t start_ofs,
-                                       const off_t end_ofs)
+int RGWGetObj::read_user_manifest_part(rgw_bucket& bucket, RGWObjEnt& ent, RGWAccessControlPolicy *bucket_policy, off_t start_ofs, off_t end_ofs)
 {
   ldout(s->cct, 20) << "user manifest obj=" << ent.key.name << "[" << ent.key.instance << "]" << dendl;
 
@@ -687,7 +681,6 @@ int RGWGetObj::read_user_manifest_part(rgw_bucket& bucket,
   RGWRados::Object op_target(store, s->bucket_info, obj_ctx, part);
   RGWRados::Object::Read read_op(&op_target);
 
-  read_op.conds.if_match = ent.etag.c_str();
   read_op.params.attrs = &attrs;
   read_op.params.obj_size = &obj_size;
   read_op.params.perr = &s->err;
@@ -719,6 +712,7 @@ int RGWGetObj::read_user_manifest_part(rgw_bucket& bucket,
 
     off_t len = bl.length();
     cur_ofs += len;
+    ofs += len;
     ret = 0;
     perfcounter->tinc(l_rgw_get_lat,
                       (ceph_clock_now(s->cct) - start_time));
@@ -730,25 +724,14 @@ int RGWGetObj::read_user_manifest_part(rgw_bucket& bucket,
   return 0;
 }
 
-static int iterate_user_manifest_parts(CephContext * const cct,
-                                       RGWRados * const store,
-                                       const off_t ofs,
-                                       const off_t end,
-                                       rgw_bucket& bucket,
-                                       const string& obj_prefix,
-                                       RGWAccessControlPolicy * const bucket_policy,
-                                       uint64_t * const ptotal_len,
-                                       uint64_t * const pobj_size,
-                                       int (*cb)(rgw_bucket& bucket,
-                                                 const RGWObjEnt& ent,
-                                                 RGWAccessControlPolicy * const bucket_policy,
-                                                 off_t start_ofs,
-                                                 off_t end_ofs,
-                                                 void *param),
-                                       void * const cb_param)
+static int iterate_user_manifest_parts(CephContext *cct, RGWRados *store, off_t ofs, off_t end,
+                                       rgw_bucket& bucket, string& obj_prefix, RGWAccessControlPolicy *bucket_policy,
+                                       uint64_t *ptotal_len,
+                                       int (*cb)(rgw_bucket& bucket, RGWObjEnt& ent, RGWAccessControlPolicy *bucket_policy,
+                                                 off_t start_ofs, off_t end_ofs, void *param), void *cb_param)
 {
   uint64_t obj_ofs = 0, len_count = 0;
-  bool found_start = false, found_end = false, handled_end = false;
+  bool found_start = false, found_end = false;
   string delim;
   bool is_truncated;
   vector<RGWObjEnt> objs;
@@ -769,7 +752,7 @@ static int iterate_user_manifest_parts(CephContext * const cct,
 
     vector<RGWObjEnt>::iterator viter;
 
-    for (viter = objs.begin(); viter != objs.end(); ++viter) {
+    for (viter = objs.begin(); viter != objs.end() && !found_end; ++viter) {
       RGWObjEnt& ent = *viter;
       uint64_t cur_total_len = obj_ofs;
       uint64_t start_ofs = 0, end_ofs = ent.size;
@@ -789,119 +772,28 @@ static int iterate_user_manifest_parts(CephContext * const cct,
       perfcounter->tinc(l_rgw_get_lat,
                        (ceph_clock_now(cct) - start_time));
 
-      if (found_start && !handled_end) {
+      if (found_start) {
         len_count += end_ofs - start_ofs;
 
         if (cb) {
           r = cb(bucket, ent, bucket_policy, start_ofs, end_ofs, cb_param);
-          if (r < 0) {
+          if (r < 0)
             return r;
-          }
         }
       }
 
-      handled_end = found_end;
       start_time = ceph_clock_now(cct);
     }
-  } while (is_truncated);
+  } while (is_truncated && !found_end);
 
-  if (ptotal_len) {
+  if (ptotal_len)
     *ptotal_len = len_count;
-  }
-  if (pobj_size) {
-    *pobj_size = obj_ofs;
-  }
 
   return 0;
 }
 
-struct rgw_slo_part {
-  RGWAccessControlPolicy *bucket_policy;
-  rgw_bucket bucket;
-  string obj_name;
-  uint64_t size;
-  string etag;
-
-  rgw_slo_part() : bucket_policy(NULL), size(0) {}
-};
-
-static int iterate_slo_parts(CephContext *cct,
-                             RGWRados *store,
-                             off_t ofs,
-                             off_t end,
-                             map<uint64_t, rgw_slo_part>& slo_parts,
-                             int (*cb)(rgw_bucket& bucket,
-                                       const RGWObjEnt& ent,
-                                       RGWAccessControlPolicy *bucket_policy,
-                                       off_t start_ofs,
-                                       off_t end_ofs,
-                                       void *param),
-                             void *cb_param)
-{
-  bool found_start = false, found_end = false;
-  string delim;
-  vector<RGWObjEnt> objs;
-
-  if (slo_parts.empty()) {
-    return 0;
-  }
-
-
-  utime_t start_time = ceph_clock_now(cct);
-
-  map<uint64_t, rgw_slo_part>::iterator iter = slo_parts.upper_bound(ofs);
-  if (iter != slo_parts.begin()) {
-    --iter;
-  }
-
-  uint64_t obj_ofs = iter->first;
-
-  for (; iter != slo_parts.end() && !found_end; ++iter) {
-    rgw_slo_part& part = iter->second;
-    RGWObjEnt ent;
-
-    ent.key.name = part.obj_name;
-    ent.size = part.size;
-    ent.etag = part.etag;
-
-    uint64_t cur_total_len = obj_ofs;
-    uint64_t start_ofs = 0, end_ofs = ent.size;
-
-    if (!found_start && cur_total_len + ent.size > (uint64_t)ofs) {
-      start_ofs = ofs - obj_ofs;
-      found_start = true;
-    }
-
-    obj_ofs += ent.size;
-
-    if (!found_end && obj_ofs > (uint64_t)end) {
-      end_ofs = end - cur_total_len + 1;
-      found_end = true;
-    }
-
-    perfcounter->tinc(l_rgw_get_lat,
-                      (ceph_clock_now(cct) - start_time));
-
-    if (found_start) {
-      if (cb) {
-        int r = cb(part.bucket, ent, part.bucket_policy, start_ofs, end_ofs, cb_param);
-        if (r < 0)
-          return r;
-      }
-    }
-
-    start_time = ceph_clock_now(cct);
-  }
-
-  return 0;
-}
-
-static int get_obj_user_manifest_iterate_cb(rgw_bucket& bucket,
-                                            const RGWObjEnt& ent,
-                                            RGWAccessControlPolicy * const bucket_policy,
-                                            const off_t start_ofs,
-                                            const off_t end_ofs,
-                                            void * const param)
+static int get_obj_user_manifest_iterate_cb(rgw_bucket& bucket, RGWObjEnt& ent, RGWAccessControlPolicy *bucket_policy, off_t start_ofs, off_t end_ofs,
+                                       void *param)
 {
   RGWGetObj *op = static_cast<RGWGetObj *>(param);
   return op->read_user_manifest_part(bucket, ent, bucket_policy, start_ofs, end_ofs);
@@ -933,8 +825,7 @@ int RGWGetObj::handle_user_manifest(const char *prefix)
     RGWBucketInfo bucket_info;
     map<string, bufferlist> bucket_attrs;
     RGWObjectCtx obj_ctx(store);
-    int r = store->get_bucket_info(obj_ctx, s->user.user_id.tenant, bucket_name,
-                                   bucket_info, NULL, &bucket_attrs);
+    int r = store->get_bucket_info(obj_ctx, bucket_name, bucket_info, NULL, &bucket_attrs);
     if (r < 0) {
       ldout(s->cct, 0) << "could not get bucket info for bucket=" << bucket_name << dendl;
       return r;
@@ -953,12 +844,11 @@ int RGWGetObj::handle_user_manifest(const char *prefix)
   }
 
   /* dry run to find out total length */
-  int r = iterate_user_manifest_parts(s->cct, store, ofs, end,
-        bucket, obj_prefix, bucket_policy, &total_len, &s->obj_size,
-        NULL, NULL);
-  if (r < 0) {
+  int r = iterate_user_manifest_parts(s->cct, store, ofs, end, bucket, obj_prefix, bucket_policy, &total_len, NULL, NULL);
+  if (r < 0)
     return r;
-  }
+
+  s->obj_size = total_len;
 
   if (!get_data) {
     bufferlist bl;
@@ -966,117 +856,9 @@ int RGWGetObj::handle_user_manifest(const char *prefix)
     return 0;
   }
 
-  r = iterate_user_manifest_parts(s->cct, store, ofs, end,
-        bucket, obj_prefix, bucket_policy, NULL, NULL,
-        get_obj_user_manifest_iterate_cb, (void *)this);
-  if (r < 0) {
+  r = iterate_user_manifest_parts(s->cct, store, ofs, end, bucket, obj_prefix, bucket_policy, NULL, get_obj_user_manifest_iterate_cb, (void *)this);
+  if (r < 0)
     return r;
-  }
-
-  return 0;
-}
-
-int RGWGetObj::handle_slo_manifest(bufferlist& bl)
-{
-  RGWSLOInfo slo_info;
-  bufferlist::iterator bliter = bl.begin();
-  try {
-    ::decode(slo_info, bliter);
-  } catch (buffer::error& err) {
-    ldout(s->cct, 0) << "ERROR: failed to decode slo manifest" << dendl;
-    return -EIO;
-  }
-  ldout(s->cct, 2) << "RGWGetObj::handle_slo_manifest()" << dendl;
-
-  list<RGWAccessControlPolicy> allocated_policies;
-  map<string, RGWAccessControlPolicy *> policies;
-  map<string, rgw_bucket> buckets;
-
-  map<uint64_t, rgw_slo_part> slo_parts;
-
-  total_len = 0;
-
-  for (vector<rgw_slo_entry>::iterator iter = slo_info.entries.begin(); iter != slo_info.entries.end(); ++iter) {
-    string& path = iter->path;
-    int pos = path.find('/', 1); /* skip first / */
-    if (pos < 0)
-      return -EINVAL;
-
-    string bucket_name = path.substr(1, pos - 1);
-    string obj_name = path.substr(pos + 1);
-
-    rgw_bucket bucket;
-    RGWAccessControlPolicy *bucket_policy;
-
-    if (bucket_name.compare(s->bucket.name) != 0) {
-      map<string, RGWAccessControlPolicy *>::iterator piter = policies.find(bucket_name);
-      if (piter != policies.end()) {
-        bucket_policy = piter->second;
-        bucket = buckets[bucket_name];
-      } else {
-        allocated_policies.push_back(RGWAccessControlPolicy(s->cct));
-        RGWAccessControlPolicy& _bucket_policy = allocated_policies.back();
-
-        RGWBucketInfo bucket_info;
-        map<string, bufferlist> bucket_attrs;
-        RGWObjectCtx obj_ctx(store);
-        int r = store->get_bucket_info(obj_ctx, s->user.user_id.tenant,
-              bucket_name, bucket_info, NULL, &bucket_attrs);
-        if (r < 0) {
-          ldout(s->cct, 0) << "could not get bucket info for bucket=" << bucket_name << dendl;
-          return r;
-        }
-        bucket = bucket_info.bucket;
-        rgw_obj_key no_obj;
-        bucket_policy = &_bucket_policy;
-        r = read_policy(store, s, bucket_info, bucket_attrs, bucket_policy, bucket, no_obj);
-        if (r < 0) {
-          ldout(s->cct, 0) << "failed to read bucket policy for bucket " << bucket << dendl;
-          return r;
-        }
-        buckets[bucket_name] = bucket;
-        policies[bucket_name] = bucket_policy;
-      }
-    } else {
-      bucket = s->bucket;
-      bucket_policy = s->bucket_acl;
-    }
-
-    rgw_slo_part part;
-    part.bucket_policy = bucket_policy;
-    part.bucket = bucket;
-    part.obj_name = obj_name;
-    part.size = iter->size_bytes;
-    part.etag = iter->etag;
-    ldout(s->cct, 20) << "slo_part: ofs=" << ofs
-                      << " bucket=" << part.bucket
-                      << " obj=" << part.obj_name
-                      << " size=" << part.size
-                      << " etag=" << part.etag
-                      << dendl;
-
-    slo_parts[total_len] = part;
-    total_len += part.size;
-  }
-
-  s->obj_size = slo_info.total_size;
-  ldout(s->cct, 20) << "s->obj_size=" << s->obj_size << dendl;
-
-  if (ofs < 0) {
-    ofs = total_len - std::min(-ofs, static_cast<off_t>(total_len));
-  }
-
-  if (end < 0 || end >= static_cast<off_t>(total_len)) {
-    end = total_len - 1;
-  }
-
-  total_len = end - ofs + 1;
-
-  int r = iterate_slo_parts(s->cct, store, ofs, end, slo_parts,
-        get_obj_user_manifest_iterate_cb, (void *)this);
-  if (r < 0) {
-    return r;
-  }
 
   return 0;
 }
@@ -1108,55 +890,9 @@ int RGWGetObj::get_data_cb(bufferlist& bl, off_t bl_ofs, off_t bl_len)
   return send_response_data(bl, bl_ofs, bl_len);
 }
 
-bool RGWGetObj::prefetch_data()
-{
-  /* HEAD request, stop prefetch*/
-  if (!get_data) {
-    return false;
-  }
-
-  bool prefetch_first_chunk = true;
-  range_str = s->info.env->get("HTTP_RANGE");
-
-  if(range_str) {
-    int r = parse_range(range_str, ofs, end, &partial_content);
-    /* error on parsing the range, stop prefetch and will fail in execte() */
-    if (r < 0) {
-      range_parsed = false;
-      return false;
-    } else {
-      range_parsed = true;
-    }
-    /* range get goes to shadown objects, stop prefetch */
-    if (ofs >= s->cct->_conf->rgw_max_chunk_size) {
-      prefetch_first_chunk = false;
-    }
-  }
-
-  return get_data && prefetch_first_chunk;
-}
 void RGWGetObj::pre_exec()
 {
   rgw_bucket_object_pre_exec(s);
-}
-
-static bool object_is_expired(map<string, bufferlist>& attrs) {
-  map<string, bufferlist>::iterator iter = attrs.find(RGW_ATTR_DELETE_AT);
-  if (iter != attrs.end()) {
-    utime_t delete_at;
-    try {
-      ::decode(delete_at, iter->second);
-    } catch (buffer::error& err) {
-      dout(0) << "ERROR: " << __func__ << ": failed to decode " RGW_ATTR_DELETE_AT " attr" << dendl;
-      return false;
-    }
-
-    if (delete_at <= ceph_clock_now(g_ceph_context)) {
-      return true;
-    }
-  }
-
-  return false;
 }
 
 void RGWGetObj::execute()
@@ -1173,7 +909,7 @@ void RGWGetObj::execute()
   perfcounter->inc(l_rgw_get);
   int64_t new_ofs, new_end;
 
-  RGWRados::Object op_target(store, s->bucket_info, *static_cast<RGWObjectCtx *>(s->obj_ctx), obj);
+  RGWRados::Object op_target(store, s->bucket_info, *(RGWObjectCtx *)s->obj_ctx, obj);
   RGWRados::Object::Read read_op(&op_target);
 
   ret = get_params();
@@ -1202,29 +938,12 @@ void RGWGetObj::execute()
     goto done_err;
 
   attr_iter = attrs.find(RGW_ATTR_USER_MANIFEST);
-  if (attr_iter != attrs.end() && !skip_manifest) {
+  if (attr_iter != attrs.end()) {
     ret = handle_user_manifest(attr_iter->second.c_str());
     if (ret < 0) {
       ldout(s->cct, 0) << "ERROR: failed to handle user manifest ret=" << ret << dendl;
     }
     return;
-  }
-  attr_iter = attrs.find(RGW_ATTR_SLO_MANIFEST);
-  if (attr_iter != attrs.end()) {
-    is_slo = true;
-    ret = handle_slo_manifest(attr_iter->second);
-    if (ret < 0) {
-      ldout(s->cct, 0) << "ERROR: failed to handle slo manifest ret=" << ret << dendl;
-      goto done_err;
-    }
-    return;
-  }
-
-  /* Check whether the object has expired. Swift API documentation
-   * stands that we should return 404 Not Found in such case. */
-  if (need_object_expiration() && object_is_expired(attrs)) {
-    ret = -ENOENT;
-    goto done_err;
   }
 
   ofs = new_ofs;
@@ -1245,22 +964,16 @@ void RGWGetObj::execute()
     goto done_err;
   }
 
-  send_response_data(bl, 0, 0);
-  return;
-
 done_err:
-  send_response_data_error();
+  send_response_data(bl, 0, 0);
 }
 
 int RGWGetObj::init_common()
 {
   if (range_str) {
-    /* range parsed error when prefetch*/
-    if (!range_parsed) {
-      int r = parse_range(range_str, ofs, end, &partial_content);
-      if (r < 0)
-        return r;
-    }
+    int r = parse_range(range_str, ofs, end, &partial_content);
+    if (r < 0)
+      return r;
   }
   if (if_mod) {
     if (parse_time(if_mod, &mod_time) < 0)
@@ -1291,28 +1004,24 @@ void RGWListBuckets::execute()
   uint64_t max_buckets = s->cct->_conf->rgw_list_buckets_max_chunk;
 
   ret = get_params();
-  if (ret < 0) {
+  if (ret < 0)
     goto send_end;
-  }
-
-  if (supports_account_metadata()) {
-    ret = rgw_get_user_attrs_by_uid(store, s->user.user_id, attrs);
-    if (ret < 0) {
-      goto send_end;
-    }
-  }
 
   do {
     RGWUserBuckets buckets;
     uint64_t read_count;
-    if (limit >= 0) {
+    if (limit > 0)
       read_count = min(limit - total_count, (uint64_t)max_buckets);
-    } else {
+    else
       read_count = max_buckets;
-    }
 
     ret = rgw_read_user_buckets(store, s->user.user_id, buckets,
-                                marker, read_count, should_get_stats(), 0);
+                                marker, read_count, should_get_stats());
+
+    if (!started) {
+      send_response_begin(buckets.count() > 0);
+      started = true;
+    }
 
     if (ret < 0) {
       /* hmm.. something wrong here.. the user was authenticated, so it
@@ -1321,24 +1030,10 @@ void RGWListBuckets::execute()
       break;
     }
     map<string, RGWBucketEnt>& m = buckets.get_buckets();
-    map<string, RGWBucketEnt>::iterator iter;
-    for (iter = m.begin(); iter != m.end(); ++iter) {
-      RGWBucketEnt& bucket = iter->second;
-      buckets_size += bucket.size;
-      buckets_size_rounded += bucket.size_rounded;
-      buckets_objcount += bucket.count;
 
-      marker = iter->first;
-    }
-    buckets_count += m.size();
     total_count += m.size();
 
-    done = (m.size() < read_count || (limit >= 0 && total_count >= (uint64_t)limit));
-
-    if (!started) {
-      send_response_begin(buckets.count() > 0);
-      started = true;
-    }
+    done = (m.size() < read_count || (limit > 0 && total_count == limit));
 
     if (!m.empty()) {
       send_response_data(buckets);
@@ -1524,7 +1219,7 @@ void RGWListBucket::execute()
     ret = store->update_containers_stats(m);
     if (ret > 0) {
       bucket = m.begin()->second;
-    }
+    } 
   }
 
   RGWRados::Bucket target(store, s->bucket);
@@ -1533,7 +1228,6 @@ void RGWListBucket::execute()
   list_op.params.prefix = prefix;
   list_op.params.delim = delimiter;
   list_op.params.marker = marker;
-  list_op.params.end_marker = end_marker;
   list_op.params.list_versions = list_versions;
 
   ret = list_op.list_objects(max, &objs, &common_prefixes, &is_truncated);
@@ -1563,11 +1257,6 @@ int RGWCreateBucket::verify_permission()
   if (!rgw_user_is_authenticated(s->user))
     return -EACCES;
 
-  if (s->user.user_id.tenant != s->bucket_tenant) {
-    ldout(s->cct, 10) << "user cannot create a bucket in a different tenant (user_id.tenant=" << s->user.user_id.tenant << " requested=" << s->bucket_tenant << ")" << dendl;
-    return -EACCES;
-  }
-
   if (s->user.max_buckets) {
     RGWUserBuckets buckets;
     string marker;
@@ -1592,9 +1281,8 @@ static int forward_request_to_master(struct req_state *s, obj_version *objv, RGW
   }
   ldout(s->cct, 0) << "sending create_bucket request to master region" << dendl;
   bufferlist response;
-  string uid_str = s->user.user_id.to_str();
 #define MAX_REST_RESPONSE (128 * 1024) // we expect a very small response
-  int ret = store->rest_master_conn->forward(uid_str, s->info, objv, MAX_REST_RESPONSE, &in_data, &response);
+  int ret = store->rest_master_conn->forward(s->user.user_id, s->info, objv, MAX_REST_RESPONSE, &in_data, &response);
   if (ret < 0)
     return ret;
 
@@ -1620,9 +1308,7 @@ void RGWCreateBucket::execute()
   bufferlist aclbl;
   bufferlist corsbl;
   bool existed;
-  string bucket_name;
-  rgw_make_bucket_entry_name(s->bucket_tenant, s->bucket_name, bucket_name);
-  rgw_obj obj(store->zone.domain_root, bucket_name);
+  rgw_obj obj(store->zone.domain_root, s->bucket_name_str);
   obj_version objv, *pobjv = NULL;
 
   ret = get_params();
@@ -1637,9 +1323,8 @@ void RGWCreateBucket::execute()
   }
 
   /* we need to make sure we read bucket info, it's not read before for this specific request */
-  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
-  ret = store->get_bucket_info(obj_ctx, s->bucket_tenant, s->bucket_name,
-                               s->bucket_info, NULL, &s->bucket_attrs);
+  RGWObjectCtx& obj_ctx = *(RGWObjectCtx *)s->obj_ctx;
+  ret = store->get_bucket_info(obj_ctx, s->bucket_name_str, s->bucket_info, NULL, &s->bucket_attrs);
   if (ret < 0 && ret != -ENOENT)
     return;
   s->bucket_exists = (ret != -ENOENT);
@@ -1694,9 +1379,7 @@ void RGWCreateBucket::execute()
   if (s->bucket_exists) {
     string selected_placement_rule;
     rgw_bucket bucket;
-    ret = store->select_bucket_placement(s->user, region_name, placement_rule,
-                                         s->bucket_tenant, s->bucket_name, bucket,
-                                         &selected_placement_rule);
+    ret = store->select_bucket_placement(s->user, region_name, placement_rule, s->bucket_name_str, bucket, &selected_placement_rule);
     if (selected_placement_rule != s->bucket_info.placement_rule) {
       ret = -EEXIST;
       return;
@@ -1711,8 +1394,7 @@ void RGWCreateBucket::execute()
     cors_config.encode(corsbl);
     attrs[RGW_ATTR_CORS] = corsbl;
   }
-  s->bucket.tenant = s->bucket_tenant; /* ignored if bucket exists */
-  s->bucket.name = s->bucket_name;
+  s->bucket.name = s->bucket_name_str;
   ret = store->create_bucket(s->user, s->bucket, region_name, placement_rule, attrs, info, pobjv,
                              &ep_objv, creation_time, pmaster_bucket, true);
   /* continue if EEXIST and create_bucket will fail below.  this way we can recover
@@ -1740,7 +1422,7 @@ void RGWCreateBucket::execute()
 
   ret = rgw_link_bucket(store, s->user.user_id, s->bucket, info.creation_time, false);
   if (ret && !existed && ret != -EEXIST) {  /* if it exists (or previously existed), don't remove it! */
-    ret = rgw_unlink_bucket(store, s->user.user_id, s->bucket.tenant, s->bucket.name);
+    ret = rgw_unlink_bucket(store, s->user.user_id, s->bucket.name);
     if (ret < 0) {
       ldout(s->cct, 0) << "WARNING: failed to unlink bucket: ret=" << ret << dendl;
     }
@@ -1766,7 +1448,7 @@ void RGWDeleteBucket::execute()
 {
   ret = -EINVAL;
 
-  if (s->bucket_name.empty())
+  if (s->bucket_name_str.empty())
     return;
 
   RGWObjVersionTracker ot;
@@ -1792,7 +1474,7 @@ void RGWDeleteBucket::execute()
   ret = store->delete_bucket(s->bucket, ot);
 
   if (ret == 0) {
-    ret = rgw_unlink_bucket(store, s->user.user_id, s->bucket.tenant, s->bucket.name, false);
+    ret = rgw_unlink_bucket(store, s->user.user_id, s->bucket.name, false);
     if (ret < 0) {
       ldout(s->cct, 0) << "WARNING: failed to unlink bucket: ret=" << ret << dendl;
     }
@@ -1835,7 +1517,7 @@ class RGWPutObjProcessor_Multipart : public RGWPutObjProcessor_Atomic
 protected:
   int prepare(RGWRados *store, string *oid_rand);
   int do_complete(string& etag, time_t *mtime, time_t set_mtime,
-                  map<string, bufferlist>& attrs, time_t delete_at,
+                  map<string, bufferlist>& attrs,
                   const char *if_match = NULL, const char *if_nomatch = NULL);
 
 public:
@@ -1909,7 +1591,7 @@ static bool is_v2_upload_id(const string& upload_id)
 }
 
 int RGWPutObjProcessor_Multipart::do_complete(string& etag, time_t *mtime, time_t set_mtime,
-                                              map<string, bufferlist>& attrs, time_t delete_at,
+                                              map<string, bufferlist>& attrs,
                                               const char *if_match, const char *if_nomatch)
 {
   complete_writing_data();
@@ -1920,7 +1602,6 @@ int RGWPutObjProcessor_Multipart::do_complete(string& etag, time_t *mtime, time_
   head_obj_op.meta.set_mtime = set_mtime;
   head_obj_op.meta.mtime = mtime;
   head_obj_op.meta.owner = s->owner.get_id();
-  head_obj_op.meta.delete_at = delete_at;
 
   int r = head_obj_op.write_meta(s->obj_size, attrs);
   if (r < 0)
@@ -1973,8 +1654,8 @@ RGWPutObjProcessor *RGWPutObj::select_processor(RGWObjectCtx& obj_ctx, bool *is_
 
   if (!multipart) {
     processor = new RGWPutObjProcessor_Atomic(obj_ctx, s->bucket_info, s->bucket, s->object.name, part_size, s->req_id, s->bucket_info.versioning_enabled());
-    (static_cast<RGWPutObjProcessor_Atomic *>(processor))->set_olh_epoch(olh_epoch);
-    (static_cast<RGWPutObjProcessor_Atomic *>(processor))->set_version_id(version_id);
+    ((RGWPutObjProcessor_Atomic *)processor)->set_olh_epoch(olh_epoch);
+    ((RGWPutObjProcessor_Atomic *)processor)->set_version_id(version_id);
   } else {
     processor = new RGWPutObjProcessor_Multipart(obj_ctx, s->bucket_info, part_size, s);
   }
@@ -2043,44 +1724,6 @@ static int get_system_versioning_params(req_state *s, uint64_t *olh_epoch, strin
   return 0;
 }
 
-static void encode_delete_at_attr(time_t delete_at, map<string, bufferlist>& attrs)
-{
-  if (delete_at == 0) {
-    return;
-  }
-
-  bufferlist delatbl;
-  ::encode(utime_t(delete_at, 0), delatbl);
-  attrs[RGW_ATTR_DELETE_AT] = delatbl;
-}
-
-static int encode_dlo_manifest_attr(const char * const dlo_manifest,
-                                    map<string, bufferlist>& attrs)
-{
-  string dm = dlo_manifest;
-
-  if (dm.find('/') == string::npos) {
-    return -EINVAL;
-  }
-
-  bufferlist manifest_bl;
-  manifest_bl.append(dlo_manifest, strlen(dlo_manifest) + 1);
-  attrs[RGW_ATTR_USER_MANIFEST] = manifest_bl;
-
-  return 0;
-}
-
-static void complete_etag(MD5& hash, string *etag)
-{
-  char etag_buf[CEPH_CRYPTO_MD5_DIGESTSIZE];
-  char etag_buf_str[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 16];
-
-  hash.Final((byte *)etag_buf);
-  buf_to_hex((const unsigned char *)etag_buf, CEPH_CRYPTO_MD5_DIGESTSIZE, etag_buf_str);
-
-  *etag = etag_buf_str;
-}
-
 void RGWPutObj::execute()
 {
   RGWPutObjProcessor *processor = NULL;
@@ -2095,7 +1738,7 @@ void RGWPutObj::execute()
   map<string, string>::iterator iter;
   bool multipart;
 
-  bool need_calc_md5 = (dlo_manifest == NULL) && (slo_info == NULL);
+  bool need_calc_md5 = (obj_manifest == NULL);
 
 
   perfcounter->inc(l_rgw_put);
@@ -2105,15 +1748,11 @@ void RGWPutObj::execute()
   }
 
   ret = get_params();
-  if (ret < 0) {
-    ldout(s->cct, 20) << "get_params() returned ret=" << ret << dendl;
+  if (ret < 0)
     goto done;
-  }
 
   ret = get_system_versioning_params(s, &olh_epoch, &version_id);
   if (ret < 0) {
-    ldout(s->cct, 20) << "get_system_versioning_params() returned ret=" \
-        << ret << dendl;
     goto done;
   }
 
@@ -2138,7 +1777,6 @@ void RGWPutObj::execute()
     ret = store->check_quota(s->bucket_owner.get_id(), s->bucket,
                              user_quota, bucket_quota, s->content_length);
     if (ret < 0) {
-      ldout(s->cct, 20) << "check_quota() returned ret=" << ret << dendl;
       goto done;
     }
   }
@@ -2148,13 +1786,11 @@ void RGWPutObj::execute()
     supplied_md5[sizeof(supplied_md5) - 1] = '\0';
   }
 
-  processor = select_processor(*static_cast<RGWObjectCtx *>(s->obj_ctx), &multipart);
+  processor = select_processor(*(RGWObjectCtx *)s->obj_ctx, &multipart);
 
   ret = processor->prepare(store, NULL);
-  if (ret < 0) {
-    ldout(s->cct, 20) << "processor->prepare() returned ret=" << ret << dendl;
+  if (ret < 0)
     goto done;
-  }
 
   do {
     bufferlist data;
@@ -2192,7 +1828,7 @@ void RGWPutObj::execute()
       /* restart processing with different oid suffix */
 
       dispose_processor(processor);
-      processor = select_processor(*static_cast<RGWObjectCtx *>(s->obj_ctx), &multipart);
+      processor = select_processor(*(RGWObjectCtx *)s->obj_ctx, &multipart);
 
       string oid_rand;
       char buf[33];
@@ -2219,53 +1855,58 @@ void RGWPutObj::execute()
     goto done;
   }
   s->obj_size = ofs;
-
   perfcounter->inc(l_rgw_put_b, s->obj_size);
 
   ret = store->check_quota(s->bucket_owner.get_id(), s->bucket,
                            user_quota, bucket_quota, s->obj_size);
   if (ret < 0) {
-    ldout(s->cct, 20) << "second check_quota() returned ret=" << ret << dendl;
     goto done;
   }
 
   if (need_calc_md5) {
     processor->complete_hash(&hash);
-  }
-  hash.Final(m);
+    hash.Final(m);
 
-  buf_to_hex(m, CEPH_CRYPTO_MD5_DIGESTSIZE, calc_md5);
-  etag = calc_md5;
+    buf_to_hex(m, CEPH_CRYPTO_MD5_DIGESTSIZE, calc_md5);
+    etag = calc_md5;
 
-  if (supplied_md5_b64 && strcmp(calc_md5, supplied_md5)) {
-    ret = -ERR_BAD_DIGEST;
-    goto done;
+    if (supplied_md5_b64 && strcmp(calc_md5, supplied_md5)) {
+      ret = -ERR_BAD_DIGEST;
+      goto done;
+    }
   }
 
   policy.encode(aclbl);
 
   attrs[RGW_ATTR_ACL] = aclbl;
+  if (obj_manifest) {
+    bufferlist manifest_bl;
+    string manifest_obj_prefix;
+    string manifest_bucket;
 
-  if (dlo_manifest) {
-    ret = encode_dlo_manifest_attr(dlo_manifest, attrs);
-    if (ret < 0) {
-      ldout(s->cct, 0) << "bad user manifest: " << dlo_manifest << dendl;
+    char etag_buf[CEPH_CRYPTO_MD5_DIGESTSIZE];
+    char etag_buf_str[CEPH_CRYPTO_MD5_DIGESTSIZE * 2 + 16];
+
+    manifest_bl.append(obj_manifest, strlen(obj_manifest) + 1);
+    attrs[RGW_ATTR_USER_MANIFEST] = manifest_bl;
+    user_manifest_parts_hash = &hash;
+    string prefix_str = obj_manifest;
+    int pos = prefix_str.find('/');
+    if (pos < 0) {
+      ldout(s->cct, 0) << "bad user manifest, missing slash separator: " << obj_manifest << dendl;
       goto done;
     }
-    complete_etag(hash, &etag);
-    ldout(s->cct, 10) << __func__ << ": calculated md5 for user manifest: " << etag << dendl;
+
+    manifest_bucket = prefix_str.substr(0, pos);
+    manifest_obj_prefix = prefix_str.substr(pos + 1);
+
+    hash.Final((byte *)etag_buf);
+    buf_to_hex((const unsigned char *)etag_buf, CEPH_CRYPTO_MD5_DIGESTSIZE, etag_buf_str);
+
+    ldout(s->cct, 0) << __func__ << ": calculated md5 for user manifest: " << etag_buf_str << dendl;
+
+    etag = etag_buf_str;
   }
-
-  if (slo_info) {
-    bufferlist manifest_bl;
-    ::encode(*slo_info, manifest_bl);
-    attrs[RGW_ATTR_SLO_MANIFEST] = manifest_bl;
-
-    hash.Update((byte *)slo_info->raw_data, slo_info->raw_data_len);
-    complete_etag(hash, &etag);
-    ldout(s->cct, 10) << __func__ << ": calculated md5 for user manifest: " << etag << dendl;
-  }
-
   if (supplied_etag && etag.compare(supplied_etag) != 0) {
     ret = -ERR_UNPROCESSABLE_ENTITY;
     goto done;
@@ -2280,19 +1921,8 @@ void RGWPutObj::execute()
   }
 
   rgw_get_request_metadata(s->cct, s->info, attrs);
-  encode_delete_at_attr(delete_at, attrs);
 
-  /* Add a custom metadata to expose the information whether an object
-   * is an SLO or not. Appending the attribute must be performed AFTER
-   * processing any input from user in order to prohibit overwriting. */
-  if (slo_info) {
-    bufferlist slo_userindicator_bl;
-    ::encode("True", slo_userindicator_bl);
-    attrs[RGW_ATTR_SLO_UINDICATOR] = slo_userindicator_bl;
-  }
-
-  ret = processor->complete(etag, &mtime, 0, attrs, delete_at, if_match, if_nomatch);
-
+  ret = processor->complete(etag, &mtime, 0, attrs, if_match, if_nomatch);
 done:
   dispose_processor(processor);
   perfcounter->tinc(l_rgw_put_lat,
@@ -2354,7 +1984,7 @@ void RGWPostObj::execute()
     goto done;
   }
 
-  processor = select_processor(*static_cast<RGWObjectCtx *>(s->obj_ctx));
+  processor = select_processor(*(RGWObjectCtx *)s->obj_ctx);
 
   ret = processor->prepare(store, NULL);
   if (ret < 0)
@@ -2412,75 +2042,131 @@ void RGWPostObj::execute()
     attrs[RGW_ATTR_CONTENT_TYPE] = ct_bl;
   }
 
-  ret = processor->complete(etag, NULL, 0, attrs, delete_at);
+  ret = processor->complete(etag, NULL, 0, attrs);
 
 done:
   dispose_processor(processor);
 }
 
 
-static void populate_with_generic_attrs(const req_state * const s,
-                                        map<string, bufferlist>& out_attrs)
+int RGWPutMetadata::verify_permission()
 {
-  map<string, string>::const_iterator giter;
+  if (!s->object.empty()) {
+    if (!verify_object_permission(s, RGW_PERM_WRITE))
+      return -EACCES;
+  } else {
+    if (!verify_bucket_permission(s, RGW_PERM_WRITE))
+      return -EACCES;
+  }
 
+  return 0;
+}
+
+void RGWPutMetadata::pre_exec()
+{
+  rgw_bucket_object_pre_exec(s);
+}
+
+void RGWPutMetadata::execute()
+{
+  const char *meta_prefix = RGW_ATTR_META_PREFIX;
+  int meta_prefix_len = sizeof(RGW_ATTR_META_PREFIX) - 1;
+  map<string, bufferlist> attrs, orig_attrs, rmattrs;
+  map<string, bufferlist>::iterator iter;
+  bufferlist bl, cors_bl;
+
+  rgw_obj obj(s->bucket, s->object);
+
+  store->set_atomic(s->obj_ctx, obj);
+
+  ret = get_params();
+  if (ret < 0)
+    return;
+
+  RGWObjVersionTracker *ptracker = NULL;
+  bool is_object_op = (!s->object.empty());
+
+  rgw_get_request_metadata(s->cct, s->info, attrs, is_object_op);
+
+  if (is_object_op) {
+    /* check if obj exists, read orig attrs */
+    ret = get_obj_attrs(store, s, obj, orig_attrs);
+    if (ret < 0)
+      return;
+  } else {
+    ptracker = &s->bucket_info.objv_tracker;
+    orig_attrs = s->bucket_attrs;
+
+    if (!placement_rule.empty() &&
+        placement_rule != s->bucket_info.placement_rule) {
+      ret = -EEXIST;
+      return;
+    }
+  }
+
+  for (iter = orig_attrs.begin(); iter != orig_attrs.end(); ++iter) {
+    const string& name = iter->first;
+    /* check if the attr is user-defined metadata item */
+    if (name.compare(0, meta_prefix_len, meta_prefix) == 0) {
+      if (is_object_op) {
+        /* for the objects all existing meta attrs have to be removed */
+        rmattrs[name] = iter->second;
+      } else {
+        /* for the buckets all existing meta attrs are preserved,
+           except those that are listed in rmattr_names. */
+        if (rmattr_names.find(name) != rmattr_names.end()) {
+          map<string, bufferlist>::iterator aiter = attrs.find(name);
+          if (aiter != attrs.end()) {
+            attrs.erase(aiter);
+          }
+          rmattrs[name] = iter->second;
+        }
+      }
+    } else if (attrs.find(name) == attrs.end()) {
+      attrs[name] = iter->second;
+    }
+  }
+
+  map<string, string>::iterator giter;
   for (giter = s->generic_attrs.begin(); giter != s->generic_attrs.end(); ++giter) {
-    bufferlist& attrbl = out_attrs[giter->first];
+    bufferlist& attrbl = attrs[giter->first];
     const string& val = giter->second;
     attrbl.clear();
     attrbl.append(val.c_str(), val.size() + 1);
   }
-}
 
-static void prepare_add_del_attrs(const map<string, bufferlist>& orig_attrs,
-                                  map<string, bufferlist>& out_attrs,
-                                  map<string, bufferlist>& out_rmattrs)
-{
-  map<string, bufferlist>::const_iterator iter;
-
-  for (iter = orig_attrs.begin(); iter != orig_attrs.end(); ++iter) {
-    const string& name = iter->first;
-    /* check if the attr is user-defined metadata item */
-    if (name.compare(0, sizeof(RGW_ATTR_META_PREFIX) - 1, RGW_ATTR_META_PREFIX) == 0) {
-      /* for the objects all existing meta attrs have to be removed */
-      out_rmattrs[name] = iter->second;
-    } else if (out_attrs.find(name) == out_attrs.end()) {
-      out_attrs[name] = iter->second;
-    }
+  if (has_policy) {
+    policy.encode(bl);
+    attrs[RGW_ATTR_ACL] = bl;
+  }
+  if (has_cors) {
+    cors_config.encode(cors_bl);
+    attrs[RGW_ATTR_CORS] = cors_bl;
+  }
+  if (is_object_op) {
+    ret = store->set_attrs(s->obj_ctx, obj, attrs, &rmattrs, ptracker);
+  } else {
+    ret = rgw_bucket_set_attrs(store, s->bucket_info, attrs, &rmattrs, ptracker);
   }
 }
 
-static void prepare_add_del_attrs(const map<string, bufferlist>& orig_attrs,
-                                  const set<string>& rmattr_names,
-                                  map<string, bufferlist>& out_attrs,
-                                  map<string, bufferlist>& out_rmattrs)
+int RGWSetTempUrl::verify_permission()
 {
-  map<string, bufferlist>::const_iterator iter;
+  if (s->perm_mask != RGW_PERM_FULL_CONTROL)
+    return -EACCES;
 
-  for (iter = orig_attrs.begin(); iter != orig_attrs.end(); ++iter) {
-    const string& name = iter->first;
-    /* check if the attr is user-defined metadata item */
-    if (name.compare(0, strlen(RGW_ATTR_META_PREFIX), RGW_ATTR_META_PREFIX) == 0) {
-      /* for the buckets all existing meta attrs are preserved,
-         except those that are listed in rmattr_names. */
-      if (rmattr_names.find(name) != rmattr_names.end()) {
-        map<string, bufferlist>::iterator aiter = out_attrs.find(name);
-        if (aiter != out_attrs.end()) {
-          out_attrs.erase(aiter);
-        }
-        out_rmattrs[name] = iter->second;
-      }
-    } else if (out_attrs.find(name) == out_attrs.end()) {
-      out_attrs[name] = iter->second;
-    }
-  }
+  return 0;
 }
 
-int RGWPutMetadataAccount::handle_temp_url_update(const map<int, string>& temp_url_keys) {
+void RGWSetTempUrl::execute()
+{
+  ret = get_params();
+  if (ret < 0)
+    return;
+
   RGWUserAdminOpState user_op;
   user_op.set_user_id(s->user.user_id);
-
-  map<int, string>::const_iterator iter;
+  map<int, string>::iterator iter;
   for (iter = temp_url_keys.begin(); iter != temp_url_keys.end(); ++iter) {
     user_op.set_temp_url_key(iter->second, iter->first);
   }
@@ -2489,260 +2175,16 @@ int RGWPutMetadataAccount::handle_temp_url_update(const map<int, string>& temp_u
   ret = user.init(store, user_op);
   if (ret < 0) {
     ldout(store->ctx(), 0) << "ERROR: could not init user ret=" << ret << dendl;
-    return ret;
+    return;
   }
-
   string err_msg;
   ret = user.modify(user_op, &err_msg);
   if (ret < 0) {
     ldout(store->ctx(), 10) << "user.modify() returned " << ret << ": " << err_msg << dendl;
-    return ret;
-  }
-  return 0;
-}
-
-int RGWPutMetadataAccount::verify_permission()
-{
-  if (!rgw_user_is_authenticated(s->user)) {
-    return -EACCES;
-  }
-  // if ((s->perm_mask & RGW_PERM_WRITE) == 0) {
-  //   return -EACCES;
-  // }
-  return 0;
-}
-
-void RGWPutMetadataAccount::filter_out_temp_url(map<string, bufferlist>& add_attrs,
-                                                const set<string>& rmattr_names,
-                                                map<int, string>& temp_url_keys)
-{
-  map<string, bufferlist>::iterator iter;
-
-  iter = add_attrs.find(RGW_ATTR_TEMPURL_KEY1);
-  if (iter != add_attrs.end()) {
-    temp_url_keys[0] = iter->second.c_str();
-    add_attrs.erase(iter);
-  }
-
-  iter = add_attrs.find(RGW_ATTR_TEMPURL_KEY2);
-  if (iter != add_attrs.end()) {
-    temp_url_keys[1] = iter->second.c_str();
-    add_attrs.erase(iter);
-  }
-
-  set<string>::const_iterator riter;
-  for(riter = rmattr_names.begin(); riter != rmattr_names.end(); ++riter) {
-    const string& name = *riter;
-
-    if (name.compare(RGW_ATTR_TEMPURL_KEY1) == 0) {
-      temp_url_keys[0] = string();
-    }
-    if (name.compare(RGW_ATTR_TEMPURL_KEY2) == 0) {
-      temp_url_keys[1] = string();
-    }
-  }
-}
-
-void RGWPutMetadataAccount::execute()
-{
-  map<string, bufferlist> attrs, orig_attrs, rmattrs;
-  RGWObjVersionTracker acct_op_tracker;
-
-  ret = get_params();
-  if (ret < 0) {
     return;
   }
-
-  rgw_get_request_metadata(s->cct, s->info, attrs, false);
-  rgw_get_user_attrs_by_uid(store, s->user.user_id, orig_attrs, &acct_op_tracker);
-  prepare_add_del_attrs(orig_attrs, rmattr_names, attrs, rmattrs);
-  populate_with_generic_attrs(s, attrs);
-
-  /* Handle the TempURL-related stuff. */
-  map<int, string> temp_url_keys;
-  filter_out_temp_url(attrs, rmattr_names, temp_url_keys);
-  if (!temp_url_keys.empty()) {
-    if (s->perm_mask != RGW_PERM_FULL_CONTROL) {
-      ret = -EPERM;
-      return;
-    }
-  }
-
-  /* XXX tenant needed? */
-  ret = rgw_store_user_attrs(store, s->user.user_id.id, attrs, &rmattrs, &acct_op_tracker);
-  if (ret < 0) {
-    return;
-  }
-
-  if (!temp_url_keys.empty()) {
-    ret = handle_temp_url_update(temp_url_keys);
-    if (ret < 0) {
-      return;
-    }
-  }
 }
 
-int RGWPutMetadataBucket::verify_permission()
-{
-  if (!verify_bucket_permission(s, RGW_PERM_WRITE)) {
-    return -EACCES;
-  }
-
-  return 0;
-}
-
-void RGWPutMetadataBucket::pre_exec()
-{
-  rgw_bucket_object_pre_exec(s);
-}
-
-void RGWPutMetadataBucket::execute()
-{
-  map<string, bufferlist> attrs, orig_attrs, rmattrs;
-
-  ret = get_params();
-  if (ret < 0) {
-    return;
-  }
-
-  rgw_get_request_metadata(s->cct, s->info, attrs, false);
-
-  if (!placement_rule.empty() &&
-      placement_rule != s->bucket_info.placement_rule) {
-    ret = -EEXIST;
-    return;
-  }
-
-  orig_attrs = s->bucket_attrs;
-  prepare_add_del_attrs(orig_attrs, rmattr_names, attrs, rmattrs);
-  populate_with_generic_attrs(s, attrs);
-
-  if (has_policy) {
-    bufferlist bl;
-    policy.encode(bl);
-    attrs[RGW_ATTR_ACL] = bl;
-  }
-
-  if (has_cors) {
-    bufferlist bl;
-    cors_config.encode(bl);
-    attrs[RGW_ATTR_CORS] = bl;
-  }
-
-  ret = rgw_bucket_set_attrs(store, s->bucket_info, attrs, &rmattrs,
-          &s->bucket_info.objv_tracker);
-}
-
-int RGWPutMetadataObject::verify_permission()
-{
-  if (!verify_object_permission(s, RGW_PERM_WRITE)) {
-    return -EACCES;
-  }
-
-  return 0;
-}
-
-void RGWPutMetadataObject::pre_exec()
-{
-  rgw_bucket_object_pre_exec(s);
-}
-
-void RGWPutMetadataObject::execute()
-{
-  rgw_obj obj(s->bucket, s->object);
-  map<string, bufferlist> attrs, orig_attrs, rmattrs;
-
-  store->set_atomic(s->obj_ctx, obj);
-
-  ret = get_params();
-  if (ret < 0) {
-    return;
-  }
-
-  rgw_get_request_metadata(s->cct, s->info, attrs);
-  /* check if obj exists, read orig attrs */
-  ret = get_obj_attrs(store, s, obj, orig_attrs);
-  if (ret < 0) {
-    return;
-  }
-
-  /* Check whether the object has expired. Swift API documentation
-   * stands that we should return 404 Not Found in such case. */
-  if (need_object_expiration() && object_is_expired(orig_attrs)) {
-    ret = -ENOENT;
-    return;
-  }
-
-  /* Filter currently existing attributes. */
-  prepare_add_del_attrs(orig_attrs, attrs, rmattrs);
-  populate_with_generic_attrs(s, attrs);
-  encode_delete_at_attr(delete_at, attrs);
-
-  if (dlo_manifest) {
-    ret = encode_dlo_manifest_attr(dlo_manifest, attrs);
-    if (ret < 0) {
-      ldout(s->cct, 0) << "bad user manifest: " << dlo_manifest << dendl;
-      return;
-    }
-  }
-
-  ret = store->set_attrs(s->obj_ctx, obj, attrs, &rmattrs, NULL);
-}
-
-int RGWDeleteObj::handle_slo_manifest(bufferlist& bl)
-{
-  RGWSLOInfo slo_info;
-  bufferlist::iterator bliter = bl.begin();
-  try {
-    ::decode(slo_info, bliter);
-  } catch (buffer::error& err) {
-    ldout(s->cct, 0) << "ERROR: failed to decode slo manifest" << dendl;
-    return -EIO;
-  }
-
-  try {
-    deleter = std::unique_ptr<RGWBulkDelete::Deleter>(\
-          new RGWBulkDelete::Deleter(store, s));
-  } catch (std::bad_alloc) {
-    return -ENOMEM;
-  }
-
-  list<RGWBulkDelete::acct_path_t> items;
-  for (const auto& iter : slo_info.entries) {
-    const string& path_str = iter.path;
-
-    const size_t sep_pos = path_str.find('/', 1 /* skip first slash */);
-    if (string::npos == sep_pos) {
-      return -EINVAL;
-    }
-
-    RGWBulkDelete::acct_path_t path;
-
-    string bucket_name;
-    url_decode(path_str.substr(1, sep_pos - 1), bucket_name);
-
-    string obj_name;
-    url_decode(path_str.substr(sep_pos + 1), obj_name);
-
-    path.bucket_name = bucket_name;
-    path.obj_key = obj_name;
-
-    items.push_back(path);
-  }
-
-  /* Request removal of the manifest object itself. */
-  RGWBulkDelete::acct_path_t path;
-  path.bucket_name = s->bucket_name;
-  path.obj_key = s->object;
-  items.push_back(path);
-
-  int ret = deleter->delete_chunk(items);
-  if (ret < 0) {
-    return ret;
-  }
-
-  return 0;
-}
 
 int RGWDeleteObj::verify_permission()
 {
@@ -2761,38 +2203,8 @@ void RGWDeleteObj::execute()
 {
   ret = -EINVAL;
   rgw_obj obj(s->bucket, s->object);
-  map<string, bufferlist> attrs;
-
-  ret = get_params();
-  if (ret < 0) {
-    return;
-  }
-
   if (!s->object.empty()) {
-    if (need_object_expiration() || multipart_delete) {
-      /* check if obj exists, read orig attrs */
-      ret = get_obj_attrs(store, s, obj, attrs);
-      if (ret < 0) {
-        return;
-      }
-    }
-
-    if (multipart_delete) {
-      const auto slo_attr = attrs.find(RGW_ATTR_SLO_MANIFEST);
-
-      if (slo_attr != attrs.end()) {
-        ret = handle_slo_manifest(slo_attr->second);
-        if (ret < 0) {
-          ldout(s->cct, 0) << "ERROR: failed to handle slo manifest ret=" << ret << dendl;
-        }
-      } else {
-        ret = -ERR_NOT_SLO_MANIFEST;
-      }
-
-      return;
-    }
-
-    RGWObjectCtx *obj_ctx = static_cast<RGWObjectCtx *>(s->obj_ctx);
+    RGWObjectCtx *obj_ctx = (RGWObjectCtx *)s->obj_ctx;
 
     obj_ctx->set_atomic(obj);
 
@@ -2803,7 +2215,6 @@ void RGWDeleteObj::execute()
     if (ret < 0) {
       return;
     }
-
     del_op.params.bucket_owner = s->bucket_owner.get_id();
     del_op.params.versioning_status = s->bucket_info.versioning_status();
     del_op.params.obj_owner = s->owner;
@@ -2812,13 +2223,6 @@ void RGWDeleteObj::execute()
     if (ret >= 0) {
       delete_marker = del_op.result.delete_marker;
       version_id = del_op.result.version_id;
-    }
-
-    /* Check whether the object has expired. Swift API documentation
-     * stands that we should return 404 Not Found in such case. */
-    if (need_object_expiration() && object_is_expired(attrs)) {
-      ret = -ENOENT;
-      return;
     }
   }
 }
@@ -2837,6 +2241,7 @@ bool RGWCopyObj::parse_copy_location(const string& url_src, string& bucket_name,
     params_str = url_src.substr(pos + 1);
   }
 
+
   string dec_src;
 
   url_decode(name_str, dec_src);
@@ -2846,7 +2251,7 @@ bool RGWCopyObj::parse_copy_location(const string& url_src, string& bucket_name,
 
   string str(src);
 
-  pos = str.find('/');
+  pos = str.find("/");
   if (pos <= 0)
     return false;
 
@@ -2881,10 +2286,9 @@ int RGWCopyObj::verify_permission()
   }
   map<string, bufferlist> src_attrs;
 
-  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
+  RGWObjectCtx& obj_ctx = *(RGWObjectCtx *)s->obj_ctx;
 
-  ret = store->get_bucket_info(obj_ctx, src_tenant_name, src_bucket_name,
-                               src_bucket_info, NULL, &src_attrs);
+  ret = store->get_bucket_info(obj_ctx, src_bucket_name, src_bucket_info, NULL, &src_attrs);
   if (ret < 0)
     return ret;
 
@@ -2913,8 +2317,7 @@ int RGWCopyObj::verify_permission()
     dest_bucket_info = src_bucket_info;
     dest_attrs = src_attrs;
   } else {
-    ret = store->get_bucket_info(obj_ctx, dest_tenant_name, dest_bucket_name,
-                                 dest_bucket_info, NULL, &dest_attrs);
+    ret = store->get_bucket_info(obj_ctx, dest_bucket_name, dest_bucket_info, NULL, &dest_attrs);
     if (ret < 0)
       return ret;
   }
@@ -3009,11 +2412,9 @@ void RGWCopyObj::execute()
   rgw_obj src_obj(src_bucket, src_object);
   rgw_obj dst_obj(dest_bucket, dest_object);
 
-  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
+  RGWObjectCtx& obj_ctx = *(RGWObjectCtx *)s->obj_ctx;
   obj_ctx.set_atomic(src_obj);
   obj_ctx.set_atomic(dst_obj);
-
-  encode_delete_at_attr(delete_at, attrs);
 
   ret = store->copy_obj(obj_ctx,
                         s->user.user_id,
@@ -3034,7 +2435,6 @@ void RGWCopyObj::execute()
                         attrs_mod,
                         attrs, RGW_OBJ_CATEGORY_MAIN,
                         olh_epoch,
-			delete_at,
                         (version_id.empty() ? NULL : &version_id),
                         &s->req_id, /* use req_id as tag */
                         &etag,
@@ -3349,49 +2749,6 @@ void RGWOptionsCORS::execute()
   return;
 }
 
-int RGWGetRequestPayment::verify_permission()
-{
-  return 0;
-}
-
-void RGWGetRequestPayment::pre_exec()
-{
-  rgw_bucket_object_pre_exec(s);
-}
-
-void RGWGetRequestPayment::execute()
-{
-  requester_pays = s->bucket_info.requester_pays;
-}
-
-int RGWSetRequestPayment::verify_permission()
-{
-  if (s->user.user_id.compare(s->bucket_owner.get_id()) != 0)
-    return -EACCES;
-
-  return 0;
-}
-
-void RGWSetRequestPayment::pre_exec()
-{
-  rgw_bucket_object_pre_exec(s);
-}
-
-void RGWSetRequestPayment::execute()
-{
-  ret = get_params();
-
-  if (ret < 0)
-    return;
-
-  s->bucket_info.requester_pays = requester_pays;
-  ret = store->put_bucket_instance_info(s->bucket_info, false, 0, &s->bucket_attrs);
-  if (ret < 0) {
-    ldout(s->cct, 0) << "NOTICE: put_bucket_info on bucket=" << s->bucket.name << " returned err=" << ret << dendl;
-    return;
-  }
-}
-
 int RGWInitMultipart::verify_permission()
 {
   if (!verify_bucket_permission(s, RGW_PERM_WRITE))
@@ -3445,7 +2802,7 @@ void RGWInitMultipart::execute()
     obj.set_in_extra_data(true);
     obj.index_hash_source = s->object.name;
 
-    RGWRados::Object op_target(store, s->bucket_info, *static_cast<RGWObjectCtx *>(s->obj_ctx), obj);
+    RGWRados::Object op_target(store, s->bucket_info, *(RGWObjectCtx *)s->obj_ctx, obj);
     op_target.set_versioning_disabled(true); /* no versioning for multipart meta */
 
     RGWRados::Object::Write obj_op(&op_target);
@@ -3469,12 +2826,8 @@ static int get_multipart_info(RGWRados *store, struct req_state *s, string& meta
   obj.set_in_extra_data(true);
 
   int ret = get_obj_attrs(store, s, obj, attrs);
-  if (ret < 0) {
-    if (ret == -ENOENT) {
-      return -ERR_NO_SUCH_UPLOAD;
-    }
+  if (ret < 0)
     return ret;
-  }
 
   if (policy) {
     for (iter = attrs.begin(); iter != attrs.end(); ++iter) {
@@ -3516,7 +2869,7 @@ static int list_multipart_parts(RGWRados *store, struct req_state *s,
   int ret;
 
   parts.clear();
-
+  
   if (sorted_omap) {
     string p;
     p = "part.";
@@ -3635,29 +2988,24 @@ void RGWCompleteMultipart::execute()
     return;
   }
 
-  if (!data || !len) {
-    ret = -ERR_MALFORMED_XML;
+  if (!data) {
+    ret = -EINVAL;
     return;
   }
 
   if (!parser.init()) {
-    ret = -EIO;
+    ret = -EINVAL;
     return;
   }
 
   if (!parser.parse(data, len, 1)) {
-    ret = -ERR_MALFORMED_XML;
+    ret = -EINVAL;
     return;
   }
 
   parts = static_cast<RGWMultiCompleteUpload *>(parser.find_first("CompleteMultipartUpload"));
-  if (!parts || parts->parts.empty()) {
-    ret = -ERR_MALFORMED_XML;
-    return;
-  }
-
-  if ((int)parts->parts.size() > s->cct->_conf->rgw_multipart_part_upload_limit) {
-    ret = -ERANGE;
+  if (!parts) {
+    ret = -EINVAL;
     return;
   }
 
@@ -3766,11 +3114,11 @@ void RGWCompleteMultipart::execute()
     store->gen_rand_obj_instance_name(&target_obj);
   }
 
-  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
+  RGWObjectCtx& obj_ctx = *(RGWObjectCtx *)s->obj_ctx;
 
   obj_ctx.set_atomic(target_obj);
 
-  RGWRados::Object op_target(store, s->bucket_info, *static_cast<RGWObjectCtx *>(s->obj_ctx), target_obj);
+  RGWRados::Object op_target(store, s->bucket_info, *(RGWObjectCtx *)s->obj_ctx, target_obj);
   RGWRados::Object::Write obj_op(&op_target);
 
   obj_op.meta.manifest = &manifest;
@@ -3785,7 +3133,7 @@ void RGWCompleteMultipart::execute()
     return;
 
   // remove the upload obj
-  int r = store->delete_obj(*static_cast<RGWObjectCtx *>(s->obj_ctx), s->bucket_info, meta_obj, 0);
+  int r = store->delete_obj(*(RGWObjectCtx *)s->obj_ctx, s->bucket_info, meta_obj, 0);
   if (r < 0) {
     ldout(store->ctx(), 0) << "WARNING: failed to remove object " << meta_obj << dendl;
   }
@@ -3831,7 +3179,7 @@ void RGWAbortMultipart::execute()
   int max_parts = 1000;
 
 
-  RGWObjectCtx *obj_ctx = static_cast<RGWObjectCtx *>(s->obj_ctx);
+  RGWObjectCtx *obj_ctx = (RGWObjectCtx *)s->obj_ctx;
 
   meta_obj.init_ns(s->bucket, meta_oid, mp_ns);
   meta_obj.set_in_extra_data(true);
@@ -4004,7 +3352,7 @@ void RGWDeleteMultiObj::execute()
   vector<rgw_obj_key>::iterator iter;
   RGWMultiDelXMLParser parser;
   int num_processed = 0;
-  RGWObjectCtx *obj_ctx = static_cast<RGWObjectCtx *>(s->obj_ctx);
+  RGWObjectCtx *obj_ctx = (RGWObjectCtx *)s->obj_ctx;
 
   ret = get_params();
   if (ret < 0) {
@@ -4077,198 +3425,6 @@ error:
   free(data);
   return;
 
-}
-
-bool RGWBulkDelete::Deleter::verify_permission(RGWBucketInfo& binfo,
-                                               map<string, bufferlist>& battrs,
-                                               rgw_obj& obj,
-                                               ACLOwner& bucket_owner /* out */)
-{
-  int ret = 0;
-
-  RGWAccessControlPolicy bacl(store->ctx());
-  rgw_obj_key no_obj;
-  ret = read_policy(store, s, binfo, battrs, &bacl, binfo.bucket, no_obj);
-  if (ret < 0) {
-    return false;
-  }
-
-  RGWAccessControlPolicy oacl(s->cct);
-  ret = read_policy(store, s, binfo, battrs, &oacl, binfo.bucket, s->object);
-  if (ret < 0) {
-    return false;
-  }
-
-  bucket_owner = bacl.get_owner();
-
-  return verify_object_permission(s, &bacl, &oacl, RGW_PERM_WRITE);
-}
-
-bool RGWBulkDelete::Deleter::verify_permission(RGWBucketInfo& binfo,
-                                               map<string, bufferlist>& battrs)
-{
-  int ret = 0;
-
-  RGWAccessControlPolicy bacl(store->ctx());
-  rgw_obj_key no_obj;
-  ret = read_policy(store, s, binfo, battrs, &bacl, binfo.bucket, no_obj);
-  if (ret < 0) {
-    return false;
-  }
-
-  return verify_bucket_permission(s, &bacl, RGW_PERM_WRITE);
-}
-
-bool RGWBulkDelete::Deleter::delete_single(const acct_path_t& path)
-{
-  int ret = 0;
-  auto& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
-
-  RGWBucketInfo binfo;
-  map<string, bufferlist> battrs;
-  ret = store->get_bucket_info(obj_ctx, s->user.user_id.tenant,
-      path.bucket_name, binfo, NULL, &battrs);
-  if (ret < 0) {
-    goto binfo_fail;
-  }
-
-  if (!path.obj_key.empty()) {
-    rgw_obj obj(binfo.bucket, path.obj_key);
-    obj_ctx.set_atomic(obj);
-
-    RGWRados::Object del_target(store, binfo, obj_ctx, obj);
-    RGWRados::Object::Delete del_op(&del_target);
-
-    ACLOwner owner;
-    if (!verify_permission(binfo, battrs, obj, owner)) {
-      ret = -EACCES;
-      goto auth_fail;
-    }
-
-    del_op.params.bucket_owner = binfo.owner;
-    del_op.params.versioning_status = binfo.versioning_status();
-    del_op.params.obj_owner = owner;
-
-    ret = del_op.delete_obj();
-    if (ret < 0) {
-      goto delop_fail;
-    }
-  } else {
-    RGWObjVersionTracker ot;
-    ot.read_version = binfo.ep_objv;
-
-    if (!verify_permission(binfo, battrs)) {
-      ret = -EACCES;
-      goto auth_fail;
-    }
-
-    ret = store->delete_bucket(binfo.bucket, ot);
-    if (0 == ret) {
-      ret = rgw_unlink_bucket(store, binfo.owner, binfo.bucket.tenant, binfo.bucket.name, false);
-      if (ret < 0) {
-        ldout(s->cct, 0) << "WARNING: failed to unlink bucket: ret=" << ret << dendl;
-      }
-    }
-    if (ret < 0) {
-      goto delop_fail;
-    }
-
-    if (!store->region.is_master) {
-      bufferlist in_data;
-      JSONParser jp;
-      ret = forward_request_to_master(s, &ot.read_version, store, in_data, &jp);
-      if (ret < 0) {
-        if (ret == -ENOENT) { /* adjust error,
-                               we want to return with NoSuchBucket and not NoSuchKey */
-          ret = -ERR_NO_SUCH_BUCKET;
-        }
-        goto delop_fail;
-      }
-    }
-  }
-
-  num_deleted++;
-  return true;
-
-
-binfo_fail:
-    if (-ENOENT == ret) {
-      ldout(store->ctx(), 20) << "cannot find bucket = " << path.bucket_name << dendl;
-      num_unfound++;
-    } else {
-      ldout(store->ctx(), 20) << "cannot get bucket info, ret = " << ret << dendl;
-
-      fail_desc_t failed_item = {
-        .err  = ret,
-        .path = path
-      };
-      failures.push_back(failed_item);
-    }
-    return false;
-
-auth_fail:
-    ldout(store->ctx(), 20) << "wrong auth for " << path << dendl;
-    {
-      fail_desc_t failed_item = {
-        .err  = ret,
-        .path = path
-      };
-      failures.push_back(failed_item);
-    }
-    return false;
-
-delop_fail:
-    if (-ENOENT == ret) {
-      ldout(store->ctx(), 20) << "cannot find entry " << path << dendl;
-      num_unfound++;
-    } else {
-      fail_desc_t failed_item = {
-        .err  = ret,
-        .path = path
-      };
-      failures.push_back(failed_item);
-    }
-    return false;
-}
-
-bool RGWBulkDelete::Deleter::delete_chunk(const std::list<acct_path_t>& paths)
-{
-  ldout(store->ctx(), 20) << "in delete_chunk" << dendl;
-  for (auto path : paths) {
-    ldout(store->ctx(), 20) << "bulk deleting path: " << path << dendl;
-    delete_single(path);
-  }
-
-  return true;
-}
-
-int RGWBulkDelete::verify_permission()
-{
-  return 0;
-}
-
-void RGWBulkDelete::pre_exec()
-{
-  rgw_bucket_object_pre_exec(s);
-}
-
-void RGWBulkDelete::execute()
-{
-  deleter = std::unique_ptr<Deleter>(new Deleter(store, s));
-
-  bool is_truncated = false;
-  do {
-    list<RGWBulkDelete::acct_path_t> items;
-
-    int ret = get_data(items, &is_truncated);
-    if (ret < 0) {
-      return;
-    }
-
-    ret = deleter->delete_chunk(items);
-  } while (!ret && is_truncated);
-
-  return;
 }
 
 RGWHandler::~RGWHandler()

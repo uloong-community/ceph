@@ -32,13 +32,15 @@ struct rgw_http_attr {
 /*
  * mapping between rgw object attrs and output http fields
  */
-static const struct rgw_http_attr base_rgw_to_http_attrs[] = {
-  { RGW_ATTR_CONTENT_LANG,      "Content-Language" },
-  { RGW_ATTR_EXPIRES,           "Expires" },
-  { RGW_ATTR_CACHE_CONTROL,     "Cache-Control" },
-  { RGW_ATTR_CONTENT_DISP,      "Content-Disposition" },
-  { RGW_ATTR_CONTENT_ENC,       "Content-Encoding" },
-  { RGW_ATTR_USER_MANIFEST,     "X-Object-Manifest" },
+static struct rgw_http_attr rgw_to_http_attr_list[] = {
+  { RGW_ATTR_CONTENT_TYPE, "Content-Type"},
+  { RGW_ATTR_CONTENT_LANG, "Content-Language"},
+  { RGW_ATTR_EXPIRES, "Expires"},
+  { RGW_ATTR_CACHE_CONTROL, "Cache-Control"},
+  { RGW_ATTR_CONTENT_DISP, "Content-Disposition"},
+  { RGW_ATTR_CONTENT_ENC, "Content-Encoding"},
+  { RGW_ATTR_USER_MANIFEST, "X-Object-Manifest"},
+  { NULL, NULL},
 };
 
 
@@ -50,13 +52,14 @@ struct generic_attr {
 /*
  * mapping between http env fields and rgw object attrs
  */
-static const struct generic_attr generic_attrs[] = {
-  { "CONTENT_TYPE",             RGW_ATTR_CONTENT_TYPE },
-  { "HTTP_CONTENT_LANGUAGE",    RGW_ATTR_CONTENT_LANG },
-  { "HTTP_EXPIRES",             RGW_ATTR_EXPIRES },
-  { "HTTP_CACHE_CONTROL",       RGW_ATTR_CACHE_CONTROL },
+struct generic_attr generic_attrs[] = {
+  { "CONTENT_TYPE", RGW_ATTR_CONTENT_TYPE },
+  { "HTTP_CONTENT_LANGUAGE", RGW_ATTR_CONTENT_LANG },
+  { "HTTP_EXPIRES", RGW_ATTR_EXPIRES },
+  { "HTTP_CACHE_CONTROL", RGW_ATTR_CACHE_CONTROL },
   { "HTTP_CONTENT_DISPOSITION", RGW_ATTR_CONTENT_DISP },
-  { "HTTP_CONTENT_ENCODING",    RGW_ATTR_CONTENT_ENC },
+  { "HTTP_CONTENT_ENCODING", RGW_ATTR_CONTENT_ENC },
+  { NULL, NULL },
 };
 
 map<string, string> rgw_to_http_attrs;
@@ -144,33 +147,30 @@ string camelcase_dash_http_attr(const string& orig)
   for (size_t i = 0; i < orig.size(); ++i, ++s) {
     switch (*s) {
       case '_':
-      case '-':
         buf[i] = '-';
         last_sep = true;
         break;
       default:
-        if (last_sep) {
+        if (last_sep)
           buf[i] = toupper(*s);
-        } else {
+        else
           buf[i] = tolower(*s);
-        }
         last_sep = false;
     }
   }
   return string(buf);
 }
 
-/* avoid duplicate hostnames in hostnames list */
-static set<string> hostnames_set;
+static list<string> hostnames_list;
 
 void rgw_rest_init(CephContext *cct, RGWRegion& region)
 {
-  for (const auto& rgw2http : base_rgw_to_http_attrs)  {
-    rgw_to_http_attrs[rgw2http.rgw_attr] = rgw2http.http_attr;
+  for (struct rgw_http_attr *attr = rgw_to_http_attr_list; attr->rgw_attr; attr++) {
+    rgw_to_http_attrs[attr->rgw_attr] = attr->http_attr;
   }
 
-  for (const auto& http2rgw : generic_attrs) {
-    generic_attrs_map[http2rgw.http_header] = http2rgw.rgw_attr;
+  for (struct generic_attr *gen_attr = generic_attrs; gen_attr->http_header; gen_attr++) {
+    generic_attrs_map[gen_attr->http_header] = gen_attr->rgw_attr;
   }
 
   list<string> extended_http_attrs;
@@ -193,19 +193,18 @@ void rgw_rest_init(CephContext *cct, RGWRegion& region)
     http_status_names[h->code] = h->name;
   }
 
+  /* avoid duplicate hostnames in hostnames list */
+  map<string, bool> hostnames_map;
   if (!cct->_conf->rgw_dns_name.empty()) {
-    hostnames_set.insert(cct->_conf->rgw_dns_name);
+    hostnames_map[cct->_conf->rgw_dns_name] = true;
   }
-  hostnames_set.insert(region.hostnames.begin(),  region.hostnames.end());
-  /* TODO: We should have a sanity check that no hostname matches the end of
-   * any other hostname, otherwise we will get ambigious results from
-   * rgw_find_host_in_domains.
-   * Eg: 
-   * Hostnames: [A, B.A]
-   * Inputs: [Z.A, X.B.A]
-   * Z.A clearly splits to subdomain=Z, domain=Z
-   * X.B.A ambigously splits to both {X, B.A} and {X.B, A}
-   */
+  for (list<string>::iterator iter = region.hostnames.begin(); iter != region.hostnames.end(); ++iter) {
+    hostnames_map[*iter] = true;
+  }
+
+  for (map<string, bool>::iterator iter = hostnames_map.begin(); iter != hostnames_map.end(); ++iter) {
+    hostnames_list.push_back(iter->first);
+  }
 }
 
 static bool str_ends_with(const string& s, const string& suffix, size_t *pos)
@@ -225,8 +224,8 @@ static bool str_ends_with(const string& s, const string& suffix, size_t *pos)
 
 static bool rgw_find_host_in_domains(const string& host, string *domain, string *subdomain)
 {
-  set<string>::iterator iter;
-  for (iter = hostnames_set.begin(); iter != hostnames_set.end(); ++iter) {
+  list<string>::iterator iter;
+  for (iter = hostnames_list.begin(); iter != hostnames_list.end(); ++iter) {
     size_t pos;
     if (!str_ends_with(host, *iter, &pos))
       continue;
@@ -277,51 +276,31 @@ void rgw_flush_formatter(struct req_state *s, Formatter *formatter)
   }
 }
 
-void set_req_state_err(struct rgw_err& err,     /* out */
-                       int err_no,              /* in  */
-                       const int prot_flags)    /* in  */
+void set_req_state_err(struct req_state *s, int err_no)
 {
   const struct rgw_http_errors *r;
 
   if (err_no < 0)
     err_no = -err_no;
-  err.ret = -err_no;
-  if (prot_flags & RGW_REST_SWIFT) {
+  s->err.ret = -err_no;
+  if (s->prot_flags & RGW_REST_SWIFT) {
     r = search_err(err_no, RGW_HTTP_SWIFT_ERRORS, ARRAY_LEN(RGW_HTTP_SWIFT_ERRORS));
     if (r) {
-      err.http_ret = r->http_ret;
-      err.s3_code = r->s3_code;
+      s->err.http_ret = r->http_ret;
+      s->err.s3_code = r->s3_code;
       return;
     }
   }
   r = search_err(err_no, RGW_HTTP_ERRORS, ARRAY_LEN(RGW_HTTP_ERRORS));
   if (r) {
-    err.http_ret = r->http_ret;
-    err.s3_code = r->s3_code;
+    s->err.http_ret = r->http_ret;
+    s->err.s3_code = r->s3_code;
     return;
   }
   dout(0) << "WARNING: set_req_state_err err_no=" << err_no << " resorting to 500" << dendl;
 
-  err.http_ret = 500;
-  err.s3_code = "UnknownError";
-}
-
-void set_req_state_err(struct req_state * const s, const int err_no)
-{
-  if (s) {
-    set_req_state_err(s->err, err_no, s->prot_flags);
-  }
-}
-
-void dump_errno(int http_ret, string& out) {
-  stringstream ss;
-
-  ss <<  http_ret << " " << http_status_names[http_ret];
-  out = ss.str();
-}
-
-void dump_errno(const struct rgw_err &err, string& out) {
-  dump_errno(err.http_ret, out);
+  s->err.http_ret = 500;
+  s->err.s3_code = "UnknownError";
 }
 
 void dump_errno(struct req_state *s)
@@ -331,11 +310,11 @@ void dump_errno(struct req_state *s)
   dump_status(s, buf, http_status_names[s->err.http_ret]);
 }
 
-void dump_errno(struct req_state *s, int http_ret)
+void dump_errno(struct req_state *s, int err)
 {
   char buf[32];
-  snprintf(buf, sizeof(buf), "%d", http_ret);
-  dump_status(s, buf, http_status_names[http_ret]);
+  snprintf(buf, sizeof(buf), "%d", err);
+  dump_status(s, buf, http_status_names[s->err.http_ret]);
 }
 
 void dump_string_header(struct req_state *s, const char *name, const char *val)
@@ -358,19 +337,13 @@ void dump_content_length(struct req_state *s, uint64_t len)
   }
 }
 
-void dump_etag(struct req_state * const s, const char * const etag)
+void dump_etag(struct req_state *s, const char *etag)
 {
-  if ('\0' == *etag) {
-    return;
-  }
-
   int r;
-  if (s->prot_flags & RGW_REST_SWIFT) {
+  if (s->prot_flags & RGW_REST_SWIFT)
     r = s->cio->print("etag: %s\r\n", etag);
-  } else {
+  else
     r = s->cio->print("ETag: \"%s\"\r\n", etag);
-  }
-
   if (r < 0) {
     ldout(s->cct, 0) << "ERROR: s->cio->print() returned err=" << r << dendl;
   }
@@ -386,14 +359,9 @@ void dump_bucket_from_state(struct req_state *s)
 {
   int expose_bucket = g_conf->rgw_expose_bucket;
   if (expose_bucket) {
-    if (!s->bucket_name.empty()) {
+    if (!s->bucket_name_str.empty()) {
       string b;
-      if (!s->bucket_tenant.empty()) {
-        string g = s->bucket_tenant + "/" + s->bucket_name;
-        url_encode(g, b);
-      } else {
-        url_encode(s->bucket_name, b);
-      }
+      url_encode(s->bucket_name_str, b);
       s->cio->print("Bucket: %s\r\n", b.c_str());
     }
   }
@@ -407,12 +375,8 @@ void dump_uri_from_state(struct req_state *s)
     string server = s->info.env->get("SERVER_NAME", "<SERVER_NAME>");
     location.append(server);
     location += "/";
-    if (!s->bucket_name.empty()) {
-      if (!s->bucket_tenant.empty()) {
-        location += s->bucket_tenant;
-        location += ":";
-      }
-      location += s->bucket_name;
+    if (!s->bucket_name_str.empty()) {
+      location += s->bucket_name_str;
       location += "/";
       if (!s->object.empty()) {
         location += s->object.name;
@@ -481,12 +445,12 @@ void dump_time(struct req_state *s, const char *name, time_t *t)
   s->formatter->dump_string(name, buf);
 }
 
-void dump_owner(struct req_state *s, rgw_user& id, string& name, const char *section)
+void dump_owner(struct req_state *s, string& id, string& name, const char *section)
 {
   if (!section)
     section = "Owner";
   s->formatter->open_object_section(section);
-  s->formatter->dump_string("ID", id.to_str());
+  s->formatter->dump_string("ID", id);
   s->formatter->dump_string("DisplayName", name);
   s->formatter->close_section();
 }
@@ -548,12 +512,6 @@ void end_header(struct req_state *s, RGWOp *op, const char *content_type, const 
 
   dump_trans_id(s);
 
-  if ((!s->err.is_err()) &&
-      (s->bucket_info.owner != s->user.user_id) &&
-      (s->bucket_info.requester_pays)) {
-    s->cio->print("x-amz-request-charged: requester\r\n");
-  }
-
   if (op) {
     dump_access_control(s, op);
   }
@@ -587,8 +545,6 @@ void end_header(struct req_state *s, RGWOp *op, const char *content_type, const 
       s->formatter->dump_string("Code", s->err.s3_code);
     if (!s->err.message.empty())
       s->formatter->dump_string("Message", s->err.message);
-    if (!s->trans_id.empty())
-      s->formatter->dump_string("RequestId", s->trans_id);
     s->formatter->close_section();
     dump_content_length(s, s->formatter->get_len());
   } else {
@@ -1101,8 +1057,9 @@ int RGWListBucketMultiparts_ObjStore::get_params()
 
 int RGWDeleteMultiObj_ObjStore::get_params()
 {
+  bucket_name = s->bucket_name_str;
 
-  if (s->bucket_name.empty()) {
+  if (bucket_name.empty()) {
     ret = -EINVAL;
     return ret;
   }
@@ -1177,22 +1134,13 @@ int RGWHandler_ObjStore::allocate_formatter(struct req_state *s, int default_typ
     }
   }
 
-  const string& mm = s->info.args.get("multipart-manifest");
-  const bool multipart_delete = (mm.compare("delete") == 0);
-
   switch (s->format) {
     case RGW_FORMAT_PLAIN:
-      {
-        const bool use_kv_syntax = s->info.args.exists("bulk-delete") || multipart_delete;
-        s->formatter = new RGWFormatter_Plain(use_kv_syntax);
-        break;
-      }
+      s->formatter = new RGWFormatter_Plain;
+      break;
     case RGW_FORMAT_XML:
-      {
-        const bool lowercase_underscore = s->info.args.exists("bulk-delete") || multipart_delete;
-        s->formatter = new XMLFormatter(false, lowercase_underscore);
-        break;
-      }
+      s->formatter = new XMLFormatter(false);
+      break;
     case RGW_FORMAT_JSON:
       s->formatter = new JSONFormatter(false);
       break;
@@ -1203,17 +1151,6 @@ int RGWHandler_ObjStore::allocate_formatter(struct req_state *s, int default_typ
   s->formatter->reset();
 
   return 0;
-}
-
-int RGWHandler_ObjStore::validate_tenant_name(string const& t)
-{
-  struct tench {
-    static bool is_good(char ch) {
-      return isalnum(ch) || ch == '_';
-    }
-  };
-  std::string::const_iterator it = std::find_if(t.begin(), t.end(), tench::is_good);
-  return (it == t.end())? 0: -ERR_INVALID_BUCKET_NAME;
 }
 
 // This function enforces Amazon's spec for bucket names.
@@ -1440,7 +1377,7 @@ int RGWREST::preprocess(struct req_state *s, RGWClientIO *cio)
       string encoded_bucket = "/";
       encoded_bucket.append(subdomain);
       if (s->info.request_uri[0] != '/')
-        encoded_bucket.append("/");
+        encoded_bucket.append("/'");
       encoded_bucket.append(s->info.request_uri);
       s->info.request_uri = encoded_bucket;
     }

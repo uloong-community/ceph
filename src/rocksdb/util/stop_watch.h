@@ -9,41 +9,33 @@
 
 namespace rocksdb {
 // Auto-scoped.
-// Records the measure time into the corresponding histogram if statistics
-// is not nullptr. It is also saved into *elapsed if the pointer is not nullptr.
+// Records the statistic into the corresponding histogram.
 class StopWatch {
  public:
-  StopWatch(Env * const env, Statistics* statistics,
-            const uint32_t hist_type,
-            uint64_t* elapsed = nullptr)
-    : env_(env),
+  explicit StopWatch(
+    Env * const env,
+    Statistics* statistics = nullptr,
+    const Histograms histogram_name = DB_GET,
+    bool auto_start = true) :
+      env_(env),
+      start_time_((!auto_start && !statistics) ? 0 : env->NowMicros()),
       statistics_(statistics),
-      hist_type_(hist_type),
-      elapsed_(elapsed),
-      stats_enabled_(statistics && statistics->HistEnabledForType(hist_type)),
-      start_time_((stats_enabled_ || elapsed != nullptr) ?
-                  env->NowMicros() : 0) {
-  }
+      histogram_name_(histogram_name) {}
 
 
-  ~StopWatch() {
-    if (elapsed_) {
-      *elapsed_ = env_->NowMicros() - start_time_;
-    }
-    if (stats_enabled_) {
-      statistics_->measureTime(hist_type_,
-          (elapsed_ != nullptr) ? *elapsed_ :
-                                  (env_->NowMicros() - start_time_));
-    }
+
+  uint64_t ElapsedMicros() {
+    return env_->NowMicros() - start_time_;
   }
+
+  ~StopWatch() { MeasureTime(statistics_, histogram_name_, ElapsedMicros()); }
 
  private:
   Env* const env_;
-  Statistics* statistics_;
-  const uint32_t hist_type_;
-  uint64_t* elapsed_;
-  bool stats_enabled_;
   const uint64_t start_time_;
+  Statistics* statistics_;
+  const Histograms histogram_name_;
+
 };
 
 // a nano second precision stopwatch
@@ -65,10 +57,6 @@ class StopWatchNano {
       start_ = now;
     }
     return elapsed;
-  }
-
-  uint64_t ElapsedNanosSafe(bool reset = false) {
-    return (env_ != nullptr) ? ElapsedNanos(reset) : 0U;
   }
 
  private:

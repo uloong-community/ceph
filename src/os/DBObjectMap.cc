@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "ObjectMap.h"
-#include "kv/KeyValueDB.h"
+#include "KeyValueDB.h"
 #include "DBObjectMap.h"
 #include <errno.h>
 
@@ -344,7 +344,7 @@ bool DBObjectMap::DBObjectMapIteratorImpl::valid_parent()
   return false;
 }
 
-int DBObjectMap::DBObjectMapIteratorImpl::next(bool validate)
+int DBObjectMap::DBObjectMapIteratorImpl::next()
 {
   assert(cur_iter->valid());
   assert(valid());
@@ -771,8 +771,8 @@ int DBObjectMap::get_keys(const ghobject_t &oid,
   Header header = lookup_map_header(hl, oid);
   if (!header)
     return -ENOENT;
-  ObjectMapIterator iter = _get_iterator(header);
-  for (iter->seek_to_first(); iter->valid(); iter->next()) {
+  ObjectMapIterator iter = get_iterator(oid);
+  for (; iter->valid(); iter->next()) {
     if (iter->status())
       return iter->status();
     keys->insert(iter->key());
@@ -887,10 +887,10 @@ int DBObjectMap::clone(const ghobject_t &oid,
   if (oid == target)
     return 0;
 
-  MapHeaderLock _l1(this, MIN_GHOBJ(oid, target, true));
-  MapHeaderLock _l2(this, MAX_GHOBJ(oid, target, true));
+  MapHeaderLock _l1(this, MIN(oid, target));
+  MapHeaderLock _l2(this, MAX(oid, target));
   MapHeaderLock *lsource, *ltarget;
-  if (cmp_bitwise(oid, target) > 0) {
+  if (oid > target) {
     lsource = &_l2;
     ltarget= &_l1;
   } else {
@@ -1043,13 +1043,6 @@ int DBObjectMap::sync(const ghobject_t *oid,
       header->spos = *spos;
       set_map_header(hl, *oid, *header, t);
     }
-    /* It may appear that this and the identical portion of the else
-     * block can combined below, but in this block, the transaction
-     * must be submitted under *both* the MapHeaderLock and the full
-     * header_lock.
-     *
-     * See 2b63dd25fc1c73fa42e52e9ea4ab5a45dd9422a0 and bug 9891.
-     */
     Mutex::Locker l(header_lock);
     write_state(t);
     return db->submit_transaction_sync(t);
@@ -1089,16 +1082,17 @@ DBObjectMap::Header DBObjectMap::_lookup_map_header(
     }
   }
 
-  bufferlist out;
-  int r = db->get(HOBJECT_TO_SEQ, map_header_key(oid), &out);
-  if (r < 0 || out.length()==0) {
+  map<string, bufferlist> out;
+  set<string> to_get;
+  to_get.insert(map_header_key(oid));
+  int r = db->get(HOBJECT_TO_SEQ, to_get, &out);
+  if (r < 0 || out.empty()) {
     delete header;
     return Header();
   }
 
   Header ret(header, RemoveOnDelete(this));
-  bufferlist::iterator iter = out.begin();
-
+  bufferlist::iterator iter = out.begin()->second.begin();
   ret->decode(iter);
   {
     Mutex::Locker l(cache_lock);

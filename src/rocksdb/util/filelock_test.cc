@@ -12,7 +12,7 @@
 
 namespace rocksdb {
 
-class LockTest : public testing::Test {
+class LockTest {
  public:
   static LockTest* current_;
   std::string file_;
@@ -36,7 +36,7 @@ class LockTest : public testing::Test {
 };
 LockTest* LockTest::current_;
 
-TEST_F(LockTest, LockBySameThread) {
+TEST(LockTest, LockBySameThread) {
   FileLock* lock1;
   FileLock* lock2;
 
@@ -54,6 +54,5 @@ TEST_F(LockTest, LockBySameThread) {
 }  // namespace rocksdb
 
 int main(int argc, char** argv) {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  return rocksdb::test::RunAllTests();
 }

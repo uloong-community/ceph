@@ -15,7 +15,6 @@
  * @author Deon Nicholas (dnicholas@fb.com)
  */
 
-#ifndef ROCKSDB_LITE
 
 #include <iostream>
 #include <cctype>
@@ -29,7 +28,7 @@ using namespace std;
 
 namespace rocksdb {
 
-class RedisListsTest : public testing::Test {
+class RedisListsTest {
  public:
   static const string kDefaultDbName;
   static Options options;
@@ -39,8 +38,7 @@ class RedisListsTest : public testing::Test {
   }
 };
 
-const string RedisListsTest::kDefaultDbName =
-    test::TmpDir() + "/redis_lists_test";
+const string RedisListsTest::kDefaultDbName = "/tmp/redisdefaultdb/";
 Options RedisListsTest::options = Options();
 
 // operator== and operator<< are defined below for vectors (lists)
@@ -57,7 +55,7 @@ void AssertListEq(const std::vector<std::string>& result,
 }  // namespace
 
 // PushRight, Length, Index, Range
-TEST_F(RedisListsTest, SimpleTest) {
+TEST(RedisListsTest, SimpleTest) {
   RedisLists redis(kDefaultDbName, options, true);   // Destructive
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -86,7 +84,7 @@ TEST_F(RedisListsTest, SimpleTest) {
 }
 
 // PushLeft, Length, Index, Range
-TEST_F(RedisListsTest, SimpleTest2) {
+TEST(RedisListsTest, SimpleTest2) {
   RedisLists redis(kDefaultDbName, options, true);   // Destructive
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -115,7 +113,7 @@ TEST_F(RedisListsTest, SimpleTest2) {
 }
 
 // Exhaustive test of the Index() function
-TEST_F(RedisListsTest, IndexTest) {
+TEST(RedisListsTest, IndexTest) {
   RedisLists redis(kDefaultDbName, options, true);   // Destructive
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -174,7 +172,7 @@ TEST_F(RedisListsTest, IndexTest) {
 
 
 // Exhaustive test of the Range() function
-TEST_F(RedisListsTest, RangeTest) {
+TEST(RedisListsTest, RangeTest) {
   RedisLists redis(kDefaultDbName, options, true);   // Destructive
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -257,7 +255,7 @@ TEST_F(RedisListsTest, RangeTest) {
 }
 
 // Exhaustive test for InsertBefore(), and InsertAfter()
-TEST_F(RedisListsTest, InsertTest) {
+TEST(RedisListsTest, InsertTest) {
   RedisLists redis(kDefaultDbName, options, true);
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -341,7 +339,7 @@ TEST_F(RedisListsTest, InsertTest) {
 }
 
 // Exhaustive test of Set function
-TEST_F(RedisListsTest, SetTest) {
+TEST(RedisListsTest, SetTest) {
   RedisLists redis(kDefaultDbName, options, true);
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -437,7 +435,7 @@ TEST_F(RedisListsTest, SetTest) {
 }
 
 // Testing Insert, Push, and Set, in a mixed environment
-TEST_F(RedisListsTest, InsertPushSetTest) {
+TEST(RedisListsTest, InsertPushSetTest) {
   RedisLists redis(kDefaultDbName, options, true);   // Destructive
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -529,7 +527,7 @@ TEST_F(RedisListsTest, InsertPushSetTest) {
 }
 
 // Testing Trim, Pop
-TEST_F(RedisListsTest, TrimPopTest) {
+TEST(RedisListsTest, TrimPopTest) {
   RedisLists redis(kDefaultDbName, options, true);   // Destructive
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -599,7 +597,7 @@ TEST_F(RedisListsTest, TrimPopTest) {
 }
 
 // Testing Remove, RemoveFirst, RemoveLast
-TEST_F(RedisListsTest, RemoveTest) {
+TEST(RedisListsTest, RemoveTest) {
   RedisLists redis(kDefaultDbName, options, true);   // Destructive
 
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
@@ -690,7 +688,8 @@ TEST_F(RedisListsTest, RemoveTest) {
 
 
 // Test Multiple keys and Persistence
-TEST_F(RedisListsTest, PersistenceMultiKeyTest) {
+TEST(RedisListsTest, PersistenceMultiKeyTest) {
+
   string tempv; // Used below for all Index(), PopRight(), PopLeft()
 
   // Block one: populate a single key in the database
@@ -746,9 +745,9 @@ TEST_F(RedisListsTest, PersistenceMultiKeyTest) {
 
 namespace {
 void MakeUpper(std::string* const s) {
-  int len = static_cast<int>(s->length());
-  for (int i = 0; i < len; ++i) {
-    (*s)[i] = toupper((*s)[i]);  // C-version defined in <ctype.h>
+  int len = s->length();
+  for(int i=0; i<len; ++i) {
+    (*s)[i] = toupper((*s)[i]); // C-version defined in <ctype.h>
   }
 }
 
@@ -875,21 +874,11 @@ bool found_arg(int argc, char* argv[], const char* want){
 // However, if -m is specified, it will do user manual/interactive testing
 // -m -d is manual and destructive (will clear the database before use)
 int main(int argc, char* argv[]) {
-  ::testing::InitGoogleTest(&argc, argv);
   if (found_arg(argc, argv, "-m")) {
     bool destructive = found_arg(argc, argv, "-d");
     return rocksdb::manual_redis_test(destructive);
   } else {
-    return RUN_ALL_TESTS();
+    return rocksdb::test::RunAllTests();
   }
 }
 
-#else
-#include <stdio.h>
-
-int main(int argc, char* argv[]) {
-  fprintf(stderr, "SKIPPED as redis is not supported in ROCKSDB_LITE\n");
-  return 0;
-}
-
-#endif  // !ROCKSDB_LITE

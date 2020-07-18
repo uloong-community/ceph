@@ -3,7 +3,7 @@
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
 //
-#ifndef ROCKSDB_LITE
+//
 #include "utilities/geodb/geodb_impl.h"
 
 #include <cctype>
@@ -11,7 +11,7 @@
 
 namespace rocksdb {
 
-class GeoDBTest : public testing::Test {
+class GeoDBTest {
  public:
   static const std::string kDefaultDbName;
   static Options options;
@@ -20,7 +20,7 @@ class GeoDBTest : public testing::Test {
 
   GeoDBTest() {
     GeoDBOptions geodb_options;
-    EXPECT_OK(DestroyDB(kDefaultDbName, options));
+    ASSERT_OK(DestroyDB(kDefaultDbName, options));
     options.create_if_missing = true;
     Status status = DB::Open(options, kDefaultDbName, &db);
     geodb =  new GeoDBImpl(db, geodb_options);
@@ -35,11 +35,11 @@ class GeoDBTest : public testing::Test {
   }
 };
 
-const std::string GeoDBTest::kDefaultDbName = test::TmpDir() + "/geodb_test";
+const std::string GeoDBTest::kDefaultDbName = "/tmp/geodefault";
 Options GeoDBTest::options = Options();
 
 // Insert, Get and Remove
-TEST_F(GeoDBTest, SimpleTest) {
+TEST(GeoDBTest, SimpleTest) {
   GeoPosition pos1(100, 101);
   std::string id1("id1");
   std::string value1("value1");
@@ -90,7 +90,7 @@ TEST_F(GeoDBTest, SimpleTest) {
 
 // Search.
 // Verify distances via http://www.stevemorse.org/nearest/distance.php
-TEST_F(GeoDBTest, Search) {
+TEST(GeoDBTest, Search) {
   GeoPosition pos1(45, 45);
   std::string id1("mid1");
   std::string value1 = "midvalue1";
@@ -119,16 +119,5 @@ TEST_F(GeoDBTest, Search) {
 }  // namespace rocksdb
 
 int main(int argc, char* argv[]) {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  return rocksdb::test::RunAllTests();
 }
-#else
-
-#include <stdio.h>
-
-int main() {
-  fprintf(stderr, "SKIPPED\n");
-  return 0;
-}
-
-#endif  // !ROCKSDB_LITE

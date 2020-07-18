@@ -360,7 +360,6 @@ void PGMap::calc_stats()
   pg_pool_sum.clear();
   pg_sum = pool_stat_t();
   osd_sum = osd_stat_t();
-  pg_by_osd.clear();
 
   for (ceph::unordered_map<pg_t,pg_stat_t>::iterator p = pg_stat.begin();
        p != pg_stat.end();
@@ -381,18 +380,16 @@ void PGMap::update_pg(pg_t pgid, bufferlist& bl)
 {
   bufferlist::iterator p = bl.begin();
   ceph::unordered_map<pg_t,pg_stat_t>::iterator s = pg_stat.find(pgid);
-  epoch_t old_lec = 0, lec;
+  epoch_t old_lec = 0;
   if (s != pg_stat.end()) {
     old_lec = s->second.get_effective_last_epoch_clean();
-    stat_pg_update(pgid, s->second, p);
-    lec = s->second.get_effective_last_epoch_clean();
-  } else {
-    pg_stat_t& r = pg_stat[pgid];
-    ::decode(r, p);
-    stat_pg_add(pgid, r);
-    lec = r.get_effective_last_epoch_clean();
+    stat_pg_sub(pgid, s->second);
   }
+  pg_stat_t& r = pg_stat[pgid];
+  ::decode(r, p);
+  stat_pg_add(pgid, r);
 
+  epoch_t lec = r.get_effective_last_epoch_clean();
   if (min_last_epoch_clean &&
       (lec < min_last_epoch_clean ||  // we did
        (lec > min_last_epoch_clean && // we might
@@ -459,41 +456,30 @@ void PGMap::remove_osd(int osd)
   }
 }
 
-void PGMap::stat_pg_add(const pg_t &pgid, const pg_stat_t &s, bool nocreating,
-			bool sameosds)
+void PGMap::stat_pg_add(const pg_t &pgid, const pg_stat_t &s, bool sumonly)
 {
   pg_pool_sum[pgid.pool()].add(s);
   pg_sum.add(s);
 
+  if (sumonly)
+    return;
+
   num_pg++;
   num_pg_by_state[s.state]++;
 
-  if (!nocreating) {
-    if (s.state & PG_STATE_CREATING) {
-      creating_pgs.insert(pgid);
-      if (s.acting_primary >= 0) {
-	creating_pgs_by_osd_epoch[s.acting_primary][s.mapping_epoch].insert(pgid);
-      }
-    }
+  if (s.state & PG_STATE_CREATING) {
+    creating_pgs.insert(pgid);
+    if (s.acting_primary >= 0)
+      creating_pgs_by_osd[s.acting_primary].insert(pgid);
   }
-
-  if (sameosds)
-    return;
-
   for (vector<int>::const_iterator p = s.blocked_by.begin();
        p != s.blocked_by.end();
        ++p) {
     ++blocked_by_sum[*p];
   }
-
-  for (vector<int>::const_iterator p = s.acting.begin(); p != s.acting.end(); ++p)
-    pg_by_osd[*p].insert(pgid);
-  for (vector<int>::const_iterator p = s.up.begin(); p != s.up.end(); ++p)
-    pg_by_osd[*p].insert(pgid);
 }
 
-void PGMap::stat_pg_sub(const pg_t &pgid, const pg_stat_t &s, bool nocreating,
-			bool sameosds)
+void PGMap::stat_pg_sub(const pg_t &pgid, const pg_stat_t &s, bool sumonly)
 {
   pool_stat_t& ps = pg_pool_sum[pgid.pool()];
   ps.sub(s);
@@ -501,28 +487,21 @@ void PGMap::stat_pg_sub(const pg_t &pgid, const pg_stat_t &s, bool nocreating,
     pg_pool_sum.erase(pgid.pool());
   pg_sum.sub(s);
 
+  if (sumonly)
+    return;
+
   num_pg--;
-  int end = --num_pg_by_state[s.state];
-  assert(end >= 0);
-  if (end == 0)
+  if (--num_pg_by_state[s.state] == 0)
     num_pg_by_state.erase(s.state);
 
-  if (!nocreating) {
-    if (s.state & PG_STATE_CREATING) {
-      creating_pgs.erase(pgid);
-      if (s.acting_primary >= 0) {
-	map<epoch_t,set<pg_t> >& r = creating_pgs_by_osd_epoch[s.acting_primary];
-	r[s.mapping_epoch].erase(pgid);
-	if (r[s.mapping_epoch].empty())
-	  r.erase(s.mapping_epoch);
-	if (r.empty())
-	  creating_pgs_by_osd_epoch.erase(s.acting_primary);
-      }
+  if (s.state & PG_STATE_CREATING) {
+    creating_pgs.erase(pgid);
+    if (s.acting_primary >= 0) {
+      creating_pgs_by_osd[s.acting_primary].erase(pgid);
+      if (creating_pgs_by_osd[s.acting_primary].size() == 0)
+	creating_pgs_by_osd.erase(s.acting_primary);
     }
   }
-
-  if (sameosds)
-    return;
 
   for (vector<int>::const_iterator p = s.blocked_by.begin();
        p != s.blocked_by.end();
@@ -533,35 +512,6 @@ void PGMap::stat_pg_sub(const pg_t &pgid, const pg_stat_t &s, bool nocreating,
     if (q->second == 0)
       blocked_by_sum.erase(q);
   }
-
-  for (vector<int>::const_iterator p = s.acting.begin(); p != s.acting.end(); ++p) {
-    set<pg_t>& oset = pg_by_osd[*p];
-    oset.erase(pgid);
-    if (oset.empty())
-      pg_by_osd.erase(*p);
-  }
-  for (vector<int>::const_iterator p = s.up.begin(); p != s.up.end(); ++p) {
-    set<pg_t>& oset = pg_by_osd[*p];
-    oset.erase(pgid);
-    if (oset.empty())
-      pg_by_osd.erase(*p);
-  }
-}
-
-void PGMap::stat_pg_update(const pg_t pgid, pg_stat_t& s,
-			   bufferlist::iterator& blp)
-{
-  pg_stat_t n;
-  ::decode(n, blp);
-
-  bool sameosds =
-    s.acting == n.acting &&
-    s.up == n.up &&
-    s.blocked_by == n.blocked_by;
-
-  stat_pg_sub(pgid, s, false, sameosds);
-  s = n;
-  stat_pg_add(pgid, n, false, sameosds);
 }
 
 void PGMap::stat_osd_add(const osd_stat_t &s)
@@ -710,16 +660,6 @@ void PGMap::dump_basic(Formatter *f) const
 
   f->open_object_section("osd_stats_sum");
   osd_sum.dump(f);
-  f->close_section();
-
-  f->open_object_section("osd_epochs");
-  for (ceph::unordered_map<int32_t,epoch_t>::const_iterator p =
-	 osd_epochs.begin(); p != osd_epochs.end(); ++p) {
-    f->open_object_section("osd");
-    f->dump_unsigned("osd", p->first);
-    f->dump_unsigned("epoch", p->second);
-    f->close_section();
-  }
   f->close_section();
 
   dump_delta(f);
@@ -1205,105 +1145,6 @@ void PGMap::pool_client_io_rate_summary(Formatter *f, ostream *out,
   client_io_rate_summary(f, out, p->second.first, ts->second);
 }
 
-void PGMap::cache_io_rate_summary(Formatter *f, ostream *out,
-                                  const pool_stat_t& delta_sum,
-                                  utime_t delta_stamp) const
-{
-  pool_stat_t pos_delta = delta_sum;
-  pos_delta.floor(0);
-  bool have_output = false;
-
-  if (pos_delta.stats.sum.num_flush) {
-    int64_t flush = (pos_delta.stats.sum.num_flush_kb << 10) / (double)delta_stamp;
-    if (f) {
-      f->dump_int("flush_bytes_sec", flush);
-    } else {
-      *out << pretty_si_t(flush) << "B/s flush";
-      have_output = true;
-    }
-  }
-  if (pos_delta.stats.sum.num_evict) {
-    int64_t evict = (pos_delta.stats.sum.num_evict_kb << 10) / (double)delta_stamp;
-    if (f) {
-      f->dump_int("evict_bytes_sec", evict);
-    } else {
-      if (have_output)
-	*out << ", ";
-      *out << pretty_si_t(evict) << "B/s evict";
-      have_output = true;
-    }
-  }
-  if (pos_delta.stats.sum.num_promote) {
-    int64_t promote = pos_delta.stats.sum.num_promote / (double)delta_stamp;
-    if (f) {
-      f->dump_int("promote_op_per_sec", promote);
-    } else {
-      if (have_output)
-	*out << ", ";
-      *out << pretty_si_t(promote) << "op/s promote";
-      have_output = true;
-    }
-  }
-  if (pos_delta.stats.sum.num_flush_mode_low) {
-    if (f) {
-      f->dump_int("num_flush_mode_low", pos_delta.stats.sum.num_flush_mode_low);
-    } else {
-      if (have_output)
-	*out << ", ";
-      *out << pretty_si_t(pos_delta.stats.sum.num_flush_mode_low) << "PG(s) flushing";
-      have_output = true;
-    }
-  }
-  if (pos_delta.stats.sum.num_flush_mode_high) {
-    if (f) {
-      f->dump_int("num_flush_mode_high", pos_delta.stats.sum.num_flush_mode_high);
-    } else {
-      if (have_output)
-	*out << ", ";
-      *out << pretty_si_t(pos_delta.stats.sum.num_flush_mode_high) << "PG(s) flushing (high)";
-      have_output = true;
-    }
-  }
-  if (pos_delta.stats.sum.num_evict_mode_some) {
-    if (f) {
-      f->dump_int("num_evict_mode_some", pos_delta.stats.sum.num_evict_mode_some);
-    } else {
-      if (have_output)
-	*out << ", ";
-      *out << pretty_si_t(pos_delta.stats.sum.num_evict_mode_some) << "PG(s) evicting";
-      have_output = true;
-    }
-  }
-  if (pos_delta.stats.sum.num_evict_mode_full) {
-    if (f) {
-      f->dump_int("num_evict_mode_full", pos_delta.stats.sum.num_evict_mode_full);
-    } else {
-      if (have_output)
-	*out << ", ";
-      *out << pretty_si_t(pos_delta.stats.sum.num_evict_mode_full) << "PG(s) evicting (full)";
-      have_output = true;
-    }
-  }
-}
-
-void PGMap::overall_cache_io_rate_summary(Formatter *f, ostream *out) const
-{
-  cache_io_rate_summary(f, out, pg_sum_delta, stamp_delta);
-}
-
-void PGMap::pool_cache_io_rate_summary(Formatter *f, ostream *out,
-                                       uint64_t poolid) const
-{
-  ceph::unordered_map<uint64_t,pair<pool_stat_t,utime_t> >::const_iterator p =
-    per_pool_sum_delta.find(poolid);
-  if (p == per_pool_sum_delta.end())
-    return;
-  ceph::unordered_map<uint64_t,utime_t>::const_iterator ts =
-    per_pool_sum_deltas_stamps.find(p->first);
-  assert(ts != per_pool_sum_deltas_stamps.end());
-  cache_io_rate_summary(f, out, p->second.first, ts->second);
-}
-
 /**
  * update aggregated delta
  *
@@ -1312,7 +1153,6 @@ void PGMap::pool_cache_io_rate_summary(Formatter *f, ostream *out,
  * @param old_pool_sum      Previous stats sum
  * @param last_ts           Last timestamp for pool
  * @param result_pool_sum   Resulting stats
- * @param result_pool_delta Resulting pool delta
  * @param result_ts_delta   Resulting timestamp delta
  * @param delta_avg_list    List of last N computed deltas, used to average
  */
@@ -1490,13 +1330,6 @@ void PGMap::print_summary(Formatter *f, ostream *out) const
   overall_client_io_rate_summary(f, &ssr);
   if (!f && ssr.str().length())
     *out << "  client io " << ssr.str() << "\n";
-
-  ssr.clear();
-  ssr.str("");
-
-  overall_cache_io_rate_summary(f, &ssr);
-  if (!f && ssr.str().length())
-    *out << "  cache io " << ssr.str() << "\n";
 }
 
 void PGMap::print_oneline_summary(Formatter *f, ostream *out) const
@@ -1583,14 +1416,11 @@ void PGMap::print_oneline_summary(Formatter *f, ostream *out) const
 void PGMap::generate_test_instances(list<PGMap*>& o)
 {
   o.push_back(new PGMap);
+  o.push_back(new PGMap);
   list<Incremental*> inc;
   Incremental::generate_test_instances(inc);
-  delete inc.front();
   inc.pop_front();
   while (!inc.empty()) {
-    PGMap *pmp = new PGMap();
-    *pmp = *o.back();
-    o.push_back(pmp);
     o.back()->apply_incremental(NULL, *inc.front());
     delete inc.front();
     inc.pop_front();
@@ -1623,7 +1453,7 @@ void PGMap::get_filtered_pg_stats(const string& state, int64_t poolid, int64_t o
 void PGMap::dump_filtered_pg_stats(Formatter *f, set<pg_t>& pgs)
 {
   f->open_array_section("pg_stats");
-  for (set<pg_t>::iterator i = pgs.begin(); i != pgs.end(); ++i) {
+  for (set<pg_t>::iterator i = pgs.begin(); i != pgs.end(); i++) {
     pg_stat_t& st = pg_stat[*i];
     f->open_object_section("pg_stat");
     f->dump_stream("pgid") << *i;
@@ -1637,7 +1467,7 @@ void PGMap::dump_filtered_pg_stats(ostream& ss, set<pg_t>& pgs)
   ss << "pg_stat\tobjects\tmip\tdegr\tmisp\tunf\tbytes\tlog\tdisklog\tstate\t"
     "state_stamp\tv\treported\tup\tup_primary\tacting\tacting_primary\t"
     "last_scrub\tscrub_stamp\tlast_deep_scrub\tdeep_scrub_stamp" << std::endl;
-  for (set<pg_t>::iterator i = pgs.begin(); i != pgs.end(); ++i) {
+  for (set<pg_t>::iterator i = pgs.begin(); i != pgs.end(); i++) {
     pg_stat_t& st = pg_stat[*i];
     ss << *i
        << "\t" << st.stats.sum.num_objects

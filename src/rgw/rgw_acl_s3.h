@@ -6,7 +6,7 @@
 
 #include <map>
 #include <string>
-#include <iosfwd>
+#include <iostream>
 #include <include/types.h>
 
 #include <expat.h>
@@ -61,7 +61,15 @@ public:
   ~RGWAccessControlList_S3() {}
 
   bool xml_end(const char *el);
-  void to_xml(ostream& out);
+  void to_xml(ostream& out) {
+    multimap<string, ACLGrant>::iterator iter;
+    out << "<AccessControlList>";
+    for (iter = grant_map.begin(); iter != grant_map.end(); ++iter) {
+      ACLGrant_S3& grant = static_cast<ACLGrant_S3 &>(iter->second);
+      grant.to_xml(cct, out);
+    }
+    out << "</AccessControlList>";
+  }
 
   int create_canned(ACLOwner& owner, ACLOwner& bucket_owner, const string& canned_acl);
   int create_from_grants(std::list<ACLGrant>& grants);
@@ -74,7 +82,14 @@ public:
   ~ACLOwner_S3() {}
 
   bool xml_end(const char *el);
-  void to_xml(ostream& out);
+  void to_xml(ostream& out) {
+    if (id.empty())
+      return;
+    out << "<Owner>" << "<ID>" << id << "</ID>";
+    if (!display_name.empty())
+      out << "<DisplayName>" << display_name << "</DisplayName>";
+    out << "</Owner>";
+  }
 };
 
 class RGWEnv;
@@ -87,7 +102,14 @@ public:
 
   bool xml_end(const char *el);
 
-  void to_xml(ostream& out);
+  void to_xml(ostream& out) {
+    out << "<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">";
+    ACLOwner_S3& _owner = static_cast<ACLOwner_S3 &>(owner);
+    RGWAccessControlList_S3& _acl = static_cast<RGWAccessControlList_S3 &>(acl);
+    _owner.to_xml(out);
+    _acl.to_xml(out);
+    out << "</AccessControlPolicy>";
+  }
   int rebuild(RGWRados *store, ACLOwner *owner, RGWAccessControlPolicy& dest);
   bool compare_group_name(string& id, ACLGroupTypeEnum group);
 

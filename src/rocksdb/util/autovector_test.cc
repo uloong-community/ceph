@@ -5,11 +5,9 @@
 
 #include <atomic>
 #include <iostream>
-#include <utility>
 
 #include "rocksdb/env.h"
 #include "util/autovector.h"
-#include "util/string_util.h"
 #include "util/testharness.h"
 #include "util/testutil.h"
 
@@ -17,19 +15,10 @@ namespace rocksdb {
 
 using namespace std;
 
-class AutoVectorTest : public testing::Test {};
+class AutoVectorTest { };
+
 const unsigned long kSize = 8;
-
-namespace {
-template <class T>
-void AssertAutoVectorOnlyInStack(autovector<T, kSize>* vec, bool result) {
-#ifndef ROCKSDB_LITE
-  ASSERT_EQ(vec->only_in_stack(), result);
-#endif  // !ROCKSDB_LITE
-}
-}  // namespace
-
-TEST_F(AutoVectorTest, PushBackAndPopBack) {
+TEST(AutoVectorTest, PushBackAndPopBack) {
   autovector<size_t, kSize> vec;
   ASSERT_TRUE(vec.empty());
   ASSERT_EQ(0ul, vec.size());
@@ -38,9 +27,9 @@ TEST_F(AutoVectorTest, PushBackAndPopBack) {
     vec.push_back(i);
     ASSERT_TRUE(!vec.empty());
     if (i < kSize) {
-      AssertAutoVectorOnlyInStack(&vec, true);
+      ASSERT_TRUE(vec.only_in_stack());
     } else {
-      AssertAutoVectorOnlyInStack(&vec, false);
+      ASSERT_TRUE(!vec.only_in_stack());
     }
     ASSERT_EQ(i + 1, vec.size());
     ASSERT_EQ(i, vec[i]);
@@ -51,56 +40,34 @@ TEST_F(AutoVectorTest, PushBackAndPopBack) {
   while (size != 0) {
     vec.pop_back();
     // will always be in heap
-    AssertAutoVectorOnlyInStack(&vec, false);
+    ASSERT_TRUE(!vec.only_in_stack());
     ASSERT_EQ(--size, vec.size());
   }
 
   ASSERT_TRUE(vec.empty());
 }
 
-TEST_F(AutoVectorTest, EmplaceBack) {
-  typedef std::pair<size_t, std::string> ValType;
-  autovector<ValType, kSize> vec;
+TEST(AutoVectorTest, EmplaceBack) {
+  typedef std::pair<size_t, std::string> ValueType;
+  autovector<ValueType, kSize> vec;
 
   for (size_t i = 0; i < 1000 * kSize; ++i) {
-    vec.emplace_back(i, ToString(i + 123));
+    vec.emplace_back(i, std::to_string(i + 123));
     ASSERT_TRUE(!vec.empty());
     if (i < kSize) {
-      AssertAutoVectorOnlyInStack(&vec, true);
+      ASSERT_TRUE(vec.only_in_stack());
     } else {
-      AssertAutoVectorOnlyInStack(&vec, false);
+      ASSERT_TRUE(!vec.only_in_stack());
     }
 
     ASSERT_EQ(i + 1, vec.size());
     ASSERT_EQ(i, vec[i].first);
-    ASSERT_EQ(ToString(i + 123), vec[i].second);
+    ASSERT_EQ(std::to_string(i + 123), vec[i].second);
   }
 
   vec.clear();
   ASSERT_TRUE(vec.empty());
-  AssertAutoVectorOnlyInStack(&vec, false);
-}
-
-TEST_F(AutoVectorTest, Resize) {
-  autovector<size_t, kSize> vec;
-
-  vec.resize(kSize);
-  AssertAutoVectorOnlyInStack(&vec, true);
-  for (size_t i = 0; i < kSize; ++i) {
-    vec[i] = i;
-  }
-
-  vec.resize(kSize * 2);
-  AssertAutoVectorOnlyInStack(&vec, false);
-  for (size_t i = 0; i < kSize; ++i) {
-    ASSERT_EQ(vec[i], i);
-  }
-  for (size_t i = 0; i < kSize; ++i) {
-    vec[i + kSize] = i;
-  }
-
-  vec.resize(1);
-  ASSERT_EQ(1U, vec.size());
+  ASSERT_TRUE(!vec.only_in_stack());
 }
 
 namespace {
@@ -108,16 +75,14 @@ void AssertEqual(
     const autovector<size_t, kSize>& a, const autovector<size_t, kSize>& b) {
   ASSERT_EQ(a.size(), b.size());
   ASSERT_EQ(a.empty(), b.empty());
-#ifndef ROCKSDB_LITE
   ASSERT_EQ(a.only_in_stack(), b.only_in_stack());
-#endif  // !ROCKSDB_LITE
   for (size_t i = 0; i < a.size(); ++i) {
     ASSERT_EQ(a[i], b[i]);
   }
 }
 }  // namespace
 
-TEST_F(AutoVectorTest, CopyAndAssignment) {
+TEST(AutoVectorTest, CopyAndAssignment) {
   // Test both heap-allocated and stack-allocated cases.
   for (auto size : { kSize / 2, kSize * 1000 }) {
     autovector<size_t, kSize> vec;
@@ -138,10 +103,10 @@ TEST_F(AutoVectorTest, CopyAndAssignment) {
   }
 }
 
-TEST_F(AutoVectorTest, Iterators) {
+TEST(AutoVectorTest, Iterators) {
   autovector<std::string, kSize> vec;
   for (size_t i = 0; i < kSize * 1000; ++i) {
-    vec.push_back(ToString(i));
+    vec.push_back(std::to_string(i));
   }
 
   // basic operator test
@@ -203,7 +168,7 @@ vector<string> GetTestKeys(size_t size) {
 
   int index = 0;
   for (auto& key : keys) {
-    key = "item-" + rocksdb::ToString(index++);
+    key = "item-" + to_string(index++);
   }
   return keys;
 }
@@ -258,7 +223,7 @@ size_t BenchmarkSequenceAccess(string name, size_t ops, size_t elem_size) {
 // This test case only reports the performance between std::vector<string>
 // and autovector<string>. We chose string for comparison because in most
 // o our use cases we used std::vector<string>.
-TEST_F(AutoVectorTest, PerfBench) {
+TEST(AutoVectorTest, PerfBench) {
   // We run same operations for kOps times in order to get a more fair result.
   size_t kOps = 100000;
 
@@ -325,6 +290,5 @@ TEST_F(AutoVectorTest, PerfBench) {
 }  // namespace rocksdb
 
 int main(int argc, char** argv) {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  return rocksdb::test::RunAllTests();
 }

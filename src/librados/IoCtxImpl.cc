@@ -25,121 +25,6 @@
 #undef dout_prefix
 #define dout_prefix *_dout << "librados: "
 
-namespace librados {
-namespace {
-
-struct C_notify_Finish : public Context {
-  CephContext *cct;
-  Context *ctx;
-  Objecter *objecter;
-  Objecter::LingerOp *linger_op;
-  bufferlist reply_bl;
-  bufferlist *preply_bl;
-  char **preply_buf;
-  size_t *preply_buf_len;
-
-  C_notify_Finish(CephContext *_cct, Context *_ctx, Objecter *_objecter,
-                  Objecter::LingerOp *_linger_op, bufferlist *_preply_bl,
-                  char **_preply_buf, size_t *_preply_buf_len)
-    : cct(_cct), ctx(_ctx), objecter(_objecter), linger_op(_linger_op),
-      preply_bl(_preply_bl), preply_buf(_preply_buf),
-      preply_buf_len(_preply_buf_len)
-  {
-    linger_op->on_notify_finish = this;
-    linger_op->notify_result_bl = &reply_bl;
-  }
-
-  virtual void finish(int r)
-  {
-    ldout(cct, 10) << __func__ << " completed notify (linger op "
-                   << linger_op << "), r = " << r << dendl;
-
-    // pass result back to user
-    // NOTE: we do this regardless of what error code we return
-    if (preply_buf) {
-      if (reply_bl.length()) {
-        *preply_buf = (char*)malloc(reply_bl.length());
-        memcpy(*preply_buf, reply_bl.c_str(), reply_bl.length());
-      } else {
-        *preply_buf = NULL;
-      }
-    }
-    if (preply_buf_len)
-      *preply_buf_len = reply_bl.length();
-    if (preply_bl)
-      preply_bl->claim(reply_bl);
-
-    ctx->complete(r);
-  }
-};
-
-struct C_aio_linger_cancel : public Context {
-  Objecter *objecter;
-  Objecter::LingerOp *linger_op;
-
-  C_aio_linger_cancel(Objecter *_objecter, Objecter::LingerOp *_linger_op)
-    : objecter(_objecter), linger_op(_linger_op)
-  {
-  }
-
-  virtual void finish(int r)
-  {
-    objecter->linger_cancel(linger_op);
-  }
-};
-
-struct C_aio_notify_Complete : public Context {
-  AioCompletionImpl *c;
-  Objecter::LingerOp *linger_op;
-
-  C_aio_notify_Complete(AioCompletionImpl *_c, Objecter::LingerOp *_linger_op)
-    : c(_c), linger_op(_linger_op)
-  {
-    c->get();
-  }
-
-  virtual void finish(int r) {
-    c->io->client->finisher.queue(new C_aio_linger_cancel(c->io->objecter,
-                                                          linger_op));
-
-    c->lock.Lock();
-    c->rval = r;
-    c->ack = true;
-    c->safe = true;
-    c->cond.Signal();
-
-    if (c->callback_complete) {
-      c->io->client->finisher.queue(new C_AioComplete(c));
-    }
-    if (c->callback_safe) {
-      c->io->client->finisher.queue(new C_AioSafe(c));
-    }
-    c->put_unlock();
-  }
-};
-
-struct C_aio_notify_Ack : public Context {
-  CephContext *cct;
-  C_notify_Finish *f;
-
-  C_aio_notify_Ack(CephContext *_cct, C_notify_Finish *_f)
-    : cct(_cct), f(_f)
-  {
-  }
-
-  virtual void finish(int r)
-  {
-    ldout(cct, 10) << __func__ << " linger op " << f->linger_op << " acked ("
-                   << r << ")" << dendl;
-    if (r < 0) {
-      f->complete(r);
-    }
-  }
-};
-
-} // anonymous namespace
-} // namespace librados
-
 librados::IoCtxImpl::IoCtxImpl() :
   ref_cnt(0), client(NULL), poolid(0), assert_ver(0), last_objver(0),
   notify_timeout(30), aio_write_list_lock("librados::IoCtxImpl::aio_write_list_lock"),
@@ -377,6 +262,7 @@ int librados::IoCtxImpl::rollback(const object_t& oid, const char *snapName)
   if (r < 0) {
     return r;
   }
+  string sName(snapName);
 
   return selfmanaged_snap_rollback_object(oid, snapc, snap);
 }
@@ -582,8 +468,6 @@ int librados::IoCtxImpl::append(const object_t& oid, bufferlist& bl, size_t len)
 
 int librados::IoCtxImpl::write_full(const object_t& oid, bufferlist& bl)
 {
-  if (bl.length() > UINT_MAX/2)
-    return -E2BIG;
   ::ObjectOperation op;
   prepare_assert_ops(&op);
   op.write_full(bl);
@@ -808,11 +692,11 @@ int librados::IoCtxImpl::aio_write(const object_t &oid, AioCompletionImpl *c,
   if (snap_seq != CEPH_NOSNAP)
     return -EROFS;
 
-  Context *onack = new C_aio_Ack(c);
-  Context *onsafe = new C_aio_Safe(c);
-
   c->io = this;
   queue_aio_write(c);
+
+  Context *onack = new C_aio_Ack(c);
+  Context *onsafe = new C_aio_Safe(c);
 
   c->tid = objecter->write(oid, oloc,
 		  off, len, snapc, bl, ut, 0,
@@ -832,11 +716,11 @@ int librados::IoCtxImpl::aio_append(const object_t &oid, AioCompletionImpl *c,
   if (snap_seq != CEPH_NOSNAP)
     return -EROFS;
 
-  Context *onack = new C_aio_Ack(c);
-  Context *onsafe = new C_aio_Safe(c);
-
   c->io = this;
   queue_aio_write(c);
+
+  Context *onack = new C_aio_Ack(c);
+  Context *onsafe = new C_aio_Safe(c);
 
   c->tid = objecter->append(oid, oloc,
 		   len, snapc, bl, ut, 0,
@@ -857,11 +741,11 @@ int librados::IoCtxImpl::aio_write_full(const object_t &oid,
   if (snap_seq != CEPH_NOSNAP)
     return -EROFS;
 
-  Context *onack = new C_aio_Ack(c);
-  Context *onsafe = new C_aio_Safe(c);
-
   c->io = this;
   queue_aio_write(c);
+
+  Context *onack = new C_aio_Ack(c);
+  Context *onsafe = new C_aio_Safe(c);
 
   c->tid = objecter->write_full(oid, oloc,
 		       snapc, bl, ut, 0,
@@ -878,11 +762,11 @@ int librados::IoCtxImpl::aio_remove(const object_t &oid, AioCompletionImpl *c)
   if (snap_seq != CEPH_NOSNAP)
     return -EROFS;
 
-  Context *onack = new C_aio_Ack(c);
-  Context *onsafe = new C_aio_Safe(c);
-
   c->io = this;
   queue_aio_write(c);
+
+  Context *onack = new C_aio_Ack(c);
+  Context *onsafe = new C_aio_Safe(c);
 
   c->tid = objecter->remove(oid, oloc,
 		   snapc, ut, 0,
@@ -895,9 +779,9 @@ int librados::IoCtxImpl::aio_remove(const object_t &oid, AioCompletionImpl *c)
 int librados::IoCtxImpl::aio_stat(const object_t& oid, AioCompletionImpl *c,
 				  uint64_t *psize, time_t *pmtime)
 {
+  c->io = this;
   C_aio_stat_Ack *onack = new C_aio_stat_Ack(c, pmtime);
 
-  c->io = this;
   c->tid = objecter->stat(oid, oloc,
 		 snap_seq, psize, &onack->mtime, 0,
 		 onack, &c->objver);
@@ -1234,7 +1118,6 @@ int librados::IoCtxImpl::watch(const object_t& oid,
 
   if (r < 0) {
     objecter->linger_cancel(linger_op);
-    *handle = 0;
   }
 
   return r;
@@ -1284,22 +1167,52 @@ int librados::IoCtxImpl::notify(const object_t& oid, bufferlist& bl,
 				bufferlist *preply_bl,
 				char **preply_buf, size_t *preply_buf_len)
 {
+  bufferlist inbl;
+
+  struct C_NotifyFinish : public Context {
+    Cond cond;
+    Mutex lock;
+    bool done;
+    int result;
+    bufferlist reply_bl;
+
+    C_NotifyFinish()
+      : lock("IoCtxImpl::notify::C_NotifyFinish::lock"),
+	done(false),
+	result(0) { }
+
+    void finish(int r) {}
+    void complete(int r) {
+      lock.Lock();
+      done = true;
+      result = r;
+      cond.Signal();
+      lock.Unlock();
+    }
+    void wait() {
+      lock.Lock();
+      while (!done)
+	cond.Wait(lock);
+      lock.Unlock();
+    }
+  } notify_private;
+
   Objecter::LingerOp *linger_op = objecter->linger_register(oid, oloc, 0);
+  linger_op->on_notify_finish = &notify_private;
+  linger_op->notify_result_bl = &notify_private.reply_bl;
 
-  C_SaferCond notify_finish_cond;
-  Context *notify_finish = new C_notify_Finish(client->cct, &notify_finish_cond,
-                                               objecter, linger_op, preply_bl,
-                                               preply_buf, preply_buf_len);
-
+  uint32_t prot_ver = 1;
   uint32_t timeout = notify_timeout;
   if (timeout_ms)
     timeout = timeout_ms / 1000;
+  ::encode(prot_ver, inbl);
+  ::encode(timeout, inbl);
+  ::encode(bl, inbl);
 
   // Construct RADOS op
   ::ObjectOperation rd;
   prepare_assert_ops(&rd);
-  bufferlist inbl;
-  rd.notify(linger_op->get_cookie(), 1, timeout, bl, &inbl);
+  rd.notify(linger_op->get_cookie(), inbl);
 
   // Issue RADOS op
   C_SaferCond onack;
@@ -1309,58 +1222,44 @@ int librados::IoCtxImpl::notify(const object_t& oid, bufferlist& bl,
 			  &onack, &objver);
 
   ldout(client->cct, 10) << __func__ << " issued linger op " << linger_op << dendl;
-  int r = onack.wait();
+  int r_issue = onack.wait();
   ldout(client->cct, 10) << __func__ << " linger op " << linger_op
-			 << " acked (" << r << ")" << dendl;
+			 << " acked (" << r_issue << ")" << dendl;
 
-  if (r == 0) {
+  if (r_issue == 0) {
     ldout(client->cct, 10) << __func__ << " waiting for watch_notify finish "
 			   << linger_op << dendl;
-    r = notify_finish_cond.wait();
+    notify_private.wait();
 
+    ldout(client->cct, 10) << __func__ << " completed notify (linger op "
+			   << linger_op << "), r = " << notify_private.result
+			   << dendl;
   } else {
     ldout(client->cct, 10) << __func__ << " failed to initiate notify, r = "
-			   << r << dendl;
-    notify_finish->complete(r);
+			   << r_issue << dendl;
   }
+
+  // pass result back to user
+  // NOTE: we do this regardless of what error code we return
+  if (preply_buf) {
+    if (notify_private.reply_bl.length()) {
+      *preply_buf = (char*)malloc(notify_private.reply_bl.length());
+      memcpy(*preply_buf, notify_private.reply_bl.c_str(),
+	     notify_private.reply_bl.length());
+    } else {
+      *preply_buf = NULL;
+    }
+  }
+  if (preply_buf_len)
+    *preply_buf_len = notify_private.reply_bl.length();
+  if (preply_bl)
+    preply_bl->claim(notify_private.reply_bl);
 
   objecter->linger_cancel(linger_op);
 
   set_sync_op_version(objver);
-  return r;
-}
 
-int librados::IoCtxImpl::aio_notify(const object_t& oid, AioCompletionImpl *c,
-                                    bufferlist& bl, uint64_t timeout_ms,
-                                    bufferlist *preply_bl, char **preply_buf,
-                                    size_t *preply_buf_len)
-{
-  Objecter::LingerOp *linger_op = objecter->linger_register(oid, oloc, 0);
-
-  c->io = this;
-
-  Context *oncomplete = new C_aio_notify_Complete(c, linger_op);
-  C_notify_Finish *onnotify = new C_notify_Finish(client->cct, oncomplete,
-                                                  objecter, linger_op,
-                                                  preply_bl, preply_buf,
-                                                  preply_buf_len);
-  Context *onack = new C_aio_notify_Ack(client->cct, onnotify);
-
-  uint32_t timeout = notify_timeout;
-  if (timeout_ms)
-    timeout = timeout_ms / 1000;
-
-  // Construct RADOS op
-  ::ObjectOperation rd;
-  prepare_assert_ops(&rd);
-  bufferlist inbl;
-  rd.notify(linger_op->get_cookie(), 1, timeout, bl, &inbl);
-
-  // Issue RADOS op
-  objecter->linger_notify(linger_op,
-			  rd, snap_seq, inbl, NULL,
-			  onack, NULL);
-  return 0;
+  return r_issue ? r_issue : notify_private.result;
 }
 
 int librados::IoCtxImpl::set_alloc_hint(const object_t& oid,
@@ -1393,28 +1292,11 @@ void librados::IoCtxImpl::set_notify_timeout(uint32_t timeout)
   notify_timeout = timeout;
 }
 
-int librados::IoCtxImpl::cache_pin(const object_t& oid)
-{
-  ::ObjectOperation wr;
-  prepare_assert_ops(&wr);
-  wr.cache_pin();
-  return operate(oid, &wr, NULL);
-}
-
-int librados::IoCtxImpl::cache_unpin(const object_t& oid)
-{
-  ::ObjectOperation wr;
-  prepare_assert_ops(&wr);
-  wr.cache_unpin();
-  return operate(oid, &wr, NULL);
-}
-
 
 ///////////////////////////// C_aio_Ack ////////////////////////////////
 
 librados::IoCtxImpl::C_aio_Ack::C_aio_Ack(AioCompletionImpl *_c) : c(_c)
 {
-  assert(!c->io);
   c->get();
 }
 
@@ -1447,7 +1329,6 @@ librados::IoCtxImpl::C_aio_stat_Ack::C_aio_stat_Ack(AioCompletionImpl *_c,
 						    time_t *pm)
    : c(_c), pmtime(pm)
 {
-  assert(!c->io);
   c->get();
 }
 
@@ -1494,3 +1375,4 @@ void librados::IoCtxImpl::C_aio_Safe::finish(int r)
 
   c->put_unlock();
 }
+

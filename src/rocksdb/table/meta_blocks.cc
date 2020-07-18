@@ -7,18 +7,18 @@
 #include <map>
 #include <string>
 
-#include "db/table_properties_collector.h"
 #include "rocksdb/table.h"
 #include "rocksdb/table_properties.h"
 #include "table/block.h"
 #include "table/format.h"
-#include "table/table_properties_internal.h"
 #include "util/coding.h"
 
 namespace rocksdb {
 
 MetaIndexBuilder::MetaIndexBuilder()
-    : meta_index_block_(new BlockBuilder(1 /* restart interval */)) {}
+    : meta_index_block_(
+        new BlockBuilder(1 /* restart interval */, BytewiseComparator())) {
+}
 
 void MetaIndexBuilder::Add(const std::string& key,
                            const BlockHandle& handle) {
@@ -35,7 +35,9 @@ Slice MetaIndexBuilder::Finish() {
 }
 
 PropertyBlockBuilder::PropertyBlockBuilder()
-    : properties_block_(new BlockBuilder(1 /* restart interval */)) {}
+  : properties_block_(
+      new BlockBuilder(1 /* restart interval */, BytewiseComparator())) {
+}
 
 void PropertyBlockBuilder::Add(const std::string& name,
                                const std::string& val) {
@@ -88,18 +90,19 @@ void LogPropertiesCollectionError(
   assert(method == "Add" || method == "Finish");
 
   std::string msg =
-    "Encountered error when calling TablePropertiesCollector::" +
+    "[Warning] encountered error when calling TablePropertiesCollector::" +
     method + "() with collector name: " + name;
-  Log(InfoLogLevel::ERROR_LEVEL, info_log, "%s", msg.c_str());
+  Log(info_log, "%s", msg.c_str());
 }
 
 bool NotifyCollectTableCollectorsOnAdd(
-    const Slice& key, const Slice& value, uint64_t file_size,
-    const std::vector<std::unique_ptr<IntTblPropCollector>>& collectors,
+    const Slice& key,
+    const Slice& value,
+    const Options::TablePropertiesCollectors& collectors,
     Logger* info_log) {
   bool all_succeeded = true;
-  for (auto& collector : collectors) {
-    Status s = collector->InternalAdd(key, value, file_size);
+  for (auto collector : collectors) {
+    Status s = collector->Add(key, value);
     all_succeeded = all_succeeded && s.ok();
     if (!s.ok()) {
       LogPropertiesCollectionError(info_log, "Add" /* method */,
@@ -110,10 +113,11 @@ bool NotifyCollectTableCollectorsOnAdd(
 }
 
 bool NotifyCollectTableCollectorsOnFinish(
-    const std::vector<std::unique_ptr<IntTblPropCollector>>& collectors,
-    Logger* info_log, PropertyBlockBuilder* builder) {
+    const Options::TablePropertiesCollectors& collectors,
+    Logger* info_log,
+    PropertyBlockBuilder* builder) {
   bool all_succeeded = true;
-  for (auto& collector : collectors) {
+  for (auto collector : collectors) {
     UserCollectedProperties user_collected_properties;
     Status s = collector->Finish(&user_collected_properties);
 
@@ -129,9 +133,9 @@ bool NotifyCollectTableCollectorsOnFinish(
   return all_succeeded;
 }
 
-Status ReadProperties(const Slice& handle_value, RandomAccessFileReader* file,
-                      const Footer& footer, Env* env, Logger* logger,
-                      TableProperties** table_properties) {
+Status ReadProperties(const Slice &handle_value, RandomAccessFile *file,
+                      const Footer &footer, Env *env, Logger *logger,
+                      TableProperties **table_properties) {
   assert(table_properties);
 
   Slice v = handle_value;
@@ -143,15 +147,14 @@ Status ReadProperties(const Slice& handle_value, RandomAccessFileReader* file,
   BlockContents block_contents;
   ReadOptions read_options;
   read_options.verify_checksums = false;
-  Status s;
-  s = ReadBlockContents(file, footer, read_options, handle, &block_contents,
-                        env, false);
+  Status s = ReadBlockContents(file, footer, read_options, handle,
+                               &block_contents, env, false);
 
   if (!s.ok()) {
     return s;
   }
 
-  Block properties_block(std::move(block_contents));
+  Block properties_block(block_contents);
   std::unique_ptr<Iterator> iter(
       properties_block.NewIterator(BytewiseComparator()));
 
@@ -194,9 +197,9 @@ Status ReadProperties(const Slice& handle_value, RandomAccessFileReader* file,
       if (!GetVarint64(&raw_val, &val)) {
         // skip malformed value
         auto error_msg =
-          "Detect malformed value in properties meta-block:"
+          "[Warning] detect malformed value in properties meta-block:"
           "\tkey: " + key + "\tval: " + raw_val.ToString();
-        Log(InfoLogLevel::ERROR_LEVEL, logger, "%s", error_msg.c_str());
+        Log(logger, "%s", error_msg.c_str());
         continue;
       }
       *(pos->second) = val;
@@ -217,12 +220,12 @@ Status ReadProperties(const Slice& handle_value, RandomAccessFileReader* file,
   return s;
 }
 
-Status ReadTableProperties(RandomAccessFileReader* file, uint64_t file_size,
+Status ReadTableProperties(RandomAccessFile* file, uint64_t file_size,
                            uint64_t table_magic_number, Env* env,
                            Logger* info_log, TableProperties** properties) {
   // -- Read metaindex block
-  Footer footer;
-  auto s = ReadFooterFromFile(file, file_size, &footer, table_magic_number);
+  Footer footer(table_magic_number);
+  auto s = ReadFooterFromFile(file, file_size, &footer);
   if (!s.ok()) {
     return s;
   }
@@ -236,7 +239,7 @@ Status ReadTableProperties(RandomAccessFileReader* file, uint64_t file_size,
   if (!s.ok()) {
     return s;
   }
-  Block metaindex_block(std::move(metaindex_contents));
+  Block metaindex_block(metaindex_contents);
   std::unique_ptr<Iterator> meta_iter(
       metaindex_block.NewIterator(BytewiseComparator()));
 
@@ -252,90 +255,12 @@ Status ReadTableProperties(RandomAccessFileReader* file, uint64_t file_size,
     s = ReadProperties(meta_iter->value(), file, footer, env, info_log,
                        properties);
   } else {
-    s = Status::NotFound();
+    s = Status::Corruption("Unable to read the property block.");
+    Log(WARN_LEVEL, info_log,
+        "Cannot find Properties block from file.");
   }
 
   return s;
-}
-
-Status FindMetaBlock(Iterator* meta_index_iter,
-                     const std::string& meta_block_name,
-                     BlockHandle* block_handle) {
-  meta_index_iter->Seek(meta_block_name);
-  if (meta_index_iter->status().ok() && meta_index_iter->Valid() &&
-      meta_index_iter->key() == meta_block_name) {
-    Slice v = meta_index_iter->value();
-    return block_handle->DecodeFrom(&v);
-  } else {
-    return Status::Corruption("Cannot find the meta block", meta_block_name);
-  }
-}
-
-Status FindMetaBlock(RandomAccessFileReader* file, uint64_t file_size,
-                     uint64_t table_magic_number, Env* env,
-                     const std::string& meta_block_name,
-                     BlockHandle* block_handle) {
-  Footer footer;
-  auto s = ReadFooterFromFile(file, file_size, &footer, table_magic_number);
-  if (!s.ok()) {
-    return s;
-  }
-
-  auto metaindex_handle = footer.metaindex_handle();
-  BlockContents metaindex_contents;
-  ReadOptions read_options;
-  read_options.verify_checksums = false;
-  s = ReadBlockContents(file, footer, read_options, metaindex_handle,
-                        &metaindex_contents, env, false);
-  if (!s.ok()) {
-    return s;
-  }
-  Block metaindex_block(std::move(metaindex_contents));
-
-  std::unique_ptr<Iterator> meta_iter;
-  meta_iter.reset(metaindex_block.NewIterator(BytewiseComparator()));
-
-  return FindMetaBlock(meta_iter.get(), meta_block_name, block_handle);
-}
-
-Status ReadMetaBlock(RandomAccessFileReader* file, uint64_t file_size,
-                     uint64_t table_magic_number, Env* env,
-                     const std::string& meta_block_name,
-                     BlockContents* contents) {
-  Status status;
-  Footer footer;
-  status = ReadFooterFromFile(file, file_size, &footer, table_magic_number);
-  if (!status.ok()) {
-    return status;
-  }
-
-  // Reading metaindex block
-  auto metaindex_handle = footer.metaindex_handle();
-  BlockContents metaindex_contents;
-  ReadOptions read_options;
-  read_options.verify_checksums = false;
-  status = ReadBlockContents(file, footer, read_options, metaindex_handle,
-                             &metaindex_contents, env, false);
-  if (!status.ok()) {
-    return status;
-  }
-
-  // Finding metablock
-  Block metaindex_block(std::move(metaindex_contents));
-
-  std::unique_ptr<Iterator> meta_iter;
-  meta_iter.reset(metaindex_block.NewIterator(BytewiseComparator()));
-
-  BlockHandle block_handle;
-  status = FindMetaBlock(meta_iter.get(), meta_block_name, &block_handle);
-
-  if (!status.ok()) {
-    return status;
-  }
-
-  // Reading metablock
-  return ReadBlockContents(file, footer, read_options, block_handle, contents,
-                           env, false);
 }
 
 }  // namespace rocksdb

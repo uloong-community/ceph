@@ -33,9 +33,6 @@
 #include <list>
 // -----------------------------------------------------------------------------
 
-#define DEFAULT_RULESET_ROOT "default"
-#define DEFAULT_RULESET_FAILURE_DOMAIN "host"
-
 class ErasureCodeIsa : public ErasureCode {
 public:
 
@@ -59,8 +56,8 @@ public:
   w(0),
   tcache(_tcache),
   technique(_technique),
-  ruleset_root(DEFAULT_RULESET_ROOT),
-  ruleset_failure_domain(DEFAULT_RULESET_FAILURE_DOMAIN)
+  ruleset_root("default"),
+  ruleset_failure_domain("host")
   {
   }
 
@@ -94,7 +91,7 @@ public:
                             const map<int, bufferlist> &chunks,
                             map<int, bufferlist> *decoded);
 
-  virtual int init(ErasureCodeProfile &profile, ostream *ss);
+  void init(const map<std::string, std::string> &parameters);
 
   virtual void isa_encode(char **data,
                           char **coding,
@@ -108,11 +105,12 @@ public:
 
   virtual unsigned get_alignment() const = 0;
 
+  virtual int parse(const map<std::string,
+                    std::string> &parameters,
+                    ostream *ss) = 0;
+
   virtual void prepare() = 0;
 
- private:
-  virtual int parse(ErasureCodeProfile &profile,
-                    ostream *ss) = 0;
 };
 
 // -----------------------------------------------------------------------------
@@ -123,8 +121,8 @@ private:
 
 public:
 
-  static const std::string DEFAULT_K;
-  static const std::string DEFAULT_M;
+  static const int DEFAULT_K = 7;
+  static const int DEFAULT_M = 3;
 
   unsigned char* encode_coeff; // encoding coefficient
   unsigned char* encode_tbls; // encoding table
@@ -157,11 +155,13 @@ public:
 
   virtual unsigned get_alignment() const;
 
+  virtual int parse(const map<std::string,
+                    std::string> &parameters,
+                    ostream *ss);
+
   virtual void prepare();
 
- private:
-  virtual int parse(ErasureCodeProfile &profile,
-                    ostream *ss);
+
 };
 
 #endif

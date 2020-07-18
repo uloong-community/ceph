@@ -1,12 +1,25 @@
 Installation Instructions
 *************************
 
-To use Ceph
+When pulling from git, use the --recursive option to include sub-modules:
 
-  Read online        http://docs.ceph.com/docs/master/start/
-  Read from sources  doc/start
+$ git clone --recursive https://github.com/ceph/ceph.git
 
-To build from sources
+And then build the configure script with:
 
-  Read online        http://docs.ceph.com/docs/master/install/build-ceph/
-  Read from sources  doc/install/build-ceph.rst
+$ ./autogen.sh
+
+Then the usual:
+
+$ ./configure
+$ make
+
+Note that if the FUSE library is not found, the user-space fuse client
+will not be built.
+
+If you are doing development, you may want to do
+
+$ CXXFLAGS="-g -pg" ./configure
+
+or similar to avoid the default (-g -O2), which includes optimizations
+(-O2).

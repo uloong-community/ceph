@@ -32,7 +32,6 @@
 #include "common/Throttle.h"
 #include "common/QueueRing.h"
 #include "common/safe_io.h"
-#include "include/compat.h"
 #include "include/str_list.h"
 #include "rgw_common.h"
 #include "rgw_rados.h"
@@ -215,7 +214,6 @@ protected:
       perfcounter->inc(l_rgw_qlen, -1);
       return req;
     }
-    using ThreadPool::WorkQueue<RGWRequest>::_process;
     void _process(RGWRequest *req) {
       perfcounter->inc(l_rgw_qactive);
       process->handle_request(req);
@@ -719,6 +717,9 @@ static int civetweb_callback(struct mg_connection *conn) {
   RGWRequest *req = new RGWRequest(store->get_new_req_id());
   RGWMongoose client_io(conn, pe->port);
 
+  client_io.init(g_ceph_context);
+
+
   int ret = process_request(store, rest, req, &client_io, olog);
   if (ret < 0) {
     /* we don't really care about return code */
@@ -919,14 +920,12 @@ public:
 
     pprocess = pp;
 
-    string uid_str;
-    conf->get_val("uid", "", &uid_str);
-    if (uid_str.empty()) {
+    string uid;
+    conf->get_val("uid", "", &uid);
+    if (uid.empty()) {
       derr << "ERROR: uid param must be specified for loadgen frontend" << dendl;
       return EINVAL;
     }
-
-    rgw_user uid(uid_str);
 
     RGWUserInfo user_info;
     int ret = rgw_get_user_info_by_uid(env.store, uid, user_info, NULL);
@@ -1031,6 +1030,7 @@ int main(int argc, const char **argv)
   vector<const char *> def_args;
   def_args.push_back("--debug-rgw=1/5");
   def_args.push_back("--keyring=$rgw_data/keyring");
+  def_args.push_back("--log-file=/var/log/radosgw/$cluster-$name.log");
 
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
@@ -1048,7 +1048,7 @@ int main(int argc, const char **argv)
   check_curl();
 
   if (g_conf->daemonize) {
-    global_init_daemonize(g_ceph_context);
+    global_init_daemonize(g_ceph_context, 0);
   }
   Mutex mutex("main");
   SafeTimer init_timer(g_ceph_context, mutex);
@@ -1056,9 +1056,6 @@ int main(int argc, const char **argv)
   mutex.Lock();
   init_timer.add_event_after(g_conf->rgw_init_timeout, new C_InitTimeout);
   mutex.Unlock();
-
-  // Enable the perf counter before starting the service thread
-  g_ceph_context->enable_perf_counter();
 
   common_init_finish(g_ceph_context);
 

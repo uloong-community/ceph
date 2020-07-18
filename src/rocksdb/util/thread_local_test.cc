@@ -6,7 +6,7 @@
 #include <atomic>
 
 #include "rocksdb/env.h"
-#include "port/port.h"
+#include "port/port_posix.h"
 #include "util/autovector.h"
 #include "util/thread_local.h"
 #include "util/testharness.h"
@@ -14,7 +14,7 @@
 
 namespace rocksdb {
 
-class ThreadLocalTest : public testing::Test {
+class ThreadLocalTest {
  public:
   ThreadLocalTest() : env_(Env::Default()) {}
 
@@ -24,11 +24,11 @@ class ThreadLocalTest : public testing::Test {
 namespace {
 
 struct Params {
-  Params(port::Mutex* m, port::CondVar* c, int* u, int n,
+  Params(port::Mutex* m, port::CondVar* c, int* unref, int n,
          UnrefHandler handler = nullptr)
       : mu(m),
         cv(c),
-        unref(u),
+        unref(unref),
         total(n),
         started(0),
         completed(0),
@@ -54,7 +54,7 @@ class IDChecker : public ThreadLocalPtr {
 
 }  // anonymous namespace
 
-TEST_F(ThreadLocalTest, UniqueIdTest) {
+TEST(ThreadLocalTest, UniqueIdTest) {
   port::Mutex mu;
   port::CondVar cv(&mu);
 
@@ -101,7 +101,7 @@ TEST_F(ThreadLocalTest, UniqueIdTest) {
   // 3, 1, 2, 0
 }
 
-TEST_F(ThreadLocalTest, SequentialReadWriteTest) {
+TEST(ThreadLocalTest, SequentialReadWriteTest) {
   // global id list carries over 3, 1, 2, 0
   ASSERT_EQ(IDChecker::PeekId(), 0u);
 
@@ -112,24 +112,24 @@ TEST_F(ThreadLocalTest, SequentialReadWriteTest) {
   p.tls2 = &tls2;
 
   auto func = [](void* ptr) {
-    auto& params = *static_cast<Params*>(ptr);
+    auto& p = *static_cast<Params*>(ptr);
 
-    ASSERT_TRUE(params.tls1.Get() == nullptr);
-    params.tls1.Reset(reinterpret_cast<int*>(1));
-    ASSERT_TRUE(params.tls1.Get() == reinterpret_cast<int*>(1));
-    params.tls1.Reset(reinterpret_cast<int*>(2));
-    ASSERT_TRUE(params.tls1.Get() == reinterpret_cast<int*>(2));
+    ASSERT_TRUE(p.tls1.Get() == nullptr);
+    p.tls1.Reset(reinterpret_cast<int*>(1));
+    ASSERT_TRUE(p.tls1.Get() == reinterpret_cast<int*>(1));
+    p.tls1.Reset(reinterpret_cast<int*>(2));
+    ASSERT_TRUE(p.tls1.Get() == reinterpret_cast<int*>(2));
 
-    ASSERT_TRUE(params.tls2->Get() == nullptr);
-    params.tls2->Reset(reinterpret_cast<int*>(1));
-    ASSERT_TRUE(params.tls2->Get() == reinterpret_cast<int*>(1));
-    params.tls2->Reset(reinterpret_cast<int*>(2));
-    ASSERT_TRUE(params.tls2->Get() == reinterpret_cast<int*>(2));
+    ASSERT_TRUE(p.tls2->Get() == nullptr);
+    p.tls2->Reset(reinterpret_cast<int*>(1));
+    ASSERT_TRUE(p.tls2->Get() == reinterpret_cast<int*>(1));
+    p.tls2->Reset(reinterpret_cast<int*>(2));
+    ASSERT_TRUE(p.tls2->Get() == reinterpret_cast<int*>(2));
 
-    params.mu->Lock();
-    ++(params.completed);
-    params.cv->SignalAll();
-    params.mu->Unlock();
+    p.mu->Lock();
+    ++(p.completed);
+    p.cv->SignalAll();
+    p.mu->Unlock();
   };
 
   for (int iter = 0; iter < 1024; ++iter) {
@@ -145,7 +145,7 @@ TEST_F(ThreadLocalTest, SequentialReadWriteTest) {
   }
 }
 
-TEST_F(ThreadLocalTest, ConcurrentReadWriteTest) {
+TEST(ThreadLocalTest, ConcurrentReadWriteTest) {
   // global id list carries over 3, 1, 2, 0
   ASSERT_EQ(IDChecker::PeekId(), 0u);
 
@@ -229,7 +229,7 @@ TEST_F(ThreadLocalTest, ConcurrentReadWriteTest) {
   ASSERT_EQ(IDChecker::PeekId(), 3u);
 }
 
-TEST_F(ThreadLocalTest, Unref) {
+TEST(ThreadLocalTest, Unref) {
   ASSERT_EQ(IDChecker::PeekId(), 0u);
 
   auto unref = [](void* ptr) {
@@ -372,7 +372,7 @@ TEST_F(ThreadLocalTest, Unref) {
   }
 }
 
-TEST_F(ThreadLocalTest, Swap) {
+TEST(ThreadLocalTest, Swap) {
   ThreadLocalPtr tls;
   tls.Reset(reinterpret_cast<void*>(1));
   ASSERT_EQ(reinterpret_cast<int64_t>(tls.Swap(nullptr)), 1);
@@ -381,7 +381,7 @@ TEST_F(ThreadLocalTest, Swap) {
   ASSERT_EQ(reinterpret_cast<int64_t>(tls.Swap(reinterpret_cast<void*>(3))), 2);
 }
 
-TEST_F(ThreadLocalTest, Scrape) {
+TEST(ThreadLocalTest, Scrape) {
   auto unref = [](void* ptr) {
     auto& p = *static_cast<Params*>(ptr);
     p.mu->Lock();
@@ -449,7 +449,7 @@ TEST_F(ThreadLocalTest, Scrape) {
   }
 }
 
-TEST_F(ThreadLocalTest, CompareAndSwap) {
+TEST(ThreadLocalTest, CompareAndSwap) {
   ThreadLocalPtr tls;
   ASSERT_TRUE(tls.Swap(reinterpret_cast<void*>(1)) == nullptr);
   void* expected = reinterpret_cast<void*>(1);
@@ -468,6 +468,5 @@ TEST_F(ThreadLocalTest, CompareAndSwap) {
 }  // namespace rocksdb
 
 int main(int argc, char** argv) {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  return rocksdb::test::RunAllTests();
 }

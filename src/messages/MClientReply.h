@@ -159,8 +159,13 @@ struct InodeStat {
     rstat.rfiles = e.rfiles;
     rstat.rsubdirs = e.rsubdirs;
 
-    dirfragtree.decode_nohead(e.fragtree.nsplits, p);
-
+    int n = e.fragtree.nsplits;
+    while (n) {
+      ceph_frag_tree_split s;
+      ::decode(s, p);
+      dirfragtree._splits[(__u32)s.frag] = s.by;
+      n--;
+    }
     ::decode(symlink, p);
     
     if (features & CEPH_FEATURE_DIRLAYOUTHASH)

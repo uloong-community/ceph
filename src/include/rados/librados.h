@@ -64,6 +64,7 @@ extern "C" {
  * Flags that can be set on a per-op basis via
  * rados_read_op_set_flags() and rados_write_op_set_flags().
  */
+/** @cond TODO_enums_not_yet_in_asphyxiate */
 enum {
   // fail a create operation if the object already exists
   LIBRADOS_OP_FLAG_EXCL               =  0x1,
@@ -80,6 +81,7 @@ enum {
   // indicate read/write data will not accessed again (by *this* client)
   LIBRADOS_OP_FLAG_FADVISE_NOCACHE    = 0x40,
 };
+/** @endcond */
 
 #if __GNUC__ >= 4
   #define CEPH_RADOS_API  __attribute__ ((visibility ("default")))
@@ -88,13 +90,14 @@ enum {
 #endif
 
 /**
- * @name xattr comparison operations
+ * @defgroup librados_h_xattr_comp xattr comparison operations
  * Operators for comparing xattrs on objects, and aborting the
  * rados_read_op or rados_write_op transaction if the comparison
  * fails.
  *
  * @{
  */
+/** @cond TODO_enums_not_yet_in_asphyxiate */
 enum {
 	LIBRADOS_CMPXATTR_OP_EQ  = 1,
 	LIBRADOS_CMPXATTR_OP_NE  = 2,
@@ -103,15 +106,17 @@ enum {
 	LIBRADOS_CMPXATTR_OP_LT  = 5,
 	LIBRADOS_CMPXATTR_OP_LTE = 6
 };
+/** @endcond */
 /** @} */
 
 /**
- * @name Operation Flags
+ * @defgroup librados_h_operation_flags
  * Flags for rados_read_op_opeprate(), rados_write_op_operate(),
  * rados_aio_read_op_operate(), and rados_aio_write_op_operate().
  * See librados.hpp for details.
  * @{
  */
+/** @cond TODO_enums_not_yet_in_asphyxiate */
 enum {
   LIBRADOS_OPERATION_NOFLAG             = 0,
   LIBRADOS_OPERATION_BALANCE_READS      = 1,
@@ -120,11 +125,8 @@ enum {
   LIBRADOS_OPERATION_IGNORE_CACHE       = 8,
   LIBRADOS_OPERATION_SKIPRWLOCKS        = 16,
   LIBRADOS_OPERATION_IGNORE_OVERLAY     = 32,
-  /* send requests to cluster despite the cluster or pool being marked
-     full; ops will either succeed (e.g., delete) or return EDQUOT or
-     ENOSPC. */
-  LIBRADOS_OPERATION_FULL_TRY           = 64,
 };
+/** @endcond */
 /** @} */
 
 /*
@@ -145,7 +147,7 @@ enum {
 typedef void *rados_t;
 
 /**
- * @typedef rados_config_t
+ * @tyepdef rados_config_t
  *
  * A handle for the ceph configuration context for the rados_t cluster
  * instance.  This can be used to share configuration context/state
@@ -310,7 +312,7 @@ typedef void *rados_read_op_t;
 CEPH_RADOS_API void rados_version(int *major, int *minor, int *extra);
 
 /**
- * @name Setup and Teardown
+ * @defgroup librados_h_init Setup and Teardown
  * These are the first and last functions to that should be called
  * when using librados.
  *
@@ -348,7 +350,7 @@ CEPH_RADOS_API int rados_create2(rados_t *pcluster,
  * Share configuration state with another rados_t instance.
  *
  * @param cluster where to store the handle
- * @param cct the existing configuration to use
+ * @param cct_ the existing configuration to use
  * @returns 0 on success, negative error code on failure
  */
 CEPH_RADOS_API int rados_create_with_context(rados_t *cluster,
@@ -411,7 +413,7 @@ CEPH_RADOS_API void rados_shutdown(rados_t cluster);
 /** @} init */
 
 /**
- * @name Configuration
+ * @defgroup librados_h_config Configuration
  * These functions read and update Ceph configuration for a cluster
  * handle. Any configuration changes must be done before connecting to
  * the cluster.
@@ -567,7 +569,7 @@ CEPH_RADOS_API int rados_cluster_fsid(rados_t cluster, char *buf, size_t len);
 CEPH_RADOS_API int rados_wait_for_latest_osdmap(rados_t cluster);
 
 /**
- * @name Pools
+ * @defgroup librados_h_pools Pools
  *
  * RADOS pools are separate namespaces for objects. Pools may have
  * different crush rules associated with them, so they could have
@@ -623,6 +625,7 @@ CEPH_RADOS_API uint64_t rados_get_instance_id(rados_t cluster);
  *
  * @param cluster which cluster the pool is in
  * @param pool_name name of the pool
+ * @param pool_id unique id of the pool
  * @param ioctx where to store the io context
  * @returns 0 on success, negative error code on failure
  */
@@ -789,7 +792,7 @@ CEPH_RADOS_API int rados_pool_get_base_tier(rados_t cluster, int64_t pool,
 CEPH_RADOS_API int rados_pool_delete(rados_t cluster, const char *pool_name);
 
 /**
- * Attempt to change an io context's associated auid "owner"
+ * Attempt to change an io context's associated auid "owner."
  *
  * Requires that you have write permission on both the current and new
  * auid.
@@ -809,33 +812,8 @@ CEPH_RADOS_API int rados_ioctx_pool_set_auid(rados_ioctx_t io, uint64_t auid);
  */
 CEPH_RADOS_API int rados_ioctx_pool_get_auid(rados_ioctx_t io, uint64_t *auid);
 
-/* deprecated, use rados_ioctx_pool_requires_alignment2 instead */
-CEPH_RADOS_API int rados_ioctx_pool_requires_alignment(rados_ioctx_t io)
-  __attribute__((deprecated));
-
-/**
- * Test whether the specified pool requires alignment or not.
- *
- * @param io pool to query
- * @param requires 1 if alignment is supported, 0 if not. 
- * @returns 0 on success, negative error code on failure
- */
-CEPH_RADOS_API int rados_ioctx_pool_requires_alignment2(rados_ioctx_t io,
-  int *requires);
-
-/* deprecated, use rados_ioctx_pool_required_alignment2 instead */
-CEPH_RADOS_API uint64_t rados_ioctx_pool_required_alignment(rados_ioctx_t io)
-  __attribute__((deprecated));
-
-/**
- * Get the alignment flavor of a pool
- *
- * @param io pool to query
- * @param alignment where to store the alignment flavor
- * @returns 0 on success, negative error code on failure
- */
-CEPH_RADOS_API int rados_ioctx_pool_required_alignment2(rados_ioctx_t io,
-  uint64_t *alignment);
+CEPH_RADOS_API int rados_ioctx_pool_requires_alignment(rados_ioctx_t io);
+CEPH_RADOS_API uint64_t rados_ioctx_pool_required_alignment(rados_ioctx_t io);
 
 /**
  * Get the pool id of the io context
@@ -859,7 +837,7 @@ CEPH_RADOS_API int rados_ioctx_get_pool_name(rados_ioctx_t io, char *buf,
 /** @} pools */
 
 /**
- * @name Object Locators
+ * @defgroup librados_h_obj_loc Object Locators
  *
  * @{
  */
@@ -898,7 +876,7 @@ CEPH_RADOS_API void rados_ioctx_set_namespace(rados_ioctx_t io,
 /** @} obj_loc */
 
 /**
- * @name New Listing Objects
+ * @defgroup librados_h_list_nobj New Listing Objects
  * @{
  */
 /**
@@ -959,7 +937,7 @@ CEPH_RADOS_API void rados_nobjects_list_close(rados_list_ctx_t ctx);
 /** @} New Listing Objects */
 
 /**
- * @name Deprecated Listing Objects
+ * @defgroup librados_h_list_obj Deprecated Listing Objects
  *
  * Older listing objects interface.  Please use the new interface.
  * @{
@@ -996,7 +974,7 @@ CEPH_RADOS_API void rados_objects_list_close(rados_list_ctx_t ctx);
 /** @} Listing Objects */
 
 /**
- * @name Snapshots
+ * @defgroup librados_h_snaps Snapshots
  *
  * RADOS snapshots are based upon sequence numbers that form a
  * snapshot context. They are pool-specific. The snapshot context
@@ -1191,7 +1169,7 @@ CEPH_RADOS_API int rados_ioctx_snap_get_stamp(rados_ioctx_t io, rados_snap_t id,
 /** @} Snapshots */
 
 /**
- * @name Synchronous I/O
+ * @defgroup librados_h_synch_io Synchronous I/O
  * Writes are replicated to a number of OSDs based on the
  * configuration of the pool they are in. These write functions block
  * until data is in memory on all replicas of the object they're
@@ -1323,7 +1301,7 @@ CEPH_RADOS_API int rados_trunc(rados_ioctx_t io, const char *oid,
                                uint64_t size);
 
 /**
- * @name Xattrs
+ * @defgroup librados_h_xattrs Xattrs
  * Extended attributes are stored as extended attributes on the files
  * representing an object on the OSDs. Thus, they have the same
  * limitations as the underlying filesystem. On ext4, this means that
@@ -1579,7 +1557,7 @@ CEPH_RADOS_API int rados_exec(rados_ioctx_t io, const char *oid,
 /** @} Synchronous I/O */
 
 /**
- * @name Asynchronous I/O
+ * @defgroup librados_h_asynch_io Asynchronous I/O
  * Read and write to objects without blocking.
  *
  * @{
@@ -1895,7 +1873,7 @@ CEPH_RADOS_API int rados_aio_cancel(rados_ioctx_t io,
 /** @} Asynchronous I/O */
 
 /**
- * @name Watch/Notify
+ * @defgroup librados_h_watch_notify Watch/Notify
  *
  * Watch/notify is a protocol to help communicate among clients. It
  * can be used to sychronize client state. All that's needed is a
@@ -2008,7 +1986,7 @@ CEPH_RADOS_API int rados_watch(rados_ioctx_t io, const char *o, uint64_t ver,
  * @param io the pool the object is in
  * @param o the object to watch
  * @param cookie where to store the internal id assigned to this watch
- * @param watchcb what to do when a notify is received on this object
+ * @param watchcb2 what to do when a notify is received on this object
  * @param watcherrcb what to do when the watch session encounters an error
  * @param arg opaque value to pass to the callback
  * @returns 0 on success, negative error code on failure
@@ -2117,7 +2095,6 @@ CEPH_RADOS_API int rados_notify(rados_ioctx_t io, const char *o, uint64_t ver,
  * -ETIMEDOUT).
  *
  * @param io the pool the object is in
- * @param completion what to do when operation has been attempted
  * @param o the name of the object
  * @param buf data to send to watchers
  * @param buf_len length of buf in bytes
@@ -2130,11 +2107,6 @@ CEPH_RADOS_API int rados_notify2(rados_ioctx_t io, const char *o,
 				 const char *buf, int buf_len,
 				 uint64_t timeout_ms,
 				 char **reply_buffer, size_t *reply_buffer_len);
-CEPH_RADOS_API int rados_aio_notify(rados_ioctx_t io, const char *o,
-                                    rados_completion_t completion,
-                                    const char *buf, int buf_len,
-                                    uint64_t timeout_ms, char **reply_buffer,
-                                    size_t *reply_buffer_len);
 
 /**
  * Acknolwedge receipt of a notify
@@ -2168,30 +2140,7 @@ CEPH_RADOS_API int rados_watch_flush(rados_t cluster);
 /** @} Watch/Notify */
 
 /**
- * Pin an object in the cache tier
- *
- * When an object is pinned in the cache tier, it stays in the cache
- * tier, and won't be flushed out.
- *
- * @param io the pool the object is in
- * @param o the object id
- * @returns 0 on success, negative error code on failure
- */
-CEPH_RADOS_API int rados_cache_pin(rados_ioctx_t io, const char *o);
-
-/**
- * Unpin an object in the cache tier
- *
- * After an object is unpinned in the cache tier, it can be flushed out
- *
- * @param io the pool the object is in
- * @param o the object id
- * @returns 0 on success, negative error code on failure
- */
-CEPH_RADOS_API int rados_cache_unpin(rados_ioctx_t io, const char *o);
-
-/**
- * @name Hints
+ * @defgroup librados_h_hints Hints
  *
  * @{
  */
@@ -2216,7 +2165,7 @@ CEPH_RADOS_API int rados_set_alloc_hint(rados_ioctx_t io, const char *o,
 /** @} Hints */
 
 /**
- * @name Object Operations
+ * @defgroup librados_h_obj_op Object Operations
  *
  * A single rados operation can do multiple operations on one object
  * atomicly. The whole operation will suceed or fail, and no partial
@@ -2383,7 +2332,7 @@ CEPH_RADOS_API void rados_write_op_remove(rados_write_op_t write_op);
 /**
  * Truncate an object
  * @param write_op operation to add this action to
- * @param offset Offset to truncate to
+ * @offset Offset to truncate to
  */
 CEPH_RADOS_API void rados_write_op_truncate(rados_write_op_t write_op,
                                             uint64_t offset);
@@ -2391,8 +2340,8 @@ CEPH_RADOS_API void rados_write_op_truncate(rados_write_op_t write_op,
 /**
  * Zero part of an object
  * @param write_op operation to add this action to
- * @param offset Offset to zero
- * @param len length to zero
+ * @offset Offset to zero
+ * @len length to zero
  */
 CEPH_RADOS_API void rados_write_op_zero(rados_write_op_t write_op,
 			                uint64_t offset,
@@ -2531,7 +2480,7 @@ CEPH_RADOS_API void rados_read_op_assert_exists(rados_read_op_t read_op);
  * @param read_op operation to add this action to
  * @param ver object version number
  */
-CEPH_RADOS_API void rados_read_op_assert_version(rados_read_op_t read_op, uint64_t ver);
+CEPH_RADOS_API void rados_read_op_assert_version(rados_read_op_t write_op, uint64_t ver);
 
 /**
  * Ensure that the an xattr satisfies a comparison
@@ -2602,15 +2551,15 @@ CEPH_RADOS_API void rados_read_op_stat(rados_read_op_t read_op,
  *
  * @param read_op operation to add this action to
  * @param offset offset to read from
- * @param len length of buffer
  * @param buffer where to put the data
- * @param bytes_read where to store the number of bytes read by this action
+ * @param len length of buffer
  * @param prval where to store the return value of this action
+ * @param bytes_read where to store the number of bytes read by this action
  */
 CEPH_RADOS_API void rados_read_op_read(rados_read_op_t read_op,
 			               uint64_t offset,
 			               size_t len,
-			               char *buffer,
+			               char *buf,
 			               size_t *bytes_read,
 			               int *prval);
 
@@ -2676,7 +2625,7 @@ CEPH_RADOS_API void rados_read_op_exec_user_buf(rados_read_op_t read_op,
  * @param read_op operation to add this action to
  * @param start_after list keys starting after start_after
  * @param filter_prefix list only keys beginning with filter_prefix
- * @param max_return list no more than max_return key/value pairs
+ * @parem max_return list no more than max_return key/value pairs
  * @param iter where to store the iterator
  * @param prval where to store the return value from this action
  */
@@ -2695,7 +2644,7 @@ CEPH_RADOS_API void rados_read_op_omap_get_vals(rados_read_op_t read_op,
  *
  * @param read_op operation to add this action to
  * @param start_after list keys starting after start_after
- * @param max_return list no more than max_return keys
+ * @parem max_return list no more than max_return keys
  * @param iter where to store the iterator
  * @param prval where to store the return value from this action
  */
@@ -2725,9 +2674,9 @@ CEPH_RADOS_API void rados_read_op_omap_get_vals_by_keys(rados_read_op_t read_op,
 /**
  * Perform a read operation synchronously
  * @param read_op operation to perform
- * @param io the ioctx that the object is in
- * @param oid the object id
- * @param flags flags to apply to the entire operation (LIBRADOS_OPERATION_*)
+ * @io the ioctx that the object is in
+ * @oid the object id
+ * @flags flags to apply to the entire operation (LIBRADOS_OPERATION_*)
  */
 CEPH_RADOS_API int rados_read_op_operate(rados_read_op_t read_op,
 			                 rados_ioctx_t io,
@@ -2737,10 +2686,10 @@ CEPH_RADOS_API int rados_read_op_operate(rados_read_op_t read_op,
 /**
  * Perform a read operation asynchronously
  * @param read_op operation to perform
- * @param io the ioctx that the object is in
+ * @io the ioctx that the object is in
  * @param completion what to do when operation has been attempted
- * @param oid the object id
- * @param flags flags to apply to the entire operation (LIBRADOS_OPERATION_*)
+ * @oid the object id
+ * @flags flags to apply to the entire operation (LIBRADOS_OPERATION_*)
  */
 CEPH_RADOS_API int rados_aio_read_op_operate(rados_read_op_t read_op,
 			                     rados_ioctx_t io,
@@ -2764,7 +2713,7 @@ CEPH_RADOS_API int rados_aio_read_op_operate(rados_read_op_t read_op,
  * @returns -EBUSY if the lock is already held by another (client, cookie) pair
  * @returns -EEXIST if the lock is already held by the same (client, cookie) pair
  */
-CEPH_RADOS_API int rados_lock_exclusive(rados_ioctx_t io, const char * oid,
+CEPH_RADOS_API int rados_lock_exclusive(rados_ioctx_t io, const char * o,
                                         const char * name, const char * cookie,
                                         const char * desc,
                                         struct timeval * duration,
@@ -2863,7 +2812,7 @@ CEPH_RADOS_API int rados_blacklist_add(rados_t cluster,
 				       uint32_t expire_seconds);
 
 /**
- * @name Mon/OSD/PG Commands
+ * @defgroup librados_h_commands Mon/OSD/PG Commands
  *
  * These interfaces send commands relating to the monitor, OSD, or PGs.
  *

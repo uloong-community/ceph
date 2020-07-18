@@ -11,7 +11,6 @@
 
 #include "db/version_set.h"
 #include "util/coding.h"
-#include "util/event_logger.h"
 #include "rocksdb/slice.h"
 
 namespace rocksdb {
@@ -19,29 +18,24 @@ namespace rocksdb {
 // Tag numbers for serialized VersionEdit.  These numbers are written to
 // disk and should not be changed.
 enum Tag {
-  kComparator = 1,
-  kLogNumber = 2,
-  kNextFileNumber = 3,
-  kLastSequence = 4,
-  kCompactPointer = 5,
-  kDeletedFile = 6,
-  kNewFile = 7,
+  kComparator           = 1,
+  kLogNumber            = 2,
+  kNextFileNumber       = 3,
+  kLastSequence         = 4,
+  kCompactPointer       = 5,
+  kDeletedFile          = 6,
+  kNewFile              = 7,
   // 8 was used for large value refs
-  kPrevLogNumber = 9,
+  kPrevLogNumber        = 9,
 
   // these are new formats divergent from open source leveldb
-  kNewFile2 = 100,
-  kNewFile3 = 102,
-  kColumnFamily = 200,  // specify column family for version edit
-  kColumnFamilyAdd = 201,
-  kColumnFamilyDrop = 202,
-  kMaxColumnFamily = 203,
-};
+  kNewFile2             = 100,  // store smallest & largest seqno
 
-uint64_t PackFileNumberAndPathId(uint64_t number, uint64_t path_id) {
-  assert(number <= kFileNumberMask);
-  return number | (path_id * (kFileNumberMask + 1));
-}
+  kColumnFamily         = 200,  // specify column family for version edit
+  kColumnFamilyAdd      = 201,
+  kColumnFamilyDrop     = 202,
+  kMaxColumnFamily      = 203,
+};
 
 void VersionEdit::Clear() {
   comparator_.clear();
@@ -65,7 +59,7 @@ void VersionEdit::Clear() {
   column_family_name_.clear();
 }
 
-bool VersionEdit::EncodeTo(std::string* dst) const {
+void VersionEdit::EncodeTo(std::string* dst) const {
   if (has_comparator_) {
     PutVarint32(dst, kComparator);
     PutLengthPrefixedSlice(dst, comparator_);
@@ -99,22 +93,10 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
 
   for (size_t i = 0; i < new_files_.size(); i++) {
     const FileMetaData& f = new_files_[i].second;
-    if (!f.smallest.Valid() || !f.largest.Valid()) {
-      return false;
-    }
-    if (f.fd.GetPathId() == 0) {
-      // Use older format to make sure user can roll back the build if they
-      // don't config multiple DB paths.
-      PutVarint32(dst, kNewFile2);
-    } else {
-      PutVarint32(dst, kNewFile3);
-    }
+    PutVarint32(dst, kNewFile2);
     PutVarint32(dst, new_files_[i].first);  // level
-    PutVarint64(dst, f.fd.GetNumber());
-    if (f.fd.GetPathId() != 0) {
-      PutVarint32(dst, f.fd.GetPathId());
-    }
-    PutVarint64(dst, f.fd.GetFileSize());
+    PutVarint64(dst, f.number);
+    PutVarint64(dst, f.file_size);
     PutLengthPrefixedSlice(dst, f.smallest.Encode());
     PutLengthPrefixedSlice(dst, f.largest.Encode());
     PutVarint64(dst, f.smallest_seqno);
@@ -135,14 +117,13 @@ bool VersionEdit::EncodeTo(std::string* dst) const {
   if (is_column_family_drop_) {
     PutVarint32(dst, kColumnFamilyDrop);
   }
-  return true;
 }
 
 static bool GetInternalKey(Slice* input, InternalKey* dst) {
   Slice str;
   if (GetLengthPrefixedSlice(input, &str)) {
     dst->DecodeFrom(str);
-    return dst->Valid();
+    return true;
   } else {
     return false;
   }
@@ -169,6 +150,7 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
 
   // Temporary storage for parsing
   int level;
+  uint64_t number;
   FileMetaData f;
   Slice str;
   InternalKey key;
@@ -237,9 +219,9 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
         }
         break;
 
-      case kDeletedFile: {
-        uint64_t number;
-        if (GetLevel(&input, &level, &msg) && GetVarint64(&input, &number)) {
+      case kDeletedFile:
+        if (GetLevel(&input, &level, &msg) &&
+            GetVarint64(&input, &number)) {
           deleted_files_.insert(std::make_pair(level, number));
         } else {
           if (!msg) {
@@ -247,16 +229,13 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
           }
         }
         break;
-      }
 
-      case kNewFile: {
-        uint64_t number;
-        uint64_t file_size;
-        if (GetLevel(&input, &level, &msg) && GetVarint64(&input, &number) &&
-            GetVarint64(&input, &file_size) &&
+      case kNewFile:
+        if (GetLevel(&input, &level, &msg) &&
+            GetVarint64(&input, &f.number) &&
+            GetVarint64(&input, &f.file_size) &&
             GetInternalKey(&input, &f.smallest) &&
             GetInternalKey(&input, &f.largest)) {
-          f.fd = FileDescriptor(number, 0, file_size);
           new_files_.push_back(std::make_pair(level, f));
         } else {
           if (!msg) {
@@ -264,17 +243,15 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
           }
         }
         break;
-      }
-      case kNewFile2: {
-        uint64_t number;
-        uint64_t file_size;
-        if (GetLevel(&input, &level, &msg) && GetVarint64(&input, &number) &&
-            GetVarint64(&input, &file_size) &&
+
+      case kNewFile2:
+        if (GetLevel(&input, &level, &msg) &&
+            GetVarint64(&input, &f.number) &&
+            GetVarint64(&input, &f.file_size) &&
             GetInternalKey(&input, &f.smallest) &&
             GetInternalKey(&input, &f.largest) &&
             GetVarint64(&input, &f.smallest_seqno) &&
-            GetVarint64(&input, &f.largest_seqno)) {
-          f.fd = FileDescriptor(number, 0, file_size);
+            GetVarint64(&input, &f.largest_seqno) ) {
           new_files_.push_back(std::make_pair(level, f));
         } else {
           if (!msg) {
@@ -282,27 +259,6 @@ Status VersionEdit::DecodeFrom(const Slice& src) {
           }
         }
         break;
-      }
-
-      case kNewFile3: {
-        uint64_t number;
-        uint32_t path_id;
-        uint64_t file_size;
-        if (GetLevel(&input, &level, &msg) && GetVarint64(&input, &number) &&
-            GetVarint32(&input, &path_id) && GetVarint64(&input, &file_size) &&
-            GetInternalKey(&input, &f.smallest) &&
-            GetInternalKey(&input, &f.largest) &&
-            GetVarint64(&input, &f.smallest_seqno) &&
-            GetVarint64(&input, &f.largest_seqno)) {
-          f.fd = FileDescriptor(number, path_id, file_size);
-          new_files_.push_back(std::make_pair(level, f));
-        } else {
-          if (!msg) {
-            msg = "new-file3 entry";
-          }
-        }
-        break;
-      }
 
       case kColumnFamily:
         if (!GetVarint32(&input, &column_family_)) {
@@ -360,7 +316,7 @@ std::string VersionEdit::DebugString(bool hex_key) const {
     AppendNumberTo(&r, prev_log_number_);
   }
   if (has_next_file_number_) {
-    r.append("\n  NextFileNumber: ");
+    r.append("\n  NextFile: ");
     AppendNumberTo(&r, next_file_number_);
   }
   if (has_last_sequence_) {
@@ -380,9 +336,9 @@ std::string VersionEdit::DebugString(bool hex_key) const {
     r.append("\n  AddFile: ");
     AppendNumberTo(&r, new_files_[i].first);
     r.append(" ");
-    AppendNumberTo(&r, f.fd.GetNumber());
+    AppendNumberTo(&r, f.number);
     r.append(" ");
-    AppendNumberTo(&r, f.fd.GetFileSize());
+    AppendNumberTo(&r, f.file_size);
     r.append(" ");
     r.append(f.smallest.DebugString(hex_key));
     r.append(" .. ");
@@ -403,77 +359,6 @@ std::string VersionEdit::DebugString(bool hex_key) const {
   }
   r.append("\n}\n");
   return r;
-}
-
-std::string VersionEdit::DebugJSON(int edit_num, bool hex_key) const {
-  JSONWriter jw;
-  jw << "EditNumber" << edit_num;
-
-  if (has_comparator_) {
-    jw << "Comparator" << comparator_;
-  }
-  if (has_log_number_) {
-    jw << "LogNumber" << log_number_;
-  }
-  if (has_prev_log_number_) {
-    jw << "PrevLogNumber" << prev_log_number_;
-  }
-  if (has_next_file_number_) {
-    jw << "NextFileNumber" << next_file_number_;
-  }
-  if (has_last_sequence_) {
-    jw << "LastSeq" << last_sequence_;
-  }
-
-  if (!deleted_files_.empty()) {
-    jw << "DeletedFiles";
-    jw.StartArray();
-
-    for (DeletedFileSet::const_iterator iter = deleted_files_.begin();
-         iter != deleted_files_.end();
-         ++iter) {
-      jw.StartArrayedObject();
-      jw << "Level" << iter->first;
-      jw << "FileNumber" << iter->second;
-      jw.EndArrayedObject();
-    }
-
-    jw.EndArray();
-  }
-
-  if (!new_files_.empty()) {
-    jw << "AddedFiles";
-    jw.StartArray();
-
-    for (size_t i = 0; i < new_files_.size(); i++) {
-      jw.StartArrayedObject();
-      jw << "Level" << new_files_[i].first;
-      const FileMetaData& f = new_files_[i].second;
-      jw << "FileNumber" << f.fd.GetNumber();
-      jw << "FileSize" << f.fd.GetFileSize();
-      jw << "SmallestIKey" << f.smallest.DebugString(hex_key);
-      jw << "LargestIKey" << f.largest.DebugString(hex_key);
-      jw.EndArrayedObject();
-    }
-
-    jw.EndArray();
-  }
-
-  jw << "ColumnFamily" << column_family_;
-
-  if (is_column_family_add_) {
-    jw << "ColumnFamilyAdd" << column_family_name_;
-  }
-  if (is_column_family_drop_) {
-    jw << "ColumnFamilyDrop" << column_family_name_;
-  }
-  if (has_max_column_family_) {
-    jw << "MaxColumnFamily" << max_column_family_;
-  }
-
-  jw.EndObject();
-
-  return jw.Get();
 }
 
 }  // namespace rocksdb

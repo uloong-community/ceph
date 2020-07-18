@@ -50,6 +50,7 @@
 #include "include/str_list.h"
 #include "common/errno.h"
 
+
 #define dout_subsys ceph_subsys_objecter
 #undef dout_prefix
 #define dout_prefix *_dout << messenger->get_myname() << ".objecter "
@@ -128,11 +129,6 @@ enum {
   l_osdc_osd_session_open,
   l_osdc_osd_session_close,
   l_osdc_osd_laggy,
-
-  l_osdc_osdop_omap_wr,
-  l_osdc_osdop_omap_rd,
-  l_osdc_osdop_omap_del,
-
   l_osdc_last,
 };
 
@@ -162,21 +158,17 @@ void Objecter::handle_conf_change(const struct md_config_t *conf,
 				  const std::set <std::string> &changed)
 {
   if (changed.count("crush_location")) {
-    update_crush_location();
+    crush_location.clear();
+    vector<string> lvec;
+    get_str_vec(cct->_conf->crush_location, ";, \t", lvec);
+    int r = CrushWrapper::parse_loc_multimap(lvec, &crush_location);
+    if (r < 0) {
+      lderr(cct) << "warning: crush_location '" << cct->_conf->crush_location
+		 << "' does not parse" << dendl;
+    }
   }
 }
 
-void Objecter::update_crush_location()
-{
-  crush_location.clear();
-  vector<string> lvec;
-  get_str_vec(cct->_conf->crush_location, ";, \t", lvec);
-  int r = CrushWrapper::parse_loc_multimap(lvec, &crush_location);
-  if (r < 0) {
-    lderr(cct) << "warning: crush_location '" << cct->_conf->crush_location
-               << "' does not parse" << dendl;
-  }
-}
 
 // messages ------------------------------
 
@@ -190,84 +182,77 @@ void Objecter::init()
   if (!logger) {
     PerfCountersBuilder pcb(cct, "objecter", l_osdc_first, l_osdc_last);
 
-    pcb.add_u64(l_osdc_op_active, "op_active",
-        "Operations active", "actv");
-    pcb.add_u64(l_osdc_op_laggy, "op_laggy", "Laggy operations");
-    pcb.add_u64_counter(l_osdc_op_send, "op_send", "Sent operations");
-    pcb.add_u64_counter(l_osdc_op_send_bytes, "op_send_bytes", "Sent data");
-    pcb.add_u64_counter(l_osdc_op_resend, "op_resend", "Resent operations");
-    pcb.add_u64_counter(l_osdc_op_ack, "op_ack", "Commit callbacks");
-    pcb.add_u64_counter(l_osdc_op_commit, "op_commit", "Operation commits");
+    pcb.add_u64(l_osdc_op_active, "op_active");
+    pcb.add_u64(l_osdc_op_laggy, "op_laggy");
+    pcb.add_u64_counter(l_osdc_op_send, "op_send");
+    pcb.add_u64_counter(l_osdc_op_send_bytes, "op_send_bytes");
+    pcb.add_u64_counter(l_osdc_op_resend, "op_resend");
+    pcb.add_u64_counter(l_osdc_op_ack, "op_ack");
+    pcb.add_u64_counter(l_osdc_op_commit, "op_commit");
 
-    pcb.add_u64_counter(l_osdc_op, "op", "Operations");
-    pcb.add_u64_counter(l_osdc_op_r, "op_r",
-        "Read operations", "read");
-    pcb.add_u64_counter(l_osdc_op_w, "op_w",
-        "Write operations", "writ");
-    pcb.add_u64_counter(l_osdc_op_rmw, "op_rmw", "Read-modify-write operations");
-    pcb.add_u64_counter(l_osdc_op_pg, "op_pg", "PG operation");
+    pcb.add_u64_counter(l_osdc_op, "op");
+    pcb.add_u64_counter(l_osdc_op_r, "op_r");
+    pcb.add_u64_counter(l_osdc_op_w, "op_w");
+    pcb.add_u64_counter(l_osdc_op_rmw, "op_rmw");
+    pcb.add_u64_counter(l_osdc_op_pg, "op_pg");
 
-    pcb.add_u64_counter(l_osdc_osdop_stat, "osdop_stat", "Stat operations");
-    pcb.add_u64_counter(l_osdc_osdop_create, "osdop_create", "Create object operations");
-    pcb.add_u64_counter(l_osdc_osdop_read, "osdop_read", "Read operations");
-    pcb.add_u64_counter(l_osdc_osdop_write, "osdop_write", "Write operations");
-    pcb.add_u64_counter(l_osdc_osdop_writefull, "osdop_writefull", "Write full object operations");
-    pcb.add_u64_counter(l_osdc_osdop_append, "osdop_append", "Append operation");
-    pcb.add_u64_counter(l_osdc_osdop_zero, "osdop_zero", "Set object to zero operations");
-    pcb.add_u64_counter(l_osdc_osdop_truncate, "osdop_truncate", "Truncate object operations");
-    pcb.add_u64_counter(l_osdc_osdop_delete, "osdop_delete", "Delete object operations");
-    pcb.add_u64_counter(l_osdc_osdop_mapext, "osdop_mapext", "Map extent operations");
-    pcb.add_u64_counter(l_osdc_osdop_sparse_read, "osdop_sparse_read", "Sparse read operations");
-    pcb.add_u64_counter(l_osdc_osdop_clonerange, "osdop_clonerange", "Clone range operations");
-    pcb.add_u64_counter(l_osdc_osdop_getxattr, "osdop_getxattr", "Get xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_setxattr, "osdop_setxattr", "Set xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_cmpxattr, "osdop_cmpxattr", "Xattr comparison operations");
-    pcb.add_u64_counter(l_osdc_osdop_rmxattr, "osdop_rmxattr", "Remove xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_resetxattrs, "osdop_resetxattrs", "Reset xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_tmap_up, "osdop_tmap_up", "TMAP update operations");
-    pcb.add_u64_counter(l_osdc_osdop_tmap_put, "osdop_tmap_put", "TMAP put operations");
-    pcb.add_u64_counter(l_osdc_osdop_tmap_get, "osdop_tmap_get", "TMAP get operations");
-    pcb.add_u64_counter(l_osdc_osdop_call, "osdop_call", "Call (execute) operations");
-    pcb.add_u64_counter(l_osdc_osdop_watch, "osdop_watch", "Watch by object operations");
-    pcb.add_u64_counter(l_osdc_osdop_notify, "osdop_notify", "Notify about object operations");
-    pcb.add_u64_counter(l_osdc_osdop_src_cmpxattr, "osdop_src_cmpxattr", "Extended attribute comparison in multi operations");
+    pcb.add_u64_counter(l_osdc_osdop_stat, "osdop_stat");
+    pcb.add_u64_counter(l_osdc_osdop_create, "osdop_create");
+    pcb.add_u64_counter(l_osdc_osdop_read, "osdop_read");
+    pcb.add_u64_counter(l_osdc_osdop_write, "osdop_write");
+    pcb.add_u64_counter(l_osdc_osdop_writefull, "osdop_writefull");
+    pcb.add_u64_counter(l_osdc_osdop_append, "osdop_append");
+    pcb.add_u64_counter(l_osdc_osdop_zero, "osdop_zero");
+    pcb.add_u64_counter(l_osdc_osdop_truncate, "osdop_truncate");
+    pcb.add_u64_counter(l_osdc_osdop_delete, "osdop_delete");
+    pcb.add_u64_counter(l_osdc_osdop_mapext, "osdop_mapext");
+    pcb.add_u64_counter(l_osdc_osdop_sparse_read, "osdop_sparse_read");
+    pcb.add_u64_counter(l_osdc_osdop_clonerange, "osdop_clonerange");
+    pcb.add_u64_counter(l_osdc_osdop_getxattr, "osdop_getxattr");
+    pcb.add_u64_counter(l_osdc_osdop_setxattr, "osdop_setxattr");
+    pcb.add_u64_counter(l_osdc_osdop_cmpxattr, "osdop_cmpxattr");
+    pcb.add_u64_counter(l_osdc_osdop_rmxattr, "osdop_rmxattr");
+    pcb.add_u64_counter(l_osdc_osdop_resetxattrs, "osdop_resetxattrs");
+    pcb.add_u64_counter(l_osdc_osdop_tmap_up, "osdop_tmap_up");
+    pcb.add_u64_counter(l_osdc_osdop_tmap_put, "osdop_tmap_put");
+    pcb.add_u64_counter(l_osdc_osdop_tmap_get, "osdop_tmap_get");
+    pcb.add_u64_counter(l_osdc_osdop_call, "osdop_call");
+    pcb.add_u64_counter(l_osdc_osdop_watch, "osdop_watch");
+    pcb.add_u64_counter(l_osdc_osdop_notify, "osdop_notify");
+    pcb.add_u64_counter(l_osdc_osdop_src_cmpxattr, "osdop_src_cmpxattr");
     pcb.add_u64_counter(l_osdc_osdop_pgls, "osdop_pgls");
     pcb.add_u64_counter(l_osdc_osdop_pgls_filter, "osdop_pgls_filter");
-    pcb.add_u64_counter(l_osdc_osdop_other, "osdop_other", "Other operations");
+    pcb.add_u64_counter(l_osdc_osdop_other, "osdop_other");
 
-    pcb.add_u64(l_osdc_linger_active, "linger_active", "Active lingering operations");
-    pcb.add_u64_counter(l_osdc_linger_send, "linger_send", "Sent lingering operations");
-    pcb.add_u64_counter(l_osdc_linger_resend, "linger_resend", "Resent lingering operations");
-    pcb.add_u64_counter(l_osdc_linger_ping, "linger_ping", "Sent pings to lingering operations");
+    pcb.add_u64(l_osdc_linger_active, "linger_active");
+    pcb.add_u64_counter(l_osdc_linger_send, "linger_send");
+    pcb.add_u64_counter(l_osdc_linger_resend, "linger_resend");
+    pcb.add_u64_counter(l_osdc_linger_ping, "linger_ping");
 
-    pcb.add_u64(l_osdc_poolop_active, "poolop_active", "Active pool operations");
-    pcb.add_u64_counter(l_osdc_poolop_send, "poolop_send", "Sent pool operations");
-    pcb.add_u64_counter(l_osdc_poolop_resend, "poolop_resend", "Resent pool operations");
+    pcb.add_u64(l_osdc_poolop_active, "poolop_active");
+    pcb.add_u64_counter(l_osdc_poolop_send, "poolop_send");
+    pcb.add_u64_counter(l_osdc_poolop_resend, "poolop_resend");
 
-    pcb.add_u64(l_osdc_poolstat_active, "poolstat_active", "Active get pool stat operations");
-    pcb.add_u64_counter(l_osdc_poolstat_send, "poolstat_send", "Pool stat operations sent");
-    pcb.add_u64_counter(l_osdc_poolstat_resend, "poolstat_resend", "Resent pool stats");
+    pcb.add_u64(l_osdc_poolstat_active, "poolstat_active");
+    pcb.add_u64_counter(l_osdc_poolstat_send, "poolstat_send");
+    pcb.add_u64_counter(l_osdc_poolstat_resend, "poolstat_resend");
 
-    pcb.add_u64(l_osdc_statfs_active, "statfs_active", "Statfs operations");
-    pcb.add_u64_counter(l_osdc_statfs_send, "statfs_send", "Sent FS stats");
-    pcb.add_u64_counter(l_osdc_statfs_resend, "statfs_resend", "Resent FS stats");
+    pcb.add_u64(l_osdc_statfs_active, "statfs_active");
+    pcb.add_u64_counter(l_osdc_statfs_send, "statfs_send");
+    pcb.add_u64_counter(l_osdc_statfs_resend, "statfs_resend");
 
-    pcb.add_u64(l_osdc_command_active, "command_active", "Active commands");
-    pcb.add_u64_counter(l_osdc_command_send, "command_send", "Sent commands");
-    pcb.add_u64_counter(l_osdc_command_resend, "command_resend", "Resent commands");
+    pcb.add_u64(l_osdc_command_active, "command_active");
+    pcb.add_u64_counter(l_osdc_command_send, "command_send");
+    pcb.add_u64_counter(l_osdc_command_resend, "command_resend");
 
-    pcb.add_u64(l_osdc_map_epoch, "map_epoch", "OSD map epoch");
-    pcb.add_u64_counter(l_osdc_map_full, "map_full", "Full OSD maps received");
-    pcb.add_u64_counter(l_osdc_map_inc, "map_inc", "Incremental OSD maps received");
+    pcb.add_u64(l_osdc_map_epoch, "map_epoch");
+    pcb.add_u64_counter(l_osdc_map_full, "map_full");
+    pcb.add_u64_counter(l_osdc_map_inc, "map_inc");
 
-    pcb.add_u64(l_osdc_osd_sessions, "osd_sessions", "Open sessions");  // open sessions
-    pcb.add_u64_counter(l_osdc_osd_session_open, "osd_session_open", "Sessions opened");
-    pcb.add_u64_counter(l_osdc_osd_session_close, "osd_session_close", "Sessions closed");
-    pcb.add_u64(l_osdc_osd_laggy, "osd_laggy", "Laggy OSD sessions");
-
-    pcb.add_u64_counter(l_osdc_osdop_omap_wr, "omap_wr", "OSD OMAP write operations");
-    pcb.add_u64_counter(l_osdc_osdop_omap_rd, "omap_rd", "OSD OMAP read operations");
-    pcb.add_u64_counter(l_osdc_osdop_omap_del, "omap_del", "OSD OMAP delete operations");
+    pcb.add_u64(l_osdc_osd_sessions, "osd_sessions");  // open sessions
+    pcb.add_u64_counter(l_osdc_osd_session_open, "osd_session_open");
+    pcb.add_u64_counter(l_osdc_osd_session_close, "osd_session_close");
+    pcb.add_u64(l_osdc_osd_laggy, "osd_laggy");
 
     logger = pcb.create_perf_counters();
     cct->get_perfcounters_collection()->add(logger);
@@ -290,9 +275,6 @@ void Objecter::init()
   timer_lock.Lock();
   timer.init();
   timer_lock.Unlock();
-
-  update_crush_location();
-  cct->_conf->add_observer(this);
 
   initialized.set(1);
 }
@@ -317,8 +299,6 @@ void Objecter::shutdown()
   rwlock.get_write();
 
   initialized.set(0);
-
-  cct->_conf->remove_observer(this);
 
   map<int,OSDSession*>::iterator p;
   while (!osd_sessions.empty()) {
@@ -821,13 +801,10 @@ void Objecter::handle_watch_notify(MWatchNotify *m)
 	info->notify_id != m->notify_id) {
       ldout(cct, 10) << __func__ << " reply notify " << m->notify_id
 		     << " != " << info->notify_id << ", ignoring" << dendl;
-    } else if (info->on_notify_finish) {
+    } else {
+      assert(info->on_notify_finish);
       info->notify_result_bl->claim(m->get_data());
       info->on_notify_finish->complete(m->return_code);
-
-      // if we race with reconnect we might get a second notify; only
-      // notify the caller once!
-      info->on_notify_finish = NULL;
     }
   } else {
     finisher->queue(new C_DoWatchNotify(this, info, m));
@@ -917,8 +894,7 @@ bool Objecter::ms_dispatch(Message *m)
 
 void Objecter::_scan_requests(OSDSession *s,
                              bool force_resend,
-			     bool cluster_full,
-                             map<int64_t, bool> *pool_full_map,
+			     bool force_resend_writes,
 			     map<ceph_tid_t, Op*>& need_resend,
 			     list<LingerOp*>& need_resend_linger,
 			     map<ceph_tid_t, CommandOp*>& need_resend_command)
@@ -938,10 +914,8 @@ void Objecter::_scan_requests(OSDSession *s,
     assert(op->session == s);
     ++lp;   // check_linger_pool_dne() may touch linger_ops; prevent iterator invalidation
     ldout(cct, 10) << " checking linger op " << op->linger_id << dendl;
-    bool unregister, force_resend_writes = cluster_full;
+    bool unregister;
     int r = _recalc_linger_op_target(op, lc);
-    if (pool_full_map)
-      force_resend_writes = force_resend_writes || (*pool_full_map)[op->target.base_oloc.pool];
     switch (r) {
     case RECALC_OP_TARGET_NO_ACTION:
       if (!force_resend && !force_resend_writes)
@@ -969,9 +943,6 @@ void Objecter::_scan_requests(OSDSession *s,
     Op *op = p->second;
     ++p;   // check_op_pool_dne() may touch ops; prevent iterator invalidation
     ldout(cct, 10) << " checking op " << op->tid << dendl;
-    bool force_resend_writes = cluster_full;
-    if (pool_full_map)
-      force_resend_writes = force_resend_writes || (*pool_full_map)[op->target.base_oloc.pool];
     int r = _calc_target(&op->target, &op->last_force_resend);
     switch (r) {
     case RECALC_OP_TARGET_NO_ACTION:
@@ -998,9 +969,6 @@ void Objecter::_scan_requests(OSDSession *s,
     CommandOp *c = cp->second;
     ++cp;
     ldout(cct, 10) << " checking command " << c->tid << dendl;
-    bool force_resend_writes = cluster_full;
-    if (pool_full_map)
-      force_resend_writes = force_resend_writes || (*pool_full_map)[c->target_pg.pool()];
     int r = _calc_command_target(c);
     switch (r) {
     case RECALC_OP_TARGET_NO_ACTION:
@@ -1048,14 +1016,9 @@ void Objecter::handle_osd_map(MOSDMap *m)
   }
 
   bool was_pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
-  bool cluster_full = _osdmap_full_flag();
-  bool was_pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || cluster_full || _osdmap_has_pool_full();
-  map<int64_t, bool> pool_full_map;
-  for (map<int64_t, pg_pool_t>::const_iterator it = osdmap->get_pools().begin();
-       it != osdmap->get_pools().end(); ++it)
-    pool_full_map[it->first] = _osdmap_pool_full(it->second);
+  bool was_full = _osdmap_full_flag();
+  bool was_pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || was_full;
 
-  
   list<LingerOp*> need_resend_linger;
   map<ceph_tid_t, Op*> need_resend;
   map<ceph_tid_t, CommandOp*> need_resend_command;
@@ -1106,19 +1069,18 @@ void Objecter::handle_osd_map(MOSDMap *m)
 	}
 	logger->set(l_osdc_map_epoch, osdmap->get_epoch());
 
-	cluster_full = cluster_full || _osdmap_full_flag();
-        update_pool_full_map(pool_full_map);
-	_scan_requests(homeless_session, skipped_map, cluster_full,
-                       &pool_full_map, need_resend,
-                       need_resend_linger, need_resend_command);
+	was_full = was_full || _osdmap_full_flag();
+	_scan_requests(homeless_session, skipped_map, was_full,
+		       need_resend, need_resend_linger,
+		       need_resend_command);
 
 	// osd addr changes?
 	for (map<int,OSDSession*>::iterator p = osd_sessions.begin();
 	     p != osd_sessions.end(); ) {
 	  OSDSession *s = p->second;
-	  _scan_requests(s, skipped_map, cluster_full,
-			 &pool_full_map, need_resend,
-                         need_resend_linger, need_resend_command);
+	  _scan_requests(s, skipped_map, was_full,
+			 need_resend, need_resend_linger,
+			 need_resend_command);
 	  ++p;
 	  if (!osdmap->is_up(s->osd) ||
 	      (s->con &&
@@ -1136,14 +1098,14 @@ void Objecter::handle_osd_map(MOSDMap *m)
         for (map<int,OSDSession*>::iterator p = osd_sessions.begin();
 	     p != osd_sessions.end(); ++p) {
 	  OSDSession *s = p->second;
-	  _scan_requests(s, false, false, NULL, need_resend,
-                         need_resend_linger, need_resend_command);
+	  _scan_requests(s, false, false, need_resend, need_resend_linger,
+			 need_resend_command);
         }
 	ldout(cct, 3) << "handle_osd_map decoding full epoch "
 		      << m->get_last() << dendl;
 	osdmap->decode(m->maps[m->get_last()]);
 
-	_scan_requests(homeless_session, false, false, NULL,
+	_scan_requests(homeless_session, false, false,
 		       need_resend, need_resend_linger,
 		       need_resend_command);
       } else {
@@ -1156,7 +1118,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
   }
 
   bool pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
-  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || _osdmap_full_flag() || _osdmap_has_pool_full();
+  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || _osdmap_full_flag();
 
   // was/is paused?
   if (was_pauserd || was_pausewr || pauserd || pausewr || osdmap->get_epoch() < epoch_barrier) {
@@ -2055,7 +2017,7 @@ ceph_tid_t Objecter::_op_submit_with_budget(Op *op, RWLock::Context& lc, int *ct
   assert(op->ops.size() == op->out_handler.size());
 
   // throttle.  before we look at any state, because
-  // _take_op_budget() may drop our lock while it blocks.
+  // take_op_budget() may drop our lock while it blocks.
   if (!op->ctx_budgeted || (ctx_budget && (*ctx_budget == -1))) {
     int op_budget = _take_op_budget(op);
     // take and pass out the budget for the first OP
@@ -2128,22 +2090,6 @@ void Objecter::_send_op_account(Op *op)
     case CEPH_OSD_OP_TMAPUP: code = l_osdc_osdop_tmap_up; break;
     case CEPH_OSD_OP_TMAPPUT: code = l_osdc_osdop_tmap_put; break;
     case CEPH_OSD_OP_TMAPGET: code = l_osdc_osdop_tmap_get; break;
-
-    // OMAP read operations
-    case CEPH_OSD_OP_OMAPGETVALS:
-    case CEPH_OSD_OP_OMAPGETKEYS:
-    case CEPH_OSD_OP_OMAPGETHEADER:
-    case CEPH_OSD_OP_OMAPGETVALSBYKEYS:
-    case CEPH_OSD_OP_OMAP_CMP: code = l_osdc_osdop_omap_rd; break;
-
-    // OMAP write operations
-    case CEPH_OSD_OP_OMAPSETVALS:
-    case CEPH_OSD_OP_OMAPSETHEADER: code = l_osdc_osdop_omap_wr; break;
-
-    // OMAP del operations
-    case CEPH_OSD_OP_OMAPCLEAR:
-    case CEPH_OSD_OP_OMAPRMKEYS: code = l_osdc_osdop_omap_del; break;
-
     case CEPH_OSD_OP_CALL: code = l_osdc_osdop_call; break;
     case CEPH_OSD_OP_WATCH: code = l_osdc_osdop_watch; break;
     case CEPH_OSD_OP_NOTIFY: code = l_osdc_osdop_notify; break;
@@ -2196,23 +2142,16 @@ ceph_tid_t Objecter::_op_submit(Op *op, RWLock::Context& lc)
 
   if ((op->target.flags & CEPH_OSD_FLAG_WRITE) &&
       osdmap->test_flag(CEPH_OSDMAP_PAUSEWR)) {
-    ldout(cct, 10) << " paused modify " << op << " tid " << last_tid.read()
-		   << dendl;
+    ldout(cct, 10) << " paused modify " << op << " tid " << last_tid.read() << dendl;
     op->target.paused = true;
     _maybe_request_map();
   } else if ((op->target.flags & CEPH_OSD_FLAG_READ) &&
 	     osdmap->test_flag(CEPH_OSDMAP_PAUSERD)) {
-    ldout(cct, 10) << " paused read " << op << " tid " << last_tid.read()
-		   << dendl;
+    ldout(cct, 10) << " paused read " << op << " tid " << last_tid.read() << dendl;
     op->target.paused = true;
     _maybe_request_map();
-  } else if ((op->target.flags & CEPH_OSD_FLAG_WRITE) &&
-	     !(op->target.flags & (CEPH_OSD_FLAG_FULL_TRY |
-				   CEPH_OSD_FLAG_FULL_FORCE)) &&
-             (_osdmap_full_flag() ||
-	      _osdmap_pool_full(op->target.base_oloc.pool))) {
-    ldout(cct, 0) << " FULL, paused modify " << op << " tid " << last_tid.read()
-		  << dendl;
+  } else if ((op->target.flags & CEPH_OSD_FLAG_WRITE) && _osdmap_full_flag()) {
+    ldout(cct, 0) << " FULL, paused modify " << op << " tid " << last_tid.read() << dendl;
     op->target.paused = true;
     _maybe_request_map();
   } else if (!s->is_homeless()) {
@@ -2349,8 +2288,14 @@ start:
   return ret;
 }
 
-
-epoch_t Objecter::op_cancel_writes(int r, int64_t pool)
+/**
+ * Any write op which is in progress at the start of this call shall no longer
+ * be in progress when this call ends.  Operations started after the start
+ * of this call may still be in progress when this call ends.
+ *
+ * @return the latest possible epoch in which a cancelled op could have existed
+ */
+epoch_t Objecter::op_cancel_writes(int r)
 {
   rwlock.get_write();
 
@@ -2361,8 +2306,7 @@ epoch_t Objecter::op_cancel_writes(int r, int64_t pool)
     OSDSession *s = siter->second;
     s->lock.get_read();
     for (map<ceph_tid_t, Op*>::iterator op_i = s->ops.begin(); op_i != s->ops.end(); ++op_i) {
-      if (op_i->second->target.flags & CEPH_OSD_FLAG_WRITE
-        && (pool == -1 || op_i->second->target.target_oloc.pool == pool)) {
+      if (op_i->second->target.flags & CEPH_OSD_FLAG_WRITE) {
         to_cancel.push_back(op_i->first);
       }
     }
@@ -2409,11 +2353,8 @@ bool Objecter::is_pg_changed(
 
 bool Objecter::target_should_be_paused(op_target_t *t)
 {
-  const pg_pool_t *pi = osdmap->get_pg_pool(t->base_oloc.pool);
   bool pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
-  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) ||
-                 _osdmap_full_flag() ||
-                 _osdmap_pool_full(*pi);
+  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || _osdmap_full_flag();
 
   return (t->flags & CEPH_OSD_FLAG_READ && pauserd) ||
          (t->flags & CEPH_OSD_FLAG_WRITE && pausewr) ||
@@ -2430,43 +2371,6 @@ bool Objecter::osdmap_full_flag() const
   return _osdmap_full_flag();
 }
 
-bool Objecter::osdmap_pool_full(const int64_t pool_id) const
-{
-  RWLock::RLocker rl(rwlock);
-
-  if (_osdmap_full_flag()) {
-    return true;
-  }
-
-  return _osdmap_pool_full(pool_id);
-}
-
-bool Objecter::_osdmap_pool_full(const int64_t pool_id) const
-{
-  const pg_pool_t *pool = osdmap->get_pg_pool(pool_id);
-  if (pool == NULL) {
-    ldout(cct, 4) << __func__ << ": DNE pool " << pool_id << dendl;
-    return false;
-  }
-
-  return _osdmap_pool_full(*pool);
-}
-
-bool Objecter::_osdmap_has_pool_full() const
-{
-  for (map<int64_t, pg_pool_t>::const_iterator it = osdmap->get_pools().begin();
-       it != osdmap->get_pools().end(); ++it) {
-    if (_osdmap_pool_full(it->second))
-      return true;
-  }
-  return false;
-}
-
-bool Objecter::_osdmap_pool_full(const pg_pool_t &p) const
-{
-  return p.has_flag(pg_pool_t::FLAG_FULL) && honor_osdmap_full;
-}
-
 /**
  * Wrapper around osdmap->test_flag for special handling of the FULL flag.
  */
@@ -2476,17 +2380,6 @@ bool Objecter::_osdmap_full_flag() const
   return osdmap->test_flag(CEPH_OSDMAP_FULL) && honor_osdmap_full;
 }
 
-void Objecter::update_pool_full_map(map<int64_t, bool>& pool_full_map)
-{
-  for (map<int64_t, pg_pool_t>::const_iterator it = osdmap->get_pools().begin();
-       it != osdmap->get_pools().end(); ++it) {
-    if (pool_full_map.find(it->first) == pool_full_map.end()) {
-      pool_full_map[it->first] = _osdmap_pool_full(it->second);
-    } else {
-      pool_full_map[it->first] = _osdmap_pool_full(it->second) || pool_full_map[it->first];
-    }
-  }
-}
 
 int64_t Objecter::get_object_hash_position(int64_t pool, const string& key,
 					   const string& ns)
@@ -2571,7 +2464,6 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,  bool any
   vector<int> up, acting;
   osdmap->pg_to_up_acting_osds(pgid, &up, &up_primary,
 			       &acting, &acting_primary);
-  bool sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
   unsigned prev_seed = ceph_stable_mod(pgid.ps(), t->pg_num, t->pg_num_mask);
   if (any_change && pg_interval_t::is_new_interval(
           t->acting_primary,
@@ -2588,8 +2480,6 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,  bool any
 	  min_size,
 	  t->pg_num,
 	  pg_num,
-	  t->sort_bitwise,
-	  sort_bitwise,
 	  pg_t(prev_seed, pgid.pool(), pgid.preferred()))) {
     force_resend = true;
   }
@@ -2616,7 +2506,6 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,  bool any
     t->min_size = min_size;
     t->pg_num = pg_num;
     t->pg_num_mask = pi->get_pg_num_mask();
-    t->sort_bitwise = sort_bitwise;
     ldout(cct, 10) << __func__ << " "
 		   << " pgid " << pgid << " acting " << acting << dendl;
     t->used_replica = false;
@@ -2873,9 +2762,6 @@ MOSDOp *Objecter::_prepare_osd_op(Op *op)
   if (op->onack)
     flags |= CEPH_OSD_FLAG_ACK;
 
-  if (!honor_osdmap_full)
-    flags |= CEPH_OSD_FLAG_FULL_FORCE;
-
   op->target.paused = false;
   op->stamp = ceph_clock_now(cct);
 
@@ -2900,10 +2786,6 @@ MOSDOp *Objecter::_prepare_osd_op(Op *op)
     m->set_priority(op->priority);
   else
     m->set_priority(cct->_conf->osd_client_op_priority);
-
-  if (op->reqid != osd_reqid_t()) {
-    m->set_reqid(op->reqid);
-  }
 
   logger->inc(l_osdc_op_send);
   logger->inc(l_osdc_op_send_bytes, m->get_data().length());
@@ -3148,10 +3030,10 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     // set rval before running handlers so that handlers
     // can change it if e.g. decoding fails
     if (*pr)
-      **pr = ceph_to_host_errno(p->rval);
+      **pr = p->rval;
     if (*ph) {
       ldout(cct, 10) << " op " << i << " handler " << *ph << dendl;
-      (*ph)->complete(ceph_to_host_errno(p->rval));
+      (*ph)->complete(p->rval);
       *ph = NULL;
     }
   }
@@ -3269,13 +3151,7 @@ void Objecter::list_nobjects(NListContext *list_context, Context *onfinish)
 
   if (list_context->starting_pg_num == 0) {     // there can't be zero pgs!
     list_context->starting_pg_num = pg_num;
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
     ldout(cct, 20) << pg_num << " placement groups" << dendl;
-  }
-  if (list_context->sort_bitwise != osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE)) {
-    ldout(cct, 10) << " hobject sort order changed, restarting this pg" << dendl;
-    list_context->cookie = collection_list_handle_t();
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
   }
   if (list_context->starting_pg_num != pg_num) {
     // start reading from the beginning; the pgs have changed
@@ -3414,13 +3290,7 @@ void Objecter::list_objects(ListContext *list_context, Context *onfinish)
 
   if (list_context->starting_pg_num == 0) {     // there can't be zero pgs!
     list_context->starting_pg_num = pg_num;
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
     ldout(cct, 20) << pg_num << " placement groups" << dendl;
-  }
-  if (list_context->sort_bitwise != osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE)) {
-    ldout(cct, 10) << " hobject sort order changed, restarting this pg" << dendl;
-    list_context->cookie = collection_list_handle_t();
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
   }
   if (list_context->starting_pg_num != pg_num) {
     // start reading from the beginning; the pgs have changed

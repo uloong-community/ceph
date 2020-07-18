@@ -28,7 +28,7 @@ public:
   void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const {}
 
-  void replay(MDSRank *mds);
+  void replay(MDS *mds);
 };
 
 #endif

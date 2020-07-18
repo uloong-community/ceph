@@ -21,7 +21,6 @@
 #include <errno.h>
 
 #include "include/types.h"
-#include "include/timegm.h"
 #include "common/strtol.h"
 
 
@@ -239,20 +238,10 @@ public:
     time_t tt = sec();
     localtime_r(&tt, &bdt);
 
-    return ::snprintf(out, outlen,
+    return snprintf(out, outlen,
 		    "%04d-%02d-%02d %02d:%02d:%02d.%06ld",
 		    bdt.tm_year + 1900, bdt.tm_mon + 1, bdt.tm_mday,
 		    bdt.tm_hour, bdt.tm_min, bdt.tm_sec, usec());
-  }
-
-  static int snprintf(char *out, int outlen, time_t tt) {
-    struct tm bdt;
-    localtime_r(&tt, &bdt);
-
-    return ::snprintf(out, outlen,
-        "%04d-%02d-%02d %02d:%02d:%02d",
-        bdt.tm_year + 1900, bdt.tm_mon + 1, bdt.tm_mday,
-        bdt.tm_hour, bdt.tm_min, bdt.tm_sec);
   }
 
   static int parse_date(const string& date, uint64_t *epoch, uint64_t *nsec,
@@ -299,10 +288,10 @@ public:
       gmtime_r(&tt, &tm);
 
       if (nsec) {
-        *nsec = (uint64_t)usec * 1000;
+        *nsec = usec * 1000;
       }
     }
-    time_t t = internal_timegm(&tm);
+    time_t t = timegm(&tm);
     if (epoch)
       *epoch = (uint64_t)t;
 

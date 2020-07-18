@@ -9,8 +9,6 @@
 
 #include "util/testutil.h"
 
-#include "port/port.h"
-#include "util/file_reader_writer.h"
 #include "util/random.h"
 
 namespace rocksdb {
@@ -22,15 +20,6 @@ Slice RandomString(Random* rnd, int len, std::string* dst) {
     (*dst)[i] = static_cast<char>(' ' + rnd->Uniform(95));   // ' ' .. '~'
   }
   return Slice(*dst);
-}
-
-extern std::string RandomHumanReadableString(Random* rnd, int len) {
-  std::string ret;
-  ret.resize(len);
-  for (int i = 0; i < len; ++i) {
-    ret[i] = static_cast<char>('a' + rnd->Uniform(26));
-  }
-  return ret;
 }
 
 std::string RandomKey(Random* rnd, int len) {
@@ -61,81 +50,6 @@ extern Slice CompressibleString(Random* rnd, double compressed_fraction,
   }
   dst->resize(len);
   return Slice(*dst);
-}
-
-namespace {
-class Uint64ComparatorImpl : public Comparator {
- public:
-  Uint64ComparatorImpl() { }
-
-  virtual const char* Name() const override {
-    return "rocksdb.Uint64Comparator";
-  }
-
-  virtual int Compare(const Slice& a, const Slice& b) const override {
-    assert(a.size() == sizeof(uint64_t) && b.size() == sizeof(uint64_t));
-    const uint64_t* left = reinterpret_cast<const uint64_t*>(a.data());
-    const uint64_t* right = reinterpret_cast<const uint64_t*>(b.data());
-    if (*left == *right) {
-      return 0;
-    } else if (*left < *right) {
-      return -1;
-    } else {
-      return 1;
-    }
-  }
-
-  virtual void FindShortestSeparator(std::string* start,
-      const Slice& limit) const override {
-    return;
-  }
-
-  virtual void FindShortSuccessor(std::string* key) const override {
-    return;
-  }
-};
-}  // namespace
-
-static port::OnceType once = LEVELDB_ONCE_INIT;
-static const Comparator* uint64comp;
-
-static void InitModule() {
-  uint64comp = new Uint64ComparatorImpl;
-}
-
-const Comparator* Uint64Comparator() {
-  port::InitOnce(&once, InitModule);
-  return uint64comp;
-}
-
-WritableFileWriter* GetWritableFileWriter(WritableFile* wf) {
-  unique_ptr<WritableFile> file(wf);
-  return new WritableFileWriter(std::move(file), EnvOptions());
-}
-
-RandomAccessFileReader* GetRandomAccessFileReader(RandomAccessFile* raf) {
-  unique_ptr<RandomAccessFile> file(raf);
-  return new RandomAccessFileReader(std::move(file));
-}
-
-SequentialFileReader* GetSequentialFileReader(SequentialFile* se) {
-  unique_ptr<SequentialFile> file(se);
-  return new SequentialFileReader(std::move(file));
-}
-
-void CorruptKeyType(InternalKey* ikey) {
-  std::string keystr = ikey->Encode().ToString();
-  keystr[keystr.size() - 8] = kTypeLogData;
-  ikey->DecodeFrom(Slice(keystr.data(), keystr.size()));
-}
-
-std::string KeyStr(const std::string& user_key, const SequenceNumber& seq,
-                   const ValueType& t, bool corrupt) {
-  InternalKey k(user_key, seq, t);
-  if (corrupt) {
-    CorruptKeyType(&k);
-  }
-  return k.Encode().ToString();
 }
 
 }  // namespace test

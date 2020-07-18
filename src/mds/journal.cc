@@ -39,7 +39,7 @@
 
 #include "LogSegment.h"
 
-#include "MDSRank.h"
+#include "MDS.h"
 #include "MDLog.h"
 #include "MDCache.h"
 #include "Server.h"
@@ -63,7 +63,7 @@
 // -----------------------
 // LogSegment
 
-void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int op_prio)
+void LogSegment::try_to_expire(MDS *mds, MDSGatherBuilder &gather_bld, int op_prio)
 {
   set<CDir*> commit;
 
@@ -229,17 +229,13 @@ void LogSegment::try_to_expire(MDSRank *mds, MDSGatherBuilder &gather_bld, int o
   }
 
   // sessionmap
-  if (sessionmapv > mds->sessionmap.get_committed()) {
+  if (sessionmapv > mds->sessionmap.committed) {
     dout(10) << "try_to_expire saving sessionmap, need " << sessionmapv 
-	      << ", committed is " << mds->sessionmap.get_committed()
-	      << " (" << mds->sessionmap.get_committing() << ")"
+	      << ", committed is " << mds->sessionmap.committed
+	      << " (" << mds->sessionmap.committing << ")"
 	      << dendl;
     mds->sessionmap.save(gather_bld.new_sub(), sessionmapv);
   }
-
-  // updates to sessions for completed_requests
-  mds->sessionmap.save_if_dirty(touched_sessions, &gather_bld);
-  touched_sessions.clear();
 
   // pending commit atids
   for (map<int, ceph::unordered_set<version_t> >::iterator p = pending_commit_tids.begin();
@@ -301,7 +297,7 @@ EMetaBlob::EMetaBlob(MDLog *mdlog) : opened_ino(0), renamed_dirino(0),
 
 void EMetaBlob::add_dir_context(CDir *dir, int mode)
 {
-  MDSRank *mds = dir->cache->mds;
+  MDS *mds = dir->cache->mds;
 
   list<CDentry*> parents;
 
@@ -509,8 +505,7 @@ void EMetaBlob::fullbit::dump(Formatter *f) const
   if (!old_inodes.empty()) {
     f->open_array_section("old inodes");
     for (old_inodes_t::const_iterator iter = old_inodes.begin();
-	 iter != old_inodes.end();
-	 ++iter) {
+	iter != old_inodes.end(); ++iter) {
       f->open_object_section("inode");
       f->dump_int("snapid", iter->first);
       iter->second.dump(f);
@@ -532,7 +527,7 @@ void EMetaBlob::fullbit::generate_test_instances(list<EMetaBlob::fullbit*>& ls)
   ls.push_back(sample);
 }
 
-void EMetaBlob::fullbit::update_inode(MDSRank *mds, CInode *in)
+void EMetaBlob::fullbit::update_inode(MDS *mds, CInode *in)
 {
   in->inode = inode;
   in->xattrs = xattrs;
@@ -753,7 +748,7 @@ void EMetaBlob::dirlump::generate_test_instances(list<dirlump*>& ls)
  */
 void EMetaBlob::encode(bufferlist& bl) const
 {
-  ENCODE_START(8, 5, bl);
+  ENCODE_START(7, 5, bl);
   ::encode(lump_order, bl);
   ::encode(lump_map, bl);
   ::encode(roots, bl);
@@ -772,13 +767,12 @@ void EMetaBlob::encode(bufferlist& bl) const
   ::encode(renamed_dirino, bl);
   ::encode(renamed_dir_frags, bl);
   {
-    // make MDSRank use v6 format happy
+    // make MDS use v6 format happy
     int64_t i = -1;
     bool b = false;
     ::encode(i, bl);
     ::encode(b, bl);
   }
-  ::encode(client_flushes, bl);
   ENCODE_FINISH(bl);
 }
 void EMetaBlob::decode(bufferlist::iterator &bl)
@@ -827,9 +821,6 @@ void EMetaBlob::decode(bufferlist::iterator &bl)
     bool b;
     ::decode(i, bl);
     ::decode(b, bl);
-  }
-  if (struct_v >= 8) {
-    ::decode(client_flushes, bl);
   }
   DECODE_FINISH(bl);
 }
@@ -1112,7 +1103,7 @@ void EMetaBlob::generate_test_instances(list<EMetaBlob*>& ls)
   ls.push_back(new EMetaBlob());
 }
 
-void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
+void EMetaBlob::replay(MDS *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 {
   dout(10) << "EMetaBlob.replay " << lump_map.size() << " dirlumps by " << client_name << dendl;
 
@@ -1177,9 +1168,7 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	  dout(10) << "EMetaBlob.replay created base " << *diri << dendl;
 	} else {
 	  dout(0) << "EMetaBlob.replay missing dir ino  " << (*lp).ino << dendl;
-          mds->clog->error() << "failure replaying journal (EMetaBlob)";
-          mds->damaged();
-          assert(0);  // Should be unreachable because damaged() calls respawn()
+	  assert(0);
 	}
       }
 
@@ -1509,12 +1498,12 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
     }
   }
   if (sessionmapv) {
-    if (mds->sessionmap.get_version() >= sessionmapv) {
+    if (mds->sessionmap.version >= sessionmapv) {
       dout(10) << "EMetaBlob.replay sessionmap v " << sessionmapv
-	       << " <= table " << mds->sessionmap.get_version() << dendl;
-    } else if (mds->sessionmap.get_version() + 2 >= sessionmapv) {
+	       << " <= table " << mds->sessionmap.version << dendl;
+    } else if (mds->sessionmap.version + 2 >= sessionmapv) {
       dout(10) << "EMetaBlob.replay sessionmap v " << sessionmapv
-	       << " -(1|2) == table " << mds->sessionmap.get_version()
+	       << " -(1|2) == table " << mds->sessionmap.version
 	       << " prealloc " << preallocated_inos
 	       << " used " << used_preallocated_ino
 	       << dendl;
@@ -1535,28 +1524,26 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
 	    assert(i == used_preallocated_ino);
 	    session->info.used_inos.clear();
 	  }
-          mds->sessionmap.replay_dirty_session(session);
+	  mds->sessionmap.projected = ++mds->sessionmap.version;
 	}
 	if (!preallocated_inos.empty()) {
 	  session->info.prealloc_inos.insert(preallocated_inos);
-          mds->sessionmap.replay_dirty_session(session);
+	  mds->sessionmap.projected = ++mds->sessionmap.version;
 	}
-
       } else {
 	dout(10) << "EMetaBlob.replay no session for " << client_name << dendl;
-	if (used_preallocated_ino) {
-	  mds->sessionmap.replay_advance_version();
-        }
+	if (used_preallocated_ino)
+	  mds->sessionmap.projected = ++mds->sessionmap.version;
 	if (!preallocated_inos.empty())
-	  mds->sessionmap.replay_advance_version();
+	  mds->sessionmap.projected = ++mds->sessionmap.version;
       }
-      assert(sessionmapv == mds->sessionmap.get_version());
+      assert(sessionmapv == mds->sessionmap.version);
     } else {
       mds->clog->error() << "journal replay sessionmap v " << sessionmapv
-			<< " -(1|2) > table " << mds->sessionmap.get_version() << "\n";
+			<< " -(1|2) > table " << mds->sessionmap.version << "\n";
       assert(g_conf->mds_wipe_sessions);
       mds->sessionmap.wipe();
-      mds->sessionmap.set_version(sessionmapv);
+      mds->sessionmap.version = mds->sessionmap.projected = sessionmapv;
     }
   }
 
@@ -1611,21 +1598,6 @@ void EMetaBlob::replay(MDSRank *mds, LogSegment *logseg, MDSlaveUpdate *slaveup)
     }
   }
 
-  // client flushes
-  for (list<pair<metareqid_t, uint64_t> >::iterator p = client_flushes.begin();
-       p != client_flushes.end();
-       ++p) {
-    if (p->first.name.is_client()) {
-      dout(10) << "EMetaBlob.replay flush " << p->first << " trim_to " << p->second << dendl;
-      Session *session = mds->sessionmap.get_session(p->first.name);
-      if (session) {
-	session->add_completed_flush(p->first.tid);
-	if (p->second)
-	  session->trim_completed_flushes(p->second);
-      }
-    }
-  }
-
   // update segment
   update_segment(logseg);
 
@@ -1642,14 +1614,16 @@ void ESession::update_segment()
     _segment->inotablev = inotablev;
 }
 
-void ESession::replay(MDSRank *mds)
+void ESession::replay(MDS *mds)
 {
-  if (mds->sessionmap.get_version() >= cmapv) {
-    dout(10) << "ESession.replay sessionmap " << mds->sessionmap.get_version() 
+  if (mds->sessionmap.version >= cmapv) {
+    dout(10) << "ESession.replay sessionmap " << mds->sessionmap.version 
 	     << " >= " << cmapv << ", noop" << dendl;
   } else {
-    dout(10) << "ESession.replay sessionmap " << mds->sessionmap.get_version()
+    dout(10) << "ESession.replay sessionmap " << mds->sessionmap.version
 	     << " < " << cmapv << " " << (open ? "open":"close") << " " << client_inst << dendl;
+    mds->sessionmap.projected = ++mds->sessionmap.version;
+    assert(mds->sessionmap.version == cmapv);
     Session *session;
     if (open) {
       session = mds->sessionmap.get_or_add_session(client_inst);
@@ -1662,7 +1636,6 @@ void ESession::replay(MDSRank *mds)
 	if (session->connection == NULL) {
 	  dout(10) << " removed session " << session->info.inst << dendl;
 	  mds->sessionmap.remove_session(session);
-          session = NULL;
 	} else {
 	  session->clear();    // the client has reconnected; keep the Session, but reset
 	  dout(10) << " reset session " << session->info.inst << " (they reconnected)" << dendl;
@@ -1672,12 +1645,6 @@ void ESession::replay(MDSRank *mds)
 			  << " from time " << stamp << ", ignoring";
       }
     }
-    if (session) {
-      mds->sessionmap.replay_dirty_session(session);
-    } else {
-      mds->sessionmap.replay_advance_version();
-    }
-    assert(mds->sessionmap.get_version() == cmapv);
   }
   
   if (inos.size() && inotablev) {
@@ -1800,17 +1767,17 @@ void ESessions::update_segment()
   _segment->sessionmapv = cmapv;
 }
 
-void ESessions::replay(MDSRank *mds)
+void ESessions::replay(MDS *mds)
 {
-  if (mds->sessionmap.get_version() >= cmapv) {
-    dout(10) << "ESessions.replay sessionmap " << mds->sessionmap.get_version()
+  if (mds->sessionmap.version >= cmapv) {
+    dout(10) << "ESessions.replay sessionmap " << mds->sessionmap.version
 	     << " >= " << cmapv << ", noop" << dendl;
   } else {
-    dout(10) << "ESessions.replay sessionmap " << mds->sessionmap.get_version()
+    dout(10) << "ESessions.replay sessionmap " << mds->sessionmap.version
 	     << " < " << cmapv << dendl;
     mds->sessionmap.open_sessions(client_map);
-    assert(mds->sessionmap.get_version() == cmapv);
-    mds->sessionmap.set_projected(mds->sessionmap.get_version());
+    assert(mds->sessionmap.version == cmapv);
+    mds->sessionmap.projected = mds->sessionmap.version;
   }
   update_segment();
 }
@@ -1869,7 +1836,7 @@ void ETableServer::update_segment()
   _segment->tablev[table] = version;
 }
 
-void ETableServer::replay(MDSRank *mds)
+void ETableServer::replay(MDS *mds)
 {
   MDSTableServer *server = mds->get_table_server(table);
   if (!server)
@@ -1905,9 +1872,7 @@ void ETableServer::replay(MDSRank *mds)
     server->_server_update(mutation);
     break;
   default:
-    mds->clog->error() << "invalid tableserver op in ETableServer";
-    mds->damaged();
-    assert(0);  // Should be unreachable because damaged() calls respawn()
+    assert(0);
   }
   
   assert(version == server->get_version());
@@ -1951,7 +1916,7 @@ void ETableClient::generate_test_instances(list<ETableClient*>& ls)
   ls.push_back(new ETableClient());
 }
 
-void ETableClient::replay(MDSRank *mds)
+void ETableClient::replay(MDS *mds)
 {
   dout(10) << " ETableClient.replay " << get_mdstable_name(table)
 	   << " op " << get_mdstableserver_opname(op)
@@ -1974,7 +1939,7 @@ void ESnap::update_segment()
   _segment->tablev[TABLE_SNAP] = version;
 }
 
-void ESnap::replay(MDSRank *mds)
+void ESnap::replay(MDS *mds)
 {
   if (mds->snaptable->get_version() >= version) {
     dout(10) << "ESnap.replay event " << version
@@ -2058,7 +2023,7 @@ void EUpdate::update_segment()
     _segment->uncommitted_masters.insert(reqid);
 }
 
-void EUpdate::replay(MDSRank *mds)
+void EUpdate::replay(MDS *mds)
 {
   metablob.replay(mds, _segment);
   
@@ -2070,11 +2035,11 @@ void EUpdate::replay(MDSRank *mds)
   }
   
   if (client_map.length()) {
-    if (mds->sessionmap.get_version() >= cmapv) {
+    if (mds->sessionmap.version >= cmapv) {
       dout(10) << "EUpdate.replay sessionmap v " << cmapv
-	       << " <= table " << mds->sessionmap.get_version() << dendl;
+	       << " <= table " << mds->sessionmap.version << dendl;
     } else {
-      dout(10) << "EUpdate.replay sessionmap " << mds->sessionmap.get_version()
+      dout(10) << "EUpdate.replay sessionmap " << mds->sessionmap.version
 	       << " < " << cmapv << dendl;
       // open client sessions?
       map<client_t,entity_inst_t> cm;
@@ -2084,8 +2049,8 @@ void EUpdate::replay(MDSRank *mds)
       mds->server->prepare_force_open_sessions(cm, seqm);
       mds->server->finish_force_open_sessions(cm, seqm);
 
-      assert(mds->sessionmap.get_version() == cmapv);
-      mds->sessionmap.set_projected(mds->sessionmap.get_version());
+      assert(mds->sessionmap.version == cmapv);
+      mds->sessionmap.projected = mds->sessionmap.version;
     }
   }
 }
@@ -2136,7 +2101,7 @@ void EOpen::update_segment()
   // ??
 }
 
-void EOpen::replay(MDSRank *mds)
+void EOpen::replay(MDS *mds)
 {
   dout(10) << "EOpen.replay " << dendl;
   metablob.replay(mds, _segment);
@@ -2158,7 +2123,7 @@ void EOpen::replay(MDSRank *mds)
 // -----------------------
 // ECommitted
 
-void ECommitted::replay(MDSRank *mds)
+void ECommitted::replay(MDS *mds)
 {
   if (mds->mdcache->uncommitted_masters.count(reqid)) {
     dout(10) << "ECommitted.replay " << reqid << dendl;
@@ -2429,7 +2394,7 @@ void ESlaveUpdate::generate_test_instances(list<ESlaveUpdate*>& ls)
 }
 
 
-void ESlaveUpdate::replay(MDSRank *mds)
+void ESlaveUpdate::replay(MDS *mds)
 {
   MDSlaveUpdate *su;
   switch (op) {
@@ -2462,9 +2427,7 @@ void ESlaveUpdate::replay(MDSRank *mds)
     break;
 
   default:
-    mds->clog->error() << "invalid op in ESlaveUpdate";
-    mds->damaged();
-    assert(0);  // Should be unreachable because damaged() calls respawn()
+    assert(0);
   }
 }
 
@@ -2534,7 +2497,7 @@ void ESubtreeMap::generate_test_instances(list<ESubtreeMap*>& ls)
   ls.push_back(new ESubtreeMap());
 }
 
-void ESubtreeMap::replay(MDSRank *mds) 
+void ESubtreeMap::replay(MDS *mds) 
 {
   if (expire_pos && expire_pos > mds->mdlog->journaler->get_expire_pos())
     mds->mdlog->journaler->set_expire_pos(expire_pos);
@@ -2561,7 +2524,7 @@ void ESubtreeMap::replay(MDSRank *mds)
 	++errors;
 	continue;
       }
-      if (dir->get_dir_auth().first != mds->get_nodeid()) {
+      if (dir->get_dir_auth().first != mds->whoami) {
 	mds->clog->error() << " replayed ESubtreeMap at " << get_start_off()
 			  << " subtree root " << p->first
 			  << " is not mine in cache (it's " << dir->get_dir_auth() << ")";
@@ -2615,7 +2578,7 @@ void ESubtreeMap::replay(MDSRank *mds)
     mds->mdcache->list_subtrees(subs);
     for (list<CDir*>::iterator p = subs.begin(); p != subs.end(); ++p) {
       CDir *dir = *p;
-      if (dir->get_dir_auth().first != mds->get_nodeid())
+      if (dir->get_dir_auth().first != mds->whoami)
 	continue;
       if (subtrees.count(dir->dirfrag()) == 0) {
 	mds->clog->error() << " replayed ESubtreeMap at " << get_start_off()
@@ -2666,7 +2629,7 @@ void ESubtreeMap::replay(MDSRank *mds)
 // -----------------------
 // EFragment
 
-void EFragment::replay(MDSRank *mds)
+void EFragment::replay(MDS *mds)
 {
   dout(10) << "EFragment.replay " << op_name(op) << " " << ino << " " << basefrag << " by " << bits << dendl;
 
@@ -2789,7 +2752,7 @@ void dirfrag_rollback::decode(bufferlist::iterator &bl)
 // -----------------------
 // EExport
 
-void EExport::replay(MDSRank *mds)
+void EExport::replay(MDS *mds)
 {
   dout(10) << "EExport.replay " << base << dendl;
   metablob.replay(mds, _segment);
@@ -2863,7 +2826,7 @@ void EImportStart::update_segment()
   _segment->sessionmapv = cmapv;
 }
 
-void EImportStart::replay(MDSRank *mds)
+void EImportStart::replay(MDS *mds)
 {
   dout(10) << "EImportStart.replay " << base << " bounds " << bounds << dendl;
   //metablob.print(*_dout);
@@ -2891,18 +2854,18 @@ void EImportStart::replay(MDSRank *mds)
 					    mds_authority_t(mds->get_nodeid(), mds->get_nodeid()));
 
   // open client sessions?
-  if (mds->sessionmap.get_version() >= cmapv) {
-    dout(10) << "EImportStart.replay sessionmap " << mds->sessionmap.get_version() 
+  if (mds->sessionmap.version >= cmapv) {
+    dout(10) << "EImportStart.replay sessionmap " << mds->sessionmap.version 
 	     << " >= " << cmapv << ", noop" << dendl;
   } else {
-    dout(10) << "EImportStart.replay sessionmap " << mds->sessionmap.get_version() 
+    dout(10) << "EImportStart.replay sessionmap " << mds->sessionmap.version 
 	     << " < " << cmapv << dendl;
     map<client_t,entity_inst_t> cm;
     bufferlist::iterator blp = client_map.begin();
     ::decode(cm, blp);
     mds->sessionmap.open_sessions(cm);
-    assert(mds->sessionmap.get_version() == cmapv);
-    mds->sessionmap.set_projected(mds->sessionmap.get_version());
+    assert(mds->sessionmap.version == cmapv);
+    mds->sessionmap.projected = mds->sessionmap.version;
   }
   update_segment();
 }
@@ -2949,7 +2912,7 @@ void EImportStart::generate_test_instances(list<EImportStart*>& ls)
 // -----------------------
 // EImportFinish
 
-void EImportFinish::replay(MDSRank *mds)
+void EImportFinish::replay(MDS *mds)
 {
   if (mds->mdcache->have_ambiguous_import(base)) {
     dout(10) << "EImportFinish.replay " << base << " success=" << success << dendl;
@@ -2965,13 +2928,10 @@ void EImportFinish::replay(MDSRank *mds)
       mds->mdcache->try_trim_non_auth_subtree(dir);
    }
   } else {
-    // this shouldn't happen unless this is an old journal
     dout(10) << "EImportFinish.replay " << base << " success=" << success
 	     << " on subtree not marked as ambiguous" 
 	     << dendl;
-    mds->clog->error() << "failure replaying journal (EImportFinish)";
-    mds->damaged();
-    assert(0);  // Should be unreachable because damaged() calls respawn()
+    assert(0 == "this shouldn't happen unless this is an old journal");
   }
 }
 
@@ -3034,20 +2994,20 @@ void EResetJournal::generate_test_instances(list<EResetJournal*>& ls)
   ls.push_back(new EResetJournal());
 }
 
-void EResetJournal::replay(MDSRank *mds)
+void EResetJournal::replay(MDS *mds)
 {
   dout(1) << "EResetJournal" << dendl;
 
   mds->sessionmap.wipe();
   mds->inotable->replay_reset();
 
-  if (mds->mdsmap->get_root() == mds->get_nodeid()) {
+  if (mds->mdsmap->get_root() == mds->whoami) {
     CDir *rootdir = mds->mdcache->get_root()->get_or_open_dirfrag(mds->mdcache, frag_t());
-    mds->mdcache->adjust_subtree_auth(rootdir, mds->get_nodeid());   
+    mds->mdcache->adjust_subtree_auth(rootdir, mds->whoami);   
   }
 
   CDir *mydir = mds->mdcache->get_myin()->get_or_open_dirfrag(mds->mdcache, frag_t());
-  mds->mdcache->adjust_subtree_auth(mydir, mds->get_nodeid());   
+  mds->mdcache->adjust_subtree_auth(mydir, mds->whoami);   
 
   mds->mdcache->recalc_auth_bits(true);
 
@@ -3082,7 +3042,7 @@ void ENoOp::decode(bufferlist::iterator &bl)
 }
 
 
-void ENoOp::replay(MDSRank *mds)
+void ENoOp::replay(MDS *mds)
 {
   dout(4) << "ENoOp::replay, " << pad_size << " bytes skipped in journal" << dendl;
 }
@@ -3093,14 +3053,14 @@ void ENoOp::replay(MDSRank *mds)
  * it.
  *
  * @param mds
- * MDSRank instance, just used for logging
+ * MDS instance, just used for logging
  * @param old_to_new
  * Map of old journal segment segment sequence numbers to new journal segment sequence numbers
  *
  * @return
  * True if the event was modified.
  */
-bool EMetaBlob::rewrite_truncate_finish(MDSRank const *mds,
+bool EMetaBlob::rewrite_truncate_finish(MDS const *mds,
     std::map<log_segment_seq_t, log_segment_seq_t> const &old_to_new)
 {
   bool modified = false;

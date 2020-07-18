@@ -53,7 +53,7 @@ public:
   }
   
   void update_segment();
-  void replay(MDSRank *mds);  
+  void replay(MDS *mds);  
 };
 
 #endif

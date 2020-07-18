@@ -7,13 +7,12 @@
 #ifndef ROCKSDB_LITE
 #include "util/hash_skiplist_rep.h"
 
-#include <atomic>
-
 #include "rocksdb/memtablerep.h"
 #include "util/arena.h"
 #include "rocksdb/slice.h"
 #include "rocksdb/slice_transform.h"
 #include "port/port.h"
+#include "port/atomic_pointer.h"
 #include "util/murmurhash.h"
 #include "db/memtable.h"
 #include "db/skiplist.h"
@@ -23,10 +22,9 @@ namespace {
 
 class HashSkipListRep : public MemTableRep {
  public:
-  HashSkipListRep(const MemTableRep::KeyComparator& compare,
-                  MemTableAllocator* allocator, const SliceTransform* transform,
-                  size_t bucket_size, int32_t skiplist_height,
-                  int32_t skiplist_branching_factor);
+  HashSkipListRep(const MemTableRep::KeyComparator& compare, Arena* arena,
+                  const SliceTransform* transform, size_t bucket_size,
+                  int32_t skiplist_height, int32_t skiplist_branching_factor);
 
   virtual void Insert(KeyHandle handle) override;
 
@@ -40,10 +38,11 @@ class HashSkipListRep : public MemTableRep {
 
   virtual ~HashSkipListRep();
 
-  virtual MemTableRep::Iterator* GetIterator(Arena* arena = nullptr) override;
+  virtual MemTableRep::Iterator* GetIterator() override;
 
-  virtual MemTableRep::Iterator* GetDynamicPrefixIterator(
-      Arena* arena = nullptr) override;
+  virtual MemTableRep::Iterator* GetIterator(const Slice& slice) override;
+
+  virtual MemTableRep::Iterator* GetDynamicPrefixIterator() override;
 
  private:
   friend class DynamicIterator;
@@ -56,21 +55,20 @@ class HashSkipListRep : public MemTableRep {
 
   // Maps slices (which are transformed user keys) to buckets of keys sharing
   // the same transform.
-  std::atomic<Bucket*>* buckets_;
+  port::AtomicPointer* buckets_;
 
   // The user-supplied transform whose domain is the user keys.
   const SliceTransform* transform_;
 
   const MemTableRep::KeyComparator& compare_;
   // immutable after construction
-  MemTableAllocator* const allocator_;
+  Arena* const arena_;
 
   inline size_t GetHash(const Slice& slice) const {
-    return MurmurHash(slice.data(), static_cast<int>(slice.size()), 0) %
-           bucket_size_;
+    return MurmurHash(slice.data(), slice.size(), 0) % bucket_size_;
   }
   inline Bucket* GetBucket(size_t i) const {
-    return buckets_[i].load(std::memory_order_acquire);
+    return static_cast<Bucket*>(buckets_[i].Acquire_Load());
   }
   inline Bucket* GetBucket(const Slice& slice) const {
     return GetBucket(GetHash(slice));
@@ -94,34 +92,33 @@ class HashSkipListRep : public MemTableRep {
     }
 
     // Returns true iff the iterator is positioned at a valid node.
-    virtual bool Valid() const override {
+    virtual bool Valid() const {
       return list_ != nullptr && iter_.Valid();
     }
 
     // Returns the key at the current position.
     // REQUIRES: Valid()
-    virtual const char* key() const override {
+    virtual const char* key() const {
       assert(Valid());
       return iter_.key();
     }
 
     // Advances to the next position.
     // REQUIRES: Valid()
-    virtual void Next() override {
+    virtual void Next() {
       assert(Valid());
       iter_.Next();
     }
 
     // Advances to the previous position.
     // REQUIRES: Valid()
-    virtual void Prev() override {
+    virtual void Prev() {
       assert(Valid());
       iter_.Prev();
     }
 
     // Advance to the first entry with a key >= target
-    virtual void Seek(const Slice& internal_key,
-                      const char* memtable_key) override {
+    virtual void Seek(const Slice& internal_key, const char* memtable_key) {
       if (list_ != nullptr) {
         const char* encoded_key =
             (memtable_key != nullptr) ?
@@ -132,7 +129,7 @@ class HashSkipListRep : public MemTableRep {
 
     // Position at the first entry in collection.
     // Final state of iterator is Valid() iff collection is not empty.
-    virtual void SeekToFirst() override {
+    virtual void SeekToFirst() {
       if (list_ != nullptr) {
         iter_.SeekToFirst();
       }
@@ -140,7 +137,7 @@ class HashSkipListRep : public MemTableRep {
 
     // Position at the last entry in collection.
     // Final state of iterator is Valid() iff collection is not empty.
-    virtual void SeekToLast() override {
+    virtual void SeekToLast() {
       if (list_ != nullptr) {
         iter_.SeekToLast();
       }
@@ -174,7 +171,7 @@ class HashSkipListRep : public MemTableRep {
         memtable_rep_(memtable_rep) {}
 
     // Advance to the first entry with a key >= target
-    virtual void Seek(const Slice& k, const char* memtable_key) override {
+    virtual void Seek(const Slice& k, const char* memtable_key) {
       auto transformed = memtable_rep_.transform_->Transform(ExtractUserKey(k));
       Reset(memtable_rep_.GetBucket(transformed));
       HashSkipListRep::Iterator::Seek(k, memtable_key);
@@ -182,7 +179,7 @@ class HashSkipListRep : public MemTableRep {
 
     // Position at the first entry in collection.
     // Final state of iterator is Valid() iff collection is not empty.
-    virtual void SeekToFirst() override {
+    virtual void SeekToFirst() {
       // Prefix iterator does not support total order.
       // We simply set the iterator to invalid state
       Reset(nullptr);
@@ -190,7 +187,7 @@ class HashSkipListRep : public MemTableRep {
 
     // Position at the last entry in collection.
     // Final state of iterator is Valid() iff collection is not empty.
-    virtual void SeekToLast() override {
+    virtual void SeekToLast() {
       // Prefix iterator does not support total order.
       // We simply set the iterator to invalid state
       Reset(nullptr);
@@ -205,44 +202,43 @@ class HashSkipListRep : public MemTableRep {
     // instantiating an empty bucket over which to iterate.
    public:
     EmptyIterator() { }
-    virtual bool Valid() const override { return false; }
-    virtual const char* key() const override {
+    virtual bool Valid() const {
+      return false;
+    }
+    virtual const char* key() const {
       assert(false);
       return nullptr;
     }
-    virtual void Next() override {}
-    virtual void Prev() override {}
+    virtual void Next() { }
+    virtual void Prev() { }
     virtual void Seek(const Slice& internal_key,
-                      const char* memtable_key) override {}
-    virtual void SeekToFirst() override {}
-    virtual void SeekToLast() override {}
-
+                      const char* memtable_key) { }
+    virtual void SeekToFirst() { }
+    virtual void SeekToLast() { }
    private:
   };
 };
 
 HashSkipListRep::HashSkipListRep(const MemTableRep::KeyComparator& compare,
-                                 MemTableAllocator* allocator,
-                                 const SliceTransform* transform,
+                                 Arena* arena, const SliceTransform* transform,
                                  size_t bucket_size, int32_t skiplist_height,
                                  int32_t skiplist_branching_factor)
-    : MemTableRep(allocator),
+    : MemTableRep(arena),
       bucket_size_(bucket_size),
       skiplist_height_(skiplist_height),
       skiplist_branching_factor_(skiplist_branching_factor),
       transform_(transform),
       compare_(compare),
-      allocator_(allocator) {
-  auto mem = allocator->AllocateAligned(
-               sizeof(std::atomic<void*>) * bucket_size);
-  buckets_ = new (mem) std::atomic<Bucket*>[bucket_size];
+      arena_(arena) {
+  buckets_ = new port::AtomicPointer[bucket_size];
 
   for (size_t i = 0; i < bucket_size_; ++i) {
-    buckets_[i].store(nullptr, std::memory_order_relaxed);
+    buckets_[i].NoBarrier_Store(nullptr);
   }
 }
 
 HashSkipListRep::~HashSkipListRep() {
+  delete[] buckets_;
 }
 
 HashSkipListRep::Bucket* HashSkipListRep::GetInitializedBucket(
@@ -250,10 +246,10 @@ HashSkipListRep::Bucket* HashSkipListRep::GetInitializedBucket(
   size_t hash = GetHash(transformed);
   auto bucket = GetBucket(hash);
   if (bucket == nullptr) {
-    auto addr = allocator_->AllocateAligned(sizeof(Bucket));
-    bucket = new (addr) Bucket(compare_, allocator_, skiplist_height_,
+    auto addr = arena_->AllocateAligned(sizeof(Bucket));
+    bucket = new (addr) Bucket(compare_, arena_, skiplist_height_,
                                skiplist_branching_factor_);
-    buckets_[hash].store(bucket, std::memory_order_release);
+    buckets_[hash].Release_Store(static_cast<void*>(bucket));
   }
   return bucket;
 }
@@ -276,7 +272,7 @@ bool HashSkipListRep::Contains(const char* key) const {
 }
 
 size_t HashSkipListRep::ApproximateMemoryUsage() {
-  return 0;
+  return sizeof(buckets_);
 }
 
 void HashSkipListRep::Get(const LookupKey& k, void* callback_args,
@@ -292,9 +288,9 @@ void HashSkipListRep::Get(const LookupKey& k, void* callback_args,
   }
 }
 
-MemTableRep::Iterator* HashSkipListRep::GetIterator(Arena* arena) {
+MemTableRep::Iterator* HashSkipListRep::GetIterator() {
   // allocate a new arena of similar size to the one currently in use
-  Arena* new_arena = new Arena(allocator_->BlockSize());
+  Arena* new_arena = new Arena(arena_->BlockSize());
   auto list = new Bucket(compare_, new_arena);
   for (size_t i = 0; i < bucket_size_; ++i) {
     auto bucket = GetBucket(i);
@@ -305,29 +301,27 @@ MemTableRep::Iterator* HashSkipListRep::GetIterator(Arena* arena) {
       }
     }
   }
-  if (arena == nullptr) {
-    return new Iterator(list, true, new_arena);
-  } else {
-    auto mem = arena->AllocateAligned(sizeof(Iterator));
-    return new (mem) Iterator(list, true, new_arena);
-  }
+  return new Iterator(list, true, new_arena);
 }
 
-MemTableRep::Iterator* HashSkipListRep::GetDynamicPrefixIterator(Arena* arena) {
-  if (arena == nullptr) {
-    return new DynamicIterator(*this);
-  } else {
-    auto mem = arena->AllocateAligned(sizeof(DynamicIterator));
-    return new (mem) DynamicIterator(*this);
+MemTableRep::Iterator* HashSkipListRep::GetIterator(const Slice& slice) {
+  auto bucket = GetBucket(transform_->Transform(slice));
+  if (bucket == nullptr) {
+    return new EmptyIterator();
   }
+  return new Iterator(bucket, false);
+}
+
+MemTableRep::Iterator* HashSkipListRep::GetDynamicPrefixIterator() {
+  return new DynamicIterator(*this);
 }
 
 } // anon namespace
 
 MemTableRep* HashSkipListRepFactory::CreateMemTableRep(
-    const MemTableRep::KeyComparator& compare, MemTableAllocator* allocator,
-    const SliceTransform* transform, Logger* logger) {
-  return new HashSkipListRep(compare, allocator, transform, bucket_count_,
+    const MemTableRep::KeyComparator& compare, Arena* arena,
+    const SliceTransform* transform) {
+  return new HashSkipListRep(compare, arena, transform, bucket_count_,
                              skiplist_height_, skiplist_branching_factor_);
 }
 

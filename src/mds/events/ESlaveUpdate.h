@@ -143,7 +143,7 @@ public:
   void dump(Formatter *f) const;
   static void generate_test_instances(list<ESlaveUpdate*>& ls);
 
-  void replay(MDSRank *mds);
+  void replay(MDS *mds);
 };
 
 #endif

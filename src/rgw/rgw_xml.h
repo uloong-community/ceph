@@ -6,7 +6,7 @@
 
 #include <map>
 #include <string>
-#include <iosfwd>
+#include <iostream>
 #include <include/types.h>
 
 #include <expat.h>

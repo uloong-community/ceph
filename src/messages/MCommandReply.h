@@ -20,7 +20,7 @@
 
 class MCommandReply : public Message {
  public:
-  errorcode32_t r;
+  __s32 r;
   string rs;
   
   MCommandReply()

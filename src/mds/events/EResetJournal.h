@@ -32,7 +32,7 @@ class EResetJournal : public LogEvent {
     out << "EResetJournal";
   }
 
-  void replay(MDSRank *mds);
+  void replay(MDS *mds);
 };
 
 #endif

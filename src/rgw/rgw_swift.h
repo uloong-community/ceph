@@ -14,7 +14,7 @@ class KeystoneToken;
 struct rgw_swift_auth_info {
   int status;
   string auth_groups;
-  rgw_user user;
+  string user;
   string display_name;
   long long ttl;
 

@@ -98,26 +98,24 @@ struct config_option config_optionsp[] = {
 
 const int NUM_CONFIG_OPTIONS = sizeof(config_optionsp) / sizeof(config_option);
 
-int ceph_resolve_file_search(const std::string& filename_list,
-			     std::string& result)
+bool ceph_resolve_file_search(const std::string& filename_list,
+			      std::string& result)
 {
   list<string> ls;
   get_str_list(filename_list, ls);
 
-  int ret = -ENOENT;
   list<string>::iterator iter;
   for (iter = ls.begin(); iter != ls.end(); ++iter) {
     int fd = ::open(iter->c_str(), O_RDONLY);
-    if (fd < 0) {
-      ret = -errno;
+    if (fd < 0)
       continue;
-    }
+
     close(fd);
     result = *iter;
-    return 0;
+    return true;
   }
 
-  return ret;
+  return false;
 }
 
 md_config_t::md_config_t()
@@ -486,7 +484,6 @@ int md_config_t::parse_option(std::vector<const char*>& args,
   }
 
   for (o = 0; o < NUM_CONFIG_OPTIONS; ++o) {
-    ostringstream err;
     const config_option *opt = config_optionsp + o;
     std::string as_option("--");
     as_option += opt->name;
@@ -510,13 +507,8 @@ int md_config_t::parse_option(std::vector<const char*>& args,
 	}
       }
     }
-    else if (ceph_argparse_witharg(args, i, &val, err,
+    else if (ceph_argparse_witharg(args, i, &val,
 				   as_option.c_str(), (char*)NULL)) {
-      if (!err.str().empty()) {
-	*oss << err.str();
-	ret = -EINVAL;
-	break;
-      }
       if (oss && (
 		  ((opt->type == OPT_STR) || (opt->type == OPT_ADDR) ||
 		   (opt->type == OPT_UUID)) &&
@@ -809,22 +801,6 @@ int md_config_t::_get_val(const char *key, char **buf, int len) const
 
   // couldn't find a configuration option with key 'k'
   return -ENOENT;
-}
-
-void md_config_t::get_all_keys(std::vector<std::string> *keys) const {
-  const std::string negative_flag_prefix("no_");
-
-  keys->clear();
-  keys->reserve(NUM_CONFIG_OPTIONS);
-  for (size_t i = 0; i < NUM_CONFIG_OPTIONS; ++i) {
-    keys->push_back(config_optionsp[i].name);
-    if (config_optionsp[i].type == OPT_BOOL) {
-      keys->push_back(negative_flag_prefix + config_optionsp[i].name);
-    }
-  }
-  for (int i = 0; i < subsys.get_num(); ++i) {
-    keys->push_back("debug_" + subsys.get_name(i));
-  }
 }
 
 /* The order of the sections here is important.  The first section in the
@@ -1165,4 +1141,9 @@ void md_config_t::diff(
     if (strcmp(local_val, other_val))
       diff->insert(make_pair(opt->name, make_pair(local_val, other_val)));
   }
+}
+
+md_config_obs_t::
+~md_config_obs_t()
+{
 }

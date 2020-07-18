@@ -2,7 +2,6 @@
 // vim: ts=8 sw=2 smarttab
 #include "test/librbd/test_fixture.h"
 #include "test/librbd/test_support.h"
-#include "librbd/ExclusiveLock.h"
 #include "librbd/ImageCtx.h"
 #include "librbd/ImageWatcher.h"
 #include "librbd/internal.h"
@@ -15,13 +14,6 @@ void register_test_object_map() {
 
 class TestObjectMap : public TestFixture {
 public:
-
-  int when_open_object_map(librbd::ImageCtx *ictx) {
-    C_SaferCond ctx;
-    librbd::ObjectMap object_map(*ictx, ictx->snap_id);
-    object_map.open(&ctx);
-    return ctx.wait();
-  }
 };
 
 TEST_F(TestObjectMap, RefreshInvalidatesWhenCorrupt) {
@@ -31,19 +23,21 @@ TEST_F(TestObjectMap, RefreshInvalidatesWhenCorrupt) {
   ASSERT_EQ(0, open_image(m_image_name, &ictx));
   ASSERT_FALSE(ictx->test_flags(RBD_FLAG_OBJECT_MAP_INVALID));
 
-  C_SaferCond lock_ctx;
   {
     RWLock::WLocker owner_locker(ictx->owner_lock);
-    ictx->exclusive_lock->try_lock(&lock_ctx);
+    ASSERT_EQ(0, ictx->image_watcher->try_lock());
   }
-  ASSERT_EQ(0, lock_ctx.wait());
 
   std::string oid = librbd::ObjectMap::object_map_name(ictx->id, CEPH_NOSNAP);
   bufferlist bl;
   bl.append("corrupt");
   ASSERT_EQ(0, ictx->data_ctx.write_full(oid, bl));
 
-  ASSERT_EQ(0, when_open_object_map(ictx));
+  {
+    RWLock::RLocker owner_locker(ictx->owner_lock);
+    RWLock::WLocker snap_locker(ictx->snap_lock);
+    ictx->object_map.refresh(CEPH_NOSNAP);
+  }
   ASSERT_TRUE(ictx->test_flags(RBD_FLAG_OBJECT_MAP_INVALID));
 }
 
@@ -54,12 +48,10 @@ TEST_F(TestObjectMap, RefreshInvalidatesWhenTooSmall) {
   ASSERT_EQ(0, open_image(m_image_name, &ictx));
   ASSERT_FALSE(ictx->test_flags(RBD_FLAG_OBJECT_MAP_INVALID));
 
-  C_SaferCond lock_ctx;
   {
     RWLock::WLocker owner_locker(ictx->owner_lock);
-    ictx->exclusive_lock->try_lock(&lock_ctx);
+    ASSERT_EQ(0, ictx->image_watcher->try_lock());
   }
-  ASSERT_EQ(0, lock_ctx.wait());
 
   librados::ObjectWriteOperation op;
   librbd::cls_client::object_map_resize(&op, 0, OBJECT_NONEXISTENT);
@@ -67,7 +59,11 @@ TEST_F(TestObjectMap, RefreshInvalidatesWhenTooSmall) {
   std::string oid = librbd::ObjectMap::object_map_name(ictx->id, CEPH_NOSNAP);
   ASSERT_EQ(0, ictx->data_ctx.operate(oid, &op));
 
-  ASSERT_EQ(0, when_open_object_map(ictx));
+  {
+    RWLock::RLocker owner_locker(ictx->owner_lock);
+    RWLock::WLocker snap_locker(ictx->snap_lock);
+    ictx->object_map.refresh(CEPH_NOSNAP);
+  }
   ASSERT_TRUE(ictx->test_flags(RBD_FLAG_OBJECT_MAP_INVALID));
 }
 
@@ -78,19 +74,21 @@ TEST_F(TestObjectMap, InvalidateFlagOnDisk) {
   ASSERT_EQ(0, open_image(m_image_name, &ictx));
   ASSERT_FALSE(ictx->test_flags(RBD_FLAG_OBJECT_MAP_INVALID));
 
-  C_SaferCond lock_ctx;
   {
     RWLock::WLocker owner_locker(ictx->owner_lock);
-    ictx->exclusive_lock->try_lock(&lock_ctx);
+    ASSERT_EQ(0, ictx->image_watcher->try_lock());
   }
-  ASSERT_EQ(0, lock_ctx.wait());
 
   std::string oid = librbd::ObjectMap::object_map_name(ictx->id, CEPH_NOSNAP);
   bufferlist bl;
   bl.append("corrupt");
   ASSERT_EQ(0, ictx->data_ctx.write_full(oid, bl));
 
-  ASSERT_EQ(0, when_open_object_map(ictx));
+  {
+    RWLock::RLocker owner_locker(ictx->owner_lock);
+    RWLock::WLocker snap_locker(ictx->snap_lock);
+    ictx->object_map.refresh(CEPH_NOSNAP);
+  }
   ASSERT_TRUE(ictx->test_flags(RBD_FLAG_OBJECT_MAP_INVALID));
 
   ASSERT_EQ(0, open_image(m_image_name, &ictx));
@@ -112,7 +110,11 @@ TEST_F(TestObjectMap, InvalidateFlagInMemoryOnly) {
   corrupt_bl.append("corrupt");
   ASSERT_EQ(0, ictx->data_ctx.write_full(oid, corrupt_bl));
 
-  ASSERT_EQ(0, when_open_object_map(ictx));
+  {
+    RWLock::RLocker owner_locker(ictx->owner_lock);
+    RWLock::WLocker snap_locker(ictx->snap_lock);
+    ictx->object_map.refresh(CEPH_NOSNAP);
+  }
   ASSERT_TRUE(ictx->test_flags(RBD_FLAG_OBJECT_MAP_INVALID));
 
   ASSERT_EQ(0, ictx->data_ctx.write_full(oid, valid_bl));

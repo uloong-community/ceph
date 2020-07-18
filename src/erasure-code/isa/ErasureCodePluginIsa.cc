@@ -35,16 +35,13 @@ class ErasureCodePluginIsa : public ErasureCodePlugin {
 public:
   ErasureCodeIsaTableCache tcache;
 
-  virtual int factory(const std::string &directory,
-		      ErasureCodeProfile &profile,
-                      ErasureCodeInterfaceRef *erasure_code,
-                      ostream *ss)
+  virtual int factory(const map<std::string, std::string> &parameters,
+                      ErasureCodeInterfaceRef *erasure_code)
   {
     ErasureCodeIsa *interface;
-    std::string t;
-    if (profile.find("technique") == profile.end())
-      profile["technique"] = "reed_sol_van";
-    t = profile.find("technique")->second;
+    std::string t = "reed_sol_van";
+    if (parameters.find("technique") != parameters.end())
+      t = parameters.find("technique")->second;
     if ((t == "reed_sol_van")) {
       interface = new ErasureCodeIsaDefault(tcache,
                                             ErasureCodeIsaDefault::kVandermonde);
@@ -53,19 +50,15 @@ public:
         interface = new ErasureCodeIsaDefault(tcache,
                                               ErasureCodeIsaDefault::kCauchy);
       } else {
-        *ss << "technique=" << t << " is not a valid coding technique. "
+        derr << "technique=" << t << " is not a valid coding technique. "
           << " Choose one of the following: "
           << "reed_sol_van,"
-          << "cauchy" << std::endl;
+          << "cauchy" << dendl;
         return -ENOENT;
       }
     }
 
-    int r = interface->init(profile, ss);
-    if (r) {
-      delete interface;
-      return r;
-    }
+    interface->init(parameters);
     *erasure_code = ErasureCodeInterfaceRef(interface);
     return 0;
   }

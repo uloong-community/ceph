@@ -44,8 +44,6 @@ static char cmd[128];
 TEST(Buffer, constructors) {
   bool ceph_buffer_track = get_env_bool("CEPH_BUFFER_TRACK");
   unsigned len = 17;
-  uint64_t history_alloc_bytes = 0;
-  uint64_t history_alloc_num = 0;
   //
   // buffer::create
   //
@@ -53,14 +51,9 @@ TEST(Buffer, constructors) {
     EXPECT_EQ(0, buffer::get_total_alloc());
   {
     bufferptr ptr(buffer::create(len));
-    history_alloc_bytes += len;
-    history_alloc_num++;
     EXPECT_EQ(len, ptr.length());
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(len, (unsigned)buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
   }
   //
   // buffer::claim_char
@@ -71,16 +64,11 @@ TEST(Buffer, constructors) {
     char* str = new char[len];
     ::memset(str, 'X', len);
     bufferptr ptr(buffer::claim_char(len, str));
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(len, (unsigned)buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
     EXPECT_EQ(len, ptr.length());
     EXPECT_EQ(str, ptr.c_str());
     bufferptr clone = ptr.clone();
-    history_alloc_bytes += len;
-    history_alloc_num++;
     EXPECT_EQ(0, ::memcmp(clone.c_str(), ptr.c_str(), len));
   }
   //
@@ -91,11 +79,8 @@ TEST(Buffer, constructors) {
   {
     char* str = new char[len];
     bufferptr ptr(buffer::create_static(len, str));
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(0, buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
     EXPECT_EQ(len, ptr.length());
     EXPECT_EQ(str, ptr.c_str());
     delete [] str;
@@ -107,13 +92,8 @@ TEST(Buffer, constructors) {
     EXPECT_EQ(0, buffer::get_total_alloc());
   {
     bufferptr ptr(buffer::create_malloc(len));
-    history_alloc_bytes += len;
-    history_alloc_num++;
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(len, (unsigned)buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
     EXPECT_EQ(len, ptr.length());
     // this doesn't throw on my x86_64 wheezy box --sage
     //EXPECT_THROW(buffer::create_malloc((unsigned)ULLONG_MAX), buffer::bad_alloc);
@@ -127,16 +107,11 @@ TEST(Buffer, constructors) {
     char* str = (char*)malloc(len);
     ::memset(str, 'X', len);
     bufferptr ptr(buffer::claim_malloc(len, str));
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(len, (unsigned)buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
     EXPECT_EQ(len, ptr.length());
     EXPECT_EQ(str, ptr.c_str());
     bufferptr clone = ptr.clone();
-    history_alloc_bytes += len;
-    history_alloc_num++;
     EXPECT_EQ(0, ::memcmp(clone.c_str(), ptr.c_str(), len));
   }
   //
@@ -147,13 +122,8 @@ TEST(Buffer, constructors) {
   {
     const std::string expected(len, 'X');
     bufferptr ptr(buffer::copy(expected.c_str(), expected.size()));
-    history_alloc_bytes += len;
-    history_alloc_num++;
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(len, (unsigned)buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
     EXPECT_NE(expected.c_str(), ptr.c_str());
     EXPECT_EQ(0, ::memcmp(expected.c_str(), ptr.c_str(), len));
   }
@@ -164,27 +134,16 @@ TEST(Buffer, constructors) {
     EXPECT_EQ(0, buffer::get_total_alloc());
   {
     bufferptr ptr(buffer::create_page_aligned(len));
-    history_alloc_bytes += len;
-    history_alloc_num++;
     ::memset(ptr.c_str(), 'X', len);
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(len, (unsigned)buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
     // doesn't throw on my x86_64 wheezy box --sage
     //EXPECT_THROW(buffer::create_page_aligned((unsigned)ULLONG_MAX), buffer::bad_alloc);
 #ifndef DARWIN
     ASSERT_TRUE(ptr.is_page_aligned());
 #endif // DARWIN 
     bufferptr clone = ptr.clone();
-    history_alloc_bytes += len;
-    history_alloc_num++;
     EXPECT_EQ(0, ::memcmp(clone.c_str(), ptr.c_str(), len));
-    if (ceph_buffer_track) {
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
   }
 #ifdef CEPH_HAVE_SPLICE
   if (ceph_buffer_track)
@@ -192,8 +151,6 @@ TEST(Buffer, constructors) {
   {
     // no fd
     EXPECT_THROW(buffer::create_zero_copy(len, -1, NULL), buffer::error_code);
-    history_alloc_bytes += len;
-    history_alloc_num++;
 
     unsigned zc_len = 4;
     ::unlink(FILENAME);
@@ -201,14 +158,9 @@ TEST(Buffer, constructors) {
     EXPECT_EQ(0, ::system(cmd));
     int fd = ::open(FILENAME, O_RDONLY);
     bufferptr ptr(buffer::create_zero_copy(zc_len, fd, NULL));
-    history_alloc_bytes += zc_len;
-    history_alloc_num++;
     EXPECT_EQ(zc_len, ptr.length());
-    if (ceph_buffer_track) {
+    if (ceph_buffer_track)
       EXPECT_EQ(zc_len, (unsigned)buffer::get_total_alloc());
-      EXPECT_EQ(history_alloc_bytes, buffer::get_history_alloc_bytes());
-      EXPECT_EQ(history_alloc_num, buffer::get_history_alloc_num());
-    }
     ::close(fd);
     ::unlink(FILENAME);
   }
@@ -681,25 +633,6 @@ TEST(BufferPtr, copy_out) {
   }
 }
 
-TEST(BufferPtr, copy_out_bench) {
-  for (int s=1; s<=8; s*=2) {
-    utime_t start = ceph_clock_now(NULL);
-    int buflen = 1048576;
-    int count = 1000;
-    uint64_t v;
-    for (int i=0; i<count; ++i) {
-      bufferptr bp(buflen);
-      for (int64_t j=0; j<buflen; j += s) {
-	bp.copy_out(j, s, (char *)&v);
-      }
-    }
-    utime_t end = ceph_clock_now(NULL);
-    cout << count << " fills of buffer len " << buflen
-	 << " with " << s << " byte copy_in in "
-	 << (end - start) << std::endl;
-  }
-}
-
 TEST(BufferPtr, copy_in) {
   {
     bufferptr ptr;
@@ -713,24 +646,6 @@ TEST(BufferPtr, copy_in) {
     ptr.copy_in((unsigned)0, (unsigned)2, in);
     EXPECT_EQ(in[0], ptr[0]);
     EXPECT_EQ(in[1], ptr[1]);
-  }
-}
-
-TEST(BufferPtr, copy_in_bench) {
-  for (int s=1; s<=8; s*=2) {
-    utime_t start = ceph_clock_now(NULL);
-    int buflen = 1048576;
-    int count = 1000;
-    for (int i=0; i<count; ++i) {
-      bufferptr bp(buflen);
-      for (int64_t j=0; j<buflen; j += s) {
-	bp.copy_in(j, s, (char *)&j, false);
-      }
-    }
-    utime_t end = ceph_clock_now(NULL);
-    cout << count << " fills of buffer len " << buflen
-	 << " with " << s << " byte copy_in in "
-	 << (end - start) << std::endl;
   }
 }
 
@@ -751,25 +666,6 @@ TEST(BufferPtr, append) {
     ptr.append("B", (unsigned)1);
     EXPECT_EQ((unsigned)2, ptr.length());
     EXPECT_EQ('B', ptr[1]);
-  }
-}
-
-TEST(BufferPtr, append_bench) {
-  for (int s=1; s<=8; s*=2) {
-    utime_t start = ceph_clock_now(NULL);
-    int buflen = 1048576;
-    int count = 1000;
-    for (int i=0; i<count; ++i) {
-      bufferptr bp(buflen);
-      bp.set_length(0);
-      for (int64_t j=0; j<buflen; j += s) {
-	bp.append((char *)&j, s);
-      }
-    }
-    utime_t end = ceph_clock_now(NULL);
-    cout << count << " fills of buffer len " << buflen
-	 << " with " << s << " byte appends in "
-	 << (end - start) << std::endl;
   }
 }
 
@@ -1132,23 +1028,6 @@ TEST(BufferListIterator, copy_in) {
   }
 }
 
-// iterator& buffer::list::const_iterator::operator++()
-TEST(BufferListConstIterator, operator_plus_plus) {
-  bufferlist bl;
-  {
-    bufferlist::const_iterator i(&bl);
-    EXPECT_THROW(++i, buffer::end_of_buffer);
-  }
-  bl.append("ABC", 3);
-  {
-    const bufferlist const_bl(bl);
-    bufferlist::const_iterator i(const_bl.begin());
-    ++i;
-    EXPECT_EQ('B', *i);
-  }
-
-}
-
 TEST(BufferList, constructors) {
   //
   // list()
@@ -1174,17 +1053,6 @@ TEST(BufferList, constructors) {
     bl.append('A');
     ASSERT_EQ('A', bl[0]);
     bufferlist copy(bl);
-    ASSERT_EQ('A', copy[0]);
-  }
-  //
-  // list(list&& other)
-  //
-  {
-    bufferlist bl(1);
-    bl.append('A');
-    bufferlist copy = std::move(bl);
-    ASSERT_EQ(0U, bl.length());
-    ASSERT_EQ(1U, copy.length());
     ASSERT_EQ('A', copy[0]);
   }
 }
@@ -1214,52 +1082,22 @@ TEST(BufferList, buffers) {
 }
 
 TEST(BufferList, get_contiguous) {
-  {
-    bufferptr a("foobarbaz", 9);
-    bufferptr b("123456789", 9);
-    bufferptr c("ABCDEFGHI", 9);
-    bufferlist bl;
-    ASSERT_EQ(0, bl.get_contiguous(0, 0));
+  bufferptr a("foobarbaz", 9);
+  bufferptr b("123456789", 9);
+  bufferptr c("ABCDEFGHI", 9);
+  bufferlist bl;
+  ASSERT_EQ(0, bl.get_contiguous(0, 0));
 
-    bl.append(a);
-    bl.append(b);
-    bl.append(c);
-    ASSERT_EQ(3u, bl.buffers().size());
-    ASSERT_EQ(0, memcmp("bar", bl.get_contiguous(3, 3), 3));
-    ASSERT_EQ(0, memcmp("456", bl.get_contiguous(12, 3), 3));
-    ASSERT_EQ(0, memcmp("ABC", bl.get_contiguous(18, 3), 3));
-    ASSERT_EQ(3u, bl.buffers().size());
-    ASSERT_EQ(0, memcmp("789ABC", bl.get_contiguous(15, 6), 6));
-    ASSERT_EQ(2u, bl.buffers().size());
-  }
-
-  {
-    bufferptr a("foobarbaz", 9);
-    bufferptr b("123456789", 9);
-    bufferptr c("ABCDEFGHI", 9);
-    bufferlist bl;
-
-    bl.append(a);
-    bl.append(b);
-    bl.append(c);
-
-    ASSERT_EQ(0, memcmp("789ABCDEFGHI", bl.get_contiguous(15, 12), 12));
-    ASSERT_EQ(2u, bl.buffers().size());
-  }
-
-  {
-    bufferptr a("foobarbaz", 9);
-    bufferptr b("123456789", 9);
-    bufferptr c("ABCDEFGHI", 9);
-    bufferlist bl;
-
-    bl.append(a);
-    bl.append(b);
-    bl.append(c);
-
-    ASSERT_EQ(0, memcmp("z123456789AB", bl.get_contiguous(8, 12), 12));
-    ASSERT_EQ(1u, bl.buffers().size());
-  }
+  bl.append(a);
+  bl.append(b);
+  bl.append(c);
+  ASSERT_EQ(3u, bl.buffers().size());
+  ASSERT_EQ(0, memcmp("bar", bl.get_contiguous(3, 3), 3));
+  ASSERT_EQ(0, memcmp("456", bl.get_contiguous(12, 3), 3));
+  ASSERT_EQ(0, memcmp("ABC", bl.get_contiguous(18, 3), 3));
+  ASSERT_EQ(3u, bl.buffers().size());
+  ASSERT_EQ(0, memcmp("789ABC", bl.get_contiguous(15, 6), 6));
+  ASSERT_LT(bl.buffers().size(), 3u);
 }
 
 TEST(BufferList, swap) {
@@ -1565,15 +1403,12 @@ TEST(BufferList, rebuild) {
   {
     bufferlist bl;
     bufferptr ptr(buffer::create_page_aligned(2));
-    ptr[0] = 'X';
-    ptr[1] = 'Y';
     ptr.set_offset(1);
     ptr.set_length(1);
     bl.append(ptr);
     EXPECT_FALSE(bl.is_page_aligned());
     bl.rebuild();
-    EXPECT_EQ(1U, bl.length());
-    EXPECT_EQ('Y', *bl.begin());
+    EXPECT_FALSE(bl.is_page_aligned());
   }
   {
     bufferlist bl;
@@ -1581,7 +1416,7 @@ TEST(BufferList, rebuild) {
     bl.append(str.c_str(), str.size());
     bl.append(str.c_str(), str.size());
     EXPECT_EQ((unsigned)2, bl.buffers().size());
-    EXPECT_TRUE(bl.is_aligned(CEPH_BUFFER_APPEND_SIZE));
+    EXPECT_TRUE(bl.is_page_aligned());
     bl.rebuild();
     EXPECT_TRUE(bl.is_page_aligned());
     EXPECT_EQ((unsigned)1, bl.buffers().size());
@@ -1828,7 +1663,7 @@ TEST(BufferList, append) {
     EXPECT_EQ((unsigned)0, bl.buffers().size());
     bl.append('A');
     EXPECT_EQ((unsigned)1, bl.buffers().size());
-    EXPECT_TRUE(bl.is_aligned(CEPH_BUFFER_APPEND_SIZE));
+    EXPECT_TRUE(bl.is_page_aligned());
   }
   //
   // void append(const char *data, unsigned len);
@@ -2013,18 +1848,6 @@ TEST(BufferList, splice) {
   bl.splice(4, 4);
   EXPECT_EQ((unsigned)4, bl.length());
   EXPECT_EQ(0, ::memcmp("ABCD", bl.c_str(), bl.length()));
-
-  {
-    bl.clear();
-    bufferptr ptr1("0123456789", 10);
-    bl.push_back(ptr1);
-    bufferptr ptr2("abcdefghij", 10);
-    bl.append(ptr2, 5, 5);
-    other.clear();
-    bl.splice(10, 4, &other);
-    EXPECT_EQ((unsigned)11, bl.length());
-    EXPECT_EQ(0, ::memcmp("fghi", other.c_str(), other.length()));
-  }
 }
 
 TEST(BufferList, write) {
@@ -2094,7 +1917,7 @@ TEST(BufferList, read_fd) {
   EXPECT_EQ(-EBADF, bl.read_fd(fd, len));
   fd = ::open(FILENAME, O_RDONLY);
   EXPECT_EQ(len, (unsigned)bl.read_fd(fd, len));
-  EXPECT_EQ(CEPH_BUFFER_APPEND_SIZE - len, bl.buffers().front().unused_tail_length());
+  EXPECT_EQ(CEPH_PAGE_SIZE - len, bl.buffers().front().unused_tail_length());
   EXPECT_EQ(len, bl.length());
   ::close(fd);
   ::unlink(FILENAME);

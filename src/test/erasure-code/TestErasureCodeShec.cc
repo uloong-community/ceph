@@ -46,21 +46,23 @@ TEST(ErasureCodeShec, init_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["directory"] = "/usr/lib64/ceph/erasure-code";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
-  //check profile
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  //check parameters
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   EXPECT_EQ(ErasureCodeShec::MULTIPLE, shec->technique);
   EXPECT_STREQ("default", shec->ruleset_root.c_str());
   EXPECT_STREQ("osd", shec->ruleset_failure_domain.c_str());
@@ -68,7 +70,7 @@ TEST(ErasureCodeShec, init_1)
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_2)
@@ -78,23 +80,24 @@ TEST(ErasureCodeShec, init_2)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-root"] = "test";
-  (*profile)["ruleset-failure-domain"] = "host";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "8";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-root"] = "test";
+  (*parameters)["ruleset-failure-domain"] = "host";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "8";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
-  //check profile
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  //check parameters
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   EXPECT_EQ(ErasureCodeShec::MULTIPLE, shec->technique);
   EXPECT_STREQ("test", shec->ruleset_root.c_str());
   EXPECT_STREQ("host", shec->ruleset_failure_domain.c_str());
@@ -102,7 +105,7 @@ TEST(ErasureCodeShec, init_2)
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_3)
@@ -112,22 +115,23 @@ TEST(ErasureCodeShec, init_3)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "16";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "16";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
-  //check profile
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(16, shec->w);
+  //check parameters
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(16u, shec->w);
   EXPECT_EQ(ErasureCodeShec::MULTIPLE, shec->technique);
   EXPECT_STREQ("default", shec->ruleset_root.c_str());
   EXPECT_STREQ("osd", shec->ruleset_failure_domain.c_str());
@@ -135,7 +139,7 @@ TEST(ErasureCodeShec, init_3)
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_4)
@@ -145,22 +149,23 @@ TEST(ErasureCodeShec, init_4)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "32";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "32";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
-  //check profile
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(32, shec->w);
+  //check parameters
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(32u, shec->w);
   EXPECT_EQ(ErasureCodeShec::MULTIPLE, shec->technique);
   EXPECT_STREQ("default", shec->ruleset_root.c_str());
   EXPECT_STREQ("osd", shec->ruleset_failure_domain.c_str());
@@ -168,7 +173,7 @@ TEST(ErasureCodeShec, init_4)
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_5)
@@ -177,21 +182,22 @@ TEST(ErasureCodeShec, init_5)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
   //plugin is not specified
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_6)
@@ -200,21 +206,22 @@ TEST(ErasureCodeShec, init_6)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "jerasure";	//unexpected value
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "jerasure";	//unexpected value
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_7)
@@ -223,21 +230,22 @@ TEST(ErasureCodeShec, init_7)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "abc";	//unexpected value
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "abc";	//unexpected value
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_8)
@@ -246,21 +254,23 @@ TEST(ErasureCodeShec, init_8)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["directory"] = "/usr/lib64/";	//unexpected value
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_9)
@@ -269,22 +279,23 @@ TEST(ErasureCodeShec, init_9)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-root"] = "abc";	//unexpected value
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-root"] = "abc";	//unexpected value
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_10)
@@ -293,21 +304,22 @@ TEST(ErasureCodeShec, init_10)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "abc";	//unexpected value
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "abc";	//unexpected value
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_11)
@@ -316,21 +328,22 @@ TEST(ErasureCodeShec, init_11)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "abc";		//unexpected value
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "abc";		//unexpected value
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_12)
@@ -339,20 +352,21 @@ TEST(ErasureCodeShec, init_12)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "-1";	//unexpected value
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "-1";	//unexpected value
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_13)
@@ -361,20 +375,21 @@ TEST(ErasureCodeShec, init_13)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "abc";
-  (*profile)["k"] = "0.1";	//unexpected value
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "abc";
+  (*parameters)["k"] = "0.1";	//unexpected value
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_14)
@@ -383,20 +398,21 @@ TEST(ErasureCodeShec, init_14)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "a";		//unexpected value
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "a";		//unexpected value
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_15)
@@ -405,20 +421,21 @@ TEST(ErasureCodeShec, init_15)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
   //k is not specified
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_16)
@@ -427,20 +444,21 @@ TEST(ErasureCodeShec, init_16)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "-1";		//unexpected value
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "-1";		//unexpected value
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_17)
@@ -449,20 +467,21 @@ TEST(ErasureCodeShec, init_17)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "0.1";		//unexpected value
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "0.1";		//unexpected value
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_18)
@@ -471,20 +490,21 @@ TEST(ErasureCodeShec, init_18)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "a";		//unexpected value
-  (*profile)["c"] = "2";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "a";		//unexpected value
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_19)
@@ -493,20 +513,21 @@ TEST(ErasureCodeShec, init_19)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
   //m is not specified
-  (*profile)["c"] = "2";
+  (*parameters)["c"] = "3";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_20)
@@ -515,20 +536,21 @@ TEST(ErasureCodeShec, init_20)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "-1";		//unexpected value
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "-1";		//unexpected value
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_21)
@@ -537,20 +559,21 @@ TEST(ErasureCodeShec, init_21)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "0.1";		//unexpected value
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "0.1";		//unexpected value
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_22)
@@ -559,20 +582,21 @@ TEST(ErasureCodeShec, init_22)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "a";		//unexpected value
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "a";		//unexpected value
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_23)
@@ -581,20 +605,21 @@ TEST(ErasureCodeShec, init_23)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
   //c is not specified
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_24)
@@ -603,27 +628,28 @@ TEST(ErasureCodeShec, init_24)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "1";		//unexpected value
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "1";		//unexpected value
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   //w is default value
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_25)
@@ -632,27 +658,28 @@ TEST(ErasureCodeShec, init_25)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "-1";		//unexpected value
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "-1";		//unexpected value
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   //w is default value
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_26)
@@ -661,27 +688,28 @@ TEST(ErasureCodeShec, init_26)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "0.1";		//unexpected value
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "0.1";		//unexpected value
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   //w is default value
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_27)
@@ -690,27 +718,28 @@ TEST(ErasureCodeShec, init_27)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "a";		//unexpected value
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "a";		//unexpected value
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   //w is default value
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_28)
@@ -719,20 +748,21 @@ TEST(ErasureCodeShec, init_28)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "10";	//c > m
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "10";	//c > m
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_29)
@@ -741,25 +771,26 @@ TEST(ErasureCodeShec, init_29)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
   //k is not specified
   //m is not specified
   //c is not specified
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
   //k,m,c are default values
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
+  EXPECT_EQ(4u, shec->k);
+  EXPECT_EQ(3u, shec->m);
+  EXPECT_EQ(2u, shec->c);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_30)
@@ -768,24 +799,25 @@ TEST(ErasureCodeShec, init_30)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "12";
-  (*profile)["m"] = "8";
-  (*profile)["c"] = "8";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "12";
+  (*parameters)["m"] = "8";
+  (*parameters)["c"] = "8";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(12, shec->k);
-  EXPECT_EQ(8, shec->m);
-  EXPECT_EQ(8, shec->c);
+  EXPECT_EQ(12u, shec->k);
+  EXPECT_EQ(8u, shec->m);
+  EXPECT_EQ(8u, shec->c);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_31)
@@ -794,20 +826,21 @@ TEST(ErasureCodeShec, init_31)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "13";
-  (*profile)["m"] = "7";
-  (*profile)["c"] = "7";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "13";
+  (*parameters)["m"] = "7";
+  (*parameters)["c"] = "7";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_32)
@@ -816,20 +849,21 @@ TEST(ErasureCodeShec, init_32)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "7";
-  (*profile)["m"] = "13";
-  (*profile)["c"] = "13";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "7";
+  (*parameters)["m"] = "13";
+  (*parameters)["c"] = "13";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_33)
@@ -838,20 +872,21 @@ TEST(ErasureCodeShec, init_33)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "12";
-  (*profile)["m"] = "9";
-  (*profile)["c"] = "8";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "12";
+  (*parameters)["m"] = "9";
+  (*parameters)["c"] = "8";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init_34)
@@ -860,20 +895,21 @@ TEST(ErasureCodeShec, init_34)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "8";
-  (*profile)["m"] = "12";
-  (*profile)["c"] = "12";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "8";
+  (*parameters)["m"] = "12";
+  (*parameters)["c"] = "12";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init2_4)
@@ -883,21 +919,22 @@ TEST(ErasureCodeShec, init2_4)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-  int r = shec->init(*profile, &cerr);	//init executed twice
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+  int r = shec->init(*parameters);	//init executed twice
 
-  //check profile
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  //check parameters
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   EXPECT_EQ(ErasureCodeShec::MULTIPLE, shec->technique);
   EXPECT_STREQ("default", shec->ruleset_root.c_str());
   EXPECT_STREQ("osd", shec->ruleset_failure_domain.c_str());
@@ -905,7 +942,7 @@ TEST(ErasureCodeShec, init2_4)
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, init2_5)
@@ -915,31 +952,33 @@ TEST(ErasureCodeShec, init2_5)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  ErasureCodeProfile *profile2 = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "host";
-  (*profile)["k"] = "10";
-  (*profile)["m"] = "6";
-  (*profile)["c"] = "5";
-  (*profile)["w"] = "16";
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  map < std::string, std::string > *parameters2 = new map<std::string,
+      std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "host";
+  (*parameters)["k"] = "10";
+  (*parameters)["m"] = "6";
+  (*parameters)["c"] = "5";
+  (*parameters)["w"] = "16";
 
-  int r = shec->init(*profile, &cerr);
+  int r = shec->init(*parameters);
 
   //reexecute init
-  (*profile2)["plugin"] = "shec";
-  (*profile2)["technique"] = "";
-  (*profile2)["ruleset-failure-domain"] = "osd";
-  (*profile2)["k"] = "4";
-  (*profile2)["m"] = "3";
-  (*profile2)["c"] = "2";
-  shec->init(*profile2, &cerr);
+  (*parameters2)["plugin"] = "shec";
+  (*parameters2)["technique"] = "";
+  (*parameters2)["ruleset-failure-domain"] = "osd";
+  (*parameters2)["k"] = "6";
+  (*parameters2)["m"] = "4";
+  (*parameters2)["c"] = "3";
+  shec->init(*parameters2);
 
-  EXPECT_EQ(4, shec->k);
-  EXPECT_EQ(3, shec->m);
-  EXPECT_EQ(2, shec->c);
-  EXPECT_EQ(8, shec->w);
+  EXPECT_EQ(6u, shec->k);
+  EXPECT_EQ(4u, shec->m);
+  EXPECT_EQ(3u, shec->c);
+  EXPECT_EQ(8u, shec->w);
   EXPECT_EQ(ErasureCodeShec::MULTIPLE, shec->technique);
   EXPECT_STREQ("default", shec->ruleset_root.c_str());
   EXPECT_STREQ("osd", shec->ruleset_failure_domain.c_str());
@@ -947,242 +986,25 @@ TEST(ErasureCodeShec, init2_5)
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
-TEST(ErasureCodeShec, minimum_to_decode_8)
+TEST(ErasureCodeShec, minimum_to_decode_1)
 {
   //init
   ErasureCodeShecTableCache tcache;
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //minimum_to_decode
-  set<int> want_to_decode;
-  set<int> available_chunks;
-  set<int> minimum_chunks;
-
-  for (int i = 0; i < 8; ++i) {
-    want_to_decode.insert(i);
-  }
-  for (int i = 0; i < 5; ++i) {
-    available_chunks.insert(i);
-  }
-
-  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
-				  &minimum_chunks);
-  EXPECT_EQ(-EINVAL, r);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, minimum_to_decode_9)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //minimum_to_decode
-  set<int> want_to_decode;
-  set<int> available_chunks;
-  set<int> minimum_chunks;
-
-  for (int i = 0; i < 4; ++i) {
-    want_to_decode.insert(i);
-  }
-  for (int i = 0; i < 8; ++i) {
-    available_chunks.insert(i);
-  }
-
-  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
-				  &minimum_chunks);
-  EXPECT_EQ(-EINVAL, r);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, minimum_to_decode_10)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //minimum_to_decode
-  set<int> want_to_decode;
-  set<int> available_chunks;
-  set<int> minimum_chunks;
-
-  for (int i = 0; i < 7; ++i) {
-    want_to_decode.insert(i);
-  }
-  for (int i = 4; i < 7; ++i) {
-    available_chunks.insert(i);
-  }
-
-  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
-				  &minimum_chunks);
-  EXPECT_EQ(-EIO, r);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, minimum_to_decode_11)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //minimum_to_decode
-  set<int> want_to_decode;
-  set<int> available_chunks;
-  set<int> minimum_chunks;
-
-  for (int i = 0; i < 5; ++i) {
-    want_to_decode.insert(i);
-  }
-  for (int i = 4; i < 7; ++i) {
-    available_chunks.insert(i);
-  }
-
-  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
-				  &minimum_chunks);
-  EXPECT_EQ(-EIO, r);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, minimum_to_decode_12)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //minimum_to_decode
-  set<int> want_to_decode;
-  set<int> available_chunks;
-  //minimum_chunks is NULL
-
-  for (int i = 0; i < 7; ++i) {
-    want_to_decode.insert(i);
-    available_chunks.insert(i);
-  }
-
-  int r = shec->minimum_to_decode(want_to_decode, available_chunks, NULL);
-  EXPECT_EQ(-EINVAL, r);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, minimum_to_decode_13)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //minimum_to_decode
-  set<int> want_to_decode;
-  set<int> available_chunks;
-  set<int> minimum_chunks, minimum;
-
-  for (int i = 0; i < 7; ++i) {
-    want_to_decode.insert(i);
-    available_chunks.insert(i);
-  }
-  shec->minimum_to_decode(want_to_decode, available_chunks, &minimum_chunks);
-  minimum = minimum_chunks;		//normal value
-  for (int i = 100; i < 120; ++i) {
-    minimum_chunks.insert(i);	//insert extra data
-  }
-
-  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
-				  &minimum_chunks);
-  EXPECT_TRUE(shec->matrix != NULL);
-  EXPECT_EQ(0, r);
-  EXPECT_EQ(minimum, minimum_chunks);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, minimum_to_decode2_1)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //minimum_to_decode
   set<int> want_to_decode;
@@ -1201,7 +1023,340 @@ TEST(ErasureCodeShec, minimum_to_decode2_1)
   EXPECT_TRUE(minimum_chunks.size());
 
   delete shec;
-  delete profile;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_2)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks;
+
+  for (int i = 0; i < 10; i++) {
+    want_to_decode.insert(i);
+    available_chunks.insert(i);
+  }
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_TRUE(shec->matrix != NULL);
+  EXPECT_EQ(0, r);
+  EXPECT_TRUE(minimum_chunks.size());
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_3)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks;
+
+  for (int i = 0; i < 32; i++) {		//want_to_decode.size() > k+m
+    want_to_decode.insert(i);
+    available_chunks.insert(i);
+  }
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_EQ(-EINVAL, r);
+  EXPECT_EQ(0, minimum_chunks.size());
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_4)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks;
+
+  for (int i = 0; i < 9; i++) {
+    want_to_decode.insert(i);
+    available_chunks.insert(i);
+  }
+  want_to_decode.insert(100);
+  available_chunks.insert(100);
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_EQ(-EINVAL, r);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_5)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks;
+
+  for (int i = 0; i < 10; i++) {
+    want_to_decode.insert(i);
+  }
+  for (int i = 0; i < 32; i++) {		//available_chunks.size() > k+m
+    available_chunks.insert(i);
+  }
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_EQ(-EINVAL, r);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_6)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks;
+
+  for (int i = 0; i < 9; i++) {
+    want_to_decode.insert(i);
+    available_chunks.insert(i);
+  }
+  available_chunks.insert(100);
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_EQ(-EINVAL, r);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_7)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks;
+
+  want_to_decode.insert(1);
+  want_to_decode.insert(3);
+  want_to_decode.insert(5);
+  available_chunks.insert(1);
+  available_chunks.insert(3);
+  available_chunks.insert(6);
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_EQ(-EIO, r);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_8)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  //minimum_chunks is NULL
+
+  for (int i = 0; i < 10; i++) {
+    want_to_decode.insert(i);
+    available_chunks.insert(i);
+  }
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks, NULL);
+  EXPECT_EQ(-EINVAL, r);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode_9)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks, minimum;
+
+  for (int i = 0; i < 10; i++) {
+    want_to_decode.insert(i);
+    available_chunks.insert(i);
+  }
+  shec->minimum_to_decode(want_to_decode, available_chunks, &minimum_chunks);
+  minimum = minimum_chunks;		//normal value
+  for (int i = 100; i < 120; i++) {
+    minimum_chunks.insert(i);	//insert extra data
+  }
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_TRUE(shec->matrix != NULL);
+  EXPECT_EQ(0, r);
+  EXPECT_EQ(minimum, minimum_chunks);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, minimum_to_decode2_1)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //minimum_to_decode
+  set<int> want_to_decode;
+  set<int> available_chunks;
+  set<int> minimum_chunks;
+
+  want_to_decode.insert(0);
+  available_chunks.insert(0);
+  available_chunks.insert(1);
+  available_chunks.insert(2);
+
+  int r = shec->minimum_to_decode(want_to_decode, available_chunks,
+				  &minimum_chunks);
+  EXPECT_TRUE(shec->matrix != NULL);
+  EXPECT_EQ(0, r);
+  EXPECT_TRUE(minimum_chunks.size());
+
+  delete shec;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, minimum_to_decode2_3)
@@ -1211,14 +1366,15 @@ TEST(ErasureCodeShec, minimum_to_decode2_3)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //minimum_to_decode
   set<int> want_to_decode;
@@ -1250,7 +1406,7 @@ TEST(ErasureCodeShec, minimum_to_decode2_3)
   pthread_join(tid, NULL);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, minimum_to_decode_with_cost_1)
@@ -1260,24 +1416,25 @@ TEST(ErasureCodeShec, minimum_to_decode_with_cost_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //minimum_to_decode_with_cost
   set<int> want_to_decode;
   map<int, int> available_chunks;
   set<int> minimum_chunks;
 
-  for (int i = 0; i < 7; ++i) {
-    want_to_decode.insert(i);
-    available_chunks.insert(make_pair(i, i));
-  }
+  want_to_decode.insert(0);
+  available_chunks[0] = 0;
+  available_chunks[1] = 1;
+  available_chunks[2] = 2;
 
   int r = shec->minimum_to_decode_with_cost(want_to_decode, available_chunks,
 					    &minimum_chunks);
@@ -1286,7 +1443,7 @@ TEST(ErasureCodeShec, minimum_to_decode_with_cost_1)
   EXPECT_TRUE(minimum_chunks.size());
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, minimum_to_decode_with_cost_2_3)
@@ -1296,14 +1453,15 @@ TEST(ErasureCodeShec, minimum_to_decode_with_cost_2_3)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //minimum_to_decode_with_cost
   set<int> want_to_decode;
@@ -1335,7 +1493,7 @@ TEST(ErasureCodeShec, minimum_to_decode_with_cost_2_3)
   pthread_join(tid, NULL);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode_1)
@@ -1345,14 +1503,15 @@ TEST(ErasureCodeShec, encode_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1361,9 +1520,10 @@ TEST(ErasureCodeShec, encode_1)
 
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
-	    "0123"//128
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
+	    "012345"//192
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1373,7 +1533,7 @@ TEST(ErasureCodeShec, encode_1)
   EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
 
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
   decoded.clear();
   r = shec->decode(set<int>(want_to_decode, want_to_decode + 2),
@@ -1386,7 +1546,7 @@ TEST(ErasureCodeShec, encode_1)
 
   bufferlist out1, out2, usable;
   //out1 is "encoded"
-  for (unsigned int i = 0; i < encoded.size(); ++i) {
+  for (unsigned int i = 0; i < encoded.size(); i++) {
     out1.append(encoded[i]);
   }
   //out2 is "decoded"
@@ -1396,7 +1556,7 @@ TEST(ErasureCodeShec, encode_1)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode_2)
@@ -1406,14 +1566,15 @@ TEST(ErasureCodeShec, encode_2)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1422,8 +1583,9 @@ TEST(ErasureCodeShec, encode_2)
 
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1433,7 +1595,7 @@ TEST(ErasureCodeShec, encode_2)
   EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
 
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
   r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
@@ -1444,7 +1606,7 @@ TEST(ErasureCodeShec, encode_2)
 
   bufferlist out1, out2, usable;
   //out1 is "encoded"
-  for (unsigned int i = 0; i < encoded.size(); ++i)
+  for (unsigned int i = 0; i < encoded.size(); i++)
     out1.append(encoded[i]);
   //out2 is "decoded"
   shec->decode_concat(encoded, &out2);
@@ -1453,7 +1615,7 @@ TEST(ErasureCodeShec, encode_2)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode_3)
@@ -1462,21 +1624,23 @@ TEST(ErasureCodeShec, encode_3)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   bufferlist in;
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
   );
   set<int> want_to_encode;
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
   want_to_encode.insert(10);
@@ -1488,7 +1652,7 @@ TEST(ErasureCodeShec, encode_3)
   EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
 
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
   r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
@@ -1499,7 +1663,7 @@ TEST(ErasureCodeShec, encode_3)
 
   bufferlist out1, out2, usable;
   //out1 is "encoded"
-  for (unsigned int i = 0; i < encoded.size(); ++i) {
+  for (unsigned int i = 0; i < encoded.size(); i++) {
     out1.append(encoded[i]);
   }
   //out2 is "decoded"
@@ -1509,7 +1673,7 @@ TEST(ErasureCodeShec, encode_3)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode_4)
@@ -1519,14 +1683,15 @@ TEST(ErasureCodeShec, encode_4)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1535,8 +1700,9 @@ TEST(ErasureCodeShec, encode_4)
 
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count() - 1; ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count() - 1; i++) {
     want_to_encode.insert(i);
   }
   want_to_encode.insert(100);
@@ -1547,7 +1713,7 @@ TEST(ErasureCodeShec, encode_4)
   EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
 
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
   r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
@@ -1558,7 +1724,7 @@ TEST(ErasureCodeShec, encode_4)
 
   bufferlist out1, out2, usable;
   //out1 is "encoded"
-  for (unsigned int i = 0; i < encoded.size(); ++i) {
+  for (unsigned int i = 0; i < encoded.size(); i++) {
     out1.append(encoded[i]);
   }
   //out2 is "decoded"
@@ -1568,7 +1734,7 @@ TEST(ErasureCodeShec, encode_4)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode_8)
@@ -1578,14 +1744,15 @@ TEST(ErasureCodeShec, encode_8)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1593,8 +1760,9 @@ TEST(ErasureCodeShec, encode_8)
 
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1602,7 +1770,7 @@ TEST(ErasureCodeShec, encode_8)
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode_9)
@@ -1612,14 +1780,15 @@ TEST(ErasureCodeShec, encode_9)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1628,11 +1797,12 @@ TEST(ErasureCodeShec, encode_9)
 
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
-  for (int i = 0; i < 100; ++i) {
+  for (int i = 0; i < 100; i++) {
     encoded[i].append("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
   }
 
@@ -1640,7 +1810,7 @@ TEST(ErasureCodeShec, encode_9)
   EXPECT_EQ(-EINVAL, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode2_1)
@@ -1650,14 +1820,15 @@ TEST(ErasureCodeShec, encode2_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1666,9 +1837,10 @@ TEST(ErasureCodeShec, encode2_1)
 
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
-	    "0123"//128
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
+	    "012345"//192
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1678,7 +1850,7 @@ TEST(ErasureCodeShec, encode2_1)
   EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
 
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
   r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
@@ -1689,7 +1861,7 @@ TEST(ErasureCodeShec, encode2_1)
 
   bufferlist out1, out2, usable;
   //out1 is "encoded"
-  for (unsigned int i = 0; i < encoded.size(); ++i) {
+  for (unsigned int i = 0; i < encoded.size(); i++) {
     out1.append(encoded[i]);
   }
   //out2 is "decoded"
@@ -1699,7 +1871,7 @@ TEST(ErasureCodeShec, encode2_1)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, encode2_3)
@@ -1709,14 +1881,15 @@ TEST(ErasureCodeShec, encode2_3)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1725,9 +1898,10 @@ TEST(ErasureCodeShec, encode2_3)
 
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
-	    "0123"//128
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
+	    "012345"//192
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1748,7 +1922,7 @@ TEST(ErasureCodeShec, encode2_3)
   pthread_join(tid, NULL);
 
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
 
   r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
@@ -1760,7 +1934,7 @@ TEST(ErasureCodeShec, encode2_3)
 
   bufferlist out1, out2, usable;
   //out1 is "encoded"
-  for (unsigned int i = 0; i < encoded.size(); ++i) {
+  for (unsigned int i = 0; i < encoded.size(); i++) {
     out1.append(encoded[i]);
   }
   //out2 is "decoded"
@@ -1770,7 +1944,7 @@ TEST(ErasureCodeShec, encode2_3)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, decode_1)
@@ -1780,14 +1954,15 @@ TEST(ErasureCodeShec, decode_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1799,7 +1974,7 @@ TEST(ErasureCodeShec, decode_1)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1810,50 +1985,40 @@ TEST(ErasureCodeShec, decode_1)
 
   // all chunks are available
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
 
-  r = shec->decode(set<int>(want_to_decode, want_to_decode + 7), encoded,
+  r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(7u, decoded.size());
+  EXPECT_EQ(2u, decoded.size());
 
-  bufferlist usable;
-  int cmp;
-  unsigned int c_size = shec->get_chunk_size(in.length());
-  for (unsigned int i = 0; i < shec->get_data_chunk_count(); ++i) {
-    usable.clear();
-    EXPECT_EQ(c_size, decoded[i].length());
-    if ( c_size * (i+1) <= in.length() ) {
-      usable.substr_of(in, c_size * i, c_size);
-      cmp = memcmp(decoded[i].c_str(), usable.c_str(), c_size);
-    } else {
-      usable.substr_of(in, c_size * i, in.length() % c_size);
-      cmp = memcmp(decoded[i].c_str(), usable.c_str(), in.length() % c_size);
-    }
-    EXPECT_EQ(0, cmp);
-  }
+  bufferlist out, usable;
+  shec->decode_concat(encoded, &out);
+  usable.substr_of(out, 0, in.length());
+  EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
-TEST(ErasureCodeShec, decode_8)
+TEST(ErasureCodeShec, decode_2)
 {
   //init
   ErasureCodeShecTableCache tcache;
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1863,9 +2028,9 @@ TEST(ErasureCodeShec, decode_8)
   in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
+	    "012345"//192
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1876,50 +2041,40 @@ TEST(ErasureCodeShec, decode_8)
 
   // all chunks are available
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7 }; //more than k+m
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
 
-  r = shec->decode(set<int>(want_to_decode, want_to_decode + 8), encoded,
+  r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
+  EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(7u, decoded.size());
-  EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
+  EXPECT_EQ(2u, decoded.size());
 
-  bufferlist usable;
-  int cmp;
-  unsigned int c_size = shec->get_chunk_size(in.length());
-  for (unsigned int i = 0; i < shec->get_data_chunk_count(); ++i) {
-    usable.clear();
-    EXPECT_EQ(c_size, decoded[i].length());
-    if ( c_size * (i+1) <= in.length() ) {
-      usable.substr_of(in, c_size * i, c_size);
-      cmp = memcmp(decoded[i].c_str(), usable.c_str(), c_size);
-    } else {
-      usable.substr_of(in, c_size * i, in.length() % c_size);
-      cmp = memcmp(decoded[i].c_str(), usable.c_str(), in.length() % c_size);
-    }
-    EXPECT_EQ(0, cmp);
-  }
+  bufferlist out, usable;
+  shec->decode_concat(encoded, &out);
+  usable.substr_of(out, 0, in.length());
+  EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
-TEST(ErasureCodeShec, decode_9)
+TEST(ErasureCodeShec, decode_3)
 {
   //init
   ErasureCodeShecTableCache tcache;
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -1931,7 +2086,133 @@ TEST(ErasureCodeShec, decode_9)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
+    want_to_encode.insert(i);
+  }
+
+  int r = shec->encode(want_to_encode, in, &encoded);
+  EXPECT_EQ(0, r);
+  EXPECT_EQ(shec->get_chunk_count(), encoded.size());
+  EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
+
+  // all chunks are available
+  //decode
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }; //more than k+m
+  map<int, bufferlist> decoded;
+
+  r = shec->decode(set<int>(want_to_decode, want_to_decode + 11), encoded,
+		   &decoded);
+  EXPECT_TRUE(shec->matrix != NULL);
+  EXPECT_EQ(0, r);
+  EXPECT_EQ(10u, decoded.size());
+  EXPECT_EQ(shec->get_chunk_size(in.length()), decoded[0].length());
+
+  bufferlist out1, out2, usable;
+  //out1 is "encoded"
+  for (unsigned int i = 0; i < encoded.size(); i++) {
+    out1.append(encoded[i]);
+  }
+  //out2 is "decoded"
+  shec->decode_concat(encoded, &out2);
+  usable.substr_of(out2, 0, in.length());
+  EXPECT_FALSE(out1 == in);
+  EXPECT_TRUE(usable == in);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, decode_4)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //encode
+  bufferlist in;
+  set<int> want_to_encode;
+  map<int, bufferlist> encoded;
+
+  in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
+  );
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
+    want_to_encode.insert(i);
+  }
+
+  int r = shec->encode(want_to_encode, in, &encoded);
+  EXPECT_EQ(0, r);
+  EXPECT_EQ(shec->get_chunk_count(), encoded.size());
+  EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
+
+  // all chunks are available
+  //decode
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 100 };
+  map<int, bufferlist> decoded;
+
+  r = shec->decode(set<int>(want_to_decode, want_to_decode + 9), encoded,
+		   &decoded);
+  EXPECT_TRUE(shec->matrix != NULL);
+  EXPECT_EQ(0, r);
+  EXPECT_EQ(10u, decoded.size());
+  EXPECT_EQ(shec->get_chunk_size(in.length()), decoded[0].length());
+
+  bufferlist out1, out2, usable;
+  //out1 is "encoded"
+  for (unsigned int i = 0; i < encoded.size(); i++) {
+    out1.append(encoded[i]);
+  }
+  //out2 is "decoded"
+  shec->decode_concat(encoded, &out2);
+  usable.substr_of(out2, 0, in.length());
+  EXPECT_FALSE(out1 == in);
+  EXPECT_TRUE(usable == in);
+
+  delete shec;
+  delete parameters;
+}
+
+TEST(ErasureCodeShec, decode_7)
+{
+  //init
+  ErasureCodeShecTableCache tcache;
+  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
+				  tcache,
+				  ErasureCodeShec::MULTIPLE);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
+
+  //encode
+  bufferlist in;
+  set<int> want_to_encode;
+  map<int, bufferlist> encoded;
+
+  in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
+  );
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -1950,54 +2231,44 @@ TEST(ErasureCodeShec, decode_9)
   buf.append("abc");
   encoded[100] = buf;
 
-  r = shec->decode(set<int>(want_to_decode, want_to_decode + 10), encoded,
+  r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
   EXPECT_TRUE(shec->matrix != NULL);
   EXPECT_EQ(0, r);
-  EXPECT_EQ(7u, decoded.size());
+  EXPECT_EQ(2u, decoded.size());
   EXPECT_EQ(shec->get_chunk_size(in.length()), decoded[0].length());
 
-  bufferlist out1, usable;
+  bufferlist out1, out2, usable;
   //out1 is "encoded"
-  for (unsigned int i = 0; i < encoded.size(); ++i) {
+  for (unsigned int i = 0; i < encoded.size(); i++) {
     out1.append(encoded[i]);
   }
+  //out2 is "decoded"
+  shec->decode_concat(encoded, &out2);
+  usable.substr_of(out2, 0, in.length());
   EXPECT_FALSE(out1 == in);
-  //usable is "decoded"
-  int cmp;
-  unsigned int c_size = shec->get_chunk_size(in.length());
-  for (unsigned int i = 0; i < shec->get_data_chunk_count(); ++i) {
-    usable.clear();
-    EXPECT_EQ(c_size, decoded[i].length());
-    if ( c_size * (i+1) <= in.length() ) {
-      usable.substr_of(in, c_size * i, c_size);
-      cmp = memcmp(decoded[i].c_str(), usable.c_str(), c_size);
-    } else {
-      usable.substr_of(in, c_size * i, in.length() % c_size);
-      cmp = memcmp(decoded[i].c_str(), usable.c_str(), in.length() % c_size);
-    }
-    EXPECT_EQ(0, cmp);
-  }
+  EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
-TEST(ErasureCodeShec, decode_10)
+TEST(ErasureCodeShec, decode_8)
 {
   //init
   ErasureCodeShecTableCache tcache;
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -2009,108 +2280,7 @@ TEST(ErasureCodeShec, decode_10)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
-    want_to_encode.insert(i);
-  }
-
-  int r = shec->encode(want_to_encode, in, &encoded);
-  EXPECT_EQ(0, r);
-  EXPECT_EQ(shec->get_chunk_count(), encoded.size());
-  EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
-
-  //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 }; //more than k+m
-  map<int, bufferlist> decoded, inchunks;
-
-  for ( unsigned int i = 0; i < 3; ++i) {
-    inchunks.insert(make_pair(i, encoded[i]));
-  }
-
-  r = shec->decode(set<int>(want_to_decode, want_to_decode + 7), inchunks,
-		   &decoded);
-  EXPECT_EQ(-1, r);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, decode_11)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //encode
-  bufferlist in;
-  set<int> want_to_encode;
-  map<int, bufferlist> encoded;
-
-  in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
-	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
-	    "ABCD"//128
-  );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
-    want_to_encode.insert(i);
-  }
-
-  int r = shec->encode(want_to_encode, in, &encoded);
-  EXPECT_EQ(0, r);
-  EXPECT_EQ(shec->get_chunk_count(), encoded.size());
-  EXPECT_EQ(shec->get_chunk_size(in.length()), encoded[0].length());
-
-  //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4 };
-  map<int, bufferlist> decoded, inchunks;
-
-  for ( unsigned int i = 4; i < 7; ++i) {
-    inchunks.insert(make_pair(i, encoded[i]));
-  }
-
-  r = shec->decode(set<int>(want_to_decode, want_to_decode + 5), inchunks,
-		   &decoded);
-  EXPECT_EQ(-1, r);
-
-  delete shec;
-  delete profile;
-}
-
-TEST(ErasureCodeShec, decode_12)
-{
-  //init
-  ErasureCodeShecTableCache tcache;
-  ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
-				  tcache,
-				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
-
-  //encode
-  bufferlist in;
-  set<int> want_to_encode;
-  map<int, bufferlist> encoded;
-
-  in.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//length = 62
-	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//124
-	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
-	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
-  );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -2121,32 +2291,33 @@ TEST(ErasureCodeShec, decode_12)
 
   // all chunks are available
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
 
   //decoded = NULL
-  r = shec->decode(set<int>(want_to_decode, want_to_decode + 7), encoded,
+  r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   NULL);
   EXPECT_NE(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
-TEST(ErasureCodeShec, decode_13)
+TEST(ErasureCodeShec, decode_9)
 {
   //init
   ErasureCodeShecTableCache tcache;
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -2158,7 +2329,7 @@ TEST(ErasureCodeShec, decode_13)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -2169,22 +2340,22 @@ TEST(ErasureCodeShec, decode_13)
 
   // all chunks are available
   //decode
-  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6 };
+  int want_to_decode[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
   map<int, bufferlist> decoded;
 
   //extra data
   bufferlist buf;
   buf.append("a");
-  for (int i = 0; i < 100; ++i) {
+  for (int i = 0; i < 100; i++) {
     decoded[i] = buf;
   }
 
-  r = shec->decode(set<int>(want_to_decode, want_to_decode + 7), encoded,
+  r = shec->decode(set<int>(want_to_decode, want_to_decode + 2), encoded,
 		   &decoded);
   EXPECT_NE(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, decode2_1)
@@ -2194,14 +2365,15 @@ TEST(ErasureCodeShec, decode2_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -2213,7 +2385,7 @@ TEST(ErasureCodeShec, decode2_1)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -2240,7 +2412,7 @@ TEST(ErasureCodeShec, decode2_1)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, decode2_3)
@@ -2250,14 +2422,15 @@ TEST(ErasureCodeShec, decode2_3)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -2269,7 +2442,7 @@ TEST(ErasureCodeShec, decode2_3)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -2307,7 +2480,7 @@ TEST(ErasureCodeShec, decode2_3)
   EXPECT_TRUE(usable == in);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, decode2_4)
@@ -2317,14 +2490,15 @@ TEST(ErasureCodeShec, decode2_4)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //encode
   bufferlist in;
@@ -2336,7 +2510,7 @@ TEST(ErasureCodeShec, decode2_4)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//186
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -2359,7 +2533,7 @@ TEST(ErasureCodeShec, decode2_4)
   EXPECT_EQ(-1, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, create_ruleset_1_2)
@@ -2395,14 +2569,15 @@ TEST(ErasureCodeShec, create_ruleset_1_2)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //create_ruleset
   stringstream ss;
@@ -2416,7 +2591,7 @@ TEST(ErasureCodeShec, create_ruleset_1_2)
   EXPECT_EQ(-EEXIST, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
   delete crush;
 }
 
@@ -2453,21 +2628,22 @@ TEST(ErasureCodeShec, create_ruleset_4)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //create_ruleset
   int r = shec->create_ruleset("myrule", *crush, NULL);	//ss = NULL
   EXPECT_EQ(0, r);
 
   delete shec;
-  delete profile;
+  delete parameters;
   delete crush;
 }
 
@@ -2504,14 +2680,15 @@ TEST(ErasureCodeShec, create_ruleset2_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //create_ruleset
   stringstream ss;
@@ -2521,7 +2698,7 @@ TEST(ErasureCodeShec, create_ruleset2_1)
   EXPECT_STREQ("myrule", crush->rule_name_map[0].c_str());
 
   delete shec;
-  delete profile;
+  delete parameters;
   delete crush;
 }
 
@@ -2563,14 +2740,15 @@ TEST(ErasureCodeShec, create_ruleset2_3)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //create_ruleset
   stringstream ss;
@@ -2590,7 +2768,7 @@ TEST(ErasureCodeShec, create_ruleset2_3)
   pthread_join(tid, NULL);
 
   delete shec;
-  delete profile;
+  delete parameters;
   delete crush;
 }
 
@@ -2601,20 +2779,21 @@ TEST(ErasureCodeShec, get_chunk_count_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //get_chunk_count
-  EXPECT_EQ(7u, shec->get_chunk_count());
+  EXPECT_EQ(10u, shec->get_chunk_count());
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, get_data_chunk_count_1)
@@ -2624,20 +2803,21 @@ TEST(ErasureCodeShec, get_data_chunk_count_1)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  shec->init(*parameters);
 
   //get_data_chunk_count
-  EXPECT_EQ(4u, shec->get_data_chunk_count());
+  EXPECT_EQ(6u, shec->get_data_chunk_count());
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 TEST(ErasureCodeShec, get_chunk_size_1_2)
@@ -2647,23 +2827,24 @@ TEST(ErasureCodeShec, get_chunk_size_1_2)
   ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				  tcache,
 				  ErasureCodeShec::MULTIPLE);
-  ErasureCodeProfile *profile = new ErasureCodeProfile();
-  (*profile)["plugin"] = "shec";
-  (*profile)["technique"] = "";
-  (*profile)["ruleset-failure-domain"] = "osd";
-  (*profile)["k"] = "4";
-  (*profile)["m"] = "3";
-  (*profile)["c"] = "2";
-  (*profile)["w"] = "8";
-  shec->init(*profile, &cerr);
+  map < std::string, std::string > *parameters = new map<std::string,
+							 std::string>();
+  (*parameters)["plugin"] = "shec";
+  (*parameters)["technique"] = "";
+  (*parameters)["ruleset-failure-domain"] = "osd";
+  (*parameters)["k"] = "6";
+  (*parameters)["m"] = "4";
+  (*parameters)["c"] = "3";
+  (*parameters)["w"] = "8";
+  shec->init(*parameters);
 
-  //when there is no padding(128=k*w*4)
-  EXPECT_EQ(32u, shec->get_chunk_size(128));
-  //when there is padding(126=k*w*4-2)
-  EXPECT_EQ(32u, shec->get_chunk_size(126));
+  //when there is no padding(192=k*w*4)
+  EXPECT_EQ(32u, shec->get_chunk_size(192));
+  //when there is padding(190=k*w*4-2)
+  EXPECT_EQ(32u, shec->get_chunk_size(190));
 
   delete shec;
-  delete profile;
+  delete parameters;
 }
 
 int main(int argc, char **argv)
@@ -2673,8 +2854,6 @@ int main(int argc, char **argv)
 
   global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
-
-  g_conf->set_val("erasure_code_dir", ".libs", false, false);
 
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
@@ -2766,7 +2945,7 @@ void* thread3(void* pParam)
   while (g_flag == 1) {
     sprintf(name, "myrule%d", i);
     shec->create_ruleset(name, *crush, &ss);
-    ++i;
+    i++;
   }
   printf("*** thread loop end ***\n");
 
@@ -2784,7 +2963,7 @@ void* thread4(void* pParam)
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//248
   );
   set<int> want_to_encode;
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
 
@@ -2813,7 +2992,7 @@ void* thread5(void* pParam)
 	  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"//310
   );
   set<int> want_to_encode;
-  for (unsigned int i = 0; i < shec->get_chunk_count(); ++i) {
+  for (unsigned int i = 0; i < shec->get_chunk_count(); i++) {
     want_to_encode.insert(i);
   }
   map<int, bufferlist> encoded;

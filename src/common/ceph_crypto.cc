@@ -36,7 +36,7 @@ ceph::crypto::HMACSHA1::~HMACSHA1()
 {
 }
 
-#elif defined(USE_NSS)
+#elif USE_NSS
 
 // for SECMOD_RestartModules()
 #include <secmod.h>

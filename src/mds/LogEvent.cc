@@ -15,7 +15,7 @@
 #include "common/config.h"
 #include "LogEvent.h"
 
-#include "MDSRank.h"
+#include "MDS.h"
 
 // events i know of
 #include "events/ESubtreeMap.h"

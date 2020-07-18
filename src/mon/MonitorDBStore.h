@@ -20,23 +20,18 @@
 #include <string>
 #include <boost/scoped_ptr.hpp>
 #include <sstream>
-#include <fstream>
-#include "kv/KeyValueDB.h"
+#include "os/KeyValueDB.h"
 
 #include "include/assert.h"
 #include "common/Formatter.h"
 #include "common/Finisher.h"
 #include "common/errno.h"
-#include "common/debug.h"
 
 class MonitorDBStore
 {
   boost::scoped_ptr<KeyValueDB> db;
   bool do_dump;
-  int dump_fd_binary;
-  std::ofstream dump_fd_json;
-  JSONFormatter dump_fmt;
-  
+  int dump_fd;
 
   Finisher io_work;
 
@@ -192,7 +187,7 @@ class MonitorDBStore
       return (size() == 0);
     }
 
-    size_t size() const {
+    bool size() {
       return ops.size();
     }
     uint64_t get_keys() const {
@@ -260,15 +255,9 @@ class MonitorDBStore
     KeyValueDB::Transaction dbt = db->get_transaction();
 
     if (do_dump) {
-      if (!g_conf->mon_debug_dump_json) {
-        bufferlist bl;
-        t->encode(bl);
-        bl.write_fd(dump_fd_binary);
-      } else {
-        t->dump(&dump_fmt, true);
-        dump_fmt.flush(dump_fd_json);
-        dump_fd_json.flush();
-      }
+      bufferlist bl;
+      t->encode(bl);
+      bl.write_fd(dump_fd);
     }
 
     list<pair<string, pair<string,string> > > compact;
@@ -586,10 +575,7 @@ class MonitorDBStore
   }
 
   int open(ostream &out) {
-    if (g_conf->mon_keyvaluedb == "rocksdb")
-      db->init(g_conf->mon_rocksdb_options);
-    else
-      db->init();
+    db->init();
     int r = db->open(out);
     if (r < 0)
       return r;
@@ -599,10 +585,7 @@ class MonitorDBStore
   }
 
   int create_and_open(ostream &out) {
-    if (g_conf->mon_keyvaluedb == "rocksdb")
-      db->init(g_conf->mon_rocksdb_options);
-    else
-      db->init();
+    db->init();
     int r = db->create_and_open(out);
     if (r < 0)
       return r;
@@ -632,8 +615,7 @@ class MonitorDBStore
   MonitorDBStore(const string& path)
     : db(0),
       do_dump(false),
-      dump_fd_binary(-1),
-      dump_fmt(true),
+      dump_fd(-1),
       io_work(g_ceph_context, "monstore"),
       is_open(false) {
     string::const_reverse_iterator rit;
@@ -658,35 +640,21 @@ class MonitorDBStore
     db.reset(db_ptr);
 
     if (g_conf->mon_debug_dump_transactions) {
-      if (!g_conf->mon_debug_dump_json) {
-        dump_fd_binary = ::open(
-          g_conf->mon_debug_dump_location.c_str(),
-          O_CREAT|O_APPEND|O_WRONLY, 0644);
-        if (!dump_fd_binary) {
-          dump_fd_binary = -errno;
-          derr << "Could not open log file, got "
-               << cpp_strerror(dump_fd_binary) << dendl;
-        }
-      } else {
-        dump_fmt.reset();
-        dump_fmt.open_array_section("dump");
-        dump_fd_json.open(g_conf->mon_debug_dump_location.c_str());
-      }
       do_dump = true;
+      dump_fd = ::open(
+	g_conf->mon_debug_dump_location.c_str(),
+	O_CREAT|O_APPEND|O_WRONLY, 0644);
+      if (!dump_fd) {
+	dump_fd = -errno;
+	derr << "Could not open log file, got "
+	     << cpp_strerror(dump_fd) << dendl;
+      }
     }
   }
   ~MonitorDBStore() {
     assert(!is_open);
-    if (do_dump) {
-      if (!g_conf->mon_debug_dump_json) {
-        ::close(dump_fd_binary);
-      } else {
-        dump_fmt.close_section();
-        dump_fmt.flush(dump_fd_json);
-        dump_fd_json.flush();
-        dump_fd_json.close();
-      }
-    }
+    if (do_dump)
+      ::close(dump_fd);
   }
 
 };

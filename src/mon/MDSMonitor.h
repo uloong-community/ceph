@@ -51,17 +51,18 @@ class MDSMonitor : public PaxosService {
 
   class C_Updated : public Context {
     MDSMonitor *mm;
-    MonOpRequestRef op;
+    MMDSBeacon *m;
   public:
-    C_Updated(MDSMonitor *a, MonOpRequestRef c) :
-      mm(a), op(c) {}
+    C_Updated(MDSMonitor *a, MMDSBeacon *c) :
+      mm(a), m(c) {}
     void finish(int r) {
       if (r >= 0)
-	mm->_updated(op);   // success
+	mm->_updated(m);   // success
       else if (r == -ECANCELED) {
-	mm->mon->no_reply(op);
+	mm->mon->no_reply(m);
+	m->put();
       } else {
-	mm->dispatch(op);        // try again
+	mm->dispatch((PaxosServiceMessage*)m);        // try again
       }
     }
   };
@@ -73,7 +74,6 @@ class MDSMonitor : public PaxosService {
   // service methods
   void create_initial();
   void update_from_paxos(bool *need_bootstrap);
-  void init();
   void create_pending(); 
   void encode_pending(MonitorDBStore::TransactionRef t);
   // we don't require full versions; don't encode any.
@@ -81,35 +81,35 @@ class MDSMonitor : public PaxosService {
 
   void update_logger();
 
-  void _updated(MonOpRequestRef op);
+  void _updated(MMDSBeacon *m);
  
-  bool preprocess_query(MonOpRequestRef op);  // true if processed.
-  bool prepare_update(MonOpRequestRef op);
+  bool preprocess_query(PaxosServiceMessage *m);  // true if processed.
+  bool prepare_update(PaxosServiceMessage *m);
   bool should_propose(double& delay);
 
   void on_active();
 
   void _note_beacon(class MMDSBeacon *m);
-  bool preprocess_beacon(MonOpRequestRef op);
-  bool prepare_beacon(MonOpRequestRef op);
+  bool preprocess_beacon(class MMDSBeacon *m);
+  bool prepare_beacon(class MMDSBeacon *m);
 
-  bool preprocess_offload_targets(MonOpRequestRef op);
-  bool prepare_offload_targets(MonOpRequestRef op);
+  bool preprocess_offload_targets(MMDSLoadTargets *m);
+  bool prepare_offload_targets(MMDSLoadTargets *m);
 
   void get_health(list<pair<health_status_t,string> >& summary,
 		  list<pair<health_status_t,string> > *detail) const;
   int fail_mds(std::ostream &ss, const std::string &arg);
   void fail_mds_gid(mds_gid_t gid);
 
-  bool preprocess_command(MonOpRequestRef op);
-  bool prepare_command(MonOpRequestRef op);
+  bool preprocess_command(MMonCommand *m);
+  bool prepare_command(MMonCommand *m);
   int management_command(
-      MonOpRequestRef op,
+      MMonCommand *m,
       std::string const &prefix,
       map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss);
   int filesystem_command(
-      MonOpRequestRef op,
+      MMonCommand *m,
       std::string const &prefix,
       map<string, cmd_vartype> &cmdmap,
       std::stringstream &ss);
@@ -132,25 +132,16 @@ public:
   void tick();     // check state, take actions
 
   void dump_info(Formatter *f);
-  int dump_metadata(const string& who, Formatter *f, ostream& err);
-  int print_nodes(Formatter *f);
 
   void check_subs();
   void check_sub(Subscription *sub);
 
 private:
-  void update_metadata(mds_gid_t gid, const Metadata& metadata);
-  void remove_from_metadata(MonitorDBStore::TransactionRef t);
-  int load_metadata(map<mds_gid_t, Metadata>& m);
-
   // MDS daemon GID to latest health state from that GID
   std::map<uint64_t, MDSHealth> pending_daemon_health;
   std::set<uint64_t> pending_daemon_health_rm;
 
-  map<mds_gid_t, Metadata> pending_metadata;
-
   int _check_pool(const int64_t pool_id, std::stringstream *ss) const;
-  mds_gid_t gid_from_arg(const std::string& arg, std::ostream& err);
 };
 
 #endif

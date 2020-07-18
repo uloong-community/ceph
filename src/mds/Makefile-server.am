@@ -22,10 +22,8 @@ noinst_HEADERS += \
 	mds/MDBalancer.h \
 	mds/MDCache.h \
 	mds/RecoveryQueue.h \
-	mds/StrayManager.h \
 	mds/MDLog.h \
-	mds/MDSRank.h \
-	mds/MDSDaemon.h \
+	mds/MDS.h \
 	mds/Beacon.h \
 	mds/MDSContext.h \
 	mds/MDSAuthCaps.h \
@@ -36,8 +34,6 @@ noinst_HEADERS += \
 	mds/Mutation.h \
 	mds/Migrator.h \
 	mds/ScatterLock.h \
-	mds/ScrubStack.h \
-	mds/ScrubHeader.h \
 	mds/Server.h \
 	mds/SessionMap.h \
 	mds/SimpleLock.h \

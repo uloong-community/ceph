@@ -41,7 +41,7 @@ public:
   void dump(Formatter *f) const;
   static void generate_test_instances(list<ESubtreeMap*>& ls);
 
-  void replay(MDSRank *mds);
+  void replay(MDS *mds);
 };
 
 #endif

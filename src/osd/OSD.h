@@ -54,7 +54,6 @@ using namespace std;
 #include "common/sharedptr_registry.hpp"
 #include "common/PrioritizedQueue.h"
 #include "messages/MOSDOp.h"
-#include "include/Spinlock.h"
 
 #define CEPH_OSD_PROTOCOL    10 /* cluster internal */
 
@@ -67,25 +66,21 @@ enum {
   l_osd_op_outb,
   l_osd_op_lat,
   l_osd_op_process_lat,
-  l_osd_op_prepare_lat,
   l_osd_op_r,
   l_osd_op_r_outb,
   l_osd_op_r_lat,
   l_osd_op_r_process_lat,
-  l_osd_op_r_prepare_lat,
   l_osd_op_w,
   l_osd_op_w_inb,
   l_osd_op_w_rlat,
   l_osd_op_w_lat,
   l_osd_op_w_process_lat,
-  l_osd_op_w_prepare_lat,
   l_osd_op_rw,
   l_osd_op_rw_inb,
   l_osd_op_rw_outb,
   l_osd_op_rw_rlat,
   l_osd_op_rw_lat,
   l_osd_op_rw_process_lat,
-  l_osd_op_rw_prepare_lat,
 
   l_osd_sop,
   l_osd_sop_inb,
@@ -110,10 +105,6 @@ enum {
 
   l_osd_loadavg,
   l_osd_buf,
-  l_osd_history_alloc_bytes,
-  l_osd_history_alloc_num,
-  l_osd_cached_crc,
-  l_osd_cached_crc_adjusted,
 
   l_osd_pg,
   l_osd_pg_primary,
@@ -144,7 +135,6 @@ enum {
   l_osd_tier_clean,
   l_osd_tier_delay,
   l_osd_tier_proxy_read,
-  l_osd_tier_proxy_write,
 
   l_osd_agent_wake,
   l_osd_agent_skip,
@@ -153,11 +143,6 @@ enum {
 
   l_osd_object_ctx_cache_hit,
   l_osd_object_ctx_cache_total,
-
-  l_osd_op_cache_hit,
-  l_osd_tier_flush_lat,
-  l_osd_tier_promote_lat,
-  l_osd_tier_r_lat,
 
   l_osd_last,
 };
@@ -238,8 +223,22 @@ public:
   const PGRef old_pg_state;
   DeletingState(const pair<spg_t, PGRef> &in) :
     lock("DeletingState::lock"), status(QUEUED), stop_deleting(false),
-    pgid(in.first), old_pg_state(in.second) {
+    pgid(in.first), old_pg_state(in.second) {}
+
+  /// transition status to clearing
+  bool start_clearing() {
+    Mutex::Locker l(lock);
+    assert(
+      status == QUEUED ||
+      status == DELETED_DIR);
+    if (stop_deleting) {
+      status = CANCELED;
+      cond.Signal();
+      return false;
     }
+    status = CLEARING_DIR;
+    return true;
+  } ///< @return false if we should cancel deletion
 
   /// transition status to CLEARING_WAITING
   bool pause_clearing() {
@@ -253,22 +252,6 @@ public:
     status = CLEARING_WAITING;
     return true;
   } ///< @return false if we should cancel deletion
-
-  /// start or resume the clearing - transition the status to CLEARING_DIR
-  bool start_or_resume_clearing() {
-    Mutex::Locker l(lock);
-    assert(
-      status == QUEUED ||
-      status == DELETED_DIR ||
-      status == CLEARING_WAITING);
-    if (stop_deleting) {
-      status = CANCELED;
-      cond.Signal();
-      return false;
-    }
-    status = CLEARING_DIR;
-    return true;
-  } ///< @return false if we should cancel the deletion
 
   /// transition status to CLEARING_DIR
   bool resume_clearing() {
@@ -324,81 +307,11 @@ public:
 typedef ceph::shared_ptr<DeletingState> DeletingStateRef;
 
 class OSD;
-
-struct PGScrub {
-  epoch_t epoch_queued;
-  PGScrub(epoch_t e) : epoch_queued(e) {}
-  ostream &operator<<(ostream &rhs) {
-    return rhs << "PGScrub";
-  }
-};
-
-struct PGSnapTrim {
-  epoch_t epoch_queued;
-  PGSnapTrim(epoch_t e) : epoch_queued(e) {}
-  ostream &operator<<(ostream &rhs) {
-    return rhs << "PGSnapTrim";
-  }
-};
-
-class PGQueueable {
-  typedef boost::variant<
-    OpRequestRef,
-    PGSnapTrim,
-    PGScrub
-    > QVariant;
-  QVariant qvariant;
-  int cost; 
-  unsigned priority;
-  utime_t start_time;
-  entity_inst_t owner;
-  struct RunVis : public boost::static_visitor<> {
-    OSD *osd;
-    PGRef &pg;
-    ThreadPool::TPHandle &handle;
-    RunVis(OSD *osd, PGRef &pg, ThreadPool::TPHandle &handle)
-      : osd(osd), pg(pg), handle(handle) {}
-    void operator()(OpRequestRef &op);
-    void operator()(PGSnapTrim &op);
-    void operator()(PGScrub &op);
-  };
-public:
-  PGQueueable(OpRequestRef op)
-    : qvariant(op), cost(op->get_req()->get_cost()),
-      priority(op->get_req()->get_priority()),
-      start_time(op->get_req()->get_recv_stamp()),
-      owner(op->get_req()->get_source_inst())
-    {}
-  PGQueueable(
-    const PGSnapTrim &op, int cost, unsigned priority, utime_t start_time,
-    const entity_inst_t &owner)
-    : qvariant(op), cost(cost), priority(priority), start_time(start_time),
-      owner(owner) {}
-  PGQueueable(
-    const PGScrub &op, int cost, unsigned priority, utime_t start_time,
-    const entity_inst_t &owner)
-    : qvariant(op), cost(cost), priority(priority), start_time(start_time),
-      owner(owner) {}
-  boost::optional<OpRequestRef> maybe_get_op() {
-    OpRequestRef *op = boost::get<OpRequestRef>(&qvariant);
-    return op ? *op : boost::optional<OpRequestRef>();
-  }
-  void run(OSD *osd, PGRef &pg, ThreadPool::TPHandle &handle) {
-    RunVis v(osd, pg, handle);
-    boost::apply_visitor(v, qvariant);
-  }
-  unsigned get_priority() const { return priority; }
-  int get_cost() const { return cost; }
-  utime_t get_start_time() const { return start_time; }
-  entity_inst_t get_owner() const { return owner; }
-};
-
 class OSDService {
 public:
   OSD *osd;
   CephContext *cct;
   SharedPtrRegistry<spg_t, ObjectStore::Sequencer> osr_registry;
-  ceph::shared_ptr<ObjectStore::Sequencer> meta_osr;
   SharedPtrRegistry<spg_t, DeletingState> deleting_pgs;
   const int whoami;
   ObjectStore *&store;
@@ -412,9 +325,12 @@ public:
   PerfCounters *&logger;
   PerfCounters *&recoverystate_perf;
   MonClient   *&monc;
-  ShardedThreadPool::ShardedWQ < pair <PGRef, PGQueueable> > &op_wq;
+  ShardedThreadPool::ShardedWQ < pair <PGRef, OpRequestRef> > &op_wq;
   ThreadPool::BatchWorkQueue<PG> &peering_wq;
   ThreadPool::WorkQueue<PG> &recovery_wq;
+  ThreadPool::WorkQueue<PG> &snap_trim_wq;
+  ThreadPool::WorkQueue<PG> &scrub_wq;
+  ThreadPool::WorkQueue<MOSDRepScrub> &rep_scrub_wq;
   GenContextWQ recovery_gen_wq;
   GenContextWQ op_gen_wq;
   ClassHandler  *&class_handler;
@@ -598,19 +514,15 @@ public:
     /// the hard upper bound of scrub time
     utime_t deadline;
     ScrubJob() {}
-    explicit ScrubJob(const spg_t& pg, const utime_t& timestamp,
-		      double pool_scrub_min_interval = 0,
-		      double pool_scrub_max_interval = 0, bool must = true);
+    explicit ScrubJob(const spg_t& pg, const utime_t& timestamp, bool must = true);
     /// order the jobs by sched_time
     bool operator<(const ScrubJob& rhs) const;
   };
   set<ScrubJob> sched_scrub_pg;
 
   /// @returns the scrub_reg_stamp used for unregister the scrub job
-  utime_t reg_pg_scrub(spg_t pgid, utime_t t, double pool_scrub_min_interval,
-		       double pool_scrub_max_interval, bool must) {
-    ScrubJob scrub(pgid, t, pool_scrub_min_interval, pool_scrub_max_interval,
-		   must);
+  utime_t reg_pg_scrub(spg_t pgid, utime_t t, bool must) {
+    ScrubJob scrub(pgid, t, must);
     Mutex::Locker l(sched_scrub_lock);
     sched_scrub_pg.insert(scrub);
     return scrub.sched_time;
@@ -643,7 +555,6 @@ public:
     return true;
   }
 
-  bool can_inc_scrubs_pending();
   bool inc_scrubs_pending();
   void inc_scrubs_active(bool reserved);
   void dec_scrubs_pending();
@@ -661,8 +572,7 @@ public:
   set<PGRef>::iterator agent_queue_pos;
   bool agent_valid_iterator;
   int agent_ops;
-  int flush_mode_high_count; //once have one pg with FLUSH_MODE_HIGH then flush objects with high speed
-  set<hobject_t, hobject_t::BitwiseComparator> agent_oids;
+  set<hobject_t> agent_oids;
   bool agent_active;
   struct AgentThread : public Thread {
     OSDService *osd;
@@ -723,20 +633,6 @@ public:
     _dequeue(pg, old_priority);
   }
 
-  /// note start of an async (evict) op
-  void agent_start_evict_op() {
-    Mutex::Locker l(agent_lock);
-    ++agent_ops;
-  }
-
-  /// note finish or cancellation of an async (evict) op
-  void agent_finish_evict_op() {
-    Mutex::Locker l(agent_lock);
-    assert(agent_ops > 0);
-    --agent_ops;
-    agent_cond.Signal();
-  }
-
   /// note start of an async (flush) op
   void agent_start_op(const hobject_t& oid) {
     Mutex::Locker l(agent_lock);
@@ -765,16 +661,6 @@ public:
   int agent_get_num_ops() {
     Mutex::Locker l(agent_lock);
     return agent_ops;
-  }
-
-  void agent_inc_high_count() {
-    Mutex::Locker l(agent_lock);
-    flush_mode_high_count ++;
-  }
-
-  void agent_dec_high_count() {
-    Mutex::Locker l(agent_lock);
-    flush_mode_high_count --;
   }
 
 
@@ -814,40 +700,22 @@ public:
   AsyncReserver<spg_t> remote_reserver;
 
   // -- pg_temp --
-private:
   Mutex pg_temp_lock;
   map<pg_t, vector<int> > pg_temp_wanted;
-  map<pg_t, vector<int> > pg_temp_pending;
-  void _sent_pg_temp();
-public:
   void queue_want_pg_temp(pg_t pgid, vector<int>& want);
-  void remove_want_pg_temp(pg_t pgid);
-  void requeue_pg_temp();
+  void remove_want_pg_temp(pg_t pgid) {
+    Mutex::Locker l(pg_temp_lock);
+    pg_temp_wanted.erase(pgid);
+  }
   void send_pg_temp();
 
   void queue_for_peering(PG *pg);
   bool queue_for_recovery(PG *pg);
-  void queue_for_snap_trim(PG *pg) {
-    op_wq.queue(
-      make_pair(
-	pg,
-	PGQueueable(
-	  PGSnapTrim(pg->get_osdmap()->get_epoch()),
-	  cct->_conf->osd_snap_trim_cost,
-	  cct->_conf->osd_snap_trim_priority,
-	  ceph_clock_now(cct),
-	  entity_inst_t())));
+  bool queue_for_snap_trim(PG *pg) {
+    return snap_trim_wq.queue(pg);
   }
-  void queue_for_scrub(PG *pg) {
-    op_wq.queue(
-      make_pair(
-	pg,
-	PGQueueable(
-	  PGScrub(pg->get_osdmap()->get_epoch()),
-	  cct->_conf->osd_scrub_cost,
-	  cct->_conf->osd_scrub_priority,
-	  ceph_clock_now(cct),
-	  entity_inst_t())));
+  bool queue_for_scrub(PG *pg) {
+    return scrub_wq.queue(pg);
   }
 
   // osd map cache (past osd maps)
@@ -896,7 +764,6 @@ public:
   void pg_stat_queue_dequeue(PG *pg);
 
   void init();
-  void final_init();  
   void start_shutdown();
   void shutdown();
 
@@ -984,19 +851,14 @@ public:
   enum {
     NOT_STOPPING,
     PREPARING_TO_STOP,
-    STOPPING };
-  atomic_t state;
-  int get_state() {
-    return state.read();
-  }
-  void set_state(int s) {
-    state.set(s);
-  }
+    STOPPING } state;
   bool is_stopping() {
-    return get_state() == STOPPING;
+    Mutex::Locker l(is_stopping_lock);
+    return state == STOPPING;
   }
   bool is_preparing_to_stop() {
-    return get_state() == PREPARING_TO_STOP;
+    Mutex::Locker l(is_stopping_lock);
+    return state == PREPARING_TO_STOP;
   }
   bool prepare_to_stop();
   void got_stop_ack();
@@ -1068,12 +930,6 @@ protected:
   Mutex osd_lock;			// global lock
   SafeTimer tick_timer;    // safe timer (osd_lock)
 
-  // Tick timer for those stuff that do not need osd_lock
-  Mutex tick_timer_lock;
-  SafeTimer tick_timer_without_osd_lock;
-
-  static const double OSD_TICK_INTERVAL; // tick interval for tick_timer and tick_timer_without_osd_lock
-
   AuthAuthorizeHandlerRegistry *authorize_handler_cluster_registry;
   AuthAuthorizeHandlerRegistry *authorize_handler_service_registry;
 
@@ -1100,22 +956,12 @@ protected:
     }
   };
 
-  class C_Tick_WithoutOSDLock : public Context {
-    OSD *osd;
-  public:
-    C_Tick_WithoutOSDLock(OSD *o) : osd(o) {}
-    void finish(int r) {
-      osd->tick_without_osd_lock();
-    }
-  };
-
   Cond dispatch_cond;
   int dispatch_running;
 
   void create_logger();
   void create_recoverystate_perf();
   void tick();
-  void tick_without_osd_lock();
   void _dispatch(Message *m);
   void dispatch_op(OpRequestRef op);
   bool dispatch_op_fast(OpRequestRef& op, OSDMapRef& osdmap);
@@ -1131,46 +977,44 @@ public:
   ClassHandler  *class_handler;
   int get_nodeid() { return whoami; }
   
-  static ghobject_t get_osdmap_pobject_name(epoch_t epoch) {
+  static hobject_t get_osdmap_pobject_name(epoch_t epoch) { 
     char foo[20];
     snprintf(foo, sizeof(foo), "osdmap.%d", epoch);
-    return ghobject_t(hobject_t(sobject_t(object_t(foo), 0)));
+    return hobject_t(sobject_t(object_t(foo), 0)); 
   }
-  static ghobject_t get_inc_osdmap_pobject_name(epoch_t epoch) {
+  static hobject_t get_inc_osdmap_pobject_name(epoch_t epoch) { 
     char foo[20];
     snprintf(foo, sizeof(foo), "inc_osdmap.%d", epoch);
-    return ghobject_t(hobject_t(sobject_t(object_t(foo), 0)));
+    return hobject_t(sobject_t(object_t(foo), 0)); 
   }
 
-  static ghobject_t make_snapmapper_oid() {
-    return ghobject_t(hobject_t(
+  static hobject_t make_snapmapper_oid() {
+    return hobject_t(
       sobject_t(
 	object_t("snapmapper"),
-	0)));
+	0));
   }
 
-  static ghobject_t make_pg_log_oid(spg_t pg) {
+  static hobject_t make_pg_log_oid(spg_t pg) {
     stringstream ss;
     ss << "pglog_" << pg;
     string s;
     getline(ss, s);
-    return ghobject_t(hobject_t(sobject_t(object_t(s.c_str()), 0)));
+    return hobject_t(sobject_t(object_t(s.c_str()), 0));
   }
   
-  static ghobject_t make_pg_biginfo_oid(spg_t pg) {
+  static hobject_t make_pg_biginfo_oid(spg_t pg) {
     stringstream ss;
     ss << "pginfo_" << pg;
     string s;
     getline(ss, s);
-    return ghobject_t(hobject_t(sobject_t(object_t(s.c_str()), 0)));
+    return hobject_t(sobject_t(object_t(s.c_str()), 0));
   }
-  static ghobject_t make_infos_oid() {
+  static hobject_t make_infos_oid() {
     hobject_t oid(sobject_t("infos", CEPH_NOSNAP));
-    return ghobject_t(oid);
+    return oid;
   }
-  static void recursive_remove_collection(ObjectStore *store,
-					  spg_t pgid,
-					  coll_t tmp);
+  static void recursive_remove_collection(ObjectStore *store, coll_t tmp);
 
   /**
    * get_osd_initial_compat_set()
@@ -1200,25 +1044,19 @@ private:
   void write_superblock(ObjectStore::Transaction& t);
   int read_superblock();
 
-  void clear_temp_objects();
-
   CompatSet osd_compat;
 
   // -- state --
 public:
-  typedef enum {
-    STATE_INITIALIZING = 1,
-    STATE_PREBOOT,
-    STATE_BOOTING,
-    STATE_ACTIVE,
-    STATE_STOPPING,
-    STATE_WAITING_FOR_HEALTHY
-  } osd_state_t;
+  static const int STATE_INITIALIZING = 1;
+  static const int STATE_BOOTING = 2;
+  static const int STATE_ACTIVE = 3;
+  static const int STATE_STOPPING = 4;
+  static const int STATE_WAITING_FOR_HEALTHY = 5;
 
   static const char *get_state_name(int s) {
     switch (s) {
     case STATE_INITIALIZING: return "initializing";
-    case STATE_PREBOOT: return "preboot";
     case STATE_BOOTING: return "booting";
     case STATE_ACTIVE: return "active";
     case STATE_STOPPING: return "stopping";
@@ -1239,9 +1077,6 @@ public:
   }
   bool is_initializing() {
     return get_state() == STATE_INITIALIZING;
-  }
-  bool is_preboot() {
-    return get_state() == STATE_PREBOOT;
   }
   bool is_booting() {
     return get_state() == STATE_BOOTING;
@@ -1313,16 +1148,17 @@ public:
     OSDMapRef osdmap;  /// Map as of which waiting_for_pg is current
     map<spg_t, list<OpRequestRef> > waiting_for_pg;
 
-    Spinlock sent_epoch_lock;
+    Mutex sent_epoch_lock;
     epoch_t last_sent_epoch;
-    Spinlock received_map_lock;
+    Mutex received_map_lock;
     epoch_t received_map_epoch; // largest epoch seen in MOSDMap from here
 
     Session(CephContext *cct) :
       RefCountedObject(cct),
       auid(-1), con(0),
-      session_dispatch_lock("Session::session_dispatch_lock"), 
-      last_sent_epoch(0), received_map_epoch(0)
+      session_dispatch_lock("Session::session_dispatch_lock"),
+      sent_epoch_lock("Session::sent_epoch_lock"), last_sent_epoch(0),
+      received_map_lock("Session::received_map_lock"), received_map_epoch(0)
     {}
 
 
@@ -1531,7 +1367,6 @@ private:
   Messenger *hb_front_server_messenger;
   Messenger *hb_back_server_messenger;
   utime_t last_heartbeat_resample;   ///< last time we chose random peers in waiting-for-healthy state
-  double daily_loadavg;
   
   void _add_heartbeat_peer(int p);
   void _remove_heartbeat_peer(int p);
@@ -1618,139 +1453,124 @@ private:
 
   // -- op queue --
 
-  friend class PGQueueable;
-  class ShardedOpWQ: public ShardedThreadPool::ShardedWQ < pair <PGRef, PGQueueable> > {
+ 
+  class ShardedOpWQ: public ShardedThreadPool::ShardedWQ < pair <PGRef, OpRequestRef> > {
 
     struct ShardData {
       Mutex sdata_lock;
       Cond sdata_cond;
       Mutex sdata_op_ordering_lock;
-      map<PG*, list<PGQueueable> > pg_for_processing;
-      PrioritizedQueue< pair<PGRef, PGQueueable>, entity_inst_t> pqueue;
-      ShardData(
-	string lock_name, string ordering_lock,
-	uint64_t max_tok_per_prio, uint64_t min_cost, CephContext *cct)
-	: sdata_lock(lock_name.c_str(), false, true, false, cct),
-	  sdata_op_ordering_lock(ordering_lock.c_str(), false, true, false, cct),
-	  pqueue(max_tok_per_prio, min_cost) {}
+      map<PG*, list<OpRequestRef> > pg_for_processing;
+      PrioritizedQueue< pair<PGRef, OpRequestRef>, entity_inst_t> pqueue;
+      ShardData(string lock_name, string ordering_lock, uint64_t max_tok_per_prio, uint64_t min_cost):
+          sdata_lock(lock_name.c_str()),
+          sdata_op_ordering_lock(ordering_lock.c_str()),
+          pqueue(max_tok_per_prio, min_cost) {}
     };
-    
+
     vector<ShardData*> shard_list;
     OSD *osd;
     uint32_t num_shards;
 
-  public:
-    ShardedOpWQ(uint32_t pnum_shards, OSD *o, time_t ti, time_t si, ShardedThreadPool* tp):
-      ShardedThreadPool::ShardedWQ < pair <PGRef, PGQueueable> >(ti, si, tp),
-      osd(o), num_shards(pnum_shards) {
-      for(uint32_t i = 0; i < num_shards; i++) {
-	char lock_name[32] = {0};
-	snprintf(lock_name, sizeof(lock_name), "%s.%d", "OSD:ShardedOpWQ:", i);
-	char order_lock[32] = {0};
-	snprintf(
-	  order_lock, sizeof(order_lock), "%s.%d",
-	  "OSD:ShardedOpWQ:order:", i);
-	ShardData* one_shard = new ShardData(
-	  lock_name, order_lock,
-	  osd->cct->_conf->osd_op_pq_max_tokens_per_priority, 
-	  osd->cct->_conf->osd_op_pq_min_cost, osd->cct);
-	shard_list.push_back(one_shard);
+    public:
+      ShardedOpWQ(uint32_t pnum_shards, OSD *o, time_t ti, time_t si, ShardedThreadPool* tp):
+        ShardedThreadPool::ShardedWQ < pair <PGRef, OpRequestRef> >(ti, si, tp),
+        osd(o), num_shards(pnum_shards) {
+        for(uint32_t i = 0; i < num_shards; i++) {
+          char lock_name[32] = {0};
+          snprintf(lock_name, sizeof(lock_name), "%s.%d", "OSD:ShardedOpWQ:", i);
+          char order_lock[32] = {0};
+          snprintf(order_lock, sizeof(order_lock), "%s.%d", "OSD:ShardedOpWQ:order:", i);
+          ShardData* one_shard = new ShardData(lock_name, order_lock, 
+            osd->cct->_conf->osd_op_pq_max_tokens_per_priority, 
+            osd->cct->_conf->osd_op_pq_min_cost);
+          shard_list.push_back(one_shard);
+        }
       }
-    }
-    
-    ~ShardedOpWQ() {
-      while(!shard_list.empty()) {
-	delete shard_list.back();
-	shard_list.pop_back();
-      }
-    }
 
-    void _process(uint32_t thread_index, heartbeat_handle_d *hb);
-    void _enqueue(pair <PGRef, PGQueueable> item);
-    void _enqueue_front(pair <PGRef, PGQueueable> item);
+      ~ShardedOpWQ() {
+
+        while(!shard_list.empty()) {
+          delete shard_list.back();
+          shard_list.pop_back();
+        }
+      }
+
+      void _process(uint32_t thread_index, heartbeat_handle_d *hb);
+      void _enqueue(pair <PGRef, OpRequestRef> item);
+      void _enqueue_front(pair <PGRef, OpRequestRef> item);
       
-    void return_waiting_threads() {
-      for(uint32_t i = 0; i < num_shards; i++) {
-	ShardData* sdata = shard_list[i];
-	assert (NULL != sdata); 
-	sdata->sdata_lock.Lock();
-	sdata->sdata_cond.Signal();
-	sdata->sdata_lock.Unlock();
+      void return_waiting_threads() {
+        for(uint32_t i = 0; i < num_shards; i++) {
+          ShardData* sdata = shard_list[i];
+          assert (NULL != sdata); 
+          sdata->sdata_lock.Lock();
+          sdata->sdata_cond.Signal();
+          sdata->sdata_lock.Unlock();
+        }
+      
       }
-    }
 
-    void dump(Formatter *f) {
-      for(uint32_t i = 0; i < num_shards; i++) {
-	ShardData* sdata = shard_list[i];
-	char lock_name[32] = {0};
-	snprintf(lock_name, sizeof(lock_name), "%s%d", "OSD:ShardedOpWQ:", i);
-	assert (NULL != sdata);
-	sdata->sdata_op_ordering_lock.Lock();
-	f->open_object_section(lock_name);
-	sdata->pqueue.dump(f);
-	f->close_section();
-	sdata->sdata_op_ordering_lock.Unlock();
+      void dump(Formatter *f) {
+        for(uint32_t i = 0; i < num_shards; i++) {
+          ShardData* sdata = shard_list[i];
+	  char lock_name[32] = {0};
+          snprintf(lock_name, sizeof(lock_name), "%s%d", "OSD:ShardedOpWQ:", i);
+          assert (NULL != sdata);
+          sdata->sdata_op_ordering_lock.Lock();
+	  f->open_object_section(lock_name);
+	  sdata->pqueue.dump(f);
+	  f->close_section();
+          sdata->sdata_op_ordering_lock.Unlock();
+        }
       }
-    }
 
-    struct Pred {
-      PG *pg;
-      Pred(PG *pg) : pg(pg) {}
-      bool operator()(const pair<PGRef, PGQueueable> &op) {
-	return op.first == pg;
-      }
-    };
+      struct Pred {
+        PG *pg;
+        Pred(PG *pg) : pg(pg) {}
+        bool operator()(const pair<PGRef, OpRequestRef> &op) {
+          return op.first == pg;
+        }
+      };
 
-    void dequeue(PG *pg) {
-      ShardData* sdata = NULL;
-      assert(pg != NULL);
-      uint32_t shard_index = pg->get_pgid().ps()% shard_list.size();
-      sdata = shard_list[shard_index];
-      assert(sdata != NULL);
-      sdata->sdata_op_ordering_lock.Lock();
-      sdata->pqueue.remove_by_filter(Pred(pg));
-      sdata->pg_for_processing.erase(pg);
-      sdata->sdata_op_ordering_lock.Unlock();
-    }
+      void dequeue(PG *pg, list<OpRequestRef> *dequeued = 0) {
+        ShardData* sdata = NULL;
+        assert(pg != NULL);
+        uint32_t shard_index = pg->get_pgid().ps()% shard_list.size();
+        sdata = shard_list[shard_index];
+        assert(sdata != NULL);
+        if (!dequeued) {
+          sdata->sdata_op_ordering_lock.Lock();
+          sdata->pqueue.remove_by_filter(Pred(pg));
+          sdata->pg_for_processing.erase(pg);
+          sdata->sdata_op_ordering_lock.Unlock();
+        } else {
+          list<pair<PGRef, OpRequestRef> > _dequeued;
+          sdata->sdata_op_ordering_lock.Lock();
+          sdata->pqueue.remove_by_filter(Pred(pg), &_dequeued);
+          for (list<pair<PGRef, OpRequestRef> >::iterator i = _dequeued.begin();
+            i != _dequeued.end(); ++i) {
+            dequeued->push_back(i->second);
+          }
+	  if (sdata->pg_for_processing.count(pg)) {
+	    dequeued->splice(
+	      dequeued->begin(),
+	      sdata->pg_for_processing[pg]);
+	    sdata->pg_for_processing.erase(pg);
+	  }
+          sdata->sdata_op_ordering_lock.Unlock();          
+        }
 
-    void dequeue_and_get_ops(PG *pg, list<OpRequestRef> *dequeued) {
-      ShardData* sdata = NULL;
-      assert(pg != NULL);
-      uint32_t shard_index = pg->get_pgid().ps()% shard_list.size();
-      sdata = shard_list[shard_index];
-      assert(sdata != NULL);
-      assert(dequeued);
-      list<pair<PGRef, PGQueueable> > _dequeued;
-      sdata->sdata_op_ordering_lock.Lock();
-      sdata->pqueue.remove_by_filter(Pred(pg), &_dequeued);
-      for (list<pair<PGRef, PGQueueable> >::iterator i = _dequeued.begin();
-	   i != _dequeued.end(); ++i) {
-	boost::optional<OpRequestRef> mop = i->second.maybe_get_op();
-	if (mop)
-	  dequeued->push_back(*mop);
       }
-      map<PG *, list<PGQueueable> >::iterator iter =
-	sdata->pg_for_processing.find(pg);
-      if (iter != sdata->pg_for_processing.end()) {
-	for (list<PGQueueable>::reverse_iterator i = iter->second.rbegin();
-	     i != iter->second.rend();
-	     ++i) {
-	  boost::optional<OpRequestRef> mop = i->maybe_get_op();
-	  if (mop)
-	    dequeued->push_front(*mop);
-	}
-	sdata->pg_for_processing.erase(iter);
-      }
-      sdata->sdata_op_ordering_lock.Unlock();
-    }
  
-    bool is_shard_empty(uint32_t thread_index) {
-      uint32_t shard_index = thread_index % num_shards; 
-      ShardData* sdata = shard_list[shard_index];
-      assert(NULL != sdata);
-      Mutex::Locker l(sdata->sdata_op_ordering_lock);
-      return sdata->pqueue.empty();
-    }
+      bool is_shard_empty(uint32_t thread_index) {
+        uint32_t shard_index = thread_index % num_shards; 
+        ShardData* sdata = shard_list[shard_index];
+        assert(NULL != sdata);
+        Mutex::Locker l(sdata->sdata_op_ordering_lock);
+        return sdata->pqueue.empty();
+      }
+
   } op_shardedwq;
 
 
@@ -1799,7 +1619,6 @@ private:
 	(*i)->put("PeeringWQ");
       }
     }
-    using ThreadPool::BatchWorkQueue<PG>::_process;
     void _process_finish(const list<PG *> &pgs) {
       for (list<PG*>::const_iterator i = pgs.begin();
 	   i != pgs.end();
@@ -1841,14 +1660,14 @@ private:
   void handle_osd_map(class MOSDMap *m);
   void note_down_osd(int osd);
   void note_up_osd(int osd);
-
+  
   bool advance_pg(
     epoch_t advance_to, PG *pg,
     ThreadPool::TPHandle &handle,
     PG::RecoveryCtx *rctx,
     set<boost::intrusive_ptr<PG> > *split_pgs
   );
-  void advance_map();
+  void advance_map(ObjectStore::Transaction& t, C_Contexts *tfin);
   void consume_map();
   void activate_map();
 
@@ -1907,6 +1726,7 @@ protected:
   PG   *_create_lock_pg(
     OSDMapRef createmap,
     spg_t pgid,
+    bool newly_created,
     bool hold_map_lock,
     bool backfill,
     int role,
@@ -1932,6 +1752,9 @@ protected:
   
   void load_pgs();
   void build_past_intervals_parallel();
+
+  void calc_priors_during(
+    spg_t pgid, epoch_t start, epoch_t end, set<pg_shard_t>& pset);
 
   /// project pg history from from to now
   bool project_pg_history(
@@ -1960,9 +1783,19 @@ protected:
     }
   }
 
+  // -- pg creation --
+  struct create_pg_info {
+    pg_history_t history;
+    vector<int> acting;
+    set<pg_shard_t> prior;
+    pg_t parent;
+  };
+  ceph::unordered_map<spg_t, create_pg_info> creating_pgs;
+  double debug_drop_pg_create_probability;
+  int debug_drop_pg_create_duration;
+  int debug_drop_pg_create_left;  // 0 if we just dropped the last one, -1 if we can drop more
 
-  epoch_t last_pg_create_epoch;
-
+  bool can_create_pg(spg_t pgid);
   void handle_pg_create(OpRequestRef op);
 
   void split_pgs(
@@ -1973,7 +1806,6 @@ protected:
     PG::RecoveryCtx *rctx);
 
   // == monitor interaction ==
-  Mutex mon_report_lock;
   utime_t last_mon_report;
   utime_t last_pg_stats_sent;
 
@@ -1984,13 +1816,29 @@ protected:
    *  elsewhere.
    */
   utime_t last_pg_stats_ack;
-  float stats_ack_timeout;
-  set<uint64_t> outstanding_pg_stats; // how many stat updates haven't been acked yet
+  bool outstanding_pg_stats; // some stat updates haven't been acked yet
+  bool timeout_mon_on_pg_stats;
+  void restart_stats_timer() {
+    Mutex::Locker l(osd_lock);
+    last_pg_stats_ack = ceph_clock_now(cct);
+    timeout_mon_on_pg_stats = true;
+  }
+
+  class C_MonStatsAckTimer : public Context {
+    OSD *osd;
+  public:
+    C_MonStatsAckTimer(OSD *o) : osd(o) {}
+    void finish(int r) {
+      osd->restart_stats_timer();
+    }
+  };
+  friend class C_MonStatsAckTimer;
+
+  void do_mon_report();
 
   // -- boot --
   void start_boot();
-  void _got_mon_epochs(epoch_t oldest, epoch_t newest);
-  void _preboot(epoch_t oldest, epoch_t newest);
+  void _maybe_boot(epoch_t oldest, epoch_t newest);
   void _send_boot();
   void _collect_metadata(map<string,string> *pmeta);
   bool _lsb_release_set(char *buf, const char *str, map<string,string> *pm, const char *key);
@@ -2008,17 +1856,11 @@ protected:
   void queue_want_up_thru(epoch_t want);
   void send_alive();
 
-  // -- full map requests --
-  epoch_t requested_full_first, requested_full_last;
-
-  void request_full_map(epoch_t first, epoch_t last);
-  void got_full_map(epoch_t e);
-
   // -- failures --
   map<int,utime_t> failure_queue;
-  map<int,pair<utime_t,entity_inst_t> > failure_pending;
+  map<int,entity_inst_t> failure_pending;
 
-  void requeue_failures();
+
   void send_failures();
   void send_still_alive(epoch_t epoch, const entity_inst_t &i);
 
@@ -2064,6 +1906,7 @@ protected:
 
   // -- generic pg peering --
   PG::RecoveryCtx create_context();
+  bool compat_must_dispatch_immediately(PG *pg);
   void dispatch_context(PG::RecoveryCtx &ctx, PG *pg, OSDMapRef curmap,
                         ThreadPool::TPHandle *handle = NULL);
   void dispatch_context_transaction(PG::RecoveryCtx &ctx, PG *pg,
@@ -2153,9 +1996,6 @@ protected:
       osd->osd_lock.Unlock();
       delete c;
     }
-    void _process(Command *c, ThreadPool::TPHandle &tp) {
-      _process(c);
-    }
     void _clear() {
       while (!osd->command_queue.empty()) {
 	Command *c = osd->command_queue.front();
@@ -2174,7 +2014,7 @@ protected:
   utime_t defer_recovery_until;
   int recovery_ops_active;
 #ifdef DEBUG_RECOVERY_OIDS
-  map<spg_t, set<hobject_t, hobject_t::BitwiseComparator> > recovery_oids;
+  map<spg_t, set<hobject_t> > recovery_oids;
 #endif
 
   struct RecoveryWQ : public ThreadPool::WorkQueue<PG> {
@@ -2211,7 +2051,6 @@ protected:
       osd->do_recovery(pg, handle);
       pg->put("RecoveryWQ");
     }
-    using ThreadPool::WorkQueue<PG>::_process;
     void _clear() {
       while (!osd->recovery_queue.empty()) {
 	PG *pg = osd->recovery_queue.front();
@@ -2232,11 +2071,152 @@ protected:
   
   void check_replay_queue();
 
+
+  // -- snap trimming --
+  xlist<PG*> snap_trim_queue;
+  
+  struct SnapTrimWQ : public ThreadPool::WorkQueue<PG> {
+    OSD *osd;
+    SnapTrimWQ(OSD *o, time_t ti, time_t si, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::SnapTrimWQ", ti, si, tp), osd(o) {}
+
+    bool _empty() {
+      return osd->snap_trim_queue.empty();
+    }
+    bool _enqueue(PG *pg) {
+      if (pg->snap_trim_item.is_on_list())
+	return false;
+      pg->get("SnapTrimWQ");
+      osd->snap_trim_queue.push_back(&pg->snap_trim_item);
+      return true;
+    }
+    void _dequeue(PG *pg) {
+      if (pg->snap_trim_item.remove_myself())
+	pg->put("SnapTrimWQ");
+    }
+    PG *_dequeue() {
+      if (osd->snap_trim_queue.empty())
+	return NULL;
+      PG *pg = osd->snap_trim_queue.front();
+      osd->snap_trim_queue.pop_front();
+      return pg;
+    }
+    void _process(PG *pg) {
+      pg->snap_trimmer();
+      pg->put("SnapTrimWQ");
+    }
+    void _clear() {
+      while (PG *pg = _dequeue()) {
+	pg->put("SnapTrimWQ");
+      }
+    }
+  } snap_trim_wq;
+
+
   // -- scrubbing --
   void sched_scrub();
   bool scrub_random_backoff();
   bool scrub_load_below_threshold();
   bool scrub_time_permit(utime_t now);
+
+  xlist<PG*> scrub_queue;
+
+  struct ScrubWQ : public ThreadPool::WorkQueue<PG> {
+    OSD *osd;
+    ScrubWQ(OSD *o, time_t ti, time_t si, ThreadPool *tp)
+      : ThreadPool::WorkQueue<PG>("OSD::ScrubWQ", ti, si, tp), osd(o) {}
+
+    bool _empty() {
+      return osd->scrub_queue.empty();
+    }
+    bool _enqueue(PG *pg) {
+      if (pg->scrub_item.is_on_list()) {
+	return false;
+      }
+      pg->get("ScrubWQ");
+      osd->scrub_queue.push_back(&pg->scrub_item);
+      return true;
+    }
+    void _dequeue(PG *pg) {
+      if (pg->scrub_item.remove_myself()) {
+	pg->put("ScrubWQ");
+      }
+    }
+    PG *_dequeue() {
+      if (osd->scrub_queue.empty())
+	return NULL;
+      PG *pg = osd->scrub_queue.front();
+      osd->scrub_queue.pop_front();
+      return pg;
+    }
+    void _process(
+      PG *pg,
+      ThreadPool::TPHandle &handle) {
+      pg->scrub(handle);
+      pg->put("ScrubWQ");
+    }
+    void _clear() {
+      while (!osd->scrub_queue.empty()) {
+	PG *pg = osd->scrub_queue.front();
+	osd->scrub_queue.pop_front();
+	pg->put("ScrubWQ");
+      }
+    }
+  } scrub_wq;
+
+  struct RepScrubWQ : public ThreadPool::WorkQueue<MOSDRepScrub> {
+  private: 
+    OSD *osd;
+    list<MOSDRepScrub*> rep_scrub_queue;
+
+  public:
+    RepScrubWQ(OSD *o, time_t ti, time_t si, ThreadPool *tp)
+      : ThreadPool::WorkQueue<MOSDRepScrub>("OSD::RepScrubWQ", ti, si, tp), osd(o) {}
+
+    bool _empty() {
+      return rep_scrub_queue.empty();
+    }
+    bool _enqueue(MOSDRepScrub *msg) {
+      rep_scrub_queue.push_back(msg);
+      return true;
+    }
+    void _dequeue(MOSDRepScrub *msg) {
+      assert(0); // Not applicable for this wq
+      return;
+    }
+    MOSDRepScrub *_dequeue() {
+      if (rep_scrub_queue.empty())
+	return NULL;
+      MOSDRepScrub *msg = rep_scrub_queue.front();
+      rep_scrub_queue.pop_front();
+      return msg;
+    }
+    void _process(
+      MOSDRepScrub *msg,
+      ThreadPool::TPHandle &handle) {
+      PG *pg = NULL;
+      {
+	Mutex::Locker lock(osd->osd_lock);
+	if (osd->is_stopping() ||
+	    !osd->_have_pg(msg->pgid)) {
+	  msg->put();
+	  return;
+	}
+	pg = osd->_lookup_lock_pg(msg->pgid);
+      }
+      assert(pg);
+      pg->replica_scrub(msg, handle);
+      msg->put();
+      pg->unlock();
+    }
+    void _clear() {
+      while (!rep_scrub_queue.empty()) {
+	MOSDRepScrub *msg = rep_scrub_queue.front();
+	rep_scrub_queue.pop_front();
+	msg->put();
+      }
+    }
+  } rep_scrub_wq;
 
   // -- removing --
   struct RemoveWQ :
@@ -2266,7 +2246,6 @@ protected:
       remove_queue.pop_front();
       return item;
     }
-    using ThreadPool::WorkQueueVal<pair<PGRef, DeletingStateRef> >::_process;
     void _process(pair<PGRef, DeletingStateRef>, ThreadPool::TPHandle &);
     void _clear() {
       remove_queue.clear();
@@ -2291,7 +2270,6 @@ protected:
     case MSG_OSD_EC_WRITE_REPLY:
     case MSG_OSD_EC_READ:
     case MSG_OSD_EC_READ_REPLY:
-    case MSG_OSD_REP_SCRUB:
       return true;
     default:
       return false;
@@ -2344,16 +2322,6 @@ protected:
 private:
   static int write_meta(ObjectStore *store,
 			uuid_d& cluster_fsid, uuid_d& osd_fsid, int whoami);
-
-  void handle_scrub(struct MOSDScrub *m);
-  void handle_osd_ping(class MOSDPing *m);
-  void handle_op(OpRequestRef& op, OSDMapRef& osdmap);
-
-  template <typename T, int MSGTYPE>
-  void handle_replica_op(OpRequestRef& op, OSDMapRef& osdmap);
-
-  int init_op_flags(OpRequestRef& op);
-
 public:
   static int peek_meta(ObjectStore *store, string& magic,
 		       uuid_d& cluster_fsid, uuid_d& osd_fsid, int& whoami);
@@ -2369,10 +2337,22 @@ public:
 
   void handle_signal(int signum);
 
-  /// check if we can throw out op from a disconnected client
-  static bool op_is_discardable(MOSDOp *m);
+  void handle_rep_scrub(MOSDRepScrub *m);
+  void handle_scrub(struct MOSDScrub *m);
+  void handle_osd_ping(class MOSDPing *m);
+  void handle_op(OpRequestRef& op, OSDMapRef& osdmap);
 
+  template <typename T, int MSGTYPE>
+  void handle_replica_op(OpRequestRef& op, OSDMapRef& osdmap);
+
+  /// check if we can throw out op from a disconnected client
+  static bool op_is_discardable(class MOSDOp *m);
+  /// check if op should be (re)queued for processing
 public:
+  void force_remount();
+
+  int init_op_flags(OpRequestRef& op);
+
   OSDService service;
   friend class OSDService;
 };

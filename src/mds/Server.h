@@ -15,7 +15,7 @@
 #ifndef CEPH_MDS_SERVER_H
 #define CEPH_MDS_SERVER_H
 
-#include "MDSRank.h"
+#include "MDS.h"
 
 class OSDMap;
 class PerfCounters;
@@ -24,9 +24,6 @@ class EMetaBlob;
 class EUpdate;
 class MMDSSlaveRequest;
 struct SnapInfo;
-class MClientRequest;
-class MClientReply;
-class MDLog;
 
 struct MutationImpl;
 struct MDRequestImpl;
@@ -44,30 +41,35 @@ enum {
 };
 
 class Server {
+public:
+  // XXX FIXME: can probably friend enough contexts to make this not need to be public
+  MDS *mds;
 private:
-  MDSRank *mds;
   MDCache *mdcache;
   MDLog *mdlog;
+  Messenger *messenger;
   PerfCounters *logger;
 
   // OSDMap full status, used to generate ENOSPC on some operations
   bool is_full;
 
-  // State for while in reconnect
-  MDSInternalContext *reconnect_done;
+public:
   int failed_reconnects;
 
-  friend class MDSContinuation;
-  friend class ServerContext;
-
-public:
   bool terminating_sessions;
 
-  Server(MDSRank *m);
+  Server(MDS *m) : 
+    mds(m), 
+    mdcache(mds->mdcache), mdlog(mds->mdlog),
+    messenger(mds->messenger),
+    logger(0),
+    is_full(false),
+    failed_reconnects(0),
+    terminating_sessions(false) {
+  }
   ~Server() {
     g_ceph_context->get_perfcounters_collection()->remove(logger);
     delete logger;
-    delete reconnect_done;
   }
 
   void create_logger();
@@ -97,7 +99,7 @@ public:
   void find_idle_sessions();
   void kill_session(Session *session, Context *on_safe);
   void journal_close_session(Session *session, int state, Context *on_safe);
-  void reconnect_clients(MDSInternalContext *reconnect_done_);
+  void reconnect_clients();
   void handle_client_reconnect(class MClientReconnect *m);
   //void process_reconnect_cap(CInode *in, int from, ceph_mds_cap_reconnect& capinfo);
   void reconnect_gather_finish();
@@ -133,8 +135,6 @@ public:
   void handle_slave_auth_pin_ack(MDRequestRef& mdr, MMDSSlaveRequest *ack);
 
   // some helpers
-  bool check_access(MDRequestRef& mdr, CInode *in, unsigned mask);
-  bool _check_access(Session *session, CInode *in, unsigned mask, int caller_uid, int caller_gid, int setattr_uid, int setattr_gid);
   CDir *validate_dentry_dir(MDRequestRef& mdr, CInode *diri, const string& dname);
   CDir *traverse_to_auth_dir(MDRequestRef& mdr, vector<CDentry*> &trace, filepath refpath);
   CDentry *prepare_null_dentry(MDRequestRef& mdr, CDir *dir, const string& dname, bool okexist=false);
@@ -172,7 +172,7 @@ public:
   void handle_client_setdirlayout(MDRequestRef& mdr);
 
   int parse_layout_vxattr(string name, string value, const OSDMap *osdmap,
-			  ceph_file_layout *layout, bool validate=true);
+			  ceph_file_layout *layout);
   int parse_quota_vxattr(string name, string value, quota_info_t *quota);
   void handle_set_vxattr(MDRequestRef& mdr, CInode *cur,
 			 ceph_file_layout *dir_layout,
@@ -243,9 +243,6 @@ public:
   void _mksnap_finish(MDRequestRef& mdr, CInode *diri, SnapInfo &info);
   void handle_client_rmsnap(MDRequestRef& mdr);
   void _rmsnap_finish(MDRequestRef& mdr, CInode *diri, snapid_t snapid);
-  void handle_client_renamesnap(MDRequestRef& mdr);
-  void _renamesnap_finish(MDRequestRef& mdr, CInode *diri, snapid_t snapid);
-
 
   // helpers
   bool _rename_prepare_witness(MDRequestRef& mdr, mds_rank_t who, set<mds_rank_t> &witnesse,

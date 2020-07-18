@@ -20,7 +20,7 @@
 #include "global/global_init.h"
 
 #include "os/DBObjectMap.h"
-#include "kv/KeyValueDB.h"
+#include "os/LevelDBStore.h"
 
 namespace po = boost::program_options;
 using namespace std;
@@ -28,13 +28,15 @@ using namespace std;
 int main(int argc, char **argv) {
   po::options_description desc("Allowed options");
   string store_path, cmd, out_path;
+  bool paranoid = false;
   desc.add_options()
     ("help", "produce help message")
     ("omap-path", po::value<string>(&store_path),
      "path to mon directory, mandatory (current/omap usually)")
-    ("paranoid", "use paranoid checking")
+    ("paranoid", po::value<bool>(&paranoid),
+     "use paranoid checking")
     ("command", po::value<string>(&cmd),
-     "command arg is one of [dump-raw-keys, dump-raw-key-vals, dump-objects, dump-objects-with-keys, check], mandatory")
+     "command")
     ;
   po::positional_options_description p;
   p.add("command", 1);
@@ -76,21 +78,11 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  if (vm.count("omap-path") == 0) {
-    std::cerr << "Required argument --omap-path" << std::endl;
-    return 1;
-  }
-
-  if (vm.count("command") == 0) {
-    std::cerr << "Required argument --command" << std::endl;
-    return 1;
-  }
-
-  KeyValueDB* store(KeyValueDB::create(g_ceph_context, "leveldb", store_path));
-  /*if (vm.count("paranoid")) {
+  LevelDBStore* store(new LevelDBStore(g_ceph_context, store_path));
+  if (paranoid) {
     std::cerr << "Enabling paranoid checks" << std::endl;
-    store->options.paranoid_checks = true;
-    }*/
+    store->options.paranoid_checks = paranoid;
+  }
   DBObjectMap omap(store);
   stringstream out;
   int r = store->open(out);
@@ -137,7 +129,7 @@ int main(int argc, char **argv) {
 	 i != objects.end();
 	 ++i) {
       std::cout << "Object: " << *i << std::endl;
-      ObjectMap::ObjectMapIterator j = omap.get_iterator(ghobject_t(i->hobj));
+      ObjectMap::ObjectMapIterator j = omap.get_iterator(i->hobj);
       for (j->seek_to_first(); j->valid(); j->next()) {
 	std::cout << j->key() << std::endl;
 	j->value().hexdump(std::cout);

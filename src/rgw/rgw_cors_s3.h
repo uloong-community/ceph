@@ -17,7 +17,7 @@
 
 #include <map>
 #include <string>
-#include <iosfwd>
+#include <iostream>
 #include <expat.h>
 
 #include <include/types.h>

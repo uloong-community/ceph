@@ -26,7 +26,7 @@ using namespace std;
 #include "common/strtol.h"
 
 #include "mon/MonMap.h"
-#include "mds/MDSDaemon.h"
+#include "mds/MDS.h"
 
 #include "msg/Messenger.h"
 
@@ -78,7 +78,7 @@ static int parse_rank(const char *opt_name, const std::string &val)
 
 
 
-MDSDaemon *mds = NULL;
+MDS *mds = NULL;
 
 
 static void handle_mds_signal(int signum)
@@ -105,10 +105,6 @@ int main(int argc, const char **argv)
     if (ceph_argparse_double_dash(args, i)) {
       break;
     }
-    else if (ceph_argparse_flag(args, i, "--help", "-h", (char*)NULL)) {
-      usage();
-      break;
-    }
     else if (ceph_argparse_witharg(args, i, &val, "--journal-check", (char*)NULL)) {
       int r = parse_rank("journal-check", val);
       if (shadow != MDSMap::STATE_NULL) {
@@ -124,7 +120,7 @@ int main(int argc, const char **argv)
     }
     else if (ceph_argparse_witharg(args, i, &val, "--hot-standby", (char*)NULL)) {
       int r = parse_rank("hot-standby", val);
-      if (shadow != MDSMap::STATE_NULL) {
+      if (shadow) {
         dout(0) << "Error: can only select one standby state" << dendl;
         return -1;
       }
@@ -191,7 +187,7 @@ int main(int argc, const char **argv)
     exit(1);
 
   if (shadow != MDSMap::STATE_ONESHOT_REPLAY)
-    global_init_daemonize(g_ceph_context);
+    global_init_daemonize(g_ceph_context, 0);
   common_init_finish(g_ceph_context);
 
   // get monmap
@@ -203,13 +199,13 @@ int main(int argc, const char **argv)
   msgr->start();
 
   // start mds
-  mds = new MDSDaemon(g_conf->name.get_id().c_str(), msgr, &mc);
+  mds = new MDS(g_conf->name.get_id().c_str(), msgr, &mc);
 
   // in case we have to respawn...
   mds->orig_argc = argc;
   mds->orig_argv = argv;
 
-  if (shadow != MDSMap::STATE_NULL)
+  if (shadow)
     r = mds->init(shadow);
   else
     r = mds->init();
@@ -242,10 +238,8 @@ int main(int argc, const char **argv)
 
   // only delete if it was a clean shutdown (to aid memory leak
   // detection, etc.).  don't bother if it was a suicide.
-  if (mds->is_clean_shutdown()) {
+  if (mds->is_stopped())
     delete mds;
-    delete msgr;
-  }
 
   g_ceph_context->put();
 

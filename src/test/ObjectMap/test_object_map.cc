@@ -6,9 +6,10 @@
 
 #include "include/buffer.h"
 #include "test/ObjectMap/KeyValueDBMemory.h"
-#include "kv/KeyValueDB.h"
+#include "os/KeyValueDB.h"
 #include "os/DBObjectMap.h"
 #include "os/HashIndex.h"
+#include "os/LevelDBStore.h"
 #include <sys/types.h>
 #include "global/global_init.h"
 #include "common/ceph_argparse.h"
@@ -533,7 +534,7 @@ public:
     string strpath(path);
 
     cerr << "using path " << strpath << std::endl;
-    KeyValueDB *store = KeyValueDB::create(g_ceph_context, "leveldb", strpath);
+    LevelDBStore *store = new LevelDBStore(g_ceph_context, strpath);
     assert(!store->create_and_open(cerr));
 
     db.reset(new DBObjectMap(store));

@@ -62,11 +62,9 @@ class FlushBlockBySizePolicy : public FlushBlockPolicy {
 };
 
 FlushBlockPolicy* FlushBlockBySizePolicyFactory::NewFlushBlockPolicy(
-    const BlockBasedTableOptions& table_options,
-    const BlockBuilder& data_block_builder) const {
+    const Options& options, const BlockBuilder& data_block_builder) const {
   return new FlushBlockBySizePolicy(
-      table_options.block_size, table_options.block_size_deviation,
-      data_block_builder);
+      options.block_size, options.block_size_deviation, data_block_builder);
 }
 
 }  // namespace rocksdb

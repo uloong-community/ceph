@@ -32,24 +32,24 @@ int rgw_perf_start(CephContext *cct)
 {
   PerfCountersBuilder plb(cct, cct->_conf->name.to_str(), l_rgw_first, l_rgw_last);
 
-  plb.add_u64_counter(l_rgw_req, "req", "Requests");
-  plb.add_u64_counter(l_rgw_failed_req, "failed_req", "Aborted requests");
+  plb.add_u64_counter(l_rgw_req, "req");
+  plb.add_u64_counter(l_rgw_failed_req, "failed_req");
 
-  plb.add_u64_counter(l_rgw_get, "get", "Gets");
-  plb.add_u64_counter(l_rgw_get_b, "get_b", "Size of gets");
-  plb.add_time_avg(l_rgw_get_lat, "get_initial_lat", "Get latency");
-  plb.add_u64_counter(l_rgw_put, "put", "Puts");
-  plb.add_u64_counter(l_rgw_put_b, "put_b", "Size of puts");
-  plb.add_time_avg(l_rgw_put_lat, "put_initial_lat", "Put latency");
+  plb.add_u64_counter(l_rgw_get, "get");
+  plb.add_u64_counter(l_rgw_get_b, "get_b");
+  plb.add_time_avg(l_rgw_get_lat, "get_initial_lat");
+  plb.add_u64_counter(l_rgw_put, "put");
+  plb.add_u64_counter(l_rgw_put_b, "put_b");
+  plb.add_time_avg(l_rgw_put_lat, "put_initial_lat");
 
-  plb.add_u64(l_rgw_qlen, "qlen", "Queue length");
-  plb.add_u64(l_rgw_qactive, "qactive", "Active requests queue");
+  plb.add_u64(l_rgw_qlen, "qlen");
+  plb.add_u64(l_rgw_qactive, "qactive");
 
-  plb.add_u64_counter(l_rgw_cache_hit, "cache_hit", "Cache hits");
-  plb.add_u64_counter(l_rgw_cache_miss, "cache_miss", "Cache miss");
+  plb.add_u64_counter(l_rgw_cache_hit, "cache_hit");
+  plb.add_u64_counter(l_rgw_cache_miss, "cache_miss");
 
-  plb.add_u64_counter(l_rgw_keystone_token_cache_hit, "keystone_token_cache_hit", "Keystone token cache hits");
-  plb.add_u64_counter(l_rgw_keystone_token_cache_miss, "keystone_token_cache_miss", "Keystone token cache miss");
+  plb.add_u64_counter(l_rgw_keystone_token_cache_hit, "keystone_token_cache_hit");
+  plb.add_u64_counter(l_rgw_keystone_token_cache_miss, "keystone_token_cache_miss");
 
   perfcounter = plb.create_perf_counters();
   cct->get_perfcounters_collection()->add(perfcounter);
@@ -171,6 +171,7 @@ req_state::req_state(CephContext *_cct, class RGWEnv *e) : cct(_cct), cio(NULL),
   bucket_exists = false;
   has_bad_meta = false;
   length = NULL;
+  copy_source = NULL;
   http_auth = NULL;
   local_source = false;
 
@@ -196,7 +197,6 @@ struct str_len meta_prefixes[] = { STR_LEN_ENTRY("HTTP_X_AMZ"),
                                    STR_LEN_ENTRY("HTTP_X_RGW"),
                                    STR_LEN_ENTRY("HTTP_X_OBJECT"),
                                    STR_LEN_ENTRY("HTTP_X_CONTAINER"),
-                                   STR_LEN_ENTRY("HTTP_X_ACCOUNT"),
                                    {NULL, 0} };
 
 
@@ -417,6 +417,9 @@ void calc_hmac_sha1(const char *key, int key_len,
   HMACSHA1 hmac((const unsigned char *)key, key_len);
   hmac.Update((const unsigned char *)msg, msg_len);
   hmac.Final((unsigned char *)dest);
+  
+  char hex_str[(CEPH_CRYPTO_HMACSHA1_DIGESTSIZE * 2) + 1];
+  buf_to_hex((unsigned char *)dest, CEPH_CRYPTO_HMACSHA1_DIGESTSIZE, hex_str);
 }
 
 int gen_rand_base64(CephContext *cct, char *dest, int size) /* size should be the required string size + 1 */
@@ -439,7 +442,7 @@ int gen_rand_base64(CephContext *cct, char *dest, int size) /* size should be th
   }
   tmp_dest[ret] = '\0';
   memcpy(dest, tmp_dest, size);
-  dest[size-1] = '\0';
+  dest[size] = '\0';
 
   return 0;
 }
@@ -612,7 +615,6 @@ int RGWHTTPArgs::parse()
           (name.compare("versionId") == 0) ||
           (name.compare("versions") == 0) ||
           (name.compare("versioning") == 0) ||
-          (name.compare("requestPayment") == 0) ||
           (name.compare("torrent") == 0)) {
         sub_resources[name] = val;
       } else if (name[0] == 'r') { // root of all evil
@@ -703,70 +705,26 @@ void RGWHTTPArgs::get_bool(const char *name, bool *val, bool def_val)
   }
 }
 
-bool verify_requester_payer_permission(struct req_state *s)
+bool verify_bucket_permission(struct req_state *s, int perm)
 {
-  if (!s->bucket_info.requester_pays)
-    return true;
-
-  if (s->bucket_info.owner == s->user.user_id)
-    return true;
-
-  const char *request_payer = s->info.env->get("HTTP_X_AMZ_REQUEST_PAYER");
-  if (!request_payer) {
-    bool exists;
-    request_payer = s->info.args.get("x-amz-request-payer", &exists).c_str();
-    if (!exists) {
-      return false;
-    }
-  }
-
-  if (strcasecmp(request_payer, "requester") == 0) {
-    return true;
-  }
-
-  return false;
-}
-
-bool verify_bucket_permission(struct req_state * const s,
-                              RGWAccessControlPolicy * const bucket_acl,
-                              const int perm)
-{
-  if (!bucket_acl)
+  if (!s->bucket_acl)
     return false;
 
   if ((perm & (int)s->perm_mask) != perm)
     return false;
 
-  if (!verify_requester_payer_permission(s))
-    return false;
-
-  return bucket_acl->verify_permission(s->user.user_id, perm, perm);
+  return s->bucket_acl->verify_permission(s->user.user_id, perm, perm);
 }
 
-bool verify_bucket_permission(struct req_state * const s, const int perm)
+static inline bool check_deferred_bucket_acl(struct req_state *s, uint8_t deferred_check, int perm)
 {
-  return verify_bucket_permission(s, s->bucket_acl, perm);
+  return (s->defer_to_bucket_acls == deferred_check && verify_bucket_permission(s, perm));
 }
 
-static inline bool check_deferred_bucket_acl(struct req_state * const s,
-                                             RGWAccessControlPolicy * const bucket_acl,
-                                             const uint8_t deferred_check,
-                                             const int perm)
+bool verify_object_permission(struct req_state *s, RGWAccessControlPolicy *bucket_acl, RGWAccessControlPolicy *object_acl, int perm)
 {
-  if (!verify_requester_payer_permission(s))
-    return false;
-
-  return (s->defer_to_bucket_acls == deferred_check \
-              && verify_bucket_permission(s, bucket_acl, perm));
-}
-
-bool verify_object_permission(struct req_state * const s,
-                              RGWAccessControlPolicy * const bucket_acl,
-                              RGWAccessControlPolicy * const object_acl,
-                              const int perm)
-{
-  if (check_deferred_bucket_acl(s, bucket_acl, RGW_DEFER_TO_BUCKET_ACLS_RECURSE, perm) ||
-      check_deferred_bucket_acl(s, bucket_acl, RGW_DEFER_TO_BUCKET_ACLS_FULL_CONTROL, RGW_PERM_FULL_CONTROL)) {
+  if (check_deferred_bucket_acl(s, RGW_DEFER_TO_BUCKET_ACLS_RECURSE, perm) ||
+      check_deferred_bucket_acl(s, RGW_DEFER_TO_BUCKET_ACLS_FULL_CONTROL, RGW_PERM_FULL_CONTROL)) {
     return true;
   }
 
@@ -828,7 +786,7 @@ static char hex_to_num(char c)
   return hex_table.to_num(c);
 }
 
-bool url_decode(const string& src_str, string& dest_str, bool in_query)
+bool url_decode(string& src_str, string& dest_str, bool in_query)
 {
   const char *src = src_str.c_str();
   char dest[src_str.size() + 1];
@@ -1009,7 +967,7 @@ int RGWUserCaps::get_cap(const string& cap, string& type, uint32_t *pperm)
     trim_whitespace(cap.substr(0, pos), type);
   }
 
-  if (!is_valid_cap_type(type))
+  if (type.size() == 0)
     return -EINVAL;
 
   string cap_perm;
@@ -1169,27 +1127,6 @@ int RGWUserCaps::check_cap(const string& cap, uint32_t perm)
   return 0;
 }
 
-bool RGWUserCaps::is_valid_cap_type(const string& tp)
-{
-  static const char *cap_type[] = { "user",
-                                    "users",
-                                    "buckets",
-                                    "metadata",
-                                    "usage",
-                                    "zone",
-                                    "bilog",
-                                    "mdlog",
-                                    "datalog",
-                                    "opstate" };
-
-  for (unsigned int i = 0; i < sizeof(cap_type) / sizeof(char *); ++i) {
-    if (tp.compare(cap_type[i]) == 0) {
-      return true;
-    }
-  }
-
-  return false;
-}
 
 static struct rgw_name_to_flag op_type_mapping[] = { {"*",  RGW_OP_TYPE_ALL},
                   {"read",  RGW_OP_TYPE_READ},

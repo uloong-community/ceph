@@ -5,14 +5,13 @@
 
 #include "include/int_types.h"
 #include "include/Context.h"
-#include "common/RWLock.h"
 
 #include <boost/function.hpp>
 #include "include/assert.h"
 
 namespace librbd
 {
-template <typename ImageCtxT> class AsyncRequest;
+class AsyncRequest;
 class ProgressContext;
 struct ImageCtx;
 
@@ -22,38 +21,33 @@ public:
   virtual void finish_op(int r) = 0;
 };
 
-template <typename ImageCtxT = ImageCtx>
 class C_AsyncObjectThrottle : public Context {
 public:
   C_AsyncObjectThrottle(AsyncObjectThrottleFinisher &finisher,
-                        ImageCtxT &image_ctx)
-    : m_image_ctx(image_ctx), m_finisher(finisher) {
+                        ImageCtx &image_ctx)
+    : m_image_ctx(image_ctx), m_finisher(finisher)
+  {
   }
 
   virtual int send() = 0;
 
 protected:
-  ImageCtxT &m_image_ctx;
+  ImageCtx &m_image_ctx;
 
-  virtual void finish(int r) {
-    m_finisher.finish_op(r);
-  }
+  virtual void finish(int r);
 
 private:
   AsyncObjectThrottleFinisher &m_finisher;
 };
 
-template <typename ImageCtxT = ImageCtx>
 class AsyncObjectThrottle : public AsyncObjectThrottleFinisher {
 public:
-  typedef boost::function<
-    C_AsyncObjectThrottle<ImageCtxT>* (AsyncObjectThrottle&,
-                                       uint64_t)> ContextFactory;
+  typedef boost::function<C_AsyncObjectThrottle*(AsyncObjectThrottle&,
+      					   uint64_t)> ContextFactory;
 
-  AsyncObjectThrottle(const AsyncRequest<ImageCtxT> *async_request,
-                      ImageCtxT &image_ctx,
+  AsyncObjectThrottle(const AsyncRequest *async_request, ImageCtx &image_ctx,
                       const ContextFactory& context_factory, Context *ctx,
-		      ProgressContext *prog_ctx, uint64_t object_no,
+		      ProgressContext &prog_ctx, uint64_t object_no,
 		      uint64_t end_object_no);
 
   void start_ops(uint64_t max_concurrent);
@@ -61,11 +55,11 @@ public:
 
 private:
   Mutex m_lock;
-  const AsyncRequest<ImageCtxT> *m_async_request;
-  ImageCtxT &m_image_ctx;
+  const AsyncRequest *m_async_request;
+  ImageCtx &m_image_ctx;
   ContextFactory m_context_factory;
   Context *m_ctx;
-  ProgressContext *m_prog_ctx;
+  ProgressContext &m_prog_ctx;
   uint64_t m_object_no;
   uint64_t m_end_object_no;
   uint64_t m_current_ops;
@@ -75,7 +69,5 @@ private:
 };
 
 } // namespace librbd
-
-extern template class librbd::AsyncObjectThrottle<librbd::ImageCtx>;
 
 #endif // CEPH_LIBRBD_ASYNC_OBJECT_THROTTLE_H

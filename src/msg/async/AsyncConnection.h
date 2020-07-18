@@ -18,7 +18,6 @@
 #define CEPH_MSG_ASYNCCONNECTION_H
 
 #include <pthread.h>
-#include <signal.h>
 #include <climits>
 #include <list>
 #include <map>
@@ -26,7 +25,6 @@ using namespace std;
 
 #include "auth/AuthSessionHandler.h"
 #include "common/Mutex.h"
-#include "common/perf_counters.h"
 #include "include/buffer.h"
 #include "msg/Connection.h"
 #include "msg/Messenger.h"
@@ -46,18 +44,11 @@ class AsyncMessenger;
 class AsyncConnection : public Connection {
 
   int read_bulk(int fd, char *buf, int len);
-  void suppress_sigpipe();
-  void restore_sigpipe();
   int do_sendmsg(struct msghdr &msg, int len, bool more);
-  int try_send(bufferlist &bl, bool send=true) {
-    Mutex::Locker l(write_lock);
-    return _try_send(bl, send);
-  }
   // if "send" is false, it will only append bl to send buffer
   // the main usage is avoid error happen outside messenger threads
-  int _try_send(bufferlist &bl, bool send=true);
+  int _try_send(bufferlist bl, bool send=true);
   int _send(Message *m);
-  void prepare_send_message(uint64_t features, Message *m, bufferlist &bl);
   int read_until(uint64_t needed, char *p);
   int _process_connection();
   void _connect();
@@ -72,7 +63,7 @@ class AsyncConnection : public Connection {
   int randomize_out_seq();
   void handle_ack(uint64_t seq);
   void _send_keepalive_or_ack(bool ack=false, utime_t *t=NULL);
-  int write_message(Message *m, bufferlist& bl);
+  int write_message(ceph_msg_header& header, ceph_msg_footer& footer, bufferlist& blist);
   int _reply_accept(char tag, ceph_msg_connect &connect, ceph_msg_connect_reply &reply,
                     bufferlist authorizer_reply) {
     bufferlist reply_bl;
@@ -83,7 +74,7 @@ class AsyncConnection : public Connection {
     if (reply.authorizer_len) {
       reply_bl.append(authorizer_reply.c_str(), authorizer_reply.length());
     }
-    int r = try_send(reply_bl);
+    int r = _try_send(reply_bl);
     if (r < 0)
       return -1;
 
@@ -91,33 +82,27 @@ class AsyncConnection : public Connection {
     return 0;
   }
   bool is_queued() {
-    assert(write_lock.is_locked());
     return !out_q.empty() || outcoming_bl.length();
   }
   void shutdown_socket() {
     if (sd >= 0)
       ::shutdown(sd, SHUT_RDWR);
   }
-  Message *_get_next_outgoing(bufferlist *bl) {
-    assert(write_lock.is_locked());
+  Message *_get_next_outgoing() {
     Message *m = 0;
     while (!m && !out_q.empty()) {
-      map<int, list<pair<bufferlist, Message*> > >::reverse_iterator it = out_q.rbegin();
-      if (!it->second.empty()) {
-        list<pair<bufferlist, Message*> >::iterator p = it->second.begin();
-        m = p->second;
-        if (bl)
-          bl->swap(p->first);
-        it->second.erase(p);
+      map<int, list<Message*> >::reverse_iterator p = out_q.rbegin();
+      if (!p->second.empty()) {
+        m = p->second.front();
+        p->second.pop_front();
       }
-      if (it->second.empty())
-        out_q.erase(it->first);
+      if (p->second.empty())
+        out_q.erase(p->first);
     }
     return m;
   }
-
  public:
-  AsyncConnection(CephContext *cct, AsyncMessenger *m, EventCenter *c, PerfCounters *p);
+  AsyncConnection(CephContext *cct, AsyncMessenger *m, EventCenter *c);
   ~AsyncConnection();
 
   ostream& _conn_prefix(std::ostream *_dout);
@@ -163,7 +148,6 @@ class AsyncConnection : public Connection {
     STATE_OPEN_TAG_CLOSE,
     STATE_WAIT_SEND,
     STATE_CONNECTING,
-    STATE_CONNECTING_RE,
     STATE_CONNECTING_WAIT_BANNER,
     STATE_CONNECTING_WAIT_IDENTIFY_PEER,
     STATE_CONNECTING_SEND_CONNECT_MSG,
@@ -200,7 +184,6 @@ class AsyncConnection : public Connection {
                                         "STATE_OPEN_TAG_CLOSE",
                                         "STATE_WAIT_SEND",
                                         "STATE_CONNECTING",
-                                        "STATE_CONNECTING_RE",
                                         "STATE_CONNECTING_WAIT_BANNER",
                                         "STATE_CONNECTING_WAIT_IDENTIFY_PEER",
                                         "STATE_CONNECTING_SEND_CONNECT_MSG",
@@ -220,45 +203,42 @@ class AsyncConnection : public Connection {
       return statenames[state];
   }
 
+  CephContext *cc;
   AsyncMessenger *async_msgr;
-  PerfCounters *logger;
   int global_seq;
   __u32 connect_seq, peer_global_seq;
-  atomic_t out_seq;
-  atomic_t ack_left, in_seq;
+  uint64_t out_seq;
+  uint64_t in_seq, in_seq_acked;
   int state;
   int state_after_send;
   int sd;
   int port;
   Messenger::Policy policy;
-
-  Mutex write_lock;
-  enum {
-    NOWRITE,
-    CANWRITE,
-    CLOSED
-  } can_write;
-  bool open_write;
-  map<int, list<pair<bufferlist, Message*> > > out_q;  // priority queue for outbound msgs
-  list<Message*> sent; // the first bufferlist need to inject seq
+  map<int, list<Message*> > out_q;  // priority queue for outbound msgs
+  list<Message*> sent;
   list<Message*> local_messages;    // local deliver
-  bufferlist outcoming_bl;
-  bool keepalive;
-
   Mutex lock;
   utime_t backoff;         // backoff time
+  bool open_write;
   EventCallbackRef read_handler;
   EventCallbackRef write_handler;
   EventCallbackRef reset_handler;
   EventCallbackRef remote_reset_handler;
   EventCallbackRef connect_handler;
+  EventCallbackRef fast_connect_handler;
+  EventCallbackRef accept_handler;
+  EventCallbackRef fast_accept_handler;
+  EventCallbackRef stop_handler;
+  EventCallbackRef signal_handler;
   EventCallbackRef local_deliver_handler;
-  EventCallbackRef wakeup_handler;
+  bool keepalive;
   struct iovec msgvec[IOV_MAX];
   char *recv_buf;
   uint32_t recv_max_prefetch;
   uint32_t recv_start;
   uint32_t recv_end;
+  Mutex stop_lock; // used to protect `mark_down_cond`
+  Cond stop_cond;
   set<uint64_t> register_time_events; // need to delete it if stop
 
   // Tis section are temp variables used by state transition
@@ -285,22 +265,18 @@ class AsyncConnection : public Connection {
                      // there won't exists conflicting connection so we use
                      // "replacing" to skip RESETSESSION to avoid detect wrong
                      // presentation
+  bool once_session_reset;
   bool is_reset_from_peer;
-  bool once_ready;
+  atomic_t stopping;
 
   // used only for local state, it will be overwrite when state transition
   char *state_buffer;
   // used only by "read_until"
   uint64_t state_offset;
+  bufferlist outcoming_bl;
   NetHandler net;
   EventCenter *center;
   ceph::shared_ptr<AuthSessionHandler> session_security;
-
-#if !defined(MSG_NOSIGNAL) && !defined(SO_NOSIGPIPE)
-  sigset_t sigpipe_mask;
-  bool sigpipe_pending;
-  bool sigpipe_unblock;
-#endif
 
  public:
   // used by eventcallback
@@ -309,10 +285,7 @@ class AsyncConnection : public Connection {
   void wakeup_from(uint64_t id);
   void local_deliver();
   void stop() {
-    lock.Lock();
-    if (state != STATE_CLOSED)
-      center->dispatch_event_external(reset_handler);
-    lock.Unlock();
+    center->dispatch_event_external(reset_handler);
     mark_down();
   }
   void cleanup_handler() {
@@ -321,11 +294,8 @@ class AsyncConnection : public Connection {
     reset_handler.reset();
     remote_reset_handler.reset();
     connect_handler.reset();
+    accept_handler.reset();
     local_deliver_handler.reset();
-    wakeup_handler.reset();
-  }
-  PerfCounters *get_perf_counter() {
-    return logger;
   }
 }; /* AsyncConnection */
 

@@ -20,7 +20,7 @@
 
 #include <string>
 #include <map>
-#include "include/buffer_fwd.h"
+#include "include/buffer.h"
 #include "common/cmdparse.h"
 
 class AdminSocket;

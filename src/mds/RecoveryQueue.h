@@ -19,10 +19,8 @@
 
 #include <set>
 
-#include "osdc/Filer.h"
-
 class CInode;
-class MDSRank;
+class MDS;
 class PerfCounters;
 
 class RecoveryQueue {
@@ -30,7 +28,7 @@ public:
   void enqueue(CInode *in);
   void advance();
   void prioritize(CInode *in);   ///< do this inode now/soon
-  RecoveryQueue(MDSRank *mds_);
+  RecoveryQueue(MDS *mds_) : mds(mds_), logger(NULL) {}
 
   void set_logger(PerfCounters *p) {logger=p;}
 
@@ -41,9 +39,8 @@ private:
   std::set<CInode*> file_recover_queue_front;  ///< elevated priority items
   std::set<CInode*> file_recovering;
   void _recovered(CInode *in, int r, uint64_t size, utime_t mtime);
-  MDSRank *mds;
+  MDS *mds;
   PerfCounters *logger;
-  Filer filer;
 
   friend class C_MDC_Recover;
 };

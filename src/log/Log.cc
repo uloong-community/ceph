@@ -21,7 +21,6 @@
 
 #define PREALLOC 1000000
 
-
 namespace ceph {
 namespace log {
 
@@ -168,32 +167,12 @@ void Log::submit_entry(Entry *e)
   pthread_mutex_unlock(&m_queue_mutex);
 }
 
-
 Entry *Log::create_entry(int level, int subsys)
 {
   if (true) {
     return new Entry(ceph_clock_now(NULL),
 		   pthread_self(),
 		   level, subsys);
-  } else {
-    // kludge for perf testing
-    Entry *e = m_recent.dequeue();
-    e->m_stamp = ceph_clock_now(NULL);
-    e->m_thread = pthread_self();
-    e->m_prio = level;
-    e->m_subsys = subsys;
-    return e;
-  }
-}
-
-Entry *Log::create_entry(int level, int subsys, size_t* expected_size)
-{
-  if (true) {
-    size_t size = __atomic_load_n(expected_size, __ATOMIC_RELAXED);
-    void *ptr = ::operator new(sizeof(Entry) + size);
-    return new(ptr) Entry(ceph_clock_now(NULL),
-       pthread_self(), level, subsys,
-       reinterpret_cast<char*>(ptr) + sizeof(Entry), size, expected_size);
   } else {
     // kludge for perf testing
     Entry *e = m_recent.dequeue();
@@ -230,6 +209,7 @@ void Log::flush()
 void Log::_flush(EntryQueue *t, EntryQueue *requeue, bool crash)
 {
   Entry *e;
+  char buf[80];
   while ((e = t->dequeue()) != NULL) {
     unsigned sub = e->m_subsys;
 
@@ -238,10 +218,8 @@ void Log::_flush(EntryQueue *t, EntryQueue *requeue, bool crash)
     bool do_syslog = m_syslog_crash >= e->m_prio && should_log;
     bool do_stderr = m_stderr_crash >= e->m_prio && should_log;
 
-    e->hint_size();
     if (do_fd || do_syslog || do_stderr) {
-      size_t buflen = 0;
-      char buf[80 + e->size()];
+      int buflen = 0;
 
       if (crash)
 	buflen += snprintf(buf, sizeof(buf), "%6d> ", -t->m_len);
@@ -249,24 +227,25 @@ void Log::_flush(EntryQueue *t, EntryQueue *requeue, bool crash)
       buflen += snprintf(buf + buflen, sizeof(buf)-buflen, " %lx %2d ",
 			(unsigned long)e->m_thread, e->m_prio);
 
-      buflen += e->snprintf(buf + buflen, sizeof(buf) - buflen - 1);
-      if (buflen > sizeof(buf) - 1) { //paranoid check, buf was declared to hold everything
-        buflen = sizeof(buf) - 1;
-        buf[buflen] = 0;
+      // FIXME: this is slow
+      string s = e->get_str();
+
+      if (do_fd) {
+	int r = safe_write(m_fd, buf, buflen);
+	if (r >= 0)
+	  r = safe_write(m_fd, s.data(), s.size());
+	if (r >= 0)
+	  r = write(m_fd, "\n", 1);
+	if (r < 0)
+	  cerr << "problem writing to " << m_log_file << ": " << cpp_strerror(r) << std::endl;
       }
 
       if (do_syslog) {
-        syslog(LOG_USER|LOG_DEBUG, "%s", buf);
+	syslog(LOG_USER|LOG_DEBUG, "%s%s", buf, s.c_str());
       }
 
       if (do_stderr) {
-        cerr << buf << std::endl;
-      }
-      if (do_fd) {
-        buf[buflen] = '\n';
-        int r = safe_write(m_fd, buf, buflen+1);
-        if (r < 0)
-          cerr << "problem writing to " << m_log_file << ": " << cpp_strerror(r) << std::endl;
+	cerr << buf << s << std::endl;
       }
     }
 
@@ -309,7 +288,7 @@ void Log::dump_recent()
 
   EntryQueue old;
   _log_message("--- begin dump of recent events ---", true);
-  _flush(&m_recent, &old, true);
+  _flush(&m_recent, &old, true);  
 
   char buf[4096];
   _log_message("--- logging levels ---", true);

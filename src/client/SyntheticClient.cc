@@ -601,7 +601,7 @@ int SyntheticClient::run()
         int size = iargs.front();  iargs.pop_front();
         int inflight = iargs.front();  iargs.pop_front();
         if (run_me()) {
-          dout(2) << "createobjects " << count << " of " << size << " bytes"
+          dout(2) << "createobjects " << cout << " of " << size << " bytes"
 		  << ", " << inflight << " in flight" << dendl;
           create_objects(count, size, inflight);
         }
@@ -617,7 +617,7 @@ int SyntheticClient::run()
         int rskew = iargs.front();  iargs.pop_front();
         int wskew = iargs.front();  iargs.pop_front();
         if (run_me()) {
-          dout(2) << "objectrw " << count << " " << size << " " << wrpc 
+          dout(2) << "objectrw " << cout << " " << size << " " << wrpc 
 		  << " " << overlap << " " << rskew << " " << wskew << dendl;
           object_rw(count, size, wrpc, overlap, rskew, wskew);
         }
@@ -2389,6 +2389,12 @@ int SyntheticClient::object_rw(int nobj, int osize, int wrpc,
 
     utime_t lat = ceph_clock_now(client->cct);
     lat -= start;
+    if (client->logger) {
+      if (write) 
+	client->logger->tset(l_c_owrlat, lat);
+      else 
+	client->logger->tset(l_c_ordlat, lat);
+    }
   }
 
   return 0;
@@ -2400,7 +2406,7 @@ int SyntheticClient::object_rw(int nobj, int osize, int wrpc,
 
 int SyntheticClient::read_random(string& fn, int size, int rdsize)   // size is in MB, wrsize in bytes
 {
-  uint64_t chunks = (uint64_t)size * (uint64_t)(1024*1024) / (uint64_t)rdsize;
+  __uint64_t chunks = (__uint64_t)size * (__uint64_t)(1024*1024) / (__uint64_t)rdsize;
 
   int fd = client->open(fn.c_str(), O_RDWR);
   dout(5) << "reading from " << fn << " fd " << fd << dendl;
@@ -2478,7 +2484,7 @@ int SyntheticClient::read_random(string& fn, int size, int rdsize)   // size is 
       //{
 
       offset=(rand())%(chunks+1);
-    uint64_t *p = (uint64_t*)buf;
+    __uint64_t *p = (__uint64_t*)buf;
     while ((char*)p < buf + rdsize) {
       *p = offset*rdsize + (char*)p - buf;      
       p++;
@@ -2496,11 +2502,11 @@ int SyntheticClient::read_random(string& fn, int size, int rdsize)   // size is 
     if ( read )
     {
     int bad = 0;
-    int64_t *p = (int64_t*)buf;
-    int64_t readoff, readclient;
+    __int64_t *p = (__int64_t*)buf;
+    __int64_t readoff, readclient;
     while ((char*)p + 32 < buf + rdsize) {
       readoff = *p;
-      int64_t wantoff = offset*rdsize + (int64_t)((char*)p - buf);
+      __int64_t wantoff = offset*rdsize + (__int64_t)((char*)p - buf);
       p++;
       readclient = *p;
       p++;
@@ -2573,7 +2579,7 @@ int normdist(int min, int max, int stdev) /* specifies input values */
 
 int SyntheticClient::read_random_ex(string& fn, int size, int rdsize)   // size is in MB, wrsize in bytes
 {
-  uint64_t chunks = (uint64_t)size * (uint64_t)(1024*1024) / (uint64_t)rdsize;
+  __uint64_t chunks = (__uint64_t)size * (__uint64_t)(1024*1024) / (__uint64_t)rdsize;
   
   int fd = client->open(fn.c_str(), O_RDWR);
   dout(5) << "reading from " << fn << " fd " << fd << dendl;
@@ -2660,7 +2666,7 @@ int SyntheticClient::read_random_ex(string& fn, int size, int rdsize)   // size 
 	  {
 	    
 	    offset=(rand())%(chunks+1);
-	    uint64_t *p = (uint64_t*)buf;
+	    __uint64_t *p = (__uint64_t*)buf;
 	    while ((char*)p < buf + rdsize) {
 	      *p = offset*rdsize + (char*)p - buf;      
 	      p++;
@@ -2678,11 +2684,11 @@ int SyntheticClient::read_random_ex(string& fn, int size, int rdsize)   // size 
     if ( read )
       {
 	int bad = 0;
-	int64_t *p = (int64_t*)buf;
-	int64_t readoff, readclient;
+	__int64_t *p = (__int64_t*)buf;
+	__int64_t readoff, readclient;
 	while ((char*)p + 32 < buf + rdsize) {
 	  readoff = *p;
-	  int64_t wantoff = offset*rdsize + (int64_t)((char*)p - buf);
+	  __int64_t wantoff = offset*rdsize + (__int64_t)((char*)p - buf);
 	  p++;
 	  readclient = *p;
 	  p++;

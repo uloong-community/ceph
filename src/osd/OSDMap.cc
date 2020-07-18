@@ -937,19 +937,9 @@ void OSDMap::set_max_osd(int m)
 int OSDMap::calc_num_osds()
 {
   num_osd = 0;
-  num_up_osd = 0;
-  num_in_osd = 0;
-  for (int i=0; i<max_osd; i++) {
-    if (osd_state[i] & CEPH_OSD_EXISTS) {
-      ++num_osd;
-      if (osd_state[i] & CEPH_OSD_UP) {
-	++num_up_osd;
-      }
-      if (get_weight(i) != CEPH_OSD_OUT) {
-	++num_in_osd;
-      }
-    }
-  }
+  for (int i=0; i<max_osd; i++)
+    if (osd_state[i] & CEPH_OSD_EXISTS)
+      num_osd++;
   return num_osd;
 }
 
@@ -966,6 +956,24 @@ void OSDMap::get_up_osds(set<int32_t>& ls) const
     if (is_up(i))
       ls.insert(i);
   }
+}
+
+unsigned OSDMap::get_num_up_osds() const
+{
+  unsigned n = 0;
+  for (int i=0; i<max_osd; i++)
+    if ((osd_state[i] & CEPH_OSD_EXISTS) &&
+	(osd_state[i] & CEPH_OSD_UP)) n++;
+  return n;
+}
+
+unsigned OSDMap::get_num_in_osds() const
+{
+  unsigned n = 0;
+  for (int i=0; i<max_osd; i++)
+    if ((osd_state[i] & CEPH_OSD_EXISTS) &&
+	get_weight(i) != CEPH_OSD_OUT) n++;
+  return n;
 }
 
 void OSDMap::calc_state_set(int state, set<string>& st)
@@ -1062,12 +1070,9 @@ uint64_t OSDMap::get_features(int entity_type, uint64_t *pmask) const
 	 ++p) {
       const map<string,string> &profile = p->second;
       map<string,string>::const_iterator plugin = profile.find("plugin");
-      if (plugin != profile.end()) {
-	if (plugin->second == "isa" || plugin->second == "lrc")
-	  features |= CEPH_FEATURE_ERASURE_CODE_PLUGINS_V2;
-	if (plugin->second == "shec")
-	  features |= CEPH_FEATURE_ERASURE_CODE_PLUGINS_V3;
-      }
+      if (plugin != profile.end() && (plugin->second == "isa" ||
+				      plugin->second == "lrc"))
+	features |= CEPH_FEATURE_ERASURE_CODE_PLUGINS_V2;
     }
   }
   mask |= CEPH_FEATURE_OSDHASHPSPOOL | CEPH_FEATURE_OSD_CACHEPOOL;
@@ -2222,6 +2227,15 @@ void OSDMap::dump_erasure_code_profiles(const map<string,map<string,string> > &p
   f->close_section();
 }
 
+void OSDMap::dump_json(ostream& out) const
+{
+  JSONFormatter jsf(true);
+  jsf.open_object_section("osdmap");
+  dump(&jsf);
+  jsf.close_section();
+  jsf.flush(out);
+}
+
 void OSDMap::dump(Formatter *f) const
 {
   f->dump_int("epoch", get_epoch());
@@ -2308,7 +2322,7 @@ void OSDMap::dump(Formatter *f) const
   }
   f->close_section(); // primary_temp
 
-  f->open_object_section("blacklist");
+  f->open_array_section("blacklist");
   for (ceph::unordered_map<entity_addr_t,utime_t>::const_iterator p = blacklist.begin();
        p != blacklist.end();
        ++p) {
@@ -2367,8 +2381,6 @@ string OSDMap::get_flag_string(unsigned f)
     s += ",nodeep-scrub";
   if (f & CEPH_OSDMAP_NOTIERAGENT)
     s += ",notieragent";
-  if (f & CEPH_OSDMAP_SORTBITWISE)
-    s += ",sortbitwise";
   if (s.length())
     s.erase(0, 1);
   return s;
@@ -2553,16 +2565,15 @@ private:
   const OSDMap *osdmap;
 };
 
-void OSDMap::print_tree(Formatter *f, ostream *out) const
+void OSDMap::print_tree(ostream *out, Formatter *f) const
 {
-  if (f)
-    OSDTreeFormattingDumper(crush.get(), this).dump(f);
-  else {
-    assert(out);
+  if (out) {
     TextTable tbl;
     OSDTreePlainDumper(crush.get(), this).dump(&tbl);
     *out << tbl;
   }
+  if (f)
+    OSDTreeFormattingDumper(crush.get(), this).dump(f);
 }
 
 void OSDMap::print_summary(Formatter *f, ostream& out) const
@@ -2664,7 +2675,6 @@ int OSDMap::build_simple(CephContext *cct, epoch_t e, uuid_d &fsid,
     r = build_simple_crush_map(cct, *crush, nosd, &ss);
   else
     r = build_simple_crush_map_from_conf(cct, *crush, &ss);
-  assert(r == 0);
 
   int poolbase = get_max_osd() ? get_max_osd() : 1;
 
@@ -2695,6 +2705,9 @@ int OSDMap::build_simple(CephContext *cct, epoch_t e, uuid_d &fsid,
     name_pool[*p] = pool;
   }
 
+  if (r < 0)
+    lderr(cct) << ss.str() << dendl;
+  
   for (int i=0; i<get_max_osd(); i++) {
     set_state(i, 0);
     set_weight(i, CEPH_OSD_OUT);
@@ -2717,6 +2730,8 @@ int OSDMap::get_erasure_code_profile_default(CephContext *cct,
   int r = get_json_str_map(cct->_conf->osd_pool_default_erasure_code_profile,
 		      *ss,
 		      &profile_map);
+  profile_map["directory"] =
+    cct->_conf->osd_pool_default_erasure_code_directory;
   return r;
 }
 
@@ -2846,18 +2861,12 @@ int OSDMap::build_simple_crush_rulesets(CephContext *cct,
 					const string& root,
 					ostream *ss)
 {
-  int crush_ruleset =
-      crush._get_osd_pool_default_crush_replicated_ruleset(cct, true);
   string failure_domain =
     crush.get_type_name(cct->_conf->osd_crush_chooseleaf_type);
 
-  if (crush_ruleset == CEPH_DEFAULT_CRUSH_REPLICATED_RULESET)
-    crush_ruleset = -1; // create ruleset 0 by default
-
   int r;
-  r = crush.add_simple_ruleset_at("replicated_ruleset", root, failure_domain,
-                                  "firstn", pg_pool_t::TYPE_REPLICATED,
-                                  crush_ruleset, ss);
+  r = crush.add_simple_ruleset("replicated_ruleset", root, failure_domain,
+			       "firstn", pg_pool_t::TYPE_REPLICATED, ss);
   if (r < 0)
     return r;
   // do not add an erasure rule by default or else we will implicitly

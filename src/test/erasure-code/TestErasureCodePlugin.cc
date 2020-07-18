@@ -22,7 +22,6 @@
 #include "erasure-code/ErasureCodePlugin.h"
 #include "common/ceph_argparse.h"
 #include "global/global_context.h"
-#include "common/config.h"
 #include "gtest/gtest.h"
 
 class ErasureCodePluginRegistryTest : public ::testing::Test {
@@ -31,12 +30,12 @@ protected:
   class Thread_factory : public Thread {
   public:
     virtual void *entry() {
-      ErasureCodeProfile profile;
+      map<std::string,std::string> parameters;
+      parameters["directory"] = ".libs";
       ErasureCodePluginRegistry &instance = ErasureCodePluginRegistry::instance();
       ErasureCodeInterfaceRef erasure_code;
-      instance.factory("hangs",
-		       g_conf->erasure_code_dir,
-		       profile, &erasure_code, &cerr);
+      stringstream ss;
+      instance.factory("hangs", parameters, &erasure_code, ss);
       return NULL;
     }
   };
@@ -73,46 +72,36 @@ TEST_F(ErasureCodePluginRegistryTest, factory_mutex) {
 
 TEST_F(ErasureCodePluginRegistryTest, all)
 {
-  ErasureCodeProfile profile;
+  map<std::string,std::string> parameters;
   string directory(".libs");
+  parameters["directory"] = directory;
   ErasureCodeInterfaceRef erasure_code;
   ErasureCodePluginRegistry &instance = ErasureCodePluginRegistry::instance();
+  stringstream ss;
   EXPECT_FALSE(erasure_code);
-  EXPECT_EQ(-EIO, instance.factory("invalid",
-				   g_conf->erasure_code_dir,
-				   profile, &erasure_code, &cerr));
+  EXPECT_EQ(-EIO, instance.factory("invalid", parameters, &erasure_code, ss));
   EXPECT_FALSE(erasure_code);
-  EXPECT_EQ(-EXDEV, instance.factory("missing_version",
-				     g_conf->erasure_code_dir,
-				     profile,
-				     &erasure_code, &cerr));
+  EXPECT_EQ(-EXDEV, instance.factory("missing_version", parameters,
+				     &erasure_code, ss));
   EXPECT_FALSE(erasure_code);
-  EXPECT_EQ(-ENOENT, instance.factory("missing_entry_point",
-				      g_conf->erasure_code_dir,
-				      profile,
-				      &erasure_code, &cerr));
+  EXPECT_EQ(-ENOENT, instance.factory("missing_entry_point", parameters,
+				      &erasure_code, ss));
   EXPECT_FALSE(erasure_code);
-  EXPECT_EQ(-ESRCH, instance.factory("fail_to_initialize",
-				     g_conf->erasure_code_dir,
-				     profile,
-				     &erasure_code, &cerr));
+  EXPECT_EQ(-ESRCH, instance.factory("fail_to_initialize", parameters,
+				     &erasure_code, ss));
   EXPECT_FALSE(erasure_code);
-  EXPECT_EQ(-EBADF, instance.factory("fail_to_register",
-				     g_conf->erasure_code_dir,
-				     profile,
-				     &erasure_code, &cerr));
+  EXPECT_EQ(-EBADF, instance.factory("fail_to_register", parameters,
+				     &erasure_code, ss));
   EXPECT_FALSE(erasure_code);
-  EXPECT_EQ(0, instance.factory("example",
-				g_conf->erasure_code_dir,
-				profile, &erasure_code, &cerr));
-  EXPECT_TRUE(erasure_code.get());
+  EXPECT_EQ(0, instance.factory("example", parameters, &erasure_code, ss));
+  EXPECT_TRUE(erasure_code);
   ErasureCodePlugin *plugin = 0;
   {
     Mutex::Locker l(instance.lock);
-    EXPECT_EQ(-EEXIST, instance.load("example", directory, &plugin, &cerr));
+    EXPECT_EQ(-EEXIST, instance.load("example", directory, &plugin, ss));
     EXPECT_EQ(-ENOENT, instance.remove("does not exist"));
     EXPECT_EQ(0, instance.remove("example"));
-    EXPECT_EQ(0, instance.load("example", directory, &plugin, &cerr));
+    EXPECT_EQ(0, instance.load("example", directory, &plugin, ss));
   }
 }
 
@@ -123,8 +112,6 @@ int main(int argc, char **argv) {
   global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
-  g_conf->set_val("erasure_code_dir", ".libs", false, false);
-
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
@@ -133,7 +120,7 @@ int main(int argc, char **argv) {
  * Local Variables:
  * compile-command: "cd ../.. ; make -j4 && 
  *   make unittest_erasure_code_plugin && 
- *   valgrind --tool=memcheck \
+ *   valgrind  --leak-check=full --tool=memcheck \
  *      ./unittest_erasure_code_plugin \
  *      --gtest_filter=*.* --log-to-stderr=true --debug-osd=20"
  * End:

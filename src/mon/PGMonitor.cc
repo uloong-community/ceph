@@ -128,8 +128,7 @@ void PGMonitor::tick()
   if (mon->is_leader()) {
     bool propose = false;
     
-    if ((need_check_down_pgs || !need_check_down_pg_osds.empty()) &&
-	check_down_pgs())
+    if (need_check_down_pgs && check_down_pgs())
       propose = true;
     
     if (propose) {
@@ -276,6 +275,11 @@ void PGMonitor::update_from_paxos(bool *need_bootstrap)
 
   assert(version == pg_map.version);
 
+  if (mon->osdmon()->osdmap.get_epoch()) {
+    map_pg_creates();
+    send_pg_creates();
+  }
+
   update_logger();
 }
 
@@ -303,8 +307,8 @@ void PGMonitor::upgrade_format()
 
 void PGMonitor::post_paxos_update()
 {
-  dout(10) << __func__ << dendl;
   if (mon->osdmon()->osdmap.get_epoch()) {
+    map_pg_creates();
     send_pg_creates();
   }
 }
@@ -357,6 +361,8 @@ void PGMonitor::read_pgmap_meta()
 
   if (last_pg_scan != pg_map.get_last_pg_scan()) {
     pg_map.set_last_pg_scan(last_pg_scan);
+    // clear our osdmap epoch so that map_pg_creates() will re-run
+    last_map_pg_create_osd_epoch = 0;
   }
 
   float full_ratio, nearfull_ratio;
@@ -432,22 +438,16 @@ void PGMonitor::apply_pgmap_delta(bufferlist& bl)
   while (!p.end()) {
     pg_t pgid;
     ::decode(pgid, p);
+    bufferlist bl;
+    int r = mon->store->get(pgmap_pg_prefix, stringify(pgid), bl);
+    dout(20) << " refreshing pg " << pgid << " got " << r << " len "
+	     << bl.length() << dendl;
 
-    int r;
-    bufferlist pgbl;
-    if (deleted_pools.count(pgid.pool())) {
-      r = -ENOENT;
-    } else {
-      r = mon->store->get(pgmap_pg_prefix, stringify(pgid), pgbl);
-      dout(20) << " refreshing pg " << pgid << " got " << r << " len "
-	       << pgbl.length() << dendl;
-
-      if (pg_pool_sum_old.count(pgid.pool()) == 0)
-	pg_pool_sum_old[pgid.pool()] = pg_map.pg_pool_sum[pgid.pool()];
-    }
+    if (pg_pool_sum_old.count(pgid.pool()) == 0)
+      pg_pool_sum_old[pgid.pool()] = pg_map.pg_pool_sum[pgid.pool()];
 
     if (r >= 0) {
-      pg_map.update_pg(pgid, pgbl);
+      pg_map.update_pg(pgid, bl);
     } else {
       pg_map.remove_pg(pgid);
       if (pgid.ps() == 0)
@@ -575,61 +575,57 @@ version_t PGMonitor::get_trim_to()
   return 0;
 }
 
-bool PGMonitor::preprocess_query(MonOpRequestRef op)
+bool PGMonitor::preprocess_query(PaxosServiceMessage *m)
 {
-  op->mark_pgmon_event(__func__);
-  PaxosServiceMessage *m = static_cast<PaxosServiceMessage*>(op->get_req());
   dout(10) << "preprocess_query " << *m << " from " << m->get_orig_source_inst() << dendl;
   switch (m->get_type()) {
   case CEPH_MSG_STATFS:
-    handle_statfs(op);
+    handle_statfs(static_cast<MStatfs*>(m));
     return true;
   case MSG_GETPOOLSTATS:
-    return preprocess_getpoolstats(op);
+    return preprocess_getpoolstats(static_cast<MGetPoolStats*>(m));
     
   case MSG_PGSTATS:
-    return preprocess_pg_stats(op);
+    return preprocess_pg_stats(static_cast<MPGStats*>(m));
 
   case MSG_MON_COMMAND:
-    return preprocess_command(op);
+    return preprocess_command(static_cast<MMonCommand*>(m));
 
 
   default:
     assert(0);
+    m->put();
     return true;
   }
 }
 
-bool PGMonitor::prepare_update(MonOpRequestRef op)
+bool PGMonitor::prepare_update(PaxosServiceMessage *m)
 {
-  op->mark_pgmon_event(__func__);
-  PaxosServiceMessage *m = static_cast<PaxosServiceMessage*>(op->get_req());
   dout(10) << "prepare_update " << *m << " from " << m->get_orig_source_inst() << dendl;
   switch (m->get_type()) {
   case MSG_PGSTATS:
-    return prepare_pg_stats(op);
+    return prepare_pg_stats((MPGStats*)m);
 
   case MSG_MON_COMMAND:
-    return prepare_command(op);
+    return prepare_command(static_cast<MMonCommand*>(m));
 
   default:
     assert(0);
+    m->put();
     return false;
   }
 }
 
-void PGMonitor::handle_statfs(MonOpRequestRef op)
+void PGMonitor::handle_statfs(MStatfs *statfs)
 {
-  op->mark_pgmon_event(__func__);
-  MStatfs *statfs = static_cast<MStatfs*>(op->get_req());
   // check caps
   MonSession *session = statfs->get_session();
   if (!session)
-    return;
+    goto out;
   if (!session->is_capable("pg", MON_CAP_R)) {
     dout(0) << "MStatfs received from entity with insufficient privileges "
 	    << session->caps << dendl;
-    return;
+    goto out;
   }
   MStatfsReply *reply;
 
@@ -637,7 +633,7 @@ void PGMonitor::handle_statfs(MonOpRequestRef op)
 
   if (statfs->fsid != mon->monmap->fsid) {
     dout(0) << "handle_statfs on fsid " << statfs->fsid << " != " << mon->monmap->fsid << dendl;
-    return;
+    goto out;
   }
 
   // fill out stfs
@@ -650,13 +646,13 @@ void PGMonitor::handle_statfs(MonOpRequestRef op)
   reply->h.st.num_objects = pg_map.pg_sum.stats.sum.num_objects;
 
   // reply
-  mon->send_reply(op, reply);
+  mon->send_reply(statfs, reply);
+ out:
+  statfs->put();
 }
 
-bool PGMonitor::preprocess_getpoolstats(MonOpRequestRef op)
+bool PGMonitor::preprocess_getpoolstats(MGetPoolStats *m)
 {
-  op->mark_pgmon_event(__func__);
-  MGetPoolStats *m = static_cast<MGetPoolStats*>(op->get_req());
   MGetPoolStatsReply *reply;
 
   MonSession *session = m->get_session();
@@ -686,26 +682,27 @@ bool PGMonitor::preprocess_getpoolstats(MonOpRequestRef op)
     reply->pool_stats[*p] = pg_map.pg_pool_sum[poolid];
   }
 
-  mon->send_reply(op, reply);
+  mon->send_reply(m, reply);
 
  out:
+  m->put();
   return true;
 }
 
 
-bool PGMonitor::preprocess_pg_stats(MonOpRequestRef op)
+bool PGMonitor::preprocess_pg_stats(MPGStats *stats)
 {
-  op->mark_pgmon_event(__func__);
-  MPGStats *stats = static_cast<MPGStats*>(op->get_req());
   // check caps
   MonSession *session = stats->get_session();
   if (!session) {
     dout(10) << "PGMonitor::preprocess_pg_stats: no monitor session!" << dendl;
+    stats->put();
     return true;
   }
   if (!session->is_capable("pg", MON_CAP_R)) {
     derr << "PGMonitor::preprocess_pg_stats: MPGStats received from entity "
          << "with insufficient privileges " << session->caps << dendl;
+    stats->put();
     return true;
   }
 
@@ -714,7 +711,7 @@ bool PGMonitor::preprocess_pg_stats(MonOpRequestRef op)
   if (stats->had_map_for > 30.0 && 
       mon->osdmon()->is_readable() &&
       stats->epoch < mon->osdmon()->osdmap.get_epoch())
-    mon->osdmon()->send_latest_now_nodelete(op, stats->epoch+1);
+    mon->osdmon()->send_latest_now_nodelete(stats, stats->epoch+1);
 
   // Always forward the PGStats to the leader, even if they are the same as
   // the old PGStats. The leader will mark as down osds that haven't sent
@@ -745,15 +742,14 @@ bool PGMonitor::pg_stats_have_changed(int from, const MPGStats *stats) const
   return false;
 }
 
-bool PGMonitor::prepare_pg_stats(MonOpRequestRef op)
+bool PGMonitor::prepare_pg_stats(MPGStats *stats) 
 {
-  op->mark_pgmon_event(__func__);
-  MPGStats *stats = static_cast<MPGStats*>(op->get_req());
   dout(10) << "prepare_pg_stats " << *stats << " from " << stats->get_orig_source() << dendl;
   int from = stats->get_orig_source().num();
 
   if (stats->fsid != mon->monmap->fsid) {
     dout(0) << "prepare_pg_stats on fsid " << stats->fsid << " != " << mon->monmap->fsid << dendl;
+    stats->put();
     return false;
   }
 
@@ -763,6 +759,7 @@ bool PGMonitor::prepare_pg_stats(MonOpRequestRef op)
       !mon->osdmon()->osdmap.is_up(from) ||
       stats->get_orig_source_inst() != mon->osdmon()->osdmap.get_inst(from)) {
     dout(1) << " ignoring stats from non-active osd." << dendl;
+    stats->put();
     return false;
   }
       
@@ -775,7 +772,8 @@ bool PGMonitor::prepare_pg_stats(MonOpRequestRef op)
 	 ++p) {
       ack->pg_stat[p->first] = make_pair(p->second.reported_seq, p->second.reported_epoch);
     }
-    mon->send_reply(op, ack);
+    mon->send_reply(stats, ack);
+    stats->put();
     return false;
   }
 
@@ -793,7 +791,6 @@ bool PGMonitor::prepare_pg_stats(MonOpRequestRef op)
 
   // pg stats
   MPGStatsAck *ack = new MPGStatsAck;
-  MonOpRequestRef ack_op = mon->op_tracker.create_request<MonOpRequest>(ack);
   ack->set_tid(stats->get_tid());
   for (map<pg_t,pg_stat_t>::iterator p = stats->pg_stat.begin();
        p != stats->pg_stat.end();
@@ -829,21 +826,24 @@ bool PGMonitor::prepare_pg_stats(MonOpRequestRef op)
 	     << " -> " << pg_state_string(p->second.state)
 	     << dendl;
     pending_inc.pg_stat_updates[pgid] = p->second;
+
+    /*
+    // we don't care much about consistency, here; apply to live map.
+    pg_map.stat_pg_sub(pgid, pg_map.pg_stat[pgid]);
+    pg_map.pg_stat[pgid] = p->second;
+    pg_map.stat_pg_add(pgid, pg_map.pg_stat[pgid]);
+    */
   }
   
-  wait_for_finished_proposal(op, new C_Stats(this, op, ack_op));
+  wait_for_finished_proposal(new C_Stats(this, stats, ack));
   return true;
 }
 
-void PGMonitor::_updated_stats(MonOpRequestRef op, MonOpRequestRef ack_op)
+void PGMonitor::_updated_stats(MPGStats *req, MPGStatsAck *ack)
 {
-  op->mark_pgmon_event(__func__);
-  ack_op->mark_pgmon_event(__func__);
-  MPGStats *ack = static_cast<MPGStats*>(ack_op->get_req());
-  ack->get();  // MonOpRequestRef owns one ref; give the other to send_reply.
-  dout(7) << "_updated_stats for "
-          << op->get_req()->get_orig_source_inst() << dendl;
-  mon->send_reply(op, ack);
+  dout(7) << "_updated_stats for " << req->get_orig_source_inst() << dendl;
+  mon->send_reply(req, ack);
+  req->put();
 }
 
 
@@ -867,20 +867,19 @@ void PGMonitor::check_osd_map(epoch_t epoch)
     return; // whatever.
 
   if (pg_map.last_osdmap_epoch >= epoch) {
-    dout(10) << __func__ << " already seen " << pg_map.last_osdmap_epoch
-	     << " >= " << epoch << dendl;
+    dout(10) << "check_osd_map already seen " << pg_map.last_osdmap_epoch << " >= " << epoch << dendl;
     return;
   }
 
   if (!mon->osdmon()->is_readable()) {
-    dout(10) << __func__ << " -- osdmap not readable, waiting" << dendl;
-    mon->osdmon()->wait_for_readable_ctx(new RetryCheckOSDMap(this, epoch));
+    dout(10) << "check_osd_map -- osdmap not readable, waiting" << dendl;
+    mon->osdmon()->wait_for_readable(new RetryCheckOSDMap(this, epoch));
     return;
   }
 
   if (!is_writeable()) {
-    dout(10) << __func__ << " -- pgmap not writeable, waiting" << dendl;
-    wait_for_writeable_ctx(new RetryCheckOSDMap(this, epoch));
+    dout(10) << "check_osd_map -- pgmap not writeable, waiting" << dendl;
+    wait_for_writeable(new RetryCheckOSDMap(this, epoch));
     return;
   }
 
@@ -888,7 +887,7 @@ void PGMonitor::check_osd_map(epoch_t epoch)
   for (epoch_t e = pg_map.last_osdmap_epoch+1;
        e <= epoch;
        e++) {
-    dout(10) << __func__ << " applying osdmap e" << e << " to pg_map" << dendl;
+    dout(10) << "check_osd_map applying osdmap e" << e << " to pg_map" << dendl;
     bufferlist bl;
     int err = mon->osdmon()->get_version(e, bl);
     assert(err == 0);
@@ -899,7 +898,7 @@ void PGMonitor::check_osd_map(epoch_t epoch)
 	 p != inc.new_weight.end();
 	 ++p)
       if (p->second == CEPH_OSD_OUT) {
-	dout(10) << __func__ << "  osd." << p->first << " went OUT" << dendl;
+	dout(10) << "check_osd_map  osd." << p->first << " went OUT" << dendl;
 	pending_inc.stat_osd_out(p->first);
       }
 
@@ -907,10 +906,8 @@ void PGMonitor::check_osd_map(epoch_t epoch)
     for (map<int32_t,uint8_t>::iterator p = inc.new_state.begin();
 	 p != inc.new_state.end();
 	 ++p) {
-      if (p->second & CEPH_OSD_UP) {   // true if marked up OR down,
-				       // but we're too lazy to check
-				       // which
-	need_check_down_pg_osds.insert(p->first);
+      if (p->second & CEPH_OSD_UP) {   // true if marked up OR down, but we're too lazy to check which
+	need_check_down_pgs = true;
 
 	// clear out the last_osd_report for this OSD
         map<int, utime_t>::iterator report = last_osd_report.find(p->first);
@@ -927,8 +924,7 @@ void PGMonitor::check_osd_map(epoch_t epoch)
       if (p->second & CEPH_OSD_EXISTS) {
 	// whether it was created *or* destroyed, we can safely drop
 	// it's osd_stat_t record.
-	dout(10) << __func__ << "  osd." << p->first
-		 << " created or destroyed" << dendl;
+	dout(10) << "check_osd_map  osd." << p->first << " created or destroyed" << dendl;
 	pending_inc.rm_stat(p->first);
 
 	// and adjust full, nearfull set
@@ -944,22 +940,23 @@ void PGMonitor::check_osd_map(epoch_t epoch)
     propose = true;
   }
 
-  if (map_pg_creates())
-    propose = true;
+  // scan pg space?
   if (register_new_pgs())
     propose = true;
 
-  if ((need_check_down_pgs || !need_check_down_pg_osds.empty()) &&
-      check_down_pgs())
+  if (need_check_down_pgs && check_down_pgs())
     propose = true;
   
   if (propose)
     propose_pending();
+
+  if (mon->osdmon()->osdmap.get_epoch()) {
+    map_pg_creates();
+    send_pg_creates();
+  }
 }
 
-void PGMonitor::register_pg(OSDMap *osdmap,
-			    pg_pool_t& pool, pg_t pgid, epoch_t epoch,
-			    bool new_pool)
+void PGMonitor::register_pg(pg_pool_t& pool, pg_t pgid, epoch_t epoch, bool new_pool)
 {
   pg_t parent;
   int split_bits = 0;
@@ -969,11 +966,11 @@ void PGMonitor::register_pg(OSDMap *osdmap,
     while (1) {
       // remove most significant bit
       int msb = pool.calc_bits_of(parent.ps());
-      if (!msb)
-	break;
+      if (!msb) break;
       parent.set_ps(parent.ps() & ~(1<<(msb-1)));
       split_bits++;
-      dout(30) << " is " << pgid << " parent " << parent << " ?" << dendl;
+      dout(10) << " is " << pgid << " parent " << parent << " ?" << dendl;
+      //if (parent.u.pg.ps < mon->osdmon->osdmap.get_pgp_num()) {
       if (pg_map.pg_stat.count(parent) &&
 	  pg_map.pg_stat[parent].state != PG_STATE_CREATING) {
 	dout(10) << "  parent is " << parent << dendl;
@@ -988,7 +985,6 @@ void PGMonitor::register_pg(OSDMap *osdmap,
   stats.created = epoch;
   stats.parent = parent;
   stats.parent_split_bits = split_bits;
-  stats.mapping_epoch = epoch;
 
   if (parent_found) {
     stats.last_scrub_stamp = pg_map.pg_stat[parent].last_scrub_stamp;
@@ -1001,22 +997,11 @@ void PGMonitor::register_pg(OSDMap *osdmap,
     stats.last_clean_scrub_stamp = now;
   }
 
-  osdmap->pg_to_up_acting_osds(
-    pgid,
-    &stats.up,
-    &stats.up_primary,
-    &stats.acting,
-    &stats.acting_primary);
 
   if (split_bits == 0) {
-    dout(10) << __func__ << "  will create " << pgid
-	     << " primary " << stats.acting_primary
-	     << " acting " << stats.acting
-	     << dendl;
+    dout(10) << "register_new_pgs  will create " << pgid << dendl;
   } else {
-    dout(10) << __func__ << "  will create " << pgid
-	     << " primary " << stats.acting_primary
-	     << " acting " << stats.acting
+    dout(10) << "register_new_pgs  will create " << pgid
 	     << " parent " << parent
 	     << " by " << split_bits << " bits"
 	     << dendl;
@@ -1026,10 +1011,11 @@ void PGMonitor::register_pg(OSDMap *osdmap,
 bool PGMonitor::register_new_pgs()
 {
   // iterate over crush mapspace
-  OSDMap *osdmap = &mon->osdmon()->osdmap;
-  epoch_t epoch = osdmap->get_epoch();
-  dout(10) << __func__ << " checking pg pools for osdmap epoch " << epoch
+  epoch_t epoch = mon->osdmon()->osdmap.get_epoch();
+  dout(10) << "register_new_pgs checking pg pools for osdmap epoch " << epoch
 	   << ", last_pg_scan " << pg_map.last_pg_scan << dendl;
+
+  OSDMap *osdmap = &mon->osdmon()->osdmap;
 
   int created = 0;
   for (map<int64_t,pg_pool_t>::iterator p = osdmap->pools.begin();
@@ -1037,8 +1023,7 @@ bool PGMonitor::register_new_pgs()
        ++p) {
     int64_t poolid = p->first;
     pg_pool_t &pool = p->second;
-    int ruleno = osdmap->crush->find_rule(pool.get_crush_ruleset(),
-					  pool.get_type(), pool.get_size());
+    int ruleno = osdmap->crush->find_rule(pool.get_crush_ruleset(), pool.get_type(), pool.get_size());
     if (ruleno < 0 || !osdmap->crush->rule_exists(ruleno))
       continue;
 
@@ -1048,11 +1033,9 @@ bool PGMonitor::register_new_pgs()
       continue;
     }
 
-    dout(10) << __func__ << " scanning pool " << p->first
-	     << " " << pool << dendl;
+    dout(10) << "register_new_pgs scanning pool " << p->first << " " << pool << dendl;
 
-    // first pgs in this pool
-    bool new_pool = pg_map.pg_pool_sum.count(poolid) == 0;
+    bool new_pool = pg_map.pg_pool_sum.count(poolid) == 0;  // first pgs in this pool
 
     for (ps_t ps = 0; ps < pool.get_pg_num(); ps++) {
       pg_t pgid(ps, poolid, -1);
@@ -1061,7 +1044,7 @@ bool PGMonitor::register_new_pgs()
 	continue;
       }
       created++;
-      register_pg(osdmap, pool, pgid, pool.get_last_change(), new_pool);
+      register_pg(pool, pgid, pool.get_last_change(), new_pool);
     }
   }
 
@@ -1070,22 +1053,19 @@ bool PGMonitor::register_new_pgs()
        p != pg_map.creating_pgs.end();
        ++p) {
     if (p->preferred() >= 0) {
-      dout(20) << " removing creating_pg " << *p
-	       << " because it is localized and obsolete" << dendl;
+      dout(20) << " removing creating_pg " << *p << " because it is localized and obsolete" << dendl;
       pending_inc.pg_remove.insert(*p);
       removed++;
     }
     if (!osdmap->have_pg_pool(p->pool())) {
-      dout(20) << " removing creating_pg " << *p
-	       << " because containing pool deleted" << dendl;
+      dout(20) << " removing creating_pg " << *p << " because containing pool deleted" << dendl;
       pending_inc.pg_remove.insert(*p);
       ++removed;
     }
   }
 
   // deleted pools?
-  for (ceph::unordered_map<pg_t,pg_stat_t>::const_iterator p =
-	 pg_map.pg_stat.begin();
+  for (ceph::unordered_map<pg_t,pg_stat_t>::const_iterator p = pg_map.pg_stat.begin();
        p != pg_map.pg_stat.end(); ++p) {
     if (!osdmap->have_pg_pool(p->first.pool())) {
       dout(20) << " removing pg_stat " << p->first << " because "
@@ -1100,32 +1080,39 @@ bool PGMonitor::register_new_pgs()
     }
   }
 
-  // we don't want to redo this work if we can avoid it.
-  pending_inc.pg_scan = epoch;
-
   dout(10) << "register_new_pgs registered " << created << " new pgs, removed "
 	   << removed << " uncreated pgs" << dendl;
-  return (created || removed);
+  if (created || removed) {
+    pending_inc.pg_scan = epoch;
+    return true;
+  }
+  return false;
 }
 
-bool PGMonitor::map_pg_creates()
+void PGMonitor::map_pg_creates()
 {
   OSDMap *osdmap = &mon->osdmon()->osdmap;
+  if (osdmap->get_epoch() == last_map_pg_create_osd_epoch) {
+    dout(10) << "map_pg_creates to " << pg_map.creating_pgs.size() << " pgs -- no change" << dendl;
+    return;
+  }
 
-  dout(10) << __func__ << " to " << pg_map.creating_pgs.size()
-	   << " pgs, osdmap epoch " << osdmap->get_epoch()
-	   << dendl;
+  dout(10) << "map_pg_creates to " << pg_map.creating_pgs.size() << " pgs osdmap epoch " << osdmap->get_epoch() << dendl;
+  last_map_pg_create_osd_epoch = osdmap->get_epoch();
 
-  unsigned changed = 0;
-  for (set<pg_t>::const_iterator p = pg_map.creating_pgs.begin();
+  for (set<pg_t>::iterator p = pg_map.creating_pgs.begin();
        p != pg_map.creating_pgs.end();
        ++p) {
     pg_t pgid = *p;
     pg_t on = pgid;
-    ceph::unordered_map<pg_t,pg_stat_t>::const_iterator q =
-      pg_map.pg_stat.find(pgid);
-    assert(q != pg_map.pg_stat.end());
-    const pg_stat_t *s = &q->second;
+    pg_stat_t *s = NULL;
+    ceph::unordered_map<pg_t,pg_stat_t>::iterator q = pg_map.pg_stat.find(pgid);
+    if (q == pg_map.pg_stat.end()) {
+      s = &pg_map.pg_stat[pgid];
+    } else {
+      s = &q->second;
+      pg_map.stat_pg_sub(pgid, *s, true);
+    }
 
     if (s->parent_split_bits)
       on = s->parent;
@@ -1139,61 +1126,47 @@ bool PGMonitor::map_pg_creates()
       &acting,
       &acting_primary);
 
-    if (up != s->up ||
-	up_primary != s->up_primary ||
-	acting !=  s->acting ||
-	acting_primary != s->acting_primary) {
-      dout(20) << __func__ << "  " << pgid << " "
-	       << " acting_primary: " << s->acting_primary
-	       << " -> " << acting_primary
-	       << " acting: " << s->acting << " -> " << acting
-	       << " up_primary: " << s->up_primary << " -> " << up_primary
-	       << " up: " << s->up << " -> " << up
-	       << dendl;
+    if (s->acting_primary != -1) {
+      pg_map.creating_pgs_by_osd[s->acting_primary].erase(pgid);
+      if (pg_map.creating_pgs_by_osd[s->acting_primary].size() == 0)
+        pg_map.creating_pgs_by_osd.erase(s->acting_primary);
+    }
+    s->up = up;
+    s->up_primary = up_primary;
+    s->acting = acting;
+    s->acting_primary = acting_primary;
+    pg_map.stat_pg_add(pgid, *s, true);
 
-      pg_stat_t *ns = &pending_inc.pg_stat_updates[pgid];
-      *ns = *s;
+    // don't send creates for localized pgs
+    if (pgid.preferred() >= 0)
+      continue;
 
-      // note epoch if the target of the create message changed
-      if (acting_primary != ns->acting_primary)
-	ns->mapping_epoch = osdmap->get_epoch();
+    // don't send creates for splits
+    if (s->parent_split_bits)
+      continue;
 
-      ns->up = up;
-      ns->up_primary = up_primary;
-      ns->acting = acting;
-      ns->acting_primary = acting_primary;
-
-      ++changed;
+    if (acting_primary != -1) {
+      pg_map.creating_pgs_by_osd[acting_primary].insert(pgid);
+    } else {
+      dout(20) << "map_pg_creates  " << pgid << " -> no osds in epoch "
+	       << mon->osdmon()->osdmap.get_epoch() << ", skipping" << dendl;
+      continue;  // blarney!
     }
   }
-  if (changed) {
-    dout(10) << __func__ << " " << changed << " pgs changed primary" << dendl;
-    return true;
+  for (map<int, set<pg_t> >::iterator p = pg_map.creating_pgs_by_osd.begin();
+       p != pg_map.creating_pgs_by_osd.end();
+       ++p) {
+    dout(10) << "map_pg_creates osd." << p->first << " has " << p->second.size() << " pgs" << dendl;
   }
-  return false;
 }
 
 void PGMonitor::send_pg_creates()
 {
-  // We only need to do this old, spammy way of broadcasting create messages
-  // to every osd (even those that aren't connected) if there are old OSDs in
-  // the cluster. As soon as everybody has upgraded we can flipt to the new
-  // behavior instead
-  OSDMap& osdmap = mon->osdmon()->osdmap;
-  if (osdmap.get_num_up_osds() == 0)
-    return;
-  if (osdmap.get_up_osd_features() & CEPH_FEATURE_MON_STATEFUL_SUB) {
-    check_subs();
-    return;
-  }
-
-  dout(10) << "send_pg_creates to " << pg_map.creating_pgs.size()
-	   << " pgs" << dendl;
+  dout(10) << "send_pg_creates to " << pg_map.creating_pgs.size() << " pgs" << dendl;
 
   utime_t now = ceph_clock_now(g_ceph_context);
-  for (map<int, map<epoch_t, set<pg_t>> >::iterator p =
-	 pg_map.creating_pgs_by_osd_epoch.begin();
-       p != pg_map.creating_pgs_by_osd_epoch.end();
+  for (map<int, set<pg_t> >::iterator p = pg_map.creating_pgs_by_osd.begin();
+       p != pg_map.creating_pgs_by_osd.end();
        ++p) {
     int osd = p->first;
 
@@ -1202,44 +1175,27 @@ void PGMonitor::send_pg_creates()
 	now - g_conf->mon_pg_create_interval < last_sent_pg_create[osd]) 
       continue;
       
-    if (osdmap.is_up(osd))
-      send_pg_creates(osd, NULL, 0);
+    if (mon->osdmon()->osdmap.is_up(osd))
+      send_pg_creates(osd, NULL);
   }
 }
 
-epoch_t PGMonitor::send_pg_creates(int osd, Connection *con, epoch_t next)
+void PGMonitor::send_pg_creates(int osd, Connection *con)
 {
-  dout(30) << __func__ << " " << pg_map.creating_pgs_by_osd_epoch << dendl;
-  map<int, map<epoch_t, set<pg_t> > >::iterator p =
-    pg_map.creating_pgs_by_osd_epoch.find(osd);
-  if (p == pg_map.creating_pgs_by_osd_epoch.end())
-    return next;
+  map<int, set<pg_t> >::iterator p = pg_map.creating_pgs_by_osd.find(osd);
+  if (p == pg_map.creating_pgs_by_osd.end())
+    return;
   assert(p->second.size() > 0);
 
-  MOSDPGCreate *m = NULL;
-  epoch_t last = 0;
-  for (map<epoch_t, set<pg_t> >::iterator q = p->second.lower_bound(next);
-       q != p->second.end();
-       ++q) {
-    dout(20) << __func__ << " osd." << osd << " from " << next
-	     << " : epoch " << q->first << " " << q->second.size() << " pgs"
-	     << dendl;
-    last = q->first;
-    for (set<pg_t>::iterator r = q->second.begin(); r != q->second.end(); ++r) {
-      if (!m)
-	m = new MOSDPGCreate(pg_map.last_osdmap_epoch);
-      m->mkpg[*r] = pg_create_t(pg_map.pg_stat[*r].created,
-				pg_map.pg_stat[*r].parent,
-				pg_map.pg_stat[*r].parent_split_bits);
-      // Need the create time from the monitor using its clock to set
-      // last_scrub_stamp upon pg creation.
-      m->ctimes[*r] = pg_map.pg_stat[*r].last_scrub_stamp;
-    }
-  }
-  if (!m) {
-    dout(20) << "send_pg_creates osd." << osd << " from " << next
-	     << " has nothing to send" << dendl;
-    return next;
+  dout(20) << "send_pg_creates osd." << osd << " pgs " << p->second << dendl;
+  MOSDPGCreate *m = new MOSDPGCreate(mon->osdmon()->osdmap.get_epoch());
+  for (set<pg_t>::iterator q = p->second.begin(); q != p->second.end(); ++q) {
+    m->mkpg[*q] = pg_create_t(pg_map.pg_stat[*q].created,
+			      pg_map.pg_stat[*q].parent,
+			      pg_map.pg_stat[*q].parent_split_bits);
+    // Need the create time from the monitor using his clock to set last_scrub_stamp
+    // upon pg creation.
+    m->ctimes[*q] = pg_map.pg_stat[*q].last_scrub_stamp;
   }
 
   if (con) {
@@ -1249,24 +1205,6 @@ epoch_t PGMonitor::send_pg_creates(int osd, Connection *con, epoch_t next)
     mon->messenger->send_message(m, mon->osdmon()->osdmap.get_inst(osd));
   }
   last_sent_pg_create[osd] = ceph_clock_now(g_ceph_context);
-
-  // sub is current through last + 1
-  return last + 1;
-}
-
-void PGMonitor::_mark_pg_stale(pg_t pgid, const pg_stat_t& cur_stat)
-{
-  dout(10) << " marking pg " << pgid << " stale" << dendl;
-  map<pg_t,pg_stat_t>::iterator q = pending_inc.pg_stat_updates.find(pgid);
-  pg_stat_t *stat;
-  if (q == pending_inc.pg_stat_updates.end()) {
-    stat = &pending_inc.pg_stat_updates[pgid];
-    *stat = cur_stat;
-  } else {
-    stat = &q->second;
-  }
-  stat->state |= PG_STATE_STALE;
-  stat->last_unstale = ceph_clock_now(g_ceph_context);
 }
 
 bool PGMonitor::check_down_pgs()
@@ -1276,37 +1214,28 @@ bool PGMonitor::check_down_pgs()
   OSDMap *osdmap = &mon->osdmon()->osdmap;
   bool ret = false;
 
-  // if a large number of osds changed state, just iterate over the whole
-  // pg map.
-  if (need_check_down_pg_osds.size() > (unsigned)osdmap->get_num_osds() *
-      g_conf->mon_pg_check_down_all_threshold)
-    need_check_down_pgs = true;
+  for (ceph::unordered_map<pg_t,pg_stat_t>::iterator p = pg_map.pg_stat.begin();
+       p != pg_map.pg_stat.end();
+       ++p) {
+    if ((p->second.state & PG_STATE_STALE) == 0 &&
+	p->second.acting_primary != -1 &&
+	osdmap->is_down(p->second.acting_primary)) {
+      dout(10) << " marking pg " << p->first << " stale with acting " << p->second.acting << dendl;
 
-  if (need_check_down_pgs) {
-    for (auto p : pg_map.pg_stat) {
-      if ((p.second.state & PG_STATE_STALE) == 0 &&
-	  p.second.acting_primary != -1 &&
-	  osdmap->is_down(p.second.acting_primary)) {
-	_mark_pg_stale(p.first, p.second);
-	ret = true;
+      map<pg_t,pg_stat_t>::iterator q = pending_inc.pg_stat_updates.find(p->first);
+      pg_stat_t *stat;
+      if (q == pending_inc.pg_stat_updates.end()) {
+	stat = &pending_inc.pg_stat_updates[p->first];
+	*stat = p->second;
+      } else {
+	stat = &q->second;
       }
-    }
-  } else {
-    for (auto osd : need_check_down_pg_osds) {
-      if (osdmap->is_down(osd)) {
-	for (auto pgid : pg_map.pg_by_osd[osd]) {
-	  const pg_stat_t &stat = pg_map.pg_stat[pgid];
-	  if ((stat.state & PG_STATE_STALE) == 0 &&
-	      stat.acting_primary != -1) {
-	    _mark_pg_stale(pgid, stat);
-	    ret = true;
-	  }
-	}
-      }
+      stat->state |= PG_STATE_STALE;
+      stat->last_unstale = ceph_clock_now(g_ceph_context);
+      ret = true;
     }
   }
   need_check_down_pgs = false;
-  need_check_down_pg_osds.clear();
 
   return ret;
 }
@@ -1323,7 +1252,7 @@ inline string percentify(const float& a) {
 //void PGMonitor::dump_object_stat_sum(stringstream& ss, Formatter *f,
 void PGMonitor::dump_object_stat_sum(TextTable &tbl, Formatter *f,
 				     object_stat_sum_t &sum, uint64_t avail,
-				     bool verbose) const
+				     bool verbose)
 {
   if (f) {
     f->dump_int("kb_used", SHIFT_ROUND_UP(sum.num_bytes, 10));
@@ -1354,7 +1283,7 @@ void PGMonitor::dump_object_stat_sum(TextTable &tbl, Formatter *f,
   }
 }
 
-int64_t PGMonitor::get_rule_avail(OSDMap& osdmap, int ruleno) const
+int64_t PGMonitor::get_rule_avail(OSDMap& osdmap, int ruleno)
 {
   map<int,float> wm;
   int r = osdmap.crush->get_rule_weight_osd_map(ruleno, &wm);
@@ -1480,7 +1409,7 @@ void PGMonitor::dump_pool_stats(stringstream &ss, Formatter *f, bool verbose)
   }
 }
 
-void PGMonitor::dump_fs_stats(stringstream &ss, Formatter *f, bool verbose) const
+void PGMonitor::dump_fs_stats(stringstream &ss, Formatter *f, bool verbose)
 {
   if (f) {
     f->open_object_section("stats");
@@ -1520,7 +1449,7 @@ void PGMonitor::dump_fs_stats(stringstream &ss, Formatter *f, bool verbose) cons
 }
 
 
-void PGMonitor::dump_info(Formatter *f) const
+void PGMonitor::dump_info(Formatter *f)
 {
   f->open_object_section("pgmap");
   pg_map.dump(f);
@@ -1530,10 +1459,8 @@ void PGMonitor::dump_info(Formatter *f) const
   f->dump_unsigned("pgmap_last_committed", get_last_committed());
 }
 
-bool PGMonitor::preprocess_command(MonOpRequestRef op)
+bool PGMonitor::preprocess_command(MMonCommand *m)
 {
-  op->mark_pgmon_event(__func__);
-  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
   int r = -1;
   bufferlist rdata;
   stringstream ss, ds;
@@ -1543,7 +1470,7 @@ bool PGMonitor::preprocess_command(MonOpRequestRef op)
   if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
     // ss has reason for failure
     string rs = ss.str();
-    mon->reply_command(op, -EINVAL, rs, rdata, get_last_committed());
+    mon->reply_command(m, -EINVAL, rs, rdata, get_last_committed());
     return true;
   }
 
@@ -1552,7 +1479,7 @@ bool PGMonitor::preprocess_command(MonOpRequestRef op)
 
   MonSession *session = m->get_session();
   if (!session) {
-    mon->reply_command(op, -EACCES, "access denied", rdata, get_last_committed());
+    mon->reply_command(m, -EACCES, "access denied", rdata, get_last_committed());
     return true;
   }
 
@@ -1584,7 +1511,7 @@ bool PGMonitor::preprocess_command(MonOpRequestRef op)
       r = -ENOENT;
       ss << "pool " << poolstr << " does not exist";
       string rs = ss.str();
-      mon->reply_command(op, r, rs, get_last_committed());
+      mon->reply_command(m, r, rs, get_last_committed());
       return true;
     }
     cmd_putval(g_ceph_context, cmdmap, "pool", pool);
@@ -1608,6 +1535,14 @@ bool PGMonitor::preprocess_command(MonOpRequestRef op)
   } else if (prefix == "pg getmap") {
     pg_map.encode(rdata);
     ss << "got pgmap version " << pg_map.version;
+    r = 0;
+  } else if (prefix == "pg map_pg_creates") {
+    map_pg_creates();
+    ss << "mapped pg creates ";
+    r = 0;
+  } else if (prefix == "pg send_pg_creates") {
+    send_pg_creates();
+    ss << "sent pg creates ";
     r = 0;
   } else if (prefix == "pg dump") {
     string val;
@@ -1846,14 +1781,12 @@ bool PGMonitor::preprocess_command(MonOpRequestRef op)
   string rs;
   getline(ss, rs);
   rdata.append(ds);
-  mon->reply_command(op, r, rs, rdata, get_last_committed());
+  mon->reply_command(m, r, rs, rdata, get_last_committed());
   return true;
 }
 
-bool PGMonitor::prepare_command(MonOpRequestRef op)
+bool PGMonitor::prepare_command(MMonCommand *m)
 {
-  op->mark_pgmon_event(__func__);
-  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
   stringstream ss;
   pg_t pgid;
   epoch_t epoch = mon->osdmon()->osdmap.get_epoch();
@@ -1864,7 +1797,7 @@ bool PGMonitor::prepare_command(MonOpRequestRef op)
   if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
     // ss has reason for failure
     string rs = ss.str();
-    mon->reply_command(op, -EINVAL, rs, get_last_committed());
+    mon->reply_command(m, -EINVAL, rs, get_last_committed());
     return true;
   }
 
@@ -1873,7 +1806,7 @@ bool PGMonitor::prepare_command(MonOpRequestRef op)
 
   MonSession *session = m->get_session();
   if (!session) {
-    mon->reply_command(op, -EACCES, "access denied", get_last_committed());
+    mon->reply_command(m, -EACCES, "access denied", get_last_committed());
     return true;
   }
 
@@ -1927,13 +1860,13 @@ bool PGMonitor::prepare_command(MonOpRequestRef op)
   getline(ss, rs);
   if (r < 0 && rs.length() == 0)
     rs = cpp_strerror(r);
-  mon->reply_command(op, r, rs, get_last_committed());
+  mon->reply_command(m, r, rs, get_last_committed());
   return false;
 
  update:
   getline(ss, rs);
-  wait_for_finished_proposal(op, new Monitor::C_Command(
-        mon, op, r, rs, get_last_committed() + 1));
+  wait_for_finished_proposal(new Monitor::C_Command(mon, m, r, rs,
+						    get_last_committed() + 1));
   return true;
 }
 
@@ -2131,7 +2064,7 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
   // slow requests
   if (g_conf->mon_osd_max_op_age > 0 &&
       pg_map.osd_sum.op_queue_age_hist.upper_bound() > g_conf->mon_osd_max_op_age) {
-    unsigned sum = _warn_slow_request_histogram(pg_map.osd_sum.op_queue_age_hist, "", summary, NULL);
+    unsigned sum = _warn_slow_request_histogram(pg_map.osd_sum.op_queue_age_hist, "", summary, detail);
     if (sum > 0) {
       ostringstream ss;
       ss << sum << " requests are blocked > " << g_conf->mon_osd_max_op_age << " sec";
@@ -2182,7 +2115,7 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
     uint64_t ratio = p->second.cache_target_full_ratio_micro +
       ((1000000 - p->second.cache_target_full_ratio_micro) *
        g_conf->mon_cache_target_full_warn_ratio);
-    if (p->second.target_max_objects && (uint64_t)(st.stats.sum.num_objects - st.stats.sum.num_objects_hit_set_archive) >
+    if (p->second.target_max_objects && (uint64_t)st.stats.sum.num_objects >
 	p->second.target_max_objects * (ratio / 1000000.0)) {
       nearfull = true;
       if (detail) {
@@ -2194,12 +2127,12 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
 	detail->push_back(make_pair(HEALTH_WARN, ss.str()));
       }
     }
-    if (p->second.target_max_bytes && (uint64_t)(st.stats.sum.num_bytes - st.stats.sum.num_bytes_hit_set_archive) >
+    if (p->second.target_max_bytes && (uint64_t)st.stats.sum.num_bytes >
 	p->second.target_max_bytes * (ratio / 1000000.0)) {
       nearfull = true;
       if (detail) {
 	ostringstream ss;
-	ss << "cache pool '" << name
+	ss << "cache pool '" << mon->osdmon()->osdmap.get_pool_name(p->first)
 	   << "' with " << si_t(st.stats.sum.num_bytes)
 	   << "B at/near target max "
 	   << si_t(p->second.target_max_bytes) << "B";
@@ -2228,7 +2161,7 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
   int sum_pg_up = MAX(pg_map.pg_sum.up, static_cast<int32_t>(pg_map.pg_stat.size()));
   if (num_in && g_conf->mon_pg_warn_min_per_osd > 0) {
     int per = sum_pg_up / num_in;
-    if (per < g_conf->mon_pg_warn_min_per_osd && per) {
+    if (per < g_conf->mon_pg_warn_min_per_osd) {
       ostringstream ss;
       ss << "too few PGs per OSD (" << per << " < min " << g_conf->mon_pg_warn_min_per_osd << ")";
       summary.push_back(make_pair(HEALTH_WARN, ss.str()));
@@ -2253,10 +2186,9 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
       const pg_pool_t *pi = mon->osdmon()->osdmap.get_pg_pool(p->first);
       if (!pi)
 	continue;   // in case osdmap changes haven't propagated to PGMap yet
-      const string& name = mon->osdmon()->osdmap.get_pool_name(p->first);
       if (pi->get_pg_num() > pi->get_pgp_num()) {
 	ostringstream ss;
-	ss << "pool " << name << " pg_num "
+	ss << "pool " << mon->osdmon()->osdmap.get_pool_name(p->first) << " pg_num "
 	   << pi->get_pg_num() << " > pgp_num " << pi->get_pgp_num();
 	summary.push_back(make_pair(HEALTH_WARN, ss.str()));
 	if (detail)
@@ -2271,11 +2203,11 @@ void PGMonitor::get_health(list<pair<health_status_t,string> >& summary,
 	if (g_conf->mon_pg_warn_max_object_skew > 0 &&
 	    ratio > g_conf->mon_pg_warn_max_object_skew) {
 	  ostringstream ss;
-	  ss << "pool " << name << " has too few pgs";
+	  ss << "pool " << mon->osdmon()->osdmap.get_pool_name(p->first) << " has too few pgs";
 	  summary.push_back(make_pair(HEALTH_WARN, ss.str()));
 	  if (detail) {
 	    ostringstream ss;
-	    ss << "pool " << name << " objects per pg ("
+	    ss << "pool " << mon->osdmon()->osdmap.get_pool_name(p->first) << " objects per pg ("
 	       << objects_per_pg << ") is more than " << ratio << " times cluster average ("
 	       << average_objects_per_pg << ")";
 	    detail->push_back(make_pair(HEALTH_WARN, ss.str()));
@@ -2344,31 +2276,10 @@ int PGMonitor::dump_stuck_pg_stats(stringstream &ds,
   return 0;
 }
 
-void PGMonitor::check_subs()
-{
-  dout(10) << __func__ << dendl;
-  string type = "osd_pg_creates";
-  if (mon->session_map.subs.count(type) == 0)
-    return;
-  xlist<Subscription*>::iterator p = mon->session_map.subs[type]->begin();
-  while (!p.end()) {
-    Subscription *sub = *p;
-    ++p;
-    dout(20) << __func__ << " .. " << sub->session->inst << dendl;
-    check_sub(sub);
-  }
-}
-
 void PGMonitor::check_sub(Subscription *sub)
 {
   if (sub->type == "osd_pg_creates") {
-    // only send these if the OSD is up.  we will check_subs() when they do
-    // come up so they will get the creates then.
-    if (sub->session->inst.name.is_osd() &&
-	mon->osdmon()->osdmap.is_up(sub->session->inst.name.num())) {
-      sub->next = send_pg_creates(sub->session->inst.name.num(),
-				  sub->session->con.get(),
-				  sub->next);
-    }
+    send_pg_creates(sub->session->inst.name.num(),
+		    sub->session->con.get());
   }
 }

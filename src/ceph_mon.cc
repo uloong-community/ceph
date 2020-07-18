@@ -188,12 +188,12 @@ void usage()
 
 int preload_erasure_code()
 {
+  string directory = g_conf->osd_pool_default_erasure_code_directory;
   string plugins = g_conf->osd_erasure_code_plugins;
   stringstream ss;
-  int r = ErasureCodePluginRegistry::instance().preload(
-    plugins,
-    g_conf->erasure_code_dir,
-    &ss);
+  int r = ErasureCodePluginRegistry::instance().preload(plugins,
+							directory,
+							ss);
   if (r)
     derr << ss.str() << dendl;
   else
@@ -339,7 +339,7 @@ int main(int argc, const char **argv)
     // resolve public_network -> public_addr
     pick_addresses(g_ceph_context, CEPH_PICK_ADDRESS_PUBLIC);
 
-    common_init_finish(g_ceph_context);
+    common_init_finish(g_ceph_context, flags);
 
     bufferlist monmapbl, osdmapbl;
     std::string error;
@@ -496,18 +496,10 @@ int main(int argc, const char **argv)
   // screwing us over
   Preforker prefork;
   if (!(flags & CINIT_FLAG_NO_DAEMON_ACTIONS)) {
-    if (global_init_prefork(g_ceph_context) >= 0) {
-      string err_msg;
-      err = prefork.prefork(err_msg);
-      if (err < 0) {
-        cerr << err_msg << std::endl;
-        prefork.exit(err);
-      }
+    if (global_init_prefork(g_ceph_context, 0) >= 0) {
+      prefork.prefork();
       if (prefork.is_parent()) {
-        err = prefork.parent_wait(err_msg);
-        if (err < 0)
-          cerr << err_msg << std::endl;
-        prefork.exit(err);
+	return prefork.parent_wait();
       }
       global_init_postfork_start(g_ceph_context);
     }
@@ -749,7 +741,7 @@ int main(int argc, const char **argv)
   }
 
   if (g_conf->daemonize) {
-    global_init_postfork_finish(g_ceph_context);
+    global_init_postfork_finish(g_ceph_context, 0);
     prefork.daemonize();
   }
 

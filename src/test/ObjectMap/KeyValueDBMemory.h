@@ -5,7 +5,7 @@
 #include <string>
 #include "include/memory.h"
 
-#include "kv/KeyValueDB.h"
+#include "os/KeyValueDB.h"
 #include "include/buffer.h"
 #include "include/Context.h"
 
@@ -19,7 +19,7 @@ public:
   KeyValueDBMemory(KeyValueDBMemory *db) : db(db->db) { }
   virtual ~KeyValueDBMemory() { }
 
-  virtual int init(string _opt) {
+  virtual int init() {
     return 0;
   }
   virtual int open(ostream &out) {

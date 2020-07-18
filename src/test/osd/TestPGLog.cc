@@ -93,7 +93,7 @@ public:
     pg_missing_t init;
     pg_missing_t final;
 
-    set<hobject_t, hobject_t::BitwiseComparator> toremove;
+    set<hobject_t> toremove;
     list<pg_log_entry_t> torollback;
 
   private:
@@ -154,7 +154,7 @@ public:
   };
 
   struct LogHandler : public PGLog::LogEntryHandler {
-    set<hobject_t, hobject_t::BitwiseComparator> removed;
+    set<hobject_t> removed;
     list<pg_log_entry_t> rolledback;
     
     void rollback(
@@ -198,8 +198,8 @@ public:
     }
 
     {
-      set<hobject_t, hobject_t::BitwiseComparator>::const_iterator titer = tcase.toremove.begin();
-      set<hobject_t, hobject_t::BitwiseComparator>::const_iterator hiter = handler.removed.begin();
+      set<hobject_t>::const_iterator titer = tcase.toremove.begin();
+      set<hobject_t>::const_iterator hiter = handler.removed.begin();
       for (; titer != tcase.toremove.end(); ++titer, ++hiter) {
 	EXPECT_EQ(*titer, *hiter);
       }
@@ -445,40 +445,6 @@ TEST_F(PGLogTest, rewind_divergent_log) {
     EXPECT_TRUE(is_dirty());
     EXPECT_TRUE(dirty_info);
     EXPECT_TRUE(dirty_big_info);
-  }
-
-  // Test for 13965
-  {
-    clear();
-
-    ObjectStore::Transaction t;
-    list<hobject_t> remove_snap;
-    pg_info_t info;
-    info.log_tail = log.tail = eversion_t(1, 5);
-    info.last_update = eversion_t(1, 6);
-    bool dirty_info = false;
-    bool dirty_big_info = false;
-
-    {
-      pg_log_entry_t e;
-      e.mod_desc.mark_unrollbackable();
-      e.version = eversion_t(1, 5);
-      e.soid.set_hash(0x9);
-      add(e);
-    }
-    {
-      pg_log_entry_t e;
-      e.mod_desc.mark_unrollbackable();
-      e.version = eversion_t(1, 6);
-      e.soid.set_hash(0x10);
-      add(e);
-    }
-    TestHandler h(remove_snap);
-    trim_rollback_info(eversion_t(1, 6), &h);
-    rewind_divergent_log(t, eversion_t(1, 5), info, &h,
-			 dirty_info, dirty_big_info);
-    pg_log_t log;
-    claim_log_and_clear_rollback_info(log, &h);
   }
 }
 
@@ -2007,12 +1973,12 @@ TEST_F(PGLogTest, filter_log_1) {
 
     // Some should be removed
     log.filter_log(pgid, *osdmap, hit_set_namespace);
-    EXPECT_LE(log.log.size(), (size_t)total);
+    EXPECT_LE(log.log.size(), total);
 
     // If we filter a second time, there should be the same total
     total = log.log.size();
     log.filter_log(pgid, *osdmap, hit_set_namespace);
-    EXPECT_EQ(log.log.size(), (size_t)total);
+    EXPECT_EQ(log.log.size(), total);
 
     // Increase pg_num as if there would be a split
     int new_pg_num = pg_num * 16;
@@ -2029,7 +1995,7 @@ TEST_F(PGLogTest, filter_log_1) {
 
     // We should have fewer entries after a filter
     log.filter_log(pgid, *osdmap, hit_set_namespace);
-    EXPECT_LE(log.log.size(), (size_t)total);
+    EXPECT_LE(log.log.size(), total);
 
     // Make sure all internal entries are retained
     int count = 0;

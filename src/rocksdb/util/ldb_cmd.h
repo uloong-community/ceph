@@ -4,28 +4,22 @@
 //  of patent rights can be found in the PATENTS file in the same directory.
 //
 #pragma once
-
-#ifndef ROCKSDB_LITE
-
 #include <string>
 #include <iostream>
 #include <sstream>
 #include <stdlib.h>
 #include <algorithm>
 #include <stdio.h>
-#include <vector>
-#include <map>
 
 #include "db/version_set.h"
 #include "rocksdb/env.h"
-#include "rocksdb/iterator.h"
-#include "rocksdb/ldb_tool.h"
 #include "rocksdb/options.h"
+#include "rocksdb/iterator.h"
 #include "rocksdb/slice.h"
-#include "rocksdb/utilities/db_ttl.h"
 #include "util/logging.h"
 #include "util/ldb_cmd_execute_result.h"
 #include "util/string_util.h"
+#include "utilities/db_ttl.h"
 #include "utilities/ttl/db_ttl_impl.h"
 
 using std::string;
@@ -51,38 +45,30 @@ public:
   static const string ARG_TO;
   static const string ARG_MAX_KEYS;
   static const string ARG_BLOOM_BITS;
-  static const string ARG_FIX_PREFIX_LEN;
   static const string ARG_COMPRESSION_TYPE;
   static const string ARG_BLOCK_SIZE;
   static const string ARG_AUTO_COMPACTION;
-  static const string ARG_DB_WRITE_BUFFER_SIZE;
   static const string ARG_WRITE_BUFFER_SIZE;
   static const string ARG_FILE_SIZE;
   static const string ARG_CREATE_IF_MISSING;
 
   static LDBCommand* InitFromCmdLineArgs(
     const vector<string>& args,
-    const Options& options,
-    const LDBOptions& ldb_options
+    const Options& options = Options()
   );
 
   static LDBCommand* InitFromCmdLineArgs(
     int argc,
     char** argv,
-    const Options& options,
-    const LDBOptions& ldb_options
+    const Options& options = Options()
   );
 
   bool ValidateCmdLineOptions();
 
   virtual Options PrepareOptionsForOpenDB();
 
-  virtual void SetDBOptions(Options options) {
+  virtual void SetOptions(Options options) {
     options_ = options;
-  }
-
-  void SetLDBOptions(const LDBOptions& ldb_options) {
-    ldb_options_ = ldb_options;
   }
 
   virtual bool NoDBOpen() {
@@ -111,7 +97,7 @@ public:
 
     DoCommand();
     if (exec_state_.IsNotStarted()) {
-      exec_state_ = LDBCommandExecuteResult::Succeed("");
+      exec_state_ = LDBCommandExecuteResult::SUCCEED("");
     }
 
     if (db_ != nullptr) {
@@ -130,38 +116,18 @@ public:
   }
 
   static string HexToString(const string& str) {
-    std::string::size_type len = str.length();
     string parsed;
-    static const char* const hexas = "0123456789ABCDEF";
-    parsed.reserve(len / 2);
-
-    if (len < 2 || str[0] != '0' || str[1] != 'x') {
+    if (str[0] != '0' || str[1] != 'x') {
       fprintf(stderr, "Invalid hex input %s.  Must start with 0x\n",
               str.c_str());
       throw "Invalid hex input";
     }
 
-    for (unsigned int i = 2; i < len; i += 2) {
-      char a = static_cast<char>(toupper(str[i]));
-      const char* p = std::lower_bound(hexas, hexas + 16, a);
-      if (*p != a) {
-        throw "Invalid hex value";
-      }
-
-      if (i + 1 >= len) {
-        // if odd number of chars than we just hit end of string
-        parsed.push_back(p - hexas);
-        break;
-      }
-
-      char b = static_cast<char>(toupper(str[i + 1]));
-      const char* q = std::lower_bound(hexas, hexas + 16, b);
-      if (*q == b) {
-        // pairwise compute decimal value from hex
-        parsed.push_back(((p - hexas) << 4) | (q - hexas));
-      } else {
-        throw "Invalid hex value";
-      }
+    for (unsigned int i = 2; i < str.length();) {
+      int c;
+      sscanf(str.c_str() + i, "%2X", &c);
+      parsed.push_back(c);
+      i += 2;
     }
     return parsed;
   }
@@ -263,7 +229,7 @@ protected:
     }
     if (!st.ok()) {
       string msg = st.ToString();
-      exec_state_ = LDBCommandExecuteResult::Failed(msg);
+      exec_state_ = LDBCommandExecuteResult::FAILED(msg);
     }
 
     options_ = opt;
@@ -310,11 +276,10 @@ protected:
    * used by this command.  It includes the common options and the ones
    * passed in.
    */
-  static vector<string> BuildCmdLineOptions(vector<string> options) {
-    vector<string> ret = {ARG_DB,               ARG_BLOOM_BITS,
-                          ARG_BLOCK_SIZE,       ARG_AUTO_COMPACTION,
-                          ARG_COMPRESSION_TYPE, ARG_WRITE_BUFFER_SIZE,
-                          ARG_FILE_SIZE,        ARG_FIX_PREFIX_LEN};
+  vector<string> BuildCmdLineOptions(vector<string> options) {
+    vector<string> ret = {ARG_DB, ARG_BLOOM_BITS, ARG_BLOCK_SIZE,
+                          ARG_AUTO_COMPACTION, ARG_COMPRESSION_TYPE,
+                          ARG_WRITE_BUFFER_SIZE, ARG_FILE_SIZE};
     ret.insert(ret.end(), options.begin(), options.end());
     return ret;
   }
@@ -326,7 +291,6 @@ protected:
                          const string& option, string* value);
 
   Options options_;
-  LDBOptions ldb_options_;
 
 private:
 
@@ -377,9 +341,7 @@ private:
    * Otherwise an exception is thrown.
    */
   bool StringToBool(string val) {
-    std::transform(val.begin(), val.end(), val.begin(),
-                   [](char ch) -> char { return ::tolower(ch); });
-
+    std::transform(val.begin(), val.end(), val.begin(), ::tolower);
     if (val == "true") {
       return true;
     } else if (val == "false") {
@@ -407,26 +369,13 @@ public:
 
   static void Help(string& ret);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
 private:
   bool null_from_;
   string from_;
   bool null_to_;
   string to_;
-};
-
-class DBFileDumperCommand : public LDBCommand {
- public:
-  static string Name() { return "dump_live_files"; }
-
-  DBFileDumperCommand(const vector<string>& params,
-                      const map<string, string>& options,
-                      const vector<string>& flags);
-
-  static void Help(string& ret);
-
-  virtual void DoCommand() override;
 };
 
 class DBDumperCommand: public LDBCommand {
@@ -438,7 +387,7 @@ public:
 
   static void Help(string& ret);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
 private:
   bool null_from_;
@@ -467,7 +416,7 @@ public:
 
   static void Help(string& ret);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
 private:
   bool has_from_;
@@ -498,9 +447,9 @@ public:
       const map<string, string>& options, const vector<string>& flags);
 
   static void Help(string& ret);
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
-  virtual Options PrepareOptionsForOpenDB() override;
+  virtual Options PrepareOptionsForOpenDB();
 
 private:
   bool create_if_missing_;
@@ -521,17 +470,17 @@ public:
       const map<string, string>& options, const vector<string>& flags);
 
   static void Help(string& ret);
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
-  virtual bool NoDBOpen() override { return true; }
+  virtual bool NoDBOpen() {
+    return true;
+  }
 
 private:
   bool verbose_;
-  bool json_;
   string path_;
 
   static const string ARG_VERBOSE;
-  static const string ARG_JSON;
   static const string ARG_PATH;
 };
 
@@ -544,9 +493,9 @@ class ListColumnFamiliesCommand : public LDBCommand {
                             const vector<string>& flags);
 
   static void Help(string& ret);
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
-  virtual bool NoDBOpen() override { return true; }
+  virtual bool NoDBOpen() { return true; }
 
  private:
   string dbname_;
@@ -559,11 +508,13 @@ public:
   ReduceDBLevelsCommand(const vector<string>& params,
       const map<string, string>& options, const vector<string>& flags);
 
-  virtual Options PrepareOptionsForOpenDB() override;
+  virtual Options PrepareOptionsForOpenDB();
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
-  virtual bool NoDBOpen() override { return true; }
+  virtual bool NoDBOpen() {
+    return true;
+  }
 
   static void Help(string& msg);
 
@@ -588,9 +539,9 @@ public:
   ChangeCompactionStyleCommand(const vector<string>& params,
       const map<string, string>& options, const vector<string>& flags);
 
-  virtual Options PrepareOptionsForOpenDB() override;
+  virtual Options PrepareOptionsForOpenDB();
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
   static void Help(string& msg);
 
@@ -609,10 +560,12 @@ public:
   WALDumperCommand(const vector<string>& params,
       const map<string, string>& options, const vector<string>& flags);
 
-  virtual bool NoDBOpen() override { return true; }
+  virtual bool  NoDBOpen() {
+    return true;
+  }
 
   static void Help(string& ret);
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
 private:
   bool print_header_;
@@ -632,7 +585,7 @@ public:
   GetCommand(const vector<string>& params, const map<string, string>& options,
       const vector<string>& flags);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
   static void Help(string& ret);
 
@@ -647,7 +600,7 @@ public:
   ApproxSizeCommand(const vector<string>& params,
       const map<string, string>& options, const vector<string>& flags);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
   static void Help(string& ret);
 
@@ -663,11 +616,11 @@ public:
   BatchPutCommand(const vector<string>& params,
       const map<string, string>& options, const vector<string>& flags);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
   static void Help(string& ret);
 
-  virtual Options PrepareOptionsForOpenDB() override;
+  virtual Options PrepareOptionsForOpenDB();
 
 private:
   /**
@@ -683,7 +636,7 @@ public:
   ScanCommand(const vector<string>& params, const map<string, string>& options,
       const vector<string>& flags);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
   static void Help(string& ret);
 
@@ -702,7 +655,7 @@ public:
   DeleteCommand(const vector<string>& params,
       const map<string, string>& options, const vector<string>& flags);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
   static void Help(string& ret);
 
@@ -717,11 +670,11 @@ public:
   PutCommand(const vector<string>& params, const map<string, string>& options,
       const vector<string>& flags);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
   static void Help(string& ret);
 
-  virtual Options PrepareOptionsForOpenDB() override;
+  virtual Options PrepareOptionsForOpenDB();
 
 private:
   string key_;
@@ -741,7 +694,7 @@ public:
 
   static void Help(string& ret);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
 private:
   static const char* HELP_CMD;
@@ -757,13 +710,13 @@ public:
   CheckConsistencyCommand(const vector<string>& params,
       const map<string, string>& options, const vector<string>& flags);
 
-  virtual void DoCommand() override;
+  virtual void DoCommand();
 
-  virtual bool NoDBOpen() override { return true; }
+  virtual bool NoDBOpen() {
+    return true;
+  }
 
   static void Help(string& ret);
 };
 
 } // namespace rocksdb
-
-#endif  // ROCKSDB_LITE

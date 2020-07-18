@@ -106,12 +106,11 @@ class Filer {
            uint64_t len, 
            bufferlist *bl,   // ptr to data
 	   int flags,
-           Context *onfinish,
-	   int op_flags = 0) {
+           Context *onfinish) {
     assert(snap);  // (until there is a non-NOSNAP write)
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, 0, extents);
-    objecter->sg_read(extents, snap, bl, flags, onfinish, op_flags);
+    objecter->sg_read(extents, snap, bl, flags, onfinish);
     return 0;
   }
 
@@ -124,13 +123,12 @@ class Filer {
 	   int flags,
 	   uint64_t truncate_size,
 	   __u32 truncate_seq,
-           Context *onfinish,
-	   int op_flags = 0) {
+           Context *onfinish) {
     assert(snap);  // (until there is a non-NOSNAP write)
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, truncate_size, extents);
     objecter->sg_read_trunc(extents, snap, bl, flags,
-			    truncate_size, truncate_seq, onfinish, op_flags);
+			    truncate_size, truncate_seq, onfinish);
     return 0;
   }
 
@@ -143,11 +141,10 @@ class Filer {
 	    utime_t mtime,
             int flags, 
             Context *onack,
-            Context *oncommit,
-	    int op_flags = 0) {
+            Context *oncommit) {
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, 0, extents);
-    objecter->sg_write(extents, snapc, bl, mtime, flags, onack, oncommit, op_flags);
+    objecter->sg_write(extents, snapc, bl, mtime, flags, onack, oncommit);
     return 0;
   }
 
@@ -162,12 +159,11 @@ class Filer {
 	   uint64_t truncate_size,
 	   __u32 truncate_seq,
             Context *onack,
-            Context *oncommit,
-	    int op_flags = 0) {
+            Context *oncommit) {
     vector<ObjectExtent> extents;
     Striper::file_to_extents(cct, ino, layout, offset, len, truncate_size, extents);
     objecter->sg_write_trunc(extents, snapc, bl, mtime, flags,
-		       truncate_size, truncate_seq, onack, oncommit, op_flags);
+		       truncate_size, truncate_seq, onack, oncommit);
     return 0;
   }
 

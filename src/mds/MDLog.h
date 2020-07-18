@@ -50,7 +50,7 @@ enum {
 class Journaler;
 class JournalPointer;
 class LogEvent;
-class MDSRank;
+class MDS;
 class LogSegment;
 class ESubtreeMap;
 
@@ -64,7 +64,7 @@ using std::map;
 
 class MDLog {
 public:
-  MDSRank *mds;
+  MDS *mds;
 protected:
   int num_events; // in events
 
@@ -72,10 +72,7 @@ protected:
 
   bool capped;
 
-  // Log position which is persistent *and* for which
-  // submit_entry wait_for_safe callbacks have already
-  // been called.
-  uint64_t safe_pos;
+  bool stopping;
 
   inodeno_t ino;
   Journaler *journaler;
@@ -179,23 +176,23 @@ public:
   // replay state
   map<inodeno_t, set<inodeno_t> >   pending_exports;
 
-  void set_write_iohint(unsigned iohint_flags);
+
 
 public:
-  MDLog(MDSRank *m) : mds(m),
-                      num_events(0), 
-                      unflushed(0),
-                      capped(false),
-                      safe_pos(0),
-                      journaler(0),
-                      logger(0),
-                      replay_thread(this),
-                      already_replayed(false),
-                      recovery_thread(this),
-                      event_seq(0), expiring_events(0), expired_events(0),
-                      submit_mutex("MDLog::submit_mutex"),
-                      submit_thread(this),
-                      cur_event(NULL) { }		  
+  MDLog(MDS *m) : mds(m),
+		  num_events(0), 
+		  unflushed(0),
+		  capped(false),
+		  stopping(false),
+		  journaler(0),
+		  logger(0),
+		  replay_thread(this),
+		  already_replayed(false),
+		  recovery_thread(this),
+		  event_seq(0), expiring_events(0), expired_events(0),
+		  submit_mutex("MDLog::submit_mutex"),
+		  submit_thread(this),
+		  cur_event(NULL) { }		  
   ~MDLog();
 
 
@@ -293,7 +290,6 @@ private:
   void _trim_expired_segments();
 
   friend class C_MaybeExpiredSegment;
-  friend class C_MDL_Flushed;
 
 public:
   void trim_expired_segments();

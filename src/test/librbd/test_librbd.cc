@@ -17,7 +17,6 @@
 #include "include/rbd_types.h"
 #include "include/rbd/librbd.h"
 #include "include/rbd/librbd.hpp"
-#include "include/event_type.h"
 
 #include "common/Thread.h"
 
@@ -28,7 +27,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/types.h>
-#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 #include <iostream>
@@ -43,12 +41,7 @@
 #include "include/interval_set.h"
 #include "include/stringify.h"
 
-#include <boost/assign/list_of.hpp>
 #include <boost/scope_exit.hpp>
-
-#ifdef HAVE_EVENTFD
-#include <sys/eventfd.h>
-#endif
 
 using namespace std;
 
@@ -78,22 +71,6 @@ static int get_features(bool *old_format, uint64_t *features)
     cout << "using old format" << std::endl;
   }
 
-  return 0;
-}
-
-static int get_image_id(librbd::Image &image, std::string *image_id)
-{
-  librbd::image_info_t info;
-  int r = image.stat(info, sizeof(info));
-  if (r < 0) {
-    return r;
-  }
-
-  char prefix[RBD_MAX_BLOCK_NAME_SIZE + 1];
-  strncpy(prefix, info.block_name_prefix, RBD_MAX_BLOCK_NAME_SIZE);
-  prefix[RBD_MAX_BLOCK_NAME_SIZE] = '\0';
-
-  *image_id = std::string(prefix + strlen(RBD_DATA_PREFIX));
   return 0;
 }
 
@@ -367,7 +344,7 @@ int test_ls(rados_ioctx_t io_ctx, size_t num_expected, ...)
     printf("expected = %s\n", expected);
     std::set<std::string>::iterator it = image_names.find(expected);
     if (it != image_names.end()) {
-      printf("found %s\n", expected);
+      printf("found %s\n", cur_name);
       image_names.erase(it);
     } else {
       ADD_FAILURE() << "Unable to find image " << expected;
@@ -689,47 +666,6 @@ TEST_F(TestLibRBD, TestCreateLsDeleteSnapPP)
   ioctx.close();
 }
 
-TEST_F(TestLibRBD, TestCreateLsRenameSnapPP)
-{
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  {
-    librbd::RBD rbd;
-    librbd::Image image;
-    int order = 0;
-    std::string name = get_temp_image_name();
-    uint64_t size = 2 << 20;
-    uint64_t size2 = 4 << 20;
-    
-    ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-    ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-    ASSERT_FALSE(image.snap_exists("snap1"));
-    ASSERT_EQ(0, image.snap_create("snap1"));
-    ASSERT_TRUE(image.snap_exists("snap1"));
-    ASSERT_EQ(1, test_ls_snaps(image, 1, "snap1", size));
-    ASSERT_EQ(0, image.resize(size2));
-    ASSERT_FALSE(image.snap_exists("snap2"));
-    ASSERT_EQ(0, image.snap_create("snap2"));
-    ASSERT_TRUE(image.snap_exists("snap2"));
-    ASSERT_EQ(2, test_ls_snaps(image, 2, "snap1", size, "snap2", size2));
-    ASSERT_EQ(0, image.snap_rename("snap1","snap1-rename"));
-    ASSERT_EQ(2, test_ls_snaps(image, 2, "snap1-rename", size, "snap2", size2));
-    ASSERT_FALSE(image.snap_exists("snap1"));
-    ASSERT_TRUE(image.snap_exists("snap1-rename"));
-    ASSERT_EQ(0, image.snap_remove("snap1-rename"));
-    ASSERT_EQ(0, image.snap_rename("snap2","snap2-rename"));
-    ASSERT_EQ(1, test_ls_snaps(image, 1, "snap2-rename", size2));
-    ASSERT_FALSE(image.snap_exists("snap2"));
-    ASSERT_TRUE(image.snap_exists("snap2-rename"));
-    ASSERT_EQ(0, image.snap_remove("snap2-rename"));
-    ASSERT_EQ(0, test_ls_snaps(image, 0));
-  }
-
-  ioctx.close();
-}
-
 
 
 #define TEST_IO_SIZE 512
@@ -743,41 +679,6 @@ void simple_write_cb(rbd_completion_t cb, void *arg)
 void simple_read_cb(rbd_completion_t cb, void *arg)
 {
   printf("read completion cb called!\n");
-}
-
-void aio_write_test_data_and_poll(rbd_image_t image, int fd, const char *test_data,
-                                  uint64_t off, size_t len, uint32_t iohint, bool *passed)
-{
-  rbd_completion_t comp;
-  uint64_t data = 0x123;
-  rbd_aio_create_completion((void*)&data, (rbd_callback_t) simple_write_cb, &comp);
-  printf("created completion\n");
-  printf("started write\n");
-  if (iohint)
-    rbd_aio_write2(image, off, len, test_data, comp, iohint);
-  else
-    rbd_aio_write(image, off, len, test_data, comp);
-
-  struct pollfd pfd;
-  pfd.fd = fd;
-  pfd.events = POLLIN;
-
-  ASSERT_EQ(1, poll(&pfd, 1, -1));
-  ASSERT_TRUE(pfd.revents & POLLIN);
-
-  rbd_completion_t comps[1];
-  ASSERT_EQ(1, rbd_poll_io_events(image, comps, 1));
-  uint64_t count;
-  ASSERT_EQ(static_cast<ssize_t>(sizeof(count)),
-            read(fd, &count, sizeof(count)));
-  int r = rbd_aio_get_return_value(comps[0]);
-  ASSERT_TRUE(rbd_aio_is_complete(comps[0]));
-  ASSERT_TRUE(*(uint64_t*)rbd_aio_get_arg(comps[0]) == data);
-  printf("return value is: %d\n", r);
-  ASSERT_EQ(0, r);
-  printf("finished write\n");
-  rbd_aio_release(comps[0]);
-  *passed = true;
 }
 
 void aio_write_test_data(rbd_image_t image, const char *test_data, uint64_t off, size_t len, uint32_t iohint, bool *passed)
@@ -830,47 +731,6 @@ void discard_test_data(rbd_image_t image, uint64_t off, size_t len, bool *passed
   written = rbd_discard(image, off, len);
   printf("discard: %d~%d = %d\n", (int)off, (int)len, (int)written);
   ASSERT_EQ(len, static_cast<size_t>(written));
-  *passed = true;
-}
-
-void aio_read_test_data_and_poll(rbd_image_t image, int fd, const char *expected,
-                                 uint64_t off, size_t len, uint32_t iohint, bool *passed)
-{
-  rbd_completion_t comp;
-  char *result = (char *)malloc(len + 1);
-
-  ASSERT_NE(static_cast<char *>(NULL), result);
-  rbd_aio_create_completion(NULL, (rbd_callback_t) simple_read_cb, &comp);
-  printf("created completion\n");
-  printf("started read\n");
-  if (iohint)
-    rbd_aio_read2(image, off, len, result, comp, iohint);
-  else
-    rbd_aio_read(image, off, len, result, comp);
-
-  struct pollfd pfd;
-  pfd.fd = fd;
-  pfd.events = POLLIN;
-
-  ASSERT_EQ(1, poll(&pfd, 1, -1));
-  ASSERT_TRUE(pfd.revents & POLLIN);
-
-  rbd_completion_t comps[1];
-  ASSERT_EQ(1, rbd_poll_io_events(image, comps, 1));
-  uint64_t count;
-  ASSERT_EQ(static_cast<ssize_t>(sizeof(count)),
-            read(fd, &count, sizeof(count)));
-
-  int r = rbd_aio_get_return_value(comps[0]);
-  ASSERT_TRUE(rbd_aio_is_complete(comps[0]));
-  printf("return value is: %d\n", r);
-  ASSERT_EQ(len, static_cast<size_t>(r));
-  rbd_aio_release(comps[0]);
-  if (memcmp(result, expected, len)) {
-    printf("read: %s\nexpected: %s\n", result, expected);
-    ASSERT_EQ(0, memcmp(result, expected, len));
-  }
-  free(result);
   *passed = true;
 }
 
@@ -1613,8 +1473,8 @@ TEST_F(TestLibRBD, TestCoR)
   // make a parent to clone from
   ASSERT_EQ(0, create_image_full(ioctx, "parent", image_size, &order, false, features));
   ASSERT_EQ(0, rbd_open(ioctx, "parent", &parent, NULL));
-  printf("made parent image \"parent\": %ldK (%d * %dK)\n",
-         (unsigned long)image_size, object_num, object_size/1024);
+  printf("made parent image \"parent\": %ldK (%d * %dK)\n", 
+         image_size, object_num, object_size/1024);
 
   // write something into parent
   char test_data[TEST_IO_SIZE + 1];
@@ -1640,19 +1500,18 @@ TEST_F(TestLibRBD, TestCoR)
   printf("generated random write map:\n");
   for (map<uint64_t, uint64_t>::iterator itr = write_tracker.begin();
        itr != write_tracker.end(); ++itr)
-    printf("\t [%-8ld, %-8ld]\n",
-	   (unsigned long)itr->first, (unsigned long)itr->second);
+    printf("\t [%-8ld, %-8ld]\n", itr->first, itr->second);
 
   printf("write data based on random map\n");
   for (map<uint64_t, uint64_t>::iterator itr = write_tracker.begin();
        itr != write_tracker.end(); ++itr) {
-    printf("\twrite object-%-4ld\t", (unsigned long)itr->first);
+    printf("\twrite object-%-4ld\t", itr->first);
     ASSERT_PASSED(write_test_data, parent, test_data, itr->first * object_size + itr->second, TEST_IO_SIZE, 0);
   }
 
   for (map<uint64_t, uint64_t>::iterator itr = write_tracker.begin();
          itr != write_tracker.end(); ++itr) {
-    printf("\tread object-%-4ld\t", (unsigned long)itr->first);
+    printf("\tread object-%-4ld\t", itr->first);
     ASSERT_PASSED(read_test_data, parent, test_data, itr->first * object_size + itr->second, TEST_IO_SIZE, 0);
   }
 
@@ -1686,20 +1545,20 @@ TEST_F(TestLibRBD, TestCoR)
   printf("read from \"child\"\n");
   {
     map<uint64_t, uint64_t>::iterator itr = write_tracker.begin();
-    printf("\tread object-%-4ld\t", (unsigned long)itr->first);
+    printf("\tread object-%-4ld\t", itr->first);
     ASSERT_PASSED(read_test_data, child, test_data, itr->first * object_size + itr->second, TEST_IO_SIZE, 0);
   }
 
   for (map<uint64_t, uint64_t>::iterator itr = write_tracker.begin();
        itr != write_tracker.end(); ++itr) {
-    printf("\tread object-%-4ld\t", (unsigned long)itr->first);
+    printf("\tread object-%-4ld\t", itr->first);
     ASSERT_PASSED(read_test_data, child, test_data, itr->first * object_size + itr->second, TEST_IO_SIZE, 0);
   }
 
   printf("read again reversely\n");
   for (map<uint64_t, uint64_t>::iterator itr = --write_tracker.end();
      itr != write_tracker.begin(); --itr) {
-    printf("\tread object-%-4ld\t", (unsigned long)itr->first);
+    printf("\tread object-%-4ld\t", itr->first);
     ASSERT_PASSED(read_test_data, child, test_data, itr->first * object_size + itr->second, TEST_IO_SIZE, 0);
   }
 
@@ -2099,7 +1958,7 @@ TEST_F(TestLibRBD, FlushAioPP)
     int order = 0;
     std::string name = get_temp_image_name();
     uint64_t size = 2 << 20;
-    const size_t num_aios = 256;
+    size_t num_aios = 256;
 
     ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
     ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
@@ -2148,29 +2007,21 @@ int iterate_cb(uint64_t off, size_t len, int exists, void *arg)
   return 0;
 }
 
-static int iterate_error_cb(uint64_t off, size_t len, int exists, void *arg)
-{
-  return -EINVAL;
-}
-
-void scribble(librbd::Image& image, int n, int max,
-              interval_set<uint64_t> *exists,
-              interval_set<uint64_t> *what)
+void scribble(librbd::Image& image, int n, int max, interval_set<uint64_t> *exists, interval_set<uint64_t> *what)
 {
   uint64_t size;
   image.size(&size);
   interval_set<uint64_t> exists_at_start = *exists;
-
   for (int i=0; i<n; i++) {
     uint64_t off = rand() % (size - max + 1);
     uint64_t len = 1 + rand() % max;
     if (rand() % 4 == 0) {
       ASSERT_EQ((int)len, image.discard(off, len));
-      interval_set<uint64_t> w;
+      interval_set<uint64_t> w;      
       w.insert(off, len);
 
       // the zeroed bit no longer exists...
-      w.intersection_of(*exists);
+      w.intersection_of(*exists); 
       exists->subtract(w);
 
       // the bits we discarded are no long written...
@@ -2197,62 +2048,20 @@ void scribble(librbd::Image& image, int n, int max,
   }
 }
 
-interval_set<uint64_t> round_diff_interval(const interval_set<uint64_t>& diff,
-                                           uint64_t object_size)
-{
-  if (object_size == 0) {
-    return diff;
-  }
-
-  interval_set<uint64_t> rounded_diff;
-  for (interval_set<uint64_t>::const_iterator it = diff.begin();
-       it != diff.end(); ++it) {
-    uint64_t off = it.get_start();
-    uint64_t len = it.get_len();
-    off -= off % object_size;
-    len += (object_size - (len % object_size));
-    interval_set<uint64_t> interval;
-    interval.insert(off, len);
-    rounded_diff.union_of(interval);
-  }
-  return rounded_diff;
-}
-
-template <typename T>
-class DiffIterateTest : public TestLibRBD {
-public:
-  static const uint8_t whole_object = T::whole_object;
-};
-
-template <bool _whole_object>
-class DiffIterateParams {
-public:
-  static const uint8_t whole_object = _whole_object;
-};
-
-typedef ::testing::Types<DiffIterateParams<false>,
-                         DiffIterateParams<true> > DiffIterateTypes;
-TYPED_TEST_CASE(DiffIterateTest, DiffIterateTypes);
-
-TYPED_TEST(DiffIterateTest, DiffIterate)
+TEST_F(TestLibRBD, DiffIterate)
 {
   librados::IoCtx ioctx;
-  ASSERT_EQ(0, this->_rados.ioctx_create(this->m_pool_name.c_str(), ioctx));
+  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
 
   {
     librbd::RBD rbd;
     librbd::Image image;
     int order = 0;
-    std::string name = this->get_temp_image_name();
+    std::string name = get_temp_image_name();
     uint64_t size = 20 << 20;
 
     ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
     ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-    uint64_t object_size = 0;
-    if (this->whole_object) {
-      object_size = 1 << order;
-    }
 
     interval_set<uint64_t> exists;
     interval_set<uint64_t> one, two;
@@ -2260,20 +2069,17 @@ TYPED_TEST(DiffIterateTest, DiffIterate)
     cout << " wrote " << one << std::endl;
     ASSERT_EQ(0, image.snap_create("one"));
     scribble(image, 10, 102400, &exists, &two);
-
-    two = round_diff_interval(two, object_size);
     cout << " wrote " << two << std::endl;
 
     interval_set<uint64_t> diff;
-    ASSERT_EQ(0, image.diff_iterate2("one", 0, size, true, this->whole_object,
-                                     iterate_cb, (void *)&diff));
+    ASSERT_EQ(0, image.diff_iterate("one", 0, size, iterate_cb, (void *)&diff));
     cout << " diff was " << diff << std::endl;
     if (!two.subset_of(diff)) {
       interval_set<uint64_t> i;
       i.intersection_of(two, diff);
       interval_set<uint64_t> l = two;
       l.subtract(i);
-      cout << " ... two - (two*diff) = " << l << std::endl;
+      cout << " ... two - (two*diff) = " << l << std::endl;     
     }
     ASSERT_TRUE(two.subset_of(diff));
   }
@@ -2281,15 +2087,8 @@ TYPED_TEST(DiffIterateTest, DiffIterate)
 }
 
 struct diff_extent {
-  diff_extent(uint64_t _offset, uint64_t _length, bool _exists,
-              uint64_t object_size) :
-    offset(_offset), length(_length), exists(_exists)
-  {
-    if (object_size != 0) {
-      offset -= offset % object_size;
-      length = object_size;
-    }
-  }
+  diff_extent(uint64_t offset, uint64_t length, bool exists) :
+    offset(offset), length(length), exists(exists) {}
   uint64_t offset;
   uint64_t length;
   bool exists;
@@ -2306,68 +2105,64 @@ int vector_iterate_cb(uint64_t off, size_t len, int exists, void *arg)
 {
   cout << "iterate_cb " << off << "~" << len << std::endl;
   vector<diff_extent> *diff = static_cast<vector<diff_extent> *>(arg);
-  diff->push_back(diff_extent(off, len, exists, 0));
+  diff->push_back(diff_extent(off, len, exists));
   return 0;
 }
 
-TYPED_TEST(DiffIterateTest, DiffIterateDiscard)
+TEST_F(TestLibRBD, DiffIterateDiscard)
 {
   librados::IoCtx ioctx;
-  ASSERT_EQ(0, this->_rados.ioctx_create(this->m_pool_name.c_str(), ioctx));
+  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
 
   librbd::RBD rbd;
   librbd::Image image;
   int order = 0;
-  std::string name = this->get_temp_image_name();
+  std::string name = get_temp_image_name();
   uint64_t size = 20 << 20;
 
   ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
   ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
 
-  uint64_t object_size = 0;
-  if (this->whole_object) {
-    object_size = 1 << order;
-  }
   vector<diff_extent> extents;
   ceph::bufferlist bl;
 
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(0u, extents.size());
 
   char data[256];
   memset(data, 1, sizeof(data));
   bl.append(data, 256);
   ASSERT_EQ(256, image.write(0, 256, bl));
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(1u, extents.size());
-  ASSERT_EQ(diff_extent(0, 256, true, object_size), extents[0]);
+  ASSERT_EQ(diff_extent(0, 256, true), extents[0]);
 
   int obj_ofs = 256;
-  ASSERT_EQ(1 << order, image.discard(0, 1 << order));
+  ASSERT_EQ(obj_ofs, image.discard(0, obj_ofs));
 
   extents.clear();
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(0u, extents.size());
 
   ASSERT_EQ(0, image.snap_create("snap1"));
   ASSERT_EQ(256, image.write(0, 256, bl));
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(1u, extents.size());
-  ASSERT_EQ(diff_extent(0, 256, true, object_size), extents[0]);
+  ASSERT_EQ(diff_extent(0, 256, true), extents[0]);
   ASSERT_EQ(0, image.snap_create("snap2"));
 
   ASSERT_EQ(obj_ofs, image.discard(0, obj_ofs));
 
   extents.clear();
   ASSERT_EQ(0, image.snap_set("snap2"));
-  ASSERT_EQ(0, image.diff_iterate2("snap1", 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate("snap1", 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(1u, extents.size());
-  ASSERT_EQ(diff_extent(0, 256, true, object_size), extents[0]);
+  ASSERT_EQ(diff_extent(0, 256, true), extents[0]);
 
   ASSERT_EQ(0, image.snap_set(NULL));
   ASSERT_EQ(1 << order, image.discard(0, 1 << order));
@@ -2375,31 +2170,26 @@ TYPED_TEST(DiffIterateTest, DiffIterateDiscard)
   ASSERT_EQ(0, image.snap_set("snap3"));
 
   extents.clear();
-  ASSERT_EQ(0, image.diff_iterate2("snap1", 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate("snap1", 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(1u, extents.size());
-  ASSERT_EQ(diff_extent(0, 256, false, object_size), extents[0]);
-  ASSERT_PASSED(this->validate_object_map, image);
+  ASSERT_EQ(diff_extent(0, 256, false), extents[0]);
+  ASSERT_PASSED(validate_object_map, image);
 }
 
-TYPED_TEST(DiffIterateTest, DiffIterateStress)
+TEST_F(TestLibRBD, DiffIterateStress)
 {
   librados::IoCtx ioctx;
-  ASSERT_EQ(0, this->_rados.ioctx_create(this->m_pool_name.c_str(), ioctx));
+  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
 
   librbd::RBD rbd;
   librbd::Image image;
   int order = 0;
-  std::string name = this->get_temp_image_name();
+  std::string name = get_temp_image_name();
   uint64_t size = 400 << 20;
 
   ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
   ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-  uint64_t object_size = 0;
-  if (this->whole_object) {
-    object_size = 1 << order;
-  }
 
   interval_set<uint64_t> curexists;
   vector<interval_set<uint64_t> > wrote;
@@ -2417,67 +2207,54 @@ TYPED_TEST(DiffIterateTest, DiffIterateStress)
     snap.push_back(s);
   }
 
-  for (int h=0; h<n-1; h++) {
-    for (int i=0; i<n-h-1; i++) {
-      for (int j=(h==0 ? i+1 : n-1); j<n; j++) {
-        interval_set<uint64_t> diff, actual, uex;
-        for (int k=i+1; k<=j; k++)
-          diff.union_of(wrote[k]);
-        cout << "from " << i << " to "
-             << (h != 0 ? string("HEAD") : stringify(j)) << " diff "
-             << round_diff_interval(diff, object_size) << std::endl;
+  for (int i=0; i<n-1; i++) {
+    for (int j=i+1; j<n; j++) {
+      interval_set<uint64_t> diff, actual, uex;
+      for (int k=i+1; k<=j; k++)
+        diff.union_of(wrote[k]);
+      cout << "from " << i << " to " << j << " diff " << diff << std::endl;
 
-        // limit to extents that exists both at the beginning and at the end
-        uex.union_of(exists[i], exists[j]);
-        diff.intersection_of(uex);
-        diff = round_diff_interval(diff, object_size);
-        cout << " limited diff " << diff << std::endl;
+      // limit to extents that exists both at the beginning and at the end
+      uex.union_of(exists[i], exists[j]);
+      diff.intersection_of(uex);
+      cout << "  limited diff " << diff << std::endl;
 
-        ASSERT_EQ(0, image.snap_set(h==0 ? snap[j].c_str() : NULL));
-        ASSERT_EQ(0, image.diff_iterate2(snap[i].c_str(), 0, size, true,
-                                         this->whole_object, iterate_cb,
-                                         (void *)&actual));
-        cout << " actual was " << actual << std::endl;
-        if (!diff.subset_of(actual)) {
-          interval_set<uint64_t> i;
-          i.intersection_of(diff, actual);
-          interval_set<uint64_t> l = diff;
-          l.subtract(i);
-          cout << " ... diff - (actual*diff) = " << l << std::endl;
-        }
-        ASSERT_TRUE(diff.subset_of(actual));
+      image.snap_set(snap[j].c_str());
+      ASSERT_EQ(0, image.diff_iterate(snap[i].c_str(), 0, size, iterate_cb, (void *)&actual));
+      cout << " actual was " << actual << std::endl;
+      if (!diff.subset_of(actual)) {
+        interval_set<uint64_t> i;
+        i.intersection_of(diff, actual);
+        interval_set<uint64_t> l = diff;
+        l.subtract(i);
+        cout << " ... diff - (actual*diff) = " << l << std::endl;     
       }
+      ASSERT_TRUE(diff.subset_of(actual));
     }
-    ASSERT_EQ(0, image.snap_set(NULL));
-    ASSERT_EQ(0, image.snap_remove(snap[n-h-1].c_str()));
   }
 
-  ASSERT_PASSED(this->validate_object_map, image);
+  ASSERT_PASSED(validate_object_map, image);
 }
 
-TYPED_TEST(DiffIterateTest, DiffIterateRegression6926)
+TEST_F(TestLibRBD, DiffIterateRegression6926)
 {
   librados::IoCtx ioctx;
-  ASSERT_EQ(0, this->_rados.ioctx_create(this->m_pool_name.c_str(), ioctx));
+  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
 
   librbd::RBD rbd;
   librbd::Image image;
   int order = 0;
-  std::string name = this->get_temp_image_name();
+  std::string name = get_temp_image_name();
   uint64_t size = 20 << 20;
 
   ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
   ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
 
-  uint64_t object_size = 0;
-  if (this->whole_object) {
-    object_size = 1 << order;
-  }
   vector<diff_extent> extents;
   ceph::bufferlist bl;
 
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(0u, extents.size());
 
   ASSERT_EQ(0, image.snap_create("snap1"));
@@ -2487,19 +2264,19 @@ TYPED_TEST(DiffIterateTest, DiffIterateRegression6926)
   ASSERT_EQ(256, image.write(0, 256, bl));
 
   extents.clear();
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(1u, extents.size());
-  ASSERT_EQ(diff_extent(0, 256, true, object_size), extents[0]);
+  ASSERT_EQ(diff_extent(0, 256, true), extents[0]);
 
   ASSERT_EQ(0, image.snap_set("snap1"));
   extents.clear();
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-      			           vector_iterate_cb, (void *) &extents));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size,
+      			    vector_iterate_cb, (void *) &extents));
   ASSERT_EQ(static_cast<size_t>(0), extents.size());
 }
 
-TYPED_TEST(DiffIterateTest, DiffIterateIgnoreParent)
+TEST_F(TestLibRBD, DiffIterateParentDiscard)
 {
   REQUIRE_FEATURE(RBD_FEATURE_LAYERING);
 
@@ -2514,90 +2291,6 @@ TYPED_TEST(DiffIterateTest, DiffIterateIgnoreParent)
 
   ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
   ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-  uint64_t object_size = 0;
-  if (this->whole_object) {
-    object_size = 1 << order;
-  }
-
-  bufferlist bl;
-  bl.append(buffer::create(size));
-  bl.zero();
-  interval_set<uint64_t> one;
-  one.insert(0, size);
-  ASSERT_EQ((int)size, image.write(0, size, bl));
-  ASSERT_EQ(0, image.snap_create("one"));
-  ASSERT_EQ(0, image.snap_protect("one"));
-
-  std::string clone_name = this->get_temp_image_name();
-  ASSERT_EQ(0, rbd.clone(ioctx, name.c_str(), "one", ioctx, clone_name.c_str(),
-                         RBD_FEATURE_LAYERING, &order));
-  ASSERT_EQ(0, rbd.open(ioctx, image, clone_name.c_str(), NULL));
-
-  interval_set<uint64_t> exists;
-  interval_set<uint64_t> two;
-  scribble(image, 10, 102400, &exists, &two);
-  two = round_diff_interval(two, object_size);
-  cout << " wrote " << two << " to clone" << std::endl;
-
-  interval_set<uint64_t> diff;
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, false, this->whole_object,
-                                   iterate_cb, (void *)&diff));
-  cout << " diff was " << diff << std::endl;
-  if (!this->whole_object) {
-    ASSERT_FALSE(one.subset_of(diff));
-  }
-  ASSERT_TRUE(two.subset_of(diff));
-}
-
-TYPED_TEST(DiffIterateTest, DiffIterateCallbackError)
-{
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, this->_rados.ioctx_create(this->m_pool_name.c_str(), ioctx));
-
-  {
-    librbd::RBD rbd;
-    librbd::Image image;
-    int order = 0;
-    std::string name = this->get_temp_image_name();
-    uint64_t size = 20 << 20;
-
-    ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-    ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-    interval_set<uint64_t> exists;
-    interval_set<uint64_t> one;
-    scribble(image, 10, 102400, &exists, &one);
-    cout << " wrote " << one << std::endl;
-
-    interval_set<uint64_t> diff;
-    ASSERT_EQ(-EINVAL, image.diff_iterate2(NULL, 0, size, true,
-                                           this->whole_object,
-                                           iterate_error_cb, NULL));
-  }
-  ioctx.close();
-}
-
-TYPED_TEST(DiffIterateTest, DiffIterateParentDiscard)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, this->_rados.ioctx_create(this->m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  librbd::Image image;
-  std::string name = this->get_temp_image_name();
-  uint64_t size = 20 << 20;
-  int order = 0;
-
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-  ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-  uint64_t object_size = 0;
-  if (this->whole_object) {
-    object_size = 1 << order;
-  }
 
   interval_set<uint64_t> exists;
   interval_set<uint64_t> one;
@@ -2617,11 +2310,9 @@ TYPED_TEST(DiffIterateTest, DiffIterateParentDiscard)
 
   interval_set<uint64_t> two;
   scribble(image, 10, 102400, &exists, &two);
-  two = round_diff_interval(two, object_size);
 
   interval_set<uint64_t> diff;
-  ASSERT_EQ(0, image.diff_iterate2(NULL, 0, size, true, this->whole_object,
-                                   iterate_cb, (void *)&diff));
+  ASSERT_EQ(0, image.diff_iterate(NULL, 0, size, iterate_cb, (void *)&diff));
   ASSERT_TRUE(two.subset_of(diff));
 }
 
@@ -2795,90 +2486,6 @@ TEST_F(TestLibRBD, TestPendingAio)
   rados_ioctx_destroy(ioctx);
 }
 
-TEST_F(TestLibRBD, RebuildObjectMapViaLockOwner)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_EXCLUSIVE_LOCK | RBD_FEATURE_OBJECT_MAP);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int order = 0;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  std::string object_map_oid;
-  {
-    librbd::Image image;
-    ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-    std::string image_id;
-    ASSERT_EQ(0, get_image_id(image, &image_id));
-    object_map_oid = RBD_OBJECT_MAP_PREFIX + image_id;
-  }
-
-  // corrupt the object map
-  bufferlist bl;
-  bl.append("foo");
-  ASSERT_EQ(0, ioctx.write(object_map_oid, bl, bl.length(), 0));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-
-  bool lock_owner;
-  bl.clear();
-  ASSERT_EQ(0, image1.write(0, 0, bl));
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-
-  uint64_t flags;
-  ASSERT_EQ(0, image1.get_flags(&flags));
-  ASSERT_TRUE((flags & RBD_FLAG_OBJECT_MAP_INVALID) != 0);
-
-  librbd::Image image2;
-  ASSERT_EQ(0, rbd.open(ioctx, image2, name.c_str(), NULL));
-  ASSERT_EQ(0, image2.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_FALSE(lock_owner);
-
-  PrintProgress prog_ctx;
-  ASSERT_EQ(0, image2.rebuild_object_map(prog_ctx));
-  ASSERT_PASSED(validate_object_map, image1);
-  ASSERT_PASSED(validate_object_map, image2);
-}
-
-TEST_F(TestLibRBD, RenameViaLockOwner)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING | RBD_FEATURE_EXCLUSIVE_LOCK);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int order = 0;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-
-  bufferlist bl;
-  ASSERT_EQ(0, image1.write(0, 0, bl));
-
-  bool lock_owner;
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-
-  std::string new_name = get_temp_image_name();
-  ASSERT_EQ(0, rbd.rename(ioctx, name.c_str(), new_name.c_str()));
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-
-  librbd::Image image2;
-  ASSERT_EQ(0, rbd.open(ioctx, image2, new_name.c_str(), NULL));
-}
-
 TEST_F(TestLibRBD, SnapCreateViaLockOwner)
 {
   REQUIRE_FEATURE(RBD_FEATURE_LAYERING | RBD_FEATURE_EXCLUSIVE_LOCK);
@@ -2895,8 +2502,12 @@ TEST_F(TestLibRBD, SnapCreateViaLockOwner)
   librbd::Image image1;
   ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
 
+  // switch to writeback cache
+  ASSERT_EQ(0, image1.flush());
+
   bufferlist bl;
-  ASSERT_EQ(0, image1.write(0, 0, bl));
+  bl.append(std::string(4096, '1'));
+  ASSERT_EQ(bl.length(), image1.write(0, bl.length(), bl));
 
   bool lock_owner;
   ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
@@ -2911,167 +2522,6 @@ TEST_F(TestLibRBD, SnapCreateViaLockOwner)
   ASSERT_EQ(0, image2.snap_create("snap1"));
   ASSERT_TRUE(image1.snap_exists("snap1"));
   ASSERT_TRUE(image2.snap_exists("snap1"));
-
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-}
-
-TEST_F(TestLibRBD, SnapRemoveViaLockOwner)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING | RBD_FEATURE_EXCLUSIVE_LOCK);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int order = 0;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-
-  bufferlist bl;
-  ASSERT_EQ(0, image1.write(0, 0, bl));
-  ASSERT_EQ(0, image1.snap_create("snap1"));
-
-  bool lock_owner;
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-
-  librbd::Image image2;
-  ASSERT_EQ(0, rbd.open(ioctx, image2, name.c_str(), NULL));
-
-  ASSERT_EQ(0, image2.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_FALSE(lock_owner);
-
-  ASSERT_EQ(0, image2.snap_remove("snap1"));
-  ASSERT_FALSE(image1.snap_exists("snap1"));
-  ASSERT_FALSE(image2.snap_exists("snap1"));
-
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-}
-
-TEST_F(TestLibRBD, SnapRenameViaLockOwner)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING | RBD_FEATURE_EXCLUSIVE_LOCK);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int order = 0;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-
-  bufferlist bl;
-  ASSERT_EQ(0, image1.write(0, 0, bl));
-  ASSERT_EQ(0, image1.snap_create("snap1"));
-
-  bool lock_owner;
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-
-  librbd::Image image2;
-  ASSERT_EQ(0, rbd.open(ioctx, image2, name.c_str(), NULL));
-
-  ASSERT_EQ(0, image2.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_FALSE(lock_owner);
-
-  ASSERT_EQ(0, image2.snap_rename("snap1", "snap1-rename"));
-  ASSERT_TRUE(image1.snap_exists("snap1-rename"));
-  ASSERT_TRUE(image2.snap_exists("snap1-rename"));
-
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-}
-
-TEST_F(TestLibRBD, SnapProtectViaLockOwner)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING | RBD_FEATURE_EXCLUSIVE_LOCK);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int order = 0;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-
-  bufferlist bl;
-  ASSERT_EQ(0, image1.write(0, 0, bl));
-
-  bool lock_owner;
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-  ASSERT_EQ(0, image1.snap_create("snap1"));
-
-  librbd::Image image2;
-  ASSERT_EQ(0, rbd.open(ioctx, image2, name.c_str(), NULL));
-
-  ASSERT_EQ(0, image2.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_FALSE(lock_owner);
-
-  ASSERT_EQ(0, image2.snap_protect("snap1"));
-  bool is_protected;
-  ASSERT_EQ(0, image2.snap_is_protected("snap1", &is_protected));
-  ASSERT_TRUE(is_protected);
-  ASSERT_EQ(0, image1.snap_is_protected("snap1", &is_protected));
-  ASSERT_TRUE(is_protected);
-
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-}
-
-TEST_F(TestLibRBD, SnapUnprotectViaLockOwner)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING | RBD_FEATURE_EXCLUSIVE_LOCK);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int order = 0;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-
-  bufferlist bl;
-  ASSERT_EQ(0, image1.write(0, 0, bl));
-
-  bool lock_owner;
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-  ASSERT_EQ(0, image1.snap_create("snap1"));
-  ASSERT_EQ(0, image1.snap_protect("snap1"));
-  bool is_protected;
-  ASSERT_EQ(0, image1.snap_is_protected("snap1", &is_protected));
-  ASSERT_TRUE(is_protected);
-
-  librbd::Image image2;
-  ASSERT_EQ(0, rbd.open(ioctx, image2, name.c_str(), NULL));
-
-  ASSERT_EQ(0, image2.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_FALSE(lock_owner);
-
-  ASSERT_EQ(0, image2.snap_unprotect("snap1"));
-  ASSERT_EQ(0, image2.snap_is_protected("snap1", &is_protected));
-  ASSERT_FALSE(is_protected);
-  ASSERT_EQ(0, image1.snap_is_protected("snap1", &is_protected));
-  ASSERT_FALSE(is_protected);
 
   ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
   ASSERT_TRUE(lock_owner);
@@ -3218,246 +2668,6 @@ TEST_F(TestLibRBD, ObjectMapConsistentSnap)
   ASSERT_PASSED(validate_object_map, image1);
 }
 
-TEST_F(TestLibRBD, Metadata)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int order = 0;
-  uint64_t features;
-  string value;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-  map<string, bufferlist> pairs;
-  ASSERT_EQ(0, image1.metadata_list("", 0, &pairs));
-  ASSERT_TRUE(pairs.empty());
-
-  ASSERT_EQ(0, image1.metadata_set("key1", "value1"));
-  ASSERT_EQ(0, image1.metadata_set("key2", "value2"));
-  ASSERT_EQ(0, image1.metadata_get("key1", &value));
-  ASSERT_EQ(0, strcmp("value1", value.c_str()));
-  ASSERT_EQ(0, image1.metadata_list("", 0, &pairs));
-  ASSERT_EQ(2U, pairs.size());
-  ASSERT_EQ(0, strncmp("value1", pairs["key1"].c_str(), 6));
-  ASSERT_EQ(0, strncmp("value2", pairs["key2"].c_str(), 6));
-
-  pairs.clear();
-  ASSERT_EQ(0, image1.metadata_remove("key1"));
-  ASSERT_EQ(0, image1.metadata_remove("key3"));
-  ASSERT_TRUE(image1.metadata_get("key3", &value) < 0);
-  ASSERT_EQ(0, image1.metadata_list("", 0, &pairs));
-  ASSERT_EQ(1U, pairs.size());
-  ASSERT_EQ(0, strncmp("value2", pairs["key2"].c_str(), 6));
-
-  // test metadata with snapshot adding
-  ASSERT_EQ(0, image1.snap_create("snap1"));
-  ASSERT_EQ(0, image1.snap_protect("snap1"));
-  ASSERT_EQ(0, image1.snap_set("snap1"));
-
-  pairs.clear();
-  ASSERT_EQ(0, image1.metadata_set("key1", "value1"));
-  ASSERT_EQ(0, image1.metadata_set("key3", "value3"));
-  ASSERT_EQ(0, image1.metadata_list("", 0, &pairs));
-  ASSERT_EQ(3U, pairs.size());
-  ASSERT_EQ(0, strncmp("value1", pairs["key1"].c_str(), 6));
-  ASSERT_EQ(0, strncmp("value2", pairs["key2"].c_str(), 6));
-  ASSERT_EQ(0, strncmp("value3", pairs["key3"].c_str(), 6));
-
-  ASSERT_EQ(0, image1.snap_set(NULL));
-  ASSERT_EQ(0, image1.metadata_list("", 0, &pairs));
-  ASSERT_EQ(3U, pairs.size());
-  ASSERT_EQ(0, strncmp("value1", pairs["key1"].c_str(), 6));
-  ASSERT_EQ(0, strncmp("value2", pairs["key2"].c_str(), 6));
-  ASSERT_EQ(0, strncmp("value3", pairs["key3"].c_str(), 6));
-
-  // test metadata with cloning
-  string cname = get_temp_image_name();
-  librbd::Image image2;
-  ASSERT_EQ(0, image1.features(&features));
-  EXPECT_EQ(0, rbd.clone(ioctx, name.c_str(), "snap1", ioctx,
-                         cname.c_str(), features, &order));
-  ASSERT_EQ(0, rbd.open(ioctx, image2, cname.c_str(), NULL));
-  ASSERT_EQ(0, image2.metadata_set("key4", "value4"));
-  pairs.clear();
-  ASSERT_EQ(0, image2.metadata_list("", 0, &pairs));
-  ASSERT_EQ(4U, pairs.size());
-  pairs.clear();
-  ASSERT_EQ(0, image1.metadata_list("", 0, &pairs));
-  ASSERT_EQ(3U, pairs.size());
-  ASSERT_EQ(-ENOENT, image1.metadata_get("key4", &value));
-}
-
-TEST_F(TestLibRBD, UpdateFeatures)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_LAYERING);
-
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 1 << 20;
-  int order = 0;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  librbd::Image image;
-  ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-  uint8_t old_format;
-  ASSERT_EQ(0, image.old_format(&old_format));
-  if (old_format) {
-    ASSERT_EQ(-EINVAL, image.update_features(RBD_FEATURE_EXCLUSIVE_LOCK, true));
-    return;
-  }
-
-  // must provide a single feature
-  ASSERT_EQ(-EINVAL, image.update_features(0, true));
-
-  ASSERT_EQ(0, image.update_features(RBD_FEATURE_EXCLUSIVE_LOCK |
-                                     RBD_FEATURE_OBJECT_MAP |
-                                     RBD_FEATURE_FAST_DIFF |
-                                     RBD_FEATURE_JOURNALING, false));
-
-  // cannot enable object map nor journaling w/o exclusive lock
-  ASSERT_EQ(-EINVAL, image.update_features(RBD_FEATURE_OBJECT_MAP, true));
-  ASSERT_EQ(-EINVAL, image.update_features(RBD_FEATURE_JOURNALING, true));
-  ASSERT_EQ(0, image.update_features(RBD_FEATURE_EXCLUSIVE_LOCK, true));
-
-  // cannot enable fast diff w/o object map
-  ASSERT_EQ(-EINVAL, image.update_features(RBD_FEATURE_FAST_DIFF, true));
-  ASSERT_EQ(0, image.update_features(RBD_FEATURE_OBJECT_MAP |
-                                     RBD_FEATURE_FAST_DIFF |
-                                     RBD_FEATURE_JOURNALING, true));
-
-  uint64_t expected_flags = RBD_FLAG_OBJECT_MAP_INVALID |
-                            RBD_FLAG_FAST_DIFF_INVALID;
-  uint64_t flags;
-  ASSERT_EQ(0, image.get_flags(&flags));
-  ASSERT_EQ(expected_flags, flags);
-
-  // cannot disable object map w/ fast diff
-  ASSERT_EQ(-EINVAL, image.update_features(RBD_FEATURE_OBJECT_MAP, false));
-  ASSERT_EQ(0, image.update_features(RBD_FEATURE_FAST_DIFF, false));
-
-  expected_flags = RBD_FLAG_OBJECT_MAP_INVALID;
-  ASSERT_EQ(0, image.get_flags(&flags));
-  ASSERT_EQ(expected_flags, flags);
-
-  // cannot disable exclusive lock w/ object map
-  ASSERT_EQ(-EINVAL, image.update_features(RBD_FEATURE_EXCLUSIVE_LOCK, false));
-  ASSERT_EQ(0, image.update_features(RBD_FEATURE_OBJECT_MAP, false));
-
-  // cannot disable exclusive lock w/ journaling
-  ASSERT_EQ(-EINVAL, image.update_features(RBD_FEATURE_EXCLUSIVE_LOCK, false));
-  ASSERT_EQ(0, image.update_features(RBD_FEATURE_JOURNALING, false));
-
-  ASSERT_EQ(0, image.get_flags(&flags));
-  ASSERT_EQ(0U, flags);
-
-  ASSERT_EQ(0, image.update_features(RBD_FEATURE_EXCLUSIVE_LOCK, false));
-}
-
-TEST_F(TestLibRBD, RebuildObjectMap)
-{
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-  std::string name = get_temp_image_name();
-  uint64_t size = 1 << 20;
-  int order = 18;
-  ASSERT_EQ(0, create_image_pp(rbd, ioctx, name.c_str(), size, &order));
-
-  PrintProgress prog_ctx;
-  std::string object_map_oid;
-  bufferlist bl;
-  bl.append("foo");
-  {
-    librbd::Image image;
-    ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
-
-    uint64_t features;
-    ASSERT_EQ(0, image.features(&features));
-    if ((features & RBD_FEATURE_OBJECT_MAP) == 0) {
-      ASSERT_EQ(-EINVAL, image.rebuild_object_map(prog_ctx));
-      return;
-    }
-
-    ASSERT_EQ(bl.length(), image.write(0, bl.length(), bl));
-
-    ASSERT_EQ(0, image.snap_create("snap1"));
-    ASSERT_EQ(bl.length(), image.write(1<<order, bl.length(), bl));
-
-    std::string image_id;
-    ASSERT_EQ(0, get_image_id(image, &image_id));
-    object_map_oid = RBD_OBJECT_MAP_PREFIX + image_id;
-  }
-
-  // corrupt the object map
-  ASSERT_EQ(0, ioctx.write(object_map_oid, bl, bl.length(), 0));
-
-  librbd::Image image1;
-  ASSERT_EQ(0, rbd.open(ioctx, image1, name.c_str(), NULL));
-
-  bool lock_owner;
-  bl.clear();
-  ASSERT_EQ(0, image1.write(0, 0, bl));
-  ASSERT_EQ(0, image1.is_exclusive_lock_owner(&lock_owner));
-  ASSERT_TRUE(lock_owner);
-
-  uint64_t flags;
-  ASSERT_EQ(0, image1.get_flags(&flags));
-  ASSERT_TRUE((flags & RBD_FLAG_OBJECT_MAP_INVALID) != 0);
-
-  ASSERT_EQ(0, image1.rebuild_object_map(prog_ctx));
-
-  librbd::Image image2;
-  ASSERT_EQ(0, rbd.open(ioctx, image2, name.c_str(), NULL));
-
-  bufferlist read_bl;
-  ASSERT_EQ(bl.length(), image2.read(0, bl.length(), read_bl));
-  ASSERT_TRUE(bl.contents_equal(read_bl));
-
-  read_bl.clear();
-  ASSERT_EQ(bl.length(), image2.read(1<<order, bl.length(), read_bl));
-  ASSERT_TRUE(bl.contents_equal(read_bl));
-
-  ASSERT_PASSED(validate_object_map, image1);
-  ASSERT_PASSED(validate_object_map, image2);
-}
-
-TEST_F(TestLibRBD, RebuildNewObjectMap)
-{
-  REQUIRE_FEATURE(RBD_FEATURE_OBJECT_MAP);
-
-  rados_ioctx_t ioctx;
-  rados_ioctx_create(_cluster, m_pool_name.c_str(), &ioctx);
-
-  std::string name = get_temp_image_name();
-  uint64_t size = 1 << 20;
-  int order = 18;
-  uint64_t features = RBD_FEATURE_EXCLUSIVE_LOCK;
-  ASSERT_EQ(0, create_image_full(ioctx, name.c_str(), size, &order,
-				 false, features));
-
-  rbd_image_t image;
-  ASSERT_EQ(0, rbd_open(ioctx, name.c_str(), &image, NULL));
-  ASSERT_EQ(0, rbd_update_features(image, RBD_FEATURE_OBJECT_MAP, true));
-  ASSERT_EQ(0, rbd_rebuild_object_map(image, print_progress_percent, NULL));
-
-  ASSERT_PASSED(validate_object_map, image);
-
-  ASSERT_EQ(0, rbd_close(image));
-  rados_ioctx_destroy(ioctx);
-}
-
 TEST_F(TestLibRBD, BlockingAIO)
 {
   librados::IoCtx ioctx;
@@ -3481,9 +2691,8 @@ TEST_F(TestLibRBD, BlockingAIO)
   ASSERT_EQ(0, rbd.open(ioctx, image, name.c_str(), NULL));
 
   bufferlist bl;
-  ASSERT_EQ(0, image.write(0, bl.length(), bl));
-
   bl.append(std::string(256, '1'));
+
   librbd::RBD::AioCompletion *write_comp =
     new librbd::RBD::AioCompletion(NULL, NULL);
   ASSERT_EQ(0, image.aio_write(0, bl.length(), bl, write_comp));
@@ -3655,230 +2864,4 @@ TEST_F(TestLibRBD, FlushEmptyOpsOnExternalSnapshot) {
   image2.aio_read(0, 1024, read_bl, read_comp);
   ASSERT_EQ(0, read_comp->wait_for_complete());
   read_comp->release();
-}
-
-TEST_F(TestLibRBD, TestImageOptions)
-{
-  rados_ioctx_t ioctx;
-  rados_ioctx_create(_cluster, m_pool_name.c_str(), &ioctx);
-
-  //make create image options
-  uint64_t features = RBD_FEATURE_LAYERING | RBD_FEATURE_STRIPINGV2 ;
-  uint64_t order = 0;
-  uint64_t stripe_unit = 65536;
-  uint64_t stripe_count = 16;
-  rbd_image_options_t opts;
-  rbd_image_options_create(&opts);
-  ASSERT_EQ(0, rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_FORMAT,
-	  2));
-  ASSERT_EQ(0, rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_FEATURES,
-	  features));
-  ASSERT_EQ(0, rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
-	  order));
-  ASSERT_EQ(0, rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
-	  stripe_unit));
-  ASSERT_EQ(0, rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_COUNT,
-	  stripe_count));
-
-  std::string parent_name = get_temp_image_name();
-
-  // make parent
-  ASSERT_EQ(0, rbd_create4(ioctx, parent_name.c_str(), 4<<20, opts));
-
-  // check order is returned in opts
-  ASSERT_EQ(0, rbd_image_options_get_uint64(opts, RBD_IMAGE_OPTION_ORDER,
-	  &order));
-  ASSERT_NE((uint64_t)0, order);
-
-  // write some data to parent
-  rbd_image_t parent;
-  ASSERT_EQ(0, rbd_open(ioctx, parent_name.c_str(), &parent, NULL));
-  char *data = (char *)"testdata";
-  ASSERT_EQ((ssize_t)strlen(data), rbd_write(parent, 0, strlen(data), data));
-  ASSERT_EQ((ssize_t)strlen(data), rbd_write(parent, 12, strlen(data), data));
-
-  // create a snapshot, reopen as the parent we're interested in
-  ASSERT_EQ(0, rbd_snap_create(parent, "parent_snap"));
-  ASSERT_EQ(0, rbd_close(parent));
-  ASSERT_EQ(0, rbd_open(ioctx, parent_name.c_str(), &parent, "parent_snap"));
-
-  // clone
-  std::string child_name = get_temp_image_name();
-  ASSERT_EQ(0, rbd_snap_protect(parent, "parent_snap"));
-  ASSERT_EQ(0, rbd_clone3(ioctx, parent_name.c_str(), "parent_snap", ioctx,
-	  child_name.c_str(), opts));
-
-  // copy
-  std::string copy1_name = get_temp_image_name();
-  ASSERT_EQ(0, rbd_copy3(parent, ioctx, copy1_name.c_str(), opts));
-  std::string copy2_name = get_temp_image_name();
-  ASSERT_EQ(0, rbd_copy_with_progress3(parent, ioctx, copy2_name.c_str(), opts,
-	  print_progress_percent, NULL));
-
-  ASSERT_EQ(0, rbd_close(parent));
-
-  rbd_image_options_destroy(opts);
-
-  rados_ioctx_destroy(ioctx);
-}
-
-TEST_F(TestLibRBD, TestImageOptionsPP)
-{
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  //make create image options
-  uint64_t features = RBD_FEATURE_LAYERING | RBD_FEATURE_STRIPINGV2 ;
-  uint64_t order = 0;
-  uint64_t stripe_unit = 65536;
-  uint64_t stripe_count = 16;
-  librbd::ImageOptions opts;
-  ASSERT_EQ(0, opts.set(RBD_IMAGE_OPTION_FORMAT, static_cast<uint64_t>(2)));
-  ASSERT_EQ(0, opts.set(RBD_IMAGE_OPTION_FEATURES, features));
-  ASSERT_EQ(0, opts.set(RBD_IMAGE_OPTION_ORDER, order));
-  ASSERT_EQ(0, opts.set(RBD_IMAGE_OPTION_STRIPE_UNIT, stripe_unit));
-  ASSERT_EQ(0, opts.set(RBD_IMAGE_OPTION_STRIPE_COUNT, stripe_count));
-
-  librbd::RBD rbd;
-  std::string parent_name = get_temp_image_name();
-
-  // make parent
-  ASSERT_EQ(0, rbd.create4(ioctx, parent_name.c_str(), 4<<20, opts));
-
-  // check order is returned in opts
-  ASSERT_EQ(0, opts.get(RBD_IMAGE_OPTION_ORDER, &order));
-  ASSERT_NE((uint64_t)0, order);
-
-  // write some data to parent
-  librbd::Image parent;
-  ASSERT_EQ(0, rbd.open(ioctx, parent, parent_name.c_str(), NULL));
-
-  ssize_t len = 1024;
-  bufferlist bl;
-  bl.append(buffer::create(len));
-  bl.zero();
-  ASSERT_EQ(len, parent.write(0, len, bl));
-  ASSERT_EQ(len, parent.write(len, len, bl));
-
-  // create a snapshot, reopen as the parent we're interested in
-  ASSERT_EQ(0, parent.snap_create("parent_snap"));
-  ASSERT_EQ(0, parent.close());
-  ASSERT_EQ(0, rbd.open(ioctx, parent, parent_name.c_str(), "parent_snap"));
-
-  // clone
-  std::string child_name = get_temp_image_name();
-  ASSERT_EQ(0, parent.snap_protect("parent_snap"));
-  ASSERT_EQ(0, rbd.clone3(ioctx, parent_name.c_str(), "parent_snap", ioctx,
-	  child_name.c_str(), opts));
-
-  // copy
-  std::string copy1_name = get_temp_image_name();
-  ASSERT_EQ(0, parent.copy3(ioctx, copy1_name.c_str(), opts));
-  std::string copy2_name = get_temp_image_name();
-  PrintProgress pp;
-  ASSERT_EQ(0, parent.copy_with_progress3(ioctx, copy2_name.c_str(), opts, pp));
-
-  ASSERT_EQ(0, parent.close());
-}
-
-TEST_F(TestLibRBD, ImagePollIO)
-{
-#ifdef HAVE_EVENTFD
-  rados_ioctx_t ioctx;
-  rados_ioctx_create(_cluster, m_pool_name.c_str(), &ioctx);
-
-  rbd_image_t image;
-  int order = 0;
-  std::string name = get_temp_image_name();
-  uint64_t size = 2 << 20;
-  int fd = eventfd(0, EFD_NONBLOCK);
-
-  ASSERT_EQ(0, create_image(ioctx, name.c_str(), size, &order));
-  ASSERT_EQ(0, rbd_open(ioctx, name.c_str(), &image, NULL));
-
-  ASSERT_EQ(0, rbd_set_image_notification(image, fd, EVENT_SOCKET_TYPE_EVENTFD));
-
-  char test_data[TEST_IO_SIZE + 1];
-  char zero_data[TEST_IO_SIZE + 1];
-  int i;
-
-  for (i = 0; i < TEST_IO_SIZE; ++i)
-    test_data[i] = (char) (rand() % (126 - 33) + 33);
-  test_data[TEST_IO_SIZE] = '\0';
-  memset(zero_data, 0, sizeof(zero_data));
-
-  for (i = 0; i < 5; ++i)
-    ASSERT_PASSED(write_test_data, image, test_data, TEST_IO_SIZE * i, TEST_IO_SIZE, 0);
-
-  for (i = 5; i < 10; ++i)
-    ASSERT_PASSED(aio_write_test_data_and_poll, image, fd, test_data, TEST_IO_SIZE * i, TEST_IO_SIZE, 0);
-
-  for (i = 5; i < 10; ++i)
-    ASSERT_PASSED(aio_read_test_data_and_poll, image, fd, test_data, TEST_IO_SIZE * i, TEST_IO_SIZE, 0);
-
-  ASSERT_EQ(0, rbd_close(image));
-  rados_ioctx_destroy(ioctx);
-#endif
-}
-
-namespace librbd {
-
-static bool operator==(const mirror_peer_t &lhs, const mirror_peer_t &rhs) {
-  return (lhs.cluster_uuid == rhs.cluster_uuid &&
-          lhs.cluster_name == rhs.cluster_name &&
-          lhs.client_name == rhs.client_name);
-}
-
-} // namespace librbd
-
-TEST_F(TestLibRBD, Mirror) {
-  librados::IoCtx ioctx;
-  ASSERT_EQ(0, _rados.ioctx_create(m_pool_name.c_str(), ioctx));
-
-  librbd::RBD rbd;
-
-  std::vector<librbd::mirror_peer_t> expected_peers;
-  std::vector<librbd::mirror_peer_t> peers;
-  ASSERT_EQ(0, rbd.mirror_peer_list(ioctx, &peers));
-  ASSERT_EQ(expected_peers, peers);
-
-  ASSERT_EQ(-EINVAL, rbd.mirror_peer_add(ioctx, "uuid1", "cluster1", "client"));
-
-  bool enabled;
-  ASSERT_EQ(0, rbd.mirror_is_enabled(ioctx, &enabled));
-  ASSERT_FALSE(enabled);
-  ASSERT_EQ(0, rbd.mirror_set_enabled(ioctx, true));
-  ASSERT_EQ(0, rbd.mirror_is_enabled(ioctx, &enabled));
-  ASSERT_TRUE(enabled);
-
-  ASSERT_EQ(0, rbd.mirror_peer_add(ioctx, "uuid1", "cluster1", "client"));
-  ASSERT_EQ(0, rbd.mirror_peer_add(ioctx, "uuid2", "cluster2", "admin"));
-  ASSERT_EQ(-EEXIST, rbd.mirror_peer_add(ioctx, "uuid2", "cluster3", "foo"));
-  ASSERT_EQ(-EEXIST, rbd.mirror_peer_add(ioctx, "uuid3", "cluster1", "foo"));
-  ASSERT_EQ(0, rbd.mirror_peer_add(ioctx, "uuid3", "cluster3", "admin"));
-
-  ASSERT_EQ(0, rbd.mirror_peer_list(ioctx, &peers));
-  expected_peers = {
-    {"uuid1", "cluster1", "client"},
-    {"uuid2", "cluster2", "admin"},
-    {"uuid3", "cluster3", "admin"}};
-  ASSERT_EQ(expected_peers, peers);
-
-  ASSERT_EQ(0, rbd.mirror_peer_remove(ioctx, "uuid4"));
-  ASSERT_EQ(0, rbd.mirror_peer_remove(ioctx, "uuid2"));
-
-  ASSERT_EQ(-ENOENT, rbd.mirror_peer_set_client(ioctx, "uuid4", "new client"));
-  ASSERT_EQ(0, rbd.mirror_peer_set_client(ioctx, "uuid1", "new client"));
-
-  ASSERT_EQ(-ENOENT, rbd.mirror_peer_set_cluster(ioctx, "uuid4",
-                                                 "new cluster"));
-  ASSERT_EQ(0, rbd.mirror_peer_set_cluster(ioctx, "uuid3", "new cluster"));
-
-  ASSERT_EQ(0, rbd.mirror_peer_list(ioctx, &peers));
-  expected_peers = {
-    {"uuid1", "cluster1", "new client"},
-    {"uuid3", "new cluster", "admin"}};
-  ASSERT_EQ(expected_peers, peers);
-
-  ASSERT_EQ(-EBUSY, rbd.mirror_set_enabled(ioctx, false));
 }

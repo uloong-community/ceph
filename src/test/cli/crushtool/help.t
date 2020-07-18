@@ -1,48 +1,23 @@
   $ crushtool --help
   usage: crushtool ...
-  
-  Display, modify and test a crush map
-  
-  There are five stages, running one after the other:
-  
-   - input/build
-   - tunables adjustments
-   - modifications
-   - display/test
-   - output
-  
-  Options that are not specific to a stage.
-  
-     [--infn|-i infile]
-                           read the crush map from infile
-  
-  Options for the input/build stage
-  
      --decompile|-d map    decompile a crush map to source
-     [--outfn|-o outfile]
-                           specify output for for (de)compilation
+     --tree                print map summary as a tree
      --compile|-c map.txt  compile a map from source
-     --enable-unsafe-tunables compile with unsafe tunables
+     [-o outfile [--clobber]]
+                           specify output for for (de)compilation
      --build --num_osds N layer1 ...
                            build a new map, where each 'layer' is
                              'name (uniform|straw|list|tree) size'
-  
-  Options for the tunables adjustments stage
-  
-     --set-choose-local-tries N
-                           set choose local retries before re-descent
-     --set-choose-local-fallback-tries N
-                           set choose local retries using fallback
-                           permutation before re-descent
-     --set-choose-total-tries N
-                           set choose total descent attempts
-     --set-chooseleaf-descend-once <0|1>
-                           set chooseleaf to (not) retry the recursive descent
-     --set-chooseleaf-vary-r <0|1>
-                           set chooseleaf to (not) vary r based on parent
-  
-  Options for the modifications stage
-  
+     -i mapfn --test       test a range of inputs on the map
+        [--min-x x] [--max-x x] [--x x]
+        [--min-rule r] [--max-rule r] [--rule r]
+        [--num-rep n]
+        [--batches b]      split the CRUSH mapping into b > 1 rounds
+        [--weight|-w devno weight]
+                           where weight is 0 to 1.0
+        [--simulate]       simulate placements using a random
+                           number generator in place of the CRUSH
+                           algorithm
      -i mapfn --add-item id weight name [--loc type name ...]
                            insert an item into the hierarchy at the
                            given location
@@ -58,20 +33,9 @@
   
   Options for the display/test stage
   
-     --tree                print map summary as a tree
-     --check [max_id]      check if any item is referencing an unknown name/type
+     --check max_id        check if any item is referencing an unknown name/type
      -i mapfn --show-location id
                            show location for given device id
-     -i mapfn --test       test a range of inputs on the map
-        [--min-x x] [--max-x x] [--x x]
-        [--min-rule r] [--max-rule r] [--rule r] [--ruleset rs]
-        [--num-rep n]
-        [--batches b]      split the CRUSH mapping into b > 1 rounds
-        [--weight|-w devno weight]
-                           where weight is 0 to 1.0
-        [--simulate]       simulate placements using a random
-                           number generator in place of the CRUSH
-                           algorithm
      --show-utilization    show OSD usage
      --show utilization-all
                            include zero weight items
@@ -79,6 +43,17 @@
      --show-mappings       show mappings
      --show-bad-mappings   show bad mappings
      --show-choose-tries   show choose tries histogram
+     --set-choose-local-tries N
+                           set choose local retries before re-descent
+     --set-choose-local-fallback-tries N
+                           set choose local retries using fallback
+                           permutation before re-descent
+     --set-choose-total-tries N
+                           set choose total descent attempts
+     --set-chooseleaf-descend-once <0|1>
+                           set chooseleaf to (not) retry the recursive descent
+     --set-chooseleaf-vary-r <0|1>
+                           set chooseleaf to (not) vary r based on parent
      --output-name name
                            prepend the data file(s) generated during the
                            testing routine with name
@@ -86,12 +61,6 @@
                            export select data generated during testing routine
                            to CSV files for off-line post-processing
                            use --help-output for more information
-  
-  Options for the output stage
-  
-     [--outfn|-o outfile]
-                           specify output for for modified crush map
-  
   $ crushtool --help-output
   data output from testing routine ...
             absolute_weights
