@@ -1,0 +1,11 @@
+  * New upstream point release.
+  * d/p/*: Refresh.
+  * d/control,python-*.install,rules: Drop Python 2 support.
+  * d/tests: Update for Python 2 removal.
+  * d/p/misc-32-bit-fixes.patch: Update type of rgw_max_attr_name_len,
+    resolving SIGABRT in radosgw (LP: #1805145).
+  * d/p/boost-py37-compat.patch: Fix compilation issue with boost
+    imports conflicting with ceph's assert.h header.
+  * d/p/collections.abc-compat.patch: Selective cherry-pick of upstream
+    fix for future compatibility with Python 3.8, avoiding deprecation
+    warnings under Python 3.7.
