@@ -1,0 +1,3 @@
+  * New upstream point release (LP: #1218341).
+  * d/p/upstart_detect_uppercase.patch: Support use of uppercase host
+    and cluster names when starting ceph daemons (LP: #1218852).
