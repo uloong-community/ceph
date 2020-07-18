@@ -1,0 +1,5 @@
+  * Megapatch from "firefly" branch with post-0.80.1 fixes.
+  * Patches for upstream bugs 8342, 8624 and some cherry-picks.
+  * New "bash-completion.patch" with Bash completion improvements.
+  * New patch to fix FTBFS on 'hppa' (Closes: #748571).
+  * "sample.ceph.conf.patch": minor update.
