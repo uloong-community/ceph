@@ -1,0 +1,8 @@
+  * New upstream point release (LP: #1861793).
+  * d/p/bug1847544.patch,ceph-volume-wait-for-lvs.patch,dont-validate-fs-
+    caps-on-authorize.patch,issue37490.patch,issue38454.patch,rgw-gc-use-
+    aio.patch: Drop, all included in upstream release.
+  * d/p/*: Refresh as needed.
+  * d/p/bug1804261.patch: Cherry pick fix to ensure that ceph-volume
+    tries and interval environment variables are converted to int
+    (LP: #1804261).
