@@ -1,0 +1,2 @@
+  * d/ceph{-common}.install,control: Move ceph_argparse.py down into
+    ceph-common package to fixup ceph cli usage/autopkgtest failure.
