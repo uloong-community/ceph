@@ -1,0 +1,3 @@
+  * [5c4b36] Add architecture specific symbols for librados2
+  * [38bc1b] Build depend on libatomic1 on armel, m68k, mips, mipsel, powerpc,
+    powerpcspe and sh4
